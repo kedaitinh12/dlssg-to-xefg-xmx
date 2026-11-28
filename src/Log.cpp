@@ -15,6 +15,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <cwchar>
 #include <cwctype>
 #include <filesystem>
@@ -29,8 +30,14 @@ namespace
 	std::atomic_bool gLoggingEnabled{ true };
 	std::atomic_bool gCrashMiniDumpEnabled{ false };
 	std::atomic_bool gDredEnabled{ false };
+	std::atomic_bool gSessionReady{ false };
 	std::atomic_flag gHandlingCrash = ATOMIC_FLAG_INIT;
+	std::atomic_flag gChainedToFirstPrev = ATOMIC_FLAG_INIT;
 	std::atomic_flag gDumpAttempted = ATOMIC_FLAG_INIT;
+	std::atomic_flag gDredDumpAttempted = ATOMIC_FLAG_INIT;
+	std::atomic_flag gHangDumpAttempted = ATOMIC_FLAG_INIT;
+	std::atomic_flag gOtherDiagDumpAttempted = ATOMIC_FLAG_INIT;
+	std::atomic<LPTOP_LEVEL_EXCEPTION_FILTER> gFirstPrevExceptionFilter{};
 	std::atomic<LPTOP_LEVEL_EXCEPTION_FILTER> gPrevExceptionFilter{};
 	using MiniDumpWriteDumpFn = decltype(&MiniDumpWriteDump);
 	constexpr auto kMiniDumpType = static_cast<MINIDUMP_TYPE>(MiniDumpWithUnloadedModules | MiniDumpWithThreadInfo);
@@ -38,12 +45,15 @@ namespace
 	struct CrashDumpWriter
 	{
 		MiniDumpWriteDumpFn write{};
+		std::filesystem::path dir;
 		std::filesystem::path path;
+		DWORD pid{};
 
 		CrashDumpWriter()
 		{
-			path = ThisModulePath().parent_path() /
-				(L"dlssg_to_xefg_crash_" + std::to_wstring(GetCurrentProcessId()) + L".dmp");
+			dir = ThisModulePath().parent_path();
+			pid = GetCurrentProcessId();
+			path = dir / (L"dlssg_to_xefg_crash_" + std::to_wstring(pid) + L".dmp");
 			if (HMODULE dbghelp = LoadLibraryExW(L"dbghelp.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32))
 			{
 				write = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dbghelp, "MiniDumpWriteDump"));
@@ -190,7 +200,21 @@ namespace
 	LONG WINAPI CrashLogFilter(EXCEPTION_POINTERS* ep) noexcept
 	{
 		if (gHandlingCrash.test_and_set(std::memory_order_acq_rel))
+		{
+			// Re-entered via a game handler that chained back to us after ReinstallCrashFilter():
+			// forward once to the original pre-mod handler P0 so Steam/UE/other crash reporters still run.
+			const auto first = gFirstPrevExceptionFilter.load(std::memory_order_acquire);
+			const auto currentPrev = gPrevExceptionFilter.load(std::memory_order_acquire);
+			if (first && first != CrashLogFilter && first != currentPrev &&
+				!gChainedToFirstPrev.test_and_set(std::memory_order_acq_rel))
+			{
+				const LONG chained = first(ep);
+				if (chained == EXCEPTION_CONTINUE_EXECUTION)
+					gChainedToFirstPrev.clear(std::memory_order_release);
+				return chained;
+			}
 			return EXCEPTION_CONTINUE_SEARCH;
+		}
 		WriteCrashMiniDump(ep);
 		if (ep && ep->ExceptionRecord && gLoggingEnabled.load(std::memory_order_relaxed))
 		{
@@ -229,7 +253,10 @@ namespace
 		const auto previous = gPrevExceptionFilter.load(std::memory_order_acquire);
 		const LONG result = previous ? previous(ep) : EXCEPTION_CONTINUE_SEARCH;
 		if (result == EXCEPTION_CONTINUE_EXECUTION)
+		{
+			gChainedToFirstPrev.clear(std::memory_order_release);
 			gHandlingCrash.clear(std::memory_order_release);
+		}
 		return result;
 	}
 
@@ -292,8 +319,6 @@ namespace
 				}
 			}
 
-			if (Log::CrashMiniDumpRequestedByEnvironment())
-				Log::SetCrashMiniDumpEnabled(true);
 			// Windows cannot atomically remove a filter from a chain owned by other DLLs.
 			// Keep this callback mapped if another component saves it as its predecessor.
 			HMODULE pinned{};
@@ -301,8 +326,26 @@ namespace
 				reinterpret_cast<LPCWSTR>(&CrashLogFilter), &pinned))
 			{
 				gCrashLogPath = new std::filesystem::path(logPath);
-				gPrevExceptionFilter.store(SetUnhandledExceptionFilter(CrashLogFilter), std::memory_order_release);
+				const auto prev = SetUnhandledExceptionFilter(CrashLogFilter);
+				if (prev && prev != CrashLogFilter)
+				{
+					gFirstPrevExceptionFilter.store(prev, std::memory_order_release);
+					gPrevExceptionFilter.store(prev, std::memory_order_release);
+				}
 			}
+			if (Log::CrashMiniDumpRequestedByEnvironment())
+			{
+				Log::SetCrashMiniDumpEnabled(true);
+				if (gLoggingEnabled.load(std::memory_order_relaxed))
+				{
+					const auto* writer = gCrashDumpWriter.load(std::memory_order_acquire);
+					if (writer && writer->write)
+						WriteLineLocked(file, "info", std::format("Crash minidump enabled via env (target: {}, dbghelp: ready)", writer->path.filename().string()));
+					else
+						WriteLineLocked(file, "warn", "Crash minidump enabled via env, but System32 dbghelp.dll MiniDumpWriteDump could not be loaded");
+				}
+			}
+			gSessionReady.store(true, std::memory_order_release);
 		}
 
 		~LogSession()
@@ -348,19 +391,54 @@ bool Log::CrashMiniDumpRequestedByEnvironment() noexcept
 
 void Log::SetCrashMiniDumpEnabled(bool enabled) noexcept
 {
+	const CrashDumpWriter* writer = nullptr;
 	if (enabled)
 	{
 		try
 		{
 			// These objects must survive shutdown while the process filter can still run.
-			static const auto* writer = new CrashDumpWriter;
+			static const auto* sWriter = new CrashDumpWriter;
+			writer = sWriter;
 			gCrashDumpWriter.store(writer, std::memory_order_release);
 		}
 		catch (...)
 		{
 		}
 	}
-	gCrashMiniDumpEnabled.store(enabled, std::memory_order_release);
+	const bool wasEnabled = gCrashMiniDumpEnabled.exchange(enabled, std::memory_order_acq_rel);
+	if (enabled && gSessionReady.load(std::memory_order_acquire))
+	{
+		ReinstallCrashFilter();
+		if (!wasEnabled)
+		{
+			if (writer && writer->write)
+				Log::Info("Crash minidump enabled (target: {}, dbghelp: ready)", writer->path.filename().string());
+			else
+				Log::Warn("Crash minidump enabled, but System32 dbghelp.dll MiniDumpWriteDump could not be loaded");
+		}
+	}
+}
+
+void Log::ReinstallCrashFilter() noexcept
+{
+	if (!gCrashMiniDumpEnabled.load(std::memory_order_acquire))
+		return;
+	static const bool pinned = []() noexcept {
+		HMODULE mod = nullptr;
+		return GetModuleHandleExW(
+			GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+			reinterpret_cast<LPCWSTR>(&CrashLogFilter), &mod) != 0;
+	}();
+	if (!pinned)
+		return;
+	const auto prev = SetUnhandledExceptionFilter(CrashLogFilter);
+	if (prev && prev != CrashLogFilter)
+	{
+		gPrevExceptionFilter.store(prev, std::memory_order_release);
+		static std::atomic_flag sLoggedRearm = ATOMIC_FLAG_INIT;
+		if (gSessionReady.load(std::memory_order_acquire) && !sLoggedRearm.test_and_set(std::memory_order_acq_rel))
+			Log::Info("Crash exception filter re-armed ahead of game handler (chained)");
+	}
 }
 
 const char* Log::DeviceRemovedName(uint32_t hresult) noexcept
@@ -604,12 +682,71 @@ namespace
 				Log::DeviceRemovedName(static_cast<uint32_t>(removed)),
 				static_cast<uint32_t>(removed));
 			Log::DumpDred(state->device.Get());
+			Log::WriteDiagnosticMiniDump("dred");
 		}
 		catch (...)
 		{
 		}
 	}
 } // namespace
+
+void Log::WriteDiagnosticMiniDump(const char* tag) noexcept
+{
+	if (!gCrashMiniDumpEnabled.load(std::memory_order_acquire) || IsProcessShuttingDown())
+		return;
+	std::atomic_flag& attemptFlag = (tag && std::strcmp(tag, "dred") == 0)
+		? gDredDumpAttempted
+		: ((tag && std::strcmp(tag, "hang") == 0) ? gHangDumpAttempted : gOtherDiagDumpAttempted);
+	if (attemptFlag.test_and_set(std::memory_order_acq_rel))
+		return;
+	const auto* writer = gCrashDumpWriter.load(std::memory_order_acquire);
+	if (!writer || !writer->write)
+	{
+		Log::Warn("Diagnostic minidump unavailable: MiniDumpWriteDump was not loaded");
+		return;
+	}
+	try
+	{
+		std::string safeTag;
+		if (tag)
+		{
+			for (const char* p = tag; *p && safeTag.size() < 24; ++p)
+			{
+				const unsigned char c = static_cast<unsigned char>(*p);
+				if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')
+					safeTag.push_back(static_cast<char>(c));
+			}
+		}
+		if (safeTag.empty())
+			safeTag = "diag";
+		std::wstring wtag(safeTag.begin(), safeTag.end());
+		const auto outPath = writer->dir / (L"dlssg_to_xefg_" + wtag + L"_" + std::to_wstring(writer->pid) + L".dmp");
+		HANDLE file = CreateFileW(outPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+		DWORD error{};
+		if (file == INVALID_HANDLE_VALUE)
+		{
+			error = GetLastError();
+		}
+		else
+		{
+			const BOOL ok = writer->write(GetCurrentProcess(), writer->pid, file, kMiniDumpType, nullptr, nullptr, nullptr);
+			if (!ok)
+				error = GetLastError();
+			CloseHandle(file);
+			if (!ok)
+				DeleteFileW(outPath.c_str());
+			else
+			{
+				Log::Error("Diagnostic minidump ({}) written next to the mod: {}", safeTag, outPath.filename().string());
+				return;
+			}
+		}
+		Log::Warn("Diagnostic minidump ({}) failed (win32 error 0x{:08X})", safeTag, static_cast<unsigned long>(error));
+	}
+	catch (...)
+	{
+	}
+}
 
 Log::DredWatchdog::DredWatchdog(ID3D12Device* device) noexcept
 {

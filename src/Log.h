@@ -16,6 +16,10 @@ namespace Log
 	// Opt-in lightweight crash minidump (.dmp via System32 dbghelp.dll on unhandled exception).
 	void SetCrashMiniDumpEnabled(bool enabled) noexcept;
 	bool CrashMiniDumpRequestedByEnvironment() noexcept;
+	// Re-arms the top-level exception filter ahead of any game crash handler (chaining back to it).
+	void ReinstallCrashFilter() noexcept;
+	// Opt-in diagnostic minidump for non-SEH failures (e.g. GPU TDR / DRED or in-flight hang watchdog).
+	void WriteDiagnosticMiniDump(const char* tag) noexcept;
 	const char* DeviceRemovedName(uint32_t hresult) noexcept;
 	// Opt-in DX12 DRED (Device Removed Extended Data): enables AutoBreadcrumbs + PageFault before D3D12CreateDevice.
 	bool EnableDred() noexcept;

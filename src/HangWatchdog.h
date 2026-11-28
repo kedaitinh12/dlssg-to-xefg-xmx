@@ -99,6 +99,7 @@ namespace HangWatchdog
 								lk.unlock();
 								Log::Warn("[HangWatchdog] No FG frame progress for {}s (stage='{}', frameSeq={})",
 									(now - last) / 1000ull, stage ? stage : "unknown", seq);
+								Log::WriteDiagnosticMiniDump("hang");
 								lk.lock();
 							}
 						}

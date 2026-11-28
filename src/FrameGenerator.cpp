@@ -1162,6 +1162,7 @@ bool FrameGenerator::CreateContext()
 	lastExecRoute = ActiveExecRoute::None;
 	currentExecRoute = ActiveExecRoute::None;
 	currentExecRouteReason = "";
+	Log::ReinstallCrashFilter();
 	return true;
 }
 

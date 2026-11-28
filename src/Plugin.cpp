@@ -873,8 +873,9 @@ namespace
 			api->SetBool(self, "CrashMiniDump", crashDump);
 			NotifySettingChanged(NoticeKind::LiveSaved, "Crash minidump");
 		}
-		HelpMarker("Off by default. Attempts to write a compact .dmp file next to the mod\n"
-				   "on unhandled crash using System32 dbghelp.dll (or set XEFG_CRASH_MINIDUMP=1).");
+		HelpMarker("Off by default. Writes a compact .dmp next to the mod on unhandled crash,\n"
+				   "DX12 TDR/DRED, or in-flight hang (or set XEFG_CRASH_MINIDUMP=1).\n"
+				   "For fastfails/external hangs that skip app filters, use Windows WER LocalDumps.");
 
 		bool forceDred = Plugin::options.forceDred;
 		{
