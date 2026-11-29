@@ -1,0 +1,101 @@
+name: Build RDNA 3 Offline Hybrid Benchmark
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [RDNA-3-WMMA-Hybrid-benchmark]
+
+permissions:
+  contents: read
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  build-rdna3-hybrid-bench-windows:
+    name: Windows x64 RDNA 3 Hybrid Benchmark
+    runs-on: windows-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Vulkan headers
+        id: vulkan
+        uses: ./.github/actions/vulkan-headers
+
+      - name: Stage Vulkan DP4a and CoopMat WMMA shaders
+        shell: pwsh
+        run: |
+          $vkOut = "stage_hybrid_bench/xefg_mfg_programs/vulkan"
+          $coopOut = "$vkOut/coopmat"
+          New-Item -ItemType Directory -Path $vkOut -Force | Out-Null
+          Copy-Item "third_party/xefg_mfg_programs/vulkan/*.spv" $vkOut
+          Copy-Item "third_party/xefg_mfg_programs/vulkan/programs.tsv" $vkOut
+          ./tools/BuildXeFgCoopMat.ps1 -Output $coopOut
+          $probeSrc = "src/vulkan/shaders/xefg_coopmat_probe.comp"
+          $probeSpv = "$coopOut/matc_probe_16x16x16.spv"
+          & "third_party/glslang/glslang.exe" -V --target-env vulkan1.3 -S comp -o $probeSpv $probeSrc
+          if ($LASTEXITCODE -ne 0) { throw "Failed to compile $probeSpv" }
+
+      - name: Build xefg_rdna3_hybrid_bench.exe
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "Visual Studio C++ tools not found" }
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+          $vkInc = "${{ steps.vulkan.outputs.include }}"
+          New-Item -ItemType Directory -Path obj\HybridBench -Force | Out-Null
+          cmd /c "`"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /DVK_NO_PROTOTYPES /I`"$vkInc`" tools\Rdna3HybridBench.cpp /Fe:stage_hybrid_bench\xefg_rdna3_hybrid_bench.exe /Fo:obj\HybridBench\Rdna3HybridBench.obj"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item tools\RunRdna3HybridBench.bat stage_hybrid_bench\RunRdna3HybridBench.bat
+
+      - name: Upload Windows RDNA 3 Hybrid Benchmark artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xefg-rdna3-hybrid-bench-windows
+          path: stage_hybrid_bench/
+          retention-days: 14
+
+  build-rdna3-hybrid-bench-linux:
+    name: Linux x64 RDNA 3 Hybrid Benchmark
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Vulkan headers
+        id: vulkan
+        uses: ./.github/actions/vulkan-headers
+
+      - name: Install glslang-tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y glslang-tools spirv-tools
+
+      - name: Stage Vulkan DP4a and CoopMat WMMA shaders
+        run: |
+          VK_OUT="stage_hybrid_bench_linux/xefg_mfg_programs/vulkan"
+          COOP_OUT="$VK_OUT/coopmat"
+          mkdir -p "$VK_OUT"
+          cp third_party/xefg_mfg_programs/vulkan/*.spv "$VK_OUT/"
+          cp third_party/xefg_mfg_programs/vulkan/programs.tsv "$VK_OUT/"
+          python3 tools/GenerateXeFgCoopMat.py --glslang glslangValidator --output "$COOP_OUT"
+          glslangValidator -V --target-env vulkan1.3 -S comp -o "$COOP_OUT/matc_probe_16x16x16.spv" src/vulkan/shaders/xefg_coopmat_probe.comp
+
+      - name: Build xefg_rdna3_hybrid_bench (Linux)
+        run: |
+          g++ -O2 -std=c++20 -Wall -Wextra -Wno-missing-field-initializers -DVK_NO_PROTOTYPES \
+            -I"${{ steps.vulkan.outputs.include }}" \
+            tools/Rdna3HybridBench.cpp -ldl -o stage_hybrid_bench_linux/xefg_rdna3_hybrid_bench
+          cp tools/RunRdna3HybridBench.sh stage_hybrid_bench_linux/RunRdna3HybridBench.sh
+          chmod +x stage_hybrid_bench_linux/xefg_rdna3_hybrid_bench stage_hybrid_bench_linux/RunRdna3HybridBench.sh
+
+      - name: Upload Linux RDNA 3 Hybrid Benchmark artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xefg-rdna3-hybrid-bench-linux
+          path: stage_hybrid_bench_linux/
+          retention-days: 14
