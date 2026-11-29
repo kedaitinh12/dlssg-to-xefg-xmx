@@ -13,12 +13,12 @@
 
 namespace EarlyLoader
 {
-	inline std::wstring CurrentExePathW()
+	inline std::wstring ModulePathW(HMODULE module)
 	{
 		std::wstring path(MAX_PATH, L'\0');
 		for (;;)
 		{
-			const DWORD len = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+			const DWORD len = GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
 			if (len == 0)
 				return {};
 			if (len < path.size())
@@ -30,6 +30,11 @@ namespace EarlyLoader
 				return {};
 			path.resize(path.size() * 2);
 		}
+	}
+
+	inline std::wstring CurrentExePathW()
+	{
+		return ModulePathW(nullptr);
 	}
 
 	inline bool IsCurrentProcessHelper()
@@ -48,6 +53,12 @@ namespace EarlyLoader
 		std::string out(static_cast<size_t>(len), '\0');
 		WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), out.data(), len, nullptr, nullptr);
 		return out;
+	}
+
+	// Converts a filesystem path to UTF-8 without calling path::string() (which throws on non-ANSI chars on MSVC).
+	inline std::string PathToUtf8(const std::filesystem::path& path)
+	{
+		return NarrowForCompare(path.wstring());
 	}
 
 	// The marker's pid is a running process of the marker's exe. A pid we may not open is taken as running (another

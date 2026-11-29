@@ -62,14 +62,36 @@ namespace EarlyLoader
 			return out;
 		}
 
-		inline bool EqualsIgnoreCaseAscii(std::string_view a, std::string_view b)
+		inline char LowerAsciiChar(char c) noexcept
+		{
+			return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+		}
+
+		inline bool EqualsIgnoreCaseAscii(std::string_view a, std::string_view b) noexcept
 		{
 			if (a.size() != b.size())
 				return false;
 			for (size_t i = 0; i < a.size(); ++i)
 			{
-				if (std::tolower(static_cast<unsigned char>(a[i])) !=
-					std::tolower(static_cast<unsigned char>(b[i])))
+				if (LowerAsciiChar(a[i]) != LowerAsciiChar(b[i]))
+					return false;
+			}
+			return true;
+		}
+
+		// Compares a std::filesystem::path's native character sequence against an ASCII string without
+		// calling path::string() (which throws std::system_error on MSVC for non-ANSI Unicode characters).
+		template <class CharT>
+		inline bool EqualsIgnoreCaseAsciiNative(std::basic_string_view<CharT> nativeStr, std::string_view ascii) noexcept
+		{
+			if (nativeStr.size() != ascii.size())
+				return false;
+			for (size_t i = 0; i < nativeStr.size(); ++i)
+			{
+				const auto ch = nativeStr[i];
+				if (ch < 0 || ch > 0x7F)
+					return false;
+				if (LowerAsciiChar(static_cast<char>(ch)) != LowerAsciiChar(ascii[i]))
 					return false;
 			}
 			return true;
@@ -107,7 +129,8 @@ namespace EarlyLoader
 
 		inline bool IsDllFile(const std::filesystem::path& path)
 		{
-			return EqualsIgnoreCaseAscii(path.extension().string(), ".dll");
+			const auto ext = path.extension().native();
+			return EqualsIgnoreCaseAsciiNative<std::filesystem::path::value_type>(ext, ".dll");
 		}
 	} // namespace detail
 
@@ -377,7 +400,7 @@ namespace EarlyLoader
 				}
 				else
 				{
-					if (detail::EqualsIgnoreCaseAscii(candidate.filename().string(), preferredFile) &&
+					if (detail::EqualsIgnoreCaseAsciiNative<std::filesystem::path::value_type>(candidate.filename().native(), preferredFile) &&
 						PeFileHasExport(candidate, kLegacyAsiExportName) &&
 						PeFileHasExport(candidate, kLegacyPluginExportName))
 					{
@@ -390,8 +413,8 @@ namespace EarlyLoader
 			std::sort(matches.begin(), matches.end(),
 				[&](const std::filesystem::path& a, const std::filesystem::path& b)
 				{
-					const bool aPref = detail::EqualsIgnoreCaseAscii(a.filename().string(), preferredFile);
-					const bool bPref = detail::EqualsIgnoreCaseAscii(b.filename().string(), preferredFile);
+					const bool aPref = detail::EqualsIgnoreCaseAsciiNative<std::filesystem::path::value_type>(a.filename().native(), preferredFile);
+					const bool bPref = detail::EqualsIgnoreCaseAsciiNative<std::filesystem::path::value_type>(b.filename().native(), preferredFile);
 					if (aPref != bPref)
 						return aPref;
 					std::error_code taEc, tbEc;
@@ -399,7 +422,7 @@ namespace EarlyLoader
 					const auto tb = std::filesystem::last_write_time(b, tbEc);
 					if (!taEc && !tbEc && ta != tb)
 						return ta > tb;
-					return a.string() < b.string();
+					return a.native() < b.native();
 				});
 
 			return matches;
@@ -452,13 +475,13 @@ namespace EarlyLoader
 					const auto tb = std::filesystem::last_write_time(b, tbEc);
 					if (!taEc && !tbEc && ta != tb)
 						return ta > tb;
-					const bool aDefault = detail::EqualsIgnoreCaseAscii(
-						a.parent_path().parent_path().filename().string(), "XeMFG XMX");
-					const bool bDefault = detail::EqualsIgnoreCaseAscii(
-						b.parent_path().parent_path().filename().string(), "XeMFG XMX");
+					const bool aDefault = detail::EqualsIgnoreCaseAsciiNative<std::filesystem::path::value_type>(
+						a.parent_path().parent_path().filename().native(), "XeMFG XMX");
+					const bool bDefault = detail::EqualsIgnoreCaseAsciiNative<std::filesystem::path::value_type>(
+						b.parent_path().parent_path().filename().native(), "XeMFG XMX");
 					if (aDefault != bDefault)
 						return aDefault;
-					return a.string() < b.string();
+					return a.native() < b.native();
 				});
 
 			result.path = allMatches.front();
@@ -492,7 +515,7 @@ namespace EarlyLoader
 					const auto tb = std::filesystem::last_write_time(b, tbEc);
 					if (!taEc && !tbEc && ta != tb)
 						return ta > tb;
-					return a.string() < b.string();
+					return a.native() < b.native();
 				});
 
 			result.path = legacyMatches.front();
@@ -579,40 +602,46 @@ namespace EarlyLoader
 		info.line.assign(line.data(), line.size());
 		while (!info.line.empty() && (info.line.back() == '\r' || info.line.back() == '\n'))
 			info.line.pop_back();
-		const auto field = [&](std::string_view key) -> std::string_view {
+		const std::string_view clean(info.line);
+		const auto findKey = [&](std::string_view key) -> size_t {
 			size_t at = 0;
-			while ((at = line.find(key, at)) != std::string_view::npos)
+			while ((at = clean.find(key, at)) != std::string_view::npos)
 			{
-				if (at == 0 || line[at - 1] == ' ')
-				{
-					const size_t begin = at + key.size();
-					const size_t end = line.find(' ', begin);
-					return line.substr(begin, end == std::string_view::npos ? std::string_view::npos : end - begin);
-				}
+				if (at == 0 || clean[at - 1] == ' ')
+					return at + key.size();
 				at += key.size();
 			}
-			return {};
+			return std::string_view::npos;
 		};
 
-		const std::string_view pid = field("pid=");
-		uint64_t value = 0;
-		bool digits = !pid.empty() && pid.size() <= 10;
-		for (const char c : pid)
+		if (const size_t pidBegin = findKey("pid="); pidBegin != std::string_view::npos)
 		{
-			if (c < '0' || c > '9')
+			const size_t pidEnd = clean.find(' ', pidBegin);
+			const std::string_view pid = clean.substr(pidBegin,
+				pidEnd == std::string_view::npos ? std::string_view::npos : pidEnd - pidBegin);
+			uint64_t value = 0;
+			bool digits = !pid.empty() && pid.size() <= 10;
+			for (const char c : pid)
 			{
-				digits = false;
-				break;
+				if (c < '0' || c > '9')
+				{
+					digits = false;
+					break;
+				}
+				value = value * 10u + static_cast<uint64_t>(c - '0');
 			}
-			value = value * 10u + static_cast<uint64_t>(c - '0');
+			if (digits && value <= 0xFFFFFFFFull)
+				info.pid = static_cast<uint32_t>(value);
 		}
-		if (digits && value <= 0xFFFFFFFFull)
-			info.pid = static_cast<uint32_t>(value);
 
-		const std::string_view exe = field("exe=");
-		info.exe.assign(exe.data(), exe.size());
-		while (!info.exe.empty() && (info.exe.back() == '\r' || info.exe.back() == '\n'))
-			info.exe.pop_back();
+		if (const size_t exeBegin = findKey("exe="); exeBegin != std::string_view::npos)
+		{
+			// Exe names may contain spaces (e.g. "My Game.exe"), so read through to " build=" or EOL.
+			const size_t buildMarker = clean.find(" build=", exeBegin);
+			const std::string_view exe = clean.substr(exeBegin,
+				buildMarker == std::string_view::npos ? std::string_view::npos : buildMarker - exeBegin);
+			info.exe.assign(exe.data(), exe.size());
+		}
 		return info;
 	}
 

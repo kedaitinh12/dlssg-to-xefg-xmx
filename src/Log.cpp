@@ -146,13 +146,14 @@ namespace
 
 	std::string NarrowModuleName(HMODULE mod) noexcept
 	{
-		wchar_t buf[MAX_PATH]{};
-		const DWORD len = GetModuleFileNameW(mod, buf, MAX_PATH);
-		if (len == 0 || len >= MAX_PATH)
-			return "<unknown>";
 		try
 		{
-			return std::filesystem::path(buf).filename().string();
+			const std::wstring wide = EarlyLoader::ModulePathW(mod);
+			if (wide.empty())
+				return "<unknown>";
+			const std::wstring_view fileName = EarlyLoader::detail::FileNameOf(wide);
+			std::string utf8 = EarlyLoader::NarrowForCompare(std::wstring(fileName));
+			return utf8.empty() ? "<unknown>" : utf8;
 		}
 		catch (...)
 		{
@@ -297,7 +298,7 @@ namespace
 			gPreviousSessionUnclean.store(!previousUnclean.empty(), std::memory_order_release);
 
 			const std::string exeName = NarrowModuleName(nullptr);
-			const std::string modName = ThisModulePath().filename().string();
+			const std::string modName = EarlyLoader::PathToUtf8(ThisModulePath().filename());
 			if (decision.takeMarker)
 			{
 				sessionMarkerPath = markerPath;
@@ -342,7 +343,7 @@ namespace
 				{
 					const auto* writer = gCrashDumpWriter.load(std::memory_order_acquire);
 					if (writer && writer->write)
-						WriteLineLocked(file, "info", std::format("Crash minidump enabled via env (target: {}, dbghelp: ready)", writer->path.filename().string()));
+						WriteLineLocked(file, "info", std::format("Crash minidump enabled via env (target: {}, dbghelp: ready)", EarlyLoader::PathToUtf8(writer->path.filename())));
 					else
 						WriteLineLocked(file, "warn", "Crash minidump enabled via env, but System32 dbghelp.dll MiniDumpWriteDump could not be loaded");
 				}

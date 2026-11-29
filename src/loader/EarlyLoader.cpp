@@ -23,9 +23,7 @@ namespace
 		GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
 			reinterpret_cast<LPCWSTR>(&LoaderModulePath), &module);
 
-		wchar_t path[MAX_PATH]{};
-		GetModuleFileNameW(module, path, MAX_PATH);
-		return path;
+		return EarlyLoader::ModulePathW(module);
 	}
 
 	std::mutex gLogMutex;
@@ -158,7 +156,7 @@ namespace
 			return;
 
 		const auto self = LoaderModulePath();
-		WriteLog("info", std::format("EarlyLoader starting from {}", self.string()));
+		WriteLog("info", std::format("EarlyLoader starting from {}", EarlyLoader::PathToUtf8(self)));
 
 		const auto optiRoot = self.parent_path().parent_path();
 		const auto iniPath = optiRoot / L"OptiScaler.ini";
@@ -184,25 +182,25 @@ namespace
 
 		if (selected.path.empty())
 		{
-			WriteLog("warn", std::format("No XeFG main DLL found under {}\\custom\\*\\dlssg", optiRoot.string()));
+			WriteLog("warn", std::format("No XeFG main DLL found under {}\\custom\\*\\dlssg", EarlyLoader::PathToUtf8(optiRoot)));
 			return;
 		}
 
 		if (selected.totalMatches > 1)
 		{
 			WriteLog("warn", std::format("Found {} matching XeFG DLLs under custom\\*\\dlssg; selected {} ({})",
-				selected.totalMatches, selected.path.string(), selected.reason));
+				selected.totalMatches, EarlyLoader::PathToUtf8(selected.path), selected.reason));
 		}
 		else
 		{
-			WriteLog("info", std::format("Selected main DLL {} ({})", selected.path.string(), selected.reason));
+			WriteLog("info", std::format("Selected main DLL {} ({})", EarlyLoader::PathToUtf8(selected.path), selected.reason));
 		}
 
 		HMODULE module = LoadLibraryW(selected.path.c_str());
 		if (!module)
 		{
 			WriteLog("error", std::format("LoadLibraryW failed for {} (error {})",
-				selected.path.string(), GetLastError()));
+				EarlyLoader::PathToUtf8(selected.path), GetLastError()));
 			FlushLogNextToDll(selected.path);
 			return;
 		}
@@ -211,7 +209,7 @@ namespace
 		if (const auto bootstrap = reinterpret_cast<BootstrapFn>(
 				GetProcAddress(module, EarlyLoader::kBootstrapExportName)))
 		{
-			WriteLog("info", std::format("Handing off early Vulkan bootstrap to {}", selected.path.string()));
+			WriteLog("info", std::format("Handing off early Vulkan bootstrap to {}", EarlyLoader::PathToUtf8(selected.path)));
 			FlushLogNextToDll(selected.path);
 			bootstrap("EarlyLoader.asi");
 			return;
@@ -222,14 +220,14 @@ namespace
 				GetProcAddress(module, EarlyLoader::kLegacyAsiExportName)))
 		{
 			WriteLog("warn", std::format("{} has no {}; falling back to legacy InitializeASI",
-				selected.path.string(), EarlyLoader::kBootstrapExportName));
+				EarlyLoader::PathToUtf8(selected.path), EarlyLoader::kBootstrapExportName));
 			FlushLogNextToDll(selected.path);
 			legacy();
 			return;
 		}
 
 		WriteLog("error", std::format("{} exports neither {} nor {}",
-			selected.path.string(), EarlyLoader::kBootstrapExportName, EarlyLoader::kLegacyAsiExportName));
+			EarlyLoader::PathToUtf8(selected.path), EarlyLoader::kBootstrapExportName, EarlyLoader::kLegacyAsiExportName));
 		FlushLogNextToDll(selected.path);
 	}
 

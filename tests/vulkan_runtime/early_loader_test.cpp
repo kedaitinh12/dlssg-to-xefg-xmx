@@ -238,6 +238,25 @@ namespace
 		assert(!SameExeName("HTGame.exe", "C:\\Windows\\System32\\svchost.exe")); // reused pid
 		assert(!SameExeName("", "HTGame.exe"));
 		assert(!SameExeName("HTGame.exe", ""));
+
+		// Exe names with spaces and non-ASCII UTF-8 characters
+		{
+			const auto spaced = EarlyLoader::ParseSessionMarker("pid=1 exe=My Game.exe build=Nov 30 2026 05:00:00");
+			assert(spaced.pid == 1);
+			assert(spaced.exe == "My Game.exe");
+			assert(SameExeName(spaced.exe, "C:\\Games\\My Game\\My Game.exe"));
+			assert(SameExeName(spaced.exe, "C:\\Games\\My Game\\my game.exe"));
+			assert(!SameExeName(spaced.exe, "C:\\Games\\My Game\\My.exe"));
+
+			const auto spacedNoBuild = EarlyLoader::ParseSessionMarker("pid=99 exe=My   Spaced  Game.exe\r\n");
+			assert(spacedNoBuild.pid == 99);
+			assert(spacedNoBuild.exe == "My   Spaced  Game.exe");
+
+			const auto utf8 = EarlyLoader::ParseSessionMarker("pid=77 exe=\xE9\xBB\x92\xE7\xA5\x9E\xE8\xA9\xB1 \xE6\x82\x9F\xE7\xA9\xBA.exe build=Nov 30 2026 05:00:00");
+			assert(utf8.pid == 77);
+			assert(utf8.exe == "\xE9\xBB\x92\xE7\xA5\x9E\xE8\xA9\xB1 \xE6\x82\x9F\xE7\xA9\xBA.exe");
+			assert(SameExeName(utf8.exe, "C:\\Games\\\xE9\xBB\x92\xE7\xA5\x9E\xE8\xA9\xB1 \xE6\x82\x9F\xE7\xA9\xBA.exe"));
+		}
 	}
 
 	void TestSessionDecision()
