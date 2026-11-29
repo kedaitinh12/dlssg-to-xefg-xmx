@@ -1,4 +1,5 @@
 #include "HudTierPass.h"
+#include "HudTierPolicy.h"
 #include "Log.h"
 #include "Util.h"
 #include "D3D12VulkanWmma.h"
