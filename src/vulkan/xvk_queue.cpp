@@ -92,6 +92,7 @@ HRESULT STDMETHODCALLTYPE Fence::QueryInterface(REFIID riid, void** out)
 
 UINT64 STDMETHODCALLTYPE Fence::GetCompletedValue()
 {
+    if (device_->abandoned()) return UINT64_MAX;
     uint64_t value = 0;
     device_->vk().vkGetSemaphoreCounterValue(device_->vkDevice(), semaphore_, &value);
     return value;
@@ -130,6 +131,7 @@ HRESULT STDMETHODCALLTYPE Fence::SetEventOnCompletion(UINT64 value, HANDLE event
 
 HRESULT STDMETHODCALLTYPE Fence::Signal(UINT64 value)
 {
+    if (device_->abandoned()) return S_OK;
     if (!ClaimSignal(value)) {
         static std::atomic<int> logged{0};
         if (logged++ < 20) Log("CPU Signal skipped: fence %p value %llu (completed %llu)", static_cast<void*>(this), value, GetCompletedValue());

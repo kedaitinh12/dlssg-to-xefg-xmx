@@ -691,6 +691,12 @@ void SwapChain::PresentThread()
             submit.signalSemaphoreInfoCount = 3;
             submit.pSignalSemaphoreInfos = signals;
             if (vk.vkQueueSubmit2(slot->queue, 1, &submit, frame.fence) != VK_SUCCESS) {
+                readValue = 0;
+                --presentTimelineValue_;
+                if (frame.fence) vk.vkDestroyFence(device, frame.fence, nullptr);
+                frame.fence = VK_NULL_HANDLE;
+                VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, VK_FENCE_CREATE_SIGNALED_BIT};
+                vk.vkCreateFence(device, &fenceInfo, nullptr, &frame.fence);
                 device_->Fault("present thread submit");
             } else {
                 VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
@@ -821,7 +827,14 @@ HRESULT SwapChain::CreateSwapchain(VkSwapchainKHR old)
     VkSwapchainKHR created = VK_NULL_HANDLE;
     const VkResult result = vk.vkCreateSwapchainKHR(device, &info, nullptr, &created);
     if (result != VK_SUCCESS) { Log("vkCreateSwapchainKHR %d", int(result)); return E_FAIL; }
-    if (old == swapchain_) DestroySwapchain();
+    if (old == swapchain_) {
+        // WaitThreadIdle() only waits on copy fences; vkQueuePresentKHR may still be waiting on renderDone_[i].
+        if (QueueSlot* presentSlot = device_->PresentSlot(); presentSlot && presentSlot->queue) {
+            std::lock_guard queueLock(presentSlot->mutex);
+            vk.vkQueueWaitIdle(presentSlot->queue);
+        }
+        DestroySwapchain();
+    }
     swapchain_ = created;
     latencyMode_ = lowLatency;
     lastPresentId_ = 0;
@@ -1024,6 +1037,7 @@ HRESULT STDMETHODCALLTYPE SwapChain::SetHDRMetaData(DXGI_HDR_METADATA_TYPE type,
     const auto& source = *static_cast<const DXGI_HDR_METADATA_HDR10*>(data);
     auto point = [](const UINT16 xy[2]) { return VkXYColorEXT{float(xy[0]) / 50000.0f, float(xy[1]) / 50000.0f}; };
     std::lock_guard lock(presentMutex_);
+    DrainPresents();
     hdr_ = {VK_STRUCTURE_TYPE_HDR_METADATA_EXT};
     hdr_.displayPrimaryRed = point(source.RedPrimary);
     hdr_.displayPrimaryGreen = point(source.GreenPrimary);
@@ -1042,6 +1056,7 @@ HRESULT STDMETHODCALLTYPE SwapChain::SetHDRMetaData(DXGI_HDR_METADATA_TYPE type,
 HRESULT STDMETHODCALLTYPE SwapChain::Present1(UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS*)
 {
     if (flags & DXGI_PRESENT_TEST) return S_OK;
+    if (FAILED(device_->GetDeviceRemovedReason())) return DXGI_ERROR_DEVICE_REMOVED;
     std::lock_guard lock(presentMutex_);
     const auto& vk = device_->vk();
     const VkDevice device = device_->vkDevice();
@@ -1052,9 +1067,22 @@ HRESULT STDMETHODCALLTYPE SwapChain::Present1(UINT sync, UINT flags, const DXGI_
     LARGE_INTEGER t0{}, t1{}, t2{}, t3{}, t4{};
     QueryPerformanceCounter(&t0);
     Frame& frame = frames_[presentCount_ % frames_.size()];
-    // Present1's waits are logged once when they pass kStallStepNs (they still wait).
-    for (bool logged = false; vk.vkWaitForFences(device, 1, &frame.fence, VK_TRUE, kStallStepNs) == VK_TIMEOUT;)
-        if (!std::exchange(logged, true)) Log("Present1: staging copy fence of present %llu still pending after 1 s", presentCount_ + 1);
+    // Bounded 5 s wait so a failed submit or hung GPU cannot wedge the game thread permanently in Present1.
+    constexpr int kPresentWaitSteps = 5;
+    for (int step = 0;; ++step) {
+        const VkResult waitRes = vk.vkWaitForFences(device, 1, &frame.fence, VK_TRUE, kStallStepNs);
+        if (waitRes == VK_SUCCESS) break;
+        if (waitRes != VK_TIMEOUT) {
+            device_->Fault("Present1: staging copy fence wait failed");
+            return DXGI_ERROR_DEVICE_REMOVED;
+        }
+        if (step == 0) Log("Present1: staging copy fence of present %llu still pending after 1 s", presentCount_ + 1);
+        if (step + 1 >= kPresentWaitSteps) {
+            Log("Present1: staging copy fence of present %llu timed out after %d s", presentCount_ + 1, kPresentWaitSteps);
+            device_->Fault("Present1: staging copy fence timeout");
+            return DXGI_ERROR_DEVICE_HUNG;
+        }
+    }
     QueryPerformanceCounter(&t1);
     const uint64_t presentValue = presentCount_ + 1;
     const uint32_t slot = uint32_t(presentCount_ % kStaged);
@@ -1081,8 +1109,20 @@ HRESULT STDMETHODCALLTYPE SwapChain::Present1(UINT sync, UINT flags, const DXGI_
     }
     if (readValue) {
         VkSemaphoreWaitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, nullptr, 0, 1, &presentTimeline_, &readValue};
-        for (bool logged = false; vk.vkWaitSemaphores(device, &wait, kStallStepNs) == VK_TIMEOUT;)
-            if (!std::exchange(logged, true)) Log("Present1: present copy %llu of slot %u still pending after 1 s", readValue, slot);
+        for (int step = 0;; ++step) {
+            const VkResult waitRes = vk.vkWaitSemaphores(device, &wait, kStallStepNs);
+            if (waitRes == VK_SUCCESS) break;
+            if (waitRes != VK_TIMEOUT) {
+                device_->Fault("Present1: presentTimeline wait failed");
+                return DXGI_ERROR_DEVICE_REMOVED;
+            }
+            if (step == 0) Log("Present1: present copy %llu of slot %u still pending after 1 s", readValue, slot);
+            if (step + 1 >= kPresentWaitSteps) {
+                Log("Present1: present copy %llu of slot %u timed out after %d s", readValue, slot, kPresentWaitSteps);
+                device_->Fault("Present1: presentTimeline timeout");
+                return DXGI_ERROR_DEVICE_HUNG;
+            }
+        }
     }
     vk.vkResetFences(device, 1, &frame.fence);
     QueryPerformanceCounter(&t2);
@@ -1107,7 +1147,13 @@ HRESULT STDMETHODCALLTYPE SwapChain::Present1(UINT sync, UINT flags, const DXGI_
 
     const VkSemaphoreSubmitInfo signal{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, nullptr, timeline_, presentValue, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
     HRESULT hr = queue_->SubmitStageCopy(frame.command, &signal, 1, frame.fence, nullptr);
-    if (FAILED(hr)) return hr;
+    if (FAILED(hr)) {
+        if (frame.fence) vk.vkDestroyFence(device, frame.fence, nullptr);
+        frame.fence = VK_NULL_HANDLE;
+        VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, VK_FENCE_CREATE_SIGNALED_BIT};
+        vk.vkCreateFence(device, &fenceInfo, nullptr, &frame.fence);
+        return hr;
+    }
     QueryPerformanceCounter(&t3);
     // The host's frame id: XeFG's own frame number (low 32 bits, from 0 per context) on the chain's base.
     const uint64_t frameId = tOutputFrame ? frameBase_ + (tOutputFrame & 0xFFFFFFFFull) : 0;
