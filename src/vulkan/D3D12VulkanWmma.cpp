@@ -2848,7 +2848,9 @@ bool InstallLocked(ID3D12Device* d3dDevice, std::string& reason) noexcept
 	const auto envLayerBenchInit = EnvString(L"XEFG_COOP_MATRIX_LAYER_BENCH");
 	const bool uiLayerBenchInit = Plugin::options.coopLayerBench.load(std::memory_order_relaxed);
 	const bool allowGpuBench = VulkanPolicy::ShouldEnableWmmaGpuBench(
-		EnvString(L"XEFG_WMMA_GPU_BENCH"), Plugin::options.gpuProfiler.load(std::memory_order_relaxed),
+		EnvString(L"XEFG_WMMA_GPU_BENCH"),
+		Plugin::options.wmmaGpuBench.load(std::memory_order_relaxed),
+		Plugin::options.gpuProfiler.load(std::memory_order_relaxed),
 		envLayerBenchInit, uiLayerBenchInit);
 	if (allowGpuBench && fams[chosenFamily].timestampValidBits > 0u)
 	{

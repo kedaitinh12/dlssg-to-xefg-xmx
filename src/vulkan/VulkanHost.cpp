@@ -833,6 +833,25 @@ namespace
 					[instance](const auto& entry) { return entry.first == instance; }),
 				s.instances.end());
 			s.ignoredInstances.erase(instance);
+			for (auto it = s.devices.begin(); it != s.devices.end(); )
+			{
+				if (it->second.instance == instance)
+				{
+					const VkDevice deadDev = it->first;
+					for (auto sit = s.swapchainDevices.begin(); sit != s.swapchainDevices.end(); )
+					{
+						if (sit->second == deadDev)
+							sit = s.swapchainDevices.erase(sit);
+						else
+							++sit;
+					}
+					it = s.devices.erase(it);
+				}
+				else
+				{
+					++it;
+				}
+			}
 			if (s.antiLagInstance == instance)
 			{
 				const VkDevice deadDev = s.antiLagDevice;
@@ -1754,10 +1773,11 @@ namespace
 			}
 			else
 			{
+				State& s = S();
+				std::shared_lock lifecycleLock(s.instanceLifecycleMutex);
 				VulkanHost::DeviceRecord record{};
 				bool foundDevice = false;
 				{
-					State& s = S();
 					std::lock_guard lock(s.mutex);
 					auto it = s.devices.find(device);
 					if (it == s.devices.end() && s.devices.size() == 1)
@@ -1765,7 +1785,14 @@ namespace
 					if (it != s.devices.end())
 					{
 						record = it->second;
-						foundDevice = true;
+						for (const auto& inst : s.instances)
+						{
+							if (inst.first == record.instance)
+							{
+								foundDevice = true;
+								break;
+							}
+						}
 					}
 				}
 				if (foundDevice && record.gipa && record.instance && record.physical)
@@ -1832,7 +1859,10 @@ namespace
 			State& s = S();
 			std::lock_guard lock(s.mutex);
 			if (s.swapchains.size() >= MaxSwapchains)
+			{
 				s.swapchains.clear();
+				s.swapchainDevices.clear();
+			}
 			s.swapchains[*swapchain] = info->presentMode;
 			s.swapchainDevices[*swapchain] = device;
 			const uint32_t hz = QueryDisplayRefreshHz();
@@ -2474,6 +2504,8 @@ namespace
 		}
 		else if (std::strcmp(pName, "vkCreateSwapchainKHR") == 0)
 		{
+			if (s.icdCreateSwapActive.load(std::memory_order_acquire))
+				return fn;
 			void* addr = reinterpret_cast<void*>(fn);
 			if (addr != s.rawCreateSwapchain &&
 				addr != reinterpret_cast<void*>(&HookCreateSwapchain) &&
@@ -2487,6 +2519,8 @@ namespace
 		}
 		else if (std::strcmp(pName, "vkDestroySwapchainKHR") == 0)
 		{
+			if (s.icdDestroySwapActive.load(std::memory_order_acquire))
+				return fn;
 			void* addr = reinterpret_cast<void*>(fn);
 			if (addr != s.rawDestroySwapchain &&
 				addr != reinterpret_cast<void*>(&HookDestroySwapchain) &&
@@ -2500,6 +2534,8 @@ namespace
 		}
 		else if (std::strcmp(pName, "vkQueuePresentKHR") == 0)
 		{
+			if (s.icdQueuePresentActive.load(std::memory_order_acquire))
+				return fn;
 			void* addr = reinterpret_cast<void*>(fn);
 			if (addr != s.rawQueuePresent &&
 				addr != reinterpret_cast<void*>(&HookQueuePresent) &&
@@ -2576,28 +2612,9 @@ namespace
 			return fail("Can't enable the vkCreateDevice hook", status);
 		}
 
-		PFN_vkGetInstanceProcAddr gipaTrampoline = nullptr;
-		if (MH_CreateHook(reinterpret_cast<void*>(gipa), reinterpret_cast<void*>(&HookGetInstanceProcAddr),
-				reinterpret_cast<void**>(&gipaTrampoline)) == MH_OK)
-		{
-			s.loaderGipa = gipaTrampoline;
-			if (MH_EnableHook(reinterpret_cast<void*>(gipa)) == MH_OK)
-			{
-				s.gipaHooked = true;
-			}
-			else
-			{
-				s.loaderGipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(gipa);
-				MH_RemoveHook(reinterpret_cast<void*>(gipa));
-				Log::Warn("Vulkan hooks: couldn't enable vkGetInstanceProcAddr hook, using loader detours only");
-			}
-		}
-		else
-		{
-			Log::Warn("Vulkan hooks: couldn't hook vkGetInstanceProcAddr, using loader detours only");
-		}
-
 		// Optional present/swapchain hooks for recorded-mode frame pacing (non-fatal if unavailable).
+		// Installed BEFORE enabling HookGetInstanceProcAddr so all s.raw* pointers are populated before
+		// any thread can enter HookGetInstanceProcAddr (zero init-order data race).
 		// Device-level Vulkan loader exports (vkCreateSwapchainKHR, vkDestroySwapchainKHR, vkQueuePresentKHR) are tiny
 		// dispatch stubs (mov rax, [rcx]; jmp [rax+off]). If OptiScaler/Detours already patched a stub (0xE9/0xEB/0xFF 0x25),
 		// layering MinHook over the detoured short stub can corrupt the trampoline and crash during swapchain creation.
@@ -2629,6 +2646,27 @@ namespace
 		tryHook(loader, "vkCreateSwapchainKHR", reinterpret_cast<void*>(&HookCreateSwapchain), &s.rawCreateSwapchain, s.createSwapchain, true);
 		tryHook(loader, "vkDestroySwapchainKHR", reinterpret_cast<void*>(&HookDestroySwapchain), &s.rawDestroySwapchain, s.destroySwapchain, true);
 		s.presentHooked.store(tryHook(loader, "vkQueuePresentKHR", reinterpret_cast<void*>(&HookQueuePresent), &s.rawQueuePresent, s.queuePresent, true), std::memory_order_relaxed);
+
+		PFN_vkGetInstanceProcAddr gipaTrampoline = nullptr;
+		if (MH_CreateHook(reinterpret_cast<void*>(gipa), reinterpret_cast<void*>(&HookGetInstanceProcAddr),
+				reinterpret_cast<void**>(&gipaTrampoline)) == MH_OK)
+		{
+			s.loaderGipa = gipaTrampoline;
+			if (MH_EnableHook(reinterpret_cast<void*>(gipa)) == MH_OK)
+			{
+				s.gipaHooked = true;
+			}
+			else
+			{
+				s.loaderGipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(gipa);
+				MH_RemoveHook(reinterpret_cast<void*>(gipa));
+				Log::Warn("Vulkan hooks: couldn't enable vkGetInstanceProcAddr hook, using loader detours only");
+			}
+		}
+		else
+		{
+			Log::Warn("Vulkan hooks: couldn't hook vkGetInstanceProcAddr, using loader detours only");
+		}
 
 		s.loaderHooked = true;
 		return true;

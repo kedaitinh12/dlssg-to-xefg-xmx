@@ -180,6 +180,7 @@ typedef enum VkScopeKHR
 typedef enum VkFormat
 {
 	VK_FORMAT_UNDEFINED = 0,
+	VK_FORMAT_R8_UNORM = 9,
 	VK_FORMAT_R8_UINT = 13,
 	VK_FORMAT_R8G8B8A8_UNORM = 37,
 	VK_FORMAT_R8G8B8A8_SRGB = 43,
@@ -187,12 +188,21 @@ typedef enum VkFormat
 	VK_FORMAT_B8G8R8A8_SRGB = 50,
 	VK_FORMAT_A2R10G10B10_UNORM_PACK32 = 58,
 	VK_FORMAT_A2B10G10R10_UNORM_PACK32 = 64,
+	VK_FORMAT_R16_UNORM = 70,
+	VK_FORMAT_R16_UINT = 74,
+	VK_FORMAT_R16_SFLOAT = 76,
+	VK_FORMAT_R16G16_UNORM = 77,
+	VK_FORMAT_R16G16_SNORM = 78,
 	VK_FORMAT_R16G16_SFLOAT = 83,
+	VK_FORMAT_R16G16B16A16_UNORM = 91,
 	VK_FORMAT_R16G16B16A16_SFLOAT = 97,
+	VK_FORMAT_R32_UINT = 98,
 	VK_FORMAT_R32_SFLOAT = 100,
 	VK_FORMAT_R32G32_SFLOAT = 103,
 	VK_FORMAT_R32G32B32A32_SFLOAT = 109,
 	VK_FORMAT_B10G11R11_UFLOAT_PACK32 = 122,
+	VK_FORMAT_D16_UNORM = 124,
+	VK_FORMAT_D32_SFLOAT = 126,
 } VkFormat;
 
 typedef enum VkImageLayout
@@ -283,6 +293,7 @@ typedef enum VkAccessFlagBits
 
 typedef enum VkPipelineStageFlagBits
 {
+	VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT = 0x00000001,
 	VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT = 0x00000800,
 	VK_PIPELINE_STAGE_TRANSFER_BIT = 0x00001000,
 	VK_PIPELINE_STAGE_HOST_BIT = 0x00004000,
@@ -762,7 +773,19 @@ typedef struct VkMemoryBarrier
 } VkMemoryBarrier;
 
 typedef struct VkBufferMemoryBarrier VkBufferMemoryBarrier;
-typedef struct VkImageMemoryBarrier VkImageMemoryBarrier;
+typedef struct VkImageMemoryBarrier
+{
+	VkStructureType sType;
+	const void* pNext;
+	VkAccessFlags srcAccessMask;
+	VkAccessFlags dstAccessMask;
+	VkImageLayout oldLayout;
+	VkImageLayout newLayout;
+	uint32_t srcQueueFamilyIndex;
+	uint32_t dstQueueFamilyIndex;
+	VkImage image;
+	VkImageSubresourceRange subresourceRange;
+} VkImageMemoryBarrier;
 typedef struct VkBufferMemoryBarrier2 VkBufferMemoryBarrier2;
 typedef struct VkImageMemoryBarrier2 VkImageMemoryBarrier2;
 
@@ -1377,3 +1400,256 @@ typedef struct VkFormatProperties
 } VkFormatProperties;
 
 typedef void(VKAPI_PTR* PFN_vkGetPhysicalDeviceFormatProperties)(VkPhysicalDevice, VkFormat, VkFormatProperties*);
+
+// D3D12VulkanWmma.cpp external Win32 interop, image, and timeline semaphore stubs
+VK_DEFINE_NON_DISPATCHABLE_HANDLE(VkSemaphore)
+
+typedef VkFlags VkImageCreateFlags;
+typedef VkFlags VkImageUsageFlags;
+typedef VkFlags VkSemaphoreCreateFlags;
+typedef VkFlags VkSemaphoreWaitFlags;
+typedef VkFlags VkSemaphoreImportFlags;
+typedef VkFlags VkExternalMemoryHandleTypeFlags;
+typedef VkFlags VkExternalSemaphoreHandleTypeFlags;
+typedef VkFlags VkCommandBufferResetFlags;
+
+typedef enum VkImageType
+{
+	VK_IMAGE_TYPE_1D = 0,
+	VK_IMAGE_TYPE_2D = 1,
+	VK_IMAGE_TYPE_3D = 2,
+} VkImageType;
+
+typedef enum VkSampleCountFlagBits
+{
+	VK_SAMPLE_COUNT_1_BIT = 0x00000001,
+} VkSampleCountFlagBits;
+
+typedef enum VkImageTiling
+{
+	VK_IMAGE_TILING_OPTIMAL = 0,
+	VK_IMAGE_TILING_LINEAR = 1,
+} VkImageTiling;
+
+typedef enum VkSemaphoreType
+{
+	VK_SEMAPHORE_TYPE_BINARY = 0,
+	VK_SEMAPHORE_TYPE_TIMELINE = 1,
+} VkSemaphoreType;
+
+typedef enum VkExternalMemoryHandleTypeFlagBits
+{
+	VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT = 0x00000002,
+	VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT = 0x00000008,
+	VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_HEAP_BIT = 0x00000020,
+	VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_RESOURCE_BIT = 0x00000040,
+} VkExternalMemoryHandleTypeFlagBits;
+
+typedef enum VkExternalSemaphoreHandleTypeFlagBits
+{
+	VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT = 0x00000002,
+	VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT = 0x00000008,
+} VkExternalSemaphoreHandleTypeFlagBits;
+
+enum
+{
+	VK_IMAGE_USAGE_TRANSFER_SRC_BIT = 0x00000001,
+	VK_IMAGE_USAGE_TRANSFER_DST_BIT = 0x00000002,
+	VK_IMAGE_USAGE_SAMPLED_BIT = 0x00000004,
+	VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT = 0x00000010,
+	VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT = 0x00000020,
+	VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT = 0x00000008,
+	VK_IMAGE_CREATE_EXTENDED_USAGE_BIT = 0x00000100,
+	VK_IMAGE_ASPECT_DEPTH_BIT = 0x00000002,
+	VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT = 0x00000001,
+	VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT = 0x00000002,
+	VK_SEMAPHORE_WAIT_ANY_BIT = 0x00000001,
+};
+
+#define VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME "VK_KHR_external_memory_win32"
+#define VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME "VK_KHR_external_semaphore_win32"
+
+static constexpr VkStructureType VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO = static_cast<VkStructureType>(9);
+static constexpr VkStructureType VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO = static_cast<VkStructureType>(14);
+static constexpr VkStructureType VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO = static_cast<VkStructureType>(1000127001);
+static constexpr VkStructureType VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO = static_cast<VkStructureType>(1000072001);
+static constexpr VkStructureType VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR = static_cast<VkStructureType>(1000073000);
+static constexpr VkStructureType VK_STRUCTURE_TYPE_MEMORY_WIN32_HANDLE_PROPERTIES_KHR = static_cast<VkStructureType>(1000073002);
+static constexpr VkStructureType VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_WIN32_HANDLE_INFO_KHR = static_cast<VkStructureType>(1000078000);
+static constexpr VkStructureType VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO = static_cast<VkStructureType>(1000207002);
+static constexpr VkStructureType VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO = static_cast<VkStructureType>(1000207004);
+static constexpr VkStructureType VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO = static_cast<VkStructureType>(1000314005);
+
+static constexpr VkPipelineStageFlags2 VK_PIPELINE_STAGE_2_NONE = 0;
+static constexpr VkPipelineStageFlags2 VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT = 0x00010000ULL;
+static constexpr VkPipelineStageFlags2 VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT = 0x00000800ULL;
+static constexpr VkPipelineStageFlags2 VK_PIPELINE_STAGE_2_COPY_BIT = 0x100000000ULL;
+static constexpr VkAccessFlags2 VK_ACCESS_2_NONE = 0;
+static constexpr VkAccessFlags2 VK_ACCESS_2_MEMORY_READ_BIT = 0x00008000ULL;
+static constexpr VkAccessFlags2 VK_ACCESS_2_MEMORY_WRITE_BIT = 0x00010000ULL;
+
+typedef struct VkExternalMemoryImageCreateInfo
+{
+	VkStructureType sType;
+	const void* pNext;
+	VkExternalMemoryHandleTypeFlags handleTypes;
+} VkExternalMemoryImageCreateInfo;
+
+typedef struct VkImageCreateInfo
+{
+	VkStructureType sType;
+	const void* pNext;
+	VkImageCreateFlags flags;
+	VkImageType imageType;
+	VkFormat format;
+	VkExtent3D extent;
+	uint32_t mipLevels;
+	uint32_t arrayLayers;
+	VkSampleCountFlagBits samples;
+	VkImageTiling tiling;
+	VkImageUsageFlags usage;
+	VkSharingMode sharingMode;
+	uint32_t queueFamilyIndexCount;
+	const uint32_t* pQueueFamilyIndices;
+	VkImageLayout initialLayout;
+} VkImageCreateInfo;
+
+typedef struct VkMemoryDedicatedAllocateInfo
+{
+	VkStructureType sType;
+	const void* pNext;
+	VkImage image;
+	VkBuffer buffer;
+} VkMemoryDedicatedAllocateInfo;
+
+typedef struct VkImportMemoryWin32HandleInfoKHR
+{
+	VkStructureType sType;
+	const void* pNext;
+	VkExternalMemoryHandleTypeFlagBits handleType;
+	void* handle;
+	const wchar_t* name;
+} VkImportMemoryWin32HandleInfoKHR;
+
+typedef struct VkMemoryWin32HandlePropertiesKHR
+{
+	VkStructureType sType;
+	void* pNext;
+	uint32_t memoryTypeBits;
+} VkMemoryWin32HandlePropertiesKHR;
+
+typedef struct VkSemaphoreTypeCreateInfo
+{
+	VkStructureType sType;
+	const void* pNext;
+	VkSemaphoreType semaphoreType;
+	uint64_t initialValue;
+} VkSemaphoreTypeCreateInfo;
+
+typedef struct VkSemaphoreCreateInfo
+{
+	VkStructureType sType;
+	const void* pNext;
+	VkSemaphoreCreateFlags flags;
+} VkSemaphoreCreateInfo;
+
+typedef struct VkImportSemaphoreWin32HandleInfoKHR
+{
+	VkStructureType sType;
+	const void* pNext;
+	VkSemaphore semaphore;
+	VkSemaphoreImportFlags flags;
+	VkExternalSemaphoreHandleTypeFlagBits handleType;
+	void* handle;
+	const wchar_t* name;
+} VkImportSemaphoreWin32HandleInfoKHR;
+
+typedef struct VkSemaphoreWaitInfo
+{
+	VkStructureType sType;
+	const void* pNext;
+	VkSemaphoreWaitFlags flags;
+	uint32_t semaphoreCount;
+	const VkSemaphore* pSemaphores;
+	const uint64_t* pValues;
+} VkSemaphoreWaitInfo;
+
+typedef struct VkSemaphoreSubmitInfo
+{
+	VkStructureType sType;
+	const void* pNext;
+	VkSemaphore semaphore;
+	uint64_t value;
+	VkPipelineStageFlags2 stageMask;
+	uint32_t deviceIndex;
+} VkSemaphoreSubmitInfo;
+
+typedef void(VKAPI_PTR* PFN_vkDestroyInstance)(VkInstance, const VkAllocationCallbacks*);
+typedef void(VKAPI_PTR* PFN_vkDestroyDevice)(VkDevice, const VkAllocationCallbacks*);
+typedef VkResult(VKAPI_PTR* PFN_vkDeviceWaitIdle)(VkDevice);
+typedef VkResult(VKAPI_PTR* PFN_vkQueueWaitIdle)(VkQueue);
+typedef VkResult(VKAPI_PTR* PFN_vkResetCommandBuffer)(VkCommandBuffer, VkCommandBufferResetFlags);
+typedef VkResult(VKAPI_PTR* PFN_vkCreateImage)(VkDevice, const VkImageCreateInfo*, const VkAllocationCallbacks*, VkImage*);
+typedef void(VKAPI_PTR* PFN_vkDestroyImage)(VkDevice, VkImage, const VkAllocationCallbacks*);
+typedef void(VKAPI_PTR* PFN_vkGetImageMemoryRequirements)(VkDevice, VkImage, VkMemoryRequirements*);
+typedef VkResult(VKAPI_PTR* PFN_vkBindImageMemory)(VkDevice, VkImage, VkDeviceMemory, VkDeviceSize);
+typedef VkResult(VKAPI_PTR* PFN_vkGetMemoryWin32HandlePropertiesKHR)(VkDevice, VkExternalMemoryHandleTypeFlagBits, void*, VkMemoryWin32HandlePropertiesKHR*);
+typedef VkResult(VKAPI_PTR* PFN_vkCreateSemaphore)(VkDevice, const VkSemaphoreCreateInfo*, const VkAllocationCallbacks*, VkSemaphore*);
+typedef void(VKAPI_PTR* PFN_vkDestroySemaphore)(VkDevice, VkSemaphore, const VkAllocationCallbacks*);
+typedef VkResult(VKAPI_PTR* PFN_vkImportSemaphoreWin32HandleKHR)(VkDevice, const VkImportSemaphoreWin32HandleInfoKHR*);
+typedef VkResult(VKAPI_PTR* PFN_vkWaitSemaphores)(VkDevice, const VkSemaphoreWaitInfo*, uint64_t);
+typedef VkResult(VKAPI_PTR* PFN_vkGetSemaphoreCounterValue)(VkDevice, VkSemaphore, uint64_t*);
+
+#define VK_QUEUE_FAMILY_IGNORED (~0U)
+#define VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME "VK_KHR_global_priority"
+#define VK_EXT_GLOBAL_PRIORITY_EXTENSION_NAME "VK_EXT_global_priority"
+
+static constexpr VkPipelineStageFlags2 VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT = 0x00001000ULL;
+
+static constexpr VkStructureType VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER = static_cast<VkStructureType>(45);
+static constexpr VkStructureType VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES = static_cast<VkStructureType>(49);
+static constexpr VkStructureType VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES = static_cast<VkStructureType>(1000225000);
+static constexpr VkStructureType VK_STRUCTURE_TYPE_DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_KHR = static_cast<VkStructureType>(1000174000);
+
+typedef enum VkQueueGlobalPriorityKHR
+{
+	VK_QUEUE_GLOBAL_PRIORITY_LOW_KHR = 128,
+	VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_KHR = 256,
+	VK_QUEUE_GLOBAL_PRIORITY_HIGH_KHR = 512,
+	VK_QUEUE_GLOBAL_PRIORITY_REALTIME_KHR = 1024,
+} VkQueueGlobalPriorityKHR;
+
+typedef struct VkDeviceQueueGlobalPriorityCreateInfoKHR
+{
+	VkStructureType sType;
+	const void* pNext;
+	VkQueueGlobalPriorityKHR globalPriority;
+} VkDeviceQueueGlobalPriorityCreateInfoKHR;
+
+typedef struct VkPhysicalDeviceSubgroupSizeControlProperties
+{
+	VkStructureType sType;
+	void* pNext;
+	uint32_t minSubgroupSize;
+	uint32_t maxSubgroupSize;
+	uint32_t maxComputeWorkgroupSubgroups;
+	VkShaderStageFlags requiredSubgroupSizeStages;
+} VkPhysicalDeviceSubgroupSizeControlProperties;
+
+typedef struct VkPhysicalDeviceVulkan11Features
+{
+	VkStructureType sType;
+	void* pNext;
+	VkBool32 storageBuffer16BitAccess;
+	VkBool32 uniformAndStorageBuffer16BitAccess;
+	VkBool32 storagePushConstant16;
+	VkBool32 storageInputOutput16;
+	VkBool32 multiview;
+	VkBool32 multiviewGeometryShader;
+	VkBool32 multiviewTessellationShader;
+	VkBool32 variablePointersStorageBuffer;
+	VkBool32 variablePointers;
+	VkBool32 protectedMemory;
+	VkBool32 samplerYcbcrConversion;
+	VkBool32 shaderDrawParameters;
+} VkPhysicalDeviceVulkan11Features;

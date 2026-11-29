@@ -1950,7 +1950,8 @@ namespace
 			return (n > 0 && n < std::size(buf)) ? std::wstring(buf, n) : std::wstring();
 		}();
 		const bool uiGpuProf = Plugin::options.gpuProfiler.load(std::memory_order_relaxed);
-		const bool coopBenchWanted = d.coopInstalled && VulkanPolicy::ShouldEnableWmmaGpuBench(sCoopBenchEnv, uiGpuProf);
+		const bool uiWmmaBench = Plugin::options.wmmaGpuBench.load(std::memory_order_relaxed);
+		const bool coopBenchWanted = d.coopInstalled && VulkanPolicy::ShouldEnableWmmaGpuBench(sCoopBenchEnv, uiWmmaBench, uiGpuProf);
 		const bool profWanted = (uiGpuProf || coopBenchWanted) &&
 			d.vkCreateQueryPool && d.vkCmdResetQueryPool && d.vkCmdWriteTimestamp && d.vkGetQueryPoolResults &&
 			d.timestampPeriodNs > 0.0f && d.timestampValidBits > 0u;

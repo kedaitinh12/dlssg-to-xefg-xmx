@@ -128,6 +128,7 @@ namespace
 
 	bool initialVkWmmaBridge = true;
 	int32_t initialWmmaQueueMode = 0;
+	bool initialWmmaGpuBench = false;
 	bool initialCoopLayerBench = false;
 	bool initialVkWmmaCaptured = false;
 
@@ -616,9 +617,11 @@ namespace
 			(Plugin::options.d3d12VulkanWmmaBridge.load(std::memory_order_relaxed) != initialVkWmmaBridge);
 		const bool queueRestartNeeded = initialVkWmmaCaptured &&
 			(Plugin::options.wmmaQueueMode.load(std::memory_order_relaxed) != initialWmmaQueueMode);
+		const bool gpuBenchRestartNeeded = initialVkWmmaCaptured &&
+			(Plugin::options.wmmaGpuBench.load(std::memory_order_relaxed) != initialWmmaGpuBench);
 		const bool layerBenchRestartNeeded = initialVkWmmaCaptured &&
 			(Plugin::options.coopLayerBench.load(std::memory_order_relaxed) != initialCoopLayerBench);
-		const bool gameRestartNeeded = bridgeRestartNeeded || queueRestartNeeded || layerBenchRestartNeeded;
+		const bool gameRestartNeeded = bridgeRestartNeeded || queueRestartNeeded || gpuBenchRestartNeeded || layerBenchRestartNeeded;
 		const bool showRestartGameNotice = gameRestartNeeded || lastNoticeKind == NoticeKind::RestartGame;
 		bool pcRestartNeeded = false;
 		{
@@ -641,7 +644,8 @@ namespace
 				? lastNoticeFeature
 				: (bridgeRestartNeeded ? std::string("Hardware WMMA acceleration (D3D12)")
 				   : (queueRestartNeeded ? std::string("WMMA GPU queue (D3D12)")
-				      : std::string("Per-layer AI timing (Benchmark)")));
+				      : (gpuBenchRestartNeeded ? std::string("WMMA GPU bench (log)")
+				         : std::string("Per-layer AI timing (Benchmark)"))));
 			Yellow(std::format("{}: click 'Save Settings' and restart the game to apply.", restartLabel).c_str());
 		}
 		if (pcRestartNeeded)
@@ -958,6 +962,25 @@ namespace
 		HelpMarker("Measures real GPU time per stage (Total / Interp / HUD) in Status above.\n"
 				   "Zero overhead when OFF (allocates no query heap or readback buffer).");
 
+		bool wmmaBench = Plugin::options.wmmaGpuBench;
+		{
+			ScopedDisable dis(!isVulkan && !vkWmmaBridge);
+			if (api->Checkbox("WMMA GPU bench (log)", &wmmaBench))
+			{
+				Plugin::options.wmmaGpuBench = wmmaBench;
+				api->SetBool(self, "WmmaGpuBench", wmmaBench);
+				NotifySettingChanged(isVulkan ? NoticeKind::LiveSaved : NoticeKind::RestartGame, "WMMA GPU bench (log)");
+			}
+		}
+		HelpMarker("For testing & A/B benchmarks (OFF by default; 0% overhead when OFF).\n"
+				   "Logs periodic GPU batch timing (exec_p50 / stall) to the log file.\n"
+				   "Applies live on Vulkan; on DX12->Vulkan WMMA click 'Save Settings' and restart.");
+		if (gpuBenchRestartNeeded)
+		{
+			api->SameLine();
+			Yellow("(Save Settings & restart game)");
+		}
+
 		bool layerBench = Plugin::options.coopLayerBench;
 		{
 			ScopedDisable dis(isVulkan || !vkWmmaBridge);
@@ -1142,7 +1165,7 @@ namespace
 				"NetworkPath", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VkAmdAntiLag",
 				"D3D12VulkanWmmaBridge", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "UiAlphaMode", "HudTierMode",
-				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "CoopLayerBench",
+				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 				"CoopRdna3RegMode"
 			};
 			for (const char* key : kAllKeys)
@@ -1184,6 +1207,7 @@ namespace
 			Plugin::options.hudSplitCompare = false;
 			Plugin::options.hudSplitPos = 0.5f;
 			Plugin::options.gpuProfiler = false;
+			Plugin::options.wmmaGpuBench = false;
 			Plugin::options.coopLayerBench = false;
 			Plugin::options.coopRdna3RegMode.store(0, std::memory_order_relaxed);
 			Plugin::options.debugLines = false;
@@ -1523,6 +1547,8 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	initialVkWmmaBridge = Plugin::options.d3d12VulkanWmmaBridge.load(std::memory_order_relaxed);
 	Plugin::options.wmmaQueueMode.store(std::clamp(api->GetInt(self, "D3D12VulkanWmmaQueue", 0), 0, 2), std::memory_order_relaxed);
 	initialWmmaQueueMode = Plugin::options.wmmaQueueMode.load(std::memory_order_relaxed);
+	Plugin::options.wmmaGpuBench = api->GetBool(self, "WmmaGpuBench", false);
+	initialWmmaGpuBench = Plugin::options.wmmaGpuBench.load(std::memory_order_relaxed);
 	Plugin::options.coopLayerBench = api->GetBool(self, "CoopLayerBench", false);
 	initialCoopLayerBench = Plugin::options.coopLayerBench.load(std::memory_order_relaxed);
 	Plugin::options.coopRdna3RegMode.store(std::clamp(api->GetInt(self, "CoopRdna3RegMode", 0), 0, 3), std::memory_order_relaxed);

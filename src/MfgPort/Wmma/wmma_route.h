@@ -1,7 +1,7 @@
 #pragma once
 // AMD model routes: scoped D3D12 dot4 on RDNA 2 and Vulkan cooperative matrices on RDNA 3/4.
 #include <d3d12.h>
-#ifdef _WIN32
+#if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 #include "../../XeFG.h"
 #endif
 #include <cstdint>
@@ -45,7 +45,7 @@ bool IsRdna4() noexcept;
 bool IsRdna2() noexcept;
 bool UsesD3D12Dot4Override() noexcept;
 bool Dot4SplitActive() noexcept;
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 using CreateComputePsoFn = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, const D3D12_COMPUTE_PIPELINE_STATE_DESC*, REFIID, void**);
 void OnCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID iid, void* stockPso, CreateComputePsoFn origCreate) noexcept;
 xefgd_result_t ExecuteDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& params,

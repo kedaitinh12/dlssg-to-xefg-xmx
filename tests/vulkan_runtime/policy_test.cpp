@@ -1552,15 +1552,16 @@ int main()
 		}
 	}
 
-	// ShouldEnableWmmaGpuBench: OFF by default; opt-in via env=1, menu GPU Profiler, or Per-layer AI timing
+	// ShouldEnableWmmaGpuBench: OFF by default; opt-in via env=1, WMMA GPU bench menu toggle, GPU Profiler, or Per-layer AI timing
 	{
 		using namespace VulkanPolicy;
-		CHECK(!ShouldEnableWmmaGpuBench(L"", false, L"", false));
-		CHECK(ShouldEnableWmmaGpuBench(L"", true, L"", false));
-		CHECK(ShouldEnableWmmaGpuBench(L"1", false, L"", false));
-		CHECK(!ShouldEnableWmmaGpuBench(L"0", true, L"", false));
-		CHECK(ShouldEnableWmmaGpuBench(L"", false, L"1", false));
-		CHECK(ShouldEnableWmmaGpuBench(L"", false, L"", true));
+		CHECK(!ShouldEnableWmmaGpuBench(L"", false, false, L"", false));
+		CHECK(ShouldEnableWmmaGpuBench(L"", true, false, L"", false));
+		CHECK(ShouldEnableWmmaGpuBench(L"", false, true, L"", false));
+		CHECK(ShouldEnableWmmaGpuBench(L"1", false, false, L"", false));
+		CHECK(!ShouldEnableWmmaGpuBench(L"0", true, true, L"", false));
+		CHECK(ShouldEnableWmmaGpuBench(L"", false, false, L"1", false));
+		CHECK(ShouldEnableWmmaGpuBench(L"", false, false, L"", true));
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

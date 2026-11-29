@@ -32,7 +32,7 @@ namespace HwFlipQueue
 		}
 	}
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 	namespace detail
 	{
 		using NTSTATUS = long;

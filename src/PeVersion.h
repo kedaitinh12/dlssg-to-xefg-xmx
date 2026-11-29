@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <string>
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 #include <Windows.h>
 #endif
 
@@ -68,7 +68,7 @@ namespace PeVersion
 			std::to_string(v.build) + "." + std::to_string(v.revision);
 	}
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 	// Queries VS_FIXEDFILEINFO FileVersion directly from an already-loaded HMODULE's RT_VERSION resource.
 	inline bool QueryModuleFileVersion(HMODULE module, FileVersion& out) noexcept
 	{

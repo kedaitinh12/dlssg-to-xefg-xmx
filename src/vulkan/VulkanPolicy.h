@@ -2139,7 +2139,7 @@ namespace VulkanPolicy
 	// Enabled when XEFG_WMMA_GPU_BENCH=1, when the menu GPU Profiler toggle is on, or when
 	// per-layer AI timing (XEFG_COOP_MATRIX_LAYER_BENCH / UI toggle) needs timestamp support.
 	inline bool ShouldEnableWmmaGpuBench(
-		std::wstring_view envGpuBench, bool uiGpuProfiler,
+		std::wstring_view envGpuBench, bool uiWmmaGpuBench, bool uiGpuProfiler = false,
 		std::wstring_view envLayerBench = {}, bool uiLayerBench = false) noexcept
 	{
 		if (ResolveCoopLayerBench(envLayerBench, uiLayerBench))
@@ -2148,6 +2148,6 @@ namespace VulkanPolicy
 			return false;
 		if (IsOnWord(envGpuBench))
 			return true;
-		return uiGpuProfiler;
+		return uiWmmaGpuBench || uiGpuProfiler;
 	}
 } // namespace VulkanPolicy

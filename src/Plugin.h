@@ -85,6 +85,8 @@ namespace Plugin
 		std::atomic_bool crashMiniDump = false;
 		// Debug per-stage GPU time profiler (not saved; 0% overhead when off)
 		std::atomic_bool gpuProfiler = false;
+		// Opt-in WMMA / CoopMat GPU batch timing benchmark log (OFF by default; 0% overhead when OFF).
+		std::atomic_bool wmmaGpuBench = false;
 		// Opt-in per-layer cooperative-matrix GPU timing in log (requires game restart; 0% overhead when off;
 		// overridden by XEFG_COOP_MATRIX_LAYER_BENCH)
 		std::atomic_bool coopLayerBench = false;

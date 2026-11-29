@@ -1,6 +1,14 @@
-// Minimal DXGI 1.4 stub for Linux syntax/regression checks (FrameGenerator.h & VulkanRuntime.cpp VRAM guard).
+// Minimal DXGI 1.4 stub for Linux syntax/regression checks (FrameGenerator.h, Log.cpp, VulkanRuntime.cpp).
 #pragma once
 #include "d3d12.h"
+
+#define DXGI_ERROR_INVALID_CALL ((HRESULT)0x887A0001L)
+#define DXGI_ERROR_NOT_FOUND ((HRESULT)0x887A0002L)
+#define DXGI_ERROR_DEVICE_REMOVED ((HRESULT)0x887A0005L)
+#define DXGI_ERROR_DEVICE_HUNG ((HRESULT)0x887A0006L)
+#define DXGI_ERROR_DEVICE_RESET ((HRESULT)0x887A0007L)
+#define DXGI_ERROR_WAS_STILL_DRAWING ((HRESULT)0x887A000AL)
+#define DXGI_ERROR_DRIVER_INTERNAL_ERROR ((HRESULT)0x887A0020L)
 
 enum DXGI_MEMORY_SEGMENT_GROUP
 {
@@ -16,8 +24,27 @@ struct DXGI_QUERY_VIDEO_MEMORY_INFO
 	UINT64 CurrentReservation;
 };
 
-struct IDXGIAdapter1 : IUnknown
+struct DXGI_ADAPTER_DESC1
 {
+	WCHAR Description[128];
+	UINT VendorId;
+	UINT DeviceId;
+	UINT SubSysId;
+	UINT Revision;
+	SIZE_T DedicatedVideoMemory;
+	SIZE_T DedicatedSystemMemory;
+	SIZE_T SharedSystemMemory;
+	LUID AdapterLuid;
+	UINT Flags;
+};
+
+struct IDXGIAdapter : IUnknown
+{
+};
+
+struct IDXGIAdapter1 : IDXGIAdapter
+{
+	virtual HRESULT GetDesc1(DXGI_ADAPTER_DESC1*) { return E_FAIL; }
 };
 
 struct IDXGIAdapter3 : IDXGIAdapter1
@@ -25,9 +52,16 @@ struct IDXGIAdapter3 : IDXGIAdapter1
 	virtual HRESULT QueryVideoMemoryInfo(UINT, DXGI_MEMORY_SEGMENT_GROUP, DXGI_QUERY_VIDEO_MEMORY_INFO*) { return E_FAIL; }
 };
 
-struct IDXGIFactory4 : IUnknown
+struct IDXGIFactory : IUnknown
 {
+	virtual HRESULT EnumAdapters(UINT, IDXGIAdapter**) { return E_FAIL; }
+};
+
+struct IDXGIFactory4 : IDXGIFactory
+{
+	virtual HRESULT EnumAdapters1(UINT, IDXGIAdapter1**) { return E_FAIL; }
 	virtual HRESULT EnumAdapterByLuid(LUID, REFIID, void**) { return E_FAIL; }
 };
 
+inline HRESULT CreateDXGIFactory(REFIID, void**) { return E_FAIL; }
 inline HRESULT CreateDXGIFactory1(REFIID, void**) { return E_FAIL; }

@@ -1,4 +1,4 @@
-// Just enough of the Win32 API to syntax check the Vulkan runtime's sources on Linux (tests/vulkan_runtime/check_syntax.sh).
+// Just enough of the Win32 API to syntax check the Windows-only sources on Linux (tests/vulkan_runtime/check_syntax.sh).
 // Nothing here runs, the declarations are the real ones' shapes.
 #pragma once
 #include <cstddef>
@@ -6,34 +6,54 @@
 #include <cwchar>
 
 #define WINAPI
+#define NTAPI
 #define CALLBACK
 #define APIENTRY
+#define STDMETHODCALLTYPE
 #define MAX_PATH 260
 #define CP_UTF8 65001
 #define __stdcall
 #define _M_X64 1
 
 #define VOID void
+using BYTE = uint8_t;
+using BOOLEAN = uint8_t;
 using DWORD = uint32_t;
+using DWORD64 = uint64_t;
 using BOOL = int;
+using INT = int;
 using UINT = unsigned int;
+using SHORT = int16_t;
+using USHORT = uint16_t;
 using WORD = uint16_t;
+using ULONG = uint32_t;
 using ULONGLONG = unsigned long long;
+using LONGLONG = long long;
 using LONG = long;
+using FLOAT = float;
+using WCHAR = wchar_t;
 using HANDLE = void*;
+using PVOID = void*;
 using LPVOID = void*;
 using LPCVOID = const void*;
 using SIZE_T = size_t;
+using ULONG_PTR = uintptr_t;
+using UINT_PTR = uintptr_t;
+using DWORD_PTR = uintptr_t;
 using LPCWSTR = const wchar_t*;
 using LPWSTR = wchar_t*;
 using LPCSTR = const char*;
 using LPSTR = char*;
 using HRESULT = int32_t;
+using NTSTATUS = int32_t;
 struct HINSTANCE__;
 using HMODULE = HINSTANCE__*;
 using HINSTANCE = HINSTANCE__*;
 struct HWND__;
 using HWND = HWND__*;
+struct HRSRC__;
+using HRSRC = HRSRC__*;
+using HGLOBAL = void*;
 using FARPROC = long long (*)();
 
 struct LUID
@@ -45,18 +65,26 @@ struct LUID
 #define TRUE 1
 #define FALSE 0
 #define S_OK ((HRESULT)0)
+#define S_FALSE ((HRESULT)1)
 #define E_FAIL ((HRESULT)0x80004005L)
 #define E_INVALIDARG ((HRESULT)0x80070057L)
 #define E_OUTOFMEMORY ((HRESULT)0x8007000EL)
+#define E_NOINTERFACE ((HRESULT)0x80004002L)
+#define E_NOTIMPL ((HRESULT)0x80004001L)
+#define E_POINTER ((HRESULT)0x80004003L)
 #define FAILED(hr) (((HRESULT)(hr)) < 0)
 #define SUCCEEDED(hr) (((HRESULT)(hr)) >= 0)
 
 #define LOAD_LIBRARY_AS_DATAFILE 0x00000002
 #define LOAD_LIBRARY_AS_IMAGE_RESOURCE 0x00000020
 #define LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE 0x00000040
+#define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800
 
+#define GET_MODULE_HANDLE_EX_FLAG_PIN 0x00000001
 #define GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT 0x00000002
 #define GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS 0x00000004
+
+#define MAKEINTRESOURCEW(i) ((LPCWSTR)((ULONG_PTR)((WORD)(i))))
 
 struct GUID
 {
@@ -71,18 +99,117 @@ using REFGUID = const GUID&;
 
 inline constexpr IID IID_Stub{};
 #define __uuidof(x) IID_Stub
-#define IID_PPV_ARGS(ppType) IID_Stub, reinterpret_cast<void**>(ppType)
+template <class T> inline void** XefgPpvArgs(T** pp) { return reinterpret_cast<void**>(pp); }
+inline void** XefgPpvArgs(void** pp) { return pp; }
+#define IID_PPV_ARGS(ppType) IID_Stub, XefgPpvArgs(ppType)
+
+#define EXCEPTION_MAXIMUM_PARAMETERS 15
+#define EXCEPTION_ACCESS_VIOLATION ((DWORD)0xC0000005L)
+#define EXCEPTION_ILLEGAL_INSTRUCTION ((DWORD)0xC000001DL)
+#define EXCEPTION_INT_DIVIDE_BY_ZERO ((DWORD)0xC0000094L)
+#define EXCEPTION_PRIV_INSTRUCTION ((DWORD)0xC0000096L)
+#define EXCEPTION_IN_PAGE_ERROR ((DWORD)0xC0000006L)
+#define EXCEPTION_STACK_OVERFLOW ((DWORD)0xC00000FDL)
+#define EXCEPTION_CONTINUE_EXECUTION (-1)
+#define EXCEPTION_CONTINUE_SEARCH 0
+#define EXCEPTION_EXECUTE_HANDLER 1
+
+struct EXCEPTION_RECORD
+{
+	DWORD ExceptionCode;
+	DWORD ExceptionFlags;
+	EXCEPTION_RECORD* ExceptionRecord;
+	PVOID ExceptionAddress;
+	DWORD NumberParameters;
+	ULONG_PTR ExceptionInformation[EXCEPTION_MAXIMUM_PARAMETERS];
+};
+
+struct CONTEXT
+{
+	DWORD64 Rip;
+	DWORD64 Rsp;
+	DWORD64 Rbp;
+	DWORD64 Rax;
+	DWORD64 Rbx;
+	DWORD64 Rcx;
+	DWORD64 Rdx;
+	DWORD64 Rsi;
+	DWORD64 Rdi;
+	DWORD64 R8;
+	DWORD64 R9;
+	DWORD64 R10;
+	DWORD64 R11;
+	DWORD64 R12;
+	DWORD64 R13;
+	DWORD64 R14;
+	DWORD64 R15;
+};
+
+struct EXCEPTION_POINTERS
+{
+	EXCEPTION_RECORD* ExceptionRecord;
+	CONTEXT* ContextRecord;
+};
+
+using LPTOP_LEVEL_EXCEPTION_FILTER = LONG(WINAPI*)(EXCEPTION_POINTERS*);
+using WAITORTIMERCALLBACK = void(CALLBACK*)(PVOID, BOOLEAN);
+
+#define INFINITE 0xFFFFFFFFu
+#define WAIT_OBJECT_0 0x00000000u
+#define WAIT_TIMEOUT 0x00000102u
+#define WT_EXECUTEONLYONCE 0x00000008u
+#define WT_EXECUTELONGFUNCTION 0x00000010u
+#define DUPLICATE_SAME_ACCESS 0x00000002u
+
+#define GENERIC_READ 0x80000000u
+#define GENERIC_WRITE 0x40000000u
+#define GENERIC_ALL 0x10000000u
+#define FILE_APPEND_DATA 0x0004u
+#define FILE_SHARE_READ 0x00000001u
+#define FILE_SHARE_WRITE 0x00000002u
+#define FILE_SHARE_DELETE 0x00000004u
+#define FILE_READ_ATTRIBUTES 0x0080u
+#define FILE_ATTRIBUTE_NORMAL 0x00000080u
+#define CREATE_ALWAYS 2u
+#define OPEN_EXISTING 3u
+#define OPEN_ALWAYS 4u
+#define INVALID_HANDLE_VALUE ((HANDLE)(intptr_t)-1)
+#define INVALID_HANDLE_VALUE_WAIT ((HANDLE)(intptr_t)-1)
+
+struct SECURITY_ATTRIBUTES
+{
+	DWORD nLength;
+	LPVOID lpSecurityDescriptor;
+	BOOL bInheritHandle;
+};
+
+struct RECT
+{
+	LONG left;
+	LONG top;
+	LONG right;
+	LONG bottom;
+};
 
 extern "C++"
 {
 	FARPROC GetProcAddress(HMODULE module, const char* name);
+	HMODULE GetModuleHandleA(LPCSTR name);
 	HMODULE GetModuleHandleW(LPCWSTR name);
 	BOOL GetModuleHandleExW(DWORD flags, LPCWSTR nameOrAddress, HMODULE* module);
+	HMODULE LoadLibraryA(LPCSTR name);
 	HMODULE LoadLibraryW(LPCWSTR name);
 	HMODULE LoadLibraryExW(LPCWSTR name, HANDLE file, DWORD flags);
+	BOOL FreeLibrary(HMODULE module);
 	DWORD GetModuleFileNameW(HMODULE module, wchar_t* path, DWORD size);
 	DWORD GetEnvironmentVariableW(LPCWSTR name, LPWSTR value, DWORD size);
+	DWORD GetEnvironmentVariableA(LPCSTR name, LPSTR value, DWORD size);
 	BOOL SetEnvironmentVariableW(LPCWSTR name, LPCWSTR value);
+	HRSRC FindResourceW(HMODULE hModule, LPCWSTR lpName, LPCWSTR lpType);
+	DWORD SizeofResource(HMODULE hModule, HRSRC hResInfo);
+	HGLOBAL LoadResource(HMODULE hModule, HRSRC hResInfo);
+	LPVOID LockResource(HGLOBAL hResData);
+	LPTOP_LEVEL_EXCEPTION_FILTER SetUnhandledExceptionFilter(LPTOP_LEVEL_EXCEPTION_FILTER lpTopLevelExceptionFilter);
 	#define ERROR_ALREADY_EXISTS 183L
 	struct SYSTEMTIME
 	{
@@ -122,7 +249,16 @@ extern "C++"
 		DWORD Type;
 	};
 	size_t VirtualQuery(const void* lpAddress, MEMORY_BASIC_INFORMATION* lpBuffer, size_t dwLength);
+	BOOL VirtualProtect(LPVOID lpAddress, SIZE_T dwSize, DWORD flNewProtect, DWORD* lpflOldProtect);
 	HANDLE CreateMutexW(void* lpMutexAttributes, BOOL bInitialOwner, LPCWSTR lpName);
+	HANDLE CreateEventW(void* lpEventAttributes, BOOL bManualReset, BOOL bInitialState, LPCWSTR lpName);
+	BOOL SetEvent(HANDLE hEvent);
+	BOOL ResetEvent(HANDLE hEvent);
+	BOOL RegisterWaitForSingleObject(HANDLE* phNewWaitObject, HANDLE hObject, WAITORTIMERCALLBACK Callback,
+		PVOID Context, ULONG dwMilliseconds, ULONG dwFlags);
+	BOOL UnregisterWaitEx(HANDLE WaitHandle, HANDLE CompletionEvent);
+	BOOL DuplicateHandle(HANDLE hSourceProcessHandle, HANDLE hSourceHandle, HANDLE hTargetProcessHandle,
+		HANDLE* lpTargetHandle, DWORD dwDesiredAccess, BOOL bInheritHandle, DWORD dwOptions);
 	union LARGE_INTEGER { int64_t QuadPart; };
 	BOOL QueryPerformanceCounter(LARGE_INTEGER* lpPerformanceCount);
 	BOOL QueryPerformanceFrequency(LARGE_INTEGER* lpFrequency);
@@ -137,12 +273,6 @@ extern "C++"
 	HANDLE OpenProcess(DWORD dwDesiredAccess, BOOL bInheritHandle, DWORD dwProcessId);
 	BOOL GetExitCodeProcess(HANDLE hProcess, DWORD* lpExitCode);
 	BOOL QueryFullProcessImageNameW(HANDLE hProcess, DWORD dwFlags, wchar_t* lpExeName, DWORD* lpdwSize);
-	#define FILE_SHARE_READ 0x00000001
-	#define FILE_SHARE_WRITE 0x00000002
-	#define FILE_SHARE_DELETE 0x00000004
-	#define FILE_READ_ATTRIBUTES 0x0080
-	#define OPEN_EXISTING 3
-	#define INVALID_HANDLE_VALUE ((HANDLE)(intptr_t)-1)
 	struct BY_HANDLE_FILE_INFORMATION
 	{
 		DWORD dwVolumeSerialNumber;
@@ -151,6 +281,8 @@ extern "C++"
 	};
 	HANDLE CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode,
 		void* lpSecurityAttributes, DWORD dwCreationDisposition, DWORD dwFlagsAndAttributes, HANDLE hTemplateFile);
+	BOOL WriteFile(HANDLE hFile, LPCVOID lpBuffer, DWORD nNumberOfBytesToWrite, DWORD* lpNumberOfBytesWritten, void* lpOverlapped);
+	BOOL DeleteFileW(LPCWSTR lpFileName);
 	BOOL GetFileInformationByHandle(HANDLE hFile, BY_HANDLE_FILE_INFORMATION* lpFileInformation);
 	void Sleep(DWORD dwMilliseconds);
 	inline void YieldProcessor() {}
@@ -158,6 +290,7 @@ extern "C++"
 	ULONGLONG GetTickCount64();
 	int WideCharToMultiByte(UINT codePage, DWORD flags, const wchar_t* wide, int wideCount, char* narrow, int narrowCount,
 		const char* defaultChar, BOOL* usedDefault);
+	int MultiByteToWideChar(UINT codePage, DWORD flags, const char* narrow, int narrowCount, wchar_t* wide, int wideCount);
 	#define ENUM_CURRENT_SETTINGS ((DWORD)-1)
 	struct DEVMODEW
 	{
@@ -177,10 +310,34 @@ extern "C++"
 	HMONITOR MonitorFromWindow(HWND hwnd, DWORD dwFlags);
 	BOOL GetMonitorInfoW(HMONITOR hMonitor, MONITORINFOEXW* lpmi);
 	BOOL EnumDisplaySettingsW(LPCWSTR lpszDeviceName, DWORD iModeNum, DEVMODEW* lpDevMode);
+
+	#define DISPLAY_DEVICE_ATTACHED_TO_DESKTOP 0x00000001u
+	struct DISPLAY_DEVICEW
+	{
+		DWORD cb;
+		WCHAR DeviceName[32];
+		WCHAR DeviceString[128];
+		DWORD StateFlags;
+		WCHAR DeviceID[128];
+		WCHAR DeviceKey[128];
+	};
+	using PDISPLAY_DEVICEW = DISPLAY_DEVICEW*;
+	BOOL EnumDisplayDevicesW(LPCWSTR lpDevice, DWORD iDevNum, PDISPLAY_DEVICEW lpDisplayDevice, DWORD dwFlags);
+	inline PVOID InterlockedExchangePointer(PVOID volatile* Target, PVOID Value)
+	{
+		PVOID prev = *Target;
+		*Target = Value;
+		return prev;
+	}
+	int _wcslwr_s(wchar_t* str, size_t numberOfElements);
+	template <size_t N> inline int _wcslwr_s(wchar_t (&str)[N]) { return _wcslwr_s(str, N); }
 	int _wcsicmp(const wchar_t* a, const wchar_t* b);
 
-	// std::filesystem::path::c_str() is wchar_t on Windows and char on the Linux this is checked on, these two let the
-	// sources' calls with a path's c_str() parse here. They are not Win32 functions
+	// std::filesystem::path::c_str() is wchar_t on Windows and char on the Linux this is checked on; these overloads let
+	// the sources' calls with a path's c_str() parse here. They are not Win32 functions.
 	int _wcsicmp(const char* a, const wchar_t* b);
 	HMODULE LoadLibraryW(const char* name);
+	HANDLE CreateFileW(const char* lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode,
+		void* lpSecurityAttributes, DWORD dwCreationDisposition, DWORD dwFlagsAndAttributes, HANDLE hTemplateFile);
+	BOOL DeleteFileW(const char* lpFileName);
 }
