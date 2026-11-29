@@ -736,6 +736,7 @@ public:
     void DeferDestroy(std::function<void()> destroy);
     void Collect();
     void Abandon() noexcept;
+    bool abandoned() const noexcept { return abandoned_.load(std::memory_order_acquire); }
     // vkprov.1 (DeviceDesc::recorded): the command buffer lists record into while a recording is open (null
     // otherwise), and the recording's bounds (xvk.h BeginRecording / EndRecording).
     bool recorded() const { return recorded_; }

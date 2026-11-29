@@ -430,13 +430,21 @@ void Device::Abandon() noexcept
         graves_.clear();
         hasGraves_.store(false, std::memory_order_release);
     }
+    std::vector<PendingWait> pending;
     {
         std::lock_guard lock(waitMutex_);
         stopping_ = true;
-        waits_.clear();
+        pending.swap(waits_);
     }
     waitChanged_.notify_all();
     waitDone_.notify_all();
+    // Match D3D12 device-removed semantics: signal every pending fence wait outside waitMutex_
+    // so threads blocked in WaitForSingleObject(..., INFINITE) do not hang on exit.
+    for (auto& w : pending) {
+        if (w.done) {
+            try { w.done(); } catch (...) {}
+        }
+    }
 }
 
 void Device::DeferDestroy(std::function<void()> destroy)
@@ -681,17 +689,29 @@ void Device::WaitAsync(VkSemaphore semaphore, uint64_t value, HANDLE event)
 
 void Device::WaitAsync(VkSemaphore semaphore, uint64_t value, std::function<void()> done)
 {
-    if (abandoned_.load(std::memory_order_acquire) || !semaphore) return;
+    if (!semaphore) return;
+    if (abandoned_.load(std::memory_order_acquire)) {
+        if (done) done();
+        return;
+    }
+    bool completeImmediately = false;
     {
         std::lock_guard lock(waitMutex_);
-        if (stopping_ || abandoned_.load(std::memory_order_acquire)) return;
-        LARGE_INTEGER now{};
-        QueryPerformanceCounter(&now);
-        waits_.push_back({semaphore, value, std::move(done), now.QuadPart, false});
-        if (wakeSemaphore_) {
-            VkSemaphoreSignalInfo signal{VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO, nullptr, wakeSemaphore_, ++wakeValue_};
-            vk_.vkSignalSemaphore(device_, &signal);
+        if (stopping_ || abandoned_.load(std::memory_order_acquire)) {
+            completeImmediately = true;
+        } else {
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            waits_.push_back({semaphore, value, std::move(done), now.QuadPart, false});
+            if (wakeSemaphore_) {
+                VkSemaphoreSignalInfo signal{VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO, nullptr, wakeSemaphore_, ++wakeValue_};
+                vk_.vkSignalSemaphore(device_, &signal);
+            }
         }
+    }
+    if (completeImmediately) {
+        if (done) done();
+        return;
     }
     waitChanged_.notify_all();
 }

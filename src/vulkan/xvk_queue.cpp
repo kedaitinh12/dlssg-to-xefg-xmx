@@ -99,6 +99,10 @@ UINT64 STDMETHODCALLTYPE Fence::GetCompletedValue()
 
 HRESULT STDMETHODCALLTYPE Fence::SetEventOnCompletion(UINT64 value, HANDLE event)
 {
+    if (device_->abandoned()) {
+        if (event) SetEvent(event);
+        return S_OK;
+    }
     if (GetCompletedValue() >= value) {
         if (event) SetEvent(event);
         return S_OK;
