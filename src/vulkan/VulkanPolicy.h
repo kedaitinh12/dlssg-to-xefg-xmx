@@ -85,21 +85,85 @@ namespace VulkanPolicy
 	// aspect (row major). DLSS-G gives near, far and the vertical field of view; without them it is 60 degrees, near 0.1
 	// and far 10000. Near and far swap for inverted depth, an infinite plane is taken to its limit
 	// Normalizes pre-swapped camera planes (near > far > 0) back to near < far.
-	// If the caller reported depthInverted == false while passing near > far, the buffer itself is reversed-Z,
-	// so depthInverted is promoted to true to preserve the reversed-Z projection.
-	constexpr bool NormalizeCameraPlanes(float& cameraNear, float& cameraFar, bool& depthInverted) noexcept
+	// When allowPromoteInverted is true and the caller reported depthInverted == false while passing near > far,
+	// depthInverted is promoted to true to preserve the reversed-Z projection; manual overrides pass false.
+	constexpr bool NormalizeCameraPlanes(float& cameraNear, float& cameraFar, bool& depthInverted,
+		bool allowPromoteInverted = true) noexcept
 	{
 		if (cameraNear > 0.0f && cameraFar > 0.0f && cameraNear > cameraFar)
 		{
 			const float tmp = cameraNear;
 			cameraNear = cameraFar;
 			cameraFar = tmp;
-			if (!depthInverted)
+			if (allowPromoteInverted && !depthInverted)
 				depthInverted = true;
 			return true;
 		}
 		return false;
 	}
+
+	// Hysteresis latch for inferred depth polarity (CameraViewToClip / camera planes vs DLSSG.DepthInverted).
+	// Prevents menu/loading frames with zero/identity matrices from flipping XEFGD_INIT_FLAG_INVERTED_DEPTH
+	// back and forth and causing repeated XeFG context recreations.
+	class DepthPolarityLatch
+	{
+	public:
+		static constexpr uint32_t kConfirmFrames = 8u;
+
+		constexpr void Reset() noexcept
+		{
+			latched_ = false;
+			latchedValue_ = false;
+			mismatchStreak_ = 0u;
+		}
+
+		constexpr bool Resolve(bool reportedInverted, bool allowInference, bool hasInferred, bool inferredInverted,
+			bool* newlyLatched = nullptr) noexcept
+		{
+			if (newlyLatched)
+				*newlyLatched = false;
+
+			if (!allowInference)
+			{
+				Reset();
+				return reportedInverted;
+			}
+
+			if (!hasInferred)
+			{
+				// Menu/loading frame without a valid projection matrix: hold any latched polarity instead of
+				// reverting to DLSSG.DepthInverted and triggering a context rebuild.
+				return latched_ ? latchedValue_ : reportedInverted;
+			}
+
+			const bool current = latched_ ? latchedValue_ : reportedInverted;
+			if (inferredInverted == current)
+			{
+				mismatchStreak_ = 0u;
+				return current;
+			}
+
+			if (++mismatchStreak_ >= kConfirmFrames)
+			{
+				latched_ = true;
+				latchedValue_ = inferredInverted;
+				mismatchStreak_ = 0u;
+				if (newlyLatched)
+					*newlyLatched = true;
+				return latchedValue_;
+			}
+
+			return current;
+		}
+
+		constexpr bool IsLatched() const noexcept { return latched_; }
+		constexpr bool LatchedValue() const noexcept { return latchedValue_; }
+
+	private:
+		bool latched_ = false;
+		bool latchedValue_ = false;
+		uint32_t mismatchStreak_ = 0u;
+	};
 
 	inline void Projection(float aspect, float cameraNear, float cameraFar, float verticalFov, bool depthInverted,
 		float out[16]) noexcept

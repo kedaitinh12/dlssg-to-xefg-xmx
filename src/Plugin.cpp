@@ -237,6 +237,11 @@ namespace
 			{
 				api->Text(std::format("GPU: {:.2f} ms total (Interp {:.2f} ms \xC2\xB7 HUD {:.2f} ms)",
 					current.totalGpuMs, current.interpGpuMs, current.hudGpuMs).c_str());
+				if (current.cadenceActive && current.baseFrameMs > 0.0f)
+				{
+					api->Text(std::format("Cadence: {:.2f} ms base ({:.1f} FPS, wait-filtered)",
+						current.baseFrameMs, current.baseFps).c_str());
+				}
 			}
 		}
 		else

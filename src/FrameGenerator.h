@@ -4,6 +4,7 @@
 #include "NGX.h"
 #include "XeFgEnabler.h"
 #include "XeFG.h"
+#include "CadenceDiagnostics.h"
 #include "HudTierPolicy.h"
 #include "HudTierPass.h"
 #include "vulkan/VulkanPolicy.h"
@@ -137,6 +138,7 @@ private:
 	ComPtr<ID3D12Device> device;
 	Log::DredWatchdog dredWatchdog;
 	Settings settings;
+	VulkanPolicy::DepthPolarityLatch depthPolarityLatch;
 	std::shared_ptr<Context> context;
 	bool createFailed = false; // retried when the settings change
 	bool portedModelInitFailed = false;
@@ -169,6 +171,8 @@ private:
 	uint32_t vramUsageMiB = 0;
 	uint32_t vramBudgetMiB = 0;
 	VulkanPolicy::VramDriftTracker vramDrift;
+	CadenceDiagnostics::Tracker cadenceTracker;
+	uint64_t lastDownstreamWaitNs = 0;
 
 	// Opt-in Per-Stage GPU Time Profiler (lazy-allocated ONLY when Plugin::options.gpuProfiler is enabled; 0% overhead when off)
 	struct GpuProfiler

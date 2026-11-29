@@ -50,6 +50,32 @@ layout(set = 0, binding = 3, std430) buffer CounterBuf {
 layout(set = 0, binding = 4, r8ui) uniform readonly uimage2D StaticCountHybrid;
 #endif
 
+// Reversible lifting YCoCg perceptual diff & static match (matches DX12 HudTierPass.cpp & HudTierPolicy.h).
+vec3 sanitizeRgb(vec3 c) {
+    float r = (isnan(c.r) || isinf(c.r) || c.r <= 0.0 || c.r >= 1e30) ? 0.0 : c.r;
+    float g = (isnan(c.g) || isinf(c.g) || c.g <= 0.0 || c.g >= 1e30) ? 0.0 : c.g;
+    float b = (isnan(c.b) || isinf(c.b) || c.b <= 0.0 || c.b >= 1e30) ? 0.0 : c.b;
+    return vec3(r, g, b);
+}
+
+vec3 rgbToYCoCg(vec3 c) {
+    float co = 0.5 * (c.r - c.b);
+    float t  = c.b + co;
+    float cg = 0.5 * (c.g - t);
+    float y  = t + cg;
+    return vec3(y, co, cg);
+}
+
+bool isYCoCgHudDiff(vec3 a, vec3 b) {
+    vec3 dy = abs(rgbToYCoCg(sanitizeRgb(a)) - rgbToYCoCg(sanitizeRgb(b)));
+    return (dy.x > Tolerance * 0.65) || (max(dy.y, dy.z) > Tolerance * 0.55);
+}
+
+bool isYCoCgStaticMatch(vec3 a, vec3 b) {
+    vec3 dy = abs(rgbToYCoCg(sanitizeRgb(a)) - rgbToYCoCg(sanitizeRgb(b)));
+    return (dy.x <= Tolerance) && (max(dy.y, dy.z) <= Tolerance * 0.55);
+}
+
 #if HUD_MODE == 0
 shared uint sGuardGroupCount;
 
@@ -61,8 +87,7 @@ void main() {
     uvec2 id = gl_GlobalInvocationID.xy * 4u;
     if (id.x < Width && id.y < Height) {
         ivec2 p = ivec2(id);
-        vec3 d = abs(imageLoad(TexA, p).rgb - imageLoad(TexB, p).rgb);
-        if (max(d.r, max(d.g, d.b)) > Tolerance) {
+        if (isYCoCgHudDiff(imageLoad(TexA, p).rgb, imageLoad(TexB, p).rgb)) {
             atomicAdd(sGuardGroupCount, 1u);
         }
     }
@@ -81,8 +106,7 @@ shared uint sDiffGroupCount;
 shared uint sTileHasAnyDiff;
 
 bool isHudDiff(ivec2 p) {
-    vec3 d = abs(imageLoad(TexA, p).rgb - imageLoad(TexB, p).rgb);
-    return max(d.r, max(d.g, d.b)) > Tolerance;
+    return isYCoCgHudDiff(imageLoad(TexA, p).rgb, imageLoad(TexB, p).rgb);
 }
 
 void main() {
@@ -153,13 +177,15 @@ void main() {
         ivec2 p = ivec2(id);
         uint count = 0u;
         if ((Flags & 1u) == 0u) {
-            vec3 d = abs(imageLoad(TexA, p).rgb - imageLoad(TexB, p).rgb);
-            bool unchanged = max(d.r, max(d.g, d.b)) <= Tolerance;
+            bool unchanged = isYCoCgStaticMatch(imageLoad(TexA, p).rgb, imageLoad(TexB, p).rgb);
             uint prev = imageLoad(StaticCountOut, p).r;
             count = unchanged ? min(prev + 1u, 8u) : 0u;
+            if (count != prev) {
+                imageStore(StaticCountOut, p, uvec4(count, 0u, 0u, 0u));
+            }
+        } else {
+            imageStore(StaticCountOut, p, uvec4(0u, 0u, 0u, 0u));
         }
-
-        imageStore(StaticCountOut, p, uvec4(count, 0u, 0u, 0u));
 
         if (count >= 4u && (id.x & 3u) == 0u && (id.y & 3u) == 0u) {
             atomicAdd(sStaticGroupCount, 1u);
@@ -193,8 +219,7 @@ shared uint sHybridGroupCount;
 shared uint sHybridHasAnyDiff;
 
 bool isHudDiffHybrid(ivec2 p) {
-    vec3 d = abs(imageLoad(TexA, p).rgb - imageLoad(TexB, p).rgb);
-    return max(d.r, max(d.g, d.b)) > Tolerance;
+    return isYCoCgHudDiff(imageLoad(TexA, p).rgb, imageLoad(TexB, p).rgb);
 }
 
 void main() {

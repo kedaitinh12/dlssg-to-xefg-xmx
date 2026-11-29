@@ -175,6 +175,9 @@ namespace Plugin
 		float totalGpuMs = 0.0f;       // smoothed total Evaluate GPU time (ms)
 		float interpGpuMs = 0.0f;      // smoothed XeFG interpolation GPU time (ms)
 		float hudGpuMs = 0.0f;         // smoothed HUD / Tone-Map Match GPU time (ms)
+		bool cadenceActive = false;    // true when downstream-wait-filtered base cadence has valid readings
+		float baseFrameMs = 0.0f;      // smoothed base-frame interval excluding downstream waits (ms)
+		float baseFps = 0.0f;          // smoothed base-frame rate derived from baseFrameMs
 	};
 
 	void Report(const Status& status);

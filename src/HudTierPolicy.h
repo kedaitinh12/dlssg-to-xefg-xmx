@@ -138,7 +138,7 @@ namespace HudTier
 		}
 
 		// Tracks the game's active HUDLess resource identity (pointer/handle, extent, format).
-		// Tolerates up to 4 rotating swapchain/ring-buffer pointers of the same extent/format, and resets
+		// Tolerates up to 8 rotating swapchain/ring-buffer pointers of the same extent/format, and resets
 		// the everHealthy_ latch whenever the game switches to a different HUDLess source (e.g. menu <-> gameplay).
 		// Returns true when an active everHealthy_ latch was reset by a source change (for rate-limited logging).
 		bool NotifyHudlessSource(uint64_t resourceId, uint32_t width, uint32_t height, uint32_t format) noexcept
@@ -156,6 +156,14 @@ namespace HudTier
 				healthyConfirmCount_ = 0u;
 				emptyStreak_ = 0u;
 				recentHudlessCount_ = 0u;
+				sameShapePointerResets_ = 0u;
+				ignorePointerIdentityForShape_ = false;
+			}
+			else if (ignorePointerIdentityForShape_)
+			{
+				// Game uses >8 rotating buffers or per-frame transient HUDLess allocations of the same extent/format:
+				// track by extent/format only to avoid repeated unlatching and log spam.
+				return false;
 			}
 
 			for (uint32_t i = 0u; i < recentHudlessCount_; ++i)
@@ -164,14 +172,24 @@ namespace HudTier
 					return resetEverHealthy;
 			}
 
-			if (everHealthy_ || recentHudlessCount_ >= kMaxTrackedHudlessRing)
+			if (everHealthy_)
 			{
 				// Brand-new resource pointer outside the established ring -> game switched HUDLess source.
-				resetEverHealthy = resetEverHealthy || everHealthy_;
+				resetEverHealthy = true;
 				everHealthy_ = false;
 				healthyConfirmCount_ = 0u;
 				emptyStreak_ = 0u;
 				recentHudlessCount_ = 0u;
+				if (++sameShapePointerResets_ >= kMaxSameShapePointerResets)
+					ignorePointerIdentityForShape_ = true;
+			}
+			else if (recentHudlessCount_ >= kMaxTrackedHudlessRing)
+			{
+				// Pre-latch rotating ring larger than kMaxTrackedHudlessRing of the same extent/format:
+				// evict the oldest pointer without wiping healthyConfirmCount_ so everHealthy_ can still latch.
+				for (uint32_t i = 1u; i < kMaxTrackedHudlessRing; ++i)
+					recentHudlessIds_[i - 1u] = recentHudlessIds_[i];
+				recentHudlessCount_ = kMaxTrackedHudlessRing - 1u;
 			}
 
 			recentHudlessIds_[recentHudlessCount_++] = resourceId;
@@ -391,6 +409,9 @@ namespace HudTier
 			if (in.mode == Mode::Tier1NativeOnly)
 			{
 				d.activeTier = ActiveTier::Interpolated;
+				// Keep the analyze-only diff guard running so transient broken/empty states (e.g. pause menus)
+				// can self-recover back to native Tier 1 once healthy gameplay frames return.
+				d.runHudDiffGuard = in.gpuComputeAvailable && in.hasGameHudless && in.hudlessStructurallyValid;
 				if (gpuMarkedBroken_)
 					d.reason = "tier1-only-hudless-broken";
 				else if (gpuMarkedEmpty_)
@@ -402,9 +423,12 @@ namespace HudTier
 
 			// On the D3D12->Vulkan WMMA bridge, Auto mode avoids escalating to post-HUD compute composite (Tier 2/3),
 			// which would silently disable hardware WMMA and fall back to slow DXIL. Explicit Tier 2/3 modes still work.
+			// Keep the analyze-only diff guard active (never triggers composite / never disables WMMA) so transient
+			// broken/empty states (e.g. early pause menu) can recover back to Tier 1 native HUDLess.
 			if (in.mode == Mode::Auto && in.preferNativeForWmma)
 			{
 				d.activeTier = ActiveTier::Interpolated;
+				d.runHudDiffGuard = in.gpuComputeAvailable && in.hasGameHudless && in.hudlessStructurallyValid;
 				d.reason = "wmma-auto-keep-hw-route";
 				return d;
 			}
@@ -474,9 +498,12 @@ namespace HudTier
 		bool hasDiffSample_ = false;
 		bool hasStaticSample_ = false;
 
-		static constexpr uint32_t kMaxTrackedHudlessRing = 4u;
+		static constexpr uint32_t kMaxTrackedHudlessRing = 8u;
+		static constexpr uint32_t kMaxSameShapePointerResets = 3u;
 		uint64_t recentHudlessIds_[kMaxTrackedHudlessRing]{};
 		uint32_t recentHudlessCount_ = 0u;
+		uint32_t sameShapePointerResets_ = 0u;
+		bool ignorePointerIdentityForShape_ = false;
 		uint32_t lastHudlessW_ = 0u;
 		uint32_t lastHudlessH_ = 0u;
 		uint32_t lastHudlessFmt_ = 0u;
@@ -486,9 +513,45 @@ namespace HudTier
 			for (uint32_t i = 0u; i < kMaxTrackedHudlessRing; ++i)
 				recentHudlessIds_[i] = 0u;
 			recentHudlessCount_ = 0u;
+			sameShapePointerResets_ = 0u;
+			ignorePointerIdentityForShape_ = false;
 			lastHudlessW_ = 0u;
 			lastHudlessH_ = 0u;
 			lastHudlessFmt_ = 0u;
 		}
 	};
+
+	// CPU reference matching HudTierPass.cpp HLSL YCoCg perceptual diff and static match rules.
+	inline float SanitizeChannel(float v) noexcept
+	{
+		return (v == v && v > 0.0f && v < 1e30f) ? v : 0.0f;
+	}
+
+	inline bool IsYCoCgHudDiff(float rA, float gA, float bA, float rB, float gB, float bB, float tolerance) noexcept
+	{
+		const float srA = SanitizeChannel(rA), sgA = SanitizeChannel(gA), sbA = SanitizeChannel(bA);
+		const float srB = SanitizeChannel(rB), sgB = SanitizeChannel(gB), sbB = SanitizeChannel(bB);
+		const float coA = 0.5f * (srA - sbA), tA = sbA + coA, cgA = 0.5f * (sgA - tA), yA = tA + cgA;
+		const float coB = 0.5f * (srB - sbB), tB = sbB + coB, cgB = 0.5f * (sgB - tB), yB = tB + cgB;
+		const float dY = (yA > yB) ? (yA - yB) : (yB - yA);
+		const float dCo = (coA > coB) ? (coA - coB) : (coB - coA);
+		const float dCg = (cgA > cgB) ? (cgA - cgB) : (cgB - cgA);
+		const float dChroma = (dCo > dCg) ? dCo : dCg;
+		// Chroma weight 0.55 preserves single-channel R/B sensitivity (~1.10*tol, matching prior 1.15*tol RGB gate).
+		return (dY > tolerance * 0.65f) || (dChroma > tolerance * 0.55f);
+	}
+
+	inline bool IsYCoCgStaticMatch(float rA, float gA, float bA, float rB, float gB, float bB, float tolerance) noexcept
+	{
+		const float srA = SanitizeChannel(rA), sgA = SanitizeChannel(gA), sbA = SanitizeChannel(bA);
+		const float srB = SanitizeChannel(rB), sgB = SanitizeChannel(gB), sbB = SanitizeChannel(bB);
+		const float coA = 0.5f * (srA - sbA), tA = sbA + coA, cgA = 0.5f * (sgA - tA), yA = tA + cgA;
+		const float coB = 0.5f * (srB - sbB), tB = sbB + coB, cgB = 0.5f * (sgB - tB), yB = tB + cgB;
+		const float dY = (yA > yB) ? (yA - yB) : (yB - yA);
+		const float dCo = (coA > coB) ? (coA - coB) : (coB - coA);
+		const float dCg = (cgA > cgB) ? (cgA - cgB) : (cgB - cgA);
+		const float dChroma = (dCo > dCg) ? dCo : dCg;
+		// Keep single-channel R/B static-match threshold tight (~1.10*tol) instead of 2.0*tol.
+		return (dY <= tolerance) && (dChroma <= tolerance * 0.55f);
+	}
 } // namespace HudTier

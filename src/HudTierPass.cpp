@@ -82,23 +82,26 @@ RWStructuredBuffer<uint> Counter : register(u1);
 float3 SanitizeRgb(float3 c)
 {
     return float3(
-        IsFiniteF(c.r) ? max(c.r, 0.0f) : 0.0f,
-        IsFiniteF(c.g) ? max(c.g, 0.0f) : 0.0f,
-        IsFiniteF(c.b) ? max(c.b, 0.0f) : 0.0f);
+        (IsFiniteF(c.r) && c.r > 0.0f && c.r < 1e30f) ? c.r : 0.0f,
+        (IsFiniteF(c.g) && c.g > 0.0f && c.g < 1e30f) ? c.g : 0.0f,
+        (IsFiniteF(c.b) && c.b > 0.0f && c.b < 1e30f) ? c.b : 0.0f);
 }
 
-float Rec709Luma(float3 c)
+float3 RgbToYCoCg(float3 c)
 {
-    return dot(c, float3(0.2126f, 0.7152f, 0.0722f));
+    float co = 0.5f * (c.r - c.b);
+    float t  = c.b + co;
+    float cg = 0.5f * (c.g - t);
+    float y  = t + cg;
+    return float3(y, co, cg);
 }
 
 bool IsHudDiffPair(float3 a, float3 b)
 {
-    float3 sa = SanitizeRgb(a);
-    float3 sb = SanitizeRgb(b);
-    float3 d = abs(sa - sb);
-    float lumaD = abs(Rec709Luma(sa) - Rec709Luma(sb));
-    return (lumaD > Tolerance * 0.65f) || (max(d.r, max(d.g, d.b)) > Tolerance * 1.15f);
+    float3 ya = RgbToYCoCg(SanitizeRgb(a));
+    float3 yb = RgbToYCoCg(SanitizeRgb(b));
+    float3 dy = abs(ya - yb);
+    return (dy.x > Tolerance * 0.65f) || (max(dy.y, dy.z) > Tolerance * 0.55f);
 }
 
 // Tier 1 Guard: analyze-only 1/16 strided pixel sampling (id.xy * 4 -> 16x fewer thread groups, identical sampled pixels)
@@ -262,15 +265,27 @@ void StaticHudUpdateCS(uint3 id : SV_DispatchThreadID, uint gidx : SV_GroupIndex
         {
             float3 cA = CurrReal[int2(id.xy)].rgb;
             float3 cB = PrevReal[int2(id.xy)].rgb;
-            cA = float3(IsFiniteF(cA.r) ? max(cA.r, 0.0f) : 0.0f, IsFiniteF(cA.g) ? max(cA.g, 0.0f) : 0.0f, IsFiniteF(cA.b) ? max(cA.b, 0.0f) : 0.0f);
-            cB = float3(IsFiniteF(cB.r) ? max(cB.r, 0.0f) : 0.0f, IsFiniteF(cB.g) ? max(cB.g, 0.0f) : 0.0f, IsFiniteF(cB.b) ? max(cB.b, 0.0f) : 0.0f);
-            float3 d = abs(cA - cB);
-            bool unchanged = max(d.r, max(d.g, d.b)) <= Tolerance;
+            cA = float3((IsFiniteF(cA.r) && cA.r > 0.0f && cA.r < 1e30f) ? cA.r : 0.0f, (IsFiniteF(cA.g) && cA.g > 0.0f && cA.g < 1e30f) ? cA.g : 0.0f, (IsFiniteF(cA.b) && cA.b > 0.0f && cA.b < 1e30f) ? cA.b : 0.0f);
+            cB = float3((IsFiniteF(cB.r) && cB.r > 0.0f && cB.r < 1e30f) ? cB.r : 0.0f, (IsFiniteF(cB.g) && cB.g > 0.0f && cB.g < 1e30f) ? cB.g : 0.0f, (IsFiniteF(cB.b) && cB.b > 0.0f && cB.b < 1e30f) ? cB.b : 0.0f);
+            float coA = 0.5f * (cA.r - cA.b);
+            float tA  = cA.b + coA;
+            float cgA = 0.5f * (cA.g - tA);
+            float yA  = tA + cgA;
+            float coB = 0.5f * (cB.r - cB.b);
+            float tB  = cB.b + coB;
+            float cgB = 0.5f * (cB.g - tB);
+            float yB  = tB + cgB;
+            float3 dy = abs(float3(yA - yB, coA - coB, cgA - cgB));
+            bool unchanged = (dy.x <= Tolerance) && (max(dy.y, dy.z) <= Tolerance * 0.55f);
             uint prev = StaticCount[id.xy];
             count = unchanged ? min(prev + 1u, 8u) : 0u;
+            if (count != prev)
+                StaticCount[id.xy] = count;
         }
-
-        StaticCount[id.xy] = count;
+        else
+        {
+            StaticCount[id.xy] = 0u;
+        }
 
         // Count 1/16 sampled pixels that reached the static-HUD threshold (>= 4 consecutive real frames).
         if ((Flags & 2u) != 0u && count >= 4u && (id.x & 3u) == 0u && (id.y & 3u) == 0u)
@@ -352,18 +367,26 @@ RWStructuredBuffer<uint> Counter : register(u1);
 float3 SanitizeHybridRgb(float3 c)
 {
     return float3(
-        IsFiniteF(c.r) ? max(c.r, 0.0f) : 0.0f,
-        IsFiniteF(c.g) ? max(c.g, 0.0f) : 0.0f,
-        IsFiniteF(c.b) ? max(c.b, 0.0f) : 0.0f);
+        (IsFiniteF(c.r) && c.r > 0.0f && c.r < 1e30f) ? c.r : 0.0f,
+        (IsFiniteF(c.g) && c.g > 0.0f && c.g < 1e30f) ? c.g : 0.0f,
+        (IsFiniteF(c.b) && c.b > 0.0f && c.b < 1e30f) ? c.b : 0.0f);
+}
+
+float3 RgbToYCoCgHybrid(float3 c)
+{
+    float co = 0.5f * (c.r - c.b);
+    float t  = c.b + co;
+    float cg = 0.5f * (c.g - t);
+    float y  = t + cg;
+    return float3(y, co, cg);
 }
 
 bool IsHudDiffHybrid(int2 p)
 {
-    float3 a = SanitizeHybridRgb(TexA[p].rgb);
-    float3 b = SanitizeHybridRgb(TexB[p].rgb);
-    float3 d = abs(a - b);
-    float lumaD = abs(dot(a, float3(0.2126f, 0.7152f, 0.0722f)) - dot(b, float3(0.2126f, 0.7152f, 0.0722f)));
-    return (lumaD > Tolerance * 0.65f) || (max(d.r, max(d.g, d.b)) > Tolerance * 1.15f);
+    float3 ya = RgbToYCoCgHybrid(SanitizeHybridRgb(TexA[p].rgb));
+    float3 yb = RgbToYCoCgHybrid(SanitizeHybridRgb(TexB[p].rgb));
+    float3 dy = abs(ya - yb);
+    return (dy.x > Tolerance * 0.65f) || (max(dy.y, dy.z) > Tolerance * 0.55f);
 }
 
 // 10x10 shared tile for 8x8 group + 1-pixel halo (5.76x fewer TexA/TexB VRAM reads)

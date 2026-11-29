@@ -1,6 +1,8 @@
+#include "CadenceDiagnostics.h"
 #include "HudTierPolicy.h"
 
 #include <cstdio>
+#include <string_view>
 
 namespace
 {
@@ -366,6 +368,142 @@ int main()
 		CHECK(!sm.IsGpuMarkedBroken());
 		CHECK(!sm.ShouldRunDiffGuard(12));
 		CHECK(sm.ShouldRunDiffGuard(16));
+	}
+
+	// 13. YCoCg HUD diff & static match helpers (luma, opponent chroma, NaN/negative sanitization).
+	{
+		CHECK(!IsYCoCgHudDiff(0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.08f));
+		CHECK(IsYCoCgStaticMatch(0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.02f));
+
+		// Pure luminance jump (> 0.65 * tol = 0.052) -> HUD diff.
+		CHECK(IsYCoCgHudDiff(0.50f, 0.50f, 0.50f, 0.56f, 0.56f, 0.56f, 0.08f));
+		CHECK(!IsYCoCgHudDiff(0.50f, 0.50f, 0.50f, 0.54f, 0.54f, 0.54f, 0.08f));
+
+		// Isoluminant red vs cyan HUD marker (same Y, strong Co delta) -> detected by chroma gate (> 0.55 * tol).
+		CHECK(IsYCoCgHudDiff(0.70f, 0.40f, 0.30f, 0.30f, 0.40f, 0.70f, 0.08f));
+		CHECK(!IsYCoCgStaticMatch(0.70f, 0.40f, 0.30f, 0.30f, 0.40f, 0.70f, 0.05f));
+
+		// Single-channel R/B delta = 0.03 at tol = 0.025 (1.2 * tol) must trigger HUD diff and NOT match static HUD.
+		CHECK(IsYCoCgHudDiff(0.50f, 0.50f, 0.50f, 0.53f, 0.50f, 0.50f, 0.025f));
+		CHECK(IsYCoCgHudDiff(0.50f, 0.50f, 0.50f, 0.50f, 0.50f, 0.53f, 0.025f));
+		CHECK(!IsYCoCgStaticMatch(0.50f, 0.50f, 0.50f, 0.53f, 0.50f, 0.50f, 0.025f));
+		CHECK(!IsYCoCgStaticMatch(0.50f, 0.50f, 0.50f, 0.50f, 0.50f, 0.53f, 0.025f));
+
+		// NaN and negative inputs sanitize cleanly to 0 without triggering false diff.
+		const float nanVal = 0.0f / 0.0f;
+		CHECK(!IsYCoCgHudDiff(nanVal, -1.0f, -0.5f, 0.0f, 0.0f, 0.0f, 0.08f));
+		CHECK(IsYCoCgStaticMatch(nanVal, -1.0f, -0.5f, 0.0f, 0.0f, 0.0f, 0.01f));
+	}
+
+	// 14. CadenceDiagnostics::Tracker: downstreamWait exclusion, >= 500 ms re-anchor, clamp & reset.
+	{
+		CadenceDiagnostics::Tracker tr;
+		CHECK(!tr.HasReading());
+		CHECK(!tr.Observe(1'000'000'000ull, 0));
+		CHECK(!tr.HasReading());
+
+		// 16.666 ms cadence (60 FPS) with 0 downstream wait.
+		CHECK(!tr.Observe(1'016'666'667ull, 0));
+		CHECK(tr.HasReading());
+		CHECK(tr.BaseFrameMs() > 16.5f && tr.BaseFrameMs() < 16.8f);
+		CHECK(tr.BaseFps() > 59.5f && tr.BaseFps() < 60.5f);
+
+		// 22.0 ms wall elapsed including 5.333 ms downstream wait -> pure source interval ~16.667 ms.
+		CHECK(!tr.Observe(1'038'666'667ull, 5'333'333ull));
+		CHECK(tr.BaseFrameMs() > 16.5f && tr.BaseFrameMs() < 16.8f);
+		CHECK(tr.LastDownstreamWaitMs() > 5.2f && tr.LastDownstreamWaitMs() < 5.5f);
+
+		// Menu/alt-tab stall >= 500 ms triggers re-anchor while preserving healthy fallback EMA.
+		CHECK(tr.Observe(1'600'000'000ull, 0));
+		CHECK(tr.ReanchorCount() == 1u);
+		CHECK(!tr.HasActiveSequence());
+		CHECK(tr.HasReading());
+		CHECK(tr.BaseFrameMs() > 16.5f && tr.BaseFrameMs() < 16.8f);
+
+		// First post-stall sample establishes fresh sequence (22.222 ms = 45 FPS) without blending pre-stall 16.67 ms.
+		CHECK(!tr.Observe(1'622'222'222ull, 0));
+		CHECK(tr.HasActiveSequence());
+		CHECK(tr.BaseFrameMs() > 22.1f && tr.BaseFrameMs() < 22.3f);
+		CHECK(tr.BaseFps() > 44.8f && tr.BaseFps() < 45.2f);
+
+		// Over-large downstreamWait clamps safely to elapsed (zero source interval -> ignored without NaN).
+		CHECK(!tr.Observe(1'630'000'000ull, 99'000'000ull));
+		CHECK(tr.BaseFrameMs() > 22.1f && tr.BaseFrameMs() < 22.3f);
+
+		// Reset clears all readings.
+		tr.Reset();
+		CHECK(!tr.HasReading());
+		CHECK(tr.ReanchorCount() == 0u);
+	}
+
+	// 15. WMMA Auto & Tier1NativeOnly keep runHudDiffGuard enabled when broken/empty so they self-recover.
+	{
+		StateMachine sm;
+		Inputs in;
+		in.mode = Mode::Auto;
+		in.hasGameHudless = true;
+		in.hudlessStructurallyValid = true;
+		in.gpuComputeAvailable = true;
+		in.preferNativeForWmma = true;
+
+		// Early pause menu (6 broken samples before everHealthy_ latches) drops to wmma-auto-keep-hw-route.
+		for (int i = 0; i < 6; ++i)
+			sm.FeedHudDiffFraction(0.70f, false);
+		CHECK(sm.IsGpuMarkedBroken());
+		Decision dBroken = sm.Evaluate(in);
+		CHECK(dBroken.activeTier == ActiveTier::Interpolated);
+		CHECK(dBroken.runHudDiffGuard);
+		CHECK(!dBroken.runHudDiffComposite);
+		CHECK(!dBroken.runStaticHudComposite);
+		CHECK(std::string_view(dBroken.reason) == "wmma-auto-keep-hw-route");
+
+		// 12 healthy samples recover cleanly back to Tier1Native.
+		for (int i = 0; i < 12; ++i)
+			sm.FeedHudDiffFraction(0.03f, false);
+		CHECK(!sm.IsGpuMarkedBroken());
+		Decision dRec = sm.Evaluate(in);
+		CHECK(dRec.activeTier == ActiveTier::Tier1Native);
+
+		// Same self-recovery check for Mode::Tier1NativeOnly.
+		StateMachine smT1;
+		in.mode = Mode::Tier1NativeOnly;
+		in.preferNativeForWmma = false;
+		for (int i = 0; i < 6; ++i)
+			smT1.FeedHudDiffFraction(0.70f, false);
+		Decision dT1 = smT1.Evaluate(in);
+		CHECK(dT1.activeTier == ActiveTier::Interpolated);
+		CHECK(dT1.runHudDiffGuard);
+	}
+
+	// 16. Large (>4) rotating HUDLess pointer ring of identical extent/format still latches everHealthy_.
+	{
+		StateMachine sm;
+		// 10-pointer rotating ring must NOT wipe healthyConfirmCount_ pre-latch.
+		for (uint64_t i = 0; i < 10; ++i)
+		{
+			CHECK(!sm.NotifyHudlessSource(0x5000u + i, 2560u, 1440u, 28u));
+			if (i == 1 || i == 4 || i == 6 || i == 9)
+				sm.FeedHudDiffFraction(0.02f, false);
+		}
+		CHECK(sm.EverHealthy());
+	}
+
+	// 17. Per-frame transient HUDLess pointers (ring >= 9) auto-fallback to extent/format tracking after 3 resets (no spam).
+	{
+		StateMachine sm;
+		int resetCount = 0;
+		for (uint64_t f = 1; f <= 2000; ++f)
+		{
+			if (sm.NotifyHudlessSource(0x100000u + f, 2560u, 1440u, 28u))
+				++resetCount;
+			if ((f % 16u) == 0u)
+				sm.FeedHudDiffFraction(0.03f, false);
+		}
+		CHECK(resetCount == 3);
+		CHECK(sm.EverHealthy());
+		// Format/extent change still resets everHealthy_ and re-arms pointer tracking cleanly.
+		CHECK(sm.NotifyHudlessSource(0x200000u, 1920u, 1080u, 28u));
+		CHECK(!sm.EverHealthy());
 	}
 
 	std::printf("hud_tier_test: %d checks, %d failed\n", gChecks, gFailures);

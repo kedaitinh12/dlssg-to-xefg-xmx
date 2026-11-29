@@ -886,6 +886,23 @@ int main()
 			CHECK(NormalizeCameraPlanes(nSwapT, fSwapT, invT) && Near(nSwapT, 0.15f) && Near(fSwapT, 10000.0f) && invT);
 			float nSwapF = 10000.0f, fSwapF = 0.15f; bool invF = false;
 			CHECK(NormalizeCameraPlanes(nSwapF, fSwapF, invF) && Near(nSwapF, 0.15f) && Near(fSwapF, 10000.0f) && invF);
+			float nMan = 10000.0f, fMan = 0.15f; bool invMan = false;
+			CHECK(NormalizeCameraPlanes(nMan, fMan, invMan, /*allowPromoteInverted=*/false) && Near(nMan, 0.15f) && Near(fMan, 10000.0f) && !invMan);
+
+			// DepthPolarityLatch: requires 8 consecutive mismatched frames before latching, holds latched value
+			// across menu/loading frames with no valid matrix, resists 1-frame glitches, and yields to manual override.
+			DepthPolarityLatch latch;
+			bool latchedNow = false;
+			for (int i = 0; i < 7; ++i)
+				CHECK(!latch.Resolve(false, true, true, true, &latchedNow) && !latchedNow && !latch.IsLatched());
+			CHECK(latch.Resolve(false, true, true, true, &latchedNow) && latchedNow && latch.IsLatched());
+			// Menu/loading frame (hasInferred == false) holds latched true instead of flipping back to false.
+			CHECK(latch.Resolve(false, true, false, false, &latchedNow) && !latchedNow);
+			// Single opposite-polarity glitch does not unlatch.
+			CHECK(latch.Resolve(false, true, true, false, &latchedNow) && !latchedNow);
+			CHECK(latch.Resolve(false, true, true, true, &latchedNow) && !latchedNow);
+			// Manual override immediately takes effect and clears the latch.
+			CHECK(!latch.Resolve(false, false, true, true, &latchedNow) && !latch.IsLatched());
 			float mRefInv[16], mSwappedT[16], mSwappedF[16];
 			Projection(2.0f, 1.0f, 101.0f, 1.5707964f, true, mRefInv);
 			Projection(2.0f, 101.0f, 1.0f, 1.5707964f, true, mSwappedT);

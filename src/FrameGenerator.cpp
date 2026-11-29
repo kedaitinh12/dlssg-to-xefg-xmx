@@ -720,6 +720,54 @@ static bool IsUnrealEngine()
 	return isUnreal;
 }
 
+// Resolves effective depth polarity through a multi-frame hysteresis latch so XEFGD_INIT_FLAG_INVERTED_DEPTH and
+// the projection matrix always agree, transient menu/loading zero matrices never cause context rebuild thrashing,
+// and manual user depthInvertedOverride (allowDepthInference == false) is always respected.
+static bool ResolveEffectiveDepthInverted(const NGXParameter& params, bool reportedInverted, bool allowDepthInference,
+	VulkanPolicy::DepthPolarityLatch& latch)
+{
+	bool hasInferred = false;
+	bool inferredInverted = reportedInverted;
+
+	if (allowDepthInference)
+	{
+		float cameraNear = 0.0f;
+		float cameraFar = 0.0f;
+		float fov = 0.0f;
+		if (!IsUnrealEngine() && CameraFromViewToClip(params, cameraNear, cameraFar, fov))
+		{
+			hasInferred = true;
+			inferredInverted = (cameraNear == 0.0f && cameraFar > 0.0f) ||
+				(cameraFar > 0.0f && cameraNear > cameraFar);
+		}
+		else
+		{
+			cameraNear = params.GetOr("DLSSG.CameraNear", 0.0f);
+			cameraFar = params.GetOr("DLSSG.CameraFar", 0.0f);
+			if (cameraNear > 0.0f && cameraFar > 0.0f && cameraNear > cameraFar)
+			{
+				hasInferred = true;
+				inferredInverted = true;
+			}
+		}
+	}
+
+	bool newlyLatched = false;
+	const bool resolved = latch.Resolve(reportedInverted, allowDepthInference, hasInferred, inferredInverted, &newlyLatched);
+	if (newlyLatched && resolved != reportedInverted)
+	{
+		static bool loggedDepthMismatch = false;
+		if (!loggedDepthMismatch)
+		{
+			loggedDepthMismatch = true;
+			Log::Warn("CameraViewToClip depth polarity ({}) differs from DLSSG.DepthInverted ({}) for {} frames; latching projection polarity",
+				resolved ? "inverted" : "standard", reportedInverted ? "inverted" : "standard",
+				VulkanPolicy::DepthPolarityLatch::kConfirmFrames);
+		}
+	}
+	return resolved;
+}
+
 // Left handed perspective matrix (row vectors) matching the depth buffer: inverted depth swaps near and far,
 // cameraFar == 0 means an infinite far plane
 static void GetProjectionMatrix(const NGXParameter& params, bool depthInverted, bool allowDepthInference, float aspectRatio, float* out)
@@ -731,20 +779,7 @@ static void GetProjectionMatrix(const NGXParameter& params, bool depthInverted, 
 	// Unreal doesn't pass a correct CameraViewToClip, its separate camera values are fine
 	if (!IsUnrealEngine() && CameraFromViewToClip(params, cameraNear, cameraFar, fov))
 	{
-		// Matrix values are already in depth-buffer order; infer depth polarity directly from the matrix
-		const bool inferredInverted = (cameraNear == 0.0f && cameraFar > 0.0f) ||
-			(cameraFar > 0.0f && cameraNear > cameraFar);
-		if (allowDepthInference && inferredInverted != depthInverted)
-		{
-			static bool loggedDepthMismatch = false;
-			if (!loggedDepthMismatch)
-			{
-				loggedDepthMismatch = true;
-				Log::Warn("CameraViewToClip depth polarity ({}) differs from DLSSG.DepthInverted ({}); trusting projection matrix",
-					inferredInverted ? "inverted" : "standard", depthInverted ? "inverted" : "standard");
-			}
-			depthInverted = inferredInverted;
-		}
+		// Matrix values are already in depth-buffer order; depthInverted was already resolved consistently for initFlags.
 		if (depthInverted)
 			std::swap(cameraNear, cameraFar);
 	}
@@ -759,7 +794,7 @@ static void GetProjectionMatrix(const NGXParameter& params, bool depthInverted, 
 			fov *= std::numbers::pi_v<float> / 180.0f;
 
 		if (cameraFar > 0.0f)
-			VulkanPolicy::NormalizeCameraPlanes(cameraNear, cameraFar, depthInverted);
+			VulkanPolicy::NormalizeCameraPlanes(cameraNear, cameraFar, depthInverted, allowDepthInference);
 	}
 
 	if (float paramAspectRatio = params.GetOr("DLSSG.CameraAspectRatio", 0.0f); paramAspectRatio > 0.0f)
@@ -1133,6 +1168,8 @@ bool FrameGenerator::CreateContext()
 	}
 
 	vramDrift.Reset();
+	cadenceTracker.RestartSequence();
+	lastDownstreamWaitNs = 0;
 	newContext->sharedTexturesMode = UseWmma(settings.model) && D3D12VulkanWmma::WantsSharedTextures();
 	// Transfer global bridge/cache ownership ONLY AFTER XeFG::CreateContext() and XeFG::Init() succeeded,
 	// serialized against any deferred ~Context() so an old destructor can never reset the new live bridge.
@@ -1267,9 +1304,13 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	auto mvecs = params.GetOr<ID3D12Resource*>("DLSSG.MVecs", nullptr);
 	auto output = params.GetOr<ID3D12Resource*>("DLSSG.OutputInterpolated", nullptr);
 
-	const bool depthInverted = XeFgEnabler::ApplyTriStateOverride(
-		Plugin::options.depthInvertedOverride.load(std::memory_order_relaxed),
-		params.GetOr<uint32_t>("DLSSG.DepthInverted", 0) != 0);
+	const int depthOverride = Plugin::options.depthInvertedOverride.load(std::memory_order_relaxed);
+	const bool allowDepthInference = (depthOverride == 0);
+	const bool depthInverted = ResolveEffectiveDepthInverted(
+		params,
+		XeFgEnabler::ApplyTriStateOverride(depthOverride, params.GetOr<uint32_t>("DLSSG.DepthInverted", 0) != 0),
+		allowDepthInference,
+		depthPolarityLatch);
 	const bool mvecJittered = XeFgEnabler::ApplyTriStateOverride(
 		Plugin::options.jitteredMvOverride.load(std::memory_order_relaxed),
 		params.GetOr<uint32_t>("DLSSG.MvecJittered", 0) != 0);
@@ -1672,7 +1713,6 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	std::ranges::fill(context->outputBases, data.backBuffer.base);
 
 	GetViewMatrix(params, data.viewMatrix);
-	const bool allowDepthInference = Plugin::options.depthInvertedOverride.load(std::memory_order_relaxed) == 0;
 	GetProjectionMatrix(params, depthInverted, allowDepthInference, (float)settings.width / (float)settings.height,
 		data.projectionMatrix);
 
@@ -2327,6 +2367,11 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 
 	if (frameIndex == 1)
 	{
+		const uint64_t nowNs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+			std::chrono::steady_clock::now().time_since_epoch()).count());
+		cadenceTracker.Observe(nowNs, lastDownstreamWaitNs);
+		lastDownstreamWaitNs = 0;
+
 		const bool profOn = Plugin::options.gpuProfiler.load(std::memory_order_relaxed) && gpuProfiler.hasReading;
 		Plugin::Report({ settings.width, settings.height, effectiveCount,
 			hudDecision.activeTier != HudTier::ActiveTier::Interpolated,
@@ -2334,7 +2379,8 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 			CurrentNetwork(settings.model), context == nullptr, settings.format == DXGI_FORMAT_R16G16B16A16_FLOAT,
 			requestedCount, vramClamped, vramUsageMiB, vramBudgetMiB,
 			hudDecision.runToneMapMatch ? hudTierPass.ActiveToneMapMode() : 0,
-			profOn, gpuProfiler.totalMs, gpuProfiler.interpMs, gpuProfiler.hudMs });
+			profOn, gpuProfiler.totalMs, gpuProfiler.interpMs, gpuProfiler.hudMs,
+			cadenceTracker.HasReading(), cadenceTracker.BaseFrameMs(), cadenceTracker.BaseFps() });
 	}
 
 	const auto targetDesc = (output ? output : backbuffer)->GetDesc();
@@ -2347,9 +2393,18 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	const bool callerRecording = params.GetOr<uint32_t>("DLSSG.IsRecording", 0u) != 0u;
 
 	// When VRAM guard steps down 3x-6x, skip extra generated frames gracefully by showing the real frame
+	const auto interpWallStart = (frameIndex == 1) ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 	const auto result = (frameIndex <= effectiveCount)
 		? Interpolate(cmdList, output, targetDesc, frameIndex, effectiveCount, interpolationTime, callerRecording)
 		: InterpolateResult::Skipped;
+	if (frameIndex == 1)
+	{
+		const uint64_t interpWallNs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+			std::chrono::steady_clock::now() - interpWallStart).count());
+		// Only treat >= 0.5 ms blocking bridge/fence stalls as downstream wait (normal async recording is < 0.2 ms).
+		if (interpWallNs >= 500'000ull)
+			lastDownstreamWaitNs = interpWallNs;
+	}
 	if (frameIndex == 1 && currentExecRoute == ActiveExecRoute::D3D12WmmaFallback && D3D12VulkanWmma::NeedsRecovery())
 	{
 		if (result == InterpolateResult::Interpolated)

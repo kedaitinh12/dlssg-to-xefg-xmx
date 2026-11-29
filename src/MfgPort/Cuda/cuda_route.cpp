@@ -1769,13 +1769,14 @@ bool Launched() noexcept
     return gState.load(std::memory_order_acquire) == State::Active && gLaunches.load(std::memory_order_relaxed) != 0;
 }
 
-// Architectures with SASS in the fatbin: 7.5 (RTX 20), 8.6 (RTX 30; also runs RTX 40), 8.9 (RTX 40) and 12.0
-// (RTX 50). Future 12.x/13.x+ GPUs JIT-compile the embedded compute_120 PTX (verified by GuardedCreate for all 16 kernels).
+// Architectures with validated SASS in the fatbin: 7.5 (RTX 20), 8.6 (RTX 30; also runs RTX 40), 8.9 (RTX 40)
+// and 12.0 (RTX 50). 12.1 (GB10) and 13.x remain excluded until validated on real hardware with guaranteed
+// compute_120 PTX in the fatbin.
 // Compute capability 7.5 also covers the Turing parts without tensor cores (TU116/TU117: GTX 16, MX, T-series
 // such as the T1000); they keep the DXIL port, so 7.5 needs an RTX name or the Tesla T4.
 bool SupportedArchitecture(int major, int minor, const std::string& name) noexcept
 {
-    if ((major == 8 && (minor == 6 || minor == 9)) || major >= 12) return true;
+    if ((major == 8 && (minor == 6 || minor == 9)) || (major == 12 && minor == 0)) return true;
     if (major != 7 || minor != 5) return false;
     constexpr std::string_view t4 = " T4";
     return name.find("RTX") != std::string::npos
