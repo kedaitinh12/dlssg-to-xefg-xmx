@@ -2153,9 +2153,9 @@ namespace VulkanPolicy
 
 	// Computes the timeline target epoch a deferred-destruction grave must wait for.
 	// In recorded mode, an open recording will become epoch (submitted + 1) when ended.
-	constexpr uint64_t DeferDestroyTargetEpoch(uint64_t submitted, bool recordingOpen) noexcept
+	constexpr uint64_t DeferDestroyTargetEpoch(uint64_t submitted, bool recordingOpen, bool hasPendingInit = false) noexcept
 	{
-		return submitted + (recordingOpen ? 1ull : 0ull);
+		return submitted + ((recordingOpen || hasPendingInit) ? 1ull : 0ull);
 	}
 
 	// Decides whether the host should advance a recorded-mode progress timeline semaphore to `finished`.

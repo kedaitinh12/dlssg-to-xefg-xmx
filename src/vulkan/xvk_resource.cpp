@@ -151,7 +151,8 @@ HRESULT Resource::Init(Heap* placedHeap, UINT64 placedOffset)
                 : vk.vkBindImageMemory(device, image_, memory, offset) != VK_SUCCESS) return E_OUTOFMEMORY;
     if (hostBase) {
         mapped_ = hostBase + offset;
-        memset(mapped_, 0, size_t(requirements.size));
+        // D3D12 zeroes upload/readback heaps on Heap::Init; placed resources may alias live GPU data.
+        if (!placedHeap) memset(mapped_, 0, size_t(requirements.size));
     }
     if (buffer_) {
         va_ = device_->AllocateVa(size_, this);
@@ -251,6 +252,18 @@ HRESULT Heap::Init()
         vk.vkGetDeviceImageMemoryRequirements(device, &query, &requirements);
         bits &= requirements.memoryRequirements.memoryTypeBits;
     }
+    if (!(desc_.Flags & D3D12_HEAP_FLAG_DENY_RT_DS_TEXTURES) && desc_.Properties.Type == D3D12_HEAP_TYPE_DEFAULT) {
+        D3D12_RESOURCE_DESC depth{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 64, 64, 1, 1, DXGI_FORMAT_D32_FLOAT, {1, 0},
+                                  D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL};
+        VkImageCreateInfo info{};
+        FormatInfo format;
+        if (ImageCreateInfo(depth, info, format)) {
+            VkDeviceImageMemoryRequirements query{VK_STRUCTURE_TYPE_DEVICE_IMAGE_MEMORY_REQUIREMENTS, nullptr, &info};
+            VkMemoryRequirements2 requirements{VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2};
+            vk.vkGetDeviceImageMemoryRequirements(device, &query, &requirements);
+            bits &= requirements.memoryRequirements.memoryTypeBits;
+        }
+    }
     if (!device_->FindMemoryType(bits, desc_.Properties.Type, memoryType_)) {
         Log("CreateHeap: no memory type for heap type %d flags 0x%x (bits 0x%x)", int(desc_.Properties.Type), desc_.Flags, bits);
         return E_OUTOFMEMORY;
@@ -261,6 +274,8 @@ HRESULT Heap::Init()
         void* host = nullptr;
         if (vk.vkMapMemory(device, memory_, 0, VK_WHOLE_SIZE, 0, &host) != VK_SUCCESS) return E_OUTOFMEMORY;
         mapped_ = static_cast<uint8_t*>(host);
+        if (!(desc_.Flags & D3D12_HEAP_FLAG_CREATE_NOT_ZEROED))
+            memset(mapped_, 0, size_t(desc_.SizeInBytes));
     }
     return S_OK;
 }

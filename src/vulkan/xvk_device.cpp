@@ -457,9 +457,10 @@ void Device::DeferDestroy(std::function<void()> destroy)
     if (recorded_) {
         std::lock_guard recordLock(recordMutex_);
         const bool open = recording_ != VK_NULL_HANDLE;
+        const bool hasPendingInit = !pendingInit_.empty();
         for (auto& slot : slots_) {
             std::lock_guard slotLock(slot->mutex);
-            grave.targets.push_back(VulkanPolicy::DeferDestroyTargetEpoch(slot->submitted, open));
+            grave.targets.push_back(VulkanPolicy::DeferDestroyTargetEpoch(slot->submitted, open, hasPendingInit));
         }
     } else {
         for (auto& slot : slots_) {

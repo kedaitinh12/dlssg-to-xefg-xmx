@@ -1572,6 +1572,9 @@ int main()
 		CHECK(DeferDestroyTargetEpoch(0, true) == 1);
 		CHECK(DeferDestroyTargetEpoch(42, false) == 42);
 		CHECK(DeferDestroyTargetEpoch(42, true) == 43);
+		CHECK(DeferDestroyTargetEpoch(0, false, true) == 1);
+		CHECK(DeferDestroyTargetEpoch(42, false, true) == 43);
+		CHECK(DeferDestroyTargetEpoch(42, true, true) == 43);
 
 		uint64_t hostSignaled = 0;
 		CHECK(!ShouldSignalMonotonicTimeline(0, 0, hostSignaled));
