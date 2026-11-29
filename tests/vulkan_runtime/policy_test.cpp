@@ -1593,6 +1593,25 @@ int main()
 		CHECK(WaiterCycleCleared(true, 11, 10));
 	}
 
+
+	// SelectCoopMatWorkgroupSize (tileH < 16 & Flow must never select 256) and BilateralGridSpan (64px edge seam fix)
+	{
+		using namespace VulkanPolicy;
+		CHECK(SelectCoopMatWorkgroupSize(false, 8u, 32u, false, true, false, 0u) == 128u);
+		CHECK(SelectCoopMatWorkgroupSize(false, 8u, 32u, true, false, false, 0u) == 128u);
+		CHECK(SelectCoopMatWorkgroupSize(true, 16u, 32u, false, true, false, 0u) == 128u);
+		CHECK(SelectCoopMatWorkgroupSize(false, 16u, 64u, false, true, false, 0u) == 128u);
+		CHECK(SelectCoopMatWorkgroupSize(false, 16u, 32u, true, false, true, 6u) == 128u);
+		CHECK(SelectCoopMatWorkgroupSize(false, 16u, 32u, true, false, true, 0u) == 256u);
+		CHECK(SelectCoopMatWorkgroupSize(false, 16u, 32u, false, true, false, 6u) == 256u);
+		CHECK(SelectCoopMatWorkgroupSize(false, 16u, 32u, false, false, false, 0u) == 128u);
+
+		CHECK((BilateralGridSpan(-1, 15) == std::pair<int, int>{ 0, 0 }));
+		CHECK((BilateralGridSpan(0, 15) == std::pair<int, int>{ 0, 1 }));
+		CHECK((BilateralGridSpan(13, 15) == std::pair<int, int>{ 13, 14 }));
+		CHECK((BilateralGridSpan(14, 15) == std::pair<int, int>{ 14, 14 }));
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

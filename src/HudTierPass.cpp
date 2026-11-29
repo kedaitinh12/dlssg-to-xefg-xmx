@@ -906,10 +906,12 @@ void BilateralApplyCS(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, ui
 {
     const float grpGx = ((float)(gid.x * 8u) + 0.5f) / (float)cell - 0.5f;
     const float grpGy = ((float)(gid.y * 8u) + 0.5f) / (float)cell - 0.5f;
-    const int gx0 = clamp((int)floor(grpGx), 0, (int)cellsX - 1);
-    const int gy0 = clamp((int)floor(grpGy), 0, (int)cellsY - 1);
-    const int gx1 = min(gx0 + 1, (int)cellsX - 1);
-    const int gy1 = min(gy0 + 1, (int)cellsY - 1);
+    const int fx0 = (int)floor(grpGx);
+    const int fy0 = (int)floor(grpGy);
+    const int gx0 = clamp(fx0,     0, (int)cellsX - 1);
+    const int gy0 = clamp(fy0,     0, (int)cellsY - 1);
+    const int gx1 = clamp(fx0 + 1, 0, (int)cellsX - 1);
+    const int gy1 = clamp(fy0 + 1, 0, (int)cellsY - 1);
 
     const uint cachedBins = min(bins, 8u);
     const uint totalVecs = 4u * cachedBins * 3u;

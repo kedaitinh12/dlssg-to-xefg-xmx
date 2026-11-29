@@ -687,6 +687,7 @@ void main()
 		int r     = int(i) % WIN;
 		uvec4 v   = fetchInput(cx0 - 1 + (r % WIN_W), cy0 - 1 + (r / WIN_W), slice, inSz);
 #if LAYER_BIAS != 0
+		// Intentional 32-bit word addition (with cross-byte carry, NOT per-byte XOR): bit-exact with Intel's original kernel.
 		v += uvec4(0x80808080u);
 #endif
 		winWords[i * 4u + 0u] = v.x;
@@ -779,6 +780,7 @@ void main()
 			{
 				uvec4 v = fetchInput(cx0 - 1 + (int(r) % WIN_W), cy0 - 1 + (int(r) / WIN_W), slice, inSz);
 #if LAYER_BIAS != 0
+				// Intentional 32-bit word addition (with cross-byte carry, NOT per-byte XOR): bit-exact with Intel's original kernel.
 				v += uvec4(0x80808080u);
 #endif
 				winWords[r * 4u + 0u] = v.x;

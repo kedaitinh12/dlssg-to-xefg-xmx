@@ -956,12 +956,18 @@ void MarkBridgeFaultLocked(const char* stage, int vkResult) noexcept
 	}
 }
 
-void DestroyImport(Bridge& b, SharedImport& imp) noexcept
+bool DestroyImport(Bridge& b, SharedImport& imp, bool forceDestroy = true) noexcept
 {
-	const bool hadWrapped = imp.zeroCopy && imp.xvkResource != nullptr;
+	const bool hadWrapped = imp.zeroCopy && (imp.xvkResource != nullptr || imp.vkImage != VK_NULL_HANDLE);
 	imp.xvkResource.Reset();
 	if (hadWrapped && b.xvkDevice)
-		xvk::WaitRecordedIdle(b.xvkDevice.Get(), 50'000'000ull);
+	{
+		// On normal frame reaping (!forceDestroy), poll without blocking so a GPU-bound pipeline
+		// never stalls 50 ms/frame under b.mutex; teardown and hard-deadline paths may wait up to 50 ms.
+		const uint64_t waitNs = forceDestroy ? 50'000'000ull : 0ull;
+		if (!xvk::WaitRecordedIdle(b.xvkDevice.Get(), waitNs) && !forceDestroy)
+			return false;
+	}
 	if (imp.vkImage)
 	{
 		b.vkDestroyImage(b.device, imp.vkImage, nullptr);
@@ -972,6 +978,7 @@ void DestroyImport(Bridge& b, SharedImport& imp) noexcept
 		b.vkFreeMemory(b.device, imp.vkMemory, nullptr);
 		imp.vkMemory = VK_NULL_HANDLE;
 	}
+	return true;
 }
 
 bool FenceValueCompletedLocked(uint64_t value) noexcept
@@ -1005,8 +1012,13 @@ void ReapRetiredLocked(bool forceAll = false) noexcept
 			}
 			if (forceAll || (it->imp.use_count() == 1 && now >= it->retireAfter && FenceValueCompletedLocked(it->retireFence)))
 			{
-				DestroyImport(gBridge, *it->imp);
-				it = gBridge.retiredImports.erase(it);
+				const bool expired = !forceAll && (now >= it->retireAfter + std::chrono::seconds(2));
+				if (expired)
+					Log::Warn("D3D12->Vulkan WMMA bridge: retired import waited >2s for recorded idle after retireFence; forcing destroy");
+				if (DestroyImport(gBridge, *it->imp, forceAll || expired))
+					it = gBridge.retiredImports.erase(it);
+				else
+					++it;
 			}
 			else
 			{

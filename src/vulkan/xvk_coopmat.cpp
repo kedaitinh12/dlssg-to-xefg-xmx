@@ -516,26 +516,14 @@ bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::
 
 uint32_t CoopMatrixRoute::SelectWorkgroupSize(size_t layerIdx) const noexcept
 {
-    if (layerIdx >= std::size(xefg_cuda::kLayers) || subgroupSize_ != 32u)
+    if (layerIdx >= std::size(xefg_cuda::kLayers))
         return 128u;
     const auto& layer = xefg_cuda::kLayers[layerIdx];
-    if (layer.family == xefg_cuda::Family::Flow || layer.tileH < 16u)
-        return 128u;
-
-    if (gpuArch_ == GpuArch::Rdna3 && rdna3LegacyLlpc_ &&
-        (layer.kernel == 6u || layer.kernel == 7u || layer.kernel == 8u))
-    {
-        // AMD proprietary LLPC < 26.10 on RDNA 3: keep L_9481d452 / L_06e97933 / L_3ed03daf at local=128
-        // (57-66 VGPRs, full occupancy) while keeping local=256 on L_aa016078 / L_dcd8becf / L_cb391582.
-        return 128u;
-    }
-    if (gpuArch_ == GpuArch::Rdna3 || gpuArch_ == GpuArch::Rdna4)
-    {
-        // RDNA 3 (gfx11) & RDNA 4 (gfx12): 8 Wave32s (256 threads) halve per-wave accumulators on 16-row tiles,
-        // cutting VGPR pressure and improving inverse throughput by 24%-50% across all 6 tileH=16 layers.
-        return 256u;
-    }
-    return 128u;
+    // RDNA 3 (gfx11) & RDNA 4 (gfx12): 8 Wave32s (256 threads) halve per-wave accumulators on 16-row non-Flow tiles.
+    // AMD proprietary LLPC < 26.10 on RDNA 3 keeps kernels 6/7/8 at 128 threads; Flow and tileH < 16 always use 128.
+    return VulkanPolicy::SelectCoopMatWorkgroupSize(
+        layer.family == xefg_cuda::Family::Flow, layer.tileH, subgroupSize_,
+        gpuArch_ == GpuArch::Rdna3, gpuArch_ == GpuArch::Rdna4, rdna3LegacyLlpc_, layer.kernel);
 }
 
 void CoopMatrixRoute::LogPipelineStats(size_t layerIdx, uint32_t localSizeX, VkPipeline pipeline, uint32_t strideVal) const noexcept

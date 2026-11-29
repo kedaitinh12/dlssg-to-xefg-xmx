@@ -2175,4 +2175,29 @@ namespace VulkanPolicy
 	{
 		return !waiterBusy || currentGen != targetGen;
 	}
+
+	// Selects Cooperative Matrix workgroup size (128 or 256 threads).
+	// Workgroup size 256 requires tileH >= 16 and non-Flow layers; tileH < 16 or Flow MUST use 128.
+	constexpr uint32_t SelectCoopMatWorkgroupSize(
+		bool isFlow, uint32_t tileH, uint32_t subgroupSize,
+		bool isRdna3, bool isRdna4, bool rdna3LegacyLlpc, uint32_t kernelId) noexcept
+	{
+		if (subgroupSize != 32u || isFlow || tileH < 16u)
+			return 128u;
+		if (isRdna3 && rdna3LegacyLlpc && (kernelId == 6u || kernelId == 7u || kernelId == 8u))
+			return 128u;
+		if (isRdna3 || isRdna4)
+			return 256u;
+		return 128u;
+	}
+
+	// Clamps bilateral grid interpolation endpoints independently from the unclamped floor cell so
+	// edge pixels with floorCell == -1 clamp to (0, 0) instead of interpolating toward cell 1.
+	constexpr std::pair<int, int> BilateralGridSpan(int floorCell, int cellCount) noexcept
+	{
+		const int maxCell = cellCount > 0 ? cellCount - 1 : 0;
+		const int c0 = std::clamp(floorCell, 0, maxCell);
+		const int c1 = std::clamp(floorCell + 1, 0, maxCell);
+		return { c0, c1 };
+	}
 } // namespace VulkanPolicy

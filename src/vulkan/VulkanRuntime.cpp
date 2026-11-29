@@ -1694,6 +1694,7 @@ namespace
 		};
 
 		constexpr uint32_t kBins = 256u, kCodes = 1024u;
+		static_assert(kBins == 256u && kCodes == 1024u, "xefg_hud_tonemap.comp assumes bins=256 and codes=1024");
 		if (!makeBuf(uint64_t(3u) * kBins * kCodes * 4ull, f.hudTmHistogram, f.hudTmHistogramBuf) ||
 			!makeBuf(uint64_t(3u) * kBins * 4ull, f.hudTmLut, f.hudTmLutBuf))
 			return false;
@@ -1840,6 +1841,7 @@ namespace
 			uint32_t bins, codes, minimumCount, unused;
 		};
 		constexpr uint32_t kBins = 256u, kCodes = 1024u, kStride = 4u;
+		static_assert(kBins == 256u && kCodes == 1024u, "xefg_hud_tonemap.comp assumes bins=256 and codes=1024");
 		const VkToneMatchPushConstants pc{ f.width, f.height, -16.0f, 12.0f, kBins, kCodes, 8u, 0u };
 		const int fmtIdx = (f.format == DXGI_FORMAT_R10G10B10A2_UNORM) ? 1 : 0;
 

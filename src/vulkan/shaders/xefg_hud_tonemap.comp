@@ -129,7 +129,8 @@ void main() {
     vec3 h = texelFetch(hudlessTex, ivec2(p), 0).rgb;
     vec3 b = texelFetch(backBufferTex, ivec2(p), 0).rgb;
     for (uint c = 0u; c < 3u; ++c) {
-        uint code = uint(clamp(b[c], 0.0, 1.0) * float(codes - 1u) + 0.5);
+        float bc = (isnan(b[c]) || isinf(b[c])) ? 0.0 : clamp(b[c], 0.0, 1.0);
+        uint code = min(uint(bc * float(codes - 1u) + 0.5), codes - 1u);
         uint bin = BinOf(h[c]);
         atomicAdd(hist[(c * bins + bin) * codes + code], 1u);
     }
@@ -400,10 +401,12 @@ shared vec4 sCellModels[96];
 void main() {
     float grpGx = (float(gl_WorkGroupID.x * 8u) + 0.5) / float(cell) - 0.5;
     float grpGy = (float(gl_WorkGroupID.y * 8u) + 0.5) / float(cell) - 0.5;
-    int gx0 = clamp(int(floor(grpGx)), 0, int(cellsX) - 1);
-    int gy0 = clamp(int(floor(grpGy)), 0, int(cellsY) - 1);
-    int gx1 = min(gx0 + 1, int(cellsX) - 1);
-    int gy1 = min(gy0 + 1, int(cellsY) - 1);
+    int fx0 = int(floor(grpGx));
+    int fy0 = int(floor(grpGy));
+    int gx0 = clamp(fx0,     0, int(cellsX) - 1);
+    int gy0 = clamp(fy0,     0, int(cellsY) - 1);
+    int gx1 = clamp(fx0 + 1, 0, int(cellsX) - 1);
+    int gy1 = clamp(fy0 + 1, 0, int(cellsY) - 1);
 
     uint cachedBins = min(bins, 8u);
     uint totalVecs = 4u * cachedBins * 3u;
