@@ -2088,4 +2088,30 @@ namespace VulkanPolicy
 	{
 		return loggingEnabled || minidumpEnabled;
 	}
+
+	template <typename FnT>
+	struct QueueHookLookupResult
+	{
+		FnT fn = nullptr;
+		bool usedFallback = false;
+	};
+
+	// Resolves the original D3D12CommandQueue::ExecuteCommandLists pointer for `vtable`.
+	// If a third-party overlay/ReShade cloned our hook pointer into a different vtable,
+	// falls back to entries[0].original instead of returning null and silently dropping GPU work.
+	template <typename EntryT, typename FnT = decltype(EntryT::original)>
+	inline QueueHookLookupResult<FnT> ResolveQueueHookOriginal(
+		const EntryT* entries, size_t count, const void* const* vtable) noexcept
+	{
+		if (!entries || count == 0u)
+			return {};
+		for (size_t i = 0; i < count; ++i)
+		{
+			if (entries[i].vtable == vtable)
+				return { entries[i].original, false };
+		}
+		if (entries[0].original)
+			return { entries[0].original, true };
+		return {};
+	}
 } // namespace VulkanPolicy

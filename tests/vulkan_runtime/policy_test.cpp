@@ -1513,6 +1513,29 @@ int main()
 		CHECK(!ShouldPreferWmmaGraphicsQueue(WmmaQueuePreference::ForceCompute, AmdArch::Rdna4, false));
 	}
 
+	// ResolveQueueHookOriginal: exact vtable match vs overlay-cloned vtable fallback to entries[0].original
+	{
+		using namespace VulkanPolicy;
+		struct FakeEntry { void** vtable = nullptr; int (*original)(int) = nullptr; };
+		auto fn0 = +[](int x) { return x + 1; };
+		auto fn1 = +[](int x) { return x + 2; };
+		void* vt0[2]{};
+		void* vt1[2]{};
+		void* vtOverlay[2]{};
+		FakeEntry entries[2] = { { vt0, fn0 }, { vt1, fn1 } };
+
+		auto r0 = ResolveQueueHookOriginal(entries, 2, vt0);
+		CHECK(r0.fn == fn0 && !r0.usedFallback);
+		auto r1 = ResolveQueueHookOriginal(entries, 2, vt1);
+		CHECK(r1.fn == fn1 && !r1.usedFallback);
+		// Unrecognized vtable (e.g. ReShade/overlay cloned hook pointer) falls back to entries[0].original.
+		auto rFb = ResolveQueueHookOriginal(entries, 2, vtOverlay);
+		CHECK(rFb.fn == fn0 && rFb.usedFallback);
+		// Empty table returns nullptr cleanly.
+		auto rEmpty = ResolveQueueHookOriginal(entries, 0, vtOverlay);
+		CHECK(rEmpty.fn == nullptr && !rEmpty.usedFallback);
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

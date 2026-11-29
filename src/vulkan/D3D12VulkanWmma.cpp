@@ -523,16 +523,11 @@ std::mutex gQueueHookMutex;
 std::array<QueueHookEntry, 8> gQueueHooks{};
 std::atomic<size_t> gQueueHookCount{ 0 };
 
-ExecuteCommandListsFn FindOriginalExecute(ID3D12CommandQueue* queue) noexcept
+VulkanPolicy::QueueHookLookupResult<ExecuteCommandListsFn> FindOriginalExecute(ID3D12CommandQueue* queue) noexcept
 {
-	void** vt = *reinterpret_cast<void***>(queue);
+	void** vt = queue ? *reinterpret_cast<void***>(queue) : nullptr;
 	const size_t n = gQueueHookCount.load(std::memory_order_acquire);
-	for (size_t i = 0; i < n; ++i)
-	{
-		if (gQueueHooks[i].vtable == vt)
-			return gQueueHooks[i].original;
-	}
-	return nullptr;
+	return VulkanPolicy::ResolveQueueHookOriginal(gQueueHooks.data(), n, vt);
 }
 
 bool PatchQueueVtable(ID3D12CommandQueue* queue, ExecuteCommandListsFn hookFn) noexcept
@@ -591,9 +586,16 @@ void SubmitBatchOnQueue(ID3D12CommandQueue* queue, ExecuteCommandListsFn origExe
 void STDMETHODCALLTYPE HookExecuteCommandLists(
 	ID3D12CommandQueue* self, UINT numCommandLists, ID3D12CommandList* const* ppCommandLists)
 {
-	ExecuteCommandListsFn orig = FindOriginalExecute(self);
+	const auto resolved = FindOriginalExecute(self);
+	ExecuteCommandListsFn orig = resolved.fn;
 	if (!orig)
 		return;
+	if (resolved.usedFallback)
+	{
+		static std::atomic<bool> sWarnedVtableFallback{ false };
+		if (!sWarnedVtableFallback.exchange(true, std::memory_order_relaxed))
+			Log::Warn("D3D12->Vulkan WMMA bridge: ExecuteCommandLists called on unrecognized vtable (overlay/ReShade copy); forwarding via primary original hook");
+	}
 
 	if (gBridge.pendingCount.load(std::memory_order_acquire) == 0 || !numCommandLists || !ppCommandLists)
 	{
@@ -3068,6 +3070,10 @@ bool Install(ID3D12Device* d3dDevice, std::string& reason) noexcept
 
 bool EnsureContext(const ContextSettings& settings) noexcept
 {
+	// Serialize concurrent EnsureContext calls (e.g. TryRecoverAsync vs WarmupContextAsync) without
+	// holding gBridge.mutex so UI/render threads calling Snapshot() or ForgetResource() never stall.
+	static std::mutex sInitSerialize;
+	std::lock_guard initSerializeLock(sInitSerialize);
 	const auto tStart = std::chrono::steady_clock::now();
 	auto elapsedMs = [&]() noexcept -> long long {
 		return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -3385,6 +3391,7 @@ bool TryRecoverAsync(const ContextSettings& settings) noexcept
 			std::string reason;
 			bool deferred = false;
 			bool installed = false;
+			bool armedInitInFlight = false;
 			{
 				std::lock_guard lock(gBridge.mutex);
 				if (!TeardownVulkanLocked())
@@ -3397,8 +3404,18 @@ bool TryRecoverAsync(const ContextSettings& settings) noexcept
 				}
 				else
 				{
+					// Arm initInFlight BEFORE InstallLocked publishes active=true so ScheduleBatch
+					// never spawns a redundant WarmupContextAsync thread during recovery.
+					gBridge.resetRequested.store(false, std::memory_order_release);
+					gBridge.initInFlight.store(true, std::memory_order_release);
+					armedInitInFlight = true;
 					gBridge.attempted = false;
 					installed = InstallLocked(d3dDev.Get(), reason);
+					if (!installed)
+					{
+						gBridge.initInFlight.store(false, std::memory_order_release);
+						armedInitInFlight = false;
+					}
 				}
 			}
 			if (deferred)
@@ -3410,6 +3427,8 @@ bool TryRecoverAsync(const ContextSettings& settings) noexcept
 			if (installed)
 			{
 				const bool ctxOk = EnsureContext(settings);
+				if (armedInitInFlight)
+					gBridge.initInFlight.store(false, std::memory_order_release);
 				if (ctxOk)
 				{
 					Log::Info("D3D12->Vulkan WMMA bridge: recovery attempt {}/{} succeeded", attempt, kMaxRecoveryAttempts);
