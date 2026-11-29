@@ -1092,6 +1092,12 @@ namespace
 		VkPhysicalDeviceShaderIntegerDotProductFeatures dot{
 			VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES
 		};
+		VkPhysicalDeviceShaderFloat16Int8Features float16Int8{
+			VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES
+		};
+		VkPhysicalDeviceSubgroupSizeControlFeatures subgroupSizeControl{
+			VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES
+		};
 		VkPhysicalDeviceCooperativeMatrixFeaturesKHR coop{
 			VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR
 		};
@@ -1114,6 +1120,9 @@ namespace
 			tensorAdded = 0;
 			record.tensorExtensions = false;
 			record.coopMatrixExtensions = false;
+			record.coopShaderInt8 = false;
+			record.coopSubgroupSizeControl = false;
+			record.coopComputeFullSubgroups = false;
 			if (info.pNext == &coop)
 				info.pNext = coop.pNext;
 			info.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
@@ -1396,8 +1405,12 @@ namespace
 				}
 			}
 
-			// VK_KHR_cooperative_matrix for AMD RDNA3/RDNA4 (WMMA) and Intel Arc (XMX), or NVIDIA fallback when NVX is off
-			const bool wantCoopMat = edit->record.coopMatrixSpec && coopSupported.cooperativeMatrix &&
+			// VK_KHR_cooperative_matrix for AMD RDNA3/RDNA4 (WMMA) and Intel Arc (XMX), or NVIDIA fallback when NVX is off.
+			// Both WMMA and XMX shaders require SPIR-V Int8 (shaderInt8); subgroup size control is enabled when supported.
+			const bool gpuShaderInt8 = (v12.shaderInt8 == VK_TRUE);
+			const bool gpuSubgroupSizeControl = (v13.subgroupSizeControl == VK_TRUE);
+			const bool gpuComputeFullSubgroups = (v13.computeFullSubgroups == VK_TRUE);
+			const bool wantCoopMat = edit->record.coopMatrixSpec && coopSupported.cooperativeMatrix && gpuShaderInt8 &&
 				VulkanCoopMat::Wanted() && !edit->record.tensorExtensions;
 
 			if (wantCoopMat)
@@ -1405,6 +1418,14 @@ namespace
 				if (!enabled(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME))
 				{
 					edit->extensions.push_back(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
+					edit->tensorAdded++;
+				}
+				if (properties.properties.apiVersion < VK_API_VERSION_1_3 &&
+					(gpuSubgroupSizeControl || gpuComputeFullSubgroups) &&
+					offered(VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME) &&
+					!enabled(VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME))
+				{
+					edit->extensions.push_back(VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME);
 					edit->tensorAdded++;
 				}
 
@@ -1450,7 +1471,7 @@ namespace
 
 			// Features: raise bits in an owned copy of the game's chain (never in its const storage); the individual structures it doesn't pass are added in front of the chain. A request that
 			// holds a Vulkan 1.2 or 1.3 features structure must not also hold the single feature structures it covers
-			if (!edit->chain.Copy(info->pNext))
+			if (!edit->chain.Copy(info->pNext, wantCoopMat))
 				return Refuse(physical, "feature_chain_unsupported");
 			const void* chain = edit->chain.Head();
 
@@ -1484,13 +1505,35 @@ namespace
 				};
 
 			if (auto* f12 = FindStruct<VkPhysicalDeviceVulkan12Features>(chain, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES))
+			{
 				edit->Raise(f12->timelineSemaphore);
-			else if (auto* t = FindStruct<VkPhysicalDeviceTimelineSemaphoreFeatures>(chain, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES))
-				edit->Raise(t->timelineSemaphore);
+				if (wantCoopMat && gpuShaderInt8)
+				{
+					edit->Raise(f12->shaderInt8);
+					edit->record.coopShaderInt8 = true;
+				}
+			}
 			else
 			{
-				edit->timeline.timelineSemaphore = VK_TRUE;
-				prepend(edit->timeline);
+				if (auto* t = FindStruct<VkPhysicalDeviceTimelineSemaphoreFeatures>(chain, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES))
+					edit->Raise(t->timelineSemaphore);
+				else
+				{
+					edit->timeline.timelineSemaphore = VK_TRUE;
+					prepend(edit->timeline);
+				}
+
+				if (wantCoopMat && gpuShaderInt8)
+				{
+					if (auto* f16i8 = FindStruct<VkPhysicalDeviceShaderFloat16Int8Features>(chain, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES))
+						edit->Raise(f16i8->shaderInt8);
+					else
+					{
+						edit->float16Int8.shaderInt8 = VK_TRUE;
+						prepend(edit->float16Int8);
+					}
+					edit->record.coopShaderInt8 = true;
+				}
 			}
 
 			if (auto* f13 = FindStruct<VkPhysicalDeviceVulkan13Features>(chain, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES))
@@ -1498,6 +1541,19 @@ namespace
 				edit->Raise(f13->synchronization2);
 				edit->Raise(f13->maintenance4);
 				edit->Raise(f13->shaderIntegerDotProduct);
+				if (wantCoopMat)
+				{
+					if (gpuSubgroupSizeControl)
+					{
+						edit->Raise(f13->subgroupSizeControl);
+						edit->record.coopSubgroupSizeControl = true;
+					}
+					if (gpuComputeFullSubgroups)
+					{
+						edit->Raise(f13->computeFullSubgroups);
+						edit->record.coopComputeFullSubgroups = true;
+					}
+				}
 			}
 			else
 			{
@@ -1524,13 +1580,48 @@ namespace
 					edit->dot.shaderIntegerDotProduct = VK_TRUE;
 					prepend(edit->dot);
 				}
+
+				if (wantCoopMat && (gpuSubgroupSizeControl || gpuComputeFullSubgroups))
+				{
+					if (auto* ssc = FindStruct<VkPhysicalDeviceSubgroupSizeControlFeatures>(chain, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES))
+					{
+						if (gpuSubgroupSizeControl)
+						{
+							edit->Raise(ssc->subgroupSizeControl);
+							edit->record.coopSubgroupSizeControl = true;
+						}
+						if (gpuComputeFullSubgroups)
+						{
+							edit->Raise(ssc->computeFullSubgroups);
+							edit->record.coopComputeFullSubgroups = true;
+						}
+					}
+					else
+					{
+						if (gpuSubgroupSizeControl)
+						{
+							edit->subgroupSizeControl.subgroupSizeControl = VK_TRUE;
+							edit->record.coopSubgroupSizeControl = true;
+						}
+						if (gpuComputeFullSubgroups)
+						{
+							edit->subgroupSizeControl.computeFullSubgroups = VK_TRUE;
+							edit->record.coopComputeFullSubgroups = true;
+						}
+						prepend(edit->subgroupSizeControl);
+					}
+				}
 			}
 
-			if (edit->record.coopMatrixExtensions &&
-				!FindStruct<VkPhysicalDeviceCooperativeMatrixFeaturesKHR>(chain, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR))
+			if (edit->record.coopMatrixExtensions)
 			{
-				edit->coop.cooperativeMatrix = VK_TRUE;
-				prepend(edit->coop);
+				if (auto* existingCoop = FindStruct<VkPhysicalDeviceCooperativeMatrixFeaturesKHR>(chain, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR))
+					edit->Raise(existingCoop->cooperativeMatrix);
+				else
+				{
+					edit->coop.cooperativeMatrix = VK_TRUE;
+					prepend(edit->coop);
+				}
 			}
 
 			if (edit->record.amdAntiLagEnabled &&

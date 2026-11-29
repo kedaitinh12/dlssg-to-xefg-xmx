@@ -103,6 +103,7 @@ private:
     uint32_t tileM_{}, tileN_{}, tileK_{};
     uint32_t subgroupSize_{};
     bool requireSubgroupSize_{};
+    bool requireFullSubgroups_{};
     GpuArch gpuArch_{GpuArch::Generic};
     bool rdna3LegacyLlpc_ = false;
     uint32_t installedLayers_{};

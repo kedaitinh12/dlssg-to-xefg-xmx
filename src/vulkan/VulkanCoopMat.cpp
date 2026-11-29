@@ -95,7 +95,7 @@ bool VulkanCoopMat::AllowIntelAdapter()
 	return Wanted() && !VulkanPolicy::IsOffWord(Environment(L"XEFG_INTEL_VULKAN"));
 }
 
-bool VulkanCoopMat::Install(ID3D12Device* device, std::string& reason, xvk::MatCLayout matCLayout)
+bool VulkanCoopMat::Install(ID3D12Device* device, std::string& reason, xvk::MatCLayout matCLayout, bool subgroupSizeControlEnabled, bool computeFullSubgroupsEnabled)
 {
 	reason.clear();
 
@@ -118,6 +118,8 @@ bool VulkanCoopMat::Install(ID3D12Device* device, std::string& reason, xvk::MatC
 		xvk::CoopMatrixOptions options;
 		options.fullBarriers = VulkanPolicy::IsOnWord(Environment(L"XEFG_COOP_MATRIX_VULKAN_BARRIERS"));
 		options.matCLayout = matCLayout;
+		options.subgroupSizeControlEnabled = subgroupSizeControlEnabled;
+		options.computeFullSubgroupsEnabled = computeFullSubgroupsEnabled;
 		options.rdna3RegMode = static_cast<uint8_t>(std::clamp(
 			Plugin::options.coopRdna3RegMode.load(std::memory_order_relaxed), 0, 3));
 

@@ -36,6 +36,9 @@ namespace VulkanHost
 		// VK_KHR_cooperative_matrix (AMD RDNA3/RDNA4 WMMA and Intel Arc/Battlemage XMX)
 		bool coopMatrixExtensions = false;
 		uint32_t coopMatrixSpec = 0;
+		bool coopShaderInt8 = false;
+		bool coopSubgroupSizeControl = false;
+		bool coopComputeFullSubgroups = false;
 		// Hardware flip metering / low-latency pacing (VK_NV_present_metering or VK_NV_low_latency2)
 		bool hwPacing = false;
 		// Opt-in VK_AMD_anti_lag enabled by us (never injected if the game already enabled it)

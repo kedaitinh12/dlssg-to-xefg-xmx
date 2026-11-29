@@ -28,5 +28,5 @@ namespace VulkanCoopMat
 	bool ReapPendingProbes(VkDevice device, bool waitBounded = false, bool deviceLost = false) noexcept;
 
 	// Installs the cooperative-matrix route on the layer's device (`device` is what xvk::CreateDevice gave).
-	bool Install(ID3D12Device* device, std::string& reason, xvk::MatCLayout matCLayout = xvk::MatCLayout::Unknown);
+	bool Install(ID3D12Device* device, std::string& reason, xvk::MatCLayout matCLayout = xvk::MatCLayout::Unknown, bool subgroupSizeControlEnabled = true, bool computeFullSubgroupsEnabled = true);
 } // namespace VulkanCoopMat

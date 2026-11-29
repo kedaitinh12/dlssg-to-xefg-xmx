@@ -1601,6 +1601,7 @@ int main()
 		CHECK(SelectCoopMatWorkgroupSize(false, 8u, 32u, true, false, false, 0u) == 128u);
 		CHECK(SelectCoopMatWorkgroupSize(true, 16u, 32u, false, true, false, 0u) == 128u);
 		CHECK(SelectCoopMatWorkgroupSize(false, 16u, 64u, false, true, false, 0u) == 128u);
+		CHECK(SelectCoopMatWorkgroupSize(false, 16u, 16u, false, true, false, 0u) == 128u);
 		CHECK(SelectCoopMatWorkgroupSize(false, 16u, 32u, true, false, true, 6u) == 128u);
 		CHECK(SelectCoopMatWorkgroupSize(false, 16u, 32u, true, false, true, 0u) == 256u);
 		CHECK(SelectCoopMatWorkgroupSize(false, 16u, 32u, false, true, false, 6u) == 256u);

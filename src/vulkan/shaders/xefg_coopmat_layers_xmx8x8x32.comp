@@ -64,6 +64,13 @@ layout(constant_id = 3) const uint SUBGROUP_SIZE = 16;
 #define LAYER_NT 4
 #endif
 
+#if LAYER_TILE_H != 4 && LAYER_TILE_H != 8 && LAYER_TILE_H != 16
+#error "xefg_coopmat_layers_xmx8x8x32.comp requires LAYER_TILE_H in {4, 8, 16}"
+#endif
+#if LAYER_FAMILY == 2 && (LAYER_NT != 4 || LAYER_TILE_H != 8)
+#error "xefg_coopmat_layers_xmx8x8x32.comp Flow (LAYER_FAMILY == 2) requires LAYER_NT == 4 and LAYER_TILE_H == 8"
+#endif
+
 layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
 
 layout(set = 0, binding = 0) uniform utexture2DArray uInput;

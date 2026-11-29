@@ -265,7 +265,14 @@ bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::
         tileN_ = n;
         tileK_ = k;
         subgroupSize_ = wantedSubgroup;
-        requireSubgroupSize_ = supportsWantedSubgroup;
+        requireSubgroupSize_ = supportsWantedSubgroup && options.subgroupSizeControlEnabled;
+        requireFullSubgroups_ = options.computeFullSubgroupsEnabled;
+        if (tileM_ == 8u && tileN_ == 8u && tileK_ == 32u && !requireSubgroupSize_)
+        {
+            // Intel XMX 8x8x32 shader hardcodes SIMD16 subgroup indexing (sg = tid >> 4); refuse if SIMD16 cannot be enforced.
+            reason = "no_subgroup_size_control";
+            return false;
+        }
 
         gpuArch_ = GpuArch::Generic;
         if (devProps.properties.vendorID == 0x1002u && tileM_ == 16u && tileN_ == 16u && (tileK_ == 16u || tileK_ == 32u) && subgroupSize_ == 32u)
@@ -673,11 +680,11 @@ bool CoopMatrixRoute::EnsureLayerPipeline(Device& device, uint8_t layerIdx, Pipe
     VkComputePipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     if (pipelineExecStats_)
         pipelineInfo.flags = VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
+    const bool useFullSubgroups = requireFullSubgroups_ && (requireSubgroupSize_ || subgroupSize_ == 16u || subgroupSize_ == 32u);
     pipelineInfo.stage = {
         VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
         requireSubgroupSize_ ? &reqSubgroup : nullptr,
-        (requireSubgroupSize_ || subgroupSize_ == 16u || subgroupSize_ == 32u)
-            ? VkPipelineShaderStageCreateFlags(VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT) : 0u,
+        useFullSubgroups ? VkPipelineShaderStageCreateFlags(VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT) : 0u,
         VK_SHADER_STAGE_COMPUTE_BIT,
         shaderModule,
         "main",

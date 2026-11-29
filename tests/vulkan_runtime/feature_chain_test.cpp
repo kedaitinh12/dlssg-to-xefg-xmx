@@ -41,5 +41,36 @@ int main()
     assert(readonly->synchronization2 == VK_FALSE);
     assert(munmap(storage, page) == 0);
 #endif
-    std::puts("feature chain: immutable input, copied prefix, borrowed tail, unknown nodes, cycle: PASS");
+    // Native Vulkan CoopMat: wantCoopMat=true copies & protects Vulkan12/13 structs even when base XeFG bits are already VK_TRUE
+    {
+        VkPhysicalDeviceVulkan13Features c13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &tail};
+        c13.synchronization2 = c13.maintenance4 = c13.shaderIntegerDotProduct = VK_TRUE;
+        VkPhysicalDeviceVulkan12Features c12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &c13};
+        c12.timelineSemaphore = VK_TRUE;
+        assert(chain.Copy(&c12, false) && chain.Head() == &c12); // base XeFG needs no edit
+        assert(chain.Copy(&c12, true));
+        auto* out12 = static_cast<VkPhysicalDeviceVulkan12Features*>(const_cast<void*>(chain.Head()));
+        auto* out13 = static_cast<VkPhysicalDeviceVulkan13Features*>(out12->pNext);
+        assert(out12 != &c12 && out13 != &c13 && out13->pNext == &tail);
+        out12->shaderInt8 = VK_TRUE;
+        out13->subgroupSizeControl = out13->computeFullSubgroups = VK_TRUE;
+        assert(c12.shaderInt8 == VK_FALSE && c13.subgroupSizeControl == VK_FALSE && c13.computeFullSubgroups == VK_FALSE);
+    }
+    // Native Vulkan CoopMat without Vulkan12/13 structs: standalone Float16Int8 + SubgroupSizeControl + CooperativeMatrix
+    {
+        VkPhysicalDeviceCooperativeMatrixFeaturesKHR cm{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR, &tail};
+        VkPhysicalDeviceSubgroupSizeControlFeatures ssc{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES, &cm};
+        VkPhysicalDeviceShaderFloat16Int8Features f16i8{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES, &ssc};
+        assert(chain.Copy(&f16i8, false) && chain.Head() == &f16i8);
+        assert(chain.Copy(&f16i8, true));
+        auto* outF16 = static_cast<VkPhysicalDeviceShaderFloat16Int8Features*>(const_cast<void*>(chain.Head()));
+        auto* outSsc = static_cast<VkPhysicalDeviceSubgroupSizeControlFeatures*>(outF16->pNext);
+        auto* outCm = static_cast<VkPhysicalDeviceCooperativeMatrixFeaturesKHR*>(outSsc->pNext);
+        assert(outF16 != &f16i8 && outSsc != &ssc && outCm != &cm && outCm->pNext == &tail);
+        outF16->shaderInt8 = VK_TRUE;
+        outSsc->subgroupSizeControl = outSsc->computeFullSubgroups = VK_TRUE;
+        outCm->cooperativeMatrix = VK_TRUE;
+        assert(f16i8.shaderInt8 == VK_FALSE && ssc.subgroupSizeControl == VK_FALSE && cm.cooperativeMatrix == VK_FALSE);
+    }
+    std::puts("feature chain: immutable input, copied prefix, borrowed tail, unknown nodes, cycle, coopmat: PASS");
 }

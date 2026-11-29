@@ -132,6 +132,15 @@ namespace EarlyLoader
 			const auto ext = path.extension().native();
 			return EqualsIgnoreCaseAsciiNative<std::filesystem::path::value_type>(ext, ".dll");
 		}
+
+		// Converts a UTF-8 string (e.g. from OptiScaler.ini) into a filesystem path without ANSI code-page conversion.
+		inline std::filesystem::path Utf8ToPath(std::string_view utf8)
+		{
+			std::u8string u8(utf8.size(), u8'\0');
+			for (size_t i = 0; i < utf8.size(); ++i)
+				u8[i] = static_cast<char8_t>(static_cast<unsigned char>(utf8[i]));
+			return std::filesystem::path(u8);
+		}
 	} // namespace detail
 
 	// Parses OptiScaler.ini for FGNvngxReplacement (under [FrameGen]) and VulkanHooks.
@@ -432,7 +441,7 @@ namespace EarlyLoader
 		if (!ini.fgNvngxReplacement.empty() &&
 			!detail::EqualsIgnoreCaseAscii(ini.fgNvngxReplacement, "auto"))
 		{
-			const std::filesystem::path configuredDlssg = customDir / ini.fgNvngxReplacement / "dlssg";
+			const std::filesystem::path configuredDlssg = customDir / detail::Utf8ToPath(ini.fgNvngxReplacement) / "dlssg";
 			const auto configuredMatches = findInDlssgFolder(configuredDlssg, false);
 			if (!configuredMatches.empty())
 			{

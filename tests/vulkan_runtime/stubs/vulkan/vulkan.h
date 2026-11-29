@@ -152,6 +152,8 @@ typedef enum VkStructureType
 	VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR = 1000269002,
 	VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR = 1000269003,
 	VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR = 1000269004,
+	VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES = 1000082000,
+	VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES = 1000225002,
 } VkStructureType;
 
 typedef enum VkComponentTypeKHR
@@ -1653,3 +1655,22 @@ typedef struct VkPhysicalDeviceVulkan11Features
 	VkBool32 samplerYcbcrConversion;
 	VkBool32 shaderDrawParameters;
 } VkPhysicalDeviceVulkan11Features;
+
+#define VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME "VK_EXT_subgroup_size_control"
+
+
+typedef struct VkPhysicalDeviceShaderFloat16Int8Features
+{
+	VkStructureType sType;
+	void* pNext;
+	VkBool32 shaderFloat16;
+	VkBool32 shaderInt8;
+} VkPhysicalDeviceShaderFloat16Int8Features;
+
+typedef struct VkPhysicalDeviceSubgroupSizeControlFeatures
+{
+	VkStructureType sType;
+	void* pNext;
+	VkBool32 subgroupSizeControl;
+	VkBool32 computeFullSubgroups;
+} VkPhysicalDeviceSubgroupSizeControlFeatures;

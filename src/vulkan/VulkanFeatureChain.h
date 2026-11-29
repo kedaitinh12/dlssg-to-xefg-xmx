@@ -14,17 +14,20 @@ class FeatureChain
     std::vector<std::unique_ptr<std::max_align_t[]>> copies;
     const void* head = nullptr;
 
-    static bool NeedsEdit(const VkBaseInStructure* node)
+    static bool NeedsEdit(const VkBaseInStructure* node, bool wantCoopMat)
     {
         switch (node->sType)
         {
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2:
             return reinterpret_cast<const VkPhysicalDeviceFeatures2*>(node)->features.shaderStorageImageExtendedFormats != VK_TRUE;
-        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES:
-            return reinterpret_cast<const VkPhysicalDeviceVulkan12Features*>(node)->timelineSemaphore != VK_TRUE;
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES: {
+            const auto* f = reinterpret_cast<const VkPhysicalDeviceVulkan12Features*>(node);
+            return f->timelineSemaphore != VK_TRUE || (wantCoopMat && f->shaderInt8 != VK_TRUE);
+        }
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES: {
             const auto* f = reinterpret_cast<const VkPhysicalDeviceVulkan13Features*>(node);
-            return f->synchronization2 != VK_TRUE || f->maintenance4 != VK_TRUE || f->shaderIntegerDotProduct != VK_TRUE;
+            return f->synchronization2 != VK_TRUE || f->maintenance4 != VK_TRUE || f->shaderIntegerDotProduct != VK_TRUE ||
+                (wantCoopMat && (f->subgroupSizeControl != VK_TRUE || f->computeFullSubgroups != VK_TRUE));
         }
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES:
             return reinterpret_cast<const VkPhysicalDeviceTimelineSemaphoreFeatures*>(node)->timelineSemaphore != VK_TRUE;
@@ -34,6 +37,14 @@ class FeatureChain
             return reinterpret_cast<const VkPhysicalDeviceMaintenance4Features*>(node)->maintenance4 != VK_TRUE;
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES:
             return reinterpret_cast<const VkPhysicalDeviceShaderIntegerDotProductFeatures*>(node)->shaderIntegerDotProduct != VK_TRUE;
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES:
+            return wantCoopMat && reinterpret_cast<const VkPhysicalDeviceShaderFloat16Int8Features*>(node)->shaderInt8 != VK_TRUE;
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES: {
+            const auto* f = reinterpret_cast<const VkPhysicalDeviceSubgroupSizeControlFeatures*>(node);
+            return wantCoopMat && (f->subgroupSizeControl != VK_TRUE || f->computeFullSubgroups != VK_TRUE);
+        }
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR:
+            return wantCoopMat && reinterpret_cast<const VkPhysicalDeviceCooperativeMatrixFeaturesKHR*>(node)->cooperativeMatrix != VK_TRUE;
         default: return false;
         }
     }
@@ -49,9 +60,9 @@ class FeatureChain
         X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES, VkPhysicalDeviceSynchronization2Features);
         X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES, VkPhysicalDeviceMaintenance4Features);
         X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES, VkPhysicalDeviceShaderIntegerDotProductFeatures);
-#ifdef VK_KHR_cooperative_matrix
+        X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES, VkPhysicalDeviceShaderFloat16Int8Features);
+        X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES, VkPhysicalDeviceSubgroupSizeControlFeatures);
         X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR, VkPhysicalDeviceCooperativeMatrixFeaturesKHR);
-#endif
 #ifdef VK_VERSION_1_1
         X(VK_STRUCTURE_TYPE_DEVICE_GROUP_DEVICE_CREATE_INFO, VkDeviceGroupDeviceCreateInfo);
         X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES, VkPhysicalDevice16BitStorageFeatures);
@@ -65,7 +76,6 @@ class FeatureChain
         X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES, VkPhysicalDeviceDescriptorIndexingFeatures);
         X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES, VkPhysicalDeviceBufferDeviceAddressFeatures);
         X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES, VkPhysicalDeviceScalarBlockLayoutFeatures);
-        X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES, VkPhysicalDeviceShaderFloat16Int8Features);
         X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES, VkPhysicalDeviceVulkanMemoryModelFeatures);
 #endif
 #ifdef VK_VERSION_1_3
@@ -74,7 +84,6 @@ class FeatureChain
         X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_CREATION_CACHE_CONTROL_FEATURES, VkPhysicalDevicePipelineCreationCacheControlFeatures);
         X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIVATE_DATA_FEATURES, VkPhysicalDevicePrivateDataFeatures);
         X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES, VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures);
-        X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES, VkPhysicalDeviceSubgroupSizeControlFeatures);
         X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ZERO_INITIALIZE_WORKGROUP_MEMORY_FEATURES, VkPhysicalDeviceZeroInitializeWorkgroupMemoryFeatures);
         X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TEXEL_BUFFER_ALIGNMENT_FEATURES_EXT, VkPhysicalDeviceTexelBufferAlignmentFeaturesEXT);
 #endif
@@ -164,7 +173,7 @@ class FeatureChain
 #undef X
     }
 public:
-    bool Copy(const void* chain)
+    bool Copy(const void* chain, bool wantCoopMat = false)
     {
         copies.clear();
         head = chain;
@@ -173,7 +182,7 @@ public:
         for (auto* n = static_cast<const VkBaseInStructure*>(chain); n; n = n->pNext)
         {
             if (++links > 64) return false;
-            if (NeedsEdit(n)) last = n;
+            if (NeedsEdit(n, wantCoopMat)) last = n;
         }
         if (!last) return true;
         VkBaseOutStructure* previous = nullptr;

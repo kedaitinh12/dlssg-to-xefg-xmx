@@ -978,15 +978,16 @@ namespace
 			xefg_cuda::ReportCoopMatrix(xefg_cuda::State::Unavailable, 0, 0, 0, 0, coopStatusReason.c_str());
 			Log::Info("Vulkan cooperative matrix: unavailable, {}", VulkanPolicy::DescribeCoopMatrix(coopStatusReason));
 		}
-		else if (!record.coopMatrixExtensions && record.vendor == 0x10DE)
+		else if (!record.coopMatrixExtensions || !record.coopShaderInt8)
 		{
-			// NVIDIA GPUs use the native CUDA cubin tensor-core route (VK_NVX_binary_import) unless cooperative matrix is enabled
+			// Cooperative matrix shaders require VK_KHR_cooperative_matrix + shaderInt8 enabled on the VkDevice.
 			coopStatusReason = "no_extensions";
 		}
 		else
 		{
 			// Native Vulkan keeps the standard accumulator layout on every driver.
-			d.coopInstalled = VulkanCoopMat::Install(d.d3d.Get(), coopStatusReason);
+			d.coopInstalled = VulkanCoopMat::Install(d.d3d.Get(), coopStatusReason, xvk::MatCLayout::Unknown,
+				record.coopSubgroupSizeControl, record.coopComputeFullSubgroups);
 		}
 
 		d.coopReason = d.coopInstalled ? std::string() : coopStatusReason;
