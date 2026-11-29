@@ -759,6 +759,7 @@ public:
     // Fence waits that signal Win32 events.
     void WaitAsync(VkSemaphore semaphore, uint64_t value, HANDLE event);
     void WaitAsync(VkSemaphore semaphore, uint64_t value, std::function<void()> done);
+    void ForgetWaits(VkSemaphore semaphore) noexcept;
     PFN_vkGetInstanceProcAddr gipa() const { return gipa_; }
     VkInstance instance() const { return instance_; }
     // Samplers are cached by their create info (descriptor samplers and static samplers).
@@ -855,6 +856,8 @@ private:
     struct Epoch { VkEvent event; uint64_t value; };
     std::vector<Epoch> epochs_;
     std::vector<VkEvent> freeEvents_;
+    std::mutex timelineSignalMutex_;
+    uint64_t hostTimelineSignaled_ = 0;
     std::vector<std::function<void(VkCommandBuffer)>> pendingInit_;   // initializations before the first recording
 
     std::mutex samplerMutex_;
@@ -865,10 +868,13 @@ private:
 
     std::mutex waitMutex_;
     std::condition_variable waitChanged_;
+    std::condition_variable waitDone_;
     struct PendingWait { VkSemaphore semaphore; uint64_t value; std::function<void()> done; int64_t since = 0; bool reported = false; };
     std::vector<PendingWait> waits_;
     VkSemaphore wakeSemaphore_ = VK_NULL_HANDLE;
     uint64_t wakeValue_ = 0;
+    uint64_t waitGeneration_ = 0;
+    bool waiterInVkWait_ = false;
     bool stopping_ = false;
     std::thread waiter_;
 };

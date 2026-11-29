@@ -1564,6 +1564,32 @@ int main()
 		CHECK(ShouldEnableWmmaGpuBench(L"", false, false, L"", true));
 	}
 
+	
+	// xvk_device epoch target, monotonic host timeline signal, and ForgetWaits barrier
+	{
+		using namespace VulkanPolicy;
+		CHECK(DeferDestroyTargetEpoch(0, false) == 0);
+		CHECK(DeferDestroyTargetEpoch(0, true) == 1);
+		CHECK(DeferDestroyTargetEpoch(42, false) == 42);
+		CHECK(DeferDestroyTargetEpoch(42, true) == 43);
+
+		uint64_t hostSignaled = 0;
+		CHECK(!ShouldSignalMonotonicTimeline(0, 0, hostSignaled));
+		CHECK(hostSignaled == 0);
+		CHECK(ShouldSignalMonotonicTimeline(5, 3, hostSignaled));
+		CHECK(hostSignaled == 5);
+		CHECK(!ShouldSignalMonotonicTimeline(5, 3, hostSignaled));
+		CHECK(!ShouldSignalMonotonicTimeline(4, 3, hostSignaled));
+		CHECK(!ShouldSignalMonotonicTimeline(6, 7, hostSignaled));
+		CHECK(hostSignaled == 5);
+		CHECK(ShouldSignalMonotonicTimeline(8, 7, hostSignaled));
+		CHECK(hostSignaled == 8);
+
+		CHECK(WaiterCycleCleared(false, 10, 10));
+		CHECK(!WaiterCycleCleared(true, 10, 10));
+		CHECK(WaiterCycleCleared(true, 11, 10));
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

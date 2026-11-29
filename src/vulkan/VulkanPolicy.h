@@ -2150,4 +2150,29 @@ namespace VulkanPolicy
 			return true;
 		return uiWmmaGpuBench || uiGpuProfiler;
 	}
+
+	// Computes the timeline target epoch a deferred-destruction grave must wait for.
+	// In recorded mode, an open recording will become epoch (submitted + 1) when ended.
+	constexpr uint64_t DeferDestroyTargetEpoch(uint64_t submitted, bool recordingOpen) noexcept
+	{
+		return submitted + (recordingOpen ? 1ull : 0ull);
+	}
+
+	// Decides whether the host should advance a recorded-mode progress timeline semaphore to `finished`.
+	// Returns true and updates `hostSignaled` only when `finished` strictly exceeds both `gpuCurrent` and `hostSignaled`.
+	constexpr bool ShouldSignalMonotonicTimeline(uint64_t finished, uint64_t gpuCurrent, uint64_t& hostSignaled) noexcept
+	{
+		const uint64_t floorVal = gpuCurrent > hostSignaled ? gpuCurrent : hostSignaled;
+		if (finished <= floorVal)
+			return false;
+		hostSignaled = finished;
+		return true;
+	}
+
+	// Waiter barrier predicate used by ForgetWaits: true once the waiter is not inside vkWaitSemaphores
+	// or has completed at least one wait cycle since `targetGen`.
+	constexpr bool WaiterCycleCleared(bool waiterBusy, uint64_t currentGen, uint64_t targetGen) noexcept
+	{
+		return !waiterBusy || currentGen != targetGen;
+	}
 } // namespace VulkanPolicy

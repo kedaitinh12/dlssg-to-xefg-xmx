@@ -55,16 +55,24 @@ VkSamplerCreateInfo SamplerInfo(D3D12_FILTER filter, D3D12_TEXTURE_ADDRESS_MODE 
 
 Device::~Device()
 {
+    const bool abandoned = abandoned_.load(std::memory_order_acquire);
     {
         std::lock_guard lock(waitMutex_);
         stopping_ = true;
-        if (wakeSemaphore_) {
+        if (!abandoned && wakeSemaphore_) {
             VkSemaphoreSignalInfo signal{VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO, nullptr, wakeSemaphore_, ++wakeValue_};
             vk_.vkSignalSemaphore(device_, &signal);
         }
     }
     waitChanged_.notify_all();
+    waitDone_.notify_all();
     if (waiter_.joinable()) waiter_.join();
+    if (abandoned) {
+        std::lock_guard lock(graveMutex_);
+        graves_.clear();
+        hasGraves_.store(false, std::memory_order_release);
+        return;
+    }
     for (auto& slot : slots_) {
         std::lock_guard lock(slot->mutex);
         if (slot->queue) vk_.vkQueueWaitIdle(slot->queue);
@@ -417,9 +425,18 @@ void Device::InitializeResource(VkImage image, VkImageAspectFlags aspect, VkBuff
 void Device::Abandon() noexcept
 {
     abandoned_.store(true, std::memory_order_release);
-    std::lock_guard lock(graveMutex_);
-    graves_.clear();
-    hasGraves_.store(false, std::memory_order_release);
+    {
+        std::lock_guard lock(graveMutex_);
+        graves_.clear();
+        hasGraves_.store(false, std::memory_order_release);
+    }
+    {
+        std::lock_guard lock(waitMutex_);
+        stopping_ = true;
+        waits_.clear();
+    }
+    waitChanged_.notify_all();
+    waitDone_.notify_all();
 }
 
 void Device::DeferDestroy(std::function<void()> destroy)
@@ -427,14 +444,20 @@ void Device::DeferDestroy(std::function<void()> destroy)
     if (abandoned_.load(std::memory_order_acquire)) return;
     Grave grave{{}, std::move(destroy)};
     // vkprov.1: a recording still open ends as the next epoch, and its work may use the object.
-    bool open = false;
+    // Hold recordMutex_ while reading both recording_ and slot->submitted so EndRecording() cannot
+    // clear recording_ before advancing slot->submitted (lock order: recordMutex_ -> slot->mutex).
     if (recorded_) {
-        std::lock_guard lock(recordMutex_);
-        open = recording_ != VK_NULL_HANDLE;
-    }
-    for (auto& slot : slots_) {
-        std::lock_guard lock(slot->mutex);
-        grave.targets.push_back(slot->submitted + (open ? 1 : 0));
+        std::lock_guard recordLock(recordMutex_);
+        const bool open = recording_ != VK_NULL_HANDLE;
+        for (auto& slot : slots_) {
+            std::lock_guard slotLock(slot->mutex);
+            grave.targets.push_back(VulkanPolicy::DeferDestroyTargetEpoch(slot->submitted, open));
+        }
+    } else {
+        for (auto& slot : slots_) {
+            std::lock_guard slotLock(slot->mutex);
+            grave.targets.push_back(slot->submitted);
+        }
     }
     {
         std::lock_guard lock(graveMutex_);
@@ -526,12 +549,12 @@ bool Device::BeginRecording(VkCommandBuffer commandBuffer)
 void Device::EndRecording()
 {
     VkEvent event = VK_NULL_HANDLE;
-    VkCommandBuffer command = VK_NULL_HANDLE;
     {
         std::lock_guard lock(recordMutex_);
-        command = recording_;
-        recording_ = VK_NULL_HANDLE;
-        if (!command || abandoned_.load(std::memory_order_acquire)) return;
+        if (!recording_ || abandoned_.load(std::memory_order_acquire)) {
+            recording_ = VK_NULL_HANDLE;
+            return;
+        }
         if (!freeEvents_.empty()) {
             event = freeEvents_.back();
             freeEvents_.pop_back();
@@ -539,17 +562,33 @@ void Device::EndRecording()
     }
     if (!event) {
         VkEventCreateInfo info{VK_STRUCTURE_TYPE_EVENT_CREATE_INFO};
-        if (vk_.vkCreateEvent(device_, &info, nullptr, &event) != VK_SUCCESS) { Fault("recording event"); return; }
+        if (vk_.vkCreateEvent(device_, &info, nullptr, &event) != VK_SUCCESS) {
+            {
+                std::lock_guard lock(recordMutex_);
+                recording_ = VK_NULL_HANDLE;
+            }
+            Fault("recording event");
+            return;
+        }
+    }
+    std::lock_guard lock(recordMutex_);
+    VkCommandBuffer command = recording_;
+    if (!command || abandoned_.load(std::memory_order_acquire)) {
+        recording_ = VK_NULL_HANDLE;
+        freeEvents_.push_back(event);
+        return;
     }
     // Set once everything recorded before it has run; the epoch's objects are released after that.
+    // Keep recordMutex_ across clearing recording_, advancing slot.submitted, and pushing to epochs_
+    // so DeferDestroy() and WaitIdle() never observe a gap between recording_ and slot.submitted/epochs_.
     vk_.vkCmdSetEvent(command, event, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT);
+    recording_ = VK_NULL_HANDLE;
     QueueSlot& slot = *slots_[0];
     uint64_t value = 0;
     {
-        std::lock_guard lock(slot.mutex);
+        std::lock_guard slotLock(slot.mutex);
         value = ++slot.submitted;
     }
-    std::lock_guard lock(recordMutex_);
     epochs_.push_back({event, value});
 }
 
@@ -623,10 +662,11 @@ void Device::PollRecordings()
             epochs_.erase(epochs_.begin());
         }
     }
-    if (finished) {
+    if (finished && !abandoned_.load(std::memory_order_acquire)) {
+        std::lock_guard signalLock(timelineSignalMutex_);
         uint64_t current = 0;
         vk_.vkGetSemaphoreCounterValue(device_, slots_[0]->timeline, &current);
-        if (finished > current) {
+        if (VulkanPolicy::ShouldSignalMonotonicTimeline(finished, current, hostTimelineSignaled_)) {
             VkSemaphoreSignalInfo signal{VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO, nullptr, slots_[0]->timeline, finished};
             vk_.vkSignalSemaphore(device_, &signal);
         }
@@ -641,55 +681,97 @@ void Device::WaitAsync(VkSemaphore semaphore, uint64_t value, HANDLE event)
 
 void Device::WaitAsync(VkSemaphore semaphore, uint64_t value, std::function<void()> done)
 {
+    if (abandoned_.load(std::memory_order_acquire) || !semaphore) return;
     {
         std::lock_guard lock(waitMutex_);
+        if (stopping_ || abandoned_.load(std::memory_order_acquire)) return;
         LARGE_INTEGER now{};
         QueryPerformanceCounter(&now);
         waits_.push_back({semaphore, value, std::move(done), now.QuadPart, false});
+        if (wakeSemaphore_) {
+            VkSemaphoreSignalInfo signal{VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO, nullptr, wakeSemaphore_, ++wakeValue_};
+            vk_.vkSignalSemaphore(device_, &signal);
+        }
+    }
+    waitChanged_.notify_all();
+}
+
+void Device::ForgetWaits(VkSemaphore semaphore) noexcept
+{
+    if (!semaphore) return;
+    std::unique_lock lock(waitMutex_);
+    waits_.erase(std::remove_if(waits_.begin(), waits_.end(),
+        [semaphore](const PendingWait& w) { return w.semaphore == semaphore; }), waits_.end());
+    if (stopping_ || abandoned_.load(std::memory_order_acquire)) return;
+    if (!waiterInVkWait_) return;
+    if (std::this_thread::get_id() == waiter_.get_id()) return;
+    const uint64_t targetGen = waitGeneration_;
+    if (wakeSemaphore_) {
         VkSemaphoreSignalInfo signal{VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO, nullptr, wakeSemaphore_, ++wakeValue_};
         vk_.vkSignalSemaphore(device_, &signal);
     }
-    waitChanged_.notify_all();
+    waitDone_.wait(lock, [&] {
+        return stopping_ || abandoned_.load(std::memory_order_acquire) ||
+            VulkanPolicy::WaiterCycleCleared(waiterInVkWait_, waitGeneration_, targetGen);
+    });
 }
 
 void Device::WaiterThread()
 {
     std::vector<VkSemaphore> semaphores;
     std::vector<uint64_t> values;
+    std::vector<std::function<void()>> completed;
     while (true) {
         {
             std::unique_lock lock(waitMutex_);
-            waitChanged_.wait(lock, [&] { return stopping_ || !waits_.empty(); });
-            if (stopping_) return;
+            waitChanged_.wait(lock, [&] { return stopping_ || abandoned_.load(std::memory_order_acquire) || !waits_.empty(); });
+            if (stopping_ || abandoned_.load(std::memory_order_acquire)) {
+                waiterInVkWait_ = false;
+                ++waitGeneration_;
+                waitDone_.notify_all();
+                return;
+            }
             semaphores.clear();
             values.clear();
             for (const auto& w : waits_) { semaphores.push_back(w.semaphore); values.push_back(w.value); }
             semaphores.push_back(wakeSemaphore_);
             values.push_back(wakeValue_ + 1);
+            waiterInVkWait_ = true;
         }
         VkSemaphoreWaitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, nullptr, VK_SEMAPHORE_WAIT_ANY_BIT, uint32_t(semaphores.size()),
                                  semaphores.data(), values.data()};
         if (vk_.vkWaitSemaphores(device_, &wait, 100'000'000ull) == VK_ERROR_DEVICE_LOST) Fault("vkWaitSemaphores: device lost");
-        std::lock_guard lock(waitMutex_);
-        for (auto it = waits_.begin(); it != waits_.end();) {
-            uint64_t current = 0;
-            vk_.vkGetSemaphoreCounterValue(device_, it->semaphore, &current);
-            LARGE_INTEGER now{}, frequency{};
-            QueryPerformanceCounter(&now);
-            QueryPerformanceFrequency(&frequency);
-            const double ms = double(now.QuadPart - it->since) * 1000.0 / double(frequency.QuadPart);
-            if (current >= it->value) {
-                if (ms > 500) Log("wait: semaphore %p value %llu completed after %.0f ms", static_cast<void*>(it->semaphore), it->value, ms);
-                it->done();
-                it = waits_.erase(it);
-                continue;
+        completed.clear();
+        {
+            std::lock_guard lock(waitMutex_);
+            waiterInVkWait_ = false;
+            ++waitGeneration_;
+            if (stopping_ || abandoned_.load(std::memory_order_acquire)) {
+                waitDone_.notify_all();
+                return;
             }
-            if (ms > 500 && !it->reported) {
-                it->reported = true;
-                Log("wait: semaphore %p value %llu still pending after %.0f ms (counter %llu)", static_cast<void*>(it->semaphore), it->value, ms, current);
+            for (auto it = waits_.begin(); it != waits_.end();) {
+                uint64_t current = 0;
+                vk_.vkGetSemaphoreCounterValue(device_, it->semaphore, &current);
+                LARGE_INTEGER now{}, frequency{};
+                QueryPerformanceCounter(&now);
+                QueryPerformanceFrequency(&frequency);
+                const double ms = double(now.QuadPart - it->since) * 1000.0 / double(frequency.QuadPart);
+                if (current >= it->value) {
+                    if (ms > 500) Log("wait: semaphore %p value %llu completed after %.0f ms", static_cast<void*>(it->semaphore), it->value, ms);
+                    completed.push_back(std::move(it->done));
+                    it = waits_.erase(it);
+                    continue;
+                }
+                if (ms > 500 && !it->reported) {
+                    it->reported = true;
+                    Log("wait: semaphore %p value %llu still pending after %.0f ms (counter %llu)", static_cast<void*>(it->semaphore), it->value, ms, current);
+                }
+                ++it;
             }
-            ++it;
         }
+        waitDone_.notify_all();
+        for (auto& fn : completed) fn();
     }
 }
 

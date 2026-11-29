@@ -495,7 +495,10 @@ SwapChain::~SwapChain()
         }
     if (pool_) vk.vkDestroyCommandPool(device, pool_, nullptr);
     if (threadPool_) vk.vkDestroyCommandPool(device, threadPool_, nullptr);
-    if (timeline_) vk.vkDestroySemaphore(device, timeline_, nullptr);
+    if (timeline_) {
+        device_->ForgetWaits(timeline_);
+        vk.vkDestroySemaphore(device, timeline_, nullptr);
+    }
     if (presentTimeline_) vk.vkDestroySemaphore(device, presentTimeline_, nullptr);
     if (latency_) CloseHandle(latency_);
     surface_.reset();

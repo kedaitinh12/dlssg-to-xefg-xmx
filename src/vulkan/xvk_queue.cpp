@@ -71,7 +71,10 @@ Fence::~Fence()
 {
     Device* device = device_;
     const VkSemaphore semaphore = semaphore_;
-    if (semaphore) device->DeferDestroy([device, semaphore] { device->vk().vkDestroySemaphore(device->vkDevice(), semaphore, nullptr); });
+    if (semaphore) {
+        device->ForgetWaits(semaphore);
+        device->DeferDestroy([device, semaphore] { device->vk().vkDestroySemaphore(device->vkDevice(), semaphore, nullptr); });
+    }
 }
 
 HRESULT Fence::Init(UINT64 initial)
