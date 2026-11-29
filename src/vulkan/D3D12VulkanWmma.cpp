@@ -2843,8 +2843,13 @@ bool InstallLocked(ID3D12Device* d3dDevice, std::string& reason) noexcept
 
 	gBridge.vkGetDeviceQueue(gBridge.device, chosenFamily, 0, &gBridge.queue);
 
-	// Initialize optional zero-stall GPU timestamp query pool (enabled by default; disable with XEFG_WMMA_GPU_BENCH=0).
-	const bool allowGpuBench = !VulkanPolicy::IsOffWord(EnvString(L"XEFG_WMMA_GPU_BENCH"));
+	// Initialize optional zero-stall GPU timestamp query pool (OFF by default for 0% overhead; enable with
+	// XEFG_WMMA_GPU_BENCH=1, the menu GPU Profiler toggle, or Per-layer AI timing).
+	const auto envLayerBenchInit = EnvString(L"XEFG_COOP_MATRIX_LAYER_BENCH");
+	const bool uiLayerBenchInit = Plugin::options.coopLayerBench.load(std::memory_order_relaxed);
+	const bool allowGpuBench = VulkanPolicy::ShouldEnableWmmaGpuBench(
+		EnvString(L"XEFG_WMMA_GPU_BENCH"), Plugin::options.gpuProfiler.load(std::memory_order_relaxed),
+		envLayerBenchInit, uiLayerBenchInit);
 	if (allowGpuBench && fams[chosenFamily].timestampValidBits > 0u)
 	{
 		VkPhysicalDeviceProperties2 tsProps2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };

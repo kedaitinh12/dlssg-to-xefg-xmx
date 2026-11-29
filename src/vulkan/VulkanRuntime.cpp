@@ -243,7 +243,7 @@ namespace
 		std::array<ComPtr<ID3D12Resource>, MaxGenerated> outputs;
 		std::array<VkImageView, MaxGenerated> outputViews{};
 
-		// 3-Tier Adaptive HUD Protection (zero-PCL-overhead inline compute + 2-slot non-blocking readback)
+		// 3-Tier Adaptive HUD Protection (zero-PCL-overhead inline compute + 4-slot non-blocking readback)
 		HudTier::StateMachine hudTierState;
 		HudTier::Decision hudDecision{};
 		HudTier::ActiveTier loggedHudTier = HudTier::ActiveTier::Interpolated;
@@ -252,12 +252,12 @@ namespace
 		VkImageView staticCountView = VK_NULL_HANDLE;
 		ComPtr<ID3D12Resource> hudCounterGpu;
 		VkBuffer hudCounterGpuBuf = VK_NULL_HANDLE;
-		ComPtr<ID3D12Resource> hudCounterReadback[2];
-		VkBuffer hudCounterReadbackBuf[2]{};
-		const uint32_t* hudMappedReadback[2]{};
-		bool hudReadbackHasDiff[2]{};
-		bool hudReadbackDiffFromToneMatch[2]{};
-		bool hudReadbackHasStatic[2]{};
+		ComPtr<ID3D12Resource> hudCounterReadback[VulkanPolicy::kVkHudReadbackSlots];
+		VkBuffer hudCounterReadbackBuf[VulkanPolicy::kVkHudReadbackSlots]{};
+		const uint32_t* hudMappedReadback[VulkanPolicy::kVkHudReadbackSlots]{};
+		bool hudReadbackHasDiff[VulkanPolicy::kVkHudReadbackSlots]{};
+		bool hudReadbackDiffFromToneMatch[VulkanPolicy::kVkHudReadbackSlots]{};
+		bool hudReadbackHasStatic[VulkanPolicy::kVkHudReadbackSlots]{};
 		uint64_t hudRealFrameCount = 0;
 		uint64_t hudDiffGuardFrameCounter = 0;
 		uint32_t hudReadbackSlot = 0;
@@ -1269,7 +1269,8 @@ namespace
 	// The images of one feature: back buffer size and format, depth size (the motion vectors are resampled to it). XeFG's
 	// context is destroyed and created again when any of them changes. Inside the recording: XeFG creates its resources and
 	// uploads at Init
-	bool EnsureFeature(Device& d, Feature& f, const Inputs& in, bool inverted, bool jittered)
+	bool EnsureFeature(Device& d, Feature& f, const Inputs& in, bool inverted, bool jittered,
+		const NgxResource* contextHudless = nullptr, const NgxResource* contextUi = nullptr)
 	{
 		const auto& bb = *in.backbuffer;
 		const auto& depth = *in.depth;
@@ -1285,8 +1286,12 @@ namespace
 
 		const auto format = static_cast<DXGI_FORMAT>(color.dxgi);
 		const auto motionFormat = static_cast<DXGI_FORMAT>(VulkanPolicy::MotionFormat(static_cast<uint32_t>(motion.format)));
-		const DXGI_FORMAT hudlessFormat = ColorFormat(in.hudless);
-		const DXGI_FORMAT uiFormat = ColorFormat(in.ui);
+		// Identify context and allocate slot textures from what the game supplies (contextHudless/contextUi),
+		// not the active HUD tier, so tier transitions never trigger ~100ms context recreations or null derefs.
+		const NgxResource* hlSrc = contextHudless ? contextHudless : in.hudless;
+		const NgxResource* uiSrc = contextUi ? contextUi : in.ui;
+		const DXGI_FORMAT hudlessFormat = ColorFormat(hlSrc);
+		const DXGI_FORMAT uiFormat = ColorFormat(uiSrc);
 		const int32_t uiAlpha = Plugin::options.uiAlphaMode.load(std::memory_order_relaxed);
 		uint32_t wantedUiMode = XEFGD_UI_MODE_AUTO;
 		if (uiFormat != DXGI_FORMAT_UNKNOWN)
@@ -1372,9 +1377,9 @@ namespace
 				FAILED(CreateTexture(d3d, f.depthWidth, f.depthHeight, DXGI_FORMAT_R32_FLOAT, slot.depth)) ||
 				FAILED(CreateTexture(d3d, f.depthWidth, f.depthHeight, motionFormat, slot.motion)) ||
 				(hudlessFormat != DXGI_FORMAT_UNKNOWN &&
-					FAILED(CreateTexture(d3d, in.hudless->width, in.hudless->height, hudlessFormat, slot.hudless))) ||
+					(!hlSrc || FAILED(CreateTexture(d3d, hlSrc->width, hlSrc->height, hudlessFormat, slot.hudless)))) ||
 				(uiFormat != DXGI_FORMAT_UNKNOWN &&
-					FAILED(CreateTexture(d3d, in.ui->width, in.ui->height, uiFormat, slot.ui))))
+					(!uiSrc || FAILED(CreateTexture(d3d, uiSrc->width, uiSrc->height, uiFormat, slot.ui)))))
 			{
 				f.fault = "input_images";
 				f.createFailed = true;
@@ -1422,7 +1427,7 @@ namespace
 		f.staticCountView = VK_NULL_HANDLE;
 		f.hudCounterGpu.Reset();
 		f.hudCounterGpuBuf = VK_NULL_HANDLE;
-		for (int i = 0; i < 2; ++i)
+		for (uint32_t i = 0; i < VulkanPolicy::kVkHudReadbackSlots; ++i)
 		{
 			f.hudCounterReadback[i].Reset();
 			f.hudCounterReadbackBuf[i] = VK_NULL_HANDLE;
@@ -1459,7 +1464,7 @@ namespace
 				f.hudCounterGpuBuf = xvk::BufferOf(f.hudCounterGpu.Get());
 			ok = ok && (f.hudCounterGpuBuf != VK_NULL_HANDLE);
 
-			for (int i = 0; ok && i < 2; ++i)
+			for (uint32_t i = 0; ok && i < VulkanPolicy::kVkHudReadbackSlots; ++i)
 			{
 				ok = SUCCEEDED(d3d->CreateCommittedResource(&readbackHeap, D3D12_HEAP_FLAG_NONE, &bufDesc,
 					D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&f.hudCounterReadback[i])));
@@ -1939,15 +1944,14 @@ namespace
 			return false;
 		}
 
-		static const bool sCoopBenchEnabled = []() noexcept {
+		static const std::wstring sCoopBenchEnv = []() {
 			wchar_t buf[16]{};
 			const DWORD n = GetEnvironmentVariableW(L"XEFG_WMMA_GPU_BENCH", buf, static_cast<DWORD>(std::size(buf)));
-			if (n > 0 && n < std::size(buf) && (buf[0] == L'0' || buf[0] == L'f' || buf[0] == L'F' || buf[0] == L'n' || buf[0] == L'N'))
-				return false;
-			return true;
+			return (n > 0 && n < std::size(buf)) ? std::wstring(buf, n) : std::wstring();
 		}();
-		const bool coopBenchWanted = sCoopBenchEnabled && d.coopInstalled;
-		const bool profWanted = (Plugin::options.gpuProfiler.load(std::memory_order_relaxed) || coopBenchWanted) &&
+		const bool uiGpuProf = Plugin::options.gpuProfiler.load(std::memory_order_relaxed);
+		const bool coopBenchWanted = d.coopInstalled && VulkanPolicy::ShouldEnableWmmaGpuBench(sCoopBenchEnv, uiGpuProf);
+		const bool profWanted = (uiGpuProf || coopBenchWanted) &&
 			d.vkCreateQueryPool && d.vkCmdResetQueryPool && d.vkCmdWriteTimestamp && d.vkGetQueryPoolResults &&
 			d.timestampPeriodNs > 0.0f && d.timestampValidBits > 0u;
 		bool profActive = false;
@@ -2363,10 +2367,10 @@ namespace
 		}
 		if (!usableUi(in.ui, false)) in.ui = nullptr;
 
-		// 3-Tier Adaptive HUD Protection: poll non-blocking 2-frame-old readback (0 GPU stall / 0 PCL overhead)
-		if (f.hudResourcesReady && f.hudRealFrameCount >= 2u && f.width > 0 && f.height > 0)
+		// 3-Tier Adaptive HUD Protection: poll oldest slot in the 4-slot readback ring (0 GPU stall / 0 PCL overhead)
+		if (f.hudResourcesReady && VulkanPolicy::CanPollVkHudReadback(f.hudRealFrameCount) && f.width > 0 && f.height > 0)
 		{
-			const uint32_t rslot = f.hudReadbackSlot;
+			const uint32_t rslot = VulkanPolicy::VkHudReadbackPollSlot(f.hudRealFrameCount);
 			const uint64_t sampledTotal = static_cast<uint64_t>((f.width + 3u) / 4u) * static_cast<uint64_t>((f.height + 3u) / 4u);
 			if (sampledTotal > 0 && f.hudMappedReadback[rslot])
 			{
@@ -2427,10 +2431,12 @@ namespace
 				f.hudTierState.LastDiffFraction() * 100.0f, f.hudTierState.LastStaticFraction() * 100.0f);
 		}
 
+		const NgxResource* contextHudless = in.hudless;
+		const NgxResource* contextUi = in.ui;
 		if (!f.hudDecision.useXeFgNativeUi && !f.hudDecision.useHudlessAsSceneSource && !f.hudDecision.runHudDiffGuard && !f.hudDecision.runToneMapMatch)
 			in.hudless = nullptr;
-		if (!f.hudDecision.useXeFgNativeUi)
-			in.ui = nullptr;
+		// Keep in.ui intact when the game supplies DLSSG.UI so UI_TEXTURE / PREMULTIPLIED contexts
+		// always receive a valid uiTexture in DescribeFrame; exec.uiCompositionEnabled gates composition.
 
 		const bool inverted = XeFgEnabler::ApplyTriStateOverride(
 			Plugin::options.depthInvertedOverride.load(std::memory_order_relaxed),
@@ -2439,7 +2445,7 @@ namespace
 			Plugin::options.jitteredMvOverride.load(std::memory_order_relaxed),
 			parameters.GetOr<uint32_t>("DLSSG.MvecJittered", 0) != 0);
 
-		if (!EnsureFeature(d, f, in, inverted, jittered))
+		if (!EnsureFeature(d, f, in, inverted, jittered, contextHudless, contextUi))
 			return false;
 
 		// Takes effect from XeFG's next Execute on; only call into libxess_fg.dll when the toggle changes
@@ -2651,7 +2657,7 @@ namespace
 		if (d.hudPipelinesReady && f.hudResourcesReady)
 		{
 			++f.hudRealFrameCount;
-			f.hudReadbackSlot = static_cast<uint32_t>(f.hudRealFrameCount & 1u);
+			f.hudReadbackSlot = VulkanPolicy::VkHudReadbackWriteSlot(f.hudRealFrameCount);
 			const int fmtIdx = (f.format == DXGI_FORMAT_R10G10B10A2_UNORM) ? 1 : 0;
 
 			if (f.hudDecision.runToneMapMatch && toneMatchHudless && toneMatchHudless->imageView && in.backbuffer->imageView)

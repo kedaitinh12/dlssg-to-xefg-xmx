@@ -1536,6 +1536,33 @@ int main()
 		CHECK(rEmpty.fn == nullptr && !rEmpty.usedFallback);
 	}
 
+	// 4-slot Vulkan HUD readback ring: polls oldest slot (about to be overwritten), never the just-written slot
+	{
+		using namespace VulkanPolicy;
+		CHECK(!CanPollVkHudReadback(0u));
+		CHECK(!CanPollVkHudReadback(3u));
+		CHECK(CanPollVkHudReadback(4u));
+		for (uint64_t f = 4u; f <= 20u; ++f)
+		{
+			const uint32_t pollSlot = VkHudReadbackPollSlot(f);
+			const uint32_t lastWrittenSlot = VkHudReadbackWriteSlot(f);
+			const uint32_t nextWriteSlot = VkHudReadbackWriteSlot(f + 1u);
+			CHECK(pollSlot == nextWriteSlot);
+			CHECK(pollSlot != lastWrittenSlot);
+		}
+	}
+
+	// ShouldEnableWmmaGpuBench: OFF by default; opt-in via env=1, menu GPU Profiler, or Per-layer AI timing
+	{
+		using namespace VulkanPolicy;
+		CHECK(!ShouldEnableWmmaGpuBench(L"", false, L"", false));
+		CHECK(ShouldEnableWmmaGpuBench(L"", true, L"", false));
+		CHECK(ShouldEnableWmmaGpuBench(L"1", false, L"", false));
+		CHECK(!ShouldEnableWmmaGpuBench(L"0", true, L"", false));
+		CHECK(ShouldEnableWmmaGpuBench(L"", false, L"1", false));
+		CHECK(ShouldEnableWmmaGpuBench(L"", false, L"", true));
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

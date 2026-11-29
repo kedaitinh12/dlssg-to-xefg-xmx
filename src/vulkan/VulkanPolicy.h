@@ -2114,4 +2114,40 @@ namespace VulkanPolicy
 			return { entries[0].original, true };
 		return {};
 	}
+
+	// 4-slot non-blocking Vulkan HUD readback ring (matches DX12 kReadbackSlots = 4):
+	// Poll reads the oldest slot (the one about to be overwritten by the upcoming real frame)
+	// once at least kVkHudReadbackSlots real frames have been recorded.
+	constexpr uint32_t kVkHudReadbackSlots = 4u;
+
+	constexpr bool CanPollVkHudReadback(uint64_t realFrameCount) noexcept
+	{
+		return realFrameCount >= kVkHudReadbackSlots;
+	}
+
+	constexpr uint32_t VkHudReadbackPollSlot(uint64_t currentRealFrameCount) noexcept
+	{
+		return static_cast<uint32_t>((currentRealFrameCount + 1u) % kVkHudReadbackSlots);
+	}
+
+	constexpr uint32_t VkHudReadbackWriteSlot(uint64_t nextRealFrameCount) noexcept
+	{
+		return static_cast<uint32_t>(nextRealFrameCount % kVkHudReadbackSlots);
+	}
+
+	// Optional WMMA / CoopMat GPU timestamp benchmark: OFF by default for 0% overhead when unused.
+	// Enabled when XEFG_WMMA_GPU_BENCH=1, when the menu GPU Profiler toggle is on, or when
+	// per-layer AI timing (XEFG_COOP_MATRIX_LAYER_BENCH / UI toggle) needs timestamp support.
+	inline bool ShouldEnableWmmaGpuBench(
+		std::wstring_view envGpuBench, bool uiGpuProfiler,
+		std::wstring_view envLayerBench = {}, bool uiLayerBench = false) noexcept
+	{
+		if (ResolveCoopLayerBench(envLayerBench, uiLayerBench))
+			return true;
+		if (IsOffWord(envGpuBench))
+			return false;
+		if (IsOnWord(envGpuBench))
+			return true;
+		return uiGpuProfiler;
+	}
 } // namespace VulkanPolicy
