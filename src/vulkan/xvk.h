@@ -79,6 +79,7 @@ struct CoopMatrixOptions
 {
     bool fullBarriers = false;
     MatCLayout matCLayout = MatCLayout::Unknown;
+    uint8_t rdna3RegMode = 0; // 0=all_reg (default), 1=sacc4, 2=sacc7, 3=all_sacc (overridden by XEFG_COOP_MATRIX_RDNA3_REG_MODE)
 };
 
 bool InstallTensorCores(ID3D12Device*, const void* fatbin, size_t bytes, const TensorOptions&, std::string& reason) noexcept;

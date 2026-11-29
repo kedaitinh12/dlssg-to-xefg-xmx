@@ -506,6 +506,142 @@ int main()
 		CHECK(!sm.EverHealthy());
 	}
 
+	// 18. Bilateral Grid promotion gate only triggers in recoverable band (0.18, 0.70], skipping catastrophic 99.4% mismatch.
+	{
+		CHECK(!StateMachine::ShouldPromoteBilateralToneMatch(0.10f));
+		CHECK(!StateMachine::ShouldPromoteBilateralToneMatch(0.18f));
+		CHECK(StateMachine::ShouldPromoteBilateralToneMatch(0.25f));
+		CHECK(StateMachine::ShouldPromoteBilateralToneMatch(0.70f));
+		CHECK(!StateMachine::ShouldPromoteBilateralToneMatch(0.71f));
+		CHECK(!StateMachine::ShouldPromoteBilateralToneMatch(0.994f));
+	}
+
+	// 19. Catastrophic Tone-Map Matcher residual (>70%) suppresses diff-composite immediately and fast-aborts in 2 frames.
+	{
+		StateMachine sm;
+		Inputs in;
+		in.mode = Mode::Auto;
+		in.hasGameHudless = true;
+		in.hudlessStructurallyValid = true;
+		in.gpuComputeAvailable = true;
+		in.toneMapMatchAvailable = true;
+
+		for (int i = 0; i < 6; ++i)
+			sm.FeedHudDiffFraction(0.969f, false);
+		CHECK(sm.IsGpuMarkedBroken());
+		// First frame entering Tier 3 Hybrid still allows Tone-Map Matcher + composite (raw sample, not tone-matched yet).
+		Decision dEnter = sm.Evaluate(in);
+		CHECK(dEnter.activeTier == ActiveTier::Tier3Hybrid);
+		CHECK(dEnter.runToneMapMatch);
+		CHECK(dEnter.runHudDiffComposite);
+
+		// 1st catastrophic tone-matched readback (99.4%): suppresses diff-composite immediately before abort latch.
+		sm.FeedHudDiffFraction(0.994f, true);
+		CHECK(!sm.IsToneMapMatchFailed());
+		Decision dSuppress = sm.Evaluate(in);
+		CHECK(dSuppress.runToneMapMatch);
+		CHECK(!dSuppress.runHudDiffComposite);
+
+		// 2nd catastrophic tone-matched readback: fast-aborts Tone-Map Matcher (2 frames instead of 6).
+		sm.FeedHudDiffFraction(0.994f, true);
+		CHECK(sm.IsToneMapMatchFailed());
+		Decision dAbort = sm.Evaluate(in);
+		CHECK(dAbort.activeTier == ActiveTier::Tier3Hybrid);
+		CHECK(!dAbort.runToneMapMatch);
+		CHECK(!dAbort.runHudDiffComposite);
+		CHECK(dAbort.runStaticHudUpdate);
+		CHECK(std::string_view(dAbort.reason) == "tier3-tonemap-failed -> static-mask");
+	}
+
+	// 20. Sliding-window HudGuard (12/16 samples > 30%) latches HUD-less off for the session and stops diff-guard dispatches.
+	{
+		StateMachine sm;
+		Inputs in;
+		in.mode = Mode::Auto;
+		in.hasGameHudless = true;
+		in.hudlessStructurallyValid = true;
+		in.gpuComputeAvailable = true;
+		in.toneMapMatchAvailable = true;
+
+		for (int i = 0; i < 16; ++i)
+			sm.FeedHudDiffFraction(0.95f, false);
+		CHECK(sm.IsHudGuardTripped());
+		CHECK(sm.IsGpuMarkedBroken());
+		CHECK(sm.IsToneMapMatchFailed());
+
+		// Once latched, even 20 healthy frames do not re-enable HUD-less or T1<->T3 thrashing until Reset().
+		for (int i = 0; i < 20; ++i)
+			sm.FeedHudDiffFraction(0.02f, false);
+		CHECK(sm.IsHudGuardTripped());
+		Decision dLatched = sm.Evaluate(in);
+		CHECK(dLatched.activeTier == ActiveTier::Tier3Hybrid);
+		CHECK(!dLatched.useXeFgNativeUi);
+		CHECK(!dLatched.useHudlessAsSceneSource);
+		CHECK(!dLatched.runToneMapMatch);
+		CHECK(!dLatched.runHudDiffComposite);
+		CHECK(!dLatched.runHudDiffGuard);
+		CHECK(dLatched.runStaticHudUpdate);
+		CHECK(std::string_view(dLatched.reason) == "hud-guard-latched -> static-mask");
+
+		// WMMA Auto & Tier1NativeOnly also stop diff-guard dispatches once HudGuard latches.
+		in.preferNativeForWmma = true;
+		Decision dWmma = sm.Evaluate(in);
+		CHECK(dWmma.activeTier == ActiveTier::Interpolated);
+		CHECK(!dWmma.runHudDiffGuard);
+		CHECK(std::string_view(dWmma.reason) == "hud-guard-latched -> interpolated");
+
+		sm.Reset();
+		CHECK(!sm.IsHudGuardTripped());
+	}
+
+	// 21. Tier 2 Diff-Composite suppresses unsafe raw diff (>50%) immediately during confirmation window.
+	{
+		StateMachine sm;
+		Inputs in;
+		in.mode = Mode::Tier2DiffComposite;
+		in.hasGameHudless = true;
+		in.hudlessStructurallyValid = true;
+		in.gpuComputeAvailable = true;
+
+		sm.FeedHudDiffFraction(0.85f, false);
+		CHECK(!sm.IsGpuMarkedBroken());
+		Decision d = sm.Evaluate(in);
+		CHECK(d.activeTier == ActiveTier::Tier2DiffComposite);
+		CHECK(!d.runHudDiffComposite);
+	}
+
+	// 22. Long full-screen map/menu (~4s, >=15 samples at diff=0.85) after healthy gameplay (everHealthy_=true)
+	//     must NOT latch HudGuard permanently; closing the map recovers back to Tier 1 Native.
+	{
+		StateMachine sm;
+		Inputs in;
+		in.mode = Mode::Auto;
+		in.hasGameHudless = true;
+		in.hudlessStructurallyValid = true;
+		in.gpuComputeAvailable = true;
+		in.toneMapMatchAvailable = true;
+
+		for (int i = 0; i < 6; ++i)
+			sm.FeedHudDiffFraction(0.03f, false);
+		CHECK(sm.EverHealthy());
+
+		// Open full-screen map for 20 diff-guard samples (~4s+ at 60fps): marks broken, must NOT latch HudGuard.
+		for (int i = 0; i < 20; ++i)
+			sm.FeedHudDiffFraction(0.85f, false);
+		CHECK(sm.IsGpuMarkedBroken());
+		CHECK(!sm.IsHudGuardTripped());
+
+		// Close map: 20 healthy samples recover cleanly back to tier1-native-hudless with diff-guard active.
+		for (int i = 0; i < 20; ++i)
+			sm.FeedHudDiffFraction(0.03f, false);
+		CHECK(!sm.IsGpuMarkedBroken());
+		CHECK(!sm.IsHudGuardTripped());
+		Decision dRec = sm.Evaluate(in);
+		CHECK(dRec.activeTier == ActiveTier::Tier1Native);
+		CHECK(dRec.runHudDiffGuard);
+		CHECK(std::string_view(dRec.reason) == "tier1-native-hudless");
+	}
+
 	std::printf("hud_tier_test: %d checks, %d failed\n", gChecks, gFailures);
 	return gFailures == 0 ? 0 : 1;
 }

@@ -4,6 +4,7 @@
 // (xess/ngx_provider_policy.h and xess/standalone_policy.h) and from the formats' registry values, not computed from the
 // header's code.
 #include "vulkan/VulkanPolicy.h"
+#include "CadenceDiagnostics.h"
 
 #include <cmath>
 #include "XeFgEnabler.h"
@@ -1278,6 +1279,238 @@ int main()
 		for (uint32_t b = 0; b < CoopLayerBenchWindow::kReportBatches; ++b)
 			last = empty.EndBatch(0u, 1u);
 		CHECK(last.ready && last.entryCount == 0u && last.timedMsPerBatch == 0.0f && std::fabs(last.droppedPerBatch - 1.0f) < 1e-6f);
+	}
+
+	// ---- RDNA 4 default graphics queue, tri-state XEFG_D3D12_VULKAN_WMMA_GFX_QUEUE, and safe fallback
+	{
+		using VulkanPolicy::AmdArch;
+		using VulkanPolicy::ParseWmmaQueuePreference;
+		using VulkanPolicy::SelectWmmaQueueFamily;
+		using VulkanPolicy::ShouldPreferWmmaGraphicsQueue;
+		using VulkanPolicy::WmmaQueuePreference;
+
+		CHECK(ParseWmmaQueuePreference(L"") == WmmaQueuePreference::Auto);
+		CHECK(ParseWmmaQueuePreference(L"  auto  ") == WmmaQueuePreference::Auto);
+		CHECK(ParseWmmaQueuePreference(L"1") == WmmaQueuePreference::ForceGraphics);
+		CHECK(ParseWmmaQueuePreference(L" true ") == WmmaQueuePreference::ForceGraphics);
+		CHECK(ParseWmmaQueuePreference(L"ON") == WmmaQueuePreference::ForceGraphics);
+		CHECK(ParseWmmaQueuePreference(L"0") == WmmaQueuePreference::ForceCompute);
+		CHECK(ParseWmmaQueuePreference(L" off ") == WmmaQueuePreference::ForceCompute);
+		CHECK(ParseWmmaQueuePreference(L"FALSE") == WmmaQueuePreference::ForceCompute);
+
+		// Auto defaults to graphics queue only on RDNA 4 (gfx12); RDNA 3 / RDNA 2 / non-AMD stay on async compute
+		CHECK(ShouldPreferWmmaGraphicsQueue(WmmaQueuePreference::Auto, AmdArch::Rdna4));
+		CHECK(!ShouldPreferWmmaGraphicsQueue(WmmaQueuePreference::Auto, AmdArch::Rdna3));
+		CHECK(!ShouldPreferWmmaGraphicsQueue(WmmaQueuePreference::Auto, AmdArch::Rdna2));
+		CHECK(!ShouldPreferWmmaGraphicsQueue(WmmaQueuePreference::Auto, AmdArch::Unknown));
+
+		// Bidirectional env override
+		CHECK(!ShouldPreferWmmaGraphicsQueue(WmmaQueuePreference::ForceCompute, AmdArch::Rdna4));
+		CHECK(ShouldPreferWmmaGraphicsQueue(WmmaQueuePreference::ForceGraphics, AmdArch::Rdna3));
+		CHECK(ShouldPreferWmmaGraphicsQueue(WmmaQueuePreference::ForceGraphics, AmdArch::Unknown));
+
+		constexpr uint32_t kGfx = 0x1u;
+		constexpr uint32_t kCmp = 0x2u;
+		constexpr uint32_t kXfer = 0x4u;
+
+		// Typical AMD queue layout: family 0 = GFX|CMP|XFER, family 1 = CMP|XFER, family 2 = XFER
+		const uint32_t amdFams[] = { kGfx | kCmp | kXfer, kCmp | kXfer, kXfer };
+		{
+			const auto c = SelectWmmaQueueFamily(amdFams, 3u, /*preferGraphics=*/true);
+			CHECK(c.family == 0u && c.hasGraphics && !c.fellBackFromPreferred);
+		}
+		{
+			const auto c = SelectWmmaQueueFamily(amdFams, 3u, /*preferGraphics=*/false);
+			CHECK(c.family == 1u && !c.hasGraphics && !c.fellBackFromPreferred);
+		}
+
+		// Fallback when family 0 has GRAPHICS only (no COMPUTE): falls back to family 1 with fellBackFromPreferred=true
+		const uint32_t gfxNoCompute[] = { kGfx | kXfer, kCmp | kXfer };
+		{
+			const auto c = SelectWmmaQueueFamily(gfxNoCompute, 2u, /*preferGraphics=*/true);
+			CHECK(c.family == 1u && !c.hasGraphics && c.fellBackFromPreferred);
+		}
+
+		// Fallback when no dedicated async compute family exists: async preference falls back to family 0
+		const uint32_t gfxOnly[] = { kGfx | kCmp | kXfer, kXfer };
+		{
+			const auto c = SelectWmmaQueueFamily(gfxOnly, 2u, /*preferGraphics=*/false);
+			CHECK(c.family == 0u && c.hasGraphics && c.fellBackFromPreferred);
+		}
+
+		// Cooperative matrix compute stage unsupported or no eligible family -> UINT32_MAX
+		{
+			const auto c = SelectWmmaQueueFamily(amdFams, 3u, /*preferGraphics=*/true, /*coopMatComputeSupported=*/false);
+			CHECK(c.family == UINT32_MAX);
+		}
+		const uint32_t xferOnly[] = { kXfer };
+		{
+			const auto c = SelectWmmaQueueFamily(xferOnly, 1u, /*preferGraphics=*/true);
+			CHECK(c.family == UINT32_MAX);
+		}
+	}
+
+	// ---- CadenceDiagnostics periodic log window
+	{
+		CadenceDiagnostics::Tracker tr;
+		CadenceDiagnostics::LogReport rep{};
+		uint64_t t = 1'000'000'000ull; // 1s
+		CHECK(!tr.Observe(t, 0, &rep) && !rep.ready);
+		// 60 frames at 12.0 ms total with 2.0 ms downstream wait -> 10.0 ms base (100.0 FPS)
+		for (uint32_t i = 0; i < CadenceDiagnostics::Tracker::kFirstLogWindowFrames; ++i)
+		{
+			t += 12'000'000ull;
+			tr.Observe(t, 2'000'000ull, &rep);
+			if (i + 1u < CadenceDiagnostics::Tracker::kFirstLogWindowFrames)
+				CHECK(!rep.ready);
+		}
+		CHECK(rep.ready);
+		CHECK(rep.frames == CadenceDiagnostics::Tracker::kFirstLogWindowFrames);
+		CHECK(std::fabs(rep.baseMs - 10.0f) < 1e-3f);
+		CHECK(std::fabs(rep.fps - 100.0f) < 1e-1f);
+		CHECK(std::fabs(rep.waitAvgMs - 2.0f) < 1e-3f);
+		CHECK(rep.reanchors == 0u);
+
+		// Interruption (>= 500 ms) re-anchors without polluting the next 300-frame window
+		t += 600'000'000ull;
+		CHECK(tr.Observe(t, 0, &rep) && !rep.ready);
+		for (uint32_t i = 0; i < CadenceDiagnostics::Tracker::kLogWindowFrames; ++i)
+		{
+			t += 16'000'000ull; // 16 ms base (62.5 FPS)
+			tr.Observe(t, 0, &rep);
+			if (i + 1u < CadenceDiagnostics::Tracker::kLogWindowFrames)
+				CHECK(!rep.ready);
+		}
+		CHECK(rep.ready);
+		CHECK(rep.frames == CadenceDiagnostics::Tracker::kLogWindowFrames);
+		CHECK(std::fabs(rep.baseMs - 16.0f) < 1e-3f);
+		CHECK(std::fabs(rep.fps - 62.5f) < 1e-1f);
+		CHECK(rep.reanchors == 1u);
+	}
+
+	// ---- Lazy D3D12 MfgPort install guard (do not patch libxess_fg.dll on Intel native XMX or Fallback DP4a)
+	{
+		using VulkanPolicy::NeedsD3D12PortInstall;
+		// 0=XmxPort, 1=Cuda, 2=Fallback, 3=XmxNative, 4=Wmma
+		CHECK(!NeedsD3D12PortInstall(3, /*xmxReady=*/true));   // Intel Arc XMX (native): keep stock libxess_fg.dll untouched
+		CHECK(NeedsD3D12PortInstall(3, /*xmxReady=*/false));   // Non-Intel with saved XMX (native): needs port for fallback
+		CHECK(!NeedsD3D12PortInstall(2, /*xmxReady=*/true));   // Fallback (DP4a) on Intel: no port patch needed
+		CHECK(!NeedsD3D12PortInstall(2, /*xmxReady=*/false));  // Fallback (DP4a) on AMD/NVIDIA: no port patch needed
+		CHECK(NeedsD3D12PortInstall(0, /*xmxReady=*/true));    // Explicit XMX Port on Intel: install port
+		CHECK(NeedsD3D12PortInstall(1, /*xmxReady=*/false));   // CUDA: install port
+		CHECK(NeedsD3D12PortInstall(4, /*xmxReady=*/false));   // WMMA: install port
+	}
+
+	// ---- UI + env precedence for WMMA queue mode & per-layer benchmark toggle
+	{
+		using VulkanPolicy::ResolveCoopLayerBench;
+		using VulkanPolicy::ResolveWmmaQueuePreference;
+		using VulkanPolicy::WmmaQueuePreference;
+
+		// Unset env delegates to UI mode (0=Auto, 1=Compute, 2=Graphics, out-of-range=Auto)
+		CHECK(ResolveWmmaQueuePreference(L"", 0) == WmmaQueuePreference::Auto);
+		CHECK(ResolveWmmaQueuePreference(L"", 1) == WmmaQueuePreference::ForceCompute);
+		CHECK(ResolveWmmaQueuePreference(L"", 2) == WmmaQueuePreference::ForceGraphics);
+		CHECK(ResolveWmmaQueuePreference(L"", 99) == WmmaQueuePreference::Auto);
+		CHECK(ResolveWmmaQueuePreference(L"", -1) == WmmaQueuePreference::Auto);
+		// Explicit env overrides UI mode in both directions
+		CHECK(ResolveWmmaQueuePreference(L"1", 1) == WmmaQueuePreference::ForceGraphics);
+		CHECK(ResolveWmmaQueuePreference(L"0", 2) == WmmaQueuePreference::ForceCompute);
+		CHECK(ResolveWmmaQueuePreference(L"on", 0) == WmmaQueuePreference::ForceGraphics);
+		CHECK(ResolveWmmaQueuePreference(L"off", 0) == WmmaQueuePreference::ForceCompute);
+
+		// Per-layer benchmark: unset env uses UI toggle; explicit env overrides UI
+		CHECK(!ResolveCoopLayerBench(L"", false));
+		CHECK(ResolveCoopLayerBench(L"", true));
+		CHECK(ResolveCoopLayerBench(L"1", false));
+		CHECK(ResolveCoopLayerBench(L"true", false));
+		CHECK(!ResolveCoopLayerBench(L"0", true));
+		CHECK(!ResolveCoopLayerBench(L"off", true));
+	}
+
+	// ---- RDNA 3 (Gfx11Reg) reg/sAcc A/B mode & per-layer CoopMatLayerWantsReg + crash filter re-arm policy
+	{
+		using VulkanPolicy::CoopMatLayerWantsReg;
+		using VulkanPolicy::Rdna3RegMode;
+		using VulkanPolicy::Rdna3RegModeName;
+		using VulkanPolicy::ResolveRdna3RegMode;
+		using VulkanPolicy::ShouldReinstallCrashFilter;
+
+		// Default / ini / env precedence for RDNA 3 reg mode
+		CHECK(ResolveRdna3RegMode(L"", 0, true) == Rdna3RegMode::AllReg);
+		CHECK(ResolveRdna3RegMode(L"", 1, true) == Rdna3RegMode::SAcc4);
+		CHECK(ResolveRdna3RegMode(L"", 2, true) == Rdna3RegMode::SAcc7);
+		CHECK(ResolveRdna3RegMode(L"", 3, true) == Rdna3RegMode::AllSAcc);
+		CHECK(ResolveRdna3RegMode(L"", 99, true) == Rdna3RegMode::AllReg);
+		CHECK(ResolveRdna3RegMode(L"", -1, true) == Rdna3RegMode::AllReg);
+		// allowRegOnly=false (XEFG_COOP_MATRIX_RADV_REG=0) always forces AllSAcc
+		CHECK(ResolveRdna3RegMode(L"all_reg", 0, false) == Rdna3RegMode::AllSAcc);
+		CHECK(ResolveRdna3RegMode(L"sacc4", 1, false) == Rdna3RegMode::AllSAcc);
+		// Env overrides ini mode (case-insensitive + trimmed)
+		CHECK(ResolveRdna3RegMode(L" sacc4 ", 0, true) == Rdna3RegMode::SAcc4);
+		CHECK(ResolveRdna3RegMode(L"SACC7", 0, true) == Rdna3RegMode::SAcc7);
+		CHECK(ResolveRdna3RegMode(L"all_reg", 2, true) == Rdna3RegMode::AllReg);
+		CHECK(ResolveRdna3RegMode(L"all_sacc", 0, true) == Rdna3RegMode::AllSAcc);
+		CHECK(ResolveRdna3RegMode(L"off", 1, true) == Rdna3RegMode::AllSAcc);
+		CHECK(ResolveRdna3RegMode(L"invalid", 2, true) == Rdna3RegMode::SAcc7);
+		CHECK(std::string(Rdna3RegModeName(Rdna3RegMode::AllReg)) == "all_reg");
+		CHECK(std::string(Rdna3RegModeName(Rdna3RegMode::SAcc4)) == "sacc4");
+		CHECK(std::string(Rdna3RegModeName(Rdna3RegMode::SAcc7)) == "sacc7");
+		CHECK(std::string(Rdna3RegModeName(Rdna3RegMode::AllSAcc)) == "all_sacc");
+
+		// Verify all 17 layers across AllReg, SAcc4, SAcc7, AllSAcc, and Gfx12Reg
+		for (size_t i = 0; i < 17u; ++i)
+		{
+			const bool isFlow = (i >= 11u);
+			CHECK(!CoopMatLayerWantsReg(false, true, false, i, isFlow, Rdna3RegMode::AllReg));
+			CHECK(CoopMatLayerWantsReg(true, true, false, i, isFlow, Rdna3RegMode::AllReg));
+			CHECK(!CoopMatLayerWantsReg(true, true, false, i, isFlow, Rdna3RegMode::AllSAcc));
+
+			const bool isSAcc4 = (i == 5u || i == 6u || i == 8u || i == 10u);
+			CHECK(CoopMatLayerWantsReg(true, true, false, i, isFlow, Rdna3RegMode::SAcc4) == !isSAcc4);
+
+			const bool isSAcc7 = isSAcc4 || (i == 4u || i == 9u || i == 14u);
+			CHECK(CoopMatLayerWantsReg(true, true, false, i, isFlow, Rdna3RegMode::SAcc7) == !isSAcc7);
+
+			const bool expectedGfx12 = isFlow || (i == 0u || i == 1u || i == 2u || i == 3u || i == 5u);
+			CHECK(CoopMatLayerWantsReg(true, false, true, i, isFlow, Rdna3RegMode::AllReg) == expectedGfx12);
+		}
+
+		// Crash filter re-arm policy: active when logging OR minidump is enabled; off only when both are disabled
+		CHECK(!ShouldReinstallCrashFilter(false, false));
+		CHECK(ShouldReinstallCrashFilter(true, false));
+		CHECK(ShouldReinstallCrashFilter(false, true));
+		CHECK(ShouldReinstallCrashFilter(true, true));
+	}
+
+	// ClampSharedDepthMotionSize: small rounding mismatch clamped; large mismatch (e.g. half-res MV) left untouched
+	{
+		using R = XeFgEnabler::DepthMotionClampResult;
+		uint32_t dw = 1488u, dh = 836u, mw = 1485u, mh = 836u;
+		CHECK(XeFgEnabler::ClampSharedDepthMotionSize(dw, dh, mw, mh) == R::Clamped);
+		CHECK(dw == 1485u && dh == 836u && mw == 1485u && mh == 836u);
+		CHECK(XeFgEnabler::ClampSharedDepthMotionSize(dw, dh, mw, mh) == R::Unchanged);
+		// 1% tolerance on 4K (30 px <= 38 px) still clamps cleanly.
+		uint32_t dw4 = 3840u, dh4 = 2160u, mw4 = 3810u, mh4 = 2160u;
+		CHECK(XeFgEnabler::ClampSharedDepthMotionSize(dw4, dh4, mw4, mh4) == R::Clamped);
+		CHECK(dw4 == 3810u && mw4 == 3810u);
+		// Half-res MV (1280x720 vs 2560x1440) exceeds tolerance -> LargeMismatch, dimensions untouched.
+		uint32_t dwHalf = 2560u, dhHalf = 1440u, mwHalf = 1280u, mhHalf = 720u;
+		CHECK(XeFgEnabler::ClampSharedDepthMotionSize(dwHalf, dhHalf, mwHalf, mhHalf) == R::LargeMismatch);
+		CHECK(dwHalf == 2560u && dhHalf == 1440u && mwHalf == 1280u && mhHalf == 720u);
+		// Zero extents are ignored safely.
+		uint32_t zw = 0u, zh = 836u, zmw = 1485u, zmh = 836u;
+		CHECK(XeFgEnabler::ClampSharedDepthMotionSize(zw, zh, zmw, zmh) == R::Unchanged);
+		CHECK(zw == 0u && zmw == 1485u);
+	}
+
+	// RDNA 4 default graphics queue 0 is scoped to Windows driver (Linux/Proton RADV stays async compute on Auto)
+	{
+		using namespace VulkanPolicy;
+		CHECK(ShouldPreferWmmaGraphicsQueue(WmmaQueuePreference::Auto, AmdArch::Rdna4, false));
+		CHECK(!ShouldPreferWmmaGraphicsQueue(WmmaQueuePreference::Auto, AmdArch::Rdna4, true));
+		CHECK(ShouldPreferWmmaGraphicsQueue(WmmaQueuePreference::ForceGraphics, AmdArch::Rdna4, true));
+		CHECK(!ShouldPreferWmmaGraphicsQueue(WmmaQueuePreference::ForceCompute, AmdArch::Rdna4, false));
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

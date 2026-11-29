@@ -14,6 +14,7 @@
 #include "VulkanCoopMat.h"
 #include "VulkanHost.h"
 #include "VulkanPolicy.h"
+#include "../WineCompat.h"
 
 #include <wrl/client.h>
 
@@ -2591,6 +2592,8 @@ bool InstallLocked(ID3D12Device* d3dDevice, std::string& reason) noexcept
 	const LUID d3dLuid = d3dDevice->GetAdapterLuid();
 	VkPhysicalDevice matchedPhys = VK_NULL_HANDLE;
 	uint32_t matchedVendor = 0;
+	uint32_t matchedDeviceId = 0;
+	std::string matchedDeviceName;
 	for (VkPhysicalDevice pd : physList)
 	{
 		VkPhysicalDeviceIDProperties idProps{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES };
@@ -2605,6 +2608,8 @@ bool InstallLocked(ID3D12Device* d3dDevice, std::string& reason) noexcept
 		{
 			matchedPhys = pd;
 			matchedVendor = props2.properties.vendorID;
+			matchedDeviceId = props2.properties.deviceID;
+			matchedDeviceName = props2.properties.deviceName;
 			break;
 		}
 	}
@@ -2680,9 +2685,9 @@ bool InstallLocked(ID3D12Device* d3dDevice, std::string& reason) noexcept
 		return fail("missing_vulkan13_features");
 	}
 
-	// Pick a compute + transfer queue family. Prefer a dedicated Async Compute family (COMPUTE|TRANSFER without
-	// GRAPHICS) so Vulkan XeFG init/compute does not collide with the D3D12 game's GFX ring on AMD RDNA 3/4,
-	// unless XEFG_D3D12_VULKAN_WMMA_GFX_QUEUE=1 explicitly requests the graphics queue family.
+	// Pick a compute + transfer queue family. RDNA 4 (gfx12) defaults to the graphics queue family (family 0),
+	// validated ~0.10-0.11 ms faster per batch in both CPU-bound and GPU-bound 2x2 tests; RDNA 3 and other GPUs
+	// default to a dedicated Async Compute family. XEFG_D3D12_VULKAN_WMMA_GFX_QUEUE=0/1 overrides in either direction.
 	uint32_t famCount = 0;
 	getQueueFams(matchedPhys, &famCount, nullptr);
 	if (!famCount)
@@ -2690,22 +2695,49 @@ bool InstallLocked(ID3D12Device* d3dDevice, std::string& reason) noexcept
 	std::vector<VkQueueFamilyProperties> fams(famCount);
 	getQueueFams(matchedPhys, &famCount, fams.data());
 
-	const bool preferGfxQueue = VulkanPolicy::IsOnWord(EnvString(L"XEFG_D3D12_VULKAN_WMMA_GFX_QUEUE"));
-	uint32_t chosenFamily = UINT32_MAX;
+	VkPhysicalDeviceCooperativeMatrixPropertiesKHR coopProps{
+		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_PROPERTIES_KHR };
+	VkPhysicalDeviceProperties2 coopProps2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &coopProps };
+	getProps2(matchedPhys, &coopProps2);
+	const bool coopMatComputeSupported =
+		(coopProps.cooperativeMatrixSupportedStages == 0u) ||
+		((coopProps.cooperativeMatrixSupportedStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0u);
+
+	const auto amdArch = VulkanPolicy::ClassifyAmdArch(matchedVendor, matchedDeviceId, matchedDeviceName, false);
+	const auto envQueueRaw = EnvString(L"XEFG_D3D12_VULKAN_WMMA_GFX_QUEUE");
+	const auto envQueuePref = VulkanPolicy::ParseWmmaQueuePreference(envQueueRaw);
+	const int32_t uiQueueMode = Plugin::options.wmmaQueueMode.load(std::memory_order_relaxed);
+	const bool isWine = WineCompat::IsWineOrProton();
+	const auto queuePref = VulkanPolicy::ResolveWmmaQueuePreference(envQueueRaw, uiQueueMode);
+	const bool preferGfxQueue = VulkanPolicy::ShouldPreferWmmaGraphicsQueue(queuePref, amdArch, isWine);
+
+	std::vector<uint32_t> famFlags(famCount);
 	for (uint32_t i = 0; i < famCount; ++i)
-	{
-		if ((fams[i].queueFlags & (VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT)) ==
-			(VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT))
-		{
-			const bool hasGraphics = (fams[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0;
-			if (chosenFamily == UINT32_MAX || (preferGfxQueue ? hasGraphics : !hasGraphics))
-				chosenFamily = i;
-			if (preferGfxQueue ? hasGraphics : !hasGraphics)
-				break;
-		}
-	}
-	if (chosenFamily == UINT32_MAX)
+		famFlags[i] = static_cast<uint32_t>(fams[i].queueFlags);
+
+	const auto qChoice = VulkanPolicy::SelectWmmaQueueFamily(
+		famFlags.data(), famCount, preferGfxQueue, coopMatComputeSupported);
+	if (qChoice.family == UINT32_MAX)
 		return fail("no_compute_queue");
+	const uint32_t chosenFamily = qChoice.family;
+
+	if (qChoice.fellBackFromPreferred)
+	{
+		Log::Info("D3D12->Vulkan WMMA bridge: preferred {} queue family unavailable (missing COMPUTE|TRANSFER); falling back to family {} ({})",
+			preferGfxQueue ? "graphics" : "async-compute", chosenFamily,
+			qChoice.hasGraphics ? "graphics" : "async-compute");
+	}
+	else
+	{
+		const char* policySource =
+			envQueuePref == VulkanPolicy::WmmaQueuePreference::ForceGraphics ? "env=1" :
+			envQueuePref == VulkanPolicy::WmmaQueuePreference::ForceCompute ? "env=0" :
+			queuePref == VulkanPolicy::WmmaQueuePreference::ForceGraphics ? "ui=graphics" :
+			queuePref == VulkanPolicy::WmmaQueuePreference::ForceCompute ? "ui=compute" :
+			(amdArch == VulkanPolicy::AmdArch::Rdna4 ? (isWine ? "rdna4_wine_async_default" : "rdna4_win_default") : "async_default");
+		Log::Info("D3D12->Vulkan WMMA bridge: selected queue family {} ({}, policy={})",
+			chosenFamily, qChoice.hasGraphics ? "graphics" : "async-compute", policySource);
+	}
 
 	const bool enablePipeExecProps = hasPipeExecExt && (pipeExecFeats.pipelineExecutableInfo == VK_TRUE);
 
@@ -2834,7 +2866,9 @@ bool InstallLocked(ID3D12Device* d3dDevice, std::string& reason) noexcept
 				gBridge.gpuBenchWindow.Reset();
 
 				// Per-layer timing is off by default: no pool, no timestamps in the command buffers
-				if (VulkanPolicy::IsOnWord(EnvString(L"XEFG_COOP_MATRIX_LAYER_BENCH")))
+				const auto envLayerBench = EnvString(L"XEFG_COOP_MATRIX_LAYER_BENCH");
+				const bool uiLayerBench = Plugin::options.coopLayerBench.load(std::memory_order_relaxed);
+				if (VulkanPolicy::ResolveCoopLayerBench(envLayerBench, uiLayerBench))
 				{
 					VkQueryPoolCreateInfo lci{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
 					lci.queryType = VK_QUERY_TYPE_TIMESTAMP;
@@ -2842,13 +2876,14 @@ bool InstallLocked(ID3D12Device* d3dDevice, std::string& reason) noexcept
 					if (gBridge.vkCreateQueryPool(gBridge.device, &lci, nullptr, &gBridge.layerBenchPool) == VK_SUCCESS)
 					{
 						gBridge.layerBenchWindow.Reset();
-						Log::Info("D3D12->Vulkan WMMA bridge: per-layer cooperative-matrix timing on ({} queries per batch)",
-							kLayerBenchQueriesPerSlot);
+						const char* benchSource = VulkanPolicy::IsOnWord(envLayerBench) ? "env" : "ui";
+						Log::Info("D3D12->Vulkan WMMA bridge: per-layer cooperative-matrix timing on ({} queries per batch, source={})",
+							kLayerBenchQueriesPerSlot, benchSource);
 					}
 					else
 					{
 						gBridge.layerBenchPool = VK_NULL_HANDLE;
-						Log::Warn("D3D12->Vulkan WMMA bridge: XEFG_COOP_MATRIX_LAYER_BENCH set but the query pool could not be created");
+						Log::Warn("D3D12->Vulkan WMMA bridge: per-layer timing requested but the query pool could not be created");
 					}
 				}
 			}

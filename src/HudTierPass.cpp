@@ -1454,7 +1454,7 @@ bool HudTierPass::PollDiffFraction(float& outFraction, bool& outFromToneMatched)
 	outFromToneMatched = readbackDiffFromToneMatch_[slot];
 	if (outFromToneMatched && activeToneMapMode_ == 1 && !autoPromotedBilateral_)
 	{
-		if (outFraction > 0.18f)
+		if (HudTier::StateMachine::ShouldPromoteBilateralToneMatch(outFraction))
 		{
 			if (++toneMatchHighResidualCount_ >= 3u)
 			{

@@ -127,6 +127,8 @@ namespace
 	};
 
 	bool initialVkWmmaBridge = true;
+	int32_t initialWmmaQueueMode = 0;
+	bool initialCoopLayerBench = false;
 	bool initialVkWmmaCaptured = false;
 
 	enum class NoticeKind
@@ -256,11 +258,26 @@ namespace
 		auto line = std::format("XeFG {}.{}.{}", library.major, library.minor, library.patch);
 
 		if (active && !current.failed)
-			line += std::format(" \xC2\xB7 {}", NetworkName(current.network));
+			line += std::format(" \xC2\xB7 Path: {}", NetworkName(current.network));
 
 		api->Text(line.c_str());
-		api->ItemTooltip(std::format("{}\n{}", library.path.string(),
+		api->ItemTooltip(std::format(
+			"{}\n{}\n"
+			"Path shows which AI mode is currently running on your graphics card.\n"
+			"If a game freezes, switch 'Network path' below to 'Fallback (DP4a)'.",
+			library.path.string(),
 			library.knownBuild ? "Known build" : "Functions found by scanning").c_str());
+
+		if (Log::PreviousSessionUnclean())
+		{
+			Yellow("Notice: last game session did not close cleanly.");
+			api->ItemTooltip(
+				"This appears if the game crashed, froze, or was force-closed last time\n"
+				"(some games also close fast and trigger this harmlessly).\n"
+				"If the game froze while playing:\n"
+				"1. Switch 'Network path' below to 'Fallback (DP4a)' (no need to rename or delete folders).\n"
+				"2. On AMD DX12 games, you can also turn OFF 'Hardware WMMA acceleration (D3D12)' and restart.");
+		}
 	}
 
 	const char* HooksText(const VulkanRuntime::Status& host)
@@ -595,8 +612,13 @@ namespace
 		// - Live settings: confirm immediate change & remind to click 'Save Settings' for next launch
 		// - Game-restart settings: remind to click 'Save Settings' and restart the game (both ON and OFF)
 		// - PC-restart settings: remind to restart Windows
-		const bool gameRestartNeeded = initialVkWmmaCaptured &&
+		const bool bridgeRestartNeeded = initialVkWmmaCaptured &&
 			(Plugin::options.d3d12VulkanWmmaBridge.load(std::memory_order_relaxed) != initialVkWmmaBridge);
+		const bool queueRestartNeeded = initialVkWmmaCaptured &&
+			(Plugin::options.wmmaQueueMode.load(std::memory_order_relaxed) != initialWmmaQueueMode);
+		const bool layerBenchRestartNeeded = initialVkWmmaCaptured &&
+			(Plugin::options.coopLayerBench.load(std::memory_order_relaxed) != initialCoopLayerBench);
+		const bool gameRestartNeeded = bridgeRestartNeeded || queueRestartNeeded || layerBenchRestartNeeded;
 		const bool showRestartGameNotice = gameRestartNeeded || lastNoticeKind == NoticeKind::RestartGame;
 		bool pcRestartNeeded = false;
 		{
@@ -615,9 +637,11 @@ namespace
 
 		if (showRestartGameNotice)
 		{
-			const std::string& restartLabel = (lastNoticeKind == NoticeKind::RestartGame && !lastNoticeFeature.empty())
+			const std::string restartLabel = (lastNoticeKind == NoticeKind::RestartGame && !lastNoticeFeature.empty())
 				? lastNoticeFeature
-				: std::string("Hardware WMMA acceleration (D3D12)");
+				: (bridgeRestartNeeded ? std::string("Hardware WMMA acceleration (D3D12)")
+				   : (queueRestartNeeded ? std::string("WMMA GPU queue (D3D12)")
+				      : std::string("Per-layer AI timing (Benchmark)")));
 			Yellow(std::format("{}: click 'Save Settings' and restart the game to apply.", restartLabel).c_str());
 		}
 		if (pcRestartNeeded)
@@ -666,7 +690,8 @@ namespace
 				   "- WMMA: Fastest on newer AMD RX 7000 / 9000 cards.\n"
 				   "- CUDA: Fastest on NVIDIA RTX cards.\n"
 				   "- XMX (native): Best on Intel Arc cards.\n"
-				   "- XMX Port / Fallback: Compatible backups for any card.");
+				   "- Fallback (DP4a): Safest backup if a game freezes or crashes (no need to delete folders).\n"
+				   "- XMX Port: Compatible backup for other GPUs.");
 
 		bool hudlessUi = Plugin::options.hudlessUi;
 
@@ -791,7 +816,34 @@ namespace
 			Plugin::options.wmmaLdsStride.store(0, std::memory_order_relaxed);
 			VulkanPolicy::SetWmmaLdsStrideMode(0);
 		}
-		if (showRestartGameNotice)
+		if (bridgeRestartNeeded)
+		{
+			api->SameLine();
+			Yellow("(Save Settings & restart game)");
+		}
+
+		static const char* const WmmaQueueNames[] = {
+			"Auto (Recommended)",
+			"Async Compute (Family 1)",
+			"Graphics (Family 0)"
+		};
+		int32_t wmmaQueueMode = std::clamp(Plugin::options.wmmaQueueMode.load(std::memory_order_relaxed), 0, 2);
+		{
+			ScopedDisable dis(isVulkan || !vkWmmaBridge);
+			if (api->Combo("WMMA GPU queue (D3D12)", &wmmaQueueMode, WmmaQueueNames, 3, nullptr))
+			{
+				Plugin::options.wmmaQueueMode.store(wmmaQueueMode, std::memory_order_relaxed);
+				api->SetInt(self, "D3D12VulkanWmmaQueue", wmmaQueueMode);
+				NotifySettingChanged(NoticeKind::RestartGame, "WMMA GPU queue (D3D12)");
+			}
+		}
+		HelpMarker("Chooses which lane on your AMD graphics card runs the AI frames in DX12 games.\n"
+				   "- Auto (Recommended): Picks the fastest tested setting for your GPU\n"
+				   "  (Graphics on RX 9000 / RDNA 4; Async Compute on RX 7000 / RDNA 3).\n"
+				   "- Async Compute (Family 1): Runs AI work on a separate background lane.\n"
+				   "- Graphics (Family 0): Runs AI work on the main graphics lane (faster on some setups).\n"
+				   "Requires clicking 'Save Settings' and restarting the game.");
+		if (queueRestartNeeded)
 		{
 			api->SameLine();
 			Yellow("(Save Settings & restart game)");
@@ -905,6 +957,25 @@ namespace
 		}
 		HelpMarker("Measures real GPU time per stage (Total / Interp / HUD) in Status above.\n"
 				   "Zero overhead when OFF (allocates no query heap or readback buffer).");
+
+		bool layerBench = Plugin::options.coopLayerBench;
+		{
+			ScopedDisable dis(isVulkan || !vkWmmaBridge);
+			if (api->Checkbox("Per-layer AI timing (Benchmark)", &layerBench))
+			{
+				Plugin::options.coopLayerBench = layerBench;
+				api->SetBool(self, "CoopLayerBench", layerBench);
+				NotifySettingChanged(NoticeKind::RestartGame, "Per-layer AI timing (Benchmark)");
+			}
+		}
+		HelpMarker("For testing & bug reports only (OFF by default; 0% performance cost when OFF).\n"
+				   "Logs how fast each step of the AMD AI model runs so developers can tune your GPU.\n"
+				   "Leave OFF for normal gaming. Click 'Save Settings' and restart the game to apply.");
+		if (layerBenchRestartNeeded)
+		{
+			api->SameLine();
+			Yellow("(Save Settings & restart game)");
+		}
 
 		bool splitCmp = Plugin::options.hudSplitCompare;
 		if (api->Checkbox("Split-screen compare", &splitCmp))
@@ -1069,9 +1140,10 @@ namespace
 		{
 			static const char* const kAllKeys[] = {
 				"NetworkPath", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VkAmdAntiLag",
-				"D3D12VulkanWmmaBridge", "UiTransitionCooldown", "GhostBuster", "PacingSpinlockSleep",
+				"D3D12VulkanWmmaBridge", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "UiAlphaMode", "HudTierMode",
-				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED"
+				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "CoopLayerBench",
+				"CoopRdna3RegMode"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -1090,6 +1162,7 @@ namespace
 			Plugin::options.autoVrrPacing = false;
 			Plugin::options.vkAmdAntiLag = false;
 			Plugin::options.d3d12VulkanWmmaBridge = true;
+			Plugin::options.wmmaQueueMode.store(0, std::memory_order_relaxed);
 			Plugin::options.wmmaLdsStride.store(0, std::memory_order_relaxed);
 			VulkanPolicy::SetWmmaLdsStrideMode(0);
 			Plugin::options.uiTransitionCooldown = false;
@@ -1111,6 +1184,8 @@ namespace
 			Plugin::options.hudSplitCompare = false;
 			Plugin::options.hudSplitPos = 0.5f;
 			Plugin::options.gpuProfiler = false;
+			Plugin::options.coopLayerBench = false;
+			Plugin::options.coopRdna3RegMode.store(0, std::memory_order_relaxed);
 			Plugin::options.debugLines = false;
 			api->SaveSettings(self);
 			unsavedSettings = false;
@@ -1446,6 +1521,11 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.vkAmdAntiLag = api->GetBool(self, "VkAmdAntiLag", Plugin::options.vkAmdAntiLag);
 	Plugin::options.d3d12VulkanWmmaBridge = api->GetBool(self, "D3D12VulkanWmmaBridge", Plugin::options.d3d12VulkanWmmaBridge);
 	initialVkWmmaBridge = Plugin::options.d3d12VulkanWmmaBridge.load(std::memory_order_relaxed);
+	Plugin::options.wmmaQueueMode.store(std::clamp(api->GetInt(self, "D3D12VulkanWmmaQueue", 0), 0, 2), std::memory_order_relaxed);
+	initialWmmaQueueMode = Plugin::options.wmmaQueueMode.load(std::memory_order_relaxed);
+	Plugin::options.coopLayerBench = api->GetBool(self, "CoopLayerBench", false);
+	initialCoopLayerBench = Plugin::options.coopLayerBench.load(std::memory_order_relaxed);
+	Plugin::options.coopRdna3RegMode.store(std::clamp(api->GetInt(self, "CoopRdna3RegMode", 0), 0, 3), std::memory_order_relaxed);
 	// Diagnostic A/B toggle is session-only (never persisted across restarts so users cannot get stuck on Stride 5).
 	Plugin::options.wmmaLdsStride.store(0, std::memory_order_relaxed);
 	VulkanPolicy::SetWmmaLdsStrideMode(0);

@@ -265,4 +265,38 @@ namespace XeFgEnabler
 
 		return false;
 	}
+
+	enum class DepthMotionClampResult : uint8_t
+	{
+		Unchanged = 0,     // Already equal or zero extent
+		Clamped = 1,       // Small rounding mismatch (<= 8 px or <= 1% per axis) clamped to shared intersection
+		LargeMismatch = 2, // Large mismatch (e.g. half-res MV); left untouched so caller can warn
+	};
+
+	// Clamps depth and motion vector subrect extents to their shared intersection ONLY for small rounding
+	// mismatches (<= 8 px or <= 1% of the larger dimension per axis, e.g. Phantom Blade Zero: 1488x836 vs
+	// 1485x836), preventing XeFG error -4 without silently cropping genuinely different-resolution inputs.
+	constexpr DepthMotionClampResult ClampSharedDepthMotionSize(
+		uint32_t& depthW, uint32_t& depthH, uint32_t& mvW, uint32_t& mvH) noexcept
+	{
+		if (depthW == 0u || depthH == 0u || mvW == 0u || mvH == 0u)
+			return DepthMotionClampResult::Unchanged;
+		if (depthW == mvW && depthH == mvH)
+			return DepthMotionClampResult::Unchanged;
+		const uint32_t maxW = (depthW > mvW) ? depthW : mvW;
+		const uint32_t maxH = (depthH > mvH) ? depthH : mvH;
+		const uint32_t diffW = (depthW > mvW) ? (depthW - mvW) : (mvW - depthW);
+		const uint32_t diffH = (depthH > mvH) ? (depthH - mvH) : (mvH - depthH);
+		const uint32_t tolW = (maxW / 100u > 8u) ? (maxW / 100u) : 8u;
+		const uint32_t tolH = (maxH / 100u > 8u) ? (maxH / 100u) : 8u;
+		if (diffW > tolW || diffH > tolH)
+			return DepthMotionClampResult::LargeMismatch;
+		const uint32_t sharedW = (depthW < mvW) ? depthW : mvW;
+		const uint32_t sharedH = (depthH < mvH) ? depthH : mvH;
+		depthW = sharedW;
+		mvW = sharedW;
+		depthH = sharedH;
+		mvH = sharedH;
+		return DepthMotionClampResult::Clamped;
+	}
 } // namespace XeFgEnabler

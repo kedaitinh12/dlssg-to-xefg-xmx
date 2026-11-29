@@ -1848,4 +1848,244 @@ namespace VulkanPolicy
 			return "unknown";
 		}
 	}
+
+	// Tri-state override for XEFG_D3D12_VULKAN_WMMA_GFX_QUEUE:
+	//   unset / unrecognized -> Auto (RDNA 4 defaults to graphics queue family 0; other GPUs default to async compute)
+	//   0 / off / false      -> ForceCompute (dedicated async compute queue family)
+	//   1 / on / true        -> ForceGraphics (graphics + compute queue family)
+	enum class WmmaQueuePreference : uint8_t
+	{
+		Auto = 0,
+		ForceCompute = 1,
+		ForceGraphics = 2,
+	};
+
+	inline WmmaQueuePreference ParseWmmaQueuePreference(std::wstring_view value) noexcept
+	{
+		if (IsOnWord(value))
+			return WmmaQueuePreference::ForceGraphics;
+		if (IsOffWord(value))
+			return WmmaQueuePreference::ForceCompute;
+		return WmmaQueuePreference::Auto;
+	}
+
+	// Resolves effective WMMA queue preference from env var + UI option (env var takes precedence when set).
+	// uiMode: 0 = Auto, 1 = Async Compute (Family 1), 2 = Graphics (Family 0).
+	inline WmmaQueuePreference ResolveWmmaQueuePreference(std::wstring_view envValue, int32_t uiMode) noexcept
+	{
+		const auto envPref = ParseWmmaQueuePreference(envValue);
+		if (envPref != WmmaQueuePreference::Auto)
+			return envPref;
+		if (uiMode == 1)
+			return WmmaQueuePreference::ForceCompute;
+		if (uiMode == 2)
+			return WmmaQueuePreference::ForceGraphics;
+		return WmmaQueuePreference::Auto;
+	}
+
+	// Resolves whether per-layer cooperative-matrix timing is enabled (env var takes precedence over UI toggle).
+	inline bool ResolveCoopLayerBench(std::wstring_view envValue, bool uiEnabled) noexcept
+	{
+		if (IsOnWord(envValue))
+			return true;
+		if (IsOffWord(envValue))
+			return false;
+		return uiEnabled;
+	}
+
+	inline bool ShouldPreferWmmaGraphicsQueue(
+		WmmaQueuePreference pref, AmdArch amdArch, bool isRadvOrWine = false) noexcept
+	{
+		switch (pref)
+		{
+		case WmmaQueuePreference::ForceGraphics:
+			return true;
+		case WmmaQueuePreference::ForceCompute:
+			return false;
+		case WmmaQueuePreference::Auto:
+		default:
+			// Validated 2x2 A/B on Windows RX 9070 XT (RDNA 4 / gfx12): family 0 is ~0.10-0.11 ms faster per batch
+			// in both CPU-bound and GPU-bound scenarios with zero FPS regression. Keep Linux/Proton (RADV) and
+			// RDNA 3 / other GPUs on dedicated async compute until validated on RADV.
+			return amdArch == AmdArch::Rdna4 && !isRadvOrWine;
+		}
+	}
+
+	struct WmmaQueueFamilyChoice
+	{
+		uint32_t family = UINT32_MAX;
+		bool hasGraphics = false;
+		bool fellBackFromPreferred = false;
+	};
+
+	// Selects a Vulkan queue family supporting COMPUTE | TRANSFER (bits 0x2 | 0x4; GRAPHICS is bit 0x1).
+	// If the preferred queue type (graphics vs dedicated async compute) is unavailable or lacks COMPUTE|TRANSFER,
+	// falls back cleanly to the other eligible COMPUTE|TRANSFER family and sets fellBackFromPreferred = true.
+	inline WmmaQueueFamilyChoice SelectWmmaQueueFamily(
+		const uint32_t* queueFlags, uint32_t familyCount, bool preferGraphics, bool coopMatComputeSupported = true) noexcept
+	{
+		constexpr uint32_t kGraphicsBit = 0x1u;
+		constexpr uint32_t kComputeBit = 0x2u;
+		constexpr uint32_t kTransferBit = 0x4u;
+		constexpr uint32_t kRequired = kComputeBit | kTransferBit;
+
+		WmmaQueueFamilyChoice out{};
+		if (!queueFlags || familyCount == 0u || !coopMatComputeSupported)
+			return out;
+
+		uint32_t firstGfx = UINT32_MAX;
+		uint32_t firstAsyncCompute = UINT32_MAX;
+		for (uint32_t i = 0; i < familyCount; ++i)
+		{
+			if ((queueFlags[i] & kRequired) != kRequired)
+				continue;
+			const bool hasGfx = (queueFlags[i] & kGraphicsBit) != 0u;
+			if (hasGfx && firstGfx == UINT32_MAX)
+				firstGfx = i;
+			else if (!hasGfx && firstAsyncCompute == UINT32_MAX)
+				firstAsyncCompute = i;
+		}
+
+		if (preferGraphics)
+		{
+			if (firstGfx != UINT32_MAX)
+				return { firstGfx, true, false };
+			if (firstAsyncCompute != UINT32_MAX)
+				return { firstAsyncCompute, false, true };
+			return out;
+		}
+
+		if (firstAsyncCompute != UINT32_MAX)
+			return { firstAsyncCompute, false, false };
+		if (firstGfx != UINT32_MAX)
+			return { firstGfx, true, true };
+		return out;
+	}
+
+	// Determines whether D3D12 path resolution needs to install the ported XMX MFG model
+	// (MfgKernels::Install, which patches libxess_fg.dll process-wide).
+	// Intel GPUs with native XMX (model 17) running XMX (native) or any GPU running Fallback (DP4a)
+	// must NOT patch libxess_fg.dll, preserving stock Intel XMX shaders and avoiding MfgPort hook conflicts.
+	// requestedPath values match Plugin::Path: 0=XmxPort, 1=Cuda, 2=Fallback, 3=XmxNative, 4=Wmma.
+	constexpr bool NeedsD3D12PortInstall(int32_t requestedPath, bool xmxReady) noexcept
+	{
+		if (requestedPath == 2) // Plugin::Path::Fallback (DP4a)
+			return false;
+		if (requestedPath == 3 && xmxReady) // Plugin::Path::XmxNative on real Intel XMX GPU
+			return false;
+		return true;
+	}
+
+	// RDNA 3 (Gfx11Reg) register-only vs sAcc A/B mode:
+	//   AllReg  (0, default): all 17 layers use radv_reg (current RDNA 3 baseline).
+	//   SAcc4   (1): 4 layers that beat radv_reg on both 780M & 7900 XTX offline benches
+	//                (a3c3caa1[5], 9481d452[6], 3ed03daf[8], cb391582[10]) use sAcc.
+	//   SAcc7   (2): SAcc4 + 3 additional 7900 XTX sAcc winners (50f0c205[4], 748b0baf[9], 55e5d6b9[14]).
+	//   AllSAcc (3): all 17 layers use standard sAcc (equivalent to XEFG_COOP_MATRIX_RADV_REG=0).
+	enum class Rdna3RegMode : uint8_t
+	{
+		AllReg = 0,
+		SAcc4 = 1,
+		SAcc7 = 2,
+		AllSAcc = 3,
+	};
+
+	inline const char* Rdna3RegModeName(Rdna3RegMode mode) noexcept
+	{
+		switch (mode)
+		{
+		case Rdna3RegMode::SAcc4:   return "sacc4";
+		case Rdna3RegMode::SAcc7:   return "sacc7";
+		case Rdna3RegMode::AllSAcc: return "all_sacc";
+		case Rdna3RegMode::AllReg:
+		default:                    return "all_reg";
+		}
+	}
+
+	inline Rdna3RegMode ResolveRdna3RegMode(std::wstring_view envMode, int32_t iniMode, bool allowRegOnly) noexcept
+	{
+		if (!allowRegOnly)
+			return Rdna3RegMode::AllSAcc;
+
+		auto eqi = [](std::wstring_view a, std::wstring_view b) noexcept {
+			if (a.size() != b.size())
+				return false;
+			for (size_t i = 0; i < a.size(); ++i)
+			{
+				wchar_t ca = a[i];
+				wchar_t cb = b[i];
+				if (ca >= L'A' && ca <= L'Z') ca = static_cast<wchar_t>(ca - L'A' + L'a');
+				if (cb >= L'A' && cb <= L'Z') cb = static_cast<wchar_t>(cb - L'A' + L'a');
+				if (ca != cb)
+					return false;
+			}
+			return true;
+		};
+
+		// Trim surrounding whitespace on envMode
+		while (!envMode.empty() && (envMode.front() == L' ' || envMode.front() == L'\t'))
+			envMode.remove_prefix(1);
+		while (!envMode.empty() && (envMode.back() == L' ' || envMode.back() == L'\t'))
+			envMode.remove_suffix(1);
+
+		if (!envMode.empty())
+		{
+			if (eqi(envMode, L"all") || eqi(envMode, L"all_reg") || eqi(envMode, L"reg") || eqi(envMode, L"0"))
+				return Rdna3RegMode::AllReg;
+			if (eqi(envMode, L"sacc4") || eqi(envMode, L"4") || eqi(envMode, L"1"))
+				return Rdna3RegMode::SAcc4;
+			if (eqi(envMode, L"sacc7") || eqi(envMode, L"7") || eqi(envMode, L"2"))
+				return Rdna3RegMode::SAcc7;
+			if (eqi(envMode, L"sacc") || eqi(envMode, L"all_sacc") || eqi(envMode, L"off") || eqi(envMode, L"3"))
+				return Rdna3RegMode::AllSAcc;
+		}
+
+		switch (iniMode)
+		{
+		case 1:  return Rdna3RegMode::SAcc4;
+		case 2:  return Rdna3RegMode::SAcc7;
+		case 3:  return Rdna3RegMode::AllSAcc;
+		default: return Rdna3RegMode::AllReg;
+		}
+	}
+
+	// Per-kernel register-only (zero-sAcc) selector shared between xvk_coopmat.cpp and policy_test.cpp.
+	constexpr bool CoopMatLayerWantsReg(
+		bool useRegDir, bool isGfx11Reg, bool isGfx12Reg, size_t layerIdx, bool isFlow,
+		Rdna3RegMode rdna3Mode = Rdna3RegMode::AllReg) noexcept
+	{
+		if (!useRegDir)
+			return false;
+		if (isGfx11Reg)
+		{
+			switch (rdna3Mode)
+			{
+			case Rdna3RegMode::AllReg:
+				return true;
+			case Rdna3RegMode::AllSAcc:
+				return false;
+			case Rdna3RegMode::SAcc4:
+				return !(layerIdx == 5u || layerIdx == 6u || layerIdx == 8u || layerIdx == 10u);
+			case Rdna3RegMode::SAcc7:
+				return !(layerIdx == 4u || layerIdx == 5u || layerIdx == 6u || layerIdx == 8u ||
+				         layerIdx == 9u || layerIdx == 10u || layerIdx == 14u);
+			default:
+				return true;
+			}
+		}
+		if (isGfx12Reg)
+		{
+			if (isFlow)
+				return true;
+			return layerIdx == 0u || layerIdx == 1u || layerIdx == 2u || layerIdx == 3u || layerIdx == 5u;
+		}
+		return false;
+	}
+
+	// Re-arm CrashLogFilter ahead of game handlers (e.g. RE Engine) whenever logging OR minidumps are active.
+	// Minidump creation itself remains strictly gated by minidumpEnabled inside WriteCrashMiniDump().
+	constexpr bool ShouldReinstallCrashFilter(bool loggingEnabled, bool minidumpEnabled) noexcept
+	{
+		return loggingEnabled || minidumpEnabled;
+	}
 } // namespace VulkanPolicy

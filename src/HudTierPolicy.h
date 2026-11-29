@@ -119,6 +119,29 @@ namespace HudTier
 		static constexpr float kStaticHudMinFraction = 0.0001f;
 		static constexpr float kStaticHudMaxFraction = 0.45f;
 
+		// Recoverable vs catastrophic Tone-Map Matcher residual bounds (e.g. Phantom Blade Zero HDR/RT 99.4% residual):
+		// - Only promote 1D LUT -> 3D Bilateral Grid when residual is in (0.18, 0.70] (local vignette/tonemap band).
+		// - Above 0.70, skip Bilateral Grid compile/VRAM/dispatches and fast-abort Tone-Map Matcher in 2 frames.
+		static constexpr float kBilateralPromoteMinDiff = 0.18f;
+		static constexpr float kCatastrophicToneMatchDiff = 0.70f;
+		static constexpr uint32_t kCatastrophicConfirmFrames = 2u;
+		// Per-frame safety gate: suppress diff-composite when the latest applicable readback exceeds 50% screen diff
+		// so mismatched HUD-less buffers never paste the real frame over generated frames during confirmation.
+		static constexpr float kUnsafeCompositeDiffFraction = 0.50f;
+		// Sliding-window HudGuard session latch (adapted from MFGAdaUnlock-RenoDx 1.10.1):
+		// once HUD-less is already marked broken (never preempting everHealthy_ pause/map overlay confirmation),
+		// if >=12 of the last 16 diff samples exceed catastrophic 70% (e.g. Phantom Blade Zero 96.9%-99.4% HDR/RT
+		// mismatch), latch HUD-less off for the session to stop T1<->T3 thrashing and skip all HUD-less copies,
+		// Tone-Map Match, and diff-guard GPU passes.
+		static constexpr uint32_t kHudGuardWindow = 16u;
+		static constexpr uint32_t kHudGuardTripFrames = 12u;
+		static constexpr float kHudGuardLimit = kCatastrophicToneMatchDiff;
+
+		static constexpr bool ShouldPromoteBilateralToneMatch(float residualDiff) noexcept
+		{
+			return residualDiff > kBilateralPromoteMinDiff && residualDiff <= kCatastrophicToneMatchDiff;
+		}
+
 		void Reset() noexcept
 		{
 			brokenStreak_ = 0;
@@ -126,6 +149,10 @@ namespace HudTier
 			healthyStreak_ = 0;
 			healthyConfirmCount_ = 0;
 			matchedBrokenStreak_ = 0;
+			catastrophicMatchedStreak_ = 0;
+			hudGuardHistory_ = 0;
+			hudGuardMeasured_ = 0;
+			hudGuardTripped_ = false;
 			everHealthy_ = false;
 			gpuMarkedBroken_ = false;
 			gpuMarkedEmpty_ = false;
@@ -133,6 +160,7 @@ namespace HudTier
 			lastDiffFraction_ = 0.0f;
 			lastStaticFraction_ = 0.0f;
 			hasDiffSample_ = false;
+			lastDiffFromToneMatch_ = false;
 			hasStaticSample_ = false;
 			ResetHudlessSourceTracking();
 		}
@@ -221,19 +249,53 @@ namespace HudTier
 
 			lastDiffFraction_ = fraction;
 			hasDiffSample_ = true;
+			lastDiffFromToneMatch_ = fromToneMatched;
 			if (skipVerdict)
 				return;
 
+			// Sliding-window HudGuard (12 of last 16 samples > 70%, gated on !everHealthy_ && gpuMarkedBroken_ so
+			// long full-screen maps/menus in healthy gameplay still self-recover when closed, while persistently
+			// broken games like Phantom Blade Zero latch off for the session).
+			if (!hudGuardTripped_)
+			{
+				hudGuardHistory_ = ((hudGuardHistory_ << 1u) | (fraction > kHudGuardLimit ? 1u : 0u)) &
+					((1u << kHudGuardWindow) - 1u);
+				if (hudGuardMeasured_ < kHudGuardWindow)
+					++hudGuardMeasured_;
+				if (!everHealthy_ && gpuMarkedBroken_ && hudGuardMeasured_ >= kHudGuardWindow)
+				{
+					uint32_t over = 0u;
+					for (uint32_t i = 0u; i < kHudGuardWindow; ++i)
+						over += (hudGuardHistory_ >> i) & 1u;
+					if (over >= kHudGuardTripFrames)
+					{
+						hudGuardTripped_ = true;
+						toneMapMatchFailed_ = true;
+					}
+				}
+			}
+
 			if (fromToneMatched)
 			{
-				if (fraction > kBrokenDiffFraction)
+				if (fraction > kCatastrophicToneMatchDiff)
 				{
+					++matchedBrokenStreak_;
+					if (++catastrophicMatchedStreak_ >= kCatastrophicConfirmFrames ||
+						matchedBrokenStreak_ >= kBrokenConfirmFrames)
+					{
+						toneMapMatchFailed_ = true;
+					}
+				}
+				else if (fraction > kBrokenDiffFraction)
+				{
+					catastrophicMatchedStreak_ = 0;
 					if (++matchedBrokenStreak_ >= kBrokenConfirmFrames)
 						toneMapMatchFailed_ = true;
 				}
 				else if (fraction >= kHealthyMinFraction && fraction <= kHealthyMaxFraction)
 				{
 					matchedBrokenStreak_ = 0;
+					catastrophicMatchedStreak_ = 0;
 				}
 				return;
 			}
@@ -281,12 +343,13 @@ namespace HudTier
 						healthyConfirmCount_ = 0;
 					}
 				}
-				if ((gpuMarkedBroken_ || gpuMarkedEmpty_) && ++healthyStreak_ >= kRecoveryConfirmFrames)
+				if (!hudGuardTripped_ && (gpuMarkedBroken_ || gpuMarkedEmpty_) && ++healthyStreak_ >= kRecoveryConfirmFrames)
 				{
 					gpuMarkedBroken_ = false;
 					gpuMarkedEmpty_ = false;
 					toneMapMatchFailed_ = false;
 					matchedBrokenStreak_ = 0;
+					catastrophicMatchedStreak_ = 0;
 					healthyStreak_ = 0;
 				}
 			}
@@ -331,7 +394,14 @@ namespace HudTier
 
 			const bool canToneMatch = in.hasGameHudless &&
 				(in.hudlessStructurallyValid || in.hudlessFormatMismatch) &&
-				in.gpuComputeAvailable && in.toneMapMatchAvailable && !toneMapMatchFailed_;
+				in.gpuComputeAvailable && in.toneMapMatchAvailable && !toneMapMatchFailed_ && !hudGuardTripped_;
+
+			// Suppress diff-composite immediately when the latest applicable readback shows >50% screen diff
+			// (prevents pasting the real frame over generated frames during the 1-2 frame abort window).
+			const bool toneMatchedDiffUnsafe = hasDiffSample_ && lastDiffFromToneMatch_ &&
+				lastDiffFraction_ > kUnsafeCompositeDiffFraction;
+			const bool rawDiffUnsafe = hasDiffSample_ && !lastDiffFromToneMatch_ &&
+				lastDiffFraction_ > kUnsafeCompositeDiffFraction;
 
 			// Explicit Tier 3 Hybrid override: combines Tone-Map Matcher (when a compatible HUDLess exists)
 			// for dynamic/HDR UI with Static HUD Mask for fixed UI (crosshairs, static HUD bars/text).
@@ -351,14 +421,16 @@ namespace HudTier
 					d.useHudlessAsSceneSource = true;
 					d.runToneMapMatch = true;
 					d.runHudDiffGuard = true;
-					d.runHudDiffComposite = true;
+					d.runHudDiffComposite = !toneMatchedDiffUnsafe;
 					d.reason = "forced-tier3-hybrid-tonemap+static";
 				}
 				else
 				{
-					d.reason = toneMapMatchFailed_
-						? "forced-tier3-tonemap-failed -> static-mask"
-						: "forced-tier3-static-mask";
+					d.reason = hudGuardTripped_
+						? "hud-guard-latched -> static-mask"
+						: (toneMapMatchFailed_
+							? "forced-tier3-tonemap-failed -> static-mask"
+							: "forced-tier3-static-mask");
 				}
 				return d;
 			}
@@ -371,7 +443,7 @@ namespace HudTier
 			}
 
 			const bool hudlessUsable = in.hasGameHudless && in.hudlessStructurallyValid &&
-				!gpuMarkedBroken_ && !gpuMarkedEmpty_;
+				!gpuMarkedBroken_ && !gpuMarkedEmpty_ && !hudGuardTripped_;
 
 			if (hudlessUsable)
 			{
@@ -383,7 +455,7 @@ namespace HudTier
 						d.activeTier = ActiveTier::Tier2DiffComposite;
 						d.useHudlessAsSceneSource = true;
 						d.runHudDiffGuard = true;
-						d.runHudDiffComposite = true;
+						d.runHudDiffComposite = !rawDiffUnsafe;
 						d.reason = (in.mode == Mode::Tier2DiffComposite)
 							? "tier2-diff-composite"
 							: "tier1-issue -> tier2-diff-composite";
@@ -410,9 +482,12 @@ namespace HudTier
 			{
 				d.activeTier = ActiveTier::Interpolated;
 				// Keep the analyze-only diff guard running so transient broken/empty states (e.g. pause menus)
-				// can self-recover back to native Tier 1 once healthy gameplay frames return.
-				d.runHudDiffGuard = in.gpuComputeAvailable && in.hasGameHudless && in.hudlessStructurallyValid;
-				if (gpuMarkedBroken_)
+				// can self-recover back to native Tier 1 once healthy gameplay frames return; once HudGuard
+				// latches for the session, stop diff-guard dispatches and HUD-less copies completely.
+				d.runHudDiffGuard = !hudGuardTripped_ && in.gpuComputeAvailable && in.hasGameHudless && in.hudlessStructurallyValid;
+				if (hudGuardTripped_)
+					d.reason = "hud-guard-latched -> interpolated";
+				else if (gpuMarkedBroken_)
 					d.reason = "tier1-only-hudless-broken";
 				else if (gpuMarkedEmpty_)
 					d.reason = "tier1-only-hudless-empty";
@@ -428,8 +503,8 @@ namespace HudTier
 			if (in.mode == Mode::Auto && in.preferNativeForWmma)
 			{
 				d.activeTier = ActiveTier::Interpolated;
-				d.runHudDiffGuard = in.gpuComputeAvailable && in.hasGameHudless && in.hudlessStructurallyValid;
-				d.reason = "wmma-auto-keep-hw-route";
+				d.runHudDiffGuard = !hudGuardTripped_ && in.gpuComputeAvailable && in.hasGameHudless && in.hudlessStructurallyValid;
+				d.reason = hudGuardTripped_ ? "hud-guard-latched -> interpolated" : "wmma-auto-keep-hw-route";
 				return d;
 			}
 
@@ -450,15 +525,18 @@ namespace HudTier
 					d.useHudlessAsSceneSource = true;
 					d.runToneMapMatch = true;
 					d.runHudDiffGuard = true;
-					d.runHudDiffComposite = true;
+					d.runHudDiffComposite = !toneMatchedDiffUnsafe;
 					d.reason = in.hudlessFormatMismatch
 						? "hudless-format-mismatch -> tier3-hybrid"
 						: "hudless-tonemap-mismatch -> tier3-hybrid";
 					return d;
 				}
 
-				d.runHudDiffGuard = in.hasGameHudless && in.hudlessStructurallyValid;
-				if (toneMapMatchFailed_)
+				// Once HudGuard latches for the session, drop diff-guard dispatches & HUD-less copies completely.
+				d.runHudDiffGuard = !hudGuardTripped_ && in.hasGameHudless && in.hudlessStructurallyValid;
+				if (hudGuardTripped_)
+					d.reason = "hud-guard-latched -> static-mask";
+				else if (toneMapMatchFailed_)
 					d.reason = "tier3-tonemap-failed -> static-mask";
 				else if (gpuMarkedBroken_)
 					d.reason = "hudless-pixel-diff-broken -> tier3-static-mask";
@@ -480,6 +558,7 @@ namespace HudTier
 		bool IsGpuMarkedBroken() const noexcept { return gpuMarkedBroken_; }
 		bool IsGpuMarkedEmpty() const noexcept { return gpuMarkedEmpty_; }
 		bool IsToneMapMatchFailed() const noexcept { return toneMapMatchFailed_; }
+		bool IsHudGuardTripped() const noexcept { return hudGuardTripped_; }
 		float LastDiffFraction() const noexcept { return lastDiffFraction_; }
 		float LastStaticFraction() const noexcept { return lastStaticFraction_; }
 
@@ -489,6 +568,10 @@ namespace HudTier
 		uint32_t healthyStreak_ = 0;
 		uint32_t healthyConfirmCount_ = 0;
 		uint32_t matchedBrokenStreak_ = 0;
+		uint32_t catastrophicMatchedStreak_ = 0;
+		uint32_t hudGuardHistory_ = 0;
+		uint32_t hudGuardMeasured_ = 0;
+		bool hudGuardTripped_ = false;
 		bool everHealthy_ = false;
 		bool gpuMarkedBroken_ = false;
 		bool gpuMarkedEmpty_ = false;
@@ -496,6 +579,7 @@ namespace HudTier
 		float lastDiffFraction_ = 0.0f;
 		float lastStaticFraction_ = 0.0f;
 		bool hasDiffSample_ = false;
+		bool lastDiffFromToneMatch_ = false;
 		bool hasStaticSample_ = false;
 
 		static constexpr uint32_t kMaxTrackedHudlessRing = 8u;

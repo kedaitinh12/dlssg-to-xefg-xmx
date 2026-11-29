@@ -49,6 +49,9 @@ namespace Plugin
 		// Experimental D3D12->Vulkan VK_KHR_cooperative_matrix bridge (default on; disable in OptiScaler menu or via
 		// XEFG_D3D12_VULKAN_WMMA=0 to fall back to D3D12 cs_6_6 WMMA overrides if a game freezes or conflicts with hooks)
 		std::atomic_bool d3d12VulkanWmmaBridge = true;
+		// D3D12->Vulkan WMMA queue family preference (requires game restart; overridden by XEFG_D3D12_VULKAN_WMMA_GFX_QUEUE):
+		// 0 = Auto (RDNA 4 -> Graphics Family 0, others -> Async Compute Family 1), 1 = Async Compute (Family 1), 2 = Graphics (Family 0)
+		std::atomic<int32_t> wmmaQueueMode = 0;
 		// Live A/B toggle for 16x16x16 WMMA weight LDS column stride (0 = Stride 4 [16B aligned], 1 = Stride 5 [padded])
 		std::atomic<int32_t> wmmaLdsStride = 0;
 		// DLSS Enabler 4.10.0.26 RC1 features (opt-in OFF by default for maximum uninterrupted smoothness & FPS):
@@ -82,6 +85,12 @@ namespace Plugin
 		std::atomic_bool crashMiniDump = false;
 		// Debug per-stage GPU time profiler (not saved; 0% overhead when off)
 		std::atomic_bool gpuProfiler = false;
+		// Opt-in per-layer cooperative-matrix GPU timing in log (requires game restart; 0% overhead when off;
+		// overridden by XEFG_COOP_MATRIX_LAYER_BENCH)
+		std::atomic_bool coopLayerBench = false;
+		// RDNA 3 (Gfx11Reg) A/B shader variant mode via OptiScaler.ini (0=all_reg, 1=sacc4, 2=sacc7, 3=all_sacc;
+		// overridden by XEFG_COOP_MATRIX_RDNA3_REG_MODE / XEFG_COOP_MATRIX_RADV_REG=0; requires game restart)
+		std::atomic_int32_t coopRdna3RegMode = 0;
 		// Ignores game-supplied DLSSG.Reset (fixes games that spam Reset=1 every frame; internal safety resets still apply)
 		std::atomic_bool ignoreGameReset = false;
 		// Not saved

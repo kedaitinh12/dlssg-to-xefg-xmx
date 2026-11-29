@@ -31,6 +31,7 @@ namespace
 	std::atomic_bool gCrashMiniDumpEnabled{ false };
 	std::atomic_bool gDredEnabled{ false };
 	std::atomic_bool gSessionReady{ false };
+	std::atomic_bool gPreviousSessionUnclean{ false };
 	std::atomic_flag gHandlingCrash = ATOMIC_FLAG_INIT;
 	std::atomic_flag gChainedToFirstPrev = ATOMIC_FLAG_INIT;
 	std::atomic_flag gDumpAttempted = ATOMIC_FLAG_INIT;
@@ -293,6 +294,7 @@ namespace
 				selfPid, appended);
 			file.open(logPath, decision.truncateLog ? std::ios::trunc : std::ios::app);
 			const std::string previousUnclean = decision.reportPreviousUnclean ? marker.line : std::string();
+			gPreviousSessionUnclean.store(!previousUnclean.empty(), std::memory_order_release);
 
 			const std::string exeName = NarrowModuleName(nullptr);
 			const std::string modName = ThisModulePath().filename().string();
@@ -380,6 +382,11 @@ bool Log::IsEnabled() noexcept
 	return gLoggingEnabled.load(std::memory_order_relaxed);
 }
 
+bool Log::PreviousSessionUnclean() noexcept
+{
+	return gPreviousSessionUnclean.load(std::memory_order_acquire);
+}
+
 bool Log::CrashMiniDumpRequestedByEnvironment() noexcept
 {
 	wchar_t flag[16]{};
@@ -421,7 +428,11 @@ void Log::SetCrashMiniDumpEnabled(bool enabled) noexcept
 
 void Log::ReinstallCrashFilter() noexcept
 {
-	if (!gCrashMiniDumpEnabled.load(std::memory_order_acquire))
+	const bool loggingOn = gLoggingEnabled.load(std::memory_order_acquire);
+	const bool dumpOn = gCrashMiniDumpEnabled.load(std::memory_order_acquire);
+	if (!loggingOn && !dumpOn)
+		return;
+	if (!gSessionReady.load(std::memory_order_acquire))
 		return;
 	static const bool pinned = []() noexcept {
 		HMODULE mod = nullptr;

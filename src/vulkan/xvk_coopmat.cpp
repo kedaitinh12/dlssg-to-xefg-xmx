@@ -353,23 +353,28 @@ bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::
         const bool useRegDir = !regDir.empty() && std::filesystem::is_directory(regDir, dirEc);
         const bool useRadvReg = useRegDir;
 
-        // Per-kernel reg-only gate backed by RDNA 3 & RDNA 4 ISA probe data (Windows LLPC + Linux RADV ACO):
-        // - RDNA 3 (gfx11): reg_only cuts VGPRs and 5-10 KB LDS across all 16 kernels.
-        // - RDNA 4 (gfx12): reg_only yields major VGPR/LDS/occupancy gains on heavy PoolConv (aa016078, 198d6bf8,
-        //   dcd8becf, efbe3788, a3c3caa1) and all 5 Flow layers, while sAcc stays faster (fewer VMEM clauses /
-        //   lower VGPRs) on the 6 lighter Pool/Decoder layers (50f0c205, 9481d452, 06e97933, 3ed03daf, 748b0baf, cb391582).
+        wchar_t rdna3ModeEnv[32]{};
+        const DWORD rdna3ModeLen = GetEnvironmentVariableW(
+            L"XEFG_COOP_MATRIX_RDNA3_REG_MODE", rdna3ModeEnv, static_cast<DWORD>(std::size(rdna3ModeEnv)));
+        const std::wstring_view rdna3ModeView =
+            (rdna3ModeLen > 0 && rdna3ModeLen < std::size(rdna3ModeEnv))
+                ? std::wstring_view(rdna3ModeEnv, rdna3ModeLen)
+                : std::wstring_view{};
+        const VulkanPolicy::Rdna3RegMode rdna3RegMode = VulkanPolicy::ResolveRdna3RegMode(
+            rdna3ModeView, static_cast<int32_t>(options.rdna3RegMode), allowRegOnly);
+
+        // Per-kernel reg-only gate delegated to VulkanPolicy::CoopMatLayerWantsReg:
+        // - RDNA 3 (gfx11): defaults to all_reg; supports A/B via XEFG_COOP_MATRIX_RDNA3_REG_MODE or
+        //   OptiScaler.ini CoopRdna3RegMode (0=all_reg, 1=sacc4, 2=sacc7, 3=all_sacc).
+        // - RDNA 4 (gfx12): reg_only on heavy PoolConv (0,1,2,3,5) + all Flow layers; sAcc on lighter Pool/Decoder.
         const auto layerWantsReg = [&](size_t idx, const xefg_cuda::Layer& l) -> bool {
-            if (!useRegDir)
-                return false;
-            if (activeLayout == MatCLayout::Gfx11Reg)
-                return true;
-            if (activeLayout == MatCLayout::Gfx12Reg)
-            {
-                if (l.family == xefg_cuda::Family::Flow)
-                    return true;
-                return idx == 0u || idx == 1u || idx == 2u || idx == 3u || idx == 5u;
-            }
-            return false;
+            return VulkanPolicy::CoopMatLayerWantsReg(
+                useRegDir,
+                activeLayout == MatCLayout::Gfx11Reg,
+                activeLayout == MatCLayout::Gfx12Reg,
+                idx,
+                l.family == xefg_cuda::Family::Flow,
+                rdna3RegMode);
         };
 
         const bool isXmx = (tileM_ == 8u && tileN_ == 8u && tileK_ == 32u);
@@ -494,7 +499,10 @@ bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::
             "\",\"subgroup\":" + std::to_string(subgroupSize_) +
             ",\"modules\":" + std::to_string(installedLayers_) +
             ",\"isa_stats\":" + (pipelineExecStats_ ? "true" : "false") +
-            ",\"full_barriers\":" + (options_.fullBarriers ? "true" : "false"));
+            ",\"full_barriers\":" + (options_.fullBarriers ? "true" : "false") +
+            (gpuArch_ == GpuArch::Rdna3
+                ? std::string(",\"rdna3_reg\":\"") + VulkanPolicy::Rdna3RegModeName(rdna3RegMode) + "\""
+                : std::string()));
         (void)owner;
         reason.clear();
         return true;

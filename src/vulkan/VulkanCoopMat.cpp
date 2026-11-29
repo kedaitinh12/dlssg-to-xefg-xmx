@@ -5,9 +5,11 @@
 #include "../MfgKernels.h"
 #include "../MfgPort/Cuda/cuda_layers.h"
 #include "../MfgPort/Cuda/cuda_route.h"
+#include "../Plugin.h"
 #include "../VulkanPrograms.h"
 #include "VulkanPolicy.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <filesystem>
@@ -116,6 +118,8 @@ bool VulkanCoopMat::Install(ID3D12Device* device, std::string& reason, xvk::MatC
 		xvk::CoopMatrixOptions options;
 		options.fullBarriers = VulkanPolicy::IsOnWord(Environment(L"XEFG_COOP_MATRIX_VULKAN_BARRIERS"));
 		options.matCLayout = matCLayout;
+		options.rdna3RegMode = static_cast<uint8_t>(std::clamp(
+			Plugin::options.coopRdna3RegMode.load(std::memory_order_relaxed), 0, 3));
 
 		if (!xvk::InstallCoopMatrix(device, dir.wstring().c_str(), options, reason))
 		{

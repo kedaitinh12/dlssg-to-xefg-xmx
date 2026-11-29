@@ -1016,13 +1016,15 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 
 static Plugin::Path EffectiveD3D12Path(bool xmxReady)
 {
+	const auto requested = Plugin::options.path.load(std::memory_order_relaxed);
+	const bool needPort = VulkanPolicy::NeedsD3D12PortInstall(static_cast<int32_t>(requested), xmxReady);
 	return Plugin::ResolveEffectivePath(
-		Plugin::options.path.load(std::memory_order_relaxed),
+		requested,
 		Plugin::gpuVendorId.load(std::memory_order_relaxed),
 		xmxReady,
 		Plugin::cudaSupport.load(std::memory_order_relaxed) == Plugin::CudaSupport::Supported,
 		Plugin::wmmaSupport.load(std::memory_order_relaxed) == Plugin::WmmaSupport::Supported && xefg_wmma::Supported(),
-		PortAvailable());
+		needPort ? PortAvailable() : false);
 }
 
 static int32_t PickModel(ID3D12Device* device)
@@ -1088,9 +1090,9 @@ bool FrameGenerator::CreateContext()
 
 	// Publishing the ported model patches libxess_fg.dll process wide, so it runs before the first context. The probe
 	// already installed it when XeFG's own XMX network isn't available; this also covers a port path chosen later.
-	const bool mfgModel = settings.model != XeFGXmxModel && MfgKernels::Install(XeFG::Module());
+	const bool mfgModel = settings.model == MfgKernels::MfgModel && MfgKernels::Install(XeFG::Module());
 
-	if (!mfgModel && settings.model != XeFGXmxModel)
+	if (!mfgModel && settings.model == MfgKernels::MfgModel)
 	{
 		// The route runs the ported model, so without the port there's nothing for it to launch
 		Log::Info("Hardware matrix route skipped: the ported MFG model is not available");
@@ -1704,6 +1706,26 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		data.backBuffer = Subrect(params, kBackbufferSubrect, backbuffer);
 		data.depth = Subrect(params, kDepthSubrect, depth);
 		data.motionVectors = Subrect(params, kMVecsSubrect, mvecs);
+		{
+			const uint32_t rawDepthW = data.depth.size.x, rawDepthH = data.depth.size.y;
+			const uint32_t rawMvW = data.motionVectors.size.x, rawMvH = data.motionVectors.size.y;
+			const auto clampRes = XeFgEnabler::ClampSharedDepthMotionSize(
+				data.depth.size.x, data.depth.size.y, data.motionVectors.size.x, data.motionVectors.size.y);
+			if (clampRes == XeFgEnabler::DepthMotionClampResult::Clamped)
+			{
+				static bool loggedDepthMvClamp = false;
+				if (!std::exchange(loggedDepthMvClamp, true))
+					Log::Info("Clamped mismatched depth ({}x{}) and motion vector ({}x{}) subrects to shared area {}x{}",
+						rawDepthW, rawDepthH, rawMvW, rawMvH, data.depth.size.x, data.depth.size.y);
+			}
+			else if (clampRes == XeFgEnabler::DepthMotionClampResult::LargeMismatch)
+			{
+				static bool warnedDepthMvLarge = false;
+				if (!std::exchange(warnedDepthMvLarge, true))
+					Log::Warn("Depth ({}x{}) and motion vector ({}x{}) subrects differ beyond small-clamp tolerance; leaving extents untouched",
+						rawDepthW, rawDepthH, rawMvW, rawMvH);
+			}
+		}
 
 		if (hudlessCaptured && frame.hudless)
 			data.hudlessColor = Subrect(params, kHudlessSubrect, hudless);
@@ -2369,8 +2391,16 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	{
 		const uint64_t nowNs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
 			std::chrono::steady_clock::now().time_since_epoch()).count());
-		cadenceTracker.Observe(nowNs, lastDownstreamWaitNs);
+		CadenceDiagnostics::LogReport cadenceRep{};
+		cadenceTracker.Observe(nowNs, lastDownstreamWaitNs, &cadenceRep);
 		lastDownstreamWaitNs = 0;
+		if (cadenceRep.ready)
+		{
+			const float outputFps = cadenceRep.fps * static_cast<float>(effectiveCount + 1u);
+			Log::Info("cadence \"frames\":{},\"gen_frames\":{},\"base_ms\":{:.3f},\"fps\":{:.1f},\"output_fps\":{:.1f},\"wait_avg_ms\":{:.3f},\"reanchors\":{}",
+				cadenceRep.frames, effectiveCount, cadenceRep.baseMs, cadenceRep.fps, outputFps,
+				cadenceRep.waitAvgMs, cadenceRep.reanchors);
+		}
 
 		const bool profOn = Plugin::options.gpuProfiler.load(std::memory_order_relaxed) && gpuProfiler.hasReading;
 		Plugin::Report({ settings.width, settings.height, effectiveCount,
