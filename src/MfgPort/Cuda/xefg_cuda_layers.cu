@@ -33,6 +33,14 @@
 #define XEFG_CUDA_LAUNCH_BOUNDS __launch_bounds__(128, 2)
 #endif
 
+// Ultra-light IN=1, OUT=1 full/half-res layers (12,096 B smem on L_aa016078 and 7,488 B on L_9481d452/L_3ed03daf;
+// 4 blocks/SM <= 48 KB << 100 KB on sm_86) target 4 blocks/SM on Ampere (sm_80/sm_86) for better 4K latency hiding.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#define XEFG_CUDA_LAUNCH_BOUNDS_LIGHT __launch_bounds__(128, 4)
+#else
+#define XEFG_CUDA_LAUNCH_BOUNDS_LIGHT XEFG_CUDA_LAUNCH_BOUNDS
+#endif
+
 namespace
 {
 DEVI uint4 Fetch2D(uint64_t texture, int x, int y, int layer)
@@ -615,21 +623,25 @@ DEVI void Flow(const XefgCudaParams& p)
 
 #define POOL_KERNEL(NAME, IN, OUT, BIAS, POOL, RELU, TH, ZSPLIT) \
     extern "C" __global__ void XEFG_CUDA_LAUNCH_BOUNDS L_##NAME(const XefgCudaParams p) { PoolConv<IN, OUT, BIAS, POOL, RELU, TH, ZSPLIT>(p); }
+#define POOL_KERNEL_LIGHT(NAME, IN, OUT, BIAS, POOL, RELU, TH, ZSPLIT) \
+    extern "C" __global__ void XEFG_CUDA_LAUNCH_BOUNDS_LIGHT L_##NAME(const XefgCudaParams p) { PoolConv<IN, OUT, BIAS, POOL, RELU, TH, ZSPLIT>(p); }
 #define UPSKIP_KERNEL(NAME, IN, OUT, TH) \
     extern "C" __global__ void XEFG_CUDA_LAUNCH_BOUNDS L_##NAME(const XefgCudaParams p) { UpSkip<IN, OUT, TH>(p); }
+#define UPSKIP_KERNEL_LIGHT(NAME, IN, OUT, TH) \
+    extern "C" __global__ void XEFG_CUDA_LAUNCH_BOUNDS_LIGHT L_##NAME(const XefgCudaParams p) { UpSkip<IN, OUT, TH>(p); }
 #define FLOW_KERNEL(NAME, NIT, NOUT, ACC, TH, NT) \
     extern "C" __global__ void XEFG_CUDA_LAUNCH_BOUNDS L_##NAME(const XefgCudaParams p) { Flow<NIT, NOUT, ACC, TH, NT>(p); }
 
 // Tile choices from the 4K 6x benchmark (build\cubin-bench-20261014, run-bench-001/002).
-POOL_KERNEL(aa016078, 1, 1, true, true, true, 16, 1)
+POOL_KERNEL_LIGHT(aa016078, 1, 1, true, true, true, 16, 1)
 POOL_KERNEL(198d6bf8, 1, 2, false, true, true, 8, 1)
 POOL_KERNEL(dcd8becf, 2, 4, false, true, true, 16, 2)
 POOL_KERNEL(efbe3788, 4, 8, false, true, true, 8, 4)
 POOL_KERNEL(50f0c205, 8, 4, false, false, true, 4, 4)
 POOL_KERNEL(a3c3caa1, 4, 2, false, false, false, 8, 1)
-POOL_KERNEL(9481d452, 1, 1, false, false, false, 16, 1)
+POOL_KERNEL_LIGHT(9481d452, 1, 1, false, false, false, 16, 1)
 POOL_KERNEL(06e97933, 2, 1, false, false, false, 16, 1)
-UPSKIP_KERNEL(3ed03daf, 1, 1, 16)
+UPSKIP_KERNEL_LIGHT(3ed03daf, 1, 1, 16)
 UPSKIP_KERNEL(748b0baf, 4, 4, 8)
 UPSKIP_KERNEL(cb391582, 2, 2, 16)
 FLOW_KERNEL(fc1b8a04, 14, 8, 16, 8, 4)

@@ -502,6 +502,8 @@ namespace VulkanPolicy
 			{ "no_int8_tile", "the GPU offers no subgroup SINT8 x SINT8 -> SINT32 cooperative matrix tile" },
 			{ "no_s8_matrix_shape", "the GPU offers no subgroup SINT8 x SINT8 -> SINT32 cooperative matrix shape" },
 			{ "emulated_coopmat_skipped", "the GPU reports emulated cooperative matrices (skipped to avoid VGPR spills)" },
+			{ "no_subgroup_size_control", "the Vulkan device cannot enforce the required subgroup size (SIMD16) for Intel XMX cooperative matrices" },
+			{ "intel_no_xmx_igpu", "this Intel integrated GPU has no XMX matrix engines (e.g. Meteor Lake / Arrow Lake-U/S); using DP4a instead" },
 			{ "layout_create", "the cooperative-matrix descriptor or pipeline layout couldn't be created" },
 			{ "shader_dir_missing", "the SPV_KHR_cooperative_matrix shaders aren't installed in xefg_mfg_programs\\vulkan\\coopmat" },
 			{ "exception", "the cooperative-matrix route failed while installing" },
@@ -1782,6 +1784,121 @@ namespace VulkanPolicy
 		}
 
 		return AmdArch::Unknown;
+	}
+
+	// Intel GPU architecture classifier for Vulkan XMX cooperative matrix routing and early no-XMX iGPU rejection.
+	enum class IntelArch : uint8_t
+	{
+		Unknown = 0,
+		NoXmxIgpu = 1,
+		AlchemistDg2 = 2,
+		XeLpgPlus = 3,
+		BattlemageXe2 = 4,
+		Xe3 = 5,
+	};
+
+	inline const char* IntelArchName(IntelArch arch) noexcept
+	{
+		switch (arch)
+		{
+		case IntelArch::NoXmxIgpu:     return "intel_no_xmx_igpu";
+		case IntelArch::AlchemistDg2:  return "intel_dg2";
+		case IntelArch::XeLpgPlus:     return "intel_xelpg_plus";
+		case IntelArch::BattlemageXe2: return "intel_xe2";
+		case IntelArch::Xe3:           return "intel_xe3";
+		default:                       return "unknown";
+		}
+	}
+
+	inline IntelArch ClassifyIntelArch(uint32_t vendorId, uint32_t deviceId, std::string_view name = {}) noexcept
+	{
+		if (vendorId != 0x8086u)
+			return IntelArch::Unknown;
+
+		// Uppercase and strip trademark markers "(R)" / "(TM)" so real driver strings like
+		// "Intel(R) Arc(TM) B580 Graphics" normalize to "INTEL ARC B580 GRAPHICS".
+		char upBuf[128]{};
+		size_t upLen = 0;
+		for (size_t i = 0; i < name.size() && upLen < sizeof(upBuf); ++i)
+		{
+			if (i + 2 < name.size() && name[i] == '(' && (name[i + 1] == 'R' || name[i + 1] == 'r') && name[i + 2] == ')')
+			{
+				i += 2;
+				continue;
+			}
+			if (i + 3 < name.size() && name[i] == '(' &&
+			    (name[i + 1] == 'T' || name[i + 1] == 't') &&
+			    (name[i + 2] == 'M' || name[i + 2] == 'm') && name[i + 3] == ')')
+			{
+				i += 3;
+				continue;
+			}
+			const char c = name[i];
+			upBuf[upLen++] = (c >= 'a' && c <= 'z') ? static_cast<char>(c - ('a' - 'A')) : c;
+		}
+		const std::string_view up(upBuf, upLen);
+
+		// Meteor Lake + Arrow Lake-U/S iGPUs (Xe-LPG without XMX matrix engines)
+		switch (deviceId)
+		{
+		case 0x7D40u: case 0x7D41u: case 0x7D45u: case 0x7D55u:
+		case 0x7D60u: case 0x7D67u: case 0x7DD5u:
+			return IntelArch::NoXmxIgpu;
+		default:
+			break;
+		}
+		if (up.find("METEOR LAKE") != std::string_view::npos)
+			return IntelArch::NoXmxIgpu;
+
+		// Arrow Lake-H iGPUs (Xe-LPG+ with XMX: Arc 140T / 130T)
+		if (deviceId == 0x7D51u || deviceId == 0x7DD1u ||
+		    up.find("ARC 140T") != std::string_view::npos ||
+		    up.find("ARC 130T") != std::string_view::npos ||
+		    up.find("ARROW LAKE-H") != std::string_view::npos ||
+		    up.find("XE-LPG+") != std::string_view::npos)
+		{
+			return IntelArch::XeLpgPlus;
+		}
+
+		// Xe3 (Panther Lake / Celestial)
+		if ((deviceId >= 0xB080u && deviceId <= 0xB0BFu) ||
+		    up.find("PANTHER LAKE") != std::string_view::npos ||
+		    up.find("XE3") != std::string_view::npos)
+		{
+			return IntelArch::Xe3;
+		}
+
+		// Xe2 (Battlemage discrete + Lunar Lake iGPU with XMX SIMD16)
+		switch (deviceId)
+		{
+		case 0xE202u: case 0xE209u: case 0xE20Bu: case 0xE20Cu: case 0xE20Du:
+		case 0xE210u: case 0xE211u: case 0xE212u: case 0xE216u:
+		case 0xE220u: case 0xE221u: case 0xE222u: case 0xE223u:
+		case 0x6420u: case 0x64A0u: case 0x64B0u:
+			return IntelArch::BattlemageXe2;
+		default:
+			break;
+		}
+		if (up.find("BATTLEMAGE") != std::string_view::npos ||
+		    up.find("LUNAR LAKE") != std::string_view::npos ||
+		    up.find("ARC B") != std::string_view::npos ||
+		    up.find("ARC 140V") != std::string_view::npos ||
+		    up.find("ARC 130V") != std::string_view::npos ||
+		    up.find("XE2") != std::string_view::npos)
+		{
+			return IntelArch::BattlemageXe2;
+		}
+
+		// Alchemist DG2 discrete (Arc A-series, native SIMD8 DPAS)
+		if ((deviceId >= 0x5690u && deviceId <= 0x56C1u) ||
+		    up.find("ALCHEMIST") != std::string_view::npos ||
+		    up.find("DG2") != std::string_view::npos ||
+		    up.find("ARC A") != std::string_view::npos)
+		{
+			return IntelArch::AlchemistDg2;
+		}
+
+		return IntelArch::Unknown;
 	}
 
 	inline AmdArch ClassifyAmdArch(uint32_t vendorId, uint32_t deviceId, std::wstring_view description,

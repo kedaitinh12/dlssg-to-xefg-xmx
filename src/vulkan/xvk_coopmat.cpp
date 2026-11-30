@@ -235,6 +235,12 @@ bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::
         std::error_code k32DirEc;
         const std::filesystem::path k32Dir = moduleDir / L"k32_16x16x32";
         const auto& gpu = devProps.properties;
+        const auto intelArch = VulkanPolicy::ClassifyIntelArch(gpu.vendorID, gpu.deviceID, std::string_view(gpu.deviceName));
+        if (intelArch == VulkanPolicy::IntelArch::NoXmxIgpu)
+        {
+            reason = "intel_no_xmx_igpu";
+            return false;
+        }
         const bool preferK32 = allowK32 && VulkanPolicy::IsAmdRdna4Device(gpu.vendorID, gpu.deviceID, gpu.deviceName) &&
             std::filesystem::is_regular_file(k32Dir / L"coopmat_layers.tsv", k32DirEc);
 
@@ -302,6 +308,17 @@ bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::
                     rdna3LegacyLlpc_ = true;
                 }
             }
+        }
+        else if (devProps.properties.vendorID == 0x8086u && tileM_ == 8u && tileN_ == 8u && tileK_ == 32u)
+        {
+            if (intelArch == VulkanPolicy::IntelArch::Xe3)
+                gpuArch_ = GpuArch::IntelXe3;
+            else if (intelArch == VulkanPolicy::IntelArch::BattlemageXe2)
+                gpuArch_ = GpuArch::IntelXe2;
+            else if (intelArch == VulkanPolicy::IntelArch::XeLpgPlus)
+                gpuArch_ = GpuArch::IntelXeLpgPlus;
+            else if (intelArch == VulkanPolicy::IntelArch::AlchemistDg2)
+                gpuArch_ = GpuArch::IntelDg2;
         }
 
 #define LOAD_FN(member, name) member = reinterpret_cast<PFN_##name>(gdpa(device_, #name))
@@ -480,9 +497,13 @@ bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::
         installedLayers_ = loadedCount;
         active_.store(true, std::memory_order_release);
         xefg_cuda::ReportCoopMatrix(xefg_cuda::State::Active, tileM_, tileN_, tileK_, installedLayers_, "");
-        const char* archTag = (gpuArch_ == GpuArch::Rdna4) ? "rdna4_gfx12"
-                            : (gpuArch_ == GpuArch::Rdna3) ? "rdna3_gfx11"
-                                                           : "generic";
+        const char* archTag = (gpuArch_ == GpuArch::Rdna4)          ? "rdna4_gfx12"
+                            : (gpuArch_ == GpuArch::Rdna3)          ? "rdna3_gfx11"
+                            : (gpuArch_ == GpuArch::IntelXe3)       ? "intel_xe3"
+                            : (gpuArch_ == GpuArch::IntelXe2)       ? "intel_xe2"
+                            : (gpuArch_ == GpuArch::IntelXeLpgPlus) ? "intel_xelpg_plus"
+                            : (gpuArch_ == GpuArch::IntelDg2)       ? "intel_dg2"
+                                                                    : "generic";
         std::string s8Shapes;
         for (uint32_t i = 0; i < propCount; ++i)
         {

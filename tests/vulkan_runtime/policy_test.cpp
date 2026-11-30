@@ -1613,6 +1613,45 @@ int main()
 		CHECK((BilateralGridSpan(14, 15) == std::pair<int, int>{ 14, 14 }));
 	}
 
+	// ClassifyIntelArch (Meteor Lake / Arrow Lake-U/S no-XMX, Arrow Lake-H Xe-LPG+ XMX, Alchemist DG2, Battlemage/Lunar Lake Xe2, Panther Lake Xe3)
+	{
+		using namespace VulkanPolicy;
+		CHECK(ClassifyIntelArch(0x10DEu, 0x2484u, "NVIDIA GeForce RTX 3070") == IntelArch::Unknown);
+		// Xe-LPG without XMX (Meteor Lake + Arrow Lake-U/S)
+		CHECK(ClassifyIntelArch(0x8086u, 0x7D55u, "Intel(R) Arc(TM) Graphics") == IntelArch::NoXmxIgpu);
+		CHECK(ClassifyIntelArch(0x8086u, 0x7D45u, "Intel Graphics") == IntelArch::NoXmxIgpu);
+		CHECK(ClassifyIntelArch(0x8086u, 0x7D60u, "Intel(R) Arc(TM) Graphics") == IntelArch::NoXmxIgpu);
+		CHECK(ClassifyIntelArch(0x8086u, 0x7D41u, "Intel(R) Graphics") == IntelArch::NoXmxIgpu);
+		CHECK(ClassifyIntelArch(0x8086u, 0x7D67u, "Intel(R) Graphics") == IntelArch::NoXmxIgpu);
+		CHECK(ClassifyIntelArch(0x8086u, 0x0000u, "Intel(R) Meteor Lake Graphics") == IntelArch::NoXmxIgpu);
+		// Arrow Lake-H (Xe-LPG+ WITH XMX: Arc 140T / 130T)
+		CHECK(ClassifyIntelArch(0x8086u, 0x7D51u, "Intel(R) Arc(TM) 140T GPU") == IntelArch::XeLpgPlus);
+		CHECK(ClassifyIntelArch(0x8086u, 0x7DD1u, "Intel(R) Arc(TM) 130T GPU") == IntelArch::XeLpgPlus);
+		// Alchemist DG2, Battlemage/Lunar Lake Xe2, Panther Lake Xe3 by PCI ID
+		CHECK(ClassifyIntelArch(0x8086u, 0x56A0u, "Intel(R) Arc(TM) A770 Graphics") == IntelArch::AlchemistDg2);
+		CHECK(ClassifyIntelArch(0x8086u, 0x56A5u, "Intel(R) Arc(TM) A380 Graphics") == IntelArch::AlchemistDg2);
+		CHECK(ClassifyIntelArch(0x8086u, 0xE20Bu, "Intel(R) Arc(TM) B580 Graphics") == IntelArch::BattlemageXe2);
+		CHECK(ClassifyIntelArch(0x8086u, 0x64A0u, "Intel(R) Arc(TM) 140V GPU") == IntelArch::BattlemageXe2);
+		CHECK(ClassifyIntelArch(0x8086u, 0xB080u, "Intel Panther Lake") == IntelArch::Xe3);
+		CHECK(ClassifyIntelArch(0x8086u, 0x4680u, "Intel(R) UHD Graphics 770") == IntelArch::Unknown);
+		// Name-only fallback (unknown PCI ID 0x0000) with real "(R)" / "(TM)" driver strings
+		CHECK(ClassifyIntelArch(0x8086u, 0x0000u, "Intel(R) Arc(TM) A770 Graphics") == IntelArch::AlchemistDg2);
+		CHECK(ClassifyIntelArch(0x8086u, 0x0000u, "Intel(R) Arc(TM) B580 Graphics") == IntelArch::BattlemageXe2);
+		CHECK(ClassifyIntelArch(0x8086u, 0x0000u, "Intel(R) Arc(TM) 140V GPU") == IntelArch::BattlemageXe2);
+		CHECK(ClassifyIntelArch(0x8086u, 0x0000u, "Intel(R) Arc(TM) 140T GPU") == IntelArch::XeLpgPlus);
+		CHECK(ClassifyIntelArch(0x8086u, 0x0000u, "Intel(R) Arc(TM) 130T GPU") == IntelArch::XeLpgPlus);
+
+		CHECK(std::string_view(IntelArchName(IntelArch::NoXmxIgpu)) == "intel_no_xmx_igpu");
+		CHECK(std::string_view(IntelArchName(IntelArch::AlchemistDg2)) == "intel_dg2");
+		CHECK(std::string_view(IntelArchName(IntelArch::XeLpgPlus)) == "intel_xelpg_plus");
+		CHECK(std::string_view(IntelArchName(IntelArch::BattlemageXe2)) == "intel_xe2");
+		CHECK(std::string_view(IntelArchName(IntelArch::Xe3)) == "intel_xe3");
+		CHECK(std::string_view(IntelArchName(IntelArch::Unknown)) == "unknown");
+
+		CHECK(DescribeCoopMatrix("intel_no_xmx_igpu").find("XMX") != std::string::npos);
+		CHECK(DescribeCoopMatrix("no_subgroup_size_control").find("SIMD16") != std::string::npos);
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

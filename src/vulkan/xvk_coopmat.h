@@ -72,7 +72,7 @@ public:
     }
 
 private:
-    enum class GpuArch : uint8_t { Generic, Rdna3, Rdna4 };
+    enum class GpuArch : uint8_t { Generic, Rdna3, Rdna4, IntelDg2, IntelXeLpgPlus, IntelXe2, IntelXe3 };
     uint32_t SelectWorkgroupSize(size_t layerIdx) const noexcept;
     void LogPipelineStats(size_t layerIdx, uint32_t localSizeX, VkPipeline pipeline, uint32_t strideVal) const noexcept;
     bool EnsureLayerPipeline(Device& device, uint8_t layerIdx, PipelineState& basePso, bool useStride5 = false) noexcept;
