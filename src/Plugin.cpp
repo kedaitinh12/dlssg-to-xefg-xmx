@@ -834,6 +834,8 @@ namespace
 		{
 			Plugin::options.wmmaLdsStride.store(0, std::memory_order_relaxed);
 			VulkanPolicy::SetWmmaLdsStrideMode(0);
+			Plugin::options.coopFlowLdsMode.store(0, std::memory_order_relaxed);
+			VulkanPolicy::SetFlowLdsMode(VulkanPolicy::FlowLdsMode::Double);
 		}
 		if (bridgeRestartNeeded)
 		{
@@ -1014,6 +1016,27 @@ namespace
 			api->SameLine();
 			Yellow("(Save Settings & restart game)");
 		}
+
+		static const char* const FlowLdsModeNames[] = {
+			"Double / Double (Default, ~15.4 KB)",
+			"Single Window (~12.1 KB)",
+			"Single Weight (~10.4 KB)",
+			"Single Both (~7.5 KB)"
+		};
+		int32_t flowLdsMode = static_cast<int32_t>(VulkanPolicy::GetFlowLdsMode());
+		{
+			ScopedDisable dis(!isVulkan && !vkWmmaBridge);
+			if (api->Combo("Flow LDS buffering (A/B test)", &flowLdsMode, FlowLdsModeNames, 4, nullptr))
+			{
+				flowLdsMode = std::clamp(flowLdsMode, 0, 3);
+				Plugin::options.coopFlowLdsMode.store(flowLdsMode, std::memory_order_relaxed);
+				VulkanPolicy::SetFlowLdsMode(static_cast<VulkanPolicy::FlowLdsMode>(flowLdsMode));
+				NotifySettingChanged(NoticeKind::LiveTemp, "Flow LDS buffering (A/B test)");
+			}
+		}
+		HelpMarker("Session-only A/B benchmark toggle for AMD WMMA Flow layers (default: Double / Double).\n"
+				   "Switches live without restarting the game (brief 1-time shader compile hitch per mode).\n"
+				   "Not saved across restarts.");
 
 		bool splitCmp = Plugin::options.hudSplitCompare;
 		if (api->Checkbox("Split-screen compare", &splitCmp))

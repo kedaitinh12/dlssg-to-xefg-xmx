@@ -94,6 +94,8 @@ namespace Plugin
 		// RDNA 3 (Gfx11Reg) A/B shader variant mode via OptiScaler.ini (0=all_reg, 1=sacc4, 2=sacc7, 3=all_sacc;
 		// overridden by XEFG_COOP_MATRIX_RDNA3_REG_MODE / XEFG_COOP_MATRIX_RADV_REG=0; requires game restart)
 		std::atomic_int32_t coopRdna3RegMode = 0;
+		// Session-only live A/B toggle for K=16 Flow LDS buffering (0=double default, 1=single_win, 2=single_wsm, 3=single_both)
+		std::atomic_int32_t coopFlowLdsMode = 0;
 		// Ignores game-supplied DLSSG.Reset (fixes games that spam Reset=1 every frame; internal safety resets still apply)
 		std::atomic_bool ignoreGameReset = false;
 		// Not saved

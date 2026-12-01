@@ -16,11 +16,14 @@ def validate_spirv(path, digest, size):
         raise ValueError(f'{path.name}: size or SHA-256 mismatch')
 
 
-def check(root):
-    expected = {row[0] for row in KERNELS}
+FLOW_KERNELS = [row for row in KERNELS if row[1] == 2]
+
+
+def check(root, kernels=KERNELS, expected_counts=(16, 17)):
+    expected = {row[0] for row in kernels}
     expected_aliases = {prog: (row[0], row[1], row[2], row[3], row[7], row[8])
-                        for row in KERNELS for prog in row[-1]}
-    if len(expected) != 16 or len(expected_aliases) != 17:
+                        for row in kernels for prog in row[-1]}
+    if len(expected) != expected_counts[0] or len(expected_aliases) != expected_counts[1]:
         raise ValueError('unexpected kernel or program count')
     rows = {}
     for line in (root / 'coopmat_layers.tsv').read_text(encoding='utf-8').splitlines():
@@ -65,5 +68,10 @@ if __name__ == '__main__':
             sub_dir = args.directory / sub
             if sub_dir.is_dir():
                 check(sub_dir)
+        for base_dir in (args.directory, args.directory / 'radv_reg', args.directory / 'gfx12_reg'):
+            for flow_sub in ('flow_sw', 'flow_swgt', 'flow_ss'):
+                flow_dir = base_dir / flow_sub
+                if flow_dir.is_dir():
+                    check(flow_dir, FLOW_KERNELS, (5, 6))
     except (OSError, ValueError, KeyError, TypeError) as exc:
         parser.exit(1, f'error: {exc}\n')

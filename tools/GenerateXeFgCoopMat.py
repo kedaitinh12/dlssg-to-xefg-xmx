@@ -88,7 +88,7 @@ def main() -> int:
         print(f"error: shader source not found: {args.source}", file=sys.stderr)
         return 1
 
-    def build_set(src_path: pathlib.Path, out_dir: pathlib.Path, label: str, extra_defines: list[str] | None = None) -> int:
+    def build_set(src_path: pathlib.Path, out_dir: pathlib.Path, label: str, extra_defines: list[str] | None = None, kernels=KERNELS) -> int:
         out_dir.mkdir(parents=True, exist_ok=True)
         manifest = out_dir / "coopmat_layers.tsv"
         alias_manifest = out_dir / "coopmat_programs.tsv"
@@ -96,7 +96,7 @@ def main() -> int:
         alias_manifest.unlink(missing_ok=True)
         rows = []
         tsv_lines = ["program\tkernel\tfamily\tin\tout\ttile_h\tgrid_z\tbytes\tsha256"]
-        for (name, family, in_b, out_b, bias, pool, relu, tile_h, zsplit, acc_bits, nt, programs) in KERNELS:
+        for (name, family, in_b, out_b, bias, pool, relu, tile_h, zsplit, acc_bits, nt, programs) in kernels:
             out_spv = out_dir / f"{name}.spv"
             out_spv.unlink(missing_ok=True)
             for prog in programs:
@@ -161,6 +161,27 @@ def main() -> int:
     rc = build_set(args.source, args.output / "gfx12_reg", "16x16x16-gfx12-reg", ["-DRADV_REG_ONLY=2"])
     if rc != 0:
         return rc
+    flow_kernels = [row for row in KERNELS if row[1] == 2]
+    flow_ab_variants = (
+        ("flow_sw", ["-DFLOW_WIN_DOUBLE_BUF=0", "-DFLOW_WSM_DOUBLE_BUF=1"]),
+        ("flow_swgt", ["-DFLOW_WIN_DOUBLE_BUF=1", "-DFLOW_WSM_DOUBLE_BUF=0"]),
+        ("flow_ss", ["-DFLOW_WIN_DOUBLE_BUF=0", "-DFLOW_WSM_DOUBLE_BUF=0"]),
+    )
+    for base_dir, base_label, base_defs in (
+        (args.output, "16x16x16", []),
+        (args.output / "radv_reg", "16x16x16-radv-reg", ["-DRADV_REG_ONLY=1"]),
+        (args.output / "gfx12_reg", "16x16x16-gfx12-reg", ["-DRADV_REG_ONLY=2"]),
+    ):
+        for sub_name, flow_defs in flow_ab_variants:
+            rc = build_set(
+                args.source,
+                base_dir / sub_name,
+                f"{base_label}-{sub_name}",
+                base_defs + flow_defs,
+                kernels=flow_kernels,
+            )
+            if rc != 0:
+                return rc
     rc = build_set(args.source, args.output / "k32_16x16x32", "16x16x32", ["-DCOOP_K_COMPILED=32"])
     if rc != 0:
         return rc

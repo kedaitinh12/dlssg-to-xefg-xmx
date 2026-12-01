@@ -157,6 +157,17 @@ CoopMatrixRoute::~CoopMatrixRoute()
             pipeline = VK_NULL_HANDLE;
         }
     }
+    for (auto& variantPipes : pipelinesFlowAb_)
+    {
+        for (auto& pipeline : variantPipes)
+        {
+            if (pipeline)
+            {
+                destroyPipeline_(device_, pipeline, nullptr);
+                pipeline = VK_NULL_HANDLE;
+            }
+        }
+    }
     if (pipelineCache_ && destroyPipelineCache_)
     {
         destroyPipelineCache_(device_, pipelineCache_, nullptr);
@@ -387,6 +398,15 @@ bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::
         const VulkanPolicy::Rdna3RegMode rdna3RegMode = VulkanPolicy::ResolveRdna3RegMode(
             rdna3ModeView, static_cast<int32_t>(options.rdna3RegMode), allowRegOnly);
 
+        wchar_t flowLdsEnv[32]{};
+        const DWORD flowLdsLen = GetEnvironmentVariableW(
+            L"XEFG_COOP_MATRIX_FLOW_LDS_MODE", flowLdsEnv, static_cast<DWORD>(std::size(flowLdsEnv)));
+        if (flowLdsLen > 0 && flowLdsLen < std::size(flowLdsEnv))
+        {
+            VulkanPolicy::SetFlowLdsMode(VulkanPolicy::ParseFlowLdsMode(std::wstring_view(flowLdsEnv, flowLdsLen)));
+        }
+        const VulkanPolicy::FlowLdsMode flowLdsMode = VulkanPolicy::GetFlowLdsMode();
+
         // Per-kernel reg-only gate delegated to VulkanPolicy::CoopMatLayerWantsReg:
         // - RDNA 3 (gfx11): defaults to all_reg; supports A/B via XEFG_COOP_MATRIX_RDNA3_REG_MODE or
         //   OptiScaler.ini CoopRdna3RegMode (0=all_reg, 1=sacc4, 2=sacc7, 3=all_sacc).
@@ -415,6 +435,12 @@ bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::
         const bool hasStride5Reg = hasStride5Base && !stride5RegDir.empty() && std::filesystem::is_directory(stride5RegDir, s5Ec);
         uint32_t loadedCount = 0;
         uint32_t loadedStride5Count = 0;
+        std::array<uint32_t, kFlowAbVariantCount> flowAbCounts{};
+        static constexpr VulkanPolicy::FlowLdsMode kFlowAbModes[kFlowAbVariantCount] = {
+            VulkanPolicy::FlowLdsMode::SingleWin,
+            VulkanPolicy::FlowLdsMode::SingleWsm,
+            VulkanPolicy::FlowLdsMode::SingleBoth,
+        };
         for (size_t i = 0; i < std::size(xefg_cuda::kLayers); ++i)
         {
             const auto& layer = xefg_cuda::kLayers[i];
@@ -433,6 +459,22 @@ bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::
             {
                 spirvModules_[i] = std::move(words);
                 ++loadedCount;
+            }
+
+            if (!isXmx && !isK32 && layer.family == xefg_cuda::Family::Flow)
+            {
+                for (size_t v = 0; v < kFlowAbVariantCount; ++v)
+                {
+                    const std::filesystem::path flowAbDir = primaryDir / VulkanPolicy::FlowLdsSubdir(kFlowAbModes[v]);
+                    auto fWords = LoadSpirvFile(flowAbDir / (std::string(layer.info.program) + ".spv"));
+                    if (fWords.empty())
+                        fWords = LoadSpirvFile(flowAbDir / (std::string(layer.info.kernel) + ".spv"));
+                    if (!fWords.empty())
+                    {
+                        spirvModulesFlowAb_[v][i] = std::move(fWords);
+                        ++flowAbCounts[v];
+                    }
+                }
             }
 
             if (hasStride5Base)
@@ -455,6 +497,13 @@ bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::
             }
         }
         hasStride5_ = (loadedStride5Count == loadedCount && loadedCount > 0);
+        uint32_t flowAbAvailableCount = 0;
+        for (size_t v = 0; v < kFlowAbVariantCount; ++v)
+        {
+            hasFlowAb_[v] = (flowAbCounts[v] > 0);
+            if (hasFlowAb_[v])
+                ++flowAbAvailableCount;
+        }
         if (loadedCount == 0)
         {
             reason = "no_coopmat_modules";
@@ -530,6 +579,13 @@ bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::
             ",\"full_barriers\":" + (options_.fullBarriers ? "true" : "false") +
             (gpuArch_ == GpuArch::Rdna3
                 ? std::string(",\"rdna3_reg\":\"") + VulkanPolicy::Rdna3RegModeName(rdna3RegMode) + "\""
+                : std::string()) +
+            (!isXmx && !isK32
+                ? std::string(",\"flow_lds\":\"") +
+                  ((flowLdsMode != VulkanPolicy::FlowLdsMode::Double && !hasFlowAb_[static_cast<size_t>(flowLdsMode) - 1u])
+                      ? "double_fallback"
+                      : VulkanPolicy::FlowLdsModeName(flowLdsMode)) +
+                  "\",\"flow_lds_variants\":" + std::to_string(flowAbAvailableCount)
                 : std::string()));
         (void)owner;
         reason.clear();
@@ -554,7 +610,7 @@ uint32_t CoopMatrixRoute::SelectWorkgroupSize(size_t layerIdx) const noexcept
         gpuArch_ == GpuArch::Rdna3, gpuArch_ == GpuArch::Rdna4, rdna3LegacyLlpc_, layer.kernel);
 }
 
-void CoopMatrixRoute::LogPipelineStats(size_t layerIdx, uint32_t localSizeX, VkPipeline pipeline, uint32_t strideVal) const noexcept
+void CoopMatrixRoute::LogPipelineStats(size_t layerIdx, uint32_t localSizeX, VkPipeline pipeline, uint32_t strideVal, const char* flowModeTag) const noexcept
 {
     if (!pipelineExecStats_ || !device_ || !pipeline || layerIdx >= std::size(xefg_cuda::kLayers))
         return;
@@ -630,6 +686,7 @@ void CoopMatrixRoute::LogPipelineStats(size_t layerIdx, uint32_t localSizeX, VkP
             "\",\"stride\":" + std::to_string(strideVal) +
             ",\"local_x\":" + std::to_string(localSizeX) +
             ",\"wave\":" + std::to_string(execs[0].subgroupSize) +
+            (flowModeTag && *flowModeTag ? std::string(",\"flow_lds\":\"") + flowModeTag + "\"" : std::string()) +
             ",\"stats\":\"" + fields + "\"");
     }
     catch (...)
@@ -637,16 +694,18 @@ void CoopMatrixRoute::LogPipelineStats(size_t layerIdx, uint32_t localSizeX, VkP
     }
 }
 
-bool CoopMatrixRoute::EnsureLayerPipeline(Device& device, uint8_t layerIdx, PipelineState& basePso, bool useStride5) noexcept
+bool CoopMatrixRoute::EnsureLayerPipeline(Device& device, uint8_t layerIdx, PipelineState& basePso, bool useStride5, uint8_t flowAbMode) noexcept
 {
     if (!layerIdx || layerIdx > spirvModules_.size())
         return false;
 
     const bool s5 = useStride5 && hasStride5_;
-    auto& mods = s5 ? spirvModulesStride5_ : spirvModules_;
-    auto& pipes = s5 ? pipelinesStride5_ : pipelines_;
-    auto& readyArr = s5 ? pipelineReadyStride5_ : pipelineReady_;
-    auto& failedArr = s5 ? pipelineFailedStride5_ : pipelineFailed_;
+    const bool useFlowAb = !s5 && flowAbMode >= 1u && flowAbMode <= kFlowAbVariantCount && hasFlowAb_[flowAbMode - 1u];
+    const size_t fv = useFlowAb ? static_cast<size_t>(flowAbMode - 1u) : 0u;
+    auto& mods = s5 ? spirvModulesStride5_ : (useFlowAb ? spirvModulesFlowAb_[fv] : spirvModules_);
+    auto& pipes = s5 ? pipelinesStride5_ : (useFlowAb ? pipelinesFlowAb_[fv] : pipelines_);
+    auto& readyArr = s5 ? pipelineReadyStride5_ : (useFlowAb ? pipelineReadyFlowAb_[fv] : pipelineReady_);
+    auto& failedArr = s5 ? pipelineFailedStride5_ : (useFlowAb ? pipelineFailedFlowAb_[fv] : pipelineFailed_);
 
     const size_t idx = layerIdx - 1;
     if (readyArr[idx].load(std::memory_order_acquire))
@@ -725,7 +784,10 @@ bool CoopMatrixRoute::EnsureLayerPipeline(Device& device, uint8_t layerIdx, Pipe
 
     (void)device;
     const uint32_t strideVal = (tileK_ == 32u) ? 12u : (s5 ? 5u : 4u);
-    LogPipelineStats(idx, localSizeX, created, strideVal);
+    const char* flowModeTag = useFlowAb
+        ? VulkanPolicy::FlowLdsModeName(static_cast<VulkanPolicy::FlowLdsMode>(flowAbMode))
+        : nullptr;
+    LogPipelineStats(idx, localSizeX, created, strideVal, flowModeTag);
     pipes[idx] = created;
     readyArr[idx].store(true, std::memory_order_release);
     cacheDirty_.store(true, std::memory_order_relaxed);
@@ -737,7 +799,15 @@ void CoopMatrixRoute::PrecompileLayer(Device& device, uint8_t layerIdx, Pipeline
     if (!active() || !layerIdx || !xefg_cuda::CoopMatrixLayerEnabled(layerIdx))
         return;
     const bool useStride5 = hasStride5_ && (VulkanPolicy::GetWmmaLdsStrideMode() == 1);
-    (void)EnsureLayerPipeline(device, layerIdx, basePso, useStride5);
+    uint8_t flowAbMode = 0u;
+    if (!useStride5 && layerIdx <= std::size(xefg_cuda::kLayers) &&
+        xefg_cuda::kLayers[layerIdx - 1].family == xefg_cuda::Family::Flow)
+    {
+        const uint8_t req = static_cast<uint8_t>(VulkanPolicy::GetFlowLdsMode());
+        if (req >= 1u && req <= kFlowAbVariantCount && hasFlowAb_[req - 1u])
+            flowAbMode = req;
+    }
+    (void)EnsureLayerPipeline(device, layerIdx, basePso, useStride5, flowAbMode);
 }
 
 void CoopMatrixRoute::SavePipelineCache() noexcept
@@ -817,12 +887,32 @@ bool CoopMatrixRoute::TryLaunch(Device& device, VkCommandBuffer buffer, uint8_t 
                 "\"reason\":\"missing_stride5_spirv\",\"fallback_stride\":4");
         }
         bool useStride5 = hasStride5_ && wantStride5;
-        if (!EnsureLayerPipeline(device, id, basePso, useStride5))
+        uint8_t flowAbMode = 0u;
+        if (!useStride5 && layer.family == xefg_cuda::Family::Flow)
         {
-            if (useStride5 && EnsureLayerPipeline(device, id, basePso, false))
+            const uint8_t req = static_cast<uint8_t>(VulkanPolicy::GetFlowLdsMode());
+            if (req >= 1u && req <= kFlowAbVariantCount && hasFlowAb_[req - 1u])
+                flowAbMode = req;
+            if (lastReportedFlowMode_.exchange(flowAbMode, std::memory_order_relaxed) != flowAbMode)
+            {
+                xefg_cuda::Report("coopmat_flow_lds_active",
+                    std::string("\"flow_lds\":\"") +
+                    VulkanPolicy::FlowLdsModeName(static_cast<VulkanPolicy::FlowLdsMode>(flowAbMode)) +
+                    "\",\"requested\":\"" +
+                    VulkanPolicy::FlowLdsModeName(static_cast<VulkanPolicy::FlowLdsMode>(req)) + "\"");
+            }
+        }
+        if (!EnsureLayerPipeline(device, id, basePso, useStride5, flowAbMode))
+        {
+            if ((useStride5 || flowAbMode != 0u) && EnsureLayerPipeline(device, id, basePso, false, 0u))
+            {
                 useStride5 = false;
+                flowAbMode = 0u;
+            }
             else
+            {
                 return fallback("no_coopmat_module");
+            }
         }
 
         const auto& ranges = basePso.ranges();
@@ -893,7 +983,10 @@ bool CoopMatrixRoute::TryLaunch(Device& device, VkCommandBuffer buffer, uint8_t 
                 std::string("\"program\":\"") + layer.info.program + "\",\"kernel\":\"" + layer.info.kernel + "\"");
         }
 
-        bindPipeline_(buffer, VK_PIPELINE_BIND_POINT_COMPUTE, useStride5 ? pipelinesStride5_[id - 1] : pipelines_[id - 1]);
+        const VkPipeline activePipeline = useStride5
+            ? pipelinesStride5_[id - 1]
+            : (flowAbMode >= 1u ? pipelinesFlowAb_[flowAbMode - 1u][id - 1] : pipelines_[id - 1]);
+        bindPipeline_(buffer, VK_PIPELINE_BIND_POINT_COMPUTE, activePipeline);
         if (count)
             pushDescriptorSet_(buffer, VK_PIPELINE_BIND_POINT_COMPUTE, basePso.layout(), 0, uint32_t(count), writes.data());
 

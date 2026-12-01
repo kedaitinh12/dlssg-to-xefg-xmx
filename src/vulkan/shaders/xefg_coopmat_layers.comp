@@ -159,10 +159,26 @@ const int  WIN_TAIL_PAD   = 0;
 
 #if LAYER_FAMILY == 2
 // Double-buffered Flow input window + weights cut barriers in half (1 barrier/step instead of 2) while keeping LDS <= 25 KB.
+// Optional A/B defines (FLOW_WIN_DOUBLE_BUF / FLOW_WSM_DOUBLE_BUF) allow single-buffering either or both
+// arrays (~12 / ~10.4 / ~7.5 KB LDS on reg-only) at the cost of 1 extra barrier/step.
+#ifndef FLOW_WIN_DOUBLE_BUF
+#define FLOW_WIN_DOUBLE_BUF 1
+#endif
+#ifndef FLOW_WSM_DOUBLE_BUF
+#define FLOW_WSM_DOUBLE_BUF 1
+#endif
 const uint FLOW_WIN_BUF_WORDS = uint(WIN * 4 + WIN_TAIL_PAD);
 const uint FLOW_WSM_BUF_WORDS = 2u * WSM_BUF_WORDS;
+#if FLOW_WIN_DOUBLE_BUF != 0
 shared uint winWords[2 * (WIN * 4 + WIN_TAIL_PAD)];
+#else
+shared uint winWords[WIN * 4 + WIN_TAIL_PAD];
+#endif
+#if FLOW_WSM_DOUBLE_BUF != 0
 shared uint wsmWords[2 * 2 * int(WSM_BUF_WORDS)];
+#else
+shared uint wsmWords[2 * int(WSM_BUF_WORDS)];
+#endif
 #if RADV_REG_ONLY == 0
 shared int  sAcc[4 * int(SACC_TILE)]; // Phased half-emission with padded stride
 #endif
@@ -1096,6 +1112,7 @@ void main()
 		coopmat<int32_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0);
 
 	const ivec3 inSz = textureSize(uInput, 0);
+#if FLOW_WIN_DOUBLE_BUF != 0 && FLOW_WSM_DOUBLE_BUF != 0
 	fillFlowWindow(0, X0, Y0, Wd, Hd, inSz, tid, 0u);
 	stageFlowWeights(0, n0, tid, 0u);
 	barrier();
@@ -1110,6 +1127,44 @@ void main()
 			fillFlowWindow(step + 1, X0, Y0, Wd, Hd, inSz, tid, nextBuf);
 			stageFlowWeights(step + 1, n0, tid, nextBuf);
 		}
+#else
+#if FLOW_WIN_DOUBLE_BUF != 0
+	fillFlowWindow(0, X0, Y0, Wd, Hd, inSz, tid, 0u);
+#endif
+#if FLOW_WSM_DOUBLE_BUF != 0
+	stageFlowWeights(0, n0, tid, 0u);
+#endif
+	for (int step = 0; step < LAYER_IN; ++step)
+	{
+#if FLOW_WIN_DOUBLE_BUF != 0 || FLOW_WSM_DOUBLE_BUF != 0
+		const uint curBuf = uint(step & 1);
+#endif
+#if FLOW_WIN_DOUBLE_BUF != 0
+		const uint winBufOff = curBuf * FLOW_WIN_BUF_WORDS;
+#else
+		const uint winBufOff = 0u;
+		fillFlowWindow(step, X0, Y0, Wd, Hd, inSz, tid, 0u);
+#endif
+#if FLOW_WSM_DOUBLE_BUF != 0
+		const uint wBufOff = curBuf * FLOW_WSM_BUF_WORDS;
+#else
+		const uint wBufOff = 0u;
+		stageFlowWeights(step, n0, tid, 0u);
+#endif
+		barrier();
+#if FLOW_WIN_DOUBLE_BUF != 0 || FLOW_WSM_DOUBLE_BUF != 0
+		if (step + 1 < LAYER_IN)
+		{
+			const uint nextBuf = curBuf ^ 1u;
+#if FLOW_WIN_DOUBLE_BUF != 0
+			fillFlowWindow(step + 1, X0, Y0, Wd, Hd, inSz, tid, nextBuf);
+#endif
+#if FLOW_WSM_DOUBLE_BUF != 0
+			stageFlowWeights(step + 1, n0, tid, nextBuf);
+#endif
+		}
+#endif
+#endif
 
 #if COOP_K_COMPILED == 32
 		for (int tap = 0; tap < 6; ++tap)

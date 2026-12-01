@@ -2442,4 +2442,73 @@ namespace VulkanPolicy
 			return envForceDirect;
 		return true;
 	}
+
+	// Flow LDS buffering A/B mode for K=16 cooperative-matrix Flow layers (default Double = off).
+	// Single-buffering reduces Flow LDS (~15.4 KB -> ~12.1 / ~10.4 / ~7.5 KB) at the cost of 1 extra barrier/step.
+	enum class FlowLdsMode : uint8_t
+	{
+		Double     = 0, // default: double window + double weight (~15.4 KB LDS, 1 barrier/step)
+		SingleWin  = 1, // single window + double weight (~12.1 KB LDS)
+		SingleWsm  = 2, // double window + single weight (~10.4 KB LDS)
+		SingleBoth = 3, // single window + single weight (~7.5 KB LDS)
+	};
+
+	inline FlowLdsMode ParseFlowLdsMode(std::wstring_view envValue) noexcept
+	{
+		envValue = Detail::TrimBlanks(envValue);
+		if (envValue.empty() || Detail::SameWord(envValue, L"0") ||
+		    Detail::SameWord(envValue, L"off") || Detail::SameWord(envValue, L"double") ||
+		    Detail::SameWord(envValue, L"default"))
+			return FlowLdsMode::Double;
+		if (Detail::SameWord(envValue, L"1") || Detail::SameWord(envValue, L"sw") ||
+		    Detail::SameWord(envValue, L"single_win") || Detail::SameWord(envValue, L"win"))
+			return FlowLdsMode::SingleWin;
+		if (Detail::SameWord(envValue, L"2") || Detail::SameWord(envValue, L"swgt") ||
+		    Detail::SameWord(envValue, L"single_wsm") || Detail::SameWord(envValue, L"wsm") ||
+		    Detail::SameWord(envValue, L"weight"))
+			return FlowLdsMode::SingleWsm;
+		if (Detail::SameWord(envValue, L"3") || Detail::SameWord(envValue, L"ss") ||
+		    Detail::SameWord(envValue, L"single_both") || Detail::SameWord(envValue, L"single") ||
+		    Detail::SameWord(envValue, L"both"))
+			return FlowLdsMode::SingleBoth;
+		return FlowLdsMode::Double;
+	}
+
+	constexpr const char* FlowLdsModeName(FlowLdsMode mode) noexcept
+	{
+		switch (mode)
+		{
+		case FlowLdsMode::SingleWin:  return "single_win";
+		case FlowLdsMode::SingleWsm:  return "single_wsm";
+		case FlowLdsMode::SingleBoth: return "single_both";
+		case FlowLdsMode::Double:
+		default:                      return "double";
+		}
+	}
+
+	constexpr const wchar_t* FlowLdsSubdir(FlowLdsMode mode) noexcept
+	{
+		switch (mode)
+		{
+		case FlowLdsMode::SingleWin:  return L"flow_sw";
+		case FlowLdsMode::SingleWsm:  return L"flow_swgt";
+		case FlowLdsMode::SingleBoth: return L"flow_ss";
+		case FlowLdsMode::Double:
+		default:                      return L"";
+		}
+	}
+
+	inline std::atomic<uint8_t> gFlowLdsMode{ 0 };
+
+	inline void SetFlowLdsMode(FlowLdsMode mode) noexcept
+	{
+		const uint8_t v = static_cast<uint8_t>(mode);
+		gFlowLdsMode.store(v <= 3u ? v : 0u, std::memory_order_release);
+	}
+
+	inline FlowLdsMode GetFlowLdsMode() noexcept
+	{
+		const uint8_t v = gFlowLdsMode.load(std::memory_order_acquire);
+		return v <= 3u ? static_cast<FlowLdsMode>(v) : FlowLdsMode::Double;
+	}
 } // namespace VulkanPolicy

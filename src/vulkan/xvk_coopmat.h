@@ -74,8 +74,8 @@ public:
 private:
     enum class GpuArch : uint8_t { Generic, Rdna3, Rdna4, IntelDg2, IntelXeLpgPlus, IntelXe2, IntelXe3 };
     uint32_t SelectWorkgroupSize(size_t layerIdx) const noexcept;
-    void LogPipelineStats(size_t layerIdx, uint32_t localSizeX, VkPipeline pipeline, uint32_t strideVal) const noexcept;
-    bool EnsureLayerPipeline(Device& device, uint8_t layerIdx, PipelineState& basePso, bool useStride5 = false) noexcept;
+    void LogPipelineStats(size_t layerIdx, uint32_t localSizeX, VkPipeline pipeline, uint32_t strideVal, const char* flowModeTag = nullptr) const noexcept;
+    bool EnsureLayerPipeline(Device& device, uint8_t layerIdx, PipelineState& basePso, bool useStride5 = false, uint8_t flowAbMode = 0) noexcept;
 
     VkDevice device_ = VK_NULL_HANDLE;
     PFN_vkCreateShaderModule createShaderModule_{};
@@ -116,6 +116,13 @@ private:
     std::array<VkPipeline, 17> pipelinesStride5_{};
     std::array<std::atomic<bool>, 17> pipelineReadyStride5_{};
     std::array<std::atomic<bool>, 17> pipelineFailedStride5_{};
+    static constexpr size_t kFlowAbVariantCount = 3; // 0=SingleWin(flow_sw), 1=SingleWsm(flow_swgt), 2=SingleBoth(flow_ss)
+    std::array<bool, kFlowAbVariantCount> hasFlowAb_{};
+    std::array<std::array<std::vector<uint32_t>, 17>, kFlowAbVariantCount> spirvModulesFlowAb_{};
+    std::array<std::array<VkPipeline, 17>, kFlowAbVariantCount> pipelinesFlowAb_{};
+    std::array<std::array<std::atomic<bool>, 17>, kFlowAbVariantCount> pipelineReadyFlowAb_{};
+    std::array<std::array<std::atomic<bool>, 17>, kFlowAbVariantCount> pipelineFailedFlowAb_{};
+    std::atomic<uint8_t> lastReportedFlowMode_{ 0xFFu };
     std::array<std::atomic<bool>, 17> seen_{};
     std::atomic<bool> active_{};
     std::atomic<bool> enabled_{true};

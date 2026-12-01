@@ -1881,6 +1881,47 @@ int main()
 		CHECK(VulkanPolicy::AllowDirectOutputForModel(18, kNativeXmxModel, false));
 	}
 
+	// Flow LDS buffering A/B mode (default off = double/double, 3 single-buffer levels)
+	{
+		using M = VulkanPolicy::FlowLdsMode;
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"") == M::Double);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"0") == M::Double);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L" off ") == M::Double);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"DOUBLE") == M::Double);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"default") == M::Double);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"invalid") == M::Double);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"1") == M::SingleWin);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L" sw ") == M::SingleWin);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"SINGLE_WIN") == M::SingleWin);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"win") == M::SingleWin);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"2") == M::SingleWsm);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"swgt") == M::SingleWsm);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"single_wsm") == M::SingleWsm);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"WEIGHT") == M::SingleWsm);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"3") == M::SingleBoth);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"ss") == M::SingleBoth);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"single_both") == M::SingleBoth);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"SINGLE") == M::SingleBoth);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"both") == M::SingleBoth);
+		CHECK(std::string_view(VulkanPolicy::FlowLdsModeName(M::Double)) == "double");
+		CHECK(std::string_view(VulkanPolicy::FlowLdsModeName(M::SingleWin)) == "single_win");
+		CHECK(std::string_view(VulkanPolicy::FlowLdsModeName(M::SingleWsm)) == "single_wsm");
+		CHECK(std::string_view(VulkanPolicy::FlowLdsModeName(M::SingleBoth)) == "single_both");
+		CHECK(std::wstring_view(VulkanPolicy::FlowLdsSubdir(M::Double)) == L"");
+		CHECK(std::wstring_view(VulkanPolicy::FlowLdsSubdir(M::SingleWin)) == L"flow_sw");
+		CHECK(std::wstring_view(VulkanPolicy::FlowLdsSubdir(M::SingleWsm)) == L"flow_swgt");
+		CHECK(std::wstring_view(VulkanPolicy::FlowLdsSubdir(M::SingleBoth)) == L"flow_ss");
+		CHECK(VulkanPolicy::GetFlowLdsMode() == M::Double);
+		VulkanPolicy::SetFlowLdsMode(M::SingleWin);
+		CHECK(VulkanPolicy::GetFlowLdsMode() == M::SingleWin);
+		VulkanPolicy::SetFlowLdsMode(M::SingleWsm);
+		CHECK(VulkanPolicy::GetFlowLdsMode() == M::SingleWsm);
+		VulkanPolicy::SetFlowLdsMode(M::SingleBoth);
+		CHECK(VulkanPolicy::GetFlowLdsMode() == M::SingleBoth);
+		VulkanPolicy::SetFlowLdsMode(static_cast<M>(99));
+		CHECK(VulkanPolicy::GetFlowLdsMode() == M::Double);
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }
