@@ -1000,7 +1000,7 @@ int main()
 					cdRep = slow.Sample(8600u + uint32_t(w * 200), 16384u, 8u);
 			CHECK(!cdRep.warn);
 
-			// One-time +700 MiB map load then flat for 100 windows: must NOT repeat warnings after window 10
+			// One-time +700 MiB (or +2253 MiB iGPU scene) map load then flat for 100 windows: must NOT warn at all
 			VramDriftTracker mapLoad;
 			for (int i = 0; i < 15; ++i) mapLoad.Sample(8000u, 16384u, 8u);
 			mapLoad.Sample(8000u, 16384u, 8u); // baseline = 8000 MiB
@@ -1009,11 +1009,45 @@ int main()
 			{
 				VramDriftReport r{};
 				for (int i = 0; i < 30; ++i)
-					r = mapLoad.Sample(8700u, 16384u, 8u); // jumped +700 once, then flat forever
+					r = mapLoad.Sample(8700u, 16384u, 8u); // jumped +700 once (1 rising window < 3), then flat forever
 				if (r.warn)
 					++warnCount;
 			}
-			CHECK(warnCount == 1); // fires at window 10 once, then 0 warnings across windows 11..100
+			CHECK(warnCount == 0);
+
+			// Two-step level/zone load (+1500 MiB at window 1, +750 MiB at window 4, then flat): only 2 rising windows < 3 -> no warning
+			VramDriftTracker twoStepLoad;
+			for (int i = 0; i < 15; ++i) twoStepLoad.Sample(2700u, 16725u, 8u);
+			twoStepLoad.Sample(2700u, 16725u, 8u); // baseline = 2700 MiB
+			int twoStepWarns = 0;
+			for (int w = 1; w <= 20; ++w)
+			{
+				const uint32_t usage = (w < 4) ? 4200u : 4950u;
+				VramDriftReport r{};
+				for (int i = 0; i < 30; ++i)
+					r = twoStepLoad.Sample(usage, 16725u, 8u);
+				if (r.warn)
+					++twoStepWarns;
+			}
+			CHECK(twoStepWarns == 0);
+
+			// Genuine intermittent slow leak: +200 MiB on windows 2, 5, 8 (3 rising windows >= 3, +600 >= 512) -> warns at window 10
+			VramDriftTracker intermittentSlow;
+			for (int i = 0; i < 15; ++i) intermittentSlow.Sample(8000u, 16384u, 8u);
+			intermittentSlow.Sample(8000u, 16384u, 8u); // baseline = 8000 MiB
+			VramDriftReport interRep{};
+			uint32_t interUsage = 8000u;
+			for (int w = 1; w <= 10; ++w)
+			{
+				if (w == 2 || w == 5 || w == 8)
+					interUsage += 200u;
+				for (int i = 0; i < 30; ++i)
+					interRep = intermittentSlow.Sample(interUsage, 16384u, 8u);
+				if (w < 10) CHECK(!interRep.warn);
+			}
+			CHECK(interRep.ready && interRep.warn && interRep.deltaMiB == 600 && interRep.windowIndex == 10u);
+			intermittentSlow.Reset();
+			CHECK(intermittentSlow.slowRisingWindows == 0u);
 		}
 	}
 

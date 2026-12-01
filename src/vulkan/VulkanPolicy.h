@@ -1200,6 +1200,8 @@ namespace VulkanPolicy
 		static constexpr uint32_t kWindowFrames = 240u;
 		static constexpr uint32_t kWarnConsecutiveWindows = 3u;
 		static constexpr uint32_t kSlowLeakCheckInterval = 10u;
+		static constexpr uint32_t kSlowMinRisingWindows = 3u;
+		static constexpr int32_t kSlowStepMinMiB = 16;
 		static constexpr uint32_t kWarnCooldownWindows = 10u;
 
 		uint32_t warmupFrames = 0;
@@ -1209,6 +1211,7 @@ namespace VulkanPolicy
 		uint32_t windowFrames = 0;
 		uint32_t windowIndex = 0;
 		uint32_t risingStreak = 0;
+		uint32_t slowRisingWindows = 0;
 		uint32_t warnCooldown = 0;
 		bool baselineLogged = false;
 
@@ -1221,6 +1224,7 @@ namespace VulkanPolicy
 			windowFrames = 0;
 			windowIndex = 0;
 			risingStreak = 0;
+			slowRisingWindows = 0;
 			warnCooldown = 0;
 			baselineLogged = false;
 		}
@@ -1261,15 +1265,23 @@ namespace VulkanPolicy
 			else
 				risingStreak = 0u;
 
+			if (windowDelta >= kSlowStepMinMiB)
+				++slowRisingWindows;
+
 			if (warnCooldown > 0u)
 				--warnCooldown;
 
 			const bool isSlowBoundary = (windowIndex % kSlowLeakCheckInterval) == 0u;
 			const int32_t slowDelta = static_cast<int32_t>(usageMiB) - static_cast<int32_t>(lastSlowCheckMiB);
+			const uint32_t slowRising = slowRisingWindows;
 			if (isSlowBoundary)
+			{
 				lastSlowCheckMiB = usageMiB;
+				slowRisingWindows = 0u;
+			}
 			const bool fastLeak = risingStreak >= kWarnConsecutiveWindows && totalDelta >= totalMinMiB;
-			const bool slowLeak = isSlowBoundary && totalDelta >= totalMinMiB && slowDelta >= stepMinMiB;
+			const bool slowLeak = isSlowBoundary && totalDelta >= totalMinMiB && slowDelta >= stepMinMiB &&
+			                      slowRising >= kSlowMinRisingWindows;
 			if ((fastLeak || slowLeak) && warnCooldown == 0u)
 			{
 				out.ready = true;

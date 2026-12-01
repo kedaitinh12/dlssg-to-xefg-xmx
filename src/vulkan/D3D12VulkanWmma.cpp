@@ -962,20 +962,49 @@ bool DestroyImport(Bridge& b, SharedImport& imp, bool forceDestroy = true) noexc
 	imp.xvkResource.Reset();
 	if (hadWrapped && b.xvkDevice)
 	{
-		// On normal frame reaping (!forceDestroy), poll without blocking so a GPU-bound pipeline
-		// never stalls 50 ms/frame under b.mutex; teardown and hard-deadline paths may wait up to 50 ms.
-		const uint64_t waitNs = forceDestroy ? 50'000'000ull : 0ull;
-		if (!xvk::WaitRecordedIdle(b.xvkDevice.Get(), waitNs) && !forceDestroy)
-			return false;
+		if (!forceDestroy)
+		{
+			// On normal frame reaping, delegate vkDestroyImage/vkFreeMemory to xvk's grave queue
+			// (after imp.xvkResource.Reset() so VkImageViews are queued first in FIFO order).
+			// Teardown invariant: TeardownVulkanLocked() resets gBridge.xvkDevice (draining all graves)
+			// strictly BEFORE calling gBridge.vkDestroyDevice(gBridge.device, nullptr), so these
+			// by-value handles and function pointers stay valid for the grave queue's entire lifetime.
+			const VkDevice dev = b.device;
+			const auto destroyImage = b.vkDestroyImage;
+			const auto freeMemory = b.vkFreeMemory;
+			const VkImage img = imp.vkImage;
+			const VkDeviceMemory mem = imp.vkMemory;
+			if (!img && !mem)
+				return true;
+			if (xvk::DeferDestroyAfterRecorded(b.xvkDevice.Get(), [dev, destroyImage, freeMemory, img, mem]() noexcept {
+				if (img && dev && destroyImage)
+					destroyImage(dev, img, nullptr);
+				if (mem && dev && freeMemory)
+					freeMemory(dev, mem, nullptr);
+			}))
+			{
+				imp.vkImage = VK_NULL_HANDLE;
+				imp.vkMemory = VK_NULL_HANDLE;
+				return true;
+			}
+			// Device already abandoned: fall through to direct cleanup below.
+		}
+		else
+		{
+			// Teardown / forced-destroy path: wait up to 50 ms for recorded idle before direct destroy.
+			(void)xvk::WaitRecordedIdle(b.xvkDevice.Get(), 50'000'000ull);
+		}
 	}
 	if (imp.vkImage)
 	{
-		b.vkDestroyImage(b.device, imp.vkImage, nullptr);
+		if (b.device && b.vkDestroyImage)
+			b.vkDestroyImage(b.device, imp.vkImage, nullptr);
 		imp.vkImage = VK_NULL_HANDLE;
 	}
 	if (imp.vkMemory)
 	{
-		b.vkFreeMemory(b.device, imp.vkMemory, nullptr);
+		if (b.device && b.vkFreeMemory)
+			b.vkFreeMemory(b.device, imp.vkMemory, nullptr);
 		imp.vkMemory = VK_NULL_HANDLE;
 	}
 	return true;
@@ -1012,10 +1041,7 @@ void ReapRetiredLocked(bool forceAll = false) noexcept
 			}
 			if (forceAll || (it->imp.use_count() == 1 && now >= it->retireAfter && FenceValueCompletedLocked(it->retireFence)))
 			{
-				const bool expired = !forceAll && (now >= it->retireAfter + std::chrono::seconds(2));
-				if (expired)
-					Log::Warn("D3D12->Vulkan WMMA bridge: retired import waited >2s for recorded idle after retireFence; forcing destroy");
-				if (DestroyImport(gBridge, *it->imp, forceAll || expired))
+				if (DestroyImport(gBridge, *it->imp, forceAll))
 					it = gBridge.retiredImports.erase(it);
 				else
 					++it;
@@ -2395,6 +2421,9 @@ bool TeardownVulkanLocked() noexcept
 		XeFG::Destroy(gBridge.xefgContext);
 		gBridge.xefgContext = nullptr;
 	}
+	// Lifetime invariant: xvkDevice MUST be destroyed before vkDestroyDevice(gBridge.device) below so
+	// ~Device() drains all DeferDestroyAfterRecorded callbacks while gBridge.device and its Vulkan
+	// function pointers remain valid.
 	gBridge.xvkList.Reset();
 	gBridge.xvkAlloc.Reset();
 	gBridge.xvkDevice.Reset();

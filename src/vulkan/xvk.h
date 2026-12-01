@@ -17,6 +17,7 @@
 #endif
 #include <vulkan/vulkan.h>
 #include <cstdint>
+#include <functional>
 #include <string>
 
 namespace xvk
@@ -170,6 +171,10 @@ void DiscardLastRecording(ID3D12Device* device) noexcept;
 // Waits (bounded) until the GPU has run every recording ended so far; false on timeout or a recording never
 // submitted.
 bool WaitRecordedIdle(ID3D12Device* device, uint64_t timeoutNs) noexcept;
+// Schedules a Vulkan cleanup callback on the xvk device's grave queue so it runs once every
+// currently-submitted, open, or pending-init recording epoch completes (or when ~Device() drains).
+// Returns false if device is null, already abandoned, or destroy is empty (caller may destroy directly).
+bool DeferDestroyAfterRecorded(ID3D12Device* device, std::function<void()> destroy) noexcept;
 // Marks the underlying xvk device as abandoned (after vkDestroyInstance or VK_ERROR_DEVICE_LOST) so
 // subsequent Resource destructors, DeferDestroy(), Collect(), and WaitIdle() skip all Vulkan ICD calls.
 void AbandonDevice(ID3D12Device* device) noexcept;

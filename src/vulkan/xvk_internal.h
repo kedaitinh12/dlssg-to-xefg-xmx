@@ -733,7 +733,7 @@ public:
     // Waits (bounded) until every queue finished the work submitted so far; false on timeout or device loss.
     bool WaitIdle(uint64_t timeoutNs);
     // Runs `destroy` once every queue has finished the work submitted before this call.
-    void DeferDestroy(std::function<void()> destroy);
+    bool DeferDestroy(std::function<void()> destroy);
     void Collect();
     void Abandon() noexcept;
     bool abandoned() const noexcept { return abandoned_.load(std::memory_order_acquire); }

@@ -447,9 +447,9 @@ void Device::Abandon() noexcept
     }
 }
 
-void Device::DeferDestroy(std::function<void()> destroy)
+bool Device::DeferDestroy(std::function<void()> destroy)
 {
-    if (abandoned_.load(std::memory_order_acquire)) return;
+    if (!destroy || abandoned_.load(std::memory_order_acquire)) return false;
     Grave grave{{}, std::move(destroy)};
     // vkprov.1: a recording still open ends as the next epoch, and its work may use the object.
     // Hold recordMutex_ while reading both recording_ and slot->submitted so EndRecording() cannot
@@ -470,10 +470,12 @@ void Device::DeferDestroy(std::function<void()> destroy)
     }
     {
         std::lock_guard lock(graveMutex_);
+        if (abandoned_.load(std::memory_order_acquire)) return false;
         graves_.push_back(std::move(grave));
         hasGraves_.store(true, std::memory_order_release);
     }
     Collect();
+    return true;
 }
 
 void Device::Collect()
@@ -1414,6 +1416,13 @@ bool WaitRecordedIdle(ID3D12Device* d3d, uint64_t timeoutNs) noexcept
 {
     if (!d3d) return false;
     try { return Own<Device>(static_cast<ID3D12Device1*>(d3d))->WaitIdle(timeoutNs); }
+    catch (...) { return false; }
+}
+
+bool DeferDestroyAfterRecorded(ID3D12Device* d3d, std::function<void()> destroy) noexcept
+{
+    if (!d3d || !destroy) return false;
+    try { return Own<Device>(static_cast<ID3D12Device1*>(d3d))->DeferDestroy(std::move(destroy)); }
     catch (...) { return false; }
 }
 
