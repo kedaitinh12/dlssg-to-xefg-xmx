@@ -7,6 +7,7 @@
 #include "Log.h"
 #include "MfgKernels.h"
 #include "MfgPort/Cuda/cuda_route.h"
+#include "MfgPort/Cuda/OverlayNative.h"
 #include "MfgPort/AdapterIdentity.h"
 #include "D3D12VulkanWmma.h"
 #include "vulkan/VulkanPolicy.h"
@@ -1101,9 +1102,15 @@ bool FrameGenerator::CreateContext()
 	xefg_cuda::SetEnabled(UseCuda(settings.model));
 	xefg_wmma::SetEnabled(UseWmma(settings.model) || (settings.model == MfgKernels::MfgModel && xefg_wmma::UsesD3D12Dot4Override()));
 
-	// Process wide, they also affect other XeFG contexts. Must happen before the context picks its model
+	// Process wide, they also affect other XeFG contexts. Must happen before the context picks its model.
+	// For Intel native XMX, leave model selection to libxess_fg.dll (modelOverrideSet = 0) so Init()
+	// can switch between its native 2x and multi-frame XMX networks cleanly.
 	XeFG::SetMaxInterpolatedFrames(MaxFrames);
-	XeFG::OverrideModel(settings.model);
+	const bool overrideModel = VulkanPolicy::ShouldOverrideXeFGModel(settings.model, XeFGXmxModel);
+	if (overrideModel)
+		XeFG::OverrideModel(settings.model);
+	else
+		XeFG::ClearModelOverride();
 
 	if (auto result = XeFG::CreateContext(device.Get(), &newContext->handle); result != XEFGD_RESULT_SUCCESS)
 	{
@@ -1128,8 +1135,9 @@ bool FrameGenerator::CreateContext()
 	initParams.maxInterpolatedFrames = MaxFrames;
 	initParams.uiMode = settings.uiMode;
 
-	Log::Info("Creating XeFG context: {}x{}, format: {}, flags: {:X}, ui mode: {}, model: {}", settings.width,
-		settings.height, (uint32_t)settings.format, settings.initFlags, settings.uiMode, settings.model);
+	Log::Info("Creating XeFG context: {}x{}, format: {}, flags: {:X}, ui mode: {}, model: {}{}", settings.width,
+		settings.height, (uint32_t)settings.format, settings.initFlags, settings.uiMode, settings.model,
+		overrideModel ? "" : " (auto/native)");
 
 	if (VulkanPolicy::NeedsHdrBootstrapReinit(static_cast<uint32_t>(settings.format), MaxFrames, hdrBootstrapped))
 	{
@@ -2091,12 +2099,46 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		context->wmmaFallbackTouchedShared = true;
 	}
 
+	// Conditional DX12 command-list device-mismatch guard (ReShade 6.8 + RenoDX startup safety):
+	// Fast path keeps matching command lists untouched; only unwraps when cmdList's device differs from context device.
+	ID3D12GraphicsCommandList* execCmdList = cmdList;
+	ComPtr<ID3D12GraphicsCommandList> unwrappedCmdList;
+	if (cmdList && device)
+	{
+		ComPtr<ID3D12Device> listDevice;
+		const bool gotDevice = SUCCEEDED(cmdList->GetDevice(IID_PPV_ARGS(&listDevice))) && listDevice;
+		if (XeFgEnabler::ShouldAttemptCmdListUnwrap(true, true, gotDevice, listDevice.Get() == device.Get()))
+		{
+			ComPtr<ID3D12GraphicsCommandList> candidate;
+			single_overlay::native::Unwrap<ID3D12GraphicsCommandList>(cmdList, candidate);
+			ComPtr<ID3D12Device> unwrappedDevice;
+			const bool gotUnwrappedDevice = candidate &&
+				SUCCEEDED(candidate->GetDevice(IID_PPV_ARGS(&unwrappedDevice))) && unwrappedDevice;
+			if (XeFgEnabler::ShouldUseUnwrappedCmdList(
+					candidate != nullptr, gotUnwrappedDevice, unwrappedDevice.Get() == device.Get()))
+			{
+				unwrappedCmdList = std::move(candidate);
+				execCmdList = unwrappedCmdList.Get();
+				if (!context->loggedCmdListUnwrap)
+				{
+					context->loggedCmdListUnwrap = true;
+					Log::Info("Unwrapped mismatched D3D12 command list to match XeFG context device (overlay/ReShade guard)");
+				}
+			}
+			else if (!context->loggedCmdListUnwrap)
+			{
+				context->loggedCmdListUnwrap = true;
+				Log::Warn("D3D12 command list device mismatch could not be unwrapped to XeFG context device; keeping original command list");
+			}
+		}
+	}
+
 	// Record the actual execution route for this frame so HUD composite / split-screen / fallback switches log truthfully.
 	if (UseCuda(settings.model))
 	{
 		currentExecRoute = ActiveExecRoute::Cuda;
 		currentExecRouteReason = "cuda";
-		xefg_cuda::Adopt(cmdList);
+		xefg_cuda::Adopt(execCmdList);
 	}
 	else if (UseWmma(settings.model))
 	{
@@ -2117,10 +2159,10 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	const bool tryDot4 = currentExecRoute == ActiveExecRoute::D3D12Dxil &&
 		settings.model == MfgKernels::MfgModel && xefg_wmma::UsesD3D12Dot4Override();
 	const auto result = [&]() {
-		Log::ScopedDredEvent dredExecEvent(cmdList, tryDot4 ? L"dlssg-to-xefg: execute-dot4" : L"dlssg-to-xefg: execute");
+		Log::ScopedDredEvent dredExecEvent(execCmdList, tryDot4 ? L"dlssg-to-xefg: execute-dot4" : L"dlssg-to-xefg: execute");
 		return tryDot4
-			? xefg_wmma::ExecuteDot4(context->handle, cmdList, params, interpolationTime, usedDot4)
-			: XeFG::Execute(context->handle, cmdList, params, interpolationTime);
+			? xefg_wmma::ExecuteDot4(context->handle, execCmdList, params, interpolationTime, usedDot4)
+			: XeFG::Execute(context->handle, execCmdList, params, interpolationTime);
 	}();
 	if (usedDot4)
 	{

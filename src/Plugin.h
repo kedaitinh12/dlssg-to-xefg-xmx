@@ -44,6 +44,7 @@ namespace Plugin
 		std::atomic_bool vramGuard = true;
 		// Caps Vulkan present pacer cadence to (DisplayHz - 3) to stay inside the VRR/G-Sync/FreeSync window
 		std::atomic_bool autoVrrPacing = false;
+		std::atomic_bool vkSourcePacing = false;
 		// Opt-in (OFF by default): enables VK_AMD_anti_lag on AMD GPUs in Vulkan games (skip if game already enables it)
 		std::atomic_bool vkAmdAntiLag = false;
 		// Experimental D3D12->Vulkan VK_KHR_cooperative_matrix bridge (default on; disable in OptiScaler menu or via

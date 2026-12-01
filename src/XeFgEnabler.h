@@ -299,4 +299,22 @@ namespace XeFgEnabler
 		mvH = sharedH;
 		return DepthMotionClampResult::Clamped;
 	}
+
+	// Conditional DX12 command-list device-mismatch guard (ReShade 6.8 + RenoDX startup safety):
+	// Fast path keeps matching command lists untouched (zero unwrap overhead, never interferes with
+	// OptiScaler/Streamline wrappers). Attempts COM unwrap ONLY when GetDevice() succeeded and differs
+	// from the XeFG context device.
+	constexpr bool ShouldAttemptCmdListUnwrap(
+		bool hasCmdList, bool hasDevice, bool querySucceeded, bool deviceMatches) noexcept
+	{
+		return hasCmdList && hasDevice && querySucceeded && !deviceMatches;
+	}
+
+	// Adopts the unwrapped command list ONLY if unwrap returned a valid object whose GetDevice() matches
+	// the XeFG context device; otherwise callers must fall back to the original command list.
+	constexpr bool ShouldUseUnwrappedCmdList(
+		bool unwrappedValid, bool unwrappedQuerySucceeded, bool unwrappedDeviceMatches) noexcept
+	{
+		return unwrappedValid && unwrappedQuerySucceeded && unwrappedDeviceMatches;
+	}
 } // namespace XeFgEnabler

@@ -113,6 +113,8 @@ private:
 		uint32_t stallCooldownEvaluations = 0;
 		uint64_t stallCooldownUntilMs = 0;
 		bool deviceLostLatched = false;
+		// Set once per context when a foreign overlay/ReShade command-list wrapper is conditionally unwrapped
+		bool loggedCmdListUnwrap = false;
 		// Set when retired via DeferredDestroy upon context replacement so ~Context() does not reset the new live bridge
 		bool retiredForReplacement = false;
 		// Assigned ONLY after XeFG::CreateContext() and XeFG::Init() succeed; 0 means unowned/failed init.

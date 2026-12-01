@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <array>
 #include <vector>
 
 namespace
@@ -63,9 +64,24 @@ namespace
 
 		constexpr size_t kSiteBytes = 0x16; // 22 bytes
 
+		// Preflight the target code region (committed image page with executable protection and full bounds)
+		MEMORY_BASIC_INFORMATION mbi{};
+		const auto siteAddr = reinterpret_cast<uintptr_t>(api.interpolationTimeSite);
+		const auto validExecProtect = [](DWORD p) noexcept {
+			return p == PAGE_EXECUTE_READ || p == PAGE_EXECUTE_WRITECOPY || p == PAGE_EXECUTE_READWRITE;
+		};
+		if (VirtualQuery(api.interpolationTimeSite, &mbi, sizeof(mbi)) != sizeof(mbi) ||
+			mbi.State != MEM_COMMIT || mbi.Type != MEM_IMAGE || !validExecProtect(mbi.Protect) ||
+			siteAddr + kSiteBytes > reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize)
+		{
+			Log::Warn("PatchInterpolationTime preflight rejected site (state={:#x}, type={:#x}, protect={:#x})",
+				mbi.State, mbi.Type, mbi.Protect);
+			return false;
+		}
+
 		// Trampoline replays the original 1.0f / (numInterpolatedFrames + 1) computation using an immediate 1.0f
 		// (avoiding RIP-relative displacement), then overrides xmm7 if [r14 + 0x238] matches outputBasesKey.
-		std::vector<uint8_t> tramp = {
+		constexpr uint8_t kHead[] = {
 			0xFF, 0xC1,                         // inc ecx
 			0x0F, 0x57, 0xC0,                   // xorps xmm0, xmm0
 			0xF3, 0x48, 0x0F, 0x2A, 0xC1,       // cvtsi2ss xmm0, rcx
@@ -74,29 +90,48 @@ namespace
 			0xF3, 0x0F, 0x5E, 0xF8,             // divss xmm7, xmm0
 			0x48, 0xB8,                         // movabs rax, &gInterpTimeOverride
 		};
-		const auto appendU64 = [](std::vector<uint8_t>& buf, uint64_t val) {
-			const auto* bytes = reinterpret_cast<const uint8_t*>(&val);
-			buf.insert(buf.end(), bytes, bytes + sizeof(val));
-		};
-		appendU64(tramp, reinterpret_cast<uint64_t>(&gInterpTimeOverride));
-		const uint8_t tail[] = {
+		constexpr uint8_t kTail[] = {
 			0x49, 0x8B, 0x8E, 0x38, 0x02, 0x00, 0x00, // mov rcx, [r14 + 0x238] (params.pOutputBases)
 			0x48, 0x3B, 0x08,                         // cmp rcx, [rax]
 			0x75, 0x05,                               // jne +5
 			0xF3, 0x0F, 0x10, 0x78, 0x08,             // movss xmm7, [rax + 8]
 			0xFF, 0x25, 0x00, 0x00, 0x00, 0x00,       // jmp qword ptr [rip + 0]
 		};
-		tramp.insert(tramp.end(), std::begin(tail), std::end(tail));
-		appendU64(tramp, reinterpret_cast<uint64_t>(api.interpolationTimeSite + kSiteBytes));
+		constexpr size_t kTrampSize = sizeof(kHead) + sizeof(uint64_t) + sizeof(kTail) + sizeof(uint64_t);
+		std::array<uint8_t, kTrampSize> tramp{};
+		size_t off = 0;
+		memcpy(tramp.data() + off, kHead, sizeof(kHead));
+		off += sizeof(kHead);
+		const uint64_t overrideAddr = reinterpret_cast<uint64_t>(&gInterpTimeOverride);
+		memcpy(tramp.data() + off, &overrideAddr, sizeof(overrideAddr));
+		off += sizeof(overrideAddr);
+		memcpy(tramp.data() + off, kTail, sizeof(kTail));
+		off += sizeof(kTail);
+		const uint64_t resumeAddr = reinterpret_cast<uint64_t>(api.interpolationTimeSite + kSiteBytes);
+		memcpy(tramp.data() + off, &resumeAddr, sizeof(resumeAddr));
 
-		void* mem = VirtualAlloc(nullptr, tramp.size(), MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+		// W^X allocation: write as RW, then seal as RX and flush instruction cache before publishing the detour.
+		void* mem = VirtualAlloc(nullptr, tramp.size(), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
 		if (!mem)
 			return false;
 		memcpy(mem, tramp.data(), tramp.size());
+		DWORD trampOldProtect = 0;
+		if (!VirtualProtect(mem, tramp.size(), PAGE_EXECUTE_READ, &trampOldProtect) ||
+			!FlushInstructionCache(GetCurrentProcess(), mem, tramp.size()))
+		{
+			VirtualFree(mem, 0, MEM_RELEASE);
+			return false;
+		}
 
-		std::vector<uint8_t> detour = { 0xFF, 0x25, 0x00, 0x00, 0x00, 0x00 };
-		appendU64(detour, reinterpret_cast<uint64_t>(mem));
-		detour.resize(kSiteBytes, 0x90);
+		std::array<uint8_t, kSiteBytes> detour{};
+		detour.fill(0x90);
+		constexpr uint8_t kJmpIndirect[6] = { 0xFF, 0x25, 0x00, 0x00, 0x00, 0x00 };
+		memcpy(detour.data(), kJmpIndirect, sizeof(kJmpIndirect));
+		const uint64_t memAddr = reinterpret_cast<uint64_t>(mem);
+		memcpy(detour.data() + sizeof(kJmpIndirect), &memAddr, sizeof(memAddr));
+
+		std::array<uint8_t, kSiteBytes> original{};
+		memcpy(original.data(), api.interpolationTimeSite, kSiteBytes);
 
 		DWORD oldProtect = 0;
 		if (!VirtualProtect(api.interpolationTimeSite, kSiteBytes, PAGE_EXECUTE_READWRITE, &oldProtect))
@@ -105,8 +140,24 @@ namespace
 			return false;
 		}
 		memcpy(api.interpolationTimeSite, detour.data(), detour.size());
-		VirtualProtect(api.interpolationTimeSite, kSiteBytes, oldProtect, &oldProtect);
-		FlushInstructionCache(GetCurrentProcess(), api.interpolationTimeSite, kSiteBytes);
+		const bool flushed = FlushInstructionCache(GetCurrentProcess(), api.interpolationTimeSite, kSiteBytes) != FALSE;
+		// On Wine/Proton, writing a copy-on-write PAGE_EXECUTE_WRITECOPY page privatizes it; restore as RX.
+		const DWORD restoreProtect = (oldProtect == PAGE_EXECUTE_WRITECOPY) ? PAGE_EXECUTE_READ : oldProtect;
+		DWORD unusedProtect = 0;
+		const bool restored = VirtualProtect(api.interpolationTimeSite, kSiteBytes, restoreProtect, &unusedProtect) != FALSE;
+		if (!flushed || !restored)
+		{
+			// Roll back original bytes cleanly if sealing/flushing failed.
+			DWORD rollbackOld = 0;
+			if (VirtualProtect(api.interpolationTimeSite, kSiteBytes, PAGE_EXECUTE_READWRITE, &rollbackOld))
+			{
+				memcpy(api.interpolationTimeSite, original.data(), original.size());
+				FlushInstructionCache(GetCurrentProcess(), api.interpolationTimeSite, kSiteBytes);
+				VirtualProtect(api.interpolationTimeSite, kSiteBytes, restoreProtect, &unusedProtect);
+			}
+			VirtualFree(mem, 0, MEM_RELEASE);
+			return false;
+		}
 
 		api.interpolationTimePatched = true;
 		Log::Info("Patched XeFG's interpolation time");
@@ -485,6 +536,12 @@ void XeFG::OverrideModel(int32_t modelId)
 	api.settings[api.layout->allowModelOverride] = 1;
 	api.settings[api.layout->modelOverrideSet] = 1;
 	memcpy(api.settings + api.layout->modelOverride, &modelId, sizeof(modelId));
+}
+
+void XeFG::ClearModelOverride()
+{
+	if (api.settings && api.layout)
+		api.settings[api.layout->modelOverrideSet] = 0;
 }
 
 int32_t XeFG::AutoModel(ID3D12Device* device)

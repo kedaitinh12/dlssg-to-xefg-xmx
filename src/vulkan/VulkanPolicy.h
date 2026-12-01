@@ -703,10 +703,18 @@ namespace VulkanPolicy
 		static constexpr uint64_t AltSwingDen = 100ull;
 		static constexpr uint64_t AltMaxBudgetNum = 104ull;
 		static constexpr uint64_t AltMaxBudgetDen = 100ull;
+		static constexpr uint64_t SourceMaxWaitNum = 4ull;     // opt-in Vulkan MFG 3x+ source pacing cap: <= 4% of EMA
+		static constexpr uint64_t SourceMaxWaitDen = 100ull;
+		static constexpr uint64_t MaxSourceWaitNs = 2'500'000ull; // hard ceiling 2.5 ms per short frame
 
 		// Auto VRR (Hz - 3) cap & Queue-Pressure Guard state
 		uint32_t displayRefreshHz = 0;
 		bool autoVrrEnabled = false;
+		// Opt-in Vulkan-only MFG 3x+ source pacing (OFF by default; yields on V-Sync FIFO / hitches / steady cadence)
+		bool sourcePacingEnabled = false;
+		bool lastVsyncFifo = false;
+		uint64_t lastSourceWaitNs = 0;
+		uint64_t pendingSourceWaitNs = 0;
 		uint32_t pressureStreak = 0;
 		bool gpuBoundBurst = false;
 		uint64_t burstEngageSinceNs = 0;
@@ -727,6 +735,25 @@ namespace VulkanPolicy
 		void SetAutoVrrEnabled(bool enabled) noexcept
 		{
 			autoVrrEnabled = enabled;
+		}
+
+		void SetSourcePacingEnabled(bool enabled) noexcept
+		{
+			sourcePacingEnabled = enabled;
+			if (!enabled)
+				pendingSourceWaitNs = 0;
+		}
+
+		uint64_t PendingSourceWaitNs() const noexcept
+		{
+			return pendingSourceWaitNs;
+		}
+
+		uint64_t TakeSourceWaitNs() noexcept
+		{
+			const uint64_t waitNs = pendingSourceWaitNs;
+			pendingSourceWaitNs = 0;
+			return waitNs;
 		}
 
 		void Reset() noexcept
@@ -755,6 +782,9 @@ namespace VulkanPolicy
 			lastSwingSign = 0;
 			altStreak = 0;
 			alternationActive = false;
+			lastVsyncFifo = false;
+			lastSourceWaitNs = 0;
+			pendingSourceWaitNs = 0;
 		}
 
 		void OnPaused() noexcept
@@ -778,6 +808,8 @@ namespace VulkanPolicy
 			lastSwingSign = 0;
 			altStreak = 0;
 			alternationActive = false;
+			lastSourceWaitNs = 0;
+			pendingSourceWaitNs = 0;
 		}
 
 		void OnBatchStart(uint64_t nowNs, uint32_t count) noexcept
@@ -793,10 +825,16 @@ namespace VulkanPolicy
 			batchPresentOriginNs = 0;
 			activeUntilNs = nowNs + ActiveWindowNs;
 			skipBatch = false;
+			pendingSourceWaitNs = 0;
+			const uint64_t prevSourceWait = lastSourceWaitNs;
+			lastSourceWaitNs = 0;
 
 			if (lastBatchNs != 0 && nowNs > lastBatchNs)
 			{
-				const uint64_t delta = nowNs - lastBatchNs;
+				const uint64_t rawDelta = nowNs - lastBatchNs;
+				const uint64_t delta = (prevSourceWait > 0 && rawDelta > prevSourceWait + MinBatchNs)
+					? (rawDelta - prevSourceWait)
+					: rawDelta;
 				if (delta >= MinBatchNs && delta <= MaxBatchNs)
 				{
 					const bool aboveHitch = emaBatchNs != 0 &&
@@ -873,11 +911,24 @@ namespace VulkanPolicy
 								++recentCount;
 						}
 
+						// Small inline insertion sort (<= MedianWindow) avoids std::sort overhead on hot path.
 						uint64_t sorted[MedianWindow]{};
 						for (uint32_t i = 0; i < recentCount; ++i)
-							sorted[i] = recentDeltas[i];
-						std::sort(sorted, sorted + recentCount);
-						const uint64_t medianDelta = recentCount ? sorted[recentCount / 2u] : delta;
+						{
+							const uint64_t v = recentDeltas[i];
+							uint32_t j = i;
+							while (j > 0u && sorted[j - 1u] > v)
+							{
+								sorted[j] = sorted[j - 1u];
+								--j;
+							}
+							sorted[j] = v;
+						}
+						// During bootstrap (first 2 samples), prefer the shorter observation so one slow startup
+						// frame does not dominate the even-sized median.
+						const uint64_t medianDelta = recentCount
+							? sorted[recentCount < 3u ? 0u : (recentCount / 2u)]
+							: delta;
 
 						if (emaBatchNs == 0)
 						{
@@ -991,6 +1042,22 @@ namespace VulkanPolicy
 					{
 						lastPresentNs = 0;
 					}
+
+					// Opt-in Vulkan-only MFG 3x+ source pacing: pad ONLY the short half of a persistent
+					// alternating pair within the <= 4% FPS-loss budget and 2.5 ms ceiling.
+					if (sourcePacingEnabled && !lastVsyncFifo && count >= 2u && alternationActive &&
+						!isHitch && pressureStreak < 2u && !gpuBoundBurst && emaBatchNs != 0 && delta < effectiveBatchNs)
+					{
+						const uint64_t deficitNs = effectiveBatchNs - delta;
+						const uint64_t budgetNs = (emaBatchNs * SourceMaxWaitNum) / SourceMaxWaitDen;
+						uint64_t srcWait = std::min(deficitNs, budgetNs);
+						if (srcWait > MaxSourceWaitNs)
+							srcWait = MaxSourceWaitNs;
+						pendingSourceWaitNs = srcWait;
+						lastSourceWaitNs = srcWait;
+						batchStartNs = nowNs + srcWait;
+						activeUntilNs = batchStartNs + ActiveWindowNs;
+					}
 				}
 				else
 				{
@@ -1019,6 +1086,7 @@ namespace VulkanPolicy
 		// Returns nanoseconds to wait before calling vkQueuePresentKHR and advances lastPresentNs to the target time.
 		uint64_t ComputePresentWaitNs(uint64_t nowNs, bool vsyncFifo) noexcept
 		{
+			lastVsyncFifo = vsyncFifo;
 			if (vsyncFifo)
 			{
 				lastPresentNs = nowNs;
@@ -2316,5 +2384,13 @@ namespace VulkanPolicy
 		const int c0 = std::clamp(floorCell, 0, maxCell);
 		const int c1 = std::clamp(floorCell + 1, 0, maxCell);
 		return { c0, c1 };
+	}
+
+	// Intel native XMX (model 17) must not force OverrideModel(17): forcing the 2x model prevents
+	// libxess_fg.dll's Init() from swapping to its native multi-frame XMX network when
+	// maxInterpolatedFrames > 1, which causes DXGI_ERROR_DEVICE_HUNG on frame 1.
+	constexpr bool ShouldOverrideXeFGModel(int32_t model, int32_t nativeXmxModel) noexcept
+	{
+		return model != nativeXmxModel;
 	}
 } // namespace VulkanPolicy

@@ -317,8 +317,7 @@ void stagePoolWeights(int block, uint tid, uint buf)
 }
 
 #if RADV_REG_ONLY == 0
-void emitPoolRow(int r, int z, int X0, int Y0, int limitW, int limitH, uint warp, uint sAccWarp, uint lane,
-                 float s[16], float bi[16], int lo)
+void emitPoolRow(int r, int z, int X0, int Y0, int limitW, int limitH, uint warp, uint sAccWarp, uint lane, int lo)
 {
 	int Y = Y0 + int(warp) + r * int(gl_WorkGroupSize.x >> 5u);
 	if (Y >= limitH)
@@ -338,6 +337,10 @@ void emitPoolRow(int r, int z, int X0, int Y0, int limitW, int limitH, uint warp
 			uint words[4];
 			for (int w = 0; w < 4; ++w)
 			{
+				uvec4 sv = uScale.data[uint(z * 4 + w)];
+				uvec4 bv = uBias.data[uint(z * 4 + w)];
+				float sw[4] = { uintBitsToFloat(sv.x), uintBitsToFloat(sv.y), uintBitsToFloat(sv.z), uintBitsToFloat(sv.w) };
+				float bw[4] = { uintBitsToFloat(bv.x), uintBitsToFloat(bv.y), uintBitsToFloat(bv.z), uintBitsToFloat(bv.w) };
 				uint packed = 0u;
 				for (int c = 0; c < 4; ++c)
 				{
@@ -347,7 +350,7 @@ void emitPoolRow(int r, int z, int X0, int Y0, int limitW, int limitH, uint warp
 					int v01 = sAcc[base1 + m0 + uint(oc)];
 					int v11 = sAcc[base1 + m1 + uint(oc)];
 					int m = max(max(v00, v01), max(v10, v11));
-					packed |= requantFloat(m, s[oc], bi[oc], lo) << uint(c * 8);
+					packed |= requantFloat(m, sw[c], bw[c], lo) << uint(c * 8);
 				}
 				words[w] = packed;
 			}
@@ -365,12 +368,16 @@ void emitPoolRow(int r, int z, int X0, int Y0, int limitW, int limitH, uint warp
 			uint words[4];
 			for (int w = 0; w < 4; ++w)
 			{
+				uvec4 sv = uScale.data[uint(z * 4 + w)];
+				uvec4 bv = uBias.data[uint(z * 4 + w)];
+				float sw[4] = { uintBitsToFloat(sv.x), uintBitsToFloat(sv.y), uintBitsToFloat(sv.z), uintBitsToFloat(sv.w) };
+				float bw[4] = { uintBitsToFloat(bv.x), uintBitsToFloat(bv.y), uintBitsToFloat(bv.z), uintBitsToFloat(bv.w) };
 				uint packed = 0u;
 				for (int c = 0; c < 4; ++c)
 				{
 					int oc = w * 4 + c;
 					int val = sAcc[base0 + uint(oc)];
-					packed |= requantFloat(val, s[oc], bi[oc], lo) << uint(c * 8);
+					packed |= requantFloat(val, sw[c], bw[c], lo) << uint(c * 8);
 				}
 				words[w] = packed;
 			}
@@ -562,7 +569,7 @@ void stageFlowWeights(int step, int n0, uint tid, uint buf)
 #if RADV_REG_ONLY == 0
 void emitFlowHalf(int r, int h, int n0, int X0, int Y0, int limitW, int limitH,
                   int lim, uint posMul, uint s1, uint s2, uint roundPos, uint roundNeg,
-                  uint warp, uint lane, uvec4 flowScale[8], uvec4 flowBias[8])
+                  uint warp, uint lane)
 {
 	int y = Y0 + int(warp) + r * 4;
 	if (lane >= 16u || y >= limitH)
@@ -577,8 +584,9 @@ void emitFlowHalf(int r, int h, int n0, int X0, int Y0, int limitW, int limitH,
 	uint words[4];
 	for (int w = 0; w < 4; ++w)
 	{
-		uvec4 bv = flowScale[h * 4 + w];
-		uvec4 nv = flowBias[h * 4 + w];
+		int ch4 = (n0 * 8 + h * 16) + w * 4;
+		uvec4 bv = uScale.data[uint(ch4 >> 2)];
+		uvec4 nv = uBias.data[uint(ch4 >> 2)];
 		int ib[4] = { int(bv.x), int(bv.y), int(bv.z), int(bv.w) };
 		int ng[4] = { int(nv.x), int(nv.y), int(nv.z), int(nv.w) };
 		uint packed = 0u;
@@ -962,21 +970,6 @@ void main()
 #endif
 #endif
 #else
-		float s[16];
-		float bi[16];
-		for (int w = 0; w < 4; ++w)
-		{
-			uvec4 sv = uScale.data[uint(z * 4 + w)];
-			uvec4 bv = uBias.data[uint(z * 4 + w)];
-			s[w * 4 + 0]  = uintBitsToFloat(sv.x);
-			s[w * 4 + 1]  = uintBitsToFloat(sv.y);
-			s[w * 4 + 2]  = uintBitsToFloat(sv.z);
-			s[w * 4 + 3]  = uintBitsToFloat(sv.w);
-			bi[w * 4 + 0] = uintBitsToFloat(bv.x);
-			bi[w * 4 + 1] = uintBitsToFloat(bv.y);
-			bi[w * 4 + 2] = uintBitsToFloat(bv.z);
-			bi[w * 4 + 3] = uintBitsToFloat(bv.w);
-		}
 
 		if (gl_WorkGroupSize.x >= 256u)
 		{
@@ -990,7 +983,7 @@ void main()
 #endif
 				subgroupMemoryBarrierShared();
 				subgroupBarrier();
-				emitPoolRow(0, z, X0, Y0, limitW, limitH, warp, sAccWarp, lane, s, bi, lo);
+				emitPoolRow(0, z, X0, Y0, limitW, limitH, warp, sAccWarp, lane, lo);
 				subgroupMemoryBarrierShared();
 				subgroupBarrier();
 				coopMatStore(matC1_0, sAcc, (sAccWarp * uint(PY) + 0u) * SACC_TILE, SACC_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
@@ -999,7 +992,7 @@ void main()
 #endif
 				subgroupMemoryBarrierShared();
 				subgroupBarrier();
-				emitPoolRow(1, z, X0, Y0, limitW, limitH, warp, sAccWarp, lane, s, bi, lo);
+				emitPoolRow(1, z, X0, Y0, limitW, limitH, warp, sAccWarp, lane, lo);
 			}
 			barrier();
 			if (warp >= 4u)
@@ -1010,7 +1003,7 @@ void main()
 #endif
 				subgroupMemoryBarrierShared();
 				subgroupBarrier();
-				emitPoolRow(0, z, X0, Y0, limitW, limitH, warp, sAccWarp, lane, s, bi, lo);
+				emitPoolRow(0, z, X0, Y0, limitW, limitH, warp, sAccWarp, lane, lo);
 				subgroupMemoryBarrierShared();
 				subgroupBarrier();
 				coopMatStore(matC1_0, sAcc, (sAccWarp * uint(PY) + 0u) * SACC_TILE, SACC_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
@@ -1019,7 +1012,7 @@ void main()
 #endif
 				subgroupMemoryBarrierShared();
 				subgroupBarrier();
-				emitPoolRow(1, z, X0, Y0, limitW, limitH, warp, sAccWarp, lane, s, bi, lo);
+				emitPoolRow(1, z, X0, Y0, limitW, limitH, warp, sAccWarp, lane, lo);
 			}
 #endif
 		}
@@ -1032,7 +1025,7 @@ void main()
 #endif
 			subgroupMemoryBarrierShared();
 			subgroupBarrier();
-			emitPoolRow(0, z, X0, Y0, limitW, limitH, warp, warp, lane, s, bi, lo);
+			emitPoolRow(0, z, X0, Y0, limitW, limitH, warp, warp, lane, lo);
 #if LAYER_TILE_H >= 8
 			subgroupMemoryBarrierShared();
 			subgroupBarrier();
@@ -1044,7 +1037,7 @@ void main()
 #endif
 			subgroupMemoryBarrierShared();
 			subgroupBarrier();
-			emitPoolRow(1, z, X0, Y0, limitW, limitH, warp, warp, lane, s, bi, lo);
+			emitPoolRow(1, z, X0, Y0, limitW, limitH, warp, warp, lane, lo);
 #endif
 
 #if LAYER_TILE_H >= 16
@@ -1058,7 +1051,7 @@ void main()
 #endif
 			subgroupMemoryBarrierShared();
 			subgroupBarrier();
-			emitPoolRow(2, z, X0, Y0, limitW, limitH, warp, warp, lane, s, bi, lo);
+			emitPoolRow(2, z, X0, Y0, limitW, limitH, warp, warp, lane, lo);
 			subgroupMemoryBarrierShared();
 			subgroupBarrier();
 
@@ -1069,7 +1062,7 @@ void main()
 #endif
 			subgroupMemoryBarrierShared();
 			subgroupBarrier();
-			emitPoolRow(3, z, X0, Y0, limitW, limitH, warp, warp, lane, s, bi, lo);
+			emitPoolRow(3, z, X0, Y0, limitW, limitH, warp, warp, lane, lo);
 #endif
 		}
 #endif
@@ -1151,58 +1144,49 @@ void main()
 	const uint roundNeg = 1u << ((s2 + 31u) & 31u);
 
 #if RADV_REG_ONLY != 0
+	// Group by output half h so only one half's (ib, ng) pair stays live at a time.
 	const int pCh = int(lane & 15u);
-	const int ch0 = n0 * 8 + pCh;
-	const int ch1 = n0 * 8 + 16 + pCh;
-	const int ib0 = int(uvec4Comp(uScale.data[uint(ch0 >> 2)], ch0 & 3));
-	const int ng0 = int(uvec4Comp(uBias.data[uint(ch0 >> 2)],  ch0 & 3));
-	const int ib1 = int(uvec4Comp(uScale.data[uint(ch1 >> 2)], ch1 & 3));
-	const int ng1 = int(uvec4Comp(uBias.data[uint(ch1 >> 2)],  ch1 & 3));
-	emitFlowHalfRadv(0, 0, n0, X0, Y0, limitW, limitH, lim, posMul, s1, s2, roundPos, roundNeg, warp, lane, ib0, ng0, matC0_0);
-	emitFlowHalfRadv(0, 1, n0, X0, Y0, limitW, limitH, lim, posMul, s1, s2, roundPos, roundNeg, warp, lane, ib1, ng1, matC0_1);
-	emitFlowHalfRadv(1, 0, n0, X0, Y0, limitW, limitH, lim, posMul, s1, s2, roundPos, roundNeg, warp, lane, ib0, ng0, matC1_0);
-	emitFlowHalfRadv(1, 1, n0, X0, Y0, limitW, limitH, lim, posMul, s1, s2, roundPos, roundNeg, warp, lane, ib1, ng1, matC1_1);
-#else
-	uvec4 flowScale[8];
-	uvec4 flowBias[8];
-	for (int h = 0; h < 2; ++h)
 	{
-		for (int w = 0; w < 4; ++w)
-		{
-			int ch4 = (n0 * 8 + h * 16) + w * 4;
-			flowScale[h * 4 + w] = uScale.data[uint(ch4 >> 2)];
-			flowBias[h * 4 + w]  = uBias.data[uint(ch4 >> 2)];
-		}
+		const int ch0 = n0 * 8 + pCh;
+		const int ib0 = int(uvec4Comp(uScale.data[uint(ch0 >> 2)], ch0 & 3));
+		const int ng0 = int(uvec4Comp(uBias.data[uint(ch0 >> 2)],  ch0 & 3));
+		emitFlowHalfRadv(0, 0, n0, X0, Y0, limitW, limitH, lim, posMul, s1, s2, roundPos, roundNeg, warp, lane, ib0, ng0, matC0_0);
+		emitFlowHalfRadv(1, 0, n0, X0, Y0, limitW, limitH, lim, posMul, s1, s2, roundPos, roundNeg, warp, lane, ib0, ng0, matC1_0);
 	}
-
-
-	// Emit r = 0, phased by half h = 0, 1 so sAcc stays 4 KB (per-warp subgroup sync)
+	{
+		const int ch1 = n0 * 8 + 16 + pCh;
+		const int ib1 = int(uvec4Comp(uScale.data[uint(ch1 >> 2)], ch1 & 3));
+		const int ng1 = int(uvec4Comp(uBias.data[uint(ch1 >> 2)],  ch1 & 3));
+		emitFlowHalfRadv(0, 1, n0, X0, Y0, limitW, limitH, lim, posMul, s1, s2, roundPos, roundNeg, warp, lane, ib1, ng1, matC0_1);
+		emitFlowHalfRadv(1, 1, n0, X0, Y0, limitW, limitH, lim, posMul, s1, s2, roundPos, roundNeg, warp, lane, ib1, ng1, matC1_1);
+	}
+#else
+	// Emit phased by half h = 0, 1 so sAcc stays 4 KB and uScale/uBias stay L1-cached without 64-reg live arrays.
 	coopMatStore(matC0_0, sAcc, warp * SACC_TILE, SACC_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
 	subgroupMemoryBarrierShared();
 	subgroupBarrier();
-	emitFlowHalf(0, 0, n0, X0, Y0, limitW, limitH, lim, posMul, s1, s2, roundPos, roundNeg, warp, lane, flowScale, flowBias);
+	emitFlowHalf(0, 0, n0, X0, Y0, limitW, limitH, lim, posMul, s1, s2, roundPos, roundNeg, warp, lane);
+	subgroupMemoryBarrierShared();
+	subgroupBarrier();
+
+	coopMatStore(matC1_0, sAcc, warp * SACC_TILE, SACC_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
+	subgroupMemoryBarrierShared();
+	subgroupBarrier();
+	emitFlowHalf(1, 0, n0, X0, Y0, limitW, limitH, lim, posMul, s1, s2, roundPos, roundNeg, warp, lane);
 	subgroupMemoryBarrierShared();
 	subgroupBarrier();
 
 	coopMatStore(matC0_1, sAcc, warp * SACC_TILE, SACC_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
 	subgroupMemoryBarrierShared();
 	subgroupBarrier();
-	emitFlowHalf(0, 1, n0, X0, Y0, limitW, limitH, lim, posMul, s1, s2, roundPos, roundNeg, warp, lane, flowScale, flowBias);
-	subgroupMemoryBarrierShared();
-	subgroupBarrier();
-
-	// Emit r = 1, phased by half h = 0, 1
-	coopMatStore(matC1_0, sAcc, warp * SACC_TILE, SACC_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
-	subgroupMemoryBarrierShared();
-	subgroupBarrier();
-	emitFlowHalf(1, 0, n0, X0, Y0, limitW, limitH, lim, posMul, s1, s2, roundPos, roundNeg, warp, lane, flowScale, flowBias);
+	emitFlowHalf(0, 1, n0, X0, Y0, limitW, limitH, lim, posMul, s1, s2, roundPos, roundNeg, warp, lane);
 	subgroupMemoryBarrierShared();
 	subgroupBarrier();
 
 	coopMatStore(matC1_1, sAcc, warp * SACC_TILE, SACC_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
 	subgroupMemoryBarrierShared();
 	subgroupBarrier();
-	emitFlowHalf(1, 1, n0, X0, Y0, limitW, limitH, lim, posMul, s1, s2, roundPos, roundNeg, warp, lane, flowScale, flowBias);
+	emitFlowHalf(1, 1, n0, X0, Y0, limitW, limitH, lim, posMul, s1, s2, roundPos, roundNeg, warp, lane);
 #endif
 #endif
 }

@@ -1652,6 +1652,166 @@ int main()
 		CHECK(DescribeCoopMatrix("no_subgroup_size_control").find("SIMD16") != std::string::npos);
 	}
 
+	// v16r1: Conditional DX12 command-list device-mismatch unwrap policy (ReShade 6.8 + RenoDX startup safety)
+	{
+		using namespace XeFgEnabler;
+		// Fast path: matching device never attempts unwrap
+		CHECK(!ShouldAttemptCmdListUnwrap(true, true, true, true));
+		// Missing pointers or failed GetDevice never attempt unwrap
+		CHECK(!ShouldAttemptCmdListUnwrap(false, true, true, false));
+		CHECK(!ShouldAttemptCmdListUnwrap(true, false, true, false));
+		CHECK(!ShouldAttemptCmdListUnwrap(true, true, false, false));
+		// Mismatched device with valid pointers and successful GetDevice attempts unwrap
+		CHECK(ShouldAttemptCmdListUnwrap(true, true, true, false));
+
+		// Adoption gate: adopt unwrapped list ONLY if non-null, GetDevice succeeded, and device matches
+		CHECK(ShouldUseUnwrappedCmdList(true, true, true));
+		CHECK(!ShouldUseUnwrappedCmdList(false, true, true));
+		CHECK(!ShouldUseUnwrappedCmdList(true, false, true));
+		CHECK(!ShouldUseUnwrappedCmdList(true, true, false));
+	}
+
+	// v16r1: Opt-in Vulkan-only MFG 3x+ source pacing (OFF by default, <= 4% budget, yields on FIFO/hitch/steady/X2)
+	{
+		using namespace VulkanPolicy;
+		const uint64_t ms = 1'000'000ull;
+		auto completeX3Presents = [&](PresentPacer& pacer, uint64_t batchT, bool fifo) {
+			for (uint32_t s = 0; s < 3u; ++s)
+				pacer.ComputePresentWaitNs(batchT + s * (4 * ms), fifo);
+		};
+
+		// 1) Default OFF: never emits source wait even under strong X3 alternation
+		{
+			PresentPacer p;
+			CHECK(!p.sourcePacingEnabled);
+			uint64_t t = 4'000'000'000ull;
+			for (int i = 0; i < 6; ++i)
+			{
+				p.OnBatchStart(t, 2u);
+				CHECK(p.TakeSourceWaitNs() == 0);
+				completeX3Presents(p, t, false);
+				t += 16 * ms;
+			}
+			for (int i = 0; i < 10; ++i)
+			{
+				p.OnBatchStart(t, 2u);
+				CHECK(p.TakeSourceWaitNs() == 0);
+				completeX3Presents(p, t, false);
+				t += (i % 2 == 0) ? (14 * ms) : (19 * ms);
+			}
+			CHECK(p.alternationActive);
+		}
+
+		// 2) Enabled on steady cadence: stays completely idle (0 ns)
+		{
+			PresentPacer p;
+			p.SetSourcePacingEnabled(true);
+			uint64_t t = 4'000'000'000ull;
+			for (int i = 0; i < 12; ++i)
+			{
+				p.OnBatchStart(t, 2u);
+				CHECK(p.TakeSourceWaitNs() == 0);
+				completeX3Presents(p, t, false);
+				t += 16 * ms;
+			}
+		}
+
+		// 3) Enabled on X2 (count == 1) with alternation: stays completely idle (0 ns)
+		{
+			PresentPacer p;
+			p.SetSourcePacingEnabled(true);
+			uint64_t t = 4'000'000'000ull;
+			for (int i = 0; i < 6; ++i)
+			{
+				p.OnBatchStart(t, 1u);
+				CHECK(p.TakeSourceWaitNs() == 0);
+				p.ComputePresentWaitNs(t, false);
+				p.ComputePresentWaitNs(t + 7 * ms, false);
+				t += 16 * ms;
+			}
+			for (int i = 0; i < 10; ++i)
+			{
+				p.OnBatchStart(t, 1u);
+				CHECK(p.TakeSourceWaitNs() == 0);
+				p.ComputePresentWaitNs(t, false);
+				p.ComputePresentWaitNs(t + 7 * ms, false);
+				t += (i % 2 == 0) ? (14 * ms) : (19 * ms);
+			}
+		}
+
+		// 4) Enabled on X3 (count == 2) with persistent 14ms/19ms alternation around 16ms baseline:
+		//    pads ONLY short frames, strictly <= 4% EMA and <= 2.5 ms, no runaway EMA drift, yields on FIFO/hitch, relaxes on steady
+		{
+			PresentPacer p;
+			p.SetSourcePacingEnabled(true);
+			uint64_t t = 4'000'000'000ull;
+			for (int i = 0; i < 6; ++i)
+			{
+				p.OnBatchStart(t, 2u);
+				CHECK(p.TakeSourceWaitNs() == 0);
+				completeX3Presents(p, t, false);
+				t += 16 * ms;
+			}
+			uint32_t shortPacedCount = 0;
+			uint32_t longPacedCount = 0;
+			for (int i = 0; i < 24; ++i)
+			{
+				const bool isShort = (i > 0) && ((i % 2) == 1);
+				p.OnBatchStart(t, 2u);
+				const uint64_t w = p.TakeSourceWaitNs();
+				CHECK(p.PendingSourceWaitNs() == 0); // consumed once
+				if (w > 0)
+				{
+					CHECK(w <= (p.emaBatchNs * PresentPacer::SourceMaxWaitNum) / PresentPacer::SourceMaxWaitDen);
+					CHECK(w <= PresentPacer::MaxSourceWaitNs);
+					if (isShort)
+						++shortPacedCount;
+					else
+						++longPacedCount;
+				}
+				completeX3Presents(p, t + w, false);
+				// Simulate real wall clock advancing by both the source wait and the next frame's render delta
+				t += w + ((i % 2 == 0) ? (14 * ms) : (19 * ms));
+			}
+			CHECK(shortPacedCount >= 6u);
+			CHECK(longPacedCount == 0u);
+			// Verify EMA stayed anchored near 16-17 ms (no runaway upward drift from our own sleep)
+			CHECK(p.emaBatchNs >= 14 * ms && p.emaBatchNs <= 18 * ms);
+
+			// 5) V-Sync FIFO immediately suppresses source pacing
+			completeX3Presents(p, t, true);
+			p.OnBatchStart(t, 2u);
+			CHECK(p.TakeSourceWaitNs() == 0);
+			t += 14 * ms;
+			p.OnBatchStart(t, 2u);
+			CHECK(p.TakeSourceWaitNs() == 0);
+
+			// 6) Turning FIFO back off and feeding steady 16ms frames relaxes source pacing back to 0
+			completeX3Presents(p, t, false);
+			for (int i = 0; i < 14; ++i)
+			{
+				t += 16 * ms;
+				p.OnBatchStart(t, 2u);
+				completeX3Presents(p, t, false);
+			}
+			CHECK(!p.alternationActive);
+			CHECK(p.TakeSourceWaitNs() == 0);
+
+			// 7) OnPaused clears pending source wait cleanly
+			p.OnPaused();
+			CHECK(p.PendingSourceWaitNs() == 0);
+			CHECK(p.lastSourceWaitNs == 0);
+		}
+	}
+
+	// Intel native XMX model selection: never force OverrideModel(17) so libxess_fg.dll can pick 2x vs MFG.
+	{
+		constexpr int32_t kNativeXmxModel = 17;
+		CHECK(!VulkanPolicy::ShouldOverrideXeFGModel(17, kNativeXmxModel));
+		CHECK(VulkanPolicy::ShouldOverrideXeFGModel(16, kNativeXmxModel));
+		CHECK(VulkanPolicy::ShouldOverrideXeFGModel(18, kNativeXmxModel));
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

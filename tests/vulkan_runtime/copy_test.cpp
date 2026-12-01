@@ -62,6 +62,7 @@ namespace XeFG
 {
     void SetMaxInterpolatedFrames(uint32_t) {}
     void OverrideModel(int32_t model) { gLastOverriddenModel = model; }
+    void ClearModelOverride() { gLastOverriddenModel = 0; }
     xefgd_result_t CreateContext(ID3D12Device*, xefgd_handle_t* out)
     {
         ++gCreateContextCalls;

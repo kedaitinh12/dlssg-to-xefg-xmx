@@ -1109,6 +1109,7 @@ namespace
 		// What the hooks enabled for the VK_KHR_cooperative_matrix route (AMD WMMA / Intel XMX)
 		desc.coopMatrixExtensions = record.coopMatrixExtensions;
 		desc.coopMatrixSpec = record.coopMatrixSpec;
+		desc.pipelineExecutableProperties = record.pipelineExecutableProperties;
 
 		if (FAILED(xvk::CreateDevice(desc, IID_PPV_ARGS(&d.d3d))) || !d.d3d)
 		{

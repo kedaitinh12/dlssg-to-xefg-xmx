@@ -783,6 +783,21 @@ namespace
 				   "so FreeSync / G-Sync stays smooth without V-Sync input lag.\n"
 				   "Avoid combining with RTSS / NVCP / AMD Chill FPS caps to prevent double-limiting stutter.");
 
+		bool vkSourcePacing = Plugin::options.vkSourcePacing;
+
+		{
+			ScopedDisable dis(isD3D12);
+			if (api->Checkbox("Vulkan MFG 3x+ source pacing", &vkSourcePacing))
+			{
+				Plugin::options.vkSourcePacing = vkSourcePacing;
+				api->SetBool(self, "VulkanSourcePacing", vkSourcePacing);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Vulkan MFG 3x+ source pacing");
+			}
+		}
+		HelpMarker("Opt-in (OFF by default, Vulkan only): gently pads the short half of persistent\n"
+				   "short/long source-frame alternation at 3x-6x MFG (<= 4% FPS budget, <= 2.5 ms).\n"
+				   "Stays idle on steady frames, 2x FG, V-Sync FIFO, hitches, and D3D12.");
+
 		bool vkAmdAntiLag = Plugin::options.vkAmdAntiLag;
 
 		{
@@ -1162,7 +1177,7 @@ namespace
 		if (api->Button("Reset Defaults"))
 		{
 			static const char* const kAllKeys[] = {
-				"NetworkPath", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VkAmdAntiLag",
+				"NetworkPath", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag",
 				"D3D12VulkanWmmaBridge", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "UiAlphaMode", "HudTierMode",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
@@ -1183,6 +1198,7 @@ namespace
 			Plugin::options.cameraCutDetection = true;
 			Plugin::options.vramGuard = true;
 			Plugin::options.autoVrrPacing = false;
+			Plugin::options.vkSourcePacing = false;
 			Plugin::options.vkAmdAntiLag = false;
 			Plugin::options.d3d12VulkanWmmaBridge = true;
 			Plugin::options.wmmaQueueMode.store(0, std::memory_order_relaxed);
@@ -1542,6 +1558,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.cameraCutDetection = api->GetBool(self, "CameraCutDetection", Plugin::options.cameraCutDetection);
 	Plugin::options.vramGuard = api->GetBool(self, "VramGuard", Plugin::options.vramGuard);
 	Plugin::options.autoVrrPacing = api->GetBool(self, "AutoVrrPacing", Plugin::options.autoVrrPacing);
+	Plugin::options.vkSourcePacing = api->GetBool(self, "VulkanSourcePacing", Plugin::options.vkSourcePacing);
 	Plugin::options.vkAmdAntiLag = api->GetBool(self, "VkAmdAntiLag", Plugin::options.vkAmdAntiLag);
 	Plugin::options.d3d12VulkanWmmaBridge = api->GetBool(self, "D3D12VulkanWmmaBridge", Plugin::options.d3d12VulkanWmmaBridge);
 	initialVkWmmaBridge = Plugin::options.d3d12VulkanWmmaBridge.load(std::memory_order_relaxed);

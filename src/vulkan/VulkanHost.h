@@ -41,6 +41,8 @@ namespace VulkanHost
 		bool coopComputeFullSubgroups = false;
 		// Hardware flip metering / low-latency pacing (VK_NV_present_metering or VK_NV_low_latency2)
 		bool hwPacing = false;
+		// Opt-in VK_KHR_pipeline_executable_properties for native Vulkan coopmat_isa_stats (XEFG_VK_ISA_STATS=1)
+		bool pipelineExecutableProperties = false;
 		// Opt-in VK_AMD_anti_lag enabled by us (never injected if the game already enabled it)
 		bool amdAntiLagEnabled = false;
 		bool amdAntiLagGameEnabled = false;

@@ -430,6 +430,26 @@ int main()
 		CHECK(!tr.Observe(1'630'000'000ull, 99'000'000ull));
 		CHECK(tr.BaseFrameMs() > 22.1f && tr.BaseFrameMs() < 22.3f);
 
+		// Rolling median (9-sample window) rejects single-frame < 500 ms shader-compile spikes.
+		tr.Reset();
+		uint64_t t = 2'000'000'000ull;
+		CHECK(!tr.Observe(t, 0));
+		// Bootstrap: frame 1 slow (45 ms), frame 2 normal (16.667 ms) -> bootstrap-min picks 16.667 ms.
+		t += 45'000'000ull;
+		CHECK(!tr.Observe(t, 0));
+		t += 16'666'667ull;
+		CHECK(!tr.Observe(t, 0));
+		CHECK(tr.BaseFrameMs() > 16.5f && tr.BaseFrameMs() < 16.8f);
+		// Establish steady 60 FPS, then inject a 220 ms shader-compile spike (< 500 ms).
+		for (int i = 0; i < 6; ++i)
+		{
+			t += 16'666'667ull;
+			CHECK(!tr.Observe(t, 0));
+		}
+		t += 220'000'000ull;
+		CHECK(!tr.Observe(t, 0));
+		CHECK(tr.BaseFrameMs() > 16.5f && tr.BaseFrameMs() < 16.8f);
+
 		// Reset clears all readings.
 		tr.Reset();
 		CHECK(!tr.HasReading());

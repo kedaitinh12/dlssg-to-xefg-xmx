@@ -1,6 +1,8 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdint>
 
 namespace CadenceDiagnostics
@@ -17,14 +19,15 @@ namespace CadenceDiagnostics
 
 	// Read-only base-frame cadence estimator for diagnostics / profiling.
 	// Excludes measured downstream queue/bridge wait durations so presentation back-pressure
-	// does not distort the estimated source frame cadence, and re-anchors cleanly after pauses
-	// or menu/alt-tab stalls (>= 500 ms) without blending stale pre-stall samples into the EMA.
+	// does not distort the estimated source frame cadence, uses a 9-sample rolling median
+	// (taking min on the first 2 bootstrap frames) so single-frame shader/streaming spikes
+	// (< 500 ms) do not skew the readout, and re-anchors cleanly after pauses (>= 500 ms).
 	// Strictly diagnostic: performs zero sleeps, waits, or pacing intervention.
 	class Tracker
 	{
 	public:
 		static constexpr uint64_t kInterruptionThresholdNs = 500'000'000ull; // 500 ms
-		static constexpr double kEmaAlpha = 0.2;
+		static constexpr size_t kMedianWindow = 9u;
 		static constexpr uint32_t kFirstLogWindowFrames = 60u;
 		static constexpr uint32_t kLogWindowFrames = 300u;
 
@@ -62,39 +65,68 @@ namespace CadenceDiagnostics
 			if (!interrupted && sourceElapsedNs > 0)
 			{
 				const double ms = static_cast<double>(sourceElapsedNs) * 1e-6;
-				emaMs_ = hasSequence_ ? (emaMs_ + (ms - emaMs_) * kEmaAlpha) : ms;
-				hasSequence_ = true;
-				hasReading_ = true;
-
-				windowSourceMsSum_ += ms;
-				windowWaitMsSum_ += static_cast<double>(clampedWaitNs) * 1e-6;
-				++windowFrames_;
-
-				const uint32_t target = reportedFirstLog_ ? kLogWindowFrames : kFirstLogWindowFrames;
-				if (windowFrames_ >= target)
+				if (std::isfinite(ms) && ms > 0.0)
 				{
-					if (outLogReport && windowSourceMsSum_ > 0.0)
+					if (!hasSequence_)
 					{
-						const double meanMs = windowSourceMsSum_ / static_cast<double>(windowFrames_);
-						outLogReport->ready = true;
-						outLogReport->frames = windowFrames_;
-						outLogReport->baseMs = static_cast<float>(meanMs);
-						outLogReport->fps = static_cast<float>(1000.0 / meanMs);
-						outLogReport->waitAvgMs = static_cast<float>(windowWaitMsSum_ / static_cast<double>(windowFrames_));
-						outLogReport->reanchors = windowReanchors_;
+						sampleCount_ = 0;
+						samplePos_ = 0;
 					}
-					windowFrames_ = 0;
-					windowSourceMsSum_ = 0.0;
-					windowWaitMsSum_ = 0.0;
-					windowReanchors_ = 0;
-					reportedFirstLog_ = true;
+					samples_[samplePos_] = ms;
+					samplePos_ = (samplePos_ + 1u) % kMedianWindow;
+					if (sampleCount_ < kMedianWindow)
+						++sampleCount_;
+
+					// Small stack insertion sort (<= 9 elements): avoids std::sort overhead on hot path.
+					std::array<double, kMedianWindow> sorted{};
+					for (size_t i = 0; i < sampleCount_; ++i)
+					{
+						const double v = samples_[i];
+						size_t j = i;
+						while (j > 0 && sorted[j - 1] > v)
+						{
+							sorted[j] = sorted[j - 1];
+							--j;
+						}
+						sorted[j] = v;
+					}
+					// Bootstrap with min of the first two observations so one slow startup frame does not skew.
+					cadenceMs_ = sorted[sampleCount_ < 3u ? 0u : (sampleCount_ / 2u)];
+					hasSequence_ = true;
+					hasReading_ = true;
+
+					windowSourceMsSum_ += ms;
+					windowWaitMsSum_ += static_cast<double>(clampedWaitNs) * 1e-6;
+					++windowFrames_;
+
+					const uint32_t target = reportedFirstLog_ ? kLogWindowFrames : kFirstLogWindowFrames;
+					if (windowFrames_ >= target)
+					{
+						if (outLogReport && windowSourceMsSum_ > 0.0)
+						{
+							const double meanMs = windowSourceMsSum_ / static_cast<double>(windowFrames_);
+							outLogReport->ready = true;
+							outLogReport->frames = windowFrames_;
+							outLogReport->baseMs = static_cast<float>(meanMs);
+							outLogReport->fps = static_cast<float>(1000.0 / meanMs);
+							outLogReport->waitAvgMs = static_cast<float>(windowWaitMsSum_ / static_cast<double>(windowFrames_));
+							outLogReport->reanchors = windowReanchors_;
+						}
+						windowFrames_ = 0;
+						windowSourceMsSum_ = 0.0;
+						windowWaitMsSum_ = 0.0;
+						windowReanchors_ = 0;
+						reportedFirstLog_ = true;
+					}
 				}
 			}
 			else if (interrupted)
 			{
-				// Preserve the last healthy EMA as a fallback reading, but do not blend the
-				// first post-stall interval into the pre-stall sequence.
+				// Preserve the last healthy cadence as a fallback reading, but reset the rolling window
+				// so pre-stall samples are never blended into the post-stall sequence.
 				hasSequence_ = false;
+				sampleCount_ = 0;
+				samplePos_ = 0;
 				++reanchorCount_;
 				++windowReanchors_;
 			}
@@ -107,22 +139,27 @@ namespace CadenceDiagnostics
 		{
 			started_ = false;
 			hasSequence_ = false;
+			sampleCount_ = 0;
+			samplePos_ = 0;
 			lastDownstreamWaitNs_ = 0;
 		}
 
 		void Reset() noexcept { *this = {}; }
 
-		bool HasReading() const noexcept { return hasReading_ && emaMs_ > 0.0; }
+		bool HasReading() const noexcept { return hasReading_ && cadenceMs_ > 0.0; }
 		bool HasActiveSequence() const noexcept { return hasSequence_; }
-		float BaseFrameMs() const noexcept { return hasReading_ ? static_cast<float>(emaMs_) : 0.0f; }
-		float BaseFps() const noexcept { return (hasReading_ && emaMs_ > 0.0) ? static_cast<float>(1000.0 / emaMs_) : 0.0f; }
+		float BaseFrameMs() const noexcept { return hasReading_ ? static_cast<float>(cadenceMs_) : 0.0f; }
+		float BaseFps() const noexcept { return (hasReading_ && cadenceMs_ > 0.0) ? static_cast<float>(1000.0 / cadenceMs_) : 0.0f; }
 		float LastDownstreamWaitMs() const noexcept { return static_cast<float>(static_cast<double>(lastDownstreamWaitNs_) * 1e-6); }
 		uint32_t ReanchorCount() const noexcept { return reanchorCount_; }
 
 	private:
 		uint64_t lastNs_ = 0;
 		uint64_t lastDownstreamWaitNs_ = 0;
-		double emaMs_ = 0.0;
+		double cadenceMs_ = 0.0;
+		std::array<double, kMedianWindow> samples_{};
+		size_t samplePos_ = 0;
+		size_t sampleCount_ = 0;
 		double windowSourceMsSum_ = 0.0;
 		double windowWaitMsSum_ = 0.0;
 		uint32_t windowFrames_ = 0;

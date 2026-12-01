@@ -1101,6 +1101,9 @@ namespace
 		VkPhysicalDeviceCooperativeMatrixFeaturesKHR coop{
 			VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR
 		};
+		VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR pipeExec{
+			VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR, nullptr, VK_FALSE
+		};
 		VkPhysicalDeviceAntiLagFeaturesAMD antiLag{
 			kVkStructureTypePhysicalDeviceAntiLagFeaturesAMD, nullptr, VK_FALSE
 		};
@@ -1285,8 +1288,11 @@ namespace
 				return Refuse(physical, "subgroup_operations");
 
 			// What the layer and the program set use
+			VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR pipeExecSupported{
+				VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR, nullptr, VK_FALSE
+			};
 			VkPhysicalDeviceAntiLagFeaturesAMD antiLagSupported{
-				kVkStructureTypePhysicalDeviceAntiLagFeaturesAMD, nullptr, VK_FALSE
+				kVkStructureTypePhysicalDeviceAntiLagFeaturesAMD, &pipeExecSupported, VK_FALSE
 			};
 			VkPhysicalDeviceCooperativeMatrixFeaturesKHR coopSupported{
 				VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR, &antiLagSupported
@@ -1430,6 +1436,38 @@ namespace
 				}
 
 				edit->record.coopMatrixExtensions = true;
+				// Opt-in native Vulkan ISA stats logging (XEFG_VK_ISA_STATS=1; OFF by default to keep pNext minimal)
+				const bool optInIsaStats = []() noexcept -> bool {
+					wchar_t buf[16]{};
+					const DWORD len = GetEnvironmentVariableW(L"XEFG_VK_ISA_STATS", buf, static_cast<DWORD>(std::size(buf)));
+					if (len == 0 || len >= std::size(buf))
+						return false;
+					std::wstring_view sv(buf, len);
+					while (!sv.empty() && (sv.front() == L' ' || sv.front() == L'\t' || sv.front() == L'\r' || sv.front() == L'\n'))
+						sv.remove_prefix(1);
+					while (!sv.empty() && (sv.back() == L' ' || sv.back() == L'\t' || sv.back() == L'\r' || sv.back() == L'\n'))
+						sv.remove_suffix(1);
+					return sv == L"1" || sv == L"true" || sv == L"TRUE" || sv == L"on" || sv == L"ON";
+				}();
+				if (optInIsaStats && offered(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME) &&
+					pipeExecSupported.pipelineExecutableInfo == VK_TRUE)
+				{
+					const bool gamePipeExecExt = enabled(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
+					const auto* gamePipeExecStruct = FindStruct<VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR>(
+						info->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR);
+					if (!gamePipeExecStruct)
+					{
+						if (!gamePipeExecExt)
+							edit->extensions.push_back(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
+						edit->record.pipelineExecutableProperties = true;
+						Log::Info("Vulkan: opt-in VK_KHR_pipeline_executable_properties enabled (XEFG_VK_ISA_STATS=1)");
+					}
+					else if (gamePipeExecExt && gamePipeExecStruct->pipelineExecutableInfo == VK_TRUE)
+					{
+						edit->record.pipelineExecutableProperties = true;
+						Log::Info("Vulkan: reusing game-enabled VK_KHR_pipeline_executable_properties (XEFG_VK_ISA_STATS=1)");
+					}
+				}
 			}
 
 			// Opt-in VK_AMD_anti_lag on AMD GPUs (OFF by default; requires GPU feature bit, single-GPU, and game not owning it).
@@ -1622,6 +1660,14 @@ namespace
 					edit->coop.cooperativeMatrix = VK_TRUE;
 					prepend(edit->coop);
 				}
+			}
+
+			if (edit->record.pipelineExecutableProperties &&
+				!FindStruct<VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR>(
+					chain, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR))
+			{
+				edit->pipeExec.pipelineExecutableInfo = VK_TRUE;
+				prepend(edit->pipeExec);
 			}
 
 			if (edit->record.amdAntiLagEnabled &&
@@ -3031,8 +3077,15 @@ void VulkanHost::NotifyBatchStart(uint32_t generatedCount) noexcept
 	if (!PacingActive(s))
 		return;
 	SetSystemTimerRaised(s, true);
-	std::lock_guard lock(s.pacerMutex);
-	s.pacer.OnBatchStart(NowNs(), generatedCount);
+	uint64_t sourceWaitNs = 0;
+	{
+		std::lock_guard lock(s.pacerMutex);
+		s.pacer.SetSourcePacingEnabled(Plugin::options.vkSourcePacing.load(std::memory_order_relaxed));
+		s.pacer.OnBatchStart(NowNs(), generatedCount);
+		sourceWaitNs = s.pacer.TakeSourceWaitNs();
+	}
+	if (sourceWaitNs > 0)
+		WaitPreciseNs(sourceWaitNs);
 }
 
 void VulkanHost::NotifyPaused() noexcept
