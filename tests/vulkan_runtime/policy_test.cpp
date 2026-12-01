@@ -1846,6 +1846,41 @@ int main()
 		CHECK(VulkanPolicy::ShouldOverrideXeFGModel(18, kNativeXmxModel));
 	}
 
+	// WMMA <-> XMX Port context replacement key: toggling the D3D12->Vulkan WMMA bridge must change Settings.
+	{
+		const bool wmmaActive = VulkanPolicy::ShouldUseWmmaBridgeForSettings(true, true);
+		const bool xmxPort = VulkanPolicy::ShouldUseWmmaBridgeForSettings(false, true);
+		const bool wmmaUnavailable = VulkanPolicy::ShouldUseWmmaBridgeForSettings(true, false);
+		const bool nativeD3d12 = VulkanPolicy::ShouldUseWmmaBridgeForSettings(false, false);
+		CHECK(wmmaActive);
+		CHECK(!xmxPort);
+		CHECK(!wmmaUnavailable);
+		CHECK(!nativeD3d12);
+		// WMMA -> XMX Port and XMX Port -> WMMA produce distinct Settings keys (triggering clean ResetContext + recreate)
+		CHECK(wmmaActive != xmxPort);
+		// Non-WMMA paths (e.g. XMX Port <-> CUDA) both stay false (no unnecessary context recreation)
+		CHECK(xmxPort == nativeD3d12);
+	}
+
+	// Intel native XMX (models 15/17) init cap & direct-output policy
+	{
+		constexpr int32_t kNativeXmxModel = 17;
+		CHECK(VulkanPolicy::IntelNativeMaxInterpolatedFrames(17, kNativeXmxModel, 5u, 0u) == 3u);
+		CHECK(VulkanPolicy::IntelNativeMaxInterpolatedFrames(17, kNativeXmxModel, 5u, 1u) == 1u);
+		CHECK(VulkanPolicy::IntelNativeMaxInterpolatedFrames(17, kNativeXmxModel, 5u, 5u) == 5u);
+		CHECK(VulkanPolicy::IntelNativeMaxInterpolatedFrames(17, kNativeXmxModel, 5u, 9u) == 5u);
+		CHECK(VulkanPolicy::IntelNativeMaxInterpolatedFrames(16, kNativeXmxModel, 5u, 0u) == 5u);
+		CHECK(VulkanPolicy::IntelNativeMaxInterpolatedFrames(18, kNativeXmxModel, 5u, 1u) == 5u);
+		CHECK(!VulkanPolicy::ShouldPatchMaxInterpolatedFrames(1u));
+		CHECK(!VulkanPolicy::ShouldPatchMaxInterpolatedFrames(3u));
+		CHECK(VulkanPolicy::ShouldPatchMaxInterpolatedFrames(4u));
+		CHECK(VulkanPolicy::ShouldPatchMaxInterpolatedFrames(5u));
+		CHECK(!VulkanPolicy::AllowDirectOutputForModel(17, kNativeXmxModel, false));
+		CHECK(VulkanPolicy::AllowDirectOutputForModel(17, kNativeXmxModel, true));
+		CHECK(VulkanPolicy::AllowDirectOutputForModel(16, kNativeXmxModel, false));
+		CHECK(VulkanPolicy::AllowDirectOutputForModel(18, kNativeXmxModel, false));
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

@@ -1103,9 +1103,26 @@ bool FrameGenerator::CreateContext()
 	xefg_wmma::SetEnabled(UseWmma(settings.model) || (settings.model == MfgKernels::MfgModel && xefg_wmma::UsesD3D12Dot4Override()));
 
 	// Process wide, they also affect other XeFG contexts. Must happen before the context picks its model.
-	// For Intel native XMX, leave model selection to libxess_fg.dll (modelOverrideSet = 0) so Init()
-	// can switch between its native 2x and multi-frame XMX networks cleanly.
-	XeFG::SetMaxInterpolatedFrames(MaxFrames);
+	// For Intel native XMX, keep libxess_fg.dll's native model selection (modelOverrideSet = 0) and default
+	// maxInterpolatedFrames cap (3 = 4x) unless overridden via XEFG_INTEL_NATIVE_MAX_FRAMES (1..5).
+	uint32_t intelNativeMaxEnv = 0;
+	if (settings.model == XeFGXmxModel)
+	{
+		wchar_t envBuf[16]{};
+		const DWORD len = GetEnvironmentVariableW(L"XEFG_INTEL_NATIVE_MAX_FRAMES", envBuf, static_cast<DWORD>(std::size(envBuf)));
+		if (len > 0 && len < std::size(envBuf))
+		{
+			const unsigned long parsed = wcstoul(envBuf, nullptr, 10);
+			if (parsed >= 1ul && parsed <= MaxFrames)
+				intelNativeMaxEnv = static_cast<uint32_t>(parsed);
+		}
+	}
+	const uint32_t initMaxFrames = VulkanPolicy::IntelNativeMaxInterpolatedFrames(
+		settings.model, XeFGXmxModel, MaxFrames, intelNativeMaxEnv);
+	if (VulkanPolicy::ShouldPatchMaxInterpolatedFrames(initMaxFrames))
+		XeFG::SetMaxInterpolatedFrames(initMaxFrames);
+	else
+		XeFG::ClearMaxInterpolatedFrames();
 	const bool overrideModel = VulkanPolicy::ShouldOverrideXeFGModel(settings.model, XeFGXmxModel);
 	if (overrideModel)
 		XeFG::OverrideModel(settings.model);
@@ -1132,25 +1149,25 @@ bool FrameGenerator::CreateContext()
 	initParams.outputResolution = { settings.width, settings.height };
 	initParams.backBufferFormat = settings.format;
 	initParams.initFlags = settings.initFlags;
-	initParams.maxInterpolatedFrames = MaxFrames;
+	initParams.maxInterpolatedFrames = initMaxFrames;
 	initParams.uiMode = settings.uiMode;
 
-	Log::Info("Creating XeFG context: {}x{}, format: {}, flags: {:X}, ui mode: {}, model: {}{}", settings.width,
-		settings.height, (uint32_t)settings.format, settings.initFlags, settings.uiMode, settings.model,
+	Log::Info("Creating XeFG context: {}x{}, format: {}, flags: {:X}, ui mode: {}, maxFrames: {}, model: {}{}", settings.width,
+		settings.height, (uint32_t)settings.format, settings.initFlags, settings.uiMode, initMaxFrames, settings.model,
 		overrideModel ? "" : " (auto/native)");
 
-	if (VulkanPolicy::NeedsHdrBootstrapReinit(static_cast<uint32_t>(settings.format), MaxFrames, hdrBootstrapped))
+	if (VulkanPolicy::NeedsHdrBootstrapReinit(static_cast<uint32_t>(settings.format), initMaxFrames, hdrBootstrapped))
 	{
 		xefgd_init_params_t bootParams = initParams;
 		bootParams.maxInterpolatedFrames = 1;
 		if (const auto bootRes = XeFG::Init(newContext->handle, bootParams); bootRes == XEFGD_RESULT_SUCCESS)
 		{
 			hdrBootstrapped = true;
-			Log::Info("XeFG HDR10 bootstrap reinit: Init(1) -> Init({})", MaxFrames);
+			Log::Info("XeFG HDR10 bootstrap reinit: Init(1) -> Init({})", initMaxFrames);
 		}
 		else
 		{
-			Log::Warn("XeFG HDR10 bootstrap Init(1) returned {}; continuing with Init({})", bootRes, MaxFrames);
+			Log::Warn("XeFG HDR10 bootstrap Init(1) returned {}; continuing with Init({})", bootRes, initMaxFrames);
 		}
 	}
 
@@ -1172,9 +1189,18 @@ bool FrameGenerator::CreateContext()
 			portedModelInitFailed = true;
 			newContext.reset();
 			settings.model = MfgKernels::Dp4aModel;
+			settings.useWmmaBridge = false;
 			return CreateContext();
 		}
 		return false;
+	}
+
+	newContext->maxInterpolatedFrames = initMaxFrames;
+	newContext->activeModel = XeFG::ContextModel(newContext->handle);
+	if (settings.model == XeFGXmxModel || (newContext->activeModel != 0 && newContext->activeModel != settings.model))
+	{
+		Log::Info("XeFG context ready: active model {}, init maxInterpolatedFrames {}",
+			newContext->activeModel, newContext->maxInterpolatedFrames);
 	}
 
 	vramDrift.Reset();
@@ -1483,8 +1509,14 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		}
 	}
 
-	// The menu path can change without a context change: XMX Port, CUDA, and WMMA all run the ported model (16), only the
-	// route that executes its programs differs. Log the switch, and say whether it took effect below
+	// Switching between the D3D12->Vulkan WMMA bridge and native D3D12 paths (e.g. WMMA <-> XMX Port) must
+	// recreate the context so ResetContext() drains the Vulkan queue and DeferredDestroy retires shared textures
+	// after ActiveGpuSignals() complete, avoiding vkd3d_queue hangs/page faults from in-place shared texture swaps.
+	wanted.useWmmaBridge = VulkanPolicy::ShouldUseWmmaBridgeForSettings(
+		UseWmma(wanted.model), D3D12VulkanWmma::WantsSharedTextures());
+
+	// XMX Port and CUDA share model 16 on native D3D12 without a context change; WMMA toggles wanted.useWmmaBridge above.
+	// Log the switch, and say whether it took effect below
 	const auto path = EffectiveD3D12Path(Plugin::xmxSupport.load(std::memory_order_relaxed) == Plugin::XmxSupport::Supported);
 	const bool pathChanged = (int32_t)path != loggedPath;
 
@@ -2002,8 +2034,17 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		return InterpolateResult::Interpolated;
 	}
 
-	// Zero-copy in-place UAV fast-path for 2x FG (frameCount == 1) when the game's output texture is directly UAV-compatible
-	const bool canWriteDirect = !useVulkanWmma && frameCount == 1 && frameIndex == 1 && output != nullptr &&
+	static const bool envForceIntelNativeDirect = []() noexcept {
+		wchar_t buf[16]{};
+		const DWORD len = GetEnvironmentVariableW(L"XEFG_INTEL_NATIVE_DIRECT_OUTPUT", buf, static_cast<DWORD>(std::size(buf)));
+		return len > 0 && len < std::size(buf) &&
+			(buf[0] == L'1' || _wcsicmp(buf, L"true") == 0 || _wcsicmp(buf, L"on") == 0);
+	}();
+	// Zero-copy in-place UAV fast-path for 2x FG (frameCount == 1) when the game's output texture is directly UAV-compatible.
+	// Disabled by default for Intel native XMX so CM output shaders write to our private UAV texture first.
+	const bool canWriteDirect = !useVulkanWmma &&
+		VulkanPolicy::AllowDirectOutputForModel(settings.model, XeFGXmxModel, envForceIntelNativeDirect) &&
+		frameCount == 1 && frameIndex == 1 && output != nullptr &&
 		outputDesc.Format == settings.format &&
 		(outputDesc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0 &&
 		(!needsPostHudComposite || HudTierPass::IsUavCompatibleFormat(outputDesc.Format)) &&
@@ -2153,6 +2194,18 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	{
 		currentExecRoute = ActiveExecRoute::D3D12Dxil;
 		currentExecRouteReason = "d3d12_dxil";
+	}
+
+	if (!context->loggedFirstExecute)
+	{
+		context->loggedFirstExecute = true;
+		const auto cmdType = execCmdList ? execCmdList->GetType() : D3D12_COMMAND_LIST_TYPE_DIRECT;
+		const char* cmdTypeName = (cmdType == D3D12_COMMAND_LIST_TYPE_DIRECT) ? "DIRECT"
+			: (cmdType == D3D12_COMMAND_LIST_TYPE_COMPUTE ? "COMPUTE" : "OTHER");
+		Log::Info("First XeFG::Execute: model={} (active={}), cmdList={} ({}), unwrapped={}, canWriteDirect={}, frameCount={}, initMaxFrames={}, outputFlags={:#x}",
+			settings.model, context->activeModel, cmdTypeName, static_cast<int>(cmdType),
+			unwrappedCmdList != nullptr, canWriteDirect, frameCount, context->maxInterpolatedFrames,
+			static_cast<uint32_t>(outputDesc.Flags));
 	}
 
 	bool usedDot4 = false;
@@ -2406,7 +2459,8 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	if (profileThisFrame)
 		gpuProfiler.Mark(cmdList, 1);
 
-	const uint32_t effectiveCount = vramGuarded ? vramGuard.EffectiveCount(requestedCount) : requestedCount;
+	const uint32_t contextMaxFrames = (context && context->maxInterpolatedFrames > 0u) ? context->maxInterpolatedFrames : MaxFrames;
+	const uint32_t effectiveCount = std::min(vramGuarded ? vramGuard.EffectiveCount(requestedCount) : requestedCount, contextMaxFrames);
 	const bool vramClamped = effectiveCount < requestedCount;
 	if (frameIndex == 1)
 	{

@@ -1492,6 +1492,15 @@ extern "C" __declspec(dllexport) void XeFgEarlyBootstrap(const char* caller)
 
 		const char* tag = (caller && *caller) ? caller : "XeFgEarlyBootstrap";
 		Log::Info("XeFgEarlyBootstrap ({}), {}", tag, ThisModulePath().string());
+		{
+			wchar_t envBuf[16]{};
+			const DWORD envLen = GetEnvironmentVariableW(L"XEFG_FORCE_DRED", envBuf, static_cast<DWORD>(std::size(envBuf)));
+			if (envLen > 0 && envLen < std::size(envBuf) &&
+				(envBuf[0] == L'1' || _wcsicmp(envBuf, L"true") == 0 || _wcsicmp(envBuf, L"on") == 0))
+			{
+				Log::EnableDred();
+			}
+		}
 		VulkanRuntime::Start(tag);
 		PreloadVulkanModelsIfLoaded();
 	}

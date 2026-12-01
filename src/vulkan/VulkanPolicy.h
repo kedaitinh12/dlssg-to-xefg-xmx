@@ -2405,4 +2405,41 @@ namespace VulkanPolicy
 	{
 		return model != nativeXmxModel;
 	}
+
+	// Switching between the D3D12->Vulkan WMMA bridge (shared textures + Vulkan XeFG context)
+	// and native D3D12 execution (XMX Port / CUDA / Fallback) must recreate the XeFG context
+	// via ResetContext() + deferred Context retirement instead of hot-swapping shared textures
+	// in-place while the D3D12 queue or WMMA bridge may still reference them.
+	constexpr bool ShouldUseWmmaBridgeForSettings(bool useWmma, bool bridgeWantsSharedTextures) noexcept
+	{
+		return useWmma && bridgeWantsSharedTextures;
+	}
+
+	// Intel native XMX (models 15/17) uses Intel CM/XMX kernels validated up to the SDK's native 3-frame (4x) cap.
+	// Defaulting Intel native XMX to 3 (without patching XefgSettings::maxFrames to 5) avoids potential out-of-range
+	// internal allocation/indexing on frame 1 while allowing 1..5 via XEFG_INTEL_NATIVE_MAX_FRAMES for A/B testing.
+	constexpr uint32_t IntelNativeMaxInterpolatedFrames(
+		int32_t model, int32_t nativeXmxModel, uint32_t defaultMaxFrames, uint32_t envOverride) noexcept
+	{
+		if (model != nativeXmxModel)
+			return defaultMaxFrames;
+		if (envOverride > 0u)
+			return std::clamp(envOverride, 1u, defaultMaxFrames);
+		return defaultMaxFrames < 3u ? defaultMaxFrames : 3u;
+	}
+
+	// libxess_fg.dll's XefgSettings::maxFrames override is only needed when requesting >3 interpolated frames.
+	constexpr bool ShouldPatchMaxInterpolatedFrames(uint32_t maxFrames) noexcept
+	{
+		return maxFrames > 3u;
+	}
+
+	// Intel native XMX CM output shaders can hang when writing directly into Streamline's shared/cloned output UAV;
+	// use our private ALLOW_UNORDERED_ACCESS texture + Copy by default unless XEFG_INTEL_NATIVE_DIRECT_OUTPUT=1.
+	constexpr bool AllowDirectOutputForModel(int32_t model, int32_t nativeXmxModel, bool envForceDirect) noexcept
+	{
+		if (model == nativeXmxModel)
+			return envForceDirect;
+		return true;
+	}
 } // namespace VulkanPolicy

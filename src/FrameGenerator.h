@@ -46,6 +46,7 @@ private:
 		uint32_t uiMode = XEFGD_UI_MODE_AUTO;
 		int32_t model = 0;
 		bool softwareUnjitterMvecs = false;
+		bool useWmmaBridge = false;
 
 		bool operator==(const Settings&) const = default;
 	};
@@ -113,8 +114,14 @@ private:
 		uint32_t stallCooldownEvaluations = 0;
 		uint64_t stallCooldownUntilMs = 0;
 		bool deviceLostLatched = false;
+		// Max interpolated frames passed to XeFG::Init for this context (3 for Intel native XMX by default, 5 otherwise)
+		uint32_t maxInterpolatedFrames = MaxFrames;
+		// Active model ID read back from libxess_fg.dll after XeFG::Init()
+		int32_t activeModel = 0;
 		// Set once per context when a foreign overlay/ReShade command-list wrapper is conditionally unwrapped
 		bool loggedCmdListUnwrap = false;
+		// Set once per context after logging the first D3D12 XeFG::Execute dispatch diagnostics
+		bool loggedFirstExecute = false;
 		// Set when retired via DeferredDestroy upon context replacement so ~Context() does not reset the new live bridge
 		bool retiredForReplacement = false;
 		// Assigned ONLY after XeFG::CreateContext() and XeFG::Init() succeed; 0 means unowned/failed init.

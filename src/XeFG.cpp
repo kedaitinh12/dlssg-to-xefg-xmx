@@ -531,6 +531,12 @@ void XeFG::SetMaxInterpolatedFrames(uint32_t maxFrames)
 	memcpy(api.settings + api.layout->maxFrames, &maxFrames, sizeof(maxFrames));
 }
 
+void XeFG::ClearMaxInterpolatedFrames()
+{
+	if (api.settings && api.layout)
+		api.settings[api.layout->maxFramesSet] = 0;
+}
+
 void XeFG::OverrideModel(int32_t modelId)
 {
 	api.settings[api.layout->allowModelOverride] = 1;
@@ -544,12 +550,26 @@ void XeFG::ClearModelOverride()
 		api.settings[api.layout->modelOverrideSet] = 0;
 }
 
+int32_t XeFG::ContextModel(xefgd_handle_t handle)
+{
+	// XefgContext::model, the same in 1.3.1 and 1.3.4.
+	constexpr size_t ContextModelOffset = 76;
+	if (!handle)
+		return 0;
+
+	const uint8_t* context = *reinterpret_cast<uint8_t* const*>(reinterpret_cast<const uint8_t*>(handle) + 8);
+	if (!context)
+		return 0;
+
+	int32_t model = 0;
+	memcpy(&model, context + ContextModelOffset, sizeof(model));
+	return model;
+}
+
 int32_t XeFG::AutoModel(ID3D12Device* device)
 {
-	// XefgContext::model, the same in 1.3.1 and 1.3.4. CreateContext only stores its pick once the device passed
-	// XeFG's checks, one of them failing Intel GPUs with driver extensions but without XMX
-	constexpr size_t ContextModel = 76;
-
+	// CreateContext only stores its pick once the device passed XeFG's checks,
+	// one of them failing Intel GPUs with driver extensions but without XMX.
 	api.settings[api.layout->modelOverrideSet] = 0;
 
 	xefgd_handle_t probe = nullptr;
@@ -558,10 +578,7 @@ int32_t XeFG::AutoModel(ID3D12Device* device)
 	if (!probe)
 		return 0;
 
-	const uint8_t* context = *reinterpret_cast<uint8_t* const*>(reinterpret_cast<const uint8_t*>(probe) + 8);
-	int32_t model;
-	memcpy(&model, context + ContextModel, sizeof(model));
-
+	const int32_t model = ContextModel(probe);
 	api.destroy(probe);
 	return model;
 }
