@@ -192,15 +192,22 @@ uint RequantFlow(int a, int ib, int neg, int lim, uint posMul, uint s1, uint s2,
 }
 #endif
 
+#ifndef WAVE_SIZE
+#define WAVE_SIZE 32
+#endif
+
 // Dispatch may cover a subrect of a larger UAV. Group IDs address that grid directly.
-[WaveSize(32)]
+// Supports both [WaveSize(32)] and [WaveSize(64)]: waveLane = WaveGetLaneIndex() keeps
+// XOR-1 and XOR-16 shuffles strictly within each 32-lane sub-warp (lanes 0..31 / 32..63).
+[WaveSize(WAVE_SIZE)]
 [numthreads(128, 1, 1)]
 void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
 {
-    const uint warp   = tid >> 5u;
-    const uint lane   = tid & 31u;
-    const uint px     = lane & 15u;
-    const uint halfCh = lane >> 4u; // 0 = first 8 channels (lanes 0..15), 1 = next 8 channels (lanes 16..31)
+    const uint warp     = tid >> 5u;
+    const uint lane     = tid & 31u;
+    const uint waveLane = WaveGetLaneIndex();
+    const uint px       = lane & 15u;
+    const uint halfCh   = lane >> 4u; // 0 = first 8 channels (lanes 0..15), 1 = next 8 channels (lanes 16..31)
 
     uint inW, inH, inD;
     tInput.GetDimensions(inW, inH, inD);
@@ -403,13 +410,13 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
                 {
                     int localC = w * 4 + c;
                     int vMax = max(acc[r][0][localC], acc[r][1][localC]);
-                    int hMax = max(vMax, WaveReadLaneAt(vMax, lane ^ 1u));
+                    int hMax = max(vMax, WaveReadLaneAt(vMax, waveLane ^ 1u));
                     packed |= RequantFloat(hMax, s[localC], bi[localC], lo) << uint(c * 8);
                 }
                 if (w == 0) halfWords.x = packed;
                 else        halfWords.y = packed;
             }
-            uint2 hi2 = WaveReadLaneAt(halfWords, lane ^ 16u);
+            uint2 hi2 = WaveReadLaneAt(halfWords, waveLane ^ 16u);
             if (halfCh == 0u && ((px & 1u) == 0u) && Y < limitH)
             {
                 const int X = X0 + int(px >> 1u);
@@ -431,7 +438,7 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
                 if (w == 0) halfWords.x = packed;
                 else        halfWords.y = packed;
             }
-            uint2 hi2 = WaveReadLaneAt(halfWords, lane ^ 16u);
+            uint2 hi2 = WaveReadLaneAt(halfWords, waveLane ^ 16u);
             if (halfCh == 0u && Y < limitH)
             {
                 const int X = X0 + int(px);
@@ -620,7 +627,7 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
             else if (w == 2) halfWords.z = packed;
             else             halfWords.w = packed;
         }
-        uint4 hi4 = WaveReadLaneAt(halfWords, lane ^ 16u);
+        uint4 hi4 = WaveReadLaneAt(halfWords, waveLane ^ 16u);
 
         const int y = Y0 + int(warp) + r * 4;
         const int x = X0 + int(px);

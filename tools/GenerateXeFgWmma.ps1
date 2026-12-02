@@ -59,16 +59,19 @@ New-Item -ItemType Directory -Path $Output -Force | Out-Null
 $manifestPath = Join-Path $Output "wmma_layers.tsv"
 $splitOutDir = Join-Path $Output "dot4_split"
 $splitManifestPath = Join-Path $splitOutDir "wmma_layers.tsv"
+$wave64OutDir = Join-Path $Output "wave64"
+$wave64ManifestPath = Join-Path $wave64OutDir "wmma_layers.tsv"
 $scriptTime = (Get-Item $PSCommandPath).LastWriteTimeUtc
 $srcTime = (Get-Item $Source).LastWriteTimeUtc
 if ($scriptTime -gt $srcTime) { $srcTime = $scriptTime }
 $allCurrent = $false
 $expectedProgs = @("aa016078","198d6bf8","dcd8becf","efbe3788","50f0c205","a3c3caa1","9481d452","06e97933","3ed03daf","748b0baf","cb391582","fc1b8a04","3459485","3452733","55e5d6b9","34517926","3453044")
-if ((Test-Path $manifestPath) -and (Test-Path $splitManifestPath) -and
+if ((Test-Path $manifestPath) -and (Test-Path $splitManifestPath) -and (Test-Path $wave64ManifestPath) -and
     ((Get-Item $manifestPath).LastWriteTimeUtc -ge $srcTime) -and
-    ((Get-Item $splitManifestPath).LastWriteTimeUtc -ge $srcTime)) {
+    ((Get-Item $splitManifestPath).LastWriteTimeUtc -ge $srcTime) -and
+    ((Get-Item $wave64ManifestPath).LastWriteTimeUtc -ge $srcTime)) {
     $allCurrent = $true
-    foreach ($dirCheck in @($Output, $splitOutDir)) {
+    foreach ($dirCheck in @($Output, $splitOutDir, $wave64OutDir)) {
         foreach ($prog in $expectedProgs) {
             $pf = Join-Path $dirCheck "$prog.dxbc"
             if (-not (Test-Path $pf) -or ((Get-Item $pf).LastWriteTimeUtc -lt $srcTime)) {
@@ -144,6 +147,7 @@ function Build-Dot4Set {
 if (-not $allCurrent) {
     Build-Dot4Set -OutDir $Output -Label "dot4-acc" -ExtraDefines @()
     Build-Dot4Set -OutDir (Join-Path $Output "dot4_split") -Label "dot4-split" -ExtraDefines @("-DDOT4_SPLIT=1")
+    Build-Dot4Set -OutDir (Join-Path $Output "wave64") -Label "dot4-wave64" -ExtraDefines @("-DWAVE_SIZE=64")
 }
 
 # Also build byte-identical motion-aware splat DXIL replacements (splat.1 / splat.2) into <Output>\..\replacements

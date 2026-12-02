@@ -37,6 +37,7 @@ std::string gProbeSource;
 std::string gReason;
 std::atomic<bool> gUseD3D12Dot4{false};
 std::atomic<bool> gDot4Split{false};
+std::atomic<bool> gDot4Wave64{false};
 std::atomic<uint32_t> gOverrideLayers{0};
 std::atomic<uint64_t> gLaunches{0};
 std::atomic<uint64_t> gFallbacks{0};
@@ -424,21 +425,38 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
 
         bool useD3D12Dot4 = false;
         bool dot4Split = false;
+        bool dot4Wave64 = false;
         uint32_t loadedOverrides = 0;
 
-        if (arch == Arch::Rdna2)
+        const VulkanPolicy::AmdArch policyArch =
+            arch == Arch::Rdna4 ? VulkanPolicy::AmdArch::Rdna4
+          : arch == Arch::Rdna3 ? VulkanPolicy::AmdArch::Rdna3
+          : arch == Arch::Rdna2 ? VulkanPolicy::AmdArch::Rdna2
+                                : VulkanPolicy::AmdArch::Unknown;
+        const bool rdna2EnvOff = IsEnvOff(L"XEFG_RDNA2_DOT4");
+        const auto dot4Mode = VulkanPolicy::SelectD3D12Dot4OverrideMode(
+            policyArch, rdna2EnvOff,
+            IsEnvOn(L"XEFG_WMMA_DOT4_SPLIT"),
+            IsEnvOn(L"XEFG_WMMA_DOT4_WAVE64"),
+            IsEnvOff(L"XEFG_WMMA_DOT4_WAVE64"));
+
+        if (arch == Arch::Rdna2 && rdna2EnvOff)
         {
-            if (IsEnvOff(L"XEFG_RDNA2_DOT4"))
-            {
-                gArch.store(arch, std::memory_order_release);
-                gReason = "rdna2_dot4_env_off";
-                gState.store(State::Disabled, std::memory_order_release);
-                Log("wmma_route", "\"state\":\"disabled\",\"arch\":\"rdna2_gfx103\",\"reason\":\"rdna2_dot4_env_off\"");
-                reason = gReason;
-                return false;
-            }
-            dot4Split = IsEnvOn(L"XEFG_WMMA_DOT4_SPLIT");
-            const std::filesystem::path shaderDir = dot4Split ? (wmmaDir / L"dot4_split") : wmmaDir;
+            gArch.store(arch, std::memory_order_release);
+            gReason = "rdna2_dot4_env_off";
+            gState.store(State::Disabled, std::memory_order_release);
+            Log("wmma_route", "\"state\":\"disabled\",\"arch\":\"rdna2_gfx103\",\"reason\":\"rdna2_dot4_env_off\"");
+            reason = gReason;
+            return false;
+        }
+
+        if (dot4Mode != VulkanPolicy::Dot4OverrideMode::None)
+        {
+            dot4Split = (dot4Mode == VulkanPolicy::Dot4OverrideMode::Wave32Split);
+            dot4Wave64 = (dot4Mode == VulkanPolicy::Dot4OverrideMode::Wave64);
+            const std::filesystem::path shaderDir = dot4Split ? (wmmaDir / L"dot4_split")
+                                                  : dot4Wave64 ? (wmmaDir / L"wave64")
+                                                               : wmmaDir;
             for (size_t i = 0; i < std::size(xefg_cuda::kLayers); ++i)
             {
                 const auto& l = xefg_cuda::kLayers[i];
@@ -453,18 +471,28 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             }
             if (loadedOverrides == 0)
             {
-                gArch.store(arch, std::memory_order_release);
-                MarkUnavailable(dot4Split ? "no_rdna2_dot4_split_shaders" : "no_rdna2_dot4_shaders",
-                    "\"arch\":\"rdna2_gfx103\",\"dot4_split\":" + std::string(dot4Split ? "true" : "false"));
-                reason = gReason;
-                return false;
+                if (arch == Arch::Rdna2)
+                {
+                    gArch.store(arch, std::memory_order_release);
+                    MarkUnavailable(dot4Split ? "no_rdna2_dot4_split_shaders"
+                                              : (dot4Wave64 ? "no_rdna2_dot4_wave64_shaders" : "no_rdna2_dot4_shaders"),
+                        "\"arch\":\"rdna2_gfx103\",\"dot4_split\":" + std::string(dot4Split ? "true" : "false") + ",\"dot4_wave64\":" + std::string(dot4Wave64 ? "true" : "false"));
+                    reason = gReason;
+                    return false;
+                }
+                // RDNA 3/4 still use Vulkan WMMA when D3D12 wave64 overrides are absent on disk.
+                dot4Wave64 = false;
             }
-            useD3D12Dot4 = true;
+            else
+            {
+                useD3D12Dot4 = true;
+            }
         }
 
         gArch.store(arch, std::memory_order_release);
         gUseD3D12Dot4.store(useD3D12Dot4, std::memory_order_release);
         gDot4Split.store(dot4Split, std::memory_order_release);
+        gDot4Wave64.store(dot4Wave64, std::memory_order_release);
         gOverrideLayers.store(loadedOverrides, std::memory_order_release);
         gReason.clear();
         gActive.store(true, std::memory_order_release);
@@ -543,6 +571,11 @@ bool UsesD3D12Dot4Override() noexcept
 bool Dot4SplitActive() noexcept
 {
     return gDot4Split.load(std::memory_order_acquire);
+}
+
+bool Dot4Wave64Active() noexcept
+{
+    return gDot4Wave64.load(std::memory_order_acquire);
 }
 
 void OnCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc,

@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <format>
+#include <string>
 #include <string_view>
 
 struct ID3D12Device;
@@ -13,6 +15,21 @@ namespace Log
 	void Write(std::string_view level, std::string_view message);
 	void SetEnabled(bool enabled) noexcept;
 	bool IsEnabled() noexcept;
+	// True while the Windows loader is tearing down the process (DLL_PROCESS_DETACH / RtlDllShutdownInProgress).
+	bool IsProcessShuttingDown() noexcept;
+	// Lossless UTF-8 path formatting (avoids CP_ACP std::filesystem::path::string() 0xe06d7363 crashes on non-ASCII paths).
+	inline std::string PathToUtf8(const std::filesystem::path& path) noexcept
+	{
+		try
+		{
+			const auto u8 = path.u8string();
+			return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+		}
+		catch (...)
+		{
+			return "<non-utf8-path>";
+		}
+	}
 	// True if the previous session left a stale .session marker (unclean exit / crash / freeze).
 	bool PreviousSessionUnclean() noexcept;
 	// Opt-in lightweight crash minidump (.dmp via System32 dbghelp.dll on unhandled exception).

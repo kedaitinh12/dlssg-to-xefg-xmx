@@ -310,6 +310,28 @@ int main()
 	TestHelperProcesses();
 	TestSessionMarker();
 	TestSessionDecision();
+	{
+		const auto gameDir = tempRoot / "ACOdyssey";
+		const auto optiDir = gameDir / "OptiScaler";
+		fs::create_directories(optiDir / "plugins");
+		{
+			std::ofstream f(gameDir / "OptiScaler.ini");
+			f << "[XeFG]\nForceDRED=true\n";
+		}
+		const auto resolvedParent = EarlyLoader::ResolveOptiScalerIniPath(optiDir);
+		if (resolvedParent != (gameDir / "OptiScaler.ini"))
+			throw std::runtime_error("ResolveOptiScalerIniPath did not fall back to parent OptiScaler.ini");
+		const auto parsedParent = EarlyLoader::ParseOptiScalerIni(resolvedParent);
+		if (!parsedParent.found || !parsedParent.hasForceDred || !parsedParent.forceDred)
+			throw std::runtime_error("Parent OptiScaler.ini ForceDRED=true not parsed");
+		{
+			std::ofstream f(optiDir / "OptiScaler.ini");
+			f << "[XeFG]\nForceDRED=false\n";
+		}
+		const auto resolvedDirect = EarlyLoader::ResolveOptiScalerIniPath(optiDir);
+		if (resolvedDirect != (optiDir / "OptiScaler.ini"))
+			throw std::runtime_error("ResolveOptiScalerIniPath did not prefer direct optiRoot/OptiScaler.ini");
+	}
 
 	fs::remove_all(tempRoot, ec);
 	std::cout << "early loader: ini parsing, PE export check, renamed folder/dll, priority, legacy fallback, helper processes, .session marker: PASS\n";

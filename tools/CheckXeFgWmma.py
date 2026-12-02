@@ -33,5 +33,6 @@ if __name__ == "__main__":
     try:
         check(args.directory)
         check(args.directory / "dot4_split")
+        check(args.directory / "wave64")
     except (OSError, ValueError, KeyError) as exc:
         parser.exit(1, f"error: {exc}\n")

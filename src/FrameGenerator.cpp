@@ -139,6 +139,465 @@ static bool IsSupportedXeFGColorFormat(DXGI_FORMAT format) noexcept
 // more than one generated frame, so it gets forced. The XMX port publishes 16, and then Init loads the cheaper MFG
 // model: one optical flow field for the whole batch instead of one per generated frame
 
+namespace IntelDirectBridge
+{
+	constexpr uint32_t kDirectRingSize = 8;
+	constexpr int kExecuteCommandListsSlot = 10;
+	using ExecuteCommandListsFn = void (STDMETHODCALLTYPE*)(ID3D12CommandQueue*, UINT, ID3D12CommandList* const*);
+
+	struct QueueHookEntry
+	{
+		void** vtable = nullptr;
+		ExecuteCommandListsFn original = nullptr;
+	};
+
+	struct PendingDirectJob
+	{
+		ID3D12CommandList* cmdList = nullptr;
+		ID3D12CommandList* unwrappedCmdList = nullptr;
+		std::shared_ptr<void> contextKeepAlive;
+		xefgd_handle_t handle = nullptr;
+		xefgd_exec_params_t params{};
+		ID3D12Resource* outputsCopy[FrameGenerator::MaxFrames]{};
+		xefgd_2d_t outputBasesCopy[FrameGenerator::MaxFrames]{};
+		float interpolationTime = 0.0f;
+		// Only single-output jobs (2x / direct output) own their ppOutputs/pOutputBases copies. Multi-frame
+		// batches keep pointing at Context::outputs / outputBases: XeFG requires the same ppOutputs array for
+		// every frame of a pair, and the context arrays stay alive through contextKeepAlive.
+		bool ownsOutputArrays = false;
+		ComPtr<ID3D12Resource> srcOutput;
+		ComPtr<ID3D12Resource> dstOutput;
+		D3D12_RESOURCE_STATES outputState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+		bool logFirst = false;
+		int32_t model = 0;
+		int32_t activeModel = 0;
+		uint32_t frameCount = 0;
+		uint32_t initMaxFrames = 0;
+		uint32_t outputFlags = 0;
+	};
+
+	struct BridgeState
+	{
+		std::mutex mutex;
+		ID3D12Device* boundDevice = nullptr;
+		ComPtr<ID3D12Device> deviceRef;
+		ComPtr<ID3D12CommandQueue> directQueue;
+		ComPtr<ID3D12Fence> bridgeFence;
+		uint64_t bridgeFenceValue = 0;
+		ComPtr<ID3D12Fence> directFence;
+		uint64_t directFenceValue = 0;
+		HANDLE directFenceEvent = nullptr;
+
+		ComPtr<ID3D12CommandAllocator> alloc[kDirectRingSize];
+		ComPtr<ID3D12GraphicsCommandList> list[kDirectRingSize];
+		uint64_t slotFence[kDirectRingSize]{};
+		std::shared_ptr<void> slotContextKeepAlive[kDirectRingSize];
+		ComPtr<ID3D12Resource> slotOutputKeepAlive[kDirectRingSize];
+		ComPtr<ID3D12Resource> slotSrcOutputKeepAlive[kDirectRingSize];
+		uint32_t ringIndex = 0;
+
+		std::mutex hookMutex;
+		std::array<QueueHookEntry, 8> hooks{};
+		std::atomic<size_t> hookCount{ 0 };
+		std::atomic<ID3D12CommandQueue*> directQueueRaw{ nullptr };
+
+		std::mutex pendingMutex;
+		std::vector<PendingDirectJob> pending;
+		std::atomic<uint32_t> pendingCount{ 0 };
+
+		bool loggedHookFailure = false;
+	};
+
+	// Kept alive for process lifetime so CRT exit never calls into a torn-down D3D12 driver.
+	BridgeState& gBridge = *new BridgeState;
+
+	VulkanPolicy::QueueHookLookupResult<ExecuteCommandListsFn> FindOriginalExecute(ID3D12CommandQueue* queue) noexcept
+	{
+		void** vt = queue ? *reinterpret_cast<void***>(queue) : nullptr;
+		const size_t n = gBridge.hookCount.load(std::memory_order_acquire);
+		return VulkanPolicy::ResolveQueueHookOriginal(gBridge.hooks.data(), n, vt);
+	}
+
+	bool PatchQueueVtable(ID3D12CommandQueue* queue, ExecuteCommandListsFn hookFn) noexcept
+	{
+		if (!queue)
+			return false;
+		void** vt = *reinterpret_cast<void***>(queue);
+		if (!vt || !vt[kExecuteCommandListsSlot])
+			return false;
+
+		std::lock_guard lock(gBridge.hookMutex);
+		const size_t n = gBridge.hookCount.load(std::memory_order_relaxed);
+		for (size_t i = 0; i < n; ++i)
+		{
+			if (gBridge.hooks[i].vtable == vt)
+				return true;
+		}
+		if (n >= gBridge.hooks.size())
+			return false;
+
+		void* orig = vt[kExecuteCommandListsSlot];
+		if (orig == reinterpret_cast<void*>(hookFn))
+			return true;
+
+		gBridge.hooks[n] = { vt, reinterpret_cast<ExecuteCommandListsFn>(orig) };
+		gBridge.hookCount.store(n + 1, std::memory_order_release);
+
+		DWORD oldProtect = 0;
+		if (!VirtualProtect(&vt[kExecuteCommandListsSlot], sizeof(void*), PAGE_EXECUTE_READWRITE, &oldProtect))
+		{
+			gBridge.hookCount.store(n, std::memory_order_release);
+			return false;
+		}
+		InterlockedExchangePointer(&vt[kExecuteCommandListsSlot], reinterpret_cast<void*>(hookFn));
+		DWORD ignored = 0;
+		VirtualProtect(&vt[kExecuteCommandListsSlot], sizeof(void*), oldProtect, &ignored);
+		return true;
+	}
+
+	bool WaitDirectFenceLocked(uint64_t target, DWORD timeoutMs) noexcept
+	{
+		if (target == 0 || !gBridge.directFence)
+			return true;
+		if (gBridge.directFence->GetCompletedValue() >= target)
+			return true;
+		if (!gBridge.directFenceEvent)
+			return false;
+		if (FAILED(gBridge.directFence->SetEventOnCompletion(target, gBridge.directFenceEvent)))
+			return false;
+		return WaitForSingleObject(gBridge.directFenceEvent, timeoutMs) == WAIT_OBJECT_0;
+	}
+
+	void CopyResourceOnDirectList(
+		ID3D12GraphicsCommandList* cmdList, ID3D12Resource* dst, ID3D12Resource* src,
+		D3D12_RESOURCE_STATES state) noexcept
+	{
+		if (!cmdList || !dst || !src || dst == src)
+			return;
+
+		D3D12_RESOURCE_BARRIER barriers[2]{};
+		barriers[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		barriers[0].Transition = { src, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, state, D3D12_RESOURCE_STATE_COPY_SOURCE };
+		barriers[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		barriers[1].Transition = { dst, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, state, D3D12_RESOURCE_STATE_COPY_DEST };
+		cmdList->ResourceBarrier(2, barriers);
+
+		cmdList->CopyResource(dst, src);
+
+		std::swap(barriers[0].Transition.StateBefore, barriers[0].Transition.StateAfter);
+		std::swap(barriers[1].Transition.StateBefore, barriers[1].Transition.StateAfter);
+		cmdList->ResourceBarrier(2, barriers);
+	}
+
+	void ExecuteDirectJobOnQueue(ID3D12CommandQueue* callerQueue, PendingDirectJob& job) noexcept
+	{
+		std::lock_guard lock(gBridge.mutex);
+		if (!gBridge.directQueue || !gBridge.bridgeFence || !gBridge.directFence || !job.handle)
+			return;
+
+		const uint64_t bridgeVal = ++gBridge.bridgeFenceValue;
+		if (FAILED(callerQueue->Signal(gBridge.bridgeFence.Get(), bridgeVal)))
+			return;
+		if (FAILED(gBridge.directQueue->Wait(gBridge.bridgeFence.Get(), bridgeVal)))
+			return;
+
+		const uint32_t slot = gBridge.ringIndex % kDirectRingSize;
+		if (!WaitDirectFenceLocked(gBridge.slotFence[slot], 500u))
+		{
+			Log::Warn("Intel DIRECT queue bridge: ring slot {} timed out waiting for prior direct execution", slot);
+			return;
+		}
+		gBridge.slotContextKeepAlive[slot].reset();
+		gBridge.slotOutputKeepAlive[slot].Reset();
+		gBridge.slotSrcOutputKeepAlive[slot].Reset();
+
+		ID3D12CommandAllocator* alloc = gBridge.alloc[slot].Get();
+		ID3D12GraphicsCommandList* list = gBridge.list[slot].Get();
+		if (!alloc || !list || FAILED(alloc->Reset()) || FAILED(list->Reset(alloc, nullptr)))
+			return;
+
+		// Repoint params arrays into the job's owned copies only for single-output jobs (the caller's
+		// directOutputs array lives on its stack). Multi-frame jobs keep the shared context arrays.
+		if (job.ownsOutputArrays)
+		{
+			job.params.ppOutputs = job.outputsCopy;
+			job.params.pOutputBases = job.outputBasesCopy;
+		}
+
+		if (job.logFirst)
+		{
+			Log::Info("First XeFG::Execute (Intel DIRECT bridge): model={} (active={}), callerCmdList=COMPUTE (2) -> directQueue=DIRECT (0), frameCount={}, initMaxFrames={}, outputFlags={:#x}",
+				job.model, job.activeModel, job.frameCount, job.initMaxFrames, job.outputFlags);
+		}
+
+		xefgd_result_t execRes = static_cast<xefgd_result_t>(-1);
+		{
+			Log::ScopedDredEvent dredEvent(list, L"dlssg-to-xefg: intel-direct-execute");
+			execRes = XeFG::Execute(job.handle, list, job.params, job.interpolationTime);
+		}
+		if (execRes == XEFGD_RESULT_SUCCESS)
+		{
+			CopyResourceOnDirectList(list, job.dstOutput.Get(), job.srcOutput.Get(), job.outputState);
+		}
+		else if (execRes < 0)
+		{
+			Log::Error("XeFG Execute error (Intel DIRECT bridge): {}", execRes);
+		}
+
+		if (FAILED(list->Close()))
+			return;
+
+		ID3D12CommandList* submitList = list;
+		gBridge.directQueue->ExecuteCommandLists(1, &submitList);
+
+		const uint64_t doneVal = ++gBridge.directFenceValue;
+		if (SUCCEEDED(gBridge.directQueue->Signal(gBridge.directFence.Get(), doneVal)))
+		{
+			gBridge.slotFence[slot] = doneVal;
+			gBridge.slotContextKeepAlive[slot] = std::move(job.contextKeepAlive);
+			gBridge.slotOutputKeepAlive[slot] = std::move(job.dstOutput);
+			gBridge.slotSrcOutputKeepAlive[slot] = std::move(job.srcOutput);
+			++gBridge.ringIndex;
+			callerQueue->Wait(gBridge.directFence.Get(), doneVal);
+		}
+	}
+
+	void STDMETHODCALLTYPE HookExecuteCommandLists(
+		ID3D12CommandQueue* self, UINT numCommandLists, ID3D12CommandList* const* ppCommandLists)
+	{
+		const auto resolved = FindOriginalExecute(self);
+		ExecuteCommandListsFn orig = resolved.fn;
+		if (!orig)
+			return;
+
+		if (self == gBridge.directQueueRaw.load(std::memory_order_acquire) ||
+			gBridge.pendingCount.load(std::memory_order_acquire) == 0 ||
+			!numCommandLists || !ppCommandLists)
+		{
+			orig(self, numCommandLists, ppCommandLists);
+			return;
+		}
+
+		struct MatchedSlice
+		{
+			UINT cmdIndex = 0;
+			PendingDirectJob job;
+		};
+		std::vector<MatchedSlice> matched;
+		{
+			std::lock_guard lock(gBridge.pendingMutex);
+			if (!gBridge.pending.empty())
+			{
+				for (UINT i = 0; i < numCommandLists; ++i)
+				{
+					ID3D12CommandList* cl = ppCommandLists[i];
+					for (auto it = gBridge.pending.begin(); it != gBridge.pending.end();)
+					{
+						if (cl == it->cmdList || (it->unwrappedCmdList && cl == it->unwrappedCmdList))
+						{
+							matched.push_back({ i, std::move(*it) });
+							it = gBridge.pending.erase(it);
+						}
+						else
+						{
+							++it;
+						}
+					}
+				}
+				gBridge.pendingCount.store(static_cast<uint32_t>(gBridge.pending.size()), std::memory_order_release);
+			}
+		}
+
+		if (matched.empty())
+		{
+			orig(self, numCommandLists, ppCommandLists);
+			return;
+		}
+
+		// Split the caller's ExecuteCommandLists batch at each matched command list so any subsequent
+		// command list in the same submission sees the fence-synchronized DIRECT output.
+		UINT sliceStart = 0;
+		for (size_t m = 0; m < matched.size(); ++m)
+		{
+			const UINT targetIdx = matched[m].cmdIndex;
+			if (targetIdx >= sliceStart)
+			{
+				orig(self, targetIdx - sliceStart + 1, ppCommandLists + sliceStart);
+				sliceStart = targetIdx + 1;
+			}
+			ExecuteDirectJobOnQueue(self, matched[m].job);
+		}
+		if (sliceStart < numCommandLists)
+			orig(self, numCommandLists - sliceStart, ppCommandLists + sliceStart);
+	}
+
+	void ResetLocked() noexcept
+	{
+		const bool drained = WaitDirectFenceLocked(gBridge.directFenceValue, 500u);
+		if (drained)
+		{
+			for (uint32_t i = 0; i < kDirectRingSize; ++i)
+			{
+				gBridge.slotContextKeepAlive[i].reset();
+				gBridge.slotOutputKeepAlive[i].Reset();
+				gBridge.slotSrcOutputKeepAlive[i].Reset();
+				gBridge.slotFence[i] = 0;
+			}
+		}
+		gBridge.directQueueRaw.store(nullptr, std::memory_order_release);
+		for (uint32_t i = 0; i < kDirectRingSize; ++i)
+		{
+			gBridge.list[i].Reset();
+			gBridge.alloc[i].Reset();
+		}
+		gBridge.directQueue.Reset();
+		gBridge.bridgeFence.Reset();
+		gBridge.directFence.Reset();
+		gBridge.deviceRef.Reset();
+		gBridge.boundDevice = nullptr;
+		gBridge.bridgeFenceValue = 0;
+		gBridge.directFenceValue = 0;
+		gBridge.ringIndex = 0;
+	}
+
+	bool EnsureReady(ID3D12Device* dev) noexcept
+	{
+		if (!dev)
+			return false;
+		std::lock_guard lock(gBridge.mutex);
+		if (gBridge.boundDevice == dev && gBridge.directQueue)
+			return true;
+
+		if (gBridge.boundDevice != nullptr)
+			ResetLocked();
+
+		D3D12_COMMAND_QUEUE_DESC qd{};
+		qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+		qd.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
+		qd.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE;
+		if (FAILED(dev->CreateCommandQueue(&qd, IID_PPV_ARGS(&gBridge.directQueue))) || !gBridge.directQueue)
+			return false;
+
+		if (FAILED(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gBridge.bridgeFence))) ||
+			FAILED(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gBridge.directFence))))
+		{
+			ResetLocked();
+			return false;
+		}
+		if (!gBridge.directFenceEvent)
+			gBridge.directFenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+
+		for (uint32_t i = 0; i < kDirectRingSize; ++i)
+		{
+			if (FAILED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&gBridge.alloc[i]))) ||
+				FAILED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, gBridge.alloc[i].Get(), nullptr, IID_PPV_ARGS(&gBridge.list[i]))) ||
+				FAILED(gBridge.list[i]->Close()))
+			{
+				ResetLocked();
+				return false;
+			}
+		}
+
+		bool hooked = false;
+		auto tryHook = [&](ID3D12Device* d, D3D12_COMMAND_LIST_TYPE type) {
+			D3D12_COMMAND_QUEUE_DESC probeDesc{};
+			probeDesc.Type = type;
+			ComPtr<ID3D12CommandQueue> probeQ;
+			if (SUCCEEDED(d->CreateCommandQueue(&probeDesc, IID_PPV_ARGS(&probeQ))) && probeQ)
+				hooked |= PatchQueueVtable(probeQ.Get(), &HookExecuteCommandLists);
+		};
+		tryHook(dev, D3D12_COMMAND_LIST_TYPE_COMPUTE);
+		tryHook(dev, D3D12_COMMAND_LIST_TYPE_DIRECT);
+		ComPtr<ID3D12Device> nativeDev;
+		single_overlay::native::Unwrap<ID3D12Device>(dev, nativeDev);
+		if (nativeDev && nativeDev.Get() != dev)
+		{
+			tryHook(nativeDev.Get(), D3D12_COMMAND_LIST_TYPE_COMPUTE);
+			tryHook(nativeDev.Get(), D3D12_COMMAND_LIST_TYPE_DIRECT);
+		}
+		if (!hooked)
+		{
+			if (!gBridge.loggedHookFailure)
+			{
+				gBridge.loggedHookFailure = true;
+				Log::Warn("Intel DIRECT queue bridge: failed to hook ID3D12CommandQueue::ExecuteCommandLists; falling back to caller queue");
+			}
+			ResetLocked();
+			return false;
+		}
+
+		gBridge.boundDevice = dev;
+		gBridge.deviceRef = dev;
+		gBridge.directQueueRaw.store(gBridge.directQueue.Get(), std::memory_order_release);
+		Log::Info("Intel DIRECT queue bridge ready (routing COMPUTE XeFG::Execute calls to fence-synchronized DIRECT queue)");
+		return true;
+	}
+
+	bool Schedule(
+		ID3D12Device* dev, ID3D12GraphicsCommandList* cmdList, ID3D12GraphicsCommandList* unwrappedCmdList,
+		std::shared_ptr<void> contextKeepAlive, xefgd_handle_t handle,
+		const xefgd_exec_params_t& params, uint32_t outputCount, float interpolationTime,
+		ID3D12Resource* srcOutput, ID3D12Resource* dstOutput, D3D12_RESOURCE_STATES outputState,
+		bool logFirst, int32_t model, int32_t activeModel, uint32_t frameCount,
+		uint32_t initMaxFrames, uint32_t outputFlags) noexcept
+	{
+		if (!EnsureReady(dev) || !cmdList || !handle)
+			return false;
+
+		PendingDirectJob job{};
+		job.cmdList = cmdList;
+		job.unwrappedCmdList = unwrappedCmdList;
+		job.contextKeepAlive = std::move(contextKeepAlive);
+		job.handle = handle;
+		job.params = params;
+		job.ownsOutputArrays = (outputCount <= 1u);
+		const uint32_t copyCount = std::min(outputCount, FrameGenerator::MaxFrames);
+		for (uint32_t i = 0; i < copyCount; ++i)
+		{
+			job.outputsCopy[i] = params.ppOutputs ? params.ppOutputs[i] : nullptr;
+			job.outputBasesCopy[i] = params.pOutputBases ? params.pOutputBases[i] : xefgd_2d_t{};
+		}
+		job.interpolationTime = interpolationTime;
+		job.srcOutput = srcOutput;
+		job.dstOutput = dstOutput;
+		job.outputState = outputState;
+		job.logFirst = logFirst;
+		job.model = model;
+		job.activeModel = activeModel;
+		job.frameCount = frameCount;
+		job.initMaxFrames = initMaxFrames;
+		job.outputFlags = outputFlags;
+
+		std::lock_guard lock(gBridge.pendingMutex);
+		if (gBridge.pending.size() >= 16)
+			gBridge.pending.clear();
+		gBridge.pending.push_back(std::move(job));
+		gBridge.pendingCount.store(static_cast<uint32_t>(gBridge.pending.size()), std::memory_order_release);
+		return true;
+	}
+
+	void DrainAndClearPending() noexcept
+	{
+		{
+			std::lock_guard lock(gBridge.pendingMutex);
+			gBridge.pending.clear();
+			gBridge.pendingCount.store(0, std::memory_order_release);
+		}
+		std::lock_guard lock(gBridge.mutex);
+		if (!gBridge.directQueue)
+			return;
+		if (WaitDirectFenceLocked(gBridge.directFenceValue, 500u))
+		{
+			for (uint32_t i = 0; i < kDirectRingSize; ++i)
+			{
+				gBridge.slotContextKeepAlive[i].reset();
+				gBridge.slotOutputKeepAlive[i].Reset();
+				gBridge.slotSrcOutputKeepAlive[i].Reset();
+			}
+		}
+	}
+}
+
 static ContextOwnershipCoordinator& ContextOwner() noexcept
 {
 	static ContextOwnershipCoordinator* coordinator = new ContextOwnershipCoordinator;
@@ -165,6 +624,7 @@ FrameGenerator::Context::~Context()
 		D3D12VulkanWmma::ForgetResource(f.spareMotion.Get());
 	}
 	ContextOwner().ResetIfOwner(generation, retiredForReplacement, []() noexcept {
+		IntelDirectBridge::DrainAndClearPending();
 		D3D12VulkanWmma::ResetContext();
 		xefg_cuda::InvalidateCache();
 	});
@@ -957,7 +1417,7 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 				{
 					Log::Info("AMD RDNA 2 D3D12 dot4 route ready: {} ({}, device 0x{:04X}, {} shaders, mode: {})",
 						st.gpuName.empty() ? "AMD RDNA 2" : st.gpuName, archName, st.deviceId, st.overrideLayers,
-						xefg_wmma::Dot4SplitActive() ? "dot4_split (safety lock)" : "dot4add_i8packed (standard accumulating)");
+						xefg_wmma::Dot4SplitActive() ? "dot4_split (safety lock)" : (xefg_wmma::Dot4Wave64Active() ? "dot4add_i8packed (Wave64)" : "dot4add_i8packed (Wave32)"));
 				}
 				else
 				{
@@ -1227,7 +1687,10 @@ bool FrameGenerator::CreateContext()
 		}
 	});
 	if (retiredOld)
+	{
+		IntelDirectBridge::DrainAndClearPending();
 		DeferredDestroy::Add(std::move(retiredOld), /*heavy=*/true, ActiveGpuSignals());
+	}
 
 	routeLaunches = UseWmma(settings.model) ? xefg_wmma::Snapshot().launches : xefg_cuda::Snapshot().launches;
 	routeFrames = 0;
@@ -1554,11 +2017,30 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		if (wanted.softwareUnjitterMvecs && !settings.softwareUnjitterMvecs)
 			Log::Info("XMX Port: software motion-vector unjitter active (clearing XEFGD_INIT_FLAG_JITTERED_MV for model 16)");
 
+		const bool wasUsingWmmaBridge = settings.useWmmaBridge || (context && context->sharedTexturesMode);
 		settings = wanted;
 		createFailed = false;
+		deferContextCreateFrames = VulkanPolicy::WmmaExitContextCreateDelayFrames(
+			wasUsingWmmaBridge, wanted.useWmmaBridge);
 
 		if (context)
 		{
+			if (wasUsingWmmaBridge)
+			{
+				// Proactively evict shared texture imports from the WMMA bridge before ResetContext()
+				// drains and retires them, rather than waiting for deferred ~Context().
+				for (auto& out : context->outputs)
+					D3D12VulkanWmma::ForgetResource(out.Get());
+				for (auto& f : context->frames)
+				{
+					D3D12VulkanWmma::ForgetResource(f.backbuffer.Get());
+					D3D12VulkanWmma::ForgetResource(f.hudless.Get());
+					D3D12VulkanWmma::ForgetResource(f.depth.Get());
+					D3D12VulkanWmma::ForgetResource(f.spareDepth.Get());
+					D3D12VulkanWmma::ForgetResource(f.mvecs.Get());
+					D3D12VulkanWmma::ForgetResource(f.spareMotion.Get());
+				}
+			}
 			// Reset global WMMA/CUDA context state now under the ownership lock (before new context creation)
 			// so the old context's deferred destructor never races with or wipes the new active bridge/cache.
 			ContextOwner().ResetBeforeReplacement(context->generation, []() noexcept {
@@ -1567,6 +2049,8 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			});
 			context->retiredForReplacement = true;
 			DeferredDestroy::Add(std::move(context), /*heavy=*/true, ActiveGpuSignals());
+			if (deferContextCreateFrames > 0u)
+				Log::Info("Deferring XeFG context creation by {} frame(s) after WMMA bridge teardown", deferContextCreateFrames);
 		}
 	}
 
@@ -1574,6 +2058,12 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		settings.width == 0 || settings.height == 0)
 	{
 		createFailed = true;
+		return;
+	}
+
+	if (!context && !createFailed && deferContextCreateFrames > 0u)
+	{
+		--deferContextCreateFrames;
 		return;
 	}
 
@@ -2196,14 +2686,46 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		currentExecRouteReason = "d3d12_dxil";
 	}
 
+	const auto execCmdType = execCmdList ? execCmdList->GetType() : D3D12_COMMAND_LIST_TYPE_DIRECT;
+	static const int envDirectQueueMode = []() noexcept {
+		wchar_t buf[16]{};
+		const DWORD len = GetEnvironmentVariableW(L"XEFG_INTEL_NATIVE_DIRECT_QUEUE", buf, static_cast<DWORD>(std::size(buf)));
+		if (len == 0 || len >= std::size(buf))
+			return 0; // auto
+		if (buf[0] == L'0' || _wcsicmp(buf, L"false") == 0 || _wcsicmp(buf, L"off") == 0)
+			return -1; // disabled
+		if (buf[0] == L'1' || _wcsicmp(buf, L"true") == 0 || _wcsicmp(buf, L"on") == 0)
+			return 1; // forced
+		return 0;
+	}();
+	if (currentExecRoute == ActiveExecRoute::D3D12Dxil &&
+		VulkanPolicy::ShouldUseIntelNativeDirectQueueBridge(
+			settings.model, XeFGXmxModel, execCmdType == D3D12_COMMAND_LIST_TYPE_COMPUTE,
+			needsPostHudComposite, needsSplitCompare, envDirectQueueMode < 0, envDirectQueueMode > 0))
+	{
+		const bool logFirst = !context->loggedFirstExecute;
+		ID3D12Resource* srcOut = canWriteDirect ? output : context->outputs[frameIndex - 1].Get();
+		if (IntelDirectBridge::Schedule(
+				device.Get(), cmdList, unwrappedCmdList.Get(), context, context->handle,
+				params, canWriteDirect ? 1u : frameCount, interpolationTime,
+				srcOut, output, OutputState, logFirst, settings.model, context->activeModel,
+				frameCount, context->maxInterpolatedFrames, static_cast<uint32_t>(outputDesc.Flags)))
+		{
+			if (logFirst)
+				context->loggedFirstExecute = true;
+			context->directOutput = true;
+			context->consecutiveExecuteFailures = 0;
+			return InterpolateResult::Interpolated;
+		}
+	}
+
 	if (!context->loggedFirstExecute)
 	{
 		context->loggedFirstExecute = true;
-		const auto cmdType = execCmdList ? execCmdList->GetType() : D3D12_COMMAND_LIST_TYPE_DIRECT;
-		const char* cmdTypeName = (cmdType == D3D12_COMMAND_LIST_TYPE_DIRECT) ? "DIRECT"
-			: (cmdType == D3D12_COMMAND_LIST_TYPE_COMPUTE ? "COMPUTE" : "OTHER");
+		const char* cmdTypeName = (execCmdType == D3D12_COMMAND_LIST_TYPE_DIRECT) ? "DIRECT"
+			: (execCmdType == D3D12_COMMAND_LIST_TYPE_COMPUTE ? "COMPUTE" : "OTHER");
 		Log::Info("First XeFG::Execute: model={} (active={}), cmdList={} ({}), unwrapped={}, canWriteDirect={}, frameCount={}, initMaxFrames={}, outputFlags={:#x}",
-			settings.model, context->activeModel, cmdTypeName, static_cast<int>(cmdType),
+			settings.model, context->activeModel, cmdTypeName, static_cast<int>(execCmdType),
 			unwrappedCmdList != nullptr, canWriteDirect, frameCount, context->maxInterpolatedFrames,
 			static_cast<uint32_t>(outputDesc.Flags));
 	}
@@ -2220,7 +2742,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	if (usedDot4)
 	{
 		currentExecRoute = ActiveExecRoute::D3D12Dot4;
-		currentExecRouteReason = xefg_wmma::Dot4SplitActive() ? "rdna2_dot4_split" : "rdna2_dot4";
+		currentExecRouteReason = xefg_wmma::Dot4SplitActive() ? "rdna2_dot4_split" : (xefg_wmma::Dot4Wave64Active() ? (xefg_wmma::IsRdna2() ? "rdna2_dot4_wave64" : "rdna3_dot4_wave64") : "rdna2_dot4");
 	}
 
 	if (result == XEFGD_RESULT_SUCCESS)

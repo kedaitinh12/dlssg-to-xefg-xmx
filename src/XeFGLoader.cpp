@@ -30,7 +30,7 @@ namespace
 
 	bool TryModule(HMODULE module)
 	{
-		Log::Info("Trying {} (PE FileVersion={})", ModulePath(module).string(), PeVersion::QueryModuleFileVersionString(module));
+		Log::Info("Trying {} (PE FileVersion={})", Log::PathToUtf8(ModulePath(module)), PeVersion::QueryModuleFileVersionString(module));
 
 		if (XeFG::Resolve(module))
 			return true;
@@ -71,7 +71,7 @@ namespace
 
 			if (!module)
 			{
-				Log::Warn("{} can't be loaded", path.string());
+				Log::Warn("{} can't be loaded", Log::PathToUtf8(path));
 				continue;
 			}
 

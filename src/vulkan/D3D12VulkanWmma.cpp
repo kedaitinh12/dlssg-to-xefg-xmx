@@ -3371,19 +3371,48 @@ void ResetContext() noexcept
 	}
 	if (gBridge.xefgContext)
 	{
-		if (DrainVulkanQueueLocked(500'000'000ull))
+		// Advance epoch and invalidate any unsubmitted PendingBatch/slot ownership BEFORE draining
+		// (matching WarmupContextAsync) so HookExecuteCommandLists never submits stale Vulkan work
+		// against a context being torn down.
+		++gBridge.contextEpoch;
+		{
+			std::lock_guard plock(gBridge.pendingMutex);
+			for (auto& b : gBridge.pending)
+			{
+				b.preRecorded = false;
+				b.vkSlotToken = 0;
+				b.contextEpoch = 0;
+			}
+		}
+		for (uint32_t i = 0; i < kRingSize; ++i)
+			gBridge.vkSlotOwner[i] = 0;
+
+		const bool vkDrained = DrainVulkanQueueLocked(500'000'000ull);
+		if (vkDrained)
+		{
+			for (uint32_t i = 0; i < kRingSize; ++i)
+				gBridge.vkSlotDoneFence[i] = 0;
+		}
+		const bool ringsDrained =
+			DrainPostCopyRingLocked(gBridge.directRing, 500u) &&
+			DrainPostCopyRingLocked(gBridge.computeRing, 500u) &&
+			DrainPostCopyRingLocked(gBridge.nativeDirectRing, 500u) &&
+			DrainPostCopyRingLocked(gBridge.nativeComputeRing, 500u);
+		if (VulkanPolicy::CanDestroyWmmaContextOnReset(vkDrained, ringsDrained))
 		{
 			XeFG::Destroy(gBridge.xefgContext);
 			ReapRetiredLocked();
 		}
 		else
 		{
-			const uint64_t fence = gBridge.lastSubmittedVkFence.load(std::memory_order_acquire);
+			const uint64_t fence = std::max(
+				gBridge.lastSubmittedVkFence.load(std::memory_order_acquire),
+				gBridge.lastSignaledBridgeFence.load(std::memory_order_acquire));
 			gBridge.retiredContexts.push_back({ fence, gBridge.xefgContext });
-			Log::Warn("D3D12->Vulkan WMMA bridge: ResetContext drain timed out; deferring XeFG context destroy until fence {} completes", fence);
+			Log::Warn("D3D12->Vulkan WMMA bridge: ResetContext drain timed out (vk={}, rings={}); deferring XeFG context destroy until fence {} completes",
+				vkDrained ? "ok" : "timeout", ringsDrained ? "ok" : "timeout", fence);
 		}
 		gBridge.xefgContext = nullptr;
-		++gBridge.contextEpoch;
 		gBridge.directOutEligible.clear();
 	}
 }

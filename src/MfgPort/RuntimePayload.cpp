@@ -18,6 +18,19 @@ namespace xess_payload
 {
 	namespace
 	{
+		std::string PathToUtf8(const std::filesystem::path& path) noexcept
+		{
+			try
+			{
+				const auto u8 = path.u8string();
+				return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+			}
+			catch (...)
+			{
+				return "<non-utf8-path>";
+			}
+		}
+
 		// MFG-Unlocker's pinned XeSS program manifest (BUILD.md). Another set is refused, its program keys mean
 		// something else
 		constexpr char ManifestSha256[] = "d74bd783d29280ed372653701ce9b0395362e381faace1213206e0bdd9bfc9e5";
@@ -29,12 +42,12 @@ namespace xess_payload
 			std::ifstream file(path, std::ios::binary);
 
 			if (!file)
-				throw std::runtime_error("can't open " + path.string());
+				throw std::runtime_error("can't open " + PathToUtf8(path));
 
 			std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(file)), {});
 
 			if (file.bad() || bytes.size() > MaxProgramBytes)
-				throw std::runtime_error("can't read " + path.string());
+				throw std::runtime_error("can't read " + PathToUtf8(path));
 
 			return bytes;
 		}
@@ -87,10 +100,10 @@ namespace xess_payload
 				memcpy(&size, bytes.data() + 24, sizeof(size));
 
 			if (bytes.size() < 32 || memcmp(bytes.data(), "DXBC", 4) != 0 || size != bytes.size())
-				throw std::runtime_error("not a DXIL program: " + path.string());
+				throw std::runtime_error("not a DXIL program: " + PathToUtf8(path));
 
 			if (Hash(bytes) != hash)
-				throw std::runtime_error("hash mismatch: " + path.string());
+				throw std::runtime_error("hash mismatch: " + PathToUtf8(path));
 
 			if (!programs.emplace(key, std::move(bytes)).second)
 				throw std::runtime_error("duplicate program " + key);

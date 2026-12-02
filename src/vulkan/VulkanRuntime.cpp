@@ -692,7 +692,7 @@ namespace
 		}
 
 		d.hudPipelinesReady = true;
-		Log::Info("Vulkan 3-tier HUD compute pipelines ready (8/8 SPIR-V from {})", hudDir.string());
+		Log::Info("Vulkan 3-tier HUD compute pipelines ready (8/8 SPIR-V from {})", Log::PathToUtf8(hudDir));
 
 		// Optional fused Tier 3 Hybrid Composite pipelines (2 SPIR-V files in hud/ directory)
 		d.hudHybridReady = false;

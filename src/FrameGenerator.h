@@ -150,6 +150,7 @@ private:
 	VulkanPolicy::DepthPolarityLatch depthPolarityLatch;
 	std::shared_ptr<Context> context;
 	bool createFailed = false; // retried when the settings change
+	uint32_t deferContextCreateFrames = 0; // 1-frame cooldown after WMMA bridge exit so vkd3d/MES drains cleanly
 	bool portedModelInitFailed = false;
 	bool hdrBootstrapped = false; // auto-fallback to DP4a model 18 if ported model 16 fails XeFG::Init (e.g. VKD3D-Proton)
 

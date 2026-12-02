@@ -183,7 +183,7 @@ namespace
 		}
 
 		const auto state = XeFG::State();
-		auto logTooltip = [] { api->ItemTooltip(ThisModulePath().replace_extension(L".log").string().c_str()); };
+		auto logTooltip = [] { api->ItemTooltip(Log::PathToUtf8(ThisModulePath().replace_extension(L".log")).c_str()); };
 
 		api->Section("Status");
 
@@ -266,7 +266,7 @@ namespace
 			"{}\n{}\n"
 			"Path shows which AI mode is currently running on your graphics card.\n"
 			"If a game freezes, switch 'Network path' below to 'Fallback (DP4a)'.",
-			library.path.string(),
+			Log::PathToUtf8(library.path),
 			library.knownBuild ? "Known build" : "Functions found by scanning").c_str());
 
 		if (Log::PreviousSessionUnclean())
@@ -1295,8 +1295,8 @@ namespace
 		{
 			const auto self = ThisModulePath();
 			const auto optiRoot = self.parent_path().parent_path();
-			const auto ini = EarlyLoader::ParseOptiScalerIni(optiRoot / L"OptiScaler.ini");
-			const auto selected = EarlyLoader::SelectMainDll(optiRoot, ini, self.stem().string());
+			const auto ini = EarlyLoader::ParseOptiScalerIni(EarlyLoader::ResolveOptiScalerIniPath(optiRoot));
+			const auto selected = EarlyLoader::SelectMainDll(optiRoot, ini, Log::PathToUtf8(self.stem()));
 			return selected.path;
 		}
 		catch (...)
@@ -1315,7 +1315,7 @@ namespace
 			return;
 
 		const auto self = ThisModulePath();
-		Log::Info("InitializeASI, {}", self.string());
+		Log::Info("InitializeASI, {}", Log::PathToUtf8(self));
 
 		// The dll itself, started by OptiScaler as a plugin or by its early loader
 		if (!IsEarlyCopy())
@@ -1340,14 +1340,14 @@ namespace
 
 		if (!module)
 		{
-			Log::Error("Can't load {} ({})", main.string(), GetLastError());
+			Log::Error("Can't load {} ({})", Log::PathToUtf8(main), GetLastError());
 			return;
 		}
 
 		using BootstrapFn = void (*)(const char*);
 		if (const auto bootstrap = reinterpret_cast<BootstrapFn>(GetProcAddress(module, EarlyLoader::kBootstrapExportName)))
 		{
-			Log::Info("Starting {} via {}", main.string(), EarlyLoader::kBootstrapExportName);
+			Log::Info("Starting {} via {}", Log::PathToUtf8(main), EarlyLoader::kBootstrapExportName);
 			bootstrap("InitializeASI (early copy)");
 			return;
 		}
@@ -1356,11 +1356,11 @@ namespace
 
 		if (!start)
 		{
-			Log::Error("{} has no InitializeASI, it isn't a build this copy can start", main.string());
+			Log::Error("{} has no InitializeASI, it isn't a build this copy can start", Log::PathToUtf8(main));
 			return;
 		}
 
-		Log::Info("Starting {}", main.string());
+		Log::Info("Starting {}", Log::PathToUtf8(main));
 		start();
 	}
 
@@ -1468,7 +1468,7 @@ static std::string DetectBrokenHudlessExeName() noexcept
 		for (const auto known : kBrokenHudlessExes)
 		{
 			if (name == known)
-				return exePath.filename().string();
+				return Log::PathToUtf8(exePath.filename());
 		}
 	}
 	catch (...)
@@ -1514,7 +1514,7 @@ extern "C" __declspec(dllexport) void XeFgEarlyBootstrap(const char* caller)
 			return;
 
 		const char* tag = (caller && *caller) ? caller : "XeFgEarlyBootstrap";
-		Log::Info("XeFgEarlyBootstrap ({}), {}", tag, ThisModulePath().string());
+		Log::Info("XeFgEarlyBootstrap ({}), {}", tag, Log::PathToUtf8(ThisModulePath()));
 		{
 			wchar_t envBuf[16]{};
 			const DWORD envLen = GetEnvironmentVariableW(L"XEFG_FORCE_DRED", envBuf, static_cast<DWORD>(std::size(envBuf)));

@@ -420,7 +420,7 @@ void Log::SetCrashMiniDumpEnabled(bool enabled) noexcept
 		if (!wasEnabled)
 		{
 			if (writer && writer->write)
-				Log::Info("Crash minidump enabled (target: {}, dbghelp: ready)", writer->path.filename().string());
+				Log::Info("Crash minidump enabled (target: {}, dbghelp: ready)", Log::PathToUtf8(writer->path.filename()));
 			else
 				Log::Warn("Crash minidump enabled, but System32 dbghelp.dll MiniDumpWriteDump could not be loaded");
 		}
@@ -659,7 +659,7 @@ namespace
 		}
 	}
 
-	bool IsProcessShuttingDown() noexcept
+	bool IsProcessShuttingDownImpl() noexcept
 	{
 		using RtlDllShutdownInProgressFn = BOOLEAN(NTAPI*)();
 		static const auto fn = []() noexcept -> RtlDllShutdownInProgressFn {
@@ -704,7 +704,7 @@ namespace
 
 void Log::WriteDiagnosticMiniDump(const char* tag) noexcept
 {
-	if (!gCrashMiniDumpEnabled.load(std::memory_order_acquire) || IsProcessShuttingDown())
+	if (!gCrashMiniDumpEnabled.load(std::memory_order_acquire) || IsProcessShuttingDownImpl())
 		return;
 	std::atomic_flag& attemptFlag = (tag && std::strcmp(tag, "dred") == 0)
 		? gDredDumpAttempted
@@ -749,7 +749,7 @@ void Log::WriteDiagnosticMiniDump(const char* tag) noexcept
 				DeleteFileW(outPath.c_str());
 			else
 			{
-				Log::Error("Diagnostic minidump ({}) written next to the mod: {}", safeTag, outPath.filename().string());
+				Log::Error("Diagnostic minidump ({}) written next to the mod: {}", safeTag, Log::PathToUtf8(outPath.filename()));
 				return;
 			}
 		}
@@ -857,7 +857,7 @@ void Log::DredWatchdog::Disarm() noexcept
 	state->cancelled.store(true, std::memory_order_release);
 
 	// Never block on UnregisterWaitEx during DLL_PROCESS_DETACH / process shutdown (loader lock).
-	if (IsProcessShuttingDown())
+	if (IsProcessShuttingDownImpl())
 		return;
 
 	if (state->waitHandle)
@@ -1032,4 +1032,9 @@ void Log::Write(std::string_view level, std::string_view message)
 	auto& s = Session();
 	std::scoped_lock lock(s.mutex);
 	WriteLineLocked(s.file, level, message);
+}
+
+bool Log::IsProcessShuttingDown() noexcept
+{
+	return IsProcessShuttingDownImpl();
 }

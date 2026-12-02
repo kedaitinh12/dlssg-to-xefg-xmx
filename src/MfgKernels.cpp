@@ -108,7 +108,7 @@ namespace
 			if (!std::filesystem::exists(root / "programs.tsv"))
 			{
 				Log::Info("No ported XMX MFG program set in {}, XeFG keeps its DP4a model for every generated frame",
-					root.string());
+					Log::PathToUtf8(root));
 				return;
 			}
 
@@ -136,7 +136,7 @@ namespace
 			const auto hash = FileHash(path);
 
 			Log::Warn("Ported XMX MFG model not installed ({}), XeFG keeps its DP4a model; module {} build {:08X}, image {:X}{}",
-				error.what(), path.string(), timeDateStamp, sizeOfImage,
+				error.what(), Log::PathToUtf8(path), timeDateStamp, sizeOfImage,
 				hash.empty() ? std::string{} : ", file sha256 " + hash);
 		}
 	}

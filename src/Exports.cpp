@@ -53,6 +53,10 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_Init_Ext(unsigned long long, const wchar_t*
 
 NGX_EXPORT NGXResult NVSDK_NGX_D3D12_Shutdown()
 {
+	// Skip blocking GPU fence waits and D3D12/XeFG COM teardown while the OS loader is shutting down the process
+	// (avoids loader-lock deadlocks and late driver-detach aborts such as amdxc64.dll 0xC0000409 / 0x40000015).
+	if (Log::IsProcessShuttingDown())
+		return NGX_SUCCESS;
 	HangWatchdog::Shutdown();
 	D3D12QueueFence::WaitAllPending(1000);
 	DeferredDestroy::Collect(true);

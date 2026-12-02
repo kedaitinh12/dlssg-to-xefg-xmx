@@ -210,6 +210,9 @@ NGX_EXPORT NGXResult NVSDK_NGX_VULKAN_Init_Ext2(unsigned long long, const wchar_
 
 NGX_EXPORT NGXResult NVSDK_NGX_VULKAN_Shutdown()
 {
+	// Skip late Vulkan/driver teardown while the OS loader is already detaching process DLLs.
+	if (Log::IsProcessShuttingDown())
+		return NGX_SUCCESS;
 	if (const auto* api = VulkanProvider::Get())
 		api->shutdown();
 

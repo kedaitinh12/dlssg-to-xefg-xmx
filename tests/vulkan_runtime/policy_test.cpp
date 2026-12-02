@@ -1922,6 +1922,47 @@ int main()
 		CHECK(VulkanPolicy::GetFlowLdsMode() == M::Double);
 	}
 
+	// WMMA -> XMX Port teardown hardening: 1-frame context creation delay & full queue+ring drain gate.
+	{
+		CHECK(VulkanPolicy::WmmaExitContextCreateDelayFrames(true, false) == 1u);
+		CHECK(VulkanPolicy::WmmaExitContextCreateDelayFrames(false, true) == 0u);
+		CHECK(VulkanPolicy::WmmaExitContextCreateDelayFrames(true, true) == 0u);
+		CHECK(VulkanPolicy::WmmaExitContextCreateDelayFrames(false, false) == 0u);
+
+		CHECK(VulkanPolicy::CanDestroyWmmaContextOnReset(true, true));
+		CHECK(!VulkanPolicy::CanDestroyWmmaContextOnReset(true, false));
+		CHECK(!VulkanPolicy::CanDestroyWmmaContextOnReset(false, true));
+		CHECK(!VulkanPolicy::CanDestroyWmmaContextOnReset(false, false));
+	}
+
+	// v17r7: Intel native XMX (model 17) routes COMPUTE command lists through fence-synchronized DIRECT queue
+	{
+		CHECK(VulkanPolicy::ShouldUseIntelNativeDirectQueueBridge(17, 17, true, false, false, false, false));
+		CHECK(!VulkanPolicy::ShouldUseIntelNativeDirectQueueBridge(17, 17, false, false, false, false, false));
+		CHECK(!VulkanPolicy::ShouldUseIntelNativeDirectQueueBridge(17, 17, true, false, false, true, false));
+		CHECK(!VulkanPolicy::ShouldUseIntelNativeDirectQueueBridge(17, 17, true, true, false, false, false));
+		CHECK(!VulkanPolicy::ShouldUseIntelNativeDirectQueueBridge(17, 17, true, false, true, false, false));
+		CHECK(!VulkanPolicy::ShouldUseIntelNativeDirectQueueBridge(16, 17, true, false, false, false, false));
+		CHECK(VulkanPolicy::ShouldUseIntelNativeDirectQueueBridge(16, 17, true, false, false, false, true));
+		CHECK(!VulkanPolicy::ShouldUseIntelNativeDirectQueueBridge(16, 17, false, false, false, false, true));
+	}
+
+	// v17r8: D3D12 cs_6_6 dot4 Wave64 override selection (RDNA 3 default Wave64, RDNA 2 Wave32/Split/Wave64, RDNA 4 opt-in)
+	{
+		using M = VulkanPolicy::Dot4OverrideMode;
+		using A = VulkanPolicy::AmdArch;
+		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Rdna2, false, false, false, false) == M::Wave32);
+		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Rdna2, true, false, false, false) == M::None);
+		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Rdna2, false, true, false, false) == M::Wave32Split);
+		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Rdna2, false, false, true, false) == M::Wave64);
+		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Rdna2, false, false, true, true) == M::Wave32);
+		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Rdna3, false, false, false, false) == M::Wave64);
+		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Rdna3, false, false, false, true) == M::None);
+		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Rdna4, false, false, false, false) == M::None);
+		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Rdna4, false, false, true, false) == M::Wave64);
+		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Unknown, false, false, true, false) == M::None);
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

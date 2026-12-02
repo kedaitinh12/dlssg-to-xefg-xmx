@@ -2443,6 +2443,67 @@ namespace VulkanPolicy
 		return true;
 	}
 
+	// Intel native XMX (model 17, libxess_fg.dll) runs on a DIRECT command queue inside Intel's
+	// own xefg_swapchain (as used by OptiScaler's native XeFG output), whereas Streamline sl.dlss_g
+	// invokes NGX EvaluateFeature on an async COMPUTE command list (D3D12_COMMAND_LIST_TYPE_COMPUTE).
+	// Routing Intel native XMX execution to a fence-synchronized DIRECT command queue avoids
+	// DXGI_ERROR_DEVICE_HUNG on frame 1 (e.g. Intel Arc A770 + AC Odyssey).
+	// Override via XEFG_INTEL_NATIVE_DIRECT_QUEUE=0 (disable) or =1 (force on any D3D12 compute call).
+	constexpr bool ShouldUseIntelNativeDirectQueueBridge(
+		int32_t model, int32_t nativeXmxModel, bool isComputeCmdList,
+		bool needsPostHudComposite, bool needsSplitCompare,
+		bool envDisabled, bool envForced) noexcept
+	{
+		if (envDisabled || !isComputeCmdList || needsPostHudComposite || needsSplitCompare)
+			return false;
+		if (envForced)
+			return true;
+		return model == nativeXmxModel;
+	}
+
+	enum class Dot4OverrideMode : uint8_t
+	{
+		None = 0,
+		Wave32 = 1,
+		Wave32Split = 2,
+		Wave64 = 3,
+	};
+
+	// Selects the D3D12 cs_6_6 shared-tile dot4add_i8packed shader override variant per AMD RDNA arch.
+	// - RDNA 2: defaults to Wave32 accumulating dot4 (activation-first operand order, matching cyboman's
+	//   dotswap fix without paying dot4_split overhead); supports XEFG_WMMA_DOT4_SPLIT=1 or WAVE64=1.
+	// - RDNA 3: defaults to Wave64 for D3D12 XMX Port (when Vulkan WMMA bridge is not used), avoiding
+	//   RDNA 3 Wave32 v_dot4 throughput penalty (~55% faster in RX 7800 XT benchmarks); disable via WAVE64=0.
+	// - RDNA 4: opt-in via XEFG_WMMA_DOT4_WAVE64=1.
+	constexpr Dot4OverrideMode SelectD3D12Dot4OverrideMode(
+		AmdArch arch, bool rdna2EnvOff, bool dot4SplitEnvOn,
+		bool wave64EnvOn, bool wave64EnvOff) noexcept
+	{
+		if (arch == AmdArch::Rdna2)
+		{
+			if (rdna2EnvOff)
+				return Dot4OverrideMode::None;
+			if (dot4SplitEnvOn)
+				return Dot4OverrideMode::Wave32Split;
+			if (wave64EnvOn && !wave64EnvOff)
+				return Dot4OverrideMode::Wave64;
+			return Dot4OverrideMode::Wave32;
+		}
+		if (arch == AmdArch::Rdna3)
+		{
+			if (wave64EnvOff)
+				return Dot4OverrideMode::None;
+			return Dot4OverrideMode::Wave64;
+		}
+		if (arch == AmdArch::Rdna4)
+		{
+			if (wave64EnvOn && !wave64EnvOff)
+				return Dot4OverrideMode::Wave64;
+			return Dot4OverrideMode::None;
+		}
+		return Dot4OverrideMode::None;
+	}
+
 	// Flow LDS buffering A/B mode for K=16 cooperative-matrix Flow layers (default Double = off).
 	// Single-buffering reduces Flow LDS (~15.4 KB -> ~12.1 / ~10.4 / ~7.5 KB) at the cost of 1 extra barrier/step.
 	enum class FlowLdsMode : uint8_t
@@ -2510,5 +2571,21 @@ namespace VulkanPolicy
 	{
 		const uint8_t v = gFlowLdsMode.load(std::memory_order_acquire);
 		return v <= 3u ? static_cast<FlowLdsMode>(v) : FlowLdsMode::Double;
+	}
+
+	// When leaving the D3D12->Vulkan WMMA bridge for a native D3D12 path (e.g. WMMA -> XMX Port),
+	// defer synchronous XeFG::CreateContext/Init by 1 real frame after ResetContext() and ForgetResource()
+	// so the in-flight frame and vkd3d_queue/MES async-compute ring can drain cleanly before the new
+	// D3D12 context allocates command pools and submits weight uploads (fixes RDNA 3 iGPU comp_1.2.1 hang).
+	constexpr uint32_t WmmaExitContextCreateDelayFrames(bool wasUsingWmmaBridge, bool wantsWmmaBridge) noexcept
+	{
+		return (wasUsingWmmaBridge && !wantsWmmaBridge) ? 1u : 0u;
+	}
+
+	// Both the Vulkan bridge timeline semaphore AND all D3D12 PostCopyRing private fences must drain
+	// before destroying the Vulkan XeFG context synchronously in ResetContext(); otherwise defer destroy.
+	constexpr bool CanDestroyWmmaContextOnReset(bool vkQueueDrained, bool postCopyRingsDrained) noexcept
+	{
+		return vkQueueDrained && postCopyRingsDrained;
 	}
 } // namespace VulkanPolicy

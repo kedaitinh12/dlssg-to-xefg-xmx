@@ -159,7 +159,7 @@ namespace
 		WriteLog("info", std::format("EarlyLoader starting from {}", EarlyLoader::PathToUtf8(self)));
 
 		const auto optiRoot = self.parent_path().parent_path();
-		const auto iniPath = optiRoot / L"OptiScaler.ini";
+		const auto iniPath = EarlyLoader::ResolveOptiScalerIniPath(optiRoot);
 		const auto ini = EarlyLoader::ParseOptiScalerIni(iniPath);
 		const auto selected = EarlyLoader::SelectMainDll(optiRoot, ini);
 

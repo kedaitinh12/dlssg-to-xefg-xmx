@@ -45,6 +45,7 @@ bool IsRdna4() noexcept;
 bool IsRdna2() noexcept;
 bool UsesD3D12Dot4Override() noexcept;
 bool Dot4SplitActive() noexcept;
+bool Dot4Wave64Active() noexcept;
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 using CreateComputePsoFn = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, const D3D12_COMPUTE_PIPELINE_STATE_DESC*, REFIID, void**);
 void OnCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID iid, void* stockPso, CreateComputePsoFn origCreate) noexcept;

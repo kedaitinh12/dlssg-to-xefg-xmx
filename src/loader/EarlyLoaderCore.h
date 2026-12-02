@@ -144,6 +144,27 @@ namespace EarlyLoader
 	} // namespace detail
 
 	// Parses OptiScaler.ini for FGNvngxReplacement (under [FrameGen]) and VulkanHooks.
+	// Resolves OptiScaler.ini from either <optiRoot>/OptiScaler.ini or <optiRoot>/../OptiScaler.ini.
+	// OptiScaler v10+ places plugins in <game>\OptiScaler\plugins\ while keeping OptiScaler.ini in <game>\.
+	inline std::filesystem::path ResolveOptiScalerIniPath(const std::filesystem::path& optiRoot)
+	{
+		std::error_code ec;
+		const auto direct = optiRoot / "OptiScaler.ini";
+		if (std::filesystem::is_regular_file(direct, ec))
+			return direct;
+
+		const auto parent = optiRoot.parent_path();
+		if (!parent.empty() && parent != optiRoot)
+		{
+			ec.clear();
+			const auto parentIni = parent / "OptiScaler.ini";
+			if (std::filesystem::is_regular_file(parentIni, ec))
+				return parentIni;
+		}
+
+		return direct;
+	}
+
 	inline OptiScalerIniConfig ParseOptiScalerIni(const std::filesystem::path& iniPath)
 	{
 		OptiScalerIniConfig config;
