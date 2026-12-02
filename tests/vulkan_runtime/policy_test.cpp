@@ -1973,6 +1973,29 @@ int main()
 		CHECK(VulkanPolicy::ShouldTripIntelDirectBridgeWatchdog(8u, 10u));
 	}
 
+	// v17r10: RDNA 3 dGPU Auto per-IN Flow LDS split & UpSkip 10x10 LDS cache A/B toggle
+	{
+		using F = VulkanPolicy::FlowLdsMode;
+		CHECK(VulkanPolicy::ResolveEffectiveFlowLdsMode(F::Double, true, true) == F::SingleBoth);
+		CHECK(VulkanPolicy::ResolveEffectiveFlowLdsMode(F::Double, true, false) == F::Double);
+		CHECK(VulkanPolicy::ResolveEffectiveFlowLdsMode(F::Double, false, true) == F::Double);
+		CHECK(VulkanPolicy::ResolveEffectiveFlowLdsMode(F::Double, false, false) == F::Double);
+		CHECK(VulkanPolicy::ResolveEffectiveFlowLdsMode(F::SingleWin, true, true) == F::SingleWin);
+		CHECK(VulkanPolicy::ResolveEffectiveFlowLdsMode(F::SingleWsm, true, false) == F::SingleWsm);
+		CHECK(VulkanPolicy::ResolveEffectiveFlowLdsMode(F::SingleBoth, false, false) == F::SingleBoth);
+
+		CHECK(!VulkanPolicy::GetUpSkipCacheEnabled());
+		CHECK(VulkanPolicy::ParseUpSkipCacheEnv(L"1"));
+		CHECK(VulkanPolicy::ParseUpSkipCacheEnv(L"true"));
+		CHECK(VulkanPolicy::ParseUpSkipCacheEnv(L"on"));
+		CHECK(!VulkanPolicy::ParseUpSkipCacheEnv(L"0"));
+		CHECK(!VulkanPolicy::ParseUpSkipCacheEnv(L"off"));
+		VulkanPolicy::SetUpSkipCacheEnabled(true);
+		CHECK(VulkanPolicy::GetUpSkipCacheEnabled());
+		VulkanPolicy::SetUpSkipCacheEnabled(false);
+		CHECK(!VulkanPolicy::GetUpSkipCacheEnabled());
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

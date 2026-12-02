@@ -836,6 +836,8 @@ namespace
 			VulkanPolicy::SetWmmaLdsStrideMode(0);
 			Plugin::options.coopFlowLdsMode.store(0, std::memory_order_relaxed);
 			VulkanPolicy::SetFlowLdsMode(VulkanPolicy::FlowLdsMode::Double);
+			Plugin::options.coopUpSkipCache.store(false, std::memory_order_relaxed);
+			VulkanPolicy::SetUpSkipCacheEnabled(false);
 		}
 		if (bridgeRestartNeeded)
 		{
@@ -1018,7 +1020,7 @@ namespace
 		}
 
 		static const char* const FlowLdsModeNames[] = {
-			"Double / Double (Default, ~15.4 KB)",
+			"Auto / Double (Default)",
 			"Single Window (~12.1 KB)",
 			"Single Weight (~10.4 KB)",
 			"Single Both (~7.5 KB)"
@@ -1034,9 +1036,23 @@ namespace
 				NotifySettingChanged(NoticeKind::LiveTemp, "Flow LDS buffering (A/B test)");
 			}
 		}
-		HelpMarker("Session-only A/B benchmark toggle for AMD WMMA Flow layers (default: Double / Double).\n"
-				   "Switches live without restarting the game (brief 1-time shader compile hitch per mode).\n"
-				   "Not saved across restarts.");
+		HelpMarker("Session-only A/B toggle for AMD WMMA Flow layers.\n"
+				   "Auto uses Double for IN=14 and Single Both for IN=4 on RDNA 3 dGPU, and Double elsewhere.\n"
+				   "Switches live without restarting the game. Not saved across restarts.");
+
+		bool upSkipCache = VulkanPolicy::GetUpSkipCacheEnabled();
+		{
+			ScopedDisable dis(!isVulkan && !vkWmmaBridge);
+			if (api->Checkbox("UpSkip 10x10 LDS cache (A/B test)", &upSkipCache))
+			{
+				Plugin::options.coopUpSkipCache.store(upSkipCache, std::memory_order_relaxed);
+				VulkanPolicy::SetUpSkipCacheEnabled(upSkipCache);
+				NotifySettingChanged(NoticeKind::LiveTemp, "UpSkip 10x10 LDS cache (A/B test)");
+			}
+		}
+		HelpMarker("Session-only A/B toggle (default OFF): caches 10x10 half-res inputs in 1.6 KB LDS\n"
+				   "for UpSkip decoders 3ed03daf (IN=1) and cb391582 (IN=2) to cut redundant VMEM fetches.\n"
+				   "Switches live without restarting. Not saved across restarts.");
 
 		bool splitCmp = Plugin::options.hudSplitCompare;
 		if (api->Checkbox("Split-screen compare", &splitCmp))

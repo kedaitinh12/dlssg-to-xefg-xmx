@@ -182,6 +182,21 @@ def main() -> int:
             )
             if rc != 0:
                 return rc
+    upskip_cache_kernels = [row for row in KERNELS if row[1] == 1 and row[2] <= 2]
+    for base_dir, base_label, base_defs in (
+        (args.output, "16x16x16", []),
+        (args.output / "radv_reg", "16x16x16-radv-reg", ["-DRADV_REG_ONLY=1"]),
+        (args.output / "gfx12_reg", "16x16x16-gfx12-reg", ["-DRADV_REG_ONLY=2"]),
+    ):
+        rc = build_set(
+            args.source,
+            base_dir / "upskip_cache",
+            f"{base_label}-upskip-cache",
+            base_defs + ["-DUPSKIP_INPUT_CACHE=1"],
+            kernels=upskip_cache_kernels,
+        )
+        if rc != 0:
+            return rc
     rc = build_set(args.source, args.output / "k32_16x16x32", "16x16x32", ["-DCOOP_K_COMPILED=32"])
     if rc != 0:
         return rc

@@ -75,7 +75,7 @@ private:
     enum class GpuArch : uint8_t { Generic, Rdna3, Rdna4, IntelDg2, IntelXeLpgPlus, IntelXe2, IntelXe3 };
     uint32_t SelectWorkgroupSize(size_t layerIdx) const noexcept;
     void LogPipelineStats(size_t layerIdx, uint32_t localSizeX, VkPipeline pipeline, uint32_t strideVal, const char* flowModeTag = nullptr) const noexcept;
-    bool EnsureLayerPipeline(Device& device, uint8_t layerIdx, PipelineState& basePso, bool useStride5 = false, uint8_t flowAbMode = 0) noexcept;
+    bool EnsureLayerPipeline(Device& device, uint8_t layerIdx, PipelineState& basePso, bool useStride5 = false, uint8_t flowAbMode = 0, bool useUpSkipCache = false) noexcept;
 
     VkDevice device_ = VK_NULL_HANDLE;
     PFN_vkCreateShaderModule createShaderModule_{};
@@ -122,7 +122,14 @@ private:
     std::array<std::array<VkPipeline, 17>, kFlowAbVariantCount> pipelinesFlowAb_{};
     std::array<std::array<std::atomic<bool>, 17>, kFlowAbVariantCount> pipelineReadyFlowAb_{};
     std::array<std::array<std::atomic<bool>, 17>, kFlowAbVariantCount> pipelineFailedFlowAb_{};
+    bool isRdna3Discrete_{false};
     std::atomic<uint8_t> lastReportedFlowMode_{ 0xFFu };
+    bool hasUpSkipCache_{false};
+    std::array<std::vector<uint32_t>, 17> spirvModulesUpSkipCache_{};
+    std::array<VkPipeline, 17> pipelinesUpSkipCache_{};
+    std::array<std::atomic<bool>, 17> pipelineReadyUpSkipCache_{};
+    std::array<std::atomic<bool>, 17> pipelineFailedUpSkipCache_{};
+    std::atomic<uint8_t> lastReportedUpSkipCache_{ 0xFFu };
     std::array<std::atomic<bool>, 17> seen_{};
     std::atomic<bool> active_{};
     std::atomic<bool> enabled_{true};

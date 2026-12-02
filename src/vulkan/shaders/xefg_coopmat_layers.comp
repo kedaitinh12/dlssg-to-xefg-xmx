@@ -76,6 +76,10 @@ layout(constant_id = 3) const uint SUBGROUP_SIZE = 32;
 #define LAYER_TILE_H 16
 #endif
 
+#ifndef UPSKIP_INPUT_CACHE
+#define UPSKIP_INPUT_CACHE 0
+#endif
+
 #ifndef LAYER_ZSPLIT
 #define LAYER_ZSPLIT 1
 #endif
@@ -104,6 +108,15 @@ layout(set = 0, binding = 2, std430) readonly buffer ScaleBuf  { uvec4 data[]; }
 layout(set = 0, binding = 3, std430) readonly buffer BiasBuf   { uvec4 data[]; } uBias;
 #if LAYER_FAMILY == 1
 layout(set = 0, binding = 4) uniform utexture2DArray uSkip;
+#endif
+#if LAYER_FAMILY == 1 && STREAM_SLICE == 0 && UPSKIP_INPUT_CACHE != 0
+// X0 is a multiple of 16 -> x in [X0-1..X0+16] touches exactly 10 half-res X texels [(X0>>1)-1..(X0>>1)+8].
+// Y0 is a multiple of LAYER_TILE_H -> y in [Y0-1..Y0+LAYER_TILE_H] touches (LAYER_TILE_H/2 + 2) half-res Y texels (10 for TILE_H=16).
+// Reused per slice (100 * 16 B = 1,600 B LDS total for both IN=1 and IN=2).
+const int UP_HALF_W = 10;
+const int UP_HALF_H = (LAYER_TILE_H >> 1) + 2;
+const int UP_HALF_N = UP_HALF_W * UP_HALF_H;
+shared uvec4 upHalfCache[UP_HALF_N];
 #endif
 #if LAYER_FAMILY == 2 && LAYER_OUT == 8
 layout(set = 0, binding = 64, rg32ui) uniform writeonly uimage2DArray uDst;
@@ -726,6 +739,55 @@ void main()
 	const int Wd = int(pc.words[0].x);
 	const int Hd = int(pc.words[0].y);
 #if STREAM_SLICE == 0
+#if UPSKIP_INPUT_CACHE != 0
+	const int x0Half = X0 >> 1;
+	const int y0Half = Y0 >> 1;
+	for (int slice = 0; slice < LAYER_IN; ++slice)
+	{
+		if (slice > 0)
+			barrier();
+		for (uint j = tid; j < uint(UP_HALF_N); j += gl_WorkGroupSize.x)
+		{
+			int hx = x0Half - 1 + (int(j) % UP_HALF_W);
+			int hy = y0Half - 1 + (int(j) / UP_HALF_W);
+			upHalfCache[j] = fetchInput(hx, hy, slice, inSz);
+		}
+		barrier();
+		for (uint r = tid; r < uint(WIN); r += gl_WorkGroupSize.x)
+		{
+			int x = X0 - 1 + (int(r) % WIN_W);
+			int y = Y0 - 1 + (int(r) / WIN_W);
+			uvec4 res = uvec4(0u);
+			if (x >= 0 && y >= 0 && x < Wd && y < Hd)
+			{
+				int xn = x >> 1;
+				int yn = y >> 1;
+				int xf = ((x & 1) != 0) ? (xn + 1) : (xn - 1);
+				int yf = ((y & 1) != 0) ? (yn + 1) : (yn - 1);
+				int lxn = xn - (x0Half - 1);
+				int lxf = xf - (x0Half - 1);
+				int lyn = yn - (y0Half - 1);
+				int lyf = yf - (y0Half - 1);
+				uvec4 a = upHalfCache[lyn * UP_HALF_W + lxn];
+				uvec4 b = upHalfCache[lyn * UP_HALF_W + lxf];
+				uvec4 c = upHalfCache[lyf * UP_HALF_W + lxn];
+				uvec4 d = upHalfCache[lyf * UP_HALF_W + lxf];
+				uvec4 s = fetchSkip(x, y, slice, skipSz);
+				res = uvec4(
+					upSkipBilinearWord(a.x, b.x, c.x, d.x, s.x),
+					upSkipBilinearWord(a.y, b.y, c.y, d.y, s.y),
+					upSkipBilinearWord(a.z, b.z, c.z, d.z, s.z),
+					upSkipBilinearWord(a.w, b.w, c.w, d.w, s.w));
+			}
+			uint idx = uint(slice * WIN) + r;
+			winWords[idx * 4u + 0u] = res.x;
+			winWords[idx * 4u + 1u] = res.y;
+			winWords[idx * 4u + 2u] = res.z;
+			winWords[idx * 4u + 3u] = res.w;
+		}
+	}
+	barrier();
+#else
 	for (uint i = tid; i < uint(LAYER_IN * WIN); i += gl_WorkGroupSize.x)
 	{
 		int slice = int(i) / WIN;
@@ -756,6 +818,7 @@ void main()
 		winWords[i * 4u + 3u] = res.w;
 	}
 	barrier();
+#endif
 #endif
 #endif
 

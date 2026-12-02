@@ -2588,6 +2588,45 @@ namespace VulkanPolicy
 		return v <= 3u ? static_cast<FlowLdsMode>(v) : FlowLdsMode::Double;
 	}
 
+	// Selects the effective Flow LDS buffering mode per Flow layer.
+	// At default mode 0 (Auto/Double):
+	// - RDNA 3 discrete GPU uses SingleBoth (~7.5 KB LDS) for short IN<=4 Flow layers (L_flow16_acc17,
+	//   L_3453044; -7.6% on RX 7900 XTX) and Double (~15.4 KB) for deep IN=14 Flow layers.
+	// - RDNA 4, RDNA 3 iGPU, and other GPUs keep Double across all Flow layers until measured.
+	// Explicit A/B selections (SingleWin / SingleWsm / SingleBoth) apply uniformly to all Flow layers.
+	constexpr FlowLdsMode ResolveEffectiveFlowLdsMode(
+		FlowLdsMode requested, bool isRdna3Discrete, bool isShortIn4Flow) noexcept
+	{
+		if (requested != FlowLdsMode::Double)
+			return requested;
+		if (isRdna3Discrete && isShortIn4Flow)
+			return FlowLdsMode::SingleBoth;
+		return FlowLdsMode::Double;
+	}
+
+	// Session-only A/B toggle for 10x10 half-res LDS input cache on Family 1 UpSkip decoders
+	// (3ed03daf IN=1 and cb391582 IN=2; default OFF).
+	inline std::atomic<bool> gUpSkipCacheEnabled{ false };
+
+	inline void SetUpSkipCacheEnabled(bool enabled) noexcept
+	{
+		gUpSkipCacheEnabled.store(enabled, std::memory_order_release);
+	}
+
+	inline bool GetUpSkipCacheEnabled() noexcept
+	{
+		return gUpSkipCacheEnabled.load(std::memory_order_acquire);
+	}
+
+	inline bool ParseUpSkipCacheEnv(std::wstring_view envValue) noexcept
+	{
+		envValue = Detail::TrimBlanks(envValue);
+		return Detail::SameWord(envValue, L"1") ||
+		       Detail::SameWord(envValue, L"true") ||
+		       Detail::SameWord(envValue, L"on") ||
+		       Detail::SameWord(envValue, L"yes");
+	}
+
 	// When leaving the D3D12->Vulkan WMMA bridge for a native D3D12 path (e.g. WMMA -> XMX Port),
 	// defer synchronous XeFG::CreateContext/Init by 1 real frame after ResetContext() and ForgetResource()
 	// so the in-flight frame and vkd3d_queue/MES async-compute ring can drain cleanly before the new

@@ -17,6 +17,7 @@ def validate_spirv(path, digest, size):
 
 
 FLOW_KERNELS = [row for row in KERNELS if row[1] == 2]
+UPSKIP_CACHE_KERNELS = [row for row in KERNELS if row[1] == 1 and row[2] <= 2]
 
 
 def check(root, kernels=KERNELS, expected_counts=(16, 17)):
@@ -73,5 +74,8 @@ if __name__ == '__main__':
                 flow_dir = base_dir / flow_sub
                 if flow_dir.is_dir():
                     check(flow_dir, FLOW_KERNELS, (5, 6))
+            upskip_dir = base_dir / 'upskip_cache'
+            if upskip_dir.is_dir():
+                check(upskip_dir, UPSKIP_CACHE_KERNELS, (2, 2))
     except (OSError, ValueError, KeyError, TypeError) as exc:
         parser.exit(1, f'error: {exc}\n')
