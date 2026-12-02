@@ -150,7 +150,12 @@ private:
 	VulkanPolicy::DepthPolarityLatch depthPolarityLatch;
 	std::shared_ptr<Context> context;
 	bool createFailed = false; // retried when the settings change
-	uint32_t deferContextCreateFrames = 0; // 1-frame cooldown after WMMA bridge exit so vkd3d/MES drains cleanly
+	// Two-phase non-blocking WMMA exit state (v17r12):
+	bool wmmaExitPending = false;
+	uint32_t exitWaitFrames = 0;      // Phase 1: Evaluate frames waited for D3D12/Vulkan quiescence before teardown
+	uint64_t exitWaitStartMs = 0;     // Phase 1: GetTickCount64() start timestamp for mandatory 2s timeout
+	uint32_t createDelayFrames = 0;   // Phase 2: additional Evaluate frames skipped after teardown before CreateContext
+	uint32_t wmmaExitDiagRemaining = 0; // Diagnostic trace frames logged across/after WMMA exit
 	bool portedModelInitFailed = false;
 	bool hdrBootstrapped = false; // auto-fallback to DP4a model 18 if ported model 16 fails XeFG::Init (e.g. VKD3D-Proton)
 

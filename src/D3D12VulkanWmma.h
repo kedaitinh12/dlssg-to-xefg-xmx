@@ -128,5 +128,32 @@ namespace D3D12VulkanWmma
 	// Drops any cached Vulkan import handles for a D3D12 resource that is about to be released.
 	void ForgetResource(ID3D12Resource* resource) noexcept;
 
+	// Non-blocking quiescence snapshot for two-phase WMMA exit (v17r12).
+	struct QuiescentDiag
+	{
+		bool quiescent = true;
+		bool lockContended = false;
+		uint32_t pendingCount = 0;
+		uint32_t busyRingSlots = 0;
+		uint32_t busyParkedAllocs = 0;
+		uint32_t retiredImports = 0;
+		uint32_t retiredContexts = 0;
+		uint64_t d3d12Completed = 0;
+		uint64_t nativeCompleted = 0;
+		bool hasNativeFence = false;
+		uint64_t lastSignaledBridgeFence = 0;
+		uint64_t lastSubmittedVkFence = 0;
+		uint64_t fenceValue = 0;
+		uint64_t staleFallbackBatches = 0;
+	};
+
+	// Strictly non-blocking check (uses try_to_lock and fence GetCompletedValue only) whether all
+	// in-flight WMMA bridge batches, D3D12 sharedFence milestones, and PostCopyRing slots have completed.
+	bool IsQuiescent(QuiescentDiag* outDiag = nullptr) noexcept;
+
+	// Strictly non-blocking reap of expired retiredImports and completed retiredContexts.
+	// Safe to call every Evaluate() on all paths (fast atomic skip when nothing is retired).
+	void PollReap() noexcept;
+
 	Status Snapshot() noexcept;
 } // namespace D3D12VulkanWmma

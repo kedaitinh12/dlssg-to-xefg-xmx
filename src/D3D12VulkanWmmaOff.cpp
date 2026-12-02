@@ -34,6 +34,15 @@ namespace D3D12VulkanWmma
 
 	void ForgetResource(ID3D12Resource*) noexcept {}
 
+	bool IsQuiescent(QuiescentDiag* outDiag) noexcept
+	{
+		if (outDiag)
+			*outDiag = QuiescentDiag{};
+		return true;
+	}
+
+	void PollReap() noexcept {}
+
 	Status Snapshot() noexcept
 	{
 		Status s;

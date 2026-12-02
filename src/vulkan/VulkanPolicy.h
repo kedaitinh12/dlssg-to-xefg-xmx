@@ -2627,13 +2627,46 @@ namespace VulkanPolicy
 		       Detail::SameWord(envValue, L"yes");
 	}
 
-	// When leaving the D3D12->Vulkan WMMA bridge for a native D3D12 path (e.g. WMMA -> XMX Port),
-	// defer synchronous XeFG::CreateContext/Init by 1 real frame after ResetContext() and ForgetResource()
-	// so the in-flight frame and vkd3d_queue/MES async-compute ring can drain cleanly before the new
-	// D3D12 context allocates command pools and submits weight uploads (fixes RDNA 3 iGPU comp_1.2.1 hang).
+	// Two-phase non-blocking WMMA exit policy (v17r12):
+	// Phase 1 (exitWaitFrames): keep old context intact without scheduling new WMMA batches or XeFG::Execute
+	// while polling D3D12 sharedFence/PostCopyRing quiescence for at least kWmmaExitMinWaitFrames Evaluate
+	// frames (bounded by mandatory kWmmaExitTimeoutMs in case the game abandons a pending command list).
+	// Phase 2 (createDelayFrames): after ForgetResource() + ResetContext() teardown, skip the teardown frame
+	// PLUS kWmmaExitCreateDelayFrames additional Evaluate frames before creating the new D3D12 XeFG context.
+	constexpr uint32_t kWmmaExitMinWaitFrames = 2u;
+	constexpr uint64_t kWmmaExitTimeoutMs = 2000ull;
+	constexpr uint32_t kWmmaExitCreateDelayFrames = 2u;
+	constexpr uint32_t kWmmaExitDiagTraceFrames = 10u;
+
+	enum class WmmaExitWaitAction : uint8_t
+	{
+		Wait = 0,
+		ProceedQuiescent = 1,
+		ProceedTimeout = 2,
+	};
+
+	constexpr uint32_t WmmaExitWaitFrames(bool wasUsingWmmaBridge, bool wantsWmmaBridge) noexcept
+	{
+		return (wasUsingWmmaBridge && !wantsWmmaBridge) ? kWmmaExitMinWaitFrames : 0u;
+	}
+
+	constexpr uint32_t WmmaExitCreateDelayFrames(bool wasUsingWmmaBridge, bool wantsWmmaBridge) noexcept
+	{
+		return (wasUsingWmmaBridge && !wantsWmmaBridge) ? kWmmaExitCreateDelayFrames : 0u;
+	}
+
 	constexpr uint32_t WmmaExitContextCreateDelayFrames(bool wasUsingWmmaBridge, bool wantsWmmaBridge) noexcept
 	{
-		return (wasUsingWmmaBridge && !wantsWmmaBridge) ? 1u : 0u;
+		return WmmaExitCreateDelayFrames(wasUsingWmmaBridge, wantsWmmaBridge);
+	}
+
+	constexpr WmmaExitWaitAction EvaluateWmmaExitWait(uint32_t waitedFrames, uint64_t elapsedMs, bool quiescent) noexcept
+	{
+		if (elapsedMs >= kWmmaExitTimeoutMs)
+			return WmmaExitWaitAction::ProceedTimeout;
+		if (quiescent && waitedFrames >= kWmmaExitMinWaitFrames)
+			return WmmaExitWaitAction::ProceedQuiescent;
+		return WmmaExitWaitAction::Wait;
 	}
 
 	// Both the Vulkan bridge timeline semaphore AND all D3D12 PostCopyRing private fences must drain

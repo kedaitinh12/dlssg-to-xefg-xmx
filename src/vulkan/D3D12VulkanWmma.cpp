@@ -474,6 +474,7 @@ struct Bridge
 	std::vector<RetiredContext> retiredContexts;
 	std::vector<PendingInitUpload> pendingInitUploads;
 	std::atomic<size_t> importCount{ 0 };
+	std::atomic<size_t> retiredCount{ 0 };
 	std::atomic<uint64_t> directZeroCopyOuts{ 0 };
 
 	// Pending batches keyed by ID3D12GraphicsCommandList*
@@ -493,6 +494,7 @@ struct Bridge
 	// Telemetry
 	std::atomic<uint64_t> batches{ 0 };
 	std::atomic<uint64_t> fallbacks{ 0 };
+	std::atomic<uint64_t> staleFallbackBatches{ 0 };
 	std::atomic<uint64_t> totalCpuWaitUs{ 0 };
 	std::atomic<uint64_t> cpuWaitSamples{ 0 };
 	std::atomic<uint64_t> totalSlotWaitUs{ 0 };
@@ -1069,6 +1071,7 @@ void ReapRetiredLocked(bool forceAll = false) noexcept
 			}
 		}
 	}
+	gBridge.retiredCount.store(gBridge.retiredImports.size() + gBridge.retiredContexts.size(), std::memory_order_release);
 }
 
 // Imports a D3D12_HEAP_FLAG_SHARED texture into Vulkan via VK_KHR_external_memory_win32 and creates
@@ -1920,6 +1923,7 @@ void SubmitBatchOnQueue(ID3D12CommandQueue* queue, ExecuteCommandListsFn origExe
 	{
 		slotGuard.ReleaseNow();
 		gBridge.fallbacks.fetch_add(1, std::memory_order_relaxed);
+		gBridge.staleFallbackBatches.fetch_add(1, std::memory_order_relaxed);
 		RunRealFrameFallbackLocked(queue, origExec, batch);
 		return;
 	}
@@ -2273,7 +2277,10 @@ void SubmitBatchOnQueue(ID3D12CommandQueue* queue, ExecuteCommandListsFn origExe
 				}
 			}
 			if (!updated)
+			{
 				gBridge.retiredImports.push_back({ batchDoneFence, retireAfter, imp });
+				gBridge.retiredCount.store(gBridge.retiredImports.size() + gBridge.retiredContexts.size(), std::memory_order_release);
+			}
 		}
 		batch.keptImports.clear();
 	}
@@ -3371,6 +3378,13 @@ void ResetContext() noexcept
 	}
 	if (gBridge.xefgContext)
 	{
+		const auto drainStart = std::chrono::steady_clock::now();
+		const uint64_t d3d12CompletedBefore = gBridge.sharedFence ? gBridge.sharedFence->GetCompletedValue() : 0ull;
+		const uint64_t lastSignaledBefore = gBridge.lastSignaledBridgeFence.load(std::memory_order_acquire);
+		const uint64_t lastVkBefore = gBridge.lastSubmittedVkFence.load(std::memory_order_acquire);
+		const uint64_t fenceValBefore = gBridge.fenceValue.load(std::memory_order_acquire);
+		uint32_t invalidatedPending = 0u;
+
 		// Advance epoch and invalidate any unsubmitted PendingBatch/slot ownership BEFORE draining
 		// (matching WarmupContextAsync) so HookExecuteCommandLists never submits stale Vulkan work
 		// against a context being torn down.
@@ -3382,6 +3396,7 @@ void ResetContext() noexcept
 				b.preRecorded = false;
 				b.vkSlotToken = 0;
 				b.contextEpoch = 0;
+				++invalidatedPending;
 			}
 		}
 		for (uint32_t i = 0; i < kRingSize; ++i)
@@ -3398,6 +3413,12 @@ void ResetContext() noexcept
 			DrainPostCopyRingLocked(gBridge.computeRing, 500u) &&
 			DrainPostCopyRingLocked(gBridge.nativeDirectRing, 500u) &&
 			DrainPostCopyRingLocked(gBridge.nativeComputeRing, 500u);
+		const double drainMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - drainStart).count();
+		const uint64_t d3d12CompletedAfter = gBridge.sharedFence ? gBridge.sharedFence->GetCompletedValue() : 0ull;
+		Log::Info("wmma_reset_diag \"d3d12_completed_before\":{},\"d3d12_completed_after\":{},\"last_signaled\":{},\"last_vk\":{},\"fence_val\":{},\"invalidated_pending\":{},\"stale_fallbacks\":{},\"vk_drained\":{},\"rings_drained\":{},\"drain_ms\":{:.2f}",
+			d3d12CompletedBefore, d3d12CompletedAfter, lastSignaledBefore, lastVkBefore, fenceValBefore,
+			invalidatedPending, gBridge.staleFallbackBatches.load(std::memory_order_relaxed),
+			vkDrained ? "true" : "false", ringsDrained ? "true" : "false", drainMs);
 		if (VulkanPolicy::CanDestroyWmmaContextOnReset(vkDrained, ringsDrained))
 		{
 			XeFG::Destroy(gBridge.xefgContext);
@@ -3409,6 +3430,7 @@ void ResetContext() noexcept
 				gBridge.lastSubmittedVkFence.load(std::memory_order_acquire),
 				gBridge.lastSignaledBridgeFence.load(std::memory_order_acquire));
 			gBridge.retiredContexts.push_back({ fence, gBridge.xefgContext });
+			gBridge.retiredCount.store(gBridge.retiredImports.size() + gBridge.retiredContexts.size(), std::memory_order_release);
 			Log::Warn("D3D12->Vulkan WMMA bridge: ResetContext drain timed out (vk={}, rings={}); deferring XeFG context destroy until fence {} completes",
 				vkDrained ? "ok" : "timeout", ringsDrained ? "ok" : "timeout", fence);
 		}
@@ -3810,11 +3832,80 @@ void ForgetResource(ID3D12Resource* resource) noexcept
 		{
 			it->second->evicted = true;
 			gBridge.retiredImports.push_back({ fence, retireAfter, std::move(it->second) });
+			gBridge.retiredCount.store(gBridge.retiredImports.size() + gBridge.retiredContexts.size(), std::memory_order_release);
 		}
 		gBridge.imports.erase(it);
 		gBridge.importCount.store(gBridge.imports.size(), std::memory_order_release);
 	}
 	ReapRetiredLocked();
+}
+
+bool IsQuiescent(QuiescentDiag* outDiag) noexcept
+{
+	QuiescentDiag diag{};
+	diag.pendingCount = gBridge.pendingCount.load(std::memory_order_acquire);
+	diag.lastSignaledBridgeFence = gBridge.lastSignaledBridgeFence.load(std::memory_order_acquire);
+	diag.lastSubmittedVkFence = gBridge.lastSubmittedVkFence.load(std::memory_order_acquire);
+	diag.fenceValue = gBridge.fenceValue.load(std::memory_order_acquire);
+	diag.staleFallbackBatches = gBridge.staleFallbackBatches.load(std::memory_order_relaxed);
+
+	std::unique_lock lock(gBridge.mutex, std::try_to_lock);
+	if (!lock.owns_lock())
+	{
+		diag.lockContended = true;
+		diag.quiescent = false;
+		if (outDiag)
+			*outDiag = diag;
+		return false;
+	}
+
+	diag.retiredImports = static_cast<uint32_t>(gBridge.retiredImports.size());
+	diag.retiredContexts = static_cast<uint32_t>(gBridge.retiredContexts.size());
+	diag.d3d12Completed = gBridge.sharedFence ? gBridge.sharedFence->GetCompletedValue() : diag.lastSignaledBridgeFence;
+	diag.hasNativeFence = (gBridge.nativeSharedFence != nullptr);
+	diag.nativeCompleted = gBridge.nativeSharedFence ? gBridge.nativeSharedFence->GetCompletedValue() : diag.lastSignaledBridgeFence;
+
+	auto countBusyRing = [&](const PostCopyRing& ring) noexcept {
+		for (uint32_t i = 0; i < kRingSize; ++i)
+		{
+			const bool done = !ring.slotSignalPending[i] &&
+				(!ring.slotFence[i] || ring.doneFence[i] == 0 || ring.slotFence[i]->GetCompletedValue() >= ring.doneFence[i]);
+			if (!done)
+				++diag.busyRingSlots;
+		}
+		for (const auto& p : ring.parkedAllocs)
+		{
+			const bool done = !p.signalPending &&
+				(!p.fence || p.doneValue == 0 || p.fence->GetCompletedValue() >= p.doneValue);
+			if (!done)
+				++diag.busyParkedAllocs;
+		}
+	};
+	countBusyRing(gBridge.directRing);
+	countBusyRing(gBridge.computeRing);
+	countBusyRing(gBridge.nativeDirectRing);
+	countBusyRing(gBridge.nativeComputeRing);
+
+	const bool d3d12Done = (diag.lastSignaledBridgeFence == 0) || !gBridge.sharedFence ||
+		(diag.d3d12Completed >= diag.lastSignaledBridgeFence);
+	const bool nativeDone = (diag.lastSignaledBridgeFence == 0) || !diag.hasNativeFence ||
+		(diag.nativeCompleted >= diag.lastSignaledBridgeFence);
+
+	diag.quiescent = (diag.pendingCount == 0u) && d3d12Done && nativeDone &&
+		(diag.busyRingSlots == 0u) && (diag.busyParkedAllocs == 0u);
+	if (outDiag)
+		*outDiag = diag;
+	return diag.quiescent;
+}
+
+void PollReap() noexcept
+{
+	if (gBridge.retiredCount.load(std::memory_order_acquire) == 0u)
+		return;
+	std::unique_lock lock(gBridge.mutex, std::try_to_lock);
+	if (!lock.owns_lock())
+		return;
+	ReapRetiredLocked(false);
 }
 
 Status Snapshot() noexcept

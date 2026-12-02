@@ -1922,12 +1922,33 @@ int main()
 		CHECK(VulkanPolicy::GetFlowLdsMode() == M::Double);
 	}
 
-	// WMMA -> XMX Port teardown hardening: 1-frame context creation delay & full queue+ring drain gate.
+	// v17r6/v17r12: two-phase WMMA -> native D3D12 exit (exitWaitFrames + createDelayFrames + timeout) & full queue+ring drain gate.
 	{
-		CHECK(VulkanPolicy::WmmaExitContextCreateDelayFrames(true, false) == 1u);
+		CHECK(VulkanPolicy::WmmaExitWaitFrames(true, false) == VulkanPolicy::kWmmaExitMinWaitFrames);
+		CHECK(VulkanPolicy::WmmaExitWaitFrames(true, false) == 2u);
+		CHECK(VulkanPolicy::WmmaExitWaitFrames(false, true) == 0u);
+		CHECK(VulkanPolicy::WmmaExitWaitFrames(true, true) == 0u);
+		CHECK(VulkanPolicy::WmmaExitWaitFrames(false, false) == 0u);
+
+		CHECK(VulkanPolicy::WmmaExitCreateDelayFrames(true, false) == VulkanPolicy::kWmmaExitCreateDelayFrames);
+		CHECK(VulkanPolicy::WmmaExitCreateDelayFrames(true, false) == 2u);
+		CHECK(VulkanPolicy::WmmaExitCreateDelayFrames(false, true) == 0u);
+		CHECK(VulkanPolicy::WmmaExitCreateDelayFrames(true, true) == 0u);
+		CHECK(VulkanPolicy::WmmaExitCreateDelayFrames(false, false) == 0u);
+		CHECK(VulkanPolicy::WmmaExitContextCreateDelayFrames(true, false) == 2u);
 		CHECK(VulkanPolicy::WmmaExitContextCreateDelayFrames(false, true) == 0u);
 		CHECK(VulkanPolicy::WmmaExitContextCreateDelayFrames(true, true) == 0u);
 		CHECK(VulkanPolicy::WmmaExitContextCreateDelayFrames(false, false) == 0u);
+
+		// Phase 1 quiescence wait decisions (mandatory 2s timeout + min 2 frames when quiescent):
+		CHECK(VulkanPolicy::EvaluateWmmaExitWait(0u, 0ull, true) == VulkanPolicy::WmmaExitWaitAction::Wait);
+		CHECK(VulkanPolicy::EvaluateWmmaExitWait(1u, 16ull, true) == VulkanPolicy::WmmaExitWaitAction::Wait);
+		CHECK(VulkanPolicy::EvaluateWmmaExitWait(2u, 32ull, false) == VulkanPolicy::WmmaExitWaitAction::Wait);
+		CHECK(VulkanPolicy::EvaluateWmmaExitWait(2u, 32ull, true) == VulkanPolicy::WmmaExitWaitAction::ProceedQuiescent);
+		CHECK(VulkanPolicy::EvaluateWmmaExitWait(5u, 100ull, true) == VulkanPolicy::WmmaExitWaitAction::ProceedQuiescent);
+		CHECK(VulkanPolicy::EvaluateWmmaExitWait(1u, 1999ull, false) == VulkanPolicy::WmmaExitWaitAction::Wait);
+		CHECK(VulkanPolicy::EvaluateWmmaExitWait(1u, 2000ull, false) == VulkanPolicy::WmmaExitWaitAction::ProceedTimeout);
+		CHECK(VulkanPolicy::EvaluateWmmaExitWait(0u, 2500ull, false) == VulkanPolicy::WmmaExitWaitAction::ProceedTimeout);
 
 		CHECK(VulkanPolicy::CanDestroyWmmaContextOnReset(true, true));
 		CHECK(!VulkanPolicy::CanDestroyWmmaContextOnReset(true, false));

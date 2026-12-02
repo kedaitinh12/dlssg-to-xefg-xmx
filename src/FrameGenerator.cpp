@@ -2008,8 +2008,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		createFailed = false;
 	}
 
-	if (wanted != settings)
-	{
+	auto logFormatTransition = [&]() {
 		// Logged whenever the formats change, they decide whether XeFG's HDR path can work at all: HDR10 is
 		// R10G10B10A2_UNORM, scRGB is FP16 and unsupported, and the HDR inputs must all share one format
 		const auto describe = [](const char* name, DXGI_FORMAT format)
@@ -2032,41 +2031,125 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 
 		if (wanted.softwareUnjitterMvecs && !settings.softwareUnjitterMvecs)
 			Log::Info("XMX Port: software motion-vector unjitter active (clearing XEFGD_INIT_FLAG_JITTERED_MV for model 16)");
+	};
 
+	auto teardownContextForReplacement = [&](bool wasUsingWmmaBridge) {
+		if (!context)
+			return;
+		if (wasUsingWmmaBridge)
+		{
+			// Proactively evict shared texture imports from the WMMA bridge before ResetContext()
+			// drains and retires them, rather than waiting for deferred ~Context().
+			for (auto& out : context->outputs)
+				D3D12VulkanWmma::ForgetResource(out.Get());
+			for (auto& f : context->frames)
+			{
+				D3D12VulkanWmma::ForgetResource(f.backbuffer.Get());
+				D3D12VulkanWmma::ForgetResource(f.hudless.Get());
+				D3D12VulkanWmma::ForgetResource(f.depth.Get());
+				D3D12VulkanWmma::ForgetResource(f.spareDepth.Get());
+				D3D12VulkanWmma::ForgetResource(f.mvecs.Get());
+				D3D12VulkanWmma::ForgetResource(f.spareMotion.Get());
+			}
+		}
+		// Reset global WMMA/CUDA context state now under the ownership lock (before new context creation)
+		// so the old context's deferred destructor never races with or wipes the new active bridge/cache.
+		ContextOwner().ResetBeforeReplacement(context->generation, []() noexcept {
+			D3D12VulkanWmma::ResetContext();
+			xefg_cuda::InvalidateCache();
+		});
+		context->retiredForReplacement = true;
+		DeferredDestroy::Add(std::move(context), /*heavy=*/true, ActiveGpuSignals());
+	};
+
+	// Two-phase non-blocking WMMA exit (v17r12): wait for D3D12/Vulkan quiescence before tearing down.
+	if (wmmaExitPending)
+	{
+		if (wanted.useWmmaBridge || !context)
+		{
+			Log::Info("WMMA exit cancelled (switched back to WMMA or context gone); resetting exit wait state");
+			// Captures were skipped while waiting, so the last captured frame is stale: never pair it with the next one.
+			if (context)
+			{
+				for (auto& f : context->frames)
+					f.valid = false;
+				context->pairValid = false;
+			}
+			wmmaExitPending = false;
+			exitWaitFrames = 0;
+			exitWaitStartMs = 0;
+			wmmaExitDiagRemaining = 0;
+		}
+		else
+		{
+			++exitWaitFrames;
+			const uint64_t elapsedMs = GetTickCount64() - exitWaitStartMs;
+			D3D12VulkanWmma::QuiescentDiag diag{};
+			const bool quiescent = D3D12VulkanWmma::IsQuiescent(&diag);
+			const auto action = VulkanPolicy::EvaluateWmmaExitWait(exitWaitFrames, elapsedMs, quiescent);
+			if (action == VulkanPolicy::WmmaExitWaitAction::Wait)
+				return;
+
+			if (action == VulkanPolicy::WmmaExitWaitAction::ProceedTimeout)
+			{
+				Log::Warn("WMMA exit wait timed out after {} ms (exitWaitFrames={}): d3d12_completed={}, last_signaled={}, pending={}, busy_rings={}, busy_parked={}, lock_contended={}, stale_fallbacks={}; proceeding with teardown",
+					elapsedMs, exitWaitFrames, diag.d3d12Completed, diag.lastSignaledBridgeFence,
+					diag.pendingCount, diag.busyRingSlots, diag.busyParkedAllocs,
+					diag.lockContended ? "true" : "false", diag.staleFallbackBatches);
+			}
+			else
+			{
+				Log::Info("WMMA exit quiescent after {} ms (exitWaitFrames={}): d3d12_completed={}, last_signaled={}, pending={}, stale_fallbacks={}",
+					elapsedMs, exitWaitFrames, diag.d3d12Completed, diag.lastSignaledBridgeFence,
+					diag.pendingCount, diag.staleFallbackBatches);
+			}
+
+			wmmaExitPending = false;
+			exitWaitFrames = 0;
+			exitWaitStartMs = 0;
+			logFormatTransition();
+			settings = wanted;
+			createFailed = false;
+			teardownContextForReplacement(/*wasUsingWmmaBridge=*/true);
+			createDelayFrames = VulkanPolicy::WmmaExitCreateDelayFrames(true, false);
+			Log::Info("Deferring XeFG context creation after WMMA teardown: skipping teardown frame + createDelayFrames={} ({} total frame(s) skipped)",
+				createDelayFrames, createDelayFrames + 1u);
+			// Do not decrement createDelayFrames on the teardown frame itself.
+			return;
+		}
+	}
+
+	if (wanted != settings)
+	{
 		const bool wasUsingWmmaBridge = settings.useWmmaBridge || (context && context->sharedTexturesMode);
+		if (context && VulkanPolicy::WmmaExitWaitFrames(wasUsingWmmaBridge, wanted.useWmmaBridge) > 0u)
+		{
+			wmmaExitPending = true;
+			exitWaitFrames = 0;
+			exitWaitStartMs = GetTickCount64();
+			wmmaExitDiagRemaining = VulkanPolicy::kWmmaExitDiagTraceFrames;
+			D3D12VulkanWmma::QuiescentDiag diag{};
+			D3D12VulkanWmma::IsQuiescent(&diag);
+			Log::Info("WMMA exit phase 1: waiting for GPU quiescence (min exitWaitFrames={}, timeout={} ms; d3d12_completed={}, last_signaled={}, pending={}, busy_rings={}, busy_parked={}, lock_contended={})",
+				VulkanPolicy::kWmmaExitMinWaitFrames, VulkanPolicy::kWmmaExitTimeoutMs,
+				diag.d3d12Completed, diag.lastSignaledBridgeFence, diag.pendingCount,
+				diag.busyRingSlots, diag.busyParkedAllocs, diag.lockContended ? "true" : "false");
+			return;
+		}
+
+		logFormatTransition();
 		settings = wanted;
 		createFailed = false;
-		deferContextCreateFrames = VulkanPolicy::WmmaExitContextCreateDelayFrames(
-			wasUsingWmmaBridge, wanted.useWmmaBridge);
-
+		createDelayFrames = VulkanPolicy::WmmaExitCreateDelayFrames(wasUsingWmmaBridge, wanted.useWmmaBridge);
 		if (context)
 		{
-			if (wasUsingWmmaBridge)
+			teardownContextForReplacement(wasUsingWmmaBridge);
+			if (createDelayFrames > 0u)
 			{
-				// Proactively evict shared texture imports from the WMMA bridge before ResetContext()
-				// drains and retires them, rather than waiting for deferred ~Context().
-				for (auto& out : context->outputs)
-					D3D12VulkanWmma::ForgetResource(out.Get());
-				for (auto& f : context->frames)
-				{
-					D3D12VulkanWmma::ForgetResource(f.backbuffer.Get());
-					D3D12VulkanWmma::ForgetResource(f.hudless.Get());
-					D3D12VulkanWmma::ForgetResource(f.depth.Get());
-					D3D12VulkanWmma::ForgetResource(f.spareDepth.Get());
-					D3D12VulkanWmma::ForgetResource(f.mvecs.Get());
-					D3D12VulkanWmma::ForgetResource(f.spareMotion.Get());
-				}
+				Log::Info("Deferring XeFG context creation after WMMA teardown: skipping teardown frame + createDelayFrames={} ({} total frame(s) skipped)",
+					createDelayFrames, createDelayFrames + 1u);
+				return;
 			}
-			// Reset global WMMA/CUDA context state now under the ownership lock (before new context creation)
-			// so the old context's deferred destructor never races with or wipes the new active bridge/cache.
-			ContextOwner().ResetBeforeReplacement(context->generation, []() noexcept {
-				D3D12VulkanWmma::ResetContext();
-				xefg_cuda::InvalidateCache();
-			});
-			context->retiredForReplacement = true;
-			DeferredDestroy::Add(std::move(context), /*heavy=*/true, ActiveGpuSignals());
-			if (deferContextCreateFrames > 0u)
-				Log::Info("Deferring XeFG context creation by {} frame(s) after WMMA bridge teardown", deferContextCreateFrames);
 		}
 	}
 
@@ -2077,9 +2160,9 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		return;
 	}
 
-	if (!context && !createFailed && deferContextCreateFrames > 0u)
+	if (!context && !createFailed && createDelayFrames > 0u)
 	{
-		--deferContextCreateFrames;
+		--createDelayFrames;
 		return;
 	}
 
@@ -2907,6 +2990,7 @@ void FrameGenerator::GpuProfiler::ResolveSlot(ID3D12GraphicsCommandList* cmdList
 NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params)
 {
 	D3D12QueueFence::Install(device.Get());
+	D3D12VulkanWmma::PollReap();
 	DeferredDestroy::ScopedCommandList deferredScope(cmdList);
 	std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>> evalSignals;
 	if (deferredScope.current)
@@ -3056,11 +3140,24 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	// skip the bridge's 50ms CPU paceWait there so FlipMeter's _averageFrameQpc pacing stays undistorted.
 	const bool callerRecording = params.GetOr<uint32_t>("DLSSG.IsRecording", 0u) != 0u;
 
-	// When VRAM guard steps down 3x-6x, skip extra generated frames gracefully by showing the real frame
+	// When VRAM guard steps down 3x-6x or during two-phase WMMA exit wait, skip XeFG::Execute and show the real frame
 	const auto interpWallStart = (frameIndex == 1) ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-	const auto result = (frameIndex <= effectiveCount)
+	const auto result = (!wmmaExitPending && frameIndex <= effectiveCount)
 		? Interpolate(cmdList, output, targetDesc, frameIndex, effectiveCount, interpolationTime, callerRecording)
 		: InterpolateResult::Skipped;
+	if (frameIndex == 1 && wmmaExitDiagRemaining > 0u)
+	{
+		--wmmaExitDiagRemaining;
+		D3D12VulkanWmma::QuiescentDiag diag{};
+		D3D12VulkanWmma::IsQuiescent(&diag);
+		const char* phase = wmmaExitPending ? "exit_wait" : (!context && createDelayFrames > 0u ? "create_delay" : (context ? "active" : "no_context"));
+		Log::Info("wmma_exit_trace \"rem\":{},\"phase\":\"{}\",\"exit_wait\":{},\"create_delay\":{},\"has_ctx\":{},\"res\":{},\"d3d12_completed\":{},\"last_signaled\":{},\"pending\":{},\"busy_rings\":{},\"retired_imp\":{},\"retired_ctx\":{},\"stale_fb\":{}",
+			wmmaExitDiagRemaining, phase, exitWaitFrames, createDelayFrames,
+			context ? "true" : "false", static_cast<int>(result),
+			diag.d3d12Completed, diag.lastSignaledBridgeFence, diag.pendingCount,
+			diag.busyRingSlots + diag.busyParkedAllocs, diag.retiredImports, diag.retiredContexts,
+			diag.staleFallbackBatches);
+	}
 	if (frameIndex == 1)
 	{
 		const uint64_t interpWallNs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
