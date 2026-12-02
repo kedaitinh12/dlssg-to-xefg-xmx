@@ -1963,6 +1963,16 @@ int main()
 		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Unknown, false, false, true, false) == M::None);
 	}
 
+	// v17r9: Intel DIRECT bridge unconsumed-job watchdog (4 jobs before first execution, 8 jobs after)
+	{
+		CHECK(!VulkanPolicy::ShouldTripIntelDirectBridgeWatchdog(0u, 0u));
+		CHECK(!VulkanPolicy::ShouldTripIntelDirectBridgeWatchdog(3u, 0u));
+		CHECK(VulkanPolicy::ShouldTripIntelDirectBridgeWatchdog(4u, 0u));
+		CHECK(!VulkanPolicy::ShouldTripIntelDirectBridgeWatchdog(4u, 1u));
+		CHECK(!VulkanPolicy::ShouldTripIntelDirectBridgeWatchdog(7u, 10u));
+		CHECK(VulkanPolicy::ShouldTripIntelDirectBridgeWatchdog(8u, 10u));
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

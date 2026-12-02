@@ -2461,6 +2461,21 @@ namespace VulkanPolicy
 		return model == nativeXmxModel;
 	}
 
+	// Intel DIRECT queue bridge watchdog: trips if scheduled jobs pile up without being consumed
+	// by HookExecuteCommandLists (e.g. caller submits via an unhooked queue vtable), auto-disabling
+	// the bridge with a warning log so FrameGenerator falls back cleanly to the caller command list.
+	constexpr uint32_t kIntelDirectBridgeStartupLimit = 4u;
+	constexpr uint32_t kIntelDirectBridgeRuntimeLimit = 8u;
+
+	constexpr bool ShouldTripIntelDirectBridgeWatchdog(
+		uint32_t pendingBeforePush, uint64_t totalExecuted) noexcept
+	{
+		const uint32_t limit = (totalExecuted == 0u)
+			? kIntelDirectBridgeStartupLimit
+			: kIntelDirectBridgeRuntimeLimit;
+		return pendingBeforePush >= limit;
+	}
+
 	enum class Dot4OverrideMode : uint8_t
 	{
 		None = 0,

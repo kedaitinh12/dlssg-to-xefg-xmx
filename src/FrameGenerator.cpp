@@ -204,6 +204,8 @@ namespace IntelDirectBridge
 		std::mutex pendingMutex;
 		std::vector<PendingDirectJob> pending;
 		std::atomic<uint32_t> pendingCount{ 0 };
+		std::atomic<uint64_t> totalExecuted{ 0 };
+		std::atomic<bool> disabledByWatchdog{ false };
 
 		bool loggedHookFailure = false;
 	};
@@ -358,6 +360,7 @@ namespace IntelDirectBridge
 			gBridge.slotOutputKeepAlive[slot] = std::move(job.dstOutput);
 			gBridge.slotSrcOutputKeepAlive[slot] = std::move(job.srcOutput);
 			++gBridge.ringIndex;
+			gBridge.totalExecuted.fetch_add(1u, std::memory_order_relaxed);
 			callerQueue->Wait(gBridge.directFence.Get(), doneVal);
 		}
 	}
@@ -458,6 +461,8 @@ namespace IntelDirectBridge
 		gBridge.bridgeFenceValue = 0;
 		gBridge.directFenceValue = 0;
 		gBridge.ringIndex = 0;
+		gBridge.totalExecuted.store(0u, std::memory_order_release);
+		gBridge.disabledByWatchdog.store(false, std::memory_order_release);
 	}
 
 	bool EnsureReady(ID3D12Device* dev) noexcept
@@ -541,6 +546,8 @@ namespace IntelDirectBridge
 		bool logFirst, int32_t model, int32_t activeModel, uint32_t frameCount,
 		uint32_t initMaxFrames, uint32_t outputFlags) noexcept
 	{
+		if (gBridge.disabledByWatchdog.load(std::memory_order_acquire))
+			return false;
 		if (!EnsureReady(dev) || !cmdList || !handle)
 			return false;
 
@@ -569,8 +576,17 @@ namespace IntelDirectBridge
 		job.outputFlags = outputFlags;
 
 		std::lock_guard lock(gBridge.pendingMutex);
-		if (gBridge.pending.size() >= 16)
+		const uint32_t pendingNow = static_cast<uint32_t>(gBridge.pending.size());
+		const uint64_t executedNow = gBridge.totalExecuted.load(std::memory_order_acquire);
+		if (VulkanPolicy::ShouldTripIntelDirectBridgeWatchdog(pendingNow, executedNow))
+		{
 			gBridge.pending.clear();
+			gBridge.pendingCount.store(0, std::memory_order_release);
+			gBridge.disabledByWatchdog.store(true, std::memory_order_release);
+			Log::Warn("Intel DIRECT queue bridge watchdog tripped: {} queued jobs were not consumed by ExecuteCommandLists (totalExecuted={}); auto-disabling DIRECT bridge and falling back to caller command list",
+				pendingNow, executedNow);
+			return false;
+		}
 		gBridge.pending.push_back(std::move(job));
 		gBridge.pendingCount.store(static_cast<uint32_t>(gBridge.pending.size()), std::memory_order_release);
 		return true;
