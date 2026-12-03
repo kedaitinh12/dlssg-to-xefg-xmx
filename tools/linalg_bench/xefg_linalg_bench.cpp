@@ -7,7 +7,7 @@
 // so it can test SM 6.10 LinAlg on any Windows system without modifying a game's D3D12 runtime.
 //
 // Build (x64 Native Tools Command Prompt or via build_and_run.ps1):
-//   cl /std:c++20 /O2 /EHsc /W4 xefg_linalg_bench.cpp /link d3d12.lib dxgi.lib
+//   cl /std:c++20 /O2 /EHsc /W4 xefg_linalg_bench.cpp /link d3d12.lib dxgi.lib dxguid.lib
 
 #define NOMINMAX
 #include <Windows.h>

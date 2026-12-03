@@ -105,7 +105,7 @@ $clArgs = @("/nologo", "/std:c++20", "/O2", "/EHsc", "/W4")
 if ($AgilityIncludeDir -and (Test-Path $AgilityIncludeDir)) {
     $clArgs += @("/I", $AgilityIncludeDir)
 }
-$clArgs += @("xefg_linalg_bench.cpp", "/link", "d3d12.lib", "dxgi.lib")
+$clArgs += @("xefg_linalg_bench.cpp", "/link", "d3d12.lib", "dxgi.lib", "dxguid.lib")
 & cl @clArgs
 if ($LASTEXITCODE -ne 0) { throw "cl.exe build failed" }
 
