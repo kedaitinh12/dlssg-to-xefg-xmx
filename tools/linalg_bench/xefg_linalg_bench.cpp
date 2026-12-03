@@ -34,16 +34,15 @@ namespace
 constexpr uint32_t kAgilitySdkVersion = 621u;
 constexpr uint32_t kShaderModel610    = 0x6Au;
 
-// D3D12_FEATURE_LINEAR_ALGEBRA_SUPPORT (Agility SDK 1.621) fallback definitions
-// in case the local Windows SDK d3d12.h predates 1.621.
-#ifndef D3D12_LINEAR_ALGEBRA_TIER_1
-constexpr uint32_t kFeatureLinearAlgebraSupport = 56u; // D3D12_FEATURE_LINEAR_ALGEBRA_SUPPORT in Agility SDK 1.621
+// D3D12_FEATURE_LINEAR_ALGEBRA_SUPPORT as declared in the Agility SDK 1.621 retail d3d12.h
+// (enum value 77, struct = one D3D12_LINEAR_ALGEBRA_TIER, TIER_1_0 = 0x10). Declared locally so the
+// probe works with any d3d12.h (the tier is an enum, so it cannot be detected with #ifdef).
+constexpr uint32_t kFeatureLinearAlgebraSupport = 77u;
+constexpr uint32_t kLinearAlgebraTier1_0 = 0x10u;
 struct LocalLinearAlgebraSupportData
 {
     uint32_t LinearAlgebraTier;
-    uint32_t Reserved[7];
 };
-#endif
 
 struct LayerSpec
 {
@@ -416,20 +415,15 @@ int main(int argc, char** argv)
     D3D12_FEATURE_DATA_D3D12_OPTIONS1 opt1{};
     dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &opt1, sizeof(opt1));
 
-#ifdef D3D12_LINEAR_ALGEBRA_TIER_1
-    D3D12_FEATURE_DATA_LINEAR_ALGEBRA_SUPPORT la{};
-    const HRESULT laHr = dev->CheckFeatureSupport(D3D12_FEATURE_LINEAR_ALGEBRA_SUPPORT, &la, sizeof(la));
-    const uint32_t laTier = SUCCEEDED(laHr) ? static_cast<uint32_t>(la.LinearAlgebraTier) : 0u;
-#else
     LocalLinearAlgebraSupportData la{};
     const HRESULT laHr = dev->CheckFeatureSupport(static_cast<D3D12_FEATURE>(kFeatureLinearAlgebraSupport), &la, sizeof(la));
     const uint32_t laTier = SUCCEEDED(laHr) ? la.LinearAlgebraTier : 0u;
-#endif
+    const bool laTier1 = laTier >= kLinearAlgebraTier1_0;
 
     std::printf("GPU: %s (VEN_%04X DEV_%04X)\n", gpuName, ad.VendorId, ad.DeviceId);
-    std::printf("Device: %s | HighestSM=0x%02X | SM610_HR=0x%08lX | LinAlgTier=%u (HR=0x%08lX) | Wave=%u..%u\n",
+    std::printf("Device: %s | HighestSM=0x%02X | SM610_HR=0x%08lX | LinAlgTier=0x%X%s (HR=0x%08lX) | Wave=%u..%u\n",
         usedIndependentFactory ? "IndependentFactory(Agility621)" : "DefaultRuntime",
-        highestSm, static_cast<unsigned long>(sm610Hr), laTier, static_cast<unsigned long>(laHr),
+        highestSm, static_cast<unsigned long>(sm610Hr), laTier, laTier1 ? " (TIER_1_0)" : "", static_cast<unsigned long>(laHr),
         opt1.WaveLaneCountMin, opt1.WaveLaneCountMax);
     std::printf("Workload: 17 XeFG layers @ %ux%u (warmup=%u, timed=%u)\n\n", renderW, renderH, warmupIters, timedIters);
 
