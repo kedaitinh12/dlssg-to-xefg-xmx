@@ -46,6 +46,28 @@ jobs:
           if (-not (Test-Path $coreDll)) { throw "D3D12Core.dll not found in Agility SDK package" }
           "AGILITY_SDK_DIR=$agilityDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      - name: Dump LinAlg feature names from Agility SDK d3d12.h
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $hdr = Join-Path $env:AGILITY_SDK_DIR "build\native\include\d3d12.h"
+          if (-not (Test-Path $hdr)) { throw "d3d12.h not found in Agility SDK package" }
+          $out = "linalg_feature_names.txt"
+          $hits = Select-String -Path $hdr -Pattern 'LINEAR_ALGEBRA|LINALG|LinearAlgebra|LinAlg' -Context 2,6
+          if (-not $hits) { "No LINEAR_ALGEBRA / LINALG matches in $hdr" | Tee-Object -FilePath $out }
+          else { $hits | ForEach-Object { $_.ToString(); "----" } | Tee-Object -FilePath $out }
+          # Numeric value of every D3D12_FEATURE_* entry, so the LinAlg feature ID is visible too.
+          $inEnum = $false
+          $enumOut = foreach ($l in (Get-Content $hdr)) {
+            if ($l -match 'typedef\s+enum\s+D3D12_FEATURE\b') { $inEnum = $true; continue }
+            if ($inEnum -and $l -match '^\s*}\s*D3D12_FEATURE\s*;') { break }
+            if ($inEnum -and $l -match '^\s*(D3D12_FEATURE_\w+)\s*=\s*(\d+)') { "{0} = {1}" -f $Matches[1], $Matches[2] }
+          }
+          "`n=== D3D12_FEATURE enum ===" | Tee-Object -FilePath $out -Append
+          $enumOut | Tee-Object -FilePath $out -Append
+          New-Item -ItemType Directory -Path dist\xefg-linalg-17layer-bench -Force | Out-Null
+          Copy-Item $out dist\xefg-linalg-17layer-bench\ -Force
+
       - name: Download DXC (SM 6.10 Retail)
         shell: pwsh
         env:
