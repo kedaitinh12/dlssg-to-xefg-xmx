@@ -1597,7 +1597,7 @@ bool FrameGenerator::CreateContext()
 
 	// Process wide, they also affect other XeFG contexts. Must happen before the context picks its model.
 	// For Intel native XMX, keep libxess_fg.dll's native model selection (modelOverrideSet = 0) and default
-	// maxInterpolatedFrames cap (3 = 4x) unless overridden via XEFG_INTEL_NATIVE_MAX_FRAMES (1..5).
+	// maxInterpolatedFrames = MaxFrames (5 = 6x), overridable via XEFG_INTEL_NATIVE_MAX_FRAMES (1..5).
 	uint32_t intelNativeMaxEnv = 0;
 	if (settings.model == XeFGXmxModel)
 	{
@@ -3124,8 +3124,10 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		gpuProfiler.Mark(cmdList, 1);
 
 	const uint32_t contextMaxFrames = (context && context->maxInterpolatedFrames > 0u) ? context->maxInterpolatedFrames : MaxFrames;
-	const uint32_t effectiveCount = std::min(vramGuarded ? vramGuard.EffectiveCount(requestedCount) : requestedCount, contextMaxFrames);
-	const bool vramClamped = effectiveCount < requestedCount;
+	const uint32_t vramEffectiveCount = vramGuarded ? vramGuard.EffectiveCount(requestedCount) : requestedCount;
+	const auto countDecision = VulkanPolicy::ResolveEffectiveFrameCount(requestedCount, vramEffectiveCount, contextMaxFrames);
+	const uint32_t effectiveCount = countDecision.effectiveCount;
+	const bool vramClamped = countDecision.vramClamped;
 	if (frameIndex == 1)
 	{
 		vramClampHoldFrames = vramClamped ? (vramClampHoldFrames + 1u) : 0u;

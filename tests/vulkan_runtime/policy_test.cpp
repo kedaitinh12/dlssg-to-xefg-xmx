@@ -1867,10 +1867,33 @@ int main()
 	// Intel native XMX (models 15/17) init cap & direct-output policy
 	{
 		constexpr int32_t kNativeXmxModel = 17;
-		CHECK(VulkanPolicy::IntelNativeMaxInterpolatedFrames(17, kNativeXmxModel, 5u, 0u) == 3u);
+		CHECK(VulkanPolicy::IntelNativeMaxInterpolatedFrames(17, kNativeXmxModel, 5u, 0u) == 5u);
 		CHECK(VulkanPolicy::IntelNativeMaxInterpolatedFrames(17, kNativeXmxModel, 5u, 1u) == 1u);
+		CHECK(VulkanPolicy::IntelNativeMaxInterpolatedFrames(17, kNativeXmxModel, 5u, 3u) == 3u);
 		CHECK(VulkanPolicy::IntelNativeMaxInterpolatedFrames(17, kNativeXmxModel, 5u, 5u) == 5u);
 		CHECK(VulkanPolicy::IntelNativeMaxInterpolatedFrames(17, kNativeXmxModel, 5u, 9u) == 5u);
+		// Effective frame-count clamp separation: context cap must NOT trigger vramClamped
+		{
+			const auto dCap = VulkanPolicy::ResolveEffectiveFrameCount(4u, 4u, 3u);
+			CHECK(dCap.effectiveCount == 3u);
+			CHECK(!dCap.vramClamped);
+			CHECK(dCap.contextCapClamped);
+
+			const auto dVram = VulkanPolicy::ResolveEffectiveFrameCount(4u, 1u, 5u);
+			CHECK(dVram.effectiveCount == 1u);
+			CHECK(dVram.vramClamped);
+			CHECK(!dVram.contextCapClamped);
+
+			const auto dBoth = VulkanPolicy::ResolveEffectiveFrameCount(5u, 2u, 3u);
+			CHECK(dBoth.effectiveCount == 2u);
+			CHECK(dBoth.vramClamped);
+			CHECK(!dBoth.contextCapClamped);
+
+			const auto dNone = VulkanPolicy::ResolveEffectiveFrameCount(5u, 5u, 5u);
+			CHECK(dNone.effectiveCount == 5u);
+			CHECK(!dNone.vramClamped);
+			CHECK(!dNone.contextCapClamped);
+		}
 		CHECK(VulkanPolicy::IntelNativeMaxInterpolatedFrames(16, kNativeXmxModel, 5u, 0u) == 5u);
 		CHECK(VulkanPolicy::IntelNativeMaxInterpolatedFrames(18, kNativeXmxModel, 5u, 1u) == 5u);
 		CHECK(!VulkanPolicy::ShouldPatchMaxInterpolatedFrames(1u));

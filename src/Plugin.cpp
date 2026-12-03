@@ -212,17 +212,26 @@ namespace
 					current.generatedFrames + 1, current.requestedFrames + 1).c_str());
 				if (current.vramBudgetMiB > 0)
 				{
-					Yellow(std::format("VRAM near limit ({} / {} MiB) \xC2\xB7 MFG clamped to 2x",
-						current.vramUsageMiB, current.vramBudgetMiB).c_str());
+					Yellow(std::format("VRAM near limit ({} / {} MiB) \xC2\xB7 MFG clamped to {}x",
+						current.vramUsageMiB, current.vramBudgetMiB, current.generatedFrames + 1).c_str());
 				}
 				else
 				{
-					Yellow("VRAM near limit \xC2\xB7 MFG clamped to 2x");
+					Yellow(std::format("VRAM near limit \xC2\xB7 MFG clamped to {}x",
+						current.generatedFrames + 1).c_str());
 				}
 				api->ItemTooltip(
 					"Local VRAM usage reached the Adaptive VRAM guard threshold (budget - 200 MiB).\n"
-					"Multi-Frame Generation is temporarily clamped to 2x to prevent VRAM swap stutter.\n"
+					"Multi-Frame Generation is temporarily stepped down to prevent VRAM swap stutter.\n"
 					"Turn off 'Adaptive VRAM guard' below or reduce VRAM usage to restore the full multiplier.");
+			}
+			else if (current.requestedFrames > current.generatedFrames)
+			{
+				Yellow(std::format("Generating {}x (context cap, requested {}x)",
+					current.generatedFrames + 1, current.requestedFrames + 1).c_str());
+				api->ItemTooltip(
+					"The active XeFG context was initialized with a lower max-frame cap (e.g. via XEFG_INTEL_NATIVE_MAX_FRAMES).\n"
+					"Extra requested frames duplicate the real frame.");
 			}
 			else
 			{

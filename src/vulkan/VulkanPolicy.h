@@ -2484,9 +2484,9 @@ namespace VulkanPolicy
 		return useWmma && bridgeWantsSharedTextures;
 	}
 
-	// Intel native XMX (models 15/17) uses Intel CM/XMX kernels validated up to the SDK's native 3-frame (4x) cap.
-	// Defaulting Intel native XMX to 3 (without patching XefgSettings::maxFrames to 5) avoids potential out-of-range
-	// internal allocation/indexing on frame 1 while allowing 1..5 via XEFG_INTEL_NATIVE_MAX_FRAMES for A/B testing.
+	// Intel native XMX (models 15/17) runs cleanly up to maxInterpolatedFrames = 5 (6x) once
+	// COMPUTE-queue calls are routed through IntelDirectBridge (verified on Arc A770 + AC Odyssey).
+	// Default to defaultMaxFrames (5 = 6x) while still allowing 1..5 via XEFG_INTEL_NATIVE_MAX_FRAMES.
 	constexpr uint32_t IntelNativeMaxInterpolatedFrames(
 		int32_t model, int32_t nativeXmxModel, uint32_t defaultMaxFrames, uint32_t envOverride) noexcept
 	{
@@ -2494,7 +2494,26 @@ namespace VulkanPolicy
 			return defaultMaxFrames;
 		if (envOverride > 0u)
 			return std::clamp(envOverride, 1u, defaultMaxFrames);
-		return defaultMaxFrames < 3u ? defaultMaxFrames : 3u;
+		return defaultMaxFrames;
+	}
+
+	// Separates Adaptive VRAM guard clamping from static context max-frame clamping so the UI
+	// never reports a context/env cap (e.g. XEFG_INTEL_NATIVE_MAX_FRAMES=3) as a VRAM-limit warning.
+	struct EffectiveFrameCountDecision
+	{
+		uint32_t effectiveCount = 0u;
+		bool vramClamped = false;
+		bool contextCapClamped = false;
+	};
+
+	constexpr EffectiveFrameCountDecision ResolveEffectiveFrameCount(
+		uint32_t requestedCount, uint32_t vramEffectiveCount, uint32_t contextMaxFrames) noexcept
+	{
+		const uint32_t vramCount = vramEffectiveCount < requestedCount ? vramEffectiveCount : requestedCount;
+		const uint32_t effective = vramCount < contextMaxFrames ? vramCount : contextMaxFrames;
+		const bool vramClamped = vramCount < requestedCount;
+		const bool contextCapClamped = !vramClamped && (effective < requestedCount);
+		return { effective, vramClamped, contextCapClamped };
 	}
 
 	// libxess_fg.dll's XefgSettings::maxFrames override is only needed when requesting >3 interpolated frames.
