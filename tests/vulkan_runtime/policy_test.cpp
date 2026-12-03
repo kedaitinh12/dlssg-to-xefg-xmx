@@ -4,6 +4,8 @@
 // (xess/ngx_provider_policy.h and xess/standalone_policy.h) and from the formats' registry values, not computed from the
 // header's code.
 #include "vulkan/VulkanPolicy.h"
+#include "HwSpin.h"
+#include "ShutdownAdmission.h"
 #include "CadenceDiagnostics.h"
 
 #include <cmath>
@@ -2066,6 +2068,44 @@ int main()
 		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, false, true, false, true) == NB::None);
 		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, true, false) == NB::None);
 		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna2, true, true, 0x6Au, true, true, false, false) == NB::None);
+		CHECK(VulkanPolicy::IsNativeLinAlgWaveMmaFlags(0x1u));
+		CHECK(!VulkanPolicy::IsNativeLinAlgWaveMmaFlags(0x0u));
+		CHECK(!VulkanPolicy::IsNativeLinAlgWaveMmaFlags(0x3u)); // emulated inputs
+		CHECK(!VulkanPolicy::IsNativeLinAlgWaveMmaFlags(0x5u)); // emulated outputs
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, false, false, 0x6Au, true, true, false, false, false) == NB::None);
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, false, false, 0x6Au, true, true, false, true, false) == NB::None);
+
+		// v17r21: HwSpin geometric nap + ShutdownAdmission lock-free close/drain
+		CHECK(HwSpin::CalcGeometricNapNs(0ull, HwSpin::kMaxMwaitxNapNs) == 0ull);
+		CHECK(HwSpin::CalcGeometricNapNs(20'000ull, HwSpin::kMaxMwaitxNapNs) == 0ull);
+		CHECK(HwSpin::CalcGeometricNapNs(60'000ull, HwSpin::kMaxMwaitxNapNs) == 30'000ull);
+		CHECK(HwSpin::CalcGeometricNapNs(500'000ull, HwSpin::kMaxMwaitxNapNs) == HwSpin::kMaxMwaitxNapNs);
+		CHECK(HwSpin::CalcGeometricNapNs(500'000ull, HwSpin::kMaxTpauseNapNs) == HwSpin::kMaxTpauseNapNs);
+		{
+			ShutdownAdmission adm;
+			CHECK(adm.IsClosed());
+			CHECK(adm.IsDrained());
+			CHECK(!adm.TryEnter());
+			CHECK(adm.Open());
+			CHECK(!adm.IsClosed());
+			CHECK(!adm.Open()); // cannot re-open while already open
+			{
+				ShutdownAdmission::Guard g1(adm);
+				ShutdownAdmission::Guard g2(adm);
+				CHECK(static_cast<bool>(g1));
+				CHECK(static_cast<bool>(g2));
+				CHECK(adm.ActiveCount() == 2u);
+				adm.Close();
+				CHECK(adm.IsClosed());
+				CHECK(!adm.IsDrained());
+				CHECK(!adm.TryEnter());
+				CHECK(!adm.Open()); // cannot re-open until fully drained
+			}
+			CHECK(adm.IsDrained());
+			CHECK(adm.ActiveCount() == 0u);
+			CHECK(adm.WaitDrained(10u));
+			CHECK(adm.Open()); // re-open allowed after full drain
+		}
 
 		// v17r15: Live A/B hotkey & target parsing
 		CHECK(VulkanPolicy::ParseVirtualKeyCode(L"") == 0u);
@@ -2115,6 +2155,56 @@ int main()
 		CHECK(VulkanPolicy::GetUpSkipCacheEnabled());
 		VulkanPolicy::SetUpSkipCacheEnabled(false);
 		CHECK(!VulkanPolicy::GetUpSkipCacheEnabled());
+	}
+
+	// v17r18: BenchRegressionMonitor (skip 60-batch warmup, 300-batch baseline, >20% trigger, gen_frames/context reset, rate limit)
+	{
+		VulkanPolicy::BenchRegressionMonitor mon{};
+		// 1. First 60-batch window must be ignored even if slow (e.g. NTE 1.660 ms)
+		CHECK(!mon.Observe(60u, 1u, 1.660).shouldLog);
+		CHECK(mon.activeGenFrames == 0u);
+		CHECK(mon.bestAvgMs == 0.0);
+
+		// 2. First full 300-batch window sets baseline (NTE 1.421 ms)
+		CHECK(!mon.Observe(300u, 1u, 1.421).shouldLog);
+		CHECK(mon.activeGenFrames == 1u);
+		CHECK(mon.bestAvgMs == 1.421);
+
+		// 3. +15.9% slowdown (1.647 ms) stays below >20% threshold
+		CHECK(!mon.Observe(300u, 1u, 1.647).shouldLog);
+
+		// 4. +31.1% slowdown (1.863 ms) triggers regression snapshot once
+		const auto d1 = mon.Observe(300u, 1u, 1.863);
+		CHECK(d1.shouldLog);
+		CHECK(d1.bestAvgMs == 1.421);
+		CHECK(d1.ratio > 1.30 && d1.ratio < 1.32);
+
+		// 5. Subsequent flat slow windows do not spam
+		CHECK(!mon.Observe(300u, 1u, 1.866).shouldLog);
+		CHECK(!mon.Observe(300u, 1u, 1.848).shouldLog);
+		CHECK(!mon.Observe(300u, 1u, 2.000).shouldLog);
+
+		// 6. Further >=15% worsening re-arms once (up to cap=2)
+		const auto d2 = mon.Observe(300u, 1u, 2.200);
+		CHECK(d2.shouldLog);
+		CHECK(!mon.Observe(300u, 1u, 3.000).shouldLog); // cap=2 reached
+
+		// 7. Live 2x -> 3x switch (gen_frames 1 -> 2) resets baseline with zero false trigger
+		CHECK(!mon.Observe(300u, 2u, 2.097).shouldLog);
+		CHECK(mon.activeGenFrames == 2u);
+		CHECK(mon.bestAvgMs == 2.097);
+		CHECK(mon.logsEmitted == 0u);
+		CHECK(!mon.Observe(300u, 2u, 2.095).shouldLog);
+		CHECK(mon.bestAvgMs == 2.095);
+
+		// 8. Explicit Reset() (context/resolution/format recreation) clears all state
+		mon.Reset();
+		CHECK(mon.activeGenFrames == 0u);
+		CHECK(mon.bestAvgMs == 0.0);
+		CHECK(mon.logsEmitted == 0u);
+		CHECK(!mon.Observe(60u, 2u, 2.620).shouldLog);
+		CHECK(!mon.Observe(300u, 2u, 2.135).shouldLog);
+		CHECK(mon.Observe(300u, 2u, 2.600).shouldLog);
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

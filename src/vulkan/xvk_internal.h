@@ -313,6 +313,8 @@ private:
     D3D12_HEAP_FLAGS heapFlags_;
     Heap* heap_ = nullptr;             // placed: referenced heap
     VkDeviceMemory ownMemory_ = VK_NULL_HANDLE;
+    uint64_t ownMemoryBytes_ = 0;
+    uint8_t ownMemoryBucket_ = 0;
     VkBuffer buffer_ = VK_NULL_HANDLE;
     VkImage image_ = VK_NULL_HANDLE;
     bool ownsImage_ = true;
@@ -322,7 +324,7 @@ private:
     uint8_t* mapped_ = nullptr;
     std::mutex viewMutex_;
     std::map<std::array<uint32_t, 8>, VkImageView> views_;
-    struct Shadow { VkImage image{}; VkDeviceMemory memory{}; VkImageView view{}; uint64_t handle{}, generation{}; bool initialized{}; };
+    struct Shadow { VkImage image{}; VkDeviceMemory memory{}; uint64_t memoryBytes{}; uint8_t memoryBucket{}; VkImageView view{}; uint64_t handle{}, generation{}; bool initialized{}; };
     std::map<std::pair<uint64_t, uint64_t>, Shadow> shadows_;
     std::map<std::pair<VkImageView, bool>, uint64_t> cudaHandles_;
     std::atomic<uint64_t> writeGeneration_{1};
@@ -344,6 +346,8 @@ public:
 private:
     D3D12_HEAP_DESC desc_;
     VkDeviceMemory memory_ = VK_NULL_HANDLE;
+    uint64_t memoryBytes_ = 0;
+    uint8_t memoryBucket_ = 0;
     uint32_t memoryType_ = 0;
     uint8_t* mapped_ = nullptr;
 };
@@ -721,6 +725,7 @@ public:
     uint32_t queueFamily() const { return queueFamily_; }
     const VkPhysicalDeviceProperties& properties() const { return properties_; }
     bool FindMemoryType(uint32_t bits, D3D12_HEAP_TYPE heap, uint32_t& type) const;
+    bool IsDeviceLocalMemoryType(uint32_t type) const noexcept { return type < memory_.memoryTypeCount && (memory_.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0; }
     D3D12_GPU_VIRTUAL_ADDRESS AllocateVa(uint64_t size, Resource* resource);
     void FreeVa(D3D12_GPU_VIRTUAL_ADDRESS va);
     Resource* ResolveVa(D3D12_GPU_VIRTUAL_ADDRESS va, uint64_t& offset);
@@ -740,6 +745,7 @@ public:
     // vkprov.1 (DeviceDesc::recorded): the command buffer lists record into while a recording is open (null
     // otherwise), and the recording's bounds (xvk.h BeginRecording / EndRecording).
     bool recorded() const { return recorded_; }
+    bool MemoryPriorityEnabled() const noexcept { return memoryPriority_; }
     std::unique_lock<std::recursive_mutex> LockRecording()
     {
         return recorded_ ? std::unique_lock<std::recursive_mutex>(recordMutex_)
@@ -851,6 +857,7 @@ private:
     // vkprov.1: recorded mode. One queue-less slot carries the progress timeline; each ended recording is an epoch
     // whose event, set by the GPU at the end of the caller's command buffer, moves the timeline to its value.
     bool recorded_ = false;
+    bool memoryPriority_ = false;
     bool queueHasGraphics_ = true;
     std::recursive_mutex recordMutex_;
     VkCommandBuffer recording_ = VK_NULL_HANDLE;

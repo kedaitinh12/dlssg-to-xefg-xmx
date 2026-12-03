@@ -516,6 +516,7 @@ struct LayerReplayEntry
 // epoch are unchanged, mirroring CUDA Graph parameter-update replay (avoiding ~100 NvAPI descriptor lookups per frame).
 struct PersistentHeapCache
 {
+    ID3D12DescriptorHeap* rawHeap{};
     ID3D12DescriptorHeap* heap{};
     uint64_t epoch{};
     UINT64 heapGpuStart{};
@@ -524,12 +525,13 @@ struct PersistentHeapCache
     std::array<DescCacheEntry, kDescCacheSlots> descCache{};
     std::array<LayerReplayEntry, std::size(kLayers)> layerCache{};
 
-    void BindHeap(ID3D12DescriptorHeap* nextHeap, UINT64 gpuStart, SIZE_T cpuStart, UINT numDescriptors) noexcept
+    void BindHeap(ID3D12DescriptorHeap* nextRawHeap, ID3D12DescriptorHeap* nextHeap, UINT64 gpuStart, SIZE_T cpuStart, UINT numDescriptors) noexcept
     {
         const uint64_t curEpoch = gCacheEpoch.load(std::memory_order_acquire);
         if (heap != nextHeap || epoch != curEpoch ||
             heapGpuStart != gpuStart || heapCpuStart != cpuStart || heapNumDescriptors != numDescriptors)
         {
+            rawHeap = nextRawHeap;
             heap = nextHeap;
             epoch = curEpoch;
             heapGpuStart = gpuStart;
@@ -537,6 +539,10 @@ struct PersistentHeapCache
             heapNumDescriptors = numDescriptors;
             descCache = {};
             layerCache = {};
+        }
+        else if (rawHeap != nextRawHeap)
+        {
+            rawHeap = nextRawHeap;
         }
     }
 };
@@ -639,25 +645,49 @@ void STDMETHODCALLTYPE HookSetDescriptorHeaps(ID3D12GraphicsCommandList* self, U
         auto& r = Track(self);
         r.heap = nullptr;
         r.heapNumDescriptors = 0;
+        ID3D12DescriptorHeap* rawCbvHeap = nullptr;
         if (heaps)
         {
             const uint64_t curEpoch = gCacheEpoch.load(std::memory_order_acquire);
             for (UINT i = 0; i < count && i < 2; ++i)
             {
-                ID3D12DescriptorHeap* candidate = heaps[i];
-                if (!candidate) continue;
-                // Fast-path: a D3D12 descriptor heap's type, flags, start handles, and size are immutable for its lifetime.
+                ID3D12DescriptorHeap* rawCandidate = heaps[i];
+                if (!rawCandidate) continue;
+                // Fast-path: match raw pointer (wrapped or native) before NativeHeap() to avoid per-frame COM QueryInterface.
+                if (rawCandidate == tHeapCache.rawHeap && tHeapCache.heap && tHeapCache.epoch == curEpoch && tHeapCache.heapNumDescriptors != 0)
+                {
+                    rawCbvHeap = rawCandidate;
+                    r.heap = tHeapCache.heap;
+                    r.heapGpuStart.ptr = tHeapCache.heapGpuStart;
+                    r.heapCpuStart.ptr = tHeapCache.heapCpuStart;
+                    r.heapNumDescriptors = tHeapCache.heapNumDescriptors;
+                    break;
+                }
+                const D3D12_DESCRIPTOR_HEAP_DESC rawDesc = rawCandidate->GetDesc();
+                if (rawDesc.Type != D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
+                    continue;
+                // cudawrap.1: ReShade (with add-ons like RenoDX) or Special K may wrap ID3D12DescriptorHeap.
+                // Unwrap to the native runtime heap on cache miss so CUDA tensor-core dispatch stays active.
+                ID3D12DescriptorHeap* candidate = rawCandidate;
+                ComPtr<ID3D12DescriptorHeap> unwrappedHeap;
+                if (ID3D12DescriptorHeap* nh = NativeHeap(rawCandidate))
+                {
+                    unwrappedHeap.Attach(nh);
+                    candidate = unwrappedHeap.Get();
+                }
                 if (candidate == tHeapCache.heap && tHeapCache.epoch == curEpoch && tHeapCache.heapNumDescriptors != 0)
                 {
+                    rawCbvHeap = rawCandidate;
                     r.heap = candidate;
                     r.heapGpuStart.ptr = tHeapCache.heapGpuStart;
                     r.heapCpuStart.ptr = tHeapCache.heapCpuStart;
                     r.heapNumDescriptors = tHeapCache.heapNumDescriptors;
-                    continue;
+                    break;
                 }
-                const D3D12_DESCRIPTOR_HEAP_DESC desc = candidate->GetDesc();
+                const D3D12_DESCRIPTOR_HEAP_DESC desc = (candidate == rawCandidate) ? rawDesc : candidate->GetDesc();
                 if (desc.Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
                 {
+                    rawCbvHeap = rawCandidate;
                     r.heap = candidate;
                     if (desc.Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE)
                     {
@@ -665,10 +695,11 @@ void STDMETHODCALLTYPE HookSetDescriptorHeaps(ID3D12GraphicsCommandList* self, U
                         r.heapCpuStart = candidate->GetCPUDescriptorHandleForHeapStart();
                         r.heapNumDescriptors = desc.NumDescriptors;
                     }
+                    break;
                 }
             }
         }
-        if (r.heap) tHeapCache.BindHeap(r.heap, r.heapGpuStart.ptr, r.heapCpuStart.ptr, r.heapNumDescriptors);
+        if (r.heap) tHeapCache.BindHeap(rawCbvHeap, r.heap, r.heapGpuStart.ptr, r.heapCpuStart.ptr, r.heapNumDescriptors);
     }
     ListOriginal<SetDescriptorHeapsFn>(self, kSetDescriptorHeaps)(self, count, heaps);
 }
@@ -1787,6 +1818,17 @@ bool SupportedArchitecture(int major, int minor, const std::string& name) noexce
     constexpr std::string_view t4 = " T4";
     return name.find("RTX") != std::string::npos
         || (name.size() >= t4.size() && name.compare(name.size() - t4.size(), t4.size(), t4) == 0);
+}
+
+ID3D12DescriptorHeap* NativeHeap(ID3D12DescriptorHeap* heap) noexcept
+{
+    try
+    {
+        ComPtr<ID3D12DescriptorHeap> native;
+        if (!heap || !single_overlay::native::Unwrap(heap, native) || !native) return nullptr;
+        return native.Detach();
+    }
+    catch (...) { return nullptr; }
 }
 
 std::span<const LayerInfo> Layers() noexcept { return kLayerInfos; }

@@ -195,6 +195,7 @@ namespace AsyncFrameTimer
 			{
 				if (st.outPath.empty())
 					st.outPath = Detail::DefaultOutputPath();
+				st.headerWritten = false;
 				st.stopRequested.store(false, std::memory_order_release);
 				if (!st.worker.joinable())
 				{

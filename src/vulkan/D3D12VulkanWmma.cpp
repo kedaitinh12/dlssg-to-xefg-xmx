@@ -1,9 +1,11 @@
 // D3D12 -> Vulkan VK_KHR_cooperative_matrix (hardware WMMA INT8) bridge for AMD RDNA 4 / RDNA 3.
 // See D3D12VulkanWmma.h for the architecture overview.
 #include "../D3D12VulkanWmma.h"
+#include <dxgi1_4.h>
 
 #include "../FrameGenerator.h"
 #include "../Log.h"
+#include "../ShutdownAdmission.h"
 #include "../Plugin.h"
 #include "../MfgPort/Cuda/cuda_layers.h"
 #include "../MfgPort/Cuda/cuda_route.h"
@@ -22,6 +24,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <format>
 #include <fstream>
@@ -244,6 +247,8 @@ struct SharedImport
 	VkFormat format = VK_FORMAT_UNDEFINED;
 	uint32_t width = 0;
 	uint32_t height = 0;
+	uint64_t allocBytes = 0;
+	bool deviceLocal = false;
 	bool isOutput = false;
 	bool zeroCopy = false;
 	bool evicted = false;
@@ -424,6 +429,8 @@ struct Bridge
 	std::atomic<uint64_t> appendSameCmdList{ 0 };
 	std::atomic<uint64_t> appendSeparateCmdList{ 0 };
 	bool globalPriorityHigh = false;
+	bool hasMemoryPriority = false;
+	std::string lastFaultStage;
 
 #define BRIDGE_FIELD(name) PFN_##name name = nullptr;
 	BRIDGE_VK_DEV_FNS(BRIDGE_FIELD)
@@ -436,6 +443,7 @@ struct Bridge
 	xefgd_handle_t xefgContext = nullptr;
 	ContextSettings contextSettings{};
 	std::atomic<bool> contextReady{ false };
+	ShutdownAdmission hookAdmission;
 	std::atomic<bool> initInFlight{ false };
 	std::atomic<bool> resetRequested{ false };
 	bool contextFailed = false;
@@ -506,6 +514,9 @@ struct Bridge
 	std::atomic<uint64_t> benchCapacitySamples{ 0 };
 	std::atomic<uint64_t> benchResourceWaitUs{ 0 };
 	std::atomic<uint64_t> benchResourceSamples{ 0 };
+	std::atomic<bool> vramLoggedFirstWindow{ false };
+	std::atomic<uint32_t> latestCadenceBaseUs{ 0u };
+	VulkanPolicy::BenchRegressionMonitor benchRegressionMonitor{};
 	std::atomic<uint64_t> paceTimeouts{ 0 };
 	std::atomic<bool> lastSkipCpuPaceWait{ false };
 	std::atomic<uint32_t> paceWaitActive{ 0 };
@@ -518,6 +529,137 @@ constexpr auto kRecoveryCooldown = std::chrono::seconds(5);
 
 // Kept alive for process lifetime (same policy as VulkanRuntime.cpp: never call into a torn-down GPU driver in CRT exit).
 Bridge& gBridge = *new Bridge;
+
+VramTelemetry QueryVramTelemetryLocked() noexcept
+{
+	VramTelemetry vt{};
+	vt.vkActive = gBridge.active.load(std::memory_order_acquire) && gBridge.physical != VK_NULL_HANDLE;
+	if (vt.vkActive && gBridge.gipa && gBridge.instance)
+	{
+		struct LocalMemBudgetProps
+		{
+			VkStructureType sType;
+			void* pNext;
+			VkDeviceSize heapBudget[VK_MAX_MEMORY_HEAPS];
+			VkDeviceSize heapUsage[VK_MAX_MEMORY_HEAPS];
+		};
+		struct LocalMemProps2
+		{
+			VkStructureType sType;
+			void* pNext;
+			VkPhysicalDeviceMemoryProperties memoryProperties;
+		};
+		using GetMemProps2Fn = void(VKAPI_PTR*)(VkPhysicalDevice, LocalMemProps2*);
+		if (const auto getMemProps2 = reinterpret_cast<GetMemProps2Fn>(
+			    gBridge.gipa(gBridge.instance, "vkGetPhysicalDeviceMemoryProperties2")))
+		{
+			constexpr uint32_t kVkMemoryHeapDeviceLocalBit = 0x00000001u;
+			LocalMemBudgetProps budget{};
+			budget.sType = static_cast<VkStructureType>(1000237000); // VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT
+			LocalMemProps2 props2{};
+			props2.sType = static_cast<VkStructureType>(1000059006); // VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2
+			props2.pNext = &budget;
+			getMemProps2(gBridge.physical, &props2);
+			const auto& mp = props2.memoryProperties;
+			for (uint32_t h = 0; h < mp.memoryHeapCount && h < VK_MAX_MEMORY_HEAPS; ++h)
+			{
+				if (budget.heapBudget[h] > 0 || budget.heapUsage[h] > 0)
+					vt.vkBudgetExt = true;
+				if ((mp.memoryHeaps[h].flags & kVkMemoryHeapDeviceLocalBit) != 0)
+				{
+					vt.vkLocalUsageBytes += budget.heapUsage[h];
+					vt.vkLocalBudgetBytes += budget.heapBudget[h];
+				}
+				else
+				{
+					vt.vkNonLocalUsageBytes += budget.heapUsage[h];
+					vt.vkNonLocalBudgetBytes += budget.heapBudget[h];
+				}
+			}
+		}
+	}
+
+	for (const auto& kv : gBridge.imports)
+	{
+		if (!kv.second) continue;
+		if (kv.second->deviceLocal)
+			vt.importedLocalBytes += kv.second->allocBytes;
+		else
+			vt.importedNonLocalBytes += kv.second->allocBytes;
+	}
+
+	const auto xs = xvk::QueryAllocStats();
+	vt.xvkLocalBytes = xs.deviceLocalBytes;
+	vt.xvkNonLocalBytes = xs.nonLocalBytes;
+	vt.xvkStagingBytes = xs.stagingBytes;
+	return vt;
+}
+
+void LogVramSnapshotWithTelemetry(
+	ID3D12Device* d3dDevice,
+	const char* stage,
+	const VramTelemetry& vt,
+	uint32_t regGenFrames = 0u,
+	double regBatchAvgMs = 0.0,
+	double regBestAvgMs = 0.0) noexcept
+{
+	double dxgiLocalUsageMib = 0.0, dxgiLocalBudgetMib = 0.0;
+	double dxgiNonLocalUsageMib = 0.0, dxgiNonLocalBudgetMib = 0.0;
+	bool dxgiOk = false;
+
+	if (d3dDevice)
+	{
+		const LUID luid = d3dDevice->GetAdapterLuid();
+		ComPtr<IDXGIFactory4> factory4;
+		if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory4))) && factory4)
+		{
+			ComPtr<IDXGIAdapter3> adapter3;
+			if (SUCCEEDED(factory4->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter3))) && adapter3)
+			{
+				DXGI_QUERY_VIDEO_MEMORY_INFO localInfo{}, nonLocalInfo{};
+				if (SUCCEEDED(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &localInfo)))
+				{
+					dxgiLocalUsageMib = static_cast<double>(localInfo.CurrentUsage) / (1024.0 * 1024.0);
+					dxgiLocalBudgetMib = static_cast<double>(localInfo.Budget) / (1024.0 * 1024.0);
+					dxgiOk = true;
+				}
+				if (SUCCEEDED(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &nonLocalInfo)))
+				{
+					dxgiNonLocalUsageMib = static_cast<double>(nonLocalInfo.CurrentUsage) / (1024.0 * 1024.0);
+					dxgiNonLocalBudgetMib = static_cast<double>(nonLocalInfo.Budget) / (1024.0 * 1024.0);
+				}
+			}
+		}
+	}
+
+	constexpr double kMib = 1024.0 * 1024.0;
+	const uint32_t baseUs = gBridge.latestCadenceBaseUs.load(std::memory_order_acquire);
+	const double baseMs = baseUs > 0u ? (static_cast<double>(baseUs) * 0.001) : -1.0;
+	std::string regSuffix;
+	if (regGenFrames > 0u && regBatchAvgMs > 0.0 && regBestAvgMs > 0.0)
+	{
+		regSuffix = std::format(",\"gen_frames\":{},\"batch_avg_ms\":{:.3f},\"best_batch_avg_ms\":{:.3f}",
+			regGenFrames, regBatchAvgMs, regBestAvgMs);
+	}
+	Log::Info(
+		"vram_snapshot \"stage\":\"{}\",\"base_ms\":{:.3f},\"dxgi_ok\":{},\"dxgi_local_mib\":{:.1f},\"dxgi_local_budget_mib\":{:.1f},"
+		"\"dxgi_nonlocal_mib\":{:.1f},\"dxgi_nonlocal_budget_mib\":{:.1f},"
+		"\"vk_budget_ext\":{},\"vk_local_mib\":{:.1f},\"vk_local_budget_mib\":{:.1f},\"vk_nonlocal_mib\":{:.1f},"
+		"\"vk_import_local_mib\":{:.1f},\"vk_import_nonlocal_mib\":{:.1f},"
+		"\"vk_xvk_local_mib\":{:.1f},\"vk_xvk_nonlocal_mib\":{:.1f},\"vk_staging_mib\":{:.1f}{}",
+		stage ? stage : "unknown", baseMs, dxgiOk ? "true" : "false",
+		dxgiLocalUsageMib, dxgiLocalBudgetMib, dxgiNonLocalUsageMib, dxgiNonLocalBudgetMib,
+		vt.vkBudgetExt ? "true" : "false",
+		static_cast<double>(vt.vkLocalUsageBytes) / kMib,
+		static_cast<double>(vt.vkLocalBudgetBytes) / kMib,
+		static_cast<double>(vt.vkNonLocalUsageBytes) / kMib,
+		static_cast<double>(vt.importedLocalBytes) / kMib,
+		static_cast<double>(vt.importedNonLocalBytes) / kMib,
+		static_cast<double>(vt.xvkLocalBytes) / kMib,
+		static_cast<double>(vt.xvkNonLocalBytes) / kMib,
+		static_cast<double>(vt.xvkStagingBytes) / kMib,
+		regSuffix);
+}
 
 // ---- ID3D12CommandQueue::ExecuteCommandLists vtable hook ----------------------------------------------
 using ExecuteCommandListsFn = void (STDMETHODCALLTYPE*)(ID3D12CommandQueue*, UINT, ID3D12CommandList* const*);
@@ -607,6 +749,12 @@ void STDMETHODCALLTYPE HookExecuteCommandLists(
 	}
 
 	if (gBridge.pendingCount.load(std::memory_order_acquire) == 0 || !numCommandLists || !ppCommandLists)
+	{
+		orig(self, numCommandLists, ppCommandLists);
+		return;
+	}
+	ShutdownAdmission::Guard hookGuard(gBridge.hookAdmission);
+	if (!hookGuard)
 	{
 		orig(self, numCommandLists, ppCommandLists);
 		return;
@@ -945,8 +1093,14 @@ void ResetPostCopyRing(PostCopyRing& ring) noexcept
 
 void MarkBridgeFaultLocked(const char* stage, int vkResult) noexcept
 {
+	gBridge.lastFaultStage = stage ? stage : "unknown";
+	Log::Warn("vk_bridge_fault \"stage\":\"{}\",\"result\":{},\"device_lost\":{},\"recovery_attempt\":{}",
+		gBridge.lastFaultStage, vkResult,
+		(vkResult == static_cast<int>(VK_ERROR_DEVICE_LOST)) ? "true" : "false",
+		gBridge.recoveryAttempts + 1u);
 	gBridge.active.store(false, std::memory_order_release);
 	gBridge.contextReady.store(false, std::memory_order_release);
+	gBridge.hookAdmission.Close();
 	gBridge.cleanFallbackFrames.store(0u, std::memory_order_release);
 	gBridge.lastFaultAt = std::chrono::steady_clock::now();
 
@@ -1191,7 +1345,7 @@ std::shared_ptr<SharedImport> GetOrImportLocked(Bridge& b, ID3D12Resource* d3dRe
 		return nullptr;
 	}
 
-	VkMemoryDedicatedAllocateInfo dedInfo{ VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO };
+	VkMemoryDedicatedAllocateInfo dedInfo{ VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, nullptr };
 	dedInfo.image = imp.vkImage;
 
 	VkImportMemoryWin32HandleInfoKHR importInfo{ VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR, &dedInfo };
@@ -1210,6 +1364,21 @@ std::shared_ptr<SharedImport> GetOrImportLocked(Bridge& b, ID3D12Resource* d3dRe
 	{
 		DestroyImport(b, imp);
 		return nullptr;
+	}
+	imp.allocBytes = memReq.size;
+	imp.deviceLocal = (memType < b.memProps.memoryTypeCount) &&
+	                  ((b.memProps.memoryTypes[memType].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0);
+
+	// Keep shared bridge textures resident in VRAM under WDDM memory pressure (NTE Context 1 eviction guard).
+	if (b.d3dDevice && d3dRes)
+	{
+		ComPtr<ID3D12Device1> dev1;
+		if (SUCCEEDED(b.d3dDevice.As(&dev1)) && dev1)
+		{
+			ID3D12Pageable* pageable = d3dRes;
+			const D3D12_RESIDENCY_PRIORITY prio = D3D12_RESIDENCY_PRIORITY_HIGH;
+			(void)dev1->SetResidencyPriority(1u, &pageable, &prio);
+		}
 	}
 
 	// Zero-copy: wrap the imported D3D12 shared VkImage directly as an xvk ID3D12Resource so XeFG
@@ -1629,6 +1798,7 @@ bool RecordVulkanBatchLocked(PendingBatch& batch) noexcept
 					gBridge.gpuBenchActiveStride = sampleStride;
 					gBridge.gpuBenchWindow.Reset();
 					gBridge.d3d12BridgeBenchWindow.Reset();
+					gBridge.benchRegressionMonitor.Reset();
 				}
 				const float batchMs = VulkanPolicy::ComputeGpuTimestampMs(
 					ts[0], ts[1], gBridge.timestampValidBits, gBridge.timestampPeriodNs);
@@ -1643,6 +1813,19 @@ bool RecordVulkanBatchLocked(PendingBatch& batch) noexcept
 						"\"batch_max_ms\":{:.3f},\"amortized_per_gen_frame_ms\":{:.3f}",
 						VulkanPolicy::BatchStrideTag(sampleStride), rep.batches, rep.genFrames, rep.batchAvgMs, rep.batchP50Ms, rep.batchP95Ms,
 						rep.batchMinMs, rep.batchMaxMs, rep.perGenFrameAvgMs);
+					if (!gBridge.vramLoggedFirstWindow.exchange(true, std::memory_order_acq_rel))
+					{
+						const auto vt = QueryVramTelemetryLocked();
+						LogVramSnapshotWithTelemetry(gBridge.d3dDevice.Get(), "first_bench_window", vt);
+					}
+					const auto regDec = gBridge.benchRegressionMonitor.Observe(rep.batches, rep.genFrames, rep.batchAvgMs);
+					if (regDec.shouldLog)
+					{
+						const auto vt = QueryVramTelemetryLocked();
+						LogVramSnapshotWithTelemetry(
+							gBridge.d3dDevice.Get(), "bench_regression", vt,
+							rep.genFrames, rep.batchAvgMs, regDec.bestAvgMs);
+					}
 				}
 			}
 		}
@@ -1997,8 +2180,11 @@ void SubmitBatchOnQueue(ID3D12CommandQueue* queue, ExecuteCommandListsFn origExe
 					ring.doneFence[slot], ring.slotSignalPending[slot], 500u);
 				const uint64_t postWaitUs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
 					std::chrono::steady_clock::now() - postWaitStart).count());
-				gBridge.benchCapacityWaitUs.fetch_add(postWaitUs, std::memory_order_relaxed);
-				gBridge.benchCapacitySamples.fetch_add(1u, std::memory_order_relaxed);
+				if (gBridge.gpuBenchPool)
+				{
+					gBridge.benchCapacityWaitUs.fetch_add(postWaitUs, std::memory_order_relaxed);
+					gBridge.benchCapacitySamples.fetch_add(1u, std::memory_order_relaxed);
+				}
 				bool slotParked = false;
 				if (!slotReady)
 				{
@@ -2377,6 +2563,9 @@ bool TeardownVulkanLocked() noexcept
 {
 	gBridge.contextReady.store(false, std::memory_order_release);
 	gBridge.active.store(false, std::memory_order_release);
+	gBridge.hookAdmission.Close();
+	if (!Log::IsProcessShuttingDown())
+		gBridge.hookAdmission.WaitDrained(250u);
 
 	// Wait (bounded) for any ScheduleBatch thread currently inside outside-mutex vkWaitSemaphores
 	// before destroying gBridge.sharedSemaphore or gBridge.device.
@@ -2734,6 +2923,7 @@ bool InstallLocked(ID3D12Device* d3dDevice, std::string& reason) noexcept
 	}
 
 	const bool hasPipeExecExt = HasExtension(exts, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
+	const bool hasMemPrioExt = HasExtension(exts, "VK_EXT_memory_priority");
 	// Opt-in only: RDNA 4 Windows A/B tests showed no measurable gain from HIGH over default priority.
 	const bool allowHighPrio = VulkanPolicy::IsOnWord(EnvString(L"XEFG_D3D12_VULKAN_WMMA_HIGH_PRIORITY"));
 	const char* globalPriorityExtName = nullptr;
@@ -2746,11 +2936,14 @@ bool InstallLocked(ID3D12Device* d3dDevice, std::string& reason) noexcept
 	}
 
 	// Query supported features so we only enable features the driver actually advertises.
+	struct LocalMemPrioFeats { VkStructureType sType; void* pNext; VkBool32 memoryPriority; };
+	LocalMemPrioFeats memPrioFeats{ static_cast<VkStructureType>(1000238000), nullptr, VK_FALSE };
 	VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR pipeExecFeats{
-		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR };
+		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR,
+		hasMemPrioExt ? &memPrioFeats : nullptr };
 	VkPhysicalDeviceCooperativeMatrixFeaturesKHR coopFeats{
 		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR,
-		hasPipeExecExt ? &pipeExecFeats : nullptr };
+		hasPipeExecExt ? static_cast<void*>(&pipeExecFeats) : (hasMemPrioExt ? static_cast<void*>(&memPrioFeats) : nullptr) };
 	VkPhysicalDeviceVulkan13Features vk13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &coopFeats };
 	VkPhysicalDeviceVulkan12Features vk12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &vk13 };
 	VkPhysicalDeviceVulkan11Features vk11{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &vk12 };
@@ -2820,15 +3013,18 @@ bool InstallLocked(ID3D12Device* d3dDevice, std::string& reason) noexcept
 	}
 
 	const bool enablePipeExecProps = hasPipeExecExt && (pipeExecFeats.pipelineExecutableInfo == VK_TRUE);
+	const bool enableMemPrio = hasMemPrioExt && (memPrioFeats.memoryPriority == VK_TRUE);
 
 	// Build minimal enabled feature chain for private VkDevice.
+	LocalMemPrioFeats enableMemPrioFeats{ static_cast<VkStructureType>(1000238000), nullptr, VK_TRUE };
 	VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR enablePipeExec{
-		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR };
+		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR,
+		enableMemPrio ? &enableMemPrioFeats : nullptr };
 	enablePipeExec.pipelineExecutableInfo = VK_TRUE;
 
 	VkPhysicalDeviceCooperativeMatrixFeaturesKHR enableCoop{
 		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR,
-		enablePipeExecProps ? &enablePipeExec : nullptr };
+		enablePipeExecProps ? static_cast<void*>(&enablePipeExec) : (enableMemPrio ? static_cast<void*>(&enableMemPrioFeats) : nullptr) };
 	enableCoop.cooperativeMatrix = VK_TRUE;
 
 	VkPhysicalDeviceVulkan13Features enable13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &enableCoop };
@@ -2863,6 +3059,8 @@ bool InstallLocked(ID3D12Device* d3dDevice, std::string& reason) noexcept
 	};
 	if (enablePipeExecProps)
 		enabledExts.push_back(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
+	if (enableMemPrio)
+		enabledExts.push_back("VK_EXT_memory_priority");
 
 	const float priority = 1.0f;
 	VkDeviceQueueGlobalPriorityCreateInfoKHR globalPrioInfo{
@@ -2900,6 +3098,7 @@ bool InstallLocked(ID3D12Device* d3dDevice, std::string& reason) noexcept
 	if (devRes != VK_SUCCESS || !gBridge.device)
 		return fail("create_device_failed");
 	gBridge.globalPriorityHigh = requestedHighPrio;
+	gBridge.hasMemoryPriority = enableMemPrio;
 	Log::Info("D3D12->Vulkan WMMA bridge: Vulkan compute queue global_priority={}",
 		requestedHighPrio ? "HIGH (opt-in)" : "default");
 
@@ -3054,6 +3253,7 @@ bool InstallLocked(ID3D12Device* d3dDevice, std::string& reason) noexcept
 	xvkDesc.coopMatrixExtensions = true;
 	xvkDesc.coopMatrixSpec = coopSpec;
 	xvkDesc.pipelineExecutableProperties = enablePipeExecProps;
+	xvkDesc.memoryPriority = enableMemPrio;
 
 	if (FAILED(xvk::CreateDevice(xvkDesc, IID_PPV_ARGS(&gBridge.xvkDevice))) || !gBridge.xvkDevice)
 		return fail("xvk_device_failed");
@@ -3138,8 +3338,9 @@ bool InstallLocked(ID3D12Device* d3dDevice, std::string& reason) noexcept
 	}
 	gBridge.active.store(true, std::memory_order_release);
 
-	Log::Info("D3D12->Vulkan WMMA bridge ready (vendor {:#06x}, queue family {}, VK_KHR_cooperative_matrix {}x{}x{} s8->s32, {} hardware WMMA shaders)",
-		matchedVendor, chosenFamily, gBridge.tileM, gBridge.tileN, gBridge.tileK, gBridge.coopLayers);
+	Log::Info("D3D12->Vulkan WMMA bridge ready (vendor {:#06x}, queue family {}, VK_KHR_cooperative_matrix {}x{}x{} s8->s32, {} hardware WMMA shaders, vk_memory_priority={})",
+		matchedVendor, chosenFamily, gBridge.tileM, gBridge.tileN, gBridge.tileK, gBridge.coopLayers,
+		enableMemPrio ? "true" : "false");
 	if (hasAmdShaderCoreProps2)
 		Log::Info("D3D12->Vulkan WMMA bridge AMD core props: activeCUs={}, shaderCoreFeatures={:#x}",
 			amdActiveCUs, amdCoreFeatures);
@@ -3201,6 +3402,9 @@ bool EnsureContext(const ContextSettings& settings) noexcept
 		// Drain in-flight Vulkan work with a bounded timeout so destroying any prior context and
 		// reusing cmdBufs[0] for XeFG::Init weight uploads can never hang indefinitely.
 		gBridge.contextReady.store(false, std::memory_order_release);
+		gBridge.hookAdmission.Close();
+		if (!Log::IsProcessShuttingDown())
+			gBridge.hookAdmission.WaitDrained(250u);
 		if (!DrainVulkanQueueLocked(500'000'000ull))
 		{
 			MarkBridgeFaultLocked("DrainVulkanQueue", static_cast<int>(VK_TIMEOUT));
@@ -3362,8 +3566,11 @@ bool EnsureContext(const ContextSettings& settings) noexcept
 		gBridge.contextSettings = settings;
 		gBridge.contextFailed = false;
 		gBridge.contextFailCount = 0;
+		gBridge.benchRegressionMonitor.Reset();
+		gBridge.vramLoggedFirstWindow.store(false, std::memory_order_release);
 	}
 	xvk::FlushCoopMatrixCache(gBridge.xvkDevice.Get());
+	gBridge.hookAdmission.Open();
 	gBridge.contextReady.store(true, std::memory_order_release);
 	Log::Info("D3D12->Vulkan WMMA bridge context ready ({} ms): {}x{}, format {}, model {}, {}x{}x{} hardware WMMA",
 		elapsedMs(), settings.width, settings.height, static_cast<uint32_t>(settings.format), settings.model,
@@ -3396,12 +3603,17 @@ void WarmupContextAsync(const ContextSettings& settings) noexcept
 void ResetContext() noexcept
 {
 	gBridge.contextReady.store(false, std::memory_order_release);
+	gBridge.hookAdmission.Close();
+	if (!Log::IsProcessShuttingDown())
+		gBridge.hookAdmission.WaitDrained(250u);
+	gBridge.vramLoggedFirstWindow.store(false, std::memory_order_release);
 	if (gBridge.initInFlight.load(std::memory_order_acquire))
 	{
 		gBridge.resetRequested.store(true, std::memory_order_release);
 		return;
 	}
 	std::lock_guard lock(gBridge.mutex);
+	gBridge.benchRegressionMonitor.Reset();
 	if (VulkanPolicy::ShouldResetWmmaFailedState(gBridge.xefgContext != nullptr))
 	{
 		gBridge.contextFailed = false;
@@ -3943,6 +4155,28 @@ void PollReap() noexcept
 	if (!lock.owns_lock())
 		return;
 	ReapRetiredLocked(false);
+}
+
+VramTelemetry QueryVramTelemetry() noexcept
+{
+	std::lock_guard lock(gBridge.mutex);
+	return QueryVramTelemetryLocked();
+}
+
+void UpdateCadenceBaseMs(float baseMs) noexcept
+{
+	if (baseMs > 0.0f && std::isfinite(baseMs))
+	{
+		const double us = static_cast<double>(baseMs) * 1000.0;
+		const uint32_t clamped = us >= static_cast<double>(UINT32_MAX) ? UINT32_MAX : static_cast<uint32_t>(us + 0.5);
+		gBridge.latestCadenceBaseUs.store(clamped, std::memory_order_release);
+	}
+}
+
+void LogVramSnapshot(ID3D12Device* d3dDevice, const char* stage) noexcept
+{
+	const auto vt = QueryVramTelemetry();
+	LogVramSnapshotWithTelemetry(d3dDevice, stage, vt);
 }
 
 Status Snapshot() noexcept

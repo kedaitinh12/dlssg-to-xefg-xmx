@@ -1707,6 +1707,7 @@ bool FrameGenerator::CreateContext()
 			createMs, initMs, createMs + initMs,
 			psoCacheAfter.hits - psoCacheBefore.hits,
 			psoCacheAfter.misses - psoCacheBefore.misses);
+		D3D12VulkanWmma::LogVramSnapshot(device.Get(), "context_ready");
 	}
 
 	vramDrift.Reset();
@@ -3162,6 +3163,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		static bool abKeyWasDown = false;
 		static bool abBaselineActive = false;
 		static Plugin::Path abSavedAccelPath = Plugin::Path::Wmma;
+		static Plugin::Path abAppliedBaselinePath = Plugin::Path::XmxPort;
 		static uint64_t asyncTimerFrameSeq = 0;
 		static uint64_t asyncTimerStartNs = 0;
 		static uint64_t asyncTimerPrevNs = 0;
@@ -3204,11 +3206,20 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 						{
 							if (cur == Plugin::Path::Wmma || cur == Plugin::Path::Cuda)
 								abSavedAccelPath = cur;
-							Plugin::options.path.store(Plugin::Path::XmxPort, std::memory_order_relaxed);
+							abAppliedBaselinePath = Plugin::Path::XmxPort;
+							Plugin::options.path.store(abAppliedBaselinePath, std::memory_order_relaxed);
 						}
 						else
 						{
-							Plugin::options.path.store(abSavedAccelPath, std::memory_order_relaxed);
+							if (cur == abAppliedBaselinePath)
+							{
+								Plugin::options.path.store(abSavedAccelPath, std::memory_order_relaxed);
+							}
+							else
+							{
+								Log::Info("ab_toggle: preserved manual menu path ({}) instead of restoring saved path ({})",
+									static_cast<int>(cur), static_cast<int>(abSavedAccelPath));
+							}
 						}
 					}
 				}
@@ -3235,6 +3246,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		lastDownstreamWaitNs = 0;
 		if (cadenceRep.ready)
 		{
+			D3D12VulkanWmma::UpdateCadenceBaseMs(cadenceRep.baseMs);
 			const float outputFps = cadenceRep.fps * static_cast<float>(effectiveCount + 1u);
 			Log::Info("cadence \"frames\":{},\"gen_frames\":{},\"base_ms\":{:.3f},\"fps\":{:.1f},\"output_fps\":{:.1f},\"wait_avg_ms\":{:.3f},\"reanchors\":{}",
 				cadenceRep.frames, effectiveCount, cadenceRep.baseMs, cadenceRep.fps, outputFps,

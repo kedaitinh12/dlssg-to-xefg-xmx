@@ -5,6 +5,7 @@
 #include "../Plugin.h"
 #include "../VulkanPrograms.h"
 #include "../WineCompat.h"
+#include "../HwSpin.h"
 #include "VulkanPolicy.h"
 #include "VulkanFeatureChain.h"
 #include "VulkanTensor.h"
@@ -326,16 +327,13 @@ namespace
 			}
 		}
 
-		while (true)
+		static std::atomic<bool> sLoggedSpinMethod{ false };
+		if (!sLoggedSpinMethod.exchange(true, std::memory_order_relaxed))
 		{
-			const uint64_t cur = NowNs();
-			if (cur >= deadline)
-				break;
-			if (sleepSpin && (deadline - cur) > 100'000ull)
-				SwitchToThread();
-			else
-				YieldProcessor();
+			const auto m = underWine ? HwSpin::Method::Yield : HwSpin::GetState().method;
+			Log::Info("Vulkan pacing spin tail: {} (wine={})", HwSpin::MethodName(m), underWine ? "true" : "false");
 		}
+		HwSpin::SpinUntilNs(deadline, &NowNs, sleepSpin, underWine);
 
 		// Auto-adaptive CPU-bound detection: if wait overshoots deadline by >0.75 ms for 6 consecutive presents
 		// (OS scheduler starvation), automatically engage sleep-friendly 0.25 ms tail to yield CPU back to the game.

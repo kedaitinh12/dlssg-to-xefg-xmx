@@ -8,6 +8,7 @@
 //
 // The Vulkan handles are passed as void*, a VkInstance, VkPhysicalDevice, VkDevice and VkCommandBuffer are pointers
 // on 64-bit and no Vulkan header is needed.
+#include "DisableSentinel.h"
 #include "Log.h"
 #include "NGX.h"
 #include "VulkanProvider.h"
@@ -44,6 +45,13 @@ namespace
 	NGXResult Init(void* instance, void* physicalDevice, void* device, void* getInstanceProcAddr,
 		void* getDeviceProcAddr)
 	{
+		if (DisableSentinel::IsDisabled())
+		{
+			static std::atomic<bool> sLogged{ false };
+			if (!sLogged.exchange(true, std::memory_order_relaxed))
+				Log::Info("dlssg_to_xefg.disabled detected beside DLL; Vulkan NGX init skipped");
+			return NGX_FAIL_FEATURE_NOT_SUPPORTED;
+		}
 		[[maybe_unused]] static const bool logged = []
 			{
 				Log::Info("dlssg-to-xefg, XeFG replacing DLSS Frame Generation on Vulkan, {}. Free software under GPLv3, if "

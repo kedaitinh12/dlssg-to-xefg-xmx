@@ -129,5 +129,6 @@ bool CoopMatrixLaunched() noexcept;
 // Layer table and kernel names (tests). ownSha256 (unet.1): RTXMFG's own DXIL for the same layer, which ShaderPort
 // swaps in for Intel's program; the provider then creates the pipeline from those bytes (nullptr when there is none).
 struct LayerInfo { const char* program; const char* sha256; const char* kernel; const char* ownSha256 = nullptr; };
+ID3D12DescriptorHeap* NativeHeap(ID3D12DescriptorHeap* heap) noexcept;
 std::span<const LayerInfo> Layers() noexcept;
 }

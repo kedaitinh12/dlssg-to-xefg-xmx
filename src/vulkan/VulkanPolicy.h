@@ -2817,6 +2817,17 @@ namespace VulkanPolicy
 		}
 	}
 
+	constexpr uint32_t kLinearAlgebraTier10 = 0x10u; // D3D12_LINEAR_ALGEBRA_TIER_1_0
+	constexpr uint32_t kLinearAlgebraOpSupported = 0x1u;
+	constexpr uint32_t kLinearAlgebraOpEmulatedInputs = 0x2u;
+	constexpr uint32_t kLinearAlgebraOpEmulatedOutputs = 0x4u;
+
+	constexpr bool IsNativeLinAlgWaveMmaFlags(uint32_t supportFlags) noexcept
+	{
+		return (supportFlags & kLinearAlgebraOpSupported) != 0u &&
+		       (supportFlags & (kLinearAlgebraOpEmulatedInputs | kLinearAlgebraOpEmulatedOutputs)) == 0u;
+	}
+
 	constexpr D3D12NativeWmmaBackend SelectD3D12NativeWmmaBackend(
 		AmdArch arch,
 		bool amdExtEntryFound,
@@ -2825,7 +2836,8 @@ namespace VulkanPolicy
 		bool wave32Supported,
 		bool hasLinAlgShaders,
 		bool envOff,
-		bool forceLinAlg) noexcept
+		bool forceLinAlg,
+		bool waveMmaS8Native = true) noexcept
 	{
 		if (envOff)
 			return D3D12NativeWmmaBackend::None;
@@ -2834,9 +2846,9 @@ namespace VulkanPolicy
 		if (!forceLinAlg && arch == AmdArch::Rdna4 && amdExtEntryFound && hasAmdExtShaders)
 			return D3D12NativeWmmaBackend::AmdDriverExt;
 		// AMD Adrenalin 26.20.12.04 exposes SM 6.10 (GroupWaveIndex / VariableGroupShared) on RX 7000 (RDNA 3)
-		// WITHOUT LinAlg Matrix; gate automatic Sm610LinAlg on AMD to RDNA 4 unless explicitly forced.
+		// WITHOUT LinAlg Matrix; require RDNA 4 (unless forced) AND verified native 16x16x16 Wave32 SINT8 MMA.
 		if ((arch == AmdArch::Rdna4 || forceLinAlg) &&
-		    SupportsD3D12LinAlgShaderModel(highestShaderModel) && wave32Supported && hasLinAlgShaders)
+		    SupportsD3D12LinAlgShaderModel(highestShaderModel) && wave32Supported && waveMmaS8Native && hasLinAlgShaders)
 			return D3D12NativeWmmaBackend::Sm610LinAlg;
 		return D3D12NativeWmmaBackend::None;
 	}
@@ -2933,4 +2945,68 @@ namespace VulkanPolicy
 		}
 		return (dec >= 8u && dec <= 254u) ? dec : 0u;
 	}
+
+	// Tracks steady-state wmma_gpu_bench windows (full 300-batch windows only, skipping the initial
+	// 60-batch warmup window) to detect >20% mid-context slowdowns (e.g. WDDM VRAM eviction).
+	// Resets automatically when gen_frames changes (live 2x<->3x switch) or on context recreation.
+	struct BenchRegressionMonitor
+	{
+		static constexpr uint32_t kMinFullWindowBatches = 300u;
+		static constexpr double kSlowdownRatio = 1.20;
+		static constexpr double kRearmRatio = 1.15;
+		static constexpr uint32_t kMaxLogsPerBaseline = 2u;
+
+		struct Decision
+		{
+			bool shouldLog = false;
+			double bestAvgMs = 0.0;
+			double ratio = 0.0;
+		};
+
+		uint32_t activeGenFrames = 0u;
+		double bestAvgMs = 0.0;
+		double lastLoggedAvgMs = 0.0;
+		uint32_t logsEmitted = 0u;
+
+		void Reset() noexcept
+		{
+			activeGenFrames = 0u;
+			bestAvgMs = 0.0;
+			lastLoggedAvgMs = 0.0;
+			logsEmitted = 0u;
+		}
+
+		Decision Observe(uint32_t batches, uint32_t genFrames, double batchAvgMs) noexcept
+		{
+			if (batches < kMinFullWindowBatches || genFrames == 0u || !(batchAvgMs > 0.0))
+				return {};
+
+			if (activeGenFrames != genFrames)
+			{
+				activeGenFrames = genFrames;
+				bestAvgMs = batchAvgMs;
+				lastLoggedAvgMs = 0.0;
+				logsEmitted = 0u;
+				return {};
+			}
+
+			if (!(bestAvgMs > 0.0) || batchAvgMs < bestAvgMs)
+			{
+				bestAvgMs = batchAvgMs;
+				return {};
+			}
+
+			if (logsEmitted < kMaxLogsPerBaseline && batchAvgMs > bestAvgMs * kSlowdownRatio)
+			{
+				if (logsEmitted == 0u || batchAvgMs > lastLoggedAvgMs * kRearmRatio)
+				{
+					++logsEmitted;
+					lastLoggedAvgMs = batchAvgMs;
+					return Decision{ true, bestAvgMs, batchAvgMs / bestAvgMs };
+				}
+			}
+
+			return {};
+		}
+	};
 } // namespace VulkanPolicy

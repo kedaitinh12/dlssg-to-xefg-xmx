@@ -2,6 +2,48 @@
 #include "VulkanPolicy.h"
 
 namespace xvk {
+namespace
+{
+std::atomic<uint64_t> gXvkDeviceLocalBytes{0};
+std::atomic<uint64_t> gXvkNonLocalBytes{0};
+std::atomic<uint64_t> gXvkStagingBytes{0};
+
+uint8_t ClassifyAllocBucket(const Device* dev, D3D12_HEAP_TYPE heapType, uint32_t memType) noexcept
+{
+    if (heapType == D3D12_HEAP_TYPE_UPLOAD || heapType == D3D12_HEAP_TYPE_READBACK)
+        return 3u;
+    return (dev && dev->IsDeviceLocalMemoryType(memType)) ? 1u : 2u;
+}
+
+void AddAllocBytes(uint8_t bucket, uint64_t bytes) noexcept
+{
+    if (!bytes) return;
+    if (bucket == 1u)      gXvkDeviceLocalBytes.fetch_add(bytes, std::memory_order_relaxed);
+    else if (bucket == 2u) gXvkNonLocalBytes.fetch_add(bytes, std::memory_order_relaxed);
+    else if (bucket == 3u) gXvkStagingBytes.fetch_add(bytes, std::memory_order_relaxed);
+}
+
+void SubAllocBytes(uint8_t bucket, uint64_t bytes) noexcept
+{
+    if (!bytes) return;
+    auto subClamped = [](std::atomic<uint64_t>& a, uint64_t v) noexcept {
+        uint64_t cur = a.load(std::memory_order_relaxed);
+        while (!a.compare_exchange_weak(cur, (cur > v) ? (cur - v) : 0ull, std::memory_order_relaxed)) {}
+    };
+    if (bucket == 1u)      subClamped(gXvkDeviceLocalBytes, bytes);
+    else if (bucket == 2u) subClamped(gXvkNonLocalBytes, bytes);
+    else if (bucket == 3u) subClamped(gXvkStagingBytes, bytes);
+}
+} // namespace
+
+AllocStats QueryAllocStats() noexcept
+{
+    return {
+        gXvkDeviceLocalBytes.load(std::memory_order_relaxed),
+        gXvkNonLocalBytes.load(std::memory_order_relaxed),
+        gXvkStagingBytes.load(std::memory_order_relaxed),
+    };
+}
 
 bool ImageCreateInfo(const D3D12_RESOURCE_DESC& desc, VkImageCreateInfo& info, FormatInfo& format)
 {
@@ -68,6 +110,8 @@ Resource::~Resource()
     Device* owner = device_;
     const VkBuffer buffer = buffer_;
     const VkImage image = ownsImage_ ? image_ : VK_NULL_HANDLE;
+    if (ownMemory_ && ownMemoryBytes_) SubAllocBytes(ownMemoryBucket_, ownMemoryBytes_);
+    for (const auto& [k, sh] : shadows_) if (sh.memory && sh.memoryBytes) SubAllocBytes(sh.memoryBucket, sh.memoryBytes);
     const VkDeviceMemory memory = ownMemory_;
     Heap* heap = heap_;
     auto shadows = std::move(shadows_);
@@ -137,9 +181,15 @@ HRESULT Resource::Init(Heap* placedHeap, UINT64 placedOffset)
     } else {
         uint32_t type = 0;
         if (!device_->FindMemoryType(requirements.memoryTypeBits, heapProperties_.Type, type)) return E_OUTOFMEMORY;
-        VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, nullptr, image_, buffer_};
+        struct LocalMemPrio { VkStructureType sType; const void* pNext; float priority; };
+        LocalMemPrio memPrio{static_cast<VkStructureType>(1000238001), nullptr, 1.0f};
+        const bool usePrio = device_->MemoryPriorityEnabled() && (heapProperties_.Type == D3D12_HEAP_TYPE_DEFAULT);
+        VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, usePrio ? &memPrio : nullptr, image_, buffer_};
         VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &dedicated, requirements.size, type};
         if (vk.vkAllocateMemory(device, &allocate, nullptr, &ownMemory_) != VK_SUCCESS) return E_OUTOFMEMORY;
+        ownMemoryBytes_ = requirements.size;
+        ownMemoryBucket_ = ClassifyAllocBucket(device_, heapProperties_.Type, type);
+        AddAllocBytes(ownMemoryBucket_, ownMemoryBytes_);
         memory = ownMemory_;
         if (heapProperties_.Type == D3D12_HEAP_TYPE_UPLOAD || heapProperties_.Type == D3D12_HEAP_TYPE_READBACK) {
             void* host = nullptr;
@@ -224,6 +274,7 @@ Heap::Heap(Device* device, const D3D12_HEAP_DESC& desc) : DeviceChild(device), d
 Heap::~Heap()
 {
     Device* owner = device_;
+    if (memory_ && memoryBytes_) SubAllocBytes(memoryBucket_, memoryBytes_);
     const VkDeviceMemory memory = memory_;
     if (memory) owner->DeferDestroy([owner, memory] { owner->vk().vkFreeMemory(owner->vkDevice(), memory, nullptr); });
 }
@@ -268,8 +319,14 @@ HRESULT Heap::Init()
         Log("CreateHeap: no memory type for heap type %d flags 0x%x (bits 0x%x)", int(desc_.Properties.Type), desc_.Flags, bits);
         return E_OUTOFMEMORY;
     }
-    VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, desc_.SizeInBytes, memoryType_};
+    struct LocalMemPrio { VkStructureType sType; const void* pNext; float priority; };
+    LocalMemPrio memPrio{static_cast<VkStructureType>(1000238001), nullptr, 1.0f};
+    const bool usePrio = device_->MemoryPriorityEnabled() && (desc_.Properties.Type == D3D12_HEAP_TYPE_DEFAULT);
+    VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, usePrio ? &memPrio : nullptr, desc_.SizeInBytes, memoryType_};
     if (vk.vkAllocateMemory(device, &allocate, nullptr, &memory_) != VK_SUCCESS) return E_OUTOFMEMORY;
+    memoryBytes_ = desc_.SizeInBytes;
+    memoryBucket_ = ClassifyAllocBucket(device_, desc_.Properties.Type, memoryType_);
+    AddAllocBytes(memoryBucket_, memoryBytes_);
     if (desc_.Properties.Type == D3D12_HEAP_TYPE_UPLOAD || desc_.Properties.Type == D3D12_HEAP_TYPE_READBACK) {
         void* host = nullptr;
         if (vk.vkMapMemory(device, memory_, 0, VK_WHOLE_SIZE, 0, &host) != VK_SUCCESS) return E_OUTOFMEMORY;
@@ -328,9 +385,15 @@ uint64_t Resource::TensorShadow(VkCommandBuffer command, uint64_t offset, uint64
         VkMemoryRequirements requirements{}; vk.vkGetImageMemoryRequirements(device, shadow.image, &requirements);
         uint32_t type{};
         if (!device_->FindMemoryType(requirements.memoryTypeBits, D3D12_HEAP_TYPE_DEFAULT, type)) { reason = "shadow_memory_type"; return 0; }
-        VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, requirements.size, type};
+        struct LocalMemPrio { VkStructureType sType; const void* pNext; float priority; };
+        LocalMemPrio memPrio{static_cast<VkStructureType>(1000238001), nullptr, 1.0f};
+        const bool usePrio = device_->MemoryPriorityEnabled();
+        VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, usePrio ? &memPrio : nullptr, requirements.size, type};
         if (vk.vkAllocateMemory(device, &allocate, nullptr, &shadow.memory) != VK_SUCCESS
             || vk.vkBindImageMemory(device, shadow.image, shadow.memory, 0) != VK_SUCCESS) { reason = "shadow_memory"; return 0; }
+        shadow.memoryBytes = requirements.size;
+        shadow.memoryBucket = ClassifyAllocBucket(device_, D3D12_HEAP_TYPE_DEFAULT, type);
+        AddAllocBytes(shadow.memoryBucket, shadow.memoryBytes);
         VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         view.image = shadow.image; view.viewType = VK_IMAGE_VIEW_TYPE_1D; view.format = image.format;
         view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
