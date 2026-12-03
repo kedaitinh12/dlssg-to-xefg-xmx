@@ -76,6 +76,7 @@ cbuffer BenchCB : register(b0)
     uint cWgtStrideBytes; // Row stride of B matrix in bytes (multiple of 16)
     uint cOutStrideBytes; // Row stride of C matrix in bytes (multiple of 64)
     uint cActMask;        // Power-of-two - 1 tile index mask to keep accesses inside allocated buffer
+    uint cVerifyTilesPerZ; // 0 = benchmark addressing; >0 = unique per-tile output slots for --verify
 };
 
 [WaveSize(32)]
@@ -87,7 +88,8 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
     using MatrixCTy = Matrix<ComponentType::I32, 16, 16, MatrixUse::Accumulator, MatrixScope::Wave>;
 
     const uint waveIdx = tid >> 5u;
-    const uint tileId  = ((groupID.y * 256u + groupID.x) * NUM_WAVES + waveIdx) & cActMask;
+    const uint rawTile = (groupID.y * 256u + groupID.x) * NUM_WAVES + waveIdx;
+    const uint tileId  = rawTile & cActMask;
     const uint actBase = tileId * (TILE_M * TILE_K); // 256 bytes per 16x16 int8 tile
 
     [unroll]
@@ -106,7 +108,10 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
             acc.MultiplyAccumulate(matA, matB);
         }
 
-        const uint outOff = ((tileId + zb) & cActMask) * (TILE_M * TILE_N * 4u);
+        const uint outSlot = (cVerifyTilesPerZ != 0u)
+            ? ((groupID.z * cVerifyTilesPerZ + rawTile) * uint(Z_BLOCKS) + zb)
+            : ((tileId + zb) & cActMask);
+        const uint outOff = outSlot * (TILE_M * TILE_N * 4u);
         acc.Store(gOutBuf, outOff, cOutStrideBytes, MatrixLayout::RowMajor);
     }
 }

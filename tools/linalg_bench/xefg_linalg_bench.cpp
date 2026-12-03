@@ -129,6 +129,7 @@ struct BenchCB
     uint32_t wgtStrideBytes;
     uint32_t outStrideBytes;
     uint32_t actMask;
+    uint32_t verifyTilesPerZ; // 0 = benchmark addressing
 };
 
 struct LayerTiming
@@ -233,6 +234,196 @@ ComPtr<ID3D12Resource> CreateReadbackBuffer(ID3D12Device* dev, uint64_t bytes)
     return res;
 }
 
+uint32_t LayerZBlocks(const LayerSpec& L) { return (L.family == 2u) ? 2u : std::max(1u, L.outC / std::max(1u, L.zSplit)); }
+uint32_t LayerNumWaves(const LayerSpec& L) { return ((L.family != 2u) && (L.tileH >= 16u)) ? 8u : 4u; }
+
+// Deterministic int8 data covering the full range (-128..127).
+void FillPattern(uint8_t* dst, size_t bytes, uint32_t seed)
+{
+    uint32_t x = seed;
+    for (size_t i = 0; i < bytes; ++i)
+    {
+        x = x * 1664525u + 1013904223u;
+        dst[i] = static_cast<uint8_t>(x >> 24);
+    }
+}
+
+bool UploadPatterns(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12Resource* actBuf, ID3D12Resource* wgtBuf,
+    uint64_t bytes, std::vector<uint8_t>& actHost, std::vector<uint8_t>& wgtHost)
+{
+    actHost.resize(bytes);
+    wgtHost.resize(bytes);
+    FillPattern(actHost.data(), bytes, 0x1234567u);
+    FillPattern(wgtHost.data(), bytes, 0x89abcdefu);
+
+    D3D12_HEAP_PROPERTIES hp{};
+    hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rd.Width = bytes * 2u;
+    rd.Height = 1;
+    rd.DepthOrArraySize = 1;
+    rd.MipLevels = 1;
+    rd.SampleDesc.Count = 1;
+    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ComPtr<ID3D12Resource> upload;
+    if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&upload))))
+        return false;
+    uint8_t* map = nullptr;
+    if (FAILED(upload->Map(0, nullptr, reinterpret_cast<void**>(&map))) || !map)
+        return false;
+    std::memcpy(map, actHost.data(), bytes);
+    std::memcpy(map + bytes, wgtHost.data(), bytes);
+    upload->Unmap(0, nullptr);
+
+    ComPtr<ID3D12CommandAllocator> alloc;
+    ComPtr<ID3D12GraphicsCommandList> cmd;
+    ComPtr<ID3D12Fence> fence;
+    if (FAILED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc))) ||
+        FAILED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc.Get(), nullptr, IID_PPV_ARGS(&cmd))) ||
+        FAILED(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))))
+        return false;
+    // Buffers in COMMON are implicitly promoted to COPY_DEST and decay back to COMMON after execution.
+    cmd->CopyBufferRegion(actBuf, 0, upload.Get(), 0, bytes);
+    cmd->CopyBufferRegion(wgtBuf, 0, upload.Get(), bytes, bytes);
+    cmd->Close();
+    ID3D12CommandList* lists[] = { cmd.Get() };
+    queue->ExecuteCommandLists(1, lists);
+    queue->Signal(fence.Get(), 1);
+    HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!ev)
+        return false;
+    fence->SetEventOnCompletion(1, ev);
+    WaitForSingleObject(ev, 30000);
+    CloseHandle(ev);
+    return fence->GetCompletedValue() >= 1;
+}
+
+// CPU reference for one verify dispatch. Both shaders read A identically; B differs:
+// LinAlg loads B row-major (K x N, element (kk, n) at kk*16 + n), dot4 reads it as N x K (n*16 + kk).
+void ReferenceTile(const LayerSpec& L, bool bRowMajor, uint32_t z, uint32_t rawTile, uint32_t zb,
+    const std::vector<uint8_t>& act, const std::vector<uint8_t>& wgt, int32_t out[256])
+{
+    const uint32_t zBlocks = LayerZBlocks(L);
+    const uint32_t kIters = L.inC * 9u;
+    const uint32_t tileId = rawTile & 4095u;
+    const size_t actBase = static_cast<size_t>(tileId) * 256u;
+    const size_t wgtBaseZ = static_cast<size_t>((z * zBlocks + zb) & 15u) * (kIters * 256u);
+    for (uint32_t m = 0; m < 16u; ++m)
+        for (uint32_t n = 0; n < 16u; ++n)
+        {
+            int32_t sum = 0;
+            for (uint32_t k = 0; k < kIters; ++k)
+            {
+                const size_t aRow = actBase + (k & 15u) * 16u + m * 16u;
+                const size_t bTile = wgtBaseZ + static_cast<size_t>(k) * 256u;
+                for (uint32_t kk = 0; kk < 16u; ++kk)
+                {
+                    const int32_t a = static_cast<int8_t>(act[aRow + kk]);
+                    const int32_t b = static_cast<int8_t>(wgt[bTile + (bRowMajor ? (kk * 16u + n) : (n * 16u + kk))]);
+                    sum += a * b;
+                }
+            }
+            out[m * 16u + n] = sum;
+        }
+}
+
+struct VerifyResult
+{
+    bool ran = false;
+    uint64_t checked = 0;
+    uint64_t mismatches = 0;
+};
+
+VerifyResult VerifyLayer(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12RootSignature* rootSig,
+    ID3D12Resource* actBuf, ID3D12Resource* wgtBuf, ID3D12Resource* outBuf,
+    const std::filesystem::path& dxilPath, const LayerSpec& L, bool bRowMajor,
+    const std::vector<uint8_t>& actHost, const std::vector<uint8_t>& wgtHost)
+{
+    VerifyResult r;
+    const auto bytes = ReadFileBytes(dxilPath);
+    if (bytes.empty())
+        return r;
+    D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
+    pd.pRootSignature = rootSig;
+    pd.CS.pShaderBytecode = bytes.data();
+    pd.CS.BytecodeLength = bytes.size();
+    ComPtr<ID3D12PipelineState> pso;
+    if (FAILED(dev->CreateComputePipelineState(&pd, IID_PPV_ARGS(&pso))) || !pso)
+        return r;
+
+    const uint32_t gx = 4u, gz = std::min(2u, std::max(1u, L.zSplit));
+    const uint32_t zBlocks = LayerZBlocks(L);
+    const uint32_t tilesPerZ = gx * LayerNumWaves(L);
+    const uint64_t outBytes = static_cast<uint64_t>(gz) * tilesPerZ * zBlocks * 1024u;
+    auto readback = CreateReadbackBuffer(dev, outBytes);
+    ComPtr<ID3D12CommandAllocator> alloc;
+    ComPtr<ID3D12GraphicsCommandList> cmd;
+    ComPtr<ID3D12Fence> fence;
+    if (!readback ||
+        FAILED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc))) ||
+        FAILED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc.Get(), pso.Get(), IID_PPV_ARGS(&cmd))) ||
+        FAILED(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))))
+        return r;
+
+    const BenchCB cb{ 16u, 16u, 64u, 4095u, tilesPerZ };
+    cmd->SetComputeRootSignature(rootSig);
+    cmd->SetComputeRoot32BitConstants(0, 5, &cb, 0);
+    cmd->SetComputeRootShaderResourceView(1, actBuf->GetGPUVirtualAddress());
+    cmd->SetComputeRootShaderResourceView(2, wgtBuf->GetGPUVirtualAddress());
+    cmd->SetComputeRootUnorderedAccessView(3, outBuf->GetGPUVirtualAddress());
+    cmd->Dispatch(gx, 1u, gz);
+    D3D12_RESOURCE_BARRIER b{};
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b.Transition.pResource = outBuf;
+    b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    b.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    cmd->ResourceBarrier(1, &b);
+    cmd->CopyBufferRegion(readback.Get(), 0, outBuf, 0, outBytes);
+    cmd->Close();
+    ID3D12CommandList* lists[] = { cmd.Get() };
+    queue->ExecuteCommandLists(1, lists);
+    queue->Signal(fence.Get(), 1);
+    HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!ev)
+        return r;
+    fence->SetEventOnCompletion(1, ev);
+    WaitForSingleObject(ev, 60000);
+    CloseHandle(ev);
+    if (fence->GetCompletedValue() < 1)
+        return r;
+
+    void* mapped = nullptr;
+    D3D12_RANGE range{ 0, static_cast<SIZE_T>(outBytes) };
+    if (FAILED(readback->Map(0, &range, &mapped)) || !mapped)
+        return r;
+    const int32_t* gpu = static_cast<const int32_t*>(mapped);
+    r.ran = true;
+    int32_t ref[256];
+    for (uint32_t z = 0; z < gz; ++z)
+        for (uint32_t t = 0; t < tilesPerZ; ++t)
+            for (uint32_t zb = 0; zb < zBlocks; ++zb)
+            {
+                ReferenceTile(L, bRowMajor, z, t, zb, actHost, wgtHost, ref);
+                const int32_t* got = gpu + static_cast<size_t>((z * tilesPerZ + t) * zBlocks + zb) * 256u;
+                for (uint32_t e = 0; e < 256u; ++e)
+                {
+                    ++r.checked;
+                    if (got[e] != ref[e])
+                    {
+                        if (r.mismatches < 3u)
+                            std::printf("    mismatch %s z=%u tile=%u zb=%u m=%u n=%u: gpu=%d ref=%d\n",
+                                L.program, z, t, zb, e / 16u, e % 16u, got[e], ref[e]);
+                        ++r.mismatches;
+                    }
+                }
+            }
+    D3D12_RANGE empty{ 0, 0 };
+    readback->Unmap(0, &empty);
+    return r;
+}
+
 bool RunModeBench(
     ID3D12Device* dev,
     ID3D12CommandQueue* queue,
@@ -284,7 +475,7 @@ bool RunModeBench(
 
     uint64_t fenceVal = 0;
     bool anyOk = false;
-    const BenchCB cb{ 16u, 16u, 64u, 4095u };
+    const BenchCB cb{ 16u, 16u, 64u, 4095u, 0u };
 
     for (size_t i = 0; i < 17; ++i)
     {
@@ -320,7 +511,7 @@ bool RunModeBench(
         alloc->Reset();
         cmd->Reset(alloc.Get(), pso.Get());
         cmd->SetComputeRootSignature(rootSig);
-        cmd->SetComputeRoot32BitConstants(0, 4, &cb, 0);
+        cmd->SetComputeRoot32BitConstants(0, 5, &cb, 0);
         cmd->SetComputeRootShaderResourceView(1, actBuf->GetGPUVirtualAddress());
         cmd->SetComputeRootShaderResourceView(2, wgtBuf->GetGPUVirtualAddress());
         cmd->SetComputeRootUnorderedAccessView(3, outBuf->GetGPUVirtualAddress());
@@ -395,6 +586,7 @@ int main(int argc, char** argv)
     std::string tsvPath = "xefg_linalg_17layer_results.tsv";
     bool useWarp = false;
     bool probeOnly = false;
+    bool verify = false;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -419,6 +611,7 @@ int main(int argc, char** argv)
         else if (arg == "--tsv" && i + 1 < argc)        tsvPath = argv[++i];
         else if (arg == "--warp")                       useWarp = true;
         else if (arg == "--probe-only")                 probeOnly = true;
+        else if (arg == "--verify")                     verify = true;
     }
 
     ComPtr<IDXGIFactory6> factory;
@@ -531,10 +724,10 @@ int main(int argc, char** argv)
     if (FAILED(dev->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue))))
         return 1;
 
-    // Root signature: b0 (4 root constants) + t0 SRV + t1 SRV + u0 UAV = 10 DWORDs (well below 62-DWORD safe ceiling)
+    // Root signature: b0 (5 root constants) + t0 SRV + t1 SRV + u0 UAV = 10 DWORDs (well below 62-DWORD safe ceiling)
     D3D12_ROOT_PARAMETER params[4]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    params[0].Constants = { 0, 0, 4 };
+    params[0].Constants = { 0, 0, 5 };
     params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
     params[1].Descriptor = { 0, 0 };
     params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -563,6 +756,35 @@ int main(int argc, char** argv)
     {
         std::printf("[error] Buffer allocation failed\n");
         return 1;
+    }
+
+    std::vector<uint8_t> actHost, wgtHost;
+    if (!UploadPatterns(dev.Get(), queue.Get(), actBuf.Get(), wgtBuf.Get(), kBufBytes, actHost, wgtHost))
+    {
+        std::printf("[error] Uploading input patterns failed\n");
+        return 1;
+    }
+
+    if (verify)
+    {
+        std::printf("Verify (GPU vs CPU reference, int8 x int8 -> int32, exact match required):\n");
+        uint32_t dot4Ok = 0, linalgOk = 0, dot4Ran = 0, linalgRan = 0;
+        for (const auto& L : kLayers)
+        {
+            const auto vd = VerifyLayer(dev.Get(), queue.Get(), rootSig.Get(), actBuf.Get(), wgtBuf.Get(), outBuf.Get(),
+                shaderRoot / "dot4" / (std::string(L.program) + ".dxil"), L, false, actHost, wgtHost);
+            const auto vl = VerifyLayer(dev.Get(), queue.Get(), rootSig.Get(), actBuf.Get(), wgtBuf.Get(), outBuf.Get(),
+                shaderRoot / "linalg" / (std::string(L.program) + ".dxil"), L, true, actHost, wgtHost);
+            dot4Ran += vd.ran; linalgRan += vl.ran;
+            dot4Ok += (vd.ran && vd.mismatches == 0); linalgOk += (vl.ran && vl.mismatches == 0);
+            auto st = [](const VerifyResult& v) -> std::string {
+                if (!v.ran) return "not run";
+                return v.mismatches ? (std::to_string(v.mismatches) + "/" + std::to_string(v.checked) + " MISMATCH")
+                                    : (std::string("OK (") + std::to_string(v.checked) + ")");
+            };
+            std::printf("  %-10s %-16s dot4: %-24s linalg: %s\n", L.program, L.kernel, st(vd).c_str(), st(vl).c_str());
+        }
+        std::printf("VERIFY SUMMARY: dot4 %u/%u exact, linalg %u/%u exact\n\n", dot4Ok, dot4Ran, linalgOk, linalgRan);
     }
 
     std::array<LayerTiming, 17> dot4Timings{};

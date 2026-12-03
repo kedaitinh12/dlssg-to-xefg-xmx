@@ -53,6 +53,7 @@ cbuffer BenchCB : register(b0)
     uint cWgtStrideBytes;
     uint cOutStrideBytes;
     uint cActMask;
+    uint cVerifyTilesPerZ; // 0 = benchmark addressing; >0 = unique per-tile output slots for --verify
 };
 
 [WaveSize(32)]
@@ -63,7 +64,8 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
     const uint lane    = tid & 31u;
     const uint px      = lane & 15u;       // 0..15 spatial row (M)
     const uint halfCh  = lane >> 4u;       // 0 or 1 (8 output channels each)
-    const uint tileId  = ((groupID.y * 256u + groupID.x) * NUM_WAVES + waveIdx) & cActMask;
+    const uint rawTile = (groupID.y * 256u + groupID.x) * NUM_WAVES + waveIdx;
+    const uint tileId  = rawTile & cActMask;
     const uint actBase = tileId * (TILE_M * TILE_K);
 
     [unroll]
@@ -91,7 +93,10 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
             }
         }
 
-        const uint outOff = ((tileId + zb) & cActMask) * (TILE_M * TILE_N * 4u)
+        const uint outSlot = (cVerifyTilesPerZ != 0u)
+            ? ((groupID.z * cVerifyTilesPerZ + rawTile) * uint(Z_BLOCKS) + zb)
+            : ((tileId + zb) & cActMask);
+        const uint outOff = outSlot * (TILE_M * TILE_N * 4u)
                           + px * cOutStrideBytes + halfCh * 32u;
         gOutBuf.Store4(outOff + 0u,  uint4(asuint(acc[0]), asuint(acc[1]), asuint(acc[2]), asuint(acc[3])));
         gOutBuf.Store4(outOff + 16u, uint4(asuint(acc[4]), asuint(acc[5]), asuint(acc[6]), asuint(acc[7])));

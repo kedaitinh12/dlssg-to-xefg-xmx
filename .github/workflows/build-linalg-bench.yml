@@ -152,7 +152,7 @@ jobs:
           Push-Location $warpRun
           .\xefg_linalg_bench.exe --warp --probe-only 2>&1 | Tee-Object -FilePath warp_probe.txt
           Write-Host "---- tiny workload on WARP (execution check only) ----"
-          .\xefg_linalg_bench.exe --warp --res 128x72 --warmup 1 --iters 2 --tsv warp_tiny.tsv 2>&1 | Tee-Object -FilePath warp_run.txt
+          .\xefg_linalg_bench.exe --warp --res 128x72 --warmup 1 --iters 2 --tsv warp_tiny.tsv --verify 2>&1 | Tee-Object -FilePath warp_run.txt
           Pop-Location
           Copy-Item (Join-Path $warpRun "warp_*.txt") $dist -Force -ErrorAction SilentlyContinue
 
