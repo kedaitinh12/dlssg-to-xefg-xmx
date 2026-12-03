@@ -1435,6 +1435,12 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 						st.gpuName.empty() ? "AMD RDNA 2" : st.gpuName, archName, st.deviceId, st.overrideLayers,
 						xefg_wmma::Dot4SplitActive() ? "dot4_split (safety lock)" : (xefg_wmma::Dot4Wave64Active() ? "dot4add_i8packed (Wave64)" : "dot4add_i8packed (Wave32)"));
 				}
+				else if (st.preferD3D12Dot4)
+				{
+					Log::Info("AMD RDNA 3 iGPU D3D12 dot4 route ready: {} ({}, device 0x{:04X}, {} shaders, mode: {}; set XEFG_RDNA3_IGPU_VK_WMMA=1 to use Vulkan WMMA bridge)",
+						st.gpuName.empty() ? "AMD RDNA 3 iGPU" : st.gpuName, archName, st.deviceId, st.overrideLayers,
+						xefg_wmma::Dot4SplitActive() ? "dot4_split (safety lock)" : (xefg_wmma::Dot4Wave64Active() ? "dot4add_i8packed (Wave64)" : "dot4add_i8packed (Wave32)"));
+				}
 				else
 				{
 					if (st.dxgiSpoofed)
@@ -1535,7 +1541,7 @@ static bool UseCuda(int32_t model)
 // The ported model runs on the AMD WMMA INT8 route when AMD resolves to WMMA (including safety fallback from XMX (native)).
 static bool UseWmma(int32_t model)
 {
-	if (model != MfgKernels::MfgModel || !xefg_wmma::Supported() || xefg_wmma::IsRdna2())
+	if (model != MfgKernels::MfgModel || !xefg_wmma::Supported() || xefg_wmma::IsRdna2() || xefg_wmma::PrefersD3D12Dot4())
 		return false;
 
 	return EffectiveD3D12Path(Plugin::xmxSupport.load(std::memory_order_relaxed) == Plugin::XmxSupport::Supported) == Plugin::Path::Wmma;
@@ -3221,7 +3227,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 				{
 				case ActiveExecRoute::VulkanWmma: return "Vulkan hardware WMMA";
 				case ActiveExecRoute::D3D12WmmaFallback: return "D3D12 DXIL fallback";
-				case ActiveExecRoute::D3D12Dot4: return "RDNA 2 D3D12 dot4";
+				case ActiveExecRoute::D3D12Dot4: return xefg_wmma::IsRdna2() ? "RDNA 2 D3D12 dot4" : "AMD D3D12 dot4";
 				case ActiveExecRoute::D3D12Dxil: return "D3D12 DXIL";
 				case ActiveExecRoute::Cuda: return "CUDA tensor cores";
 				default: return "none";

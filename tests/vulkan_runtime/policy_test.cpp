@@ -2017,6 +2017,31 @@ int main()
 		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Rdna4, false, false, false, false) == M::None);
 		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Rdna4, false, false, true, false) == M::Wave64);
 		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Unknown, false, false, true, false) == M::None);
+
+		// RDNA 3 iGPU detection and D3D12 dot4 preference over Vulkan WMMA bridge
+		CHECK(VulkanPolicy::IsRdna3Igpu(0x1002u, 0x15BFu, "AMD Radeon 780M Graphics", false));
+		CHECK(VulkanPolicy::IsRdna3Igpu(0x1002u, 0x15BFu, "AMD Radeon 780M Graphics (RADV PHOENIX)", true));
+		CHECK(VulkanPolicy::IsRdna3Igpu(0x1002u, 0x15C8u, "AMD Radeon 760M Graphics", false));
+		CHECK(VulkanPolicy::IsRdna3Igpu(0x1002u, 0x150Eu, "AMD Radeon 890M Graphics", false));
+		CHECK(VulkanPolicy::IsRdna3Igpu(0x1002u, 0x1586u, "AMD Radeon 8060S Graphics", false));
+		CHECK(VulkanPolicy::IsRdna3Igpu(0x1002u, 0x1114u, "AMD Radeon 860M Graphics", false));
+		CHECK(VulkanPolicy::IsRdna3Igpu(0x1002u, 0x0000u, "AMD Radeon Graphics (RADV GFX1103_R1)", false));
+		CHECK(VulkanPolicy::IsRdna3Igpu(0x1002u, 0x15BFu, std::wstring_view(L"AMD Radeon 780M Graphics"), true));
+		CHECK(!VulkanPolicy::IsRdna3Igpu(0x1002u, 0x744Cu, "AMD Radeon RX 7900 XTX", false));
+		CHECK(!VulkanPolicy::IsRdna3Igpu(0x1002u, 0x744Cu, "AMD Radeon RX 7900 XTX", true));
+		CHECK(!VulkanPolicy::IsRdna3Igpu(0x1002u, 0x747Eu, "AMD Radeon RX 7800 XT", false));
+		CHECK(!VulkanPolicy::IsRdna3Igpu(0x1002u, 0x1681u, "AMD Radeon 680M Graphics", true));
+		CHECK(!VulkanPolicy::IsRdna3Igpu(0x1002u, 0x7550u, "AMD Radeon RX 9070 XT", false));
+		CHECK(!VulkanPolicy::IsRdna3Igpu(0x8086u, 0x15BFu, "Intel Arc", true));
+		CHECK(!VulkanPolicy::IsRdna3Igpu(0x10DEu, 0x2684u, "NVIDIA GeForce RTX 4090", false));
+
+		CHECK(VulkanPolicy::PreferD3D12Dot4OverVulkanBridge(A::Rdna2, false, false));
+		CHECK(VulkanPolicy::PreferD3D12Dot4OverVulkanBridge(A::Rdna2, false, true));
+		CHECK(VulkanPolicy::PreferD3D12Dot4OverVulkanBridge(A::Rdna3, true, false));
+		CHECK(!VulkanPolicy::PreferD3D12Dot4OverVulkanBridge(A::Rdna3, true, true));
+		CHECK(!VulkanPolicy::PreferD3D12Dot4OverVulkanBridge(A::Rdna3, false, false));
+		CHECK(!VulkanPolicy::PreferD3D12Dot4OverVulkanBridge(A::Rdna4, false, false));
+		CHECK(!VulkanPolicy::PreferD3D12Dot4OverVulkanBridge(A::Unknown, true, false));
 	}
 
 	// v17r9: Intel DIRECT bridge unconsumed-job watchdog (4 jobs before first execution, 8 jobs after)

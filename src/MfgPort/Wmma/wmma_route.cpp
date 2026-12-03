@@ -35,6 +35,8 @@ uint32_t gWaveMmaTier{};
 std::string gGpuName;
 std::string gProbeSource;
 std::string gReason;
+std::atomic<bool> gIsRdna3Igpu{false};
+std::atomic<bool> gPreferD3D12Dot4{false};
 std::atomic<bool> gUseD3D12Dot4{false};
 std::atomic<bool> gDot4Split{false};
 std::atomic<bool> gDot4Wave64{false};
@@ -402,6 +404,10 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             highestShaderModel = static_cast<uint32_t>(smData.HighestShaderModel);
         const bool sm66Supported = VulkanPolicy::SupportsD3D12Dot4ShaderModel(highestShaderModel);
 
+        D3D12_FEATURE_DATA_ARCHITECTURE archData{};
+        const bool isUma = SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE, &archData, sizeof(archData))) &&
+                           (archData.UMA != FALSE);
+
         const Arch arch = (probe.vendorId == 0x1002)
             ? DetectAmdArch(probe.vendorId, probe.deviceId, probe.description)
             : Arch::Unknown;
@@ -509,7 +515,16 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             }
         }
 
+        const bool isRdna3Igpu = VulkanPolicy::IsRdna3Igpu(probe.vendorId, probe.deviceId, probe.description, isUma);
+        const bool forceRdna3IgpuVkWmma = IsEnvOn(L"XEFG_RDNA3_IGPU_VK_WMMA");
+        const bool policyPreferDot4 = VulkanPolicy::PreferD3D12Dot4OverVulkanBridge(policyArch, isRdna3Igpu, forceRdna3IgpuVkWmma);
+        // RDNA 2 always stays on D3D12 dot4; RDNA 3 iGPU routes directly to D3D12 Wave64 dot4
+        // when SM 6.6 and wave64 overrides are available (otherwise falls back cleanly).
+        const bool preferD3D12Dot4 = (arch == Arch::Rdna2) || (policyPreferDot4 && useD3D12Dot4);
+
         gArch.store(arch, std::memory_order_release);
+        gIsRdna3Igpu.store(isRdna3Igpu, std::memory_order_release);
+        gPreferD3D12Dot4.store(preferD3D12Dot4, std::memory_order_release);
         gUseD3D12Dot4.store(useD3D12Dot4, std::memory_order_release);
         gDot4Split.store(dot4Split, std::memory_order_release);
         gDot4Wave64.store(dot4Wave64, std::memory_order_release);
@@ -528,6 +543,8 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             "\",\"gpu\":\"" + gGpuName +
             "\",\"source\":\"" + gProbeSource +
             "\",\"dxgi_spoofed\":" + (gDxgiSpoofed ? "true" : "false") +
+            ",\"is_igpu\":" + (isRdna3Igpu ? "true" : "false") +
+            ",\"prefer_d3d12_dot4\":" + (preferD3D12Dot4 ? "true" : "false") +
             ",\"wave_mma_tier\":" + std::to_string(gWaveMmaTier) +
             ",\"d3d12_shared_tile_overrides\":" + (useD3D12Dot4 ? "true" : "false") +
             ",\"dot4_split\":" + (dot4Split ? "true" : "false") +
@@ -583,6 +600,16 @@ bool IsRdna4() noexcept
 bool IsRdna2() noexcept
 {
     return gArch.load(std::memory_order_acquire) == Arch::Rdna2;
+}
+
+bool IsRdna3Igpu() noexcept
+{
+    return gIsRdna3Igpu.load(std::memory_order_acquire);
+}
+
+bool PrefersD3D12Dot4() noexcept
+{
+    return gState.load(std::memory_order_acquire) == State::Active && gPreferD3D12Dot4.load(std::memory_order_acquire);
 }
 
 bool UsesD3D12Dot4Override() noexcept
@@ -737,6 +764,8 @@ Status Snapshot() noexcept
     s.dxgiVendorId = gDxgiVendorId;
     s.dxgiDeviceId = gDxgiDeviceId;
     s.dxgiSpoofed = gDxgiSpoofed;
+    s.isRdna3Igpu = gIsRdna3Igpu.load(std::memory_order_acquire);
+    s.preferD3D12Dot4 = gPreferD3D12Dot4.load(std::memory_order_acquire);
     s.waveMmaTier = gWaveMmaTier;
     s.layers = static_cast<uint32_t>(std::size(xefg_cuda::kLayers));
     s.overrideLayers = gOverrideLayers.load(std::memory_order_relaxed);

@@ -22,6 +22,8 @@ struct Status
     uint32_t dxgiVendorId{};
     uint32_t dxgiDeviceId{};
     bool dxgiSpoofed{false};
+    bool isRdna3Igpu{false};
+    bool preferD3D12Dot4{false};
     uint32_t waveMmaTier{};
     uint32_t layers{};
     uint32_t overrideLayers{};
@@ -43,6 +45,8 @@ bool Enabled() noexcept;
 bool Supported() noexcept;
 bool IsRdna4() noexcept;
 bool IsRdna2() noexcept;
+bool IsRdna3Igpu() noexcept;
+bool PrefersD3D12Dot4() noexcept;
 bool UsesD3D12Dot4Override() noexcept;
 bool Dot4SplitActive() noexcept;
 bool Dot4Wave64Active() noexcept;

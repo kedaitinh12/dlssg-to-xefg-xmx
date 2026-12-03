@@ -2000,6 +2000,70 @@ namespace VulkanPolicy
 		return ClassifyAmdArch(vendorId, deviceId, std::string_view(ascii, n), hasWmma16x16x16Wave32);
 	}
 
+	// Identifies AMD RDNA 3 / 3.5 integrated GPUs (Phoenix / Hawk Point / Strix Point / Strix Halo / Krackan Point)
+	// while strictly excluding discrete RDNA 3 GPUs (Navi 31/32/33 PCI IDs 0x7440..0x74FF).
+	inline bool IsRdna3Igpu(uint32_t vendorId, uint32_t deviceId, std::string_view name, bool isUma = false) noexcept
+	{
+		if (vendorId != 0x1002u)
+			return false;
+		if (deviceId >= 0x7440u && deviceId <= 0x74FFu)
+			return false;
+		if (ClassifyAmdArch(vendorId, deviceId, name) != AmdArch::Rdna3)
+			return false;
+		if (isUma)
+			return true;
+		if (deviceId == 0x15BFu || deviceId == 0x15C8u || deviceId == 0x150Eu ||
+		    deviceId == 0x1506u || deviceId == 0x1586u || deviceId == 0x1114u)
+			return true;
+
+		char upBuf[128]{};
+		size_t upLen = 0;
+		for (char c : name)
+		{
+			if (upLen >= sizeof(upBuf))
+				break;
+			upBuf[upLen++] = (c >= 'a' && c <= 'z') ? static_cast<char>(c - ('a' - 'A')) : c;
+		}
+		const std::string_view up(upBuf, upLen);
+		if (up.find("RX 7") != std::string_view::npos ||
+		    up.find("PRO W7") != std::string_view::npos ||
+		    up.find("NAVI31") != std::string_view::npos ||
+		    up.find("NAVI32") != std::string_view::npos ||
+		    up.find("NAVI33") != std::string_view::npos)
+			return false;
+
+		return up.find("780M") != std::string_view::npos ||
+		       up.find("760M") != std::string_view::npos ||
+		       up.find("740M") != std::string_view::npos ||
+		       up.find("890M") != std::string_view::npos ||
+		       up.find("880M") != std::string_view::npos ||
+		       up.find("860M") != std::string_view::npos ||
+		       up.find("840M") != std::string_view::npos ||
+		       up.find("8060") != std::string_view::npos ||
+		       up.find("8050") != std::string_view::npos ||
+		       up.find("8040") != std::string_view::npos ||
+		       up.find("PHOENIX") != std::string_view::npos ||
+		       up.find("STRIX") != std::string_view::npos ||
+		       up.find("KRACKAN") != std::string_view::npos ||
+		       up.find("GFX1103") != std::string_view::npos ||
+		       up.find("GFX1150") != std::string_view::npos ||
+		       up.find("GFX1151") != std::string_view::npos ||
+		       up.find("GFX1152") != std::string_view::npos;
+	}
+
+	inline bool IsRdna3Igpu(uint32_t vendorId, uint32_t deviceId, std::wstring_view description, bool isUma = false) noexcept
+	{
+		char ascii[128]{};
+		size_t n = 0;
+		for (wchar_t ch : description)
+		{
+			if (n >= sizeof(ascii))
+				break;
+			ascii[n++] = (ch >= 0 && ch < 128) ? static_cast<char>(ch) : '?';
+		}
+		return IsRdna3Igpu(vendorId, deviceId, std::string_view(ascii, n), isUma);
+	}
+
 	// Hardware acceleration classification for VK_KHR_shader_integer_dot_product (Vulkan 1.3 core):
 	// Distinguishes genuine hardware DP4a (including RDNA 2 / Navi2 DotProductInput4x8BitPacked without shaderInt8)
 	// from software-emulated shaderIntegerDotProduct support.
@@ -2488,6 +2552,23 @@ namespace VulkanPolicy
 		Wave32Split = 2,
 		Wave64 = 3,
 	};
+
+	// Selects whether D3D12 games should route directly to D3D12 cs_6_6 dot4add_i8packed overrides
+	// instead of initializing the D3D12->Vulkan WMMA bridge:
+	// - RDNA 2: always true (no WMMA hardware).
+	// - RDNA 3 iGPU (e.g. Radeon 780M/890M): true by default because D3D12->Vulkan bridge overhead
+	//   and async-compute contention on low-CU unified-memory APUs match or lose to native D3D12
+	//   Wave64 dot4 while adding frame-time jitter. Override with XEFG_RDNA3_IGPU_VK_WMMA=1.
+	// - RDNA 3 dGPU and RDNA 4: false (prefer Vulkan hardware WMMA bridge).
+	constexpr bool PreferD3D12Dot4OverVulkanBridge(
+		AmdArch arch, bool isRdna3Igpu, bool forceRdna3IgpuVkWmma) noexcept
+	{
+		if (arch == AmdArch::Rdna2)
+			return true;
+		if (arch == AmdArch::Rdna3 && isRdna3Igpu && !forceRdna3IgpuVkWmma)
+			return true;
+		return false;
+	}
 
 	// Selects the D3D12 cs_6_6 shared-tile dot4add_i8packed shader override variant per AMD RDNA arch.
 	// - RDNA 2: defaults to Wave32 accumulating dot4 (activation-first operand order, matching cyboman's
