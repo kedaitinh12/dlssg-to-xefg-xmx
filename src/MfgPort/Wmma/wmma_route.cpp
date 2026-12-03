@@ -457,6 +457,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         Log("d3d12_native_wmma",
             "\"backend\":\"" + std::string(VulkanPolicy::D3D12NativeWmmaBackendName(nativeProbe.selectedBackend)) +
             "\",\"highest_sm\":\"" + adapter_identity::Hex16(nativeProbe.highestShaderModel) +
+            "\",\"sm610_probe_hr\":\"0x" + adapter_identity::Hex32(static_cast<uint32_t>(nativeProbe.sm610ProbeHr)) +
             "\",\"sm610\":" + (nativeProbe.sm610Supported ? "true" : "false") +
             ",\"wave32\":" + (nativeProbe.wave32Supported ? "true" : "false") +
             ",\"amd_ext_dll\":" + (nativeProbe.amdExtDllLoaded ? "true" : "false") +

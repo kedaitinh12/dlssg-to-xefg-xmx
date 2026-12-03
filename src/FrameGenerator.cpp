@@ -1622,6 +1622,8 @@ bool FrameGenerator::CreateContext()
 	else
 		XeFG::ClearModelOverride();
 
+	const auto psoCacheBefore = xefg_cuda::PipelineCacheStats();
+	const auto tCreateStart = std::chrono::steady_clock::now();
 	if (auto result = XeFG::CreateContext(device.Get(), &newContext->handle); result != XEFGD_RESULT_SUCCESS)
 	{
 		const HRESULT removed = device ? device->GetDeviceRemovedReason() : S_OK;
@@ -1645,6 +1647,7 @@ bool FrameGenerator::CreateContext()
 	initParams.maxInterpolatedFrames = initMaxFrames;
 	initParams.uiMode = settings.uiMode;
 
+	const auto tInitStart = std::chrono::steady_clock::now();
 	Log::Info("Creating XeFG context: {}x{}, format: {}, flags: {:X}, ui mode: {}, maxFrames: {}, model: {}{}", settings.width,
 		settings.height, (uint32_t)settings.format, settings.initFlags, settings.uiMode, initMaxFrames, settings.model,
 		overrideModel ? "" : " (auto/native)");
@@ -1694,6 +1697,16 @@ bool FrameGenerator::CreateContext()
 	{
 		Log::Info("XeFG context ready: active model {}, init maxInterpolatedFrames {}",
 			newContext->activeModel, newContext->maxInterpolatedFrames);
+	}
+	{
+		const auto tInitEnd = std::chrono::steady_clock::now();
+		const auto psoCacheAfter = xefg_cuda::PipelineCacheStats();
+		const double createMs = std::chrono::duration<double, std::milli>(tInitStart - tCreateStart).count();
+		const double initMs = std::chrono::duration<double, std::milli>(tInitEnd - tInitStart).count();
+		Log::Info("XeFG D3D12 context timing: create_ms={:.2f}, init_ms={:.2f}, total_ms={:.2f}, pso_cache_hits={}, pso_cache_misses={}",
+			createMs, initMs, createMs + initMs,
+			psoCacheAfter.hits - psoCacheBefore.hits,
+			psoCacheAfter.misses - psoCacheBefore.misses);
 	}
 
 	vramDrift.Reset();

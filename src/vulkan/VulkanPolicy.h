@@ -2833,7 +2833,10 @@ namespace VulkanPolicy
 			return D3D12NativeWmmaBackend::None;
 		if (!forceLinAlg && arch == AmdArch::Rdna4 && amdExtEntryFound && hasAmdExtShaders)
 			return D3D12NativeWmmaBackend::AmdDriverExt;
-		if (SupportsD3D12LinAlgShaderModel(highestShaderModel) && wave32Supported && hasLinAlgShaders)
+		// AMD Adrenalin 26.20.12.04 exposes SM 6.10 (GroupWaveIndex / VariableGroupShared) on RX 7000 (RDNA 3)
+		// WITHOUT LinAlg Matrix; gate automatic Sm610LinAlg on AMD to RDNA 4 unless explicitly forced.
+		if ((arch == AmdArch::Rdna4 || forceLinAlg) &&
+		    SupportsD3D12LinAlgShaderModel(highestShaderModel) && wave32Supported && hasLinAlgShaders)
 			return D3D12NativeWmmaBackend::Sm610LinAlg;
 		return D3D12NativeWmmaBackend::None;
 	}

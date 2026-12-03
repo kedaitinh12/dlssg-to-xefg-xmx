@@ -1732,6 +1732,12 @@ void FlushBlobCache() noexcept
     gBlobCache.SaveToDisk();
 }
 
+PipelineCacheCounters PipelineCacheStats() noexcept
+{
+    const auto s = gBlobCache.SnapshotStats();
+    return { s.hits, s.misses };
+}
+
 void ForgetLayers() noexcept
 {
     std::lock_guard lock(gMutex);

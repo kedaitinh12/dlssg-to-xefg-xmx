@@ -2114,6 +2114,7 @@ bool HudTierPass::EnsureBilateralMatchReady(ID3D12Device* device, DXGI_FORMAT ba
 				job->device = device;
 				bilateralCompileJob_ = job;
 				bilateralCompileThread_ = std::thread([job, compile]() noexcept {
+					SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 					try
 					{
 						D3D12_DESCRIPTOR_RANGE ranges[2]{};
@@ -2324,6 +2325,7 @@ bool HudTierPass::EnsureToneMapMatchReady(ID3D12Device* device, DXGI_FORMAT back
 				job->device = device;
 				toneMatchCompileJob_ = job;
 				toneMatchCompileThread_ = std::thread([job, compile]() noexcept {
+					SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 					try
 					{
 						D3D12_DESCRIPTOR_RANGE ranges[2]{};

@@ -19,6 +19,7 @@ namespace xefg_wmma
 	struct NativeD3D12WmmaProbe
 	{
 		uint32_t highestShaderModel = 0;
+		HRESULT sm610ProbeHr = E_FAIL;
 		bool sm610Supported = false;
 		bool waveOpsSupported = false;
 		bool wave32Supported = false;
@@ -49,7 +50,10 @@ namespace xefg_wmma
 		{
 			D3D12_FEATURE_DATA_SHADER_MODEL sm{};
 			sm.HighestShaderModel = static_cast<D3D_SHADER_MODEL>(candidate);
-			if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm, sizeof(sm))))
+			const HRESULT hr = device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm, sizeof(sm));
+			if (candidate == kShaderModel610)
+				out.sm610ProbeHr = hr;
+			if (SUCCEEDED(hr))
 			{
 				out.highestShaderModel = static_cast<uint32_t>(sm.HighestShaderModel);
 				break;

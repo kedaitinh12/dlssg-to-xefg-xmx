@@ -228,6 +228,7 @@ extern "C++"
 	DWORD GetLastError();
 	DWORD GetCurrentProcessId();
 	DWORD GetCurrentThreadId();
+	HANDLE GetCurrentThread();
 	HANDLE GetCurrentProcess();
 	#define MEM_COMMIT 0x00001000u
 	#define PAGE_NOACCESS 0x01u

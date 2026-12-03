@@ -2060,7 +2060,8 @@ int main()
 		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, false, false) == NB::AmdDriverExt);
 		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, false, true) == NB::Sm610LinAlg);
 		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, false, false, 0x6Au, true, true, false, false) == NB::Sm610LinAlg);
-		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna3, true, true, 0x6Au, true, true, false, false) == NB::Sm610LinAlg);
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna3, true, true, 0x6Au, true, true, false, false) == NB::None);
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna3, true, true, 0x6Au, true, true, false, true) == NB::Sm610LinAlg);
 		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna3, false, false, 0x68u, true, true, false, false) == NB::None);
 		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, false, true, false, true) == NB::None);
 		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, true, false) == NB::None);

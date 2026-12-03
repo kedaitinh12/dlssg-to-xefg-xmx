@@ -3382,6 +3382,7 @@ void WarmupContextAsync(const ContextSettings& settings) noexcept
 	try
 	{
 		std::thread([settings]() noexcept {
+			SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 			EnsureContext(settings);
 			gBridge.initInFlight.store(false, std::memory_order_release);
 		}).detach();
@@ -3517,6 +3518,7 @@ bool TryRecoverAsync(const ContextSettings& settings) noexcept
 	try
 	{
 		std::thread([d3dDev, settings, attempt]() noexcept {
+			SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 			std::string reason;
 			bool deferred = false;
 			bool installed = false;

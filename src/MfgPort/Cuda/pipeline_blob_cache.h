@@ -7,6 +7,7 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -40,9 +41,20 @@ namespace xefg_cuda
 			root->SetPrivateData(kPipelineCacheRootSignature, sizeof(signature), &signature);
 	}
 
+	struct BlobCacheStats
+	{
+		uint64_t hits{};
+		uint64_t misses{};
+	};
+
 	class PipelineBlobCache
 	{
 	public:
+		BlobCacheStats SnapshotStats() const noexcept
+		{
+			return { hits_.load(std::memory_order_relaxed), misses_.load(std::memory_order_relaxed) };
+		}
+
 		// Call when a XeFG context is retired so cached blobs become eligible for reuse on the next context.
 		void ContextRetired() noexcept
 		{
@@ -215,16 +227,21 @@ namespace xefg_cuda
 				cachedDesc.CachedPSO.CachedBlobSizeInBytes = blob->size();
 				const HRESULT hr = create(&cachedDesc, out);
 				if (SUCCEEDED(hr))
+				{
+					hits_.fetch_add(1, std::memory_order_relaxed);
 					return hr;
+				}
 				// Driver rejected stale blob (e.g. driver/flags change): fall back to cold compile.
 				{
 					std::lock_guard lock(mutex_);
 					Erase(key);
 					dirty_ = true;
 				}
+				misses_.fetch_add(1, std::memory_order_relaxed);
 				return create(desc, out);
 			}
 
+			misses_.fetch_add(1, std::memory_order_relaxed);
 			const HRESULT hr = create(desc, out);
 			if (FAILED(hr) || !remember || !*out)
 				return hr;
@@ -342,5 +359,7 @@ namespace xefg_cuda
 		uint32_t deviceId_ = 0;
 		bool diskLoaded_ = false;
 		bool dirty_ = false;
+		std::atomic<uint64_t> hits_{ 0 };
+		std::atomic<uint64_t> misses_{ 0 };
 	};
 } // namespace xefg_cuda
