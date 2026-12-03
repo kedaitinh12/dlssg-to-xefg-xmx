@@ -42,3 +42,20 @@ Zip and send these files (along with your **game name** and **in-game resolution
 1. **`dlssg_to_xefg.log`** (from the game folder)
 2. **`bench_output.log`** (from the benchmark folder)
 3. **`xefg_linalg_17layer_1080p.tsv`**, **`xefg_linalg_17layer_1440p.tsv`**, and **`xefg_linalg_17layer_4k.tsv`** (from the benchmark folder)
+
+## Phase 0: `--verify-layer <program>`
+
+`xefg_linalg_bench.exe --verify-layer 3452733|3ed03daf [--res 1440p] [--warmup N] [--iters N]`
+
+Runs the production dot4 override (`src/MfgPort/Wmma/xefg_wmma_layers.hlsl`, cs_6_6) and the Phase 0 SM 6.10
+LinAlg kernels (`xefg_linalg_phase0.hlsl`, `WAVE_SIZE=32` and `64`) with Intel-style bindings: root table 0 =
+(t0 `Texture2DArray<uint4>`, [t4 skip,] u0 `RWTexture2DArray`), table 1 = (t1..t3 `StructuredBuffer<uint4>`),
+root constants b0 = `cWords` (12 DWORDs for Flow, 4 otherwise).
+
+1. Exact match at 333x197 (partial tiles on both edges), output sentinel 0xCD: w32 and w64 compared word by word
+   against dot4; the first 5 mismatches are printed with x/y/slice.
+2. Timing at the layer's in-game size (3452733 = render/2, 3ed03daf = render).
+
+Shaders are in `shaders\phase0\` (`<prog>_dot4.dxil`, `<prog>_w32.dxil`, `<prog>_w64.dxil`); DXC messages are in
+`shaders\phase0\dxc_phase0.log`. `run_phase0_verify.bat` writes `phase0_3452733.txt` and `phase0_3ed03daf.txt`.
+Exit code 0 = exact, 3 = mismatch.

@@ -15,6 +15,8 @@
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 
+#include "phase0_verify.h"
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -587,6 +589,7 @@ int main(int argc, char** argv)
     bool useWarp = false;
     bool probeOnly = false;
     bool verify = false;
+    std::string verifyLayer;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -612,6 +615,7 @@ int main(int argc, char** argv)
         else if (arg == "--warp")                       useWarp = true;
         else if (arg == "--probe-only")                 probeOnly = true;
         else if (arg == "--verify")                     verify = true;
+        else if (arg == "--verify-layer" && i + 1 < argc) verifyLayer = argv[++i];
     }
 
     ComPtr<IDXGIFactory6> factory;
@@ -716,13 +720,16 @@ int main(int argc, char** argv)
     if (probeOnly)
         return 0;
 
-    std::printf("Workload: 17 XeFG layers @ %ux%u (warmup=%u, timed=%u)\n\n", renderW, renderH, warmupIters, timedIters);
-
     D3D12_COMMAND_QUEUE_DESC qd{};
     qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
     ComPtr<ID3D12CommandQueue> queue;
     if (FAILED(dev->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue))))
         return 1;
+
+    if (!verifyLayer.empty())
+        return phase0::RunVerifyLayer(dev.Get(), queue.Get(), verifyLayer, shaderRoot, renderW, renderH, warmupIters, timedIters);
+
+    std::printf("Workload: 17 XeFG layers @ %ux%u (warmup=%u, timed=%u)\n\n", renderW, renderH, warmupIters, timedIters);
 
     // Root signature: b0 (5 root constants) + t0 SRV + t1 SRV + u0 UAV = 10 DWORDs (well below 62-DWORD safe ceiling)
     D3D12_ROOT_PARAMETER params[4]{};

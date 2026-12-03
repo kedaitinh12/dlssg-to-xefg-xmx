@@ -100,6 +100,51 @@ foreach ($k in $kernels) {
     Write-Host ("ok   {0,-16} (wg={1}, dot4 + sm610-linalg)" -f $k.Name, $localX)
 }
 
+# ---- Phase 0: production dot4 reference + SM 6.10 LinAlg W32/W64 for --verify-layer ----
+# Phase 0 compile errors do not abort the 17-layer build; they are collected in shaders\phase0\dxc_phase0.log.
+$phase0Dir = "shaders\phase0"
+New-Item -ItemType Directory -Force -Path $phase0Dir | Out-Null
+$phase0Log = Join-Path $phase0Dir "dxc_phase0.log"
+"DXC: $dxc" | Out-File -FilePath $phase0Log -Encoding utf8
+$wmmaSrc   = Resolve-Path (Join-Path $PSScriptRoot "..\..\src\MfgPort\Wmma\xefg_wmma_layers.hlsl")
+$phase0Src = Resolve-Path (Join-Path $PSScriptRoot "..\..\src\MfgPort\Wmma\xefg_linalg_phase0.hlsl")
+$phase0Layers = @(
+    @{ Name = "3452733";  Family = 2; In = 14; Out = 8; Bias = 0; Pool = 0; Relu = 0; TileH = 8;  ZSplit = 7; AccBits = 19; Nt = 4 },
+    @{ Name = "3ed03daf"; Family = 1; In = 1;  Out = 1; Bias = 0; Pool = 0; Relu = 1; TileH = 16; ZSplit = 1; AccBits = 16; Nt = 4 }
+)
+$phase0Fail = 0
+foreach ($l in $phase0Layers) {
+    $ldefs = @(
+        "-DLAYER_FAMILY=$($l.Family)", "-DLAYER_IN=$($l.In)", "-DLAYER_OUT=$($l.Out)", "-DLAYER_BIAS=$($l.Bias)",
+        "-DLAYER_POOL=$($l.Pool)", "-DLAYER_RELU=$($l.Relu)", "-DLAYER_TILE_H=$($l.TileH)", "-DLAYER_ZSPLIT=$($l.ZSplit)",
+        "-DLAYER_ACC_BITS=$($l.AccBits)", "-DLAYER_NT=$($l.Nt)"
+    )
+    $jobs = @(
+        @{ Tag = "dot4"; Target = "cs_6_6";  Src = $wmmaSrc;   Extra = @() },
+        @{ Tag = "w32";  Target = "cs_6_10"; Src = $phase0Src; Extra = @("-DWAVE_SIZE=32") },
+        @{ Tag = "w64";  Target = "cs_6_10"; Src = $phase0Src; Extra = @("-DWAVE_SIZE=64") }
+    )
+    foreach ($j in $jobs) {
+        $out = Join-Path $phase0Dir "$($l.Name)_$($j.Tag).dxil"
+        $inc = if ($j.Target -eq "cs_6_10" -and $hlslInc) { @("-I", $hlslInc) } else { @() }
+        $prev = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        $msg = & $dxc -nologo @inc -T $j.Target -E main -O3 @ldefs @($j.Extra) -Fo $out $j.Src 2>&1 | Out-String
+        $code = $LASTEXITCODE
+        $ErrorActionPreference = $prev
+        "==== $($l.Name)_$($j.Tag) ($($j.Target)) exit=$code" | Out-File -FilePath $phase0Log -Append -Encoding utf8
+        if ($msg.Trim()) { $msg | Out-File -FilePath $phase0Log -Append -Encoding utf8 }
+        if ($code -ne 0) {
+            $phase0Fail++
+            Write-Host "FAIL phase0 $($l.Name)_$($j.Tag) ($($j.Target))"
+            Write-Host $msg
+        } else {
+            Write-Host "ok   phase0 $($l.Name)_$($j.Tag) ($($j.Target))"
+        }
+    }
+}
+Write-Host "Phase 0 shaders: $(6 - $phase0Fail)/6 compiled (log: $phase0Log)"
+
 Write-Host "Building xefg_linalg_bench.exe..."
 $clArgs = @("/nologo", "/std:c++20", "/O2", "/EHsc", "/W4")
 if ($AgilityIncludeDir -and (Test-Path $AgilityIncludeDir)) {
