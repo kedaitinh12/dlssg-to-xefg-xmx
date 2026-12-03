@@ -499,6 +499,13 @@ struct Bridge
 	std::atomic<uint64_t> cpuWaitSamples{ 0 };
 	std::atomic<uint64_t> totalSlotWaitUs{ 0 };
 	std::atomic<uint64_t> slotWaitSamples{ 0 };
+	// v17r13 (Magpie PresentationJobTiming): per-window wait attribution (Deadline vs Capacity vs Resource)
+	std::atomic<uint64_t> benchDeadlineWaitUs{ 0 };
+	std::atomic<uint64_t> benchDeadlineSamples{ 0 };
+	std::atomic<uint64_t> benchCapacityWaitUs{ 0 };
+	std::atomic<uint64_t> benchCapacitySamples{ 0 };
+	std::atomic<uint64_t> benchResourceWaitUs{ 0 };
+	std::atomic<uint64_t> benchResourceSamples{ 0 };
 	std::atomic<uint64_t> paceTimeouts{ 0 };
 	std::atomic<bool> lastSkipCpuPaceWait{ false };
 	std::atomic<uint32_t> paceWaitActive{ 0 };
@@ -1557,6 +1564,11 @@ bool RecordVulkanBatchLocked(PendingBatch& batch) noexcept
 			std::chrono::steady_clock::now() - slotWaitStart).count());
 		gBridge.totalSlotWaitUs.fetch_add(slotWaitUs, std::memory_order_relaxed);
 		gBridge.slotWaitSamples.fetch_add(1u, std::memory_order_relaxed);
+		if (gBridge.gpuBenchPool)
+		{
+			gBridge.benchCapacityWaitUs.fetch_add(slotWaitUs, std::memory_order_relaxed);
+			gBridge.benchCapacitySamples.fetch_add(1u, std::memory_order_relaxed);
+		}
 		if (waitRes == VK_ERROR_DEVICE_LOST)
 		{
 			MarkBridgeFaultLocked("vkWaitSemaphores", static_cast<int>(waitRes));
@@ -1980,8 +1992,13 @@ void SubmitBatchOnQueue(ID3D12CommandQueue* queue, ExecuteCommandListsFn origExe
 			if (qf && qf->fence)
 			{
 				const uint32_t slot = ring.cursor++ % kRingSize;
+				const auto postWaitStart = std::chrono::steady_clock::now();
 				bool slotReady = WaitSlotOrParkedReadyLocked(ring.slotQueue[slot].Get(), ring.slotFence[slot].Get(),
 					ring.doneFence[slot], ring.slotSignalPending[slot], 500u);
+				const uint64_t postWaitUs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+					std::chrono::steady_clock::now() - postWaitStart).count());
+				gBridge.benchCapacityWaitUs.fetch_add(postWaitUs, std::memory_order_relaxed);
+				gBridge.benchCapacitySamples.fetch_add(1u, std::memory_order_relaxed);
 				bool slotParked = false;
 				if (!slotReady)
 				{
@@ -2024,17 +2041,30 @@ void SubmitBatchOnQueue(ID3D12CommandQueue* queue, ExecuteCommandListsFn origExe
 						{
 							const float stallMs = static_cast<float>(
 								static_cast<double>(ts1 - ts0) * 1000.0 / static_cast<double>(qFreq));
+							gBridge.benchResourceWaitUs.fetch_add(static_cast<uint64_t>(stallMs * 1000.0f), std::memory_order_relaxed);
+							gBridge.benchResourceSamples.fetch_add(1u, std::memory_order_relaxed);
 							const auto rep = gBridge.d3d12BridgeBenchWindow.Sample(stallMs, ring.tsFrames[slot]);
 							if (rep.ready)
 							{
+								const uint64_t dUs = gBridge.benchDeadlineWaitUs.exchange(0, std::memory_order_relaxed);
+								const uint64_t dN = gBridge.benchDeadlineSamples.exchange(0, std::memory_order_relaxed);
+								const uint64_t cUs = gBridge.benchCapacityWaitUs.exchange(0, std::memory_order_relaxed);
+								const uint64_t cN = gBridge.benchCapacitySamples.exchange(0, std::memory_order_relaxed);
+								const uint64_t rUs = gBridge.benchResourceWaitUs.exchange(0, std::memory_order_relaxed);
+								const uint64_t rN = gBridge.benchResourceSamples.exchange(0, std::memory_order_relaxed);
+								const float deadlineAvgMs = dN ? (static_cast<float>(dUs) / (1000.0f * static_cast<float>(dN))) : 0.0f;
+								const float capacityAvgMs = cN ? (static_cast<float>(cUs) / (1000.0f * static_cast<float>(cN))) : 0.0f;
+								const float resourceAvgMs = rN ? (static_cast<float>(rUs) / (1000.0f * static_cast<float>(rN))) : 0.0f;
 								Log::Info(
 									"wmma_bridge_bench \"scope\":\"d3d12_signal_to_wait\",\"stride\":{},\"batches\":{},\"gen_frames\":{},"
 									"\"d3d12_stall_avg_ms\":{:.3f},\"d3d12_stall_p50_ms\":{:.3f},\"d3d12_stall_p95_ms\":{:.3f},"
 									"\"d3d12_stall_min_ms\":{:.3f},\"d3d12_stall_max_ms\":{:.3f},"
+									"\"wait_deadline_avg_ms\":{:.3f},\"wait_capacity_avg_ms\":{:.3f},\"wait_resource_avg_ms\":{:.3f},"
 									"\"append_same_cmdlist\":{},\"append_sep_cmdlist\":{},\"direct_zero_copy_outs\":{}",
 									VulkanPolicy::BatchStrideTag(gBridge.gpuBenchActiveStride),
 									rep.batches, rep.genFrames, rep.batchAvgMs, rep.batchP50Ms, rep.batchP95Ms,
 									rep.batchMinMs, rep.batchMaxMs,
+									deadlineAvgMs, capacityAvgMs, resourceAvgMs,
 									gBridge.appendSameCmdList.exchange(0, std::memory_order_relaxed),
 									gBridge.appendSeparateCmdList.exchange(0, std::memory_order_relaxed),
 									gBridge.directZeroCopyOuts.exchange(0, std::memory_order_relaxed));
@@ -3735,6 +3765,11 @@ bool ScheduleBatch(
 				std::chrono::steady_clock::now() - waitStart).count());
 			gBridge.totalCpuWaitUs.fetch_add(waitUs, std::memory_order_relaxed);
 			gBridge.cpuWaitSamples.fetch_add(1u, std::memory_order_relaxed);
+			if (gBridge.gpuBenchPool)
+			{
+				gBridge.benchDeadlineWaitUs.fetch_add(waitUs, std::memory_order_relaxed);
+				gBridge.benchDeadlineSamples.fetch_add(1u, std::memory_order_relaxed);
+			}
 			if (paceRes == VK_TIMEOUT)
 				gBridge.paceTimeouts.fetch_add(1u, std::memory_order_relaxed);
 		}

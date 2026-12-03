@@ -1130,6 +1130,8 @@ namespace VulkanPolicy
 
 			// Anchor slot deadlines to when the batch's first present actually starts (batchPresentOriginNs) rather than
 			// render-thread batchStartNs, preventing 4x-6x bursts when GPU work delays G1 relative to OnBatchStart.
+			// v17r13 (Magpie FramePresentationClock): allow mild phase catch-up up to 10%, but never compress the
+			// next present interval below 90% of targetStepNs (prevents catch-up bursts after minor stalls).
 			uint64_t desiredNs = lastPresentNs + targetStepNs;
 			const uint64_t originNs = batchPresentOriginNs ? batchPresentOriginNs : batchStartNs;
 			if (originNs != 0 && slotIndex > 0)
@@ -1138,6 +1140,9 @@ namespace VulkanPolicy
 				if (desiredNs > slotDeadlineNs)
 					desiredNs = slotDeadlineNs;
 			}
+			const uint64_t minSpacingNs = (targetStepNs * 9ull) / 10ull;
+			if (desiredNs < lastPresentNs + minSpacingNs)
+				desiredNs = lastPresentNs + minSpacingNs;
 
 			if (nowNs >= desiredNs)
 			{
@@ -2674,5 +2679,13 @@ namespace VulkanPolicy
 	constexpr bool CanDestroyWmmaContextOnReset(bool vkQueueDrained, bool postCopyRingsDrained) noexcept
 	{
 		return vkQueueDrained && postCopyRingsDrained;
+	}
+
+	// v17r13 (Darner Agility SDK finding): D3D12 dot4/Wave64 override shaders require Shader Model 6.6 (0x66).
+	// Stock Windows 10 without a newer D3D12Core.dll stops at SM 6.5 (0x65); gating early avoids 17 PSO failures.
+	constexpr uint32_t kMinD3D12Dot4ShaderModel = 0x66u;
+	constexpr bool SupportsD3D12Dot4ShaderModel(uint32_t highestShaderModel) noexcept
+	{
+		return highestShaderModel >= kMinD3D12Dot4ShaderModel;
 	}
 } // namespace VulkanPolicy

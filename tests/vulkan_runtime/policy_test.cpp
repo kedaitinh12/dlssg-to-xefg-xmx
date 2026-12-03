@@ -1954,6 +1954,41 @@ int main()
 		CHECK(!VulkanPolicy::CanDestroyWmmaContextOnReset(true, false));
 		CHECK(!VulkanPolicy::CanDestroyWmmaContextOnReset(false, true));
 		CHECK(!VulkanPolicy::CanDestroyWmmaContextOnReset(false, false));
+
+		// v17r13: D3D12 dot4/Wave64 requires Shader Model 6.6 (0x66).
+		CHECK(!VulkanPolicy::SupportsD3D12Dot4ShaderModel(0x00u));
+		CHECK(!VulkanPolicy::SupportsD3D12Dot4ShaderModel(0x65u));
+		CHECK(VulkanPolicy::SupportsD3D12Dot4ShaderModel(0x66u));
+		CHECK(VulkanPolicy::SupportsD3D12Dot4ShaderModel(0x68u));
+
+		// v17r13: 90% minimum spacing floor prevents catch-up burst compression after mild delay.
+		{
+			VulkanPolicy::PresentPacer p;
+			const uint64_t ms = 1'000'000ull;
+			// Establish clean 30ms real-frame cadence with 2 generated frames (3 presents/batch).
+			p.OnBatchStart(100 * ms, 2);
+			(void)p.ComputePresentWaitNs(100 * ms, false);
+			(void)p.ComputePresentWaitNs(110 * ms, false);
+			(void)p.ComputePresentWaitNs(120 * ms, false);
+			p.OnBatchStart(130 * ms, 2);
+			(void)p.ComputePresentWaitNs(130 * ms, false);
+			(void)p.ComputePresentWaitNs(140 * ms, false);
+			(void)p.ComputePresentWaitNs(150 * ms, false);
+			p.OnBatchStart(160 * ms, 2);
+			CHECK(!p.skipBatch);
+			CHECK(p.targetStepNs >= 8 * ms);
+			const uint64_t step = p.targetStepNs;
+			const uint64_t minSpacing = (step * 9ull) / 10ull;
+			// Slot 0 presents at 160ms; slot 1 arrives 5ms late (wait == 0, re-anchors lastPresentNs).
+			CHECK(p.ComputePresentWaitNs(160 * ms, false) == 0ull);
+			const uint64_t slot1LateNs = 160 * ms + step + 5 * ms;
+			CHECK(p.ComputePresentWaitNs(slot1LateNs, false) == 0ull);
+			// Slot 2 arrives 1ms later: raw slotDeadline (160ms + 2*step) is only (step - 6ms) away,
+			// but the 90% floor enforces minSpacing - 1ms so output is never compressed into a burst.
+			const uint64_t w2 = p.ComputePresentWaitNs(slot1LateNs + 1 * ms, false);
+			CHECK(w2 == minSpacing - 1 * ms);
+			CHECK(w2 > step - 6 * ms);
+		}
 	}
 
 	// v17r7: Intel native XMX (model 17) routes COMPUTE command lists through fence-synchronized DIRECT queue

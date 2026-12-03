@@ -395,6 +395,13 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS9, &options9, sizeof(options9))))
             gWaveMmaTier = options9.WaveMMATier;
 
+        uint32_t highestShaderModel = 0;
+        D3D12_FEATURE_DATA_SHADER_MODEL smData{};
+        smData.HighestShaderModel = D3D_SHADER_MODEL_6_6;
+        if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &smData, sizeof(smData))))
+            highestShaderModel = static_cast<uint32_t>(smData.HighestShaderModel);
+        const bool sm66Supported = VulkanPolicy::SupportsD3D12Dot4ShaderModel(highestShaderModel);
+
         const Arch arch = (probe.vendorId == 0x1002)
             ? DetectAmdArch(probe.vendorId, probe.deviceId, probe.description)
             : Arch::Unknown;
@@ -450,7 +457,20 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             return false;
         }
 
-        if (dot4Mode != VulkanPolicy::Dot4OverrideMode::None)
+        if (dot4Mode != VulkanPolicy::Dot4OverrideMode::None && !sm66Supported)
+        {
+            if (arch == Arch::Rdna2)
+            {
+                gArch.store(arch, std::memory_order_release);
+                MarkUnavailable("sm_6_6_unsupported",
+                    "\"arch\":\"rdna2_gfx103\",\"shader_model\":\"" + adapter_identity::Hex16(highestShaderModel) + "\"");
+                reason = gReason;
+                return false;
+            }
+            Log("wmma_route", "\"note\":\"d3d12_dot4_skipped_sm_6_6_unsupported\",\"shader_model\":\"" +
+                adapter_identity::Hex16(highestShaderModel) + "\"");
+        }
+        else if (dot4Mode != VulkanPolicy::Dot4OverrideMode::None)
         {
             dot4Split = (dot4Mode == VulkanPolicy::Dot4OverrideMode::Wave32Split);
             dot4Wave64 = (dot4Mode == VulkanPolicy::Dot4OverrideMode::Wave64);
@@ -511,6 +531,8 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             ",\"wave_mma_tier\":" + std::to_string(gWaveMmaTier) +
             ",\"d3d12_shared_tile_overrides\":" + (useD3D12Dot4 ? "true" : "false") +
             ",\"dot4_split\":" + (dot4Split ? "true" : "false") +
+            ",\"dot4_wave64\":" + (dot4Wave64 ? "true" : "false") +
+            ",\"shader_model\":\"" + adapter_identity::Hex16(highestShaderModel) + "\"" +
             ",\"override_layers\":" + std::to_string(loadedOverrides) +
             ",\"device\":\"" + how + "\"");
         reason.clear();
