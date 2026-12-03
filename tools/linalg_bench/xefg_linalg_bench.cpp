@@ -44,6 +44,51 @@ struct LocalLinearAlgebraSupportData
     uint32_t LinearAlgebraTier;
 };
 
+// D3D12_FEATURE_LINEAR_ALGEBRA_MATRIX_OPERATION_SUPPORT (78), retail 1.621 layout:
+// OperationType + union whose largest member (THREADGROUP_MATRIX_MULTIPLY_SUPPORT) is 36 bytes -> 40 bytes.
+// WAVE_MATRIX_MULTIPLY_SUPPORT = Inputs {WaveSize, A, B, Acc} + Shape {M, K, N} + SupportFlags.
+constexpr uint32_t kFeatureLinearAlgebraMatrixOperationSupport = 78u;
+constexpr uint32_t kFeatureLinearAlgebraOperationEnumeration = 80u;
+constexpr uint32_t kLinAlgOpWaveMatrixMultiply = 1u;
+constexpr uint32_t kLinAlgDataTypeSint8 = 18u;
+constexpr uint32_t kLinAlgDataTypeSint32 = 4u;
+constexpr uint32_t kLinAlgMulSupported = 0x1u;
+constexpr uint32_t kLinAlgMulEmulatedInputs = 0x2u;
+constexpr uint32_t kLinAlgMulEmulatedOutputs = 0x4u;
+struct LocalWaveMatrixMultiplySupport
+{
+    uint32_t WaveSize;
+    uint32_t MatrixAComponentType;
+    uint32_t MatrixBComponentType;
+    uint32_t AccumulatorComponentType;
+    uint32_t M, K, N;
+    uint32_t SupportFlags;
+};
+struct LocalLinearAlgebraMatrixOperationSupport
+{
+    uint32_t OperationType;
+    union
+    {
+        LocalWaveMatrixMultiplySupport WaveMatrixMultiply;
+        uint32_t Raw[9]; // 36 bytes = THREADGROUP_MATRIX_MULTIPLY_SUPPORT
+    };
+};
+static_assert(sizeof(LocalLinearAlgebraMatrixOperationSupport) == 40, "feature 78 struct must be 40 bytes");
+struct LocalWaveMatrixMultiplyEnumEntry
+{
+    uint32_t MinWaveSize, MaxWaveSize;
+    uint32_t MatrixAComponentType, MatrixBComponentType, AccumulatorComponentType;
+    uint32_t SupportFlags;
+    uint32_t M, K, N;
+};
+struct LocalLinearAlgebraOperationEnumeration
+{
+    uint32_t OperationType;
+    uint32_t NumEntries;
+    void* Entries;
+};
+static_assert(sizeof(LocalLinearAlgebraOperationEnumeration) == 16, "feature 80 struct must be 16 bytes on x64");
+
 struct LayerSpec
 {
     const char* program;
@@ -348,6 +393,8 @@ int main(int argc, char** argv)
     std::string agilityDir = ".\\D3D12";
     std::filesystem::path shaderRoot = "shaders";
     std::string tsvPath = "xefg_linalg_17layer_results.tsv";
+    bool useWarp = false;
+    bool probeOnly = false;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -358,6 +405,11 @@ int main(int argc, char** argv)
             if (r == "1080p")      { renderW = 1920u; renderH = 1080u; }
             else if (r == "1440p") { renderW = 2560u; renderH = 1440u; }
             else if (r == "4k")    { renderW = 3840u; renderH = 2160u; }
+            else
+            {
+                unsigned w = 0, h = 0;
+                if (std::sscanf(r.c_str(), "%ux%u", &w, &h) == 2 && w >= 64 && h >= 64) { renderW = w; renderH = h; }
+            }
         }
         else if (arg == "--iters" && i + 1 < argc)      timedIters = static_cast<uint32_t>(std::max(1, std::atoi(argv[++i])));
         else if (arg == "--warmup" && i + 1 < argc)     warmupIters = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
@@ -365,6 +417,8 @@ int main(int argc, char** argv)
         else if (arg == "--agility-dir" && i + 1 < argc) agilityDir = argv[++i];
         else if (arg == "--shaders" && i + 1 < argc)    shaderRoot = argv[++i];
         else if (arg == "--tsv" && i + 1 < argc)        tsvPath = argv[++i];
+        else if (arg == "--warp")                       useWarp = true;
+        else if (arg == "--probe-only")                 probeOnly = true;
     }
 
     ComPtr<IDXGIFactory6> factory;
@@ -375,7 +429,15 @@ int main(int argc, char** argv)
     }
 
     ComPtr<IDXGIAdapter1> adapter;
-    if (FAILED(factory->EnumAdapterByGpuPreference(adapterIdx, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter))))
+    if (useWarp)
+    {
+        if (FAILED(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter))))
+        {
+            std::printf("[error] EnumWarpAdapter failed\n");
+            return 1;
+        }
+    }
+    else if (FAILED(factory->EnumAdapterByGpuPreference(adapterIdx, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter))))
     {
         std::printf("[error] Failed to enumerate adapter %u\n", adapterIdx);
         return 1;
@@ -425,6 +487,42 @@ int main(int argc, char** argv)
         usedIndependentFactory ? "IndependentFactory(Agility621)" : "DefaultRuntime",
         highestSm, static_cast<unsigned long>(sm610Hr), laTier, laTier1 ? " (TIER_1_0)" : "", static_cast<unsigned long>(laHr),
         opt1.WaveLaneCountMin, opt1.WaveLaneCountMax);
+    LocalLinearAlgebraMatrixOperationSupport mm{};
+    mm.OperationType = kLinAlgOpWaveMatrixMultiply;
+    mm.WaveMatrixMultiply.WaveSize = 32u;
+    mm.WaveMatrixMultiply.MatrixAComponentType = kLinAlgDataTypeSint8;
+    mm.WaveMatrixMultiply.MatrixBComponentType = kLinAlgDataTypeSint8;
+    mm.WaveMatrixMultiply.AccumulatorComponentType = kLinAlgDataTypeSint32;
+    mm.WaveMatrixMultiply.M = mm.WaveMatrixMultiply.K = mm.WaveMatrixMultiply.N = 16u;
+    const HRESULT mmHr = dev->CheckFeatureSupport(static_cast<D3D12_FEATURE>(kFeatureLinearAlgebraMatrixOperationSupport), &mm, sizeof(mm));
+    const uint32_t mmFlags = SUCCEEDED(mmHr) ? mm.WaveMatrixMultiply.SupportFlags : 0u;
+    const bool mmNative = (mmFlags & kLinAlgMulSupported) && !(mmFlags & (kLinAlgMulEmulatedInputs | kLinAlgMulEmulatedOutputs));
+    std::printf("LinAlg wave MMA s8*s8->s32 16x16x16 wave32: flags=0x%X (HR=0x%08lX)%s\n",
+        mmFlags, static_cast<unsigned long>(mmHr), mmNative ? " -> native" : (mmFlags & kLinAlgMulSupported) ? " -> emulated" : " -> unsupported");
+
+    LocalLinearAlgebraOperationEnumeration en{};
+    en.OperationType = kLinAlgOpWaveMatrixMultiply;
+    HRESULT enHr = dev->CheckFeatureSupport(static_cast<D3D12_FEATURE>(kFeatureLinearAlgebraOperationEnumeration), &en, sizeof(en));
+    if (SUCCEEDED(enHr) && en.NumEntries > 0u && en.NumEntries < 4096u)
+    {
+        std::vector<LocalWaveMatrixMultiplyEnumEntry> entries(en.NumEntries);
+        en.Entries = entries.data();
+        enHr = dev->CheckFeatureSupport(static_cast<D3D12_FEATURE>(kFeatureLinearAlgebraOperationEnumeration), &en, sizeof(en));
+        if (SUCCEEDED(enHr))
+        {
+            for (uint32_t e = 0; e < en.NumEntries; ++e)
+            {
+                const auto& x = entries[e];
+                std::printf("  wave MMA entry %u: wave %u..%u A=%u B=%u Acc=%u M=%u K=%u N=%u flags=0x%X\n",
+                    e, x.MinWaveSize, x.MaxWaveSize, x.MatrixAComponentType, x.MatrixBComponentType,
+                    x.AccumulatorComponentType, x.M, x.K, x.N, x.SupportFlags);
+            }
+        }
+    }
+    std::printf("LinAlg wave MMA enumeration: %u entries (HR=0x%08lX)\n", en.NumEntries, static_cast<unsigned long>(enHr));
+    if (probeOnly)
+        return 0;
+
     std::printf("Workload: 17 XeFG layers @ %ux%u (warmup=%u, timed=%u)\n\n", renderW, renderH, warmupIters, timedIters);
 
     D3D12_COMMAND_QUEUE_DESC qd{};
