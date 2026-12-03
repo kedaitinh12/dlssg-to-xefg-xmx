@@ -780,7 +780,10 @@ bool Launch(ID3D12GraphicsCommandList* list, Recording& r, UINT x, UINT y, UINT 
     if ((r.tableMask & 3u) != 3u || !r.heap) { Fallback(kBindings, "bindings_incomplete", layer); return false; }
     if ((r.constantMask & layer.constants) != layer.constants) { Fallback(kConstants, "constants_incomplete", layer); return false; }
     if (!r.heapNumDescriptors) { Fallback(kHeap, "heap_type", layer); return false; }
-    tHeapCache.BindHeap(r.heap, r.heapGpuStart.ptr, r.heapCpuStart.ptr, r.heapNumDescriptors);
+    // Keep the raw (possibly wrapped) heap only when the native heap is unchanged; otherwise clear it so the
+    // SetDescriptorHeaps fast path cannot pair a stale wrapper pointer with a different native heap.
+    tHeapCache.BindHeap(r.heap == tHeapCache.heap ? tHeapCache.rawHeap : nullptr,
+        r.heap, r.heapGpuStart.ptr, r.heapCpuStart.ptr, r.heapNumDescriptors);
     auto& replay = tHeapCache.layerCache[r.layer - 1];
     if (replay.heap == r.heap && replay.table0 == r.tables[0].ptr && replay.table1 == r.tables[1].ptr &&
         replay.x == x && replay.y == y)
