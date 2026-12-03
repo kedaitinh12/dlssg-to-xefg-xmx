@@ -1,5 +1,6 @@
 #include "wmma_route.h"
 #include "d3d12_native_wmma.h"
+#include "../../ShutdownAdmission.h"
 #include "../../vulkan/VulkanPolicy.h"
 #include "../AdapterIdentity.h"
 #include "../Cuda/OverlayNative.h"
@@ -44,11 +45,14 @@ std::atomic<bool> gUseD3D12Dot4{false};
 std::atomic<bool> gDot4Split{false};
 std::atomic<bool> gDot4Wave64{false};
 std::atomic<uint32_t> gOverrideLayers{0};
+ShutdownAdmission gPsoHookAdmission;
 std::atomic<uint64_t> gLaunches{0};
 std::atomic<uint64_t> gFallbacks{0};
 std::atomic<uint64_t> gBinds{0};
 
 std::array<std::vector<uint8_t>, std::size(xefg_cuda::kLayers)> gOverrideBlobs{};
+// Device owns the AMD Shader Intrinsics interface via SetPrivateDataInterface (avoids DLL_PROCESS_DETACH Release).
+constexpr GUID kAmdExtIntrinsicsKeepAlive = {0x9d7a3c41, 0x5b12, 0x4f08, {0x8e,0x2a,0x11,0x73,0xc4,0x09,0x6b,0x52}};
 
 // Stock owns its replacement until the provider releases the stock PSO after GPU use.
 constexpr GUID kDot4Override = {0x2bed9bc4, 0xa21f, 0x4828, {0x92,0x17,0x96,0xa1,0x72,0xe0,0x10,0xc9}};
@@ -457,8 +461,13 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         Log("d3d12_native_wmma",
             "\"backend\":\"" + std::string(VulkanPolicy::D3D12NativeWmmaBackendName(nativeProbe.selectedBackend)) +
             "\",\"highest_sm\":\"" + adapter_identity::Hex16(nativeProbe.highestShaderModel) +
-            "\",\"sm610_probe_hr\":\"0x" + adapter_identity::Hex32(static_cast<uint32_t>(nativeProbe.sm610ProbeHr)) +
+            "\",\"sm610_probe_hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(nativeProbe.sm610ProbeHr)) +
             "\",\"sm610\":" + (nativeProbe.sm610Supported ? "true" : "false") +
+            ",\"linalg_tier\":\"" + adapter_identity::Hex16(nativeProbe.linalgTier) +
+            "\",\"linalg_tier_hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(nativeProbe.linalgTierHr)) +
+            "\",\"wave_mma_s8_flags\":\"" + adapter_identity::Hex32(nativeProbe.waveMmaS8Flags) +
+            "\",\"wave_mma_s8_hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(nativeProbe.waveMmaS8Hr)) + "\"" +
+            ",\"wave_mma_s8_native\":" + (nativeProbe.waveMmaS8Native ? "true" : "false") +
             ",\"wave32\":" + (nativeProbe.wave32Supported ? "true" : "false") +
             ",\"amd_ext_dll\":" + (nativeProbe.amdExtDllLoaded ? "true" : "false") +
             ",\"amd_ext_entry\":" + (nativeProbe.amdExtEntryFound ? "true" : "false") +
@@ -469,27 +478,46 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         auto activeNativeBackend = VulkanPolicy::D3D12NativeWmmaBackend::None;
         if (nativeProbe.selectedBackend != VulkanPolicy::D3D12NativeWmmaBackend::None)
         {
-            const std::filesystem::path nativeDir =
-                (nativeProbe.selectedBackend == VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt)
-                    ? (wmmaDir / L"amd_ext")
-                    : (wmmaDir / L"linalg");
-            for (size_t i = 0; i < std::size(xefg_cuda::kLayers); ++i)
+            bool backendReady = true;
+            if (nativeProbe.selectedBackend == VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt)
             {
-                const auto& l = xefg_cuda::kLayers[i];
-                auto blob = LoadDxbcFile(nativeDir / (std::string(l.info.program) + ".dxbc"));
-                if (blob.empty())
-                    blob = LoadDxbcFile(nativeDir / (std::string(l.info.kernel) + ".dxbc"));
-                if (!blob.empty())
-                {
-                    gOverrideBlobs[i] = std::move(blob);
-                    ++loadedOverrides;
-                }
+                HRESULT amdExtHr = E_FAIL;
+                ComPtr<IUnknown> amdExtKeepAlive;
+                backendReady = EnableAmdShaderIntrinsics(device, amdExtKeepAlive.GetAddressOf(), amdExtHr);
+                if (backendReady && amdExtKeepAlive)
+                    (void)device->SetPrivateDataInterface(kAmdExtIntrinsicsKeepAlive, amdExtKeepAlive.Get());
+                Log("d3d12_amd_ext_init",
+                    std::string("\"enabled\":") + (backendReady ? "true" : "false") +
+                    ",\"hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(amdExtHr)) + "\"");
             }
-            if (loadedOverrides > 0)
+            if (backendReady)
             {
-                useD3D12Dot4 = true;
-                nativeWmmaActive = true;
-                activeNativeBackend = nativeProbe.selectedBackend;
+                const std::filesystem::path nativeDir =
+                    (nativeProbe.selectedBackend == VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt)
+                        ? (wmmaDir / L"amd_ext")
+                        : (wmmaDir / L"linalg");
+                for (size_t i = 0; i < std::size(xefg_cuda::kLayers); ++i)
+                {
+                    const auto& l = xefg_cuda::kLayers[i];
+                    auto blob = LoadDxbcFile(nativeDir / (std::string(l.info.program) + ".dxil"));
+                    if (blob.empty())
+                        blob = LoadDxbcFile(nativeDir / (std::string(l.info.kernel) + ".dxil"));
+                    if (blob.empty())
+                        blob = LoadDxbcFile(nativeDir / (std::string(l.info.program) + ".dxbc"));
+                    if (blob.empty())
+                        blob = LoadDxbcFile(nativeDir / (std::string(l.info.kernel) + ".dxbc"));
+                    if (!blob.empty())
+                    {
+                        gOverrideBlobs[i] = std::move(blob);
+                        ++loadedOverrides;
+                    }
+                }
+                if (loadedOverrides > 0)
+                {
+                    useD3D12Dot4 = true;
+                    nativeWmmaActive = true;
+                    activeNativeBackend = nativeProbe.selectedBackend;
+                }
             }
         }
 
@@ -518,11 +546,11 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             {
                 gArch.store(arch, std::memory_order_release);
                 MarkUnavailable("sm_6_6_unsupported",
-                    "\"arch\":\"rdna2_gfx103\",\"shader_model\":\"" + adapter_identity::Hex16(highestShaderModel) + "\"");
+                    "\"arch\":\"rdna2_gfx103\",\"sm66_check\":\"" + adapter_identity::Hex16(highestShaderModel) + "\"");
                 reason = gReason;
                 return false;
             }
-            Log("wmma_route", "\"note\":\"d3d12_dot4_skipped_sm_6_6_unsupported\",\"shader_model\":\"" +
+            Log("wmma_route", "\"note\":\"d3d12_dot4_skipped_sm_6_6_unsupported\",\"sm66_check\":\"" +
                 adapter_identity::Hex16(highestShaderModel) + "\"");
         }
         else if (dot4Mode != VulkanPolicy::Dot4OverrideMode::None)
@@ -583,6 +611,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         gDot4Wave64.store(dot4Wave64, std::memory_order_release);
         gOverrideLayers.store(loadedOverrides, std::memory_order_release);
         gReason.clear();
+        gPsoHookAdmission.Open();
         gActive.store(true, std::memory_order_release);
         gState.store(State::Active, std::memory_order_release);
 
@@ -602,7 +631,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             ",\"d3d12_shared_tile_overrides\":" + (useD3D12Dot4 ? "true" : "false") +
             ",\"dot4_split\":" + (dot4Split ? "true" : "false") +
             ",\"dot4_wave64\":" + (dot4Wave64 ? "true" : "false") +
-            ",\"shader_model\":\"" + adapter_identity::Hex16(highestShaderModel) + "\"" +
+            ",\"sm66_check\":\"" + adapter_identity::Hex16(highestShaderModel) + "\"" +
             ",\"override_layers\":" + std::to_string(loadedOverrides) +
             ",\"device\":\"" + how + "\"");
         reason.clear();
@@ -622,6 +651,7 @@ void Disable(const char* reason) noexcept
     std::lock_guard lock(gMutex);
     if (gState.load(std::memory_order_acquire) != State::NotAttempted)
         return;
+    gPsoHookAdmission.Close();
     try { gReason = reason ? reason : "disabled"; } catch (...) {}
     gState.store(State::Disabled, std::memory_order_release);
 }
@@ -693,7 +723,8 @@ bool Dot4Wave64Active() noexcept
 void OnCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc,
                                   REFIID iid, void* stockPsoObj, CreateComputePsoFn origCreate) noexcept
 {
-    if (!UsesD3D12Dot4Override() || !device || !desc || !stockPsoObj || !origCreate)
+    ShutdownAdmission::Guard psoGuard(gPsoHookAdmission);
+    if (!psoGuard || !UsesD3D12Dot4Override() || !device || !desc || !stockPsoObj || !origCreate)
         return;
     if (!desc->CS.pShaderBytecode || !MatchesKnownLayerSize(desc->CS.BytecodeLength))
         return;

@@ -164,6 +164,7 @@ HRESULT Device::Init(const DeviceDesc& desc)
     if (desc.recorded ? desc.queueCount != 0 : desc.queueCount < 2 || !desc.queues) return E_INVALIDARG;
     tensorDesc_ = desc;
     recorded_ = desc.recorded;
+    memoryPriority_ = desc.memoryPriority;
     instance_ = desc.instance;
     physical_ = desc.physicalDevice;
     device_ = desc.device;

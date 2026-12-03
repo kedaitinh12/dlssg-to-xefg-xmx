@@ -57,6 +57,8 @@ struct DeviceDesc
     uint32_t coopMatrixSpec = 0;
     // Optional VK_KHR_pipeline_executable_properties (zero-runtime-cost init ISA stats logging)
     bool pipelineExecutableProperties = false;
+    // Optional VK_EXT_memory_priority (priority=1.0 on device-local allocations to resist WDDM eviction)
+    bool memoryPriority = false;
 };
 
 struct TensorOptions
@@ -184,4 +186,11 @@ VkImage ImageOf(ID3D12Resource* resource) noexcept;
 // with zero copy. The caller retains ownership of the VkImage and manages its layout transitions.
 HRESULT WrapExternalImage(ID3D12Device* device, const D3D12_RESOURCE_DESC& desc, VkImage image,
                           VkFormat imageFormat, REFIID riid, void** resource) noexcept;
+struct AllocStats
+{
+    uint64_t deviceLocalBytes = 0;
+    uint64_t nonLocalBytes = 0;
+    uint64_t stagingBytes = 0;
+};
+AllocStats QueryAllocStats() noexcept;
 }

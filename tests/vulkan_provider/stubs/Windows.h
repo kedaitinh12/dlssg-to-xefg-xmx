@@ -17,6 +17,16 @@ using HMODULE = HINSTANCE__*;
 using LPCWSTR = const wchar_t*;
 using FARPROC = long long (*)();
 
+#define GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT 0x00000002
+#define GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS 0x00000004
+// DisableSentinel.h: no module handle on Linux, so the kill-switch sentinel is never found.
+inline BOOL GetModuleHandleExW(DWORD, LPCWSTR, HMODULE* module)
+{
+	if (module)
+		*module = nullptr;
+	return 0;
+}
+
 // The tests implement these
 extern "C++"
 {

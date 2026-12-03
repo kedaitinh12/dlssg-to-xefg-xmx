@@ -155,5 +155,23 @@ namespace D3D12VulkanWmma
 	// Safe to call every Evaluate() on all paths (fast atomic skip when nothing is retired).
 	void PollReap() noexcept;
 
+	struct VramTelemetry
+	{
+		bool vkActive = false;
+		bool vkBudgetExt = false;
+		uint64_t vkLocalUsageBytes = 0;
+		uint64_t vkLocalBudgetBytes = 0;
+		uint64_t vkNonLocalUsageBytes = 0;
+		uint64_t vkNonLocalBudgetBytes = 0;
+		uint64_t importedLocalBytes = 0;
+		uint64_t importedNonLocalBytes = 0;
+		uint64_t xvkLocalBytes = 0;
+		uint64_t xvkNonLocalBytes = 0;
+		uint64_t xvkStagingBytes = 0;
+	};
+
+	VramTelemetry QueryVramTelemetry() noexcept;
+	void UpdateCadenceBaseMs(float baseMs) noexcept;
+	void LogVramSnapshot(ID3D12Device* d3dDevice, const char* stage) noexcept;
 	Status Snapshot() noexcept;
 } // namespace D3D12VulkanWmma

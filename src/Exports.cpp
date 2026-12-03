@@ -4,6 +4,8 @@
 #include "D3D12QueueFence.h"
 #include "FrameGenerator.h"
 #include "HangWatchdog.h"
+#include "AsyncFrameTimer.h"
+#include "DisableSentinel.h"
 #include "Log.h"
 #include "MfgPort/Cuda/cuda_route.h"
 #include "Util.h"
@@ -22,6 +24,13 @@ struct FeatureHandle : NGXHandle
 
 static NGXResult Init(ID3D12Device* device)
 {
+	if (DisableSentinel::IsDisabled())
+	{
+		static std::atomic<bool> sLogged{ false };
+		if (!sLogged.exchange(true, std::memory_order_relaxed))
+			Log::Info("dlssg_to_xefg.disabled detected beside DLL; D3D12 NGX init skipped");
+		return NGX_FAIL_FEATURE_NOT_SUPPORTED;
+	}
 	static const bool logged = []
 		{
 			Log::Info("dlssg-to-xefg, XeFG replacing DLSS Frame Generation. Free software under GPLv3, if you paid for "
@@ -57,6 +66,7 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_Shutdown()
 	// (avoids loader-lock deadlocks and late driver-detach aborts such as amdxc64.dll 0xC0000409 / 0x40000015).
 	if (Log::IsProcessShuttingDown())
 		return NGX_SUCCESS;
+	AsyncFrameTimer::Shutdown();
 	HangWatchdog::Shutdown();
 	D3D12QueueFence::WaitAllPending(1000);
 	DeferredDestroy::Collect(true);

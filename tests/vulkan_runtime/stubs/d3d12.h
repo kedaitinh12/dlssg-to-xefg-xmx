@@ -788,3 +788,17 @@ struct ID3D12DeviceRemovedExtendedData1 : ID3D12DeviceRemovedExtendedData
 	virtual HRESULT GetAutoBreadcrumbsOutput1(D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT1* pOutput) = 0;
 	virtual HRESULT GetPageFaultAllocationOutput1(D3D12_DRED_PAGE_FAULT_OUTPUT1* pOutput) = 0;
 };
+
+enum D3D12_RESIDENCY_PRIORITY : unsigned int
+{
+	D3D12_RESIDENCY_PRIORITY_MINIMUM = 0x28000000u,
+	D3D12_RESIDENCY_PRIORITY_LOW = 0x50000000u,
+	D3D12_RESIDENCY_PRIORITY_NORMAL = 0x78000000u,
+	D3D12_RESIDENCY_PRIORITY_HIGH = 0xA0010000u,
+	D3D12_RESIDENCY_PRIORITY_MAXIMUM = 0xC8000000u,
+};
+
+struct ID3D12Device1 : ID3D12Device
+{
+	virtual HRESULT SetResidencyPriority(UINT NumObjects, ID3D12Pageable* const* ppObjects, const D3D12_RESIDENCY_PRIORITY* pPriorities) = 0;
+};

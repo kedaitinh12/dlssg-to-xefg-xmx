@@ -43,6 +43,10 @@ namespace D3D12VulkanWmma
 
 	void PollReap() noexcept {}
 
+	VramTelemetry QueryVramTelemetry() noexcept { return {}; }
+	void UpdateCadenceBaseMs(float) noexcept {}
+	void LogVramSnapshot(ID3D12Device*, const char*) noexcept {}
+
 	Status Snapshot() noexcept
 	{
 		Status s;

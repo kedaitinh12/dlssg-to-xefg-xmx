@@ -3,6 +3,7 @@
 #pragma once
 
 #include "../Sha256.h"
+#include "../../FileReplace.h"
 
 #include <d3d12.h>
 #include <wrl/client.h>
@@ -191,8 +192,7 @@ namespace xefg_cuda
 					}
 				}
 				std::error_code ec;
-				std::filesystem::rename(tmpPath, path, ec);
-				if (ec)
+				if (!FileReplace::MoveRetrying(tmpPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
 					std::filesystem::remove(tmpPath, ec);
 			}
 			catch (...)

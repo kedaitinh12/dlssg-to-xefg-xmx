@@ -1,6 +1,7 @@
 #include "Plugin.h"
 #include "HudTierPolicy.h"
 #include "AmdFlipMeterReg.h"
+#include "DisableSentinel.h"
 #include "WineCompat.h"
 #include "Log.h"
 #include "Util.h"
@@ -1555,6 +1556,13 @@ extern "C" __declspec(dllexport) void XeFgEarlyBootstrap(const char* caller)
 
 extern "C" __declspec(dllexport) void InitializeASI()
 {
+	if (DisableSentinel::IsDisabled())
+	{
+		static std::atomic<bool> sLogged{ false };
+		if (!sLogged.exchange(true, std::memory_order_relaxed))
+			Log::Info("dlssg_to_xefg.disabled detected beside DLL; InitializeASI skipped");
+		return;
+	}
 	try
 	{
 		StartFromAsi();
@@ -1571,6 +1579,13 @@ extern "C" __declspec(dllexport) void InitializeASI()
 
 extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiApi, OptiPlugin* plugin)
 {
+	if (DisableSentinel::IsDisabled())
+	{
+		static std::atomic<bool> sLogged{ false };
+		if (!sLogged.exchange(true, std::memory_order_relaxed))
+			Log::Info("dlssg_to_xefg.disabled detected beside DLL; OptiPluginInit skipped");
+		return false;
+	}
 	// The early copy has no menu or settings of its own; those belong to the main dll.
 	// OptiScaler v10+ may invoke OptiPluginInit without calling InitializeASI when OptiPluginInit is exported,
 	// so trigger StartFromAsi() here as well (idempotent via std::call_once).
