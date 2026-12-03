@@ -1,0 +1,111 @@
+name: Build XeFG 17-Layer LinAlg Benchmark
+
+on:
+  push:
+    paths:
+      - 'tools/linalg_bench/**'
+      - '.github/workflows/build-linalg-bench.yml'
+  workflow_dispatch:
+    inputs:
+      agility_version:
+        description: 'Microsoft.Direct3D.D3D12 NuGet version (Agility SDK Retail)'
+        required: false
+        default: '1.621.0'
+      dxc_release_prefix:
+        description: 'DirectXShaderCompiler GitHub release tag prefix (SM 6.10 Retail)'
+        required: false
+        default: 'v1.10.2611'
+
+jobs:
+  build-bench:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up MSVC x64 developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Download Agility SDK (Microsoft.Direct3D.D3D12)
+        shell: pwsh
+        env:
+          AGILITY_VER: ${{ inputs.agility_version || '1.621.0' }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $verLower = $env:AGILITY_VER.ToLowerInvariant()
+          $url = "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/$verLower/microsoft.direct3d.d3d12.$verLower.nupkg"
+          $nupkg = Join-Path $env:RUNNER_TEMP "agility.zip"
+          $agilityDir = Join-Path $env:RUNNER_TEMP "agility_sdk"
+          Write-Host "Downloading Agility SDK $env:AGILITY_VER from $url"
+          Invoke-WebRequest -Uri $url -OutFile $nupkg
+          Expand-Archive -Path $nupkg -DestinationPath $agilityDir -Force
+          $coreDll = Join-Path $agilityDir "build\native\bin\x64\D3D12Core.dll"
+          if (-not (Test-Path $coreDll)) { throw "D3D12Core.dll not found in Agility SDK package" }
+          "AGILITY_SDK_DIR=$agilityDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Download DXC (SM 6.10 Retail)
+        shell: pwsh
+        env:
+          DXC_PREFIX: ${{ inputs.dxc_release_prefix || 'v1.10.2611' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $headers = @{ "User-Agent" = "xefg-linalg-bench-ci" }
+          if ($env:GH_TOKEN) { $headers["Authorization"] = "Bearer $env:GH_TOKEN" }
+          $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/microsoft/DirectXShaderCompiler/releases?per_page=15" -Headers $headers
+          $rel = $releases | Where-Object { $_.tag_name -like "$($env:DXC_PREFIX)*" } | Select-Object -First 1
+          if (-not $rel) {
+            throw "No DirectXShaderCompiler release found matching '$($env:DXC_PREFIX)*'"
+          }
+          $asset = $rel.assets | Where-Object { $_.name -match "^dxc_.*\.zip$" -and $_.name -notmatch "arm64" } | Select-Object -First 1
+          if (-not $asset) {
+            throw "No Windows x64 dxc_*.zip asset found in release $($rel.tag_name)"
+          }
+          $dxcZip = Join-Path $env:RUNNER_TEMP "dxc.zip"
+          $dxcDir = Join-Path $env:RUNNER_TEMP "dxc"
+          Write-Host "Downloading DXC $($rel.tag_name): $($asset.browser_download_url)"
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $dxcZip -Headers $headers
+          Expand-Archive -Path $dxcZip -DestinationPath $dxcDir -Force
+          "DXC_DIR=$dxcDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Compile 17 SM 6.10 LinAlg + 17 SM 6.6 Dot4 shaders and benchmark executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Push-Location "tools\linalg_bench"
+          $agilityInc = Join-Path $env:AGILITY_SDK_DIR "build\native\include"
+          .\build_and_run.ps1 -DxcDir $env:DXC_DIR -AgilityIncludeDir $agilityInc
+          Pop-Location
+
+      - name: Stage ready-to-run bundle with D3D12Core.dll
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dist = "dist\xefg-linalg-17layer-bench"
+          New-Item -ItemType Directory -Path "$dist\D3D12", "$dist\shaders\linalg", "$dist\shaders\dot4" -Force | Out-Null
+
+          Copy-Item "tools\linalg_bench\xefg_linalg_bench.exe" "$dist\" -Force
+          Copy-Item "tools\linalg_bench\run_bench.bat"         "$dist\" -Force
+          Copy-Item "tools\linalg_bench\README.md"             "$dist\" -Force
+          Copy-Item "tools\linalg_bench\shaders\linalg\*.dxil" "$dist\shaders\linalg\" -Force
+          Copy-Item "tools\linalg_bench\shaders\dot4\*.dxil"   "$dist\shaders\dot4\" -Force
+
+          Copy-Item (Join-Path $env:AGILITY_SDK_DIR "build\native\bin\x64\D3D12Core.dll")      "$dist\D3D12\" -Force
+          Copy-Item (Join-Path $env:AGILITY_SDK_DIR "build\native\bin\x64\d3d12SDKLayers.dll") "$dist\D3D12\" -Force
+
+          $linalgCount = (Get-ChildItem "$dist\shaders\linalg\*.dxil").Count
+          $dot4Count   = (Get-ChildItem "$dist\shaders\dot4\*.dxil").Count
+          if ($linalgCount -lt 17 -or $dot4Count -lt 17) {
+            throw "Expected at least 17 DXIL files per mode (got linalg=$linalgCount, dot4=$dot4Count)"
+          }
+          Write-Host "Staged ready-to-run bundle in $dist (linalg=$linalgCount, dot4=$dot4Count, D3D12Core.dll included)"
+
+      - name: Upload benchmark artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xefg-linalg-17layer-bench-win64
+          path: dist/xefg-linalg-17layer-bench
+          if-no-files-found: error

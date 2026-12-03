@@ -1,0 +1,38 @@
+# XeFG 17-Layer SM 6.10 LinAlg Benchmark — RDNA 4 Tester Guide
+
+This benchmark measures all 17 XeFG INT8 layers on D3D12 using GPU timestamps, comparing **SM 6.10 LinAlg Wave Matrix** (`dx::linalg::Matrix`) against **SM 6.6 `dot4add_i8packed`** across **1080p, 1440p, and 4K**.
+
+## Requirements
+- **GPU:** AMD Radeon RX 9000 series (RDNA 4, e.g. RX 9070 XT)
+- **Driver:** AMD Software: Agility SDK Retail Edition **26.20.12.04** (or newer with SM 6.10 LinAlg support)
+- **Mod build:** `dlssg-to-xefg-329` installed in your game folder
+
+---
+
+## Step 1 — Run the mod in-game (Vulkan WMMA baseline)
+1. Delete any old `dlssg_to_xefg.log` in your game folder.
+2. Launch the game with WMMA GPU profiling enabled:
+   - **Steam Launch Options:**
+     ```
+     cmd /c "set XEFG_WMMA_GPU_BENCH=1 && set XEFG_COOP_MATRIX_LAYER_BENCH=1 && %command%"
+     ```
+   - *(Or enable **WMMA GPU Bench / GPU Profiler** in the OptiScaler menu.)*
+3. Load into gameplay, enable **Frame Generation (WMMA)** at your usual resolution (`1080p`, `1440p`, or `4k`), and play or idle for **30–60 seconds**.
+4. Exit the game cleanly and save **`dlssg_to_xefg.log`** from the game folder.
+
+---
+
+## Step 2 — Run the standalone 17-layer benchmark (1080p + 1440p + 4K)
+1. Unzip the CI artifact **`xefg-linalg-17layer-bench-win64`** anywhere (e.g. `C:\xefg-bench\`).
+   - `xefg_linalg_bench.exe`, `D3D12\D3D12Core.dll` (Agility SDK 1.621), and all 34 `.dxil` shaders are already bundled.
+2. Double-click **`run_bench.bat`** — it automatically runs **1080p, 1440p, and 4K** in sequence.
+   - *(Optional: run `run_bench.bat 1440p` from Command Prompt to test a single resolution.)*
+3. Wait until it prints `Saved logs` and press any key to close.
+
+---
+
+## Step 3 — Send back these files
+Zip and send these files (along with your **game name** and **in-game resolution**):
+1. **`dlssg_to_xefg.log`** (from the game folder)
+2. **`bench_output.log`** (from the benchmark folder)
+3. **`xefg_linalg_17layer_1080p.tsv`**, **`xefg_linalg_17layer_1440p.tsv`**, and **`xefg_linalg_17layer_4k.tsv`** (from the benchmark folder)
