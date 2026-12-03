@@ -30,6 +30,7 @@ This benchmark measures all 17 XeFG INT8 layers on D3D12 using GPU timestamps, c
 3. Wait until it prints `Saved logs` and press any key to close.
 
 ### Extra commands (Command Prompt in the bench folder)
+- Easiest: double-click **`run_probe_verify.bat`** — it writes `probe.txt` and `verify.txt` next to the exe (send both back).
 - `xefg_linalg_bench.exe --probe-only > probe.txt` — LinAlg capability only: tier, the Wave32 s8×s8→s32 16×16×16 check, and every supported wave-MMA tile/wave-size combination (feature 80). No benchmark is run.
 - `xefg_linalg_bench.exe --verify --res 1440p --iters 20 > verify.txt` — runs a small exact-match check of all 17 dot4 and LinAlg shaders against a CPU reference (`VERIFY SUMMARY` line), then the normal benchmark.
 - `--warp` uses the software WARP adapter (needs `d3d10warp.dll` next to the exe); used by CI only.

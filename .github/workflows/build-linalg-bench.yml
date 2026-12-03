@@ -111,6 +111,7 @@ jobs:
 
           Copy-Item "tools\linalg_bench\xefg_linalg_bench.exe" "$dist\" -Force
           Copy-Item "tools\linalg_bench\run_bench.bat"         "$dist\" -Force
+          Copy-Item "tools\linalg_bench\run_probe_verify.bat"  "$dist\" -Force
           Copy-Item "tools\linalg_bench\README.md"             "$dist\" -Force
           Copy-Item "tools\linalg_bench\shaders\linalg\*.dxil" "$dist\shaders\linalg\" -Force
           Copy-Item "tools\linalg_bench\shaders\dot4\*.dxil"   "$dist\shaders\dot4\" -Force
