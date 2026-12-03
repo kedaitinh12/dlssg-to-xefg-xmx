@@ -24,6 +24,8 @@ struct Status
     bool dxgiSpoofed{false};
     bool isRdna3Igpu{false};
     bool preferD3D12Dot4{false};
+    bool nativeWmmaActive{false};
+    uint8_t nativeWmmaBackend{0}; // VulkanPolicy::D3D12NativeWmmaBackend
     uint32_t waveMmaTier{};
     uint32_t layers{};
     uint32_t overrideLayers{};
@@ -47,6 +49,8 @@ bool IsRdna4() noexcept;
 bool IsRdna2() noexcept;
 bool IsRdna3Igpu() noexcept;
 bool PrefersD3D12Dot4() noexcept;
+bool NativeWmmaActive() noexcept;
+uint8_t NativeWmmaBackend() noexcept;
 bool UsesD3D12Dot4Override() noexcept;
 bool Dot4SplitActive() noexcept;
 bool Dot4Wave64Active() noexcept;

@@ -307,6 +307,10 @@ extern "C++"
 		wchar_t szDevice[CCHDEVICENAME];
 	};
 	HWND GetForegroundWindow();
+	DWORD GetWindowThreadProcessId(HWND, DWORD*);
+	SHORT GetAsyncKeyState(int);
+	BOOL SetThreadPriority(HANDLE, int);
+	constexpr int THREAD_PRIORITY_BELOW_NORMAL = -1;
 	HMONITOR MonitorFromWindow(HWND hwnd, DWORD dwFlags);
 	BOOL GetMonitorInfoW(HMONITOR hMonitor, MONITORINFOEXW* lpmi);
 	BOOL EnumDisplaySettingsW(LPCWSTR lpszDeviceName, DWORD iModeNum, DEVMODEW* lpDevMode);

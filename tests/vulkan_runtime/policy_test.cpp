@@ -2042,6 +2042,45 @@ int main()
 		CHECK(!VulkanPolicy::PreferD3D12Dot4OverVulkanBridge(A::Rdna3, false, false));
 		CHECK(!VulkanPolicy::PreferD3D12Dot4OverVulkanBridge(A::Rdna4, false, false));
 		CHECK(!VulkanPolicy::PreferD3D12Dot4OverVulkanBridge(A::Unknown, true, false));
+
+		// v17r15: D3D12 64-DWORD Root Signature ceiling (62-DWORD safe budget; 63 can fail on RTX 3070)
+		CHECK(VulkanPolicy::CalcD3D12RootSignatureDwords(4u, 1u) == 5u);
+		CHECK(VulkanPolicy::CalcD3D12RootSignatureDwords(61u, 1u) == 62u);
+		CHECK(VulkanPolicy::CalcD3D12RootSignatureDwords(60u, 1u, 1u) == 63u);
+		CHECK(VulkanPolicy::IsSafeD3D12RootSignatureBudget(61u, 1u));
+		CHECK(!VulkanPolicy::IsSafeD3D12RootSignatureBudget(62u, 1u));
+		CHECK(!VulkanPolicy::IsSafeD3D12RootSignatureBudget(63u, 1u));
+		CHECK(!VulkanPolicy::IsSafeD3D12RootSignatureBudget(60u, 1u, 1u));
+
+		// v17r15: Native D3D12 WMMA backend selection (AMD D3D12 ext -> SM 6.10 LinAlg -> None)
+		using NB = VulkanPolicy::D3D12NativeWmmaBackend;
+		CHECK(!VulkanPolicy::SupportsD3D12LinAlgShaderModel(0x66u));
+		CHECK(!VulkanPolicy::SupportsD3D12LinAlgShaderModel(0x69u));
+		CHECK(VulkanPolicy::SupportsD3D12LinAlgShaderModel(0x6Au));
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, false, false) == NB::AmdDriverExt);
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, false, true) == NB::Sm610LinAlg);
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, false, false, 0x6Au, true, true, false, false) == NB::Sm610LinAlg);
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna3, true, true, 0x6Au, true, true, false, false) == NB::Sm610LinAlg);
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna3, false, false, 0x68u, true, true, false, false) == NB::None);
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, false, true, false, true) == NB::None);
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, true, false) == NB::None);
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna2, true, true, 0x6Au, true, true, false, false) == NB::None);
+
+		// v17r15: Live A/B hotkey & target parsing
+		CHECK(VulkanPolicy::ParseVirtualKeyCode(L"") == 0u);
+		CHECK(VulkanPolicy::ParseVirtualKeyCode(L"0") == 0u);
+		CHECK(VulkanPolicy::ParseVirtualKeyCode(L"off") == 0u);
+		CHECK(VulkanPolicy::ParseVirtualKeyCode(L"F9") == 0x78u);
+		CHECK(VulkanPolicy::ParseVirtualKeyCode(L"f1") == 0x70u);
+		CHECK(VulkanPolicy::ParseVirtualKeyCode(L"F24") == 0x87u);
+		CHECK(VulkanPolicy::ParseVirtualKeyCode(L"F25") == 0u);
+		CHECK(VulkanPolicy::ParseVirtualKeyCode(L"Insert") == 0x2Du);
+		CHECK(VulkanPolicy::ParseVirtualKeyCode(L"a") == 0x41u);
+		CHECK(VulkanPolicy::ParseVirtualKeyCode(L"0x78") == 0x78u);
+		CHECK(VulkanPolicy::ParseVirtualKeyCode(L"120") == 120u);
+		CHECK(VulkanPolicy::ParseAbToggleTarget(L"route") == VulkanPolicy::AbToggleTarget::Route);
+		CHECK(VulkanPolicy::ParseAbToggleTarget(L"upskip") == VulkanPolicy::AbToggleTarget::UpSkipCache);
+		CHECK(VulkanPolicy::ParseAbToggleTarget(L"flow_lds") == VulkanPolicy::AbToggleTarget::FlowLds);
 	}
 
 	// v17r9: Intel DIRECT bridge unconsumed-job watchdog (4 jobs before first execution, 8 jobs after)

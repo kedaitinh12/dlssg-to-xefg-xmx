@@ -1,4 +1,5 @@
 #include "FrameGenerator.h"
+#include "AsyncFrameTimer.h"
 #include "ContextLifecycle.h"
 #include "D3D12QueueFence.h"
 #include "HangWatchdog.h"
@@ -1435,6 +1436,13 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 						st.gpuName.empty() ? "AMD RDNA 2" : st.gpuName, archName, st.deviceId, st.overrideLayers,
 						xefg_wmma::Dot4SplitActive() ? "dot4_split (safety lock)" : (xefg_wmma::Dot4Wave64Active() ? "dot4add_i8packed (Wave64)" : "dot4add_i8packed (Wave32)"));
 				}
+				else if (st.nativeWmmaActive)
+				{
+					const auto backend = static_cast<VulkanPolicy::D3D12NativeWmmaBackend>(st.nativeWmmaBackend);
+					Log::Info("AMD D3D12 native WMMA route ready: {} ({}, device 0x{:04X}, {} shaders, backend: {}, zero Vulkan bridge)",
+						st.gpuName.empty() ? "AMD GPU" : st.gpuName, archName, st.deviceId, st.overrideLayers,
+						VulkanPolicy::D3D12NativeWmmaBackendName(backend));
+				}
 				else if (st.preferD3D12Dot4)
 				{
 					Log::Info("AMD RDNA 3 iGPU D3D12 dot4 route ready: {} ({}, device 0x{:04X}, {} shaders, mode: {}; set XEFG_RDNA3_IGPU_VK_WMMA=1 to use Vulkan WMMA bridge)",
@@ -1539,6 +1547,9 @@ static bool UseCuda(int32_t model)
 }
 
 // The ported model runs on the AMD WMMA INT8 route when AMD resolves to WMMA (including safety fallback from XMX (native)).
+// Live A/B baseline override for D3D12 dot4 / native WMMA (XEFG_AB_TOGGLE_KEY; zero overhead when off)
+static std::atomic<bool> gAbForceBaselineDot4{ false };
+
 static bool UseWmma(int32_t model)
 {
 	if (model != MfgKernels::MfgModel || !xefg_wmma::Supported() || xefg_wmma::IsRdna2() || xefg_wmma::PrefersD3D12Dot4())
@@ -2837,7 +2848,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 
 	bool usedDot4 = false;
 	const bool tryDot4 = currentExecRoute == ActiveExecRoute::D3D12Dxil &&
-		settings.model == MfgKernels::MfgModel && xefg_wmma::UsesD3D12Dot4Override();
+		settings.model == MfgKernels::MfgModel && xefg_wmma::UsesD3D12Dot4Override() &&
+		!gAbForceBaselineDot4.load(std::memory_order_relaxed);
 	const auto result = [&]() {
 		Log::ScopedDredEvent dredExecEvent(execCmdList, tryDot4 ? L"dlssg-to-xefg: execute-dot4" : L"dlssg-to-xefg: execute");
 		return tryDot4
@@ -2847,7 +2859,17 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	if (usedDot4)
 	{
 		currentExecRoute = ActiveExecRoute::D3D12Dot4;
-		currentExecRouteReason = xefg_wmma::Dot4SplitActive() ? "rdna2_dot4_split" : (xefg_wmma::Dot4Wave64Active() ? (xefg_wmma::IsRdna2() ? "rdna2_dot4_wave64" : "rdna3_dot4_wave64") : "rdna2_dot4");
+		if (xefg_wmma::NativeWmmaActive())
+		{
+			const auto backend = static_cast<VulkanPolicy::D3D12NativeWmmaBackend>(xefg_wmma::NativeWmmaBackend());
+			currentExecRouteReason = (backend == VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt)
+				? "d3d12_wmma_amd_ext"
+				: "d3d12_wmma_linalg";
+		}
+		else
+		{
+			currentExecRouteReason = xefg_wmma::Dot4SplitActive() ? "rdna2_dot4_split" : (xefg_wmma::Dot4Wave64Active() ? (xefg_wmma::IsRdna2() ? "rdna2_dot4_wave64" : "rdna3_dot4_wave64") : "rdna2_dot4");
+		}
 	}
 
 	if (result == XEFGD_RESULT_SUCCESS)
@@ -3113,8 +3135,88 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 
 	if (frameIndex == 1)
 	{
+		// Opt-in live A/B hotkey (XEFG_AB_TOGGLE_KEY=F9, XEFG_AB_TOGGLE_TARGET=route|upskip|flow_lds; 0% overhead when unset)
+		static const uint32_t abToggleVk = []() noexcept {
+			wchar_t buf[32]{};
+			const DWORD len = GetEnvironmentVariableW(L"XEFG_AB_TOGGLE_KEY", buf, static_cast<DWORD>(std::size(buf)));
+			return (len > 0 && len < std::size(buf)) ? VulkanPolicy::ParseVirtualKeyCode(std::wstring_view(buf, len)) : 0u;
+		}();
+		static const VulkanPolicy::AbToggleTarget abToggleTarget = []() noexcept {
+			wchar_t buf[32]{};
+			const DWORD len = GetEnvironmentVariableW(L"XEFG_AB_TOGGLE_TARGET", buf, static_cast<DWORD>(std::size(buf)));
+			return (len > 0 && len < std::size(buf)) ? VulkanPolicy::ParseAbToggleTarget(std::wstring_view(buf, len)) : VulkanPolicy::AbToggleTarget::Route;
+		}();
+		static bool abKeyWasDown = false;
+		static bool abBaselineActive = false;
+		static Plugin::Path abSavedAccelPath = Plugin::Path::Wmma;
+		static uint64_t asyncTimerFrameSeq = 0;
+		static uint64_t asyncTimerStartNs = 0;
+		static uint64_t asyncTimerPrevNs = 0;
+
+		if (abToggleVk != 0u)
+		{
+			bool keyDown = false;
+			DWORD fgPid = 0;
+			const HWND fgWnd = GetForegroundWindow();
+			if (fgWnd)
+				GetWindowThreadProcessId(fgWnd, &fgPid);
+			if (fgPid == GetCurrentProcessId())
+				keyDown = (GetAsyncKeyState(static_cast<int>(abToggleVk)) & 0x8000) != 0;
+			if (keyDown && !abKeyWasDown)
+			{
+				abBaselineActive = !abBaselineActive;
+				if (abToggleTarget == VulkanPolicy::AbToggleTarget::UpSkipCache)
+				{
+					const bool nextUp = !Plugin::options.coopUpSkipCache.load(std::memory_order_relaxed);
+					Plugin::options.coopUpSkipCache.store(nextUp, std::memory_order_relaxed);
+					VulkanPolicy::SetUpSkipCacheEnabled(nextUp);
+				}
+				else if (abToggleTarget == VulkanPolicy::AbToggleTarget::FlowLds)
+				{
+					const int32_t nextFlow = abBaselineActive ? 3 : 0; // SingleBoth (3) vs Double/Auto (0)
+					Plugin::options.coopFlowLdsMode.store(nextFlow, std::memory_order_relaxed);
+					VulkanPolicy::SetFlowLdsMode(static_cast<VulkanPolicy::FlowLdsMode>(nextFlow));
+				}
+				else
+				{
+					if (xefg_wmma::UsesD3D12Dot4Override() && !UseWmma(settings.model))
+					{
+						// Instant frame-boundary A/B between D3D12 Wave64 dot4 / Native WMMA and stock DXIL
+						gAbForceBaselineDot4.store(abBaselineActive, std::memory_order_relaxed);
+					}
+					else
+					{
+						const auto cur = Plugin::options.path.load(std::memory_order_relaxed);
+						if (abBaselineActive)
+						{
+							if (cur == Plugin::Path::Wmma || cur == Plugin::Path::Cuda)
+								abSavedAccelPath = cur;
+							Plugin::options.path.store(Plugin::Path::XmxPort, std::memory_order_relaxed);
+						}
+						else
+						{
+							Plugin::options.path.store(abSavedAccelPath, std::memory_order_relaxed);
+						}
+					}
+				}
+				cadenceTracker.Reset();
+				Log::Info("ab_toggle \"target\":\"{}\",\"state\":\"{}\",\"frame\":{}",
+					VulkanPolicy::AbToggleTargetName(abToggleTarget),
+					abBaselineActive ? "B_baseline" : "A_accel",
+					asyncTimerFrameSeq);
+			}
+			abKeyWasDown = keyDown;
+		}
+
+		// Sync opt-in async frame-timing background thread (0% overhead when OFF)
+		static const bool envFrameTiming = AsyncFrameTimer::IsRequestedByEnvironment();
+		const bool wantFrameTiming = envFrameTiming || Plugin::options.frameTimingLog.load(std::memory_order_relaxed);
+		if (wantFrameTiming != AsyncFrameTimer::Enabled())
+			AsyncFrameTimer::SetEnabled(wantFrameTiming);
+
 		const uint64_t nowNs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
 			std::chrono::steady_clock::now().time_since_epoch()).count());
+		const uint64_t waitNsForSample = lastDownstreamWaitNs;
 		CadenceDiagnostics::LogReport cadenceRep{};
 		cadenceTracker.Observe(nowNs, lastDownstreamWaitNs, &cadenceRep);
 		lastDownstreamWaitNs = 0;
@@ -3124,6 +3226,26 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 			Log::Info("cadence \"frames\":{},\"gen_frames\":{},\"base_ms\":{:.3f},\"fps\":{:.1f},\"output_fps\":{:.1f},\"wait_avg_ms\":{:.3f},\"reanchors\":{}",
 				cadenceRep.frames, effectiveCount, cadenceRep.baseMs, cadenceRep.fps, outputFps,
 				cadenceRep.waitAvgMs, cadenceRep.reanchors);
+		}
+		if (wantFrameTiming)
+		{
+			if (asyncTimerStartNs == 0)
+				asyncTimerStartNs = nowNs;
+			const float dtMs = (asyncTimerPrevNs > 0 && nowNs > asyncTimerPrevNs)
+				? static_cast<float>(static_cast<double>(nowNs - asyncTimerPrevNs) * 1e-6)
+				: 0.0f;
+			asyncTimerPrevNs = nowNs;
+			AsyncFrameTimer::Sample sample{};
+			sample.frameIndex = ++asyncTimerFrameSeq;
+			sample.elapsedMs = static_cast<double>(nowNs - asyncTimerStartNs) * 1e-6;
+			sample.dtMs = dtMs;
+			sample.genFrames = effectiveCount;
+			sample.route = currentExecRouteReason ? currentExecRouteReason : "none";
+			sample.abBaseline = abBaselineActive;
+			sample.waitMs = static_cast<float>(static_cast<double>(waitNsForSample) * 1e-6);
+			sample.submitMs = gpuProfiler.hasReading ? gpuProfiler.totalMs : 0.0f;
+			sample.flags = (vramClamped ? 1u : 0u);
+			AsyncFrameTimer::Push(sample);
 		}
 
 		const bool profOn = Plugin::options.gpuProfiler.load(std::memory_order_relaxed) && gpuProfiler.hasReading;
@@ -3227,7 +3349,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 				{
 				case ActiveExecRoute::VulkanWmma: return "Vulkan hardware WMMA";
 				case ActiveExecRoute::D3D12WmmaFallback: return "D3D12 DXIL fallback";
-				case ActiveExecRoute::D3D12Dot4: return xefg_wmma::IsRdna2() ? "RDNA 2 D3D12 dot4" : "AMD D3D12 dot4";
+				case ActiveExecRoute::D3D12Dot4: return xefg_wmma::NativeWmmaActive() ? "AMD D3D12 native WMMA" : (xefg_wmma::IsRdna2() ? "RDNA 2 D3D12 dot4" : "AMD D3D12 dot4");
 				case ActiveExecRoute::D3D12Dxil: return "D3D12 DXIL";
 				case ActiveExecRoute::Cuda: return "CUDA tensor cores";
 				default: return "none";

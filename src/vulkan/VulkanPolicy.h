@@ -2769,4 +2769,165 @@ namespace VulkanPolicy
 	{
 		return highestShaderModel >= kMinD3D12Dot4ShaderModel;
 	}
+
+	// D3D12 Root Signature hardware limit is 64 DWORDs (1 DWORD per 32-bit root constant,
+	// 1 DWORD per descriptor table, 2 DWORDs per root descriptor). Empirically (DittoSR 0.6.9
+	// on RTX 3070), 63 DWORDs can fail CreateRootSignature due to implicit driver/static-sampler
+	// slots, so enforce a 62-DWORD safe ceiling via static_assert on custom D3D12 passes.
+	constexpr uint32_t kMaxSpecD3D12RootSignatureDwords = 64u;
+	constexpr uint32_t kMaxSafeD3D12RootSignatureDwords = 62u;
+
+	constexpr uint32_t CalcD3D12RootSignatureDwords(
+		uint32_t rootConstants32, uint32_t descriptorTables, uint32_t rootDescriptors = 0u) noexcept
+	{
+		return rootConstants32 + descriptorTables + rootDescriptors * 2u;
+	}
+
+	constexpr bool IsSafeD3D12RootSignatureBudget(
+		uint32_t rootConstants32, uint32_t descriptorTables, uint32_t rootDescriptors = 0u) noexcept
+	{
+		return CalcD3D12RootSignatureDwords(rootConstants32, descriptorTables, rootDescriptors)
+			<= kMaxSafeD3D12RootSignatureDwords;
+	}
+
+	// Native D3D12 hardware WMMA routing (XeCope pattern):
+	// Prefer AMD D3D12 driver extension (RDNA 4+) where available, else Shader Model 6.10 LinAlg
+	// (Cooperative Vectors, requires Agility SDK 1.621+ / FsrAgilitySDKUpgrade + Wave32).
+	constexpr uint32_t kMinD3D12LinAlgShaderModel = 0x6Au; // D3D_SHADER_MODEL_6_10
+	constexpr bool SupportsD3D12LinAlgShaderModel(uint32_t highestShaderModel) noexcept
+	{
+		return highestShaderModel >= kMinD3D12LinAlgShaderModel;
+	}
+
+	enum class D3D12NativeWmmaBackend : uint8_t
+	{
+		None = 0,
+		AmdDriverExt = 1,
+		Sm610LinAlg = 2,
+	};
+
+	constexpr const char* D3D12NativeWmmaBackendName(D3D12NativeWmmaBackend backend) noexcept
+	{
+		switch (backend)
+		{
+		case D3D12NativeWmmaBackend::AmdDriverExt: return "amd_driver_ext";
+		case D3D12NativeWmmaBackend::Sm610LinAlg:  return "sm610_linalg";
+		case D3D12NativeWmmaBackend::None:
+		default:                                   return "none";
+		}
+	}
+
+	constexpr D3D12NativeWmmaBackend SelectD3D12NativeWmmaBackend(
+		AmdArch arch,
+		bool amdExtEntryFound,
+		bool hasAmdExtShaders,
+		uint32_t highestShaderModel,
+		bool wave32Supported,
+		bool hasLinAlgShaders,
+		bool envOff,
+		bool forceLinAlg) noexcept
+	{
+		if (envOff)
+			return D3D12NativeWmmaBackend::None;
+		if (arch != AmdArch::Rdna3 && arch != AmdArch::Rdna4)
+			return D3D12NativeWmmaBackend::None;
+		if (!forceLinAlg && arch == AmdArch::Rdna4 && amdExtEntryFound && hasAmdExtShaders)
+			return D3D12NativeWmmaBackend::AmdDriverExt;
+		if (SupportsD3D12LinAlgShaderModel(highestShaderModel) && wave32Supported && hasLinAlgShaders)
+			return D3D12NativeWmmaBackend::Sm610LinAlg;
+		return D3D12NativeWmmaBackend::None;
+	}
+
+	// Live frame-boundary A/B hotkey target (XEFG_AB_TOGGLE_KEY / XEFG_AB_TOGGLE_TARGET).
+	enum class AbToggleTarget : uint8_t
+	{
+		Route = 0,
+		UpSkipCache = 1,
+		FlowLds = 2,
+	};
+
+	constexpr const char* AbToggleTargetName(AbToggleTarget target) noexcept
+	{
+		switch (target)
+		{
+		case AbToggleTarget::UpSkipCache: return "upskip_cache";
+		case AbToggleTarget::FlowLds:     return "flow_lds";
+		case AbToggleTarget::Route:
+		default:                          return "route";
+		}
+	}
+
+	inline AbToggleTarget ParseAbToggleTarget(std::wstring_view value) noexcept
+	{
+		value = Detail::TrimBlanks(value);
+		if (Detail::SameWord(value, L"upskip") || Detail::SameWord(value, L"upskip_cache") || Detail::SameWord(value, L"1"))
+			return AbToggleTarget::UpSkipCache;
+		if (Detail::SameWord(value, L"flow") || Detail::SameWord(value, L"flow_lds") || Detail::SameWord(value, L"2"))
+			return AbToggleTarget::FlowLds;
+		return AbToggleTarget::Route;
+	}
+
+	// Parses Windows virtual-key names (F1..F24, Insert/Delete/Home/End/PageUp/PageDown/Pause/ScrollLock,
+	// single A..Z or 0..9, decimal or 0x.. hex). Returns 0 when disabled or invalid.
+	inline uint32_t ParseVirtualKeyCode(std::wstring_view value) noexcept
+	{
+		value = Detail::TrimBlanks(value);
+		if (value.empty() || Detail::SameWord(value, L"0") || Detail::SameWord(value, L"off") || Detail::SameWord(value, L"none"))
+			return 0u;
+		if (Detail::SameWord(value, L"insert") || Detail::SameWord(value, L"ins"))       return 0x2Du;
+		if (Detail::SameWord(value, L"delete") || Detail::SameWord(value, L"del"))       return 0x2Eu;
+		if (Detail::SameWord(value, L"home"))                                            return 0x24u;
+		if (Detail::SameWord(value, L"end"))                                             return 0x23u;
+		if (Detail::SameWord(value, L"pageup") || Detail::SameWord(value, L"pgup"))      return 0x21u;
+		if (Detail::SameWord(value, L"pagedown") || Detail::SameWord(value, L"pgdn"))    return 0x22u;
+		if (Detail::SameWord(value, L"pause"))                                           return 0x13u;
+		if (Detail::SameWord(value, L"scrolllock") || Detail::SameWord(value, L"scrlk")) return 0x91u;
+
+		if (value.size() >= 2u && (value[0] == L'F' || value[0] == L'f'))
+		{
+			uint32_t num = 0u;
+			bool ok = true;
+			for (size_t i = 1u; i < value.size(); ++i)
+			{
+				if (value[i] < L'0' || value[i] > L'9') { ok = false; break; }
+				num = num * 10u + static_cast<uint32_t>(value[i] - L'0');
+			}
+			if (ok && num >= 1u && num <= 24u)
+				return 0x70u + (num - 1u);
+		}
+
+		if (value.size() == 1u)
+		{
+			const wchar_t c = value[0];
+			if (c >= L'a' && c <= L'z') return static_cast<uint32_t>('A' + (c - L'a'));
+			if (c >= L'A' && c <= L'Z') return static_cast<uint32_t>(c);
+			if (c >= L'1' && c <= L'9') return static_cast<uint32_t>(c);
+		}
+
+		if (value.size() > 2u && value[0] == L'0' && (value[1] == L'x' || value[1] == L'X'))
+		{
+			uint32_t hex = 0u;
+			for (size_t i = 2u; i < value.size(); ++i)
+			{
+				const wchar_t c = value[i];
+				uint32_t d = 0u;
+				if (c >= L'0' && c <= L'9')      d = static_cast<uint32_t>(c - L'0');
+				else if (c >= L'a' && c <= L'f') d = 10u + static_cast<uint32_t>(c - L'a');
+				else if (c >= L'A' && c <= L'F') d = 10u + static_cast<uint32_t>(c - L'A');
+				else return 0u;
+				hex = (hex << 4u) | d;
+				if (hex > 0xFEu) return 0u;
+			}
+			return (hex >= 0x08u && hex <= 0xFEu) ? hex : 0u;
+		}
+
+		uint32_t dec = 0u;
+		for (wchar_t c : value)
+		{
+			if (c < L'0' || c > L'9') return 0u;
+			dec = dec * 10u + static_cast<uint32_t>(c - L'0');
+			if (dec > 254u) return 0u;
+		}
+		return (dec >= 8u && dec <= 254u) ? dec : 0u;
+	}
 } // namespace VulkanPolicy

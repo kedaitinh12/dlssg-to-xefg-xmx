@@ -1,6 +1,7 @@
 #include "HudTierPass.h"
 #include "HudTierPolicy.h"
 #include "Log.h"
+#include "vulkan/VulkanPolicy.h"
 #include "Util.h"
 #include "D3D12VulkanWmma.h"
 
@@ -1128,6 +1129,7 @@ bool HudTierPass::CreatePipelines(ID3D12Device* device) noexcept
 	params[1].DescriptorTable.pDescriptorRanges = ranges;
 	params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
+	static_assert(VulkanPolicy::IsSafeD3D12RootSignatureBudget(4u, 1u), "HudTierPass root signature exceeds 62-DWORD safe ceiling");
 	D3D12_ROOT_SIGNATURE_DESC rsDesc{};
 	rsDesc.NumParameters = 2;
 	rsDesc.pParameters = params;
@@ -1214,6 +1216,7 @@ bool HudTierPass::CreatePipelines(ID3D12Device* device) noexcept
 		uParams[1].DescriptorTable.pDescriptorRanges = &uRange;
 		uParams[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
+		static_assert(VulkanPolicy::IsSafeD3D12RootSignatureBudget(8u, 1u), "HudTierPass unjitter root signature exceeds 62-DWORD safe ceiling");
 		D3D12_ROOT_SIGNATURE_DESC uRsDesc{};
 		uRsDesc.NumParameters = 2;
 		uRsDesc.pParameters = uParams;
@@ -1255,6 +1258,7 @@ bool HudTierPass::CreatePipelines(ID3D12Device* device) noexcept
 	hybridParams[1].DescriptorTable.pDescriptorRanges = hybridRanges;
 	hybridParams[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
+	static_assert(VulkanPolicy::IsSafeD3D12RootSignatureBudget(4u, 1u), "HudTierPass hybrid root signature exceeds 62-DWORD safe ceiling");
 	D3D12_ROOT_SIGNATURE_DESC hybridRsDesc{};
 	hybridRsDesc.NumParameters = 2;
 	hybridRsDesc.pParameters = hybridParams;
@@ -2122,6 +2126,7 @@ bool HudTierPass::EnsureBilateralMatchReady(ID3D12Device* device, DXGI_FORMAT ba
 						ranges[1].BaseShaderRegister = 0;
 						ranges[1].OffsetInDescriptorsFromTableStart = 2;
 
+						static_assert(VulkanPolicy::IsSafeD3D12RootSignatureBudget(8u, 1u), "HudTierPass Tier4 root signature exceeds 62-DWORD safe ceiling");
 						D3D12_ROOT_PARAMETER params[2]{};
 						params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 						params[0].Constants = { 0, 0, 8 };
@@ -2331,6 +2336,7 @@ bool HudTierPass::EnsureToneMapMatchReady(ID3D12Device* device, DXGI_FORMAT back
 						ranges[1].BaseShaderRegister = 0;
 						ranges[1].OffsetInDescriptorsFromTableStart = 2;
 
+						static_assert(VulkanPolicy::IsSafeD3D12RootSignatureBudget(8u, 1u), "HudTierPass Tier4 root signature exceeds 62-DWORD safe ceiling");
 						D3D12_ROOT_PARAMETER params[2]{};
 						params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 						params[0].Constants = { 0, 0, 8 };

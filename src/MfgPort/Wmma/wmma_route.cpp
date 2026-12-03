@@ -1,4 +1,5 @@
 #include "wmma_route.h"
+#include "d3d12_native_wmma.h"
 #include "../../vulkan/VulkanPolicy.h"
 #include "../AdapterIdentity.h"
 #include "../Cuda/OverlayNative.h"
@@ -37,6 +38,8 @@ std::string gProbeSource;
 std::string gReason;
 std::atomic<bool> gIsRdna3Igpu{false};
 std::atomic<bool> gPreferD3D12Dot4{false};
+std::atomic<bool> gNativeWmmaActive{false};
+std::atomic<uint8_t> gNativeWmmaBackend{0};
 std::atomic<bool> gUseD3D12Dot4{false};
 std::atomic<bool> gDot4Split{false};
 std::atomic<bool> gDot4Wave64{false};
@@ -446,12 +449,57 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
           : arch == Arch::Rdna3 ? VulkanPolicy::AmdArch::Rdna3
           : arch == Arch::Rdna2 ? VulkanPolicy::AmdArch::Rdna2
                                 : VulkanPolicy::AmdArch::Unknown;
+        // Probe native D3D12 hardware WMMA backends (AMD D3D12 extension on RDNA 4+ -> SM 6.10 LinAlg).
+        // Mutually exclusive with Vulkan WMMA bridge and D3D12 dot4 overrides to prevent PSO hook conflicts.
+        const bool nativeWmmaEnvOff = IsEnvOff(L"XEFG_D3D12_NATIVE_WMMA") || IsEnvOff(L"DLSSG_TO_XEFG_WMMA");
+        const bool forceLinAlg = IsEnvOn(L"XEFG_D3D12_NATIVE_WMMA_LINALG");
+        const auto nativeProbe = ProbeNativeD3D12Wmma(device, policyArch, wmmaDir, nativeWmmaEnvOff, forceLinAlg);
+        Log("d3d12_native_wmma",
+            "\"backend\":\"" + std::string(VulkanPolicy::D3D12NativeWmmaBackendName(nativeProbe.selectedBackend)) +
+            "\",\"highest_sm\":\"" + adapter_identity::Hex16(nativeProbe.highestShaderModel) +
+            "\",\"sm610\":" + (nativeProbe.sm610Supported ? "true" : "false") +
+            ",\"wave32\":" + (nativeProbe.wave32Supported ? "true" : "false") +
+            ",\"amd_ext_dll\":" + (nativeProbe.amdExtDllLoaded ? "true" : "false") +
+            ",\"amd_ext_entry\":" + (nativeProbe.amdExtEntryFound ? "true" : "false") +
+            ",\"has_amd_ext_shaders\":" + (nativeProbe.hasAmdExtShaders ? "true" : "false") +
+            ",\"has_linalg_shaders\":" + (nativeProbe.hasLinAlgShaders ? "true" : "false"));
+
+        bool nativeWmmaActive = false;
+        auto activeNativeBackend = VulkanPolicy::D3D12NativeWmmaBackend::None;
+        if (nativeProbe.selectedBackend != VulkanPolicy::D3D12NativeWmmaBackend::None)
+        {
+            const std::filesystem::path nativeDir =
+                (nativeProbe.selectedBackend == VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt)
+                    ? (wmmaDir / L"amd_ext")
+                    : (wmmaDir / L"linalg");
+            for (size_t i = 0; i < std::size(xefg_cuda::kLayers); ++i)
+            {
+                const auto& l = xefg_cuda::kLayers[i];
+                auto blob = LoadDxbcFile(nativeDir / (std::string(l.info.program) + ".dxbc"));
+                if (blob.empty())
+                    blob = LoadDxbcFile(nativeDir / (std::string(l.info.kernel) + ".dxbc"));
+                if (!blob.empty())
+                {
+                    gOverrideBlobs[i] = std::move(blob);
+                    ++loadedOverrides;
+                }
+            }
+            if (loadedOverrides > 0)
+            {
+                useD3D12Dot4 = true;
+                nativeWmmaActive = true;
+                activeNativeBackend = nativeProbe.selectedBackend;
+            }
+        }
+
         const bool rdna2EnvOff = IsEnvOff(L"XEFG_RDNA2_DOT4");
-        const auto dot4Mode = VulkanPolicy::SelectD3D12Dot4OverrideMode(
-            policyArch, rdna2EnvOff,
-            IsEnvOn(L"XEFG_WMMA_DOT4_SPLIT"),
-            IsEnvOn(L"XEFG_WMMA_DOT4_WAVE64"),
-            IsEnvOff(L"XEFG_WMMA_DOT4_WAVE64"));
+        const auto dot4Mode = nativeWmmaActive
+            ? VulkanPolicy::Dot4OverrideMode::None
+            : VulkanPolicy::SelectD3D12Dot4OverrideMode(
+                policyArch, rdna2EnvOff,
+                IsEnvOn(L"XEFG_WMMA_DOT4_SPLIT"),
+                IsEnvOn(L"XEFG_WMMA_DOT4_WAVE64"),
+                IsEnvOff(L"XEFG_WMMA_DOT4_WAVE64"));
 
         if (arch == Arch::Rdna2 && rdna2EnvOff)
         {
@@ -518,13 +566,17 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         const bool isRdna3Igpu = VulkanPolicy::IsRdna3Igpu(probe.vendorId, probe.deviceId, probe.description, isUma);
         const bool forceRdna3IgpuVkWmma = IsEnvOn(L"XEFG_RDNA3_IGPU_VK_WMMA");
         const bool policyPreferDot4 = VulkanPolicy::PreferD3D12Dot4OverVulkanBridge(policyArch, isRdna3Igpu, forceRdna3IgpuVkWmma);
-        // RDNA 2 always stays on D3D12 dot4; RDNA 3 iGPU routes directly to D3D12 Wave64 dot4
-        // when SM 6.6 and wave64 overrides are available (otherwise falls back cleanly).
-        const bool preferD3D12Dot4 = (arch == Arch::Rdna2) || (policyPreferDot4 && useD3D12Dot4);
+        // Priority chain (mutually exclusive):
+        // 1. Native D3D12 WMMA (AMD D3D12 ext or SM 6.10 LinAlg) when shaders + GPU support are ready
+        // 2. RDNA 2 (always) or RDNA 3 iGPU (default) D3D12 dot4 override
+        // 3. Otherwise D3D12->Vulkan WMMA bridge
+        const bool preferD3D12Dot4 = nativeWmmaActive || (arch == Arch::Rdna2) || (policyPreferDot4 && useD3D12Dot4);
 
         gArch.store(arch, std::memory_order_release);
         gIsRdna3Igpu.store(isRdna3Igpu, std::memory_order_release);
         gPreferD3D12Dot4.store(preferD3D12Dot4, std::memory_order_release);
+        gNativeWmmaActive.store(nativeWmmaActive, std::memory_order_release);
+        gNativeWmmaBackend.store(static_cast<uint8_t>(activeNativeBackend), std::memory_order_release);
         gUseD3D12Dot4.store(useD3D12Dot4, std::memory_order_release);
         gDot4Split.store(dot4Split, std::memory_order_release);
         gDot4Wave64.store(dot4Wave64, std::memory_order_release);
@@ -610,6 +662,16 @@ bool IsRdna3Igpu() noexcept
 bool PrefersD3D12Dot4() noexcept
 {
     return gState.load(std::memory_order_acquire) == State::Active && gPreferD3D12Dot4.load(std::memory_order_acquire);
+}
+
+bool NativeWmmaActive() noexcept
+{
+    return gState.load(std::memory_order_acquire) == State::Active && gNativeWmmaActive.load(std::memory_order_acquire);
+}
+
+uint8_t NativeWmmaBackend() noexcept
+{
+    return gNativeWmmaBackend.load(std::memory_order_acquire);
 }
 
 bool UsesD3D12Dot4Override() noexcept
@@ -766,6 +828,8 @@ Status Snapshot() noexcept
     s.dxgiSpoofed = gDxgiSpoofed;
     s.isRdna3Igpu = gIsRdna3Igpu.load(std::memory_order_acquire);
     s.preferD3D12Dot4 = gPreferD3D12Dot4.load(std::memory_order_acquire);
+    s.nativeWmmaActive = gNativeWmmaActive.load(std::memory_order_acquire);
+    s.nativeWmmaBackend = gNativeWmmaBackend.load(std::memory_order_acquire);
     s.waveMmaTier = gWaveMmaTier;
     s.layers = static_cast<uint32_t>(std::size(xefg_cuda::kLayers));
     s.overrideLayers = gOverrideLayers.load(std::memory_order_relaxed);
