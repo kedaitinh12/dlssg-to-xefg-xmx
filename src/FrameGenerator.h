@@ -221,6 +221,43 @@ private:
 		void ResolveSlot(ID3D12GraphicsCommandList* cmdList) noexcept;
 	};
 	GpuProfiler gpuProfiler;
+
+	// v17r38: wmma_gpu_bench for the D3D12 route (native WMMA / dot4 / DP4a), so native batch time can be compared
+	// with the Vulkan bridge's wmma_gpu_bench. Times each XeFG::Execute on the command list it runs on; allocated only
+	// when WmmaGpuBench / XEFG_WMMA_GPU_BENCH=1 is on and the bridge is not in use, so it costs nothing otherwise.
+	struct NativeExecBench
+	{
+		static constexpr uint32_t kSlots = 8;     // read a batch back 8 real frames later (no fence on the game's queue)
+		static constexpr uint32_t kMaxPairs = 6;  // up to 6 generated frames per real frame
+		static constexpr uint32_t kQueriesPerSlot = kMaxPairs * 2;
+		ComPtr<ID3D12QueryHeap> queryHeap;
+		ComPtr<ID3D12Resource> readback;
+		const uint64_t* mapped = nullptr;
+		uint64_t freqHz = 0;
+		D3D12_COMMAND_LIST_TYPE queueType = D3D12_COMMAND_LIST_TYPE_DIRECT;
+		uint32_t slot = 0;
+		uint32_t slotPairs[kSlots]{};
+		uint32_t slotGen[kSlots]{};
+		uint64_t lastConsumedEnd[kSlots]{};
+		const char* slotRoute[kSlots]{};
+		uint32_t activeGen = 0;
+		bool initAttempted = false;
+		bool ready = false;
+		VulkanPolicy::GpuBenchWindow window;
+
+		~NativeExecBench()
+		{
+			if (readback && mapped)
+				readback->Unmap(0, nullptr);
+		}
+
+		bool EnsureReady(ID3D12Device* dev, D3D12_COMMAND_LIST_TYPE type) noexcept;
+		// Called at frameIndex == 1: consumes the slot about to be reused, then makes it the current one.
+		void BeginBatch(uint32_t genFrames, uint32_t renderW, uint32_t renderH, uint32_t outW, uint32_t outH) noexcept;
+		void Mark(ID3D12GraphicsCommandList* cmdList, uint32_t pair, bool end) noexcept;
+		void ResolvePair(ID3D12GraphicsCommandList* cmdList, uint32_t pair, const char* route) noexcept;
+	};
+	NativeExecBench nativeExecBench;
 	mutable std::mutex activeSignalsMutex;
 	std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>> activeGpuSignals;
 };

@@ -1548,6 +1548,38 @@ namespace VulkanPolicy
 		return static_cast<float>(ms);
 	}
 
+	// Native D3D12 wmma_gpu_bench (v17r38): one real frame's XeFG::Execute calls (one per generated frame on the
+	// D3D12 route) are each bracketed by two timestamps and resolved into a readback ring slot. When the slot comes
+	// round again (kSlots batches later) its spans are summed into one batch time. Returns -1.0f when the slot is
+	// incomplete (pairs != genFrames), unresolved (zero / non-increasing pair), stale (same last end tick as the
+	// previous read of this slot) or implausible (> 1000 ms). ticksPerSecond is the queue's GetTimestampFrequency().
+	inline float SumNativeExecBenchSlotMs(
+		const uint64_t* pairs, uint32_t recordedPairs, uint32_t genFrames, uint64_t lastConsumedEnd,
+		uint64_t ticksPerSecond) noexcept
+	{
+		if (!pairs || recordedPairs == 0u || recordedPairs != genFrames || ticksPerSecond == 0u)
+			return -1.0f;
+		// Pairs run in submission order, so each pair must start after the previous one ended; a pair left over
+		// from an older batch (resolve not yet landed) breaks that order and drops the whole slot.
+		uint64_t ticks = 0;
+		uint64_t prevEnd = 0;
+		for (uint32_t i = 0; i < recordedPairs; ++i)
+		{
+			const uint64_t a = pairs[2u * i];
+			const uint64_t b = pairs[2u * i + 1u];
+			if (a == 0u || b <= a || a < prevEnd)
+				return -1.0f;
+			ticks += b - a;
+			prevEnd = b;
+		}
+		if (pairs[2u * recordedPairs - 1u] == lastConsumedEnd)
+			return -1.0f;
+		const double ms = static_cast<double>(ticks) * 1000.0 / static_cast<double>(ticksPerSecond);
+		if (!(ms >= 0.0) || ms > 1000.0)
+			return -1.0f;
+		return static_cast<float>(ms);
+	}
+
 	struct GpuBenchReport
 	{
 		bool ready = false;

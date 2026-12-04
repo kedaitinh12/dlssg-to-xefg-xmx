@@ -1054,7 +1054,7 @@ namespace
 		{
 		bool wmmaBench = Plugin::options.wmmaGpuBench;
 		{
-			ScopedDisable dis(!isVulkan && !vkWmmaBridge);
+			ScopedDisable dis(!isVulkan && !isD3D12);
 			if (api->Checkbox("WMMA GPU bench (log)", &wmmaBench))
 			{
 				Plugin::options.wmmaGpuBench = wmmaBench;
@@ -1064,7 +1064,9 @@ namespace
 		}
 		HelpMarker("For testing & A/B benchmarks (OFF by default; 0% overhead when OFF).\n"
 				   "Logs periodic GPU batch timing (exec_p50 / stall) to the log file.\n"
-				   "Applies live on Vulkan; on DX12->Vulkan WMMA click 'Save Settings' and restart.");
+				   "On the native D3D12 route it times each XeFG::Execute on the game's queue\n"
+				   "(same wmma_gpu_bench line, with \"route\" and \"queue\" fields).\n"
+				   "Applies live on Vulkan and native D3D12; on DX12->Vulkan WMMA click 'Save Settings' and restart.");
 		if (gpuBenchRestartNeeded)
 		{
 			api->SameLine();

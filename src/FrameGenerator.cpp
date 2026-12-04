@@ -2886,6 +2886,28 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			static_cast<uint32_t>(outputDesc.Flags));
 	}
 
+	// v17r38: native D3D12 wmma_gpu_bench (WmmaGpuBench / XEFG_WMMA_GPU_BENCH=1); never on the Vulkan bridge route.
+	static const std::wstring envGpuBench = []() {
+		wchar_t buf[16]{};
+		const DWORD len = GetEnvironmentVariableW(L"XEFG_WMMA_GPU_BENCH", buf, static_cast<DWORD>(std::size(buf)));
+		return (len > 0 && len < std::size(buf)) ? std::wstring(buf, len) : std::wstring();
+	}();
+	const uint32_t benchPair = frameIndex - 1u;
+	const bool benchThis = !useVulkanWmma && execCmdList && benchPair < NativeExecBench::kMaxPairs &&
+		VulkanPolicy::ShouldEnableWmmaGpuBench(envGpuBench, Plugin::options.wmmaGpuBench.load(std::memory_order_relaxed)) &&
+		nativeExecBench.EnsureReady(device.Get(), execCmdType);
+	if (benchThis)
+	{
+		if (frameIndex == 1)
+		{
+			const auto& benchF = context->frames[context->current];
+			const auto benchMv = benchF.mvecs ? benchF.mvecs->GetDesc() : (benchF.depth ? benchF.depth->GetDesc() : D3D12_RESOURCE_DESC{});
+			nativeExecBench.BeginBatch(frameCount, static_cast<uint32_t>(benchMv.Width), static_cast<uint32_t>(benchMv.Height),
+				settings.width, settings.height);
+		}
+		nativeExecBench.Mark(execCmdList, benchPair, false);
+	}
+
 	bool usedDot4 = false;
 	const bool tryDot4 = currentExecRoute == ActiveExecRoute::D3D12Dxil &&
 		settings.model == MfgKernels::MfgModel && xefg_wmma::UsesD3D12Dot4Override() &&
@@ -2896,6 +2918,17 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			? xefg_wmma::ExecuteDot4(context->handle, execCmdList, params, interpolationTime, usedDot4)
 			: XeFG::Execute(context->handle, execCmdList, params, interpolationTime);
 	}();
+	if (benchThis)
+	{
+		nativeExecBench.Mark(execCmdList, benchPair, true);
+		if (result == XEFGD_RESULT_SUCCESS)
+			nativeExecBench.ResolvePair(execCmdList, benchPair,
+				usedDot4 ? (xefg_wmma::NativeWmmaActive()
+					? (static_cast<VulkanPolicy::D3D12NativeWmmaBackend>(xefg_wmma::NativeWmmaBackend()) == VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt
+						? "d3d12_wmma_amd_ext" : "d3d12_wmma_linalg")
+					: "d3d12_dot4")
+				: "d3d12_xefg");
+	}
 	if (usedDot4)
 	{
 		currentExecRoute = ActiveExecRoute::D3D12Dot4;
@@ -3054,6 +3087,120 @@ void FrameGenerator::GpuProfiler::ResolveSlot(ID3D12GraphicsCommandList* cmdList
 		readback.Get(), static_cast<uint64_t>(base) * sizeof(uint64_t));
 	slotValid[slot] = true;
 	++framesRecorded;
+}
+
+bool FrameGenerator::NativeExecBench::EnsureReady(ID3D12Device* dev, D3D12_COMMAND_LIST_TYPE type) noexcept
+{
+	if (ready)
+		return true;
+	if (initAttempted || !dev)
+		return false;
+	initAttempted = true;
+
+	// Ticks per second of the queue type XeFG actually runs on (COMPUTE under Streamline), not a DIRECT queue's.
+	D3D12_COMMAND_QUEUE_DESC qd{};
+	qd.Type = (type == D3D12_COMMAND_LIST_TYPE_COMPUTE) ? D3D12_COMMAND_LIST_TYPE_COMPUTE : D3D12_COMMAND_LIST_TYPE_DIRECT;
+	ComPtr<ID3D12CommandQueue> tmpQueue;
+	if (FAILED(dev->CreateCommandQueue(&qd, IID_PPV_ARGS(&tmpQueue))) || !tmpQueue ||
+		FAILED(tmpQueue->GetTimestampFrequency(&freqHz)) || freqHz == 0)
+	{
+		Log::Warn("wmma_gpu_bench (d3d12): no timestamp frequency for the {} queue, native bench off",
+			qd.Type == D3D12_COMMAND_LIST_TYPE_COMPUTE ? "COMPUTE" : "DIRECT");
+		return false;
+	}
+	queueType = qd.Type;
+
+	D3D12_QUERY_HEAP_DESC hd{};
+	hd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+	hd.Count = kSlots * kQueriesPerSlot;
+	if (FAILED(dev->CreateQueryHeap(&hd, IID_PPV_ARGS(&queryHeap))) || !queryHeap)
+		return false;
+
+	D3D12_HEAP_PROPERTIES rbHeap{ D3D12_HEAP_TYPE_READBACK };
+	D3D12_RESOURCE_DESC rbDesc{};
+	rbDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+	rbDesc.Width = static_cast<uint64_t>(kSlots) * kQueriesPerSlot * sizeof(uint64_t);
+	rbDesc.Height = 1;
+	rbDesc.DepthOrArraySize = 1;
+	rbDesc.MipLevels = 1;
+	rbDesc.SampleDesc.Count = 1;
+	rbDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+	if (FAILED(dev->CreateCommittedResource(&rbHeap, D3D12_HEAP_FLAG_NONE, &rbDesc,
+		D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&readback))) || !readback)
+	{
+		queryHeap.Reset();
+		return false;
+	}
+	void* ptr = nullptr;
+	if (FAILED(readback->Map(0, nullptr, &ptr)) || !ptr)
+	{
+		readback.Reset();
+		queryHeap.Reset();
+		return false;
+	}
+	mapped = static_cast<const uint64_t*>(ptr);
+	ready = true;
+	Log::Info("wmma_gpu_bench (d3d12): native XeFG::Execute timing on, {} queue, {} ticks/s",
+		queueType == D3D12_COMMAND_LIST_TYPE_COMPUTE ? "COMPUTE" : "DIRECT", freqHz);
+	return true;
+}
+
+void FrameGenerator::NativeExecBench::BeginBatch(uint32_t genFrames, uint32_t renderW, uint32_t renderH, uint32_t outW, uint32_t outH) noexcept
+{
+	if (!ready || !mapped)
+		return;
+	slot = (slot + 1u) % kSlots;
+	if (slotPairs[slot] > 0u)
+	{
+		const uint64_t* q = mapped + static_cast<size_t>(slot) * kQueriesPerSlot;
+		const float ms = VulkanPolicy::SumNativeExecBenchSlotMs(q, slotPairs[slot], slotGen[slot], lastConsumedEnd[slot], freqHz);
+		if (ms >= 0.0f)
+		{
+			lastConsumedEnd[slot] = q[2u * slotPairs[slot] - 1u];
+			if (activeGen != slotGen[slot])
+			{
+				activeGen = slotGen[slot];
+				window.Reset();
+			}
+			const auto rep = window.Sample(ms, slotGen[slot]);
+			if (rep.ready)
+			{
+				// Same fields as the Vulkan bridge's wmma_gpu_bench; the batch is the sum of this real frame's
+				// XeFG::Execute calls (one per generated frame on the D3D12 route), measured on the game's queue.
+				Log::Info(
+					"wmma_gpu_bench \"scope\":\"xefg_execute_only\",\"route\":\"{}\",\"queue\":\"{}\",\"render\":\"{}x{}\",\"output\":\"{}x{}\",\"stride\":\"d3d12\",\"batches\":{},\"gen_frames\":{},\"batch_avg_ms\":{:.3f},"
+					"\"batch_p50_ms\":{:.3f},\"batch_p95_ms\":{:.3f},\"batch_min_ms\":{:.3f},"
+					"\"batch_max_ms\":{:.3f},\"amortized_per_gen_frame_ms\":{:.3f}",
+					slotRoute[slot] ? slotRoute[slot] : "d3d12", queueType == D3D12_COMMAND_LIST_TYPE_COMPUTE ? "compute" : "direct",
+					renderW, renderH, outW, outH, rep.batches, rep.genFrames, rep.batchAvgMs, rep.batchP50Ms, rep.batchP95Ms,
+					rep.batchMinMs, rep.batchMaxMs, rep.perGenFrameAvgMs);
+			}
+		}
+	}
+	slotPairs[slot] = 0u;
+	slotGen[slot] = genFrames;
+	slotRoute[slot] = nullptr;
+}
+
+void FrameGenerator::NativeExecBench::Mark(ID3D12GraphicsCommandList* cmdList, uint32_t pair, bool end) noexcept
+{
+	if (!ready || !cmdList || pair >= kMaxPairs)
+		return;
+	cmdList->EndQuery(queryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot * kQueriesPerSlot + 2u * pair + (end ? 1u : 0u));
+}
+
+void FrameGenerator::NativeExecBench::ResolvePair(ID3D12GraphicsCommandList* cmdList, uint32_t pair, const char* route) noexcept
+{
+	if (!ready || !cmdList || pair >= kMaxPairs)
+		return;
+	// Pairs must arrive in order (frameIndex 1..N); an out-of-order pair leaves the slot short so it is skipped.
+	if (pair != slotPairs[slot])
+		return;
+	const uint32_t base = slot * kQueriesPerSlot + 2u * pair;
+	cmdList->ResolveQueryData(queryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, base, 2u,
+		readback.Get(), static_cast<uint64_t>(base) * sizeof(uint64_t));
+	slotPairs[slot] = pair + 1u;
+	slotRoute[slot] = route;
 }
 
 NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params)

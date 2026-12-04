@@ -2084,6 +2084,24 @@ int main()
 		CHECK(!VulkanPolicy::SupportsD3D12LinAlgShaderModel(0x66u));
 		CHECK(!VulkanPolicy::SupportsD3D12LinAlgShaderModel(0x69u));
 		CHECK(VulkanPolicy::SupportsD3D12LinAlgShaderModel(0x6Au));
+		// v17r38: native D3D12 wmma_gpu_bench slot summing (1 MHz ticks -> 1 tick = 0.001 ms)
+		{
+			const uint64_t ok2[4] = { 1000u, 1500u, 9000u, 9700u };
+			CHECK(VulkanPolicy::SumNativeExecBenchSlotMs(ok2, 2u, 2u, 0u, 1000000u) > 1.199f);
+			CHECK(VulkanPolicy::SumNativeExecBenchSlotMs(ok2, 2u, 2u, 0u, 1000000u) < 1.201f);
+			CHECK(VulkanPolicy::SumNativeExecBenchSlotMs(ok2, 1u, 2u, 0u, 1000000u) < 0.0f);   // incomplete batch
+			CHECK(VulkanPolicy::SumNativeExecBenchSlotMs(ok2, 2u, 2u, 9700u, 1000000u) < 0.0f); // stale (already consumed)
+			CHECK(VulkanPolicy::SumNativeExecBenchSlotMs(ok2, 2u, 2u, 0u, 0u) < 0.0f);          // no frequency
+			CHECK(VulkanPolicy::SumNativeExecBenchSlotMs(nullptr, 1u, 1u, 0u, 1000000u) < 0.0f);
+			const uint64_t unresolved[2] = { 0u, 0u };
+			CHECK(VulkanPolicy::SumNativeExecBenchSlotMs(unresolved, 1u, 1u, 0u, 1000000u) < 0.0f);
+			const uint64_t backwards[2] = { 5000u, 4000u };
+			CHECK(VulkanPolicy::SumNativeExecBenchSlotMs(backwards, 1u, 1u, 0u, 1000000u) < 0.0f);
+			const uint64_t mixedAge[4] = { 9000u, 9700u, 1000u, 1500u };                       // pair 1 left from an older batch
+			CHECK(VulkanPolicy::SumNativeExecBenchSlotMs(mixedAge, 2u, 2u, 0u, 1000000u) < 0.0f);
+			const uint64_t huge[2] = { 1u, 2000000000u };                                       // 2000 s -> implausible
+			CHECK(VulkanPolicy::SumNativeExecBenchSlotMs(huge, 1u, 1u, 0u, 1000000u) < 0.0f);
+		}
 		// v17r37: Auto (-1) = RDNA 4 ON, RDNA 3 OFF; UI 0/1 explicit; env off beats everything, env on / _LINALG / _AMD_EXT force on
 		CHECK(VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna4, -1, false, false, false, false));
 		CHECK(!VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna4, 0, false, false, false, false));
