@@ -865,6 +865,11 @@ bool IsRdna2() noexcept
     return gArch.load(std::memory_order_acquire) == Arch::Rdna2;
 }
 
+bool IsRdna3() noexcept
+{
+    return gArch.load(std::memory_order_acquire) == Arch::Rdna3;
+}
+
 bool IsRdna3Igpu() noexcept
 {
     return gIsRdna3Igpu.load(std::memory_order_acquire);

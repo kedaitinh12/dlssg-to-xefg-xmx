@@ -1,4 +1,6 @@
 #include "Plugin.h"
+#include "PluginDiagnostics.h"
+#include "MfgKernels.h"
 #include "MfgPort/Wmma/wmma_route.h"
 #include "HudTierPolicy.h"
 #include "AmdFlipMeterReg.h"
@@ -32,6 +34,34 @@ namespace
 	std::mutex amdFlipMeterMutex;
 	AmdFlipMeterReg::ScanResult amdFlipMeterState;
 	bool amdFlipMeterScanned = false;
+
+	struct CachedUiDiagnostics
+	{
+		PluginDiagnostics::ShaderSetCount amdExt{};
+		PluginDiagnostics::ShaderSetCount amdExtRdna3{};
+		PluginDiagnostics::ShaderSetCount linAlg{};
+		std::string conflictWarning;
+	};
+
+	const CachedUiDiagnostics& GetUiDiagnostics()
+	{
+		static const CachedUiDiagnostics cached = []
+		{
+			CachedUiDiagnostics d{};
+			const auto wmmaDir = MfgKernels::ProgramsDirectory() / L"wmma";
+			d.amdExt = PluginDiagnostics::CountNativeWmmaShaders(wmmaDir / L"amd_ext");
+			d.amdExtRdna3 = PluginDiagnostics::CountNativeWmmaShaders(wmmaDir / L"amd_ext_rdna3");
+			d.linAlg = PluginDiagnostics::CountNativeWmmaShaders(wmmaDir / L"linalg");
+
+			const auto conflicts = PluginDiagnostics::DetectConflictingFgMods(
+				[](const wchar_t* moduleName) noexcept { return GetModuleHandleW(moduleName) != nullptr; });
+			d.conflictWarning = PluginDiagnostics::FormatConflictWarning(conflicts);
+			if (!d.conflictWarning.empty())
+				Log::Warn("{}", d.conflictWarning);
+			return d;
+		}();
+		return cached;
+	}
 
 	void RefreshAmdFlipMeterState(bool tryAutoApply) noexcept
 	{
@@ -280,6 +310,23 @@ namespace
 			"If a game freezes, switch 'Network path' below to 'Fallback (DP4a)'.",
 			Log::PathToUtf8(library.path),
 			library.knownBuild ? "Known build" : "Functions found by scanning").c_str());
+
+		if (!library.path.empty())
+		{
+			const auto compactDll = PluginDiagnostics::CompactDllDisplayPath(library.path);
+			api->Text(std::format("XeFG DLL: {}", compactDll).c_str());
+			api->ItemTooltip(Log::PathToUtf8(library.path).c_str());
+		}
+
+		const auto& uiDiag = GetUiDiagnostics();
+		if (!uiDiag.conflictWarning.empty())
+		{
+			Yellow(uiDiag.conflictWarning.c_str());
+			api->ItemTooltip(
+				"Another DLSS Frame Generation mod is loaded in this game process.\n"
+				"Running two FG hook mods together can cause black frames, stutter, or crashes.\n"
+				"Remove or disable the other FG mod if Frame Generation does not work.");
+		}
 
 		if (Log::PreviousSessionUnclean())
 		{
@@ -892,6 +939,25 @@ namespace
 			{
 				api->SameLine();
 				Yellow("(Save Settings & restart game)");
+			}
+			// Only when native WMMA would actually run: AMD RDNA 4, or discrete RDNA 3 (iGPUs stay on dot4).
+			const bool nativeArch = xefg_wmma::IsRdna4() || (xefg_wmma::IsRdna3() && !xefg_wmma::IsRdna3Igpu());
+			if (!isVulkan && curNativeEff && nativeArch)
+			{
+				const auto& uiDiag = GetUiDiagnostics();
+				const bool rdna4 = xefg_wmma::IsRdna4();
+				const char* expectedSubdir = rdna4 ? "amd_ext" : "amd_ext_rdna3";
+				const auto expectedCount = rdna4 ? uiDiag.amdExt : uiDiag.amdExtRdna3;
+				// RDNA 4 still tries SM 6.10 LinAlg before the bridge when its 17 shaders are present.
+				const char* fallback = (rdna4 && uiDiag.linAlg.Complete()) ? "SM 6.10 LinAlg, then Vulkan bridge" : "Vulkan bridge";
+				if (!expectedCount.Complete())
+				{
+					const auto missingMsg = PluginDiagnostics::FormatMissingShadersWarning(expectedSubdir, expectedCount, fallback);
+					Yellow(missingMsg.c_str());
+					api->ItemTooltip(
+						"Native D3D12 WMMA requires all 17 compiled layer shaders in xefg_mfg_programs\\wmma\\.\n"
+						"Copy the matching amd_ext (RDNA 4) or amd_ext_rdna3 (RDNA 3) folder from the release zip.");
+				}
 			}
 
 			static const char* const WmmaQueueNames[] = {

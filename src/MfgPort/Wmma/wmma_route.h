@@ -50,6 +50,7 @@ bool Enabled() noexcept;
 bool Supported() noexcept;
 bool IsRdna4() noexcept;
 bool IsRdna2() noexcept;
+bool IsRdna3() noexcept;
 bool IsRdna3Igpu() noexcept;
 bool PrefersD3D12Dot4() noexcept;
 bool NativeWmmaActive() noexcept;
