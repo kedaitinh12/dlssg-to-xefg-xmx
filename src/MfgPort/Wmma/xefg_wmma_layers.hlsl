@@ -120,6 +120,15 @@ static const int ZPER  = LAYER_ZPER;
 static const int WBUFS = LAYER_WBUFS;
 groupshared uint4 win[LAYER_WIN_SLOTS * WIN];
 groupshared uint4 wsm[LAYER_WBUFS][144];
+#if LAYER_FAMILY == 1
+#if (LAYER_TILE_H & 1) != 0
+#error "UpSkip half-res LDS staging requires even LAYER_TILE_H"
+#endif
+static const int HALF_W = 10;
+static const int HALF_H = (LAYER_TILE_H >> 1) + 2;
+static const int HALF_N = HALF_W * HALF_H;
+groupshared uint4 halfU32[HALF_N];
+#endif
 #endif
 
 // Zero-bank-conflict XOR weight swizzle within each 16-uint4 tap block (0..143)
@@ -128,16 +137,9 @@ uint SwizzleWeightIdx(uint u)
     return u ^ ((u & 8u) >> 2u);
 }
 
-int SByte(uint w, uint k)
+int4 Unpack4S8(uint v)
 {
-    uint shift = k * 8u;
-    int b = int((w >> shift) & 0xFFu);
-    return (b >= 128) ? (b - 256) : b;
-}
-
-int Div16Signed(int v)
-{
-    return (v >= 0) ? (v >> 4) : -((-v) >> 4);
+    return int4(int(v << 24u) >> 24, int(v << 16u) >> 24, int(v << 8u) >> 24, int(v) >> 24);
 }
 
 uint4 FetchInputDim(int x, int y, int slice, uint inW, uint inH, uint inD)
@@ -158,15 +160,9 @@ uint4 FetchSkipDim(int x, int y, int slice, uint skipW, uint skipH, uint skipD)
 // Exact port of UpSkipBilinearWord (9*a + 3*b + 3*c + d, Div16 + skip clamped to 0..127)
 uint UpSkipBilinearWord(uint aw, uint bw, uint cw, uint dw, uint sw)
 {
-    uint packed = 0u;
-    [unroll]
-    for (uint k = 0u; k < 4u; ++k)
-    {
-        int dot = 9 * SByte(aw, k) + 3 * (SByte(bw, k) + SByte(cw, k)) + SByte(dw, k);
-        int v = clamp(SByte(sw, k) + Div16Signed(dot), 0, 127);
-        packed |= (uint(v) & 0xFFu) << (k * 8u);
-    }
-    return packed;
+    const int4 dot = 9 * Unpack4S8(aw) + 3 * (Unpack4S8(bw) + Unpack4S8(cw)) + Unpack4S8(dw);
+    const uint4 u  = uint4(clamp(Unpack4S8(sw) + (dot / 16), 0, 127));
+    return u.x | (u.y << 8u) | (u.z << 16u) | (u.w << 24u);
 }
 #endif
 
@@ -258,33 +254,46 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
 #else
     uint skipW, skipH, skipD;
     tSkip.GetDimensions(skipW, skipH, skipD);
-    const int Wd = int(cWords[0].x);
-    const int Hd = int(cWords[0].y);
-    for (uint i = tid; i < uint(LAYER_IN * WIN); i += 128u)
+    const int Wd  = int(cWords[0].x);
+    const int Hd  = int(cWords[0].y);
+    const int hx0 = (X0 >> 1) - 1;
+    const int hy0 = (Y0 >> 1) - 1;
+    for (int slice = 0; slice < LAYER_IN; ++slice)
     {
-        int slice = int(i) / WIN;
-        int r     = int(i) % WIN;
-        int x     = X0 - 1 + (r % WIN_W);
-        int y     = Y0 - 1 + (r / WIN_W);
-        uint4 res = uint4(0u, 0u, 0u, 0u);
-        if (x >= 0 && y >= 0 && x < Wd && y < Hd)
+        if (tid < uint(HALF_N))
         {
-            int xn = x >> 1;
-            int yn = y >> 1;
-            int xf = ((x & 1) != 0) ? (xn + 1) : (xn - 1);
-            int yf = ((y & 1) != 0) ? (yn + 1) : (yn - 1);
-            uint4 a = FetchInputDim(xn, yn, slice, inW, inH, inD);
-            uint4 b = FetchInputDim(xf, yn, slice, inW, inH, inD);
-            uint4 c = FetchInputDim(xn, yf, slice, inW, inH, inD);
-            uint4 d = FetchInputDim(xf, yf, slice, inW, inH, inD);
-            uint4 s = FetchSkipDim(x, y, slice, skipW, skipH, skipD);
-            res = uint4(
-                UpSkipBilinearWord(a.x, b.x, c.x, d.x, s.x),
-                UpSkipBilinearWord(a.y, b.y, c.y, d.y, s.y),
-                UpSkipBilinearWord(a.z, b.z, c.z, d.z, s.z),
-                UpSkipBilinearWord(a.w, b.w, c.w, d.w, s.w));
+            const int hx = hx0 + (int(tid) % HALF_W);
+            const int hy = hy0 + (int(tid) / HALF_W);
+            halfU32[tid] = FetchInputDim(hx, hy, slice, inW, inH, inD);
         }
-        win[i] = res;
+        GroupMemoryBarrierWithGroupSync();
+
+        for (uint r = tid; r < uint(WIN); r += 128u)
+        {
+            const int x = X0 - 1 + (int(r) % WIN_W);
+            const int y = Y0 - 1 + (int(r) / WIN_W);
+            uint4 res = uint4(0u, 0u, 0u, 0u);
+            if (x >= 0 && y >= 0 && x < Wd && y < Hd)
+            {
+                const int  xn = x >> 1;
+                const int  yn = y >> 1;
+                const int  xf = ((x & 1) != 0) ? (xn + 1) : (xn - 1);
+                const int  yf = ((y & 1) != 0) ? (yn + 1) : (yn - 1);
+                const uint4 a = halfU32[uint(yn - hy0) * uint(HALF_W) + uint(xn - hx0)];
+                const uint4 b = halfU32[uint(yn - hy0) * uint(HALF_W) + uint(xf - hx0)];
+                const uint4 c = halfU32[uint(yf - hy0) * uint(HALF_W) + uint(xn - hx0)];
+                const uint4 d = halfU32[uint(yf - hy0) * uint(HALF_W) + uint(xf - hx0)];
+                const uint4 s = FetchSkipDim(x, y, slice, skipW, skipH, skipD);
+                res = uint4(
+                    UpSkipBilinearWord(a.x, b.x, c.x, d.x, s.x),
+                    UpSkipBilinearWord(a.y, b.y, c.y, d.y, s.y),
+                    UpSkipBilinearWord(a.z, b.z, c.z, d.z, s.z),
+                    UpSkipBilinearWord(a.w, b.w, c.w, d.w, s.w));
+            }
+            win[uint(slice) * uint(WIN) + r] = res;
+        }
+        if (slice + 1 < LAYER_IN)
+            GroupMemoryBarrierWithGroupSync();
     }
 #endif
     GroupMemoryBarrierWithGroupSync();
