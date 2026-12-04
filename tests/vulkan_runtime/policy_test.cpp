@@ -2077,15 +2077,40 @@ int main()
 		CHECK(!VulkanPolicy::IsSafeD3D12RootSignatureBudget(63u, 1u));
 		CHECK(!VulkanPolicy::IsSafeD3D12RootSignatureBudget(60u, 1u, 1u));
 
-		// v17r15: Native D3D12 WMMA backend selection (AMD D3D12 ext -> SM 6.10 LinAlg -> None)
+		// v17r29: Native D3D12 WMMA backend selection & cascade ordering
+		// RDNA 4: SM 6.10 LinAlg (Wave64) -> AMD Driver Ext -> None (Vulkan bridge)
+		// RDNA 3: AMD Driver Ext (RDNA 3 layout) -> None (Vulkan bridge)
 		using NB = VulkanPolicy::D3D12NativeWmmaBackend;
 		CHECK(!VulkanPolicy::SupportsD3D12LinAlgShaderModel(0x66u));
 		CHECK(!VulkanPolicy::SupportsD3D12LinAlgShaderModel(0x69u));
 		CHECK(VulkanPolicy::SupportsD3D12LinAlgShaderModel(0x6Au));
-		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, false, false) == NB::AmdDriverExt);
+		// RDNA 4 prefers SM 6.10 LinAlg when SM 6.10 + Wave64 + native non-emulated MMA + shaders are present
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, false, false) == NB::Sm610LinAlg);
+		{
+			const auto c = VulkanPolicy::OrderD3D12NativeWmmaBackends(A::Rdna4, true, true, 0x6Au, true, true, false, false, true, false);
+			CHECK(c.count == 2u);
+			CHECK(c.order[0] == NB::Sm610LinAlg);
+			CHECK(c.order[1] == NB::AmdDriverExt);
+		}
+		// RDNA 4 with preferAmdExt=true flips priority to AmdDriverExt -> Sm610LinAlg
+		{
+			const auto c = VulkanPolicy::OrderD3D12NativeWmmaBackends(A::Rdna4, true, true, 0x6Au, true, true, false, false, true, true);
+			CHECK(c.count == 2u);
+			CHECK(c.order[0] == NB::AmdDriverExt);
+			CHECK(c.order[1] == NB::Sm610LinAlg);
+		}
+		// RDNA 4 without Agility SDK 1.621 (SM 6.8) or emulated LinAlg flags falls back cleanly to AmdDriverExt
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x68u, true, true, false, false, false) == NB::AmdDriverExt);
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, false, false, false) == NB::AmdDriverExt);
 		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, false, true) == NB::Sm610LinAlg);
 		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, false, false, 0x6Au, true, true, false, false) == NB::Sm610LinAlg);
-		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna3, true, true, 0x6Au, true, true, false, false) == NB::None);
+		// RDNA 3 tries AmdDriverExt (RDNA 3 layout) when amd_ext_rdna3 shaders are present; never uses LinAlg unless forced
+		{
+			const auto c = VulkanPolicy::OrderD3D12NativeWmmaBackends(A::Rdna3, true, true, 0x6Au, true, true, false, false, true, false);
+			CHECK(c.count == 1u);
+			CHECK(c.order[0] == NB::AmdDriverExt);
+		}
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna3, true, false, 0x6Au, true, true, false, false) == NB::None);
 		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna3, true, true, 0x6Au, true, true, false, true) == NB::Sm610LinAlg);
 		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna3, false, false, 0x68u, true, true, false, false) == NB::None);
 		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, false, true, false, true) == NB::None);
@@ -2097,6 +2122,11 @@ int main()
 		CHECK(!VulkanPolicy::IsNativeLinAlgWaveMmaFlags(0x5u)); // emulated outputs
 		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, false, false, 0x6Au, true, true, false, false, false) == NB::None);
 		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, false, false, 0x6Au, true, true, false, true, false) == NB::None);
+		CHECK(VulkanPolicy::ShouldActivateVulkanBridgeOnNativeDegraded(A::Rdna4, false, false));
+		CHECK(VulkanPolicy::ShouldActivateVulkanBridgeOnNativeDegraded(A::Rdna3, false, false));
+		CHECK(!VulkanPolicy::ShouldActivateVulkanBridgeOnNativeDegraded(A::Rdna3, true, false));
+		CHECK(VulkanPolicy::ShouldActivateVulkanBridgeOnNativeDegraded(A::Rdna3, true, true));
+		CHECK(!VulkanPolicy::ShouldActivateVulkanBridgeOnNativeDegraded(A::Rdna2, false, false));
 
 		// v17r21: HwSpin geometric nap + ShutdownAdmission lock-free close/drain
 		CHECK(HwSpin::CalcGeometricNapNs(0ull, HwSpin::kMaxMwaitxNapNs) == 0ull);
@@ -2228,6 +2258,61 @@ int main()
 		CHECK(!mon.Observe(60u, 2u, 2.620).shouldLog);
 		CHECK(!mon.Observe(300u, 2u, 2.135).shouldLog);
 		CHECK(mon.Observe(300u, 2u, 2.600).shouldLog);
+	}
+
+	{
+		// v17r28: GPU-vendor & API UI feature visibility policy
+		// NVIDIA D3D12: hides all Vulkan pacing, AMD Anti-Lag, AMD WMMA/tuning, and AMD FlipMeter; keeps DX12 DRED
+		const auto nvDx12 = VulkanPolicy::ComputeUiFeatureVisibility(0x10DEu, true, false, true);
+		CHECK(!nvDx12.showVulkanPacing);
+		CHECK(!nvDx12.showVulkanAmdAntiLag);
+		CHECK(nvDx12.showD3D12Diagnostics);
+		CHECK(!nvDx12.showAmdWmmaD3D12);
+		CHECK(!nvDx12.showAmdWmmaTuning);
+		CHECK(!nvDx12.showAmdFlipMeter);
+
+		// Intel Arc D3D12: hides all AMD WMMA/tuning, AMD Anti-Lag, Vulkan pacing, AMD FlipMeter; keeps DX12 DRED
+		const auto intelDx12 = VulkanPolicy::ComputeUiFeatureVisibility(0x8086u, true, false, true);
+		CHECK(!intelDx12.showVulkanPacing);
+		CHECK(!intelDx12.showVulkanAmdAntiLag);
+		CHECK(intelDx12.showD3D12Diagnostics);
+		CHECK(!intelDx12.showAmdWmmaD3D12);
+		CHECK(!intelDx12.showAmdWmmaTuning);
+		CHECK(!intelDx12.showAmdFlipMeter);
+
+		// AMD RDNA 3/4 D3D12 (WMMA supported): shows AMD D3D12 WMMA, tuning, FlipMeter, DRED; hides Vulkan pacing & Anti-Lag
+		const auto amdDx12 = VulkanPolicy::ComputeUiFeatureVisibility(0x1002u, true, false, false);
+		CHECK(!amdDx12.showVulkanPacing);
+		CHECK(!amdDx12.showVulkanAmdAntiLag);
+		CHECK(amdDx12.showD3D12Diagnostics);
+		CHECK(amdDx12.showAmdWmmaD3D12);
+		CHECK(amdDx12.showAmdWmmaTuning);
+		CHECK(amdDx12.showAmdFlipMeter);
+
+		// AMD RDNA 3/4 Vulkan (WMMA supported): shows Vulkan pacing, AMD Anti-Lag, WMMA tuning; hides DX12-only controls
+		const auto amdVk = VulkanPolicy::ComputeUiFeatureVisibility(0x1002u, false, true, false);
+		CHECK(amdVk.showVulkanPacing);
+		CHECK(amdVk.showVulkanAmdAntiLag);
+		CHECK(!amdVk.showD3D12Diagnostics);
+		CHECK(!amdVk.showAmdWmmaD3D12);
+		CHECK(amdVk.showAmdWmmaTuning);
+		CHECK(!amdVk.showAmdFlipMeter);
+
+		// AMD non-WMMA GPU (e.g. RDNA 1 / Vega, wmmaDisabled=true) on D3D12: hides WMMA controls
+		const auto amdNoWmma = VulkanPolicy::ComputeUiFeatureVisibility(0x1002u, true, false, true);
+		CHECK(!amdNoWmma.showAmdWmmaD3D12);
+		CHECK(!amdNoWmma.showAmdWmmaTuning);
+
+		// Unknown vendor before probe (vendorId=0, API unknown): keeps all controls visible
+		const auto unk = VulkanPolicy::ComputeUiFeatureVisibility(0u, false, false, false);
+		CHECK(unk.showVulkanPacing && unk.showVulkanAmdAntiLag && unk.showD3D12Diagnostics &&
+		      unk.showAmdWmmaD3D12 && unk.showAmdWmmaTuning && unk.showAmdFlipMeter);
+
+		// Wine/Proton + vkd3d-proton (D3D12 on Linux): hides Force DRED and Windows FlipMeter
+		const auto wineDx12 = VulkanPolicy::ComputeUiFeatureVisibility(0x1002u, true, false, true, true);
+		CHECK(!wineDx12.showD3D12Diagnostics);
+		CHECK(!wineDx12.showAmdFlipMeter);
+		CHECK(!wineDx12.showAmdWmmaD3D12);
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

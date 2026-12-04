@@ -112,6 +112,16 @@ public:
 		ID3D12Resource* outputTex, D3D12_RESOURCE_STATES outputState,
 		bool updateCounter, bool debugMagenta, bool fromToneMatched = false) noexcept;
 
+	// Opt-in 3D Ghost Clamp (YCoCg perceptual 5-point variance clamping + soft agree->near fallback):
+	// Uses 10x10 LDS tile early-exit (skips static/smooth tiles) and lazy scratch copy so BGRA8/RGB10A2
+	// GPUs without UAV_TYPED_LOAD remain 100% safe. Zero VRAM/cost when disabled.
+	bool HasGhostClamp() const noexcept { return hybridRootSig_.Get() != nullptr && psoGhostClamp_.Get() != nullptr; }
+	void RecordGhostClamp(ID3D12GraphicsCommandList* cmdList,
+		ID3D12Resource* prevRealTex, D3D12_RESOURCE_STATES prevRealState,
+		ID3D12Resource* currRealTex, D3D12_RESOURCE_STATES currRealState,
+		ID3D12Resource* outputTex, D3D12_RESOURCE_STATES outputState,
+		float interpolationTime) noexcept;
+
 private:
 	static constexpr uint32_t kReadbackSlots = 4; // 4-frame readback ring prevents races on 3+ frames-in-flight DLSS-G pacer queues
 	static constexpr uint32_t kDescriptorBlocks = 96; // 96-block ring * 5 descriptors = 480 descriptors (safe across 8+ frames in flight at 6x MFG)
@@ -160,6 +170,9 @@ private:
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> psoSplitCompare_;
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> hybridRootSig_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> psoHybridComposite_;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> psoGhostClamp_;
+	Microsoft::WRL::ComPtr<ID3D12Resource> ghostScratch_;
+	DXGI_FORMAT ghostScratchFormat_ = DXGI_FORMAT_UNKNOWN;
 
 	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> srvUavHeap_;
 	uint32_t descSize_ = 0;

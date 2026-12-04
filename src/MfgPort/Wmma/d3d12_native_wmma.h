@@ -1,20 +1,22 @@
 #pragma once
 
-// Runtime probe and startup self-test for native D3D12 hardware INT8 wave-matrix (WMMA) backends:
-// 1. AMD D3D12 driver extension (amdxc64.dll -> AmdExtD3DCreateInterface, RDNA 4+)
-// 2. DirectX Shader Model 6.10 Linear Algebra / Cooperative Vectors (Agility SDK 1.621+, Wave32)
+// Runtime probe, startup self-test, and PSO pre-creation for native D3D12 hardware INT8 WMMA backends:
+// 1. DirectX Shader Model 6.10 Linear Algebra / Cooperative Vectors (RDNA 4 primary, Agility SDK 1.621+, Wave64 default)
+// 2. AMD D3D12 driver extension (amdxc64.dll -> AmdExtD3DCreateInterface, RDNA 4 fallback + RDNA 3)
 //
-// When native D3D12 WMMA shaders (programs/wmma/amd_ext/*.dxil|.dxbc or programs/wmma/linalg/*.dxil|.dxbc)
-// are present and the device supports the corresponding backend, D3D12 games can run hardware WMMA
-// directly on the game's own D3D12 device with zero Vulkan bridge overhead.
+// When native D3D12 WMMA shaders (programs/wmma/linalg/*.dxil, amd_ext/*.dxil, or amd_ext_rdna3/*.dxil)
+// are present and the game's own D3D12 device passes feature probes, self-test, and 17/17 PSO pre-creation,
+// D3D12 games can run hardware WMMA directly on the game's D3D12 device with zero Vulkan bridge overhead.
 
 #include "../../vulkan/VulkanPolicy.h"
 #include <Windows.h>
 #include <d3d12.h>
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <vector>
 
 namespace xefg_wmma
 {
@@ -240,8 +242,12 @@ namespace xefg_wmma
 		uint32_t waveMmaS8Flags = 0;
 		HRESULT waveMmaS8Hr = E_FAIL;
 		bool waveMmaS8Native = false;
+		uint32_t waveMmaS8W64Flags = 0;
+		HRESULT waveMmaS8W64Hr = E_FAIL;
+		bool waveMmaS8W64Native = false;
 		bool waveOpsSupported = false;
 		bool wave32Supported = false;
+		bool wave64Supported = false;
 		uint32_t waveLaneMin = 0;
 		uint32_t waveLaneMax = 0;
 		bool amdExtDllLoaded = false;
@@ -249,7 +255,9 @@ namespace xefg_wmma
 		bool amdExtWaveMatrixSupported = false;
 		HRESULT amdExtProbeHr = E_NOINTERFACE;
 		bool hasAmdExtShaders = false;
+		bool hasAmdExtRdna3Shaders = false;
 		bool hasLinAlgShaders = false;
+		VulkanPolicy::D3D12NativeWmmaCandidates candidateBackends{};
 		VulkanPolicy::D3D12NativeWmmaBackend selectedBackend = VulkanPolicy::D3D12NativeWmmaBackend::None;
 	};
 
@@ -258,7 +266,8 @@ namespace xefg_wmma
 		VulkanPolicy::AmdArch arch,
 		const std::filesystem::path& wmmaDir,
 		bool envOff,
-		bool forceLinAlg) noexcept
+		bool forceLinAlg,
+		bool preferAmdExt = false) noexcept
 	{
 		NativeD3D12WmmaProbe out{};
 		if (!device)
@@ -295,7 +304,7 @@ namespace xefg_wmma
 		}
 
 		// Query Agility SDK 1.621 Retail D3D12_FEATURE_LINEAR_ALGEBRA_MATRIX_OPERATION_SUPPORT (78, 40 bytes)
-		// for Wave Matrix Multiply: WaveSize=32, SINT8 (18) x SINT8 (18) -> SINT32 (4), 16x16x16.
+		// for Wave Matrix Multiply: WaveSize=64 (primary) and WaveSize=32, SINT8 (18) x SINT8 (18) -> SINT32 (4), 16x16x16.
 		{
 			constexpr uint32_t kFeatureLinearAlgebraMatrixOpSupport = 78u;
 			constexpr uint32_t kOpWaveMatrixMultiply = 1u;
@@ -324,28 +333,33 @@ namespace xefg_wmma
 			static_assert(sizeof(LocalWaveMatrixMultiplySupport) == 32);
 			static_assert(sizeof(LocalLinearAlgebraMatrixOperationSupport) == 40);
 
-			LocalLinearAlgebraMatrixOperationSupport op{};
-			op.OperationType = kOpWaveMatrixMultiply;
-			op.WaveMatrixMultiply.WaveSize = 32u;
-			op.WaveMatrixMultiply.MatrixAComponentType = kDataTypeSint8;
-			op.WaveMatrixMultiply.MatrixBComponentType = kDataTypeSint8;
-			op.WaveMatrixMultiply.AccumulatorComponentType = kDataTypeSint32;
-			op.WaveMatrixMultiply.M = 16u;
-			op.WaveMatrixMultiply.K = 16u;
-			op.WaveMatrixMultiply.N = 16u;
-			out.waveMmaS8Hr = device->CheckFeatureSupport(
-				static_cast<D3D12_FEATURE>(kFeatureLinearAlgebraMatrixOpSupport), &op, sizeof(op));
-			if (SUCCEEDED(out.waveMmaS8Hr))
-			{
-				out.waveMmaS8Flags = op.WaveMatrixMultiply.SupportFlags;
-				out.waveMmaS8Native =
-					SUCCEEDED(out.linalgTierHr) &&
-					(out.linalgTier >= VulkanPolicy::kLinearAlgebraTier10) &&
-					VulkanPolicy::IsNativeLinAlgWaveMmaFlags(out.waveMmaS8Flags);
-			}
+			auto queryWaveMma = [&](uint32_t waveSize, HRESULT& outHr, uint32_t& outFlags, bool& outNative) noexcept {
+				LocalLinearAlgebraMatrixOperationSupport op{};
+				op.OperationType = kOpWaveMatrixMultiply;
+				op.WaveMatrixMultiply.WaveSize = waveSize;
+				op.WaveMatrixMultiply.MatrixAComponentType = kDataTypeSint8;
+				op.WaveMatrixMultiply.MatrixBComponentType = kDataTypeSint8;
+				op.WaveMatrixMultiply.AccumulatorComponentType = kDataTypeSint32;
+				op.WaveMatrixMultiply.M = 16u;
+				op.WaveMatrixMultiply.K = 16u;
+				op.WaveMatrixMultiply.N = 16u;
+				outHr = device->CheckFeatureSupport(
+					static_cast<D3D12_FEATURE>(kFeatureLinearAlgebraMatrixOpSupport), &op, sizeof(op));
+				if (SUCCEEDED(outHr))
+				{
+					outFlags = op.WaveMatrixMultiply.SupportFlags;
+					outNative =
+						SUCCEEDED(out.linalgTierHr) &&
+						(out.linalgTier >= VulkanPolicy::kLinearAlgebraTier10) &&
+						VulkanPolicy::IsNativeLinAlgWaveMmaFlags(outFlags);
+				}
+			};
+
+			queryWaveMma(32u, out.waveMmaS8Hr, out.waveMmaS8Flags, out.waveMmaS8Native);
+			queryWaveMma(64u, out.waveMmaS8W64Hr, out.waveMmaS8W64Flags, out.waveMmaS8W64Native);
 		}
 
-		// Query Wave32 support via D3D12_FEATURE_D3D12_OPTIONS1.
+		// Query Wave32 and Wave64 support via D3D12_FEATURE_D3D12_OPTIONS1.
 		D3D12_FEATURE_DATA_D3D12_OPTIONS1 opt1{};
 		if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &opt1, sizeof(opt1))))
 		{
@@ -353,6 +367,7 @@ namespace xefg_wmma
 			out.waveLaneMin = opt1.WaveLaneCountMin;
 			out.waveLaneMax = opt1.WaveLaneCountMax;
 			out.wave32Supported = out.waveOpsSupported && (opt1.WaveLaneCountMin <= 32u) && (opt1.WaveLaneCountMax >= 32u);
+			out.wave64Supported = out.waveOpsSupported && (opt1.WaveLaneCountMin <= 64u) && (opt1.WaveLaneCountMax >= 64u);
 		}
 
 		// Check AMD D3D12 driver extension entry point and verify INT8 16x16x16 WaveMatrix support.
@@ -369,22 +384,31 @@ namespace xefg_wmma
 		if (!wmmaDir.empty())
 		{
 			const auto amdExtDir = wmmaDir / L"amd_ext";
+			const auto amdExtRdna3Dir = wmmaDir / L"amd_ext_rdna3";
 			const auto linAlgDir = wmmaDir / L"linalg";
 			out.hasAmdExtShaders = std::filesystem::is_directory(amdExtDir, ec) && !std::filesystem::is_empty(amdExtDir, ec);
+			ec.clear();
+			out.hasAmdExtRdna3Shaders = std::filesystem::is_directory(amdExtRdna3Dir, ec) && !std::filesystem::is_empty(amdExtRdna3Dir, ec);
 			ec.clear();
 			out.hasLinAlgShaders = std::filesystem::is_directory(linAlgDir, ec) && !std::filesystem::is_empty(linAlgDir, ec);
 		}
 
-		out.selectedBackend = VulkanPolicy::SelectD3D12NativeWmmaBackend(
+		const bool hasAmdExtForArch =
+			(arch == VulkanPolicy::AmdArch::Rdna3) ? out.hasAmdExtRdna3Shaders : out.hasAmdExtShaders;
+		out.candidateBackends = VulkanPolicy::OrderD3D12NativeWmmaBackends(
 			arch,
 			out.amdExtWaveMatrixSupported,
-			out.hasAmdExtShaders,
+			hasAmdExtForArch,
 			out.highestShaderModel,
-			out.wave32Supported,
+			out.wave64Supported,
 			out.hasLinAlgShaders,
 			envOff,
 			forceLinAlg,
-			out.waveMmaS8Native);
+			out.waveMmaS8W64Native,
+			preferAmdExt);
+		out.selectedBackend = (out.candidateBackends.count > 0)
+			? out.candidateBackends.order[0]
+			: VulkanPolicy::D3D12NativeWmmaBackend::None;
 		return out;
 	}
 
@@ -685,6 +709,104 @@ namespace xefg_wmma
 
 		EvaluateAmdExtSelfTestOutput(actual, res);
 		cleanup();
+		return res;
+	}
+
+	struct NativePsoPrecreateResult
+	{
+		bool allSucceeded = false;
+		uint32_t createdCount = 0;
+		uint32_t failedLayer = 0; // 1-based layer index on failure
+		HRESULT hr = S_OK;
+		bool deviceRemoved = false;
+		const char* failStage = "";
+		double elapsedMs = 0.0;
+	};
+
+	// Pre-creates and validates RootSignature + Compute PSO for every loaded layer blob in Install()
+	// so any driver compilation or shader-model failure rejects the entire backend cleanly and cascades
+	// to the next backend (w64 -> amd_ext -> Vulkan bridge) rather than mixing backends mid-frame.
+	template <size_t N>
+	inline NativePsoPrecreateResult PrecreateNativeWmmaPsos(
+		ID3D12Device* device,
+		const std::array<std::vector<uint8_t>, N>& blobs) noexcept
+	{
+		NativePsoPrecreateResult res{};
+		LARGE_INTEGER qpcFreq{}, qpcStart{}, qpcEnd{};
+		QueryPerformanceFrequency(&qpcFreq);
+		QueryPerformanceCounter(&qpcStart);
+		auto finishTimer = [&]() noexcept {
+			QueryPerformanceCounter(&qpcEnd);
+			if (qpcFreq.QuadPart > 0)
+				res.elapsedMs = 1000.0 * static_cast<double>(qpcEnd.QuadPart - qpcStart.QuadPart) / static_cast<double>(qpcFreq.QuadPart);
+		};
+
+		if (!device)
+		{
+			res.hr = E_INVALIDARG;
+			res.failStage = "no_device";
+			finishTimer();
+			return res;
+		}
+
+		const HRESULT preRemoved = device->GetDeviceRemovedReason();
+		if (FAILED(preRemoved))
+		{
+			res.hr = preRemoved;
+			res.deviceRemoved = true;
+			res.failStage = "device_removed_pre";
+			finishTimer();
+			return res;
+		}
+
+		for (size_t i = 0; i < N; ++i)
+		{
+			const auto& blob = blobs[i];
+			if (blob.size() < 32)
+			{
+				res.failedLayer = static_cast<uint32_t>(i + 1);
+				res.hr = E_INVALIDARG;
+				res.failStage = "empty_blob";
+				finishTimer();
+				return res;
+			}
+
+			ID3D12RootSignature* rs = nullptr;
+			HRESULT hr = device->CreateRootSignature(0, blob.data(), blob.size(), IID_PPV_ARGS(&rs));
+			if (FAILED(hr) || !rs)
+			{
+				res.failedLayer = static_cast<uint32_t>(i + 1);
+				res.hr = hr;
+				res.failStage = "create_root_signature";
+				const HRESULT rem = device->GetDeviceRemovedReason();
+				if (FAILED(rem)) { res.deviceRemoved = true; res.hr = rem; }
+				finishTimer();
+				return res;
+			}
+
+			D3D12_COMPUTE_PIPELINE_STATE_DESC psoDesc{};
+			psoDesc.pRootSignature = rs;
+			psoDesc.CS.pShaderBytecode = blob.data();
+			psoDesc.CS.BytecodeLength = blob.size();
+			ID3D12PipelineState* pso = nullptr;
+			hr = device->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&pso));
+			if (pso) pso->Release();
+			rs->Release();
+			if (FAILED(hr) || !pso)
+			{
+				res.failedLayer = static_cast<uint32_t>(i + 1);
+				res.hr = hr;
+				res.failStage = "create_pso";
+				const HRESULT rem = device->GetDeviceRemovedReason();
+				if (FAILED(rem)) { res.deviceRemoved = true; res.hr = rem; }
+				finishTimer();
+				return res;
+			}
+			++res.createdCount;
+		}
+
+		res.allSucceeded = (res.createdCount == static_cast<uint32_t>(N));
+		finishTimer();
 		return res;
 	}
 #endif

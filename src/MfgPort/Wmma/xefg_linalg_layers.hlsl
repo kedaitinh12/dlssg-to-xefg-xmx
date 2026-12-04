@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MIT
 //
 // Full 17-layer SM 6.10 LinAlg Wave Matrix (16x16x16 INT8->INT32) compute shader template
-// for all XeFG ported layers on AMD RDNA 4 (Agility SDK 1.621+, Wave32/Wave64):
+// for all XeFG ported layers on AMD RDNA 4 (Agility SDK 1.621+, Wave64 default / Wave32 optional):
 //   - Family 0: PoolConv (8 layers: aa016078, 198d6bf8, dcd8becf, efbe3788, 50f0c205, a3c3caa1, 9481d452, 06e97933)
 //   - Family 1: UpSkip Decoder (3 layers: 3ed03daf, 748b0baf, cb391582)
 //   - Family 2: Flow (6 layers: fc1b8a04, 3459485, 3452733, 55e5d6b9, 34517926, 3453044)
+//
+// Default WAVE_SIZE=64 (verified fastest on RX 9070 XT DEV_7550: 6.37 ms Flow / 0.42 ms UpSkip;
+// needs RX 9060 XT re-check). Embeds Intel's exact root signature so Install() can pre-create
+// and validate all 17 PSOs before committing to SM 6.10 LinAlg.
 //
 // Compiled per layer via tools/GenerateXeFgNativeWmma17.ps1 with DXC 1.10.2611 (-T cs_6_10 -O3)
 // into <Output>\linalg\<program>.dxil.
@@ -54,11 +58,22 @@ using namespace dx::linalg;
 #endif
 
 #ifndef WAVE_SIZE
-#define WAVE_SIZE 32
+#define WAVE_SIZE 64
 #endif
 
 #if (WAVE_SIZE != 32) && (WAVE_SIZE != 64)
 #error "WAVE_SIZE must be 32 or 64"
+#endif
+
+#if LAYER_FAMILY == 1
+#define RS "DescriptorTable(SRV(t0), SRV(t4), UAV(u0)), DescriptorTable(SRV(t1), SRV(t2), SRV(t3)), " \
+           "RootConstants(num32BitConstants=4, b0)"
+#elif LAYER_FAMILY == 2
+#define RS "DescriptorTable(SRV(t0), UAV(u0)), DescriptorTable(SRV(t1), SRV(t2), SRV(t3)), " \
+           "RootConstants(num32BitConstants=12, b0)"
+#else
+#define RS "DescriptorTable(SRV(t0), UAV(u0)), DescriptorTable(SRV(t1), SRV(t2), SRV(t3)), " \
+           "RootConstants(num32BitConstants=4, b0)"
 #endif
 
 static const uint NUM_THREADS = 128u;
@@ -170,6 +185,7 @@ uint RequantFlow(int a, int ib, int neg, int lim, uint posMul, uint s1, uint s2,
 }
 #endif
 
+[RootSignature(RS)]
 [WaveSize(WAVE_SIZE)]
 [numthreads(128, 1, 1)]
 void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)

@@ -682,6 +682,8 @@ namespace
 			api->SetInt(self, "NetworkPath", path);
 		}
 
+		const auto uiVis = VulkanPolicy::ComputeUiFeatureVisibility(
+			Plugin::gpuVendorId.load(std::memory_order_relaxed), isD3D12, isVulkan, wmmaDisabled, WineCompat::IsWineOrProton());
 		const bool disabled[] = { false, cudaDisabled, false, xmxDisabled, wmmaDisabled };
 
 		if (api->Combo("Network path", &path, PathNames, 5, disabled))
@@ -778,6 +780,8 @@ namespace
 		HelpMarker("Watches your graphics card memory. When memory is almost full,\n"
 				   "it temporarily lowers 3x-6x down to 2x to prevent heavy stuttering.");
 
+		if (uiVis.showVulkanPacing)
+		{
 		bool autoVrr = Plugin::options.autoVrrPacing;
 
 		{
@@ -807,7 +811,10 @@ namespace
 		HelpMarker("Opt-in (OFF by default, Vulkan only): gently pads the short half of persistent\n"
 				   "short/long source-frame alternation at 3x-6x MFG (<= 4% FPS budget, <= 2.5 ms).\n"
 				   "Stays idle on steady frames, 2x FG, V-Sync FIFO, hitches, and D3D12.");
+		}
 
+		if (uiVis.showVulkanAmdAntiLag)
+		{
 		bool vkAmdAntiLag = Plugin::options.vkAmdAntiLag;
 
 		{
@@ -823,21 +830,9 @@ namespace
 				   "on AMD GPUs in Vulkan games to reduce input latency during Frame Generation.\n"
 				   "WARNING: Keep OFF if the game or OptiScaler already enables Anti-Lag 2 or\n"
 				   "Reflex, as running two low-latency pacers together can cause stutter or hangs.");
+		}
 
 		bool vkWmmaBridge = Plugin::options.d3d12VulkanWmmaBridge;
-
-		{
-			ScopedDisable dis(isVulkan);
-			if (api->Checkbox("Hardware WMMA acceleration (D3D12)", &vkWmmaBridge))
-			{
-				Plugin::options.d3d12VulkanWmmaBridge = vkWmmaBridge;
-				api->SetBool(self, "D3D12VulkanWmmaBridge", vkWmmaBridge);
-				NotifySettingChanged(NoticeKind::RestartGame, "Hardware WMMA acceleration (D3D12)");
-			}
-		}
-		HelpMarker("Lets DirectX 12 games use faster hardware AI acceleration (WMMA) on AMD cards.\n"
-				   "Keep ON for best speed; turn OFF if a specific game freezes or crashes.\n"
-				   "Requires clicking 'Save Settings' and restarting the game.");
 
 		// AMD RDNA 3/4 WMMA uses Stride 4 (16B aligned) exclusively; keep stride mode pinned to 0.
 		if (Plugin::options.wmmaLdsStride.load(std::memory_order_relaxed) != 0)
@@ -849,37 +844,53 @@ namespace
 			Plugin::options.coopUpSkipCache.store(false, std::memory_order_relaxed);
 			VulkanPolicy::SetUpSkipCacheEnabled(false);
 		}
-		if (bridgeRestartNeeded)
-		{
-			api->SameLine();
-			Yellow("(Save Settings & restart game)");
-		}
 
-		static const char* const WmmaQueueNames[] = {
-			"Auto (Recommended)",
-			"Async Compute (Family 1)",
-			"Graphics (Family 0)"
-		};
-		int32_t wmmaQueueMode = std::clamp(Plugin::options.wmmaQueueMode.load(std::memory_order_relaxed), 0, 2);
+		if (uiVis.showAmdWmmaD3D12)
 		{
-			ScopedDisable dis(isVulkan || !vkWmmaBridge);
-			if (api->Combo("WMMA GPU queue (D3D12)", &wmmaQueueMode, WmmaQueueNames, 3, nullptr))
 			{
-				Plugin::options.wmmaQueueMode.store(wmmaQueueMode, std::memory_order_relaxed);
-				api->SetInt(self, "D3D12VulkanWmmaQueue", wmmaQueueMode);
-				NotifySettingChanged(NoticeKind::RestartGame, "WMMA GPU queue (D3D12)");
+				ScopedDisable dis(isVulkan);
+				if (api->Checkbox("Hardware WMMA acceleration (D3D12)", &vkWmmaBridge))
+				{
+					Plugin::options.d3d12VulkanWmmaBridge = vkWmmaBridge;
+					api->SetBool(self, "D3D12VulkanWmmaBridge", vkWmmaBridge);
+					NotifySettingChanged(NoticeKind::RestartGame, "Hardware WMMA acceleration (D3D12)");
+				}
 			}
-		}
-		HelpMarker("Chooses which lane on your AMD graphics card runs the AI frames in DX12 games.\n"
-				   "- Auto (Recommended): Picks the fastest tested setting for your GPU\n"
-				   "  (Graphics on RX 9000 / RDNA 4; Async Compute on RX 7000 / RDNA 3).\n"
-				   "- Async Compute (Family 1): Runs AI work on a separate background lane.\n"
-				   "- Graphics (Family 0): Runs AI work on the main graphics lane (faster on some setups).\n"
-				   "Requires clicking 'Save Settings' and restarting the game.");
-		if (queueRestartNeeded)
-		{
-			api->SameLine();
-			Yellow("(Save Settings & restart game)");
+			HelpMarker("Lets DirectX 12 games use faster hardware AI acceleration (WMMA) on AMD cards.\n"
+					   "Keep ON for best speed; turn OFF if a specific game freezes or crashes.\n"
+					   "Requires clicking 'Save Settings' and restarting the game.");
+			if (bridgeRestartNeeded)
+			{
+				api->SameLine();
+				Yellow("(Save Settings & restart game)");
+			}
+
+			static const char* const WmmaQueueNames[] = {
+				"Auto (Recommended)",
+				"Async Compute (Family 1)",
+				"Graphics (Family 0)"
+			};
+			int32_t wmmaQueueMode = std::clamp(Plugin::options.wmmaQueueMode.load(std::memory_order_relaxed), 0, 2);
+			{
+				ScopedDisable dis(isVulkan || !vkWmmaBridge);
+				if (api->Combo("WMMA GPU queue (D3D12)", &wmmaQueueMode, WmmaQueueNames, 3, nullptr))
+				{
+					Plugin::options.wmmaQueueMode.store(wmmaQueueMode, std::memory_order_relaxed);
+					api->SetInt(self, "D3D12VulkanWmmaQueue", wmmaQueueMode);
+					NotifySettingChanged(NoticeKind::RestartGame, "WMMA GPU queue (D3D12)");
+				}
+			}
+			HelpMarker("Chooses which lane on your AMD graphics card runs the AI frames in DX12 games.\n"
+					   "- Auto (Recommended): Picks the fastest tested setting for your GPU\n"
+					   "  (Graphics on RX 9000 / RDNA 4; Async Compute on RX 7000 / RDNA 3).\n"
+					   "- Async Compute (Family 1): Runs AI work on a separate background lane.\n"
+					   "- Graphics (Family 0): Runs AI work on the main graphics lane (faster on some setups).\n"
+					   "Requires clicking 'Save Settings' and restarting the game.");
+			if (queueRestartNeeded)
+			{
+				api->SameLine();
+				Yellow("(Save Settings & restart game)");
+			}
 		}
 
 		bool uiCooldown = Plugin::options.uiTransitionCooldown;
@@ -908,6 +919,21 @@ namespace
 				   "frequent quick-scoping or fast mouse flicks (can cause brief 1-frame\n"
 				   "hitches). Best reserved for single-player games with heavy ghosting.");
 
+		bool ghostClamp = Plugin::options.ghostClamp;
+
+		if (api->Checkbox("3D Ghost Clamp (YCoCg, opt-in)", &ghostClamp))
+		{
+			Plugin::options.ghostClamp = ghostClamp;
+			api->SetBool(self, "GhostClamp", ghostClamp);
+			NotifySettingChanged(NoticeKind::LiveSaved, "3D Ghost Clamp");
+		}
+		HelpMarker("Opt-in (OFF by default): per-pixel YCoCg variance clamping + soft\n"
+				   "nearest-frame fallback on fast-moving 3D edges and disocclusions at high\n"
+				   "MFG multipliers (3x-6x). Reduces local ghosting halos without dropping\n"
+				   "frames or hitching (0% cost when off; tiny ~0.05-0.15ms GPU cost when on).");
+
+		if (uiVis.showVulkanPacing)
+		{
 		bool spinSleep = Plugin::options.pacingSpinlockSleep;
 
 		{
@@ -921,6 +947,7 @@ namespace
 		}
 		HelpMarker("Lets your processor rest briefly between frames on Vulkan games to reduce\n"
 				   "CPU usage and heat. Turn OFF if frame timing feels less steady.");
+		}
 
 		static const char* const ToneMapNames[] = { "Auto (1D -> 3D Bilateral)", "1D LUT (Fastest)", "3D Bilateral Grid (Local)" };
 		int32_t tmMode = std::clamp(Plugin::options.toneMapMatchMode.load(), 0, 2);
@@ -967,6 +994,8 @@ namespace
 				   "DX12 TDR/DRED, or in-flight hang (or set XEFG_CRASH_MINIDUMP=1).\n"
 				   "For fastfails/external hangs that skip app filters, use Windows WER LocalDumps.");
 
+		if (uiVis.showD3D12Diagnostics)
+		{
 		bool forceDred = Plugin::options.forceDred;
 		{
 			ScopedDisable dis(isVulkan);
@@ -981,6 +1010,7 @@ namespace
 				   "AutoBreadcrumbs + GPU Page Fault tracking so TDR crashes log the exact\n"
 				   "unfinished command list and faulting resource. Adds slight GPU overhead\n"
 				   "while ON; click 'Save Settings' and restart the game to apply.");
+		}
 
 		bool gpuProf = Plugin::options.gpuProfiler;
 		if (api->Checkbox("Per-stage GPU profiler", &gpuProf))
@@ -991,6 +1021,8 @@ namespace
 		HelpMarker("Measures real GPU time per stage (Total / Interp / HUD) in Status above.\n"
 				   "Zero overhead when OFF (allocates no query heap or readback buffer).");
 
+		if (uiVis.showAmdWmmaTuning)
+		{
 		bool wmmaBench = Plugin::options.wmmaGpuBench;
 		{
 			ScopedDisable dis(!isVulkan && !vkWmmaBridge);
@@ -1009,7 +1041,10 @@ namespace
 			api->SameLine();
 			Yellow("(Save Settings & restart game)");
 		}
+		}
 
+		if (uiVis.showAmdWmmaD3D12)
+		{
 		bool layerBench = Plugin::options.coopLayerBench;
 		{
 			ScopedDisable dis(isVulkan || !vkWmmaBridge);
@@ -1028,7 +1063,10 @@ namespace
 			api->SameLine();
 			Yellow("(Save Settings & restart game)");
 		}
+		}
 
+		if (uiVis.showAmdWmmaTuning)
+		{
 		static const char* const FlowLdsModeNames[] = {
 			"Auto / Double (Default)",
 			"Single Window (~12.1 KB)",
@@ -1063,6 +1101,7 @@ namespace
 		HelpMarker("Session-only A/B toggle (default OFF): caches 10x10 half-res inputs in 1.6 KB LDS\n"
 				   "for UpSkip decoders 3ed03daf (IN=1) and cb391582 (IN=2) to cut redundant VMEM fetches.\n"
 				   "Switches live without restarting. Not saved across restarts.");
+		}
 
 		bool splitCmp = Plugin::options.hudSplitCompare;
 		if (api->Checkbox("Split-screen compare", &splitCmp))
@@ -1084,7 +1123,8 @@ namespace
 					   "and the generated/HUD-protected output (right). Applies immediately.");
 		}
 
-		// AMD RDNA 4+ Flip Meter (6x) multi-GPU registry section (shown only when an AMD RDNA 4+ GPU is detected)
+		// AMD RDNA 4+ Flip Meter (6x) multi-GPU registry section (shown only on AMD D3D12 when an RDNA 4+ GPU is detected)
+		if (uiVis.showAmdFlipMeter)
 		{
 			AmdFlipMeterReg::ScanResult snap;
 			bool scanned = false;
@@ -1227,7 +1267,7 @@ namespace
 		{
 			static const char* const kAllKeys[] = {
 				"NetworkPath", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag",
-				"D3D12VulkanWmmaBridge", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "PacingSpinlockSleep",
+				"D3D12VulkanWmmaBridge", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "UiAlphaMode", "HudTierMode",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 				"CoopRdna3RegMode"
@@ -1255,6 +1295,7 @@ namespace
 			VulkanPolicy::SetWmmaLdsStrideMode(0);
 			Plugin::options.uiTransitionCooldown = false;
 			Plugin::options.ghostBuster = false;
+			Plugin::options.ghostClamp = false;
 			Plugin::options.pacingSpinlockSleep = false;
 			Plugin::options.depthInvertedOverride = 0;
 			Plugin::options.jitteredMvOverride = 0;
@@ -1647,6 +1688,9 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	initialVkWmmaCaptured = true;
 	Plugin::options.uiTransitionCooldown = api->GetBool(self, "UiTransitionCooldown", Plugin::options.uiTransitionCooldown);
 	Plugin::options.ghostBuster = api->GetBool(self, "GhostBuster", Plugin::options.ghostBuster);
+	Plugin::options.ghostClamp = api->GetBool(self, "GhostClamp", Plugin::options.ghostClamp);
+	if (wchar_t gcEnv[8]{}; GetEnvironmentVariableW(L"XEFG_GHOST_CLAMP", gcEnv, 8) > 0)
+		Plugin::options.ghostClamp = (gcEnv[0] == L'1' || _wcsicmp(gcEnv, L"on") == 0 || _wcsicmp(gcEnv, L"true") == 0);
 	Plugin::options.pacingSpinlockSleep = api->GetBool(self, "PacingSpinlockSleep", Plugin::options.pacingSpinlockSleep);
 	Plugin::options.depthInvertedOverride = std::clamp(api->GetInt(self, "DepthInvertedOverride", 0), 0, 2);
 	Plugin::options.jitteredMvOverride = std::clamp(api->GetInt(self, "JitteredMvOverride", 0), 0, 2);

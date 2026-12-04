@@ -2809,9 +2809,12 @@ namespace VulkanPolicy
 			<= kMaxSafeD3D12RootSignatureDwords;
 	}
 
-	// Native D3D12 hardware WMMA routing (XeCope pattern):
-	// Prefer AMD D3D12 driver extension (RDNA 4+) where available, else Shader Model 6.10 LinAlg
-	// (Cooperative Vectors, requires Agility SDK 1.621+ / FsrAgilitySDKUpgrade + Wave32).
+	// Native D3D12 hardware WMMA routing:
+	// - RDNA 4: prefer SM 6.10 LinAlg (Wave64 default, requires game device SM 6.10 + Feature 77 TIER_1_0
+	//           + Feature 78 native non-emulated 16x16x16 SINT8 MMA), cascade to AMD D3D12 driver extension
+	//           (RDNA 4 layout, 256/256 self-test) when Agility SDK 1.621 upgrade is unavailable or PSO fails,
+	//           then fall back to Vulkan WMMA bridge.
+	// - RDNA 3: try AMD D3D12 driver extension (RDNA 3 layout, 256/256 self-test), else Vulkan WMMA bridge.
 	constexpr uint32_t kMinD3D12LinAlgShaderModel = 0x6Au; // D3D_SHADER_MODEL_6_10
 	constexpr bool SupportsD3D12LinAlgShaderModel(uint32_t highestShaderModel) noexcept
 	{
@@ -2823,6 +2826,12 @@ namespace VulkanPolicy
 		None = 0,
 		AmdDriverExt = 1,
 		Sm610LinAlg = 2,
+	};
+
+	struct D3D12NativeWmmaCandidates
+	{
+		D3D12NativeWmmaBackend order[2] = { D3D12NativeWmmaBackend::None, D3D12NativeWmmaBackend::None };
+		uint32_t count = 0;
 	};
 
 	constexpr const char* D3D12NativeWmmaBackendName(D3D12NativeWmmaBackend backend) noexcept
@@ -2847,29 +2856,90 @@ namespace VulkanPolicy
 		       (supportFlags & (kLinearAlgebraOpEmulatedInputs | kLinearAlgebraOpEmulatedOutputs)) == 0u;
 	}
 
+	constexpr D3D12NativeWmmaCandidates OrderD3D12NativeWmmaBackends(
+		AmdArch arch,
+		bool amdExtEntryFound,
+		bool hasAmdExtShaders,
+		uint32_t highestShaderModel,
+		bool waveSupported,
+		bool hasLinAlgShaders,
+		bool envOff,
+		bool forceLinAlg,
+		bool waveMmaS8Native = true,
+		bool preferAmdExt = false) noexcept
+	{
+		D3D12NativeWmmaCandidates out{};
+		if (envOff)
+			return out;
+		if (arch != AmdArch::Rdna3 && arch != AmdArch::Rdna4)
+			return out;
+
+		// AMD Adrenalin 26.20.12.04 exposes SM 6.10 (GroupWaveIndex / VariableGroupShared) on RX 7000 (RDNA 3)
+		// WITHOUT LinAlg Matrix; require RDNA 4 (unless forceLinAlg) AND verified native non-emulated SINT8 MMA.
+		const bool canLinAlg =
+			(arch == AmdArch::Rdna4 || forceLinAlg) &&
+			SupportsD3D12LinAlgShaderModel(highestShaderModel) &&
+			waveSupported && waveMmaS8Native && hasLinAlgShaders;
+		const bool canAmdExt =
+			!forceLinAlg && (arch == AmdArch::Rdna4 || arch == AmdArch::Rdna3) &&
+			amdExtEntryFound && hasAmdExtShaders;
+
+		if (arch == AmdArch::Rdna4)
+		{
+			if (preferAmdExt && !forceLinAlg)
+			{
+				if (canAmdExt) out.order[out.count++] = D3D12NativeWmmaBackend::AmdDriverExt;
+				if (canLinAlg) out.order[out.count++] = D3D12NativeWmmaBackend::Sm610LinAlg;
+			}
+			else
+			{
+				if (canLinAlg) out.order[out.count++] = D3D12NativeWmmaBackend::Sm610LinAlg;
+				if (canAmdExt) out.order[out.count++] = D3D12NativeWmmaBackend::AmdDriverExt;
+			}
+			return out;
+		}
+
+		// RDNA 3: try AmdDriverExt (RDNA 3 layout) unless forceLinAlg explicitly requested LinAlg.
+		if (forceLinAlg)
+		{
+			if (canLinAlg) out.order[out.count++] = D3D12NativeWmmaBackend::Sm610LinAlg;
+		}
+		else
+		{
+			if (canAmdExt) out.order[out.count++] = D3D12NativeWmmaBackend::AmdDriverExt;
+		}
+		return out;
+	}
+
 	constexpr D3D12NativeWmmaBackend SelectD3D12NativeWmmaBackend(
 		AmdArch arch,
 		bool amdExtEntryFound,
 		bool hasAmdExtShaders,
 		uint32_t highestShaderModel,
-		bool wave32Supported,
+		bool waveSupported,
 		bool hasLinAlgShaders,
 		bool envOff,
 		bool forceLinAlg,
-		bool waveMmaS8Native = true) noexcept
+		bool waveMmaS8Native = true,
+		bool preferAmdExt = false) noexcept
 	{
-		if (envOff)
-			return D3D12NativeWmmaBackend::None;
-		if (arch != AmdArch::Rdna3 && arch != AmdArch::Rdna4)
-			return D3D12NativeWmmaBackend::None;
-		if (!forceLinAlg && arch == AmdArch::Rdna4 && amdExtEntryFound && hasAmdExtShaders)
-			return D3D12NativeWmmaBackend::AmdDriverExt;
-		// AMD Adrenalin 26.20.12.04 exposes SM 6.10 (GroupWaveIndex / VariableGroupShared) on RX 7000 (RDNA 3)
-		// WITHOUT LinAlg Matrix; require RDNA 4 (unless forced) AND verified native 16x16x16 Wave32 SINT8 MMA.
-		if ((arch == AmdArch::Rdna4 || forceLinAlg) &&
-		    SupportsD3D12LinAlgShaderModel(highestShaderModel) && wave32Supported && waveMmaS8Native && hasLinAlgShaders)
-			return D3D12NativeWmmaBackend::Sm610LinAlg;
-		return D3D12NativeWmmaBackend::None;
+		const auto candidates = OrderD3D12NativeWmmaBackends(
+			arch, amdExtEntryFound, hasAmdExtShaders, highestShaderModel,
+			waveSupported, hasLinAlgShaders, envOff, forceLinAlg, waveMmaS8Native, preferAmdExt);
+		return candidates.count > 0 ? candidates.order[0] : D3D12NativeWmmaBackend::None;
+	}
+
+	// When native D3D12 WMMA degrades at runtime, RDNA 4 and discrete RDNA 3 should activate the
+	// Vulkan WMMA bridge fallback; RDNA 3 iGPU (unless XEFG_RDNA3_IGPU_VK_WMMA=1) and RDNA 2 must
+	// skip the Vulkan bridge and stay on D3D12 dot4 / DP4a.
+	constexpr bool ShouldActivateVulkanBridgeOnNativeDegraded(
+		AmdArch arch, bool isRdna3Igpu, bool forceRdna3IgpuVkWmma) noexcept
+	{
+		if (arch == AmdArch::Rdna2 || arch == AmdArch::Unknown)
+			return false;
+		if (arch == AmdArch::Rdna3 && isRdna3Igpu && !forceRdna3IgpuVkWmma)
+			return false;
+		return true;
 	}
 
 	// Live frame-boundary A/B hotkey target (XEFG_AB_TOGGLE_KEY / XEFG_AB_TOGGLE_TARGET).
@@ -3028,4 +3098,34 @@ namespace VulkanPolicy
 			return {};
 		}
 	};
+
+	// GPU-vendor and graphics-API visibility policy for the ImGui settings overlay.
+	// Hides unsupported vendor/API controls (e.g. AMD WMMA & Anti-Lag on NVIDIA/Intel,
+	// Vulkan-only pacing on D3D12, D3D12-only DRED/WMMA-bridge on Vulkan) while keeping
+	// all controls visible before GPU vendor detection completes (gpuVendorId == 0).
+	struct UiFeatureVisibility
+	{
+		bool showVulkanPacing     = true; // Auto VRR, Vulkan MFG 3x+ source pacing, Pacing spinlock sleep
+		bool showVulkanAmdAntiLag = true; // AMD Anti-Lag 2 (Vulkan)
+		bool showD3D12Diagnostics = true; // Force DRED (DX12)
+		bool showAmdWmmaD3D12     = true; // Hardware WMMA acceleration (D3D12), WMMA GPU queue, Per-layer AI timing
+		bool showAmdWmmaTuning    = true; // WMMA GPU bench, Flow LDS buffering, UpSkip 10x10 LDS cache
+		bool showAmdFlipMeter     = true; // AMD RDNA 4 Flip Meter (6x) registry section (D3D12 AMD only)
+	};
+
+	constexpr UiFeatureVisibility ComputeUiFeatureVisibility(
+		uint32_t gpuVendorId, bool isD3D12, bool isVulkan, bool wmmaDisabled, bool isWineOrProton = false) noexcept
+	{
+		const bool knownVendor = (gpuVendorId != 0u);
+		const bool isAmd = !knownVendor || (gpuVendorId == 0x1002u);
+		const bool amdWmma = isAmd && !wmmaDisabled;
+		UiFeatureVisibility v{};
+		v.showVulkanPacing     = !isD3D12;
+		v.showVulkanAmdAntiLag = !isD3D12 && isAmd;
+		v.showD3D12Diagnostics = !isVulkan && !isWineOrProton;
+		v.showAmdWmmaD3D12     = !isVulkan && amdWmma;
+		v.showAmdWmmaTuning    = amdWmma;
+		v.showAmdFlipMeter     = !isVulkan && !isWineOrProton && isAmd;
+		return v;
+	}
 } // namespace VulkanPolicy

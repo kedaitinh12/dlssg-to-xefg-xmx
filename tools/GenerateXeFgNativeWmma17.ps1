@@ -1,16 +1,20 @@
 # SPDX-License-Identifier: MIT
 #
 # Compiles the full 17-layer native D3D12 hardware WMMA shader sets for XeFG:
-#   1. AMD AGS Extension (zero-LDS A/B, cs_6_6, no Agility SDK 1.621 needed):
+#   1. AMD AGS Extension RDNA 4 (cooperative LDS, cs_6_6, no Agility SDK 1.621 needed):
 #        <Output>\amd_ext\<program>.dxil (17 files) + xefg_amd_ext_selftest.dxil + wmma_layers.tsv
-#   2. DirectX SM 6.10 LinAlg (Agility SDK 1.621+, DXC 1.10.2611+):
+#   2. AMD AGS Extension RDNA 3 (16 K-bytes/lane, cooperative LDS, cs_6_6):
+#        <Output>\amd_ext_rdna3\<program>.dxil (17 files) + xefg_amd_ext_selftest_rdna3.dxil + wmma_layers.tsv
+#   3. DirectX SM 6.10 LinAlg (Agility SDK 1.621+, DXC 1.10.2611+, default Wave64):
 #        <Output>\linalg\<program>.dxil (17 files) + wmma_layers.tsv
+#      NOTE: Default Wave64 is based on RX 9070 XT (DEV_7550) Phase 0 measurements
+#      (6.37 ms vs 6.56 ms on Flow, 0.42 ms vs 0.50 ms on UpSkip); re-verify on RX 9060 XT.
 #
 # Usage:
-#   # Build AMD AGS 17/17 + self-test (works with standard DXC cs_6_6):
+#   # Build AMD AGS 17/17 (RDNA 4 + RDNA 3) + self-tests (standard DXC cs_6_6):
 #   ./tools/GenerateXeFgNativeWmma17.ps1 -Output bin\Release\xefg_mfg_programs\wmma -DxcPath dxc.exe -Backend amd_ext
 #
-#   # Build both AMD AGS 17/17 and SM 6.10 LinAlg 17/17 (requires DXC 1.10.2611 + HlslIncludeDir):
+#   # Build all native sets (AMD AGS RDNA4/RDNA3 + SM 6.10 LinAlg Wave64):
 #   ./tools/GenerateXeFgNativeWmma17.ps1 -Output bin\Release\xefg_mfg_programs\wmma -DxcPath dxc.exe -HlslIncludeDir dxc\inc\hlsl -Backend both
 
 param(
@@ -22,11 +26,13 @@ param(
 
     [string]$HlslIncludeDir = "",
 
-    [ValidateSet("amd_ext", "linalg", "both")]
+    [ValidateSet("amd_ext", "amd_ext_rdna4", "amd_ext_rdna3", "amd_ext_rdna3_emu", "linalg", "both")]
     [string]$Backend = "amd_ext",
 
     [ValidateSet(32, 64)]
-    [int]$LinAlgWaveSize = 32
+    [int]$LinAlgWaveSize = 64,
+
+    [switch]$IncludeRdna3Emu
 )
 
 $ErrorActionPreference = "Stop"
@@ -98,16 +104,40 @@ function Build-NativeSet {
     Write-Host "Built 16 unique kernels (17/17 layer overrides) [$Label] into $OutDir"
 }
 
-if ($Backend -eq "amd_ext" -or $Backend -eq "both") {
+if ($Backend -eq "amd_ext" -or $Backend -eq "amd_ext_rdna4" -or $Backend -eq "both") {
     $amdDir = Join-Path $Output "amd_ext"
-    Build-NativeSet -OutDir $amdDir -Label "amd-ext" -SourcePath $amdExtSource -Profile "cs_6_6" -ExtraArgs @()
+    Build-NativeSet -OutDir $amdDir -Label "amd-ext-rdna4" -SourcePath $amdExtSource -Profile "cs_6_6" -ExtraArgs @()
 
     $selfTestOut = Join-Path $amdDir "xefg_amd_ext_selftest.dxil"
     & $DxcPath "-T" "cs_6_6" "-E" "main" "-O3" "-Fo" $selfTestOut $selfTestSource
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path $selfTestOut)) {
         throw "dxc.exe failed compiling xefg_amd_ext_selftest.dxil (exit code $LASTEXITCODE)"
     }
-    Write-Host "ok   [amd-ext] xefg_amd_ext_selftest.dxil ($((Get-Item $selfTestOut).Length) bytes)"
+    Write-Host "ok   [amd-ext-rdna4] xefg_amd_ext_selftest.dxil ($((Get-Item $selfTestOut).Length) bytes)"
+}
+
+if ($Backend -eq "amd_ext" -or $Backend -eq "amd_ext_rdna3" -or $Backend -eq "both") {
+    $amdRdna3Dir = Join-Path $Output "amd_ext_rdna3"
+    Build-NativeSet -OutDir $amdRdna3Dir -Label "amd-ext-rdna3" -SourcePath $amdExtSource -Profile "cs_6_6" -ExtraArgs @("-DAMD_EXT_RDNA3=1")
+
+    $selfTestRdna3Out = Join-Path $amdRdna3Dir "xefg_amd_ext_selftest_rdna3.dxil"
+    & $DxcPath "-T" "cs_6_6" "-E" "main" "-O3" "-DAMD_EXT_RDNA3=1" "-Fo" $selfTestRdna3Out $selfTestSource
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $selfTestRdna3Out)) {
+        throw "dxc.exe failed compiling xefg_amd_ext_selftest_rdna3.dxil (exit code $LASTEXITCODE)"
+    }
+    Write-Host "ok   [amd-ext-rdna3] xefg_amd_ext_selftest_rdna3.dxil ($((Get-Item $selfTestRdna3Out).Length) bytes)"
+}
+
+if ($Backend -eq "amd_ext_rdna3_emu" -or $IncludeRdna3Emu) {
+    $amdRdna3EmuDir = Join-Path $Output "amd_ext_rdna3_emu"
+    Build-NativeSet -OutDir $amdRdna3EmuDir -Label "amd-ext-rdna3-emu" -SourcePath $amdExtSource -Profile "cs_6_6" -ExtraArgs @("-DAMD_EXT_RDNA3=1", "-DAMD_EXT_RDNA3_EMU=1")
+
+    $selfTestRdna3EmuOut = Join-Path $amdRdna3EmuDir "xefg_amd_ext_selftest_rdna3_emu.dxil"
+    & $DxcPath "-T" "cs_6_6" "-E" "main" "-O3" "-DAMD_EXT_RDNA3=1" "-DAMD_EXT_RDNA3_EMU=1" "-Fo" $selfTestRdna3EmuOut $selfTestSource
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $selfTestRdna3EmuOut)) {
+        throw "dxc.exe failed compiling xefg_amd_ext_selftest_rdna3_emu.dxil (exit code $LASTEXITCODE)"
+    }
+    Write-Host "ok   [amd-ext-rdna3-emu] xefg_amd_ext_selftest_rdna3_emu.dxil ($((Get-Item $selfTestRdna3EmuOut).Length) bytes)"
 }
 
 if ($Backend -eq "linalg" -or $Backend -eq "both") {
