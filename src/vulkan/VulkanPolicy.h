@@ -3091,6 +3091,31 @@ namespace VulkanPolicy
 		       (supportFlags & (kLinearAlgebraOpEmulatedInputs | kLinearAlgebraOpEmulatedOutputs)) == 0u;
 	}
 
+	// v17r37: resolves whether native D3D12 WMMA is enabled for an AMD architecture and the UI tri-state:
+	//   uiMode < 0 : Auto (INI key absent) -> RDNA 4 ON, RDNA 3 opt-in OFF until verified on RX 7000
+	//   uiMode == 0: UI unchecked (D3D12NativeWmma=false) -> Vulkan bridge
+	//   uiMode > 0 : UI checked (D3D12NativeWmma=true)
+	// Env vars take precedence: XEFG_D3D12_NATIVE_WMMA=0 (or _RDNA3=0 on RDNA 3) wins over everything,
+	// then XEFG_D3D12_NATIVE_WMMA=1 / _LINALG=1 / _AMD_EXT=1 force it on.
+	constexpr bool ResolveD3D12NativeWmmaEnabled(
+		AmdArch arch,
+		int32_t uiMode,
+		bool envOn,
+		bool envOff,
+		bool forceLinAlg,
+		bool preferAmdExt) noexcept
+	{
+		if (envOff)
+			return false;
+		if (envOn || forceLinAlg || preferAmdExt)
+			return true;
+		if (uiMode == 0)
+			return false;
+		if (uiMode > 0)
+			return true;
+		return arch == AmdArch::Rdna4;
+	}
+
 	constexpr D3D12NativeWmmaCandidates OrderD3D12NativeWmmaBackends(
 		AmdArch arch,
 		bool amdExtEntryFound,
@@ -3102,7 +3127,7 @@ namespace VulkanPolicy
 		bool forceLinAlg,
 		bool waveMmaS8Native = true,
 		bool preferAmdExt = false,
-		bool rdna4OptIn = false) noexcept
+		bool nativeOptIn = false) noexcept
 	{
 		D3D12NativeWmmaCandidates out{};
 		if (envOff)
@@ -3110,11 +3135,11 @@ namespace VulkanPolicy
 		if (arch != AmdArch::Rdna3 && arch != AmdArch::Rdna4)
 			return out;
 
-		// On RDNA 4, the Vulkan coopmat bridge is verified faster in-game (~0.690 ms/batch for all 17 layers
-		// in NTE on RX 9070 XT, only ~0.084 ms bridge overhead), so native D3D12 WMMA stays opt-in
-		// (XEFG_D3D12_NATIVE_WMMA=1 / _LINALG=1 / _AMD_EXT=1) until native kernels match bridge speed.
-		// RDNA 3 (amd_ext_rdna3) is opt-in as well until its 17 layers are verified byte-exact on RX 7000.
-		if (!rdna4OptIn && !forceLinAlg && !preferAmdExt)
+		// v17r37: RDNA 4 is ON by default (AmdDriverExt -> Sm610LinAlg; in NTE on RX 9070 XT AmdDriverExt
+		// matched the Vulkan bridge and beat SM 6.10 LinAlg by ~0.76 ms/frame), guarded by the 256/256
+		// self-test and 17-PSO pre-create with Vulkan bridge fallback. The caller turns it off via envOff
+		// (ResolveD3D12NativeWmmaEnabled). RDNA 3 (amd_ext_rdna3) stays opt-in until verified on RX 7000.
+		if (arch == AmdArch::Rdna3 && !nativeOptIn && !forceLinAlg && !preferAmdExt)
 			return out;
 
 		// AMD Adrenalin 26.20.12.04 exposes SM 6.10 (GroupWaveIndex / VariableGroupShared) on RX 7000 (RDNA 3)
@@ -3129,7 +3154,7 @@ namespace VulkanPolicy
 
 		if (arch == AmdArch::Rdna4)
 		{
-			// Temporarily prefer AmdDriverExt on RDNA 4 (no Agility SDK 1.621 needed) when opted in;
+			// Prefer AmdDriverExt on RDNA 4 (no Agility SDK 1.621 needed, faster than LinAlg in NTE);
 			// set XEFG_D3D12_NATIVE_WMMA_LINALG=1 (forceLinAlg) to test SM 6.10 LinAlg Wave64 directly.
 			if (forceLinAlg)
 			{
@@ -3166,11 +3191,11 @@ namespace VulkanPolicy
 		bool forceLinAlg,
 		bool waveMmaS8Native = true,
 		bool preferAmdExt = false,
-		bool rdna4OptIn = false) noexcept
+		bool nativeOptIn = false) noexcept
 	{
 		const auto candidates = OrderD3D12NativeWmmaBackends(
 			arch, amdExtEntryFound, hasAmdExtShaders, highestShaderModel,
-			waveSupported, hasLinAlgShaders, envOff, forceLinAlg, waveMmaS8Native, preferAmdExt, rdna4OptIn);
+			waveSupported, hasLinAlgShaders, envOff, forceLinAlg, waveMmaS8Native, preferAmdExt, nativeOptIn);
 		return candidates.count > 0 ? candidates.order[0] : D3D12NativeWmmaBackend::None;
 	}
 

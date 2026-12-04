@@ -1423,7 +1423,7 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 			}
 
 			std::string wmmaReason;
-			if (xefg_wmma::Install(device, XeFG::Module(), MfgKernels::ProgramsDirectory() / L"wmma", wmmaReason, Plugin::options.d3d12NativeWmma.load(std::memory_order_relaxed)))
+			if (xefg_wmma::Install(device, XeFG::Module(), MfgKernels::ProgramsDirectory() / L"wmma", wmmaReason, Plugin::options.d3d12NativeWmmaMode.load(std::memory_order_relaxed)))
 			{
 				xefg_wmma::SetEnabled(false);
 				const auto st = xefg_wmma::Snapshot();

@@ -2084,8 +2084,23 @@ int main()
 		CHECK(!VulkanPolicy::SupportsD3D12LinAlgShaderModel(0x66u));
 		CHECK(!VulkanPolicy::SupportsD3D12LinAlgShaderModel(0x69u));
 		CHECK(VulkanPolicy::SupportsD3D12LinAlgShaderModel(0x6Au));
-		// v17r32: RDNA 4 native WMMA is opt-in (default None -> Vulkan coopmat bridge); when opted in, temporarily prefers AmdDriverExt -> Sm610LinAlg
-		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, false, false) == NB::None);
+		// v17r37: Auto (-1) = RDNA 4 ON, RDNA 3 OFF; UI 0/1 explicit; env off beats everything, env on / _LINALG / _AMD_EXT force on
+		CHECK(VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna4, -1, false, false, false, false));
+		CHECK(!VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna4, 0, false, false, false, false));
+		CHECK(VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna4, 1, false, false, false, false));
+		CHECK(!VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna4, 1, false, true, false, false));
+		CHECK(!VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna4, -1, true, true, true, true));
+		CHECK(VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna4, 0, true, false, false, false));
+		CHECK(VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna4, 0, false, false, true, false));
+		CHECK(VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna4, 0, false, false, false, true));
+		CHECK(!VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna3, -1, false, false, false, false));
+		CHECK(VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna3, 1, false, false, false, false));
+		CHECK(VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna3, -1, true, false, false, false));
+		CHECK(!VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna2, -1, false, false, false, false));
+		CHECK(!VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Unknown, -1, false, false, false, false));
+		// RDNA 4 candidates no longer need the opt-in flag (the caller gates via envOff): AmdDriverExt -> Sm610LinAlg
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, false, false) == NB::AmdDriverExt);
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, true, false) == NB::None);
 		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, false, false, true, false, true) == NB::AmdDriverExt);
 		{
 			const auto c = VulkanPolicy::OrderD3D12NativeWmmaBackends(A::Rdna4, true, true, 0x6Au, true, true, false, false, true, false, true);
@@ -2155,7 +2170,7 @@ int main()
 			CHECK(rep.entries[0].outW == 160u && rep.entries[0].outH == 90u && rep.entries[0].outSlices == 8u);
 			CHECK(rep.entries[0].gridX == 10u && rep.entries[0].gridY == 12u && rep.entries[0].gridZ == 7u);
 		}
-		// RDNA 3 is opt-in too: no candidate by default; opted in it tries AmdDriverExt (RDNA 3 layout), never LinAlg unless forced
+		// RDNA 3 stays opt-in (v17r37): no candidate by default; opted in it tries AmdDriverExt (RDNA 3 layout), never LinAlg unless forced
 		{
 			const auto c0 = VulkanPolicy::OrderD3D12NativeWmmaBackends(A::Rdna3, true, true, 0x6Au, true, true, false, false, true, false);
 			CHECK(c0.count == 0u);

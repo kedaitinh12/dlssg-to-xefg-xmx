@@ -50,7 +50,8 @@ namespace Plugin
 		// Experimental D3D12->Vulkan VK_KHR_cooperative_matrix bridge (default on; disable in OptiScaler menu or via
 		// XEFG_D3D12_VULKAN_WMMA=0 to fall back to D3D12 cs_6_6 WMMA overrides if a game freezes or conflicts with hooks)
 		std::atomic_bool d3d12VulkanWmmaBridge = true;
-		std::atomic_bool d3d12NativeWmma = false;
+		// Native D3D12 WMMA tri-state (-1 = Auto [RDNA 4 ON, RDNA 3 opt-in OFF], 0 = Off, 1 = On)
+		std::atomic_int32_t d3d12NativeWmmaMode = -1;
 		// D3D12->Vulkan WMMA queue family preference (requires game restart; overridden by XEFG_D3D12_VULKAN_WMMA_GFX_QUEUE):
 		// 0 = Auto (RDNA 4 -> Graphics Family 0, others -> Async Compute Family 1), 1 = Async Compute (Family 1), 2 = Graphics (Family 0)
 		std::atomic<int32_t> wmmaQueueMode = 0;

@@ -268,7 +268,7 @@ namespace xefg_wmma
 		bool envOff,
 		bool forceLinAlg,
 		bool preferAmdExt = false,
-		bool rdna4OptIn = false) noexcept
+		bool nativeOptIn = false) noexcept
 	{
 		NativeD3D12WmmaProbe out{};
 		if (!device)
@@ -407,7 +407,7 @@ namespace xefg_wmma
 			forceLinAlg,
 			out.waveMmaS8W64Native,
 			preferAmdExt,
-			rdna4OptIn);
+			nativeOptIn);
 		out.selectedBackend = (out.candidateBackends.count > 0)
 			? out.candidateBackends.order[0]
 			: VulkanPolicy::D3D12NativeWmmaBackend::None;

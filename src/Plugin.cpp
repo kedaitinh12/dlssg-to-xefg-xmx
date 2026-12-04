@@ -1,4 +1,5 @@
 #include "Plugin.h"
+#include "MfgPort/Wmma/wmma_route.h"
 #include "HudTierPolicy.h"
 #include "AmdFlipMeterReg.h"
 #include "DisableSentinel.h"
@@ -128,7 +129,7 @@ namespace
 	};
 
 	bool initialVkWmmaBridge = true;
-	bool initialD3D12NativeWmma = false;
+	int32_t initialD3D12NativeWmmaMode = -1;
 	int32_t initialWmmaQueueMode = 0;
 	bool initialWmmaGpuBench = false;
 	bool initialCoopLayerBench = false;
@@ -626,8 +627,11 @@ namespace
 		// - PC-restart settings: remind to restart Windows
 		const bool bridgeRestartNeeded = initialVkWmmaCaptured &&
 			(Plugin::options.d3d12VulkanWmmaBridge.load(std::memory_order_relaxed) != initialVkWmmaBridge);
-		const bool nativeWmmaRestartNeeded = initialVkWmmaCaptured &&
-			(Plugin::options.d3d12NativeWmma.load(std::memory_order_relaxed) != initialD3D12NativeWmma);
+		const bool defaultNativeForGpu = xefg_wmma::IsRdna4();
+		const int32_t curNativeMode = Plugin::options.d3d12NativeWmmaMode.load(std::memory_order_relaxed);
+		const bool curNativeEff = (curNativeMode < 0) ? defaultNativeForGpu : (curNativeMode > 0);
+		const bool initNativeEff = (initialD3D12NativeWmmaMode < 0) ? defaultNativeForGpu : (initialD3D12NativeWmmaMode > 0);
+		const bool nativeWmmaRestartNeeded = initialVkWmmaCaptured && (curNativeEff != initNativeEff);
 		const bool queueRestartNeeded = initialVkWmmaCaptured &&
 			(Plugin::options.wmmaQueueMode.load(std::memory_order_relaxed) != initialWmmaQueueMode);
 		const bool gpuBenchRestartNeeded = initialVkWmmaCaptured &&
@@ -656,9 +660,10 @@ namespace
 			const std::string restartLabel = (lastNoticeKind == NoticeKind::RestartGame && !lastNoticeFeature.empty())
 				? lastNoticeFeature
 				: (bridgeRestartNeeded ? std::string("Hardware WMMA acceleration (D3D12)")
-				   : (queueRestartNeeded ? std::string("WMMA GPU queue (D3D12)")
+				   : (nativeWmmaRestartNeeded ? std::string("D3D12 Native WMMA")
+				      : (queueRestartNeeded ? std::string("WMMA GPU queue (D3D12)")
 				      : (gpuBenchRestartNeeded ? std::string("WMMA GPU bench (log)")
-				         : std::string("Per-layer AI timing (Benchmark)"))));
+				         : std::string("Per-layer AI timing (Benchmark)")))));
 			Yellow(std::format("{}: click 'Save Settings' and restart the game to apply.", restartLabel).c_str());
 		}
 		if (pcRestartNeeded)
@@ -868,20 +873,21 @@ namespace
 				Yellow("(Save Settings & restart game)");
 			}
 
-			bool d3d12NativeWmma = Plugin::options.d3d12NativeWmma.load(std::memory_order_relaxed);
+			bool d3d12NativeWmma = curNativeEff;
 			{
 				ScopedDisable dis(isVulkan);
-				if (api->Checkbox("D3D12 Native WMMA (Test, RDNA 3/4)", &d3d12NativeWmma))
+				if (api->Checkbox("D3D12 Native WMMA (RDNA 4 Default, RDNA 3 Test)", &d3d12NativeWmma))
 				{
-					Plugin::options.d3d12NativeWmma.store(d3d12NativeWmma, std::memory_order_relaxed);
+					Plugin::options.d3d12NativeWmmaMode.store(d3d12NativeWmma ? 1 : 0, std::memory_order_relaxed);
 					api->SetBool(self, "D3D12NativeWmma", d3d12NativeWmma);
-					NotifySettingChanged(NoticeKind::RestartGame, "D3D12 Native WMMA (Test)");
+					NotifySettingChanged(NoticeKind::RestartGame, "D3D12 Native WMMA");
 				}
 			}
-			HelpMarker("Experimental: runs hardware WMMA directly on D3D12, bypassing the Vulkan bridge.\n"
-					   "RDNA 4: AMD Driver Ext (wmma\\amd_ext), then SM 6.10 LinAlg Wave64 (wmma\\linalg, needs Agility SDK 1.621).\n"
-					   "RDNA 3: AMD Driver Ext RDNA 3 layout (wmma\\amd_ext_rdna3).\n"
-					   "Keep OFF for the proven Vulkan WMMA bridge. Requires 'Save Settings' and game restart.");
+			HelpMarker("Runs hardware WMMA directly on D3D12, bypassing the Vulkan bridge.\n"
+					   "RDNA 4: ON by default. AMD Driver Ext (wmma\\amd_ext), then SM 6.10 LinAlg Wave64 (wmma\\linalg,\n"
+					   "needs Agility SDK 1.621), then the Vulkan bridge if neither passes its checks.\n"
+					   "RDNA 3: opt-in (wmma\\amd_ext_rdna3) until verified on RX 7000.\n"
+					   "Turn OFF, 'Save Settings' and restart the game to force the Vulkan WMMA bridge.");
 			if (nativeWmmaRestartNeeded)
 			{
 				api->SameLine();
@@ -1313,7 +1319,7 @@ namespace
 			Plugin::options.vkSourcePacing = false;
 			Plugin::options.vkAmdAntiLag = false;
 			Plugin::options.d3d12VulkanWmmaBridge = true;
-			Plugin::options.d3d12NativeWmma = false;
+			Plugin::options.d3d12NativeWmmaMode.store(-1, std::memory_order_relaxed);
 			Plugin::options.wmmaQueueMode.store(0, std::memory_order_relaxed);
 			Plugin::options.wmmaLdsStride.store(0, std::memory_order_relaxed);
 			VulkanPolicy::SetWmmaLdsStrideMode(0);
@@ -1699,8 +1705,13 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.vkAmdAntiLag = api->GetBool(self, "VkAmdAntiLag", Plugin::options.vkAmdAntiLag);
 	Plugin::options.d3d12VulkanWmmaBridge = api->GetBool(self, "D3D12VulkanWmmaBridge", Plugin::options.d3d12VulkanWmmaBridge);
 	initialVkWmmaBridge = Plugin::options.d3d12VulkanWmmaBridge.load(std::memory_order_relaxed);
-	Plugin::options.d3d12NativeWmma = api->GetBool(self, "D3D12NativeWmma", Plugin::options.d3d12NativeWmma);
-	initialD3D12NativeWmma = Plugin::options.d3d12NativeWmma.load(std::memory_order_relaxed);
+	{
+		const bool nativeIfTrue = api->GetBool(self, "D3D12NativeWmma", true);
+		const bool nativeIfFalse = api->GetBool(self, "D3D12NativeWmma", false);
+		const int32_t nativeMode = (nativeIfTrue == nativeIfFalse) ? (nativeIfTrue ? 1 : 0) : -1;
+		Plugin::options.d3d12NativeWmmaMode.store(nativeMode, std::memory_order_relaxed);
+		initialD3D12NativeWmmaMode = nativeMode;
+	}
 	Plugin::options.wmmaQueueMode.store(std::clamp(api->GetInt(self, "D3D12VulkanWmmaQueue", 0), 0, 2), std::memory_order_relaxed);
 	initialWmmaQueueMode = Plugin::options.wmmaQueueMode.load(std::memory_order_relaxed);
 	Plugin::options.wmmaGpuBench = api->GetBool(self, "WmmaGpuBench", false);

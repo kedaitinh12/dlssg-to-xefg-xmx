@@ -327,7 +327,7 @@ void SetLog(LogFunction log) noexcept
     gLog.store(log, std::memory_order_relaxed);
 }
 
-bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem::path& wmmaDir, std::string& reason, bool rdna4NativeOptIn) noexcept
+bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem::path& wmmaDir, std::string& reason, int32_t nativeWmmaUiMode) noexcept
 {
     std::lock_guard lock(gMutex);
     try
@@ -466,11 +466,15 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             (arch == Arch::Rdna3 && IsEnvOff(L"XEFG_D3D12_NATIVE_WMMA_RDNA3"));
         const bool forceLinAlg = IsEnvOn(L"XEFG_D3D12_NATIVE_WMMA_LINALG");
         const bool preferAmdExt = IsEnvOn(L"XEFG_D3D12_NATIVE_WMMA_AMD_EXT");
-        const bool rdna4OptIn = rdna4NativeOptIn || IsEnvOn(L"XEFG_D3D12_NATIVE_WMMA") || IsEnvOn(L"DLSSG_TO_XEFG_WMMA");
-        const auto nativeProbe = ProbeNativeD3D12Wmma(device, policyArch, wmmaDir, nativeWmmaEnvOff, forceLinAlg, preferAmdExt, rdna4OptIn);
+        const bool nativeWmmaEnvOn = IsEnvOn(L"XEFG_D3D12_NATIVE_WMMA") || IsEnvOn(L"DLSSG_TO_XEFG_WMMA");
+        // v17r37: Auto (INI key absent) = ON on RDNA 4, opt-in on RDNA 3; env vars keep top precedence.
+        const bool nativeEnabled = VulkanPolicy::ResolveD3D12NativeWmmaEnabled(
+            policyArch, nativeWmmaUiMode, nativeWmmaEnvOn, nativeWmmaEnvOff, forceLinAlg, preferAmdExt);
+        const auto nativeProbe = ProbeNativeD3D12Wmma(device, policyArch, wmmaDir, !nativeEnabled, forceLinAlg, preferAmdExt, nativeEnabled);
         Log("d3d12_native_wmma",
             "\"backend\":\"" + std::string(VulkanPolicy::D3D12NativeWmmaBackendName(nativeProbe.selectedBackend)) +
-            "\",\"native_opt_in\":" + ((rdna4OptIn || forceLinAlg || preferAmdExt) ? "true" : "false") +
+            "\",\"native_opt_in\":" + (nativeEnabled ? "true" : "false") +
+            ",\"native_ui_mode\":" + std::to_string(nativeWmmaUiMode) +
             ",\"candidates\":" + std::to_string(nativeProbe.candidateBackends.count) +
             ",\"highest_sm\":\"" + adapter_identity::Hex16(nativeProbe.highestShaderModel) +
             "\",\"sm610_probe_hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(nativeProbe.sm610ProbeHr)) +
