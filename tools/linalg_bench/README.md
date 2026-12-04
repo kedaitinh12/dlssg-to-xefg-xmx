@@ -61,5 +61,9 @@ reached 256/256 for its layout; `amd_ext_rdna3` therefore only runs on RX 7000.
 
 Verification uses a 333x197 output (partial tiles on both edges, 0xCD sentinel). Timing uses render / 2 for every layer
 except 3ed03daf (render / 1); only 3452733 and 3ed03daf sizes are known from game captures, the rest are assumed.
+Timing is interleaved: each round dispatches every variant once, alternating the order (A B C, then C B A), with a UAV
+barrier before and after each timed dispatch; rounds are submitted 25 at a time. The printed and summary times are p50,
+and `(N.NNNx vs dot4)` is the median over rounds of dot4 / variant within the same round, so clock and thermal drift no
+longer favour whichever variant runs first.
 Exit code 0 = every variant that ran is exact, 3 = a mismatch, 4 = no candidate ran.
 `run_phase0_verify.bat` writes `phase0_verify.txt` and `verify_all17.txt`.

@@ -707,6 +707,109 @@ inline bool Time(ID3D12Device* dev, ID3D12CommandQueue* queue, Runner& run, Laye
     return true;
 }
 
+// Interleaved timing: every round dispatches each variant once, alternating the order (ABC.. then ..CBA), so clock,
+// thermal and cache drift hit all variants alike instead of whichever runs last. Each dispatch is fenced by a UAV
+// barrier on the shared output before its end timestamp, so one variant's tail never overlaps the next one's span.
+// Rounds are submitted in chunks to keep each command list short. pairedRatio[v] is the median over rounds of
+// t_ref / t_v within the same round (ref = kernels[0]); it is the drift-free speedup.
+struct InterleavedTiming
+{
+    std::vector<double> avgMs, p50Ms, pairedRatio;
+};
+
+inline bool TimeInterleaved(ID3D12Device* dev, ID3D12CommandQueue* queue, Runner& run, LayerSetup& s,
+    const std::vector<Kernel>& kernels, uint32_t warmup, uint32_t iters, InterleavedTiming& out)
+{
+    const size_t m = kernels.size();
+    if (m == 0 || iters == 0)
+        return false;
+    uint64_t freq = 0;
+    if (FAILED(queue->GetTimestampFrequency(&freq)) || !freq)
+        return false;
+    const uint32_t perRound = static_cast<uint32_t>(2u * m);
+    D3D12_QUERY_HEAP_DESC qd{ D3D12_QUERY_HEAP_TYPE_TIMESTAMP, perRound * iters, 0 };
+    ComPtr<ID3D12QueryHeap> qh;
+    if (FAILED(dev->CreateQueryHeap(&qd, IID_PPV_ARGS(&qh))))
+        return false;
+    auto rb = run.Buffer(sizeof(uint64_t) * perRound * iters, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (!rb)
+        return false;
+    D3D12_RESOURCE_BARRIER uavB{};
+    uavB.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    uavB.UAV.pResource = s.output.Get();
+
+    constexpr uint32_t kRoundsPerChunk = 25u;
+    for (uint32_t r0 = 0; r0 < iters; r0 += kRoundsPerChunk)
+    {
+        const uint32_t r1 = std::min(iters, r0 + kRoundsPerChunk);
+        auto* cmd = run.Cmd();
+        run.Transition(s.output.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        if (r0 == 0)
+        {
+            for (uint32_t i = 0; i < warmup; ++i)
+                for (size_t v = 0; v < m; ++v)
+                {
+                    Bind(cmd, s, kernels[v]);
+                    cmd->Dispatch(s.gx, s.gy, s.gz);
+                    cmd->ResourceBarrier(1, &uavB);
+                }
+        }
+        for (uint32_t r = r0; r < r1; ++r)
+        {
+            for (size_t j = 0; j < m; ++j)
+            {
+                const size_t v = (r & 1u) ? (m - 1u - j) : j;
+                const uint32_t q = r * perRound + 2u * static_cast<uint32_t>(v);
+                Bind(cmd, s, kernels[v]);
+                cmd->ResourceBarrier(1, &uavB);
+                cmd->EndQuery(qh.Get(), D3D12_QUERY_TYPE_TIMESTAMP, q);
+                cmd->Dispatch(s.gx, s.gy, s.gz);
+                cmd->ResourceBarrier(1, &uavB);
+                cmd->EndQuery(qh.Get(), D3D12_QUERY_TYPE_TIMESTAMP, q + 1u);
+            }
+        }
+        cmd->ResolveQueryData(qh.Get(), D3D12_QUERY_TYPE_TIMESTAMP, r0 * perRound, (r1 - r0) * perRound, rb.Get(),
+            sizeof(uint64_t) * r0 * perRound);
+        run.Transition(s.output.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
+        if (!run.Submit())
+            return false;
+    }
+
+    uint64_t* ts = nullptr;
+    if (FAILED(rb->Map(0, nullptr, reinterpret_cast<void**>(&ts))) || !ts)
+        return false;
+    std::vector<std::vector<double>> ms(m, std::vector<double>(iters, 0.0));
+    for (uint32_t r = 0; r < iters; ++r)
+        for (size_t v = 0; v < m; ++v)
+        {
+            const uint64_t a = ts[r * perRound + 2u * v], b = ts[r * perRound + 2u * v + 1u];
+            ms[v][r] = b >= a ? double(b - a) * 1000.0 / double(freq) : 0.0;
+        }
+    D3D12_RANGE empty{ 0, 0 };
+    rb->Unmap(0, &empty);
+
+    out.avgMs.assign(m, 0.0);
+    out.p50Ms.assign(m, 0.0);
+    out.pairedRatio.assign(m, 0.0);
+    for (size_t v = 0; v < m; ++v)
+    {
+        std::vector<double> sorted = ms[v];
+        std::sort(sorted.begin(), sorted.end());
+        out.avgMs[v] = std::accumulate(sorted.begin(), sorted.end(), 0.0) / double(sorted.size());
+        out.p50Ms[v] = sorted[sorted.size() / 2];
+        std::vector<double> ratios;
+        for (uint32_t r = 0; r < iters; ++r)
+            if (ms[v][r] > 0.0 && ms[0][r] > 0.0)
+                ratios.push_back(ms[0][r] / ms[v][r]);
+        if (!ratios.empty())
+        {
+            std::sort(ratios.begin(), ratios.end());
+            out.pairedRatio[v] = ratios[ratios.size() / 2];
+        }
+    }
+    return true;
+}
+
 inline uint64_t Compare(const LayerSetup& s, const std::vector<uint8_t>& ref, const std::vector<uint8_t>& got, const char* name)
 {
     if (ref.size() != got.size())
@@ -852,7 +955,7 @@ struct LayerOutcome
     std::string program;
     std::vector<std::string> names;
     std::vector<std::string> status; // EXACT / MISMATCH(n) / skip reason
-    std::vector<double> avgMs;       // < 0: not timed
+    std::vector<double> avgMs;       // p50 of the interleaved timing; < 0: not timed
     bool mismatch = false;
     int compared = 0;
 };
@@ -990,27 +1093,41 @@ inline LayerOutcome VerifyOne(ID3D12Device* dev, ID3D12CommandQueue* queue, Runn
     }
     std::printf("  timing @ %ux%u output (render %ux%u / %u%s), warmup=%u, iters=%u\n", tw, th, renderW, renderH, L.scaleDiv,
         L.phase0 ? "" : ", assumed size", warmup, iters);
-    double base = 0.0;
+    // Build every timed variant first, then time them interleaved (see TimeInterleaved). The reference (dot4, v = 0)
+    // must be among them for the ratios; a variant whose PSO fails is reported and left out.
+    std::vector<ComPtr<ID3D12PipelineState>> psos(n);
+    std::vector<Kernel> kernels;
+    std::vector<size_t> timedIdx;
     for (size_t v = 0; v < n; ++v)
     {
         if (!skip[v].empty())
             continue;
-        ComPtr<ID3D12PipelineState> pso;
         HRESULT hr = S_OK;
-        const Kernel k = makeKernel(v, ts, pso, hr);
-        double avg = 0.0, p50 = 0.0;
-        if (!pso || !Time(dev, queue, run, ts, k, warmup, iters, avg, p50))
+        const Kernel k = makeKernel(v, ts, psos[v], hr);
+        if (!psos[v])
         {
             std::printf("  %-18s timing failed (%s)\n", specs[v].name.c_str(), HexHr(hr).c_str());
             continue;
         }
-        oc.avgMs[v] = avg;
-        if (v == 0)
-            base = avg;
-        char ratio[48] = "";
-        if (v > 0 && base > 0.0 && avg > 0.0)
-            std::snprintf(ratio, sizeof(ratio), "  (%.3fx vs dot4)", base / avg);
-        std::printf("  %-18s avg %8.4f ms  p50 %8.4f ms%s%s\n", specs[v].name.c_str(), avg, p50, ratio,
+        kernels.push_back(k);
+        timedIdx.push_back(v);
+    }
+    InterleavedTiming tm;
+    if (kernels.empty() || !TimeInterleaved(dev, queue, run, ts, kernels, warmup, iters, tm))
+    {
+        std::printf("  interleaved timing failed\n");
+        return oc;
+    }
+    const bool haveRef = timedIdx.front() == 0;
+    std::printf("  (interleaved ABBA rounds; ratio = median of per-round dot4/variant)\n");
+    for (size_t i = 0; i < timedIdx.size(); ++i)
+    {
+        const size_t v = timedIdx[i];
+        oc.avgMs[v] = tm.p50Ms[i];
+        char ratio[64] = "";
+        if (v > 0 && haveRef && tm.pairedRatio[i] > 0.0)
+            std::snprintf(ratio, sizeof(ratio), "  (%.3fx vs dot4)", tm.pairedRatio[i]);
+        std::printf("  %-18s p50 %8.4f ms  avg %8.4f ms%s%s\n", specs[v].name.c_str(), tm.p50Ms[i], tm.avgMs[i], ratio,
             (v > 0 && outs[v].empty()) ? "  [not verified]" : "");
     }
     return oc;
@@ -1091,7 +1208,7 @@ inline int RunVerifyLayer(ID3D12Device* dev, ID3D12CommandQueue* queue, const st
     // Summary table
     bool anyMismatch = false;
     int compared = 0;
-    std::printf("\n==== SUMMARY (%s) ====\n", usePhase0 ? "phase0 shaders" : "native17 shaders");
+    std::printf("\n==== SUMMARY (%s, p50 ms of interleaved timing) ====\n", usePhase0 ? "phase0 shaders" : "native17 shaders");
     if (!outcomes.empty())
     {
         std::printf("%-9s", "layer");
