@@ -101,6 +101,15 @@ groupshared uint wsmU32[N_TILES * 9u * 64u];
 #else
 static const int ZPER = LAYER_OUT / LAYER_ZSPLIT;
 groupshared uint wsmU32[9u * 64u];
+#if LAYER_FAMILY == 1
+#if (LAYER_TILE_H & 1) != 0
+#error "UpSkip half-res LDS staging requires even LAYER_TILE_H"
+#endif
+static const int HALF_W = 10;                       // [(X0>>1)-1 .. (X0>>1)+8] for X0 = 16*gx
+static const int HALF_H = (LAYER_TILE_H >> 1) + 2;  // [(Y0>>1)-1 .. (Y0>>1)+(TILE_H>>1)]
+static const int HALF_N = HALF_W * HALF_H;          // 100 texels (1600 B) @ TILE_H=16, 60 texels (960 B) @ TILE_H=8
+groupshared uint4 halfU32[HALF_N];
+#endif
 #endif
 
 uint AmdMagic(uint opcode, uint phase, uint data, uint arg0, uint arg1)
@@ -366,33 +375,31 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
 
         for (int slice = 0; slice < LAYER_IN; ++slice)
         {
-            for (uint e = tid; e < uint(WIN); e += NUM_THREADS)
+            // v17r35: Overlap half-res tInput (100 texels vs 1296), tSkip, and tWeights before Barrier 1
+            const int hx0 = (X0 >> 1) - 1;
+            const int hy0 = (Y0 >> 1) - 1;
+            if (tid < uint(HALF_N))
             {
-                const int x = X0 - 1 + (int(e) % WIN_W);
-                const int y = Y0 - 1 + (int(e) / WIN_W);
-                uint4 res = uint4(0u, 0u, 0u, 0u);
-                if (x >= 0 && y >= 0 && x < Wd && y < Hd)
-                {
-                    int xn = x >> 1;
-                    int yn = y >> 1;
-                    int xf = ((x & 1) != 0) ? (xn + 1) : (xn - 1);
-                    int yf = ((y & 1) != 0) ? (yn + 1) : (yn - 1);
-                    uint4 a = FetchInputDim(xn, yn, slice, inW, inH, inD);
-                    uint4 b = FetchInputDim(xf, yn, slice, inW, inH, inD);
-                    uint4 c = FetchInputDim(xn, yf, slice, inW, inH, inD);
-                    uint4 d = FetchInputDim(xf, yf, slice, inW, inH, inD);
-                    uint4 s = FetchSkipDim(x, y, slice, skipW, skipH, skipD);
-                    res = uint4(
-                        UpSkipBilinearWord(a.x, b.x, c.x, d.x, s.x),
-                        UpSkipBilinearWord(a.y, b.y, c.y, d.y, s.y),
-                        UpSkipBilinearWord(a.z, b.z, c.z, d.z, s.z),
-                        UpSkipBilinearWord(a.w, b.w, c.w, d.w, s.w));
-                }
-                winU32[e * 4u + 0u] = res.x;
-                winU32[e * 4u + 1u] = res.y;
-                winU32[e * 4u + 2u] = res.z;
-                winU32[e * 4u + 3u] = res.w;
+                const int hx = hx0 + (int(tid) % HALF_W);
+                const int hy = hy0 + (int(tid) / HALF_W);
+                halfU32[tid] = FetchInputDim(hx, hy, slice, inW, inH, inD);
             }
+
+            uint4 s0 = uint4(0u, 0u, 0u, 0u);
+            uint4 s1 = uint4(0u, 0u, 0u, 0u);
+            const uint e0 = tid;
+            const int  x0 = X0 - 1 + (int(e0) % WIN_W);
+            const int  y0 = Y0 - 1 + (int(e0) / WIN_W);
+            const bool v0 = (e0 < uint(WIN)) && (x0 >= 0 && y0 >= 0 && x0 < Wd && y0 < Hd);
+            if (v0)
+                s0 = FetchSkipDim(x0, y0, slice, skipW, skipH, skipD);
+
+            const uint e1 = tid + NUM_THREADS;
+            const int  x1 = X0 - 1 + (int(e1) % WIN_W);
+            const int  y1 = Y0 - 1 + (int(e1) / WIN_W);
+            const bool v1 = (e1 < uint(WIN)) && (x1 >= 0 && y1 >= 0 && x1 < Wd && y1 < Hd);
+            if (v1)
+                s1 = FetchSkipDim(x1, y1, slice, skipW, skipH, skipD);
 
             const int block = z * LAYER_IN + slice;
             for (uint wIdx = tid; wIdx < 144u; wIdx += NUM_THREADS)
@@ -407,6 +414,65 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
                 wsmU32[dst + (n0 + 1u) * 4u + w] = wv.y;
                 wsmU32[dst + (n0 + 2u) * 4u + w] = wv.z;
                 wsmU32[dst + (n0 + 3u) * 4u + w] = wv.w;
+            }
+            GroupMemoryBarrierWithGroupSync();
+
+            // Bilinear upsample + skip add from halfU32 LDS into winU32 (zero global loads)
+            if (e0 < uint(WIN))
+            {
+                uint4 res = uint4(0u, 0u, 0u, 0u);
+                if (v0)
+                {
+                    const int  xn  = x0 >> 1;
+                    const int  yn  = y0 >> 1;
+                    const int  xf  = ((x0 & 1) != 0) ? (xn + 1) : (xn - 1);
+                    const int  yf  = ((y0 & 1) != 0) ? (yn + 1) : (yn - 1);
+                    const uint lxn = uint(xn - hx0);
+                    const uint lxf = uint(xf - hx0);
+                    const uint lyn = uint(yn - hy0);
+                    const uint lyf = uint(yf - hy0);
+                    const uint4 a  = halfU32[lyn * uint(HALF_W) + lxn];
+                    const uint4 b  = halfU32[lyn * uint(HALF_W) + lxf];
+                    const uint4 c  = halfU32[lyf * uint(HALF_W) + lxn];
+                    const uint4 d  = halfU32[lyf * uint(HALF_W) + lxf];
+                    res = uint4(
+                        UpSkipBilinearWord(a.x, b.x, c.x, d.x, s0.x),
+                        UpSkipBilinearWord(a.y, b.y, c.y, d.y, s0.y),
+                        UpSkipBilinearWord(a.z, b.z, c.z, d.z, s0.z),
+                        UpSkipBilinearWord(a.w, b.w, c.w, d.w, s0.w));
+                }
+                winU32[e0 * 4u + 0u] = res.x;
+                winU32[e0 * 4u + 1u] = res.y;
+                winU32[e0 * 4u + 2u] = res.z;
+                winU32[e0 * 4u + 3u] = res.w;
+            }
+            if (e1 < uint(WIN))
+            {
+                uint4 res = uint4(0u, 0u, 0u, 0u);
+                if (v1)
+                {
+                    const int  xn  = x1 >> 1;
+                    const int  yn  = y1 >> 1;
+                    const int  xf  = ((x1 & 1) != 0) ? (xn + 1) : (xn - 1);
+                    const int  yf  = ((y1 & 1) != 0) ? (yn + 1) : (yn - 1);
+                    const uint lxn = uint(xn - hx0);
+                    const uint lxf = uint(xf - hx0);
+                    const uint lyn = uint(yn - hy0);
+                    const uint lyf = uint(yf - hy0);
+                    const uint4 a  = halfU32[lyn * uint(HALF_W) + lxn];
+                    const uint4 b  = halfU32[lyn * uint(HALF_W) + lxf];
+                    const uint4 c  = halfU32[lyf * uint(HALF_W) + lxn];
+                    const uint4 d  = halfU32[lyf * uint(HALF_W) + lxf];
+                    res = uint4(
+                        UpSkipBilinearWord(a.x, b.x, c.x, d.x, s1.x),
+                        UpSkipBilinearWord(a.y, b.y, c.y, d.y, s1.y),
+                        UpSkipBilinearWord(a.z, b.z, c.z, d.z, s1.z),
+                        UpSkipBilinearWord(a.w, b.w, c.w, d.w, s1.w));
+                }
+                winU32[e1 * 4u + 0u] = res.x;
+                winU32[e1 * 4u + 1u] = res.y;
+                winU32[e1 * 4u + 2u] = res.z;
+                winU32[e1 * 4u + 3u] = res.w;
             }
             GroupMemoryBarrierWithGroupSync();
 

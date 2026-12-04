@@ -76,7 +76,13 @@ using namespace dx::linalg;
            "RootConstants(num32BitConstants=4, b0)"
 #endif
 
+#if LAYER_TILE_H >= 16
+#define WG_THREADS 256
+static const uint NUM_THREADS = 256u;
+#else
+#define WG_THREADS 128
 static const uint NUM_THREADS = 128u;
+#endif
 static const uint NUM_WAVES   = NUM_THREADS / uint(WAVE_SIZE);
 #if LAYER_FAMILY == 0 && LAYER_POOL != 0
 static const uint PY          = 2u;
@@ -124,17 +130,19 @@ static const int ZPER = LAYER_OUT / LAYER_ZSPLIT;
 groupshared uint wsmU32[9u * 64u];
 #endif
 groupshared uint epiU32[NUM_WAVES * PY * 256u];
+#if LAYER_FAMILY == 1
+#if (LAYER_TILE_H & 1) != 0
+#error "UpSkip half-res LDS staging requires even LAYER_TILE_H"
+#endif
+static const int HALF_W = 10;                       // [(X0>>1)-1 .. (X0>>1)+8] for X0 = 16*gx
+static const int HALF_H = (LAYER_TILE_H >> 1) + 2;  // [(Y0>>1)-1 .. (Y0>>1)+(TILE_H>>1)]
+static const int HALF_N = HALF_W * HALF_H;          // 100 texels (1600 B) @ TILE_H=16, 60 texels (960 B) @ TILE_H=8
+groupshared uint4 halfU32[HALF_N];
+#endif
 
-int SByte(uint w, uint k)
+int4 Unpack4S8(uint v)
 {
-    uint shift = k * 8u;
-    int b = int((w >> shift) & 0xFFu);
-    return (b >= 128) ? (b - 256) : b;
-}
-
-int Div16Signed(int v)
-{
-    return (v >= 0) ? (v >> 4) : -((-v) >> 4);
+    return int4(int(v << 24u) >> 24, int(v << 16u) >> 24, int(v << 8u) >> 24, int(v) >> 24);
 }
 
 uint4 FetchInputDim(int x, int y, int slice, uint inW, uint inH, uint inD)
@@ -161,15 +169,9 @@ uint4 FetchSkipDim(int x, int y, int slice, uint skipW, uint skipH, uint skipD)
 
 uint UpSkipBilinearWord(uint aw, uint bw, uint cw, uint dw, uint sw)
 {
-    uint packed = 0u;
-    [unroll]
-    for (uint k = 0u; k < 4u; ++k)
-    {
-        int dot = 9 * SByte(aw, k) + 3 * (SByte(bw, k) + SByte(cw, k)) + SByte(dw, k);
-        int v = clamp(SByte(sw, k) + Div16Signed(dot), 0, 127);
-        packed |= (uint(v) & 0xFFu) << (k * 8u);
-    }
-    return packed;
+    const int4 dot = 9 * Unpack4S8(aw) + 3 * (Unpack4S8(bw) + Unpack4S8(cw)) + Unpack4S8(dw);
+    const uint4 u  = uint4(clamp(Unpack4S8(sw) + (dot / 16), 0, 127));
+    return u.x | (u.y << 8u) | (u.z << 16u) | (u.w << 24u);
 }
 #endif
 #else
@@ -187,7 +189,7 @@ uint RequantFlow(int a, int ib, int neg, int lim, uint posMul, uint s1, uint s2,
 
 [RootSignature(RS)]
 [WaveSize(WAVE_SIZE)]
-[numthreads(128, 1, 1)]
+[numthreads(WG_THREADS, 1, 1)]
 void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
 {
     const uint waveIdx = tid / uint(WAVE_SIZE);
@@ -230,35 +232,109 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
 
         for (int slice = 0; slice < LAYER_IN; ++slice)
         {
+#if LAYER_FAMILY == 1
+            // v17r36: Overlap half-res tInput (100/60 texels vs 1296/720), tSkip, and tWeights before Barrier 1
+            const int hx0 = (cx0 >> 1) - 1;
+            const int hy0 = (cy0 >> 1) - 1;
+            if (tid < uint(HALF_N))
+            {
+                const int hx = hx0 + (int(tid) % HALF_W);
+                const int hy = hy0 + (int(tid) / HALF_W);
+                halfU32[tid] = FetchInputDim(hx, hy, slice, inW, inH, inD);
+            }
+
+            uint4 s0 = uint4(0u, 0u, 0u, 0u);
+            uint4 s1 = uint4(0u, 0u, 0u, 0u);
+            const uint e0 = tid;
+            const int  x0 = cx0 - 1 + (int(e0) % WIN_W);
+            const int  y0 = cy0 - 1 + (int(e0) / WIN_W);
+            const bool v0 = (e0 < uint(WIN)) && (x0 >= 0 && y0 >= 0 && x0 < Wd && y0 < Hd);
+            if (v0)
+                s0 = FetchSkipDim(x0, y0, slice, skipW, skipH, skipD);
+
+            const uint e1 = tid + NUM_THREADS;
+            const int  x1 = cx0 - 1 + (int(e1) % WIN_W);
+            const int  y1 = cy0 - 1 + (int(e1) / WIN_W);
+            const bool v1 = (e1 < uint(WIN)) && (x1 >= 0 && y1 >= 0 && x1 < Wd && y1 < Hd);
+            if (v1)
+                s1 = FetchSkipDim(x1, y1, slice, skipW, skipH, skipD);
+
+            // Cooperatively stage Intel weights into ColMajor 16x16 per tap in wsmU32
+            const int block = z * LAYER_IN + slice;
+            for (uint wIdx = tid; wIdx < 144u; wIdx += NUM_THREADS)
+            {
+                uint4 wv = tWeights[block * 144 + int(wIdx)];
+                uint tap = wIdx >> 4u;
+                uint rem = wIdx & 15u;
+                uint w   = rem >> 2u;
+                uint n0  = (rem & 3u) * 4u;
+                uint dst = tap * 64u;
+                wsmU32[dst + (n0 + 0u) * 4u + w] = wv.x;
+                wsmU32[dst + (n0 + 1u) * 4u + w] = wv.y;
+                wsmU32[dst + (n0 + 2u) * 4u + w] = wv.z;
+                wsmU32[dst + (n0 + 3u) * 4u + w] = wv.w;
+            }
+            GroupMemoryBarrierWithGroupSync();
+
+            // Bilinear upsample + skip add from halfU32 LDS into winU32 (zero global loads)
+            if (e0 < uint(WIN))
+            {
+                uint4 res = uint4(0u, 0u, 0u, 0u);
+                if (v0)
+                {
+                    const int  xn  = x0 >> 1;
+                    const int  yn  = y0 >> 1;
+                    const int  xf  = ((x0 & 1) != 0) ? (xn + 1) : (xn - 1);
+                    const int  yf  = ((y0 & 1) != 0) ? (yn + 1) : (yn - 1);
+                    const uint4 a  = halfU32[uint(yn - hy0) * uint(HALF_W) + uint(xn - hx0)];
+                    const uint4 b  = halfU32[uint(yn - hy0) * uint(HALF_W) + uint(xf - hx0)];
+                    const uint4 c  = halfU32[uint(yf - hy0) * uint(HALF_W) + uint(xn - hx0)];
+                    const uint4 d  = halfU32[uint(yf - hy0) * uint(HALF_W) + uint(xf - hx0)];
+                    res = uint4(
+                        UpSkipBilinearWord(a.x, b.x, c.x, d.x, s0.x),
+                        UpSkipBilinearWord(a.y, b.y, c.y, d.y, s0.y),
+                        UpSkipBilinearWord(a.z, b.z, c.z, d.z, s0.z),
+                        UpSkipBilinearWord(a.w, b.w, c.w, d.w, s0.w));
+                }
+                winU32[e0 * 4u + 0u] = res.x;
+                winU32[e0 * 4u + 1u] = res.y;
+                winU32[e0 * 4u + 2u] = res.z;
+                winU32[e0 * 4u + 3u] = res.w;
+            }
+            if (e1 < uint(WIN))
+            {
+                uint4 res = uint4(0u, 0u, 0u, 0u);
+                if (v1)
+                {
+                    const int  xn  = x1 >> 1;
+                    const int  yn  = y1 >> 1;
+                    const int  xf  = ((x1 & 1) != 0) ? (xn + 1) : (xn - 1);
+                    const int  yf  = ((y1 & 1) != 0) ? (yn + 1) : (yn - 1);
+                    const uint4 a  = halfU32[uint(yn - hy0) * uint(HALF_W) + uint(xn - hx0)];
+                    const uint4 b  = halfU32[uint(yn - hy0) * uint(HALF_W) + uint(xf - hx0)];
+                    const uint4 c  = halfU32[uint(yf - hy0) * uint(HALF_W) + uint(xn - hx0)];
+                    const uint4 d  = halfU32[uint(yf - hy0) * uint(HALF_W) + uint(xf - hx0)];
+                    res = uint4(
+                        UpSkipBilinearWord(a.x, b.x, c.x, d.x, s1.x),
+                        UpSkipBilinearWord(a.y, b.y, c.y, d.y, s1.y),
+                        UpSkipBilinearWord(a.z, b.z, c.z, d.z, s1.z),
+                        UpSkipBilinearWord(a.w, b.w, c.w, d.w, s1.w));
+                }
+                winU32[e1 * 4u + 0u] = res.x;
+                winU32[e1 * 4u + 1u] = res.y;
+                winU32[e1 * 4u + 2u] = res.z;
+                winU32[e1 * 4u + 3u] = res.w;
+            }
+            GroupMemoryBarrierWithGroupSync();
+#else
             // Cooperatively stage input window into winU32
             for (uint e = tid; e < uint(WIN); e += NUM_THREADS)
             {
                 const int x = cx0 - 1 + (int(e) % WIN_W);
                 const int y = cy0 - 1 + (int(e) / WIN_W);
-#if LAYER_FAMILY == 1
-                uint4 res = uint4(0u, 0u, 0u, 0u);
-                if (x >= 0 && y >= 0 && x < Wd && y < Hd)
-                {
-                    int xn = x >> 1;
-                    int yn = y >> 1;
-                    int xf = ((x & 1) != 0) ? (xn + 1) : (xn - 1);
-                    int yf = ((y & 1) != 0) ? (yn + 1) : (yn - 1);
-                    uint4 a = FetchInputDim(xn, yn, slice, inW, inH, inD);
-                    uint4 b = FetchInputDim(xf, yn, slice, inW, inH, inD);
-                    uint4 c = FetchInputDim(xn, yf, slice, inW, inH, inD);
-                    uint4 d = FetchInputDim(xf, yf, slice, inW, inH, inD);
-                    uint4 s = FetchSkipDim(x, y, slice, skipW, skipH, skipD);
-                    res = uint4(
-                        UpSkipBilinearWord(a.x, b.x, c.x, d.x, s.x),
-                        UpSkipBilinearWord(a.y, b.y, c.y, d.y, s.y),
-                        UpSkipBilinearWord(a.z, b.z, c.z, d.z, s.z),
-                        UpSkipBilinearWord(a.w, b.w, c.w, d.w, s.w));
-                }
-#else
                 uint4 res = FetchInputDim(x, y, slice, inW, inH, inD);
 #if LAYER_BIAS != 0
                 res += uint4(0x80808080u, 0x80808080u, 0x80808080u, 0x80808080u);
-#endif
 #endif
                 winU32[e * 4u + 0u] = res.x;
                 winU32[e * 4u + 1u] = res.y;
@@ -282,13 +358,19 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
                 wsmU32[dst + (n0 + 3u) * 4u + w] = wv.w;
             }
             GroupMemoryBarrierWithGroupSync();
+#endif
 
+            MatrixB bBuf[2];
+            bBuf[0] = MatrixB::Load(wsmU32, 0u, 16u, MatrixLayout::ColMajor);
             [unroll]
             for (uint tap = 0u; tap < 9u; ++tap)
             {
-                const uint dy = tap / 3u;
-                const uint dx = tap % 3u;
-                MatrixB bMat = MatrixB::Load(wsmU32, (tap * 64u) * 4u, 16u, MatrixLayout::ColMajor);
+                const uint cur = tap & 1u;
+                const uint nxt = cur ^ 1u;
+                const uint dy  = tap / 3u;
+                const uint dx  = tap % 3u;
+                if (tap + 1u < 9u)
+                    bBuf[nxt] = MatrixB::Load(wsmU32, ((tap + 1u) * 64u) * 4u, 16u, MatrixLayout::ColMajor);
 
                 [unroll]
                 for (uint r = 0u; r < ROWS_PER_W; ++r)
@@ -300,7 +382,7 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
                         const uint rowY = (PY > 1u) ? (2u * outRow + py) : outRow;
                         const uint aOffBytes = ((rowY + dy) * uint(WIN_W) + dx) * 16u;
                         MatrixA aMat = MatrixA::Load(winU32, aOffBytes, 16u, MatrixLayout::RowMajor);
-                        acc[r][py].MultiplyAccumulate(aMat, bMat);
+                        acc[r][py].MultiplyAccumulate(aMat, bBuf[cur]);
                     }
                 }
             }
@@ -460,13 +542,22 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
         }
         GroupMemoryBarrierWithGroupSync();
 
+        MatrixB b0Buf[2], b1Buf[2];
+        b0Buf[0] = MatrixB::Load(wsmU32, (0u * 576u) * 4u, 16u, MatrixLayout::ColMajor);
+        b1Buf[0] = MatrixB::Load(wsmU32, (1u * 576u) * 4u, 16u, MatrixLayout::ColMajor);
         [unroll]
         for (uint tap = 0u; tap < 9u; ++tap)
         {
-            const uint dy = tap / 3u;
-            const uint dx = tap % 3u;
-            MatrixB b0 = MatrixB::Load(wsmU32, (0u * 576u + tap * 64u) * 4u, 16u, MatrixLayout::ColMajor);
-            MatrixB b1 = MatrixB::Load(wsmU32, (1u * 576u + tap * 64u) * 4u, 16u, MatrixLayout::ColMajor);
+            const uint cur = tap & 1u;
+            const uint nxt = cur ^ 1u;
+            const uint dy  = tap / 3u;
+            const uint dx  = tap % 3u;
+            if (tap + 1u < 9u)
+            {
+                const uint nt = tap + 1u;
+                b0Buf[nxt] = MatrixB::Load(wsmU32, (0u * 576u + nt * 64u) * 4u, 16u, MatrixLayout::ColMajor);
+                b1Buf[nxt] = MatrixB::Load(wsmU32, (1u * 576u + nt * 64u) * 4u, 16u, MatrixLayout::ColMajor);
+            }
 
             [unroll]
             for (uint r = 0u; r < ROWS_PER_W; ++r)
@@ -474,8 +565,8 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
                 const uint rowY = waveIdx + r * NUM_WAVES;
                 const uint aOffBytes = ((rowY + dy) * uint(WIN_W) + dx) * 16u;
                 MatrixA aMat = MatrixA::Load(winU32, aOffBytes, 16u, MatrixLayout::RowMajor);
-                acc[r][0].MultiplyAccumulate(aMat, b0);
-                acc[r][1].MultiplyAccumulate(aMat, b1);
+                acc[r][0].MultiplyAccumulate(aMat, b0Buf[cur]);
+                acc[r][1].MultiplyAccumulate(aMat, b1Buf[cur]);
             }
         }
         GroupMemoryBarrierWithGroupSync();
