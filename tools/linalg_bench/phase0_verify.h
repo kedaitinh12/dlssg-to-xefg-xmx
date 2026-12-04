@@ -32,26 +32,57 @@ using Microsoft::WRL::ComPtr;
 struct LayerDesc
 {
     const char* program;
-    uint32_t family;   // 1 = UpSkip decoder, 2 = Flow
-    uint32_t in;       // IN slices / steps
-    uint32_t out;      // LAYER_OUT
+    const char* kernel;   // GenerateXeFgNativeWmma17.ps1 kernel name
+    uint32_t family;      // 0 = PoolConv, 1 = UpSkip decoder, 2 = Flow
+    uint32_t in;
+    uint32_t out;
+    uint32_t bias;
+    uint32_t pool;
+    uint32_t relu;
     uint32_t tileH;
-    uint32_t gridZ;
-    uint32_t nt;       // Flow: N tiles of 8 channels per group
-    uint32_t scaleDiv; // spatial divisor relative to the render resolution
+    uint32_t gridZ;       // LAYER_ZSPLIT
+    uint32_t accBits;
+    uint32_t nt;
+    uint32_t scaleDiv;    // timing size = render / scaleDiv (only 3452733 and 3ed03daf are known from game captures)
+    bool phase0;          // has shaders/phase0/<prog>_*.dxil variants
 };
 
-constexpr LayerDesc kPhase0Layers[] = {
-    { "3452733",  2, 14, 8, 8,  7, 4, 2 },
-    { "3ed03daf", 1, 1,  1, 16, 1, 4, 1 },
+// Same table as tools/GenerateXeFgNativeWmma17.ps1 / GenerateXeFgWmma.ps1.
+constexpr LayerDesc kLayers17[] = {
+    { "aa016078", "L_aa016078",     0, 1,  1,  1, 1, 1, 16, 1, 16, 4, 2, false },
+    { "198d6bf8", "L_198d6bf8",     0, 1,  2,  0, 1, 1, 8,  1, 16, 4, 2, false },
+    { "dcd8becf", "L_dcd8becf",     0, 2,  4,  0, 1, 1, 16, 2, 16, 4, 2, false },
+    { "efbe3788", "L_efbe3788",     0, 4,  8,  0, 1, 1, 8,  4, 16, 4, 2, false },
+    { "50f0c205", "L_50f0c205",     0, 8,  4,  0, 0, 1, 4,  4, 16, 4, 2, false },
+    { "a3c3caa1", "L_a3c3caa1",     0, 4,  2,  0, 0, 0, 8,  1, 16, 4, 2, false },
+    { "9481d452", "L_9481d452",     0, 1,  1,  0, 0, 0, 16, 1, 16, 4, 2, false },
+    { "06e97933", "L_06e97933",     0, 2,  1,  0, 0, 0, 16, 1, 16, 4, 2, false },
+    { "3ed03daf", "L_3ed03daf",     1, 1,  1,  0, 0, 1, 16, 1, 16, 4, 1, true  },
+    { "748b0baf", "L_748b0baf",     1, 4,  4,  0, 0, 1, 8,  1, 16, 4, 2, false },
+    { "cb391582", "L_cb391582",     1, 2,  2,  0, 0, 1, 16, 1, 16, 4, 2, false },
+    { "fc1b8a04", "L_fc1b8a04",     2, 14, 8,  0, 0, 0, 8,  7, 16, 4, 2, false },
+    { "3459485",  "L_3459485",      2, 14, 8,  0, 0, 0, 8,  7, 18, 4, 2, false },
+    { "3452733",  "L_3452733",      2, 14, 8,  0, 0, 0, 8,  7, 19, 4, 2, true  },
+    { "55e5d6b9", "L_flow16_acc17", 2, 4,  16, 0, 0, 0, 8,  2, 17, 4, 2, false },
+    { "34517926", "L_flow16_acc17", 2, 4,  16, 0, 0, 0, 8,  2, 17, 4, 2, false },
+    { "3453044",  "L_3453044",      2, 4,  16, 0, 0, 0, 8,  2, 18, 4, 2, false },
 };
 
 inline const LayerDesc* FindLayer(const std::string& program)
 {
-    for (const auto& l : kPhase0Layers)
+    for (const auto& l : kLayers17)
         if (program == l.program)
             return &l;
     return nullptr;
+}
+
+// Dyadic per-layer scale keeps float requantisation exact and the outputs mostly unsaturated.
+inline float LayerScaleUnit(const LayerDesc& L)
+{
+    uint32_t bits = 0;
+    for (uint32_t v = L.in * (L.family == 2 ? 2u : 1u); v; v >>= 1)
+        ++bits;
+    return 1.0f / static_cast<float>(1u << (10u + bits));
 }
 
 inline std::vector<uint8_t> ReadAll(const std::filesystem::path& p)
@@ -354,6 +385,38 @@ inline bool BuildSetup(ID3D12Device* dev, Runner& run, const LayerDesc& L, uint3
         s.gy = (H + L.tileH - 1u) / L.tileH;
         s.gz = L.gridZ;
     }
+    else if (L.family == 0)
+    {
+        // PoolConv: 3x3 conv over the input (2x larger when pooled), 2x2 max-pool, OUT uint4 slices.
+        const uint32_t cw = L.pool ? 2u * W : W, ch = L.pool ? 2u * H : H;
+        s.inDesc = TexDesc{ DXGI_FORMAT_R32G32B32A32_UINT, 16u, cw, ch, L.in };
+        s.outDesc = TexDesc{ DXGI_FORMAT_R32G32B32A32_UINT, 16u, W, H, L.out };
+        inData.resize(static_cast<size_t>(s.inDesc.w) * s.inDesc.h * s.inDesc.slices * 16u);
+        for (auto& b : inData) b = rng.Byte();
+
+        s.weightCount = L.out * L.in * 144u;
+        wData.resize(static_cast<size_t>(s.weightCount) * 16u);
+        for (auto& b : wData) b = static_cast<uint8_t>(static_cast<int8_t>(rng.Range(-8, 8)));
+
+        s.scaleCount = L.out * 4u;
+        scData.resize(static_cast<size_t>(s.scaleCount) * 16u);
+        biData.resize(static_cast<size_t>(s.scaleCount) * 16u);
+        auto* sc = reinterpret_cast<float*>(scData.data());
+        auto* bi = reinterpret_cast<float*>(biData.data());
+        const float unit = LayerScaleUnit(L);
+        for (uint32_t i = 0; i < s.scaleCount * 4u; ++i)
+        {
+            sc[i] = static_cast<float>(rng.Range(1, 6)) * unit;
+            bi[i] = static_cast<float>(rng.Range(-80, 80)) / 4.0f;
+        }
+
+        s.numConstants = 4;
+        s.constants[0] = W;
+        s.constants[1] = H;
+        s.gx = (W + (L.pool ? 7u : 15u)) / (L.pool ? 8u : 16u);
+        s.gy = (H + L.tileH - 1u) / L.tileH;
+        s.gz = L.gridZ;
+    }
     else
     {
         // UpSkip: half-resolution input (2x2 bilinear with skip), full-resolution skip and output.
@@ -377,7 +440,7 @@ inline bool BuildSetup(ID3D12Device* dev, Runner& run, const LayerDesc& L, uint3
         auto* bi = reinterpret_cast<float*>(biData.data());
         for (uint32_t i = 0; i < s.scaleCount * 4u; ++i)
         {
-            sc[i] = static_cast<float>(rng.Range(1, 6)) / 256.0f;
+            sc[i] = static_cast<float>(rng.Range(1, 6)) * LayerScaleUnit(L);
             bi[i] = static_cast<float>(rng.Range(-80, 80)) / 4.0f;
         }
 
@@ -671,7 +734,6 @@ inline uint64_t Compare(const LayerSetup& s, const std::vector<uint8_t>& ref, co
     return bad;
 }
 
-// Returns the process exit code.
 // Same matrices and evaluation as xefg_wmma::EvaluateAmdExtSelfTestOutput (src/MfgPort/Wmma/d3d12_native_wmma.h).
 inline int32_t SelfTestA(uint32_t i, uint32_t k) { return static_cast<int32_t>((i * 23u + k * 11u + ((i * k) & 15u) * 3u) % 199u) - 99; }
 inline int32_t SelfTestB(uint32_t k, uint32_t j) { return static_cast<int32_t>((k * 29u + j * 13u + ((k ^ j) * 5u)) % 199u) - 99; }
@@ -683,15 +745,22 @@ inline int32_t SelfTestRef(uint32_t row, uint32_t col)
     return acc;
 }
 
-// Runs xefg_amd_ext_selftest.dxil (one wave, root UAV 0 = 256 int32 out, root UAV 1 = intrinsics UAV) and prints
-// how many of the 256 values match the RDNA 4 and RDNA 3 layouts. Intrinsics must already be enabled.
-inline void RunAmdSelfTest(ID3D12Device* dev, Runner& run, const std::filesystem::path& shaderRoot)
+// Runs one self-test shader (one wave, root UAV 0 = 256 int32 out, root UAV 1 = intrinsics UAV) and counts how many
+// of the 256 values match the RDNA 4 and RDNA 3 layouts. Intrinsics must already be enabled.
+struct SelfTestResult
 {
-    const auto bytes = ReadAll(shaderRoot / "phase0" / "xefg_amd_ext_selftest.dxil");
+    bool ran = false;
+    uint32_t rdna4 = 0, rdna3 = 0;
+};
+
+inline SelfTestResult RunAmdSelfTest(ID3D12Device* dev, Runner& run, const std::filesystem::path& path, const char* label)
+{
+    SelfTestResult res;
+    const auto bytes = ReadAll(path);
     if (bytes.empty())
     {
-        std::printf("AMD self-test: xefg_amd_ext_selftest.dxil missing\n");
-        return;
+        std::printf("AMD self-test %-10s: %s missing\n", label, path.filename().string().c_str());
+        return res;
     }
     ComPtr<ID3D12RootSignature> rs;
     HRESULT hr = dev->CreateRootSignature(0, bytes.data(), bytes.size(), IID_PPV_ARGS(&rs));
@@ -700,14 +769,14 @@ inline void RunAmdSelfTest(ID3D12Device* dev, Runner& run, const std::filesystem
         pso = MakePso(dev, rs.Get(), bytes, hr);
     if (!pso)
     {
-        std::printf("AMD self-test: root signature/PSO failed 0x%08lX\n", static_cast<unsigned long>(hr));
-        return;
+        std::printf("AMD self-test %-10s: root signature/PSO failed 0x%08lX\n", label, static_cast<unsigned long>(hr));
+        return res;
     }
     auto out = run.Buffer(1024u + 256u, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
         D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     auto rb = run.Buffer(1024u, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
     if (!out || !rb)
-        return;
+        return res;
     auto* cmd = run.Cmd();
     cmd->SetPipelineState(pso.Get());
     cmd->SetComputeRootSignature(rs.Get());
@@ -718,201 +787,339 @@ inline void RunAmdSelfTest(ID3D12Device* dev, Runner& run, const std::filesystem
     cmd->CopyBufferRegion(rb.Get(), 0, out.Get(), 0, 1024u);
     if (!run.Submit())
     {
-        std::printf("AMD self-test: submit failed (device removed 0x%08lX)\n", static_cast<unsigned long>(dev->GetDeviceRemovedReason()));
-        return;
+        std::printf("AMD self-test %-10s: submit failed (device removed 0x%08lX)\n", label,
+            static_cast<unsigned long>(dev->GetDeviceRemovedReason()));
+        return res;
     }
     int32_t* v = nullptr;
     if (FAILED(rb->Map(0, nullptr, reinterpret_cast<void**>(&v))) || !v)
-        return;
-    uint32_t rdna4 = 0, rdna3 = 0;
+        return res;
     for (uint32_t lane = 0; lane < 32u; ++lane)
         for (uint32_t r = 0; r < 8u; ++r)
         {
             const int32_t got = v[lane * 8u + r];
-            rdna4 += got == SelfTestRef((lane >> 4u) * 8u + r, lane & 15u);
-            rdna3 += got == SelfTestRef(r * 2u + (lane >> 4u), lane & 15u);
+            res.rdna4 += got == SelfTestRef((lane >> 4u) * 8u + r, lane & 15u);
+            res.rdna3 += got == SelfTestRef(r * 2u + (lane >> 4u), lane & 15u);
         }
-    std::printf("AMD self-test: rdna4 %u/256, rdna3 %u/256 -> %s (lane0 c0=%d, expected rdna4 %d)\n", rdna4, rdna3,
-        rdna4 == 256u ? "RDNA4 layout VERIFIED" : (rdna3 == 256u ? "RDNA3 layout" : "REJECTED"), v[0], SelfTestRef(0, 0));
+    res.ran = true;
+    std::printf("AMD self-test %-10s: rdna4 %u/256, rdna3 %u/256 -> %s\n", label, res.rdna4, res.rdna3,
+        res.rdna4 == 256u ? "RDNA4 layout" : (res.rdna3 == 256u ? "RDNA3 layout" : "REJECTED"));
     D3D12_RANGE empty{ 0, 0 };
     rb->Unmap(0, &empty);
+    return res;
 }
 
-// Returns the process exit code: 0 = every variant that ran is exact, 3 = a mismatch, 4 = no candidate ran.
-inline int RunVerifyLayer(ID3D12Device* dev, ID3D12CommandQueue* queue, const std::string& program,
-    const std::filesystem::path& shaderRoot, uint32_t renderW, uint32_t renderH, uint32_t warmup, uint32_t iters)
+// AMD driver extension state shared by every layer: intrinsics enabled once, the three self-tests, the dummy UAV.
+struct AmdState
 {
-    const LayerDesc* L = FindLayer(program);
-    if (!L)
+    ComPtr<IUnknown> keep;
+    ComPtr<ID3D12Resource> uav;
+    std::string why;
+    bool rdna4 = false;    // amd_ext usable
+    bool rdna3 = false;    // amd_ext_rdna3 usable (real RDNA 3)
+    bool rdna3Emu = false; // amd_ext_rdna3_emu usable (RDNA 3 layout emulated on RDNA 4)
+};
+
+inline AmdState PrepareAmd(ID3D12Device* dev, Runner& run, const std::filesystem::path& shaderRoot)
+{
+    AmdState a;
+    a.keep = EnableAmdIntrinsics(dev, a.why);
+    if (!a.keep)
     {
-        std::printf("[phase0] unknown layer %s (supported: 3452733, 3ed03daf)\n", program.c_str());
-        return 2;
+        std::printf("AMD driver extension: unavailable (%s)\n", a.why.c_str());
+        return a;
     }
-    Runner run(dev, queue);
-    if (!run.Init())
-        return 1;
-
-    // Variant 0 is the reference. amd_ext embeds its own root signature (Intel's + root UAV u0 space2147420894).
-    struct Variant
-    {
-        const char* name;
-        bool amdExt;
-        std::vector<uint8_t> bytes;
-        ComPtr<ID3D12RootSignature> ownRootSig;
-        std::string skip;
-    };
-    Variant vars[] = { { "dot4", false }, { "w32", false }, { "w64", false }, { "w32_pipe", false }, { "amd_ext", true } };
-    constexpr int kVariants = static_cast<int>(std::size(vars));
-
+    std::printf("AMD driver extension: shader intrinsics enabled (WaveMatrix 0x1F supported)\n");
+    a.uav = run.Buffer(256u, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     const auto dir = shaderRoot / "phase0";
-    for (auto& v : vars)
-    {
-        const auto path = dir / (std::string(L->program) + "_" + v.name + ".dxil");
-        v.bytes = ReadAll(path);
-        if (v.bytes.empty())
-            v.skip = "missing " + path.string();
-    }
+    a.rdna4 = RunAmdSelfTest(dev, run, dir / "xefg_amd_ext_selftest.dxil", "rdna4").rdna4 == 256u;
+    a.rdna3 = RunAmdSelfTest(dev, run, dir / "xefg_amd_ext_selftest_rdna3.dxil", "rdna3").rdna3 == 256u;
+    a.rdna3Emu = RunAmdSelfTest(dev, run, dir / "xefg_amd_ext_selftest_rdna3_emu.dxil", "rdna3_emu").rdna3 == 256u;
+    if (!a.uav)
+        a.rdna4 = a.rdna3 = a.rdna3Emu = false;
+    return a;
+}
 
-    std::printf("=== Phase 0 layer %s (family %u, IN=%u, OUT=%u, TILE_H=%u, gridZ=%u) ===\n",
-        L->program, L->family, L->in, L->out, L->tileH, L->gridZ);
+struct VariantSpec
+{
+    std::string name;
+    std::filesystem::path path;
+    int amdGate; // 0 = none, 1 = rdna4, 2 = rdna3, 3 = rdna3 emu
+};
 
-    // AMD driver extension: intrinsics must be enabled before the PSO is created; the dummy buffer backs the root UAV.
-    ComPtr<IUnknown> amdKeep;
-    ComPtr<ID3D12Resource> amdUavBuf;
+struct LayerOutcome
+{
+    std::string program;
+    std::vector<std::string> names;
+    std::vector<std::string> status; // EXACT / MISMATCH(n) / skip reason
+    std::vector<double> avgMs;       // < 0: not timed
+    bool mismatch = false;
+    int compared = 0;
+};
+
+inline std::string HexHr(HRESULT h)
+{
+    char b[16];
+    std::snprintf(b, sizeof(b), "0x%08lX", static_cast<unsigned long>(h));
+    return b;
+}
+
+inline LayerOutcome VerifyOne(ID3D12Device* dev, ID3D12CommandQueue* queue, Runner& run, const LayerDesc& L,
+    const std::vector<VariantSpec>& specs, const AmdState& amd, uint32_t renderW, uint32_t renderH, uint32_t warmup, uint32_t iters)
+{
+    LayerOutcome oc;
+    oc.program = L.program;
+    const size_t n = specs.size();
+    std::vector<std::vector<uint8_t>> bytes(n);
+    std::vector<ComPtr<ID3D12RootSignature>> ownRs(n);
+    std::vector<std::string> skip(n);
+    oc.names.resize(n);
+    oc.status.resize(n);
+    oc.avgMs.assign(n, -1.0);
+
+    std::printf("=== layer %s (%s, family %u, IN=%u, OUT=%u, BIAS=%u, POOL=%u, RELU=%u, TILE_H=%u, ZSPLIT=%u, ACC=%u) ===\n",
+        L.program, L.kernel, L.family, L.in, L.out, L.bias, L.pool, L.relu, L.tileH, L.gridZ, L.accBits);
+    for (size_t v = 0; v < n; ++v)
     {
-        Variant& a = vars[kVariants - 1];
-        if (a.skip.empty())
+        oc.names[v] = specs[v].name;
+        bytes[v] = ReadAll(specs[v].path);
+        if (bytes[v].empty())
+            skip[v] = "missing " + specs[v].path.filename().string();
+        else if (specs[v].amdGate == 1 && !amd.rdna4)
+            skip[v] = "rdna4 self-test not verified";
+        else if (specs[v].amdGate == 2 && !amd.rdna3)
+            skip[v] = "rdna3 self-test not verified (needs RX 7000)";
+        else if (specs[v].amdGate == 3 && !amd.rdna3Emu)
+            skip[v] = "rdna3_emu self-test not verified";
+        else if (specs[v].amdGate != 0)
         {
-            std::string why;
-            amdKeep = EnableAmdIntrinsics(dev, why);
-            if (!amdKeep)
-                a.skip = why;
-            else
-            {
-                amdUavBuf = run.Buffer(256u, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-                const HRESULT hr = dev->CreateRootSignature(0, a.bytes.data(), a.bytes.size(), IID_PPV_ARGS(&a.ownRootSig));
-                if (FAILED(hr) || !amdUavBuf)
-                    a.skip = "embedded root signature hr=0x" + [](HRESULT h) { char b[16]; std::snprintf(b, sizeof(b), "%08lX", static_cast<unsigned long>(h)); return std::string(b); }(hr);
-                else
-                {
-                    std::printf("AMD driver extension: shader intrinsics enabled (WaveMatrix 0x1F supported)\n");
-                    RunAmdSelfTest(dev, run, shaderRoot);
-                }
-            }
+            const HRESULT hr = dev->CreateRootSignature(0, bytes[v].data(), bytes[v].size(), IID_PPV_ARGS(&ownRs[v]));
+            if (FAILED(hr))
+                skip[v] = "embedded root signature " + HexHr(hr);
         }
+        else if (v > 0)
+        {
+            // In game LinAlg runs with XeFG's root signature, but Install() pre-creates it from the embedded one.
+            ComPtr<ID3D12RootSignature> probe;
+            const HRESULT hr = dev->CreateRootSignature(0, bytes[v].data(), bytes[v].size(), IID_PPV_ARGS(&probe));
+            if (FAILED(hr))
+                std::printf("  %-18s note: no usable embedded root signature (%s); Install() pre-create would reject it\n",
+                    specs[v].name.c_str(), HexHr(hr).c_str());
+        }
+        if (!skip[v].empty())
+            std::printf("  %-18s skipped: %s\n", specs[v].name.c_str(), skip[v].c_str());
     }
-    for (int v = 0; v < kVariants; ++v)
-        if (!vars[v].skip.empty())
-            std::printf("  %-8s skipped: %s\n", vars[v].name, vars[v].skip.c_str());
 
-    auto makeKernel = [&](Variant& v, LayerSetup& s, ComPtr<ID3D12PipelineState>& pso, HRESULT& hr) -> Kernel {
+    auto makeKernel = [&](size_t v, LayerSetup& s, ComPtr<ID3D12PipelineState>& pso, HRESULT& hr) -> Kernel {
         Kernel k;
-        k.rootSig = v.ownRootSig ? v.ownRootSig.Get() : s.rootSig.Get();
-        pso = MakePso(dev, k.rootSig, v.bytes, hr);
+        k.rootSig = ownRs[v] ? ownRs[v].Get() : s.rootSig.Get();
+        pso = MakePso(dev, k.rootSig, bytes[v], hr);
         k.pso = pso.Get();
-        k.amdUav = (v.amdExt && amdUavBuf) ? amdUavBuf->GetGPUVirtualAddress() : 0;
+        k.amdUav = (specs[v].amdGate != 0 && amd.uav) ? amd.uav->GetGPUVirtualAddress() : 0;
         return k;
     };
 
     // 1) Exact match on an odd-sized frame (partial tiles on both edges).
     LayerSetup vs;
     const uint32_t vw = 333u, vh = 197u;
-    if (!BuildSetup(dev, run, *L, vw, vh, 0x5eed1234u, vs))
+    std::vector<std::vector<uint8_t>> outs(n);
+    if (!BuildSetup(dev, run, L, vw, vh, 0x5eed1234u, vs))
     {
-        std::printf("[phase0] verify setup failed\n");
-        return 1;
+        std::printf("  verify setup failed\n");
+        for (size_t v = 0; v < n; ++v)
+            oc.status[v] = "setup failed";
+        oc.mismatch = true;
+        return oc;
     }
-    std::vector<uint8_t> outs[kVariants];
-    for (int v = 0; v < kVariants; ++v)
+    for (size_t v = 0; v < n; ++v)
     {
-        if (!vars[v].skip.empty())
+        if (!skip[v].empty())
             continue;
         ComPtr<ID3D12PipelineState> pso;
         HRESULT hr = S_OK;
-        const Kernel k = makeKernel(vars[v], vs, pso, hr);
+        const Kernel k = makeKernel(v, vs, pso, hr);
         if (!pso)
         {
-            vars[v].skip = "CreateComputePipelineState failed";
-            std::printf("  %-8s CreateComputePipelineState failed: 0x%08lX\n", vars[v].name, static_cast<unsigned long>(hr));
+            skip[v] = "PSO " + HexHr(hr);
+            std::printf("  %-18s CreateComputePipelineState failed: %s\n", specs[v].name.c_str(), HexHr(hr).c_str());
             continue;
         }
         if (!RunOnce(run, vs, k, outs[v]))
         {
-            vars[v].skip = "dispatch/readback failed";
-            std::printf("  %-8s dispatch/readback failed (device removed: 0x%08lX)\n", vars[v].name,
-                static_cast<unsigned long>(dev->GetDeviceRemovedReason()));
+            skip[v] = "dispatch failed";
+            std::printf("  %-18s dispatch/readback failed (device removed: %s)\n", specs[v].name.c_str(),
+                HexHr(dev->GetDeviceRemovedReason()).c_str());
         }
     }
-
-    std::printf("Verify @ %ux%u (output %ux%ux%u, %u B/texel):\n", vw, vh, vs.outDesc.w, vs.outDesc.h, vs.outDesc.slices, vs.outDesc.bpp);
-    bool anyMismatch = false;
-    int compared = 0;
-    std::string exactList;
+    std::printf("  verify @ %ux%u (output %ux%ux%u, %u B/texel)\n", vw, vh, vs.outDesc.w, vs.outDesc.h, vs.outDesc.slices, vs.outDesc.bpp);
     if (outs[0].empty())
+    {
         std::printf("  dot4 reference did not run; nothing to compare\n");
+        oc.status[0] = skip[0].empty() ? "not run" : skip[0];
+    }
     else
     {
         size_t written = 0;
-        for (size_t i = 0; i < outs[0].size(); ++i)
-            written += (outs[0][i] != 0xCDu);
+        for (uint8_t b : outs[0])
+            written += (b != 0xCDu);
         std::printf("  dot4 reference: %zu of %zu bytes differ from the 0xCD sentinel\n", written, outs[0].size());
-        for (int v = 1; v < kVariants; ++v)
+        oc.status[0] = "reference";
+        for (size_t v = 1; v < n; ++v)
         {
             if (outs[v].empty())
             {
-                std::printf("  %-8s not run\n", vars[v].name);
+                oc.status[v] = skip[v].empty() ? "not run" : skip[v];
                 continue;
             }
-            const uint64_t bad = Compare(vs, outs[0], outs[v], vars[v].name);
-            std::printf("  %-8s %s (%llu mismatching words)\n", vars[v].name, bad ? "MISMATCH" : "EXACT",
+            const uint64_t bad = Compare(vs, outs[0], outs[v], specs[v].name.c_str());
+            std::printf("  %-18s %s (%llu mismatching words)\n", specs[v].name.c_str(), bad ? "MISMATCH" : "EXACT",
                 static_cast<unsigned long long>(bad));
-            ++compared;
-            anyMismatch = anyMismatch || bad != 0;
-            if (!bad)
-                exactList += std::string(exactList.empty() ? "" : "+") + vars[v].name;
+            ++oc.compared;
+            oc.mismatch = oc.mismatch || bad != 0;
+            oc.status[v] = bad ? ("MISMATCH " + std::to_string(bad)) : "EXACT";
         }
     }
 
-    // 2) Timing at the layer's in-game size.
-    const uint32_t tw = std::max(16u, renderW / L->scaleDiv), th = std::max(16u, renderH / L->scaleDiv);
+    // 2) Timing at the layer's size.
+    const uint32_t tw = std::max(16u, renderW / L.scaleDiv), th = std::max(16u, renderH / L.scaleDiv);
     LayerSetup ts;
-    if (BuildSetup(dev, run, *L, tw, th, 0x7177e000u, ts))
+    if (!BuildSetup(dev, run, L, tw, th, 0x7177e000u, ts))
     {
-        std::printf("Timing @ %ux%u (render %ux%u / %u), warmup=%u, iters=%u:\n", tw, th, renderW, renderH, L->scaleDiv, warmup, iters);
-        double base = 0.0;
-        for (int v = 0; v < kVariants; ++v)
+        std::printf("  timing setup failed\n");
+        return oc;
+    }
+    std::printf("  timing @ %ux%u output (render %ux%u / %u%s), warmup=%u, iters=%u\n", tw, th, renderW, renderH, L.scaleDiv,
+        L.phase0 ? "" : ", assumed size", warmup, iters);
+    double base = 0.0;
+    for (size_t v = 0; v < n; ++v)
+    {
+        if (!skip[v].empty())
+            continue;
+        ComPtr<ID3D12PipelineState> pso;
+        HRESULT hr = S_OK;
+        const Kernel k = makeKernel(v, ts, pso, hr);
+        double avg = 0.0, p50 = 0.0;
+        if (!pso || !Time(dev, queue, run, ts, k, warmup, iters, avg, p50))
         {
-            if (!vars[v].skip.empty())
-                continue;
-            ComPtr<ID3D12PipelineState> pso;
-            HRESULT hr = S_OK;
-            const Kernel k = makeKernel(vars[v], ts, pso, hr);
-            double avg = 0.0, p50 = 0.0;
-            if (!pso || !Time(dev, queue, run, ts, k, warmup, iters, avg, p50))
-            {
-                std::printf("  %-8s timing failed (0x%08lX)\n", vars[v].name, static_cast<unsigned long>(hr));
-                continue;
-            }
-            if (v == 0)
-                base = avg;
-            char ratio[48] = "";
-            if (v > 0 && base > 0.0 && avg > 0.0)
-                std::snprintf(ratio, sizeof(ratio), "  (%.3fx vs dot4)", base / avg);
-            std::printf("  %-8s avg %8.4f ms  p50 %8.4f ms%s%s\n", vars[v].name, avg, p50, ratio,
-                (v > 0 && outs[v].empty()) ? "  [not verified]" : "");
+            std::printf("  %-18s timing failed (%s)\n", specs[v].name.c_str(), HexHr(hr).c_str());
+            continue;
         }
+        oc.avgMs[v] = avg;
+        if (v == 0)
+            base = avg;
+        char ratio[48] = "";
+        if (v > 0 && base > 0.0 && avg > 0.0)
+            std::snprintf(ratio, sizeof(ratio), "  (%.3fx vs dot4)", base / avg);
+        std::printf("  %-18s avg %8.4f ms  p50 %8.4f ms%s%s\n", specs[v].name.c_str(), avg, p50, ratio,
+            (v > 0 && outs[v].empty()) ? "  [not verified]" : "");
+    }
+    return oc;
+}
+
+// --verify-layer <program>|phase0|all. Phase 0 programs use shaders/phase0/<prog>_<variant>.dxil; "all" and the other
+// programs use the 17-layer sets in shaders/native17/{dot4,linalg,amd_ext,amd_ext_rdna3,amd_ext_rdna3_emu}/<prog>.dxil.
+// Returns 0 = every variant that ran is exact, 3 = a mismatch, 4 = no candidate ran.
+inline int RunVerifyLayer(ID3D12Device* dev, ID3D12CommandQueue* queue, const std::string& program,
+    const std::filesystem::path& shaderRoot, uint32_t renderW, uint32_t renderH, uint32_t warmup, uint32_t iters)
+{
+    std::vector<const LayerDesc*> layers;
+    bool usePhase0 = false;
+    if (program == "all")
+        for (const auto& l : kLayers17)
+            layers.push_back(&l);
+    else if (program == "phase0")
+    {
+        usePhase0 = true;
+        for (const auto& l : kLayers17)
+            if (l.phase0)
+                layers.push_back(&l);
+    }
+    else if (const LayerDesc* l = FindLayer(program))
+    {
+        layers.push_back(l);
+        usePhase0 = l->phase0;
     }
     else
-        std::printf("[phase0] timing setup failed\n");
-
-    if (outs[0].empty() || compared == 0)
     {
-        std::printf("PHASE0 SUMMARY %s: NO CANDIDATE RAN\n", L->program);
+        std::printf("[verify] unknown layer %s (use a program name, phase0 or all)\n", program.c_str());
+        return 2;
+    }
+
+    Runner run(dev, queue);
+    if (!run.Init())
+        return 1;
+    const AmdState amd = PrepareAmd(dev, run, shaderRoot);
+
+    std::vector<LayerOutcome> outcomes;
+    for (const LayerDesc* L : layers)
+    {
+        std::vector<VariantSpec> specs;
+        if (usePhase0)
+        {
+            const auto d = shaderRoot / "phase0";
+            const std::string p = L->program;
+            specs = {
+                { "dot4", d / (p + "_dot4.dxil"), 0 },
+                { "w32", d / (p + "_w32.dxil"), 0 },
+                { "w64", d / (p + "_w64.dxil"), 0 },
+                { "amd_ext", d / (p + "_amd_ext.dxil"), 1 },
+                { "amd_ext_rdna3", d / (p + "_amd_ext_rdna3.dxil"), 2 },
+                { "amd_ext_rdna3_emu", d / (p + "_amd_ext_rdna3_emu.dxil"), 3 },
+            };
+        }
+        else
+        {
+            const auto d = shaderRoot / "native17";
+            const std::string f = std::string(L->program) + ".dxil";
+            specs = {
+                { "dot4", d / "dot4" / f, 0 },
+                { "linalg_w64", d / "linalg" / f, 0 },
+                { "amd_ext", d / "amd_ext" / f, 1 },
+                { "amd_ext_rdna3", d / "amd_ext_rdna3" / f, 2 },
+                { "amd_ext_rdna3_emu", d / "amd_ext_rdna3_emu" / f, 3 },
+            };
+        }
+        outcomes.push_back(VerifyOne(dev, queue, run, *L, specs, amd, renderW, renderH, warmup, iters));
+        if (FAILED(dev->GetDeviceRemovedReason()))
+        {
+            std::printf("[verify] device removed (%s); stopping\n", HexHr(dev->GetDeviceRemovedReason()).c_str());
+            break;
+        }
+    }
+
+    // Summary table
+    bool anyMismatch = false;
+    int compared = 0;
+    std::printf("\n==== SUMMARY (%s) ====\n", usePhase0 ? "phase0 shaders" : "native17 shaders");
+    if (!outcomes.empty())
+    {
+        std::printf("%-9s", "layer");
+        for (const auto& nm : outcomes[0].names)
+            std::printf(" | %-22s", nm.c_str());
+        std::printf("\n");
+    }
+    for (const auto& oc : outcomes)
+    {
+        std::printf("%-9s", oc.program.c_str());
+        for (size_t v = 0; v < oc.names.size(); ++v)
+        {
+            char cell[64];
+            if (oc.avgMs[v] >= 0.0)
+                std::snprintf(cell, sizeof(cell), "%s %.3fms", oc.status[v].substr(0, 12).c_str(), oc.avgMs[v]);
+            else
+                std::snprintf(cell, sizeof(cell), "%s", oc.status[v].substr(0, 22).c_str());
+            std::printf(" | %-22s", cell);
+        }
+        std::printf("\n");
+        anyMismatch = anyMismatch || oc.mismatch;
+        compared += oc.compared;
+    }
+    if (compared == 0)
+    {
+        std::printf("VERIFY SUMMARY: NO CANDIDATE RAN\n");
         return 4;
     }
-    std::printf("PHASE0 SUMMARY %s: %s%s\n", L->program, anyMismatch ? "MISMATCH" : "EXACT",
-        exactList.empty() ? "" : (" (exact: " + exactList + ")").c_str());
+    std::printf("VERIFY SUMMARY: %s (%d comparisons over %zu layers)\n", anyMismatch ? "MISMATCH" : "EXACT", compared, outcomes.size());
     return anyMismatch ? 3 : 0;
 }
 } // namespace phase0

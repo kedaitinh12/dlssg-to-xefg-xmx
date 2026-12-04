@@ -124,13 +124,17 @@ jobs:
           Copy-Item "tools\linalg_bench\shaders\dot4\*.dxil"   "$dist\shaders\dot4\" -Force
           Copy-Item "tools\linalg_bench\shaders\phase0\*" "$dist\shaders\phase0\" -Force -ErrorAction SilentlyContinue
           Copy-Item "tools\linalg_bench\run_phase0_verify.bat" "$dist\" -Force
-          Copy-Item "tools\linalg_bench\shaders\native17\dxc_native17.log" "$dist\shaders\" -Force -ErrorAction SilentlyContinue
+          if (Test-Path "tools\linalg_bench\shaders\native17") { Copy-Item "tools\linalg_bench\shaders\native17" "$dist\shaders\" -Recurse -Force }
 
           Copy-Item (Join-Path $env:AGILITY_SDK_DIR "build\native\bin\x64\D3D12Core.dll")      "$dist\D3D12\" -Force
           Copy-Item (Join-Path $env:AGILITY_SDK_DIR "build\native\bin\x64\d3d12SDKLayers.dll") "$dist\D3D12\" -Force
 
           $phase0Count = (Get-ChildItem "$dist\shaders\phase0\*.dxil" -ErrorAction SilentlyContinue).Count
-          Write-Host "Phase 0 DXIL staged: $phase0Count/11"
+          Write-Host "Phase 0 DXIL staged: $phase0Count/15"
+          foreach ($d in @("dot4", "linalg", "amd_ext", "amd_ext_rdna3", "amd_ext_rdna3_emu")) {
+            $c = (Get-ChildItem "$dist\shaders\native17\$d\*.dxil" -ErrorAction SilentlyContinue).Count
+            Write-Host "native17 $d staged: $c .dxil"
+          }
           if (Test-Path "tools\linalg_bench\shaders\native17\dxc_native17.log") { Get-Content "tools\linalg_bench\shaders\native17\dxc_native17.log" | Select-String -Pattern "ok   \[|failed|error|FAILED|Built" }
           if (Test-Path "$dist\shaders\phase0\dxc_phase0.log") { Get-Content "$dist\shaders\phase0\dxc_phase0.log" }
           $linalgCount = (Get-ChildItem "$dist\shaders\linalg\*.dxil").Count
@@ -168,9 +172,8 @@ jobs:
           .\xefg_linalg_bench.exe --warp --probe-only 2>&1 | Tee-Object -FilePath warp_probe.txt
           Write-Host "---- tiny workload on WARP (execution check only) ----"
           .\xefg_linalg_bench.exe --warp --res 128x72 --warmup 1 --iters 2 --tsv warp_tiny.tsv --verify 2>&1 | Tee-Object -FilePath warp_run.txt
-          Write-Host "---- Phase 0 verify-layer on WARP (exact match dot4 vs LinAlg W32/W64) ----"
-          .\xefg_linalg_bench.exe --warp --verify-layer 3452733 --res 256x144 --warmup 1 --iters 2 2>&1 | Tee-Object -FilePath warp_phase0_3452733.txt
-          .\xefg_linalg_bench.exe --warp --verify-layer 3ed03daf --res 256x144 --warmup 1 --iters 2 2>&1 | Tee-Object -FilePath warp_phase0_3ed03daf.txt
+          Write-Host "---- verify-layer all on WARP (dot4 reference sanity; LinAlg/AMD ext need real AMD hardware) ----"
+          .\xefg_linalg_bench.exe --warp --verify-layer all --res 256x144 --warmup 1 --iters 2 2>&1 | Tee-Object -FilePath warp_verify_all.txt
           Pop-Location
           Copy-Item (Join-Path $warpRun "warp_*.txt") $dist -Force -ErrorAction SilentlyContinue
 

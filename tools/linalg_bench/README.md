@@ -43,21 +43,23 @@ Zip and send these files (along with your **game name** and **in-game resolution
 2. **`bench_output.log`** (from the benchmark folder)
 3. **`xefg_linalg_17layer_1080p.tsv`**, **`xefg_linalg_17layer_1440p.tsv`**, and **`xefg_linalg_17layer_4k.tsv`** (from the benchmark folder)
 
-## Phase 0: `--verify-layer <program>`
+## `--verify-layer <program>|phase0|all`
 
-`xefg_linalg_bench.exe --verify-layer 3452733|3ed03daf [--res 1440p] [--warmup N] [--iters N]`
+`xefg_linalg_bench.exe --verify-layer all [--res 1440p] [--warmup N] [--iters N]`
 
-Runs the production dot4 override (`src/MfgPort/Wmma/xefg_wmma_layers.hlsl`, cs_6_6) as the reference and the Phase 0
-candidates: SM 6.10 LinAlg `w32`, `w64`, `w32_pipe` (`LINALG_FAST_PIPE=1`) and the AMD driver-extension kernel
-`amd_ext` (`xefg_amd_ext_phase0.hlsl`, cs_6_6, own embedded root signature + root UAV u0 space2147420894; the harness
-enables `IAmdExtD3DShaderIntrinsics` first and skips it on non-AMD drivers) with Intel-style bindings: root table 0 =
-(t0 `Texture2DArray<uint4>`, [t4 skip,] u0 `RWTexture2DArray`), table 1 = (t1..t3 `StructuredBuffer<uint4>`),
-root constants b0 = `cWords` (12 DWORDs for Flow, 4 otherwise).
+Runs the production dot4 override (`src/MfgPort/Wmma/xefg_wmma_layers.hlsl`, cs_6_6) as the reference and compares
+every candidate byte for byte on Intel-style bindings: root table 0 = (t0 `Texture2DArray<uint4>`, [t4 skip,] u0),
+table 1 = (t1..t3 `StructuredBuffer<uint4>`), root constants b0 = `cWords` (12 DWORDs for Flow, 4 otherwise).
 
-1. Exact match at 333x197 (partial tiles on both edges), output sentinel 0xCD: w32 and w64 compared word by word
-   against dot4; the first 5 mismatches are printed with x/y/slice.
-2. Timing at the layer's in-game size (3452733 = render/2, 3ed03daf = render).
+- `phase0`, `3452733`, `3ed03daf`: `shaders\phase0\<prog>_{dot4,w32,w64,amd_ext,amd_ext_rdna3,amd_ext_rdna3_emu}.dxil`.
+- `all` and every other program: the 17-layer sets from `tools/GenerateXeFgNativeWmma17.ps1` in
+  `shaders\native17\{dot4,linalg,amd_ext,amd_ext_rdna3,amd_ext_rdna3_emu}\<prog>.dxil` (LinAlg = Wave64).
 
-Shaders are in `shaders\phase0\` (`<prog>_{dot4,w32,w64,w32_pipe,amd_ext}.dxil`); DXC messages are in
-`shaders\phase0\dxc_phase0.log`. `run_phase0_verify.bat` writes `phase0_3452733.txt` and `phase0_3ed03daf.txt`.
+The AMD ext variants run with their embedded root signature plus the root UAV for the intrinsics, only after
+`IAmdExtD3DShaderIntrinsics::Enable()` and the matching self-test (`xefg_amd_ext_selftest{,_rdna3,_rdna3_emu}.dxil`)
+reached 256/256 for its layout; `amd_ext_rdna3` therefore only runs on RX 7000.
+
+Verification uses a 333x197 output (partial tiles on both edges, 0xCD sentinel). Timing uses render / 2 for every layer
+except 3ed03daf (render / 1); only 3452733 and 3ed03daf sizes are known from game captures, the rest are assumed.
 Exit code 0 = every variant that ran is exact, 3 = a mismatch, 4 = no candidate ran.
+`run_phase0_verify.bat` writes `phase0_verify.txt` and `verify_all17.txt`.

@@ -124,8 +124,9 @@ foreach ($l in $phase0Layers) {
         @{ Tag = "dot4"; Target = "cs_6_6";  Src = $wmmaSrc;   Extra = @() },
         @{ Tag = "w32";  Target = "cs_6_10"; Src = $phase0Src; Extra = @("-DWAVE_SIZE=32") },
         @{ Tag = "w64";  Target = "cs_6_10"; Src = $phase0Src; Extra = @("-DWAVE_SIZE=64") },
-        @{ Tag = "w32_pipe"; Target = "cs_6_10"; Src = $phase0Src; Extra = @("-DWAVE_SIZE=32", "-DLINALG_FAST_PIPE=1") },
-        @{ Tag = "amd_ext";  Target = "cs_6_6";  Src = $amdExtSrc; Extra = @() }
+        @{ Tag = "amd_ext";  Target = "cs_6_6";  Src = $amdExtSrc; Extra = @() },
+        @{ Tag = "amd_ext_rdna3";  Target = "cs_6_6";  Src = $amdExtSrc; Extra = @("-DAMD_EXT_RDNA3=1") },
+        @{ Tag = "amd_ext_rdna3_emu";  Target = "cs_6_6";  Src = $amdExtSrc; Extra = @("-DAMD_EXT_RDNA3=1", "-DAMD_EXT_RDNA3_EMU=1") }
     )
     foreach ($j in $jobs) {
         $out = Join-Path $phase0Dir "$($l.Name)_$($j.Tag).dxil"
@@ -146,17 +147,22 @@ foreach ($l in $phase0Layers) {
         }
     }
 }
-Write-Host "Phase 0 shaders: $(10 - $phase0Fail)/10 compiled (log: $phase0Log)"
+Write-Host "Phase 0 shaders: $(12 - $phase0Fail)/12 compiled (log: $phase0Log)"
 
-# AMD driver-extension WMMA self-test shader (same file Install() runs at startup)
+# AMD driver-extension WMMA self-test shaders (same file Install() runs at startup): RDNA 4, RDNA 3, RDNA 3 emulated on RDNA 4
 $selfTestSrc = Resolve-Path (Join-Path $PSScriptRoot "..\..\src\MfgPort\Wmma\xefg_amd_ext_selftest.hlsl")
-$prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
-$msg = & $dxc -nologo -T cs_6_6 -E main -O3 -Fo (Join-Path $phase0Dir "xefg_amd_ext_selftest.dxil") $selfTestSrc 2>&1 | Out-String
-$code = $LASTEXITCODE; $ErrorActionPreference = $prev
-"==== xefg_amd_ext_selftest (cs_6_6) exit=$code" | Out-File -FilePath $phase0Log -Append -Encoding utf8
-if ($msg.Trim()) { $msg | Out-File -FilePath $phase0Log -Append -Encoding utf8 }
-Write-Host "$(if ($code -eq 0) { 'ok  ' } else { 'FAIL' }) phase0 xefg_amd_ext_selftest (cs_6_6)"
-if ($code -ne 0) { Write-Host $msg }
+foreach ($st in @(
+    @{ Out = "xefg_amd_ext_selftest.dxil"; Extra = @() },
+    @{ Out = "xefg_amd_ext_selftest_rdna3.dxil"; Extra = @("-DAMD_EXT_RDNA3=1") },
+    @{ Out = "xefg_amd_ext_selftest_rdna3_emu.dxil"; Extra = @("-DAMD_EXT_RDNA3=1", "-DAMD_EXT_RDNA3_EMU=1") })) {
+    $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    $msg = & $dxc -nologo -T cs_6_6 -E main -O3 @($st.Extra) -Fo (Join-Path $phase0Dir $st.Out) $selfTestSrc 2>&1 | Out-String
+    $code = $LASTEXITCODE; $ErrorActionPreference = $prev
+    "==== $($st.Out) (cs_6_6) exit=$code" | Out-File -FilePath $phase0Log -Append -Encoding utf8
+    if ($msg.Trim()) { $msg | Out-File -FilePath $phase0Log -Append -Encoding utf8 }
+    Write-Host "$(if ($code -eq 0) { 'ok  ' } else { 'FAIL' }) phase0 $($st.Out)"
+    if ($code -ne 0) { Write-Host $msg }
+}
 
 # Full 17-layer native templates (compile check only, not loaded by the bench): log in shaders\native17\dxc_native17.log
 $native17Dir = "shaders\native17"
@@ -166,6 +172,7 @@ $gen17 = Join-Path $PSScriptRoot "..\GenerateXeFgNativeWmma17.ps1"
 $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
 foreach ($b in @("amd_ext", "linalg")) {
     $genArgs = @{ Output = $native17Dir; DxcPath = $dxc; Backend = $b }
+    if ($b -eq "amd_ext") { $genArgs.IncludeRdna3Emu = $true }
     # DXC 1.10.2611's release zip has <dx/linalg.h> built in (no inc folder); the generator only needs a non-empty -I.
     if ($b -eq "linalg") { $genArgs.HlslIncludeDir = $(if ($hlslInc) { $hlslInc } else { $PSScriptRoot }) }
     try {
@@ -177,6 +184,40 @@ foreach ($b in @("amd_ext", "linalg")) {
     }
 }
 $ErrorActionPreference = $prev
+
+# Production dot4 reference for all 17 programs (same defines as tools/GenerateXeFgWmma.ps1) -> shaders\native17\dot4
+$dot4Dir = Join-Path $native17Dir "dot4"
+New-Item -ItemType Directory -Force -Path $dot4Dir | Out-Null
+$k17 = @(
+    @{ P=@("aa016078"); F=0; I=1;  O=1;  B=1; Po=1; R=1; T=16; Z=1; A=16 },
+    @{ P=@("198d6bf8"); F=0; I=1;  O=2;  B=0; Po=1; R=1; T=8;  Z=1; A=16 },
+    @{ P=@("dcd8becf"); F=0; I=2;  O=4;  B=0; Po=1; R=1; T=16; Z=2; A=16 },
+    @{ P=@("efbe3788"); F=0; I=4;  O=8;  B=0; Po=1; R=1; T=8;  Z=4; A=16 },
+    @{ P=@("50f0c205"); F=0; I=8;  O=4;  B=0; Po=0; R=1; T=4;  Z=4; A=16 },
+    @{ P=@("a3c3caa1"); F=0; I=4;  O=2;  B=0; Po=0; R=0; T=8;  Z=1; A=16 },
+    @{ P=@("9481d452"); F=0; I=1;  O=1;  B=0; Po=0; R=0; T=16; Z=1; A=16 },
+    @{ P=@("06e97933"); F=0; I=2;  O=1;  B=0; Po=0; R=0; T=16; Z=1; A=16 },
+    @{ P=@("3ed03daf"); F=1; I=1;  O=1;  B=0; Po=0; R=1; T=16; Z=1; A=16 },
+    @{ P=@("748b0baf"); F=1; I=4;  O=4;  B=0; Po=0; R=1; T=8;  Z=1; A=16 },
+    @{ P=@("cb391582"); F=1; I=2;  O=2;  B=0; Po=0; R=1; T=16; Z=1; A=16 },
+    @{ P=@("fc1b8a04"); F=2; I=14; O=8;  B=0; Po=0; R=0; T=8;  Z=7; A=16 },
+    @{ P=@("3459485");  F=2; I=14; O=8;  B=0; Po=0; R=0; T=8;  Z=7; A=18 },
+    @{ P=@("3452733");  F=2; I=14; O=8;  B=0; Po=0; R=0; T=8;  Z=7; A=19 },
+    @{ P=@("55e5d6b9", "34517926"); F=2; I=4; O=16; B=0; Po=0; R=0; T=8; Z=2; A=17 },
+    @{ P=@("3453044");  F=2; I=4;  O=16; B=0; Po=0; R=0; T=8;  Z=2; A=18 }
+)
+$dot4Fail = 0
+foreach ($k in $k17) {
+    $out = Join-Path $dot4Dir "$($k.P[0]).dxil"
+    $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    $msg = & $dxc -nologo -T cs_6_6 -E main -O3 "-DLAYER_FAMILY=$($k.F)" "-DLAYER_IN=$($k.I)" "-DLAYER_OUT=$($k.O)" "-DLAYER_BIAS=$($k.B)" `
+        "-DLAYER_POOL=$($k.Po)" "-DLAYER_RELU=$($k.R)" "-DLAYER_TILE_H=$($k.T)" "-DLAYER_ZSPLIT=$($k.Z)" "-DLAYER_ACC_BITS=$($k.A)" "-DLAYER_NT=4" `
+        -Fo $out $wmmaSrc 2>&1 | Out-String
+    $code = $LASTEXITCODE; $ErrorActionPreference = $prev
+    if ($code -ne 0) { $dot4Fail++; "FAILED dot4 $($k.P[0]): $msg" | Out-File -FilePath $native17Log -Append -Encoding utf8; continue }
+    foreach ($p in $k.P | Select-Object -Skip 1) { Copy-Item $out (Join-Path $dot4Dir "$p.dxil") -Force }
+}
+Write-Host "native17 dot4 reference: $(16 - $dot4Fail)/16 kernels compiled"
 
 Write-Host "Building xefg_linalg_bench.exe..."
 $clArgs = @("/nologo", "/std:c++20", "/O2", "/EHsc", "/W4")
