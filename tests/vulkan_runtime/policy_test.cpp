@@ -2105,6 +2105,42 @@ int main()
 		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, false, false, false, false, true) == NB::AmdDriverExt);
 		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, false, true) == NB::Sm610LinAlg);
 		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, false, false, 0x6Au, true, true, false, false, true, false, true) == NB::Sm610LinAlg);
+		// Non-WMMA pass bench: keys by (program, kind), sorts by time, keeps the heaviest grid and counts grid variants
+		{
+			using PK = VulkanPolicy::PassKind;
+			VulkanPolicy::PassBenchWindow win;
+			VulkanPolicy::PassBenchWindow::Report rep{};
+			for (uint32_t b = 0; b < VulkanPolicy::PassBenchWindow::kReportBatches; ++b)
+			{
+				win.AddLaunch(0xAAAAull, PK::Dispatch, 0.30f, 160u, 90u, 1u);
+				win.AddLaunch(0xAAAAull, PK::Dispatch, 0.10f, 80u, 45u, 1u);
+				win.AddLaunch(0xBBBBull, PK::Dispatch, 0.05f, 40u, 23u, 1u);
+				win.AddLaunch(0ull, PK::CopyTexture, 0.02f, 0u, 0u, 0u);
+				win.AddLaunch(0xAAAAull, PK::WmmaFallback, 0.01f, 1u, 1u, 1u);
+				rep = win.EndBatch(3u, 1u);
+			}
+			CHECK(rep.ready);
+			CHECK(rep.batches == VulkanPolicy::PassBenchWindow::kReportBatches);
+			CHECK(rep.genFrames == 3u);
+			CHECK(rep.programs == 4u);
+			CHECK(rep.entryCount == 4u);
+			CHECK(rep.entries[0].key == 0xAAAAull && rep.entries[0].kind == PK::Dispatch);
+			CHECK(std::fabs(rep.entries[0].msPerBatch - 0.40f) < 1e-3f);
+			CHECK(std::fabs(rep.entries[0].launchesPerBatch - 2.0f) < 1e-4f);
+			CHECK(rep.entries[0].gridX == 160u && rep.entries[0].gridY == 90u && rep.entries[0].gridVariants == 2u);
+			CHECK(rep.entries[1].key == 0xBBBBull);
+			CHECK(rep.entries[2].kind == PK::CopyTexture);
+			CHECK(rep.entries[3].kind == PK::WmmaFallback);
+			CHECK(std::fabs(rep.timedMsPerBatch - 0.48f) < 1e-3f);
+			CHECK(std::fabs(rep.droppedPerBatch - 1.0f) < 1e-4f);
+			CHECK(std::fabs(rep.otherMsPerBatch) < 1e-4f);
+			CHECK(!win.EndBatch(3u, 0u).ready);
+			CHECK(std::string(VulkanPolicy::PassKindName(PK::ClearUav)) == "clear_uav");
+			CHECK(VulkanPolicy::ResolveNonWmmaPassBench(L"", true));
+			CHECK(!VulkanPolicy::ResolveNonWmmaPassBench(L"", false));
+			CHECK(VulkanPolicy::ResolveNonWmmaPassBench(L"1", false));
+			CHECK(!VulkanPolicy::ResolveNonWmmaPassBench(L"0", true));
+		}
 		// v17r31: CoopLayerBenchWindow captures output UAV dims and dispatch grid per layer
 		{
 			VulkanPolicy::CoopLayerBenchWindow win;

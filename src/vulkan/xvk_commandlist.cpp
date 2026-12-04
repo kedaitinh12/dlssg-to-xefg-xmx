@@ -24,6 +24,43 @@ VkExtent3D MipExtent(Resource* resource, uint32_t mip)
     const auto& desc = resource->desc();
     return {std::max<uint32_t>(1, uint32_t(desc.Width >> mip)), std::max<uint32_t>(1, desc.Height >> mip), 1};
 }
+// Diagnostic per-pass timing (PassTimestamps, xvk.h): brackets one recorded command with two ALL_COMMANDS timestamps.
+// kind values match VulkanPolicy::PassKind: 0 dispatch, 1 cooperative-matrix fallback, 2 copy buffer, 3 copy resource,
+// 4 copy texture, 5 UAV clear.
+class PassStampScope
+{
+public:
+    PassStampScope(Device& device, VkCommandBuffer buffer, uint64_t program, uint32_t kind, uint32_t gx = 0, uint32_t gy = 0, uint32_t gz = 0)
+        : vk_(device.vk()), buffer_(buffer), stamps_(device.passTimestamps())
+    {
+        if (!stamps_) return;
+        if (!stamps_->pool || !vk_.vkCmdWriteTimestamp2 || stamps_->used + 2u > stamps_->capacity ||
+            stamps_->used / 2u >= PassTimestamps::kMaxPairs) {
+            ++stamps_->dropped;
+            stamps_ = nullptr;
+            return;
+        }
+        const uint32_t pair = stamps_->used / 2u;
+        stamps_->program[pair] = program;
+        stamps_->kind[pair] = uint8_t(kind);
+        stamps_->gridX[pair] = uint16_t(gx > 0xFFFFu ? 0xFFFFu : gx);
+        stamps_->gridY[pair] = uint16_t(gy > 0xFFFFu ? 0xFFFFu : gy);
+        stamps_->gridZ[pair] = uint16_t(gz > 0xFFFFu ? 0xFFFFu : gz);
+        vk_.vkCmdWriteTimestamp2(buffer_, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, stamps_->pool, stamps_->firstQuery + stamps_->used);
+    }
+    ~PassStampScope()
+    {
+        if (!stamps_) return;
+        vk_.vkCmdWriteTimestamp2(buffer_, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, stamps_->pool, stamps_->firstQuery + stamps_->used + 1u);
+        stamps_->used += 2u;
+    }
+    PassStampScope(const PassStampScope&) = delete;
+    PassStampScope& operator=(const PassStampScope&) = delete;
+private:
+    const VkFns& vk_;
+    VkCommandBuffer buffer_;
+    PassTimestamps* stamps_;
+};
 } // namespace
 
 CommandList::~CommandList() = default;
@@ -161,6 +198,7 @@ void STDMETHODCALLTYPE CommandList::Dispatch(UINT x, UINT y, UINT z)
         return;
     }
     const auto& vk = device_->vk();
+    PassStampScope passStamp(*device_, buffer_, pso_->programKey(), pso_->tensorLayer() ? 1u : 0u, x, y, z);
     if (boundPipeline_ != pso_->pipeline()) {
         vk.vkCmdBindPipeline(buffer_, VK_PIPELINE_BIND_POINT_COMPUTE, pso_->pipeline());
         boundPipeline_ = pso_->pipeline();
@@ -339,6 +377,7 @@ void STDMETHODCALLTYPE CommandList::CopyBufferRegion(ID3D12Resource* dst, UINT64
     auto* s = Own<Resource>(src);
     if (!d->IsBuffer() || !s->IsBuffer()) { Fail("CopyBufferRegion on a texture"); return; }
     d->NoteWrite();
+    PassStampScope passStamp(*device_, buffer_, 0, 2u);
     VkBufferCopy region{srcOffset, dstOffset, bytes};
     device_->vk().vkCmdCopyBuffer(buffer_, s->buffer(), d->buffer(), 1, &region);
 }
@@ -350,6 +389,7 @@ void STDMETHODCALLTYPE CommandList::CopyResource(ID3D12Resource* dst, ID3D12Reso
     auto* s = Own<Resource>(src);
     const auto& vk = device_->vk();
     if (d->IsBuffer() != s->IsBuffer()) { Fail("CopyResource between a buffer and a texture"); return; }
+    PassStampScope passStamp(*device_, buffer_, 0, 3u);
     if (d->IsBuffer()) {
         d->NoteWrite();
         VkBufferCopy region{0, 0, std::min(d->size(), s->size())};
@@ -381,6 +421,7 @@ void STDMETHODCALLTYPE CommandList::CopyTextureRegion(const D3D12_TEXTURE_COPY_L
     auto* d = Own<Resource>(dst->pResource);
     auto* s = Own<Resource>(src->pResource);
     const auto& vk = device_->vk();
+    PassStampScope passStamp(*device_, buffer_, 0, 4u);
     if (dst->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX && src->Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT) {
         const auto& f = src->PlacedFootprint;
         const FormatInfo format = Format(f.Footprint.Format);
@@ -437,6 +478,7 @@ void CommandList::ClearUav(Resource* resource, D3D12_CPU_DESCRIPTOR_HANDLE cpu, 
 {
     const Descriptor& d = *At(cpu);
     const auto& vk = device_->vk();
+    PassStampScope passStamp(*device_, buffer_, 0, 5u);
     if (d.kind == DescriptorKind::UavBuffer) {
         if (resource) resource->NoteWrite();
         vk.vkCmdFillBuffer(buffer_, d.buffer.buffer, d.buffer.offset, d.buffer.range, fillValue);

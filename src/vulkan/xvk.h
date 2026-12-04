@@ -120,6 +120,26 @@ struct CoopMatrixLayerTimestamps
 };
 void SetCoopMatrixLayerTimestamps(ID3D12Device*, CoopMatrixLayerTimestamps* timestamps) noexcept;
 
+// Optional per-pass GPU timestamps of everything else XeFG records (diagnostic, XEFG_NON_WMMA_PASS_BENCH=1): every
+// regular Dispatch (cooperative-matrix launches excluded, a layer that falls back to its stock program included), copy and
+// UAV clear on an xvk command list is bracketed by two ALL_COMMANDS timestamps. program holds the first 16 hex digits of
+// the program's SHA-256 (0 for copies and clears), kind is VulkanPolicy::PassKind. Same ownership rules as above.
+struct PassTimestamps
+{
+    static constexpr uint32_t kMaxPairs = 1024;
+    VkQueryPool pool = VK_NULL_HANDLE;
+    uint32_t firstQuery = 0;
+    uint32_t capacity = 0; // queries, at most 2 * kMaxPairs
+    uint32_t used = 0;     // queries written, always even
+    uint32_t dropped = 0;
+    uint64_t program[kMaxPairs]{};
+    uint8_t kind[kMaxPairs]{};
+    uint16_t gridX[kMaxPairs]{};
+    uint16_t gridY[kMaxPairs]{};
+    uint16_t gridZ[kMaxPairs]{};
+};
+void SetPassTimestamps(ID3D12Device*, PassTimestamps* timestamps) noexcept;
+
 // What the device needs. The SPIR-V is version 1.6, so the device must run at Vulkan 1.3 or later.
 constexpr uint32_t kRequiredApiVersion = VK_API_VERSION_1_3;
 
