@@ -43,7 +43,7 @@ struct Status
 using LogFunction = void (*)(const char* stage, const std::string& fields);
 void SetLog(LogFunction log) noexcept;
 
-bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem::path& wmmaDir, std::string& reason) noexcept;
+bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem::path& wmmaDir, std::string& reason, bool rdna4NativeOptIn = false) noexcept;
 void Disable(const char* reason) noexcept;
 void SetEnabled(bool enabled) noexcept;
 bool Enabled() noexcept;

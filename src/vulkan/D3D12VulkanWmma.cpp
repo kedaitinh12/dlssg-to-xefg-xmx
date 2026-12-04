@@ -442,6 +442,10 @@ struct Bridge
 	ComPtr<ID3D12GraphicsCommandList> xvkList;
 	xefgd_handle_t xefgContext = nullptr;
 	ContextSettings contextSettings{};
+	uint32_t lastRenderW = 0;
+	uint32_t lastRenderH = 0;
+	uint32_t lastOutputW = 0;
+	uint32_t lastOutputH = 0;
 	std::atomic<bool> contextReady{ false };
 	ShutdownAdmission hookAdmission;
 	std::atomic<bool> initInFlight{ false };
@@ -1672,6 +1676,11 @@ bool RecordVulkanBatchLocked(PendingBatch& batch) noexcept
 	if (!prevBB || !prevD || !prevMV || !nextBB || !nextD || !nextMV)
 		return false;
 
+	gBridge.lastRenderW = nextMV->width ? nextMV->width : nextD->width;
+	gBridge.lastRenderH = nextMV->height ? nextMV->height : nextD->height;
+	gBridge.lastOutputW = batch.settings.width ? batch.settings.width : nextBB->width;
+	gBridge.lastOutputH = batch.settings.height ? batch.settings.height : nextBB->height;
+
 	SharedImport* outImports[kMaxFrames]{};
 	ID3D12Resource* xvkOutPtrs[kMaxFrames]{};
 	for (uint32_t i = 0; i < batch.frameCount; ++i)
@@ -1808,9 +1817,10 @@ bool RecordVulkanBatchLocked(PendingBatch& batch) noexcept
 					// Scope is XeFG::Execute only (excludes D3D12<->Vk input/output copies);
 					// amortized_per_gen_frame_ms divides batch time by gen_frames because optical flow is shared per batch.
 					Log::Info(
-						"wmma_gpu_bench \"scope\":\"xefg_execute_only\",\"stride\":{},\"batches\":{},\"gen_frames\":{},\"batch_avg_ms\":{:.3f},"
+						"wmma_gpu_bench \"scope\":\"xefg_execute_only\",\"render\":\"{}x{}\",\"output\":\"{}x{}\",\"stride\":{},\"batches\":{},\"gen_frames\":{},\"batch_avg_ms\":{:.3f},"
 						"\"batch_p50_ms\":{:.3f},\"batch_p95_ms\":{:.3f},\"batch_min_ms\":{:.3f},"
 						"\"batch_max_ms\":{:.3f},\"amortized_per_gen_frame_ms\":{:.3f}",
+						gBridge.lastRenderW, gBridge.lastRenderH, gBridge.lastOutputW, gBridge.lastOutputH,
 						VulkanPolicy::BatchStrideTag(sampleStride), rep.batches, rep.genFrames, rep.batchAvgMs, rep.batchP50Ms, rep.batchP95Ms,
 						rep.batchMinMs, rep.batchMaxMs, rep.perGenFrameAvgMs);
 					if (!gBridge.vramLoggedFirstWindow.exchange(true, std::memory_order_acq_rel))
@@ -1846,7 +1856,9 @@ bool RecordVulkanBatchLocked(PendingBatch& batch) noexcept
 			for (uint32_t pair = 0; pair < stamps.used / 2u; ++pair)
 			{
 				gBridge.layerBenchWindow.AddLaunch(stamps.layer[pair], VulkanPolicy::ComputeGpuTimestampMs(
-					ts[pair * 2u], ts[pair * 2u + 1u], gBridge.timestampValidBits, gBridge.timestampPeriodNs));
+					ts[pair * 2u], ts[pair * 2u + 1u], gBridge.timestampValidBits, gBridge.timestampPeriodNs),
+					stamps.outW[pair], stamps.outH[pair], stamps.outSlices[pair],
+					stamps.gridX[pair], stamps.gridY[pair], stamps.gridZ[pair]);
 			}
 			const auto rep = gBridge.layerBenchWindow.EndBatch(gBridge.layerBenchSlotFrames[vkSlot], stamps.dropped);
 			if (rep.ready)
@@ -1857,11 +1869,13 @@ bool RecordVulkanBatchLocked(PendingBatch& batch) noexcept
 					const auto& e = rep.entries[i];
 					const auto& info = xefg_cuda::kLayers[e.layer - 1u].info;
 					layers += std::format("{}{{\"kernel\":\"{}\",\"program\":\"{}\",\"ms_per_batch\":{:.3f},"
-						"\"launches_per_batch\":{:.2f},\"share_pct\":{:.1f}}}",
-						i ? "," : "", info.kernel, info.program, e.msPerBatch, e.launchesPerBatch, e.sharePercent);
+						"\"launches_per_batch\":{:.2f},\"share_pct\":{:.1f},\"out\":\"{}x{}x{}\",\"grid\":\"{}x{}x{}\"}}",
+						i ? "," : "", info.kernel, info.program, e.msPerBatch, e.launchesPerBatch, e.sharePercent,
+						e.outW, e.outH, e.outSlices, e.gridX, e.gridY, e.gridZ);
 				}
-				Log::Info("coopmat_layer_bench \"stride\":{},\"batches\":{},\"gen_frames\":{},\"timed_ms_per_batch\":{:.3f},"
+				Log::Info("coopmat_layer_bench \"render\":\"{}x{}\",\"output\":\"{}x{}\",\"stride\":{},\"batches\":{},\"gen_frames\":{},\"timed_ms_per_batch\":{:.3f},"
 					"\"dropped_per_batch\":{:.2f},\"layers\":[{}]",
+					gBridge.lastRenderW, gBridge.lastRenderH, gBridge.lastOutputW, gBridge.lastOutputH,
 					VulkanPolicy::BatchStrideTag(kind), rep.batches, rep.genFrames, rep.timedMsPerBatch, rep.droppedPerBatch,
 					layers);
 			}

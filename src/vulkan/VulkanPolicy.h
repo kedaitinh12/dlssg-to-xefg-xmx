@@ -1639,6 +1639,12 @@ namespace VulkanPolicy
 			float msPerBatch = 0.0f;    // mean over the window's batches
 			float launchesPerBatch = 0.0f;
 			float sharePercent = 0.0f;  // of the timed total
+			uint16_t outW = 0;          // last seen output UAV width
+			uint16_t outH = 0;          // last seen output UAV height
+			uint16_t outSlices = 0;     // last seen output UAV array slices
+			uint16_t gridX = 0;         // last seen dispatch grid X
+			uint16_t gridY = 0;         // last seen dispatch grid Y
+			uint16_t gridZ = 0;         // last seen dispatch grid Z
 		};
 
 		struct Report
@@ -1654,6 +1660,12 @@ namespace VulkanPolicy
 
 		std::array<double, kLayers> sumMs{};
 		std::array<uint32_t, kLayers> launches{};
+		std::array<uint16_t, kLayers> outW{};
+		std::array<uint16_t, kLayers> outH{};
+		std::array<uint16_t, kLayers> outSlices{};
+		std::array<uint16_t, kLayers> gridX{};
+		std::array<uint16_t, kLayers> gridY{};
+		std::array<uint16_t, kLayers> gridZ{};
 		uint64_t dropped = 0;
 		uint32_t batches = 0;
 		uint32_t lastGenFrames = 0;
@@ -1662,18 +1674,39 @@ namespace VulkanPolicy
 		{
 			sumMs.fill(0.0);
 			launches.fill(0u);
+			outW.fill(0u);
+			outH.fill(0u);
+			outSlices.fill(0u);
+			gridX.fill(0u);
+			gridY.fill(0u);
+			gridZ.fill(0u);
 			dropped = 0;
 			batches = 0;
 			lastGenFrames = 0;
 		}
 
 		// One timed launch of layer (1-based); out-of-range layers and invalid times are ignored
-		void AddLaunch(uint8_t layer, float ms) noexcept
+		void AddLaunch(uint8_t layer, float ms,
+			uint16_t w = 0u, uint16_t h = 0u, uint16_t slices = 0u,
+			uint16_t gx = 0u, uint16_t gy = 0u, uint16_t gz = 0u) noexcept
 		{
 			if (layer == 0u || layer > kLayers || !(ms >= 0.0f) || ms > 1000.0f)
 				return;
-			sumMs[layer - 1u] += static_cast<double>(ms);
-			++launches[layer - 1u];
+			const uint32_t idx = layer - 1u;
+			sumMs[idx] += static_cast<double>(ms);
+			++launches[idx];
+			if (w && h)
+			{
+				outW[idx] = w;
+				outH[idx] = h;
+				outSlices[idx] = slices;
+			}
+			if (gx && gy)
+			{
+				gridX[idx] = gx;
+				gridY[idx] = gy;
+				gridZ[idx] = gz;
+			}
 		}
 
 		// Closes a batch; reports once kReportBatches batches have been closed, then starts a new window
@@ -1705,6 +1738,12 @@ namespace VulkanPolicy
 				e.msPerBatch = static_cast<float>(sumMs[i] / batches);
 				e.launchesPerBatch = static_cast<float>(static_cast<double>(launches[i]) / batches);
 				e.sharePercent = total > 0.0 ? static_cast<float>(sumMs[i] * 100.0 / total) : 0.0f;
+				e.outW = outW[i];
+				e.outH = outH[i];
+				e.outSlices = outSlices[i];
+				e.gridX = gridX[i];
+				e.gridY = gridY[i];
+				e.gridZ = gridZ[i];
 			}
 			std::stable_sort(rep.entries.begin(), rep.entries.begin() + rep.entryCount,
 				[](const Entry& a, const Entry& b) noexcept { return a.msPerBatch > b.msPerBatch; });
@@ -2866,12 +2905,19 @@ namespace VulkanPolicy
 		bool envOff,
 		bool forceLinAlg,
 		bool waveMmaS8Native = true,
-		bool preferAmdExt = false) noexcept
+		bool preferAmdExt = false,
+		bool rdna4OptIn = false) noexcept
 	{
 		D3D12NativeWmmaCandidates out{};
 		if (envOff)
 			return out;
 		if (arch != AmdArch::Rdna3 && arch != AmdArch::Rdna4)
+			return out;
+
+		// On RDNA 4, the Vulkan coopmat bridge is verified faster in-game (~0.690 ms/batch for all 17 layers
+		// in NTE on RX 9070 XT, only ~0.084 ms bridge overhead), so native D3D12 WMMA stays opt-in
+		// (XEFG_D3D12_NATIVE_WMMA=1 / _LINALG=1 / _AMD_EXT=1) until native kernels match bridge speed.
+		if (arch == AmdArch::Rdna4 && !rdna4OptIn && !forceLinAlg && !preferAmdExt)
 			return out;
 
 		// AMD Adrenalin 26.20.12.04 exposes SM 6.10 (GroupWaveIndex / VariableGroupShared) on RX 7000 (RDNA 3)
@@ -2886,20 +2932,21 @@ namespace VulkanPolicy
 
 		if (arch == AmdArch::Rdna4)
 		{
-			if (preferAmdExt && !forceLinAlg)
+			// Temporarily prefer AmdDriverExt on RDNA 4 (no Agility SDK 1.621 needed) when opted in;
+			// set XEFG_D3D12_NATIVE_WMMA_LINALG=1 (forceLinAlg) to test SM 6.10 LinAlg Wave64 directly.
+			if (forceLinAlg)
 			{
-				if (canAmdExt) out.order[out.count++] = D3D12NativeWmmaBackend::AmdDriverExt;
 				if (canLinAlg) out.order[out.count++] = D3D12NativeWmmaBackend::Sm610LinAlg;
 			}
 			else
 			{
-				if (canLinAlg) out.order[out.count++] = D3D12NativeWmmaBackend::Sm610LinAlg;
 				if (canAmdExt) out.order[out.count++] = D3D12NativeWmmaBackend::AmdDriverExt;
+				if (canLinAlg) out.order[out.count++] = D3D12NativeWmmaBackend::Sm610LinAlg;
 			}
 			return out;
 		}
 
-		// RDNA 3: try AmdDriverExt (RDNA 3 layout) unless forceLinAlg explicitly requested LinAlg.
+		// RDNA 3: keep AmdDriverExt priority (pending RX 7000 bridge comparison) unless forceLinAlg requested.
 		if (forceLinAlg)
 		{
 			if (canLinAlg) out.order[out.count++] = D3D12NativeWmmaBackend::Sm610LinAlg;
@@ -2921,11 +2968,12 @@ namespace VulkanPolicy
 		bool envOff,
 		bool forceLinAlg,
 		bool waveMmaS8Native = true,
-		bool preferAmdExt = false) noexcept
+		bool preferAmdExt = false,
+		bool rdna4OptIn = false) noexcept
 	{
 		const auto candidates = OrderD3D12NativeWmmaBackends(
 			arch, amdExtEntryFound, hasAmdExtShaders, highestShaderModel,
-			waveSupported, hasLinAlgShaders, envOff, forceLinAlg, waveMmaS8Native, preferAmdExt);
+			waveSupported, hasLinAlgShaders, envOff, forceLinAlg, waveMmaS8Native, preferAmdExt, rdna4OptIn);
 		return candidates.count > 0 ? candidates.order[0] : D3D12NativeWmmaBackend::None;
 	}
 

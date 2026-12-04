@@ -111,6 +111,12 @@ struct CoopMatrixLayerTimestamps
     uint32_t used = 0;     // queries written, always even
     uint32_t dropped = 0;
     uint8_t layer[kMaxPairs]{};
+    uint16_t outW[kMaxPairs]{};
+    uint16_t outH[kMaxPairs]{};
+    uint16_t outSlices[kMaxPairs]{};
+    uint16_t gridX[kMaxPairs]{};
+    uint16_t gridY[kMaxPairs]{};
+    uint16_t gridZ[kMaxPairs]{};
 };
 void SetCoopMatrixLayerTimestamps(ID3D12Device*, CoopMatrixLayerTimestamps* timestamps) noexcept;
 

@@ -1423,7 +1423,7 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 			}
 
 			std::string wmmaReason;
-			if (xefg_wmma::Install(device, XeFG::Module(), MfgKernels::ProgramsDirectory() / L"wmma", wmmaReason))
+			if (xefg_wmma::Install(device, XeFG::Module(), MfgKernels::ProgramsDirectory() / L"wmma", wmmaReason, Plugin::options.d3d12NativeWmma.load(std::memory_order_relaxed)))
 			{
 				xefg_wmma::SetEnabled(false);
 				const auto st = xefg_wmma::Snapshot();
@@ -2877,8 +2877,11 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		context->loggedFirstExecute = true;
 		const char* cmdTypeName = (execCmdType == D3D12_COMMAND_LIST_TYPE_DIRECT) ? "DIRECT"
 			: (execCmdType == D3D12_COMMAND_LIST_TYPE_COMPUTE ? "COMPUTE" : "OTHER");
-		Log::Info("First XeFG::Execute: model={} (active={}), cmdList={} ({}), unwrapped={}, canWriteDirect={}, frameCount={}, initMaxFrames={}, outputFlags={:#x}",
-			settings.model, context->activeModel, cmdTypeName, static_cast<int>(execCmdType),
+		const auto& curF = context->frames[context->current];
+		const auto mvDesc = curF.mvecs ? curF.mvecs->GetDesc() : (curF.depth ? curF.depth->GetDesc() : D3D12_RESOURCE_DESC{});
+		Log::Info("First XeFG::Execute: model={} (active={}), render={}x{}, output={}x{}, cmdList={} ({}), unwrapped={}, canWriteDirect={}, frameCount={}, initMaxFrames={}, outputFlags={:#x}",
+			settings.model, context->activeModel, static_cast<uint32_t>(mvDesc.Width), static_cast<uint32_t>(mvDesc.Height),
+			settings.width, settings.height, cmdTypeName, static_cast<int>(execCmdType),
 			unwrappedCmdList != nullptr, canWriteDirect, frameCount, context->maxInterpolatedFrames,
 			static_cast<uint32_t>(outputDesc.Flags));
 	}

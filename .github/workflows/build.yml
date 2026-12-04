@@ -170,6 +170,27 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "D3D12 WMMA shader validation failed" }
           "built=true" >> $env:GITHUB_OUTPUT
 
+      # Opt-in test payload for RDNA 4: the 17 AMD driver-extension layers + self-test into wmma\amd_ext (cs_6_6).
+      # Only used when "D3D12 Native WMMA (Test)" / XEFG_D3D12_NATIVE_WMMA=1 is on. amd_ext_rdna3 is not shipped: RDNA 3
+      # would pick it up by default and it has not been verified on RX 7000 hardware yet.
+      - name: Build D3D12 native WMMA test payload (AMD ext RDNA 4, opt-in)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $dxc = (Get-Command dxc.exe -ErrorAction SilentlyContinue).Source
+          if (-not $dxc) {
+            $dxc = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter dxc.exe -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match "\\x64\\dxc\.exe$" } | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $dxc) { throw "dxc.exe not found" }
+          ./tools/GenerateXeFgNativeWmma17.ps1 -Output bin\Release\xefg_mfg_programs\wmma -DxcPath $dxc -Backend amd_ext_rdna4
+          $n = (Get-ChildItem bin\Release\xefg_mfg_programs\wmma\amd_ext\*.dxil).Count
+          Write-Host "amd_ext payload: $n .dxil"
+          if ($n -lt 18) {
+            Remove-Item bin\Release\xefg_mfg_programs\wmma\amd_ext -Recurse -Force
+            throw "incomplete amd_ext payload ($n files) removed"
+          }
+
       # The extractor fails when the program set of the asi doesn't check out against the hashes the asi lists itself, the
       # inspector when the asi isn't one this dll can use.
       - name: Vulkan models
