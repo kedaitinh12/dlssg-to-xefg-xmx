@@ -2876,9 +2876,10 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		if (xefg_wmma::NativeWmmaActive())
 		{
 			const auto backend = static_cast<VulkanPolicy::D3D12NativeWmmaBackend>(xefg_wmma::NativeWmmaBackend());
+			const bool degraded = xefg_wmma::NativeWmmaDegraded();
 			currentExecRouteReason = (backend == VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt)
-				? "d3d12_wmma_amd_ext"
-				: "d3d12_wmma_linalg";
+				? (degraded ? "d3d12_wmma_amd_ext_degraded" : "d3d12_wmma_amd_ext")
+				: (degraded ? "d3d12_wmma_linalg_degraded" : "d3d12_wmma_linalg");
 		}
 		else
 		{
@@ -3376,7 +3377,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 				{
 				case ActiveExecRoute::VulkanWmma: return "Vulkan hardware WMMA";
 				case ActiveExecRoute::D3D12WmmaFallback: return "D3D12 DXIL fallback";
-				case ActiveExecRoute::D3D12Dot4: return xefg_wmma::NativeWmmaActive() ? "AMD D3D12 native WMMA" : (xefg_wmma::IsRdna2() ? "RDNA 2 D3D12 dot4" : "AMD D3D12 dot4");
+				case ActiveExecRoute::D3D12Dot4: return xefg_wmma::NativeWmmaActive() ? (xefg_wmma::NativeWmmaDegraded() ? "AMD D3D12 native WMMA (degraded)" : "AMD D3D12 native WMMA") : (xefg_wmma::IsRdna2() ? "RDNA 2 D3D12 dot4" : "AMD D3D12 dot4");
 				case ActiveExecRoute::D3D12Dxil: return "D3D12 DXIL";
 				case ActiveExecRoute::Cuda: return "CUDA tensor cores";
 				default: return "none";

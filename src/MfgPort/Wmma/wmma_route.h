@@ -26,6 +26,9 @@ struct Status
     bool preferD3D12Dot4{false};
     bool nativeWmmaActive{false};
     uint8_t nativeWmmaBackend{0}; // VulkanPolicy::D3D12NativeWmmaBackend
+    uint8_t amdExtLayout{0};      // xefg_wmma::AmdExtWmmaLayout
+    bool nativeDegraded{false};
+    uint64_t nativePsoFailures{0};
     uint32_t waveMmaTier{};
     uint32_t layers{};
     uint32_t overrideLayers{};
@@ -51,6 +54,8 @@ bool IsRdna3Igpu() noexcept;
 bool PrefersD3D12Dot4() noexcept;
 bool NativeWmmaActive() noexcept;
 uint8_t NativeWmmaBackend() noexcept;
+bool NativeWmmaDegraded() noexcept;
+uint64_t NativeWmmaPsoFailures() noexcept;
 bool UsesD3D12Dot4Override() noexcept;
 bool Dot4SplitActive() noexcept;
 bool Dot4Wave64Active() noexcept;

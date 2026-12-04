@@ -9,6 +9,7 @@
 #include <wrl/client.h>
 #include <array>
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <cwchar>
 #include <fstream>
@@ -41,6 +42,7 @@ std::atomic<bool> gIsRdna3Igpu{false};
 std::atomic<bool> gPreferD3D12Dot4{false};
 std::atomic<bool> gNativeWmmaActive{false};
 std::atomic<uint8_t> gNativeWmmaBackend{0};
+std::atomic<uint8_t> gAmdExtLayout{0};
 std::atomic<bool> gUseD3D12Dot4{false};
 std::atomic<bool> gDot4Split{false};
 std::atomic<bool> gDot4Wave64{false};
@@ -480,49 +482,33 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
 
         bool nativeWmmaActive = false;
         auto activeNativeBackend = VulkanPolicy::D3D12NativeWmmaBackend::None;
+        auto activeAmdExtLayout = AmdExtWmmaLayout::None;
         if (nativeProbe.selectedBackend != VulkanPolicy::D3D12NativeWmmaBackend::None)
         {
-            bool backendReady = true;
-            if (nativeProbe.selectedBackend == VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt)
+            const std::filesystem::path nativeDir =
+                (nativeProbe.selectedBackend == VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt)
+                    ? (wmmaDir / L"amd_ext")
+                    : (wmmaDir / L"linalg");
+            for (size_t i = 0; i < std::size(xefg_cuda::kLayers); ++i)
             {
-                HRESULT amdExtHr = E_FAIL;
-                ComPtr<IUnknown> amdExtKeepAlive;
-                backendReady = EnableAmdShaderIntrinsics(device, amdExtKeepAlive.GetAddressOf(), amdExtHr);
-                if (backendReady && amdExtKeepAlive)
-                    (void)device->SetPrivateDataInterface(kAmdExtIntrinsicsKeepAlive, amdExtKeepAlive.Get());
-                Log("d3d12_amd_ext_init",
-                    std::string("\"enabled\":") + (backendReady ? "true" : "false") +
-                    ",\"hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(amdExtHr)) + "\"");
+                const auto& l = xefg_cuda::kLayers[i];
+                auto blob = LoadDxbcFile(nativeDir / (std::string(l.info.program) + ".dxil"));
+                if (blob.empty())
+                    blob = LoadDxbcFile(nativeDir / (std::string(l.info.kernel) + ".dxil"));
+                if (blob.empty())
+                    blob = LoadDxbcFile(nativeDir / (std::string(l.info.program) + ".dxbc"));
+                if (blob.empty())
+                    blob = LoadDxbcFile(nativeDir / (std::string(l.info.kernel) + ".dxbc"));
+                if (!blob.empty())
+                {
+                    gOverrideBlobs[i] = std::move(blob);
+                    ++loadedOverrides;
+                }
             }
-            if (backendReady)
+
+            if (loadedOverrides != std::size(xefg_cuda::kLayers))
             {
-                const std::filesystem::path nativeDir =
-                    (nativeProbe.selectedBackend == VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt)
-                        ? (wmmaDir / L"amd_ext")
-                        : (wmmaDir / L"linalg");
-                for (size_t i = 0; i < std::size(xefg_cuda::kLayers); ++i)
-                {
-                    const auto& l = xefg_cuda::kLayers[i];
-                    auto blob = LoadDxbcFile(nativeDir / (std::string(l.info.program) + ".dxil"));
-                    if (blob.empty())
-                        blob = LoadDxbcFile(nativeDir / (std::string(l.info.kernel) + ".dxil"));
-                    if (blob.empty())
-                        blob = LoadDxbcFile(nativeDir / (std::string(l.info.program) + ".dxbc"));
-                    if (blob.empty())
-                        blob = LoadDxbcFile(nativeDir / (std::string(l.info.kernel) + ".dxbc"));
-                    if (!blob.empty())
-                    {
-                        gOverrideBlobs[i] = std::move(blob);
-                        ++loadedOverrides;
-                    }
-                }
-                if (loadedOverrides == std::size(xefg_cuda::kLayers))
-                {
-                    useD3D12Dot4 = true;
-                    nativeWmmaActive = true;
-                    activeNativeBackend = nativeProbe.selectedBackend;
-                }
-                else if (loadedOverrides > 0)
+                if (loadedOverrides > 0)
                 {
                     // Require a complete 17/17 override set so partial Phase 0 test blobs never
                     // bypass the Vulkan WMMA bridge with unaccelerated stock layers.
@@ -533,6 +519,102 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
                         "\",\"loaded\":" + std::to_string(loadedOverrides) +
                         ",\"required\":" + std::to_string(std::size(xefg_cuda::kLayers)) +
                         ",\"action\":\"rejected_incomplete_set\"");
+                    loadedOverrides = 0;
+                }
+            }
+            else
+            {
+                bool backendReady = true;
+                if (nativeProbe.selectedBackend == VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt)
+                {
+                    // CRITICAL ORDER: Enable() MUST run BEFORE creating the self-test PSO so amdxc64.dll
+                    // lowers the magic atomic intrinsics during CreateComputePipelineState.
+                    HRESULT amdExtHr = E_FAIL;
+                    ComPtr<IUnknown> amdExtKeepAlive;
+                    backendReady = EnableAmdShaderIntrinsics(device, amdExtKeepAlive.GetAddressOf(), amdExtHr);
+                    if (backendReady && amdExtKeepAlive)
+                        (void)device->SetPrivateDataInterface(kAmdExtIntrinsicsKeepAlive, amdExtKeepAlive.Get());
+                    Log("d3d12_amd_ext_init",
+                        std::string("\"enabled\":") + (backendReady ? "true" : "false") +
+                        ",\"hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(amdExtHr)) + "\"");
+
+                    if (backendReady)
+                    {
+                        const bool skipSelfTest = IsEnvOff(L"DLSSG_TO_XEFG_WMMA_SELFTEST") || IsEnvOff(L"XEFG_WMMA_SELFTEST");
+                        wchar_t layoutEnv[32]{};
+                        DWORD layoutLen = GetEnvironmentVariableW(L"DLSSG_TO_XEFG_WMMA_LAYOUT", layoutEnv, 32);
+                        if (!layoutLen || layoutLen >= 32)
+                            layoutLen = GetEnvironmentVariableW(L"XEFG_WMMA_LAYOUT", layoutEnv, 32);
+                        const bool forceRdna4Layout = layoutLen > 0 && layoutLen < 32 &&
+                            (_wcsicmp(layoutEnv, L"rdna4") == 0 || _wcsicmp(layoutEnv, L"4") == 0);
+                        if (layoutLen > 0 && layoutLen < 32 && !forceRdna4Layout)
+                        {
+                            Log("d3d12_amd_ext_selftest",
+                                "\"status\":\"layout_env_unsupported\",\"action\":\"running_selftest\"");
+                        }
+
+                        if (skipSelfTest || forceRdna4Layout)
+                        {
+                            activeAmdExtLayout = AmdExtWmmaLayout::Rdna4;
+                            Log("d3d12_amd_ext_selftest",
+                                std::string("\"status\":\"skipped_env\",\"assumed_layout\":\"rdna4\",\"forced\":") +
+                                (forceRdna4Layout ? "true" : "false"));
+                        }
+                        else
+                        {
+                            auto stBlob = LoadDxbcFile(nativeDir / L"xefg_amd_ext_selftest.dxil");
+                            if (stBlob.empty())
+                                stBlob = LoadDxbcFile(nativeDir / L"xefg_amd_ext_selftest.dxbc");
+                            if (stBlob.empty())
+                            {
+                                backendReady = false;
+                                Log("d3d12_amd_ext_selftest",
+                                    "\"status\":\"failed\",\"reason\":\"selftest_shader_missing\",\"fallback\":\"vulkan_bridge\"");
+                            }
+                            else
+                            {
+#if defined(_WIN32)
+                                const auto stRes = RunAmdExtWmmaSelfTest(device, stBlob.data(), stBlob.size(), 2000u);
+                                char msBuf[32]{};
+                                std::snprintf(msBuf, sizeof(msBuf), "%.1f", stRes.elapsedMs);
+                                const bool verifiedRdna4 = (stRes.detectedLayout == AmdExtWmmaLayout::Rdna4);
+                                Log("d3d12_amd_ext_selftest",
+                                    std::string("\"status\":\"") + (verifiedRdna4 ? "verified" : "rejected") +
+                                    "\",\"layout\":\"" + AmdExtWmmaLayoutName(stRes.detectedLayout) +
+                                    "\",\"rdna4_matches\":" + std::to_string(stRes.rdna4Matches) +
+                                    ",\"rdna3_matches\":" + std::to_string(stRes.rdna3Matches) +
+                                    ",\"best\":" + std::to_string(stRes.bestMatches) +
+                                    ",\"elapsed_ms\":" + msBuf +
+                                    ",\"hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(stRes.hr)) +
+                                    "\",\"timed_out\":" + (stRes.timedOut ? "true" : "false") +
+                                    ",\"device_removed\":" + (stRes.deviceRemoved ? "true" : "false") +
+                                    ",\"stage\":\"" + stRes.failStage + "\"");
+                                if (verifiedRdna4)
+                                {
+                                    activeAmdExtLayout = AmdExtWmmaLayout::Rdna4;
+                                }
+                                else
+                                {
+                                    backendReady = false;
+                                }
+#else
+                                backendReady = false;
+#endif
+                            }
+                        }
+                    }
+                }
+
+                if (backendReady)
+                {
+                    useD3D12Dot4 = true;
+                    nativeWmmaActive = true;
+                    activeNativeBackend = nativeProbe.selectedBackend;
+                }
+                else
+                {
+                    for (auto& b : gOverrideBlobs)
+                        b.clear();
                     loadedOverrides = 0;
                 }
             }
@@ -623,6 +705,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         gPreferD3D12Dot4.store(preferD3D12Dot4, std::memory_order_release);
         gNativeWmmaActive.store(nativeWmmaActive, std::memory_order_release);
         gNativeWmmaBackend.store(static_cast<uint8_t>(activeNativeBackend), std::memory_order_release);
+        gAmdExtLayout.store(static_cast<uint8_t>(activeAmdExtLayout), std::memory_order_release);
         gUseD3D12Dot4.store(useD3D12Dot4, std::memory_order_release);
         gDot4Split.store(dot4Split, std::memory_order_release);
         gDot4Wave64.store(dot4Wave64, std::memory_order_release);
@@ -720,6 +803,16 @@ bool NativeWmmaActive() noexcept
 uint8_t NativeWmmaBackend() noexcept
 {
     return gNativeWmmaBackend.load(std::memory_order_acquire);
+}
+
+bool NativeWmmaDegraded() noexcept
+{
+    return gState.load(std::memory_order_acquire) == State::Active && gNativeDegraded.load(std::memory_order_acquire);
+}
+
+uint64_t NativeWmmaPsoFailures() noexcept
+{
+    return gNativePsoFailures.load(std::memory_order_relaxed);
 }
 
 bool UsesD3D12Dot4Override() noexcept
@@ -928,6 +1021,9 @@ Status Snapshot() noexcept
     s.preferD3D12Dot4 = gPreferD3D12Dot4.load(std::memory_order_acquire);
     s.nativeWmmaActive = gNativeWmmaActive.load(std::memory_order_acquire);
     s.nativeWmmaBackend = gNativeWmmaBackend.load(std::memory_order_acquire);
+    s.amdExtLayout = gAmdExtLayout.load(std::memory_order_acquire);
+    s.nativeDegraded = gNativeDegraded.load(std::memory_order_acquire);
+    s.nativePsoFailures = gNativePsoFailures.load(std::memory_order_relaxed);
     s.waveMmaTier = gWaveMmaTier;
     s.layers = static_cast<uint32_t>(std::size(xefg_cuda::kLayers));
     s.overrideLayers = gOverrideLayers.load(std::memory_order_relaxed);
