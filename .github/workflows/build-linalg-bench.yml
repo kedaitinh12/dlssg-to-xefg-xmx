@@ -7,6 +7,7 @@ on:
       - '.github/workflows/build-linalg-bench.yml'
       - 'src/MfgPort/Wmma/xefg_wmma_layers.hlsl'
       - 'src/MfgPort/Wmma/xefg_linalg_phase0.hlsl'
+      - 'src/MfgPort/Wmma/xefg_amd_ext_phase0.hlsl'
   workflow_dispatch:
     inputs:
       agility_version:
@@ -124,7 +125,7 @@ jobs:
           Copy-Item (Join-Path $env:AGILITY_SDK_DIR "build\native\bin\x64\d3d12SDKLayers.dll") "$dist\D3D12\" -Force
 
           $phase0Count = (Get-ChildItem "$dist\shaders\phase0\*.dxil" -ErrorAction SilentlyContinue).Count
-          Write-Host "Phase 0 DXIL staged: $phase0Count/6"
+          Write-Host "Phase 0 DXIL staged: $phase0Count/10"
           if (Test-Path "$dist\shaders\phase0\dxc_phase0.log") { Get-Content "$dist\shaders\phase0\dxc_phase0.log" }
           $linalgCount = (Get-ChildItem "$dist\shaders\linalg\*.dxil").Count
           $dot4Count   = (Get-ChildItem "$dist\shaders\dot4\*.dxil").Count

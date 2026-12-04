@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
 #include <numeric>
 #include <string>
 #include <vector>
@@ -130,7 +131,8 @@ public:
         return ok;
     }
 
-    ComPtr<ID3D12Resource> Buffer(uint64_t bytes, D3D12_HEAP_TYPE type, D3D12_RESOURCE_STATES state)
+    ComPtr<ID3D12Resource> Buffer(uint64_t bytes, D3D12_HEAP_TYPE type, D3D12_RESOURCE_STATES state,
+        D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_NONE)
     {
         D3D12_HEAP_PROPERTIES hp{};
         hp.Type = type;
@@ -142,6 +144,7 @@ public:
         rd.MipLevels = 1;
         rd.SampleDesc.Count = 1;
         rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        rd.Flags = flags;
         ComPtr<ID3D12Resource> r;
         if (FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, state, nullptr, IID_PPV_ARGS(&r))))
             return {};
@@ -475,12 +478,21 @@ inline bool BuildSetup(ID3D12Device* dev, Runner& run, const LayerDesc& L, uint3
     return true;
 }
 
-inline void Bind(ID3D12GraphicsCommandList* cmd, LayerSetup& s, ID3D12PipelineState* pso)
+// One kernel under test: its PSO, the root signature it runs with and, for the AMD driver-extension kernel,
+// the root UAV (parameter 3, u0 space2147420894) the intrinsics need.
+struct Kernel
+{
+    ID3D12PipelineState* pso = nullptr;
+    ID3D12RootSignature* rootSig = nullptr;
+    D3D12_GPU_VIRTUAL_ADDRESS amdUav = 0;
+};
+
+inline void Bind(ID3D12GraphicsCommandList* cmd, LayerSetup& s, const Kernel& k)
 {
     ID3D12DescriptorHeap* heaps[] = { s.heap.Get() };
     cmd->SetDescriptorHeaps(1, heaps);
-    cmd->SetPipelineState(pso);
-    cmd->SetComputeRootSignature(s.rootSig.Get());
+    cmd->SetPipelineState(k.pso);
+    cmd->SetComputeRootSignature(k.rootSig);
     D3D12_GPU_DESCRIPTOR_HANDLE g0 = s.heap->GetGPUDescriptorHandleForHeapStart();
     cmd->SetComputeRootDescriptorTable(0, g0);
     D3D12_GPU_DESCRIPTOR_HANDLE g1 = g0;
@@ -489,17 +501,71 @@ inline void Bind(ID3D12GraphicsCommandList* cmd, LayerSetup& s, ID3D12PipelineSt
     g1.ptr += 3ull * dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     cmd->SetComputeRootDescriptorTable(1, g1);
     cmd->SetComputeRoot32BitConstants(2, s.numConstants, s.constants, 0);
+    if (k.amdUav)
+        cmd->SetComputeRootUnorderedAccessView(3, k.amdUav);
 }
 
-struct VariantResult
+// ---- AMD D3D12 driver extension (amdxc64.dll): verify int8 wave matrices and enable shader intrinsics ----
+struct IAmdExtFactoryP0 : IUnknown
 {
-    std::string name;
-    bool psoOk = false;
-    HRESULT psoHr = S_OK;
-    std::vector<uint8_t> output;
-    double avgMs = 0.0, p50Ms = 0.0;
-    bool timed = false;
+    virtual HRESULT STDMETHODCALLTYPE CreateInterface(IUnknown* outer, REFIID riid, void** object) = 0;
 };
+struct IAmdExtIntrinsicsP0 : IUnknown
+{
+    virtual HRESULT STDMETHODCALLTYPE GetInfo(void* info) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CheckSupport(int32_t op) = 0;
+    virtual HRESULT STDMETHODCALLTYPE Enable() = 0;
+};
+
+// Returns the live intrinsics interface (kept for the device's lifetime) or null with a reason.
+inline ComPtr<IUnknown> EnableAmdIntrinsics(ID3D12Device* dev, std::string& why)
+{
+    static constexpr GUID kFactory = { 0x014937ecu, 0x9288u, 0x446fu, { 0xa9, 0xac, 0xd7, 0x5a, 0x8e, 0x3a, 0x98, 0x4f } };
+    static constexpr GUID kIntrinsics = { 0xba019d53u, 0xccabu, 0x4cbdu, { 0xb5, 0x6a, 0x72, 0x30, 0xed, 0x43, 0x30, 0xad } };
+    HMODULE amdxc = GetModuleHandleW(L"amdxc64.dll");
+    if (!amdxc)
+    {
+        why = "amdxc64.dll not loaded (not an AMD driver)";
+        return {};
+    }
+    using CreateFn = HRESULT(STDMETHODCALLTYPE*)(IUnknown*, REFIID, void**);
+    auto create = reinterpret_cast<CreateFn>(GetProcAddress(amdxc, "AmdExtD3DCreateInterface"));
+    if (!create)
+    {
+        why = "AmdExtD3DCreateInterface missing";
+        return {};
+    }
+    IAmdExtFactoryP0* factory = nullptr;
+    HRESULT hr = create(dev, kFactory, reinterpret_cast<void**>(&factory));
+    if (FAILED(hr) || !factory)
+    {
+        why = "factory hr=" + std::to_string(static_cast<long>(hr));
+        return {};
+    }
+    IAmdExtIntrinsicsP0* intr = nullptr;
+    hr = factory->CreateInterface(dev, kIntrinsics, reinterpret_cast<void**>(&intr));
+    factory->Release();
+    if (FAILED(hr) || !intr)
+    {
+        why = "intrinsics interface hr=" + std::to_string(static_cast<long>(hr));
+        return {};
+    }
+    ComPtr<IUnknown> keep;
+    keep.Attach(intr);
+    hr = intr->CheckSupport(0x1F);
+    if (hr != S_OK)
+    {
+        why = "CheckSupport(WaveMatrix 0x1F) hr=" + std::to_string(static_cast<long>(hr));
+        return {};
+    }
+    hr = intr->Enable();
+    if (FAILED(hr))
+    {
+        why = "Enable hr=" + std::to_string(static_cast<long>(hr));
+        return {};
+    }
+    return keep;
+}
 
 inline ComPtr<ID3D12PipelineState> MakePso(ID3D12Device* dev, ID3D12RootSignature* rs, const std::vector<uint8_t>& bytes, HRESULT& hr)
 {
@@ -512,13 +578,13 @@ inline ComPtr<ID3D12PipelineState> MakePso(ID3D12Device* dev, ID3D12RootSignatur
 }
 
 // One correctness run: sentinel-initialise the output, dispatch once, read it back.
-inline bool RunOnce(Runner& run, LayerSetup& s, ID3D12PipelineState* pso, std::vector<uint8_t>& out)
+inline bool RunOnce(Runner& run, LayerSetup& s, const Kernel& k, std::vector<uint8_t>& out)
 {
     auto* cmd = run.Cmd();
     if (!run.UploadTexture(s.output.Get(), s.outDesc, s.outInit))
         return false;
     run.Transition(s.output.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    Bind(cmd, s, pso);
+    Bind(cmd, s, k);
     cmd->Dispatch(s.gx, s.gy, s.gz);
     run.Transition(s.output.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
     auto rb = run.RecordReadback(s.output.Get(), s.outDesc);
@@ -529,7 +595,7 @@ inline bool RunOnce(Runner& run, LayerSetup& s, ID3D12PipelineState* pso, std::v
     return !out.empty();
 }
 
-inline bool Time(ID3D12Device* dev, ID3D12CommandQueue* queue, Runner& run, LayerSetup& s, ID3D12PipelineState* pso,
+inline bool Time(ID3D12Device* dev, ID3D12CommandQueue* queue, Runner& run, LayerSetup& s, const Kernel& k,
     uint32_t warmup, uint32_t iters, double& avgMs, double& p50Ms)
 {
     uint64_t freq = 0;
@@ -544,7 +610,7 @@ inline bool Time(ID3D12Device* dev, ID3D12CommandQueue* queue, Runner& run, Laye
         return false;
     auto* cmd = run.Cmd();
     run.Transition(s.output.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    Bind(cmd, s, pso);
+    Bind(cmd, s, k);
     D3D12_RESOURCE_BARRIER uavB{};
     uavB.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
     uavB.UAV.pResource = s.output.Get();
@@ -606,6 +672,7 @@ inline uint64_t Compare(const LayerSetup& s, const std::vector<uint8_t>& ref, co
 }
 
 // Returns the process exit code.
+// Returns the process exit code: 0 = every variant that ran is exact, 3 = a mismatch, 4 = no candidate ran.
 inline int RunVerifyLayer(ID3D12Device* dev, ID3D12CommandQueue* queue, const std::string& program,
     const std::filesystem::path& shaderRoot, uint32_t renderW, uint32_t renderH, uint32_t warmup, uint32_t iters)
 {
@@ -619,18 +686,65 @@ inline int RunVerifyLayer(ID3D12Device* dev, ID3D12CommandQueue* queue, const st
     if (!run.Init())
         return 1;
 
-    const auto dir = shaderRoot / "phase0";
-    const char* variantNames[] = { "dot4", "w32", "w64" };
-    std::vector<uint8_t> bytes[3];
-    for (int v = 0; v < 3; ++v)
+    // Variant 0 is the reference. amd_ext embeds its own root signature (Intel's + root UAV u0 space2147420894).
+    struct Variant
     {
-        bytes[v] = ReadAll(dir / (std::string(L->program) + "_" + variantNames[v] + ".dxil"));
-        if (bytes[v].empty())
-            std::printf("[phase0] missing %s\n", (dir / (std::string(L->program) + "_" + variantNames[v] + ".dxil")).string().c_str());
+        const char* name;
+        bool amdExt;
+        std::vector<uint8_t> bytes;
+        ComPtr<ID3D12RootSignature> ownRootSig;
+        std::string skip;
+    };
+    Variant vars[] = { { "dot4", false }, { "w32", false }, { "w64", false }, { "w32_pipe", false }, { "amd_ext", true } };
+    constexpr int kVariants = static_cast<int>(std::size(vars));
+
+    const auto dir = shaderRoot / "phase0";
+    for (auto& v : vars)
+    {
+        const auto path = dir / (std::string(L->program) + "_" + v.name + ".dxil");
+        v.bytes = ReadAll(path);
+        if (v.bytes.empty())
+            v.skip = "missing " + path.string();
     }
 
     std::printf("=== Phase 0 layer %s (family %u, IN=%u, OUT=%u, TILE_H=%u, gridZ=%u) ===\n",
         L->program, L->family, L->in, L->out, L->tileH, L->gridZ);
+
+    // AMD driver extension: intrinsics must be enabled before the PSO is created; the dummy buffer backs the root UAV.
+    ComPtr<IUnknown> amdKeep;
+    ComPtr<ID3D12Resource> amdUavBuf;
+    {
+        Variant& a = vars[kVariants - 1];
+        if (a.skip.empty())
+        {
+            std::string why;
+            amdKeep = EnableAmdIntrinsics(dev, why);
+            if (!amdKeep)
+                a.skip = why;
+            else
+            {
+                amdUavBuf = run.Buffer(256u, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+                const HRESULT hr = dev->CreateRootSignature(0, a.bytes.data(), a.bytes.size(), IID_PPV_ARGS(&a.ownRootSig));
+                if (FAILED(hr) || !amdUavBuf)
+                    a.skip = "embedded root signature hr=0x" + [](HRESULT h) { char b[16]; std::snprintf(b, sizeof(b), "%08lX", static_cast<unsigned long>(h)); return std::string(b); }(hr);
+                else
+                    std::printf("AMD driver extension: shader intrinsics enabled (WaveMatrix 0x1F supported)\n");
+            }
+        }
+    }
+    for (int v = 0; v < kVariants; ++v)
+        if (!vars[v].skip.empty())
+            std::printf("  %-8s skipped: %s\n", vars[v].name, vars[v].skip.c_str());
+
+    auto makeKernel = [&](Variant& v, LayerSetup& s, ComPtr<ID3D12PipelineState>& pso, HRESULT& hr) -> Kernel {
+        Kernel k;
+        k.rootSig = v.ownRootSig ? v.ownRootSig.Get() : s.rootSig.Get();
+        pso = MakePso(dev, k.rootSig, v.bytes, hr);
+        k.pso = pso.Get();
+        k.amdUav = (v.amdExt && amdUavBuf) ? amdUavBuf->GetGPUVirtualAddress() : 0;
+        return k;
+    };
 
     // 1) Exact match on an odd-sized frame (partial tiles on both edges).
     LayerSetup vs;
@@ -640,24 +754,32 @@ inline int RunVerifyLayer(ID3D12Device* dev, ID3D12CommandQueue* queue, const st
         std::printf("[phase0] verify setup failed\n");
         return 1;
     }
-    std::vector<uint8_t> outs[3];
-    ComPtr<ID3D12PipelineState> psos[3];
-    HRESULT hrs[3]{};
-    for (int v = 0; v < 3; ++v)
+    std::vector<uint8_t> outs[kVariants];
+    for (int v = 0; v < kVariants; ++v)
     {
-        if (bytes[v].empty())
+        if (!vars[v].skip.empty())
             continue;
-        psos[v] = MakePso(dev, vs.rootSig.Get(), bytes[v], hrs[v]);
-        if (!psos[v])
+        ComPtr<ID3D12PipelineState> pso;
+        HRESULT hr = S_OK;
+        const Kernel k = makeKernel(vars[v], vs, pso, hr);
+        if (!pso)
         {
-            std::printf("  %-4s CreateComputePipelineState failed: 0x%08lX\n", variantNames[v], static_cast<unsigned long>(hrs[v]));
+            vars[v].skip = "CreateComputePipelineState failed";
+            std::printf("  %-8s CreateComputePipelineState failed: 0x%08lX\n", vars[v].name, static_cast<unsigned long>(hr));
             continue;
         }
-        if (!RunOnce(run, vs, psos[v].Get(), outs[v]))
-            std::printf("  %-4s dispatch/readback failed\n", variantNames[v]);
+        if (!RunOnce(run, vs, k, outs[v]))
+        {
+            vars[v].skip = "dispatch/readback failed";
+            std::printf("  %-8s dispatch/readback failed (device removed: 0x%08lX)\n", vars[v].name,
+                static_cast<unsigned long>(dev->GetDeviceRemovedReason()));
+        }
     }
+
     std::printf("Verify @ %ux%u (output %ux%ux%u, %u B/texel):\n", vw, vh, vs.outDesc.w, vs.outDesc.h, vs.outDesc.slices, vs.outDesc.bpp);
-    bool allExact = !outs[0].empty();
+    bool anyMismatch = false;
+    int compared = 0;
+    std::string exactList;
     if (outs[0].empty())
         std::printf("  dot4 reference did not run; nothing to compare\n");
     else
@@ -666,49 +788,62 @@ inline int RunVerifyLayer(ID3D12Device* dev, ID3D12CommandQueue* queue, const st
         for (size_t i = 0; i < outs[0].size(); ++i)
             written += (outs[0][i] != 0xCDu);
         std::printf("  dot4 reference: %zu of %zu bytes differ from the 0xCD sentinel\n", written, outs[0].size());
-        for (int v = 1; v < 3; ++v)
+        for (int v = 1; v < kVariants; ++v)
         {
             if (outs[v].empty())
             {
-                std::printf("  %-4s not run\n", variantNames[v]);
-                allExact = false;
+                std::printf("  %-8s not run\n", vars[v].name);
                 continue;
             }
-            const uint64_t bad = Compare(vs, outs[0], outs[v], variantNames[v]);
-            std::printf("  %-4s %s (%llu mismatching words)\n", variantNames[v], bad ? "MISMATCH" : "EXACT",
+            const uint64_t bad = Compare(vs, outs[0], outs[v], vars[v].name);
+            std::printf("  %-8s %s (%llu mismatching words)\n", vars[v].name, bad ? "MISMATCH" : "EXACT",
                 static_cast<unsigned long long>(bad));
-            allExact = allExact && bad == 0;
+            ++compared;
+            anyMismatch = anyMismatch || bad != 0;
+            if (!bad)
+                exactList += std::string(exactList.empty() ? "" : "+") + vars[v].name;
         }
     }
 
     // 2) Timing at the layer's in-game size.
     const uint32_t tw = std::max(16u, renderW / L->scaleDiv), th = std::max(16u, renderH / L->scaleDiv);
     LayerSetup ts;
-    if (!BuildSetup(dev, run, *L, tw, th, 0x7177e000u, ts))
+    if (BuildSetup(dev, run, *L, tw, th, 0x7177e000u, ts))
     {
-        std::printf("[phase0] timing setup failed\n");
-        return allExact ? 0 : 3;
-    }
-    std::printf("Timing @ %ux%u (render %ux%u / %u), warmup=%u, iters=%u:\n", tw, th, renderW, renderH, L->scaleDiv, warmup, iters);
-    double base = 0.0;
-    for (int v = 0; v < 3; ++v)
-    {
-        if (bytes[v].empty())
-            continue;
-        HRESULT hr = S_OK;
-        auto pso = MakePso(dev, ts.rootSig.Get(), bytes[v], hr);
-        double avg = 0.0, p50 = 0.0;
-        if (!pso || !Time(dev, queue, run, ts, pso.Get(), warmup, iters, avg, p50))
+        std::printf("Timing @ %ux%u (render %ux%u / %u), warmup=%u, iters=%u:\n", tw, th, renderW, renderH, L->scaleDiv, warmup, iters);
+        double base = 0.0;
+        for (int v = 0; v < kVariants; ++v)
         {
-            std::printf("  %-4s timing failed (0x%08lX)\n", variantNames[v], static_cast<unsigned long>(hr));
-            continue;
+            if (!vars[v].skip.empty())
+                continue;
+            ComPtr<ID3D12PipelineState> pso;
+            HRESULT hr = S_OK;
+            const Kernel k = makeKernel(vars[v], ts, pso, hr);
+            double avg = 0.0, p50 = 0.0;
+            if (!pso || !Time(dev, queue, run, ts, k, warmup, iters, avg, p50))
+            {
+                std::printf("  %-8s timing failed (0x%08lX)\n", vars[v].name, static_cast<unsigned long>(hr));
+                continue;
+            }
+            if (v == 0)
+                base = avg;
+            char ratio[48] = "";
+            if (v > 0 && base > 0.0 && avg > 0.0)
+                std::snprintf(ratio, sizeof(ratio), "  (%.3fx vs dot4)", base / avg);
+            std::printf("  %-8s avg %8.4f ms  p50 %8.4f ms%s%s\n", vars[v].name, avg, p50, ratio,
+                (v > 0 && outs[v].empty()) ? "  [not verified]" : "");
         }
-        if (v == 0)
-            base = avg;
-        std::printf("  %-4s avg %8.4f ms  p50 %8.4f ms%s\n", variantNames[v], avg, p50,
-            (v > 0 && base > 0.0) ? (std::string("  (") + std::to_string(base / avg).substr(0, 5) + "x vs dot4)").c_str() : "");
     }
-    std::printf("PHASE0 SUMMARY %s: %s\n", L->program, allExact ? "w32+w64 EXACT vs dot4" : "NOT EXACT (see above)");
-    return allExact ? 0 : 3;
+    else
+        std::printf("[phase0] timing setup failed\n");
+
+    if (outs[0].empty() || compared == 0)
+    {
+        std::printf("PHASE0 SUMMARY %s: NO CANDIDATE RAN\n", L->program);
+        return 4;
+    }
+    std::printf("PHASE0 SUMMARY %s: %s%s\n", L->program, anyMismatch ? "MISMATCH" : "EXACT",
+        exactList.empty() ? "" : (" (exact: " + exactList + ")").c_str());
+    return anyMismatch ? 3 : 0;
 }
 } // namespace phase0

@@ -108,6 +108,7 @@ $phase0Log = Join-Path $phase0Dir "dxc_phase0.log"
 "DXC: $dxc" | Out-File -FilePath $phase0Log -Encoding utf8
 $wmmaSrc   = Resolve-Path (Join-Path $PSScriptRoot "..\..\src\MfgPort\Wmma\xefg_wmma_layers.hlsl")
 $phase0Src = Resolve-Path (Join-Path $PSScriptRoot "..\..\src\MfgPort\Wmma\xefg_linalg_phase0.hlsl")
+$amdExtSrc = Resolve-Path (Join-Path $PSScriptRoot "..\..\src\MfgPort\Wmma\xefg_amd_ext_phase0.hlsl")
 $phase0Layers = @(
     @{ Name = "3452733";  Family = 2; In = 14; Out = 8; Bias = 0; Pool = 0; Relu = 0; TileH = 8;  ZSplit = 7; AccBits = 19; Nt = 4 },
     @{ Name = "3ed03daf"; Family = 1; In = 1;  Out = 1; Bias = 0; Pool = 0; Relu = 1; TileH = 16; ZSplit = 1; AccBits = 16; Nt = 4 }
@@ -122,7 +123,9 @@ foreach ($l in $phase0Layers) {
     $jobs = @(
         @{ Tag = "dot4"; Target = "cs_6_6";  Src = $wmmaSrc;   Extra = @() },
         @{ Tag = "w32";  Target = "cs_6_10"; Src = $phase0Src; Extra = @("-DWAVE_SIZE=32") },
-        @{ Tag = "w64";  Target = "cs_6_10"; Src = $phase0Src; Extra = @("-DWAVE_SIZE=64") }
+        @{ Tag = "w64";  Target = "cs_6_10"; Src = $phase0Src; Extra = @("-DWAVE_SIZE=64") },
+        @{ Tag = "w32_pipe"; Target = "cs_6_10"; Src = $phase0Src; Extra = @("-DWAVE_SIZE=32", "-DLINALG_FAST_PIPE=1") },
+        @{ Tag = "amd_ext";  Target = "cs_6_6";  Src = $amdExtSrc; Extra = @() }
     )
     foreach ($j in $jobs) {
         $out = Join-Path $phase0Dir "$($l.Name)_$($j.Tag).dxil"
@@ -143,7 +146,7 @@ foreach ($l in $phase0Layers) {
         }
     }
 }
-Write-Host "Phase 0 shaders: $(6 - $phase0Fail)/6 compiled (log: $phase0Log)"
+Write-Host "Phase 0 shaders: $(10 - $phase0Fail)/10 compiled (log: $phase0Log)"
 
 Write-Host "Building xefg_linalg_bench.exe..."
 $clArgs = @("/nologo", "/std:c++20", "/O2", "/EHsc", "/W4")

@@ -47,8 +47,10 @@ Zip and send these files (along with your **game name** and **in-game resolution
 
 `xefg_linalg_bench.exe --verify-layer 3452733|3ed03daf [--res 1440p] [--warmup N] [--iters N]`
 
-Runs the production dot4 override (`src/MfgPort/Wmma/xefg_wmma_layers.hlsl`, cs_6_6) and the Phase 0 SM 6.10
-LinAlg kernels (`xefg_linalg_phase0.hlsl`, `WAVE_SIZE=32` and `64`) with Intel-style bindings: root table 0 =
+Runs the production dot4 override (`src/MfgPort/Wmma/xefg_wmma_layers.hlsl`, cs_6_6) as the reference and the Phase 0
+candidates: SM 6.10 LinAlg `w32`, `w64`, `w32_pipe` (`LINALG_FAST_PIPE=1`) and the AMD driver-extension kernel
+`amd_ext` (`xefg_amd_ext_phase0.hlsl`, cs_6_6, own embedded root signature + root UAV u0 space2147420894; the harness
+enables `IAmdExtD3DShaderIntrinsics` first and skips it on non-AMD drivers) with Intel-style bindings: root table 0 =
 (t0 `Texture2DArray<uint4>`, [t4 skip,] u0 `RWTexture2DArray`), table 1 = (t1..t3 `StructuredBuffer<uint4>`),
 root constants b0 = `cWords` (12 DWORDs for Flow, 4 otherwise).
 
@@ -56,6 +58,6 @@ root constants b0 = `cWords` (12 DWORDs for Flow, 4 otherwise).
    against dot4; the first 5 mismatches are printed with x/y/slice.
 2. Timing at the layer's in-game size (3452733 = render/2, 3ed03daf = render).
 
-Shaders are in `shaders\phase0\` (`<prog>_dot4.dxil`, `<prog>_w32.dxil`, `<prog>_w64.dxil`); DXC messages are in
+Shaders are in `shaders\phase0\` (`<prog>_{dot4,w32,w64,w32_pipe,amd_ext}.dxil`); DXC messages are in
 `shaders\phase0\dxc_phase0.log`. `run_phase0_verify.bat` writes `phase0_3452733.txt` and `phase0_3ed03daf.txt`.
-Exit code 0 = exact, 3 = mismatch.
+Exit code 0 = every variant that ran is exact, 3 = a mismatch, 4 = no candidate ran.
