@@ -39,6 +39,7 @@ std::string gGpuName;
 std::string gProbeSource;
 std::string gReason;
 std::atomic<bool> gIsRdna3Igpu{false};
+std::atomic<bool> gForceRdna3IgpuVkWmma{false};
 std::atomic<bool> gPreferD3D12Dot4{false};
 std::atomic<bool> gNativeWmmaActive{false};
 std::atomic<uint8_t> gNativeWmmaBackend{0};
@@ -191,7 +192,7 @@ void STDMETHODCALLTYPE HookBind(ID3D12GraphicsCommandList* list, ID3D12PipelineS
 void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z)
 {
     auto* recording = gRecording;
-    if (recording && recording->list == list && recording->layer)
+    if (recording && recording->list == list && recording->layer && !gNativeDegraded.load(std::memory_order_acquire))
     {
         const auto& layer = xefg_cuda::kLayers[recording->layer - 1];
         const UINT width = x * layer.intelW;
@@ -457,38 +458,54 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
           : arch == Arch::Rdna3 ? VulkanPolicy::AmdArch::Rdna3
           : arch == Arch::Rdna2 ? VulkanPolicy::AmdArch::Rdna2
                                 : VulkanPolicy::AmdArch::Unknown;
-        // Probe native D3D12 hardware WMMA backends (AMD D3D12 extension on RDNA 4+ -> SM 6.10 LinAlg).
+        // Probe native D3D12 hardware WMMA backends:
+        //   RDNA 4: SM 6.10 LinAlg (Wave64) -> AMD D3D12 extension (RDNA 4) -> Vulkan bridge
+        //   RDNA 3: AMD D3D12 extension (RDNA 3) -> Vulkan bridge
         // Mutually exclusive with Vulkan WMMA bridge and D3D12 dot4 overrides to prevent PSO hook conflicts.
-        const bool nativeWmmaEnvOff = IsEnvOff(L"XEFG_D3D12_NATIVE_WMMA") || IsEnvOff(L"DLSSG_TO_XEFG_WMMA");
+        const bool nativeWmmaEnvOff = IsEnvOff(L"XEFG_D3D12_NATIVE_WMMA") || IsEnvOff(L"DLSSG_TO_XEFG_WMMA") ||
+            (arch == Arch::Rdna3 && IsEnvOff(L"XEFG_D3D12_NATIVE_WMMA_RDNA3"));
         const bool forceLinAlg = IsEnvOn(L"XEFG_D3D12_NATIVE_WMMA_LINALG");
-        const auto nativeProbe = ProbeNativeD3D12Wmma(device, policyArch, wmmaDir, nativeWmmaEnvOff, forceLinAlg);
+        const bool preferAmdExt = IsEnvOn(L"XEFG_D3D12_NATIVE_WMMA_AMD_EXT");
+        const auto nativeProbe = ProbeNativeD3D12Wmma(device, policyArch, wmmaDir, nativeWmmaEnvOff, forceLinAlg, preferAmdExt);
         Log("d3d12_native_wmma",
             "\"backend\":\"" + std::string(VulkanPolicy::D3D12NativeWmmaBackendName(nativeProbe.selectedBackend)) +
-            "\",\"highest_sm\":\"" + adapter_identity::Hex16(nativeProbe.highestShaderModel) +
+            "\",\"candidates\":" + std::to_string(nativeProbe.candidateBackends.count) +
+            ",\"highest_sm\":\"" + adapter_identity::Hex16(nativeProbe.highestShaderModel) +
             "\",\"sm610_probe_hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(nativeProbe.sm610ProbeHr)) +
             "\",\"sm610\":" + (nativeProbe.sm610Supported ? "true" : "false") +
             ",\"linalg_tier\":\"" + adapter_identity::Hex16(nativeProbe.linalgTier) +
             "\",\"linalg_tier_hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(nativeProbe.linalgTierHr)) +
-            "\",\"wave_mma_s8_flags\":\"" + adapter_identity::Hex32(nativeProbe.waveMmaS8Flags) +
-            "\",\"wave_mma_s8_hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(nativeProbe.waveMmaS8Hr)) + "\"" +
-            ",\"wave_mma_s8_native\":" + (nativeProbe.waveMmaS8Native ? "true" : "false") +
+            "\",\"wave_mma_s8_w64_flags\":\"" + adapter_identity::Hex32(nativeProbe.waveMmaS8W64Flags) +
+            "\",\"wave_mma_s8_w64_hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(nativeProbe.waveMmaS8W64Hr)) + "\"" +
+            ",\"wave_mma_s8_w64_native\":" + (nativeProbe.waveMmaS8W64Native ? "true" : "false") +
+            ",\"wave_mma_s8_flags\":\"" + adapter_identity::Hex32(nativeProbe.waveMmaS8Flags) +
+            "\",\"wave_mma_s8_native\":" + (nativeProbe.waveMmaS8Native ? "true" : "false") +
             ",\"wave32\":" + (nativeProbe.wave32Supported ? "true" : "false") +
+            ",\"wave64\":" + (nativeProbe.wave64Supported ? "true" : "false") +
             ",\"amd_ext_dll\":" + (nativeProbe.amdExtDllLoaded ? "true" : "false") +
             ",\"amd_ext_entry\":" + (nativeProbe.amdExtEntryFound ? "true" : "false") +
             ",\"amd_ext_wmma\":" + (nativeProbe.amdExtWaveMatrixSupported ? "true" : "false") +
             ",\"amd_ext_probe_hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(nativeProbe.amdExtProbeHr)) + "\"" +
             ",\"has_amd_ext_shaders\":" + (nativeProbe.hasAmdExtShaders ? "true" : "false") +
+            ",\"has_amd_ext_rdna3_shaders\":" + (nativeProbe.hasAmdExtRdna3Shaders ? "true" : "false") +
             ",\"has_linalg_shaders\":" + (nativeProbe.hasLinAlgShaders ? "true" : "false"));
 
         bool nativeWmmaActive = false;
         auto activeNativeBackend = VulkanPolicy::D3D12NativeWmmaBackend::None;
         auto activeAmdExtLayout = AmdExtWmmaLayout::None;
-        if (nativeProbe.selectedBackend != VulkanPolicy::D3D12NativeWmmaBackend::None)
+        for (uint32_t candIdx = 0; candIdx < nativeProbe.candidateBackends.count; ++candIdx)
         {
+            const auto candBackend = nativeProbe.candidateBackends.order[candIdx];
+            const bool isRdna3AmdExt =
+                (candBackend == VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt && arch == Arch::Rdna3);
             const std::filesystem::path nativeDir =
-                (nativeProbe.selectedBackend == VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt)
-                    ? (wmmaDir / L"amd_ext")
-                    : (wmmaDir / L"linalg");
+                (candBackend == VulkanPolicy::D3D12NativeWmmaBackend::Sm610LinAlg)
+                    ? (wmmaDir / L"linalg")
+                    : (isRdna3AmdExt ? (wmmaDir / L"amd_ext_rdna3") : (wmmaDir / L"amd_ext"));
+
+            loadedOverrides = 0;
+            for (auto& b : gOverrideBlobs)
+                b.clear();
             for (size_t i = 0; i < std::size(xefg_cuda::kLayers); ++i)
             {
                 const auto& l = xefg_cuda::kLayers[i];
@@ -510,114 +527,152 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             {
                 if (loadedOverrides > 0)
                 {
-                    // Require a complete 17/17 override set so partial Phase 0 test blobs never
-                    // bypass the Vulkan WMMA bridge with unaccelerated stock layers.
-                    for (auto& b : gOverrideBlobs)
-                        b.clear();
                     Log("d3d12_native_wmma_partial",
-                        "\"backend\":\"" + std::string(VulkanPolicy::D3D12NativeWmmaBackendName(nativeProbe.selectedBackend)) +
+                        "\"backend\":\"" + std::string(VulkanPolicy::D3D12NativeWmmaBackendName(candBackend)) +
                         "\",\"loaded\":" + std::to_string(loadedOverrides) +
                         ",\"required\":" + std::to_string(std::size(xefg_cuda::kLayers)) +
                         ",\"action\":\"rejected_incomplete_set\"");
-                    loadedOverrides = 0;
                 }
+                for (auto& b : gOverrideBlobs)
+                    b.clear();
+                loadedOverrides = 0;
+                continue;
             }
-            else
+
+            bool backendReady = true;
+            auto candidateLayout = AmdExtWmmaLayout::None;
+            if (candBackend == VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt)
             {
-                bool backendReady = true;
-                if (nativeProbe.selectedBackend == VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt)
-                {
-                    // CRITICAL ORDER: Enable() MUST run BEFORE creating the self-test PSO so amdxc64.dll
-                    // lowers the magic atomic intrinsics during CreateComputePipelineState.
-                    HRESULT amdExtHr = E_FAIL;
-                    ComPtr<IUnknown> amdExtKeepAlive;
-                    backendReady = EnableAmdShaderIntrinsics(device, amdExtKeepAlive.GetAddressOf(), amdExtHr);
-                    if (backendReady && amdExtKeepAlive)
-                        (void)device->SetPrivateDataInterface(kAmdExtIntrinsicsKeepAlive, amdExtKeepAlive.Get());
-                    Log("d3d12_amd_ext_init",
-                        std::string("\"enabled\":") + (backendReady ? "true" : "false") +
-                        ",\"hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(amdExtHr)) + "\"");
-
-                    if (backendReady)
-                    {
-                        const bool skipSelfTest = IsEnvOff(L"DLSSG_TO_XEFG_WMMA_SELFTEST") || IsEnvOff(L"XEFG_WMMA_SELFTEST");
-                        wchar_t layoutEnv[32]{};
-                        DWORD layoutLen = GetEnvironmentVariableW(L"DLSSG_TO_XEFG_WMMA_LAYOUT", layoutEnv, 32);
-                        if (!layoutLen || layoutLen >= 32)
-                            layoutLen = GetEnvironmentVariableW(L"XEFG_WMMA_LAYOUT", layoutEnv, 32);
-                        const bool forceRdna4Layout = layoutLen > 0 && layoutLen < 32 &&
-                            (_wcsicmp(layoutEnv, L"rdna4") == 0 || _wcsicmp(layoutEnv, L"4") == 0);
-                        if (layoutLen > 0 && layoutLen < 32 && !forceRdna4Layout)
-                        {
-                            Log("d3d12_amd_ext_selftest",
-                                "\"status\":\"layout_env_unsupported\",\"action\":\"running_selftest\"");
-                        }
-
-                        if (skipSelfTest || forceRdna4Layout)
-                        {
-                            activeAmdExtLayout = AmdExtWmmaLayout::Rdna4;
-                            Log("d3d12_amd_ext_selftest",
-                                std::string("\"status\":\"skipped_env\",\"assumed_layout\":\"rdna4\",\"forced\":") +
-                                (forceRdna4Layout ? "true" : "false"));
-                        }
-                        else
-                        {
-                            auto stBlob = LoadDxbcFile(nativeDir / L"xefg_amd_ext_selftest.dxil");
-                            if (stBlob.empty())
-                                stBlob = LoadDxbcFile(nativeDir / L"xefg_amd_ext_selftest.dxbc");
-                            if (stBlob.empty())
-                            {
-                                backendReady = false;
-                                Log("d3d12_amd_ext_selftest",
-                                    "\"status\":\"failed\",\"reason\":\"selftest_shader_missing\",\"fallback\":\"vulkan_bridge\"");
-                            }
-                            else
-                            {
-#if defined(_WIN32)
-                                const auto stRes = RunAmdExtWmmaSelfTest(device, stBlob.data(), stBlob.size(), 2000u);
-                                char msBuf[32]{};
-                                std::snprintf(msBuf, sizeof(msBuf), "%.1f", stRes.elapsedMs);
-                                const bool verifiedRdna4 = (stRes.detectedLayout == AmdExtWmmaLayout::Rdna4);
-                                Log("d3d12_amd_ext_selftest",
-                                    std::string("\"status\":\"") + (verifiedRdna4 ? "verified" : "rejected") +
-                                    "\",\"layout\":\"" + AmdExtWmmaLayoutName(stRes.detectedLayout) +
-                                    "\",\"rdna4_matches\":" + std::to_string(stRes.rdna4Matches) +
-                                    ",\"rdna3_matches\":" + std::to_string(stRes.rdna3Matches) +
-                                    ",\"best\":" + std::to_string(stRes.bestMatches) +
-                                    ",\"elapsed_ms\":" + msBuf +
-                                    ",\"hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(stRes.hr)) +
-                                    "\",\"timed_out\":" + (stRes.timedOut ? "true" : "false") +
-                                    ",\"device_removed\":" + (stRes.deviceRemoved ? "true" : "false") +
-                                    ",\"stage\":\"" + stRes.failStage + "\"");
-                                if (verifiedRdna4)
-                                {
-                                    activeAmdExtLayout = AmdExtWmmaLayout::Rdna4;
-                                }
-                                else
-                                {
-                                    backendReady = false;
-                                }
-#else
-                                backendReady = false;
-#endif
-                            }
-                        }
-                    }
-                }
+                // CRITICAL ORDER: Enable() MUST run BEFORE creating the self-test or layer PSOs so amdxc64.dll
+                // lowers the magic atomic intrinsics during CreateComputePipelineState.
+                HRESULT amdExtHr = E_FAIL;
+                ComPtr<IUnknown> amdExtKeepAlive;
+                backendReady = EnableAmdShaderIntrinsics(device, amdExtKeepAlive.GetAddressOf(), amdExtHr);
+                if (backendReady && amdExtKeepAlive)
+                    (void)device->SetPrivateDataInterface(kAmdExtIntrinsicsKeepAlive, amdExtKeepAlive.Get());
+                Log("d3d12_amd_ext_init",
+                    std::string("\"enabled\":") + (backendReady ? "true" : "false") +
+                    ",\"arch\":\"" + (isRdna3AmdExt ? "rdna3" : "rdna4") +
+                    "\",\"hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(amdExtHr)) + "\"");
 
                 if (backendReady)
                 {
-                    useD3D12Dot4 = true;
-                    nativeWmmaActive = true;
-                    activeNativeBackend = nativeProbe.selectedBackend;
+                    const AmdExtWmmaLayout expectedLayout = isRdna3AmdExt ? AmdExtWmmaLayout::Rdna3 : AmdExtWmmaLayout::Rdna4;
+                    const bool skipSelfTest = IsEnvOff(L"DLSSG_TO_XEFG_WMMA_SELFTEST") || IsEnvOff(L"XEFG_WMMA_SELFTEST");
+                    wchar_t layoutEnv[32]{};
+                    DWORD layoutLen = GetEnvironmentVariableW(L"DLSSG_TO_XEFG_WMMA_LAYOUT", layoutEnv, 32);
+                    if (!layoutLen || layoutLen >= 32)
+                        layoutLen = GetEnvironmentVariableW(L"XEFG_WMMA_LAYOUT", layoutEnv, 32);
+                    const bool forceExpectedLayout = layoutLen > 0 && layoutLen < 32 && (
+                        (!isRdna3AmdExt && (_wcsicmp(layoutEnv, L"rdna4") == 0 || _wcsicmp(layoutEnv, L"4") == 0)) ||
+                        (isRdna3AmdExt && (_wcsicmp(layoutEnv, L"rdna3") == 0 || _wcsicmp(layoutEnv, L"3") == 0)));
+                    if (layoutLen > 0 && layoutLen < 32 && !forceExpectedLayout)
+                    {
+                        Log("d3d12_amd_ext_selftest",
+                            "\"status\":\"layout_env_unsupported\",\"action\":\"running_selftest\"");
+                    }
+
+                    if (skipSelfTest || forceExpectedLayout)
+                    {
+                        candidateLayout = expectedLayout;
+                        Log("d3d12_amd_ext_selftest",
+                            std::string("\"status\":\"skipped_env\",\"assumed_layout\":\"") +
+                            AmdExtWmmaLayoutName(expectedLayout) +
+                            "\",\"forced\":" + (forceExpectedLayout ? "true" : "false"));
+                    }
+                    else
+                    {
+                        const wchar_t* stDxil = isRdna3AmdExt ? L"xefg_amd_ext_selftest_rdna3.dxil" : L"xefg_amd_ext_selftest.dxil";
+                        const wchar_t* stDxbc = isRdna3AmdExt ? L"xefg_amd_ext_selftest_rdna3.dxbc" : L"xefg_amd_ext_selftest.dxbc";
+                        auto stBlob = LoadDxbcFile(nativeDir / stDxil);
+                        if (stBlob.empty())
+                            stBlob = LoadDxbcFile(nativeDir / stDxbc);
+                        if (stBlob.empty())
+                        {
+                            backendReady = false;
+                            Log("d3d12_amd_ext_selftest",
+                                std::string("\"status\":\"failed\",\"expected_layout\":\"") +
+                                AmdExtWmmaLayoutName(expectedLayout) +
+                                "\",\"reason\":\"selftest_shader_missing\",\"fallback\":\"vulkan_bridge\"");
+                        }
+                        else
+                        {
+#if defined(_WIN32)
+                            const auto stRes = RunAmdExtWmmaSelfTest(device, stBlob.data(), stBlob.size(), 2000u);
+                            char msBuf[32]{};
+                            std::snprintf(msBuf, sizeof(msBuf), "%.1f", stRes.elapsedMs);
+                            const bool verified = (stRes.detectedLayout == expectedLayout);
+                            Log("d3d12_amd_ext_selftest",
+                                std::string("\"status\":\"") + (verified ? "verified" : "rejected") +
+                                "\",\"expected_layout\":\"" + AmdExtWmmaLayoutName(expectedLayout) +
+                                "\",\"layout\":\"" + AmdExtWmmaLayoutName(stRes.detectedLayout) +
+                                "\",\"rdna4_matches\":" + std::to_string(stRes.rdna4Matches) +
+                                ",\"rdna3_matches\":" + std::to_string(stRes.rdna3Matches) +
+                                ",\"best\":" + std::to_string(stRes.bestMatches) +
+                                ",\"elapsed_ms\":" + msBuf +
+                                ",\"hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(stRes.hr)) +
+                                "\",\"timed_out\":" + (stRes.timedOut ? "true" : "false") +
+                                ",\"device_removed\":" + (stRes.deviceRemoved ? "true" : "false") +
+                                ",\"stage\":\"" + stRes.failStage + "\"");
+                            if (verified)
+                                candidateLayout = expectedLayout;
+                            else
+                                backendReady = false;
+#else
+                            backendReady = false;
+#endif
+                        }
+                    }
+                }
+            }
+
+            // Pre-create and validate all 17 PSOs in Install() so any layer failure rejects the whole
+            // backend cleanly and cascades (w64 -> amd_ext -> Vulkan bridge) without mixing backends.
+            if (backendReady)
+            {
+#if defined(_WIN32)
+                const auto preRes = PrecreateNativeWmmaPsos(device, gOverrideBlobs);
+                char msBuf[32]{};
+                std::snprintf(msBuf, sizeof(msBuf), "%.1f", preRes.elapsedMs);
+                if (preRes.allSucceeded)
+                {
+                    Log("d3d12_native_wmma_precreate",
+                        "\"backend\":\"" + std::string(VulkanPolicy::D3D12NativeWmmaBackendName(candBackend)) +
+                        "\",\"status\":\"ok\",\"created\":" + std::to_string(preRes.createdCount) +
+                        ",\"elapsed_ms\":" + msBuf);
                 }
                 else
                 {
-                    for (auto& b : gOverrideBlobs)
-                        b.clear();
-                    loadedOverrides = 0;
+                    const char* failedProg = (preRes.failedLayer >= 1 && preRes.failedLayer <= std::size(xefg_cuda::kLayers))
+                        ? xefg_cuda::kLayers[preRes.failedLayer - 1].info.program
+                        : "unknown";
+                    Log("d3d12_native_wmma_precreate",
+                        "\"backend\":\"" + std::string(VulkanPolicy::D3D12NativeWmmaBackendName(candBackend)) +
+                        "\",\"status\":\"failed\",\"created\":" + std::to_string(preRes.createdCount) +
+                        ",\"failed_layer\":" + std::to_string(preRes.failedLayer) +
+                        ",\"program\":\"" + std::string(failedProg) +
+                        "\",\"stage\":\"" + preRes.failStage +
+                        "\",\"hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(preRes.hr)) +
+                        "\",\"device_removed\":" + (preRes.deviceRemoved ? "true" : "false") +
+                        ",\"elapsed_ms\":" + msBuf +
+                        ",\"action\":\"cascade_next\"");
+                    backendReady = false;
                 }
+#endif
             }
+
+            if (backendReady)
+            {
+                useD3D12Dot4 = true;
+                nativeWmmaActive = true;
+                activeNativeBackend = candBackend;
+                activeAmdExtLayout = candidateLayout;
+                break;
+            }
+
+            for (auto& b : gOverrideBlobs)
+                b.clear();
+            loadedOverrides = 0;
         }
 
         const bool rdna2EnvOff = IsEnvOff(L"XEFG_RDNA2_DOT4");
@@ -671,6 +726,25 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
                     ++loadedOverrides;
                 }
             }
+            if (loadedOverrides == 0 && (dot4Wave64 || dot4Split))
+            {
+                // Fallback to base Wave32 D3D12 dot4 shaders when wave64/dot4_split subfolder is absent on disk
+                // (ensures RDNA 3 iGPU always falls back to D3D12 WMMA DP4a instead of the Vulkan bridge).
+                dot4Wave64 = false;
+                dot4Split = false;
+                for (size_t i = 0; i < std::size(xefg_cuda::kLayers); ++i)
+                {
+                    const auto& l = xefg_cuda::kLayers[i];
+                    auto blob = LoadDxbcFile(wmmaDir / (std::string(l.info.program) + ".dxbc"));
+                    if (blob.empty())
+                        blob = LoadDxbcFile(wmmaDir / (std::string(l.info.kernel) + ".dxbc"));
+                    if (!blob.empty())
+                    {
+                        gOverrideBlobs[i] = std::move(blob);
+                        ++loadedOverrides;
+                    }
+                }
+            }
             if (loadedOverrides == 0)
             {
                 if (arch == Arch::Rdna2)
@@ -682,7 +756,6 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
                     reason = gReason;
                     return false;
                 }
-                // RDNA 3/4 still use Vulkan WMMA when D3D12 wave64 overrides are absent on disk.
                 dot4Wave64 = false;
             }
             else
@@ -695,13 +768,14 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         const bool forceRdna3IgpuVkWmma = IsEnvOn(L"XEFG_RDNA3_IGPU_VK_WMMA");
         const bool policyPreferDot4 = VulkanPolicy::PreferD3D12Dot4OverVulkanBridge(policyArch, isRdna3Igpu, forceRdna3IgpuVkWmma);
         // Priority chain (mutually exclusive):
-        // 1. Native D3D12 WMMA (AMD D3D12 ext or SM 6.10 LinAlg) when shaders + GPU support are ready
-        // 2. RDNA 2 (always) or RDNA 3 iGPU (default) D3D12 dot4 override
-        // 3. Otherwise D3D12->Vulkan WMMA bridge
-        const bool preferD3D12Dot4 = nativeWmmaActive || (arch == Arch::Rdna2) || (policyPreferDot4 && useD3D12Dot4);
+        // 1. Native D3D12 WMMA (SM 6.10 LinAlg w64 or AMD D3D12 ext) when shaders + GPU support are ready
+        // 2. RDNA 2 (always) or RDNA 3 iGPU (default, skipping Vulkan bridge) -> D3D12 dot4 / DP4a
+        // 3. Otherwise D3D12->Vulkan WMMA bridge (RDNA 4 / discrete RDNA 3)
+        const bool preferD3D12Dot4 = nativeWmmaActive || (arch == Arch::Rdna2) || policyPreferDot4;
 
         gArch.store(arch, std::memory_order_release);
         gIsRdna3Igpu.store(isRdna3Igpu, std::memory_order_release);
+        gForceRdna3IgpuVkWmma.store(forceRdna3IgpuVkWmma, std::memory_order_release);
         gPreferD3D12Dot4.store(preferD3D12Dot4, std::memory_order_release);
         gNativeWmmaActive.store(nativeWmmaActive, std::memory_order_release);
         gNativeWmmaBackend.store(static_cast<uint8_t>(activeNativeBackend), std::memory_order_release);
@@ -807,7 +881,7 @@ uint8_t NativeWmmaBackend() noexcept
 
 bool NativeWmmaDegraded() noexcept
 {
-    return gState.load(std::memory_order_acquire) == State::Active && gNativeDegraded.load(std::memory_order_acquire);
+    return gNativeDegraded.load(std::memory_order_acquire);
 }
 
 uint64_t NativeWmmaPsoFailures() noexcept
@@ -853,11 +927,18 @@ bool TryCreateOverrideRootSignature(ID3D12Device* device, UINT nodeMask, const v
         const HRESULT hr = origCreate(device, nodeMask, ovBlob.data(), ovBlob.size(), iid, out);
         if (SUCCEEDED(hr) && *out)
             return true;
+        const uint64_t fails = gNativePsoFailures.fetch_add(1, std::memory_order_relaxed) + 1;
+        const bool skipVkBridge = gIsRdna3Igpu.load(std::memory_order_acquire) && !gForceRdna3IgpuVkWmma.load(std::memory_order_acquire);
+        gNativeDegraded.store(true, std::memory_order_release);
+        gNativeWmmaActive.store(false, std::memory_order_release);
+        gUseD3D12Dot4.store(false, std::memory_order_release);
+        gPreferD3D12Dot4.store(skipVkBridge, std::memory_order_release);
         Log("d3d12_amd_ext_rs_fail",
             "\"layer\":" + std::to_string(layerIdx) +
             ",\"program\":\"" + std::string(xefg_cuda::kLayers[layerIdx - 1].info.program) +
             "\",\"hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(hr)) +
-            "\",\"fallback\":\"stock_rs\"");
+            "\",\"failures\":" + std::to_string(fails) +
+            ",\"state\":\"native_degraded\",\"fallback\":\"" + (skipVkBridge ? "d3d12_dot4_skip_vk_bridge" : "vulkan_bridge") + "\"");
     }
     catch (...)
     {
@@ -908,13 +989,17 @@ void OnCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPE
             if (gNativeWmmaActive.load(std::memory_order_acquire))
             {
                 const uint64_t fails = gNativePsoFailures.fetch_add(1, std::memory_order_relaxed) + 1;
+                const bool skipVkBridge = gIsRdna3Igpu.load(std::memory_order_acquire) && !gForceRdna3IgpuVkWmma.load(std::memory_order_acquire);
                 gNativeDegraded.store(true, std::memory_order_release);
+                gNativeWmmaActive.store(false, std::memory_order_release);
+                gUseD3D12Dot4.store(false, std::memory_order_release);
+                gPreferD3D12Dot4.store(skipVkBridge, std::memory_order_release);
                 Log("d3d12_native_wmma_pso_fail",
                     "\"layer\":" + std::to_string(layerIdx) +
                     ",\"program\":\"" + std::string(xefg_cuda::kLayers[layerIdx - 1].info.program) +
                     "\",\"hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(ovHr)) +
                     "\",\"failures\":" + std::to_string(fails) +
-                    ",\"state\":\"native_degraded\",\"fallback\":\"stock_pso\"");
+                    ",\"state\":\"native_degraded\",\"fallback\":\"" + (skipVkBridge ? "d3d12_dot4_skip_vk_bridge" : "vulkan_bridge") + "\"");
             }
             return;
         }

@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: MIT
 //
 // Full 17-layer AMD D3D12 Driver Extension (AmdExtD3DShaderIntrinsics, Wave32 INT8 16x16x16 WMMA)
-// compute shader template for all XeFG ported layers:
+// compute shader template for all XeFG ported layers on AMD RDNA 4 (default) and RDNA 3 (-DAMD_EXT_RDNA3=1):
 //   - Family 0: PoolConv (8 layers: aa016078, 198d6bf8, dcd8becf, efbe3788, 50f0c205, a3c3caa1, 9481d452, 06e97933)
 //   - Family 1: UpSkip Decoder (3 layers: 3ed03daf, 748b0baf, cb391582)
 //   - Family 2: Flow (6 layers: fc1b8a04, 3459485, 3452733, 55e5d6b9, 34517926, 3453044)
 //
-// Key advantages over SM 6.10 LinAlg:
-//   - Zero LDS staging for A and B operands (loaded directly into VGPRs for MatMulAccI8)
-//   - Runs on standard AMD Adrenalin drivers with -T cs_6_6 (no Agility SDK 1.621 required)
-//   - Appends UAV(u0, space=2147420894) to Intel's root signature while preserving all parameter indices
+// v17r29 design:
+//   - Cooperative 1x LDS staging (winU32 + wsmU32, matching SM 6.10 LinAlg) eliminates redundant texture
+//     and weight fetches across 3x3 taps and waves while preserving bit-exact XeFG math.
+//   - Keeps [WaveSize(32)] as required by AMD AGS WMMA intrinsics and wave-private epiU32.
+//   - Supports both RDNA 4 (AMD_EXT_RDNA3=0: 8 K-bytes/lane, C row = h*8 + r) and
+//     RDNA 3 (AMD_EXT_RDNA3=1: 16 K-bytes/lane, C row = r*2 + h).
+//   - Runs on standard AMD Adrenalin drivers with -T cs_6_6 (no Agility SDK 1.621 required).
 //
-// Compiled per layer via tools/GenerateXeFgNativeWmma17.ps1 into <Output>\amd_ext\<program>.dxil.
+// Compiled per layer via tools/GenerateXeFgNativeWmma17.ps1 into:
+//   RDNA 4: <Output>\amd_ext\<program>.dxil
+//   RDNA 3: <Output>\amd_ext_rdna3\<program>.dxil
 
 #ifndef LAYER_FAMILY
 #define LAYER_FAMILY 0 // 0 = PoolConv, 1 = UpSkip Decoder, 2 = Flow
@@ -53,6 +58,10 @@
 #define LAYER_NT 4
 #endif
 
+#ifndef AMD_EXT_RDNA3
+#define AMD_EXT_RDNA3 0
+#endif
+
 #if LAYER_FAMILY == 1
 #define RS "DescriptorTable(SRV(t0), SRV(t4), UAV(u0)), DescriptorTable(SRV(t1), SRV(t2), SRV(t3)), " \
            "RootConstants(num32BitConstants=4, b0), UAV(u0, space=2147420894)"
@@ -65,13 +74,17 @@
 #endif
 
 static const uint NUM_THREADS = 128u;
-static const uint NUM_WAVES   = 4u; // Wave32
-static const uint ROWS_PER_W  = uint(LAYER_TILE_H) / NUM_WAVES;
+static const uint NUM_WAVES   = 4u; // Wave32 required by AMD AGS WMMA
 #if LAYER_FAMILY == 0 && LAYER_POOL != 0
 static const uint PY          = 2u;
 #else
 static const uint PY          = 1u;
 #endif
+static const int  WIN_W       = 18;
+static const int  CONV_H      = LAYER_TILE_H * int(PY);
+static const int  WIN_H       = CONV_H + 2;
+static const int  WIN         = WIN_W * WIN_H;
+static const uint ROWS_PER_W  = uint(LAYER_TILE_H) / NUM_WAVES;
 
 Texture2DArray<uint4>   tInput   : register(t0);
 StructuredBuffer<uint4> tWeights : register(t1);
@@ -98,7 +111,15 @@ cbuffer RootConstants : register(b0)
 // AMD Shader Intrinsics magic UAV (intercepted by amdxc64.dll when IAmdExtD3DShaderIntrinsics::Enable() is active)
 RWByteAddressBuffer AmdExtD3DShaderIntrinsicsUAV : register(u0, space2147420894);
 
-// Only epilogue staging uses LDS (1 KB per wave = 4 KB total — zero LDS for A or B!)
+// Cooperative 1x LDS staging for inputs and weights + wave-private epilogue staging
+groupshared uint winU32[WIN * 4];
+#if LAYER_FAMILY == 2
+static const uint N_TILES = uint(LAYER_NT / 2);
+groupshared uint wsmU32[N_TILES * 9u * 64u];
+#else
+static const int ZPER = LAYER_OUT / LAYER_ZSPLIT;
+groupshared uint wsmU32[9u * 64u];
+#endif
 groupshared uint epiU32[NUM_WAVES * 256u];
 
 uint AmdMagic(uint opcode, uint phase, uint data, uint arg0, uint arg1)
@@ -114,6 +135,95 @@ uint MatrixIO(uint channel, uint reg, uint type)
     return channel | (reg << 4) | (type << 8);
 }
 
+#if AMD_EXT_RDNA3
+#ifndef AMD_EXT_RDNA3_EMU
+#define AMD_EXT_RDNA3_EMU 0
+#endif
+// C += A * B, 16x16x16 signed int8 -> int32 (Wave32 RDNA 3 layout: 16 K-bytes per lane).
+// When AMD_EXT_RDNA3_EMU=1, emulates the exact RDNA 3 register layout on RDNA 4 hardware using
+// WaveReadLaneAt(lane ^ 16u) so RDNA 3 input/epilogue/pool logic can be verified byte-exact on RX 9000.
+void MatMulAccI8(uint4 a, uint4 b, inout uint c[8])
+{
+    const uint MulAcc = 0x28u, RegA = 1u, RegB = 2u, RegC = 3u, OpI32I8 = 0xCu;
+#if AMD_EXT_RDNA3_EMU
+    const uint lane = WaveGetLaneIndex();
+    const uint h    = lane >> 4u;
+    const uint peerLane = lane ^ 16u;
+    uint peerIn[8];
+    [unroll]
+    for (uint i = 0u; i < 8u; ++i)
+        peerIn[i] = WaveReadLaneAt(c[i], peerLane);
+
+    uint c4[8];
+    if (h == 0u)
+    {
+        c4[0] = c[0]; c4[1] = peerIn[0];
+        c4[2] = c[1]; c4[3] = peerIn[1];
+        c4[4] = c[2]; c4[5] = peerIn[2];
+        c4[6] = c[3]; c4[7] = peerIn[3];
+    }
+    else
+    {
+        c4[0] = peerIn[4]; c4[1] = c[4];
+        c4[2] = peerIn[5]; c4[3] = c[5];
+        c4[4] = peerIn[6]; c4[5] = c[6];
+        c4[6] = peerIn[7]; c4[7] = c[7];
+    }
+
+    const uint2 a4 = (h == 0u) ? a.xy : a.zw;
+    const uint2 b4 = (h == 0u) ? b.xy : b.zw;
+    AmdMagic(MulAcc, 0u, MatrixIO(0u, 0u, RegA), a4.x, a4.y);
+    AmdMagic(MulAcc, 0u, MatrixIO(1u, 0u, RegA), 0u, 0u);
+    AmdMagic(MulAcc, 0u, MatrixIO(0u, 1u, RegA), 0u, 0u);
+    AmdMagic(MulAcc, 0u, MatrixIO(1u, 1u, RegA), 0u, 0u);
+    AmdMagic(MulAcc, 0u, MatrixIO(0u, 0u, RegB), b4.x, b4.y);
+    AmdMagic(MulAcc, 0u, MatrixIO(1u, 0u, RegB), 0u, 0u);
+    AmdMagic(MulAcc, 0u, MatrixIO(0u, 1u, RegB), 0u, 0u);
+    AmdMagic(MulAcc, 0u, MatrixIO(1u, 1u, RegB), 0u, 0u);
+    AmdMagic(MulAcc, 0u, MatrixIO(0u, 0u, RegC), c4[0], c4[1]);
+    AmdMagic(MulAcc, 0u, MatrixIO(1u, 0u, RegC), c4[2], c4[3]);
+    AmdMagic(MulAcc, 0u, MatrixIO(0u, 1u, RegC), c4[4], c4[5]);
+    AmdMagic(MulAcc, 0u, MatrixIO(1u, 1u, RegC), c4[6], c4[7]);
+    AmdMagic(MulAcc, 1u, OpI32I8, 0u, 0u);
+    [unroll]
+    for (uint r = 0u; r < 8u; ++r)
+        c4[r] = AmdMagic(MulAcc, 2u, MatrixIO(r & 3u, r >> 2u, 0u), 0u, 0u);
+
+    uint peerOut[8];
+    [unroll]
+    for (uint i = 0u; i < 8u; ++i)
+        peerOut[i] = WaveReadLaneAt(c4[i], peerLane);
+
+    if (h == 0u)
+    {
+        c[0] = c4[0];      c[1] = c4[2];      c[2] = c4[4];      c[3] = c4[6];
+        c[4] = peerOut[0]; c[5] = peerOut[2]; c[6] = peerOut[4]; c[7] = peerOut[6];
+    }
+    else
+    {
+        c[0] = peerOut[1]; c[1] = peerOut[3]; c[2] = peerOut[5]; c[3] = peerOut[7];
+        c[4] = c4[1];      c[5] = c4[3];      c[6] = c4[5];      c[7] = c4[7];
+    }
+#else
+    AmdMagic(MulAcc, 0u, MatrixIO(0u, 0u, RegA), a.x, a.y);
+    AmdMagic(MulAcc, 0u, MatrixIO(1u, 0u, RegA), a.z, a.w);
+    AmdMagic(MulAcc, 0u, MatrixIO(0u, 1u, RegA), 0u, 0u);
+    AmdMagic(MulAcc, 0u, MatrixIO(1u, 1u, RegA), 0u, 0u);
+    AmdMagic(MulAcc, 0u, MatrixIO(0u, 0u, RegB), b.x, b.y);
+    AmdMagic(MulAcc, 0u, MatrixIO(1u, 0u, RegB), b.z, b.w);
+    AmdMagic(MulAcc, 0u, MatrixIO(0u, 1u, RegB), 0u, 0u);
+    AmdMagic(MulAcc, 0u, MatrixIO(1u, 1u, RegB), 0u, 0u);
+    AmdMagic(MulAcc, 0u, MatrixIO(0u, 0u, RegC), c[0], c[1]);
+    AmdMagic(MulAcc, 0u, MatrixIO(1u, 0u, RegC), c[2], c[3]);
+    AmdMagic(MulAcc, 0u, MatrixIO(0u, 1u, RegC), c[4], c[5]);
+    AmdMagic(MulAcc, 0u, MatrixIO(1u, 1u, RegC), c[6], c[7]);
+    AmdMagic(MulAcc, 1u, OpI32I8, 0u, 0u);
+    [unroll]
+    for (uint r = 0u; r < 8u; ++r)
+        c[r] = AmdMagic(MulAcc, 2u, MatrixIO(r & 3u, r >> 2u, 0u), 0u, 0u);
+#endif
+}
+#else
 // C += A * B, 16x16x16 signed int8 -> int32 (Wave32 RDNA 4 layout: 8 K-bytes per lane):
 //   A: row (lane % 16), K = (lane / 16) * 8 .. +7 in a.x, a.y
 //   B: col (lane % 16), K = (lane / 16) * 8 .. +7 in b.x, b.y
@@ -140,11 +250,7 @@ void MatMulAccI8(uint2 a, uint2 b, inout uint c[8])
     for (uint r = 0u; r < 8u; ++r)
         c[r] = AmdMagic(MulAcc, 2u, MatrixIO(r & 3u, r >> 2u, 0u), 0u, 0u);
 }
-
-uint PickComp(uint4 v, uint c)
-{
-    return (c == 0u) ? v.x : ((c == 1u) ? v.y : ((c == 2u) ? v.z : v.w));
-}
+#endif
 
 int SByte(uint w, uint k)
 {
@@ -192,49 +298,7 @@ uint UpSkipBilinearWord(uint aw, uint bw, uint cw, uint dw, uint sw)
     }
     return packed;
 }
-
-uint2 LoadUpSkipPixelHalf(int x, int y, int slice, uint h, int Wd, int Hd,
-                          uint inW, uint inH, uint inD, uint skipW, uint skipH, uint skipD)
-{
-    if (x < 0 || y < 0 || x >= Wd || y >= Hd)
-        return uint2(0u, 0u);
-    int xn = x >> 1;
-    int yn = y >> 1;
-    int xf = ((x & 1) != 0) ? (xn + 1) : (xn - 1);
-    int yf = ((y & 1) != 0) ? (yn + 1) : (yn - 1);
-    uint4 a = FetchInputDim(xn, yn, slice, inW, inH, inD);
-    uint4 b = FetchInputDim(xf, yn, slice, inW, inH, inD);
-    uint4 c = FetchInputDim(xn, yf, slice, inW, inH, inD);
-    uint4 d = FetchInputDim(xf, yf, slice, inW, inH, inD);
-    uint4 s = FetchSkipDim(x, y, slice, skipW, skipH, skipD);
-    if (h == 0u)
-        return uint2(UpSkipBilinearWord(a.x, b.x, c.x, d.x, s.x),
-                     UpSkipBilinearWord(a.y, b.y, c.y, d.y, s.y));
-    return uint2(UpSkipBilinearWord(a.z, b.z, c.z, d.z, s.z),
-                 UpSkipBilinearWord(a.w, b.w, c.w, d.w, s.w));
-}
-#else
-uint2 LoadPoolPixelHalf(int x, int y, int slice, uint h, uint inW, uint inH, uint inD)
-{
-    uint4 v = FetchInputDim(x, y, slice, inW, inH, inD);
-#if LAYER_BIAS != 0
-    v += uint4(0x80808080u, 0x80808080u, 0x80808080u, 0x80808080u);
 #endif
-    return (h != 0u) ? v.zw : v.xy;
-}
-#endif
-
-// Load 8 weight bytes for output channel m (0..15), K-half h (0..1), tap (0..8), block = z*LAYER_IN + slice
-uint2 LoadUnetWeightHalf(int block, uint tap, uint m, uint h)
-{
-    const uint grp  = m >> 2u;
-    const uint cmp  = m & 3u;
-    const uint idx0 = tap * 16u + (h * 2u + 0u) * 4u + grp;
-    const uint idx1 = tap * 16u + (h * 2u + 1u) * 4u + grp;
-    const uint4 wv0 = tWeights[block * 144 + int(idx0)];
-    const uint4 wv1 = tWeights[block * 144 + int(idx1)];
-    return uint2(PickComp(wv0, cmp), PickComp(wv1, cmp));
-}
 #else
 uint RequantFlow(int a, int ib, int neg, int lim, uint posMul, uint s1, uint s2, uint roundPos, uint roundNeg)
 {
@@ -245,33 +309,6 @@ uint RequantFlow(int a, int ib, int neg, int lim, uint posMul, uint s1, uint s2,
     int  sh     = int(isPos ? s1   : s2);
     int  val    = int(uint(clamped) * mul + rnd) >> sh;
     return uint(clamp(val, -128, 127)) & 0xFFu;
-}
-
-uint2 LoadFlowPixelHalf(int x, int ys, int step, uint h, int Wd, int Hd, uint inW, uint inH, uint inD)
-{
-    if (x < 0 || x >= Wd || ys < 1 || ys > Hd)
-        return uint2(0u, 0u);
-#if LAYER_OUT == 8
-    return FetchInputDim(x, ys, 2 * step + int(h), inW, inH, inD).xy;
-#else
-    uint4 v = FetchInputDim(x, ys, step, inW, inH, inD);
-    return (h != 0u) ? v.zw : v.xy;
-#endif
-}
-
-uint2 LoadFlowWeightHalf(int n0, int step, uint t, uint tap, uint m, uint h)
-{
-    const int nt   = int(t * 2u + (m >> 3u));
-    const int grp  = int((m >> 2u) & 1u);
-    const uint cmp = m & 3u;
-    const int ch   = (n0 + nt) * 8;
-    const int z    = ch / LAYER_OUT;
-    const int c    = ch % LAYER_OUT;
-    const int base = ((z * LAYER_IN + step) * (LAYER_OUT / 4) + (c / 4) + grp) * 36;
-    const int k0   = int(tap * 4u + h * 2u);
-    const uint4 w0 = tWeights[base + k0];
-    const uint4 w1 = tWeights[base + k0 + 1];
-    return uint2(PickComp(w0, cmp), PickComp(w1, cmp));
 }
 #endif
 
@@ -293,7 +330,6 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
 
 #if LAYER_FAMILY != 2
     // ---- Family 0 (PoolConv) & Family 1 (UpSkip Decoder) ----
-    static const int ZPER = LAYER_OUT / LAYER_ZSPLIT;
     const uint tileW = (LAYER_FAMILY == 0 && LAYER_POOL != 0) ? 8u : 16u;
     const int X0     = int(groupID.x * tileW);
     const int Y0     = int(groupID.y) * LAYER_TILE_H;
@@ -327,10 +363,71 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
 
         for (int slice = 0; slice < LAYER_IN; ++slice)
         {
-            const int block = z * LAYER_IN + slice;
-            [unroll]
-            for (uint dy = 0u; dy < 3u; ++dy)
+            // Cooperatively stage input window into winU32 (1x fetch per pixel)
+            for (uint e = tid; e < uint(WIN); e += NUM_THREADS)
             {
+                const int x = cx0 - 1 + (int(e) % WIN_W);
+                const int y = cy0 - 1 + (int(e) / WIN_W);
+#if LAYER_FAMILY == 1
+                uint4 res = uint4(0u, 0u, 0u, 0u);
+                if (x >= 0 && y >= 0 && x < Wd && y < Hd)
+                {
+                    int xn = x >> 1;
+                    int yn = y >> 1;
+                    int xf = ((x & 1) != 0) ? (xn + 1) : (xn - 1);
+                    int yf = ((y & 1) != 0) ? (yn + 1) : (yn - 1);
+                    uint4 a = FetchInputDim(xn, yn, slice, inW, inH, inD);
+                    uint4 b = FetchInputDim(xf, yn, slice, inW, inH, inD);
+                    uint4 c = FetchInputDim(xn, yf, slice, inW, inH, inD);
+                    uint4 d = FetchInputDim(xf, yf, slice, inW, inH, inD);
+                    uint4 s = FetchSkipDim(x, y, slice, skipW, skipH, skipD);
+                    res = uint4(
+                        UpSkipBilinearWord(a.x, b.x, c.x, d.x, s.x),
+                        UpSkipBilinearWord(a.y, b.y, c.y, d.y, s.y),
+                        UpSkipBilinearWord(a.z, b.z, c.z, d.z, s.z),
+                        UpSkipBilinearWord(a.w, b.w, c.w, d.w, s.w));
+                }
+#else
+                uint4 res = FetchInputDim(x, y, slice, inW, inH, inD);
+#if LAYER_BIAS != 0
+                res += uint4(0x80808080u, 0x80808080u, 0x80808080u, 0x80808080u);
+#endif
+#endif
+                winU32[e * 4u + 0u] = res.x;
+                winU32[e * 4u + 1u] = res.y;
+                winU32[e * 4u + 2u] = res.z;
+                winU32[e * 4u + 3u] = res.w;
+            }
+
+            // Cooperatively stage Intel weights into ColMajor 16x16 per tap in wsmU32 (1x load per slice)
+            const int block = z * LAYER_IN + slice;
+            for (uint wIdx = tid; wIdx < 144u; wIdx += NUM_THREADS)
+            {
+                uint4 wv = tWeights[block * 144 + int(wIdx)];
+                uint tap = wIdx >> 4u;
+                uint rem = wIdx & 15u;
+                uint w   = rem >> 2u;
+                uint n0  = (rem & 3u) * 4u;
+                uint dst = tap * 64u;
+                wsmU32[dst + (n0 + 0u) * 4u + w] = wv.x;
+                wsmU32[dst + (n0 + 1u) * 4u + w] = wv.y;
+                wsmU32[dst + (n0 + 2u) * 4u + w] = wv.z;
+                wsmU32[dst + (n0 + 3u) * 4u + w] = wv.w;
+            }
+            GroupMemoryBarrierWithGroupSync();
+
+            [unroll]
+            for (uint tap = 0u; tap < 9u; ++tap)
+            {
+                const uint dy = tap / 3u;
+                const uint dx = tap % 3u;
+#if AMD_EXT_RDNA3
+                const uint bBase = tap * 64u + m * 4u;
+                const uint4 bVal = uint4(wsmU32[bBase + 0u], wsmU32[bBase + 1u], wsmU32[bBase + 2u], wsmU32[bBase + 3u]);
+#else
+                const uint bBase = tap * 64u + m * 4u + h * 2u;
+                const uint2 bVal = uint2(wsmU32[bBase + 0u], wsmU32[bBase + 1u]);
+#endif
                 [unroll]
                 for (uint r = 0u; r < ROWS_PER_W; ++r)
                 {
@@ -338,28 +435,19 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
                     [unroll]
                     for (uint py = 0u; py < PY; ++py)
                     {
-                        const int convY = cy0 - 1 + int(((PY > 1u) ? (2u * outRow + py) : outRow) + dy);
-                        // Sliding 3-tap horizontal window via WaveReadLaneAt (zero LDS!)
-#if LAYER_FAMILY == 1
-                        const uint2 aMid = LoadUpSkipPixelHalf(cx0 + int(m), convY, slice, h, Wd, Hd, inW, inH, inD, skipW, skipH, skipD);
-                        const uint2 aEdge = LoadUpSkipPixelHalf(cx0 + ((m == 0u) ? -1 : 16), convY, slice, h, Wd, Hd, inW, inH, inD, skipW, skipH, skipD);
+                        const uint rowY = (PY > 1u) ? (2u * outRow + py) : outRow;
+#if AMD_EXT_RDNA3
+                        const uint aBase = ((rowY + dy) * uint(WIN_W) + dx + m) * 4u;
+                        const uint4 aVal = uint4(winU32[aBase + 0u], winU32[aBase + 1u], winU32[aBase + 2u], winU32[aBase + 3u]);
 #else
-                        const uint2 aMid = LoadPoolPixelHalf(cx0 + int(m), convY, slice, h, inW, inH, inD);
-                        const uint2 aEdge = LoadPoolPixelHalf(cx0 + ((m == 0u) ? -1 : 16), convY, slice, h, inW, inH, inD);
+                        const uint aBase = ((rowY + dy) * uint(WIN_W) + dx + m) * 4u + h * 2u;
+                        const uint2 aVal = uint2(winU32[aBase + 0u], winU32[aBase + 1u]);
 #endif
-                        const uint2 aLeft  = (m == 0u)  ? aEdge : WaveReadLaneAt(aMid, lane - 1u);
-                        const uint2 aRight = (m == 15u) ? aEdge : WaveReadLaneAt(aMid, lane + 1u);
-
-                        const uint2 b0 = LoadUnetWeightHalf(block, dy * 3u + 0u, m, h);
-                        const uint2 b1 = LoadUnetWeightHalf(block, dy * 3u + 1u, m, h);
-                        const uint2 b2 = LoadUnetWeightHalf(block, dy * 3u + 2u, m, h);
-
-                        MatMulAccI8(aLeft,  b0, acc[r][py]);
-                        MatMulAccI8(aMid,   b1, acc[r][py]);
-                        MatMulAccI8(aRight, b2, acc[r][py]);
+                        MatMulAccI8(aVal, bVal, acc[r][py]);
                     }
                 }
             }
+            GroupMemoryBarrierWithGroupSync();
         }
 
         // Load scale & bias for this z-slice
@@ -382,7 +470,44 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
         {
             const uint epiBase = waveIdx * 256u;
 #if LAYER_FAMILY == 0 && LAYER_POOL != 0
-            // 2x2 max-pool directly in VGPRs before LDS transpose: adjacent pairs (2*k, 2*k+1) in c[0..7]
+#if AMD_EXT_RDNA3
+            // RDNA 3: C rows are interleaved (2*rr + h). Pool along Y in VGPRs, then pool along X in epiU32.
+            [unroll]
+            for (uint rr = 0u; rr < 8u; ++rr)
+            {
+                const int yMax = max(asint(acc[r][0][rr]), asint(acc[r][1][rr]));
+                epiU32[epiBase + (rr * 2u + h) * 16u + m] = asuint(yMax);
+            }
+            GroupMemoryBarrier();
+
+            if (lane < 8u)
+            {
+                const int Y = Y0 + int(waveIdx + r * NUM_WAVES);
+                const int X = X0 + int(lane);
+                if (X < limitW && Y < limitH)
+                {
+                    const uint b0 = epiBase + (2u * lane + 0u) * 16u;
+                    const uint b1 = epiBase + (2u * lane + 1u) * 16u;
+                    uint words[4];
+                    [unroll]
+                    for (uint g = 0u; g < 4u; ++g)
+                    {
+                        uint packed = 0u;
+                        [unroll]
+                        for (uint c = 0u; c < 4u; ++c)
+                        {
+                            uint ch = g * 4u + c;
+                            int aVal = max(asint(epiU32[b0 + ch]), asint(epiU32[b1 + ch]));
+                            packed |= RequantFloat(aVal, sc[ch], bi[ch], lo) << (c * 8u);
+                        }
+                        words[g] = packed;
+                    }
+                    uOutput[uint3(uint(X), uint(Y), uint(z))] = uint4(words[0], words[1], words[2], words[3]);
+                }
+            }
+            GroupMemoryBarrier();
+#else
+            // RDNA 4: adjacent X pixels (2*k, 2*k+1) live in the same lane's c[2*k], c[2*k+1] -> 2x2 max-pool in VGPRs.
             [unroll]
             for (uint k = 0u; k < 4u; ++k)
             {
@@ -417,10 +542,18 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
                 }
             }
             GroupMemoryBarrier();
+#endif
 #else
             [unroll]
             for (uint rr = 0u; rr < 8u; ++rr)
-                epiU32[epiBase + (h * 8u + rr) * 16u + m] = acc[r][0][rr];
+            {
+#if AMD_EXT_RDNA3
+                const uint cRow = rr * 2u + h;
+#else
+                const uint cRow = h * 8u + rr;
+#endif
+                epiU32[epiBase + cRow * 16u + m] = acc[r][0][rr];
+            }
             GroupMemoryBarrier();
 
             if (lane < 16u)
@@ -454,7 +587,6 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
 
 #else
     // ---- Family 2: Flow (IN=14/4, OUT=8/16, TILE_H=8, NT=4 -> 2 N=16 tiles) ----
-    static const uint N_TILES = uint(LAYER_NT / 2);
     const int  Wd     = int(cWords[0].z);
     const int  Hd     = int(cWords[0].w);
     const int  Wout   = int(cWords[1].x);
@@ -485,38 +617,84 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
 
     for (int step = 0; step < LAYER_IN; ++step)
     {
-        [unroll]
-        for (uint dy = 0u; dy < 3u; ++dy)
+        // Cooperatively stage input window into winU32 (1x fetch per pixel)
+        for (uint e = tid; e < uint(WIN); e += NUM_THREADS)
         {
-            uint2 aLeft[ROWS_PER_W];
-            uint2 aMid[ROWS_PER_W];
-            uint2 aRight[ROWS_PER_W];
+            int x  = X0 - 1 + (int(e) % WIN_W);
+            int ys = Y0 + (int(e) / WIN_W);
+            uint4 v = uint4(0u, 0u, 0u, 0u);
+            if (x >= 0 && x < Wd && ys >= 1 && ys <= Hd)
+            {
+#if LAYER_OUT == 8
+                uint4 a = FetchInputDim(x, ys, 2 * step,     inW, inH, inD);
+                uint4 b = FetchInputDim(x, ys, 2 * step + 1, inW, inH, inD);
+                v = uint4(a.x, a.y, b.x, b.y);
+#else
+                v = FetchInputDim(x, ys, step, inW, inH, inD);
+#endif
+            }
+            winU32[e * 4u + 0u] = v.x;
+            winU32[e * 4u + 1u] = v.y;
+            winU32[e * 4u + 2u] = v.z;
+            winU32[e * 4u + 3u] = v.w;
+        }
+
+        // Cooperatively stage weights for both N=16 tiles into ColMajor wsmU32 (1x load per step)
+        for (uint wIdx = tid; wIdx < uint(LAYER_NT * 72); wIdx += NUM_THREADS)
+        {
+            int nt    = int(wIdx) / 72;
+            int group = (int(wIdx) % 72) / 36;
+            int k     = int(wIdx) % 36;
+            int ch    = (n0 + nt) * 8;
+            int z     = ch / LAYER_OUT;
+            int c     = ch % LAYER_OUT;
+            int idx   = ((z * LAYER_IN + step) * (LAYER_OUT / 4) + (c / 4) + group) * 36 + k;
+            uint4 wv  = tWeights[idx];
+
+            uint nTile = uint(nt >> 1);
+            uint baseN = uint((nt & 1) * 8 + group * 4);
+            uint tap   = uint(k / 4);
+            uint w     = uint(k & 3);
+            uint dst   = nTile * 576u + tap * 64u;
+            wsmU32[dst + (baseN + 0u) * 4u + w] = wv.x;
+            wsmU32[dst + (baseN + 1u) * 4u + w] = wv.y;
+            wsmU32[dst + (baseN + 2u) * 4u + w] = wv.z;
+            wsmU32[dst + (baseN + 3u) * 4u + w] = wv.w;
+        }
+        GroupMemoryBarrierWithGroupSync();
+
+        [unroll]
+        for (uint tap = 0u; tap < 9u; ++tap)
+        {
+            const uint dy = tap / 3u;
+            const uint dx = tap % 3u;
+#if AMD_EXT_RDNA3
+            const uint b0Base = 0u * 576u + tap * 64u + m * 4u;
+            const uint b1Base = 1u * 576u + tap * 64u + m * 4u;
+            const uint4 b0 = uint4(wsmU32[b0Base + 0u], wsmU32[b0Base + 1u], wsmU32[b0Base + 2u], wsmU32[b0Base + 3u]);
+            const uint4 b1 = uint4(wsmU32[b1Base + 0u], wsmU32[b1Base + 1u], wsmU32[b1Base + 2u], wsmU32[b1Base + 3u]);
+#else
+            const uint b0Base = 0u * 576u + tap * 64u + m * 4u + h * 2u;
+            const uint b1Base = 1u * 576u + tap * 64u + m * 4u + h * 2u;
+            const uint2 b0 = uint2(wsmU32[b0Base + 0u], wsmU32[b0Base + 1u]);
+            const uint2 b1 = uint2(wsmU32[b1Base + 0u], wsmU32[b1Base + 1u]);
+#endif
             [unroll]
             for (uint r = 0u; r < ROWS_PER_W; ++r)
             {
-                const int ys = Y0 + int(waveIdx + r * NUM_WAVES + dy);
-                const uint2 mid  = LoadFlowPixelHalf(X0 + int(m), ys, step, h, Wd, Hd, inW, inH, inD);
-                const uint2 edge = LoadFlowPixelHalf(X0 + ((m == 0u) ? -1 : 16), ys, step, h, Wd, Hd, inW, inH, inD);
-                aMid[r]   = mid;
-                aLeft[r]  = (m == 0u)  ? edge : WaveReadLaneAt(mid, lane - 1u);
-                aRight[r] = (m == 15u) ? edge : WaveReadLaneAt(mid, lane + 1u);
-            }
-
-            [unroll]
-            for (uint dx = 0u; dx < 3u; ++dx)
-            {
-                const uint tap = dy * 3u + dx;
-                const uint2 b0 = LoadFlowWeightHalf(n0, step, 0u, tap, m, h);
-                const uint2 b1 = LoadFlowWeightHalf(n0, step, 1u, tap, m, h);
-                [unroll]
-                for (uint r = 0u; r < ROWS_PER_W; ++r)
-                {
-                    const uint2 aTap = (dx == 0u) ? aLeft[r] : ((dx == 1u) ? aMid[r] : aRight[r]);
-                    MatMulAccI8(aTap, b0, acc[r][0]);
-                    MatMulAccI8(aTap, b1, acc[r][1]);
-                }
+                const uint rowY = waveIdx + r * NUM_WAVES;
+#if AMD_EXT_RDNA3
+                const uint aBase = ((rowY + dy) * uint(WIN_W) + dx + m) * 4u;
+                const uint4 aVal = uint4(winU32[aBase + 0u], winU32[aBase + 1u], winU32[aBase + 2u], winU32[aBase + 3u]);
+#else
+                const uint aBase = ((rowY + dy) * uint(WIN_W) + dx + m) * 4u + h * 2u;
+                const uint2 aVal = uint2(winU32[aBase + 0u], winU32[aBase + 1u]);
+#endif
+                MatMulAccI8(aVal, b0, acc[r][0]);
+                MatMulAccI8(aVal, b1, acc[r][1]);
             }
         }
+        GroupMemoryBarrierWithGroupSync();
     }
 
     const uint roundPos = 1u << ((sh1 + 31u) & 31u);
@@ -545,7 +723,14 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
             const uint epiBase = waveIdx * 256u;
             [unroll]
             for (uint rr = 0u; rr < 8u; ++rr)
-                epiU32[epiBase + (h * 8u + rr) * 16u + m] = acc[r][t][rr];
+            {
+#if AMD_EXT_RDNA3
+                const uint cRow = rr * 2u + h;
+#else
+                const uint cRow = h * 8u + rr;
+#endif
+                epiU32[epiBase + cRow * 16u + m] = acc[r][t][rr];
+            }
             GroupMemoryBarrier();
 
             if (lane < 16u)

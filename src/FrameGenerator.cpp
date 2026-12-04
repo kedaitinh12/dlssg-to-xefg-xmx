@@ -1438,6 +1438,7 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 				}
 				else if (st.nativeWmmaActive)
 				{
+					Plugin::wmmaSupport = Plugin::WmmaSupport::Supported;
 					const auto backend = static_cast<VulkanPolicy::D3D12NativeWmmaBackend>(st.nativeWmmaBackend);
 					Log::Info("AMD D3D12 native WMMA route ready: {} ({}, device 0x{:04X}, {} shaders, backend: {}, zero Vulkan bridge)",
 						st.gpuName.empty() ? "AMD GPU" : st.gpuName, archName, st.deviceId, st.overrideLayers,
@@ -2615,6 +2616,28 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	}
 
 	const bool customInterpTime = interpolationTime > 0.0f && interpolationTime < 1.0f;
+	// If native D3D12 WMMA degraded at runtime (late PSO/RS failure), activate the Vulkan WMMA bridge
+	// on discrete RDNA 3 / RDNA 4; RDNA 3 iGPU skips the Vulkan bridge and stays on D3D12 DP4a/dot4.
+	if (xefg_wmma::NativeWmmaDegraded() && !xefg_wmma::PrefersD3D12Dot4() && !D3D12VulkanWmma::Active() && device)
+	{
+		static std::once_flag sNativeDegradedBridgeInit;
+		std::call_once(sNativeDegradedBridgeInit, [&]() {
+			std::string vkWmmaReason;
+			if (D3D12VulkanWmma::Install(device.Get(), vkWmmaReason))
+			{
+				Plugin::wmmaSupport.store(Plugin::WmmaSupport::Supported, std::memory_order_relaxed);
+				const auto vkSt = D3D12VulkanWmma::Snapshot();
+				Log::Warn("Native D3D12 WMMA failed at runtime; activated Vulkan WMMA bridge fallback ({}x{}x{} s8->s32, {} shaders)",
+					vkSt.tileM, vkSt.tileN, vkSt.tileK, vkSt.coopLayers);
+			}
+			else
+			{
+				Log::Warn("Native D3D12 WMMA failed at runtime and Vulkan WMMA bridge fallback unavailable ({})",
+					vkWmmaReason.empty() ? "unknown" : vkWmmaReason);
+			}
+		});
+	}
+
 	// Fractional FlipMeter TargetFps timestamps (DLSSG.InterpolationTime) evaluate one custom-t frame per call
 	// through the patched XeFG::Execute step rather than the fixed-step multi-frame Vulkan batch path.
 	if (!customInterpTime && frameIndex == 1 && UseWmma(settings.model) && !D3D12VulkanWmma::Active())
@@ -3394,6 +3417,28 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	{
 		if (result == InterpolateResult::Interpolated)
 		{
+			// Opt-in 3D Ghost Clamp (YCoCg variance clamping + soft agree->near) runs BEFORE HUD composite
+			// so HUD pixels stay razor-sharp on top while fast-moving 3D edges lose ghosting halos.
+			if (Plugin::options.ghostClamp.load(std::memory_order_relaxed) && hudTierPass.Available() && hudTierPass.HasGhostClamp())
+			{
+				const Frame& curFrame = context->frames[context->current];
+				const Frame& prevFrame = context->frames[1u - context->current];
+				ID3D12Resource* clampTarget = context->directOutput
+					? (HudTierPass::IsUavCompatibleFormat(output->GetDesc().Format) ? output : nullptr)
+					: (context->outputs[frameIndex - 1] != nullptr
+						? context->outputs[frameIndex - 1].Get()
+						: (HudTierPass::IsUavCompatibleFormat(output->GetDesc().Format) ? output : nullptr));
+				if (clampTarget && curFrame.backbuffer && prevFrame.valid && prevFrame.backbuffer)
+				{
+					hudTierPass.RecordGhostClamp(cmdList,
+						prevFrame.backbuffer.Get(), XeFGInputState,
+						curFrame.backbuffer.Get(), XeFGInputState,
+						clampTarget, OutputState, interpolationTime);
+					if (clampTarget != output)
+						context->directOutput = false;
+				}
+			}
+
 			// Tier 2 (HUD-Diff Composite) or Tier 3 (Temporal Static-HUD Mask) post-interpolation composite pass.
 			const bool runTier2 = hudTierPass.Available() && hudDecision.runHudDiffComposite;
 			const bool runTier3 = hudTierPass.Available() && hudDecision.runStaticHudComposite;

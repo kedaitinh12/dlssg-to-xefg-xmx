@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
-# Compiles Phase 0 SM 6.10 LinAlg (Wave32, Wave64, and pipelined Wave32) and AMD AGS Extension
-# (zero-LDS A/B, cs_6_6) shaders for 3452733 (Flow) and 3ed03daf (UpSkip).
+# Compiles Phase 0 SM 6.10 LinAlg (Wave32 & Wave64) and AMD AGS Extension (cooperative LDS, cs_6_6,
+# RDNA 4 & RDNA 3) shaders for 3452733 (Flow) and 3ed03daf (UpSkip), plus both layout self-tests.
 param(
     [Parameter(Mandatory = $true)]
     [string]$DxcPath,
@@ -35,20 +35,7 @@ foreach ($l in $layers) {
         if ($LASTEXITCODE -ne 0) { throw "DXC failed for $($l.Name) Wave$ws (exit $LASTEXITCODE)" }
     }
 
-    # Wave32 pipelined A/B variant (wave-private LDS + GroupMemoryBarrier + macro prefetch)
-    $pipeFile = Join-Path $OutDir "$($l.Name)_w32_pipe.dxil"
-    $pipeArgs = @(
-        "-T", "cs_6_10", "-E", "main", "-O3", "-I", $HlslIncludeDir,
-        "-DLAYER_FAMILY=$($l.Family)", "-DLAYER_IN=$($l.In)", "-DLAYER_OUT=$($l.Out)",
-        "-DLAYER_RELU=$($l.Relu)", "-DLAYER_TILE_H=$($l.TileH)", "-DLAYER_ZSPLIT=$($l.ZSplit)",
-        "-DLAYER_ACC_BITS=$($l.AccBits)", "-DLAYER_NT=$($l.Nt)", "-DWAVE_SIZE=32", "-DLINALG_FAST_PIPE=1",
-        $linalgShader, "-Fo", $pipeFile
-    )
-    Write-Host "[dxc] Compiling LinAlg $($l.Name) Wave32 pipelined -> $pipeFile"
-    & $DxcPath @pipeArgs
-    if ($LASTEXITCODE -ne 0) { throw "DXC failed for $($l.Name) Wave32 pipelined (exit $LASTEXITCODE)" }
-
-    # AMD AGS Extension (zero-LDS A/B, cs_6_6, no Agility SDK 1.621 needed)
+    # AMD AGS Extension RDNA 4 (cooperative LDS, cs_6_6, no Agility SDK 1.621 needed)
     $amdFile = Join-Path $OutDir "$($l.Name)_amd_ext.dxil"
     $amdArgs = @(
         "-T", "cs_6_6", "-E", "main", "-O3",
@@ -57,15 +44,39 @@ foreach ($l in $layers) {
         "-DLAYER_ACC_BITS=$($l.AccBits)", "-DLAYER_NT=$($l.Nt)",
         $amdExtShader, "-Fo", $amdFile
     )
-    Write-Host "[dxc] Compiling AMD AGS Ext $($l.Name) Wave32 -> $amdFile"
+    Write-Host "[dxc] Compiling AMD AGS Ext RDNA4 $($l.Name) Wave32 -> $amdFile"
     & $DxcPath @amdArgs
-    if ($LASTEXITCODE -ne 0) { throw "DXC failed for $($l.Name) AMD AGS Ext (exit $LASTEXITCODE)" }
+    if ($LASTEXITCODE -ne 0) { throw "DXC failed for $($l.Name) AMD AGS Ext RDNA4 (exit $LASTEXITCODE)" }
+
+    # AMD AGS Extension RDNA 3 (16 K-bytes/lane, cooperative LDS, cs_6_6)
+    $amdRdna3File = Join-Path $OutDir "$($l.Name)_amd_ext_rdna3.dxil"
+    $amdRdna3Args = $amdArgs[0..($amdArgs.Length - 4)] + @("-DAMD_EXT_RDNA3=1", $amdExtShader, "-Fo", $amdRdna3File)
+    Write-Host "[dxc] Compiling AMD AGS Ext RDNA3 $($l.Name) Wave32 -> $amdRdna3File"
+    & $DxcPath @amdRdna3Args
+    if ($LASTEXITCODE -ne 0) { throw "DXC failed for $($l.Name) AMD AGS Ext RDNA3 (exit $LASTEXITCODE)" }
+
+    # AMD AGS Extension RDNA 3 emulated on RDNA 4 (for cross-verifying RDNA 3 layout on RX 9000)
+    $amdRdna3EmuFile = Join-Path $OutDir "$($l.Name)_amd_ext_rdna3_emu.dxil"
+    $amdRdna3EmuArgs = $amdArgs[0..($amdArgs.Length - 4)] + @("-DAMD_EXT_RDNA3=1", "-DAMD_EXT_RDNA3_EMU=1", $amdExtShader, "-Fo", $amdRdna3EmuFile)
+    Write-Host "[dxc] Compiling AMD AGS Ext RDNA3-EMU $($l.Name) Wave32 -> $amdRdna3EmuFile"
+    & $DxcPath @amdRdna3EmuArgs
+    if ($LASTEXITCODE -ne 0) { throw "DXC failed for $($l.Name) AMD AGS Ext RDNA3-EMU (exit $LASTEXITCODE)" }
 }
 
-# Standalone AMD AGS WMMA register-layout self-test shader (shared by Install() and Phase 0 harness)
+# Standalone AMD AGS WMMA register-layout self-test shaders (RDNA 4 + RDNA 3 + RDNA 3 EMU)
 $selfTestFile = Join-Path $OutDir "xefg_amd_ext_selftest.dxil"
-Write-Host "[dxc] Compiling AMD AGS Ext self-test -> $selfTestFile"
+Write-Host "[dxc] Compiling AMD AGS Ext RDNA4 self-test -> $selfTestFile"
 & $DxcPath "-T" "cs_6_6" "-E" "main" "-O3" $amdSelfTestShader "-Fo" $selfTestFile
 if ($LASTEXITCODE -ne 0) { throw "DXC failed for xefg_amd_ext_selftest (exit $LASTEXITCODE)" }
 
-Write-Host "[ok] Compiled all 9 Phase 0 shaders (LinAlg w32/w64/w32_pipe + AMD AGS Ext + self-test) into $OutDir"
+$selfTestRdna3File = Join-Path $OutDir "xefg_amd_ext_selftest_rdna3.dxil"
+Write-Host "[dxc] Compiling AMD AGS Ext RDNA3 self-test -> $selfTestRdna3File"
+& $DxcPath "-T" "cs_6_6" "-E" "main" "-O3" "-DAMD_EXT_RDNA3=1" $amdSelfTestShader "-Fo" $selfTestRdna3File
+if ($LASTEXITCODE -ne 0) { throw "DXC failed for xefg_amd_ext_selftest_rdna3 (exit $LASTEXITCODE)" }
+
+$selfTestRdna3EmuFile = Join-Path $OutDir "xefg_amd_ext_selftest_rdna3_emu.dxil"
+Write-Host "[dxc] Compiling AMD AGS Ext RDNA3-EMU self-test -> $selfTestRdna3EmuFile"
+& $DxcPath "-T" "cs_6_6" "-E" "main" "-O3" "-DAMD_EXT_RDNA3=1" "-DAMD_EXT_RDNA3_EMU=1" $amdSelfTestShader "-Fo" $selfTestRdna3EmuFile
+if ($LASTEXITCODE -ne 0) { throw "DXC failed for xefg_amd_ext_selftest_rdna3_emu (exit $LASTEXITCODE)" }
+
+Write-Host "[ok] Compiled all 13 Phase 0 shaders (LinAlg w32/w64 + AMD AGS Ext RDNA4/RDNA3/RDNA3-EMU + self-tests) into $OutDir"
