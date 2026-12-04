@@ -38,7 +38,10 @@ RWByteAddressBuffer Target : register(u0);
 
 groupshared uint tileX[TILE_W * TILE_H];
 groupshared uint tileY[TILE_W * TILE_H];
-groupshared int boxMinX, boxMinY, boxMaxX, boxMaxY;
+// One slot per wave: 32 covers every legal D3D12 wave size for 128 threads (Wave4 on WARP .. Wave128).
+// SM 6.0 has no wave id, so waves are numbered SV_GroupIndex / WaveGetLaneCount(); this relies on each wave
+// holding consecutive group indices, which holds on AMD, NVIDIA and Intel hardware (the WMMA layers rely on it too).
+groupshared int waveBox[32][4];
 
 // The program's float -> half packing (round half up on the magnitude), integer ops only.
 uint PackHalf(float value)
@@ -58,11 +61,8 @@ uint PackHalf(float value)
 [numthreads(8, 16, 1)]
 void main(uint3 group : SV_GroupID, uint3 pixel : SV_DispatchThreadID, uint index : SV_GroupIndex)
 {
-    if (index == 0)
-    {
-        boxMinX = 0x7fffffff; boxMinY = 0x7fffffff; boxMaxX = -0x7fffffff; boxMaxY = -0x7fffffff;
-    }
-    for (uint i = index; i < TILE_W * TILE_H; i += 128u) { tileX[i] = 0u; tileY[i] = 0u; }
+    // v17r40: Defer LDS clear until after bounding box is known (clears only w*h compact entries
+    // instead of all 1,920, cutting LDS clear traffic ~10-12x with the same 3 barriers).
 
     bool valid = false;
     int tx = 0, ty = 0;
@@ -114,24 +114,45 @@ void main(uint3 group : SV_GroupID, uint3 pixel : SV_DispatchThreadID, uint inde
         keyY = PackHalf(keyMotionY) | depthKey | 0x80000000u;
 #endif
     }
-    GroupMemoryBarrierWithGroupSync();
     // The footprint (tx..tx+1, ty..ty+1) clipped to the destination; box over the clipped taps.
     const int x0 = max(tx, 0), x1 = min(tx + 1, int(dstSize.x) - 1);
     const int y0 = max(ty, 0), y1 = min(ty + 1, int(dstSize.y) - 1);
     const bool any = valid && x0 <= x1 && y0 <= y1;
     const int waveX0 = WaveActiveMin(any ? x0 : 0x7fffffff), waveY0 = WaveActiveMin(any ? y0 : 0x7fffffff);
     const int waveX1 = WaveActiveMax(any ? x1 : -0x7fffffff), waveY1 = WaveActiveMax(any ? y1 : -0x7fffffff);
+    const uint laneCount = WaveGetLaneCount();
+    const uint waveId = index / laneCount;
+    const uint numWaves = 128u / laneCount;
     if (WaveIsFirstLane()) // lanes without taps contribute the neutral values
     {
-        InterlockedMin(boxMinX, waveX0); InterlockedMax(boxMaxX, waveX1);
-        InterlockedMin(boxMinY, waveY0); InterlockedMax(boxMaxY, waveY1);
+        waveBox[waveId][0] = waveX0;
+        waveBox[waveId][1] = waveY0;
+        waveBox[waveId][2] = waveX1;
+        waveBox[waveId][3] = waveY1;
     }
-    GroupMemoryBarrierWithGroupSync();
-    const int bx0 = boxMinX, by0 = boxMinY, bx1 = boxMaxX, by1 = boxMaxY;
-    if (bx1 < bx0) return; // no taps in this group; uniform, so every thread returns
+    GroupMemoryBarrierWithGroupSync(); // Barrier 1: waveBox ready (zero LDS atomics)
+
+    int bx0 = 0x7fffffff, by0 = 0x7fffffff, bx1 = -0x7fffffff, by1 = -0x7fffffff;
+    for (uint wIdx = 0u; wIdx < numWaves; ++wIdx)
+    {
+        bx0 = min(bx0, waveBox[wIdx][0]);
+        by0 = min(by0, waveBox[wIdx][1]);
+        bx1 = max(bx1, waveBox[wIdx][2]);
+        by1 = max(by1, waveBox[wIdx][3]);
+    }
+    if (bx1 < bx0) return; // no taps in this group; uniform, so every thread returns (0 LDS clears)
+
     const bool fits = bx1 - bx0 < TILE_W && by1 - by0 < TILE_H;
     const int ox = fits ? bx0 : int(group.x * 8u) - (TILE_W - 8) / 2;
     const int oy = fits ? by0 : int(group.y * 16u) - (TILE_H - 16) / 2;
+    const int w = fits ? (bx1 - bx0 + 1) : TILE_W;
+    const int h = fits ? (by1 - by0 + 1) : TILE_H;
+    const uint boxN = uint(w * h);
+
+    // Clear only the compact w*h box (contiguous stride w)
+    for (uint e = index; e < boxN; e += 128u) { tileX[e] = 0u; tileY[e] = 0u; }
+    GroupMemoryBarrierWithGroupSync(); // Barrier 2: compact tile cleared
+
     if (any)
     {
         [unroll] for (uint k = 0; k < 4; ++k)
@@ -139,10 +160,11 @@ void main(uint3 group : SV_GroupID, uint3 pixel : SV_DispatchThreadID, uint inde
             const int x = tx + int(k & 1u), y = ty + int((k >> 1) & 1u);
             if (x < 0 || y < 0 || x >= int(dstSize.x) || y >= int(dstSize.y)) continue;
             const int lx = x - ox, ly = y - oy;
-            if (lx >= 0 && ly >= 0 && lx < TILE_W && ly < TILE_H)
+            if (lx >= 0 && ly >= 0 && lx < w && ly < h)
             {
-                InterlockedMax(tileX[ly * TILE_W + lx], keyX);
-                InterlockedMax(tileY[ly * TILE_W + lx], keyY);
+                const uint slot = uint(ly * w + lx);
+                InterlockedMax(tileX[slot], keyX);
+                InterlockedMax(tileY[slot], keyY);
             }
             else
             {
@@ -152,18 +174,20 @@ void main(uint3 group : SV_GroupID, uint3 pixel : SV_DispatchThreadID, uint inde
             }
         }
     }
-    GroupMemoryBarrierWithGroupSync();
-    // Flush the written entries; when the box fits, only the box can hold any.
-    const int w = fits ? bx1 - bx0 + 1 : TILE_W, h = fits ? by1 - by0 + 1 : TILE_H;
-    for (int e = int(index); e < w * h; e += 128)
+    GroupMemoryBarrierWithGroupSync(); // Barrier 3: splats complete
+
+    // Linear flush over compact stride-w tile: skip empty cells before division, avoid % via multiply-sub
+    const uint uw = uint(w);
+    for (uint e = index; e < boxN; e += 128u)
     {
-        const int lx = e % w, ly = e / w;
-        const uint vx = tileX[ly * TILE_W + lx];
+        const uint vx = tileX[e];
         if ((vx & 0x80000000u) == 0u) continue;
-        const int x = ox + lx, y = oy + ly;
+        const uint ly = e / uw;
+        const uint lx = e - ly * uw;
+        const int x = ox + int(lx), y = oy + int(ly);
         if (x < 0 || y < 0 || x >= int(dstSize.x) || y >= int(dstSize.y)) continue;
         uint ignored;
         Target.InterlockedMax(uint(y * int(dstSize.x) + x) * 4u, vx, ignored);
-        Target.InterlockedMax(uint((y + int(dstSize.y)) * int(dstSize.x) + x) * 4u, tileY[ly * TILE_W + lx], ignored);
+        Target.InterlockedMax(uint((y + int(dstSize.y)) * int(dstSize.x) + x) * 4u, tileY[e], ignored);
     }
 }

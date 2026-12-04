@@ -38,10 +38,7 @@ layout(set = 0, binding = 64, std430) buffer TargetBuf
 
 shared uint tileX[TILE_W * TILE_H];
 shared uint tileY[TILE_W * TILE_H];
-shared int boxMinX;
-shared int boxMinY;
-shared int boxMaxX;
-shared int boxMaxY;
+shared int waveBox[32][4]; // one slot per subgroup (gl_SubgroupID); 32 covers subgroup size 4..128 for 128 threads
 
 bool IsFiniteFloat(float v)
 {
@@ -84,18 +81,7 @@ void main()
     const uvec3 pixel = gl_GlobalInvocationID;
     const uint index = gl_LocalInvocationIndex;
 
-    if (index == 0u)
-    {
-        boxMinX = 0x7fffffff;
-        boxMinY = 0x7fffffff;
-        boxMaxX = -0x7fffffff;
-        boxMaxY = -0x7fffffff;
-    }
-    for (uint i = index; i < uint(TILE_W * TILE_H); i += 128u)
-    {
-        tileX[i] = 0u;
-        tileY[i] = 0u;
-    }
+    // v17r40: Defer shared tile clear until after bounding box is known (clears only w*h compact entries).
 
     bool valid = false;
     int tx = 0;
@@ -147,9 +133,6 @@ void main()
 #endif
     }
 
-    memoryBarrierShared();
-    barrier();
-
     const int x0 = max(tx, 0);
     const int x1 = min(tx + 1, int(pc.dstSize.x) - 1);
     const int y0 = max(ty, 0);
@@ -162,25 +145,43 @@ void main()
     const int waveY1 = subgroupMax(anyTap ? y1 : -0x7fffffff);
     if (subgroupElect())
     {
-        atomicMin(boxMinX, waveX0);
-        atomicMax(boxMaxX, waveX1);
-        atomicMin(boxMinY, waveY0);
-        atomicMax(boxMaxY, waveY1);
+        waveBox[gl_SubgroupID][0] = waveX0;
+        waveBox[gl_SubgroupID][1] = waveY0;
+        waveBox[gl_SubgroupID][2] = waveX1;
+        waveBox[gl_SubgroupID][3] = waveY1;
     }
 
     memoryBarrierShared();
-    barrier();
+    barrier(); // Barrier 1: waveBox ready (zero shared atomics)
 
-    const int bx0 = boxMinX;
-    const int by0 = boxMinY;
-    const int bx1 = boxMaxX;
-    const int by1 = boxMaxY;
+    int bx0 = 0x7fffffff;
+    int by0 = 0x7fffffff;
+    int bx1 = -0x7fffffff;
+    int by1 = -0x7fffffff;
+    for (uint wIdx = 0u; wIdx < gl_NumSubgroups; ++wIdx)
+    {
+        bx0 = min(bx0, waveBox[wIdx][0]);
+        by0 = min(by0, waveBox[wIdx][1]);
+        bx1 = max(bx1, waveBox[wIdx][2]);
+        by1 = max(by1, waveBox[wIdx][3]);
+    }
     if (bx1 < bx0)
         return;
 
     const bool fits = (bx1 - bx0) < TILE_W && (by1 - by0) < TILE_H;
     const int ox = fits ? bx0 : int(group.x * 8u) - (TILE_W - 8) / 2;
     const int oy = fits ? by0 : int(group.y * 16u) - (TILE_H - 16) / 2;
+    const int w = fits ? (bx1 - bx0 + 1) : TILE_W;
+    const int h = fits ? (by1 - by0 + 1) : TILE_H;
+    const uint boxN = uint(w * h);
+
+    for (uint e = index; e < boxN; e += 128u)
+    {
+        tileX[e] = 0u;
+        tileY[e] = 0u;
+    }
+    memoryBarrierShared();
+    barrier(); // Barrier 2: compact w*h tile cleared
 
     if (anyTap)
     {
@@ -192,10 +193,11 @@ void main()
                 continue;
             const int lx = x - ox;
             const int ly = y - oy;
-            if (lx >= 0 && ly >= 0 && lx < TILE_W && ly < TILE_H)
+            if (lx >= 0 && ly >= 0 && lx < w && ly < h)
             {
-                atomicMax(tileX[ly * TILE_W + lx], keyX);
-                atomicMax(tileY[ly * TILE_W + lx], keyY);
+                const uint slot = uint(ly * w + lx);
+                atomicMax(tileX[slot], keyX);
+                atomicMax(tileY[slot], keyY);
             }
             else
             {
@@ -206,22 +208,21 @@ void main()
     }
 
     memoryBarrierShared();
-    barrier();
+    barrier(); // Barrier 3: splats complete
 
-    const int w = fits ? (bx1 - bx0 + 1) : TILE_W;
-    const int h = fits ? (by1 - by0 + 1) : TILE_H;
-    for (int e = int(index); e < w * h; e += 128)
+    const uint uw = uint(w);
+    for (uint e = index; e < boxN; e += 128u)
     {
-        const int lx = e % w;
-        const int ly = e / w;
-        const uint vx = tileX[ly * TILE_W + lx];
+        const uint vx = tileX[e];
         if ((vx & 0x80000000u) == 0u)
             continue;
-        const int x = ox + lx;
-        const int y = oy + ly;
+        const uint ly = e / uw;
+        const uint lx = e - ly * uw;
+        const int x = ox + int(lx);
+        const int y = oy + int(ly);
         if (x < 0 || y < 0 || x >= int(pc.dstSize.x) || y >= int(pc.dstSize.y))
             continue;
         atomicMax(Target.data[uint(y * int(pc.dstSize.x) + x)], vx);
-        atomicMax(Target.data[uint((y + int(pc.dstSize.y)) * int(pc.dstSize.x) + x)], tileY[ly * TILE_W + lx]);
+        atomicMax(Target.data[uint((y + int(pc.dstSize.y)) * int(pc.dstSize.x) + x)], tileY[e]);
     }
 }
