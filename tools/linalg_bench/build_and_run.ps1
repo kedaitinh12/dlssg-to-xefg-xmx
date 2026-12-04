@@ -206,18 +206,29 @@ $k17 = @(
     @{ P=@("55e5d6b9", "34517926"); F=2; I=4; O=16; B=0; Po=0; R=0; T=8; Z=2; A=17 },
     @{ P=@("3453044");  F=2; I=4;  O=16; B=0; Po=0; R=0; T=8;  Z=2; A=18 }
 )
+# Candidate dot4 rewrites (tools\linalg_bench\candidates\xefg_wmma_layers_*.hlsl) are compiled next to the reference as
+# native17\dot4_<tag> and compared against the unchanged production dot4 before they may replace it.
+$dot4Sets = @(@{ Dir = $dot4Dir; Src = $wmmaSrc; Tag = "dot4" })
+foreach ($cand in Get-ChildItem (Join-Path $PSScriptRoot "candidates\xefg_wmma_layers_*.hlsl") -ErrorAction SilentlyContinue) {
+    $tag = "dot4_" + ($cand.BaseName -replace "^xefg_wmma_layers_", "")
+    $dir = Join-Path $native17Dir $tag
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $dot4Sets += @{ Dir = $dir; Src = $cand.FullName; Tag = $tag }
+}
+foreach ($set in $dot4Sets) {
 $dot4Fail = 0
 foreach ($k in $k17) {
-    $out = Join-Path $dot4Dir "$($k.P[0]).dxil"
+    $out = Join-Path $set.Dir "$($k.P[0]).dxil"
     $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
     $msg = & $dxc -nologo -T cs_6_6 -E main -O3 "-DLAYER_FAMILY=$($k.F)" "-DLAYER_IN=$($k.I)" "-DLAYER_OUT=$($k.O)" "-DLAYER_BIAS=$($k.B)" `
         "-DLAYER_POOL=$($k.Po)" "-DLAYER_RELU=$($k.R)" "-DLAYER_TILE_H=$($k.T)" "-DLAYER_ZSPLIT=$($k.Z)" "-DLAYER_ACC_BITS=$($k.A)" "-DLAYER_NT=4" `
-        -Fo $out $wmmaSrc 2>&1 | Out-String
+        -Fo $out $set.Src 2>&1 | Out-String
     $code = $LASTEXITCODE; $ErrorActionPreference = $prev
-    if ($code -ne 0) { $dot4Fail++; "FAILED dot4 $($k.P[0]): $msg" | Out-File -FilePath $native17Log -Append -Encoding utf8; continue }
-    foreach ($p in $k.P | Select-Object -Skip 1) { Copy-Item $out (Join-Path $dot4Dir "$p.dxil") -Force }
+    if ($code -ne 0) { $dot4Fail++; "FAILED $($set.Tag) $($k.P[0]): $msg" | Out-File -FilePath $native17Log -Append -Encoding utf8; Write-Host "FAIL $($set.Tag) $($k.P[0])"; continue }
+    foreach ($p in $k.P | Select-Object -Skip 1) { Copy-Item $out (Join-Path $set.Dir "$p.dxil") -Force }
 }
-Write-Host "native17 dot4 reference: $(16 - $dot4Fail)/16 kernels compiled"
+Write-Host "native17 $($set.Tag): $(16 - $dot4Fail)/16 kernels compiled"
+}
 
 Write-Host "Building xefg_linalg_bench.exe..."
 $clArgs = @("/nologo", "/std:c++20", "/O2", "/EHsc", "/W4")

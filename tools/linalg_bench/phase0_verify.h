@@ -897,7 +897,7 @@ inline LayerOutcome VerifyOne(ID3D12Device* dev, ID3D12CommandQueue* queue, Runn
             if (FAILED(hr))
                 skip[v] = "embedded root signature " + HexHr(hr);
         }
-        else if (v > 0)
+        else if (v > 0 && specs[v].name.rfind("linalg", 0) == 0)
         {
             // In game LinAlg runs with XeFG's root signature, but Install() pre-creates it from the embedded one.
             ComPtr<ID3D12RootSignature> probe;
@@ -1073,6 +1073,7 @@ inline int RunVerifyLayer(ID3D12Device* dev, ID3D12CommandQueue* queue, const st
             const std::string f = std::string(L->program) + ".dxil";
             specs = {
                 { "dot4", d / "dot4" / f, 0 },
+                { "dot4_v17r36", d / "dot4_v17r36" / f, 0 }, // candidate dot4 rewrite vs the production reference
                 { "linalg_w64", d / "linalg" / f, 0 },
                 { "amd_ext", d / "amd_ext" / f, 1 },
                 { "amd_ext_rdna3", d / "amd_ext_rdna3" / f, 2 },

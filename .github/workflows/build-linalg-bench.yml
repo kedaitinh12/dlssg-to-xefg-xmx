@@ -131,7 +131,7 @@ jobs:
 
           $phase0Count = (Get-ChildItem "$dist\shaders\phase0\*.dxil" -ErrorAction SilentlyContinue).Count
           Write-Host "Phase 0 DXIL staged: $phase0Count/15"
-          foreach ($d in @("dot4", "linalg", "amd_ext", "amd_ext_rdna3", "amd_ext_rdna3_emu")) {
+          foreach ($d in @("dot4", "dot4_v17r36", "linalg", "amd_ext", "amd_ext_rdna3", "amd_ext_rdna3_emu")) {
             $c = (Get-ChildItem "$dist\shaders\native17\$d\*.dxil" -ErrorAction SilentlyContinue).Count
             Write-Host "native17 $d staged: $c .dxil"
           }
