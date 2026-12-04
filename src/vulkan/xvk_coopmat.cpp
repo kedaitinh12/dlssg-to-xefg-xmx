@@ -991,6 +991,7 @@ bool CoopMatrixRoute::TryLaunch(Device& device, VkCommandBuffer buffer, uint8_t 
         if (ranges.size() > writes.size())
             return fallback("bindings_overflow");
 
+        uint16_t outW = 0, outH = 0, outSlices = 0;
         for (size_t i = 0; i < ranges.size(); ++i)
         {
             const BoundRange& r = ranges[i];
@@ -1012,6 +1013,13 @@ bool CoopMatrixRoute::TryLaunch(Device& device, VkCommandBuffer buffer, uint8_t 
                 if (d.kind != DescriptorKind::UavImage) return fallback("view_type");
                 images[i] = d.image;
                 w.pImageInfo = &images[i];
+                if (outW == 0 && d.resource)
+                {
+                    const auto& rd = d.resource->desc();
+                    outW = static_cast<uint16_t>(rd.Width > 0xFFFFu ? 0xFFFFu : rd.Width);
+                    outH = static_cast<uint16_t>(rd.Height > 0xFFFFu ? 0xFFFFu : rd.Height);
+                    outSlices = static_cast<uint16_t>(rd.DepthOrArraySize);
+                }
                 break;
             case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
                 if (d.kind != DescriptorKind::SrvBuffer && d.kind != DescriptorKind::UavBuffer) return fallback("view_type");
@@ -1080,7 +1088,14 @@ bool CoopMatrixRoute::TryLaunch(Device& device, VkCommandBuffer buffer, uint8_t 
         if (timed)
         {
             writeTimestamp_(buffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, stamps->pool, stamps->firstQuery + stamps->used + 1u);
-            stamps->layer[stamps->used / 2u] = id;
+            const uint32_t pair = stamps->used / 2u;
+            stamps->layer[pair] = id;
+            stamps->outW[pair] = outW;
+            stamps->outH[pair] = outH;
+            stamps->outSlices[pair] = outSlices;
+            stamps->gridX[pair] = static_cast<uint16_t>(gx > 0xFFFFu ? 0xFFFFu : gx);
+            stamps->gridY[pair] = static_cast<uint16_t>(gy > 0xFFFFu ? 0xFFFFu : gy);
+            stamps->gridZ[pair] = static_cast<uint16_t>(layer.gridZ > 0xFFFFu ? 0xFFFFu : layer.gridZ);
             stamps->used += 2u;
         }
 

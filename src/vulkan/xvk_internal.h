@@ -409,7 +409,9 @@ public:
     const std::vector<uint32_t>& staticBindings() const { return staticBindings_; }
     int constantsParameter() const { return constantsParameter_; }
     uint32_t pushConstantBytes() const { return pushConstantBytes_; }
+    uint64_t programKey() const noexcept { return programKey_; }
 private:
+    uint64_t programKey_ = 0; // first 16 hex digits of the program's SHA-256 (pass timing)
     uint8_t tensorLayer_{};
     VkPipeline pipeline_ = VK_NULL_HANDLE;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
@@ -647,6 +649,8 @@ public:
     Device() = default;
     TensorRoute& tensor() noexcept { return tensor_; }
     CoopMatrixRoute& coopmat() noexcept { return coopmat_; }
+    PassTimestamps* passTimestamps() const noexcept { return passTimestamps_; }
+    void SetPassTimestamps(PassTimestamps* timestamps) noexcept { passTimestamps_ = timestamps; }
     bool InstallTensor(std::span<const unsigned char> fatbin, const TensorOptions& options, std::string& reason) noexcept
     { return tensor_.Install(tensorDesc_, fatbin, options, reason); }
     bool InstallCoopMat(const std::filesystem::path& moduleDir, const CoopMatrixOptions& options, std::string& reason) noexcept
@@ -813,6 +817,7 @@ private:
     void WaiterThread();
     TensorRoute tensor_;
     CoopMatrixRoute coopmat_;
+    PassTimestamps* passTimestamps_ = nullptr; // recording thread only
     DeviceDesc tensorDesc_;
     VkFns vk_;
     VkInstance instance_ = VK_NULL_HANDLE;

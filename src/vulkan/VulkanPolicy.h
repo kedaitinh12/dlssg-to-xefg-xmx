@@ -1639,6 +1639,12 @@ namespace VulkanPolicy
 			float msPerBatch = 0.0f;    // mean over the window's batches
 			float launchesPerBatch = 0.0f;
 			float sharePercent = 0.0f;  // of the timed total
+			uint16_t outW = 0;          // last seen output UAV width
+			uint16_t outH = 0;          // last seen output UAV height
+			uint16_t outSlices = 0;     // last seen output UAV array slices
+			uint16_t gridX = 0;         // last seen dispatch grid X
+			uint16_t gridY = 0;         // last seen dispatch grid Y
+			uint16_t gridZ = 0;         // last seen dispatch grid Z
 		};
 
 		struct Report
@@ -1654,6 +1660,12 @@ namespace VulkanPolicy
 
 		std::array<double, kLayers> sumMs{};
 		std::array<uint32_t, kLayers> launches{};
+		std::array<uint16_t, kLayers> outW{};
+		std::array<uint16_t, kLayers> outH{};
+		std::array<uint16_t, kLayers> outSlices{};
+		std::array<uint16_t, kLayers> gridX{};
+		std::array<uint16_t, kLayers> gridY{};
+		std::array<uint16_t, kLayers> gridZ{};
 		uint64_t dropped = 0;
 		uint32_t batches = 0;
 		uint32_t lastGenFrames = 0;
@@ -1662,18 +1674,39 @@ namespace VulkanPolicy
 		{
 			sumMs.fill(0.0);
 			launches.fill(0u);
+			outW.fill(0u);
+			outH.fill(0u);
+			outSlices.fill(0u);
+			gridX.fill(0u);
+			gridY.fill(0u);
+			gridZ.fill(0u);
 			dropped = 0;
 			batches = 0;
 			lastGenFrames = 0;
 		}
 
 		// One timed launch of layer (1-based); out-of-range layers and invalid times are ignored
-		void AddLaunch(uint8_t layer, float ms) noexcept
+		void AddLaunch(uint8_t layer, float ms,
+			uint16_t w = 0u, uint16_t h = 0u, uint16_t slices = 0u,
+			uint16_t gx = 0u, uint16_t gy = 0u, uint16_t gz = 0u) noexcept
 		{
 			if (layer == 0u || layer > kLayers || !(ms >= 0.0f) || ms > 1000.0f)
 				return;
-			sumMs[layer - 1u] += static_cast<double>(ms);
-			++launches[layer - 1u];
+			const uint32_t idx = layer - 1u;
+			sumMs[idx] += static_cast<double>(ms);
+			++launches[idx];
+			if (w && h)
+			{
+				outW[idx] = w;
+				outH[idx] = h;
+				outSlices[idx] = slices;
+			}
+			if (gx && gy)
+			{
+				gridX[idx] = gx;
+				gridY[idx] = gy;
+				gridZ[idx] = gz;
+			}
 		}
 
 		// Closes a batch; reports once kReportBatches batches have been closed, then starts a new window
@@ -1705,6 +1738,12 @@ namespace VulkanPolicy
 				e.msPerBatch = static_cast<float>(sumMs[i] / batches);
 				e.launchesPerBatch = static_cast<float>(static_cast<double>(launches[i]) / batches);
 				e.sharePercent = total > 0.0 ? static_cast<float>(sumMs[i] * 100.0 / total) : 0.0f;
+				e.outW = outW[i];
+				e.outH = outH[i];
+				e.outSlices = outSlices[i];
+				e.gridX = gridX[i];
+				e.gridY = gridY[i];
+				e.gridZ = gridZ[i];
 			}
 			std::stable_sort(rep.entries.begin(), rep.entries.begin() + rep.entryCount,
 				[](const Entry& a, const Entry& b) noexcept { return a.msPerBatch > b.msPerBatch; });
@@ -1713,6 +1752,202 @@ namespace VulkanPolicy
 			return rep;
 		}
 	};
+
+	// Opt-in per-pass GPU timing of everything XeFG::Execute records on the bridge OTHER than the cooperative-matrix
+	// layers (XEFG_NON_WMMA_PASS_BENCH=1, or on together with CoopLayerBench): optical flow, splat, warp, copies, clears.
+	// Passes are keyed by the first 16 hex digits of the program's SHA-256 (copies/clears use small fixed keys) and by kind.
+	enum class PassKind : uint8_t
+	{
+		Dispatch = 0,      // a regular compute program
+		WmmaFallback = 1,  // a cooperative-matrix layer that fell back to its stock program
+		CopyBuffer = 2,
+		CopyResource = 3,
+		CopyTexture = 4,
+		ClearUav = 5,
+	};
+
+	constexpr const char* PassKindName(PassKind kind) noexcept
+	{
+		switch (kind)
+		{
+		case PassKind::Dispatch: return "dispatch";
+		case PassKind::WmmaFallback: return "wmma_fallback";
+		case PassKind::CopyBuffer: return "copy_buffer";
+		case PassKind::CopyResource: return "copy_resource";
+		case PassKind::CopyTexture: return "copy_texture";
+		case PassKind::ClearUav: return "clear_uav";
+		}
+		return "unknown";
+	}
+
+	struct PassBenchWindow
+	{
+		static constexpr uint32_t kMaxPrograms = 192u;
+		static constexpr uint32_t kReportBatches = 300u;
+		static constexpr uint32_t kReportTop = 24u;
+
+		struct Entry
+		{
+			uint64_t key = 0;
+			PassKind kind = PassKind::Dispatch;
+			float msPerBatch = 0.0f;
+			float launchesPerBatch = 0.0f;
+			float sharePercent = 0.0f;  // of all timed non-WMMA passes
+			uint16_t gridX = 0, gridY = 0, gridZ = 0; // the grid that took the most time
+			uint16_t gridVariants = 0;  // distinct grids seen (pyramid levels show up as several)
+		};
+
+		struct Report
+		{
+			bool ready = false;
+			uint32_t batches = 0;
+			uint32_t genFrames = 0;
+			float timedMsPerBatch = 0.0f;
+			float droppedPerBatch = 0.0f;
+			float otherMsPerBatch = 0.0f;     // passes outside the top entries
+			uint32_t programs = 0;            // distinct keys in the window
+			uint32_t overflowLaunches = 0;    // launches of keys past kMaxPrograms (counted in timedMsPerBatch only)
+			uint32_t entryCount = 0;
+			std::array<Entry, kReportTop> entries{};
+		};
+
+		struct Slot
+		{
+			uint64_t key = 0;
+			PassKind kind = PassKind::Dispatch;
+			double sumMs = 0.0;
+			uint32_t launches = 0;
+			static constexpr uint32_t kGrids = 4u;
+			std::array<uint64_t, kGrids> grid{};   // packed x | y << 16 | z << 32
+			std::array<double, kGrids> gridMs{};
+			uint16_t gridVariants = 0;
+		};
+
+		std::array<Slot, kMaxPrograms> slots{};
+		uint32_t used = 0;
+		double totalMs = 0.0;
+		double overflowMs = 0.0;
+		uint32_t overflowLaunches = 0;
+		uint64_t dropped = 0;
+		uint32_t batches = 0;
+		uint32_t lastGenFrames = 0;
+
+		void Reset() noexcept
+		{
+			slots = {};
+			used = 0;
+			totalMs = 0.0;
+			overflowMs = 0.0;
+			overflowLaunches = 0;
+			dropped = 0;
+			batches = 0;
+			lastGenFrames = 0;
+		}
+
+		void AddLaunch(uint64_t key, PassKind kind, float ms, uint32_t gx, uint32_t gy, uint32_t gz) noexcept
+		{
+			if (!(ms >= 0.0f) || ms > 1000.0f)
+				return;
+			totalMs += ms;
+			Slot* slot = nullptr;
+			for (uint32_t i = 0; i < used; ++i)
+				if (slots[i].key == key && slots[i].kind == kind)
+				{
+					slot = &slots[i];
+					break;
+				}
+			if (!slot)
+			{
+				if (used >= kMaxPrograms)
+				{
+					overflowMs += ms;
+					++overflowLaunches;
+					return;
+				}
+				slot = &slots[used++];
+				slot->key = key;
+				slot->kind = kind;
+			}
+			slot->sumMs += ms;
+			++slot->launches;
+			const auto clamp16 = [](uint32_t v) noexcept { return static_cast<uint64_t>(v > 0xFFFFu ? 0xFFFFu : v); };
+			const uint64_t packed = clamp16(gx) | (clamp16(gy) << 16) | (clamp16(gz) << 32);
+			for (uint32_t g = 0; g < Slot::kGrids; ++g)
+			{
+				if (g < slot->gridVariants && slot->grid[g] == packed)
+				{
+					slot->gridMs[g] += ms;
+					return;
+				}
+			}
+			if (slot->gridVariants < Slot::kGrids)
+			{
+				slot->grid[slot->gridVariants] = packed;
+				slot->gridMs[slot->gridVariants] = ms;
+			}
+			if (slot->gridVariants < 0xFFFFu)
+				++slot->gridVariants;
+		}
+
+		Report EndBatch(uint32_t genFrames, uint32_t droppedLaunches) noexcept
+		{
+			Report rep{};
+			++batches;
+			dropped += droppedLaunches;
+			if (genFrames)
+				lastGenFrames = genFrames;
+			if (batches < kReportBatches)
+				return rep;
+
+			rep.ready = true;
+			rep.batches = batches;
+			rep.genFrames = lastGenFrames;
+			rep.timedMsPerBatch = static_cast<float>(totalMs / batches);
+			rep.droppedPerBatch = static_cast<float>(static_cast<double>(dropped) / batches);
+			rep.programs = used;
+			rep.overflowLaunches = overflowLaunches;
+
+			std::array<uint32_t, kMaxPrograms> order{};
+			for (uint32_t i = 0; i < used; ++i)
+				order[i] = i;
+			std::stable_sort(order.begin(), order.begin() + used,
+				[this](uint32_t a, uint32_t b) noexcept { return slots[a].sumMs > slots[b].sumMs; });
+			double topMs = 0.0;
+			for (uint32_t r = 0; r < used && rep.entryCount < kReportTop; ++r)
+			{
+				const Slot& s = slots[order[r]];
+				Entry& e = rep.entries[rep.entryCount++];
+				e.key = s.key;
+				e.kind = s.kind;
+				e.msPerBatch = static_cast<float>(s.sumMs / batches);
+				e.launchesPerBatch = static_cast<float>(static_cast<double>(s.launches) / batches);
+				e.sharePercent = totalMs > 0.0 ? static_cast<float>(s.sumMs * 100.0 / totalMs) : 0.0f;
+				uint32_t best = 0;
+				const uint32_t kept = s.gridVariants < Slot::kGrids ? s.gridVariants : Slot::kGrids;
+				for (uint32_t g = 1; g < kept; ++g)
+					if (s.gridMs[g] > s.gridMs[best])
+						best = g;
+				e.gridX = static_cast<uint16_t>(s.grid[best] & 0xFFFFu);
+				e.gridY = static_cast<uint16_t>((s.grid[best] >> 16) & 0xFFFFu);
+				e.gridZ = static_cast<uint16_t>((s.grid[best] >> 32) & 0xFFFFu);
+				e.gridVariants = s.gridVariants;
+				topMs += s.sumMs;
+			}
+			rep.otherMsPerBatch = static_cast<float>((totalMs - topMs) / batches);
+			Reset();
+			return rep;
+		}
+	};
+
+	// XEFG_NON_WMMA_PASS_BENCH: on/off words win; otherwise it follows the per-layer bench (CoopLayerBench / env).
+	inline bool ResolveNonWmmaPassBench(std::wstring_view envValue, bool coopLayerBenchOn) noexcept
+	{
+		if (IsOnWord(envValue))
+			return true;
+		if (IsOffWord(envValue))
+			return false;
+		return coopLayerBenchOn;
+	}
 
 	// Live A/B selector for 16x16x16 WMMA weight LDS column stride:
 	// 0 = Stride 4 (16B aligned, default), 1 = Stride 5 (padded A/B comparison).
@@ -2866,12 +3101,20 @@ namespace VulkanPolicy
 		bool envOff,
 		bool forceLinAlg,
 		bool waveMmaS8Native = true,
-		bool preferAmdExt = false) noexcept
+		bool preferAmdExt = false,
+		bool rdna4OptIn = false) noexcept
 	{
 		D3D12NativeWmmaCandidates out{};
 		if (envOff)
 			return out;
 		if (arch != AmdArch::Rdna3 && arch != AmdArch::Rdna4)
+			return out;
+
+		// On RDNA 4, the Vulkan coopmat bridge is verified faster in-game (~0.690 ms/batch for all 17 layers
+		// in NTE on RX 9070 XT, only ~0.084 ms bridge overhead), so native D3D12 WMMA stays opt-in
+		// (XEFG_D3D12_NATIVE_WMMA=1 / _LINALG=1 / _AMD_EXT=1) until native kernels match bridge speed.
+		// RDNA 3 (amd_ext_rdna3) is opt-in as well until its 17 layers are verified byte-exact on RX 7000.
+		if (!rdna4OptIn && !forceLinAlg && !preferAmdExt)
 			return out;
 
 		// AMD Adrenalin 26.20.12.04 exposes SM 6.10 (GroupWaveIndex / VariableGroupShared) on RX 7000 (RDNA 3)
@@ -2886,20 +3129,21 @@ namespace VulkanPolicy
 
 		if (arch == AmdArch::Rdna4)
 		{
-			if (preferAmdExt && !forceLinAlg)
+			// Temporarily prefer AmdDriverExt on RDNA 4 (no Agility SDK 1.621 needed) when opted in;
+			// set XEFG_D3D12_NATIVE_WMMA_LINALG=1 (forceLinAlg) to test SM 6.10 LinAlg Wave64 directly.
+			if (forceLinAlg)
 			{
-				if (canAmdExt) out.order[out.count++] = D3D12NativeWmmaBackend::AmdDriverExt;
 				if (canLinAlg) out.order[out.count++] = D3D12NativeWmmaBackend::Sm610LinAlg;
 			}
 			else
 			{
-				if (canLinAlg) out.order[out.count++] = D3D12NativeWmmaBackend::Sm610LinAlg;
 				if (canAmdExt) out.order[out.count++] = D3D12NativeWmmaBackend::AmdDriverExt;
+				if (canLinAlg) out.order[out.count++] = D3D12NativeWmmaBackend::Sm610LinAlg;
 			}
 			return out;
 		}
 
-		// RDNA 3: try AmdDriverExt (RDNA 3 layout) unless forceLinAlg explicitly requested LinAlg.
+		// RDNA 3: keep AmdDriverExt priority (pending RX 7000 bridge comparison) unless forceLinAlg requested.
 		if (forceLinAlg)
 		{
 			if (canLinAlg) out.order[out.count++] = D3D12NativeWmmaBackend::Sm610LinAlg;
@@ -2921,11 +3165,12 @@ namespace VulkanPolicy
 		bool envOff,
 		bool forceLinAlg,
 		bool waveMmaS8Native = true,
-		bool preferAmdExt = false) noexcept
+		bool preferAmdExt = false,
+		bool rdna4OptIn = false) noexcept
 	{
 		const auto candidates = OrderD3D12NativeWmmaBackends(
 			arch, amdExtEntryFound, hasAmdExtShaders, highestShaderModel,
-			waveSupported, hasLinAlgShaders, envOff, forceLinAlg, waveMmaS8Native, preferAmdExt);
+			waveSupported, hasLinAlgShaders, envOff, forceLinAlg, waveMmaS8Native, preferAmdExt, rdna4OptIn);
 		return candidates.count > 0 ? candidates.order[0] : D3D12NativeWmmaBackend::None;
 	}
 

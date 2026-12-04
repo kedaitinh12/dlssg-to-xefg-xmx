@@ -327,7 +327,7 @@ void SetLog(LogFunction log) noexcept
     gLog.store(log, std::memory_order_relaxed);
 }
 
-bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem::path& wmmaDir, std::string& reason) noexcept
+bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem::path& wmmaDir, std::string& reason, bool rdna4NativeOptIn) noexcept
 {
     std::lock_guard lock(gMutex);
     try
@@ -466,10 +466,12 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             (arch == Arch::Rdna3 && IsEnvOff(L"XEFG_D3D12_NATIVE_WMMA_RDNA3"));
         const bool forceLinAlg = IsEnvOn(L"XEFG_D3D12_NATIVE_WMMA_LINALG");
         const bool preferAmdExt = IsEnvOn(L"XEFG_D3D12_NATIVE_WMMA_AMD_EXT");
-        const auto nativeProbe = ProbeNativeD3D12Wmma(device, policyArch, wmmaDir, nativeWmmaEnvOff, forceLinAlg, preferAmdExt);
+        const bool rdna4OptIn = rdna4NativeOptIn || IsEnvOn(L"XEFG_D3D12_NATIVE_WMMA") || IsEnvOn(L"DLSSG_TO_XEFG_WMMA");
+        const auto nativeProbe = ProbeNativeD3D12Wmma(device, policyArch, wmmaDir, nativeWmmaEnvOff, forceLinAlg, preferAmdExt, rdna4OptIn);
         Log("d3d12_native_wmma",
             "\"backend\":\"" + std::string(VulkanPolicy::D3D12NativeWmmaBackendName(nativeProbe.selectedBackend)) +
-            "\",\"candidates\":" + std::to_string(nativeProbe.candidateBackends.count) +
+            "\",\"native_opt_in\":" + ((rdna4OptIn || forceLinAlg || preferAmdExt) ? "true" : "false") +
+            ",\"candidates\":" + std::to_string(nativeProbe.candidateBackends.count) +
             ",\"highest_sm\":\"" + adapter_identity::Hex16(nativeProbe.highestShaderModel) +
             "\",\"sm610_probe_hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(nativeProbe.sm610ProbeHr)) +
             "\",\"sm610\":" + (nativeProbe.sm610Supported ? "true" : "false") +
@@ -938,7 +940,7 @@ bool TryCreateOverrideRootSignature(ID3D12Device* device, UINT nodeMask, const v
             ",\"program\":\"" + std::string(xefg_cuda::kLayers[layerIdx - 1].info.program) +
             "\",\"hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(hr)) +
             "\",\"failures\":" + std::to_string(fails) +
-            ",\"state\":\"native_degraded\",\"fallback\":\"" + (skipVkBridge ? "d3d12_dot4_skip_vk_bridge" : "vulkan_bridge") + "\"");
+            ",\"state\":\"native_degraded\",\"fallback\":\"" + (skipVkBridge ? "stock_dp4a_skip_vk_bridge" : "vulkan_bridge") + "\"");
     }
     catch (...)
     {
@@ -983,7 +985,10 @@ void OnCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPE
         ovDesc.CS.BytecodeLength = blob.size();
         ovDesc.CachedPSO = {};
         ComPtr<ID3D12PipelineState> ovPso;
-        const HRESULT ovHr = origCreate(device, &ovDesc, IID_PPV_ARGS(&ovPso));
+        static const bool sForceNativeDegradedTest = IsEnvOn(L"XEFG_TEST_FORCE_NATIVE_DEGRADED");
+        const HRESULT ovHr = (sForceNativeDegradedTest && gNativeWmmaActive.load(std::memory_order_acquire))
+            ? E_FAIL
+            : origCreate(device, &ovDesc, IID_PPV_ARGS(&ovPso));
         if (FAILED(ovHr) || !ovPso)
         {
             if (gNativeWmmaActive.load(std::memory_order_acquire))
@@ -999,7 +1004,7 @@ void OnCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPE
                     ",\"program\":\"" + std::string(xefg_cuda::kLayers[layerIdx - 1].info.program) +
                     "\",\"hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(ovHr)) +
                     "\",\"failures\":" + std::to_string(fails) +
-                    ",\"state\":\"native_degraded\",\"fallback\":\"" + (skipVkBridge ? "d3d12_dot4_skip_vk_bridge" : "vulkan_bridge") + "\"");
+                    ",\"state\":\"native_degraded\",\"fallback\":\"" + (skipVkBridge ? "stock_dp4a_skip_vk_bridge" : "vulkan_bridge") + "\"");
             }
             return;
         }

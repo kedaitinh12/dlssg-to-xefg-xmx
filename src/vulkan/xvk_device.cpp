@@ -1491,6 +1491,12 @@ void SetCoopMatrixLayerTimestamps(ID3D12Device* device, CoopMatrixLayerTimestamp
 {
     if (auto* own = Own<Device>(device)) own->coopmat().SetLayerTimestamps(timestamps);
 }
+
+void SetPassTimestamps(ID3D12Device* device, PassTimestamps* timestamps) noexcept
+{
+    if (auto* own = Own<Device>(device)) own->SetPassTimestamps(timestamps);
+}
+
 void ConsumeCoopMatrixBatchStride(ID3D12Device* device, uint32_t& outStride4, uint32_t& outStride5, uint32_t& outFallbacks) noexcept
 {
     if (auto* own = Own<Device>(device))

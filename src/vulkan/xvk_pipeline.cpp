@@ -57,6 +57,14 @@ HRESULT PipelineState::Init(RootSignature* rootSignature, const Program& program
     const VkDevice device = device_->vkDevice();
     const RootLayout& root = rootSignature->layout();
     program_ = program.sha256;
+    programKey_ = 0;
+    for (size_t i = 0; i < program_.size() && i < 16; ++i) {
+        const char c = program_[i];
+        const uint64_t nib = (c >= '0' && c <= '9') ? uint64_t(c - '0')
+                           : (c >= 'a' && c <= 'f') ? uint64_t(c - 'a' + 10)
+                           : (c >= 'A' && c <= 'F') ? uint64_t(c - 'A' + 10) : 0u;
+        programKey_ = (programKey_ << 4) | nib;
+    }
     auto fail = [&](const std::string& why) {
         Log("pipeline %s: %s", program_.c_str(), why.c_str());
         return E_INVALIDARG;

@@ -2084,29 +2084,82 @@ int main()
 		CHECK(!VulkanPolicy::SupportsD3D12LinAlgShaderModel(0x66u));
 		CHECK(!VulkanPolicy::SupportsD3D12LinAlgShaderModel(0x69u));
 		CHECK(VulkanPolicy::SupportsD3D12LinAlgShaderModel(0x6Au));
-		// RDNA 4 prefers SM 6.10 LinAlg when SM 6.10 + Wave64 + native non-emulated MMA + shaders are present
-		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, false, false) == NB::Sm610LinAlg);
+		// v17r32: RDNA 4 native WMMA is opt-in (default None -> Vulkan coopmat bridge); when opted in, temporarily prefers AmdDriverExt -> Sm610LinAlg
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, false, false) == NB::None);
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, false, false, true, false, true) == NB::AmdDriverExt);
 		{
-			const auto c = VulkanPolicy::OrderD3D12NativeWmmaBackends(A::Rdna4, true, true, 0x6Au, true, true, false, false, true, false);
+			const auto c = VulkanPolicy::OrderD3D12NativeWmmaBackends(A::Rdna4, true, true, 0x6Au, true, true, false, false, true, false, true);
 			CHECK(c.count == 2u);
-			CHECK(c.order[0] == NB::Sm610LinAlg);
-			CHECK(c.order[1] == NB::AmdDriverExt);
+			CHECK(c.order[0] == NB::AmdDriverExt);
+			CHECK(c.order[1] == NB::Sm610LinAlg);
 		}
-		// RDNA 4 with preferAmdExt=true flips priority to AmdDriverExt -> Sm610LinAlg
+		// RDNA 4 with preferAmdExt=true opts in and flips priority to AmdDriverExt -> Sm610LinAlg
 		{
 			const auto c = VulkanPolicy::OrderD3D12NativeWmmaBackends(A::Rdna4, true, true, 0x6Au, true, true, false, false, true, true);
 			CHECK(c.count == 2u);
 			CHECK(c.order[0] == NB::AmdDriverExt);
 			CHECK(c.order[1] == NB::Sm610LinAlg);
 		}
-		// RDNA 4 without Agility SDK 1.621 (SM 6.8) or emulated LinAlg flags falls back cleanly to AmdDriverExt
-		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x68u, true, true, false, false, false) == NB::AmdDriverExt);
-		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, false, false, false) == NB::AmdDriverExt);
+		// RDNA 4 opted-in without Agility SDK 1.621 (SM 6.8) or with emulated LinAlg flags falls back cleanly to AmdDriverExt
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x68u, true, true, false, false, false, false, true) == NB::AmdDriverExt);
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, false, false, false, false, true) == NB::AmdDriverExt);
 		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, false, true) == NB::Sm610LinAlg);
-		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, false, false, 0x6Au, true, true, false, false) == NB::Sm610LinAlg);
-		// RDNA 3 tries AmdDriverExt (RDNA 3 layout) when amd_ext_rdna3 shaders are present; never uses LinAlg unless forced
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, false, false, 0x6Au, true, true, false, false, true, false, true) == NB::Sm610LinAlg);
+		// Non-WMMA pass bench: keys by (program, kind), sorts by time, keeps the heaviest grid and counts grid variants
 		{
-			const auto c = VulkanPolicy::OrderD3D12NativeWmmaBackends(A::Rdna3, true, true, 0x6Au, true, true, false, false, true, false);
+			using PK = VulkanPolicy::PassKind;
+			VulkanPolicy::PassBenchWindow win;
+			VulkanPolicy::PassBenchWindow::Report rep{};
+			for (uint32_t b = 0; b < VulkanPolicy::PassBenchWindow::kReportBatches; ++b)
+			{
+				win.AddLaunch(0xAAAAull, PK::Dispatch, 0.30f, 160u, 90u, 1u);
+				win.AddLaunch(0xAAAAull, PK::Dispatch, 0.10f, 80u, 45u, 1u);
+				win.AddLaunch(0xBBBBull, PK::Dispatch, 0.05f, 40u, 23u, 1u);
+				win.AddLaunch(0ull, PK::CopyTexture, 0.02f, 0u, 0u, 0u);
+				win.AddLaunch(0xAAAAull, PK::WmmaFallback, 0.01f, 1u, 1u, 1u);
+				rep = win.EndBatch(3u, 1u);
+			}
+			CHECK(rep.ready);
+			CHECK(rep.batches == VulkanPolicy::PassBenchWindow::kReportBatches);
+			CHECK(rep.genFrames == 3u);
+			CHECK(rep.programs == 4u);
+			CHECK(rep.entryCount == 4u);
+			CHECK(rep.entries[0].key == 0xAAAAull && rep.entries[0].kind == PK::Dispatch);
+			CHECK(std::fabs(rep.entries[0].msPerBatch - 0.40f) < 1e-3f);
+			CHECK(std::fabs(rep.entries[0].launchesPerBatch - 2.0f) < 1e-4f);
+			CHECK(rep.entries[0].gridX == 160u && rep.entries[0].gridY == 90u && rep.entries[0].gridVariants == 2u);
+			CHECK(rep.entries[1].key == 0xBBBBull);
+			CHECK(rep.entries[2].kind == PK::CopyTexture);
+			CHECK(rep.entries[3].kind == PK::WmmaFallback);
+			CHECK(std::fabs(rep.timedMsPerBatch - 0.48f) < 1e-3f);
+			CHECK(std::fabs(rep.droppedPerBatch - 1.0f) < 1e-4f);
+			CHECK(std::fabs(rep.otherMsPerBatch) < 1e-4f);
+			CHECK(!win.EndBatch(3u, 0u).ready);
+			CHECK(std::string(VulkanPolicy::PassKindName(PK::ClearUav)) == "clear_uav");
+			CHECK(VulkanPolicy::ResolveNonWmmaPassBench(L"", true));
+			CHECK(!VulkanPolicy::ResolveNonWmmaPassBench(L"", false));
+			CHECK(VulkanPolicy::ResolveNonWmmaPassBench(L"1", false));
+			CHECK(!VulkanPolicy::ResolveNonWmmaPassBench(L"0", true));
+		}
+		// v17r31: CoopLayerBenchWindow captures output UAV dims and dispatch grid per layer
+		{
+			VulkanPolicy::CoopLayerBenchWindow win;
+			VulkanPolicy::CoopLayerBenchWindow::Report rep{};
+			for (uint32_t b = 0; b < VulkanPolicy::CoopLayerBenchWindow::kReportBatches; ++b)
+			{
+				win.AddLaunch(14u, 0.020f, 160u, 90u, 8u, 10u, 12u, 7u);
+				rep = win.EndBatch(2u, 0u);
+			}
+			CHECK(rep.ready);
+			CHECK(rep.entryCount == 1u);
+			CHECK(rep.entries[0].outW == 160u && rep.entries[0].outH == 90u && rep.entries[0].outSlices == 8u);
+			CHECK(rep.entries[0].gridX == 10u && rep.entries[0].gridY == 12u && rep.entries[0].gridZ == 7u);
+		}
+		// RDNA 3 is opt-in too: no candidate by default; opted in it tries AmdDriverExt (RDNA 3 layout), never LinAlg unless forced
+		{
+			const auto c0 = VulkanPolicy::OrderD3D12NativeWmmaBackends(A::Rdna3, true, true, 0x6Au, true, true, false, false, true, false);
+			CHECK(c0.count == 0u);
+			const auto c = VulkanPolicy::OrderD3D12NativeWmmaBackends(A::Rdna3, true, true, 0x6Au, true, true, false, false, true, false, true);
 			CHECK(c.count == 1u);
 			CHECK(c.order[0] == NB::AmdDriverExt);
 		}
