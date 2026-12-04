@@ -170,26 +170,69 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "D3D12 WMMA shader validation failed" }
           "built=true" >> $env:GITHUB_OUTPUT
 
-      # Opt-in test payload for RDNA 4: the 17 AMD driver-extension layers + self-test into wmma\amd_ext (cs_6_6).
-      # Only used when "D3D12 Native WMMA (Test)" / XEFG_D3D12_NATIVE_WMMA=1 is on. amd_ext_rdna3 is not shipped: RDNA 3
-      # would pick it up by default and it has not been verified on RX 7000 hardware yet.
-      - name: Build D3D12 native WMMA test payload (AMD ext RDNA 4, opt-in)
+      # Opt-in native D3D12 WMMA test payload (used only with "D3D12 Native WMMA (Test)" / XEFG_D3D12_NATIVE_WMMA=1):
+      #   wmma\amd_ext        AMD driver ext, RDNA 4 layout (17 layers + self-test, cs_6_6)
+      #   wmma\amd_ext_rdna3  AMD driver ext, RDNA 3 layout (17 layers + self-test, cs_6_6)
+      #   wmma\linalg         SM 6.10 LinAlg Wave64 (17 layers, cs_6_10, needs DXC 1.10.2611 and Agility SDK 1.621 at runtime)
+      # Each set is all-or-nothing: an incomplete folder is removed so the runtime never sees a partial set.
+      - name: Download DXC 1.10 (SM 6.10) for the LinAlg payload
+        id: dxc110
         continue-on-error: true
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          $dxc = (Get-Command dxc.exe -ErrorAction SilentlyContinue).Source
+          $ErrorActionPreference = "Stop"
+          $headers = @{ "User-Agent" = "dlssg-to-xefg-ci" }
+          if ($env:GH_TOKEN) { $headers["Authorization"] = "Bearer $env:GH_TOKEN" }
+          $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/microsoft/DirectXShaderCompiler/releases?per_page=15" -Headers $headers
+          $rel = $releases | Where-Object { $_.tag_name -like "v1.10.2611*" } | Select-Object -First 1
+          if (-not $rel) { throw "DXC v1.10.2611 release not found" }
+          $asset = $rel.assets | Where-Object { $_.name -match "^dxc_.*\.zip$" -and $_.name -notmatch "arm64" } | Select-Object -First 1
+          if (-not $asset) { throw "No Windows x64 dxc zip in $($rel.tag_name)" }
+          $zip = Join-Path $env:RUNNER_TEMP "dxc110.zip"
+          $dir = Join-Path $env:RUNNER_TEMP "dxc110"
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -Headers $headers
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          $exe = Get-ChildItem $dir -Recurse -Filter dxc.exe | Where-Object { $_.FullName -match "\\x64\\" } | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $exe) { throw "dxc.exe not found in $($asset.name)" }
+          Write-Host "DXC $($rel.tag_name): $exe"
+          "exe=$exe" >> $env:GITHUB_OUTPUT
+
+      - name: Build D3D12 native WMMA test payload (AMD ext RDNA 4 + RDNA 3, LinAlg Wave64)
+        continue-on-error: true
+        shell: pwsh
+        env:
+          DXC110: ${{ steps.dxc110.outputs.exe }}
+        run: |
+          $wmma = "bin\Release\xefg_mfg_programs\wmma"
+          $dxc = $env:DXC110
           if (-not $dxc) {
-            $dxc = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter dxc.exe -ErrorAction SilentlyContinue |
-              Where-Object { $_.FullName -match "\\x64\\dxc\.exe$" } | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+            $dxc = (Get-Command dxc.exe -ErrorAction SilentlyContinue).Source
+            if (-not $dxc) {
+              $dxc = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter dxc.exe -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -match "\\x64\\dxc\.exe$" } | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+            }
           }
           if (-not $dxc) { throw "dxc.exe not found" }
-          ./tools/GenerateXeFgNativeWmma17.ps1 -Output bin\Release\xefg_mfg_programs\wmma -DxcPath $dxc -Backend amd_ext_rdna4
-          $n = (Get-ChildItem bin\Release\xefg_mfg_programs\wmma\amd_ext\*.dxil).Count
-          Write-Host "amd_ext payload: $n .dxil"
-          if ($n -lt 18) {
-            Remove-Item bin\Release\xefg_mfg_programs\wmma\amd_ext -Recurse -Force
-            throw "incomplete amd_ext payload ($n files) removed"
+          $failed = @()
+          foreach ($b in @("amd_ext_rdna4", "amd_ext_rdna3")) {
+            try { ./tools/GenerateXeFgNativeWmma17.ps1 -Output $wmma -DxcPath $dxc -Backend $b } catch { Write-Warning "$($b): $($_.Exception.Message)"; $failed += $b }
           }
+          if ($env:DXC110) {
+            # DXC 1.10.2611 has <dx/linalg.h> built in; the generator only needs a non-empty include dir.
+            try { ./tools/GenerateXeFgNativeWmma17.ps1 -Output $wmma -DxcPath $env:DXC110 -HlslIncludeDir $PWD -Backend linalg -LinAlgWaveSize 64 }
+            catch { Write-Warning "linalg: $($_.Exception.Message)"; $failed += "linalg" }
+          } else {
+            Write-Warning "linalg skipped: DXC 1.10.2611 unavailable"; $failed += "linalg"
+          }
+          foreach ($d in @(@{ Dir = "amd_ext"; Min = 18 }, @{ Dir = "amd_ext_rdna3"; Min = 18 }, @{ Dir = "linalg"; Min = 17 })) {
+            $path = Join-Path $wmma $d.Dir
+            $n = (Get-ChildItem (Join-Path $path "*.dxil") -ErrorAction SilentlyContinue).Count
+            Write-Host "native payload $($d.Dir): $n .dxil"
+            if ($n -gt 0 -and $n -lt $d.Min) { Remove-Item $path -Recurse -Force; Write-Warning "incomplete $($d.Dir) removed"; $failed += $d.Dir }
+          }
+          if ($failed.Count) { throw "native payload incomplete: $($failed -join ', ')" }
 
       # The extractor fails when the program set of the asi doesn't check out against the hashes the asi lists itself, the
       # inspector when the asi isn't one this dll can use.

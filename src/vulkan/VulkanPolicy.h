@@ -2917,7 +2917,8 @@ namespace VulkanPolicy
 		// On RDNA 4, the Vulkan coopmat bridge is verified faster in-game (~0.690 ms/batch for all 17 layers
 		// in NTE on RX 9070 XT, only ~0.084 ms bridge overhead), so native D3D12 WMMA stays opt-in
 		// (XEFG_D3D12_NATIVE_WMMA=1 / _LINALG=1 / _AMD_EXT=1) until native kernels match bridge speed.
-		if (arch == AmdArch::Rdna4 && !rdna4OptIn && !forceLinAlg && !preferAmdExt)
+		// RDNA 3 (amd_ext_rdna3) is opt-in as well until its 17 layers are verified byte-exact on RX 7000.
+		if (!rdna4OptIn && !forceLinAlg && !preferAmdExt)
 			return out;
 
 		// AMD Adrenalin 26.20.12.04 exposes SM 6.10 (GroupWaveIndex / VariableGroupShared) on RX 7000 (RDNA 3)

@@ -470,7 +470,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         const auto nativeProbe = ProbeNativeD3D12Wmma(device, policyArch, wmmaDir, nativeWmmaEnvOff, forceLinAlg, preferAmdExt, rdna4OptIn);
         Log("d3d12_native_wmma",
             "\"backend\":\"" + std::string(VulkanPolicy::D3D12NativeWmmaBackendName(nativeProbe.selectedBackend)) +
-            "\",\"rdna4_opt_in\":" + ((rdna4OptIn || forceLinAlg || preferAmdExt) ? "true" : "false") +
+            "\",\"native_opt_in\":" + ((rdna4OptIn || forceLinAlg || preferAmdExt) ? "true" : "false") +
             ",\"candidates\":" + std::to_string(nativeProbe.candidateBackends.count) +
             ",\"highest_sm\":\"" + adapter_identity::Hex16(nativeProbe.highestShaderModel) +
             "\",\"sm610_probe_hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(nativeProbe.sm610ProbeHr)) +

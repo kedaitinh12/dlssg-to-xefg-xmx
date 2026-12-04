@@ -871,15 +871,16 @@ namespace
 			bool d3d12NativeWmma = Plugin::options.d3d12NativeWmma.load(std::memory_order_relaxed);
 			{
 				ScopedDisable dis(isVulkan);
-				if (api->Checkbox("D3D12 Native WMMA (Test, RDNA 4 AMD Ext)", &d3d12NativeWmma))
+				if (api->Checkbox("D3D12 Native WMMA (Test, RDNA 3/4)", &d3d12NativeWmma))
 				{
 					Plugin::options.d3d12NativeWmma.store(d3d12NativeWmma, std::memory_order_relaxed);
 					api->SetBool(self, "D3D12NativeWmma", d3d12NativeWmma);
 					NotifySettingChanged(NoticeKind::RestartGame, "D3D12 Native WMMA (Test)");
 				}
 			}
-			HelpMarker("Experimental: runs hardware WMMA directly on D3D12 (prefers AMD Driver Ext on RDNA 4,\n"
-					   "bypassing the Vulkan bridge; requires compiled shaders in xefg_mfg_programs\\wmma\\amd_ext\\).\n"
+			HelpMarker("Experimental: runs hardware WMMA directly on D3D12, bypassing the Vulkan bridge.\n"
+					   "RDNA 4: AMD Driver Ext (wmma\\amd_ext), then SM 6.10 LinAlg Wave64 (wmma\\linalg, needs Agility SDK 1.621).\n"
+					   "RDNA 3: AMD Driver Ext RDNA 3 layout (wmma\\amd_ext_rdna3).\n"
 					   "Keep OFF for the proven Vulkan WMMA bridge. Requires 'Save Settings' and game restart.");
 			if (nativeWmmaRestartNeeded)
 			{

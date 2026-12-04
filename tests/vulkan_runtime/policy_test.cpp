@@ -2119,9 +2119,11 @@ int main()
 			CHECK(rep.entries[0].outW == 160u && rep.entries[0].outH == 90u && rep.entries[0].outSlices == 8u);
 			CHECK(rep.entries[0].gridX == 10u && rep.entries[0].gridY == 12u && rep.entries[0].gridZ == 7u);
 		}
-		// RDNA 3 tries AmdDriverExt (RDNA 3 layout) when amd_ext_rdna3 shaders are present; never uses LinAlg unless forced
+		// RDNA 3 is opt-in too: no candidate by default; opted in it tries AmdDriverExt (RDNA 3 layout), never LinAlg unless forced
 		{
-			const auto c = VulkanPolicy::OrderD3D12NativeWmmaBackends(A::Rdna3, true, true, 0x6Au, true, true, false, false, true, false);
+			const auto c0 = VulkanPolicy::OrderD3D12NativeWmmaBackends(A::Rdna3, true, true, 0x6Au, true, true, false, false, true, false);
+			CHECK(c0.count == 0u);
+			const auto c = VulkanPolicy::OrderD3D12NativeWmmaBackends(A::Rdna3, true, true, 0x6Au, true, true, false, false, true, false, true);
 			CHECK(c.count == 1u);
 			CHECK(c.order[0] == NB::AmdDriverExt);
 		}
