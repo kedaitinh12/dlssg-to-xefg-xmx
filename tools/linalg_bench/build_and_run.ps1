@@ -166,7 +166,8 @@ $gen17 = Join-Path $PSScriptRoot "..\GenerateXeFgNativeWmma17.ps1"
 $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
 foreach ($b in @("amd_ext", "linalg")) {
     $genArgs = @{ Output = $native17Dir; DxcPath = $dxc; Backend = $b }
-    if ($b -eq "linalg" -and $hlslInc) { $genArgs.HlslIncludeDir = $hlslInc }
+    # DXC 1.10.2611's release zip has <dx/linalg.h> built in (no inc folder); the generator only needs a non-empty -I.
+    if ($b -eq "linalg") { $genArgs.HlslIncludeDir = $(if ($hlslInc) { $hlslInc } else { $PSScriptRoot }) }
     try {
         & $gen17 @genArgs *>&1 | Out-File -FilePath $native17Log -Append -Encoding utf8
         Write-Host "ok   native17 $b"
