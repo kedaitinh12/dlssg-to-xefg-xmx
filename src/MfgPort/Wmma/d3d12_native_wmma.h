@@ -1,6 +1,6 @@
 #pragma once
 
-// Runtime probe for native D3D12 hardware INT8 wave-matrix (WMMA) backends:
+// Runtime probe and startup self-test for native D3D12 hardware INT8 wave-matrix (WMMA) backends:
 // 1. AMD D3D12 driver extension (amdxc64.dll -> AmdExtD3DCreateInterface, RDNA 4+)
 // 2. DirectX Shader Model 6.10 Linear Algebra / Cooperative Vectors (Agility SDK 1.621+, Wave32)
 //
@@ -13,6 +13,7 @@
 #include <d3d12.h>
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 
 namespace xefg_wmma
@@ -65,6 +66,85 @@ namespace xefg_wmma
 	inline constexpr int32_t kAmdExtIntrinsicsWaveMatrix = 0x1F;
 	inline constexpr int32_t kAmdExtTypeSint8 = 3;
 	inline constexpr int32_t kAmdExtTypeSint32 = 5;
+
+	enum class AmdExtWmmaLayout : uint8_t
+	{
+		None  = 0,
+		Rdna4 = 1, // 8 K bytes per lane, C rows = (lane/16)*8 + r
+		Rdna3 = 2, // 16 K bytes per lane, C rows = r*2 + (lane/16)
+	};
+
+	constexpr const char* AmdExtWmmaLayoutName(AmdExtWmmaLayout layout) noexcept
+	{
+		switch (layout)
+		{
+		case AmdExtWmmaLayout::Rdna4: return "rdna4";
+		case AmdExtWmmaLayout::Rdna3: return "rdna3";
+		default:                      return "none";
+		}
+	}
+
+	struct AmdExtSelfTestResult
+	{
+		AmdExtWmmaLayout detectedLayout = AmdExtWmmaLayout::None;
+		uint32_t rdna4Matches = 0;
+		uint32_t rdna3Matches = 0;
+		uint32_t bestMatches = 0;
+		double elapsedMs = 0.0;
+		HRESULT hr = S_OK;
+		bool timedOut = false;
+		bool deviceRemoved = false;
+		const char* failStage = "";
+	};
+
+	// Deterministic 16x16 signed int8 test matrices matching xefg_amd_ext_selftest.hlsl.
+	// All 256 reference outputs C[i][j] are pairwise distinct (256/256 unique, zero zeros) and
+	// include negative inputs so signedness, transpose, and RDNA3 vs RDNA4 layouts are unambiguous.
+	constexpr int32_t SelfTestA(uint32_t i, uint32_t k) noexcept
+	{
+		return static_cast<int32_t>((i * 23u + k * 11u + ((i * k) & 15u) * 3u) % 199u) - 99;
+	}
+
+	constexpr int32_t SelfTestB(uint32_t k, uint32_t j) noexcept
+	{
+		return static_cast<int32_t>((k * 29u + j * 13u + ((k ^ j) * 5u)) % 199u) - 99;
+	}
+
+	constexpr int32_t SelfTestRefCell(uint32_t row, uint32_t col) noexcept
+	{
+		int32_t acc = 0;
+		for (uint32_t k = 0; k < 16u; ++k)
+			acc += SelfTestA(row, k) * SelfTestB(k, col);
+		return acc;
+	}
+
+	// Pure CPU evaluator for the 256 int32 readback values from xefg_amd_ext_selftest.hlsl.
+	// Strictly requires 256/256 exact matches to accept a layout (partial matches yield None).
+	inline void EvaluateAmdExtSelfTestOutput(const int32_t actual[256], AmdExtSelfTestResult& out) noexcept
+	{
+		out.rdna4Matches = 0;
+		out.rdna3Matches = 0;
+		for (uint32_t lane = 0; lane < 32u; ++lane)
+		{
+			const uint32_t col = lane & 15u;
+			const uint32_t h   = lane >> 4u;
+			for (uint32_t r = 0; r < 8u; ++r)
+			{
+				const int32_t got = actual[lane * 8u + r];
+				if (got == SelfTestRefCell(h * 8u + r, col))
+					++out.rdna4Matches;
+				if (got == SelfTestRefCell(r * 2u + h, col))
+					++out.rdna3Matches;
+			}
+		}
+		out.bestMatches = (std::max)(out.rdna4Matches, out.rdna3Matches);
+		if (out.rdna4Matches == 256u)
+			out.detectedLayout = AmdExtWmmaLayout::Rdna4;
+		else if (out.rdna3Matches == 256u)
+			out.detectedLayout = AmdExtWmmaLayout::Rdna3;
+		else
+			out.detectedLayout = AmdExtWmmaLayout::None;
+	}
 
 	// Verifies that AMD's D3D12 driver extension reports native 16x16x16 SInt8*SInt8->SInt32 (!saturating)
 	// wave matrices via IAmdExtD3DDevice8::GetWaveMatrixProperties AND supports opcode 0x1F in
@@ -330,4 +410,282 @@ namespace xefg_wmma
 			intrinsics->Release();
 		return true;
 	}
+
+#if defined(_WIN32)
+	// Executes a single-wave 16x16x16 INT8->INT32 WMMA GPU self-test (xefg_amd_ext_selftest.dxil)
+	// and verifies all 256 int32 outputs against the RDNA4 and RDNA3 register layouts.
+	//
+	// PRECONDITION: EnableAmdShaderIntrinsics() MUST have already succeeded on `device` before
+	// calling this function, otherwise amdxc64.dll will not lower the magic atomics during PSO creation.
+	inline AmdExtSelfTestResult RunAmdExtWmmaSelfTest(
+		ID3D12Device* device,
+		const uint8_t* shaderBlob,
+		size_t shaderBytes,
+		uint32_t timeoutMs = 2000u) noexcept
+	{
+		AmdExtSelfTestResult res{};
+		LARGE_INTEGER qpcFreq{}, qpcStart{}, qpcEnd{};
+		QueryPerformanceFrequency(&qpcFreq);
+		QueryPerformanceCounter(&qpcStart);
+		auto finishTimer = [&]() noexcept {
+			QueryPerformanceCounter(&qpcEnd);
+			if (qpcFreq.QuadPart > 0)
+				res.elapsedMs = 1000.0 * static_cast<double>(qpcEnd.QuadPart - qpcStart.QuadPart) / static_cast<double>(qpcFreq.QuadPart);
+		};
+
+		if (!device || !shaderBlob || shaderBytes < 32)
+		{
+			res.hr = E_INVALIDARG;
+			res.failStage = "invalid_args";
+			finishTimer();
+			return res;
+		}
+
+		const HRESULT preRemoved = device->GetDeviceRemovedReason();
+		if (FAILED(preRemoved))
+		{
+			res.hr = preRemoved;
+			res.deviceRemoved = true;
+			res.failStage = "device_removed_pre";
+			finishTimer();
+			return res;
+		}
+
+		ID3D12RootSignature* rs = nullptr;
+		ID3D12PipelineState* pso = nullptr;
+		ID3D12CommandQueue* queue = nullptr;
+		ID3D12CommandAllocator* alloc = nullptr;
+		ID3D12GraphicsCommandList* list = nullptr;
+		ID3D12Resource* uavBuf = nullptr;
+		ID3D12Resource* readbackBuf = nullptr;
+		ID3D12Fence* fence = nullptr;
+		HANDLE fenceEvent = nullptr;
+
+		// Set when the GPU may still be running the dispatch (wait timed out or failed): the objects it uses are
+		// then leaked on purpose, since releasing a queue, buffer or event with work in flight is worse than a
+		// one-off leak of a few KB at startup.
+		bool inFlight = false;
+		auto cleanup = [&]() noexcept {
+			if (inFlight)
+			{
+				finishTimer();
+				return;
+			}
+			if (fenceEvent) CloseHandle(fenceEvent);
+			if (fence) fence->Release();
+			if (readbackBuf) readbackBuf->Release();
+			if (uavBuf) uavBuf->Release();
+			if (list) list->Release();
+			if (alloc) alloc->Release();
+			if (queue) queue->Release();
+			if (pso) pso->Release();
+			if (rs) rs->Release();
+			finishTimer();
+		};
+
+		res.hr = device->CreateRootSignature(0, shaderBlob, shaderBytes, IID_PPV_ARGS(&rs));
+		if (FAILED(res.hr) || !rs)
+		{
+			res.failStage = "create_root_signature";
+			cleanup();
+			return res;
+		}
+
+		D3D12_COMPUTE_PIPELINE_STATE_DESC psoDesc{};
+		psoDesc.pRootSignature = rs;
+		psoDesc.CS.pShaderBytecode = shaderBlob;
+		psoDesc.CS.BytecodeLength = shaderBytes;
+		res.hr = device->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&pso));
+		if (FAILED(res.hr) || !pso)
+		{
+			res.failStage = "create_pso";
+			cleanup();
+			return res;
+		}
+
+		D3D12_COMMAND_LIST_TYPE listType = D3D12_COMMAND_LIST_TYPE_COMPUTE;
+		D3D12_COMMAND_QUEUE_DESC qDesc{};
+		qDesc.Type = listType;
+		res.hr = device->CreateCommandQueue(&qDesc, IID_PPV_ARGS(&queue));
+		if (FAILED(res.hr) || !queue)
+		{
+			listType = D3D12_COMMAND_LIST_TYPE_DIRECT;
+			qDesc.Type = listType;
+			res.hr = device->CreateCommandQueue(&qDesc, IID_PPV_ARGS(&queue));
+		}
+		if (FAILED(res.hr) || !queue)
+		{
+			res.failStage = "create_queue";
+			cleanup();
+			return res;
+		}
+
+		res.hr = device->CreateCommandAllocator(listType, IID_PPV_ARGS(&alloc));
+		if (FAILED(res.hr) || !alloc)
+		{
+			res.failStage = "create_allocator";
+			cleanup();
+			return res;
+		}
+
+		res.hr = device->CreateCommandList(0, listType, alloc, pso, IID_PPV_ARGS(&list));
+		if (FAILED(res.hr) || !list)
+		{
+			res.failStage = "create_list";
+			cleanup();
+			return res;
+		}
+
+		// 1024 bytes for 256 int32 outputs + 256 bytes tail for dummy AMD magic root UAV binding.
+		constexpr uint64_t kOutBytes = 256u * sizeof(int32_t);
+		constexpr uint64_t kUavBytes = kOutBytes + 256u;
+
+		D3D12_HEAP_PROPERTIES defaultHeap{};
+		defaultHeap.Type = D3D12_HEAP_TYPE_DEFAULT;
+		D3D12_RESOURCE_DESC bufDesc{};
+		bufDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+		bufDesc.Width = kUavBytes;
+		bufDesc.Height = 1;
+		bufDesc.DepthOrArraySize = 1;
+		bufDesc.MipLevels = 1;
+		bufDesc.Format = DXGI_FORMAT_UNKNOWN;
+		bufDesc.SampleDesc.Count = 1;
+		bufDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+		bufDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+
+		res.hr = device->CreateCommittedResource(
+			&defaultHeap, D3D12_HEAP_FLAG_NONE, &bufDesc,
+			D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&uavBuf));
+		if (FAILED(res.hr) || !uavBuf)
+		{
+			res.failStage = "create_uav_buf";
+			cleanup();
+			return res;
+		}
+
+		D3D12_HEAP_PROPERTIES readbackHeap{};
+		readbackHeap.Type = D3D12_HEAP_TYPE_READBACK;
+		bufDesc.Width = kOutBytes;
+		bufDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
+		res.hr = device->CreateCommittedResource(
+			&readbackHeap, D3D12_HEAP_FLAG_NONE, &bufDesc,
+			D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&readbackBuf));
+		if (FAILED(res.hr) || !readbackBuf)
+		{
+			res.failStage = "create_readback_buf";
+			cleanup();
+			return res;
+		}
+
+		res.hr = device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence));
+		if (FAILED(res.hr) || !fence)
+		{
+			res.failStage = "create_fence";
+			cleanup();
+			return res;
+		}
+
+		fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+		if (!fenceEvent)
+		{
+			res.hr = HRESULT_FROM_WIN32(GetLastError());
+			res.failStage = "create_event";
+			cleanup();
+			return res;
+		}
+
+		const D3D12_GPU_VIRTUAL_ADDRESS uavVa = uavBuf->GetGPUVirtualAddress();
+		list->SetComputeRootSignature(rs);
+		list->SetComputeRootUnorderedAccessView(0, uavVa);
+		list->SetComputeRootUnorderedAccessView(1, uavVa + kOutBytes);
+		list->Dispatch(1, 1, 1);
+
+		D3D12_RESOURCE_BARRIER barriers[2]{};
+		barriers[0].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+		barriers[0].UAV.pResource = uavBuf;
+		barriers[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		barriers[1].Transition.pResource = uavBuf;
+		barriers[1].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+		barriers[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+		barriers[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+		list->ResourceBarrier(2, barriers);
+		list->CopyBufferRegion(readbackBuf, 0, uavBuf, 0, kOutBytes);
+
+		res.hr = list->Close();
+		if (FAILED(res.hr))
+		{
+			res.failStage = "close_list";
+			cleanup();
+			return res;
+		}
+
+		ID3D12CommandList* cmdLists[] = { list };
+		queue->ExecuteCommandLists(1, cmdLists);
+		res.hr = queue->Signal(fence, 1);
+		if (FAILED(res.hr))
+		{
+			res.failStage = "signal_fence";
+			cleanup();
+			return res;
+		}
+
+		if (fence->GetCompletedValue() < 1)
+		{
+			res.hr = fence->SetEventOnCompletion(1, fenceEvent);
+			if (FAILED(res.hr))
+			{
+				res.failStage = "set_event";
+				cleanup();
+				return res;
+			}
+			const DWORD waitRes = WaitForSingleObject(fenceEvent, timeoutMs);
+			if (waitRes == WAIT_TIMEOUT)
+			{
+				res.timedOut = true;
+				res.hr = HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+				res.failStage = "gpu_wait_timeout";
+				inFlight = true;
+				cleanup();
+				return res;
+			}
+			if (waitRes != WAIT_OBJECT_0)
+			{
+				res.hr = HRESULT_FROM_WIN32(GetLastError());
+				res.failStage = "gpu_wait_error";
+				inFlight = true;
+				cleanup();
+				return res;
+			}
+		}
+
+		const HRESULT postRemoved = device->GetDeviceRemovedReason();
+		if (FAILED(postRemoved))
+		{
+			res.hr = postRemoved;
+			res.deviceRemoved = true;
+			res.failStage = "device_removed_post";
+			cleanup();
+			return res;
+		}
+
+		void* mapped = nullptr;
+		const D3D12_RANGE readRange{ 0, static_cast<SIZE_T>(kOutBytes) };
+		res.hr = readbackBuf->Map(0, &readRange, &mapped);
+		if (FAILED(res.hr) || !mapped)
+		{
+			res.failStage = "map_readback";
+			cleanup();
+			return res;
+		}
+
+		int32_t actual[256]{};
+		std::memcpy(actual, mapped, sizeof(actual));
+		const D3D12_RANGE emptyWrite{ 0, 0 };
+		readbackBuf->Unmap(0, &emptyWrite);
+
+		EvaluateAmdExtSelfTestOutput(actual, res);
+		cleanup();
+		return res;
+	}
+#endif
 } // namespace xefg_wmma

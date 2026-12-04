@@ -12,6 +12,7 @@ param(
 $ErrorActionPreference = "Stop"
 $linalgShader = Join-Path $PSScriptRoot "..\src\MfgPort\Wmma\xefg_linalg_phase0.hlsl"
 $amdExtShader = Join-Path $PSScriptRoot "..\src\MfgPort\Wmma\xefg_amd_ext_phase0.hlsl"
+$amdSelfTestShader = Join-Path $PSScriptRoot "..\src\MfgPort\Wmma\xefg_amd_ext_selftest.hlsl"
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 $layers = @(
@@ -61,4 +62,10 @@ foreach ($l in $layers) {
     if ($LASTEXITCODE -ne 0) { throw "DXC failed for $($l.Name) AMD AGS Ext (exit $LASTEXITCODE)" }
 }
 
-Write-Host "[ok] Compiled all 8 Phase 0 shaders (LinAlg w32/w64/w32_pipe + AMD AGS Ext) into $OutDir"
+# Standalone AMD AGS WMMA register-layout self-test shader (shared by Install() and Phase 0 harness)
+$selfTestFile = Join-Path $OutDir "xefg_amd_ext_selftest.dxil"
+Write-Host "[dxc] Compiling AMD AGS Ext self-test -> $selfTestFile"
+& $DxcPath "-T" "cs_6_6" "-E" "main" "-O3" $amdSelfTestShader "-Fo" $selfTestFile
+if ($LASTEXITCODE -ne 0) { throw "DXC failed for xefg_amd_ext_selftest (exit $LASTEXITCODE)" }
+
+Write-Host "[ok] Compiled all 9 Phase 0 shaders (LinAlg w32/w64/w32_pipe + AMD AGS Ext + self-test) into $OutDir"
