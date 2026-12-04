@@ -8,6 +8,10 @@ on:
       - 'src/MfgPort/Wmma/xefg_wmma_layers.hlsl'
       - 'src/MfgPort/Wmma/xefg_linalg_phase0.hlsl'
       - 'src/MfgPort/Wmma/xefg_amd_ext_phase0.hlsl'
+      - 'src/MfgPort/Wmma/xefg_amd_ext_selftest.hlsl'
+      - 'src/MfgPort/Wmma/xefg_amd_ext_layers.hlsl'
+      - 'src/MfgPort/Wmma/xefg_linalg_layers.hlsl'
+      - 'tools/GenerateXeFgNativeWmma17.ps1'
   workflow_dispatch:
     inputs:
       agility_version:
@@ -120,12 +124,14 @@ jobs:
           Copy-Item "tools\linalg_bench\shaders\dot4\*.dxil"   "$dist\shaders\dot4\" -Force
           Copy-Item "tools\linalg_bench\shaders\phase0\*" "$dist\shaders\phase0\" -Force -ErrorAction SilentlyContinue
           Copy-Item "tools\linalg_bench\run_phase0_verify.bat" "$dist\" -Force
+          Copy-Item "tools\linalg_bench\shaders\native17\dxc_native17.log" "$dist\shaders\" -Force -ErrorAction SilentlyContinue
 
           Copy-Item (Join-Path $env:AGILITY_SDK_DIR "build\native\bin\x64\D3D12Core.dll")      "$dist\D3D12\" -Force
           Copy-Item (Join-Path $env:AGILITY_SDK_DIR "build\native\bin\x64\d3d12SDKLayers.dll") "$dist\D3D12\" -Force
 
           $phase0Count = (Get-ChildItem "$dist\shaders\phase0\*.dxil" -ErrorAction SilentlyContinue).Count
-          Write-Host "Phase 0 DXIL staged: $phase0Count/10"
+          Write-Host "Phase 0 DXIL staged: $phase0Count/11"
+          if (Test-Path "tools\linalg_bench\shaders\native17\dxc_native17.log") { Get-Content "tools\linalg_bench\shaders\native17\dxc_native17.log" | Select-String -Pattern "ok   \[|failed|error|FAILED|Built" }
           if (Test-Path "$dist\shaders\phase0\dxc_phase0.log") { Get-Content "$dist\shaders\phase0\dxc_phase0.log" }
           $linalgCount = (Get-ChildItem "$dist\shaders\linalg\*.dxil").Count
           $dot4Count   = (Get-ChildItem "$dist\shaders\dot4\*.dxil").Count

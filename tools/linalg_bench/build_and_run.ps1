@@ -148,6 +148,35 @@ foreach ($l in $phase0Layers) {
 }
 Write-Host "Phase 0 shaders: $(10 - $phase0Fail)/10 compiled (log: $phase0Log)"
 
+# AMD driver-extension WMMA self-test shader (same file Install() runs at startup)
+$selfTestSrc = Resolve-Path (Join-Path $PSScriptRoot "..\..\src\MfgPort\Wmma\xefg_amd_ext_selftest.hlsl")
+$prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+$msg = & $dxc -nologo -T cs_6_6 -E main -O3 -Fo (Join-Path $phase0Dir "xefg_amd_ext_selftest.dxil") $selfTestSrc 2>&1 | Out-String
+$code = $LASTEXITCODE; $ErrorActionPreference = $prev
+"==== xefg_amd_ext_selftest (cs_6_6) exit=$code" | Out-File -FilePath $phase0Log -Append -Encoding utf8
+if ($msg.Trim()) { $msg | Out-File -FilePath $phase0Log -Append -Encoding utf8 }
+Write-Host "$(if ($code -eq 0) { 'ok  ' } else { 'FAIL' }) phase0 xefg_amd_ext_selftest (cs_6_6)"
+if ($code -ne 0) { Write-Host $msg }
+
+# Full 17-layer native templates (compile check only, not loaded by the bench): log in shaders\native17\dxc_native17.log
+$native17Dir = "shaders\native17"
+New-Item -ItemType Directory -Force -Path $native17Dir | Out-Null
+$native17Log = Join-Path $native17Dir "dxc_native17.log"
+$gen17 = Join-Path $PSScriptRoot "..\GenerateXeFgNativeWmma17.ps1"
+$prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+foreach ($b in @("amd_ext", "linalg")) {
+    $genArgs = @{ Output = $native17Dir; DxcPath = $dxc; Backend = $b }
+    if ($b -eq "linalg" -and $hlslInc) { $genArgs.HlslIncludeDir = $hlslInc }
+    try {
+        & $gen17 @genArgs *>&1 | Out-File -FilePath $native17Log -Append -Encoding utf8
+        Write-Host "ok   native17 $b"
+    } catch {
+        "FAILED $($b): $($_.Exception.Message)" | Out-File -FilePath $native17Log -Append -Encoding utf8
+        Write-Host "FAIL native17 $($b): $($_.Exception.Message)"
+    }
+}
+$ErrorActionPreference = $prev
+
 Write-Host "Building xefg_linalg_bench.exe..."
 $clArgs = @("/nologo", "/std:c++20", "/O2", "/EHsc", "/W4")
 if ($AgilityIncludeDir -and (Test-Path $AgilityIncludeDir)) {

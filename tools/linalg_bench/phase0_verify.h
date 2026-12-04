@@ -672,6 +672,72 @@ inline uint64_t Compare(const LayerSetup& s, const std::vector<uint8_t>& ref, co
 }
 
 // Returns the process exit code.
+// Same matrices and evaluation as xefg_wmma::EvaluateAmdExtSelfTestOutput (src/MfgPort/Wmma/d3d12_native_wmma.h).
+inline int32_t SelfTestA(uint32_t i, uint32_t k) { return static_cast<int32_t>((i * 23u + k * 11u + ((i * k) & 15u) * 3u) % 199u) - 99; }
+inline int32_t SelfTestB(uint32_t k, uint32_t j) { return static_cast<int32_t>((k * 29u + j * 13u + ((k ^ j) * 5u)) % 199u) - 99; }
+inline int32_t SelfTestRef(uint32_t row, uint32_t col)
+{
+    int32_t acc = 0;
+    for (uint32_t k = 0; k < 16u; ++k)
+        acc += SelfTestA(row, k) * SelfTestB(k, col);
+    return acc;
+}
+
+// Runs xefg_amd_ext_selftest.dxil (one wave, root UAV 0 = 256 int32 out, root UAV 1 = intrinsics UAV) and prints
+// how many of the 256 values match the RDNA 4 and RDNA 3 layouts. Intrinsics must already be enabled.
+inline void RunAmdSelfTest(ID3D12Device* dev, Runner& run, const std::filesystem::path& shaderRoot)
+{
+    const auto bytes = ReadAll(shaderRoot / "phase0" / "xefg_amd_ext_selftest.dxil");
+    if (bytes.empty())
+    {
+        std::printf("AMD self-test: xefg_amd_ext_selftest.dxil missing\n");
+        return;
+    }
+    ComPtr<ID3D12RootSignature> rs;
+    HRESULT hr = dev->CreateRootSignature(0, bytes.data(), bytes.size(), IID_PPV_ARGS(&rs));
+    ComPtr<ID3D12PipelineState> pso;
+    if (SUCCEEDED(hr))
+        pso = MakePso(dev, rs.Get(), bytes, hr);
+    if (!pso)
+    {
+        std::printf("AMD self-test: root signature/PSO failed 0x%08lX\n", static_cast<unsigned long>(hr));
+        return;
+    }
+    auto out = run.Buffer(1024u + 256u, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    auto rb = run.Buffer(1024u, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (!out || !rb)
+        return;
+    auto* cmd = run.Cmd();
+    cmd->SetPipelineState(pso.Get());
+    cmd->SetComputeRootSignature(rs.Get());
+    cmd->SetComputeRootUnorderedAccessView(0, out->GetGPUVirtualAddress());
+    cmd->SetComputeRootUnorderedAccessView(1, out->GetGPUVirtualAddress() + 1024u);
+    cmd->Dispatch(1, 1, 1);
+    run.Transition(out.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    cmd->CopyBufferRegion(rb.Get(), 0, out.Get(), 0, 1024u);
+    if (!run.Submit())
+    {
+        std::printf("AMD self-test: submit failed (device removed 0x%08lX)\n", static_cast<unsigned long>(dev->GetDeviceRemovedReason()));
+        return;
+    }
+    int32_t* v = nullptr;
+    if (FAILED(rb->Map(0, nullptr, reinterpret_cast<void**>(&v))) || !v)
+        return;
+    uint32_t rdna4 = 0, rdna3 = 0;
+    for (uint32_t lane = 0; lane < 32u; ++lane)
+        for (uint32_t r = 0; r < 8u; ++r)
+        {
+            const int32_t got = v[lane * 8u + r];
+            rdna4 += got == SelfTestRef((lane >> 4u) * 8u + r, lane & 15u);
+            rdna3 += got == SelfTestRef(r * 2u + (lane >> 4u), lane & 15u);
+        }
+    std::printf("AMD self-test: rdna4 %u/256, rdna3 %u/256 -> %s (lane0 c0=%d, expected rdna4 %d)\n", rdna4, rdna3,
+        rdna4 == 256u ? "RDNA4 layout VERIFIED" : (rdna3 == 256u ? "RDNA3 layout" : "REJECTED"), v[0], SelfTestRef(0, 0));
+    D3D12_RANGE empty{ 0, 0 };
+    rb->Unmap(0, &empty);
+}
+
 // Returns the process exit code: 0 = every variant that ran is exact, 3 = a mismatch, 4 = no candidate ran.
 inline int RunVerifyLayer(ID3D12Device* dev, ID3D12CommandQueue* queue, const std::string& program,
     const std::filesystem::path& shaderRoot, uint32_t renderW, uint32_t renderH, uint32_t warmup, uint32_t iters)
@@ -729,7 +795,10 @@ inline int RunVerifyLayer(ID3D12Device* dev, ID3D12CommandQueue* queue, const st
                 if (FAILED(hr) || !amdUavBuf)
                     a.skip = "embedded root signature hr=0x" + [](HRESULT h) { char b[16]; std::snprintf(b, sizeof(b), "%08lX", static_cast<unsigned long>(h)); return std::string(b); }(hr);
                 else
+                {
                     std::printf("AMD driver extension: shader intrinsics enabled (WaveMatrix 0x1F supported)\n");
+                    RunAmdSelfTest(dev, run, shaderRoot);
+                }
             }
         }
     }
