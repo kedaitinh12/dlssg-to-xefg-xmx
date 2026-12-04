@@ -41,5 +41,17 @@ int main() {
     // 4. Unknown hash still fails closed
     assert(xvk::ResolveProgramHash(index, "unknown", dynamicAliases) == "unknown");
 
-    puts("Program identity: exact hash, both alias directions, dynamic replacement aliases, missing/unknown: PASS");
+    // 5. Override map keyed by Intel's native splat hash resolves Intel, MFG-Unlocker (6c9bf4b5/43ccfe67),
+    //    and DXC-compiled replacement hashes before falling back to payload row 7434.
+    const std::string regularReplacement = "43ccfe670409fd807b604b870674012958fbb4067305a449304ee91ab6154f3f";
+    std::map<std::string, size_t> overrideMap{{intel, 1}, {regularIntel, 2}};
+    assert(xvk::ResolveProgramHash(overrideMap, intel, dynamicAliases) == intel);
+    assert(xvk::ResolveProgramHash(overrideMap, replacement, dynamicAliases) == intel);
+    assert(xvk::ResolveProgramHash(overrideMap, dxcSplatInv, dynamicAliases) == intel);
+    assert(xvk::ResolveProgramHash(overrideMap, regularIntel, dynamicAliases) == regularIntel);
+    assert(xvk::ResolveProgramHash(overrideMap, regularReplacement, dynamicAliases) == regularIntel);
+    assert(xvk::ResolveProgramHash(overrideMap, dxcSplat, dynamicAliases) == regularIntel);
+    assert(xvk::ResolveProgramHash(overrideMap, "unknown", dynamicAliases) == "unknown");
+
+    puts("Program identity: exact hash, both alias directions, dynamic replacement aliases, override priority, missing/unknown: PASS");
 }

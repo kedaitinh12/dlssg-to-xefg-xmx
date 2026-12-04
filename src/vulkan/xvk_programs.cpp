@@ -254,10 +254,15 @@ const Program* ProgramSet::LoadRow(size_t rowIdx, const std::string& key)
 
 const Program* ProgramSet::Find(const std::string& requested)
 {
-    const std::string sha256 = ResolveProgramHash(index_, requested, dynamicAliases_);
     std::lock_guard lock(mutex_);
-    if (auto ov = overridePrograms_.find(sha256); ov != overridePrograms_.end() && ov->second)
-        return ov->second.get();
+    // Resolve local SPIR-V overrides (e.g. replacements\splat_motion_aware*.spv keyed by Intel's native hash)
+    // BEFORE remapping through index_, so payloads shipping MFG-Unlocker's row 7434 (6c9bf4b5) do not bypass them.
+    if (!overridePrograms_.empty()) {
+        const std::string ovKey = ResolveProgramHash(overridePrograms_, requested, dynamicAliases_);
+        if (auto ov = overridePrograms_.find(ovKey); ov != overridePrograms_.end() && ov->second)
+            return ov->second.get();
+    }
+    const std::string sha256 = ResolveProgramHash(index_, requested, dynamicAliases_);
     auto row = index_.find(sha256);
     if (row == index_.end()) return nullptr;
     return LoadRow(row->second, sha256);
@@ -265,11 +270,14 @@ const Program* ProgramSet::Find(const std::string& requested)
 
 const Program* ProgramSet::FindForRoot(const std::string& requested, const RootLayout& root)
 {
-    const std::string sha256 = ResolveProgramHash(index_, requested, dynamicAliases_);
     std::lock_guard lock(mutex_);
-    if (auto ov = overridePrograms_.find(sha256); ov != overridePrograms_.end() && ov->second &&
-        MatchesRootLayout(*ov->second, root))
-        return ov->second.get();
+    if (!overridePrograms_.empty()) {
+        const std::string ovKey = ResolveProgramHash(overridePrograms_, requested, dynamicAliases_);
+        if (auto ov = overridePrograms_.find(ovKey); ov != overridePrograms_.end() && ov->second &&
+            MatchesRootLayout(*ov->second, root))
+            return ov->second.get();
+    }
+    const std::string sha256 = ResolveProgramHash(index_, requested, dynamicAliases_);
     auto row = index_.find(sha256);
     if (row == index_.end()) return nullptr;
     const Program* direct = LoadRow(row->second, sha256);
