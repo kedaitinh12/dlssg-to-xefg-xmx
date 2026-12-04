@@ -13,6 +13,7 @@
 #include "D3D12VulkanWmma.h"
 #include "vulkan/VulkanPolicy.h"
 #include "MfgPort/Wmma/wmma_route.h"
+#include "MfgPort/FallbackFlowScalePolicy.h"
 #include "Plugin.h"
 #include "Util.h"
 
@@ -2912,11 +2913,17 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	const bool tryDot4 = currentExecRoute == ActiveExecRoute::D3D12Dxil &&
 		settings.model == MfgKernels::MfgModel && xefg_wmma::UsesD3D12Dot4Override() &&
 		!gAbForceBaselineDot4.load(std::memory_order_relaxed);
+	const float fallbackFlowTime = (!tryDot4 && currentExecRoute == ActiveExecRoute::D3D12Dxil &&
+		settings.model == MfgKernels::Dp4aModel)
+		? FallbackFlowScale::ComputeFlowTime(interpolationTime, frameIndex, frameCount)
+		: 0.0f;
 	const auto result = [&]() {
 		Log::ScopedDredEvent dredExecEvent(execCmdList, tryDot4 ? L"dlssg-to-xefg: execute-dot4" : L"dlssg-to-xefg: execute");
-		return tryDot4
-			? xefg_wmma::ExecuteDot4(context->handle, execCmdList, params, interpolationTime, usedDot4)
-			: XeFG::Execute(context->handle, execCmdList, params, interpolationTime);
+		if (tryDot4)
+			return xefg_wmma::ExecuteDot4(context->handle, execCmdList, params, interpolationTime, usedDot4);
+		if (fallbackFlowTime > 0.0f)
+			return xefg_wmma::ExecuteFallbackFlowScale(context->handle, execCmdList, params, interpolationTime, fallbackFlowTime);
+		return XeFG::Execute(context->handle, execCmdList, params, interpolationTime);
 	}();
 	if (benchThis)
 	{

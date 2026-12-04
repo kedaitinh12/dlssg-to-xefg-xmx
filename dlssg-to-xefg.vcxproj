@@ -129,6 +129,8 @@
     <ClInclude Include="src\Log.h" />
     <ClInclude Include="src\MfgKernels.h" />
     <ClInclude Include="src\MfgPort\AdapterIdentity.h" />
+    <ClInclude Include="src\MfgPort\FallbackFlowScalePolicy.h" />
+    <ClInclude Include="src\MfgPort\XeFGFlowUp.h" />
     <ClInclude Include="src\MfgPort\MfgPortLog.h" />
     <ClInclude Include="src\MfgPort\ModelPort.h" />
     <ClInclude Include="src\MfgPort\RuntimeLayout.generated.h" />
@@ -167,6 +169,7 @@
   <ItemGroup>
     <None Include="src\MfgPort\Cuda\xefg_cuda_layers.cu" />
     <None Include="src\MfgPort\Wmma\xefg_wmma_layers.hlsl" />
+    <None Include="src\MfgPort\XeFGFlowUp.hlsl" />
     <None Include="src\vulkan\shaders\xefg_coopmat_layers.comp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

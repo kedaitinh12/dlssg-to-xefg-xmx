@@ -1,6 +1,7 @@
 #include "XeFG.h"
 #include "Log.h"
 #include "Util.h"
+#include "MfgPort/FallbackFlowScalePolicy.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -38,7 +39,15 @@ namespace
 		// 22-byte interpolation step calculation inside XeFG::Execute (for DLSSG.InterpolationTime)
 		uint8_t* interpolationTimeSite = nullptr;
 		bool interpolationTimePatched = false;
+		bool residencyPriorityPatched = false;
 	} api;
+
+	// XeFG raises the residency priority of every heap it creates and aborts with "Failed to create heap" if that
+	// fails. AMD's driver rejects SetResidencyPriority with E_INVALIDARG for small heaps in some game profiles
+	// (e.g. Cyberpunk2077.exe). NOPing the trailing `mov r15d, eax` keeps CreateHeap's S_OK (same in 1.3.1 & 1.3.4).
+	constexpr const char* ResidencySitePattern =
+		"C7 45 ?? 00 00 01 A0 48 8B 4D ?? 48 8B 01 4C 8D 4D ?? 4C 8D 45 ?? BA 01 00 00 00 48 8B 80 70 01 00 00 "
+		"FF 15 ?? ?? ?? ?? 44 8B F8";
 
 	struct InterpolationTimeOverride
 	{
@@ -522,7 +531,52 @@ bool XeFG::Resolve(HMODULE module)
 		known ? "known build" : "scanned", rva(api.createContext), rva(api.init), rva(api.execute),
 		rva(api.destroy), rva(api.setLoggingCallback), rva(api.settingsInstance), rva(api.interpolationTimeSite));
 
-	return api.createContext && api.init && api.execute && api.destroy && api.settings;
+	if (!api.createContext || !api.init || !api.execute || !api.destroy || !api.settings)
+		return false;
+
+	// Patch XeFG's residency priority error check unless explicitly disabled via env.
+	{
+		wchar_t env[16]{};
+		const DWORD envLen = GetEnvironmentVariableW(L"XEFG_DISABLE_RESIDENCY_PATCH", env, 16);
+		const bool disabled = envLen > 0 && envLen < 16 &&
+			(env[0] == L'1' || _wcsicmp(env, L"on") == 0 || _wcsicmp(env, L"true") == 0);
+		if (!disabled && !api.residencyPriorityPatched)
+		{
+			auto residency = FindPattern(image.text, ResidencySitePattern);
+			bool patched = false;
+			if (residency.size() == 1)
+			{
+				auto* target = const_cast<uint8_t*>(residency[0] + FallbackFlowScale::kResidencySiteOffset);
+				MEMORY_BASIC_INFORMATION mbi{};
+				const auto targetAddr = reinterpret_cast<uintptr_t>(target);
+				const auto validExec = [](DWORD p) noexcept {
+					return p == PAGE_EXECUTE_READ || p == PAGE_EXECUTE_WRITECOPY || p == PAGE_EXECUTE_READWRITE;
+				};
+				if (VirtualQuery(target, &mbi, sizeof(mbi)) == sizeof(mbi) &&
+					mbi.State == MEM_COMMIT && mbi.Type == MEM_IMAGE && validExec(mbi.Protect) &&
+					targetAddr + FallbackFlowScale::kResidencyNopOpcode.size() <=
+						reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize &&
+					FallbackFlowScale::ValidateResidencySiteOpcode(target, FallbackFlowScale::kResidencyNopOpcode.size()))
+				{
+					DWORD oldProtect = 0;
+					if (VirtualProtect(target, FallbackFlowScale::kResidencyNopOpcode.size(), PAGE_EXECUTE_READWRITE, &oldProtect))
+					{
+						memcpy(target, FallbackFlowScale::kResidencyNopOpcode.data(), FallbackFlowScale::kResidencyNopOpcode.size());
+						FlushInstructionCache(GetCurrentProcess(), target, FallbackFlowScale::kResidencyNopOpcode.size());
+						DWORD ignored = 0;
+						VirtualProtect(target, FallbackFlowScale::kResidencyNopOpcode.size(), oldProtect, &ignored);
+						patched = true;
+						api.residencyPriorityPatched = true;
+						Log::Info("Patched XeFG residency priority check (offset {:X})", rva(target));
+					}
+				}
+			}
+			if (!patched)
+				Log::Warn("Couldn't patch XeFG residency priority check; small heap creation may fail on AMD");
+		}
+	}
+
+	return true;
 }
 
 void XeFG::SetMaxInterpolatedFrames(uint32_t maxFrames)

@@ -1351,8 +1351,12 @@ HRESULT STDMETHODCALLTYPE HookCreateComputePipelineState(ID3D12Device* self, con
     {
         if (gState.load(std::memory_order_acquire) == State::Active)
             Recognize(self, *desc, iid, *out, caller);
-        if (providerCaller && xefg_wmma::UsesD3D12Dot4Override())
-            xefg_wmma::OnCreateComputePipelineState(self, desc, iid, *out, orig);
+        if (providerCaller)
+        {
+            if (xefg_wmma::UsesD3D12Dot4Override())
+                xefg_wmma::OnCreateComputePipelineState(self, desc, iid, *out, orig);
+            xefg_wmma::OnCreateFallbackFlowPipelineState(self, desc, iid, *out, orig);
+        }
     }
     return result;
 }

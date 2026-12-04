@@ -6,6 +6,8 @@
 #include "../Cuda/OverlayNative.h"
 #include "../Cuda/cuda_layers.h"
 #include "../Sha256.h"
+#include "../FallbackFlowScalePolicy.h"
+#include "../XeFGFlowUp.h"
 #include <wrl/client.h>
 #include <array>
 #include <atomic>
@@ -62,6 +64,12 @@ constexpr GUID kAmdExtIntrinsicsKeepAlive = {0x9d7a3c41, 0x5b12, 0x4f08, {0x8e,0
 // Stock owns its replacement until the provider releases the stock PSO after GPU use.
 constexpr GUID kDot4Override = {0x2bed9bc4, 0xa21f, 0x4828, {0x92,0x17,0x96,0xa1,0x72,0xe0,0x10,0xc9}};
 constexpr GUID kDot4Layer = {0x19c744a2, 0x1d55, 0x4c82, {0x88,0x10,0xec,0x99,0x65,0x36,0x7d,0x13}};
+// Fallback (Dp4aModel) flow-scaling private data on stock PSOs.
+constexpr GUID kFallbackFlowKind = {0x6c4a82d1, 0x91e4, 0x4b77, {0xa3,0x58,0x40,0x1f,0x8b,0x2e,0x94,0x0c}};
+constexpr GUID kFallbackFlowUpOverride = {0x7e91b3a5, 0x24c8, 0x4d19, {0x86,0x0b,0x52,0xde,0x17,0x63,0xaf,0x41}};
+std::atomic<bool> gFallbackFlowUpReady{false};
+std::atomic<bool> gFallbackFlowUpFailed{false};
+std::atomic<bool> gFallbackFlowScaledLogged{false};
 
 struct Recording
 {
@@ -70,14 +78,50 @@ struct Recording
     ComPtr<ID3D12PipelineState> replacement;
     uint8_t layer{};
     bool dispatched{};
+    // Fallback (Dp4aModel) flow-scaling state (active only when flowTime > 0.0f).
+    float flowTime{0.0f};
+    uint32_t retimed{0};
+    FallbackFlowScale::ShaderKind flowKind{FallbackFlowScale::ShaderKind::None};
+    ComPtr<ID3D12PipelineState> flowStock;
+    ComPtr<ID3D12PipelineState> flowUpReplacement;
+    std::array<FallbackFlowScale::RootConstantsSlot, FallbackFlowScale::kMaxTrackedRootSlots> rootConstants{};
+    uint32_t rootConstantsCount{0};
+
+    void ClearRootConstants()
+    {
+        rootConstantsCount = 0;
+    }
 
     void Bind(ID3D12PipelineState* pso)
     {
         stock.Reset();
         replacement.Reset();
         layer = 0;
+        flowKind = FallbackFlowScale::ShaderKind::None;
+        flowStock.Reset();
+        flowUpReplacement.Reset();
+        if (!pso)
+            return;
+
+        if (flowTime > 0.0f)
+        {
+            uint8_t kindByte = 0;
+            UINT kSize = sizeof(kindByte);
+            if (SUCCEEDED(pso->GetPrivateData(kFallbackFlowKind, &kSize, &kindByte)) && kSize == sizeof(kindByte))
+            {
+                flowKind = static_cast<FallbackFlowScale::ShaderKind>(kindByte);
+                if (flowKind == FallbackFlowScale::ShaderKind::FlowUp)
+                {
+                    UINT ovSize = sizeof(ID3D12PipelineState*);
+                    if (SUCCEEDED(pso->GetPrivateData(kFallbackFlowUpOverride, &ovSize, flowUpReplacement.GetAddressOf())) && flowUpReplacement)
+                        flowStock = pso;
+                }
+            }
+            return;
+        }
+
         UINT size = sizeof(ID3D12PipelineState*);
-        if (!pso || FAILED(pso->GetPrivateData(kDot4Override, &size, replacement.GetAddressOf())) || !replacement)
+        if (FAILED(pso->GetPrivateData(kDot4Override, &size, replacement.GetAddressOf())) || !replacement)
             return;
         size = sizeof(layer);
         if (FAILED(replacement->GetPrivateData(kDot4Layer, &size, &layer)) ||
@@ -97,6 +141,7 @@ using ResetFn = HRESULT(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, ID3D12Co
 using BindFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, ID3D12PipelineState*);
 using DispatchFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, UINT, UINT);
 using BundleFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, ID3D12GraphicsCommandList*);
+using SetConstantsFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, UINT, const void*, UINT);
 struct ListVtableOrig
 {
     ResetFn reset{};
@@ -104,6 +149,7 @@ struct ListVtableOrig
     DispatchFn dispatch{};
     BindFn bind{};
     BundleFn bundle{};
+    SetConstantsFn setConstants{};
 };
 
 bool IsEnvOff(const wchar_t* name) noexcept
@@ -164,21 +210,30 @@ ListVtableOrig gOriginal;
 HRESULT STDMETHODCALLTYPE HookReset(ID3D12GraphicsCommandList* list, ID3D12CommandAllocator* allocator, ID3D12PipelineState* pso)
 {
     if (gRecording && gRecording->list == list)
+    {
         gRecording->Bind(nullptr);
+        gRecording->ClearRootConstants();
+    }
     return gOriginal.reset(list, allocator, pso);
 }
 
 void STDMETHODCALLTYPE HookClear(ID3D12GraphicsCommandList* list, ID3D12PipelineState* pso)
 {
     if (gRecording && gRecording->list == list)
+    {
         gRecording->Bind(nullptr);
+        gRecording->ClearRootConstants();
+    }
     gOriginal.clear(list, pso);
 }
 
 void STDMETHODCALLTYPE HookBundle(ID3D12GraphicsCommandList* list, ID3D12GraphicsCommandList* bundle)
 {
     if (gRecording && gRecording->list == list)
+    {
         gRecording->Bind(nullptr);
+        gRecording->ClearRootConstants();
+    }
     gOriginal.bundle(list, bundle);
 }
 
@@ -189,9 +244,63 @@ void STDMETHODCALLTYPE HookBind(ID3D12GraphicsCommandList* list, ID3D12PipelineS
     gOriginal.bind(list, pso);
 }
 
+void STDMETHODCALLTYPE HookSetComputeRoot32BitConstants(ID3D12GraphicsCommandList* list, UINT rootParamIndex,
+                                                        UINT num32BitValues, const void* pSrcData,
+                                                        UINT destOffsetIn32BitValues)
+{
+    if (gRecording && gRecording->list == list && gRecording->flowTime > 0.0f)
+    {
+        FallbackFlowScale::RecordRootConstants(gRecording->rootConstants, gRecording->rootConstantsCount,
+                                               rootParamIndex, num32BitValues, pSrcData, destOffsetIn32BitValues);
+    }
+    gOriginal.setConstants(list, rootParamIndex, num32BitValues, pSrcData, destOffsetIn32BitValues);
+}
+
 void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z)
 {
     auto* recording = gRecording;
+    if (recording && recording->list == list && recording->flowTime > 0.0f &&
+        recording->flowKind != FallbackFlowScale::ShaderKind::None &&
+        !gFallbackFlowUpFailed.load(std::memory_order_acquire))
+    {
+        if ((recording->flowKind == FallbackFlowScale::ShaderKind::CoarseIn ||
+             recording->flowKind == FallbackFlowScale::ShaderKind::RefineIn) &&
+            gFallbackFlowUpReady.load(std::memory_order_acquire))
+        {
+            for (uint32_t i = 0; i < recording->rootConstantsCount; ++i)
+            {
+                auto& slot = recording->rootConstants[i];
+                if (FallbackFlowScale::TryPatchNetConstants(slot.words.data(), slot.count, recording->flowTime, recording->retimed))
+                    gOriginal.setConstants(list, slot.index, slot.count, slot.words.data(), 0);
+            }
+        }
+        else if (recording->flowKind == FallbackFlowScale::ShaderKind::FlowUp &&
+                 recording->flowUpReplacement && recording->retimed == 2u)
+        {
+            bool scaled = false;
+            for (uint32_t i = 0; i < recording->rootConstantsCount; ++i)
+            {
+                auto& slot = recording->rootConstants[i];
+                if (FallbackFlowScale::TryPatchFlowUpConstants(slot.words.data(), slot.count, recording->flowTime, recording->retimed))
+                {
+                    gOriginal.setConstants(list, slot.index, slot.count, slot.words.data(), 0);
+                    scaled = true;
+                }
+            }
+            if (scaled)
+            {
+                if (!gFallbackFlowScaledLogged.exchange(true, std::memory_order_relaxed))
+                {
+                    if (const auto fn = gLog.load(std::memory_order_relaxed))
+                        fn("fallback_flow_scale", "\"state\":\"active\",\"mode\":\"retime_0.5_linear_scale\"");
+                }
+                gOriginal.bind(list, recording->flowUpReplacement.Get());
+                gOriginal.dispatch(list, x, y, z);
+                gOriginal.bind(list, recording->flowStock.Get());
+                return;
+            }
+        }
+    }
     if (recording && recording->list == list && recording->layer && !gNativeDegraded.load(std::memory_order_acquire))
     {
         const auto& layer = xefg_cuda::kLayers[recording->layer - 1];
@@ -1026,6 +1135,58 @@ void OnCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPE
     }
 }
 
+void OnCreateFallbackFlowPipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc,
+                                       REFIID iid, void* stockPsoObj, CreateComputePsoFn origCreate) noexcept
+{
+    if (!device || !desc || !stockPsoObj || !origCreate || !desc->CS.pShaderBytecode)
+        return;
+    if (!FallbackFlowScale::MatchesKnownShaderSize(desc->CS.BytecodeLength))
+        return;
+    const auto kind = FallbackFlowScale::ClassifyShader(desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
+    if (kind == FallbackFlowScale::ShaderKind::None)
+        return;
+    try
+    {
+        ComPtr<ID3D12PipelineState> stockPso;
+        if (iid == __uuidof(ID3D12PipelineState))
+        {
+            stockPso = static_cast<ID3D12PipelineState*>(stockPsoObj);
+        }
+        else
+        {
+            auto* unk = static_cast<IUnknown*>(stockPsoObj);
+            if (FAILED(unk->QueryInterface(IID_PPV_ARGS(&stockPso))) || !stockPso)
+                return;
+        }
+
+        const uint8_t kindByte = static_cast<uint8_t>(kind);
+        (void)stockPso->SetPrivateData(kFallbackFlowKind, sizeof(kindByte), &kindByte);
+
+        if (kind == FallbackFlowScale::ShaderKind::FlowUp && !gFallbackFlowUpFailed.load(std::memory_order_acquire))
+        {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC ovDesc = *desc;
+            ovDesc.CS.pShaderBytecode = XeFGFlowUp;
+            ovDesc.CS.BytecodeLength = sizeof(XeFGFlowUp);
+            ovDesc.CachedPSO = {};
+            ComPtr<ID3D12PipelineState> ovPso;
+            const HRESULT ovHr = origCreate(device, &ovDesc, IID_PPV_ARGS(&ovPso));
+            if (SUCCEEDED(ovHr) && ovPso)
+            {
+                if (SUCCEEDED(stockPso->SetPrivateDataInterface(kFallbackFlowUpOverride, ovPso.Get())))
+                    gFallbackFlowUpReady.store(true, std::memory_order_release);
+            }
+            else
+            {
+                gFallbackFlowUpFailed.store(true, std::memory_order_release);
+                Log("fallback_flow_scale", "\"state\":\"failed\",\"hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(ovHr)) + "\"");
+            }
+        }
+    }
+    catch (...)
+    {
+    }
+}
+
 static bool InstallRecordingHooks(ID3D12GraphicsCommandList* list)
 {
     if (!list)
@@ -1037,9 +1198,9 @@ static bool InstallRecordingHooks(ID3D12GraphicsCommandList* list)
     if (const auto installed = gListTable.load(std::memory_order_acquire))
         return installed == table;
 
-    // ID3D12GraphicsCommandList slots for Reset, ClearState, Dispatch, SetPipelineState and ExecuteBundle.
-    constexpr size_t reset = 10, clear = 11, dispatch = 14, bind = 25, bundle = 27;
-    if (!table || !table[reset] || !table[clear] || !table[dispatch] || !table[bind] || !table[bundle])
+    // ID3D12GraphicsCommandList slots for Reset, ClearState, Dispatch, SetPipelineState, ExecuteBundle, SetComputeRoot32BitConstants.
+    constexpr size_t reset = 10, clear = 11, dispatch = 14, bind = 25, bundle = 27, setConstants = 35;
+    if (!table || !table[reset] || !table[clear] || !table[dispatch] || !table[bind] || !table[bundle] || !table[setConstants])
         return false;
     // Other objects can share this table after Execute returns. Only patch a module-backed
     // table and keep the implementation and forwarding hooks mapped for those callers.
@@ -1048,7 +1209,7 @@ static bool InstallRecordingHooks(ID3D12GraphicsCommandList* list)
     if (!GetModuleHandleExW(fromAddress | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                             reinterpret_cast<LPCWSTR>(table), &owner))
         return false;
-    const size_t slots[] = {reset, clear, dispatch, bind, bundle};
+    const size_t slots[] = {reset, clear, dispatch, bind, bundle, setConstants};
     void* originals[std::size(slots)]{};
     for (size_t i = 0; i < std::size(slots); ++i)
     {
@@ -1062,15 +1223,16 @@ static bool InstallRecordingHooks(ID3D12GraphicsCommandList* list)
     if (!GetModuleHandleExW(fromAddress | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(table), &keep) ||
         !GetModuleHandleExW(fromAddress | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(&HookDispatch), &keep))
         return false;
-    const size_t bytes = (bundle + 1) * sizeof(void*);
+    const size_t bytes = (setConstants + 1) * sizeof(void*);
     DWORD oldProtect{};
     if (!VirtualProtect(table, bytes, PAGE_READWRITE, &oldProtect))
         return false;
     gOriginal = {reinterpret_cast<ResetFn>(originals[0]), reinterpret_cast<BindFn>(originals[1]),
         reinterpret_cast<DispatchFn>(originals[2]), reinterpret_cast<BindFn>(originals[3]),
-        reinterpret_cast<BundleFn>(originals[4])};
+        reinterpret_cast<BundleFn>(originals[4]), reinterpret_cast<SetConstantsFn>(originals[5])};
     const std::array<void*, std::size(slots)> hooks{reinterpret_cast<void*>(&HookReset), reinterpret_cast<void*>(&HookClear),
-        reinterpret_cast<void*>(&HookDispatch), reinterpret_cast<void*>(&HookBind), reinterpret_cast<void*>(&HookBundle)};
+        reinterpret_cast<void*>(&HookDispatch), reinterpret_cast<void*>(&HookBind), reinterpret_cast<void*>(&HookBundle),
+        reinterpret_cast<void*>(&HookSetComputeRoot32BitConstants)};
     bool complete = true;
     for (size_t i = 0; i < hooks.size(); ++i)
     {
@@ -1103,6 +1265,28 @@ xefgd_result_t ExecuteDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* li
     const auto result = XeFG::Execute(context, list, params, interpolationTime);
     usedDot4 = recording.dispatched;
     return result;
+}
+
+xefgd_result_t ExecuteFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* list,
+                                        const xefgd_exec_params_t& params, float interpolationTime, float flowTime)
+{
+    static const bool sDisabled = IsEnvOn(L"XEFG_DISABLE_FALLBACK_FLOW_SCALE");
+    if (sDisabled || !(flowTime > 0.0f && flowTime < 1.0f) ||
+        !gFallbackFlowUpReady.load(std::memory_order_acquire) ||
+        gFallbackFlowUpFailed.load(std::memory_order_acquire))
+    {
+        return XeFG::Execute(context, list, params, interpolationTime);
+    }
+    Recording recording{};
+    recording.flowTime = flowTime;
+    recording.list = InstallRecordingHooks(list) ? list : nullptr;
+    struct Scope
+    {
+        Recording* previous;
+        ~Scope() { gRecording = previous; }
+    } scope{gRecording};
+    gRecording = &recording;
+    return XeFG::Execute(context, list, params, interpolationTime);
 }
 
 Status Snapshot() noexcept
