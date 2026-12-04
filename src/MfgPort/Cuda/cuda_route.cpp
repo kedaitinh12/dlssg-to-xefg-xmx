@@ -1322,8 +1322,14 @@ using CreateRootSigFn = HRESULT (STDMETHODCALLTYPE*)(ID3D12Device*, UINT, const 
 HRESULT STDMETHODCALLTYPE HookCreateRootSignature(ID3D12Device* self, UINT nodeMask, const void* blob, SIZE_T blobBytes, REFIID iid, void** out)
 {
     void* caller = _ReturnAddress();
-    const HRESULT result = DeviceOriginal<CreateRootSigFn>(self, kCreateRootSignature)(self, nodeMask, blob, blobBytes, iid, out);
-    if (SUCCEEDED(result) && blob && blobBytes > 0 && out && *out && (FromProvider(caller) || FromWrapper(caller)))
+    const auto orig = DeviceOriginal<CreateRootSigFn>(self, kCreateRootSignature);
+    const bool providerCaller = blob && blobBytes > 0 && (FromProvider(caller) || FromWrapper(caller));
+    HRESULT result = S_OK;
+    const bool overridden = providerCaller &&
+        xefg_wmma::TryCreateOverrideRootSignature(self, nodeMask, blob, blobBytes, iid, out, orig);
+    if (!overridden)
+        result = orig(self, nodeMask, blob, blobBytes, iid, out);
+    if (SUCCEEDED(result) && blob && blobBytes > 0 && out && *out && providerCaller)
     {
         ComPtr<ID3D12RootSignature> rs;
         if (SUCCEEDED(static_cast<IUnknown*>(*out)->QueryInterface(IID_PPV_ARGS(&rs))) && rs)

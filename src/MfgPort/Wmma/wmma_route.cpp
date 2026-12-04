@@ -49,6 +49,8 @@ ShutdownAdmission gPsoHookAdmission;
 std::atomic<uint64_t> gLaunches{0};
 std::atomic<uint64_t> gFallbacks{0};
 std::atomic<uint64_t> gBinds{0};
+std::atomic<uint64_t> gNativePsoFailures{0};
+std::atomic<bool> gNativeDegraded{false};
 
 std::array<std::vector<uint8_t>, std::size(xefg_cuda::kLayers)> gOverrideBlobs{};
 // Device owns the AMD Shader Intrinsics interface via SetPrivateDataInterface (avoids DLL_PROCESS_DETACH Release).
@@ -471,6 +473,8 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             ",\"wave32\":" + (nativeProbe.wave32Supported ? "true" : "false") +
             ",\"amd_ext_dll\":" + (nativeProbe.amdExtDllLoaded ? "true" : "false") +
             ",\"amd_ext_entry\":" + (nativeProbe.amdExtEntryFound ? "true" : "false") +
+            ",\"amd_ext_wmma\":" + (nativeProbe.amdExtWaveMatrixSupported ? "true" : "false") +
+            ",\"amd_ext_probe_hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(nativeProbe.amdExtProbeHr)) + "\"" +
             ",\"has_amd_ext_shaders\":" + (nativeProbe.hasAmdExtShaders ? "true" : "false") +
             ",\"has_linalg_shaders\":" + (nativeProbe.hasLinAlgShaders ? "true" : "false"));
 
@@ -512,11 +516,24 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
                         ++loadedOverrides;
                     }
                 }
-                if (loadedOverrides > 0)
+                if (loadedOverrides == std::size(xefg_cuda::kLayers))
                 {
                     useD3D12Dot4 = true;
                     nativeWmmaActive = true;
                     activeNativeBackend = nativeProbe.selectedBackend;
+                }
+                else if (loadedOverrides > 0)
+                {
+                    // Require a complete 17/17 override set so partial Phase 0 test blobs never
+                    // bypass the Vulkan WMMA bridge with unaccelerated stock layers.
+                    for (auto& b : gOverrideBlobs)
+                        b.clear();
+                    Log("d3d12_native_wmma_partial",
+                        "\"backend\":\"" + std::string(VulkanPolicy::D3D12NativeWmmaBackendName(nativeProbe.selectedBackend)) +
+                        "\",\"loaded\":" + std::to_string(loadedOverrides) +
+                        ",\"required\":" + std::to_string(std::size(xefg_cuda::kLayers)) +
+                        ",\"action\":\"rejected_incomplete_set\"");
+                    loadedOverrides = 0;
                 }
             }
         }
@@ -720,6 +737,41 @@ bool Dot4Wave64Active() noexcept
     return gDot4Wave64.load(std::memory_order_acquire);
 }
 
+bool TryCreateOverrideRootSignature(ID3D12Device* device, UINT nodeMask, const void* blob, SIZE_T blobBytes,
+                                    REFIID iid, void** out, CreateRootSigFn origCreate) noexcept
+{
+    ShutdownAdmission::Guard psoGuard(gPsoHookAdmission);
+    if (!psoGuard || !NativeWmmaActive() ||
+        NativeWmmaBackend() != static_cast<uint8_t>(VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt))
+        return false;
+    if (!device || !blob || !out || !origCreate || !MatchesKnownLayerSize(blobBytes))
+        return false;
+    try
+    {
+        sha256_util::Digest digest{};
+        if (!sha256_util::Compute(blob, blobBytes, digest))
+            return false;
+        const uint8_t layerIdx = xefg_cuda::LayerForSha256(sha256_util::LowerHex(digest));
+        if (!layerIdx || layerIdx > std::size(xefg_cuda::kLayers))
+            return false;
+        const auto& ovBlob = gOverrideBlobs[layerIdx - 1];
+        if (ovBlob.empty())
+            return false;
+        const HRESULT hr = origCreate(device, nodeMask, ovBlob.data(), ovBlob.size(), iid, out);
+        if (SUCCEEDED(hr) && *out)
+            return true;
+        Log("d3d12_amd_ext_rs_fail",
+            "\"layer\":" + std::to_string(layerIdx) +
+            ",\"program\":\"" + std::string(xefg_cuda::kLayers[layerIdx - 1].info.program) +
+            "\",\"hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(hr)) +
+            "\",\"fallback\":\"stock_rs\"");
+    }
+    catch (...)
+    {
+    }
+    return false;
+}
+
 void OnCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc,
                                   REFIID iid, void* stockPsoObj, CreateComputePsoFn origCreate) noexcept
 {
@@ -757,8 +809,22 @@ void OnCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPE
         ovDesc.CS.BytecodeLength = blob.size();
         ovDesc.CachedPSO = {};
         ComPtr<ID3D12PipelineState> ovPso;
-        if (FAILED(origCreate(device, &ovDesc, IID_PPV_ARGS(&ovPso))) || !ovPso)
+        const HRESULT ovHr = origCreate(device, &ovDesc, IID_PPV_ARGS(&ovPso));
+        if (FAILED(ovHr) || !ovPso)
+        {
+            if (gNativeWmmaActive.load(std::memory_order_acquire))
+            {
+                const uint64_t fails = gNativePsoFailures.fetch_add(1, std::memory_order_relaxed) + 1;
+                gNativeDegraded.store(true, std::memory_order_release);
+                Log("d3d12_native_wmma_pso_fail",
+                    "\"layer\":" + std::to_string(layerIdx) +
+                    ",\"program\":\"" + std::string(xefg_cuda::kLayers[layerIdx - 1].info.program) +
+                    "\",\"hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(ovHr)) +
+                    "\",\"failures\":" + std::to_string(fails) +
+                    ",\"state\":\"native_degraded\",\"fallback\":\"stock_pso\"");
+            }
             return;
+        }
 
         if (SUCCEEDED(ovPso->SetPrivateData(kDot4Layer, sizeof(layerIdx), &layerIdx)))
             stockPso->SetPrivateDataInterface(kDot4Override, ovPso.Get());

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
-# Compiles Phase 0 SM 6.10 LinAlg shaders (3452733 Flow + 3ed03daf UpSkip) in both Wave32 and Wave64
-# variants using DXC 1.10.2611+ (-T cs_6_10) for bit-exact verification and RDNA 4 A/B benchmarking.
+# Compiles Phase 0 SM 6.10 LinAlg (Wave32, Wave64, and pipelined Wave32) and AMD AGS Extension
+# (zero-LDS A/B, cs_6_6) shaders for 3452733 (Flow) and 3ed03daf (UpSkip).
 param(
     [Parameter(Mandatory = $true)]
     [string]$DxcPath,
@@ -10,7 +10,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$shader = Join-Path $PSScriptRoot "..\src\MfgPort\Wmma\xefg_linalg_phase0.hlsl"
+$linalgShader = Join-Path $PSScriptRoot "..\src\MfgPort\Wmma\xefg_linalg_phase0.hlsl"
+$amdExtShader = Join-Path $PSScriptRoot "..\src\MfgPort\Wmma\xefg_amd_ext_phase0.hlsl"
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 $layers = @(
@@ -22,28 +23,42 @@ foreach ($l in $layers) {
     foreach ($ws in @(32, 64)) {
         $outFile = Join-Path $OutDir "$($l.Name)_w$($ws).dxil"
         $args = @(
-            "-T", "cs_6_10",
-            "-E", "main",
-            "-O3",
-            "-I", $HlslIncludeDir,
-            "-DLAYER_FAMILY=$($l.Family)",
-            "-DLAYER_IN=$($l.In)",
-            "-DLAYER_OUT=$($l.Out)",
-            "-DLAYER_RELU=$($l.Relu)",
-            "-DLAYER_TILE_H=$($l.TileH)",
-            "-DLAYER_ZSPLIT=$($l.ZSplit)",
-            "-DLAYER_ACC_BITS=$($l.AccBits)",
-            "-DLAYER_NT=$($l.Nt)",
-            "-DWAVE_SIZE=$ws",
-            $shader,
-            "-Fo", $outFile
+            "-T", "cs_6_10", "-E", "main", "-O3", "-I", $HlslIncludeDir,
+            "-DLAYER_FAMILY=$($l.Family)", "-DLAYER_IN=$($l.In)", "-DLAYER_OUT=$($l.Out)",
+            "-DLAYER_RELU=$($l.Relu)", "-DLAYER_TILE_H=$($l.TileH)", "-DLAYER_ZSPLIT=$($l.ZSplit)",
+            "-DLAYER_ACC_BITS=$($l.AccBits)", "-DLAYER_NT=$($l.Nt)", "-DWAVE_SIZE=$ws",
+            $linalgShader, "-Fo", $outFile
         )
-        Write-Host "[dxc] Compiling $($l.Name) Wave$ws -> $outFile"
+        Write-Host "[dxc] Compiling LinAlg $($l.Name) Wave$ws -> $outFile"
         & $DxcPath @args
-        if ($LASTEXITCODE -ne 0) {
-            throw "DXC failed for $($l.Name) Wave$ws (exit $LASTEXITCODE)"
-        }
+        if ($LASTEXITCODE -ne 0) { throw "DXC failed for $($l.Name) Wave$ws (exit $LASTEXITCODE)" }
     }
+
+    # Wave32 pipelined A/B variant (wave-private LDS + GroupMemoryBarrier + macro prefetch)
+    $pipeFile = Join-Path $OutDir "$($l.Name)_w32_pipe.dxil"
+    $pipeArgs = @(
+        "-T", "cs_6_10", "-E", "main", "-O3", "-I", $HlslIncludeDir,
+        "-DLAYER_FAMILY=$($l.Family)", "-DLAYER_IN=$($l.In)", "-DLAYER_OUT=$($l.Out)",
+        "-DLAYER_RELU=$($l.Relu)", "-DLAYER_TILE_H=$($l.TileH)", "-DLAYER_ZSPLIT=$($l.ZSplit)",
+        "-DLAYER_ACC_BITS=$($l.AccBits)", "-DLAYER_NT=$($l.Nt)", "-DWAVE_SIZE=32", "-DLINALG_FAST_PIPE=1",
+        $linalgShader, "-Fo", $pipeFile
+    )
+    Write-Host "[dxc] Compiling LinAlg $($l.Name) Wave32 pipelined -> $pipeFile"
+    & $DxcPath @pipeArgs
+    if ($LASTEXITCODE -ne 0) { throw "DXC failed for $($l.Name) Wave32 pipelined (exit $LASTEXITCODE)" }
+
+    # AMD AGS Extension (zero-LDS A/B, cs_6_6, no Agility SDK 1.621 needed)
+    $amdFile = Join-Path $OutDir "$($l.Name)_amd_ext.dxil"
+    $amdArgs = @(
+        "-T", "cs_6_6", "-E", "main", "-O3",
+        "-DLAYER_FAMILY=$($l.Family)", "-DLAYER_IN=$($l.In)", "-DLAYER_OUT=$($l.Out)",
+        "-DLAYER_TILE_H=$($l.TileH)", "-DLAYER_ZSPLIT=$($l.ZSplit)",
+        "-DLAYER_ACC_BITS=$($l.AccBits)", "-DLAYER_NT=$($l.Nt)",
+        $amdExtShader, "-Fo", $amdFile
+    )
+    Write-Host "[dxc] Compiling AMD AGS Ext $($l.Name) Wave32 -> $amdFile"
+    & $DxcPath @amdArgs
+    if ($LASTEXITCODE -ne 0) { throw "DXC failed for $($l.Name) AMD AGS Ext (exit $LASTEXITCODE)" }
 }
 
-Write-Host "[ok] Compiled all 4 Phase 0 LinAlg shaders (3452733 & 3ed03daf, Wave32 + Wave64) into $OutDir"
+Write-Host "[ok] Compiled all 8 Phase 0 shaders (LinAlg w32/w64/w32_pipe + AMD AGS Ext) into $OutDir"
