@@ -688,6 +688,8 @@ static void XeFGLogCallback(const char* message, xefgd_logging_level_t level, vo
 	}
 }
 
+static std::atomic<uint32_t> gTextureSeq{ 0 };
+
 static ComPtr<ID3D12Resource> CreateTexture(ID3D12Device* device, D3D12_RESOURCE_DESC desc,
 	D3D12_RESOURCE_STATES state, const wchar_t* name, const char* purpose, bool wantShared = false)
 {
@@ -723,7 +725,12 @@ static ComPtr<ID3D12Resource> CreateTexture(ID3D12Device* device, D3D12_RESOURCE
 		return nullptr;
 	}
 
-	texture->SetName(name);
+	// DRED lists the allocations that covered a faulting VA by name, so every texture gets its purpose and a
+	// creation number (logged with each "Creating XeFG context") to tell which copy, from which context, was freed.
+	const uint32_t seq = gTextureSeq.fetch_add(1, std::memory_order_relaxed) + 1;
+	const std::wstring fullName = std::format(L"{} [{}] #{}", name,
+		std::wstring(purpose, purpose + std::strlen(purpose)), seq);
+	texture->SetName(fullName.c_str());
 	return texture;
 }
 
@@ -1673,9 +1680,9 @@ bool FrameGenerator::CreateContext()
 	initParams.uiMode = settings.uiMode;
 
 	const auto tInitStart = std::chrono::steady_clock::now();
-	Log::Info("Creating XeFG context: {}x{}, format: {}, flags: {:X}, ui mode: {}, maxFrames: {}, model: {}{}", settings.width,
+	Log::Info("Creating XeFG context: {}x{}, format: {}, flags: {:X}, ui mode: {}, maxFrames: {}, model: {}{}, textures from #{}", settings.width,
 		settings.height, (uint32_t)settings.format, settings.initFlags, settings.uiMode, initMaxFrames, settings.model,
-		overrideModel ? "" : " (auto/native)");
+		overrideModel ? "" : " (auto/native)", gTextureSeq.load(std::memory_order_relaxed) + 1);
 
 	if (VulkanPolicy::NeedsHdrBootstrapReinit(static_cast<uint32_t>(settings.format), initMaxFrames, hdrBootstrapped))
 	{
@@ -2299,6 +2306,8 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	const bool wmmaReadyRefresh = wantShared && context->wmmaFallbackTouchedShared && D3D12VulkanWmma::ContextReady();
 	if (context->sharedTexturesMode != wantShared || wmmaReadyRefresh)
 	{
+		Log::Info("Releasing input copies and outputs (shared {} -> {}, refresh {}), next textures from #{}",
+			context->sharedTexturesMode, wantShared, wmmaReadyRefresh, gTextureSeq.load(std::memory_order_relaxed) + 1);
 		auto releaseTex = [](ComPtr<ID3D12Resource>& res) {
 			if (res)
 			{

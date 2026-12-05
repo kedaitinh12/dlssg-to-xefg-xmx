@@ -979,10 +979,11 @@ void Log::DumpDred(ID3D12Device* device) noexcept
 			if (SUCCEEDED(dred1->GetPageFaultAllocationOutput1(&fault)) && fault.PageFaultVA != 0)
 			{
 				std::string existing, freed;
-				for (auto* a = fault.pHeadExistingAllocationNode; a != nullptr && existing.size() < 240; a = a->pNext)
-					existing += formatObjName(a->ObjectNameW, a->ObjectNameA) + "; ";
-				for (auto* a = fault.pHeadRecentFreedAllocationNode; a != nullptr && freed.size() < 240; a = a->pNext)
-					freed += formatObjName(a->ObjectNameW, a->ObjectNameA) + "; ";
+				// Both lists only hold allocations whose range covered the faulting VA
+				for (auto* a = fault.pHeadExistingAllocationNode; a != nullptr && existing.size() < 1200; a = a->pNext)
+					existing += formatObjName(a->ObjectNameW, a->ObjectNameA) + std::format(" (type {}); ", static_cast<int>(a->AllocationType));
+				for (auto* a = fault.pHeadRecentFreedAllocationNode; a != nullptr && freed.size() < 1200; a = a->pNext)
+					freed += formatObjName(a->ObjectNameW, a->ObjectNameA) + std::format(" (type {}); ", static_cast<int>(a->AllocationType));
 				Error("DRED page fault VA={:#018x}; existing: [{}] recently freed: [{}]",
 					static_cast<uint64_t>(fault.PageFaultVA), existing, freed);
 			}
