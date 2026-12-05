@@ -1959,9 +1959,14 @@ int main()
 	{
 		CHECK(VulkanPolicy::WmmaExitWaitFrames(true, false) == VulkanPolicy::kWmmaExitMinWaitFrames);
 		CHECK(VulkanPolicy::WmmaExitWaitFrames(true, false) == 2u);
+		CHECK(VulkanPolicy::WmmaExitWaitFrames(true, false, false) == 2u);
+		CHECK(VulkanPolicy::WmmaExitWaitFrames(true, false, true) == 0u); // XEFG_WMMA_EXIT_SYNC=1 A/B toggle
 		CHECK(VulkanPolicy::WmmaExitWaitFrames(false, true) == 0u);
+		CHECK(VulkanPolicy::WmmaExitWaitFrames(false, true, true) == 0u);
 		CHECK(VulkanPolicy::WmmaExitWaitFrames(true, true) == 0u);
+		CHECK(VulkanPolicy::WmmaExitWaitFrames(true, true, true) == 0u);
 		CHECK(VulkanPolicy::WmmaExitWaitFrames(false, false) == 0u);
+		CHECK(VulkanPolicy::WmmaExitWaitFrames(false, false, true) == 0u);
 
 		CHECK(VulkanPolicy::WmmaExitCreateDelayFrames(true, false) == VulkanPolicy::kWmmaExitCreateDelayFrames);
 		CHECK(VulkanPolicy::WmmaExitCreateDelayFrames(true, false) == 2u);

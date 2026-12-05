@@ -3058,9 +3058,9 @@ namespace VulkanPolicy
 		ProceedTimeout = 2,
 	};
 
-	constexpr uint32_t WmmaExitWaitFrames(bool wasUsingWmmaBridge, bool wantsWmmaBridge) noexcept
+	constexpr uint32_t WmmaExitWaitFrames(bool wasUsingWmmaBridge, bool wantsWmmaBridge, bool syncExit = false) noexcept
 	{
-		return (wasUsingWmmaBridge && !wantsWmmaBridge) ? kWmmaExitMinWaitFrames : 0u;
+		return (wasUsingWmmaBridge && !wantsWmmaBridge && !syncExit) ? kWmmaExitMinWaitFrames : 0u;
 	}
 
 	constexpr uint32_t WmmaExitCreateDelayFrames(bool wasUsingWmmaBridge, bool wantsWmmaBridge) noexcept

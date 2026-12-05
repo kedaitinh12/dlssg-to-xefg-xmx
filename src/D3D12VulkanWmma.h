@@ -151,6 +151,10 @@ namespace D3D12VulkanWmma
 	// in-flight WMMA bridge batches, D3D12 sharedFence milestones, and PostCopyRing slots have completed.
 	bool IsQuiescent(QuiescentDiag* outDiag = nullptr) noexcept;
 
+	// Strictly non-blocking diagnostic dump of pending bridge batches (cmdList, epoch, nextBackbuffer,
+	// and referenced texture debug names/#n) for WMMA exit transition forensics.
+	void LogPendingBatches(const char* stage) noexcept;
+
 	// Strictly non-blocking reap of expired retiredImports and completed retiredContexts.
 	// Safe to call every Evaluate() on all paths (fast atomic skip when nothing is retired).
 	void PollReap() noexcept;

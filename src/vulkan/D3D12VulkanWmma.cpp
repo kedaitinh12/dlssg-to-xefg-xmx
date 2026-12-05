@@ -1536,9 +1536,44 @@ void RecordD3D12RealFrameFallbackCopies(ID3D12GraphicsCommandList* list, ID3D12R
 		list->ResourceBarrier(count, barriers);
 }
 
+std::string FormatResourceDebugName(ID3D12Resource* res) noexcept
+{
+	if (!res)
+		return "(null)";
+	// WKPDID_D3DDebugObjectNameW = {429b8c22-9188-4b0c-8742-acb0bf85c200}
+	static constexpr GUID kD3DDebugObjectNameW = {
+		0x429b8c22, 0x9188, 0x4b0c, { 0x87, 0x42, 0xac, 0xb0, 0xbf, 0x85, 0xc2, 0x00 }
+	};
+	wchar_t wbuf[128]{};
+	UINT sz = static_cast<UINT>(sizeof(wbuf) - sizeof(wchar_t));
+	if (SUCCEEDED(res->GetPrivateData(kD3DDebugObjectNameW, &sz, wbuf)) && sz >= sizeof(wchar_t))
+	{
+		const size_t chars = sz / sizeof(wchar_t);
+		wbuf[chars < 128 ? chars : 127] = L'\0';
+		std::string out;
+		out.reserve(chars);
+		for (size_t i = 0; i < chars && wbuf[i] != L'\0'; ++i)
+			out.push_back((wbuf[i] >= 0x20 && wbuf[i] < 0x7f) ? static_cast<char>(wbuf[i]) : '?');
+		if (!out.empty())
+			return out;
+	}
+	return "(unnamed)";
+}
+
 void RunRealFrameFallbackLocked(ID3D12CommandQueue* queue, ExecuteCommandListsFn origExec, const PendingBatch& batch) noexcept
 {
 	ID3D12Resource* realFrame = batch.fallbackRealFrame ? batch.fallbackRealFrame.Get() : batch.nextBackbuffer.Get();
+	// Forensics for WMMA exit transitions; capped so a bridge stuck in fallback can't flood the log every frame.
+	static std::atomic<uint32_t> sFallbackLogs{ 0 };
+	if (sFallbackLogs.fetch_add(1, std::memory_order_relaxed) < 64u)
+		Log::Info("wmma_real_frame_fallback cmdList=0x{:X} epoch={} cur_epoch={} src_kind={} src=0x{:X} ({}) nextBB=0x{:X} ({}) directOut=0x{:X} ({}) copies={}",
+			reinterpret_cast<uintptr_t>(batch.cmdList),
+			batch.contextEpoch, gBridge.contextEpoch,
+			batch.fallbackRealFrame ? "fallbackRealFrame" : "nextBackbuffer",
+			reinterpret_cast<uintptr_t>(realFrame), FormatResourceDebugName(realFrame),
+			reinterpret_cast<uintptr_t>(batch.nextBackbuffer.Get()), FormatResourceDebugName(batch.nextBackbuffer.Get()),
+			reinterpret_cast<uintptr_t>(batch.directFirstGameOutput.Get()), FormatResourceDebugName(batch.directFirstGameOutput.Get()),
+			batch.copies.size());
 	if (!queue || !origExec || !realFrame)
 		return;
 	const D3D12_RESOURCE_DESC srcDesc = realFrame->GetDesc();
@@ -4272,6 +4307,50 @@ bool IsQuiescent(QuiescentDiag* outDiag) noexcept
 	if (outDiag)
 		*outDiag = diag;
 	return diag.quiescent;
+}
+
+void LogPendingBatches(const char* stage) noexcept
+{
+	const char* tag = stage ? stage : "unknown";
+	std::unique_lock lock(gBridge.pendingMutex, std::try_to_lock);
+	if (!lock.owns_lock())
+	{
+		Log::Info("wmma_pending_batches stage={} lock_contended=true pending_atomic={}",
+			tag, gBridge.pendingCount.load(std::memory_order_acquire));
+		return;
+	}
+	if (gBridge.pending.empty())
+	{
+		Log::Info("wmma_pending_batches stage={} count=0", tag);
+		return;
+	}
+	Log::Info("wmma_pending_batches stage={} count={}", tag, gBridge.pending.size());
+	for (size_t i = 0; i < gBridge.pending.size(); ++i)
+	{
+		const PendingBatch& b = gBridge.pending[i];
+		std::string outs;
+		for (uint32_t f = 0; f < b.frameCount && f < kMaxFrames; ++f)
+		{
+			if (f > 0) outs += ", ";
+			outs += std::format("0x{:X}({})", reinterpret_cast<uintptr_t>(b.sharedOutputs[f].Get()),
+				FormatResourceDebugName(b.sharedOutputs[f].Get()));
+		}
+		Log::Info("  pending[{}] cmdList=0x{:X} epoch={} frames={} preRec={} nextBB=0x{:X}({}) prevBB=0x{:X}({}) nextDepth=0x{:X}({}) nextMV=0x{:X}({}) nextHL=0x{:X}({}) fallbackRF=0x{:X}({}) directOut=0x{:X}({}) sharedOuts=[{}] copies={}",
+			i,
+			reinterpret_cast<uintptr_t>(b.cmdList),
+			b.contextEpoch,
+			b.frameCount,
+			b.preRecorded ? "true" : "false",
+			reinterpret_cast<uintptr_t>(b.nextBackbuffer.Get()), FormatResourceDebugName(b.nextBackbuffer.Get()),
+			reinterpret_cast<uintptr_t>(b.prevBackbuffer.Get()), FormatResourceDebugName(b.prevBackbuffer.Get()),
+			reinterpret_cast<uintptr_t>(b.nextDepth.Get()), FormatResourceDebugName(b.nextDepth.Get()),
+			reinterpret_cast<uintptr_t>(b.nextMvecs.Get()), FormatResourceDebugName(b.nextMvecs.Get()),
+			reinterpret_cast<uintptr_t>(b.nextHudless.Get()), FormatResourceDebugName(b.nextHudless.Get()),
+			reinterpret_cast<uintptr_t>(b.fallbackRealFrame.Get()), FormatResourceDebugName(b.fallbackRealFrame.Get()),
+			reinterpret_cast<uintptr_t>(b.directFirstGameOutput.Get()), FormatResourceDebugName(b.directFirstGameOutput.Get()),
+			outs,
+			b.copies.size());
+	}
 }
 
 void PollReap() noexcept

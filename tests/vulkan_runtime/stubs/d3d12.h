@@ -635,6 +635,12 @@ struct ID3D12GraphicsCommandList : ID3D12CommandList
 	virtual void EndEvent() {}
 };
 
+struct D3D12_RESOURCE_ALLOCATION_INFO
+{
+	UINT64 SizeInBytes = 0;
+	UINT64 Alignment = 0;
+};
+
 struct ID3D12Device : ID3D12Object
 {
 	virtual HRESULT CreateCommandQueue(const D3D12_COMMAND_QUEUE_DESC*, REFIID, void**) { return E_FAIL; }
@@ -656,6 +662,7 @@ struct ID3D12Device : ID3D12Object
 	virtual HRESULT CreateSharedHandle(ID3D12DeviceChild*, const SECURITY_ATTRIBUTES*, DWORD, LPCWSTR, HANDLE*) { return E_FAIL; }
 	virtual HRESULT OpenSharedHandle(HANDLE, REFIID, void**) { return E_FAIL; }
 	virtual void GetCopyableFootprints(const D3D12_RESOURCE_DESC*, UINT, UINT, UINT64, D3D12_PLACED_SUBRESOURCE_FOOTPRINT*, UINT*, UINT64*, UINT64*) {}
+	virtual D3D12_RESOURCE_ALLOCATION_INFO GetResourceAllocationInfo(UINT, UINT, const D3D12_RESOURCE_DESC*) { return D3D12_RESOURCE_ALLOCATION_INFO{}; }
 	virtual LUID GetAdapterLuid() { return LUID{}; }
 	virtual HRESULT GetDeviceRemovedReason() { return S_OK; }
 };

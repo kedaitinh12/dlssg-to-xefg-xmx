@@ -41,6 +41,7 @@ namespace D3D12VulkanWmma
 		return true;
 	}
 
+	void LogPendingBatches(const char*) noexcept {}
 	void PollReap() noexcept {}
 	uint64_t LastSignaledBridgeFence() noexcept { return 0; }
 	bool IsBridgeFenceComplete(uint64_t) noexcept { return true; }

@@ -727,6 +727,7 @@ static ComPtr<ID3D12Resource> CreateTexture(ID3D12Device* device, D3D12_RESOURCE
 	desc.Alignment = 0;
 
 	const bool tryShared = wantShared && D3D12VulkanWmma::CanShareTexture(desc);
+	bool usedShared = false;
 	HRESULT hr = E_FAIL;
 	if (tryShared)
 	{
@@ -734,6 +735,7 @@ static ComPtr<ID3D12Resource> CreateTexture(ID3D12Device* device, D3D12_RESOURCE
 		sharedDesc.Alignment = 0;
 		hr = device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &sharedDesc, state, nullptr,
 			IID_PPV_ARGS(&texture));
+		usedShared = SUCCEEDED(hr);
 	}
 	if (FAILED(hr))
 		hr = device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr,
@@ -754,6 +756,13 @@ static ComPtr<ID3D12Resource> CreateTexture(ID3D12Device* device, D3D12_RESOURCE
 	const std::wstring fullName = std::format(L"{} [{}] #{}", name,
 		std::wstring(purpose, purpose + std::strlen(purpose)), seq);
 	texture->SetName(fullName.c_str());
+	const D3D12_RESOURCE_DESC actualDesc = texture->GetDesc();
+	const D3D12_RESOURCE_ALLOCATION_INFO allocInfo = device->GetResourceAllocationInfo(0, 1, &actualDesc);
+	const uint64_t gpuVa = static_cast<uint64_t>(texture->GetGPUVirtualAddress());
+	Log::Info("tex_alloc #{} [{}] ptr=0x{:X} va=0x{:X} size={} {}x{} fmt={} shared={}",
+		seq, purpose, reinterpret_cast<uintptr_t>(texture.Get()), gpuVa,
+		static_cast<uint64_t>(allocInfo.SizeInBytes), actualDesc.Width, actualDesc.Height,
+		static_cast<uint32_t>(actualDesc.Format), usedShared ? "true" : "false");
 	return texture;
 }
 
@@ -2223,7 +2232,13 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	if (wanted != settings)
 	{
 		const bool wasUsingWmmaBridge = settings.useWmmaBridge || (context && context->sharedTexturesMode);
-		if (context && VulkanPolicy::WmmaExitWaitFrames(wasUsingWmmaBridge, wanted.useWmmaBridge) > 0u)
+		static const bool sWmmaExitSync = []() noexcept {
+			wchar_t buf[16]{};
+			const DWORD len = GetEnvironmentVariableW(L"XEFG_WMMA_EXIT_SYNC", buf, static_cast<DWORD>(std::size(buf)));
+			return len > 0 && len < std::size(buf) && VulkanPolicy::IsOnWord(std::wstring_view(buf, len));
+		}();
+		const bool leavingWmmaBridge = context && wasUsingWmmaBridge && !wanted.useWmmaBridge;
+		if (context && VulkanPolicy::WmmaExitWaitFrames(wasUsingWmmaBridge, wanted.useWmmaBridge, sWmmaExitSync) > 0u)
 		{
 			wmmaExitPending = true;
 			exitWaitFrames = 0;
@@ -2235,6 +2250,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 				VulkanPolicy::kWmmaExitMinWaitFrames, VulkanPolicy::kWmmaExitTimeoutMs,
 				diag.d3d12Completed, diag.lastSignaledBridgeFence, diag.pendingCount,
 				diag.busyRingSlots, diag.busyParkedAllocs, diag.lockContended ? "true" : "false");
+			D3D12VulkanWmma::LogPendingBatches("wmma_exit_phase1");
 			return;
 		}
 
@@ -2242,6 +2258,16 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		settings = wanted;
 		createFailed = false;
 		createDelayFrames = VulkanPolicy::WmmaExitCreateDelayFrames(wasUsingWmmaBridge, wanted.useWmmaBridge);
+		if (leavingWmmaBridge && sWmmaExitSync)
+		{
+			wmmaExitDiagRemaining = VulkanPolicy::kWmmaExitDiagTraceFrames;
+			D3D12VulkanWmma::QuiescentDiag diag{};
+			D3D12VulkanWmma::IsQuiescent(&diag);
+			Log::Info("WMMA exit sync mode (XEFG_WMMA_EXIT_SYNC=1): bypassing phase-1 wait -> immediate teardown + ResetContext (createDelayFrames={}, d3d12_completed={}, last_signaled={}, pending={}, busy_rings={}, busy_parked={})",
+				createDelayFrames, diag.d3d12Completed, diag.lastSignaledBridgeFence,
+				diag.pendingCount, diag.busyRingSlots, diag.busyParkedAllocs);
+			D3D12VulkanWmma::LogPendingBatches("wmma_exit_sync");
+		}
 		if (context)
 		{
 			teardownContextForReplacement(wasUsingWmmaBridge);
@@ -3618,6 +3644,8 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 			diag.d3d12Completed, diag.lastSignaledBridgeFence, diag.pendingCount,
 			diag.busyRingSlots + diag.busyParkedAllocs, diag.retiredImports, diag.retiredContexts,
 			diag.staleFallbackBatches);
+		if (diag.pendingCount > 0u || wmmaExitDiagRemaining >= VulkanPolicy::kWmmaExitDiagTraceFrames - 2u)
+			D3D12VulkanWmma::LogPendingBatches(phase);
 	}
 	if (frameIndex == 1)
 	{
