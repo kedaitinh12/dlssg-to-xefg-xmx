@@ -245,6 +245,9 @@ struct SharedImport
 	VkImage vkImage = VK_NULL_HANDLE;
 	VkDeviceMemory vkMemory = VK_NULL_HANDLE;
 	ComPtr<ID3D12Resource> xvkResource;
+	// Retain the backing D3D12 shared resource until Vulkan image/memory are destroyed
+	// so D3D12 can never unmap the shared GPU VA while an in-flight Vulkan WMMA batch reads it.
+	ComPtr<ID3D12Resource> d3dResource;
 	VkFormat format = VK_FORMAT_UNDEFINED;
 	uint32_t width = 0;
 	uint32_t height = 0;
@@ -1149,17 +1152,23 @@ bool DestroyImport(Bridge& b, SharedImport& imp, bool forceDestroy = true) noexc
 			const auto freeMemory = b.vkFreeMemory;
 			const VkImage img = imp.vkImage;
 			const VkDeviceMemory mem = imp.vkMemory;
+			ComPtr<ID3D12Resource> d3dRes = imp.d3dResource;
 			if (!img && !mem)
+			{
+				imp.d3dResource.Reset();
 				return true;
-			if (xvk::DeferDestroyAfterRecorded(b.xvkDevice.Get(), [dev, destroyImage, freeMemory, img, mem]() noexcept {
+			}
+			if (xvk::DeferDestroyAfterRecorded(b.xvkDevice.Get(), [dev, destroyImage, freeMemory, img, mem, d3dRes]() noexcept {
 				if (img && dev && destroyImage)
 					destroyImage(dev, img, nullptr);
 				if (mem && dev && freeMemory)
 					freeMemory(dev, mem, nullptr);
+				(void)d3dRes;
 			}))
 			{
 				imp.vkImage = VK_NULL_HANDLE;
 				imp.vkMemory = VK_NULL_HANDLE;
+				imp.d3dResource.Reset();
 				return true;
 			}
 			// Device already abandoned: fall through to direct cleanup below.
@@ -1182,6 +1191,7 @@ bool DestroyImport(Bridge& b, SharedImport& imp, bool forceDestroy = true) noexc
 			b.vkFreeMemory(b.device, imp.vkMemory, nullptr);
 		imp.vkMemory = VK_NULL_HANDLE;
 	}
+	imp.d3dResource.Reset();
 	return true;
 }
 
@@ -1249,7 +1259,10 @@ void ReapRetiredLocked(bool forceAll = false) noexcept
 
 // Imports a D3D12_HEAP_FLAG_SHARED texture into Vulkan via VK_KHR_external_memory_win32 and creates
 // its companion xvk texture on b.xvkDevice. Caller holds b.mutex.
-std::shared_ptr<SharedImport> GetOrImportLocked(Bridge& b, ID3D12Resource* d3dRes, bool isOutput) noexcept
+// retainD3D: keep a reference on the D3D12 resource for the import's lifetime (our own input copies and outputs, which
+// are only released after ForgetResource retires the import behind the bridge fence). Game-owned direct outputs pass
+// false: they are never ForgetResource'd, so a reference would keep every old game output alive until the bridge resets.
+std::shared_ptr<SharedImport> GetOrImportLocked(Bridge& b, ID3D12Resource* d3dRes, bool isOutput, bool retainD3D = true) noexcept
 {
 	if (!d3dRes)
 		return nullptr;
@@ -1422,6 +1435,8 @@ std::shared_ptr<SharedImport> GetOrImportLocked(Bridge& b, ID3D12Resource* d3dRe
 		imp.zeroCopy = false;
 	}
 
+	if (retainD3D)
+		imp.d3dResource = d3dRes;
 	auto sp = std::make_shared<SharedImport>(std::move(imp));
 	auto [inserted, _] = b.imports.emplace(d3dRes, std::move(sp));
 	b.importCount.store(b.imports.size(), std::memory_order_release);
@@ -1638,7 +1653,7 @@ bool IsDirectGameOutputEligibleLocked(Bridge& b, ID3D12Resource* gameOut, D3D12_
 			heapProps.Type == D3D12_HEAP_TYPE_DEFAULT &&
 			(heapFlags & D3D12_HEAP_FLAG_SHARED) != 0)
 		{
-			auto imp = GetOrImportLocked(b, gameOut, true);
+			auto imp = GetOrImportLocked(b, gameOut, true, false);
 			eligible = (imp != nullptr && imp->zeroCopy);
 		}
 	}
@@ -4267,6 +4282,27 @@ void PollReap() noexcept
 	if (!lock.owns_lock())
 		return;
 	ReapRetiredLocked(false);
+}
+
+uint64_t LastSignaledBridgeFence() noexcept
+{
+	if (!gBridge.active.load(std::memory_order_acquire))
+		return 0ull;
+	return (std::max)(
+		gBridge.lastSignaledBridgeFence.load(std::memory_order_acquire),
+		gBridge.lastSubmittedVkFence.load(std::memory_order_acquire));
+}
+
+bool IsBridgeFenceComplete(uint64_t value) noexcept
+{
+	if (value == 0ull || !gBridge.active.load(std::memory_order_acquire))
+		return true;
+	std::unique_lock lock(gBridge.mutex, std::try_to_lock);
+	if (!lock.owns_lock())
+		return false;
+	if (!gBridge.sharedFence)
+		return true;
+	return gBridge.sharedFence->GetCompletedValue() >= value;
 }
 
 VramTelemetry QueryVramTelemetry() noexcept

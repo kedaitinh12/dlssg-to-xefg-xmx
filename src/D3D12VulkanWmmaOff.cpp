@@ -42,6 +42,8 @@ namespace D3D12VulkanWmma
 	}
 
 	void PollReap() noexcept {}
+	uint64_t LastSignaledBridgeFence() noexcept { return 0; }
+	bool IsBridgeFenceComplete(uint64_t) noexcept { return true; }
 
 	VramTelemetry QueryVramTelemetry() noexcept { return {}; }
 	void UpdateCadenceBaseMs(float) noexcept {}

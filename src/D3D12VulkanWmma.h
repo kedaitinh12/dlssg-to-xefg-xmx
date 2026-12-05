@@ -155,6 +155,11 @@ namespace D3D12VulkanWmma
 	// Safe to call every Evaluate() on all paths (fast atomic skip when nothing is retired).
 	void PollReap() noexcept;
 
+	// Lock-free/non-blocking bridge fence query so DeferredDestroy never releases shared D3D12
+	// input/output textures or retired Contexts while an in-flight Vulkan WMMA batch still reads them.
+	uint64_t LastSignaledBridgeFence() noexcept;
+	bool IsBridgeFenceComplete(uint64_t value) noexcept;
+
 	struct VramTelemetry
 	{
 		bool vkActive = false;

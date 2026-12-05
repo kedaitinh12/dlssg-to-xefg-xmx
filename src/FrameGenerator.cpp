@@ -622,10 +622,26 @@ static ContextOwnershipCoordinator& ContextOwner() noexcept
 	return *coordinator;
 }
 
+static void AppendWmmaBridgeSignal(std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>>& signals)
+{
+	const uint64_t bridgeFence = D3D12VulkanWmma::LastSignaledBridgeFence();
+	if (bridgeFence > 0ull && !D3D12VulkanWmma::IsBridgeFenceComplete(bridgeFence))
+	{
+		signals.push_back(DeferredDestroy::MakeCompletedFenceSignal([bridgeFence]() noexcept {
+			return D3D12VulkanWmma::IsBridgeFenceComplete(bridgeFence);
+		}));
+	}
+}
+
 std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>> FrameGenerator::ActiveGpuSignals() const
 {
-	std::lock_guard lock(activeSignalsMutex);
-	return activeGpuSignals;
+	std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>> out;
+	{
+		std::lock_guard lock(activeSignalsMutex);
+		out = activeGpuSignals;
+	}
+	AppendWmmaBridgeSignal(out);
+	return out;
 }
 
 FrameGenerator::Context::~Context()
@@ -3240,8 +3256,9 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	{
 		evalSignals = ActiveGpuSignals();
 	}
-	// Bind ALL in-flight queue signals to every DeferredDestroy::Add inside Evaluate (including depth/motion/HUD
-	// texture replacements) so a faster Compute queue never frees a texture still read by a busy Direct queue.
+	AppendWmmaBridgeSignal(evalSignals);
+	// Bind ALL in-flight queue signals + active Vulkan WMMA bridge fence to every DeferredDestroy::Add inside Evaluate
+	// so neither a faster Compute queue nor D3D12->Vulkan overlap frees a texture still read on the GPU.
 	DeferredDestroy::ScopedSignals deferredSignalsScope(std::move(evalSignals));
 
 	auto backbuffer = params.GetOr<ID3D12Resource*>("DLSSG.Backbuffer", nullptr);

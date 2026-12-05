@@ -484,6 +484,33 @@ namespace
 		DeferredDestroy::Collect(true);
 		Check(destroyed.load() == 10 && DeferredDestroy::PendingCount() == 0, "Collect(true) drains all remaining ready entries");
 	}
+
+	void TestDeferredDestroyWaitsForWmmaBridgeFenceAfterD3D12Complete()
+	{
+		DeferredDestroy::ResetForTests();
+		std::atomic<int> destroyed{ 0 };
+		std::atomic<bool> d3d12Done{ true };
+		std::atomic<bool> bridgeDone{ false };
+
+		std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>> signals;
+		signals.push_back(DeferredDestroy::MakeCompletedFenceSignal([&]() noexcept { return d3d12Done.load(); }));
+		signals.push_back(DeferredDestroy::MakeCompletedFenceSignal([&]() noexcept { return bridgeDone.load(); }));
+
+		{
+			DeferredDestroy::ScopedSignals scope(signals);
+			DeferredDestroy::Add(std::make_shared<TrackedObject>(&destroyed));
+		}
+
+		for (int i = 0; i < 8; ++i)
+			DeferredDestroy::Collect(false);
+		Check(destroyed.load() == 0 && DeferredDestroy::PendingCount() == 1,
+			"Shared D3D12 input copy must stay alive while Vulkan WMMA bridge fence is incomplete");
+
+		bridgeDone.store(true);
+		DeferredDestroy::Collect(false);
+		Check(destroyed.load() == 1 && DeferredDestroy::PendingCount() == 0,
+			"Shared D3D12 input copy releases once Vulkan WMMA bridge fence completes");
+	}
 } // namespace
 
 int main()
@@ -502,6 +529,7 @@ int main()
 	TestShutdownCollectAllRespectsIncompleteAndUnsubmittedFences();
 	TestDeferredDestroyNoUnboundedBacklogAtTwoAddsPerEval();
 	TestDeferredDestroyHeavyPacingAndBacklogCap();
+	TestDeferredDestroyWaitsForWmmaBridgeFenceAfterD3D12Complete();
 
 	std::printf("mindplace_lifecycle_test: %d checks, %d failed\n", gChecks, gFailed);
 	return gFailed == 0 ? 0 : 1;
