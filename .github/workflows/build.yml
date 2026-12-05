@@ -284,6 +284,8 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path "bin\Release\unet_chain_verify\xefg_unet_chain_verify.exe")) {
             throw "Failed to compile tools/VerifyXeFgUNetChain.cpp"
           }
+          Copy-Item "tools\1_run_unet_verify.bat" (Join-Path $verifyRoot "1_run_unet_verify.bat") -Force
+          Copy-Item "tools\2_run_unet_dump_steps.bat" (Join-Path $verifyRoot "2_run_unet_dump_steps.bat") -Force
           "built=true" >> $env:GITHUB_OUTPUT
 
       # The extractor fails when the program set of the asi doesn't check out against the hashes the asi lists itself, the

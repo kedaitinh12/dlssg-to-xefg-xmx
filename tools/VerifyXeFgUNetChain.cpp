@@ -9,7 +9,7 @@
 //
 // Usage:
 //   xefg_unet_chain_verify.exe --verify-chain unet [--backend auto|amd_ext|amd_ext_rdna3|amd_ext_rdna3_emu|linalg]
-//                              [--res all|1080p|1440p|4k|WxH] [--wmma-dir <dir>] [--bench]
+//                              [--res all|1080p|1440p|4k|WxH] [--wmma-dir <dir>] [--dump-step 0..11|all] [--bench]
 //
 // Build (Windows MSVC x64):
 //   cl /nologo /O2 /EHsc /std:c++20 /W3 /I src tools\VerifyXeFgUNetChain.cpp d3d12.lib dxgi.lib /Fe:xefg_unet_chain_verify.exe
@@ -342,7 +342,7 @@ bool AllocPrivateTensor(ID3D12Device* dev, uint32_t w, uint32_t h, uint32_t ch, 
 bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12CommandAllocator* alloc,
                       ID3D12GraphicsCommandList* list, ID3D12Fence* fence, HANDLE ev, uint64_t& fenceVal,
                       const std::filesystem::path& wmmaDir, const std::string& backend,
-                      const ResCase& rc, bool runBench, double tickToMs)
+                      const ResCase& rc, bool runBench, int dumpStep, double tickToMs)
 {
     const uint32_t W = rc.w, H = rc.h;
     uint32_t outW[kUNetSteps]{}, outH[kUNetSteps]{};
@@ -805,6 +805,121 @@ bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12Comman
             static_cast<unsigned long long>(mismatches), static_cast<unsigned long long>(totalBytes), maxAbsDiff);
     }
 
+    // 7b. Optional per-step intermediate tensor comparison (--dump-step <0..11|all>)
+    if (dumpStep == -2 || (dumpStep >= 0 && dumpStep < int(kUNetSteps)))
+    {
+        const uint32_t sBegin = (dumpStep == -2) ? 0u : static_cast<uint32_t>(dumpStep);
+        const uint32_t sEnd   = (dumpStep == -2) ? kUNetSteps : (sBegin + 1u);
+        for (uint32_t s = sBegin; s < sEnd; ++s)
+        {
+            const auto& d = kUNetDefs[s];
+            const uint32_t sw = outW[s];
+            const uint32_t sh = outH[s];
+            const uint32_t slices = d.cout / 16u;
+            const uint64_t stepTotalBytes = uint64_t(sw) * uint64_t(sh) * uint64_t(d.cout);
+
+            if (s + 1u == kUNetSteps)
+            {
+                if (mismatches == 0)
+                    std::printf("  STEP %2u (%-8s %3u->%3u %4ux%-4u): EXACT (0 / %llu bytes)\n",
+                        s, d.program, d.cin, d.cout, sw, sh, static_cast<unsigned long long>(stepTotalBytes));
+                else
+                    std::printf("  STEP %2u (%-8s %3u->%3u %4ux%-4u): MISMATCH %llu / %llu bytes (max_abs=%d)\n",
+                        s, d.program, d.cin, d.cout, sw, sh,
+                        static_cast<unsigned long long>(mismatches),
+                        static_cast<unsigned long long>(stepTotalBytes), maxAbsDiff);
+                continue;
+            }
+
+            const auto refDesc = refMid[s]->GetDesc();
+            std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> fps(slices);
+            std::vector<UINT> nRows(slices);
+            std::vector<UINT64> rowSz(slices);
+            UINT64 refTotal = 0;
+            dev->GetCopyableFootprints(&refDesc, 0, slices, 0, fps.data(), nRows.data(), rowSz.data(), &refTotal);
+
+            const uint64_t candBytes = privT[s].buf->GetDesc().Width;
+            ComPtr<ID3D12Resource> refStepRb, candStepRb;
+            if (!CreateBuffer(dev, refTotal, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, refStepRb) ||
+                !CreateBuffer(dev, candBytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, candStepRb))
+            {
+                std::fprintf(stderr, "ERROR: readback buffer allocation failed for step %u\n", s);
+                return false;
+            }
+
+            alloc->Reset();
+            list->Reset(alloc, nullptr);
+            Transition(list, refMid[s].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            for (uint32_t sl = 0; sl < slices; ++sl)
+            {
+                D3D12_TEXTURE_COPY_LOCATION srcL{ refMid[s].Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+                srcL.SubresourceIndex = sl;
+                D3D12_TEXTURE_COPY_LOCATION dstL{ refStepRb.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT };
+                dstL.PlacedFootprint = fps[sl];
+                list->CopyTextureRegion(&dstL, 0, 0, 0, &srcL, nullptr);
+            }
+            Transition(list, refMid[s].Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+            // privT[s].buf decays to COMMON across ExecuteCommandLists; CopyResource implicitly promotes COMMON -> COPY_SOURCE.
+            list->CopyResource(candStepRb.Get(), privT[s].buf.Get());
+
+            if (!SubmitAndWait(queue, list, fence, ev, fenceVal))
+            {
+                std::fprintf(stderr, "ERROR: GPU readback failed for step %u\n", s);
+                return false;
+            }
+
+            const uint8_t* rPtr = nullptr;
+            const uint8_t* cPtr = nullptr;
+            refStepRb->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&rPtr)));
+            candStepRb->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&cPtr)));
+
+            uint64_t stepMis = 0;
+            int stepMaxDiff = 0;
+            int stepPrinted = 0;
+            for (uint32_t cb = 0; cb < slices; ++cb)
+            {
+                for (uint32_t y = 0; y < sh; ++y)
+                {
+                    const uint8_t* rr = rPtr + fps[cb].Offset + size_t(y) * fps[cb].Footprint.RowPitch;
+                    const uint64_t rowBase = (uint64_t(cb) * uint64_t(privT[s].rows) + uint64_t(y + 1u)) * uint64_t(privT[s].padded);
+                    for (uint32_t x = 0; x < sw; ++x)
+                    {
+                        const uint8_t* cr = cPtr + (rowBase + uint64_t(x + 1u)) * 16ull;
+                        for (uint32_t c = 0; c < 16u; ++c)
+                        {
+                            const int8_t rv = static_cast<int8_t>(rr[x * 16u + c]);
+                            const int8_t cv = static_cast<int8_t>(cr[c]);
+                            if (rv != cv)
+                            {
+                                ++stepMis;
+                                const int diff = std::abs(int(rv) - int(cv));
+                                if (diff > stepMaxDiff) stepMaxDiff = diff;
+                                if (stepPrinted < 5)
+                                {
+                                    std::printf("    step %2u mismatch (%u,%u,ch=%u): ref=%d got=%d\n",
+                                        s, x, y, cb * 16u + c, int(rv), int(cv));
+                                    ++stepPrinted;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            refStepRb->Unmap(0, nullptr);
+            candStepRb->Unmap(0, nullptr);
+
+            if (stepMis == 0)
+                std::printf("  STEP %2u (%-8s %3u->%3u %4ux%-4u): EXACT (0 / %llu bytes)\n",
+                    s, d.program, d.cin, d.cout, sw, sh, static_cast<unsigned long long>(stepTotalBytes));
+            else
+                std::printf("  STEP %2u (%-8s %3u->%3u %4ux%-4u): MISMATCH %llu / %llu bytes (max_abs=%d)\n",
+                    s, d.program, d.cin, d.cout, sw, sh,
+                    static_cast<unsigned long long>(stepMis),
+                    static_cast<unsigned long long>(stepTotalBytes), stepMaxDiff);
+        }
+    }
+
     // 8. Optional GPU timestamp benchmark (dot4 vs unet_chain)
     if (runBench && mismatches == 0 && tickToMs > 0.0)
     {
@@ -869,6 +984,7 @@ int main(int argc, char** argv)
     std::string resArg = "all";
     std::filesystem::path wmmaDir = "xefg_mfg_programs\\wmma";
     bool runBench = false;
+    int dumpStep = -1; // -1 = off, -2 = all (0..11), 0..11 = single step
 
     for (int i = 1; i < argc; ++i)
     {
@@ -878,9 +994,28 @@ int main(int argc, char** argv)
         else if (a == "--res" && i + 1 < argc) resArg = argv[++i];
         else if (a == "--wmma-dir" && i + 1 < argc) wmmaDir = argv[++i];
         else if (a == "--bench") runBench = true;
+        else if (a == "--dump-step" && i + 1 < argc)
+        {
+            std::string ds = argv[++i];
+            if (ds == "all" || ds == "ALL")
+            {
+                dumpStep = -2;
+            }
+            else
+            {
+                char* endp = nullptr;
+                long v = std::strtol(ds.c_str(), &endp, 10);
+                if (!endp || *endp != '\0' || v < 0 || v >= long(kUNetSteps))
+                {
+                    std::fprintf(stderr, "ERROR: invalid --dump-step '%s' (expected 0..11 or all)\n", ds.c_str());
+                    return 2;
+                }
+                dumpStep = static_cast<int>(v);
+            }
+        }
         else if (a == "--help" || a == "-h")
         {
-            std::printf("Usage: xefg_unet_chain_verify --verify-chain unet [--backend auto|amd_ext|amd_ext_rdna3|amd_ext_rdna3_emu|linalg] [--res all|1080p|1440p|4k|WxH] [--wmma-dir <dir>] [--bench]\n");
+            std::printf("Usage: xefg_unet_chain_verify --verify-chain unet [--backend auto|amd_ext|amd_ext_rdna3|amd_ext_rdna3_emu|linalg] [--res all|1080p|1440p|4k|WxH] [--wmma-dir <dir>] [--dump-step 0..11|all] [--bench]\n");
             return 0;
         }
     }
@@ -961,7 +1096,13 @@ int main(int argc, char** argv)
     else
     {
         uint32_t cw = 0, ch = 0;
-        if (std::sscanf(resArg.c_str(), "%ux%u", &cw, &ch) == 2 && cw > 0 && ch > 0)
+        const size_t xPos = resArg.find_first_of("xX");
+        if (xPos != std::string::npos && xPos > 0 && xPos + 1 < resArg.size())
+        {
+            cw = static_cast<uint32_t>(std::strtoul(resArg.c_str(), nullptr, 10));
+            ch = static_cast<uint32_t>(std::strtoul(resArg.c_str() + xPos + 1, nullptr, 10));
+        }
+        if (cw > 0 && ch > 0)
             cases = { { resArg, cw, ch } };
         else
         {
@@ -974,7 +1115,7 @@ int main(int argc, char** argv)
     for (const auto& rc : cases)
     {
         if (!VerifyResolution(dev.Get(), queue.Get(), alloc.Get(), list.Get(), fence.Get(), ev, fenceVal,
-                              wmmaDir, backend, rc, runBench, tickToMs))
+                              wmmaDir, backend, rc, runBench, dumpStep, tickToMs))
             allExact = false;
     }
 
