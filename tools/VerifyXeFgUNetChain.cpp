@@ -1,0 +1,984 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Standalone D3D12 verification & GPU timestamp benchmark harness for the Model 16 Fusion U-Net chain port.
+//
+// Compares the 12-step Model 16 U-Net reference (11 dot4 wmma\<program>.dxbc shaders with real
+// Texture2DArray<uint4> intermediates) byte-for-byte against the ported U-Net chain
+// (wmma\unet_chain\<backend>\ compiled from upstream GPLv3 PortUNetConv/PortUNetUp/PortCoarse HLSL,
+// with GPU weight repacking and private halo-padded RWByteAddressBuffer tensors eliding all 11 intermediates).
+//
+// Usage:
+//   xefg_unet_chain_verify.exe --verify-chain unet [--backend auto|amd_ext|amd_ext_rdna3|amd_ext_rdna3_emu|linalg]
+//                              [--res all|1080p|1440p|4k|WxH] [--wmma-dir <dir>] [--bench]
+//
+// Build (Windows MSVC x64):
+//   cl /nologo /O2 /EHsc /std:c++20 /W3 /I src tools\VerifyXeFgUNetChain.cpp d3d12.lib dxgi.lib /Fe:xefg_unet_chain_verify.exe
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+
+#include <Windows.h>
+#include <d3d12.h>
+#include <dxgi1_6.h>
+#include <wrl/client.h>
+
+#include "MfgPort/Wmma/MfgUNetChainPolicy.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using Microsoft::WRL::ComPtr;
+using namespace xefg_unet_chain;
+
+namespace
+{
+
+// ---- AMD D3D12 driver extension interfaces (amdxc64.dll) ----------------------------------------
+MIDL_INTERFACE("014937EC-9288-446F-A9AC-D75A8E3A984F")
+IAmdExtD3DFactory : public IUnknown
+{
+    virtual HRESULT CreateInterface(IUnknown* outer, REFIID riid, void** object) = 0;
+};
+
+MIDL_INTERFACE("BA019D53-CCAB-4CBD-B56A-7230ED4330AD")
+IAmdExtD3DShaderIntrinsics : public IUnknown
+{
+    virtual HRESULT GetInfo(void* info) = 0;
+    virtual HRESULT CheckSupport(int32_t intrinsic) = 0;
+    virtual HRESULT Enable() = 0;
+};
+
+constexpr int32_t kIntrinsicsWaveMatrix = 0x1F;
+
+struct Kernel
+{
+    ComPtr<ID3D12RootSignature> rs;
+    ComPtr<ID3D12PipelineState> pso;
+};
+
+struct UNetManifestRow
+{
+    std::string file;
+    uint32_t mt = 1, nt = 1, waves = 2, batch = 1;
+    bool fused = false;
+};
+
+struct ResCase
+{
+    std::string name;
+    uint32_t w;
+    uint32_t h;
+};
+
+bool LoadFileBytes(const std::filesystem::path& path, std::vector<uint8_t>& out)
+{
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) return false;
+    const auto sz = in.tellg();
+    if (sz < 32) return false;
+    out.resize(static_cast<size_t>(sz));
+    in.seekg(0, std::ios::beg);
+    return static_cast<bool>(in.read(reinterpret_cast<char*>(out.data()), sz));
+}
+
+bool CreateEmbeddedKernel(ID3D12Device* dev, const std::filesystem::path& path, Kernel& out)
+{
+    std::vector<uint8_t> bytes;
+    if (!LoadFileBytes(path, bytes))
+    {
+        std::fprintf(stderr, "ERROR: cannot load shader %s\n", path.string().c_str());
+        return false;
+    }
+    if (FAILED(dev->CreateRootSignature(0, bytes.data(), bytes.size(), IID_PPV_ARGS(&out.rs))))
+    {
+        std::fprintf(stderr, "ERROR: CreateRootSignature failed for %s\n", path.string().c_str());
+        return false;
+    }
+    D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+    desc.pRootSignature = out.rs.Get();
+    desc.CS = { bytes.data(), bytes.size() };
+    if (FAILED(dev->CreateComputePipelineState(&desc, IID_PPV_ARGS(&out.pso))))
+    {
+        std::fprintf(stderr, "ERROR: CreateComputePipelineState failed for %s\n", path.string().c_str());
+        return false;
+    }
+    return true;
+}
+
+bool CreateDot4RootSig(ID3D12Device* dev, bool isDecoder, ComPtr<ID3D12RootSignature>& outRs)
+{
+    D3D12_DESCRIPTOR_RANGE r0[3]{};
+    UINT n0 = 0;
+    r0[n0++] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0 }; // t0
+    if (isDecoder)
+        r0[n0++] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 4, 0, 1 }; // t4
+    r0[n0++] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, isDecoder ? 2u : 1u }; // u0
+
+    D3D12_DESCRIPTOR_RANGE r1[1]{};
+    r1[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 1, 0, 0 }; // t1, t2, t3
+
+    D3D12_ROOT_PARAMETER params[3]{};
+    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    params[0].DescriptorTable = { n0, r0 };
+    params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    params[1].DescriptorTable = { 1, r1 };
+    params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+    params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[2].Constants = { 0, 0, 4 };
+    params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+    D3D12_ROOT_SIGNATURE_DESC desc{};
+    desc.NumParameters = 3;
+    desc.pParameters = params;
+
+    ComPtr<ID3DBlob> sigBlob, errBlob;
+    if (FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errBlob)))
+        return false;
+    return SUCCEEDED(dev->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&outRs)));
+}
+
+bool CreateBuffer(ID3D12Device* dev, uint64_t bytes, D3D12_HEAP_TYPE heapType,
+                  D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES initState, ComPtr<ID3D12Resource>& out)
+{
+    D3D12_HEAP_PROPERTIES hp{};
+    hp.Type = heapType;
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rd.Width = (std::max)(bytes, 256ull);
+    rd.Height = 1;
+    rd.DepthOrArraySize = 1;
+    rd.MipLevels = 1;
+    rd.Format = DXGI_FORMAT_UNKNOWN;
+    rd.SampleDesc = { 1, 0 };
+    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    rd.Flags = flags;
+    return SUCCEEDED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, initState, nullptr, IID_PPV_ARGS(&out)));
+}
+
+bool CreateTexArray(ID3D12Device* dev, uint32_t w, uint32_t h, uint16_t slices,
+                    D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES initState, ComPtr<ID3D12Resource>& out)
+{
+    D3D12_HEAP_PROPERTIES hp{};
+    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    rd.Width = w;
+    rd.Height = h;
+    rd.DepthOrArraySize = slices;
+    rd.MipLevels = 1;
+    rd.Format = DXGI_FORMAT_R32G32B32A32_UINT;
+    rd.SampleDesc = { 1, 0 };
+    rd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+    rd.Flags = flags;
+    return SUCCEEDED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, initState, nullptr, IID_PPV_ARGS(&out)));
+}
+
+void Transition(ID3D12GraphicsCommandList* list, ID3D12Resource* res,
+                D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after)
+{
+    if (before == after) return;
+    D3D12_RESOURCE_BARRIER b{};
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b.Transition = { res, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, before, after };
+    list->ResourceBarrier(1, &b);
+}
+
+void UavBarrier(ID3D12GraphicsCommandList* list)
+{
+    D3D12_RESOURCE_BARRIER b{};
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    list->ResourceBarrier(1, &b);
+}
+
+bool SubmitAndWait(ID3D12CommandQueue* queue, ID3D12GraphicsCommandList* list,
+                   ID3D12Fence* fence, HANDLE ev, uint64_t& fenceVal)
+{
+    if (FAILED(list->Close())) return false;
+    ID3D12CommandList* lists[] = { list };
+    queue->ExecuteCommandLists(1, lists);
+    ++fenceVal;
+    if (FAILED(queue->Signal(fence, fenceVal))) return false;
+    if (FAILED(fence->SetEventOnCompletion(fenceVal, ev))) return false;
+    return WaitForSingleObject(ev, 15000) == WAIT_OBJECT_0;
+}
+
+bool EnableAmdIntrinsics(ID3D12Device* dev)
+{
+    HMODULE amdxc = GetModuleHandleW(L"amdxc64.dll");
+    auto create = amdxc
+        ? reinterpret_cast<HRESULT(__cdecl*)(IUnknown*, REFIID, void**)>(GetProcAddress(amdxc, "AmdExtD3DCreateInterface"))
+        : nullptr;
+    if (!create) return false;
+    ComPtr<IAmdExtD3DFactory> factory;
+    if (FAILED(create(dev, __uuidof(IAmdExtD3DFactory), &factory))) return false;
+    ComPtr<IAmdExtD3DShaderIntrinsics> intr;
+    if (FAILED(factory->CreateInterface(dev, __uuidof(IAmdExtD3DShaderIntrinsics), &intr))) return false;
+    if (intr->CheckSupport(kIntrinsicsWaveMatrix) != S_OK) return false;
+    return SUCCEEDED(intr->Enable());
+}
+
+int RunSelfTest(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12CommandAllocator* alloc,
+                ID3D12GraphicsCommandList* list, ID3D12Fence* fence, HANDLE ev, uint64_t& fenceVal,
+                const std::filesystem::path& dxilPath)
+{
+    Kernel k;
+    if (!CreateEmbeddedKernel(dev, dxilPath, k)) return -1;
+
+    int8_t a[256], b[256];
+    int32_t c[256], expected[256];
+    uint32_t st = 0x12345678u;
+    auto next = [&st] { return st = st * 1664525u + 1013904223u; };
+    for (int i = 0; i < 256; ++i)
+    {
+        a[i] = static_cast<int8_t>(next() >> 24);
+        b[i] = static_cast<int8_t>(next() >> 24);
+        c[i] = static_cast<int32_t>((next() >> 16) % 10001u) - 5000;
+    }
+    for (int i = 0; i < 16; ++i)
+        for (int j = 0; j < 16; ++j)
+        {
+            int32_t sum = c[i * 16 + j];
+            for (int kk = 0; kk < 16; ++kk) sum += int32_t(a[i * 16 + kk]) * int32_t(b[j * 16 + kk]);
+            expected[i * 16 + j] = sum;
+        }
+
+    ComPtr<ID3D12Resource> inBuf, outBuf, magicBuf, rbBuf;
+    if (!CreateBuffer(dev, 1536, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, inBuf) ||
+        !CreateBuffer(dev, 1024, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, outBuf) ||
+        !CreateBuffer(dev, 4096, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON, magicBuf) ||
+        !CreateBuffer(dev, 1024, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, rbBuf))
+        return -1;
+
+    void* ptr = nullptr;
+    if (FAILED(inBuf->Map(0, nullptr, &ptr))) return -1;
+    std::memcpy(ptr, a, 256);
+    std::memcpy(static_cast<uint8_t*>(ptr) + 256, b, 256);
+    std::memcpy(static_cast<uint8_t*>(ptr) + 512, c, 1024);
+    inBuf->Unmap(0, nullptr);
+
+    alloc->Reset();
+    list->Reset(alloc, k.pso.Get());
+    list->SetComputeRootSignature(k.rs.Get());
+    list->SetComputeRootShaderResourceView(0, inBuf->GetGPUVirtualAddress());
+    list->SetComputeRootUnorderedAccessView(1, outBuf->GetGPUVirtualAddress());
+    list->SetComputeRootUnorderedAccessView(2, magicBuf->GetGPUVirtualAddress());
+    list->Dispatch(1, 1, 1);
+    Transition(list, outBuf.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    list->CopyResource(rbBuf.Get(), outBuf.Get());
+    if (!SubmitAndWait(queue, list, fence, ev, fenceVal)) return -1;
+
+    if (FAILED(rbBuf->Map(0, nullptr, &ptr))) return -1;
+    const auto* got = static_cast<const int32_t*>(ptr);
+    int matches = 0;
+    for (int i = 0; i < 256; ++i) matches += (got[i] == expected[i]) ? 1 : 0;
+    rbBuf->Unmap(0, nullptr);
+    return matches;
+}
+
+bool LoadUNetManifest(const std::filesystem::path& tsvPath, UNetManifestRow rows[3][kUNetSteps])
+{
+    std::ifstream in(tsvPath);
+    if (!in) return false;
+    std::string line;
+    if (!std::getline(in, line)) return false; // header
+    int count = 0;
+    while (std::getline(in, line))
+    {
+        if (line.empty()) continue;
+        std::stringstream ss(line);
+        std::string tok[10];
+        for (int i = 0; i < 10; ++i)
+            if (!std::getline(ss, tok[i], '\t')) return false;
+        const int sc = std::stoi(tok[0]);
+        const int step = std::stoi(tok[1]);
+        if (sc < 0 || sc >= 3 || step < 0 || step >= int(kUNetSteps)) return false;
+        rows[sc][step] = {
+            tok[2],
+            static_cast<uint32_t>(std::stoul(tok[3])),
+            static_cast<uint32_t>(std::stoul(tok[4])),
+            static_cast<uint32_t>(std::stoul(tok[5])),
+            static_cast<uint32_t>(std::stoul(tok[6])),
+            std::stoi(tok[7]) != 0
+        };
+        ++count;
+    }
+    return count == 36;
+}
+
+struct PrivateTensor
+{
+    ComPtr<ID3D12Resource> buf;
+    uint32_t w = 0, h = 0, ch = 0, padded = 0, rows = 0;
+};
+
+bool AllocPrivateTensor(ID3D12Device* dev, uint32_t w, uint32_t h, uint32_t ch, PrivateTensor& t)
+{
+    t = {};
+    t.w = w; t.h = h; t.ch = ch;
+    t.padded = (w + 15u) / 16u * 16u + 18u;
+    t.rows = h + 4u;
+    const uint64_t bytes = uint64_t(ch / 16u) * uint64_t(t.rows) * uint64_t(t.padded) * 16ull + 65536ull;
+    return CreateBuffer(dev, bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                        D3D12_RESOURCE_STATE_COMMON, t.buf);
+}
+
+bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12CommandAllocator* alloc,
+                      ID3D12GraphicsCommandList* list, ID3D12Fence* fence, HANDLE ev, uint64_t& fenceVal,
+                      const std::filesystem::path& wmmaDir, const std::string& backend,
+                      const ResCase& rc, bool runBench, double tickToMs)
+{
+    const uint32_t W = rc.w, H = rc.h;
+    uint32_t outW[kUNetSteps]{}, outH[kUNetSteps]{};
+    if (!ComputeUNetDims(W, H, outW, outH)) return false;
+    const int sc = UNetSizeClass(W, H);
+    const bool isLinAlg = (backend == "linalg");
+
+    // 1. Load dot4 reference pipelines + U-Net chain candidate pipelines
+    ComPtr<ID3D12RootSignature> dot4RsPool, dot4RsDec;
+    if (!CreateDot4RootSig(dev, false, dot4RsPool) || !CreateDot4RootSig(dev, true, dot4RsDec))
+    {
+        std::fprintf(stderr, "ERROR: CreateDot4RootSig failed\n");
+        return false;
+    }
+
+    ComPtr<ID3D12PipelineState> dot4Psos[kUNetSteps];
+    for (uint32_t i = 0; i < kUNetSteps; ++i)
+    {
+        std::vector<uint8_t> blob;
+        const auto p = wmmaDir / (std::string(kUNetDefs[i].program) + ".dxbc");
+        if (!LoadFileBytes(p, blob))
+        {
+            std::fprintf(stderr, "ERROR: missing dot4 reference shader %s\n", p.string().c_str());
+            return false;
+        }
+        D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
+        pd.pRootSignature = (kUNetDefs[i].family == 1) ? dot4RsDec.Get() : dot4RsPool.Get();
+        pd.CS = { blob.data(), blob.size() };
+        if (FAILED(dev->CreateComputePipelineState(&pd, IID_PPV_ARGS(&dot4Psos[i]))))
+        {
+            std::fprintf(stderr, "ERROR: dot4 PSO creation failed for %s\n", p.string().c_str());
+            return false;
+        }
+    }
+
+    const auto chainRoot = wmmaDir / "unet_chain";
+    const auto backendDir = chainRoot / backend;
+    UNetManifestRow manifest[3][kUNetSteps]{};
+    if (!LoadUNetManifest(backendDir / "unet_chain.tsv", manifest))
+    {
+        std::fprintf(stderr, "ERROR: cannot load manifest %s\n", (backendDir / "unet_chain.tsv").string().c_str());
+        return false;
+    }
+
+    Kernel kRepackW, kRepackP, kUp, kUpTex;
+    if (!CreateEmbeddedKernel(dev, chainRoot / "PortRepackUNet.dxil", kRepackW) ||
+        !CreateEmbeddedKernel(dev, chainRoot / "PortRepackUNetParams.dxil", kRepackP) ||
+        !CreateEmbeddedKernel(dev, chainRoot / "PortUNetUp.dxil", kUp) ||
+        !CreateEmbeddedKernel(dev, chainRoot / "PortUNetUpTex.dxil", kUpTex))
+        return false;
+
+    std::map<std::string, Kernel> unetKernels;
+    for (uint32_t i = 0; i < kUNetSteps; ++i)
+    {
+        const auto& fn = manifest[sc][i].file;
+        if (!unetKernels.contains(fn))
+        {
+            Kernel k;
+            if (!CreateEmbeddedKernel(dev, backendDir / fn, k)) return false;
+            unetKernels[fn] = std::move(k);
+        }
+    }
+
+    // 2. Descriptor heap (generous 256 descriptors)
+    D3D12_DESCRIPTOR_HEAP_DESC hd{};
+    hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+    hd.NumDescriptors = 256;
+    hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    ComPtr<ID3D12DescriptorHeap> heap;
+    if (FAILED(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap)))) return false;
+    const UINT inc = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    auto cpuH = [&](UINT slot) {
+        auto h = heap->GetCPUDescriptorHandleForHeapStart();
+        h.ptr += SIZE_T(slot) * inc;
+        return h;
+    };
+    auto gpuH = [&](UINT slot) {
+        auto h = heap->GetGPUDescriptorHandleForHeapStart();
+        h.ptr += UINT64(slot) * inc;
+        return h;
+    };
+
+    // 3. Allocate deterministic input texture + 12 layers of weights/scales/biases
+    ComPtr<ID3D12Resource> inTex, refOutTex, candOutTex, magicBuf;
+    ComPtr<ID3D12Resource> refMid[kUNetSteps - 1];
+    if (!CreateTexArray(dev, W, H, 1, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, inTex) ||
+        !CreateTexArray(dev, W, H, 1, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, refOutTex) ||
+        !CreateTexArray(dev, W, H, 1, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, candOutTex) ||
+        !CreateBuffer(dev, 4096, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON, magicBuf))
+        return false;
+
+    for (uint32_t i = 0; i + 1 < kUNetSteps; ++i)
+    {
+        if (!CreateTexArray(dev, outW[i], outH[i], static_cast<uint16_t>(kUNetDefs[i].cout / 16u),
+                            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, refMid[i]))
+            return false;
+    }
+
+    // Upload deterministic input image
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT inFp{};
+    UINT inNumRows = 0;
+    UINT64 inRowBytes = 0, inTotalBytes = 0;
+    const auto inDesc = inTex->GetDesc();
+    dev->GetCopyableFootprints(&inDesc, 0, 1, 0, &inFp, &inNumRows, &inRowBytes, &inTotalBytes);
+
+    ComPtr<ID3D12Resource> inUpload, refReadback, candReadback;
+    if (!CreateBuffer(dev, inTotalBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, inUpload) ||
+        !CreateBuffer(dev, inTotalBytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, refReadback) ||
+        !CreateBuffer(dev, inTotalBytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, candReadback))
+        return false;
+
+    uint32_t rng = 0x5EED1234u ^ (W << 16) ^ H;
+    auto nextRng = [&rng]() -> uint32_t { return rng = rng * 1664525u + 1013904223u; };
+
+    {
+        uint8_t* dst = nullptr;
+        inUpload->Map(0, nullptr, reinterpret_cast<void**>(&dst));
+        for (uint32_t y = 0; y < H; ++y)
+        {
+            uint8_t* row = dst + inFp.Offset + size_t(y) * inFp.Footprint.RowPitch;
+            for (uint32_t x = 0; x < W * 16u; ++x)
+                row[x] = static_cast<uint8_t>(nextRng() >> 24);
+        }
+        inUpload->Unmap(0, nullptr);
+    }
+
+    // Upload 12 layers of weights, scales, biases
+    ComPtr<ID3D12Resource> wBuf[kUNetSteps], sBuf[kUNetSteps], bBuf[kUNetSteps];
+    ComPtr<ID3D12Resource> wUp[kUNetSteps], sUp[kUNetSteps], bUp[kUNetSteps];
+    ComPtr<ID3D12Resource> repackedW[kUNetSteps], repackedP[kUNetSteps];
+
+    for (uint32_t i = 0; i < kUNetSteps; ++i)
+    {
+        const auto& d = kUNetDefs[i];
+        const uint64_t wBytes = uint64_t(d.cout) * 9ull * uint64_t(d.cin);
+        const uint64_t pBytes = uint64_t(d.cout) * 4ull;
+
+        if (!CreateBuffer(dev, wBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, wBuf[i]) ||
+            !CreateBuffer(dev, pBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, sBuf[i]) ||
+            !CreateBuffer(dev, pBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, bBuf[i]) ||
+            !CreateBuffer(dev, wBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, wUp[i]) ||
+            !CreateBuffer(dev, pBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, sUp[i]) ||
+            !CreateBuffer(dev, pBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, bUp[i]) ||
+            !CreateBuffer(dev, wBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON, repackedW[i]) ||
+            !CreateBuffer(dev, pBytes * 2ull, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON, repackedP[i]))
+            return false;
+
+        uint8_t* wp = nullptr;
+        wUp[i]->Map(0, nullptr, reinterpret_cast<void**>(&wp));
+        for (uint64_t j = 0; j < wBytes; ++j)
+            wp[j] = static_cast<uint8_t>(int8_t(int(nextRng() >> 24) % 63 - 31));
+        wUp[i]->Unmap(0, nullptr);
+
+        float* sp = nullptr;
+        float* bp = nullptr;
+        sUp[i]->Map(0, nullptr, reinterpret_cast<void**>(&sp));
+        bUp[i]->Map(0, nullptr, reinterpret_cast<void**>(&bp));
+        const float baseScale = 1.0f / (float(d.cin) * 9.0f * 16.0f);
+        for (uint32_t oc = 0; oc < d.cout; ++oc)
+        {
+            sp[oc] = baseScale * (0.5f + float(nextRng() & 255u) / 255.0f);
+            bp[oc] = float(int(nextRng() & 63u) - 32) * 0.25f;
+        }
+        sUp[i]->Unmap(0, nullptr);
+        bUp[i]->Unmap(0, nullptr);
+    }
+
+    // Allocate private halo-padded tensors for candidate U-Net chain
+    PrivateTensor privT[kUNetSteps - 1];
+    PrivateTensor privUp[kUNetSteps];
+    for (uint32_t i = 0; i < kUNetSteps; ++i)
+    {
+        const auto& d = kUNetDefs[i];
+        if (i + 1 < kUNetSteps && !AllocPrivateTensor(dev, outW[i], outH[i], d.cout, privT[i]))
+            return false;
+        if (d.kind == UNetKind::Up && !manifest[sc][i].fused &&
+            !AllocPrivateTensor(dev, outW[i], outH[i], d.cin, privUp[i]))
+            return false;
+    }
+
+    // 4. Populate descriptor heap slots
+    // Per-step Param 0 tables (3 slots each -> slots 0..35)
+    // Per-step Param 1 tables (t1, t2, t3 -> 3 slots each -> slots 40..75)
+    // Candidate single-descriptor tables: slot 80 = InTex Texture2D SRV, slot 81 = candOutTex Texture2D UAV
+    auto makeTexArraySrv = [&](UINT slot, ID3D12Resource* res, UINT slices) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC d{};
+        d.Format = DXGI_FORMAT_R32G32B32A32_UINT;
+        d.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+        d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        d.Texture2DArray = { 0, 1, 0, slices, 0, 0.0f };
+        dev->CreateShaderResourceView(res, &d, cpuH(slot));
+    };
+    auto makeTexArrayUav = [&](UINT slot, ID3D12Resource* res, UINT slices) {
+        D3D12_UNORDERED_ACCESS_VIEW_DESC d{};
+        d.Format = DXGI_FORMAT_R32G32B32A32_UINT;
+        d.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
+        d.Texture2DArray = { 0, 0, slices, 0 };
+        dev->CreateUnorderedAccessView(res, nullptr, &d, cpuH(slot));
+    };
+    auto makeStructSrv = [&](UINT slot, ID3D12Resource* res, UINT numElem) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC d{};
+        d.Format = DXGI_FORMAT_UNKNOWN;
+        d.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+        d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        d.Buffer = { 0, numElem, 16, D3D12_BUFFER_SRV_FLAG_NONE };
+        dev->CreateShaderResourceView(res, &d, cpuH(slot));
+    };
+
+    for (uint32_t i = 0; i < kUNetSteps; ++i)
+    {
+        const auto& d = kUNetDefs[i];
+        const UINT p0 = i * 3u;
+        ID3D12Resource* inRes = (i == 0) ? inTex.Get() : refMid[i - 1].Get();
+        ID3D12Resource* outRes = (i + 1 == kUNetSteps) ? refOutTex.Get() : refMid[i].Get();
+        makeTexArraySrv(p0 + 0, inRes, d.cin / 16u);
+        if (d.family == 1)
+        {
+            ID3D12Resource* skipRes = (d.skip < 0) ? inTex.Get() : refMid[d.skip].Get();
+            makeTexArraySrv(p0 + 1, skipRes, d.cin / 16u);
+            makeTexArrayUav(p0 + 2, outRes, d.cout / 16u);
+        }
+        else
+        {
+            makeTexArrayUav(p0 + 1, outRes, d.cout / 16u);
+        }
+
+        const UINT p1 = 40u + i * 3u;
+        makeStructSrv(p1 + 0, wBuf[i].Get(), uint32_t(d.cout) * 9u * uint32_t(d.cin) / 16u);
+        makeStructSrv(p1 + 1, sBuf[i].Get(), d.cout / 4u);
+        makeStructSrv(p1 + 2, bBuf[i].Get(), d.cout / 4u);
+    }
+
+    // Slot 80: Texture2D SRV for inTex; Slot 81: Texture2D UAV for candOutTex
+    {
+        D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+        sd.Format = DXGI_FORMAT_R32G32B32A32_UINT;
+        sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        sd.Texture2D = { 0, 1, 0, 0.0f };
+        dev->CreateShaderResourceView(inTex.Get(), &sd, cpuH(80));
+
+        D3D12_UNORDERED_ACCESS_VIEW_DESC ud{};
+        ud.Format = DXGI_FORMAT_R32G32B32A32_UINT;
+        ud.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+        ud.Texture2D = { 0, 0 };
+        dev->CreateUnorderedAccessView(candOutTex.Get(), nullptr, &ud, cpuH(81));
+    }
+
+    // 5. Upload inputs + weights + one-time GPU weight repacking
+    alloc->Reset();
+    list->Reset(alloc, nullptr);
+    ID3D12DescriptorHeap* heaps[] = { heap.Get() };
+    list->SetDescriptorHeaps(1, heaps);
+
+    D3D12_TEXTURE_COPY_LOCATION srcLoc{ inUpload.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT };
+    srcLoc.PlacedFootprint = inFp;
+    D3D12_TEXTURE_COPY_LOCATION dstLoc{ inTex.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+    dstLoc.SubresourceIndex = 0;
+    list->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, nullptr);
+    Transition(list, inTex.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+    for (uint32_t i = 0; i < kUNetSteps; ++i)
+    {
+        list->CopyResource(wBuf[i].Get(), wUp[i].Get());
+        list->CopyResource(sBuf[i].Get(), sUp[i].Get());
+        list->CopyResource(bBuf[i].Get(), bUp[i].Get());
+        Transition(list, wBuf[i].Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        Transition(list, sBuf[i].Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        Transition(list, bBuf[i].Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
+
+    // Repack all 12 layers' weights & scale/bias on GPU
+    for (uint32_t i = 0; i < kUNetSteps; ++i)
+    {
+        const auto& d = kUNetDefs[i];
+        const UINT p1 = 40u + i * 3u;
+        const uint32_t dwords = uint32_t(d.cout) * 9u * uint32_t(d.cin) / 4u;
+
+        list->SetComputeRootSignature(kRepackW.rs.Get());
+        list->SetPipelineState(kRepackW.pso.Get());
+        const uint32_t kw[4] = { dwords, d.cout, d.cin, 0 };
+        list->SetComputeRoot32BitConstants(0, 4, kw, 0);
+        list->SetComputeRootDescriptorTable(1, gpuH(p1 + 0));
+        list->SetComputeRootDescriptorTable(2, gpuH(p1 + 0));
+        list->SetComputeRootUnorderedAccessView(3, repackedW[i]->GetGPUVirtualAddress());
+        list->Dispatch((dwords + 63u) / 64u, 1, 1);
+
+        list->SetComputeRootSignature(kRepackP.rs.Get());
+        list->SetPipelineState(kRepackP.pso.Get());
+        const uint32_t kp[4] = { 2u * d.cout, d.cout, 0, 0 };
+        list->SetComputeRoot32BitConstants(0, 4, kp, 0);
+        list->SetComputeRootDescriptorTable(1, gpuH(p1 + 1));
+        list->SetComputeRootDescriptorTable(2, gpuH(p1 + 2));
+        list->SetComputeRootUnorderedAccessView(3, repackedP[i]->GetGPUVirtualAddress());
+        list->Dispatch((2u * d.cout + 63u) / 64u, 1, 1);
+
+        Transition(list, repackedW[i].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        Transition(list, repackedP[i].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
+
+    if (!SubmitAndWait(queue, list, fence, ev, fenceVal)) return false;
+
+    auto recordRefChain = [&](ID3D12GraphicsCommandList* cl) {
+        for (uint32_t i = 0; i < kUNetSteps; ++i)
+        {
+            const auto& d = kUNetDefs[i];
+            cl->SetComputeRootSignature((d.family == 1) ? dot4RsDec.Get() : dot4RsPool.Get());
+            cl->SetPipelineState(dot4Psos[i].Get());
+            cl->SetComputeRootDescriptorTable(0, gpuH(i * 3u));
+            cl->SetComputeRootDescriptorTable(1, gpuH(40u + i * 3u));
+            const uint32_t c0[4] = { outW[i], outH[i], 0u, 0u };
+            cl->SetComputeRoot32BitConstants(2, 4, c0, 0);
+            const uint32_t gx = (outW[i] + d.tileW - 1u) / d.tileW;
+            const uint32_t gy = (outH[i] + d.tileH - 1u) / d.tileH;
+            cl->Dispatch(gx, gy, d.gridZ);
+            if (i + 1 < kUNetSteps)
+                Transition(cl, refMid[i].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            else
+                UavBarrier(cl);
+        }
+    };
+
+    auto recordCandChain = [&](ID3D12GraphicsCommandList* cl) {
+        for (uint32_t i = 0; i < kUNetSteps; ++i)
+        {
+            const auto& d = kUNetDefs[i];
+            const auto& v = manifest[sc][i];
+            const PrivateTensor* in = (i > 0) ? &privT[i - 1] : nullptr;
+            const PrivateTensor* skip = (d.kind == UNetKind::Up && d.skip >= 0) ? &privT[d.skip] : nullptr;
+
+            if (d.kind == UNetKind::Up && !v.fused)
+            {
+                const PrivateTensor& up = privUp[i];
+                const Kernel& ku = skip ? kUp : kUpTex;
+                cl->SetComputeRootSignature(ku.rs.Get());
+                cl->SetPipelineState(ku.pso.Get());
+                const uint32_t cUp[12] = {
+                    up.w, up.h, up.padded, up.rows,
+                    in->padded, in->rows,
+                    skip ? skip->padded : 0u, skip ? skip->rows : 0u,
+                    0u, 0u, 0u, 0u
+                };
+                cl->SetComputeRoot32BitConstants(0, 12, cUp, 0);
+                cl->SetComputeRootUnorderedAccessView(1, in->buf->GetGPUVirtualAddress());
+                cl->SetComputeRootUnorderedAccessView(2, (skip ? skip : in)->buf->GetGPUVirtualAddress());
+                cl->SetComputeRootUnorderedAccessView(3, up.buf->GetGPUVirtualAddress());
+                if (!skip)
+                    cl->SetComputeRootDescriptorTable(4, gpuH(80));
+                cl->Dispatch((up.w * up.h + 63u) / 64u, uint32_t(d.cin) / 16u, 1);
+                UavBarrier(cl);
+                in = &up;
+            }
+
+            const bool pool = (d.kind == UNetKind::Pool);
+            const bool vertical = pool || v.fused;
+            const uint32_t convW = pool ? 2u * outW[i] : outW[i];
+            const uint32_t convH = pool ? 2u * outH[i] : outH[i];
+            const uint32_t tilesX = (convW + 15u) / 16u;
+            const uint32_t unitsX = vertical ? tilesX : (tilesX + v.mt - 1u) / v.mt;
+            const uint32_t unitsY = pool ? outH[i] : (vertical ? (convH + v.mt - 1u) / v.mt : convH);
+            const PrivateTensor* out = (i + 1 < kUNetSteps) ? &privT[i] : nullptr;
+            const uint32_t kc[12] = {
+                convW, convH, out ? out->padded : 0u, unitsX,
+                in ? in->rows : 0u, in ? in->padded : 0u,
+                outW[i], outH[i], out ? out->rows : 0u, unitsY,
+                skip ? skip->padded : 0u, skip ? skip->rows : 0u
+            };
+            const Kernel& k = unetKernels.at(v.file);
+            cl->SetComputeRootSignature(k.rs.Get());
+            cl->SetPipelineState(k.pso.Get());
+            cl->SetComputeRoot32BitConstants(0, 12, kc, 0);
+            cl->SetComputeRootUnorderedAccessView(1, (in ? in->buf : magicBuf)->GetGPUVirtualAddress());
+            cl->SetComputeRootShaderResourceView(2, repackedW[i]->GetGPUVirtualAddress());
+            cl->SetComputeRootShaderResourceView(3, repackedP[i]->GetGPUVirtualAddress());
+            cl->SetComputeRootShaderResourceView(4, repackedP[i]->GetGPUVirtualAddress() + uint64_t(d.cout) * 4ull);
+            cl->SetComputeRootUnorderedAccessView(5, (out ? out->buf : magicBuf)->GetGPUVirtualAddress());
+
+            UINT slot = 6;
+            if (i == 0 || (v.fused && !skip))
+                cl->SetComputeRootDescriptorTable(slot++, gpuH(80));
+            else if (v.fused)
+                cl->SetComputeRootUnorderedAccessView(slot++, skip->buf->GetGPUVirtualAddress());
+            if (!out)
+                cl->SetComputeRootDescriptorTable(slot++, gpuH(81));
+            if (!isLinAlg)
+                cl->SetComputeRootUnorderedAccessView(slot++, magicBuf->GetGPUVirtualAddress());
+
+            cl->Dispatch((unitsX * unitsY + v.waves - 1u) / v.waves, uint32_t(d.cout) / 16u / v.nt, 1);
+            UavBarrier(cl);
+        }
+    };
+
+    // 6. Execute Reference Chain + Candidate Chain and read back outputs
+    alloc->Reset();
+    list->Reset(alloc, nullptr);
+    list->SetDescriptorHeaps(1, heaps);
+    recordRefChain(list);
+    recordCandChain(list);
+
+    Transition(list, refOutTex.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    Transition(list, candOutTex.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    D3D12_TEXTURE_COPY_LOCATION refSrc{ refOutTex.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+    D3D12_TEXTURE_COPY_LOCATION refDst{ refReadback.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT };
+    refDst.PlacedFootprint = inFp;
+    list->CopyTextureRegion(&refDst, 0, 0, 0, &refSrc, nullptr);
+
+    D3D12_TEXTURE_COPY_LOCATION candSrc{ candOutTex.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+    D3D12_TEXTURE_COPY_LOCATION candDst{ candReadback.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT };
+    candDst.PlacedFootprint = inFp;
+    list->CopyTextureRegion(&candDst, 0, 0, 0, &candSrc, nullptr);
+
+    if (!SubmitAndWait(queue, list, fence, ev, fenceVal)) return false;
+
+    // 7. Byte-for-byte comparison
+    const uint8_t* refBytes = nullptr;
+    const uint8_t* candBytes = nullptr;
+    refReadback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&refBytes)));
+    candReadback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&candBytes)));
+
+    uint64_t totalBytes = uint64_t(W) * uint64_t(H) * 16ull;
+    uint64_t mismatches = 0;
+    int maxAbsDiff = 0;
+    int printed = 0;
+    for (uint32_t y = 0; y < H; ++y)
+    {
+        const uint8_t* rr = refBytes + inFp.Offset + size_t(y) * inFp.Footprint.RowPitch;
+        const uint8_t* cr = candBytes + inFp.Offset + size_t(y) * inFp.Footprint.RowPitch;
+        for (uint32_t x = 0; x < W; ++x)
+        {
+            for (uint32_t c = 0; c < 16; ++c)
+            {
+                const int8_t rv = static_cast<int8_t>(rr[x * 16u + c]);
+                const int8_t cv = static_cast<int8_t>(cr[x * 16u + c]);
+                if (rv != cv)
+                {
+                    ++mismatches;
+                    const int d = std::abs(int(rv) - int(cv));
+                    if (d > maxAbsDiff) maxAbsDiff = d;
+                    if (printed < 5)
+                    {
+                        std::printf("  mismatch (%u,%u,ch=%u): ref=%d got=%d\n", x, y, c, int(rv), int(cv));
+                        ++printed;
+                    }
+                }
+            }
+        }
+    }
+    refReadback->Unmap(0, nullptr);
+    candReadback->Unmap(0, nullptr);
+
+    if (mismatches == 0)
+    {
+        std::printf("EXACT     %-6s (%4ux%-4u) backend=%-16s  0 / %llu bytes differ\n",
+            rc.name.c_str(), W, H, backend.c_str(), static_cast<unsigned long long>(totalBytes));
+    }
+    else
+    {
+        std::printf("MISMATCH  %-6s (%4ux%-4u) backend=%-16s  %llu / %llu bytes differ (max_abs=%d)\n",
+            rc.name.c_str(), W, H, backend.c_str(),
+            static_cast<unsigned long long>(mismatches), static_cast<unsigned long long>(totalBytes), maxAbsDiff);
+    }
+
+    // 8. Optional GPU timestamp benchmark (dot4 vs unet_chain)
+    if (runBench && mismatches == 0 && tickToMs > 0.0)
+    {
+        constexpr uint32_t kWarmup = 16;
+        constexpr uint32_t kIters = 64;
+        D3D12_QUERY_HEAP_DESC qd{ D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 4, 0 };
+        ComPtr<ID3D12QueryHeap> qHeap;
+        ComPtr<ID3D12Resource> qBuf;
+        if (SUCCEEDED(dev->CreateQueryHeap(&qd, IID_PPV_ARGS(&qHeap))) &&
+            CreateBuffer(dev, 32, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, qBuf))
+        {
+            alloc->Reset();
+            list->Reset(alloc, nullptr);
+            list->SetDescriptorHeaps(1, heaps);
+            Transition(list, refOutTex.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            Transition(list, candOutTex.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
+            for (uint32_t it = 0; it < kWarmup; ++it)
+            {
+                for (uint32_t i = 0; i + 1 < kUNetSteps; ++i)
+                    Transition(list, refMid[i].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                recordRefChain(list);
+                recordCandChain(list);
+            }
+            list->EndQuery(qHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
+            for (uint32_t it = 0; it < kIters; ++it)
+            {
+                for (uint32_t i = 0; i + 1 < kUNetSteps; ++i)
+                    Transition(list, refMid[i].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                recordRefChain(list);
+            }
+            list->EndQuery(qHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
+
+            list->EndQuery(qHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 2);
+            for (uint32_t it = 0; it < kIters; ++it)
+                recordCandChain(list);
+            list->EndQuery(qHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 3);
+
+            list->ResolveQueryData(qHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 4, qBuf.Get(), 0);
+            if (SubmitAndWait(queue, list, fence, ev, fenceVal))
+            {
+                const uint64_t* ts = nullptr;
+                qBuf->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint64_t**>(&ts)));
+                const double dot4Ms = double(ts[1] - ts[0]) * tickToMs / double(kIters);
+                const double chainMs = double(ts[3] - ts[2]) * tickToMs / double(kIters);
+                qBuf->Unmap(0, nullptr);
+                std::printf("  BENCH   %-6s  dot4=%.3f ms  unet_chain(%s)=%.3f ms  speedup=%.2fx\n",
+                    rc.name.c_str(), dot4Ms, backend.c_str(), chainMs, chainMs > 0.0 ? (dot4Ms / chainMs) : 0.0);
+            }
+        }
+    }
+
+    return mismatches == 0;
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    std::string verifyChain = "unet";
+    std::string backend = "auto";
+    std::string resArg = "all";
+    std::filesystem::path wmmaDir = "xefg_mfg_programs\\wmma";
+    bool runBench = false;
+
+    for (int i = 1; i < argc; ++i)
+    {
+        std::string a = argv[i];
+        if (a == "--verify-chain" && i + 1 < argc) verifyChain = argv[++i];
+        else if (a == "--backend" && i + 1 < argc) backend = argv[++i];
+        else if (a == "--res" && i + 1 < argc) resArg = argv[++i];
+        else if (a == "--wmma-dir" && i + 1 < argc) wmmaDir = argv[++i];
+        else if (a == "--bench") runBench = true;
+        else if (a == "--help" || a == "-h")
+        {
+            std::printf("Usage: xefg_unet_chain_verify --verify-chain unet [--backend auto|amd_ext|amd_ext_rdna3|amd_ext_rdna3_emu|linalg] [--res all|1080p|1440p|4k|WxH] [--wmma-dir <dir>] [--bench]\n");
+            return 0;
+        }
+    }
+
+    if (verifyChain != "unet")
+    {
+        std::fprintf(stderr, "ERROR: only '--verify-chain unet' is supported (Flow chain intentionally omitted until dispatch graph dump).\n");
+        return 2;
+    }
+
+    ComPtr<IDXGIFactory6> factory;
+    if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)))) return 1;
+    ComPtr<IDXGIAdapter1> adapter;
+    if (FAILED(factory->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter)))) return 1;
+
+    DXGI_ADAPTER_DESC1 desc{};
+    adapter->GetDesc1(&desc);
+    char gpuName[128]{};
+    WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, gpuName, sizeof(gpuName), nullptr, nullptr);
+    std::printf("Adapter: %s (vendor=0x%04X device=0x%04X)\n", gpuName, desc.VendorId, desc.DeviceId);
+
+    ComPtr<ID3D12Device> dev;
+    if (FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&dev)))) return 1;
+
+    D3D12_COMMAND_QUEUE_DESC qd{ D3D12_COMMAND_LIST_TYPE_DIRECT };
+    ComPtr<ID3D12CommandQueue> queue;
+    ComPtr<ID3D12CommandAllocator> alloc;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    ComPtr<ID3D12Fence> fence;
+    HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (FAILED(dev->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue))) ||
+        FAILED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc))) ||
+        FAILED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc.Get(), nullptr, IID_PPV_ARGS(&list))) ||
+        FAILED(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))) || !ev)
+        return 1;
+    list->Close();
+    uint64_t fenceVal = 0;
+
+    UINT64 freq = 0;
+    queue->GetTimestampFrequency(&freq);
+    const double tickToMs = (freq > 0) ? (1000.0 / double(freq)) : 0.0;
+
+    if (backend != "linalg" && backend != "amd_ext_rdna3_emu")
+    {
+        if (!EnableAmdIntrinsics(dev.Get()))
+        {
+            std::fprintf(stderr, "ERROR: AMD driver extension (amdxc64.dll) Wave Matrix intrinsics unavailable on this device.\n");
+            return 1;
+        }
+    }
+
+    if (backend == "auto")
+    {
+        const auto chainRoot = wmmaDir / "unet_chain";
+        const int m4 = RunSelfTest(dev.Get(), queue.Get(), alloc.Get(), list.Get(), fence.Get(), ev, fenceVal,
+                                   chainRoot / "WaveMatrixSelfTest_rdna4.dxil");
+        const int m3 = (m4 == 256) ? -1 : RunSelfTest(dev.Get(), queue.Get(), alloc.Get(), list.Get(), fence.Get(), ev, fenceVal,
+                                                      chainRoot / "WaveMatrixSelfTest_rdna3.dxil");
+        std::printf("WaveMatrix self-test: rdna4=%d/256 rdna3=%d/256\n", m4, m3);
+        if (m4 == 256) backend = "amd_ext";
+        else if (m3 == 256) backend = "amd_ext_rdna3";
+        else
+        {
+            std::fprintf(stderr, "ERROR: neither RDNA4 nor RDNA3 WaveMatrix self-test passed 256/256.\n");
+            return 1;
+        }
+    }
+
+    std::vector<ResCase> cases;
+    if (resArg == "all")
+        cases = { { "1080p", 960, 540 }, { "1440p", 1280, 720 }, { "4K", 1920, 1080 } };
+    else if (resArg == "1080p")
+        cases = { { "1080p", 960, 540 } };
+    else if (resArg == "1440p")
+        cases = { { "1440p", 1280, 720 } };
+    else if (resArg == "4k" || resArg == "4K")
+        cases = { { "4K", 1920, 1080 } };
+    else
+    {
+        uint32_t cw = 0, ch = 0;
+        if (std::sscanf(resArg.c_str(), "%ux%u", &cw, &ch) == 2 && cw > 0 && ch > 0)
+            cases = { { resArg, cw, ch } };
+        else
+        {
+            std::fprintf(stderr, "ERROR: invalid --res '%s'\n", resArg.c_str());
+            return 2;
+        }
+    }
+
+    bool allExact = true;
+    for (const auto& rc : cases)
+    {
+        if (!VerifyResolution(dev.Get(), queue.Get(), alloc.Get(), list.Get(), fence.Get(), ev, fenceVal,
+                              wmmaDir, backend, rc, runBench, tickToMs))
+            allExact = false;
+    }
+
+    CloseHandle(ev);
+    std::printf("Result: %s\n", allExact ? "ALL EXACT" : "FAILED");
+    return allExact ? 0 : 1;
+}

@@ -1,0 +1,170 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Compiles the upstream GPLv3 Fusion U-Net chain shaders from HLSL source
+# (src\MfgPort\Wmma\unet_chain\{PortUNetConv,PortUNetUp,PortCoarse,WaveMatrixSelfTest}.hlsl)
+# using dxc.exe into <Output>\unet_chain\:
+#   - Shared helpers: PortRepackUNet.dxil, PortRepackUNetParams.dxil, PortUNetUp.dxil,
+#                     PortUNetUpTex.dxil, WaveMatrixSelfTest_rdna4.dxil, WaveMatrixSelfTest_rdna3.dxil
+#   - Per-backend U-Net conv kernels (3 size classes x 12 layers, deduplicated) + unet_chain.tsv:
+#       amd_ext         (RDNA 4, cs_6_6)
+#       amd_ext_rdna3   (RDNA 3, cs_6_6 -DRDNA3=1)
+#       amd_ext_rdna3_emu (optional emulated RDNA 3, cs_6_6 -DRDNA3=1 -DEMULATE_RDNA3=1)
+#       linalg          (SM 6.10 dx::linalg, cs_6_10 -DLINALG=1, requires DXC 1.10.2611+)
+
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$Output,
+
+    [Parameter(Mandatory = $true)]
+    [string]$DxcPath,
+
+    [string]$HlslIncludeDir = "",
+
+    [ValidateSet("amd_ext", "amd_ext_rdna4", "amd_ext_rdna3", "amd_ext_rdna3_emu", "linalg", "both")]
+    [string]$Backend = "amd_ext",
+
+    [switch]$IncludeRdna3Emu
+)
+
+$ErrorActionPreference = "Stop"
+
+$srcDir     = Join-Path $PSScriptRoot "..\src\MfgPort\Wmma\unet_chain"
+$convSrc    = Join-Path $srcDir "PortUNetConv.hlsl"
+$upSrc      = Join-Path $srcDir "PortUNetUp.hlsl"
+$coarseSrc  = Join-Path $srcDir "PortCoarse.hlsl"
+$selfSrc    = Join-Path $srcDir "WaveMatrixSelfTest.hlsl"
+
+foreach ($f in @($convSrc, $upSrc, $coarseSrc, $selfSrc)) {
+    if (-not (Test-Path $f)) { throw "Missing U-Net chain HLSL source: $f" }
+}
+
+$unetRoot = Join-Path $Output "unet_chain"
+New-Item -ItemType Directory -Path $unetRoot -Force | Out-Null
+
+function Invoke-Dxc {
+    param([string]$Profile, [string[]]$ExtraArgs, [string]$OutFile, [string]$InFile)
+    $argsList = @("-nologo", "-T", $Profile, "-E", "main", "-O3", "-HV", "2021",
+                  "-Qstrip_debug", "-Qstrip_reflect", "-I", $srcDir) + $ExtraArgs + @("-Fo", $OutFile, $InFile)
+    & $DxcPath @argsList
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $OutFile)) {
+        throw "dxc.exe failed compiling $OutFile (exit code $LASTEXITCODE)"
+    }
+}
+
+# 1. Shared cs_6_6 helper shaders (repack + separate up + self-tests)
+$helpers = @(
+    @{ Name="PortRepackUNet.dxil";           Src=$coarseSrc; Args=@("-DKIND=16") },
+    @{ Name="PortRepackUNetParams.dxil";     Src=$coarseSrc; Args=@("-DKIND=17") },
+    @{ Name="PortUNetUp.dxil";               Src=$upSrc;     Args=@("-DSKIP_TEX=0") },
+    @{ Name="PortUNetUpTex.dxil";            Src=$upSrc;     Args=@("-DSKIP_TEX=1") },
+    @{ Name="WaveMatrixSelfTest_rdna4.dxil"; Src=$selfSrc;   Args=@() },
+    @{ Name="WaveMatrixSelfTest_rdna3.dxil"; Src=$selfSrc;   Args=@("-DRDNA3=1") }
+)
+foreach ($h in $helpers) {
+    $outPath = Join-Path $unetRoot $h.Name
+    Invoke-Dxc -Profile "cs_6_6" -ExtraArgs $h.Args -OutFile $outPath -InFile $h.Src
+    Write-Host ("ok   [unet-helper] {0,-30} ({1} bytes)" -f $h.Name, (Get-Item $outPath).Length)
+}
+
+# 2. The 12 Fusion U-Net layers (matching upstream build.py & MfgUNetChainPolicy.h)
+$layers = @(
+    @{ Cin=16;  Cout=16;  Kind="pool"; Lo=0    },
+    @{ Cin=16;  Cout=32;  Kind="pool"; Lo=0    },
+    @{ Cin=32;  Cout=64;  Kind="pool"; Lo=0    },
+    @{ Cin=64;  Cout=128; Kind="pool"; Lo=0    },
+    @{ Cin=128; Cout=64;  Kind="conv"; Lo=0    },
+    @{ Cin=64;  Cout=64;  Kind="up";   Lo=0    },
+    @{ Cin=64;  Cout=32;  Kind="conv"; Lo=-128 },
+    @{ Cin=32;  Cout=32;  Kind="up";   Lo=0    },
+    @{ Cin=32;  Cout=16;  Kind="conv"; Lo=-128 },
+    @{ Cin=16;  Cout=16;  Kind="up";   Lo=0    },
+    @{ Cin=16;  Cout=16;  Kind="conv"; Lo=-128 },
+    @{ Cin=16;  Cout=16;  Kind="up";   Lo=0    }
+)
+
+$agsConfigs = @(
+    "2/1/2/1 2/2/4/1 2/1/2/3 2/1/2/3 1/1/2/3 2/2/2/2 2/1/2/3 4/1/2/3 1/1/2/2 2/1/8/3 2/1/2/3 4/1/8/3",
+    "2/1/2/1 2/2/2/3 2/1/2/2 2/1/4/3 1/1/2/3 2/2/2/3 2/1/2/2 4/2/4/2 4/1/2/2 4/1/4/3 2/1/2/3 4/1/4/3",
+    "2/1/2/1 2/2/4/1 2/2/2/2 2/1/4/3 2/1/2/3 4/4/2/2 4/2/2/2 4/2/4/1 2/1/8/3 4/1/2/3 4/1/4/3 F12/1/2/3"
+)
+
+$linAlgConfigs = @(
+    "2/1/2/3 2/1/2/3 2/2/2/1 2/1/2/3 1/1/2/3 2/2/2/2 2/1/2/3 1/2/4/3 1/1/2/1 2/1/2/3 2/1/2/3 1/1/2/3",
+    "2/1/2/3 2/1/2/3 2/2/2/2 2/1/2/2 1/1/8/3 2/2/2/3 1/2/2/3 2/1/2/3 2/1/2/3 2/1/2/3 2/1/2/1 1/1/2/1",
+    "2/1/2/3 2/1/8/1 2/2/2/2 2/1/8/3 1/2/2/2 2/2/2/2 1/2/8/2 2/2/2/2 2/1/8/3 2/1/4/3 2/1/2/3 1/1/2/3"
+)
+
+function Build-UNetBackend {
+    param(
+        [string]$SubDir,
+        [string]$Label,
+        [string]$Profile,
+        [int]$LinAlgFlag,
+        [string[]]$Configs,
+        [string[]]$ExtraArgs
+    )
+    $outDir = Join-Path $unetRoot $SubDir
+    New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+
+    $compiled = @{} # definesKey -> @{ File=...; Bytes=...; Hash=... }
+    $tsvLines = @("size_class`tstep`tfile`tmt`tnt`twaves`tbatch`tfused`tbytes`tsha256")
+    $uniqueIdx = 0
+
+    for ($sc = 0; $sc -lt 3; $sc++) {
+        $tokens = $Configs[$sc].Split(" ", [System.StringSplitOptions]::RemoveEmptyEntries)
+        if ($tokens.Count -ne 12) { throw "Expected 12 layer configs for size class $sc" }
+        for ($i = 0; $i -lt 12; $i++) {
+            $tok = $tokens[$i]
+            $fused = $tok.StartsWith("F")
+            $nums = $tok.TrimStart("F").Split("/")
+            $mt = [int]$nums[0]; $nt = [int]$nums[1]; $waves = [int]$nums[2]; $batch = [int]$nums[3]
+            $l = $layers[$i]
+            $isPool = if ($l.Kind -eq "pool") { 1 } else { 0 }
+            $inTex  = if ($i -eq 0) { 1 } else { 0 }
+            $outTex = if ($i -eq 11) { 1 } else { 0 }
+            $upFlag = if ($fused) { 1 } else { 0 }
+            $skipTex = if ($fused -and $i -eq 11) { 1 } else { 0 }
+
+            $defArgs = @(
+                "-DCIN=$($l.Cin)", "-DCOUT=$($l.Cout)", "-DPOOL=$isPool",
+                "-DIN_TEX=$inTex", "-DOUT_TEX=$outTex", "-DUP=$upFlag", "-DSKIP_TEX=$skipTex",
+                "-DLO=$($l.Lo)", "-DLINALG=$LinAlgFlag",
+                "-DMT=$mt", "-DNT=$nt", "-DWAVES=$waves", "-DKSPLIT=1", "-DBATCH=$batch"
+            ) + $ExtraArgs
+            $key = $defArgs -join " "
+
+            if (-not $compiled.ContainsKey($key)) {
+                $fname = "unet_$uniqueIdx.dxil"
+                $uniqueIdx++
+                $outPath = Join-Path $outDir $fname
+                Invoke-Dxc -Profile $Profile -ExtraArgs $defArgs -OutFile $outPath -InFile $convSrc
+                $bytes = (Get-Item $outPath).Length
+                $hash  = (Get-FileHash -Path $outPath -Algorithm SHA256).Hash.ToLowerInvariant()
+                $compiled[$key] = @{ File=$fname; Bytes=$bytes; Hash=$hash }
+            }
+            $info = $compiled[$key]
+            $fusedInt = if ($fused) { 1 } else { 0 }
+            $tsvLines += "$sc`t$i`t$($info.File)`t$mt`t$nt`t$waves`t$batch`t$fusedInt`t$($info.Bytes)`t$($info.Hash)"
+        }
+    }
+
+    Set-Content -Path (Join-Path $outDir "unet_chain.tsv") -Value ($tsvLines -join "`n") -Encoding UTF8
+    Write-Host "Built $uniqueIdx unique U-Net chain shaders (3x12 manifest) [$Label] into $outDir"
+}
+
+if ($Backend -eq "amd_ext" -or $Backend -eq "amd_ext_rdna4" -or $Backend -eq "both") {
+    Build-UNetBackend -SubDir "amd_ext" -Label "unet-amd-ext-rdna4" -Profile "cs_6_6" -LinAlgFlag 0 -Configs $agsConfigs -ExtraArgs @()
+}
+
+if ($Backend -eq "amd_ext" -or $Backend -eq "amd_ext_rdna3" -or $Backend -eq "both") {
+    Build-UNetBackend -SubDir "amd_ext_rdna3" -Label "unet-amd-ext-rdna3" -Profile "cs_6_6" -LinAlgFlag 0 -Configs $agsConfigs -ExtraArgs @("-DRDNA3=1")
+}
+
+if ($Backend -eq "amd_ext_rdna3_emu" -or $IncludeRdna3Emu) {
+    Build-UNetBackend -SubDir "amd_ext_rdna3_emu" -Label "unet-amd-ext-rdna3-emu" -Profile "cs_6_6" -LinAlgFlag 0 -Configs $agsConfigs -ExtraArgs @("-DRDNA3=1", "-DEMULATE_RDNA3=1")
+}
+
+if ($Backend -eq "linalg" -or $Backend -eq "both") {
+    $extra = if ($HlslIncludeDir) { @("-I", $HlslIncludeDir) } else { @() }
+    Build-UNetBackend -SubDir "linalg" -Label "unet-linalg" -Profile "cs_6_10" -LinAlgFlag 1 -Configs $linAlgConfigs -ExtraArgs $extra
+}

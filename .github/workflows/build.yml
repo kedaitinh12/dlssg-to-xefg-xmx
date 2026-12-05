@@ -234,6 +234,58 @@ jobs:
           }
           if ($failed.Count) { throw "native payload incomplete: $($failed -join ', ')" }
 
+      # Compile the upstream GPLv3 Fusion U-Net chain shaders from HLSL source (src\MfgPort\Wmma\unet_chain\)
+      # and build the standalone --verify-chain unet harness (xefg_unet_chain_verify.exe). DLL runtime is untouched
+      # until byte-for-byte EXACT parity is proven on RX 9070 XT and RX 7800 XT.
+      - name: Build Fusion U-Net chain shaders from HLSL source & verification harness
+        id: unet_chain
+        continue-on-error: true
+        shell: pwsh
+        env:
+          DXC110: ${{ steps.dxc110.outputs.exe }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          # Kept out of the release payload: a separate folder with a copy of the production dot4 shaders (the
+          # harness's reference) plus wmma\unet_chain, uploaded as its own artifact.
+          $verifyRoot = "bin\Release\unet_chain_verify"
+          $wmma = Join-Path $verifyRoot "xefg_mfg_programs\wmma"
+          New-Item -ItemType Directory -Force -Path (Split-Path $wmma -Parent) | Out-Null
+          Copy-Item "bin\Release\xefg_mfg_programs\wmma" (Split-Path $wmma -Parent) -Recurse -Force
+          $dxc = $env:DXC110
+          if (-not $dxc) {
+            $dxc = (Get-Command dxc.exe -ErrorAction SilentlyContinue).Source
+            if (-not $dxc) {
+              $dxc = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter dxc.exe -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -match "\\x64\\dxc\.exe$" } | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+            }
+          }
+          if (-not $dxc) { throw "dxc.exe not found for U-Net chain HLSL build" }
+
+          ./tools/GenerateXeFgUNetChain.ps1 -Output $wmma -DxcPath $dxc -Backend amd_ext_rdna4
+          ./tools/GenerateXeFgUNetChain.ps1 -Output $wmma -DxcPath $dxc -Backend amd_ext_rdna3
+          $backends = @("amd_ext", "amd_ext_rdna3")
+          if ($env:DXC110) {
+            try {
+              ./tools/GenerateXeFgUNetChain.ps1 -Output $wmma -DxcPath $env:DXC110 -HlslIncludeDir $PWD -Backend linalg
+              $backends += "linalg"
+            } catch {
+              Write-Warning "U-Net chain linalg build skipped: $($_.Exception.Message)"
+            }
+          }
+          python tools/CheckXeFgUNetChain.py (Join-Path $wmma "unet_chain") --backends $backends
+          if ($LASTEXITCODE -ne 0) { throw "U-Net chain shader validation failed" }
+
+          # Compile standalone --verify-chain unet harness with MSVC x64
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "Visual Studio C++ x64 toolset not found" }
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+          cmd /c "call `"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /W3 /I src tools\VerifyXeFgUNetChain.cpp d3d12.lib dxgi.lib /Fe:bin\Release\unet_chain_verify\xefg_unet_chain_verify.exe"
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "bin\Release\unet_chain_verify\xefg_unet_chain_verify.exe")) {
+            throw "Failed to compile tools/VerifyXeFgUNetChain.cpp"
+          }
+          "built=true" >> $env:GITHUB_OUTPUT
+
       # The extractor fails when the program set of the asi doesn't check out against the hashes the asi lists itself, the
       # inspector when the asi isn't one this dll can use.
       - name: Vulkan models
@@ -336,6 +388,14 @@ jobs:
             "- Routes built in: XMX (native), XMX Port (DP4a INT8), CUDA Tensor Cores (sm_75/86/89/120 + compute_86 PTX, rebuilt=${{ steps.cuda_rebuild.outputs.rebuilt }}), AMD WMMA INT8 (D3D12 cs_6_6 & Vulkan VK_KHR_cooperative_matrix)",
             "- Artifact: ``custom\XeMFG XMX\dlssg\dlssg_to_xefg_intel_is_better.dll`` with ``xefg_mfg_programs`` beside it"
           ) -join "`n" >> $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@v6
+        if: steps.unet_chain.outputs.built == 'true'
+        with:
+          name: xefg-unet-chain-verify-${{ github.run_number }}
+          path: bin/Release/unet_chain_verify
+          if-no-files-found: ignore
+          retention-days: 30
 
       - uses: actions/upload-artifact@v6
         with:

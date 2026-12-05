@@ -12,6 +12,7 @@
 #include "XeFgEnabler.h"
 #include "HwFlipQueue.h"
 #include "DredAttribution.h"
+#include "MfgPort/Wmma/MfgUNetChainPolicy.h"
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -2399,6 +2400,67 @@ int main()
 		CHECK(!wineDx12.showD3D12Diagnostics);
 		CHECK(!wineDx12.showAmdFlipMeter);
 		CHECK(!wineDx12.showAmdWmmaD3D12);
+	}
+
+	{
+		// v17r46: Model 16 Fusion U-Net chain policy (12 steps, 3 size classes, dimension & order validation)
+		using namespace xefg_unet_chain;
+		CHECK(kUNetSteps == 12u);
+		CHECK(UNetSizeClass(960, 540) == 0);   // 1080p half-res (518,400 px <= 700,000)
+		CHECK(UNetSizeClass(1280, 720) == 1);  // 1440p half-res (921,600 px <= 1,500,000)
+		CHECK(UNetSizeClass(1920, 1080) == 2); // 4K half-res (2,073,600 px > 1,500,000)
+
+		// Verify 1080p half-res (960x540) exact pyramid dimensions (including odd height 135 -> 68 -> 34)
+		uint32_t outW[kUNetSteps]{}, outH[kUNetSteps]{};
+		CHECK(ComputeUNetDims(960, 540, outW, outH));
+		CHECK(outW[0] == 480 && outH[0] == 270);
+		CHECK(outW[1] == 240 && outH[1] == 135);
+		CHECK(outW[2] == 120 && outH[2] == 68);
+		CHECK(outW[3] == 60  && outH[3] == 34);
+		CHECK(outW[4] == 60  && outH[4] == 34);
+		CHECK(outW[5] == 120 && outH[5] == 68);  // Up skip=2
+		CHECK(outW[6] == 120 && outH[6] == 68);
+		CHECK(outW[7] == 240 && outH[7] == 135); // Up skip=1
+		CHECK(outW[8] == 240 && outH[8] == 135);
+		CHECK(outW[9] == 480 && outH[9] == 270); // Up skip=0
+		CHECK(outW[10] == 480 && outH[10] == 270);
+		CHECK(outW[11] == 960 && outH[11] == 540); // Up skip=-1 (XeFG InTex)
+
+		// Verify the three signed low-res Conv layers (LO=-128) match a3c3caa1, 06e97933, 9481d452
+		CHECK(kUNetDefs[6].lo == -128 && kUNetDefs[8].lo == -128 && kUNetDefs[10].lo == -128);
+		CHECK(kUNetDefs[0].lo == 0 && kUNetDefs[4].lo == 0 && kUNetDefs[11].lo == 0);
+		CHECK(kUNetDefs[9].layerIdx == 9 && kUNetDefs[11].layerIdx == 9); // 3ed03daf appears twice
+
+		// ValidateUNetChain accepts a valid 12-dispatch capture
+		uint8_t idx[kUNetSteps]{};
+		uint32_t cw[kUNetSteps]{}, ch[kUNetSteps]{};
+		uint32_t curW = 960, curH = 540;
+		for (uint32_t i = 0; i < kUNetSteps; ++i)
+		{
+			idx[i] = kUNetDefs[i].layerIdx;
+			if (kUNetDefs[i].kind == UNetKind::Pool)
+			{
+				cw[i] = curW; ch[i] = curH;
+				curW = (curW + 1u) / 2u; curH = (curH + 1u) / 2u;
+			}
+			else
+			{
+				cw[i] = outW[i]; ch[i] = outH[i];
+				curW = outW[i]; curH = outH[i];
+			}
+		}
+		uint32_t vW[kUNetSteps]{}, vH[kUNetSteps]{};
+		CHECK(ValidateUNetChain(idx, cw, ch, vW, vH));
+		CHECK(vW[11] == 960 && vH[11] == 540);
+
+		// Rejects wrong layer order, wrong dimension, wrong length, or zero/oversize dims
+		idx[5] = 11;
+		CHECK(!ValidateUNetChain(idx, cw, ch, vW, vH));
+		idx[5] = kUNetDefs[5].layerIdx;
+		cw[3] = 999;
+		CHECK(!ValidateUNetChain(idx, cw, ch, vW, vH));
+		CHECK(!ComputeUNetDims(0, 540, outW, outH));
+		CHECK(!ComputeUNetDims(9000, 540, outW, outH));
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

@@ -1,0 +1,133 @@
+#pragma once
+// Pure cross-platform policy & validation helpers for the Model 16 Fusion U-Net chain port
+// (12 dispatches across 11 unique shaders, matching upstream PortUNetConv.hlsl / PortUNetUp.hlsl).
+// Zero Win32/D3D12 dependencies so both the verification harness and Linux CI unit tests share the exact table.
+
+#include <cstddef>
+#include <cstdint>
+#include <span>
+
+namespace xefg_unet_chain
+{
+
+enum class UNetKind : uint8_t
+{
+    Pool = 0,
+    Conv = 1,
+    Up = 2,
+};
+
+struct UNetLayerDef
+{
+    uint8_t layerIdx;    // 1-based index into xefg_cuda::kLayers (1..11)
+    const char* program; // Intel program id matching wmma\<program>.dxbc
+    uint16_t cin;
+    uint16_t cout;
+    UNetKind kind;
+    int8_t skip;         // step index (0..2) whose output is added as skip, or -1 for XeFG input texture
+    int16_t lo;          // requantization lower clamp bound (0 or -128)
+    uint8_t family;      // 0 = PoolConv, 1 = UpSkip Decoder (matches xefg_wmma_layers.hlsl)
+    uint8_t tileW;       // dot4 reference tileW (8 for Pool, 16 otherwise)
+    uint8_t tileH;       // dot4 reference tileH
+    uint8_t gridZ;       // dot4 reference gridZ
+};
+
+inline constexpr uint32_t kUNetSteps = 12;
+
+// Exact 12-dispatch Fusion U-Net chain order (steps 0..11)
+inline constexpr UNetLayerDef kUNetDefs[kUNetSteps] = {
+    {  1, "aa016078",  16,  16, UNetKind::Pool,  0,    0, 0,  8, 16, 1 },
+    {  2, "198d6bf8",  16,  32, UNetKind::Pool,  0,    0, 0,  8,  8, 1 },
+    {  3, "dcd8becf",  32,  64, UNetKind::Pool,  0,    0, 0,  8, 16, 2 },
+    {  4, "efbe3788",  64, 128, UNetKind::Pool,  0,    0, 0,  8,  8, 4 },
+    {  5, "50f0c205", 128,  64, UNetKind::Conv,  0,    0, 0, 16,  4, 4 },
+    { 10, "748b0baf",  64,  64, UNetKind::Up,    2,    0, 1, 16,  8, 1 },
+    {  6, "a3c3caa1",  64,  32, UNetKind::Conv,  0, -128, 0, 16,  8, 1 },
+    { 11, "cb391582",  32,  32, UNetKind::Up,    1,    0, 1, 16, 16, 1 },
+    {  8, "06e97933",  32,  16, UNetKind::Conv,  0, -128, 0, 16, 16, 1 },
+    {  9, "3ed03daf",  16,  16, UNetKind::Up,    0,    0, 1, 16, 16, 1 },
+    {  7, "9481d452",  16,  16, UNetKind::Conv,  0, -128, 0, 16, 16, 1 },
+    {  9, "3ed03daf",  16,  16, UNetKind::Up,   -1,    0, 1, 16, 16, 1 },
+};
+
+// Resolution class (0 = 1080p, 1 = 1440p, 2 = 4K) by half-res U-Net input pixels.
+inline constexpr int UNetSizeClass(uint32_t width, uint32_t height) noexcept
+{
+    const uint64_t pixels = uint64_t(width) * uint64_t(height);
+    return pixels <= 700000ull ? 0 : pixels <= 1500000ull ? 1 : 2;
+}
+
+// Computes the exact output (W, H) of each of the 12 U-Net steps from the half-res input (baseW, baseH).
+inline bool ComputeUNetDims(uint32_t baseW, uint32_t baseH,
+                            uint32_t outW[kUNetSteps], uint32_t outH[kUNetSteps]) noexcept
+{
+    if (baseW == 0 || baseH == 0 || baseW > 8192 || baseH > 8192)
+        return false;
+    uint32_t w = baseW;
+    uint32_t h = baseH;
+    for (uint32_t i = 0; i < kUNetSteps; ++i)
+    {
+        const auto& d = kUNetDefs[i];
+        if (d.kind == UNetKind::Pool)
+        {
+            w = (w + 1u) / 2u;
+            h = (h + 1u) / 2u;
+        }
+        else if (d.kind == UNetKind::Up)
+        {
+            w = d.skip < 0 ? baseW : outW[d.skip];
+            h = d.skip < 0 ? baseH : outH[d.skip];
+        }
+        outW[i] = w;
+        outH[i] = h;
+    }
+    return true;
+}
+
+// Validates a captured 12-dispatch U-Net chain (exact layer order and per-level dimensions).
+inline bool ValidateUNetChain(std::span<const uint8_t> layerIndices,
+                              std::span<const uint32_t> constW,
+                              std::span<const uint32_t> constH,
+                              uint32_t outW[kUNetSteps],
+                              uint32_t outH[kUNetSteps]) noexcept
+{
+    if (layerIndices.size() != kUNetSteps || constW.size() != kUNetSteps || constH.size() != kUNetSteps)
+        return false;
+    const uint32_t baseW = constW[0];
+    const uint32_t baseH = constH[0];
+    if (baseW == 0 || baseH == 0 || baseW > 8192 || baseH > 8192)
+        return false;
+
+    uint32_t w = baseW;
+    uint32_t h = baseH;
+    for (uint32_t i = 0; i < kUNetSteps; ++i)
+    {
+        const auto& d = kUNetDefs[i];
+        if (layerIndices[i] != d.layerIdx)
+            return false;
+        if (d.kind == UNetKind::Pool)
+        {
+            if (constW[i] != w || constH[i] != h)
+                return false;
+            w = (w + 1u) / 2u;
+            h = (h + 1u) / 2u;
+        }
+        else if (d.kind == UNetKind::Up)
+        {
+            w = d.skip < 0 ? baseW : outW[d.skip];
+            h = d.skip < 0 ? baseH : outH[d.skip];
+            if (constW[i] != w || constH[i] != h)
+                return false;
+        }
+        else
+        {
+            if (constW[i] != w || constH[i] != h)
+                return false;
+        }
+        outW[i] = w;
+        outH[i] = h;
+    }
+    return true;
+}
+
+} // namespace xefg_unet_chain
