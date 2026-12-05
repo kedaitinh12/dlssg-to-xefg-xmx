@@ -678,6 +678,13 @@ static ComPtr<ID3D12Resource> CreateTexture(ID3D12Device* device, D3D12_RESOURCE
 	ComPtr<ID3D12Resource> texture;
 	D3D12_HEAP_PROPERTIES heap{ D3D12_HEAP_TYPE_DEFAULT };
 
+	// The desc comes from the game's resource, whose Alignment belongs to how the game placed it (a placed or reserved
+	// resource in its own heap). A committed copy must let the runtime pick: a carried-over value is rejected with
+	// E_INVALIDARG (Monster Hunter Wilds' motion vectors, 1706x960 R16G16_FLOAT, every frame, so FG never ran;
+	// Streamline logs the same "unsupported alignment ... overridden to 0" for its own clones).
+	const UINT64 gameAlignment = desc.Alignment;
+	desc.Alignment = 0;
+
 	const bool tryShared = wantShared && D3D12VulkanWmma::CanShareTexture(desc);
 	HRESULT hr = E_FAIL;
 	if (tryShared)
@@ -693,10 +700,10 @@ static ComPtr<ID3D12Resource> CreateTexture(ID3D12Device* device, D3D12_RESOURCE
 	if (FAILED(hr))
 	{
 		// The desc is built from the game's resource, so it has to be in the message to identify the culprit
-		Log::Error("CreateCommittedResource error: {:X} for {}, {}x{}x{}, mips {}, format {}, flags {:X}, layout {}, samples {}/{}",
+		Log::Error("CreateCommittedResource error: {:X} for {}, {}x{}x{}, mips {}, format {}, flags {:X}, layout {}, samples {}/{}, dimension {}, game alignment {}",
 			(uint32_t)hr, purpose, desc.Width, desc.Height, desc.DepthOrArraySize, desc.MipLevels,
 			(uint32_t)desc.Format, (uint32_t)desc.Flags, (uint32_t)desc.Layout, desc.SampleDesc.Count,
-			desc.SampleDesc.Quality);
+			desc.SampleDesc.Quality, (uint32_t)desc.Dimension, gameAlignment);
 		return nullptr;
 	}
 
