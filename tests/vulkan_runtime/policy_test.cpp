@@ -13,6 +13,7 @@
 #include "HwFlipQueue.h"
 #include "DredAttribution.h"
 #include "MfgPort/Wmma/MfgUNetChainPolicy.h"
+#include "MfgPort/Wmma/DispatchGraphPolicy.h"
 #include "RealVendorPolicy.h"
 #include <cmath>
 #include <cstdio>
@@ -2696,6 +2697,100 @@ int main()
 		    UNetChainEnvMode::Default, UNetArch::Rdna4) == ChainInstallState::Ready);
 		CHECK(NextChainInstallState(ChainInstallState::Unavailable, 35, 35, SelfTestOutcome::Pass,
 		    UNetChainEnvMode::Default, UNetArch::Rdna4) == ChainInstallState::Unavailable);
+	}
+
+	// v17r51 Dispatch graph dump policy: tick->us, FNV-1a tagging, group totals, producer->consumer edges, TSV format.
+	{
+		using namespace xefg_dispatch_dump;
+
+		// ClassifyLayerGroup: 1..11 = U-Net, 12..17 = Flow, 0 / >17 = Stock
+		CHECK(ClassifyLayerGroup(0) == DispatchGroup::Stock);
+		CHECK(ClassifyLayerGroup(1) == DispatchGroup::Unet);
+		CHECK(ClassifyLayerGroup(11) == DispatchGroup::Unet);
+		CHECK(ClassifyLayerGroup(12) == DispatchGroup::Flow);
+		CHECK(ClassifyLayerGroup(17) == DispatchGroup::Flow);
+		CHECK(ClassifyLayerGroup(18) == DispatchGroup::Stock);
+
+		// FNV-1a 64-bit deterministic hash & stock PSO tag formatting
+		const char sampleA[] = "DXBC_FLOW_TEST_A";
+		const char sampleB[] = "DXBC_FLOW_TEST_B";
+		const uint64_t hA = Fnv1a64(sampleA, sizeof(sampleA) - 1);
+		const uint64_t hB = Fnv1a64(sampleB, sizeof(sampleB) - 1);
+		CHECK(hA != hB);
+		CHECK(hA == Fnv1a64(sampleA, sizeof(sampleA) - 1));
+		const std::string tagA = FormatStockPsoTag(15948u, hA);
+		CHECK(tagA.rfind("stock:15948:", 0) == 0);
+		CHECK(tagA.size() == std::string("stock:15948:").size() + 16u);
+
+		// TicksToMicros & AreTimestampsReady sentinel handling
+		CHECK(std::fabs(TicksToMicros(1000ull, 1100ull, 100000000ull) - 1.0) < 1e-9);
+		CHECK(std::fabs(TicksToMicros(500ull, 200ull, 100000000ull) - 0.0) < 1e-9);
+		CHECK(std::fabs(TicksToMicros(100ull, 200ull, 0ull) - 0.0) < 1e-9);
+		const uint64_t pendingTicks[4] = { 10ull, 20ull, 30ull, kTimestampSentinel };
+		const uint64_t readyTicks[4] = { 10ull, 20ull, 30ull, 40ull };
+		CHECK(!AreTimestampsReady(nullptr, 4));
+		CHECK(!AreTimestampsReady(readyTicks, 0));
+		CHECK(!AreTimestampsReady(pendingTicks, 4));
+		CHECK(AreTimestampsReady(readyTicks, 4));
+
+		// ComputeGroupTotals + BuildProducerConsumerEdges + FormatDispatchGraphTsv
+		std::vector<DispatchRecord> recs;
+		// 0: flow layer 12 (fc1b8a04) writes res 0x1000, reads input 0x900
+		{
+			DispatchRecord r{};
+			r.index = 0; r.layer1Based = 12; r.group = ClassifyLayerGroup(12); r.mode = DispatchMode::Native;
+			r.name = "fc1b8a04"; r.gx = 80; r.gy = 90; r.gz = 7; r.barriersBefore = 2;
+			r.rootConsts = { 640u, 360u };
+			r.resources.push_back({ 0, 0, ResourceAccess::Srv, 0x900u, "input_feat", 640, 360, 28 });
+			r.resources.push_back({ 0, 1, ResourceAccess::Uav, 0x1000u, "flow_mid", 640, 360, 10 });
+			r.startTick = 1000ull; r.endTick = 11000ull; // 100 us at 100 MHz
+			recs.push_back(std::move(r));
+		}
+		// 1: stock XeFG dispatch reads 0x1000, writes 0x2000
+		{
+			DispatchRecord r{};
+			r.index = 1; r.layer1Based = 0; r.group = ClassifyLayerGroup(0); r.mode = DispatchMode::Stock;
+			r.name = "stock:4096:0123456789abcdef"; r.gx = 40; r.gy = 45; r.gz = 1; r.barriersBefore = 1;
+			r.resources.push_back({ 0, 0, ResourceAccess::Srv, 0x1000u, "flow_mid", 640, 360, 10 });
+			r.resources.push_back({ 0, 1, ResourceAccess::Uav, 0x2000u, "stock_out", 640, 360, 10 });
+			r.startTick = 12000ull; r.endTick = 17000ull; // 50 us at 100 MHz
+			recs.push_back(std::move(r));
+		}
+		// 2: U-Net chain step 11 reads 0x2000, writes 0x3000
+		{
+			DispatchRecord r{};
+			r.index = 2; r.layer1Based = 9; r.group = ClassifyLayerGroup(9); r.mode = DispatchMode::Chain;
+			r.name = "3ed03daf"; r.gx = 80; r.gy = 45; r.gz = 1; r.barriersBefore = 1;
+			r.resources.push_back({ 0, 0, ResourceAccess::Srv, 0x2000u, "stock_out", 640, 360, 10 });
+			r.resources.push_back({ 0, 1, ResourceAccess::Uav, 0x3000u, "unet_out", 1280, 720, 10 });
+			r.startTick = 18000ull; r.endTick = 43000ull; // 250 us at 100 MHz
+			recs.push_back(std::move(r));
+		}
+
+		const auto totals = ComputeGroupTotals(recs, 100000000ull);
+		CHECK(totals.totalCount == 3u && totals.unetCount == 1u && totals.flowCount == 1u && totals.stockCount == 1u);
+		CHECK(std::fabs(totals.totalUs - 400.0) < 1e-6);
+		CHECK(std::fabs(totals.flowUs - 100.0) < 1e-6);
+		CHECK(std::fabs(totals.stockUs - 50.0) < 1e-6);
+		CHECK(std::fabs(totals.unetUs - 250.0) < 1e-6);
+
+		const auto edges = BuildProducerConsumerEdges(recs);
+		CHECK(edges.size() == 4u);
+		// 0x900: external input (reader 0 only -> not intermediate)
+		CHECK(edges[0].resourcePtr == 0x900u && !edges[0].IsIntermediate() && edges[0].writers.empty() && edges[0].readers.size() == 1u);
+		// 0x1000: intermediate (writer 0 -> reader 1)
+		CHECK(edges[1].resourcePtr == 0x1000u && edges[1].IsIntermediate() && edges[1].writers.size() == 1u && edges[1].writers[0] == 0u && edges[1].readers.size() == 1u && edges[1].readers[0] == 1u);
+		// 0x2000: intermediate (writer 1 -> reader 2)
+		CHECK(edges[2].resourcePtr == 0x2000u && edges[2].IsIntermediate() && edges[2].writers[0] == 1u && edges[2].readers[0] == 2u);
+		// 0x3000: output (writer 2 only -> not intermediate)
+		CHECK(edges[3].resourcePtr == 0x3000u && !edges[3].IsIntermediate() && edges[3].writers.size() == 1u && edges[3].readers.empty());
+
+		const std::string tsv = FormatDispatchGraphTsv(recs, 100000000ull, "test_header");
+		CHECK(tsv.find("# test_header") != std::string::npos);
+		CHECK(tsv.find("fc1b8a04	flow	native") != std::string::npos);
+		CHECK(tsv.find("# SUMMARY") != std::string::npos);
+		CHECK(tsv.find("# PRODUCER_CONSUMER_EDGES") != std::string::npos);
+		CHECK(tsv.find("0x1000	flow_mid	640	360	10	yes	0	1") != std::string::npos);
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

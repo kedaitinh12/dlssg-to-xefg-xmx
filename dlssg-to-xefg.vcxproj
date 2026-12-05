@@ -154,6 +154,8 @@
     <ClInclude Include="src\VulkanProvider.h" />
     <ClInclude Include="src\VulkanRuntime.h" />
     <ClInclude Include="src\RealVendor.h" />
+    <ClInclude Include="src\MfgPort\Wmma\DispatchGraphDumper.h" />
+    <ClInclude Include="src\MfgPort\Wmma\DispatchGraphPolicy.h" />
     <ClInclude Include="src\RealVendorPolicy.h" />
     <ClInclude Include="src\XeFG.h" />
     <ClInclude Include="src\vulkan\VulkanCoopMat.h" />

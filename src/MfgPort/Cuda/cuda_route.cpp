@@ -1353,6 +1353,7 @@ HRESULT STDMETHODCALLTYPE HookCreateComputePipelineState(ID3D12Device* self, con
             Recognize(self, *desc, iid, *out, caller);
         if (providerCaller)
         {
+            xefg_wmma::OnCreateProviderComputePsoForDump(desc, iid, *out);
             if (xefg_wmma::UsesD3D12Dot4Override())
                 xefg_wmma::OnCreateComputePipelineState(self, desc, iid, *out, orig);
             xefg_wmma::OnCreateFallbackFlowPipelineState(self, desc, iid, *out, orig);

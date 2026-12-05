@@ -1,7 +1,9 @@
 #include "wmma_route.h"
 #include "d3d12_native_wmma.h"
 #include "MfgUNetChainRuntime.h"
+#include "DispatchGraphDumper.h"
 #include "../../ShutdownAdmission.h"
+#include "../../Util.h"
 #include "../../vulkan/VulkanPolicy.h"
 #include "../AdapterIdentity.h"
 #include "../Cuda/OverlayNative.h"
@@ -74,6 +76,7 @@ std::atomic<bool> gFallbackFlowScaledLogged{false};
 std::atomic<bool> gFallbackFlowShaderSetLogged{false};
 std::atomic<RetireResourceFn> gRetireResourceFn{nullptr};
 xefg_unet_chain::Runtime gUNetChain;
+xefg_dispatch_dump::Dumper gDispatchDump;
 
 void RetireUNetResource(ComPtr<ID3D12Resource>&& res) noexcept
 {
@@ -98,6 +101,7 @@ struct Recording
     uint32_t param2ConstW{};
     uint32_t param2ConstH{};
     xefg_unet_chain::FrameCapture unetCap{};
+    ID3D12PipelineState* currentPso{};
     ComPtr<ID3D12PipelineState> stock;
     ComPtr<ID3D12PipelineState> replacement;
     uint8_t layer{};
@@ -124,6 +128,7 @@ struct Recording
 
     void Bind(ID3D12PipelineState* pso)
     {
+        currentPso = pso;
         stock.Reset();
         replacement.Reset();
         layer = 0;
@@ -176,6 +181,8 @@ using SetConstantsFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT
 using SetRootSigFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, ID3D12RootSignature*);
 using SetRootTableFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, D3D12_GPU_DESCRIPTOR_HANDLE);
 using SetRootViewFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, D3D12_GPU_VIRTUAL_ADDRESS);
+using ResourceBarrierFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, const D3D12_RESOURCE_BARRIER*);
+using SetDescriptorHeapsFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, ID3D12DescriptorHeap* const*);
 struct ListVtableOrig
 {
     ResetFn reset{};
@@ -190,6 +197,8 @@ struct ListVtableOrig
     SetRootViewFn setRootCbv{};
     SetRootViewFn setRootSrv{};
     SetRootViewFn setRootUav{};
+    ResourceBarrierFn resourceBarrier{};
+    SetDescriptorHeapsFn setDescriptorHeaps{};
 };
 
 bool IsEnvOff(const wchar_t* name) noexcept
@@ -380,6 +389,22 @@ void STDMETHODCALLTYPE HookSetComputeRootUnorderedAccessView(ID3D12GraphicsComma
     gOriginal.setRootUav(list, rootParamIndex, bufferLocation);
 }
 
+void STDMETHODCALLTYPE HookResourceBarrier(ID3D12GraphicsCommandList* list, UINT numBarriers,
+                                           const D3D12_RESOURCE_BARRIER* pBarriers)
+{
+    if (gRecording && gRecording->list == list && gDispatchDump.IsCapturing())
+        gDispatchDump.OnResourceBarrier(numBarriers);
+    gOriginal.resourceBarrier(list, numBarriers, pBarriers);
+}
+
+void STDMETHODCALLTYPE HookSetDescriptorHeaps(ID3D12GraphicsCommandList* list, UINT numHeaps,
+                                              ID3D12DescriptorHeap* const* ppHeaps)
+{
+    if (gRecording && gRecording->list == list && gDispatchDump.IsCapturing())
+        gDispatchDump.OnSetDescriptorHeaps(numHeaps, ppHeaps);
+    gOriginal.setDescriptorHeaps(list, numHeaps, ppHeaps);
+}
+
 void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z)
 {
     auto* recording = gRecording;
@@ -425,20 +450,36 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
             }
         }
     }
+    const bool dumpCap = recording && recording->list == list && gDispatchDump.IsCapturing();
     if (recording && recording->list == list && recording->layer && !gNativeDegraded.load(std::memory_order_acquire))
     {
-        if (recording->context && gUNetChain.Ready() &&
-            gUNetChain.OnPreDispatch(recording->context, list, recording->layer,
-                                     recording->param2ConstW, recording->param2ConstH,
-                                     recording->param0TablePtr, recording->param1TablePtr,
-                                     recording->hostRootState, recording->stock.Get(), recording->unetCap))
+        const auto& layer = xefg_cuda::kLayers[recording->layer - 1];
+        if (recording->context && gUNetChain.Ready())
         {
-            recording->dispatched = true;
-            gLaunches.fetch_add(1, std::memory_order_relaxed);
-            return;
+            // Every overridden layer still goes through OnPreDispatch (a flow layer inside a skipping U-Net pass
+            // must trip mid_chain_shape_mismatch, as before); only U-Net layers get a "chain" dump record.
+            const bool unetLayer =
+                xefg_dispatch_dump::ClassifyLayerGroup(recording->layer) == xefg_dispatch_dump::DispatchGroup::Unet;
+            const uint32_t dumpIdx = (dumpCap && unetLayer)
+                ? gDispatchDump.BeforeDispatch(list, recording->layer, xefg_dispatch_dump::DispatchMode::Chain,
+                    layer.info.name, recording->stock.Get(), x, y, z,
+                    recording->hostRootState, recording->param0TablePtr, recording->param1TablePtr)
+                : UINT32_MAX;
+            if (gUNetChain.OnPreDispatch(recording->context, list, recording->layer,
+                                         recording->param2ConstW, recording->param2ConstH,
+                                         recording->param0TablePtr, recording->param1TablePtr,
+                                         recording->hostRootState, recording->stock.Get(), recording->unetCap))
+            {
+                if (dumpIdx != UINT32_MAX)
+                    gDispatchDump.AfterDispatch(list, dumpIdx);
+                recording->dispatched = true;
+                gLaunches.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+            if (dumpIdx != UINT32_MAX)
+                gDispatchDump.AfterDispatch(list, dumpIdx);
         }
 
-        const auto& layer = xefg_cuda::kLayers[recording->layer - 1];
         const UINT width = x * layer.intelW;
         const UINT height = y * layer.intelH;
         const UINT gx = width / layer.tileW;
@@ -447,8 +488,18 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
         if (xefg_cuda::DispatchShapeOk(layer, x, y, z) && width % layer.tileW == 0 &&
             height % layer.tileH == 0 && gx <= 65535 && gy <= 65535)
         {
+            const auto mode = gNativeWmmaActive.load(std::memory_order_acquire)
+                ? xefg_dispatch_dump::DispatchMode::Native
+                : xefg_dispatch_dump::DispatchMode::Dot4;
+            const uint32_t dumpIdx = dumpCap
+                ? gDispatchDump.BeforeDispatch(list, recording->layer, mode,
+                    layer.info.name, recording->stock.Get(), gx, gy, layer.gridZ,
+                    recording->hostRootState, recording->param0TablePtr, recording->param1TablePtr)
+                : UINT32_MAX;
             gOriginal.bind(list, recording->replacement.Get());
             gOriginal.dispatch(list, gx, gy, layer.gridZ);
+            if (dumpCap)
+                gDispatchDump.AfterDispatch(list, dumpIdx);
             gOriginal.bind(list, recording->stock.Get());
             if (recording->context && recording->unetCap.capturing)
             {
@@ -462,7 +513,14 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
         recording->unetCap.Reset();
         gFallbacks.fetch_add(1, std::memory_order_relaxed);
     }
+    const uint32_t dumpIdx = dumpCap
+        ? gDispatchDump.BeforeDispatch(list, 0u, xefg_dispatch_dump::DispatchMode::Stock,
+            nullptr, recording->currentPso, x, y, z,
+            recording->hostRootState, recording->param0TablePtr, recording->param1TablePtr)
+        : UINT32_MAX;
     gOriginal.dispatch(list, x, y, z);
+    if (dumpCap)
+        gDispatchDump.AfterDispatch(list, dumpIdx);
 }
 
 void Log(const char* stage, const std::string& fields) noexcept
@@ -1053,6 +1111,10 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             (void)gUNetChain.Install(device, wmmaDir, chainGpuArch, isNativeAmdExt, chainLayout,
                                      chainEnv, IsEnvOn(L"XEFG_NATIVE_CHAIN_VERIFY"), chainCb);
         }
+        const char* dumpArchTag = arch == Arch::Rdna4 ? "rdna4"
+                                : arch == Arch::Rdna3 ? "rdna3"
+                                : arch == Arch::Rdna2 ? "rdna2" : "unknown";
+        gDispatchDump.Initialize(device, ThisModulePath().parent_path(), dumpArchTag, Log, RetireUNetResource);
         gAmdExtLayout.store(static_cast<uint8_t>(activeAmdExtLayout), std::memory_order_release);
         gUseD3D12Dot4.store(useD3D12Dot4, std::memory_order_release);
         gDot4Split.store(dot4Split, std::memory_order_release);
@@ -1222,6 +1284,31 @@ void SetRetireResourceCallback(RetireResourceFn fn) noexcept
 void OnContextDestroyed(xefgd_handle_t context) noexcept
 {
     gUNetChain.OnContextDestroyed(context);
+    gDispatchDump.OnContextReset();
+}
+
+void OnCreateProviderComputePsoForDump(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID iid, void* stockPsoObj) noexcept
+{
+    if (!gDispatchDump.IsEnabled() || !desc || !stockPsoObj)
+        return;
+    try
+    {
+        ComPtr<ID3D12PipelineState> stockPso;
+        if (iid == __uuidof(ID3D12PipelineState))
+        {
+            stockPso = static_cast<ID3D12PipelineState*>(stockPsoObj);
+        }
+        else
+        {
+            auto* unk = static_cast<IUnknown*>(stockPsoObj);
+            if (FAILED(unk->QueryInterface(IID_PPV_ARGS(&stockPso))) || !stockPso)
+                return;
+        }
+        gDispatchDump.TagProviderPso(stockPso.Get(), desc);
+    }
+    catch (...)
+    {
+    }
 }
 
 bool TryCreateOverrideRootSignature(ID3D12Device* device, UINT nodeMask, const void* blob, SIZE_T blobBytes,
@@ -1476,6 +1563,30 @@ static bool InstallRecordingHooks(ID3D12GraphicsCommandList* list)
         gUNetChain.SetCommandListDispatchers(gOriginal.setRootSig, gOriginal.bind, gOriginal.setRootTable,
                                              gOriginal.setConstants, gOriginal.setRootCbv, gOriginal.setRootSrv,
                                              gOriginal.setRootUav, gOriginal.dispatch);
+        if (gDispatchDump.IsEnabled())
+        {
+            constexpr size_t kBarrierSlot = 26, kHeapsSlot = 28;
+            void* origBarrier = table[kBarrierSlot];
+            void* origHeaps = table[kHeapsSlot];
+            HMODULE m1{}, m2{};
+            if (origBarrier && origHeaps &&
+                GetModuleHandleExW(fromAddress | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                   reinterpret_cast<LPCWSTR>(origBarrier), &m1) && m1 == owner &&
+                GetModuleHandleExW(fromAddress | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                   reinterpret_cast<LPCWSTR>(origHeaps), &m2) && m2 == owner)
+            {
+                DWORD p2{};
+                if (VirtualProtect(&table[kBarrierSlot], 3u * sizeof(void*), PAGE_READWRITE, &p2))
+                {
+                    gOriginal.resourceBarrier = reinterpret_cast<ResourceBarrierFn>(origBarrier);
+                    gOriginal.setDescriptorHeaps = reinterpret_cast<SetDescriptorHeapsFn>(origHeaps);
+                    (void)InterlockedCompareExchangePointer(&table[kBarrierSlot], reinterpret_cast<void*>(&HookResourceBarrier), origBarrier);
+                    (void)InterlockedCompareExchangePointer(&table[kHeapsSlot], reinterpret_cast<void*>(&HookSetDescriptorHeaps), origHeaps);
+                    DWORD ign2{};
+                    VirtualProtect(&table[kBarrierSlot], 3u * sizeof(void*), p2, &ign2);
+                }
+            }
+        }
     }
     static void* disabledTable{};
     gListTable.store(complete ? table : &disabledTable, std::memory_order_release);
@@ -1490,6 +1601,9 @@ xefgd_result_t ExecuteDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* li
     recording.context = context;
     if (recording.list)
         gUNetChain.TickBeforeExecute(list);
+    const bool dumpThis = recording.list &&
+        gDispatchDump.BeginExecute(list, params.prev.backBuffer.size.x, params.prev.backBuffer.size.y,
+                                   XeFG::ContextModel(context));
     struct Scope
     {
         Recording* previous;
@@ -1497,6 +1611,8 @@ xefgd_result_t ExecuteDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* li
     } scope{gRecording};
     gRecording = &recording;
     const auto result = XeFG::Execute(context, list, params, interpolationTime);
+    if (dumpThis)
+        gDispatchDump.EndExecute(list);
     usedDot4 = recording.dispatched;
     return result;
 }
