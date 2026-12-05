@@ -633,6 +633,28 @@ static void AppendWmmaBridgeSignal(std::vector<std::shared_ptr<DeferredDestroy::
 	}
 }
 
+namespace
+{
+	std::mutex gActiveFrameGenMutex;
+	FrameGenerator* gActiveFrameGen = nullptr;
+}
+
+FrameGenerator::FrameGenerator(ID3D12Device* device) : device(device), dredWatchdog(device)
+{
+	std::lock_guard lock(gActiveFrameGenMutex);
+	gActiveFrameGen = this;
+}
+
+FrameGenerator::~FrameGenerator()
+{
+	// Destroy XeFG context while gActiveFrameGen is still registered so OnContextDestroyed retires U-Net chain buffers
+	// with explicit ActiveGpuSignals(), then unregister this generator before members tear down.
+	context.reset();
+	std::lock_guard lock(gActiveFrameGenMutex);
+	if (gActiveFrameGen == this)
+		gActiveFrameGen = nullptr;
+}
+
 std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>> FrameGenerator::ActiveGpuSignals() const
 {
 	std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>> out;
@@ -665,6 +687,7 @@ FrameGenerator::Context::~Context()
 
 	if (handle)
 	{
+		xefg_wmma::OnContextDestroyed(handle);
 		if (auto result = XeFG::Destroy(handle); result != XEFGD_RESULT_SUCCESS)
 			Log::Warn("XeFG Destroy error: {}", result);
 	}
@@ -1454,6 +1477,18 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 			}
 
 			std::string wmmaReason;
+			xefg_wmma::SetRetireResourceCallback([](ID3D12Resource* rawRes) noexcept {
+				if (!rawRes)
+					return;
+				ComPtr<ID3D12Resource> owned = rawRes;
+				std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>> signals;
+				{
+					std::lock_guard lock(gActiveFrameGenMutex);
+					if (gActiveFrameGen)
+						signals = gActiveFrameGen->ActiveGpuSignals();
+				}
+				DeferredDestroy::Add(std::make_shared<ComPtr<ID3D12Resource>>(std::move(owned)), /*heavy=*/false, std::move(signals));
+			});
 			if (xefg_wmma::Install(device, XeFG::Module(), MfgKernels::ProgramsDirectory() / L"wmma", wmmaReason, Plugin::options.d3d12NativeWmmaMode.load(std::memory_order_relaxed)))
 			{
 				xefg_wmma::SetEnabled(false);
@@ -1474,6 +1509,8 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 					Log::Info("AMD D3D12 native WMMA route ready: {} ({}, device 0x{:04X}, {} shaders, backend: {}, zero Vulkan bridge)",
 						st.gpuName.empty() ? "AMD GPU" : st.gpuName, archName, st.deviceId, st.overrideLayers,
 						VulkanPolicy::D3D12NativeWmmaBackendName(backend));
+					if (st.unetChainReady)
+						Log::Info("XMX Port: D3D12 amd_ext + U-Net chain (RDNA 4) ready (WaveMatrix 256/256)");
 				}
 				else if (st.preferD3D12Dot4)
 				{
@@ -3643,7 +3680,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 				{
 				case ActiveExecRoute::VulkanWmma: return "Vulkan hardware WMMA";
 				case ActiveExecRoute::D3D12WmmaFallback: return "D3D12 DXIL fallback";
-				case ActiveExecRoute::D3D12Dot4: return xefg_wmma::NativeWmmaActive() ? (xefg_wmma::NativeWmmaDegraded() ? "AMD D3D12 native WMMA (degraded)" : "AMD D3D12 native WMMA") : (xefg_wmma::IsRdna2() ? "RDNA 2 D3D12 dot4" : "AMD D3D12 dot4");
+				case ActiveExecRoute::D3D12Dot4: return xefg_wmma::NativeWmmaActive() ? (xefg_wmma::NativeWmmaDegraded() ? "AMD D3D12 native WMMA (degraded)" : (xefg_wmma::UNetChainActive() ? "AMD D3D12 amd_ext + U-Net chain" : "AMD D3D12 native WMMA")) : (xefg_wmma::IsRdna2() ? "RDNA 2 D3D12 dot4" : "AMD D3D12 dot4");
 				case ActiveExecRoute::D3D12Dxil: return "D3D12 DXIL";
 				case ActiveExecRoute::Cuda: return "CUDA tensor cores";
 				default: return "none";

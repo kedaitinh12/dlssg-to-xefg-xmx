@@ -130,4 +130,36 @@ inline bool ValidateUNetChain(std::span<const uint8_t> layerIndices,
     return true;
 }
 
+
+enum class UNetVerifyOutcome : uint8_t
+{
+    NotRequested = 0,
+    Pending = 1,
+    Exact = 2,
+    Mismatch = 3,
+    Error = 4,
+};
+
+// Runtime gate for the D3D12 native U-Net Wave Matrix chain (v17r47).
+// Strictly gated to RDNA 4 (self-test 256/256) on the native amd_driver_ext route,
+// with XEFG_NATIVE_CHAIN=0 kill switch and verified shader pack. RDNA 3 remains locked
+// until RX 7800 XT passes standalone unet_verify ALL EXACT.
+inline constexpr bool ShouldEnableUNetChain(bool isRdna4,
+                                            bool isNativeAmdDriverExt,
+                                            int selfTestRdna4Matches,
+                                            bool envDisabled,
+                                            bool shadersReady) noexcept
+{
+    return isRdna4 && isNativeAmdDriverExt && selfTestRdna4Matches == 256 && !envDisabled && shadersReady;
+}
+
+// Guard against unstable/rotating XeFG descriptor tables: if weights have to be repacked
+// more than 3 times for the same context, disable the chain and fall back to per-layer.
+inline constexpr uint32_t kMaxRepacksPerContext = 3u;
+
+inline constexpr bool IsWeightRepackExcessive(uint32_t repackCount) noexcept
+{
+    return repackCount > kMaxRepacksPerContext;
+}
+
 } // namespace xefg_unet_chain

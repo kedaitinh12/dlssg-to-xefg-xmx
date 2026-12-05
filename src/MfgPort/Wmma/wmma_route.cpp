@@ -1,5 +1,6 @@
 #include "wmma_route.h"
 #include "d3d12_native_wmma.h"
+#include "MfgUNetChainRuntime.h"
 #include "../../ShutdownAdmission.h"
 #include "../../vulkan/VulkanPolicy.h"
 #include "../AdapterIdentity.h"
@@ -70,10 +71,32 @@ constexpr GUID kFallbackFlowUpOverride = {0x7e91b3a5, 0x24c8, 0x4d19, {0x86,0x0b
 std::atomic<bool> gFallbackFlowUpReady{false};
 std::atomic<bool> gFallbackFlowUpFailed{false};
 std::atomic<bool> gFallbackFlowScaledLogged{false};
+std::atomic<RetireResourceFn> gRetireResourceFn{nullptr};
+xefg_unet_chain::Runtime gUNetChain;
+
+void RetireUNetResource(ComPtr<ID3D12Resource>&& res) noexcept
+{
+    if (!res)
+        return;
+    if (const auto fn = gRetireResourceFn.load(std::memory_order_acquire))
+    {
+        fn(res.Get());
+        res.Reset();
+        return;
+    }
+    res.Reset();
+}
 
 struct Recording
 {
     ID3D12GraphicsCommandList* list{};
+    xefgd_handle_t context{};
+    xefg_unet_chain::ComputeRootState hostRootState{};
+    uint64_t param0TablePtr{};
+    uint64_t param1TablePtr{};
+    uint32_t param2ConstW{};
+    uint32_t param2ConstH{};
+    xefg_unet_chain::FrameCapture unetCap{};
     ComPtr<ID3D12PipelineState> stock;
     ComPtr<ID3D12PipelineState> replacement;
     uint8_t layer{};
@@ -90,6 +113,12 @@ struct Recording
     void ClearRootConstants()
     {
         rootConstantsCount = 0;
+        hostRootState.ClearAll();
+        param0TablePtr = 0;
+        param1TablePtr = 0;
+        param2ConstW = 0;
+        param2ConstH = 0;
+        unetCap.Reset();
     }
 
     void Bind(ID3D12PipelineState* pso)
@@ -141,7 +170,11 @@ using ResetFn = HRESULT(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, ID3D12Co
 using BindFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, ID3D12PipelineState*);
 using DispatchFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, UINT, UINT);
 using BundleFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, ID3D12GraphicsCommandList*);
+using SetConstantFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, UINT, UINT);
 using SetConstantsFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, UINT, const void*, UINT);
+using SetRootSigFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, ID3D12RootSignature*);
+using SetRootTableFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, D3D12_GPU_DESCRIPTOR_HANDLE);
+using SetRootViewFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, D3D12_GPU_VIRTUAL_ADDRESS);
 struct ListVtableOrig
 {
     ResetFn reset{};
@@ -149,7 +182,13 @@ struct ListVtableOrig
     DispatchFn dispatch{};
     BindFn bind{};
     BundleFn bundle{};
+    SetRootSigFn setRootSig{};
+    SetRootTableFn setRootTable{};
+    SetConstantFn setConstant{};
     SetConstantsFn setConstants{};
+    SetRootViewFn setRootCbv{};
+    SetRootViewFn setRootSrv{};
+    SetRootViewFn setRootUav{};
 };
 
 bool IsEnvOff(const wchar_t* name) noexcept
@@ -244,16 +283,100 @@ void STDMETHODCALLTYPE HookBind(ID3D12GraphicsCommandList* list, ID3D12PipelineS
     gOriginal.bind(list, pso);
 }
 
+void STDMETHODCALLTYPE HookSetComputeRootSignature(ID3D12GraphicsCommandList* list, ID3D12RootSignature* rootSig)
+{
+    if (gRecording && gRecording->list == list)
+    {
+        gRecording->hostRootState.OnSetRootSignature(rootSig);
+        gRecording->param0TablePtr = 0;
+        gRecording->param1TablePtr = 0;
+        gRecording->param2ConstW = 0;
+        gRecording->param2ConstH = 0;
+    }
+    gOriginal.setRootSig(list, rootSig);
+}
+
+void STDMETHODCALLTYPE HookSetComputeRootDescriptorTable(ID3D12GraphicsCommandList* list, UINT rootParamIndex,
+                                                         D3D12_GPU_DESCRIPTOR_HANDLE baseDescriptor)
+{
+    if (gRecording && gRecording->list == list)
+    {
+        gRecording->hostRootState.OnSetTable(rootParamIndex, baseDescriptor);
+        if (rootParamIndex == 0u)
+            gRecording->param0TablePtr = baseDescriptor.ptr;
+        else if (rootParamIndex == 1u)
+            gRecording->param1TablePtr = baseDescriptor.ptr;
+    }
+    gOriginal.setRootTable(list, rootParamIndex, baseDescriptor);
+}
+
+void STDMETHODCALLTYPE HookSetComputeRoot32BitConstant(ID3D12GraphicsCommandList* list, UINT rootParamIndex,
+                                                       UINT srcData, UINT destOffsetIn32BitValues)
+{
+    if (gRecording && gRecording->list == list)
+    {
+        gRecording->hostRootState.OnSetConstant(rootParamIndex, srcData, destOffsetIn32BitValues);
+        if (rootParamIndex == 2u)
+        {
+            if (destOffsetIn32BitValues == 0u)
+                gRecording->param2ConstW = srcData;
+            else if (destOffsetIn32BitValues == 1u)
+                gRecording->param2ConstH = srcData;
+        }
+    }
+    gOriginal.setConstant(list, rootParamIndex, srcData, destOffsetIn32BitValues);
+}
+
 void STDMETHODCALLTYPE HookSetComputeRoot32BitConstants(ID3D12GraphicsCommandList* list, UINT rootParamIndex,
                                                         UINT num32BitValues, const void* pSrcData,
                                                         UINT destOffsetIn32BitValues)
 {
-    if (gRecording && gRecording->list == list && gRecording->flowTime > 0.0f)
+    if (gRecording && gRecording->list == list)
     {
-        FallbackFlowScale::RecordRootConstants(gRecording->rootConstants, gRecording->rootConstantsCount,
-                                               rootParamIndex, num32BitValues, pSrcData, destOffsetIn32BitValues);
+        gRecording->hostRootState.OnSetConstants(rootParamIndex, num32BitValues, pSrcData, destOffsetIn32BitValues);
+        if (gRecording->flowTime > 0.0f)
+        {
+            FallbackFlowScale::RecordRootConstants(gRecording->rootConstants, gRecording->rootConstantsCount,
+                                                   rootParamIndex, num32BitValues, pSrcData, destOffsetIn32BitValues);
+        }
+        else if (rootParamIndex == 2u && pSrcData && num32BitValues > 0u)
+        {
+            const auto* words = static_cast<const uint32_t*>(pSrcData);
+            for (UINT i = 0; i < num32BitValues; ++i)
+            {
+                const UINT idx = destOffsetIn32BitValues + i;
+                if (idx == 0u)
+                    gRecording->param2ConstW = words[i];
+                else if (idx == 1u)
+                    gRecording->param2ConstH = words[i];
+            }
+        }
     }
     gOriginal.setConstants(list, rootParamIndex, num32BitValues, pSrcData, destOffsetIn32BitValues);
+}
+
+void STDMETHODCALLTYPE HookSetComputeRootConstantBufferView(ID3D12GraphicsCommandList* list, UINT rootParamIndex,
+                                                            D3D12_GPU_VIRTUAL_ADDRESS bufferLocation)
+{
+    if (gRecording && gRecording->list == list)
+        gRecording->hostRootState.OnSetCbv(rootParamIndex, bufferLocation);
+    gOriginal.setRootCbv(list, rootParamIndex, bufferLocation);
+}
+
+void STDMETHODCALLTYPE HookSetComputeRootShaderResourceView(ID3D12GraphicsCommandList* list, UINT rootParamIndex,
+                                                            D3D12_GPU_VIRTUAL_ADDRESS bufferLocation)
+{
+    if (gRecording && gRecording->list == list)
+        gRecording->hostRootState.OnSetSrv(rootParamIndex, bufferLocation);
+    gOriginal.setRootSrv(list, rootParamIndex, bufferLocation);
+}
+
+void STDMETHODCALLTYPE HookSetComputeRootUnorderedAccessView(ID3D12GraphicsCommandList* list, UINT rootParamIndex,
+                                                             D3D12_GPU_VIRTUAL_ADDRESS bufferLocation)
+{
+    if (gRecording && gRecording->list == list)
+        gRecording->hostRootState.OnSetUav(rootParamIndex, bufferLocation);
+    gOriginal.setRootUav(list, rootParamIndex, bufferLocation);
 }
 
 void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z)
@@ -303,6 +426,17 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
     }
     if (recording && recording->list == list && recording->layer && !gNativeDegraded.load(std::memory_order_acquire))
     {
+        if (recording->context && gUNetChain.Ready() &&
+            gUNetChain.OnPreDispatch(recording->context, list, recording->layer,
+                                     recording->param2ConstW, recording->param2ConstH,
+                                     recording->param0TablePtr, recording->param1TablePtr,
+                                     recording->hostRootState, recording->stock.Get(), recording->unetCap))
+        {
+            recording->dispatched = true;
+            gLaunches.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+
         const auto& layer = xefg_cuda::kLayers[recording->layer - 1];
         const UINT width = x * layer.intelW;
         const UINT height = y * layer.intelH;
@@ -315,10 +449,16 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
             gOriginal.bind(list, recording->replacement.Get());
             gOriginal.dispatch(list, gx, gy, layer.gridZ);
             gOriginal.bind(list, recording->stock.Get());
+            if (recording->context && recording->unetCap.capturing)
+            {
+                gUNetChain.OnPostDispatch(recording->context, list,
+                                          recording->hostRootState, recording->stock.Get(), recording->unetCap);
+            }
             recording->dispatched = true;
             gLaunches.fetch_add(1, std::memory_order_relaxed);
             return;
         }
+        recording->unetCap.Reset();
         gFallbacks.fetch_add(1, std::memory_order_relaxed);
     }
     gOriginal.dispatch(list, x, y, z);
@@ -894,6 +1034,15 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         gPreferD3D12Dot4.store(preferD3D12Dot4, std::memory_order_release);
         gNativeWmmaActive.store(nativeWmmaActive, std::memory_order_release);
         gNativeWmmaBackend.store(static_cast<uint8_t>(activeNativeBackend), std::memory_order_release);
+        {
+            xefg_unet_chain::RuntimeCallbacks chainCb{};
+            chainCb.log = &Log;
+            chainCb.retireResource = &RetireUNetResource;
+            const bool isNativeAmdExt = nativeWmmaActive &&
+                activeNativeBackend == VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt;
+            (void)gUNetChain.Install(device, wmmaDir, arch == Arch::Rdna4, isNativeAmdExt,
+                                     IsEnvOff(L"XEFG_NATIVE_CHAIN"), IsEnvOn(L"XEFG_NATIVE_CHAIN_VERIFY"), chainCb);
+        }
         gAmdExtLayout.store(static_cast<uint8_t>(activeAmdExtLayout), std::memory_order_release);
         gUseD3D12Dot4.store(useD3D12Dot4, std::memory_order_release);
         gDot4Split.store(dot4Split, std::memory_order_release);
@@ -937,6 +1086,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
 
 void Disable(const char* reason) noexcept
 {
+    gUNetChain.Disable(reason);
     std::lock_guard lock(gMutex);
     if (gState.load(std::memory_order_acquire) != State::NotAttempted)
         return;
@@ -1022,6 +1172,31 @@ bool Dot4SplitActive() noexcept
 bool Dot4Wave64Active() noexcept
 {
     return gDot4Wave64.load(std::memory_order_acquire);
+}
+
+bool UNetChainReady() noexcept
+{
+    return gState.load(std::memory_order_acquire) == State::Active && gUNetChain.Ready();
+}
+
+bool UNetChainActive() noexcept
+{
+    return gState.load(std::memory_order_acquire) == State::Active && gUNetChain.Active();
+}
+
+bool UNetChainVerified() noexcept
+{
+    return gUNetChain.VerifiedExact();
+}
+
+void SetRetireResourceCallback(RetireResourceFn fn) noexcept
+{
+    gRetireResourceFn.store(fn, std::memory_order_release);
+}
+
+void OnContextDestroyed(xefgd_handle_t context) noexcept
+{
+    gUNetChain.OnContextDestroyed(context);
 }
 
 bool TryCreateOverrideRootSignature(ID3D12Device* device, UINT nodeMask, const void* blob, SIZE_T blobBytes,
@@ -1198,9 +1373,16 @@ static bool InstallRecordingHooks(ID3D12GraphicsCommandList* list)
     if (const auto installed = gListTable.load(std::memory_order_acquire))
         return installed == table;
 
-    // ID3D12GraphicsCommandList slots for Reset, ClearState, Dispatch, SetPipelineState, ExecuteBundle, SetComputeRoot32BitConstants.
-    constexpr size_t reset = 10, clear = 11, dispatch = 14, bind = 25, bundle = 27, setConstants = 35;
-    if (!table || !table[reset] || !table[clear] || !table[dispatch] || !table[bind] || !table[bundle] || !table[setConstants])
+    // ID3D12GraphicsCommandList slots: Reset(10), ClearState(11), Dispatch(14), SetPipelineState(25),
+    // ExecuteBundle(27), SetComputeRootSignature(29), SetComputeRootDescriptorTable(31),
+    // SetComputeRoot32BitConstant(33), SetComputeRoot32BitConstants(35),
+    // SetComputeRootConstantBufferView(37), SetComputeRootShaderResourceView(39), SetComputeRootUnorderedAccessView(41).
+    constexpr size_t reset = 10, clear = 11, dispatch = 14, bind = 25, bundle = 27,
+        setRootSig = 29, setRootTable = 31, setConstant = 33, setConstants = 35,
+        setRootCbv = 37, setRootSrv = 39, setRootUav = 41;
+    if (!table || !table[reset] || !table[clear] || !table[dispatch] || !table[bind] || !table[bundle] ||
+        !table[setRootSig] || !table[setRootTable] || !table[setConstant] || !table[setConstants] ||
+        !table[setRootCbv] || !table[setRootSrv] || !table[setRootUav])
         return false;
     // Other objects can share this table after Execute returns. Only patch a module-backed
     // table and keep the implementation and forwarding hooks mapped for those callers.
@@ -1209,7 +1391,8 @@ static bool InstallRecordingHooks(ID3D12GraphicsCommandList* list)
     if (!GetModuleHandleExW(fromAddress | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                             reinterpret_cast<LPCWSTR>(table), &owner))
         return false;
-    const size_t slots[] = {reset, clear, dispatch, bind, bundle, setConstants};
+    const size_t slots[] = {reset, clear, dispatch, bind, bundle, setRootSig, setRootTable,
+        setConstant, setConstants, setRootCbv, setRootSrv, setRootUav};
     void* originals[std::size(slots)]{};
     for (size_t i = 0; i < std::size(slots); ++i)
     {
@@ -1223,16 +1406,22 @@ static bool InstallRecordingHooks(ID3D12GraphicsCommandList* list)
     if (!GetModuleHandleExW(fromAddress | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(table), &keep) ||
         !GetModuleHandleExW(fromAddress | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(&HookDispatch), &keep))
         return false;
-    const size_t bytes = (setConstants + 1) * sizeof(void*);
+    const size_t bytes = (setRootUav + 1) * sizeof(void*);
     DWORD oldProtect{};
     if (!VirtualProtect(table, bytes, PAGE_READWRITE, &oldProtect))
         return false;
     gOriginal = {reinterpret_cast<ResetFn>(originals[0]), reinterpret_cast<BindFn>(originals[1]),
         reinterpret_cast<DispatchFn>(originals[2]), reinterpret_cast<BindFn>(originals[3]),
-        reinterpret_cast<BundleFn>(originals[4]), reinterpret_cast<SetConstantsFn>(originals[5])};
+        reinterpret_cast<BundleFn>(originals[4]), reinterpret_cast<SetRootSigFn>(originals[5]),
+        reinterpret_cast<SetRootTableFn>(originals[6]), reinterpret_cast<SetConstantFn>(originals[7]),
+        reinterpret_cast<SetConstantsFn>(originals[8]), reinterpret_cast<SetRootViewFn>(originals[9]),
+        reinterpret_cast<SetRootViewFn>(originals[10]), reinterpret_cast<SetRootViewFn>(originals[11])};
     const std::array<void*, std::size(slots)> hooks{reinterpret_cast<void*>(&HookReset), reinterpret_cast<void*>(&HookClear),
         reinterpret_cast<void*>(&HookDispatch), reinterpret_cast<void*>(&HookBind), reinterpret_cast<void*>(&HookBundle),
-        reinterpret_cast<void*>(&HookSetComputeRoot32BitConstants)};
+        reinterpret_cast<void*>(&HookSetComputeRootSignature), reinterpret_cast<void*>(&HookSetComputeRootDescriptorTable),
+        reinterpret_cast<void*>(&HookSetComputeRoot32BitConstant), reinterpret_cast<void*>(&HookSetComputeRoot32BitConstants),
+        reinterpret_cast<void*>(&HookSetComputeRootConstantBufferView), reinterpret_cast<void*>(&HookSetComputeRootShaderResourceView),
+        reinterpret_cast<void*>(&HookSetComputeRootUnorderedAccessView)};
     bool complete = true;
     for (size_t i = 0; i < hooks.size(); ++i)
     {
@@ -1246,6 +1435,12 @@ static bool InstallRecordingHooks(ID3D12GraphicsCommandList* list)
     VirtualProtect(table, bytes, oldProtect, &ignored);
     // Publish only a fully installed table. After a concurrent hook collision, the installed
     // subset remains pass-through and its original forwarding addresses remain immutable.
+    if (complete)
+    {
+        gUNetChain.SetCommandListDispatchers(gOriginal.setRootSig, gOriginal.bind, gOriginal.setRootTable,
+                                             gOriginal.setConstants, gOriginal.setRootCbv, gOriginal.setRootSrv,
+                                             gOriginal.setRootUav, gOriginal.dispatch);
+    }
     static void* disabledTable{};
     gListTable.store(complete ? table : &disabledTable, std::memory_order_release);
     return complete;
@@ -1256,6 +1451,7 @@ xefgd_result_t ExecuteDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* li
 {
     Recording recording{};
     recording.list = InstallRecordingHooks(list) ? list : nullptr;
+    recording.context = context;
     struct Scope
     {
         Recording* previous;
@@ -1307,6 +1503,9 @@ Status Snapshot() noexcept
     s.amdExtLayout = gAmdExtLayout.load(std::memory_order_acquire);
     s.nativeDegraded = gNativeDegraded.load(std::memory_order_acquire);
     s.nativePsoFailures = gNativePsoFailures.load(std::memory_order_relaxed);
+    s.unetChainReady = gUNetChain.Ready();
+    s.unetChainActive = gUNetChain.Active();
+    s.unetChainVerified = gUNetChain.VerifiedExact();
     s.waveMmaTier = gWaveMmaTier;
     s.layers = static_cast<uint32_t>(std::size(xefg_cuda::kLayers));
     s.overrideLayers = gOverrideLayers.load(std::memory_order_relaxed);

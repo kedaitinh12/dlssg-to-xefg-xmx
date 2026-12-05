@@ -24,7 +24,8 @@ public:
 	// 6x
 	static constexpr uint32_t MaxFrames = 5;
 
-	explicit FrameGenerator(ID3D12Device* device) : device(device), dredWatchdog(device) {}
+	explicit FrameGenerator(ID3D12Device* device);
+	~FrameGenerator();
 
 	// Called once per generated frame, DLSSG.MultiFrameIndex 1 starts a new real frame
 	NGXResult Evaluate(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params);

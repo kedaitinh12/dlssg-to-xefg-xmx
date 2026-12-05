@@ -96,7 +96,7 @@ void main(uint3 gid : SV_GroupID, uint lane : SV_GroupIndex)
 	}
 }
 
-#else
+#elif KIND >= 10 && KIND <= 17
 
 // Repacking: t0 / t1 are XeFG's structured buffers as its own shaders bind them, u0 the port's buffer, count threads
 #define RS "RootConstants(num32BitConstants=4, b0), DescriptorTable(SRV(t0)), DescriptorTable(SRV(t1)), UAV(u0)"
@@ -151,6 +151,80 @@ void main(uint3 id : SV_DispatchThreadID)
 	// U-Net scale then bias, one float per oc each
 	Out.Store(i * 4, i < cout ? Src[i / 4][i % 4] : Src2[(i - cout) / 4][(i - cout) % 4]);
 #endif
+}
+
+#elif KIND == 18
+// In-game XEFG_NATIVE_CHAIN_VERIFY=1 helper: snapshot XeFG's RWTexture2D<uint4> OutTex into a linear RWByteAddressBuffer.
+#define RS "RootConstants(num32BitConstants=4, b0), DescriptorTable(UAV(u3)), UAV(u0)"
+cbuffer Constants : register(b0) { uint W, H, pad0, pad1; };
+RWTexture2D<uint4> OutTex : register(u3);
+RWByteAddressBuffer Snap : register(u0);
+
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+	if (id.x >= W || id.y >= H)
+		return;
+	Snap.Store4((id.y * W + id.x) * 16u, OutTex[id.xy]);
+}
+
+#elif KIND == 19
+// In-game XEFG_NATIVE_CHAIN_VERIFY=1 helper: byte-for-byte compare XeFG's OutTex (chain output) vs Snap (per-layer reference).
+// Result buffer (64 bytes, zeroed before dispatch):
+//   [0]=mismatchPixels, [1]=mismatchBytes, [2]=firstRecordedFlag, [3]=firstX, [4]=firstY,
+//   [5..8]=ref uint4, [9..12]=cand uint4, [14]=completedPixels (equals W*H when all threads finished).
+#define RS "RootConstants(num32BitConstants=4, b0), DescriptorTable(UAV(u3)), UAV(u0), UAV(u1)"
+cbuffer Constants : register(b0) { uint W, H, pad0, pad1; };
+RWTexture2D<uint4> OutTex : register(u3);
+RWByteAddressBuffer Snap : register(u0);
+RWByteAddressBuffer Result : register(u1);
+
+groupshared uint gsDone;
+
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID, uint gidx : SV_GroupIndex)
+{
+	if (gidx == 0u)
+		gsDone = 0u;
+	GroupMemoryBarrierWithGroupSync();
+
+	if (id.x < W && id.y < H)
+	{
+		const uint4 refV = Snap.Load4((id.y * W + id.x) * 16u);
+		const uint4 candV = OutTex[id.xy];
+		uint diffBytes = 0u;
+		[unroll] for (uint w = 0u; w < 4u; ++w)
+		{
+			const uint x = refV[w] ^ candV[w];
+			if (x != 0u)
+			{
+				diffBytes += ((x & 0x000000FFu) != 0u ? 1u : 0u)
+				           + ((x & 0x0000FF00u) != 0u ? 1u : 0u)
+				           + ((x & 0x00FF0000u) != 0u ? 1u : 0u)
+				           + ((x & 0xFF000000u) != 0u ? 1u : 0u);
+			}
+		}
+		if (diffBytes != 0u)
+		{
+			Result.InterlockedAdd(0u, 1u);
+			Result.InterlockedAdd(4u, diffBytes);
+			uint prev = 0u;
+			Result.InterlockedCompareExchange(8u, 0u, 1u, prev);
+			if (prev == 0u)
+			{
+				Result.Store(12u, id.x);
+				Result.Store(16u, id.y);
+				Result.Store4(20u, refV);
+				Result.Store4(36u, candV);
+			}
+		}
+		InterlockedAdd(gsDone, 1u);
+	}
+	GroupMemoryBarrierWithGroupSync();
+	if (gidx == 0u && gsDone != 0u)
+		Result.InterlockedAdd(56u, gsDone);
 }
 
 #endif

@@ -16,6 +16,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "Sha256Helper.ps1")
 
 if (-not $Source) {
     $Source = Join-Path $PSScriptRoot "..\src\MfgPort\Wmma\xefg_wmma_layers.hlsl"
@@ -131,7 +132,7 @@ function Build-Dot4Set {
         }
 
         $bytes = (Get-Item $kernelOut).Length
-        $hash = (Get-FileHash -Path $kernelOut -Algorithm SHA256).Hash.ToLowerInvariant()
+        $hash = Get-FileSha256Hex $kernelOut
 
         foreach ($prog in $k.Programs) {
             $progOut = Join-Path $OutDir "$prog.dxbc"
@@ -178,7 +179,7 @@ if (Test-Path $splatSource) {
             throw "dxc.exe failed compiling $($sv.Name) (exit code $LASTEXITCODE)"
         }
         $sBytes = (Get-Item $dxilOut).Length
-        $sHash = (Get-FileHash -Path $dxilOut -Algorithm SHA256).Hash.ToLowerInvariant()
+        $sHash = Get-FileSha256Hex $dxilOut
         Write-Host ("ok   {0,-28} ({1} bytes, sha256={2}...)" -f "$($sv.Name).dxil", $sBytes, $sHash.Substring(0, 12))
     }
 }

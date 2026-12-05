@@ -1,12 +1,13 @@
 param([Parameter(Mandatory = $true)][string]$Output)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot "Sha256Helper.ps1")
 $root = Split-Path $PSScriptRoot -Parent
 $exe = Join-Path $root 'third_party/glslang/glslang.exe'
 $pin = Join-Path $root 'third_party/glslang/SHA256.txt'
 if (-not (Test-Path $exe -PathType Leaf)) { throw "Required compiler missing: $exe" }
 $expected = ((Get-Content $pin -Raw).Trim() -split '\s+')[0]
 if ($expected -notmatch '^[0-9a-fA-F]{64}$') { throw 'Invalid glslang SHA-256 pin' }
-if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne $expected) { throw 'glslang SHA-256 mismatch' }
+if ((Get-FileSha256Hex $exe) -ne $expected.ToLowerInvariant()) { throw 'glslang SHA-256 mismatch' }
 & $exe --version
 if ($LASTEXITCODE -ne 0) { throw 'Vendored glslang cannot run' }
 python (Join-Path $PSScriptRoot 'GenerateXeFgCoopMat.py') --glslang $exe --output $Output
@@ -35,7 +36,7 @@ if (Test-Path $splatComp -PathType Leaf) {
         if ($spvBytes.Length -lt 20 -or ($spvBytes.Length % 4) -ne 0 -or [System.BitConverter]::ToUInt32($spvBytes, 0) -ne 0x07230203) {
             throw "Invalid SPIR-V output for $($sv.Name): $($spvBytes.Length) bytes"
         }
-        $spvHash = (Get-FileHash -Path $spvOut -Algorithm SHA256).Hash.ToLowerInvariant()
+        $spvHash = Get-FileSha256Hex $spvOut
         Write-Host ("ok   {0,-32} ({1} bytes, sha256={2}...)" -f "$($sv.Name).spv", $spvBytes.Length, $spvHash.Substring(0, 12))
     }
 }

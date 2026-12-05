@@ -275,6 +275,12 @@ jobs:
           python tools/CheckXeFgUNetChain.py (Join-Path $wmma "unet_chain") --backends $backends
           if ($LASTEXITCODE -ne 0) { throw "U-Net chain shader validation failed" }
 
+          # Stage verified RDNA 4 U-Net chain shaders (helpers + amd_ext) into the release DLL payload (v17r47).
+          $relUnet = "bin\Release\xefg_mfg_programs\wmma\unet_chain"
+          New-Item -ItemType Directory -Force -Path (Join-Path $relUnet "amd_ext") | Out-Null
+          Copy-Item (Join-Path $wmma "unet_chain\*.dxil") $relUnet -Force
+          Copy-Item (Join-Path $wmma "unet_chain\amd_ext\*") (Join-Path $relUnet "amd_ext") -Force
+
           # Compile standalone --verify-chain unet harness with MSVC x64
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath

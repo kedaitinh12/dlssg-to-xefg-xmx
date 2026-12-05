@@ -29,6 +29,9 @@ struct Status
     uint8_t amdExtLayout{0};      // xefg_wmma::AmdExtWmmaLayout
     bool nativeDegraded{false};
     uint64_t nativePsoFailures{0};
+    bool unetChainReady{false};
+    bool unetChainActive{false};
+    bool unetChainVerified{false};
     uint32_t waveMmaTier{};
     uint32_t layers{};
     uint32_t overrideLayers{};
@@ -60,6 +63,9 @@ uint64_t NativeWmmaPsoFailures() noexcept;
 bool UsesD3D12Dot4Override() noexcept;
 bool Dot4SplitActive() noexcept;
 bool Dot4Wave64Active() noexcept;
+bool UNetChainReady() noexcept;
+bool UNetChainActive() noexcept;
+bool UNetChainVerified() noexcept;
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 using CreateRootSigFn = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, UINT, const void*, SIZE_T, REFIID, void**);
 bool TryCreateOverrideRootSignature(ID3D12Device* device, UINT nodeMask, const void* blob, SIZE_T blobBytes, REFIID iid, void** out, CreateRootSigFn origCreate) noexcept;
@@ -70,6 +76,9 @@ xefgd_result_t ExecuteDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* li
                            float interpolationTime, bool& usedDot4);
 xefgd_result_t ExecuteFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& params,
                                         float interpolationTime, float flowTime);
+using RetireResourceFn = void (*)(ID3D12Resource* res) noexcept;
+void SetRetireResourceCallback(RetireResourceFn fn) noexcept;
+void OnContextDestroyed(xefgd_handle_t context) noexcept;
 #endif
 Status Snapshot() noexcept;
 } // namespace xefg_wmma

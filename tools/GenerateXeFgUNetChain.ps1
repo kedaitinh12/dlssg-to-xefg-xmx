@@ -27,6 +27,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "Sha256Helper.ps1")
 
 $srcDir     = Join-Path $PSScriptRoot "..\src\MfgPort\Wmma\unet_chain"
 $convSrc    = Join-Path $srcDir "PortUNetConv.hlsl"
@@ -58,7 +59,9 @@ $helpers = @(
     @{ Name="PortUNetUp.dxil";               Src=$upSrc;     Args=@("-DSKIP_TEX=0") },
     @{ Name="PortUNetUpTex.dxil";            Src=$upSrc;     Args=@("-DSKIP_TEX=1") },
     @{ Name="WaveMatrixSelfTest_rdna4.dxil"; Src=$selfSrc;   Args=@() },
-    @{ Name="WaveMatrixSelfTest_rdna3.dxil"; Src=$selfSrc;   Args=@("-DRDNA3=1") }
+    @{ Name="WaveMatrixSelfTest_rdna3.dxil"; Src=$selfSrc;   Args=@("-DRDNA3=1") },
+    @{ Name="PortVerifySnapUNet.dxil";       Src=$coarseSrc; Args=@("-DKIND=18") },
+    @{ Name="PortVerifyCmpUNet.dxil";        Src=$coarseSrc; Args=@("-DKIND=19") }
 )
 foreach ($h in $helpers) {
     $outPath = Join-Path $unetRoot $h.Name
@@ -139,7 +142,7 @@ function Build-UNetBackend {
                 $outPath = Join-Path $outDir $fname
                 Invoke-Dxc -Profile $Profile -ExtraArgs $defArgs -OutFile $outPath -InFile $convSrc
                 $bytes = (Get-Item $outPath).Length
-                $hash  = (Get-FileHash -Path $outPath -Algorithm SHA256).Hash.ToLowerInvariant()
+                $hash  = Get-FileSha256Hex $outPath
                 $compiled[$key] = @{ File=$fname; Bytes=$bytes; Hash=$hash }
             }
             $info = $compiled[$key]

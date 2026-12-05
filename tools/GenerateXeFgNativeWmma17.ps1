@@ -36,6 +36,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "Sha256Helper.ps1")
 
 $amdExtSource   = Join-Path $PSScriptRoot "..\src\MfgPort\Wmma\xefg_amd_ext_layers.hlsl"
 $selfTestSource = Join-Path $PSScriptRoot "..\src\MfgPort\Wmma\xefg_amd_ext_selftest.hlsl"
@@ -92,7 +93,7 @@ function Build-NativeSet {
         }
 
         $bytes = (Get-Item $kernelOut).Length
-        $hash  = (Get-FileHash -Path $kernelOut -Algorithm SHA256).Hash.ToLowerInvariant()
+        $hash  = Get-FileSha256Hex $kernelOut
         foreach ($prog in $k.Programs) {
             $progOut = Join-Path $OutDir "$prog.dxil"
             Copy-Item -Path $kernelOut -Destination $progOut -Force

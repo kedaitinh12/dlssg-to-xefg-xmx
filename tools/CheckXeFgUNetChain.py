@@ -12,6 +12,8 @@ REQUIRED_HELPERS = (
     "PortUNetUpTex.dxil",
     "WaveMatrixSelfTest_rdna4.dxil",
     "WaveMatrixSelfTest_rdna3.dxil",
+    "PortVerifySnapUNet.dxil",
+    "PortVerifyCmpUNet.dxil",
 )
 
 

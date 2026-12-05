@@ -621,7 +621,11 @@ struct ID3D12GraphicsCommandList : ID3D12CommandList
 	virtual void SetComputeRootSignature(ID3D12RootSignature*) {}
 	virtual void SetDescriptorHeaps(UINT, ID3D12DescriptorHeap* const*) {}
 	virtual void SetComputeRootDescriptorTable(UINT, D3D12_GPU_DESCRIPTOR_HANDLE) {}
+	virtual void SetComputeRootShaderResourceView(UINT, D3D12_GPU_VIRTUAL_ADDRESS) {}
+	virtual void SetComputeRootUnorderedAccessView(UINT, D3D12_GPU_VIRTUAL_ADDRESS) {}
+	virtual void SetComputeRoot32BitConstant(UINT, UINT, UINT) {}
 	virtual void SetComputeRoot32BitConstants(UINT, UINT, const void*, UINT) {}
+	virtual void SetComputeRootConstantBufferView(UINT, D3D12_GPU_VIRTUAL_ADDRESS) {}
 	virtual void Dispatch(UINT, UINT, UINT) {}
 	virtual void EndQuery(ID3D12QueryHeap*, D3D12_QUERY_TYPE, UINT) {}
 	virtual void ResolveQueryData(ID3D12QueryHeap*, D3D12_QUERY_TYPE, UINT, UINT, ID3D12Resource*, UINT64) {}

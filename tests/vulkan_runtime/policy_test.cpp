@@ -2508,6 +2508,23 @@ int main()
 		CHECK(VulkanPolicy::NextIdleOffFrames(idle, true, false) == 0u);
 	}
 
+	// v17r47 U-Net chain runtime gate (strictly RDNA 4 + native amd_driver_ext + self-test 256/256 + kill switch)
+	{
+		using namespace xefg_unet_chain;
+		CHECK(ShouldEnableUNetChain(true, true, 256, false, true));
+		CHECK(!ShouldEnableUNetChain(false, true, 256, false, true));   // RDNA 3 / non-RDNA 4 locked
+		CHECK(!ShouldEnableUNetChain(true, false, 256, false, true));   // bridge / dot4 blocked
+		CHECK(!ShouldEnableUNetChain(true, true, 255, false, true));    // self-test must be 256/256
+		CHECK(!ShouldEnableUNetChain(true, true, -1, false, true));     // failed self-test blocked
+		CHECK(!ShouldEnableUNetChain(true, true, 256, true, true));     // XEFG_NATIVE_CHAIN=0 kill switch
+		CHECK(!ShouldEnableUNetChain(true, true, 256, false, false));   // missing shaders blocked
+		// Weight-table churn guard (<= 3 repacks allowed; > 3 disables chain)
+		CHECK(!IsWeightRepackExcessive(0u));
+		CHECK(!IsWeightRepackExcessive(1u));
+		CHECK(!IsWeightRepackExcessive(kMaxRepacksPerContext));
+		CHECK(IsWeightRepackExcessive(kMaxRepacksPerContext + 1u));
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

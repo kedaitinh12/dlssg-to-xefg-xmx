@@ -305,7 +305,7 @@ namespace
 			// Under 'XMX Port' the D3D12 layer override still runs: dot4, or native wave matrices where active
 			const bool d3d12UnderPort = (current.network == Plugin::Network::XmxPort) && xefg_wmma::UsesD3D12Dot4Override();
 			line += std::format(" \xC2\xB7 Path: {}{}", NetworkName(current.network),
-				!d3d12UnderPort ? "" : xefg_wmma::NativeWmmaActive() ? " (D3D12 native WMMA)" : " (D3D12 dot4)");
+				!d3d12UnderPort ? "" : xefg_wmma::NativeWmmaActive() ? (xefg_wmma::UNetChainActive() ? " (D3D12 amd_ext + U-Net chain)" : " (D3D12 native WMMA)") : " (D3D12 dot4)");
 		}
 
 		api->Text(line.c_str());
