@@ -2429,13 +2429,23 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	const bool wmmaReadyRefresh = wantShared && context->wmmaFallbackTouchedShared && D3D12VulkanWmma::ContextReady();
 	if (context->sharedTexturesMode != wantShared || wmmaReadyRefresh)
 	{
-		Log::Info("Releasing input copies and outputs (shared {} -> {}, refresh {}), next textures from #{}",
-			context->sharedTexturesMode, wantShared, wmmaReadyRefresh, gTextureSeq.load(std::memory_order_relaxed) + 1);
-		auto releaseTex = [](ComPtr<ID3D12Resource>& res) {
+		static const bool sWmmaKeepPreRefresh = []() noexcept {
+			wchar_t buf[16]{};
+			const DWORD len = GetEnvironmentVariableW(L"XEFG_WMMA_KEEP_PREREFRESH", buf, static_cast<DWORD>(std::size(buf)));
+			return len > 0 && len < std::size(buf) && VulkanPolicy::IsOnWord(std::wstring_view(buf, len));
+		}();
+		const bool keepPreRefresh = wmmaReadyRefresh && sWmmaKeepPreRefresh;
+		Log::Info("Releasing input copies and outputs (shared {} -> {}, refresh {}, keep_prerefresh {}), next textures from #{}",
+			context->sharedTexturesMode, wantShared, wmmaReadyRefresh, keepPreRefresh, gTextureSeq.load(std::memory_order_relaxed) + 1);
+		const auto signals = keepPreRefresh ? std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>>{} : ActiveGpuSignals();
+		auto releaseTex = [&](ComPtr<ID3D12Resource>& res) {
 			if (res)
 			{
 				D3D12VulkanWmma::ForgetResource(res.Get());
-				DeferredDestroy::Add(std::make_shared<ComPtr<ID3D12Resource>>(std::move(res)));
+				if (keepPreRefresh)
+					context->pinnedPreRefresh.push_back(std::move(res));
+				else
+					DeferredDestroy::Add(std::make_shared<ComPtr<ID3D12Resource>>(std::move(res)), /*heavy=*/false, signals);
 			}
 		};
 		for (auto& out : context->outputs)
@@ -2457,7 +2467,13 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		context->sharedTexturesMode = wantShared;
 		context->wmmaFallbackTouchedShared = false;
 		if (wmmaReadyRefresh)
-			Log::Info("WMMA Vulkan bridge ready: refreshed shared textures cleanly after D3D12 init fallback");
+		{
+			if (keepPreRefresh)
+				Log::Info("WMMA Vulkan bridge ready: refreshed shared textures (XEFG_WMMA_KEEP_PREREFRESH=1: pinned {} pre-refresh textures until context teardown)",
+					context->pinnedPreRefresh.size());
+			else
+				Log::Info("WMMA Vulkan bridge ready: refreshed shared textures cleanly after D3D12 init fallback");
+		}
 	}
 
 	context->current ^= 1;
@@ -2936,6 +2952,23 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			context->batchGeneratedThrough = frameCount;
 			context->directOutput = true;
 			return InterpolateResult::Interpolated;
+		}
+		static const bool sWmmaNoFallbackExec = []() noexcept {
+			wchar_t buf[16]{};
+			const DWORD len = GetEnvironmentVariableW(L"XEFG_WMMA_NO_FALLBACK_EXEC", buf, static_cast<DWORD>(std::size(buf)));
+			return len > 0 && len < std::size(buf) && VulkanPolicy::IsOnWord(std::wstring_view(buf, len));
+		}();
+		if (sWmmaNoFallbackExec)
+		{
+			static std::once_flag loggedNoFallback;
+			std::call_once(loggedNoFallback, [] {
+				Log::Info("WMMA diagnostic (XEFG_WMMA_NO_FALLBACK_EXEC=1): skipping D3D12 XeFG::Execute while bridge is not ready (showing real frame)");
+			});
+			// Still refresh (and free) this first texture set once the bridge is ready, exactly as in default mode:
+			// the only difference under test is that XeFG's D3D12 context never saw it. Otherwise this mode would
+			// also keep the set alive and could not be told apart from XEFG_WMMA_KEEP_PREREFRESH.
+			context->wmmaFallbackTouchedShared = true;
+			return InterpolateResult::Skipped;
 		}
 		context->wmmaFallbackTouchedShared = true;
 	}
@@ -3796,6 +3829,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 			const bool runTier3 = hudTierPass.Available() && hudDecision.runStaticHudComposite;
 			if (runTier2 || runTier3)
 			{
+				Log::ScopedDredEvent dredHudEvent(cmdList, L"dlssg-to-xefg: hud-composite");
 				const Frame& curFrame = context->frames[context->current];
 				const bool debugMagenta = Plugin::options.hudDebugMagenta.load(std::memory_order_relaxed);
 				// When directOutput is active, XeFG wrote directly into `output` — composite in-place (zero extra CopyResource).
@@ -3859,6 +3893,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		}
 		else
 		{
+			Log::ScopedDredEvent dredSkipCopy(cmdList, L"dlssg-to-xefg: skip-copy");
 			Copy(cmdList, output, OutputState, backbuffer, BackbufferState);
 		}
 	}

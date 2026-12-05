@@ -85,6 +85,8 @@ private:
 		bool sharedTexturesMode = false;
 		// Set if D3D12 XeFG::Execute fallback wrote to shared textures during async Vulkan bridge init
 		bool wmmaFallbackTouchedShared = false;
+		// XEFG_WMMA_KEEP_PREREFRESH=1: pin pre-refresh shared textures until context teardown (released with ActiveGpuSignals)
+		std::vector<ComPtr<ID3D12Resource>> pinnedPreRefresh;
 
 		// Camera Cut & Teleport Detector + GhostBuster state (prevents smearing/ghosting on cuts, snaps, FOV jumps)
 		float prevCameraPos[3]{};

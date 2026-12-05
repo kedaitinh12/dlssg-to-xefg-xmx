@@ -961,6 +961,23 @@ void Log::DumpDred(ID3D12Device* device) noexcept
 						}
 						if (bestCtx)
 							ctxSuffix += std::format("; ctx='{}'@{}", formatObjName(bestCtx, nullptr), bestIdx);
+						std::string ctxList;
+						const UINT maxList = std::min<UINT>(n->BreadcrumbContextsCount, 8u);
+						for (UINT c = 0; c < maxList; ++c)
+						{
+							const auto& ctx = n->pBreadcrumbContexts[c];
+							if (!ctx.pContextString)
+								continue;
+							if (!ctxList.empty())
+								ctxList += ", ";
+							ctxList += std::format("{}:'{}'", ctx.BreadcrumbIndex, formatObjName(ctx.pContextString, nullptr));
+						}
+						if (!ctxList.empty())
+							ctxSuffix += std::format("; contexts({}): [{}]", n->BreadcrumbContextsCount, ctxList);
+					}
+					else if (shown <= 2)
+					{
+						ctxSuffix += "; contexts=0";
 					}
 					Error("DRED unfinished list '{}' on queue '{}': {}/{} ops done; ops {}{}",
 						formatObjName(n->pCommandListDebugNameW, n->pCommandListDebugNameA),
