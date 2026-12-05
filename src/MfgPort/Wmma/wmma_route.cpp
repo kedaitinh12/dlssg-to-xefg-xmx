@@ -462,7 +462,7 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
                 xefg_dispatch_dump::ClassifyLayerGroup(recording->layer) == xefg_dispatch_dump::DispatchGroup::Unet;
             const uint32_t dumpIdx = (dumpCap && unetLayer)
                 ? gDispatchDump.BeforeDispatch(list, recording->layer, xefg_dispatch_dump::DispatchMode::Chain,
-                    layer.info.name, recording->stock.Get(), x, y, z,
+                    layer.info.program, recording->stock.Get(), x, y, z,
                     recording->hostRootState, recording->param0TablePtr, recording->param1TablePtr)
                 : UINT32_MAX;
             if (gUNetChain.OnPreDispatch(recording->context, list, recording->layer,
@@ -493,7 +493,7 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
                 : xefg_dispatch_dump::DispatchMode::Dot4;
             const uint32_t dumpIdx = dumpCap
                 ? gDispatchDump.BeforeDispatch(list, recording->layer, mode,
-                    layer.info.name, recording->stock.Get(), gx, gy, layer.gridZ,
+                    layer.info.program, recording->stock.Get(), gx, gy, layer.gridZ,
                     recording->hostRootState, recording->param0TablePtr, recording->param1TablePtr)
                 : UINT32_MAX;
             gOriginal.bind(list, recording->replacement.Get());
