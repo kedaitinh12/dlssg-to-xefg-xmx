@@ -1605,6 +1605,31 @@ const char* Plugin::PathName(Path path)
 	}
 }
 
+void Plugin::CheckNgxOtaOverrideOnce() noexcept
+{
+	static std::atomic<bool> sChecked{ false };
+	if (sChecked.exchange(true, std::memory_order_relaxed))
+		return;
+	try
+	{
+		const auto info = PluginDiagnostics::DetectNgxOtaOverride([](const wchar_t* moduleName) -> std::wstring {
+			HMODULE h = GetModuleHandleW(moduleName);
+			if (!h)
+				return {};
+			wchar_t buf[MAX_PATH * 2]{};
+			const DWORD len = GetModuleFileNameW(h, buf, static_cast<DWORD>(std::size(buf)));
+			if (len == 0 || len >= std::size(buf))
+				return {};
+			return std::wstring(buf, len);
+		});
+		if (info.detected)
+			Log::Warn("{}", PluginDiagnostics::FormatNgxOtaOverrideLogWarning(info));
+	}
+	catch (...)
+	{
+	}
+}
+
 void Plugin::Report(const Status& reported)
 {
 	std::scoped_lock lock(mutex);

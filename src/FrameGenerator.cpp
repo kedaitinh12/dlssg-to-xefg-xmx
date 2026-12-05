@@ -1732,6 +1732,7 @@ bool FrameGenerator::CreateContext()
 	initParams.maxInterpolatedFrames = initMaxFrames;
 	initParams.uiMode = settings.uiMode;
 
+	Plugin::CheckNgxOtaOverrideOnce();
 	const auto tInitStart = std::chrono::steady_clock::now();
 	Log::Info("Creating XeFG context: {}x{}, format: {}, flags: {:X}, ui mode: {}, maxFrames: {}, model: {}{}, textures from #{}", settings.width,
 		settings.height, (uint32_t)settings.format, settings.initFlags, settings.uiMode, initMaxFrames, settings.model,

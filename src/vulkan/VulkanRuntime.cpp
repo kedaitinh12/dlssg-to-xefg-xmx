@@ -1189,6 +1189,7 @@ namespace
 		d.ready = true;
 		d.reason.clear();
 
+		Plugin::CheckNgxOtaOverrideOnce();
 		Log::Info("Vulkan XeMFG ready on queue family {}, vendor {:#06x}: {} programs, ported model {}, tensor cores {}, coopmat {}, up to {}x",
 			d.family, d.vendor, VulkanPrograms::Installed().programs.size(), d.portInstalled ? "installed" : "not available",
 			d.tensorInstalled ? "ready" : "not available", d.coopInstalled ? "ready" : "not available", MaxGenerated + 1);

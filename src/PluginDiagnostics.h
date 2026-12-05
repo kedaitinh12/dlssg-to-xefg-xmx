@@ -135,4 +135,68 @@ namespace PluginDiagnostics
 		return "Missing native WMMA shaders: wmma\\" + std::string(subdir) + " (" +
 			std::to_string(count.found) + "/" + std::to_string(count.required) + " .dxil) - falls back to " + std::string(fallback);
 	}
+
+	struct NgxOtaOverrideInfo
+	{
+		bool detected = false;
+		std::string moduleName;
+		std::string loadedPath;
+	};
+
+	inline constexpr std::array<const wchar_t*, 2> kNgxOtaModules = { {
+		L"sl.dlss_g.dll",
+		L"nvngx_dlssg.dll",
+	} };
+
+	// Detects NVIDIA App ("DLSS Override - Frame Generation") / NGX OTA model-store DLL paths such as
+	// C:\ProgramData\NVIDIA\NGX\models\sl_dlss_g_0\versions\... or ...\NGX\models\dlssg\versions\...
+	inline bool IsNgxOtaModelStorePath(std::wstring_view path) noexcept
+	{
+		if (path.empty())
+			return false;
+		std::string norm;
+		norm.reserve(path.size());
+		for (wchar_t ch : path)
+		{
+			if (ch == L'/')
+				norm.push_back('\\');
+			else if (ch >= L'A' && ch <= L'Z')
+				norm.push_back(static_cast<char>(ch - L'A' + L'a'));
+			else if (ch >= 0 && ch < 0x80)
+				norm.push_back(static_cast<char>(ch));
+			else
+				norm.push_back('?');
+		}
+		return norm.find("\\ngx\\models\\sl_dlss_g") != std::string::npos ||
+		       norm.find("\\ngx\\models\\dlssg\\") != std::string::npos;
+	}
+
+	template <typename GetModulePathFn>
+	inline NgxOtaOverrideInfo DetectNgxOtaOverride(GetModulePathFn&& getModulePath)
+	{
+		for (const wchar_t* mod : kNgxOtaModules)
+		{
+			const std::wstring path = getModulePath(mod);
+			if (!IsNgxOtaModelStorePath(path))
+				continue;
+			NgxOtaOverrideInfo info{};
+			info.detected = true;
+			for (const wchar_t* p = mod; *p != L'\0'; ++p)
+				info.moduleName.push_back((*p >= 0x20 && *p < 0x7f) ? static_cast<char>(*p) : '?');
+			info.loadedPath.reserve(path.size());
+			for (wchar_t ch : path)
+				info.loadedPath.push_back((ch >= 0x20 && ch < 0x7f) ? static_cast<char>(ch) : '?');
+			return info;
+		}
+		return {};
+	}
+
+	inline std::string FormatNgxOtaOverrideLogWarning(const NgxOtaOverrideInfo& info)
+	{
+		if (!info.detected)
+			return {};
+		return "NVIDIA App / NGX OTA override detected: " + info.moduleName +
+			" loaded from model store (" + info.loadedPath +
+			"). NVIDIA App's 'DLSS Override - Frame Generation' or an NGX OTA Streamline plugin can cap generated frames (2x-6x) independently of dlssg-to-xefg settings.";
+	}
 }

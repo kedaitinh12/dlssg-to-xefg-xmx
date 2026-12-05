@@ -203,6 +203,7 @@ namespace Plugin
 	};
 
 	void Report(const Status& status);
+	void CheckNgxOtaOverrideOnce() noexcept;
 
 	// Games whose Streamline HUDLess buffer differs from Backbuffer across the 3D scene (post-process/tone-map mismatch),
 	// causing XeFG's XEFGD_UI_MODE_BACKBUFFER_HUDLESS UI extractor to overwrite interpolated frames with the real backbuffer.

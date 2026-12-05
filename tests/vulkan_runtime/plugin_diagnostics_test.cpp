@@ -90,6 +90,34 @@ int main()
 		CHECK(PluginDiagnostics::CompactDllDisplayPath(fs::path()).empty());
 	}
 
+	// 6. NVIDIA App / NGX OTA model-store override detection
+	{
+		CHECK(PluginDiagnostics::IsNgxOtaModelStorePath(L"C:\\ProgramData\\NVIDIA\\NGX\\models\\dlssg\\versions\\20318480\\files/160_E658703.bin"));
+		CHECK(PluginDiagnostics::IsNgxOtaModelStorePath(L"C:\\ProgramData\\NVIDIA\\NGX\\models\\sl_dlss_g_0\\versions\\20318480\\files\\sl.dlss_g.dll"));
+		CHECK(PluginDiagnostics::IsNgxOtaModelStorePath(L"c:/programdata/nvidia/ngx/models/sl_dlss_g_0/files/sl.dlss_g.dll"));
+		CHECK(!PluginDiagnostics::IsNgxOtaModelStorePath(L"C:\\Games\\MHW\\OptiScaler\\streamline\\sl.dlss_g.dll"));
+		CHECK(!PluginDiagnostics::IsNgxOtaModelStorePath(L"C:\\Windows\\System32\\DriverStore\\FileRepository\\nv_dispig.inf\\nvngx_dlssg.dll"));
+		CHECK(!PluginDiagnostics::IsNgxOtaModelStorePath(L""));
+
+		const auto clean = PluginDiagnostics::DetectNgxOtaOverride([](const wchar_t*) -> std::wstring {
+			return L"C:\\Games\\MHW\\sl.dlss_g.dll";
+		});
+		CHECK(!clean.detected);
+		CHECK(PluginDiagnostics::FormatNgxOtaOverrideLogWarning(clean).empty());
+
+		const auto ota = PluginDiagnostics::DetectNgxOtaOverride([](const wchar_t* mod) -> std::wstring {
+			if (std::wstring_view(mod) == L"sl.dlss_g.dll")
+				return L"C:\\ProgramData\\NVIDIA\\NGX\\models\\sl_dlss_g_0\\versions\\20318480\\files\\sl.dlss_g.dll";
+			return {};
+		});
+		CHECK(ota.detected);
+		CHECK(ota.moduleName == "sl.dlss_g.dll");
+		const auto msg = PluginDiagnostics::FormatNgxOtaOverrideLogWarning(ota);
+		CHECK(msg.find("NVIDIA App / NGX OTA override detected") != std::string::npos);
+		CHECK(msg.find("sl.dlss_g.dll") != std::string::npos);
+		CHECK(msg.find("sl_dlss_g_0") != std::string::npos);
+	}
+
 	fs::remove_all(tmpDir, ec);
 	std::printf("plugin_diagnostics_test: %d checks, %d failed\n", gChecks, gFails);
 	return gFails == 0 ? 0 : 1;
