@@ -589,6 +589,7 @@ int main(int argc, char** argv)
     bool useWarp = false;
     bool probeOnly = false;
     bool verify = false;
+    bool forceSm610 = false;
     std::string verifyLayer;
 
     for (int i = 1; i < argc; ++i)
@@ -615,6 +616,7 @@ int main(int argc, char** argv)
         else if (arg == "--warp")                       useWarp = true;
         else if (arg == "--probe-only")                 probeOnly = true;
         else if (arg == "--verify")                     verify = true;
+        else if (arg == "--force-sm610")                forceSm610 = true;
         else if (arg == "--verify-layer" && i + 1 < argc) verifyLayer = argv[++i];
     }
 
@@ -720,6 +722,12 @@ int main(int argc, char** argv)
     if (probeOnly)
         return 0;
 
+    // SM 6.10 (0x6A) LinAlg shaders are only created when the device reports SM 6.10 (or --force-sm610): vkd3d-proton
+    // aborts the whole process in dxil-spirv on cs_6_10 DXIL instead of failing CreateComputePipelineState.
+    const bool sm610Ok = forceSm610 || highestSm >= 0x6Au;
+    if (!sm610Ok)
+        std::printf("SM 6.10 shaders skipped: device HighestSM=0x%02X (use --force-sm610 to try them anyway)\n", highestSm);
+
     D3D12_COMMAND_QUEUE_DESC qd{};
     qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
     ComPtr<ID3D12CommandQueue> queue;
@@ -727,7 +735,8 @@ int main(int argc, char** argv)
         return 1;
 
     if (!verifyLayer.empty())
-        return phase0::RunVerifyLayer(dev.Get(), queue.Get(), verifyLayer, shaderRoot, renderW, renderH, warmupIters, timedIters);
+        return phase0::RunVerifyLayer(dev.Get(), queue.Get(), verifyLayer, shaderRoot, renderW, renderH, warmupIters, timedIters,
+            highestSm, sm610Ok);
 
     std::printf("Workload: 17 XeFG layers @ %ux%u (warmup=%u, timed=%u)\n\n", renderW, renderH, warmupIters, timedIters);
 
@@ -780,8 +789,10 @@ int main(int argc, char** argv)
         {
             const auto vd = VerifyLayer(dev.Get(), queue.Get(), rootSig.Get(), actBuf.Get(), wgtBuf.Get(), outBuf.Get(),
                 shaderRoot / "dot4" / (std::string(L.program) + ".dxil"), L, false, actHost, wgtHost);
-            const auto vl = VerifyLayer(dev.Get(), queue.Get(), rootSig.Get(), actBuf.Get(), wgtBuf.Get(), outBuf.Get(),
-                shaderRoot / "linalg" / (std::string(L.program) + ".dxil"), L, true, actHost, wgtHost);
+            const auto vl = sm610Ok
+                ? VerifyLayer(dev.Get(), queue.Get(), rootSig.Get(), actBuf.Get(), wgtBuf.Get(), outBuf.Get(),
+                      shaderRoot / "linalg" / (std::string(L.program) + ".dxil"), L, true, actHost, wgtHost)
+                : VerifyResult{};
             dot4Ran += vd.ran; linalgRan += vl.ran;
             dot4Ok += (vd.ran && vd.mismatches == 0); linalgOk += (vl.ran && vl.mismatches == 0);
             auto st = [](const VerifyResult& v) -> std::string {
@@ -800,8 +811,9 @@ int main(int argc, char** argv)
     RunModeBench(dev.Get(), queue.Get(), rootSig.Get(), actBuf.Get(), wgtBuf.Get(), outBuf.Get(),
         renderW, renderH, warmupIters, timedIters, shaderRoot / "dot4", "dot4", dot4Timings);
 
-    RunModeBench(dev.Get(), queue.Get(), rootSig.Get(), actBuf.Get(), wgtBuf.Get(), outBuf.Get(),
-        renderW, renderH, warmupIters, timedIters, shaderRoot / "linalg", "linalg", linalgTimings);
+    if (sm610Ok)
+        RunModeBench(dev.Get(), queue.Get(), rootSig.Get(), actBuf.Get(), wgtBuf.Get(), outBuf.Get(),
+            renderW, renderH, warmupIters, timedIters, shaderRoot / "linalg", "linalg", linalgTimings);
 
     std::printf("%-10s %-16s %3s %3s %3s | %9s %9s | %9s %9s | %7s\n",
         "Program", "Kernel", "Fam", "IN", "OUT", "Dot4 avg", "Dot4 p50", "LinAlg av", "LinAlg50", "Speedup");

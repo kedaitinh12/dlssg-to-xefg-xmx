@@ -953,6 +953,7 @@ struct VariantSpec
     std::string name;
     std::filesystem::path path;
     int amdGate; // 0 = none, 1 = rdna4, 2 = rdna3, 3 = rdna3 emu
+    bool needsSm610 = false; // cs_6_10 LinAlg: never handed to the driver unless the device reports SM 6.10
 };
 
 struct LayerOutcome
@@ -973,7 +974,8 @@ inline std::string HexHr(HRESULT h)
 }
 
 inline LayerOutcome VerifyOne(ID3D12Device* dev, ID3D12CommandQueue* queue, Runner& run, const LayerDesc& L,
-    const std::vector<VariantSpec>& specs, const AmdState& amd, uint32_t renderW, uint32_t renderH, uint32_t warmup, uint32_t iters)
+    const std::vector<VariantSpec>& specs, const AmdState& amd, uint32_t renderW, uint32_t renderH, uint32_t warmup, uint32_t iters,
+    uint32_t highestSm, bool sm610Ok)
 {
     LayerOutcome oc;
     oc.program = L.program;
@@ -993,6 +995,14 @@ inline LayerOutcome VerifyOne(ID3D12Device* dev, ID3D12CommandQueue* queue, Runn
         bytes[v] = ReadAll(specs[v].path);
         if (bytes[v].empty())
             skip[v] = "missing " + specs[v].path.filename().string();
+        else if (specs[v].needsSm610 && !sm610Ok)
+        {
+            // Some D3D12 layers (vkd3d-proton's dxil-spirv) abort the process on cs_6_10 DXIL instead of failing the
+            // PSO, so SM 6.10 shaders are not even probed on a device that does not report SM 6.10.
+            char why[64];
+            std::snprintf(why, sizeof(why), "needs SM 6.10 (device HighestSM=0x%02X)", highestSm);
+            skip[v] = why;
+        }
         else if (specs[v].amdGate == 1 && !amd.rdna4)
             skip[v] = "rdna4 self-test not verified";
         else if (specs[v].amdGate == 2 && !amd.rdna3)
@@ -1005,7 +1015,7 @@ inline LayerOutcome VerifyOne(ID3D12Device* dev, ID3D12CommandQueue* queue, Runn
             if (FAILED(hr))
                 skip[v] = "embedded root signature " + HexHr(hr);
         }
-        else if (v > 0 && specs[v].name.rfind("linalg", 0) == 0)
+        else if (v > 0 && specs[v].needsSm610)
         {
             // In game LinAlg runs with XeFG's root signature, but Install() pre-creates it from the embedded one.
             ComPtr<ID3D12RootSignature> probe;
@@ -1142,7 +1152,8 @@ inline LayerOutcome VerifyOne(ID3D12Device* dev, ID3D12CommandQueue* queue, Runn
 // programs use the 17-layer sets in shaders/native17/{dot4,linalg,amd_ext,amd_ext_rdna3,amd_ext_rdna3_emu}/<prog>.dxil.
 // Returns 0 = every variant that ran is exact, 3 = a mismatch, 4 = no candidate ran.
 inline int RunVerifyLayer(ID3D12Device* dev, ID3D12CommandQueue* queue, const std::string& program,
-    const std::filesystem::path& shaderRoot, uint32_t renderW, uint32_t renderH, uint32_t warmup, uint32_t iters)
+    const std::filesystem::path& shaderRoot, uint32_t renderW, uint32_t renderH, uint32_t warmup, uint32_t iters,
+    uint32_t highestSm, bool sm610Ok)
 {
     std::vector<const LayerDesc*> layers;
     bool usePhase0 = false;
@@ -1182,8 +1193,8 @@ inline int RunVerifyLayer(ID3D12Device* dev, ID3D12CommandQueue* queue, const st
             const std::string p = L->program;
             specs = {
                 { "dot4", d / (p + "_dot4.dxil"), 0 },
-                { "w32", d / (p + "_w32.dxil"), 0 },
-                { "w64", d / (p + "_w64.dxil"), 0 },
+                { "w32", d / (p + "_w32.dxil"), 0, true },
+                { "w64", d / (p + "_w64.dxil"), 0, true },
                 { "amd_ext", d / (p + "_amd_ext.dxil"), 1 },
                 { "amd_ext_rdna3", d / (p + "_amd_ext_rdna3.dxil"), 2 },
                 { "amd_ext_rdna3_emu", d / (p + "_amd_ext_rdna3_emu.dxil"), 3 },
@@ -1196,13 +1207,13 @@ inline int RunVerifyLayer(ID3D12Device* dev, ID3D12CommandQueue* queue, const st
             specs = {
                 { "dot4", d / "dot4" / f, 0 },
                 { "dot4_v17r36", d / "dot4_v17r36" / f, 0 }, // candidate dot4 rewrite vs the production reference
-                { "linalg_w64", d / "linalg" / f, 0 },
+                { "linalg_w64", d / "linalg" / f, 0, true },
                 { "amd_ext", d / "amd_ext" / f, 1 },
                 { "amd_ext_rdna3", d / "amd_ext_rdna3" / f, 2 },
                 { "amd_ext_rdna3_emu", d / "amd_ext_rdna3_emu" / f, 3 },
             };
         }
-        outcomes.push_back(VerifyOne(dev, queue, run, *L, specs, amd, renderW, renderH, warmup, iters));
+        outcomes.push_back(VerifyOne(dev, queue, run, *L, specs, amd, renderW, renderH, warmup, iters, highestSm, sm610Ok));
         if (FAILED(dev->GetDeviceRemovedReason()))
         {
             std::printf("[verify] device removed (%s); stopping\n", HexHr(dev->GetDeviceRemovedReason()).c_str());

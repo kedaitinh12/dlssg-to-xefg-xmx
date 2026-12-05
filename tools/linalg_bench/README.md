@@ -67,3 +67,6 @@ and `(N.NNNx vs dot4)` is the median over rounds of dot4 / variant within the sa
 longer favour whichever variant runs first.
 Exit code 0 = every variant that ran is exact, 3 = a mismatch, 4 = no candidate ran.
 `run_phase0_verify.bat` writes `phase0_verify.txt` and `verify_all17.txt`.
+SM 6.10 (cs_6_10 LinAlg: phase0 `w32`/`w64`, native17 `linalg_w64`, and the legacy `--verify`/bench linalg set) is only
+created when the device reports HighestSM >= 0x6A, otherwise it is listed as `needs SM 6.10`; `--force-sm610` overrides
+that. On Wine/Proton, vkd3d-proton's dxil-spirv aborts the process on cs_6_10 DXIL instead of failing the PSO.
