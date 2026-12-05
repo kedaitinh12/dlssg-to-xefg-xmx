@@ -2284,6 +2284,23 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 					route.gpuName.empty() ? std::string("unknown") : route.gpuName, route.deviceId,
 					settings.model, MfgKernels::MfgModel);
 			}
+			else if (xefg_wmma::UsesD3D12Dot4Override())
+			{
+				// The D3D12 layer override also runs under 'XMX Port' (same model 16): plain dot4 on RDNA 2 / RDNA 3
+				// iGPU, native wave matrices where they are active (PrefersD3D12Dot4 is true for those too).
+				const bool native = xefg_wmma::NativeWmmaActive();
+				const char* label = xefg_wmma::IsRdna2() ? "RDNA 2" : xefg_wmma::IsRdna3Igpu() ? "RDNA 3 iGPU"
+					: xefg_wmma::IsRdna4() ? "RDNA 4" : xefg_wmma::IsRdna3() ? "RDNA 3" : "AMD";
+				const char* mode = native
+					? VulkanPolicy::D3D12NativeWmmaBackendName(
+						static_cast<VulkanPolicy::D3D12NativeWmmaBackend>(xefg_wmma::NativeWmmaBackend()))
+					: xefg_wmma::Dot4SplitActive() ? "dot4_split"
+					: (xefg_wmma::Dot4Wave64Active() ? "dot4add_i8packed (Wave64)" : "dot4add_i8packed (Wave32)");
+				Log::Info("{} D3D12 {} route active under '{}' on {} (0x{:04X}, {} shaders, mode: {})",
+					label, native ? "native WMMA" : "dot4", Plugin::PathName(path),
+					route.gpuName.empty() ? std::string("unknown") : route.gpuName,
+					route.deviceId, route.overrideLayers, mode);
+			}
 			else
 			{
 				Log::Info("WMMA available on AMD GPU {} (0x{:04X}) but not active because Network path is '{}' (switch to WMMA to enable)",

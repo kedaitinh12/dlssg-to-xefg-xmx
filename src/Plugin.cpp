@@ -301,7 +301,12 @@ namespace
 		auto line = std::format("XeFG {}.{}.{}", library.major, library.minor, library.patch);
 
 		if (active && !current.failed)
-			line += std::format(" \xC2\xB7 Path: {}", NetworkName(current.network));
+		{
+			// Under 'XMX Port' the D3D12 layer override still runs: dot4, or native wave matrices where active
+			const bool d3d12UnderPort = (current.network == Plugin::Network::XmxPort) && xefg_wmma::UsesD3D12Dot4Override();
+			line += std::format(" \xC2\xB7 Path: {}{}", NetworkName(current.network),
+				!d3d12UnderPort ? "" : xefg_wmma::NativeWmmaActive() ? " (D3D12 native WMMA)" : " (D3D12 dot4)");
+		}
 
 		api->Text(line.c_str());
 		api->ItemTooltip(std::format(
@@ -762,7 +767,7 @@ namespace
 				   "- CUDA: Fastest on NVIDIA RTX cards.\n"
 				   "- XMX (native): Best on Intel Arc cards.\n"
 				   "- Fallback (DP4a): Safest backup if a game freezes or crashes (no need to delete folders).\n"
-				   "- XMX Port: Compatible backup for other GPUs.");
+				   "- XMX Port: Compatible backup (on AMD it still uses the D3D12 dot4 or native WMMA layer shaders).");
 
 		bool hudlessUi = Plugin::options.hudlessUi;
 
