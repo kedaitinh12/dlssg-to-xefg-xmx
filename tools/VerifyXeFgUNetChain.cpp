@@ -406,6 +406,22 @@ bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12Comman
         }
     }
 
+    // Optional per-layer native baseline (wmma/<backend>/<program>.dxil) for 3-way BENCH (dot4 vs per_layer vs unet_chain)
+    Kernel perLayerKernels[kUNetSteps];
+    bool hasPerLayer = false;
+    if (runBench)
+    {
+        const auto perLayerDir = wmmaDir / backend;
+        bool allLoaded = std::filesystem::is_directory(perLayerDir);
+        for (uint32_t i = 0; i < kUNetSteps && allLoaded; ++i)
+        {
+            const auto kp = perLayerDir / (std::string(kUNetDefs[i].program) + ".dxil");
+            if (!CreateEmbeddedKernel(dev, kp, perLayerKernels[i]))
+                allLoaded = false;
+        }
+        hasPerLayer = allLoaded;
+    }
+
     // 2. Descriptor heap (generous 256 descriptors)
     D3D12_DESCRIPTOR_HEAP_DESC hd{};
     hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
@@ -655,6 +671,28 @@ bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12Comman
             cl->SetComputeRootDescriptorTable(1, gpuH(40u + i * 3u));
             const uint32_t c0[4] = { outW[i], outH[i], 0u, 0u };
             cl->SetComputeRoot32BitConstants(2, 4, c0, 0);
+            const uint32_t gx = (outW[i] + d.tileW - 1u) / d.tileW;
+            const uint32_t gy = (outH[i] + d.tileH - 1u) / d.tileH;
+            cl->Dispatch(gx, gy, d.gridZ);
+            if (i + 1 < kUNetSteps)
+                Transition(cl, refMid[i].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            else
+                UavBarrier(cl);
+        }
+    };
+
+    auto recordPerLayerChain = [&](ID3D12GraphicsCommandList* cl) {
+        for (uint32_t i = 0; i < kUNetSteps; ++i)
+        {
+            const auto& d = kUNetDefs[i];
+            cl->SetComputeRootSignature(perLayerKernels[i].rs.Get());
+            cl->SetPipelineState(perLayerKernels[i].pso.Get());
+            cl->SetComputeRootDescriptorTable(0, gpuH(i * 3u));
+            cl->SetComputeRootDescriptorTable(1, gpuH(40u + i * 3u));
+            const uint32_t c0[4] = { outW[i], outH[i], 0u, 0u };
+            cl->SetComputeRoot32BitConstants(2, 4, c0, 0);
+            if (!isLinAlg)
+                cl->SetComputeRootUnorderedAccessView(3, magicBuf->GetGPUVirtualAddress());
             const uint32_t gx = (outW[i] + d.tileW - 1u) / d.tileW;
             const uint32_t gy = (outH[i] + d.tileH - 1u) / d.tileH;
             cl->Dispatch(gx, gy, d.gridZ);
@@ -920,16 +958,16 @@ bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12Comman
         }
     }
 
-    // 8. Optional GPU timestamp benchmark (dot4 vs unet_chain)
+    // 8. Optional GPU timestamp benchmark (dot4 vs per_layer vs unet_chain)
     if (runBench && mismatches == 0 && tickToMs > 0.0)
     {
         constexpr uint32_t kWarmup = 16;
         constexpr uint32_t kIters = 64;
-        D3D12_QUERY_HEAP_DESC qd{ D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 4, 0 };
+        D3D12_QUERY_HEAP_DESC qd{ D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 6, 0 };
         ComPtr<ID3D12QueryHeap> qHeap;
         ComPtr<ID3D12Resource> qBuf;
         if (SUCCEEDED(dev->CreateQueryHeap(&qd, IID_PPV_ARGS(&qHeap))) &&
-            CreateBuffer(dev, 32, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, qBuf))
+            CreateBuffer(dev, 48, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, qBuf))
         {
             alloc->Reset();
             list->Reset(alloc, nullptr);
@@ -942,8 +980,15 @@ bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12Comman
                 for (uint32_t i = 0; i + 1 < kUNetSteps; ++i)
                     Transition(list, refMid[i].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
                 recordRefChain(list);
+                if (hasPerLayer)
+                {
+                    for (uint32_t i = 0; i + 1 < kUNetSteps; ++i)
+                        Transition(list, refMid[i].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                    recordPerLayerChain(list);
+                }
                 recordCandChain(list);
             }
+
             list->EndQuery(qHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
             for (uint32_t it = 0; it < kIters; ++it)
             {
@@ -954,20 +999,43 @@ bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12Comman
             list->EndQuery(qHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
 
             list->EndQuery(qHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 2);
-            for (uint32_t it = 0; it < kIters; ++it)
-                recordCandChain(list);
+            if (hasPerLayer)
+            {
+                for (uint32_t it = 0; it < kIters; ++it)
+                {
+                    for (uint32_t i = 0; i + 1 < kUNetSteps; ++i)
+                        Transition(list, refMid[i].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                    recordPerLayerChain(list);
+                }
+            }
             list->EndQuery(qHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 3);
 
-            list->ResolveQueryData(qHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 4, qBuf.Get(), 0);
+            list->EndQuery(qHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 4);
+            for (uint32_t it = 0; it < kIters; ++it)
+                recordCandChain(list);
+            list->EndQuery(qHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 5);
+
+            list->ResolveQueryData(qHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 6, qBuf.Get(), 0);
             if (SubmitAndWait(queue, list, fence, ev, fenceVal))
             {
                 const uint64_t* ts = nullptr;
                 qBuf->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint64_t**>(&ts)));
                 const double dot4Ms = double(ts[1] - ts[0]) * tickToMs / double(kIters);
-                const double chainMs = double(ts[3] - ts[2]) * tickToMs / double(kIters);
+                const double perLayerMs = hasPerLayer ? (double(ts[3] - ts[2]) * tickToMs / double(kIters)) : 0.0;
+                const double chainMs = double(ts[5] - ts[4]) * tickToMs / double(kIters);
                 qBuf->Unmap(0, nullptr);
-                std::printf("  BENCH   %-6s  dot4=%.3f ms  unet_chain(%s)=%.3f ms  speedup=%.2fx\n",
-                    rc.name.c_str(), dot4Ms, backend.c_str(), chainMs, chainMs > 0.0 ? (dot4Ms / chainMs) : 0.0);
+                if (hasPerLayer)
+                {
+                    std::printf("  BENCH   %-6s  dot4=%.3f ms  per_layer(%s)=%.3f ms  unet_chain(%s)=%.3f ms  vs_dot4=%.2fx  vs_per_layer=%.2fx\n",
+                        rc.name.c_str(), dot4Ms, backend.c_str(), perLayerMs, backend.c_str(), chainMs,
+                        chainMs > 0.0 ? (dot4Ms / chainMs) : 0.0,
+                        chainMs > 0.0 ? (perLayerMs / chainMs) : 0.0);
+                }
+                else
+                {
+                    std::printf("  BENCH   %-6s  dot4=%.3f ms  unet_chain(%s)=%.3f ms  speedup=%.2fx\n",
+                        rc.name.c_str(), dot4Ms, backend.c_str(), chainMs, chainMs > 0.0 ? (dot4Ms / chainMs) : 0.0);
+                }
             }
         }
     }
