@@ -32,6 +32,7 @@ struct Status
     bool unetChainReady{false};
     bool unetChainActive{false};
     bool unetChainVerified{false};
+    bool unetChainOptInAvailable{false};
     uint32_t waveMmaTier{};
     uint32_t layers{};
     uint32_t overrideLayers{};

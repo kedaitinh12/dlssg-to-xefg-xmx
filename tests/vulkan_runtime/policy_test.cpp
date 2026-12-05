@@ -2513,16 +2513,40 @@ int main()
 		CHECK(VulkanPolicy::NextIdleOffFrames(idle, true, false) == 0u);
 	}
 
-	// v17r47 U-Net chain runtime gate (strictly RDNA 4 + native amd_driver_ext + self-test 256/256 + kill switch)
+	// v17r48 U-Net chain runtime gate: RDNA 4 default-on, RDNA 3 opt-in (XEFG_NATIVE_CHAIN=1),
+	// strict layout/arch match, native amd_driver_ext only (excludes RDNA 3 iGPU dot4), 256/256 self-test.
 	{
 		using namespace xefg_unet_chain;
-		CHECK(ShouldEnableUNetChain(true, true, 256, false, true));
-		CHECK(!ShouldEnableUNetChain(false, true, 256, false, true));   // RDNA 3 / non-RDNA 4 locked
-		CHECK(!ShouldEnableUNetChain(true, false, 256, false, true));   // bridge / dot4 blocked
-		CHECK(!ShouldEnableUNetChain(true, true, 255, false, true));    // self-test must be 256/256
-		CHECK(!ShouldEnableUNetChain(true, true, -1, false, true));     // failed self-test blocked
-		CHECK(!ShouldEnableUNetChain(true, true, 256, true, true));     // XEFG_NATIVE_CHAIN=0 kill switch
-		CHECK(!ShouldEnableUNetChain(true, true, 256, false, false));   // missing shaders blocked
+		// RDNA 4: enabled on Default & ForceOn, disabled on ForceOff
+		CHECK(ShouldEnableUNetChain(UNetArch::Rdna4, true, UNetArch::Rdna4, 256, UNetChainEnvMode::Default, true));
+		CHECK(ShouldEnableUNetChain(UNetArch::Rdna4, true, UNetArch::Rdna4, 256, UNetChainEnvMode::ForceOn, true));
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna4, true, UNetArch::Rdna4, 256, UNetChainEnvMode::ForceOff, true));
+		// RDNA 4 failure / mismatch guards
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna4, false, UNetArch::Rdna4, 256, UNetChainEnvMode::Default, true));  // bridge / dot4 blocked
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna4, true, UNetArch::Rdna3, 256, UNetChainEnvMode::Default, true));   // RDNA4 with rdna3 self-test/layout must stay OFF
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna4, true, UNetArch::Rdna3, 256, UNetChainEnvMode::ForceOn, true));   // layout mismatch blocked even with =1
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna4, true, UNetArch::None, 256, UNetChainEnvMode::Default, true));
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna4, true, UNetArch::Rdna4, 255, UNetChainEnvMode::Default, true));   // self-test must be 256/256
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna4, true, UNetArch::Rdna4, -1, UNetChainEnvMode::ForceOn, true));    // failed self-test blocked
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna4, true, UNetArch::Rdna4, 256, UNetChainEnvMode::Default, false));  // missing shaders blocked
+
+		// RDNA 3: disabled by default (opt-in), enabled with XEFG_NATIVE_CHAIN=1, disabled on ForceOff
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna3, true, UNetArch::Rdna3, 256, UNetChainEnvMode::Default, true));
+		CHECK(ShouldEnableUNetChain(UNetArch::Rdna3, true, UNetArch::Rdna3, 256, UNetChainEnvMode::ForceOn, true));
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna3, true, UNetArch::Rdna3, 256, UNetChainEnvMode::ForceOff, true));
+		// RDNA 3 iGPU (runs D3D12 dot4, isNativeAmdDriverExt == false) must stay OFF even with XEFG_NATIVE_CHAIN=1
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna3, false, UNetArch::Rdna3, 256, UNetChainEnvMode::ForceOn, true));
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna3, false, UNetArch::None, 256, UNetChainEnvMode::ForceOn, true));
+		// RDNA 3 failure / mismatch guards
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna3, true, UNetArch::Rdna4, 256, UNetChainEnvMode::ForceOn, true));   // RDNA3 with rdna4 layout blocked
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna3, true, UNetArch::Rdna3, 255, UNetChainEnvMode::ForceOn, true));   // self-test must be 256/256
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna3, true, UNetArch::Rdna3, -1, UNetChainEnvMode::ForceOn, true));
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna3, true, UNetArch::Rdna3, 256, UNetChainEnvMode::ForceOn, false));
+
+		// Non-RDNA3/4 (e.g. RDNA 2 / unknown) always OFF
+		CHECK(!ShouldEnableUNetChain(UNetArch::None, true, UNetArch::None, 256, UNetChainEnvMode::ForceOn, true));
+		CHECK(!ShouldEnableUNetChain(UNetArch::None, true, UNetArch::Rdna4, 256, UNetChainEnvMode::ForceOn, true));
+
 		// Weight-table churn guard (<= 3 repacks allowed; > 3 disables chain)
 		CHECK(!IsWeightRepackExcessive(0u));
 		CHECK(!IsWeightRepackExcessive(1u));

@@ -140,17 +140,44 @@ enum class UNetVerifyOutcome : uint8_t
     Error = 4,
 };
 
-// Runtime gate for the D3D12 native U-Net Wave Matrix chain (v17r47).
-// Strictly gated to RDNA 4 (self-test 256/256) on the native amd_driver_ext route,
-// with XEFG_NATIVE_CHAIN=0 kill switch and verified shader pack. RDNA 3 remains locked
-// until RX 7800 XT passes standalone unet_verify ALL EXACT.
-inline constexpr bool ShouldEnableUNetChain(bool isRdna4,
+enum class UNetArch : uint8_t
+{
+    None = 0,
+    Rdna3 = 1,
+    Rdna4 = 2,
+};
+
+enum class UNetChainEnvMode : uint8_t
+{
+    Default = 0,  // XEFG_NATIVE_CHAIN unset
+    ForceOn = 1,  // XEFG_NATIVE_CHAIN=1
+    ForceOff = 2, // XEFG_NATIVE_CHAIN=0
+};
+
+// Runtime gate for the D3D12 native U-Net Wave Matrix chain (v17r48).
+// - XEFG_NATIVE_CHAIN=0: always disabled.
+// - Unset: enabled by default on RDNA 4, opt-in (disabled by default) on RDNA 3.
+// - XEFG_NATIVE_CHAIN=1: enables RDNA 3 (and RDNA 4), still requiring native amd_driver_ext,
+//   matching amd_ext layout, 256/256 self-test for that layout, and ready shader pack.
+// - RDNA 3 iGPUs run D3D12 dot4 (isNativeAmdDriverExt == false) and are excluded.
+inline constexpr bool ShouldEnableUNetChain(UNetArch gpuArch,
                                             bool isNativeAmdDriverExt,
-                                            int selfTestRdna4Matches,
-                                            bool envDisabled,
+                                            UNetArch amdExtLayout,
+                                            int selfTestMatches,
+                                            UNetChainEnvMode envMode,
                                             bool shadersReady) noexcept
 {
-    return isRdna4 && isNativeAmdDriverExt && selfTestRdna4Matches == 256 && !envDisabled && shadersReady;
+    if (envMode == UNetChainEnvMode::ForceOff)
+        return false;
+    if (!isNativeAmdDriverExt || !shadersReady || selfTestMatches != 256)
+        return false;
+    if (gpuArch == UNetArch::None || amdExtLayout != gpuArch)
+        return false;
+    if (gpuArch == UNetArch::Rdna4)
+        return true;
+    if (gpuArch == UNetArch::Rdna3)
+        return envMode == UNetChainEnvMode::ForceOn;
+    return false;
 }
 
 // Guard against unstable/rotating XeFG descriptor tables: if weights have to be repacked

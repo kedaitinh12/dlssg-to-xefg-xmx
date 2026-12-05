@@ -275,11 +275,15 @@ jobs:
           python tools/CheckXeFgUNetChain.py (Join-Path $wmma "unet_chain") --backends $backends
           if ($LASTEXITCODE -ne 0) { throw "U-Net chain shader validation failed" }
 
-          # Stage verified RDNA 4 U-Net chain shaders (helpers + amd_ext) into the release DLL payload (v17r47).
+          # Stage verified RDNA 4 + RDNA 3 U-Net chain shaders (helpers + amd_ext + amd_ext_rdna3) into the release DLL payload (v17r48).
           $relUnet = "bin\Release\xefg_mfg_programs\wmma\unet_chain"
           New-Item -ItemType Directory -Force -Path (Join-Path $relUnet "amd_ext") | Out-Null
+          New-Item -ItemType Directory -Force -Path (Join-Path $relUnet "amd_ext_rdna3") | Out-Null
           Copy-Item (Join-Path $wmma "unet_chain\*.dxil") $relUnet -Force
           Copy-Item (Join-Path $wmma "unet_chain\amd_ext\*") (Join-Path $relUnet "amd_ext") -Force
+          Copy-Item (Join-Path $wmma "unet_chain\amd_ext_rdna3\*") (Join-Path $relUnet "amd_ext_rdna3") -Force
+          python tools/CheckXeFgUNetChain.py $relUnet --backends amd_ext amd_ext_rdna3
+          if ($LASTEXITCODE -ne 0) { throw "Staged release U-Net chain payload validation failed" }
 
           # Compile standalone --verify-chain unet harness with MSVC x64
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"

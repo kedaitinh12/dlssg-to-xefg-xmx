@@ -1,8 +1,9 @@
 #pragma once
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Runtime D3D12 Fusion U-Net Wave Matrix chain executor (v17r47).
-// Strictly gated to RDNA 4 (WaveMatrix self-test 256/256) on the native amd_driver_ext route.
+// Runtime D3D12 Fusion U-Net Wave Matrix chain executor (v17r48).
+// Enabled by default on RDNA 4 and opt-in (XEFG_NATIVE_CHAIN=1) on RDNA 3, gated on
+// native amd_driver_ext with matching layout and 256/256 WaveMatrix self-test.
 // Replaces the 12 per-layer U-Net dispatches with one-time GPU weight repacking + private
 // halo-padded RWByteAddressBuffer intermediates, with per-layer fallback on any mismatch or error,
 // XEFG_NATIVE_CHAIN=0 kill switch, and XEFG_NATIVE_CHAIN_VERIFY=1 in-game byte-exact verification.
@@ -288,7 +289,8 @@ class Runtime
 {
 public:
     bool Install(ID3D12Device* device, const std::filesystem::path& wmmaDir,
-                 bool isRdna4, bool isNativeAmdExt, bool envDisabled, bool envVerify,
+                 UNetArch gpuArch, bool isNativeAmdExt, UNetArch amdExtLayout,
+                 UNetChainEnvMode envMode, bool envVerify,
                  const RuntimeCallbacks& cbs) noexcept
     {
         std::lock_guard lock(mutex_);
@@ -296,35 +298,61 @@ public:
         cb_ = cbs;
         verifyRequested_ = envVerify;
 
-        if (!device || !isRdna4 || !isNativeAmdExt || envDisabled)
+        const bool archSupported = (gpuArch == UNetArch::Rdna4 || gpuArch == UNetArch::Rdna3);
+        const bool layoutMatches = archSupported && (amdExtLayout == gpuArch);
+        if (!device || !isNativeAmdExt || !layoutMatches)
+            return false;
+
+        const bool isRdna3 = (amdExtLayout == UNetArch::Rdna3);
+        const char* archTag = isRdna3 ? "rdna3" : "rdna4";
+        const char* backendTag = isRdna3 ? "amd_ext_rdna3" : "amd_ext";
+        const char* matchKey = isRdna3 ? "rdna3_matches" : "rdna4_matches";
+        const wchar_t* backendSubdir = isRdna3 ? L"amd_ext_rdna3" : L"amd_ext";
+        const wchar_t* selfTestFile = isRdna3 ? L"WaveMatrixSelfTest_rdna3.dxil" : L"WaveMatrixSelfTest_rdna4.dxil";
+
+        if (envMode == UNetChainEnvMode::ForceOff)
         {
-            if (isRdna4 && isNativeAmdExt && envDisabled)
-                LogMsg("\"state\":\"disabled\",\"reason\":\"env_XEFG_NATIVE_CHAIN_0\"");
+            LogMsg(std::string("\"state\":\"disabled\",\"arch\":\"") + archTag +
+                   "\",\"reason\":\"env_XEFG_NATIVE_CHAIN_0\"");
             return false;
         }
 
         const auto chainRoot = wmmaDir / L"unet_chain";
-        const auto backendDir = chainRoot / L"amd_ext";
+        const auto backendDir = chainRoot / backendSubdir;
         std::error_code ec;
         if (!std::filesystem::is_directory(backendDir, ec))
         {
-            LogMsg("\"state\":\"unavailable\",\"reason\":\"missing_unet_chain_dir\"");
+            LogMsg(std::string("\"state\":\"unavailable\",\"arch\":\"") + archTag +
+                   "\",\"reason\":\"missing_unet_chain_dir\"");
             return false;
         }
 
-        // 1. Run WaveMatrix RDNA 4 self-test (must score 256/256 before enabling chain).
-        selfTestMatches_ = RunWaveMatrixSelfTest(device, chainRoot / L"WaveMatrixSelfTest_rdna4.dxil");
+        // 1. Run WaveMatrix self-test for the active layout (must score 256/256 before enabling chain).
+        selfTestMatches_ = RunWaveMatrixSelfTest(device, chainRoot / selfTestFile);
         if (selfTestMatches_ != 256)
         {
-            LogMsg("\"state\":\"unavailable\",\"reason\":\"selftest_failed\",\"rdna4_matches\":" +
+            LogMsg(std::string("\"state\":\"unavailable\",\"arch\":\"") + archTag +
+                   "\",\"reason\":\"selftest_failed\",\"" + matchKey + "\":" +
                    std::to_string(selfTestMatches_));
             return false;
         }
 
-        // 2. Load manifest & pre-create embedded-RS PSOs for helpers + all unique amd_ext U-Net kernels.
+        // RDNA 3 is opt-in (XEFG_NATIVE_CHAIN=1) until in-game verification & vs_per_layer confirm gain.
+        if (!ShouldEnableUNetChain(gpuArch, isNativeAmdExt, amdExtLayout, selfTestMatches_, envMode, /*shadersReady=*/true))
+        {
+            if (isRdna3 && envMode == UNetChainEnvMode::Default)
+            {
+                optInAvailable_.store(true, std::memory_order_release);
+                LogMsg("\"state\":\"opt_in_available\",\"arch\":\"rdna3\",\"rdna3_matches\":256,\"hint\":\"XEFG_NATIVE_CHAIN=1\"");
+            }
+            return false;
+        }
+
+        // 2. Load manifest & pre-create embedded-RS PSOs for shared helpers + all unique backend U-Net kernels.
         if (!LoadManifest(backendDir / L"unet_chain.tsv"))
         {
-            LogMsg("\"state\":\"unavailable\",\"reason\":\"manifest_load_failed\"");
+            LogMsg(std::string("\"state\":\"unavailable\",\"arch\":\"") + archTag +
+                   "\",\"reason\":\"manifest_load_failed\"");
             return false;
         }
 
@@ -333,7 +361,8 @@ public:
             !CreateEmbeddedKernel(device, chainRoot / L"PortUNetUp.dxil", kUp_) ||
             !CreateEmbeddedKernel(device, chainRoot / L"PortUNetUpTex.dxil", kUpTex_))
         {
-            LogMsg("\"state\":\"unavailable\",\"reason\":\"helper_pso_failed\"");
+            LogMsg(std::string("\"state\":\"unavailable\",\"arch\":\"") + archTag +
+                   "\",\"reason\":\"helper_pso_failed\"");
             ResetUnlocked();
             return false;
         }
@@ -358,7 +387,8 @@ public:
                     Kernel k;
                     if (!CreateEmbeddedKernel(device, backendDir / fn, k))
                     {
-                        LogMsg("\"state\":\"unavailable\",\"reason\":\"kernel_pso_failed\",\"file\":\"" + fn + "\"");
+                        LogMsg(std::string("\"state\":\"unavailable\",\"arch\":\"") + archTag +
+                               "\",\"reason\":\"kernel_pso_failed\",\"file\":\"" + fn + "\"");
                         ResetUnlocked();
                         return false;
                     }
@@ -370,11 +400,13 @@ public:
         device_ = device;
         descInc_ = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         shadersReady_ = (descInc_ > 0u);
-        const bool enabled = ShouldEnableUNetChain(isRdna4, isNativeAmdExt, selfTestMatches_, envDisabled, shadersReady_);
+        activeArch_ = amdExtLayout;
+        const bool enabled = ShouldEnableUNetChain(gpuArch, isNativeAmdExt, amdExtLayout, selfTestMatches_, envMode, shadersReady_);
         ready_.store(enabled, std::memory_order_release);
         if (enabled)
         {
-            LogMsg("\"state\":\"ready\",\"backend\":\"amd_ext\",\"rdna4_matches\":256,\"kernels\":" +
+            LogMsg(std::string("\"state\":\"ready\",\"arch\":\"") + archTag +
+                   "\",\"backend\":\"" + backendTag + "\",\"" + matchKey + "\":256,\"kernels\":" +
                    std::to_string(kernels_.size()) + ",\"verify\":" + (verifyRequested_ ? "true" : "false"));
         }
         return enabled;
@@ -442,6 +474,11 @@ public:
     bool VerifiedExact() const noexcept
     {
         return verifiedExact_.load(std::memory_order_acquire);
+    }
+
+    bool OptInAvailable() const noexcept
+    {
+        return optInAvailable_.load(std::memory_order_acquire);
     }
 
     int SelfTestMatches() const noexcept { return selfTestMatches_; }
@@ -533,7 +570,9 @@ public:
 
             if (!active_.exchange(true, std::memory_order_acq_rel))
             {
-                LogMsg("\"state\":\"active\",\"route\":\"D3D12 amd_ext + U-Net chain (RDNA 4)\",\"res\":\"" +
+                const char* archLabel = (activeArch_ == UNetArch::Rdna3) ? "RDNA 3" : "RDNA 4";
+                LogMsg(std::string("\"state\":\"active\",\"route\":\"D3D12 amd_ext + U-Net chain (") +
+                       archLabel + ")\",\"res\":\"" +
                        std::to_string(ctx.baseW) + "x" + std::to_string(ctx.baseH) + "\"");
             }
             cap.Reset();
@@ -1265,6 +1304,8 @@ private:
         active_.store(false, std::memory_order_release);
         failed_.store(false, std::memory_order_release);
         verifiedExact_.store(false, std::memory_order_release);
+        optInAvailable_.store(false, std::memory_order_release);
+        activeArch_ = UNetArch::None;
     }
 
     mutable std::mutex mutex_;
@@ -1278,6 +1319,8 @@ private:
     std::atomic<bool> active_{false};
     std::atomic<bool> failed_{false};
     std::atomic<bool> verifiedExact_{false};
+    std::atomic<bool> optInAvailable_{false};
+    UNetArch activeArch_{UNetArch::None};
     ManifestEntry manifest_[3][kUNetSteps]{};
     Kernel kRepackW_{};
     Kernel kRepackP_{};

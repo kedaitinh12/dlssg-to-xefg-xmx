@@ -1040,8 +1040,17 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             chainCb.retireResource = &RetireUNetResource;
             const bool isNativeAmdExt = nativeWmmaActive &&
                 activeNativeBackend == VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt;
-            (void)gUNetChain.Install(device, wmmaDir, arch == Arch::Rdna4, isNativeAmdExt,
-                                     IsEnvOff(L"XEFG_NATIVE_CHAIN"), IsEnvOn(L"XEFG_NATIVE_CHAIN_VERIFY"), chainCb);
+            const auto chainGpuArch = arch == Arch::Rdna4 ? xefg_unet_chain::UNetArch::Rdna4
+                                    : arch == Arch::Rdna3 ? xefg_unet_chain::UNetArch::Rdna3
+                                                          : xefg_unet_chain::UNetArch::None;
+            const auto chainLayout = activeAmdExtLayout == AmdExtWmmaLayout::Rdna4 ? xefg_unet_chain::UNetArch::Rdna4
+                                   : activeAmdExtLayout == AmdExtWmmaLayout::Rdna3 ? xefg_unet_chain::UNetArch::Rdna3
+                                                                                   : xefg_unet_chain::UNetArch::None;
+            const auto chainEnv = IsEnvOff(L"XEFG_NATIVE_CHAIN") ? xefg_unet_chain::UNetChainEnvMode::ForceOff
+                                : IsEnvOn(L"XEFG_NATIVE_CHAIN")  ? xefg_unet_chain::UNetChainEnvMode::ForceOn
+                                                                 : xefg_unet_chain::UNetChainEnvMode::Default;
+            (void)gUNetChain.Install(device, wmmaDir, chainGpuArch, isNativeAmdExt, chainLayout,
+                                     chainEnv, IsEnvOn(L"XEFG_NATIVE_CHAIN_VERIFY"), chainCb);
         }
         gAmdExtLayout.store(static_cast<uint8_t>(activeAmdExtLayout), std::memory_order_release);
         gUseD3D12Dot4.store(useD3D12Dot4, std::memory_order_release);
@@ -1506,6 +1515,7 @@ Status Snapshot() noexcept
     s.unetChainReady = gUNetChain.Ready();
     s.unetChainActive = gUNetChain.Active();
     s.unetChainVerified = gUNetChain.VerifiedExact();
+    s.unetChainOptInAvailable = gUNetChain.OptInAvailable();
     s.waveMmaTier = gWaveMmaTier;
     s.layers = static_cast<uint32_t>(std::size(xefg_cuda::kLayers));
     s.overrideLayers = gOverrideLayers.load(std::memory_order_relaxed);
