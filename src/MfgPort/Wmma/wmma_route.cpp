@@ -1199,6 +1199,21 @@ bool UNetChainVerified() noexcept
     return gUNetChain.VerifiedExact();
 }
 
+uint8_t UNetChainState() noexcept
+{
+    return static_cast<uint8_t>(gUNetChain.InstallState());
+}
+
+uint32_t UNetChainKernelsDone() noexcept
+{
+    return gUNetChain.KernelsDone();
+}
+
+uint32_t UNetChainKernelsTotal() noexcept
+{
+    return gUNetChain.KernelsTotal();
+}
+
 void SetRetireResourceCallback(RetireResourceFn fn) noexcept
 {
     gRetireResourceFn.store(fn, std::memory_order_release);
@@ -1473,6 +1488,8 @@ xefgd_result_t ExecuteDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* li
     Recording recording{};
     recording.list = InstallRecordingHooks(list) ? list : nullptr;
     recording.context = context;
+    if (recording.list)
+        gUNetChain.TickBeforeExecute(list);
     struct Scope
     {
         Recording* previous;
@@ -1528,6 +1545,9 @@ Status Snapshot() noexcept
     s.unetChainActive = gUNetChain.Active();
     s.unetChainVerified = gUNetChain.VerifiedExact();
     s.unetChainOptInAvailable = gUNetChain.OptInAvailable();
+    s.unetChainState = static_cast<uint8_t>(gUNetChain.InstallState());
+    s.unetChainKernelsDone = gUNetChain.KernelsDone();
+    s.unetChainKernelsTotal = gUNetChain.KernelsTotal();
     s.waveMmaTier = gWaveMmaTier;
     s.layers = static_cast<uint32_t>(std::size(xefg_cuda::kLayers));
     s.overrideLayers = gOverrideLayers.load(std::memory_order_relaxed);

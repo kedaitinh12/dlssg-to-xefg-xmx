@@ -17,14 +17,19 @@
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -285,141 +290,290 @@ struct FrameCapture
     }
 };
 
+enum class CompileItemKind : uint8_t
+{
+    SelfTest = 0,
+    HelperRepackW,
+    HelperRepackP,
+    HelperUp,
+    HelperUpTex,
+    VerifySnap,
+    VerifyCmp,
+    ChainKernel,
+};
+
+struct CompileItem
+{
+    CompileItemKind kind{CompileItemKind::ChainKernel};
+    std::filesystem::path dxilPath;
+    std::string kernelKey;
+};
+
+struct RuntimeLifetimeGate
+{
+    std::mutex mutex;
+    std::atomic<bool> alive{true};
+};
+
 class Runtime
 {
 public:
+    Runtime() : gate_(std::make_shared<RuntimeLifetimeGate>()) {}
+
+    ~Runtime()
+    {
+        if (gate_)
+        {
+            std::lock_guard gateLock(gate_->mutex);
+            gate_->alive.store(false, std::memory_order_release);
+        }
+        std::lock_guard lock(mutex_);
+        ResetUnlocked();
+    }
+
     bool Install(ID3D12Device* device, const std::filesystem::path& wmmaDir,
                  UNetArch gpuArch, bool isNativeAmdExt, UNetArch amdExtLayout,
                  UNetChainEnvMode envMode, bool envVerify,
-                 const RuntimeCallbacks& cbs) noexcept
+                 const RuntimeCallbacks& cbs,
+                 uint32_t preferredWidth = 0, uint32_t preferredHeight = 0) noexcept
     {
-        std::lock_guard lock(mutex_);
-        ResetUnlocked();
-        cb_ = cbs;
-        verifyRequested_ = envVerify;
-
-        const bool archSupported = (gpuArch == UNetArch::Rdna4 || gpuArch == UNetArch::Rdna3);
-        const bool layoutMatches = archSupported && (amdExtLayout == gpuArch);
-        if (!device || !isNativeAmdExt || !layoutMatches)
-            return false;
-
-        const bool isRdna3 = (amdExtLayout == UNetArch::Rdna3);
-        const char* archTag = isRdna3 ? "rdna3" : "rdna4";
-        const char* backendTag = isRdna3 ? "amd_ext_rdna3" : "amd_ext";
-        const char* matchKey = isRdna3 ? "rdna3_matches" : "rdna4_matches";
-        const wchar_t* backendSubdir = isRdna3 ? L"amd_ext_rdna3" : L"amd_ext";
-        const wchar_t* selfTestFile = isRdna3 ? L"WaveMatrixSelfTest_rdna3.dxil" : L"WaveMatrixSelfTest_rdna4.dxil";
-
-        if (envMode == UNetChainEnvMode::ForceOff)
+        CompileJob job{};
+        bool shouldEnqueue = false;
         {
-            LogMsg(std::string("\"state\":\"disabled\",\"arch\":\"") + archTag +
-                   "\",\"reason\":\"env_XEFG_NATIVE_CHAIN_0\"");
-            return false;
-        }
-
-        const auto chainRoot = wmmaDir / L"unet_chain";
-        const auto backendDir = chainRoot / backendSubdir;
-        std::error_code ec;
-        if (!std::filesystem::is_directory(backendDir, ec))
-        {
-            LogMsg(std::string("\"state\":\"unavailable\",\"arch\":\"") + archTag +
-                   "\",\"reason\":\"missing_unet_chain_dir\"");
-            return false;
-        }
-
-        // 1. Run WaveMatrix self-test for the active layout (must score 256/256 before enabling chain).
-        selfTestMatches_ = RunWaveMatrixSelfTest(device, chainRoot / selfTestFile);
-        if (selfTestMatches_ != 256)
-        {
-            LogMsg(std::string("\"state\":\"unavailable\",\"arch\":\"") + archTag +
-                   "\",\"reason\":\"selftest_failed\",\"" + matchKey + "\":" +
-                   std::to_string(selfTestMatches_));
-            return false;
-        }
-
-        // RDNA 3 is opt-in (XEFG_NATIVE_CHAIN=1) until in-game verification & vs_per_layer confirm gain.
-        if (!ShouldEnableUNetChain(gpuArch, isNativeAmdExt, amdExtLayout, selfTestMatches_, envMode, /*shadersReady=*/true))
-        {
-            if (isRdna3 && envMode == UNetChainEnvMode::Default)
-            {
-                optInAvailable_.store(true, std::memory_order_release);
-                LogMsg("\"state\":\"opt_in_available\",\"arch\":\"rdna3\",\"rdna3_matches\":256,\"hint\":\"XEFG_NATIVE_CHAIN=1\"");
-            }
-            return false;
-        }
-
-        // 2. Load manifest & pre-create embedded-RS PSOs for shared helpers + all unique backend U-Net kernels.
-        if (!LoadManifest(backendDir / L"unet_chain.tsv"))
-        {
-            LogMsg(std::string("\"state\":\"unavailable\",\"arch\":\"") + archTag +
-                   "\",\"reason\":\"manifest_load_failed\"");
-            return false;
-        }
-
-        if (!CreateEmbeddedKernel(device, chainRoot / L"PortRepackUNet.dxil", kRepackW_) ||
-            !CreateEmbeddedKernel(device, chainRoot / L"PortRepackUNetParams.dxil", kRepackP_) ||
-            !CreateEmbeddedKernel(device, chainRoot / L"PortUNetUp.dxil", kUp_) ||
-            !CreateEmbeddedKernel(device, chainRoot / L"PortUNetUpTex.dxil", kUpTex_))
-        {
-            LogMsg(std::string("\"state\":\"unavailable\",\"arch\":\"") + archTag +
-                   "\",\"reason\":\"helper_pso_failed\"");
+            std::lock_guard lock(mutex_);
             ResetUnlocked();
-            return false;
-        }
+            cb_ = cbs;
+            verifyRequested_ = envVerify;
+            envMode_ = envMode;
 
-        if (verifyRequested_)
-        {
-            if (!CreateEmbeddedKernel(device, chainRoot / L"PortVerifySnapUNet.dxil", kVerifySnap_) ||
-                !CreateEmbeddedKernel(device, chainRoot / L"PortVerifyCmpUNet.dxil", kVerifyCmp_))
+            const bool archSupported = (gpuArch == UNetArch::Rdna4 || gpuArch == UNetArch::Rdna3);
+            const bool layoutMatches = archSupported && (amdExtLayout == gpuArch);
+            if (!device || !isNativeAmdExt || !layoutMatches)
+                return false;
+
+            activeArch_ = amdExtLayout;
+            const bool isRdna3 = (amdExtLayout == UNetArch::Rdna3);
+            const char* archTag = ArchTag();
+            const wchar_t* backendSubdir = isRdna3 ? L"amd_ext_rdna3" : L"amd_ext";
+            const wchar_t* selfTestFile = isRdna3 ? L"WaveMatrixSelfTest_rdna3.dxil" : L"WaveMatrixSelfTest_rdna4.dxil";
+
+            if (envMode == UNetChainEnvMode::ForceOff)
             {
-                LogMsg("\"state\":\"verify_unavailable\",\"reason\":\"verify_pso_failed\"");
-                verifyRequested_ = false;
+                installState_.store(ChainInstallState::Unavailable, std::memory_order_release);
+                LogMsg(std::string("\"state\":\"disabled\",\"arch\":\"") + archTag +
+                       "\",\"reason\":\"env_XEFG_NATIVE_CHAIN_0\"");
+                return false;
             }
-        }
 
-        for (int sc = 0; sc < 3; ++sc)
-        {
-            for (uint32_t i = 0; i < kUNetSteps; ++i)
+            const auto chainRoot = wmmaDir / L"unet_chain";
+            const auto backendDir = chainRoot / backendSubdir;
+            std::error_code ec;
+            if (!std::filesystem::is_directory(backendDir, ec))
             {
-                const std::string& fn = manifest_[sc][i].file;
-                if (kernels_.find(fn) == kernels_.end())
+                installState_.store(ChainInstallState::Unavailable, std::memory_order_release);
+                LogMsg(std::string("\"state\":\"unavailable\",\"arch\":\"") + archTag +
+                       "\",\"reason\":\"missing_unet_chain_dir\"");
+                return false;
+            }
+
+            descInc_ = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            if (descInc_ == 0u)
+            {
+                installState_.store(ChainInstallState::Unavailable, std::memory_order_release);
+                return false;
+            }
+
+            optInProbeOnly_ = (isRdna3 && envMode == UNetChainEnvMode::Default);
+            if (!optInProbeOnly_)
+            {
+                if (!LoadManifest(backendDir / L"unet_chain.tsv"))
                 {
-                    Kernel k;
-                    if (!CreateEmbeddedKernel(device, backendDir / fn, k))
-                    {
-                        LogMsg(std::string("\"state\":\"unavailable\",\"arch\":\"") + archTag +
-                               "\",\"reason\":\"kernel_pso_failed\",\"file\":\"" + fn + "\"");
-                        ResetUnlocked();
-                        return false;
-                    }
-                    kernels_.emplace(fn, std::move(k));
+                    installState_.store(ChainInstallState::Unavailable, std::memory_order_release);
+                    LogMsg(std::string("\"state\":\"unavailable\",\"arch\":\"") + archTag +
+                           "\",\"reason\":\"manifest_load_failed\"");
+                    return false;
                 }
             }
+
+            device_ = device;
+            if (!PrepareSelfTestBuffersUnlocked(device))
+            {
+                installState_.store(ChainInstallState::Unavailable, std::memory_order_release);
+                LogMsg(std::string("\"state\":\"unavailable\",\"arch\":\"") + archTag +
+                       "\",\"reason\":\"selftest_buffer_failed\"");
+                ResetUnlocked();
+                return false;
+            }
+
+            job.gen = installGen_.load(std::memory_order_acquire);
+            job.device = device;
+            job.gate = gate_;
+            job.runtime = this;
+
+            // Priority order: self-test first, then helpers (+ verify if requested), then preferred size class, then remaining classes.
+            job.items.push_back({ CompileItemKind::SelfTest, chainRoot / selfTestFile, {} });
+            if (!optInProbeOnly_)
+            {
+                job.items.push_back({ CompileItemKind::HelperRepackW, chainRoot / L"PortRepackUNet.dxil", {} });
+                job.items.push_back({ CompileItemKind::HelperRepackP, chainRoot / L"PortRepackUNetParams.dxil", {} });
+                job.items.push_back({ CompileItemKind::HelperUp, chainRoot / L"PortUNetUp.dxil", {} });
+                job.items.push_back({ CompileItemKind::HelperUpTex, chainRoot / L"PortUNetUpTex.dxil", {} });
+                if (verifyRequested_)
+                {
+                    job.items.push_back({ CompileItemKind::VerifySnap, chainRoot / L"PortVerifySnapUNet.dxil", {} });
+                    job.items.push_back({ CompileItemKind::VerifyCmp, chainRoot / L"PortVerifyCmpUNet.dxil", {} });
+                }
+
+                const int preferredSc = (preferredWidth > 0u && preferredHeight > 0u)
+                    ? UNetSizeClass(preferredWidth / 2u, preferredHeight / 2u)
+                    : 1;
+                std::array<int, 3> scOrder{ preferredSc, (preferredSc + 1) % 3, (preferredSc + 2) % 3 };
+                std::set<std::string> seen;
+                for (int sc : scOrder)
+                {
+                    for (uint32_t i = 0; i < kUNetSteps; ++i)
+                    {
+                        const std::string& fn = manifest_[sc][i].file;
+                        if (!fn.empty() && seen.insert(fn).second)
+                            job.items.push_back({ CompileItemKind::ChainKernel, backendDir / fn, fn });
+                    }
+                }
+            }
+
+            const uint32_t total = static_cast<uint32_t>(job.items.size());
+            kernelsDone_.store(0u, std::memory_order_release);
+            kernelsTotal_.store(total, std::memory_order_release);
+            logged50_ = false;
+            logged100_ = false;
+            selfTestRecorded_ = false;
+            selfTestWaitFrames_ = 0u;
+            selfTestOutcome_ = SelfTestOutcome::Pending;
+            installState_.store(ChainInstallState::Compiling, std::memory_order_release);
+            if (!optInProbeOnly_)
+            {
+                LogMsg(std::string("\"state\":\"compiling\",\"arch\":\"") + archTag +
+                       "\",\"done\":0,\"total\":" + std::to_string(total));
+            }
+            shouldEnqueue = true;
         }
 
-        device_ = device;
-        descInc_ = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-        shadersReady_ = (descInc_ > 0u);
-        activeArch_ = amdExtLayout;
-        const bool enabled = ShouldEnableUNetChain(gpuArch, isNativeAmdExt, amdExtLayout, selfTestMatches_, envMode, shadersReady_);
-        ready_.store(enabled, std::memory_order_release);
-        if (enabled)
+        if (shouldEnqueue)
+            CompileWorker::Get().Enqueue(std::move(job));
+        return shouldEnqueue;
+    }
+
+    void TickBeforeExecute(ID3D12GraphicsCommandList* list) noexcept
+    {
+        const auto quickState = installState_.load(std::memory_order_acquire);
+        if (quickState != ChainInstallState::Compiling && quickState != ChainInstallState::SelfTestPending)
+            return;
+
+        std::lock_guard lock(mutex_);
+        const auto curState = installState_.load(std::memory_order_acquire);
+        if (curState != ChainInstallState::Compiling && curState != ChainInstallState::SelfTestPending)
+            return;
+
+        if (ShouldRecordSelfTest(curState, kSelfTest_.pso != nullptr && kSelfTest_.rs != nullptr,
+                                 selfTestRecorded_, selfTestOutcome_))
         {
-            LogMsg(std::string("\"state\":\"ready\",\"arch\":\"") + archTag +
-                   "\",\"backend\":\"" + backendTag + "\",\"" + matchKey + "\":256,\"kernels\":" +
-                   std::to_string(kernels_.size()) + ",\"verify\":" + (verifyRequested_ ? "true" : "false"));
+            if (!list || !selfTestIn_ || !selfTestOut_ || !selfTestMagic_ || !selfTestRb_)
+                return;
+
+            if (cb_.setRootSig) cb_.setRootSig(list, kSelfTest_.rs.Get());
+            else list->SetComputeRootSignature(kSelfTest_.rs.Get());
+            if (cb_.setPso) cb_.setPso(list, kSelfTest_.pso.Get());
+            else list->SetPipelineState(kSelfTest_.pso.Get());
+            if (cb_.setRootSrv) cb_.setRootSrv(list, 0, selfTestIn_->GetGPUVirtualAddress());
+            else list->SetComputeRootShaderResourceView(0, selfTestIn_->GetGPUVirtualAddress());
+            if (cb_.setRootUav)
+            {
+                cb_.setRootUav(list, 1, selfTestOut_->GetGPUVirtualAddress());
+                cb_.setRootUav(list, 2, selfTestMagic_->GetGPUVirtualAddress());
+            }
+            else
+            {
+                list->SetComputeRootUnorderedAccessView(1, selfTestOut_->GetGPUVirtualAddress());
+                list->SetComputeRootUnorderedAccessView(2, selfTestMagic_->GetGPUVirtualAddress());
+            }
+            if (cb_.dispatch) cb_.dispatch(list, 1, 1, 1);
+            else list->Dispatch(1, 1, 1);
+
+            Transition(list, selfTestOut_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            list->CopyResource(selfTestRb_.Get(), selfTestOut_.Get());
+            selfTestRecorded_ = true;
+            selfTestWaitFrames_ = 0u;
+            return;
         }
-        return enabled;
+
+        if (selfTestRecorded_ && selfTestOutcome_ == SelfTestOutcome::Pending && selfTestRbMapped_)
+        {
+            const auto outcome = EvaluateSelfTestReadback(selfTestRbMapped_, selfTestExpected_, 256);
+            if (outcome == SelfTestOutcome::Pending)
+            {
+                ++selfTestWaitFrames_;
+                if (selfTestWaitFrames_ > kSelfTestTimeoutFrames)
+                {
+                    installGen_.fetch_add(1u, std::memory_order_acq_rel);
+                    const auto next = NextChainInstallState(curState, kernelsDone_.load(std::memory_order_acquire),
+                        kernelsTotal_.load(std::memory_order_acquire), outcome, envMode_, activeArch_,
+                        /*selfTestTimedOut=*/true, /*compileFailed=*/false);
+                    installState_.store(next, std::memory_order_release);
+                    ready_.store(false, std::memory_order_release);
+                    LogMsg(std::string("\"state\":\"unavailable\",\"arch\":\"") + ArchTag() +
+                           "\",\"reason\":\"selftest_timeout\",\"frames\":" + std::to_string(selfTestWaitFrames_));
+                    RetireSelfTestBuffersUnlocked();
+                }
+                return;
+            }
+
+            if (outcome == SelfTestOutcome::Pass)
+            {
+                selfTestOutcome_ = SelfTestOutcome::Pass;
+                selfTestMatches_ = 256;
+                RetireSelfTestBuffersUnlocked();
+                if (optInProbeOnly_)
+                {
+                    optInAvailable_.store(true, std::memory_order_release);
+                    installState_.store(ChainInstallState::Unavailable, std::memory_order_release);
+                    LogMsg("\"state\":\"opt_in_available\",\"arch\":\"rdna3\",\"rdna3_matches\":256,\"hint\":\"XEFG_NATIVE_CHAIN=1\"");
+                    if (cb_.log)
+                        cb_.log("U-Net chain", "available on RDNA 3 (opt-in: XEFG_NATIVE_CHAIN=1)");
+                }
+                else
+                {
+                    LogMsg(std::string("\"state\":\"selftest_pass\",\"arch\":\"") + ArchTag() +
+                           "\",\"" + MatchKey() + "\":256");
+                    AdvanceInstallStateUnlocked();
+                }
+                return;
+            }
+
+            int matches = 0;
+            for (int i = 0; i < 256; ++i)
+                matches += (selfTestRbMapped_[i] == selfTestExpected_[i]) ? 1 : 0;
+            selfTestOutcome_ = SelfTestOutcome::Fail;
+            selfTestMatches_ = matches;
+            installGen_.fetch_add(1u, std::memory_order_acq_rel);
+            installState_.store(ChainInstallState::Unavailable, std::memory_order_release);
+            ready_.store(false, std::memory_order_release);
+            LogMsg(std::string("\"state\":\"unavailable\",\"arch\":\"") + ArchTag() +
+                   "\",\"reason\":\"selftest_failed\",\"" + MatchKey() + "\":" + std::to_string(matches));
+            RetireSelfTestBuffersUnlocked();
+        }
     }
 
     void Disable(const char* reason) noexcept
     {
         std::lock_guard lock(mutex_);
-        if (ready_.exchange(false, std::memory_order_acq_rel))
+        installGen_.fetch_add(1u, std::memory_order_acq_rel);
+        const auto prev = installState_.exchange(ChainInstallState::Unavailable, std::memory_order_acq_rel);
+        const bool wasReady = ready_.exchange(false, std::memory_order_acq_rel);
+        active_.store(false, std::memory_order_release);
+        if (wasReady || prev == ChainInstallState::Compiling || prev == ChainInstallState::SelfTestPending)
         {
-            active_.store(false, std::memory_order_release);
             LogMsg(std::string("\"state\":\"disabled\",\"reason\":\"") + (reason ? reason : "disabled") + "\"");
         }
+        RetireSelfTestBuffersUnlocked();
         for (auto& kv : contexts_)
             RetireContextUnlocked(kv.second);
         contexts_.clear();
@@ -463,7 +617,28 @@ public:
 
     bool Ready() const noexcept
     {
-        return ready_.load(std::memory_order_acquire) && !failed_.load(std::memory_order_acquire);
+        return installState_.load(std::memory_order_acquire) == ChainInstallState::Ready &&
+               ready_.load(std::memory_order_acquire) && !failed_.load(std::memory_order_acquire);
+    }
+
+    ChainInstallState InstallState() const noexcept
+    {
+        return installState_.load(std::memory_order_acquire);
+    }
+
+    uint32_t KernelsDone() const noexcept
+    {
+        return kernelsDone_.load(std::memory_order_acquire);
+    }
+
+    uint32_t KernelsTotal() const noexcept
+    {
+        return kernelsTotal_.load(std::memory_order_acquire);
+    }
+
+    uint64_t CurrentInstallGen() const noexcept
+    {
+        return installGen_.load(std::memory_order_acquire);
     }
 
     bool Active() const noexcept
@@ -851,26 +1026,200 @@ private:
         }
     }
 
-    int RunWaveMatrixSelfTest(ID3D12Device* dev, const std::filesystem::path& dxilPath) noexcept
+    struct CompileJob
     {
-        Kernel k;
-        if (!CreateEmbeddedKernel(dev, dxilPath, k))
-            return -1;
+        uint64_t gen{0};
+        ComPtr<ID3D12Device> device;
+        std::shared_ptr<RuntimeLifetimeGate> gate;
+        Runtime* runtime{nullptr};
+        std::vector<CompileItem> items;
+    };
 
-        D3D12_COMMAND_QUEUE_DESC qd{};
-        qd.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
-        ComPtr<ID3D12CommandQueue> queue;
-        ComPtr<ID3D12CommandAllocator> alloc;
-        ComPtr<ID3D12GraphicsCommandList> list;
-        ComPtr<ID3D12Fence> fence;
-        if (FAILED(dev->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue))) ||
-            FAILED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COMPUTE, IID_PPV_ARGS(&alloc))) ||
-            FAILED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, alloc.Get(), k.pso.Get(), IID_PPV_ARGS(&list))) ||
-            FAILED(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))))
-            return -1;
+    struct CompileWorker
+    {
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::deque<CompileJob> queue;
 
+        static CompileWorker& Get()
+        {
+            // Intentionally never destroyed to avoid static-destructor order hazards at DLL_PROCESS_DETACH.
+            static CompileWorker* instance = new CompileWorker();
+            return *instance;
+        }
+
+        void Enqueue(CompileJob&& job)
+        {
+            {
+                std::lock_guard lock(mutex);
+                queue.push_back(std::move(job));
+            }
+            cv.notify_one();
+        }
+
+    private:
+        CompileWorker()
+        {
+            std::thread([this] { Run(); }).detach();
+        }
+
+        void Run() noexcept
+        {
+            for (;;)
+            {
+                CompileJob job{};
+                {
+                    std::unique_lock lock(mutex);
+                    cv.wait(lock, [this] { return !queue.empty(); });
+                    job = std::move(queue.front());
+                    queue.pop_front();
+                }
+
+                for (const auto& item : job.items)
+                {
+                    if (!job.gate || !job.runtime)
+                        break;
+                    {
+                        // Under the gate: ~Runtime clears alive under the same mutex, so job.runtime is still valid here
+                        std::lock_guard gateCheck(job.gate->mutex);
+                        if (!job.gate->alive.load(std::memory_order_acquire) ||
+                            !IsChainGenerationCurrent(job.gen, job.runtime->CurrentInstallGen()))
+                            break;
+                    }
+
+                    Kernel k{};
+                    const bool ok = CreateEmbeddedKernel(job.device.Get(), item.dxilPath, k);
+
+                    std::lock_guard gateLock(job.gate->mutex);
+                    if (!job.gate->alive.load(std::memory_order_acquire))
+                        break;
+                    if (!job.runtime->OnWorkerKernelCompiled(job.gen, item, ok, std::move(k)))
+                        break;
+                }
+            }
+        }
+    };
+
+    const char* ArchTag() const noexcept { return activeArch_ == UNetArch::Rdna3 ? "rdna3" : "rdna4"; }
+    const char* BackendTag() const noexcept { return activeArch_ == UNetArch::Rdna3 ? "amd_ext_rdna3" : "amd_ext"; }
+    const char* MatchKey() const noexcept { return activeArch_ == UNetArch::Rdna3 ? "rdna3_matches" : "rdna4_matches"; }
+
+    bool OnWorkerKernelCompiled(uint64_t jobGen, const CompileItem& item, bool ok, Kernel&& k) noexcept
+    {
+        std::lock_guard lock(mutex_);
+        if (!IsChainGenerationCurrent(jobGen, installGen_.load(std::memory_order_acquire)))
+            return false;
+
+        if (!ok)
+        {
+            if (item.kind == CompileItemKind::VerifySnap || item.kind == CompileItemKind::VerifyCmp)
+            {
+                if (verifyRequested_)
+                {
+                    LogMsg("\"state\":\"verify_unavailable\",\"reason\":\"verify_pso_failed\"");
+                    verifyRequested_ = false;
+                }
+            }
+            else
+            {
+                installGen_.fetch_add(1u, std::memory_order_acq_rel);
+                installState_.store(ChainInstallState::Unavailable, std::memory_order_release);
+                ready_.store(false, std::memory_order_release);
+                if (item.kind == CompileItemKind::SelfTest)
+                {
+                    LogMsg(std::string("\"state\":\"unavailable\",\"arch\":\"") + ArchTag() +
+                           "\",\"reason\":\"selftest_pso_failed\"");
+                }
+                else if (item.kind == CompileItemKind::ChainKernel)
+                {
+                    LogMsg(std::string("\"state\":\"unavailable\",\"arch\":\"") + ArchTag() +
+                           "\",\"reason\":\"kernel_pso_failed\",\"file\":\"" + item.kernelKey + "\"");
+                }
+                else
+                {
+                    LogMsg(std::string("\"state\":\"unavailable\",\"arch\":\"") + ArchTag() +
+                           "\",\"reason\":\"helper_pso_failed\"");
+                }
+                RetireSelfTestBuffersUnlocked();
+                return false;
+            }
+        }
+        else
+        {
+            switch (item.kind)
+            {
+            case CompileItemKind::SelfTest:      kSelfTest_ = std::move(k); break;
+            case CompileItemKind::HelperRepackW: kRepackW_ = std::move(k); break;
+            case CompileItemKind::HelperRepackP: kRepackP_ = std::move(k); break;
+            case CompileItemKind::HelperUp:      kUp_ = std::move(k); break;
+            case CompileItemKind::HelperUpTex:   kUpTex_ = std::move(k); break;
+            case CompileItemKind::VerifySnap:    kVerifySnap_ = std::move(k); break;
+            case CompileItemKind::VerifyCmp:     kVerifyCmp_ = std::move(k); break;
+            case CompileItemKind::ChainKernel:   kernels_[item.kernelKey] = std::move(k); break;
+            }
+        }
+
+        const uint32_t done = kernelsDone_.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+        const uint32_t total = kernelsTotal_.load(std::memory_order_acquire);
+        if (!optInProbeOnly_ && total > 0u)
+        {
+            if (!logged50_ && done >= (total / 2u) && done < total)
+            {
+                logged50_ = true;
+                LogMsg(std::string("\"state\":\"compiling\",\"arch\":\"") + ArchTag() +
+                       "\",\"done\":" + std::to_string(done) + ",\"total\":" + std::to_string(total));
+            }
+            if (!logged100_ && done >= total)
+            {
+                logged100_ = true;
+                LogMsg(std::string("\"state\":\"compiling\",\"arch\":\"") + ArchTag() +
+                       "\",\"done\":" + std::to_string(done) + ",\"total\":" + std::to_string(total));
+            }
+        }
+
+        AdvanceInstallStateUnlocked();
+        return true;
+    }
+
+    void AdvanceInstallStateUnlocked() noexcept
+    {
+        const auto prev = installState_.load(std::memory_order_acquire);
+        const auto next = NextChainInstallState(
+            prev,
+            kernelsDone_.load(std::memory_order_acquire),
+            kernelsTotal_.load(std::memory_order_acquire),
+            selfTestOutcome_,
+            envMode_,
+            activeArch_);
+        if (next == prev)
+            return;
+
+        installState_.store(next, std::memory_order_release);
+        if (next == ChainInstallState::Ready)
+        {
+            shadersReady_ = (descInc_ > 0u);
+            const bool enabled = ShouldEnableUNetChain(
+                activeArch_, /*isNativeAmdDriverExt=*/true, activeArch_, selfTestMatches_, envMode_, shadersReady_);
+            ready_.store(enabled, std::memory_order_release);
+            if (enabled)
+            {
+                LogMsg(std::string("\"state\":\"ready\",\"arch\":\"") + ArchTag() +
+                       "\",\"backend\":\"" + BackendTag() + "\",\"" + MatchKey() + "\":256,\"kernels\":" +
+                       std::to_string(kernels_.size()) + ",\"verify\":" + (verifyRequested_ ? "true" : "false"));
+                if (cb_.log)
+                {
+                    const char* chainArch = (activeArch_ == UNetArch::Rdna3) ? "RDNA 3" : "RDNA 4";
+                    cb_.log("XMX Port:", std::string("D3D12 amd_ext + U-Net chain (") + chainArch + ") ready (WaveMatrix 256/256)");
+                }
+            }
+        }
+    }
+
+    bool PrepareSelfTestBuffersUnlocked(ID3D12Device* dev) noexcept
+    {
+        device_ = dev;
         int8_t a[256]{}, b[256]{};
-        int32_t c[256]{}, expected[256]{};
+        int32_t c[256]{};
         uint32_t s = 0x13579BDFu;
         auto next = [&]() { s ^= s << 13; s ^= s >> 17; s ^= s << 5; return s; };
         for (int i = 0; i < 256; ++i)
@@ -886,61 +1235,56 @@ private:
                 int32_t sum = c[i * 16 + j];
                 for (int kk = 0; kk < 16; ++kk)
                     sum += int32_t(a[i * 16 + kk]) * int32_t(b[j * 16 + kk]);
-                expected[i * 16 + j] = sum;
+                selfTestExpected_[i * 16 + j] = sum;
             }
         }
 
-        device_ = dev;
-        ComPtr<ID3D12Resource> inBuf, outBuf, magicBuf, rbBuf;
         const bool ok =
-            CreateBuffer(1536, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, "xefg_unet_selftest_in", 0, inBuf) &&
-            CreateBuffer(1024, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "xefg_unet_selftest_out", 0, outBuf) &&
-            CreateBuffer(4096, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON, "xefg_unet_selftest_magic", 0, magicBuf) &&
-            CreateBuffer(1024, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, "xefg_unet_selftest_rb", 0, rbBuf);
+            CreateBuffer(1536, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, "xefg_unet_selftest_in", 0, selfTestIn_) &&
+            CreateBuffer(1024, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "xefg_unet_selftest_out", 0, selfTestOut_) &&
+            CreateBuffer(4096, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON, "xefg_unet_selftest_magic", 0, selfTestMagic_) &&
+            CreateBuffer(1024, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, "xefg_unet_selftest_rb", 0, selfTestRb_);
         if (!ok)
-            return -1;
+        {
+            RetireSelfTestBuffersUnlocked();
+            return false;
+        }
 
         void* ptr = nullptr;
-        if (FAILED(inBuf->Map(0, nullptr, &ptr)) || !ptr)
-            return -1;
+        if (FAILED(selfTestIn_->Map(0, nullptr, &ptr)) || !ptr)
+        {
+            RetireSelfTestBuffersUnlocked();
+            return false;
+        }
         std::memcpy(ptr, a, 256);
         std::memcpy(static_cast<uint8_t*>(ptr) + 256, b, 256);
         std::memcpy(static_cast<uint8_t*>(ptr) + 512, c, 1024);
-        inBuf->Unmap(0, nullptr);
+        selfTestIn_->Unmap(0, nullptr);
 
-        list->SetComputeRootSignature(k.rs.Get());
-        list->SetComputeRootShaderResourceView(0, inBuf->GetGPUVirtualAddress());
-        list->SetComputeRootUnorderedAccessView(1, outBuf->GetGPUVirtualAddress());
-        list->SetComputeRootUnorderedAccessView(2, magicBuf->GetGPUVirtualAddress());
-        list->Dispatch(1, 1, 1);
-        Transition(list.Get(), outBuf.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        list->CopyResource(rbBuf.Get(), outBuf.Get());
-        if (FAILED(list->Close()))
-            return -1;
-
-        HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        if (!ev)
-            return -1;
-        ID3D12CommandList* lists[] = { list.Get() };
-        queue->ExecuteCommandLists(1, lists);
-        if (FAILED(queue->Signal(fence.Get(), 1)) || FAILED(fence->SetEventOnCompletion(1, ev)))
+        void* rbPtr = nullptr;
+        if (FAILED(selfTestRb_->Map(0, nullptr, &rbPtr)) || !rbPtr)
         {
-            CloseHandle(ev);
-            return -1;
+            RetireSelfTestBuffersUnlocked();
+            return false;
         }
-        const DWORD waitRes = WaitForSingleObject(ev, 5000);
-        CloseHandle(ev);
-        if (waitRes != WAIT_OBJECT_0)
-            return -1;
-
-        if (FAILED(rbBuf->Map(0, nullptr, &ptr)) || !ptr)
-            return -1;
-        const auto* got = static_cast<const int32_t*>(ptr);
-        int matches = 0;
+        selfTestRbMapped_ = static_cast<int32_t*>(rbPtr);
+        const int32_t sentinel = static_cast<int32_t>(kSelfTestSentinel);
         for (int i = 0; i < 256; ++i)
-            matches += (got[i] == expected[i]) ? 1 : 0;
-        rbBuf->Unmap(0, nullptr);
-        return matches;
+            selfTestRbMapped_[i] = sentinel;
+        return true;
+    }
+
+    void RetireSelfTestBuffersUnlocked() noexcept
+    {
+        if (selfTestRb_ && selfTestRbMapped_)
+        {
+            selfTestRb_->Unmap(0, nullptr);
+            selfTestRbMapped_ = nullptr;
+        }
+        Retire(selfTestIn_);
+        Retire(selfTestOut_);
+        Retire(selfTestMagic_);
+        Retire(selfTestRb_);
     }
 
     bool AllocateResolutionBuffersUnlocked(ContextChain& ctx, uint32_t baseW, uint32_t baseH, int sc,
@@ -1286,10 +1630,13 @@ private:
 
     void ResetUnlocked() noexcept
     {
+        installGen_.fetch_add(1u, std::memory_order_acq_rel);
+        RetireSelfTestBuffersUnlocked();
         for (auto& kv : contexts_)
             RetireContextUnlocked(kv.second);
         contexts_.clear();
         kernels_.clear();
+        kSelfTest_ = {};
         kRepackW_ = {};
         kRepackP_ = {};
         kUp_ = {};
@@ -1299,29 +1646,58 @@ private:
         device_ = nullptr;
         descInc_ = 0;
         selfTestMatches_ = -1;
+        selfTestRecorded_ = false;
+        selfTestWaitFrames_ = 0u;
+        selfTestOutcome_ = SelfTestOutcome::Pending;
+        optInProbeOnly_ = false;
+        logged50_ = false;
+        logged100_ = false;
         shadersReady_ = false;
+        installState_.store(ChainInstallState::Idle, std::memory_order_release);
+        kernelsDone_.store(0u, std::memory_order_release);
+        kernelsTotal_.store(0u, std::memory_order_release);
         ready_.store(false, std::memory_order_release);
         active_.store(false, std::memory_order_release);
         failed_.store(false, std::memory_order_release);
         verifiedExact_.store(false, std::memory_order_release);
         optInAvailable_.store(false, std::memory_order_release);
         activeArch_ = UNetArch::None;
+        envMode_ = UNetChainEnvMode::Default;
     }
 
     mutable std::mutex mutex_;
+    std::shared_ptr<RuntimeLifetimeGate> gate_;
     RuntimeCallbacks cb_{};
     ID3D12Device* device_ = nullptr;
     UINT descInc_ = 0;
     int selfTestMatches_ = -1;
+    bool selfTestRecorded_ = false;
+    uint32_t selfTestWaitFrames_ = 0u;
+    SelfTestOutcome selfTestOutcome_{SelfTestOutcome::Pending};
+    bool optInProbeOnly_ = false;
+    bool logged50_ = false;
+    bool logged100_ = false;
     bool shadersReady_ = false;
     bool verifyRequested_ = false;
+    std::atomic<uint64_t> installGen_{1u};
+    std::atomic<ChainInstallState> installState_{ChainInstallState::Idle};
+    std::atomic<uint32_t> kernelsDone_{0u};
+    std::atomic<uint32_t> kernelsTotal_{0u};
     std::atomic<bool> ready_{false};
     std::atomic<bool> active_{false};
     std::atomic<bool> failed_{false};
     std::atomic<bool> verifiedExact_{false};
     std::atomic<bool> optInAvailable_{false};
     UNetArch activeArch_{UNetArch::None};
+    UNetChainEnvMode envMode_{UNetChainEnvMode::Default};
     ManifestEntry manifest_[3][kUNetSteps]{};
+    int32_t selfTestExpected_[256]{};
+    ComPtr<ID3D12Resource> selfTestIn_;
+    ComPtr<ID3D12Resource> selfTestOut_;
+    ComPtr<ID3D12Resource> selfTestMagic_;
+    ComPtr<ID3D12Resource> selfTestRb_;
+    int32_t* selfTestRbMapped_ = nullptr;
+    Kernel kSelfTest_{};
     Kernel kRepackW_{};
     Kernel kRepackP_{};
     Kernel kUp_{};

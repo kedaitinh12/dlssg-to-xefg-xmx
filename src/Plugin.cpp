@@ -2,6 +2,7 @@
 #include "PluginDiagnostics.h"
 #include "MfgKernels.h"
 #include "MfgPort/Wmma/wmma_route.h"
+#include "MfgPort/Wmma/MfgUNetChainPolicy.h"
 #include "HudTierPolicy.h"
 #include "AmdFlipMeterReg.h"
 #include "DisableSentinel.h"
@@ -304,8 +305,21 @@ namespace
 		{
 			// Under 'XMX Port' the D3D12 layer override still runs: dot4, or native wave matrices where active
 			const bool d3d12UnderPort = (current.network == Plugin::Network::XmxPort) && xefg_wmma::UsesD3D12Dot4Override();
-			line += std::format(" \xC2\xB7 Path: {}{}", NetworkName(current.network),
-				!d3d12UnderPort ? "" : xefg_wmma::NativeWmmaActive() ? (xefg_wmma::UNetChainActive() ? " (D3D12 amd_ext + U-Net chain)" : " (D3D12 native WMMA)") : " (D3D12 dot4)");
+			std::string pathSuffix;
+			if (d3d12UnderPort)
+			{
+				if (!xefg_wmma::NativeWmmaActive())
+					pathSuffix = " (D3D12 dot4)";
+				else if (xefg_wmma::UNetChainActive())
+					pathSuffix = " (D3D12 amd_ext + U-Net chain)";
+				else if (xefg_wmma::UNetChainState() == static_cast<uint8_t>(xefg_unet_chain::ChainInstallState::Compiling) &&
+				         xefg_wmma::UNetChainKernelsTotal() > 1u)
+					pathSuffix = std::format(" (D3D12 native WMMA, U-Net chain compiling {}/{})",
+						xefg_wmma::UNetChainKernelsDone(), xefg_wmma::UNetChainKernelsTotal());
+				else
+					pathSuffix = " (D3D12 native WMMA)";
+			}
+			line += std::format(" \xC2\xB7 Path: {}{}", NetworkName(current.network), pathSuffix);
 		}
 
 		api->Text(line.c_str());

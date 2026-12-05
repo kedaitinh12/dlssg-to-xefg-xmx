@@ -33,6 +33,9 @@ struct Status
     bool unetChainActive{false};
     bool unetChainVerified{false};
     bool unetChainOptInAvailable{false};
+    uint8_t unetChainState{0}; // xefg_unet_chain::ChainInstallState
+    uint32_t unetChainKernelsDone{0};
+    uint32_t unetChainKernelsTotal{0};
     uint32_t waveMmaTier{};
     uint32_t layers{};
     uint32_t overrideLayers{};
@@ -67,6 +70,9 @@ bool Dot4Wave64Active() noexcept;
 bool UNetChainReady() noexcept;
 bool UNetChainActive() noexcept;
 bool UNetChainVerified() noexcept;
+uint8_t UNetChainState() noexcept;
+uint32_t UNetChainKernelsDone() noexcept;
+uint32_t UNetChainKernelsTotal() noexcept;
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 using CreateRootSigFn = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, UINT, const void*, SIZE_T, REFIID, void**);
 bool TryCreateOverrideRootSignature(ID3D12Device* device, UINT nodeMask, const void* blob, SIZE_T blobBytes, REFIID iid, void** out, CreateRootSigFn origCreate) noexcept;

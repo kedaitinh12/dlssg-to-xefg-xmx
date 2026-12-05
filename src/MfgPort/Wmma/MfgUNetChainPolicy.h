@@ -189,4 +189,113 @@ inline constexpr bool IsWeightRepackExcessive(uint32_t repackCount) noexcept
     return repackCount > kMaxRepacksPerContext;
 }
 
+// v17r50: Non-blocking U-Net chain installation & self-test state machine.
+enum class ChainInstallState : uint8_t
+{
+    Idle = 0,
+    Compiling = 1,
+    SelfTestPending = 2,
+    Ready = 3,
+    Unavailable = 4,
+};
+
+enum class SelfTestOutcome : uint8_t
+{
+    Pending = 0,
+    Pass = 1,
+    Fail = 2,
+};
+
+// Readback sentinel value (0xDEADBEEF = -559038737). Outside the reachable self-test output
+// range (|sum| <= 5000 + 16 * 128 * 128 = 267144), so it can never collide with a valid result.
+inline constexpr uint32_t kSelfTestSentinel = 0xDEADBEEFu;
+inline constexpr uint32_t kSelfTestTimeoutFrames = 120u;
+
+inline constexpr const char* ChainInstallStateName(ChainInstallState state) noexcept
+{
+    switch (state)
+    {
+    case ChainInstallState::Idle: return "idle";
+    case ChainInstallState::Compiling: return "compiling";
+    case ChainInstallState::SelfTestPending: return "selftest_pending";
+    case ChainInstallState::Ready: return "ready";
+    case ChainInstallState::Unavailable: return "unavailable";
+    default: return "unknown";
+    }
+}
+
+inline constexpr bool IsChainGenerationCurrent(uint64_t jobGen, uint64_t currentGen) noexcept
+{
+    return jobGen != 0u && jobGen == currentGen;
+}
+
+inline constexpr bool ShouldRecordSelfTest(ChainInstallState state,
+                                           bool selfTestPsoReady,
+                                           bool selfTestRecorded,
+                                           SelfTestOutcome selfTestOutcome) noexcept
+{
+    return (state == ChainInstallState::Compiling || state == ChainInstallState::SelfTestPending) &&
+           selfTestPsoReady && !selfTestRecorded && selfTestOutcome == SelfTestOutcome::Pending;
+}
+
+inline SelfTestOutcome EvaluateSelfTestReadback(const int32_t* got,
+                                                const int32_t* expected,
+                                                size_t count = 256) noexcept
+{
+    if (!got || !expected || count == 0)
+        return SelfTestOutcome::Fail;
+    const int32_t sentinel = static_cast<int32_t>(kSelfTestSentinel);
+    for (size_t i = 0; i < count; ++i)
+    {
+        if (got[i] == sentinel)
+            return SelfTestOutcome::Pending;
+    }
+    for (size_t i = 0; i < count; ++i)
+    {
+        if (got[i] != expected[i])
+            return SelfTestOutcome::Fail;
+    }
+    return SelfTestOutcome::Pass;
+}
+
+inline constexpr ChainInstallState NextChainInstallState(ChainInstallState state,
+                                                         uint32_t kernelsDone,
+                                                         uint32_t kernelsTotal,
+                                                         SelfTestOutcome selfTestOutcome,
+                                                         UNetChainEnvMode envMode,
+                                                         UNetArch arch,
+                                                         bool selfTestTimedOut = false,
+                                                         bool compileFailed = false) noexcept
+{
+    if (envMode == UNetChainEnvMode::ForceOff || arch == UNetArch::None)
+        return ChainInstallState::Unavailable;
+
+    if (state == ChainInstallState::Idle || state == ChainInstallState::Unavailable || state == ChainInstallState::Ready)
+        return state;
+
+    if (compileFailed || selfTestTimedOut || selfTestOutcome == SelfTestOutcome::Fail)
+        return ChainInstallState::Unavailable;
+
+    const bool optInProbeOnly = (arch == UNetArch::Rdna3 && envMode == UNetChainEnvMode::Default);
+    const bool kernelsComplete = (kernelsTotal > 0u && kernelsDone >= kernelsTotal);
+
+    if (state == ChainInstallState::Compiling)
+    {
+        if (!kernelsComplete)
+            return ChainInstallState::Compiling;
+        if (selfTestOutcome == SelfTestOutcome::Pass)
+            return optInProbeOnly ? ChainInstallState::Unavailable : ChainInstallState::Ready;
+        return ChainInstallState::SelfTestPending;
+    }
+
+    if (state == ChainInstallState::SelfTestPending)
+    {
+        if (selfTestOutcome == SelfTestOutcome::Pass)
+            return optInProbeOnly ? ChainInstallState::Unavailable : ChainInstallState::Ready;
+        return ChainInstallState::SelfTestPending;
+    }
+
+    return ChainInstallState::Unavailable;
+}
+
 } // namespace xefg_unet_chain

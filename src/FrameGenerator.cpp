@@ -1552,15 +1552,6 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 					Log::Info("AMD D3D12 native WMMA route ready: {} ({}, device 0x{:04X}, {} shaders, backend: {}, zero Vulkan bridge)",
 						st.gpuName.empty() ? "AMD GPU" : st.gpuName, archName, st.deviceId, st.overrideLayers,
 						VulkanPolicy::D3D12NativeWmmaBackendName(backend));
-					if (st.unetChainReady)
-					{
-						const char* chainArch = (st.arch == xefg_wmma::Arch::Rdna3) ? "RDNA 3" : "RDNA 4";
-						Log::Info("XMX Port: D3D12 amd_ext + U-Net chain ({}) ready (WaveMatrix 256/256)", chainArch);
-					}
-					else if (st.unetChainOptInAvailable)
-					{
-						Log::Info("U-Net chain available on RDNA 3 (opt-in: XEFG_NATIVE_CHAIN=1)");
-					}
 				}
 				else if (st.preferD3D12Dot4)
 				{

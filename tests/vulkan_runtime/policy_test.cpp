@@ -2597,6 +2597,107 @@ int main()
 		}
 	}
 
+	// v17r50 U-Net chain async compile + non-blocking self-test state machine & readback evaluation.
+	{
+		using namespace xefg_unet_chain;
+		constexpr int32_t kSentinel = static_cast<int32_t>(kSelfTestSentinel);
+		// Sentinel must lie outside reachable self-test output range (|sum| <= 5000 + 16*128*128 = 267144)
+		CHECK(kSentinel < -267144 || kSentinel > 267144);
+
+		// EvaluateSelfTestReadback: null / empty -> Fail; any sentinel -> Pending; all match -> Pass; mismatch -> Fail
+		int32_t expected[256]{};
+		int32_t got[256]{};
+		for (int i = 0; i < 256; ++i)
+		{
+			expected[i] = (i * 37) - 4000;
+			got[i] = kSentinel;
+		}
+		CHECK(EvaluateSelfTestReadback(nullptr, expected, 256) == SelfTestOutcome::Fail);
+		CHECK(EvaluateSelfTestReadback(got, nullptr, 256) == SelfTestOutcome::Fail);
+		CHECK(EvaluateSelfTestReadback(got, expected, 0) == SelfTestOutcome::Fail);
+		// All sentinel -> Pending
+		CHECK(EvaluateSelfTestReadback(got, expected, 256) == SelfTestOutcome::Pending);
+		// Partial write (first 255 written, even with a mismatch at 0, last still sentinel) -> Pending
+		for (int i = 0; i < 255; ++i) got[i] = expected[i];
+		got[0] = expected[0] + 1;
+		CHECK(EvaluateSelfTestReadback(got, expected, 256) == SelfTestOutcome::Pending);
+		// All 256 written, 1 mismatch -> Fail
+		got[255] = expected[255];
+		CHECK(EvaluateSelfTestReadback(got, expected, 256) == SelfTestOutcome::Fail);
+		// All 256 exact match -> Pass
+		got[0] = expected[0];
+		CHECK(EvaluateSelfTestReadback(got, expected, 256) == SelfTestOutcome::Pass);
+
+		// Generation check (stale background compile job after Disable/Reset/re-Install must be rejected)
+		CHECK(!IsChainGenerationCurrent(0u, 0u));
+		CHECK(!IsChainGenerationCurrent(0u, 1u));
+		CHECK(IsChainGenerationCurrent(1u, 1u));
+		CHECK(!IsChainGenerationCurrent(1u, 2u));
+		CHECK(IsChainGenerationCurrent(5u, 5u));
+
+		// ShouldRecordSelfTest: only once when Compiling/SelfTestPending, PSO ready, not yet recorded, Pending
+		CHECK(ShouldRecordSelfTest(ChainInstallState::Compiling, true, false, SelfTestOutcome::Pending));
+		CHECK(ShouldRecordSelfTest(ChainInstallState::SelfTestPending, true, false, SelfTestOutcome::Pending));
+		CHECK(!ShouldRecordSelfTest(ChainInstallState::Compiling, false, false, SelfTestOutcome::Pending));
+		CHECK(!ShouldRecordSelfTest(ChainInstallState::Compiling, true, true, SelfTestOutcome::Pending));
+		CHECK(!ShouldRecordSelfTest(ChainInstallState::Compiling, true, false, SelfTestOutcome::Pass));
+		CHECK(!ShouldRecordSelfTest(ChainInstallState::Ready, true, false, SelfTestOutcome::Pending));
+		CHECK(!ShouldRecordSelfTest(ChainInstallState::Unavailable, true, false, SelfTestOutcome::Pending));
+		CHECK(!ShouldRecordSelfTest(ChainInstallState::Idle, true, false, SelfTestOutcome::Pending));
+
+		// RDNA 4 (Default): self-test finishes before kernels -> stays Compiling -> hits total -> Ready
+		CHECK(NextChainInstallState(ChainInstallState::Compiling, 10, 35, SelfTestOutcome::Pending,
+		    UNetChainEnvMode::Default, UNetArch::Rdna4) == ChainInstallState::Compiling);
+		CHECK(NextChainInstallState(ChainInstallState::Compiling, 10, 35, SelfTestOutcome::Pass,
+		    UNetChainEnvMode::Default, UNetArch::Rdna4) == ChainInstallState::Compiling);
+		CHECK(NextChainInstallState(ChainInstallState::Compiling, 35, 35, SelfTestOutcome::Pass,
+		    UNetChainEnvMode::Default, UNetArch::Rdna4) == ChainInstallState::Ready);
+
+		// RDNA 4 (Default): kernels finish before self-test -> SelfTestPending -> Pass -> Ready
+		CHECK(NextChainInstallState(ChainInstallState::Compiling, 35, 35, SelfTestOutcome::Pending,
+		    UNetChainEnvMode::Default, UNetArch::Rdna4) == ChainInstallState::SelfTestPending);
+		CHECK(NextChainInstallState(ChainInstallState::SelfTestPending, 35, 35, SelfTestOutcome::Pending,
+		    UNetChainEnvMode::Default, UNetArch::Rdna4) == ChainInstallState::SelfTestPending);
+		CHECK(NextChainInstallState(ChainInstallState::SelfTestPending, 35, 35, SelfTestOutcome::Pass,
+		    UNetChainEnvMode::Default, UNetArch::Rdna4) == ChainInstallState::Ready);
+
+		// Self-test failure or 120-frame timeout or compile failure -> Unavailable
+		CHECK(NextChainInstallState(ChainInstallState::Compiling, 10, 35, SelfTestOutcome::Fail,
+		    UNetChainEnvMode::Default, UNetArch::Rdna4) == ChainInstallState::Unavailable);
+		CHECK(NextChainInstallState(ChainInstallState::SelfTestPending, 35, 35, SelfTestOutcome::Fail,
+		    UNetChainEnvMode::Default, UNetArch::Rdna4) == ChainInstallState::Unavailable);
+		CHECK(NextChainInstallState(ChainInstallState::SelfTestPending, 35, 35, SelfTestOutcome::Pending,
+		    UNetChainEnvMode::Default, UNetArch::Rdna4, /*selfTestTimedOut=*/true) == ChainInstallState::Unavailable);
+		CHECK(NextChainInstallState(ChainInstallState::Compiling, 10, 35, SelfTestOutcome::Pending,
+		    UNetChainEnvMode::Default, UNetArch::Rdna4, /*selfTestTimedOut=*/false, /*compileFailed=*/true) == ChainInstallState::Unavailable);
+
+		// RDNA 3 (Default, opt-in probe only): 1 self-test PSO -> SelfTestPending -> Pass -> Unavailable (opt_in_available, never Ready)
+		CHECK(NextChainInstallState(ChainInstallState::Compiling, 1, 1, SelfTestOutcome::Pending,
+		    UNetChainEnvMode::Default, UNetArch::Rdna3) == ChainInstallState::SelfTestPending);
+		CHECK(NextChainInstallState(ChainInstallState::SelfTestPending, 1, 1, SelfTestOutcome::Pass,
+		    UNetChainEnvMode::Default, UNetArch::Rdna3) == ChainInstallState::Unavailable);
+		CHECK(NextChainInstallState(ChainInstallState::Compiling, 1, 1, SelfTestOutcome::Pass,
+		    UNetChainEnvMode::Default, UNetArch::Rdna3) == ChainInstallState::Unavailable);
+
+		// RDNA 3 (ForceOn / XEFG_NATIVE_CHAIN=1): reaches Ready once kernels + self-test Pass
+		CHECK(NextChainInstallState(ChainInstallState::Compiling, 35, 35, SelfTestOutcome::Pass,
+		    UNetChainEnvMode::ForceOn, UNetArch::Rdna3) == ChainInstallState::Ready);
+		CHECK(NextChainInstallState(ChainInstallState::SelfTestPending, 35, 35, SelfTestOutcome::Pass,
+		    UNetChainEnvMode::ForceOn, UNetArch::Rdna3) == ChainInstallState::Ready);
+
+		// ForceOff or UNetArch::None always Unavailable; terminal states stay put
+		CHECK(NextChainInstallState(ChainInstallState::Compiling, 35, 35, SelfTestOutcome::Pass,
+		    UNetChainEnvMode::ForceOff, UNetArch::Rdna4) == ChainInstallState::Unavailable);
+		CHECK(NextChainInstallState(ChainInstallState::Compiling, 35, 35, SelfTestOutcome::Pass,
+		    UNetChainEnvMode::ForceOn, UNetArch::None) == ChainInstallState::Unavailable);
+		CHECK(NextChainInstallState(ChainInstallState::Idle, 0, 0, SelfTestOutcome::Pending,
+		    UNetChainEnvMode::Default, UNetArch::Rdna4) == ChainInstallState::Idle);
+		CHECK(NextChainInstallState(ChainInstallState::Ready, 35, 35, SelfTestOutcome::Pass,
+		    UNetChainEnvMode::Default, UNetArch::Rdna4) == ChainInstallState::Ready);
+		CHECK(NextChainInstallState(ChainInstallState::Unavailable, 35, 35, SelfTestOutcome::Pass,
+		    UNetChainEnvMode::Default, UNetArch::Rdna4) == ChainInstallState::Unavailable);
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }
