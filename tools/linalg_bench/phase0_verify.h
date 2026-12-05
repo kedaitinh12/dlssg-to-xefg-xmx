@@ -707,8 +707,9 @@ inline bool Time(ID3D12Device* dev, ID3D12CommandQueue* queue, Runner& run, Laye
     return true;
 }
 
-// Interleaved timing: every round dispatches each variant once, alternating the order (ABC.. then ..CBA), so clock,
-// thermal and cache drift hit all variants alike instead of whichever runs last. Each dispatch is fenced by a UAV
+// Interleaved timing: every round dispatches each variant once in a rotated, alternating order (Latin square: ABC CBA
+// BCA ACB CAB BAC ...), so clock, thermal and cache drift and the position after a long dispatch hit all variants
+// alike. Each dispatch is fenced by a UAV
 // barrier on the shared output before its end timestamp, so one variant's tail never overlaps the next one's span.
 // Rounds are submitted in chunks to keep each command list short. pairedRatio[v] is the median over rounds of
 // t_ref / t_v within the same round (ref = kernels[0]); it is the drift-free speedup.
@@ -758,7 +759,11 @@ inline bool TimeInterleaved(ID3D12Device* dev, ID3D12CommandQueue* queue, Runner
         {
             for (size_t j = 0; j < m; ++j)
             {
-                const size_t v = (r & 1u) ? (m - 1u - j) : j;
+                // Latin-square order: each pair of rounds rotates the start by one and the second round runs the
+                // first one backwards, so over 2*m rounds every variant sits in every position equally often.
+                const size_t rot = (r >> 1) % m;
+                const size_t pos = (r & 1u) ? (m - 1u - j) : j;
+                const size_t v = (pos + rot) % m;
                 const uint32_t q = r * perRound + 2u * static_cast<uint32_t>(v);
                 Bind(cmd, s, kernels[v]);
                 cmd->ResourceBarrier(1, &uavB);
