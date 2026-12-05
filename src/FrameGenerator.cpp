@@ -3316,10 +3316,46 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 			context->uiTransitionCooldown = 0;
 		}
 
+		idleOffFrames = VulkanPolicy::NextIdleOffFrames(idleOffFrames, /*interpEnabled=*/false, /*recordedFg=*/false);
+		bool hasReclaimable = hudTierPass.HasTransientScratch();
+		if (context && !hasReclaimable)
+		{
+			for (uint32_t i = 0; i < MaxFrames; ++i)
+			{
+				if (context->outputs[i])
+				{
+					hasReclaimable = true;
+					break;
+				}
+			}
+		}
+		if (VulkanPolicy::ShouldReclaimIdleOutputs(idleOffFrames, hasReclaimable))
+		{
+			uint32_t reclaimedCount = 0;
+			if (context)
+			{
+				for (uint32_t i = 0; i < MaxFrames; ++i)
+				{
+					if (context->outputs[i])
+					{
+						D3D12VulkanWmma::ForgetResource(context->outputs[i].Get());
+						DeferredDestroy::Add(std::make_shared<ComPtr<ID3D12Resource>>(std::move(context->outputs[i])),
+							/*heavy=*/false, ActiveGpuSignals());
+						++reclaimedCount;
+					}
+				}
+			}
+			if (hudTierPass.ReleaseTransientScratch())
+				++reclaimedCount;
+			if (reclaimedCount > 0u)
+				Log::Info("DX12: reclaimed {} idle FG output/scratch buffer(s) after {} paused frames", reclaimedCount, idleOffFrames);
+		}
+
 		if (output)
 			Copy(cmdList, output, OutputState, backbuffer, BackbufferState);
 		return NGX_SUCCESS;
 	}
+	idleOffFrames = 0u;
 
 	if (!params.GetOr<ID3D12Resource*>("DLSSG.Depth", nullptr) ||
 		!params.GetOr<ID3D12Resource*>("DLSSG.MVecs", nullptr))

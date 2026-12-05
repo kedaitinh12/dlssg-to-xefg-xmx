@@ -2139,6 +2139,39 @@ namespace VulkanPolicy
 		return AmdArch::Unknown;
 	}
 
+	// Idle-FG VRAM reclamation policy (inspired by Longshot's framegen_idle.h, extended to 360 frames ~6s at 60 FPS
+	// so short menus/cutscenes never churn allocations). Any frame that recorded FG resets the counter to 0, preventing
+	// premature release while GPU work is still queued.
+	constexpr uint32_t kIdleReclaimFrames = 360u;
+
+	inline uint32_t NextIdleOffFrames(uint32_t currentIdle, bool interpEnabled, bool recordedFg) noexcept
+	{
+		if (interpEnabled || recordedFg)
+			return 0u;
+		return (currentIdle < kIdleReclaimFrames) ? (currentIdle + 1u) : kIdleReclaimFrames;
+	}
+
+	inline bool ShouldReclaimIdleOutputs(uint32_t idleOffFrames, bool hasReclaimableResources) noexcept
+	{
+		return hasReclaimableResources && idleOffFrames >= kIdleReclaimFrames;
+	}
+
+	// Opt-in Vulkan 3D Ghost Clamp (HUD_MODE == 5) gating and interpolation time calculation.
+	// 0% overhead when optInEnabled is false; requires both prev & curr real frames and ready SPIR-V pipelines.
+	inline bool ShouldRunVkGhostClamp(bool optInEnabled, bool pipelinesReady, bool hudResourcesReady,
+		bool havePrevious, uint32_t numInterpolatedFrames) noexcept
+	{
+		return optInEnabled && pipelinesReady && hudResourcesReady && havePrevious && numInterpolatedFrames > 0u;
+	}
+
+	inline float GhostClampInterpT(uint32_t outIdx, uint32_t numInterpolatedFrames) noexcept
+	{
+		if (numInterpolatedFrames == 0u)
+			return 0.5f;
+		const uint32_t clampedIdx = (outIdx < numInterpolatedFrames) ? outIdx : (numInterpolatedFrames - 1u);
+		return static_cast<float>(clampedIdx + 1u) / static_cast<float>(numInterpolatedFrames + 1u);
+	}
+
 	// AMD RDNA 2 (gfx10.3) has no hardware WMMA units; amdvlk64.dll's software-emulated VK_KHR_cooperative_matrix
 	// causes severe ghosting and is slower than native packed4x8 DP4a SPIR-V. Block coopmat on RDNA 2.
 	inline bool AllowVulkanCoopMatrix(uint32_t vendorId, uint32_t deviceId, std::string_view deviceName) noexcept

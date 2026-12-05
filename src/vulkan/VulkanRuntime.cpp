@@ -160,6 +160,8 @@ namespace
 		VkPipelineLayout hudHybridPipelineLayout = VK_NULL_HANDLE;
 		VkPipeline hudHybridPipelines[2] = {};
 		bool hudHybridReady = false;
+		VkPipeline hudGhostClampPipelines[2] = {};
+		bool hudGhostClampReady = false;
 
 		// Tier 3 Hybrid Tone-Map Matcher pipelines (clear, accumulate, median, fill, apply[rgba8/rgb10a2])
 		VkDescriptorSetLayout hudTmSetLayout = VK_NULL_HANDLE;
@@ -303,6 +305,7 @@ namespace
 		VulkanPolicy::VramGuardState vramGuard;
 		uint32_t vramPollCounter = 0;
 		uint32_t vramClampHoldFrames = 0;
+		uint32_t idleOffFrames = 0;
 		uint32_t outputRecreateCooldownBatches = 0;
 		uint32_t vramUsageMiB = 0;
 		uint32_t vramBudgetMiB = 0;
@@ -742,6 +745,43 @@ namespace
 				}
 				d.hudHybridReady = hybridOk;
 			}
+		}
+
+		// Optional opt-in 3D Ghost Clamp pipelines (2 SPIR-V files in hud/ directory; reuses hudPipelineLayout).
+		d.hudGhostClampReady = false;
+		{
+			static constexpr const char* kGhostClampNames[2] = {
+				"hud_ghost_clamp_rgba8.spv", "hud_ghost_clamp_rgb10a2.spv"
+			};
+			bool gcOk = true;
+			for (int f = 0; f < 2 && gcOk; ++f)
+			{
+				if (!LoadSpirvFileBytes(hudDir / kGhostClampNames[f], words))
+				{
+					gcOk = false;
+					break;
+				}
+				VkShaderModuleCreateInfo modInfo{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0,
+					words.size() * sizeof(uint32_t), words.data() };
+				VkShaderModule mod = VK_NULL_HANDLE;
+				if (d.vkCreateShaderModule(d.device, &modInfo, nullptr, &mod) != VK_SUCCESS)
+				{
+					gcOk = false;
+					break;
+				}
+				VkComputePipelineCreateInfo pipeInfo{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+				pipeInfo.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+					VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", nullptr };
+				pipeInfo.layout = d.hudPipelineLayout;
+				const VkResult res = d.vkCreateComputePipelines(d.device, VK_NULL_HANDLE, 1, &pipeInfo, nullptr,
+					&d.hudGhostClampPipelines[f]);
+				d.vkDestroyShaderModule(d.device, mod, nullptr);
+				if (res != VK_SUCCESS)
+					gcOk = false;
+			}
+			d.hudGhostClampReady = gcOk;
+			if (gcOk)
+				Log::Info("Vulkan 3D Ghost Clamp compute pipelines ready (2/2 SPIR-V)");
 		}
 
 		// Optional Tier 3 Hybrid Tone-Map Matcher pipelines (6 SPIR-V files in the same hud/ directory).
@@ -2092,6 +2132,39 @@ namespace
 			return false;
 		}
 
+		// Opt-in 3D Ghost Clamp (YCoCg 5-point variance clamping + soft agree->near, deferred-halo in-place)
+		// runs BEFORE HUD composite so HUD pixels stay razor-sharp on top while fast-moving 3D edges lose ghosting halos.
+		if (VulkanPolicy::ShouldRunVkGhostClamp(
+			Plugin::options.ghostClamp.load(std::memory_order_relaxed),
+			d.hudGhostClampReady, f.hudResourcesReady, f.havePrevious, f.exec.numInterpolatedFrames))
+		{
+			const int fmtIdx = (f.format == DXGI_FORMAT_R10G10B10A2_UNORM) ? 1 : 0;
+			const Slot& curSlot = f.slots[f.activeBatchSlot];
+			const Slot& prevSlot = f.slots[f.activeBatchSlot ^ 1u];
+			if (curSlot.bbView && prevSlot.bbView)
+			{
+				bool gcDispatched = false;
+				for (uint32_t k = 0; k < range.count; ++k)
+				{
+					const uint32_t outIdx = range.first + k;
+					if (outIdx >= f.outputViews.size() || !f.outputViews[outIdx])
+						continue;
+					const float interpT = VulkanPolicy::GhostClampInterpT(outIdx, f.exec.numInterpolatedFrames);
+					RecordHudDispatch(d, command, d.hudGhostClampPipelines[fmtIdx],
+						prevSlot.bbView, curSlot.bbView, f.outputViews[outIdx], f.hudCounterGpuBuf,
+						f.width, f.height, interpT, 0u);
+					gcDispatched = true;
+				}
+				if (gcDispatched)
+				{
+					StageBarrier(d, command,
+						VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+						VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+						VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT);
+				}
+			}
+		}
+
 		// Inline Tier 2 (HUD-Diff Composite) or Tier 3 (Static HUD Mask) on generated outputs in-place (zero extra submit / PCL).
 		if (d.hudPipelinesReady && f.hudResourcesReady &&
 			(f.hudDecision.runHudDiffComposite || f.hudDecision.runStaticHudComposite))
@@ -2992,9 +3065,36 @@ namespace
 				f.uiTransitionCooldown = 0;
 				f.paused++;
 				VulkanHost::NotifyPaused();
+
+				f.idleOffFrames = VulkanPolicy::NextIdleOffFrames(f.idleOffFrames, /*interpEnabled=*/false, /*recordedFg=*/didExecute);
+				bool hasReclaimable = false;
+				for (uint32_t i = 0; i < MaxGenerated; ++i)
+				{
+					if (f.outputs[i])
+					{
+						hasReclaimable = true;
+						break;
+					}
+				}
+				if (VulkanPolicy::ShouldReclaimIdleOutputs(f.idleOffFrames, hasReclaimable))
+				{
+					uint32_t reclaimedCount = 0;
+					for (uint32_t i = 0; i < MaxGenerated; ++i)
+					{
+						if (f.outputs[i])
+						{
+							f.outputs[i].Reset();
+							f.outputViews[i] = VK_NULL_HANDLE;
+							++reclaimedCount;
+						}
+					}
+					if (reclaimedCount > 0u)
+						Log::Info("Vulkan: reclaimed {} idle FG output buffer(s) after {} paused frames", reclaimedCount, f.idleOffFrames);
+				}
 			}
 			else if (VulkanPolicy::NewBatch(index, f.lastIndex, count, f.requestedBatchCount, f.batches))
 			{
+				f.idleOffFrames = 0u;
 				if (resetRequested)
 				{
 					f.consecutiveFailures = 0;

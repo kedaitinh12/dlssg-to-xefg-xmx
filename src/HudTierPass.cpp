@@ -405,23 +405,12 @@ void GhostClampCS(uint3 id : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID,
         g_tileNeedsClamp = 0u;
     GroupMemoryBarrierWithGroupSync();
 
-    const bool usePrevAsNear = (InterpT <= 0.5f);
-    const int2 maxCoord = int2(Width - 1u, Height - 1u);
-    const int2 tileOrigin = int2(gid.xy * 8u) - int2(1, 1);
-
-    for (uint idx = gidx; idx < 100u; idx += 64u)
-    {
-        int tx = int(idx % 10u);
-        int ty = int(idx / 10u);
-        int2 q = clamp(tileOrigin + int2(tx, ty), int2(0, 0), maxCoord);
-        float3 nearRgb = SanitizeGcRgb(usePrevAsNear ? PrevReal[q].rgb : CurrReal[q].rgb);
-        g_sNearYcc[idx] = RgbToYCoCgGc(nearRgb);
-    }
-
     float4 interpSample = float4(0.0f, 0.0f, 0.0f, 1.0f);
     float3 yInterp = float3(0.0f, 0.0f, 0.0f);
     float3 yPrev = float3(0.0f, 0.0f, 0.0f);
     float3 yCurr = float3(0.0f, 0.0f, 0.0f);
+    float3 pairMin = float3(0.0f, 0.0f, 0.0f);
+    float3 pairMax = float3(0.0f, 0.0f, 0.0f);
     float  scale = 0.05f;
     bool   inBounds = (id.x < Width && id.y < Height);
 
@@ -436,8 +425,8 @@ void GhostClampCS(uint3 id : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID,
 
         float3 dPair = abs(yPrev - yCurr);
         float moveNorm = max(dPair.x, max(dPair.y, dPair.z) * 1.25f) / scale;
-        float3 pairMin = min(yPrev, yCurr);
-        float3 pairMax = max(yPrev, yCurr);
+        pairMin = min(yPrev, yCurr);
+        pairMax = max(yPrev, yCurr);
         float3 outPair = max(max(float3(0.0f, 0.0f, 0.0f), pairMin - yInterp), max(float3(0.0f, 0.0f, 0.0f), yInterp - pairMax));
         float outNorm = max(outPair.x, max(outPair.y, outPair.z) * 1.25f) / scale;
         if (moveNorm > 0.04f && outNorm > 0.025f)
@@ -445,13 +434,46 @@ void GhostClampCS(uint3 id : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID,
     }
     GroupMemoryBarrierWithGroupSync();
 
-    // Uniform tile early-exit: static or clean tiles perform zero UAV writes.
-    if (g_tileNeedsClamp == 0u || !inBounds)
+    // Uniform tile early-exit BEFORE halo load: static/clean tiles skip all 10x10 LDS work and UAV writes.
+    if (g_tileNeedsClamp == 0u)
         return;
 
-    // 5-point cross neighborhood (+ shape) variance in YCoCg from 10x10 LDS (zero extra VRAM reads).
+    const bool usePrevAsNear = (InterpT <= 0.5f);
+    const int2 maxCoord = int2(Width - 1u, Height - 1u);
+    const int2 tileOrigin = int2(gid.xy * 8u) - int2(1, 1);
+
+    // Populate 8x8 interior of 10x10 LDS directly from registers (zero duplicate VRAM reads).
+    float3 c0;
+    if (inBounds)
+    {
+        c0 = usePrevAsNear ? yPrev : yCurr;
+    }
+    else
+    {
+        int2 qc = clamp(int2(id.xy), int2(0, 0), maxCoord);
+        c0 = RgbToYCoCgGc(SanitizeGcRgb(usePrevAsNear ? PrevReal[qc].rgb : CurrReal[qc].rgb));
+    }
     const uint cIdx = (gtid.y + 1u) * 10u + (gtid.x + 1u);
-    float3 c0 = g_sNearYcc[cIdx];
+    g_sNearYcc[cIdx] = c0;
+
+    // Only 36 threads load the 1-pixel halo border (no loop, no integer div/mod).
+    if (gidx < 36u)
+    {
+        int hx, hy;
+        if (gidx < 10u)      { hx = int(gidx);        hy = 0; }
+        else if (gidx < 20u) { hx = int(gidx - 10u);  hy = 9; }
+        else if (gidx < 28u) { hx = 0;                hy = int(gidx - 20u) + 1; }
+        else                 { hx = 9;                hy = int(gidx - 28u) + 1; }
+        int2 hq = clamp(tileOrigin + int2(hx, hy), int2(0, 0), maxCoord);
+        g_sNearYcc[uint(hy) * 10u + uint(hx)] =
+            RgbToYCoCgGc(SanitizeGcRgb(usePrevAsNear ? PrevReal[hq].rgb : CurrReal[hq].rgb));
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    if (!inBounds)
+        return;
+
+    // 5-point cross neighborhood (+ shape) variance in YCoCg (c0 from register + 4 LDS neighbors).
     float3 cL = g_sNearYcc[cIdx - 1u];
     float3 cR = g_sNearYcc[cIdx + 1u];
     float3 cU = g_sNearYcc[cIdx - 10u];
@@ -461,8 +483,8 @@ void GhostClampCS(uint3 id : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID,
     float3 m2 = (c0 * c0 + cL * cL + cR * cR + cU * cU + cD * cD) * 0.2f;
     float3 sigma = sqrt(max(m2 - m1 * m1, float3(0.0f, 0.0f, 0.0f)));
 
-    float3 boxMin = min(min(yPrev, yCurr), m1 - 1.25f * sigma);
-    float3 boxMax = max(max(yPrev, yCurr), m1 + 1.25f * sigma);
+    float3 boxMin = min(pairMin, m1 - 1.25f * sigma);
+    float3 boxMax = max(pairMax, m1 + 1.25f * sigma);
 
     float3 excess = max(max(float3(0.0f, 0.0f, 0.0f), boxMin - yInterp), max(float3(0.0f, 0.0f, 0.0f), yInterp - boxMax));
     float dev = max(excess.x, max(excess.y, excess.z) * 1.25f) / scale;
@@ -2092,6 +2114,15 @@ void HudTierPass::RecordHybridHudComposite(ID3D12GraphicsCommandList* cmdList,
 	FlushBarriers(cmdList, post, postCount);
 }
 
+
+bool HudTierPass::ReleaseTransientScratch() noexcept
+{
+	if (!ghostScratch_)
+		return false;
+	DeferRelease(ghostScratch_);
+	ghostScratchFormat_ = DXGI_FORMAT_UNKNOWN;
+	return true;
+}
 
 void HudTierPass::RecordGhostClamp(ID3D12GraphicsCommandList* cmdList,
 	ID3D12Resource* prevRealTex, D3D12_RESOURCE_STATES prevRealState,

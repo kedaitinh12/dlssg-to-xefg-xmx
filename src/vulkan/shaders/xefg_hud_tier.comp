@@ -10,6 +10,7 @@
 //   2 = Tier 3 Static HUD Update (compare CurrReal vs PrevReal -> update r8ui StaticCount + groupshared reduction)
 //   3 = Tier 3 Static HUD Composite (copy CurrReal where StaticCount >= 4 -> OutColor)
 //   4 = Tier 3 Hybrid Fused Composite (3x3 dilated |Real - Hudless| > Tolerance OR StaticCount >= 4 -> OutColor in 1 pass)
+//   5 = Opt-in 3D Ghost Clamp (deferred-halo YCoCg 5-point variance clamp + soft agree->near in-place on OutColor)
 
 #ifndef HUD_MODE
 #define HUD_MODE 0
@@ -38,6 +39,8 @@ layout(set = 0, binding = 1, COLOR_FMT) uniform readonly image2D TexB;
 
 #if HUD_MODE == 2
 layout(set = 0, binding = 2, r8ui) uniform uimage2D StaticCountOut;
+#elif HUD_MODE == 5
+layout(set = 0, binding = 2, COLOR_FMT) uniform image2D OutColor;
 #else
 layout(set = 0, binding = 2, COLOR_FMT) uniform writeonly image2D OutColor;
 #endif
@@ -276,5 +279,116 @@ void main() {
             atomicAdd(Counts[0], sHybridGroupCount);
         }
     }
+}
+#elif HUD_MODE == 5
+shared vec3 sNearYcc[100];
+shared uint sTileNeedsClamp;
+
+vec3 yCoCgToRgb(vec3 ycc) {
+    float t = ycc.x - ycc.z;
+    float g = ycc.x + ycc.z;
+    float r = t + ycc.y;
+    float b = t - ycc.y;
+    return max(vec3(r, g, b), vec3(0.0));
+}
+
+void main() {
+    uint gidx = gl_LocalInvocationIndex;
+    if (gidx == 0u)
+        sTileNeedsClamp = 0u;
+    memoryBarrierShared();
+    barrier();
+
+    uvec2 id = gl_GlobalInvocationID.xy;
+    bool inBounds = (id.x < Width && id.y < Height);
+
+    vec4 interpSample = vec4(0.0, 0.0, 0.0, 1.0);
+    vec3 yInterp = vec3(0.0);
+    vec3 yPrev = vec3(0.0);
+    vec3 yCurr = vec3(0.0);
+    vec3 pairMin = vec3(0.0);
+    vec3 pairMax = vec3(0.0);
+    float scale = 0.05;
+
+    if (inBounds) {
+        ivec2 p = ivec2(id);
+        interpSample = imageLoad(OutColor, p);
+        yInterp = rgbToYCoCg(sanitizeRgb(interpSample.rgb));
+        yPrev   = rgbToYCoCg(sanitizeRgb(imageLoad(TexA, p).rgb));
+        yCurr   = rgbToYCoCg(sanitizeRgb(imageLoad(TexB, p).rgb));
+        scale   = max(max(yPrev.x, yCurr.x), yInterp.x) + 0.05;
+
+        vec3 dPair = abs(yPrev - yCurr);
+        float moveNorm = max(dPair.x, max(dPair.y, dPair.z) * 1.25) / scale;
+        pairMin = min(yPrev, yCurr);
+        pairMax = max(yPrev, yCurr);
+        vec3 outPair = max(max(vec3(0.0), pairMin - yInterp), max(vec3(0.0), yInterp - pairMax));
+        float outNorm = max(outPair.x, max(outPair.y, outPair.z) * 1.25) / scale;
+        if (moveNorm > 0.04 && outNorm > 0.025)
+            atomicOr(sTileNeedsClamp, 1u);
+    }
+    memoryBarrierShared();
+    barrier();
+
+    // Uniform tile early-exit BEFORE halo load: static/clean tiles perform zero LDS halo work and zero writes.
+    if (sTileNeedsClamp == 0u)
+        return;
+
+    bool usePrevAsNear = (Tolerance <= 0.5);
+    ivec2 maxCoord = ivec2(int(Width) - 1, int(Height) - 1);
+    ivec2 tileOrigin = ivec2(gl_WorkGroupID.xy * 8u) - ivec2(1, 1);
+
+    // Populate 8x8 interior of 10x10 LDS directly from registers (zero duplicate VRAM reads).
+    vec3 c0;
+    if (inBounds) {
+        c0 = usePrevAsNear ? yPrev : yCurr;
+    } else {
+        ivec2 qc = clamp(ivec2(id), ivec2(0), maxCoord);
+        c0 = rgbToYCoCg(sanitizeRgb(usePrevAsNear ? imageLoad(TexA, qc).rgb : imageLoad(TexB, qc).rgb));
+    }
+    uint cIdx = (gl_LocalInvocationID.y + 1u) * 10u + (gl_LocalInvocationID.x + 1u);
+    sNearYcc[cIdx] = c0;
+
+    // Only 36 threads load the 1-pixel halo border (no loop, no integer div/mod).
+    if (gidx < 36u) {
+        int hx, hy;
+        if (gidx < 10u)      { hx = int(gidx);       hy = 0; }
+        else if (gidx < 20u) { hx = int(gidx - 10u); hy = 9; }
+        else if (gidx < 28u) { hx = 0;               hy = int(gidx - 20u) + 1; }
+        else                 { hx = 9;               hy = int(gidx - 28u) + 1; }
+        ivec2 hq = clamp(tileOrigin + ivec2(hx, hy), ivec2(0), maxCoord);
+        sNearYcc[uint(hy) * 10u + uint(hx)] =
+            rgbToYCoCg(sanitizeRgb(usePrevAsNear ? imageLoad(TexA, hq).rgb : imageLoad(TexB, hq).rgb));
+    }
+    memoryBarrierShared();
+    barrier();
+
+    if (!inBounds)
+        return;
+
+    vec3 cL = sNearYcc[cIdx - 1u];
+    vec3 cR = sNearYcc[cIdx + 1u];
+    vec3 cU = sNearYcc[cIdx - 10u];
+    vec3 cD = sNearYcc[cIdx + 10u];
+
+    vec3 m1 = (c0 + cL + cR + cU + cD) * 0.2;
+    vec3 m2 = (c0 * c0 + cL * cL + cR * cR + cU * cU + cD * cD) * 0.2;
+    vec3 sigma = sqrt(max(m2 - m1 * m1, vec3(0.0)));
+
+    vec3 boxMin = min(pairMin, m1 - 1.25 * sigma);
+    vec3 boxMax = max(pairMax, m1 + 1.25 * sigma);
+
+    vec3 excess = max(max(vec3(0.0), boxMin - yInterp), max(vec3(0.0), yInterp - boxMax));
+    float dev = max(excess.x, max(excess.y, excess.z) * 1.25) / scale;
+    if (dev <= 0.02)
+        return;
+
+    vec3 clampedY = clamp(yInterp, boxMin, boxMax);
+    float wClamp = smoothstep(0.02, 0.10, dev);
+    float wNear  = smoothstep(0.18, 0.35, dev);
+    vec3 finalY = mix(mix(yInterp, clampedY, wClamp), c0, wNear);
+    vec3 finalRgb = yCoCgToRgb(finalY);
+    float outA = (isnan(interpSample.a) || isinf(interpSample.a)) ? 1.0 : interpSample.a;
+    imageStore(OutColor, ivec2(id), vec4(finalRgb, outA));
 }
 #endif

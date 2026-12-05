@@ -116,6 +116,8 @@ public:
 	// Uses 10x10 LDS tile early-exit (skips static/smooth tiles) and lazy scratch copy so BGRA8/RGB10A2
 	// GPUs without UAV_TYPED_LOAD remain 100% safe. Zero VRAM/cost when disabled.
 	bool HasGhostClamp() const noexcept { return hybridRootSig_.Get() != nullptr && psoGhostClamp_.Get() != nullptr; }
+	bool HasTransientScratch() const noexcept { return ghostScratch_ != nullptr; }
+	bool ReleaseTransientScratch() noexcept;
 	void RecordGhostClamp(ID3D12GraphicsCommandList* cmdList,
 		ID3D12Resource* prevRealTex, D3D12_RESOURCE_STATES prevRealState,
 		ID3D12Resource* currRealTex, D3D12_RESOURCE_STATES currRealState,

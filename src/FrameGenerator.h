@@ -176,6 +176,7 @@ private:
 	VulkanPolicy::VramGuardState vramGuard;
 	uint32_t vramPollCounter = 0;
 	uint32_t vramClampHoldFrames = 0;
+	uint32_t idleOffFrames = 0;
 
 	// 3-Tier Adaptive HUD Protection (persists across XeFG context recreations when tier changes)
 	HudTier::StateMachine hudTierState;

@@ -2470,6 +2470,44 @@ int main()
 		CHECK(!ComputeUNetDims(9000, 540, outW, outH));
 	}
 
+	// Opt-in Vulkan 3D Ghost Clamp gating & interpolation time
+	{
+		CHECK(!VulkanPolicy::ShouldRunVkGhostClamp(false, true, true, true, 1u));
+		CHECK(!VulkanPolicy::ShouldRunVkGhostClamp(true, false, true, true, 1u));
+		CHECK(!VulkanPolicy::ShouldRunVkGhostClamp(true, true, false, true, 1u));
+		CHECK(!VulkanPolicy::ShouldRunVkGhostClamp(true, true, true, false, 1u));
+		CHECK(!VulkanPolicy::ShouldRunVkGhostClamp(true, true, true, true, 0u));
+		CHECK(VulkanPolicy::ShouldRunVkGhostClamp(true, true, true, true, 1u));
+		CHECK(VulkanPolicy::ShouldRunVkGhostClamp(true, true, true, true, 3u));
+
+		CHECK(VulkanPolicy::GhostClampInterpT(0u, 0u) == 0.5f);
+		CHECK(VulkanPolicy::GhostClampInterpT(0u, 1u) == 0.5f);
+		CHECK(VulkanPolicy::GhostClampInterpT(0u, 3u) == 0.25f);
+		CHECK(VulkanPolicy::GhostClampInterpT(1u, 3u) == 0.50f);
+		CHECK(VulkanPolicy::GhostClampInterpT(2u, 3u) == 0.75f);
+		CHECK(VulkanPolicy::GhostClampInterpT(9u, 3u) == 0.75f);
+	}
+
+	// Idle-FG VRAM reclamation policy (360-frame dwell + recorded-frame deadlock guard)
+	{
+		uint32_t idle = 0u;
+		for (uint32_t i = 0; i < VulkanPolicy::kIdleReclaimFrames - 1u; ++i)
+		{
+			idle = VulkanPolicy::NextIdleOffFrames(idle, false, false);
+			CHECK(!VulkanPolicy::ShouldReclaimIdleOutputs(idle, true));
+		}
+		idle = VulkanPolicy::NextIdleOffFrames(idle, false, false);
+		CHECK(idle == VulkanPolicy::kIdleReclaimFrames);
+		CHECK(VulkanPolicy::ShouldReclaimIdleOutputs(idle, true));
+		CHECK(!VulkanPolicy::ShouldReclaimIdleOutputs(idle, false));
+		// Saturation prevents wraparound on long pauses
+		CHECK(VulkanPolicy::NextIdleOffFrames(idle, false, false) == VulkanPolicy::kIdleReclaimFrames);
+		// Recorded FG on this frame resets counter even if interpEnabled just turned off (#1158 deadlock guard)
+		CHECK(VulkanPolicy::NextIdleOffFrames(idle, false, true) == 0u);
+		// Re-enabling interpolation resets counter immediately
+		CHECK(VulkanPolicy::NextIdleOffFrames(idle, true, false) == 0u);
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }
