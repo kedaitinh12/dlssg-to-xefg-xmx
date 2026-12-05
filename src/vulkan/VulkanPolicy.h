@@ -438,11 +438,12 @@ namespace VulkanPolicy
 	}
 
 	// The VK_KHR_cooperative_matrix route (AMD RDNA3/RDNA4 WMMA and Intel Arc/Battlemage XMX) replaces the int8 layers of
-	// the ported MFG model when the WMMA, XMX Port, XMX (native), or CUDA path is selected on a GPU where the NVIDIA CUDA
-	// cubin route isn't active. Fallback (DP4a) keeps XeFG's stock model.
-	inline bool UseCoopMatrix(bool portModel, bool xmxPortPath, bool xmxNativePath, bool cudaPath, bool wmmaPath = false) noexcept
+	// the ported MFG model when WMMA, XMX (native), or CUDA fallback is selected on a GPU where NVIDIA CUDA isn't active.
+	// XMX Port intentionally stays on pure SPIR-V (no coopmat) so users have an in-menu escape hatch without env vars, and
+	// Fallback (DP4a) keeps XeFG's stock model.
+	inline bool UseCoopMatrix(bool portModel, bool /*xmxPortPath*/, bool xmxNativePath, bool cudaPath, bool wmmaPath = false) noexcept
 	{
-		return portModel && (xmxPortPath || xmxNativePath || cudaPath || wmmaPath);
+		return portModel && (xmxNativePath || cudaPath || wmmaPath);
 	}
 
 	// Increase placement alignment only for small suballocated Battlemage buffers.
@@ -2136,6 +2137,13 @@ namespace VulkanPolicy
 		}
 
 		return AmdArch::Unknown;
+	}
+
+	// AMD RDNA 2 (gfx10.3) has no hardware WMMA units; amdvlk64.dll's software-emulated VK_KHR_cooperative_matrix
+	// causes severe ghosting and is slower than native packed4x8 DP4a SPIR-V. Block coopmat on RDNA 2.
+	inline bool AllowVulkanCoopMatrix(uint32_t vendorId, uint32_t deviceId, std::string_view deviceName) noexcept
+	{
+		return ClassifyAmdArch(vendorId, deviceId, deviceName, false) != AmdArch::Rdna2;
 	}
 
 	// Intel GPU architecture classifier for Vulkan XMX cooperative matrix routing and early no-XMX iGPU rejection.

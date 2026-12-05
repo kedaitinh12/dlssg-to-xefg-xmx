@@ -1414,8 +1414,15 @@ namespace
 			const bool gpuShaderInt8 = (v12.shaderInt8 == VK_TRUE);
 			const bool gpuSubgroupSizeControl = (v13.subgroupSizeControl == VK_TRUE);
 			const bool gpuComputeFullSubgroups = (v13.computeFullSubgroups == VK_TRUE);
+			const bool allowCoopMat = VulkanPolicy::AllowVulkanCoopMatrix(
+				properties.properties.vendorID, properties.properties.deviceID, properties.properties.deviceName);
+			if (edit->record.coopMatrixSpec && coopSupported.cooperativeMatrix && !allowCoopMat)
+			{
+				Log::Info("Vulkan cooperative matrix skipped on AMD RDNA 2 ({}, 0x{:04X}): no hardware WMMA (driver emulation disabled; using native DP4a SPIR-V)",
+					properties.properties.deviceName, properties.properties.deviceID);
+			}
 			const bool wantCoopMat = edit->record.coopMatrixSpec && coopSupported.cooperativeMatrix && gpuShaderInt8 &&
-				VulkanCoopMat::Wanted() && !edit->record.tensorExtensions;
+				allowCoopMat && VulkanCoopMat::Wanted() && !edit->record.tensorExtensions;
 
 			if (wantCoopMat)
 			{

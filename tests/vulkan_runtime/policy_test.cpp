@@ -359,7 +359,14 @@ int main()
 	{
 		using VulkanPolicy::UseCoopMatrix;
 		using VulkanPolicy::IsAmdRdna4Device;
-		CHECK(UseCoopMatrix(true, true, false, false));         // XMX Port
+		CHECK(!UseCoopMatrix(true, true, false, false));        // XMX Port stays on pure SPIR-V
+		// AMD RDNA 2 must not use driver-emulated VK_KHR_cooperative_matrix
+		CHECK(!VulkanPolicy::AllowVulkanCoopMatrix(0x1002u, 0x73FFu, "AMD Radeon RX 6600"));
+		CHECK(!VulkanPolicy::AllowVulkanCoopMatrix(0x1002u, 0x73DFu, "AMD Radeon RX 6700 XT"));
+		CHECK(!VulkanPolicy::AllowVulkanCoopMatrix(0x1002u, 0x73BFu, "AMD Radeon RX 6900 XT"));
+		CHECK(VulkanPolicy::AllowVulkanCoopMatrix(0x1002u, 0x747Eu, "AMD Radeon RX 7800 XT"));
+		CHECK(VulkanPolicy::AllowVulkanCoopMatrix(0x1002u, 0x7550u, "AMD Radeon RX 9070 XT"));
+		CHECK(VulkanPolicy::AllowVulkanCoopMatrix(0x8086u, 0xE20Bu, "Intel(R) Arc(TM) B580 Graphics"));
 		CHECK(UseCoopMatrix(true, false, true, false));         // XMX (native)
 		CHECK(UseCoopMatrix(true, false, false, true));         // CUDA fallback on AMD/Intel
 		CHECK(UseCoopMatrix(true, false, false, false, true));  // WMMA model path
