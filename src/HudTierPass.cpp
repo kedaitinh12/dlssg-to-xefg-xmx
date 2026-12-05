@@ -824,8 +824,10 @@ cbuffer UnjitterCB : register(b0)
     uint  Pad1;
 };
 
-RWTexture2D<float2> MVec2 : register(u0);
-RWTexture2D<float4> MVec4 : register(u0);
+Texture2D<float2>   SrcMVec2 : register(t0);
+Texture2D<float4>   SrcMVec4 : register(t0);
+RWTexture2D<float2> DstMVec2 : register(u0);
+RWTexture2D<float4> DstMVec4 : register(u0);
 
 [numthreads(8, 8, 1)]
 void UnjitterMVecs2CS(uint3 id : SV_DispatchThreadID)
@@ -833,9 +835,9 @@ void UnjitterMVecs2CS(uint3 id : SV_DispatchThreadID)
     if (id.x >= SizeX || id.y >= SizeY)
         return;
     uint2 p = uint2(BaseX + id.x, BaseY + id.y);
-    float2 mv = MVec2[p];
+    float2 mv = SrcMVec2.Load(int3(int(p.x), int(p.y), 0));
     if (IsFiniteF(mv.x) && IsFiniteF(mv.y))
-        MVec2[p] = mv + float2(DeltaX, DeltaY);
+        DstMVec2[p] = mv + float2(DeltaX, DeltaY);
 }
 
 [numthreads(8, 8, 1)]
@@ -844,11 +846,11 @@ void UnjitterMVecs4CS(uint3 id : SV_DispatchThreadID)
     if (id.x >= SizeX || id.y >= SizeY)
         return;
     uint2 p = uint2(BaseX + id.x, BaseY + id.y);
-    float4 mv = MVec4[p];
+    float4 mv = SrcMVec4.Load(int3(int(p.x), int(p.y), 0));
     if (IsFiniteF(mv.x) && IsFiniteF(mv.y))
     {
         mv.xy += float2(DeltaX, DeltaY);
-        MVec4[p] = mv;
+        DstMVec4[p] = mv;
     }
 }
 )";
@@ -1329,35 +1331,37 @@ bool HudTierPass::CreatePipelines(ID3D12Device* device) noexcept
 	}
 	(void)makePso(kHudTierHlsl, sizeof(kHudTierHlsl) - 1, "SplitCompareCS", psoSplitCompare_);
 
-	// Check per-format UAV_TYPED_LOAD + UAV_TYPED_STORE for in-place float2/float4 motion-vector unjittering
-	D3D12_FEATURE_DATA_D3D12_OPTIONS d3dOpts{};
-	typedUavLoadSupported_ = SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &d3dOpts, sizeof(d3dOpts))) &&
-		d3dOpts.TypedUAVLoadAdditionalFormats != FALSE;
+	// Check per-format SRV SHADER_LOAD + UAV_TYPED_STORE for float2/float4 motion-vector unjittering
+	// (separate SRV t0 -> UAV u0 avoids cs_5_0 FXC X3676 typed UAV load errors and works on all GPUs)
 	static constexpr DXGI_FORMAT kUnjitterFmts[4] = {
 		DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R32G32_FLOAT,
 		DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT
 	};
+	bool anyUnjitterFormat = false;
 	for (uint32_t i = 0; i < 4u; ++i)
 	{
 		unjitterFormatSupported_[i] = false;
-		if (!typedUavLoadSupported_)
-			continue;
 		D3D12_FEATURE_DATA_FORMAT_SUPPORT fmtSup{};
 		fmtSup.Format = kUnjitterFmts[i];
 		if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &fmtSup, sizeof(fmtSup))))
 		{
-			constexpr D3D12_FORMAT_SUPPORT2 kNeed =
-				D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD | D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE;
-			unjitterFormatSupported_[i] = (fmtSup.Support2 & kNeed) == kNeed;
+			const bool canLoad = (fmtSup.Support1 & D3D12_FORMAT_SUPPORT1_SHADER_LOAD) != 0;
+			const bool canStore = (fmtSup.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE) != 0;
+			unjitterFormatSupported_[i] = canLoad && canStore;
+			anyUnjitterFormat |= unjitterFormatSupported_[i];
 		}
 	}
-	if (typedUavLoadSupported_)
+	if (anyUnjitterFormat)
 	{
-		D3D12_DESCRIPTOR_RANGE uRange{};
-		uRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-		uRange.NumDescriptors = 1;
-		uRange.BaseShaderRegister = 0;
-		uRange.OffsetInDescriptorsFromTableStart = 0;
+		D3D12_DESCRIPTOR_RANGE uRanges[2]{};
+		uRanges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+		uRanges[0].NumDescriptors = 1;
+		uRanges[0].BaseShaderRegister = 0;
+		uRanges[0].OffsetInDescriptorsFromTableStart = 0;
+		uRanges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+		uRanges[1].NumDescriptors = 1;
+		uRanges[1].BaseShaderRegister = 0;
+		uRanges[1].OffsetInDescriptorsFromTableStart = 1;
 
 		D3D12_ROOT_PARAMETER uParams[2]{};
 		uParams[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
@@ -1365,8 +1369,8 @@ bool HudTierPass::CreatePipelines(ID3D12Device* device) noexcept
 		uParams[0].Constants.Num32BitValues = 8;
 		uParams[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 		uParams[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		uParams[1].DescriptorTable.NumDescriptorRanges = 1;
-		uParams[1].DescriptorTable.pDescriptorRanges = &uRange;
+		uParams[1].DescriptorTable.NumDescriptorRanges = 2;
+		uParams[1].DescriptorTable.pDescriptorRanges = uRanges;
 		uParams[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
 		static_assert(VulkanPolicy::IsSafeD3D12RootSignatureBudget(8u, 1u), "HudTierPass unjitter root signature exceeds 62-DWORD safe ceiling");
@@ -3038,7 +3042,7 @@ static DXGI_FORMAT MotionVectorUavFormat(DXGI_FORMAT fmt, bool& is4Channel) noex
 
 bool HudTierPass::CanUnjitterMotionVectors(DXGI_FORMAT format) const noexcept
 {
-	if (!Available() || !typedUavLoadSupported_ || !unjitterRootSig_)
+	if (!Available() || !unjitterRootSig_)
 		return false;
 	bool is4Ch = false;
 	const DXGI_FORMAT uavFmt = MotionVectorUavFormat(format, is4Ch);
@@ -3057,27 +3061,33 @@ bool HudTierPass::CanUnjitterMotionVectors(DXGI_FORMAT format) const noexcept
 }
 
 void HudTierPass::RecordUnjitterMotionVectors(ID3D12GraphicsCommandList* cmdList,
-	ID3D12Resource* mvecsTex, D3D12_RESOURCE_STATES mvecsState,
+	ID3D12Resource* srcMvecsTex, D3D12_RESOURCE_STATES srcMvecsState,
+	ID3D12Resource* dstMvecsTex, D3D12_RESOURCE_STATES dstMvecsState,
 	uint32_t baseX, uint32_t baseY, uint32_t sizeX, uint32_t sizeY,
 	float deltaRawX, float deltaRawY) noexcept
 {
-	if (!Available() || !cmdList || !mvecsTex || !unjitterRootSig_ || sizeX == 0u || sizeY == 0u)
+	if (!Available() || !cmdList || !srcMvecsTex || !dstMvecsTex || srcMvecsTex == dstMvecsTex ||
+		!unjitterRootSig_ || sizeX == 0u || sizeY == 0u)
 		return;
 	if (std::abs(deltaRawX) <= 1e-7f && std::abs(deltaRawY) <= 1e-7f)
 		return;
 
-	const auto desc = mvecsTex->GetDesc();
-	if ((desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) == 0)
+	const auto srcDesc = srcMvecsTex->GetDesc();
+	const auto dstDesc = dstMvecsTex->GetDesc();
+	if ((srcDesc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) != 0 ||
+		(dstDesc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) == 0)
 		return;
 
-	bool is4Ch = false;
-	const DXGI_FORMAT uavFmt = MotionVectorUavFormat(desc.Format, is4Ch);
-	ID3D12PipelineState* pso = is4Ch ? psoUnjitterMv4_.Get() : psoUnjitterMv2_.Get();
-	if (uavFmt == DXGI_FORMAT_UNKNOWN || !pso)
+	bool srcIs4Ch = false;
+	bool dstIs4Ch = false;
+	const DXGI_FORMAT srcFmt = MotionVectorUavFormat(srcDesc.Format, srcIs4Ch);
+	const DXGI_FORMAT uavFmt = MotionVectorUavFormat(dstDesc.Format, dstIs4Ch);
+	ID3D12PipelineState* pso = dstIs4Ch ? psoUnjitterMv4_.Get() : psoUnjitterMv2_.Get();
+	if (srcFmt == DXGI_FORMAT_UNKNOWN || uavFmt == DXGI_FORMAT_UNKNOWN || srcIs4Ch != dstIs4Ch || !pso)
 		return;
 
-	const uint32_t maxW = static_cast<uint32_t>(desc.Width);
-	const uint32_t maxH = desc.Height;
+	const uint32_t maxW = static_cast<uint32_t>(std::min(srcDesc.Width, dstDesc.Width));
+	const uint32_t maxH = std::min(srcDesc.Height, dstDesc.Height);
 	if (baseX >= maxW || baseY >= maxH)
 		return;
 	const uint32_t clampedW = std::min(sizeX, maxW - baseX);
@@ -3091,12 +3101,22 @@ void HudTierPass::RecordUnjitterMotionVectors(ID3D12GraphicsCommandList* cmdList
 	D3D12_GPU_DESCRIPTOR_HANDLE gpu = srvUavHeap_->GetGPUDescriptorHandleForHeapStart();
 	gpu.ptr += static_cast<SIZE_T>(block) * kDescriptorsPerBlock * descSize_;
 
+	D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+	srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+	srv.Format = srcFmt;
+	srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+	srv.Texture2D.MipLevels = 1;
+	device_->CreateShaderResourceView(srcMvecsTex, &srv, cpu);
+
+	D3D12_CPU_DESCRIPTOR_HANDLE uavCpu = cpu;
+	uavCpu.ptr += descSize_;
 	D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
 	uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
 	uav.Format = uavFmt;
-	device_->CreateUnorderedAccessView(mvecsTex, nullptr, &uav, cpu);
+	device_->CreateUnorderedAccessView(dstMvecsTex, nullptr, &uav, uavCpu);
 
-	TransitionBarrier(cmdList, mvecsTex, mvecsState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	TransitionBarrier(cmdList, srcMvecsTex, srcMvecsState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+	TransitionBarrier(cmdList, dstMvecsTex, dstMvecsState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
 	ID3D12DescriptorHeap* heaps[] = { srvUavHeap_.Get() };
 	cmdList->SetDescriptorHeaps(1, heaps);
@@ -3113,6 +3133,7 @@ void HudTierPass::RecordUnjitterMotionVectors(ID3D12GraphicsCommandList* cmdList
 	cmdList->SetComputeRootDescriptorTable(1, gpu);
 	cmdList->Dispatch((clampedW + 7u) / 8u, (clampedH + 7u) / 8u, 1u);
 
-	UavBarrier(cmdList, mvecsTex);
-	TransitionBarrier(cmdList, mvecsTex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, mvecsState);
+	UavBarrier(cmdList, dstMvecsTex);
+	TransitionBarrier(cmdList, srcMvecsTex, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, srcMvecsState);
+	TransitionBarrier(cmdList, dstMvecsTex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, dstMvecsState);
 }

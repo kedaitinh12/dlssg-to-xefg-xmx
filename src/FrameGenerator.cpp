@@ -2076,6 +2076,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		const bool canUnjitter = hudComputeReady && mvecs &&
 			mvDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
 			mvDesc.SampleDesc.Count == 1 &&
+			(mvDesc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) == 0 &&
 			hudTierPass.CanUnjitterMotionVectors(mvDesc.Format);
 		if (canUnjitter)
 		{
@@ -2655,7 +2656,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		reset = true;
 	}
 
-	if (captured && settings.softwareUnjitterMvecs && frame.mvecs && previous.valid && !reset)
+	if (captured && settings.softwareUnjitterMvecs && mvecs && frame.mvecs && previous.valid && !reset)
 	{
 		const float dpx = previous.data.jitterOffset[0] - data.jitterOffset[0];
 		const float dpy = previous.data.jitterOffset[1] - data.jitterOffset[1];
@@ -2663,7 +2664,8 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		const float deltaRawY = dpy / data.motionVectorScale[1];
 		if (std::isfinite(deltaRawX) && std::isfinite(deltaRawY))
 		{
-			hudTierPass.RecordUnjitterMotionVectors(cmdList, frame.mvecs.Get(), XeFGInputState,
+			hudTierPass.RecordUnjitterMotionVectors(cmdList, mvecs, InputState,
+				frame.mvecs.Get(), XeFGInputState,
 				data.motionVectors.base.x, data.motionVectors.base.y,
 				data.motionVectors.size.x, data.motionVectors.size.y,
 				deltaRawX, deltaRawY);
