@@ -24,6 +24,19 @@ struct DXGI_QUERY_VIDEO_MEMORY_INFO
 	UINT64 CurrentReservation;
 };
 
+struct DXGI_ADAPTER_DESC
+{
+	WCHAR Description[128];
+	UINT VendorId;
+	UINT DeviceId;
+	UINT SubSysId;
+	UINT Revision;
+	SIZE_T DedicatedVideoMemory;
+	SIZE_T DedicatedSystemMemory;
+	SIZE_T SharedSystemMemory;
+	LUID AdapterLuid;
+};
+
 struct DXGI_ADAPTER_DESC1
 {
 	WCHAR Description[128];
@@ -38,8 +51,25 @@ struct DXGI_ADAPTER_DESC1
 	UINT Flags;
 };
 
+struct DXGI_ADAPTER_DESC2
+{
+	WCHAR Description[128];
+	UINT VendorId;
+	UINT DeviceId;
+	UINT SubSysId;
+	UINT Revision;
+	SIZE_T DedicatedVideoMemory;
+	SIZE_T DedicatedSystemMemory;
+	SIZE_T SharedSystemMemory;
+	LUID AdapterLuid;
+	UINT Flags;
+	UINT GraphicsPreemptionGranularity;
+	UINT ComputePreemptionGranularity;
+};
+
 struct IDXGIAdapter : IUnknown
 {
+	virtual HRESULT GetDesc(DXGI_ADAPTER_DESC*) { return E_FAIL; }
 };
 
 struct IDXGIAdapter1 : IDXGIAdapter
@@ -47,7 +77,12 @@ struct IDXGIAdapter1 : IDXGIAdapter
 	virtual HRESULT GetDesc1(DXGI_ADAPTER_DESC1*) { return E_FAIL; }
 };
 
-struct IDXGIAdapter3 : IDXGIAdapter1
+struct IDXGIAdapter2 : IDXGIAdapter1
+{
+	virtual HRESULT GetDesc2(DXGI_ADAPTER_DESC2*) { return E_FAIL; }
+};
+
+struct IDXGIAdapter3 : IDXGIAdapter2
 {
 	virtual HRESULT QueryVideoMemoryInfo(UINT, DXGI_MEMORY_SEGMENT_GROUP, DXGI_QUERY_VIDEO_MEMORY_INFO*) { return E_FAIL; }
 };
@@ -57,9 +92,13 @@ struct IDXGIFactory : IUnknown
 	virtual HRESULT EnumAdapters(UINT, IDXGIAdapter**) { return E_FAIL; }
 };
 
-struct IDXGIFactory4 : IDXGIFactory
+struct IDXGIFactory1 : IDXGIFactory
 {
 	virtual HRESULT EnumAdapters1(UINT, IDXGIAdapter1**) { return E_FAIL; }
+};
+
+struct IDXGIFactory4 : IDXGIFactory1
+{
 	virtual HRESULT EnumAdapterByLuid(LUID, REFIID, void**) { return E_FAIL; }
 };
 

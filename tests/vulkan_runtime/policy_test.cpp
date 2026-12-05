@@ -13,6 +13,7 @@
 #include "HwFlipQueue.h"
 #include "DredAttribution.h"
 #include "MfgPort/Wmma/MfgUNetChainPolicy.h"
+#include "RealVendorPolicy.h"
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -2552,6 +2553,48 @@ int main()
 		CHECK(!IsWeightRepackExcessive(1u));
 		CHECK(!IsWeightRepackExcessive(kMaxRepacksPerContext));
 		CHECK(IsWeightRepackExcessive(kMaxRepacksPerContext + 1u));
+	}
+
+	// v17r49 RealVendor policy: expose AMD VendorId (0x1002) to XeFG ONLY for DP4a model 18
+	// when the real GPU is AMD, DXGI reports a spoofed non-AMD vendor, and env override is not off.
+	{
+		using namespace RealVendorPolicy;
+		constexpr int32_t kModel16 = 16;
+		constexpr int32_t kModel17 = 17;
+		constexpr int32_t kModel18 = kDp4aModel;
+		constexpr uint32_t kAmd = 0x1002u;
+		constexpr uint32_t kNvidia = 0x10DEu;
+		constexpr uint32_t kIntel = 0x8086u;
+
+		// Model 18 + real AMD + spoofed DXGI (NVIDIA or Intel) + env enabled => true
+		CHECK(ShouldShowRealVendorToXeFG(kModel18, kAmd, kNvidia, false));
+		CHECK(ShouldShowRealVendorToXeFG(kModel18, kAmd, kIntel, false));
+		// Env disabled (XEFG_REAL_VENDOR=0 / DLSSG_TO_XEFG_REAL_VENDOR=0) => false
+		CHECK(!ShouldShowRealVendorToXeFG(kModel18, kAmd, kNvidia, true));
+		// Unspoofed AMD (DXGI already reports 0x1002) => false (zero-risk no-op)
+		CHECK(!ShouldShowRealVendorToXeFG(kModel18, kAmd, kAmd, false));
+		// Model 16 (XMX Port / WMMA) NEVER enables RealVendor, even on spoofed AMD
+		CHECK(!ShouldShowRealVendorToXeFG(kModel16, kAmd, kNvidia, false));
+		CHECK(!ShouldShowRealVendorToXeFG(kModel16, kAmd, kIntel, false));
+		CHECK(!ShouldShowRealVendorToXeFG(kModel16, kAmd, kAmd, false));
+		CHECK(!ShouldShowRealVendorToXeFG(kModel16, kAmd, kNvidia, true));
+		// Model 17 (Intel native XMX) / unknown model => false
+		CHECK(!ShouldShowRealVendorToXeFG(kModel17, kAmd, kNvidia, false));
+		CHECK(!ShouldShowRealVendorToXeFG(0, kAmd, kNvidia, false));
+		// Non-AMD real GPUs (NVIDIA, Intel, unknown) => always false (spoofed or not)
+		for (int32_t model : { kModel16, kModel18 })
+		{
+			for (uint32_t realVen : { kNvidia, kIntel, 0u })
+			{
+				for (uint32_t dxgiVen : { kAmd, kNvidia, kIntel, 0u })
+				{
+					for (bool envOff : { false, true })
+					{
+						CHECK(!ShouldShowRealVendorToXeFG(model, realVen, dxgiVen, envOff));
+					}
+				}
+			}
+		}
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

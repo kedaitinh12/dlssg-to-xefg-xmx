@@ -71,6 +71,7 @@ constexpr GUID kFallbackFlowUpOverride = {0x7e91b3a5, 0x24c8, 0x4d19, {0x86,0x0b
 std::atomic<bool> gFallbackFlowUpReady{false};
 std::atomic<bool> gFallbackFlowUpFailed{false};
 std::atomic<bool> gFallbackFlowScaledLogged{false};
+std::atomic<bool> gFallbackFlowShaderSetLogged{false};
 std::atomic<RetireResourceFn> gRetireResourceFn{nullptr};
 xefg_unet_chain::Runtime gUNetChain;
 
@@ -1319,6 +1320,11 @@ void OnCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPE
     }
 }
 
+void ResetFallbackFlowShaderSetLog() noexcept
+{
+    gFallbackFlowShaderSetLogged.store(false, std::memory_order_release);
+}
+
 void OnCreateFallbackFlowPipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc,
                                        REFIID iid, void* stockPsoObj, CreateComputePsoFn origCreate) noexcept
 {
@@ -1329,6 +1335,12 @@ void OnCreateFallbackFlowPipelineState(ID3D12Device* device, const D3D12_COMPUTE
     const auto kind = FallbackFlowScale::ClassifyShader(desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
     if (kind == FallbackFlowScale::ShaderKind::None)
         return;
+    if ((kind == FallbackFlowScale::ShaderKind::CoarseIn || kind == FallbackFlowScale::ShaderKind::RefineIn) &&
+        !gFallbackFlowShaderSetLogged.exchange(true, std::memory_order_acq_rel))
+    {
+        const bool amdSet = (desc->CS.BytecodeLength == 6468u || desc->CS.BytecodeLength == 16432u);
+        Log("XeFG flow-net shader set:", amdSet ? "AMD (6468/16432)" : "generic (7004/18264)");
+    }
     try
     {
         ComPtr<ID3D12PipelineState> stockPso;

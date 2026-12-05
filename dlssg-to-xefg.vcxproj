@@ -77,6 +77,7 @@
     <ClCompile Include="src\MfgPort\Cuda\cuda_vulkan.cpp" />
     <ClCompile Include="src\MfgPort\Wmma\wmma_route.cpp" />
     <ClCompile Include="src\Plugin.cpp" />
+    <ClCompile Include="src\RealVendor.cpp" />
     <ClCompile Include="src\VulkanPrograms.cpp" />
     <ClCompile Include="src\VulkanProvider.cpp" />
     <ClCompile Include="src\XeFG.cpp" />
@@ -152,6 +153,8 @@
     <ClInclude Include="src\VulkanPrograms.h" />
     <ClInclude Include="src\VulkanProvider.h" />
     <ClInclude Include="src\VulkanRuntime.h" />
+    <ClInclude Include="src\RealVendor.h" />
+    <ClInclude Include="src\RealVendorPolicy.h" />
     <ClInclude Include="src\XeFG.h" />
     <ClInclude Include="src\vulkan\VulkanCoopMat.h" />
     <ClInclude Include="src\vulkan\VulkanHost.h" />

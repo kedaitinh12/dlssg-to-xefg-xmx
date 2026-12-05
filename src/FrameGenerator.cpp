@@ -15,6 +15,8 @@
 #include "MfgPort/Wmma/wmma_route.h"
 #include "MfgPort/FallbackFlowScalePolicy.h"
 #include "Plugin.h"
+#include "RealVendor.h"
+#include "RealVendorPolicy.h"
 #include "Util.h"
 
 #include <DirectXMath.h>
@@ -60,6 +62,38 @@ namespace
 		catch (...)
 		{
 		}
+	}
+
+	struct CachedAdapterVendor
+	{
+		uint32_t realVendorId = 0;
+		uint32_t dxgiVendorId = 0;
+	};
+
+	CachedAdapterVendor ResolveRealVendorIds(ID3D12Device* device) noexcept
+	{
+		const auto snap = xefg_wmma::Snapshot();
+		if (snap.vendorId != 0 && (snap.dxgiVendorId != 0 || snap.dxgiSpoofed))
+			return { snap.vendorId, snap.dxgiVendorId };
+
+		if (!device)
+			return {};
+
+		static std::mutex cacheMutex;
+		static bool cached = false;
+		static LUID cachedLuid{};
+		static CachedAdapterVendor cachedValue{};
+
+		const LUID luid = device->GetAdapterLuid();
+		std::lock_guard lock(cacheMutex);
+		if (cached && cachedLuid.HighPart == luid.HighPart && cachedLuid.LowPart == luid.LowPart)
+			return cachedValue;
+
+		const auto probe = adapter_identity::Probe(luid);
+		cachedLuid = luid;
+		cachedValue = { probe.vendorId, probe.dxgiVendorId };
+		cached = true;
+		return cachedValue;
 	}
 } // namespace
 
@@ -1707,74 +1741,83 @@ bool FrameGenerator::CreateContext()
 	else
 		XeFG::ClearModelOverride();
 
+	xefg_wmma::ResetFallbackFlowShaderSetLog();
+	const auto vendorIds = ResolveRealVendorIds(device.Get());
+	const bool showRealVendor = RealVendorPolicy::ShouldShowRealVendorToXeFG(
+		settings.model, vendorIds.realVendorId, vendorIds.dxgiVendorId, RealVendor::IsDisabledByEnv());
+
 	const auto psoCacheBefore = xefg_cuda::PipelineCacheStats();
 	const auto tCreateStart = std::chrono::steady_clock::now();
-	if (auto result = XeFG::CreateContext(device.Get(), &newContext->handle); result != XEFGD_RESULT_SUCCESS)
+	auto tInitStart = tCreateStart;
 	{
-		const HRESULT removed = device ? device->GetDeviceRemovedReason() : S_OK;
-		if (FAILED(removed))
+		RealVendor::Scope realVendor(device.Get(), showRealVendor, vendorIds.dxgiVendorId);
+		if (auto result = XeFG::CreateContext(device.Get(), &newContext->handle); result != XEFGD_RESULT_SUCCESS)
 		{
-			Log::Error("XeFG CreateContext error: {} (D3D12 device removed: {} {:#010x})",
-				result, Log::DeviceRemovedName(static_cast<uint32_t>(removed)), static_cast<uint32_t>(removed));
-			Log::DumpDred(device.Get());
-		}
-		else
-			Log::Error("XeFG CreateContext error: {}", result);
-		return false;
-	}
-
-	XeFG::SetLoggingCallback(newContext->handle, XEFGD_LOGGING_LEVEL_INFO, XeFGLogCallback);
-
-	xefgd_init_params_t initParams{};
-	initParams.outputResolution = { settings.width, settings.height };
-	initParams.backBufferFormat = settings.format;
-	initParams.initFlags = settings.initFlags;
-	initParams.maxInterpolatedFrames = initMaxFrames;
-	initParams.uiMode = settings.uiMode;
-
-	Plugin::CheckNgxOtaOverrideOnce();
-	const auto tInitStart = std::chrono::steady_clock::now();
-	Log::Info("Creating XeFG context: {}x{}, format: {}, flags: {:X}, ui mode: {}, maxFrames: {}, model: {}{}, textures from #{}", settings.width,
-		settings.height, (uint32_t)settings.format, settings.initFlags, settings.uiMode, initMaxFrames, settings.model,
-		overrideModel ? "" : " (auto/native)", gTextureSeq.load(std::memory_order_relaxed) + 1);
-
-	if (VulkanPolicy::NeedsHdrBootstrapReinit(static_cast<uint32_t>(settings.format), initMaxFrames, hdrBootstrapped))
-	{
-		xefgd_init_params_t bootParams = initParams;
-		bootParams.maxInterpolatedFrames = 1;
-		if (const auto bootRes = XeFG::Init(newContext->handle, bootParams); bootRes == XEFGD_RESULT_SUCCESS)
-		{
-			hdrBootstrapped = true;
-			Log::Info("XeFG HDR10 bootstrap reinit: Init(1) -> Init({})", initMaxFrames);
-		}
-		else
-		{
-			Log::Warn("XeFG HDR10 bootstrap Init(1) returned {}; continuing with Init({})", bootRes, initMaxFrames);
-		}
-	}
-
-	if (auto result = XeFG::Init(newContext->handle, initParams); result != XEFGD_RESULT_SUCCESS)
-	{
-		const HRESULT removed = device ? device->GetDeviceRemovedReason() : S_OK;
-		if (FAILED(removed))
-		{
-			Log::Error("XeFG Init error: {} (D3D12 device removed: {} {:#010x})",
-				result, Log::DeviceRemovedName(static_cast<uint32_t>(removed)), static_cast<uint32_t>(removed));
-			Log::DumpDred(device.Get());
+			const HRESULT removed = device ? device->GetDeviceRemovedReason() : S_OK;
+			if (FAILED(removed))
+			{
+				Log::Error("XeFG CreateContext error: {} (D3D12 device removed: {} {:#010x})",
+					result, Log::DeviceRemovedName(static_cast<uint32_t>(removed)), static_cast<uint32_t>(removed));
+				Log::DumpDred(device.Get());
+			}
+			else
+				Log::Error("XeFG CreateContext error: {}", result);
 			return false;
 		}
-		Log::Error("XeFG Init error: {}", result);
-		if (settings.model != MfgKernels::Dp4aModel)
+
+		XeFG::SetLoggingCallback(newContext->handle, XEFGD_LOGGING_LEVEL_INFO, XeFGLogCallback);
+
+		xefgd_init_params_t initParams{};
+		initParams.outputResolution = { settings.width, settings.height };
+		initParams.backBufferFormat = settings.format;
+		initParams.initFlags = settings.initFlags;
+		initParams.maxInterpolatedFrames = initMaxFrames;
+		initParams.uiMode = settings.uiMode;
+
+		Plugin::CheckNgxOtaOverrideOnce();
+		tInitStart = std::chrono::steady_clock::now();
+		Log::Info("Creating XeFG context: {}x{}, format: {}, flags: {:X}, ui mode: {}, maxFrames: {}, model: {}{}, textures from #{}", settings.width,
+			settings.height, (uint32_t)settings.format, settings.initFlags, settings.uiMode, initMaxFrames, settings.model,
+			overrideModel ? "" : " (auto/native)", gTextureSeq.load(std::memory_order_relaxed) + 1);
+
+		if (VulkanPolicy::NeedsHdrBootstrapReinit(static_cast<uint32_t>(settings.format), initMaxFrames, hdrBootstrapped))
 		{
-			Log::Warn("XeFG Init failed for model {} (error {}); automatically falling back to DP4a model {}",
-				settings.model, result, MfgKernels::Dp4aModel);
-			portedModelInitFailed = true;
-			newContext.reset();
-			settings.model = MfgKernels::Dp4aModel;
-			settings.useWmmaBridge = false;
-			return CreateContext();
+			xefgd_init_params_t bootParams = initParams;
+			bootParams.maxInterpolatedFrames = 1;
+			if (const auto bootRes = XeFG::Init(newContext->handle, bootParams); bootRes == XEFGD_RESULT_SUCCESS)
+			{
+				hdrBootstrapped = true;
+				Log::Info("XeFG HDR10 bootstrap reinit: Init(1) -> Init({})", initMaxFrames);
+			}
+			else
+			{
+				Log::Warn("XeFG HDR10 bootstrap Init(1) returned {}; continuing with Init({})", bootRes, initMaxFrames);
+			}
 		}
-		return false;
+
+		if (auto result = XeFG::Init(newContext->handle, initParams); result != XEFGD_RESULT_SUCCESS)
+		{
+			const HRESULT removed = device ? device->GetDeviceRemovedReason() : S_OK;
+			if (FAILED(removed))
+			{
+				Log::Error("XeFG Init error: {} (D3D12 device removed: {} {:#010x})",
+					result, Log::DeviceRemovedName(static_cast<uint32_t>(removed)), static_cast<uint32_t>(removed));
+				Log::DumpDred(device.Get());
+				return false;
+			}
+			Log::Error("XeFG Init error: {}", result);
+			if (settings.model != MfgKernels::Dp4aModel)
+			{
+				Log::Warn("XeFG Init failed for model {} (error {}); automatically falling back to DP4a model {}",
+					settings.model, result, MfgKernels::Dp4aModel);
+				portedModelInitFailed = true;
+				newContext.reset();
+				settings.model = MfgKernels::Dp4aModel;
+				settings.useWmmaBridge = false;
+				return CreateContext();
+			}
+			return false;
+		}
 	}
 
 	newContext->maxInterpolatedFrames = initMaxFrames;
