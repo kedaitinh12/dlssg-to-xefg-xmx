@@ -659,7 +659,7 @@ int main(int argc, char** argv)
 					dl.SubresourceIndex = z;
 					list->CopyTextureRegion(&dl, 0, 0, 0, &sl, nullptr);
 				}
-				Transition(list, dst, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				Transition(list.Get(), dst, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 				return true;
 			};
 
