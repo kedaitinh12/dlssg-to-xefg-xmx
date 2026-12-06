@@ -605,13 +605,26 @@ namespace HudTier
 		}
 	};
 
+	// Root-constant flag bit shared with HudTierPass.cpp HLSL (v17r58e): enables FP16 scRGB relative threshold scaling.
+	// Strictly 0 on SDR and HDR10 (R10G10B10A2), keeping those formats bit-identical.
+	inline constexpr uint32_t kHudFlagFp16ScRgb = 4u;
+
 	// CPU reference matching HudTierPass.cpp HLSL YCoCg perceptual diff and static match rules.
 	inline float SanitizeChannel(float v) noexcept
 	{
 		return (v == v && v > 0.0f && v < 1e30f) ? v : 0.0f;
 	}
 
-	inline bool IsYCoCgHudDiff(float rA, float gA, float bA, float rB, float gB, float bB, float tolerance) noexcept
+	inline float Fp16PeakScale(float rA, float gA, float bA, float rB, float gB, float bB) noexcept
+	{
+		const float pA = (rA > gA ? (rA > bA ? rA : bA) : (gA > bA ? gA : bA));
+		const float pB = (rB > gB ? (rB > bB ? rB : bB) : (gB > bB ? gB : bB));
+		const float peak = (pA > pB) ? pA : pB;
+		return (peak > 1.0f) ? peak : 1.0f;
+	}
+
+	inline bool IsYCoCgHudDiff(float rA, float gA, float bA, float rB, float gB, float bB,
+	                           float tolerance, bool fp16ScRgb = false) noexcept
 	{
 		const float srA = SanitizeChannel(rA), sgA = SanitizeChannel(gA), sbA = SanitizeChannel(bA);
 		const float srB = SanitizeChannel(rB), sgB = SanitizeChannel(gB), sbB = SanitizeChannel(bB);
@@ -622,10 +635,20 @@ namespace HudTier
 		const float dCg = (cgA > cgB) ? (cgA - cgB) : (cgB - cgA);
 		const float dChroma = (dCo > dCg) ? dCo : dCg;
 		// Chroma weight 0.55 preserves single-channel R/B sensitivity (~1.10*tol, matching prior 1.15*tol RGB gate).
-		return (dY > tolerance * 0.65f) || (dChroma > tolerance * 0.55f);
+		// Multiply-only FP16 scRGB relative scale avoids division and keeps SDR/HDR10 bit-identical.
+		float tolY = tolerance * 0.65f;
+		float tolC = tolerance * 0.55f;
+		if (fp16ScRgb)
+		{
+			const float scale = Fp16PeakScale(srA, sgA, sbA, srB, sgB, sbB);
+			tolY *= scale;
+			tolC *= scale;
+		}
+		return (dY > tolY) || (dChroma > tolC);
 	}
 
-	inline bool IsYCoCgStaticMatch(float rA, float gA, float bA, float rB, float gB, float bB, float tolerance) noexcept
+	inline bool IsYCoCgStaticMatch(float rA, float gA, float bA, float rB, float gB, float bB,
+	                               float tolerance, bool fp16ScRgb = false) noexcept
 	{
 		const float srA = SanitizeChannel(rA), sgA = SanitizeChannel(gA), sbA = SanitizeChannel(bA);
 		const float srB = SanitizeChannel(rB), sgB = SanitizeChannel(gB), sbB = SanitizeChannel(bB);
@@ -636,6 +659,14 @@ namespace HudTier
 		const float dCg = (cgA > cgB) ? (cgA - cgB) : (cgB - cgA);
 		const float dChroma = (dCo > dCg) ? dCo : dCg;
 		// Keep single-channel R/B static-match threshold tight (~1.10*tol) instead of 2.0*tol.
-		return (dY <= tolerance) && (dChroma <= tolerance * 0.55f);
+		float tolY = tolerance;
+		float tolC = tolerance * 0.55f;
+		if (fp16ScRgb)
+		{
+			const float scale = Fp16PeakScale(srA, sgA, sbA, srB, sgB, sbB);
+			tolY *= scale;
+			tolC *= scale;
+		}
+		return (dY <= tolY) && (dChroma <= tolC);
 	}
 } // namespace HudTier

@@ -60,6 +60,11 @@ namespace
 		}
 	}
 
+	bool IsFp16ScRgbFormat(DXGI_FORMAT fmt) noexcept
+	{
+		return fmt == DXGI_FORMAT_R16G16B16A16_FLOAT || fmt == DXGI_FORMAT_R16G16B16A16_TYPELESS;
+	}
+
 	// Shared HLSL source for all 3 HUD tier compute shaders (cs_5_0).
 	// Root signature layout:
 	//   b0: 4 root 32-bit constants (width, height, tolerance, flags)
@@ -100,10 +105,21 @@ float3 RgbToYCoCg(float3 c)
 
 bool IsHudDiffPair(float3 a, float3 b)
 {
-    float3 ya = RgbToYCoCg(SanitizeRgb(a));
-    float3 yb = RgbToYCoCg(SanitizeRgb(b));
+    float3 sa = SanitizeRgb(a);
+    float3 sb = SanitizeRgb(b);
+    float3 ya = RgbToYCoCg(sa);
+    float3 yb = RgbToYCoCg(sb);
     float3 dy = abs(ya - yb);
-    return (dy.x > Tolerance * 0.65f) || (max(dy.y, dy.z) > Tolerance * 0.55f);
+    float tolY = Tolerance * 0.65f;
+    float tolC = Tolerance * 0.55f;
+    if ((Flags & 4u) != 0u)
+    {
+        float3 peak3 = max(sa, sb);
+        float scale = max(1.0f, max(peak3.r, max(peak3.g, peak3.b)));
+        tolY *= scale;
+        tolC *= scale;
+    }
+    return (dy.x > tolY) || (max(dy.y, dy.z) > tolC);
 }
 
 // Tier 1 Guard: analyze-only 1/16 strided pixel sampling (id.xy * 4 -> 16x fewer thread groups, identical sampled pixels)
@@ -241,7 +257,7 @@ cbuffer Params : register(b0)
     uint Width;
     uint Height;
     float Tolerance;
-    uint Flags; // bit 0: reset history, bit 1: update Counter[1] readback
+    uint Flags; // bit 0: reset history, bit 1: update Counter[1] readback, bit 2: FP16 scRGB relative scale
 };
 
 Texture2D<float4> CurrReal : register(t0);
@@ -278,7 +294,16 @@ void StaticHudUpdateCS(uint3 id : SV_DispatchThreadID, uint gidx : SV_GroupIndex
             float cgB = 0.5f * (cB.g - tB);
             float yB  = tB + cgB;
             float3 dy = abs(float3(yA - yB, coA - coB, cgA - cgB));
-            bool unchanged = (dy.x <= Tolerance) && (max(dy.y, dy.z) <= Tolerance * 0.55f);
+            float tolY = Tolerance;
+            float tolC = Tolerance * 0.55f;
+            if ((Flags & 4u) != 0u)
+            {
+                float3 peak3 = max(cA, cB);
+                float scale = max(1.0f, max(peak3.r, max(peak3.g, peak3.b)));
+                tolY *= scale;
+                tolC *= scale;
+            }
+            bool unchanged = (dy.x <= tolY) && (max(dy.y, dy.z) <= tolC);
             uint prev = StaticCount[id.xy];
             count = unchanged ? min(prev + 1u, 8u) : 0u;
             if (count != prev)
@@ -508,7 +533,7 @@ cbuffer Params : register(b0)
     uint Width;
     uint Height;
     float Tolerance;
-    uint Flags; // bit 0: count 1/16 diff pixels, bit 1: debug magenta
+    uint Flags; // bit 0: count 1/16 diff pixels, bit 1: debug magenta, bit 2: FP16 scRGB relative scale
 };
 
 Texture2D<float4> TexA : register(t0);
@@ -536,10 +561,21 @@ float3 RgbToYCoCgHybrid(float3 c)
 
 bool IsHudDiffHybrid(int2 p)
 {
-    float3 ya = RgbToYCoCgHybrid(SanitizeHybridRgb(TexA[p].rgb));
-    float3 yb = RgbToYCoCgHybrid(SanitizeHybridRgb(TexB[p].rgb));
+    float3 sa = SanitizeHybridRgb(TexA[p].rgb);
+    float3 sb = SanitizeHybridRgb(TexB[p].rgb);
+    float3 ya = RgbToYCoCgHybrid(sa);
+    float3 yb = RgbToYCoCgHybrid(sb);
     float3 dy = abs(ya - yb);
-    return (dy.x > Tolerance * 0.65f) || (max(dy.y, dy.z) > Tolerance * 0.55f);
+    float tolY = Tolerance * 0.65f;
+    float tolC = Tolerance * 0.55f;
+    if ((Flags & 4u) != 0u)
+    {
+        float3 peak3 = max(sa, sb);
+        float scale = max(1.0f, max(peak3.r, max(peak3.g, peak3.b)));
+        tolY *= scale;
+        tolC *= scale;
+    }
+    return (dy.x > tolY) || (max(dy.y, dy.z) > tolC);
 }
 
 // 10x10 shared tile for 8x8 group + 1-pixel halo (5.76x fewer TexA/TexB VRAM reads)
@@ -1721,7 +1757,9 @@ void HudTierPass::RecordHudDiffGuard(ID3D12GraphicsCommandList* cmdList,
 	cmdList->SetComputeRootSignature(rootSig_.Get());
 	cmdList->SetPipelineState(psoDiffGuard_.Get());
 
-	const RootConstants rc{ width_, height_, 0.02f, 1u };
+	const bool fp16ScRgb = IsFp16ScRgbFormat(realTex->GetDesc().Format) || IsFp16ScRgbFormat(hudlessTex->GetDesc().Format);
+	const uint32_t flags = 1u | (fp16ScRgb ? HudTier::kHudFlagFp16ScRgb : 0u);
+	const RootConstants rc{ width_, height_, 0.02f, flags };
 	cmdList->SetComputeRoot32BitConstants(0, 4, &rc, 0);
 	cmdList->SetComputeRootDescriptorTable(1, gpu);
 	const uint32_t sampleW = (width_ + 3u) / 4u;
@@ -1808,7 +1846,8 @@ void HudTierPass::RecordHudDiffComposite(ID3D12GraphicsCommandList* cmdList,
 	cmdList->SetComputeRootSignature(rootSig_.Get());
 	cmdList->SetPipelineState(psoDiffComposite_.Get());
 
-	const uint32_t flags = (updateCounter ? 1u : 0u) | (debugMagenta ? 2u : 0u);
+	const bool fp16ScRgb = IsFp16ScRgbFormat(realTex->GetDesc().Format) || IsFp16ScRgbFormat(hudlessTex->GetDesc().Format);
+	const uint32_t flags = (updateCounter ? 1u : 0u) | (debugMagenta ? 2u : 0u) | (fp16ScRgb ? HudTier::kHudFlagFp16ScRgb : 0u);
 	const RootConstants rc{ width_, height_, 0.02f, flags };
 	cmdList->SetComputeRoot32BitConstants(0, 4, &rc, 0);
 	cmdList->SetComputeRootDescriptorTable(1, gpu);
@@ -1911,7 +1950,8 @@ void HudTierPass::RecordStaticHudUpdate(ID3D12GraphicsCommandList* cmdList,
 	cmdList->SetComputeRootSignature(rootSig_.Get());
 	cmdList->SetPipelineState(psoStaticUpdate_.Get());
 
-	const uint32_t flags = (resetHistory ? 1u : 0u) | (updateCounter ? 2u : 0u);
+	const bool fp16ScRgb = IsFp16ScRgbFormat(currRealTex->GetDesc().Format);
+	const uint32_t flags = (resetHistory ? 1u : 0u) | (updateCounter ? 2u : 0u) | (fp16ScRgb ? HudTier::kHudFlagFp16ScRgb : 0u);
 	const RootConstants rc{ width_, height_, 0.008f, flags };
 	cmdList->SetComputeRoot32BitConstants(0, 4, &rc, 0);
 	cmdList->SetComputeRootDescriptorTable(1, gpu);
@@ -2083,7 +2123,8 @@ void HudTierPass::RecordHybridHudComposite(ID3D12GraphicsCommandList* cmdList,
 	cmdList->SetComputeRootSignature(hybridRootSig_.Get());
 	cmdList->SetPipelineState(psoHybridComposite_.Get());
 
-	const uint32_t flags = (updateCounter ? 1u : 0u) | (debugMagenta ? 2u : 0u);
+	const bool fp16ScRgb = IsFp16ScRgbFormat(realTex->GetDesc().Format) || IsFp16ScRgbFormat(hudlessTex->GetDesc().Format);
+	const uint32_t flags = (updateCounter ? 1u : 0u) | (debugMagenta ? 2u : 0u) | (fp16ScRgb ? HudTier::kHudFlagFp16ScRgb : 0u);
 	const RootConstants rc{ width_, height_, 0.02f, flags };
 	cmdList->SetComputeRoot32BitConstants(0, 4, &rc, 0);
 	cmdList->SetComputeRootDescriptorTable(1, gpu);

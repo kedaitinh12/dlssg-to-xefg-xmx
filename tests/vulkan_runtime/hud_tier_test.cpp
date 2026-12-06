@@ -662,6 +662,51 @@ int main()
 		CHECK(std::string_view(dRec.reason) == "tier1-native-hudless");
 	}
 
+	// 23. FP16 scRGB relative HUD normalization (v17r58e):
+	//     - SDR/HDR10 (fp16ScRgb=false) and values <= 1.0 remain bit-identical.
+	//     - Bright scRGB highlights (> 1.0) scale tolerance proportionally via multiply-only peak scale,
+	//       preventing false HUD diffs on bright sky/explosions while still catching high-contrast HUD text.
+	{
+		CHECK(kHudFlagFp16ScRgb == 4u);
+		CHECK(Fp16PeakScale(0.2f, 0.4f, 0.8f, 0.3f, 0.5f, 0.9f) == 1.0f);
+		CHECK(Fp16PeakScale(0.0f, 0.0f, 0.0f, 1.0f, 0.5f, 0.2f) == 1.0f);
+		CHECK(Fp16PeakScale(0.5f, 4.0f, 1.2f, 0.8f, 3.5f, 2.0f) == 4.0f);
+		CHECK(Fp16PeakScale(1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 12.5f) == 12.5f);
+
+		// SDR range [0, 1]: fp16ScRgb=true produces identical result to fp16ScRgb=false (scale == 1.0).
+		CHECK(IsYCoCgHudDiff(0.50f, 0.50f, 0.50f, 0.56f, 0.56f, 0.56f, 0.08f, true));
+		CHECK(!IsYCoCgHudDiff(0.50f, 0.50f, 0.50f, 0.54f, 0.54f, 0.54f, 0.08f, true));
+		CHECK(IsYCoCgStaticMatch(0.50f, 0.50f, 0.50f, 0.505f, 0.505f, 0.505f, 0.008f, true));
+		CHECK(!IsYCoCgStaticMatch(0.50f, 0.50f, 0.50f, 0.52f, 0.52f, 0.52f, 0.008f, true));
+
+		// Bright FP16 scRGB sky/explosion (~10.0 linear, 0.8% shimmer = 0.08 absolute delta, tol = 0.02):
+		//   Unnormalized (SDR/HDR10 path): 0.08 > 0.013 -> false positive HUD diff.
+		//   FP16 scRGB normalized: tolY = 0.02 * 0.65 * 10.08 = 0.13104 -> 0.08 <= 0.13104 -> NOT a HUD diff.
+		CHECK(IsYCoCgHudDiff(10.0f, 10.0f, 10.0f, 10.08f, 10.08f, 10.08f, 0.02f, false));
+		CHECK(!IsYCoCgHudDiff(10.0f, 10.0f, 10.0f, 10.08f, 10.08f, 10.08f, 0.02f, true));
+
+		// High-contrast HUD element over bright scRGB background (e.g., dark/colored HUD text 0.2 over 10.0 sky):
+		//   dY = 9.8 >> 0.02 * 0.65 * 10.0 = 0.13 -> still reliably detected as HUD.
+		CHECK(IsYCoCgHudDiff(0.2f, 0.2f, 0.2f, 10.0f, 10.0f, 10.0f, 0.02f, true));
+		// Bright colored HUD marker (10.0, 2.0, 2.0) over bright neutral background (10.0, 10.0, 10.0):
+		//   dY = 6.0, dCo = 4.0 -> still reliably detected as HUD.
+		CHECK(IsYCoCgHudDiff(10.0f, 2.0f, 2.0f, 10.0f, 10.0f, 10.0f, 0.02f, true));
+
+		// Static HUD match on bright scRGB (~8.0 linear, 0.5% temporal jitter = 0.04, tol = 0.008):
+		//   Unnormalized: 0.04 > 0.008 -> breaks static match.
+		//   FP16 scRGB normalized: tolY = 0.008 * 8.04 = 0.06432 -> 0.04 <= 0.06432 -> stays matched.
+		CHECK(!IsYCoCgStaticMatch(8.0f, 8.0f, 8.0f, 8.04f, 8.04f, 8.04f, 0.008f, false));
+		CHECK(IsYCoCgStaticMatch(8.0f, 8.0f, 8.0f, 8.04f, 8.04f, 8.04f, 0.008f, true));
+		// Real change on bright scRGB (8.0 -> 8.2, 2.5% jump): exceeds 0.008 * 8.2 = 0.0656 -> breaks static match.
+		CHECK(!IsYCoCgStaticMatch(8.0f, 8.0f, 8.0f, 8.2f, 8.2f, 8.2f, 0.008f, true));
+
+		// NaN/negative/Inf inputs still sanitize safely to 0 with scale == 1.0 in FP16 scRGB mode.
+		const float nanVal = 0.0f / 0.0f;
+		const float infVal = 1.0f / 0.0f;
+		CHECK(!IsYCoCgHudDiff(nanVal, -2.0f, infVal, 0.0f, 0.0f, 0.0f, 0.02f, true));
+		CHECK(IsYCoCgStaticMatch(nanVal, -2.0f, infVal, 0.0f, 0.0f, 0.0f, 0.008f, true));
+	}
+
 	std::printf("hud_tier_test: %d checks, %d failed\n", gChecks, gFailures);
 	return gFailures == 0 ? 0 : 1;
 }
