@@ -96,6 +96,16 @@ struct GUID
 using IID = GUID;
 using REFIID = const IID&;
 using REFGUID = const GUID&;
+#ifndef XEFG_STUB_GUID_EQ_DEFINED
+#define XEFG_STUB_GUID_EQ_DEFINED
+inline bool operator==(const GUID& a, const GUID& b) noexcept
+{
+	return a.Data1 == b.Data1 && a.Data2 == b.Data2 && a.Data3 == b.Data3 &&
+		a.Data4[0] == b.Data4[0] && a.Data4[1] == b.Data4[1] && a.Data4[2] == b.Data4[2] && a.Data4[3] == b.Data4[3] &&
+		a.Data4[4] == b.Data4[4] && a.Data4[5] == b.Data4[5] && a.Data4[6] == b.Data4[6] && a.Data4[7] == b.Data4[7];
+}
+inline bool operator!=(const GUID& a, const GUID& b) noexcept { return !(a == b); }
+#endif
 
 inline constexpr IID IID_Stub{};
 #define __uuidof(x) IID_Stub
@@ -201,7 +211,9 @@ extern "C++"
 	HMODULE LoadLibraryW(LPCWSTR name);
 	HMODULE LoadLibraryExW(LPCWSTR name, HANDLE file, DWORD flags);
 	BOOL FreeLibrary(HMODULE module);
+	DWORD WINAPI GetModuleFileNameA(HMODULE hModule, LPSTR lpFilename, DWORD nSize);
 	DWORD GetModuleFileNameW(HMODULE module, wchar_t* path, DWORD size);
+	UINT WINAPI GetSystemDirectoryW(LPWSTR lpBuffer, UINT uSize);
 	DWORD GetEnvironmentVariableW(LPCWSTR name, LPWSTR value, DWORD size);
 	DWORD GetEnvironmentVariableA(LPCSTR name, LPSTR value, DWORD size);
 	BOOL SetEnvironmentVariableW(LPCWSTR name, LPCWSTR value);
@@ -231,6 +243,9 @@ extern "C++"
 	HANDLE GetCurrentThread();
 	HANDLE GetCurrentProcess();
 	#define MEM_COMMIT 0x00001000u
+	#define MEM_PRIVATE 0x00020000u
+	#define MEM_MAPPED 0x00040000u
+	#define MEM_IMAGE 0x01000000u
 	#define PAGE_NOACCESS 0x01u
 	#define PAGE_READONLY 0x02u
 	#define PAGE_READWRITE 0x04u
@@ -249,7 +264,7 @@ extern "C++"
 		DWORD Protect;
 		DWORD Type;
 	};
-	size_t VirtualQuery(const void* lpAddress, MEMORY_BASIC_INFORMATION* lpBuffer, size_t dwLength);
+	SIZE_T WINAPI VirtualQuery(LPCVOID lpAddress, MEMORY_BASIC_INFORMATION* lpBuffer, SIZE_T dwLength);
 	BOOL VirtualProtect(LPVOID lpAddress, SIZE_T dwSize, DWORD flNewProtect, DWORD* lpflOldProtect);
 	HANDLE CreateMutexW(void* lpMutexAttributes, BOOL bInitialOwner, LPCWSTR lpName);
 	HANDLE CreateEventW(void* lpEventAttributes, BOOL bManualReset, BOOL bInitialState, LPCWSTR lpName);
@@ -337,6 +352,7 @@ extern "C++"
 	int _wcslwr_s(wchar_t* str, size_t numberOfElements);
 	template <size_t N> inline int _wcslwr_s(wchar_t (&str)[N]) { return _wcslwr_s(str, N); }
 	int _wcsicmp(const wchar_t* a, const wchar_t* b);
+	int _wcsnicmp(const wchar_t* a, const wchar_t* b, size_t count);
 
 	// std::filesystem::path::c_str() is wchar_t on Windows and char on the Linux this is checked on; these overloads let
 	// the sources' calls with a path's c_str() parse here. They are not Win32 functions.

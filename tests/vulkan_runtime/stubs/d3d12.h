@@ -344,6 +344,63 @@ enum D3D12_FEATURE
 	D3D12_FEATURE_ARCHITECTURE = 1,
 	D3D12_FEATURE_FEATURE_LEVELS = 2,
 	D3D12_FEATURE_FORMAT_SUPPORT = 3,
+	D3D12_FEATURE_SHADER_MODEL = 7,
+	D3D12_FEATURE_D3D12_OPTIONS1 = 8,
+	D3D12_FEATURE_D3D12_OPTIONS9 = 37,
+};
+
+enum D3D_SHADER_MODEL
+{
+	D3D_SHADER_MODEL_5_1 = 0x51,
+	D3D_SHADER_MODEL_6_0 = 0x60,
+	D3D_SHADER_MODEL_6_1 = 0x61,
+	D3D_SHADER_MODEL_6_2 = 0x62,
+	D3D_SHADER_MODEL_6_3 = 0x63,
+	D3D_SHADER_MODEL_6_4 = 0x64,
+	D3D_SHADER_MODEL_6_5 = 0x65,
+	D3D_SHADER_MODEL_6_6 = 0x66,
+	D3D_SHADER_MODEL_6_7 = 0x67,
+	D3D_SHADER_MODEL_6_8 = 0x68,
+	D3D_SHADER_MODEL_6_9 = 0x69,
+};
+
+enum D3D12_WAVE_MMA_TIER
+{
+	D3D12_WAVE_MMA_TIER_NOT_SUPPORTED = 0,
+	D3D12_WAVE_MMA_TIER_1_0 = 10,
+};
+
+struct D3D12_FEATURE_DATA_ARCHITECTURE
+{
+	UINT NodeIndex;
+	BOOL TileBasedRenderer;
+	BOOL UMA;
+	BOOL CacheCoherentUMA;
+};
+
+struct D3D12_FEATURE_DATA_SHADER_MODEL
+{
+	D3D_SHADER_MODEL HighestShaderModel;
+};
+
+struct D3D12_FEATURE_DATA_D3D12_OPTIONS1
+{
+	BOOL WaveOps;
+	UINT WaveLaneCountMin;
+	UINT WaveLaneCountMax;
+	UINT TotalLaneCount;
+	BOOL ExpandedComputeResourceStates;
+	BOOL Int64ShaderOps;
+};
+
+struct D3D12_FEATURE_DATA_D3D12_OPTIONS9
+{
+	BOOL MeshShaderPipelineStatsSupported;
+	BOOL MeshShaderSupportsFullRangeRenderTargetArrayIndex;
+	BOOL AtomicInt64OnTypedResourceSupported;
+	BOOL AtomicInt64OnGroupSharedSupported;
+	BOOL DerivativesInMeshAndAmplificationShadersSupported;
+	D3D12_WAVE_MMA_TIER WaveMMATier;
 };
 
 struct D3D12_FEATURE_DATA_D3D12_OPTIONS
@@ -829,8 +886,29 @@ enum D3D12_WRITEBUFFERIMMEDIATE_MODE
 	D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT = 2,
 };
 
-struct ID3D12GraphicsCommandList2 : ID3D12GraphicsCommandList
+#define __ID3D12GraphicsCommandList1_INTERFACE_DEFINED__
+struct ID3D12GraphicsCommandList1 : ID3D12GraphicsCommandList {};
+
+#define __ID3D12GraphicsCommandList2_INTERFACE_DEFINED__
+struct ID3D12GraphicsCommandList2 : ID3D12GraphicsCommandList1
 {
 	virtual void WriteBufferImmediate(UINT Count, const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER* pParams,
 		const D3D12_WRITEBUFFERIMMEDIATE_MODE* pModes) = 0;
 };
+
+#define __ID3D12GraphicsCommandList3_INTERFACE_DEFINED__
+struct ID3D12GraphicsCommandList3 : ID3D12GraphicsCommandList2 {};
+#define __ID3D12GraphicsCommandList4_INTERFACE_DEFINED__
+struct ID3D12GraphicsCommandList4 : ID3D12GraphicsCommandList3 {};
+#define __ID3D12GraphicsCommandList5_INTERFACE_DEFINED__
+struct ID3D12GraphicsCommandList5 : ID3D12GraphicsCommandList4 {};
+#define __ID3D12GraphicsCommandList6_INTERFACE_DEFINED__
+struct ID3D12GraphicsCommandList6 : ID3D12GraphicsCommandList5 {};
+#define __ID3D12GraphicsCommandList7_INTERFACE_DEFINED__
+struct ID3D12GraphicsCommandList7 : ID3D12GraphicsCommandList6 {};
+#define __ID3D12GraphicsCommandList8_INTERFACE_DEFINED__
+struct ID3D12GraphicsCommandList8 : ID3D12GraphicsCommandList7 {};
+#define __ID3D12GraphicsCommandList9_INTERFACE_DEFINED__
+struct ID3D12GraphicsCommandList9 : ID3D12GraphicsCommandList8 {};
+#define __ID3D12GraphicsCommandList10_INTERFACE_DEFINED__
+struct ID3D12GraphicsCommandList10 : ID3D12GraphicsCommandList9 {};
