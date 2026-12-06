@@ -6,6 +6,7 @@
 #include "XeFG.h"
 #include "CadenceDiagnostics.h"
 #include "HudTierPolicy.h"
+#include "EvalDiagnosticsPolicy.h"
 #include "Timing/GpuProfiler.h"
 #include "HudTierPass.h"
 #include "vulkan/VulkanPolicy.h"
@@ -137,7 +138,10 @@ private:
 	enum class InterpolateResult
 	{
 		Interpolated,
-		Skipped, // no usable pair, the real frame is shown instead
+		NoContext,   // XeFG context not created yet
+		MissingPair, // no valid prev/curr pair yet
+		Warning,     // XeFG Execute returned a non-fatal warning (> 0)
+		Cooldown,    // stall cooldown, device-lost pass-through, or VRAM/exit clamp
 		Failed,
 	};
 
@@ -277,4 +281,9 @@ private:
 	bool abLatchedCounting = false;
 	mutable std::mutex activeSignalsMutex;
 	std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>> activeGpuSignals;
+	// v17r58d: evaluation outcome counters, 3-eval transition window, >=1s gap detection, Execute error dedup
+	EvalDiag::Tracker evalDiag;
+	EvalDiag::ExecuteErrorDeduper execErrDedup;
+	EvalDiag::ExecuteErrorDeduper execWarnDedup;
+	bool evalInDiagWindow = false;
 };

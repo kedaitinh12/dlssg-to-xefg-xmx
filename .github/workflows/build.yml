@@ -567,6 +567,13 @@ jobs:
             -I ../../src xefg_loader_policy_test.cpp -o xefg_loader_policy_test
           ./xefg_loader_policy_test
 
+      - name: Eval diagnostics test
+        working-directory: tests/vulkan_runtime
+        run: |
+          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
+            -I ../../src eval_diagnostics_test.cpp -o eval_diagnostics_test
+          ./eval_diagnostics_test
+
       - name: Vulkan regression tests
         run: bash tests/vulkan_runtime/check_regressions.sh
 

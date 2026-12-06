@@ -681,6 +681,12 @@ FrameGenerator::FrameGenerator(ID3D12Device* device) : device(device), dredWatch
 
 FrameGenerator::~FrameGenerator()
 {
+	if (const auto p = execErrDedup.FlushPending(); p.hasPrevSummary)
+		Log::Warn("XeFG Execute error {} repeated {}x before release", p.prevCode, p.prevSuppressed);
+	if (const auto p = execWarnDedup.FlushPending(); p.hasPrevSummary)
+		Log::Debug("XeFG Execute warning {} repeated {}x before release", p.prevCode, p.prevSuppressed);
+	if (evalDiag.TotalEvals() > 0u)
+		Log::Info("{}", evalDiag.FormatSummary("D3D12", "release"));
 	xefg_wmma::SetAbPairState(false, 2u, true);
 	if (abProfiler.IsActive())
 		abProfiler.ShutdownDeferred(ActiveGpuSignals());
@@ -1858,6 +1864,7 @@ bool FrameGenerator::CreateContext()
 
 	vramDrift.Reset();
 	cadenceTracker.RestartSequence();
+	evalDiag.OnContextRecreated();
 	if (abProfiler.IsActive())
 		abProfiler.ShutdownDeferred(ActiveGpuSignals());
 	if (abConfig.valid)
@@ -2815,15 +2822,19 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* output,
 	D3D12_RESOURCE_DESC outputDesc, uint32_t frameIndex, uint32_t frameCount, float interpolationTime, bool callerRecording)
 {
-	if (!context || !context->pairValid || context->deviceLostLatched)
-		return InterpolateResult::Skipped;
+	if (!context)
+		return InterpolateResult::NoContext;
+	if (context->deviceLostLatched)
+		return InterpolateResult::Cooldown;
+	if (!context->pairValid)
+		return InterpolateResult::MissingPair;
 
 	if (context->stallCooldownEvaluations > 0 || context->stallCooldownUntilMs != 0)
 	{
 		if (context->stallCooldownEvaluations > 0)
 			--context->stallCooldownEvaluations;
 		if (context->stallCooldownEvaluations > 0 || GetTickCount64() < context->stallCooldownUntilMs)
-			return InterpolateResult::Skipped;
+			return InterpolateResult::Cooldown;
 		context->stallCooldownUntilMs = 0;
 	}
 
@@ -3331,14 +3342,22 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	if (result == XEFGD_RESULT_SUCCESS)
 	{
 		context->consecutiveExecuteFailures = 0;
+		if (const auto rec = execErrDedup.OnSuccess(); rec.hasPrevSummary)
+			Log::Info("XeFG Execute recovered (previous error {} repeated {}x)", rec.prevCode, rec.prevSuppressed);
+		if (const auto rec = execWarnDedup.OnSuccess(); rec.hasPrevSummary)
+			Log::Debug("XeFG Execute warnings cleared (previous warning {} repeated {}x)", rec.prevCode, rec.prevSuppressed);
 		return InterpolateResult::Interpolated;
 	}
 
 	if (result > 0)
 	{
 		// Warnings, like prev and next areas differing after a dynamic resolution change
-		Log::Debug("XeFG Execute warning: {}, frame {}/{}", result, frameIndex, frameCount);
-		return InterpolateResult::Skipped;
+		const auto d = execWarnDedup.Record(static_cast<int32_t>(result), evalInDiagWindow);
+		if (d.hasPrevSummary)
+			Log::Debug("XeFG Execute warning {} repeated {}x", d.prevCode, d.prevSuppressed);
+		if (d.shouldLog)
+			Log::Debug("XeFG Execute warning: {}, frame {}/{}", result, frameIndex, frameCount);
+		return InterpolateResult::Warning;
 	}
 
 	const HRESULT removed = device ? device->GetDeviceRemovedReason() : S_OK;
@@ -3351,7 +3370,13 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		context->pairValid = false;
 		return InterpolateResult::Failed;
 	}
-	Log::Error("XeFG Execute error: {}, frame {}/{}", result, frameIndex, frameCount);
+	{
+		const auto d = execErrDedup.Record(static_cast<int32_t>(result), evalInDiagWindow);
+		if (d.hasPrevSummary)
+			Log::Error("XeFG Execute error {} repeated {}x", d.prevCode, d.prevSuppressed);
+		if (d.shouldLog)
+			Log::Error("XeFG Execute error: {}, frame {}/{}", result, frameIndex, frameCount);
+	}
 	context->pairValid = false;
 	if (++context->consecutiveExecuteFailures >= 3u)
 	{
@@ -3630,8 +3655,17 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	if (outputReal)
 		Copy(cmdList, outputReal, OutputState, backbuffer, BackbufferState);
 
-	if (!params.GetOr<uint32_t>("DLSSG.EnableInterp", 1) ||
-		params.GetOr<uint32_t>("DLSSG.OutputDisableInterpolation", 0) != 0)
+	const uint32_t rawMultiCount = params.GetOr<uint32_t>("DLSSG.MultiFrameCount", 1u);
+	const uint32_t rawMultiIndex = params.GetOr<uint32_t>("DLSSG.MultiFrameIndex", 1u);
+	const bool enableInterpFlag = params.GetOr<uint32_t>("DLSSG.EnableInterp", 1u) != 0u &&
+		params.GetOr<uint32_t>("DLSSG.OutputDisableInterpolation", 0u) == 0u;
+	const bool resetFlag = params.GetOr<uint32_t>("DLSSG.Reset", 0u) != 0u;
+	const auto evalStartEv = evalDiag.OnEvalStart(GetTickCount64(), std::clamp(rawMultiCount, 1u, MaxFrames), enableInterpFlag, resetFlag);
+	evalInDiagWindow = evalStartEv.inDiagWindow;
+	if (evalStartEv.gapDetected)
+		Log::Info("eval_gap [D3D12] resumed after {} ms", evalStartEv.gapMs);
+
+	if (!enableInterpFlag)
 	{
 		if (context)
 		{
@@ -3679,6 +3713,11 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 
 		if (output)
 			Copy(cmdList, output, OutputState, backbuffer, BackbufferState);
+		if (evalStartEv.inDiagWindow)
+			Log::Info("eval_diag [D3D12] ({}) raw_count={} raw_idx={} interp=0 reset={} -> disabled",
+				evalStartEv.transitionReason, rawMultiCount, rawMultiIndex, resetFlag ? 1 : 0);
+		if (evalDiag.RecordOutcome(EvalDiag::EvalOutcome::Disabled, rawMultiIndex <= 1u))
+			Log::Info("{}", evalDiag.FormatSummary("D3D12"));
 		return NGX_SUCCESS;
 	}
 	idleOffFrames = 0u;
@@ -3892,7 +3931,30 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	const auto interpWallStart = (frameIndex == 1) ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 	const auto result = (!wmmaExitPending && frameIndex <= effectiveCount)
 		? Interpolate(cmdList, output, targetDesc, frameIndex, effectiveCount, interpolationTime, callerRecording)
-		: InterpolateResult::Skipped;
+		: InterpolateResult::Cooldown;
+	{
+		auto toDiagOutcome = [](InterpolateResult r) noexcept {
+			switch (r)
+			{
+			case InterpolateResult::Interpolated: return EvalDiag::EvalOutcome::Interpolated;
+			case InterpolateResult::NoContext:    return EvalDiag::EvalOutcome::NoContext;
+			case InterpolateResult::MissingPair:  return EvalDiag::EvalOutcome::MissingPair;
+			case InterpolateResult::Warning:      return EvalDiag::EvalOutcome::Warning;
+			case InterpolateResult::Cooldown:     return EvalDiag::EvalOutcome::Cooldown;
+			case InterpolateResult::Failed:       return EvalDiag::EvalOutcome::Failed;
+			default:                              return EvalDiag::EvalOutcome::Failed;
+			}
+		};
+		const auto diagOutcome = toDiagOutcome(result);
+		if (evalStartEv.inDiagWindow)
+		{
+			Log::Info("eval_diag [D3D12] ({}) raw_count={} raw_idx={} eff={} interp=1 reset={} -> {}",
+				evalStartEv.transitionReason, rawMultiCount, rawMultiIndex, effectiveCount,
+				resetFlag ? 1 : 0, EvalDiag::EvalOutcomeName(diagOutcome));
+		}
+		if (evalDiag.RecordOutcome(diagOutcome, frameIndex == 1u))
+			Log::Info("{}", evalDiag.FormatSummary("D3D12"));
+	}
 	if (frameIndex == 1 && wmmaExitDiagRemaining > 0u)
 	{
 		--wmmaExitDiagRemaining;

@@ -26,6 +26,7 @@
 #include "VulkanHost.h"
 #include "VulkanInputCopy.h"
 #include "VulkanPolicy.h"
+#include "../EvalDiagnosticsPolicy.h"
 #include "../HudTierPolicy.h"
 #include "VulkanTensor.h"
 #include "xvk_extra.h"
@@ -261,6 +262,10 @@ namespace
 		bool hudReadbackDiffFromToneMatch[VulkanPolicy::kVkHudReadbackSlots]{};
 		bool hudReadbackHasStatic[VulkanPolicy::kVkHudReadbackSlots]{};
 		uint64_t hudRealFrameCount = 0;
+		EvalDiag::Tracker evalDiag;
+		EvalDiag::ExecuteErrorDeduper execErrDedup;
+		bool evalInDiagWindow = false;
+		int32_t lastExecResult = 0;
 		uint64_t hudDiffGuardFrameCounter = 0;
 		uint32_t hudReadbackSlot = 0;
 		bool hudResourcesReady = false;
@@ -2127,11 +2132,19 @@ namespace
 			VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
 			VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT);
 
+		f.lastExecResult = static_cast<int32_t>(result);
 		if (result != XEFGD_RESULT_SUCCESS)
 		{
+			const auto dedup = f.execErrDedup.Record(static_cast<int32_t>(result), f.evalInDiagWindow);
+			if (dedup.hasPrevSummary)
+				Log::Warn("Vulkan: XeFG Execute code {} repeated {}x", dedup.prevCode, dedup.prevSuppressed);
+			if (dedup.shouldLog)
+				Log::Warn("Vulkan: XeFG Execute returned {}", result);
 			f.fault = "execute_" + std::to_string(result);
 			return false;
 		}
+		if (const auto rec = f.execErrDedup.OnSuccess(); rec.hasPrevSummary)
+			Log::Info("Vulkan: XeFG Execute recovered (previous code {} repeated {}x)", rec.prevCode, rec.prevSuppressed);
 
 		// Opt-in 3D Ghost Clamp (YCoCg 5-point variance clamping + soft agree->near, deferred-halo in-place)
 		// runs BEFORE HUD composite so HUD pixels stay razor-sharp on top while fast-moving 3D edges lose ghosting halos.
@@ -3017,8 +3030,10 @@ namespace
 			if (!d.retiredFeatures.empty())
 				DrainRetiredFeaturesLocked(d, 0ull);
 
-			const uint32_t count = VulkanPolicy::ClampCount(parameters->GetOr<uint32_t>("DLSSG.MultiFrameCount", 1u));
-			const uint32_t index = VulkanPolicy::ClampIndex(parameters->GetOr<uint32_t>("DLSSG.MultiFrameIndex", 1u), count);
+			const uint32_t rawCount = parameters->GetOr<uint32_t>("DLSSG.MultiFrameCount", 1u);
+			const uint32_t rawIndex = parameters->GetOr<uint32_t>("DLSSG.MultiFrameIndex", 1u);
+			const uint32_t count = VulkanPolicy::ClampCount(rawCount);
+			const uint32_t index = VulkanPolicy::ClampIndex(rawIndex, count);
 
 			const NgxResource* output = ImageParameter(*parameters, "DLSSG.OutputInterpolated");
 
@@ -3053,7 +3068,12 @@ namespace
 			const bool ignoreGameResetEval = Plugin::options.ignoreGameReset.load(std::memory_order_relaxed);
 			const bool resetRequested = !ignoreGameResetEval && (parameters->GetOr<uint32_t>("DLSSG.Reset", 0) != 0);
 			const bool interpolate = parameters->GetOr<uint32_t>("DLSSG.EnableInterp", 1) != 0 && !disableInterp;
+			const auto evalStartEv = f.evalDiag.OnEvalStart(GetTickCount64(), count, interpolate, resetRequested);
+			f.evalInDiagWindow = evalStartEv.inDiagWindow;
+			if (evalStartEv.gapDetected)
+				Log::Info("eval_gap [Vulkan] resumed after {} ms", evalStartEv.gapMs);
 			bool didExecute = false;
+			f.lastExecResult = 0;
 
 			if (!interpolate)
 			{
@@ -3066,6 +3086,11 @@ namespace
 				f.uiTransitionCooldown = 0;
 				f.paused++;
 				VulkanHost::NotifyPaused();
+				if (evalStartEv.inDiagWindow)
+					Log::Info("eval_diag [Vulkan] ({}) raw_count={} raw_idx={} interp=0 reset={} -> disabled",
+						evalStartEv.transitionReason, rawCount, rawIndex, resetRequested ? 1 : 0);
+				if (f.evalDiag.RecordOutcome(EvalDiag::EvalOutcome::Disabled, index == 1u))
+					Log::Info("{}", f.evalDiag.FormatSummary("Vulkan"));
 
 				f.idleOffFrames = VulkanPolicy::NextIdleOffFrames(f.idleOffFrames, /*interpEnabled=*/false, /*recordedFg=*/didExecute);
 				bool hasReclaimable = false;
@@ -3243,6 +3268,26 @@ namespace
 					}
 				}
 			}
+			if (interpolate)
+			{
+				EvalDiag::EvalOutcome vkOutcome = EvalDiag::EvalOutcome::Interpolated;
+				if (!f.batchReady || index > f.batchCount)
+				{
+					if (!f.context) vkOutcome = EvalDiag::EvalOutcome::NoContext;
+					else if (f.fault == "stall_cooldown" || f.fault == "ui_transition" || index > f.batchCount) vkOutcome = EvalDiag::EvalOutcome::Cooldown;
+					else if (f.lastExecResult > 0) vkOutcome = EvalDiag::EvalOutcome::Warning;
+					else if (!f.havePrevious) vkOutcome = EvalDiag::EvalOutcome::MissingPair;
+					else vkOutcome = EvalDiag::EvalOutcome::Failed;
+				}
+				if (evalStartEv.inDiagWindow)
+				{
+					Log::Info("eval_diag [Vulkan] ({}) raw_count={} raw_idx={} eff={} interp=1 reset={} -> {}",
+						evalStartEv.transitionReason, rawCount, rawIndex, f.batchCount,
+						resetRequested ? 1 : 0, EvalDiag::EvalOutcomeName(vkOutcome));
+				}
+				if (f.evalDiag.RecordOutcome(vkOutcome, index == 1u))
+					Log::Info("{}", f.evalDiag.FormatSummary("Vulkan"));
+			}
 
 			if (d.abandoned.load(std::memory_order_acquire))
 			{
@@ -3359,6 +3404,10 @@ namespace
 		try
 		{
 			std::scoped_lock lock(gDevice.mutex);
+			if (const auto p = f->execErrDedup.FlushPending(); p.hasPrevSummary)
+				Log::Warn("Vulkan: XeFG Execute code {} repeated {}x before release", p.prevCode, p.prevSuppressed);
+			if (f->evalDiag.TotalEvals() > 0u)
+				Log::Info("{}", f->evalDiag.FormatSummary("Vulkan", "release"));
 
 			if (IsDeviceAbandonedLocked(gDevice, "ReleaseFeature"))
 			{
