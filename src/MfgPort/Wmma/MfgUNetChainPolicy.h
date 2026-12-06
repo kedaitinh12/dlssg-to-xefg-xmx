@@ -57,11 +57,17 @@ inline constexpr int UNetSizeClass(uint32_t width, uint32_t height) noexcept
     return pixels <= 700000ull ? 0 : pixels <= 1500000ull ? 1 : 2;
 }
 
-// Computes the exact output (W, H) of each of the 12 U-Net steps from the half-res input (baseW, baseH).
+// Computes the exact output (W, H) of each of the 12 U-Net steps from the padded encoder input
+// (baseW, baseH) and the true half-res decoder output (targetW, targetH) (v17r58l).
+// Encoder Pool steps halve (baseW, baseH) rounding up; decoder Up steps use ceilDiv(target, 2^(skip+1))
+// and must fit inside both the skip tensor and 2x the preceding low-res tensor.
 inline bool ComputeUNetDims(uint32_t baseW, uint32_t baseH,
+                            uint32_t targetW, uint32_t targetH,
                             uint32_t outW[kUNetSteps], uint32_t outH[kUNetSteps]) noexcept
 {
     if (baseW == 0 || baseH == 0 || baseW > 8192 || baseH > 8192)
+        return false;
+    if (targetW == 0 || targetH == 0 || targetW > baseW || targetH > baseH)
         return false;
     uint32_t w = baseW;
     uint32_t h = baseH;
@@ -75,13 +81,30 @@ inline bool ComputeUNetDims(uint32_t baseW, uint32_t baseH,
         }
         else if (d.kind == UNetKind::Up)
         {
-            w = d.skip < 0 ? baseW : outW[d.skip];
-            h = d.skip < 0 ? baseH : outH[d.skip];
+            const uint32_t div = 1u << static_cast<uint32_t>(d.skip + 1);
+            const uint32_t wantW = (targetW + div - 1u) / div;
+            const uint32_t wantH = (targetH + div - 1u) / div;
+            const uint32_t skipW = (d.skip < 0) ? baseW : outW[d.skip];
+            const uint32_t skipH = (d.skip < 0) ? baseH : outH[d.skip];
+            const uint32_t needLoW = (wantW + 1u) / 2u;
+            const uint32_t needLoH = (wantH + 1u) / 2u;
+            if (wantW > skipW || wantH > skipH || i == 0u ||
+                needLoW > outW[i - 1u] || needLoH > outH[i - 1u])
+                return false;
+            w = wantW;
+            h = wantH;
         }
         outW[i] = w;
         outH[i] = h;
     }
     return true;
+}
+
+// Overload for unpadded/exact cases where targetW == baseW and targetH == baseH.
+inline bool ComputeUNetDims(uint32_t baseW, uint32_t baseH,
+                            uint32_t outW[kUNetSteps], uint32_t outH[kUNetSteps]) noexcept
+{
+    return ComputeUNetDims(baseW, baseH, baseW, baseH, outW, outH);
 }
 
 enum class UNetValidateReason : uint8_t
@@ -133,6 +156,13 @@ inline UNetValidateResult ValidateUNetChainDetailed(std::span<const uint8_t> lay
     if (baseW == 0 || baseH == 0 || baseW > 8192 || baseH > 8192)
         return {false, UNetValidateReason::BadBaseExtent, 0u, layerIndices[0], kUNetDefs[0].layerIdx, baseW, baseH, 0u, 0u};
 
+    // v17r58l: Encoder runs on padded (baseW, baseH) (W aligned to 256, H to 32), while decoder
+    // runs on true half-res (targetW, targetH) = constW/H[11], with level L = skip + 1.
+    const uint32_t targetW = constW[kUNetSteps - 1u];
+    const uint32_t targetH = constH[kUNetSteps - 1u];
+    if (targetW == 0 || targetH == 0 || targetW > baseW || targetH > baseH)
+        return {false, UNetValidateReason::ShapeMismatch, kUNetSteps - 1u, layerIndices[kUNetSteps - 1u], kUNetDefs[kUNetSteps - 1u].layerIdx, targetW, targetH, baseW, baseH};
+
     uint32_t w = baseW;
     uint32_t h = baseH;
     for (uint32_t i = 0; i < kUNetSteps; ++i)
@@ -149,10 +179,21 @@ inline UNetValidateResult ValidateUNetChainDetailed(std::span<const uint8_t> lay
         }
         else if (d.kind == UNetKind::Up)
         {
-            w = d.skip < 0 ? baseW : outW[d.skip];
-            h = d.skip < 0 ? baseH : outH[d.skip];
-            if (constW[i] != w || constH[i] != h)
-                return {false, UNetValidateReason::ShapeMismatch, i, layerIndices[i], d.layerIdx, constW[i], constH[i], w, h};
+            const uint32_t div = 1u << static_cast<uint32_t>(d.skip + 1);
+            const uint32_t wantW = (targetW + div - 1u) / div;
+            const uint32_t wantH = (targetH + div - 1u) / div;
+            const uint32_t skipW = (d.skip < 0) ? baseW : outW[d.skip];
+            const uint32_t skipH = (d.skip < 0) ? baseH : outH[d.skip];
+            const uint32_t needLoW = (wantW + 1u) / 2u;
+            const uint32_t needLoH = (wantH + 1u) / 2u;
+            if (constW[i] != wantW || constH[i] != wantH ||
+                wantW > skipW || wantH > skipH || i == 0u ||
+                needLoW > outW[i - 1u] || needLoH > outH[i - 1u])
+            {
+                return {false, UNetValidateReason::ShapeMismatch, i, layerIndices[i], d.layerIdx, constW[i], constH[i], wantW, wantH};
+            }
+            w = wantW;
+            h = wantH;
         }
         else
         {

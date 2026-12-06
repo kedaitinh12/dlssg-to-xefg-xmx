@@ -3061,6 +3061,43 @@ int main()
 		CHECK(!badSize.ok);
 		CHECK(badSize.reason == UNetValidateReason::BadSize);
 
+		// v17r58l: Real #394 graph-probe constants for 1080p, 1440p, 4K (padded encoder + true half-res decoder)
+		{
+			struct RealCase { uint32_t w[kUNetSteps]; uint32_t h[kUNetSteps]; };
+			const RealCase kRealCases[] = {
+				// 1080p: base 1024x544, target 960x540
+				{{1024,512,256,128,64, 120,120, 240,240, 480,480, 960},
+				 { 544,272,136, 68,34,  68, 68, 135,135, 270,270, 540}},
+				// 1440p: base 1280x736, target 1280x720
+				{{1280,640,320,160,80, 160,160, 320,320, 640,640, 1280},
+				 { 736,368,184, 92,46,  90, 90, 180,180, 360,360,  720}},
+				// 4K: base 2048x1088, target 1920x1080
+				{{2048,1024,512,256,128, 240,240, 480,480, 960,960, 1920},
+				 {1088, 544,272,136, 68, 135,135, 270,270, 540,540, 1080}},
+			};
+			for (const auto& rc : kRealCases)
+			{
+				uint32_t rw[kUNetSteps]{}, rh[kUNetSteps]{};
+				const auto vr = ValidateUNetChainDetailed(layers, rc.w, rc.h, rw, rh);
+				CHECK(vr.ok && vr.reason == UNetValidateReason::Ok);
+				CHECK(rw[11] == rc.w[11] && rh[11] == rc.h[11]);
+				uint32_t dw[kUNetSteps]{}, dh[kUNetSteps]{};
+				CHECK(ComputeUNetDims(rc.w[0], rc.h[0], rc.w[11], rc.h[11], dw, dh));
+				for (uint32_t i = 0; i < kUNetSteps; ++i)
+					CHECK(rw[i] == dw[i] && rh[i] == dh[i]);
+			}
+			// 1-unit mismatch at step 7 (cb391582) on 1440p must be rejected
+			auto bad1440H = std::array<uint32_t, kUNetSteps>{736,368,184,92,46, 90,90, 181,180, 360,360, 720};
+			uint32_t bw[kUNetSteps]{}, bh[kUNetSteps]{};
+			const auto vBad7 = ValidateUNetChainDetailed(layers, kRealCases[1].w, bad1440H, bw, bh);
+			CHECK(!vBad7.ok && vBad7.reason == UNetValidateReason::ShapeMismatch);
+			CHECK(vBad7.step == 7u && vBad7.gotH == 181u && vBad7.wantH == 180u);
+			// Target larger than padded base must be rejected
+			auto badTargetW = std::array<uint32_t, kUNetSteps>{1280,640,320,160,80, 160,160, 320,320, 640,640, 1281};
+			const auto vBadTgt = ValidateUNetChainDetailed(layers, badTargetW, kRealCases[1].h, bw, bh);
+			CHECK(!vBadTgt.ok && vBadTgt.reason == UNetValidateReason::ShapeMismatch && vBadTgt.step == 11u);
+		}
+
 		// BadBaseExtent
 		auto cwZero = cw;
 		cwZero[0] = 0u;

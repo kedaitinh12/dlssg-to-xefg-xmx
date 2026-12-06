@@ -840,7 +840,10 @@ public:
         const int newSc = UNetSizeClass(newW, newH);
 
         // Allocate or reallocate resolution-dependent halo-padded intermediates.
-        if (!ctx.resAllocated || ctx.baseW != newW || ctx.baseH != newH || ctx.sizeClass != newSc)
+        if (!ctx.resAllocated || ctx.baseW != newW || ctx.baseH != newH ||
+            ctx.outW[kUNetSteps - 1u] != outW[kUNetSteps - 1u] ||
+            ctx.outH[kUNetSteps - 1u] != outH[kUNetSteps - 1u] ||
+            ctx.sizeClass != newSc)
         {
             if (!AllocateResolutionBuffersUnlocked(ctx, newW, newH, newSc, outW, outH))
             {
@@ -1536,8 +1539,8 @@ private:
             ctx.verify.outcome = UNetVerifyOutcome::Error;
             return;
         }
-        const uint32_t W = ctx.baseW;
-        const uint32_t H = ctx.baseH;
+        const uint32_t W = ctx.outW[kUNetSteps - 1u];
+        const uint32_t H = ctx.outH[kUNetSteps - 1u];
         const uint64_t snapBytes = uint64_t(W) * uint64_t(H) * 16ull;
 
         RetireVerifyUnlocked(ctx.verify);
