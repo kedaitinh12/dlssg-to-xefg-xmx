@@ -331,7 +331,9 @@ namespace
 				}
 				else if (backend == VulkanPolicy::WmmaD3D12Backend::Dot4)
 				{
-					pathSuffix = " (D3D12 DP4a/dot4, no CoopMat)";
+					pathSuffix = xefg_wmma::Rdna2DefaultStockActive()
+						? " (stock: rdna2_default; XEFG_RDNA2_DOT4=1 to enable dot4)"
+						: " (D3D12 DP4a/dot4, no CoopMat)";
 				}
 			}
 			line += std::format(" \xC2\xB7 Path: {}{}", NetworkName(current.network), pathSuffix);
@@ -810,7 +812,9 @@ namespace
 			else if (wmmaBackend == VulkanPolicy::WmmaD3D12Backend::VulkanBridge)
 				api->Text("WMMA backend: Vulkan bridge fallback (Cooperative Matrix cores: YES)");
 			else if (wmmaBackend == VulkanPolicy::WmmaD3D12Backend::Dot4)
-				api->Text("WMMA backend: D3D12 DP4a / dot4 (Cooperative Matrix cores: NO)");
+				api->Text(xefg_wmma::Rdna2DefaultStockActive()
+					? "WMMA backend: stock (rdna2_default; XEFG_RDNA2_DOT4=1 to enable dot4)"
+					: "WMMA backend: D3D12 DP4a / dot4 (Cooperative Matrix cores: NO)");
 		}
 
 		bool hudlessUi = Plugin::options.hudlessUi;

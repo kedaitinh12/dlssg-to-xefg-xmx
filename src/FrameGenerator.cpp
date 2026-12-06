@@ -1551,9 +1551,17 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 				if (st.arch == xefg_wmma::Arch::Rdna2)
 				{
 					Plugin::wmmaSupport = Plugin::WmmaSupport::Supported;
-					Log::Info("WMMA route ready (RDNA 2 D3D12 DP4a / dot4, cooperative matrix cores: NO): {} ({}, device 0x{:04X}, {} shaders, mode: {})",
-						st.gpuName.empty() ? "AMD RDNA 2" : st.gpuName, archName, st.deviceId, st.overrideLayers,
-						xefg_wmma::Dot4SplitActive() ? "dot4_split (safety lock)" : (xefg_wmma::Dot4Wave64Active() ? "dot4add_i8packed (Wave64)" : "dot4add_i8packed (Wave32)"));
+					if (xefg_wmma::Rdna2DefaultStockActive())
+					{
+						Log::Info("WMMA route ready (RDNA 2 stock default, cooperative matrix cores: NO): {} ({}, device 0x{:04X}, {} dot4 shaders armed, mode: stock (rdna2_default; XEFG_RDNA2_DOT4=1 to enable dot4))",
+							st.gpuName.empty() ? "AMD RDNA 2" : st.gpuName, archName, st.deviceId, st.overrideLayers);
+					}
+					else
+					{
+						Log::Info("WMMA route ready (RDNA 2 D3D12 DP4a / dot4, cooperative matrix cores: NO): {} ({}, device 0x{:04X}, {} shaders, mode: {})",
+							st.gpuName.empty() ? "AMD RDNA 2" : st.gpuName, archName, st.deviceId, st.overrideLayers,
+							xefg_wmma::Dot4SplitActive() ? "dot4_split (safety lock)" : (xefg_wmma::Dot4Wave64Active() ? "dot4add_i8packed (Wave64)" : "dot4add_i8packed (Wave32)"));
+					}
 				}
 				else if (st.nativeWmmaActive)
 				{
@@ -2425,7 +2433,8 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			const char* backendLabel =
 				(backend == VulkanPolicy::WmmaD3D12Backend::NativeWmma) ? "D3D12 native primary"
 				: (backend == VulkanPolicy::WmmaD3D12Backend::VulkanBridge) ? "Vulkan bridge fallback"
-				: (backend == VulkanPolicy::WmmaD3D12Backend::Dot4) ? "D3D12 DP4a / dot4"
+				: (backend == VulkanPolicy::WmmaD3D12Backend::Dot4)
+					? (xefg_wmma::Rdna2DefaultStockActive() ? "stock (rdna2_default; XEFG_RDNA2_DOT4=1 to enable dot4)" : "D3D12 DP4a / dot4")
 				: "stock D3D12 DXIL fallback";
 			Log::Info("WMMA path active on {} (0x{:04X}): backend={}, cooperative matrix cores: {}",
 				route.gpuName.empty() ? std::string("unknown") : route.gpuName,
@@ -3328,6 +3337,10 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 				? (degraded ? "d3d12_wmma_amd_ext_degraded" : "d3d12_wmma_amd_ext")
 				: (degraded ? "d3d12_wmma_linalg_degraded" : "d3d12_wmma_linalg");
 		}
+		else if (xefg_wmma::Rdna2DefaultStockActive())
+		{
+			currentExecRouteReason = "stock (rdna2_default; XEFG_RDNA2_DOT4=1 to enable dot4)";
+		}
 		else
 		{
 			currentExecRouteReason = xefg_wmma::Dot4SplitActive() ? "rdna2_dot4_split" : (xefg_wmma::Dot4Wave64Active() ? (xefg_wmma::IsRdna2() ? "rdna2_dot4_wave64" : "rdna3_dot4_wave64") : "rdna2_dot4");
@@ -4022,6 +4035,11 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 						VulkanPolicy::D3D12NativeWmmaBackendName(backend),
 						xefg_wmma::UNetChainActive() ? "active" : "off");
 				}
+				else if (xefg_wmma::Rdna2DefaultStockActive())
+				{
+					Log::Info("WMMA route (stock, cooperative matrix cores: NO): mode={}",
+						currentExecRouteReason);
+				}
 				else
 				{
 					Log::Info("WMMA route (D3D12 DP4a / dot4, cooperative matrix cores: NO): mode={}",
@@ -4048,7 +4066,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 				{
 				case ActiveExecRoute::VulkanWmma: return "Vulkan hardware WMMA";
 				case ActiveExecRoute::D3D12WmmaFallback: return "D3D12 DXIL fallback";
-				case ActiveExecRoute::D3D12Dot4: return xefg_wmma::NativeWmmaActive() ? (xefg_wmma::NativeWmmaDegraded() ? "AMD D3D12 native WMMA (degraded)" : (xefg_wmma::UNetChainActive() ? "AMD D3D12 amd_ext + U-Net chain" : "AMD D3D12 native WMMA")) : (xefg_wmma::IsRdna2() ? "RDNA 2 D3D12 dot4" : "AMD D3D12 dot4");
+				case ActiveExecRoute::D3D12Dot4: return xefg_wmma::NativeWmmaActive() ? (xefg_wmma::NativeWmmaDegraded() ? "AMD D3D12 native WMMA (degraded)" : (xefg_wmma::UNetChainActive() ? "AMD D3D12 amd_ext + U-Net chain" : "AMD D3D12 native WMMA")) : (xefg_wmma::Rdna2DefaultStockActive() ? "RDNA 2 stock (rdna2_default)" : (xefg_wmma::IsRdna2() ? "RDNA 2 D3D12 dot4" : "AMD D3D12 dot4"));
 				case ActiveExecRoute::D3D12Dxil: return "D3D12 DXIL";
 				case ActiveExecRoute::Cuda: return "CUDA tensor cores";
 				default: return "none";

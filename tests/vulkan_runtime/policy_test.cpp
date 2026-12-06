@@ -3126,6 +3126,36 @@ int main()
 		CHECK(tr.ShouldLogReject(UNetDiagReject::NoRootSig));
 	}
 
+	// v17r58i: RDNA 2 default stock route policy (A/B wins over env & default; RDNA 3/4 unchanged).
+	{
+		using VulkanPolicy::AmdArch;
+		using VulkanPolicy::EffectiveD3D12ExecRoute;
+		using VulkanPolicy::ResolveEffectiveD3D12ExecRoute;
+
+		// RDNA 2 default -> Stock
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna2, false, false, false, 2u) == EffectiveD3D12ExecRoute::Stock);
+		// RDNA 2 with XEFG_RDNA2_DOT4=1 -> Dot4
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna2, false, true, false, 2u) == EffectiveD3D12ExecRoute::Dot4);
+		// RDNA 2 with active A/B route=dot4 overrides default Stock
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna2, false, false, true, 1u) == EffectiveD3D12ExecRoute::Dot4);
+		// RDNA 2 with active A/B route=stock overrides XEFG_RDNA2_DOT4=1
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna2, false, true, true, 0u) == EffectiveD3D12ExecRoute::Stock);
+		// RDNA 3 unchanged: native -> Native, non-native -> Dot4 regardless of rdna2Dot4EnvOn
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna3, true, false, false, 2u) == EffectiveD3D12ExecRoute::Native);
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna3, true, true, false, 2u) == EffectiveD3D12ExecRoute::Native);
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna3, false, false, false, 2u) == EffectiveD3D12ExecRoute::Dot4);
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna3, false, true, false, 2u) == EffectiveD3D12ExecRoute::Dot4);
+		// RDNA 4 unchanged: native -> Native, non-native -> Dot4 regardless of rdna2Dot4EnvOn
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna4, true, false, false, 2u) == EffectiveD3D12ExecRoute::Native);
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna4, true, true, false, 2u) == EffectiveD3D12ExecRoute::Native);
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna4, false, false, false, 2u) == EffectiveD3D12ExecRoute::Dot4);
+		// A/B on RDNA 3/4 still selects Stock / Dot4 / Native cleanly
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna4, true, false, true, 0u) == EffectiveD3D12ExecRoute::Stock);
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna4, true, false, true, 1u) == EffectiveD3D12ExecRoute::Dot4);
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna4, true, false, true, 2u) == EffectiveD3D12ExecRoute::Native);
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna3, false, false, true, 2u) == EffectiveD3D12ExecRoute::Dot4);
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

@@ -56,6 +56,7 @@ std::atomic<bool> gUseD3D12Dot4{false};
 std::atomic<uint8_t> gActiveResClass{static_cast<uint8_t>(xefg_wmma_variant::ResClass::Le1440p)};
 std::atomic<bool> gDot4Split{false};
 std::atomic<bool> gDot4Wave64{false};
+std::atomic<bool> gRdna2Dot4OptIn{false};
 std::atomic<uint32_t> gOverrideLayers{0};
 ShutdownAdmission gPsoHookAdmission;
 std::atomic<uint64_t> gLaunches{0};
@@ -569,8 +570,18 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
         const bool abActive = recording->abOverrideActive;
         const uint8_t abRoute = recording->abRoute;
 
-        // v17r56b: A/B route=stock dispatches stock PSO verbatim (no grid recalc, no chain OnPreDispatch).
-        if (abActive && abRoute == 0u)
+        const auto curArch = gArch.load(std::memory_order_acquire);
+        const auto policyArch = curArch == Arch::Rdna4 ? VulkanPolicy::AmdArch::Rdna4
+                              : curArch == Arch::Rdna3 ? VulkanPolicy::AmdArch::Rdna3
+                              : curArch == Arch::Rdna2 ? VulkanPolicy::AmdArch::Rdna2
+                                                       : VulkanPolicy::AmdArch::Unknown;
+        const bool nativeActive = gNativeWmmaActive.load(std::memory_order_acquire);
+        const auto effectiveRoute = VulkanPolicy::ResolveEffectiveD3D12ExecRoute(
+            policyArch, nativeActive, gRdna2Dot4OptIn.load(std::memory_order_acquire), abActive, abRoute);
+
+        // v17r56b / v17r58i: Stock route (A/B route=stock, or RDNA 2 default stock) dispatches stock PSO
+        // verbatim (no grid recalc, no chain OnPreDispatch) while keeping dot4 PSOs & hooks armed.
+        if (effectiveRoute == VulkanPolicy::EffectiveD3D12ExecRoute::Stock)
         {
             gLists.entries[I].original.bind(list, recording->stock.Get());
             {
@@ -1158,6 +1169,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         }
 
         const bool rdna2EnvOff = IsEnvOff(L"XEFG_RDNA2_DOT4");
+        const bool rdna2Dot4OptIn = IsEnvOn(L"XEFG_RDNA2_DOT4");
         const auto dot4Mode = nativeWmmaActive
             ? VulkanPolicy::Dot4OverrideMode::None
             : VulkanPolicy::SelectD3D12Dot4OverrideMode(
@@ -1295,6 +1307,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         gUseD3D12Dot4.store(useD3D12Dot4, std::memory_order_release);
         gDot4Split.store(dot4Split, std::memory_order_release);
         gDot4Wave64.store(dot4Wave64, std::memory_order_release);
+        gRdna2Dot4OptIn.store(arch == Arch::Rdna2 && rdna2Dot4OptIn, std::memory_order_release);
         gOverrideLayers.store(loadedOverrides, std::memory_order_release);
         gReason.clear();
         gPsoHookAdmission.Open();
@@ -1317,6 +1330,10 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             ",\"d3d12_shared_tile_overrides\":" + (useD3D12Dot4 ? "true" : "false") +
             ",\"dot4_split\":" + (dot4Split ? "true" : "false") +
             ",\"dot4_wave64\":" + (dot4Wave64 ? "true" : "false") +
+            (arch == Arch::Rdna2
+                ? (std::string(",\"rdna2_dot4_opt_in\":") + (rdna2Dot4OptIn ? "true" : "false") +
+                   ",\"default_route\":\"" + (rdna2Dot4OptIn ? "dot4 (XEFG_RDNA2_DOT4=1)" : "stock (rdna2_default; XEFG_RDNA2_DOT4=1 to enable dot4)") + "\"")
+                : std::string{}) +
             ",\"sm66_check\":\"" + adapter_identity::Hex16(highestShaderModel) + "\"" +
             ",\"override_layers\":" + std::to_string(loadedOverrides) +
             ",\"device\":\"" + how + "\"");
@@ -1486,6 +1503,11 @@ bool Dot4SplitActive() noexcept
 bool Dot4Wave64Active() noexcept
 {
     return gDot4Wave64.load(std::memory_order_acquire);
+}
+
+bool Rdna2DefaultStockActive() noexcept
+{
+    return IsRdna2() && UsesD3D12Dot4Override() && !gRdna2Dot4OptIn.load(std::memory_order_acquire);
 }
 
 bool UNetChainReady() noexcept
@@ -2182,6 +2204,7 @@ Status Snapshot() noexcept
     s.dxgiSpoofed = gDxgiSpoofed;
     s.isRdna3Igpu = gIsRdna3Igpu.load(std::memory_order_acquire);
     s.preferD3D12Dot4 = gPreferD3D12Dot4.load(std::memory_order_acquire);
+    s.rdna2Dot4OptIn = gRdna2Dot4OptIn.load(std::memory_order_acquire);
     s.nativeWmmaActive = gNativeWmmaActive.load(std::memory_order_acquire);
     s.nativeWmmaBackend = gNativeWmmaBackend.load(std::memory_order_acquire);
     s.amdExtLayout = gAmdExtLayout.load(std::memory_order_acquire);

@@ -2977,6 +2977,37 @@ namespace VulkanPolicy
 		return Dot4OverrideMode::None;
 	}
 
+	// v17r58i: Effective per-dispatch D3D12 route inside ExecuteDot4.
+	// RDNA 2 defaults to stock (two independent RX 6700 / RDNA 2 A/B runs showed dot4 is 7.2-7.9% slower
+	// than stock), while keeping dot4 PSOs + recording hooks installed so A/B route=dot4 and XEFG_RDNA2_DOT4=1
+	// hot-swap cleanly. RDNA 3 and RDNA 4 are unchanged. Active A/B always takes precedence.
+	enum class EffectiveD3D12ExecRoute : uint8_t
+	{
+		Stock  = 0,
+		Dot4   = 1,
+		Native = 2,
+	};
+
+	constexpr EffectiveD3D12ExecRoute ResolveEffectiveD3D12ExecRoute(
+		AmdArch arch,
+		bool nativeWmmaActive,
+		bool rdna2Dot4EnvOn,
+		bool abActive,
+		uint8_t abRoute) noexcept
+	{
+		if (abActive)
+		{
+			if (abRoute == 0u)
+				return EffectiveD3D12ExecRoute::Stock;
+			if (abRoute == 1u)
+				return EffectiveD3D12ExecRoute::Dot4;
+			return nativeWmmaActive ? EffectiveD3D12ExecRoute::Native : EffectiveD3D12ExecRoute::Dot4;
+		}
+		if (arch == AmdArch::Rdna2)
+			return rdna2Dot4EnvOn ? EffectiveD3D12ExecRoute::Dot4 : EffectiveD3D12ExecRoute::Stock;
+		return nativeWmmaActive ? EffectiveD3D12ExecRoute::Native : EffectiveD3D12ExecRoute::Dot4;
+	}
+
 	// Flow LDS buffering A/B mode for K=16 cooperative-matrix Flow layers (default Double = off).
 	// Single-buffering reduces Flow LDS (~15.4 KB -> ~12.1 / ~10.4 / ~7.5 KB) at the cost of 1 extra barrier/step.
 	enum class FlowLdsMode : uint8_t

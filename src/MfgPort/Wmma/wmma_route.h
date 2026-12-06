@@ -24,6 +24,7 @@ struct Status
     bool dxgiSpoofed{false};
     bool isRdna3Igpu{false};
     bool preferD3D12Dot4{false};
+    bool rdna2Dot4OptIn{false};
     bool nativeWmmaActive{false};
     uint8_t nativeWmmaBackend{0}; // VulkanPolicy::D3D12NativeWmmaBackend
     uint8_t amdExtLayout{0};      // xefg_wmma::AmdExtWmmaLayout
@@ -76,6 +77,7 @@ uint64_t NativeWmmaPsoFailures() noexcept;
 bool UsesD3D12Dot4Override() noexcept;
 bool Dot4SplitActive() noexcept;
 bool Dot4Wave64Active() noexcept;
+bool Rdna2DefaultStockActive() noexcept;
 bool UNetChainReady() noexcept;
 bool UNetChainActive() noexcept;
 bool UNetChainVerified() noexcept;
