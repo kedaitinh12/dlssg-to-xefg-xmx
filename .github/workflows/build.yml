@@ -424,6 +424,17 @@ jobs:
             throw "Failed to compile tools/linalg_bench/XeFgLayerBench.cpp"
           }
 
+          # App-local runtime for the standalone layer bench (the game keeps its own D3D12 runtime).
+          $sdkZip = Join-Path $env:RUNNER_TEMP "agility-1.621.0.zip"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.621.0/microsoft.direct3d.d3d12.1.621.0.nupkg" -OutFile $sdkZip
+          if ((Get-FileHash $sdkZip).Hash -ne "560fb6b1904812529fb505a71840674ec1f34bbe48fba47729170370cdaf0141") {
+            throw "Unexpected Agility SDK package hash"
+          }
+          $sdkDir = Join-Path $env:RUNNER_TEMP "agility-1.621.0"
+          Expand-Archive $sdkZip $sdkDir -Force
+          $runtime = New-Item -ItemType Directory -Force (Join-Path $extractRoot "D3D12")
+          Copy-Item "$sdkDir/build/native/bin/x64/D3D12Core.dll","$sdkDir/LICENSE.txt" -Destination $runtime.FullName
+
           Copy-Item "tools\3_run_graph_probe.bat" (Join-Path $extractRoot "3_run_graph_probe.bat") -Force
           Copy-Item "tools\4_run_layer_bench.bat" (Join-Path $extractRoot "4_run_layer_bench.bat") -Force
           Copy-Item "tools\run_all_extract.bat" (Join-Path $extractRoot "run_all_extract.bat") -Force

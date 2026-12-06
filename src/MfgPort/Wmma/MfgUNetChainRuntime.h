@@ -595,27 +595,6 @@ public:
             active_.store(false, std::memory_order_release);
     }
 
-    void SetCommandListDispatchers(
-        void (STDMETHODCALLTYPE* setRootSig)(ID3D12GraphicsCommandList*, ID3D12RootSignature*),
-        void (STDMETHODCALLTYPE* setPso)(ID3D12GraphicsCommandList*, ID3D12PipelineState*),
-        void (STDMETHODCALLTYPE* setRootTable)(ID3D12GraphicsCommandList*, UINT, D3D12_GPU_DESCRIPTOR_HANDLE),
-        void (STDMETHODCALLTYPE* setRootConsts)(ID3D12GraphicsCommandList*, UINT, UINT, const void*, UINT),
-        void (STDMETHODCALLTYPE* setRootCbv)(ID3D12GraphicsCommandList*, UINT, D3D12_GPU_VIRTUAL_ADDRESS),
-        void (STDMETHODCALLTYPE* setRootSrv)(ID3D12GraphicsCommandList*, UINT, D3D12_GPU_VIRTUAL_ADDRESS),
-        void (STDMETHODCALLTYPE* setRootUav)(ID3D12GraphicsCommandList*, UINT, D3D12_GPU_VIRTUAL_ADDRESS),
-        void (STDMETHODCALLTYPE* dispatch)(ID3D12GraphicsCommandList*, UINT, UINT, UINT)) noexcept
-    {
-        std::lock_guard lock(mutex_);
-        cb_.setRootSig = setRootSig;
-        cb_.setPso = setPso;
-        cb_.setRootTable = setRootTable;
-        cb_.setRootConsts = setRootConsts;
-        cb_.setRootCbv = setRootCbv;
-        cb_.setRootSrv = setRootSrv;
-        cb_.setRootUav = setRootUav;
-        cb_.dispatch = dispatch;
-    }
-
     bool Ready() const noexcept
     {
         return installState_.load(std::memory_order_acquire) == ChainInstallState::Ready &&

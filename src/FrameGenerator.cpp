@@ -3274,7 +3274,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		}
 		abProfiler.BeginExecute(execCmdList, frameIndex - 1u, abActive && abConfig.passes && tryDot4);
 	}
-	// v17r57a: FlowTime 0.5 for Model 16 (native/dot4/chain/stock via A/B flowtime=1 or XEFG_FLOW_TIME_HALF=1).
+	// Flow retiming requires the recognized flow PSOs. Model 16 captures so far share the field and do not match them.
 	// 2x (frameCount == 1, no custom interpolationTime) stays 0.0f (unchanged).
 	const bool forceFlowTimeHalf = abActive ? abLatchedFlowTime : sFlowTimeHalfEnv;
 	const float model16FlowTime = (tryDot4 && forceFlowTimeHalf)

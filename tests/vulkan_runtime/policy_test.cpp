@@ -16,6 +16,7 @@
 #include "MfgPort/Wmma/DispatchGraphPolicy.h"
 #include "MfgPort/Wmma/VariantSelectionPolicy.h"
 #include "MfgPort/Wmma/LayerBenchPolicy.h"
+#include "MfgPort/Wmma/RecordingTableRegistry.h"
 #include "RealVendorPolicy.h"
 #include <cmath>
 #include <cstdio>
@@ -47,6 +48,27 @@ using VulkanPolicy::OutputRange;
 
 int main()
 {
+	{
+		using Registry = xefg_wmma::RecordingTableRegistry<unsigned>;
+		Registry registry;
+		void* tables[5]{};
+		for (unsigned i = 0; i < 4; ++i)
+		{
+			CHECK(registry.Find(nullptr) == i);
+			registry.entries[i].original = i + 17;
+			registry.entries[i].table.store(&tables[i]);
+			registry.entries[i].state.store(i == 1 ? Registry::State::Collision : Registry::State::Ready);
+		}
+		CHECK(registry.Find(nullptr) == 4);
+		CHECK(registry.Find(&tables[4]) == 4);
+		for (unsigned i = 0; i < 4; ++i)
+		{
+			const auto& entry = registry.entries.at(registry.Find(&tables[i]));
+			CHECK(entry.original == i + 17);
+			CHECK(entry.state.load() == (i == 1 ? Registry::State::Collision : Registry::State::Ready));
+		}
+	}
+
 	// Color copies must not reinterpret BGRA as RGBA or packed HDR as FP16.
 	CHECK(VulkanPolicy::CopyCompatible(37, 43));
 	CHECK(VulkanPolicy::CopyCompatible(50, 44));

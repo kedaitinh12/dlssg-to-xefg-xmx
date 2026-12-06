@@ -32,6 +32,7 @@
 #include "MfgPort/Cuda/cuda_layers.h"
 #include "MfgPort/Wmma/DispatchGraphPolicy.h"
 #include "MfgPort/Wmma/LayerBenchPolicy.h"
+#include "MfgPort/Wmma/d3d12_native_wmma.h"
 #include "vulkan/VulkanPolicy.h"
 
 #include <algorithm>
@@ -45,6 +46,11 @@
 #include <fstream>
 #include <string>
 #include <vector>
+
+extern "C" {
+__declspec(dllexport) extern const UINT D3D12SDKVersion = 621;
+__declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\";
+}
 
 using Microsoft::WRL::ComPtr;
 
@@ -219,7 +225,7 @@ bool SubmitAndWait(ID3D12CommandQueue* queue, ID3D12GraphicsCommandList* list, I
 	return true;
 }
 
-bool EnableAmdIntrinsics(ID3D12Device* dev)
+bool EnableAmdIntrinsics(ID3D12Device* dev, ComPtr<IAmdExtD3DShaderIntrinsics>& intr)
 {
 	HMODULE amdxc = GetModuleHandleW(L"amdxc64.dll");
 	auto create = amdxc
@@ -228,7 +234,6 @@ bool EnableAmdIntrinsics(ID3D12Device* dev)
 	if (!create) return false;
 	ComPtr<IAmdExtD3DFactory> factory;
 	if (FAILED(create(dev, __uuidof(IAmdExtD3DFactory), &factory))) return false;
-	ComPtr<IAmdExtD3DShaderIntrinsics> intr;
 	if (FAILED(factory->CreateInterface(dev, __uuidof(IAmdExtD3DShaderIntrinsics), &intr))) return false;
 	if (intr->CheckSupport(kIntrinsicsWaveMatrix) != S_OK) return false;
 	return SUCCEEDED(intr->Enable());
@@ -272,18 +277,10 @@ int RunSelfTest(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12CommandAlloc
 	const int32_t* p = nullptr;
 	if (FAILED(rbBuf->Map(0, nullptr, reinterpret_cast<void**>(const_cast<int32_t**>(&p)))) || !p)
 		return -1;
-	int rdna4Match = 0, rdna3Match = 0;
-	for (int r = 0; r < 16; ++r)
-	{
-		for (int c = 0; c < 16; ++c)
-		{
-			const int expected = (r + 1) * 16 + (c + 1);
-			if (p[r * 16 + c] == expected) ++rdna4Match;
-			if (p[c * 16 + r] == expected) ++rdna3Match;
-		}
-	}
+	xefg_wmma::AmdExtSelfTestResult result{};
+	xefg_wmma::EvaluateAmdExtSelfTestOutput(p, result);
 	rbBuf->Unmap(0, nullptr);
-	return expectRdna3Layout ? rdna3Match : rdna4Match;
+	return static_cast<int>(expectRdna3Layout ? result.rdna3Matches : result.rdna4Matches);
 }
 
 bool CreateLayerRootSig(ID3D12Device* dev, uint8_t family, bool withAmdExt, ComPtr<ID3D12RootSignature>& out)
@@ -358,7 +355,7 @@ std::string DetectArchTag(const DXGI_ADAPTER_DESC1& desc)
 	return "unknown";
 }
 
-void FillLayerConstants(const LayerSpec& s, uint32_t outW, uint32_t outH, uint32_t c[12]) noexcept
+void FillLayerConstants(const LayerSpec& s, uint32_t outW, uint32_t outH, uint32_t c[12], bool smallFlow = false) noexcept
 {
 	std::memset(c, 0, 12 * sizeof(uint32_t));
 	if (s.family == 1)
@@ -372,7 +369,7 @@ void FillLayerConstants(const LayerSpec& s, uint32_t outW, uint32_t outH, uint32
 		c[3] = outH;
 		c[4] = outW;
 		c[5] = outH;
-		c[9] = 0x20000000u;           // posMul
+		c[9] = smallFlow ? 64u : 0x20000000u;           // posMul
 		c[10] = (10u << 8u) | 10u;    // sh1=10, sh2=10
 	}
 }
@@ -528,14 +525,10 @@ int main(int argc, char** argv)
 	const double tickToUs = freqHz ? (1.0e6 / double(freqHz)) : 0.0;
 
 	// 3. Probe capabilities (AMD WaveMatrix + SM 6.10)
-	D3D12_FEATURE_DATA_SHADER_MODEL smData{ static_cast<D3D_SHADER_MODEL>(0x6A) };
-	if (FAILED(dev->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &smData, sizeof(smData))))
-	{
-		smData.HighestShaderModel = D3D_SHADER_MODEL_6_6;
-		(void)dev->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &smData, sizeof(smData));
-	}
-	const uint32_t highestSm = static_cast<uint32_t>(smData.HighestShaderModel);
-	const bool amdIntrOk = EnableAmdIntrinsics(dev.Get());
+	const auto probe = xefg_wmma::ProbeNativeD3D12Wmma(dev.Get(), VulkanPolicy::AmdArch::Unknown, wmmaDir, false, false);
+	const uint32_t highestSm = probe.highestShaderModel;
+	ComPtr<IAmdExtD3DShaderIntrinsics> intrinsics;
+	const bool amdIntrOk = EnableAmdIntrinsics(dev.Get(), intrinsics);
 	const int stRdna4 = amdIntrOk ? RunSelfTest(dev.Get(), queue.Get(), alloc.Get(), list.Get(), fence.Get(), ev, fenceVal,
 	                                            wmmaDir / L"amd_ext" / L"xefg_amd_ext_selftest.dxil", false) : -1;
 	const int stRdna3 = amdIntrOk ? RunSelfTest(dev.Get(), queue.Get(), alloc.Get(), list.Get(), fence.Get(), ev, fenceVal,
@@ -549,7 +542,7 @@ int main(int argc, char** argv)
 		{ "dot4_split",    "dot4_split",    ".dxbc", false, std::filesystem::exists(wmmaDir / L"dot4_split"), "missing wmma\\dot4_split" },
 		{ "amd_ext",       "amd_ext",       ".dxil", true,  stRdna4 == 256, "rdna4 self-test != 256" },
 		{ "amd_ext_rdna3", "amd_ext_rdna3", ".dxil", true,  stRdna3 == 256, "rdna3 self-test != 256" },
-		{ "linalg",        "linalg",        ".dxil", false, highestSm >= 0x6Au && std::filesystem::exists(wmmaDir / L"linalg"), "needs SM 6.10" },
+		{ "linalg",        "linalg",        ".dxil", false, probe.sm610Supported && probe.waveMmaS8W64Native && probe.wave64Supported && probe.hasLinAlgShaders, "needs native SM 6.10 Wave64 S8 matrix support and shaders" },
 	};
 
 	const std::string defaultVariantName =
@@ -617,6 +610,9 @@ int main(int argc, char** argv)
 		// Helper to run one verification pass (full, small, or negative control on small) at 333x197
 		auto runVerifyPass = [&](bool smallDataset, bool negativeControl) -> bool {
 			constexpr uint32_t vW = 333u, vH = 197u;
+			const bool smallFlow = smallDataset && s.family == 2;
+			const int inputAmplitude = smallFlow ? 4 : 16;
+			const int weightAmplitude = smallFlow ? 3 : (smallDataset ? 15 : 31);
 			const uint32_t inW = (s.family == 0 && s.pool) ? (vW * 2u) : (s.family == 1 ? ((vW + 1u) / 2u) : vW);
 			const uint32_t inH = (s.family == 0 && s.pool) ? (vH * 2u) : (s.family == 1 ? ((vH + 1u) / 2u) : vH);
 			const uint32_t outSlices = OutputSlices(s);
@@ -652,7 +648,7 @@ int main(int argc, char** argv)
 					{
 						uint8_t* row = m + fps[z].Offset + size_t(y) * fps[z].Footprint.RowPitch;
 						for (uint32_t x = 0; x < tw * 16u; ++x)
-							row[x] = smallDataset ? static_cast<uint8_t>(int8_t(int(nxt() >> 24) % 33 - 16)) : static_cast<uint8_t>(nxt() >> 24);
+							row[x] = smallDataset ? static_cast<uint8_t>(int8_t(int(nxt() >> 24) % (2 * inputAmplitude + 1) - inputAmplitude)) : static_cast<uint8_t>(nxt() >> 24);
 					}
 				}
 				upOut->Unmap(0, nullptr);
@@ -680,7 +676,7 @@ int main(int argc, char** argv)
 				uint8_t* wp = nullptr;
 				wUp->Map(0, nullptr, reinterpret_cast<void**>(&wp));
 				for (uint64_t j = 0; j < uint64_t(wElems) * 16ull; ++j)
-					wp[j] = static_cast<uint8_t>(int8_t(int(nxt() >> 24) % (smallDataset ? 31 : 63) - (smallDataset ? 15 : 31)));
+					wp[j] = static_cast<uint8_t>(int8_t(int(nxt() >> 24) % (2 * weightAmplitude + 1) - weightAmplitude));
 				wUp->Unmap(0, nullptr);
 			}
 			{
@@ -694,7 +690,9 @@ int main(int argc, char** argv)
 					for (uint32_t j = 0; j < sbElems * 4u; ++j)
 					{
 						si[j] = int32_t(int(nxt() & 63u) - 32);
-						bi[j] = 0x20000000;
+						// With the full multiplier, +16 times any input vanishes modulo 2^32.
+						// Match the positive multiplier and retain sensitivity in the small control.
+						bi[j] = smallFlow ? 64 : 0x20000000;
 					}
 				}
 				else
@@ -749,7 +747,7 @@ int main(int argc, char** argv)
 			};
 
 			uint32_t cWords[12]{};
-			FillLayerConstants(s, vW, vH, cWords);
+			FillLayerConstants(s, vW, vH, cWords, smallDataset && s.family == 2);
 			uint32_t gx = 0, gy = 0, gz = 0;
 			ComputeDispatchGrid(s, vW, vH, gx, gy, gz);
 

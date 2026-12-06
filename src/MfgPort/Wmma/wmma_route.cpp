@@ -1,4 +1,5 @@
 #include "wmma_route.h"
+#include "RecordingTableRegistry.h"
 #include "d3d12_native_wmma.h"
 #include "MfgUNetChainRuntime.h"
 #include "DispatchGraphDumper.h"
@@ -300,11 +301,20 @@ bool MatchesKnownLayerSize(size_t byteSize) noexcept
     return false;
 }
 
-// Hook just the provider's first table. A different wrapper or table uses stock DXIL.
 std::mutex gInstallMutex;
-std::atomic<void**> gListTable{};
-ListVtableOrig gOriginal;
+using ListRegistry = RecordingTableRegistry<ListVtableOrig>;
+ListRegistry gLists;
 
+// Chain methods receive only lists accepted by InstallRecordingHooks. Route them
+// directly to that class's original methods so chain work cannot re-enter capture.
+template<auto Method, class... Args>
+void STDMETHODCALLTYPE ForwardChain(ID3D12GraphicsCommandList* list, Args... args)
+{
+    const auto i = gLists.Find(*reinterpret_cast<void***>(list));
+    (gLists.entries.at(i).original.*Method)(list, args...);
+}
+
+template<size_t I>
 HRESULT STDMETHODCALLTYPE HookReset(ID3D12GraphicsCommandList* list, ID3D12CommandAllocator* allocator, ID3D12PipelineState* pso)
 {
     if (gRecording && gRecording->list == list)
@@ -312,9 +322,10 @@ HRESULT STDMETHODCALLTYPE HookReset(ID3D12GraphicsCommandList* list, ID3D12Comma
         gRecording->Bind(nullptr);
         gRecording->ClearRootConstants();
     }
-    return gOriginal.reset(list, allocator, pso);
+    return gLists.entries[I].original.reset(list, allocator, pso);
 }
 
+template<size_t I>
 void STDMETHODCALLTYPE HookClear(ID3D12GraphicsCommandList* list, ID3D12PipelineState* pso)
 {
     if (gRecording && gRecording->list == list)
@@ -322,9 +333,10 @@ void STDMETHODCALLTYPE HookClear(ID3D12GraphicsCommandList* list, ID3D12Pipeline
         gRecording->Bind(nullptr);
         gRecording->ClearRootConstants();
     }
-    gOriginal.clear(list, pso);
+    gLists.entries[I].original.clear(list, pso);
 }
 
+template<size_t I>
 void STDMETHODCALLTYPE HookBundle(ID3D12GraphicsCommandList* list, ID3D12GraphicsCommandList* bundle)
 {
     if (gRecording && gRecording->list == list)
@@ -332,16 +344,18 @@ void STDMETHODCALLTYPE HookBundle(ID3D12GraphicsCommandList* list, ID3D12Graphic
         gRecording->Bind(nullptr);
         gRecording->ClearRootConstants();
     }
-    gOriginal.bundle(list, bundle);
+    gLists.entries[I].original.bundle(list, bundle);
 }
 
+template<size_t I>
 void STDMETHODCALLTYPE HookBind(ID3D12GraphicsCommandList* list, ID3D12PipelineState* pso)
 {
     if (gRecording && gRecording->list == list)
         gRecording->Bind(pso);
-    gOriginal.bind(list, pso);
+    gLists.entries[I].original.bind(list, pso);
 }
 
+template<size_t I>
 void STDMETHODCALLTYPE HookSetComputeRootSignature(ID3D12GraphicsCommandList* list, ID3D12RootSignature* rootSig)
 {
     if (gRecording && gRecording->list == list)
@@ -352,9 +366,10 @@ void STDMETHODCALLTYPE HookSetComputeRootSignature(ID3D12GraphicsCommandList* li
         gRecording->param2ConstW = 0;
         gRecording->param2ConstH = 0;
     }
-    gOriginal.setRootSig(list, rootSig);
+    gLists.entries[I].original.setRootSig(list, rootSig);
 }
 
+template<size_t I>
 void STDMETHODCALLTYPE HookSetComputeRootDescriptorTable(ID3D12GraphicsCommandList* list, UINT rootParamIndex,
                                                          D3D12_GPU_DESCRIPTOR_HANDLE baseDescriptor)
 {
@@ -366,9 +381,10 @@ void STDMETHODCALLTYPE HookSetComputeRootDescriptorTable(ID3D12GraphicsCommandLi
         else if (rootParamIndex == 1u)
             gRecording->param1TablePtr = baseDescriptor.ptr;
     }
-    gOriginal.setRootTable(list, rootParamIndex, baseDescriptor);
+    gLists.entries[I].original.setRootTable(list, rootParamIndex, baseDescriptor);
 }
 
+template<size_t I>
 void STDMETHODCALLTYPE HookSetComputeRoot32BitConstant(ID3D12GraphicsCommandList* list, UINT rootParamIndex,
                                                        UINT srcData, UINT destOffsetIn32BitValues)
 {
@@ -383,9 +399,10 @@ void STDMETHODCALLTYPE HookSetComputeRoot32BitConstant(ID3D12GraphicsCommandList
                 gRecording->param2ConstH = srcData;
         }
     }
-    gOriginal.setConstant(list, rootParamIndex, srcData, destOffsetIn32BitValues);
+    gLists.entries[I].original.setConstant(list, rootParamIndex, srcData, destOffsetIn32BitValues);
 }
 
+template<size_t I>
 void STDMETHODCALLTYPE HookSetComputeRoot32BitConstants(ID3D12GraphicsCommandList* list, UINT rootParamIndex,
                                                         UINT num32BitValues, const void* pSrcData,
                                                         UINT destOffsetIn32BitValues)
@@ -411,49 +428,55 @@ void STDMETHODCALLTYPE HookSetComputeRoot32BitConstants(ID3D12GraphicsCommandLis
             }
         }
     }
-    gOriginal.setConstants(list, rootParamIndex, num32BitValues, pSrcData, destOffsetIn32BitValues);
+    gLists.entries[I].original.setConstants(list, rootParamIndex, num32BitValues, pSrcData, destOffsetIn32BitValues);
 }
 
+template<size_t I>
 void STDMETHODCALLTYPE HookSetComputeRootConstantBufferView(ID3D12GraphicsCommandList* list, UINT rootParamIndex,
                                                             D3D12_GPU_VIRTUAL_ADDRESS bufferLocation)
 {
     if (gRecording && gRecording->list == list)
         gRecording->hostRootState.OnSetCbv(rootParamIndex, bufferLocation);
-    gOriginal.setRootCbv(list, rootParamIndex, bufferLocation);
+    gLists.entries[I].original.setRootCbv(list, rootParamIndex, bufferLocation);
 }
 
+template<size_t I>
 void STDMETHODCALLTYPE HookSetComputeRootShaderResourceView(ID3D12GraphicsCommandList* list, UINT rootParamIndex,
                                                             D3D12_GPU_VIRTUAL_ADDRESS bufferLocation)
 {
     if (gRecording && gRecording->list == list)
         gRecording->hostRootState.OnSetSrv(rootParamIndex, bufferLocation);
-    gOriginal.setRootSrv(list, rootParamIndex, bufferLocation);
+    gLists.entries[I].original.setRootSrv(list, rootParamIndex, bufferLocation);
 }
 
+template<size_t I>
 void STDMETHODCALLTYPE HookSetComputeRootUnorderedAccessView(ID3D12GraphicsCommandList* list, UINT rootParamIndex,
                                                              D3D12_GPU_VIRTUAL_ADDRESS bufferLocation)
 {
     if (gRecording && gRecording->list == list)
         gRecording->hostRootState.OnSetUav(rootParamIndex, bufferLocation);
-    gOriginal.setRootUav(list, rootParamIndex, bufferLocation);
+    gLists.entries[I].original.setRootUav(list, rootParamIndex, bufferLocation);
 }
 
+template<size_t I>
 void STDMETHODCALLTYPE HookResourceBarrier(ID3D12GraphicsCommandList* list, UINT numBarriers,
                                            const D3D12_RESOURCE_BARRIER* pBarriers)
 {
     if (gRecording && gRecording->list == list && gDispatchDump.IsCapturing())
         gDispatchDump.OnResourceBarrier(numBarriers);
-    gOriginal.resourceBarrier(list, numBarriers, pBarriers);
+    gLists.entries[I].original.resourceBarrier(list, numBarriers, pBarriers);
 }
 
+template<size_t I>
 void STDMETHODCALLTYPE HookSetDescriptorHeaps(ID3D12GraphicsCommandList* list, UINT numHeaps,
                                               ID3D12DescriptorHeap* const* ppHeaps)
 {
     if (gRecording && gRecording->list == list && gDispatchDump.IsCapturing())
         gDispatchDump.OnSetDescriptorHeaps(numHeaps, ppHeaps);
-    gOriginal.setDescriptorHeaps(list, numHeaps, ppHeaps);
+    gLists.entries[I].original.setDescriptorHeaps(list, numHeaps, ppHeaps);
 }
 
+template<size_t I>
 void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z)
 {
     auto* recording = gRecording;
@@ -492,7 +515,7 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
             {
                 auto& slot = recording->rootConstants[i];
                 if (FallbackFlowScale::TryPatchNetConstants(slot.words.data(), slot.count, recording->flowTime, recording->retimed))
-                    gOriginal.setConstants(list, slot.index, slot.count, slot.words.data(), 0);
+                    gLists.entries[I].original.setConstants(list, slot.index, slot.count, slot.words.data(), 0);
             }
         }
         else if (recording->flowKind == FallbackFlowScale::ShaderKind::FlowUp &&
@@ -504,7 +527,7 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
                 auto& slot = recording->rootConstants[i];
                 if (FallbackFlowScale::TryPatchFlowUpConstants(slot.words.data(), slot.count, recording->flowTime, recording->retimed))
                 {
-                    gOriginal.setConstants(list, slot.index, slot.count, slot.words.data(), 0);
+                    gLists.entries[I].original.setConstants(list, slot.index, slot.count, slot.words.data(), 0);
                     scaled = true;
                 }
             }
@@ -520,14 +543,14 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
                         "FlowUp_scaled", recording->flowStock.Get(), x, y, z,
                         recording->hostRootState, recording->param0TablePtr, recording->param1TablePtr)
                     : UINT32_MAX;
-                gOriginal.bind(list, recording->flowUpReplacement.Get());
+                gLists.entries[I].original.bind(list, recording->flowUpReplacement.Get());
                 {
                     ScopedAbPass pass(recording, list, recording->passName ? recording->passName : "FlowUp");
-                    gOriginal.dispatch(list, x, y, z);
+                    gLists.entries[I].original.dispatch(list, x, y, z);
                 }
                 if (dumpCap)
                     gDispatchDump.AfterDispatch(list, dumpIdx);
-                gOriginal.bind(list, recording->flowStock.Get());
+                gLists.entries[I].original.bind(list, recording->flowStock.Get());
                 return;
             }
         }
@@ -542,10 +565,10 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
         // v17r56b: A/B route=stock dispatches stock PSO verbatim (no grid recalc, no chain OnPreDispatch).
         if (abActive && abRoute == 0u)
         {
-            gOriginal.bind(list, recording->stock.Get());
+            gLists.entries[I].original.bind(list, recording->stock.Get());
             {
                 ScopedAbPass pass(recording, list, layerPassName);
-                gOriginal.dispatch(list, x, y, z);
+                gLists.entries[I].original.dispatch(list, x, y, z);
             }
             recording->dispatched = true;
             return;
@@ -606,14 +629,14 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
                     layer.info.program, recording->stock.Get(), gx, gy, layer.gridZ,
                     recording->hostRootState, recording->param0TablePtr, recording->param1TablePtr)
                 : UINT32_MAX;
-            gOriginal.bind(list, targetPso);
+            gLists.entries[I].original.bind(list, targetPso);
             {
                 ScopedAbPass pass(recording, list, layerPassName);
-                gOriginal.dispatch(list, gx, gy, layer.gridZ);
+                gLists.entries[I].original.dispatch(list, gx, gy, layer.gridZ);
             }
             if (dumpCap)
                 gDispatchDump.AfterDispatch(list, dumpIdx);
-            gOriginal.bind(list, recording->stock.Get());
+            gLists.entries[I].original.bind(list, recording->stock.Get());
             if (allowChain && recording->context && recording->unetCap.capturing)
             {
                 gUNetChain.OnPostDispatch(recording->context, list,
@@ -635,7 +658,7 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
         : UINT32_MAX;
     {
         ScopedAbPass pass(recording, list, (recording && recording->passName) ? recording->passName : "unknown_cs");
-        gOriginal.dispatch(list, x, y, z);
+        gLists.entries[I].original.dispatch(list, x, y, z);
     }
     if (dumpCap)
         gDispatchDump.AfterDispatch(list, dumpIdx);
@@ -1235,6 +1258,14 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             xefg_unet_chain::RuntimeCallbacks chainCb{};
             chainCb.log = &Log;
             chainCb.retireResource = &RetireUNetResource;
+            chainCb.setRootSig = &ForwardChain<&ListVtableOrig::setRootSig>;
+            chainCb.setPso = &ForwardChain<&ListVtableOrig::bind>;
+            chainCb.setRootTable = &ForwardChain<&ListVtableOrig::setRootTable>;
+            chainCb.setRootConsts = &ForwardChain<&ListVtableOrig::setConstants>;
+            chainCb.setRootCbv = &ForwardChain<&ListVtableOrig::setRootCbv>;
+            chainCb.setRootSrv = &ForwardChain<&ListVtableOrig::setRootSrv>;
+            chainCb.setRootUav = &ForwardChain<&ListVtableOrig::setRootUav>;
+            chainCb.dispatch = &ForwardChain<&ListVtableOrig::dispatch>;
             const bool isNativeAmdExt = nativeWmmaActive &&
                 activeNativeBackend == VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt;
             const auto chainGpuArch = arch == Arch::Rdna4 ? xefg_unet_chain::UNetArch::Rdna4
@@ -1762,7 +1793,28 @@ static const char* ReportMissedDispatch(MissedDispatch reason)
     return names[i];
 }
 
-enum class HookStatus { Ready, NullList, NullTable, DifferentTable, NonModuleTable, NullSlot,
+// A distinct thunk per class also preserves forwarding if an overlay copies an
+// already patched vtable. The original slot is immutable after publication.
+template<size_t I>
+static auto RecordingThunks()
+{
+    return std::array{
+        reinterpret_cast<void*>(&HookReset<I>),
+        reinterpret_cast<void*>(&HookClear<I>),
+        reinterpret_cast<void*>(&HookDispatch<I>),
+        reinterpret_cast<void*>(&HookBind<I>),
+        reinterpret_cast<void*>(&HookBundle<I>),
+        reinterpret_cast<void*>(&HookSetComputeRootSignature<I>),
+        reinterpret_cast<void*>(&HookSetComputeRootDescriptorTable<I>),
+        reinterpret_cast<void*>(&HookSetComputeRootConstantBufferView<I>),
+        reinterpret_cast<void*>(&HookSetComputeRootShaderResourceView<I>),
+        reinterpret_cast<void*>(&HookSetComputeRootUnorderedAccessView<I>),
+        reinterpret_cast<void*>(&HookResourceBarrier<I>),
+        reinterpret_cast<void*>(&HookSetDescriptorHeaps<I>),
+    };
+}
+
+enum class HookStatus { Ready, NullList, NullTable, TableFull, NonModuleTable, NullSlot,
     ForeignMethod, PinFailed, ProtectFailed, Collision, Disabled, Count };
 
 struct HookResult
@@ -1781,7 +1833,7 @@ static constexpr const char* HookReason(HookStatus status)
     case HookStatus::Ready: return "ready";
     case HookStatus::NullList: return "null_list";
     case HookStatus::NullTable: return "null_table";
-    case HookStatus::DifferentTable: return "table_mismatch";
+    case HookStatus::TableFull: return "recording_table_registry_full";
     case HookStatus::NonModuleTable: return "table_not_module_backed";
     case HookStatus::NullSlot: return "null_slot";
     case HookStatus::ForeignMethod: return "method_owner_mismatch";
@@ -1800,17 +1852,19 @@ static HookResult InstallRecordingHooks(ID3D12GraphicsCommandList* list)
     void** table = *reinterpret_cast<void***>(list);
     if (!table)
         return {HookStatus::NullTable};
-    static void* disabledTable{};
-    const auto existing = [table](void** installed) -> HookResult {
-        if (installed == &disabledTable)
-            return {HookStatus::Disabled, table};
-        return {installed == table ? HookStatus::Ready : HookStatus::DifferentTable, table, installed};
-    };
-    if (const auto installed = gListTable.load(std::memory_order_acquire))
-        return existing(installed);
+    const auto capacity = gLists.entries.size();
+    const auto known = gLists.Find(table);
+    if (known < capacity && gLists.entries[known].state.load(std::memory_order_acquire) == ListRegistry::State::Ready)
+        return {HookStatus::Ready, table};
     std::lock_guard lock(gInstallMutex);
-    if (const auto installed = gListTable.load(std::memory_order_acquire))
-        return existing(installed);
+    const auto found = gLists.Find(table);
+    if (found < capacity)
+        return {gLists.entries[found].state.load(std::memory_order_acquire) == ListRegistry::State::Ready
+                    ? HookStatus::Ready : HookStatus::Disabled, table};
+    const auto index = gLists.Find(nullptr);
+    if (index == capacity)
+        return {HookStatus::TableFull, table, gLists.entries[0].table.load()};
+    auto& entry = gLists.entries[index];
 
     // ID3D12GraphicsCommandList slots: Reset(10), ClearState(11), Dispatch(14), SetPipelineState(25),
     // ExecuteBundle(27), SetComputeRootSignature(29), SetComputeRootDescriptorTable(31),
@@ -1841,27 +1895,28 @@ static HookResult InstallRecordingHooks(ID3D12GraphicsCommandList* list)
     }
     HMODULE keep{};
     if (!GetModuleHandleExW(fromAddress | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(table), &keep) ||
-        !GetModuleHandleExW(fromAddress | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(&HookDispatch), &keep))
+        !GetModuleHandleExW(fromAddress | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(&HookDispatch<0>), &keep))
         return {HookStatus::PinFailed, table};
     const size_t bytes = (setRootUav + 1) * sizeof(void*);
     DWORD oldProtect{};
     if (!VirtualProtect(table, bytes, PAGE_READWRITE, &oldProtect))
         return {HookStatus::ProtectFailed, table};
-    gOriginal = {reinterpret_cast<ResetFn>(originals[0]), reinterpret_cast<BindFn>(originals[1]),
+    entry.original = {reinterpret_cast<ResetFn>(originals[0]), reinterpret_cast<BindFn>(originals[1]),
         reinterpret_cast<DispatchFn>(originals[2]), reinterpret_cast<BindFn>(originals[3]),
         reinterpret_cast<BundleFn>(originals[4]), reinterpret_cast<SetRootSigFn>(originals[5]),
         reinterpret_cast<SetRootTableFn>(originals[6]), reinterpret_cast<SetConstantFn>(originals[7]),
         reinterpret_cast<SetConstantsFn>(originals[8]), reinterpret_cast<SetRootViewFn>(originals[9]),
         reinterpret_cast<SetRootViewFn>(originals[10]), reinterpret_cast<SetRootViewFn>(originals[11])};
-    const std::array<void*, std::size(slots)> hooks{reinterpret_cast<void*>(&HookReset), reinterpret_cast<void*>(&HookClear),
-        reinterpret_cast<void*>(&HookDispatch), reinterpret_cast<void*>(&HookBind), reinterpret_cast<void*>(&HookBundle),
-        reinterpret_cast<void*>(&HookSetComputeRootSignature), reinterpret_cast<void*>(&HookSetComputeRootDescriptorTable),
-        reinterpret_cast<void*>(&HookSetComputeRoot32BitConstant), reinterpret_cast<void*>(&HookSetComputeRoot32BitConstants),
-        reinterpret_cast<void*>(&HookSetComputeRootConstantBufferView), reinterpret_cast<void*>(&HookSetComputeRootShaderResourceView),
-        reinterpret_cast<void*>(&HookSetComputeRootUnorderedAccessView)};
+    constexpr size_t kBarrierSlot = 26, kHeapsSlot = 28;
+    entry.original.resourceBarrier = reinterpret_cast<ResourceBarrierFn>(table[kBarrierSlot]);
+    entry.original.setDescriptorHeaps = reinterpret_cast<SetDescriptorHeapsFn>(table[kHeapsSlot]);
+    static const std::array allHooks{RecordingThunks<0>(), RecordingThunks<1>(), RecordingThunks<2>(), RecordingThunks<3>()};
+    static_assert(allHooks.size() == std::tuple_size_v<decltype(gLists.entries)>);
+    const auto& hooks = allHooks[index];
+    entry.table.store(table, std::memory_order_release);
     int collisionSlot = -1;
     bool complete = true;
-    for (size_t i = 0; i < hooks.size(); ++i)
+    for (size_t i = 0; i < std::size(slots); ++i)
     {
         if (InterlockedCompareExchangePointer(&table[slots[i]], hooks[i], originals[i]) != originals[i])
         {
@@ -1876,14 +1931,10 @@ static HookResult InstallRecordingHooks(ID3D12GraphicsCommandList* list)
     // subset remains pass-through and its original forwarding addresses remain immutable.
     if (complete)
     {
-        gUNetChain.SetCommandListDispatchers(gOriginal.setRootSig, gOriginal.bind, gOriginal.setRootTable,
-                                             gOriginal.setConstants, gOriginal.setRootCbv, gOriginal.setRootSrv,
-                                             gOriginal.setRootUav, gOriginal.dispatch);
         if (gDispatchDump.IsEnabled())
         {
-            constexpr size_t kBarrierSlot = 26, kHeapsSlot = 28;
-            void* origBarrier = table[kBarrierSlot];
-            void* origHeaps = table[kHeapsSlot];
+            void* origBarrier = reinterpret_cast<void*>(entry.original.resourceBarrier);
+            void* origHeaps = reinterpret_cast<void*>(entry.original.setDescriptorHeaps);
             HMODULE m1{}, m2{};
             if (origBarrier && origHeaps &&
                 GetModuleHandleExW(fromAddress | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -1894,17 +1945,22 @@ static HookResult InstallRecordingHooks(ID3D12GraphicsCommandList* list)
                 DWORD p2{};
                 if (VirtualProtect(&table[kBarrierSlot], 3u * sizeof(void*), PAGE_READWRITE, &p2))
                 {
-                    gOriginal.resourceBarrier = reinterpret_cast<ResourceBarrierFn>(origBarrier);
-                    gOriginal.setDescriptorHeaps = reinterpret_cast<SetDescriptorHeapsFn>(origHeaps);
-                    (void)InterlockedCompareExchangePointer(&table[kBarrierSlot], reinterpret_cast<void*>(&HookResourceBarrier), origBarrier);
-                    (void)InterlockedCompareExchangePointer(&table[kHeapsSlot], reinterpret_cast<void*>(&HookSetDescriptorHeaps), origHeaps);
+                    (void)InterlockedCompareExchangePointer(&table[kBarrierSlot], hooks[std::size(slots)], origBarrier);
+                    (void)InterlockedCompareExchangePointer(&table[kHeapsSlot], hooks[std::size(slots) + 1], origHeaps);
                     DWORD ign2{};
                     VirtualProtect(&table[kBarrierSlot], 3u * sizeof(void*), p2, &ign2);
                 }
             }
         }
     }
-    gListTable.store(complete ? table : &disabledTable, std::memory_order_release);
+    entry.state.store(complete ? ListRegistry::State::Ready : ListRegistry::State::Collision, std::memory_order_release);
+    if (complete)
+    {
+        char details[128]{};
+        std::snprintf(details, sizeof(details), "state=ready class=%zu table=%p list_type=%d",
+                      index + 1, static_cast<void*>(table), static_cast<int>(list->GetType()));
+        Log("wmma_recording_hooks", details);
+    }
     return {complete ? HookStatus::Ready : HookStatus::Collision, table, nullptr, collisionSlot};
 }
 
