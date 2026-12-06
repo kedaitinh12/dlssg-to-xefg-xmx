@@ -6,6 +6,8 @@
 // CSV output formatters (v17r56a). Zero Win32/D3D12 dependencies so Linux CI exercises it directly.
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -19,10 +21,11 @@
 namespace xefg_ab
 {
 
-// ---- Ring timestamp geometry (16 real frames x up to 5 executes/frame (6x) x 32 passes/execute) ----
+// ---- Ring timestamp geometry (16 real frames x up to 5 executes/frame (6x) x 128 passes/execute) ----
+// 16 * 5 * (2 + 2 * 128) = 20,640 timestamp queries (~165 KB readback buffer).
 inline constexpr uint32_t kRingRealFrames = 16u;
 inline constexpr uint32_t kMaxExecsPerRealFrame = 5u;
-inline constexpr uint32_t kMaxPassesPerExec = 32u;
+inline constexpr uint32_t kMaxPassesPerExec = 128u;
 inline constexpr uint32_t kQueriesPerExec = 2u + 2u * kMaxPassesPerExec; // [0,1]=exec, [2+2p, 3+2p]=pass p
 inline constexpr uint32_t kQueriesPerRealFrame = kMaxExecsPerRealFrame * kQueriesPerExec;
 inline constexpr uint32_t kTotalRingQueries = kRingRealFrames * kQueriesPerRealFrame;
@@ -410,6 +413,65 @@ inline AbStepResult NextState(AbState& st, const AbConfig& cfg, bool isPairStart
 	return res;
 }
 
+// ---- Static PSO pass-name intern table (v17r57c) ----
+// Written only at CreateComputePipelineState (under caller mutex); read lock-free on render thread
+// as stable const char* pointers so HarvestSlot remains strictly zero-allocation.
+struct PassNameTable
+{
+	static constexpr uint32_t kCapacity = 256u;
+	static constexpr uint32_t kNameBytes = 32u;
+	static constexpr uint16_t kInvalidIndex = 0xFFFFu;
+
+	std::array<uint64_t, kCapacity> hashes{};
+	std::array<uint32_t, kCapacity> sizes{};
+	std::array<std::array<char, kNameBytes>, kCapacity> names{};
+	std::atomic<uint32_t> count{ 0u };
+
+	void Reset() noexcept
+	{
+		count.store(0u, std::memory_order_release);
+		hashes.fill(0u);
+		sizes.fill(0u);
+	}
+
+	// Caller must serialize concurrent Intern calls with a mutex.
+	// Returns a stable index in [0, kCapacity), or kInvalidIndex when full.
+	uint16_t Intern(uint64_t hash64, uint32_t byteSize, const char* preferredName = nullptr) noexcept
+	{
+		const uint32_t cur = count.load(std::memory_order_relaxed);
+		for (uint32_t i = 0u; i < cur; ++i)
+		{
+			if (hashes[i] == hash64 && sizes[i] == byteSize)
+				return static_cast<uint16_t>(i);
+		}
+		if (cur >= kCapacity)
+			return kInvalidIndex;
+		hashes[cur] = hash64;
+		sizes[cur] = byteSize;
+		auto& dst = names[cur];
+		dst.fill('\0');
+		if (preferredName && preferredName[0] != '\0')
+		{
+			std::snprintf(dst.data(), dst.size(), "%s", preferredName);
+		}
+		else
+		{
+			const uint32_t h32 = static_cast<uint32_t>((hash64 >> 32) ^ (hash64 & 0xFFFFFFFFull));
+			std::snprintf(dst.data(), dst.size(), "cs_%u_%08x", byteSize, h32);
+		}
+		count.store(cur + 1u, std::memory_order_release);
+		return static_cast<uint16_t>(cur);
+	}
+
+	// Lock-free on render thread: names[idx] is immutable once count > idx.
+	const char* NameAt(uint16_t idx) const noexcept
+	{
+		if (idx >= kCapacity || idx >= count.load(std::memory_order_acquire))
+			return nullptr;
+		return names[idx].data();
+	}
+};
+
 // ---- Statistics & CSV formatters ----
 struct AbSetStats
 {
@@ -418,14 +480,16 @@ struct AbSetStats
 	std::vector<double> genFrameMs;
 	bool unavailable{ false };
 	bool notReady{ false };
+	uint64_t passOverflow{ 0u };
 };
 
 struct AbPassStats
 {
 	std::string setName;
+	uint32_t frameIndex{ 1u }; // 1-based generated frame index within real-frame pair (1..N)
 	std::string passName;
 	double sumMs{ 0.0 };
-	uint64_t count{ 0u };
+	uint64_t calls{ 0u };
 };
 
 inline double PercentileMs(std::vector<double> v, double q)
@@ -442,13 +506,13 @@ inline double PercentileMs(std::vector<double> v, double q)
 
 inline std::string FormatAbSummaryCsv(const std::vector<AbSetStats>& sets)
 {
-	std::string out = "set,frames,median_ms,mean_ms,min_ms,p90_ms,gen_median_ms,status\n";
+	std::string out = "set,frames,median_ms,mean_ms,min_ms,p90_ms,gen_median_ms,pass_overflow,status\n";
 	for (const auto& s : sets)
 	{
 		if (s.realFrameMs.empty())
 		{
 			const char* status = s.unavailable ? "unavailable" : (s.notReady ? "not_ready" : "empty");
-			out += s.name + ",0,0.000,0.000,0.000,0.000,0.000," + status + "\n";
+			out += s.name + ",0,0.000,0.000,0.000,0.000,0.000," + std::to_string(s.passOverflow) + "," + status + "\n";
 			continue;
 		}
 		double sum = 0.0;
@@ -463,8 +527,9 @@ inline std::string FormatAbSummaryCsv(const std::vector<AbSetStats>& sets)
 		const double p90 = PercentileMs(s.realFrameMs, 0.90);
 		const double genMed = PercentileMs(s.genFrameMs, 0.50);
 		char buf[256]{};
-		std::snprintf(buf, sizeof(buf), "%s,%zu,%.3f,%.3f,%.3f,%.3f,%.3f,ok\n",
-			s.name.c_str(), s.realFrameMs.size(), med, mean, mn, p90, genMed);
+		std::snprintf(buf, sizeof(buf), "%s,%zu,%.3f,%.3f,%.3f,%.3f,%.3f,%llu,ok\n",
+			s.name.c_str(), s.realFrameMs.size(), med, mean, mn, p90, genMed,
+			static_cast<unsigned long long>(s.passOverflow));
 		out += buf;
 	}
 	return out;
@@ -472,12 +537,24 @@ inline std::string FormatAbSummaryCsv(const std::vector<AbSetStats>& sets)
 
 inline std::string FormatAbPassesCsv(const std::vector<AbPassStats>& passes)
 {
-	std::string out = "set,pass,mean_ms\n";
+	std::vector<const AbPassStats*> sorted;
+	sorted.reserve(passes.size());
 	for (const auto& p : passes)
+		sorted.push_back(&p);
+	std::sort(sorted.begin(), sorted.end(), [](const AbPassStats* a, const AbPassStats* b) {
+		if (a->sumMs != b->sumMs) return a->sumMs > b->sumMs;
+		if (a->setName != b->setName) return a->setName < b->setName;
+		if (a->frameIndex != b->frameIndex) return a->frameIndex < b->frameIndex;
+		return a->passName < b->passName;
+	});
+	std::string out = "set,frame_index,pass,calls,total_ms,mean_ms\n";
+	for (const AbPassStats* p : sorted)
 	{
-		const double mean = (p.count > 0u) ? (p.sumMs / static_cast<double>(p.count)) : 0.0;
+		const double mean = (p->calls > 0u) ? (p->sumMs / static_cast<double>(p->calls)) : 0.0;
 		char buf[256]{};
-		std::snprintf(buf, sizeof(buf), "%s,%s,%.4f\n", p.setName.c_str(), p.passName.c_str(), mean);
+		std::snprintf(buf, sizeof(buf), "%s,%u,%s,%llu,%.4f,%.4f\n",
+			p->setName.c_str(), p->frameIndex, p->passName.c_str(),
+			static_cast<unsigned long long>(p->calls), p->sumMs, mean);
 		out += buf;
 	}
 	return out;

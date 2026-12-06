@@ -111,6 +111,7 @@ bool GpuProfiler::Initialize(ID3D12Device* device, ID3D12CommandQueue* execQueue
 	for (auto& slot : ring_)
 		slot = {};
 	staleCount_ = 0u;
+	passOverflowTotal_ = 0u;
 	avgCount_ = 0u;
 	avgSumRealMs_ = 0.0;
 	avgSumGenMs_ = 0.0;
@@ -202,6 +203,7 @@ void GpuProfiler::HarvestSlot(uint32_t ringSlot, uint64_t currentRealFrameId, co
 				out.genFrameMs[out.genFrameCount++] = ms;
 			anyReady = true;
 
+			out.passOverflow += ex.passOverflow;
 			for (uint32_t p = 0; p < ex.passCount; ++p)
 			{
 				const uint32_t pq0 = SlotIndex(slot.realFrameId, e, static_cast<int32_t>(p), false);
@@ -211,7 +213,7 @@ void GpuProfiler::HarvestSlot(uint32_t ringSlot, uint64_t currentRealFrameId, co
 				if (pt1 >= pt0 && ex.passNames[p] && out.passCount < CompletedFrameSample::kMaxCompletedPasses)
 				{
 					const double pms = static_cast<double>(pt1 - pt0) * 1.0e3 / static_cast<double>(freqHz_);
-					out.passes[out.passCount++] = { ex.passNames[p], pms };
+					out.passes[out.passCount++] = { ex.passNames[p], e + 1u, pms };
 				}
 			}
 		}
@@ -289,7 +291,11 @@ void GpuProfiler::BeginPass(ID3D12GraphicsCommandList* cmdList, const char* pass
 		return;
 	auto& ex = ring_[curRingSlot_].execs[curExecIdx_];
 	if (ex.passCount >= kMaxPassesPerExec)
+	{
+		++ex.passOverflow;
+		++passOverflowTotal_;
 		return;
+	}
 
 	activePassIdx_ = static_cast<int32_t>(ex.passCount);
 	ex.passNames[ex.passCount] = passName ? passName : "unnamed";

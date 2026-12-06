@@ -195,17 +195,26 @@ int main()
 	// 8. CSV formatters
 	{
 		std::vector<AbSetStats> stats;
-		stats.push_back({ "stock", { 2.0, 2.2, 2.4, 2.6, 2.8 }, { 1.0, 1.1, 1.2 }, false, false });
-		stats.push_back({ "native_chain", {}, {}, false, true });
-		stats.push_back({ "native_unavail", {}, {}, true, false });
+		stats.push_back({ "stock", { 2.0, 2.2, 2.4, 2.6, 2.8 }, { 1.0, 1.1, 1.2 }, false, false, 3u });
+		stats.push_back({ "native_chain", {}, {}, false, true, 0u });
+		stats.push_back({ "native_unavail", {}, {}, true, false, 0u });
 		const std::string csv = FormatAbSummaryCsv(stats);
-		CHECK(csv.find("set,frames,median_ms,mean_ms,min_ms,p90_ms,gen_median_ms,status\n") == 0u);
-		CHECK(csv.find("stock,5,2.400,2.400,2.000,2.720,1.100,ok\n") != std::string::npos);
-		CHECK(csv.find("native_chain,0,0.000,0.000,0.000,0.000,0.000,not_ready\n") != std::string::npos);
-		CHECK(csv.find("native_unavail,0,0.000,0.000,0.000,0.000,0.000,unavailable\n") != std::string::npos);
+		CHECK(csv.find("set,frames,median_ms,mean_ms,min_ms,p90_ms,gen_median_ms,pass_overflow,status\n") == 0u);
+		CHECK(csv.find("stock,5,2.400,2.400,2.000,2.720,1.100,3,ok\n") != std::string::npos);
+		CHECK(csv.find("native_chain,0,0.000,0.000,0.000,0.000,0.000,0,not_ready\n") != std::string::npos);
+		CHECK(csv.find("native_unavail,0,0.000,0.000,0.000,0.000,0.000,0,unavailable\n") != std::string::npos);
 
-		const std::string pcsv = FormatAbPassesCsv({ { "stock", "aa016078", 1.5, 3u } });
-		CHECK(pcsv.find("set,pass,mean_ms\nstock,aa016078,0.5000\n") == 0u);
+		const std::string pcsv = FormatAbPassesCsv({
+			{ "stock", 2u, "cs_4096_deadbeef", 0.4, 2u },
+			{ "stock", 1u, "aa016078", 1.5, 3u },
+			{ "stock", 1u, "unet_chain", 2.4, 4u },
+		});
+		const std::string expectedPcsv =
+			"set,frame_index,pass,calls,total_ms,mean_ms\n"
+			"stock,1,unet_chain,4,2.4000,0.6000\n"
+			"stock,1,aa016078,3,1.5000,0.5000\n"
+			"stock,2,cs_4096_deadbeef,2,0.4000,0.2000\n";
+		CHECK(pcsv == expectedPcsv);
 	}
 
 	// 9. v17r56b: parser rejects chain=1 with route=dot4 or route=stock
@@ -277,6 +286,39 @@ int main()
 		CHECK(cfg.hotSets[1].flowTime && cfg.hotSets[1].chain);
 		CHECK(cfg.hotSets[2].flowTime && cfg.hotSets[2].route == AbRoute::Dot4);
 		CHECK(cfg.hotSets[3].flowTime && cfg.hotSets[3].route == AbRoute::Stock);
+	}
+
+	// 12. v17r57c: kMaxPassesPerExec == 128 geometry (20,640 queries) & PassNameTable interning + capacity cap
+	{
+		CHECK(kMaxPassesPerExec == 128u);
+		CHECK(kTotalRingQueries == 20640u);
+		PassNameTable tbl{};
+		const uint16_t i0 = tbl.Intern(0x1122334455667788ull, 47728u, "aa016078");
+		const uint16_t i0Dup = tbl.Intern(0x1122334455667788ull, 47728u, "ignored_dup");
+		const uint16_t i1 = tbl.Intern(0x0000000100000002ull, 4096u, nullptr);
+		const uint16_t i1Dup = tbl.Intern(0x0000000100000002ull, 4096u, nullptr);
+		CHECK(i0 == 0u && i0Dup == 0u);
+		CHECK(std::string(tbl.NameAt(i0)) == "aa016078");
+		CHECK(i1 == 1u && i1Dup == 1u);
+		CHECK(std::string(tbl.NameAt(i1)) == "cs_4096_00000003");
+		// Fill to capacity (256) and verify overflow returns kInvalidIndex without corrupting existing names
+		for (uint32_t k = 2u; k < PassNameTable::kCapacity; ++k)
+		{
+			const uint16_t idx = tbl.Intern(0xABCDEF0000000000ull + k, 1024u + k, nullptr);
+			CHECK(idx == static_cast<uint16_t>(k));
+		}
+		CHECK(tbl.Intern(0x9999999999999999ull, 9999u, nullptr) == PassNameTable::kInvalidIndex);
+		CHECK(tbl.NameAt(PassNameTable::kInvalidIndex) == nullptr);
+		CHECK(std::string(tbl.NameAt(0u)) == "aa016078");
+		// Simulated passOverflow counting for >128 passes in one Execute
+		uint32_t recorded = 0u;
+		uint32_t overflow = 0u;
+		for (uint32_t d = 0u; d < 140u; ++d)
+		{
+			if (recorded < kMaxPassesPerExec) ++recorded;
+			else ++overflow;
+		}
+		CHECK(recorded == 128u && overflow == 12u);
 	}
 
 	std::printf("ab_policy_test: %d checks, %d failed\n", gChecks, gFailures);

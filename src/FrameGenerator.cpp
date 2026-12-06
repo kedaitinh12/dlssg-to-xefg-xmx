@@ -1868,6 +1868,7 @@ bool FrameGenerator::CreateContext()
 			s.realFrameMs.clear();
 			s.genFrameMs.clear();
 			s.notReady = false;
+			s.passOverflow = 0u;
 		}
 		abPassStats.clear();
 		Log::Info("In-game A/B schedule reset after XeFG context recreation ({}x{})", settings.width, settings.height);
@@ -3155,9 +3156,11 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 					abState.Init(abConfig);
 					abSetStats.clear();
 					for (const auto& s : abConfig.hotSets)
-						abSetStats.push_back({ s.name, {}, {}, false, false });
+						abSetStats.push_back({ s.name, {}, {}, false, false, 0u });
 					Log::Info("In-game A/B armed: {} hot sets (frames={}, warmup={}, delay={}, passes={})",
 						abConfig.hotSets.size(), abConfig.frames, abConfig.warmup, abConfig.delay, abConfig.passes ? 1 : 0);
+					if (abConfig.passes)
+						Log::Info("In-game A/B pass timing active (max {} passes/exec via ExecuteDot4; use passes=0 for total GPU ms comparisons)", xefg_ab::kMaxPassesPerExec);
 				}
 				else
 				{
@@ -3245,20 +3248,30 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 						return;
 					auto& dst = abSetStats[s.setId];
 					dst.realFrameMs.push_back(s.realFrameMs);
+					dst.passOverflow += s.passOverflow;
 					for (uint32_t gi = 0; gi < s.genFrameCount; ++gi)
 						dst.genFrameMs.push_back(s.genFrameMs[gi]);
 					for (uint32_t pi = 0; pi < s.passCount; ++pi)
 					{
 						const char* pName = s.passes[pi].name ? s.passes[pi].name : "unnamed";
+						const uint32_t pFrameIdx = s.passes[pi].frameIndex;
 						auto it = std::find_if(abPassStats.begin(), abPassStats.end(),
-							[&](const xefg_ab::AbPassStats& ps) { return ps.setName == dst.name && ps.passName == pName; });
+							[&](const xefg_ab::AbPassStats& ps) {
+								return ps.setName == dst.name && ps.frameIndex == pFrameIdx && ps.passName == pName;
+							});
 						if (it == abPassStats.end())
-							abPassStats.push_back({ dst.name, pName, s.passes[pi].ms, 1u });
-						else { it->sumMs += s.passes[pi].ms; ++it->count; }
+							abPassStats.push_back({ dst.name, pFrameIdx, pName, s.passes[pi].ms, 1u });
+						else { it->sumMs += s.passes[pi].ms; ++it->calls; }
 					}
 				});
 		}
-		abProfiler.BeginExecute(execCmdList, frameIndex - 1u, abActive && abConfig.passes);
+		static bool sPureExecPassNoteLogged = false;
+		if (abActive && abConfig.passes && !tryDot4 && !sPureExecPassNoteLogged)
+		{
+			sPureExecPassNoteLogged = true;
+			Log::Info("In-game A/B pass timing skipped on pure XeFG::Execute route (no dispatch hook; total GPU ms still recorded)");
+		}
+		abProfiler.BeginExecute(execCmdList, frameIndex - 1u, abActive && abConfig.passes && tryDot4);
 	}
 	// v17r57a: FlowTime 0.5 for Model 16 (native/dot4/chain/stock via A/B flowtime=1 or XEFG_FLOW_TIME_HALF=1).
 	// 2x (frameCount == 1, no custom interpolationTime) stays 0.0f (unchanged).

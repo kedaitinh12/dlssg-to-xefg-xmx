@@ -2,6 +2,7 @@
 #include "d3d12_native_wmma.h"
 #include "MfgUNetChainRuntime.h"
 #include "DispatchGraphDumper.h"
+#include "../../Timing/AbPolicy.h"
 #include "VariantSelectionPolicy.h"
 #include "../../ShutdownAdmission.h"
 #include "../../Util.h"
@@ -79,6 +80,10 @@ constexpr GUID kAmdExtIntrinsicsKeepAlive = {0x9d7a3c41, 0x5b12, 0x4f08, {0x8e,0
 // Stock owns its replacement until the provider releases the stock PSO after GPU use.
 constexpr GUID kDot4Override = {0x2bed9bc4, 0xa21f, 0x4828, {0x92,0x17,0x96,0xa1,0x72,0xe0,0x10,0xc9}};
 constexpr GUID kAbDot4PsoOverride = {0x7c41e903, 0x5b82, 0x4a19, {0x83,0x11,0x4d,0x2a,0x9f,0x0c,0x6e,0x55}};
+// v17r57c: uint16_t index into gPassNameTable attached to every provider compute PSO at creation time.
+constexpr GUID kPassNameIndex = {0x4a7b91c3, 0x2e64, 0x4f18, {0x9c,0x15,0x73,0xd2,0x0a,0x8f,0x64,0x2e}};
+std::mutex gPassNameMutex;
+xefg_ab::PassNameTable gPassNameTable;
 constexpr GUID kDot4Layer = {0x19c744a2, 0x1d55, 0x4c82, {0x88,0x10,0xec,0x99,0x65,0x36,0x7d,0x13}};
 // Fallback (Dp4aModel) flow-scaling private data on stock PSOs.
 constexpr GUID kFallbackFlowKind = {0x6c4a82d1, 0x91e4, 0x4b77, {0xa3,0x58,0x40,0x1f,0x8b,0x2e,0x94,0x0c}};
@@ -127,6 +132,7 @@ struct Recording
     void* abPassUser{nullptr};
     AbPassBeginFn abBeginPass{nullptr};
     AbPassEndFn abEndPass{nullptr};
+    const char* passName{nullptr};
     // Flow-scaling state (active when flowTime > 0.0f on either Dp4aModel or Model 16).
     float flowTime{0.0f};
     bool flowScaleOnly{false};
@@ -158,8 +164,18 @@ struct Recording
         flowKind = FallbackFlowScale::ShaderKind::None;
         flowStock.Reset();
         flowUpReplacement.Reset();
+        passName = nullptr;
         if (!pso)
             return;
+
+        // v17r57c: resolve pre-interned static pass name for every PSO when passes=1 (zero alloc).
+        if (abBeginPass)
+        {
+            uint16_t nameIdx = xefg_ab::PassNameTable::kInvalidIndex;
+            UINT nameSz = sizeof(nameIdx);
+            if (SUCCEEDED(pso->GetPrivateData(kPassNameIndex, &nameSz, &nameIdx)) && nameSz == sizeof(nameIdx))
+                passName = gPassNameTable.NameAt(nameIdx);
+        }
 
         if (flowTime > 0.0f)
         {
@@ -439,6 +455,26 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
 {
     auto* recording = gRecording;
     const bool dumpCap = recording && recording->list == list && gDispatchDump.IsCapturing();
+    // v17r57c: unified pass timing helper covering every GPU dispatch branch without double-timing.
+    struct ScopedAbPass
+    {
+        Recording* rec;
+        ID3D12GraphicsCommandList* cl;
+        bool active{false};
+        ScopedAbPass(Recording* r, ID3D12GraphicsCommandList* c, const char* name) noexcept : rec(r), cl(c)
+        {
+            if (rec && rec->list == cl && rec->abBeginPass && rec->abEndPass && name)
+            {
+                rec->abBeginPass(rec->abPassUser, cl, name);
+                active = true;
+            }
+        }
+        ~ScopedAbPass()
+        {
+            if (active)
+                rec->abEndPass(rec->abPassUser, cl);
+        }
+    };
     if (recording && recording->list == list && recording->flowTime > 0.0f &&
         recording->flowKind != FallbackFlowScale::ShaderKind::None &&
         !gFallbackFlowUpFailed.load(std::memory_order_acquire))
@@ -480,7 +516,10 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
                         recording->hostRootState, recording->param0TablePtr, recording->param1TablePtr)
                     : UINT32_MAX;
                 gOriginal.bind(list, recording->flowUpReplacement.Get());
-                gOriginal.dispatch(list, x, y, z);
+                {
+                    ScopedAbPass pass(recording, list, recording->passName ? recording->passName : "FlowUp");
+                    gOriginal.dispatch(list, x, y, z);
+                }
                 if (dumpCap)
                     gDispatchDump.AfterDispatch(list, dumpIdx);
                 gOriginal.bind(list, recording->flowStock.Get());
@@ -491,18 +530,18 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
     if (recording && recording->list == list && recording->layer && !gNativeDegraded.load(std::memory_order_acquire))
     {
         const auto& layer = xefg_cuda::kLayers[recording->layer - 1];
+        const char* layerPassName = recording->passName ? recording->passName : layer.info.program;
         const bool abActive = recording->abOverrideActive;
         const uint8_t abRoute = recording->abRoute;
 
         // v17r56b: A/B route=stock dispatches stock PSO verbatim (no grid recalc, no chain OnPreDispatch).
         if (abActive && abRoute == 0u)
         {
-            if (recording->abBeginPass)
-                recording->abBeginPass(recording->abPassUser, list, layer.info.program);
             gOriginal.bind(list, recording->stock.Get());
-            gOriginal.dispatch(list, x, y, z);
-            if (recording->abEndPass)
-                recording->abEndPass(recording->abPassUser, list);
+            {
+                ScopedAbPass pass(recording, list, layerPassName);
+                gOriginal.dispatch(list, x, y, z);
+            }
             recording->dispatched = true;
             return;
         }
@@ -518,25 +557,26 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
                     layer.info.program, recording->stock.Get(), x, y, z,
                     recording->hostRootState, recording->param0TablePtr, recording->param1TablePtr)
                 : UINT32_MAX;
-            if (recording->abBeginPass && unetLayer)
-                recording->abBeginPass(recording->abPassUser, list, layer.info.program);
-            if (gUNetChain.OnPreDispatch(recording->context, list, recording->layer,
-                                         recording->param2ConstW, recording->param2ConstH,
-                                         recording->param0TablePtr, recording->param1TablePtr,
-                                         recording->hostRootState, recording->stock.Get(), recording->unetCap))
+            // Record a single 'unet_chain' pass only on the final step that launches the chain;
+            // intermediate skipped steps (0..10) emit no GPU work and record no pass.
+            const bool isChainLaunch = recording->unetCap.skipping &&
+                (recording->unetCap.step + 1u == xefg_unet_chain::kUNetSteps);
+            bool chainConsumed = false;
             {
-                if (recording->abEndPass && unetLayer)
-                    recording->abEndPass(recording->abPassUser, list);
-                if (dumpIdx != UINT32_MAX)
-                    gDispatchDump.AfterDispatch(list, dumpIdx);
+                ScopedAbPass chainPass(isChainLaunch ? recording : nullptr, list, "unet_chain");
+                chainConsumed = gUNetChain.OnPreDispatch(recording->context, list, recording->layer,
+                                                         recording->param2ConstW, recording->param2ConstH,
+                                                         recording->param0TablePtr, recording->param1TablePtr,
+                                                         recording->hostRootState, recording->stock.Get(), recording->unetCap);
+            }
+            if (dumpIdx != UINT32_MAX)
+                gDispatchDump.AfterDispatch(list, dumpIdx);
+            if (chainConsumed)
+            {
                 recording->dispatched = true;
                 gLaunches.fetch_add(1, std::memory_order_relaxed);
                 return;
             }
-            if (recording->abEndPass && unetLayer)
-                recording->abEndPass(recording->abPassUser, list);
-            if (dumpIdx != UINT32_MAX)
-                gDispatchDump.AfterDispatch(list, dumpIdx);
         }
 
         // Select override PSO on the single existing RS (never switches root signature):
@@ -561,12 +601,11 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
                     layer.info.program, recording->stock.Get(), gx, gy, layer.gridZ,
                     recording->hostRootState, recording->param0TablePtr, recording->param1TablePtr)
                 : UINT32_MAX;
-            if (recording->abBeginPass)
-                recording->abBeginPass(recording->abPassUser, list, layer.info.program);
             gOriginal.bind(list, targetPso);
-            gOriginal.dispatch(list, gx, gy, layer.gridZ);
-            if (recording->abEndPass)
-                recording->abEndPass(recording->abPassUser, list);
+            {
+                ScopedAbPass pass(recording, list, layerPassName);
+                gOriginal.dispatch(list, gx, gy, layer.gridZ);
+            }
             if (dumpCap)
                 gDispatchDump.AfterDispatch(list, dumpIdx);
             gOriginal.bind(list, recording->stock.Get());
@@ -587,7 +626,10 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
             nullptr, recording->currentPso, x, y, z,
             recording->hostRootState, recording->param0TablePtr, recording->param1TablePtr)
         : UINT32_MAX;
-    gOriginal.dispatch(list, x, y, z);
+    {
+        ScopedAbPass pass(recording, list, (recording && recording->passName) ? recording->passName : "unknown_cs");
+        gOriginal.dispatch(list, x, y, z);
+    }
     if (dumpCap)
         gDispatchDump.AfterDispatch(list, dumpIdx);
 }
@@ -1444,7 +1486,7 @@ void OnContextDestroyed(xefgd_handle_t context) noexcept
 
 void OnCreateProviderComputePsoForDump(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID iid, void* stockPsoObj) noexcept
 {
-    if (!gDispatchDump.IsEnabled() || !desc || !stockPsoObj)
+    if (!desc || !stockPsoObj || !desc->CS.pShaderBytecode || desc->CS.BytecodeLength == 0)
         return;
     try
     {
@@ -1459,7 +1501,36 @@ void OnCreateProviderComputePsoForDump(const D3D12_COMPUTE_PIPELINE_STATE_DESC* 
             if (FAILED(unk->QueryInterface(IID_PPV_ARGS(&stockPso))) || !stockPso)
                 return;
         }
-        gDispatchDump.TagProviderPso(stockPso.Get(), desc);
+        if (gDispatchDump.IsEnabled())
+            gDispatchDump.TagProviderPso(stockPso.Get(), desc);
+
+        // v17r57c: intern static pass name for every XeFG compute PSO at creation time (off render thread).
+        const char* preferredName = nullptr;
+        const auto flowKind = FallbackFlowScale::ClassifyShader(desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
+        if (flowKind == FallbackFlowScale::ShaderKind::CoarseIn)
+            preferredName = "CoarseIn";
+        else if (flowKind == FallbackFlowScale::ShaderKind::RefineIn)
+            preferredName = "RefineIn";
+        else if (flowKind == FallbackFlowScale::ShaderKind::FlowUp)
+            preferredName = "FlowUp";
+        else if (MatchesKnownLayerSize(desc->CS.BytecodeLength))
+        {
+            sha256_util::Digest digest{};
+            if (sha256_util::Compute(desc->CS.pShaderBytecode, desc->CS.BytecodeLength, digest))
+            {
+                const uint8_t layerIdx = xefg_cuda::LayerForSha256(sha256_util::LowerHex(digest));
+                if (layerIdx > 0 && layerIdx <= std::size(xefg_cuda::kLayers))
+                    preferredName = xefg_cuda::kLayers[layerIdx - 1].info.program;
+            }
+        }
+        const uint64_t fnv = FallbackFlowScale::Fnv1a64(desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
+        uint16_t nameIdx = xefg_ab::PassNameTable::kInvalidIndex;
+        {
+            std::lock_guard lock(gPassNameMutex);
+            nameIdx = gPassNameTable.Intern(fnv, static_cast<uint32_t>(desc->CS.BytecodeLength), preferredName);
+        }
+        if (nameIdx != xefg_ab::PassNameTable::kInvalidIndex)
+            (void)stockPso->SetPrivateData(kPassNameIndex, sizeof(nameIdx), &nameIdx);
     }
     catch (...)
     {

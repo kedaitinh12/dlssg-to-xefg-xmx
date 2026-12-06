@@ -22,6 +22,7 @@ namespace xefg_ab
 struct CompletedPassSample
 {
 	const char* name{ nullptr };
+	uint32_t frameIndex{ 1u }; // 1-based generated frame index (execIdx + 1)
 	double ms{ 0.0 };
 };
 
@@ -37,6 +38,7 @@ struct CompletedFrameSample
 	uint32_t genFrameCount{ 0u };
 	std::array<double, kMaxExecsPerRealFrame> genFrameMs{};
 	uint32_t passCount{ 0u };
+	uint32_t passOverflow{ 0u };
 	std::array<CompletedPassSample, kMaxCompletedPasses> passes{};
 };
 
@@ -61,6 +63,7 @@ public:
 
 	bool IsActive() const noexcept { return active_; }
 	uint64_t StaleCount() const noexcept { return staleCount_; }
+	uint64_t PassOverflowCount() const noexcept { return passOverflowTotal_; }
 
 	// Called at frameIndex == 1 (start of a real-frame pair). Harvests the ring slot being reused.
 	void BeginRealFrame(uint64_t realFrameId, uint32_t setId, uint32_t frameCount, bool counting,
@@ -77,6 +80,7 @@ private:
 	{
 		bool recorded{ false };
 		uint32_t passCount{ 0u };
+		uint32_t passOverflow{ 0u };
 		std::array<const char*, kMaxPassesPerExec> passNames{};
 	};
 
@@ -97,6 +101,7 @@ private:
 	bool hasWriteBufferImmediate_{ false };
 	uint64_t freqHz_{ 0u };
 	uint64_t staleCount_{ 0u };
+	uint64_t passOverflowTotal_{ 0u };
 
 	// Rolling 60-real-frame average log
 	uint32_t avgCount_{ 0u };
