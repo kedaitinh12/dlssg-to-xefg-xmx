@@ -3156,6 +3156,23 @@ int main()
 		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna3, false, false, true, 2u) == EffectiveD3D12ExecRoute::Dot4);
 	}
 
+	// v17r58j: U-Net capture survival across per-layer stock fallback + shape_reject bitmask dedup.
+	{
+		using xefg_unet_chain::ShouldPreserveUNetCaptureOnStockFallback;
+		using xefg_unet_chain::ShapeRejectLayerBit;
+
+		CHECK(ShouldPreserveUNetCaptureOnStockFallback(true, true));
+		CHECK(!ShouldPreserveUNetCaptureOnStockFallback(true, false));
+		CHECK(!ShouldPreserveUNetCaptureOnStockFallback(false, true));
+		CHECK(!ShouldPreserveUNetCaptureOnStockFallback(false, false));
+
+		CHECK(ShapeRejectLayerBit(0u) == 0u);
+		CHECK(ShapeRejectLayerBit(1u) == 1u);
+		CHECK(ShapeRejectLayerBit(17u) == (1u << 16u));
+		CHECK(ShapeRejectLayerBit(32u) == (1u << 31u));
+		CHECK(ShapeRejectLayerBit(33u) == 0u);
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

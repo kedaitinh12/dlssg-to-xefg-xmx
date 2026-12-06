@@ -57,6 +57,8 @@ std::atomic<uint8_t> gActiveResClass{static_cast<uint8_t>(xefg_wmma_variant::Res
 std::atomic<bool> gDot4Split{false};
 std::atomic<bool> gDot4Wave64{false};
 std::atomic<bool> gRdna2Dot4OptIn{false};
+std::atomic<uint32_t> gShapeRejectLoggedMask{0};
+void Log(const char* stage, const std::string& fields) noexcept;
 std::atomic<uint32_t> gOverrideLayers{0};
 ShutdownAdmission gPsoHookAdmission;
 std::atomic<uint64_t> gLaunches{0};
@@ -563,6 +565,7 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
             }
         }
     }
+    bool postDispatchAfterStock = false;
     if (recording && recording->list == list && recording->layer && !gNativeDegraded.load(std::memory_order_acquire))
     {
         const auto& layer = xefg_cuda::kLayers[recording->layer - 1];
@@ -666,7 +669,27 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
         }
         recording->rejectedShape |= targetPso != nullptr;
         recording->missingTarget |= targetPso == nullptr;
-        recording->unetCap.Reset();
+        if (targetPso != nullptr)
+        {
+            const uint32_t bit = xefg_unet_chain::ShapeRejectLayerBit(recording->layer);
+            if (bit && (gShapeRejectLoggedMask.fetch_or(bit, std::memory_order_relaxed) & bit) == 0u)
+            {
+                Log("wmma_route",
+                    "\"event\":\"shape_reject\",\"layer\":" + std::to_string(recording->layer) +
+                    ",\"program\":\"" + std::string(layer.info.program) +
+                    "\",\"wh\":\"" + std::to_string(width) + "x" + std::to_string(height) +
+                    "\",\"tile\":\"" + std::to_string(layer.tileW) + "x" + std::to_string(layer.tileH) +
+                    "\",\"grid\":\"" + std::to_string(x) + "x" + std::to_string(y) + "x" + std::to_string(z) + "\"");
+            }
+        }
+        if (xefg_unet_chain::ShouldPreserveUNetCaptureOnStockFallback(allowChain, recording->unetCap.capturing))
+        {
+            postDispatchAfterStock = (recording->context != nullptr);
+        }
+        else
+        {
+            recording->unetCap.Reset();
+        }
         gFallbacks.fetch_add(1, std::memory_order_relaxed);
     }
     const uint32_t dumpIdx = dumpCap
@@ -680,6 +703,11 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
     }
     if (dumpCap)
         gDispatchDump.AfterDispatch(list, dumpIdx);
+    if (postDispatchAfterStock)
+    {
+        gUNetChain.OnPostDispatch(recording->context, list,
+                                  recording->hostRootState, recording->stock.Get(), recording->unetCap);
+    }
 }
 
 void Log(const char* stage, const std::string& fields) noexcept
@@ -1308,6 +1336,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         gDot4Split.store(dot4Split, std::memory_order_release);
         gDot4Wave64.store(dot4Wave64, std::memory_order_release);
         gRdna2Dot4OptIn.store(arch == Arch::Rdna2 && rdna2Dot4OptIn, std::memory_order_release);
+        gShapeRejectLoggedMask.store(0u, std::memory_order_relaxed);
         gOverrideLayers.store(loadedOverrides, std::memory_order_release);
         gReason.clear();
         gPsoHookAdmission.Open();

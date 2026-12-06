@@ -244,6 +244,20 @@ struct UNetChainDiagTracker
     }
 };
 
+// v17r58j: Preserve an active U-Net capture across per-layer shape/PSO fallback to stock
+// (OnPreDispatch already recorded the step, stock executes the exact layer, and OnPostDispatch
+// runs after stock dispatch so step 11 can still finalize the 12-step chain).
+inline constexpr bool ShouldPreserveUNetCaptureOnStockFallback(bool allowChain, bool capturing) noexcept
+{
+    return allowChain && capturing;
+}
+
+// v17r58j: Lock-free bitmask helper for one-shot per-layer shape_reject diagnostics (1-based layerIdx).
+inline constexpr uint32_t ShapeRejectLayerBit(uint32_t layerIdx) noexcept
+{
+    return (layerIdx >= 1u && layerIdx <= 32u) ? (1u << (layerIdx - 1u)) : 0u;
+}
+
 
 enum class UNetVerifyOutcome : uint8_t
 {
