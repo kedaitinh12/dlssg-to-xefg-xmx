@@ -1849,7 +1849,8 @@ static bool InstallRecordingHooks(ID3D12GraphicsCommandList* list)
 }
 
 xefgd_result_t ExecuteDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* list,
-                           const xefgd_exec_params_t& params, float interpolationTime, bool& usedDot4, float flowTime)
+                           const xefgd_exec_params_t& params, float interpolationTime, bool& usedDot4, float flowTime,
+                           uint32_t frameIndex, uint32_t frameCount)
 {
     static const bool sFlowScaleDisabled = IsEnvOn(L"XEFG_DISABLE_FALLBACK_FLOW_SCALE");
     Recording recording{};
@@ -1872,7 +1873,7 @@ xefgd_result_t ExecuteDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* li
         gUNetChain.TickBeforeExecute(list);
     const bool dumpThis = recording.list &&
         gDispatchDump.BeginExecute(list, params.prev.backBuffer.size.x, params.prev.backBuffer.size.y,
-                                   XeFG::ContextModel(context));
+                                   XeFG::ContextModel(context), frameIndex, frameCount);
     struct Scope
     {
         Recording* previous;

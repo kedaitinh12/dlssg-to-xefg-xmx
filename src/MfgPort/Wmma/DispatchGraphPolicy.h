@@ -38,7 +38,43 @@ enum class ResourceAccess : uint8_t
 inline constexpr uint64_t kTimestampSentinel = 0xDEADBEEFDEADBEEFull;
 inline constexpr uint32_t kMaxDumpDispatches = 512u;
 inline constexpr uint32_t kDefaultDumpAt = 120u;
+inline constexpr uint32_t kMaxDumpCount = 8u;
 inline constexpr uint32_t kReadbackTimeoutFrames = 120u;
+
+// v17r58b: multi-frame consecutive dump trigger.
+// First capture starts strictly on frameIndex == 1 (pair start) once execCount >= dumpAt
+// (or immediately if frameIndex == 0 when caller doesn't supply a frame index).
+// Subsequent captures in the burst run on the next consecutive ExecuteDot4 calls.
+inline constexpr bool ShouldStartMultiDump(uint32_t execCount, uint32_t dumpAt,
+                                           uint32_t frameIndex, uint32_t capturedSoFar,
+                                           uint32_t dumpCount) noexcept
+{
+    if (dumpCount == 0u || capturedSoFar >= dumpCount)
+        return false;
+    if (capturedSoFar > 0u)
+        return true;
+    if (execCount < dumpAt)
+        return false;
+    return (frameIndex == 0u || frameIndex == 1u);
+}
+
+inline std::string FormatDumpFilename(uint32_t w, uint32_t h, int32_t model, const std::string& arch,
+                                      uint32_t frameIndex, uint32_t frameCount,
+                                      uint32_t captureSeq, uint32_t dumpCount)
+{
+    char fname[160]{};
+    if (dumpCount <= 1u && frameCount == 0u)
+    {
+        std::snprintf(fname, sizeof(fname), "dispatch_graph_%ux%u_m%d_%s.tsv",
+            w, h, model, arch.c_str());
+    }
+    else
+    {
+        std::snprintf(fname, sizeof(fname), "dispatch_graph_%ux%u_m%d_%s_f%u_i%u_s%u.tsv",
+            w, h, model, arch.c_str(), frameCount, frameIndex, captureSeq);
+    }
+    return fname;
+}
 
 inline constexpr const char* DispatchGroupName(DispatchGroup g) noexcept
 {
@@ -157,6 +193,8 @@ struct DispatchRecord
     uint64_t startTick{0};
     uint64_t endTick{0};
     double p90Us{-1.0}; // >= 0 when aggregated across multiple measured executes (e.g. XeFgGraphProbe)
+    uint32_t frameIndex{0};
+    uint32_t frameCount{0};
 };
 
 struct GroupTotals
@@ -309,7 +347,7 @@ inline std::string FormatDispatchGraphTsv(const std::vector<DispatchRecord>& rec
             static_cast<unsigned long long>(freqHz), records.size());
         out += fbuf;
     }
-    out += "idx\tname\tgroup\tmode\tgx\tgy\tgz\tbarriers_before\tticks\tus\tp90_us\troot_consts\tsrv\tuav\n";
+    out += "idx\tname\tgroup\tmode\tgx\tgy\tgz\tbarriers_before\tticks\tus\tp90_us\troot_consts\tsrv\tuav\tframe_index\tframe_count\n";
 
     for (const auto& r : records)
     {
@@ -335,6 +373,10 @@ inline std::string FormatDispatchGraphTsv(const std::vector<DispatchRecord>& rec
         out += srvStr.empty() ? "-" : srvStr;
         out += '\t';
         out += uavStr.empty() ? "-" : uavStr;
+        out += '\t';
+        out += std::to_string(r.frameIndex);
+        out += '\t';
+        out += std::to_string(r.frameCount);
         out += '\n';
     }
 

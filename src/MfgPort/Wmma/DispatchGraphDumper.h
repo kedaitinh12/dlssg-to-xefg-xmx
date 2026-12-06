@@ -94,11 +94,12 @@ public:
         dumpAt_ = ReadEnvU32(L"XEFG_DISPATCH_DUMP_AT", kDefaultDumpAt);
         if (dumpAt_ == 0u)
             dumpAt_ = 1u;
+        dumpCount_ = std::clamp(ReadEnvU32(L"XEFG_DISPATCH_DUMP_COUNT", 1u), 1u, kMaxDumpCount);
 
         InstallDeviceDescriptorHooks(device);
         enabled_.store(true, std::memory_order_release);
         if (logFn_)
-            logFn_("dispatch_dump", "\"state\":\"armed\",\"dump_at\":" + std::to_string(dumpAt_));
+            logFn_("dispatch_dump", "\"state\":\"armed\",\"dump_at\":" + std::to_string(dumpAt_) + ",\"dump_count\":" + std::to_string(dumpCount_));
     }
 
     void TagProviderPso(ID3D12PipelineState* pso, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc) noexcept
@@ -121,13 +122,14 @@ public:
         if (!IsEnabled())
             return;
         std::lock_guard lock(mutex_);
-        if (!readbackPending_)
+        if (!readbackPending_ && captures_.empty())
             execCount_ = 0u;
     }
 
     // Called at top of ExecuteDot4 (before XeFG::Execute).
     // Returns true if this ExecuteDot4 invocation should be captured.
-    bool BeginExecute(ID3D12GraphicsCommandList* list, uint32_t outW, uint32_t outH, int32_t model) noexcept
+    bool BeginExecute(ID3D12GraphicsCommandList* list, uint32_t outW, uint32_t outH, int32_t model,
+                      uint32_t frameIndex = 0u, uint32_t frameCount = 0u) noexcept
     {
         if (!IsEnabled() || !list)
             return false;
@@ -143,10 +145,10 @@ public:
         }
 
         ++execCount_;
-        if (execCount_ < dumpAt_)
+        if (!ShouldStartMultiDump(execCount_, dumpAt_, frameIndex, static_cast<uint32_t>(captures_.size()), dumpCount_))
             return false;
 
-        if (!PrepareTimestampResourcesUnlocked(list))
+        if (captures_.empty() && !PrepareTimestampResourcesUnlocked(list, dumpCount_))
         {
             done_.store(true, std::memory_order_release);
             enabled_.store(false, std::memory_order_release);
@@ -155,11 +157,16 @@ public:
             return false;
         }
 
-        captureW_ = outW;
-        captureH_ = outH;
-        captureModel_ = model;
-        records_.clear();
-        records_.reserve(128);
+        CaptureSlot slot{};
+        slot.execCall = execCount_;
+        slot.w = outW;
+        slot.h = outH;
+        slot.model = model;
+        slot.frameIndex = frameIndex;
+        slot.frameCount = frameCount;
+        slot.queryBase = static_cast<uint32_t>(captures_.size()) * kMaxDumpDispatches * 2u;
+        slot.records.reserve(128);
+        captures_.push_back(std::move(slot));
         barriersSinceLast_ = 0u;
         boundHeapGpuStart_ = 0u;
         boundHeapCpuStart_ = 0u;
@@ -211,12 +218,17 @@ public:
             return UINT32_MAX;
 
         std::lock_guard lock(mutex_);
-        const uint32_t idx = static_cast<uint32_t>(records_.size());
+        if (captures_.empty())
+            return UINT32_MAX;
+        auto& cur = captures_.back();
+        const uint32_t idx = static_cast<uint32_t>(cur.records.size());
         if (idx >= kMaxDumpDispatches)
             return UINT32_MAX;
 
         DispatchRecord rec{};
         rec.index = idx;
+        rec.frameIndex = cur.frameIndex;
+        rec.frameCount = cur.frameCount;
         rec.layer1Based = layer1Based;
         rec.group = ClassifyLayerGroup(layer1Based);
         rec.mode = mode;
@@ -266,10 +278,10 @@ public:
         AppendTableResourcesUnlocked(0u, param0TablePtr, p0Slots, rec.resources);
         AppendTableResourcesUnlocked(1u, param1TablePtr, p1Slots, rec.resources);
 
-        records_.push_back(std::move(rec));
+        cur.records.push_back(std::move(rec));
 
         if (queryHeap_)
-            list->EndQuery(queryHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, idx * 2u);
+            list->EndQuery(queryHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, cur.queryBase + idx * 2u);
         return idx;
     }
 
@@ -277,8 +289,9 @@ public:
     {
         if (!IsCapturing() || !list || idx == UINT32_MAX || idx >= kMaxDumpDispatches)
             return;
-        if (queryHeap_)
-            list->EndQuery(queryHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, idx * 2u + 1u);
+        std::lock_guard lock(mutex_);
+        if (!captures_.empty() && queryHeap_)
+            list->EndQuery(queryHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, captures_.back().queryBase + idx * 2u + 1u);
     }
 
     void EndExecute(ID3D12GraphicsCommandList* list) noexcept
@@ -288,16 +301,30 @@ public:
 
         std::lock_guard lock(mutex_);
         capturing_.store(false, std::memory_order_release);
-        const uint32_t count = static_cast<uint32_t>(records_.size());
-        if (count > 0u && list && queryHeap_ && readbackBuf_)
+        if (!captures_.empty())
         {
-            list->ResolveQueryData(queryHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0u, count * 2u, readbackBuf_.Get(), 0u);
+            const auto& cur = captures_.back();
+            const uint32_t count = static_cast<uint32_t>(cur.records.size());
+            if (count > 0u && list && queryHeap_ && readbackBuf_)
+            {
+                list->ResolveQueryData(queryHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP,
+                    cur.queryBase, count * 2u, readbackBuf_.Get(), uint64_t(cur.queryBase) * sizeof(uint64_t));
+            }
+        }
+        if (captures_.size() < dumpCount_)
+            return;
+
+        bool anyDispatches = false;
+        for (const auto& slot : captures_)
+            if (!slot.records.empty()) { anyDispatches = true; break; }
+        if (anyDispatches && queryHeap_ && readbackBuf_)
+        {
             readbackPending_ = true;
             readbackWaitFrames_ = 0u;
         }
         else
         {
-            WriteDumpFileUnlocked(/*timedOut=*/false);
+            WriteAllDumpFilesUnlocked(/*timedOut=*/false);
             FinishAndDisarmUnlocked();
         }
     }
@@ -528,14 +555,15 @@ private:
         }
     }
 
-    bool PrepareTimestampResourcesUnlocked(ID3D12GraphicsCommandList* list) noexcept
+    bool PrepareTimestampResourcesUnlocked(ID3D12GraphicsCommandList* list, uint32_t slotCount) noexcept
     {
-        if (!device_ || !list)
+        if (!device_ || !list || slotCount == 0u)
             return false;
 
+        const uint32_t totalQueries = slotCount * kMaxDumpDispatches * 2u;
         D3D12_QUERY_HEAP_DESC qhd{};
         qhd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
-        qhd.Count = kMaxDumpDispatches * 2u;
+        qhd.Count = totalQueries;
         if (FAILED(device_->CreateQueryHeap(&qhd, IID_PPV_ARGS(&queryHeap_))) || !queryHeap_)
             return false;
 
@@ -543,7 +571,7 @@ private:
         hp.Type = D3D12_HEAP_TYPE_READBACK;
         D3D12_RESOURCE_DESC rd{};
         rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        rd.Width = uint64_t(kMaxDumpDispatches) * 2u * sizeof(uint64_t);
+        rd.Width = uint64_t(totalQueries) * sizeof(uint64_t);
         rd.Height = 1u;
         rd.DepthOrArraySize = 1u;
         rd.MipLevels = 1u;
@@ -565,7 +593,7 @@ private:
             return false;
         }
         rbMapped_ = static_cast<uint64_t*>(ptr);
-        for (uint32_t i = 0; i < kMaxDumpDispatches * 2u; ++i)
+        for (uint32_t i = 0; i < totalQueries; ++i)
             rbMapped_[i] = kTimestampSentinel;
 
         // Query GPU timestamp frequency for the matching command list type (DIRECT vs COMPUTE).
@@ -578,17 +606,41 @@ private:
         return true;
     }
 
+    struct CaptureSlot
+    {
+        uint32_t execCall{0};
+        uint32_t w{0};
+        uint32_t h{0};
+        int32_t model{0};
+        uint32_t frameIndex{0};
+        uint32_t frameCount{0};
+        uint32_t queryBase{0};
+        std::vector<DispatchRecord> records;
+    };
+
     void PollReadbackUnlocked() noexcept
     {
-        const size_t nTicks = records_.size() * 2u;
-        if (rbMapped_ && nTicks > 0u && AreTimestampsReady(rbMapped_, nTicks))
+        bool allReady = (rbMapped_ != nullptr);
+        for (const auto& slot : captures_)
         {
-            for (size_t i = 0; i < records_.size(); ++i)
+            const size_t nTicks = slot.records.size() * 2u;
+            if (nTicks > 0u && (!rbMapped_ || !AreTimestampsReady(rbMapped_ + slot.queryBase, nTicks)))
             {
-                records_[i].startTick = rbMapped_[i * 2u];
-                records_[i].endTick = rbMapped_[i * 2u + 1u];
+                allReady = false;
+                break;
             }
-            WriteDumpFileUnlocked(/*timedOut=*/false);
+        }
+        if (allReady)
+        {
+            for (auto& slot : captures_)
+            {
+                for (size_t i = 0; i < slot.records.size(); ++i)
+                {
+                    slot.records[i].startTick = rbMapped_[slot.queryBase + i * 2u];
+                    slot.records[i].endTick = rbMapped_[slot.queryBase + i * 2u + 1u];
+                }
+            }
+            WriteAllDumpFilesUnlocked(/*timedOut=*/false);
             FinishAndDisarmUnlocked();
             return;
         }
@@ -596,45 +648,52 @@ private:
         ++readbackWaitFrames_;
         if (readbackWaitFrames_ > kReadbackTimeoutFrames)
         {
-            WriteDumpFileUnlocked(/*timedOut=*/true);
+            WriteAllDumpFilesUnlocked(/*timedOut=*/true);
             FinishAndDisarmUnlocked();
         }
     }
 
-    void WriteDumpFileUnlocked(bool timedOut) noexcept
+    void WriteAllDumpFilesUnlocked(bool timedOut) noexcept
     {
         try
         {
-            char fname[128]{};
-            std::snprintf(fname, sizeof(fname), "dispatch_graph_%ux%u_m%d_%s.tsv",
-                captureW_, captureH_, captureModel_, archTag_.c_str());
-            const auto fullPath = outputDir_.empty() ? std::filesystem::path(fname) : (outputDir_ / fname);
-
-            std::string header = "v17r51 dispatch_graph " + std::to_string(captureW_) + "x" +
-                std::to_string(captureH_) + " model=" + std::to_string(captureModel_) +
-                " arch=" + archTag_ + " exec_call=" + std::to_string(execCount_) +
-                (timedOut ? " readback=timeout" : " readback=ok");
-            const std::string tsv = FormatDispatchGraphTsv(records_, freqHz_, header);
-
-            std::ofstream out(fullPath, std::ios::binary | std::ios::trunc);
-            if (out.is_open())
+            for (uint32_t seq = 0u; seq < static_cast<uint32_t>(captures_.size()); ++seq)
             {
-                out.write(tsv.data(), static_cast<std::streamsize>(tsv.size()));
-                out.flush();
-                if (logFn_)
+                const auto& slot = captures_[seq];
+                const std::string fname = FormatDumpFilename(
+                    slot.w, slot.h, slot.model, archTag_, slot.frameIndex, slot.frameCount, seq, dumpCount_);
+                const auto fullPath = outputDir_.empty() ? std::filesystem::path(fname) : (outputDir_ / fname);
+
+                std::string header = "v17r58b dispatch_graph " + std::to_string(slot.w) + "x" +
+                    std::to_string(slot.h) + " model=" + std::to_string(slot.model) +
+                    " arch=" + archTag_ + " exec_call=" + std::to_string(slot.execCall) +
+                    " frame_index=" + std::to_string(slot.frameIndex) +
+                    " frame_count=" + std::to_string(slot.frameCount) +
+                    " seq=" + std::to_string(seq) + "/" + std::to_string(dumpCount_) +
+                    (timedOut ? " readback=timeout" : " readback=ok");
+                const std::string tsv = FormatDispatchGraphTsv(slot.records, freqHz_, header);
+
+                std::ofstream out(fullPath, std::ios::binary | std::ios::trunc);
+                if (out.is_open())
                 {
-                    const auto totals = ComputeGroupTotals(records_, freqHz_);
-                    char fbuf[256]{};
-                    std::snprintf(fbuf, sizeof(fbuf),
-                        "\"state\":\"written\",\"file\":\"%s\",\"dispatches\":%u,\"total_us\":%.1f,\"unet_us\":%.1f,\"flow_us\":%.1f,\"stock_us\":%.1f,\"freq_hz\":%llu",
-                        fname, totals.totalCount, totals.totalUs, totals.unetUs, totals.flowUs, totals.stockUs,
-                        static_cast<unsigned long long>(freqHz_));
-                    logFn_("dispatch_dump", fbuf);
+                    out.write(tsv.data(), static_cast<std::streamsize>(tsv.size()));
+                    out.flush();
+                    if (logFn_)
+                    {
+                        const auto totals = ComputeGroupTotals(slot.records, freqHz_);
+                        char fbuf[320]{};
+                        std::snprintf(fbuf, sizeof(fbuf),
+                            "\"state\":\"written\",\"file\":\"%s\",\"frame_index\":%u,\"frame_count\":%u,\"dispatches\":%u,\"total_us\":%.1f,\"unet_us\":%.1f,\"flow_us\":%.1f,\"stock_us\":%.1f,\"freq_hz\":%llu",
+                            fname.c_str(), slot.frameIndex, slot.frameCount, totals.totalCount,
+                            totals.totalUs, totals.unetUs, totals.flowUs, totals.stockUs,
+                            static_cast<unsigned long long>(freqHz_));
+                        logFn_("dispatch_dump", fbuf);
+                    }
                 }
-            }
-            else if (logFn_)
-            {
-                logFn_("dispatch_dump", std::string("\"state\":\"write_failed\",\"file\":\"") + fname + "\"");
+                else if (logFn_)
+                {
+                    logFn_("dispatch_dump", std::string("\"state\":\"write_failed\",\"file\":\"") + fname + "\"");
+                }
             }
         }
         catch (...)
@@ -654,7 +713,7 @@ private:
         else
             readbackBuf_.Reset();
         queryHeap_.Reset();
-        records_.clear();
+        captures_.clear();
         readbackPending_ = false;
         capturing_.store(false, std::memory_order_release);
         done_.store(true, std::memory_order_release);
@@ -670,10 +729,8 @@ private:
     RetireFn retireFn_{nullptr};
     UINT descInc_{0};
     uint32_t dumpAt_{kDefaultDumpAt};
+    uint32_t dumpCount_{1};
     uint32_t execCount_{0};
-    uint32_t captureW_{0};
-    uint32_t captureH_{0};
-    int32_t captureModel_{0};
     uint32_t barriersSinceLast_{0};
     uint64_t boundHeapGpuStart_{0};
     uint64_t boundHeapCpuStart_{0};
@@ -684,7 +741,7 @@ private:
     ComPtr<ID3D12QueryHeap> queryHeap_;
     ComPtr<ID3D12Resource> readbackBuf_;
     uint64_t* rbMapped_{nullptr};
-    std::vector<DispatchRecord> records_;
+    std::vector<CaptureSlot> captures_;
     std::atomic<bool> enabled_{false};
     std::atomic<bool> capturing_{false};
     std::atomic<bool> done_{false};

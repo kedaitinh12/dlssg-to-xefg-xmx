@@ -3287,7 +3287,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	const auto result = [&]() {
 		Log::ScopedDredEvent dredExecEvent(execCmdList, tryDot4 ? L"dlssg-to-xefg: execute-dot4" : L"dlssg-to-xefg: execute");
 		if (tryDot4)
-			return xefg_wmma::ExecuteDot4(context->handle, execCmdList, params, interpolationTime, usedDot4, model16FlowTime);
+			return xefg_wmma::ExecuteDot4(context->handle, execCmdList, params, interpolationTime, usedDot4, model16FlowTime, frameIndex, frameCount);
 		if (fallbackFlowTime > 0.0f)
 			return xefg_wmma::ExecuteFallbackFlowScale(context->handle, execCmdList, params, interpolationTime, fallbackFlowTime);
 		return XeFG::Execute(context->handle, execCmdList, params, interpolationTime);

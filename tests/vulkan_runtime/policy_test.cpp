@@ -2823,6 +2823,21 @@ int main()
 		CHECK(tsv.find("# PRODUCER_CONSUMER_EDGES") != std::string::npos);
 		CHECK(tsv.find("0x1000	flow_mid	640	360	10	yes	0	1") != std::string::npos);
 
+		CHECK(tsv.find("\tframe_index\tframe_count\n") != std::string::npos);
+
+		// v17r58b: multi-frame consecutive dump trigger (starts strictly on frameIndex==1) & filename formatting
+		CHECK(!ShouldStartMultiDump(120u, 121u, 1u, 0u, 3u));
+		CHECK(!ShouldStartMultiDump(121u, 121u, 2u, 0u, 3u));
+		CHECK(!ShouldStartMultiDump(122u, 121u, 3u, 0u, 3u));
+		CHECK(ShouldStartMultiDump(123u, 121u, 1u, 0u, 3u));
+		CHECK(ShouldStartMultiDump(124u, 121u, 2u, 1u, 3u));
+		CHECK(ShouldStartMultiDump(125u, 121u, 3u, 2u, 3u));
+		CHECK(!ShouldStartMultiDump(126u, 121u, 1u, 3u, 3u));
+		CHECK(ShouldStartMultiDump(121u, 121u, 0u, 0u, 1u));
+		CHECK(FormatDumpFilename(2560u, 1440u, 16, "rdna3", 0u, 0u, 0u, 1u) == "dispatch_graph_2560x1440_m16_rdna3.tsv");
+		CHECK(FormatDumpFilename(2560u, 1440u, 16, "rdna3", 1u, 3u, 0u, 3u) == "dispatch_graph_2560x1440_m16_rdna3_f3_i1_s0.tsv");
+		CHECK(FormatDumpFilename(2560u, 1440u, 16, "rdna3", 2u, 3u, 1u, 3u) == "dispatch_graph_2560x1440_m16_rdna3_f3_i2_s1.tsv");
+
 		// v17r54: ComputePercentileUs (p50 median + p90)
 		CHECK(ComputePercentileUs({}, 0.5) == 0.0);
 		CHECK(ComputePercentileUs({ 42.0 }, 0.9) == 42.0);
