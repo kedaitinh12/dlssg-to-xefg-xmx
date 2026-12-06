@@ -1541,7 +1541,8 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 				                                                         : "RDNA 2 (gfx10.3)";
 				if (st.arch == xefg_wmma::Arch::Rdna2)
 				{
-					Log::Info("AMD RDNA 2 D3D12 dot4 route ready: {} ({}, device 0x{:04X}, {} shaders, mode: {})",
+					Plugin::wmmaSupport = Plugin::WmmaSupport::Supported;
+					Log::Info("WMMA route ready (RDNA 2 D3D12 DP4a / dot4, cooperative matrix cores: NO): {} ({}, device 0x{:04X}, {} shaders, mode: {})",
 						st.gpuName.empty() ? "AMD RDNA 2" : st.gpuName, archName, st.deviceId, st.overrideLayers,
 						xefg_wmma::Dot4SplitActive() ? "dot4_split (safety lock)" : (xefg_wmma::Dot4Wave64Active() ? "dot4add_i8packed (Wave64)" : "dot4add_i8packed (Wave32)"));
 				}
@@ -1549,13 +1550,14 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 				{
 					Plugin::wmmaSupport = Plugin::WmmaSupport::Supported;
 					const auto backend = static_cast<VulkanPolicy::D3D12NativeWmmaBackend>(st.nativeWmmaBackend);
-					Log::Info("AMD D3D12 native WMMA route ready: {} ({}, device 0x{:04X}, {} shaders, backend: {}, zero Vulkan bridge)",
+					Log::Info("WMMA route ready (D3D12 native primary, cooperative matrix cores: YES): {} ({}, device 0x{:04X}, {} shaders, backend: {}, zero Vulkan bridge)",
 						st.gpuName.empty() ? "AMD GPU" : st.gpuName, archName, st.deviceId, st.overrideLayers,
 						VulkanPolicy::D3D12NativeWmmaBackendName(backend));
 				}
 				else if (st.preferD3D12Dot4)
 				{
-					Log::Info("AMD RDNA 3 iGPU D3D12 dot4 route ready: {} ({}, device 0x{:04X}, {} shaders, mode: {}; set XEFG_RDNA3_IGPU_VK_WMMA=1 to use Vulkan WMMA bridge)",
+					Plugin::wmmaSupport = Plugin::WmmaSupport::Supported;
+					Log::Info("WMMA route ready (RDNA 3 iGPU D3D12 DP4a / dot4, cooperative matrix cores: NO): {} ({}, device 0x{:04X}, {} shaders, mode: {}; set XEFG_RDNA3_IGPU_VK_WMMA=1 to use Vulkan WMMA bridge)",
 						st.gpuName.empty() ? "AMD RDNA 3 iGPU" : st.gpuName, archName, st.deviceId, st.overrideLayers,
 						xefg_wmma::Dot4SplitActive() ? "dot4_split (safety lock)" : (xefg_wmma::Dot4Wave64Active() ? "dot4add_i8packed (Wave64)" : "dot4add_i8packed (Wave32)"));
 				}
@@ -1578,7 +1580,7 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 					{
 						Plugin::wmmaSupport = Plugin::WmmaSupport::Supported;
 						const auto vkSt = D3D12VulkanWmma::Snapshot();
-						Log::Info("WMMA hardware bridge active: D3D12 -> Vulkan VK_KHR_cooperative_matrix ({}x{}x{} s8->s32, {} hardware WMMA shaders)",
+						Log::Info("WMMA route ready (Vulkan bridge fallback, cooperative matrix cores: YES): D3D12 -> Vulkan VK_KHR_cooperative_matrix ({}x{}x{} s8->s32, {} hardware WMMA shaders)",
 							vkSt.tileM, vkSt.tileN, vkSt.tileK, vkSt.coopLayers);
 					}
 					else
@@ -1662,10 +1664,30 @@ static std::atomic<bool> gAbForceBaselineDot4{ false };
 
 static bool UseWmma(int32_t model)
 {
-	if (model != MfgKernels::MfgModel || !xefg_wmma::Supported() || xefg_wmma::IsRdna2() || xefg_wmma::PrefersD3D12Dot4())
+	if (model != MfgKernels::MfgModel || !xefg_wmma::Supported())
 		return false;
 
 	return EffectiveD3D12Path(Plugin::xmxSupport.load(std::memory_order_relaxed) == Plugin::XmxSupport::Supported) == Plugin::Path::Wmma;
+}
+
+static VulkanPolicy::WmmaD3D12Backend ActiveWmmaBackend(int32_t model, bool bridgeAvailable)
+{
+	return VulkanPolicy::ResolveWmmaD3D12Backend(
+		UseWmma(model),
+		xefg_wmma::NativeWmmaActive(),
+		xefg_wmma::UsesD3D12Dot4Override(),
+		bridgeAvailable);
+}
+
+static bool UseWmmaBridge(int32_t model, bool bridgeAvailable)
+{
+	return ActiveWmmaBackend(model, bridgeAvailable) == VulkanPolicy::WmmaD3D12Backend::VulkanBridge;
+}
+
+static bool UseWmmaD3D12Override(int32_t model)
+{
+	const auto backend = ActiveWmmaBackend(model, D3D12VulkanWmma::Active() || D3D12VulkanWmma::WantsSharedTextures());
+	return backend == VulkanPolicy::WmmaD3D12Backend::NativeWmma || backend == VulkanPolicy::WmmaD3D12Backend::Dot4;
 }
 
 static Plugin::Network CurrentNetwork(int32_t model)
@@ -1703,7 +1725,7 @@ bool FrameGenerator::CreateContext()
 	}
 
 	xefg_cuda::SetEnabled(UseCuda(settings.model));
-	xefg_wmma::SetEnabled(UseWmma(settings.model) || (settings.model == MfgKernels::MfgModel && xefg_wmma::UsesD3D12Dot4Override()));
+	xefg_wmma::SetEnabled(UseWmma(settings.model));
 
 	// Process wide, they also affect other XeFG contexts. Must happen before the context picks its model.
 	// For Intel native XMX, keep libxess_fg.dll's native model selection (modelOverrideSet = 0) and default
@@ -1833,7 +1855,7 @@ bool FrameGenerator::CreateContext()
 	vramDrift.Reset();
 	cadenceTracker.RestartSequence();
 	lastDownstreamWaitNs = 0;
-	newContext->sharedTexturesMode = UseWmma(settings.model) && D3D12VulkanWmma::WantsSharedTextures();
+	newContext->sharedTexturesMode = UseWmmaBridge(settings.model, D3D12VulkanWmma::WantsSharedTextures());
 	// Transfer global bridge/cache ownership ONLY AFTER XeFG::CreateContext() and XeFG::Init() succeeded,
 	// serialized against any deferred ~Context() so an old destructor can never reset the new live bridge.
 	std::shared_ptr<Context> retiredOld;
@@ -1845,7 +1867,7 @@ bool FrameGenerator::CreateContext()
 			retiredOld = std::move(context);
 		}
 		context = std::move(newContext);
-		if (UseWmma(settings.model) && D3D12VulkanWmma::Active())
+		if (UseWmmaBridge(settings.model, D3D12VulkanWmma::Active()))
 		{
 			const D3D12VulkanWmma::ContextSettings vkSettings{
 				settings.width, settings.height, settings.format, settings.initFlags, settings.uiMode, settings.model
@@ -2097,7 +2119,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	hudInputs.hasSeparateUiPlane = false;
 	hudInputs.gpuComputeAvailable = hudComputeReady;
 	hudInputs.toneMapMatchAvailable = hudComputeReady && HudTierPass::IsToneMapMatchSupported(backbufferFormat);
-	hudInputs.preferNativeForWmma = UseWmma(wanted.model) && (D3D12VulkanWmma::Active() || D3D12VulkanWmma::NeedsRecovery());
+	hudInputs.preferNativeForWmma = UseWmmaBridge(wanted.model, D3D12VulkanWmma::Active() || D3D12VulkanWmma::NeedsRecovery());
 	hudDecision = hudTierState.Evaluate(hudInputs);
 
 	if (!hasLoggedHudTier || hudDecision.activeTier != loggedHudTier)
@@ -2144,7 +2166,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	// recreate the context so ResetContext() drains the Vulkan queue and DeferredDestroy retires shared textures
 	// after ActiveGpuSignals() complete, avoiding vkd3d_queue hangs/page faults from in-place shared texture swaps.
 	wanted.useWmmaBridge = VulkanPolicy::ShouldUseWmmaBridgeForSettings(
-		UseWmma(wanted.model), D3D12VulkanWmma::WantsSharedTextures());
+		UseWmmaBridge(wanted.model, D3D12VulkanWmma::WantsSharedTextures()), D3D12VulkanWmma::WantsSharedTextures());
 
 	// XMX Port and CUDA share model 16 on native D3D12 without a context change; WMMA toggles wanted.useWmmaBridge above.
 	// Log the switch, and say whether it took effect below
@@ -2342,7 +2364,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		return;
 
 	xefg_cuda::SetEnabled(UseCuda(settings.model));
-	xefg_wmma::SetEnabled(UseWmma(settings.model) || (settings.model == MfgKernels::MfgModel && xefg_wmma::UsesD3D12Dot4Override()));
+	xefg_wmma::SetEnabled(UseWmma(settings.model));
 	const bool debugLines = Plugin::options.debugLines.load(std::memory_order_relaxed);
 	static std::atomic<int> sLastDebugLines{ -1 };
 	if (sLastDebugLines.exchange(debugLines ? 1 : 0, std::memory_order_relaxed) != (debugLines ? 1 : 0))
@@ -2363,14 +2385,26 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 
 		if (route.state != xefg_wmma::State::Active)
 		{
-			Log::Warn("WMMA path selected, but the WMMA INT8 route is unavailable ({}; GPU: {}, vendor 0x{:04X}, device 0x{:04X}, source: {}, DXGI spoofed: {}), the XMX DP4a INT8 port runs instead",
+			Log::Warn("WMMA path selected, but the WMMA INT8 route is unavailable ({}; GPU: {}, vendor 0x{:04X}, device 0x{:04X}, source: {}, DXGI spoofed: {}), stock D3D12 DXIL runs instead",
 				route.reason.empty() ? std::string("not installed") : route.reason,
 				route.gpuName.empty() ? std::string("unknown") : route.gpuName,
 				route.vendorId, route.deviceId,
 				route.probeSource.empty() ? std::string("none") : route.probeSource,
 				route.dxgiSpoofed ? "true" : "false");
 		}
-
+		else
+		{
+			const auto backend = ActiveWmmaBackend(settings.model, D3D12VulkanWmma::Active() || D3D12VulkanWmma::WantsSharedTextures());
+			const bool coopMat = VulkanPolicy::WmmaBackendUsesCoopMatrix(backend);
+			const char* backendLabel =
+				(backend == VulkanPolicy::WmmaD3D12Backend::NativeWmma) ? "D3D12 native primary"
+				: (backend == VulkanPolicy::WmmaD3D12Backend::VulkanBridge) ? "Vulkan bridge fallback"
+				: (backend == VulkanPolicy::WmmaD3D12Backend::Dot4) ? "D3D12 DP4a / dot4"
+				: "stock D3D12 DXIL fallback";
+			Log::Info("WMMA path active on {} (0x{:04X}): backend={}, cooperative matrix cores: {}",
+				route.gpuName.empty() ? std::string("unknown") : route.gpuName,
+				route.deviceId, backendLabel, coopMat ? "YES" : "NO");
+		}
 	}
 	else if (pathChanged && !UseWmma(settings.model))
 	{
@@ -2390,26 +2424,9 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 					route.gpuName.empty() ? std::string("unknown") : route.gpuName, route.deviceId,
 					settings.model, MfgKernels::MfgModel);
 			}
-			else if (xefg_wmma::UsesD3D12Dot4Override())
-			{
-				// The D3D12 layer override also runs under 'XMX Port' (same model 16): plain dot4 on RDNA 2 / RDNA 3
-				// iGPU, native wave matrices where they are active (PrefersD3D12Dot4 is true for those too).
-				const bool native = xefg_wmma::NativeWmmaActive();
-				const char* label = xefg_wmma::IsRdna2() ? "RDNA 2" : xefg_wmma::IsRdna3Igpu() ? "RDNA 3 iGPU"
-					: xefg_wmma::IsRdna4() ? "RDNA 4" : xefg_wmma::IsRdna3() ? "RDNA 3" : "AMD";
-				const char* mode = native
-					? VulkanPolicy::D3D12NativeWmmaBackendName(
-						static_cast<VulkanPolicy::D3D12NativeWmmaBackend>(xefg_wmma::NativeWmmaBackend()))
-					: xefg_wmma::Dot4SplitActive() ? "dot4_split"
-					: (xefg_wmma::Dot4Wave64Active() ? "dot4add_i8packed (Wave64)" : "dot4add_i8packed (Wave32)");
-				Log::Info("{} D3D12 {} route active under '{}' on {} (0x{:04X}, {} shaders, mode: {})",
-					label, native ? "native WMMA" : "dot4", Plugin::PathName(path),
-					route.gpuName.empty() ? std::string("unknown") : route.gpuName,
-					route.deviceId, route.overrideLayers, mode);
-			}
 			else
 			{
-				Log::Info("WMMA available on AMD GPU {} (0x{:04X}) but not active because Network path is '{}' (switch to WMMA to enable)",
+				Log::Info("WMMA available on AMD GPU {} (0x{:04X}) but not active because Network path is '{}' (running stock D3D12 DXIL; switch to WMMA to enable)",
 					route.gpuName.empty() ? std::string("unknown") : route.gpuName, route.deviceId, Plugin::PathName(path));
 			}
 		}
@@ -2425,7 +2442,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		currentExecRouteReason = "";
 	}
 
-	const bool wantShared = UseWmma(settings.model) && D3D12VulkanWmma::WantsSharedTextures();
+	const bool wantShared = UseWmmaBridge(settings.model, D3D12VulkanWmma::WantsSharedTextures());
 	const bool wmmaReadyRefresh = wantShared && context->wmmaFallbackTouchedShared && D3D12VulkanWmma::ContextReady();
 	if (context->sharedTexturesMode != wantShared || wmmaReadyRefresh)
 	{
@@ -2813,7 +2830,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 
 	// Fractional FlipMeter TargetFps timestamps (DLSSG.InterpolationTime) evaluate one custom-t frame per call
 	// through the patched XeFG::Execute step rather than the fixed-step multi-frame Vulkan batch path.
-	if (!customInterpTime && frameIndex == 1 && UseWmma(settings.model) && !D3D12VulkanWmma::Active())
+	if (!customInterpTime && frameIndex == 1 && UseWmmaBridge(settings.model, D3D12VulkanWmma::NeedsRecovery()) && !D3D12VulkanWmma::Active())
 	{
 		const D3D12VulkanWmma::ContextSettings vkSettings{
 			settings.width, settings.height, settings.format, settings.initFlags, settings.uiMode, settings.model
@@ -2828,7 +2845,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	// WMMA bridge runs Vulkan + output copy AFTER the game's cmdList executes, which would overwrite any
 	// post-HUD composite or split-screen pass recorded on cmdList; use native DX12 when either is active.
 	const bool useVulkanWmma = !customInterpTime && !needsPostHudComposite && !needsSplitCompare &&
-		UseWmma(settings.model) && D3D12VulkanWmma::Active();
+		UseWmmaBridge(settings.model, D3D12VulkanWmma::Active());
 
 	// Multi-frame batch reuse (D3D12->Vulkan WMMA bridge only): when ScheduleBatch already generated 1..frameCount
 	// at frameIndex == 1 to keep a single D3D12<->Vulkan fence bounce, subsequent calls copy the pre-generated output.
@@ -3014,10 +3031,16 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		currentExecRouteReason = "cuda";
 		xefg_cuda::Adopt(execCmdList);
 	}
+	else if (UseWmmaD3D12Override(settings.model))
+	{
+		// Unified WMMA D3D12 route: native hardware WMMA (RDNA 3/4 primary, CoopMat: YES) or DP4a/dot4 (RDNA 2 / iGPU, CoopMat: NO).
+		currentExecRoute = ActiveExecRoute::D3D12Dot4;
+		currentExecRouteReason = xefg_wmma::NativeWmmaActive() ? "d3d12_native_wmma" : "d3d12_dot4";
+	}
 	else if (UseWmma(settings.model))
 	{
-		// Fallback to stock D3D12 DXIL when Vulkan hardware WMMA cannot run this frame
-		// (avoids slower software cs_6_6 shared-tile DP4a overrides).
+		// Fallback to stock D3D12 DXIL when Vulkan bridge fallback cannot run this frame
+		// (e.g. post-HUD composite, split-compare, or custom fractional interpolation time).
 		currentExecRoute = ActiveExecRoute::D3D12WmmaFallback;
 		currentExecRouteReason = needsSplitCompare ? "hud_split_compare"
 			: (needsPostHudComposite ? "hud_post_composite"
@@ -3099,7 +3122,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	}
 
 	bool usedDot4 = false;
-	const bool tryDot4 = currentExecRoute == ActiveExecRoute::D3D12Dxil &&
+	const bool tryDot4 = currentExecRoute == ActiveExecRoute::D3D12Dot4 &&
 		settings.model == MfgKernels::MfgModel && xefg_wmma::UsesD3D12Dot4Override() &&
 		!gAbForceBaselineDot4.load(std::memory_order_relaxed);
 	const float fallbackFlowTime = (!tryDot4 && currentExecRoute == ActiveExecRoute::D3D12Dxil &&
@@ -3603,7 +3626,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 				}
 				else
 				{
-					if (xefg_wmma::UsesD3D12Dot4Override() && !UseWmma(settings.model))
+					if (UseWmmaD3D12Override(settings.model))
 					{
 						// Instant frame-boundary A/B between D3D12 Wave64 dot4 / Native WMMA and stock DXIL
 						gAbForceBaselineDot4.store(abBaselineActive, std::memory_order_relaxed);
@@ -3765,8 +3788,23 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 			routeReported = true;
 			const auto vkWmma = D3D12VulkanWmma::Snapshot();
 
-			if (currentExecRoute == ActiveExecRoute::VulkanWmma)
-				Log::Info("WMMA hardware route: {} Vulkan VK_KHR_cooperative_matrix ({}x{}x{}) batches executed ({} hardware WMMA shaders, {} fallbacks, paceWait {:.2f} ms, slotWait {:.2f} ms, skipPace={})",
+			if (currentExecRoute == ActiveExecRoute::D3D12Dot4)
+			{
+				if (xefg_wmma::NativeWmmaActive())
+				{
+					const auto backend = static_cast<VulkanPolicy::D3D12NativeWmmaBackend>(xefg_wmma::NativeWmmaBackend());
+					Log::Info("WMMA route (D3D12 native primary, cooperative matrix cores: YES): backend={}, unet_chain={}",
+						VulkanPolicy::D3D12NativeWmmaBackendName(backend),
+						xefg_wmma::UNetChainActive() ? "active" : "off");
+				}
+				else
+				{
+					Log::Info("WMMA route (D3D12 DP4a / dot4, cooperative matrix cores: NO): mode={}",
+						currentExecRouteReason);
+				}
+			}
+			else if (currentExecRoute == ActiveExecRoute::VulkanWmma)
+				Log::Info("WMMA route (Vulkan bridge fallback, cooperative matrix cores: YES): {} Vulkan VK_KHR_cooperative_matrix ({}x{}x{}) batches executed ({} hardware WMMA shaders, {} fallbacks, paceWait {:.2f} ms, slotWait {:.2f} ms, skipPace={})",
 					vkWmma.batches, vkWmma.tileM, vkWmma.tileN, vkWmma.tileK, vkWmma.coopLayers, vkWmma.fallbacks,
 					vkWmma.avgCpuWaitMs, vkWmma.avgSlotWaitMs, vkWmma.lastSkipCpuPaceWait ? "true" : "false");
 			else

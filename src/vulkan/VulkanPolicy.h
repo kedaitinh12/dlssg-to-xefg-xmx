@@ -2792,6 +2792,51 @@ namespace VulkanPolicy
 		return useWmma && bridgeWantsSharedTextures;
 	}
 
+	// v17r52: unified WMMA model backend routing on D3D12:
+	//   - RDNA 3 & RDNA 4 primary: D3D12 native WMMA (amd_driver_ext / sm610_linalg) — Cooperative Matrix cores: YES
+	//   - RDNA 3 & RDNA 4 fallback: D3D12->Vulkan WMMA bridge (only when D3D12 native is unavailable/disabled/degraded) — Cooperative Matrix cores: YES
+	//   - RDNA 2 & RDNA 3 iGPU (no Vulkan bridge): D3D12 DP4a / dot4 — Cooperative Matrix cores: NO
+	//   - XMX Port (useWmmaModel == false): stock D3D12 DXIL model 16 (no WMMA / dot4 override)
+	enum class WmmaD3D12Backend : uint8_t
+	{
+		None = 0,
+		NativeWmma,
+		VulkanBridge,
+		Dot4,
+	};
+
+	constexpr WmmaD3D12Backend ResolveWmmaD3D12Backend(
+		bool useWmmaModel,
+		bool nativeWmmaActive,
+		bool d3d12Dot4Override,
+		bool bridgeAvailable) noexcept
+	{
+		if (!useWmmaModel)
+			return WmmaD3D12Backend::None;
+		if (nativeWmmaActive)
+			return WmmaD3D12Backend::NativeWmma;
+		if (bridgeAvailable)
+			return WmmaD3D12Backend::VulkanBridge;
+		if (d3d12Dot4Override)
+			return WmmaD3D12Backend::Dot4;
+		return WmmaD3D12Backend::None;
+	}
+
+	constexpr bool WmmaBackendUsesCoopMatrix(WmmaD3D12Backend backend) noexcept
+	{
+		return backend == WmmaD3D12Backend::NativeWmma || backend == WmmaD3D12Backend::VulkanBridge;
+	}
+
+	constexpr bool ShouldUseWmmaVulkanBridge(
+		bool useWmmaModel,
+		bool nativeWmmaActive,
+		bool d3d12Dot4Override,
+		bool bridgeAvailable) noexcept
+	{
+		return ResolveWmmaD3D12Backend(useWmmaModel, nativeWmmaActive, d3d12Dot4Override, bridgeAvailable) ==
+		       WmmaD3D12Backend::VulkanBridge;
+	}
+
 	// Intel native XMX (models 15/17) runs cleanly up to maxInterpolatedFrames = 5 (6x) once
 	// COMPUTE-queue calls are routed through IntelDirectBridge (verified on Arc A770 + AC Odyssey).
 	// Default to defaultMaxFrames (5 = 6x) while still allowing 1..5 via XEFG_INTEL_NATIVE_MAX_FRAMES.
@@ -3164,9 +3209,9 @@ namespace VulkanPolicy
 		       (supportFlags & (kLinearAlgebraOpEmulatedInputs | kLinearAlgebraOpEmulatedOutputs)) == 0u;
 	}
 
-	// v17r37: resolves whether native D3D12 WMMA is enabled for an AMD architecture and the UI tri-state:
-	//   uiMode < 0 : Auto (INI key absent) -> RDNA 4 ON, RDNA 3 opt-in OFF until verified on RX 7000
-	//   uiMode == 0: UI unchecked (D3D12NativeWmma=false) -> Vulkan bridge
+	// v17r52: resolves whether native D3D12 WMMA is enabled for an AMD architecture and the UI tri-state:
+	//   uiMode < 0 : Auto (INI key absent) -> RDNA 3 & RDNA 4 ON (primary under WMMA), Vulkan bridge fallback if unavailable
+	//   uiMode == 0: UI unchecked (D3D12NativeWmma=false) -> Vulkan bridge fallback
 	//   uiMode > 0 : UI checked (D3D12NativeWmma=true)
 	// Env vars take precedence: XEFG_D3D12_NATIVE_WMMA=0 (or _RDNA3=0 on RDNA 3) wins over everything,
 	// then XEFG_D3D12_NATIVE_WMMA=1 / _LINALG=1 / _AMD_EXT=1 force it on.
@@ -3186,7 +3231,7 @@ namespace VulkanPolicy
 			return false;
 		if (uiMode > 0)
 			return true;
-		return arch == AmdArch::Rdna4;
+		return arch == AmdArch::Rdna4 || arch == AmdArch::Rdna3;
 	}
 
 	constexpr D3D12NativeWmmaCandidates OrderD3D12NativeWmmaBackends(
@@ -3208,12 +3253,11 @@ namespace VulkanPolicy
 		if (arch != AmdArch::Rdna3 && arch != AmdArch::Rdna4)
 			return out;
 
-		// v17r37: RDNA 4 is ON by default (AmdDriverExt -> Sm610LinAlg; in NTE on RX 9070 XT AmdDriverExt
-		// matched the Vulkan bridge and beat SM 6.10 LinAlg by ~0.76 ms/frame), guarded by the 256/256
-		// self-test and 17-PSO pre-create with Vulkan bridge fallback. The caller turns it off via envOff
-		// (ResolveD3D12NativeWmmaEnabled). RDNA 3 (amd_ext_rdna3) stays opt-in until verified on RX 7000.
-		if (arch == AmdArch::Rdna3 && !nativeOptIn && !forceLinAlg && !preferAmdExt)
-			return out;
+		// v17r52: Both RDNA 4 (AmdDriverExt -> Sm610LinAlg) and RDNA 3 (AmdDriverExt via amd_ext_rdna3)
+		// are ON by default as the primary WMMA backend, guarded by the 256/256 self-test and 17-PSO
+		// pre-create with Vulkan bridge fallback. The caller turns it off via envOff (ResolveD3D12NativeWmmaEnabled).
+		(void)preferAmdExt;
+		(void)nativeOptIn;
 
 		// AMD Adrenalin 26.20.12.04 exposes SM 6.10 (GroupWaveIndex / VariableGroupShared) on RX 7000 (RDNA 3)
 		// WITHOUT LinAlg Matrix; require RDNA 4 (unless forceLinAlg) AND verified native non-emulated SINT8 MMA.

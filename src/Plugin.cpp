@@ -1,6 +1,7 @@
 #include "Plugin.h"
 #include "PluginDiagnostics.h"
 #include "MfgKernels.h"
+#include "D3D12VulkanWmma.h"
 #include "MfgPort/Wmma/wmma_route.h"
 #include "MfgPort/Wmma/MfgUNetChainPolicy.h"
 #include "HudTierPolicy.h"
@@ -303,21 +304,33 @@ namespace
 
 		if (active && !current.failed)
 		{
-			// Under 'XMX Port' the D3D12 layer override still runs: dot4, or native wave matrices where active
-			const bool d3d12UnderPort = (current.network == Plugin::Network::XmxPort) && xefg_wmma::UsesD3D12Dot4Override();
 			std::string pathSuffix;
-			if (d3d12UnderPort)
+			if (current.network == Plugin::Network::Wmma)
 			{
-				if (!xefg_wmma::NativeWmmaActive())
-					pathSuffix = " (D3D12 dot4)";
-				else if (xefg_wmma::UNetChainActive())
-					pathSuffix = " (D3D12 amd_ext + U-Net chain)";
-				else if (xefg_wmma::UNetChainState() == static_cast<uint8_t>(xefg_unet_chain::ChainInstallState::Compiling) &&
-				         xefg_wmma::UNetChainKernelsTotal() > 1u)
-					pathSuffix = std::format(" (D3D12 native WMMA, U-Net chain compiling {}/{})",
-						xefg_wmma::UNetChainKernelsDone(), xefg_wmma::UNetChainKernelsTotal());
-				else
-					pathSuffix = " (D3D12 native WMMA)";
+				const auto backend = VulkanPolicy::ResolveWmmaD3D12Backend(
+					true,
+					xefg_wmma::NativeWmmaActive(),
+					xefg_wmma::UsesD3D12Dot4Override(),
+					D3D12VulkanWmma::Active());
+				if (backend == VulkanPolicy::WmmaD3D12Backend::NativeWmma)
+				{
+					if (xefg_wmma::UNetChainActive())
+						pathSuffix = " (D3D12 native + U-Net chain, CoopMat)";
+					else if (xefg_wmma::UNetChainState() == static_cast<uint8_t>(xefg_unet_chain::ChainInstallState::Compiling) &&
+					         xefg_wmma::UNetChainKernelsTotal() > 1u)
+						pathSuffix = std::format(" (D3D12 native, CoopMat, chain compiling {}/{})",
+							xefg_wmma::UNetChainKernelsDone(), xefg_wmma::UNetChainKernelsTotal());
+					else
+						pathSuffix = " (D3D12 native, CoopMat)";
+				}
+				else if (backend == VulkanPolicy::WmmaD3D12Backend::VulkanBridge)
+				{
+					pathSuffix = " (Vulkan bridge fallback, CoopMat)";
+				}
+				else if (backend == VulkanPolicy::WmmaD3D12Backend::Dot4)
+				{
+					pathSuffix = " (D3D12 DP4a/dot4, no CoopMat)";
+				}
 			}
 			line += std::format(" \xC2\xB7 Path: {}{}", NetworkName(current.network), pathSuffix);
 		}
@@ -693,7 +706,7 @@ namespace
 		// - PC-restart settings: remind to restart Windows
 		const bool bridgeRestartNeeded = initialVkWmmaCaptured &&
 			(Plugin::options.d3d12VulkanWmmaBridge.load(std::memory_order_relaxed) != initialVkWmmaBridge);
-		const bool defaultNativeForGpu = xefg_wmma::IsRdna4();
+		const bool defaultNativeForGpu = xefg_wmma::IsRdna4() || xefg_wmma::IsRdna3();
 		const int32_t curNativeMode = Plugin::options.d3d12NativeWmmaMode.load(std::memory_order_relaxed);
 		const bool curNativeEff = (curNativeMode < 0) ? defaultNativeForGpu : (curNativeMode > 0);
 		const bool initNativeEff = (initialD3D12NativeWmmaMode < 0) ? defaultNativeForGpu : (initialD3D12NativeWmmaMode > 0);
@@ -777,11 +790,26 @@ namespace
 			}
 		}
 		HelpMarker("Picks which AI engine on your graphics card creates extra frames.\n"
-				   "- WMMA: Fastest on newer AMD RX 7000 / 9000 cards.\n"
+				   "- WMMA: Recommended on AMD. RDNA 3 & 4 use D3D12 Native WMMA (Cooperative Matrix cores: YES)\n"
+				   "  with the Vulkan bridge as fallback; RDNA 2 uses D3D12 DP4a / dot4 (Cooperative Matrix cores: NO).\n"
 				   "- CUDA: Fastest on NVIDIA RTX cards.\n"
 				   "- XMX (native): Best on Intel Arc cards.\n"
 				   "- Fallback (DP4a): Safest backup if a game freezes or crashes (no need to delete folders).\n"
-				   "- XMX Port: Compatible backup (on AMD it still uses the D3D12 dot4 or native WMMA layer shaders).");
+				   "- XMX Port: Stock D3D12 DXIL ported model (original shaders, no WMMA or dot4 override).");
+		if (!wmmaDisabled && isD3D12)
+		{
+			const auto wmmaBackend = VulkanPolicy::ResolveWmmaD3D12Backend(
+				true,
+				xefg_wmma::NativeWmmaActive(),
+				xefg_wmma::UsesD3D12Dot4Override(),
+				D3D12VulkanWmma::Active());
+			if (wmmaBackend == VulkanPolicy::WmmaD3D12Backend::NativeWmma)
+				api->Text("WMMA backend: D3D12 native primary (Cooperative Matrix cores: YES)");
+			else if (wmmaBackend == VulkanPolicy::WmmaD3D12Backend::VulkanBridge)
+				api->Text("WMMA backend: Vulkan bridge fallback (Cooperative Matrix cores: YES)");
+			else if (wmmaBackend == VulkanPolicy::WmmaD3D12Backend::Dot4)
+				api->Text("WMMA backend: D3D12 DP4a / dot4 (Cooperative Matrix cores: NO)");
+		}
 
 		bool hudlessUi = Plugin::options.hudlessUi;
 
@@ -942,25 +970,24 @@ namespace
 			bool d3d12NativeWmma = curNativeEff;
 			{
 				ScopedDisable dis(isVulkan);
-				if (api->Checkbox("D3D12 Native WMMA (RDNA 4 Default, RDNA 3 Test)", &d3d12NativeWmma))
+				if (api->Checkbox("D3D12 Native WMMA (RDNA 3 & 4 Default)", &d3d12NativeWmma))
 				{
 					Plugin::options.d3d12NativeWmmaMode.store(d3d12NativeWmma ? 1 : 0, std::memory_order_relaxed);
 					api->SetBool(self, "D3D12NativeWmma", d3d12NativeWmma);
 					NotifySettingChanged(NoticeKind::RestartGame, "D3D12 Native WMMA");
 				}
 			}
-			HelpMarker("Runs hardware WMMA directly on D3D12, bypassing the Vulkan bridge.\n"
-					   "RDNA 4: ON by default. AMD Driver Ext (wmma\\amd_ext), then SM 6.10 LinAlg Wave64 (wmma\\linalg,\n"
-					   "needs Agility SDK 1.621), then the Vulkan bridge if neither passes its checks.\n"
-					   "RDNA 3: opt-in (wmma\\amd_ext_rdna3) until verified on RX 7000.\n"
-					   "Turn OFF, 'Save Settings' and restart the game to force the Vulkan WMMA bridge.");
+			HelpMarker("Primary WMMA backend on AMD RDNA 3 & RDNA 4 (ON by default, runs directly on D3D12).\n"
+					   "RDNA 4: AMD Driver Ext (wmma\\amd_ext) -> SM 6.10 LinAlg (wmma\\linalg) -> Vulkan bridge fallback.\n"
+					   "RDNA 3: AMD Driver Ext (wmma\\amd_ext_rdna3) -> Vulkan bridge fallback.\n"
+					   "Turn OFF, 'Save Settings' and restart the game to force the Vulkan WMMA bridge fallback.");
 			if (nativeWmmaRestartNeeded)
 			{
 				api->SameLine();
 				Yellow("(Save Settings & restart game)");
 			}
-			// Only when native WMMA would actually run: AMD RDNA 4, or discrete RDNA 3 (iGPUs stay on dot4).
-			const bool nativeArch = xefg_wmma::IsRdna4() || (xefg_wmma::IsRdna3() && !xefg_wmma::IsRdna3Igpu());
+			// Only when native WMMA would actually run: AMD RDNA 3 & RDNA 4.
+			const bool nativeArch = xefg_wmma::IsRdna4() || xefg_wmma::IsRdna3();
 			if (!isVulkan && curNativeEff && nativeArch)
 			{
 				const auto& uiDiag = GetUiDiagnostics();

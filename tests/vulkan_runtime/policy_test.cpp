@@ -2117,7 +2117,7 @@ int main()
 			const uint64_t huge[2] = { 1u, 2000000000u };                                       // 2000 s -> implausible
 			CHECK(VulkanPolicy::SumNativeExecBenchSlotMs(huge, 1u, 1u, 0u, 1000000u) < 0.0f);
 		}
-		// v17r37: Auto (-1) = RDNA 4 ON, RDNA 3 OFF; UI 0/1 explicit; env off beats everything, env on / _LINALG / _AMD_EXT force on
+		// v17r52: Auto (-1) = RDNA 3 & RDNA 4 ON (primary under WMMA); UI 0/1 explicit; env off beats everything, env on / _LINALG / _AMD_EXT force on
 		CHECK(VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna4, -1, false, false, false, false));
 		CHECK(!VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna4, 0, false, false, false, false));
 		CHECK(VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna4, 1, false, false, false, false));
@@ -2126,9 +2126,11 @@ int main()
 		CHECK(VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna4, 0, true, false, false, false));
 		CHECK(VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna4, 0, false, false, true, false));
 		CHECK(VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna4, 0, false, false, false, true));
-		CHECK(!VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna3, -1, false, false, false, false));
+		CHECK(VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna3, -1, false, false, false, false));
+		CHECK(!VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna3, 0, false, false, false, false));
 		CHECK(VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna3, 1, false, false, false, false));
 		CHECK(VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna3, -1, true, false, false, false));
+		CHECK(!VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna3, 1, false, true, false, false));
 		CHECK(!VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna2, -1, false, false, false, false));
 		CHECK(!VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Unknown, -1, false, false, false, false));
 		// RDNA 4 candidates no longer need the opt-in flag (the caller gates via envOff): AmdDriverExt -> Sm610LinAlg
@@ -2203,13 +2205,39 @@ int main()
 			CHECK(rep.entries[0].outW == 160u && rep.entries[0].outH == 90u && rep.entries[0].outSlices == 8u);
 			CHECK(rep.entries[0].gridX == 10u && rep.entries[0].gridY == 12u && rep.entries[0].gridZ == 7u);
 		}
-		// RDNA 3 stays opt-in (v17r37): no candidate by default; opted in it tries AmdDriverExt (RDNA 3 layout), never LinAlg unless forced
+		// v17r52: RDNA 3 is ON by default (AmdDriverExt via amd_ext_rdna3), never LinAlg unless forced; envOff disables it
 		{
 			const auto c0 = VulkanPolicy::OrderD3D12NativeWmmaBackends(A::Rdna3, true, true, 0x6Au, true, true, false, false, true, false);
-			CHECK(c0.count == 0u);
+			CHECK(c0.count == 1u);
+			CHECK(c0.order[0] == NB::AmdDriverExt);
+			const auto cOff = VulkanPolicy::OrderD3D12NativeWmmaBackends(A::Rdna3, true, true, 0x6Au, true, true, true, false, true, false);
+			CHECK(cOff.count == 0u);
 			const auto c = VulkanPolicy::OrderD3D12NativeWmmaBackends(A::Rdna3, true, true, 0x6Au, true, true, false, false, true, false, true);
 			CHECK(c.count == 1u);
 			CHECK(c.order[0] == NB::AmdDriverExt);
+		}
+		// v17r52: unified WMMA backend resolution (D3D12 native primary -> Vulkan bridge fallback; RDNA 2 dot4 under WMMA; XMX Port stock DXIL)
+		{
+			using WB = VulkanPolicy::WmmaD3D12Backend;
+			// XMX Port (useWmmaModel = false) never activates WMMA native, Vulkan bridge, or dot4
+			CHECK(VulkanPolicy::ResolveWmmaD3D12Backend(false, true, true, true) == WB::None);
+			CHECK(!VulkanPolicy::WmmaBackendUsesCoopMatrix(WB::None));
+			CHECK(!VulkanPolicy::ShouldUseWmmaVulkanBridge(false, false, false, true));
+			// RDNA 3 & 4 primary: D3D12 Native WMMA wins even if bridgeAvailable is true (CoopMat = YES, bridge = false)
+			CHECK(VulkanPolicy::ResolveWmmaD3D12Backend(true, true, true, true) == WB::NativeWmma);
+			CHECK(VulkanPolicy::ResolveWmmaD3D12Backend(true, true, true, false) == WB::NativeWmma);
+			CHECK(VulkanPolicy::WmmaBackendUsesCoopMatrix(WB::NativeWmma));
+			CHECK(!VulkanPolicy::ShouldUseWmmaVulkanBridge(true, true, true, true));
+			// RDNA 3 & 4 fallback: when D3D12 Native WMMA is unavailable/degraded, Vulkan bridge activates (CoopMat = YES, bridge = true)
+			CHECK(VulkanPolicy::ResolveWmmaD3D12Backend(true, false, false, true) == WB::VulkanBridge);
+			CHECK(VulkanPolicy::WmmaBackendUsesCoopMatrix(WB::VulkanBridge));
+			CHECK(VulkanPolicy::ShouldUseWmmaVulkanBridge(true, false, false, true));
+			// RDNA 2 & RDNA 3 iGPU under WMMA: D3D12 DP4a / dot4 (CoopMat = NO, bridge = false)
+			CHECK(VulkanPolicy::ResolveWmmaD3D12Backend(true, false, true, false) == WB::Dot4);
+			CHECK(!VulkanPolicy::WmmaBackendUsesCoopMatrix(WB::Dot4));
+			CHECK(!VulkanPolicy::ShouldUseWmmaVulkanBridge(true, false, true, false));
+			// Nothing available -> None
+			CHECK(VulkanPolicy::ResolveWmmaD3D12Backend(true, false, false, false) == WB::None);
 		}
 		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna3, true, false, 0x6Au, true, true, false, false) == NB::None);
 		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna3, true, true, 0x6Au, true, true, false, true) == NB::Sm610LinAlg);
