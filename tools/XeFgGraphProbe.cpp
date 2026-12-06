@@ -908,8 +908,8 @@ int main(int argc, char** argv)
 	}
 	else
 	{
-		xefgLoaded = XeFG::Load();
-		if (!xefgLoaded)
+		// XeFG::Load (XeFGLoader.cpp) searches the game/OptiScaler layout and is not linked here:
+		// the probe takes libxess_fg.dll from next to the exe (or --xefg-dll).
 		{
 			const auto localDll = ThisModulePath().parent_path() / L"libxess_fg.dll";
 			if (std::filesystem::exists(localDll))
