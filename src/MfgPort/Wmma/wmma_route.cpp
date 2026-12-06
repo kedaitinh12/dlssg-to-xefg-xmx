@@ -125,6 +125,8 @@ struct Recording
     ComPtr<ID3D12PipelineState> dot4Replacement;
     uint8_t layer{};
     bool dispatched{};
+    bool sawDispatch{};
+    const char* rejectedLayerReason{};
     // v17r56b: pair-latched A/B route & pass-timing callbacks (captured at ExecuteDot4 entry)
     bool abOverrideActive{false};
     uint8_t abRoute{2};
@@ -454,6 +456,8 @@ void STDMETHODCALLTYPE HookSetDescriptorHeaps(ID3D12GraphicsCommandList* list, U
 void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z)
 {
     auto* recording = gRecording;
+    if (recording && recording->list == list)
+        recording->sawDispatch = true;
     const bool dumpCap = recording && recording->list == list && gDispatchDump.IsCapturing();
     // v17r57c: unified pass timing helper covering every GPU dispatch branch without double-timing.
     struct ScopedAbPass
@@ -618,6 +622,7 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
             gLaunches.fetch_add(1, std::memory_order_relaxed);
             return;
         }
+        recording->rejectedLayerReason = targetPso ? "dispatch_shape_rejected" : "replacement_pso_missing";
         recording->unetCap.Reset();
         gFallbacks.fetch_add(1, std::memory_order_relaxed);
     }
@@ -1740,16 +1745,55 @@ void OnCreateFallbackFlowPipelineState(ID3D12Device* device, const D3D12_COMPUTE
     }
 }
 
-static bool InstallRecordingHooks(ID3D12GraphicsCommandList* list)
+enum class HookStatus { Ready, NullList, NullTable, DifferentTable, NonModuleTable, NullSlot,
+    ForeignMethod, PinFailed, ProtectFailed, Collision, Disabled, Count };
+
+struct HookResult
+{
+    HookStatus status;
+    void** table{};
+    void** installed{};
+    int slot{-1};
+    HMODULE methodOwner{};
+};
+
+static constexpr const char* HookReason(HookStatus status)
+{
+    switch (status)
+    {
+    case HookStatus::Ready: return "ready";
+    case HookStatus::NullList: return "null_list";
+    case HookStatus::NullTable: return "null_table";
+    case HookStatus::DifferentTable: return "table_mismatch";
+    case HookStatus::NonModuleTable: return "table_not_module_backed";
+    case HookStatus::NullSlot: return "null_slot";
+    case HookStatus::ForeignMethod: return "method_owner_mismatch";
+    case HookStatus::PinFailed: return "module_pin_failed";
+    case HookStatus::ProtectFailed: return "table_protect_failed";
+    case HookStatus::Collision: return "install_collision";
+    case HookStatus::Disabled: return "disabled_after_collision";
+    default: return "unknown";
+    }
+}
+
+static HookResult InstallRecordingHooks(ID3D12GraphicsCommandList* list)
 {
     if (!list)
-        return false;
+        return {HookStatus::NullList};
     void** table = *reinterpret_cast<void***>(list);
+    if (!table)
+        return {HookStatus::NullTable};
+    static void* disabledTable{};
+    const auto existing = [table](void** installed) -> HookResult {
+        if (installed == &disabledTable)
+            return {HookStatus::Disabled, table};
+        return {installed == table ? HookStatus::Ready : HookStatus::DifferentTable, table, installed};
+    };
     if (const auto installed = gListTable.load(std::memory_order_acquire))
-        return installed == table;
+        return existing(installed);
     std::lock_guard lock(gInstallMutex);
     if (const auto installed = gListTable.load(std::memory_order_acquire))
-        return installed == table;
+        return existing(installed);
 
     // ID3D12GraphicsCommandList slots: Reset(10), ClearState(11), Dispatch(14), SetPipelineState(25),
     // ExecuteBundle(27), SetComputeRootSignature(29), SetComputeRootDescriptorTable(31),
@@ -1758,36 +1802,34 @@ static bool InstallRecordingHooks(ID3D12GraphicsCommandList* list)
     constexpr size_t reset = 10, clear = 11, dispatch = 14, bind = 25, bundle = 27,
         setRootSig = 29, setRootTable = 31, setConstant = 33, setConstants = 35,
         setRootCbv = 37, setRootSrv = 39, setRootUav = 41;
-    if (!table || !table[reset] || !table[clear] || !table[dispatch] || !table[bind] || !table[bundle] ||
-        !table[setRootSig] || !table[setRootTable] || !table[setConstant] || !table[setConstants] ||
-        !table[setRootCbv] || !table[setRootSrv] || !table[setRootUav])
-        return false;
     // Other objects can share this table after Execute returns. Only patch a module-backed
     // table and keep the implementation and forwarding hooks mapped for those callers.
     constexpr DWORD fromAddress = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS;
     HMODULE owner{};
     if (!GetModuleHandleExW(fromAddress | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                             reinterpret_cast<LPCWSTR>(table), &owner))
-        return false;
+        return {HookStatus::NonModuleTable, table};
     const size_t slots[] = {reset, clear, dispatch, bind, bundle, setRootSig, setRootTable,
         setConstant, setConstants, setRootCbv, setRootSrv, setRootUav};
     void* originals[std::size(slots)]{};
     for (size_t i = 0; i < std::size(slots); ++i)
     {
         originals[i] = table[slots[i]];
+        if (!originals[i])
+            return {HookStatus::NullSlot, table, nullptr, static_cast<int>(slots[i])};
         HMODULE methodOwner{};
         if (!GetModuleHandleExW(fromAddress | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                 reinterpret_cast<LPCWSTR>(originals[i]), &methodOwner) || methodOwner != owner)
-            return false; // An overlay owns the forwarding chain. Leave it intact.
+            return {HookStatus::ForeignMethod, table, nullptr, static_cast<int>(slots[i]), methodOwner};
     }
     HMODULE keep{};
     if (!GetModuleHandleExW(fromAddress | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(table), &keep) ||
         !GetModuleHandleExW(fromAddress | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(&HookDispatch), &keep))
-        return false;
+        return {HookStatus::PinFailed, table};
     const size_t bytes = (setRootUav + 1) * sizeof(void*);
     DWORD oldProtect{};
     if (!VirtualProtect(table, bytes, PAGE_READWRITE, &oldProtect))
-        return false;
+        return {HookStatus::ProtectFailed, table};
     gOriginal = {reinterpret_cast<ResetFn>(originals[0]), reinterpret_cast<BindFn>(originals[1]),
         reinterpret_cast<DispatchFn>(originals[2]), reinterpret_cast<BindFn>(originals[3]),
         reinterpret_cast<BundleFn>(originals[4]), reinterpret_cast<SetRootSigFn>(originals[5]),
@@ -1800,11 +1842,13 @@ static bool InstallRecordingHooks(ID3D12GraphicsCommandList* list)
         reinterpret_cast<void*>(&HookSetComputeRoot32BitConstant), reinterpret_cast<void*>(&HookSetComputeRoot32BitConstants),
         reinterpret_cast<void*>(&HookSetComputeRootConstantBufferView), reinterpret_cast<void*>(&HookSetComputeRootShaderResourceView),
         reinterpret_cast<void*>(&HookSetComputeRootUnorderedAccessView)};
+    int collisionSlot = -1;
     bool complete = true;
     for (size_t i = 0; i < hooks.size(); ++i)
     {
         if (InterlockedCompareExchangePointer(&table[slots[i]], hooks[i], originals[i]) != originals[i])
         {
+            collisionSlot = static_cast<int>(slots[i]);
             complete = false;
             break;
         }
@@ -1843,18 +1887,44 @@ static bool InstallRecordingHooks(ID3D12GraphicsCommandList* list)
             }
         }
     }
-    static void* disabledTable{};
     gListTable.store(complete ? table : &disabledTable, std::memory_order_release);
-    return complete;
+    return {complete ? HookStatus::Ready : HookStatus::Collision, table, nullptr, collisionSlot};
+}
+
+static HookResult CheckRecordingHooks(ID3D12GraphicsCommandList* list)
+{
+    const auto result = InstallRecordingHooks(list);
+    if (result.status == HookStatus::Ready)
+        return result;
+    static std::array<std::atomic<bool>, static_cast<size_t>(HookStatus::Count)> logged{};
+    auto& seen = logged[static_cast<size_t>(result.status)];
+    if (seen.load(std::memory_order_relaxed) || seen.exchange(true, std::memory_order_relaxed))
+        return result;
+    char path[MAX_PATH]{};
+    const DWORD length = result.methodOwner ? GetModuleFileNameA(result.methodOwner, path, MAX_PATH) : 0;
+    const char* module = "unknown";
+    if (length && length < MAX_PATH)
+    {
+        const auto slash = std::strrchr(path, '\\');
+        module = slash ? slash + 1 : path;
+    }
+    char details[640]{};
+    std::snprintf(details, sizeof(details), "reason=%s list_type=%d table=%p installed_table=%p slot=%d method_owner=%s",
+                  HookReason(result.status), result.table ? static_cast<int>(list->GetType()) : -1,
+                  static_cast<void*>(result.table), static_cast<void*>(result.installed), result.slot, module);
+    if (const auto fn = gLog.load(std::memory_order_relaxed))
+        fn("wmma_recording_hooks", details);
+    return result;
 }
 
 xefgd_result_t ExecuteDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* list,
-                           const xefgd_exec_params_t& params, float interpolationTime, bool& usedDot4, float flowTime,
+                           const xefgd_exec_params_t& params, float interpolationTime, bool& usedDot4, const char*& skipReason, float flowTime,
                            uint32_t frameIndex, uint32_t frameCount)
 {
     static const bool sFlowScaleDisabled = IsEnvOn(L"XEFG_DISABLE_FALLBACK_FLOW_SCALE");
     Recording recording{};
-    recording.list = InstallRecordingHooks(list) ? list : nullptr;
+    const auto hooks = CheckRecordingHooks(list);
+    recording.list = hooks.status == HookStatus::Ready ? list : nullptr;
     recording.context = context;
     recording.flowScaleOnly = false;
     if (!sFlowScaleDisabled && flowTime > 0.0f && flowTime < 1.0f &&
@@ -1884,6 +1954,21 @@ xefgd_result_t ExecuteDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* li
     if (dumpThis)
         gDispatchDump.EndExecute(list);
     usedDot4 = recording.dispatched;
+    if (!usedDot4)
+    {
+        if (!recording.list)
+            skipReason = HookReason(hooks.status);
+        else if (result != XEFGD_RESULT_SUCCESS)
+            skipReason = "xefg_execute_not_success";
+        else if (!recording.sawDispatch)
+            skipReason = "no_dispatch_on_recording_list";
+        else if (recording.rejectedLayerReason)
+            skipReason = recording.rejectedLayerReason;
+        else if (gNativeDegraded.load(std::memory_order_acquire))
+            skipReason = "native_degraded";
+        else
+            skipReason = "no_tagged_layer_dispatch";
+    }
     return result;
 }
 
@@ -1900,7 +1985,8 @@ xefgd_result_t ExecuteFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCo
     Recording recording{};
     recording.flowTime = flowTime;
     recording.flowScaleOnly = true;
-    recording.list = InstallRecordingHooks(list) ? list : nullptr;
+    const auto hooks = CheckRecordingHooks(list);
+    recording.list = hooks.status == HookStatus::Ready ? list : nullptr;
     struct Scope
     {
         Recording* previous;

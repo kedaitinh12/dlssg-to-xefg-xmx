@@ -3127,6 +3127,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	}
 
 	bool usedDot4 = false;
+	const char* dot4SkipReason = "d3d12_override_skipped";
 	const bool tryDot4 = currentExecRoute == ActiveExecRoute::D3D12Dot4 &&
 		settings.model == MfgKernels::MfgModel && xefg_wmma::UsesD3D12Dot4Override() &&
 		!gAbForceBaselineDot4.load(std::memory_order_relaxed);
@@ -3287,7 +3288,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	const auto result = [&]() {
 		Log::ScopedDredEvent dredExecEvent(execCmdList, tryDot4 ? L"dlssg-to-xefg: execute-dot4" : L"dlssg-to-xefg: execute");
 		if (tryDot4)
-			return xefg_wmma::ExecuteDot4(context->handle, execCmdList, params, interpolationTime, usedDot4, model16FlowTime, frameIndex, frameCount);
+			return xefg_wmma::ExecuteDot4(context->handle, execCmdList, params, interpolationTime, usedDot4, dot4SkipReason, model16FlowTime, frameIndex, frameCount);
 		if (fallbackFlowTime > 0.0f)
 			return xefg_wmma::ExecuteFallbackFlowScale(context->handle, execCmdList, params, interpolationTime, fallbackFlowTime);
 		return XeFG::Execute(context->handle, execCmdList, params, interpolationTime);
@@ -3324,7 +3325,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	else if (tryDot4)
 	{
 		currentExecRoute = ActiveExecRoute::D3D12WmmaFallback;
-		currentExecRouteReason = "d3d12_override_skipped";
+		currentExecRouteReason = dot4SkipReason;
 	}
 
 	if (result == XEFGD_RESULT_SUCCESS)
