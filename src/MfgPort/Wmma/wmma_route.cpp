@@ -2,6 +2,7 @@
 #include "d3d12_native_wmma.h"
 #include "MfgUNetChainRuntime.h"
 #include "DispatchGraphDumper.h"
+#include "VariantSelectionPolicy.h"
 #include "../../ShutdownAdmission.h"
 #include "../../Util.h"
 #include "../../vulkan/VulkanPolicy.h"
@@ -50,6 +51,7 @@ std::atomic<bool> gNativeWmmaActive{false};
 std::atomic<uint8_t> gNativeWmmaBackend{0};
 std::atomic<uint8_t> gAmdExtLayout{0};
 std::atomic<bool> gUseD3D12Dot4{false};
+std::atomic<uint8_t> gActiveResClass{static_cast<uint8_t>(xefg_wmma_variant::ResClass::Le1440p)};
 std::atomic<bool> gDot4Split{false};
 std::atomic<bool> gDot4Wave64{false};
 std::atomic<uint32_t> gOverrideLayers{0};
@@ -1167,6 +1169,12 @@ void Disable(const char* reason) noexcept
     gState.store(State::Disabled, std::memory_order_release);
 }
 
+void SetActiveResolution(uint32_t width, uint32_t height) noexcept
+{
+    const auto rc = xefg_wmma_variant::ClassifyResolution(width, height);
+    gActiveResClass.store(static_cast<uint8_t>(rc), std::memory_order_release);
+}
+
 void SetEnabled(bool enabled) noexcept
 {
     if (gState.load(std::memory_order_acquire) == State::Active && gActive.load(std::memory_order_relaxed) == enabled)
@@ -1369,6 +1377,16 @@ void OnCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPE
         const uint8_t layerIdx = xefg_cuda::LayerForSha256(sha256_util::LowerHex(digest));
         if (!layerIdx || layerIdx > std::size(xefg_cuda::kLayers))
             return;
+        const auto curArch = gArch.load(std::memory_order_acquire);
+        const auto policyArch =
+            curArch == Arch::Rdna4 ? VulkanPolicy::AmdArch::Rdna4
+          : curArch == Arch::Rdna3 ? VulkanPolicy::AmdArch::Rdna3
+          : curArch == Arch::Rdna2 ? VulkanPolicy::AmdArch::Rdna2
+                                   : VulkanPolicy::AmdArch::Unknown;
+        const auto resClass = static_cast<xefg_wmma_variant::ResClass>(gActiveResClass.load(std::memory_order_acquire));
+        const auto selectedVariant = xefg_wmma_variant::SelectVariant(
+            policyArch, xefg_cuda::kLayers[layerIdx - 1].info.program, resClass);
+        (void)selectedVariant; // Production table is empty in v17r54 (Default); populated from layer_bench_<arch>.tsv in v17r55+.
         const auto& blob = gOverrideBlobs[layerIdx - 1];
         if (blob.empty())
             return;

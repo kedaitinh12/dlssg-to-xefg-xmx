@@ -383,7 +383,8 @@ public:
                 return false;
             }
 
-            optInProbeOnly_ = (isRdna3 && envMode == UNetChainEnvMode::Default);
+            // v17r54: RDNA 3 builds the full chain by default (XEFG_NATIVE_CHAIN=0 turns it off above).
+            optInProbeOnly_ = false;
             if (!optInProbeOnly_)
             {
                 if (!LoadManifest(backendDir / L"unet_chain.tsv"))

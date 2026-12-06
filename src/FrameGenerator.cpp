@@ -1725,6 +1725,7 @@ bool FrameGenerator::CreateContext()
 	}
 
 	xefg_cuda::SetEnabled(UseCuda(settings.model));
+	xefg_wmma::SetActiveResolution(settings.width, settings.height);
 	xefg_wmma::SetEnabled(UseWmma(settings.model));
 
 	// Process wide, they also affect other XeFG contexts. Must happen before the context picks its model.
@@ -2446,10 +2447,13 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	const bool wmmaReadyRefresh = wantShared && context->wmmaFallbackTouchedShared && D3D12VulkanWmma::ContextReady();
 	if (context->sharedTexturesMode != wantShared || wmmaReadyRefresh)
 	{
+		// v17r54: ON by default (verified 6/6 clean switches on Hell is Us); set XEFG_WMMA_KEEP_PREREFRESH=0 to disable.
 		static const bool sWmmaKeepPreRefresh = []() noexcept {
 			wchar_t buf[16]{};
 			const DWORD len = GetEnvironmentVariableW(L"XEFG_WMMA_KEEP_PREREFRESH", buf, static_cast<DWORD>(std::size(buf)));
-			return len > 0 && len < std::size(buf) && VulkanPolicy::IsOnWord(std::wstring_view(buf, len));
+			if (len == 0 || len >= std::size(buf))
+				return true;
+			return !VulkanPolicy::IsOffWord(std::wstring_view(buf, len));
 		}();
 		const bool keepPreRefresh = wmmaReadyRefresh && sWmmaKeepPreRefresh;
 		Log::Info("Releasing input copies and outputs (shared {} -> {}, refresh {}, keep_prerefresh {}), next textures from #{}",
@@ -2486,7 +2490,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		if (wmmaReadyRefresh)
 		{
 			if (keepPreRefresh)
-				Log::Info("WMMA Vulkan bridge ready: refreshed shared textures (XEFG_WMMA_KEEP_PREREFRESH=1: pinned {} pre-refresh textures until context teardown)",
+				Log::Info("WMMA Vulkan bridge ready: refreshed shared textures (pinned {} pre-refresh textures until context teardown)",
 					context->pinnedPreRefresh.size());
 			else
 				Log::Info("WMMA Vulkan bridge ready: refreshed shared textures cleanly after D3D12 init fallback");
@@ -2969,23 +2973,6 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			context->batchGeneratedThrough = frameCount;
 			context->directOutput = true;
 			return InterpolateResult::Interpolated;
-		}
-		static const bool sWmmaNoFallbackExec = []() noexcept {
-			wchar_t buf[16]{};
-			const DWORD len = GetEnvironmentVariableW(L"XEFG_WMMA_NO_FALLBACK_EXEC", buf, static_cast<DWORD>(std::size(buf)));
-			return len > 0 && len < std::size(buf) && VulkanPolicy::IsOnWord(std::wstring_view(buf, len));
-		}();
-		if (sWmmaNoFallbackExec)
-		{
-			static std::once_flag loggedNoFallback;
-			std::call_once(loggedNoFallback, [] {
-				Log::Info("WMMA diagnostic (XEFG_WMMA_NO_FALLBACK_EXEC=1): skipping D3D12 XeFG::Execute while bridge is not ready (showing real frame)");
-			});
-			// Still refresh (and free) this first texture set once the bridge is ready, exactly as in default mode:
-			// the only difference under test is that XeFG's D3D12 context never saw it. Otherwise this mode would
-			// also keep the set alive and could not be told apart from XEFG_WMMA_KEEP_PREREFRESH.
-			context->wmmaFallbackTouchedShared = true;
-			return InterpolateResult::Skipped;
 		}
 		context->wmmaFallbackTouchedShared = true;
 	}

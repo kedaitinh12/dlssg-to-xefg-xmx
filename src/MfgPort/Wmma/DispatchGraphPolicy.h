@@ -113,6 +113,22 @@ inline bool AreTimestampsReady(const uint64_t* ticks, size_t count) noexcept
     return true;
 }
 
+inline double ComputePercentileUs(std::vector<double> samples, double q) noexcept
+{
+    if (samples.empty())
+        return 0.0;
+    std::sort(samples.begin(), samples.end());
+    if (q <= 0.0)
+        return samples.front();
+    if (q >= 1.0)
+        return samples.back();
+    const double pos = q * static_cast<double>(samples.size() - 1u);
+    const size_t lo = static_cast<size_t>(pos);
+    const size_t hi = std::min(lo + 1u, samples.size() - 1u);
+    const double frac = pos - static_cast<double>(lo);
+    return samples[lo] + (samples[hi] - samples[lo]) * frac;
+}
+
 struct ResourceSlotRecord
 {
     uint8_t tableParam{0};
@@ -140,6 +156,7 @@ struct DispatchRecord
     std::vector<ResourceSlotRecord> resources;
     uint64_t startTick{0};
     uint64_t endTick{0};
+    double p90Us{-1.0}; // >= 0 when aggregated across multiple measured executes (e.g. XeFgGraphProbe)
 };
 
 struct GroupTotals
@@ -292,12 +309,13 @@ inline std::string FormatDispatchGraphTsv(const std::vector<DispatchRecord>& rec
             static_cast<unsigned long long>(freqHz), records.size());
         out += fbuf;
     }
-    out += "idx\tname\tgroup\tmode\tgx\tgy\tgz\tbarriers_before\tticks\tus\troot_consts\tsrv\tuav\n";
+    out += "idx\tname\tgroup\tmode\tgx\tgy\tgz\tbarriers_before\tticks\tus\tp90_us\troot_consts\tsrv\tuav\n";
 
     for (const auto& r : records)
     {
         const uint64_t ticks = (r.endTick >= r.startTick) ? (r.endTick - r.startTick) : 0ull;
         const double us = TicksToMicros(r.startTick, r.endTick, freqHz);
+        const double p90 = (r.p90Us >= 0.0) ? r.p90Us : us;
         std::string srvStr, uavStr;
         for (const auto& s : r.resources)
         {
@@ -307,10 +325,10 @@ inline std::string FormatDispatchGraphTsv(const std::vector<DispatchRecord>& rec
             dst += FormatResourceSlot(s);
         }
         char row[256]{};
-        std::snprintf(row, sizeof(row), "%u\t%s\t%s\t%s\t%u\t%u\t%u\t%u\t%llu\t%.3f\t",
+        std::snprintf(row, sizeof(row), "%u\t%s\t%s\t%s\t%u\t%u\t%u\t%u\t%llu\t%.3f\t%.3f\t",
             r.index, r.name.c_str(), DispatchGroupName(r.group), DispatchModeName(r.mode),
             r.gx, r.gy, r.gz, r.barriersBefore,
-            static_cast<unsigned long long>(ticks), us);
+            static_cast<unsigned long long>(ticks), us, p90);
         out += row;
         out += r.rootConsts.empty() ? "-" : JoinU32(r.rootConsts, ",");
         out += '\t';

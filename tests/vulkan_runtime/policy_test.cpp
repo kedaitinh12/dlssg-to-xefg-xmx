@@ -14,6 +14,7 @@
 #include "DredAttribution.h"
 #include "MfgPort/Wmma/MfgUNetChainPolicy.h"
 #include "MfgPort/Wmma/DispatchGraphPolicy.h"
+#include "MfgPort/Wmma/VariantSelectionPolicy.h"
 #include "RealVendorPolicy.h"
 #include <cmath>
 #include <cstdio>
@@ -2560,8 +2561,8 @@ int main()
 		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna4, true, UNetArch::Rdna4, -1, UNetChainEnvMode::ForceOn, true));    // failed self-test blocked
 		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna4, true, UNetArch::Rdna4, 256, UNetChainEnvMode::Default, false));  // missing shaders blocked
 
-		// RDNA 3: disabled by default (opt-in), enabled with XEFG_NATIVE_CHAIN=1, disabled on ForceOff
-		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna3, true, UNetArch::Rdna3, 256, UNetChainEnvMode::Default, true));
+		// v17r54: RDNA 3 enabled by default (RX 7800 XT verified EXACT + 1.03-1.23x), disabled on ForceOff (XEFG_NATIVE_CHAIN=0)
+		CHECK(ShouldEnableUNetChain(UNetArch::Rdna3, true, UNetArch::Rdna3, 256, UNetChainEnvMode::Default, true));
 		CHECK(ShouldEnableUNetChain(UNetArch::Rdna3, true, UNetArch::Rdna3, 256, UNetChainEnvMode::ForceOn, true));
 		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna3, true, UNetArch::Rdna3, 256, UNetChainEnvMode::ForceOff, true));
 		// RDNA 3 iGPU (runs D3D12 dot4, isNativeAmdDriverExt == false) must stay OFF even with XEFG_NATIVE_CHAIN=1
@@ -2700,13 +2701,13 @@ int main()
 		CHECK(NextChainInstallState(ChainInstallState::Compiling, 10, 35, SelfTestOutcome::Pending,
 		    UNetChainEnvMode::Default, UNetArch::Rdna4, /*selfTestTimedOut=*/false, /*compileFailed=*/true) == ChainInstallState::Unavailable);
 
-		// RDNA 3 (Default, opt-in probe only): 1 self-test PSO -> SelfTestPending -> Pass -> Unavailable (opt_in_available, never Ready)
-		CHECK(NextChainInstallState(ChainInstallState::Compiling, 1, 1, SelfTestOutcome::Pending,
+		// RDNA 3 (Default, v17r54: on by default): kernels + self-test Pass -> Ready, like RDNA 4
+		CHECK(NextChainInstallState(ChainInstallState::Compiling, 35, 35, SelfTestOutcome::Pending,
 		    UNetChainEnvMode::Default, UNetArch::Rdna3) == ChainInstallState::SelfTestPending);
-		CHECK(NextChainInstallState(ChainInstallState::SelfTestPending, 1, 1, SelfTestOutcome::Pass,
-		    UNetChainEnvMode::Default, UNetArch::Rdna3) == ChainInstallState::Unavailable);
-		CHECK(NextChainInstallState(ChainInstallState::Compiling, 1, 1, SelfTestOutcome::Pass,
-		    UNetChainEnvMode::Default, UNetArch::Rdna3) == ChainInstallState::Unavailable);
+		CHECK(NextChainInstallState(ChainInstallState::SelfTestPending, 35, 35, SelfTestOutcome::Pass,
+		    UNetChainEnvMode::Default, UNetArch::Rdna3) == ChainInstallState::Ready);
+		CHECK(NextChainInstallState(ChainInstallState::Compiling, 35, 35, SelfTestOutcome::Pass,
+		    UNetChainEnvMode::Default, UNetArch::Rdna3) == ChainInstallState::Ready);
 
 		// RDNA 3 (ForceOn / XEFG_NATIVE_CHAIN=1): reaches Ready once kernels + self-test Pass
 		CHECK(NextChainInstallState(ChainInstallState::Compiling, 35, 35, SelfTestOutcome::Pass,
@@ -2815,10 +2816,51 @@ int main()
 
 		const std::string tsv = FormatDispatchGraphTsv(recs, 100000000ull, "test_header");
 		CHECK(tsv.find("# test_header") != std::string::npos);
+		CHECK(tsv.find("ticks	us	p90_us	root_consts") != std::string::npos);
 		CHECK(tsv.find("fc1b8a04	flow	native") != std::string::npos);
 		CHECK(tsv.find("# SUMMARY") != std::string::npos);
 		CHECK(tsv.find("# PRODUCER_CONSUMER_EDGES") != std::string::npos);
 		CHECK(tsv.find("0x1000	flow_mid	640	360	10	yes	0	1") != std::string::npos);
+
+		// v17r54: ComputePercentileUs (p50 median + p90)
+		CHECK(ComputePercentileUs({}, 0.5) == 0.0);
+		CHECK(ComputePercentileUs({ 42.0 }, 0.9) == 42.0);
+		{
+			const double p50 = ComputePercentileUs({ 50.0, 10.0, 30.0, 20.0, 40.0 }, 0.5);
+			const double p90 = ComputePercentileUs({ 50.0, 10.0, 30.0, 20.0, 40.0 }, 0.9);
+			CHECK(p50 > 29.99 && p50 < 30.01);
+			CHECK(p90 > 45.99 && p90 < 46.01);
+		}
+	}
+
+	// v17r54: VariantSelectionPolicy (empty production table preserves behavior; sample table & ResClass)
+	{
+		using namespace xefg_wmma_variant;
+		using A = VulkanPolicy::AmdArch;
+		CHECK(ClassifyResolution(1920u, 1080u) == ResClass::Le1080p);
+		CHECK(ClassifyResolution(1280u, 720u) == ResClass::Le1080p);
+		CHECK(ClassifyResolution(2560u, 1440u) == ResClass::Le1440p);
+		CHECK(ClassifyResolution(3840u, 2160u) == ResClass::Gt1440p);
+
+		CHECK(!ShouldAdoptOverrideVariant(false, 1.50));
+		CHECK(!ShouldAdoptOverrideVariant(true, 1.029));
+		CHECK(ShouldAdoptOverrideVariant(true, 1.03));
+		CHECK(ShouldAdoptOverrideVariant(true, 1.15));
+
+		// Empty production table -> always LayerVariant::Default
+		CHECK(SelectVariant(A::Rdna4, "aa016078", ResClass::Le1440p) == LayerVariant::Default);
+		CHECK(SelectVariant(A::Rdna3, "3452733", ResClass::Gt1440p) == LayerVariant::Default);
+		CHECK(SelectVariant(A::Rdna2, "fc1b8a04", ResClass::Le1080p) == LayerVariant::Default);
+
+		// Sample table lookup
+		constexpr VariantOverrideEntry kSample[] = {
+			{ A::Rdna3, "748b0baf", ResClass::Le1080p, LayerVariant::Dot4Wave64 },
+			{ A::Rdna4, "3452733",  ResClass::Gt1440p, LayerVariant::LinAlg },
+		};
+		CHECK(SelectVariantFromTable(kSample, 2u, A::Rdna3, "748b0baf", ResClass::Le1080p) == LayerVariant::Dot4Wave64);
+		CHECK(SelectVariantFromTable(kSample, 2u, A::Rdna3, "748b0baf", ResClass::Le1440p) == LayerVariant::Default);
+		CHECK(SelectVariantFromTable(kSample, 2u, A::Rdna4, "3452733",  ResClass::Gt1440p) == LayerVariant::LinAlg);
+		CHECK(SelectVariantFromTable(kSample, 2u, A::Rdna4, "aa016078", ResClass::Gt1440p) == LayerVariant::Default);
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

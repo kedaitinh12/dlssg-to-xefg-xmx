@@ -54,6 +54,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
 void Disable(const char* reason) noexcept;
 void SetEnabled(bool enabled) noexcept;
 bool Enabled() noexcept;
+void SetActiveResolution(uint32_t width, uint32_t height) noexcept;
 bool Supported() noexcept;
 bool IsRdna4() noexcept;
 bool IsRdna2() noexcept;

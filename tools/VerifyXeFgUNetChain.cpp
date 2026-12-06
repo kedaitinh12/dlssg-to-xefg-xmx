@@ -342,7 +342,8 @@ bool AllocPrivateTensor(ID3D12Device* dev, uint32_t w, uint32_t h, uint32_t ch, 
 bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12CommandAllocator* alloc,
                       ID3D12GraphicsCommandList* list, ID3D12Fence* fence, HANDLE ev, uint64_t& fenceVal,
                       const std::filesystem::path& wmmaDir, const std::string& backend,
-                      const ResCase& rc, bool runBench, int dumpStep, double tickToMs)
+                      const ResCase& rc, bool runBench, int dumpStep, double tickToMs,
+                      bool smallDataset = false, bool negativeControl = false)
 {
     const uint32_t W = rc.w, H = rc.h;
     uint32_t outW[kUNetSteps]{}, outH[kUNetSteps]{};
@@ -480,7 +481,12 @@ bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12Comman
         {
             uint8_t* row = dst + inFp.Offset + size_t(y) * inFp.Footprint.RowPitch;
             for (uint32_t x = 0; x < W * 16u; ++x)
-                row[x] = static_cast<uint8_t>(nextRng() >> 24);
+            {
+                if (smallDataset)
+                    row[x] = static_cast<uint8_t>(int8_t(int(nextRng() >> 24) % 33 - 16));
+                else
+                    row[x] = static_cast<uint8_t>(nextRng() >> 24);
+            }
         }
         inUpload->Unmap(0, nullptr);
     }
@@ -509,18 +515,25 @@ bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12Comman
         uint8_t* wp = nullptr;
         wUp[i]->Map(0, nullptr, reinterpret_cast<void**>(&wp));
         for (uint64_t j = 0; j < wBytes; ++j)
-            wp[j] = static_cast<uint8_t>(int8_t(int(nextRng() >> 24) % 63 - 31));
+        {
+            if (smallDataset)
+                wp[j] = static_cast<uint8_t>(int8_t(int(nextRng() >> 24) % 31 - 15));
+            else
+                wp[j] = static_cast<uint8_t>(int8_t(int(nextRng() >> 24) % 63 - 31));
+        }
         wUp[i]->Unmap(0, nullptr);
 
         float* sp = nullptr;
         float* bp = nullptr;
         sUp[i]->Map(0, nullptr, reinterpret_cast<void**>(&sp));
         bUp[i]->Map(0, nullptr, reinterpret_cast<void**>(&bp));
-        const float baseScale = 1.0f / (float(d.cin) * 9.0f * 16.0f);
+        const float baseScale = smallDataset
+            ? (1.0f / (float(d.cin) * 9.0f * 4.0f))
+            : (1.0f / (float(d.cin) * 9.0f * 16.0f));
         for (uint32_t oc = 0; oc < d.cout; ++oc)
         {
             sp[oc] = baseScale * (0.5f + float(nextRng() & 255u) / 255.0f);
-            bp[oc] = float(int(nextRng() & 63u) - 32) * 0.25f;
+            bp[oc] = float(int(nextRng() & 63u) - 32) * (smallDataset ? 0.125f : 0.25f);
         }
         sUp[i]->Unmap(0, nullptr);
         bUp[i]->Unmap(0, nullptr);
@@ -778,6 +791,46 @@ bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12Comman
     list->Reset(alloc, nullptr);
     list->SetDescriptorHeaps(1, heaps);
     recordRefChain(list);
+
+    // v17r54 negative control: perturb step 0 center tap (tap 4 of 3x3 conv) int8 weights by +16
+    // for the candidate chain only (reference already ran on clean weights), then re-repack layer 0.
+    ComPtr<ID3D12Resource> wUpNeg0;
+    if (negativeControl)
+    {
+        const auto& d0 = kUNetDefs[0];
+        const uint64_t wBytes0 = uint64_t(d0.cout) * 9ull * uint64_t(d0.cin);
+        if (!CreateBuffer(dev, wBytes0, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, wUpNeg0))
+            return false;
+        uint8_t* src0 = nullptr;
+        uint8_t* dst0 = nullptr;
+        wUp[0]->Map(0, nullptr, reinterpret_cast<void**>(&src0));
+        wUpNeg0->Map(0, nullptr, reinterpret_cast<void**>(&dst0));
+        std::memcpy(dst0, src0, static_cast<size_t>(wBytes0));
+        for (uint32_t oc = 0; oc < d0.cout; ++oc)
+        {
+            const uint64_t idx = (uint64_t(oc) * 9ull + 4ull) * uint64_t(d0.cin);
+            const int v = static_cast<int>(static_cast<int8_t>(dst0[idx])) + 16;
+            dst0[idx] = static_cast<uint8_t>(static_cast<int8_t>(std::clamp(v, -128, 127)));
+        }
+        wUp[0]->Unmap(0, nullptr);
+        wUpNeg0->Unmap(0, nullptr);
+
+        Transition(list, wBuf[0].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+        list->CopyResource(wBuf[0].Get(), wUpNeg0.Get());
+        Transition(list, wBuf[0].Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+        const uint32_t dwords0 = uint32_t(d0.cout) * 9u * uint32_t(d0.cin) / 4u;
+        const uint32_t kw0[4] = { dwords0, d0.cout, d0.cin, 0 };
+        list->SetComputeRootSignature(kRepackW.rs.Get());
+        list->SetPipelineState(kRepackW.pso.Get());
+        list->SetComputeRoot32BitConstants(0, 4, kw0, 0);
+        list->SetComputeRootDescriptorTable(1, gpuH(40u));
+        list->SetComputeRootDescriptorTable(2, gpuH(40u));
+        list->SetComputeRootUnorderedAccessView(3, repackedW[0]->GetGPUVirtualAddress());
+        list->Dispatch((dwords0 + 63u) / 64u, 1, 1);
+        UavBarrier(list);
+    }
+
     recordCandChain(list);
 
     Transition(list, refOutTex.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -802,6 +855,7 @@ bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12Comman
 
     uint64_t totalBytes = uint64_t(W) * uint64_t(H) * 16ull;
     uint64_t mismatches = 0;
+    uint64_t clampedRef = 0;
     int maxAbsDiff = 0;
     int printed = 0;
     for (uint32_t y = 0; y < H; ++y)
@@ -814,12 +868,14 @@ bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12Comman
             {
                 const int8_t rv = static_cast<int8_t>(rr[x * 16u + c]);
                 const int8_t cv = static_cast<int8_t>(cr[x * 16u + c]);
+                if (rv == 127 || rv <= -127)
+                    ++clampedRef;
                 if (rv != cv)
                 {
                     ++mismatches;
                     const int d = std::abs(int(rv) - int(cv));
                     if (d > maxAbsDiff) maxAbsDiff = d;
-                    if (printed < 5)
+                    if (!negativeControl && printed < 5)
                     {
                         std::printf("  mismatch (%u,%u,ch=%u): ref=%d got=%d\n", x, y, c, int(rv), int(cv));
                         ++printed;
@@ -831,16 +887,36 @@ bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12Comman
     refReadback->Unmap(0, nullptr);
     candReadback->Unmap(0, nullptr);
 
+    const double clampPct = totalBytes > 0 ? (100.0 * double(clampedRef) / double(totalBytes)) : 0.0;
+    const double diffPct = totalBytes > 0 ? (100.0 * double(mismatches) / double(totalBytes)) : 0.0;
+    const char* dsTag = smallDataset ? "small" : "full";
+
+    if (negativeControl)
+    {
+        const bool negPass = (mismatches * 100ull > totalBytes); // require > 1.0% bytes differ
+        std::printf("NEG_CTRL  %-6s (%4ux%-4u) dataset=%-5s %s  %llu / %llu bytes differ (%.2f%%, max_abs=%d, clamped_127=%.2f%%)\n",
+            rc.name.c_str(), W, H, dsTag, negPass ? "PASS" : "FAIL (<=1% diff!)",
+            static_cast<unsigned long long>(mismatches), static_cast<unsigned long long>(totalBytes),
+            diffPct, maxAbsDiff, clampPct);
+        return negPass;
+    }
+
     if (mismatches == 0)
     {
-        std::printf("EXACT     %-6s (%4ux%-4u) backend=%-16s  0 / %llu bytes differ\n",
-            rc.name.c_str(), W, H, backend.c_str(), static_cast<unsigned long long>(totalBytes));
+        std::printf("EXACT     %-6s (%4ux%-4u) dataset=%-5s backend=%-16s  0 / %llu bytes differ (clamped_127=%.2f%%)\n",
+            rc.name.c_str(), W, H, dsTag, backend.c_str(), static_cast<unsigned long long>(totalBytes), clampPct);
     }
     else
     {
-        std::printf("MISMATCH  %-6s (%4ux%-4u) backend=%-16s  %llu / %llu bytes differ (max_abs=%d)\n",
-            rc.name.c_str(), W, H, backend.c_str(),
-            static_cast<unsigned long long>(mismatches), static_cast<unsigned long long>(totalBytes), maxAbsDiff);
+        std::printf("MISMATCH  %-6s (%4ux%-4u) dataset=%-5s backend=%-16s  %llu / %llu bytes differ (%.2f%%, max_abs=%d, clamped_127=%.2f%%)\n",
+            rc.name.c_str(), W, H, dsTag, backend.c_str(),
+            static_cast<unsigned long long>(mismatches), static_cast<unsigned long long>(totalBytes),
+            diffPct, maxAbsDiff, clampPct);
+    }
+    if (clampPct > 50.0)
+    {
+        std::printf("  [WARN] High +-127 output saturation (%.2f%% > 50%%) on %s/%s; check small-value dataset carefully!\n",
+            clampPct, rc.name.c_str(), dsTag);
     }
 
     // 7b. Optional per-step intermediate tensor comparison (--dump-step <0..11|all>)
@@ -1180,11 +1256,21 @@ int main(int argc, char** argv)
     }
 
     bool allExact = true;
-    for (const auto& rc : cases)
+    for (size_t ci = 0; ci < cases.size(); ++ci)
     {
+        const auto& rc = cases[ci];
         if (!VerifyResolution(dev.Get(), queue.Get(), alloc.Get(), list.Get(), fence.Get(), ev, fenceVal,
-                              wmmaDir, backend, rc, runBench, dumpStep, tickToMs))
+                              wmmaDir, backend, rc, runBench, dumpStep, tickToMs, /*smallDataset=*/false, /*negativeControl=*/false))
             allExact = false;
+        if (!VerifyResolution(dev.Get(), queue.Get(), alloc.Get(), list.Get(), fence.Get(), ev, fenceVal,
+                              wmmaDir, backend, rc, /*runBench=*/false, -1, tickToMs, /*smallDataset=*/true, /*negativeControl=*/false))
+            allExact = false;
+        if (ci == 0)
+        {
+            if (!VerifyResolution(dev.Get(), queue.Get(), alloc.Get(), list.Get(), fence.Get(), ev, fenceVal,
+                                  wmmaDir, backend, rc, /*runBench=*/false, -1, tickToMs, /*smallDataset=*/true, /*negativeControl=*/true))
+                allExact = false;
+        }
     }
 
     CloseHandle(ev);

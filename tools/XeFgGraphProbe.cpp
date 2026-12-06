@@ -837,7 +837,8 @@ int main(int argc, char** argv)
 	std::filesystem::path xefgDllPath;
 	std::string resArg = "all";
 	std::string framesArg = "all";
-	uint32_t warmupPairs = 4;
+	uint32_t warmupPairs = 60;
+	uint32_t measurePairs = 20;
 	int adapterOverride = -1;
 
 	for (int i = 1; i < argc; ++i)
@@ -857,13 +858,14 @@ int main(int argc, char** argv)
 		else if (a == "--res") resArg = needVal("--res");
 		else if (a == "--frames") framesArg = needVal("--frames");
 		else if (a == "--warmup") warmupPairs = static_cast<uint32_t>(std::strtoul(needVal("--warmup"), nullptr, 10));
+		else if (a == "--measure") measurePairs = std::max<uint32_t>(1u, static_cast<uint32_t>(std::strtoul(needVal("--measure"), nullptr, 10)));
 		else if (a == "--adapter") adapterOverride = std::atoi(needVal("--adapter"));
 		else if (a == "--help" || a == "-h")
 		{
 			std::printf(
 				"Usage: xefg_graph_probe.exe [--out <dir>] [--payload <dir>] [--xefg-dll <path>]\n"
 				"                            [--res all|1080p|1440p|4k|WxH] [--frames all|1|3]\n"
-				"                            [--warmup <N>] [--adapter <idx>]\n");
+				"                            [--warmup <N=60>] [--measure <M=20>] [--adapter <idx>]\n");
 			return 0;
 		}
 		else
@@ -1155,7 +1157,7 @@ int main(int argc, char** argv)
 				outPtrs[fi] = outputs[fi].Get();
 			}
 
-			auto runSingleExecute = [&](uint32_t pairIdx, uint32_t firstFrameIdx, bool capture, const std::string& outFile) -> bool {
+			auto runSingleExecute = [&](uint32_t pairIdx, uint32_t firstFrameIdx, bool capture, std::vector<DispatchRecord>* capturedOut) -> bool {
 				const int prevIdx = static_cast<int>(pairIdx & 1u);
 				const int nextIdx = prevIdx ^ 1;
 				const bool resetHistory = (pairIdx == 0u && firstFrameIdx == 0u);
@@ -1221,60 +1223,91 @@ int main(int argc, char** argv)
 					return false;
 				}
 
-				if (capture)
+				if (capture && capturedOut)
 				{
-					std::vector<DispatchRecord> recs;
 					{
 						std::lock_guard lock(gProbe.mutex);
-						recs = gProbe.records;
+						*capturedOut = gProbe.records;
 					}
-					for (size_t i = 0; i < recs.size(); ++i)
+					for (size_t i = 0; i < capturedOut->size(); ++i)
 					{
-						recs[i].startTick = rbMapped[i * 2u];
-						recs[i].endTick = rbMapped[i * 2u + 1u];
+						(*capturedOut)[i].startTick = rbMapped[i * 2u];
+						(*capturedOut)[i].endTick = rbMapped[i * 2u + 1u];
 					}
-					char hdr[256]{};
-					std::snprintf(hdr, sizeof(hdr),
-						"v17r53 XeFgGraphProbe %ux%u f%u frame_idx=%u model=%d arch=%s gpu=%s",
-						res.w, res.h, maxFrames, firstFrameIdx, activeModel, archTag.c_str(), gpuName.c_str());
-					const std::string tsv = FormatDispatchGraphTsv(recs, freqHz, hdr);
-					const auto fullPath = outDir / outFile;
-					std::ofstream f(fullPath, std::ios::binary | std::ios::trunc);
-					if (!f.is_open())
-					{
-						std::printf("ERROR: failed to write %s\n", Log::PathToUtf8(fullPath).c_str());
-						return false;
-					}
-					f.write(tsv.data(), static_cast<std::streamsize>(tsv.size()));
-					f.flush();
-
-					const auto totals = ComputeGroupTotals(recs, freqHz);
-					std::printf("  Wrote %-40s | dispatches=%3u total=%7.1f us (unet=%6.1f, flow=%6.1f, stock=%6.1f)\n",
-						outFile.c_str(), totals.totalCount, totals.totalUs, totals.unetUs, totals.flowUs, totals.stockUs);
 				}
 				return true;
 			};
 
-			// Warmup pairs
+			// Warmup pairs (default 60 so GPU clocks reach steady boost before measuring)
 			bool ok = true;
 			for (uint32_t p = 0; p < warmupPairs && ok; ++p)
 			{
 				for (uint32_t fi = 0; fi < maxFrames && ok; ++fi)
-					ok = runSingleExecute(p, fi, false, {});
+					ok = runSingleExecute(p, fi, false, nullptr);
 			}
 
-			// Capture pair
+			// Measure pairs (default 20): capture structure on sample 0, aggregate per-dispatch p50 & p90 across all samples
 			if (ok)
 			{
-				const uint32_t capPair = warmupPairs;
+				std::vector<std::vector<DispatchRecord>> baseRecords(maxFrames);
+				std::vector<std::vector<std::vector<double>>> perDispatchUs(maxFrames);
+				for (uint32_t m = 0; m < measurePairs && ok; ++m)
+				{
+					const uint32_t pairIdx = warmupPairs + m;
+					for (uint32_t fi = 0; fi < maxFrames && ok; ++fi)
+					{
+						std::vector<DispatchRecord> sample;
+						ok = runSingleExecute(pairIdx, fi, true, &sample);
+						if (!ok) break;
+						if (m == 0u)
+						{
+							baseRecords[fi] = sample;
+							perDispatchUs[fi].resize(sample.size());
+						}
+						const size_t n = std::min(sample.size(), perDispatchUs[fi].size());
+						for (size_t di = 0; di < n; ++di)
+							perDispatchUs[fi][di].push_back(TicksToMicros(sample[di].startTick, sample[di].endTick, freqHz));
+					}
+				}
+
 				for (uint32_t fi = 0; fi < maxFrames && ok; ++fi)
 				{
+					auto& recs = baseRecords[fi];
+					double sumP90Us = 0.0;
+					for (size_t di = 0; di < recs.size(); ++di)
+					{
+						const double p50 = ComputePercentileUs(perDispatchUs[fi][di], 0.50);
+						const double p90 = ComputePercentileUs(perDispatchUs[fi][di], 0.90);
+						recs[di].startTick = 0ull;
+						recs[di].endTick = (freqHz > 0u) ? static_cast<uint64_t>(std::llround(p50 * static_cast<double>(freqHz) / 1.0e6)) : 0ull;
+						recs[di].p90Us = p90;
+						sumP90Us += p90;
+					}
 					char fname[128]{};
 					if (maxFrames == 1u)
 						std::snprintf(fname, sizeof(fname), "graph_%s_%ux%u_f1.tsv", archTag.c_str(), res.w, res.h);
 					else
 						std::snprintf(fname, sizeof(fname), "graph_%s_%ux%u_f%u_i%u.tsv", archTag.c_str(), res.w, res.h, maxFrames, fi);
-					ok = runSingleExecute(capPair, fi, true, fname);
+
+					char hdr[256]{};
+					std::snprintf(hdr, sizeof(hdr),
+						"v17r54 XeFgGraphProbe %ux%u f%u frame_idx=%u model=%d arch=%s gpu=%s warmup=%u measure=%u",
+						res.w, res.h, maxFrames, fi, activeModel, archTag.c_str(), gpuName.c_str(), warmupPairs, measurePairs);
+					const std::string tsv = FormatDispatchGraphTsv(recs, freqHz, hdr);
+					const auto fullPath = outDir / fname;
+					std::ofstream f(fullPath, std::ios::binary | std::ios::trunc);
+					if (!f.is_open())
+					{
+						std::printf("ERROR: failed to write %s\n", Log::PathToUtf8(fullPath).c_str());
+						ok = false;
+						break;
+					}
+					f.write(tsv.data(), static_cast<std::streamsize>(tsv.size()));
+					f.flush();
+
+					const auto totals = ComputeGroupTotals(recs, freqHz);
+					std::printf("  Wrote %-40s | dispatches=%3u p50=%7.1f us p90=%7.1f us (unet=%6.1f, flow=%6.1f, stock=%6.1f)\n",
+						fname, totals.totalCount, totals.totalUs, sumP90Us, totals.unetUs, totals.flowUs, totals.stockUs);
 				}
 			}
 

@@ -154,11 +154,11 @@ enum class UNetChainEnvMode : uint8_t
     ForceOff = 2, // XEFG_NATIVE_CHAIN=0
 };
 
-// Runtime gate for the D3D12 native U-Net Wave Matrix chain (v17r48).
+// Runtime gate for the D3D12 native U-Net Wave Matrix chain (v17r54).
 // - XEFG_NATIVE_CHAIN=0: always disabled.
-// - Unset: enabled by default on RDNA 4, opt-in (disabled by default) on RDNA 3.
-// - XEFG_NATIVE_CHAIN=1: enables RDNA 3 (and RDNA 4), still requiring native amd_driver_ext,
-//   matching amd_ext layout, 256/256 self-test for that layout, and ready shader pack.
+// - Unset / XEFG_NATIVE_CHAIN=1: enabled by default on both RDNA 4 and RDNA 3 (verified EXACT + faster
+//   on RX 7800 XT across 1080p/1440p/4K), still requiring native amd_driver_ext, matching amd_ext layout,
+//   256/256 self-test for that layout, and ready shader pack.
 // - RDNA 3 iGPUs run D3D12 dot4 (isNativeAmdDriverExt == false) and are excluded.
 inline constexpr bool ShouldEnableUNetChain(UNetArch gpuArch,
                                             bool isNativeAmdDriverExt,
@@ -173,10 +173,8 @@ inline constexpr bool ShouldEnableUNetChain(UNetArch gpuArch,
         return false;
     if (gpuArch == UNetArch::None || amdExtLayout != gpuArch)
         return false;
-    if (gpuArch == UNetArch::Rdna4)
+    if (gpuArch == UNetArch::Rdna4 || gpuArch == UNetArch::Rdna3)
         return true;
-    if (gpuArch == UNetArch::Rdna3)
-        return envMode == UNetChainEnvMode::ForceOn;
     return false;
 }
 
@@ -276,7 +274,8 @@ inline constexpr ChainInstallState NextChainInstallState(ChainInstallState state
     if (compileFailed || selfTestTimedOut || selfTestOutcome == SelfTestOutcome::Fail)
         return ChainInstallState::Unavailable;
 
-    const bool optInProbeOnly = (arch == UNetArch::Rdna3 && envMode == UNetChainEnvMode::Default);
+    // v17r54: RDNA 3 is on by default like RDNA 4, so no arch is probe-only any more.
+    const bool optInProbeOnly = false;
     const bool kernelsComplete = (kernelsTotal > 0u && kernelsDone >= kernelsTotal);
 
     if (state == ChainInstallState::Compiling)
