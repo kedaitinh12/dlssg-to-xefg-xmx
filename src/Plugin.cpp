@@ -225,6 +225,8 @@ namespace
 		if (state == XeFG::LoadState::Failed)
 		{
 			Red("No compatible libxess_fg.dll");
+			if (const std::string diag = XeFG::LoadDiagnostic(); !diag.empty())
+				api->Text(diag.c_str());
 			logTooltip();
 		}
 		else if (active && current.failed && current.fp16)

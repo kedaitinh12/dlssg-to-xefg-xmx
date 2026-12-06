@@ -163,6 +163,8 @@ namespace XeFG
 	// Can be called from any thread, Library is only set once this says Loaded
 	LoadState State();
 	const LibraryInfo& Library();
+	// Actionable reason/fix when Load() fails (empty when Loaded or NotTried)
+	std::string LoadDiagnostic();
 
 	// The module Load picked, null until one is resolved
 	HMODULE Module();
