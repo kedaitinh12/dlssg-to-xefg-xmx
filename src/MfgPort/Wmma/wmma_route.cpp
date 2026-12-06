@@ -1813,6 +1813,8 @@ static auto RecordingThunks()
         reinterpret_cast<void*>(&HookBundle<I>),
         reinterpret_cast<void*>(&HookSetComputeRootSignature<I>),
         reinterpret_cast<void*>(&HookSetComputeRootDescriptorTable<I>),
+        reinterpret_cast<void*>(&HookSetComputeRoot32BitConstant<I>),
+        reinterpret_cast<void*>(&HookSetComputeRoot32BitConstants<I>),
         reinterpret_cast<void*>(&HookSetComputeRootConstantBufferView<I>),
         reinterpret_cast<void*>(&HookSetComputeRootShaderResourceView<I>),
         reinterpret_cast<void*>(&HookSetComputeRootUnorderedAccessView<I>),
@@ -1921,6 +1923,8 @@ static HookResult InstallRecordingHooks(ID3D12GraphicsCommandList* list)
     entry.original.setDescriptorHeaps = reinterpret_cast<SetDescriptorHeapsFn>(table[kHeapsSlot]);
     static const std::array allHooks{RecordingThunks<0>(), RecordingThunks<1>(), RecordingThunks<2>(), RecordingThunks<3>()};
     static_assert(allHooks.size() == std::tuple_size_v<decltype(gLists.entries)>);
+    // One thunk per entry of slots, in the same order, then ResourceBarrier and SetDescriptorHeaps.
+    static_assert(std::tuple_size_v<std::decay_t<decltype(allHooks[0])>> == sizeof(slots) / sizeof(slots[0]) + 2);
     const auto& hooks = allHooks[index];
     entry.table.store(table, std::memory_order_release);
     int collisionSlot = -1;
