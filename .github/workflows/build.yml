@@ -419,7 +419,13 @@ jobs:
             throw "Failed to compile tools/XeFgGraphProbe.cpp"
           }
 
+          cmd /c "call `"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D WIN32_LEAN_AND_MEAN /D UNICODE /D _UNICODE /I src tools\linalg_bench\XeFgLayerBench.cpp d3d12.lib dxgi.lib /Fe:bin\Release\xefg_extract\xefg_layer_bench.exe"
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "bin\Release\xefg_extract\xefg_layer_bench.exe")) {
+            throw "Failed to compile tools/linalg_bench/XeFgLayerBench.cpp"
+          }
+
           Copy-Item "tools\3_run_graph_probe.bat" (Join-Path $extractRoot "3_run_graph_probe.bat") -Force
+          Copy-Item "tools\4_run_layer_bench.bat" (Join-Path $extractRoot "4_run_layer_bench.bat") -Force
           Copy-Item "tools\run_all_extract.bat" (Join-Path $extractRoot "run_all_extract.bat") -Force
           if (Test-Path "bin\Release\xefg_mfg_programs") {
             Copy-Item "bin\Release\xefg_mfg_programs" (Join-Path $extractRoot "xefg_mfg_programs") -Recurse -Force
@@ -519,7 +525,7 @@ jobs:
         working-directory: tests/vulkan_runtime
         run: |
           g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
-            -I ../../src policy_test.cpp -o policy_test
+            -I stubs -I ../../src policy_test.cpp -o policy_test
           ./policy_test
 
       - name: Plugin diagnostics test

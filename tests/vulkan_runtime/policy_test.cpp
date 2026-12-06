@@ -15,6 +15,7 @@
 #include "MfgPort/Wmma/MfgUNetChainPolicy.h"
 #include "MfgPort/Wmma/DispatchGraphPolicy.h"
 #include "MfgPort/Wmma/VariantSelectionPolicy.h"
+#include "MfgPort/Wmma/LayerBenchPolicy.h"
 #include "RealVendorPolicy.h"
 #include <cmath>
 #include <cstdio>
@@ -2861,6 +2862,37 @@ int main()
 		CHECK(SelectVariantFromTable(kSample, 2u, A::Rdna3, "748b0baf", ResClass::Le1440p) == LayerVariant::Default);
 		CHECK(SelectVariantFromTable(kSample, 2u, A::Rdna4, "3452733",  ResClass::Gt1440p) == LayerVariant::LinAlg);
 		CHECK(SelectVariantFromTable(kSample, 2u, A::Rdna4, "aa016078", ResClass::Gt1440p) == LayerVariant::Default);
+	}
+
+	// v17r55: LayerBenchPolicy (--shapes graph_*.tsv parsing -> gx*intelW, gy*intelH, gz + layer_bench TSV)
+	{
+		using namespace xefg_layer_bench;
+		const std::string sampleGraph =
+			"# v17r54 XeFgGraphProbe 2560x1440 f1 frame_idx=0 model=16 arch=rdna3\n"
+			"# timestamp_freq_hz=100000000	dispatches=3\n"
+			"idx	name	group	mode	gx	gy	gz	barriers_before	ticks	us	p90_us	root_consts	srv	uav\n"
+			"0	aa016078	unet	stock	80	45	1	1	1000	10.000	11.000	-	-	-\n"
+			"1	3ed03daf	unet	stock	160	45	1	1	2000	20.000	21.000	-	-	-\n"
+			"2	3452733	flow	stock	80	45	28	1	3000	30.000	32.000	-	-	-\n"
+			"3	stock:1234:abcdef	stock	stock	10	10	1	0	500	5.000	5.500	-	-	-\n"
+			"\n# SUMMARY\n";
+		const auto parsed = ParseGraphTsvShapes(sampleGraph);
+		CHECK(parsed.resLabel == "2560x1440");
+		CHECK(parsed.byProgram.size() == 3u);
+		// aa016078: intelW=16, intelH=16 -> 80*16=1280, 45*16=720
+		CHECK(parsed.byProgram.at("aa016078").outW == 1280u && parsed.byProgram.at("aa016078").outH == 720u && parsed.byProgram.at("aa016078").outZ == 1u);
+		// 3ed03daf: intelW=16, intelH=32 -> 160*16=2560, 45*32=1440
+		CHECK(parsed.byProgram.at("3ed03daf").outW == 2560u && parsed.byProgram.at("3ed03daf").outH == 1440u);
+		// 3452733: intelW=8, intelH=8 -> 80*8=640, 45*8=360, z=28
+		CHECK(parsed.byProgram.at("3452733").outW == 640u && parsed.byProgram.at("3452733").outH == 360u && parsed.byProgram.at("3452733").outZ == 28u);
+
+		const std::string btsv = FormatLayerBenchTsv({
+			{ "aa016078", "2560x1440", "dot4", 330.5, 340.0, 0.5200, true },
+			{ "aa016078", "2560x1440", "dot4_w64", 210.0, 215.0, 0.8185, true },
+			{ "aa016078", "2560x1440", "amd_ext_rdna3", 171.9, 175.0, 1.0000, true },
+		}, "test_bench");
+		CHECK(btsv.find("layer	res	variant	p50_us	p90_us	ratio_vs_default	exact") != std::string::npos);
+		CHECK(btsv.find("aa016078	2560x1440	dot4_w64	210.000	215.000	0.8185	EXACT") != std::string::npos);
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);
