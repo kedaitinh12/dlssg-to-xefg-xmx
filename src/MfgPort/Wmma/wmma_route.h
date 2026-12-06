@@ -60,9 +60,10 @@ void SetActiveResolution(uint32_t width, uint32_t height) noexcept;
 // v17r56b: in-game A/B hot-swap & pass-timing hooks (latched strictly at frame 1 of each real-frame pair).
 using AbPassBeginFn = void (*)(void* user, ID3D12GraphicsCommandList* list, const char* passName) noexcept;
 using AbPassEndFn = void (*)(void* user, ID3D12GraphicsCommandList* list) noexcept;
-// routeMode: 0=Stock, 1=Dot4, 2=Native.
+// routeMode: 0=Stock, 1=Dot4, 2=Native, 4=Hybrid.
 void SetAbPairState(bool active, uint8_t routeMode, bool chainEnabled,
-                    void* passUser = nullptr, AbPassBeginFn beginPass = nullptr, AbPassEndFn endPass = nullptr) noexcept;
+                    void* passUser = nullptr, AbPassBeginFn beginPass = nullptr, AbPassEndFn endPass = nullptr,
+                    uint32_t hybridW32Mask = 0u, uint32_t hybridW64Mask = 0u) noexcept;
 bool CheckAbSetReadiness(uint8_t routeMode, bool chainEnabled, bool& unavailableOut, bool requireFlowScale = false) noexcept;
 bool Supported() noexcept;
 bool IsRdna4() noexcept;
@@ -78,6 +79,7 @@ bool UsesD3D12Dot4Override() noexcept;
 bool Dot4SplitActive() noexcept;
 bool Dot4Wave64Active() noexcept;
 bool Rdna2DefaultStockActive() noexcept;
+bool Rdna2HybridActive() noexcept;
 bool UNetChainReady() noexcept;
 bool UNetChainActive() noexcept;
 bool UNetChainVerified() noexcept;

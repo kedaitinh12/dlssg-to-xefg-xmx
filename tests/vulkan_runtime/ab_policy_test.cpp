@@ -321,6 +321,91 @@ int main()
 		CHECK(recorded == 128u && overflow == 12u);
 	}
 
+	// v17r58k: RDNA 2 hybrid route parser, ResolveLayerVariant, and pair-boundary mask latching.
+	{
+		// Valid 4-set RDNA 2 A/B config with hyb4 (w32+w64) and hyb3 (w32 only)
+		const char* cfgTxt =
+			"frames=120 warmup=24 delay=60 passes=0\n"
+			"stock: route=stock\n"
+			"hyb4: route=hybrid,layers=50f0c205:w32,cb391582:w32,a3c3caa1:w32,748b0baf:w64\n"
+			"hyb3: route=hybrid,layers=50f0c205:w32,cb391582:w32,a3c3caa1:w32\n"
+			"dot4: route=dot4\n";
+		const auto cfg = ParseAbConfig(cfgTxt);
+		CHECK(cfg.valid && cfg.parseErrors == 0u);
+		CHECK(cfg.hotSets.size() == 4u);
+		CHECK(cfg.hotSets[1].name == "hyb4" && cfg.hotSets[1].route == AbRoute::Hybrid);
+		const uint32_t idx50 = FindHybridLayerIndex("50f0c205");
+		const uint32_t idxCb = FindHybridLayerIndex("cb391582");
+		const uint32_t idxA3 = FindHybridLayerIndex("a3c3caa1");
+		const uint32_t idx74 = FindHybridLayerIndex("748b0baf");
+		const uint32_t idxAa = FindHybridLayerIndex("aa016078");
+		CHECK(idx50 == 5u && idxA3 == 6u && idx74 == 10u && idxCb == 11u && idxAa == 1u);
+		const uint32_t expectW32 = (1u << (idx50 - 1u)) | (1u << (idxCb - 1u)) | (1u << (idxA3 - 1u));
+		const uint32_t expectW64 = (1u << (idx74 - 1u));
+		CHECK(cfg.hotSets[1].w32Mask == expectW32 && cfg.hotSets[1].w64Mask == expectW64);
+		CHECK(cfg.hotSets[2].w32Mask == expectW32 && cfg.hotSets[2].w64Mask == 0u);
+
+		// Parser error cases: unknown layer, invalid variant, empty list, missing layers=, layers on non-hybrid, chain=1
+		uint32_t m32 = 0u, m64 = 0u;
+		std::string err;
+		CHECK(!ParseHybridLayerList("", m32, m64, err));
+		CHECK(!ParseHybridLayerList("   ", m32, m64, err));
+		CHECK(!ParseHybridLayerList("deadbeef:w32", m32, m64, err));
+		CHECK(!ParseHybridLayerList("50f0c205:w16", m32, m64, err));
+		CHECK(!ParseHybridLayerList("50f0c205", m32, m64, err));
+		CHECK(!ParseHybridLayerList("50f0c205:w32,", m32, m64, err));
+		const auto badCfg = ParseAbConfig(
+			"stock: route=stock\n"
+			"bad1: route=hybrid\n"
+			"bad2: route=hybrid,layers=\n"
+			"bad3: route=hybrid,layers=badname:w32\n"
+			"bad4: route=hybrid,layers=50f0c205:native\n"
+			"bad5: route=dot4,layers=50f0c205:w32\n"
+			"bad6: route=hybrid,chain=1,layers=50f0c205:w32\n");
+		CHECK(!badCfg.valid);
+		CHECK(badCfg.hotSets.size() == 1u);
+		CHECK(badCfg.parseErrors >= 6u);
+
+		// ResolveLayerVariant pure tests
+		CHECK(ResolveLayerVariant(AbRoute::Stock, idx50, expectW32, expectW64, true, true) == HybridLayerVariant::Stock);
+		CHECK(ResolveLayerVariant(AbRoute::Dot4, idxAa, 0u, 0u, true, false) == HybridLayerVariant::W32);
+		CHECK(ResolveLayerVariant(AbRoute::Dot4, idxAa, 0u, 0u, false, true) == HybridLayerVariant::Stock);
+		CHECK(ResolveLayerVariant(AbRoute::Hybrid, idx50, expectW32, expectW64, true, true) == HybridLayerVariant::W32);
+		CHECK(ResolveLayerVariant(AbRoute::Hybrid, idx74, expectW32, expectW64, true, true) == HybridLayerVariant::W64);
+		CHECK(ResolveLayerVariant(AbRoute::Hybrid, idx74, expectW32, expectW64, true, false) == HybridLayerVariant::Stock);
+		CHECK(ResolveLayerVariant(AbRoute::Hybrid, idxAa, expectW32, expectW64, true, true) == HybridLayerVariant::Stock);
+		CHECK(ResolveLayerVariant(AbRoute::Hybrid, 0u, expectW32, expectW64, true, true) == HybridLayerVariant::Stock);
+		CHECK(ResolveLayerVariant(AbRoute::Hybrid, 18u, expectW32, expectW64, true, true) == HybridLayerVariant::Stock);
+
+		// Pair-boundary latching: masks only change on isPairStart=true, stay constant across gen frames 2..N
+		AbConfig latchCfg = ParseAbConfig(
+			"frames=2 warmup=0 delay=0 passes=0\n"
+			"stock: route=stock\n"
+			"hyb4: route=hybrid,layers=50f0c205:w32,748b0baf:w64\n");
+		CHECK(latchCfg.valid);
+		AbState st{};
+		st.Init(latchCfg);
+		uint32_t latchedW32 = 0xFFFFFFFFu, latchedW64 = 0xFFFFFFFFu;
+		// First 2 real frames -> stock (masks 0, 0)
+		for (int f = 0; f < 2; ++f)
+		{
+			const auto s1 = NextState(st, latchCfg, true, true);
+			latchedW32 = latchCfg.hotSets[s1.activeSetIndex].w32Mask;
+			latchedW64 = latchCfg.hotSets[s1.activeSetIndex].w64Mask;
+			CHECK(latchedW32 == 0u && latchedW64 == 0u);
+			// Gen frame 2 (isPairStart=false) keeps same set/masks
+			const auto s2 = NextState(st, latchCfg, false, true);
+			CHECK(s2.activeSetIndex == s1.activeSetIndex);
+		}
+		// Next real frame switches to hyb4 at pair boundary
+		const auto sHyb = NextState(st, latchCfg, true, true);
+		latchedW32 = latchCfg.hotSets[sHyb.activeSetIndex].w32Mask;
+		latchedW64 = latchCfg.hotSets[sHyb.activeSetIndex].w64Mask;
+		CHECK(latchedW32 == (1u << (idx50 - 1u)) && latchedW64 == (1u << (idx74 - 1u)));
+		const auto sHybGen2 = NextState(st, latchCfg, false, true);
+		CHECK(sHybGen2.activeSetIndex == sHyb.activeSetIndex);
+	}
+
 	std::printf("ab_policy_test: %d checks, %d failed\n", gChecks, gFailures);
 	return gFailures ? 1 : 0;
 }

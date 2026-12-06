@@ -279,6 +279,8 @@ private:
 	bool abLatchedChain = true;
 	bool abLatchedFlowTime = false;
 	bool abLatchedCounting = false;
+	uint32_t abLatchedW32Mask = 0;
+	uint32_t abLatchedW64Mask = 0;
 	mutable std::mutex activeSignalsMutex;
 	std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>> activeGpuSignals;
 	// v17r58d: evaluation outcome counters, 3-eval transition window, >=1s gap detection, Execute error dedup

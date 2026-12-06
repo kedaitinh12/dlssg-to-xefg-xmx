@@ -3214,6 +3214,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			abLatchedChain = abConfig.hotSets[abLatchedSetIdx].chain;
 			abLatchedFlowTime = abConfig.hotSets[abLatchedSetIdx].flowTime;
 			abLatchedCounting = step.counting;
+			abLatchedW32Mask = abConfig.hotSets[abLatchedSetIdx].w32Mask;
+			abLatchedW64Mask = abConfig.hotSets[abLatchedSetIdx].w64Mask;
 			if (step.setNotReady && abLatchedSetIdx < abSetStats.size())
 			{
 				abSetStats[abLatchedSetIdx].notReady = true;
@@ -3229,7 +3231,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			xefg_wmma::SetAbPairState(true, abLatchedRoute, abLatchedChain,
 				(profileThis && abConfig.passes) ? &abProfiler : nullptr,
 				(profileThis && abConfig.passes) ? +beginPassCb : nullptr,
-				(profileThis && abConfig.passes) ? +endPassCb : nullptr);
+				(profileThis && abConfig.passes) ? +endPassCb : nullptr,
+				abLatchedW32Mask, abLatchedW64Mask);
 
 			if (step.flushCsv)
 			{
@@ -3336,6 +3339,10 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			currentExecRouteReason = (backend == VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt)
 				? (degraded ? "d3d12_wmma_amd_ext_degraded" : "d3d12_wmma_amd_ext")
 				: (degraded ? "d3d12_wmma_linalg_degraded" : "d3d12_wmma_linalg");
+		}
+		else if (xefg_wmma::Rdna2HybridActive())
+		{
+			currentExecRouteReason = "rdna2_hybrid";
 		}
 		else if (xefg_wmma::Rdna2DefaultStockActive())
 		{

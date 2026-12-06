@@ -58,7 +58,23 @@ std::atomic<bool> gDot4Split{false};
 std::atomic<bool> gDot4Wave64{false};
 std::atomic<bool> gRdna2Dot4OptIn{false};
 std::atomic<uint32_t> gShapeRejectLoggedMask{0};
+std::atomic<bool> gRdna2HybridActive{false};
+std::atomic<uint32_t> gRdna2HybridW32Mask{0};
+std::atomic<uint32_t> gRdna2HybridW64Mask{0};
 void Log(const char* stage, const std::string& fields) noexcept;
+
+constexpr bool HybridLayerProgramsMatchKLayers() noexcept
+{
+    if (xefg_ab::kHybridLayerPrograms.size() != std::size(xefg_cuda::kLayers))
+        return false;
+    for (size_t i = 0; i < std::size(xefg_cuda::kLayers); ++i)
+    {
+        if (xefg_ab::kHybridLayerPrograms[i] != std::string_view(xefg_cuda::kLayers[i].info.program))
+            return false;
+    }
+    return true;
+}
+static_assert(HybridLayerProgramsMatchKLayers(), "AbPolicy kHybridLayerPrograms must match xefg_cuda::kLayers");
 std::atomic<uint32_t> gOverrideLayers{0};
 ShutdownAdmission gPsoHookAdmission;
 std::atomic<uint64_t> gLaunches{0};
@@ -72,9 +88,14 @@ std::array<std::vector<uint8_t>, std::size(xefg_cuda::kLayers)> gOverrideBlobs{}
 std::array<std::vector<uint8_t>, std::size(xefg_cuda::kLayers)> gAbDot4Blobs{};
 std::atomic<bool> gAbDot4BlobsLoaded{false};
 std::atomic<bool> gAbDot4PsoFailed{false};
+// v17r58k: secondary wave64 blobs loaded on RDNA 2 ONLY when dlssg_to_xefg_ab.txt or XEFG_RDNA2_HYBRID is active.
+std::array<std::vector<uint8_t>, std::size(xefg_cuda::kLayers)> gHybridW64Blobs{};
+std::atomic<bool> gHybridW64BlobsLoaded{false};
 std::atomic<bool> gAbPairActive{false};
 std::atomic<uint8_t> gAbPairRoute{2};
 std::atomic<bool> gAbPairChain{true};
+std::atomic<uint32_t> gAbPairW32Mask{0};
+std::atomic<uint32_t> gAbPairW64Mask{0};
 std::atomic<void*> gAbPassUser{nullptr};
 std::atomic<AbPassBeginFn> gAbBeginPass{nullptr};
 std::atomic<AbPassEndFn> gAbEndPass{nullptr};
@@ -84,6 +105,7 @@ constexpr GUID kAmdExtIntrinsicsKeepAlive = {0x9d7a3c41, 0x5b12, 0x4f08, {0x8e,0
 // Stock owns its replacement until the provider releases the stock PSO after GPU use.
 constexpr GUID kDot4Override = {0x2bed9bc4, 0xa21f, 0x4828, {0x92,0x17,0x96,0xa1,0x72,0xe0,0x10,0xc9}};
 constexpr GUID kAbDot4PsoOverride = {0x7c41e903, 0x5b82, 0x4a19, {0x83,0x11,0x4d,0x2a,0x9f,0x0c,0x6e,0x55}};
+constexpr GUID kHybridW64PsoOverride = {0x8d52fa14, 0x6c93, 0x4b2a, {0x94,0x22,0x5e,0x3b,0xaf,0x1d,0x7f,0x66}};
 // v17r57c: uint16_t index into gPassNameTable attached to every provider compute PSO at creation time.
 constexpr GUID kPassNameIndex = {0x4a7b91c3, 0x2e64, 0x4f18, {0x9c,0x15,0x73,0xd2,0x0a,0x8f,0x64,0x2e}};
 std::mutex gPassNameMutex;
@@ -127,6 +149,7 @@ struct Recording
     ComPtr<ID3D12PipelineState> stock;
     ComPtr<ID3D12PipelineState> replacement;
     ComPtr<ID3D12PipelineState> dot4Replacement;
+    ComPtr<ID3D12PipelineState> w64Replacement;
     uint8_t layer{};
     bool dispatched{};
     bool sawDispatch{};
@@ -136,6 +159,8 @@ struct Recording
     bool abOverrideActive{false};
     uint8_t abRoute{2};
     bool abChainEnabled{true};
+    uint32_t abW32Mask{0};
+    uint32_t abW64Mask{0};
     void* abPassUser{nullptr};
     AbPassBeginFn abBeginPass{nullptr};
     AbPassEndFn abEndPass{nullptr};
@@ -167,6 +192,7 @@ struct Recording
         stock.Reset();
         replacement.Reset();
         dot4Replacement.Reset();
+        w64Replacement.Reset();
         layer = 0;
         flowKind = FallbackFlowScale::ShaderKind::None;
         flowStock.Reset();
@@ -220,6 +246,8 @@ struct Recording
         stock = pso;
         UINT dot4Sz = sizeof(ID3D12PipelineState*);
         (void)pso->GetPrivateData(kAbDot4PsoOverride, &dot4Sz, dot4Replacement.GetAddressOf());
+        UINT w64Sz = sizeof(ID3D12PipelineState*);
+        (void)pso->GetPrivateData(kHybridW64PsoOverride, &w64Sz, w64Replacement.GetAddressOf());
         gBinds.fetch_add(1, std::memory_order_relaxed);
     }
 };
@@ -579,20 +607,48 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
                               : curArch == Arch::Rdna2 ? VulkanPolicy::AmdArch::Rdna2
                                                        : VulkanPolicy::AmdArch::Unknown;
         const bool nativeActive = gNativeWmmaActive.load(std::memory_order_acquire);
-        const auto effectiveRoute = VulkanPolicy::ResolveEffectiveD3D12ExecRoute(
-            policyArch, nativeActive, gRdna2Dot4OptIn.load(std::memory_order_acquire), abActive, abRoute);
+        const bool hybridMode = (abActive && abRoute == static_cast<uint8_t>(xefg_ab::AbRoute::Hybrid)) ||
+            (!abActive && curArch == Arch::Rdna2 && gRdna2HybridActive.load(std::memory_order_acquire));
 
-        // v17r56b / v17r58i: Stock route (A/B route=stock, or RDNA 2 default stock) dispatches stock PSO
-        // verbatim (no grid recalc, no chain OnPreDispatch) while keeping dot4 PSOs & hooks armed.
-        if (effectiveRoute == VulkanPolicy::EffectiveD3D12ExecRoute::Stock)
+        ID3D12PipelineState* hybridTargetPso = nullptr;
+        if (hybridMode)
         {
-            gLists.entries[I].original.bind(list, recording->stock.Get());
+            const uint32_t w32Mask = abActive ? recording->abW32Mask : gRdna2HybridW32Mask.load(std::memory_order_acquire);
+            const uint32_t w64Mask = abActive ? recording->abW64Mask : gRdna2HybridW64Mask.load(std::memory_order_acquire);
+            const auto hv = xefg_ab::ResolveLayerVariant(
+                xefg_ab::AbRoute::Hybrid, recording->layer, w32Mask, w64Mask,
+                recording->replacement.Get() != nullptr, recording->w64Replacement.Get() != nullptr);
+            if (hv == xefg_ab::HybridLayerVariant::Stock)
             {
-                ScopedAbPass pass(recording, list, layerPassName);
-                gLists.entries[I].original.dispatch(list, x, y, z);
+                gLists.entries[I].original.bind(list, recording->stock.Get());
+                {
+                    ScopedAbPass pass(recording, list, layerPassName);
+                    gLists.entries[I].original.dispatch(list, x, y, z);
+                }
+                recording->dispatched = true;
+                return;
             }
-            recording->dispatched = true;
-            return;
+            hybridTargetPso = (hv == xefg_ab::HybridLayerVariant::W64)
+                ? recording->w64Replacement.Get()
+                : recording->replacement.Get();
+        }
+        else
+        {
+            const auto effectiveRoute = VulkanPolicy::ResolveEffectiveD3D12ExecRoute(
+                policyArch, nativeActive, gRdna2Dot4OptIn.load(std::memory_order_acquire), abActive, abRoute);
+
+            // v17r56b / v17r58i: Stock route (A/B route=stock, or RDNA 2 default stock) dispatches stock PSO
+            // verbatim (no grid recalc, no chain OnPreDispatch) while keeping dot4 PSOs & hooks armed.
+            if (effectiveRoute == VulkanPolicy::EffectiveD3D12ExecRoute::Stock)
+            {
+                gLists.entries[I].original.bind(list, recording->stock.Get());
+                {
+                    ScopedAbPass pass(recording, list, layerPassName);
+                    gLists.entries[I].original.dispatch(list, x, y, z);
+                }
+                recording->dispatched = true;
+                return;
+            }
         }
 
         // Only enter U-Net chain when chain is allowed (either A/B off, or A/B set has route=native & chain=1).
@@ -632,7 +688,8 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
         //   - A/B route=dot4 while native active -> pre-created dot4Replacement
         //   - otherwise -> replacement (native or dot4 depending on startup route)
         const bool wantDot4Hot = abActive && abRoute == 1u && gNativeWmmaActive.load(std::memory_order_acquire);
-        ID3D12PipelineState* targetPso = wantDot4Hot ? recording->dot4Replacement.Get() : recording->replacement.Get();
+        ID3D12PipelineState* targetPso = hybridMode ? hybridTargetPso
+            : (wantDot4Hot ? recording->dot4Replacement.Get() : recording->replacement.Get());
 
         const UINT width = x * layer.intelW;
         const UINT height = y * layer.intelH;
@@ -1198,6 +1255,30 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
 
         const bool rdna2EnvOff = IsEnvOff(L"XEFG_RDNA2_DOT4");
         const bool rdna2Dot4OptIn = IsEnvOn(L"XEFG_RDNA2_DOT4");
+        bool rdna2HybridActive = false;
+        uint32_t rdna2HybridW32 = 0u;
+        uint32_t rdna2HybridW64 = 0u;
+        if (arch == Arch::Rdna2)
+        {
+            wchar_t hybEnv[512]{};
+            const DWORD hybLen = GetEnvironmentVariableW(L"XEFG_RDNA2_HYBRID", hybEnv, static_cast<DWORD>(std::size(hybEnv)));
+            if (hybLen > 0 && hybLen < std::size(hybEnv))
+            {
+                std::string hybAscii;
+                hybAscii.reserve(hybLen);
+                for (DWORD k = 0; k < hybLen; ++k)
+                    hybAscii.push_back(static_cast<char>(hybEnv[k] & 0x7Fu));
+                std::string hybErr;
+                if (xefg_ab::ParseHybridLayerList(hybAscii, rdna2HybridW32, rdna2HybridW64, hybErr))
+                {
+                    rdna2HybridActive = true;
+                }
+                else
+                {
+                    Log("wmma_route", "\"note\":\"rdna2_hybrid_env_invalid\",\"error\":\"" + hybErr + "\"");
+                }
+            }
+        }
         const auto dot4Mode = nativeWmmaActive
             ? VulkanPolicy::Dot4OverrideMode::None
             : VulkanPolicy::SelectD3D12Dot4OverrideMode(
@@ -1336,7 +1417,49 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         gDot4Split.store(dot4Split, std::memory_order_release);
         gDot4Wave64.store(dot4Wave64, std::memory_order_release);
         gRdna2Dot4OptIn.store(arch == Arch::Rdna2 && rdna2Dot4OptIn, std::memory_order_release);
+        gRdna2HybridW32Mask.store(rdna2HybridActive ? rdna2HybridW32 : 0u, std::memory_order_release);
+        gRdna2HybridW64Mask.store(rdna2HybridActive ? rdna2HybridW64 : 0u, std::memory_order_release);
+        gRdna2HybridActive.store(rdna2HybridActive, std::memory_order_release);
         gShapeRejectLoggedMask.store(0u, std::memory_order_relaxed);
+
+        // v17r58k: lazily load wave64 blobs on RDNA 2 ONLY when dlssg_to_xefg_ab.txt or XEFG_RDNA2_HYBRID is active.
+        for (auto& b : gHybridW64Blobs)
+            b.clear();
+        gHybridW64BlobsLoaded.store(false, std::memory_order_release);
+        if (arch == Arch::Rdna2 && useD3D12Dot4)
+        {
+            std::error_code abEc;
+            const auto abCfgPath = ThisModulePath().parent_path() / L"dlssg_to_xefg_ab.txt";
+            const bool needHybridW64 = rdna2HybridActive || std::filesystem::exists(abCfgPath, abEc);
+            if (needHybridW64)
+            {
+                const auto w64Dir = wmmaDir / L"wave64";
+                std::error_code dirEc;
+                if (!std::filesystem::exists(w64Dir, dirEc))
+                {
+                    Log("wmma_route", "\"note\":\"hybrid_w64_dir_missing\",\"dir\":\"wmma/wave64\"");
+                }
+                else
+                {
+                    size_t w64Loaded = 0;
+                    for (size_t i = 0; i < std::size(xefg_cuda::kLayers); ++i)
+                    {
+                        const auto& l = xefg_cuda::kLayers[i];
+                        auto b = LoadDxbcFile(w64Dir / (std::string(l.info.program) + ".dxbc"));
+                        if (b.empty())
+                            b = LoadDxbcFile(w64Dir / (std::string(l.info.kernel) + ".dxbc"));
+                        if (!b.empty())
+                        {
+                            gHybridW64Blobs[i] = std::move(b);
+                            ++w64Loaded;
+                        }
+                    }
+                    gHybridW64BlobsLoaded.store(w64Loaded > 0u, std::memory_order_release);
+                    if (w64Loaded == 0u)
+                        Log("wmma_route", "\"note\":\"hybrid_w64_dir_empty\",\"dir\":\"wmma/wave64\"");
+                }
+            }
+        }
         gOverrideLayers.store(loadedOverrides, std::memory_order_release);
         gReason.clear();
         gPsoHookAdmission.Open();
@@ -1396,10 +1519,13 @@ void SetActiveResolution(uint32_t width, uint32_t height) noexcept
 }
 
 void SetAbPairState(bool active, uint8_t routeMode, bool chainEnabled,
-                    void* passUser, AbPassBeginFn beginPass, AbPassEndFn endPass) noexcept
+                    void* passUser, AbPassBeginFn beginPass, AbPassEndFn endPass,
+                    uint32_t hybridW32Mask, uint32_t hybridW64Mask) noexcept
 {
     gAbPairRoute.store(routeMode, std::memory_order_release);
     gAbPairChain.store(chainEnabled, std::memory_order_release);
+    gAbPairW32Mask.store(hybridW32Mask, std::memory_order_release);
+    gAbPairW64Mask.store(hybridW64Mask, std::memory_order_release);
     gAbPassUser.store(passUser, std::memory_order_release);
     gAbBeginPass.store(beginPass, std::memory_order_release);
     gAbEndPass.store(endPass, std::memory_order_release);
@@ -1449,6 +1575,15 @@ bool CheckAbSetReadiness(uint8_t routeMode, bool chainEnabled, bool& unavailable
         }
         if (chainEnabled)
             return gUNetChain.Ready();
+        return true;
+    }
+    if (routeMode == static_cast<uint8_t>(xefg_ab::AbRoute::Hybrid)) // Hybrid (RDNA 2 only)
+    {
+        if (!IsRdna2() || !UsesD3D12Dot4Override())
+        {
+            unavailableOut = true;
+            return false;
+        }
         return true;
     }
     unavailableOut = true;
@@ -1536,7 +1671,14 @@ bool Dot4Wave64Active() noexcept
 
 bool Rdna2DefaultStockActive() noexcept
 {
-    return IsRdna2() && UsesD3D12Dot4Override() && !gRdna2Dot4OptIn.load(std::memory_order_acquire);
+    return IsRdna2() && UsesD3D12Dot4Override() &&
+        !gRdna2Dot4OptIn.load(std::memory_order_acquire) &&
+        !gRdna2HybridActive.load(std::memory_order_acquire);
+}
+
+bool Rdna2HybridActive() noexcept
+{
+    return IsRdna2() && UsesD3D12Dot4Override() && gRdna2HybridActive.load(std::memory_order_acquire);
 }
 
 bool UNetChainReady() noexcept
@@ -1765,6 +1907,21 @@ void OnCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPE
                     (void)stockPso->SetPrivateDataInterface(kAbDot4PsoOverride, d4Pso.Get());
                 else
                     gAbDot4PsoFailed.store(true, std::memory_order_release);
+            }
+        }
+        // v17r58k: secondary wave64 PSO on the same 3-param RS for RDNA 2 hybrid route.
+        if (gHybridW64BlobsLoaded.load(std::memory_order_acquire))
+        {
+            const auto& w64Blob = gHybridW64Blobs[layerIdx - 1];
+            if (!w64Blob.empty())
+            {
+                D3D12_COMPUTE_PIPELINE_STATE_DESC w64Desc = *desc;
+                w64Desc.CS.pShaderBytecode = w64Blob.data();
+                w64Desc.CS.BytecodeLength = w64Blob.size();
+                w64Desc.CachedPSO = {};
+                ComPtr<ID3D12PipelineState> w64Pso;
+                if (SUCCEEDED(origCreate(device, &w64Desc, IID_PPV_ARGS(&w64Pso))) && w64Pso)
+                    (void)stockPso->SetPrivateDataInterface(kHybridW64PsoOverride, w64Pso.Get());
             }
         }
     }
@@ -2147,6 +2304,8 @@ xefgd_result_t ExecuteDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* li
     recording.abOverrideActive = gAbPairActive.load(std::memory_order_acquire);
     recording.abRoute = gAbPairRoute.load(std::memory_order_acquire);
     recording.abChainEnabled = gAbPairChain.load(std::memory_order_acquire);
+    recording.abW32Mask = gAbPairW32Mask.load(std::memory_order_acquire);
+    recording.abW64Mask = gAbPairW64Mask.load(std::memory_order_acquire);
     recording.abPassUser = gAbPassUser.load(std::memory_order_acquire);
     recording.abBeginPass = gAbBeginPass.load(std::memory_order_acquire);
     recording.abEndPass = gAbEndPass.load(std::memory_order_acquire);

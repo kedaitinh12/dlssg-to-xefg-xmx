@@ -84,6 +84,7 @@ enum class AbRoute : uint8_t
 	Dot4 = 1,   // D3D12 DP4a / dot4 override
 	Native = 2, // D3D12 native WMMA (amd_driver_ext)
 	Bridge = 3, // D3D12->Vulkan bridge (restart-only, cannot hot-swap)
+	Hybrid = 4, // Per-layer RDNA 2 hybrid (stock / w32 / w64 via bitmasks)
 };
 
 inline constexpr const char* AbRouteName(AbRoute r) noexcept
@@ -94,8 +95,61 @@ inline constexpr const char* AbRouteName(AbRoute r) noexcept
 	case AbRoute::Dot4:   return "dot4";
 	case AbRoute::Native: return "native";
 	case AbRoute::Bridge: return "bridge";
+	case AbRoute::Hybrid: return "hybrid";
 	default: return "unknown";
 	}
+}
+
+// v17r58k: Per-layer variant selection for RDNA 2 hybrid route (and A/B route=hybrid).
+enum class HybridLayerVariant : uint8_t
+{
+	Stock = 0,
+	W32   = 1,
+	W64   = 2,
+};
+
+// Exact 17 program names matching xefg_cuda::kLayers (1-based index 1..17, bit = 1u << (idx - 1)).
+inline constexpr std::array<std::string_view, 17> kHybridLayerPrograms = {
+	"aa016078", "198d6bf8", "dcd8becf", "efbe3788", "50f0c205", "a3c3caa1",
+	"9481d452", "06e97933", "3ed03daf", "748b0baf", "cb391582", "fc1b8a04",
+	"3459485",  "3452733",  "55e5d6b9", "34517926", "3453044",
+};
+
+inline constexpr uint32_t FindHybridLayerIndex(std::string_view program) noexcept
+{
+	for (size_t i = 0; i < kHybridLayerPrograms.size(); ++i)
+	{
+		if (kHybridLayerPrograms[i] == program)
+			return static_cast<uint32_t>(i + 1u);
+	}
+	return 0u;
+}
+
+// Pure per-layer variant resolver for HookDispatch (v17r58k).
+inline constexpr HybridLayerVariant ResolveLayerVariant(
+	AbRoute route,
+	uint32_t layerIdx,
+	uint32_t w32Mask,
+	uint32_t w64Mask,
+	bool hasW32Pso,
+	bool hasW64Pso) noexcept
+{
+	if (route == AbRoute::Stock)
+		return HybridLayerVariant::Stock;
+	if (route == AbRoute::Dot4)
+		return hasW32Pso ? HybridLayerVariant::W32 : HybridLayerVariant::Stock;
+	if (route == AbRoute::Hybrid)
+	{
+		if (layerIdx < 1u || layerIdx > kHybridLayerPrograms.size())
+			return HybridLayerVariant::Stock;
+		const uint32_t bit = 1u << (layerIdx - 1u);
+		if ((w64Mask & bit) != 0u && hasW64Pso)
+			return HybridLayerVariant::W64;
+		if ((w32Mask & bit) != 0u && hasW32Pso)
+			return HybridLayerVariant::W32;
+		return HybridLayerVariant::Stock;
+	}
+	return HybridLayerVariant::Stock;
 }
 
 struct AbSet
@@ -107,6 +161,8 @@ struct AbSet
 	// a batch and did not expose the Dp4aModel retiming shader set.
 	bool flowTime{ false };
 	bool restartOnly{ false };
+	uint32_t w32Mask{ 0u };
+	uint32_t w64Mask{ 0u };
 };
 
 struct AbConfig
@@ -151,6 +207,73 @@ inline bool ParseU32Strict(std::string_view v, uint32_t& out) noexcept
 		if (acc > 0xFFFFFFFFull) return false;
 	}
 	out = static_cast<uint32_t>(acc);
+	return true;
+}
+
+// Parses "prog1:w32,prog2:w64,..." into 32-bit layer masks (bit = 1u << (layerIdx - 1)).
+// Rejects empty list, unknown layer names, or variants other than w32/w64.
+inline bool ParseHybridLayerList(std::string_view text, uint32_t& w32Mask, uint32_t& w64Mask, std::string& errorOut)
+{
+	w32Mask = 0u;
+	w64Mask = 0u;
+	errorOut.clear();
+	const std::string trimmed = TrimAscii(text);
+	if (trimmed.empty())
+	{
+		errorOut = "empty hybrid layer list";
+		return false;
+	}
+	size_t pos = 0;
+	while (pos <= trimmed.size())
+	{
+		const size_t comma = trimmed.find(',', pos);
+		const std::string tok = TrimAscii(comma == std::string::npos
+			? std::string_view(trimmed).substr(pos)
+			: std::string_view(trimmed).substr(pos, comma - pos));
+		if (tok.empty())
+		{
+			errorOut = "empty entry in hybrid layer list";
+			return false;
+		}
+		const size_t colon = tok.find(':');
+		if (colon == std::string::npos || colon == 0u || colon + 1u >= tok.size() || tok.find(':', colon + 1u) != std::string::npos)
+		{
+			errorOut = "malformed hybrid layer entry '" + tok + "' (expected <program>:<w32|w64>)";
+			return false;
+		}
+		const std::string prog = TrimAscii(std::string_view(tok).substr(0, colon));
+		const std::string var = TrimAscii(std::string_view(tok).substr(colon + 1u));
+		const uint32_t layerIdx = FindHybridLayerIndex(prog);
+		if (layerIdx == 0u)
+		{
+			errorOut = "unknown layer '" + prog + "' in hybrid layer list";
+			return false;
+		}
+		const uint32_t bit = 1u << (layerIdx - 1u);
+		if (var == "w32")
+		{
+			w32Mask |= bit;
+			w64Mask &= ~bit;
+		}
+		else if (var == "w64")
+		{
+			w64Mask |= bit;
+			w32Mask &= ~bit;
+		}
+		else
+		{
+			errorOut = "invalid variant '" + var + "' for layer '" + prog + "' (expected w32 or w64)";
+			return false;
+		}
+		if (comma == std::string::npos)
+			break;
+		pos = comma + 1u;
+	}
+	if (w32Mask == 0u && w64Mask == 0u)
+	{
+		errorOut = "empty hybrid layer list";
+		return false;
+	}
 	return true;
 }
 
@@ -215,6 +338,9 @@ inline AbConfig ParseAbConfig(std::string_view text)
 		AbSet s{};
 		s.name = setName;
 		bool setBad = false;
+		bool hasLayers = false;
+		bool inLayers = false;
+		std::string layersSpec;
 		size_t pos = 0;
 		while (pos <= rest.size())
 		{
@@ -225,8 +351,15 @@ inline AbConfig ParseAbConfig(std::string_view text)
 			if (!kv.empty())
 			{
 				const size_t eq = kv.find('=');
-				if (eq == std::string::npos || eq == 0 || eq + 1 >= kv.size())
+				if (inLayers && eq == std::string::npos)
 				{
+					if (!layersSpec.empty())
+						layersSpec.push_back(',');
+					layersSpec += kv;
+				}
+				else if (eq == std::string::npos || eq == 0)
+				{
+					inLayers = false;
 					setBad = true;
 					++cfg.parseErrors;
 					cfg.warnings.push_back("line " + std::to_string(lineNo) + ": malformed token '" + kv + "'");
@@ -235,27 +368,44 @@ inline AbConfig ParseAbConfig(std::string_view text)
 				{
 					const std::string k = TrimAscii(std::string_view(kv).substr(0, eq));
 					const std::string v = TrimAscii(std::string_view(kv).substr(eq + 1));
-					bool b = false;
-					if (k == "route")
+					inLayers = false;
+					if (k == "layers")
 					{
-						if (v == "stock") s.route = AbRoute::Stock;
-						else if (v == "dot4") s.route = AbRoute::Dot4;
-						else if (v == "native") s.route = AbRoute::Native;
-						else if (v == "bridge") { s.route = AbRoute::Bridge; s.restartOnly = true; }
+						hasLayers = true;
+						inLayers = true;
+						layersSpec = v;
+					}
+					else if (v.empty())
+					{
+						setBad = true;
+						++cfg.parseErrors;
+						cfg.warnings.push_back("line " + std::to_string(lineNo) + ": malformed token '" + kv + "'");
+					}
+					else
+					{
+						bool b = false;
+						if (k == "route")
+						{
+							if (v == "stock") s.route = AbRoute::Stock;
+							else if (v == "dot4") s.route = AbRoute::Dot4;
+							else if (v == "native") s.route = AbRoute::Native;
+							else if (v == "bridge") { s.route = AbRoute::Bridge; s.restartOnly = true; }
+							else if (v == "hybrid") s.route = AbRoute::Hybrid;
+							else
+							{
+								setBad = true;
+								++cfg.parseErrors;
+								cfg.warnings.push_back("line " + std::to_string(lineNo) + ": unknown route '" + v + "'");
+							}
+						}
+						else if (k == "chain" && ParseBool01(v, b)) s.chain = b;
+						else if (k == "flowtime" && ParseBool01(v, b)) s.flowTime = b;
 						else
 						{
 							setBad = true;
 							++cfg.parseErrors;
-							cfg.warnings.push_back("line " + std::to_string(lineNo) + ": unknown route '" + v + "'");
+							cfg.warnings.push_back("line " + std::to_string(lineNo) + ": unknown or invalid key '" + kv + "'");
 						}
-					}
-					else if (k == "chain" && ParseBool01(v, b)) s.chain = b;
-					else if (k == "flowtime" && ParseBool01(v, b)) s.flowTime = b;
-					else
-					{
-						setBad = true;
-						++cfg.parseErrors;
-						cfg.warnings.push_back("line " + std::to_string(lineNo) + ": unknown or invalid key '" + kv + "'");
 					}
 				}
 			}
@@ -263,7 +413,33 @@ inline AbConfig ParseAbConfig(std::string_view text)
 			pos = comma + 1;
 		}
 
-		if (!setBad && s.chain && (s.route == AbRoute::Dot4 || s.route == AbRoute::Stock))
+		if (!setBad && s.route == AbRoute::Hybrid)
+		{
+			if (!hasLayers)
+			{
+				setBad = true;
+				++cfg.parseErrors;
+				cfg.warnings.push_back("line " + std::to_string(lineNo) + ": set '" + s.name + "' uses route=hybrid without layers=...");
+			}
+			else
+			{
+				std::string err;
+				if (!ParseHybridLayerList(layersSpec, s.w32Mask, s.w64Mask, err))
+				{
+					setBad = true;
+					++cfg.parseErrors;
+					cfg.warnings.push_back("line " + std::to_string(lineNo) + ": set '" + s.name + "' invalid layers: " + err);
+				}
+			}
+		}
+		else if (!setBad && hasLayers)
+		{
+			setBad = true;
+			++cfg.parseErrors;
+			cfg.warnings.push_back("line " + std::to_string(lineNo) + ": set '" + s.name + "' specifies layers=... without route=hybrid");
+		}
+
+		if (!setBad && s.chain && (s.route == AbRoute::Dot4 || s.route == AbRoute::Stock || s.route == AbRoute::Hybrid))
 		{
 			setBad = true;
 			++cfg.parseErrors;
