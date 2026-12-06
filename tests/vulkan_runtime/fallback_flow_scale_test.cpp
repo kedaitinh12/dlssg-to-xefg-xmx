@@ -65,6 +65,50 @@ int main()
     CHECK(ComputeFlowTime(0.0f, 5, 4) == 0.0f); // out-of-range frameIndex
     CHECK(ComputeFlowTime(1.0f, 1, 1) == 0.0f); // >= 1.0 ignored
 
+    // 3b. ComputeFlowTime with forceMultiGen=true (v17r57a FlowTime 0.5 for Model 16):
+    //     2x preserves exact old behavior; 3x-6x compute frameIndex / (frameCount + 1) for all valid indices.
+    CHECK(ComputeFlowTime(0.0f, 1, 1, true) == 0.0f);          // 2x unchanged
+    CHECK(Near(ComputeFlowTime(0.37f, 1, 1, true), 0.37f));    // 2x custom interpolationTime unchanged
+    CHECK(ComputeFlowTime(1.0f, 1, 1, true) == 0.0f);          // >= 1.0 ignored on 2x
+    CHECK(ComputeFlowTime(0.0f, 0, 0, true) == 0.0f);          // 0 frames
+    for (uint32_t count = 1u; count <= 5u; ++count)
+    {
+        // Out-of-range indices always return 0.0f
+        CHECK(ComputeFlowTime(0.0f, 0u, count, false) == 0.0f);
+        CHECK(ComputeFlowTime(0.0f, 0u, count, true) == 0.0f);
+        CHECK(ComputeFlowTime(0.0f, count + 1u, count, false) == 0.0f);
+        CHECK(ComputeFlowTime(0.0f, count + 1u, count, true) == 0.0f);
+        for (uint32_t idx = 1u; idx <= count; ++idx)
+        {
+            const float expected = static_cast<float>(idx) * (1.0f / static_cast<float>(count + 1u));
+            // Default (forceMultiGen=false): 2x-4x -> 0.0f, 5x-6x -> expected
+            const float gotDefault = ComputeFlowTime(0.0f, idx, count, false);
+            CHECK(count <= 3u ? (gotDefault == 0.0f) : Near(gotDefault, expected));
+            // forceMultiGen=true: 2x -> 0.0f (unchanged), 3x-6x -> expected
+            const float gotForce = ComputeFlowTime(0.0f, idx, count, true);
+            CHECK(count == 1u ? (gotForce == 0.0f) : Near(gotForce, expected));
+            // Custom interpolationTime in (0,1) always takes precedence
+            CHECK(Near(ComputeFlowTime(0.42f, idx, count, true), 0.42f));
+        }
+    }
+    // Verify 3x/4x NetTime & FlowUp patching including 4x middle frame (t = 0.5 -> scale 1.0/1.0)
+    for (const float t : {1.0f / 3.0f, 2.0f / 3.0f, 0.25f, 0.5f, 0.75f})
+    {
+        uint32_t r = 0u;
+        uint32_t wCoarse[12]{}; wCoarse[11] = NetTime(t);
+        uint32_t wRefine[12]{}; wRefine[11] = NetTime(t);
+        CHECK(TryPatchNetConstants(wCoarse, 12u, t, r));
+        CHECK(TryPatchNetConstants(wRefine, 12u, t, r));
+        CHECK(r == 2u);
+        CHECK(wCoarse[11] == NetTime(0.5f) && wRefine[11] == NetTime(0.5f));
+        uint32_t wFlow[13]{};
+        CHECK(TryPatchFlowUpConstants(wFlow, 13u, t, r));
+        float sp = 0.0f, sn = 0.0f;
+        std::memcpy(&sp, &wFlow[1], sizeof(float));
+        std::memcpy(&sn, &wFlow[5], sizeof(float));
+        CHECK(Near(sp, 2.0f * t) && Near(sn, 2.0f * (1.0f - t)));
+    }
+
     // 4. NetTime quantization & flow scales
     CHECK(NetTime(0.5f) == 63u);
     CHECK(NetTime(0.0f) == 0u);

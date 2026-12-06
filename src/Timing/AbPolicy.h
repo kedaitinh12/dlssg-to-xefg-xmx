@@ -100,6 +100,7 @@ struct AbSet
 	std::string name;
 	AbRoute route{ AbRoute::Native };
 	bool chain{ false };
+	bool flowTime{ false };
 	bool shareFlows{ false };
 	bool restartOnly{ false };
 };
@@ -245,6 +246,7 @@ inline AbConfig ParseAbConfig(std::string_view text)
 						}
 					}
 					else if (k == "chain" && ParseBool01(v, b)) s.chain = b;
+					else if (k == "flowtime" && ParseBool01(v, b)) s.flowTime = b;
 					else if (k == "shareflows" && ParseBool01(v, b)) s.shareFlows = b;
 					else
 					{

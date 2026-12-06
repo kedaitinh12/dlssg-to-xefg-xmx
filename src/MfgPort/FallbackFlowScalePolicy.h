@@ -40,6 +40,7 @@ inline constexpr std::array<KnownShader, 5> kKnownShaders = {{
 }};
 
 inline constexpr uint32_t kXeFgOwnMaxGeneratedFrames = 3u; // 2x (1), 3x (2), 4x (3) stay XeFG native
+inline constexpr uint32_t kMinMultiGenFrames = 2u;         // 3x (2 generated frames) and above
 inline constexpr size_t kNetRootConstantsDwords = 12u;
 inline constexpr size_t kNetTimeConstantWord = 11u;
 inline constexpr size_t kFlowUpRootConstantsDwords = 13u;
@@ -83,12 +84,17 @@ inline ShaderKind ClassifyShader(const void* data, size_t size) noexcept
 }
 
 // Returns the target interpolation time t in (0, 1) when flows should be scaled from t = 0.5,
-// or 0.0f when XeFG's own flow networks should receive the frame time unchanged (2x-4x).
-inline float ComputeFlowTime(float interpolationTime, uint32_t frameIndex, uint32_t frameCount) noexcept
+// or 0.0f when XeFG's own flow networks should receive the frame time unchanged.
+// When forceMultiGen is false (default), only 5x/6x (frameCount > 3) or custom interpolationTime activate.
+// When forceMultiGen is true (v17r57a FlowTime 0.5 / ShareFlows), 3x+ (frameCount >= 2) also activate;
+// 2x (frameCount == 1) always preserves existing behavior (0.0f unless custom interpolationTime is set).
+inline float ComputeFlowTime(float interpolationTime, uint32_t frameIndex, uint32_t frameCount,
+                             bool forceMultiGen = false) noexcept
 {
     if (interpolationTime > 0.0f && interpolationTime < 1.0f)
         return interpolationTime;
-    if (frameCount > kXeFgOwnMaxGeneratedFrames && frameIndex >= 1u && frameIndex <= frameCount)
+    const uint32_t minCount = forceMultiGen ? kMinMultiGenFrames : (kXeFgOwnMaxGeneratedFrames + 1u);
+    if (frameCount >= minCount && frameIndex >= 1u && frameIndex <= frameCount)
         return static_cast<float>(frameIndex) * (1.0f / static_cast<float>(frameCount + 1u));
     return 0.0f;
 }

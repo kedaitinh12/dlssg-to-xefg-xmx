@@ -62,7 +62,7 @@ using AbPassEndFn = void (*)(void* user, ID3D12GraphicsCommandList* list) noexce
 // routeMode: 0=Stock, 1=Dot4, 2=Native.
 void SetAbPairState(bool active, uint8_t routeMode, bool chainEnabled,
                     void* passUser = nullptr, AbPassBeginFn beginPass = nullptr, AbPassEndFn endPass = nullptr) noexcept;
-bool CheckAbSetReadiness(uint8_t routeMode, bool chainEnabled, bool& unavailableOut) noexcept;
+bool CheckAbSetReadiness(uint8_t routeMode, bool chainEnabled, bool& unavailableOut, bool requireFlowScale = false) noexcept;
 bool Supported() noexcept;
 bool IsRdna4() noexcept;
 bool IsRdna2() noexcept;
@@ -91,7 +91,7 @@ void OnCreateProviderComputePsoForDump(const D3D12_COMPUTE_PIPELINE_STATE_DESC* 
 void OnCreateFallbackFlowPipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID iid, void* stockPso, CreateComputePsoFn origCreate) noexcept;
 void ResetFallbackFlowShaderSetLog() noexcept;
 xefgd_result_t ExecuteDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& params,
-                           float interpolationTime, bool& usedDot4);
+                           float interpolationTime, bool& usedDot4, float flowTime = 0.0f);
 xefgd_result_t ExecuteFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& params,
                                         float interpolationTime, float flowTime);
 using RetireResourceFn = void (*)(ID3D12Resource* res) noexcept;

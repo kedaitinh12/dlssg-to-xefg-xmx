@@ -127,8 +127,9 @@ struct Recording
     void* abPassUser{nullptr};
     AbPassBeginFn abBeginPass{nullptr};
     AbPassEndFn abEndPass{nullptr};
-    // Fallback (Dp4aModel) flow-scaling state (active only when flowTime > 0.0f).
+    // Flow-scaling state (active when flowTime > 0.0f on either Dp4aModel or Model 16).
     float flowTime{0.0f};
+    bool flowScaleOnly{false};
     uint32_t retimed{0};
     FallbackFlowScale::ShaderKind flowKind{FallbackFlowScale::ShaderKind::None};
     ComPtr<ID3D12PipelineState> flowStock;
@@ -173,8 +174,13 @@ struct Recording
                     if (SUCCEEDED(pso->GetPrivateData(kFallbackFlowUpOverride, &ovSize, flowUpReplacement.GetAddressOf())) && flowUpReplacement)
                         flowStock = pso;
                 }
+                // Dp4aModel (flowScaleOnly) has no layer overrides. On Model 16 a classified flow shader still
+                // looks up its WMMA/dot4 override below, so retiming never silently drops a layer to stock.
+                if (flowScaleOnly)
+                    return;
             }
-            return;
+            else if (flowScaleOnly)
+                return;
         }
 
         UINT size = sizeof(ID3D12PipelineState*);
@@ -373,7 +379,7 @@ void STDMETHODCALLTYPE HookSetComputeRoot32BitConstants(ID3D12GraphicsCommandLis
             FallbackFlowScale::RecordRootConstants(gRecording->rootConstants, gRecording->rootConstantsCount,
                                                    rootParamIndex, num32BitValues, pSrcData, destOffsetIn32BitValues);
         }
-        else if (rootParamIndex == 2u && pSrcData && num32BitValues > 0u)
+        if (!gRecording->flowScaleOnly && rootParamIndex == 2u && pSrcData && num32BitValues > 0u)
         {
             const auto* words = static_cast<const uint32_t*>(pSrcData);
             for (UINT i = 0; i < num32BitValues; ++i)
@@ -432,6 +438,7 @@ void STDMETHODCALLTYPE HookSetDescriptorHeaps(ID3D12GraphicsCommandList* list, U
 void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z)
 {
     auto* recording = gRecording;
+    const bool dumpCap = recording && recording->list == list && gDispatchDump.IsCapturing();
     if (recording && recording->list == list && recording->flowTime > 0.0f &&
         recording->flowKind != FallbackFlowScale::ShaderKind::None &&
         !gFallbackFlowUpFailed.load(std::memory_order_acquire))
@@ -467,14 +474,20 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
                     if (const auto fn = gLog.load(std::memory_order_relaxed))
                         fn("fallback_flow_scale", "\"state\":\"active\",\"mode\":\"retime_0.5_linear_scale\"");
                 }
+                const uint32_t dumpIdx = dumpCap
+                    ? gDispatchDump.BeforeDispatch(list, 0u, xefg_dispatch_dump::DispatchMode::Stock,
+                        "FlowUp_scaled", recording->flowStock.Get(), x, y, z,
+                        recording->hostRootState, recording->param0TablePtr, recording->param1TablePtr)
+                    : UINT32_MAX;
                 gOriginal.bind(list, recording->flowUpReplacement.Get());
                 gOriginal.dispatch(list, x, y, z);
+                if (dumpCap)
+                    gDispatchDump.AfterDispatch(list, dumpIdx);
                 gOriginal.bind(list, recording->flowStock.Get());
                 return;
             }
         }
     }
-    const bool dumpCap = recording && recording->list == list && gDispatchDump.IsCapturing();
     if (recording && recording->list == list && recording->layer && !gNativeDegraded.load(std::memory_order_acquire))
     {
         const auto& layer = xefg_cuda::kLayers[recording->layer - 1];
@@ -1260,9 +1273,19 @@ void SetAbPairState(bool active, uint8_t routeMode, bool chainEnabled,
     gAbPairActive.store(active, std::memory_order_release);
 }
 
-bool CheckAbSetReadiness(uint8_t routeMode, bool chainEnabled, bool& unavailableOut) noexcept
+bool CheckAbSetReadiness(uint8_t routeMode, bool chainEnabled, bool& unavailableOut, bool requireFlowScale) noexcept
 {
     unavailableOut = false;
+    if (requireFlowScale)
+    {
+        if (gFallbackFlowUpFailed.load(std::memory_order_acquire))
+        {
+            unavailableOut = true;
+            return false;
+        }
+        if (!gFallbackFlowUpReady.load(std::memory_order_acquire))
+            return false;
+    }
     const bool nativeOn = gNativeWmmaActive.load(std::memory_order_acquire) && !gNativeDegraded.load(std::memory_order_acquire);
     if (routeMode == 0u) // Stock
         return true;
@@ -1755,11 +1778,19 @@ static bool InstallRecordingHooks(ID3D12GraphicsCommandList* list)
 }
 
 xefgd_result_t ExecuteDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* list,
-                           const xefgd_exec_params_t& params, float interpolationTime, bool& usedDot4)
+                           const xefgd_exec_params_t& params, float interpolationTime, bool& usedDot4, float flowTime)
 {
+    static const bool sFlowScaleDisabled = IsEnvOn(L"XEFG_DISABLE_FALLBACK_FLOW_SCALE");
     Recording recording{};
     recording.list = InstallRecordingHooks(list) ? list : nullptr;
     recording.context = context;
+    recording.flowScaleOnly = false;
+    if (!sFlowScaleDisabled && flowTime > 0.0f && flowTime < 1.0f &&
+        gFallbackFlowUpReady.load(std::memory_order_acquire) &&
+        !gFallbackFlowUpFailed.load(std::memory_order_acquire))
+    {
+        recording.flowTime = flowTime;
+    }
     recording.abOverrideActive = gAbPairActive.load(std::memory_order_acquire);
     recording.abRoute = gAbPairRoute.load(std::memory_order_acquire);
     recording.abChainEnabled = gAbPairChain.load(std::memory_order_acquire);
@@ -1796,6 +1827,7 @@ xefgd_result_t ExecuteFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCo
     }
     Recording recording{};
     recording.flowTime = flowTime;
+    recording.flowScaleOnly = true;
     recording.list = InstallRecordingHooks(list) ? list : nullptr;
     struct Scope
     {

@@ -261,6 +261,24 @@ int main()
 		CHECK(p2f1.activeSetIndex == 1u && p2f1.counting);
 	}
 
+	// 11. v17r57a: flowtime=0|1 parsing on all hot routes & invalid value rejection
+	{
+		const auto cfg = ParseAbConfig(
+			"frames=60 warmup=12 delay=30\n"
+			"base: route=native,chain=1,flowtime=0\n"
+			"ft_chain: route=native,chain=1,flowtime=1\n"
+			"ft_dot4: route=dot4,flowtime=1\n"
+			"ft_stock: route=stock,flowtime=1\n"
+			"bad_ft: route=native,flowtime=2\n");
+		CHECK(cfg.valid);
+		CHECK(cfg.parseErrors == 1u);
+		CHECK(cfg.hotSets.size() == 4u);
+		CHECK(!cfg.hotSets[0].flowTime);
+		CHECK(cfg.hotSets[1].flowTime && cfg.hotSets[1].chain);
+		CHECK(cfg.hotSets[2].flowTime && cfg.hotSets[2].route == AbRoute::Dot4);
+		CHECK(cfg.hotSets[3].flowTime && cfg.hotSets[3].route == AbRoute::Stock);
+	}
+
 	std::printf("ab_policy_test: %d checks, %d failed\n", gChecks, gFailures);
 	return gFailures ? 1 : 0;
 }

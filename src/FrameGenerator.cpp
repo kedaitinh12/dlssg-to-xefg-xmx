@@ -3129,10 +3129,11 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	const bool tryDot4 = currentExecRoute == ActiveExecRoute::D3D12Dot4 &&
 		settings.model == MfgKernels::MfgModel && xefg_wmma::UsesD3D12Dot4Override() &&
 		!gAbForceBaselineDot4.load(std::memory_order_relaxed);
-	const float fallbackFlowTime = (!tryDot4 && currentExecRoute == ActiveExecRoute::D3D12Dxil &&
-		settings.model == MfgKernels::Dp4aModel)
-		? FallbackFlowScale::ComputeFlowTime(interpolationTime, frameIndex, frameCount)
-		: 0.0f;
+	static const bool sFlowTimeHalfEnv = []() noexcept {
+		wchar_t buf[16]{};
+		const DWORD len = GetEnvironmentVariableW(L"XEFG_FLOW_TIME_HALF", buf, static_cast<DWORD>(std::size(buf)));
+		return len > 0 && len < std::size(buf) && VulkanPolicy::IsOnWord(std::wstring_view(buf, len));
+	}();
 	// v17r56b: in-game A/B runner + zero-stall 16-real-frame GPU ring profiler.
 	// Active ONLY when XEFG_GPU_PROFILER=1 or dlssg_to_xefg_ab.txt exists next to the DLL.
 	if (!abConfigLoaded)
@@ -3180,12 +3181,14 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			const uint32_t nextIdx = abState.schedule[abState.schedulePos];
 			const auto& nextSet = abConfig.hotSets[nextIdx];
 			bool unavail = false;
+			const bool wantFlowScale = nextSet.flowTime && (frameCount >= FallbackFlowScale::kMinMultiGenFrames || customInterpTime);
 			const bool setReady = xefg_wmma::CheckAbSetReadiness(
-				static_cast<uint8_t>(nextSet.route), nextSet.chain, unavail);
+				static_cast<uint8_t>(nextSet.route), nextSet.chain, unavail, wantFlowScale);
 			const auto step = xefg_ab::NextState(abState, abConfig, /*isPairStart=*/true, setReady);
 			abLatchedSetIdx = step.activeSetIndex;
 			abLatchedRoute = static_cast<uint8_t>(abConfig.hotSets[abLatchedSetIdx].route);
 			abLatchedChain = abConfig.hotSets[abLatchedSetIdx].chain;
+			abLatchedFlowTime = abConfig.hotSets[abLatchedSetIdx].flowTime;
 			abLatchedCounting = step.counting;
 			if (step.setNotReady && abLatchedSetIdx < abSetStats.size())
 			{
@@ -3257,10 +3260,21 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		}
 		abProfiler.BeginExecute(execCmdList, frameIndex - 1u, abActive && abConfig.passes);
 	}
+	// v17r57a: FlowTime 0.5 for Model 16 (native/dot4/chain/stock via A/B flowtime=1 or XEFG_FLOW_TIME_HALF=1).
+	// 2x (frameCount == 1, no custom interpolationTime) stays 0.0f (unchanged).
+	const bool forceFlowTimeHalf = abActive ? abLatchedFlowTime : sFlowTimeHalfEnv;
+	const float model16FlowTime = (tryDot4 && forceFlowTimeHalf)
+		? FallbackFlowScale::ComputeFlowTime(interpolationTime, frameIndex, frameCount, /*forceMultiGen=*/true)
+		: 0.0f;
+	const float fallbackFlowTime = (!tryDot4 && currentExecRoute == ActiveExecRoute::D3D12Dxil &&
+		(settings.model == MfgKernels::Dp4aModel || (settings.model == MfgKernels::MfgModel && forceFlowTimeHalf)))
+		? FallbackFlowScale::ComputeFlowTime(interpolationTime, frameIndex, frameCount,
+			/*forceMultiGen=*/settings.model == MfgKernels::MfgModel)
+		: 0.0f;
 	const auto result = [&]() {
 		Log::ScopedDredEvent dredExecEvent(execCmdList, tryDot4 ? L"dlssg-to-xefg: execute-dot4" : L"dlssg-to-xefg: execute");
 		if (tryDot4)
-			return xefg_wmma::ExecuteDot4(context->handle, execCmdList, params, interpolationTime, usedDot4);
+			return xefg_wmma::ExecuteDot4(context->handle, execCmdList, params, interpolationTime, usedDot4, model16FlowTime);
 		if (fallbackFlowTime > 0.0f)
 			return xefg_wmma::ExecuteFallbackFlowScale(context->handle, execCmdList, params, interpolationTime, fallbackFlowTime);
 		return XeFG::Execute(context->handle, execCmdList, params, interpolationTime);

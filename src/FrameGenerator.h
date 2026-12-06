@@ -273,6 +273,7 @@ private:
 	uint32_t abLatchedSetIdx = 0;
 	uint8_t abLatchedRoute = 2;
 	bool abLatchedChain = true;
+	bool abLatchedFlowTime = false;
 	bool abLatchedCounting = false;
 	mutable std::mutex activeSignalsMutex;
 	std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>> activeGpuSignals;
