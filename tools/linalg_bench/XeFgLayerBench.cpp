@@ -406,6 +406,7 @@ int main(int argc, char** argv)
 	uint32_t warmup = 60;
 	uint32_t iters = 100;
 	int adapterOverride = -1;
+	bool stablePowerState = false;
 
 	for (int i = 1; i < argc; ++i)
 	{
@@ -424,6 +425,7 @@ int main(int argc, char** argv)
 		else if (a == "--warmup") warmup = static_cast<uint32_t>(std::strtoul(needVal("--warmup"), nullptr, 10));
 		else if (a == "--iters") iters = std::max<uint32_t>(10u, static_cast<uint32_t>(std::strtoul(needVal("--iters"), nullptr, 10)));
 		else if (a == "--adapter") adapterOverride = std::atoi(needVal("--adapter"));
+		else if (a == "--stable") stablePowerState = true;
 		else if (a == "--help" || a == "-h")
 		{
 			std::printf(
@@ -501,6 +503,11 @@ int main(int argc, char** argv)
 	{
 		std::printf("ERROR: D3D12CreateDevice failed\n");
 		return 1;
+	}
+	if (stablePowerState)
+	{
+		const HRESULT shr = dev->SetStablePowerState(TRUE);
+		std::printf("SetStablePowerState(TRUE): %s (hr=0x%08X)\n", SUCCEEDED(shr) ? "OK" : "unavailable (needs Windows Developer Mode)", static_cast<unsigned>(shr));
 	}
 
 	D3D12_COMMAND_QUEUE_DESC qd{};

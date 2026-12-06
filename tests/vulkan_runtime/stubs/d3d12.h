@@ -814,3 +814,23 @@ struct ID3D12Device1 : ID3D12Device
 {
 	virtual HRESULT SetResidencyPriority(UINT NumObjects, ID3D12Pageable* const* ppObjects, const D3D12_RESIDENCY_PRIORITY* pPriorities) = 0;
 };
+
+// v17r56a: ID3D12GraphicsCommandList2::WriteBufferImmediate stub for Linux syntax checks
+struct D3D12_WRITEBUFFERIMMEDIATE_PARAMETER
+{
+	D3D12_GPU_VIRTUAL_ADDRESS Dest;
+	UINT32 Value;
+};
+
+enum D3D12_WRITEBUFFERIMMEDIATE_MODE
+{
+	D3D12_WRITEBUFFERIMMEDIATE_MODE_DEFAULT = 0,
+	D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_IN = 1,
+	D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT = 2,
+};
+
+struct ID3D12GraphicsCommandList2 : ID3D12GraphicsCommandList
+{
+	virtual void WriteBufferImmediate(UINT Count, const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER* pParams,
+		const D3D12_WRITEBUFFERIMMEDIATE_MODE* pModes) = 0;
+};

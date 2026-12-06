@@ -3116,6 +3116,23 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		settings.model == MfgKernels::Dp4aModel)
 		? FallbackFlowScale::ComputeFlowTime(interpolationTime, frameIndex, frameCount)
 		: 0.0f;
+	// v17r56a: zero-stall 16-real-frame GPU ring profiler (active ONLY if XEFG_GPU_PROFILER=1 or dlssg_to_xefg_ab.txt exists).
+	static const bool sGpuProfilerRequested = []() noexcept {
+		wchar_t buf[16]{};
+		const DWORD len = GetEnvironmentVariableW(L"XEFG_GPU_PROFILER", buf, static_cast<DWORD>(std::size(buf)));
+		if (len > 0 && len < std::size(buf) && VulkanPolicy::IsOnWord(std::wstring_view(buf, len)))
+			return true;
+		std::error_code ec;
+		return std::filesystem::exists(ThisModulePath().parent_path() / L"dlssg_to_xefg_ab.txt", ec);
+	}();
+	const bool profileThis = sGpuProfilerRequested && execCmdList &&
+		(abProfiler.IsActive() || abProfiler.Initialize(device.Get(), nullptr, execCmdType));
+	if (profileThis)
+	{
+		if (frameIndex == 1u)
+			abProfiler.BeginRealFrame(++profilerRealFrameSeq, 0u, frameCount, false);
+		abProfiler.BeginExecute(execCmdList, frameIndex - 1u, false);
+	}
 	const auto result = [&]() {
 		Log::ScopedDredEvent dredExecEvent(execCmdList, tryDot4 ? L"dlssg-to-xefg: execute-dot4" : L"dlssg-to-xefg: execute");
 		if (tryDot4)
@@ -3124,6 +3141,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			return xefg_wmma::ExecuteFallbackFlowScale(context->handle, execCmdList, params, interpolationTime, fallbackFlowTime);
 		return XeFG::Execute(context->handle, execCmdList, params, interpolationTime);
 	}();
+	if (profileThis)
+		abProfiler.EndExecute(execCmdList);
 	if (benchThis)
 	{
 		nativeExecBench.Mark(execCmdList, benchPair, true);

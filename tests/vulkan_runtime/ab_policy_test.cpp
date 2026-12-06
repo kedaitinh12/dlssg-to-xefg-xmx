@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Linux unit tests for src/Timing/AbPolicy.h (v17r56a):
+//   - dlssg_to_xefg_ab.txt parsing (directives, malformed lines, unknown keys, route=bridge restart-only, <2 sets)
+//   - ABBA round ordering
+//   - Pair-boundary discipline (never switches mid-pair across frames 1..N)
+//   - Delay, warmup, not_ready handling, and end-of-round CSV flush
+//   - 16-real-frame ring SlotIndex / StampIndex bounds & collision freedom
+//   - WriteBufferImmediate stamp verification vs ring-distance fallback
+//   - Summary & passes CSV formatting
+
+#include "Timing/AbPolicy.h"
+
+#include <cstdio>
+#include <set>
+#include <string>
+#include <vector>
+
+static int gChecks = 0;
+static int gFailures = 0;
+
+#define CHECK(expr) do { \
+	++gChecks; \
+	if (!(expr)) { \
+		++gFailures; \
+		std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #expr); \
+	} \
+} while (0)
+
+int main()
+{
+	using namespace xefg_ab;
+
+	// 1. Valid config with directives, comments, hot sets, and a restart-only bridge set
+	{
+		const std::string txt =
+			"# comment line\n"
+			"frames=120 warmup=24 passes=0 delay=60\n"
+			"stock: route=stock,chain=0\n"
+			"native_chain: route=native,chain=1\n"
+			"dot4: route=dot4,chain=0\n"
+			"vk_bridge: route=bridge,chain=0\n";
+		const auto cfg = ParseAbConfig(txt);
+		CHECK(cfg.valid);
+		CHECK(cfg.frames == 120u);
+		CHECK(cfg.warmup == 24u);
+		CHECK(cfg.delay == 60u);
+		CHECK(!cfg.passes);
+		CHECK(cfg.parseErrors == 0u);
+		CHECK(cfg.hotSets.size() == 3u);
+		CHECK(cfg.hotSets[0].name == "stock" && cfg.hotSets[0].route == AbRoute::Stock && !cfg.hotSets[0].chain);
+		CHECK(cfg.hotSets[1].name == "native_chain" && cfg.hotSets[1].route == AbRoute::Native && cfg.hotSets[1].chain);
+		CHECK(cfg.hotSets[2].name == "dot4" && cfg.hotSets[2].route == AbRoute::Dot4 && !cfg.hotSets[2].chain);
+		CHECK(cfg.skippedRestartOnly.size() == 1u && cfg.skippedRestartOnly[0] == "vk_bridge");
+	}
+
+	// 2. Parse errors, unknown keys, malformed lines, and <2 hot sets -> invalid
+	{
+		const std::string badTxt =
+			"frames=10 bogus_dir=5 badtoken\n"
+			"only_one: route=native,chain=1\n"
+			"bad_key: route=dot4,mystery=1\n"
+			"bad_route: route=magic\n"
+			"empty_body:\n"
+			"bridge_only: route=bridge\n";
+		const auto cfg = ParseAbConfig(badTxt);
+		CHECK(!cfg.valid);
+		CHECK(cfg.hotSets.size() == 1u);
+		CHECK(cfg.skippedRestartOnly.size() == 1u);
+		CHECK(cfg.parseErrors >= 5u);
+		CHECK(!cfg.warnings.empty());
+	}
+
+	// 3. ABBA ordering
+	{
+		const auto o2 = BuildAbbaOrder(2u);
+		CHECK(o2.size() == 4u && o2[0] == 0u && o2[1] == 1u && o2[2] == 1u && o2[3] == 0u);
+		const auto o3 = BuildAbbaOrder(3u);
+		CHECK(o3.size() == 6u && o3[0] == 0u && o3[1] == 1u && o3[2] == 2u && o3[3] == 2u && o3[4] == 1u && o3[5] == 0u);
+	}
+
+	// 4. Pair-boundary discipline, delay, warmup, ABBA round progression, and flushCsv
+	{
+		const auto cfg = ParseAbConfig(
+			"frames=3 warmup=2 delay=2\n"
+			"a: route=stock,chain=0\n"
+			"b: route=native,chain=1\n");
+		CHECK(cfg.valid);
+		AbState st{};
+		st.Init(cfg);
+
+		// Delay: 2 real frames (not counting)
+		for (int i = 0; i < 2; ++i)
+		{
+			const auto r1 = NextState(st, cfg, /*isPairStart=*/true, true);
+			CHECK(!r1.counting && !r1.flushCsv && r1.activeSetIndex == 0u);
+			// Mid-pair frames 2 and 3 must NOT advance state or change set
+			const auto r2 = NextState(st, cfg, /*isPairStart=*/false, true);
+			const auto r3 = NextState(st, cfg, /*isPairStart=*/false, true);
+			CHECK(r2.activeSetIndex == r1.activeSetIndex && r2.counting == r1.counting);
+			CHECK(r3.activeSetIndex == r1.activeSetIndex && r3.counting == r1.counting);
+		}
+		CHECK(st.delayRemaining == 0u);
+
+		// 4 slots in ABBA round [0, 1, 1, 0], each has 2 warmup + 3 measured real frames
+		const uint32_t expectedSets[4] = { 0u, 1u, 1u, 0u };
+		for (int slot = 0; slot < 4; ++slot)
+		{
+			for (int w = 0; w < 2; ++w)
+			{
+				const auto rw = NextState(st, cfg, true, true);
+				CHECK(!rw.counting && rw.activeSetIndex == expectedSets[slot] && !rw.flushCsv);
+				// Mid-pair stays identical
+				const auto rm = NextState(st, cfg, false, true);
+				CHECK(!rm.counting && rm.activeSetIndex == expectedSets[slot]);
+			}
+			for (int m = 0; m < 3; ++m)
+			{
+				const auto rm = NextState(st, cfg, true, true);
+				CHECK(rm.counting && rm.activeSetIndex == expectedSets[slot]);
+				const bool expectFlush = (slot == 3 && m == 2);
+				CHECK(rm.flushCsv == expectFlush);
+				// Mid-pair frames 2..3 stay on the exact same set even after slot advanced on frame 1!
+				const auto rMid = NextState(st, cfg, false, true);
+				CHECK(rMid.activeSetIndex == expectedSets[slot] && rMid.counting);
+			}
+		}
+		CHECK(st.roundIndex == 1u);
+		CHECK(st.schedulePos == 0u);
+	}
+
+	// 5. Not-ready set handling (e.g. chain still compiling -> not counted, advances after cfg.frames)
+	{
+		const auto cfg = ParseAbConfig(
+			"frames=2 warmup=0 delay=0\n"
+			"stock: route=stock,chain=0\n"
+			"chain: route=native,chain=1\n");
+		AbState st{};
+		st.Init(cfg);
+		// Slot 0 (set 0) ready: 2 frames
+		CHECK(NextState(st, cfg, true, true).counting);
+		CHECK(NextState(st, cfg, true, true).counting);
+		// Slot 1 (set 1) NOT ready: 2 frames -> never counted, setNotReady=true, then advances to slot 2
+		const auto nr1 = NextState(st, cfg, true, false);
+		CHECK(!nr1.counting && nr1.setNotReady && nr1.activeSetIndex == 1u);
+		const auto nr2 = NextState(st, cfg, true, false);
+		CHECK(!nr2.counting && nr2.setNotReady && nr2.activeSetIndex == 1u);
+		CHECK(st.schedulePos == 2u);
+	}
+
+	// 6. Ring SlotIndex & StampIndex bounds and collision freedom
+	{
+		std::set<uint32_t> seenQueries;
+		std::set<uint32_t> seenStamps;
+		for (uint64_t f = 0; f < kRingRealFrames; ++f)
+		{
+			for (uint32_t e = 0; e < kMaxExecsPerRealFrame; ++e)
+			{
+				const uint32_t stIdx = StampIndex(f, e);
+				CHECK(stIdx < kTotalRingStamps);
+				CHECK(seenStamps.insert(stIdx).second);
+
+				const uint32_t q0 = SlotIndex(f, e, -1, false);
+				const uint32_t q1 = SlotIndex(f, e, -1, true);
+				CHECK(q0 < kTotalRingQueries && q1 == q0 + 1u);
+				CHECK(seenQueries.insert(q0).second && seenQueries.insert(q1).second);
+
+				for (uint32_t p = 0; p < kMaxPassesPerExec; ++p)
+				{
+					const uint32_t pq0 = SlotIndex(f, e, static_cast<int32_t>(p), false);
+					const uint32_t pq1 = SlotIndex(f, e, static_cast<int32_t>(p), true);
+					CHECK(pq0 < kTotalRingQueries && pq1 == pq0 + 1u);
+					CHECK(seenQueries.insert(pq0).second && seenQueries.insert(pq1).second);
+				}
+			}
+		}
+		CHECK(seenQueries.size() == kTotalRingQueries);
+		CHECK(seenStamps.size() == kTotalRingStamps);
+		// Wrap-around matches frame % kRingRealFrames
+		CHECK(SlotIndex(17u, 2u, 4, true) == SlotIndex(1u, 2u, 4, true));
+		CHECK(StampIndex(19u, 3u) == StampIndex(3u, 3u));
+	}
+
+	// 7. WriteBufferImmediate stamp verification vs ring-age fallback
+	{
+		CHECK(VerifyRingSlotStamp(0u, 0u, true, 100u) == StampCheckResult::Empty);
+		CHECK(VerifyRingSlotStamp(42u, 42u, true, 58u) == StampCheckResult::Ready);
+		CHECK(VerifyRingSlotStamp(26u, 42u, true, 58u) == StampCheckResult::Stale);
+		CHECK(VerifyRingSlotStamp(0u, 42u, true, 58u) == StampCheckResult::Stale);
+		// Fallback without WriteBufferImmediate uses kRingRealFrames distance
+		CHECK(VerifyRingSlotStamp(0u, 10u, false, 25u) == StampCheckResult::Stale);
+		CHECK(VerifyRingSlotStamp(0u, 10u, false, 26u) == StampCheckResult::Ready);
+	}
+
+	// 8. CSV formatters
+	{
+		std::vector<AbSetStats> stats;
+		stats.push_back({ "stock", { 2.0, 2.2, 2.4, 2.6, 2.8 }, { 1.0, 1.1, 1.2 }, false, false });
+		stats.push_back({ "native_chain", {}, {}, false, true });
+		stats.push_back({ "native_unavail", {}, {}, true, false });
+		const std::string csv = FormatAbSummaryCsv(stats);
+		CHECK(csv.find("set,frames,median_ms,mean_ms,min_ms,p90_ms,gen_median_ms,status\n") == 0u);
+		CHECK(csv.find("stock,5,2.400,2.400,2.000,2.720,1.100,ok\n") != std::string::npos);
+		CHECK(csv.find("native_chain,0,0.000,0.000,0.000,0.000,0.000,not_ready\n") != std::string::npos);
+		CHECK(csv.find("native_unavail,0,0.000,0.000,0.000,0.000,0.000,unavailable\n") != std::string::npos);
+
+		const std::string pcsv = FormatAbPassesCsv({ { "stock", "aa016078", 1.5, 3u } });
+		CHECK(pcsv.find("set,pass,mean_ms\nstock,aa016078,0.5000\n") == 0u);
+	}
+
+	std::printf("ab_policy_test: %d checks, %d failed\n", gChecks, gFailures);
+	return gFailures ? 1 : 0;
+}

@@ -6,6 +6,7 @@
 #include "XeFG.h"
 #include "CadenceDiagnostics.h"
 #include "HudTierPolicy.h"
+#include "Timing/GpuProfiler.h"
 #include "HudTierPass.h"
 #include "vulkan/VulkanPolicy.h"
 #include "Util.h"
@@ -262,6 +263,8 @@ private:
 		void ResolvePair(ID3D12GraphicsCommandList* cmdList, uint32_t pair, const char* route) noexcept;
 	};
 	NativeExecBench nativeExecBench;
+	xefg_ab::GpuProfiler abProfiler;
+	uint64_t profilerRealFrameSeq = 0;
 	mutable std::mutex activeSignalsMutex;
 	std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>> activeGpuSignals;
 };

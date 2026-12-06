@@ -78,6 +78,7 @@
     <ClCompile Include="src\MfgPort\Wmma\wmma_route.cpp" />
     <ClCompile Include="src\Plugin.cpp" />
     <ClCompile Include="src\RealVendor.cpp" />
+    <ClCompile Include="src\Timing\GpuProfiler.cpp" />
     <ClCompile Include="src\VulkanPrograms.cpp" />
     <ClCompile Include="src\VulkanProvider.cpp" />
     <ClCompile Include="src\XeFG.cpp" />
