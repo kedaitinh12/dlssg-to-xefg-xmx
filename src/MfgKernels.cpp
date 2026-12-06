@@ -88,10 +88,14 @@ namespace
 		}
 	}
 
-	// next to the dll, either laid out flat or as MFG-Unlocker's build input has it
+	// next to the dll (or XEFG_MFG_PROGRAMS_DIR for standalone tools), laid out flat or as MFG-Unlocker's build input
 	std::filesystem::path FindPrograms()
 	{
-		auto root = ThisModulePath().parent_path() / L"xefg_mfg_programs";
+		wchar_t envBuf[MAX_PATH]{};
+		const DWORD envLen = GetEnvironmentVariableW(L"XEFG_MFG_PROGRAMS_DIR", envBuf, static_cast<DWORD>(std::size(envBuf)));
+		std::filesystem::path root = (envLen > 0 && envLen < std::size(envBuf))
+			? std::filesystem::path(envBuf, envBuf + envLen)
+			: (ThisModulePath().parent_path() / L"xefg_mfg_programs");
 
 		if (!std::filesystem::exists(root / "programs.tsv") && std::filesystem::exists(root / "programs" / "programs.tsv"))
 			root /= "programs";

@@ -401,11 +401,50 @@ jobs:
             "- Artifact: ``custom\XeMFG XMX\dlssg\dlssg_to_xefg_intel_is_better.dll`` with ``xefg_mfg_programs`` beside it"
           ) -join "`n" >> $env:GITHUB_STEP_SUMMARY
 
+      - name: Extract tools (XeFgGraphProbe)
+        id: extract_tools
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $extractRoot = "bin\Release\xefg_extract"
+          New-Item -ItemType Directory -Force -Path $extractRoot | Out-Null
+
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "Visual Studio C++ x64 toolset not found" }
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+
+          cmd /c "call `"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /W3 /I src tools\XeFgGraphProbe.cpp src\XeFG.cpp src\MfgKernels.cpp src\MfgPort\RuntimePayload.cpp d3d12.lib dxgi.lib bcrypt.lib /Fe:bin\Release\xefg_extract\xefg_graph_probe.exe"
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "bin\Release\xefg_extract\xefg_graph_probe.exe")) {
+            throw "Failed to compile tools/XeFgGraphProbe.cpp"
+          }
+
+          Copy-Item "tools\3_run_graph_probe.bat" (Join-Path $extractRoot "3_run_graph_probe.bat") -Force
+          Copy-Item "tools\run_all_extract.bat" (Join-Path $extractRoot "run_all_extract.bat") -Force
+          if (Test-Path "bin\Release\xefg_mfg_programs") {
+            Copy-Item "bin\Release\xefg_mfg_programs" (Join-Path $extractRoot "xefg_mfg_programs") -Recurse -Force
+          }
+          if (Test-Path "third_party\libxess_fg.dll") {
+            Copy-Item "third_party\libxess_fg.dll" (Join-Path $extractRoot "libxess_fg.dll") -Force
+          }
+          if (Test-Path "bin\Release\unet_chain_verify\xefg_unet_chain_verify.exe") {
+            Copy-Item "bin\Release\unet_chain_verify\xefg_unet_chain_verify.exe" (Join-Path $extractRoot "xefg_unet_chain_verify.exe") -Force
+          }
+          "built=true" >> $env:GITHUB_OUTPUT
+
       - uses: actions/upload-artifact@v6
         if: steps.unet_chain.outputs.built == 'true'
         with:
           name: xefg-unet-chain-verify-${{ github.run_number }}
           path: bin/Release/unet_chain_verify
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v6
+        if: steps.extract_tools.outputs.built == 'true'
+        with:
+          name: xefg-extract-${{ github.run_number }}
+          path: bin/Release/xefg_extract
           if-no-files-found: ignore
           retention-days: 30
 

@@ -706,7 +706,7 @@ namespace
 		// - PC-restart settings: remind to restart Windows
 		const bool bridgeRestartNeeded = initialVkWmmaCaptured &&
 			(Plugin::options.d3d12VulkanWmmaBridge.load(std::memory_order_relaxed) != initialVkWmmaBridge);
-		const bool defaultNativeForGpu = xefg_wmma::IsRdna4() || xefg_wmma::IsRdna3();
+		const bool defaultNativeForGpu = xefg_wmma::IsRdna4() || (xefg_wmma::IsRdna3() && !xefg_wmma::IsRdna3Igpu());
 		const int32_t curNativeMode = Plugin::options.d3d12NativeWmmaMode.load(std::memory_order_relaxed);
 		const bool curNativeEff = (curNativeMode < 0) ? defaultNativeForGpu : (curNativeMode > 0);
 		const bool initNativeEff = (initialD3D12NativeWmmaMode < 0) ? defaultNativeForGpu : (initialD3D12NativeWmmaMode > 0);
@@ -986,8 +986,8 @@ namespace
 				api->SameLine();
 				Yellow("(Save Settings & restart game)");
 			}
-			// Only when native WMMA would actually run: AMD RDNA 3 & RDNA 4.
-			const bool nativeArch = xefg_wmma::IsRdna4() || xefg_wmma::IsRdna3();
+			// Only when native WMMA would actually run: AMD RDNA 4, or discrete RDNA 3 (iGPUs stay on dot4).
+			const bool nativeArch = xefg_wmma::IsRdna4() || (xefg_wmma::IsRdna3() && !xefg_wmma::IsRdna3Igpu());
 			if (!isVulkan && curNativeEff && nativeArch)
 			{
 				const auto& uiDiag = GetUiDiagnostics();

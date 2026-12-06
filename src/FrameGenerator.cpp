@@ -3164,6 +3164,11 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			currentExecRouteReason = xefg_wmma::Dot4SplitActive() ? "rdna2_dot4_split" : (xefg_wmma::Dot4Wave64Active() ? (xefg_wmma::IsRdna2() ? "rdna2_dot4_wave64" : "rdna3_dot4_wave64") : "rdna2_dot4");
 		}
 	}
+	else if (tryDot4)
+	{
+		currentExecRoute = ActiveExecRoute::D3D12WmmaFallback;
+		currentExecRouteReason = "d3d12_override_skipped";
+	}
 
 	if (result == XEFGD_RESULT_SUCCESS)
 	{
