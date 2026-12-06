@@ -258,6 +258,12 @@ inline AbConfig ParseAbConfig(std::string_view text)
 			pos = comma + 1;
 		}
 
+		if (!setBad && s.chain && (s.route == AbRoute::Dot4 || s.route == AbRoute::Stock))
+		{
+			setBad = true;
+			++cfg.parseErrors;
+			cfg.warnings.push_back("line " + std::to_string(lineNo) + ": set '" + s.name + "' has chain=1 with route=" + AbRouteName(s.route) + " (requires route=native)");
+		}
 		if (setBad)
 			continue;
 		if (s.restartOnly)
@@ -311,6 +317,13 @@ struct AbState
 		activeSetIndex = schedule.empty() ? 0u : schedule[0];
 		counting = false;
 		flushCsv = false;
+	}
+
+	// Resets A/B schedule to a fresh round and drops in-progress counts when the XeFG context is recreated
+	// (resolution change or MFG frame-count change) so CSV never mixes mismatched configurations.
+	void OnContextReset(const AbConfig& cfg)
+	{
+		Init(cfg);
 	}
 };
 

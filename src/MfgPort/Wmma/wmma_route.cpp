@@ -63,11 +63,22 @@ std::atomic<uint64_t> gNativePsoFailures{0};
 std::atomic<bool> gNativeDegraded{false};
 
 std::array<std::vector<uint8_t>, std::size(xefg_cuda::kLayers)> gOverrideBlobs{};
+// v17r56b: secondary dot4 blobs loaded ONLY when dlssg_to_xefg_ab.txt exists alongside native WMMA.
+std::array<std::vector<uint8_t>, std::size(xefg_cuda::kLayers)> gAbDot4Blobs{};
+std::atomic<bool> gAbDot4BlobsLoaded{false};
+std::atomic<bool> gAbDot4PsoFailed{false};
+std::atomic<bool> gAbPairActive{false};
+std::atomic<uint8_t> gAbPairRoute{2};
+std::atomic<bool> gAbPairChain{true};
+std::atomic<void*> gAbPassUser{nullptr};
+std::atomic<AbPassBeginFn> gAbBeginPass{nullptr};
+std::atomic<AbPassEndFn> gAbEndPass{nullptr};
 // Device owns the AMD Shader Intrinsics interface via SetPrivateDataInterface (avoids DLL_PROCESS_DETACH Release).
 constexpr GUID kAmdExtIntrinsicsKeepAlive = {0x9d7a3c41, 0x5b12, 0x4f08, {0x8e,0x2a,0x11,0x73,0xc4,0x09,0x6b,0x52}};
 
 // Stock owns its replacement until the provider releases the stock PSO after GPU use.
 constexpr GUID kDot4Override = {0x2bed9bc4, 0xa21f, 0x4828, {0x92,0x17,0x96,0xa1,0x72,0xe0,0x10,0xc9}};
+constexpr GUID kAbDot4PsoOverride = {0x7c41e903, 0x5b82, 0x4a19, {0x83,0x11,0x4d,0x2a,0x9f,0x0c,0x6e,0x55}};
 constexpr GUID kDot4Layer = {0x19c744a2, 0x1d55, 0x4c82, {0x88,0x10,0xec,0x99,0x65,0x36,0x7d,0x13}};
 // Fallback (Dp4aModel) flow-scaling private data on stock PSOs.
 constexpr GUID kFallbackFlowKind = {0x6c4a82d1, 0x91e4, 0x4b77, {0xa3,0x58,0x40,0x1f,0x8b,0x2e,0x94,0x0c}};
@@ -106,8 +117,16 @@ struct Recording
     ID3D12PipelineState* currentPso{};
     ComPtr<ID3D12PipelineState> stock;
     ComPtr<ID3D12PipelineState> replacement;
+    ComPtr<ID3D12PipelineState> dot4Replacement;
     uint8_t layer{};
     bool dispatched{};
+    // v17r56b: pair-latched A/B route & pass-timing callbacks (captured at ExecuteDot4 entry)
+    bool abOverrideActive{false};
+    uint8_t abRoute{2};
+    bool abChainEnabled{true};
+    void* abPassUser{nullptr};
+    AbPassBeginFn abBeginPass{nullptr};
+    AbPassEndFn abEndPass{nullptr};
     // Fallback (Dp4aModel) flow-scaling state (active only when flowTime > 0.0f).
     float flowTime{0.0f};
     uint32_t retimed{0};
@@ -133,6 +152,7 @@ struct Recording
         currentPso = pso;
         stock.Reset();
         replacement.Reset();
+        dot4Replacement.Reset();
         layer = 0;
         flowKind = FallbackFlowScale::ShaderKind::None;
         flowStock.Reset();
@@ -169,6 +189,8 @@ struct Recording
             return;
         }
         stock = pso;
+        UINT dot4Sz = sizeof(ID3D12PipelineState*);
+        (void)pso->GetPrivateData(kAbDot4PsoOverride, &dot4Sz, dot4Replacement.GetAddressOf());
         gBinds.fetch_add(1, std::memory_order_relaxed);
     }
 };
@@ -456,10 +478,26 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
     if (recording && recording->list == list && recording->layer && !gNativeDegraded.load(std::memory_order_acquire))
     {
         const auto& layer = xefg_cuda::kLayers[recording->layer - 1];
-        if (recording->context && gUNetChain.Ready())
+        const bool abActive = recording->abOverrideActive;
+        const uint8_t abRoute = recording->abRoute;
+
+        // v17r56b: A/B route=stock dispatches stock PSO verbatim (no grid recalc, no chain OnPreDispatch).
+        if (abActive && abRoute == 0u)
         {
-            // Every overridden layer still goes through OnPreDispatch (a flow layer inside a skipping U-Net pass
-            // must trip mid_chain_shape_mismatch, as before); only U-Net layers get a "chain" dump record.
+            if (recording->abBeginPass)
+                recording->abBeginPass(recording->abPassUser, list, layer.info.program);
+            gOriginal.bind(list, recording->stock.Get());
+            gOriginal.dispatch(list, x, y, z);
+            if (recording->abEndPass)
+                recording->abEndPass(recording->abPassUser, list);
+            recording->dispatched = true;
+            return;
+        }
+
+        // Only enter U-Net chain when chain is allowed (either A/B off, or A/B set has route=native & chain=1).
+        const bool allowChain = !abActive || (abRoute == 2u && recording->abChainEnabled);
+        if (allowChain && recording->context && gUNetChain.Ready())
+        {
             const bool unetLayer =
                 xefg_dispatch_dump::ClassifyLayerGroup(recording->layer) == xefg_dispatch_dump::DispatchGroup::Unet;
             const uint32_t dumpIdx = (dumpCap && unetLayer)
@@ -467,30 +505,42 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
                     layer.info.program, recording->stock.Get(), x, y, z,
                     recording->hostRootState, recording->param0TablePtr, recording->param1TablePtr)
                 : UINT32_MAX;
+            if (recording->abBeginPass && unetLayer)
+                recording->abBeginPass(recording->abPassUser, list, layer.info.program);
             if (gUNetChain.OnPreDispatch(recording->context, list, recording->layer,
                                          recording->param2ConstW, recording->param2ConstH,
                                          recording->param0TablePtr, recording->param1TablePtr,
                                          recording->hostRootState, recording->stock.Get(), recording->unetCap))
             {
+                if (recording->abEndPass && unetLayer)
+                    recording->abEndPass(recording->abPassUser, list);
                 if (dumpIdx != UINT32_MAX)
                     gDispatchDump.AfterDispatch(list, dumpIdx);
                 recording->dispatched = true;
                 gLaunches.fetch_add(1, std::memory_order_relaxed);
                 return;
             }
+            if (recording->abEndPass && unetLayer)
+                recording->abEndPass(recording->abPassUser, list);
             if (dumpIdx != UINT32_MAX)
                 gDispatchDump.AfterDispatch(list, dumpIdx);
         }
+
+        // Select override PSO on the single existing RS (never switches root signature):
+        //   - A/B route=dot4 while native active -> pre-created dot4Replacement
+        //   - otherwise -> replacement (native or dot4 depending on startup route)
+        const bool wantDot4Hot = abActive && abRoute == 1u && gNativeWmmaActive.load(std::memory_order_acquire);
+        ID3D12PipelineState* targetPso = wantDot4Hot ? recording->dot4Replacement.Get() : recording->replacement.Get();
 
         const UINT width = x * layer.intelW;
         const UINT height = y * layer.intelH;
         const UINT gx = width / layer.tileW;
         const UINT gy = height / layer.tileH;
         // A partial stock grid must never acquire additional rows or columns.
-        if (xefg_cuda::DispatchShapeOk(layer, x, y, z) && width % layer.tileW == 0 &&
+        if (targetPso && xefg_cuda::DispatchShapeOk(layer, x, y, z) && width % layer.tileW == 0 &&
             height % layer.tileH == 0 && gx <= 65535 && gy <= 65535)
         {
-            const auto mode = gNativeWmmaActive.load(std::memory_order_acquire)
+            const auto mode = (!wantDot4Hot && gNativeWmmaActive.load(std::memory_order_acquire))
                 ? xefg_dispatch_dump::DispatchMode::Native
                 : xefg_dispatch_dump::DispatchMode::Dot4;
             const uint32_t dumpIdx = dumpCap
@@ -498,12 +548,16 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
                     layer.info.program, recording->stock.Get(), gx, gy, layer.gridZ,
                     recording->hostRootState, recording->param0TablePtr, recording->param1TablePtr)
                 : UINT32_MAX;
-            gOriginal.bind(list, recording->replacement.Get());
+            if (recording->abBeginPass)
+                recording->abBeginPass(recording->abPassUser, list, layer.info.program);
+            gOriginal.bind(list, targetPso);
             gOriginal.dispatch(list, gx, gy, layer.gridZ);
+            if (recording->abEndPass)
+                recording->abEndPass(recording->abPassUser, list);
             if (dumpCap)
                 gDispatchDump.AfterDispatch(list, dumpIdx);
             gOriginal.bind(list, recording->stock.Get());
-            if (recording->context && recording->unetCap.capturing)
+            if (allowChain && recording->context && recording->unetCap.capturing)
             {
                 gUNetChain.OnPostDispatch(recording->context, list,
                                           recording->hostRootState, recording->stock.Get(), recording->unetCap);
@@ -983,6 +1037,26 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
                 nativeWmmaActive = true;
                 activeNativeBackend = candBackend;
                 activeAmdExtLayout = candidateLayout;
+                // v17r56b: lazily load dot4 blobs ONLY when dlssg_to_xefg_ab.txt is present for hot A/B.
+                std::error_code abEc;
+                const auto abCfgPath = ThisModulePath().parent_path() / L"dlssg_to_xefg_ab.txt"; // same place FrameGenerator reads it
+                if (std::filesystem::exists(abCfgPath, abEc))
+                {
+                    size_t abLoaded = 0;
+                    for (size_t i = 0; i < std::size(xefg_cuda::kLayers); ++i)
+                    {
+                        const auto& l = xefg_cuda::kLayers[i];
+                        auto b = LoadDxbcFile(wmmaDir / (std::string(l.info.program) + ".dxbc"));
+                        if (b.empty())
+                            b = LoadDxbcFile(wmmaDir / (std::string(l.info.kernel) + ".dxbc"));
+                        if (!b.empty())
+                        {
+                            gAbDot4Blobs[i] = std::move(b);
+                            ++abLoaded;
+                        }
+                    }
+                    gAbDot4BlobsLoaded.store(abLoaded == std::size(xefg_cuda::kLayers), std::memory_order_release);
+                }
                 break;
             }
 
@@ -1173,6 +1247,56 @@ void SetActiveResolution(uint32_t width, uint32_t height) noexcept
 {
     const auto rc = xefg_wmma_variant::ClassifyResolution(width, height);
     gActiveResClass.store(static_cast<uint8_t>(rc), std::memory_order_release);
+}
+
+void SetAbPairState(bool active, uint8_t routeMode, bool chainEnabled,
+                    void* passUser, AbPassBeginFn beginPass, AbPassEndFn endPass) noexcept
+{
+    gAbPairRoute.store(routeMode, std::memory_order_release);
+    gAbPairChain.store(chainEnabled, std::memory_order_release);
+    gAbPassUser.store(passUser, std::memory_order_release);
+    gAbBeginPass.store(beginPass, std::memory_order_release);
+    gAbEndPass.store(endPass, std::memory_order_release);
+    gAbPairActive.store(active, std::memory_order_release);
+}
+
+bool CheckAbSetReadiness(uint8_t routeMode, bool chainEnabled, bool& unavailableOut) noexcept
+{
+    unavailableOut = false;
+    const bool nativeOn = gNativeWmmaActive.load(std::memory_order_acquire) && !gNativeDegraded.load(std::memory_order_acquire);
+    if (routeMode == 0u) // Stock
+        return true;
+    if (routeMode == 1u) // Dot4
+    {
+        if (nativeOn)
+        {
+            if (!gAbDot4BlobsLoaded.load(std::memory_order_acquire) || gAbDot4PsoFailed.load(std::memory_order_acquire))
+            {
+                unavailableOut = true;
+                return false;
+            }
+            return true;
+        }
+        if (!UsesD3D12Dot4Override())
+        {
+            unavailableOut = true;
+            return false;
+        }
+        return true;
+    }
+    if (routeMode == 2u) // Native
+    {
+        if (!nativeOn)
+        {
+            unavailableOut = true;
+            return false;
+        }
+        if (chainEnabled)
+            return gUNetChain.Ready();
+        return true;
+    }
+    unavailableOut = true;
+    return false;
 }
 
 void SetEnabled(bool enabled) noexcept
@@ -1434,6 +1558,25 @@ void OnCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPE
 
         if (SUCCEEDED(ovPso->SetPrivateData(kDot4Layer, sizeof(layerIdx), &layerIdx)))
             stockPso->SetPrivateDataInterface(kDot4Override, ovPso.Get());
+
+        // v17r56b: pre-create dot4Pso eagerly on the same RS when A/B dot4 blobs were loaded.
+        // Failure only marks dot4 A/B unavailable — NEVER triggers gNativeDegraded.
+        if (gAbDot4BlobsLoaded.load(std::memory_order_acquire) && !gAbDot4PsoFailed.load(std::memory_order_acquire))
+        {
+            const auto& d4Blob = gAbDot4Blobs[layerIdx - 1];
+            if (!d4Blob.empty())
+            {
+                D3D12_COMPUTE_PIPELINE_STATE_DESC d4Desc = *desc;
+                d4Desc.CS.pShaderBytecode = d4Blob.data();
+                d4Desc.CS.BytecodeLength = d4Blob.size();
+                d4Desc.CachedPSO = {};
+                ComPtr<ID3D12PipelineState> d4Pso;
+                if (SUCCEEDED(origCreate(device, &d4Desc, IID_PPV_ARGS(&d4Pso))) && d4Pso)
+                    (void)stockPso->SetPrivateDataInterface(kAbDot4PsoOverride, d4Pso.Get());
+                else
+                    gAbDot4PsoFailed.store(true, std::memory_order_release);
+            }
+        }
     }
     catch (...)
     {
@@ -1617,6 +1760,12 @@ xefgd_result_t ExecuteDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* li
     Recording recording{};
     recording.list = InstallRecordingHooks(list) ? list : nullptr;
     recording.context = context;
+    recording.abOverrideActive = gAbPairActive.load(std::memory_order_acquire);
+    recording.abRoute = gAbPairRoute.load(std::memory_order_acquire);
+    recording.abChainEnabled = gAbPairChain.load(std::memory_order_acquire);
+    recording.abPassUser = gAbPassUser.load(std::memory_order_acquire);
+    recording.abBeginPass = gAbBeginPass.load(std::memory_order_acquire);
+    recording.abEndPass = gAbEndPass.load(std::memory_order_acquire);
     if (recording.list)
         gUNetChain.TickBeforeExecute(list);
     const bool dumpThis = recording.list &&

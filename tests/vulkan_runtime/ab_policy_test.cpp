@@ -208,6 +208,59 @@ int main()
 		CHECK(pcsv.find("set,pass,mean_ms\nstock,aa016078,0.5000\n") == 0u);
 	}
 
+	// 9. v17r56b: parser rejects chain=1 with route=dot4 or route=stock
+	{
+		const auto cfg = ParseAbConfig(
+			"frames=10 warmup=2 delay=0\n"
+			"stock: route=stock,chain=0\n"
+			"bad_dot4_chain: route=dot4,chain=1\n"
+			"bad_stock_chain: route=stock,chain=1\n"
+			"good_native_chain: route=native,chain=1\n");
+		CHECK(cfg.valid);
+		CHECK(cfg.hotSets.size() == 2u);
+		CHECK(cfg.hotSets[0].name == "stock");
+		CHECK(cfg.hotSets[1].name == "good_native_chain");
+		CHECK(cfg.parseErrors == 2u);
+	}
+
+	// 10. v17r56b: OnContextReset resets schedule to a fresh round & drops partial slot counts
+	{
+		const auto cfg = ParseAbConfig(
+			"frames=4 warmup=2 delay=3\n"
+			"s0: route=stock,chain=0\n"
+			"s1: route=native,chain=1\n");
+		AbState st{};
+		st.Init(cfg);
+		for (int i = 0; i < 7; ++i)
+			NextState(st, cfg, true, true);
+		CHECK(st.delayRemaining == 0u && st.measuredInSlot == 2u);
+		st.OnContextReset(cfg);
+		CHECK(st.delayRemaining == 3u && st.warmupRemaining == 2u);
+		CHECK(st.measuredInSlot == 0u && st.schedulePos == 0u && st.roundIndex == 0u && !st.counting);
+	}
+
+	// 11. v17r56b: abRoute / activeSetIndex never changes mid-pair (frames 2..N) even on slot boundary or readiness flip
+	{
+		const auto cfg = ParseAbConfig(
+			"frames=1 warmup=0 delay=0\n"
+			"s0: route=stock,chain=0\n"
+			"s1: route=native,chain=1\n");
+		AbState st{};
+		st.Init(cfg);
+		// Pair 1 frame 1: selects s0 and advances schedulePos to 1 (s1) for NEXT pair
+		const auto p1f1 = NextState(st, cfg, true, true);
+		CHECK(p1f1.activeSetIndex == 0u && p1f1.counting && st.schedulePos == 1u);
+		// Pair 1 frames 2..5 MUST keep s0 (never switch to s1 mid-pair, even if activeSetReady=false!)
+		for (int fi = 2; fi <= 5; ++fi)
+		{
+			const auto mid = NextState(st, cfg, false, false);
+			CHECK(mid.activeSetIndex == 0u && mid.counting && !mid.flushCsv);
+		}
+		// Pair 2 frame 1: now transitions cleanly to s1
+		const auto p2f1 = NextState(st, cfg, true, true);
+		CHECK(p2f1.activeSetIndex == 1u && p2f1.counting);
+	}
+
 	std::printf("ab_policy_test: %d checks, %d failed\n", gChecks, gFailures);
 	return gFailures ? 1 : 0;
 }

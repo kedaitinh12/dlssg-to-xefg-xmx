@@ -346,3 +346,9 @@ extern "C++"
 		void* lpSecurityAttributes, DWORD dwCreationDisposition, DWORD dwFlagsAndAttributes, HANDLE hTemplateFile);
 	BOOL DeleteFileW(const char* lpFileName);
 }
+
+// v17r56b: atomic CSV rename stub for Linux check_syntax
+#ifndef MOVEFILE_REPLACE_EXISTING
+#define MOVEFILE_REPLACE_EXISTING 0x1
+#endif
+inline BOOL MoveFileExW(LPCWSTR, LPCWSTR, DWORD) { return TRUE; }

@@ -195,7 +195,7 @@ private:
 	uint64_t lastDownstreamWaitNs = 0;
 
 	// Opt-in Per-Stage GPU Time Profiler (lazy-allocated ONLY when Plugin::options.gpuProfiler is enabled; 0% overhead when off)
-	struct GpuProfiler
+	struct HudPassProfiler
 	{
 		static constexpr uint32_t kSlots = 4; // 4-slot ring prevents reading an in-flight GPU slot on 3+ frame DLSS-G pacer queues
 		static constexpr uint32_t kQueriesPerSlot = 6; // [0]=start, [1]=afterCapture, [2]=beforeInterp, [3]=afterInterp, [4]=beforePostHud, [5]=end
@@ -214,7 +214,7 @@ private:
 		float interpMs = 0.0f;
 		float hudMs = 0.0f;
 
-		~GpuProfiler()
+		~HudPassProfiler()
 		{
 			if (readback && mapped)
 				readback->Unmap(0, nullptr);
@@ -225,7 +225,7 @@ private:
 		void Mark(ID3D12GraphicsCommandList* cmdList, uint32_t idx) noexcept;
 		void ResolveSlot(ID3D12GraphicsCommandList* cmdList) noexcept;
 	};
-	GpuProfiler gpuProfiler;
+	HudPassProfiler hudPassProfiler;
 
 	// v17r38: wmma_gpu_bench for the D3D12 route (native WMMA / dot4 / DP4a), so native batch time can be compared
 	// with the Vulkan bridge's wmma_gpu_bench. Times each XeFG::Execute on the command list it runs on; allocated only
@@ -265,6 +265,15 @@ private:
 	NativeExecBench nativeExecBench;
 	xefg_ab::GpuProfiler abProfiler;
 	uint64_t profilerRealFrameSeq = 0;
+	bool abConfigLoaded = false;
+	xefg_ab::AbConfig abConfig;
+	xefg_ab::AbState abState;
+	std::vector<xefg_ab::AbSetStats> abSetStats;
+	std::vector<xefg_ab::AbPassStats> abPassStats;
+	uint32_t abLatchedSetIdx = 0;
+	uint8_t abLatchedRoute = 2;
+	bool abLatchedChain = true;
+	bool abLatchedCounting = false;
 	mutable std::mutex activeSignalsMutex;
 	std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>> activeGpuSignals;
 };

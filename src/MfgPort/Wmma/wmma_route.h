@@ -55,6 +55,14 @@ void Disable(const char* reason) noexcept;
 void SetEnabled(bool enabled) noexcept;
 bool Enabled() noexcept;
 void SetActiveResolution(uint32_t width, uint32_t height) noexcept;
+
+// v17r56b: in-game A/B hot-swap & pass-timing hooks (latched strictly at frame 1 of each real-frame pair).
+using AbPassBeginFn = void (*)(void* user, ID3D12GraphicsCommandList* list, const char* passName) noexcept;
+using AbPassEndFn = void (*)(void* user, ID3D12GraphicsCommandList* list) noexcept;
+// routeMode: 0=Stock, 1=Dot4, 2=Native.
+void SetAbPairState(bool active, uint8_t routeMode, bool chainEnabled,
+                    void* passUser = nullptr, AbPassBeginFn beginPass = nullptr, AbPassEndFn endPass = nullptr) noexcept;
+bool CheckAbSetReadiness(uint8_t routeMode, bool chainEnabled, bool& unavailableOut) noexcept;
 bool Supported() noexcept;
 bool IsRdna4() noexcept;
 bool IsRdna2() noexcept;

@@ -681,6 +681,9 @@ FrameGenerator::FrameGenerator(ID3D12Device* device) : device(device), dredWatch
 
 FrameGenerator::~FrameGenerator()
 {
+	xefg_wmma::SetAbPairState(false, 2u, true);
+	if (abProfiler.IsActive())
+		abProfiler.ShutdownDeferred(ActiveGpuSignals());
 	// Destroy XeFG context while gActiveFrameGen is still registered so OnContextDestroyed retires U-Net chain buffers
 	// with explicit ActiveGpuSignals(), then unregister this generator before members tear down.
 	context.reset();
@@ -1855,6 +1858,20 @@ bool FrameGenerator::CreateContext()
 
 	vramDrift.Reset();
 	cadenceTracker.RestartSequence();
+	if (abProfiler.IsActive())
+		abProfiler.ShutdownDeferred(ActiveGpuSignals());
+	if (abConfig.valid)
+	{
+		abState.OnContextReset(abConfig);
+		for (auto& s : abSetStats)
+		{
+			s.realFrameMs.clear();
+			s.genFrameMs.clear();
+			s.notReady = false;
+		}
+		abPassStats.clear();
+		Log::Info("In-game A/B schedule reset after XeFG context recreation ({}x{})", settings.width, settings.height);
+	}
 	lastDownstreamWaitNs = 0;
 	newContext->sharedTexturesMode = UseWmmaBridge(settings.model, D3D12VulkanWmma::WantsSharedTextures());
 	// Transfer global bridge/cache ownership ONLY AFTER XeFG::CreateContext() and XeFG::Init() succeeded,
@@ -3116,22 +3133,129 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		settings.model == MfgKernels::Dp4aModel)
 		? FallbackFlowScale::ComputeFlowTime(interpolationTime, frameIndex, frameCount)
 		: 0.0f;
-	// v17r56a: zero-stall 16-real-frame GPU ring profiler (active ONLY if XEFG_GPU_PROFILER=1 or dlssg_to_xefg_ab.txt exists).
-	static const bool sGpuProfilerRequested = []() noexcept {
+	// v17r56b: in-game A/B runner + zero-stall 16-real-frame GPU ring profiler.
+	// Active ONLY when XEFG_GPU_PROFILER=1 or dlssg_to_xefg_ab.txt exists next to the DLL.
+	if (!abConfigLoaded)
+	{
+		abConfigLoaded = true;
+		const auto abPath = ThisModulePath().parent_path() / L"dlssg_to_xefg_ab.txt";
+		std::error_code ec;
+		if (std::filesystem::exists(abPath, ec))
+		{
+			std::ifstream f(abPath, std::ios::binary);
+			if (f.is_open())
+			{
+				std::string txt((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+				abConfig = xefg_ab::ParseAbConfig(txt);
+				for (const auto& w : abConfig.warnings)
+					Log::Warn("In-game A/B config: {}", w);
+				if (abConfig.valid)
+				{
+					abState.Init(abConfig);
+					abSetStats.clear();
+					for (const auto& s : abConfig.hotSets)
+						abSetStats.push_back({ s.name, {}, {}, false, false });
+					Log::Info("In-game A/B armed: {} hot sets (frames={}, warmup={}, delay={}, passes={})",
+						abConfig.hotSets.size(), abConfig.frames, abConfig.warmup, abConfig.delay, abConfig.passes ? 1 : 0);
+				}
+				else
+				{
+					Log::Warn("In-game A/B disabled: dlssg_to_xefg_ab.txt needs at least 2 valid hot-swappable sets");
+				}
+			}
+		}
+	}
+	static const bool sGpuProfilerEnv = []() noexcept {
 		wchar_t buf[16]{};
 		const DWORD len = GetEnvironmentVariableW(L"XEFG_GPU_PROFILER", buf, static_cast<DWORD>(std::size(buf)));
-		if (len > 0 && len < std::size(buf) && VulkanPolicy::IsOnWord(std::wstring_view(buf, len)))
-			return true;
-		std::error_code ec;
-		return std::filesystem::exists(ThisModulePath().parent_path() / L"dlssg_to_xefg_ab.txt", ec);
+		return len > 0 && len < std::size(buf) && VulkanPolicy::IsOnWord(std::wstring_view(buf, len));
 	}();
-	const bool profileThis = sGpuProfilerRequested && execCmdList &&
+	const bool abActive = abConfig.valid;
+	const bool profileThis = (sGpuProfilerEnv || abActive) && execCmdList &&
 		(abProfiler.IsActive() || abProfiler.Initialize(device.Get(), nullptr, execCmdType));
+	if (abActive)
+	{
+		if (frameIndex == 1u)
+		{
+			const uint32_t nextIdx = abState.schedule[abState.schedulePos];
+			const auto& nextSet = abConfig.hotSets[nextIdx];
+			bool unavail = false;
+			const bool setReady = xefg_wmma::CheckAbSetReadiness(
+				static_cast<uint8_t>(nextSet.route), nextSet.chain, unavail);
+			const auto step = xefg_ab::NextState(abState, abConfig, /*isPairStart=*/true, setReady);
+			abLatchedSetIdx = step.activeSetIndex;
+			abLatchedRoute = static_cast<uint8_t>(abConfig.hotSets[abLatchedSetIdx].route);
+			abLatchedChain = abConfig.hotSets[abLatchedSetIdx].chain;
+			abLatchedCounting = step.counting;
+			if (step.setNotReady && abLatchedSetIdx < abSetStats.size())
+			{
+				abSetStats[abLatchedSetIdx].notReady = true;
+				if (unavail)
+					abSetStats[abLatchedSetIdx].unavailable = true;
+			}
+			auto beginPassCb = [](void* user, ID3D12GraphicsCommandList* cl, const char* nm) noexcept {
+				if (user) static_cast<xefg_ab::GpuProfiler*>(user)->BeginPass(cl, nm);
+			};
+			auto endPassCb = [](void* user, ID3D12GraphicsCommandList* cl) noexcept {
+				if (user) static_cast<xefg_ab::GpuProfiler*>(user)->EndPass(cl);
+			};
+			xefg_wmma::SetAbPairState(true, abLatchedRoute, abLatchedChain,
+				(profileThis && abConfig.passes) ? &abProfiler : nullptr,
+				(profileThis && abConfig.passes) ? +beginPassCb : nullptr,
+				(profileThis && abConfig.passes) ? +endPassCb : nullptr);
+
+			if (step.flushCsv)
+			{
+				auto writeAtomic = [](const std::filesystem::path& dst, const std::string& content) {
+					auto tmp = dst;
+					tmp += L".tmp";
+					std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+					if (f.is_open())
+					{
+						f.write(content.data(), static_cast<std::streamsize>(content.size()));
+						f.flush();
+						f.close();
+						MoveFileExW(tmp.wstring().c_str(), dst.wstring().c_str(), MOVEFILE_REPLACE_EXISTING);
+					}
+				};
+				const auto baseDir = ThisModulePath().parent_path();
+				writeAtomic(baseDir / L"dlssg_to_xefg_ab.csv", xefg_ab::FormatAbSummaryCsv(abSetStats));
+				if (abConfig.passes)
+					writeAtomic(baseDir / L"dlssg_to_xefg_ab_passes.csv", xefg_ab::FormatAbPassesCsv(abPassStats));
+				Log::Info("In-game A/B round {} flushed to dlssg_to_xefg_ab.csv", abState.roundIndex);
+			}
+		}
+		else
+		{
+			// Frames 2..N of the same pair strictly keep the latched route & counting state.
+			(void)xefg_ab::NextState(abState, abConfig, /*isPairStart=*/false, true);
+		}
+	}
 	if (profileThis)
 	{
 		if (frameIndex == 1u)
-			abProfiler.BeginRealFrame(++profilerRealFrameSeq, 0u, frameCount, false);
-		abProfiler.BeginExecute(execCmdList, frameIndex - 1u, false);
+		{
+			abProfiler.BeginRealFrame(++profilerRealFrameSeq, abActive ? abLatchedSetIdx : 0u, frameCount,
+				abActive ? abLatchedCounting : false,
+				[this, abActive](const xefg_ab::CompletedFrameSample& s) {
+					if (!abActive || !s.counting || s.setId >= abSetStats.size())
+						return;
+					auto& dst = abSetStats[s.setId];
+					dst.realFrameMs.push_back(s.realFrameMs);
+					for (uint32_t gi = 0; gi < s.genFrameCount; ++gi)
+						dst.genFrameMs.push_back(s.genFrameMs[gi]);
+					for (uint32_t pi = 0; pi < s.passCount; ++pi)
+					{
+						const char* pName = s.passes[pi].name ? s.passes[pi].name : "unnamed";
+						auto it = std::find_if(abPassStats.begin(), abPassStats.end(),
+							[&](const xefg_ab::AbPassStats& ps) { return ps.setName == dst.name && ps.passName == pName; });
+						if (it == abPassStats.end())
+							abPassStats.push_back({ dst.name, pName, s.passes[pi].ms, 1u });
+						else { it->sumMs += s.passes[pi].ms; ++it->count; }
+					}
+				});
+		}
+		abProfiler.BeginExecute(execCmdList, frameIndex - 1u, abActive && abConfig.passes);
 	}
 	const auto result = [&]() {
 		Log::ScopedDredEvent dredExecEvent(execCmdList, tryDot4 ? L"dlssg-to-xefg: execute-dot4" : L"dlssg-to-xefg: execute");
@@ -3211,7 +3335,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	return InterpolateResult::Failed;
 }
 
-bool FrameGenerator::GpuProfiler::EnsureReady(ID3D12Device* dev) noexcept
+bool FrameGenerator::HudPassProfiler::EnsureReady(ID3D12Device* dev) noexcept
 {
 	if (ready)
 		return true;
@@ -3261,7 +3385,7 @@ bool FrameGenerator::GpuProfiler::EnsureReady(ID3D12Device* dev) noexcept
 	return true;
 }
 
-void FrameGenerator::GpuProfiler::PollAndAdvance() noexcept
+void FrameGenerator::HudPassProfiler::PollAndAdvance() noexcept
 {
 	if (!ready || !mapped || freqHz == 0)
 		return;
@@ -3301,14 +3425,14 @@ void FrameGenerator::GpuProfiler::PollAndAdvance() noexcept
 	slotValid[slot] = false;
 }
 
-void FrameGenerator::GpuProfiler::Mark(ID3D12GraphicsCommandList* cmdList, uint32_t idx) noexcept
+void FrameGenerator::HudPassProfiler::Mark(ID3D12GraphicsCommandList* cmdList, uint32_t idx) noexcept
 {
 	if (!ready || !cmdList || idx >= kQueriesPerSlot)
 		return;
 	cmdList->EndQuery(queryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot * kQueriesPerSlot + idx);
 }
 
-void FrameGenerator::GpuProfiler::ResolveSlot(ID3D12GraphicsCommandList* cmdList) noexcept
+void FrameGenerator::HudPassProfiler::ResolveSlot(ID3D12GraphicsCommandList* cmdList) noexcept
 {
 	if (!ready || !cmdList)
 		return;
@@ -3543,11 +3667,11 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	const uint32_t frameIndex = std::clamp(params.GetOr<uint32_t>("DLSSG.MultiFrameIndex", 1), 1u, requestedCount);
 
 	const bool profileThisFrame = (frameIndex == 1) && Plugin::options.gpuProfiler.load(std::memory_order_relaxed) &&
-		gpuProfiler.EnsureReady(device.Get());
+		hudPassProfiler.EnsureReady(device.Get());
 	if (profileThisFrame)
 	{
-		gpuProfiler.PollAndAdvance();
-		gpuProfiler.Mark(cmdList, 0);
+		hudPassProfiler.PollAndAdvance();
+		hudPassProfiler.Mark(cmdList, 0);
 	}
 
 	bool vramGuarded = vramGuard.active;
@@ -3562,7 +3686,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		HangWatchdog::Beat("DX12::Interpolate");
 	}
 	if (profileThisFrame)
-		gpuProfiler.Mark(cmdList, 1);
+		hudPassProfiler.Mark(cmdList, 1);
 
 	const uint32_t contextMaxFrames = (context && context->maxInterpolatedFrames > 0u) ? context->maxInterpolatedFrames : MaxFrames;
 	const uint32_t vramEffectiveCount = vramGuarded ? vramGuard.EffectiveCount(requestedCount) : requestedCount;
@@ -3711,26 +3835,26 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 			sample.route = currentExecRouteReason ? currentExecRouteReason : "none";
 			sample.abBaseline = abBaselineActive;
 			sample.waitMs = static_cast<float>(static_cast<double>(waitNsForSample) * 1e-6);
-			sample.submitMs = gpuProfiler.hasReading ? gpuProfiler.totalMs : 0.0f;
+			sample.submitMs = hudPassProfiler.hasReading ? hudPassProfiler.totalMs : 0.0f;
 			sample.flags = (vramClamped ? 1u : 0u);
 			AsyncFrameTimer::Push(sample);
 		}
 
-		const bool profOn = Plugin::options.gpuProfiler.load(std::memory_order_relaxed) && gpuProfiler.hasReading;
+		const bool profOn = Plugin::options.gpuProfiler.load(std::memory_order_relaxed) && hudPassProfiler.hasReading;
 		Plugin::Report({ settings.width, settings.height, effectiveCount,
 			hudDecision.activeTier != HudTier::ActiveTier::Interpolated,
 			static_cast<int32_t>(hudDecision.activeTier),
 			CurrentNetwork(settings.model), context == nullptr, settings.format == DXGI_FORMAT_R16G16B16A16_FLOAT,
 			requestedCount, vramClamped, vramUsageMiB, vramBudgetMiB,
 			hudDecision.runToneMapMatch ? hudTierPass.ActiveToneMapMode() : 0,
-			profOn, gpuProfiler.totalMs, gpuProfiler.interpMs, gpuProfiler.hudMs,
+			profOn, hudPassProfiler.totalMs, hudPassProfiler.interpMs, hudPassProfiler.hudMs,
 			cadenceTracker.HasReading(), cadenceTracker.BaseFrameMs(), cadenceTracker.BaseFps() });
 	}
 
 	const auto targetDesc = (output ? output : backbuffer)->GetDesc();
 
 	if (profileThisFrame)
-		gpuProfiler.Mark(cmdList, 2);
+		hudPassProfiler.Mark(cmdList, 2);
 
 	// OptiScaler FlipMeter sets DLSSG.IsRecording=1 when recording generated frames on the present thread;
 	// skip the bridge's 50ms CPU paceWait there so FlipMeter's _averageFrameQpc pacing stays undistorted.
@@ -3775,8 +3899,8 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 
 	if (profileThisFrame)
 	{
-		gpuProfiler.Mark(cmdList, 3);
-		gpuProfiler.Mark(cmdList, 4);
+		hudPassProfiler.Mark(cmdList, 3);
+		hudPassProfiler.Mark(cmdList, 4);
 	}
 
 	// A few frames after the path or context changed, say whether the hardware matrix route is actually the one running
@@ -3949,8 +4073,8 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 
 	if (profileThisFrame)
 	{
-		gpuProfiler.Mark(cmdList, 5);
-		gpuProfiler.ResolveSlot(cmdList);
+		hudPassProfiler.Mark(cmdList, 5);
+		hudPassProfiler.ResolveSlot(cmdList);
 	}
 
 	return result == InterpolateResult::Failed ? NGX_FAIL : NGX_SUCCESS;

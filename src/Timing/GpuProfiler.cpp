@@ -138,6 +138,29 @@ void GpuProfiler::Shutdown() noexcept
 	activePassIdx_ = -1;
 }
 
+void GpuProfiler::ShutdownDeferred(std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>> signals) noexcept
+{
+	if (readbackBuf_ && rbTimestamps_)
+	{
+		readbackBuf_->Unmap(0, nullptr);
+		rbTimestamps_ = nullptr;
+		rbStamps_ = nullptr;
+	}
+	if (readbackBuf_)
+	{
+		auto holder = std::make_shared<ComPtr<ID3D12Resource>>(std::move(readbackBuf_));
+		DeferredDestroy::Add(std::move(holder), false, signals);
+	}
+	if (queryHeap_)
+	{
+		auto holder = std::make_shared<ComPtr<ID3D12QueryHeap>>(std::move(queryHeap_));
+		DeferredDestroy::Add(std::move(holder), false, std::move(signals));
+	}
+	active_ = false;
+	inExecute_ = false;
+	activePassIdx_ = -1;
+}
+
 void GpuProfiler::HarvestSlot(uint32_t ringSlot, uint64_t currentRealFrameId, const SampleCallback& onSample) noexcept
 {
 	const auto& slot = ring_[ringSlot];
@@ -175,7 +198,8 @@ void GpuProfiler::HarvestSlot(uint32_t ringSlot, uint64_t currentRealFrameId, co
 		{
 			const double ms = static_cast<double>(t1 - t0) * 1.0e3 / static_cast<double>(freqHz_);
 			out.realFrameMs += ms;
-			out.genFrameMs.push_back(ms);
+			if (out.genFrameCount < kMaxExecsPerRealFrame)
+				out.genFrameMs[out.genFrameCount++] = ms;
 			anyReady = true;
 
 			for (uint32_t p = 0; p < ex.passCount; ++p)
@@ -184,10 +208,10 @@ void GpuProfiler::HarvestSlot(uint32_t ringSlot, uint64_t currentRealFrameId, co
 				const uint32_t pq1 = SlotIndex(slot.realFrameId, e, static_cast<int32_t>(p), true);
 				const uint64_t pt0 = rbTimestamps_[pq0];
 				const uint64_t pt1 = rbTimestamps_[pq1];
-				if (pt1 >= pt0 && ex.passNames[p])
+				if (pt1 >= pt0 && ex.passNames[p] && out.passCount < CompletedFrameSample::kMaxCompletedPasses)
 				{
 					const double pms = static_cast<double>(pt1 - pt0) * 1.0e3 / static_cast<double>(freqHz_);
-					out.passes.push_back({ ex.passNames[p], pms });
+					out.passes[out.passCount++] = { ex.passNames[p], pms };
 				}
 			}
 		}
@@ -199,9 +223,9 @@ void GpuProfiler::HarvestSlot(uint32_t ringSlot, uint64_t currentRealFrameId, co
 	// Rolling 60-real-frame average log for quick tester inspection
 	++avgCount_;
 	avgSumRealMs_ += out.realFrameMs;
-	for (double gms : out.genFrameMs)
+	for (uint32_t gi = 0; gi < out.genFrameCount; ++gi)
 	{
-		avgSumGenMs_ += gms;
+		avgSumGenMs_ += out.genFrameMs[gi];
 		++avgGenCount_;
 	}
 	if (avgCount_ >= 60u)

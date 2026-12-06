@@ -5,6 +5,7 @@
 // completion-stamp verification (v17r56a).
 
 #include "AbPolicy.h"
+#include "../Util.h"
 
 #include <d3d12.h>
 #include <wrl/client.h>
@@ -12,7 +13,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
-#include <string>
+#include <memory>
 #include <vector>
 
 namespace xefg_ab
@@ -20,19 +21,23 @@ namespace xefg_ab
 
 struct CompletedPassSample
 {
-	std::string name;
+	const char* name{ nullptr };
 	double ms{ 0.0 };
 };
 
 struct CompletedFrameSample
 {
+	static constexpr uint32_t kMaxCompletedPasses = kMaxExecsPerRealFrame * kMaxPassesPerExec;
+
 	uint64_t realFrameId{ 0u };
 	uint32_t setId{ 0u };
 	uint32_t frameCount{ 1u };
 	bool counting{ false };
 	double realFrameMs{ 0.0 };
-	std::vector<double> genFrameMs;
-	std::vector<CompletedPassSample> passes;
+	uint32_t genFrameCount{ 0u };
+	std::array<double, kMaxExecsPerRealFrame> genFrameMs{};
+	uint32_t passCount{ 0u };
+	std::array<CompletedPassSample, kMaxCompletedPasses> passes{};
 };
 
 class GpuProfiler
@@ -51,6 +56,8 @@ public:
 	// to creating a temporary queue matching cmdListType.
 	bool Initialize(ID3D12Device* device, ID3D12CommandQueue* execQueue, D3D12_COMMAND_LIST_TYPE cmdListType) noexcept;
 	void Shutdown() noexcept;
+	// Retires queryHeap_ and readbackBuf_ via DeferredDestroy::Add after GPU signals complete.
+	void ShutdownDeferred(std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>> signals) noexcept;
 
 	bool IsActive() const noexcept { return active_; }
 	uint64_t StaleCount() const noexcept { return staleCount_; }
