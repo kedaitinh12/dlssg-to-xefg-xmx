@@ -305,13 +305,20 @@ std::mutex gInstallMutex;
 using ListRegistry = RecordingTableRegistry<ListVtableOrig>;
 ListRegistry gLists;
 
-// Chain methods receive only lists accepted by InstallRecordingHooks. Route them
-// directly to that class's original methods so chain work cannot re-enter capture.
+// TickBeforeExecute and the chain callbacks record synchronously. Latch their
+// forwarders once per Execute, including across nested calls on the same thread.
+thread_local const ListVtableOrig* gChainOriginal{};
+struct ChainRecordingScope
+{
+    const ListVtableOrig* previous = gChainOriginal;
+    explicit ChainRecordingScope(const ListVtableOrig* original) noexcept { gChainOriginal = original; }
+    ~ChainRecordingScope() { gChainOriginal = previous; }
+};
+
 template<auto Method, class... Args>
 void STDMETHODCALLTYPE ForwardChain(ID3D12GraphicsCommandList* list, Args... args)
 {
-    const auto i = gLists.Find(*reinterpret_cast<void***>(list));
-    (gLists.entries.at(i).original.*Method)(list, args...);
+    (gChainOriginal->*Method)(list, args...);
 }
 
 template<size_t I>
@@ -1824,6 +1831,8 @@ struct HookResult
     void** installed{};
     int slot{-1};
     HMODULE methodOwner{};
+    const ListVtableOrig* original{};
+    bool firstInstall{};
 };
 
 static constexpr const char* HookReason(HookStatus status)
@@ -1855,12 +1864,12 @@ static HookResult InstallRecordingHooks(ID3D12GraphicsCommandList* list)
     const auto capacity = gLists.entries.size();
     const auto known = gLists.Find(table);
     if (known < capacity && gLists.entries[known].state.load(std::memory_order_acquire) == ListRegistry::State::Ready)
-        return {HookStatus::Ready, table};
+        return {HookStatus::Ready, table, nullptr, -1, nullptr, &gLists.entries[known].original};
     std::lock_guard lock(gInstallMutex);
     const auto found = gLists.Find(table);
     if (found < capacity)
         return {gLists.entries[found].state.load(std::memory_order_acquire) == ListRegistry::State::Ready
-                    ? HookStatus::Ready : HookStatus::Disabled, table};
+                    ? HookStatus::Ready : HookStatus::Disabled, table, nullptr, -1, nullptr, &gLists.entries[found].original};
     const auto index = gLists.Find(nullptr);
     if (index == capacity)
         return {HookStatus::TableFull, table, gLists.entries[0].table.load()};
@@ -1954,21 +1963,24 @@ static HookResult InstallRecordingHooks(ID3D12GraphicsCommandList* list)
         }
     }
     entry.state.store(complete ? ListRegistry::State::Ready : ListRegistry::State::Collision, std::memory_order_release);
-    if (complete)
-    {
-        char details[128]{};
-        std::snprintf(details, sizeof(details), "state=ready class=%zu table=%p list_type=%d",
-                      index + 1, static_cast<void*>(table), static_cast<int>(list->GetType()));
-        Log("wmma_recording_hooks", details);
-    }
-    return {complete ? HookStatus::Ready : HookStatus::Collision, table, nullptr, collisionSlot};
+    return {complete ? HookStatus::Ready : HookStatus::Collision, table, nullptr, collisionSlot,
+            nullptr, &entry.original, complete};
 }
 
 static HookResult CheckRecordingHooks(ID3D12GraphicsCommandList* list)
 {
     const auto result = InstallRecordingHooks(list);
     if (result.status == HookStatus::Ready)
+    {
+        if (result.firstInstall)
+        {
+            char details[128]{};
+            std::snprintf(details, sizeof(details), "state=ready class=%zu table=%p list_type=%d",
+                          gLists.Find(result.table) + 1, static_cast<void*>(result.table), static_cast<int>(list->GetType()));
+            Log("wmma_recording_hooks", details);
+        }
         return result;
+    }
     static std::array<std::atomic<bool>, static_cast<size_t>(HookStatus::Count)> logged{};
     auto& seen = logged[static_cast<size_t>(result.status)];
     if (seen.load(std::memory_order_relaxed) || seen.exchange(true, std::memory_order_relaxed))
@@ -2012,6 +2024,7 @@ xefgd_result_t ExecuteDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* li
     recording.abPassUser = gAbPassUser.load(std::memory_order_acquire);
     recording.abBeginPass = gAbBeginPass.load(std::memory_order_acquire);
     recording.abEndPass = gAbEndPass.load(std::memory_order_acquire);
+    ChainRecordingScope chainScope(recording.list ? hooks.original : nullptr);
     if (recording.list)
         gUNetChain.TickBeforeExecute(list);
     const bool dumpThis = recording.list &&
