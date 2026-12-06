@@ -26,6 +26,7 @@
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
+#include "../StablePowerState.h"
 
 #include "MfgPort/AdapterIdentity.h"
 #include "MfgPort/Cuda/cuda_layers.h"
@@ -504,11 +505,8 @@ int main(int argc, char** argv)
 		std::printf("ERROR: D3D12CreateDevice failed\n");
 		return 1;
 	}
-	if (stablePowerState)
-	{
-		const HRESULT shr = dev->SetStablePowerState(TRUE);
-		std::printf("SetStablePowerState(TRUE): %s (hr=0x%08X)\n", SUCCEEDED(shr) ? "OK" : "unavailable (needs Windows Developer Mode)", static_cast<unsigned>(shr));
-	}
+	if (stablePowerState && !xefg_tools::ApplyStablePowerState(dev, chosen.Get(), D3D_FEATURE_LEVEL_12_0))
+		return 1;
 
 	D3D12_COMMAND_QUEUE_DESC qd{};
 	qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;

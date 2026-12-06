@@ -29,6 +29,7 @@
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
+#include "StablePowerState.h"
 
 #include "Log.h"
 #include "MfgKernels.h"
@@ -986,11 +987,8 @@ int main(int argc, char** argv)
 		std::printf("ERROR: D3D12CreateDevice failed\n");
 		return 1;
 	}
-	if (stablePowerState)
-	{
-		const HRESULT shr = device->SetStablePowerState(TRUE);
-		std::printf("SetStablePowerState(TRUE): %s (hr=0x%08X)\n", SUCCEEDED(shr) ? "OK" : "unavailable (needs Windows Developer Mode)", static_cast<unsigned>(shr));
-	}
+	if (stablePowerState && !xefg_tools::ApplyStablePowerState(device, chosenAdapter.Get(), D3D_FEATURE_LEVEL_12_0))
+		return 1;
 
 	// Hook ID3D12Device BEFORE XeFG creates any PSOs or descriptors!
 	InstallDeviceHooks(device.Get());
