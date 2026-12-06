@@ -84,19 +84,54 @@ inline bool ComputeUNetDims(uint32_t baseW, uint32_t baseH,
     return true;
 }
 
-// Validates a captured 12-dispatch U-Net chain (exact layer order and per-level dimensions).
-inline bool ValidateUNetChain(std::span<const uint8_t> layerIndices,
-                              std::span<const uint32_t> constW,
-                              std::span<const uint32_t> constH,
-                              uint32_t outW[kUNetSteps],
-                              uint32_t outH[kUNetSteps]) noexcept
+enum class UNetValidateReason : uint8_t
+{
+    Ok = 0,
+    BadSize = 1,
+    BadBaseExtent = 2,
+    LayerMismatch = 3,
+    ShapeMismatch = 4,
+};
+
+inline constexpr const char* UNetValidateReasonName(UNetValidateReason r) noexcept
+{
+    switch (r)
+    {
+    case UNetValidateReason::Ok: return "ok";
+    case UNetValidateReason::BadSize: return "bad_size";
+    case UNetValidateReason::BadBaseExtent: return "bad_base_extent";
+    case UNetValidateReason::LayerMismatch: return "layer_mismatch";
+    case UNetValidateReason::ShapeMismatch: return "shape_mismatch";
+    default: return "unknown";
+    }
+}
+
+struct UNetValidateResult
+{
+    bool ok{false};
+    UNetValidateReason reason{UNetValidateReason::Ok};
+    uint32_t step{0};
+    uint8_t gotLayer{0};
+    uint8_t wantLayer{0};
+    uint32_t gotW{0};
+    uint32_t gotH{0};
+    uint32_t wantW{0};
+    uint32_t wantH{0};
+};
+
+// Validates a captured 12-dispatch U-Net chain and returns exact failure details on mismatch.
+inline UNetValidateResult ValidateUNetChainDetailed(std::span<const uint8_t> layerIndices,
+                                                    std::span<const uint32_t> constW,
+                                                    std::span<const uint32_t> constH,
+                                                    uint32_t outW[kUNetSteps],
+                                                    uint32_t outH[kUNetSteps]) noexcept
 {
     if (layerIndices.size() != kUNetSteps || constW.size() != kUNetSteps || constH.size() != kUNetSteps)
-        return false;
+        return {false, UNetValidateReason::BadSize};
     const uint32_t baseW = constW[0];
     const uint32_t baseH = constH[0];
     if (baseW == 0 || baseH == 0 || baseW > 8192 || baseH > 8192)
-        return false;
+        return {false, UNetValidateReason::BadBaseExtent, 0u, layerIndices[0], kUNetDefs[0].layerIdx, baseW, baseH, 0u, 0u};
 
     uint32_t w = baseW;
     uint32_t h = baseH;
@@ -104,11 +139,11 @@ inline bool ValidateUNetChain(std::span<const uint8_t> layerIndices,
     {
         const auto& d = kUNetDefs[i];
         if (layerIndices[i] != d.layerIdx)
-            return false;
+            return {false, UNetValidateReason::LayerMismatch, i, layerIndices[i], d.layerIdx, constW[i], constH[i], w, h};
         if (d.kind == UNetKind::Pool)
         {
             if (constW[i] != w || constH[i] != h)
-                return false;
+                return {false, UNetValidateReason::ShapeMismatch, i, layerIndices[i], d.layerIdx, constW[i], constH[i], w, h};
             w = (w + 1u) / 2u;
             h = (h + 1u) / 2u;
         }
@@ -117,18 +152,97 @@ inline bool ValidateUNetChain(std::span<const uint8_t> layerIndices,
             w = d.skip < 0 ? baseW : outW[d.skip];
             h = d.skip < 0 ? baseH : outH[d.skip];
             if (constW[i] != w || constH[i] != h)
-                return false;
+                return {false, UNetValidateReason::ShapeMismatch, i, layerIndices[i], d.layerIdx, constW[i], constH[i], w, h};
         }
         else
         {
             if (constW[i] != w || constH[i] != h)
-                return false;
+                return {false, UNetValidateReason::ShapeMismatch, i, layerIndices[i], d.layerIdx, constW[i], constH[i], w, h};
         }
         outW[i] = w;
         outH[i] = h;
     }
-    return true;
+    return {true, UNetValidateReason::Ok};
 }
+
+// Validates a captured 12-dispatch U-Net chain (exact layer order and per-level dimensions).
+inline bool ValidateUNetChain(std::span<const uint8_t> layerIndices,
+                              std::span<const uint32_t> constW,
+                              std::span<const uint32_t> constH,
+                              uint32_t outW[kUNetSteps],
+                              uint32_t outH[kUNetSteps]) noexcept
+{
+    return ValidateUNetChainDetailed(layerIndices, constW, constH, outW, outH).ok;
+}
+
+enum class UNetDiagReject : uint8_t
+{
+    NoRootSig = 0,
+    NoTables = 1,
+    CaptureBreak = 2,
+    ValidateFailed = 3,
+    PostNotReached = 4,
+    SkipMismatch = 5,  // a repacked chain exists but step 0 does not match it (size, weight table, resources, verify)
+    Count = 6,
+};
+
+inline constexpr const char* UNetDiagRejectName(UNetDiagReject r) noexcept
+{
+    switch (r)
+    {
+    case UNetDiagReject::NoRootSig: return "no_root_sig";
+    case UNetDiagReject::NoTables: return "no_tables";
+    case UNetDiagReject::CaptureBreak: return "capture_break";
+    case UNetDiagReject::ValidateFailed: return "validate_failed";
+    case UNetDiagReject::PostNotReached: return "post_not_reached";
+    case UNetDiagReject::SkipMismatch: return "skip_mismatch";
+    default: return "unknown";
+    }
+}
+
+// Pure policy tracker for U-Net chain activation diagnostics (v17r58h):
+// deduplicates each reject reason to a single log line and schedules a periodic summary
+// every 300 executes until the chain transitions to active.
+struct UNetChainDiagTracker
+{
+    static constexpr uint64_t kSummaryInterval = 300u;
+
+    std::array<bool, static_cast<size_t>(UNetDiagReject::Count)> logged{};
+    uint64_t executesSeen{0};
+    uint64_t captureStarts{0};
+    uint64_t captureCompleted{0};
+    uint64_t validatePassed{0};
+
+    bool ShouldLogReject(UNetDiagReject reason) noexcept
+    {
+        const auto idx = static_cast<size_t>(reason);
+        if (idx >= logged.size() || logged[idx])
+            return false;
+        logged[idx] = true;
+        return true;
+    }
+
+    void NoteCaptureStart() noexcept { ++captureStarts; }
+    void NoteCaptureCompleted() noexcept { ++captureCompleted; }
+    void NoteValidatePassed() noexcept { ++validatePassed; }
+
+    bool NoteExecute(bool chainActive) noexcept
+    {
+        if (chainActive)
+            return false;
+        ++executesSeen;
+        return (executesSeen % kSummaryInterval) == 0u;
+    }
+
+    void Reset() noexcept
+    {
+        logged.fill(false);
+        executesSeen = 0;
+        captureStarts = 0;
+        captureCompleted = 0;
+        validatePassed = 0;
+    }
+};
 
 
 enum class UNetVerifyOutcome : uint8_t

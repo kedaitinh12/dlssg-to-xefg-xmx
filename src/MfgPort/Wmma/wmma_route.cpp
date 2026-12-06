@@ -2118,6 +2118,11 @@ xefgd_result_t ExecuteDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* li
     }
     if (dumpThis)
         gDispatchDump.EndExecute(list);
+    if (recording.list)
+    {
+        const bool allowChain = !recording.abOverrideActive || (recording.abRoute == 2u && recording.abChainEnabled);
+        gUNetChain.OnExecuteComplete(allowChain, recording.unetCap);
+    }
     usedDot4 = recording.dispatched;
     if (!usedDot4)
     {

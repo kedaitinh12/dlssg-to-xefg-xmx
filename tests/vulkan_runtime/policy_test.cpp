@@ -3024,6 +3024,108 @@ int main()
 		CHECK(btsv.find("aa016078	2560x1440	dot4_w64	210.000	215.000	0.8185	EXACT") != std::string::npos);
 	}
 
+	{
+		// v17r58h: ValidateUNetChainDetailed failure diagnosis + UNetChainDiagTracker dedup/counters/300-exec summary.
+		using namespace xefg_unet_chain;
+		std::array<uint8_t, kUNetSteps> layers{};
+		std::array<uint32_t, kUNetSteps> cw{};
+		std::array<uint32_t, kUNetSteps> ch{};
+		uint32_t outW[kUNetSteps]{};
+		uint32_t outH[kUNetSteps]{};
+
+		// Build valid 2560x1440 chain dimensions.
+		uint32_t expectedOutW[kUNetSteps]{};
+		uint32_t expectedOutH[kUNetSteps]{};
+		CHECK(ComputeUNetDims(2560u, 1440u, expectedOutW, expectedOutH));
+		for (uint32_t i = 0; i < kUNetSteps; ++i)
+		{
+			layers[i] = kUNetDefs[i].layerIdx;
+			if (kUNetDefs[i].kind == UNetKind::Pool)
+			{
+				cw[i] = (i == 0u) ? 2560u : expectedOutW[i - 1u];
+				ch[i] = (i == 0u) ? 1440u : expectedOutH[i - 1u];
+			}
+			else
+			{
+				cw[i] = expectedOutW[i];
+				ch[i] = expectedOutH[i];
+			}
+		}
+		const auto okRes = ValidateUNetChainDetailed(layers, cw, ch, outW, outH);
+		CHECK(okRes.ok);
+		CHECK(okRes.reason == UNetValidateReason::Ok);
+		CHECK(std::string_view(UNetValidateReasonName(okRes.reason)) == "ok");
+
+		// BadSize
+		const auto badSize = ValidateUNetChainDetailed(std::span<const uint8_t>(layers.data(), kUNetSteps - 1u), cw, ch, outW, outH);
+		CHECK(!badSize.ok);
+		CHECK(badSize.reason == UNetValidateReason::BadSize);
+
+		// BadBaseExtent
+		auto cwZero = cw;
+		cwZero[0] = 0u;
+		const auto badBase = ValidateUNetChainDetailed(layers, cwZero, ch, outW, outH);
+		CHECK(!badBase.ok);
+		CHECK(badBase.reason == UNetValidateReason::BadBaseExtent);
+		CHECK(badBase.step == 0u);
+
+		// LayerMismatch at step 5
+		auto badLayers = layers;
+		badLayers[5] = 99u;
+		const auto lm = ValidateUNetChainDetailed(badLayers, cw, ch, outW, outH);
+		CHECK(!lm.ok);
+		CHECK(lm.reason == UNetValidateReason::LayerMismatch);
+		CHECK(lm.step == 5u);
+		CHECK(lm.gotLayer == 99u);
+		CHECK(lm.wantLayer == kUNetDefs[5].layerIdx);
+
+		// ShapeMismatch at step 7
+		auto badCw = cw;
+		badCw[7] = 123u;
+		const auto sm = ValidateUNetChainDetailed(layers, badCw, ch, outW, outH);
+		CHECK(!sm.ok);
+		CHECK(sm.reason == UNetValidateReason::ShapeMismatch);
+		CHECK(sm.step == 7u);
+		CHECK(sm.gotW == 123u);
+		CHECK(sm.wantW == cw[7]);
+
+		// UNetChainDiagTracker: one-shot dedup per reject reason, counters, and 300-execute periodic summary.
+		UNetChainDiagTracker tr;
+		for (uint8_t r = 0; r < static_cast<uint8_t>(UNetDiagReject::Count); ++r)
+		{
+			const auto reason = static_cast<UNetDiagReject>(r);
+			CHECK(tr.ShouldLogReject(reason));
+			CHECK(!tr.ShouldLogReject(reason));
+			CHECK(UNetDiagRejectName(reason)[0] != '\0');
+		}
+		tr.NoteCaptureStart();
+		tr.NoteCaptureStart();
+		tr.NoteCaptureCompleted();
+		tr.NoteValidatePassed();
+		CHECK(tr.captureStarts == 2u);
+		CHECK(tr.captureCompleted == 1u);
+		CHECK(tr.validatePassed == 1u);
+
+		// Periodic summary fires strictly at multiples of 300 while inactive, and stops once active.
+		int summaries = 0;
+		for (uint32_t e = 1; e <= 600; ++e)
+		{
+			const bool fire = tr.NoteExecute(false);
+			CHECK(fire == (e == 300u || e == 600u));
+			if (fire) ++summaries;
+		}
+		CHECK(summaries == 2);
+		CHECK(tr.executesSeen == 600u);
+		for (uint32_t e = 0; e < 400; ++e)
+			CHECK(!tr.NoteExecute(true));
+		CHECK(tr.executesSeen == 600u);
+
+		tr.Reset();
+		CHECK(tr.executesSeen == 0u);
+		CHECK(tr.captureStarts == 0u);
+		CHECK(tr.ShouldLogReject(UNetDiagReject::NoRootSig));
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

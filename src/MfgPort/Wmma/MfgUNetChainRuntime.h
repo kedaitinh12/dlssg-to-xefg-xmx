@@ -648,8 +648,36 @@ public:
     {
         // Without the host root signature RestoreHostState cannot rebind it after the chain's own
         // root signatures, so XeFG's next dispatch would run with a mismatched signature: stay per-layer.
-        if (!Ready() || !context || !list || !param0TablePtr || !param1TablePtr || !hostRootState.rootSig)
+        if (!Ready() || !context || !list)
             return false;
+        if (!hostRootState.rootSig)
+        {
+            if (cap.capturing || layerIdx == kUNetDefs[0].layerIdx)
+            {
+                std::lock_guard lock(mutex_);
+                if (diag_.ShouldLogReject(UNetDiagReject::NoRootSig))
+                {
+                    LogMsg("\"state\":\"diag\",\"reason\":\"no_root_sig\",\"step\":" + std::to_string(cap.step) +
+                           ",\"layer\":" + std::to_string(layerIdx));
+                }
+            }
+            return false;
+        }
+        if (!param0TablePtr || !param1TablePtr)
+        {
+            if (cap.capturing || layerIdx == kUNetDefs[0].layerIdx)
+            {
+                std::lock_guard lock(mutex_);
+                if (diag_.ShouldLogReject(UNetDiagReject::NoTables))
+                {
+                    LogMsg("\"state\":\"diag\",\"reason\":\"no_tables\",\"step\":" + std::to_string(cap.step) +
+                           ",\"layer\":" + std::to_string(layerIdx) +
+                           ",\"p0\":" + std::to_string(param0TablePtr ? 1 : 0) +
+                           ",\"p1\":" + std::to_string(param1TablePtr ? 1 : 0));
+                }
+            }
+            return false;
+        }
 
         std::lock_guard lock(mutex_);
         if (!Ready())
@@ -682,8 +710,18 @@ public:
                 cap.step = 1u;
                 return true; // Skip step 0 per-layer dispatch; chain will run at step 11.
             }
+            if (ctx.repacked && diag_.ShouldLogReject(UNetDiagReject::SkipMismatch))
+            {
+                LogMsg(std::string("\"state\":\"diag\",\"reason\":\"skip_mismatch\",\"res_allocated\":") +
+                       (ctx.resAllocated ? "true" : "false") +
+                       ",\"verify_ok\":" + ((!verifyRequested_ || ctx.verify.outcome == UNetVerifyOutcome::Exact) ? "true" : "false") +
+                       ",\"got\":\"" + std::to_string(constW) + "x" + std::to_string(constH) +
+                       "\",\"base\":\"" + std::to_string(ctx.baseW) + "x" + std::to_string(ctx.baseH) +
+                       "\",\"weight_table_same\":" + (param1TablePtr == ctx.weightTables[0] ? "true" : "false"));
+            }
 
             // Capture this full 12-step pass while letting per-layer native amd_ext render cleanly.
+            diag_.NoteCaptureStart();
             cap.skipping = false;
             cap.capturing = true;
             cap.layerIdx[0] = layerIdx;
@@ -749,6 +787,12 @@ public:
             }
             else
             {
+                if (s < kUNetSteps && diag_.ShouldLogReject(UNetDiagReject::CaptureBreak))
+                {
+                    LogMsg("\"state\":\"diag\",\"reason\":\"capture_break\",\"step\":" + std::to_string(s) +
+                           ",\"got\":" + std::to_string(layerIdx) +
+                           ",\"want\":" + std::to_string(kUNetDefs[s].layerIdx));
+                }
                 cap.Reset();
             }
         }
@@ -770,13 +814,25 @@ public:
             return;
         }
 
+        diag_.NoteCaptureCompleted();
         uint32_t outW[kUNetSteps]{};
         uint32_t outH[kUNetSteps]{};
-        if (!ValidateUNetChain(cap.layerIdx, cap.constW, cap.constH, outW, outH))
+        const auto val = ValidateUNetChainDetailed(cap.layerIdx, cap.constW, cap.constH, outW, outH);
+        if (!val.ok)
         {
+            if (diag_.ShouldLogReject(UNetDiagReject::ValidateFailed))
+            {
+                LogMsg(std::string("\"state\":\"diag\",\"reason\":\"validate_failed\",\"detail\":\"") +
+                       UNetValidateReasonName(val.reason) + "\",\"step\":" + std::to_string(val.step) +
+                       ",\"got_layer\":" + std::to_string(val.gotLayer) +
+                       ",\"want_layer\":" + std::to_string(val.wantLayer) +
+                       ",\"got\":\"" + std::to_string(val.gotW) + "x" + std::to_string(val.gotH) +
+                       "\",\"want\":\"" + std::to_string(val.wantW) + "x" + std::to_string(val.wantH) + "\"");
+            }
             cap.Reset();
             return;
         }
+        diag_.NoteValidatePassed();
 
         ContextChain& ctx = contexts_[context];
         const uint32_t newW = cap.constW[0];
@@ -840,6 +896,32 @@ public:
 
         RestoreHostState(list, hostRootState, stockPso);
         cap.Reset();
+    }
+
+    // Called once at the end of ExecuteDot4 to detect truncated captures and emit a periodic
+    // diagnostic summary every 300 executes until the chain transitions to active.
+    void OnExecuteComplete(bool chainAllowed, const FrameCapture& cap) noexcept
+    {
+        if (!chainAllowed || !Ready())
+            return;
+        std::lock_guard lock(mutex_);
+        const bool isActive = Active();
+        if (!isActive && cap.capturing && cap.step > 0u)
+        {
+            if (diag_.ShouldLogReject(UNetDiagReject::PostNotReached))
+            {
+                LogMsg("\"state\":\"diag\",\"reason\":\"post_not_reached\",\"step\":" + std::to_string(cap.step) +
+                       ",\"want_steps\":" + std::to_string(kUNetSteps));
+            }
+        }
+        if (diag_.NoteExecute(isActive))
+        {
+            LogMsg("\"state\":\"diag_summary\",\"execs\":" + std::to_string(diag_.executesSeen) +
+                   ",\"starts\":" + std::to_string(diag_.captureStarts) +
+                   ",\"completed12\":" + std::to_string(diag_.captureCompleted) +
+                   ",\"validated\":" + std::to_string(diag_.validatePassed) +
+                   ",\"last_step\":" + std::to_string(cap.step));
+        }
     }
 
 private:
@@ -1686,6 +1768,7 @@ private:
     Kernel kVerifyCmp_{};
     std::map<std::string, Kernel> kernels_;
     std::unordered_map<xefgd_handle_t, ContextChain> contexts_;
+    UNetChainDiagTracker diag_{};
 };
 
 } // namespace xefg_unet_chain
