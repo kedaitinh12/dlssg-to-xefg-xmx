@@ -126,7 +126,8 @@ struct Recording
     uint8_t layer{};
     bool dispatched{};
     bool sawDispatch{};
-    const char* rejectedLayerReason{};
+    bool rejectedShape{};
+    bool missingTarget{};
     // v17r56b: pair-latched A/B route & pass-timing callbacks (captured at ExecuteDot4 entry)
     bool abOverrideActive{false};
     uint8_t abRoute{2};
@@ -622,7 +623,8 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
             gLaunches.fetch_add(1, std::memory_order_relaxed);
             return;
         }
-        recording->rejectedLayerReason = targetPso ? "dispatch_shape_rejected" : "replacement_pso_missing";
+        recording->rejectedShape |= targetPso != nullptr;
+        recording->missingTarget |= targetPso == nullptr;
         recording->unetCap.Reset();
         gFallbacks.fetch_add(1, std::memory_order_relaxed);
     }
@@ -1745,6 +1747,21 @@ void OnCreateFallbackFlowPipelineState(ID3D12Device* device, const D3D12_COMPUTE
     }
 }
 
+// Report each new failure at its first Execute, even when a short-lived context
+// ends before FrameGenerator's periodic route report.
+enum class MissedDispatch { Unseen, Untagged, MissingPso, RejectedShape, Degraded, ExecuteError, Count };
+static const char* ReportMissedDispatch(MissedDispatch reason)
+{
+    static constexpr std::array names{"no_dispatch_on_recording_list", "no_tagged_layer_dispatch",
+        "replacement_pso_missing", "dispatch_shape_rejected", "native_degraded", "xefg_execute_not_success"};
+    static_assert(names.size() == static_cast<size_t>(MissedDispatch::Count));
+    static std::array<std::atomic<bool>, names.size()> logged{};
+    const auto i = static_cast<size_t>(reason);
+    if (!logged[i].load(std::memory_order_relaxed) && !logged[i].exchange(true, std::memory_order_relaxed))
+        Log("wmma_override_skipped", names[i]);
+    return names[i];
+}
+
 enum class HookStatus { Ready, NullList, NullTable, DifferentTable, NonModuleTable, NullSlot,
     ForeignMethod, PinFailed, ProtectFailed, Collision, Disabled, Count };
 
@@ -1959,15 +1976,17 @@ xefgd_result_t ExecuteDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* li
         if (!recording.list)
             skipReason = HookReason(hooks.status);
         else if (result != XEFGD_RESULT_SUCCESS)
-            skipReason = "xefg_execute_not_success";
+            skipReason = ReportMissedDispatch(MissedDispatch::ExecuteError);
         else if (!recording.sawDispatch)
-            skipReason = "no_dispatch_on_recording_list";
-        else if (recording.rejectedLayerReason)
-            skipReason = recording.rejectedLayerReason;
+            skipReason = ReportMissedDispatch(MissedDispatch::Unseen);
+        else if (recording.missingTarget)
+            skipReason = ReportMissedDispatch(MissedDispatch::MissingPso);
+        else if (recording.rejectedShape)
+            skipReason = ReportMissedDispatch(MissedDispatch::RejectedShape);
         else if (gNativeDegraded.load(std::memory_order_acquire))
-            skipReason = "native_degraded";
+            skipReason = ReportMissedDispatch(MissedDispatch::Degraded);
         else
-            skipReason = "no_tagged_layer_dispatch";
+            skipReason = ReportMissedDispatch(MissedDispatch::Untagged);
     }
     return result;
 }
