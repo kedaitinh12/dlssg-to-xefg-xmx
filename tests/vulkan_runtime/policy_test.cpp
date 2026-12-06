@@ -68,6 +68,98 @@ int main()
 			CHECK(entry.state.load() == (i == 1 ? Registry::State::Collision : Registry::State::Ready));
 		}
 	}
+	{
+		// v17r58f: D3D12GraphicsCommandList0..10 vtable method counts and interface names.
+		constexpr std::array<std::size_t, 11> expectedCounts{60, 66, 67, 68, 77, 79, 80, 81, 82, 84, 86};
+		for (uint32_t ver = 0; ver <= 10; ++ver)
+		{
+			CHECK(xefg_wmma::CommandListVtableMethodCount(ver) == expectedCounts[ver]);
+			CHECK(xefg_wmma::CommandListInterfaceName(ver)[0] == 'I');
+		}
+		CHECK(xefg_wmma::CommandListVtableMethodCount(11) == xefg_wmma::kMaxCommandListVtableSlots);
+		CHECK(xefg_wmma::CommandListVtableMethodCount(99) == 86);
+		CHECK(std::string_view(xefg_wmma::CommandListInterfaceName(0)) == "ID3D12GraphicsCommandList");
+		CHECK(std::string_view(xefg_wmma::CommandListInterfaceName(10)) == "ID3D12GraphicsCommandList10");
+		CHECK(std::string_view(xefg_wmma::CommandListInterfaceName(42)) == "ID3D12GraphicsCommandList10");
+
+		// Shadow vtable cache keyed by orig (find, insert, full, heap-reuse fingerprint miss, IsShadowTable).
+		struct FakeOrig { void* dispatch{}; void* bind{}; void* setConstants{}; };
+		using ShadowReg = xefg_wmma::RecordingTableRegistry<FakeOrig, 8, xefg_wmma::kMaxCommandListVtableSlots>;
+		ShadowReg reg;
+		void* origTables[9][xefg_wmma::kMaxCommandListVtableSlots]{};
+		for (size_t i = 0; i < 8; ++i)
+		{
+			const auto slot = reg.Find(nullptr);
+			CHECK(slot == i);
+			auto& e = reg.entries[slot];
+			e.original = {reinterpret_cast<void*>(0x1000 + i), reinterpret_cast<void*>(0x2000 + i), reinterpret_cast<void*>(0x3000 + i)};
+			e.methodCount = xefg_wmma::CommandListVtableMethodCount(static_cast<uint32_t>(i));
+			e.interfaceVersion = static_cast<uint32_t>(i);
+			e.shadow[0] = reinterpret_cast<void*>(0x4000 + i);
+			e.table.store(origTables[i], std::memory_order_release);
+			e.state.store(ShadowReg::State::Ready, std::memory_order_release);
+			CHECK(reg.IsShadowTable(e.shadow.data()));
+		}
+		// Full at 8 entries.
+		CHECK(reg.Find(nullptr) == 8);
+		CHECK(reg.Find(origTables[8]) == 8);
+		CHECK(!reg.IsShadowTable(origTables[0]));
+		CHECK(!reg.IsShadowTable(nullptr));
+
+		// FindReady matches exact orig + fingerprint, and misses when a reused heap vtable changes methods.
+		const auto hit = reg.FindReady(origTables[3], [](const ShadowReg::Entry& e) {
+			return e.original.dispatch == reinterpret_cast<void*>(0x1003);
+		});
+		CHECK(hit == 3);
+		const auto stale = reg.FindReady(origTables[3], [](const ShadowReg::Entry& e) {
+			return e.original.dispatch == reinterpret_cast<void*>(0x9999);
+		});
+		CHECK(stale == 8);
+
+		// ScopedVptrSwap: swaps vptr on entry and always restores on normal exit, early error return, or exception.
+		struct FakeComObject { void** vptr; };
+		FakeComObject obj{origTables[0]};
+		void** shadowPtr = reg.entries[0].shadow.data();
+		{
+			xefg_wmma::ScopedVptrSwap guard(&obj, shadowPtr);
+			CHECK(guard.Active());
+			CHECK(obj.vptr == shadowPtr);
+		}
+		CHECK(obj.vptr == origTables[0]);
+
+		// Early error return path restores vptr.
+		auto earlyReturnCheck = [&]() -> int {
+			xefg_wmma::ScopedVptrSwap guard(&obj, shadowPtr);
+			CHECK(obj.vptr == shadowPtr);
+			return -1;
+		};
+		CHECK(earlyReturnCheck() == -1);
+		CHECK(obj.vptr == origTables[0]);
+
+		// Exception path restores vptr.
+		bool caught = false;
+		try
+		{
+			xefg_wmma::ScopedVptrSwap guard(&obj, shadowPtr);
+			CHECK(obj.vptr == shadowPtr);
+			throw 42;
+		}
+		catch (int v)
+		{
+			caught = (v == 42);
+		}
+		CHECK(caught);
+		CHECK(obj.vptr == origTables[0]);
+
+		// Null object or null shadow table is a safe no-op.
+		{
+			xefg_wmma::ScopedVptrSwap noop1(nullptr, shadowPtr);
+			xefg_wmma::ScopedVptrSwap noop2(&obj, nullptr);
+			CHECK(!noop1.Active());
+			CHECK(!noop2.Active());
+			CHECK(obj.vptr == origTables[0]);
+		}
+	}
 
 	// Color copies must not reinterpret BGRA as RGBA or packed HDR as FP16.
 	CHECK(VulkanPolicy::CopyCompatible(37, 43));
