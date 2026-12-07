@@ -437,6 +437,7 @@ jobs:
 
           Copy-Item "tools\3_run_graph_probe.bat" (Join-Path $extractRoot "3_run_graph_probe.bat") -Force
           Copy-Item "tools\4_run_layer_bench.bat" (Join-Path $extractRoot "4_run_layer_bench.bat") -Force
+          Copy-Item "tools\5_run_layer_verify.bat" (Join-Path $extractRoot "5_run_layer_verify.bat") -Force
           Copy-Item "tools\run_all_extract.bat" (Join-Path $extractRoot "run_all_extract.bat") -Force
           if (Test-Path "bin\Release\xefg_mfg_programs") {
             Copy-Item "bin\Release\xefg_mfg_programs" (Join-Path $extractRoot "xefg_mfg_programs") -Recurse -Force

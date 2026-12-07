@@ -3242,6 +3242,77 @@ int main()
 		CHECK(js == "\"off\":\"0x1C000\",\"layers\":[\"55e5d6b9\",\"34517926\",\"3453044\"],\"source\":\"file\",\"unknown\":[]");
 	}
 
+	// v17r58o (Part C): LayerBenchPolicy real-shape graph verification helpers.
+	{
+		using namespace xefg_layer_bench;
+		VerifyDataMode dm{};
+		CHECK(ParseVerifyDataMode("random", dm) && dm == VerifyDataMode::Random);
+		CHECK(ParseVerifyDataMode("saturate", dm) && dm == VerifyDataMode::Saturate);
+		CHECK(ParseVerifyDataMode("edge", dm) && dm == VerifyDataMode::Edge);
+		CHECK(!ParseVerifyDataMode("invalid", dm));
+		CHECK(std::string(VerifyDataModeName(VerifyDataMode::Saturate)) == "saturate");
+
+		// ParseResourceSlotToken including commas inside debugName and fmt
+		uint32_t tp = 99, sl = 99, w = 0, h = 0, fmt = 99;
+		CHECK(ParseResourceSlotToken("p0[2]=0xABCDEF(my,weird,name,320x184,fmt=61)", tp, sl, w, h, fmt));
+		CHECK(tp == 0u && sl == 2u && w == 320u && h == 184u && fmt == 61u);
+		CHECK(ParseResourceSlotToken("p0[2]=0x1(flow_buf,2688x1,fmt=0)", tp, sl, w, h, fmt));
+		CHECK(tp == 0u && sl == 2u && w == 2688u && h == 1u && fmt == 0u);
+		CHECK(!ParseResourceSlotToken("bad_token", tp, sl, w, h, fmt));
+		CHECK(!ParseResourceSlotToken("p0[0]=0x1(name,0x180,fmt=10)", tp, sl, w, h, fmt));
+
+		// ParseGraphVerifyCases:
+		// - U-Net Pool 198d6bf8 uses p0[2] for UAV (320x184, not 320x192)
+		// - Flow 3459485 uses p0[0] fmt=17, p0[1] UAV, p0[2] buffer 2688x1 fmt=0
+		// - Decoder 748b0baf uses p0[0]=in, p0[1]=skip, p0[2]=UAV
+		const std::string fakeGraph =
+			"# XeFgGraphProbe 2560x1440 f=1\n"
+			"idx\tname\tgroup\tmode\tgx\tgy\tgz\tbarriers\tticks\tus\tp90\troot_consts\tsrv\tuav\n"
+			"0\t198d6bf8\tPool\tstock\t80\t12\t1\t-\t0\t10.0\t11.0\t320,184,0,0\tp0[0]=0x1(in,640x368,fmt=61);p0[1]=0x1(in,640x368,fmt=61)\tp0[2]=0x2(out,320x184,fmt=61)\n"
+			"1\t3459485\tFlow\tstock\t20\t12\t7\t-\t0\t10.0\t11.0\t160,90,0,0\tp0[0]=0x3(in,160x90,fmt=17);p0[2]=0x4(buf,2688x1,fmt=0);p1[0]=0x5(w,1024x1,fmt=0)\tp0[1]=0x6(out,160x90,fmt=17)\n"
+			"2\t3459485\tFlow\tstock\t20\t12\t7\t-\t0\t10.0\t11.0\t160,90,0,0\tp0[0]=0x3(in,160x90,fmt=17);p0[2]=0x4(buf,2688x1,fmt=0);p1[0]=0x5(w,1024x1,fmt=0)\tp0[1]=0x6(out,160x90,fmt=17)\n"
+			"3\t748b0baf\tDecoder\tstock\t10\t12\t1\t-\t0\t20.0\t22.0\t160,90,0,0\tp0[0]=0x7(in,80x46,fmt=61);p0[1]=0x8(skip,160x92,fmt=61)\tp0[2]=0x9(out,160x90,fmt=61)\n"
+			"\n"
+			"# SUMMARY\n";
+		const auto cases = ParseGraphVerifyCases(fakeGraph);
+		CHECK(cases.size() == 3u);
+		CHECK(cases[0].program == "198d6bf8" && cases[0].inW == 640u && cases[0].inH == 368u && cases[0].outW == 320u && cases[0].outH == 184u);
+		CHECK(cases[1].program == "3459485" && cases[1].inW == 160u && cases[1].inH == 90u && cases[1].outW == 160u && cases[1].outH == 90u);
+		CHECK(cases[1].bindings.size() == 4u);
+		CHECK(cases[1].bindings[0].tableParam == 0u && cases[1].bindings[0].slotIndex == 0u && cases[1].bindings[0].fmt == 17u && !cases[1].bindings[0].isBuffer);
+		CHECK(cases[1].bindings[1].tableParam == 0u && cases[1].bindings[1].slotIndex == 2u && cases[1].bindings[1].w == 2688u && cases[1].bindings[1].isBuffer);
+		CHECK(cases[1].bindings[3].tableParam == 0u && cases[1].bindings[3].slotIndex == 1u && cases[1].bindings[3].isUav && cases[1].bindings[3].fmt == 17u);
+		CHECK(cases[2].program == "748b0baf" && cases[2].inW == 80u && cases[2].inH == 46u && cases[2].skipW == 160u && cases[2].skipH == 92u && cases[2].outW == 160u && cases[2].outH == 90u);
+
+		// EvaluateVerifyTexelDiff: exact match, interior mismatch (edge_only=0), and final-tile mismatch (edge_only=1)
+		const uint32_t W = 20u, H = 20u, S = 1u, BPT = 4u;
+		const uint64_t offs[1]{ 0u };
+		const uint32_t pitches[1]{ W * BPT };
+		std::vector<uint8_t> ref(W * H * BPT, 10u);
+		std::vector<uint8_t> cand = ref;
+		auto d0 = EvaluateVerifyTexelDiff(ref.data(), offs, pitches, cand.data(), offs, pitches, W, H, S, BPT, 8u, 8u);
+		CHECK(d0.match && d0.diffTexels == 0u && d0.totalTexels == 400u && d0.maxAbs == 0u && !d0.edgeOnly);
+
+		cand[(5u * W + 18u) * BPT + 1u] = 25u;
+		auto dEdge = EvaluateVerifyTexelDiff(ref.data(), offs, pitches, cand.data(), offs, pitches, W, H, S, BPT, 8u, 8u);
+		CHECK(!dEdge.match && dEdge.diffTexels == 1u && dEdge.maxAbs == 15u);
+		CHECK(dEdge.firstX == 18u && dEdge.firstY == 5u && dEdge.firstZ == 0u && dEdge.edgeOnly);
+
+		cand[(3u * W + 2u) * BPT + 0u] = 50u;
+		auto dInt = EvaluateVerifyTexelDiff(ref.data(), offs, pitches, cand.data(), offs, pitches, W, H, S, BPT, 8u, 8u);
+		CHECK(!dInt.match && dInt.diffTexels == 2u && dInt.maxAbs == 40u);
+		CHECK(dInt.firstX == 2u && dInt.firstY == 3u && dInt.firstZ == 0u && !dInt.edgeOnly);
+
+		// FormatLayerVerifyTsv: ok vs skipped_reject
+		const std::string tsv = FormatLayerVerifyTsv({
+			{ "34517926", "320x181", 20u, 12u, 4u, "amd_ext", "random", "ok", true, 0u, 231680u, 0u, "-", false },
+			{ "748b0baf", "160x90", 10u, 12u, 1u, "amd_ext", "edge", "skipped_reject", false, 0u, 14400u, 0u, "-", false },
+		}, "hdr");
+		CHECK(tsv.find("# hdr\n") == 0u);
+		CHECK(tsv.find("34517926\t320x181\t20\t12\t4\tamd_ext\trandom\tok\t1\t0\t231680\t0\t-\t-\n") != std::string::npos);
+		CHECK(tsv.find("748b0baf\t160x90\t10\t12\t1\tamd_ext\tedge\tskipped_reject\t-\t0\t14400\t0\t-\t-\n") != std::string::npos);
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

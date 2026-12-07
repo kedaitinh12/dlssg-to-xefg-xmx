@@ -399,8 +399,13 @@ std::filesystem::path ExeDir()
 int main(int argc, char** argv)
 {
 	std::filesystem::path wmmaDir = ExeDir() / L"xefg_mfg_programs" / L"wmma";
+	std::filesystem::path stockDir;
+	std::filesystem::path graphFile;
 	std::filesystem::path outPath;
 	std::vector<std::filesystem::path> shapeFiles;
+	std::vector<std::string> layerFilter;
+	xefg_layer_bench::VerifyDataMode verifyDataMode = xefg_layer_bench::VerifyDataMode::Random;
+	bool verifyOnly = false;
 	uint32_t warmup = 60;
 	uint32_t iters = 100;
 	int adapterOverride = -1;
@@ -418,7 +423,34 @@ int main(int argc, char** argv)
 			return argv[++i];
 		};
 		if (a == "--wmma-dir") wmmaDir = needVal("--wmma-dir");
+		else if (a == "--stock-dir") stockDir = needVal("--stock-dir");
+		else if (a == "--graph") graphFile = needVal("--graph");
 		else if (a == "--shapes") shapeFiles.emplace_back(needVal("--shapes"));
+		else if (a == "--layers")
+		{
+			const std::string list = needVal("--layers");
+			size_t pos = 0;
+			while (pos <= list.size())
+			{
+				const size_t comma = list.find(',', pos);
+				const std::string tok = (comma == std::string::npos) ? list.substr(pos) : list.substr(pos, comma - pos);
+				if (!tok.empty())
+					layerFilter.push_back(tok);
+				if (comma == std::string::npos)
+					break;
+				pos = comma + 1;
+			}
+		}
+		else if (a == "--data")
+		{
+			const std::string dm = needVal("--data");
+			if (!xefg_layer_bench::ParseVerifyDataMode(dm, verifyDataMode))
+			{
+				std::printf("ERROR: invalid --data '%s' (expected random|saturate|edge)\n", dm.c_str());
+				return 2;
+			}
+		}
+		else if (a == "--verify-only") verifyOnly = true;
 		else if (a == "--out") outPath = needVal("--out");
 		else if (a == "--warmup") warmup = static_cast<uint32_t>(std::strtoul(needVal("--warmup"), nullptr, 10));
 		else if (a == "--iters") iters = std::max<uint32_t>(10u, static_cast<uint32_t>(std::strtoul(needVal("--iters"), nullptr, 10)));
@@ -428,6 +460,8 @@ int main(int argc, char** argv)
 		{
 			std::printf(
 				"Usage: xefg_layer_bench.exe [--wmma-dir <dir>] [--shapes <graph.tsv>]... [--out <tsv>]\n"
+				"                            [--stock-dir <dir> --graph <graph.tsv>] [--layers a,b,c]\n"
+				"                            [--data random|saturate|edge] [--verify-only]\n"
 				"                            [--warmup <N=60>] [--iters <N=100>] [--adapter <idx>]\n");
 			return 0;
 		}
@@ -437,6 +471,15 @@ int main(int argc, char** argv)
 			return 2;
 		}
 	}
+
+	auto layerAllowed = [&](const char* prog) -> bool {
+		if (layerFilter.empty())
+			return true;
+		for (const auto& f : layerFilter)
+			if (f == prog)
+				return true;
+		return false;
+	};
 
 	// 1. Parse --shapes files (or build default assumed 1440p shape set)
 	std::vector<xefg_layer_bench::GraphShapes> shapeSets;
@@ -555,18 +598,608 @@ int main(int argc, char** argv)
 		return 1;
 
 	// Descriptor heap (16 slots: 0..2 = table0 [t0, (t4), u0], 4..6 = table1 [t1, t2, t3])
-	D3D12_DESCRIPTOR_HEAP_DESC hd{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 16, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 };
+	D3D12_DESCRIPTOR_HEAP_DESC hd{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 64, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 };
 	ComPtr<ID3D12DescriptorHeap> heap;
 	if (FAILED(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap)))) return 1;
 	const UINT inc = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 	auto cpuH = [&](UINT i) { D3D12_CPU_DESCRIPTOR_HANDLE h = heap->GetCPUDescriptorHandleForHeapStart(); h.ptr += SIZE_T(i) * inc; return h; };
 	auto gpuH = [&](UINT i) { D3D12_GPU_DESCRIPTOR_HANDLE h = heap->GetGPUDescriptorHandleForHeapStart(); h.ptr += UINT64(i) * inc; return h; };
 
+	// ---- v17r58o (Part C2): Real-shape verification against stock DXIL + stock RS ----
+	if (!stockDir.empty())
+	{
+		if (graphFile.empty())
+		{
+			std::printf("ERROR: --stock-dir requires --graph <graph_*.tsv>\n");
+			CloseHandle(ev);
+			return 2;
+		}
+		std::ifstream gf(graphFile, std::ios::binary);
+		if (!gf)
+		{
+			std::printf("ERROR: cannot open --graph file: %s\n", graphFile.string().c_str());
+			CloseHandle(ev);
+			return 2;
+		}
+		const std::string gTxt((std::istreambuf_iterator<char>(gf)), std::istreambuf_iterator<char>());
+		const auto verifyCases = xefg_layer_bench::ParseGraphVerifyCases(gTxt);
+		if (verifyCases.empty())
+		{
+			std::printf("ERROR: no recognized kLayers dispatches in %s\n", graphFile.string().c_str());
+			CloseHandle(ev);
+			return 2;
+		}
+		if (outPath == (std::filesystem::path("extract_out") / ("layer_bench_" + archTag + ".tsv")))
+			outPath = std::filesystem::path("extract_out") / ("layer_verify_" + archTag + ".tsv");
+
+		auto dxgiBpt = [](DXGI_FORMAT fmt, uint32_t fallback) noexcept -> uint32_t {
+			switch (fmt)
+			{
+			case DXGI_FORMAT_R32G32B32A32_TYPELESS:
+			case DXGI_FORMAT_R32G32B32A32_FLOAT:
+			case DXGI_FORMAT_R32G32B32A32_UINT:
+			case DXGI_FORMAT_R32G32B32A32_SINT:
+				return 16u;
+			case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+			case DXGI_FORMAT_R16G16B16A16_FLOAT:
+			case DXGI_FORMAT_R16G16B16A16_UNORM:
+			case DXGI_FORMAT_R16G16B16A16_UINT:
+			case DXGI_FORMAT_R16G16B16A16_SNORM:
+			case DXGI_FORMAT_R16G16B16A16_SINT:
+			case DXGI_FORMAT_R32G32_TYPELESS:
+			case DXGI_FORMAT_R32G32_FLOAT:
+			case DXGI_FORMAT_R32G32_UINT:
+			case DXGI_FORMAT_R32G32_SINT:
+				return 8u;
+			case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+			case DXGI_FORMAT_R10G10B10A2_UNORM:
+			case DXGI_FORMAT_R10G10B10A2_UINT:
+			case DXGI_FORMAT_R11G11B10_FLOAT:
+			case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+			case DXGI_FORMAT_R8G8B8A8_UNORM:
+			case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+			case DXGI_FORMAT_R8G8B8A8_UINT:
+			case DXGI_FORMAT_R8G8B8A8_SNORM:
+			case DXGI_FORMAT_R8G8B8A8_SINT:
+			case DXGI_FORMAT_R16G16_TYPELESS:
+			case DXGI_FORMAT_R16G16_FLOAT:
+			case DXGI_FORMAT_R16G16_UNORM:
+			case DXGI_FORMAT_R16G16_UINT:
+			case DXGI_FORMAT_R16G16_SNORM:
+			case DXGI_FORMAT_R16G16_SINT:
+			case DXGI_FORMAT_R32_TYPELESS:
+			case DXGI_FORMAT_R32_FLOAT:
+			case DXGI_FORMAT_R32_UINT:
+			case DXGI_FORMAT_R32_SINT:
+				return 4u;
+			case DXGI_FORMAT_R8G8_TYPELESS:
+			case DXGI_FORMAT_R8G8_UNORM:
+			case DXGI_FORMAT_R8G8_UINT:
+			case DXGI_FORMAT_R8G8_SNORM:
+			case DXGI_FORMAT_R8G8_SINT:
+			case DXGI_FORMAT_R16_TYPELESS:
+			case DXGI_FORMAT_R16_FLOAT:
+			case DXGI_FORMAT_R16_UNORM:
+			case DXGI_FORMAT_R16_UINT:
+			case DXGI_FORMAT_R16_SNORM:
+			case DXGI_FORMAT_R16_SINT:
+				return 2u;
+			case DXGI_FORMAT_R8_TYPELESS:
+			case DXGI_FORMAT_R8_UNORM:
+			case DXGI_FORMAT_R8_UINT:
+			case DXGI_FORMAT_R8_SNORM:
+			case DXGI_FORMAT_R8_SINT:
+				return 1u;
+			default:
+				return fallback;
+			}
+		};
+
+		constexpr UINT kTable0HeapBase = 0u;
+		constexpr UINT kTable1HeapBase = 16u;
+		constexpr UINT kMaxTableSlots  = 16u;
+
+		std::vector<xefg_layer_bench::LayerVerifyRow> vRows;
+		bool allVerifyOk = true;
+		const char* dmName = xefg_layer_bench::VerifyDataModeName(verifyDataMode);
+
+		for (const auto& vc : verifyCases)
+		{
+			if (!layerAllowed(vc.program.c_str()))
+				continue;
+			const LayerSpec& s = kSpecs[vc.layer1Based - 1u];
+			const auto* cl = &xefg_cuda::kLayers[vc.layer1Based - 1u];
+			const std::string shapeStr = std::to_string(vc.outW) + "x" + std::to_string(vc.outH);
+			const uint32_t outSlot = (s.family == 2) ? 1u : 2u;
+
+			// Load stock DXIL + stock serialized RS (NEVER use amd_ext RS for stock or candidate)
+			const auto stockDxil = ReadFileBytes(stockDir / (vc.program + ".dxil"));
+			if (stockDxil.empty())
+			{
+				std::printf("VERIFY %s [%s]: MISSING stock DXIL\n", vc.program.c_str(), shapeStr.c_str());
+				vRows.push_back({ vc.program, shapeStr, vc.gx, vc.gy, vc.gz, "stock", dmName, "compile_failed", false, 0, 0, 0, "-", false });
+				allVerifyOk = false;
+				continue;
+			}
+			const auto stockRsBlob = ReadFileBytes(stockDir / (vc.program + ".rs"));
+			const auto& rsBytes = stockRsBlob.empty() ? stockDxil : stockRsBlob;
+			ComPtr<ID3D12RootSignature> stockRs;
+			ComPtr<ID3D12PipelineState> stockPso;
+			if (FAILED(dev->CreateRootSignature(0, rsBytes.data(), rsBytes.size(), IID_PPV_ARGS(&stockRs))))
+			{
+				std::printf("VERIFY %s [%s]: stock CreateRootSignature failed\n", vc.program.c_str(), shapeStr.c_str());
+				vRows.push_back({ vc.program, shapeStr, vc.gx, vc.gy, vc.gz, "stock", dmName, "compile_failed", false, 0, 0, 0, "-", false });
+				allVerifyOk = false;
+				continue;
+			}
+			D3D12_COMPUTE_PIPELINE_STATE_DESC spd{};
+			spd.pRootSignature = stockRs.Get();
+			spd.CS = { stockDxil.data(), stockDxil.size() };
+			if (FAILED(dev->CreateComputePipelineState(&spd, IID_PPV_ARGS(&stockPso))))
+			{
+				std::printf("VERIFY %s [%s]: stock CreateComputePipelineState failed\n", vc.program.c_str(), shapeStr.c_str());
+				vRows.push_back({ vc.program, shapeStr, vc.gx, vc.gy, vc.gz, "stock", dmName, "compile_failed", false, 0, 0, 0, "-", false });
+				allVerifyOk = false;
+				continue;
+			}
+
+			// Compile eligible candidate variants using stockRs (matches in-game OnCreateComputePipelineState)
+			std::vector<CompiledVariant> cands;
+			for (const auto& vd : variants)
+			{
+				if (!vd.eligible)
+					continue;
+				if (!layerAllowed(s.program))
+					continue;
+				const auto dir = vd.subdir.empty() ? wmmaDir : (wmmaDir / vd.subdir);
+				const auto blob = ReadFileBytes(dir / (vc.program + vd.ext));
+				if (blob.empty())
+					continue;
+				CompiledVariant cv{};
+				cv.def = &vd;
+				cv.rs = stockRs;
+				D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
+				pd.pRootSignature = stockRs.Get();
+				pd.CS = { blob.data(), blob.size() };
+				if (FAILED(dev->CreateComputePipelineState(&pd, IID_PPV_ARGS(&cv.pso))))
+					continue;
+				cands.push_back(std::move(cv));
+			}
+
+			const uint32_t outSlices = OutputSlices(s);
+			DXGI_FORMAT outFmt = OutputFormat(s);
+			for (const auto& b : vc.bindings)
+			{
+				if (b.tableParam == 0u && b.isUav && b.slotIndex == outSlot && b.fmt != 0u)
+				{
+					outFmt = static_cast<DXGI_FORMAT>(b.fmt);
+					break;
+				}
+			}
+			const uint32_t outBpt = dxgiBpt(outFmt, OutputBytesPerTexel(s));
+			const uint32_t wElems = WeightElementCount(s);
+			const uint32_t sbElems = ScaleBiasElementCount(s);
+
+			ComPtr<ID3D12Resource> refOut, wBuf, sBuf, bBuf;
+			if (!CreateTexArray(dev.Get(), vc.outW, vc.outH, static_cast<uint16_t>(outSlices), outFmt, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, refOut) ||
+			    !CreateBuffer(dev.Get(), uint64_t(wElems) * 16ull, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, wBuf) ||
+			    !CreateBuffer(dev.Get(), uint64_t(sbElems) * 16ull, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, sBuf) ||
+			    !CreateBuffer(dev.Get(), uint64_t(sbElems) * 16ull, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, bBuf))
+			{
+				allVerifyOk = false;
+				continue;
+			}
+
+			ComPtr<ID3D12Resource> wUp, sUp, bUp;
+			if (!CreateBuffer(dev.Get(), uint64_t(wElems) * 16ull, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, wUp) ||
+			    !CreateBuffer(dev.Get(), uint64_t(sbElems) * 16ull, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, sUp) ||
+			    !CreateBuffer(dev.Get(), uint64_t(sbElems) * 16ull, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, bUp))
+			{
+				allVerifyOk = false;
+				continue;
+			}
+			uint32_t rng = 0x2468ACE1u ^ uint32_t(vc.layer1Based << 8);
+			auto nxt = [&]() { return rng = rng * 1664525u + 1013904223u; };
+			{
+				uint8_t* wp = nullptr;
+				wUp->Map(0, nullptr, reinterpret_cast<void**>(&wp));
+				for (uint64_t j = 0; j < uint64_t(wElems) * 16ull; ++j)
+				{
+					if (verifyDataMode == xefg_layer_bench::VerifyDataMode::Saturate)
+						wp[j] = static_cast<uint8_t>(int8_t(64));
+					else
+						wp[j] = static_cast<uint8_t>(int8_t(int(nxt() >> 24) % 63 - 31));
+				}
+				wUp->Unmap(0, nullptr);
+			}
+			{
+				uint8_t* sp = nullptr; uint8_t* bp = nullptr;
+				sUp->Map(0, nullptr, reinterpret_cast<void**>(&sp));
+				bUp->Map(0, nullptr, reinterpret_cast<void**>(&bp));
+				if (s.family == 2)
+				{
+					auto* si = reinterpret_cast<int32_t*>(sp);
+					auto* bi = reinterpret_cast<int32_t*>(bp);
+					for (uint32_t j = 0; j < sbElems * 4u; ++j)
+					{
+						si[j] = (verifyDataMode == xefg_layer_bench::VerifyDataMode::Saturate) ? 16 : int32_t(int(nxt() & 63u) - 32);
+						bi[j] = (verifyDataMode == xefg_layer_bench::VerifyDataMode::Saturate) ? 64 : 0x20000000;
+					}
+				}
+				else
+				{
+					auto* sf = reinterpret_cast<float*>(sp);
+					auto* bf = reinterpret_cast<float*>(bp);
+					const float base = 0.25f / (float(s.inSlices) * 16.0f * 9.0f * 4.0f);
+					for (uint32_t j = 0; j < sbElems * 4u; ++j)
+					{
+						sf[j] = (verifyDataMode == xefg_layer_bench::VerifyDataMode::Saturate) ? 0.05f : (base * (0.5f + float(nxt() & 255u) / 255.0f));
+						bf[j] = float(int(nxt() & 63u) - 32) * 0.125f;
+					}
+				}
+				sUp->Unmap(0, nullptr);
+				bUp->Unmap(0, nullptr);
+			}
+
+			alloc->Reset();
+			list->Reset(alloc.Get(), nullptr);
+			list->CopyResource(wBuf.Get(), wUp.Get());
+			list->CopyResource(sBuf.Get(), sUp.Get());
+			list->CopyResource(bBuf.Get(), bUp.Get());
+			Transition(list.Get(), wBuf.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			Transition(list.Get(), sBuf.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			Transition(list.Get(), bBuf.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+			auto fillTex = [&](ID3D12Resource* dst, uint32_t tw, uint32_t th, uint32_t ts, uint32_t bpt, uint32_t seed, ComPtr<ID3D12Resource>& upOut) -> bool {
+				const auto td = dst->GetDesc();
+				std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> fps(ts);
+				UINT64 total = 0;
+				dev->GetCopyableFootprints(&td, 0, ts, 0, fps.data(), nullptr, nullptr, &total);
+				if (!CreateBuffer(dev.Get(), total, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, upOut)) return false;
+				uint8_t* m = nullptr;
+				upOut->Map(0, nullptr, reinterpret_cast<void**>(&m));
+				uint32_t r2 = seed;
+				auto nxt2 = [&]() { return r2 = r2 * 1664525u + 1013904223u; };
+				for (uint32_t z = 0; z < ts; ++z)
+				{
+					for (uint32_t y = 0; y < th; ++y)
+					{
+						uint8_t* row = m + fps[z].Offset + size_t(y) * fps[z].Footprint.RowPitch;
+						const bool edgeY = (y < 4u || y + 4u >= th);
+						for (uint32_t x = 0; x < tw; ++x)
+						{
+							const bool edgeXY = edgeY || (x < 4u || x + 4u >= tw);
+							for (uint32_t b = 0; b < bpt; ++b)
+							{
+								uint8_t val = 0u;
+								if (verifyDataMode == xefg_layer_bench::VerifyDataMode::Random)
+									val = static_cast<uint8_t>(nxt2() >> 24);
+								else if (verifyDataMode == xefg_layer_bench::VerifyDataMode::Saturate)
+									val = static_cast<uint8_t>(int8_t(127));
+								else
+									val = edgeXY ? static_cast<uint8_t>(nxt2() >> 24) : 0u;
+								row[size_t(x) * bpt + b] = val;
+							}
+						}
+					}
+				}
+				upOut->Unmap(0, nullptr);
+				for (uint32_t z = 0; z < ts; ++z)
+				{
+					D3D12_TEXTURE_COPY_LOCATION sl{ upOut.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT };
+					sl.PlacedFootprint = fps[z];
+					D3D12_TEXTURE_COPY_LOCATION dl{ dst, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+					dl.SubresourceIndex = z;
+					list->CopyTextureRegion(&dl, 0, 0, 0, &sl, nullptr);
+				}
+				Transition(list.Get(), dst, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				return true;
+			};
+
+			struct BoundRes
+			{
+				xefg_layer_bench::GraphBindingSpec spec{};
+				ComPtr<ID3D12Resource> res;
+				ComPtr<ID3D12Resource> up;
+				DXGI_FORMAT texFmt{ DXGI_FORMAT_UNKNOWN };
+			};
+			std::vector<BoundRes> boundInputs;
+			bool resOk = true;
+
+			// Build every resource & descriptor directly from TSV pX[k]=(WxH,fmt) tokens
+			for (const auto& b : vc.bindings)
+			{
+				if (b.slotIndex >= kMaxTableSlots || b.tableParam > 1u)
+					continue;
+				if (b.tableParam == 0u && b.isUav && b.slotIndex == outSlot)
+					continue; // output UAV bound per pass via bindOutDesc
+
+				if (b.tableParam == 1u)
+				{
+					ID3D12Resource* bufPtr = nullptr;
+					uint32_t elems = b.w;
+					if (b.slotIndex == 0u) { bufPtr = wBuf.Get(); elems = std::max(elems, wElems); }
+					else if (b.slotIndex == 1u) { bufPtr = sBuf.Get(); elems = std::max(elems, sbElems); }
+					else if (b.slotIndex == 2u) { bufPtr = bBuf.Get(); elems = std::max(elems, sbElems); }
+					if (bufPtr)
+					{
+						D3D12_SHADER_RESOURCE_VIEW_DESC bsrv{};
+						bsrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+						bsrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+						bsrv.Buffer = { 0, elems, 16, D3D12_BUFFER_SRV_FLAG_NONE };
+						dev->CreateShaderResourceView(bufPtr, &bsrv, cpuH(kTable1HeapBase + b.slotIndex));
+					}
+					continue;
+				}
+
+				// tableParam == 0 non-output resource
+				BoundRes br{};
+				br.spec = b;
+				if (b.isBuffer)
+				{
+					const uint64_t bytes = uint64_t(b.w) * 16ull;
+					const D3D12_RESOURCE_FLAGS rflags = b.isUav ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE;
+					const D3D12_RESOURCE_STATES dstState = b.isUav ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+					if (!CreateBuffer(dev.Get(), bytes, D3D12_HEAP_TYPE_DEFAULT, rflags, D3D12_RESOURCE_STATE_COPY_DEST, br.res) ||
+					    !CreateBuffer(dev.Get(), bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, br.up))
+					{
+						resOk = false;
+						break;
+					}
+					uint8_t* mp = nullptr;
+					br.up->Map(0, nullptr, reinterpret_cast<void**>(&mp));
+					std::memset(mp, 0, bytes);
+					br.up->Unmap(0, nullptr);
+					list->CopyResource(br.res.Get(), br.up.Get());
+					Transition(list.Get(), br.res.Get(), D3D12_RESOURCE_STATE_COPY_DEST, dstState);
+					if (b.isUav)
+					{
+						D3D12_UNORDERED_ACCESS_VIEW_DESC buav{};
+						buav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+						buav.Buffer = { 0, b.w, 16, 0, D3D12_BUFFER_UAV_FLAG_NONE };
+						dev->CreateUnorderedAccessView(br.res.Get(), nullptr, &buav, cpuH(kTable0HeapBase + b.slotIndex));
+					}
+					else
+					{
+						D3D12_SHADER_RESOURCE_VIEW_DESC bsrv{};
+						bsrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+						bsrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+						bsrv.Buffer = { 0, b.w, 16, D3D12_BUFFER_SRV_FLAG_NONE };
+						dev->CreateShaderResourceView(br.res.Get(), &bsrv, cpuH(kTable0HeapBase + b.slotIndex));
+					}
+				}
+				else
+				{
+					br.texFmt = (b.fmt != 0u) ? static_cast<DXGI_FORMAT>(b.fmt) : DXGI_FORMAT_R32G32B32A32_UINT;
+					const uint32_t texBpt = dxgiBpt(br.texFmt, 16u);
+					const uint32_t texSlices = s.inSlices;
+					const D3D12_RESOURCE_FLAGS rflags = b.isUav ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE;
+					if (!CreateTexArray(dev.Get(), b.w, b.h, static_cast<uint16_t>(texSlices), br.texFmt, rflags, D3D12_RESOURCE_STATE_COPY_DEST, br.res))
+					{
+						resOk = false;
+						break;
+					}
+					// U-Net Pool/Conv repeats input at p0[0] and p0[1]; Decoder uses p0[0]=in, p0[1]=skip
+					const uint32_t seed = (b.slotIndex == 0u || (s.family != 1 && b.slotIndex == 1u))
+					                    ? 0xCAFEBABEu
+					                    : (0xBEEF1234u ^ b.slotIndex);
+					if (!fillTex(br.res.Get(), b.w, b.h, texSlices, texBpt, seed, br.up))
+					{
+						resOk = false;
+						break;
+					}
+					if (b.isUav)
+					{
+						Transition(list.Get(), br.res.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+						D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
+						uav.Format = br.texFmt;
+						uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
+						uav.Texture2DArray = { 0, 0, texSlices, 0 };
+						dev->CreateUnorderedAccessView(br.res.Get(), nullptr, &uav, cpuH(kTable0HeapBase + b.slotIndex));
+					}
+					else
+					{
+						D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+						srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+						srv.Format = br.texFmt;
+						srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+						srv.Texture2DArray = { 0, 1, 0, texSlices, 0, 0.0f };
+						dev->CreateShaderResourceView(br.res.Get(), &srv, cpuH(kTable0HeapBase + b.slotIndex));
+					}
+				}
+				boundInputs.push_back(std::move(br));
+			}
+			if (!resOk)
+			{
+				allVerifyOk = false;
+				continue;
+			}
+
+			// Fallback if table 1 tokens were absent from TSV
+			if (vc.bindings.empty())
+			{
+				D3D12_SHADER_RESOURCE_VIEW_DESC bsrv{};
+				bsrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+				bsrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+				bsrv.Buffer = { 0, wElems, 16, D3D12_BUFFER_SRV_FLAG_NONE };
+				dev->CreateShaderResourceView(wBuf.Get(), &bsrv, cpuH(kTable1HeapBase + 0u));
+				bsrv.Buffer.NumElements = sbElems;
+				dev->CreateShaderResourceView(sBuf.Get(), &bsrv, cpuH(kTable1HeapBase + 1u));
+				dev->CreateShaderResourceView(bBuf.Get(), &bsrv, cpuH(kTable1HeapBase + 2u));
+			}
+
+			auto bindOutDesc = [&](ID3D12Resource* oTex) {
+				D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
+				uav.Format = outFmt;
+				uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
+				uav.Texture2DArray = { 0, 0, outSlices, 0 };
+				dev->CreateUnorderedAccessView(oTex, nullptr, &uav, cpuH(kTable0HeapBase + outSlot));
+			};
+
+			uint32_t cWords[16]{};
+			uint32_t numConsts = 0;
+			if (!vc.rootConsts.empty())
+			{
+				numConsts = static_cast<uint32_t>(std::min<size_t>(vc.rootConsts.size(), 16u));
+				for (uint32_t ci = 0; ci < numConsts; ++ci)
+					cWords[ci] = vc.rootConsts[ci];
+			}
+			else
+			{
+				numConsts = (s.family == 2) ? 12u : 4u;
+				FillLayerConstants(s, vc.outW, vc.outH, cWords, false);
+			}
+
+			const auto od = refOut->GetDesc();
+			std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> outFps(outSlices);
+			UINT64 outTotal = 0;
+			dev->GetCopyableFootprints(&od, 0, outSlices, 0, outFps.data(), nullptr, nullptr, &outTotal);
+			std::vector<uint64_t> fpOffsets(outSlices);
+			std::vector<uint32_t> fpPitches(outSlices);
+			for (uint32_t z = 0; z < outSlices; ++z)
+			{
+				fpOffsets[z] = outFps[z].Offset;
+				fpPitches[z] = outFps[z].Footprint.RowPitch;
+			}
+			ComPtr<ID3D12Resource> refRb, candRb;
+			if (!CreateBuffer(dev.Get(), outTotal, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, refRb) ||
+			    !CreateBuffer(dev.Get(), outTotal, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, candRb))
+			{
+				allVerifyOk = false;
+				continue;
+			}
+
+			// Dispatch stock reference with exact stock grid & stock RS
+			ID3D12DescriptorHeap* heaps[] = { heap.Get() };
+			bindOutDesc(refOut.Get());
+			list->SetDescriptorHeaps(1, heaps);
+			list->SetComputeRootSignature(stockRs.Get());
+			list->SetPipelineState(stockPso.Get());
+			list->SetComputeRootDescriptorTable(0, gpuH(kTable0HeapBase));
+			list->SetComputeRootDescriptorTable(1, gpuH(kTable1HeapBase));
+			if (numConsts > 0u)
+				list->SetComputeRoot32BitConstants(2, numConsts, cWords, 0);
+			list->Dispatch(vc.gx, vc.gy, vc.gz);
+			UavBarrier(list.Get());
+			Transition(list.Get(), refOut.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+			for (uint32_t z = 0; z < outSlices; ++z)
+			{
+				D3D12_TEXTURE_COPY_LOCATION sl{ refOut.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+				sl.SubresourceIndex = z;
+				D3D12_TEXTURE_COPY_LOCATION dl{ refRb.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT };
+				dl.PlacedFootprint = outFps[z];
+				list->CopyTextureRegion(&dl, 0, 0, 0, &sl, nullptr);
+			}
+			if (!SubmitAndWait(queue.Get(), list.Get(), fence.Get(), ev, fenceVal)) { allVerifyOk = false; continue; }
+
+			const uint8_t* refPtr = nullptr;
+			refRb->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&refPtr)));
+
+			const UINT width = vc.gx * cl->intelW;
+			const UINT height = vc.gy * cl->intelH;
+			const UINT ngx = width / cl->tileW;
+			const UINT ngy = height / cl->tileH;
+			const bool shapeAccepted = xefg_cuda::DispatchShapeOk(*cl, vc.gx, vc.gy, vc.gz) &&
+				(width % cl->tileW == 0u) && (height % cl->tileH == 0u) && (ngx <= 65535u) && (ngy <= 65535u);
+
+			std::printf("VERIFY %s [out=%s, stock_grid=%ux%ux%u, data=%s]:\n",
+				vc.program.c_str(), shapeStr.c_str(), vc.gx, vc.gy, vc.gz, dmName);
+
+			for (size_t ci = 0; ci < cands.size(); ++ci)
+			{
+				const auto& cv = cands[ci];
+				if (!shapeAccepted)
+				{
+					std::printf("  %-14s skipped_reject (%ux%u vs tile %ux%u)\n",
+						cv.def->name.c_str(), width, height, cl->tileW, cl->tileH);
+					vRows.push_back({ vc.program, shapeStr, vc.gx, vc.gy, vc.gz, cv.def->name, dmName,
+						"skipped_reject", false, 0, uint64_t(vc.outW) * vc.outH * outSlices, 0, "-", false });
+					continue;
+				}
+
+				ComPtr<ID3D12Resource> candOut;
+				if (!CreateTexArray(dev.Get(), vc.outW, vc.outH, static_cast<uint16_t>(outSlices), outFmt, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, candOut))
+				{
+					vRows.push_back({ vc.program, shapeStr, vc.gx, vc.gy, vc.gz, cv.def->name, dmName, "exec_failed", false, 0, 0, 0, "-", false });
+					allVerifyOk = false;
+					continue;
+				}
+
+				alloc->Reset();
+				list->Reset(alloc.Get(), nullptr);
+				bindOutDesc(candOut.Get());
+				list->SetDescriptorHeaps(1, heaps);
+				list->SetComputeRootSignature(stockRs.Get());
+				list->SetPipelineState(cv.pso.Get());
+				list->SetComputeRootDescriptorTable(0, gpuH(kTable0HeapBase));
+				list->SetComputeRootDescriptorTable(1, gpuH(kTable1HeapBase));
+				if (numConsts > 0u)
+					list->SetComputeRoot32BitConstants(2, numConsts, cWords, 0);
+				list->Dispatch(ngx, ngy, cl->gridZ);
+				UavBarrier(list.Get());
+				Transition(list.Get(), candOut.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+				for (uint32_t z = 0; z < outSlices; ++z)
+				{
+					D3D12_TEXTURE_COPY_LOCATION sl{ candOut.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+					sl.SubresourceIndex = z;
+					D3D12_TEXTURE_COPY_LOCATION dl{ candRb.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT };
+					dl.PlacedFootprint = outFps[z];
+					list->CopyTextureRegion(&dl, 0, 0, 0, &sl, nullptr);
+				}
+				if (!SubmitAndWait(queue.Get(), list.Get(), fence.Get(), ev, fenceVal))
+				{
+					vRows.push_back({ vc.program, shapeStr, vc.gx, vc.gy, vc.gz, cv.def->name, dmName, "exec_failed", false, 0, 0, 0, "-", false });
+					allVerifyOk = false;
+					continue;
+				}
+
+				const uint8_t* candPtr = nullptr;
+				candRb->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&candPtr)));
+				const auto diff = xefg_layer_bench::EvaluateVerifyTexelDiff(
+					refPtr, fpOffsets.data(), fpPitches.data(),
+					candPtr, fpOffsets.data(), fpPitches.data(),
+					vc.outW, vc.outH, outSlices, outBpt, cl->tileW, cl->tileH);
+				candRb->Unmap(0, nullptr);
+
+				const std::string firstStr = diff.match ? "-" :
+					(std::to_string(diff.firstX) + "," + std::to_string(diff.firstY) + "," + std::to_string(diff.firstZ));
+				std::printf("  %-14s %-8s diff=%llu/%llu max_abs=%u first=%s edge_only=%d\n",
+					cv.def->name.c_str(), diff.match ? "EXACT" : "MISMATCH",
+					static_cast<unsigned long long>(diff.diffTexels),
+					static_cast<unsigned long long>(diff.totalTexels),
+					diff.maxAbs, firstStr.c_str(), diff.edgeOnly ? 1 : 0);
+				if (!diff.match)
+					allVerifyOk = false;
+				vRows.push_back({ vc.program, shapeStr, vc.gx, vc.gy, vc.gz, cv.def->name, dmName,
+					"ok", diff.match, diff.diffTexels, diff.totalTexels, diff.maxAbs, firstStr, diff.edgeOnly });
+			}
+			refRb->Unmap(0, nullptr);
+		}
+
+		const std::string hdr = std::string("v17r58o XeFgLayerBench stock-verify arch=") + archTag + " gpu=" + gpuName +
+			" data=" + dmName + " graph=" + graphFile.filename().string();
+		const std::string tsv = xefg_layer_bench::FormatLayerVerifyTsv(vRows, hdr);
+		std::ofstream outF(outPath, std::ios::binary | std::ios::trunc);
+		if (!outF)
+		{
+			std::printf("ERROR: failed to write %s\n", outPath.string().c_str());
+			CloseHandle(ev);
+			return 1;
+		}
+		outF.write(tsv.data(), static_cast<std::streamsize>(tsv.size()));
+		outF.flush();
+		CloseHandle(ev);
+		std::printf("\nWrote %s (%zu rows). Result: %s\n", outPath.string().c_str(), vRows.size(), allVerifyOk ? "ALL OK" : "MISMATCH");
+		return allVerifyOk ? 0 : 1;
+	}
+
 	std::vector<xefg_layer_bench::BenchRow> allRows;
 	bool allOk = true;
 
 	for (const auto& s : kSpecs)
 	{
+		if (!layerAllowed(s.program))
+			continue;
 		std::printf("\n=== Layer %s (family=%u in=%u out=%u pool=%u zSplit=%u) ===\n",
 			s.program, s.family, s.inSlices, s.outSlices, s.pool, s.zSplit);
 
@@ -934,6 +1567,8 @@ int main(int argc, char** argv)
 		if (!runVerifyPass(true, true)) allOk = false;
 
 		// Timing per resolution shape set (interleaved ABBA rounds)
+		if (verifyOnly)
+			continue;
 		for (const auto& ss : shapeSets)
 		{
 			auto sit = ss.byProgram.find(s.program);

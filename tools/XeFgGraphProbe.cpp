@@ -84,6 +84,7 @@ constexpr GUID kDebugNameWideGuid  = { 0x79819201, 0x87c4, 0x4898, { 0x9e, 0x43,
 
 // ---- Device & CommandList vtable indices (D3D12 ABI, verified against cuda_route.cpp) ----
 constexpr size_t kDevCreateComputePso  = 11;
+constexpr size_t kDevCreateRootSig     = 16;
 constexpr size_t kDevCreateSrv         = 18;
 constexpr size_t kDevCreateUav         = 19;
 constexpr size_t kDevCopyDescriptors   = 23;
@@ -99,6 +100,7 @@ constexpr size_t kCmdSetComputeRoot32BitConst  = 33;
 constexpr size_t kCmdSetComputeRoot32BitConsts = 35;
 
 using CreateComputePsoFn = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, const D3D12_COMPUTE_PIPELINE_STATE_DESC*, REFIID, void**);
+using CreateRootSigFn = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, UINT, const void*, SIZE_T, REFIID, void**);
 using CreateSrvFn = void(STDMETHODCALLTYPE*)(ID3D12Device*, ID3D12Resource*, const D3D12_SHADER_RESOURCE_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE);
 using CreateUavFn = void(STDMETHODCALLTYPE*)(ID3D12Device*, ID3D12Resource*, ID3D12Resource*, const D3D12_UNORDERED_ACCESS_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE);
 using CopyDescFn = void(STDMETHODCALLTYPE*)(ID3D12Device*, UINT, const D3D12_CPU_DESCRIPTOR_HANDLE*, const UINT*, UINT, const D3D12_CPU_DESCRIPTOR_HANDLE*, const UINT*, D3D12_DESCRIPTOR_HEAP_TYPE);
@@ -137,8 +139,15 @@ struct ProbeState
 	// Original vtable pointers
 	void** patchedDevVtable = nullptr;
 	CreateComputePsoFn origCreateComputePso = nullptr;
+	CreateRootSigFn origCreateRootSig = nullptr;
 	CreateSrvFn origCreateSrv = nullptr;
 	CreateUavFn origCreateUav = nullptr;
+	bool dumpPrograms = false;
+	std::filesystem::path dumpProgramsDir;
+	std::unordered_map<const void*, std::vector<uint8_t>> rsBlobMap;
+	std::array<bool, std::size(xefg_cuda::kLayers)> dumpedLayers{};
+	uint32_t dumpedDxilCount = 0;
+	uint32_t dumpedRsCount = 0;
 	CopyDescFn origCopyDesc = nullptr;
 	CopyDescSimpleFn origCopyDescSimple = nullptr;
 
@@ -282,6 +291,19 @@ PsoMeta ClassifyComputeBytecode(const void* data, size_t len) noexcept
 }
 
 // ---- Device hooks ----
+HRESULT STDMETHODCALLTYPE HookCreateRootSignature(ID3D12Device* self, UINT nodeMask,
+	const void* pBlobWithRootSignature, SIZE_T blobLengthInBytes, REFIID riid, void** ppRootSignature)
+{
+	const HRESULT hr = gProbe.origCreateRootSig(self, nodeMask, pBlobWithRootSignature, blobLengthInBytes, riid, ppRootSignature);
+	if (SUCCEEDED(hr) && gProbe.dumpPrograms && pBlobWithRootSignature && blobLengthInBytes > 0u && ppRootSignature && *ppRootSignature)
+	{
+		const auto* bytes = static_cast<const uint8_t*>(pBlobWithRootSignature);
+		std::lock_guard lock(gProbe.mutex);
+		gProbe.rsBlobMap[*ppRootSignature] = std::vector<uint8_t>(bytes, bytes + blobLengthInBytes);
+	}
+	return hr;
+}
+
 HRESULT STDMETHODCALLTYPE HookCreateComputePso(ID3D12Device* self,
 	const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID riid, void** ppPipelineState)
 {
@@ -290,6 +312,36 @@ HRESULT STDMETHODCALLTYPE HookCreateComputePso(ID3D12Device* self,
 	{
 		auto meta = ClassifyComputeBytecode(desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
 		std::lock_guard lock(gProbe.mutex);
+		if (gProbe.dumpPrograms && meta.layer1Based >= 1u && meta.layer1Based <= std::size(xefg_cuda::kLayers) &&
+		    !gProbe.dumpedLayers[meta.layer1Based - 1u] && desc->CS.pShaderBytecode && desc->CS.BytecodeLength > 0u)
+		{
+			gProbe.dumpedLayers[meta.layer1Based - 1u] = true;
+			std::error_code ec;
+			std::filesystem::create_directories(gProbe.dumpProgramsDir, ec);
+			const auto dxilPath = gProbe.dumpProgramsDir / (meta.name + ".dxil");
+			{
+				std::ofstream df(dxilPath, std::ios::binary | std::ios::trunc);
+				if (df.is_open())
+				{
+					df.write(static_cast<const char*>(desc->CS.pShaderBytecode), static_cast<std::streamsize>(desc->CS.BytecodeLength));
+					++gProbe.dumpedDxilCount;
+				}
+			}
+			if (desc->pRootSignature)
+			{
+				auto rsIt = gProbe.rsBlobMap.find(desc->pRootSignature);
+				if (rsIt != gProbe.rsBlobMap.end() && !rsIt->second.empty())
+				{
+					const auto rsPath = gProbe.dumpProgramsDir / (meta.name + ".rs");
+					std::ofstream rf(rsPath, std::ios::binary | std::ios::trunc);
+					if (rf.is_open())
+					{
+						rf.write(reinterpret_cast<const char*>(rsIt->second.data()), static_cast<std::streamsize>(rsIt->second.size()));
+						++gProbe.dumpedRsCount;
+					}
+				}
+			}
+		}
 		gProbe.psoMap[*ppPipelineState] = std::move(meta);
 	}
 	return hr;
@@ -570,6 +622,8 @@ void InstallDeviceHooks(ID3D12Device* device)
 	void* orig = nullptr;
 	if (PatchVtableSlot(vtable, kDevCreateComputePso, reinterpret_cast<void*>(&HookCreateComputePso), orig))
 		gProbe.origCreateComputePso = reinterpret_cast<CreateComputePsoFn>(orig);
+	if (PatchVtableSlot(vtable, kDevCreateRootSig, reinterpret_cast<void*>(&HookCreateRootSignature), orig))
+		gProbe.origCreateRootSig = reinterpret_cast<CreateRootSigFn>(orig);
 	if (PatchVtableSlot(vtable, kDevCreateSrv, reinterpret_cast<void*>(&HookCreateSrv), orig))
 		gProbe.origCreateSrv = reinterpret_cast<CreateSrvFn>(orig);
 	if (PatchVtableSlot(vtable, kDevCreateUav, reinterpret_cast<void*>(&HookCreateUav), orig))
@@ -837,6 +891,8 @@ int main(int argc, char** argv)
 	std::filesystem::path payloadDir;
 	std::filesystem::path xefgDllPath;
 	std::string resArg = "all";
+	uint32_t cliWidth = 0;
+	uint32_t cliHeight = 0;
 	std::string framesArg = "all";
 	uint32_t warmupPairs = 60;
 	uint32_t measurePairs = 20;
@@ -858,6 +914,9 @@ int main(int argc, char** argv)
 		else if (a == "--payload") payloadDir = needVal("--payload");
 		else if (a == "--xefg-dll") xefgDllPath = needVal("--xefg-dll");
 		else if (a == "--res") resArg = needVal("--res");
+		else if (a == "--width") cliWidth = static_cast<uint32_t>(std::strtoul(needVal("--width"), nullptr, 10));
+		else if (a == "--height") cliHeight = static_cast<uint32_t>(std::strtoul(needVal("--height"), nullptr, 10));
+		else if (a == "--dump-programs") { gProbe.dumpPrograms = true; gProbe.dumpProgramsDir = needVal("--dump-programs"); }
 		else if (a == "--frames") framesArg = needVal("--frames");
 		else if (a == "--warmup") warmupPairs = static_cast<uint32_t>(std::strtoul(needVal("--warmup"), nullptr, 10));
 		else if (a == "--measure") measurePairs = std::max<uint32_t>(1u, static_cast<uint32_t>(std::strtoul(needVal("--measure"), nullptr, 10)));
@@ -867,7 +926,8 @@ int main(int argc, char** argv)
 		{
 			std::printf(
 				"Usage: xefg_graph_probe.exe [--out <dir>] [--payload <dir>] [--xefg-dll <path>]\n"
-				"                            [--res all|1080p|1440p|4k|WxH] [--frames all|1|3]\n"
+				"                            [--res all|1080p|1440p|4k|WxH] [--width <W> --height <H>]\n"
+				"                            [--frames all|1|2|3|...] [--dump-programs <dir>]\n"
 				"                            [--warmup <N=60>] [--measure <M=20>] [--adapter <idx>]\n");
 			return 0;
 		}
@@ -879,7 +939,13 @@ int main(int argc, char** argv)
 	}
 
 	std::vector<Resolution> resolutions;
-	if (!ParseResArg(resArg, resolutions))
+	if (cliWidth > 0u || cliHeight > 0u)
+	{
+		const uint32_t w = cliWidth > 0u ? cliWidth : 2560u;
+		const uint32_t h = cliHeight > 0u ? cliHeight : 1440u;
+		resolutions.push_back({ w, h, std::to_string(w) + "x" + std::to_string(h) });
+	}
+	else if (!ParseResArg(resArg, resolutions))
 	{
 		std::printf("ERROR: invalid --res '%s'\n", resArg.c_str());
 		return 2;
@@ -887,12 +953,17 @@ int main(int argc, char** argv)
 
 	std::vector<uint32_t> frameCounts;
 	if (framesArg == "all") frameCounts = { 1u, 3u };
-	else if (framesArg == "1") frameCounts = { 1u };
-	else if (framesArg == "3") frameCounts = { 3u };
 	else
 	{
-		std::printf("ERROR: invalid --frames '%s' (expected all, 1, or 3)\n", framesArg.c_str());
-		return 2;
+		char* endp = nullptr;
+		const unsigned long fc = std::strtoul(framesArg.c_str(), &endp, 10);
+		if (!framesArg.empty() && endp && *endp == '\0' && fc >= 1ul && fc <= 5ul)
+			frameCounts = { static_cast<uint32_t>(fc) };
+		else
+		{
+			std::printf("ERROR: invalid --frames '%s' (expected all or 1..5)\n", framesArg.c_str());
+			return 2;
+		}
 	}
 
 	if (!payloadDir.empty())
@@ -1325,6 +1396,9 @@ int main(int argc, char** argv)
 
 	rbBuf->Unmap(0, nullptr);
 	CloseHandle(fenceEvent);
+	if (gProbe.dumpPrograms)
+		std::printf("\nDUMPED: %u stock DXIL(s), %u root signature(s) in %s\n",
+		            gProbe.dumpedDxilCount, gProbe.dumpedRsCount, gProbe.dumpProgramsDir.string().c_str());
 	std::printf("\nXeFgGraphProbe finished (exit=%d). Output dir: %s\n", exitCode, Log::PathToUtf8(outDir).c_str());
 	return exitCode;
 }
