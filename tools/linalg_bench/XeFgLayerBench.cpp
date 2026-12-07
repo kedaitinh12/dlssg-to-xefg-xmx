@@ -314,7 +314,7 @@ bool CreateLayerRootSig(ID3D12Device* dev, uint8_t family, bool withAmdExt, ComP
 	desc.NumParameters = numParams;
 	desc.pParameters = params;
 	ComPtr<ID3DBlob> blob, err;
-	if (FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)))
+	if (FAILED(d3d12dyn::SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)))
 		return false;
 	return SUCCEEDED(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&out)));
 }
@@ -540,7 +540,7 @@ int main(int argc, char** argv)
 		std::filesystem::create_directories(outPath.parent_path(), ec);
 
 	ComPtr<ID3D12Device> dev;
-	if (FAILED(D3D12CreateDevice(chosen.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&dev))))
+	if (FAILED(d3d12dyn::CreateDevice(chosen.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&dev))))
 	{
 		std::printf("ERROR: D3D12CreateDevice failed\n");
 		return 1;

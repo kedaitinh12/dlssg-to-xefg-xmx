@@ -5,6 +5,7 @@
 
 #include <Windows.h>
 #include <d3d12.h>
+#include "D3D12Dynamic.h"
 #include <wrl/client.h>
 
 #include <cstdio>
@@ -48,7 +49,7 @@ inline bool ApplyStablePowerState(Microsoft::WRL::ComPtr<ID3D12Device>& device, 
 		return true;
 
 	device.Reset();
-	if (FAILED(D3D12CreateDevice(adapter, featureLevel, IID_PPV_ARGS(&device))) || !device)
+	if (FAILED(d3d12dyn::CreateDevice(adapter, featureLevel, IID_PPV_ARGS(&device))) || !device)
 	{
 		std::printf("ERROR: the device was removed by SetStablePowerState and could not be recreated; run again without --stable\n");
 		return false;

@@ -479,10 +479,9 @@ jobs:
                 continue
               }
               if ($inProtectedDll -and $line -match '\bOrdinal\b') {
-                # Shipped binaries must not import d3d12/dxgi by ordinal (breaks next to OptiScaler's dxgi.dll).
-                # Diagnostic tools only warn.
-                if ($b -like "*.dll" -or $b -like "*.asi") { throw "Ordinal import detected in $b ($dll): $line" }
-                Write-Host "::warning::Ordinal import in tool $b ($dll): $($line.Trim())"
+                # No shipped DLL/ASI or tool may import d3d12/dxgi by ordinal (breaks next to OptiScaler's dxgi.dll
+                # and on older d3d12.dll); tools resolve D3D12 exports at run time (tools/D3D12Dynamic.h).
+                throw "Ordinal import detected in $b ($dll): $($line.Trim())"
               }
             }
             Write-Host "OK zero ordinal imports (d3d12/dxgi): $b"

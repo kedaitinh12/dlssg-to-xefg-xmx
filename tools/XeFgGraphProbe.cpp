@@ -1053,7 +1053,7 @@ int main(int argc, char** argv)
 		static_cast<unsigned long long>(chosenDesc.DedicatedVideoMemory / (1024ull * 1024ull)));
 
 	ComPtr<ID3D12Device> device;
-	if (FAILED(D3D12CreateDevice(chosenAdapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device))) || !device)
+	if (FAILED(d3d12dyn::CreateDevice(chosenAdapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device))) || !device)
 	{
 		std::printf("ERROR: D3D12CreateDevice failed\n");
 		return 1;

@@ -23,6 +23,7 @@
 
 #include <Windows.h>
 #include <d3d12.h>
+#include "D3D12Dynamic.h"
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 
@@ -149,7 +150,7 @@ bool CreateDot4RootSig(ID3D12Device* dev, bool isDecoder, ComPtr<ID3D12RootSigna
     desc.pParameters = params;
 
     ComPtr<ID3DBlob> sigBlob, errBlob;
-    if (FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errBlob)))
+    if (FAILED(d3d12dyn::SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errBlob)))
         return false;
     return SUCCEEDED(dev->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&outRs)));
 }
@@ -1182,7 +1183,7 @@ int main(int argc, char** argv)
     std::printf("Adapter: %s (vendor=0x%04X device=0x%04X)\n", gpuName, desc.VendorId, desc.DeviceId);
 
     ComPtr<ID3D12Device> dev;
-    if (FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&dev)))) return 1;
+    if (FAILED(d3d12dyn::CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&dev)))) return 1;
 
     D3D12_COMMAND_QUEUE_DESC qd{ D3D12_COMMAND_LIST_TYPE_DIRECT };
     ComPtr<ID3D12CommandQueue> queue;
