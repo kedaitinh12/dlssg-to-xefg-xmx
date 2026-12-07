@@ -943,7 +943,7 @@ int main(int argc, char** argv)
 	{
 		const uint32_t w = cliWidth > 0u ? cliWidth : 2560u;
 		const uint32_t h = cliHeight > 0u ? cliHeight : 1440u;
-		resolutions.push_back({ w, h, std::to_string(w) + "x" + std::to_string(h) });
+		resolutions.push_back({ w, h });
 	}
 	else if (!ParseResArg(resArg, resolutions))
 	{

@@ -3,6 +3,7 @@
 // (12 dispatches across 11 unique shaders, matching upstream PortUNetConv.hlsl / PortUNetUp.hlsl).
 // Zero Win32/D3D12 dependencies so both the verification harness and Linux CI unit tests share the exact table.
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
