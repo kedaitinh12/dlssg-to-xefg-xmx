@@ -13,6 +13,7 @@
 #include "HwFlipQueue.h"
 #include "DredAttribution.h"
 #include "MfgPort/Wmma/MfgUNetChainPolicy.h"
+#include "MfgPort/Wmma/WmmaLayerMaskPolicy.h"
 #include "MfgPort/Wmma/DispatchGraphPolicy.h"
 #include "MfgPort/Wmma/VariantSelectionPolicy.h"
 #include "MfgPort/Wmma/LayerBenchPolicy.h"
@@ -3208,6 +3209,37 @@ int main()
 		CHECK(ShapeRejectLayerBit(17u) == (1u << 16u));
 		CHECK(ShapeRejectLayerBit(32u) == (1u << 31u));
 		CHECK(ShapeRejectLayerBit(33u) == 0u);
+	}
+
+	// v17r58m: Live per-layer WMMA disable mask policy (ParseWmmaLayerOff, WmmaLayerNativeEnabled, FormatWmmaLayerOffJson).
+	{
+		using namespace xefg_wmma_mask;
+		std::vector<std::string> unk;
+		CHECK(ParseWmmaLayerOff("34517926, 55e5d6b9 ,3453044", &unk) == 0x1C000u);
+		CHECK(unk.empty());
+		CHECK(ParseWmmaLayerOff("off=34517926, 55e5d6b9 ,3453044\n", &unk) == 0x1C000u);
+		CHECK(unk.empty());
+		CHECK(ParseWmmaLayerOff("flow", &unk) == 0x1F800u && unk.empty());
+		CHECK(ParseWmmaLayerOff("unet", &unk) == 0x7FFu && unk.empty());
+		CHECK(ParseWmmaLayerOff("suspect", &unk) == 0x1C000u && unk.empty());
+		CHECK(ParseWmmaLayerOff("all", &unk) == 0x1FFFFu && unk.empty());
+		CHECK(ParseWmmaLayerOff("none", &unk) == 0u && unk.empty());
+		CHECK(ParseWmmaLayerOff("# comment\noff=SUSPECT # inline", &unk) == 0x1C000u && unk.empty());
+		CHECK(ParseWmmaLayerOff("\xEF\xBB\xBFoff=suspect\r\n", &unk) == 0x1C000u && unk.empty());
+		CHECK(ParseWmmaLayerOff("zz,12345678", &unk) == 0u);
+		CHECK(unk.size() == 2u && unk[0] == "zz" && unk[1] == "12345678");
+		// Boundary checks: layer 0 and 18 must return false safely
+		CHECK(!WmmaLayerNativeEnabled(0u, 0u));
+		CHECK(!WmmaLayerNativeEnabled(0u, 18u));
+		CHECK(WmmaLayerNativeEnabled(0u, 1u));
+		CHECK(WmmaLayerNativeEnabled(0u, 17u));
+		CHECK(!WmmaLayerNativeEnabled(0x1C000u, 15u));
+		CHECK(!WmmaLayerNativeEnabled(0x1C000u, 16u));
+		CHECK(!WmmaLayerNativeEnabled(0x1C000u, 17u));
+		CHECK(WmmaLayerNativeEnabled(0x1C000u, 14u));
+		CHECK(WmmaLayerNativeEnabled(0x1C000u, 1u));
+		const auto js = FormatWmmaLayerOffJson(0x1C000u, "file", {});
+		CHECK(js == "\"off\":\"0x1C000\",\"layers\":[\"55e5d6b9\",\"34517926\",\"3453044\"],\"source\":\"file\",\"unknown\":[]");
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

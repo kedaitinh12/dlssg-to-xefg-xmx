@@ -80,6 +80,7 @@ bool Dot4SplitActive() noexcept;
 bool Dot4Wave64Active() noexcept;
 bool Rdna2DefaultStockActive() noexcept;
 bool Rdna2HybridActive() noexcept;
+uint64_t MaskedStockDispatches() noexcept;
 bool UNetChainReady() noexcept;
 bool UNetChainActive() noexcept;
 bool UNetChainVerified() noexcept;

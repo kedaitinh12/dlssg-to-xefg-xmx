@@ -686,7 +686,13 @@ FrameGenerator::~FrameGenerator()
 	if (const auto p = execWarnDedup.FlushPending(); p.hasPrevSummary)
 		Log::Debug("XeFG Execute warning {} repeated {}x before release", p.prevCode, p.prevSuppressed);
 	if (evalDiag.TotalEvals() > 0u)
-		Log::Info("{}", evalDiag.FormatSummary("D3D12", "release"));
+	{
+		const uint64_t maskedStock = xefg_wmma::MaskedStockDispatches();
+		if (maskedStock > 0u)
+			Log::Info("{} masked_stock={}", evalDiag.FormatSummary("D3D12", "release"), maskedStock);
+		else
+			Log::Info("{}", evalDiag.FormatSummary("D3D12", "release"));
+	}
 	xefg_wmma::SetAbPairState(false, 2u, true);
 	if (abProfiler.IsActive())
 		abProfiler.ShutdownDeferred(ActiveGpuSignals());
@@ -3973,7 +3979,13 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 				resetFlag ? 1 : 0, EvalDiag::EvalOutcomeName(diagOutcome));
 		}
 		if (evalDiag.RecordOutcome(diagOutcome, frameIndex == 1u))
-			Log::Info("{}", evalDiag.FormatSummary("D3D12"));
+		{
+			const uint64_t maskedStock = xefg_wmma::MaskedStockDispatches();
+			if (maskedStock > 0u)
+				Log::Info("{} masked_stock={}", evalDiag.FormatSummary("D3D12"), maskedStock);
+			else
+				Log::Info("{}", evalDiag.FormatSummary("D3D12"));
+		}
 	}
 	if (frameIndex == 1 && wmmaExitDiagRemaining > 0u)
 	{

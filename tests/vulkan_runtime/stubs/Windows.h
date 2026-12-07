@@ -303,6 +303,17 @@ extern "C++"
 	void Sleep(DWORD dwMilliseconds);
 	inline void YieldProcessor() {}
 	inline BOOL SwitchToThread() { return 0; }
+	struct FILETIME { DWORD dwLowDateTime; DWORD dwHighDateTime; };
+	enum GET_FILEEX_INFO_LEVELS { GetFileExInfoStandard = 0 };
+	struct WIN32_FILE_ATTRIBUTE_DATA {
+		DWORD dwFileAttributes;
+		FILETIME ftCreationTime;
+		FILETIME ftLastAccessTime;
+		FILETIME ftLastWriteTime;
+		DWORD nFileSizeHigh;
+		DWORD nFileSizeLow;
+	};
+	BOOL GetFileAttributesExW(LPCWSTR, GET_FILEEX_INFO_LEVELS, void*);
 	ULONGLONG GetTickCount64();
 	int WideCharToMultiByte(UINT codePage, DWORD flags, const wchar_t* wide, int wideCount, char* narrow, int narrowCount,
 		const char* defaultChar, BOOL* usedDefault);

@@ -5,6 +5,7 @@
 #include "DispatchGraphDumper.h"
 #include "../../Timing/AbPolicy.h"
 #include "VariantSelectionPolicy.h"
+#include "WmmaLayerMaskPolicy.h"
 #include "../../ShutdownAdmission.h"
 #include "../../Util.h"
 #include "../../vulkan/VulkanPolicy.h"
@@ -61,7 +62,86 @@ std::atomic<uint32_t> gShapeRejectLoggedMask{0};
 std::atomic<bool> gRdna2HybridActive{false};
 std::atomic<uint32_t> gRdna2HybridW32Mask{0};
 std::atomic<uint32_t> gRdna2HybridW64Mask{0};
+// v17r58m: Live per-layer WMMA disable mask (env XEFG_WMMA_LAYER_OFF + 500ms-polled dlssg_to_xefg_wmma_layers.txt).
+std::atomic<uint32_t> gWmmaLayerOff{0};
+std::atomic<uint32_t> gWmmaLayerEnvOff{0};
+std::atomic<uint64_t> gMaskedStock{0};
+std::atomic<uint64_t> gLayerMaskLastPollTickMs{0};
+std::atomic<uint64_t> gLayerMaskLastMtime{0};
+std::atomic<bool> gLayerMaskFilePresent{false};
 void Log(const char* stage, const std::string& fields) noexcept;
+
+constexpr bool WmmaMaskProgramsMatchKLayers() noexcept
+{
+    if (xefg_wmma_mask::kLayerPrograms.size() != std::size(xefg_cuda::kLayers))
+        return false;
+    for (size_t i = 0; i < std::size(xefg_cuda::kLayers); ++i)
+    {
+        if (xefg_wmma_mask::kLayerPrograms[i] != std::string_view(xefg_cuda::kLayers[i].info.program))
+            return false;
+    }
+    return true;
+}
+static_assert(WmmaMaskProgramsMatchKLayers(), "WmmaLayerMaskPolicy kLayerPrograms must match xefg_cuda::kLayers");
+
+void PollWmmaLayerMaskFile(bool force) noexcept
+{
+    const uint64_t nowMs = static_cast<uint64_t>(GetTickCount64());
+    if (!force)
+    {
+        uint64_t lastMs = gLayerMaskLastPollTickMs.load(std::memory_order_relaxed);
+        if (lastMs != 0u && nowMs >= lastMs && (nowMs - lastMs) < 500u)
+            return;
+        if (!gLayerMaskLastPollTickMs.compare_exchange_strong(lastMs, nowMs, std::memory_order_relaxed))
+            return;
+    }
+    else
+    {
+        gLayerMaskLastPollTickMs.store(nowMs, std::memory_order_relaxed);
+    }
+
+    try
+    {
+        const auto maskPath = ThisModulePath().parent_path() / L"dlssg_to_xefg_wmma_layers.txt";
+        WIN32_FILE_ATTRIBUTE_DATA fad{};
+        if (GetFileAttributesExW(maskPath.wstring().c_str(), GetFileExInfoStandard, &fad))
+        {
+            const uint64_t mtime = (static_cast<uint64_t>(fad.ftLastWriteTime.dwHighDateTime) << 32) |
+                                   static_cast<uint64_t>(fad.ftLastWriteTime.dwLowDateTime);
+            const bool wasPresent = gLayerMaskFilePresent.load(std::memory_order_acquire);
+            const uint64_t prevMtime = gLayerMaskLastMtime.load(std::memory_order_acquire);
+            if (force || !wasPresent || mtime != prevMtime)
+            {
+                std::ifstream f(maskPath, std::ios::binary);
+                if (f.is_open())
+                {
+                    std::string txt((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                    const auto parsed = xefg_wmma_mask::ParseWmmaLayerOffDetailed(txt);
+                    gLayerMaskLastMtime.store(mtime, std::memory_order_release);
+                    gLayerMaskFilePresent.store(true, std::memory_order_release);
+                    const uint32_t prevMask = gWmmaLayerOff.exchange(parsed.offMask, std::memory_order_acq_rel);
+                    if (!wasPresent || prevMask != parsed.offMask || !parsed.unknown.empty())
+                    {
+                        Log("wmma_layer_mask", xefg_wmma_mask::FormatWmmaLayerOffJson(parsed.offMask, "file", parsed.unknown));
+                    }
+                }
+            }
+        }
+        else if (gLayerMaskFilePresent.exchange(false, std::memory_order_acq_rel))
+        {
+            gLayerMaskLastMtime.store(0u, std::memory_order_release);
+            const uint32_t envMask = gWmmaLayerEnvOff.load(std::memory_order_acquire);
+            const uint32_t prevMask = gWmmaLayerOff.exchange(envMask, std::memory_order_acq_rel);
+            if (prevMask != envMask)
+            {
+                Log("wmma_layer_mask", xefg_wmma_mask::FormatWmmaLayerOffJson(envMask, envMask ? "env" : "default", {}));
+            }
+        }
+    }
+    catch (...)
+    {
+    }
+}
 
 constexpr bool HybridLayerProgramsMatchKLayers() noexcept
 {
@@ -651,8 +731,23 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
             }
         }
 
-        // Only enter U-Net chain when chain is allowed (either A/B off, or A/B set has route=native & chain=1).
-        const bool allowChain = !abActive || (abRoute == 2u && recording->abChainEnabled);
+        // v17r58m: Per-layer live disable mask (dlssg_to_xefg_wmma_layers.txt / XEFG_WMMA_LAYER_OFF).
+        const uint32_t layerOffMask = gWmmaLayerOff.load(std::memory_order_acquire);
+        if (layerOffMask && !xefg_wmma_mask::WmmaLayerNativeEnabled(layerOffMask, recording->layer))
+        {
+            recording->unetCap.Reset();
+            gLists.entries[I].original.bind(list, recording->stock.Get());
+            {
+                ScopedAbPass pass(recording, list, layerPassName);
+                gLists.entries[I].original.dispatch(list, x, y, z);
+            }
+            recording->dispatched = true;
+            gMaskedStock.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+
+        // Only enter U-Net chain when chain is allowed and no layer is masked off for bisection.
+        const bool allowChain = (layerOffMask == 0u) && (!abActive || (abRoute == 2u && recording->abChainEnabled));
         if (allowChain && recording->context && gUNetChain.Ready())
         {
             const bool unetLayer =
@@ -1421,6 +1516,32 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         gRdna2HybridW64Mask.store(rdna2HybridActive ? rdna2HybridW64 : 0u, std::memory_order_release);
         gRdna2HybridActive.store(rdna2HybridActive, std::memory_order_release);
         gShapeRejectLoggedMask.store(0u, std::memory_order_relaxed);
+        gMaskedStock.store(0u, std::memory_order_relaxed);
+        gLayerMaskFilePresent.store(false, std::memory_order_release);
+        gLayerMaskLastMtime.store(0u, std::memory_order_release);
+        gLayerMaskLastPollTickMs.store(0u, std::memory_order_release);
+        {
+            uint32_t envOffMask = 0u;
+            std::vector<std::string> envUnknown;
+            wchar_t offEnv[512]{};
+            const DWORD offLen = GetEnvironmentVariableW(L"XEFG_WMMA_LAYER_OFF", offEnv, static_cast<DWORD>(std::size(offEnv)));
+            if (offLen > 0 && offLen < std::size(offEnv))
+            {
+                std::string offAscii;
+                offAscii.reserve(offLen);
+                for (DWORD k = 0; k < offLen; ++k)
+                    offAscii.push_back(static_cast<char>(offEnv[k] & 0x7Fu));
+                auto parsed = xefg_wmma_mask::ParseWmmaLayerOffDetailed(offAscii);
+                envOffMask = parsed.offMask;
+                envUnknown = std::move(parsed.unknown);
+            }
+            gWmmaLayerEnvOff.store(envOffMask, std::memory_order_release);
+            gWmmaLayerOff.store(envOffMask, std::memory_order_release);
+            if (envOffMask != 0u || !envUnknown.empty())
+                Log("wmma_layer_mask", xefg_wmma_mask::FormatWmmaLayerOffJson(envOffMask, "env", envUnknown));
+            // If dlssg_to_xefg_wmma_layers.txt exists next to the DLL, file overrides env.
+            PollWmmaLayerMaskFile(/*force=*/true);
+        }
 
         // v17r58k: lazily load wave64 blobs on RDNA 2 ONLY when dlssg_to_xefg_ab.txt or XEFG_RDNA2_HYBRID is active.
         for (auto& b : gHybridW64Blobs)
@@ -1679,6 +1800,11 @@ bool Rdna2DefaultStockActive() noexcept
 bool Rdna2HybridActive() noexcept
 {
     return IsRdna2() && UsesD3D12Dot4Override() && gRdna2HybridActive.load(std::memory_order_acquire);
+}
+
+uint64_t MaskedStockDispatches() noexcept
+{
+    return gMaskedStock.load(std::memory_order_relaxed);
 }
 
 bool UNetChainReady() noexcept
@@ -2309,6 +2435,7 @@ xefgd_result_t ExecuteDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* li
     recording.abPassUser = gAbPassUser.load(std::memory_order_acquire);
     recording.abBeginPass = gAbBeginPass.load(std::memory_order_acquire);
     recording.abEndPass = gAbEndPass.load(std::memory_order_acquire);
+    PollWmmaLayerMaskFile(/*force=*/false);
     ChainRecordingScope chainScope(recording.list ? hooks.original : nullptr);
     if (recording.list)
         gUNetChain.TickBeforeExecute(list);
@@ -2330,7 +2457,8 @@ xefgd_result_t ExecuteDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* li
         gDispatchDump.EndExecute(list);
     if (recording.list)
     {
-        const bool allowChain = !recording.abOverrideActive || (recording.abRoute == 2u && recording.abChainEnabled);
+        const bool allowChain = (gWmmaLayerOff.load(std::memory_order_acquire) == 0u) &&
+            (!recording.abOverrideActive || (recording.abRoute == 2u && recording.abChainEnabled));
         gUNetChain.OnExecuteComplete(allowChain, recording.unetCap);
     }
     usedDot4 = recording.dispatched;
