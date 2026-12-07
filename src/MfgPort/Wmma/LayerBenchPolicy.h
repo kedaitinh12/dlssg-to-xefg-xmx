@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -574,6 +575,41 @@ inline std::string FormatLayerVerifyTsv(const std::vector<LayerVerifyRow>& rows,
 		out += buf;
 	}
 	return out;
+}
+
+// Extracts the RTS0 serialized root signature payload from a DXBC container (skipping the 8-byte chunk header).
+// If the blob does not start with "DXBC", returns it unchanged (already serialized).
+// Returns an empty span if a DXBC container is truncated or lacks an RTS0 chunk.
+inline std::span<const uint8_t> ExtractRts0(std::span<const uint8_t> blob) noexcept
+{
+	if (blob.size() < 4u || blob[0] != 'D' || blob[1] != 'X' || blob[2] != 'B' || blob[3] != 'C')
+		return blob;
+	if (blob.size() < 32u)
+		return {};
+	auto readU32 = [&](size_t off) noexcept -> uint32_t {
+		return uint32_t(blob[off]) |
+		       (uint32_t(blob[off + 1u]) << 8u) |
+		       (uint32_t(blob[off + 2u]) << 16u) |
+		       (uint32_t(blob[off + 3u]) << 24u);
+	};
+	const uint32_t numChunks = readU32(28u);
+	const uint64_t tableBytes = uint64_t(numChunks) * 4ull;
+	if (32ull + tableBytes > blob.size())
+		return {};
+	for (uint32_t i = 0; i < numChunks; ++i)
+	{
+		const uint32_t off = readU32(32u + size_t(i) * 4u);
+		if (uint64_t(off) + 8ull > blob.size())
+			return {};
+		if (blob[off] == 'R' && blob[off + 1u] == 'T' && blob[off + 2u] == 'S' && blob[off + 3u] == '0')
+		{
+			const uint32_t sz = readU32(size_t(off) + 4u);
+			if (uint64_t(off) + 8ull + uint64_t(sz) > blob.size())
+				return {};
+			return blob.subspan(size_t(off) + 8u, sz);
+		}
+	}
+	return {};
 }
 
 } // namespace xefg_layer_bench

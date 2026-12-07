@@ -3313,6 +3313,58 @@ int main()
 		CHECK(tsv.find("748b0baf\t160x90\t10\t12\t1\tamd_ext\tedge\tskipped_reject\t-\t0\t14400\t0\t-\t-\n") != std::string::npos);
 	}
 
+	// v17r58p: ExtractRts0 from DXBC container vs raw serialized RS vs missing/truncated DXBC.
+	{
+		using xefg_layer_bench::ExtractRts0;
+		auto pushU32 = [](std::vector<uint8_t>& v, uint32_t x) {
+			v.push_back(uint8_t(x & 0xFFu));
+			v.push_back(uint8_t((x >> 8u) & 0xFFu));
+			v.push_back(uint8_t((x >> 16u) & 0xFFu));
+			v.push_back(uint8_t((x >> 24u) & 0xFFu));
+		};
+
+		// Valid DXBC with 2 chunks: SFI0 (4B) + RTS0 (12B payload)
+		std::vector<uint8_t> dxbc{ 'D','X','B','C' };
+		dxbc.resize(28u, 0u);
+		pushU32(dxbc, 2u); // numChunks at 28
+		const uint32_t off0 = 32u + 8u;       // 40
+		const uint32_t off1 = off0 + 8u + 4u; // 52
+		pushU32(dxbc, off0);
+		pushU32(dxbc, off1);
+		// Chunk 0: SFI0
+		dxbc.insert(dxbc.end(), { 'S','F','I','0' });
+		pushU32(dxbc, 4u);
+		pushU32(dxbc, 0x11223344u);
+		// Chunk 1: RTS0 (12-byte payload)
+		dxbc.insert(dxbc.end(), { 'R','T','S','0' });
+		pushU32(dxbc, 12u);
+		const std::vector<uint8_t> payload{ 2,0,0,0, 3,0,0,0, 24,0,0,0 };
+		dxbc.insert(dxbc.end(), payload.begin(), payload.end());
+
+		const auto got = ExtractRts0(dxbc);
+		CHECK(got.size() == payload.size());
+		CHECK(std::equal(got.begin(), got.end(), payload.begin(), payload.end()));
+
+		// Truncated DXBC (missing last byte of RTS0 payload) -> empty
+		std::vector<uint8_t> trunc = dxbc;
+		trunc.pop_back();
+		CHECK(ExtractRts0(trunc).empty());
+
+		// DXBC without RTS0 chunk -> empty
+		std::vector<uint8_t> noRts{ 'D','X','B','C' };
+		noRts.resize(28u, 0u);
+		pushU32(noRts, 1u);
+		pushU32(noRts, 36u);
+		noRts.insert(noRts.end(), { 'S','F','I','0' });
+		pushU32(noRts, 4u);
+		pushU32(noRts, 0u);
+		CHECK(ExtractRts0(noRts).empty());
+
+		// Raw serialized RS (non-DXBC) -> returned unchanged
+		CHECK(ExtractRts0(payload).size() == payload.size());
+		CHECK(ExtractRts0(payload).data() == payload.data());
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

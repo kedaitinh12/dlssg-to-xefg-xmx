@@ -723,11 +723,20 @@ int main(int argc, char** argv)
 			}
 			const auto stockRsBlob = ReadFileBytes(stockDir / (vc.program + ".rs"));
 			const auto& rsBytes = stockRsBlob.empty() ? stockDxil : stockRsBlob;
+			const auto rtsSpan = xefg_layer_bench::ExtractRts0(rsBytes);
 			ComPtr<ID3D12RootSignature> stockRs;
 			ComPtr<ID3D12PipelineState> stockPso;
-			if (FAILED(dev->CreateRootSignature(0, rsBytes.data(), rsBytes.size(), IID_PPV_ARGS(&stockRs))))
+			if (rtsSpan.empty())
 			{
-				std::printf("VERIFY %s [%s]: stock CreateRootSignature failed\n", vc.program.c_str(), shapeStr.c_str());
+				std::printf("VERIFY %s [%s]: stock ExtractRts0 failed (no RTS0 / truncated DXBC)\n", vc.program.c_str(), shapeStr.c_str());
+				vRows.push_back({ vc.program, shapeStr, vc.gx, vc.gy, vc.gz, "stock", dmName, "compile_failed", false, 0, 0, 0, "-", false });
+				allVerifyOk = false;
+				continue;
+			}
+			const HRESULT rsHr = dev->CreateRootSignature(0, rtsSpan.data(), rtsSpan.size(), IID_PPV_ARGS(&stockRs));
+			if (FAILED(rsHr))
+			{
+				std::printf("VERIFY %s [%s]: stock CreateRootSignature failed (hr=0x%08X)\n", vc.program.c_str(), shapeStr.c_str(), static_cast<unsigned>(rsHr));
 				vRows.push_back({ vc.program, shapeStr, vc.gx, vc.gy, vc.gz, "stock", dmName, "compile_failed", false, 0, 0, 0, "-", false });
 				allVerifyOk = false;
 				continue;
@@ -735,9 +744,10 @@ int main(int argc, char** argv)
 			D3D12_COMPUTE_PIPELINE_STATE_DESC spd{};
 			spd.pRootSignature = stockRs.Get();
 			spd.CS = { stockDxil.data(), stockDxil.size() };
-			if (FAILED(dev->CreateComputePipelineState(&spd, IID_PPV_ARGS(&stockPso))))
+			const HRESULT psoHr = dev->CreateComputePipelineState(&spd, IID_PPV_ARGS(&stockPso));
+			if (FAILED(psoHr))
 			{
-				std::printf("VERIFY %s [%s]: stock CreateComputePipelineState failed\n", vc.program.c_str(), shapeStr.c_str());
+				std::printf("VERIFY %s [%s]: stock CreateComputePipelineState failed (hr=0x%08X)\n", vc.program.c_str(), shapeStr.c_str(), static_cast<unsigned>(psoHr));
 				vRows.push_back({ vc.program, shapeStr, vc.gx, vc.gy, vc.gz, "stock", dmName, "compile_failed", false, 0, 0, 0, "-", false });
 				allVerifyOk = false;
 				continue;

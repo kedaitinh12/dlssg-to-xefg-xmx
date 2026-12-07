@@ -403,7 +403,6 @@ jobs:
 
       - name: Extract tools (XeFgGraphProbe)
         id: extract_tools
-        continue-on-error: true
         shell: pwsh
         run: |
           $extractRoot = "bin\Release\xefg_extract"
@@ -449,6 +448,42 @@ jobs:
             Copy-Item "bin\Release\unet_chain_verify\xefg_unet_chain_verify.exe" (Join-Path $extractRoot "xefg_unet_chain_verify.exe") -Force
           }
           "built=true" >> $env:GITHUB_OUTPUT
+
+      - name: Verify tool binaries and zero ordinal imports
+        shell: pwsh
+        run: |
+          $requiredBins = @(
+            "bin\Release\dlssg_to_xefg_intel_is_better.dll",
+            "bin\Release\dlssg_to_xefg_loader.asi",
+            "bin\Release\xefg_extract\xefg_graph_probe.exe",
+            "bin\Release\xefg_extract\xefg_layer_bench.exe",
+            "bin\Release\unet_chain_verify\xefg_unet_chain_verify.exe"
+          )
+          foreach ($b in $requiredBins) {
+            if (-not (Test-Path $b)) { throw "Missing required build output: $b" }
+          }
+
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "Visual Studio C++ x64 toolset not found" }
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+
+          foreach ($b in $requiredBins) {
+            $imp = cmd /c "call `"$vcvars`" >nul && dumpbin /imports `"$b`""
+            if ($LASTEXITCODE -ne 0) { throw "dumpbin /imports failed for $b" }
+            $inProtectedDll = $false
+            foreach ($line in $imp) {
+              if ($line -match '^\s+([A-Za-z0-9_.-]+\.dll)\s*$') {
+                $dll = $Matches[1].ToLowerInvariant()
+                $inProtectedDll = ($dll -eq "d3d12.dll" -or $dll -eq "dxgi.dll" -or $dll -eq "dxgicore.dll")
+                continue
+              }
+              if ($inProtectedDll -and $line -match '\bOrdinal\b') {
+                throw "Ordinal import detected in $b : $line"
+              }
+            }
+            Write-Host "OK zero ordinal imports (d3d12/dxgi): $b"
+          }
 
       - uses: actions/upload-artifact@v6
         if: steps.unet_chain.outputs.built == 'true'
