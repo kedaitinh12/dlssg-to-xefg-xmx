@@ -1817,7 +1817,7 @@ bool FrameGenerator::CreateContext()
 			settings.height, (uint32_t)settings.format, settings.initFlags, settings.uiMode, initMaxFrames, settings.model,
 			overrideModel ? "" : " (auto/native)", gTextureSeq.load(std::memory_order_relaxed) + 1);
 
-		if (VulkanPolicy::NeedsHdrBootstrapReinit(static_cast<uint32_t>(settings.format), initMaxFrames, hdrBootstrapped))
+		if (VulkanPolicy::NeedsHdrBootstrapReinit(static_cast<uint32_t>(settings.format), initMaxFrames, hdrBootstrapped, GetUpstreamParityFlags().disableHdrBootstrap))
 		{
 			xefgd_init_params_t bootParams = initParams;
 			bootParams.maxInterpolatedFrames = 1;
@@ -2600,6 +2600,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		data.backBuffer = Subrect(params, kBackbufferSubrect, backbuffer);
 		data.depth = Subrect(params, kDepthSubrect, depth);
 		data.motionVectors = Subrect(params, kMVecsSubrect, mvecs);
+		if (!GetUpstreamParityFlags().noInputClamp)
 		{
 			const uint32_t rawDepthW = data.depth.size.x, rawDepthH = data.depth.size.y;
 			const uint32_t rawMvW = data.motionVectors.size.x, rawMvH = data.motionVectors.size.y;

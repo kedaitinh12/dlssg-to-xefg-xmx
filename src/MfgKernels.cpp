@@ -105,6 +105,12 @@ namespace
 
 	void TryInstall(HMODULE module, State& state)
 	{
+		if (GetUpstreamParityFlags().disableModelPort)
+		{
+			Log::Info("MfgPort disabled (XEFG_DISABLE_MODEL_PORT=1); XeFG keeps its DP4a model 18");
+			return;
+		}
+
 		try
 		{
 			const auto root = FindPrograms();

@@ -534,12 +534,17 @@ bool XeFG::Resolve(HMODULE module)
 	if (!api.createContext || !api.init || !api.execute || !api.destroy || !api.settings)
 		return false;
 
+	// Log upstream-parity diagnostic toggles once at startup when any is active.
+	{
+		const auto& parity = GetUpstreamParityFlags();
+		static std::once_flag parityLogOnce;
+		if (parity.AnyDisabled())
+			std::call_once(parityLogOnce, [&] { Log::Info("{}", VulkanPolicy::FormatUpstreamParityLog(parity)); });
+	}
+
 	// Patch XeFG's residency priority error check unless explicitly disabled via env.
 	{
-		wchar_t env[16]{};
-		const DWORD envLen = GetEnvironmentVariableW(L"XEFG_DISABLE_RESIDENCY_PATCH", env, 16);
-		const bool disabled = envLen > 0 && envLen < 16 &&
-			(env[0] == L'1' || _wcsicmp(env, L"on") == 0 || _wcsicmp(env, L"true") == 0);
+		const bool disabled = GetUpstreamParityFlags().disableResidencyPatch;
 		if (!disabled && !api.residencyPriorityPatched)
 		{
 			auto residency = FindPattern(image.text, ResidencySitePattern);

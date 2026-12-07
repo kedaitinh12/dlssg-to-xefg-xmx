@@ -12,6 +12,7 @@
 #include <mutex>
 #include <utility>
 #include <vector>
+#include "vulkan/VulkanPolicy.h"
 
 // Keeps objects a recorded command list may still use alive until every submitting D3D12 command queue's private
 // fence completes (or, when queue-fence tracking is unavailable, for `Delay` evaluations).
@@ -616,4 +617,25 @@ inline DXGI_FORMAT TypedFormat(DXGI_FORMAT format)
 	default:
 		return format;
 	}
+}
+
+inline bool ReadEnvToggleW(const wchar_t* name) noexcept
+{
+	wchar_t env[16]{};
+	const DWORD len = GetEnvironmentVariableW(name, env, 16);
+	return len > 0 && len < 16 &&
+		(env[0] == L'1' || _wcsicmp(env, L"on") == 0 || _wcsicmp(env, L"true") == 0);
+}
+
+inline const VulkanPolicy::UpstreamParityFlags& GetUpstreamParityFlags() noexcept
+{
+	static VulkanPolicy::UpstreamParityFlags flags{};
+	static std::once_flag once;
+	std::call_once(once, [] {
+		flags.disableHdrBootstrap = ReadEnvToggleW(L"XEFG_DISABLE_HDR_BOOTSTRAP");
+		flags.disableModelPort = ReadEnvToggleW(L"XEFG_DISABLE_MODEL_PORT");
+		flags.noInputClamp = ReadEnvToggleW(L"XEFG_NO_INPUT_CLAMP");
+		flags.disableResidencyPatch = ReadEnvToggleW(L"XEFG_DISABLE_RESIDENCY_PATCH");
+	});
+	return flags;
 }

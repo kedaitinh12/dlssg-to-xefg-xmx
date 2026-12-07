@@ -3365,6 +3365,31 @@ int main()
 		CHECK(ExtractRts0(payload).data() == payload.data());
 	}
 
+	// v17r58q: UpstreamParityFlags, NeedsHdrBootstrapReinit disable toggle, and FormatUpstreamParityLog.
+	{
+		using VulkanPolicy::UpstreamParityFlags;
+		using VulkanPolicy::FormatUpstreamParityLog;
+		using VulkanPolicy::NeedsHdrBootstrapReinit;
+		using VulkanPolicy::Dxgi::R10G10B10A2Unorm;
+
+		UpstreamParityFlags def{};
+		CHECK(!def.AnyDisabled());
+		CHECK(FormatUpstreamParityLog(def) == "upstream_parity \"hdr_bootstrap\":true,\"model_port\":true,\"input_clamp\":true,\"residency_patch\":true");
+
+		UpstreamParityFlags one{ true, false, false, false };
+		CHECK(one.AnyDisabled());
+		CHECK(FormatUpstreamParityLog(one) == "upstream_parity \"hdr_bootstrap\":false,\"model_port\":true,\"input_clamp\":true,\"residency_patch\":true");
+
+		UpstreamParityFlags all{ true, true, true, true };
+		CHECK(all.AnyDisabled());
+		CHECK(FormatUpstreamParityLog(all) == "upstream_parity \"hdr_bootstrap\":false,\"model_port\":false,\"input_clamp\":false,\"residency_patch\":false");
+
+		CHECK(NeedsHdrBootstrapReinit(R10G10B10A2Unorm, 5u, false, false));
+		CHECK(!NeedsHdrBootstrapReinit(R10G10B10A2Unorm, 5u, false, true));
+		CHECK(!NeedsHdrBootstrapReinit(R10G10B10A2Unorm, 1u, false, false));
+		CHECK(!NeedsHdrBootstrapReinit(R10G10B10A2Unorm, 5u, true, false));
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

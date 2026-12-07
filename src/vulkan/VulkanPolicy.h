@@ -287,9 +287,33 @@ namespace VulkanPolicy
 
 	// One-time HDR10 (R10G10B10A2_UNORM) bootstrap reinit (1 -> maxFrames) before multi-frame (>1)
 	// XeFG::Init, inspired by XeFG-HDRReinit 1.1.0 via public C++ API without binary-patching libxess_fg.dll.
-	inline bool NeedsHdrBootstrapReinit(uint32_t dxgiFormat, uint32_t maxFrames, bool alreadyBootstrapped) noexcept
+	struct UpstreamParityFlags
 	{
-		return !alreadyBootstrapped && maxFrames > 1u && dxgiFormat == Dxgi::R10G10B10A2Unorm;
+		bool disableHdrBootstrap{ false };
+		bool disableModelPort{ false };
+		bool noInputClamp{ false };
+		bool disableResidencyPatch{ false };
+
+		constexpr bool AnyDisabled() const noexcept
+		{
+			return disableHdrBootstrap || disableModelPort || noInputClamp || disableResidencyPatch;
+		}
+	};
+
+	inline std::string FormatUpstreamParityLog(const UpstreamParityFlags& f)
+	{
+		std::string s = "upstream_parity ";
+		s += "\"hdr_bootstrap\":"; s += (f.disableHdrBootstrap ? "false" : "true");
+		s += ",\"model_port\":"; s += (f.disableModelPort ? "false" : "true");
+		s += ",\"input_clamp\":"; s += (f.noInputClamp ? "false" : "true");
+		s += ",\"residency_patch\":"; s += (f.disableResidencyPatch ? "false" : "true");
+		return s;
+	}
+
+	inline bool NeedsHdrBootstrapReinit(uint32_t dxgiFormat, uint32_t maxFrames, bool alreadyBootstrapped,
+	                                    bool disableHdrBootstrap = false) noexcept
+	{
+		return !disableHdrBootstrap && !alreadyBootstrapped && maxFrames > 1u && dxgiFormat == Dxgi::R10G10B10A2Unorm;
 	}
 
 	// Decides whether VulkanHost::PrepareDevice may enable opt-in VK_AMD_anti_lag on the game's VkDevice.
