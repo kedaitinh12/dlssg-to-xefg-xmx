@@ -17,6 +17,7 @@
 #include "MfgPort/Wmma/DispatchGraphPolicy.h"
 #include "MfgPort/Wmma/VariantSelectionPolicy.h"
 #include "MfgPort/Wmma/LayerBenchPolicy.h"
+#include "MfgPort/ModelPortPolicy.h"
 #include "MfgPort/Wmma/RecordingTableRegistry.h"
 #include "RealVendorPolicy.h"
 #include <cmath>
@@ -3388,6 +3389,53 @@ int main()
 		CHECK(!NeedsHdrBootstrapReinit(R10G10B10A2Unorm, 5u, false, true));
 		CHECK(!NeedsHdrBootstrapReinit(R10G10B10A2Unorm, 1u, false, false));
 		CHECK(!NeedsHdrBootstrapReinit(R10G10B10A2Unorm, 5u, true, false));
+	}
+
+	// v17r58r: ModelPortPolicy skip mask, address range overlap, and shared-edit formatting.
+	{
+		using namespace xefg_model_port;
+		std::vector<std::string> unk;
+		const uint32_t m1 = ParseModelPortSkip("tensor_fmt, sched", &unk);
+		CHECK(unk.empty());
+		CHECK(IsGroupSkipped(m1, EditGroup::TensorFmt));
+		CHECK(IsGroupSkipped(m1, EditGroup::SchedT4));
+		CHECK(IsGroupSkipped(m1, EditGroup::SchedT5));
+		CHECK(IsGroupSkipped(m1, EditGroup::SchedT6));
+		CHECK(IsGroupSkipped(m1, EditGroup::SchedT7));
+		CHECK(!IsGroupSkipped(m1, EditGroup::StrideT6));
+		CHECK(!IsGroupSkipped(m1, EditGroup::Graph));
+
+		{
+			std::vector<std::string> unkAll;
+			CHECK(ParseModelPortSkip("all", &unkAll) == AllEditGroupsMask && unkAll.empty());
+			CHECK(AllEditGroupsMask == 0x3FFu);
+			CHECK(IsGroupSkipped(ParseModelPortSkip("ALL"), EditGroup::Graph) && IsGroupSkipped(ParseModelPortSkip("all"), EditGroup::Id));
+		}
+		const uint32_t m2 = ParseModelPortSkip(" ID , recon_tex , bad_tok , stride_t6 ", &unk);
+		CHECK(unk.size() == 1u && unk[0] == "bad_tok");
+		CHECK(IsGroupSkipped(m2, EditGroup::Id));
+		CHECK(IsGroupSkipped(m2, EditGroup::ReconTex));
+		CHECK(IsGroupSkipped(m2, EditGroup::StrideT6));
+		CHECK(!IsGroupSkipped(m2, EditGroup::Tables12));
+
+		CHECK(SchedGroupForTable(4u) == EditGroup::SchedT4);
+		CHECK(SchedGroupForTable(5u) == EditGroup::SchedT5);
+		CHECK(SchedGroupForTable(6u) == EditGroup::SchedT6);
+		CHECK(SchedGroupForTable(7u) == EditGroup::SchedT7);
+
+		const std::vector<AddressRange> ranges{
+			{ 0x1000u, 0x1080u, "fallback_tensor_vec_t5" },
+			{ 0x2000u, 0x2110u, "fallback_node_t6" },
+		};
+		CHECK(FindOverlappingRange(ranges, 0x0FFCu, 4u) == nullptr);
+		CHECK(FindOverlappingRange(ranges, 0x1080u, 4u) == nullptr);
+		const auto* ov1 = FindOverlappingRange(ranges, 0x1020u, 4u);
+		CHECK(ov1 != nullptr && ov1->tag == "fallback_tensor_vec_t5");
+		const auto* ov2 = FindOverlappingRange(ranges, 0x1FFEu, 4u);
+		CHECK(ov2 != nullptr && ov2->tag == "fallback_node_t6");
+
+		const auto ev = FormatSharedEditEvent(EditGroup::TensorFmt, 5u, "i17", 32u, "fallback_tensor_vec_t5", true);
+		CHECK(ev == "\"group\":\"tensor_fmt\",\"table\":5,\"key\":\"i17\",\"field\":32,\"owner\":\"fallback_tensor_vec_t5\",\"cow\":true");
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);
