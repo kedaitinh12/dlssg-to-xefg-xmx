@@ -55,6 +55,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
 void Disable(const char* reason) noexcept;
 void SetEnabled(bool enabled) noexcept;
 bool Enabled() noexcept;
+bool ValidateContextBeforeInit(uint32_t outputW, uint32_t outputH) noexcept;
 void SetActiveResolution(uint32_t width, uint32_t height) noexcept;
 
 // v17r56b: in-game A/B hot-swap & pass-timing hooks (latched strictly at frame 1 of each real-frame pair).

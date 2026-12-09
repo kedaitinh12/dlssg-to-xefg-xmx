@@ -3393,6 +3393,62 @@ namespace VulkanPolicy
 		return nativeActive && backendAmdExt && routeEnabled && layerIdx != 0u;
 	}
 
+	struct WmmaDispatchGrid
+	{
+		uint32_t gx = 0u;
+		uint32_t gy = 0u;
+		uint32_t stockW = 0u;
+		uint32_t stockH = 0u;
+		bool ok = false;
+	};
+
+	// v17r58w: Compute replacement WMMA dispatch grid for a stock Dispatch(stockX, stockY, z).
+	// When allowPartialTiles is true (AMD driver ext with StockBounds b1 root constants), uses
+	// ceil(width / tileW) x ceil(height / tileH) and passes stockW/stockH so the shader clamps
+	// output writes strictly to the stock grid bounds without ever falling back to stock+RS override.
+	// When allowPartialTiles is false (3-param stock RS without b1), requires exact divisibility.
+	constexpr WmmaDispatchGrid ComputeWmmaDispatchGrid(
+		uint32_t stockX, uint32_t stockY,
+		uint16_t intelW, uint16_t intelH,
+		uint16_t tileW, uint16_t tileH,
+		bool allowPartialTiles) noexcept
+	{
+		WmmaDispatchGrid out{};
+		if (stockX == 0u || stockY == 0u || intelW == 0u || intelH == 0u || tileW == 0u || tileH == 0u)
+			return out;
+		const uint64_t width64 = static_cast<uint64_t>(stockX) * static_cast<uint64_t>(intelW);
+		const uint64_t height64 = static_cast<uint64_t>(stockY) * static_cast<uint64_t>(intelH);
+		if (width64 == 0u || height64 == 0u || width64 > 0xFFFFFFFFull || height64 > 0xFFFFFFFFull)
+			return out;
+		if (!allowPartialTiles && ((width64 % tileW) != 0u || (height64 % tileH) != 0u))
+			return out;
+		const uint64_t gx64 = (width64 + tileW - 1u) / tileW;
+		const uint64_t gy64 = (height64 + tileH - 1u) / tileH;
+		if (gx64 == 0u || gy64 == 0u || gx64 > 65535u || gy64 > 65535u)
+			return out;
+		out.gx = static_cast<uint32_t>(gx64);
+		out.gy = static_cast<uint32_t>(gy64);
+		out.stockW = static_cast<uint32_t>(width64);
+		out.stockH = static_cast<uint32_t>(height64);
+		out.ok = true;
+		return out;
+	}
+
+	// Init-time safety net: verify a context output resolution fits D3D12's 65535 group limit
+	// for a WMMA layer tile before XeFG creates PSOs with the override root signature.
+	constexpr bool WmmaLayerFitsGridLimit(
+		uint32_t outputW, uint32_t outputH,
+		uint16_t tileW, uint16_t tileH, uint16_t scaleDiv = 1u) noexcept
+	{
+		if (outputW == 0u || outputH == 0u || tileW == 0u || tileH == 0u || scaleDiv == 0u)
+			return false;
+		const uint64_t lw = (static_cast<uint64_t>(outputW) + scaleDiv - 1u) / scaleDiv;
+		const uint64_t lh = (static_cast<uint64_t>(outputH) + scaleDiv - 1u) / scaleDiv;
+		const uint64_t gx = (lw + tileW - 1u) / tileW;
+		const uint64_t gy = (lh + tileH - 1u) / tileH;
+		return gx > 0u && gy > 0u && gx <= 65535u && gy <= 65535u;
+	}
+
 	// Live frame-boundary A/B hotkey target (XEFG_AB_TOGGLE_KEY / XEFG_AB_TOGGLE_TARGET).
 	enum class AbToggleTarget : uint8_t
 	{

@@ -66,13 +66,13 @@
 
 #if LAYER_FAMILY == 1
 #define RS "DescriptorTable(SRV(t0), SRV(t4), UAV(u0)), DescriptorTable(SRV(t1), SRV(t2), SRV(t3)), " \
-           "RootConstants(num32BitConstants=4, b0), UAV(u0, space=2147420894)"
+           "RootConstants(num32BitConstants=4, b0), UAV(u0, space=2147420894), RootConstants(num32BitConstants=2, b1)"
 #elif LAYER_FAMILY == 2
 #define RS "DescriptorTable(SRV(t0), UAV(u0)), DescriptorTable(SRV(t1), SRV(t2), SRV(t3)), " \
-           "RootConstants(num32BitConstants=12, b0), UAV(u0, space=2147420894)"
+           "RootConstants(num32BitConstants=12, b0), UAV(u0, space=2147420894), RootConstants(num32BitConstants=2, b1)"
 #else
 #define RS "DescriptorTable(SRV(t0), UAV(u0)), DescriptorTable(SRV(t1), SRV(t2), SRV(t3)), " \
-           "RootConstants(num32BitConstants=4, b0), UAV(u0, space=2147420894)"
+           "RootConstants(num32BitConstants=4, b0), UAV(u0, space=2147420894), RootConstants(num32BitConstants=2, b1)"
 #endif
 
 #if LAYER_TILE_H >= 16
@@ -116,6 +116,14 @@ cbuffer RootConstants : register(b0)
 #else
     uint4 cWords[1];
 #endif
+};
+
+// v17r58w: Stock dispatch bounds (x * intelW, y * intelH) bound at root parameter 4 so
+// ceil-rounded partial tiles never write beyond the stock grid on padded textures.
+cbuffer StockBounds : register(b1)
+{
+    uint stockW;
+    uint stockH;
 };
 
 // AMD Shader Intrinsics magic UAV (intercepted by amdxc64.dll when IAmdExtD3DShaderIntrinsics::Enable() is active)
@@ -397,8 +405,8 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
     const int Y0     = int(groupID.y) * LAYER_TILE_H;
     const int cx0    = (LAYER_FAMILY == 0 && LAYER_POOL != 0) ? (2 * X0) : X0;
     const int cy0    = (LAYER_FAMILY == 0 && LAYER_POOL != 0) ? (2 * Y0) : Y0;
-    const int limitW = int(outW);
-    const int limitH = int(outH);
+    const int limitW = (stockW != 0u) ? min(int(outW), int(stockW)) : int(outW);
+    const int limitH = (stockH != 0u) ? min(int(outH), int(stockH)) : int(outH);
     const int lo     = (LAYER_FAMILY == 1 || LAYER_RELU != 0) ? 0 : -128;
     const int zBegin = int(groupID.z) * ZPER;
 #if LAYER_FAMILY == 1
@@ -683,8 +691,10 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
     const uint sh1    = shifts & 31u;
     const uint sh2    = (shifts >> 8u) & 31u;
     const int  lim    = 1 << LAYER_ACC_BITS;
-    const int  limitW = min(int(outW), Wout);
-    const int  limitH = min(int(outH), Hout);
+    const int  baseLimitW = min(int(outW), Wout);
+    const int  baseLimitH = min(int(outH), Hout);
+    const int  limitW = (stockW != 0u) ? min(baseLimitW, int(stockW)) : baseLimitW;
+    const int  limitH = (stockH != 0u) ? min(baseLimitH, int(stockH)) : baseLimitH;
     const int  X0     = int(groupID.x) * 16;
     const int  Y0     = int(groupID.y) * LAYER_TILE_H;
     const int  n0     = int(groupID.z) * LAYER_NT;

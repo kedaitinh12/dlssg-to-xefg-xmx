@@ -4098,6 +4098,68 @@ int main()
 		}
 	}
 
+	// v17r58w: WMMA partial-tile ceil dispatch (StockBounds b1) & Init grid-limit guard
+	{
+		// Exact 5 odd shapes seen on 1440p RDNA 3 Hell is Us (layers 7, 8, 11, 13, 14):
+		// Layer 7: 640x360 (stock 80x45, intel 8x8), tile 16x16 -> ceil 40x23
+		{
+			const auto strict = VulkanPolicy::ComputeWmmaDispatchGrid(80u, 45u, 8u, 8u, 16u, 16u, false);
+			CHECK(!strict.ok);
+			const auto partial = VulkanPolicy::ComputeWmmaDispatchGrid(80u, 45u, 8u, 8u, 16u, 16u, true);
+			CHECK(partial.ok);
+			CHECK(partial.gx == 40u && partial.gy == 23u);
+			CHECK(partial.stockW == 640u && partial.stockH == 360u);
+		}
+		// Layer 8: 320x184 (stock 40x23, intel 8x8), tile 16x16 -> ceil 20x12
+		{
+			const auto strict = VulkanPolicy::ComputeWmmaDispatchGrid(40u, 23u, 8u, 8u, 16u, 16u, false);
+			CHECK(!strict.ok);
+			const auto partial = VulkanPolicy::ComputeWmmaDispatchGrid(40u, 23u, 8u, 8u, 16u, 16u, true);
+			CHECK(partial.ok);
+			CHECK(partial.gx == 20u && partial.gy == 12u);
+			CHECK(partial.stockW == 320u && partial.stockH == 184u);
+		}
+		// Layer 11: 320x184 (stock 10x23, intel 32x8), tile 16x16 -> ceil 20x12
+		{
+			const auto strict = VulkanPolicy::ComputeWmmaDispatchGrid(10u, 23u, 32u, 8u, 16u, 16u, false);
+			CHECK(!strict.ok);
+			const auto partial = VulkanPolicy::ComputeWmmaDispatchGrid(10u, 23u, 32u, 8u, 16u, 16u, true);
+			CHECK(partial.ok);
+			CHECK(partial.gx == 20u && partial.gy == 12u);
+			CHECK(partial.stockW == 320u && partial.stockH == 184u);
+		}
+		// Layers 13 & 14: 40x24 (stock 5x3, intel 8x8), tile 16x8 -> ceil 3x3
+		{
+			const auto strict = VulkanPolicy::ComputeWmmaDispatchGrid(5u, 3u, 8u, 8u, 16u, 8u, false);
+			CHECK(!strict.ok);
+			const auto partial = VulkanPolicy::ComputeWmmaDispatchGrid(5u, 3u, 8u, 8u, 16u, 8u, true);
+			CHECK(partial.ok);
+			CHECK(partial.gx == 3u && partial.gy == 3u);
+			CHECK(partial.stockW == 40u && partial.stockH == 24u);
+		}
+		// 1080p half-res (960x540 -> layer 7 480x272 or 480x270) & 4K half-res (1920x1080 -> 960x544 or 960x540)
+		{
+			const auto g1080 = VulkanPolicy::ComputeWmmaDispatchGrid(60u, 34u, 8u, 8u, 16u, 16u, true); // 480x272
+			CHECK(g1080.ok && g1080.gx == 30u && g1080.gy == 17u);
+			const auto g4k = VulkanPolicy::ComputeWmmaDispatchGrid(120u, 68u, 8u, 8u, 16u, 16u, true); // 960x544
+			CHECK(g4k.ok && g4k.gx == 60u && g4k.gy == 34u);
+			// Divisible shape works in both strict and partial modes
+			const auto even = VulkanPolicy::ComputeWmmaDispatchGrid(80u, 46u, 16u, 16u, 8u, 16u, false);
+			CHECK(even.ok && even.gx == 160u && even.gy == 46u);
+			// Zero & 65535 overflow rejected
+			CHECK(!VulkanPolicy::ComputeWmmaDispatchGrid(0u, 10u, 8u, 8u, 16u, 16u, true).ok);
+			CHECK(!VulkanPolicy::ComputeWmmaDispatchGrid(65536u, 1u, 16u, 16u, 16u, 16u, true).ok);
+		}
+		// WmmaLayerFitsGridLimit: standard resolutions pass, degenerate or >65535 groups fail
+		{
+			CHECK(VulkanPolicy::WmmaLayerFitsGridLimit(1920u, 1080u, 8u, 4u));
+			CHECK(VulkanPolicy::WmmaLayerFitsGridLimit(2560u, 1440u, 8u, 4u));
+			CHECK(VulkanPolicy::WmmaLayerFitsGridLimit(3840u, 2160u, 8u, 4u));
+			CHECK(!VulkanPolicy::WmmaLayerFitsGridLimit(0u, 1440u, 8u, 4u));
+			CHECK(!VulkanPolicy::WmmaLayerFitsGridLimit(1920u, 262145u, 8u, 4u)); // ceil(262145/4)=65537 > 65535
+		}
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

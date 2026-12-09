@@ -1762,7 +1762,9 @@ bool FrameGenerator::CreateContext()
 
 	xefg_cuda::SetEnabled(UseCuda(settings.model));
 	xefg_wmma::SetActiveResolution(settings.width, settings.height);
-	xefg_wmma::SetEnabled(UseWmma(settings.model));
+	const bool wmmaEnabled = UseWmma(settings.model) &&
+		xefg_wmma::ValidateContextBeforeInit(settings.width, settings.height);
+	xefg_wmma::SetEnabled(wmmaEnabled);
 
 	// Process wide, they also affect other XeFG contexts. Must happen before the context picks its model.
 	// For Intel native XMX, keep libxess_fg.dll's native model selection (modelOverrideSet = 0) and default

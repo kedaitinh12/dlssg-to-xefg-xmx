@@ -165,6 +165,8 @@ std::atomic<uint64_t> gFallbacks{0};
 std::atomic<uint64_t> gBinds{0};
 std::atomic<uint64_t> gNativePsoFailures{0};
 std::atomic<bool> gNativeDegraded{false};
+std::atomic<bool> gContextShapeSupported{true};
+std::atomic<uint32_t> gPartialTileLoggedMask{0};
 
 std::array<std::vector<uint8_t>, std::size(xefg_cuda::kLayers)> gOverrideBlobs{};
 // v17r56b: secondary dot4 blobs loaded ONLY when dlssg_to_xefg_ab.txt exists alongside native WMMA.
@@ -918,14 +920,35 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
         ID3D12PipelineState* targetPso = hybridMode ? hybridTargetPso
             : (wantDot4Hot ? recording->dot4Replacement.Get() : recording->replacement.Get());
 
-        const UINT width = x * layer.intelW;
-        const UINT height = y * layer.intelH;
-        const UINT gx = width / layer.tileW;
-        const UINT gy = height / layer.tileH;
-        // A partial stock grid must never acquire additional rows or columns.
-        if (targetPso && xefg_cuda::DispatchShapeOk(layer, x, y, z) && width % layer.tileW == 0 &&
-            height % layer.tileH == 0 && gx <= 65535 && gy <= 65535)
+        // The single override RS comes from the amd_ext blob, so root parameter 4 (StockBounds, b1) exists for every
+        // PSO bound here: set it on every replacement dispatch, including A/B hybrid and dot4-hot targets, so an
+        // amd_ext kernel never reads an unset root constant. Partial tiles only for the amd_ext replacement itself.
+        const bool stockBoundsRs = gNativeWmmaActive.load(std::memory_order_acquire) &&
+            gNativeWmmaBackend.load(std::memory_order_acquire) ==
+                static_cast<uint8_t>(VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt) &&
+            gLists.entries[I].original.setConstants != nullptr;
+        const bool useStockBounds = stockBoundsRs && !hybridMode && !wantDot4Hot;
+        const auto grid = VulkanPolicy::ComputeWmmaDispatchGrid(
+            x, y, layer.intelW, layer.intelH, layer.tileW, layer.tileH, useStockBounds);
+        const UINT width = grid.ok ? grid.stockW : (x * layer.intelW);
+        const UINT height = grid.ok ? grid.stockH : (y * layer.intelH);
+        if (targetPso && xefg_cuda::DispatchShapeOk(layer, x, y, z) && grid.ok)
         {
+            const UINT gx = grid.gx;
+            const UINT gy = grid.gy;
+            if (useStockBounds && ((width % layer.tileW) != 0u || (height % layer.tileH) != 0u))
+            {
+                const uint32_t bit = xefg_unet_chain::ShapeRejectLayerBit(recording->layer);
+                if (bit && (gPartialTileLoggedMask.fetch_or(bit, std::memory_order_relaxed) & bit) == 0u)
+                {
+                    Log("wmma_route",
+                        "\"event\":\"partial_tile_dispatch\",\"layer\":" + std::to_string(recording->layer) +
+                        ",\"program\":\"" + std::string(layer.info.program) +
+                        "\",\"stock_wh\":\"" + std::to_string(width) + "x" + std::to_string(height) +
+                        "\",\"tile\":\"" + std::to_string(layer.tileW) + "x" + std::to_string(layer.tileH) +
+                        "\",\"grid\":\"" + std::to_string(gx) + "x" + std::to_string(gy) + "x" + std::to_string(layer.gridZ) + "\"");
+                }
+            }
             const auto mode = (!wantDot4Hot && gNativeWmmaActive.load(std::memory_order_acquire))
                 ? xefg_dispatch_dump::DispatchMode::Native
                 : xefg_dispatch_dump::DispatchMode::Dot4;
@@ -935,6 +958,11 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
                     recording->hostRootState, recording->param0TablePtr, recording->param1TablePtr)
                 : UINT32_MAX;
             gLists.entries[I].original.bind(list, targetPso);
+            if (stockBoundsRs)
+            {
+                const uint32_t stockBounds[2] = { grid.stockW, grid.stockH };
+                gLists.entries[I].original.setConstants(list, 4u, 2u, stockBounds, 0u);
+            }
             {
                 ScopedAbPass pass(recording, list, layerPassName);
                 gLists.entries[I].original.dispatch(list, gx, gy, layer.gridZ);
@@ -1852,9 +1880,45 @@ void SetEnabled(bool enabled) noexcept
         gActive.store(enabled, std::memory_order_release);
 }
 
+bool ValidateContextBeforeInit(uint32_t outputW, uint32_t outputH) noexcept
+{
+    gContextShapeSupported.store(true, std::memory_order_release);
+    if (gState.load(std::memory_order_acquire) != State::Active)
+        return true;
+    const bool backendAmdExt = gNativeWmmaActive.load(std::memory_order_acquire) &&
+        gNativeWmmaBackend.load(std::memory_order_acquire) ==
+            static_cast<uint8_t>(VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt);
+    if (!backendAmdExt)
+        return true;
+    for (size_t i = 0; i < std::size(xefg_cuda::kLayers); ++i)
+    {
+        if (gOverrideBlobs[i].empty())
+        {
+            gContextShapeSupported.store(false, std::memory_order_release);
+            Log("wmma_route",
+                "\"state\":\"off\",\"reason\":\"shape_unsupported\",\"layer\":" + std::to_string(i + 1u) +
+                ",\"detail\":\"missing_override_blob\"");
+            return false;
+        }
+        if (outputW > 0u && outputH > 0u &&
+            !VulkanPolicy::WmmaLayerFitsGridLimit(
+                outputW, outputH, xefg_cuda::kLayers[i].tileW, xefg_cuda::kLayers[i].tileH))
+        {
+            gContextShapeSupported.store(false, std::memory_order_release);
+            Log("wmma_route",
+                "\"state\":\"off\",\"reason\":\"shape_unsupported\",\"layer\":" + std::to_string(i + 1u) +
+                ",\"detail\":\"grid_limit\"");
+            return false;
+        }
+    }
+    return true;
+}
+
 bool Enabled() noexcept
 {
-    return gState.load(std::memory_order_acquire) == State::Active && gActive.load(std::memory_order_acquire);
+    return gState.load(std::memory_order_acquire) == State::Active &&
+        gActive.load(std::memory_order_acquire) &&
+        gContextShapeSupported.load(std::memory_order_acquire);
 }
 
 bool Supported() noexcept

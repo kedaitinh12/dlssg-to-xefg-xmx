@@ -706,7 +706,11 @@ bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12Comman
             const uint32_t c0[4] = { outW[i], outH[i], 0u, 0u };
             cl->SetComputeRoot32BitConstants(2, 4, c0, 0);
             if (!isLinAlg)
+            {
                 cl->SetComputeRootUnorderedAccessView(3, magicBuf->GetGPUVirtualAddress());
+                const uint32_t stockBounds[2] = { outW[i], outH[i] };
+                cl->SetComputeRoot32BitConstants(4, 2, stockBounds, 0);
+            }
             const uint32_t gx = (outW[i] + d.tileW - 1u) / d.tileW;
             const uint32_t gy = (outH[i] + d.tileH - 1u) / d.tileH;
             cl->Dispatch(gx, gy, d.gridZ);
