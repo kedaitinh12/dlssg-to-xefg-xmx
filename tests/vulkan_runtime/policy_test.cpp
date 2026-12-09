@@ -18,6 +18,8 @@
 #include "MfgPort/Wmma/VariantSelectionPolicy.h"
 #include "MfgPort/Wmma/LayerBenchPolicy.h"
 #include "MfgPort/ExecuteGuard.h"
+#include "pacing/CadenceClock.h"
+#include "pacing/PacingPolicy.h"
 #include "MfgPort/ModelPortPolicy.h"
 #include "NGX.h"
 #include "MfgPort/Wmma/RecordingTableRegistry.h"
@@ -3562,6 +3564,116 @@ int main()
 		CHECK(!ExecuteGuard::MatchForeignMfgModule(L"libxess_fg.dll"));
 		CHECK(!ExecuteGuard::MatchForeignMfgModule(L"nvngx_dlssg.dll"));
 		CHECK(!ExecuteGuard::MatchForeignMfgModule(L""));
+	}
+
+	// v17r59c-1: PacingPolicy::SelectPacingMode & CadenceClock
+	{
+		using namespace Pacing;
+		const DriverCaps allCaps{ true, true, true };
+		const DriverCaps noCaps{ false, false, false };
+		const UserSettings autoUser{};
+
+		// 1. VSync on: only Streamline (NvngxDx12) or XefgNative (Host/Vulkan), never custom pacing
+		for (uint32_t vendor : { kVendorNvidia, kVendorAmd, kVendorIntel })
+		{
+			for (uint32_t fg : { 2u, 3u, 4u })
+			{
+				CHECK(SelectPacingMode(PacingRoute::NvngxDx12, vendor, GpuArch::Rdna4, fg, true, allCaps, autoUser) == PacingMode::Streamline);
+				CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, vendor, GpuArch::Rdna4, fg, true, allCaps, autoUser) == PacingMode::XefgNative);
+				CHECK(SelectPacingMode(PacingRoute::Vulkan, vendor, GpuArch::Rdna4, fg, true, allCaps, autoUser) == PacingMode::XefgNative);
+			}
+		}
+
+		// 2. Host DX12: NVIDIA with flip metering -> FlipQueueNvMetered; disabled/absent or AMD/Intel -> FlipQueue
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, autoUser) == PacingMode::FlipQueueNvMetered);
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorNvidia, GpuArch::Nvidia, 3u, false, noCaps, autoUser) == PacingMode::FlipQueue);
+		UserSettings noNvMeter = autoUser;
+		noNvMeter.disableNvFlipMetering = true;
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, noNvMeter) == PacingMode::FlipQueue);
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorAmd, GpuArch::Rdna4, 2u, false, allCaps, autoUser) == PacingMode::FlipQueue);
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorAmd, GpuArch::Rdna4, 4u, false, allCaps, autoUser) == PacingMode::FlipQueue);
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorIntel, GpuArch::Intel, 3u, false, allCaps, autoUser) == PacingMode::FlipQueue);
+
+		// 3. NvngxDx12: AMD RDNA4 2x -> AmdFlipMeter2x, 3x+ -> FlipQueue; others -> Streamline
+		CHECK(SelectPacingMode(PacingRoute::NvngxDx12, kVendorAmd, GpuArch::Rdna4, 2u, false, allCaps, autoUser) == PacingMode::AmdFlipMeter2x);
+		CHECK(SelectPacingMode(PacingRoute::NvngxDx12, kVendorAmd, GpuArch::Rdna4, 3u, false, allCaps, autoUser) == PacingMode::FlipQueue);
+		CHECK(SelectPacingMode(PacingRoute::NvngxDx12, kVendorAmd, GpuArch::Rdna4, 4u, false, allCaps, autoUser) == PacingMode::FlipQueue);
+		CHECK(SelectPacingMode(PacingRoute::NvngxDx12, kVendorAmd, GpuArch::Rdna3, 2u, false, allCaps, autoUser) == PacingMode::Streamline);
+		CHECK(SelectPacingMode(PacingRoute::NvngxDx12, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, autoUser) == PacingMode::Streamline);
+
+		// 4. Vulkan: NVIDIA with VK_NV_present_metering -> VkPresentMetering; otherwise CpuPacer
+		CHECK(SelectPacingMode(PacingRoute::Vulkan, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, autoUser) == PacingMode::VkPresentMetering);
+		CHECK(SelectPacingMode(PacingRoute::Vulkan, kVendorNvidia, GpuArch::Nvidia, 3u, false, noCaps, autoUser) == PacingMode::CpuPacer);
+		UserSettings noVkMeter = autoUser;
+		noVkMeter.disableVkPresentMetering = true;
+		CHECK(SelectPacingMode(PacingRoute::Vulkan, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, noVkMeter) == PacingMode::CpuPacer);
+		CHECK(SelectPacingMode(PacingRoute::Vulkan, kVendorAmd, GpuArch::Rdna4, 3u, false, allCaps, autoUser) == PacingMode::CpuPacer);
+
+		// 5. User Xefg mode & XeFGNativeLatency gating (never with FlipQueue)
+		UserSettings xefgMode = autoUser;
+		xefgMode.mode = PacingUserMode::Xefg;
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, xefgMode) == PacingMode::XefgNative);
+		CHECK(AllowXeFGNativeLatency(PacingMode::XefgNative, 4u));
+		CHECK(AllowXeFGNativeLatency(PacingMode::Streamline, 4u));
+		CHECK(!AllowXeFGNativeLatency(PacingMode::FlipQueue, 4u));
+		CHECK(!AllowXeFGNativeLatency(PacingMode::FlipQueueNvMetered, 4u));
+		CHECK(!AllowXeFGNativeLatency(PacingMode::XefgNative, 0u));
+
+		// 6. CadenceClock: 120 FPS -> 28 FPS scene transition (raises on 2nd slow frame)
+		CadenceClock clock;
+		clock.SetFgFactor(3u);
+		for (int i = 0; i < 10; ++i)
+			clock.ObserveSourceFrame(8.333);
+		CHECK(clock.IsStable());
+		CHECK(Near(clock.TargetFrameMs(), 8.333, 1e-2f));
+		CHECK(Near(clock.OutputIntervalMs(), 8.333 / 3.0, 1e-2f));
+
+		// 1st slow frame (28 FPS = 35.714 ms): must NOT raise yet (protects against isolated spikes)
+		clock.ObserveSourceFrame(35.714);
+		CHECK(clock.TargetFrameMs() < 12.0);
+		// 2nd consecutive slow frame: must raise immediately
+		clock.ObserveSourceFrame(35.714);
+		CHECK(Near(clock.TargetFrameMs(), 35.714, 1e-2f));
+
+		// 7. Recovery 28 FPS -> 120 FPS: only lowers on 3rd consecutive fast frame
+		clock.ObserveSourceFrame(8.333);
+		CHECK(clock.TargetFrameMs() > 30.0);
+		clock.ObserveSourceFrame(8.333);
+		CHECK(clock.TargetFrameMs() > 30.0);
+		clock.ObserveSourceFrame(8.333);
+		CHECK(Near(clock.TargetFrameMs(), 8.333, 1e-2f));
+
+		// 8. Isolated single spike: ignored
+		for (int i = 0; i < 8; ++i)
+			clock.ObserveSourceFrame(8.333);
+		const double beforeSpike = clock.TargetFrameMs();
+		clock.ObserveSourceFrame(45.0);
+		clock.ObserveSourceFrame(8.333);
+		CHECK(Near(clock.TargetFrameMs(), beforeSpike, 1e-2f));
+
+		// 9. Bimodal (two-peak) cadence: alternating 6.0 ms and 11.0 ms stays near ~8.5 ms
+		clock.Reset();
+		clock.ObserveSourceFrame(8.5);
+		for (int i = 0; i < 20; ++i)
+			clock.ObserveSourceFrame((i % 2 == 0) ? 6.0 : 11.0);
+		CHECK(clock.TargetFrameMs() > 7.5 && clock.TargetFrameMs() < 9.5);
+
+		// 10. Continuous FG factor changes preserve TargetFrameMs and recompute OutputIntervalMs
+		const double savedTarget = clock.TargetFrameMs();
+		clock.SetFgFactor(2u);
+		CHECK(Near(clock.TargetFrameMs(), savedTarget, 1e-6f));
+		CHECK(Near(clock.OutputIntervalMs(), savedTarget / 2.0, 1e-6f));
+		clock.SetFgFactor(6u);
+		CHECK(Near(clock.TargetFrameMs(), savedTarget, 1e-6f));
+		CHECK(Near(clock.OutputIntervalMs(), savedTarget / 6.0, 1e-6f));
+
+		// 11. Held or slept batches are never fed into the learning set
+		const uint32_t prevSamples = clock.SampleCount();
+		clock.ObserveSourceFrame(50.0, /*batchHeldOrSlept=*/true);
+		clock.ObserveSourceFrame(60.0, /*batchHeldOrSlept=*/true);
+		CHECK(clock.SampleCount() == prevSamples);
+		CHECK(clock.IgnoredSampleCount() == 2u);
+		CHECK(Near(clock.TargetFrameMs(), savedTarget, 1e-6f));
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

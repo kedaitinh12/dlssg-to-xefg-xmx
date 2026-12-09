@@ -231,8 +231,19 @@ inline bool Install(void* executeAddr) noexcept
 		return false;
 
 	std::lock_guard lock(detail::gMutex);
-	if (detail::gInstalled.load(std::memory_order_acquire) && detail::gTarget == executeAddr)
-		return true;
+	if (detail::gInstalled.load(std::memory_order_acquire))
+	{
+		if (detail::gTarget == executeAddr)
+			return true;
+		if (detail::gTarget)
+		{
+			MH_DisableHook(detail::gTarget);
+			MH_RemoveHook(detail::gTarget);
+		}
+		detail::gTarget = nullptr;
+		detail::gOrigExecute = nullptr;
+		detail::gInstalled.store(false, std::memory_order_release);
+	}
 
 	const MH_STATUS initStatus = MH_Initialize();
 	if (initStatus != MH_OK && initStatus != MH_ERROR_ALREADY_INITIALIZED)

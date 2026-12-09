@@ -133,6 +133,8 @@
     <ClInclude Include="src\MfgPort\AdapterIdentity.h" />
     <ClInclude Include="src\MfgPort\ExecuteGuard.h" />
     <ClInclude Include="src\MfgPort\FallbackFlowScalePolicy.h" />
+    <ClInclude Include="src\pacing\CadenceClock.h" />
+    <ClInclude Include="src\pacing\PacingPolicy.h" />
     <ClInclude Include="src\MfgPort\XeFGFlowUp.h" />
     <ClInclude Include="src\MfgPort\MfgPortLog.h" />
     <ClInclude Include="src\MfgPort\ModelPort.h" />
