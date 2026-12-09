@@ -3962,6 +3962,47 @@ int main()
 		CHECK(FindHostPresentWaitLayout(0x12345678u, 0x015ED000u) == nullptr);
 		CHECK(FindHostPresentWaitLayout(0x69CB0F4Du, 0x01000000u) == nullptr);
 
+		// 1.3.4.95 lookup; size and timestamp of the two builds never mix
+		const auto* lay95 = FindHostPresentWaitLayout(0x6A95ED0Fu, 0x015D7000u);
+		CHECK(lay95 != nullptr && lay95 != lay78);
+		CHECK(FindHostPresentWaitLayout(0x6A95ED0Fu, 0x015ED000u) == nullptr);
+		CHECK(FindHostPresentWaitLayout(0x69CB0F4Du, 0x015D7000u) == nullptr);
+
+		// Every pinned thunk is E9 rel32 + 11 x CC and lands on its native function
+		for (const auto* lay : { lay78, lay95 })
+		{
+			if (!lay)
+				continue;
+			const std::array<std::pair<uint32_t, const std::array<uint8_t, 16>*>, 3> thunks = { {
+				{ lay->presentThunkRva, &lay->presentThunkExpected },
+				{ lay->schedThunkRva, &lay->schedThunkExpected },
+				{ lay->timestampThunkRva, &lay->timestampThunkExpected },
+			} };
+			const std::array<uint32_t, 3> natives = { lay->nativePresentRva, lay->schedFnRva, lay->timestampFnRva };
+			for (size_t i = 0; i < thunks.size(); ++i)
+			{
+				const auto& bytes = *thunks[i].second;
+				int32_t rel = 0;
+				std::memcpy(&rel, bytes.data() + 1, sizeof(rel));
+				CHECK(bytes[0] == 0xE9u);
+				CHECK(static_cast<uint32_t>(static_cast<int64_t>(thunks[i].first) + 5 + rel) == natives[i]);
+				bool pad = true;
+				for (size_t b = 5; b < 16; ++b)
+					pad = pad && bytes[b] == 0xCCu;
+				CHECK(pad);
+			}
+			CHECK(lay->pacedCallerRva > lay->nativePresentRva && lay->lastFrameCallerRva > lay->pacedCallerRva);
+		}
+		if (lay95)
+		{
+			CHECK(lay95->presentThunkRva == 0x2600u && lay95->nativePresentRva == 0x21CA50u);
+			CHECK(lay95->pacedCallerRva == 0x21D616u && lay95->lastFrameCallerRva == 0x21D798u);
+			CHECK(lay95->ringSnapshotFnRva == 0x222040u);
+			CHECK(lay95->limiterEnabledOffset == 0x340u && lay95->schedEnableOffset == 0x341u);
+			CHECK(lay95->ringOffset == 0x168u && lay95->ringMeasuredOffset == 0x1B8u);
+			CHECK(lay95->burstLimiterField == 0x28u && lay95->burstGateOffset == 0xC0u);
+		}
+
 		// BuildAbsoluteJump16 encoding: FF 25 00 00 00 00 <addr64> CC CC
 		{
 			const uintptr_t target = static_cast<uintptr_t>(0x00007FF612345678ULL);

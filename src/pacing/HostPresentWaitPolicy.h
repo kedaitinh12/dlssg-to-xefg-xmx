@@ -82,11 +82,52 @@ inline constexpr HostPresentWaitLayout kLayoutFg13178 = {
 	} },
 };
 
+// Pinned libxess_fg.dll 1.3.4.95 thunk and native function table. Verified by disassembly: each thunk is the only
+// 16-byte jmp to its native function in .text, the four native prologues are byte-identical to 1.3.1.78, and every
+// context / burst offset is unchanged (0x340/0x341 limiter and scheduler flags read by the helper at 0x21C060,
+// ring at +0x168 with its measured float at +0x1B8 read by 0x222010, burst = arg5 - 0x38, count at +8, limiter
+// field at +0x28, gate at +0xC0). The paced and last-frame callers return to 0x21D616 / 0x21D798.
+inline constexpr HostPresentWaitLayout kLayoutFg13495 = {
+	0x6A95ED0Fu, // TimeDateStamp
+	0x015D7000u, // SizeOfImage
+
+	0x2600u,     // presentThunkRva
+	0x21CA50u,   // nativePresentRva
+	0x21D616u,   // pacedCallerRva
+	0x21D798u,   // lastFrameCallerRva
+
+	0x3160u,     // schedThunkRva
+	0x21C150u,   // schedFnRva
+	0x222040u,   // ringSnapshotFnRva
+
+	0x34B0u,     // timestampThunkRva
+	0x221E80u,   // timestampFnRva
+
+	0x340u,      // limiterEnabledOffset
+	0x341u,      // schedEnableOffset
+	0x28u,       // burstLimiterField
+	0xC0u,       // burstGateOffset
+	0x168u,      // ringOffset
+	0x1B8u,      // ringMeasuredOffset
+
+	// Present thunk (0x2600): jmp +0x21A44B; int3 x11
+	{ 0xE9, 0x4B, 0xA4, 0x21, 0x00, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC },
+	// Sched thunk (0x3160): jmp +0x218FEB; int3 x11
+	{ 0xE9, 0xEB, 0x8F, 0x21, 0x00, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC },
+	// Timestamp thunk (0x34B0): jmp +0x21E9CB; int3 x11
+	{ 0xE9, 0xCB, 0xE9, 0x21, 0x00, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC },
+
+	// Expected first 16 bytes of: NativePresent, SchedFn, TimestampFn, RingSnapshotFn (same as 1.3.1.78)
+	kLayoutFg13178.nativePrologues,
+};
+
 inline constexpr const HostPresentWaitLayout* FindHostPresentWaitLayout(
 	uint32_t timeDateStamp, uint32_t sizeOfImage) noexcept
 {
 	if (timeDateStamp == kLayoutFg13178.timeDateStamp && sizeOfImage == kLayoutFg13178.sizeOfImage)
 		return &kLayoutFg13178;
+	if (timeDateStamp == kLayoutFg13495.timeDateStamp && sizeOfImage == kLayoutFg13495.sizeOfImage)
+		return &kLayoutFg13495;
 	return nullptr;
 }
 
