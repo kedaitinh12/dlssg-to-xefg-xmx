@@ -589,6 +589,71 @@ inline void Copy(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* destination
 		cmdList->ResourceBarrier(afterCount, after);
 }
 
+inline void CopySubrect(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* destination, D3D12_RESOURCE_STATES destinationState,
+	ID3D12Resource* source, D3D12_RESOURCE_STATES sourceState,
+	UINT baseX, UINT baseY, UINT width, UINT height)
+{
+	if (!cmdList || !destination || !source || destination == source || width == 0u || height == 0u)
+		return;
+
+	D3D12_RESOURCE_BARRIER before[2]{};
+	UINT beforeCount = 0;
+	if (destinationState != D3D12_RESOURCE_STATE_COPY_DEST)
+	{
+		before[beforeCount].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		before[beforeCount].Transition.pResource = destination;
+		before[beforeCount].Transition.StateBefore = destinationState;
+		before[beforeCount].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+		before[beforeCount].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+		++beforeCount;
+	}
+	if (sourceState != D3D12_RESOURCE_STATE_COPY_SOURCE)
+	{
+		before[beforeCount].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		before[beforeCount].Transition.pResource = source;
+		before[beforeCount].Transition.StateBefore = sourceState;
+		before[beforeCount].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+		before[beforeCount].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+		++beforeCount;
+	}
+	if (beforeCount)
+		cmdList->ResourceBarrier(beforeCount, before);
+
+	D3D12_TEXTURE_COPY_LOCATION dstLoc{};
+	dstLoc.pResource = destination;
+	dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+	dstLoc.SubresourceIndex = 0;
+	D3D12_TEXTURE_COPY_LOCATION srcLoc{};
+	srcLoc.pResource = source;
+	srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+	srcLoc.SubresourceIndex = 0;
+	const D3D12_BOX box{ baseX, baseY, 0u, baseX + width, baseY + height, 1u };
+	cmdList->CopyTextureRegion(&dstLoc, baseX, baseY, 0u, &srcLoc, &box);
+
+	D3D12_RESOURCE_BARRIER after[2]{};
+	UINT afterCount = 0;
+	if (destinationState != D3D12_RESOURCE_STATE_COPY_DEST)
+	{
+		after[afterCount].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		after[afterCount].Transition.pResource = destination;
+		after[afterCount].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+		after[afterCount].Transition.StateAfter = destinationState;
+		after[afterCount].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+		++afterCount;
+	}
+	if (sourceState != D3D12_RESOURCE_STATE_COPY_SOURCE)
+	{
+		after[afterCount].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		after[afterCount].Transition.pResource = source;
+		after[afterCount].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+		after[afterCount].Transition.StateAfter = sourceState;
+		after[afterCount].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+		++afterCount;
+	}
+	if (afterCount)
+		cmdList->ResourceBarrier(afterCount, after);
+}
+
 // Typed formats for views on typeless or depth resources. 8-bit sRGB maps to UNORM, typed UAVs can't be sRGB
 inline DXGI_FORMAT TypedFormat(DXGI_FORMAT format)
 {

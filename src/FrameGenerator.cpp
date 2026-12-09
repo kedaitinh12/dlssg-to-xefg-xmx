@@ -2049,19 +2049,24 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		params.GetOr<uint32_t>("DLSSG.MvecJittered", 0) != 0);
 	auto hudlessFormat = hudless ? TypedFormat(hudless->GetDesc().Format) : DXGI_FORMAT_UNKNOWN;
 
-	// Guard against aliased or mismatched HUD-less textures (size, format, MSAA, or subrect) which break XeFG UI extraction.
+	// Guard against aliased or mismatched HUD-less textures (format class, size, MSAA, or subrect).
 	bool hudlessFormatMismatch = false;
 	if (hudless)
 	{
 		const auto hlDesc = hudless->GetDesc();
 		const auto bbSubrect = Subrect(params, kBackbufferSubrect, backbuffer);
 		const auto hlSubrect = Subrect(params, kHudlessSubrect, hudless);
-		const bool subrectMismatch =
-			hlSubrect.base.x != bbSubrect.base.x || hlSubrect.base.y != bbSubrect.base.y ||
-			hlSubrect.size.x != bbSubrect.size.x || hlSubrect.size.y != bbSubrect.size.y;
-		const bool geometryBad =
-			hlDesc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || hlDesc.SampleDesc.Count > 1 ||
-			hlDesc.Width != bbDesc.Width || hlDesc.Height != bbDesc.Height || subrectMismatch;
+		const bool baseMismatch = (hlSubrect.base.x != bbSubrect.base.x || hlSubrect.base.y != bbSubrect.base.y);
+		const bool structuralBad =
+			hlDesc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || hlDesc.SampleDesc.Count > 1 || baseMismatch;
+		const auto hlClass = VulkanPolicy::ClassifyDxgiColorFormat(static_cast<uint32_t>(hudlessFormat), IsHdrFormat(hudlessFormat));
+		const auto bbClass = VulkanPolicy::ClassifyDxgiColorFormat(static_cast<uint32_t>(backbufferFormat), IsHdrFormat(backbufferFormat));
+		const auto mismatch = VulkanPolicy::CheckHudlessCompatibility(
+			hlClass, static_cast<uint32_t>(hudlessFormat), hlSubrect.size.x, hlSubrect.size.y,
+			bbClass, static_cast<uint32_t>(backbufferFormat), bbSubrect.size.x, bbSubrect.size.y);
+		const bool sizeOrGeometryBad = structuralBad ||
+			mismatch == VulkanPolicy::HudlessMismatchReason::Size ||
+			mismatch == VulkanPolicy::HudlessMismatchReason::FormatClassAndSize;
 
 		if (hudless == backbuffer)
 		{
@@ -2071,19 +2076,23 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			hudless = nullptr;
 			hudlessFormat = DXGI_FORMAT_UNKNOWN;
 		}
-		else if (geometryBad)
+		else if (sizeOrGeometryBad)
 		{
-			static bool warnedHudlessMismatch = false;
-			if (!std::exchange(warnedHudlessMismatch, true))
-				Log::Warn("Ignoring HUD-less input due to geometry/subrect mismatch with back buffer (HUD-less {}x{} {} rect [{},{}+{}x{}], back buffer {}x{} {} rect [{},{}+{}x{}]); falling back to UI Auto",
-					static_cast<uint64_t>(hlDesc.Width), hlDesc.Height, FormatName(hudlessFormat),
-					hlSubrect.base.x, hlSubrect.base.y, hlSubrect.size.x, hlSubrect.size.y,
-					static_cast<uint64_t>(bbDesc.Width), bbDesc.Height, FormatName(backbufferFormat),
-					bbSubrect.base.x, bbSubrect.base.y, bbSubrect.size.x, bbSubrect.size.y);
+			if (context && !context->hudlessMismatchLogged)
+			{
+				context->hudlessMismatchLogged = true;
+				const char* reasonStr = (mismatch != VulkanPolicy::HudlessMismatchReason::None)
+					? VulkanPolicy::HudlessMismatchReasonName(mismatch)
+					: "geometry";
+				Log::Warn("hudless_mismatch \"reason\":\"{}\",\"hudless\":\"{}x{} ({})\",\"backbuffer\":\"{}x{} ({})\"",
+					reasonStr,
+					hlSubrect.size.x, hlSubrect.size.y, FormatName(hudlessFormat),
+					bbSubrect.size.x, bbSubrect.size.y, FormatName(backbufferFormat));
+			}
 			hudless = nullptr;
 			hudlessFormat = DXGI_FORMAT_UNKNOWN;
 		}
-		else if (hudlessFormat != backbufferFormat)
+		else if (mismatch == VulkanPolicy::HudlessMismatchReason::FormatClass)
 		{
 			if (HudTierPass::IsToneMapMatchSupported(backbufferFormat))
 			{
@@ -2091,10 +2100,13 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			}
 			else
 			{
-				static bool warnedHudlessFmtMismatch = false;
-				if (!std::exchange(warnedHudlessFmtMismatch, true))
-					Log::Warn("Ignoring HUD-less input due to format mismatch with back buffer (HUD-less {}, back buffer {}); falling back to UI Auto",
-						FormatName(hudlessFormat), FormatName(backbufferFormat));
+				if (context && !context->hudlessMismatchLogged)
+				{
+					context->hudlessMismatchLogged = true;
+					Log::Warn("hudless_mismatch \"reason\":\"format_class\",\"hudless\":\"{}x{} ({})\",\"backbuffer\":\"{}x{} ({})\"",
+						hlSubrect.size.x, hlSubrect.size.y, FormatName(hudlessFormat),
+						bbSubrect.size.x, bbSubrect.size.y, FormatName(backbufferFormat));
+				}
 				hudless = nullptr;
 				hudlessFormat = DXGI_FORMAT_UNKNOWN;
 			}
@@ -2631,8 +2643,24 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			data.hudlessColor = Subrect(params, kHudlessSubrect, hudless);
 	}
 
-	// The outputs are full size, XeFG writes its region at the back buffer's offset to keep letterboxing aligned
-	std::ranges::fill(context->outputBases, data.backBuffer.base);
+	{
+		uint32_t outBaseX = 0, outBaseY = 0, outW = 0, outH = 0;
+		const bool hasOutBaseX = (params.Get("DLSSG.OutputInterpolatedSubrectBaseX", &outBaseX) == NGX_SUCCESS);
+		const bool hasOutBaseY = (params.Get("DLSSG.OutputInterpolatedSubrectBaseY", &outBaseY) == NGX_SUCCESS);
+		const bool hasOutW = (params.Get("DLSSG.OutputInterpolatedSubrectWidth", &outW) == NGX_SUCCESS);
+		const bool hasOutH = (params.Get("DLSSG.OutputInterpolatedSubrectHeight", &outH) == NGX_SUCCESS);
+		const VulkanPolicy::Subrect2D bbSub{
+			data.backBuffer.base.x, data.backBuffer.base.y,
+			data.backBuffer.size.x, data.backBuffer.size.y
+		};
+		frame.outputInterpolatedSubrect = VulkanPolicy::ResolveOutputInterpolatedSubrect(
+			outBaseX, outBaseY, outW, outH, hasOutBaseX, hasOutBaseY, hasOutW, hasOutH,
+			bbSub, settings.width, settings.height);
+		context->outputInterpolatedSubrect = frame.outputInterpolatedSubrect;
+		context->hasOutputInterpolatedSubrect = true;
+	}
+	// XeFG writes its interpolated region at the resolved OutputInterpolatedSubrect offset
+	std::ranges::fill(context->outputBases, xefgd_2d_t{ frame.outputInterpolatedSubrect.baseX, frame.outputInterpolatedSubrect.baseY });
 
 	GetViewMatrix(params, data.viewMatrix);
 	GetProjectionMatrix(params, depthInverted, allowDepthInference, (float)settings.width / (float)settings.height,
@@ -2673,7 +2701,8 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		if (!same2d(data.backBuffer.base, previous.data.backBuffer.base) ||
 			!same2d(data.backBuffer.size, previous.data.backBuffer.size) ||
 			!same2d(data.depth.size, previous.data.depth.size) ||
-			!same2d(data.motionVectors.size, previous.data.motionVectors.size))
+			!same2d(data.motionVectors.size, previous.data.motionVectors.size) ||
+			frame.outputInterpolatedSubrect != previous.outputInterpolatedSubrect)
 		{
 			reset = true;
 		}
@@ -4202,7 +4231,39 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 			}
 
 			if (!context->directOutput && context->outputs[frameIndex - 1])
-				Copy(cmdList, output, OutputState, context->outputs[frameIndex - 1].Get(), OutputState);
+			{
+				const auto outDesc = output->GetDesc();
+				const uint32_t outW = static_cast<uint32_t>(outDesc.Width);
+				const uint32_t outH = outDesc.Height;
+				if (context->hasOutputInterpolatedSubrect &&
+					VulkanPolicy::IsStrictSubrect(context->outputInterpolatedSubrect, outW, outH))
+				{
+					if (backbuffer && output != backbuffer)
+					{
+						const auto bbDesc = backbuffer->GetDesc();
+						if (bbDesc.Width == outDesc.Width && bbDesc.Height == outDesc.Height &&
+							TypedFormat(bbDesc.Format) == TypedFormat(outDesc.Format))
+						{
+							Copy(cmdList, output, OutputState, backbuffer, BackbufferState);
+						}
+						else
+						{
+							static bool warnedBorderCopySkip = false;
+							if (!std::exchange(warnedBorderCopySkip, true))
+								Log::Warn("DX12: skipping border CopyResource from backbuffer ({}x{}, {}) to mismatched output ({}x{}, {})",
+									static_cast<uint64_t>(bbDesc.Width), bbDesc.Height, FormatName(TypedFormat(bbDesc.Format)),
+									static_cast<uint64_t>(outDesc.Width), outDesc.Height, FormatName(TypedFormat(outDesc.Format)));
+						}
+					}
+					CopySubrect(cmdList, output, OutputState, context->outputs[frameIndex - 1].Get(), OutputState,
+						context->outputInterpolatedSubrect.baseX, context->outputInterpolatedSubrect.baseY,
+						context->outputInterpolatedSubrect.width, context->outputInterpolatedSubrect.height);
+				}
+				else
+				{
+					Copy(cmdList, output, OutputState, context->outputs[frameIndex - 1].Get(), OutputState);
+				}
+			}
 		}
 		else
 		{

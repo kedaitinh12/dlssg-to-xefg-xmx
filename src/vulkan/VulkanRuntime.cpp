@@ -217,6 +217,7 @@ namespace
 		xefgd_2d_t depthBase{}, depthSize{};
 		xefgd_2d_t motionBase{}, motionSize{};
 		xefgd_2d_t hudlessBase{}, hudlessSize{};
+		xefgd_2d_t outputBase{}, outputSize{};
 		float jitterX = 0, jitterY = 0, motionScaleX = 0, motionScaleY = 0;
 	};
 
@@ -339,8 +340,10 @@ namespace
 		bool hasPrevUiState = false;
 		bool prevUiState = false;
 		uint32_t uiTransitionCooldown = 0;
-		std::array<uint32_t, 12> prevSubrects{};
+		std::array<uint32_t, 16> prevSubrects{};
 		bool hasPrevSubrects = false;
+		VulkanPolicy::Subrect2D outputInterpolatedSubrect{};
+		bool hasOutputInterpolatedSubrect = false;
 		std::chrono::steady_clock::time_point lastRealFrameTime{};
 		bool hasLastRealFrameTime = false;
 		bool hudlessMismatchLogged = false;
@@ -494,7 +497,7 @@ namespace
 
 	void CopyImage(const Device& d, VkCommandBuffer command, VkImage source, VkImageLayout sourceLayout, VkImage target,
 		VkImageLayout targetLayout, uint32_t width, uint32_t height, const NgxResource* sourceResource = nullptr,
-		const NgxResource* targetResource = nullptr)
+		const NgxResource* targetResource = nullptr, uint32_t baseX = 0u, uint32_t baseY = 0u)
 	{
 		VkImageCopy region{};
 		region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
@@ -509,6 +512,8 @@ namespace
 			region.dstSubresource.mipLevel = targetResource->range.baseMipLevel;
 			region.dstSubresource.baseArrayLayer = targetResource->range.baseArrayLayer;
 		}
+		region.srcOffset = { static_cast<int32_t>(baseX), static_cast<int32_t>(baseY), 0 };
+		region.dstOffset = { static_cast<int32_t>(baseX), static_cast<int32_t>(baseY), 0 };
 		region.extent = { width, height, 1 };
 
 		d.vkCmdCopyImage(command, source, sourceLayout, target, targetLayout, 1, &region);
@@ -1400,6 +1405,7 @@ namespace
 		f.createFailed = false;
 		f.consecutiveFailures = 0;
 		f.stallCooldownBatches = 0;
+		f.hudlessMismatchLogged = false;
 		f.uiMode = wantedUiMode;
 		f.width = bb.width;
 		f.height = bb.height;
@@ -2416,24 +2422,46 @@ namespace
 			const uint32_t hlSubY = parameters.GetOr<uint32_t>("DLSSG.HUDLessSubrectBaseY", 0u);
 			const uint32_t hlSubW = parameters.GetOr<uint32_t>("DLSSG.HUDLessSubrectWidth", in.hudless->width);
 			const uint32_t hlSubH = parameters.GetOr<uint32_t>("DLSSG.HUDLessSubrectHeight", in.hudless->height);
-			const bool subrectMismatch = (hlSubX != bbSubX || hlSubY != bbSubY || hlSubW != bbSubW || hlSubH != bbSubH);
-			if (sameAsBackbuffer || subrectMismatch || !usableUi(in.hudless, false))
+			const bool baseMismatch = (hlSubX != bbSubX || hlSubY != bbSubY);
+			const bool aspectBad = (in.hudless->range.aspectMask != VK_IMAGE_ASPECT_COLOR_BIT);
+			const bool hdr10Active = (parameters.GetOr<uint32_t>("DLSSG.ColorSpace", 0u) == 1u);
+			const auto hlClass = VulkanPolicy::ClassifyVkColorFormat(static_cast<uint32_t>(in.hudless->format), hdr10Active);
+			const auto bbClass = VulkanPolicy::ClassifyVkColorFormat(static_cast<uint32_t>(in.backbuffer->format), hdr10Active);
+			const auto mismatch = VulkanPolicy::CheckHudlessCompatibility(
+				hlClass, static_cast<uint32_t>(in.hudless->format), hlSubW, hlSubH,
+				bbClass, static_cast<uint32_t>(in.backbuffer->format), bbSubW, bbSubH);
+			const bool sizeOrGeometryBad = sameAsBackbuffer || aspectBad || baseMismatch ||
+				mismatch == VulkanPolicy::HudlessMismatchReason::Size ||
+				mismatch == VulkanPolicy::HudlessMismatchReason::FormatClassAndSize;
+			if (sizeOrGeometryBad)
 			{
 				if (!f.hudlessMismatchLogged)
 				{
 					f.hudlessMismatchLogged = true;
-					Log::Warn("Vulkan: HUD-less input ({}x{}, VkFormat {}, subrect {},{} {}x{}) rejected against backbuffer "
-						"({}x{}, VkFormat {}, subrect {},{} {}x{}); falling back to UI Auto",
-						in.hudless->width, in.hudless->height, static_cast<int>(in.hudless->format),
-						hlSubX, hlSubY, hlSubW, hlSubH,
-						in.backbuffer->width, in.backbuffer->height, static_cast<int>(in.backbuffer->format),
-						bbSubX, bbSubY, bbSubW, bbSubH);
+					const char* reasonStr = (mismatch != VulkanPolicy::HudlessMismatchReason::None)
+						? VulkanPolicy::HudlessMismatchReasonName(mismatch)
+						: "geometry";
+					Log::Warn("hudless_mismatch \"reason\":\"{}\",\"hudless\":\"{}x{} (VkFormat {})\",\"backbuffer\":\"{}x{} (VkFormat {})\"",
+						reasonStr,
+						hlSubW, hlSubH, static_cast<int>(in.hudless->format),
+						bbSubW, bbSubH, static_cast<int>(in.backbuffer->format));
 				}
 				in.hudless = nullptr;
 			}
-			else if (!usableUi(in.hudless, true))
+			else if (!usableUi(in.hudless, false))
 			{
-				// Same geometry/subrect, different color format (e.g. RGBA16F HUDLess + R10G10B10A2 HDR10 Backbuffer):
+				if (!f.hudlessMismatchLogged)
+				{
+					f.hudlessMismatchLogged = true;
+					Log::Warn("hudless_mismatch \"reason\":\"unusable\",\"hudless\":\"{}x{} (VkFormat {})\",\"backbuffer\":\"{}x{} (VkFormat {})\"",
+						in.hudless->width, in.hudless->height, static_cast<int>(in.hudless->format),
+						in.backbuffer->width, in.backbuffer->height, static_cast<int>(in.backbuffer->format));
+				}
+				in.hudless = nullptr;
+			}
+			else if (mismatch == VulkanPolicy::HudlessMismatchReason::FormatClass)
+			{
+				// Same geometry/subrect, different color class (e.g. RGBA16F HUDLess + R10G10B10A2 HDR10 Backbuffer):
 				// keep raw pointer for Tier 3 Hybrid Tone-Map Matcher if supported, otherwise reject cleanly.
 				if (d.hudToneMatchReady && IsVkToneMapSupported(bbFormat) && in.hudless->imageView && in.backbuffer->imageView)
 				{
@@ -2446,8 +2474,9 @@ namespace
 					if (!f.hudlessMismatchLogged)
 					{
 						f.hudlessMismatchLogged = true;
-						Log::Warn("Vulkan: HUD-less format mismatch (VkFormat {} vs backbuffer VkFormat {}); falling back to UI Auto",
-							static_cast<int>(in.hudless->format), static_cast<int>(in.backbuffer->format));
+						Log::Warn("hudless_mismatch \"reason\":\"format_class\",\"hudless\":\"{}x{} (VkFormat {})\",\"backbuffer\":\"{}x{} (VkFormat {})\"",
+							hlSubW, hlSubH, static_cast<int>(in.hudless->format),
+							bbSubW, bbSubH, static_cast<int>(in.backbuffer->format));
 					}
 					in.hudless = nullptr;
 				}
@@ -2561,11 +2590,27 @@ namespace
 
 		// DRS / Subrect Change Detector (dlssg-0.4.2 M3): force history reset if any active subrect changes
 		// between consecutive batches even when the game omits DLSSG.Reset.
-		const std::array<uint32_t, 12> curSubrects = {
+		const VulkanPolicy::Subrect2D bbSubForOut{
 			parameters.GetOr<uint32_t>("DLSSG.BackbufferSubrectBaseX", 0u),
 			parameters.GetOr<uint32_t>("DLSSG.BackbufferSubrectBaseY", 0u),
 			parameters.GetOr<uint32_t>("DLSSG.BackbufferSubrectWidth", in.backbuffer->width),
 			parameters.GetOr<uint32_t>("DLSSG.BackbufferSubrectHeight", in.backbuffer->height),
+		};
+		uint32_t outSubBaseX = 0u, outSubBaseY = 0u, outSubW = 0u, outSubH = 0u;
+		const bool hasOutSubBaseX = (parameters.Get("DLSSG.OutputInterpolatedSubrectBaseX", &outSubBaseX) == NGX_SUCCESS);
+		const bool hasOutSubBaseY = (parameters.Get("DLSSG.OutputInterpolatedSubrectBaseY", &outSubBaseY) == NGX_SUCCESS);
+		const bool hasOutSubW = (parameters.Get("DLSSG.OutputInterpolatedSubrectWidth", &outSubW) == NGX_SUCCESS);
+		const bool hasOutSubH = (parameters.Get("DLSSG.OutputInterpolatedSubrectHeight", &outSubH) == NGX_SUCCESS);
+		const auto resolvedOutSub = VulkanPolicy::ResolveOutputInterpolatedSubrect(
+			outSubBaseX, outSubBaseY, outSubW, outSubH, hasOutSubBaseX, hasOutSubBaseY, hasOutSubW, hasOutSubH,
+			bbSubForOut, in.backbuffer->width, in.backbuffer->height);
+		f.outputInterpolatedSubrect = resolvedOutSub;
+		f.hasOutputInterpolatedSubrect = true;
+		const std::array<uint32_t, 16> curSubrects = {
+			bbSubForOut.baseX,
+			bbSubForOut.baseY,
+			bbSubForOut.width,
+			bbSubForOut.height,
 			parameters.GetOr<uint32_t>("DLSSG.DepthSubrectBaseX", 0u),
 			parameters.GetOr<uint32_t>("DLSSG.DepthSubrectBaseY", 0u),
 			parameters.GetOr<uint32_t>("DLSSG.DepthSubrectWidth", in.depth->width),
@@ -2574,6 +2619,10 @@ namespace
 			parameters.GetOr<uint32_t>("DLSSG.MVecsSubrectBaseY", 0u),
 			parameters.GetOr<uint32_t>("DLSSG.MVecsSubrectWidth", in.motion->width),
 			parameters.GetOr<uint32_t>("DLSSG.MVecsSubrectHeight", in.motion->height),
+			resolvedOutSub.baseX,
+			resolvedOutSub.baseY,
+			resolvedOutSub.width,
+			resolvedOutSub.height,
 		};
 		if (f.hasPrevSubrects && curSubrects != f.prevSubrects)
 			reset = true;
@@ -2822,6 +2871,8 @@ namespace
 		BuildViewMatrix(parameters, slot.view);
 		ReadClampedSubrect(parameters, "DLSSG.BackbufferSubrectBaseX", "DLSSG.BackbufferSubrectBaseY",
 			"DLSSG.BackbufferSubrectWidth", "DLSSG.BackbufferSubrectHeight", f.width, f.height, slot.bbBase, slot.bbSize);
+		slot.outputBase = { f.outputInterpolatedSubrect.baseX, f.outputInterpolatedSubrect.baseY };
+		slot.outputSize = { f.outputInterpolatedSubrect.width, f.outputInterpolatedSubrect.height };
 		ReadClampedSubrect(parameters, "DLSSG.DepthSubrectBaseX", "DLSSG.DepthSubrectBaseY",
 			"DLSSG.DepthSubrectWidth", "DLSSG.DepthSubrectHeight", f.depthWidth, f.depthHeight, slot.depthBase, slot.depthSize);
 		// Motion vectors are resampled into f.depthWidth x f.depthHeight; scale motion subrect proportionally if present.
@@ -2880,7 +2931,7 @@ namespace
 		for (uint32_t i = 0; i < count; ++i)
 		{
 			f.execOutputs[i] = f.outputs[i].Get();
-			f.execBases[i] = slot.bbBase;
+			f.execBases[i] = slot.outputBase;
 		}
 
 		f.exec.ppOutputs = f.execOutputs.data();
@@ -3337,8 +3388,25 @@ namespace
 
 			if (copied)
 			{
-				CopyImage(d, command, xvk::ImageOf(f.outputs[index - 1].Get()), VK_IMAGE_LAYOUT_GENERAL, output->image,
-					GameLayout, std::min(output->width, f.width), std::min(output->height, f.height), nullptr, output);
+				if (f.hasOutputInterpolatedSubrect &&
+					VulkanPolicy::IsStrictSubrect(f.outputInterpolatedSubrect, output->width, output->height))
+				{
+					if (backbuffer && !SameSubresource(*output, *backbuffer))
+					{
+						CopyImage(d, command, backbuffer->image, GameLayout, output->image, GameLayout,
+							std::min(backbuffer->width, output->width), std::min(backbuffer->height, output->height), backbuffer, output);
+						StageBarrier(d, command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+							VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+					}
+					CopyImage(d, command, xvk::ImageOf(f.outputs[index - 1].Get()), VK_IMAGE_LAYOUT_GENERAL, output->image,
+						GameLayout, f.outputInterpolatedSubrect.width, f.outputInterpolatedSubrect.height,
+						nullptr, output, f.outputInterpolatedSubrect.baseX, f.outputInterpolatedSubrect.baseY);
+				}
+				else
+				{
+					CopyImage(d, command, xvk::ImageOf(f.outputs[index - 1].Get()), VK_IMAGE_LAYOUT_GENERAL, output->image,
+						GameLayout, std::min(output->width, f.width), std::min(output->height, f.height), nullptr, output);
+				}
 			}
 			else if (copyFallback)
 			{

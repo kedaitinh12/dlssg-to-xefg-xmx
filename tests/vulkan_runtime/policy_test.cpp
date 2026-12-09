@@ -3450,6 +3450,71 @@ int main()
 		CHECK(!VulkanPolicy::ShouldOverrideRootSignature(false, false, false, 0u));
 	}
 
+	// v17r58u: ColorFormatClass, CheckHudlessCompatibility, ResolveOutputInterpolatedSubrect, IsStrictSubrect
+	{
+		using C = VulkanPolicy::ColorFormatClass;
+		using R = VulkanPolicy::HudlessMismatchReason;
+
+		// DXGI: R8G8B8A8 and B8G8R8A8 (including SRGB/TYPELESS/X8) share Sdr8 class
+		CHECK(VulkanPolicy::ClassifyDxgiColorFormat(28u) == C::Sdr8);  // R8G8B8A8_UNORM
+		CHECK(VulkanPolicy::ClassifyDxgiColorFormat(29u) == C::Sdr8);  // R8G8B8A8_UNORM_SRGB
+		CHECK(VulkanPolicy::ClassifyDxgiColorFormat(87u) == C::Sdr8);  // B8G8R8A8_UNORM
+		CHECK(VulkanPolicy::ClassifyDxgiColorFormat(91u) == C::Sdr8);  // B8G8R8A8_UNORM_SRGB
+		CHECK(VulkanPolicy::ClassifyDxgiColorFormat(88u) == C::Sdr8);  // B8G8R8X8_UNORM
+		CHECK(VulkanPolicy::ClassifyDxgiColorFormat(24u, false) == C::Sdr10);
+		CHECK(VulkanPolicy::ClassifyDxgiColorFormat(24u, true) == C::Hdr10);
+		CHECK(VulkanPolicy::ClassifyDxgiColorFormat(10u) == C::Fp16);
+		CHECK(VulkanPolicy::ClassifyDxgiColorFormat(0u) == C::Unknown);
+
+		// Vulkan: R8G8B8A8 and B8G8R8A8 share Sdr8 class
+		CHECK(VulkanPolicy::ClassifyVkColorFormat(37u) == C::Sdr8);    // VK_FORMAT_R8G8B8A8_UNORM
+		CHECK(VulkanPolicy::ClassifyVkColorFormat(43u) == C::Sdr8);    // VK_FORMAT_R8G8B8A8_SRGB
+		CHECK(VulkanPolicy::ClassifyVkColorFormat(44u) == C::Sdr8);    // VK_FORMAT_B8G8R8A8_UNORM
+		CHECK(VulkanPolicy::ClassifyVkColorFormat(50u) == C::Sdr8);    // VK_FORMAT_B8G8R8A8_SRGB
+		CHECK(VulkanPolicy::ClassifyVkColorFormat(51u) == C::Sdr8);    // VK_FORMAT_A8B8G8R8_UNORM_PACK32
+		CHECK(VulkanPolicy::ClassifyVkColorFormat(57u) == C::Sdr8);    // VK_FORMAT_A8B8G8R8_SRGB_PACK32
+		CHECK(VulkanPolicy::ClassifyVkColorFormat(58u, false) == C::Sdr10);
+		CHECK(VulkanPolicy::ClassifyVkColorFormat(64u, true) == C::Hdr10);
+		CHECK(VulkanPolicy::ClassifyVkColorFormat(97u) == C::Fp16);
+
+		// Compatibility matrix
+		CHECK(VulkanPolicy::CheckHudlessCompatibility(
+			VulkanPolicy::ClassifyDxgiColorFormat(28u), 28u, 2560u, 1440u,
+			VulkanPolicy::ClassifyDxgiColorFormat(87u), 87u, 2560u, 1440u) == R::None);
+		CHECK(VulkanPolicy::CheckHudlessCompatibility(
+			VulkanPolicy::ClassifyVkColorFormat(37u), 37u, 1920u, 1080u,
+			VulkanPolicy::ClassifyVkColorFormat(51u), 51u, 1920u, 1080u) == R::None);
+		// Identical Unknown raw formats (e.g. DXGI R11G11B10_FLOAT=26 or R16G16B16A16_UNORM=11) stay compatible
+		CHECK(VulkanPolicy::CheckHudlessCompatibility(C::Unknown, 26u, 2560u, 1440u, C::Unknown, 26u, 2560u, 1440u) == R::None);
+		CHECK(VulkanPolicy::CheckHudlessCompatibility(C::Unknown, 26u, 2560u, 1440u, C::Sdr8, 28u, 2560u, 1440u) == R::FormatClass);
+		CHECK(VulkanPolicy::CheckHudlessCompatibility(C::Fp16, 10u, 2560u, 1440u, C::Hdr10, 24u, 2560u, 1440u) == R::FormatClass);
+		CHECK(VulkanPolicy::CheckHudlessCompatibility(C::Sdr8, 28u, 1280u, 720u, C::Sdr8, 28u, 2560u, 1440u) == R::Size);
+		CHECK(VulkanPolicy::CheckHudlessCompatibility(C::Fp16, 10u, 1280u, 720u, C::Sdr8, 28u, 2560u, 1440u) == R::FormatClassAndSize);
+		CHECK(std::string_view(VulkanPolicy::HudlessMismatchReasonName(R::FormatClassAndSize)) == "format_class|size");
+
+		// OutputInterpolatedSubrect fallback & clamping
+		const VulkanPolicy::Subrect2D bb{ 16u, 32u, 1920u, 1080u };
+		const auto rFallback = VulkanPolicy::ResolveOutputInterpolatedSubrect(
+			0u, 0u, 0u, 0u, false, false, false, false, bb, 2560u, 1440u);
+		CHECK(rFallback == bb);
+		CHECK(VulkanPolicy::IsStrictSubrect(rFallback, 2560u, 1440u));
+
+		// Explicit OutputInterpolatedSubrect overrides BackbufferSubrect
+		const auto rExplicit = VulkanPolicy::ResolveOutputInterpolatedSubrect(
+			0u, 100u, 2560u, 1240u, true, true, true, true, bb, 2560u, 1440u);
+		CHECK((rExplicit == VulkanPolicy::Subrect2D{ 0u, 100u, 2560u, 1240u }));
+		CHECK(VulkanPolicy::IsStrictSubrect(rExplicit, 2560u, 1440u));
+
+		// Full-screen subrect is not strict
+		const VulkanPolicy::Subrect2D full{ 0u, 0u, 2560u, 1440u };
+		CHECK(!VulkanPolicy::IsStrictSubrect(full, 2560u, 1440u));
+
+		// Out-of-bounds base clamps cleanly to full output resource
+		const auto rOob = VulkanPolicy::ResolveOutputInterpolatedSubrect(
+			3000u, 0u, 100u, 100u, true, true, true, true, bb, 2560u, 1440u);
+		CHECK(rOob == full);
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

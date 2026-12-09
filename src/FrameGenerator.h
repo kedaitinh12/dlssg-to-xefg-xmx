@@ -66,6 +66,7 @@ private:
 		ComPtr<ID3D12Resource> mvecs;
 		ComPtr<ID3D12Resource> spareMotion; // provkey.1: alternating motion format cache
 		xefgd_frame_t data{};
+		VulkanPolicy::Subrect2D outputInterpolatedSubrect{};
 		bool valid = false;
 	};
 
@@ -83,6 +84,9 @@ private:
 		bool pairValid = false;
 		uint32_t batchGeneratedThrough = 0;
 		bool directOutput = false;
+		VulkanPolicy::Subrect2D outputInterpolatedSubrect{};
+		bool hasOutputInterpolatedSubrect = false;
+		bool hudlessMismatchLogged = false;
 		// Tracks whether cached frame/output copies were allocated with D3D12_HEAP_FLAG_SHARED for Vulkan WMMA
 		bool sharedTexturesMode = false;
 		// Set if D3D12 XeFG::Execute fallback wrote to shared textures during async Vulkan bridge init

@@ -3579,4 +3579,155 @@ namespace VulkanPolicy
 		v.showAmdFlipMeter     = !isVulkan && !isWineOrProton && isAmd;
 		return v;
 	}
+
+	// Color format class & HUDless compatibility policy (shared across DX12, Vulkan, and unit tests).
+	enum class ColorFormatClass : uint8_t
+	{
+		Unknown = 0,
+		Sdr8 = 1,   // R8G8B8A8 / B8G8R8A8 / B8G8R8X8
+		Sdr10 = 2,  // R10G10B10A2 (non-HDR10)
+		Fp16 = 3,   // R16G16B16A16_FLOAT
+		Hdr10 = 4,  // R10G10B10A2 with HDR10/PQ
+	};
+
+	inline const char* ColorFormatClassName(ColorFormatClass cls) noexcept
+	{
+		switch (cls)
+		{
+		case ColorFormatClass::Sdr8:  return "sdr_8bit";
+		case ColorFormatClass::Sdr10: return "sdr_10bit";
+		case ColorFormatClass::Fp16:  return "fp16";
+		case ColorFormatClass::Hdr10: return "hdr10";
+		default:                      return "unknown";
+		}
+	}
+
+	constexpr ColorFormatClass ClassifyDxgiColorFormat(uint32_t dxgiFormat, bool isHdr10 = false) noexcept
+	{
+		switch (dxgiFormat)
+		{
+		case 27u: // DXGI_FORMAT_R8G8B8A8_TYPELESS
+		case 28u: // DXGI_FORMAT_R8G8B8A8_UNORM
+		case 29u: // DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+		case 87u: // DXGI_FORMAT_B8G8R8A8_UNORM
+		case 88u: // DXGI_FORMAT_B8G8R8X8_UNORM
+		case 90u: // DXGI_FORMAT_B8G8R8A8_TYPELESS
+		case 91u: // DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
+		case 92u: // DXGI_FORMAT_B8G8R8X8_TYPELESS
+		case 93u: // DXGI_FORMAT_B8G8R8X8_UNORM_SRGB
+			return ColorFormatClass::Sdr8;
+		case 23u: // DXGI_FORMAT_R10G10B10A2_TYPELESS
+		case 24u: // DXGI_FORMAT_R10G10B10A2_UNORM
+			return isHdr10 ? ColorFormatClass::Hdr10 : ColorFormatClass::Sdr10;
+		case 10u: // DXGI_FORMAT_R16G16B16A16_FLOAT
+			return ColorFormatClass::Fp16;
+		default:
+			return ColorFormatClass::Unknown;
+		}
+	}
+
+	constexpr ColorFormatClass ClassifyVkColorFormat(uint32_t vkFormat, bool isHdr10 = false) noexcept
+	{
+		switch (vkFormat)
+		{
+		case 37u: // VK_FORMAT_R8G8B8A8_UNORM
+		case 43u: // VK_FORMAT_R8G8B8A8_SRGB
+		case 44u: // VK_FORMAT_B8G8R8A8_UNORM
+		case 50u: // VK_FORMAT_B8G8R8A8_SRGB
+		case 51u: // VK_FORMAT_A8B8G8R8_UNORM_PACK32
+		case 57u: // VK_FORMAT_A8B8G8R8_SRGB_PACK32
+			return ColorFormatClass::Sdr8;
+		case 58u: // VK_FORMAT_A2R10G10B10_UNORM_PACK32
+		case 64u: // VK_FORMAT_A2B10G10R10_UNORM_PACK32
+			return isHdr10 ? ColorFormatClass::Hdr10 : ColorFormatClass::Sdr10;
+		case 97u: // VK_FORMAT_R16G16B16A16_SFLOAT
+			return ColorFormatClass::Fp16;
+		default:
+			return ColorFormatClass::Unknown;
+		}
+	}
+
+	enum class HudlessMismatchReason : uint8_t
+	{
+		None = 0,
+		FormatClass = 1,
+		Size = 2,
+		FormatClassAndSize = 3,
+	};
+
+	inline const char* HudlessMismatchReasonName(HudlessMismatchReason reason) noexcept
+	{
+		switch (reason)
+		{
+		case HudlessMismatchReason::FormatClass:        return "format_class";
+		case HudlessMismatchReason::Size:               return "size";
+		case HudlessMismatchReason::FormatClassAndSize: return "format_class|size";
+		default:                                        return "none";
+		}
+	}
+
+	constexpr HudlessMismatchReason CheckHudlessCompatibility(
+		ColorFormatClass hudlessClass, uint32_t hudlessRawFormat, uint32_t hudlessWidth, uint32_t hudlessHeight,
+		ColorFormatClass backbufferClass, uint32_t backbufferRawFormat, uint32_t backbufferSubrectWidth, uint32_t backbufferSubrectHeight) noexcept
+	{
+		const bool exactSameFormat = (hudlessRawFormat != 0u && hudlessRawFormat == backbufferRawFormat);
+		const bool formatMismatch = !exactSameFormat &&
+			((hudlessClass == ColorFormatClass::Unknown) ||
+			 (backbufferClass == ColorFormatClass::Unknown) ||
+			 (hudlessClass != backbufferClass));
+		const bool sizeMismatch = (hudlessWidth == 0u || hudlessHeight == 0u ||
+			backbufferSubrectWidth == 0u || backbufferSubrectHeight == 0u ||
+			hudlessWidth != backbufferSubrectWidth || hudlessHeight != backbufferSubrectHeight);
+		if (formatMismatch && sizeMismatch)
+			return HudlessMismatchReason::FormatClassAndSize;
+		if (formatMismatch)
+			return HudlessMismatchReason::FormatClass;
+		if (sizeMismatch)
+			return HudlessMismatchReason::Size;
+		return HudlessMismatchReason::None;
+	}
+
+	struct Subrect2D
+	{
+		uint32_t baseX{0};
+		uint32_t baseY{0};
+		uint32_t width{0};
+		uint32_t height{0};
+
+		constexpr bool operator==(const Subrect2D&) const = default;
+	};
+
+	constexpr Subrect2D ResolveOutputInterpolatedSubrect(
+		uint32_t outBaseX, uint32_t outBaseY, uint32_t outWidth, uint32_t outHeight,
+		bool hasOutBaseX, bool hasOutBaseY, bool hasOutWidth, bool hasOutHeight,
+		const Subrect2D& backbufferSubrect,
+		uint32_t outputResWidth, uint32_t outputResHeight) noexcept
+	{
+		Subrect2D r{
+			hasOutBaseX ? outBaseX : backbufferSubrect.baseX,
+			hasOutBaseY ? outBaseY : backbufferSubrect.baseY,
+			(hasOutWidth && outWidth > 0u) ? outWidth : backbufferSubrect.width,
+			(hasOutHeight && outHeight > 0u) ? outHeight : backbufferSubrect.height,
+		};
+		if (outputResWidth == 0u || outputResHeight == 0u)
+			return r;
+		if (r.width == 0u || r.height == 0u || r.baseX >= outputResWidth || r.baseY >= outputResHeight)
+		{
+			r.baseX = 0u;
+			r.baseY = 0u;
+			r.width = outputResWidth;
+			r.height = outputResHeight;
+			return r;
+		}
+		r.width = (std::min)(r.width, outputResWidth - r.baseX);
+		r.height = (std::min)(r.height, outputResHeight - r.baseY);
+		return r;
+	}
+
+	constexpr bool IsStrictSubrect(const Subrect2D& subrect, uint32_t resourceWidth, uint32_t resourceHeight) noexcept
+	{
+		return subrect.width > 0u && subrect.height > 0u &&
+			(subrect.baseX != 0u || subrect.baseY != 0u ||
+			 subrect.width != resourceWidth || subrect.height != resourceHeight);
+	}
 } // namespace VulkanPolicy
