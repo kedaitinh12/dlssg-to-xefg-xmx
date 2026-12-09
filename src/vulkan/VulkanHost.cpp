@@ -6,6 +6,7 @@
 #include "../VulkanPrograms.h"
 #include "../WineCompat.h"
 #include "../HwSpin.h"
+#include "../pacing/PacingPolicy.h"
 #include "VulkanPolicy.h"
 #include "VulkanFeatureChain.h"
 #include "VulkanTensor.h"
@@ -137,6 +138,10 @@ namespace
 		VulkanPolicy::PresentPacer pacer;
 		std::atomic_bool timerPeriodRaised = false;
 		std::atomic_bool hwPacingActive = false;
+		std::atomic_bool vkPresentMeteringActive = false;
+		std::atomic_bool vkMeterBatchPending = false;
+		std::atomic_bool vkMeterActiveLogged = false;
+		std::atomic_uint32_t vkMeterGenCount = 0;
 		std::atomic_bool pacingLogged = false;
 		std::atomic_bool autoSleepSpin = false;
 		std::atomic_uint32_t cpuOverrunStreak = 0;
@@ -1105,6 +1110,26 @@ namespace
 		VkPhysicalDeviceAntiLagFeaturesAMD antiLag{
 			kVkStructureTypePhysicalDeviceAntiLagFeaturesAMD, nullptr, VK_FALSE
 		};
+		static constexpr VkStructureType kVkStructureTypePhysicalDevicePresentMeteringFeaturesNV =
+			static_cast<VkStructureType>(1000613001);
+		static constexpr VkStructureType kVkStructureTypeSetPresentConfigNV =
+			static_cast<VkStructureType>(1000613000);
+		struct VkPhysicalDevicePresentMeteringFeaturesNVCompat
+		{
+			VkStructureType sType;
+			void* pNext;
+			VkBool32 presentMetering;
+		};
+		struct VkSetPresentConfigNVCompat
+		{
+			VkStructureType sType;
+			const void* pNext;
+			uint32_t numFramesPerBatch;
+			uint32_t presentConfigFeedback;
+		};
+		VkPhysicalDevicePresentMeteringFeaturesNVCompat presentMetering{
+			kVkStructureTypePhysicalDevicePresentMeteringFeaturesNV, nullptr, VK_FALSE
+		};
 
 		VulkanHost::FeatureChain chain;
 		VulkanHost::DeviceRecord record;
@@ -1286,8 +1311,11 @@ namespace
 				return Refuse(physical, "subgroup_operations");
 
 			// What the layer and the program set use
+			DeviceEdit::VkPhysicalDevicePresentMeteringFeaturesNVCompat presentMeteringSupported{
+				DeviceEdit::kVkStructureTypePhysicalDevicePresentMeteringFeaturesNV, nullptr, VK_FALSE
+			};
 			VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR pipeExecSupported{
-				VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR, nullptr, VK_FALSE
+				VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR, &presentMeteringSupported, VK_FALSE
 			};
 			VkPhysicalDeviceAntiLagFeaturesAMD antiLagSupported{
 				kVkStructureTypePhysicalDeviceAntiLagFeaturesAMD, &pipeExecSupported, VK_FALSE
@@ -1501,12 +1529,57 @@ namespace
 					Log::Info("Vulkan: skipping opt-in VK_AMD_anti_lag (physical device antiLag feature bit is false)");
 			}
 
-			// Only treat VK_NV_present_metering as hardware flip metering on Blackwell+ GPUs (deviceID >= 0x2B00).
-			// Do NOT treat VK_NV_low_latency2 (NVIDIA Reflex) or pre-Blackwell VK_NV_present_metering exposure as
-			// hardware MFG pacing, or the CPU present pacer would be falsely bypassed on RTX 20/30/40 Vulkan games.
+			enum class VkPresentMeteringEnv : uint8_t { Auto = 0, Off = 1, On = 2 };
+			const VkPresentMeteringEnv meteringEnv = []() noexcept -> VkPresentMeteringEnv {
+				wchar_t buf[16]{};
+				const DWORD len = GetEnvironmentVariableW(L"XEFG_VK_PRESENT_METERING", buf, static_cast<DWORD>(std::size(buf)));
+				if (len == 0 || len >= std::size(buf))
+					return VkPresentMeteringEnv::Auto;
+				std::wstring_view sv(buf, len);
+				while (!sv.empty() && (sv.front() == L' ' || sv.front() == L'\t' || sv.front() == L'\r' || sv.front() == L'\n'))
+					sv.remove_prefix(1);
+				while (!sv.empty() && (sv.back() == L' ' || sv.back() == L'\t' || sv.back() == L'\r' || sv.back() == L'\n'))
+					sv.remove_suffix(1);
+				if (sv == L"0" || _wcsicmp(sv.data(), L"off") == 0 || _wcsicmp(sv.data(), L"false") == 0 || _wcsicmp(sv.data(), L"no") == 0)
+					return VkPresentMeteringEnv::Off;
+				if (sv == L"1" || _wcsicmp(sv.data(), L"on") == 0 || _wcsicmp(sv.data(), L"true") == 0 || _wcsicmp(sv.data(), L"yes") == 0)
+					return VkPresentMeteringEnv::On;
+				return VkPresentMeteringEnv::Auto;
+			}();
+
+			const bool meteringExtOffered = offered("VK_NV_present_metering");
+			const bool meteringExtGameEnabled = enabled("VK_NV_present_metering");
+			Pacing::DriverCaps pacingCaps{};
+			// Auto only on Blackwell+ (deviceID >= 0x2B00): RTX 20/30/40 may expose the extension, and turning the CPU
+			// pacer off there is unproven. XEFG_VK_PRESENT_METERING=1 opts older GPUs in for A/B. The feature bit must
+			// be reported, or enabling it fails vkCreateDevice with VK_ERROR_FEATURE_NOT_PRESENT.
 			const bool isBlackwellOrNewer = (edit->record.vendor == 0x10DE && properties.properties.deviceID >= 0x2B00u);
-			edit->record.hwPacing = isBlackwellOrNewer &&
-				offered("VK_NV_present_metering") && enabled("VK_NV_present_metering");
+			pacingCaps.vkPresentMetering = meteringExtOffered &&
+				(presentMeteringSupported.presentMetering == VK_TRUE || meteringExtGameEnabled) &&
+				(isBlackwellOrNewer || meteringEnv == VkPresentMeteringEnv::On);
+			Pacing::UserSettings pacingUser{};
+			pacingUser.disableVkPresentMetering = (meteringEnv == VkPresentMeteringEnv::Off);
+			const auto vkPacingMode = Pacing::SelectPacingMode(
+				Pacing::PacingRoute::Vulkan, edit->record.vendor, Pacing::GpuArch::Unknown,
+				2u, /*vsync=*/false, pacingCaps, pacingUser);
+
+			if (vkPacingMode == Pacing::PacingMode::VkPresentMetering)
+			{
+				if (!meteringExtGameEnabled)
+					edit->extensions.push_back("VK_NV_present_metering");
+				edit->record.vkPresentMetering = true;
+				edit->record.hwPacing = true;
+				Log::Info("vk_present_metering \"state\":\"on\",\"source\":\"{}\"",
+					meteringExtGameEnabled ? "game" : "injected");
+			}
+			else if (meteringEnv == VkPresentMeteringEnv::Off && edit->record.vendor == Pacing::kVendorNvidia)
+			{
+				Log::Info("vk_present_metering \"state\":\"off\",\"reason\":\"env_disabled\"");
+			}
+			else if (meteringEnv == VkPresentMeteringEnv::On)
+			{
+				Log::Info("vk_present_metering \"state\":\"off\",\"reason\":\"unsupported\"");
+			}
 
 			edit->info = *info;
 			edit->info.enabledExtensionCount = static_cast<uint32_t>(edit->extensions.size());
@@ -1682,6 +1755,20 @@ namespace
 				prepend(edit->antiLag);
 			}
 
+			if (edit->record.vkPresentMetering)
+			{
+				if (auto* existingMeter = FindStruct<DeviceEdit::VkPhysicalDevicePresentMeteringFeaturesNVCompat>(
+						chain, DeviceEdit::kVkStructureTypePhysicalDevicePresentMeteringFeaturesNV))
+				{
+					edit->Raise(existingMeter->presentMetering);
+				}
+				else
+				{
+					edit->presentMetering.presentMetering = VK_TRUE;
+					prepend(edit->presentMetering);
+				}
+			}
+
 			edit->info.pNext = head;
 			edit->record.physical = physical;
 			edit->record.gipa = gipa;
@@ -1726,8 +1813,10 @@ namespace
 				}
 			}
 
+			if (edit.record.vkPresentMetering)
+				s.vkPresentMeteringActive.store(true, std::memory_order_release);
 			if (edit.record.hwPacing)
-				s.hwPacingActive.store(true, std::memory_order_relaxed);
+				s.hwPacingActive.store(true, std::memory_order_release);
 
 			InstallDeviceLevelHooks(s, edit.record, device);
 
@@ -2055,21 +2144,23 @@ namespace
 
 		State& s = S();
 		const bool prepared = s.prepared.load(std::memory_order_relaxed) > 0;
+		const bool vkMetering = prepared && s.vkPresentMeteringActive.load(std::memory_order_relaxed);
 		const bool pacingActive = prepared && PacingActive(s);
 		bool vsyncFifo = false;
 		uint64_t waitNs = 0;
 		uint64_t diagTargetStepNs = 0;
 		uint32_t diagGenCount = 0;
 
+		if ((pacingActive || vkMetering) && info && info->swapchainCount > 0 && info->pSwapchains)
+		{
+			std::lock_guard lock(s.mutex);
+			const auto it = s.swapchains.find(info->pSwapchains[0]);
+			if (it != s.swapchains.end())
+				vsyncFifo = IsFifoMode(it->second);
+		}
+
 		if (pacingActive)
 		{
-			if (info && info->swapchainCount > 0 && info->pSwapchains)
-			{
-				std::lock_guard lock(s.mutex);
-				const auto it = s.swapchains.find(info->pSwapchains[0]);
-				if (it != s.swapchains.end())
-					vsyncFifo = IsFifoMode(it->second);
-			}
 
 			{
 				std::lock_guard lock(s.pacerMutex);
@@ -2188,7 +2279,32 @@ namespace
 			alUpdate(alDevice, &data);
 		}
 
-		const VkResult presentRes = next(queue, info);
+		DeviceEdit::VkSetPresentConfigNVCompat presentConfig{
+			DeviceEdit::kVkStructureTypeSetPresentConfigNV, nullptr, 0u, 0u
+		};
+		VkPresentInfoKHR meteredInfo{};
+		const VkPresentInfoKHR* presentInfo = info;
+		if (vkMetering && info)
+		{
+			const uint32_t genCount = s.vkMeterGenCount.load(std::memory_order_relaxed);
+			const uint32_t batchFrames = std::min<uint32_t>(genCount + 1u, 8u);
+			const bool wantMeter = (genCount > 0u) &&
+				(Pacing::SelectPacingMode(Pacing::PacingRoute::Vulkan, Pacing::kVendorNvidia, Pacing::GpuArch::Nvidia,
+					batchFrames, vsyncFifo, { false, false, true }, {}) == Pacing::PacingMode::VkPresentMetering);
+			if (wantMeter && s.vkMeterBatchPending.exchange(false, std::memory_order_acq_rel))
+			{
+				presentConfig.pNext = info->pNext;
+				presentConfig.numFramesPerBatch = batchFrames;
+				presentConfig.presentConfigFeedback = 0u;
+				meteredInfo = *info;
+				meteredInfo.pNext = &presentConfig;
+				presentInfo = &meteredInfo;
+				if (!s.vkMeterActiveLogged.exchange(true, std::memory_order_relaxed))
+					Log::Info("vk_present_metering \"state\":\"active\",\"batch\":{}", batchFrames);
+			}
+		}
+
+		const VkResult presentRes = next(queue, presentInfo);
 
 		if (presentRes == VK_ERROR_DEVICE_LOST && swapchainOwnedByAlDevice && alUpdate)
 		{
@@ -3079,6 +3195,8 @@ void VulkanHost::NotifyBatchStart(uint32_t generatedCount) noexcept
 	State& s = S();
 	s.antiLagGenCount.store(generatedCount, std::memory_order_relaxed);
 	s.antiLagPresentsInBatch.store(0, std::memory_order_relaxed);
+	s.vkMeterGenCount.store(generatedCount, std::memory_order_relaxed);
+	s.vkMeterBatchPending.store(generatedCount > 0u, std::memory_order_release);
 	if (!PacingActive(s))
 		return;
 	SetSystemTimerRaised(s, true);
@@ -3098,6 +3216,8 @@ void VulkanHost::NotifyPaused() noexcept
 	State& s = S();
 	s.antiLagGenCount.store(0, std::memory_order_relaxed);
 	s.antiLagPresentsInBatch.store(0, std::memory_order_relaxed);
+	s.vkMeterGenCount.store(0, std::memory_order_relaxed);
+	s.vkMeterBatchPending.store(false, std::memory_order_release);
 	SetSystemTimerRaised(s, false);
 	std::lock_guard lock(s.pacerMutex);
 	s.pacer.OnPaused();

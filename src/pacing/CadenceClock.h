@@ -65,11 +65,9 @@ public:
 			m_fastStreak = 0u;
 			if (m_slowStreak == 0u)
 			{
-				// First slow frame: do not raise target on an isolated spike; Winsorize EMA symmetrically.
+				// First slow frame: hold off updating avg/target to ignore isolated spikes.
 				m_prevSlowCandidateMs = frameTimeMs;
 				m_slowStreak = 1u;
-				m_avgFrameMs = m_avgFrameMs + kEmaAlpha * (slowThreshold - m_avgFrameMs);
-				++m_samples;
 				return;
 			}
 			// 2+ consecutive slow frames: raise target immediately to match slower scene.
@@ -87,19 +85,15 @@ public:
 			m_slowStreak = 0u;
 			if (m_fastStreak == 0u)
 			{
+				// First fast frame: hold off updating avg/target to ignore isolated spikes.
 				m_prevFastCandidateMs = frameTimeMs;
 				m_fastStreak = 1u;
-				m_avgFrameMs = m_avgFrameMs + kEmaAlpha * (fastThreshold - m_avgFrameMs);
-				m_targetFrameMs = m_targetFrameMs + kEmaAlpha * (fastThreshold - m_targetFrameMs);
-				++m_samples;
 				return;
 			}
 			if (m_fastStreak == 1u)
 			{
 				m_prevFastCandidateMs = 0.5 * (m_prevFastCandidateMs + frameTimeMs);
 				m_fastStreak = 2u;
-				m_avgFrameMs = m_avgFrameMs + kEmaAlpha * (fastThreshold - m_avgFrameMs);
-				++m_samples;
 				return;
 			}
 			// 3+ consecutive fast frames: lower target to match faster scene.
@@ -112,11 +106,18 @@ public:
 			return;
 		}
 
-		// Normal in-band frame: reset streaks and update smoothed average/target.
+		// Normal in-band frame: if cancelling a mild 1-frame deviation (e.g. bimodal pair, within 1.8x),
+		// pair-average it so bimodal cadences stay centered instead of drifting toward one peak.
+		double sampleMs = frameTimeMs;
+		if (m_slowStreak == 1u && m_prevSlowCandidateMs <= m_avgFrameMs * 1.8)
+			sampleMs = 0.5 * (m_prevSlowCandidateMs + frameTimeMs);
+		else if (m_fastStreak == 1u && m_prevFastCandidateMs >= m_avgFrameMs / 1.8)
+			sampleMs = 0.5 * (m_prevFastCandidateMs + frameTimeMs);
+
 		m_slowStreak = 0u;
 		m_fastStreak = 0u;
-		m_avgFrameMs = m_avgFrameMs + kEmaAlpha * (frameTimeMs - m_avgFrameMs);
-		m_targetFrameMs = m_targetFrameMs + kEmaAlpha * (frameTimeMs - m_targetFrameMs);
+		m_avgFrameMs = m_avgFrameMs + kEmaAlpha * (sampleMs - m_avgFrameMs);
+		m_targetFrameMs = m_targetFrameMs + kEmaAlpha * (sampleMs - m_targetFrameMs);
 		++m_samples;
 	}
 

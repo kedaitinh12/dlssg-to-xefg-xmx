@@ -92,44 +92,34 @@ inline constexpr PacingMode SelectPacingMode(
 	const DriverCaps& driverCaps,
 	const UserSettings& userSettings) noexcept
 {
-	// VSync on: never run custom pacing; defer to Streamline (nvngx DX12) or XeFG native.
-	if (vsync)
-		return (route == PacingRoute::NvngxDx12) ? PacingMode::Streamline : PacingMode::XefgNative;
+	(void)gpuArch;
+	(void)fgFactor;
 
-	if (userSettings.mode == PacingUserMode::Xefg)
-		return (route == PacingRoute::NvngxDx12) ? PacingMode::Streamline : PacingMode::XefgNative;
+	// NvngxDx12 always defers to Streamline; flip queue only runs on the DX12 host path.
+	if (route == PacingRoute::NvngxDx12)
+		return PacingMode::Streamline;
 
+	// Vulkan has no XeFG native pacer; VSync or Xefg mode falls back to CpuPacer.
 	if (route == PacingRoute::Vulkan)
 	{
-		if (vendor == kVendorNvidia && driverCaps.vkPresentMetering && !userSettings.disableVkPresentMetering)
+		if (!vsync && userSettings.mode != PacingUserMode::Xefg &&
+			vendor == kVendorNvidia && driverCaps.vkPresentMetering && !userSettings.disableVkPresentMetering)
 			return PacingMode::VkPresentMetering;
 		return PacingMode::CpuPacer;
 	}
 
-	if (route == PacingRoute::XeFgHostDx12)
-	{
-		if (vendor == kVendorNvidia && driverCaps.nvFlipMetering && !userSettings.disableNvFlipMetering)
-			return PacingMode::FlipQueueNvMetered;
-		// Host path on AMD never calls IAmdExtFlipMeter directly; it uses FlipQueue.
-		return PacingMode::FlipQueue;
-	}
+	// XeFgHostDx12
+	if (vsync || userSettings.mode == PacingUserMode::Xefg)
+		return PacingMode::XefgNative;
 
-	// NvngxDx12 route
-	if (vendor == kVendorAmd && gpuArch == GpuArch::Rdna4)
-	{
-		if (fgFactor <= 2u && driverCaps.amdFlipMeter)
-			return PacingMode::AmdFlipMeter2x;
-		if (fgFactor >= 3u)
-			return PacingMode::FlipQueue;
-	}
+	// Intel on DX12 host uses Intel's native XeFG pacing unless FlipQueue is explicitly requested.
+	if (vendor == kVendorIntel && userSettings.mode != PacingUserMode::FlipQueue)
+		return PacingMode::XefgNative;
 
-	if (userSettings.mode == PacingUserMode::FlipQueue)
-	{
-		if (vendor == kVendorNvidia && driverCaps.nvFlipMetering && !userSettings.disableNvFlipMetering)
-			return PacingMode::FlipQueueNvMetered;
-		return PacingMode::FlipQueue;
-	}
+	if (vendor == kVendorNvidia && driverCaps.nvFlipMetering && !userSettings.disableNvFlipMetering)
+		return PacingMode::FlipQueueNvMetered;
 
-	return PacingMode::Streamline;
+	// AMD (or NVIDIA without flip metering, or Intel with explicit FlipQueue) uses FlipQueue on DX12 host.
+	return PacingMode::FlipQueue;
 }
 } // namespace Pacing

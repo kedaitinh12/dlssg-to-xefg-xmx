@@ -3573,18 +3573,18 @@ int main()
 		const DriverCaps noCaps{ false, false, false };
 		const UserSettings autoUser{};
 
-		// 1. VSync on: only Streamline (NvngxDx12) or XefgNative (Host/Vulkan), never custom pacing
+		// 1. VSync on: Streamline (NvngxDx12), XefgNative (Host), CpuPacer (Vulkan - never XefgNative)
 		for (uint32_t vendor : { kVendorNvidia, kVendorAmd, kVendorIntel })
 		{
 			for (uint32_t fg : { 2u, 3u, 4u })
 			{
 				CHECK(SelectPacingMode(PacingRoute::NvngxDx12, vendor, GpuArch::Rdna4, fg, true, allCaps, autoUser) == PacingMode::Streamline);
 				CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, vendor, GpuArch::Rdna4, fg, true, allCaps, autoUser) == PacingMode::XefgNative);
-				CHECK(SelectPacingMode(PacingRoute::Vulkan, vendor, GpuArch::Rdna4, fg, true, allCaps, autoUser) == PacingMode::XefgNative);
+				CHECK(SelectPacingMode(PacingRoute::Vulkan, vendor, GpuArch::Rdna4, fg, true, allCaps, autoUser) == PacingMode::CpuPacer);
 			}
 		}
 
-		// 2. Host DX12: NVIDIA with flip metering -> FlipQueueNvMetered; disabled/absent or AMD/Intel -> FlipQueue
+		// 2. Host DX12: NVIDIA with flip metering -> FlipQueueNvMetered; AMD -> FlipQueue; Intel -> XefgNative unless FlipQueue forced
 		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, autoUser) == PacingMode::FlipQueueNvMetered);
 		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorNvidia, GpuArch::Nvidia, 3u, false, noCaps, autoUser) == PacingMode::FlipQueue);
 		UserSettings noNvMeter = autoUser;
@@ -3592,16 +3592,19 @@ int main()
 		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, noNvMeter) == PacingMode::FlipQueue);
 		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorAmd, GpuArch::Rdna4, 2u, false, allCaps, autoUser) == PacingMode::FlipQueue);
 		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorAmd, GpuArch::Rdna4, 4u, false, allCaps, autoUser) == PacingMode::FlipQueue);
-		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorIntel, GpuArch::Intel, 3u, false, allCaps, autoUser) == PacingMode::FlipQueue);
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorIntel, GpuArch::Intel, 3u, false, allCaps, autoUser) == PacingMode::XefgNative);
+		UserSettings forceFlip = autoUser;
+		forceFlip.mode = PacingUserMode::FlipQueue;
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorIntel, GpuArch::Intel, 3u, false, allCaps, forceFlip) == PacingMode::FlipQueue);
 
-		// 3. NvngxDx12: AMD RDNA4 2x -> AmdFlipMeter2x, 3x+ -> FlipQueue; others -> Streamline
-		CHECK(SelectPacingMode(PacingRoute::NvngxDx12, kVendorAmd, GpuArch::Rdna4, 2u, false, allCaps, autoUser) == PacingMode::AmdFlipMeter2x);
-		CHECK(SelectPacingMode(PacingRoute::NvngxDx12, kVendorAmd, GpuArch::Rdna4, 3u, false, allCaps, autoUser) == PacingMode::FlipQueue);
-		CHECK(SelectPacingMode(PacingRoute::NvngxDx12, kVendorAmd, GpuArch::Rdna4, 4u, false, allCaps, autoUser) == PacingMode::FlipQueue);
+		// 3. NvngxDx12: always Streamline regardless of vendor/arch/fg/userMode
+		CHECK(SelectPacingMode(PacingRoute::NvngxDx12, kVendorAmd, GpuArch::Rdna4, 2u, false, allCaps, autoUser) == PacingMode::Streamline);
+		CHECK(SelectPacingMode(PacingRoute::NvngxDx12, kVendorAmd, GpuArch::Rdna4, 3u, false, allCaps, autoUser) == PacingMode::Streamline);
+		CHECK(SelectPacingMode(PacingRoute::NvngxDx12, kVendorAmd, GpuArch::Rdna4, 4u, false, allCaps, forceFlip) == PacingMode::Streamline);
 		CHECK(SelectPacingMode(PacingRoute::NvngxDx12, kVendorAmd, GpuArch::Rdna3, 2u, false, allCaps, autoUser) == PacingMode::Streamline);
 		CHECK(SelectPacingMode(PacingRoute::NvngxDx12, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, autoUser) == PacingMode::Streamline);
 
-		// 4. Vulkan: NVIDIA with VK_NV_present_metering -> VkPresentMetering; otherwise CpuPacer
+		// 4. Vulkan: NVIDIA with VK_NV_present_metering -> VkPresentMetering; otherwise CpuPacer (never XefgNative)
 		CHECK(SelectPacingMode(PacingRoute::Vulkan, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, autoUser) == PacingMode::VkPresentMetering);
 		CHECK(SelectPacingMode(PacingRoute::Vulkan, kVendorNvidia, GpuArch::Nvidia, 3u, false, noCaps, autoUser) == PacingMode::CpuPacer);
 		UserSettings noVkMeter = autoUser;
@@ -3613,6 +3616,7 @@ int main()
 		UserSettings xefgMode = autoUser;
 		xefgMode.mode = PacingUserMode::Xefg;
 		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, xefgMode) == PacingMode::XefgNative);
+		CHECK(SelectPacingMode(PacingRoute::Vulkan, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, xefgMode) == PacingMode::CpuPacer);
 		CHECK(AllowXeFGNativeLatency(PacingMode::XefgNative, 4u));
 		CHECK(AllowXeFGNativeLatency(PacingMode::Streamline, 4u));
 		CHECK(!AllowXeFGNativeLatency(PacingMode::FlipQueue, 4u));
@@ -3643,13 +3647,17 @@ int main()
 		clock.ObserveSourceFrame(8.333);
 		CHECK(Near(clock.TargetFrameMs(), 8.333, 1e-2f));
 
-		// 8. Isolated single spike: ignored
+		// 8. Isolated single spikes (both slow and fast): target must remain untouched on the spike itself
 		for (int i = 0; i < 8; ++i)
 			clock.ObserveSourceFrame(8.333);
-		const double beforeSpike = clock.TargetFrameMs();
+		const double beforeSlowSpike = clock.TargetFrameMs();
 		clock.ObserveSourceFrame(45.0);
+		CHECK(Near(clock.TargetFrameMs(), beforeSlowSpike, 1e-6f));
 		clock.ObserveSourceFrame(8.333);
-		CHECK(Near(clock.TargetFrameMs(), beforeSpike, 1e-2f));
+		CHECK(Near(clock.TargetFrameMs(), beforeSlowSpike, 1e-2f));
+		const double beforeFastSpike = clock.TargetFrameMs();
+		clock.ObserveSourceFrame(2.0);
+		CHECK(Near(clock.TargetFrameMs(), beforeFastSpike, 1e-6f));
 
 		// 9. Bimodal (two-peak) cadence: alternating 6.0 ms and 11.0 ms stays near ~8.5 ms
 		clock.Reset();
