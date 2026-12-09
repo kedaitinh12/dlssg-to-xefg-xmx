@@ -10,8 +10,30 @@
 // floats XeFG's own values are denormals, which leave the flows as they are.
 
 #ifdef __spirv__
-[[vk::push_constant]]
-#endif
+// Vulkan (xvk): the 13 words are push constants, which DXC only takes on a global struct variable
+struct Constants
+{
+	uint inStride;
+	float toPrevious;
+	uint2 inSize;
+	uint outStride;
+	float toNext;
+	uint2 outSize;
+	float2 coordScale;
+	float2 upScale;
+	uint flowStride;
+};
+[[vk::push_constant]] Constants constants;
+#define inStride constants.inStride
+#define toPrevious constants.toPrevious
+#define inSize constants.inSize
+#define outStride constants.outStride
+#define toNext constants.toNext
+#define outSize constants.outSize
+#define coordScale constants.coordScale
+#define upScale constants.upScale
+#define flowStride constants.flowStride
+#else
 cbuffer Constants : register(b0)
 {
 	uint inStride;
@@ -24,6 +46,7 @@ cbuffer Constants : register(b0)
 	float2 upScale;
 	uint flowStride;
 };
+#endif
 
 ByteAddressBuffer residuals : register(t0); // 4 int8 per pixel
 ByteAddressBuffer coarse : register(t1);    // 4 halves per pixel in 16 bytes, one row of padding above
