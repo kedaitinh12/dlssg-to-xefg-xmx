@@ -181,6 +181,102 @@ int main()
     CHECK(!ValidateResidencySiteOpcode(badOp, 3));
     CHECK(!ValidateResidencySiteOpcode(nullptr, 3));
 
+    // 7. ShareFlowsCache lifecycle & invalidation
+    {
+        ShareFlowsCache cache{};
+        const uintptr_t ctx1 = 0x1000u;
+        const uintptr_t ctx2 = 0x2000u;
+        CHECK(!cache.CanSkipCurrentFrame(ctx1, 1u, 2u, 2u));
+
+        // 2x (frameCount < 2) must not cache
+        cache.RecordFirstFrame(ctx1, 1u, 1u, 12u);
+        CHECK(!cache.valid);
+
+        // Zero span or null ctx must not cache
+        cache.RecordFirstFrame(0u, 1u, 2u, 12u);
+        CHECK(!cache.valid);
+        cache.RecordFirstFrame(ctx1, 1u, 2u, 0u);
+        CHECK(!cache.valid);
+
+        // Valid 4x (frameCount == 3) batch: frame 1 records, frames 2 & 3 skip sequentially
+        cache.RecordFirstFrame(ctx1, 7u, 3u, 14u);
+        CHECK(cache.valid && cache.span == 14u);
+        CHECK(!cache.CanSkipCurrentFrame(ctx1, 7u, 1u, 3u)); // frame 1 never skips
+        CHECK(!cache.CanSkipCurrentFrame(ctx1, 7u, 3u, 3u)); // out-of-order jump 1 -> 3 rejected
+        CHECK(!cache.CanSkipCurrentFrame(ctx2, 7u, 2u, 3u)); // wrong context
+        CHECK(!cache.CanSkipCurrentFrame(ctx1, 8u, 2u, 3u)); // wrong generation (reset/resize)
+        CHECK(!cache.CanSkipCurrentFrame(ctx1, 7u, 2u, 2u)); // wrong frameCount
+        CHECK(cache.CanSkipCurrentFrame(ctx1, 7u, 2u, 3u));
+        cache.AdvanceFrame(2u);
+        CHECK(cache.CanSkipCurrentFrame(ctx1, 7u, 3u, 3u));
+        cache.AdvanceFrame(3u);
+        CHECK(!cache.CanSkipCurrentFrame(ctx1, 7u, 4u, 3u));
+
+        cache.Invalidate();
+        CHECK(!cache.valid);
+        CHECK(!cache.CanSkipCurrentFrame(ctx1, 7u, 2u, 3u));
+    }
+
+    // 8. StepShareDispatch: Record, Skip, and Unshare fallbacks
+    {
+        // Record mode: pre-flow -> CoarseIn -> 3 intermediates -> RefineIn -> 2 intermediates -> FlowUp -> post-flow
+        ShareDispatchState rec{};
+        rec.mode = ShareMode::Record;
+        CHECK(StepShareDispatch(rec, ShaderKind::None) == ShareDispatchAction::PassThrough);
+        CHECK(!rec.activeSpan && rec.recordedSpan == 0u);
+        CHECK(StepShareDispatch(rec, ShaderKind::CoarseIn) == ShareDispatchAction::PassThrough);
+        CHECK(rec.activeSpan && rec.recordedSpan == 1u);
+        for (int i = 0; i < 3; ++i)
+            CHECK(StepShareDispatch(rec, ShaderKind::None) == ShareDispatchAction::PassThrough);
+        CHECK(StepShareDispatch(rec, ShaderKind::RefineIn) == ShareDispatchAction::PassThrough);
+        for (int i = 0; i < 2; ++i)
+            CHECK(StepShareDispatch(rec, ShaderKind::None) == ShareDispatchAction::PassThrough);
+        CHECK(rec.recordedSpan == 7u);
+        CHECK(StepShareDispatch(rec, ShaderKind::FlowUp) == ShareDispatchAction::PassThrough);
+        CHECK(!rec.activeSpan && rec.completed && rec.recordedSpan == 7u);
+        CHECK(StepShareDispatch(rec, ShaderKind::None) == ShareDispatchAction::PassThrough);
+
+        // Skip mode (exact match for span == 7)
+        ShareDispatchState skip{};
+        skip.mode = ShareMode::Skip;
+        skip.expectedSpan = 7u;
+        CHECK(StepShareDispatch(skip, ShaderKind::None) == ShareDispatchAction::PassThrough); // pre-flow
+        CHECK(StepShareDispatch(skip, ShaderKind::CoarseIn) == ShareDispatchAction::CaptureSkip);
+        for (int i = 0; i < 6; ++i)
+            CHECK(StepShareDispatch(skip, i == 3 ? ShaderKind::RefineIn : ShaderKind::None) == ShareDispatchAction::CaptureSkip);
+        CHECK(skip.skippedCount == 7u);
+        CHECK(StepShareDispatch(skip, ShaderKind::FlowUp) == ShareDispatchAction::EndSkipFlowUp);
+        CHECK(skip.completed && !skip.unshared);
+        CHECK(StepShareDispatch(skip, ShaderKind::None) == ShareDispatchAction::PassThrough); // post-flow
+
+        // Skip mode: early FlowUp (span mismatch 5 != 7) -> UnshareAndPassThrough
+        ShareDispatchState early{};
+        early.mode = ShareMode::Skip;
+        early.expectedSpan = 7u;
+        CHECK(StepShareDispatch(early, ShaderKind::CoarseIn) == ShareDispatchAction::CaptureSkip);
+        for (int i = 0; i < 4; ++i)
+            CHECK(StepShareDispatch(early, ShaderKind::None) == ShareDispatchAction::CaptureSkip);
+        CHECK(StepShareDispatch(early, ShaderKind::FlowUp) == ShareDispatchAction::UnshareAndPassThrough);
+        CHECK(early.unshared && !early.completed);
+
+        // Skip mode: exceeded expectedSpan without FlowUp -> UnshareAndPassThrough
+        ShareDispatchState over{};
+        over.mode = ShareMode::Skip;
+        over.expectedSpan = 3u;
+        CHECK(StepShareDispatch(over, ShaderKind::CoarseIn) == ShareDispatchAction::CaptureSkip);
+        CHECK(StepShareDispatch(over, ShaderKind::None) == ShareDispatchAction::CaptureSkip);
+        CHECK(StepShareDispatch(over, ShaderKind::RefineIn) == ShareDispatchAction::CaptureSkip);
+        CHECK(StepShareDispatch(over, ShaderKind::None) == ShareDispatchAction::UnshareAndPassThrough);
+        CHECK(over.unshared && !over.completed);
+
+        // Skip mode: FlowUp before CoarseIn -> UnshareAndPassThrough
+        ShareDispatchState noCoarse{};
+        noCoarse.mode = ShareMode::Skip;
+        noCoarse.expectedSpan = 3u;
+        CHECK(StepShareDispatch(noCoarse, ShaderKind::FlowUp) == ShareDispatchAction::UnshareAndPassThrough);
+        CHECK(noCoarse.unshared);
+    }
+
     std::printf("fallback_flow_scale_test: %d passed, %d failed\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;
 }

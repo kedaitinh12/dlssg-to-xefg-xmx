@@ -106,7 +106,10 @@ xefgd_result_t ExecuteDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* li
                            float interpolationTime, bool& usedDot4, const char*& skipReason, float flowTime = 0.0f,
                            uint32_t frameIndex = 0u, uint32_t frameCount = 0u);
 xefgd_result_t ExecuteFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& params,
-                                        float interpolationTime, float flowTime);
+                                        float interpolationTime, float flowTime,
+                                        uint32_t frameIndex = 0u, uint32_t frameCount = 0u,
+                                        bool shareFlows = false, uint64_t shareGeneration = 0ull);
+void InvalidateShareFlows(xefgd_handle_t context = nullptr) noexcept;
 using RetireResourceFn = void (*)(ID3D12Resource* res) noexcept;
 void SetRetireResourceCallback(RetireResourceFn fn) noexcept;
 void OnContextDestroyed(xefgd_handle_t context) noexcept;

@@ -199,6 +199,10 @@ constexpr GUID kFallbackFlowUpOverride = {0x7e91b3a5, 0x24c8, 0x4d19, {0x86,0x0b
 std::atomic<bool> gFallbackFlowUpReady{false};
 std::atomic<bool> gFallbackFlowUpFailed{false};
 std::atomic<bool> gFallbackFlowScaledLogged{false};
+std::mutex gShareFlowsMutex;
+FallbackFlowScale::ShareFlowsCache gShareFlowsCache{};
+std::atomic<bool> gShareFlowsLogged{false};
+std::atomic<bool> gShareFlowsUnshareLogged{false};
 std::atomic<bool> gFallbackFlowShaderSetLogged{false};
 std::atomic<RetireResourceFn> gRetireResourceFn{nullptr};
 xefg_unet_chain::Runtime gUNetChain;
@@ -256,6 +260,17 @@ struct Recording
     ComPtr<ID3D12PipelineState> flowUpReplacement;
     std::array<FallbackFlowScale::RootConstantsSlot, FallbackFlowScale::kMaxTrackedRootSlots> rootConstants{};
     uint32_t rootConstantsCount{0};
+    bool flowScaled{false};
+    struct SkippedFlowDispatch
+    {
+        xefg_unet_chain::ComputeRootState rootState{};
+        ID3D12PipelineState* pso{nullptr};
+        UINT x{0};
+        UINT y{0};
+        UINT z{0};
+    };
+    FallbackFlowScale::ShareDispatchState shareState{};
+    std::vector<SkippedFlowDispatch> skippedFlowDispatches{};
 
     void ClearRootConstants()
     {
@@ -363,6 +378,57 @@ struct ListVtableOrig
     ResourceBarrierFn resourceBarrier{};
     SetDescriptorHeapsFn setDescriptorHeaps{};
 };
+
+inline void ReplayComputeRootState(ID3D12GraphicsCommandList* list, const ListVtableOrig& orig,
+                                   const xefg_unet_chain::ComputeRootState& state) noexcept
+{
+    if (!state.rootSig || !orig.setRootSig)
+        return;
+    orig.setRootSig(list, state.rootSig);
+    for (UINT pIdx = 0; pIdx < xefg_unet_chain::ComputeRootState::kMaxParams; ++pIdx)
+    {
+        const auto& p = state.params[pIdx];
+        switch (p.kind)
+        {
+        case xefg_unet_chain::ComputeRootState::Kind::Table:
+            if (orig.setRootTable)
+                orig.setRootTable(list, pIdx, p.table);
+            break;
+        case xefg_unet_chain::ComputeRootState::Kind::Constants:
+            if (orig.setConstants && p.validMask != 0u)
+            {
+                UINT pos = 0;
+                while (pos < xefg_unet_chain::ComputeRootState::kMaxConstWords)
+                {
+                    while (pos < xefg_unet_chain::ComputeRootState::kMaxConstWords && ((p.validMask & (1u << pos)) == 0u))
+                        ++pos;
+                    if (pos >= xefg_unet_chain::ComputeRootState::kMaxConstWords)
+                        break;
+                    const UINT start = pos;
+                    while (pos < xefg_unet_chain::ComputeRootState::kMaxConstWords && ((p.validMask & (1u << pos)) != 0u))
+                        ++pos;
+                    orig.setConstants(list, pIdx, pos - start, &p.words[start], start);
+                }
+            }
+            break;
+        case xefg_unet_chain::ComputeRootState::Kind::Cbv:
+            if (orig.setRootCbv)
+                orig.setRootCbv(list, pIdx, p.gpuVa);
+            break;
+        case xefg_unet_chain::ComputeRootState::Kind::Srv:
+            if (orig.setRootSrv)
+                orig.setRootSrv(list, pIdx, p.gpuVa);
+            break;
+        case xefg_unet_chain::ComputeRootState::Kind::Uav:
+            if (orig.setRootUav)
+                orig.setRootUav(list, pIdx, p.gpuVa);
+            break;
+        case xefg_unet_chain::ComputeRootState::Kind::Empty:
+        default:
+            break;
+        }
+    }
+}
 
 bool IsEnvOff(const wchar_t* name) noexcept
 {
@@ -624,54 +690,116 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
         }
     };
     if (recording && recording->list == list && recording->flowTime > 0.0f &&
-        recording->flowKind != FallbackFlowScale::ShaderKind::None &&
         !gFallbackFlowUpFailed.load(std::memory_order_acquire))
     {
-        if ((recording->flowKind == FallbackFlowScale::ShaderKind::CoarseIn ||
-             recording->flowKind == FallbackFlowScale::ShaderKind::RefineIn) &&
-            gFallbackFlowUpReady.load(std::memory_order_acquire))
-        {
-            for (uint32_t i = 0; i < recording->rootConstantsCount; ++i)
-            {
-                auto& slot = recording->rootConstants[i];
-                if (FallbackFlowScale::TryPatchNetConstants(slot.words.data(), slot.count, recording->flowTime, recording->retimed))
-                    gLists.entries[I].original.setConstants(list, slot.index, slot.count, slot.words.data(), 0);
-            }
-        }
-        else if (recording->flowKind == FallbackFlowScale::ShaderKind::FlowUp &&
-                 recording->flowUpReplacement && recording->retimed == 2u)
-        {
-            bool scaled = false;
-            for (uint32_t i = 0; i < recording->rootConstantsCount; ++i)
-            {
-                auto& slot = recording->rootConstants[i];
-                if (FallbackFlowScale::TryPatchFlowUpConstants(slot.words.data(), slot.count, recording->flowTime, recording->retimed))
-                {
-                    gLists.entries[I].original.setConstants(list, slot.index, slot.count, slot.words.data(), 0);
-                    scaled = true;
-                }
-            }
-            if (scaled)
-            {
-                if (!gFallbackFlowScaledLogged.exchange(true, std::memory_order_relaxed))
-                {
-                    if (const auto fn = gLog.load(std::memory_order_relaxed))
-                        fn("fallback_flow_scale", "\"state\":\"active\",\"mode\":\"retime_0.5_linear_scale\"");
-                }
-                const uint32_t dumpIdx = dumpCap
-                    ? gDispatchDump.BeforeDispatch(list, 0u, xefg_dispatch_dump::DispatchMode::Stock,
-                        "FlowUp_scaled", recording->flowStock.Get(), x, y, z,
-                        recording->hostRootState, recording->param0TablePtr, recording->param1TablePtr)
-                    : UINT32_MAX;
-                gLists.entries[I].original.bind(list, recording->flowUpReplacement.Get());
-                {
-                    ScopedAbPass pass(recording, list, recording->passName ? recording->passName : "FlowUp");
-                    gLists.entries[I].original.dispatch(list, x, y, z);
-                }
-                if (dumpCap)
-                    gDispatchDump.AfterDispatch(list, dumpIdx);
-                gLists.entries[I].original.bind(list, recording->flowStock.Get());
+        auto replaySkippedDispatches = [&]() noexcept {
+            if (recording->skippedFlowDispatches.empty())
                 return;
+            const auto& orig = gLists.entries[I].original;
+            // The barriers XeFG recorded between the skipped dispatches already went by: order the replayed
+            // layers with a UAV barrier after each, as upstream's Unshare does
+            D3D12_RESOURCE_BARRIER uavBarrier{};
+            uavBarrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+            uavBarrier.UAV.pResource = nullptr;
+            for (const auto& cap : recording->skippedFlowDispatches)
+            {
+                ReplayComputeRootState(list, orig, cap.rootState);
+                if (cap.pso && orig.bind)
+                    orig.bind(list, cap.pso);
+                orig.dispatch(list, cap.x, cap.y, cap.z);
+                if (orig.resourceBarrier)
+                    orig.resourceBarrier(list, 1, &uavBarrier);
+            }
+            recording->skippedFlowDispatches.clear();
+            ReplayComputeRootState(list, orig, recording->hostRootState);
+            if (recording->currentPso && orig.bind)
+                orig.bind(list, recording->currentPso);
+            if (!gShareFlowsUnshareLogged.exchange(true, std::memory_order_relaxed))
+            {
+                if (const auto fn = gLog.load(std::memory_order_relaxed))
+                    fn("share_flows", "\"state\":\"unshare_fallback\",\"model\":18");
+            }
+        };
+
+        const auto shareAction = (recording->shareState.mode != FallbackFlowScale::ShareMode::Off)
+            ? FallbackFlowScale::StepShareDispatch(recording->shareState, recording->flowKind)
+            : FallbackFlowScale::ShareDispatchAction::PassThrough;
+
+        if (shareAction == FallbackFlowScale::ShareDispatchAction::CaptureSkip)
+        {
+            Recording::SkippedFlowDispatch cap{};
+            cap.rootState = recording->hostRootState;
+            cap.pso = recording->currentPso;
+            cap.x = x;
+            cap.y = y;
+            cap.z = z;
+            recording->skippedFlowDispatches.push_back(cap);
+            return;
+        }
+        if (shareAction == FallbackFlowScale::ShareDispatchAction::UnshareAndPassThrough)
+        {
+            replaySkippedDispatches();
+        }
+        else if (shareAction == FallbackFlowScale::ShareDispatchAction::EndSkipFlowUp)
+        {
+            recording->retimed = 2u;
+        }
+
+        if (recording->flowKind != FallbackFlowScale::ShaderKind::None)
+        {
+            if ((recording->flowKind == FallbackFlowScale::ShaderKind::CoarseIn ||
+                 recording->flowKind == FallbackFlowScale::ShaderKind::RefineIn) &&
+                gFallbackFlowUpReady.load(std::memory_order_acquire))
+            {
+                for (uint32_t i = 0; i < recording->rootConstantsCount; ++i)
+                {
+                    auto& slot = recording->rootConstants[i];
+                    if (FallbackFlowScale::TryPatchNetConstants(slot.words.data(), slot.count, recording->flowTime, recording->retimed))
+                        gLists.entries[I].original.setConstants(list, slot.index, slot.count, slot.words.data(), 0);
+                }
+            }
+            else if (recording->flowKind == FallbackFlowScale::ShaderKind::FlowUp &&
+                     recording->flowUpReplacement && recording->retimed == 2u)
+            {
+                bool scaled = false;
+                for (uint32_t i = 0; i < recording->rootConstantsCount; ++i)
+                {
+                    auto& slot = recording->rootConstants[i];
+                    if (FallbackFlowScale::TryPatchFlowUpConstants(slot.words.data(), slot.count, recording->flowTime, recording->retimed))
+                    {
+                        gLists.entries[I].original.setConstants(list, slot.index, slot.count, slot.words.data(), 0);
+                        scaled = true;
+                    }
+                }
+                if (scaled)
+                {
+                    recording->flowScaled = true;
+                    recording->skippedFlowDispatches.clear();
+                    if (!gFallbackFlowScaledLogged.exchange(true, std::memory_order_relaxed))
+                    {
+                        if (const auto fn = gLog.load(std::memory_order_relaxed))
+                            fn("fallback_flow_scale", "\"state\":\"active\",\"mode\":\"retime_0.5_linear_scale\"");
+                    }
+                    const uint32_t dumpIdx = dumpCap
+                        ? gDispatchDump.BeforeDispatch(list, 0u, xefg_dispatch_dump::DispatchMode::Stock,
+                            "FlowUp_scaled", recording->flowStock.Get(), x, y, z,
+                            recording->hostRootState, recording->param0TablePtr, recording->param1TablePtr)
+                        : UINT32_MAX;
+                    gLists.entries[I].original.bind(list, recording->flowUpReplacement.Get());
+                    {
+                        ScopedAbPass pass(recording, list, recording->passName ? recording->passName : "FlowUp");
+                        gLists.entries[I].original.dispatch(list, x, y, z);
+                    }
+                    if (dumpCap)
+                        gDispatchDump.AfterDispatch(list, dumpIdx);
+                    gLists.entries[I].original.bind(list, recording->flowStock.Get());
+                    return;
+                }
+                if (shareAction == FallbackFlowScale::ShareDispatchAction::EndSkipFlowUp)
+                {
+                    recording->shareState.unshared = true;
+                    replaySkippedDispatches();
+                }
             }
         }
     }
@@ -1844,8 +1972,16 @@ void SetRetireResourceCallback(RetireResourceFn fn) noexcept
     gRetireResourceFn.store(fn, std::memory_order_release);
 }
 
+void InvalidateShareFlows(xefgd_handle_t context) noexcept
+{
+    std::lock_guard lock(gShareFlowsMutex);
+    if (!context || gShareFlowsCache.contextKey == reinterpret_cast<uintptr_t>(context))
+        gShareFlowsCache.Invalidate();
+}
+
 void OnContextDestroyed(xefgd_handle_t context) noexcept
 {
+    InvalidateShareFlows(context);
     gUNetChain.OnContextDestroyed(context);
     gDispatchDump.OnContextReset();
 }
@@ -2520,7 +2656,9 @@ xefgd_result_t ExecuteDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* li
 }
 
 xefgd_result_t ExecuteFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* list,
-                                        const xefgd_exec_params_t& params, float interpolationTime, float flowTime)
+                                        const xefgd_exec_params_t& params, float interpolationTime, float flowTime,
+                                        uint32_t frameIndex, uint32_t frameCount,
+                                        bool shareFlows, uint64_t shareGeneration)
 {
     static const bool sDisabled = IsEnvOn(L"XEFG_DISABLE_FALLBACK_FLOW_SCALE");
     if (sDisabled || !(flowTime > 0.0f && flowTime < 1.0f) ||
@@ -2530,18 +2668,76 @@ xefgd_result_t ExecuteFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCo
         return XeFG::Execute(context, list, params, interpolationTime);
     }
     Recording recording{};
+    recording.context = context;
     recording.flowTime = flowTime;
     recording.flowScaleOnly = true;
     const auto hooks = CheckRecordingHooks(list);
     recording.list = hooks.status == HookStatus::Ready ? list : nullptr;
-    struct Scope
+
+    const uintptr_t ctxKey = reinterpret_cast<uintptr_t>(context);
+    if (shareFlows && recording.list && ctxKey != 0 &&
+        frameCount >= FallbackFlowScale::kMinMultiGenFrames &&
+        frameIndex >= 1u && frameIndex <= frameCount)
     {
-        Recording* previous;
-        ~Scope() { gRecording = previous; }
-    } scope{gRecording};
-    gRecording = &recording;
-    ScopedVptrSwap vptrSwap(recording.list, hooks.shadow);
-    return XeFG::Execute(context, list, params, interpolationTime);
+        std::lock_guard lock(gShareFlowsMutex);
+        if (frameIndex == 1u)
+        {
+            gShareFlowsCache.Invalidate();
+            recording.shareState.mode = FallbackFlowScale::ShareMode::Record;
+        }
+        else if (gShareFlowsCache.CanSkipCurrentFrame(ctxKey, shareGeneration, frameIndex, frameCount))
+        {
+            recording.shareState.mode = FallbackFlowScale::ShareMode::Skip;
+            recording.shareState.expectedSpan = gShareFlowsCache.span;
+            recording.skippedFlowDispatches.reserve(gShareFlowsCache.span);
+        }
+    }
+
+    xefgd_result_t result{};
+    {
+        struct Scope
+        {
+            Recording* previous;
+            ~Scope() { gRecording = previous; }
+        } scope{gRecording};
+        gRecording = &recording;
+        ScopedVptrSwap vptrSwap(recording.list, hooks.shadow);
+        result = XeFG::Execute(context, list, params, interpolationTime);
+    }
+
+    if (recording.shareState.mode == FallbackFlowScale::ShareMode::Record)
+    {
+        std::lock_guard lock(gShareFlowsMutex);
+        if (result == XEFGD_RESULT_SUCCESS && recording.retimed == 2u && recording.flowScaled &&
+            recording.shareState.completed && recording.shareState.recordedSpan > 0u)
+        {
+            gShareFlowsCache.RecordFirstFrame(ctxKey, shareGeneration, frameCount, recording.shareState.recordedSpan);
+            if (!gShareFlowsLogged.exchange(true, std::memory_order_relaxed))
+            {
+                if (const auto fn = gLog.load(std::memory_order_relaxed))
+                    fn("share_flows", "\"state\":\"active\",\"model\":18,\"span\":" + std::to_string(recording.shareState.recordedSpan));
+            }
+        }
+        else
+        {
+            gShareFlowsCache.Invalidate();
+        }
+    }
+    else if (recording.shareState.mode == FallbackFlowScale::ShareMode::Skip)
+    {
+        std::lock_guard lock(gShareFlowsMutex);
+        if (result == XEFGD_RESULT_SUCCESS && recording.flowScaled &&
+            recording.shareState.completed && !recording.shareState.unshared)
+        {
+            gShareFlowsCache.AdvanceFrame(frameIndex);
+        }
+        else
+        {
+            gShareFlowsCache.Invalidate();
+        }
+    }
+
+    return result;
 }
 
 Status Snapshot() noexcept

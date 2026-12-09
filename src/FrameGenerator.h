@@ -123,6 +123,8 @@ private:
 		uint32_t maxInterpolatedFrames = MaxFrames;
 		// Active model ID read back from libxess_fg.dll after XeFG::Init()
 		int32_t activeModel = 0;
+		// Monotonic generation bumped on context create, history reset, or Execute failure to invalidate ShareFlows.
+		uint64_t shareFlowsGeneration = 1;
 		// Set once per context when a foreign overlay/ReShade command-list wrapper is conditionally unwrapped
 		bool loggedCmdListUnwrap = false;
 		// Set once per context after logging the first D3D12 XeFG::Execute dispatch diagnostics

@@ -1079,6 +1079,18 @@ namespace
 				   "MFG multipliers (3x-6x). Reduces local ghosting halos without dropping\n"
 				   "frames or hitching (0% cost when off; tiny ~0.05-0.15ms GPU cost when on).");
 
+		bool shareFlows = Plugin::options.shareFlows;
+
+		if (api->Checkbox("Share flow nets between fake frames", &shareFlows))
+		{
+			Plugin::options.shareFlows = shareFlows;
+			api->SetBool(self, "ShareFlows", shareFlows);
+			NotifySettingChanged(NoticeKind::LiveSaved, "Share flow nets");
+		}
+		HelpMarker("On DX12 Fallback (model 18) at 3x+ frame generation, runs the optical flow\n"
+				   "networks once at t=0.5 on generated frame 1 and reuses the scaled flows for\n"
+				   "frames 2..N instead of recomputing them. Boosts 3x/4x FPS; no effect on 2x.");
+
 		if (uiVis.showVulkanPacing)
 		{
 		bool spinSleep = Plugin::options.pacingSpinlockSleep;
@@ -1873,6 +1885,9 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.ghostClamp = api->GetBool(self, "GhostClamp", Plugin::options.ghostClamp);
 	if (wchar_t gcEnv[8]{}; GetEnvironmentVariableW(L"XEFG_GHOST_CLAMP", gcEnv, 8) > 0)
 		Plugin::options.ghostClamp = (gcEnv[0] == L'1' || _wcsicmp(gcEnv, L"on") == 0 || _wcsicmp(gcEnv, L"true") == 0);
+	Plugin::options.shareFlows = api->GetBool(self, "ShareFlows", Plugin::options.shareFlows);
+	if (wchar_t sfEnv[8]{}; GetEnvironmentVariableW(L"XEFG_SHARE_FLOWS", sfEnv, 8) > 0)
+		Plugin::options.shareFlows = !(sfEnv[0] == L'0' || _wcsicmp(sfEnv, L"off") == 0 || _wcsicmp(sfEnv, L"false") == 0);
 	Plugin::options.pacingSpinlockSleep = api->GetBool(self, "PacingSpinlockSleep", Plugin::options.pacingSpinlockSleep);
 	Plugin::options.depthInvertedOverride = std::clamp(api->GetInt(self, "DepthInvertedOverride", 0), 0, 2);
 	Plugin::options.jitteredMvOverride = std::clamp(api->GetInt(self, "JitteredMvOverride", 0), 0, 2);

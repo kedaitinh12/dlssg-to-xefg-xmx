@@ -1860,6 +1860,8 @@ bool FrameGenerator::CreateContext()
 
 	newContext->maxInterpolatedFrames = initMaxFrames;
 	newContext->activeModel = XeFG::ContextModel(newContext->handle);
+	newContext->shareFlowsGeneration = 1;
+	xefg_wmma::InvalidateShareFlows(newContext->handle);
 	if (settings.model == XeFGXmxModel || (newContext->activeModel != 0 && newContext->activeModel != settings.model))
 	{
 		Log::Info("XeFG context ready: active model {}, init maxInterpolatedFrames {}",
@@ -2826,6 +2828,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		context->consecutiveExecuteFailures = 0;
 		context->stallCooldownEvaluations = 0;
 		context->stallCooldownUntilMs = 0;
+		++context->shareFlowsGeneration;
 	}
 
 	data.resetHistory = reset;
@@ -3313,17 +3316,20 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	const float model16FlowTime = (tryDot4 && forceFlowTimeHalf)
 		? FallbackFlowScale::ComputeFlowTime(interpolationTime, frameIndex, frameCount, /*forceMultiGen=*/true)
 		: 0.0f;
+	const bool useShareFlowsForDp4a = (settings.model == MfgKernels::Dp4aModel) &&
+		Plugin::options.shareFlows.load(std::memory_order_relaxed);
 	const float fallbackFlowTime = (!tryDot4 && currentExecRoute == ActiveExecRoute::D3D12Dxil &&
 		(settings.model == MfgKernels::Dp4aModel || (settings.model == MfgKernels::MfgModel && forceFlowTimeHalf)))
 		? FallbackFlowScale::ComputeFlowTime(interpolationTime, frameIndex, frameCount,
-			/*forceMultiGen=*/settings.model == MfgKernels::MfgModel)
+			/*forceMultiGen=*/(settings.model == MfgKernels::MfgModel) || useShareFlowsForDp4a)
 		: 0.0f;
 	const auto result = [&]() {
 		Log::ScopedDredEvent dredExecEvent(execCmdList, tryDot4 ? L"dlssg-to-xefg: execute-dot4" : L"dlssg-to-xefg: execute");
 		if (tryDot4)
 			return xefg_wmma::ExecuteDot4(context->handle, execCmdList, params, interpolationTime, usedDot4, dot4SkipReason, model16FlowTime, frameIndex, frameCount);
 		if (fallbackFlowTime > 0.0f)
-			return xefg_wmma::ExecuteFallbackFlowScale(context->handle, execCmdList, params, interpolationTime, fallbackFlowTime);
+			return xefg_wmma::ExecuteFallbackFlowScale(context->handle, execCmdList, params, interpolationTime, fallbackFlowTime,
+				frameIndex, frameCount, useShareFlowsForDp4a, context->shareFlowsGeneration);
 		return XeFG::Execute(context->handle, execCmdList, params, interpolationTime);
 	}();
 	if (profileThis)
@@ -3378,6 +3384,9 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			Log::Debug("XeFG Execute warnings cleared (previous warning {} repeated {}x)", rec.prevCode, rec.prevSuppressed);
 		return InterpolateResult::Interpolated;
 	}
+
+	++context->shareFlowsGeneration;
+	xefg_wmma::InvalidateShareFlows(context->handle);
 
 	if (result > 0)
 	{

@@ -197,4 +197,154 @@ inline bool ValidateResidencySiteOpcode(const uint8_t* site, size_t availableByt
         return false;
     return std::memcmp(site, kResidencyExpectedOpcode.data(), kResidencyExpectedOpcode.size()) == 0;
 }
+
+// v17r58t: ShareFlows state machine for Model 18 (Dp4aModel) on DX12.
+// Frame 1 of a 3x+ batch runs both flow nets at t = 0.5 and records the dispatch span from
+// CoarseIn up to right before FlowUp. Frames 2..N skip that span and scale the cached flows
+// in FlowUp, falling back to an exact replay ("Unshare") if any dispatch shape mismatches.
+enum class ShareMode : uint8_t
+{
+    Off = 0,
+    Record = 1,
+    Skip = 2,
+};
+
+enum class ShareDispatchAction : uint8_t
+{
+    PassThrough = 0,
+    CaptureSkip = 1,
+    EndSkipFlowUp = 2,
+    UnshareAndPassThrough = 3,
+};
+
+struct ShareFlowsCache
+{
+    uintptr_t contextKey{0};
+    uint64_t shareGeneration{0};
+    uint32_t frameCount{0};
+    uint32_t lastFrameIndex{0};
+    uint32_t span{0};
+    bool valid{false};
+
+    void Invalidate() noexcept
+    {
+        contextKey = 0;
+        shareGeneration = 0;
+        frameCount = 0;
+        lastFrameIndex = 0;
+        span = 0;
+        valid = false;
+    }
+
+    bool MatchesBatch(uintptr_t ctx, uint64_t gen, uint32_t count) const noexcept
+    {
+        return valid && span > 0u && contextKey == ctx && shareGeneration == gen && frameCount == count;
+    }
+
+    void RecordFirstFrame(uintptr_t ctx, uint64_t gen, uint32_t count, uint32_t recordedSpan) noexcept
+    {
+        if (ctx == 0 || count < kMinMultiGenFrames || recordedSpan == 0u)
+        {
+            Invalidate();
+            return;
+        }
+        contextKey = ctx;
+        shareGeneration = gen;
+        frameCount = count;
+        lastFrameIndex = 1u;
+        span = recordedSpan;
+        valid = true;
+    }
+
+    bool CanSkipCurrentFrame(uintptr_t ctx, uint64_t gen, uint32_t frameIndex, uint32_t count) const noexcept
+    {
+        return MatchesBatch(ctx, gen, count) && frameIndex >= 2u && frameIndex <= count && frameIndex == lastFrameIndex + 1u;
+    }
+
+    void AdvanceFrame(uint32_t frameIndex) noexcept
+    {
+        lastFrameIndex = frameIndex;
+    }
+};
+
+struct ShareDispatchState
+{
+    ShareMode mode{ShareMode::Off};
+    uint32_t expectedSpan{0};
+    uint32_t recordedSpan{0};
+    uint32_t skippedCount{0};
+    bool activeSpan{false};
+    bool completed{false};
+    bool unshared{false};
+};
+
+inline ShareDispatchAction StepShareDispatch(ShareDispatchState& state, ShaderKind kind) noexcept
+{
+    if (state.mode == ShareMode::Off || state.unshared || state.completed)
+        return ShareDispatchAction::PassThrough;
+
+    if (state.mode == ShareMode::Record)
+    {
+        if (!state.activeSpan)
+        {
+            if (kind == ShaderKind::CoarseIn)
+            {
+                state.activeSpan = true;
+                state.recordedSpan = 1u;
+            }
+        }
+        else
+        {
+            if (kind == ShaderKind::FlowUp)
+            {
+                state.activeSpan = false;
+                state.completed = true;
+            }
+            else
+            {
+                ++state.recordedSpan;
+            }
+        }
+        return ShareDispatchAction::PassThrough;
+    }
+
+    // ShareMode::Skip
+    if (!state.activeSpan)
+    {
+        if (kind == ShaderKind::CoarseIn)
+        {
+            state.activeSpan = true;
+            state.skippedCount = 1u;
+            return ShareDispatchAction::CaptureSkip;
+        }
+        if (kind == ShaderKind::FlowUp)
+        {
+            state.unshared = true;
+            return ShareDispatchAction::UnshareAndPassThrough;
+        }
+        return ShareDispatchAction::PassThrough;
+    }
+
+    if (kind == ShaderKind::FlowUp)
+    {
+        state.activeSpan = false;
+        if (state.skippedCount == state.expectedSpan)
+        {
+            state.completed = true;
+            return ShareDispatchAction::EndSkipFlowUp;
+        }
+        state.unshared = true;
+        return ShareDispatchAction::UnshareAndPassThrough;
+    }
+
+    if (state.skippedCount >= state.expectedSpan)
+    {
+        state.activeSpan = false;
+        state.unshared = true;
+        return ShareDispatchAction::UnshareAndPassThrough;
+    }
+
+    ++state.skippedCount;
+    return ShareDispatchAction::CaptureSkip;
+}
 } // namespace FallbackFlowScale

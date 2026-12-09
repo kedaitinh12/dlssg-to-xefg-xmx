@@ -65,6 +65,8 @@ namespace Plugin
 		// 3D Ghost Clamp (opt-in): perceptual YCoCg 5-point variance clamping + soft agree->near fallback
 		// on moving 3D edges without dropping frames (0% overhead when OFF).
 		std::atomic_bool ghostClamp = false;
+		// Shares optical flow nets across generated frames 2..N of each 3x+ batch on DP4a model 18 (DX12).
+		std::atomic_bool shareFlows = true;
 		// Allows Vulkan present pacer spinlock to sleep/yield to reduce CPU usage
 		std::atomic_bool pacingSpinlockSleep = false;
 		// Extended XeFG flag overrides: 0 = Auto (game), 1 = Force Off, 2 = Force On
