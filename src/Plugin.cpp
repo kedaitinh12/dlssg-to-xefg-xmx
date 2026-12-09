@@ -15,6 +15,7 @@
 #include "VulkanRuntime.h"
 #include "XeFG.h"
 #include "host/XeFgHost.h"
+#include "pacing/HostPresentWait.h"
 #include "loader/EarlyLoaderCore.h"
 #include "loader/SessionMarkerWin.h"
 #include "optiscaler_plugin.h"
@@ -1111,6 +1112,45 @@ namespace
 			{
 				api->TextDisabled("XeFG host: inactive (nvngx route)");
 			}
+
+			static const char* const HostPacingNames[] = { "Auto (HostPresentWait)", "XeFG Native" };
+			int32_t hostPacing = std::clamp(Plugin::options.hostPacingMode.load(std::memory_order_relaxed), 0, 1);
+			if (api->Combo("Host pacing", &hostPacing, HostPacingNames, 2, nullptr))
+			{
+				Plugin::options.hostPacingMode.store(hostPacing, std::memory_order_relaxed);
+				api->SetInt(self, "HostPacingMode", hostPacing);
+				Pacing::HostPresentWait::RefreshPolicy();
+			}
+			HelpMarker("Controls frame pacing on the DX12 XeFG host route (3x+; 2x uses XeFG native pacing).\n"
+					   "Overridden by XEFG_PACING_MODE=auto|hostwait|xefg.");
+
+			static const char* const FlipMeterNames[] = { "Auto", "On", "Off" };
+			int32_t flipMeter = std::clamp(Plugin::options.nvFlipMeteringMode.load(std::memory_order_relaxed), 0, 2);
+			if (api->Combo("Host NV flip metering", &flipMeter, FlipMeterNames, 3, nullptr))
+			{
+				Plugin::options.nvFlipMeteringMode.store(flipMeter, std::memory_order_relaxed);
+				api->SetInt(self, "HostFlipMetering", flipMeter);
+				Pacing::HostPresentWait::RefreshPolicy();
+			}
+			HelpMarker("Uses NVIDIA NvAPI_D3D12_SetFlipConfig on the DX12 host route when available.\n"
+					   "Overridden by XEFG_FLIP_METERING=auto|on|off.");
+
+			const auto ps = Pacing::HostPresentWait::GetStatusSnapshot();
+			if (ps.active)
+			{
+				const std::string pLine = std::format("Host pacing: {} ({}x, rate {:.2f} ms, p50/p95 {:.2f}/{:.2f} ms, late {})",
+					ps.state, ps.fgFactor, ps.rateMs, ps.p50Ms, ps.p95Ms, ps.lateFrames);
+				Green(pLine.c_str());
+			}
+			else if (ps.poisoned)
+			{
+				Red("Host pacing: poisoned (restart game)");
+			}
+			else if (hs.attached)
+			{
+				const std::string pLine = std::format("Host pacing: {}", ps.state);
+				Yellow(pLine.c_str());
+			}
 		}
 
 		bool shareFlows = Plugin::options.shareFlows;
@@ -1926,6 +1966,24 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 			Plugin::options.xefgHostMode.store(1, std::memory_order_relaxed);
 		else if (hostEnv[0] == L'1' || _wcsicmp(hostEnv, L"on") == 0 || _wcsicmp(hostEnv, L"true") == 0 || _wcsicmp(hostEnv, L"auto") == 0)
 			Plugin::options.xefgHostMode.store(0, std::memory_order_relaxed);
+	}
+	Plugin::options.hostPacingMode.store(std::clamp(api->GetInt(self, "HostPacingMode", 0), 0, 1), std::memory_order_relaxed);
+	if (wchar_t pmEnv[24]{}; GetEnvironmentVariableW(L"XEFG_PACING_MODE", pmEnv, 24) > 0)
+	{
+		if (_wcsicmp(pmEnv, L"xefg") == 0 || _wcsicmp(pmEnv, L"native") == 0 || pmEnv[0] == L'0')
+			Plugin::options.hostPacingMode.store(1, std::memory_order_relaxed);
+		else if (_wcsicmp(pmEnv, L"auto") == 0 || _wcsicmp(pmEnv, L"hostwait") == 0 || _wcsicmp(pmEnv, L"host_present_wait") == 0 || pmEnv[0] == L'1')
+			Plugin::options.hostPacingMode.store(0, std::memory_order_relaxed);
+	}
+	Plugin::options.nvFlipMeteringMode.store(std::clamp(api->GetInt(self, "HostFlipMetering", 0), 0, 2), std::memory_order_relaxed);
+	if (wchar_t fmEnv[16]{}; GetEnvironmentVariableW(L"XEFG_FLIP_METERING", fmEnv, 16) > 0)
+	{
+		if (_wcsicmp(fmEnv, L"off") == 0 || _wcsicmp(fmEnv, L"false") == 0 || fmEnv[0] == L'0')
+			Plugin::options.nvFlipMeteringMode.store(2, std::memory_order_relaxed);
+		else if (_wcsicmp(fmEnv, L"on") == 0 || _wcsicmp(fmEnv, L"true") == 0 || fmEnv[0] == L'1')
+			Plugin::options.nvFlipMeteringMode.store(1, std::memory_order_relaxed);
+		else if (_wcsicmp(fmEnv, L"auto") == 0)
+			Plugin::options.nvFlipMeteringMode.store(0, std::memory_order_relaxed);
 	}
 	Plugin::options.shareFlows = api->GetBool(self, "ShareFlows", Plugin::options.shareFlows);
 	if (wchar_t sfEnv[8]{}; GetEnvironmentVariableW(L"XEFG_SHARE_FLOWS", sfEnv, 8) > 0)

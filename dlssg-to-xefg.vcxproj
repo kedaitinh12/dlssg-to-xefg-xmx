@@ -84,6 +84,7 @@
     <ClCompile Include="src\XeFG.cpp" />
     <ClCompile Include="src\XeFGLoader.cpp" />
     <ClCompile Include="src\host\XeFgHost.cpp" />
+    <ClCompile Include="src\pacing\HostPresentWait.cpp" />
   </ItemGroup>
   <ItemGroup Condition="'$(VulkanRuntime)' != 'true'">
     <ClCompile Include="src\D3D12VulkanWmmaOff.cpp" />
@@ -136,6 +137,8 @@
     <ClInclude Include="src\MfgPort\FallbackFlowScalePolicy.h" />
     <ClInclude Include="src\pacing\CadenceClock.h" />
     <ClInclude Include="src\pacing\PacingPolicy.h" />
+    <ClInclude Include="src\pacing\HostPresentWait.h" />
+    <ClInclude Include="src\pacing\HostPresentWaitPolicy.h" />
     <ClInclude Include="src\host\XeFgHost.h" />
     <ClInclude Include="src\host\XeFgHostPolicy.h" />
     <ClInclude Include="src\host\XeFgPatchTransaction.h" />

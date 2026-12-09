@@ -11,6 +11,7 @@
 #include "../PeVersion.h"
 #include "../Plugin.h"
 #include "../XeFG.h"
+#include "../pacing/HostPresentWait.h"
 
 #include <Windows.h>
 #include <d3d12.h>
@@ -658,10 +659,26 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12InitFromSwapChainDesc
 		hSwapChain, hWnd, pDesc, pFullscreenDesc, pApplicationSwapChainCommandQueue, pDxgiFactory, pInitParams);
 	if (res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
 	{
-		auto& s = State();
-		std::lock_guard lock(s.mutex);
-		if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
-			it->second.initialized = true;
+		HMODULE fgMod = nullptr;
+		uint32_t vendorId = 0u;
+		uint32_t fgFactor = 2u;
+		bool pace = false;
+		{
+			auto& s = State();
+			std::lock_guard lock(s.mutex);
+			fgMod = s.fgModule;
+			if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
+			{
+				it->second.initialized = true;
+				vendorId = it->second.vendorId;
+				fgFactor = std::max(2u, it->second.currentInterpolated + 1u);
+				// Only the attached host route paces: host Off, foreign FG mods, Intel native and unknown
+				// builds leave libxess_fg's thunks untouched.
+				pace = it->second.hostActive && s.routeState == "attached";
+			}
+		}
+		if (pace)
+			Pacing::HostPresentWait::Attach(fgMod, pApplicationSwapChainCommandQueue, vendorId, fgFactor, false);
 	}
 	return res;
 }
@@ -692,10 +709,26 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12InitFromSwapChain(
 		hSwapChain, pApplicationSwapChainCommandQueue, pInitParams);
 	if (res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
 	{
-		auto& s = State();
-		std::lock_guard lock(s.mutex);
-		if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
-			it->second.initialized = true;
+		HMODULE fgMod = nullptr;
+		uint32_t vendorId = 0u;
+		uint32_t fgFactor = 2u;
+		bool pace = false;
+		{
+			auto& s = State();
+			std::lock_guard lock(s.mutex);
+			fgMod = s.fgModule;
+			if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
+			{
+				it->second.initialized = true;
+				vendorId = it->second.vendorId;
+				fgFactor = std::max(2u, it->second.currentInterpolated + 1u);
+				// Only the attached host route paces: host Off, foreign FG mods, Intel native and unknown
+				// builds leave libxess_fg's thunks untouched.
+				pace = it->second.hostActive && s.routeState == "attached";
+			}
+		}
+		if (pace)
+			Pacing::HostPresentWait::Attach(fgMod, pApplicationSwapChainCommandQueue, vendorId, fgFactor, false);
 	}
 	return res;
 }
@@ -711,10 +744,13 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainSetNumInterpolatedFrames(
 	const xefg_swapchain_result_t res = api.SetNumInterpolatedFrames(hSwapChain, numInterpolatedFrames);
 	if (res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
 	{
-		auto& s = State();
-		std::lock_guard lock(s.mutex);
-		if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
-			it->second.currentInterpolated = numInterpolatedFrames;
+		{
+			auto& s = State();
+			std::lock_guard lock(s.mutex);
+			if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
+				it->second.currentInterpolated = numInterpolatedFrames;
+		}
+		Pacing::HostPresentWait::SetFgFactor(numInterpolatedFrames + 1u);
 	}
 	return res;
 }
@@ -730,10 +766,13 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainSetEnabled(
 	const xefg_swapchain_result_t res = api.SetEnabled(hSwapChain, enable);
 	if (res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
 	{
-		auto& s = State();
-		std::lock_guard lock(s.mutex);
-		if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
-			it->second.enabled = (enable != 0u);
+		{
+			auto& s = State();
+			std::lock_guard lock(s.mutex);
+			if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
+				it->second.enabled = (enable != 0u);
+		}
+		Pacing::HostPresentWait::SetFgEnabled(enable != 0u);
 	}
 	return res;
 }
@@ -765,11 +804,15 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainDestroy(xefg_swapchain_han
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 
 	const xefg_swapchain_result_t res = api.Destroy(hSwapChain);
+	bool noMoreContexts = false;
 	{
 		auto& s = State();
 		std::lock_guard lock(s.mutex);
 		s.contexts.erase(hSwapChain);
+		noMoreContexts = s.contexts.empty();
 	}
+	if (noMoreContexts)
+		Pacing::HostPresentWait::Detach(res == XEFG_SWAPCHAIN_RESULT_SUCCESS);
 	return res;
 }
 

@@ -56,5 +56,5 @@ Intel and XeSS are trademarks of Intel Corporation or its subsidiaries.
 `src/host/XeFgPatchTransaction.h` and the XeFG unlock byte-pattern cross-checks in `src/host/XeFgHostPolicy.h`
 incorporate transactional patching and unlock site designs adapted from:
 
-- [Coldwood1026/OptiScaler](https://github.com/Coldwood1026/OptiScaler) (`@70676c5`, `XeFGUnlock.h`, GPL-3.0).
-- [Magpie Experimental 0.7.1](https://github.com/SAOG0721/Magpie/releases/tag/v0.7.1-experimental) (`XeSSFGPatchTransaction.h`, `XeSSFGCompatibility.h`, GPL-3.0).
+- [Coldwood1026/OptiScaler](https://github.com/Coldwood1026/OptiScaler) (`@70676c5`, `XeFGUnlock.h`, `XeFGPacing.h`, GPL-3.0).
+- [Magpie Experimental 0.7.1](https://github.com/SAOG0721/Magpie/releases/tag/v0.7.1-experimental) (`XeSSFGPatchTransaction.h`, `XeSSFGCompatibility.h`, `XeSSFGPacing.h`, GPL-3.0).

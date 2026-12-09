@@ -21,6 +21,7 @@
 #include "pacing/CadenceClock.h"
 #include "host/XeFgHostPolicy.h"
 #include "pacing/PacingPolicy.h"
+#include "pacing/HostPresentWaitPolicy.h"
 #include "MfgPort/ModelPortPolicy.h"
 #include "NGX.h"
 #include "MfgPort/Wmma/RecordingTableRegistry.h"
@@ -3586,17 +3587,30 @@ int main()
 		}
 
 		// 2. Host DX12: NVIDIA with flip metering -> FlipQueueNvMetered; AMD -> FlipQueue; Intel -> XefgNative unless FlipQueue forced
-		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, autoUser) == PacingMode::FlipQueueNvMetered);
-		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorNvidia, GpuArch::Nvidia, 3u, false, noCaps, autoUser) == PacingMode::FlipQueue);
+		// v17r59c-2: DX12 host defaults to HostPresentWait at 3x+ on NVIDIA & AMD, and XefgNative at 2x
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, autoUser) == PacingMode::HostPresentWait);
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorNvidia, GpuArch::Nvidia, 3u, false, noCaps, autoUser) == PacingMode::HostPresentWait);
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorNvidia, GpuArch::Nvidia, 2u, false, allCaps, autoUser) == PacingMode::XefgNative);
 		UserSettings noNvMeter = autoUser;
 		noNvMeter.disableNvFlipMetering = true;
-		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, noNvMeter) == PacingMode::FlipQueue);
-		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorAmd, GpuArch::Rdna4, 2u, false, allCaps, autoUser) == PacingMode::FlipQueue);
-		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorAmd, GpuArch::Rdna4, 4u, false, allCaps, autoUser) == PacingMode::FlipQueue);
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, noNvMeter) == PacingMode::HostPresentWait);
+		CHECK(ShouldUseNvFlipMetering(PacingMode::HostPresentWait, kVendorNvidia, false, allCaps, autoUser));
+		CHECK(!ShouldUseNvFlipMetering(PacingMode::HostPresentWait, kVendorNvidia, false, noCaps, autoUser));
+		CHECK(!ShouldUseNvFlipMetering(PacingMode::HostPresentWait, kVendorNvidia, false, allCaps, noNvMeter));
+		CHECK(!ShouldUseNvFlipMetering(PacingMode::HostPresentWait, kVendorNvidia, true, allCaps, autoUser));
+		CHECK(!ShouldUseNvFlipMetering(PacingMode::HostPresentWait, kVendorAmd, false, allCaps, autoUser));
+		UserSettings fmOff = autoUser;
+		fmOff.flipMetering = FlipMeteringUserMode::Off;
+		CHECK(!ShouldUseNvFlipMetering(PacingMode::HostPresentWait, kVendorNvidia, false, allCaps, fmOff));
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorAmd, GpuArch::Rdna4, 2u, false, allCaps, autoUser) == PacingMode::XefgNative);
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorAmd, GpuArch::Rdna4, 3u, false, allCaps, autoUser) == PacingMode::HostPresentWait);
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorAmd, GpuArch::Rdna4, 4u, false, allCaps, autoUser) == PacingMode::HostPresentWait);
 		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorIntel, GpuArch::Intel, 3u, false, allCaps, autoUser) == PacingMode::XefgNative);
 		UserSettings forceFlip = autoUser;
 		forceFlip.mode = PacingUserMode::FlipQueue;
 		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorIntel, GpuArch::Intel, 3u, false, allCaps, forceFlip) == PacingMode::FlipQueue);
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, forceFlip) == PacingMode::FlipQueueNvMetered);
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, fmOff) == PacingMode::HostPresentWait);
 
 		// 3. NvngxDx12: always Streamline regardless of vendor/arch/fg/userMode
 		CHECK(SelectPacingMode(PacingRoute::NvngxDx12, kVendorAmd, GpuArch::Rdna4, 2u, false, allCaps, autoUser) == PacingMode::Streamline);
@@ -3926,6 +3940,120 @@ int main()
 				CHECK(b.mem == snapshot);
 				CHECK(b.restoreOrder.size() == 3u && b.restoreOrder[0] == 16u && b.restoreOrder[1] == 8u && b.restoreOrder[2] == 0u);
 			}
+		}
+	}
+
+	// v17r59c-2: HostPresentWaitPolicy (layout lookup, 16-byte abs jmp, HostWaitScheduler, TimestampDeadline, OutputIntervalStats)
+	{
+		using namespace Pacing;
+
+		// Layout lookup: pinned 1.3.1.78 succeeds, unknown timestamp/size returns nullptr
+		const auto* lay78 = FindHostPresentWaitLayout(0x69CB0F4Du, 0x015ED000u);
+		CHECK(lay78 != nullptr);
+		if (lay78)
+		{
+			CHECK(lay78->presentThunkRva == 0x25C0u);
+			CHECK(lay78->schedThunkRva == 0x3100u);
+			CHECK(lay78->timestampThunkRva == 0x3430u);
+			CHECK(lay78->presentThunkExpected[0] == 0xE9u);
+			CHECK(lay78->schedThunkExpected[0] == 0xE9u);
+			CHECK(lay78->timestampThunkExpected[0] == 0xE9u);
+		}
+		CHECK(FindHostPresentWaitLayout(0x12345678u, 0x015ED000u) == nullptr);
+		CHECK(FindHostPresentWaitLayout(0x69CB0F4Du, 0x01000000u) == nullptr);
+
+		// BuildAbsoluteJump16 encoding: FF 25 00 00 00 00 <addr64> CC CC
+		{
+			const uintptr_t target = static_cast<uintptr_t>(0x00007FF612345678ULL);
+			const auto jmp = BuildAbsoluteJump16(target);
+			CHECK(jmp[0] == 0xFFu && jmp[1] == 0x25u && jmp[2] == 0x00u && jmp[3] == 0x00u && jmp[4] == 0x00u && jmp[5] == 0x00u);
+			uint64_t decoded = 0;
+			std::memcpy(&decoded, jmp.data() + 6, sizeof(decoded));
+			CHECK(decoded == static_cast<uint64_t>(target));
+			CHECK(jmp[14] == 0xCCu && jmp[15] == 0xCCu);
+		}
+
+		// HostWaitScheduler: 2x passthrough (count=1 -> multiplier=2)
+		{
+			HostWaitScheduler sched;
+			const auto p1 = sched.PlanWait(1, 1, 10000000LL, false);
+			const auto p2 = sched.PlanWait(1, 1, 25000000LL, false);
+			CHECK(!p1.active && p1.waitNs == 0);
+			CHECK(!p2.active && p2.waitNs == 0);
+		}
+
+		// HostWaitScheduler: 3x (count=2) steady 15 ms bursts -> 5 ms step, re-anchored each burst
+		{
+			HostWaitScheduler sched;
+			// Prime burst 0 at t=100ms, burst 1 at t=115ms -> median period = 15ms, step = 5ms
+			const auto prime = sched.PlanWait(1, 2, 100000000LL, false);
+			CHECK(!prime.active);
+			const auto b1f1 = sched.PlanWait(1, 2, 115000000LL, false);
+			CHECK(b1f1.active && !b1f1.late);
+			CHECK(b1f1.periodNs == 15000000LL);
+			CHECK(b1f1.stepNs == 5000000LL);
+			CHECK(b1f1.waitNs == 5000000LL);
+			// Frame 2 arrives 5ms later at t=120ms -> target = 125ms -> wait 5ms
+			const auto b1f2 = sched.PlanWait(2, 2, 120000000LL, false);
+			CHECK(b1f2.active && !b1f2.late && b1f2.waitNs == 5000000LL);
+		}
+
+		// HostWaitScheduler: late frames do not carry debt to next burst & catch-up capped at 3 slots
+		{
+			HostWaitScheduler sched;
+			sched.PlanWait(1, 4, 100000000LL, false); // 5x (count=4)
+			sched.PlanWait(1, 4, 120000000LL, false); // period=20ms, step=4ms, target=124ms
+			// Simulate 4 late frames arriving far past target (t=150ms)
+			const auto l1 = sched.PlanWait(2, 4, 150000000LL, false);
+			const auto l2 = sched.PlanWait(3, 4, 150000000LL, false);
+			const auto l3 = sched.PlanWait(4, 4, 150000000LL, false);
+			CHECK(l1.late && l1.waitNs == 0);
+			CHECK(l2.late && l2.waitNs == 0);
+			CHECK(l3.late && l3.waitNs == 0);
+			CHECK(sched.BurstCatchupCount() <= HostWaitScheduler::kMaxCatchupSlots);
+			// Next burst at t=160ms re-anchors cleanly without carrying timing debt
+			const auto nextBurst = sched.PlanWait(1, 4, 160000000LL, false);
+			CHECK(nextBurst.active && !nextBurst.late);
+			CHECK(nextBurst.waitNs == nextBurst.stepNs);
+		}
+
+		// HostWaitScheduler: NVIDIA flip metering skips waits for index > 1
+		{
+			HostWaitScheduler sched;
+			sched.PlanWait(1, 2, 100000000LL, true);
+			const auto f1 = sched.PlanWait(1, 2, 115000000LL, true);
+			const auto f2 = sched.PlanWait(2, 2, 115500000LL, true);
+			CHECK(f1.active && !f1.meteredSkip && f1.waitNs == 5000000LL);
+			CHECK(f2.active && f2.meteredSkip && f2.waitNs == 0);
+		}
+
+		// ComputeTimestampDeadline: 3x..6x restores median step when native ring clamp is smaller; 2x unchanged
+		{
+			HostWaitScheduler sched;
+			// 2x (countPlus1=2): unchanged
+			CHECK(sched.ComputeTimestampDeadline(100000000LL, 15000000LL, 10.0f, 1u, 2u) == 100000000LL);
+			// 3x (countPlus1=3): median=15ms (unit=5ms), ring=9ms (clampedUnit=3ms) -> shift = +2ms on index 1
+			const int64_t ts1 = sched.ComputeTimestampDeadline(100000000LL, 15000000LL, 9.0f, 1u, 3u);
+			CHECK(ts1 == 102000000LL);
+			// Index 2 in same burst adds fixed burstStep (5ms)
+			const int64_t ts2 = sched.ComputeTimestampDeadline(103000000LL, 15000000LL, 9.0f, 2u, 3u);
+			CHECK(ts2 == 107000000LL);
+			// 6x (countPlus1=6): median=18ms (unit=3ms), ring=12ms (clampedUnit=2ms) -> shift = +1ms on index 1
+			const int64_t ts6 = sched.ComputeTimestampDeadline(200000000LL, 18000000LL, 12.0f, 1u, 6u);
+			CHECK(ts6 == 201000000LL);
+		}
+
+		// ComputeOutputIntervalStats: steady 5ms intervals -> p50=p95=p99=5.0, stdDev=0.0
+		{
+			std::array<int64_t, 11> ts{};
+			for (size_t i = 0; i < ts.size(); ++i)
+				ts[i] = static_cast<int64_t>(i) * 5000000LL;
+			const auto st = ComputeOutputIntervalStats(ts.data(), ts.size());
+			CHECK(st.count == 10u);
+			CHECK(std::fabs(st.p50Ms - 5.0) < 1e-6);
+			CHECK(std::fabs(st.p95Ms - 5.0) < 1e-6);
+			CHECK(std::fabs(st.p99Ms - 5.0) < 1e-6);
+			CHECK(st.stdDevMs < 1e-6);
 		}
 	}
 

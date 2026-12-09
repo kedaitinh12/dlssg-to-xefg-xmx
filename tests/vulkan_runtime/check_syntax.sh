@@ -51,6 +51,8 @@ sources=(
 	src/Timing/GpuProfiler.cpp
 	src/pacing/PacingPolicy.h
 	src/pacing/CadenceClock.h
+	src/pacing/HostPresentWaitPolicy.h
+	src/pacing/HostPresentWait.cpp
 	src/host/XeFgPatchTransaction.h
 	src/host/XeFgHostPolicy.h
 	src/host/XeFgHost.cpp

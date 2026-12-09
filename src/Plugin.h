@@ -108,6 +108,10 @@ namespace Plugin
 		std::atomic_bool coopUpSkipCache = false;
 		// DX12 XeFG output host (OptiScaler [Libraries] XeFGPath=<mod dll>): 0 = Auto, 1 = Off (overridden by XEFG_HOST)
 		std::atomic_int32_t xefgHostMode = 0;
+		// Host pacing mode: 0 = Auto (HostPresentWait 3x+), 1 = XeFG Native (overridden by XEFG_PACING_MODE)
+		std::atomic_int32_t hostPacingMode = 0;
+		// NVIDIA flip metering on host route: 0 = Auto, 1 = On, 2 = Off (overridden by XEFG_FLIP_METERING)
+		std::atomic_int32_t nvFlipMeteringMode = 0;
 		// Ignores game-supplied DLSSG.Reset (fixes games that spam Reset=1 every frame; internal safety resets still apply)
 		std::atomic_bool ignoreGameReset = false;
 		// Not saved
