@@ -222,8 +222,13 @@ namespace
 			return {};
 
 		modules.resize(std::min<size_t>(modules.size(), needed / sizeof(HMODULE)));
+		HMODULE selfMod = nullptr;
+		GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+			reinterpret_cast<LPCWSTR>(&LoadedXeFGModules), &selfMod);
 		std::erase_if(modules,
-			[](HMODULE m) { return _wcsicmp(ModulePath(m).filename().c_str(), XeFGDllName) != 0; });
+			[selfMod](HMODULE m) {
+				return m == selfMod || _wcsicmp(ModulePath(m).filename().c_str(), XeFGDllName) != 0;
+			});
 
 		return modules;
 	}
@@ -279,10 +284,13 @@ namespace
 		// context. A game's own libxess_fg.dll is usually loaded and initialized at startup, and OptiScaler can keep
 		// a separate copy in its root that it initializes itself. The copies the install layout points at are tried
 		// first, loaded or not, so the one that actually ends up driving XeFG is the one that gets patched
+		const auto selfPath = ThisModulePath();
 		for (const auto& path : candidates)
 		{
 			std::error_code ec;
 			if (!std::filesystem::exists(path, ec))
+				continue;
+			if (!selfPath.empty() && std::filesystem::equivalent(path, selfPath, ec))
 				continue;
 
 			if (!PreflightCandidate(path, lastDiagnostic))

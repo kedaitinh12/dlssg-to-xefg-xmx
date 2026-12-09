@@ -19,6 +19,7 @@
 #include "MfgPort/Wmma/LayerBenchPolicy.h"
 #include "MfgPort/ExecuteGuard.h"
 #include "pacing/CadenceClock.h"
+#include "host/XeFgHostPolicy.h"
 #include "pacing/PacingPolicy.h"
 #include "MfgPort/ModelPortPolicy.h"
 #include "NGX.h"
@@ -3682,6 +3683,250 @@ int main()
 		CHECK(clock.SampleCount() == prevSamples);
 		CHECK(clock.IgnoredSampleCount() == 2u);
 		CHECK(Near(clock.TargetFrameMs(), savedTarget, 1e-6f));
+	}
+
+
+	// ---- v17r59b: DX12 XeFG output host route policy, transactional patcher & unlock bytes ----
+	{
+		using namespace XeFgHost;
+
+		// 1. SelectHostRoute matrix
+		{
+			HostRouteInput in{};
+			in.userMode = HostMode::Auto;
+			in.vendorId = kVendorAmd;
+			in.versionSupported = true;
+			in.fgOutputIsXeFg = true;
+
+			auto d = SelectHostRoute(in);
+			CHECK(d.active && d.applyMfgPort && d.applyUnlock && std::string(d.reason) == "ok");
+
+			// NVIDIA non-Intel
+			in.vendorId = kVendorNvidia;
+			d = SelectHostRoute(in);
+			CHECK(d.active && d.applyMfgPort && d.applyUnlock && std::string(d.reason) == "ok");
+
+			// Intel native: pass-through without MfgPort or unlock
+			in.vendorId = kVendorIntel;
+			d = SelectHostRoute(in);
+			CHECK(d.active && !d.applyMfgPort && !d.applyUnlock && std::string(d.reason) == "intel_native");
+
+			// Foreign mod yields
+			in.vendorId = kVendorAmd;
+			in.hasForeignMod = true;
+			d = SelectHostRoute(in);
+			CHECK(!d.active && !d.applyMfgPort && !d.applyUnlock && std::string(d.reason) == "foreign_mod");
+			in.hasForeignMod = false;
+
+			// Unsupported version: pass-through without MfgPort or unlock
+			in.versionSupported = false;
+			d = SelectHostRoute(in);
+			CHECK(d.active && !d.applyMfgPort && !d.applyUnlock && std::string(d.reason) == "unsupported_version");
+			in.versionSupported = true;
+
+			// User Off vs Env override (env wins over menu)
+			in.userMode = HostMode::Off;
+			d = SelectHostRoute(in);
+			CHECK(!d.active && std::string(d.reason) == "user_disabled");
+
+			in.envForceOn = true;
+			d = SelectHostRoute(in);
+			CHECK(d.active && d.applyMfgPort && d.applyUnlock && std::string(d.reason) == "ok");
+
+			in.envForceOff = true;
+			d = SelectHostRoute(in);
+			CHECK(!d.active && std::string(d.reason) == "env_disabled");
+			in.envForceOff = false;
+			in.envForceOn = false;
+			in.userMode = HostMode::Auto;
+
+			// Poisoned process permanently disables host route
+			in.poisoned = true;
+			d = SelectHostRoute(in);
+			CHECK(!d.active && std::string(d.reason) == "poisoned");
+			in.poisoned = false;
+
+			// Not XeFG output
+			in.fgOutputIsXeFg = false;
+			d = SelectHostRoute(in);
+			CHECK(!d.active && std::string(d.reason) == "not_host");
+		}
+
+		// 2. Pre-Init WMMA gate invariant (model 18 must NEVER enable WMMA / RS override)
+		CHECK(ShouldEnableWmmaForHostModel(16, true, true));
+		CHECK(!ShouldEnableWmmaForHostModel(18, true, true));
+		CHECK(!ShouldEnableWmmaForHostModel(17, true, true));
+		CHECK(!ShouldEnableWmmaForHostModel(16, false, true));
+		CHECK(!ShouldEnableWmmaForHostModel(16, true, false));
+
+		// 3. FindVendorGateSite: 1.3.1.78 exact match (0x20DA4F, disp 0xCC -> E9 CD 00 00 00 90)
+		{
+			std::vector<uint8_t> code(64, 0x90);
+			// Place pattern at offset 16 so patchRva = sectionRva + 23 == 0x20DA4F
+			const uint32_t sectionRva = 0x20DA4Fu - 23u;
+			const uint8_t pat[22] = {
+				0xE8, 0x11, 0x22, 0x33, 0x44,       // call is_intel
+				0x84, 0xC0,                         // test al, al
+				0x0F, 0x85, 0xCC, 0x00, 0x00, 0x00, // jne +0xCC (exit = +13 + 0xCC)
+				0x83, 0xFB, 0x01,                   // cmp ebx, 1
+				0x0F, 0x86, 0xC3, 0x00, 0x00, 0x00, // jbe +0xC3 (exit = +22 + 0xC3 == +13 + 0xCC)
+			};
+			std::memcpy(code.data() + 16, pat, sizeof(pat));
+			const auto m = FindVendorGateSite(code, sectionRva);
+			CHECK(m.found && !m.ambiguous);
+			CHECK(m.patchRva == kRefVendorGate13178);
+			CHECK(m.branchDisp == 0xCC);
+			const std::array<uint8_t, 6> expOrig = { 0x0F, 0x85, 0xCC, 0x00, 0x00, 0x00 };
+			const std::array<uint8_t, 6> expRepl = { 0xE9, 0xCD, 0x00, 0x00, 0x00, 0x90 };
+			CHECK(m.original == expOrig);
+			CHECK(m.replacement == expRepl);
+
+			// Non-converging branch target must be rejected
+			code[16 + 18] = 0xC4;
+			const auto bad = FindVendorGateSite(code, sectionRva);
+			CHECK(!bad.found && !bad.ambiguous);
+
+			// Duplicate match must be flagged ambiguous
+			code[16 + 18] = 0xC3;
+			std::memcpy(code.data() + 40, pat, sizeof(pat));
+			const auto dup = FindVendorGateSite(code, sectionRva);
+			CHECK(!dup.found && dup.ambiguous);
+		}
+
+		// 4. BuildXeFgUnlockPatches: 1.3.1.78 (4x, no libxell) and 1.3.4.95 (6x, with libxell 0xD1C9), NEVER 0x1A5DE4
+		{
+			VendorGateMatch vg{};
+			vg.found = true;
+			vg.patchRva = kRefVendorGate13178;
+			vg.original = { 0x0F, 0x85, 0xCC, 0x00, 0x00, 0x00 };
+			vg.replacement = { 0xE9, 0xCD, 0x00, 0x00, 0x00, 0x90 };
+
+			UnlockRvas rvas{ kRefOverrideClamp, kRefDefaultCeiling, kRefReportedMax, kRefLiveCountNoReinit, kRefLlGate };
+			std::vector<Patch> fgPatches;
+			std::vector<Patch> llPatches;
+
+			// 1.3.1.78 at 4x (3 generated): 5 FG sites, 0 LL sites, 0x1A5DE4 absent
+			CHECK(BuildXeFgUnlockPatches(3u, 0x16Cu, rvas, vg, true, fgPatches, llPatches));
+			CHECK(fgPatches.size() == 5u);
+			CHECK(llPatches.empty());
+			for (const auto& patch : fgPatches)
+				CHECK(patch.rva != kRefKeep2xModel);
+			CHECK(fgPatches[0].rva == kRefVendorGate13178 && fgPatches[0].size == 6u);
+			CHECK(fgPatches[1].rva == kRefDefaultCeiling && fgPatches[1].replacement[1] == 3u);
+			CHECK(fgPatches[2].rva == kRefOverrideClamp && fgPatches[2].original[2] == 0x6Cu && fgPatches[2].replacement[6] == 3u);
+			CHECK(fgPatches[3].rva == kRefReportedMax && fgPatches[3].replacement[1] == 3u);
+			CHECK(fgPatches[4].rva == kRefLiveCountNoReinit && fgPatches[4].size == 10u && fgPatches[4].replacement[2] == 0x00u);
+
+			// 1.3.4.95 at 6x (5 generated) with libxell gate: overrideCount = 0x18C, 1 LL patch
+			CHECK(BuildXeFgUnlockPatches(5u, 0x18Cu, rvas, vg, true, fgPatches, llPatches));
+			CHECK(fgPatches.size() == 5u);
+			CHECK(llPatches.size() == 1u);
+			CHECK(fgPatches[2].original[2] == 0x8Cu && fgPatches[2].original[3] == 0x01u && fgPatches[2].replacement[6] == 5u);
+			CHECK(llPatches[0].rva == kRefLlGate && llPatches[0].original[2] == 3u && llPatches[0].replacement[2] == 5u);
+
+			// Out-of-range generated count rejected
+			CHECK(!BuildXeFgUnlockPatches(1u, 0x16Cu, rvas, vg, false, fgPatches, llPatches));
+			CHECK(!BuildXeFgUnlockPatches(6u, 0x16Cu, rvas, vg, false, fgPatches, llPatches));
+		}
+
+		// 5. Transactional patcher: Preflight reject, mid-write Rollback, rollback-fail Poisoned, and reverse Restore
+		{
+			struct MockBackend
+			{
+				std::array<uint8_t, 64> mem{};
+				int failPreflightAt = -1;
+				int failWriteAt = -1;
+				int failRestoreAt = -1;
+				int writeCalls = 0;
+				int preflightCalls = 0;
+				std::vector<uint32_t> restoreOrder;
+
+				bool Preflight(Patch& p) noexcept
+				{
+					const int idx = preflightCalls++;
+					if (idx == failPreflightAt)
+						return false;
+					return std::memcmp(mem.data() + p.rva, p.original.data(), p.size) == 0;
+				}
+				bool Write(const Patch& p, bool restore) noexcept
+				{
+					const int idx = writeCalls++;
+					if (restore)
+					{
+						restoreOrder.push_back(p.rva);
+						if (failRestoreAt >= 0 && static_cast<int>(restoreOrder.size()) - 1 == failRestoreAt)
+							return false;
+						std::memcpy(mem.data() + p.rva, p.original.data(), p.size);
+						return true;
+					}
+					if (idx == failWriteAt)
+					{
+						// Simulate partial write before failing verification
+						mem[p.rva] = p.replacement[0];
+						return false;
+					}
+					std::memcpy(mem.data() + p.rva, p.replacement.data(), p.size);
+					return true;
+				}
+			};
+
+			auto make3Patches = []() {
+				std::vector<Patch> v(3);
+				v[0] = { 0u, 4u, { 1, 2, 3, 4 }, { 11, 12, 13, 14 }, 0, "p0" };
+				v[1] = { 8u, 4u, { 5, 6, 7, 8 }, { 15, 16, 17, 18 }, 0, "p1" };
+				v[2] = { 16u, 4u, { 9, 10, 11, 12 }, { 19, 20, 21, 22 }, 0, "p2" };
+				return v;
+			};
+
+			// Preflight rejection: zero writes occur
+			{
+				MockBackend b{};
+				auto patches = make3Patches();
+				for (const auto& pt : patches)
+					std::memcpy(b.mem.data() + pt.rva, pt.original.data(), pt.size);
+				b.failPreflightAt = 2;
+				CHECK(InstallPatches(std::span<Patch>(patches), b) == PatchResult::Rejected);
+				CHECK(b.writeCalls == 0);
+			}
+
+			// Write failure at index 2: rolls back 2, 1, 0 in reverse order and restores original memory
+			{
+				MockBackend b{};
+				auto patches = make3Patches();
+				for (const auto& pt : patches)
+					std::memcpy(b.mem.data() + pt.rva, pt.original.data(), pt.size);
+				const auto snapshot = b.mem;
+				b.failWriteAt = 2;
+				CHECK(InstallPatches(std::span<Patch>(patches), b) == PatchResult::RolledBack);
+				CHECK(b.mem == snapshot);
+				CHECK(b.restoreOrder.size() == 3u && b.restoreOrder[0] == 16u && b.restoreOrder[1] == 8u && b.restoreOrder[2] == 0u);
+			}
+
+			// Rollback failure: returns Poisoned
+			{
+				MockBackend b{};
+				auto patches = make3Patches();
+				for (const auto& pt : patches)
+					std::memcpy(b.mem.data() + pt.rva, pt.original.data(), pt.size);
+				b.failWriteAt = 2;
+				b.failRestoreAt = 1;
+				CHECK(InstallPatches(std::span<Patch>(patches), b) == PatchResult::Poisoned);
+			}
+
+			// Happy path + reverse RestorePatches
+			{
+				MockBackend b{};
+				auto patches = make3Patches();
+				for (const auto& pt : patches)
+					std::memcpy(b.mem.data() + pt.rva, pt.original.data(), pt.size);
+				const auto snapshot = b.mem;
+				CHECK(InstallPatches(std::span<Patch>(patches), b) == PatchResult::Success);
+				CHECK(b.mem[0] == 11 && b.mem[8] == 15 && b.mem[16] == 19);
+				CHECK(RestorePatches(std::span<const Patch>(patches), b));
+				CHECK(b.mem == snapshot);
+				CHECK(b.restoreOrder.size() == 3u && b.restoreOrder[0] == 16u && b.restoreOrder[1] == 8u && b.restoreOrder[2] == 0u);
+			}
+		}
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

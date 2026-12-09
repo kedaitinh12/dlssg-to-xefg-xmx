@@ -106,6 +106,8 @@ namespace Plugin
 		// Session-only live A/B toggle for K=16 Flow LDS buffering (0=double default, 1=single_win, 2=single_wsm, 3=single_both)
 		std::atomic_int32_t coopFlowLdsMode = 0;
 		std::atomic_bool coopUpSkipCache = false;
+		// DX12 XeFG output host (OptiScaler [Libraries] XeFGPath=<mod dll>): 0 = Auto, 1 = Off (overridden by XEFG_HOST)
+		std::atomic_int32_t xefgHostMode = 0;
 		// Ignores game-supplied DLSSG.Reset (fixes games that spam Reset=1 every frame; internal safety resets still apply)
 		std::atomic_bool ignoreGameReset = false;
 		// Not saved

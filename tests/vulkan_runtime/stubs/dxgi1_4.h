@@ -97,7 +97,37 @@ struct IDXGIFactory1 : IDXGIFactory
 	virtual HRESULT EnumAdapters1(UINT, IDXGIAdapter1**) { return E_FAIL; }
 };
 
-struct IDXGIFactory4 : IDXGIFactory1
+struct DXGI_SWAP_CHAIN_DESC1
+{
+	UINT Width;
+	UINT Height;
+	DXGI_FORMAT Format;
+	BOOL Stereo;
+	UINT SampleCount;
+	UINT SampleQuality;
+	UINT BufferUsage;
+	UINT BufferCount;
+	UINT Scaling;
+	UINT SwapEffect;
+	UINT AlphaMode;
+	UINT Flags;
+};
+
+struct DXGI_SWAP_CHAIN_FULLSCREEN_DESC
+{
+	UINT RefreshRateNumerator;
+	UINT RefreshRateDenominator;
+	UINT ScanlineOrdering;
+	UINT Scaling;
+	BOOL Windowed;
+};
+
+struct IDXGIFactory2 : IDXGIFactory1
+{
+	virtual BOOL IsWindowedStereoEnabled() { return FALSE; }
+};
+
+struct IDXGIFactory4 : IDXGIFactory2
 {
 	virtual HRESULT EnumAdapterByLuid(LUID, REFIID, void**) { return E_FAIL; }
 };

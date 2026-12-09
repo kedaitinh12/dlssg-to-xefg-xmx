@@ -51,6 +51,9 @@ sources=(
 	src/Timing/GpuProfiler.cpp
 	src/pacing/PacingPolicy.h
 	src/pacing/CadenceClock.h
+	src/host/XeFgPatchTransaction.h
+	src/host/XeFgHostPolicy.h
+	src/host/XeFgHost.cpp
 )
 
 # xvk.h includes <windows.h> in lower case, and a stubs folder can't have that next to Windows.h: a checkout on Windows, or an

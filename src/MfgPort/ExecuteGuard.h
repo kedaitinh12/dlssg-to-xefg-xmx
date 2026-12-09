@@ -92,6 +92,8 @@ inline std::atomic<LogFunction> gLog{ nullptr };
 inline std::mutex gMutex;
 inline void* gTarget = nullptr;
 inline ExecuteFn gOrigExecute = nullptr;
+inline std::array<uint8_t, 8> gPatchedPrologue{};
+inline bool gHasPatchedPrologue = false;
 inline std::atomic_bool gInstalled{ false };
 inline std::atomic_bool gYielded{ false };
 inline std::string gYieldReason;
@@ -234,7 +236,22 @@ inline bool Install(void* executeAddr) noexcept
 	if (detail::gInstalled.load(std::memory_order_acquire))
 	{
 		if (detail::gTarget == executeAddr)
-			return true;
+		{
+			// If libxess_fg.dll unloaded and reloaded at the exact same address, verify MinHook's
+			// trampoline prologue is still intact; otherwise remove the stale hook and re-install.
+			bool trampolineIntact = true;
+			if (detail::gHasPatchedPrologue)
+			{
+				std::array<uint8_t, 8> current{};
+				SIZE_T bytesRead = 0;
+				trampolineIntact =
+					ReadProcessMemory(GetCurrentProcess(), executeAddr, current.data(), current.size(), &bytesRead) != FALSE &&
+					bytesRead == current.size() &&
+					current == detail::gPatchedPrologue;
+			}
+			if (trampolineIntact)
+				return true;
+		}
 		if (detail::gTarget)
 		{
 			MH_DisableHook(detail::gTarget);
@@ -242,6 +259,7 @@ inline bool Install(void* executeAddr) noexcept
 		}
 		detail::gTarget = nullptr;
 		detail::gOrigExecute = nullptr;
+		detail::gHasPatchedPrologue = false;
 		detail::gInstalled.store(false, std::memory_order_release);
 	}
 
@@ -268,6 +286,13 @@ inline bool Install(void* executeAddr) noexcept
 
 	detail::gTarget = executeAddr;
 	detail::gOrigExecute = reinterpret_cast<detail::ExecuteFn>(orig);
+	{
+		SIZE_T bytesRead = 0;
+		detail::gHasPatchedPrologue =
+			ReadProcessMemory(GetCurrentProcess(), executeAddr, detail::gPatchedPrologue.data(),
+				detail::gPatchedPrologue.size(), &bytesRead) != FALSE &&
+			bytesRead == detail::gPatchedPrologue.size();
+	}
 	detail::gInstalled.store(true, std::memory_order_release);
 	detail::EmitLog("execute_guard", "\"installed\":true");
 	return true;
