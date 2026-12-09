@@ -3438,6 +3438,18 @@ int main()
 		CHECK(ev == "\"group\":\"tensor_fmt\",\"table\":5,\"key\":\"i17\",\"field\":32,\"owner\":\"fallback_tensor_vec_t5\",\"cow\":true");
 	}
 
+	// v17r58s: ShouldOverrideRootSignature gate (must return false when routeEnabled=false, e.g. DP4a model 18).
+	{
+		CHECK(VulkanPolicy::ShouldOverrideRootSignature(true, true, true, 1u));
+		CHECK(VulkanPolicy::ShouldOverrideRootSignature(true, true, true, 17u));
+		CHECK(!VulkanPolicy::ShouldOverrideRootSignature(true, true, false, 1u));
+		CHECK(!VulkanPolicy::ShouldOverrideRootSignature(true, true, false, 17u));
+		CHECK(!VulkanPolicy::ShouldOverrideRootSignature(false, true, true, 1u));
+		CHECK(!VulkanPolicy::ShouldOverrideRootSignature(true, false, true, 1u));
+		CHECK(!VulkanPolicy::ShouldOverrideRootSignature(true, true, true, 0u));
+		CHECK(!VulkanPolicy::ShouldOverrideRootSignature(false, false, false, 0u));
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

@@ -1779,6 +1779,7 @@ bool FrameGenerator::CreateContext()
 		XeFG::ClearModelOverride();
 
 	xefg_wmma::ResetFallbackFlowShaderSetLog();
+	xefg_wmma::ResetRsOverrideStats();
 	const auto vendorIds = ResolveRealVendorIds(device.Get());
 	const bool showRealVendor = RealVendorPolicy::ShouldShowRealVendorToXeFG(
 		settings.model, vendorIds.realVendorId, vendorIds.dxgiVendorId, RealVendor::IsDisabledByEnv());
@@ -1873,6 +1874,8 @@ bool FrameGenerator::CreateContext()
 			createMs, initMs, createMs + initMs,
 			psoCacheAfter.hits - psoCacheBefore.hits,
 			psoCacheAfter.misses - psoCacheBefore.misses);
+		const auto rsOv = xefg_wmma::GetRsOverrideStats();
+		Log::Info("rs_override \"applied\":{},\"skipped_route_off\":{}", rsOv.applied, rsOv.skippedRouteOff);
 		D3D12VulkanWmma::LogVramSnapshot(device.Get(), "context_ready");
 	}
 

@@ -88,8 +88,15 @@ uint8_t UNetChainState() noexcept;
 uint32_t UNetChainKernelsDone() noexcept;
 uint32_t UNetChainKernelsTotal() noexcept;
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
+struct RsOverrideStats
+{
+    uint64_t applied{0};
+    uint64_t skippedRouteOff{0};
+};
+void ResetRsOverrideStats() noexcept;
+RsOverrideStats GetRsOverrideStats() noexcept;
 using CreateRootSigFn = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, UINT, const void*, SIZE_T, REFIID, void**);
-bool TryCreateOverrideRootSignature(ID3D12Device* device, UINT nodeMask, const void* blob, SIZE_T blobBytes, REFIID iid, void** out, CreateRootSigFn origCreate) noexcept;
+bool TryCreateOverrideRootSignature(ID3D12Device* device, UINT nodeMask, const void* blob, SIZE_T blobBytes, REFIID iid, void** out, CreateRootSigFn origCreate, const void** usedBlob = nullptr, SIZE_T* usedBytes = nullptr) noexcept;
 using CreateComputePsoFn = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, const D3D12_COMPUTE_PIPELINE_STATE_DESC*, REFIID, void**);
 void OnCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID iid, void* stockPso, CreateComputePsoFn origCreate) noexcept;
 void OnCreateProviderComputePsoForDump(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID iid, void* stockPso) noexcept;

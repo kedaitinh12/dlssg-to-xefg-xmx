@@ -69,6 +69,8 @@ std::atomic<uint64_t> gMaskedStock{0};
 std::atomic<uint64_t> gLayerMaskLastPollTickMs{0};
 std::atomic<uint64_t> gLayerMaskLastMtime{0};
 std::atomic<bool> gLayerMaskFilePresent{false};
+std::atomic<uint64_t> gRsOverrideApplied{0};
+std::atomic<uint64_t> gRsOverrideSkippedRouteOff{0};
 void Log(const char* stage, const std::string& fields) noexcept;
 
 constexpr bool WmmaMaskProgramsMatchKLayers() noexcept
@@ -1901,12 +1903,33 @@ void OnCreateProviderComputePsoForDump(const D3D12_COMPUTE_PIPELINE_STATE_DESC* 
     }
 }
 
-bool TryCreateOverrideRootSignature(ID3D12Device* device, UINT nodeMask, const void* blob, SIZE_T blobBytes,
-                                    REFIID iid, void** out, CreateRootSigFn origCreate) noexcept
+void ResetRsOverrideStats() noexcept
 {
+    gRsOverrideApplied.store(0, std::memory_order_relaxed);
+    gRsOverrideSkippedRouteOff.store(0, std::memory_order_relaxed);
+}
+
+RsOverrideStats GetRsOverrideStats() noexcept
+{
+    return RsOverrideStats{
+        gRsOverrideApplied.load(std::memory_order_relaxed),
+        gRsOverrideSkippedRouteOff.load(std::memory_order_relaxed)
+    };
+}
+
+bool TryCreateOverrideRootSignature(ID3D12Device* device, UINT nodeMask, const void* blob, SIZE_T blobBytes,
+                                    REFIID iid, void** out, CreateRootSigFn origCreate,
+                                    const void** usedBlob, SIZE_T* usedBytes) noexcept
+{
+    if (usedBlob)
+        *usedBlob = blob;
+    if (usedBytes)
+        *usedBytes = blobBytes;
     ShutdownAdmission::Guard psoGuard(gPsoHookAdmission);
-    if (!psoGuard || !NativeWmmaActive() ||
-        NativeWmmaBackend() != static_cast<uint8_t>(VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt))
+    const bool nativeActive = NativeWmmaActive();
+    const bool backendAmdExt =
+        NativeWmmaBackend() == static_cast<uint8_t>(VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt);
+    if (!psoGuard || !nativeActive || !backendAmdExt)
         return false;
     if (!device || !blob || !out || !origCreate || !MatchesKnownLayerSize(blobBytes))
         return false;
@@ -1918,12 +1941,26 @@ bool TryCreateOverrideRootSignature(ID3D12Device* device, UINT nodeMask, const v
         const uint8_t layerIdx = xefg_cuda::LayerForSha256(sha256_util::LowerHex(digest));
         if (!layerIdx || layerIdx > std::size(xefg_cuda::kLayers))
             return false;
+        const bool routeEnabled = Enabled();
+        if (!VulkanPolicy::ShouldOverrideRootSignature(nativeActive, backendAmdExt, routeEnabled, layerIdx))
+        {
+            if (!routeEnabled)
+                gRsOverrideSkippedRouteOff.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
         const auto& ovBlob = gOverrideBlobs[layerIdx - 1];
         if (ovBlob.empty())
             return false;
         const HRESULT hr = origCreate(device, nodeMask, ovBlob.data(), ovBlob.size(), iid, out);
         if (SUCCEEDED(hr) && *out)
+        {
+            if (usedBlob)
+                *usedBlob = ovBlob.data();
+            if (usedBytes)
+                *usedBytes = ovBlob.size();
+            gRsOverrideApplied.fetch_add(1, std::memory_order_relaxed);
             return true;
+        }
         const uint64_t fails = gNativePsoFailures.fetch_add(1, std::memory_order_relaxed) + 1;
         const bool skipVkBridge = gIsRdna3Igpu.load(std::memory_order_acquire) && !gForceRdna3IgpuVkWmma.load(std::memory_order_acquire);
         gNativeDegraded.store(true, std::memory_order_release);
@@ -1947,7 +1984,7 @@ void OnCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPE
                                   REFIID iid, void* stockPsoObj, CreateComputePsoFn origCreate) noexcept
 {
     ShutdownAdmission::Guard psoGuard(gPsoHookAdmission);
-    if (!psoGuard || !UsesD3D12Dot4Override() || !device || !desc || !stockPsoObj || !origCreate)
+    if (!psoGuard || !Enabled() || !UsesD3D12Dot4Override() || !device || !desc || !stockPsoObj || !origCreate)
         return;
     if (!desc->CS.pShaderBytecode || !MatchesKnownLayerSize(desc->CS.BytecodeLength))
         return;

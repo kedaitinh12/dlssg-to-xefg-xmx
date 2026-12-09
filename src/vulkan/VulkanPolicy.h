@@ -3384,6 +3384,15 @@ namespace VulkanPolicy
 		return true;
 	}
 
+	// AMD driver ext root-signature override (u0, space2147420894) must only apply when the ported
+	// WMMA route is actively enabled for this context; DP4a model 18 shares U-Net root signature
+	// hashes with the ported layers and must keep its stock root signatures.
+	constexpr bool ShouldOverrideRootSignature(
+		bool nativeActive, bool backendAmdExt, bool routeEnabled, uint8_t layerIdx) noexcept
+	{
+		return nativeActive && backendAmdExt && routeEnabled && layerIdx != 0u;
+	}
+
 	// Live frame-boundary A/B hotkey target (XEFG_AB_TOGGLE_KEY / XEFG_AB_TOGGLE_TARGET).
 	enum class AbToggleTarget : uint8_t
 	{

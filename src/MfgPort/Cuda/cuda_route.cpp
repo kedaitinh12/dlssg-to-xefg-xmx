@@ -1325,15 +1325,17 @@ HRESULT STDMETHODCALLTYPE HookCreateRootSignature(ID3D12Device* self, UINT nodeM
     const auto orig = DeviceOriginal<CreateRootSigFn>(self, kCreateRootSignature);
     const bool providerCaller = blob && blobBytes > 0 && (FromProvider(caller) || FromWrapper(caller));
     HRESULT result = S_OK;
+    const void* usedBlob = blob;
+    SIZE_T usedBytes = blobBytes;
     const bool overridden = providerCaller &&
-        xefg_wmma::TryCreateOverrideRootSignature(self, nodeMask, blob, blobBytes, iid, out, orig);
+        xefg_wmma::TryCreateOverrideRootSignature(self, nodeMask, blob, blobBytes, iid, out, orig, &usedBlob, &usedBytes);
     if (!overridden)
         result = orig(self, nodeMask, blob, blobBytes, iid, out);
-    if (SUCCEEDED(result) && blob && blobBytes > 0 && out && *out && providerCaller)
+    if (SUCCEEDED(result) && usedBlob && usedBytes > 0 && out && *out && providerCaller)
     {
         ComPtr<ID3D12RootSignature> rs;
         if (SUCCEEDED(static_cast<IUnknown*>(*out)->QueryInterface(IID_PPV_ARGS(&rs))) && rs)
-            RecordPipelineRootSignature(rs.Get(), nodeMask, blob, blobBytes);
+            RecordPipelineRootSignature(rs.Get(), nodeMask, usedBlob, usedBytes);
     }
     return result;
 }
@@ -1354,7 +1356,7 @@ HRESULT STDMETHODCALLTYPE HookCreateComputePipelineState(ID3D12Device* self, con
         if (providerCaller)
         {
             xefg_wmma::OnCreateProviderComputePsoForDump(desc, iid, *out);
-            if (xefg_wmma::UsesD3D12Dot4Override())
+            if (xefg_wmma::Enabled() && xefg_wmma::UsesD3D12Dot4Override())
                 xefg_wmma::OnCreateComputePipelineState(self, desc, iid, *out, orig);
             xefg_wmma::OnCreateFallbackFlowPipelineState(self, desc, iid, *out, orig);
         }
