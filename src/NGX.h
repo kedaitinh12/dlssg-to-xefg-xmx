@@ -2,6 +2,7 @@
 // because NVIDIA's headers aren't GPL compatible.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 
 struct ID3D11Resource;
@@ -19,18 +20,36 @@ constexpr NGXResult NGX_FAIL_NOT_INITIALIZED = NGX_FAIL | 7;
 
 constexpr uint32_t NGX_FEATURE_FRAME_GENERATION = 11;
 
+enum class NGXHandleApi : uint32_t
+{
+	D3D12 = 0,
+	Vulkan = 1,
+};
+
 struct NGXHandle
 {
 	uint32_t Id;
+	NGXHandleApi Api = NGXHandleApi::D3D12;
 };
 
-// The handles of the Vulkan exports have this bit set in Id. A handle given to the other API's exports is recognised
-// by it instead of being read as the wrong struct
-constexpr uint32_t NGX_HANDLE_VULKAN = 0x80000000;
+inline constexpr uint32_t NGX_HANDLE_MAX_ID = 1000000u;
 
-inline bool IsVulkanHandle(const NGXHandle* handle)
+inline uint32_t NextNGXHandleId(std::atomic_uint32_t& counter) noexcept
 {
-	return (handle->Id & NGX_HANDLE_VULKAN) != 0;
+	// Shared 1-based handle IDs stay strictly < 1,000,000 (1..999,999).
+	const uint32_t seq = counter.fetch_add(1u, std::memory_order_relaxed);
+	return 1u + (seq % (NGX_HANDLE_MAX_ID - 1u));
+}
+
+inline uint32_t AllocateSharedNGXHandleId() noexcept
+{
+	static std::atomic_uint32_t sharedCounter{ 0u };
+	return NextNGXHandleId(sharedCounter);
+}
+
+inline bool IsVulkanHandle(const NGXHandle* handle) noexcept
+{
+	return handle && handle->Api == NGXHandleApi::Vulkan;
 }
 
 struct NGXFeatureRequirement

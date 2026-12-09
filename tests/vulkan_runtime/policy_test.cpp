@@ -17,7 +17,9 @@
 #include "MfgPort/Wmma/DispatchGraphPolicy.h"
 #include "MfgPort/Wmma/VariantSelectionPolicy.h"
 #include "MfgPort/Wmma/LayerBenchPolicy.h"
+#include "MfgPort/ExecuteGuard.h"
 #include "MfgPort/ModelPortPolicy.h"
+#include "NGX.h"
 #include "MfgPort/Wmma/RecordingTableRegistry.h"
 #include "RealVendorPolicy.h"
 #include <cmath>
@@ -3513,6 +3515,53 @@ int main()
 		const auto rOob = VulkanPolicy::ResolveOutputInterpolatedSubrect(
 			3000u, 0u, 100u, 100u, true, true, true, true, bb, 2560u, 1440u);
 		CHECK(rOob == full);
+	}
+
+	// v17r59a: NGXHandle shared IDs (< 1,000,000 + wrap), ShareFlowsMode selection, foreign FG mod matching
+	{
+		std::set<uint32_t> seenIds;
+		std::atomic_uint32_t counter{ 0u };
+		for (int i = 0; i < 64; ++i)
+		{
+			const uint32_t id = NextNGXHandleId(counter);
+			const NGXHandleApi api = (i % 2 == 0) ? NGXHandleApi::D3D12 : NGXHandleApi::Vulkan;
+			const NGXHandle h{ id, api };
+			CHECK(h.Id >= 1u && h.Id < NGX_HANDLE_MAX_ID);
+			CHECK(seenIds.insert(h.Id).second);
+			CHECK(IsVulkanHandle(&h) == (api == NGXHandleApi::Vulkan));
+		}
+		CHECK(!IsVulkanHandle(nullptr));
+
+		// Wraparound check: 999,998 -> 999,999 -> 1 (always strictly < 1,000,000)
+		std::atomic_uint32_t wrapCounter{ NGX_HANDLE_MAX_ID - 3u };
+		CHECK(NextNGXHandleId(wrapCounter) == NGX_HANDLE_MAX_ID - 2u);
+		CHECK(NextNGXHandleId(wrapCounter) == NGX_HANDLE_MAX_ID - 1u);
+		CHECK(NextNGXHandleId(wrapCounter) == 1u);
+		CHECK(NextNGXHandleId(wrapCounter) == 2u);
+
+		// Shared allocator across D3D12 and Vulkan
+		const uint32_t s1 = AllocateSharedNGXHandleId();
+		const uint32_t s2 = AllocateSharedNGXHandleId();
+		CHECK(s1 >= 1u && s1 < NGX_HANDLE_MAX_ID);
+		CHECK(s2 >= 1u && s2 < NGX_HANDLE_MAX_ID);
+		CHECK(s2 == (s1 % (NGX_HANDLE_MAX_ID - 1u)) + 1u);
+
+		// ShareFlowsMode selection: PerFrame on DX12 nvngx, PerBatch on Vulkan and DX12 host
+		CHECK(ExecuteGuard::SelectShareFlowsMode(false, false) == ExecuteGuard::ShareFlowsMode::PerFrame);
+		CHECK(ExecuteGuard::SelectShareFlowsMode(true, false) == ExecuteGuard::ShareFlowsMode::PerBatch);
+		CHECK(ExecuteGuard::SelectShareFlowsMode(false, true) == ExecuteGuard::ShareFlowsMode::PerBatch);
+		CHECK(ExecuteGuard::SelectShareFlowsMode(true, true) == ExecuteGuard::ShareFlowsMode::PerBatch);
+
+		// Foreign FG mod detection
+		CHECK(ExecuteGuard::MatchForeignMfgModule(L"MFGUnlocker.dll"));
+		CHECK(ExecuteGuard::MatchForeignMfgModule(L"C:\\Games\\mods\\RTXMFG_v2.dll"));
+		CHECK(ExecuteGuard::MatchForeignMfgModule(L"mfgunlock-standalone.addon64"));
+		CHECK(ExecuteGuard::MatchForeignMfgModule(L"rtx-encore.dll"));
+		CHECK(ExecuteGuard::MatchForeignMfgModule(L"DLSSG-Transfusion.dll"));
+		CHECK(!ExecuteGuard::MatchForeignMfgModule(L"dlssg_to_xefg_intel_is_better.dll"));
+		CHECK(!ExecuteGuard::MatchForeignMfgModule(L"libxess_fg.dll"));
+		CHECK(!ExecuteGuard::MatchForeignMfgModule(L"nvngx_dlssg.dll"));
+		CHECK(!ExecuteGuard::MatchForeignMfgModule(L""));
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

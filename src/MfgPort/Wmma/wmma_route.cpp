@@ -22,6 +22,7 @@
 #include <cstring>
 #include <cwchar>
 #include <fstream>
+#include <optional>
 #include <iterator>
 #include <mutex>
 #include <string_view>
@@ -2585,131 +2586,169 @@ static HookResult CheckRecordingHooks(ID3D12GraphicsCommandList* list)
     return result;
 }
 
-xefgd_result_t ExecuteDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* list,
-                           const xefgd_exec_params_t& params, float interpolationTime, bool& usedDot4, const char*& skipReason, float flowTime,
-                           uint32_t frameIndex, uint32_t frameCount)
+struct ActiveDot4State
+{
+    Recording recording{};
+    HookResult hooks{};
+    const ListVtableOrig* prevChainOriginal{};
+    Recording* prevRecording{};
+    std::optional<ScopedVptrSwap> vptrSwap;
+    bool dumpThis{false};
+    bool active{false};
+};
+thread_local ActiveDot4State gActiveDot4{};
+
+struct ActiveFallbackFlowState
+{
+    Recording recording{};
+    HookResult hooks{};
+    Recording* prevRecording{};
+    std::optional<ScopedVptrSwap> vptrSwap;
+    uintptr_t ctxKey{0};
+    uint32_t frameIndex{0};
+    uint32_t frameCount{0};
+    uint64_t shareGeneration{0};
+    bool active{false};
+};
+thread_local ActiveFallbackFlowState gActiveFallbackFlow{};
+
+void BeginDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& params,
+               float flowTime, uint32_t frameIndex, uint32_t frameCount) noexcept
 {
     static const bool sFlowScaleDisabled = IsEnvOn(L"XEFG_DISABLE_FALLBACK_FLOW_SCALE");
-    Recording recording{};
-    const auto hooks = CheckRecordingHooks(list);
-    recording.list = hooks.status == HookStatus::Ready ? list : nullptr;
-    recording.context = context;
-    recording.flowScaleOnly = false;
+    auto& st = gActiveDot4;
+    st.recording = Recording{};
+    st.hooks = CheckRecordingHooks(list);
+    st.recording.list = st.hooks.status == HookStatus::Ready ? list : nullptr;
+    st.recording.context = context;
+    st.recording.flowScaleOnly = false;
     if (!sFlowScaleDisabled && flowTime > 0.0f && flowTime < 1.0f &&
         gFallbackFlowUpReady.load(std::memory_order_acquire) &&
         !gFallbackFlowUpFailed.load(std::memory_order_acquire))
     {
-        recording.flowTime = flowTime;
+        st.recording.flowTime = flowTime;
     }
-    recording.abOverrideActive = gAbPairActive.load(std::memory_order_acquire);
-    recording.abRoute = gAbPairRoute.load(std::memory_order_acquire);
-    recording.abChainEnabled = gAbPairChain.load(std::memory_order_acquire);
-    recording.abW32Mask = gAbPairW32Mask.load(std::memory_order_acquire);
-    recording.abW64Mask = gAbPairW64Mask.load(std::memory_order_acquire);
-    recording.abPassUser = gAbPassUser.load(std::memory_order_acquire);
-    recording.abBeginPass = gAbBeginPass.load(std::memory_order_acquire);
-    recording.abEndPass = gAbEndPass.load(std::memory_order_acquire);
+    st.recording.abOverrideActive = gAbPairActive.load(std::memory_order_acquire);
+    st.recording.abRoute = gAbPairRoute.load(std::memory_order_acquire);
+    st.recording.abChainEnabled = gAbPairChain.load(std::memory_order_acquire);
+    st.recording.abW32Mask = gAbPairW32Mask.load(std::memory_order_acquire);
+    st.recording.abW64Mask = gAbPairW64Mask.load(std::memory_order_acquire);
+    st.recording.abPassUser = gAbPassUser.load(std::memory_order_acquire);
+    st.recording.abBeginPass = gAbBeginPass.load(std::memory_order_acquire);
+    st.recording.abEndPass = gAbEndPass.load(std::memory_order_acquire);
     PollWmmaLayerMaskFile(/*force=*/false);
-    ChainRecordingScope chainScope(recording.list ? hooks.original : nullptr);
-    if (recording.list)
+    st.prevChainOriginal = gChainOriginal;
+    gChainOriginal = st.recording.list ? st.hooks.original : nullptr;
+    if (st.recording.list)
         gUNetChain.TickBeforeExecute(list);
-    const bool dumpThis = recording.list &&
+    st.dumpThis = st.recording.list &&
         gDispatchDump.BeginExecute(list, params.prev.backBuffer.size.x, params.prev.backBuffer.size.y,
                                    XeFG::ContextModel(context), frameIndex, frameCount);
-    struct Scope
-    {
-        Recording* previous;
-        ~Scope() { gRecording = previous; }
-    } scope{gRecording};
-    gRecording = &recording;
-    xefgd_result_t result{};
-    {
-        ScopedVptrSwap vptrSwap(recording.list, hooks.shadow);
-        result = XeFG::Execute(context, list, params, interpolationTime);
-    }
-    if (dumpThis)
-        gDispatchDump.EndExecute(list);
-    if (recording.list)
+    st.prevRecording = gRecording;
+    gRecording = &st.recording;
+    st.vptrSwap.emplace(st.recording.list, st.hooks.shadow);
+    st.active = true;
+}
+
+void EndDot4(xefgd_result_t result, bool& usedDot4, const char*& skipReason) noexcept
+{
+    auto& st = gActiveDot4;
+    if (!st.active)
+        return;
+    st.active = false;
+    st.vptrSwap.reset();
+    gRecording = st.prevRecording;
+    if (st.dumpThis)
+        gDispatchDump.EndExecute(st.recording.list);
+    gChainOriginal = st.prevChainOriginal;
+    if (st.recording.list)
     {
         const bool allowChain = (gWmmaLayerOff.load(std::memory_order_acquire) == 0u) &&
-            (!recording.abOverrideActive || (recording.abRoute == 2u && recording.abChainEnabled));
-        gUNetChain.OnExecuteComplete(allowChain, recording.unetCap);
+            (!st.recording.abOverrideActive || (st.recording.abRoute == 2u && st.recording.abChainEnabled));
+        gUNetChain.OnExecuteComplete(allowChain, st.recording.unetCap);
     }
-    usedDot4 = recording.dispatched;
+    usedDot4 = st.recording.dispatched;
     if (!usedDot4)
     {
-        if (!recording.list)
-            skipReason = HookReason(hooks.status);
+        if (!st.recording.list)
+            skipReason = HookReason(st.hooks.status);
         else if (result != XEFGD_RESULT_SUCCESS)
             skipReason = ReportMissedDispatch(MissedDispatch::ExecuteError);
-        else if (!recording.sawDispatch)
+        else if (!st.recording.sawDispatch)
             skipReason = ReportMissedDispatch(MissedDispatch::Unseen);
-        else if (recording.missingTarget)
+        else if (st.recording.missingTarget)
             skipReason = ReportMissedDispatch(MissedDispatch::MissingPso);
-        else if (recording.rejectedShape)
+        else if (st.recording.rejectedShape)
             skipReason = ReportMissedDispatch(MissedDispatch::RejectedShape);
         else if (gNativeDegraded.load(std::memory_order_acquire))
             skipReason = ReportMissedDispatch(MissedDispatch::Degraded);
         else
             skipReason = ReportMissedDispatch(MissedDispatch::Untagged);
     }
-    return result;
+    st.recording = Recording{};
 }
 
-xefgd_result_t ExecuteFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* list,
-                                        const xefgd_exec_params_t& params, float interpolationTime, float flowTime,
-                                        uint32_t frameIndex, uint32_t frameCount,
-                                        bool shareFlows, uint64_t shareGeneration)
+void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* list, float flowTime,
+                            uint32_t frameIndex, uint32_t frameCount,
+                            bool shareFlows, uint64_t shareGeneration) noexcept
 {
     static const bool sDisabled = IsEnvOn(L"XEFG_DISABLE_FALLBACK_FLOW_SCALE");
+    auto& st = gActiveFallbackFlow;
+    st.active = false;
     if (sDisabled || !(flowTime > 0.0f && flowTime < 1.0f) ||
         !gFallbackFlowUpReady.load(std::memory_order_acquire) ||
         gFallbackFlowUpFailed.load(std::memory_order_acquire))
     {
-        return XeFG::Execute(context, list, params, interpolationTime);
+        return;
     }
-    Recording recording{};
-    recording.context = context;
-    recording.flowTime = flowTime;
-    recording.flowScaleOnly = true;
-    const auto hooks = CheckRecordingHooks(list);
-    recording.list = hooks.status == HookStatus::Ready ? list : nullptr;
+    st.recording = Recording{};
+    st.recording.context = context;
+    st.recording.flowTime = flowTime;
+    st.recording.flowScaleOnly = true;
+    st.hooks = CheckRecordingHooks(list);
+    st.recording.list = st.hooks.status == HookStatus::Ready ? list : nullptr;
+    st.ctxKey = reinterpret_cast<uintptr_t>(context);
+    st.frameIndex = frameIndex;
+    st.frameCount = frameCount;
+    st.shareGeneration = shareGeneration;
 
-    const uintptr_t ctxKey = reinterpret_cast<uintptr_t>(context);
-    if (recording.list)
+    if (st.recording.list)
     {
         std::lock_guard lock(gShareFlowsMutex);
-        FallbackFlowScale::PrepareShareBatchFrame(gShareFlowsCache, recording.shareState,
-            shareFlows, gShareFlowsOff, ctxKey, shareGeneration, frameIndex, frameCount);
-        if (recording.shareState.mode == FallbackFlowScale::ShareMode::Skip)
-            recording.skippedFlowDispatches.reserve(recording.shareState.expectedSpan);
+        FallbackFlowScale::PrepareShareBatchFrame(gShareFlowsCache, st.recording.shareState,
+            shareFlows, gShareFlowsOff, st.ctxKey, shareGeneration, frameIndex, frameCount);
+        if (st.recording.shareState.mode == FallbackFlowScale::ShareMode::Skip)
+            st.recording.skippedFlowDispatches.reserve(st.recording.shareState.expectedSpan);
     }
 
-    xefgd_result_t result{};
-    {
-        struct Scope
-        {
-            Recording* previous;
-            ~Scope() { gRecording = previous; }
-        } scope{gRecording};
-        gRecording = &recording;
-        ScopedVptrSwap vptrSwap(recording.list, hooks.shadow);
-        result = XeFG::Execute(context, list, params, interpolationTime);
-    }
+    st.prevRecording = gRecording;
+    gRecording = &st.recording;
+    st.vptrSwap.emplace(st.recording.list, st.hooks.shadow);
+    st.active = true;
+}
 
-    if (recording.shareState.mode != FallbackFlowScale::ShareMode::Off)
+void EndFallbackFlowScale(xefgd_result_t result) noexcept
+{
+    auto& st = gActiveFallbackFlow;
+    if (!st.active)
+        return;
+    st.active = false;
+    st.vptrSwap.reset();
+    gRecording = st.prevRecording;
+
+    if (st.recording.shareState.mode != FallbackFlowScale::ShareMode::Off)
     {
         std::lock_guard lock(gShareFlowsMutex);
         const auto outcome = FallbackFlowScale::FinishShareBatchFrame(
-            gShareFlowsCache, recording.shareState, result == XEFGD_RESULT_SUCCESS,
-            recording.retimed, recording.flowScaled, ctxKey, shareGeneration,
-            frameIndex, frameCount, gShareFlowsOff);
+            gShareFlowsCache, st.recording.shareState, result == XEFGD_RESULT_SUCCESS,
+            st.recording.retimed, st.recording.flowScaled, st.ctxKey, st.shareGeneration,
+            st.frameIndex, st.frameCount, gShareFlowsOff);
         if (outcome == FallbackFlowScale::ShareCacheOutcome::Recorded)
         {
             if (!gShareFlowsLogged.exchange(true, std::memory_order_relaxed))
             {
                 if (const auto fn = gLog.load(std::memory_order_relaxed))
-                    fn("share_flows", "\"state\":\"active\",\"model\":18,\"span\":" + std::to_string(recording.shareState.recordedSpan));
+                    fn("share_flows", "\"state\":\"active\",\"model\":18,\"span\":" + std::to_string(st.recording.shareState.recordedSpan));
             }
         }
         else if (outcome == FallbackFlowScale::ShareCacheOutcome::DisabledOnUnshare)
@@ -2718,7 +2757,27 @@ xefgd_result_t ExecuteFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCo
                 fn("share_flows", "\"state\":\"off\",\"reason\":\"span_mismatch\"");
         }
     }
+    st.recording = Recording{};
+}
 
+xefgd_result_t ExecuteDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* list,
+                           const xefgd_exec_params_t& params, float interpolationTime, bool& usedDot4, const char*& skipReason, float flowTime,
+                           uint32_t frameIndex, uint32_t frameCount)
+{
+    BeginDot4(context, list, params, flowTime, frameIndex, frameCount);
+    const xefgd_result_t result = XeFG::Execute(context, list, params, interpolationTime);
+    EndDot4(result, usedDot4, skipReason);
+    return result;
+}
+
+xefgd_result_t ExecuteFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* list,
+                                        const xefgd_exec_params_t& params, float interpolationTime, float flowTime,
+                                        uint32_t frameIndex, uint32_t frameCount,
+                                        bool shareFlows, uint64_t shareGeneration)
+{
+    BeginFallbackFlowScale(context, list, flowTime, frameIndex, frameCount, shareFlows, shareGeneration);
+    const xefgd_result_t result = XeFG::Execute(context, list, params, interpolationTime);
+    EndFallbackFlowScale(result);
     return result;
 }
 

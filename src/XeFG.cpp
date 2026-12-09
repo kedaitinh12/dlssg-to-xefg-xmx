@@ -683,3 +683,13 @@ xefgd_result_t XeFG::Execute(xefgd_handle_t context, ID3D12GraphicsCommandList* 
 xefgd_result_t XeFG::Destroy(xefgd_handle_t context) { return api.destroy(context); }
 
 HMODULE XeFG::Module() { return api.module; }
+
+void* XeFG::ExecuteAddress() noexcept { return reinterpret_cast<void*>(api.execute); }
+
+uint32_t XeFG::ExecuteRva() noexcept
+{
+	if (!api.module || !api.execute)
+		return 0u;
+	return static_cast<uint32_t>(
+		reinterpret_cast<const uint8_t*>(api.execute) - reinterpret_cast<const uint8_t*>(api.module));
+}

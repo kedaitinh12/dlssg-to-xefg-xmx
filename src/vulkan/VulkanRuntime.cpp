@@ -17,6 +17,7 @@
 #include "../Log.h"
 #include "../MfgKernels.h"
 #include "../MfgPort/Cuda/cuda_route.h"
+#include "../MfgPort/ExecuteGuard.h"
 #include "../NGX.h"
 #include "../Plugin.h"
 #include "../XeFgEnabler.h"
@@ -1169,15 +1170,23 @@ namespace
 			return false;
 		}
 
+		ExecuteGuard::SetLog(+[](const char* stage, const std::string& fields) noexcept {
+			try { Log::Info("{} {}", stage, fields); } catch (...) {}
+		});
+		const bool mfgYielded = ExecuteGuard::CheckForeignMods();
+
 		// Publishing the ported model patches libxess_fg.dll process wide, so it runs before the first context. It is
 		// installed even when the menu selects the DP4a model, so switching the path needs no new process
-		d.portInstalled = MfgKernels::Install(XeFG::Module());
+		d.portInstalled = !mfgYielded && MfgKernels::Install(XeFG::Module());
 
 		if (d.vendor != 0)
 			Plugin::gpuVendorId.store(d.vendor, std::memory_order_relaxed);
 
-		InstallTensorRoute(d, record);
-		InstallCoopMatrixRoute(d, record);
+		if (!mfgYielded)
+		{
+			InstallTensorRoute(d, record);
+			InstallCoopMatrixRoute(d, record);
+		}
 
 		{
 			const auto curPath = Plugin::options.path.load(std::memory_order_relaxed);
@@ -2120,6 +2129,8 @@ namespace
 
 		const bool wantShareFlows = (f.model == MfgKernels::Dp4aModel) &&
 			Plugin::options.shareFlows.load(std::memory_order_relaxed) &&
+			!ExecuteGuard::IsYielded() &&
+			(ExecuteGuard::SelectShareFlowsMode(/*isVulkan=*/true, /*isDx12Host=*/false) == ExecuteGuard::ShareFlowsMode::PerBatch) &&
 			!f.shareFlowsOff &&
 			(f.exec.numInterpolatedFrames >= FallbackFlowScale::kMinMultiGenFrames) &&
 			d.d3d && xvk::IsFlowUpReady(d.d3d.Get());

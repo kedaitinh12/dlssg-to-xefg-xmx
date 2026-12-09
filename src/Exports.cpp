@@ -117,11 +117,9 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_CreateFeature(ID3D12GraphicsCommandList* cm
 	Plugin::activeApi.store(Plugin::ActiveApi::D3D12, std::memory_order_release);
 	Log::WarnForeignFgMods(false, false);
 
-	static std::atomic_uint32_t nextId = 1;
-
-	// The XeFG context is created on the first evaluation, once the resources are known. The Vulkan bit stays clear,
-	// that is how the Vulkan exports tell their handles apart
-	*handle = new FeatureHandle{ { nextId++ & ~NGX_HANDLE_VULKAN }, std::make_shared<FrameGenerator>(device.Get()) };
+	// The XeFG context is created on the first evaluation, once the resources are known. Api distinguishes D3D12 from
+	// Vulkan handles while both share a single 1-based counter strictly below 1,000,000.
+	*handle = new FeatureHandle{ { AllocateSharedNGXHandleId(), NGXHandleApi::D3D12 }, std::make_shared<FrameGenerator>(device.Get()) };
 
 	return NGX_SUCCESS;
 }

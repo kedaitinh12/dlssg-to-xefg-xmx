@@ -1,0 +1,310 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <cwctype>
+#include <mutex>
+#include <string>
+#include <string_view>
+
+#if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
+#include <Windows.h>
+#include <psapi.h>
+#include "MinHook.h"
+#include "../XeFG.h"
+#include "Cuda/cuda_route.h"
+#include "Wmma/wmma_route.h"
+#endif
+
+namespace ExecuteGuard
+{
+enum class ShareFlowsMode : uint8_t
+{
+	PerFrame = 0, // DX12 nvngx: each frame in a batch shares flows per Execute call
+	PerBatch = 1, // Vulkan (and DX12 host): share flows across a batch
+};
+
+inline constexpr ShareFlowsMode SelectShareFlowsMode(bool isVulkan, bool isDx12Host) noexcept
+{
+	return (isVulkan || isDx12Host) ? ShareFlowsMode::PerBatch : ShareFlowsMode::PerFrame;
+}
+
+inline bool MatchForeignMfgModule(std::wstring_view pathOrName) noexcept
+{
+	const size_t slash = pathOrName.find_last_of(L"\\/");
+	const std::wstring_view base = (slash != std::wstring_view::npos) ? pathOrName.substr(slash + 1u) : pathOrName;
+	if (base.empty())
+		return false;
+
+	std::array<wchar_t, 260> lower{};
+	const size_t len = std::min(base.size(), lower.size() - 1u);
+	for (size_t i = 0; i < len; ++i)
+		lower[i] = static_cast<wchar_t>(std::towlower(base[i]));
+	const std::wstring_view name(lower.data(), len);
+
+	constexpr std::array<std::wstring_view, 9> kForeignTokens = {{
+		L"mfgunlocker",
+		L"rtxmfg",
+		L"rtx_mfg",
+		L"rtx-mfg",
+		L"mfgunlock-standalone",
+		L"mfgunlock_standalone",
+		L"rtx-encore",
+		L"rtx_encore",
+		L"dlssg-transfusion",
+	}};
+	for (const auto token : kForeignTokens)
+	{
+		if (name.find(token) != std::wstring_view::npos)
+			return true;
+	}
+	return false;
+}
+
+#if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
+using LogFunction = void (*)(const char* stage, const std::string& fields) noexcept;
+
+struct CallContext
+{
+	uint32_t model = 0;
+	uint32_t route = 0;
+	uint32_t frameIndex = 0;
+	uint32_t frameCount = 0;
+	float flowTime = 0.0f;
+	bool adoptCuda = false;
+	bool tryDot4 = false;
+	bool shareFlows = false;
+	ShareFlowsMode shareFlowsMode = ShareFlowsMode::PerFrame;
+	uint64_t shareGeneration = 0;
+
+	bool usedDot4 = false;
+	const char* dot4SkipReason = nullptr;
+	bool ranInDetour = false;
+};
+
+namespace detail
+{
+using ExecuteFn = xefgd_result_t (*)(xefgd_handle_t, ID3D12GraphicsCommandList*, const xefgd_exec_params_t*);
+
+inline std::atomic<LogFunction> gLog{ nullptr };
+inline std::mutex gMutex;
+inline void* gTarget = nullptr;
+inline ExecuteFn gOrigExecute = nullptr;
+inline std::atomic_bool gInstalled{ false };
+inline std::atomic_bool gYielded{ false };
+inline std::string gYieldReason;
+inline thread_local CallContext* gActiveContext = nullptr;
+
+inline void EmitLog(const char* stage, const std::string& fields) noexcept
+{
+	if (const auto fn = gLog.load(std::memory_order_acquire))
+		fn(stage, fields);
+}
+
+inline std::string WideToUtf8(std::wstring_view w) noexcept
+{
+	if (w.empty())
+		return {};
+	try
+	{
+		const int needed = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+		if (needed <= 0)
+			return {};
+		std::string out(static_cast<size_t>(needed), '\0');
+		WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(), needed, nullptr, nullptr);
+		return out;
+	}
+	catch (...)
+	{
+		return {};
+	}
+}
+
+inline void RunBefore(CallContext& ctx, xefgd_handle_t context, ID3D12GraphicsCommandList* cmdList,
+	const xefgd_exec_params_t* params) noexcept
+{
+	if (ctx.adoptCuda)
+	{
+		xefg_cuda::Adopt(cmdList);
+	}
+	else if (ctx.tryDot4 && params)
+	{
+		xefg_wmma::BeginDot4(context, cmdList, *params, ctx.flowTime, ctx.frameIndex, ctx.frameCount);
+	}
+	else if (ctx.flowTime > 0.0f)
+	{
+		xefg_wmma::BeginFallbackFlowScale(context, cmdList, ctx.flowTime, ctx.frameIndex, ctx.frameCount,
+			ctx.shareFlows, ctx.shareGeneration);
+	}
+}
+
+inline void RunAfter(CallContext& ctx, xefgd_result_t result) noexcept
+{
+	if (ctx.tryDot4)
+		xefg_wmma::EndDot4(result, ctx.usedDot4, ctx.dot4SkipReason);
+	else if (ctx.flowTime > 0.0f)
+		xefg_wmma::EndFallbackFlowScale(result);
+}
+
+inline xefgd_result_t DetourExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdList,
+	const xefgd_exec_params_t* params)
+{
+	CallContext* ctx = gActiveContext;
+	if (ctx)
+	{
+		ctx->ranInDetour = true;
+		RunBefore(*ctx, context, cmdList, params);
+	}
+	const xefgd_result_t result = gOrigExecute(context, cmdList, params);
+	if (ctx)
+		RunAfter(*ctx, result);
+	return result;
+}
+} // namespace detail
+
+inline void SetLog(LogFunction log) noexcept
+{
+	detail::gLog.store(log, std::memory_order_release);
+}
+
+inline bool IsInstalled() noexcept
+{
+	return detail::gInstalled.load(std::memory_order_acquire);
+}
+
+inline bool IsYielded() noexcept
+{
+	return detail::gYielded.load(std::memory_order_acquire);
+}
+
+inline bool CheckForeignMods() noexcept
+{
+	static std::once_flag sScanned;
+	std::call_once(sScanned, []() noexcept {
+		try
+		{
+			std::array<HMODULE, 1024> modules{};
+			DWORD needed = 0;
+			if (!EnumProcessModules(GetCurrentProcess(), modules.data(),
+				static_cast<DWORD>(modules.size() * sizeof(HMODULE)), &needed))
+				return;
+
+			const size_t count = std::min<size_t>(modules.size(), needed / sizeof(HMODULE));
+			HMODULE self = nullptr;
+			GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+				reinterpret_cast<LPCWSTR>(&CheckForeignMods), &self);
+
+			for (size_t i = 0; i < count; ++i)
+			{
+				const HMODULE mod = modules[i];
+				if (!mod || mod == self)
+					continue;
+				wchar_t path[MAX_PATH]{};
+				const DWORD len = GetModuleFileNameW(mod, path, MAX_PATH);
+				if (len == 0 || len >= MAX_PATH)
+					continue;
+				const std::wstring_view full(path, len);
+				if (MatchForeignMfgModule(full))
+				{
+					const size_t slash = full.find_last_of(L"\\/");
+					const std::wstring_view base = (slash != std::wstring_view::npos) ? full.substr(slash + 1u) : full;
+					std::lock_guard lock(detail::gMutex);
+					detail::gYieldReason = detail::WideToUtf8(base);
+					detail::gYielded.store(true, std::memory_order_release);
+					detail::EmitLog("mfgport_yield", "\"reason\":\"" + detail::gYieldReason + "\"");
+					return;
+				}
+			}
+		}
+		catch (...)
+		{
+		}
+	});
+	return detail::gYielded.load(std::memory_order_acquire);
+}
+
+inline bool Install(void* executeAddr) noexcept
+{
+	if (!executeAddr)
+		return false;
+
+	std::lock_guard lock(detail::gMutex);
+	if (detail::gInstalled.load(std::memory_order_acquire) && detail::gTarget == executeAddr)
+		return true;
+
+	const MH_STATUS initStatus = MH_Initialize();
+	if (initStatus != MH_OK && initStatus != MH_ERROR_ALREADY_INITIALIZED)
+	{
+		detail::EmitLog("execute_guard", "\"installed\":false,\"reason\":\"mh_init\"");
+		return false;
+	}
+
+	void* orig = nullptr;
+	if (MH_CreateHook(executeAddr, reinterpret_cast<void*>(&detail::DetourExecute), &orig) != MH_OK || !orig)
+	{
+		detail::EmitLog("execute_guard", "\"installed\":false,\"reason\":\"mh_create\"");
+		return false;
+	}
+
+	if (MH_EnableHook(executeAddr) != MH_OK)
+	{
+		MH_RemoveHook(executeAddr);
+		detail::EmitLog("execute_guard", "\"installed\":false,\"reason\":\"mh_enable\"");
+		return false;
+	}
+
+	detail::gTarget = executeAddr;
+	detail::gOrigExecute = reinterpret_cast<detail::ExecuteFn>(orig);
+	detail::gInstalled.store(true, std::memory_order_release);
+	detail::EmitLog("execute_guard", "\"installed\":true");
+	return true;
+}
+
+class CallScope
+{
+public:
+	CallScope(CallContext& ctx, xefgd_handle_t context, ID3D12GraphicsCommandList* cmdList,
+		const xefgd_exec_params_t& params) noexcept
+		: m_ctx(ctx), m_prev(detail::gActiveContext)
+	{
+		detail::gActiveContext = &m_ctx;
+		if (!IsInstalled())
+			detail::RunBefore(m_ctx, context, cmdList, &params);
+	}
+
+	CallScope(const CallScope&) = delete;
+	CallScope& operator=(const CallScope&) = delete;
+
+	void Finish(xefgd_result_t result) noexcept
+	{
+		if (!m_finished)
+		{
+			m_finished = true;
+			if (!m_ctx.ranInDetour)
+				detail::RunAfter(m_ctx, result);
+		}
+	}
+
+	~CallScope() noexcept
+	{
+		if (!m_finished && !m_ctx.ranInDetour)
+			detail::RunAfter(m_ctx, XEFGD_RESULT_ERROR_NOT_IMPLEMENTED);
+		detail::gActiveContext = m_prev;
+	}
+
+private:
+	CallContext& m_ctx;
+	CallContext* m_prev{};
+	bool m_finished = false;
+};
+#else
+using LogFunction = void (*)(const char* stage, const std::string& fields) noexcept;
+inline void SetLog(LogFunction) noexcept {}
+inline bool IsInstalled() noexcept { return false; }
+inline bool IsYielded() noexcept { return false; }
+inline bool CheckForeignMods() noexcept { return false; }
+inline bool Install(void*) noexcept { return false; }
+#endif // _WIN32 || XEFG_LINUX_SYNTAX_CHECK
+} // namespace ExecuteGuard

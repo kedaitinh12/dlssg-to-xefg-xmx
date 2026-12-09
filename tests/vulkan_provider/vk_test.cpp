@@ -355,7 +355,7 @@ int main()
 		NGX_FAIL_INVALID_PARAMETER);
 
 	{
-		NGXHandle fake{ NGX_HANDLE_VULKAN | 1 };
+		NGXHandle fake{ 1, NGXHandleApi::Vulkan };
 		CHECK(NVSDK_NGX_VULKAN_EvaluateFeature(cmdBuf, &fake, &params, nullptr) == NGX_FAIL_FEATURE_NOT_SUPPORTED);
 	}
 
@@ -469,7 +469,7 @@ int main()
 		CHECK(NVSDK_NGX_VULKAN_EvaluateFeature(cmdBuf, handle, nullptr, nullptr) == NGX_FAIL_INVALID_PARAMETER);
 
 		// A D3D12 handle (no Vulkan bit) given to the Vulkan exports isn't touched
-		NGXHandle d3d12{ 7 };
+		NGXHandle d3d12{ 7, NGXHandleApi::D3D12 };
 		const int evaluated = asi.evaluateCalls, released = asi.releaseCalls;
 		CHECK(NVSDK_NGX_VULKAN_EvaluateFeature(cmdBuf, &d3d12, &params, nullptr) == NGX_FAIL_FEATURE_NOT_FOUND);
 		CHECK(NVSDK_NGX_VULKAN_ReleaseFeature(&d3d12) == NGX_FAIL_FEATURE_NOT_FOUND);
@@ -522,7 +522,7 @@ int main()
 			uint32_t, size_t*);
 
 		FakeParams q;
-		NGXHandle h{ NGX_HANDLE_VULKAN | 3 };
+		NGXHandle h{ 3, NGXHandleApi::Vulkan };
 		auto settings = reinterpret_cast<Settings>(p.ptrs["DLSSG.GetCurrentSettingsCallback"]);
 		CHECK(settings(&h, &q) == NGX_SUCCESS);
 		CHECK(q.ints["DLSSG.MustCallEval"] == 1 && q.ints["DLSSG.BurstCaptureRunning"] == 0);

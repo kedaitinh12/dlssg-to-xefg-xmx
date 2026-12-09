@@ -168,6 +168,9 @@ namespace XeFG
 
 	// The module Load picked, null until one is resolved
 	HMODULE Module();
+	// Address and RVA of XeFG's internal Execute function (nullptr / 0 until Resolve succeeds)
+	void* ExecuteAddress() noexcept;
+	uint32_t ExecuteRva() noexcept;
 
 	// Locates the hidden API in module, false when it isn't a build we can drive. Replaces the previous module's API
 	bool Resolve(HMODULE module);

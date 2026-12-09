@@ -131,6 +131,7 @@
     <ClInclude Include="src\Log.h" />
     <ClInclude Include="src\MfgKernels.h" />
     <ClInclude Include="src\MfgPort\AdapterIdentity.h" />
+    <ClInclude Include="src\MfgPort\ExecuteGuard.h" />
     <ClInclude Include="src\MfgPort\FallbackFlowScalePolicy.h" />
     <ClInclude Include="src\MfgPort\XeFGFlowUp.h" />
     <ClInclude Include="src\MfgPort\MfgPortLog.h" />

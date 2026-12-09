@@ -12,6 +12,7 @@
 #include "MfgPort/AdapterIdentity.h"
 #include "D3D12VulkanWmma.h"
 #include "vulkan/VulkanPolicy.h"
+#include "MfgPort/ExecuteGuard.h"
 #include "MfgPort/Wmma/wmma_route.h"
 #include "MfgPort/FallbackFlowScalePolicy.h"
 #include "Plugin.h"
@@ -1484,11 +1485,27 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 				return;
 			}
 
+			static std::once_flag routeLogOnce;
+			std::call_once(routeLogOnce, [] {
+				ExecuteGuard::SetLog(CudaRouteLog);
+				xefg_cuda::SetLog(CudaRouteLog);
+				xefg_wmma::SetLog(CudaRouteLog);
+			});
+
+			Plugin::cudaSupport = Plugin::CudaSupport::Unsupported;
+			Plugin::wmmaSupport = Plugin::WmmaSupport::Unsupported;
+
+			if (ExecuteGuard::CheckForeignMods())
+			{
+				Log::Info("Hardware matrix routes skipped: yielded to foreign FG mod");
+				return;
+			}
+
+			ExecuteGuard::Install(XeFG::ExecuteAddress());
+
 			// Publishing the ported model patches libxess_fg.dll process wide. It's installed even when another path
 			// is selected, so the menu knows whether CUDA/WMMA are available and switching paths needs no new context.
 			const bool mfgModel = MfgKernels::Install(XeFG::Module());
-			Plugin::cudaSupport = Plugin::CudaSupport::Unsupported;
-			Plugin::wmmaSupport = Plugin::WmmaSupport::Unsupported;
 
 			if (!mfgModel)
 			{
@@ -1496,11 +1513,7 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 				return;
 			}
 
-			static std::once_flag routeLogOnce;
-			std::call_once(routeLogOnce, [] {
-				xefg_cuda::SetLog(CudaRouteLog);
-				xefg_wmma::SetLog(CudaRouteLog);
-			});
+
 
 			wchar_t tensorCores[16]{};
 			const DWORD tensorCoresLength = GetEnvironmentVariableW(L"XEFG_TENSOR_CORES", tensorCores, 16);
@@ -3096,7 +3109,6 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	{
 		currentExecRoute = ActiveExecRoute::Cuda;
 		currentExecRouteReason = "cuda";
-		xefg_cuda::Adopt(execCmdList);
 	}
 	else if (UseWmmaD3D12Override(settings.model))
 	{
@@ -3354,12 +3366,27 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		: 0.0f;
 	const auto result = [&]() {
 		Log::ScopedDredEvent dredExecEvent(execCmdList, tryDot4 ? L"dlssg-to-xefg: execute-dot4" : L"dlssg-to-xefg: execute");
+		ExecuteGuard::CallContext guardCtx{};
+		guardCtx.model = static_cast<uint32_t>(settings.model);
+		guardCtx.route = static_cast<uint32_t>(currentExecRoute);
+		guardCtx.frameIndex = frameIndex;
+		guardCtx.frameCount = frameCount;
+		guardCtx.flowTime = tryDot4 ? model16FlowTime : fallbackFlowTime;
+		guardCtx.adoptCuda = (currentExecRoute == ActiveExecRoute::Cuda);
+		guardCtx.tryDot4 = tryDot4;
+		guardCtx.shareFlows = useShareFlowsForDp4a;
+		guardCtx.shareFlowsMode = ExecuteGuard::SelectShareFlowsMode(/*isVulkan=*/false, /*isDx12Host=*/false);
+		guardCtx.shareGeneration = context->shareFlowsGeneration;
+		guardCtx.dot4SkipReason = dot4SkipReason;
+		ExecuteGuard::CallScope guardScope(guardCtx, context->handle, execCmdList, params);
+		const auto res = XeFG::Execute(context->handle, execCmdList, params, interpolationTime);
+		guardScope.Finish(res);
 		if (tryDot4)
-			return xefg_wmma::ExecuteDot4(context->handle, execCmdList, params, interpolationTime, usedDot4, dot4SkipReason, model16FlowTime, frameIndex, frameCount);
-		if (fallbackFlowTime > 0.0f)
-			return xefg_wmma::ExecuteFallbackFlowScale(context->handle, execCmdList, params, interpolationTime, fallbackFlowTime,
-				frameIndex, frameCount, useShareFlowsForDp4a, context->shareFlowsGeneration);
-		return XeFG::Execute(context->handle, execCmdList, params, interpolationTime);
+		{
+			usedDot4 = guardCtx.usedDot4;
+			dot4SkipReason = guardCtx.dot4SkipReason;
+		}
+		return res;
 	}();
 	if (profileThis)
 		abProfiler.EndExecute(execCmdList);

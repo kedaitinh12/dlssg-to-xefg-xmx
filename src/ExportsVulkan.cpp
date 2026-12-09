@@ -161,10 +161,8 @@ namespace
 		if (!impl)
 			return NGX_FAIL;
 
-		static std::atomic_uint32_t nextId = 1;
-
 		// The XeFG context is created on the first evaluation, like on D3D12
-		*handle = new VulkanFeatureHandle{ { NGX_HANDLE_VULKAN | (nextId++ & ~NGX_HANDLE_VULKAN) }, impl };
+		*handle = new VulkanFeatureHandle{ { AllocateSharedNGXHandleId(), NGXHandleApi::Vulkan }, impl };
 		VulkanProvider::liveFeatures++;
 
 		Plugin::activeApi.store(Plugin::ActiveApi::Vulkan, std::memory_order_release);
