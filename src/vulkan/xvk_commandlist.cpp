@@ -141,6 +141,7 @@ void STDMETHODCALLTYPE CommandList::ClearState(ID3D12PipelineState* pso)
     tables_.fill(nullptr);
     constantMasks_.fill(0);
     constantsDirty_ = 0xFFFFu;
+    skippedDispatches_.clear();
     if (pso) SetPipelineState(pso);
 }
 
@@ -187,6 +188,95 @@ void STDMETHODCALLTYPE CommandList::Dispatch(UINT x, UINT y, UINT z)
 {
     if (!recording_ || failed_) return;
     if (!pso_) { Fail("Dispatch without a pipeline state"); return; }
+    if (flowShare_) {
+        auto& batch = flowShare_->batch;
+        const auto kind = pso_->flowKind();
+        const auto shareAction = (batch.dispatch.mode != FallbackFlowScale::ShareMode::Off)
+            ? FallbackFlowScale::StepShareDispatch(batch.dispatch, kind)
+            : FallbackFlowScale::ShareDispatchAction::PassThrough;
+        if (shareAction == FallbackFlowScale::ShareDispatchAction::CaptureSkip) {
+            SkippedDispatch cap{};
+            cap.pso = pso_;
+            cap.tables = tables_;
+            cap.constants = constants_;
+            cap.constantMasks = constantMasks_;
+            cap.x = x; cap.y = y; cap.z = z;
+            skippedDispatches_.push_back(std::move(cap));
+            return;
+        }
+        if (shareAction == FallbackFlowScale::ShareDispatchAction::UnshareAndPassThrough) {
+            PipelineState* savedPso = pso_;
+            const auto savedTables = tables_;
+            const auto savedConstants = constants_;
+            const auto savedMasks = constantMasks_;
+            const auto& vk = device_->vk();
+            VkMemoryBarrier2 mem{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+            mem.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            mem.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+            mem.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            mem.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+            VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+            dep.memoryBarrierCount = 1;
+            dep.pMemoryBarriers = &mem;
+            for (const auto& cap : skippedDispatches_) {
+                pso_ = cap.pso;
+                tables_ = cap.tables;
+                constants_ = cap.constants;
+                constantMasks_ = cap.constantMasks;
+                constantsDirty_ = 0xFFFFu;
+                DispatchRaw(cap.x, cap.y, cap.z);
+                vk.vkCmdPipelineBarrier2(buffer_, &dep);
+            }
+            skippedDispatches_.clear();
+            pso_ = savedPso;
+            tables_ = savedTables;
+            constants_ = savedConstants;
+            constantMasks_ = savedMasks;
+            constantsDirty_ = 0xFFFFu;
+            batch.unshared = true;
+            batch.dispatch.mode = FallbackFlowScale::ShareMode::Off;
+        } else if (shareAction == FallbackFlowScale::ShareDispatchAction::EndSkipFlowUp) {
+            batch.retimed = 2u;
+            skippedDispatches_.clear();
+        }
+        if (batch.dispatch.mode != FallbackFlowScale::ShareMode::Off) {
+            if (kind == FallbackFlowScale::ShaderKind::CoarseIn || kind == FallbackFlowScale::ShaderKind::RefineIn) {
+                const int param = pso_->constantsParameter();
+                if (param >= 0 && pso_->pushConstantBytes() == FallbackFlowScale::kNetRootConstantsDwords * 4u) {
+                    if (FallbackFlowScale::TryPatchNetConstants(constants_[param].data(),
+                            FallbackFlowScale::kNetRootConstantsDwords, batch.flowTime, batch.retimed))
+                        constantsDirty_ |= uint16_t(1u << param);
+                }
+            } else if (kind == FallbackFlowScale::ShaderKind::FlowUp) {
+                PipelineState* flowUpPso = pso_->flowUpReplacement();
+                const int param = flowUpPso ? flowUpPso->constantsParameter() : -1;
+                if (batch.retimed == 2u && flowUpPso && param >= 0 &&
+                    flowUpPso->pushConstantBytes() == FallbackFlowScale::kFlowUpRootConstantsDwords * 4u &&
+                    FallbackFlowScale::TryPatchFlowUpConstants(constants_[param].data(),
+                        FallbackFlowScale::kFlowUpRootConstantsDwords, batch.flowTime, batch.retimed)) {
+                    constantsDirty_ |= uint16_t(1u << param);
+                    batch.flowScaled = true;
+                    PipelineState* origPso = pso_;
+                    pso_ = flowUpPso;
+                    boundPipeline_ = VK_NULL_HANDLE;
+                    DispatchRaw(x, y, z);
+                    pso_ = origPso;
+                    boundPipeline_ = VK_NULL_HANDLE;
+                    if (flowShare_->firstSpan == 0u && batch.dispatch.mode == FallbackFlowScale::ShareMode::Record &&
+                        batch.dispatch.completed)
+                        flowShare_->firstSpan = batch.dispatch.recordedSpan;
+                    FallbackFlowScale::AdvanceVulkanShareSubFrame(batch);
+                    return;
+                }
+                FallbackFlowScale::AdvanceVulkanShareSubFrame(batch);
+            }
+        }
+    }
+    DispatchRaw(x, y, z);
+}
+
+void CommandList::DispatchRaw(UINT x, UINT y, UINT z)
+{
     if (device_->tensor().TryLaunch(*device_, buffer_, pso_->tensorLayer(), tables_[0], tables_[1], constants_[2].data(), constantMasks_[2], x, y, z))
     { boundPipeline_ = VK_NULL_HANDLE; return; }
     if (device_->coopmat().TryLaunch(*device_, buffer_, pso_->tensorLayer(), *pso_, tables_, constants_, constantMasks_, x, y, z))

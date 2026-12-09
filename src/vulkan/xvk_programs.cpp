@@ -221,6 +221,37 @@ void ProgramSet::Load(HMODULE module)
     } catch (...) {
         // Strictly optional: SPIR-V splat overrides must never block Vulkan program set loading.
     }
+    flowUpProgram_.reset();
+    try {
+        const auto flowUpPath = MfgKernels::ProgramsDirectory() / "vulkan" / "XeFGFlowUp.spv";
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(flowUpPath, ec)) {
+            std::ifstream in(flowUpPath, std::ios::binary | std::ios::ate);
+            const auto endPos = in ? in.tellg() : std::ifstream::pos_type(-1);
+            if (endPos >= 20 && endPos <= 1024 * 1024) {
+                const size_t sz = static_cast<size_t>(endPos);
+                if ((sz % 4u) == 0u) {
+                    std::vector<uint32_t> words(sz / 4u);
+                    in.seekg(0, std::ios::beg);
+                    if (in.read(reinterpret_cast<char*>(words.data()), static_cast<std::streamsize>(sz)) &&
+                        VulkanPolicy::IsValidSpirvBlob(sz, words[0])) {
+                        auto prog = std::make_unique<Program>();
+                        prog->sha256 = "xefg_flow_up";
+                        prog->spirv = std::move(words);
+                        prog->pushConstantBytes = FallbackFlowScale::kFlowUpRootConstantsDwords * 4u;
+                        prog->bindings = {
+                            { kSrvBase + 0u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER },
+                            { kSrvBase + 1u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER },
+                            { kUavBase + 0u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER },
+                        };
+                        flowUpProgram_ = std::move(prog);
+                    }
+                }
+            }
+        }
+    } catch (...) {
+        flowUpProgram_.reset();
+    }
     Log("program set: %zu programs from xefg_mfg_programs\\vulkan, manifest %.16s (%zu replacement aliases, %zu splat SPIR-V overrides)",
         index_.size(), set.manifestSha256.c_str(), dynamicAliases_.size(), overridePrograms_.size());
 }

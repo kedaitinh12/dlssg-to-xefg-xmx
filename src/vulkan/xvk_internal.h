@@ -235,6 +235,7 @@ public:
     void Load(HMODULE module);
     const Program* Find(const std::string& sha256);
     const Program* FindForRoot(const std::string& sha256, const RootLayout& root);
+    const Program* FlowUpProgram() const noexcept { return flowUpProgram_.get(); }
     size_t Size() const { return index_.size(); }
 private:
     const Program* LoadRow(size_t rowIdx, const std::string& key);
@@ -244,6 +245,7 @@ private:
     std::vector<std::pair<std::string, std::string>> dynamicAliases_; // runtime DXIL replacement SHA-256 -> native Intel SHA-256
     std::unordered_map<std::string, std::unique_ptr<Program>> overridePrograms_; // optional SPIR-V overrides keyed by native DXIL SHA-256
     std::unordered_map<std::string, std::unique_ptr<Program>> loaded_;
+    std::unique_ptr<Program> flowUpProgram_;
 };
 std::string Sha256(const void* data, size_t size);
 // Logs (once per program) and counts a pipeline that failed closed for a missing program.
@@ -410,9 +412,15 @@ public:
     int constantsParameter() const { return constantsParameter_; }
     uint32_t pushConstantBytes() const { return pushConstantBytes_; }
     uint64_t programKey() const noexcept { return programKey_; }
+    void SetFlowKind(FallbackFlowScale::ShaderKind kind) noexcept { flowKind_ = kind; }
+    FallbackFlowScale::ShaderKind flowKind() const noexcept { return flowKind_; }
+    void SetFlowUpReplacement(std::unique_ptr<PipelineState> rep) noexcept { flowUpReplacement_ = std::move(rep); }
+    PipelineState* flowUpReplacement() const noexcept { return flowUpReplacement_.get(); }
 private:
     uint64_t programKey_ = 0; // first 16 hex digits of the program's SHA-256 (pass timing)
     uint8_t tensorLayer_{};
+    FallbackFlowScale::ShaderKind flowKind_{FallbackFlowScale::ShaderKind::None};
+    std::unique_ptr<PipelineState> flowUpReplacement_;
     VkPipeline pipeline_ = VK_NULL_HANDLE;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout setLayout_ = VK_NULL_HANDLE;
@@ -624,8 +632,18 @@ public:
     VkCommandBuffer buffer() const { return buffer_; }
     bool closed() const { return !recording_; }
     bool failed() const { return failed_; }
+    void SetFlowShare(FlowShareRecording* recording) noexcept { flowShare_ = recording; }
 
 private:
+    struct SkippedDispatch
+    {
+        PipelineState* pso = nullptr;
+        std::array<const Descriptor*, 64> tables{};
+        std::array<std::array<uint32_t, 64>, 16> constants{};
+        std::array<uint32_t, 16> constantMasks{};
+        UINT x = 0, y = 0, z = 0;
+    };
+    void DispatchRaw(UINT x, UINT y, UINT z);
     void Fail(const char* what);
     void Barrier();
     void ClearUav(Resource* resource, D3D12_CPU_DESCRIPTOR_HANDLE cpu, const VkClearColorValue& value, uint32_t fillValue);
@@ -640,6 +658,8 @@ private:
     std::array<std::array<uint32_t, 64>, 16> constants_{};
     std::array<uint32_t, 16> constantMasks_{};
     uint16_t constantsDirty_ = 0xFFFFu;
+    FlowShareRecording* flowShare_ = nullptr;
+    std::vector<SkippedDispatch> skippedDispatches_;
 };
 
 // ------------------------------------------------------------------ device
@@ -651,6 +671,8 @@ public:
     CoopMatrixRoute& coopmat() noexcept { return coopmat_; }
     PassTimestamps* passTimestamps() const noexcept { return passTimestamps_; }
     void SetPassTimestamps(PassTimestamps* timestamps) noexcept { passTimestamps_ = timestamps; }
+    bool flowUpReady() const noexcept { return flowUpReady_.load(std::memory_order_acquire); }
+    bool flowUpFailed() const noexcept { return flowUpFailed_.load(std::memory_order_acquire); }
     bool InstallTensor(std::span<const unsigned char> fatbin, const TensorOptions& options, std::string& reason) noexcept
     { return tensor_.Install(tensorDesc_, fatbin, options, reason); }
     bool InstallCoopMat(const std::filesystem::path& moduleDir, const CoopMatrixOptions& options, std::string& reason) noexcept
@@ -858,6 +880,8 @@ private:
     std::vector<Grave> graves_;
     std::atomic<bool> hasGraves_{false};
     std::atomic<bool> abandoned_{false};
+    std::atomic<bool> flowUpReady_{false};
+    std::atomic<bool> flowUpFailed_{false};
 
     // vkprov.1: recorded mode. One queue-less slot carries the progress timeline; each ended recording is an epoch
     // whose event, set by the GPU at the end of the caller's command buffer, moves the timeline to its value.

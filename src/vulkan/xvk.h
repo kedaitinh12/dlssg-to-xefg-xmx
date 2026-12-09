@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include "../MfgPort/FallbackFlowScalePolicy.h"
 
 namespace xvk
 {
@@ -219,4 +220,13 @@ struct AllocStats
     uint64_t stagingBytes = 0;
 };
 AllocStats QueryAllocStats() noexcept;
+
+struct FlowShareRecording
+{
+    FallbackFlowScale::VulkanShareBatchState batch{};
+    uint32_t firstSpan = 0;
+    bool loggedSpanMismatch = false;
+};
+void SetCommandListFlowShare(ID3D12GraphicsCommandList* list, FlowShareRecording* recording) noexcept;
+bool IsFlowUpReady(ID3D12Device* device) noexcept;
 }

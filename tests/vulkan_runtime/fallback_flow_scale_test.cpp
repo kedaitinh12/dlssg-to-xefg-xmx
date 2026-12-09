@@ -277,6 +277,82 @@ int main()
         CHECK(noCoarse.unshared);
     }
 
+    // v17r58v: Shared PrepareShareBatchFrame / FinishShareBatchFrame + VulkanShareBatchState
+    {
+        ShareFlowsCache cache{};
+        ShareDispatchState st{};
+        bool shareOff = false;
+
+        // Frame 1 failure invalidates cache
+        PrepareShareBatchFrame(cache, st, true, shareOff, 0x100u, 1u, 1u, 3u);
+        CHECK(st.mode == ShareMode::Record);
+        st.recordedSpan = 5u;
+        st.completed = true;
+        CHECK(FinishShareBatchFrame(cache, st, /*execSucceeded=*/false, 2u, true, 0x100u, 1u, 1u, 3u, shareOff) == ShareCacheOutcome::Invalidated);
+        CHECK(!cache.valid && !shareOff);
+
+        // Normal frame 1 -> Record, frame 2 -> Skip -> Advanced
+        PrepareShareBatchFrame(cache, st, true, shareOff, 0x100u, 1u, 1u, 3u);
+        CHECK(st.mode == ShareMode::Record);
+        st.recordedSpan = 6u;
+        st.completed = true;
+        CHECK(FinishShareBatchFrame(cache, st, true, 2u, true, 0x100u, 1u, 1u, 3u, shareOff) == ShareCacheOutcome::Recorded);
+        CHECK(cache.valid && cache.span == 6u);
+
+        // Generation change -> no skip
+        PrepareShareBatchFrame(cache, st, true, shareOff, 0x100u, 2u, 2u, 3u);
+        CHECK(st.mode == ShareMode::Off);
+
+        // frameIndex jump (3 when lastFrameIndex == 1) -> no skip
+        PrepareShareBatchFrame(cache, st, true, shareOff, 0x100u, 1u, 3u, 3u);
+        CHECK(st.mode == ShareMode::Off);
+
+        // Normal frame 2 skip
+        PrepareShareBatchFrame(cache, st, true, shareOff, 0x100u, 1u, 2u, 3u);
+        CHECK(st.mode == ShareMode::Skip && st.expectedSpan == 6u);
+        st.completed = true;
+        CHECK(FinishShareBatchFrame(cache, st, true, 2u, true, 0x100u, 1u, 2u, 3u, shareOff) == ShareCacheOutcome::Advanced);
+        CHECK(cache.lastFrameIndex == 2u && !shareOff);
+
+        // Span mismatch on frame 3 -> DisabledOnUnshare sets shareOff = true
+        PrepareShareBatchFrame(cache, st, true, shareOff, 0x100u, 1u, 3u, 3u);
+        CHECK(st.mode == ShareMode::Skip);
+        st.unshared = true;
+        CHECK(FinishShareBatchFrame(cache, st, true, 0u, false, 0x100u, 1u, 3u, 3u, shareOff) == ShareCacheOutcome::DisabledOnUnshare);
+        CHECK(shareOff && !cache.valid);
+
+        // Once shareOff is set, even frame 1 stays Off
+        PrepareShareBatchFrame(cache, st, true, shareOff, 0x100u, 1u, 1u, 3u);
+        CHECK(st.mode == ShareMode::Off);
+
+        // Vulkan single-Execute multi-subframe batch (4x: frameCount == 3)
+        VulkanShareBatchState vkBatch{};
+        InitVulkanShareBatch(vkBatch, 1u, true, false);
+        CHECK(vkBatch.dispatch.mode == ShareMode::Off);
+        InitVulkanShareBatch(vkBatch, 3u, true, true);
+        CHECK(vkBatch.dispatch.mode == ShareMode::Off);
+
+        InitVulkanShareBatch(vkBatch, 3u, true, false);
+        CHECK(vkBatch.dispatch.mode == ShareMode::Record && vkBatch.subFrame == 1u);
+        CHECK(vkBatch.flowTime > 0.24f && vkBatch.flowTime < 0.26f);
+        vkBatch.retimed = 2u;
+        vkBatch.flowScaled = true;
+        vkBatch.dispatch.completed = true;
+        vkBatch.dispatch.recordedSpan = 8u;
+        CHECK(AdvanceVulkanShareSubFrame(vkBatch));
+        CHECK(vkBatch.dispatch.mode == ShareMode::Skip && vkBatch.subFrame == 2u && vkBatch.dispatch.expectedSpan == 8u);
+        CHECK(vkBatch.flowTime > 0.49f && vkBatch.flowTime < 0.51f);
+        vkBatch.flowScaled = true;
+        vkBatch.dispatch.completed = true;
+        CHECK(AdvanceVulkanShareSubFrame(vkBatch));
+        CHECK(vkBatch.dispatch.mode == ShareMode::Skip && vkBatch.subFrame == 3u && vkBatch.dispatch.expectedSpan == 8u);
+        CHECK(vkBatch.flowTime > 0.74f && vkBatch.flowTime < 0.76f);
+        vkBatch.flowScaled = true;
+        vkBatch.dispatch.completed = true;
+        CHECK(AdvanceVulkanShareSubFrame(vkBatch));
+        CHECK(vkBatch.dispatch.mode == ShareMode::Off);
+    }
+
     std::printf("fallback_flow_scale_test: %d passed, %d failed\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;
 }

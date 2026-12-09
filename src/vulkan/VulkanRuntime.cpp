@@ -267,6 +267,8 @@ namespace
 		EvalDiag::ExecuteErrorDeduper execErrDedup;
 		bool evalInDiagWindow = false;
 		int32_t lastExecResult = 0;
+		bool shareFlowsOff = false;
+		bool shareFlowsLogged = false;
 		uint64_t hudDiffGuardFrameCounter = 0;
 		uint32_t hudReadbackSlot = 0;
 		bool hudResourcesReady = false;
@@ -2116,7 +2118,32 @@ namespace
 			}
 		}
 
+		const bool wantShareFlows = (f.model == MfgKernels::Dp4aModel) &&
+			Plugin::options.shareFlows.load(std::memory_order_relaxed) &&
+			!f.shareFlowsOff &&
+			(f.exec.numInterpolatedFrames >= FallbackFlowScale::kMinMultiGenFrames) &&
+			d.d3d && xvk::IsFlowUpReady(d.d3d.Get());
+		xvk::FlowShareRecording flowShare{};
+		if (wantShareFlows)
+		{
+			FallbackFlowScale::InitVulkanShareBatch(flowShare.batch, f.exec.numInterpolatedFrames, true, f.shareFlowsOff);
+			xvk::SetCommandListFlowShare(f.list.Get(), &flowShare);
+		}
 		const xefgd_result_t result = CallXeFG("Execute", [&] { return XeFG::Execute(f.context, f.list.Get(), f.exec); });
+		if (wantShareFlows)
+		{
+			xvk::SetCommandListFlowShare(f.list.Get(), nullptr);
+			if (flowShare.batch.unshared)
+			{
+				f.shareFlowsOff = true;
+				Log::Warn("share_flows \"state\":\"off\",\"reason\":\"span_mismatch\"");
+			}
+			else if (result == XEFGD_RESULT_SUCCESS && flowShare.firstSpan > 0u && !f.shareFlowsLogged)
+			{
+				f.shareFlowsLogged = true;
+				Log::Info("share_flows \"state\":\"active\",\"api\":\"vulkan\",\"model\":18,\"span\":{}", flowShare.firstSpan);
+			}
+		}
 		f.list->Close();
 		if (profActive)
 		{

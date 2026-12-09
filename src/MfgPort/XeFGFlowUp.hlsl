@@ -9,6 +9,9 @@
 // Same bindings and constants as XeFG's shader. Words 1 and 5 hold sizes it doesn't read, the scales go there: as
 // floats XeFG's own values are denormals, which leave the flows as they are.
 
+#ifdef __spirv__
+[[vk::push_constant]]
+#endif
 cbuffer Constants : register(b0)
 {
 	uint inStride;

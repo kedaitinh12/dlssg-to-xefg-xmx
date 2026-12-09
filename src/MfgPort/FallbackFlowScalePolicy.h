@@ -347,4 +347,129 @@ inline ShareDispatchAction StepShareDispatch(ShareDispatchState& state, ShaderKi
     ++state.skippedCount;
     return ShareDispatchAction::CaptureSkip;
 }
+
+enum class ShareCacheOutcome : uint8_t
+{
+    None = 0,
+    Recorded = 1,
+    Advanced = 2,
+    Invalidated = 3,
+    DisabledOnUnshare = 4,
+};
+
+inline void PrepareShareBatchFrame(ShareFlowsCache& cache, ShareDispatchState& state,
+                                   bool shareFlowsEnabled, bool shareOff,
+                                   uintptr_t ctxKey, uint64_t shareGeneration,
+                                   uint32_t frameIndex, uint32_t frameCount) noexcept
+{
+    state = {};
+    if (!shareFlowsEnabled || shareOff || ctxKey == 0 ||
+        frameCount < kMinMultiGenFrames || frameIndex < 1u || frameIndex > frameCount)
+        return;
+    if (frameIndex == 1u)
+    {
+        cache.Invalidate();
+        state.mode = ShareMode::Record;
+    }
+    else if (cache.CanSkipCurrentFrame(ctxKey, shareGeneration, frameIndex, frameCount))
+    {
+        state.mode = ShareMode::Skip;
+        state.expectedSpan = cache.span;
+    }
+}
+
+inline ShareCacheOutcome FinishShareBatchFrame(ShareFlowsCache& cache, const ShareDispatchState& state,
+                                               bool execSucceeded, uint32_t retimed, bool flowScaled,
+                                               uintptr_t ctxKey, uint64_t shareGeneration,
+                                               uint32_t frameIndex, uint32_t frameCount,
+                                               bool& shareOff) noexcept
+{
+    if (state.mode == ShareMode::Record)
+    {
+        if (execSucceeded && retimed == 2u && flowScaled && state.completed && state.recordedSpan > 0u)
+        {
+            cache.RecordFirstFrame(ctxKey, shareGeneration, frameCount, state.recordedSpan);
+            return ShareCacheOutcome::Recorded;
+        }
+        cache.Invalidate();
+        return ShareCacheOutcome::Invalidated;
+    }
+    if (state.mode == ShareMode::Skip)
+    {
+        if (state.unshared)
+        {
+            cache.Invalidate();
+            shareOff = true;
+            return ShareCacheOutcome::DisabledOnUnshare;
+        }
+        if (execSucceeded && flowScaled && state.completed)
+        {
+            cache.AdvanceFrame(frameIndex);
+            return ShareCacheOutcome::Advanced;
+        }
+        cache.Invalidate();
+        return ShareCacheOutcome::Invalidated;
+    }
+    return ShareCacheOutcome::None;
+}
+
+struct VulkanShareBatchState
+{
+    ShareDispatchState dispatch{};
+    uint32_t frameCount{0};
+    uint32_t subFrame{0};
+    uint32_t recordedSpan{0};
+    uint32_t retimed{0};
+    float flowTime{0.0f};
+    bool flowScaled{false};
+    bool unshared{false};
+};
+
+inline void InitVulkanShareBatch(VulkanShareBatchState& batch, uint32_t frameCount,
+                                 bool shareFlowsEnabled, bool shareOff) noexcept
+{
+    batch = {};
+    batch.frameCount = frameCount;
+    if (!shareFlowsEnabled || shareOff || frameCount < kMinMultiGenFrames)
+        return;
+    batch.subFrame = 1u;
+    batch.flowTime = ComputeFlowTime(0.0f, 1u, frameCount, /*forceMultiGen=*/true);
+    batch.dispatch.mode = ShareMode::Record;
+}
+
+inline bool AdvanceVulkanShareSubFrame(VulkanShareBatchState& batch) noexcept
+{
+    if (batch.dispatch.mode == ShareMode::Off || batch.unshared)
+        return false;
+    if (batch.dispatch.mode == ShareMode::Record)
+    {
+        if (batch.retimed != 2u || !batch.flowScaled || !batch.dispatch.completed || batch.dispatch.recordedSpan == 0u)
+        {
+            batch.dispatch.mode = ShareMode::Off;
+            return false;
+        }
+        batch.recordedSpan = batch.dispatch.recordedSpan;
+    }
+    else if (batch.dispatch.mode == ShareMode::Skip)
+    {
+        if (!batch.flowScaled || !batch.dispatch.completed || batch.dispatch.unshared)
+        {
+            batch.dispatch.mode = ShareMode::Off;
+            return false;
+        }
+    }
+    if (batch.subFrame >= batch.frameCount)
+    {
+        batch.dispatch.mode = ShareMode::Off;
+        return true;
+    }
+    ++batch.subFrame;
+    batch.flowTime = ComputeFlowTime(0.0f, batch.subFrame, batch.frameCount, /*forceMultiGen=*/true);
+    batch.retimed = 0u;
+    batch.flowScaled = false;
+    batch.dispatch = {};
+    batch.dispatch.mode = ShareMode::Skip;
+    batch.dispatch.expectedSpan = batch.recordedSpan;
+    return true;
+}
 } // namespace FallbackFlowScale

@@ -933,7 +933,28 @@ HRESULT STDMETHODCALLTYPE Device::CreateComputePipelineState(const D3D12_COMPUTE
     }
     auto* pso = new PipelineState(this);
     pso->SetTensorLayer(xefg_cuda::LayerForSha256(sha));
+    const auto flowKind = FallbackFlowScale::ClassifyShader(desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
+    pso->SetFlowKind(flowKind);
+    if (flowKind != FallbackFlowScale::ShaderKind::None) {
+        static std::atomic<uint32_t> sLoggedFlowKinds{0};
+        const uint32_t bit = 1u << static_cast<uint32_t>(flowKind);
+        if ((sLoggedFlowKinds.fetch_or(bit, std::memory_order_relaxed) & bit) == 0u)
+            Log("vk_flow_shader_set kind=%u bytes=%zu", static_cast<unsigned>(flowKind), desc->CS.BytecodeLength);
+    }
     const HRESULT hr = pso->Init(rootSignature, *program);
+    if (SUCCEEDED(hr) && flowKind == FallbackFlowScale::ShaderKind::FlowUp) {
+        const Program* flowUpProg = programs_.FlowUpProgram();
+        auto flowUpPso = flowUpProg ? std::make_unique<PipelineState>(this) : nullptr;
+        if (flowUpPso && SUCCEEDED(flowUpPso->Init(rootSignature, *flowUpProg))) {
+            pso->SetFlowUpReplacement(std::move(flowUpPso));
+            flowUpReady_.store(true, std::memory_order_release);
+        } else {
+            flowUpFailed_.store(true, std::memory_order_release);
+            static std::atomic<bool> sLoggedFlowUpFail{false};
+            if (!sLoggedFlowUpFail.exchange(true, std::memory_order_relaxed))
+                Log("vk_flow_up \"state\":\"failed\"");
+        }
+    }
     if (SUCCEEDED(hr) && pso->tensorLayer() != 0 && coopmat_.active())
         coopmat_.PrecompileLayer(*this, pso->tensorLayer(), *pso);
     if (embedded) embedded->Release();
@@ -1361,6 +1382,19 @@ void STDMETHODCALLTYPE Device::CopyDescriptors(UINT destRanges, const D3D12_CPU_
 void STDMETHODCALLTYPE Device::CopyDescriptorsSimple(UINT count, D3D12_CPU_DESCRIPTOR_HANDLE dest, D3D12_CPU_DESCRIPTOR_HANDLE src, D3D12_DESCRIPTOR_HEAP_TYPE)
 {
     memmove(At(dest), At(src), size_t(count) * sizeof(Descriptor));
+}
+
+void SetCommandListFlowShare(ID3D12GraphicsCommandList* list, FlowShareRecording* recording) noexcept
+{
+    if (!list) return;
+    Own<CommandList>(list)->SetFlowShare(recording);
+}
+
+bool IsFlowUpReady(ID3D12Device* device) noexcept
+{
+    if (!device) return false;
+    const auto* dev = static_cast<const Device*>(device);
+    return dev->flowUpReady() && !dev->flowUpFailed();
 }
 
 } // namespace xvk

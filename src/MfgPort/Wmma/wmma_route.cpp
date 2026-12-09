@@ -202,6 +202,7 @@ std::atomic<bool> gFallbackFlowScaledLogged{false};
 std::mutex gShareFlowsMutex;
 FallbackFlowScale::ShareFlowsCache gShareFlowsCache{};
 std::atomic<bool> gShareFlowsLogged{false};
+bool gShareFlowsOff = false;
 std::atomic<bool> gShareFlowsUnshareLogged{false};
 std::atomic<bool> gFallbackFlowShaderSetLogged{false};
 std::atomic<RetireResourceFn> gRetireResourceFn{nullptr};
@@ -2675,22 +2676,13 @@ xefgd_result_t ExecuteFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCo
     recording.list = hooks.status == HookStatus::Ready ? list : nullptr;
 
     const uintptr_t ctxKey = reinterpret_cast<uintptr_t>(context);
-    if (shareFlows && recording.list && ctxKey != 0 &&
-        frameCount >= FallbackFlowScale::kMinMultiGenFrames &&
-        frameIndex >= 1u && frameIndex <= frameCount)
+    if (recording.list)
     {
         std::lock_guard lock(gShareFlowsMutex);
-        if (frameIndex == 1u)
-        {
-            gShareFlowsCache.Invalidate();
-            recording.shareState.mode = FallbackFlowScale::ShareMode::Record;
-        }
-        else if (gShareFlowsCache.CanSkipCurrentFrame(ctxKey, shareGeneration, frameIndex, frameCount))
-        {
-            recording.shareState.mode = FallbackFlowScale::ShareMode::Skip;
-            recording.shareState.expectedSpan = gShareFlowsCache.span;
-            recording.skippedFlowDispatches.reserve(gShareFlowsCache.span);
-        }
+        FallbackFlowScale::PrepareShareBatchFrame(gShareFlowsCache, recording.shareState,
+            shareFlows, gShareFlowsOff, ctxKey, shareGeneration, frameIndex, frameCount);
+        if (recording.shareState.mode == FallbackFlowScale::ShareMode::Skip)
+            recording.skippedFlowDispatches.reserve(recording.shareState.expectedSpan);
     }
 
     xefgd_result_t result{};
@@ -2705,35 +2697,25 @@ xefgd_result_t ExecuteFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCo
         result = XeFG::Execute(context, list, params, interpolationTime);
     }
 
-    if (recording.shareState.mode == FallbackFlowScale::ShareMode::Record)
+    if (recording.shareState.mode != FallbackFlowScale::ShareMode::Off)
     {
         std::lock_guard lock(gShareFlowsMutex);
-        if (result == XEFGD_RESULT_SUCCESS && recording.retimed == 2u && recording.flowScaled &&
-            recording.shareState.completed && recording.shareState.recordedSpan > 0u)
+        const auto outcome = FallbackFlowScale::FinishShareBatchFrame(
+            gShareFlowsCache, recording.shareState, result == XEFGD_RESULT_SUCCESS,
+            recording.retimed, recording.flowScaled, ctxKey, shareGeneration,
+            frameIndex, frameCount, gShareFlowsOff);
+        if (outcome == FallbackFlowScale::ShareCacheOutcome::Recorded)
         {
-            gShareFlowsCache.RecordFirstFrame(ctxKey, shareGeneration, frameCount, recording.shareState.recordedSpan);
             if (!gShareFlowsLogged.exchange(true, std::memory_order_relaxed))
             {
                 if (const auto fn = gLog.load(std::memory_order_relaxed))
                     fn("share_flows", "\"state\":\"active\",\"model\":18,\"span\":" + std::to_string(recording.shareState.recordedSpan));
             }
         }
-        else
+        else if (outcome == FallbackFlowScale::ShareCacheOutcome::DisabledOnUnshare)
         {
-            gShareFlowsCache.Invalidate();
-        }
-    }
-    else if (recording.shareState.mode == FallbackFlowScale::ShareMode::Skip)
-    {
-        std::lock_guard lock(gShareFlowsMutex);
-        if (result == XEFGD_RESULT_SUCCESS && recording.flowScaled &&
-            recording.shareState.completed && !recording.shareState.unshared)
-        {
-            gShareFlowsCache.AdvanceFrame(frameIndex);
-        }
-        else
-        {
-            gShareFlowsCache.Invalidate();
+            if (const auto fn = gLog.load(std::memory_order_relaxed))
+                fn("share_flows", "\"state\":\"off\",\"reason\":\"span_mismatch\"");
         }
     }
 

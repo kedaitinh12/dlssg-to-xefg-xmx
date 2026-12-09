@@ -342,6 +342,31 @@ jobs:
             throw "Required cooperative-matrix shader build failed or was skipped"
           }
 
+      - name: Build Vulkan FlowUp SPIR-V shader
+        shell: pwsh
+        env:
+          DXC110: ${{ steps.dxc110.outputs.exe }}
+        run: |
+          $dxc = $env:DXC110
+          if (-not $dxc) {
+            $dxc = (Get-Command dxc.exe -ErrorAction SilentlyContinue).Source
+            if (-not $dxc) {
+              $dxc = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter dxc.exe -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -match "\\x64\\dxc\.exe$" } | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+            }
+          }
+          if (-not $dxc) { throw "dxc.exe not found for XeFGFlowUp.spv build" }
+          $outSpv = "bin\Release\xefg_mfg_programs\vulkan\XeFGFlowUp.spv"
+          New-Item -ItemType Directory -Path (Split-Path $outSpv -Parent) -Force | Out-Null
+          & $dxc -spirv -T cs_6_2 -E main -fvk-t-shift 0 0 -fvk-u-shift 64 0 -fvk-use-dx-layout -Fo $outSpv "src\MfgPort\XeFGFlowUp.hlsl"
+          if ($LASTEXITCODE -ne 0) { throw "dxc.exe -spirv failed compiling XeFGFlowUp.hlsl (exit code $LASTEXITCODE)" }
+          if (-not (Test-Path -LiteralPath $outSpv -PathType Leaf)) { throw "Missing $outSpv after dxc build" }
+          $bytes = [System.IO.File]::ReadAllBytes($outSpv)
+          if ($bytes.Length -lt 20 -or ($bytes.Length % 4) -ne 0) { throw "Invalid $outSpv size: $($bytes.Length)" }
+          $magic = [BitConverter]::ToUInt32($bytes, 0)
+          if ($magic -ne 0x07230203) { throw ("Invalid SPIR-V magic in " + $outSpv + ": 0x" + $magic.ToString("X8")) }
+          Write-Host "Built $outSpv ($($bytes.Length) bytes)"
+
       # Every function the sources mark as exported has to be in the dll's export table, the NGX D3D12 and Vulkan
       # entry points and the OptiScaler plugin entries (OptiPluginInit, InitializeASI) among them.
       - name: Check the exports
