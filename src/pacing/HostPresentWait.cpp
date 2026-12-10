@@ -7,6 +7,7 @@
 #include "PacingPolicy.h"
 
 #include "../Log.h"
+#include "../host/XeFgHost.h"
 #include "../Plugin.h"
 #ifndef _WIN32
 #ifndef XEFG_LINUX_SYNTAX_CHECK
@@ -149,9 +150,18 @@ struct RuntimeState
 
 	std::atomic<uint64_t> lateFrames{ 0u };
 	std::atomic<uint64_t> outputCalls{ 0u };
+	std::atomic<uint64_t> totalPresents{ 0u };
 	std::atomic<int64_t> lastPeriodNs{ 0 };
 	std::atomic<int64_t> lastStepNs{ 0 };
 	std::atomic<int64_t> lastLogQpc{ 0 };
+	std::atomic<int64_t> lastStuckCheckQpc{ 0 };
+	std::atomic<bool> fgEnabledAtomic{ true };
+	std::atomic<uint32_t> fgFactorAtomic{ 2u };
+
+	std::mutex stuckLock;
+	uint64_t prevStuckPresents = 0u;
+	uint64_t prevStuckExecutes = 0u;
+	StuckWatch stuckWatch{};
 
 	std::mutex outputLock;
 	std::array<int64_t, 512> outputTimestampsNs{};
@@ -357,6 +367,53 @@ void MaybeLogPeriodicStats(RuntimeState& s, int64_t nowQpc) noexcept
 		stats.p50Ms, stats.p95Ms, stats.p99Ms);
 }
 
+void MaybeCheckHostFgStuck(RuntimeState& s, int64_t nowQpc) noexcept
+{
+	const int64_t freq = s.qpcFreq.QuadPart;
+	if (freq <= 0)
+		return;
+
+	const int64_t prevQpc = s.lastStuckCheckQpc.load(std::memory_order_relaxed);
+	if (prevQpc != 0 && (nowQpc - prevQpc) < freq * 5)
+		return;
+
+	int64_t expected = prevQpc;
+	if (!s.lastStuckCheckQpc.compare_exchange_strong(expected, nowQpc, std::memory_order_acq_rel))
+		return;
+
+	std::unique_lock lock(s.stuckLock, std::try_to_lock);
+	if (!lock.owns_lock())
+		return;
+
+	const uint64_t curPresents = s.totalPresents.load(std::memory_order_relaxed);
+	const uint64_t curExecutes = XeFgHost::GetHostExecuteCount();
+	if (prevQpc == 0)
+	{
+		s.prevStuckPresents = curPresents;
+		s.prevStuckExecutes = curExecutes;
+		return;
+	}
+
+	const uint64_t presentDelta = (curPresents >= s.prevStuckPresents) ? (curPresents - s.prevStuckPresents) : 0u;
+	const uint64_t executeDelta = (curExecutes >= s.prevStuckExecutes) ? (curExecutes - s.prevStuckExecutes) : 0u;
+	s.prevStuckPresents = curPresents;
+	s.prevStuckExecutes = curExecutes;
+
+	const bool fgEnabled = s.fgEnabledAtomic.load(std::memory_order_relaxed);
+	const uint32_t fgFactor = s.fgFactorAtomic.load(std::memory_order_relaxed);
+	const uint32_t interp = (fgFactor > 1u) ? (fgFactor - 1u) : 0u;
+	const StuckWatchEvent ev = s.stuckWatch.Feed(fgEnabled, interp, presentDelta, executeDelta);
+	if (ev == StuckWatchEvent::Stuck)
+	{
+		Log::Warn("host_fg_stuck \"windows\":{},\"presents\":{},\"interp\":{}",
+			StuckWatch::kStuckWindowsThreshold, presentDelta, interp);
+	}
+	else if (ev == StuckWatchEvent::Recovered)
+	{
+		Log::Info("host_fg_stuck \"state\":\"recovered\"");
+	}
+}
+
 // Per-presenter-thread scheduler state.
 thread_local HostWaitScheduler t_scheduler;
 thread_local uint64_t t_epoch = 0;
@@ -509,6 +566,9 @@ int64_t PresentDetour(void* ctx, uint32_t a2, uint32_t a3, uint64_t a4, void* ar
 	const int64_t beforeQpc = NowQpc();
 	const int64_t res = s.nativePresent(ctx, a2, a3, a4, arg5, arg6, arg7);
 
+	s.totalPresents.fetch_add(1u, std::memory_order_relaxed);
+	MaybeCheckHostFgStuck(s, beforeQpc);
+
 	if (enabled)
 	{
 		s.outputCalls.fetch_add(1u, std::memory_order_relaxed);
@@ -610,6 +670,8 @@ void UpdatePolicyLocked(RuntimeState& s) noexcept
 	const bool useNvMeter = enableWait && ShouldUseNvFlipMetering(mode, s.vendorId, s.vsync, caps, us);
 
 	s.nvMetered = useNvMeter;
+	s.fgEnabledAtomic.store(s.fgEnabled, std::memory_order_relaxed);
+	s.fgFactorAtomic.store(s.fgFactor, std::memory_order_relaxed);
 	s.pacingEnabled.store(enableWait, std::memory_order_release);
 	s.nvMeteredAtomic.store(useNvMeter, std::memory_order_release);
 
@@ -780,7 +842,15 @@ bool Attach(
 	s.resetEpoch.fetch_add(1u, std::memory_order_release);
 	s.lateFrames.store(0u, std::memory_order_relaxed);
 	s.outputCalls.store(0u, std::memory_order_relaxed);
+	s.totalPresents.store(0u, std::memory_order_relaxed);
 	s.lastLogQpc.store(0, std::memory_order_relaxed);
+	s.lastStuckCheckQpc.store(0, std::memory_order_relaxed);
+	{
+		std::lock_guard stuckGuard(s.stuckLock);
+		s.prevStuckPresents = 0u;
+		s.prevStuckExecutes = XeFgHost::GetHostExecuteCount();
+		s.stuckWatch = {};
+	}
 	{
 		std::lock_guard outLock(s.outputLock);
 		s.outputPos = 0;

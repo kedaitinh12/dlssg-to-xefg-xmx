@@ -15,6 +15,10 @@
 #include <stdexcept>
 #include <utility>
 
+#ifndef XEFG_BUILD_ID
+#define XEFG_BUILD_ID "local"
+#endif
+
 namespace
 {
 	// The 16 reconstruction program pairs the ported model needs from the payload (MFG-Unlocker, xess_mod.cpp)
@@ -29,6 +33,8 @@ namespace
 	struct State
 	{
 		std::once_flag once;
+		std::once_flag buildStampOnce;
+		PluginDiagnostics::BuildStampResult buildStamp{};
 		bool active = false;
 		std::unique_ptr<ShaderPort> shaders;
 		std::unique_ptr<ModelPort> model;
@@ -88,6 +94,52 @@ namespace
 		}
 	}
 
+	std::string ReadBuildIdFile(const std::filesystem::path& root) noexcept
+	{
+		try
+		{
+			const auto stampPath = root / "build_id.txt";
+			std::error_code ec;
+			if (!std::filesystem::is_regular_file(stampPath, ec))
+				return {};
+			std::ifstream in(stampPath, std::ios::binary);
+			if (!in)
+				return {};
+			std::string buf(64, '\0');
+			in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+			buf.resize(static_cast<size_t>(in.gcount()));
+			return buf;
+		}
+		catch (...)
+		{
+			return {};
+		}
+	}
+
+	PluginDiagnostics::BuildStampResult EnsureBuildStampChecked(const std::filesystem::path& root)
+	{
+		auto& state = Get();
+		std::call_once(state.buildStampOnce, [&state, &root] {
+			const std::string fileText = ReadBuildIdFile(root);
+			state.buildStamp = PluginDiagnostics::CompareBuildStamp(XEFG_BUILD_ID, fileText);
+			switch (state.buildStamp.state)
+			{
+			case PluginDiagnostics::BuildStampState::Match:
+				Log::Info("programs_build \"state\":\"match\",\"id\":\"{}\"", state.buildStamp.dllId);
+				break;
+			case PluginDiagnostics::BuildStampState::Mismatch:
+				Log::Warn("programs_build_mismatch \"dll\":\"{}\",\"programs\":\"{}\"",
+					state.buildStamp.dllId, state.buildStamp.programsId);
+				break;
+			case PluginDiagnostics::BuildStampState::Unknown:
+			default:
+				Log::Info("programs_build \"state\":\"unknown\"");
+				break;
+			}
+		});
+		return state.buildStamp;
+	}
+
 	// next to the dll (or XEFG_MFG_PROGRAMS_DIR for standalone tools), laid out flat or as MFG-Unlocker's build input
 	std::filesystem::path FindPrograms()
 	{
@@ -114,6 +166,7 @@ namespace
 		try
 		{
 			const auto root = FindPrograms();
+			EnsureBuildStampChecked(root);
 
 			if (!std::filesystem::exists(root / "programs.tsv"))
 			{
@@ -163,7 +216,14 @@ bool MfgKernels::Install(HMODULE module)
 
 std::filesystem::path MfgKernels::ProgramsDirectory()
 {
-	return FindPrograms();
+	auto root = FindPrograms();
+	EnsureBuildStampChecked(root);
+	return root;
+}
+
+PluginDiagnostics::BuildStampResult MfgKernels::CheckProgramsBuildStamp()
+{
+	return EnsureBuildStampChecked(FindPrograms());
 }
 
 MfgKernels::ScopedBypassNativeReplacements::ScopedBypassNativeReplacements() noexcept

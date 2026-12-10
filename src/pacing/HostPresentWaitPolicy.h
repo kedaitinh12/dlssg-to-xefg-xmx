@@ -416,4 +416,51 @@ inline OutputIntervalStats ComputeOutputIntervalStats(const int64_t* timestampsN
 	stats.stdDevMs = std::sqrt(sqSum / static_cast<double>(intervalCount));
 	return stats;
 }
+
+enum class StuckWatchEvent : uint8_t
+{
+	None = 0,
+	Stuck = 1,
+	Recovered = 2,
+};
+
+struct StuckWatch
+{
+	static constexpr uint32_t kMinPresentsPerWindow = 60u;
+	static constexpr uint32_t kStuckWindowsThreshold = 3u;
+
+	uint32_t consecutiveStuckWindows = 0u;
+	bool stuckActive = false;
+
+	StuckWatchEvent Feed(bool fgEnabled, uint32_t numInterpolated, uint64_t presentDelta, uint64_t executeDelta) noexcept
+	{
+		if (!fgEnabled || numInterpolated < 1u)
+		{
+			consecutiveStuckWindows = 0u;
+			stuckActive = false;
+			return StuckWatchEvent::None;
+		}
+		if (executeDelta > 0u)
+		{
+			consecutiveStuckWindows = 0u;
+			if (stuckActive)
+			{
+				stuckActive = false;
+				return StuckWatchEvent::Recovered;
+			}
+			return StuckWatchEvent::None;
+		}
+		if (presentDelta >= kMinPresentsPerWindow)
+		{
+			if (consecutiveStuckWindows < kStuckWindowsThreshold)
+				++consecutiveStuckWindows;
+			if (!stuckActive && consecutiveStuckWindows >= kStuckWindowsThreshold)
+			{
+				stuckActive = true;
+				return StuckWatchEvent::Stuck;
+			}
+		}
+		return StuckWatchEvent::None;
+	}
+};
 } // namespace Pacing

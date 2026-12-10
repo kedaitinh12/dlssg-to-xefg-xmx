@@ -52,7 +52,8 @@ jobs:
       - name: Build
         shell: pwsh
         run: |
-          msbuild dlssg-to-xefg.sln -p:Configuration=Release -p:Platform=x64 -m "-p:VulkanIncludeDir=${{ steps.vulkan.outputs.include }}" '-flp:logfile=msbuild.log;verbosity=minimal'
+          $id = $env:GITHUB_SHA.Substring(0, 12)
+          msbuild dlssg-to-xefg.sln -p:Configuration=Release -p:Platform=x64 -m "-p:VulkanIncludeDir=${{ steps.vulkan.outputs.include }}" "-p:XefgBuildId=$id" '-flp:logfile=msbuild.log;verbosity=minimal'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           # Without the headers the project builds a dll that has no Vulkan runtime and only warns, which this job must not pass for a good build
@@ -366,6 +367,13 @@ jobs:
           $magic = [BitConverter]::ToUInt32($bytes, 0)
           if ($magic -ne 0x07230203) { throw ("Invalid SPIR-V magic in " + $outSpv + ": 0x" + $magic.ToString("X8")) }
           Write-Host "Built $outSpv ($($bytes.Length) bytes)"
+
+      - name: Stamp xefg_mfg_programs build ID
+        shell: pwsh
+        run: |
+          $id = $env:GITHUB_SHA.Substring(0, 12)
+          New-Item -ItemType Directory -Path "bin\Release\xefg_mfg_programs" -Force | Out-Null
+          Set-Content -Path "bin\Release\xefg_mfg_programs\build_id.txt" -Value $id -NoNewline -Encoding ascii
 
       # Every function the sources mark as exported has to be in the dll's export table, the NGX D3D12 and Vulkan
       # entry points and the OptiScaler plugin entries (OptiPluginInit, InitializeASI) among them.

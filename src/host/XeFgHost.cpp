@@ -472,6 +472,7 @@ std::atomic<int32_t> gHostActiveModel{ 0 };
 std::atomic<bool> gHostCudaEnabled{ false };
 std::atomic<bool> gHostWmmaEnabled{ false };
 std::atomic<uint64_t> gHostShareGeneration{ 1 };
+std::atomic<uint64_t> gHostExecuteCount{ 0u };
 std::atomic<uint8_t> gHostExecRouteKind{ 0 }; // 0=none, 1=cuda, 2=wmma, 3=dxil, 4=dp4a, 5=dp4a_share_flows, 6=intel_native
 
 const char* HostExecRouteName(uint8_t kind) noexcept
@@ -531,6 +532,8 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 {
 	if (!cmdList || !params || !gHostAttached.load(std::memory_order_acquire))
 		return false;
+
+	gHostExecuteCount.fetch_add(1u, std::memory_order_relaxed);
 
 	int32_t model = context ? XeFG::ContextModel(context) : 0;
 	if (model == 0)
@@ -780,6 +783,11 @@ void PrepareHostInit(xefg_swapchain_handle_t hSwapChain,
 
 namespace XeFgHost
 {
+uint64_t GetHostExecuteCount() noexcept
+{
+	return gHostExecuteCount.load(std::memory_order_relaxed);
+}
+
 StatusSnapshot GetStatusSnapshot() noexcept
 {
 	StatusSnapshot snap{};

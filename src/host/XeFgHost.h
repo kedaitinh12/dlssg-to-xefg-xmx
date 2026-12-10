@@ -25,4 +25,5 @@ struct StatusSnapshot
 };
 
 StatusSnapshot GetStatusSnapshot() noexcept;
+uint64_t GetHostExecuteCount() noexcept;
 } // namespace XeFgHost

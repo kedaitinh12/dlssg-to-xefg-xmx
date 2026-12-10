@@ -32,6 +32,7 @@
     <IntDir>$(SolutionDir)obj\$(Configuration)\</IntDir>
     <XeFgProgramsDir>$(OutDir)xefg_mfg_programs</XeFgProgramsDir>
     <XeFgCudaSha256 Condition="'$(XeFgCudaSha256)' == ''"></XeFgCudaSha256>
+    <XefgBuildId Condition="'$(XefgBuildId)' == ''">local</XefgBuildId>
     <!-- Set MfgUnlockerAsi to a MFGUnlocker.asi to have the build put its Vulkan models in xefg_mfg_programs\vulkan -->
     <MfgUnlockerAsi Condition="'$(MfgUnlockerAsi)' == ''"></MfgUnlockerAsi>
     <PythonExe Condition="'$(PythonExe)' == ''">python</PythonExe>
@@ -50,7 +51,7 @@
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>true</SDLCheck>
       <ConformanceMode>true</ConformanceMode>
-      <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;NOMINMAX;XEFG_BUILD_ID="$(XefgBuildId)";%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <!-- Static CRT: we can be loaded from any folder, a dll we'd depend on might not be found there -->
       <RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreadedDebug</RuntimeLibrary>
       <RuntimeLibrary Condition="'$(Configuration)'=='Release'">MultiThreaded</RuntimeLibrary>

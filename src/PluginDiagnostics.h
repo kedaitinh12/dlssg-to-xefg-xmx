@@ -199,4 +199,46 @@ namespace PluginDiagnostics
 			" loaded from model store (" + info.loadedPath +
 			"). NVIDIA App's 'DLSS Override - Frame Generation' or an NGX OTA Streamline plugin can cap generated frames (2x-6x) independently of dlssg-to-xefg settings.";
 	}
+
+	enum class BuildStampState : uint8_t
+	{
+		Match = 0,
+		Mismatch = 1,
+		Unknown = 2,
+	};
+
+	struct BuildStampResult
+	{
+		BuildStampState state = BuildStampState::Unknown;
+		std::string dllId;
+		std::string programsId;
+	};
+
+	inline std::string_view TrimAsciiWhitespace(std::string_view sv) noexcept
+	{
+		const auto isSpace = [](char ch) noexcept {
+			return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
+		};
+		while (!sv.empty() && isSpace(sv.front()))
+			sv.remove_prefix(1);
+		while (!sv.empty() && isSpace(sv.back()))
+			sv.remove_suffix(1);
+		return sv;
+	}
+
+	inline BuildStampResult CompareBuildStamp(std::string_view dllId, std::string_view fileText)
+	{
+		BuildStampResult out{};
+		const std::string_view cleanDll = TrimAsciiWhitespace(dllId);
+		const std::string_view cleanProg = TrimAsciiWhitespace(fileText);
+		out.dllId.assign(cleanDll);
+		out.programsId.assign(cleanProg);
+		if (cleanDll.empty() || cleanDll == "local" || cleanProg.empty())
+		{
+			out.state = BuildStampState::Unknown;
+			return out;
+		}
+		out.state = (cleanDll == cleanProg) ? BuildStampState::Match : BuildStampState::Mismatch;
+		return out;
+	}
 }

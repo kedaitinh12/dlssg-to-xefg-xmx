@@ -26,6 +26,7 @@
 #include "NGX.h"
 #include "MfgPort/Wmma/RecordingTableRegistry.h"
 #include "RealVendorPolicy.h"
+#include "PluginDiagnostics.h"
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -4375,6 +4376,57 @@ int main()
 			in.model = 17;
 			CHECK(SelectHostExecuteAction(in).kind == HostExecuteKind::None);
 		}
+	}
+
+	// v17r59e: CompareBuildStamp (match, mismatch, empty, local)
+	{
+		using PluginDiagnostics::BuildStampState;
+		using PluginDiagnostics::CompareBuildStamp;
+
+		const auto match = CompareBuildStamp("b998d17a1234", "b998d17a1234\r\n");
+		CHECK(match.state == BuildStampState::Match);
+		CHECK(match.dllId == "b998d17a1234");
+		CHECK(match.programsId == "b998d17a1234");
+
+		const auto mismatch = CompareBuildStamp("b998d17a1234", " ef32ae0f5678 \n");
+		CHECK(mismatch.state == BuildStampState::Mismatch);
+		CHECK(mismatch.dllId == "b998d17a1234");
+		CHECK(mismatch.programsId == "ef32ae0f5678");
+
+		const auto emptyFile = CompareBuildStamp("b998d17a1234", "  \r\n");
+		CHECK(emptyFile.state == BuildStampState::Unknown);
+
+		const auto localDll = CompareBuildStamp("local", "b998d17a1234");
+		CHECK(localDll.state == BuildStampState::Unknown);
+	}
+
+	// v17r59e: StuckWatch (menu low presents, 3-window stuck, recovery, FG disabled)
+	{
+		using Pacing::StuckWatch;
+		using Pacing::StuckWatchEvent;
+
+		StuckWatch w{};
+		// Low presents (menu/pause) should never trigger stuck
+		for (int i = 0; i < 5; ++i)
+			CHECK(w.Feed(true, 2u, 20u, 0u) == StuckWatchEvent::None);
+
+		// 3 consecutive windows with >= 60 presents and 0 executes -> Stuck on 3rd, silent on 4th
+		CHECK(w.Feed(true, 2u, 60u, 0u) == StuckWatchEvent::None);
+		CHECK(w.Feed(true, 2u, 75u, 0u) == StuckWatchEvent::None);
+		CHECK(w.Feed(true, 2u, 60u, 0u) == StuckWatchEvent::Stuck);
+		CHECK(w.Feed(true, 2u, 80u, 0u) == StuckWatchEvent::None);
+
+		// Execute resumes -> Recovered, and can alert again if it gets stuck later
+		CHECK(w.Feed(true, 2u, 90u, 3u) == StuckWatchEvent::Recovered);
+		CHECK(w.Feed(true, 2u, 90u, 5u) == StuckWatchEvent::None);
+		CHECK(w.Feed(true, 2u, 65u, 0u) == StuckWatchEvent::None);
+		CHECK(w.Feed(true, 2u, 65u, 0u) == StuckWatchEvent::None);
+		CHECK(w.Feed(true, 2u, 65u, 0u) == StuckWatchEvent::Stuck);
+
+		// FG disabled or numInterpolated == 0 resets state cleanly without Recovered
+		CHECK(w.Feed(false, 2u, 100u, 0u) == StuckWatchEvent::None);
+		CHECK(w.Feed(true, 2u, 100u, 1u) == StuckWatchEvent::None);
+		CHECK(w.Feed(true, 0u, 100u, 0u) == StuckWatchEvent::None);
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

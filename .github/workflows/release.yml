@@ -24,7 +24,8 @@ jobs:
       - name: Build
         shell: pwsh
         run: |
-          msbuild dlssg-to-xefg.sln -p:Configuration=Release -p:Platform=x64 -m "-p:VulkanIncludeDir=${{ steps.vulkan.outputs.include }}" '-flp:logfile=msbuild.log;verbosity=minimal'
+          $id = $env:GITHUB_SHA.Substring(0, 12)
+          msbuild dlssg-to-xefg.sln -p:Configuration=Release -p:Platform=x64 -m "-p:VulkanIncludeDir=${{ steps.vulkan.outputs.include }}" "-p:XefgBuildId=$id" '-flp:logfile=msbuild.log;verbosity=minimal'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           # A release without the Vulkan runtime would build the same and only warn
@@ -161,6 +162,13 @@ jobs:
           if ("${{ steps.coopmat.outcome }}" -ne "success" -or "${{ steps.coopmat.outputs.built }}" -ne "true") {
             throw "Required cooperative-matrix shader build failed or was skipped"
           }
+
+      - name: Stamp xefg_mfg_programs build ID
+        shell: pwsh
+        run: |
+          $id = $env:GITHUB_SHA.Substring(0, 12)
+          New-Item -ItemType Directory -Path "bin\Release\xefg_mfg_programs" -Force | Out-Null
+          Set-Content -Path "bin\Release\xefg_mfg_programs\build_id.txt" -Value $id -NoNewline -Encoding ascii
 
       - name: Package
         shell: pwsh

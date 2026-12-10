@@ -45,6 +45,7 @@ namespace
 		PluginDiagnostics::ShaderSetCount amdExtRdna3{};
 		PluginDiagnostics::ShaderSetCount linAlg{};
 		std::string conflictWarning;
+		bool programsBuildMismatch = false;
 	};
 
 	const CachedUiDiagnostics& GetUiDiagnostics()
@@ -62,6 +63,8 @@ namespace
 			d.conflictWarning = PluginDiagnostics::FormatConflictWarning(conflicts);
 			if (!d.conflictWarning.empty())
 				Log::Warn("{}", d.conflictWarning);
+			d.programsBuildMismatch =
+				(MfgKernels::CheckProgramsBuildStamp().state == PluginDiagnostics::BuildStampState::Mismatch);
 			return d;
 		}();
 		return cached;
@@ -357,6 +360,10 @@ namespace
 		}
 
 		const auto& uiDiag = GetUiDiagnostics();
+		if (uiDiag.programsBuildMismatch)
+		{
+			Red("xefg_mfg_programs is from another build, copy the whole folder");
+		}
 		if (!uiDiag.conflictWarning.empty())
 		{
 			Yellow(uiDiag.conflictWarning.c_str());

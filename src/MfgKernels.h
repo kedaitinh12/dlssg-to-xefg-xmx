@@ -3,6 +3,8 @@
 #include <Windows.h>
 
 #include <cstdint>
+#include "PluginDiagnostics.h"
+
 #include <filesystem>
 
 // MFG-Unlocker's ported XMX multi frame model, driven the same way it drives it.
@@ -24,6 +26,9 @@ namespace MfgKernels
 
 	// Folder `Install` looks in (and loaded the program set from). The optional CUDA fatbin lives beside it.
 	std::filesystem::path ProgramsDirectory();
+
+	// Compares DLL XEFG_BUILD_ID against xefg_mfg_programs/build_id.txt once per process.
+	PluginDiagnostics::BuildStampResult CheckProgramsBuildStamp();
 
 	// Temporarily skips DXIL native shader replacements (e.g. splat_motion_aware.dxil) on the current thread.
 	// Used around xvk XeFG::Init (native Vulkan and D3D12->Vulkan WMMA bridge) so xvk receives Intel's native
