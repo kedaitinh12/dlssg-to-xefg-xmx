@@ -3434,6 +3434,37 @@ namespace VulkanPolicy
 		return out;
 	}
 
+	// v17r58x: Number of root parameters in the RTS0 part of a DXBC/DXIL container, or -1 when the blob has no
+	// readable root signature. Container: "DXBC", hash[16], version, size, partCount, partOffsets[partCount];
+	// each part: fourcc, size, data. RTS0 data: version, numParameters, ...
+	inline int DxbcRootSignatureParamCount(const uint8_t* data, size_t size) noexcept
+	{
+		auto rd32 = [&](size_t off, uint32_t& v) noexcept -> bool {
+			if (!data || off > size || size - off < 4u)
+				return false;
+			v = static_cast<uint32_t>(data[off]) | (static_cast<uint32_t>(data[off + 1]) << 8) |
+				(static_cast<uint32_t>(data[off + 2]) << 16) | (static_cast<uint32_t>(data[off + 3]) << 24);
+			return true;
+		};
+		if (!data || size < 32u || data[0] != 'D' || data[1] != 'X' || data[2] != 'B' || data[3] != 'C')
+			return -1;
+		uint32_t partCount = 0;
+		if (!rd32(28u, partCount) || partCount > 64u)
+			return -1;
+		for (uint32_t i = 0; i < partCount; ++i)
+		{
+			uint32_t partOff = 0, fourcc = 0, partSize = 0, numParams = 0;
+			if (!rd32(32u + 4u * i, partOff) || !rd32(partOff, fourcc) || !rd32(static_cast<size_t>(partOff) + 4u, partSize))
+				return -1;
+			if (fourcc != 0x30535452u) // 'R','T','S','0'
+				continue;
+			if (partSize < 8u || !rd32(static_cast<size_t>(partOff) + 12u, numParams))
+				return -1;
+			return numParams > 1024u ? -1 : static_cast<int>(numParams);
+		}
+		return -1;
+	}
+
 	// Init-time safety net: verify a context output resolution fits D3D12's 65535 group limit
 	// for a WMMA layer tile before XeFG creates PSOs with the override root signature.
 	constexpr bool WmmaLayerFitsGridLimit(

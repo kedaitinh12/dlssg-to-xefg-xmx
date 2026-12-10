@@ -4150,6 +4150,43 @@ int main()
 			CHECK(!VulkanPolicy::ComputeWmmaDispatchGrid(0u, 10u, 8u, 8u, 16u, 16u, true).ok);
 			CHECK(!VulkanPolicy::ComputeWmmaDispatchGrid(65536u, 1u, 16u, 16u, 16u, 16u, true).ok);
 		}
+		// DxbcRootSignatureParamCount: RTS0 part found among other parts; old 4-param shaders are told apart
+		{
+			auto put32 = [](std::vector<uint8_t>& b, size_t off, uint32_t v) {
+				for (int k = 0; k < 4; ++k)
+					b[off + k] = static_cast<uint8_t>((v >> (8 * k)) & 0xFFu);
+			};
+			auto makeDxbc = [&](bool withRts0, uint32_t numParams) {
+				// header 32 + 2 offsets, part A ("DXIL", 4 bytes data), part B ("RTS0", 24 bytes data)
+				std::vector<uint8_t> b(40 + 12 + 32, 0);
+				b[0] = 'D'; b[1] = 'X'; b[2] = 'B'; b[3] = 'C';
+				put32(b, 28, 2u);
+				put32(b, 32, 40u);
+				put32(b, 36, 52u);
+				put32(b, 40, 0x4C495844u); // DXIL
+				put32(b, 44, 4u);
+				put32(b, 52, withRts0 ? 0x30535452u : 0x4E475349u); // RTS0 or ISGN
+				put32(b, 56, 24u);
+				put32(b, 60, 2u);          // RS version 1.1
+				put32(b, 64, numParams);
+				return b;
+			};
+			const auto rs5 = makeDxbc(true, 5u);
+			const auto rs4 = makeDxbc(true, 4u);
+			const auto noRs = makeDxbc(false, 5u);
+			CHECK(VulkanPolicy::DxbcRootSignatureParamCount(rs5.data(), rs5.size()) == 5);
+			CHECK(VulkanPolicy::DxbcRootSignatureParamCount(rs4.data(), rs4.size()) == 4);
+			CHECK(VulkanPolicy::DxbcRootSignatureParamCount(noRs.data(), noRs.size()) == -1);
+			CHECK(VulkanPolicy::DxbcRootSignatureParamCount(rs5.data(), 60u) == -1);   // truncated RTS0
+			CHECK(VulkanPolicy::DxbcRootSignatureParamCount(nullptr, 0u) == -1);
+			auto bad = rs5;
+			bad[0] = 'X';
+			CHECK(VulkanPolicy::DxbcRootSignatureParamCount(bad.data(), bad.size()) == -1);
+			auto wildOffset = rs5;
+			put32(wildOffset, 36, 0xFFFFFFF0u);
+			CHECK(VulkanPolicy::DxbcRootSignatureParamCount(wildOffset.data(), wildOffset.size()) == -1);
+		}
+
 		// WmmaLayerFitsGridLimit: standard resolutions pass, degenerate or >65535 groups fail
 		{
 			CHECK(VulkanPolicy::WmmaLayerFitsGridLimit(1920u, 1080u, 8u, 4u));

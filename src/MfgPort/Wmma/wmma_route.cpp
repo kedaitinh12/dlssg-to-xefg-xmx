@@ -1900,6 +1900,18 @@ bool ValidateContextBeforeInit(uint32_t outputW, uint32_t outputH) noexcept
                 ",\"detail\":\"missing_override_blob\"");
             return false;
         }
+        // Partial tiles need StockBounds (root parameter 4). Shaders from an older install (DLL updated, wmma folder
+        // not) have only 4 root parameters: setting parameter 4 would be invalid, and the odd layers would fall back
+        // to stock shaders under the override RS (ghosting). Keep the route off for this context instead.
+        const auto& ovBlob = gOverrideBlobs[i];
+        if (VulkanPolicy::DxbcRootSignatureParamCount(ovBlob.data(), ovBlob.size()) < 5)
+        {
+            gContextShapeSupported.store(false, std::memory_order_release);
+            Log("wmma_route",
+                "\"state\":\"off\",\"reason\":\"shape_unsupported\",\"layer\":" + std::to_string(i + 1u) +
+                ",\"detail\":\"shaders_without_stock_bounds\"");
+            return false;
+        }
         if (outputW > 0u && outputH > 0u &&
             !VulkanPolicy::WmmaLayerFitsGridLimit(
                 outputW, outputH, xefg_cuda::kLayers[i].tileW, xefg_cuda::kLayers[i].tileH))
