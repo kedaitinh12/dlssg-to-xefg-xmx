@@ -1095,8 +1095,11 @@ namespace
 			const auto hs = XeFgHost::GetStatusSnapshot();
 			if (hs.attached)
 			{
-				const std::string line = std::format("XeFG host: {} (v{}, unlock: {}, model {}, contexts: {})",
-					hs.state, hs.version.empty() ? "?" : hs.version, hs.unlockState, hs.activeModel, hs.activeContexts);
+				const std::string line = hs.execRoute.empty()
+					? std::format("XeFG host: {} (v{}, unlock: {}, model {}, contexts: {})",
+						hs.state, hs.version.empty() ? "?" : hs.version, hs.unlockState, hs.activeModel, hs.activeContexts)
+					: std::format("XeFG host: {} (v{}, unlock: {}, model {}, route: {}, contexts: {})",
+						hs.state, hs.version.empty() ? "?" : hs.version, hs.unlockState, hs.activeModel, hs.execRoute, hs.activeContexts);
 				Green(line.c_str());
 			}
 			else if (hs.poisoned)

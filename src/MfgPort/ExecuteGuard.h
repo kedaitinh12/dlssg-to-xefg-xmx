@@ -65,6 +65,8 @@ inline bool MatchForeignMfgModule(std::wstring_view pathOrName) noexcept
 
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 using LogFunction = void (*)(const char* stage, const std::string& fields) noexcept;
+using HostPrepareFunction = bool (*)(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdList,
+	const xefgd_exec_params_t* params, struct CallContext& outCtx) noexcept;
 
 struct CallContext
 {
@@ -89,6 +91,7 @@ namespace detail
 using ExecuteFn = xefgd_result_t (*)(xefgd_handle_t, ID3D12GraphicsCommandList*, const xefgd_exec_params_t*);
 
 inline std::atomic<LogFunction> gLog{ nullptr };
+inline std::atomic<HostPrepareFunction> gHostPrepare{ nullptr };
 inline std::mutex gMutex;
 inline void* gTarget = nullptr;
 inline ExecuteFn gOrigExecute = nullptr;
@@ -138,7 +141,7 @@ inline void RunBefore(CallContext& ctx, xefgd_handle_t context, ID3D12GraphicsCo
 	else if (ctx.flowTime > 0.0f)
 	{
 		xefg_wmma::BeginFallbackFlowScale(context, cmdList, ctx.flowTime, ctx.frameIndex, ctx.frameCount,
-			ctx.shareFlows, ctx.shareGeneration);
+			ctx.shareFlows, ctx.shareGeneration, ctx.shareFlowsMode == ShareFlowsMode::PerBatch);
 	}
 }
 
@@ -154,6 +157,15 @@ inline xefgd_result_t DetourExecute(xefgd_handle_t context, ID3D12GraphicsComman
 	const xefgd_exec_params_t* params)
 {
 	CallContext* ctx = gActiveContext;
+	CallContext hostCtx{};
+	if (!ctx)
+	{
+		if (const auto hostCb = gHostPrepare.load(std::memory_order_acquire))
+		{
+			if (hostCb(context, cmdList, params, hostCtx))
+				ctx = &hostCtx;
+		}
+	}
 	if (ctx)
 	{
 		ctx->ranInDetour = true;
@@ -169,6 +181,11 @@ inline xefgd_result_t DetourExecute(xefgd_handle_t context, ID3D12GraphicsComman
 inline void SetLog(LogFunction log) noexcept
 {
 	detail::gLog.store(log, std::memory_order_release);
+}
+
+inline void SetHostPrepare(HostPrepareFunction fn) noexcept
+{
+	detail::gHostPrepare.store(fn, std::memory_order_release);
 }
 
 inline bool IsInstalled() noexcept

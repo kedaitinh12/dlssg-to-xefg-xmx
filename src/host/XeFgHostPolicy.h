@@ -98,6 +98,154 @@ inline constexpr bool ShouldEnableWmmaForHostModel(int32_t model, bool wmmaReady
 	return model == 16 && wmmaReady && wmmaRequested;
 }
 
+inline constexpr bool ShouldEnableCudaForHostModel(int32_t model, bool cudaReady, bool cudaRequested) noexcept
+{
+	return model == 16 && cudaReady && cudaRequested;
+}
+
+// Intel XeSS-FG SDK sentinel: initialize with maximum supported interpolated frames.
+inline constexpr uint32_t kUseMaxSupportedInterpolatedFrames = 0xFFFFFFFFu;
+
+enum class HostPathPreference : uint8_t
+{
+	Auto = 0,
+	XmxPort = 1,
+	Cuda = 2,
+	Fallback = 3,
+	XmxNative = 4,
+	Wmma = 5,
+};
+
+struct HostInitModelInput
+{
+	bool hostAttached = false;
+	bool intelNative = false;
+	bool mfgPortInstalled = false;
+	bool unlockSucceeded = false;
+	uint32_t unlockedMax = 0;
+	uint32_t requestedMaxInterpolated = 1;
+	HostPathPreference effectivePath = HostPathPreference::Auto;
+	bool cudaReady = false;
+	bool wmmaReady = false;
+};
+
+struct HostInitModelDecision
+{
+	int32_t model = 18;
+	bool overrideToDp4a = false;
+	bool useCuda = false;
+	bool useWmma = false;
+	uint32_t effectiveMaxInterpolated = 1;
+	const char* reason = "dp4a_default";
+};
+
+// v17r59d: Selects the host context model and hardware route strictly from Init's maxInterpolatedFrames
+// (and unlock/path state). When maxInterpolatedFrames == 1 (2x init), libxess_fg.dll picks the 2x DP4a
+// model (18) rather than model 16, so CUDA and WMMA MUST stay off (preserving rs_override "applied":0).
+inline constexpr HostInitModelDecision SelectHostInitModel(const HostInitModelInput& in) noexcept
+{
+	const uint32_t cap = in.unlockSucceeded ? (in.unlockedMax > 1u ? in.unlockedMax : 1u) : 1u;
+	uint32_t effectiveMax = 1u;
+	if (in.intelNative)
+	{
+		effectiveMax = (in.requestedMaxInterpolated == kUseMaxSupportedInterpolatedFrames)
+			? kStockMaxGenerated
+			: (in.requestedMaxInterpolated > 0u ? in.requestedMaxInterpolated : 1u);
+		return { 17, false, false, false, effectiveMax, "intel_native" };
+	}
+	if (!in.hostAttached)
+		return { 18, false, false, false, 1u, "host_inactive" };
+
+	if (in.requestedMaxInterpolated == kUseMaxSupportedInterpolatedFrames)
+		effectiveMax = cap;
+	else if (in.requestedMaxInterpolated == 0u)
+		effectiveMax = 1u;
+	else
+		effectiveMax = (in.requestedMaxInterpolated < cap) ? in.requestedMaxInterpolated : cap;
+
+	if (effectiveMax <= 1u)
+		return { 18, false, false, false, 1u, "init_2x_dp4a" };
+
+	if (in.effectivePath == HostPathPreference::Fallback)
+		return { 18, true, false, false, effectiveMax, "user_fallback" };
+
+	if (!in.mfgPortInstalled)
+		return { 18, false, false, false, effectiveMax, "no_mfg_port" };
+
+	const bool useCuda = ShouldEnableCudaForHostModel(16, in.cudaReady, in.effectivePath == HostPathPreference::Cuda);
+	const bool useWmma = !useCuda &&
+		ShouldEnableWmmaForHostModel(16, in.wmmaReady, in.effectivePath == HostPathPreference::Wmma);
+	const char* reason = useCuda ? "mfg16_cuda" : (useWmma ? "mfg16_wmma" : "mfg16_dxil");
+	return { 16, false, useCuda, useWmma, effectiveMax, reason };
+}
+
+enum class HostExecuteKind : uint8_t
+{
+	None = 0,
+	AdoptCuda = 1,
+	WmmaD3D12 = 2,
+	ShareFlows = 3,
+};
+
+struct HostExecuteInput
+{
+	bool hostAttached = false;
+	bool yielded = false;
+	int32_t model = 0;
+	bool cudaEnabled = false;
+	bool wmmaEnabled = false;
+	bool wmmaUsesD3D12Override = false;
+	bool shareFlowsEnabled = false;
+	uint32_t numInterpolatedFrames = 0;
+	uint32_t firstFrameIndex = 0;
+	uint32_t paramFrameCount = 0;
+};
+
+struct HostExecuteAction
+{
+	HostExecuteKind kind = HostExecuteKind::None;
+	bool perBatch = false;
+	uint32_t frameIndex = 0; // 1-based for FallbackFlowScale / BeginDot4
+	uint32_t frameCount = 0; // total interpolated frames in the real-frame pair
+};
+
+// v17r59d: Pure dispatch policy invoked by ExecuteGuard when libxess_fg.dll calls xefgD3D12Execute
+// internally on the DX12 host route. Automatically detects PerBatch (frameCount==0 or >=2) vs PerFrame
+// (frameCount==1) execution for ShareFlows on DP4a model 18.
+inline constexpr HostExecuteAction SelectHostExecuteAction(const HostExecuteInput& in) noexcept
+{
+	if (!in.hostAttached || in.yielded)
+		return {};
+
+	const uint32_t totalFrames = in.numInterpolatedFrames;
+	const uint32_t remaining = (totalFrames > in.firstFrameIndex) ? (totalFrames - in.firstFrameIndex) : 0u;
+	const uint32_t callFrames = (in.paramFrameCount == 0u) ? remaining : in.paramFrameCount;
+	const bool isPerBatch = (callFrames >= 2u);
+	const uint32_t frameIndex1Based = in.firstFrameIndex + 1u;
+
+	if (in.model == 16)
+	{
+		if (in.cudaEnabled)
+			return { HostExecuteKind::AdoptCuda, isPerBatch, isPerBatch ? 1u : frameIndex1Based, totalFrames };
+		if (in.wmmaEnabled && in.wmmaUsesD3D12Override)
+			return { HostExecuteKind::WmmaD3D12, isPerBatch, isPerBatch ? 1u : frameIndex1Based, totalFrames };
+		return {};
+	}
+
+	if (in.model == 18)
+	{
+		if (!in.shareFlowsEnabled || totalFrames < kMinUnlockGenerated)
+			return {};
+		if (isPerBatch)
+			return { HostExecuteKind::ShareFlows, true, 1u, totalFrames };
+		if (callFrames == 1u && frameIndex1Based >= 1u && frameIndex1Based <= totalFrames)
+			return { HostExecuteKind::ShareFlows, false, frameIndex1Based, totalFrames };
+		return {};
+	}
+
+	return {};
+}
+
 struct VendorGateMatch
 {
 	bool found = false;

@@ -97,6 +97,35 @@ struct IDXGIFactory1 : IDXGIFactory
 	virtual HRESULT EnumAdapters1(UINT, IDXGIAdapter1**) { return E_FAIL; }
 };
 
+struct DXGI_MODE_DESC
+{
+	UINT Width;
+	UINT Height;
+	UINT RefreshRateNumerator;
+	UINT RefreshRateDenominator;
+	DXGI_FORMAT Format;
+	UINT ScanlineOrdering;
+	UINT Scaling;
+};
+
+struct DXGI_SWAP_CHAIN_DESC
+{
+	DXGI_MODE_DESC BufferDesc;
+	UINT SampleCount;
+	UINT SampleQuality;
+	UINT BufferUsage;
+	UINT BufferCount;
+	HWND OutputWindow;
+	BOOL Windowed;
+	UINT SwapEffect;
+	UINT Flags;
+};
+
+struct IDXGISwapChain : IUnknown
+{
+	virtual HRESULT GetDesc(DXGI_SWAP_CHAIN_DESC*) { return E_FAIL; }
+};
+
 struct DXGI_SWAP_CHAIN_DESC1
 {
 	UINT Width;

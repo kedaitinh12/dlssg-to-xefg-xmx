@@ -274,6 +274,8 @@ struct Recording
         UINT z{0};
     };
     FallbackFlowScale::ShareDispatchState shareState{};
+    bool perBatchShare{false};
+    FallbackFlowScale::VulkanShareBatchState batchShare{};
     std::vector<SkippedFlowDispatch> skippedFlowDispatches{};
 
     void ClearRootConstants()
@@ -725,8 +727,12 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
             }
         };
 
-        const auto shareAction = (recording->shareState.mode != FallbackFlowScale::ShareMode::Off)
-            ? FallbackFlowScale::StepShareDispatch(recording->shareState, recording->flowKind)
+        auto& activeShareState = recording->perBatchShare ? recording->batchShare.dispatch : recording->shareState;
+        uint32_t& activeRetimed = recording->perBatchShare ? recording->batchShare.retimed : recording->retimed;
+        const float activeFlowTime = recording->perBatchShare ? recording->batchShare.flowTime : recording->flowTime;
+
+        const auto shareAction = (activeShareState.mode != FallbackFlowScale::ShareMode::Off)
+            ? FallbackFlowScale::StepShareDispatch(activeShareState, recording->flowKind)
             : FallbackFlowScale::ShareDispatchAction::PassThrough;
 
         if (shareAction == FallbackFlowScale::ShareDispatchAction::CaptureSkip)
@@ -743,13 +749,23 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
         if (shareAction == FallbackFlowScale::ShareDispatchAction::UnshareAndPassThrough)
         {
             replaySkippedDispatches();
+            if (recording->perBatchShare)
+            {
+                recording->batchShare.unshared = true;
+                recording->batchShare.dispatch.mode = FallbackFlowScale::ShareMode::Off;
+                recording->flowTime = 0.0f;
+            }
         }
         else if (shareAction == FallbackFlowScale::ShareDispatchAction::EndSkipFlowUp)
         {
-            recording->retimed = 2u;
+            activeRetimed = 2u;
+            if (recording->perBatchShare)
+                recording->skippedFlowDispatches.clear();
         }
 
-        if (recording->flowKind != FallbackFlowScale::ShaderKind::None)
+        const bool allowFlowPatch = !recording->perBatchShare ||
+            (activeShareState.mode != FallbackFlowScale::ShareMode::Off);
+        if (allowFlowPatch && recording->flowKind != FallbackFlowScale::ShaderKind::None)
         {
             if ((recording->flowKind == FallbackFlowScale::ShaderKind::CoarseIn ||
                  recording->flowKind == FallbackFlowScale::ShaderKind::RefineIn) &&
@@ -758,51 +774,69 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
                 for (uint32_t i = 0; i < recording->rootConstantsCount; ++i)
                 {
                     auto& slot = recording->rootConstants[i];
-                    if (FallbackFlowScale::TryPatchNetConstants(slot.words.data(), slot.count, recording->flowTime, recording->retimed))
+                    if (FallbackFlowScale::TryPatchNetConstants(slot.words.data(), slot.count, activeFlowTime, activeRetimed))
                         gLists.entries[I].original.setConstants(list, slot.index, slot.count, slot.words.data(), 0);
                 }
             }
-            else if (recording->flowKind == FallbackFlowScale::ShaderKind::FlowUp &&
-                     recording->flowUpReplacement && recording->retimed == 2u)
+            else if (recording->flowKind == FallbackFlowScale::ShaderKind::FlowUp)
             {
-                bool scaled = false;
-                for (uint32_t i = 0; i < recording->rootConstantsCount; ++i)
+                if (recording->flowUpReplacement && activeRetimed == 2u)
                 {
-                    auto& slot = recording->rootConstants[i];
-                    if (FallbackFlowScale::TryPatchFlowUpConstants(slot.words.data(), slot.count, recording->flowTime, recording->retimed))
+                    bool scaled = false;
+                    for (uint32_t i = 0; i < recording->rootConstantsCount; ++i)
                     {
-                        gLists.entries[I].original.setConstants(list, slot.index, slot.count, slot.words.data(), 0);
-                        scaled = true;
+                        auto& slot = recording->rootConstants[i];
+                        if (FallbackFlowScale::TryPatchFlowUpConstants(slot.words.data(), slot.count, activeFlowTime, activeRetimed))
+                        {
+                            gLists.entries[I].original.setConstants(list, slot.index, slot.count, slot.words.data(), 0);
+                            scaled = true;
+                        }
+                    }
+                    if (scaled)
+                    {
+                        recording->flowScaled = true;
+                        if (recording->perBatchShare)
+                            recording->batchShare.flowScaled = true;
+                        recording->skippedFlowDispatches.clear();
+                        if (!gFallbackFlowScaledLogged.exchange(true, std::memory_order_relaxed))
+                        {
+                            if (const auto fn = gLog.load(std::memory_order_relaxed))
+                                fn("fallback_flow_scale", "\"state\":\"active\",\"mode\":\"retime_0.5_linear_scale\"");
+                        }
+                        const uint32_t dumpIdx = dumpCap
+                            ? gDispatchDump.BeforeDispatch(list, 0u, xefg_dispatch_dump::DispatchMode::Stock,
+                                "FlowUp_scaled", recording->flowStock.Get(), x, y, z,
+                                recording->hostRootState, recording->param0TablePtr, recording->param1TablePtr)
+                            : UINT32_MAX;
+                        gLists.entries[I].original.bind(list, recording->flowUpReplacement.Get());
+                        {
+                            ScopedAbPass pass(recording, list, recording->passName ? recording->passName : "FlowUp");
+                            gLists.entries[I].original.dispatch(list, x, y, z);
+                        }
+                        if (dumpCap)
+                            gDispatchDump.AfterDispatch(list, dumpIdx);
+                        gLists.entries[I].original.bind(list, recording->flowStock.Get());
+                        if (recording->perBatchShare)
+                        {
+                            FallbackFlowScale::AdvanceVulkanShareSubFrame(recording->batchShare);
+                            recording->flowTime = (recording->batchShare.dispatch.mode != FallbackFlowScale::ShareMode::Off)
+                                ? recording->batchShare.flowTime : 0.0f;
+                        }
+                        return;
+                    }
+                    if (shareAction == FallbackFlowScale::ShareDispatchAction::EndSkipFlowUp)
+                    {
+                        activeShareState.unshared = true;
+                        if (recording->perBatchShare)
+                            recording->batchShare.unshared = true;
+                        replaySkippedDispatches();
                     }
                 }
-                if (scaled)
+                if (recording->perBatchShare)
                 {
-                    recording->flowScaled = true;
-                    recording->skippedFlowDispatches.clear();
-                    if (!gFallbackFlowScaledLogged.exchange(true, std::memory_order_relaxed))
-                    {
-                        if (const auto fn = gLog.load(std::memory_order_relaxed))
-                            fn("fallback_flow_scale", "\"state\":\"active\",\"mode\":\"retime_0.5_linear_scale\"");
-                    }
-                    const uint32_t dumpIdx = dumpCap
-                        ? gDispatchDump.BeforeDispatch(list, 0u, xefg_dispatch_dump::DispatchMode::Stock,
-                            "FlowUp_scaled", recording->flowStock.Get(), x, y, z,
-                            recording->hostRootState, recording->param0TablePtr, recording->param1TablePtr)
-                        : UINT32_MAX;
-                    gLists.entries[I].original.bind(list, recording->flowUpReplacement.Get());
-                    {
-                        ScopedAbPass pass(recording, list, recording->passName ? recording->passName : "FlowUp");
-                        gLists.entries[I].original.dispatch(list, x, y, z);
-                    }
-                    if (dumpCap)
-                        gDispatchDump.AfterDispatch(list, dumpIdx);
-                    gLists.entries[I].original.bind(list, recording->flowStock.Get());
-                    return;
-                }
-                if (shareAction == FallbackFlowScale::ShareDispatchAction::EndSkipFlowUp)
-                {
-                    recording->shareState.unshared = true;
-                    replaySkippedDispatches();
+                    FallbackFlowScale::AdvanceVulkanShareSubFrame(recording->batchShare);
+                    recording->flowTime = (recording->batchShare.dispatch.mode != FallbackFlowScale::ShareMode::Off)
+                        ? recording->batchShare.flowTime : 0.0f;
                 }
             }
         }
@@ -2766,7 +2800,8 @@ void EndDot4(xefgd_result_t result, bool& usedDot4, const char*& skipReason) noe
 
 void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* list, float flowTime,
                             uint32_t frameIndex, uint32_t frameCount,
-                            bool shareFlows, uint64_t shareGeneration) noexcept
+                            bool shareFlows, uint64_t shareGeneration,
+                            bool perBatch) noexcept
 {
     static const bool sDisabled = IsEnvOn(L"XEFG_DISABLE_FALLBACK_FLOW_SCALE");
     auto& st = gActiveFallbackFlow;
@@ -2781,6 +2816,7 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
     st.recording.context = context;
     st.recording.flowTime = flowTime;
     st.recording.flowScaleOnly = true;
+    st.recording.perBatchShare = perBatch;
     st.hooks = CheckRecordingHooks(list);
     st.recording.list = st.hooks.status == HookStatus::Ready ? list : nullptr;
     st.ctxKey = reinterpret_cast<uintptr_t>(context);
@@ -2791,10 +2827,19 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
     if (st.recording.list)
     {
         std::lock_guard lock(gShareFlowsMutex);
-        FallbackFlowScale::PrepareShareBatchFrame(gShareFlowsCache, st.recording.shareState,
-            shareFlows, gShareFlowsOff, st.ctxKey, shareGeneration, frameIndex, frameCount);
-        if (st.recording.shareState.mode == FallbackFlowScale::ShareMode::Skip)
-            st.recording.skippedFlowDispatches.reserve(st.recording.shareState.expectedSpan);
+        if (perBatch)
+        {
+            FallbackFlowScale::InitVulkanShareBatch(st.recording.batchShare, frameCount, shareFlows, gShareFlowsOff);
+            st.recording.flowTime = (st.recording.batchShare.dispatch.mode != FallbackFlowScale::ShareMode::Off)
+                ? st.recording.batchShare.flowTime : 0.0f;
+        }
+        else
+        {
+            FallbackFlowScale::PrepareShareBatchFrame(gShareFlowsCache, st.recording.shareState,
+                shareFlows, gShareFlowsOff, st.ctxKey, shareGeneration, frameIndex, frameCount);
+            if (st.recording.shareState.mode == FallbackFlowScale::ShareMode::Skip)
+                st.recording.skippedFlowDispatches.reserve(st.recording.shareState.expectedSpan);
+        }
     }
 
     st.prevRecording = gRecording;
@@ -2812,7 +2857,25 @@ void EndFallbackFlowScale(xefgd_result_t result) noexcept
     st.vptrSwap.reset();
     gRecording = st.prevRecording;
 
-    if (st.recording.shareState.mode != FallbackFlowScale::ShareMode::Off)
+    if (st.recording.perBatchShare)
+    {
+        std::lock_guard lock(gShareFlowsMutex);
+        if (st.recording.batchShare.unshared)
+        {
+            gShareFlowsOff = true;
+            if (const auto fn = gLog.load(std::memory_order_relaxed))
+                fn("share_flows", "\"state\":\"off\",\"reason\":\"span_mismatch\"");
+        }
+        else if (result == XEFGD_RESULT_SUCCESS && st.recording.batchShare.recordedSpan > 0u)
+        {
+            if (!gShareFlowsLogged.exchange(true, std::memory_order_relaxed))
+            {
+                if (const auto fn = gLog.load(std::memory_order_relaxed))
+                    fn("share_flows", "\"state\":\"active\",\"api\":\"d3d12_host\",\"model\":18,\"span\":" + std::to_string(st.recording.batchShare.recordedSpan));
+            }
+        }
+    }
+    else if (st.recording.shareState.mode != FallbackFlowScale::ShareMode::Off)
     {
         std::lock_guard lock(gShareFlowsMutex);
         const auto outcome = FallbackFlowScale::FinishShareBatchFrame(

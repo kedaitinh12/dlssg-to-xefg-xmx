@@ -7,7 +7,10 @@
 #include "../MfgPort/AdapterIdentity.h"
 #include "../MfgPort/ExecuteGuard.h"
 #include "../MfgPort/RuntimeLayout.h"
+#include "../MfgPort/Cuda/cuda_route.h"
+#include "../MfgPort/FallbackFlowScalePolicy.h"
 #include "../MfgPort/Wmma/wmma_route.h"
+#include "../vulkan/VulkanPolicy.h"
 #include "../PeVersion.h"
 #include "../Plugin.h"
 #include "../XeFG.h"
@@ -24,6 +27,7 @@
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -64,9 +68,28 @@ struct xefg_swapchain_properties_t
 	uint32_t maxSupportedInterpolations;
 };
 static_assert(offsetof(xefg_swapchain_properties_t, maxSupportedInterpolations) == 0x20);
-#pragma pack(pop)
 
-struct xefg_swapchain_d3d12_init_params_t;
+struct xefg_swapchain_d3d12_init_params_t
+{
+	IDXGISwapChain* pApplicationSwapChain;
+	uint32_t initFlags;
+	uint32_t maxInterpolatedFrames;
+	uint32_t creationNodeMask;
+	uint32_t visibleNodeMask;
+	ID3D12Heap* pTempBufferHeap;
+	uint64_t bufferHeapOffset;
+	ID3D12Heap* pTempTextureHeap;
+	uint64_t textureHeapOffset;
+	ID3D12PipelineLibrary* pPipelineLibrary;
+	uint32_t uiMode;
+	uint32_t reserved0;
+};
+static_assert(offsetof(xefg_swapchain_d3d12_init_params_t, pApplicationSwapChain) == 0x00);
+static_assert(offsetof(xefg_swapchain_d3d12_init_params_t, initFlags) == 0x08);
+static_assert(offsetof(xefg_swapchain_d3d12_init_params_t, maxInterpolatedFrames) == 0x0C);
+static_assert(offsetof(xefg_swapchain_d3d12_init_params_t, uiMode) == 0x40);
+static_assert(sizeof(xefg_swapchain_d3d12_init_params_t) == 0x48);
+#pragma pack(pop)
 struct xefg_swapchain_frame_constant_data_t;
 struct xefg_swapchain_present_status_t;
 struct xefg_swapchain_d3d12_resource_data_t;
@@ -126,6 +149,9 @@ struct HostState
 	bool unlockAttempted = false;
 	bool unlockSucceeded = false;
 	bool poisoned = false;
+	bool mfgPortInstalled = false;
+	bool hwRoutesProbed = false;
+	bool hostWmmaD3D12Ready = false;
 	uint32_t unlockedMax = 0;
 	std::string unlockState = "none";
 	std::string versionString;
@@ -441,12 +467,314 @@ void ApplyHostUnlockLocked(HostState& s) noexcept
 	}
 }
 
-void ApplyWmmaGateBeforeInit(int32_t model) noexcept
+std::atomic<bool> gHostAttached{ false };
+std::atomic<int32_t> gHostActiveModel{ 0 };
+std::atomic<bool> gHostCudaEnabled{ false };
+std::atomic<bool> gHostWmmaEnabled{ false };
+std::atomic<uint64_t> gHostShareGeneration{ 1 };
+std::atomic<uint8_t> gHostExecRouteKind{ 0 }; // 0=none, 1=cuda, 2=wmma, 3=dxil, 4=dp4a, 5=dp4a_share_flows, 6=intel_native
+
+const char* HostExecRouteName(uint8_t kind) noexcept
 {
-	const bool wmmaReady = (Plugin::wmmaSupport.load(std::memory_order_acquire) == Plugin::WmmaSupport::Supported);
-	const bool wmmaRequested = (Plugin::options.path.load(std::memory_order_relaxed) == Plugin::Path::Wmma);
-	const bool useWmma = XeFgHost::ShouldEnableWmmaForHostModel(model, wmmaReady, wmmaRequested);
-	xefg_wmma::SetEnabled(useWmma);
+	switch (kind)
+	{
+	case 1u: return "cuda";
+	case 2u: return "wmma";
+	case 3u: return "dxil";
+	case 4u: return "dp4a";
+	case 5u: return "dp4a_share_flows";
+	case 6u: return "intel_native";
+	default: return "";
+	}
+}
+
+void HostRouteLog(const char* stage, const std::string& fields) noexcept
+{
+	Log::Info("{} {}", stage, fields);
+}
+
+std::vector<unsigned char> LoadHostCudaFatbin(const std::filesystem::path& path) noexcept
+{
+	try
+	{
+		std::ifstream file(path, std::ios::binary | std::ios::ate);
+		if (!file)
+			return {};
+		const auto size = file.tellg();
+		if (size <= 0)
+			return {};
+		std::vector<unsigned char> bytes(static_cast<size_t>(size));
+		file.seekg(0);
+		return file.read(reinterpret_cast<char*>(bytes.data()), size) ? bytes : std::vector<unsigned char>{};
+	}
+	catch (...)
+	{
+		return {};
+	}
+}
+
+XeFgHost::HostPathPreference ToHostPathPreference(Plugin::Path path) noexcept
+{
+	switch (path)
+	{
+	case Plugin::Path::XmxPort: return XeFgHost::HostPathPreference::XmxPort;
+	case Plugin::Path::Cuda: return XeFgHost::HostPathPreference::Cuda;
+	case Plugin::Path::Fallback: return XeFgHost::HostPathPreference::Fallback;
+	case Plugin::Path::XmxNative: return XeFgHost::HostPathPreference::XmxNative;
+	case Plugin::Path::Wmma: return XeFgHost::HostPathPreference::Wmma;
+	default: return XeFgHost::HostPathPreference::Auto;
+	}
+}
+
+bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdList,
+	const xefgd_exec_params_t* params, ExecuteGuard::CallContext& outCtx) noexcept
+{
+	if (!cmdList || !params || !gHostAttached.load(std::memory_order_acquire))
+		return false;
+
+	int32_t model = context ? XeFG::ContextModel(context) : 0;
+	if (model == 0)
+		model = gHostActiveModel.load(std::memory_order_acquire);
+
+	XeFgHost::HostExecuteInput in{};
+	in.hostAttached = true;
+	in.yielded = ExecuteGuard::IsYielded();
+	in.model = model;
+	in.cudaEnabled = gHostCudaEnabled.load(std::memory_order_acquire) && xefg_cuda::Enabled();
+	in.wmmaEnabled = gHostWmmaEnabled.load(std::memory_order_acquire) && xefg_wmma::Enabled();
+	in.wmmaUsesD3D12Override = xefg_wmma::NativeWmmaActive() || xefg_wmma::UsesD3D12Dot4Override();
+	in.shareFlowsEnabled = Plugin::options.shareFlows.load(std::memory_order_relaxed);
+	in.numInterpolatedFrames = params->numInterpolatedFrames;
+	in.firstFrameIndex = params->firstFrameIndex;
+	in.paramFrameCount = params->frameCount;
+
+	const auto action = XeFgHost::SelectHostExecuteAction(in);
+	// Proof that libxess_fg's own present path reaches the ExecuteGuard detour (the hardware routes depend on it)
+	static std::atomic<bool> firstExecuteLogged{ false };
+	if (!firstExecuteLogged.exchange(true, std::memory_order_acq_rel))
+	{
+		Log::Info("xefg_host_execute \"first_call\":true,\"model\":{},\"action\":{},\"per_batch\":{},\"frames\":{},\"call_frames\":{}",
+			model, static_cast<int>(action.kind), action.perBatch ? "true" : "false",
+			in.numInterpolatedFrames, in.paramFrameCount);
+	}
+	if (action.kind == XeFgHost::HostExecuteKind::None)
+	{
+		if (model == MfgKernels::MfgModel)
+			gHostExecRouteKind.store(3u, std::memory_order_relaxed);
+		else if (model == MfgKernels::Dp4aModel)
+			gHostExecRouteKind.store(4u, std::memory_order_relaxed);
+		return false;
+	}
+
+	outCtx = {};
+	outCtx.model = static_cast<uint32_t>(model);
+	outCtx.frameIndex = action.frameIndex;
+	outCtx.frameCount = action.frameCount;
+
+	switch (action.kind)
+	{
+	case XeFgHost::HostExecuteKind::AdoptCuda:
+		outCtx.adoptCuda = true;
+		gHostExecRouteKind.store(1u, std::memory_order_relaxed);
+		return true;
+	case XeFgHost::HostExecuteKind::WmmaD3D12:
+		outCtx.tryDot4 = true;
+		gHostExecRouteKind.store(2u, std::memory_order_relaxed);
+		return true;
+	case XeFgHost::HostExecuteKind::ShareFlows:
+		outCtx.shareFlows = true;
+		outCtx.shareFlowsMode = action.perBatch
+			? ExecuteGuard::ShareFlowsMode::PerBatch
+			: ExecuteGuard::ShareFlowsMode::PerFrame;
+		outCtx.shareGeneration = gHostShareGeneration.load(std::memory_order_acquire);
+		outCtx.flowTime = FallbackFlowScale::ComputeFlowTime(
+			0.0f, action.frameIndex, action.frameCount, /*forceMultiGen=*/true);
+		gHostExecRouteKind.store(5u, std::memory_order_relaxed);
+		return outCtx.flowTime > 0.0f;
+	default:
+		return false;
+	}
+}
+
+void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t vendorId) noexcept
+{
+	if (s.hwRoutesProbed || !device || !s.fgModule)
+		return;
+	s.hwRoutesProbed = true;
+
+	static std::once_flag routeLogOnce;
+	std::call_once(routeLogOnce, [] {
+		ExecuteGuard::SetLog(HostRouteLog);
+		xefg_cuda::SetLog(HostRouteLog);
+		xefg_wmma::SetLog(HostRouteLog);
+	});
+	ExecuteGuard::SetHostPrepare(&PrepareHostExecute);
+
+	Plugin::cudaSupport.store(Plugin::CudaSupport::Unsupported, std::memory_order_release);
+	Plugin::wmmaSupport.store(Plugin::WmmaSupport::Unsupported, std::memory_order_release);
+	s.hostWmmaD3D12Ready = false;
+
+	if (!s.mfgPortInstalled)
+	{
+		// Still install the lightweight DX12 PSO hook so FallbackFlowScale / ShareFlows can classify flow shaders.
+		xefg_cuda::InstallBlobCacheOnly(device, s.fgModule);
+		return;
+	}
+
+	wchar_t tensorCores[16]{};
+	const DWORD tensorLen = GetEnvironmentVariableW(L"XEFG_TENSOR_CORES", tensorCores, static_cast<DWORD>(std::size(tensorCores)));
+	const bool tensorOff = tensorLen > 0 && tensorLen < std::size(tensorCores) &&
+		(tensorCores[0] == L'0' || _wcsicmp(tensorCores, L"off") == 0 || _wcsicmp(tensorCores, L"false") == 0);
+	if (tensorOff)
+	{
+		Log::Info("Host tensor-core route disabled by XEFG_TENSOR_CORES");
+	}
+	else
+	{
+		const auto fatbin = LoadHostCudaFatbin(MfgKernels::ProgramsDirectory() / L"xefg_cuda_layers.fatbin");
+		std::string reason;
+		if (xefg_cuda::Install(device, s.fgModule, fatbin, reason))
+		{
+			Plugin::cudaSupport.store(Plugin::CudaSupport::Supported, std::memory_order_release);
+			xefg_cuda::SetEnabled(false);
+			Log::Info("Host CUDA tensor-core route ready");
+		}
+		else
+		{
+			Log::Info("Host tensor-core route inactive: {}", reason);
+		}
+	}
+
+	if (Plugin::cudaSupport.load(std::memory_order_acquire) != Plugin::CudaSupport::Supported)
+	{
+		if (xefg_cuda::InstallBlobCacheOnly(device, s.fgModule))
+			Log::Info("Host D3D12 compute PSO blob cache active (disk-backed)");
+	}
+
+	std::string wmmaReason;
+	if (xefg_wmma::Install(device, s.fgModule, MfgKernels::ProgramsDirectory() / L"wmma", wmmaReason,
+		Plugin::options.d3d12NativeWmmaMode.load(std::memory_order_relaxed)))
+	{
+		xefg_wmma::SetEnabled(false);
+		const auto st = xefg_wmma::Snapshot();
+		// On the DX12 host route, libxess_fg.dll owns D3D12 execution directly (no D3D12->Vulkan bridge),
+		// so WMMA is active when D3D12 native WMMA or D3D12 dot4 overrides are available.
+		if (st.nativeWmmaActive || st.arch == xefg_wmma::Arch::Rdna2 || st.preferD3D12Dot4)
+		{
+			s.hostWmmaD3D12Ready = true;
+			Plugin::wmmaSupport.store(Plugin::WmmaSupport::Supported, std::memory_order_release);
+			Log::Info("Host WMMA D3D12 route ready: {} (device 0x{:04X}, {} shaders, native={})",
+				st.gpuName.empty() ? "AMD GPU" : st.gpuName, st.deviceId, st.overrideLayers,
+				st.nativeWmmaActive ? "true" : "false");
+		}
+		else
+		{
+			Log::Info("Host WMMA D3D12 override inactive (native D3D12 WMMA not active; running XMX Port DXIL)");
+		}
+	}
+	else
+	{
+		Log::Info("Host WMMA route inactive: {}", wmmaReason);
+	}
+
+	const auto curPath = Plugin::options.path.load(std::memory_order_relaxed);
+	const auto resolved = Plugin::ResolveEffectivePath(
+		curPath,
+		vendorId,
+		Plugin::xmxSupport.load(std::memory_order_relaxed) == Plugin::XmxSupport::Supported,
+		Plugin::cudaSupport.load(std::memory_order_acquire) == Plugin::CudaSupport::Supported,
+		s.hostWmmaD3D12Ready,
+		s.mfgPortInstalled);
+	if (resolved != curPath)
+	{
+		Plugin::RecordPathFallback(curPath, resolved);
+		Plugin::options.path.store(resolved, std::memory_order_relaxed);
+		Log::Info("Host route normalized network path '{}' -> '{}' for vendor 0x{:04X}",
+			Plugin::PathName(curPath), Plugin::PathName(resolved), vendorId);
+	}
+}
+
+void PrepareHostInit(xefg_swapchain_handle_t hSwapChain,
+	const xefg_swapchain_d3d12_init_params_t* pInitParams,
+	uint32_t outW, uint32_t outH) noexcept
+{
+	XeFgHost::HostInitModelInput in{};
+	uint32_t vendorId = 0;
+	{
+		auto& s = State();
+		std::lock_guard lock(s.mutex);
+		if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
+		{
+			vendorId = it->second.vendorId;
+			in.hostAttached = it->second.hostActive && s.routeState == "attached" && !s.poisoned;
+			in.intelNative = it->second.hostActive && s.routeState == "intel_native";
+		}
+		else
+		{
+			vendorId = s.lastVendorId;
+			in.hostAttached = (s.routeState == "attached" && !s.poisoned);
+			in.intelNative = (s.routeState == "intel_native");
+		}
+		in.mfgPortInstalled = s.mfgPortInstalled;
+		in.unlockSucceeded = s.unlockSucceeded;
+		in.unlockedMax = s.unlockedMax;
+		in.requestedMaxInterpolated = pInitParams ? pInitParams->maxInterpolatedFrames : 1u;
+		in.cudaReady = (Plugin::cudaSupport.load(std::memory_order_acquire) == Plugin::CudaSupport::Supported);
+		in.wmmaReady = s.hostWmmaD3D12Ready && xefg_wmma::Supported();
+
+		const auto effPath = Plugin::ResolveEffectivePath(
+			Plugin::options.path.load(std::memory_order_relaxed),
+			vendorId,
+			in.intelNative,
+			in.cudaReady,
+			in.wmmaReady,
+			in.mfgPortInstalled);
+		in.effectivePath = ToHostPathPreference(effPath);
+	}
+
+	const auto dec = XeFgHost::SelectHostInitModel(in);
+
+	if (dec.overrideToDp4a)
+		XeFG::OverrideModel(MfgKernels::Dp4aModel);
+	else
+		XeFG::ClearModelOverride();
+
+	xefg_wmma::ResetFallbackFlowShaderSetLog();
+	xefg_wmma::ResetRsOverrideStats();
+	xefg_wmma::SetActiveResolution(outW, outH);
+
+	const bool cudaOn = dec.useCuda;
+	const bool wmmaOn = dec.useWmma && xefg_wmma::ValidateContextBeforeInit(outW, outH);
+	xefg_cuda::SetEnabled(cudaOn);
+	xefg_wmma::SetEnabled(wmmaOn);
+
+	gHostAttached.store(in.hostAttached, std::memory_order_release);
+	gHostActiveModel.store(dec.model, std::memory_order_release);
+	gHostCudaEnabled.store(cudaOn, std::memory_order_release);
+	gHostWmmaEnabled.store(wmmaOn, std::memory_order_release);
+	gHostShareGeneration.fetch_add(1u, std::memory_order_acq_rel);
+	if (in.intelNative)
+		gHostExecRouteKind.store(6u, std::memory_order_relaxed);
+	else if (cudaOn)
+		gHostExecRouteKind.store(1u, std::memory_order_relaxed);
+	else if (wmmaOn)
+		gHostExecRouteKind.store(2u, std::memory_order_relaxed);
+	else if (dec.model == MfgKernels::MfgModel)
+		gHostExecRouteKind.store(3u, std::memory_order_relaxed);
+	else
+		gHostExecRouteKind.store(4u, std::memory_order_relaxed);
+
+	{
+		auto& s = State();
+		std::lock_guard lock(s.mutex);
+		s.lastModel = dec.model;
+		if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
+			it->second.activeModel = dec.model;
+	}
+
+	Log::Info("xefg_host_init \"model\":{},\"max_interp\":{},\"res\":\"{}x{}\",\"cuda\":{},\"wmma\":{},\"reason\":\"{}\"",
+		dec.model, dec.effectiveMaxInterpolated, outW, outH,
+		cudaOn ? "true" : "false", wmmaOn ? "true" : "false", dec.reason);
 }
 } // namespace
 
@@ -466,6 +794,7 @@ StatusSnapshot GetStatusSnapshot() noexcept
 	snap.state = s.routeState;
 	snap.version = s.versionString;
 	snap.unlockState = s.unlockState;
+	snap.execRoute = HostExecRouteName(gHostExecRouteKind.load(std::memory_order_relaxed));
 	return snap;
 }
 } // namespace XeFgHost
@@ -530,12 +859,15 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12CreateContext(
 		if (decision.active && decision.applyMfgPort)
 		{
 			const bool mfgOk = MfgKernels::Install(s.fgModule);
+			s.mfgPortInstalled = mfgOk;
 			modelForWmma = mfgOk ? MfgKernels::MfgModel : MfgKernels::Dp4aModel;
 			if (void* execAddr = XeFG::ExecuteAddress())
 				ExecuteGuard::Install(execAddr);
 			if (decision.applyUnlock)
 				ApplyHostUnlockLocked(s);
 			s.routeState = s.poisoned ? "poisoned" : "attached";
+			if (!s.poisoned)
+				ProbeHostHardwareRoutesLocked(s, pDevice, vendorId);
 		}
 		else if (decision.active && vendorId == XeFgHost::kVendorIntel)
 		{
@@ -554,8 +886,10 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12CreateContext(
 		unlockedMax = s.unlockedMax;
 		api = s.api;
 
-		// Critical v17r58s invariant: set WMMA enabled state BEFORE original XeFG CreateContext/Init.
-		ApplyWmmaGateBeforeInit(modelForWmma);
+		// Keep CUDA and WMMA disabled during CreateContext; Init selects the exact model and gates
+		// strictly from pInitParams->maxInterpolatedFrames (v17r59d).
+		xefg_cuda::SetEnabled(false);
+		xefg_wmma::SetEnabled(false);
 
 		if (!s.attachLogged)
 		{
@@ -639,21 +973,17 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12InitFromSwapChainDesc
 {
 	CallbackScope cb;
 	RealXeFgApi api{};
-	int32_t modelForWmma = MfgKernels::Dp4aModel;
 	{
 		auto& s = State();
 		std::lock_guard lock(s.mutex);
 		if (!EnsureRealApiLocked(s) || !s.api.D3D12InitFromSwapChainDesc)
 			return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 		api = s.api;
-		if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
-			modelForWmma = it->second.activeModel;
-		else
-			modelForWmma = s.lastModel;
 	}
 
-	// Ensure WMMA RS override gate matches active model strictly BEFORE original Init.
-	ApplyWmmaGateBeforeInit(modelForWmma);
+	const uint32_t outW = pDesc ? pDesc->Width : 0u;
+	const uint32_t outH = pDesc ? pDesc->Height : 0u;
+	PrepareHostInit(hSwapChain, pInitParams, outW, outH);
 
 	const xefg_swapchain_result_t res = api.D3D12InitFromSwapChainDesc(
 		hSwapChain, hWnd, pDesc, pFullscreenDesc, pApplicationSwapChainCommandQueue, pDxgiFactory, pInitParams);
@@ -677,8 +1007,19 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12InitFromSwapChainDesc
 				pace = it->second.hostActive && s.routeState == "attached";
 			}
 		}
+		const auto rsOv = xefg_wmma::GetRsOverrideStats();
+		Log::Info("rs_override \"applied\":{},\"skipped_route_off\":{}", rsOv.applied, rsOv.skippedRouteOff);
+		xefg_wmma::InvalidateShareFlows(nullptr);
+		gHostShareGeneration.fetch_add(1u, std::memory_order_acq_rel);
 		if (pace)
 			Pacing::HostPresentWait::Attach(fgMod, pApplicationSwapChainCommandQueue, vendorId, fgFactor, false);
+	}
+	else
+	{
+		gHostCudaEnabled.store(false, std::memory_order_release);
+		gHostWmmaEnabled.store(false, std::memory_order_release);
+		xefg_cuda::SetEnabled(false);
+		xefg_wmma::SetEnabled(false);
 	}
 	return res;
 }
@@ -690,20 +1031,26 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12InitFromSwapChain(
 {
 	CallbackScope cb;
 	RealXeFgApi api{};
-	int32_t modelForWmma = MfgKernels::Dp4aModel;
 	{
 		auto& s = State();
 		std::lock_guard lock(s.mutex);
 		if (!EnsureRealApiLocked(s) || !s.api.D3D12InitFromSwapChain)
 			return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 		api = s.api;
-		if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
-			modelForWmma = it->second.activeModel;
-		else
-			modelForWmma = s.lastModel;
 	}
 
-	ApplyWmmaGateBeforeInit(modelForWmma);
+	uint32_t outW = 0u;
+	uint32_t outH = 0u;
+	if (pInitParams && pInitParams->pApplicationSwapChain)
+	{
+		DXGI_SWAP_CHAIN_DESC scDesc{};
+		if (SUCCEEDED(pInitParams->pApplicationSwapChain->GetDesc(&scDesc)))
+		{
+			outW = scDesc.BufferDesc.Width;
+			outH = scDesc.BufferDesc.Height;
+		}
+	}
+	PrepareHostInit(hSwapChain, pInitParams, outW, outH);
 
 	const xefg_swapchain_result_t res = api.D3D12InitFromSwapChain(
 		hSwapChain, pApplicationSwapChainCommandQueue, pInitParams);
@@ -727,8 +1074,19 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12InitFromSwapChain(
 				pace = it->second.hostActive && s.routeState == "attached";
 			}
 		}
+		const auto rsOv = xefg_wmma::GetRsOverrideStats();
+		Log::Info("rs_override \"applied\":{},\"skipped_route_off\":{}", rsOv.applied, rsOv.skippedRouteOff);
+		xefg_wmma::InvalidateShareFlows(nullptr);
+		gHostShareGeneration.fetch_add(1u, std::memory_order_acq_rel);
 		if (pace)
 			Pacing::HostPresentWait::Attach(fgMod, pApplicationSwapChainCommandQueue, vendorId, fgFactor, false);
+	}
+	else
+	{
+		gHostCudaEnabled.store(false, std::memory_order_release);
+		gHostWmmaEnabled.store(false, std::memory_order_release);
+		xefg_cuda::SetEnabled(false);
+		xefg_wmma::SetEnabled(false);
 	}
 	return res;
 }
@@ -750,6 +1108,7 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainSetNumInterpolatedFrames(
 			if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
 				it->second.currentInterpolated = numInterpolatedFrames;
 		}
+		gHostShareGeneration.fetch_add(1u, std::memory_order_acq_rel);
 		Pacing::HostPresentWait::SetFgFactor(numInterpolatedFrames + 1u);
 	}
 	return res;
@@ -772,6 +1131,8 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainSetEnabled(
 			if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
 				it->second.enabled = (enable != 0u);
 		}
+		if (enable == 0u)
+			gHostShareGeneration.fetch_add(1u, std::memory_order_acq_rel);
 		Pacing::HostPresentWait::SetFgEnabled(enable != 0u);
 	}
 	return res;
@@ -811,8 +1172,20 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainDestroy(xefg_swapchain_han
 		s.contexts.erase(hSwapChain);
 		noMoreContexts = s.contexts.empty();
 	}
+	gHostShareGeneration.fetch_add(1u, std::memory_order_acq_rel);
+	xefg_wmma::InvalidateShareFlows(nullptr);
+	xefg_cuda::ContextRetired();
 	if (noMoreContexts)
+	{
+		gHostAttached.store(false, std::memory_order_release);
+		gHostCudaEnabled.store(false, std::memory_order_release);
+		gHostWmmaEnabled.store(false, std::memory_order_release);
+		gHostExecRouteKind.store(0u, std::memory_order_relaxed);
+		xefg_cuda::SetEnabled(false);
+		xefg_wmma::SetEnabled(false);
+		xefg_cuda::InvalidateCache();
 		Pacing::HostPresentWait::Detach(res == XEFG_SWAPCHAIN_RESULT_SUCCESS);
+	}
 	return res;
 }
 

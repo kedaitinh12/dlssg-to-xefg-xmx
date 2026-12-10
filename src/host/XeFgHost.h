@@ -21,6 +21,7 @@ struct StatusSnapshot
 	std::string state;       // "inactive", "attached", "intel_native", "disabled", "yielded", "poisoned", "error"
 	std::string version;     // e.g. "1.3.1.78"
 	std::string unlockState; // "ok", "skipped", "rejected", "rolled_back", "poisoned", "none"
+	std::string execRoute;   // "cuda", "wmma", "dxil", "dp4a", "dp4a_share_flows", "intel_native", ""
 };
 
 StatusSnapshot GetStatusSnapshot() noexcept;

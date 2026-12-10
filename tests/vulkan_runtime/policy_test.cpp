@@ -4197,6 +4197,186 @@ int main()
 		}
 	}
 
+	// v17r59d: DX12 host route Init model selection (by maxInterpolatedFrames) & ExecuteGuard dispatch policy
+	{
+		using namespace XeFgHost;
+
+		// CUDA host model gate mirrors WMMA gate: only model 16 enables CUDA
+		CHECK(ShouldEnableCudaForHostModel(16, true, true));
+		CHECK(!ShouldEnableCudaForHostModel(18, true, true));
+		CHECK(!ShouldEnableCudaForHostModel(17, true, true));
+		CHECK(!ShouldEnableCudaForHostModel(16, false, true));
+		CHECK(!ShouldEnableCudaForHostModel(16, true, false));
+
+		// 2x init (maxInterpolatedFrames == 1): MUST select DP4a model 18 with CUDA/WMMA OFF (rs_override=0)
+		{
+			HostInitModelInput in{};
+			in.hostAttached = true;
+			in.mfgPortInstalled = true;
+			in.unlockSucceeded = true;
+			in.unlockedMax = 5u;
+			in.requestedMaxInterpolated = 1u;
+			in.effectivePath = HostPathPreference::Wmma;
+			in.wmmaReady = true;
+			in.cudaReady = true;
+			const auto d = SelectHostInitModel(in);
+			CHECK(d.model == 18);
+			CHECK(!d.overrideToDp4a);
+			CHECK(!d.useCuda);
+			CHECK(!d.useWmma);
+			CHECK(d.effectiveMaxInterpolated == 1u);
+		}
+
+		// 0xFFFFFFFF (USE_MAX_SUPPORTED) with unlock succeeded -> model 16 + CUDA/WMMA enabled per path
+		{
+			HostInitModelInput in{};
+			in.hostAttached = true;
+			in.mfgPortInstalled = true;
+			in.unlockSucceeded = true;
+			in.unlockedMax = 5u;
+			in.requestedMaxInterpolated = kUseMaxSupportedInterpolatedFrames;
+			in.effectivePath = HostPathPreference::Cuda;
+			in.cudaReady = true;
+			const auto dCuda = SelectHostInitModel(in);
+			CHECK(dCuda.model == 16);
+			CHECK(!dCuda.overrideToDp4a);
+			CHECK(dCuda.useCuda);
+			CHECK(!dCuda.useWmma);
+			CHECK(dCuda.effectiveMaxInterpolated == 5u);
+
+			in.effectivePath = HostPathPreference::Wmma;
+			in.cudaReady = false;
+			in.wmmaReady = true;
+			const auto dWmma = SelectHostInitModel(in);
+			CHECK(dWmma.model == 16);
+			CHECK(!dWmma.useCuda);
+			CHECK(dWmma.useWmma);
+			CHECK(dWmma.effectiveMaxInterpolated == 5u);
+
+			in.effectivePath = HostPathPreference::XmxPort;
+			const auto dDxil = SelectHostInitModel(in);
+			CHECK(dDxil.model == 16);
+			CHECK(!dDxil.useCuda);
+			CHECK(!dDxil.useWmma);
+		}
+
+		// 0xFFFFFFFF when unlock failed -> clamped to 1 (2x), so model 18 with CUDA/WMMA OFF
+		{
+			HostInitModelInput in{};
+			in.hostAttached = true;
+			in.mfgPortInstalled = true;
+			in.unlockSucceeded = false;
+			in.unlockedMax = 0u;
+			in.requestedMaxInterpolated = kUseMaxSupportedInterpolatedFrames;
+			in.effectivePath = HostPathPreference::Cuda;
+			in.cudaReady = true;
+			const auto d = SelectHostInitModel(in);
+			CHECK(d.model == 18);
+			CHECK(!d.useCuda);
+			CHECK(!d.useWmma);
+			CHECK(d.effectiveMaxInterpolated == 1u);
+		}
+
+		// User explicitly picks Fallback (DP4a) on 3x+ -> model 18 with overrideToDp4a=true, CUDA/WMMA OFF
+		{
+			HostInitModelInput in{};
+			in.hostAttached = true;
+			in.mfgPortInstalled = true;
+			in.unlockSucceeded = true;
+			in.unlockedMax = 3u;
+			in.requestedMaxInterpolated = 3u;
+			in.effectivePath = HostPathPreference::Fallback;
+			in.cudaReady = true;
+			in.wmmaReady = true;
+			const auto d = SelectHostInitModel(in);
+			CHECK(d.model == 18);
+			CHECK(d.overrideToDp4a);
+			CHECK(!d.useCuda);
+			CHECK(!d.useWmma);
+			CHECK(d.effectiveMaxInterpolated == 3u);
+		}
+
+		// Intel native -> model 17, CUDA/WMMA OFF
+		{
+			HostInitModelInput in{};
+			in.intelNative = true;
+			in.requestedMaxInterpolated = kUseMaxSupportedInterpolatedFrames;
+			in.cudaReady = true;
+			in.wmmaReady = true;
+			const auto d = SelectHostInitModel(in);
+			CHECK(d.model == 17);
+			CHECK(!d.overrideToDp4a);
+			CHECK(!d.useCuda);
+			CHECK(!d.useWmma);
+		}
+
+		// ExecuteGuard host dispatch policy: CUDA, WMMA D3D12, ShareFlows (PerBatch & PerFrame), and pass-through
+		{
+			HostExecuteInput in{};
+			in.hostAttached = true;
+			in.model = 16;
+			in.cudaEnabled = true;
+			in.numInterpolatedFrames = 3u;
+			in.firstFrameIndex = 0u;
+			in.paramFrameCount = 0u; // PerBatch (all 3 frames)
+			const auto aCuda = SelectHostExecuteAction(in);
+			CHECK(aCuda.kind == HostExecuteKind::AdoptCuda);
+			CHECK(aCuda.perBatch);
+			CHECK(aCuda.frameIndex == 1u);
+			CHECK(aCuda.frameCount == 3u);
+
+			in.cudaEnabled = false;
+			in.wmmaEnabled = true;
+			in.wmmaUsesD3D12Override = true;
+			const auto aWmma = SelectHostExecuteAction(in);
+			CHECK(aWmma.kind == HostExecuteKind::WmmaD3D12);
+
+			// RDNA3 without native D3D12 WMMA override -> pass-through DXIL (no BeginDot4)
+			in.wmmaUsesD3D12Override = false;
+			CHECK(SelectHostExecuteAction(in).kind == HostExecuteKind::None);
+
+			// Model 18 + ShareFlows ON + PerBatch (frameCount==0, 3 generated frames)
+			in.model = 18;
+			in.wmmaEnabled = false;
+			in.shareFlowsEnabled = true;
+			in.numInterpolatedFrames = 3u;
+			in.firstFrameIndex = 0u;
+			in.paramFrameCount = 0u;
+			const auto aSfBatch = SelectHostExecuteAction(in);
+			CHECK(aSfBatch.kind == HostExecuteKind::ShareFlows);
+			CHECK(aSfBatch.perBatch);
+			CHECK(aSfBatch.frameIndex == 1u);
+			CHECK(aSfBatch.frameCount == 3u);
+
+			// Model 18 + ShareFlows ON + PerFrame (frameCount==1, firstFrameIndex==1 -> 1-based frameIndex 2)
+			in.firstFrameIndex = 1u;
+			in.paramFrameCount = 1u;
+			const auto aSfFrame = SelectHostExecuteAction(in);
+			CHECK(aSfFrame.kind == HostExecuteKind::ShareFlows);
+			CHECK(!aSfFrame.perBatch);
+			CHECK(aSfFrame.frameIndex == 2u);
+			CHECK(aSfFrame.frameCount == 3u);
+
+			// 2x (numInterpolatedFrames==1) or ShareFlows OFF or yielded or Intel model 17 -> None
+			in.numInterpolatedFrames = 1u;
+			in.firstFrameIndex = 0u;
+			in.paramFrameCount = 0u;
+			CHECK(SelectHostExecuteAction(in).kind == HostExecuteKind::None);
+
+			in.numInterpolatedFrames = 3u;
+			in.shareFlowsEnabled = false;
+			CHECK(SelectHostExecuteAction(in).kind == HostExecuteKind::None);
+
+			in.shareFlowsEnabled = true;
+			in.yielded = true;
+			CHECK(SelectHostExecuteAction(in).kind == HostExecuteKind::None);
+
+			in.yielded = false;
+			in.model = 17;
+			CHECK(SelectHostExecuteAction(in).kind == HostExecuteKind::None);
+		}
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }
