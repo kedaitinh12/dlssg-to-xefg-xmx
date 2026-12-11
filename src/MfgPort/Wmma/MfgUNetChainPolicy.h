@@ -489,4 +489,66 @@ inline constexpr ChainInstallState NextChainInstallState(ChainInstallState state
     return ChainInstallState::Unavailable;
 }
 
+
+// v17r62: RDNA 3 per-layer amd_ext safety guard.
+// Per-layer amd_ext currently exhibits ghosting on RDNA 3 when the U-Net chain is not active.
+// - Applies ONLY to RDNA 3 on the native amd_driver_ext backend (never RDNA 4, RDNA 2, or dot4).
+// - Escape hatch: XEFG_RDNA3_PERLAYER=1 (forcePerLayerEnv == true) allows per-layer for in-game bisection.
+// - Dynamic transition (never latched at frame 1):
+//     * While chain is Compiling / SelfTestPending / Ready (and not failed / not yet Active):
+//       keep D3D12 ExecuteDot4 alive so TickBeforeExecute + graph capture complete and transition
+//       to Active, while guarding per-layer amd_ext dispatches to stock DXIL (zero ghosting!).
+//     * Once chain is Active: AllowPerLayer (U-Net chain handles layers 1..12; Flow runs normally).
+//     * When chain is Unavailable (XEFG_NATIVE_CHAIN=0, compile/verify failed) or failed at runtime:
+//       prefer Vulkan coopmat bridge if available (FallbackVulkanBridge), otherwise stock DXIL (FallbackStockDxil).
+enum class Rdna3PerLayerGuardAction : uint8_t
+{
+    AllowPerLayer = 0,
+    WarmupChainOnStock = 1,
+    FallbackVulkanBridge = 2,
+    FallbackStockDxil = 3,
+};
+
+inline constexpr Rdna3PerLayerGuardAction ResolveRdna3PerLayerGuard(
+    UNetArch gpuArch,
+    bool isNativeAmdDriverExt,
+    ChainInstallState chainState,
+    bool chainActive,
+    bool chainFailed,
+    bool vulkanBridgeAvailable,
+    bool forcePerLayerEnv) noexcept
+{
+    if (gpuArch != UNetArch::Rdna3 || !isNativeAmdDriverExt || forcePerLayerEnv || chainActive)
+        return Rdna3PerLayerGuardAction::AllowPerLayer;
+
+    if (!chainFailed &&
+        (chainState == ChainInstallState::Compiling ||
+         chainState == ChainInstallState::SelfTestPending ||
+         chainState == ChainInstallState::Ready))
+    {
+        return Rdna3PerLayerGuardAction::WarmupChainOnStock;
+    }
+
+    return vulkanBridgeAvailable
+        ? Rdna3PerLayerGuardAction::FallbackVulkanBridge
+        : Rdna3PerLayerGuardAction::FallbackStockDxil;
+}
+
+inline constexpr bool ShouldGuardPerLayerToStock(Rdna3PerLayerGuardAction action) noexcept
+{
+    return action == Rdna3PerLayerGuardAction::WarmupChainOnStock ||
+           action == Rdna3PerLayerGuardAction::FallbackStockDxil;
+}
+
+inline constexpr const char* Rdna3PerLayerGuardFallbackName(Rdna3PerLayerGuardAction action) noexcept
+{
+    switch (action)
+    {
+    case Rdna3PerLayerGuardAction::FallbackVulkanBridge: return "vulkan_bridge";
+    case Rdna3PerLayerGuardAction::FallbackStockDxil:
+    case Rdna3PerLayerGuardAction::WarmupChainOnStock: return "stock";
+    default: return "none";
+    }
+}
+
 } // namespace xefg_unet_chain

@@ -7,6 +7,7 @@
 #include "HwSpin.h"
 #include "ShutdownAdmission.h"
 #include "CadenceDiagnostics.h"
+#include "FgResetPolicy.h"
 
 #include <cmath>
 #include "XeFgEnabler.h"
@@ -1169,7 +1170,8 @@ int main()
 			}
 			CHECK(twoStepWarns == 0);
 
-			// Genuine intermittent slow leak: +200 MiB on windows 2, 5, 8 (3 rising windows >= 3, +600 >= 512) -> warns at window 10
+			// Non-consecutive scene-load steps (+200 MiB on windows 2, 5, 8 then flat on 9..10 -> 0 consecutive rising windows):
+			// v17r62: must NOT emit a false "possible VRAM leak" warning with 0 consecutive rising windows.
 			VramDriftTracker intermittentSlow;
 			for (int i = 0; i < 15; ++i) intermittentSlow.Sample(8000u, 16384u, 8u);
 			intermittentSlow.Sample(8000u, 16384u, 8u); // baseline = 8000 MiB
@@ -1181,11 +1183,11 @@ int main()
 					interUsage += 200u;
 				for (int i = 0; i < 30; ++i)
 					interRep = intermittentSlow.Sample(interUsage, 16384u, 8u);
-				if (w < 10) CHECK(!interRep.warn);
+				CHECK(!interRep.warn);
 			}
-			CHECK(interRep.ready && interRep.warn && interRep.deltaMiB == 600 && interRep.windowIndex == 10u);
+			CHECK(!interRep.warn && interRep.risingStreak == 0u);
 			intermittentSlow.Reset();
-			CHECK(intermittentSlow.slowRisingWindows == 0u);
+			CHECK(intermittentSlow.slowRisingWindows == 0u && intermittentSlow.slowRisingStreak == 0u);
 		}
 	}
 
@@ -4589,6 +4591,102 @@ int main()
 		CHECK(HudTimingWanted(2999ull, 1000ull));
 		CHECK(!HudTimingWanted(3000ull, 1000ull));
 		CHECK(!HudTimingWanted(999ull, 1000ull));
+	}
+
+	// v17r62: RDNA 3 per-layer amd_ext guard, VRAM drift scene-load fix, and fg_reset policy
+	{
+		using namespace xefg_unet_chain;
+		// 1. RDNA 3 + amd_ext + chain Active -> AllowPerLayer
+		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Ready, true, false, true, false) == Rdna3PerLayerGuardAction::AllowPerLayer);
+		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Ready, true, false, false, false) == Rdna3PerLayerGuardAction::AllowPerLayer);
+		CHECK(!ShouldGuardPerLayerToStock(Rdna3PerLayerGuardAction::AllowPerLayer));
+
+		// 2. RDNA 3 + amd_ext + chain warming up (Compiling / SelfTestPending / Ready, !failed) -> WarmupChainOnStock (non-latching)
+		for (auto st : { ChainInstallState::Compiling, ChainInstallState::SelfTestPending, ChainInstallState::Ready })
+		{
+			const auto aVk = ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, st, false, false, true, false);
+			const auto aNoVk = ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, st, false, false, false, false);
+			CHECK(aVk == Rdna3PerLayerGuardAction::WarmupChainOnStock);
+			CHECK(aNoVk == Rdna3PerLayerGuardAction::WarmupChainOnStock);
+			CHECK(ShouldGuardPerLayerToStock(aVk));
+			CHECK(std::string_view(Rdna3PerLayerGuardFallbackName(aVk)) == "stock");
+		}
+		// Idle (e.g. XEFG_NATIVE_CHAIN=0 never starts async compile) -> immediate fallback
+		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Idle, false, false, true, false) == Rdna3PerLayerGuardAction::FallbackVulkanBridge);
+		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Idle, false, false, false, false) == Rdna3PerLayerGuardAction::FallbackStockDxil);
+
+		// 3. RDNA 3 + amd_ext + chain Unavailable (XEFG_NATIVE_CHAIN=0) or Failed -> prefer vulkan_bridge, else stock
+		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Unavailable, false, false, true, false) == Rdna3PerLayerGuardAction::FallbackVulkanBridge);
+		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Unavailable, false, false, false, false) == Rdna3PerLayerGuardAction::FallbackStockDxil);
+		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Unavailable, false, true, true, false) == Rdna3PerLayerGuardAction::FallbackVulkanBridge);
+		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Unavailable, false, true, false, false) == Rdna3PerLayerGuardAction::FallbackStockDxil);
+		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Ready, false, true, true, false) == Rdna3PerLayerGuardAction::FallbackVulkanBridge);
+		CHECK(ShouldGuardPerLayerToStock(Rdna3PerLayerGuardAction::FallbackStockDxil));
+		CHECK(!ShouldGuardPerLayerToStock(Rdna3PerLayerGuardAction::FallbackVulkanBridge));
+		CHECK(std::string_view(Rdna3PerLayerGuardFallbackName(Rdna3PerLayerGuardAction::FallbackVulkanBridge)) == "vulkan_bridge");
+		CHECK(std::string_view(Rdna3PerLayerGuardFallbackName(Rdna3PerLayerGuardAction::FallbackStockDxil)) == "stock");
+
+		// 4. Escape hatch: XEFG_RDNA3_PERLAYER=1 allows per-layer even when chain is Unavailable or Failed
+		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Unavailable, false, false, true, true) == Rdna3PerLayerGuardAction::AllowPerLayer);
+		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Unavailable, false, true, false, true) == Rdna3PerLayerGuardAction::AllowPerLayer);
+
+		// 5. Must NOT apply to RDNA 4, non-RDNA3, or non-amd_ext backends
+		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna4, true, ChainInstallState::Unavailable, false, false, true, false) == Rdna3PerLayerGuardAction::AllowPerLayer);
+		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna4, true, ChainInstallState::Unavailable, false, true, false, false) == Rdna3PerLayerGuardAction::AllowPerLayer);
+		CHECK(ResolveRdna3PerLayerGuard(UNetArch::None, true, ChainInstallState::Unavailable, false, false, true, false) == Rdna3PerLayerGuardAction::AllowPerLayer);
+		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, false, ChainInstallState::Unavailable, false, false, true, false) == Rdna3PerLayerGuardAction::AllowPerLayer);
+
+		// 6. Dynamic transition sequence: Compiling -> Ready -> Active -> runtime failure
+		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Compiling, false, false, true, false) == Rdna3PerLayerGuardAction::WarmupChainOnStock);
+		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Ready, false, false, true, false) == Rdna3PerLayerGuardAction::WarmupChainOnStock);
+		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Ready, true, false, true, false) == Rdna3PerLayerGuardAction::AllowPerLayer);
+		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Unavailable, false, true, true, false) == Rdna3PerLayerGuardAction::FallbackVulkanBridge);
+
+		// 7. VRAM drift warning fix: Hell is Us scene load (4218 -> 7626 MiB then flat) must NOT emit 0-streak warning
+		VulkanPolicy::VramDriftTracker sceneJump;
+		for (int i = 0; i < 16; ++i)
+			sceneJump.Sample(4218u, 16384u, 8u);
+		bool anySceneWarn = false;
+		for (int w = 1; w <= 20; ++w)
+		{
+			VulkanPolicy::VramDriftReport r{};
+			for (int i = 0; i < 30; ++i)
+				r = sceneJump.Sample(7626u, 16384u, 8u);
+			if (r.warn)
+				anySceneWarn = true;
+			if (w >= 2)
+				CHECK(r.risingStreak == 0u);
+		}
+		CHECK(!anySceneWarn);
+
+		// Slow sustained leak still warns AND reports risingStreak > 0
+		VulkanPolicy::VramDriftTracker sustainedSlow;
+		for (int i = 0; i < 16; ++i)
+			sustainedSlow.Sample(5000u, 16384u, 8u);
+		VulkanPolicy::VramDriftReport slowOut{};
+		for (int w = 1; w <= 10; ++w)
+			for (int i = 0; i < 30; ++i)
+				slowOut = sustainedSlow.Sample(5000u + uint32_t(w * 60), 16384u, 8u);
+		CHECK(slowOut.ready && slowOut.warn && slowOut.risingStreak >= 3u);
+
+		// 8. FgResetPolicy: multi-reason formatting + streak/change coalescing
+		CHECK(FgResetPolicy::FormatReasons(0u).empty());
+		CHECK(FgResetPolicy::FormatReasons(FgResetPolicy::kGameReset) == "game_reset");
+		CHECK(FgResetPolicy::FormatReasons(FgResetPolicy::kGameReset | FgResetPolicy::kSubrect | FgResetPolicy::kHudlessMismatch) ==
+			"game_reset,subrect,hudless_mismatch");
+		CHECK(FgResetPolicy::FormatReasons(FgResetPolicy::kLongPause | FgResetPolicy::kCameraCut | FgResetPolicy::kGhostBuster | FgResetPolicy::kUiCooldown) ==
+			"long_pause,camera_cut,ghostbuster,ui_cooldown");
+
+		FgResetPolicy::Tracker tr;
+		CHECK(!tr.Observe(true, 0u));
+		CHECK(!tr.Observe(false, 0u));
+		CHECK(tr.Observe(false, FgResetPolicy::kGameReset));
+		CHECK(!tr.Observe(false, FgResetPolicy::kGameReset));
+		CHECK(tr.Observe(false, FgResetPolicy::kGameReset | FgResetPolicy::kSubrect));
+		CHECK(!tr.Observe(false, FgResetPolicy::kGameReset | FgResetPolicy::kSubrect));
+		CHECK(tr.Observe(false, FgResetPolicy::kUiCooldown));
+		CHECK(!tr.Observe(true, 0u));
+		CHECK(tr.Observe(false, FgResetPolicy::kUiCooldown));
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

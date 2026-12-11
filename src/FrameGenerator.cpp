@@ -15,6 +15,7 @@
 #include "MfgPort/ExecuteGuard.h"
 #include "MfgPort/HalfInputs.h"
 #include "MfgPort/SplatPaddedPolicy.h"
+#include "MfgPort/Wmma/MfgUNetChainPolicy.h"
 #include "MfgPort/Wmma/wmma_route.h"
 #include "MfgPort/FallbackFlowScalePolicy.h"
 #include "Plugin.h"
@@ -1709,13 +1710,86 @@ static bool UseWmma(int32_t model)
 	return EffectiveD3D12Path(Plugin::xmxSupport.load(std::memory_order_relaxed) == Plugin::XmxSupport::Supported) == Plugin::Path::Wmma;
 }
 
+static xefg_unet_chain::Rdna3PerLayerGuardAction CurrentRdna3PerLayerGuard(bool bridgeAvailable)
+{
+	const auto guardArch = xefg_wmma::IsRdna3() ? xefg_unet_chain::UNetArch::Rdna3
+	                     : xefg_wmma::IsRdna4() ? xefg_unet_chain::UNetArch::Rdna4
+	                                            : xefg_unet_chain::UNetArch::None;
+	const bool isNativeAmdExt = xefg_wmma::NativeWmmaActive() &&
+		xefg_wmma::NativeWmmaBackend() == static_cast<uint8_t>(VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt);
+	return xefg_unet_chain::ResolveRdna3PerLayerGuard(
+		guardArch,
+		isNativeAmdExt,
+		static_cast<xefg_unet_chain::ChainInstallState>(xefg_wmma::UNetChainState()),
+		xefg_wmma::UNetChainActive(),
+		xefg_wmma::UNetChainFailed(),
+		bridgeAvailable,
+		xefg_wmma::Rdna3PerLayerForceEnv());
+}
+
+static void EnsureRdna3PerLayerVulkanBridge(ID3D12Device* dev, int32_t model,
+	uint32_t width, uint32_t height, DXGI_FORMAT format, uint32_t initFlags, uint32_t uiMode)
+{
+	if (!UseWmma(model))
+	{
+		xefg_wmma::SetRdna3PerLayerVulkanFallbackActive(false);
+		return;
+	}
+	if (CurrentRdna3PerLayerGuard(/*bridgeAvailable=*/true) !=
+		xefg_unet_chain::Rdna3PerLayerGuardAction::FallbackVulkanBridge)
+	{
+		xefg_wmma::SetRdna3PerLayerVulkanFallbackActive(false);
+		return;
+	}
+	if (xefg_wmma::IsRdna3Igpu())
+	{
+		xefg_wmma::SetRdna3PerLayerVulkanFallbackActive(false);
+		return;
+	}
+	if (!D3D12VulkanWmma::Active() && dev)
+	{
+		static std::once_flag sRdna3PerLayerVkInit;
+		std::call_once(sRdna3PerLayerVkInit, [&]() {
+			std::string vkWmmaReason;
+			if (D3D12VulkanWmma::Install(dev, vkWmmaReason))
+			{
+				Plugin::wmmaSupport.store(Plugin::WmmaSupport::Supported, std::memory_order_relaxed);
+				if (width > 0u && height > 0u && format != DXGI_FORMAT_UNKNOWN)
+				{
+					const D3D12VulkanWmma::ContextSettings vkSettings{
+						width, height, format, initFlags, uiMode, model
+					};
+					D3D12VulkanWmma::WarmupContextAsync(vkSettings);
+				}
+			}
+		});
+	}
+	if (D3D12VulkanWmma::Active())
+	{
+		xefg_wmma::SetRdna3PerLayerVulkanFallbackActive(true);
+		static std::atomic<bool> sRdna3PerLayerVkLogged{ false };
+		if (!sRdna3PerLayerVkLogged.exchange(true, std::memory_order_acq_rel))
+			Log::Info("rdna3_perlayer_guard \"fallback\":\"vulkan_bridge\"");
+	}
+	else
+	{
+		xefg_wmma::SetRdna3PerLayerVulkanFallbackActive(false);
+	}
+}
+
 static VulkanPolicy::WmmaD3D12Backend ActiveWmmaBackend(int32_t model, bool bridgeAvailable)
 {
-	return VulkanPolicy::ResolveWmmaD3D12Backend(
+	const auto base = VulkanPolicy::ResolveWmmaD3D12Backend(
 		UseWmma(model),
 		xefg_wmma::NativeWmmaActive(),
 		xefg_wmma::UsesD3D12Dot4Override(),
 		bridgeAvailable);
+	if (base == VulkanPolicy::WmmaD3D12Backend::NativeWmma &&
+		CurrentRdna3PerLayerGuard(bridgeAvailable) == xefg_unet_chain::Rdna3PerLayerGuardAction::FallbackVulkanBridge)
+	{
+		return VulkanPolicy::WmmaD3D12Backend::VulkanBridge;
+	}
+	return base;
 }
 
 static bool UseWmmaBridge(int32_t model, bool bridgeAvailable)
@@ -2730,6 +2804,8 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		currentExecRouteReason = "";
 	}
 
+	EnsureRdna3PerLayerVulkanBridge(device.Get(), settings.model,
+		settings.width, settings.height, settings.format, settings.initFlags, settings.uiMode);
 	const bool wantShared = UseWmmaBridge(settings.model, D3D12VulkanWmma::WantsSharedTextures());
 	const bool wmmaReadyRefresh = wantShared && context->wmmaFallbackTouchedShared && D3D12VulkanWmma::ContextReady();
 	if (context->sharedTexturesMode != wantShared || wmmaReadyRefresh)
@@ -2965,20 +3041,22 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	}
 
 	bool reset = gameReset;
+	uint32_t resetMask = gameReset ? FgResetPolicy::kGameReset : 0u;
 
 	// Long-pause / Alt+Tab / window-minimize history reset: if >500ms elapsed between consecutive real frames,
 	// flush stale history so the first resumed frame never smears (1 GetTickCount64 subtraction/frame, ~0 overhead).
 	const uint64_t nowTickMs = GetTickCount64();
-	if (captured && previous.valid && !reset && context->lastRealFrameTickMs != 0 &&
+	if (captured && previous.valid && context->lastRealFrameTickMs != 0 &&
 		nowTickMs > context->lastRealFrameTickMs && (nowTickMs - context->lastRealFrameTickMs) > 500ull)
 	{
 		reset = true;
+		resetMask |= FgResetPolicy::kLongPause;
 	}
 	if (captured)
 		context->lastRealFrameTickMs = nowTickMs;
 
 	// Dynamic Resolution / Subrect Change Detector: reset XeFG history if active render/viewport rect changed
-	if (captured && previous.valid && !reset)
+	if (captured && previous.valid)
 	{
 		const auto same2d = [](const xefgd_2d_t& a, const xefgd_2d_t& b) noexcept {
 			return a.x == b.x && a.y == b.y;
@@ -2990,6 +3068,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			frame.outputInterpolatedSubrect != previous.outputInterpolatedSubrect)
 		{
 			reset = true;
+			resetMask |= FgResetPolicy::kSubrect;
 		}
 	}
 
@@ -3000,6 +3079,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		context->syntheticResetQuietFrames = kSyntheticResetQuietFrames;
 	else if (context->syntheticResetQuietFrames > 0u)
 		--context->syntheticResetQuietFrames;
+	const bool quietBeforeSynthetic = context->syntheticResetQuietFrames > 0u;
 
 	const bool camCutOn = Plugin::options.cameraCutDetection.load(std::memory_order_relaxed);
 	const bool ghostBusterOn = Plugin::options.ghostBuster.load(std::memory_order_relaxed);
@@ -3011,7 +3091,11 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		const float fwdLenSq = cameraFinite ? (curFwd.x * curFwd.x + curFwd.y * curFwd.y + curFwd.z * curFwd.z) : 0.0f;
 		const bool hasCamera = cameraFinite && fwdLenSq > 1e-6f;
 		if (!cameraFinite)
+		{
 			XeFgEnabler::HandleNonFiniteCameraPose(camCutOn, reset, context->hasPrevCamera, context->syntheticResetQuietFrames, kSyntheticResetQuietFrames);
+			if (camCutOn)
+				resetMask |= FgResetPolicy::kCameraCut;
+		}
 		float curFov = params.GetOr("DLSSG.CameraFOV", 0.0f);
 		if (!std::isfinite(curFov))
 			curFov = 0.0f;
@@ -3021,6 +3105,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		float distSq = 0.0f;
 		float fwdDot = 1.0f;
 		bool sustainedTurn = false;
+		bool syntheticResetTriggered = false;
 		if (hasCamera && context->hasPrevCamera)
 		{
 			const float dx = curPos.x - context->prevCameraPos[0];
@@ -3050,25 +3135,33 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			}
 			const float cutThresholdSq = context->cameraMotionScale.CutThresholdSq();
 			const float hardTeleportSq = context->cameraMotionScale.HardTeleportThresholdSq();
-			const bool quietActive = context->syntheticResetQuietFrames > 0u;
 			// GhostBuster already checks sharper rotation snaps (fwdDot < 0.707); only check 120-deg flip when GhostBuster is off.
-			if (camCutOn && !reset && (distSq > hardTeleportSq || (!quietActive && (distSq > cutThresholdSq || (!ghostBusterOn && fwdDot < -0.5f)))))
+			if (camCutOn && (distSq > hardTeleportSq || (!quietBeforeSynthetic && (distSq > cutThresholdSq || (!ghostBusterOn && fwdDot < -0.5f)))))
 			{
-				reset = true;
-				context->syntheticResetQuietFrames = kSyntheticResetQuietFrames;
+				syntheticResetTriggered = true;
+				resetMask |= FgResetPolicy::kCameraCut;
 			}
 		}
 
-		if (ghostBusterOn && !reset && context->syntheticResetQuietFrames == 0u)
+		if (ghostBusterOn && !quietBeforeSynthetic)
 		{
 			const bool camMvIncluded = params.GetOr<uint32_t>("DLSSG.CameraMotionIncluded", 1) != 0;
 			if (XeFgEnabler::ShouldGhostBusterReset(true, hasCamera, context->hasPrevCamera, fwdDot,
 				curFov, context->prevCameraFov, context->hasPrevFov, camMvIncluded, distSq,
 				context->cameraMotionScale.GhostBusterMoveThresholdSq(), sustainedTurn))
 			{
-				reset = true;
-				context->syntheticResetQuietFrames = kSyntheticResetQuietFrames;
+				syntheticResetTriggered = true;
+				resetMask |= FgResetPolicy::kGhostBuster;
 			}
+		}
+
+		// Detectors also run on frames that are already resetting so fg_reset can name every reason, but the
+		// side effects keep the pre-v17r62 behaviour: a camera cut / GhostBuster reset (and its quiet window)
+		// only starts when nothing earlier in this frame (game reset, long pause, subrect, non-finite pose) reset it.
+		if (syntheticResetTriggered && !reset)
+		{
+			reset = true;
+			context->syntheticResetQuietFrames = kSyntheticResetQuietFrames;
 		}
 
 		if (reset || !hasCamera || !ghostBusterOn)
@@ -3096,8 +3189,10 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	// Force history reset + 10-frame UI transition cooldown only when the game's raw HUD-less presence toggles
 	// (not when HudTierPolicy internally switches between Tier 1 Native and Tier 3 Static Mask).
 	const bool curRawHudless = (rawHudless != nullptr);
+	bool rawHudlessToggled = false;
 	if (captured && context->hasPrevRawHudless && curRawHudless != context->prevRawHudless)
 	{
+		rawHudlessToggled = true;
 		if (!ignoreGameReset)
 			reset = true;
 		if (Plugin::options.uiTransitionCooldown.load(std::memory_order_relaxed))
@@ -3119,6 +3214,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		--context->uiTransitionCooldown;
 		inUiCooldown = true;
 		reset = true;
+		resetMask |= FgResetPolicy::kUiCooldown;
 	}
 
 	if (captured && settings.softwareUnjitterMvecs && mvecs && frame.mvecs && previous.valid && !reset)
@@ -3148,8 +3244,13 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	data.resetHistory = reset;
 
 	// XeFG needs both frames to have hudless or neither
-	context->pairValid = captured && previous.valid && !reset && !inUiCooldown &&
-		(frame.hudless != nullptr) == (previous.hudless != nullptr);
+	const bool hudlessMismatch = (frame.hudless != nullptr) != (previous.hudless != nullptr);
+	if (captured && previous.valid && (hudlessMismatch || (rawHudlessToggled && !ignoreGameReset && !inUiCooldown)))
+		resetMask |= FgResetPolicy::kHudlessMismatch;
+
+	context->pairValid = captured && previous.valid && !reset && !inUiCooldown && !hudlessMismatch;
+	if (captured && previous.valid && context->resetLogTracker.Observe(context->pairValid, resetMask))
+		Log::Info("fg_reset \"reason\":\"{}\"", FgResetPolicy::FormatReasons(resetMask));
 	context->batchGeneratedThrough = 0;
 	context->directOutput = false;
 	frame.valid = captured;
@@ -3196,6 +3297,9 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			}
 		});
 	}
+
+	EnsureRdna3PerLayerVulkanBridge(device.Get(), settings.model,
+		settings.width, settings.height, settings.format, settings.initFlags, settings.uiMode);
 
 	// Fractional FlipMeter TargetFps timestamps (DLSSG.InterpolationTime) evaluate one custom-t frame per call
 	// through the patched XeFG::Execute step rather than the fixed-step multi-frame Vulkan batch path.

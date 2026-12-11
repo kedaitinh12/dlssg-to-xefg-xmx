@@ -1242,6 +1242,7 @@ namespace VulkanPolicy
 		uint32_t windowIndex = 0;
 		uint32_t risingStreak = 0;
 		uint32_t slowRisingWindows = 0;
+		uint32_t slowRisingStreak = 0;
 		uint32_t warnCooldown = 0;
 		bool baselineLogged = false;
 
@@ -1255,6 +1256,7 @@ namespace VulkanPolicy
 			windowIndex = 0;
 			risingStreak = 0;
 			slowRisingWindows = 0;
+			slowRisingStreak = 0;
 			warnCooldown = 0;
 			baselineLogged = false;
 		}
@@ -1296,7 +1298,14 @@ namespace VulkanPolicy
 				risingStreak = 0u;
 
 			if (windowDelta >= kSlowStepMinMiB)
+			{
 				++slowRisingWindows;
+				++slowRisingStreak;
+			}
+			else
+			{
+				slowRisingStreak = 0u;
+			}
 
 			if (warnCooldown > 0u)
 				--warnCooldown;
@@ -1310,9 +1319,12 @@ namespace VulkanPolicy
 				slowRisingWindows = 0u;
 			}
 			const bool fastLeak = risingStreak >= kWarnConsecutiveWindows && totalDelta >= totalMinMiB;
+			// Require consecutive rising windows (slowRisingStreak > 0 and >= kSlowMinRisingWindows)
+			// so a one-time scene load that later stabilizes never emits a false leak warning.
 			const bool slowLeak = isSlowBoundary && totalDelta >= totalMinMiB && slowDelta >= stepMinMiB &&
-			                      slowRising >= kSlowMinRisingWindows;
-			if ((fastLeak || slowLeak) && warnCooldown == 0u)
+			                      slowRising >= kSlowMinRisingWindows && slowRisingStreak >= kSlowMinRisingWindows;
+			const uint32_t effectiveStreak = fastLeak ? risingStreak : slowRisingStreak;
+			if ((fastLeak || slowLeak) && effectiveStreak > 0u && warnCooldown == 0u)
 			{
 				out.ready = true;
 				out.warn = true;
@@ -1320,9 +1332,10 @@ namespace VulkanPolicy
 				out.currentMiB = usageMiB;
 				out.deltaMiB = totalDelta;
 				out.windowIndex = windowIndex;
-				out.risingStreak = risingStreak;
+				out.risingStreak = effectiveStreak;
 				baselineLogged = true;
 				risingStreak = 0u;
+				slowRisingStreak = 0u;
 				warnCooldown = kWarnCooldownWindows;
 				return out;
 			}

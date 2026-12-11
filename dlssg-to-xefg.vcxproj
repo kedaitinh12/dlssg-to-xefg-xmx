@@ -134,6 +134,7 @@
     <ClInclude Include="src\HudTierPass.h" />
     <ClInclude Include="src\CadenceDiagnostics.h" />
     <ClInclude Include="src\HudTierPolicy.h" />
+    <ClInclude Include="src\FgResetPolicy.h" />
     <ClInclude Include="src\AmdFlipMeterReg.h" />
     <ClInclude Include="src\XeFgEnabler.h" />
     <ClInclude Include="src\loader\EarlyLoaderCore.h" />

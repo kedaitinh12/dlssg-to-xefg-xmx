@@ -7,6 +7,7 @@
 #include "CadenceDiagnostics.h"
 #include "HudTierPolicy.h"
 #include "EvalDiagnosticsPolicy.h"
+#include "FgResetPolicy.h"
 #include "Timing/GpuProfiler.h"
 #include "HudTierPass.h"
 #include "vulkan/VulkanPolicy.h"
@@ -84,6 +85,7 @@ private:
 
 		// The previous and the current real frame can be interpolated
 		bool pairValid = false;
+		FgResetPolicy::Tracker resetLogTracker;
 		uint32_t batchGeneratedThrough = 0;
 		bool directOutput = false;
 		VulkanPolicy::Subrect2D outputInterpolatedSubrect{};

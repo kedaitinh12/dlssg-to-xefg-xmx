@@ -70,6 +70,8 @@ std::atomic<uint32_t> gRdna2HybridW64Mask{0};
 std::atomic<uint32_t> gWmmaLayerOff{0};
 std::atomic<uint32_t> gWmmaLayerEnvOff{0};
 std::atomic<uint64_t> gMaskedStock{0};
+std::atomic<bool> gRdna3PerLayerStockLogged{false};
+std::atomic<bool> gRdna3PerLayerVulkanFallback{false};
 std::atomic<uint64_t> gLayerMaskLastPollTickMs{0};
 std::atomic<uint64_t> gLayerMaskLastMtime{0};
 std::atomic<bool> gLayerMaskFilePresent{false};
@@ -972,6 +974,57 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
             {
                 recording->dispatched = true;
                 gLaunches.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+        }
+
+        // v17r62: RDNA 3 per-layer amd_ext safety guard. When U-Net chain is not active on RDNA 3 amd_ext
+        // (and XEFG_RDNA3_PERLAYER!=1), never execute ghosting per-layer amd_ext shaders: dispatch stock DXIL
+        // instead while preserving U-Net graph capture so the chain can still transition to Active.
+        if (!abActive || abRoute == 2u)
+        {
+            const auto guardArch = (curArch == Arch::Rdna3) ? xefg_unet_chain::UNetArch::Rdna3
+                                 : (curArch == Arch::Rdna4) ? xefg_unet_chain::UNetArch::Rdna4
+                                                            : xefg_unet_chain::UNetArch::None;
+            const bool isNativeAmdExt = nativeActive &&
+                gNativeWmmaBackend.load(std::memory_order_acquire) ==
+                    static_cast<uint8_t>(VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt);
+            const auto guardAction = xefg_unet_chain::ResolveRdna3PerLayerGuard(
+                guardArch, isNativeAmdExt, gUNetChain.InstallState(),
+                gUNetChain.Active(), gUNetChain.Failed(),
+                /*vulkanBridgeAvailable=*/false, Rdna3PerLayerForceEnv());
+            if (xefg_unet_chain::ShouldGuardPerLayerToStock(guardAction))
+            {
+                if (guardAction == xefg_unet_chain::Rdna3PerLayerGuardAction::FallbackStockDxil &&
+                    !gRdna3PerLayerVulkanFallback.load(std::memory_order_acquire) &&
+                    !gRdna3PerLayerStockLogged.exchange(true, std::memory_order_acq_rel))
+                {
+                    Log("rdna3_perlayer_guard", "\"fallback\":\"stock\"");
+                }
+                gLists.entries[I].original.bind(list, recording->stock.Get());
+                const uint32_t stockDumpIdx = dumpCap
+                    ? gDispatchDump.BeforeDispatch(list, 0u, xefg_dispatch_dump::DispatchMode::Stock,
+                        nullptr, recording->stock.Get(), x, y, z,
+                        recording->hostRootState, recording->param0TablePtr, recording->param1TablePtr)
+                    : UINT32_MAX;
+                {
+                    ScopedAbPass pass(recording, list, layerPassName);
+                    gLists.entries[I].original.dispatch(list, x, y, z);
+                }
+                if (dumpCap)
+                    gDispatchDump.AfterDispatch(list, stockDumpIdx);
+                if (xefg_unet_chain::ShouldPreserveUNetCaptureOnStockFallback(allowChain, recording->unetCap.capturing) &&
+                    recording->context != nullptr)
+                {
+                    gUNetChain.OnPostDispatch(recording->context, recording->model, list,
+                                              recording->hostRootState, recording->stock.Get(), recording->unetCap);
+                }
+                else
+                {
+                    recording->unetCap.Reset();
+                }
+                recording->dispatched = true;
+                gFallbacks.fetch_add(1, std::memory_order_relaxed);
                 return;
             }
         }
@@ -2086,6 +2139,27 @@ bool UNetChainReady() noexcept
 bool UNetChainActive() noexcept
 {
     return gState.load(std::memory_order_acquire) == State::Active && gUNetChain.Active();
+}
+
+bool UNetChainFailed() noexcept
+{
+    return gUNetChain.Failed();
+}
+
+bool Rdna3PerLayerForceEnv() noexcept
+{
+    static const bool sForce = []() noexcept {
+        wchar_t buf[16]{};
+        const DWORD len = GetEnvironmentVariableW(L"XEFG_RDNA3_PERLAYER", buf, static_cast<DWORD>(std::size(buf)));
+        return len > 0 && len < std::size(buf) &&
+            (buf[0] == L'1' || _wcsicmp(buf, L"true") == 0 || _wcsicmp(buf, L"on") == 0);
+    }();
+    return sForce;
+}
+
+void SetRdna3PerLayerVulkanFallbackActive(bool active) noexcept
+{
+    gRdna3PerLayerVulkanFallback.store(active, std::memory_order_release);
 }
 
 bool UNetChainVerified() noexcept

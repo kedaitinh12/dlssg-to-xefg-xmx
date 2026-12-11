@@ -627,6 +627,11 @@ public:
         return Ready() && active_.load(std::memory_order_acquire);
     }
 
+    bool Failed() const noexcept
+    {
+        return failed_.load(std::memory_order_acquire);
+    }
+
     bool VerifiedExact() const noexcept
     {
         return verifiedExact_.load(std::memory_order_acquire);
