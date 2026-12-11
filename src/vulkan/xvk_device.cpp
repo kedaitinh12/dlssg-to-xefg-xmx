@@ -1525,6 +1525,14 @@ void SetCoopMatrixLayerTimestamps(ID3D12Device* device, CoopMatrixLayerTimestamp
 {
     if (auto* own = Own<Device>(device)) own->coopmat().SetLayerTimestamps(timestamps);
 }
+void SetCoopMatrixParitySlot(ID3D12Device* device, uint32_t slot) noexcept
+{
+    if (auto* own = Own<Device>(device)) own->coopmat().SetParitySlot(slot);
+}
+void PollCoopMatrixParity(ID3D12Device* device, uint32_t completedSlot) noexcept
+{
+    if (auto* own = Own<Device>(device)) own->coopmat().PollParityResults(completedSlot);
+}
 
 void SetPassTimestamps(ID3D12Device* device, PassTimestamps* timestamps) noexcept
 {

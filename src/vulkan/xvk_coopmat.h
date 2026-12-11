@@ -64,6 +64,11 @@ public:
     }
     // Per-layer timestamps for the batch being recorded (see xvk.h); nullptr turns them off. Recording thread only.
     void SetLayerTimestamps(CoopMatrixLayerTimestamps* timestamps) noexcept { layerTimestamps_ = timestamps; }
+    // Polls completed byte-for-byte parity readbacks (call after GPU fence signals).
+    // Parity readbacks are tied to the ring slot whose batch recorded them: only that slot's completed fence makes
+    // the staging copy readable (the bridge keeps several batches in flight).
+    void SetParitySlot(uint32_t slot) noexcept { paritySlot_.store(slot, std::memory_order_relaxed); }
+    void PollParityResults(uint32_t completedSlot) noexcept;
     void ConsumeBatchStrideCounters(uint32_t& outStride4, uint32_t& outStride5, uint32_t& outFallbacks) noexcept
     {
         outStride4 = batchStride4_.exchange(0u, std::memory_order_relaxed);
@@ -74,10 +79,24 @@ public:
 private:
     enum class GpuArch : uint8_t { Generic, Rdna3, Rdna4, IntelDg2, IntelXeLpgPlus, IntelXe2, IntelXe3 };
     uint32_t SelectWorkgroupSize(size_t layerIdx) const noexcept;
-    void LogPipelineStats(size_t layerIdx, uint32_t localSizeX, VkPipeline pipeline, uint32_t strideVal, const char* flowModeTag = nullptr) const noexcept;
-    bool EnsureLayerPipeline(Device& device, uint8_t layerIdx, PipelineState& basePso, bool useStride5 = false, uint8_t flowAbMode = 0, bool useUpSkipCache = false) noexcept;
+    void LogPipelineStats(size_t layerIdx, uint32_t localSizeX, VkPipeline pipeline, uint32_t strideVal, const char* flowModeTag = nullptr, uint32_t tileHVal = 0u, uint32_t swizzleVal = 8u) const noexcept;
+    bool EnsureLayerPipeline(Device& device, uint8_t layerIdx, PipelineState& basePso, bool useStride5 = false, uint8_t flowAbMode = 0, bool useUpSkipCache = false, uint8_t flowThIdx = 0) noexcept;
+    bool EnsureParityBasePipeline(Device& device, uint8_t layerIdx, PipelineState& basePso) noexcept;
+    bool EnsureParityBuffer(size_t layerIdx, VkFormat fmt, uint32_t w, uint32_t h, uint32_t slices) noexcept;
+    void ReleaseParityBuffer(size_t layerIdx) noexcept;
 
     VkDevice device_ = VK_NULL_HANDLE;
+    VkPhysicalDevice physicalDevice_ = VK_NULL_HANDLE;
+    PFN_vkGetPhysicalDeviceMemoryProperties getPhysMemProps_{};
+    PFN_vkCreateBuffer createBuffer_{};
+    PFN_vkDestroyBuffer destroyBuffer_{};
+    PFN_vkGetBufferMemoryRequirements getBufMemReq_{};
+    PFN_vkAllocateMemory allocateMemory_{};
+    PFN_vkFreeMemory freeMemory_{};
+    PFN_vkBindBufferMemory bindBufMem_{};
+    PFN_vkMapMemory mapMemory_{};
+    PFN_vkUnmapMemory unmapMemory_{};
+    PFN_vkCmdCopyImageToBuffer copyImageToBuffer_{};
     PFN_vkCreateShaderModule createShaderModule_{};
     PFN_vkDestroyShaderModule destroyShaderModule_{};
     PFN_vkCreateComputePipelines createComputePipelines_{};
@@ -130,6 +149,34 @@ private:
     std::array<std::atomic<bool>, 17> pipelineReadyUpSkipCache_{};
     std::array<std::atomic<bool>, 17> pipelineFailedUpSkipCache_{};
     std::atomic<uint8_t> lastReportedUpSkipCache_{ 0xFFu };
+    static constexpr size_t kFlowThVariantCount = 2; // 0=flow_th4 (tile_h=4), 1=flow_th16 (tile_h=16)
+    std::array<bool, kFlowThVariantCount> hasFlowTh_{};
+    std::array<std::array<std::vector<uint32_t>, 17>, kFlowThVariantCount> spirvModulesFlowTh_{};
+    std::array<std::array<VkPipeline, 17>, kFlowThVariantCount> pipelinesFlowTh_{};
+    std::array<std::array<std::atomic<bool>, 17>, kFlowThVariantCount> pipelineReadyFlowTh_{};
+    std::array<std::array<std::atomic<bool>, 17>, kFlowThVariantCount> pipelineFailedFlowTh_{};
+    // Base un-tuned reference pipelines (tile_h=8, WG_SWIZZLE=8) used for parity check and auto-fallback on mismatch
+    std::array<VkPipeline, 17> pipelinesParityBase_{};
+    std::array<std::atomic<bool>, 17> pipelineReadyParityBase_{};
+    std::array<std::atomic<bool>, 17> pipelineFailedParityBase_{};
+    std::array<std::atomic<bool>, 17> tuneDisabled_{};
+    static constexpr uint32_t kParityCheckFrames = 3u;
+    struct ParityState
+    {
+        uint32_t passed = 0;
+        bool done = false;
+        bool pending = false;
+        uint32_t slot = UINT32_MAX;
+        uint32_t testedTileH = 8u;
+        uint32_t testedSwizzle = 8u;
+        VkDeviceSize halfBytes = 0;
+        VkBuffer stagingBuf = VK_NULL_HANDLE;
+        VkDeviceMemory stagingMem = VK_NULL_HANDLE;
+        void* mapped = nullptr;
+    };
+    std::array<ParityState, 17> parity_{};
+    std::mutex parityMutex_;
+    std::atomic<uint32_t> paritySlot_{UINT32_MAX};
     std::array<std::atomic<bool>, 17> seen_{};
     std::atomic<bool> active_{};
     std::atomic<bool> enabled_{true};

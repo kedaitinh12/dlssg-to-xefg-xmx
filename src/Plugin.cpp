@@ -1515,7 +1515,7 @@ namespace
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "UiAlphaMode", "HudTierMode",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-				"CoopRdna3RegMode"
+				"CoopRdna3RegMode", "CoopMatTune"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -1561,6 +1561,7 @@ namespace
 			Plugin::options.gpuProfiler = false;
 			Plugin::options.wmmaGpuBench = false;
 			Plugin::options.coopLayerBench = false;
+			Plugin::options.coopMatTune = false;
 			Plugin::options.coopRdna3RegMode.store(0, std::memory_order_relaxed);
 			Plugin::options.debugLines = false;
 			api->SaveSettings(self);
@@ -1958,6 +1959,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.wmmaGpuBench = api->GetBool(self, "WmmaGpuBench", false);
 	initialWmmaGpuBench = Plugin::options.wmmaGpuBench.load(std::memory_order_relaxed);
 	Plugin::options.coopLayerBench = api->GetBool(self, "CoopLayerBench", false);
+	Plugin::options.coopMatTune = api->GetBool(self, "CoopMatTune", false);
 	initialCoopLayerBench = Plugin::options.coopLayerBench.load(std::memory_order_relaxed);
 	Plugin::options.coopRdna3RegMode.store(std::clamp(api->GetInt(self, "CoopRdna3RegMode", 0), 0, 3), std::memory_order_relaxed);
 	// Diagnostic A/B toggle is session-only (never persisted across restarts so users cannot get stuck on Stride 5).

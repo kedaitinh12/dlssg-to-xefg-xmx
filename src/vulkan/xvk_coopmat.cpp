@@ -79,6 +79,45 @@ std::vector<uint32_t> LoadSpirvFile(const std::filesystem::path& path) noexcept
         return {};
     }
 }
+uint32_t FormatBytesPerPixel(VkFormat fmt) noexcept
+{
+    switch (fmt)
+    {
+    case VK_FORMAT_R32G32B32A32_UINT:
+    case VK_FORMAT_R32G32B32A32_SINT:
+    case VK_FORMAT_R32G32B32A32_SFLOAT:
+        return 16u;
+    case VK_FORMAT_R32G32_UINT:
+    case VK_FORMAT_R32G32_SINT:
+    case VK_FORMAT_R32G32_SFLOAT:
+    case VK_FORMAT_R16G16B16A16_UINT:
+    case VK_FORMAT_R16G16B16A16_SINT:
+    case VK_FORMAT_R16G16B16A16_SFLOAT:
+        return 8u;
+    case VK_FORMAT_R32_UINT:
+    case VK_FORMAT_R32_SINT:
+    case VK_FORMAT_R32_SFLOAT:
+    case VK_FORMAT_R8G8B8A8_UNORM:
+    case VK_FORMAT_R8G8B8A8_UINT:
+    case VK_FORMAT_R8G8B8A8_SINT:
+        return 4u;
+    default:
+        return 0u;
+    }
+}
+
+std::string SanitizeJsonStr(const char* s)
+{
+    std::string out;
+    for (; s && *s; ++s)
+    {
+        if (*s == '"' || *s == '\\')
+            out.push_back('_');
+        else if (*s >= 32 && *s < 127)
+            out.push_back(*s);
+    }
+    return out;
+}
 } // namespace
 
 bool CoopMatrixRoute::SelectTile(const VkCooperativeMatrixPropertiesKHR* properties, uint32_t count,
@@ -176,6 +215,27 @@ CoopMatrixRoute::~CoopMatrixRoute()
             pipeline = VK_NULL_HANDLE;
         }
     }
+    for (auto& variantPipes : pipelinesFlowTh_)
+    {
+        for (auto& pipeline : variantPipes)
+        {
+            if (pipeline)
+            {
+                destroyPipeline_(device_, pipeline, nullptr);
+                pipeline = VK_NULL_HANDLE;
+            }
+        }
+    }
+    for (auto& pipeline : pipelinesParityBase_)
+    {
+        if (pipeline)
+        {
+            destroyPipeline_(device_, pipeline, nullptr);
+            pipeline = VK_NULL_HANDLE;
+        }
+    }
+    for (size_t i = 0; i < parity_.size(); ++i)
+        ReleaseParityBuffer(i);
     if (pipelineCache_ && destroyPipelineCache_)
     {
         destroyPipelineCache_(device_, pipelineCache_, nullptr);
@@ -285,6 +345,8 @@ bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::
             return false;
         }
         device_ = desc.device;
+        physicalDevice_ = desc.physicalDevice;
+        getPhysMemProps_ = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(desc.getInstanceProcAddr(desc.instance, "vkGetPhysicalDeviceMemoryProperties"));
         options_ = options;
         tileM_ = m;
         tileN_ = n;
@@ -354,6 +416,15 @@ bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::
         LOAD_FN(dispatch_, vkCmdDispatch);
         LOAD_FN(writeTimestamp_, vkCmdWriteTimestamp);
         LOAD_FN(barrier_, vkCmdPipelineBarrier2);
+        LOAD_FN(createBuffer_, vkCreateBuffer);
+        LOAD_FN(destroyBuffer_, vkDestroyBuffer);
+        LOAD_FN(getBufMemReq_, vkGetBufferMemoryRequirements);
+        LOAD_FN(allocateMemory_, vkAllocateMemory);
+        LOAD_FN(freeMemory_, vkFreeMemory);
+        LOAD_FN(bindBufMem_, vkBindBufferMemory);
+        LOAD_FN(mapMemory_, vkMapMemory);
+        LOAD_FN(unmapMemory_, vkUnmapMemory);
+        LOAD_FN(copyImageToBuffer_, vkCmdCopyImageToBuffer);
         if (desc.pipelineExecutableProperties)
         {
             LOAD_FN(getPipelineExecProps_, vkGetPipelineExecutablePropertiesKHR);
@@ -454,6 +525,8 @@ bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::
         uint32_t loadedCount = 0;
         uint32_t loadedStride5Count = 0;
         std::array<uint32_t, kFlowAbVariantCount> flowAbCounts{};
+        std::array<uint32_t, kFlowThVariantCount> flowThCounts{};
+        static constexpr const wchar_t* kFlowThSubdirs[kFlowThVariantCount] = { L"flow_th4", L"flow_th16" };
         uint32_t upSkipCacheCount = 0;
         static constexpr VulkanPolicy::FlowLdsMode kFlowAbModes[kFlowAbVariantCount] = {
             VulkanPolicy::FlowLdsMode::SingleWin,
@@ -492,6 +565,18 @@ bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::
                     {
                         spirvModulesFlowAb_[v][i] = std::move(fWords);
                         ++flowAbCounts[v];
+                    }
+                }
+                for (size_t v = 0; v < kFlowThVariantCount; ++v)
+                {
+                    const std::filesystem::path flowThDir = primaryDir / kFlowThSubdirs[v];
+                    auto thWords = LoadSpirvFile(flowThDir / (std::string(layer.info.program) + ".spv"));
+                    if (thWords.empty())
+                        thWords = LoadSpirvFile(flowThDir / (std::string(layer.info.kernel) + ".spv"));
+                    if (!thWords.empty())
+                    {
+                        spirvModulesFlowTh_[v][i] = std::move(thWords);
+                        ++flowThCounts[v];
                     }
                 }
             }
@@ -538,6 +623,8 @@ bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::
                 ++flowAbAvailableCount;
         }
         hasUpSkipCache_ = (upSkipCacheCount > 0);
+        for (size_t v = 0; v < kFlowThVariantCount; ++v)
+            hasFlowTh_[v] = (flowThCounts[v] > 0);
         if (loadedCount == 0)
         {
             reason = "no_coopmat_modules";
@@ -621,6 +708,93 @@ bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::
                       : VulkanPolicy::FlowLdsModeName(flowLdsMode)) +
                   "\",\"flow_lds_variants\":" + std::to_string(flowAbAvailableCount) + ",\"flow_lds_auto_rdna3_split\":" + std::string((isRdna3Discrete_ && hasFlowAb_[2]) ? "true" : "false") + ",\"upskip_cache_avail\":" + std::string(hasUpSkipCache_ ? "true" : "false")
                 : std::string()));
+        // Query CU count via VK_AMD_shader_core_properties2 or VK_AMD_shader_core_properties if advertised.
+        uint32_t cuCount = 0u;
+        const auto enumDevExts = reinterpret_cast<PFN_vkEnumerateDeviceExtensionProperties>(
+            desc.getInstanceProcAddr(desc.instance, "vkEnumerateDeviceExtensionProperties"));
+        if (enumDevExts)
+        {
+            uint32_t extCount = 0u;
+            if (enumDevExts(desc.physicalDevice, nullptr, &extCount, nullptr) == VK_SUCCESS && extCount > 0u && extCount <= 2048u)
+            {
+                std::vector<VkExtensionProperties> devExts(extCount);
+                if (enumDevExts(desc.physicalDevice, nullptr, &extCount, devExts.data()) == VK_SUCCESS)
+                {
+                    bool hasCore2 = false, hasCore1 = false;
+                    for (const auto& e : devExts)
+                    {
+                        if (std::strcmp(e.extensionName, "VK_AMD_shader_core_properties2") == 0)
+                            hasCore2 = true;
+                        else if (std::strcmp(e.extensionName, "VK_AMD_shader_core_properties") == 0)
+                            hasCore1 = true;
+                    }
+                    if (hasCore2)
+                    {
+                        struct LocalAmdShaderCoreProps2
+                        {
+                            VkStructureType sType;
+                            void* pNext;
+                            VkFlags shaderCoreFeatures;
+                            uint32_t activeComputeUnitCount;
+                        } core2{ static_cast<VkStructureType>(1000227000), nullptr, 0u, 0u };
+                        VkPhysicalDeviceProperties2 p2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &core2 };
+                        props2(desc.physicalDevice, &p2);
+                        cuCount = core2.activeComputeUnitCount;
+                    }
+                    else if (hasCore1)
+                    {
+                        struct LocalAmdShaderCoreProps1
+                        {
+                            VkStructureType sType;
+                            void* pNext;
+                            uint32_t shaderEngineCount;
+                            uint32_t shaderArraysPerEngineCount;
+                            uint32_t computeUnitsPerShaderArray;
+                            uint32_t simdPerComputeUnit;
+                            uint32_t wavefrontsPerSimd;
+                            uint32_t wavefrontSize;
+                            uint32_t sgprsPerSimd;
+                            uint32_t minSgprAllocation;
+                            uint32_t maxSgprAllocation;
+                            uint32_t sgprAllocationGranularity;
+                            uint32_t vgprsPerSimd;
+                            uint32_t minVgprAllocation;
+                            uint32_t maxVgprAllocation;
+                            uint32_t vgprAllocationGranularity;
+                        } core1{ static_cast<VkStructureType>(1000185000) };
+                        VkPhysicalDeviceProperties2 p2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &core1 };
+                        props2(desc.physicalDevice, &p2);
+                        cuCount = core1.shaderEngineCount * core1.shaderArraysPerEngineCount * core1.computeUnitsPerShaderArray;
+                    }
+                }
+            }
+        }
+        const char* deviceArch = (gpuArch_ == GpuArch::Rdna4) ? "gfx12"
+                               : (gpuArch_ == GpuArch::Rdna3) ? "gfx11"
+                               : archTag;
+        const char* variantSet = isXmx ? "xmx_8x8x32"
+                               : isK32 ? "k32"
+                               : (activeLayout == MatCLayout::Gfx12Reg && useRegDir) ? "gfx12_reg"
+                               : (activeLayout == MatCLayout::Gfx11Reg && useRegDir) ? "radv_reg"
+                               : "base";
+        char devIdBuf[16]{};
+        std::snprintf(devIdBuf, sizeof(devIdBuf), "0x%04x", devProps.properties.deviceID);
+        char tsPeriodBuf[32]{};
+        std::snprintf(tsPeriodBuf, sizeof(tsPeriodBuf), "%.3f", static_cast<double>(devProps.properties.limits.timestampPeriod));
+        xefg_cuda::Report("coopmat_device",
+            "\"driver_name\":\"" + SanitizeJsonStr(driverProps.driverName) +
+            "\",\"driver_info\":\"" + SanitizeJsonStr(driverProps.driverInfo) +
+            "\",\"device_id\":\"" + std::string(devIdBuf) +
+            "\",\"arch\":\"" + std::string(deviceArch) +
+            "\",\"cu_count\":" + std::to_string(cuCount) +
+            ",\"timestamp_period\":" + std::string(tsPeriodBuf) +
+            ",\"variant_set\":\"" + std::string(variantSet) +
+            "\",\"tune\":" + (options_.coopMatTune ? "true" : "false") +
+            ",\"wg_swizzle\":" + std::to_string(options_.wgSwizzle) +
+            ",\"flow_th4_avail\":" + (hasFlowTh_[0] ? "true" : "false") +
+            ",\"flow_th16_avail\":" + (hasFlowTh_[1] ? "true" : "false"));
+        if (!pipelineExecStats_)
+            xefg_cuda::Report("coopmat_isa", "\"status\":\"unsupported\"");
         (void)owner;
         reason.clear();
         return true;
@@ -644,7 +818,7 @@ uint32_t CoopMatrixRoute::SelectWorkgroupSize(size_t layerIdx) const noexcept
         gpuArch_ == GpuArch::Rdna3, gpuArch_ == GpuArch::Rdna4, rdna3LegacyLlpc_, layer.kernel);
 }
 
-void CoopMatrixRoute::LogPipelineStats(size_t layerIdx, uint32_t localSizeX, VkPipeline pipeline, uint32_t strideVal, const char* flowModeTag) const noexcept
+void CoopMatrixRoute::LogPipelineStats(size_t layerIdx, uint32_t localSizeX, VkPipeline pipeline, uint32_t strideVal, const char* flowModeTag, uint32_t tileHVal, uint32_t swizzleVal) const noexcept
 {
     if (!pipelineExecStats_ || !device_ || !pipeline || layerIdx >= std::size(xefg_cuda::kLayers))
         return;
@@ -688,8 +862,8 @@ void CoopMatrixRoute::LogPipelineStats(size_t layerIdx, uint32_t localSizeX, VkP
         {
             const auto& st = stats[i];
             if (!fields.empty())
-                fields += "; ";
-            fields += sanitize(st.name) + "=";
+                fields += ", ";
+            fields += sanitize(st.name) + ":";
             switch (st.format)
             {
             case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_BOOL32_KHR:
@@ -714,11 +888,14 @@ void CoopMatrixRoute::LogPipelineStats(size_t layerIdx, uint32_t localSizeX, VkP
             }
         }
         const auto& layer = xefg_cuda::kLayers[layerIdx];
-        xefg_cuda::Report("coopmat_isa_stats",
+        const uint32_t effTileH = tileHVal ? tileHVal : layer.tileH;
+        xefg_cuda::Report("coopmat_isa",
             "\"program\":\"" + std::string(layer.info.program) +
             "\",\"kernel\":\"" + std::string(layer.info.kernel) +
             "\",\"stride\":" + std::to_string(strideVal) +
             ",\"local_x\":" + std::to_string(localSizeX) +
+            ",\"tile_h\":" + std::to_string(effTileH) +
+            ",\"wg_swizzle\":" + std::to_string(swizzleVal) +
             ",\"wave\":" + std::to_string(execs[0].subgroupSize) +
             (flowModeTag && *flowModeTag ? std::string(",\"flow_lds\":\"") + flowModeTag + "\"" : std::string()) +
             ",\"stats\":\"" + fields + "\"");
@@ -728,7 +905,7 @@ void CoopMatrixRoute::LogPipelineStats(size_t layerIdx, uint32_t localSizeX, VkP
     }
 }
 
-bool CoopMatrixRoute::EnsureLayerPipeline(Device& device, uint8_t layerIdx, PipelineState& basePso, bool useStride5, uint8_t flowAbMode, bool useUpSkipCache) noexcept
+bool CoopMatrixRoute::EnsureLayerPipeline(Device& device, uint8_t layerIdx, PipelineState& basePso, bool useStride5, uint8_t flowAbMode, bool useUpSkipCache, uint8_t flowThIdx) noexcept
 {
     if (!layerIdx || layerIdx > spirvModules_.size())
         return false;
@@ -736,12 +913,14 @@ bool CoopMatrixRoute::EnsureLayerPipeline(Device& device, uint8_t layerIdx, Pipe
     const size_t idx = layerIdx - 1;
     const bool s5 = useStride5 && hasStride5_;
     const bool useFlowAb = !s5 && flowAbMode >= 1u && flowAbMode <= kFlowAbVariantCount && hasFlowAb_[flowAbMode - 1u];
-    const bool useUpCache = !s5 && !useFlowAb && useUpSkipCache && hasUpSkipCache_ && !spirvModulesUpSkipCache_[idx].empty();
+    const bool useFlowTh = !s5 && !useFlowAb && flowThIdx >= 1u && flowThIdx <= kFlowThVariantCount && hasFlowTh_[flowThIdx - 1u] && !spirvModulesFlowTh_[flowThIdx - 1u][idx].empty();
+    const bool useUpCache = !s5 && !useFlowAb && !useFlowTh && useUpSkipCache && hasUpSkipCache_ && !spirvModulesUpSkipCache_[idx].empty();
     const size_t fv = useFlowAb ? static_cast<size_t>(flowAbMode - 1u) : 0u;
-    auto& mods = s5 ? spirvModulesStride5_ : (useFlowAb ? spirvModulesFlowAb_[fv] : (useUpCache ? spirvModulesUpSkipCache_ : spirvModules_));
-    auto& pipes = s5 ? pipelinesStride5_ : (useFlowAb ? pipelinesFlowAb_[fv] : (useUpCache ? pipelinesUpSkipCache_ : pipelines_));
-    auto& readyArr = s5 ? pipelineReadyStride5_ : (useFlowAb ? pipelineReadyFlowAb_[fv] : (useUpCache ? pipelineReadyUpSkipCache_ : pipelineReady_));
-    auto& failedArr = s5 ? pipelineFailedStride5_ : (useFlowAb ? pipelineFailedFlowAb_[fv] : (useUpCache ? pipelineFailedUpSkipCache_ : pipelineFailed_));
+    const size_t tv = useFlowTh ? static_cast<size_t>(flowThIdx - 1u) : 0u;
+    auto& mods = s5 ? spirvModulesStride5_ : (useFlowAb ? spirvModulesFlowAb_[fv] : (useFlowTh ? spirvModulesFlowTh_[tv] : (useUpCache ? spirvModulesUpSkipCache_ : spirvModules_)));
+    auto& pipes = s5 ? pipelinesStride5_ : (useFlowAb ? pipelinesFlowAb_[fv] : (useFlowTh ? pipelinesFlowTh_[tv] : (useUpCache ? pipelinesUpSkipCache_ : pipelines_)));
+    auto& readyArr = s5 ? pipelineReadyStride5_ : (useFlowAb ? pipelineReadyFlowAb_[fv] : (useFlowTh ? pipelineReadyFlowTh_[tv] : (useUpCache ? pipelineReadyUpSkipCache_ : pipelineReady_)));
+    auto& failedArr = s5 ? pipelineFailedStride5_ : (useFlowAb ? pipelineFailedFlowAb_[fv] : (useFlowTh ? pipelineFailedFlowTh_[tv] : (useUpCache ? pipelineFailedUpSkipCache_ : pipelineFailed_)));
     if (readyArr[idx].load(std::memory_order_acquire))
         return true;
     if (failedArr[idx].load(std::memory_order_relaxed))
@@ -768,18 +947,20 @@ bool CoopMatrixRoute::EnsureLayerPipeline(Device& device, uint8_t layerIdx, Pipe
         return false;
     }
 
-    // Specialization constants 0..4 pass cooperative-matrix tile (M, N, K), subgroup size, and arch-tuned workgroup size.
+    // Specialization constants 0..5 pass cooperative-matrix tile (M, N, K), subgroup size, workgroup size, and WG_SWIZZLE.
     const uint32_t localSizeX = SelectWorkgroupSize(idx);
-    const uint32_t specData[5] = {tileM_, tileN_, tileK_, subgroupSize_, localSizeX};
-    const VkSpecializationMapEntry specEntries[5] = {
+    const uint32_t swizzleVal = options_.coopMatTune ? options_.wgSwizzle : 8u;
+    const uint32_t specData[6] = {tileM_, tileN_, tileK_, subgroupSize_, localSizeX, swizzleVal};
+    const VkSpecializationMapEntry specEntries[6] = {
         {0, 0 * sizeof(uint32_t), sizeof(uint32_t)},
         {1, 1 * sizeof(uint32_t), sizeof(uint32_t)},
         {2, 2 * sizeof(uint32_t), sizeof(uint32_t)},
         {3, 3 * sizeof(uint32_t), sizeof(uint32_t)},
         {4, 4 * sizeof(uint32_t), sizeof(uint32_t)},
+        {5, 5 * sizeof(uint32_t), sizeof(uint32_t)},
     };
     VkSpecializationInfo specInfo{};
-    specInfo.mapEntryCount = 5;
+    specInfo.mapEntryCount = 6;
     specInfo.pMapEntries = specEntries;
     specInfo.dataSize = sizeof(specData);
     specInfo.pData = specData;
@@ -820,12 +1001,228 @@ bool CoopMatrixRoute::EnsureLayerPipeline(Device& device, uint8_t layerIdx, Pipe
     const uint32_t strideVal = (tileK_ == 32u) ? 12u : (s5 ? 5u : 4u);
     const char* flowModeTag = useFlowAb
         ? VulkanPolicy::FlowLdsModeName(static_cast<VulkanPolicy::FlowLdsMode>(flowAbMode))
-        : (useUpCache ? "upskip_cache" : nullptr);
-    LogPipelineStats(idx, localSizeX, created, strideVal, flowModeTag);
+        : (useFlowTh ? (flowThIdx == 1u ? "flow_th4" : "flow_th16")
+                     : (useUpCache ? "upskip_cache" : nullptr));
+    const uint32_t tileHVal = useFlowTh ? (flowThIdx == 1u ? 4u : 16u) : xefg_cuda::kLayers[idx].tileH;
+    LogPipelineStats(idx, localSizeX, created, strideVal, flowModeTag, tileHVal, swizzleVal);
     pipes[idx] = created;
     readyArr[idx].store(true, std::memory_order_release);
     cacheDirty_.store(true, std::memory_order_relaxed);
     return true;
+}
+
+bool CoopMatrixRoute::EnsureParityBasePipeline(Device& device, uint8_t layerIdx, PipelineState& basePso) noexcept
+{
+    if (!layerIdx || layerIdx > spirvModules_.size())
+        return false;
+    const size_t idx = layerIdx - 1;
+    if (pipelineReadyParityBase_[idx].load(std::memory_order_acquire))
+        return true;
+    if (pipelineFailedParityBase_[idx].load(std::memory_order_relaxed))
+        return false;
+
+    std::lock_guard lock(pipelineMutex_);
+    if (pipelinesParityBase_[idx])
+        return true;
+    if (spirvModules_[idx].empty() || !basePso.layout())
+    {
+        pipelineFailedParityBase_[idx].store(true, std::memory_order_relaxed);
+        return false;
+    }
+
+    VkShaderModuleCreateInfo moduleInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    moduleInfo.codeSize = spirvModules_[idx].size() * sizeof(uint32_t);
+    moduleInfo.pCode = spirvModules_[idx].data();
+    VkShaderModule shaderModule = VK_NULL_HANDLE;
+    if (createShaderModule_(device_, &moduleInfo, nullptr, &shaderModule) != VK_SUCCESS || !shaderModule)
+    {
+        pipelineFailedParityBase_[idx].store(true, std::memory_order_relaxed);
+        return false;
+    }
+
+    const uint32_t localSizeX = SelectWorkgroupSize(idx);
+    const uint32_t specData[6] = {tileM_, tileN_, tileK_, subgroupSize_, localSizeX, 8u};
+    const VkSpecializationMapEntry specEntries[6] = {
+        {0, 0 * sizeof(uint32_t), sizeof(uint32_t)},
+        {1, 1 * sizeof(uint32_t), sizeof(uint32_t)},
+        {2, 2 * sizeof(uint32_t), sizeof(uint32_t)},
+        {3, 3 * sizeof(uint32_t), sizeof(uint32_t)},
+        {4, 4 * sizeof(uint32_t), sizeof(uint32_t)},
+        {5, 5 * sizeof(uint32_t), sizeof(uint32_t)},
+    };
+    VkSpecializationInfo specInfo{6, specEntries, sizeof(specData), specData};
+    VkPipelineShaderStageRequiredSubgroupSizeCreateInfo reqSubgroup{
+        VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, nullptr, subgroupSize_};
+    VkComputePipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    const bool useFullSubgroups = requireFullSubgroups_ && (requireSubgroupSize_ || subgroupSize_ == 16u || subgroupSize_ == 32u);
+    pipelineInfo.stage = {
+        VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+        requireSubgroupSize_ ? &reqSubgroup : nullptr,
+        useFullSubgroups ? VkPipelineShaderStageCreateFlags(VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT) : 0u,
+        VK_SHADER_STAGE_COMPUTE_BIT,
+        shaderModule,
+        "main",
+        &specInfo
+    };
+    pipelineInfo.layout = basePso.layout();
+
+    VkPipeline created = VK_NULL_HANDLE;
+    const VkResult res = createComputePipelines_(device_, pipelineCache_, 1, &pipelineInfo, nullptr, &created);
+    destroyShaderModule_(device_, shaderModule, nullptr);
+    (void)device;
+    if (res != VK_SUCCESS || !created)
+    {
+        pipelineFailedParityBase_[idx].store(true, std::memory_order_relaxed);
+        return false;
+    }
+    pipelinesParityBase_[idx] = created;
+    pipelineReadyParityBase_[idx].store(true, std::memory_order_release);
+    return true;
+}
+
+void CoopMatrixRoute::ReleaseParityBuffer(size_t layerIdx) noexcept
+{
+    if (layerIdx >= parity_.size())
+        return;
+    auto& st = parity_[layerIdx];
+    if (st.mapped && st.stagingMem && unmapMemory_ && device_)
+    {
+        unmapMemory_(device_, st.stagingMem);
+        st.mapped = nullptr;
+    }
+    if (st.stagingBuf && destroyBuffer_ && device_)
+    {
+        destroyBuffer_(device_, st.stagingBuf, nullptr);
+        st.stagingBuf = VK_NULL_HANDLE;
+    }
+    if (st.stagingMem && freeMemory_ && device_)
+    {
+        freeMemory_(device_, st.stagingMem, nullptr);
+        st.stagingMem = VK_NULL_HANDLE;
+    }
+    st.halfBytes = 0;
+}
+
+bool CoopMatrixRoute::EnsureParityBuffer(size_t layerIdx, VkFormat fmt, uint32_t w, uint32_t h, uint32_t slices) noexcept
+{
+    if (layerIdx >= parity_.size() || !device_ || !physicalDevice_ || !getPhysMemProps_ ||
+        !createBuffer_ || !destroyBuffer_ || !getBufMemReq_ || !allocateMemory_ || !freeMemory_ ||
+        !bindBufMem_ || !mapMemory_ || !unmapMemory_ || !copyImageToBuffer_)
+        return false;
+
+    const uint32_t bpp = FormatBytesPerPixel(fmt);
+    if (!bpp || !w || !h || !slices)
+        return false;
+
+    const VkDeviceSize halfBytes = static_cast<VkDeviceSize>(w) * h * slices * bpp;
+    constexpr VkDeviceSize kMaxHalfBytes = 64ULL * 1024ULL * 1024ULL;
+    if (!halfBytes || halfBytes > kMaxHalfBytes)
+        return false;
+
+    auto& st = parity_[layerIdx];
+    if (st.stagingBuf && st.mapped && st.halfBytes == halfBytes)
+        return true;
+
+    ReleaseParityBuffer(layerIdx);
+
+    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bci.size = halfBytes * 2u;
+    bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (createBuffer_(device_, &bci, nullptr, &st.stagingBuf) != VK_SUCCESS || !st.stagingBuf)
+    {
+        ReleaseParityBuffer(layerIdx);
+        return false;
+    }
+
+    VkMemoryRequirements memReq{};
+    getBufMemReq_(device_, st.stagingBuf, &memReq);
+    VkPhysicalDeviceMemoryProperties memProps{};
+    getPhysMemProps_(physicalDevice_, &memProps);
+    const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    uint32_t memType = UINT32_MAX;
+    for (uint32_t i = 0; i < memProps.memoryTypeCount; ++i)
+    {
+        if ((memReq.memoryTypeBits & (1u << i)) && (memProps.memoryTypes[i].propertyFlags & want) == want)
+        {
+            memType = i;
+            break;
+        }
+    }
+    if (memType == UINT32_MAX)
+    {
+        ReleaseParityBuffer(layerIdx);
+        return false;
+    }
+
+    VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    mai.allocationSize = memReq.size;
+    mai.memoryTypeIndex = memType;
+    if (allocateMemory_(device_, &mai, nullptr, &st.stagingMem) != VK_SUCCESS || !st.stagingMem ||
+        bindBufMem_(device_, st.stagingBuf, st.stagingMem, 0) != VK_SUCCESS ||
+        mapMemory_(device_, st.stagingMem, 0, halfBytes * 2u, 0, &st.mapped) != VK_SUCCESS || !st.mapped)
+    {
+        ReleaseParityBuffer(layerIdx);
+        return false;
+    }
+
+    st.halfBytes = halfBytes;
+    return true;
+}
+
+void CoopMatrixRoute::PollParityResults(uint32_t completedSlot) noexcept
+{
+    if (!options_.coopMatTune)
+        return;
+    std::lock_guard lock(parityMutex_);
+    for (size_t idx = 0; idx < parity_.size(); ++idx)
+    {
+        auto& st = parity_[idx];
+        if (!st.pending || st.slot != completedSlot)
+            continue;
+        st.pending = false;
+        if (!st.mapped || !st.halfBytes)
+            continue;
+
+        const auto* basePtr = static_cast<const uint8_t*>(st.mapped);
+        const auto* tunedPtr = basePtr + st.halfBytes;
+        const auto& layer = xefg_cuda::kLayers[idx];
+        if (std::memcmp(basePtr, tunedPtr, static_cast<size_t>(st.halfBytes)) == 0)
+        {
+            ++st.passed;
+            if (st.passed >= kParityCheckFrames)
+            {
+                st.done = true;
+                ReleaseParityBuffer(idx);
+                xefg_cuda::Report("coopmat_parity",
+                    "\"status\":\"ok\",\"program\":\"" + std::string(layer.info.program) +
+                    "\",\"kernel\":\"" + std::string(layer.info.kernel) +
+                    "\",\"frames\":" + std::to_string(st.passed) +
+                    ",\"tile_h\":" + std::to_string(st.testedTileH) +
+                    ",\"wg_swizzle\":" + std::to_string(st.testedSwizzle));
+            }
+        }
+        else
+        {
+            size_t firstDiff = 0;
+            while (firstDiff < static_cast<size_t>(st.halfBytes) && basePtr[firstDiff] == tunedPtr[firstDiff])
+                ++firstDiff;
+            const uint32_t expectedByte = firstDiff < static_cast<size_t>(st.halfBytes) ? basePtr[firstDiff] : 0u;
+            const uint32_t actualByte = firstDiff < static_cast<size_t>(st.halfBytes) ? tunedPtr[firstDiff] : 0u;
+            tuneDisabled_[idx].store(true, std::memory_order_relaxed);
+            st.done = true;
+            ReleaseParityBuffer(idx);
+            xefg_cuda::Report("coopmat_parity",
+                "\"status\":\"mismatch\",\"program\":\"" + std::string(layer.info.program) +
+                "\",\"kernel\":\"" + std::string(layer.info.kernel) +
+                "\",\"offset\":" + std::to_string(firstDiff) +
+                ",\"expected\":" + std::to_string(expectedByte) +
+                ",\"actual\":" + std::to_string(actualByte) +
+                ",\"tile_h\":" + std::to_string(st.testedTileH) +
+                ",\"wg_swizzle\":" + std::to_string(st.testedSwizzle) +
+                ",\"action\":\"tune_disabled\"");
+        }
+    }
 }
 
 void CoopMatrixRoute::PrecompileLayer(Device& device, uint8_t layerIdx, PipelineState& basePso) noexcept
@@ -969,20 +1366,6 @@ bool CoopMatrixRoute::TryLaunch(Device& device, VkCommandBuffer buffer, uint8_t 
                     ",\"requested\":" + (reqUpCache ? "true" : "false"));
             }
         }
-        if (!EnsureLayerPipeline(device, id, basePso, useStride5, flowAbMode, useUpSkipCache))
-        {
-            if ((useStride5 || flowAbMode != 0u || useUpSkipCache) && EnsureLayerPipeline(device, id, basePso, false, 0u, false))
-            {
-                useStride5 = false;
-                flowAbMode = 0u;
-                useUpSkipCache = false;
-            }
-            else
-            {
-                return fallback("no_coopmat_module");
-            }
-        }
-
         const auto& ranges = basePso.ranges();
         // Avoid zero-initializing 6 KB of stack memory on every WMMA Dispatch; only [0..count) are written and passed.
         std::array<VkWriteDescriptorSet, 64> writes;
@@ -992,6 +1375,7 @@ bool CoopMatrixRoute::TryLaunch(Device& device, VkCommandBuffer buffer, uint8_t 
             return fallback("bindings_overflow");
 
         uint16_t outW = 0, outH = 0, outSlices = 0;
+        Resource* uavResource = nullptr;
         for (size_t i = 0; i < ranges.size(); ++i)
         {
             const BoundRange& r = ranges[i];
@@ -1015,6 +1399,7 @@ bool CoopMatrixRoute::TryLaunch(Device& device, VkCommandBuffer buffer, uint8_t 
                 w.pImageInfo = &images[i];
                 if (outW == 0 && d.resource)
                 {
+                    uavResource = d.resource;
                     const auto& rd = d.resource->desc();
                     outW = static_cast<uint16_t>(rd.Width > 0xFFFFu ? 0xFFFFu : rd.Width);
                     outH = static_cast<uint16_t>(rd.Height > 0xFFFFu ? 0xFFFFu : rd.Height);
@@ -1059,10 +1444,125 @@ bool CoopMatrixRoute::TryLaunch(Device& device, VkCommandBuffer buffer, uint8_t 
                 std::string("\"program\":\"") + layer.info.program + "\",\"kernel\":\"" + layer.info.kernel + "\"");
         }
 
-        const VkPipeline activePipeline = useStride5
-            ? pipelinesStride5_[id - 1]
-            : (flowAbMode >= 1u ? pipelinesFlowAb_[flowAbMode - 1u][id - 1]
-                                : (useUpSkipCache ? pipelinesUpSkipCache_[id - 1] : pipelines_[id - 1]));
+        const bool tuneAllowed = options_.coopMatTune && !tuneDisabled_[id - 1].load(std::memory_order_relaxed);
+        uint8_t flowThIdx = 0u;
+        uint32_t effectiveTileH = layer.tileH;
+        if (tuneAllowed && !useStride5 && flowAbMode == 0u && layer.family == xefg_cuda::Family::Flow)
+        {
+            const uint32_t selTh = VulkanPolicy::SelectFlowTileHForWidth(outW, true);
+            if (selTh == 4u && hasFlowTh_[0] && !spirvModulesFlowTh_[0][id - 1].empty())
+            {
+                flowThIdx = 1u;
+                effectiveTileH = 4u;
+            }
+            else if (selTh == 16u && hasFlowTh_[1] && !spirvModulesFlowTh_[1][id - 1].empty())
+            {
+                flowThIdx = 2u;
+                effectiveTileH = 16u;
+            }
+        }
+
+        const bool useParityFallbackBase = options_.coopMatTune && !tuneAllowed && !useStride5 && flowAbMode == 0u && !useUpSkipCache;
+        VkPipeline activePipeline = VK_NULL_HANDLE;
+        if (useParityFallbackBase && EnsureParityBasePipeline(device, id, basePso))
+        {
+            activePipeline = pipelinesParityBase_[id - 1];
+            effectiveTileH = layer.tileH;
+            flowThIdx = 0u;
+        }
+        else
+        {
+            if (!EnsureLayerPipeline(device, id, basePso, useStride5, flowAbMode, useUpSkipCache, flowThIdx))
+            {
+                if ((useStride5 || flowAbMode != 0u || useUpSkipCache || flowThIdx != 0u) &&
+                    EnsureLayerPipeline(device, id, basePso, false, 0u, false, 0u))
+                {
+                    useStride5 = false;
+                    flowAbMode = 0u;
+                    useUpSkipCache = false;
+                    flowThIdx = 0u;
+                    effectiveTileH = layer.tileH;
+                }
+                else
+                {
+                    return fallback("no_coopmat_module");
+                }
+            }
+            activePipeline = useStride5
+                ? pipelinesStride5_[id - 1]
+                : (flowAbMode >= 1u ? pipelinesFlowAb_[flowAbMode - 1u][id - 1]
+                                    : (flowThIdx >= 1u ? pipelinesFlowTh_[flowThIdx - 1u][id - 1]
+                                                       : (useUpSkipCache ? pipelinesUpSkipCache_[id - 1] : pipelines_[id - 1])));
+        }
+
+        const uint32_t gx = (x * layer.intelW + layer.tileW - 1) / layer.tileW;
+        const uint32_t gy = (y * layer.intelH + effectiveTileH - 1) / effectiveTileH;
+
+        // Opt-in tune byte-for-byte parity check on the first N frames (base vs tuned on the exact same input).
+        bool recordParityTunedCopy = false;
+        VkBuffer parityBuf = VK_NULL_HANDLE;
+        VkDeviceSize parityHalfBytes = 0u;
+        VkImage parityImage = VK_NULL_HANDLE;
+        const bool isTunedDispatch = tuneAllowed && !useStride5 && flowAbMode == 0u && !useUpSkipCache &&
+            (effectiveTileH != layer.tileH || options_.wgSwizzle != 8u);
+        if (isTunedDispatch && uavResource && uavResource->image() && outW && outH && outSlices)
+        {
+            std::lock_guard plock(parityMutex_);
+            auto& pst = parity_[id - 1];
+            const uint32_t recSlot = paritySlot_.load(std::memory_order_relaxed);
+            if (!pst.done && !pst.pending && recSlot != UINT32_MAX &&
+                EnsureParityBasePipeline(device, id, basePso) &&
+                EnsureParityBuffer(id - 1, uavResource->imageFormat(), outW, outH, outSlices))
+            {
+                const uint32_t baseGy = (y * layer.intelH + layer.tileH - 1) / layer.tileH;
+                parityBuf = pst.stagingBuf;
+                parityHalfBytes = pst.halfBytes;
+                parityImage = uavResource->image();
+                pst.testedTileH = effectiveTileH;
+                pst.testedSwizzle = options_.wgSwizzle;
+                pst.pending = true;
+                pst.slot = recSlot;
+                recordParityTunedCopy = true;
+
+                // 1. Run base reference pipeline and copy UAV -> stagingBuf[0..halfBytes)
+                bindPipeline_(buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipelinesParityBase_[id - 1]);
+                if (count)
+                    pushDescriptorSet_(buffer, VK_PIPELINE_BIND_POINT_COMPUTE, basePso.layout(), 0, uint32_t(count), writes.data());
+                if (basePso.pushConstantBytes() && basePso.constantsParameter() >= 0)
+                {
+                    pushConstants_(buffer, basePso.layout(), VK_SHADER_STAGE_COMPUTE_BIT, 0, basePso.pushConstantBytes(),
+                                   constants[basePso.constantsParameter()].data());
+                }
+                dispatch_(buffer, gx, baseGy, layer.gridZ);
+
+                VkMemoryBarrier2 toCopy{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+                toCopy.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                toCopy.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+                toCopy.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+                toCopy.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+                VkDependencyInfo depToCopy{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+                depToCopy.memoryBarrierCount = 1;
+                depToCopy.pMemoryBarriers = &toCopy;
+                barrier_(buffer, &depToCopy);
+
+                VkBufferImageCopy regionBase{};
+                regionBase.bufferOffset = 0;
+                regionBase.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, outSlices};
+                regionBase.imageExtent = {outW, outH, 1u};
+                copyImageToBuffer_(buffer, parityImage, VK_IMAGE_LAYOUT_GENERAL, parityBuf, 1, &regionBase);
+
+                VkMemoryBarrier2 toTuned{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+                toTuned.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+                toTuned.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                toTuned.srcAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+                toTuned.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+                VkDependencyInfo depToTuned{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+                depToTuned.memoryBarrierCount = 1;
+                depToTuned.pMemoryBarriers = &toTuned;
+                barrier_(buffer, &depToTuned);
+            }
+        }
+
         bindPipeline_(buffer, VK_PIPELINE_BIND_POINT_COMPUTE, activePipeline);
         if (count)
             pushDescriptorSet_(buffer, VK_PIPELINE_BIND_POINT_COMPUTE, basePso.layout(), 0, uint32_t(count), writes.data());
@@ -1073,8 +1573,6 @@ bool CoopMatrixRoute::TryLaunch(Device& device, VkCommandBuffer buffer, uint8_t 
                            constants[basePso.constantsParameter()].data());
         }
 
-        const uint32_t gx = (x * layer.intelW + layer.tileW - 1) / layer.tileW;
-        const uint32_t gy = (y * layer.intelH + layer.tileH - 1) / layer.tileH;
         // Diagnostic per-layer timing: BOTTOM_OF_PIPE on both sides adds no barrier, the start mark lands when the work
         // recorded before this launch has finished, so the pair measures this launch's own span on the critical path.
         CoopMatrixLayerTimestamps* const stamps = layerTimestamps_;
@@ -1097,6 +1595,35 @@ bool CoopMatrixRoute::TryLaunch(Device& device, VkCommandBuffer buffer, uint8_t 
             stamps->gridY[pair] = static_cast<uint16_t>(gy > 0xFFFFu ? 0xFFFFu : gy);
             stamps->gridZ[pair] = static_cast<uint16_t>(layer.gridZ > 0xFFFFu ? 0xFFFFu : layer.gridZ);
             stamps->used += 2u;
+        }
+
+        if (recordParityTunedCopy)
+        {
+            VkMemoryBarrier2 toCopy2{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+            toCopy2.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            toCopy2.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+            toCopy2.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+            toCopy2.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+            VkDependencyInfo depToCopy2{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+            depToCopy2.memoryBarrierCount = 1;
+            depToCopy2.pMemoryBarriers = &toCopy2;
+            barrier_(buffer, &depToCopy2);
+
+            VkBufferImageCopy regionTuned{};
+            regionTuned.bufferOffset = parityHalfBytes;
+            regionTuned.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, outSlices};
+            regionTuned.imageExtent = {outW, outH, 1u};
+            copyImageToBuffer_(buffer, parityImage, VK_IMAGE_LAYOUT_GENERAL, parityBuf, 1, &regionTuned);
+
+            VkMemoryBarrier2 toNext{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+            toNext.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+            toNext.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            toNext.srcAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+            toNext.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+            VkDependencyInfo depToNext{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+            depToNext.memoryBarrierCount = 1;
+            depToNext.pMemoryBarriers = &toNext;
+            barrier_(buffer, &depToNext);
         }
 
         if (options_.fullBarriers)

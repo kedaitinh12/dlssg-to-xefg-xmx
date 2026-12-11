@@ -182,6 +182,20 @@ def main() -> int:
             )
             if rc != 0:
                 return rc
+        for th_val in (4, 16):
+            th_kernels = [
+                (name, fam, in_b, out_b, bias, pool, relu, th_val, zsplit, acc_bits, nt, progs)
+                for (name, fam, in_b, out_b, bias, pool, relu, _th, zsplit, acc_bits, nt, progs) in flow_kernels
+            ]
+            rc = build_set(
+                args.source,
+                base_dir / f"flow_th{th_val}",
+                f"{base_label}-flow-th{th_val}",
+                base_defs,
+                kernels=th_kernels,
+            )
+            if rc != 0:
+                return rc
     upskip_cache_kernels = [row for row in KERNELS if row[1] == 1 and row[2] <= 2]
     for base_dir, base_label, base_defs in (
         (args.output, "16x16x16", []),

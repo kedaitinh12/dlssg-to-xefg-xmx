@@ -74,6 +74,14 @@ if __name__ == '__main__':
                 flow_dir = base_dir / flow_sub
                 if flow_dir.is_dir():
                     check(flow_dir, FLOW_KERNELS, (5, 6))
+            for th_val in (4, 16):
+                flow_th_dir = base_dir / f'flow_th{th_val}'
+                if flow_th_dir.is_dir():
+                    th_kernels = [
+                        (r[0], r[1], r[2], r[3], r[4], r[5], r[6], th_val, r[8], r[9], r[10], r[11])
+                        for r in FLOW_KERNELS
+                    ]
+                    check(flow_th_dir, th_kernels, (5, 6))
             upskip_dir = base_dir / 'upskip_cache'
             if upskip_dir.is_dir():
                 check(upskip_dir, UPSKIP_CACHE_KERNELS, (2, 2))

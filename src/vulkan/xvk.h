@@ -86,6 +86,8 @@ struct CoopMatrixOptions
     uint8_t rdna3RegMode = 0; // 0=all_reg (default), 1=sacc4, 2=sacc7, 3=all_sacc (overridden by XEFG_COOP_MATRIX_RDNA3_REG_MODE)
     bool subgroupSizeControlEnabled = true;
     bool computeFullSubgroupsEnabled = true;
+    bool coopMatTune = false; // Opt-in tuning (XEFG_COOPMAT_TUNE / CoopMatTune): WG_SWIZZLE + Flow tile_h + parity check
+    uint32_t wgSwizzle = 8u;  // Specialization constant WG_SWIZZLE (0=linear, 2..32=band width)
 };
 
 bool InstallTensorCores(ID3D12Device*, const void* fatbin, size_t bytes, const TensorOptions&, std::string& reason) noexcept;
@@ -120,6 +122,8 @@ struct CoopMatrixLayerTimestamps
     uint16_t gridZ[kMaxPairs]{};
 };
 void SetCoopMatrixLayerTimestamps(ID3D12Device*, CoopMatrixLayerTimestamps* timestamps) noexcept;
+void SetCoopMatrixParitySlot(ID3D12Device*, uint32_t slot) noexcept;
+void PollCoopMatrixParity(ID3D12Device*, uint32_t completedSlot) noexcept;
 
 // Optional per-pass GPU timestamps of everything else XeFG records (diagnostic, XEFG_NON_WMMA_PASS_BENCH=1): every
 // regular Dispatch (cooperative-matrix launches excluded, a layer that falls back to its stock program included), copy and

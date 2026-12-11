@@ -122,6 +122,11 @@ bool VulkanCoopMat::Install(ID3D12Device* device, std::string& reason, xvk::MatC
 		options.computeFullSubgroupsEnabled = computeFullSubgroupsEnabled;
 		options.rdna3RegMode = static_cast<uint8_t>(std::clamp(
 			Plugin::options.coopRdna3RegMode.load(std::memory_order_relaxed), 0, 3));
+		options.coopMatTune = VulkanPolicy::ResolveCoopMatTune(
+			Environment(L"XEFG_COOPMAT_TUNE"),
+			Plugin::options.coopMatTune.load(std::memory_order_relaxed));
+		options.wgSwizzle = VulkanPolicy::ParseCoopMatSwizzle(
+			Environment(L"XEFG_COOPMAT_SWIZZLE"), options.coopMatTune);
 
 		if (!xvk::InstallCoopMatrix(device, dir.wstring().c_str(), options, reason))
 		{

@@ -429,7 +429,10 @@ struct Bridge
 	xvk::CoopMatrixLayerTimestamps layerBenchSlot[kRingSize]{};
 	bool layerBenchSlotPending[kRingSize]{};
 	uint32_t layerBenchSlotFrames[kRingSize]{};
+	bool layerBenchFull = false;
+	uint64_t layerUsBatchCounter = 0;
 	VulkanPolicy::CoopLayerBenchWindow layerBenchWindow;
+	VulkanPolicy::CoopLayerUsWindow layerUsWindow;
 	// Opt-in per-pass timing of the non-WMMA work XeFG records (XEFG_NON_WMMA_PASS_BENCH=1 or with CoopLayerBench)
 	VkQueryPool passBenchPool = VK_NULL_HANDLE;
 	xvk::PassTimestamps passBenchSlot[kRingSize]{};
@@ -1899,43 +1902,73 @@ bool RecordVulkanBatchLocked(PendingBatch& batch) noexcept
 		}
 	}
 
-	// Per-layer timing of this slot's previous batch (its fence has signaled above): non-blocking, uniform batches only
+	// Poll opt-in tune parity readbacks recorded by the previous batch on this slot (its fence has signaled above;
+	// copies recorded on other ring slots may still be in flight), then tag this batch's parity copies with the slot.
+	xvk::PollCoopMatrixParity(gBridge.xvkDevice.Get(), vkSlot);
+	xvk::SetCoopMatrixParitySlot(gBridge.xvkDevice.Get(), vkSlot);
+
+	// Per-layer timing of this slot's previous batch (its fence has signaled above):
+	// Always-on 1-in-300 sampled coopmat_layer_us (10s window), plus full coopmat_layer_bench when enabled.
 	if (gBridge.layerBenchPool && gBridge.layerBenchSlotPending[vkSlot])
 	{
 		gBridge.layerBenchSlotPending[vkSlot] = false;
 		xvk::CoopMatrixLayerTimestamps& stamps = gBridge.layerBenchSlot[vkSlot];
-		const VulkanPolicy::BatchStrideKind kind = gBridge.gpuBenchSlotStride[vkSlot];
-		const bool uniform = kind == VulkanPolicy::BatchStrideKind::Stride4 || kind == VulkanPolicy::BatchStrideKind::Stride5;
 		uint64_t ts[kLayerBenchQueriesPerSlot]{};
-		if (uniform && stamps.used >= 2u && stamps.used <= kLayerBenchQueriesPerSlot &&
+		if (stamps.used >= 2u && stamps.used <= kLayerBenchQueriesPerSlot &&
 			gBridge.vkGetQueryPoolResults(gBridge.device, gBridge.layerBenchPool, stamps.firstQuery, stamps.used,
 				sizeof(uint64_t) * stamps.used, ts, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
 		{
+			const VulkanPolicy::BatchStrideKind kind = gBridge.gpuBenchSlotStride[vkSlot];
+			const bool uniform = kind == VulkanPolicy::BatchStrideKind::Stride4 || kind == VulkanPolicy::BatchStrideKind::Stride5;
 			for (uint32_t pair = 0; pair < stamps.used / 2u; ++pair)
 			{
-				gBridge.layerBenchWindow.AddLaunch(stamps.layer[pair], VulkanPolicy::ComputeGpuTimestampMs(
-					ts[pair * 2u], ts[pair * 2u + 1u], gBridge.timestampValidBits, gBridge.timestampPeriodNs),
-					stamps.outW[pair], stamps.outH[pair], stamps.outSlices[pair],
-					stamps.gridX[pair], stamps.gridY[pair], stamps.gridZ[pair]);
-			}
-			const auto rep = gBridge.layerBenchWindow.EndBatch(gBridge.layerBenchSlotFrames[vkSlot], stamps.dropped);
-			if (rep.ready)
-			{
-				std::string layers;
-				for (uint32_t i = 0; i < rep.entryCount; ++i)
+				const float ms = VulkanPolicy::ComputeGpuTimestampMs(
+					ts[pair * 2u], ts[pair * 2u + 1u], gBridge.timestampValidBits, gBridge.timestampPeriodNs);
+				if (ms >= 0.0f)
+					gBridge.layerUsWindow.AddLaunch(stamps.layer[pair], static_cast<double>(ms) * 1000.0, stamps.outW[pair], stamps.outH[pair]);
+				if (gBridge.layerBenchFull && uniform)
 				{
-					const auto& e = rep.entries[i];
-					const auto& info = xefg_cuda::kLayers[e.layer - 1u].info;
-					layers += std::format("{}{{\"kernel\":\"{}\",\"program\":\"{}\",\"ms_per_batch\":{:.3f},"
-						"\"launches_per_batch\":{:.2f},\"share_pct\":{:.1f},\"out\":\"{}x{}x{}\",\"grid\":\"{}x{}x{}\"}}",
-						i ? "," : "", info.kernel, info.program, e.msPerBatch, e.launchesPerBatch, e.sharePercent,
-						e.outW, e.outH, e.outSlices, e.gridX, e.gridY, e.gridZ);
+					gBridge.layerBenchWindow.AddLaunch(stamps.layer[pair], ms,
+						stamps.outW[pair], stamps.outH[pair], stamps.outSlices[pair],
+						stamps.gridX[pair], stamps.gridY[pair], stamps.gridZ[pair]);
 				}
-				Log::Info("coopmat_layer_bench \"render\":\"{}x{}\",\"output\":\"{}x{}\",\"stride\":{},\"batches\":{},\"gen_frames\":{},\"timed_ms_per_batch\":{:.3f},"
-					"\"dropped_per_batch\":{:.2f},\"layers\":[{}]",
-					gBridge.lastRenderW, gBridge.lastRenderH, gBridge.lastOutputW, gBridge.lastOutputH,
-					VulkanPolicy::BatchStrideTag(kind), rep.batches, rep.genFrames, rep.timedMsPerBatch, rep.droppedPerBatch,
-					layers);
+			}
+			const uint64_t nowMs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+				std::chrono::steady_clock::now().time_since_epoch()).count());
+			const auto usRep = gBridge.layerUsWindow.EndSampledBatch(nowMs);
+			if (usRep.ready)
+			{
+				std::string kernels;
+				for (uint32_t i = 0; i < usRep.entryCount; ++i)
+				{
+					const auto& e = usRep.entries[i];
+					const auto& info = xefg_cuda::kLayers[e.layer - 1u].info;
+					kernels += std::format("{}{}:{:.1f}", i ? "," : "", info.kernel, e.usPerBatch);
+				}
+				Log::Info("coopmat_layer_us \"resolution\":\"{}x{}\",\"samples\":{},\"total_us\":{:.1f},\"tops\":{:.2f},\"kernels\":\"{}\"",
+					gBridge.lastOutputW, gBridge.lastOutputH, usRep.samples, usRep.totalUs, usRep.totalTops, kernels);
+			}
+			if (gBridge.layerBenchFull && uniform)
+			{
+				const auto rep = gBridge.layerBenchWindow.EndBatch(gBridge.layerBenchSlotFrames[vkSlot], stamps.dropped);
+				if (rep.ready)
+				{
+					std::string layers;
+					for (uint32_t i = 0; i < rep.entryCount; ++i)
+					{
+						const auto& e = rep.entries[i];
+						const auto& info = xefg_cuda::kLayers[e.layer - 1u].info;
+						layers += std::format("{}{{\"kernel\":\"{}\",\"program\":\"{}\",\"ms_per_batch\":{:.3f},"
+							"\"launches_per_batch\":{:.2f},\"share_pct\":{:.1f},\"out\":\"{}x{}x{}\",\"grid\":\"{}x{}x{}\"}}",
+							i ? "," : "", info.kernel, info.program, e.msPerBatch, e.launchesPerBatch, e.sharePercent,
+							e.outW, e.outH, e.outSlices, e.gridX, e.gridY, e.gridZ);
+					}
+					Log::Info("coopmat_layer_bench \"render\":\"{}x{}\",\"output\":\"{}x{}\",\"stride\":{},\"batches\":{},\"gen_frames\":{},\"timed_ms_per_batch\":{:.3f},"
+						"\"dropped_per_batch\":{:.2f},\"layers\":[{}]",
+						gBridge.lastRenderW, gBridge.lastRenderH, gBridge.lastOutputW, gBridge.lastOutputH,
+						VulkanPolicy::BatchStrideTag(kind), rep.batches, rep.genFrames, rep.timedMsPerBatch, rep.droppedPerBatch,
+						layers);
+				}
 			}
 		}
 	}
@@ -1990,10 +2023,15 @@ bool RecordVulkanBatchLocked(PendingBatch& batch) noexcept
 
 	if (gBridge.gpuBenchPool)
 		gBridge.vkCmdResetQueryPool(cmd, gBridge.gpuBenchPool, vkSlot * 2u, 2u);
+	const bool sampleLayerTimestamps = gBridge.layerBenchPool &&
+		(gBridge.layerBenchFull || VulkanPolicy::CoopLayerUsWindow::ShouldSample(gBridge.layerUsBatchCounter));
+	++gBridge.layerUsBatchCounter;
 	if (gBridge.layerBenchPool)
 	{
 		gBridge.layerBenchSlotPending[vkSlot] = false;
-		gBridge.vkCmdResetQueryPool(cmd, gBridge.layerBenchPool, vkSlot * kLayerBenchQueriesPerSlot, kLayerBenchQueriesPerSlot);
+		gBridge.layerBenchSlot[vkSlot] = {};
+		if (sampleLayerTimestamps)
+			gBridge.vkCmdResetQueryPool(cmd, gBridge.layerBenchPool, vkSlot * kLayerBenchQueriesPerSlot, kLayerBenchQueriesPerSlot);
 	}
 	if (gBridge.passBenchPool)
 	{
@@ -2111,7 +2149,7 @@ bool RecordVulkanBatchLocked(PendingBatch& batch) noexcept
 				xvk::ResetCoopMatrixBatchStride(gBridge.xvkDevice.Get());
 				gBridge.vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, gBridge.gpuBenchPool, vkSlot * 2u + 0u);
 			}
-			if (gBridge.layerBenchPool)
+			if (sampleLayerTimestamps)
 			{
 				xvk::CoopMatrixLayerTimestamps& stamps = gBridge.layerBenchSlot[vkSlot];
 				stamps = {};
@@ -2132,7 +2170,7 @@ bool RecordVulkanBatchLocked(PendingBatch& batch) noexcept
 			}
 			const xefgd_result_t res = XeFG::Execute(gBridge.xefgContext, gBridge.xvkList.Get(), vkParams);
 			gBridge.xvkList->Close();
-			if (gBridge.layerBenchPool)
+			if (sampleLayerTimestamps)
 				xvk::SetCoopMatrixLayerTimestamps(gBridge.xvkDevice.Get(), nullptr);
 			if (gBridge.passBenchPool)
 				xvk::SetPassTimestamps(gBridge.xvkDevice.Get(), nullptr);
@@ -2806,7 +2844,10 @@ bool TeardownVulkanLocked() noexcept
 	}
 	gBridge.gpuBenchPool = VK_NULL_HANDLE;
 	gBridge.layerBenchPool = VK_NULL_HANDLE;
+	gBridge.layerBenchFull = false;
+	gBridge.layerUsBatchCounter = 0;
 	gBridge.layerBenchWindow.Reset();
+	gBridge.layerUsWindow.Reset();
 	gBridge.passBenchPool = VK_NULL_HANDLE;
 	gBridge.passBenchWindow.Reset();
 	for (uint32_t i = 0; i < kRingSize; ++i)
@@ -3263,16 +3304,18 @@ bool InstallLocked(ID3D12Device* d3dDevice, std::string& reason) noexcept
 
 	gBridge.vkGetDeviceQueue(gBridge.device, chosenFamily, 0, &gBridge.queue);
 
-	// Initialize optional zero-stall GPU timestamp query pool (OFF by default for 0% overhead; enable with
-	// XEFG_WMMA_GPU_BENCH=1, the menu GPU Profiler toggle, or Per-layer AI timing).
+	// Initialize GPU timestamp query pools:
+	//   - Always-on low-overhead sampled per-layer timing (coopmat_layer_us: 1 frame in 300, emitted every 10 s)
+	//   - Opt-in full gpuBench / layerBench / passBench when requested via env or UI.
 	const auto envLayerBenchInit = EnvString(L"XEFG_COOP_MATRIX_LAYER_BENCH");
 	const bool uiLayerBenchInit = Plugin::options.coopLayerBench.load(std::memory_order_relaxed);
+	const bool layerBenchOn = VulkanPolicy::ResolveCoopLayerBench(envLayerBenchInit, uiLayerBenchInit);
 	const bool allowGpuBench = VulkanPolicy::ShouldEnableWmmaGpuBench(
 		EnvString(L"XEFG_WMMA_GPU_BENCH"),
 		Plugin::options.wmmaGpuBench.load(std::memory_order_relaxed),
 		Plugin::options.gpuProfiler.load(std::memory_order_relaxed),
 		envLayerBenchInit, uiLayerBenchInit);
-	if (allowGpuBench && fams[chosenFamily].timestampValidBits > 0u)
+	if (fams[chosenFamily].timestampValidBits > 0u)
 	{
 		VkPhysicalDeviceProperties2 tsProps2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
 		getProps2(matchedPhys, &tsProps2);
@@ -3285,57 +3328,70 @@ bool InstallLocked(ID3D12Device* d3dDevice, std::string& reason) noexcept
 		if (periodNs > 0.0f && gBridge.vkCreateQueryPool && gBridge.vkDestroyQueryPool &&
 			gBridge.vkCmdResetQueryPool && gBridge.vkCmdWriteTimestamp && gBridge.vkGetQueryPoolResults)
 		{
-			VkQueryPoolCreateInfo qci{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
-			qci.queryType = VK_QUERY_TYPE_TIMESTAMP;
-			qci.queryCount = kRingSize * 2u;
-			if (gBridge.vkCreateQueryPool(gBridge.device, &qci, nullptr, &gBridge.gpuBenchPool) == VK_SUCCESS)
-			{
-				gBridge.timestampPeriodNs = periodNs;
-				gBridge.timestampValidBits = fams[chosenFamily].timestampValidBits;
-				gBridge.gpuBenchWindow.Reset();
+			gBridge.timestampPeriodNs = periodNs;
+			gBridge.timestampValidBits = fams[chosenFamily].timestampValidBits;
 
-				// Per-layer timing is off by default: no pool, no timestamps in the command buffers
-				const auto envLayerBench = EnvString(L"XEFG_COOP_MATRIX_LAYER_BENCH");
-				const bool uiLayerBench = Plugin::options.coopLayerBench.load(std::memory_order_relaxed);
-				const bool layerBenchOn = VulkanPolicy::ResolveCoopLayerBench(envLayerBench, uiLayerBench);
-				const auto envPassBench = EnvString(L"XEFG_NON_WMMA_PASS_BENCH");
-				if (VulkanPolicy::ResolveNonWmmaPassBench(envPassBench, layerBenchOn))
-				{
-					VkQueryPoolCreateInfo pci{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
-					pci.queryType = VK_QUERY_TYPE_TIMESTAMP;
-					pci.queryCount = kRingSize * kPassBenchQueriesPerSlot;
-					if (gBridge.vkCreateQueryPool(gBridge.device, &pci, nullptr, &gBridge.passBenchPool) == VK_SUCCESS)
-					{
-						gBridge.passBenchWindow.Reset();
-						Log::Info("D3D12->Vulkan WMMA bridge: per-pass non-WMMA timing on ({} queries per batch, source={})",
-							kPassBenchQueriesPerSlot, VulkanPolicy::IsOnWord(envPassBench) ? "env" : "coop_layer_bench");
-					}
-					else
-					{
-						gBridge.passBenchPool = VK_NULL_HANDLE;
-						Log::Warn("D3D12->Vulkan WMMA bridge: per-pass timing requested but the query pool could not be created");
-					}
-				}
+			// Always-on sampled per-layer pool (1-in-300 batches unless layerBenchOn requests every batch)
+			VkQueryPoolCreateInfo lci{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+			lci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+			lci.queryCount = kRingSize * kLayerBenchQueriesPerSlot;
+			if (gBridge.vkCreateQueryPool(gBridge.device, &lci, nullptr, &gBridge.layerBenchPool) == VK_SUCCESS)
+			{
+				gBridge.layerBenchFull = layerBenchOn;
+				gBridge.layerUsBatchCounter = 0;
+				gBridge.layerBenchWindow.Reset();
+				gBridge.layerUsWindow.Reset();
 				if (layerBenchOn)
 				{
-					VkQueryPoolCreateInfo lci{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
-					lci.queryType = VK_QUERY_TYPE_TIMESTAMP;
-					lci.queryCount = kRingSize * kLayerBenchQueriesPerSlot;
-					if (gBridge.vkCreateQueryPool(gBridge.device, &lci, nullptr, &gBridge.layerBenchPool) == VK_SUCCESS)
+					const char* benchSource = VulkanPolicy::IsOnWord(envLayerBenchInit) ? "env" : "ui";
+					Log::Info("D3D12->Vulkan WMMA bridge: per-layer cooperative-matrix timing on ({} queries per batch, source={})",
+						kLayerBenchQueriesPerSlot, benchSource);
+				}
+			}
+			else
+			{
+				gBridge.layerBenchPool = VK_NULL_HANDLE;
+				gBridge.layerBenchFull = false;
+				Log::Info("coopmat_layer_us \"status\":\"disabled\",\"reason\":\"query_pool_failed\"");
+			}
+
+			if (allowGpuBench)
+			{
+				VkQueryPoolCreateInfo qci{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+				qci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+				qci.queryCount = kRingSize * 2u;
+				if (gBridge.vkCreateQueryPool(gBridge.device, &qci, nullptr, &gBridge.gpuBenchPool) == VK_SUCCESS)
+				{
+					gBridge.gpuBenchWindow.Reset();
+					const auto envPassBench = EnvString(L"XEFG_NON_WMMA_PASS_BENCH");
+					if (VulkanPolicy::ResolveNonWmmaPassBench(envPassBench, layerBenchOn))
 					{
-						gBridge.layerBenchWindow.Reset();
-						const char* benchSource = VulkanPolicy::IsOnWord(envLayerBench) ? "env" : "ui";
-						Log::Info("D3D12->Vulkan WMMA bridge: per-layer cooperative-matrix timing on ({} queries per batch, source={})",
-							kLayerBenchQueriesPerSlot, benchSource);
-					}
-					else
-					{
-						gBridge.layerBenchPool = VK_NULL_HANDLE;
-						Log::Warn("D3D12->Vulkan WMMA bridge: per-layer timing requested but the query pool could not be created");
+						VkQueryPoolCreateInfo pci{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+						pci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+						pci.queryCount = kRingSize * kPassBenchQueriesPerSlot;
+						if (gBridge.vkCreateQueryPool(gBridge.device, &pci, nullptr, &gBridge.passBenchPool) == VK_SUCCESS)
+						{
+							gBridge.passBenchWindow.Reset();
+							Log::Info("D3D12->Vulkan WMMA bridge: per-pass non-WMMA timing on ({} queries per batch, source={})",
+								kPassBenchQueriesPerSlot, VulkanPolicy::IsOnWord(envPassBench) ? "env" : "coop_layer_bench");
+						}
+						else
+						{
+							gBridge.passBenchPool = VK_NULL_HANDLE;
+							Log::Warn("D3D12->Vulkan WMMA bridge: per-pass timing requested but the query pool could not be created");
+						}
 					}
 				}
 			}
 		}
+		else
+		{
+			Log::Info("coopmat_layer_us \"status\":\"disabled\",\"reason\":\"no_timestamp_period\"");
+		}
+	}
+	else
+	{
+		Log::Info("coopmat_layer_us \"status\":\"disabled\",\"reason\":\"no_timestamp_bits\"");
 	}
 	if (!gBridge.queue)
 		return fail("no_queue");

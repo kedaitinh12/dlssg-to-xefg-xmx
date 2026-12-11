@@ -3817,4 +3817,212 @@ namespace VulkanPolicy
 			(subrect.baseX != 0u || subrect.baseY != 0u ||
 			 subrect.width != resourceWidth || subrect.height != resourceHeight);
 	}
+
+	// ---- v17r60: Linux/RADV coopmat instrumentation & opt-in tuning ----
+
+	// Opt-in coopmat tuning (WG_SWIZZLE + resolution-based Flow tile_h + startup parity check).
+	// Default OFF; XEFG_COOPMAT_TUNE env var overrides the ini key CoopMatTune.
+	inline bool ResolveCoopMatTune(std::wstring_view envValue, bool uiEnabled) noexcept
+	{
+		if (IsOnWord(envValue))
+			return true;
+		if (IsOffWord(envValue))
+			return false;
+		return uiEnabled;
+	}
+
+	// Specialization constant WG_SWIZZLE (band width in workgroups; 0 = linear no-swizzle, 2..32 = vertical band width).
+	// Default is 8 when tune is OFF (stock behavior), 4 when tune is ON unless overridden via XEFG_COOPMAT_SWIZZLE.
+	inline uint32_t ParseCoopMatSwizzle(std::wstring_view envValue, bool tuneEnabled) noexcept
+	{
+		if (!tuneEnabled)
+			return 8u;
+		while (!envValue.empty() && (envValue.front() == L' ' || envValue.front() == L'\t'))
+			envValue.remove_prefix(1);
+		while (!envValue.empty() && (envValue.back() == L' ' || envValue.back() == L'\t'))
+			envValue.remove_suffix(1);
+		if (!envValue.empty())
+		{
+			if (IsOffWord(envValue))
+				return 0u;
+			uint32_t val = 0u;
+			bool valid = true;
+			for (wchar_t c : envValue)
+			{
+				if (c < L'0' || c > L'9')
+				{
+					valid = false;
+					break;
+				}
+				val = val * 10u + static_cast<uint32_t>(c - L'0');
+				if (val > 32u)
+				{
+					val = 32u;
+					break;
+				}
+			}
+			if (valid)
+				return val == 1u ? 0u : val;
+		}
+		return 4u;
+	}
+
+	// Resolution-based tile_h selection for the 5 Flow kernels when opt-in tuning is enabled.
+	// ~1080p (<= 2048): tile_h=4 for higher CU occupancy; ~1440p (<= 3072): tile_h=8; ~4K+ (> 3072): tile_h=16.
+	constexpr uint32_t SelectFlowTileHForWidth(uint32_t outputWidth, bool tuneEnabled) noexcept
+	{
+		if (!tuneEnabled || outputWidth == 0u)
+			return 8u;
+		if (outputWidth <= 2048u)
+			return 4u;
+		if (outputWidth <= 3072u)
+			return 8u;
+		return 16u;
+	}
+
+	struct CoopMatLayerShape
+	{
+		uint8_t family;      // 0=Pool, 1=Decoder, 2=Flow
+		uint8_t inBlocks;    // 16-ch input blocks (Flow: LAYER_IN steps of 16 ch)
+		uint8_t outBlocks;   // 16-ch output blocks (Flow: gridZ * 2 blocks = gridZ * 32 ch)
+		uint8_t pool2x2;     // 1 if conv runs at 2x output res before 2x2 max-pool
+	};
+
+	// Exact 17-layer table matching xefg_cuda::kLayers and tools/GenerateXeFgCoopMat.py
+	inline constexpr std::array<CoopMatLayerShape, 17> kCoopMatLayerShapes = {{
+		{0,  1,  1, 1}, // 1:  aa016078 / L_aa016078
+		{0,  1,  2, 1}, // 2:  198d6bf8 / L_198d6bf8
+		{0,  2,  4, 1}, // 3:  dcd8becf / L_dcd8becf
+		{0,  4,  8, 1}, // 4:  efbe3788 / L_efbe3788
+		{0,  8,  4, 0}, // 5:  50f0c205 / L_50f0c205
+		{0,  4,  2, 0}, // 6:  a3c3caa1 / L_a3c3caa1
+		{0,  1,  1, 0}, // 7:  9481d452 / L_9481d452
+		{0,  2,  1, 0}, // 8:  06e97933 / L_06e97933
+		{1,  1,  1, 0}, // 9:  3ed03daf / L_3ed03daf
+		{1,  4,  4, 0}, // 10: 748b0baf / L_748b0baf
+		{1,  2,  2, 0}, // 11: cb391582 / L_cb391582
+		{2, 14, 14, 0}, // 12: fc1b8a04 / L_fc1b8a04 (zsplit=7 * 2x16 = 14 blocks = 224 ch)
+		{2, 14, 14, 0}, // 13: 3459485  / L_3459485
+		{2, 14, 14, 0}, // 14: 3452733  / L_3452733
+		{2,  4,  4, 0}, // 15: 55e5d6b9 / L_flow16_acc17 (zsplit=2 * 2x16 = 4 blocks = 64 ch)
+		{2,  4,  4, 0}, // 16: 34517926 / L_flow16_acc17
+		{2,  4,  4, 0}, // 17: 3453044  / L_3453044
+	}};
+
+	// Total int8 multiply-add operations (2 ops per MAC, 3x3 = 9 taps) for one dispatch of a coopmat layer.
+	constexpr uint64_t ComputeCoopMatLayerOps(uint8_t layer1Based, uint32_t outW, uint32_t outH) noexcept
+	{
+		if (layer1Based == 0u || layer1Based > kCoopMatLayerShapes.size() || outW == 0u || outH == 0u)
+			return 0u;
+		const auto& s = kCoopMatLayerShapes[layer1Based - 1u];
+		const uint64_t pixels = static_cast<uint64_t>(outW) * static_cast<uint64_t>(outH) * (s.pool2x2 ? 4ULL : 1ULL);
+		const uint64_t inCh = static_cast<uint64_t>(s.inBlocks) * 16ULL;
+		const uint64_t outCh = static_cast<uint64_t>(s.outBlocks) * 16ULL;
+		return pixels * 9ULL * inCh * outCh * 2ULL;
+	}
+
+	// Achieved throughput in TOPS (1 TOPS = 1e12 ops/s = 1e6 ops/us).
+	constexpr double ComputeCoopMatTops(uint64_t totalOps, double elapsedUs) noexcept
+	{
+		if (totalOps == 0u || !(elapsedUs > 0.0))
+			return 0.0;
+		return static_cast<double>(totalOps) / (elapsedUs * 1e6);
+	}
+
+	// Always-on low-overhead sampled per-layer timing window (1 batch in 300, emitted every 10 s).
+	struct CoopLayerUsWindow
+	{
+		static constexpr uint32_t kLayers = 17u;
+		static constexpr uint32_t kSampleInterval = 300u;
+		static constexpr uint64_t kReportIntervalMs = 10000u;
+
+		struct Entry
+		{
+			uint8_t layer = 0;
+			double usPerBatch = 0.0;
+			double tops = 0.0;
+		};
+
+		struct Report
+		{
+			bool ready = false;
+			uint32_t samples = 0;
+			double totalUs = 0.0;
+			double totalTops = 0.0;
+			uint32_t entryCount = 0;
+			std::array<Entry, kLayers> entries{};
+		};
+
+		std::array<double, kLayers> sumUs{};
+		std::array<uint64_t, kLayers> sumOps{};
+		std::array<uint32_t, kLayers> launches{};
+		uint32_t samples = 0;
+		uint64_t windowStartMs = 0;
+		bool hasStartMs = false;
+
+		static constexpr bool ShouldSample(uint64_t batchIndex) noexcept
+		{
+			return (batchIndex % kSampleInterval) == 0u;
+		}
+
+		void Reset(uint64_t nowMs = 0u) noexcept
+		{
+			sumUs.fill(0.0);
+			sumOps.fill(0u);
+			launches.fill(0u);
+			samples = 0;
+			windowStartMs = nowMs;
+			hasStartMs = (nowMs != 0u);
+		}
+
+		void AddLaunch(uint8_t layer, double elapsedUs, uint32_t outW, uint32_t outH) noexcept
+		{
+			if (layer == 0u || layer > kLayers || !(elapsedUs >= 0.0) || elapsedUs > 1e6)
+				return;
+			const uint32_t idx = layer - 1u;
+			sumUs[idx] += elapsedUs;
+			sumOps[idx] += ComputeCoopMatLayerOps(layer, outW, outH);
+			++launches[idx];
+		}
+
+		Report EndSampledBatch(uint64_t nowMs) noexcept
+		{
+			Report rep{};
+			if (!hasStartMs)
+			{
+				windowStartMs = nowMs;
+				hasStartMs = true;
+			}
+			++samples;
+			if (nowMs < windowStartMs || (nowMs - windowStartMs) < kReportIntervalMs)
+				return rep;
+
+			double totalUs = 0.0;
+			uint64_t totalOps = 0u;
+			for (uint32_t i = 0; i < kLayers; ++i)
+			{
+				totalUs += sumUs[i];
+				totalOps += sumOps[i];
+			}
+
+			rep.ready = true;
+			rep.samples = samples;
+			rep.totalUs = totalUs / static_cast<double>(samples);
+			rep.totalTops = ComputeCoopMatTops(totalOps, totalUs);
+			for (uint32_t i = 0; i < kLayers; ++i)
+			{
+				if (launches[i] == 0u)
+					continue;
+				Entry& e = rep.entries[rep.entryCount++];
+				e.layer = static_cast<uint8_t>(i + 1u);
+				e.usPerBatch = sumUs[i] / static_cast<double>(samples);
+				e.tops = ComputeCoopMatTops(sumOps[i], sumUs[i]);
+			}
+			std::stable_sort(rep.entries.begin(), rep.entries.begin() + rep.entryCount,
+				[](const Entry& a, const Entry& b) noexcept { return a.usPerBatch > b.usPerBatch; });
+
+			Reset(nowMs);
+			return rep;
+		}
+	};
 } // namespace VulkanPolicy

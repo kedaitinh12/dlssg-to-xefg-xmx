@@ -4446,6 +4446,100 @@ int main()
 		CHECK(w.Feed(true, 0u, 100u, 0u) == StuckWatchEvent::None);
 	}
 
+	// v17r60: Linux/RADV coopmat tuning flag, WG_SWIZZLE, Flow tile_h selection, TOPS, and 1-in-300/10s CoopLayerUsWindow
+	{
+		using namespace VulkanPolicy;
+
+		// ResolveCoopMatTune: default OFF, ini enables, env overrides both ways
+		CHECK(!ResolveCoopMatTune(L"", false));
+		CHECK(ResolveCoopMatTune(L"", true));
+		CHECK(ResolveCoopMatTune(L"1", false));
+		CHECK(ResolveCoopMatTune(L"true", false));
+		CHECK(ResolveCoopMatTune(L"on", false));
+		CHECK(!ResolveCoopMatTune(L"0", true));
+		CHECK(!ResolveCoopMatTune(L"off", true));
+		CHECK(!ResolveCoopMatTune(L"false", true));
+		CHECK(ResolveCoopMatTune(L"bogus", true));
+		CHECK(!ResolveCoopMatTune(L"bogus", false));
+
+		// ParseCoopMatSwizzle: OFF -> always 8; ON -> 4 default, env overrides 0..32
+		CHECK(ParseCoopMatSwizzle(L"", false) == 8u);
+		CHECK(ParseCoopMatSwizzle(L"4", false) == 8u);
+		CHECK(ParseCoopMatSwizzle(L"", true) == 4u);
+		CHECK(ParseCoopMatSwizzle(L"0", true) == 0u);
+		CHECK(ParseCoopMatSwizzle(L"1", true) == 0u);
+		CHECK(ParseCoopMatSwizzle(L"off", true) == 0u);
+		CHECK(ParseCoopMatSwizzle(L" 8 ", true) == 8u);
+		CHECK(ParseCoopMatSwizzle(L"16", true) == 16u);
+		CHECK(ParseCoopMatSwizzle(L"64", true) == 32u);
+		CHECK(ParseCoopMatSwizzle(L"abc", true) == 4u);
+
+		// SelectFlowTileHForWidth: tune OFF -> 8; tune ON -> <=2048: 4, <=3072: 8, >3072: 16
+		CHECK(SelectFlowTileHForWidth(1920u, false) == 8u);
+		CHECK(SelectFlowTileHForWidth(3840u, false) == 8u);
+		CHECK(SelectFlowTileHForWidth(0u, true) == 8u);
+		CHECK(SelectFlowTileHForWidth(1280u, true) == 4u);
+		CHECK(SelectFlowTileHForWidth(1920u, true) == 4u);
+		CHECK(SelectFlowTileHForWidth(2048u, true) == 4u);
+		CHECK(SelectFlowTileHForWidth(2049u, true) == 8u);
+		CHECK(SelectFlowTileHForWidth(2560u, true) == 8u);
+		CHECK(SelectFlowTileHForWidth(3072u, true) == 8u);
+		CHECK(SelectFlowTileHForWidth(3073u, true) == 16u);
+		CHECK(SelectFlowTileHForWidth(3840u, true) == 16u);
+		CHECK(SelectFlowTileHForWidth(7680u, true) == 16u);
+
+		// ComputeCoopMatLayerOps & ComputeCoopMatTops
+		CHECK(ComputeCoopMatLayerOps(0u, 100u, 100u) == 0u);
+		CHECK(ComputeCoopMatLayerOps(18u, 100u, 100u) == 0u);
+		CHECK(ComputeCoopMatLayerOps(1u, 0u, 100u) == 0u);
+		// Layer 1 (L_aa016078, pool2x2=1, 1->1 block): 4 * W * H * 9 * 16 * 16 * 2
+		CHECK(ComputeCoopMatLayerOps(1u, 100u, 50u) == 4ULL * 100ULL * 50ULL * 9ULL * 16ULL * 16ULL * 2ULL);
+		// Layer 5 (L_50f0c205, pool2x2=0, 8->4 blocks): W * H * 9 * 128 * 64 * 2
+		CHECK(ComputeCoopMatLayerOps(5u, 64u, 32u) == 64ULL * 32ULL * 9ULL * 128ULL * 64ULL * 2ULL);
+		// Layer 12 (L_fc1b8a04, Flow 14->14 blocks = 224->224 ch): W * H * 9 * 224 * 224 * 2
+		const uint64_t flowOps = ComputeCoopMatLayerOps(12u, 480u, 270u);
+		CHECK(flowOps == 480ULL * 270ULL * 9ULL * 224ULL * 224ULL * 2ULL);
+		// Layer 15 (L_flow16_acc17, Flow 4->4 blocks = 64->64 ch): W * H * 9 * 64 * 64 * 2
+		CHECK(ComputeCoopMatLayerOps(15u, 240u, 135u) == 240ULL * 135ULL * 9ULL * 64ULL * 64ULL * 2ULL);
+		// TOPS: 1e12 ops in 1e6 us (1s) == 1.0 TOPS; 1e11 ops in 1000 us == 100.0 TOPS
+		CHECK(ComputeCoopMatTops(0u, 100.0) == 0.0);
+		CHECK(ComputeCoopMatTops(1000000ULL, 0.0) == 0.0);
+		CHECK(std::abs(ComputeCoopMatTops(1000000000000ULL, 1000000.0) - 1.0) < 1e-9);
+		CHECK(std::abs(ComputeCoopMatTops(100000000000ULL, 1000.0) - 100.0) < 1e-9);
+
+		// CoopLayerUsWindow: 1-in-300 sampling and 10s reporting cadence
+		CHECK(CoopLayerUsWindow::ShouldSample(0u));
+		CHECK(!CoopLayerUsWindow::ShouldSample(1u));
+		CHECK(!CoopLayerUsWindow::ShouldSample(299u));
+		CHECK(CoopLayerUsWindow::ShouldSample(300u));
+		CHECK(!CoopLayerUsWindow::ShouldSample(301u));
+		CHECK(CoopLayerUsWindow::ShouldSample(600u));
+
+		CoopLayerUsWindow usWin{};
+		usWin.AddLaunch(12u, 2000.0, 480u, 270u);
+		usWin.AddLaunch(15u, 500.0, 240u, 135u);
+		auto r1 = usWin.EndSampledBatch(1000u);
+		CHECK(!r1.ready);
+		usWin.AddLaunch(12u, 3000.0, 480u, 270u);
+		usWin.AddLaunch(15u, 500.0, 240u, 135u);
+		auto r2 = usWin.EndSampledBatch(10999u);
+		CHECK(!r2.ready);
+		usWin.AddLaunch(12u, 1000.0, 480u, 270u);
+		usWin.AddLaunch(15u, 500.0, 240u, 135u);
+		auto r3 = usWin.EndSampledBatch(11000u);
+		CHECK(r3.ready);
+		CHECK(r3.samples == 3u);
+		CHECK(r3.entryCount == 2u);
+		CHECK(r3.entries[0].layer == 12u);
+		CHECK(r3.entries[1].layer == 15u);
+		CHECK(std::abs(r3.entries[0].usPerBatch - 2000.0) < 1e-6);
+		CHECK(std::abs(r3.entries[1].usPerBatch - 500.0) < 1e-6);
+		CHECK(std::abs(r3.totalUs - 2500.0) < 1e-6);
+		CHECK(r3.totalTops > 0.0);
+		// Window resets after emitting
+		CHECK(usWin.samples == 0u);
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

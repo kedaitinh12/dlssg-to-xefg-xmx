@@ -766,6 +766,16 @@ typedef struct VkImageCopy
 	VkExtent3D extent;
 } VkImageCopy;
 
+typedef struct VkBufferImageCopy
+{
+	VkDeviceSize bufferOffset;
+	uint32_t bufferRowLength;
+	uint32_t bufferImageHeight;
+	VkImageSubresourceLayers imageSubresource;
+	VkOffset3D imageOffset;
+	VkExtent3D imageExtent;
+} VkBufferImageCopy;
+
 typedef struct VkMemoryBarrier
 {
 	VkStructureType sType;
@@ -1029,6 +1039,8 @@ typedef void(VKAPI_PTR* PFN_vkGetPhysicalDeviceQueueFamilyProperties)(
 
 typedef void(VKAPI_PTR* PFN_vkCmdCopyBuffer)(VkCommandBuffer commandBuffer, VkBuffer srcBuffer,
 	VkBuffer dstBuffer, uint32_t regionCount, const VkBufferCopy* pRegions);
+typedef void(VKAPI_PTR* PFN_vkCmdCopyImageToBuffer)(VkCommandBuffer commandBuffer, VkImage srcImage,
+	VkImageLayout srcImageLayout, VkBuffer dstBuffer, uint32_t regionCount, const VkBufferImageCopy* pRegions);
 typedef void(VKAPI_PTR* PFN_vkCmdFillBuffer)(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
 	VkDeviceSize dstOffset, VkDeviceSize size, uint32_t data);
 typedef struct VkQueryPool_T* VkQueryPool;
