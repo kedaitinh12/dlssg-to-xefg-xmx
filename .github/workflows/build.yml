@@ -50,6 +50,12 @@ jobs:
         id: vulkan
         uses: ./.github/actions/vulkan-headers
 
+      - name: Cache D3D12 WMMA shaders
+        uses: actions/cache@v4
+        with:
+          path: bin/Release/xefg_mfg_programs/wmma
+          key: wmma-${{ hashFiles('src/MfgPort/Wmma/**', 'tools/GenerateXeFgWmma.ps1') }}
+
       - name: Build
         shell: pwsh
         run: |
