@@ -143,7 +143,7 @@ struct HostInitModelDecision
 // v17r59d/v17r59g: Selects the host context model and hardware route strictly from Init's maxInterpolatedFrames
 // (and unlock/path state). When maxInterpolatedFrames == 1 (2x init), libxess_fg.dll picks the 2x DP4a
 // model (18) rather than model 16, so CUDA and WMMA MUST stay off (preserving rs_override "applied":0).
-// For CUDA or WMMA on non-Intel GPUs, force OverrideModel(16) before Init so libxess_fg does not swap to 18.
+// For all mfg16 branches (CUDA, WMMA, DXIL) on non-Intel GPUs, force OverrideModel(16) before Init so libxess_fg does not swap to 18.
 inline constexpr HostInitModelDecision SelectHostInitModel(const HostInitModelInput& in) noexcept
 {
 	const uint32_t cap = in.unlockSucceeded ? (in.unlockedMax > 1u ? in.unlockedMax : 1u) : 1u;
@@ -178,8 +178,7 @@ inline constexpr HostInitModelDecision SelectHostInitModel(const HostInitModelIn
 	const bool useWmma = !useCuda &&
 		ShouldEnableWmmaForHostModel(16, in.wmmaReady, in.effectivePath == HostPathPreference::Wmma);
 	const char* reason = useCuda ? "mfg16_cuda" : (useWmma ? "mfg16_wmma" : "mfg16_dxil");
-	const int32_t overrideModel = (useCuda || useWmma) ? 16 : 0;
-	return { 16, false, useCuda, useWmma, effectiveMax, reason, overrideModel };
+	return { 16, false, useCuda, useWmma, effectiveMax, reason, 16 };
 }
 
 enum class HostExecuteKind : uint8_t

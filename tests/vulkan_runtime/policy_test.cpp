@@ -4269,7 +4269,8 @@ int main()
 			in.effectivePath = HostPathPreference::XmxPort;
 			const auto dDxil = SelectHostInitModel(in);
 			CHECK(dDxil.model == 16);
-			CHECK(dDxil.overrideModel == 0);
+			CHECK(dDxil.overrideModel == 16);
+			CHECK(std::string_view(dDxil.reason) == "mfg16_dxil");
 			CHECK(!dDxil.useCuda);
 			CHECK(!dDxil.useWmma);
 		}
