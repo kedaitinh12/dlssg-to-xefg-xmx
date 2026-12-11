@@ -357,6 +357,28 @@ inline constexpr bool IsWeightRepackExcessive(uint32_t repackCount) noexcept
     return repackCount > kMaxRepacksPerContext;
 }
 
+// Key repacked U-Net weights by (context, model). XeFG allocates parameter descriptor tables
+// from a rotating ring per frame in 1.3.4.95+, so table GPU pointers move while weights stay static.
+struct UNetWeightKey
+{
+    uintptr_t context = 0;
+    int32_t model = 0;
+
+    constexpr bool operator==(const UNetWeightKey& o) const noexcept
+    {
+        return context == o.context && model == o.model;
+    }
+    constexpr bool operator!=(const UNetWeightKey& o) const noexcept
+    {
+        return !(*this == o);
+    }
+};
+
+inline constexpr bool ShouldRepackUNetWeights(bool repacked, UNetWeightKey cachedKey, UNetWeightKey currentKey) noexcept
+{
+    return !repacked || cachedKey != currentKey;
+}
+
 // v17r50: Non-blocking U-Net chain installation & self-test state machine.
 enum class ChainInstallState : uint8_t
 {

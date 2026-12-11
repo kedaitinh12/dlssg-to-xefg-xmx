@@ -259,7 +259,8 @@ struct ContextChain
     uint32_t outH[kUNetSteps]{};
     bool repacked = false;
     bool resAllocated = false;
-    uint32_t repackCount = 0;
+    bool weightTableMovedLogged = false;
+    UNetWeightKey packedKey{};
     uint64_t weightTables[kUNetSteps]{};
     ComPtr<ID3D12Resource> repackedW[kUNetSteps];
     ComPtr<ID3D12Resource> repackedP[kUNetSteps];
@@ -640,7 +641,7 @@ public:
 
     // Called BEFORE HookDispatch decides whether to execute the stock/per-layer Dispatch.
     // Returns true if the caller should SKIP the per-layer Dispatch (chain consumed this step).
-    bool OnPreDispatch(xefgd_handle_t context, ID3D12GraphicsCommandList* list,
+    bool OnPreDispatch(xefgd_handle_t context, int32_t model, ID3D12GraphicsCommandList* list,
                        uint8_t layerIdx, uint32_t constW, uint32_t constH,
                        uint64_t param0TablePtr, uint64_t param1TablePtr,
                        const ComputeRootState& hostRootState, ID3D12PipelineState* stockPso,
@@ -692,7 +693,9 @@ public:
         if (failed_.load(std::memory_order_acquire))
             return false;
 
-        const bool canExecuteChain = ctx.repacked && ctx.resAllocated &&
+        const UNetWeightKey curKey{ reinterpret_cast<uintptr_t>(context), model };
+        const bool keyMatches = !ShouldRepackUNetWeights(ctx.repacked, ctx.packedKey, curKey);
+        const bool canExecuteChain = ctx.repacked && ctx.resAllocated && keyMatches &&
             (!verifyRequested_ || ctx.verify.outcome == UNetVerifyOutcome::Exact);
 
         // Step 0 check: decide whether this 12-dispatch U-Net invocation skips into chain mode or captures/warms up.
@@ -701,8 +704,13 @@ public:
             if (layerIdx != kUNetDefs[0].layerIdx)
                 return false;
 
-            if (canExecuteChain && constW == ctx.baseW && constH == ctx.baseH &&
-                param1TablePtr == ctx.weightTables[0])
+            if (verifyRequested_ && keyMatches && param1TablePtr != ctx.weightTables[0] && !ctx.weightTableMovedLogged)
+            {
+                ctx.weightTableMovedLogged = true;
+                LogMsg("\"state\":\"weight_table_moved\",\"step\":0");
+            }
+
+            if (canExecuteChain && constW == ctx.baseW && constH == ctx.baseH)
             {
                 cap.skipping = true;
                 cap.capturing = false;
@@ -737,7 +745,7 @@ public:
         if (cap.skipping)
         {
             const uint32_t s = cap.step;
-            if (s >= kUNetSteps || layerIdx != kUNetDefs[s].layerIdx || param1TablePtr != ctx.weightTables[s])
+            if (s >= kUNetSteps || layerIdx != kUNetDefs[s].layerIdx)
             {
                 // Unexpected mid-chain divergence: fall back to per-layer cleanly.
                 cap.Reset();
@@ -745,6 +753,11 @@ public:
                 active_.store(false, std::memory_order_release);
                 LogMsg("\"state\":\"fallback\",\"reason\":\"mid_chain_shape_mismatch\",\"step\":" + std::to_string(s));
                 return false;
+            }
+            if (verifyRequested_ && param1TablePtr != ctx.weightTables[s] && !ctx.weightTableMovedLogged)
+            {
+                ctx.weightTableMovedLogged = true;
+                LogMsg("\"state\":\"weight_table_moved\",\"step\":" + std::to_string(s));
             }
 
             if (s + 1u < kUNetSteps)
@@ -800,7 +813,7 @@ public:
     }
 
     // Called AFTER per-layer Dispatch executes on a capturing frame; finalizes weight repack & optional verify at step 11.
-    void OnPostDispatch(xefgd_handle_t context, ID3D12GraphicsCommandList* list,
+    void OnPostDispatch(xefgd_handle_t context, int32_t model, ID3D12GraphicsCommandList* list,
                         const ComputeRootState& hostRootState, ID3D12PipelineState* stockPso,
                         FrameCapture& cap) noexcept
     {
@@ -855,29 +868,11 @@ public:
             }
         }
 
-        // One-time GPU weight & scale/bias repacking per context (or if XeFG recreated weight tables).
-        bool weightsChanged = !ctx.repacked;
-        for (uint32_t i = 0; i < kUNetSteps && !weightsChanged; ++i)
+        // Repack weights only when (context, model) changes.
+        const UNetWeightKey curKey{ reinterpret_cast<uintptr_t>(context), model };
+        if (ShouldRepackUNetWeights(ctx.repacked, ctx.packedKey, curKey))
         {
-            if (ctx.weightTables[i] != cap.param1Table[i])
-                weightsChanged = true;
-        }
-
-        if (weightsChanged)
-        {
-            ++ctx.repackCount;
-            if (IsWeightRepackExcessive(ctx.repackCount))
-            {
-                failed_.store(true, std::memory_order_release);
-                active_.store(false, std::memory_order_release);
-                RetireContextUnlocked(ctx);
-                LogMsg("\"state\":\"fallback\",\"reason\":\"weight_tables_unstable\",\"repacks\":" +
-                       std::to_string(ctx.repackCount));
-                RestoreHostState(list, hostRootState, stockPso);
-                cap.Reset();
-                return;
-            }
-            if (!AllocateAndRepackWeightsUnlocked(list, ctx, cap.param1Table))
+            if (!AllocateAndRepackWeightsUnlocked(list, ctx, cap.param1Table, curKey))
             {
                 failed_.store(true, std::memory_order_release);
                 active_.store(false, std::memory_order_release);
@@ -885,6 +880,18 @@ public:
                 RestoreHostState(list, hostRootState, stockPso);
                 cap.Reset();
                 return;
+            }
+        }
+        else if (verifyRequested_ && !ctx.weightTableMovedLogged)
+        {
+            for (uint32_t i = 0; i < kUNetSteps; ++i)
+            {
+                if (ctx.weightTables[i] != cap.param1Table[i])
+                {
+                    ctx.weightTableMovedLogged = true;
+                    LogMsg("\"state\":\"weight_table_moved\",\"step\":" + std::to_string(i));
+                    break;
+                }
             }
         }
 
@@ -1398,7 +1405,7 @@ private:
     }
 
     bool AllocateAndRepackWeightsUnlocked(ID3D12GraphicsCommandList* list, ContextChain& ctx,
-                                          const uint64_t param1Table[kUNetSteps]) noexcept
+                                          const uint64_t param1Table[kUNetSteps], UNetWeightKey key) noexcept
     {
         for (uint32_t i = 0; i < kUNetSteps; ++i)
         {
@@ -1445,6 +1452,8 @@ private:
             ctx.weightTables[i] = param1Table[i];
         }
 
+        ctx.packedKey = key;
+        ctx.weightTableMovedLogged = false;
         ctx.repacked = true;
         return true;
     }

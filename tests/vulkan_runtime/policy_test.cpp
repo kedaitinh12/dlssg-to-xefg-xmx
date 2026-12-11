@@ -2707,6 +2707,15 @@ int main()
 		CHECK(!IsWeightRepackExcessive(1u));
 		CHECK(!IsWeightRepackExcessive(kMaxRepacksPerContext));
 		CHECK(IsWeightRepackExcessive(kMaxRepacksPerContext + 1u));
+
+		// Weight repack key (context, model): rotating descriptor pointer on same (context, model) never repacks.
+		constexpr UNetWeightKey kCtx1M16{ 0x1000u, 16 };
+		constexpr UNetWeightKey kCtx1M18{ 0x1000u, 18 };
+		constexpr UNetWeightKey kCtx2M16{ 0x2000u, 16 };
+		CHECK(ShouldRepackUNetWeights(false, {}, kCtx1M16));
+		CHECK(!ShouldRepackUNetWeights(true, kCtx1M16, kCtx1M16));
+		CHECK(ShouldRepackUNetWeights(true, kCtx1M16, kCtx1M18));
+		CHECK(ShouldRepackUNetWeights(true, kCtx1M16, kCtx2M16));
 	}
 
 	// v17r49 RealVendor policy: expose AMD VendorId (0x1002) to XeFG ONLY for DP4a model 18

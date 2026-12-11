@@ -229,6 +229,7 @@ struct Recording
 {
     ID3D12GraphicsCommandList* list{};
     xefgd_handle_t context{};
+    int32_t model{};
     xefg_unet_chain::ComputeRootState hostRootState{};
     uint64_t param0TablePtr{};
     uint64_t param1TablePtr{};
@@ -932,7 +933,7 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
             bool chainConsumed = false;
             {
                 ScopedAbPass chainPass(isChainLaunch ? recording : nullptr, list, "unet_chain");
-                chainConsumed = gUNetChain.OnPreDispatch(recording->context, list, recording->layer,
+                chainConsumed = gUNetChain.OnPreDispatch(recording->context, recording->model, list, recording->layer,
                                                          recording->param2ConstW, recording->param2ConstH,
                                                          recording->param0TablePtr, recording->param1TablePtr,
                                                          recording->hostRootState, recording->stock.Get(), recording->unetCap);
@@ -1006,7 +1007,7 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
             gLists.entries[I].original.bind(list, recording->stock.Get());
             if (allowChain && recording->context && recording->unetCap.capturing)
             {
-                gUNetChain.OnPostDispatch(recording->context, list,
+                gUNetChain.OnPostDispatch(recording->context, recording->model, list,
                                           recording->hostRootState, recording->stock.Get(), recording->unetCap);
             }
             recording->dispatched = true;
@@ -1051,7 +1052,7 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
         gDispatchDump.AfterDispatch(list, dumpIdx);
     if (postDispatchAfterStock)
     {
-        gUNetChain.OnPostDispatch(recording->context, list,
+        gUNetChain.OnPostDispatch(recording->context, recording->model, list,
                                   recording->hostRootState, recording->stock.Get(), recording->unetCap);
     }
 }
@@ -2731,6 +2732,7 @@ void BeginDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* list, const xe
     st.hooks = CheckRecordingHooks(list);
     st.recording.list = st.hooks.status == HookStatus::Ready ? list : nullptr;
     st.recording.context = context;
+    st.recording.model = XeFG::ContextModel(context);
     st.recording.flowScaleOnly = false;
     if (!sFlowScaleDisabled && flowTime > 0.0f && flowTime < 1.0f &&
         gFallbackFlowUpReady.load(std::memory_order_acquire) &&
