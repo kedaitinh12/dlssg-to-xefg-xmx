@@ -58,3 +58,11 @@ incorporate transactional patching and unlock site designs adapted from:
 
 - [Coldwood1026/OptiScaler](https://github.com/Coldwood1026/OptiScaler) (`@70676c5`, `XeFGUnlock.h`, `XeFGPacing.h`, GPL-3.0).
 - [Magpie Experimental 0.7.1](https://github.com/SAOG0721/Magpie/releases/tag/v0.7.1-experimental) (`XeSSFGPatchTransaction.h`, `XeSSFGCompatibility.h`, `XeSSFGPacing.h`, GPL-3.0).
+
+## Upstream dlssg-to-xefg
+
+`src/MfgPort/HalfInputs.hlsl`, `src/MfgPort/HalfInputs.h`, `src/MfgPort/XeFGSplatPadded.hlsl`,
+`src/MfgPort/XeFGSplatPadded.h`, the `SPLAT_PADDED` edge-padding variant in `src/MfgPort/splat_motion_aware.hlsl`,
+`src/MfgPort/XeFGFlowUp.hlsl`, `src/MfgPort/XeFGFlowUp.h`, and the OptiScaler HUD timing idle gate
+(`Timing::Wanted`) are ported or adapted from upstream
+[dlssg-to-xefg](https://github.com/Michau/dlssg-to-xefg) (GPL-3.0-or-later).

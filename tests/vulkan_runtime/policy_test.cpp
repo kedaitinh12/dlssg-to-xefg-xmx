@@ -18,6 +18,7 @@
 #include "MfgPort/Wmma/VariantSelectionPolicy.h"
 #include "MfgPort/Wmma/LayerBenchPolicy.h"
 #include "MfgPort/ExecuteGuard.h"
+#include "MfgPort/SplatPaddedPolicy.h"
 #include "pacing/CadenceClock.h"
 #include "host/XeFgHostPolicy.h"
 #include "pacing/PacingPolicy.h"
@@ -4538,6 +4539,56 @@ int main()
 		CHECK(r3.totalTops > 0.0);
 		// Window resets after emitting
 		CHECK(usWin.samples == 0u);
+	}
+
+	// v17r61: SplatPaddedPolicy (splat classification, HalfInputs gating, HudTimingWanted)
+	{
+		using namespace xefg_splat_policy;
+		CHECK(IsKnownSplatByteSize(4000u));
+		CHECK(IsKnownSplatByteSize(4008u));
+		CHECK(IsKnownSplatByteSize(4012u));
+		CHECK(!IsKnownSplatByteSize(3996u));
+		CHECK(ClassifyNativeSplat(4000u, "00000000") == SplatKind::Native4000);
+		CHECK(ClassifyNativeSplat(4008u, kNativeSplatStandardSha256) == SplatKind::MotionAwareStandard);
+		CHECK(ClassifyNativeSplat(4008u, "deadbeef") == SplatKind::None);
+		CHECK(ClassifyNativeSplat(4012u, kNativeSplatInvertedSha256) == SplatKind::MotionAwareInverted);
+		CHECK(ParseSplatPadOverride("0") == SplatPadOverride::ForceOff);
+		CHECK(ParseSplatPadOverride("off") == SplatPadOverride::ForceOff);
+		CHECK(ParseSplatPadOverride("1") == SplatPadOverride::ForceOn);
+		CHECK(ParseSplatPadOverride("on") == SplatPadOverride::ForceOn);
+		CHECK(ParseSplatPadOverride("auto") == SplatPadOverride::Auto);
+		CHECK(ParseSplatPadOverride("") == SplatPadOverride::Auto);
+
+		const auto d1 = ResolveHalfInputsAndPadSplat(1920u, 1080u, 1920u, 1080u, 1920u, 1080u, false, true, SplatPadOverride::Auto);
+		CHECK(!d1.smallInputs && d1.halfUsable && !d1.runHalfInputs && !d1.padSplat && !d1.deniedNoPaddedSplat);
+		CHECK(std::string_view(HalfInputsSummaryTag(d1)) == "0");
+
+		const auto d2 = ResolveHalfInputsAndPadSplat(1920u, 1080u, 960u, 540u, 960u, 540u, false, true, SplatPadOverride::Auto);
+		CHECK(d2.smallInputs && !d2.halfUsable && !d2.runHalfInputs && d2.padSplat && !d2.deniedNoPaddedSplat);
+
+		const auto d3 = ResolveHalfInputsAndPadSplat(1920u, 1080u, 960u, 540u, 960u, 540u, false, true, SplatPadOverride::ForceOff);
+		CHECK(d3.smallInputs && !d3.padSplat);
+
+		const auto d4 = ResolveHalfInputsAndPadSplat(1920u, 1080u, 1920u, 1080u, 1920u, 1080u, true, true, SplatPadOverride::Auto);
+		CHECK(d4.halfUsable && d4.runHalfInputs && d4.padSplat && !d4.deniedNoPaddedSplat);
+		CHECK(std::string_view(HalfInputsSummaryTag(d4)) == "1");
+
+		const auto dNoPad = ResolveHalfInputsAndPadSplat(1920u, 1080u, 1920u, 1080u, 1920u, 1080u, true, false, SplatPadOverride::Auto);
+		CHECK(!dNoPad.runHalfInputs && !dNoPad.padSplat && dNoPad.deniedNoPaddedSplat);
+		CHECK(std::string_view(HalfInputsSummaryTag(dNoPad)) == "no_padded_splat");
+
+		const auto dForceOff = ResolveHalfInputsAndPadSplat(1920u, 1080u, 1920u, 1080u, 1920u, 1080u, true, true, SplatPadOverride::ForceOff);
+		CHECK(!dForceOff.runHalfInputs && !dForceOff.padSplat && dForceOff.deniedNoPaddedSplat);
+		CHECK(std::string_view(HalfInputsSummaryTag(dForceOff)) == "no_padded_splat");
+
+		const auto dForceOn = ResolveHalfInputsAndPadSplat(1920u, 1080u, 1920u, 1080u, 1920u, 1080u, false, true, SplatPadOverride::ForceOn);
+		CHECK(!dForceOn.runHalfInputs && dForceOn.padSplat);
+
+		CHECK(!HudTimingWanted(1000ull, 0ull));
+		CHECK(HudTimingWanted(1000ull, 1000ull));
+		CHECK(HudTimingWanted(2999ull, 1000ull));
+		CHECK(!HudTimingWanted(3000ull, 1000ull));
+		CHECK(!HudTimingWanted(999ull, 1000ull));
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

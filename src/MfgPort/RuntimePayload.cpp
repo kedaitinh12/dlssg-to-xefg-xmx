@@ -138,22 +138,29 @@ namespace xess_payload
 		{
 			const char* name;
 			const char* relFile;
+			const char* paddedName;
+			const char* paddedRelFile;
 			const char* nativeHash;
 			size_t nativeBytes;
 		};
 
-		// Byte-identical motion-aware splat replacements (splat.1 / splat.2 from MFG-Unlocker, MIT).
+		// Byte-identical motion-aware splat replacements (splat.1 / splat.2 from MFG-Unlocker, MIT),
+		// plus optional v17r61 padded companion variants for smallInputs / HalfInputs.
 		// Matched strictly by exact native Intel DXIL size + SHA-256 before swapping.
 		static constexpr Spec kSpecs[] = {
 			{
 				"splat_motion_aware",
 				"splat_motion_aware.dxil",
+				"splat_motion_aware_padded",
+				"splat_motion_aware_padded.dxil",
 				"3f3f91d2ecd4345042f0519f7455776314be9e7730453a3fcb42c57f0acb49b5",
 				4008,
 			},
 			{
 				"splat_motion_aware_inverted",
 				"splat_motion_aware_inverted.dxil",
+				"splat_motion_aware_inverted_padded",
+				"splat_motion_aware_inverted_padded.dxil",
 				"c3649191906bdd300462dbafe6add8f82b09e8e10c41e92784a209d99513224b",
 				4012,
 			},
@@ -185,6 +192,19 @@ namespace xess_payload
 				r.nativeHash = spec.nativeHash;
 				r.nativeBytes = spec.nativeBytes;
 				r.bytes = std::move(bytes);
+				const auto paddedPath = dir / spec.paddedRelFile;
+				if (std::filesystem::is_regular_file(paddedPath, ec))
+				{
+					auto pbytes = ReadFile(paddedPath);
+					uint32_t pSize = 0;
+					if (pbytes.size() >= 28)
+						memcpy(&pSize, pbytes.data() + 24, sizeof(pSize));
+					if (pbytes.size() >= 32 && memcmp(pbytes.data(), "DXBC", 4) == 0 && pSize == pbytes.size())
+					{
+						r.paddedName = spec.paddedName;
+						r.paddedBytes = std::move(pbytes);
+					}
+				}
 				out.push_back(std::move(r));
 			}
 			catch (...)
@@ -193,5 +213,28 @@ namespace xess_payload
 			}
 		}
 		return out;
+	}
+
+	std::vector<unsigned char> LoadPaddedSplatDxil(const std::filesystem::path& root, bool inverted)
+	{
+		const auto path = root / "replacements" /
+			(inverted ? "splat_motion_aware_inverted_padded.dxil" : "splat_motion_aware_padded.dxil");
+		std::error_code ec;
+		if (!std::filesystem::is_regular_file(path, ec))
+			return {};
+		try
+		{
+			auto bytes = ReadFile(path);
+			uint32_t containerSize = 0;
+			if (bytes.size() >= 28)
+				memcpy(&containerSize, bytes.data() + 24, sizeof(containerSize));
+			if (bytes.size() < 32 || memcmp(bytes.data(), "DXBC", 4) != 0 || containerSize != bytes.size())
+				return {};
+			return bytes;
+		}
+		catch (...)
+		{
+			return {};
+		}
 	}
 } // namespace xess_payload

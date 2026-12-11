@@ -13,6 +13,8 @@
 #include "D3D12VulkanWmma.h"
 #include "vulkan/VulkanPolicy.h"
 #include "MfgPort/ExecuteGuard.h"
+#include "MfgPort/HalfInputs.h"
+#include "MfgPort/SplatPaddedPolicy.h"
 #include "MfgPort/Wmma/wmma_route.h"
 #include "MfgPort/FallbackFlowScalePolicy.h"
 #include "Plugin.h"
@@ -1490,6 +1492,7 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 				ExecuteGuard::SetLog(CudaRouteLog);
 				xefg_cuda::SetLog(CudaRouteLog);
 				xefg_wmma::SetLog(CudaRouteLog);
+	xefg_wmma::InitPaddedSplatPrograms(MfgKernels::ProgramsDirectory());
 			});
 
 			Plugin::cudaSupport = Plugin::CudaSupport::Unsupported;
@@ -2020,6 +2023,218 @@ bool FrameGenerator::PollVramGuard(uint32_t requestedCount) noexcept
 	}
 
 	return vramGuard.active;
+}
+
+
+// ---- Half-res depth & motion vector capture (v17r61, ported from upstream dlssg-to-xefg GPL-3.0) ----
+static DXGI_FORMAT HalfDepthViewFormat(DXGI_FORMAT format) noexcept
+{
+	switch (format)
+	{
+	case DXGI_FORMAT_R32_TYPELESS:
+	case DXGI_FORMAT_D32_FLOAT:
+	case DXGI_FORMAT_R32_FLOAT:
+		return DXGI_FORMAT_R32_FLOAT;
+	case DXGI_FORMAT_R16_TYPELESS:
+	case DXGI_FORMAT_D16_UNORM:
+	case DXGI_FORMAT_R16_UNORM:
+		return DXGI_FORMAT_R16_UNORM;
+	case DXGI_FORMAT_R24G8_TYPELESS:
+	case DXGI_FORMAT_D24_UNORM_S8_UINT:
+		return DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+	case DXGI_FORMAT_R32G8X24_TYPELESS:
+	case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
+		return DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
+	default:
+		return DXGI_FORMAT_UNKNOWN;
+	}
+}
+
+static DXGI_FORMAT HalfVectorViewFormat(DXGI_FORMAT format) noexcept
+{
+	switch (TypedFormat(format))
+	{
+	case DXGI_FORMAT_R16G16_FLOAT:
+	case DXGI_FORMAT_R32G32_FLOAT:
+	case DXGI_FORMAT_R16G16B16A16_FLOAT:
+	case DXGI_FORMAT_R32G32B32A32_FLOAT:
+		return TypedFormat(format);
+	default:
+		return DXGI_FORMAT_UNKNOWN;
+	}
+}
+
+static void HalfBarrier(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* resource,
+	D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) noexcept
+{
+	if (!resource || before == after)
+		return;
+	D3D12_RESOURCE_BARRIER b{};
+	b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+	b.Transition.pResource = resource;
+	b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+	b.Transition.StateBefore = before;
+	b.Transition.StateAfter = after;
+	cmdList->ResourceBarrier(1, &b);
+}
+
+static bool EnsureHalfTexture(ID3D12Device* dev, ComPtr<ID3D12Resource>& target,
+	uint32_t w, uint32_t h, DXGI_FORMAT fmt, const wchar_t* name) noexcept
+{
+	if (target)
+	{
+		const auto d = target->GetDesc();
+		if (d.Width == w && d.Height == h && d.Format == fmt &&
+			(d.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0)
+		{
+			return true;
+		}
+		DeferredDestroy::Add(std::make_shared<ComPtr<ID3D12Resource>>(std::move(target)));
+	}
+	D3D12_HEAP_PROPERTIES hp{};
+	hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+	D3D12_RESOURCE_DESC rd{};
+	rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+	rd.Width = w;
+	rd.Height = h;
+	rd.DepthOrArraySize = 1;
+	rd.MipLevels = 1;
+	rd.Format = fmt;
+	rd.SampleDesc.Count = 1;
+	rd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+	rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+	if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, XeFGInputState, nullptr, IID_PPV_ARGS(&target))) || !target)
+		return false;
+	target->SetName(name);
+	return true;
+}
+
+static xefg_splat_policy::SplatPadOverride ReadSplatPadEnvOverride() noexcept
+{
+	static const xefg_splat_policy::SplatPadOverride sOverride = []() noexcept {
+		char buf[16]{};
+		DWORD len = GetEnvironmentVariableA("XEFG_SPLAT_PAD", buf, static_cast<DWORD>(sizeof(buf)));
+		if (len == 0 || len >= sizeof(buf))
+			len = GetEnvironmentVariableA("DLSSG_TO_XEFG_PADDED_SPLAT", buf, static_cast<DWORD>(sizeof(buf)));
+		if (len > 0 && len < sizeof(buf))
+			return xefg_splat_policy::ParseSplatPadOverride(std::string_view(buf, len));
+		return xefg_splat_policy::SplatPadOverride::Auto;
+	}();
+	return sOverride;
+}
+
+bool FrameGenerator::HalfUsable(ID3D12Resource* depth, ID3D12Resource* mvecs,
+	const xefgd_resource_t& backBufferSub, const xefgd_resource_t& depthSub, const xefgd_resource_t& mvecSub) const
+{
+	const auto size = backBufferSub.size;
+	if (halfPass.failed || !depth || !mvecs || size.x < 2 || size.y < 2 ||
+		depthSub.size.x != size.x || depthSub.size.y != size.y ||
+		mvecSub.size.x != size.x || mvecSub.size.y != size.y)
+	{
+		return false;
+	}
+	const auto depthDesc = depth->GetDesc();
+	const auto vectorDesc = mvecs->GetDesc();
+	const auto readable = [](const D3D12_RESOURCE_DESC& desc) {
+		return desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.SampleDesc.Count == 1 &&
+			!(desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE);
+	};
+	return readable(depthDesc) && readable(vectorDesc) &&
+		HalfDepthViewFormat(depthDesc.Format) != DXGI_FORMAT_UNKNOWN &&
+		HalfVectorViewFormat(vectorDesc.Format) != DXGI_FORMAT_UNKNOWN;
+}
+
+bool FrameGenerator::CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* depth, ID3D12Resource* mvecs,
+	xefgd_2d_t size, xefgd_2d_t depthBase, xefgd_2d_t mvecBase, bool depthInverted, Frame& frame, xefgd_2d_t& outHalf)
+{
+	const DXGI_FORMAT depthFormat = HalfDepthViewFormat(depth->GetDesc().Format);
+	const DXGI_FORMAT vectorFormat = HalfVectorViewFormat(mvecs->GetDesc().Format);
+	if (depthFormat == DXGI_FORMAT_UNKNOWN || vectorFormat == DXGI_FORMAT_UNKNOWN)
+		return false;
+
+	if (!halfPass.pipeline)
+	{
+		D3D12_COMPUTE_PIPELINE_STATE_DESC pipelineDesc{};
+		pipelineDesc.CS = { HalfInputs, sizeof(HalfInputs) };
+		const D3D12_DESCRIPTOR_HEAP_DESC heapDesc{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, HalfPass::Sets * 4,
+			D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 };
+
+		HRESULT hr = device->CreateRootSignature(0, HalfInputs, sizeof(HalfInputs), IID_PPV_ARGS(&halfPass.rootSignature));
+		pipelineDesc.pRootSignature = halfPass.rootSignature.Get();
+		if (SUCCEEDED(hr))
+			hr = device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&halfPass.heap));
+		if (SUCCEEDED(hr))
+			hr = device->CreateComputePipelineState(&pipelineDesc, IID_PPV_ARGS(&halfPass.pipeline));
+		if (FAILED(hr))
+		{
+			Log::Warn("Half-size depth and motion vectors: pass creation failed ({:X}), copying full-res", static_cast<uint32_t>(hr));
+			halfPass.failed = true;
+			return false;
+		}
+	}
+
+	const xefgd_2d_t half{ (size.x + 1u) / 2u, (size.y + 1u) / 2u };
+	if (!EnsureHalfTexture(device.Get(), frame.depth, half.x, half.y, DXGI_FORMAT_R32_FLOAT, L"HalfDepth") ||
+		!EnsureHalfTexture(device.Get(), frame.mvecs, half.x, half.y, DXGI_FORMAT_R16G16_FLOAT, L"HalfMVecs"))
+	{
+		return false;
+	}
+
+	const uint32_t increment = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+	const uint32_t first = (halfPass.next++ % HalfPass::Sets) * 4u;
+	auto cpu = halfPass.heap->GetCPUDescriptorHandleForHeapStart();
+	auto gpu = halfPass.heap->GetGPUDescriptorHandleForHeapStart();
+	cpu.ptr += static_cast<size_t>(first) * increment;
+	gpu.ptr += static_cast<uint64_t>(first) * increment;
+
+	const auto makeView = [&](ID3D12Resource* resource, DXGI_FORMAT format, bool write) {
+		if (write)
+		{
+			D3D12_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+			uavDesc.Format = format;
+			uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+			device->CreateUnorderedAccessView(resource, nullptr, &uavDesc, cpu);
+		}
+		else
+		{
+			D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+			srvDesc.Format = format;
+			srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+			srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+			srvDesc.Texture2D.MipLevels = 1;
+			device->CreateShaderResourceView(resource, &srvDesc, cpu);
+		}
+		cpu.ptr += increment;
+	};
+
+	makeView(depth, depthFormat, false);
+	makeView(mvecs, vectorFormat, false);
+	makeView(frame.depth.Get(), DXGI_FORMAT_R32_FLOAT, true);
+	makeView(frame.mvecs.Get(), DXGI_FORMAT_R16G16_FLOAT, true);
+
+	const uint32_t constants[7] = {
+		depthBase.x, depthBase.y, mvecBase.x, mvecBase.y,
+		size.x, size.y, depthInverted ? 1u : 0u
+	};
+	ID3D12DescriptorHeap* heaps[] = { halfPass.heap.Get() };
+
+	HalfBarrier(cmdList, depth, InputState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+	HalfBarrier(cmdList, mvecs, InputState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+	HalfBarrier(cmdList, frame.depth.Get(), XeFGInputState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	HalfBarrier(cmdList, frame.mvecs.Get(), XeFGInputState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	cmdList->SetDescriptorHeaps(1, heaps);
+	cmdList->SetComputeRootSignature(halfPass.rootSignature.Get());
+	cmdList->SetPipelineState(halfPass.pipeline.Get());
+	cmdList->SetComputeRoot32BitConstants(0, 7, constants, 0);
+	cmdList->SetComputeRootDescriptorTable(1, gpu);
+	cmdList->Dispatch((half.x + 7u) / 8u, (half.y + 7u) / 8u, 1u);
+	HalfBarrier(cmdList, depth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, InputState);
+	HalfBarrier(cmdList, mvecs, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, InputState);
+	HalfBarrier(cmdList, frame.depth.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, XeFGInputState);
+	HalfBarrier(cmdList, frame.mvecs.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, XeFGInputState);
+
+	outHalf = half;
+	return true;
 }
 
 void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params)
@@ -2573,11 +2788,41 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	auto& frame = context->frames[context->current];
 	auto& previous = context->frames[context->current ^ 1];
 
+	const xefgd_resource_t preBbSub = Subrect(params, kBackbufferSubrect, backbuffer);
+	const xefgd_resource_t preDepthSub = Subrect(params, kDepthSubrect, depth);
+	const xefgd_resource_t preMvSub = Subrect(params, kMVecsSubrect, mvecs);
+	const bool paddedSplatOnRoute = !wantShared && !UseCuda(settings.model) && xefg_wmma::PaddedSplatReady();
+	const auto splatPadOverride = ReadSplatPadEnvOverride();
+	const bool halfInputsReq = Plugin::options.halfInputs.load(std::memory_order_relaxed);
+	const auto halfDecision = xefg_splat_policy::ResolveHalfInputsAndPadSplat(
+		preBbSub.size.x, preBbSub.size.y,
+		preDepthSub.size.x, preDepthSub.size.y,
+		preMvSub.size.x, preMvSub.size.y,
+		halfInputsReq, paddedSplatOnRoute, splatPadOverride);
+	if (halfDecision.deniedNoPaddedSplat)
+	{
+		// Keep the user's choice: the padded splat PSO can become ready a few frames after the first capture
+		// (XeFG creates its pipelines lazily), so this frame just runs full-res inputs. Logged once.
+		static std::atomic<bool> loggedNoPaddedSplat{false};
+		if (!loggedNoPaddedSplat.exchange(true, std::memory_order_relaxed))
+			Log::Info("half_inputs \"no_padded_splat\"");
+	}
+	const bool canCaptureHalf = halfDecision.runHalfInputs && !wantShared && !settings.softwareUnjitterMvecs &&
+		HalfUsable(depth, mvecs, preBbSub, preDepthSub, preMvSub);
+	Plugin::halfInputsUsable.store(halfDecision.halfUsable && paddedSplatOnRoute && !wantShared && !settings.softwareUnjitterMvecs,
+		std::memory_order_relaxed);
+
 	PendingCaptureCopy pendingCopies[4]{};
 	UINT pendingCopyCount = 0;
 	bool captured = PrepareCapture(device.Get(), cmdList, backbuffer, BackbufferState, frame.backbuffer, "Backbuffer", pendingCopies, pendingCopyCount, wantShared);
-	captured &= PrepareCapture(device.Get(), cmdList, depth, InputState, frame.depth, "Depth copy", pendingCopies, pendingCopyCount, wantShared, true, &frame.depthScratch, &frame.spareDepth);
-	captured &= PrepareCapture(device.Get(), cmdList, mvecs, InputState, frame.mvecs, "MVecs copy", pendingCopies, pendingCopyCount, wantShared, false, nullptr, &frame.spareMotion, settings.softwareUnjitterMvecs);
+	frame.halved = false;
+	frame.padSplat = halfDecision.padSplat;
+	xefgd_2d_t halvedSize{};
+	if (!canCaptureHalf)
+	{
+		captured &= PrepareCapture(device.Get(), cmdList, depth, InputState, frame.depth, "Depth copy", pendingCopies, pendingCopyCount, wantShared, true, &frame.depthScratch, &frame.spareDepth);
+		captured &= PrepareCapture(device.Get(), cmdList, mvecs, InputState, frame.mvecs, "MVecs copy", pendingCopies, pendingCopyCount, wantShared, false, nullptr, &frame.spareMotion, settings.softwareUnjitterMvecs);
+	}
 	const bool hudlessCaptured = hudless &&
 		PrepareCapture(device.Get(), cmdList, hudless, InputState, frame.hudless, "HUDLess copy", pendingCopies, pendingCopyCount, wantShared);
 	if (!hudlessCaptured && frame.hudless)
@@ -2586,6 +2831,24 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		DeferredDestroy::Add(std::make_shared<ComPtr<ID3D12Resource>>(std::move(frame.hudless)));
 	}
 	FlushCaptureCopies(cmdList, pendingCopies, pendingCopyCount);
+	if (canCaptureHalf && captured)
+	{
+		if (CaptureHalf(cmdList, depth, mvecs, preBbSub.size, preDepthSub.base, preMvSub.base, depthInverted, frame, halvedSize))
+		{
+			frame.halved = true;
+			frame.padSplat = true;
+		}
+		else
+		{
+			PendingCaptureCopy fallbackCopies[2]{};
+			UINT fallbackCount = 0;
+			captured &= PrepareCapture(device.Get(), cmdList, depth, InputState, frame.depth, "Depth copy", fallbackCopies, fallbackCount, wantShared, true, &frame.depthScratch, &frame.spareDepth);
+			captured &= PrepareCapture(device.Get(), cmdList, mvecs, InputState, frame.mvecs, "MVecs copy", fallbackCopies, fallbackCount, wantShared, false, nullptr, &frame.spareMotion, settings.softwareUnjitterMvecs);
+			FlushCaptureCopies(cmdList, fallbackCopies, fallbackCount);
+			frame.padSplat = halfDecision.smallInputs && paddedSplatOnRoute &&
+				splatPadOverride != xefg_splat_policy::SplatPadOverride::ForceOff;
+		}
+	}
 
 	const bool ignoreGameReset = Plugin::options.ignoreGameReset.load(std::memory_order_relaxed);
 	const bool gameReset = !ignoreGameReset && (params.GetOr<uint32_t>("DLSSG.Reset", 0) != 0);
@@ -2693,6 +2956,13 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	const float mvsy = params.GetOr("DLSSG.MvecScaleY", 1.0f);
 	data.motionVectorScale[0] = (std::isfinite(mvsx) && mvsx != 0.0f) ? mvsx : 1.0f;
 	data.motionVectorScale[1] = (std::isfinite(mvsy) && mvsy != 0.0f) ? mvsy : 1.0f;
+	if (frame.halved && preBbSub.size.x > 0u && preBbSub.size.y > 0u)
+	{
+		data.motionVectorScale[0] *= static_cast<float>(halvedSize.x) / static_cast<float>(preBbSub.size.x);
+		data.motionVectorScale[1] *= static_cast<float>(halvedSize.y) / static_cast<float>(preBbSub.size.y);
+		data.depth = { nullptr, {}, halvedSize };
+		data.motionVectors = { nullptr, {}, halvedSize };
+	}
 
 	bool reset = gameReset;
 
@@ -3376,6 +3646,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		guardCtx.flowTime = tryDot4 ? model16FlowTime : fallbackFlowTime;
 		guardCtx.adoptCuda = (currentExecRoute == ActiveExecRoute::Cuda);
 		guardCtx.tryDot4 = tryDot4;
+		guardCtx.padSplat = context->frames[context->current].padSplat;
 		guardCtx.shareFlows = useShareFlowsForDp4a;
 		guardCtx.shareFlowsMode = ExecuteGuard::SelectShareFlowsMode(/*isVulkan=*/false, /*isDx12Host=*/false);
 		guardCtx.shareGeneration = context->shareFlowsGeneration;
@@ -3830,8 +4101,10 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	const uint32_t requestedCount = std::clamp(params.GetOr<uint32_t>("DLSSG.MultiFrameCount", 1), 1u, MaxFrames);
 	const uint32_t frameIndex = std::clamp(params.GetOr<uint32_t>("DLSSG.MultiFrameIndex", 1), 1u, requestedCount);
 
+	const bool hudTimingWanted = Plugin::HudTimingWanted() ||
+		Plugin::options.frameTimingLog.load(std::memory_order_relaxed);
 	const bool profileThisFrame = (frameIndex == 1) && Plugin::options.gpuProfiler.load(std::memory_order_relaxed) &&
-		hudPassProfiler.EnsureReady(device.Get());
+		hudTimingWanted && hudPassProfiler.EnsureReady(device.Get());
 	if (profileThisFrame)
 	{
 		hudPassProfiler.PollAndAdvance();

@@ -18,6 +18,13 @@
 // program: t0, t1 and u0 tables, then 10 root constants at b0.
 // splat.2: compiled a second time with SPLAT_INVERTED_DEPTH=1 for the program's inverted-depth
 // variant (SHA-256 c3649191..., the one OptiScaler's XeFG uses).
+//
+// SPLAT_PADDED=1 (v17r61): optional edge-padded variant adapted from upstream dlssg-to-xefg
+// (https://github.com/Michau/dlssg-to-xefg, src/shaders/XeFGSplatPadded.hlsl, GPL-3.0; see NOTICE.md).
+// Used ONLY when padSplat is active (half-res or upscaler-smaller MVs): writes 1 cell at full
+// depth priority, and on motion discontinuities (`apart`) pads the 8 surrounding cells at
+// priority 0 (bit 31 set, depthKey 0) so holes around moving edges are filled without overriding
+// foreground depth. Standard SPLAT_PADDED=0 remains byte-identical to Intel's native splat.
 #define SPLAT_ROOT_SIGNATURE \
     "DescriptorTable(SRV(t0)), DescriptorTable(SRV(t1)), DescriptorTable(UAV(u0)), " \
     "RootConstants(num32BitConstants = 10, b0)"
@@ -57,6 +64,34 @@ uint PackHalf(float value)
     return sign | overflow | normal | denormal;
 }
 
+#if SPLAT_PADDED
+int2 ComputeLanding(int2 coord, float2 mvScaled)
+{
+    if (srcSize.x == dstSize.x && srcSize.y == dstSize.y)
+        return int2(floor(mvScaled + 0.5f)) + coord;
+    return int2(round(((float2(coord) + 0.5f) + mvScaled) * float2(dstSize) / float2(srcSize)));
+}
+
+void WriteCell(int x, int y, int ox, int oy, int w, int h, uint vx, uint vy)
+{
+    if (x < 0 || y < 0 || x >= int(dstSize.x) || y >= int(dstSize.y))
+        return;
+    const int lx = x - ox, ly = y - oy;
+    if (lx >= 0 && ly >= 0 && lx < w && ly < h)
+    {
+        const uint slot = uint(ly * w + lx);
+        InterlockedMax(tileX[slot], vx);
+        InterlockedMax(tileY[slot], vy);
+    }
+    else
+    {
+        uint ignored;
+        Target.InterlockedMax(uint(y * int(dstSize.x) + x) * 4u, vx, ignored);
+        Target.InterlockedMax(uint((y + int(dstSize.y)) * int(dstSize.x) + x) * 4u, vy, ignored);
+    }
+}
+#endif
+
 [RootSignature(SPLAT_ROOT_SIGNATURE)]
 [numthreads(8, 16, 1)]
 void main(uint3 group : SV_GroupID, uint3 pixel : SV_DispatchThreadID, uint index : SV_GroupIndex)
@@ -67,6 +102,10 @@ void main(uint3 group : SV_GroupID, uint3 pixel : SV_DispatchThreadID, uint inde
     bool valid = false;
     int tx = 0, ty = 0;
     uint keyX = 0u, keyY = 0u;
+#if SPLAT_PADDED
+    bool apart = false;
+    uint padKeyX = 0u, padKeyY = 0u;
+#endif
     if (pixel.x < srcSize.x && pixel.y < srcSize.y)
     {
         const float2 mv = Motion.Load(int3(int(motionOffset.x + pixel.x), int(motionOffset.y + pixel.y), 0));
@@ -98,6 +137,31 @@ void main(uint3 group : SV_GroupID, uint3 pixel : SV_DispatchThreadID, uint inde
                 tx = int(round(((float(pixel.x) + 0.5f) + dx) * float(dstSize.x) / float(srcSize.x)));
                 ty = int(round(((float(pixel.y) + 0.5f) + dy) * float(dstSize.y) / float(srcSize.y)));
             }
+#if SPLAT_PADDED
+            padKeyX = PackHalf(dx) | 0x80000000u;
+            padKeyY = PackHalf(dy) | 0x80000000u;
+            const int2 landing = int2(tx, ty);
+            [unroll] for (uint n = 0u; n < 4u; ++n)
+            {
+                const int2 step = int2(n == 0u ? -1 : n == 1u ? 1 : 0, n == 2u ? -1 : n == 3u ? 1 : 0);
+                const int2 nb = int2(pixel.xy) + step;
+                if (nb.x < 0 || nb.y < 0 || uint(nb.x) >= srcSize.x || uint(nb.y) >= srcSize.y)
+                    continue;
+                const float2 other = Motion.Load(int3(motionOffset.x + nb.x, motionOffset.y + nb.y, 0));
+                if (!isfinite(other.x) || !isfinite(other.y))
+                {
+                    apart = true;
+                }
+                else
+                {
+                    const float2 otherScaled = float2(
+                        clamp(scale.x * other.x, -maxDx, maxDx),
+                        clamp(scale.y * other.y, -maxDy, maxDy));
+                    if (any(ComputeLanding(nb, otherScaled) != landing + step))
+                        apart = true;
+                }
+            }
+#endif
 #if SPLAT_INVERTED_DEPTH
             z = 1.0f - z;
             keyMotionX = dx;
@@ -114,9 +178,17 @@ void main(uint3 group : SV_GroupID, uint3 pixel : SV_DispatchThreadID, uint inde
         keyY = PackHalf(keyMotionY) | depthKey | 0x80000000u;
 #endif
     }
+#if SPLAT_PADDED
+    // Padded footprint: 1 cell when smooth, 3x3 around landing cell on motion discontinuities.
+    const int x0 = max(apart ? (tx - 1) : tx, 0);
+    const int x1 = min(apart ? (tx + 1) : tx, int(dstSize.x) - 1);
+    const int y0 = max(apart ? (ty - 1) : ty, 0);
+    const int y1 = min(apart ? (ty + 1) : ty, int(dstSize.y) - 1);
+#else
     // The footprint (tx..tx+1, ty..ty+1) clipped to the destination; box over the clipped taps.
     const int x0 = max(tx, 0), x1 = min(tx + 1, int(dstSize.x) - 1);
     const int y0 = max(ty, 0), y1 = min(ty + 1, int(dstSize.y) - 1);
+#endif
     const bool any = valid && x0 <= x1 && y0 <= y1;
     const int waveX0 = WaveActiveMin(any ? x0 : 0x7fffffff), waveY0 = WaveActiveMin(any ? y0 : 0x7fffffff);
     const int waveX1 = WaveActiveMax(any ? x1 : -0x7fffffff), waveY1 = WaveActiveMax(any ? y1 : -0x7fffffff);
@@ -155,6 +227,17 @@ void main(uint3 group : SV_GroupID, uint3 pixel : SV_DispatchThreadID, uint inde
 
     if (any)
     {
+#if SPLAT_PADDED
+        WriteCell(tx, ty, ox, oy, w, h, keyX, keyY);
+        if (apart)
+        {
+            [unroll] for (uint k = 0u; k < 9u; ++k)
+            {
+                if (k != 4u)
+                    WriteCell(tx + int(k % 3u) - 1, ty + int(k / 3u) - 1, ox, oy, w, h, padKeyX, padKeyY);
+            }
+        }
+#else
         [unroll] for (uint k = 0; k < 4; ++k)
         {
             const int x = tx + int(k & 1u), y = ty + int((k >> 1) & 1u);
@@ -173,6 +256,7 @@ void main(uint3 group : SV_GroupID, uint3 pixel : SV_DispatchThreadID, uint inde
                 Target.InterlockedMax(uint((y + int(dstSize.y)) * int(dstSize.x) + x) * 4u, keyY, ignored);
             }
         }
+#endif
     }
     GroupMemoryBarrierWithGroupSync(); // Barrier 3: splats complete
 

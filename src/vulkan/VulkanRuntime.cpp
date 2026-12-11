@@ -2016,7 +2016,7 @@ namespace
 			const DWORD n = GetEnvironmentVariableW(L"XEFG_WMMA_GPU_BENCH", buf, static_cast<DWORD>(std::size(buf)));
 			return (n > 0 && n < std::size(buf)) ? std::wstring(buf, n) : std::wstring();
 		}();
-		const bool uiGpuProf = Plugin::options.gpuProfiler.load(std::memory_order_relaxed);
+		const bool uiGpuProf = Plugin::options.gpuProfiler.load(std::memory_order_relaxed) && Plugin::HudTimingWanted();
 		const bool uiWmmaBench = Plugin::options.wmmaGpuBench.load(std::memory_order_relaxed);
 		const bool coopBenchWanted = d.coopInstalled && VulkanPolicy::ShouldEnableWmmaGpuBench(sCoopBenchEnv, uiWmmaBench, uiGpuProf);
 		const bool profWanted = (uiGpuProf || coopBenchWanted) &&

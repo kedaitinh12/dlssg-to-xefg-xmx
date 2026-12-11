@@ -103,13 +103,16 @@ void OnCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPE
 void OnCreateProviderComputePsoForDump(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID iid, void* stockPso) noexcept;
 void OnCreateFallbackFlowPipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID iid, void* stockPso, CreateComputePsoFn origCreate) noexcept;
 void ResetFallbackFlowShaderSetLog() noexcept;
+void InitPaddedSplatPrograms(const std::filesystem::path& programsRoot) noexcept;
+bool PaddedSplatReady() noexcept;
 void BeginDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& params,
-               float flowTime = 0.0f, uint32_t frameIndex = 0u, uint32_t frameCount = 0u) noexcept;
+               float flowTime = 0.0f, uint32_t frameIndex = 0u, uint32_t frameCount = 0u,
+               bool padSplat = false) noexcept;
 void EndDot4(xefgd_result_t result, bool& usedDot4, const char*& skipReason) noexcept;
 void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* list, float flowTime,
                             uint32_t frameIndex = 0u, uint32_t frameCount = 0u,
                             bool shareFlows = false, uint64_t shareGeneration = 0ull,
-                            bool perBatch = false) noexcept;
+                            bool perBatch = false, bool padSplat = false) noexcept;
 void EndFallbackFlowScale(xefgd_result_t result) noexcept;
 xefgd_result_t ExecuteDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& params,
                            float interpolationTime, bool& usedDot4, const char*& skipReason, float flowTime = 0.0f,

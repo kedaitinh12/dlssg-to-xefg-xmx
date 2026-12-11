@@ -28,7 +28,11 @@ namespace xess_payload
 		std::string name, nativeHash;
 		size_t nativeBytes{};
 		std::vector<unsigned char> bytes;
+		std::string paddedName;
+		std::vector<unsigned char> paddedBytes;
 	};
 
 	std::vector<Replacement> LoadReplacements(const std::filesystem::path& root);
+	// Loads optional padded motion-aware splat DXIL (v17r61) regardless of XEFG_DISABLE_SPLAT_REPLACEMENT.
+	std::vector<unsigned char> LoadPaddedSplatDxil(const std::filesystem::path& root, bool inverted);
 } // namespace xess_payload

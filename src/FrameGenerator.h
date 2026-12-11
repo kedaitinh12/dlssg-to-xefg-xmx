@@ -67,6 +67,8 @@ private:
 		ComPtr<ID3D12Resource> spareMotion; // provkey.1: alternating motion format cache
 		xefgd_frame_t data{};
 		VulkanPolicy::Subrect2D outputInterpolatedSubrect{};
+		bool halved = false;
+		bool padSplat = false;
 		bool valid = false;
 	};
 
@@ -151,6 +153,20 @@ private:
 		Failed,
 	};
 
+	struct HalfPass
+	{
+		static constexpr uint32_t Sets = 8;
+		ComPtr<ID3D12RootSignature> rootSignature;
+		ComPtr<ID3D12PipelineState> pipeline;
+		ComPtr<ID3D12DescriptorHeap> heap;
+		uint32_t next = 0;
+		bool failed = false;
+	};
+
+	bool HalfUsable(ID3D12Resource* depth, ID3D12Resource* mvecs,
+		const xefgd_resource_t& backBufferSub, const xefgd_resource_t& depthSub, const xefgd_resource_t& mvecSub) const;
+	bool CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* depth, ID3D12Resource* mvecs,
+		xefgd_2d_t size, xefgd_2d_t depthBase, xefgd_2d_t mvecBase, bool depthInverted, Frame& frame, xefgd_2d_t& outHalf);
 	bool CreateContext();
 	bool PollVramGuard(uint32_t requestedCount) noexcept;
 	void CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params);
@@ -195,6 +211,7 @@ private:
 	// 3-Tier Adaptive HUD Protection (persists across XeFG context recreations when tier changes)
 	HudTier::StateMachine hudTierState;
 	HudTierPass hudTierPass;
+	HalfPass halfPass;
 	HudTier::Decision hudDecision{};
 	HudTier::ActiveTier loggedHudTier = HudTier::ActiveTier::Interpolated;
 	bool hasLoggedHudTier = false;

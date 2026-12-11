@@ -15,6 +15,9 @@
 #include "../Sha256.h"
 #include "../FallbackFlowScalePolicy.h"
 #include "../XeFGFlowUp.h"
+#include "../XeFGSplatPadded.h"
+#include "../RuntimePayload.h"
+#include "../SplatPaddedPolicy.h"
 #include <wrl/client.h>
 #include <array>
 #include <atomic>
@@ -199,8 +202,15 @@ constexpr GUID kDot4Layer = {0x19c744a2, 0x1d55, 0x4c82, {0x88,0x10,0xec,0x99,0x
 // Fallback (Dp4aModel) flow-scaling private data on stock PSOs.
 constexpr GUID kFallbackFlowKind = {0x6c4a82d1, 0x91e4, 0x4b77, {0xa3,0x58,0x40,0x1f,0x8b,0x2e,0x94,0x0c}};
 constexpr GUID kFallbackFlowUpOverride = {0x7e91b3a5, 0x24c8, 0x4d19, {0x86,0x0b,0x52,0xde,0x17,0x63,0xaf,0x41}};
+constexpr GUID kSplatPaddedOverride = {0x9b4e2f10, 0x7d3a, 0x4c81, {0xa1,0x5e,0x33,0x82,0xc4,0x09,0x6f,0x27}};
 std::atomic<bool> gFallbackFlowUpReady{false};
 std::atomic<bool> gFallbackFlowUpFailed{false};
+std::atomic<bool> gPaddedSplatReady{false};
+std::atomic<bool> gPaddedSplatFailed{false};
+std::mutex gPaddedSplatMutex;
+std::vector<unsigned char> gPaddedSplatStdDxil;
+std::vector<unsigned char> gPaddedSplatInvDxil;
+std::set<std::string> gLoggedPsoSplats;
 std::atomic<bool> gFallbackFlowScaledLogged{false};
 std::mutex gShareFlowsMutex;
 FallbackFlowScale::ShareFlowsCache gShareFlowsCache{};
@@ -263,6 +273,8 @@ struct Recording
     FallbackFlowScale::ShaderKind flowKind{FallbackFlowScale::ShaderKind::None};
     ComPtr<ID3D12PipelineState> flowStock;
     ComPtr<ID3D12PipelineState> flowUpReplacement;
+    bool padSplat{false};
+    ComPtr<ID3D12PipelineState> splatPaddedReplacement;
     std::array<FallbackFlowScale::RootConstantsSlot, FallbackFlowScale::kMaxTrackedRootSlots> rootConstants{};
     uint32_t rootConstantsCount{0};
     bool flowScaled{false};
@@ -301,9 +313,16 @@ struct Recording
         flowKind = FallbackFlowScale::ShaderKind::None;
         flowStock.Reset();
         flowUpReplacement.Reset();
+        splatPaddedReplacement.Reset();
         passName = nullptr;
         if (!pso)
             return;
+
+        if (padSplat)
+        {
+            UINT ovSize = sizeof(ID3D12PipelineState*);
+            (void)pso->GetPrivateData(kSplatPaddedOverride, &ovSize, splatPaddedReplacement.GetAddressOf());
+        }
 
         // v17r57c: resolve pre-interned static pass name for every PSO when passes=1 (zero alloc).
         if (abBeginPass)
@@ -335,6 +354,10 @@ struct Recording
             else if (flowScaleOnly)
                 return;
         }
+        // A flow-scale-only recording (also opened for padSplat alone, flowTime == 0) never resolves layer
+        // overrides: the route chose not to run dot4/WMMA replacements here (e.g. RDNA2 stock default).
+        if (flowScaleOnly)
+            return;
 
         UINT size = sizeof(ID3D12PipelineState*);
         if (FAILED(pso->GetPrivateData(kDot4Override, &size, replacement.GetAddressOf())) || !replacement)
@@ -543,9 +566,14 @@ void STDMETHODCALLTYPE HookBundle(ID3D12GraphicsCommandList* list, ID3D12Graphic
 template<size_t I>
 void STDMETHODCALLTYPE HookBind(ID3D12GraphicsCommandList* list, ID3D12PipelineState* pso)
 {
+    ID3D12PipelineState* bindPso = pso;
     if (gRecording && gRecording->list == list)
+    {
         gRecording->Bind(pso);
-    gLists.entries[I].original.bind(list, pso);
+        if (gRecording->splatPaddedReplacement)
+            bindPso = gRecording->splatPaddedReplacement.Get();
+    }
+    gLists.entries[I].original.bind(list, bindPso);
 }
 
 template<size_t I>
@@ -2347,11 +2375,131 @@ void ResetFallbackFlowShaderSetLog() noexcept
     gFallbackFlowShaderSetLogged.store(false, std::memory_order_release);
 }
 
+void InitPaddedSplatPrograms(const std::filesystem::path& programsRoot) noexcept
+{
+    try
+    {
+        auto stdDxil = xess_payload::LoadPaddedSplatDxil(programsRoot, /*inverted=*/false);
+        auto invDxil = xess_payload::LoadPaddedSplatDxil(programsRoot, /*inverted=*/true);
+        std::lock_guard lock(gPaddedSplatMutex);
+        gPaddedSplatStdDxil = std::move(stdDxil);
+        gPaddedSplatInvDxil = std::move(invDxil);
+    }
+    catch (...)
+    {
+    }
+}
+
+bool PaddedSplatReady() noexcept
+{
+    return gPaddedSplatReady.load(std::memory_order_acquire) &&
+        !gPaddedSplatFailed.load(std::memory_order_acquire);
+}
+
+static void OnCreateSplatPipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc,
+                                       REFIID iid, void* stockPsoObj, CreateComputePsoFn origCreate) noexcept
+{
+    if (!device || !desc || !stockPsoObj || !origCreate || !desc->CS.pShaderBytecode || desc->CS.BytecodeLength == 0)
+        return;
+    const size_t len = desc->CS.BytecodeLength;
+    const bool isNativeSize = xefg_splat_policy::IsKnownSplatByteSize(len);
+    // Avoid hashing large non-splat compute shaders; splat_motion_aware DXIL is ~4-10 KB.
+    if (!isNativeSize && len > 16384u)
+        return;
+    try
+    {
+        sha256_util::Digest digest{};
+        if (!sha256_util::Compute(desc->CS.pShaderBytecode, len, digest))
+            return;
+        const std::string hash = sha256_util::LowerHex(digest);
+        auto kind = xefg_splat_policy::ClassifyNativeSplat(len, hash);
+        bool fromReplacement = false;
+        if (kind == xefg_splat_policy::SplatKind::None)
+        {
+            kind = xefg_splat_policy::ReplacedSplatKindForSha256(hash);
+            fromReplacement = (kind != xefg_splat_policy::SplatKind::None);
+        }
+        if (kind == xefg_splat_policy::SplatKind::None && !isNativeSize)
+            return;
+
+        {
+            const std::string key = std::to_string(len) + ":" + hash;
+            std::lock_guard lock(gPaddedSplatMutex);
+            if (gLoggedPsoSplats.insert(key).second)
+            {
+                Log("splat_shader",
+                    "\"source\":\"create_pso\",\"bytes\":" + std::to_string(len) +
+                    ",\"sha256\":\"" + hash +
+                    "\",\"kind\":\"" + xefg_splat_policy::SplatKindName(kind) +
+                    "\",\"from_replacement\":" + (fromReplacement ? "true" : "false"));
+            }
+        }
+
+        if (kind == xefg_splat_policy::SplatKind::None || gPaddedSplatFailed.load(std::memory_order_acquire))
+            return;
+
+        const void* padBytes = nullptr;
+        size_t padSize = 0;
+        std::vector<unsigned char> dxilCopy;
+        if (kind == xefg_splat_policy::SplatKind::Native4000)
+        {
+            padBytes = XeFGSplatPadded;
+            padSize = sizeof(XeFGSplatPadded);
+        }
+        else
+        {
+            std::lock_guard lock(gPaddedSplatMutex);
+            dxilCopy = (kind == xefg_splat_policy::SplatKind::MotionAwareInverted)
+                ? gPaddedSplatInvDxil : gPaddedSplatStdDxil;
+            if (!dxilCopy.empty())
+            {
+                padBytes = dxilCopy.data();
+                padSize = dxilCopy.size();
+            }
+        }
+        if (!padBytes || padSize == 0)
+            return;
+
+        ComPtr<ID3D12PipelineState> stockPso;
+        if (iid == __uuidof(ID3D12PipelineState))
+            stockPso = static_cast<ID3D12PipelineState*>(stockPsoObj);
+        else
+        {
+            auto* unk = static_cast<IUnknown*>(stockPsoObj);
+            if (FAILED(unk->QueryInterface(IID_PPV_ARGS(&stockPso))) || !stockPso)
+                return;
+        }
+
+        D3D12_COMPUTE_PIPELINE_STATE_DESC ovDesc = *desc;
+        ovDesc.CS.pShaderBytecode = padBytes;
+        ovDesc.CS.BytecodeLength = padSize;
+        ovDesc.CachedPSO = {};
+        ComPtr<ID3D12PipelineState> ovPso;
+        const HRESULT ovHr = origCreate(device, &ovDesc, IID_PPV_ARGS(&ovPso));
+        if (SUCCEEDED(ovHr) && ovPso)
+        {
+            if (SUCCEEDED(stockPso->SetPrivateDataInterface(kSplatPaddedOverride, ovPso.Get())))
+                gPaddedSplatReady.store(true, std::memory_order_release);
+        }
+        else
+        {
+            gPaddedSplatFailed.store(true, std::memory_order_release);
+            Log("splat_padded", "\"state\":\"failed\",\"kind\":\"" +
+                std::string(xefg_splat_policy::SplatKindName(kind)) +
+                "\",\"hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(ovHr)) + "\"");
+        }
+    }
+    catch (...)
+    {
+    }
+}
+
 void OnCreateFallbackFlowPipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc,
                                        REFIID iid, void* stockPsoObj, CreateComputePsoFn origCreate) noexcept
 {
     if (!device || !desc || !stockPsoObj || !origCreate || !desc->CS.pShaderBytecode)
         return;
+    OnCreateSplatPipelineState(device, desc, iid, stockPsoObj, origCreate);
     if (!FallbackFlowScale::MatchesKnownShaderSize(desc->CS.BytecodeLength))
         return;
     const auto kind = FallbackFlowScale::ClassifyShader(desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
@@ -2724,7 +2872,7 @@ struct ActiveFallbackFlowState
 thread_local ActiveFallbackFlowState gActiveFallbackFlow{};
 
 void BeginDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& params,
-               float flowTime, uint32_t frameIndex, uint32_t frameCount) noexcept
+               float flowTime, uint32_t frameIndex, uint32_t frameCount, bool padSplat) noexcept
 {
     static const bool sFlowScaleDisabled = IsEnvOn(L"XEFG_DISABLE_FALLBACK_FLOW_SCALE");
     auto& st = gActiveDot4;
@@ -2734,6 +2882,7 @@ void BeginDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* list, const xe
     st.recording.context = context;
     st.recording.model = XeFG::ContextModel(context);
     st.recording.flowScaleOnly = false;
+    st.recording.padSplat = padSplat && PaddedSplatReady();
     if (!sFlowScaleDisabled && flowTime > 0.0f && flowTime < 1.0f &&
         gFallbackFlowUpReady.load(std::memory_order_acquire) &&
         !gFallbackFlowUpFailed.load(std::memory_order_acquire))
@@ -2803,20 +2952,23 @@ void EndDot4(xefgd_result_t result, bool& usedDot4, const char*& skipReason) noe
 void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* list, float flowTime,
                             uint32_t frameIndex, uint32_t frameCount,
                             bool shareFlows, uint64_t shareGeneration,
-                            bool perBatch) noexcept
+                            bool perBatch, bool padSplat) noexcept
 {
     static const bool sDisabled = IsEnvOn(L"XEFG_DISABLE_FALLBACK_FLOW_SCALE");
     auto& st = gActiveFallbackFlow;
     st.active = false;
-    if (sDisabled || !(flowTime > 0.0f && flowTime < 1.0f) ||
-        !gFallbackFlowUpReady.load(std::memory_order_acquire) ||
-        gFallbackFlowUpFailed.load(std::memory_order_acquire))
+    const bool wantFlowScale = !sDisabled && (flowTime > 0.0f && flowTime < 1.0f) &&
+        gFallbackFlowUpReady.load(std::memory_order_acquire) &&
+        !gFallbackFlowUpFailed.load(std::memory_order_acquire);
+    const bool wantPadSplat = padSplat && PaddedSplatReady();
+    if (!wantFlowScale && !wantPadSplat)
     {
         return;
     }
     st.recording = Recording{};
     st.recording.context = context;
-    st.recording.flowTime = flowTime;
+    st.recording.flowTime = wantFlowScale ? flowTime : 0.0f;
+    st.recording.padSplat = wantPadSplat;
     st.recording.flowScaleOnly = true;
     st.recording.perBatchShare = perBatch;
     st.hooks = CheckRecordingHooks(list);
@@ -2826,7 +2978,7 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
     st.frameCount = frameCount;
     st.shareGeneration = shareGeneration;
 
-    if (st.recording.list)
+    if (st.recording.list && wantFlowScale)
     {
         std::lock_guard lock(gShareFlowsMutex);
         if (perBatch)

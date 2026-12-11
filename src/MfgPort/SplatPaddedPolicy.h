@@ -1,0 +1,174 @@
+#pragma once
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Pure policy helpers for v17r61:
+// - XeFG motion-vector splat shader recognition (4000B Model 18 native, 4008B/4012B Model 16 motion-aware)
+// - Padded splat & HalfInputs activation gating (HalfInputs requires an active padded splat on the route)
+// - OptiScaler tab-driven HUD GPU profiler idle gating (Timing::Wanted)
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <string>
+#include <string_view>
+
+namespace xefg_splat_policy
+{
+	inline constexpr size_t kNativeSplatModel18Bytes = 4000u;
+	inline constexpr size_t kNativeSplatStandardBytes = 4008u;
+	inline constexpr size_t kNativeSplatInvertedBytes = 4012u;
+
+	inline constexpr std::string_view kNativeSplatStandardSha256 =
+		"3f3f91d2ecd4345042f0519f7455776314be9e7730453a3fcb42c57f0acb49b5";
+	inline constexpr std::string_view kNativeSplatInvertedSha256 =
+		"c3649191906bdd300462dbafe6add8f82b09e8e10c41e92784a209d99513224b";
+
+	enum class SplatKind : uint8_t
+	{
+		None = 0,
+		Native4000 = 1,          // Upstream 4000-byte XeFG splat -> XeFGSplatPadded
+		MotionAwareStandard = 2, // 4008-byte native / splat_motion_aware -> splat_motion_aware_padded
+		MotionAwareInverted = 3, // 4012-byte native / splat_motion_aware_inverted -> splat_motion_aware_inverted_padded
+	};
+
+	enum class SplatPadOverride : int8_t
+	{
+		Auto = -1,
+		ForceOff = 0,
+		ForceOn = 1,
+	};
+
+	inline constexpr bool IsKnownSplatByteSize(size_t bytes) noexcept
+	{
+		return bytes == kNativeSplatModel18Bytes ||
+			bytes == kNativeSplatStandardBytes ||
+			bytes == kNativeSplatInvertedBytes;
+	}
+
+	inline constexpr SplatKind ClassifyNativeSplat(size_t bytes, std::string_view sha256) noexcept
+	{
+		if (bytes == kNativeSplatModel18Bytes)
+			return SplatKind::Native4000;
+		if (bytes == kNativeSplatStandardBytes && sha256 == kNativeSplatStandardSha256)
+			return SplatKind::MotionAwareStandard;
+		if (bytes == kNativeSplatInvertedBytes && sha256 == kNativeSplatInvertedSha256)
+			return SplatKind::MotionAwareInverted;
+		return SplatKind::None;
+	}
+
+	inline constexpr const char* SplatKindName(SplatKind kind) noexcept
+	{
+		switch (kind)
+		{
+		case SplatKind::Native4000: return "native_4000";
+		case SplatKind::MotionAwareStandard: return "splat_motion_aware";
+		case SplatKind::MotionAwareInverted: return "splat_motion_aware_inverted";
+		default: return "none";
+		}
+	}
+
+	inline constexpr SplatPadOverride ParseSplatPadOverride(std::string_view value) noexcept
+	{
+		if (value == "0" || value == "off" || value == "OFF" || value == "false" || value == "FALSE")
+			return SplatPadOverride::ForceOff;
+		if (value == "1" || value == "on" || value == "ON" || value == "true" || value == "TRUE")
+			return SplatPadOverride::ForceOn;
+		return SplatPadOverride::Auto;
+	}
+
+	struct HalfInputsDecision
+	{
+		bool smallInputs{ false };         // MVs already smaller than output (e.g. upscaler)
+		bool halfUsable{ false };          // Full-res depth & MVs eligible for HalfInputs pass
+		bool runHalfInputs{ false };       // Execute HalfInputs compute pass this frame
+		bool padSplat{ false };            // Swap splat PSO to padded variant this frame
+		bool deniedNoPaddedSplat{ false }; // User requested HalfInputs but padded splat is unavailable/disabled
+	};
+
+	inline constexpr HalfInputsDecision ResolveHalfInputsAndPadSplat(
+		uint32_t outW, uint32_t outH,
+		uint32_t depthW, uint32_t depthH,
+		uint32_t mvW, uint32_t mvH,
+		bool halfInputsRequested,
+		bool paddedSplatReady,
+		SplatPadOverride padOverride) noexcept
+	{
+		HalfInputsDecision d{};
+		d.smallInputs = (mvW > 0u && mvH > 0u && mvW < outW && mvH < outH);
+		d.halfUsable = (outW >= 2u && outH >= 2u &&
+			depthW == outW && depthH == outH &&
+			mvW == outW && mvH == outH);
+
+		const bool padAllowed = paddedSplatReady && (padOverride != SplatPadOverride::ForceOff);
+		if (!padAllowed)
+		{
+			if (halfInputsRequested && d.halfUsable)
+				d.deniedNoPaddedSplat = true;
+			d.runHalfInputs = false;
+			d.padSplat = false;
+			return d;
+		}
+
+		d.runHalfInputs = d.halfUsable && halfInputsRequested;
+		if (padOverride == SplatPadOverride::ForceOn)
+			d.padSplat = true;
+		else
+			d.padSplat = d.runHalfInputs || d.smallInputs;
+		return d;
+	}
+
+	inline constexpr const char* HalfInputsSummaryTag(const HalfInputsDecision& d) noexcept
+	{
+		if (d.runHalfInputs)
+			return "1";
+		if (d.deniedNoPaddedSplat)
+			return "no_padded_splat";
+		return "0";
+	}
+
+	inline constexpr uint64_t kHudTimingIdleWindowMs = 2000ull;
+
+	// Returns true only while the OptiScaler menu tab was drawn recently (used exclusively for HUD GPU profiler).
+	// Never used to gate coopmat_layer_us, A/B benchmark profiler, or CSV/TSV timing logs.
+	inline constexpr bool HudTimingWanted(uint64_t nowTickMs, uint64_t lastTabDrawnTickMs,
+		uint64_t idleWindowMs = kHudTimingIdleWindowMs) noexcept
+	{
+		return lastTabDrawnTickMs != 0ull &&
+			nowTickMs >= lastTabDrawnTickMs &&
+			(nowTickMs - lastTabDrawnTickMs) < idleWindowMs;
+	}
+
+	// Thread-safe registry mapping ShaderPort-replaced splat DXIL SHA-256 -> original native SplatKind,
+	// so CreateComputePipelineState hooks can identify replaced 4008B/4012B splat PSOs without including ShaderPort.h.
+	inline std::mutex& ReplacedSplatRegistryMutex()
+	{
+		static std::mutex m;
+		return m;
+	}
+
+	inline std::map<std::string, SplatKind, std::less<>>& ReplacedSplatRegistryMap()
+	{
+		static std::map<std::string, SplatKind, std::less<>> reg;
+		return reg;
+	}
+
+	inline void RegisterReplacedSplatSha256(std::string_view sha256, SplatKind kind)
+	{
+		if (sha256.empty() || kind == SplatKind::None)
+			return;
+		std::scoped_lock lock(ReplacedSplatRegistryMutex());
+		ReplacedSplatRegistryMap().insert_or_assign(std::string(sha256), kind);
+	}
+
+	inline SplatKind ReplacedSplatKindForSha256(std::string_view sha256)
+	{
+		if (sha256.empty())
+			return SplatKind::None;
+		std::scoped_lock lock(ReplacedSplatRegistryMutex());
+		const auto& reg = ReplacedSplatRegistryMap();
+		const auto it = reg.find(sha256);
+		return (it != reg.end()) ? it->second : SplatKind::None;
+	}
+} // namespace xefg_splat_policy

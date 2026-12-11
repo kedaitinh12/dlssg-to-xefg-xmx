@@ -67,6 +67,8 @@ namespace Plugin
 		std::atomic_bool ghostClamp = false;
 		// Shares optical flow nets across generated frames 2..N of each 3x+ batch on DP4a model 18 (DX12).
 		std::atomic_bool shareFlows = true;
+		// Opt-in (OFF by default): downsamples full-res depth + MVs to half resolution when padded splat is active.
+		std::atomic_bool halfInputs = false;
 		// Allows Vulkan present pacer spinlock to sleep/yield to reduce CPU usage
 		std::atomic_bool pacingSpinlockSleep = false;
 		// Extended XeFG flag overrides: 0 = Auto (game), 1 = Force Off, 2 = Force On
@@ -212,6 +214,14 @@ namespace Plugin
 		float baseFrameMs = 0.0f;      // smoothed base-frame interval excluding downstream waits (ms)
 		float baseFps = 0.0f;          // smoothed base-frame rate derived from baseFrameMs
 	};
+
+	inline std::atomic_bool halfInputsUsable{ false };
+	inline std::atomic<uint64_t> hudTabDrawnAtMs{ 0 };
+
+	void NoteTabDrawn() noexcept;
+	// True only while the OptiScaler menu tab was drawn recently (Timing::Wanted);
+	// used strictly for HUD GPU profiler, never for coopmat_layer_us or offline telemetry.
+	bool HudTimingWanted() noexcept;
 
 	void Report(const Status& status);
 	void CheckNgxOtaOverrideOnce() noexcept;

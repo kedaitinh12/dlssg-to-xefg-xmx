@@ -37,7 +37,12 @@
 #include "XeFG.h"
 #include "MfgPort/AdapterIdentity.h"
 #include "MfgPort/Cuda/cuda_layers.h"
+#include "MfgPort/HalfInputs.h"
+#include "MfgPort/RuntimePayload.h"
 #include "MfgPort/Sha256.h"
+#include "MfgPort/ShaderPort.h"
+#include "MfgPort/SplatPaddedPolicy.h"
+#include "MfgPort/XeFGSplatPadded.h"
 #include "MfgPort/Wmma/DispatchGraphPolicy.h"
 #include "MfgPort/Wmma/MfgUNetChainRuntime.h"
 #include "vulkan/VulkanPolicy.h"
@@ -164,6 +169,16 @@ struct ProbeState
 	// Persistent tracking maps
 	std::unordered_map<const void*, PsoMeta> psoMap;
 	std::unordered_map<uint64_t, DescriptorBinding> cpuDescMap;
+
+	// v17r61: splat shader detection & padded splat companion PSOs
+	std::vector<unsigned char> paddedSplatStdDxil;
+	std::vector<unsigned char> paddedSplatInvDxil;
+	std::unordered_map<const void*, ComPtr<ID3D12PipelineState>> splatPaddedMap;
+	size_t splatBytes = 0;
+	std::string splatSha8 = "00000000";
+	bool splatLogged = false;
+	bool paddedSplatReady = false;
+	bool padSplatActive = false;
 
 	// Active capture state
 	std::atomic<bool> capturing{ false };
@@ -342,6 +357,71 @@ HRESULT STDMETHODCALLTYPE HookCreateComputePso(ID3D12Device* self,
 				}
 			}
 		}
+		// v17r61: detect splat shader (4000B native or 4008B/4012B motion-aware) and build padded companion PSO
+		if (desc->CS.pShaderBytecode && desc->CS.BytecodeLength > 0u)
+		{
+			const size_t sz = desc->CS.BytecodeLength;
+			const bool isNativeSz = xefg_splat_policy::IsKnownSplatByteSize(sz);
+			if (isNativeSz || sz <= 16384u)
+			{
+				sha256_util::Digest dg{};
+				if (sha256_util::Compute(desc->CS.pShaderBytecode, sz, dg))
+				{
+					const std::string hex = sha256_util::LowerHex(dg);
+					auto kind = xefg_splat_policy::ClassifyNativeSplat(sz, hex);
+					if (kind == xefg_splat_policy::SplatKind::None)
+						kind = ShaderPort::ReplacedSplatKindForSha256(hex);
+					if (kind != xefg_splat_policy::SplatKind::None || isNativeSz)
+					{
+						gProbe.splatBytes = (kind == xefg_splat_policy::SplatKind::MotionAwareStandard) ? xefg_splat_policy::kNativeSplatStandardBytes
+						                  : (kind == xefg_splat_policy::SplatKind::MotionAwareInverted) ? xefg_splat_policy::kNativeSplatInvertedBytes
+						                  : sz;
+						const std::string_view reportHex =
+							(kind == xefg_splat_policy::SplatKind::MotionAwareStandard) ? xefg_splat_policy::kNativeSplatStandardSha256 :
+							(kind == xefg_splat_policy::SplatKind::MotionAwareInverted) ? xefg_splat_policy::kNativeSplatInvertedSha256 :
+							std::string_view(hex);
+						gProbe.splatSha8 = std::string(reportHex.substr(0, 8));
+						if (!gProbe.splatLogged)
+						{
+							gProbe.splatLogged = true;
+							std::printf("splat_shader bytes=%zu sha256=%.*s kind=%s\n",
+								gProbe.splatBytes, static_cast<int>(reportHex.size()), reportHex.data(),
+								xefg_splat_policy::SplatKindName(kind));
+						}
+						const void* padPtr = nullptr;
+						size_t padLen = 0;
+						if (kind == xefg_splat_policy::SplatKind::Native4000)
+						{
+							padPtr = XeFGSplatPadded;
+							padLen = sizeof(XeFGSplatPadded);
+						}
+						else if (kind == xefg_splat_policy::SplatKind::MotionAwareStandard && !gProbe.paddedSplatStdDxil.empty())
+						{
+							padPtr = gProbe.paddedSplatStdDxil.data();
+							padLen = gProbe.paddedSplatStdDxil.size();
+						}
+						else if (kind == xefg_splat_policy::SplatKind::MotionAwareInverted && !gProbe.paddedSplatInvDxil.empty())
+						{
+							padPtr = gProbe.paddedSplatInvDxil.data();
+							padLen = gProbe.paddedSplatInvDxil.size();
+						}
+						if (padPtr && padLen > 0)
+						{
+							D3D12_COMPUTE_PIPELINE_STATE_DESC padDesc = *desc;
+							padDesc.CS.pShaderBytecode = padPtr;
+							padDesc.CS.BytecodeLength = padLen;
+							padDesc.CachedPSO = {};
+							ComPtr<ID3D12PipelineState> padPso;
+							if (SUCCEEDED(gProbe.origCreateComputePso(self, &padDesc, IID_PPV_ARGS(&padPso))) && padPso)
+							{
+								gProbe.splatPaddedMap[*ppPipelineState] = padPso;
+								gProbe.paddedSplatReady = true;
+							}
+						}
+					}
+				}
+			}
+		}
 		gProbe.psoMap[*ppPipelineState] = std::move(meta);
 	}
 	return hr;
@@ -465,12 +545,20 @@ void AppendTableResourcesLocked(uint8_t tableParam, uint64_t gpuTablePtr, uint32
 // ---- CommandList hooks ----
 void STDMETHODCALLTYPE HookSetPipelineState(ID3D12GraphicsCommandList* self, ID3D12PipelineState* pso)
 {
-	if (gProbe.capturing.load(std::memory_order_acquire) && self == gProbe.targetCmdList)
+	ID3D12PipelineState* bindPso = pso;
+	if (self == gProbe.targetCmdList || gProbe.padSplatActive)
 	{
 		std::lock_guard lock(gProbe.mutex);
-		gProbe.currentPso = pso;
+		if (gProbe.capturing.load(std::memory_order_acquire) && self == gProbe.targetCmdList)
+			gProbe.currentPso = pso;
+		if (gProbe.padSplatActive && pso)
+		{
+			const auto it = gProbe.splatPaddedMap.find(pso);
+			if (it != gProbe.splatPaddedMap.end() && it->second)
+				bindPso = it->second.Get();
+		}
 	}
-	gProbe.origSetPso(self, pso);
+	gProbe.origSetPso(self, bindPso);
 }
 
 void STDMETHODCALLTYPE HookResourceBarrier(ID3D12GraphicsCommandList* self, UINT numBarriers, const D3D12_RESOURCE_BARRIER* barriers)
@@ -719,8 +807,19 @@ uint16_t FloatToHalf(float f) noexcept
 	return static_cast<uint16_t>(sign | (static_cast<uint32_t>(exp) << 10) | (mant >> 13));
 }
 
+// Foreground sharp-edged rectangle moving horizontally by +24 output pixels between frame 0 and frame 1.
+static bool InMovingRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t outW, uint32_t shiftOutPx) noexcept
+{
+	const float sx = static_cast<float>(w) / static_cast<float>(std::max(1u, outW));
+	const uint32_t rx0 = static_cast<uint32_t>(std::lround((static_cast<double>(outW) / 3.0 + static_cast<double>(shiftOutPx)) * sx));
+	const uint32_t rx1 = rx0 + std::max(4u, w / 4u);
+	const uint32_t ry0 = h / 3u;
+	const uint32_t ry1 = ry0 + std::max(4u, h / 3u);
+	return x >= rx0 && x < rx1 && y >= ry0 && y < ry1;
+}
+
 bool UploadSyntheticTexture(ID3D12Device* dev, ID3D12GraphicsCommandList* list,
-	ID3D12Resource* dst, DXGI_FORMAT fmt, uint32_t w, uint32_t h, uint32_t shiftPx,
+	ID3D12Resource* dst, DXGI_FORMAT fmt, uint32_t w, uint32_t h, uint32_t outW, uint32_t shiftOutPx,
 	std::vector<ComPtr<ID3D12Resource>>& uploadKeepAlive)
 {
 	const auto dstDesc = dst->GetDesc();
@@ -756,29 +855,41 @@ bool UploadSyntheticTexture(ID3D12Device* dev, ID3D12GraphicsCommandList* list,
 		{
 			for (uint32_t x = 0; x < w; ++x)
 			{
-				const uint32_t sx = (x + shiftPx) % w;
-				const uint32_t hash = ((sx * 73856093u) ^ (y * 19349663u)) & 0x1Fu;
-				row[x * 4 + 0] = static_cast<uint8_t>((sx * 220u / std::max(1u, w)) + hash);
-				row[x * 4 + 1] = static_cast<uint8_t>((y * 220u / std::max(1u, h)) + (hash >> 1));
-				row[x * 4 + 2] = static_cast<uint8_t>(((sx + y) * 180u / std::max(1u, w + h)) + 24u);
-				row[x * 4 + 3] = 255u;
+				if (InMovingRect(x, y, w, h, outW, shiftOutPx))
+				{
+					// Sharp high-contrast foreground moving object
+					row[x * 4 + 0] = 240u;
+					row[x * 4 + 1] = 48u;
+					row[x * 4 + 2] = 32u;
+					row[x * 4 + 3] = 255u;
+				}
+				else
+				{
+					const uint32_t hash = ((x * 73856093u) ^ (y * 19349663u)) & 0x1Fu;
+					row[x * 4 + 0] = static_cast<uint8_t>((x * 90u / std::max(1u, w)) + hash);
+					row[x * 4 + 1] = static_cast<uint8_t>((y * 120u / std::max(1u, h)) + (hash >> 1));
+					row[x * 4 + 2] = static_cast<uint8_t>(((x + y) * 100u / std::max(1u, w + h)) + 20u);
+					row[x * 4 + 3] = 255u;
+				}
 			}
 		}
 		else if (fmt == DXGI_FORMAT_R32_FLOAT)
 		{
 			auto* frow = reinterpret_cast<float*>(row);
 			for (uint32_t x = 0; x < w; ++x)
-				frow[x] = 0.25f + 0.5f * (static_cast<float>((x + shiftPx) % w) / static_cast<float>(std::max(1u, w)));
+				frow[x] = InMovingRect(x, y, w, h, outW, shiftOutPx) ? 0.15f : 0.85f;
 		}
 		else if (fmt == DXGI_FORMAT_R16G16_FLOAT)
 		{
 			auto* hrow = reinterpret_cast<uint16_t*>(row);
-			const uint16_t mvx = FloatToHalf(2.0f);
-			const uint16_t mvy = FloatToHalf(0.5f);
+			const float fgMvX = -24.0f * (static_cast<float>(w) / static_cast<float>(std::max(1u, outW)));
+			const uint16_t fgX = FloatToHalf(fgMvX);
+			const uint16_t zeroH = FloatToHalf(0.0f);
 			for (uint32_t x = 0; x < w; ++x)
 			{
-				hrow[x * 2 + 0] = mvx;
-				hrow[x * 2 + 1] = mvy;
+				const bool fg = InMovingRect(x, y, w, h, outW, shiftOutPx);
+				hrow[x * 2 + 0] = fg ? fgX : zeroH;
+				hrow[x * 2 + 1] = zeroH;
 			}
 		}
 	}
@@ -800,20 +911,101 @@ bool UploadSyntheticTexture(ID3D12Device* dev, ID3D12GraphicsCommandList* list,
 	return true;
 }
 
-void FillSyntheticFrame(xefgd_frame_t& f, uint32_t w, uint32_t h,
+bool DumpOutputTexturePpm(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12CommandAllocator* alloc,
+	ID3D12GraphicsCommandList* list, ID3D12Fence* fence, HANDLE fenceEvent, uint64_t& fenceVal,
+	ID3D12Resource* tex, uint32_t w, uint32_t h, const std::filesystem::path& outPath)
+{
+	const auto desc = tex->GetDesc();
+	D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
+	UINT numRows = 0;
+	UINT64 rowSize = 0, totalBytes = 0;
+	dev->GetCopyableFootprints(&desc, 0, 1, 0, &fp, &numRows, &rowSize, &totalBytes);
+
+	D3D12_HEAP_PROPERTIES hp{};
+	hp.Type = D3D12_HEAP_TYPE_READBACK;
+	D3D12_RESOURCE_DESC bd{};
+	bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+	bd.Width = totalBytes;
+	bd.Height = 1;
+	bd.DepthOrArraySize = 1;
+	bd.MipLevels = 1;
+	bd.SampleDesc.Count = 1;
+	bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+
+	ComPtr<ID3D12Resource> rb;
+	if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&rb))))
+		return false;
+
+	alloc->Reset();
+	list->Reset(alloc, nullptr);
+	Barrier(list, tex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+	D3D12_TEXTURE_COPY_LOCATION srcLoc{};
+	srcLoc.pResource = tex;
+	srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+	srcLoc.SubresourceIndex = 0;
+	D3D12_TEXTURE_COPY_LOCATION dstLoc{};
+	dstLoc.pResource = rb.Get();
+	dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+	dstLoc.PlacedFootprint = fp;
+	list->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, nullptr);
+	Barrier(list, tex, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	list->Close();
+	ID3D12CommandList* lists[] = { list };
+	queue->ExecuteCommandLists(1, lists);
+	++fenceVal;
+	if (FAILED(queue->Signal(fence, fenceVal)))
+		return false;
+	if (fence->GetCompletedValue() < fenceVal)
+	{
+		if (FAILED(fence->SetEventOnCompletion(fenceVal, fenceEvent)) || WaitForSingleObject(fenceEvent, 30000) != WAIT_OBJECT_0)
+			return false;
+	}
+
+	const uint8_t* mapped = nullptr;
+	if (FAILED(rb->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&mapped)))) || !mapped)
+		return false;
+
+	std::error_code ec;
+	std::filesystem::create_directories(outPath.parent_path(), ec);
+	std::ofstream f(outPath, std::ios::binary | std::ios::trunc);
+	if (!f.is_open())
+	{
+		rb->Unmap(0, nullptr);
+		return false;
+	}
+	const std::string hdr = "P6\n" + std::to_string(w) + " " + std::to_string(h) + "\n255\n";
+	f.write(hdr.data(), static_cast<std::streamsize>(hdr.size()));
+	std::vector<uint8_t> rgbRow(static_cast<size_t>(w) * 3u);
+	for (uint32_t y = 0; y < h; ++y)
+	{
+		const uint8_t* row = mapped + fp.Offset + uint64_t(y) * fp.Footprint.RowPitch;
+		for (uint32_t x = 0; x < w; ++x)
+		{
+			rgbRow[x * 3 + 0] = row[x * 4 + 0];
+			rgbRow[x * 3 + 1] = row[x * 4 + 1];
+			rgbRow[x * 3 + 2] = row[x * 4 + 2];
+		}
+		f.write(reinterpret_cast<const char*>(rgbRow.data()), static_cast<std::streamsize>(rgbRow.size()));
+	}
+	rb->Unmap(0, nullptr);
+	return f.good();
+}
+
+void FillSyntheticFrame(xefgd_frame_t& f, uint32_t w, uint32_t h, uint32_t mvW, uint32_t mvH,
+	float mvScaleX, float mvScaleY,
 	ID3D12Resource* bb, ID3D12Resource* hudless, ID3D12Resource* depth, ID3D12Resource* mv,
 	bool resetHistory)
 {
 	std::memset(&f, 0, sizeof(f));
-	auto setRes = [&](xefgd_resource_t& r, ID3D12Resource* p) {
+	auto setRes = [&](xefgd_resource_t& r, ID3D12Resource* p, uint32_t rw, uint32_t rh) {
 		r.pResource = p;
 		r.base = { 0, 0 };
-		r.size = { w, h };
+		r.size = { rw, rh };
 	};
-	setRes(f.backBuffer, bb);
-	setRes(f.hudlessColor, hudless);
-	setRes(f.depth, depth);
-	setRes(f.motionVectors, mv);
+	setRes(f.backBuffer, bb, w, h);
+	setRes(f.hudlessColor, hudless, w, h);
+	setRes(f.depth, depth, mvW, mvH);
+	setRes(f.motionVectors, mv, mvW, mvH);
 
 	// Identity view matrix + standard perspective projection (identical across prev/next -> no scene cut).
 	f.viewMatrix[0] = 1.0f;
@@ -834,8 +1026,8 @@ void FillSyntheticFrame(xefgd_frame_t& f, uint32_t w, uint32_t h,
 	f.outputResolution[1] = static_cast<float>(h);
 	f.jitterOffset[0] = 0.0f;
 	f.jitterOffset[1] = 0.0f;
-	f.motionVectorScale[0] = 1.0f;
-	f.motionVectorScale[1] = 1.0f;
+	f.motionVectorScale[0] = mvScaleX;
+	f.motionVectorScale[1] = mvScaleY;
 	f.resetHistory = resetHistory ? 1u : 0u;
 	f.frameRenderTime = 16.667f;
 }
@@ -898,6 +1090,14 @@ int main(int argc, char** argv)
 	uint32_t measurePairs = 20;
 	int adapterOverride = -1;
 	bool stablePowerState = false;
+	float mvScaleArg = 1.0f;
+	xefg_splat_policy::SplatPadOverride splatPadOverride = xefg_splat_policy::SplatPadOverride::Auto;
+	bool halfInputsReq = false;
+	std::filesystem::path dumpOutputDir;
+	if (char envBuf[16]{}; GetEnvironmentVariableA("XEFG_SPLAT_PAD", envBuf, static_cast<DWORD>(sizeof(envBuf))) > 0)
+		splatPadOverride = xefg_splat_policy::ParseSplatPadOverride(envBuf);
+	if (char envBuf[16]{}; GetEnvironmentVariableA("XEFG_HALF_INPUTS", envBuf, static_cast<DWORD>(sizeof(envBuf))) > 0)
+		halfInputsReq = (envBuf[0] == '1' || _stricmp(envBuf, "on") == 0 || _stricmp(envBuf, "true") == 0);
 
 	for (int i = 1; i < argc; ++i)
 	{
@@ -922,13 +1122,19 @@ int main(int argc, char** argv)
 		else if (a == "--measure") measurePairs = std::max<uint32_t>(1u, static_cast<uint32_t>(std::strtoul(needVal("--measure"), nullptr, 10)));
 		else if (a == "--adapter") adapterOverride = std::atoi(needVal("--adapter"));
 		else if (a == "--stable") stablePowerState = true;
+		else if (a == "--mv-scale") mvScaleArg = std::clamp(std::strtof(needVal("--mv-scale"), nullptr), 0.25f, 1.0f);
+		else if (a == "--splat-pad") splatPadOverride = xefg_splat_policy::ParseSplatPadOverride(needVal("--splat-pad"));
+		else if (a == "--half-inputs") halfInputsReq = true;
+		else if (a == "--dump-output") dumpOutputDir = needVal("--dump-output");
 		else if (a == "--help" || a == "-h")
 		{
 			std::printf(
 				"Usage: xefg_graph_probe.exe [--out <dir>] [--payload <dir>] [--xefg-dll <path>]\n"
 				"                            [--res all|1080p|1440p|4k|WxH] [--width <W> --height <H>]\n"
 				"                            [--frames all|1|2|3|...] [--dump-programs <dir>]\n"
-				"                            [--warmup <N=60>] [--measure <M=20>] [--adapter <idx>]\n");
+				"                            [--warmup <N=60>] [--measure <M=20>] [--adapter <idx>]\n"
+				"                            [--mv-scale <0.25..1.0>] [--splat-pad 0|1] [--half-inputs]\n"
+				"                            [--dump-output <dir>]\n");
 			return 0;
 		}
 		else
@@ -1072,6 +1278,11 @@ int main(int argc, char** argv)
 		std::printf("ERROR: MfgKernels::Install failed (check xefg_mfg_programs next to exe or --payload)\n");
 		return 1;
 	}
+	{
+		const auto progRoot = payloadDir.empty() ? MfgKernels::ProgramsDirectory() : payloadDir;
+		gProbe.paddedSplatStdDxil = xess_payload::LoadPaddedSplatDxil(progRoot, /*inverted=*/false);
+		gProbe.paddedSplatInvDxil = xess_payload::LoadPaddedSplatDxil(progRoot, /*inverted=*/true);
+	}
 	XeFG::OverrideModel(MfgKernels::MfgModel);
 
 	// 4. Create command queue, allocator, command list, fence, and timestamp query resources
@@ -1150,8 +1361,13 @@ int main(int argc, char** argv)
 	// 5. Run each (resolution, maxInterpolatedFrames) configuration
 	for (const auto& res : resolutions)
 	{
+		const uint32_t mvW = std::max(2u, static_cast<uint32_t>(std::lround(static_cast<double>(res.w) * mvScaleArg)));
+		const uint32_t mvH = std::max(2u, static_cast<uint32_t>(std::lround(static_cast<double>(res.h) * mvScaleArg)));
+		const uint32_t halfW = (res.w + 1u) / 2u;
+		const uint32_t halfH = (res.h + 1u) / 2u;
+
 		// Allocate & populate synthetic inputs for this resolution
-		ComPtr<ID3D12Resource> bb[2], hudless[2], depth[2], mv[2];
+		ComPtr<ID3D12Resource> bb[2], hudless[2], depth[2], mv[2], halfDepth[2], halfMv[2];
 		for (int k = 0; k < 2; ++k)
 		{
 			wchar_t nm[64]{};
@@ -1160,10 +1376,14 @@ int main(int argc, char** argv)
 			std::swprintf(nm, std::size(nm), L"probe_hudless_%d", k);
 			hudless[k] = CreateTex2D(device.Get(), res.w, res.h, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, nm);
 			std::swprintf(nm, std::size(nm), L"probe_depth_%d", k);
-			depth[k] = CreateTex2D(device.Get(), res.w, res.h, DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, nm);
+			depth[k] = CreateTex2D(device.Get(), mvW, mvH, DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, nm);
 			std::swprintf(nm, std::size(nm), L"probe_mvecs_%d", k);
-			mv[k] = CreateTex2D(device.Get(), res.w, res.h, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, nm);
-			if (!bb[k] || !hudless[k] || !depth[k] || !mv[k])
+			mv[k] = CreateTex2D(device.Get(), mvW, mvH, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, nm);
+			std::swprintf(nm, std::size(nm), L"probe_half_depth_%d", k);
+			halfDepth[k] = CreateTex2D(device.Get(), halfW, halfH, DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nm);
+			std::swprintf(nm, std::size(nm), L"probe_half_mvecs_%d", k);
+			halfMv[k] = CreateTex2D(device.Get(), halfW, halfH, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nm);
+			if (!bb[k] || !hudless[k] || !depth[k] || !mv[k] || !halfDepth[k] || !halfMv[k])
 			{
 				exitCode = 1;
 				break;
@@ -1177,11 +1397,11 @@ int main(int argc, char** argv)
 		std::vector<ComPtr<ID3D12Resource>> uploads;
 		for (int k = 0; k < 2; ++k)
 		{
-			const uint32_t shift = static_cast<uint32_t>(k * 2);
-			UploadSyntheticTexture(device.Get(), cmdList.Get(), bb[k].Get(), DXGI_FORMAT_R8G8B8A8_UNORM, res.w, res.h, shift, uploads);
-			UploadSyntheticTexture(device.Get(), cmdList.Get(), hudless[k].Get(), DXGI_FORMAT_R8G8B8A8_UNORM, res.w, res.h, shift, uploads);
-			UploadSyntheticTexture(device.Get(), cmdList.Get(), depth[k].Get(), DXGI_FORMAT_R32_FLOAT, res.w, res.h, shift, uploads);
-			UploadSyntheticTexture(device.Get(), cmdList.Get(), mv[k].Get(), DXGI_FORMAT_R16G16_FLOAT, res.w, res.h, shift, uploads);
+			const uint32_t shiftOutPx = static_cast<uint32_t>(k * 24);
+			UploadSyntheticTexture(device.Get(), cmdList.Get(), bb[k].Get(), DXGI_FORMAT_R8G8B8A8_UNORM, res.w, res.h, res.w, shiftOutPx, uploads);
+			UploadSyntheticTexture(device.Get(), cmdList.Get(), hudless[k].Get(), DXGI_FORMAT_R8G8B8A8_UNORM, res.w, res.h, res.w, shiftOutPx, uploads);
+			UploadSyntheticTexture(device.Get(), cmdList.Get(), depth[k].Get(), DXGI_FORMAT_R32_FLOAT, mvW, mvH, res.w, shiftOutPx, uploads);
+			UploadSyntheticTexture(device.Get(), cmdList.Get(), mv[k].Get(), DXGI_FORMAT_R16G16_FLOAT, mvW, mvH, res.w, shiftOutPx, uploads);
 		}
 		cmdList->Close();
 		ID3D12CommandList* uploadLists[] = { cmdList.Get() };
@@ -1221,6 +1441,83 @@ int main(int argc, char** argv)
 				continue;
 			}
 
+			const auto halfDecision = xefg_splat_policy::ResolveHalfInputsAndPadSplat(
+				res.w, res.h, mvW, mvH, mvW, mvH,
+				halfInputsReq, gProbe.paddedSplatReady, splatPadOverride);
+			if (halfDecision.deniedNoPaddedSplat)
+				std::printf("half_inputs \"no_padded_splat\"\n");
+			gProbe.padSplatActive = halfDecision.padSplat;
+
+			bool halfPassReady = false;
+			ComPtr<ID3D12RootSignature> halfRs;
+			ComPtr<ID3D12PipelineState> halfPso;
+			ComPtr<ID3D12DescriptorHeap> halfHeap;
+			if (halfDecision.runHalfInputs)
+			{
+				D3D12_COMPUTE_PIPELINE_STATE_DESC hpd{};
+				hpd.CS = { HalfInputs, sizeof(HalfInputs) };
+				D3D12_DESCRIPTOR_HEAP_DESC hhd{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 8, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 };
+				if (SUCCEEDED(device->CreateRootSignature(0, HalfInputs, sizeof(HalfInputs), IID_PPV_ARGS(&halfRs))) &&
+				    SUCCEEDED(device->CreateDescriptorHeap(&hhd, IID_PPV_ARGS(&halfHeap))))
+				{
+					hpd.pRootSignature = halfRs.Get();
+					if (SUCCEEDED(device->CreateComputePipelineState(&hpd, IID_PPV_ARGS(&halfPso))))
+					{
+						const UINT inc = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+						for (int k = 0; k < 2; ++k)
+						{
+							auto cpu = halfHeap->GetCPUDescriptorHandleForHeapStart();
+							cpu.ptr += static_cast<size_t>(k * 4) * inc;
+							D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+							sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+							sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+							sd.Texture2D.MipLevels = 1;
+							sd.Format = DXGI_FORMAT_R32_FLOAT;
+							device->CreateShaderResourceView(depth[k].Get(), &sd, cpu); cpu.ptr += inc;
+							sd.Format = DXGI_FORMAT_R16G16_FLOAT;
+							device->CreateShaderResourceView(mv[k].Get(), &sd, cpu); cpu.ptr += inc;
+							D3D12_UNORDERED_ACCESS_VIEW_DESC ud{};
+							ud.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+							ud.Format = DXGI_FORMAT_R32_FLOAT;
+							device->CreateUnorderedAccessView(halfDepth[k].Get(), nullptr, &ud, cpu); cpu.ptr += inc;
+							ud.Format = DXGI_FORMAT_R16G16_FLOAT;
+							device->CreateUnorderedAccessView(halfMv[k].Get(), nullptr, &ud, cpu);
+						}
+						// Pre-run HalfInputs for both synthetic frames
+						alloc->Reset();
+						cmdList->Reset(alloc.Get(), nullptr);
+						ID3D12DescriptorHeap* heaps[] = { halfHeap.Get() };
+						cmdList->SetDescriptorHeaps(1, heaps);
+						cmdList->SetComputeRootSignature(halfRs.Get());
+						cmdList->SetPipelineState(halfPso.Get());
+						const UINT incG = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+						const uint32_t consts[7] = { 0u, 0u, 0u, 0u, res.w, res.h, 0u };
+						cmdList->SetComputeRoot32BitConstants(0, 7, consts, 0);
+						for (int k = 0; k < 2; ++k)
+						{
+							Barrier(cmdList.Get(), halfDepth[k].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+							Barrier(cmdList.Get(), halfMv[k].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+							auto gpu = halfHeap->GetGPUDescriptorHandleForHeapStart();
+							gpu.ptr += static_cast<uint64_t>(k * 4) * incG;
+							cmdList->SetComputeRootDescriptorTable(1, gpu);
+							cmdList->Dispatch((halfW + 7u) / 8u, (halfH + 7u) / 8u, 1u);
+							Barrier(cmdList.Get(), halfDepth[k].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+							Barrier(cmdList.Get(), halfMv[k].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+						}
+						cmdList->Close();
+						ID3D12CommandList* hl[] = { cmdList.Get() };
+						queue->ExecuteCommandLists(1, hl);
+						WaitForQueue(queue.Get(), fence.Get(), fenceEvent, fenceVal);
+						halfPassReady = true;
+					}
+				}
+			}
+			const bool useHalfTex = halfDecision.runHalfInputs && halfPassReady;
+			const uint32_t effMvW = useHalfTex ? halfW : mvW;
+			const uint32_t effMvH = useHalfTex ? halfH : mvH;
+			const float effMvScaleX = useHalfTex ? (static_cast<float>(halfW) / static_cast<float>(res.w)) : 1.0f;
+			const float effMvScaleY = useHalfTex ? (static_cast<float>(halfH) / static_cast<float>(res.h)) : 1.0f;
+
 			std::vector<ComPtr<ID3D12Resource>> outputs(maxFrames);
 			std::vector<ID3D12Resource*> outPtrs(maxFrames, nullptr);
 			std::vector<xefgd_2d_t> outBases(maxFrames, xefgd_2d_t{ 0, 0 });
@@ -1239,8 +1536,12 @@ int main(int argc, char** argv)
 				const bool resetHistory = (pairIdx == 0u && firstFrameIdx == 0u);
 
 				xefgd_exec_params_t ep{};
-				FillSyntheticFrame(ep.prev, res.w, res.h, bb[prevIdx].Get(), hudless[prevIdx].Get(), depth[prevIdx].Get(), mv[prevIdx].Get(), false);
-				FillSyntheticFrame(ep.next, res.w, res.h, bb[nextIdx].Get(), hudless[nextIdx].Get(), depth[nextIdx].Get(), mv[nextIdx].Get(), resetHistory);
+				ID3D12Resource* prevD = useHalfTex ? halfDepth[prevIdx].Get() : depth[prevIdx].Get();
+				ID3D12Resource* prevM = useHalfTex ? halfMv[prevIdx].Get() : mv[prevIdx].Get();
+				ID3D12Resource* nextD = useHalfTex ? halfDepth[nextIdx].Get() : depth[nextIdx].Get();
+				ID3D12Resource* nextM = useHalfTex ? halfMv[nextIdx].Get() : mv[nextIdx].Get();
+				FillSyntheticFrame(ep.prev, res.w, res.h, effMvW, effMvH, effMvScaleX, effMvScaleY, bb[prevIdx].Get(), hudless[prevIdx].Get(), prevD, prevM, false);
+				FillSyntheticFrame(ep.next, res.w, res.h, effMvW, effMvH, effMvScaleX, effMvScaleY, bb[nextIdx].Get(), hudless[nextIdx].Get(), nextD, nextM, resetHistory);
 				ep.ppOutputs = outPtrs.data();
 				ep.pOutputBases = outBases.data();
 				ep.numInterpolatedFrames = static_cast<uint8_t>(maxFrames);
@@ -1384,6 +1685,25 @@ int main(int argc, char** argv)
 					const auto totals = ComputeGroupTotals(recs, freqHz);
 					std::printf("  Wrote %-40s | dispatches=%3u p50=%7.1f us p90=%7.1f us (unet=%6.1f, flow=%6.1f, stock=%6.1f)\n",
 						fname, totals.totalCount, totals.totalUs, sumP90Us, totals.unetUs, totals.flowUs, totals.stockUs);
+					if (fi == 0u)
+					{
+						std::printf("splat=%zu:%s padSplat=%d halfInputs=%s total_us=%.1f\n",
+							gProbe.splatBytes, gProbe.splatSha8.c_str(),
+							gProbe.padSplatActive ? 1 : 0,
+							xefg_splat_policy::HalfInputsSummaryTag(halfDecision),
+							totals.totalUs);
+					}
+				}
+				if (ok && !dumpOutputDir.empty() && !outputs.empty() && outputs[0])
+				{
+					char ppmName[128]{};
+					std::snprintf(ppmName, sizeof(ppmName), "out_%ux%u_f%u.ppm", res.w, res.h, maxFrames);
+					const auto ppmPath = dumpOutputDir / ppmName;
+					if (DumpOutputTexturePpm(device.Get(), queue.Get(), alloc.Get(), cmdList.Get(),
+						fence.Get(), fenceEvent, fenceVal, outputs[0].Get(), res.w, res.h, ppmPath))
+					{
+						std::printf("  Dumped output frame: %s\n", Log::PathToUtf8(ppmPath).c_str());
+					}
 				}
 			}
 

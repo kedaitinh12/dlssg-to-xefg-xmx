@@ -11,6 +11,7 @@
 #include "MfgPortLog.h"
 #include "RuntimeLayout.h"
 #include "RuntimePayload.h"
+#include "SplatPaddedPolicy.h"
 
 #include <Windows.h>
 
@@ -47,6 +48,7 @@ class ShaderPort
 	std::mutex reportedMutex;
 	std::set<std::string> reported;
 	std::set<std::string> missed;
+	std::set<std::string> loggedSplatShaders;
 
 	static void read(uintptr_t p, void* out, size_t count)
 	{
@@ -92,13 +94,10 @@ class ShaderPort
 		return out;
 	}
 
-	// Replace a provider-decoded native program ONLY when its exact byte size and SHA-256
-	// match a verified byte-identical replacement (e.g., splat_motion_aware).
+	// Log every decoded splat candidate once (size + SHA-256) before any replacement, then replace
+	// ONLY when its exact byte size and SHA-256 match a verified byte-identical replacement.
 	void native(const std::string& key, void* output)
 	{
-		if (replacements.empty() || nativeReplacementBypassDepth > 0)
-			return;
-
 		const auto o = reinterpret_cast<uintptr_t>(output);
 		const auto start = get<uintptr_t>(o);
 		const auto end = get<uintptr_t>(o + 8);
@@ -106,6 +105,7 @@ class ShaderPort
 			return;
 
 		const size_t decodedSize = static_cast<size_t>(end - start);
+		const bool isSplatCandidate = xefg_splat_policy::IsKnownSplatByteSize(decodedSize);
 		bool sizeMatch = false;
 		for (const auto& r : replacements)
 		{
@@ -115,7 +115,7 @@ class ShaderPort
 				break;
 			}
 		}
-		if (!sizeMatch)
+		if (!isSplatCandidate && !sizeMatch)
 			return;
 
 		std::vector<unsigned char> decoded(decodedSize);
@@ -123,6 +123,21 @@ class ShaderPort
 			read(start, decoded.data(), decoded.size());
 
 		const auto hash = xess_payload::Hash(decoded);
+		if (isSplatCandidate)
+		{
+			const std::string splatId = std::to_string(decodedSize) + ":" + hash;
+			std::scoped_lock lock(reportedMutex);
+			if (loggedSplatShaders.insert(splatId).second)
+			{
+				mfg_port::Event("splat_shader",
+					"\"source\":\"shader_port\",\"key\":\"" + key +
+					"\",\"bytes\":" + std::to_string(decodedSize) +
+					",\"sha256\":\"" + hash + "\"");
+			}
+		}
+		if (replacements.empty() || nativeReplacementBypassDepth > 0)
+			return;
+
 		for (const auto& r : replacements)
 		{
 			if (r.nativeBytes != decoded.size() || r.nativeHash != hash)
@@ -236,6 +251,11 @@ public:
 	}
 	static bool NativeReplacementBypassed() noexcept { return nativeReplacementBypassDepth > 0; }
 
+	static xefg_splat_policy::SplatKind ReplacedSplatKindForSha256(std::string_view sha256)
+	{
+		return xefg_splat_policy::ReplacedSplatKindForSha256(sha256);
+	}
+
 	bool hasProgram(const char* key) const { return programs.contains(key); }
 
 	ShaderPort(HMODULE module, const std::filesystem::path& programsRoot)
@@ -264,6 +284,12 @@ public:
 		resize = reinterpret_cast<Resize>(base + layout.Rva(0x1a09c0));
 		programs = xess_payload::LoadPrograms(programsRoot);
 		replacements = xess_payload::LoadReplacements(programsRoot);
+		for (const auto& r : replacements)
+		{
+			const auto kind = xefg_splat_policy::ClassifyNativeSplat(r.nativeBytes, r.nativeHash);
+			if (kind != xefg_splat_policy::SplatKind::None && !r.bytes.empty())
+				xefg_splat_policy::RegisterReplacedSplatSha256(xess_payload::Hash(r.bytes), kind);
+		}
 
 		// The jump to dispatch has to be reachable from the call site with a rel32
 		const auto callEnd = reinterpret_cast<uintptr_t>(site + 5);

@@ -110,8 +110,10 @@ $kernels = @(
 )
 
 $splatVariants = @(
-    @{ Name = "splat_motion_aware";          Defines = @() },
-    @{ Name = "splat_motion_aware_inverted"; Defines = @("-DSPLAT_INVERTED_DEPTH=1") }
+    @{ Name = "splat_motion_aware";                 Defines = @() },
+    @{ Name = "splat_motion_aware_inverted";        Defines = @("-DSPLAT_INVERTED_DEPTH=1") },
+    @{ Name = "splat_motion_aware_padded";          Defines = @("-DSPLAT_PADDED=1") },
+    @{ Name = "splat_motion_aware_inverted_padded"; Defines = @("-DSPLAT_INVERTED_DEPTH=1", "-DSPLAT_PADDED=1") }
 )
 
 # Compute deterministic inputs SHA-256 (HLSL + includes, script, kernel/splat tables, dxc --version)

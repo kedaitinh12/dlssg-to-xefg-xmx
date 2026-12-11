@@ -150,7 +150,10 @@
     <ClInclude Include="src\host\XeFgHost.h" />
     <ClInclude Include="src\host\XeFgHostPolicy.h" />
     <ClInclude Include="src\host\XeFgPatchTransaction.h" />
+    <ClInclude Include="src\MfgPort\HalfInputs.h" />
+    <ClInclude Include="src\MfgPort\SplatPaddedPolicy.h" />
     <ClInclude Include="src\MfgPort\XeFGFlowUp.h" />
+    <ClInclude Include="src\MfgPort\XeFGSplatPadded.h" />
     <ClInclude Include="src\MfgPort\MfgPortLog.h" />
     <ClInclude Include="src\MfgPort\ModelPort.h" />
     <ClInclude Include="src\MfgPort\RuntimeLayout.generated.h" />

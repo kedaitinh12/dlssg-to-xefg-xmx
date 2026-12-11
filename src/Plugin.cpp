@@ -1,4 +1,5 @@
 #include "Plugin.h"
+#include "MfgPort/SplatPaddedPolicy.h"
 #include "PluginDiagnostics.h"
 #include "MfgKernels.h"
 #include "D3D12VulkanWmma.h"
@@ -1175,6 +1176,17 @@ namespace
 				   "networks once at t=0.5 on generated frame 1 and reuses the scaled flows for\n"
 				   "frames 2..N instead of recomputing them. Boosts 3x/4x FPS; no effect on 2x.");
 
+		bool halfInputs = Plugin::options.halfInputs;
+		if (api->Checkbox("Half-res MVs and depth", &halfInputs))
+		{
+			Plugin::options.halfInputs = halfInputs;
+			api->SetBool(self, "HalfInputs", halfInputs);
+			NotifySettingChanged(NoticeKind::LiveSaved, "Half-res MVs and depth");
+		}
+		HelpMarker("For games running without an upscaler (native AA): downsamples full-res depth\n"
+				   "and motion vectors to half resolution (~10% faster). Requires padded splat on\n"
+				   "the active route; automatically stays off otherwise.");
+
 		if (uiVis.showVulkanPacing)
 		{
 		bool spinSleep = Plugin::options.pacingSpinlockSleep;
@@ -1578,6 +1590,7 @@ namespace
 
 	void DrawTab(void*)
 	{
+		Plugin::NoteTabDrawn();
 		DrawStatus();
 		DrawVulkan();
 		DrawVulkanModels();
@@ -1772,6 +1785,16 @@ void Plugin::CheckNgxOtaOverrideOnce() noexcept
 	catch (...)
 	{
 	}
+}
+
+void Plugin::NoteTabDrawn() noexcept
+{
+	hudTabDrawnAtMs.store(GetTickCount64(), std::memory_order_relaxed);
+}
+
+bool Plugin::HudTimingWanted() noexcept
+{
+	return xefg_splat_policy::HudTimingWanted(GetTickCount64(), hudTabDrawnAtMs.load(std::memory_order_relaxed));
 }
 
 void Plugin::Report(const Status& reported)
@@ -2000,6 +2023,12 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.shareFlows = api->GetBool(self, "ShareFlows", Plugin::options.shareFlows);
 	if (wchar_t sfEnv[8]{}; GetEnvironmentVariableW(L"XEFG_SHARE_FLOWS", sfEnv, 8) > 0)
 		Plugin::options.shareFlows = !(sfEnv[0] == L'0' || _wcsicmp(sfEnv, L"off") == 0 || _wcsicmp(sfEnv, L"false") == 0);
+	Plugin::options.halfInputs = api->GetBool(self, "HalfInputs", Plugin::options.halfInputs);
+	if (wchar_t hiEnv[8]{}; GetEnvironmentVariableW(L"XEFG_HALF_INPUTS", hiEnv, 8) > 0 ||
+	    GetEnvironmentVariableW(L"DLSSG_TO_XEFG_HALF_INPUTS", hiEnv, 8) > 0)
+	{
+		Plugin::options.halfInputs = !(hiEnv[0] == L'0' || _wcsicmp(hiEnv, L"off") == 0 || _wcsicmp(hiEnv, L"false") == 0);
+	}
 	Plugin::options.pacingSpinlockSleep = api->GetBool(self, "PacingSpinlockSleep", Plugin::options.pacingSpinlockSleep);
 	Plugin::options.depthInvertedOverride = std::clamp(api->GetInt(self, "DepthInvertedOverride", 0), 0, 2);
 	Plugin::options.jitteredMvOverride = std::clamp(api->GetInt(self, "JitteredMvOverride", 0), 0, 2);
