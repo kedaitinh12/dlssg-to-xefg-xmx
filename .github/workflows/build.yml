@@ -74,10 +74,18 @@ jobs:
         shell: pwsh
         run: ./tools/GenerateXeFgPrograms.ps1 -Output bin\Release\xefg_mfg_programs -Cache obj\Release\packages
 
+      - name: Cache CUDA tensor-core fatbin
+        id: cuda_fatbin_cache
+        uses: actions/cache@v4
+        with:
+          path: obj/Release/cuda_cache/xefg_cuda_layers.fatbin
+          key: cuda-fatbin-13.5-${{ hashFiles('src/MfgPort/Cuda/**', 'tools/GenerateXeFgCuda.ps1') }}
+
       # Install minimal CUDA Toolkit 13.4 (nvcc + nvvm + cudart + crt + cccl) so CI always builds xefg_cuda_layers.fatbin
       # from the optimized src/MfgPort/Cuda/xefg_cuda_layers.cu (sm_75/86/89/120 + compute_86 PTX).
       - name: Setup CUDA Toolkit (13.5/13.4 minimal nvcc for MSVC 14.52)
         id: cuda_setup
+        if: steps.cuda_fatbin_cache.outputs.cache-hit != 'true'
         continue-on-error: true
         shell: pwsh
         run: |
@@ -147,14 +155,23 @@ jobs:
         id: cuda_rebuild
         shell: pwsh
         run: |
-          $cudaRoot = if ($env:CUDA_PATH) { $env:CUDA_PATH } else { "${{ steps.cuda_setup.outputs.CUDA_PATH }}" }
-          if ($cudaRoot -and (Test-Path (Join-Path $cudaRoot "bin\nvcc.exe")) -and (Test-Path (Join-Path $cudaRoot "nvvm\bin\cicc.exe"))) {
-            Write-Host "CUDA Toolkit found at $cudaRoot, rebuilding xefg_cuda_layers.fatbin from xefg_cuda_layers.cu..."
-            ./tools/GenerateXeFgCuda.ps1 -Output bin\Release\xefg_mfg_programs -CudaRoot $cudaRoot -Source src\MfgPort\Cuda -AllowUnpinnedNvcc
+          $cachedFatbin = "obj\Release\cuda_cache\xefg_cuda_layers.fatbin"
+          if ("${{ steps.cuda_fatbin_cache.outputs.cache-hit }}" -eq "true" -and (Test-Path $cachedFatbin)) {
+            Copy-Item $cachedFatbin "bin\Release\xefg_mfg_programs\xefg_cuda_layers.fatbin" -Force
+            Write-Host "Restored cached xefg_cuda_layers.fatbin (skipping CUDA Toolkit install and nvcc)."
             "rebuilt=true" >> $env:GITHUB_OUTPUT
           } else {
-            Write-Host "::warning::CUDA Toolkit unavailable on runner; build will keep the extracted xefg_cuda_layers.fatbin without newly compiled compute_120 PTX."
-            "rebuilt=false" >> $env:GITHUB_OUTPUT
+            $cudaRoot = if ($env:CUDA_PATH) { $env:CUDA_PATH } else { "${{ steps.cuda_setup.outputs.CUDA_PATH }}" }
+            if ($cudaRoot -and (Test-Path (Join-Path $cudaRoot "bin\nvcc.exe")) -and (Test-Path (Join-Path $cudaRoot "nvvm\bin\cicc.exe"))) {
+              Write-Host "CUDA Toolkit found at $cudaRoot, rebuilding xefg_cuda_layers.fatbin from xefg_cuda_layers.cu..."
+              ./tools/GenerateXeFgCuda.ps1 -Output bin\Release\xefg_mfg_programs -CudaRoot $cudaRoot -Source src\MfgPort\Cuda -AllowUnpinnedNvcc
+              New-Item -ItemType Directory -Path "obj\Release\cuda_cache" -Force | Out-Null
+              Copy-Item "bin\Release\xefg_mfg_programs\xefg_cuda_layers.fatbin" $cachedFatbin -Force
+              "rebuilt=true" >> $env:GITHUB_OUTPUT
+            } else {
+              Write-Host "::warning::CUDA Toolkit unavailable on runner; build will keep the extracted xefg_cuda_layers.fatbin without newly compiled compute_120 PTX."
+              "rebuilt=false" >> $env:GITHUB_OUTPUT
+            }
           }
 
       # The tensor-core route of both APIs, D3D12 (src/MfgPort/Cuda/cuda_route.cpp) and Vulkan (src/vulkan/xvk_tensor.cpp),
@@ -245,6 +262,13 @@ jobs:
       # Compile the upstream GPLv3 Fusion U-Net chain shaders from HLSL source (src\MfgPort\Wmma\unet_chain\)
       # and build the standalone --verify-chain unet harness (xefg_unet_chain_verify.exe). DLL runtime is untouched
       # until byte-for-byte EXACT parity is proven on RX 9070 XT and RX 7800 XT.
+      - name: Cache Fusion U-Net chain shaders
+        id: unet_cache
+        uses: actions/cache@v4
+        with:
+          path: obj/Release/unet_chain_cache
+          key: unet-chain-dxc110-${{ hashFiles('src/MfgPort/Wmma/unet_chain/**', 'src/MfgPort/Wmma/xefg_amd_ext_*', 'src/MfgPort/Wmma/xefg_linalg_*', 'tools/GenerateXeFgUNetChain.ps1') }}
+
       - name: Build Fusion U-Net chain shaders from HLSL source & verification harness
         id: unet_chain
         continue-on-error: true
@@ -259,25 +283,38 @@ jobs:
           $wmma = Join-Path $verifyRoot "xefg_mfg_programs\wmma"
           New-Item -ItemType Directory -Force -Path (Split-Path $wmma -Parent) | Out-Null
           Copy-Item "bin\Release\xefg_mfg_programs\wmma" (Split-Path $wmma -Parent) -Recurse -Force
-          $dxc = $env:DXC110
-          if (-not $dxc) {
-            $dxc = (Get-Command dxc.exe -ErrorAction SilentlyContinue).Source
+          $unetCacheDir = "obj\Release\unet_chain_cache\unet_chain"
+          if ("${{ steps.unet_cache.outputs.cache-hit }}" -eq "true" -and (Test-Path $unetCacheDir)) {
+            Write-Host "Restored cached U-Net chain shaders."
+            Copy-Item $unetCacheDir $wmma -Recurse -Force
+            $backends = @("amd_ext", "amd_ext_rdna3")
+            if (Test-Path (Join-Path $wmma "unet_chain\linalg")) { $backends += "linalg" }
+          } else {
+            $dxc = $env:DXC110
             if (-not $dxc) {
-              $dxc = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter dxc.exe -ErrorAction SilentlyContinue |
-                Where-Object { $_.FullName -match "\\x64\\dxc\.exe$" } | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+              $dxc = (Get-Command dxc.exe -ErrorAction SilentlyContinue).Source
+              if (-not $dxc) {
+                $dxc = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter dxc.exe -ErrorAction SilentlyContinue |
+                  Where-Object { $_.FullName -match "\\x64\\dxc\.exe$" } | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+              }
             }
-          }
-          if (-not $dxc) { throw "dxc.exe not found for U-Net chain HLSL build" }
+            if (-not $dxc) { throw "dxc.exe not found for U-Net chain HLSL build" }
 
-          ./tools/GenerateXeFgUNetChain.ps1 -Output $wmma -DxcPath $dxc -Backend amd_ext_rdna4
-          ./tools/GenerateXeFgUNetChain.ps1 -Output $wmma -DxcPath $dxc -Backend amd_ext_rdna3
-          $backends = @("amd_ext", "amd_ext_rdna3")
-          if ($env:DXC110) {
-            try {
-              ./tools/GenerateXeFgUNetChain.ps1 -Output $wmma -DxcPath $env:DXC110 -HlslIncludeDir $PWD -Backend linalg
-              $backends += "linalg"
-            } catch {
-              Write-Warning "U-Net chain linalg build skipped: $($_.Exception.Message)"
+            ./tools/GenerateXeFgUNetChain.ps1 -Output $wmma -DxcPath $dxc -Backend amd_ext_rdna4
+            ./tools/GenerateXeFgUNetChain.ps1 -Output $wmma -DxcPath $dxc -Backend amd_ext_rdna3
+            $backends = @("amd_ext", "amd_ext_rdna3")
+            if ($env:DXC110) {
+              try {
+                ./tools/GenerateXeFgUNetChain.ps1 -Output $wmma -DxcPath $env:DXC110 -HlslIncludeDir $PWD -Backend linalg
+                $backends += "linalg"
+              } catch {
+                Write-Warning "U-Net chain linalg build skipped: $($_.Exception.Message)"
+              }
+            }
+            # Cache only a complete set: a run whose DXC 1.10 linalg build failed must not pin the key without linalg
+            if ($backends -contains "linalg") {
+              New-Item -ItemType Directory -Force -Path "obj\Release\unet_chain_cache" | Out-Null
+              Copy-Item (Join-Path $wmma "unet_chain") "obj\Release\unet_chain_cache" -Recurse -Force
             }
           }
           python tools/CheckXeFgUNetChain.py (Join-Path $wmma "unet_chain") --backends $backends
@@ -335,11 +372,34 @@ jobs:
           Write-Host "Vulkan models from $source"
           exit 0
 
+      - name: Cache Vulkan cooperative-matrix shaders
+        id: coopmat_cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            bin/Release/xefg_mfg_programs/vulkan/coopmat
+            obj/Release/coopmat_replacements
+          key: coopmat-${{ hashFiles('src/vulkan/shaders/**', 'tools/BuildXeFgCoopMat.ps1', 'tools/GenerateXeFgCoopMat.py', 'third_party/glslang/**') }}
+
       - name: Build Vulkan cooperative-matrix shaders (required)
         id: coopmat
         shell: pwsh
         run: |
-          ./tools/BuildXeFgCoopMat.ps1 -Output bin/Release/xefg_mfg_programs/vulkan/coopmat
+          if ("${{ steps.coopmat_cache.outputs.cache-hit }}" -eq "true" -and (Test-Path "bin/Release/xefg_mfg_programs/vulkan/coopmat/coopmat_layers.tsv")) {
+            Write-Host "Restored cached Vulkan cooperative-matrix shaders."
+            if (Test-Path "obj/Release/coopmat_replacements") {
+              New-Item -ItemType Directory -Path "bin/Release/xefg_mfg_programs/replacements" -Force | Out-Null
+              Copy-Item "obj/Release/coopmat_replacements/*.spv" "bin/Release/xefg_mfg_programs/replacements" -Force -ErrorAction SilentlyContinue
+            }
+            python tools/CheckXeFgCoopMat.py bin/Release/xefg_mfg_programs/vulkan/coopmat
+            if ($LASTEXITCODE -ne 0) { throw "Cached cooperative-matrix shader validation failed" }
+          } else {
+            ./tools/BuildXeFgCoopMat.ps1 -Output bin/Release/xefg_mfg_programs/vulkan/coopmat
+            if (Test-Path "bin/Release/xefg_mfg_programs/replacements/*.spv") {
+              New-Item -ItemType Directory -Path "obj/Release/coopmat_replacements" -Force | Out-Null
+              Copy-Item "bin/Release/xefg_mfg_programs/replacements/*.spv" "obj/Release/coopmat_replacements" -Force
+            }
+          }
           "built=true" >> $env:GITHUB_OUTPUT
 
       - name: Require cooperative-matrix build success
@@ -462,38 +522,61 @@ jobs:
             Write-Host "$h  $rel"
           }
 
+      - name: Cache extract tools (XeFgGraphProbe, XeFgLayerBench, Agility SDK)
+        id: extract_cache
+        uses: actions/cache@v4
+        with:
+          path: obj/Release/extract_tools_cache
+          key: extract-tools-agility1.621.0-${{ hashFiles('tools/XeFgGraphProbe.cpp', 'tools/linalg_bench/**', 'src/XeFG.cpp', 'src/MfgKernels.cpp', 'src/MfgPort/RuntimePayload.cpp', 'src/**/*.h') }}
+
       - name: Extract tools (XeFgGraphProbe)
         id: extract_tools
         shell: pwsh
         run: |
           $extractRoot = "bin\Release\xefg_extract"
           New-Item -ItemType Directory -Force -Path $extractRoot | Out-Null
+          $extCache = "obj\Release\extract_tools_cache"
 
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (-not $vsPath) { throw "Visual Studio C++ x64 toolset not found" }
-          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+          if ("${{ steps.extract_cache.outputs.cache-hit }}" -eq "true" -and
+              (Test-Path (Join-Path $extCache "xefg_graph_probe.exe")) -and
+              (Test-Path (Join-Path $extCache "xefg_layer_bench.exe")) -and
+              (Test-Path (Join-Path $extCache "D3D12\D3D12Core.dll"))) {
+            Write-Host "Restored cached extract tools and Agility SDK."
+            Copy-Item (Join-Path $extCache "xefg_graph_probe.exe") $extractRoot -Force
+            Copy-Item (Join-Path $extCache "xefg_layer_bench.exe") $extractRoot -Force
+            Copy-Item (Join-Path $extCache "D3D12") $extractRoot -Recurse -Force
+          } else {
+            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if (-not $vsPath) { throw "Visual Studio C++ x64 toolset not found" }
+            $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
 
-          cmd /c "call `"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D WIN32_LEAN_AND_MEAN /D UNICODE /D _UNICODE /I src tools\XeFgGraphProbe.cpp src\XeFG.cpp src\MfgKernels.cpp src\MfgPort\RuntimePayload.cpp d3d12.lib dxgi.lib bcrypt.lib /Fe:bin\Release\xefg_extract\xefg_graph_probe.exe"
-          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "bin\Release\xefg_extract\xefg_graph_probe.exe")) {
-            throw "Failed to compile tools/XeFgGraphProbe.cpp"
+            cmd /c "call `"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D WIN32_LEAN_AND_MEAN /D UNICODE /D _UNICODE /I src tools\XeFgGraphProbe.cpp src\XeFG.cpp src\MfgKernels.cpp src\MfgPort\RuntimePayload.cpp d3d12.lib dxgi.lib bcrypt.lib /Fe:bin\Release\xefg_extract\xefg_graph_probe.exe"
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path "bin\Release\xefg_extract\xefg_graph_probe.exe")) {
+              throw "Failed to compile tools/XeFgGraphProbe.cpp"
+            }
+
+            cmd /c "call `"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D WIN32_LEAN_AND_MEAN /D UNICODE /D _UNICODE /I src tools\linalg_bench\XeFgLayerBench.cpp d3d12.lib dxgi.lib /Fe:bin\Release\xefg_extract\xefg_layer_bench.exe"
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path "bin\Release\xefg_extract\xefg_layer_bench.exe")) {
+              throw "Failed to compile tools/linalg_bench/XeFgLayerBench.cpp"
+            }
+
+            # App-local runtime for the standalone layer bench (the game keeps its own D3D12 runtime).
+            $sdkZip = Join-Path $env:RUNNER_TEMP "agility-1.621.0.zip"
+            Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.621.0/microsoft.direct3d.d3d12.1.621.0.nupkg" -OutFile $sdkZip
+            if ((Get-FileHash $sdkZip).Hash -ne "560fb6b1904812529fb505a71840674ec1f34bbe48fba47729170370cdaf0141") {
+              throw "Unexpected Agility SDK package hash"
+            }
+            $sdkDir = Join-Path $env:RUNNER_TEMP "agility-1.621.0"
+            Expand-Archive $sdkZip $sdkDir -Force
+            $runtime = New-Item -ItemType Directory -Force (Join-Path $extractRoot "D3D12")
+            Copy-Item "$sdkDir/build/native/bin/x64/D3D12Core.dll","$sdkDir/LICENSE.txt" -Destination $runtime.FullName
+
+            New-Item -ItemType Directory -Force -Path $extCache | Out-Null
+            Copy-Item (Join-Path $extractRoot "xefg_graph_probe.exe") $extCache -Force
+            Copy-Item (Join-Path $extractRoot "xefg_layer_bench.exe") $extCache -Force
+            Copy-Item (Join-Path $extractRoot "D3D12") $extCache -Recurse -Force
           }
-
-          cmd /c "call `"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D WIN32_LEAN_AND_MEAN /D UNICODE /D _UNICODE /I src tools\linalg_bench\XeFgLayerBench.cpp d3d12.lib dxgi.lib /Fe:bin\Release\xefg_extract\xefg_layer_bench.exe"
-          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "bin\Release\xefg_extract\xefg_layer_bench.exe")) {
-            throw "Failed to compile tools/linalg_bench/XeFgLayerBench.cpp"
-          }
-
-          # App-local runtime for the standalone layer bench (the game keeps its own D3D12 runtime).
-          $sdkZip = Join-Path $env:RUNNER_TEMP "agility-1.621.0.zip"
-          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.621.0/microsoft.direct3d.d3d12.1.621.0.nupkg" -OutFile $sdkZip
-          if ((Get-FileHash $sdkZip).Hash -ne "560fb6b1904812529fb505a71840674ec1f34bbe48fba47729170370cdaf0141") {
-            throw "Unexpected Agility SDK package hash"
-          }
-          $sdkDir = Join-Path $env:RUNNER_TEMP "agility-1.621.0"
-          Expand-Archive $sdkZip $sdkDir -Force
-          $runtime = New-Item -ItemType Directory -Force (Join-Path $extractRoot "D3D12")
-          Copy-Item "$sdkDir/build/native/bin/x64/D3D12Core.dll","$sdkDir/LICENSE.txt" -Destination $runtime.FullName
 
           Copy-Item "tools\3_run_graph_probe.bat" (Join-Path $extractRoot "3_run_graph_probe.bat") -Force
           Copy-Item "tools\4_run_layer_bench.bat" (Join-Path $extractRoot "4_run_layer_bench.bat") -Force
