@@ -12,7 +12,7 @@ if ctypes.sizeof(ctypes.c_void_p) != 8:
     raise SystemExit('Use 64-bit Python.')
 root = Path(__file__).resolve().parents[2]
 dll = Path(sys.argv[1]).resolve(strict=True)
-exports = {'OptiPluginInit', 'InitializeASI'}
+exports = {'OptiPluginInit', 'InitializeASI', 'xefgSwapChainSetEnabled', 'xefgSwapChainSetLatencyReduction'}
 for name in ('Exports.cpp', 'ExportsVulkan.cpp'):
     exports.update(re.findall(r'\b(NVSDK_NGX_\w+)\s*\(', (root / 'src' / name).read_text()))
 with os.add_dll_directory(str(dll.parent)):

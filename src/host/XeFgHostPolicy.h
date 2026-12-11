@@ -137,11 +137,13 @@ struct HostInitModelDecision
 	bool useWmma = false;
 	uint32_t effectiveMaxInterpolated = 1;
 	const char* reason = "dp4a_default";
+	int32_t overrideModel = 0;
 };
 
-// v17r59d: Selects the host context model and hardware route strictly from Init's maxInterpolatedFrames
+// v17r59d/v17r59g: Selects the host context model and hardware route strictly from Init's maxInterpolatedFrames
 // (and unlock/path state). When maxInterpolatedFrames == 1 (2x init), libxess_fg.dll picks the 2x DP4a
 // model (18) rather than model 16, so CUDA and WMMA MUST stay off (preserving rs_override "applied":0).
+// For CUDA or WMMA on non-Intel GPUs, force OverrideModel(16) before Init so libxess_fg does not swap to 18.
 inline constexpr HostInitModelDecision SelectHostInitModel(const HostInitModelInput& in) noexcept
 {
 	const uint32_t cap = in.unlockSucceeded ? (in.unlockedMax > 1u ? in.unlockedMax : 1u) : 1u;
@@ -151,10 +153,10 @@ inline constexpr HostInitModelDecision SelectHostInitModel(const HostInitModelIn
 		effectiveMax = (in.requestedMaxInterpolated == kUseMaxSupportedInterpolatedFrames)
 			? kStockMaxGenerated
 			: (in.requestedMaxInterpolated > 0u ? in.requestedMaxInterpolated : 1u);
-		return { 17, false, false, false, effectiveMax, "intel_native" };
+		return { 17, false, false, false, effectiveMax, "intel_native", 0 };
 	}
 	if (!in.hostAttached)
-		return { 18, false, false, false, 1u, "host_inactive" };
+		return { 18, false, false, false, 1u, "host_inactive", 0 };
 
 	if (in.requestedMaxInterpolated == kUseMaxSupportedInterpolatedFrames)
 		effectiveMax = cap;
@@ -164,19 +166,20 @@ inline constexpr HostInitModelDecision SelectHostInitModel(const HostInitModelIn
 		effectiveMax = (in.requestedMaxInterpolated < cap) ? in.requestedMaxInterpolated : cap;
 
 	if (effectiveMax <= 1u)
-		return { 18, false, false, false, 1u, "init_2x_dp4a" };
+		return { 18, false, false, false, 1u, "init_2x_dp4a", 0 };
 
 	if (in.effectivePath == HostPathPreference::Fallback)
-		return { 18, true, false, false, effectiveMax, "user_fallback" };
+		return { 18, true, false, false, effectiveMax, "user_fallback", 15 };
 
 	if (!in.mfgPortInstalled)
-		return { 18, false, false, false, effectiveMax, "no_mfg_port" };
+		return { 18, false, false, false, effectiveMax, "no_mfg_port", 0 };
 
 	const bool useCuda = ShouldEnableCudaForHostModel(16, in.cudaReady, in.effectivePath == HostPathPreference::Cuda);
 	const bool useWmma = !useCuda &&
 		ShouldEnableWmmaForHostModel(16, in.wmmaReady, in.effectivePath == HostPathPreference::Wmma);
 	const char* reason = useCuda ? "mfg16_cuda" : (useWmma ? "mfg16_wmma" : "mfg16_dxil");
-	return { 16, false, useCuda, useWmma, effectiveMax, reason };
+	const int32_t overrideModel = (useCuda || useWmma) ? 16 : 0;
+	return { 16, false, useCuda, useWmma, effectiveMax, reason, overrideModel };
 }
 
 enum class HostExecuteKind : uint8_t

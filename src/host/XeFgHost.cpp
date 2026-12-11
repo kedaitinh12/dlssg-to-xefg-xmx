@@ -737,8 +737,8 @@ void PrepareHostInit(xefg_swapchain_handle_t hSwapChain,
 
 	const auto dec = XeFgHost::SelectHostInitModel(in);
 
-	if (dec.overrideToDp4a)
-		XeFG::OverrideModel(MfgKernels::Dp4aModel);
+	if (dec.overrideModel > 0)
+		XeFG::OverrideModel(dec.overrideModel);
 	else
 		XeFG::ClearModelOverride();
 
@@ -920,6 +920,7 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12CreateContext(
 		entry.vendorId = vendorId;
 		entry.activeModel = modelForWmma;
 		entry.unlockedMax = unlockedMax;
+		entry.enabled = false;
 		entry.hostActive = hostActive;
 		s.contexts[*phSwapChain] = entry;
 	}
@@ -1008,6 +1009,7 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12InitFromSwapChainDesc
 			if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
 			{
 				it->second.initialized = true;
+				it->second.enabled = false;
 				vendorId = it->second.vendorId;
 				fgFactor = std::max(2u, it->second.currentInterpolated + 1u);
 				// Only the attached host route paces: host Off, foreign FG mods, Intel native and unknown
@@ -1015,6 +1017,7 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12InitFromSwapChainDesc
 				pace = it->second.hostActive && s.routeState == "attached";
 			}
 		}
+		Pacing::HostPresentWait::SetFgEnabled(false);
 		const auto rsOv = xefg_wmma::GetRsOverrideStats();
 		Log::Info("rs_override \"applied\":{},\"skipped_route_off\":{}", rsOv.applied, rsOv.skippedRouteOff);
 		xefg_wmma::InvalidateShareFlows(nullptr);
@@ -1075,6 +1078,7 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12InitFromSwapChain(
 			if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
 			{
 				it->second.initialized = true;
+				it->second.enabled = false;
 				vendorId = it->second.vendorId;
 				fgFactor = std::max(2u, it->second.currentInterpolated + 1u);
 				// Only the attached host route paces: host Off, foreign FG mods, Intel native and unknown
@@ -1082,6 +1086,7 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12InitFromSwapChain(
 				pace = it->second.hostActive && s.routeState == "attached";
 			}
 		}
+		Pacing::HostPresentWait::SetFgEnabled(false);
 		const auto rsOv = xefg_wmma::GetRsOverrideStats();
 		Log::Info("rs_override \"applied\":{},\"skipped_route_off\":{}", rsOv.applied, rsOv.skippedRouteOff);
 		xefg_wmma::InvalidateShareFlows(nullptr);
@@ -1122,47 +1127,47 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainSetNumInterpolatedFrames(
 	return res;
 }
 
-XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainSetEnabled(
-	xefg_swapchain_handle_t hSwapChain, uint32_t enable)
+// v17r59g: Export xefgSwapChainSetEnabled and xefgSwapChainSetLatencyReduction directly to the
+// MASM PROC FRAME tail-jump stubs (src/host/XeFgHostTailJump.asm) so _ReturnAddress() seen by
+// real libxess_fg.dll remains inside the caller (OptiScaler's FromOptiScaler check).
+#pragma comment(linker, "/EXPORT:xefgSwapChainSetEnabled=xefgSwapChainSetEnabled_Stub")
+#pragma comment(linker, "/EXPORT:xefgSwapChainSetLatencyReduction=xefgSwapChainSetLatencyReduction_Stub")
+
+extern "C" void* XeFgHost_PreSetEnabled(
+	xefg_swapchain_handle_t hSwapChain, uint32_t enable) noexcept
 {
 	CallbackScope cb;
 	RealXeFgApi api{};
 	if (!EnsureRealApi(api) || !api.SetEnabled)
-		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+		return nullptr;
 
-	const xefg_swapchain_result_t res = api.SetEnabled(hSwapChain, enable);
-	if (res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
 	{
-		{
-			auto& s = State();
-			std::lock_guard lock(s.mutex);
-			if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
-				it->second.enabled = (enable != 0u);
-		}
-		if (enable == 0u)
-			gHostShareGeneration.fetch_add(1u, std::memory_order_acq_rel);
-		Pacing::HostPresentWait::SetFgEnabled(enable != 0u);
+		auto& s = State();
+		std::lock_guard lock(s.mutex);
+		if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
+			it->second.enabled = (enable != 0u);
 	}
-	return res;
+	if (enable == 0u)
+		gHostShareGeneration.fetch_add(1u, std::memory_order_acq_rel);
+	Pacing::HostPresentWait::SetFgEnabled(enable != 0u);
+	return reinterpret_cast<void*>(api.SetEnabled);
 }
 
-XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainSetLatencyReduction(
-	xefg_swapchain_handle_t hSwapChain, void* hXeLLContext)
+extern "C" void* XeFgHost_PreSetLatencyReduction(
+	xefg_swapchain_handle_t hSwapChain, void* hXeLLContext) noexcept
 {
 	CallbackScope cb;
 	RealXeFgApi api{};
 	if (!EnsureRealApi(api) || !api.SetLatencyReduction)
-		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+		return nullptr;
 
-	const xefg_swapchain_result_t res = api.SetLatencyReduction(hSwapChain, hXeLLContext);
-	if (res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
 	{
 		auto& s = State();
 		std::lock_guard lock(s.mutex);
 		if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
 			it->second.latencyReduction = hXeLLContext;
 	}
-	return res;
+	return reinterpret_cast<void*>(api.SetLatencyReduction);
 }
 
 XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainDestroy(xefg_swapchain_handle_t hSwapChain)

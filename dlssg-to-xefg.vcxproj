@@ -26,6 +26,9 @@
     <WholeProgramOptimization Condition="'$(Configuration)'=='Release'">true</WholeProgramOptimization>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings">
+    <Import Project="$(VCTargetsPath)\BuildCustomizations\masm.props" />
+  </ImportGroup>
   <PropertyGroup>
     <TargetName>dlssg_to_xefg_intel_is_better</TargetName>
     <OutDir>$(SolutionDir)bin\$(Configuration)\</OutDir>
@@ -86,6 +89,9 @@
     <ClCompile Include="src\XeFGLoader.cpp" />
     <ClCompile Include="src\host\XeFgHost.cpp" />
     <ClCompile Include="src\pacing\HostPresentWait.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <MASM Include="src\host\XeFgHostTailJump.asm" />
   </ItemGroup>
   <ItemGroup Condition="'$(VulkanRuntime)' != 'true'">
     <ClCompile Include="src\D3D12VulkanWmmaOff.cpp" />
@@ -190,6 +196,9 @@
     <None Include="src\vulkan\shaders\xefg_coopmat_layers.comp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets">
+    <Import Project="$(VCTargetsPath)\BuildCustomizations\masm.targets" />
+  </ImportGroup>
   <!-- The ported XeSS MFG programs and the tensor-core fatbin are Intel/MFG-Unlocker build data, so they stay out of
        the repo. This extracts the pinned set and fatbin from MFG-Unlocker's release dll into the runtime folder. -->
   <Target Name="GenerateXeFgPrograms" AfterTargets="Build" Condition="'$(DesignTimeBuild)' != 'true'">

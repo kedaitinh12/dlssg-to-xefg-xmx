@@ -4232,12 +4232,13 @@ int main()
 			const auto d = SelectHostInitModel(in);
 			CHECK(d.model == 18);
 			CHECK(!d.overrideToDp4a);
+			CHECK(d.overrideModel == 0);
 			CHECK(!d.useCuda);
 			CHECK(!d.useWmma);
 			CHECK(d.effectiveMaxInterpolated == 1u);
 		}
 
-		// 0xFFFFFFFF (USE_MAX_SUPPORTED) with unlock succeeded -> model 16 + CUDA/WMMA enabled per path
+		// 0xFFFFFFFF (USE_MAX_SUPPORTED) with unlock succeeded -> model 16 + CUDA/WMMA enabled per path, overrideModel=16
 		{
 			HostInitModelInput in{};
 			in.hostAttached = true;
@@ -4250,6 +4251,7 @@ int main()
 			const auto dCuda = SelectHostInitModel(in);
 			CHECK(dCuda.model == 16);
 			CHECK(!dCuda.overrideToDp4a);
+			CHECK(dCuda.overrideModel == 16);
 			CHECK(dCuda.useCuda);
 			CHECK(!dCuda.useWmma);
 			CHECK(dCuda.effectiveMaxInterpolated == 5u);
@@ -4259,6 +4261,7 @@ int main()
 			in.wmmaReady = true;
 			const auto dWmma = SelectHostInitModel(in);
 			CHECK(dWmma.model == 16);
+			CHECK(dWmma.overrideModel == 16);
 			CHECK(!dWmma.useCuda);
 			CHECK(dWmma.useWmma);
 			CHECK(dWmma.effectiveMaxInterpolated == 5u);
@@ -4266,6 +4269,7 @@ int main()
 			in.effectivePath = HostPathPreference::XmxPort;
 			const auto dDxil = SelectHostInitModel(in);
 			CHECK(dDxil.model == 16);
+			CHECK(dDxil.overrideModel == 0);
 			CHECK(!dDxil.useCuda);
 			CHECK(!dDxil.useWmma);
 		}
@@ -4282,12 +4286,13 @@ int main()
 			in.cudaReady = true;
 			const auto d = SelectHostInitModel(in);
 			CHECK(d.model == 18);
+			CHECK(d.overrideModel == 0);
 			CHECK(!d.useCuda);
 			CHECK(!d.useWmma);
 			CHECK(d.effectiveMaxInterpolated == 1u);
 		}
 
-		// User explicitly picks Fallback (DP4a) on 3x+ -> model 18 with overrideToDp4a=true, CUDA/WMMA OFF
+		// User explicitly picks Fallback (DP4a) on 3x+ -> model 18 with overrideToDp4a=true, overrideModel=15, CUDA/WMMA OFF
 		{
 			HostInitModelInput in{};
 			in.hostAttached = true;
@@ -4301,12 +4306,13 @@ int main()
 			const auto d = SelectHostInitModel(in);
 			CHECK(d.model == 18);
 			CHECK(d.overrideToDp4a);
+			CHECK(d.overrideModel == 15);
 			CHECK(!d.useCuda);
 			CHECK(!d.useWmma);
 			CHECK(d.effectiveMaxInterpolated == 3u);
 		}
 
-		// Intel native -> model 17, CUDA/WMMA OFF
+		// Intel native -> model 17, overrideModel=0 (clear), CUDA/WMMA OFF
 		{
 			HostInitModelInput in{};
 			in.intelNative = true;
@@ -4316,6 +4322,7 @@ int main()
 			const auto d = SelectHostInitModel(in);
 			CHECK(d.model == 17);
 			CHECK(!d.overrideToDp4a);
+			CHECK(d.overrideModel == 0);
 			CHECK(!d.useCuda);
 			CHECK(!d.useWmma);
 		}

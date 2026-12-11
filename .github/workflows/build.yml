@@ -385,6 +385,18 @@ jobs:
       - name: Load DLL and resolve exports (no GPU)
         run: python tests/windows/load_plugin.py bin/Release/dlssg_to_xefg_intel_is_better.dll
 
+      - name: Host tail-jump test (Windows x64)
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+          New-Item -ItemType Directory -Path obj\tailjump_test -Force | Out-Null
+          cmd /c "call `"$vcvars`" && ml64 /nologo /c /Fo obj\tailjump_test\XeFgHostTailJump.obj src\host\XeFgHostTailJump.asm && cl /nologo /O2 /EHsc /std:c++20 /DBUILD_STUB_DLL /LD tests\windows\host_tailjump_test.cpp obj\tailjump_test\XeFgHostTailJump.obj /Fe:obj\tailjump_test\host_tailjump_stub.dll /Fo:obj\tailjump_test\stub.obj && cl /nologo /O2 /EHsc /std:c++20 tests\windows\host_tailjump_test.cpp /Fe:obj\tailjump_test\host_tailjump_test.exe /Fo:obj\tailjump_test\test.obj"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location obj\tailjump_test
+          try { .\host_tailjump_test.exe; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } } finally { Pop-Location }
+
       - name: Stage
         shell: pwsh
         run: |

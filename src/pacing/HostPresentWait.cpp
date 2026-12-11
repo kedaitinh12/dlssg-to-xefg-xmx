@@ -137,7 +137,7 @@ struct RuntimeState
 	uint32_t vendorId = 0u;
 	uint32_t fgFactor = 2u;
 	bool vsync = false;
-	bool fgEnabled = true;
+	bool fgEnabled = false;
 	PacingMode activeMode = PacingMode::XefgNative;
 	bool nvMetered = false;
 	std::string state = "inactive";
@@ -155,7 +155,7 @@ struct RuntimeState
 	std::atomic<int64_t> lastStepNs{ 0 };
 	std::atomic<int64_t> lastLogQpc{ 0 };
 	std::atomic<int64_t> lastStuckCheckQpc{ 0 };
-	std::atomic<bool> fgEnabledAtomic{ true };
+	std::atomic<bool> fgEnabledAtomic{ false };
 	std::atomic<uint32_t> fgFactorAtomic{ 2u };
 
 	std::mutex stuckLock;
