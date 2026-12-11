@@ -54,6 +54,7 @@
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>true</SDLCheck>
       <ConformanceMode>true</ConformanceMode>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;NOMINMAX;XEFG_BUILD_ID="$(XefgBuildId)";%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <!-- Static CRT: we can be loaded from any folder, a dll we'd depend on might not be found there -->
       <RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreadedDebug</RuntimeLibrary>

@@ -20,7 +20,9 @@ name: Build OptiScaler XeMFG Vulkan
 on:
   push:
     branches: ["**"]
+    paths-ignore: ['docs/**', '**/*.md', 'NOTICE.md']
   pull_request:
+    paths-ignore: ['docs/**', '**/*.md', 'NOTICE.md']
   workflow_dispatch:
 
 permissions:
@@ -37,7 +39,6 @@ jobs:
   windows:
     name: Windows x64 Release
     runs-on: windows-latest
-    needs: [vulkan-provider, vulkan-runtime, vulkan-programs]
     timeout-minutes: 40
 
     steps:
@@ -445,6 +446,15 @@ jobs:
             "- Routes built in: XMX (native), XMX Port (DP4a INT8), CUDA Tensor Cores (sm_75/86/89/120 + compute_86 PTX, rebuilt=${{ steps.cuda_rebuild.outputs.rebuilt }}), AMD WMMA INT8 (D3D12 cs_6_6 & Vulkan VK_KHR_cooperative_matrix)",
             "- Artifact: ``custom\XeMFG XMX\dlssg\dlssg_to_xefg_intel_is_better.dll`` with ``xefg_mfg_programs`` beside it"
           ) -join "`n" >> $env:GITHUB_STEP_SUMMARY
+
+          $inputsStamp = Join-Path $programs "wmma\.inputs.sha256"
+          if (Test-Path $inputsStamp) { Remove-Item $inputsStamp -Force }
+          Write-Host "=== xefg_mfg_programs SHA-256 ==="
+          Get-ChildItem $programs -Recurse -File | Where-Object { $_.Name -ne "build_id.txt" } | Sort-Object FullName | ForEach-Object {
+            $rel = $_.FullName.Substring($programs.Length + 1).Replace('\', '/')
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            Write-Host "$h  $rel"
+          }
 
       - name: Extract tools (XeFgGraphProbe)
         id: extract_tools
