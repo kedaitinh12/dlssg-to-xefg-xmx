@@ -71,7 +71,10 @@
 #define RS "DescriptorTable(SRV(t0), UAV(u0)), DescriptorTable(SRV(t1), SRV(t2), SRV(t3)), " \
            "RootConstants(num32BitConstants=12, b0), UAV(u0, space=2147420894), RootConstants(num32BitConstants=2, b1)"
 #else
-#define RS "DescriptorTable(SRV(t0), UAV(u0)), DescriptorTable(SRV(t1), SRV(t2), SRV(t3)), " \
+// PoolConv (family 0): XeFG's stock root signature for these layers is the same as family 1's,
+// table 0 = [SRV(t0), SRV(t4), UAV(u0)]. libxess_fg fills that 3-descriptor table, and this RS
+// replaces the stock one (rs_override), so u0 must stay at offset 2 even though t4 is unused here.
+#define RS "DescriptorTable(SRV(t0), SRV(t4), UAV(u0)), DescriptorTable(SRV(t1), SRV(t2), SRV(t3)), " \
            "RootConstants(num32BitConstants=4, b0), UAV(u0, space=2147420894), RootConstants(num32BitConstants=2, b1)"
 #endif
 

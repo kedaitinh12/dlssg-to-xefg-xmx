@@ -72,7 +72,8 @@ using namespace dx::linalg;
 #define RS "DescriptorTable(SRV(t0), UAV(u0)), DescriptorTable(SRV(t1), SRV(t2), SRV(t3)), " \
            "RootConstants(num32BitConstants=12, b0)"
 #else
-#define RS "DescriptorTable(SRV(t0), UAV(u0)), DescriptorTable(SRV(t1), SRV(t2), SRV(t3)), " \
+// PoolConv (family 0): same stock table 0 as family 1, [SRV(t0), SRV(t4), UAV(u0)] (see xefg_amd_ext_layers.hlsl).
+#define RS "DescriptorTable(SRV(t0), SRV(t4), UAV(u0)), DescriptorTable(SRV(t1), SRV(t2), SRV(t3)), " \
            "RootConstants(num32BitConstants=4, b0)"
 #endif
 

@@ -288,9 +288,10 @@ bool CreateLayerRootSig(ID3D12Device* dev, uint8_t family, bool withAmdExt, ComP
 	D3D12_DESCRIPTOR_RANGE r0[3]{};
 	UINT r0Count = 0;
 	r0[r0Count++] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0 }; // t0
-	if (family == 1)
+	// Families 0 and 1 share XeFG's stock table 0 = [t0, t4, u0]; only Flow (family 2) is [t0, u0].
+	if (family != 2)
 		r0[r0Count++] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 4, 0, 1 }; // t4
-	r0[r0Count++] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, (family == 1) ? 2u : 1u }; // u0
+	r0[r0Count++] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, (family != 2) ? 2u : 1u }; // u0
 
 	D3D12_DESCRIPTOR_RANGE r1[1]{};
 	r1[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 1, 0, 0 }; // t1, t2, t3
@@ -334,6 +335,7 @@ struct CompiledVariant
 	const VariantDef* def = nullptr;
 	ComPtr<ID3D12RootSignature> rs;
 	ComPtr<ID3D12PipelineState> pso;
+	bool hasStockBounds = false;
 	bool exactFull = false;
 	bool exactSmall = false;
 };
@@ -406,6 +408,7 @@ int main(int argc, char** argv)
 	std::vector<std::string> layerFilter;
 	xefg_layer_bench::VerifyDataMode verifyDataMode = xefg_layer_bench::VerifyDataMode::Random;
 	bool verifyOnly = false;
+	bool noStockBounds = false;
 	uint32_t warmup = 60;
 	uint32_t iters = 100;
 	int adapterOverride = -1;
@@ -451,6 +454,7 @@ int main(int argc, char** argv)
 			}
 		}
 		else if (a == "--verify-only") verifyOnly = true;
+		else if (a == "--no-stock-bounds") noStockBounds = true;
 		else if (a == "--out") outPath = needVal("--out");
 		else if (a == "--warmup") warmup = static_cast<uint32_t>(std::strtoul(needVal("--warmup"), nullptr, 10));
 		else if (a == "--iters") iters = std::max<uint32_t>(10u, static_cast<uint32_t>(std::strtoul(needVal("--iters"), nullptr, 10)));
@@ -461,7 +465,7 @@ int main(int argc, char** argv)
 			std::printf(
 				"Usage: xefg_layer_bench.exe [--wmma-dir <dir>] [--shapes <graph.tsv>]... [--out <tsv>]\n"
 				"                            [--stock-dir <dir> --graph <graph.tsv>] [--layers a,b,c]\n"
-				"                            [--data random|saturate|edge] [--verify-only]\n"
+				"                            [--data random|saturate|edge] [--verify-only] [--no-stock-bounds]\n"
 				"                            [--warmup <N=60>] [--iters <N=100>] [--adapter <idx>]\n");
 			return 0;
 		}
@@ -712,7 +716,7 @@ int main(int argc, char** argv)
 			const std::string shapeStr = std::to_string(vc.outW) + "x" + std::to_string(vc.outH);
 			const uint32_t outSlot = (s.family == 2) ? 1u : 2u;
 
-			// Load stock DXIL + stock serialized RS (NEVER use amd_ext RS for stock or candidate)
+			// Load stock DXIL + stock serialized RS (full DXBC container; ExtractRts0 validates RTS0 presence)
 			const auto stockDxil = ReadFileBytes(stockDir / (vc.program + ".dxil"));
 			if (stockDxil.empty())
 			{
@@ -733,7 +737,7 @@ int main(int argc, char** argv)
 				allVerifyOk = false;
 				continue;
 			}
-			const HRESULT rsHr = dev->CreateRootSignature(0, rtsSpan.data(), rtsSpan.size(), IID_PPV_ARGS(&stockRs));
+			const HRESULT rsHr = dev->CreateRootSignature(0, rsBytes.data(), rsBytes.size(), IID_PPV_ARGS(&stockRs));
 			if (FAILED(rsHr))
 			{
 				std::printf("VERIFY %s [%s]: stock CreateRootSignature failed (hr=0x%08X)\n", vc.program.c_str(), shapeStr.c_str(), static_cast<unsigned>(rsHr));
@@ -753,7 +757,8 @@ int main(int argc, char** argv)
 				continue;
 			}
 
-			// Compile eligible candidate variants using stockRs (matches in-game OnCreateComputePipelineState)
+			// Compile eligible candidate variants: amd_ext builds its own RS from the shader blob
+			// (matching in-game TryCreateOverrideRootSignature); non-amd_ext uses stockRs.
 			std::vector<CompiledVariant> cands;
 			for (const auto& vd : variants)
 			{
@@ -767,12 +772,35 @@ int main(int argc, char** argv)
 					continue;
 				CompiledVariant cv{};
 				cv.def = &vd;
-				cv.rs = stockRs;
+				if (vd.usesAmdExt)
+				{
+					const HRESULT candRsHr = dev->CreateRootSignature(0, blob.data(), blob.size(), IID_PPV_ARGS(&cv.rs));
+					if (FAILED(candRsHr))
+					{
+						std::printf("VERIFY %s [%s]: %s CreateRootSignature failed (hr=0x%08X)\n",
+							vc.program.c_str(), shapeStr.c_str(), vd.name.c_str(), static_cast<unsigned>(candRsHr));
+						vRows.push_back({ vc.program, shapeStr, vc.gx, vc.gy, vc.gz, vd.name, dmName, "compile_failed", false, 0, 0, 0, "-", false });
+						allVerifyOk = false;
+						continue;
+					}
+					cv.hasStockBounds = VulkanPolicy::DxbcRootSignatureParamCount(blob.data(), blob.size()) >= 5;
+				}
+				else
+				{
+					cv.rs = stockRs;
+				}
 				D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
-				pd.pRootSignature = stockRs.Get();
+				pd.pRootSignature = cv.rs.Get();
 				pd.CS = { blob.data(), blob.size() };
-				if (FAILED(dev->CreateComputePipelineState(&pd, IID_PPV_ARGS(&cv.pso))))
+				const HRESULT candPsoHr = dev->CreateComputePipelineState(&pd, IID_PPV_ARGS(&cv.pso));
+				if (FAILED(candPsoHr))
+				{
+					std::printf("VERIFY %s [%s]: %s CreateComputePipelineState failed (hr=0x%08X)\n",
+						vc.program.c_str(), shapeStr.c_str(), vd.name.c_str(), static_cast<unsigned>(candPsoHr));
+					vRows.push_back({ vc.program, shapeStr, vc.gx, vc.gy, vc.gz, vd.name, dmName, "compile_failed", false, 0, 0, 0, "-", false });
+					allVerifyOk = false;
 					continue;
+				}
 				cands.push_back(std::move(cv));
 			}
 
@@ -1105,12 +1133,9 @@ int main(int argc, char** argv)
 			const uint8_t* refPtr = nullptr;
 			refRb->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&refPtr)));
 
-			const UINT width = vc.gx * cl->intelW;
-			const UINT height = vc.gy * cl->intelH;
-			const UINT ngx = width / cl->tileW;
-			const UINT ngy = height / cl->tileH;
-			const bool shapeAccepted = xefg_cuda::DispatchShapeOk(*cl, vc.gx, vc.gy, vc.gz) &&
-				(width % cl->tileW == 0u) && (height % cl->tileH == 0u) && (ngx <= 65535u) && (ngy <= 65535u);
+			const UINT stockW = vc.gx * cl->intelW;
+			const UINT stockH = vc.gy * cl->intelH;
+			const bool dispatchShapeOk = xefg_cuda::DispatchShapeOk(*cl, vc.gx, vc.gy, vc.gz);
 
 			std::printf("VERIFY %s [out=%s, stock_grid=%ux%ux%u, data=%s]:\n",
 				vc.program.c_str(), shapeStr.c_str(), vc.gx, vc.gy, vc.gz, dmName);
@@ -1118,10 +1143,15 @@ int main(int argc, char** argv)
 			for (size_t ci = 0; ci < cands.size(); ++ci)
 			{
 				const auto& cv = cands[ci];
-				if (!shapeAccepted)
+				// Match wmma_route.cpp:1046-1048: partial-tile ceil dispatch requires an amd_ext 5-param RS
+				// (StockBounds b1) unless --no-stock-bounds is set to reproduce hybrid / dot4-hot strict divisibility.
+				const bool allowPartialTiles = cv.def->usesAmdExt && cv.hasStockBounds && !noStockBounds;
+				const auto grid = VulkanPolicy::ComputeWmmaDispatchGrid(
+					vc.gx, vc.gy, cl->intelW, cl->intelH, cl->tileW, cl->tileH, allowPartialTiles);
+				if (!dispatchShapeOk || !grid.ok)
 				{
 					std::printf("  %-14s skipped_reject (%ux%u vs tile %ux%u)\n",
-						cv.def->name.c_str(), width, height, cl->tileW, cl->tileH);
+						cv.def->name.c_str(), stockW, stockH, cl->tileW, cl->tileH);
 					vRows.push_back({ vc.program, shapeStr, vc.gx, vc.gy, vc.gz, cv.def->name, dmName,
 						"skipped_reject", false, 0, uint64_t(vc.outW) * vc.outH * outSlices, 0, "-", false });
 					continue;
@@ -1139,13 +1169,22 @@ int main(int argc, char** argv)
 				list->Reset(alloc.Get(), nullptr);
 				bindOutDesc(candOut.Get());
 				list->SetDescriptorHeaps(1, heaps);
-				list->SetComputeRootSignature(stockRs.Get());
+				list->SetComputeRootSignature(cv.rs.Get());
 				list->SetPipelineState(cv.pso.Get());
 				list->SetComputeRootDescriptorTable(0, gpuH(kTable0HeapBase));
 				list->SetComputeRootDescriptorTable(1, gpuH(kTable1HeapBase));
 				if (numConsts > 0u)
 					list->SetComputeRoot32BitConstants(2, numConsts, cWords, 0);
-				list->Dispatch(ngx, ngy, cl->gridZ);
+				if (cv.def->usesAmdExt)
+				{
+					list->SetComputeRootUnorderedAccessView(3, magicBuf->GetGPUVirtualAddress());
+					if (cv.hasStockBounds)
+					{
+						const uint32_t stockBounds[2] = { grid.stockW, grid.stockH };
+						list->SetComputeRoot32BitConstants(4, 2, stockBounds, 0);
+					}
+				}
+				list->Dispatch(grid.gx, grid.gy, cl->gridZ);
 				UavBarrier(list.Get());
 				Transition(list.Get(), candOut.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
 				for (uint32_t z = 0; z < outSlices; ++z)
@@ -1186,8 +1225,9 @@ int main(int argc, char** argv)
 			refRb->Unmap(0, nullptr);
 		}
 
-		const std::string hdr = std::string("v17r58o XeFgLayerBench stock-verify arch=") + archTag + " gpu=" + gpuName +
-			" data=" + dmName + " graph=" + graphFile.filename().string();
+		const std::string hdr = std::string("v17r63 XeFgLayerBench stock-verify arch=") + archTag + " gpu=" + gpuName +
+			" data=" + dmName + " stock_bounds=" + (noStockBounds ? "off" : "on") +
+			" graph=" + graphFile.filename().string();
 		const std::string tsv = xefg_layer_bench::FormatLayerVerifyTsv(vRows, hdr);
 		std::ofstream outF(outPath, std::ios::binary | std::ios::trunc);
 		if (!outF)
@@ -1373,11 +1413,13 @@ int main(int argc, char** argv)
 				dev->CreateShaderResourceView(inTex.Get(), &srv, cpuH(0));
 				if (s.family == 1)
 					dev->CreateShaderResourceView(skipTex.Get(), &srv, cpuH(1));
+				else if (s.family == 0)
+					dev->CreateShaderResourceView(nullptr, &srv, cpuH(1)); // unused t4 slot, null SRV like an unbound input
 				D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
 				uav.Format = outFmt;
 				uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
 				uav.Texture2DArray = { 0, 0, outSlices, 0 };
-				dev->CreateUnorderedAccessView(outTex, nullptr, &uav, cpuH(s.family == 1 ? 2u : 1u));
+				dev->CreateUnorderedAccessView(outTex, nullptr, &uav, cpuH(s.family != 2 ? 2u : 1u));
 
 				D3D12_SHADER_RESOURCE_VIEW_DESC bsrv{};
 				bsrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -1610,11 +1652,12 @@ int main(int argc, char** argv)
 			srv.Texture2DArray = { 0, 1, 0, s.inSlices, 0, 0.0f };
 			dev->CreateShaderResourceView(inTex.Get(), &srv, cpuH(0));
 			if (s.family == 1) dev->CreateShaderResourceView(skipTex.Get(), &srv, cpuH(1));
+			else if (s.family == 0) dev->CreateShaderResourceView(nullptr, &srv, cpuH(1)); // unused t4 slot
 			D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
 			uav.Format = outFmt;
 			uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
 			uav.Texture2DArray = { 0, 0, outSlices, 0 };
-			dev->CreateUnorderedAccessView(outTex.Get(), nullptr, &uav, cpuH(s.family == 1 ? 2u : 1u));
+			dev->CreateUnorderedAccessView(outTex.Get(), nullptr, &uav, cpuH(s.family != 2 ? 2u : 1u));
 			D3D12_SHADER_RESOURCE_VIEW_DESC bsrv{};
 			bsrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 			bsrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;

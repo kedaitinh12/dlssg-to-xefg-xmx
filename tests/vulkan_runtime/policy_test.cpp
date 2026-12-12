@@ -4141,7 +4141,7 @@ int main()
 			CHECK(partial.gx == 20u && partial.gy == 12u);
 			CHECK(partial.stockW == 320u && partial.stockH == 184u);
 		}
-		// Layers 13 & 14: 40x24 (stock 5x3, intel 8x8), tile 16x8 -> ceil 3x3
+		// Layers 13 & 14 (3459485/3452733): 1440p 40x24 (stock 5x3, intel 8x8), tile 16x8 -> ceil 3x3
 		{
 			const auto strict = VulkanPolicy::ComputeWmmaDispatchGrid(5u, 3u, 8u, 8u, 16u, 8u, false);
 			CHECK(!strict.ok);
@@ -4149,6 +4149,18 @@ int main()
 			CHECK(partial.ok);
 			CHECK(partial.gx == 3u && partial.gy == 3u);
 			CHECK(partial.stockW == 40u && partial.stockH == 24u);
+		}
+		// v17r63: Layers 13 & 14 at 1080p (stock 4x3, intel 8x8 -> 32x24, tile 16x8 -> 2x3 exact in both modes)
+		// and Flow 34517926/3453044 at 1080p (stock 15x9, intel 8x8 -> 120x72, tile 16x8 -> strict reject, partial 8x9)
+		{
+			const auto exact1080 = VulkanPolicy::ComputeWmmaDispatchGrid(4u, 3u, 8u, 8u, 16u, 8u, false);
+			CHECK(exact1080.ok && exact1080.gx == 2u && exact1080.gy == 3u);
+			CHECK(exact1080.stockW == 32u && exact1080.stockH == 24u);
+			const auto flowStrict = VulkanPolicy::ComputeWmmaDispatchGrid(15u, 9u, 8u, 8u, 16u, 8u, false);
+			CHECK(!flowStrict.ok);
+			const auto flowPartial = VulkanPolicy::ComputeWmmaDispatchGrid(15u, 9u, 8u, 8u, 16u, 8u, true);
+			CHECK(flowPartial.ok && flowPartial.gx == 8u && flowPartial.gy == 9u);
+			CHECK(flowPartial.stockW == 120u && flowPartial.stockH == 72u);
 		}
 		// 1080p half-res (960x540 -> layer 7 480x272 or 480x270) & 4K half-res (1920x1080 -> 960x544 or 960x540)
 		{

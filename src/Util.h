@@ -458,6 +458,57 @@ namespace DeferredDestroy
 		// Destroyed here, outside the lock
 	}
 
+	struct CollectFenceReadyResult
+	{
+		size_t freedCount = 0;
+		size_t freedHeavyCount = 0;
+		size_t remainingHeavyCount = 0;
+		size_t remainingFencePendingHeavyCount = 0;
+	};
+
+	// v17r63: Reap ONLY entries that carry explicit GPU fence signals AND whose fences have all completed.
+	// Never touches delay-only entries (signals.empty()) and never advances the evaluation counter, so it is
+	// safe to call from a background timer after ReleaseFeature when EvaluateFeature stops being called.
+	inline CollectFenceReadyResult CollectFenceReady()
+	{
+		CollectFenceReadyResult res{};
+		if (pendingCount.load(std::memory_order_acquire) == 0)
+			return res;
+
+		std::vector<Entry> due;
+		{
+			std::scoped_lock lock(mutex);
+			std::vector<Entry> keep;
+			keep.reserve(entries.size());
+			for (auto& e : entries)
+			{
+				if (!e.signals.empty() && AreAllSignalsComplete(e))
+				{
+					++res.freedCount;
+					if (e.heavy)
+						++res.freedHeavyCount;
+					due.push_back(std::move(e));
+				}
+				else
+				{
+					if (e.heavy)
+					{
+						++res.remainingHeavyCount;
+						if (!e.signals.empty())
+							++res.remainingFencePendingHeavyCount;
+					}
+					keep.push_back(std::move(e));
+				}
+			}
+			entries.swap(keep);
+			if (!due.empty())
+				PruneUnreferencedAwaitingLocked();
+			pendingCount.store(entries.size(), std::memory_order_release);
+		}
+		// Destroyed here, outside DeferredDestroy::mutex
+		return res;
+	}
+
 	inline size_t PendingCount() noexcept
 	{
 		return pendingCount.load(std::memory_order_acquire);

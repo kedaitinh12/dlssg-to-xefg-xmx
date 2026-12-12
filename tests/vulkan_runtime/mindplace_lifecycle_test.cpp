@@ -511,6 +511,56 @@ namespace
 		Check(destroyed.load() == 1 && DeferredDestroy::PendingCount() == 0,
 			"Shared D3D12 input copy releases once Vulkan WMMA bridge fence completes");
 	}
+
+	// v17r63: Background reaper CollectFenceReady() must reap ONLY completed fence-backed entries,
+	// leave delay-only entries untouched, and never advance the evaluation counter.
+	void TestCollectFenceReadyReapsOnlyCompletedFencedEntries()
+	{
+		DeferredDestroy::ResetForTests();
+		DeferredDestroy::SetQueueFenceTrackingEnabled(true);
+
+		std::atomic<int> delayLightDestroyed{ 0 };
+		std::atomic<int> delayHeavyDestroyed{ 0 };
+		std::atomic<int> fencedLightDestroyed{ 0 };
+		std::atomic<int> fencedHeavyDestroyed{ 0 };
+		std::atomic<bool> lightDone{ false };
+		std::atomic<bool> heavyDone{ false };
+
+		auto lightSig = DeferredDestroy::MakeCompletedFenceSignal([&]() noexcept { return lightDone.load(); });
+		auto heavySig = DeferredDestroy::MakeCompletedFenceSignal([&]() noexcept { return heavyDone.load(); });
+
+		DeferredDestroy::Add(std::make_shared<TrackedObject>(&delayLightDestroyed), /*heavy=*/false);
+		DeferredDestroy::Add(std::make_shared<TrackedObject>(&delayHeavyDestroyed), /*heavy=*/true);
+		DeferredDestroy::Add(std::make_shared<TrackedObject>(&fencedLightDestroyed), /*heavy=*/false, lightSig);
+		DeferredDestroy::Add(std::make_shared<TrackedObject>(&fencedHeavyDestroyed), /*heavy=*/true, heavySig);
+
+		const uint64_t evalsBefore = DeferredDestroy::evaluations.load(std::memory_order_relaxed);
+		const auto r0 = DeferredDestroy::CollectFenceReady();
+		Check(r0.freedCount == 0 && r0.freedHeavyCount == 0 &&
+		      r0.remainingHeavyCount == 2 && r0.remainingFencePendingHeavyCount == 1,
+		      "CollectFenceReady does not reap incomplete fences or delay-only entries");
+		Check(DeferredDestroy::evaluations.load(std::memory_order_relaxed) == evalsBefore,
+		      "CollectFenceReady never advances the evaluation counter");
+		Check(delayLightDestroyed.load() == 0 && delayHeavyDestroyed.load() == 0 &&
+		      fencedLightDestroyed.load() == 0 && fencedHeavyDestroyed.load() == 0,
+		      "All four entries remain alive while fences are incomplete");
+
+		lightDone.store(true);
+		heavyDone.store(true);
+		const auto r1 = DeferredDestroy::CollectFenceReady();
+		Check(r1.freedCount == 2 && r1.freedHeavyCount == 1 &&
+		      r1.remainingHeavyCount == 1 && r1.remainingFencePendingHeavyCount == 0,
+		      "CollectFenceReady reaps completed fenced entries and leaves delay-only entries");
+		Check(fencedLightDestroyed.load() == 1 && fencedHeavyDestroyed.load() == 1,
+		      "Completed fenced light and heavy entries are destroyed");
+		Check(delayLightDestroyed.load() == 0 && delayHeavyDestroyed.load() == 0,
+		      "Delay-only entries are never destroyed by CollectFenceReady");
+
+		for (uint64_t i = 0; i < DeferredDestroy::Delay + 2; ++i)
+			DeferredDestroy::Collect(false);
+		Check(delayLightDestroyed.load() == 1 && delayHeavyDestroyed.load() == 1 && DeferredDestroy::PendingCount() == 0,
+		      "Remaining delay-only entries still drain normally via Collect(false)");
+	}
 } // namespace
 
 int main()
@@ -530,6 +580,7 @@ int main()
 	TestDeferredDestroyNoUnboundedBacklogAtTwoAddsPerEval();
 	TestDeferredDestroyHeavyPacingAndBacklogCap();
 	TestDeferredDestroyWaitsForWmmaBridgeFenceAfterD3D12Complete();
+	TestCollectFenceReadyReapsOnlyCompletedFencedEntries();
 
 	std::printf("mindplace_lifecycle_test: %d checks, %d failed\n", gChecks, gFailed);
 	return gFailed == 0 ? 0 : 1;

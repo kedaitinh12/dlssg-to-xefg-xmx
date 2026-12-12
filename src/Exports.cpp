@@ -13,6 +13,7 @@
 #include <dxgi.h>
 
 #include <atomic>
+#include <mutex>
 
 #define NGX_EXPORT extern "C" __declspec(dllexport)
 
@@ -21,6 +22,105 @@ struct FeatureHandle : NGXHandle
 {
 	std::shared_ptr<FrameGenerator> generator;
 };
+
+// v17r63: Background reaper for heavy DeferredDestroy entries added by ReleaseFeature when FG is toggled off
+// (and EvaluateFeature stops being called). Uses a 100 ms threadpool timer with a 2 s timeout, only reaps
+// entries whose GPU fences have all completed, and serializes against EvaluateFeature via gEvalReapMutex.
+namespace
+{
+	std::mutex gEvalReapMutex;
+	std::mutex gReaperTimerMutex;
+	PTP_TIMER gReaperTimer = nullptr;
+	std::atomic<uint64_t> gReaperStartMs{ 0 };
+	std::atomic<uint64_t> gReaperGeneration{ 0 };
+	std::atomic<bool> gReaperArmed{ false };
+	constexpr DWORD kReaperPeriodMs = 100;
+	constexpr uint64_t kReaperTimeoutMs = 2000;
+
+	void DisarmDeferredReaperLocked(uint64_t expectedGen) noexcept
+	{
+		if (gReaperGeneration.load(std::memory_order_acquire) != expectedGen)
+			return;
+		if (gReaperTimer)
+			SetThreadpoolTimer(gReaperTimer, nullptr, 0, 0);
+		gReaperArmed.store(false, std::memory_order_release);
+	}
+
+	VOID CALLBACK DeferredReaperCallback(PTP_CALLBACK_INSTANCE, PVOID, PTP_TIMER) noexcept
+	{
+		if (Log::IsProcessShuttingDown() || !gReaperArmed.load(std::memory_order_acquire))
+			return;
+
+		std::unique_lock evalLock(gEvalReapMutex, std::try_to_lock);
+		if (!evalLock.owns_lock())
+			return;
+
+		const uint64_t gen = gReaperGeneration.load(std::memory_order_acquire);
+		const uint64_t nowMs = GetTickCount64();
+		const uint64_t startMs = gReaperStartMs.load(std::memory_order_acquire);
+		const uint64_t elapsedMs = (nowMs >= startMs) ? (nowMs - startMs) : 0;
+
+		const auto res = DeferredDestroy::CollectFenceReady();
+		if (res.freedHeavyCount > 0)
+		{
+			Log::Info("deferred_release \"freed_ms\":{},\"freed_heavy\":{},\"freed_total\":{}",
+				elapsedMs, res.freedHeavyCount, res.freedCount);
+		}
+
+		if (res.remainingFencePendingHeavyCount == 0)
+		{
+			std::scoped_lock tlock(gReaperTimerMutex);
+			DisarmDeferredReaperLocked(gen);
+			return;
+		}
+
+		if (elapsedMs >= kReaperTimeoutMs)
+		{
+			Log::Info("deferred_release \"state\":\"timeout\",\"elapsed_ms\":{},\"pending_heavy\":{}",
+				elapsedMs, res.remainingFencePendingHeavyCount);
+			std::scoped_lock tlock(gReaperTimerMutex);
+			DisarmDeferredReaperLocked(gen);
+		}
+	}
+
+	void ArmDeferredReaper() noexcept
+	{
+		if (Log::IsProcessShuttingDown())
+			return;
+		std::scoped_lock lock(gReaperTimerMutex);
+		if (!gReaperTimer)
+			gReaperTimer = CreateThreadpoolTimer(&DeferredReaperCallback, nullptr, nullptr);
+		if (!gReaperTimer)
+			return;
+		gReaperGeneration.fetch_add(1, std::memory_order_acq_rel);
+		gReaperStartMs.store(GetTickCount64(), std::memory_order_release);
+		gReaperArmed.store(true, std::memory_order_release);
+		ULARGE_INTEGER due{};
+		due.QuadPart = static_cast<ULONGLONG>(-static_cast<LONGLONG>(kReaperPeriodMs) * 10000LL);
+		FILETIME ft{};
+		ft.dwLowDateTime = due.LowPart;
+		ft.dwHighDateTime = due.HighPart;
+		SetThreadpoolTimer(gReaperTimer, &ft, kReaperPeriodMs, 25);
+	}
+
+	void ShutdownDeferredReaper() noexcept
+	{
+		PTP_TIMER timer = nullptr;
+		{
+			std::scoped_lock lock(gReaperTimerMutex);
+			gReaperArmed.store(false, std::memory_order_release);
+			timer = gReaperTimer;
+			gReaperTimer = nullptr;
+			if (timer)
+				SetThreadpoolTimer(timer, nullptr, 0, 0);
+		}
+		if (timer)
+		{
+			WaitForThreadpoolTimerCallbacks(timer, TRUE);
+			CloseThreadpoolTimer(timer);
+		}
+	}
+} // namespace
 
 static NGXResult Init(ID3D12Device* device)
 {
@@ -66,6 +166,7 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_Shutdown()
 	// (avoids loader-lock deadlocks and late driver-detach aborts such as amdxc64.dll 0xC0000409 / 0x40000015).
 	if (Log::IsProcessShuttingDown())
 		return NGX_SUCCESS;
+	ShutdownDeferredReaper();
 	AsyncFrameTimer::Shutdown();
 	HangWatchdog::Shutdown();
 	D3D12QueueFence::WaitAllPending(1000);
@@ -119,6 +220,8 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_CreateFeature(ID3D12GraphicsCommandList* cm
 
 	// The XeFG context is created on the first evaluation, once the resources are known. Api distinguishes D3D12 from
 	// Vulkan handles while both share a single 1-based counter strictly below 1,000,000.
+	// Serialized with the deferred reaper: an old generator may be destroyed on the threadpool while this one registers.
+	std::scoped_lock reapLock(gEvalReapMutex);
 	*handle = new FeatureHandle{ { AllocateSharedNGXHandleId(), NGXHandleApi::D3D12 }, std::make_shared<FrameGenerator>(device.Get()) };
 
 	return NGX_SUCCESS;
@@ -137,8 +240,11 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_ReleaseFeature(NGXHandle* handle)
 	std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>> signals;
 	if (feature->generator)
 		signals = feature->generator->ActiveGpuSignals();
+	const bool hasSignals = !signals.empty();
 	DeferredDestroy::Add(std::move(feature->generator), /*heavy=*/true, std::move(signals));
 	delete feature;
+	if (hasSignals)
+		ArmDeferredReaper();
 
 	return NGX_SUCCESS;
 }
@@ -152,6 +258,7 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_EvaluateFeature(ID3D12GraphicsCommandList* 
 	if (IsVulkanHandle(handle))
 		return NGX_FAIL_FEATURE_NOT_FOUND;
 
+	std::unique_lock evalLock(gEvalReapMutex);
 	DeferredDestroy::Collect();
 
 	return static_cast<const FeatureHandle*>(handle)->generator->Evaluate(cmdList, *params);
