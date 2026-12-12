@@ -324,13 +324,14 @@ enum class UNetChainEnvMode : uint8_t
     ForceOff = 2, // XEFG_NATIVE_CHAIN=0
 };
 
-// Runtime gate for the D3D12 native U-Net Wave Matrix chain (v17r54; updated v17r64).
+// Runtime gate for the D3D12 native U-Net Wave Matrix chain (v17r54; updated v17r64, v17r71).
 // - XEFG_NATIVE_CHAIN=0: always disabled.
 // - Unset / XEFG_NATIVE_CHAIN=1: enabled by default on both RDNA 4 and RDNA 3 (verified on RX 9070 XT
-//   v17r63: chain 2.049 ms clean, per-layer 2.059 ms clean, stock 3.153 ms; all RDNA 4 SKUs share chain
-//   primary + per-layer fallback with no guard; RX 7800 XT chain 2.02 ms vs 3.55 ms stock, rdna3_perlayer_guard
-//   kept pending Run 4), still requiring native amd_driver_ext, matching amd_ext layout,
-//   256/256 self-test for that layout, and ready shader pack.
+//   v17r63: chain 2.049 ms clean, per-layer 2.059 ms clean, stock 3.153 ms; and RX 7800 XT v17r63:
+//   Run 4 per-layer forced ~150 FPS clean [>=146 FPS gate], A/B median real stock 5.113 ms / per-layer
+//   4.016 ms / chain 4.011 ms, synthetic verify 17/17 EXACT). Both RDNA 4 and RDNA 3 share chain primary
+//   + per-layer amd_ext fallback with no guard, still requiring native amd_driver_ext, matching amd_ext
+//   layout, 256/256 self-test for that layout, and ready shader pack.
 // - RDNA 3 iGPUs run D3D12 dot4 (isNativeAmdDriverExt == false) and are excluded.
 inline constexpr bool ShouldEnableUNetChain(UNetArch gpuArch,
                                             bool isNativeAmdDriverExt,
@@ -492,17 +493,13 @@ inline constexpr ChainInstallState NextChainInstallState(ChainInstallState state
 }
 
 
-// v17r62: RDNA 3 per-layer amd_ext safety guard.
-// Per-layer amd_ext currently exhibits ghosting on RDNA 3 when the U-Net chain is not active.
-// - Applies ONLY to RDNA 3 on the native amd_driver_ext backend (never RDNA 4, RDNA 2, or dot4).
-// - Escape hatch: XEFG_RDNA3_PERLAYER=1 (forcePerLayerEnv == true) allows per-layer for in-game bisection.
-// - Dynamic transition (never latched at frame 1):
-//     * While chain is Compiling / SelfTestPending / Ready (and not failed / not yet Active):
-//       keep D3D12 ExecuteDot4 alive so TickBeforeExecute + graph capture complete and transition
-//       to Active, while guarding per-layer amd_ext dispatches to stock DXIL (zero ghosting!).
-//     * Once chain is Active: AllowPerLayer (U-Net chain handles layers 1..12; Flow runs normally).
-//     * When chain is Unavailable (XEFG_NATIVE_CHAIN=0, compile/verify failed) or failed at runtime:
-//       prefer Vulkan coopmat bridge if available (FallbackVulkanBridge), otherwise stock DXIL (FallbackStockDxil).
+// v17r71: RDNA 3 per-layer amd_ext guard removed (previously added in v17r62).
+// Verified on RX 7800 XT (RDNA 3, 1440p HDR10, Hell is Us, FG x3, build v17r63):
+//   - Run 4 (per-layer forced, chain off): ~150 FPS clean (>= 146 FPS gate).
+//   - A/B median real frame: stock 5.113 ms, per-layer 4.016 ms (-21.5%), chain 4.011 ms (-21.6%).
+//   - Offline synthetic verify: 17/17 layers EXACT (0 diff bytes).
+// RDNA 3 now matches RDNA 4: U-Net chain primary + per-layer amd_ext fallback with no stock/Vulkan guard.
+// XEFG_RDNA3_PERLAYER is retained as a logged no-op for script compatibility.
 enum class Rdna3PerLayerGuardAction : uint8_t
 {
     AllowPerLayer = 0,
@@ -520,20 +517,14 @@ inline constexpr Rdna3PerLayerGuardAction ResolveRdna3PerLayerGuard(
     bool vulkanBridgeAvailable,
     bool forcePerLayerEnv) noexcept
 {
-    if (gpuArch != UNetArch::Rdna3 || !isNativeAmdDriverExt || forcePerLayerEnv || chainActive)
-        return Rdna3PerLayerGuardAction::AllowPerLayer;
-
-    if (!chainFailed &&
-        (chainState == ChainInstallState::Compiling ||
-         chainState == ChainInstallState::SelfTestPending ||
-         chainState == ChainInstallState::Ready))
-    {
-        return Rdna3PerLayerGuardAction::WarmupChainOnStock;
-    }
-
-    return vulkanBridgeAvailable
-        ? Rdna3PerLayerGuardAction::FallbackVulkanBridge
-        : Rdna3PerLayerGuardAction::FallbackStockDxil;
+    (void)gpuArch;
+    (void)isNativeAmdDriverExt;
+    (void)chainState;
+    (void)chainActive;
+    (void)chainFailed;
+    (void)vulkanBridgeAvailable;
+    (void)forcePerLayerEnv;
+    return Rdna3PerLayerGuardAction::AllowPerLayer;
 }
 
 inline constexpr bool ShouldGuardPerLayerToStock(Rdna3PerLayerGuardAction action) noexcept

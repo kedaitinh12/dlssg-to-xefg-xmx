@@ -576,19 +576,26 @@ int main(int argc, char** argv)
 	const uint32_t highestSm = probe.highestShaderModel;
 	ComPtr<IAmdExtD3DShaderIntrinsics> intrinsics;
 	const bool amdIntrOk = EnableAmdIntrinsics(dev.Get(), intrinsics);
-	const int stRdna4 = amdIntrOk ? RunSelfTest(dev.Get(), queue.Get(), alloc.Get(), list.Get(), fence.Get(), ev, fenceVal,
-	                                            wmmaDir / L"amd_ext" / L"xefg_amd_ext_selftest.dxil", false) : -1;
-	const int stRdna3 = amdIntrOk ? RunSelfTest(dev.Get(), queue.Get(), alloc.Get(), list.Get(), fence.Get(), ev, fenceVal,
-	                                            wmmaDir / L"amd_ext_rdna3" / L"xefg_amd_ext_selftest_rdna3.dxil", true) : -1;
-	std::printf("HighestSM=0x%X | AmdExt=%s | self-test rdna4=%d/256 rdna3=%d/256\n",
-		highestSm, amdIntrOk ? "ON" : "OFF", stRdna4, stRdna3);
+	// v17r71: Only run the AMD ext self-test matching the active GPU architecture.
+	// Executing gfx12 WMMA self-test (amd_ext) on RDNA 3 (gfx11) is undefined behavior and can
+	// trigger a delayed DXGI_ERROR_DEVICE_REMOVED (0x887A0005) before stock-verify.
+	const bool tryRdna4SelfTest = amdIntrOk && (archTag == "rdna4");
+	const bool tryRdna3SelfTest = amdIntrOk && (archTag == "rdna3");
+	const int stRdna4 = tryRdna4SelfTest ? RunSelfTest(dev.Get(), queue.Get(), alloc.Get(), list.Get(), fence.Get(), ev, fenceVal,
+	                                                   wmmaDir / L"amd_ext" / L"xefg_amd_ext_selftest.dxil", false) : -1;
+	const int stRdna3 = tryRdna3SelfTest ? RunSelfTest(dev.Get(), queue.Get(), alloc.Get(), list.Get(), fence.Get(), ev, fenceVal,
+	                                                   wmmaDir / L"amd_ext_rdna3" / L"xefg_amd_ext_selftest_rdna3.dxil", true) : -1;
+	const std::string stRdna4Str = tryRdna4SelfTest ? (std::to_string(stRdna4) + "/256") : "skipped";
+	const std::string stRdna3Str = tryRdna3SelfTest ? (std::to_string(stRdna3) + "/256") : "skipped";
+	std::printf("HighestSM=0x%X | AmdExt=%s | self-test rdna4=%s rdna3=%s\n",
+		highestSm, amdIntrOk ? "ON" : "OFF", stRdna4Str.c_str(), stRdna3Str.c_str());
 
 	std::vector<VariantDef> variants = {
 		{ "dot4",          "",              ".dxbc", false, true, "" },
 		{ "dot4_w64",      "wave64",        ".dxbc", false, std::filesystem::exists(wmmaDir / L"wave64"), "missing wmma\\wave64" },
 		{ "dot4_split",    "dot4_split",    ".dxbc", false, std::filesystem::exists(wmmaDir / L"dot4_split"), "missing wmma\\dot4_split" },
-		{ "amd_ext",       "amd_ext",       ".dxil", true,  stRdna4 == 256, "rdna4 self-test != 256" },
-		{ "amd_ext_rdna3", "amd_ext_rdna3", ".dxil", true,  stRdna3 == 256, "rdna3 self-test != 256" },
+		{ "amd_ext",       "amd_ext",       ".dxil", true,  tryRdna4SelfTest && stRdna4 == 256, tryRdna4SelfTest ? "rdna4 self-test != 256" : "skipped on non-rdna4" },
+		{ "amd_ext_rdna3", "amd_ext_rdna3", ".dxil", true,  tryRdna3SelfTest && stRdna3 == 256, tryRdna3SelfTest ? "rdna3 self-test != 256" : "skipped on non-rdna3" },
 		{ "linalg",        "linalg",        ".dxil", false, probe.sm610Supported && probe.waveMmaS8W64Native && probe.wave64Supported && probe.hasLinAlgShaders, "needs native SM 6.10 Wave64 S8 matrix support and shaders" },
 	};
 
@@ -706,6 +713,18 @@ int main(int argc, char** argv)
 		std::vector<xefg_layer_bench::LayerVerifyRow> vRows;
 		bool allVerifyOk = true;
 		const char* dmName = xefg_layer_bench::VerifyDataModeName(verifyDataMode);
+		const HRESULT preVerifyDr = dev->GetDeviceRemovedReason();
+		std::printf("stock-verify pre-loop GetDeviceRemovedReason=0x%08X\n", static_cast<unsigned>(preVerifyDr));
+		bool loggedFirstDeviceRemovedReason = false;
+		auto firstDrSuffix = [&]() -> std::string {
+			if (loggedFirstDeviceRemovedReason)
+				return {};
+			loggedFirstDeviceRemovedReason = true;
+			char drBuf[64]{};
+			std::snprintf(drBuf, sizeof(drBuf), " [GetDeviceRemovedReason=0x%08X]",
+				static_cast<unsigned>(dev->GetDeviceRemovedReason()));
+			return drBuf;
+		};
 
 		for (const auto& vc : verifyCases)
 		{
@@ -740,7 +759,8 @@ int main(int argc, char** argv)
 			const HRESULT rsHr = dev->CreateRootSignature(0, rsBytes.data(), rsBytes.size(), IID_PPV_ARGS(&stockRs));
 			if (FAILED(rsHr))
 			{
-				std::printf("VERIFY %s [%s]: stock CreateRootSignature failed (hr=0x%08X)\n", vc.program.c_str(), shapeStr.c_str(), static_cast<unsigned>(rsHr));
+				const std::string drSuffix = firstDrSuffix();
+				std::printf("VERIFY %s [%s]: stock CreateRootSignature failed (hr=0x%08X)%s\n", vc.program.c_str(), shapeStr.c_str(), static_cast<unsigned>(rsHr), drSuffix.c_str());
 				vRows.push_back({ vc.program, shapeStr, vc.gx, vc.gy, vc.gz, "stock", dmName, "compile_failed", false, 0, 0, 0, "-", false });
 				allVerifyOk = false;
 				continue;
@@ -751,7 +771,8 @@ int main(int argc, char** argv)
 			const HRESULT psoHr = dev->CreateComputePipelineState(&spd, IID_PPV_ARGS(&stockPso));
 			if (FAILED(psoHr))
 			{
-				std::printf("VERIFY %s [%s]: stock CreateComputePipelineState failed (hr=0x%08X)\n", vc.program.c_str(), shapeStr.c_str(), static_cast<unsigned>(psoHr));
+				const std::string drSuffix = firstDrSuffix();
+				std::printf("VERIFY %s [%s]: stock CreateComputePipelineState failed (hr=0x%08X)%s\n", vc.program.c_str(), shapeStr.c_str(), static_cast<unsigned>(psoHr), drSuffix.c_str());
 				vRows.push_back({ vc.program, shapeStr, vc.gx, vc.gy, vc.gz, "stock", dmName, "compile_failed", false, 0, 0, 0, "-", false });
 				allVerifyOk = false;
 				continue;
@@ -777,8 +798,9 @@ int main(int argc, char** argv)
 					const HRESULT candRsHr = dev->CreateRootSignature(0, blob.data(), blob.size(), IID_PPV_ARGS(&cv.rs));
 					if (FAILED(candRsHr))
 					{
-						std::printf("VERIFY %s [%s]: %s CreateRootSignature failed (hr=0x%08X)\n",
-							vc.program.c_str(), shapeStr.c_str(), vd.name.c_str(), static_cast<unsigned>(candRsHr));
+						const std::string drSuffix = firstDrSuffix();
+						std::printf("VERIFY %s [%s]: %s CreateRootSignature failed (hr=0x%08X)%s\n",
+							vc.program.c_str(), shapeStr.c_str(), vd.name.c_str(), static_cast<unsigned>(candRsHr), drSuffix.c_str());
 						vRows.push_back({ vc.program, shapeStr, vc.gx, vc.gy, vc.gz, vd.name, dmName, "compile_failed", false, 0, 0, 0, "-", false });
 						allVerifyOk = false;
 						continue;
@@ -795,8 +817,9 @@ int main(int argc, char** argv)
 				const HRESULT candPsoHr = dev->CreateComputePipelineState(&pd, IID_PPV_ARGS(&cv.pso));
 				if (FAILED(candPsoHr))
 				{
-					std::printf("VERIFY %s [%s]: %s CreateComputePipelineState failed (hr=0x%08X)\n",
-						vc.program.c_str(), shapeStr.c_str(), vd.name.c_str(), static_cast<unsigned>(candPsoHr));
+					const std::string drSuffix = firstDrSuffix();
+					std::printf("VERIFY %s [%s]: %s CreateComputePipelineState failed (hr=0x%08X)%s\n",
+						vc.program.c_str(), shapeStr.c_str(), vd.name.c_str(), static_cast<unsigned>(candPsoHr), drSuffix.c_str());
 					vRows.push_back({ vc.program, shapeStr, vc.gx, vc.gy, vc.gz, vd.name, dmName, "compile_failed", false, 0, 0, 0, "-", false });
 					allVerifyOk = false;
 					continue;

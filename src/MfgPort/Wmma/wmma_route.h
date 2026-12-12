@@ -86,7 +86,6 @@ bool UNetChainReady() noexcept;
 bool UNetChainActive() noexcept;
 bool UNetChainFailed() noexcept;
 bool Rdna3PerLayerForceEnv() noexcept;
-void SetRdna3PerLayerVulkanFallbackActive(bool active) noexcept;
 bool UNetChainVerified() noexcept;
 uint8_t UNetChainState() noexcept;
 uint32_t UNetChainKernelsDone() noexcept;

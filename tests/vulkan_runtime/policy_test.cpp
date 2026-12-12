@@ -4609,54 +4609,46 @@ int main()
 		CHECK(!HudTimingWanted(999ull, 1000ull));
 	}
 
-	// v17r62: RDNA 3 per-layer amd_ext guard, VRAM drift scene-load fix, and fg_reset policy
+	// v17r71: RDNA 3 per-layer amd_ext guard removed (RX 7800 XT v17r63: Run 4 per-layer forced ~150 FPS clean
+	// [>=146 FPS gate]; A/B median real stock 5.113 ms / per-layer 4.016 ms / chain 4.011 ms; synthetic 17/17 EXACT).
+	// Plus VRAM drift scene-load fix and fg_reset policy.
 	{
 		using namespace xefg_unet_chain;
-		// 1. RDNA 3 + amd_ext + chain Active -> AllowPerLayer
-		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Ready, true, false, true, false) == Rdna3PerLayerGuardAction::AllowPerLayer);
-		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Ready, true, false, false, false) == Rdna3PerLayerGuardAction::AllowPerLayer);
-		CHECK(!ShouldGuardPerLayerToStock(Rdna3PerLayerGuardAction::AllowPerLayer));
-
-		// 2. RDNA 3 + amd_ext + chain warming up (Compiling / SelfTestPending / Ready, !failed) -> WarmupChainOnStock (non-latching)
-		for (auto st : { ChainInstallState::Compiling, ChainInstallState::SelfTestPending, ChainInstallState::Ready })
+		// 1. RDNA 3 + amd_ext always allows per-layer regardless of chain state, Vulkan bridge, or XEFG_RDNA3_PERLAYER
+		for (auto st : { ChainInstallState::Idle, ChainInstallState::Compiling, ChainInstallState::SelfTestPending, ChainInstallState::Ready, ChainInstallState::Unavailable })
 		{
-			const auto aVk = ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, st, false, false, true, false);
-			const auto aNoVk = ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, st, false, false, false, false);
-			CHECK(aVk == Rdna3PerLayerGuardAction::WarmupChainOnStock);
-			CHECK(aNoVk == Rdna3PerLayerGuardAction::WarmupChainOnStock);
-			CHECK(ShouldGuardPerLayerToStock(aVk));
-			CHECK(std::string_view(Rdna3PerLayerGuardFallbackName(aVk)) == "stock");
+			for (bool chainActive : { false, true })
+			{
+				for (bool chainFailed : { false, true })
+				{
+					for (bool vkAvail : { false, true })
+					{
+						for (bool forceEnv : { false, true })
+						{
+							const auto a = ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, st, chainActive, chainFailed, vkAvail, forceEnv);
+							CHECK(a == Rdna3PerLayerGuardAction::AllowPerLayer);
+							CHECK(!ShouldGuardPerLayerToStock(a));
+							CHECK(std::string_view(Rdna3PerLayerGuardFallbackName(a)) == "none");
+						}
+					}
+				}
+			}
 		}
-		// Idle (e.g. XEFG_NATIVE_CHAIN=0 never starts async compile) -> immediate fallback
-		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Idle, false, false, true, false) == Rdna3PerLayerGuardAction::FallbackVulkanBridge);
-		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Idle, false, false, false, false) == Rdna3PerLayerGuardAction::FallbackStockDxil);
 
-		// 3. RDNA 3 + amd_ext + chain Unavailable (XEFG_NATIVE_CHAIN=0) or Failed -> prefer vulkan_bridge, else stock
-		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Unavailable, false, false, true, false) == Rdna3PerLayerGuardAction::FallbackVulkanBridge);
-		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Unavailable, false, false, false, false) == Rdna3PerLayerGuardAction::FallbackStockDxil);
-		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Unavailable, false, true, true, false) == Rdna3PerLayerGuardAction::FallbackVulkanBridge);
-		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Unavailable, false, true, false, false) == Rdna3PerLayerGuardAction::FallbackStockDxil);
-		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Ready, false, true, true, false) == Rdna3PerLayerGuardAction::FallbackVulkanBridge);
+		// 2. Helper mapping checks remain consistent
+		CHECK(!ShouldGuardPerLayerToStock(Rdna3PerLayerGuardAction::AllowPerLayer));
+		CHECK(ShouldGuardPerLayerToStock(Rdna3PerLayerGuardAction::WarmupChainOnStock));
 		CHECK(ShouldGuardPerLayerToStock(Rdna3PerLayerGuardAction::FallbackStockDxil));
 		CHECK(!ShouldGuardPerLayerToStock(Rdna3PerLayerGuardAction::FallbackVulkanBridge));
 		CHECK(std::string_view(Rdna3PerLayerGuardFallbackName(Rdna3PerLayerGuardAction::FallbackVulkanBridge)) == "vulkan_bridge");
 		CHECK(std::string_view(Rdna3PerLayerGuardFallbackName(Rdna3PerLayerGuardAction::FallbackStockDxil)) == "stock");
+		CHECK(std::string_view(Rdna3PerLayerGuardFallbackName(Rdna3PerLayerGuardAction::WarmupChainOnStock)) == "stock");
 
-		// 4. Escape hatch: XEFG_RDNA3_PERLAYER=1 allows per-layer even when chain is Unavailable or Failed
-		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Unavailable, false, false, true, true) == Rdna3PerLayerGuardAction::AllowPerLayer);
-		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Unavailable, false, true, false, true) == Rdna3PerLayerGuardAction::AllowPerLayer);
-
-		// 5. Must NOT apply to RDNA 4, non-RDNA3, or non-amd_ext backends
+		// 3. RDNA 4, non-RDNA3, and non-amd_ext backends also return AllowPerLayer
 		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna4, true, ChainInstallState::Unavailable, false, false, true, false) == Rdna3PerLayerGuardAction::AllowPerLayer);
 		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna4, true, ChainInstallState::Unavailable, false, true, false, false) == Rdna3PerLayerGuardAction::AllowPerLayer);
 		CHECK(ResolveRdna3PerLayerGuard(UNetArch::None, true, ChainInstallState::Unavailable, false, false, true, false) == Rdna3PerLayerGuardAction::AllowPerLayer);
 		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, false, ChainInstallState::Unavailable, false, false, true, false) == Rdna3PerLayerGuardAction::AllowPerLayer);
-
-		// 6. Dynamic transition sequence: Compiling -> Ready -> Active -> runtime failure
-		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Compiling, false, false, true, false) == Rdna3PerLayerGuardAction::WarmupChainOnStock);
-		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Ready, false, false, true, false) == Rdna3PerLayerGuardAction::WarmupChainOnStock);
-		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Ready, true, false, true, false) == Rdna3PerLayerGuardAction::AllowPerLayer);
-		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, ChainInstallState::Unavailable, false, true, true, false) == Rdna3PerLayerGuardAction::FallbackVulkanBridge);
 
 		// 7. VRAM drift warning fix: Hell is Us scene load (4218 -> 7626 MiB then flat) must NOT emit 0-streak warning
 		VulkanPolicy::VramDriftTracker sceneJump;

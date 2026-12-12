@@ -1818,86 +1818,13 @@ static bool UseWmma(int32_t model)
 	return eff == Plugin::Path::Wmma;
 }
 
-static xefg_unet_chain::Rdna3PerLayerGuardAction CurrentRdna3PerLayerGuard(bool bridgeAvailable)
-{
-	const auto guardArch = xefg_wmma::IsRdna3() ? xefg_unet_chain::UNetArch::Rdna3
-	                     : xefg_wmma::IsRdna4() ? xefg_unet_chain::UNetArch::Rdna4
-	                                            : xefg_unet_chain::UNetArch::None;
-	const bool isNativeAmdExt = xefg_wmma::NativeWmmaActive() &&
-		xefg_wmma::NativeWmmaBackend() == static_cast<uint8_t>(VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt);
-	return xefg_unet_chain::ResolveRdna3PerLayerGuard(
-		guardArch,
-		isNativeAmdExt,
-		static_cast<xefg_unet_chain::ChainInstallState>(xefg_wmma::UNetChainState()),
-		xefg_wmma::UNetChainActive(),
-		xefg_wmma::UNetChainFailed(),
-		bridgeAvailable,
-		xefg_wmma::Rdna3PerLayerForceEnv());
-}
-
-static void EnsureRdna3PerLayerVulkanBridge(ID3D12Device* dev, int32_t model,
-	uint32_t width, uint32_t height, DXGI_FORMAT format, uint32_t initFlags, uint32_t uiMode)
-{
-	if (!UseWmma(model))
-	{
-		xefg_wmma::SetRdna3PerLayerVulkanFallbackActive(false);
-		return;
-	}
-	if (CurrentRdna3PerLayerGuard(/*bridgeAvailable=*/true) !=
-		xefg_unet_chain::Rdna3PerLayerGuardAction::FallbackVulkanBridge)
-	{
-		xefg_wmma::SetRdna3PerLayerVulkanFallbackActive(false);
-		return;
-	}
-	if (xefg_wmma::IsRdna3Igpu())
-	{
-		xefg_wmma::SetRdna3PerLayerVulkanFallbackActive(false);
-		return;
-	}
-	if (!D3D12VulkanWmma::Active() && dev)
-	{
-		static std::once_flag sRdna3PerLayerVkInit;
-		std::call_once(sRdna3PerLayerVkInit, [&]() {
-			std::string vkWmmaReason;
-			if (D3D12VulkanWmma::Install(dev, vkWmmaReason))
-			{
-				Plugin::wmmaSupport.store(Plugin::WmmaSupport::Supported, std::memory_order_relaxed);
-				if (width > 0u && height > 0u && format != DXGI_FORMAT_UNKNOWN)
-				{
-					const D3D12VulkanWmma::ContextSettings vkSettings{
-						width, height, format, initFlags, uiMode, model
-					};
-					D3D12VulkanWmma::WarmupContextAsync(vkSettings);
-				}
-			}
-		});
-	}
-	if (D3D12VulkanWmma::Active())
-	{
-		xefg_wmma::SetRdna3PerLayerVulkanFallbackActive(true);
-		static std::atomic<bool> sRdna3PerLayerVkLogged{ false };
-		if (!sRdna3PerLayerVkLogged.exchange(true, std::memory_order_acq_rel))
-			Log::Info("rdna3_perlayer_guard \"fallback\":\"vulkan_bridge\"");
-	}
-	else
-	{
-		xefg_wmma::SetRdna3PerLayerVulkanFallbackActive(false);
-	}
-}
-
 static VulkanPolicy::WmmaD3D12Backend ActiveWmmaBackend(int32_t model, bool bridgeAvailable)
 {
-	const auto base = VulkanPolicy::ResolveWmmaD3D12Backend(
+	return VulkanPolicy::ResolveWmmaD3D12Backend(
 		UseWmma(model),
 		xefg_wmma::NativeWmmaActive(),
 		xefg_wmma::UsesD3D12Dot4Override(),
 		bridgeAvailable);
-	if (base == VulkanPolicy::WmmaD3D12Backend::NativeWmma &&
-		CurrentRdna3PerLayerGuard(bridgeAvailable) == xefg_unet_chain::Rdna3PerLayerGuardAction::FallbackVulkanBridge)
-	{
-		return VulkanPolicy::WmmaD3D12Backend::VulkanBridge;
-	}
-	return base;
 }
 
 static bool UseWmmaBridge(int32_t model, bool bridgeAvailable)
@@ -2929,8 +2856,6 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		currentExecRouteReason = "";
 	}
 
-	EnsureRdna3PerLayerVulkanBridge(device.Get(), settings.model,
-		settings.width, settings.height, settings.format, settings.initFlags, settings.uiMode);
 	const bool wantShared = UseWmmaBridge(settings.model, D3D12VulkanWmma::WantsSharedTextures());
 	const bool wmmaReadyRefresh = wantShared && context->wmmaFallbackTouchedShared && D3D12VulkanWmma::ContextReady();
 	if (context->sharedTexturesMode != wantShared || wmmaReadyRefresh)
@@ -3447,9 +3372,6 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			}
 		});
 	}
-
-	EnsureRdna3PerLayerVulkanBridge(device.Get(), settings.model,
-		settings.width, settings.height, settings.format, settings.initFlags, settings.uiMode);
 
 	// Fractional FlipMeter TargetFps timestamps (DLSSG.InterpolationTime) evaluate one custom-t frame per call
 	// through the patched XeFG::Execute step rather than the fixed-step multi-frame Vulkan batch path.
