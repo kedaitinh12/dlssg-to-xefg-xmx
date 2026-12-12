@@ -85,6 +85,7 @@ namespace HudTier
 		bool useHudlessAsSceneSource = false; // Feed clean (or tone-matched) HUDless as scene source while Diff-Composite runs
 		bool runToneMapMatch = false;         // Tier 3 dynamic/HDR engine: inline 256-bin log-luminance median LUT (lazy allocated)
 		bool runHudDiffGuard = false;         // Run lightweight 1/16-pixel Real-vs-Hudless diff counter
+		bool runRawRecheck = false;           // Tier 3 tonemap-mismatch: periodic (~500ms) raw HUDless diff probe to detect recovery to Tier 1
 		bool runHudDiffComposite = false;     // Run 3x3 HUD-diff composite onto generated output (Tier 2 or Tier 3 Hybrid)
 		bool runStaticHudUpdate = false;      // Tier 3 static engine: temporal stability map update on real frames
 		bool runStaticHudComposite = false;   // Tier 3 static engine: static HUD composite onto generated output
@@ -110,6 +111,8 @@ namespace HudTier
 		static constexpr uint32_t kEverHealthyConfirmFrames = 4u;
 		static constexpr uint32_t kEmptyConfirmFrames = 30u;
 		static constexpr uint32_t kRecoveryConfirmFrames = 12u;
+		static constexpr uint64_t kRawRecheckIntervalMs = 500ull;
+		static constexpr uint64_t kTransitionGraceMs = 2000ull;
 
 		// Adaptive Tier 1 diff-guard probe cadence (shared by DX12 and Vulkan):
 		// every real frame during 8-frame warmup, 1/4 while recovering from fallback, 1/16 in steady state (>93% less GPU cost).
@@ -158,6 +161,11 @@ namespace HudTier
 			inOverlay_ = false;
 			overlayStartValid_ = false;
 			overlayStartMs_ = 0u;
+			transitionGraceValid_ = false;
+			transitionGraceStartMs_ = 0u;
+			rawRecheckLastValid_ = false;
+			rawRecheckLastMs_ = 0u;
+			recoveredPending_ = false;
 			gpuMarkedBroken_ = false;
 			gpuMarkedEmpty_ = false;
 			toneMapMatchFailed_ = false;
@@ -237,6 +245,23 @@ namespace HudTier
 			return resetEverHealthy;
 		}
 
+		// Arms a 2-second grace window after context creation, game_reset, or long_pause.
+		// High-diff/empty loading or transition samples during this window are treated as skipVerdict
+		// so transient loading screens cannot push HUD protection into Tier 3.
+		void NotifyTransition(uint64_t nowMs) noexcept
+		{
+			transitionGraceValid_ = true;
+			transitionGraceStartMs_ = nowMs;
+			brokenStreak_ = 0;
+		}
+
+		bool IsInTransitionGrace(uint64_t nowMs) const noexcept
+		{
+			if (!transitionGraceValid_)
+				return false;
+			return nowMs >= transitionGraceStartMs_ && (nowMs - transitionGraceStartMs_) < kTransitionGraceMs;
+		}
+
 		// Returns whether the analyze-only 1/16-pixel HUD diff guard should run on this real frame.
 		bool ShouldRunDiffGuard(uint64_t guardFrame) const noexcept
 		{
@@ -246,6 +271,21 @@ namespace HudTier
 				? kRecoveryGuardStride
 				: kSteadyGuardStride;
 			return (guardFrame % stride) == 0u;
+		}
+
+		// Returns true once every ~kRawRecheckIntervalMs (500ms) while in Tier 3 tonemap-mismatch
+		// so the backend can probe raw HUDless diff without disturbing Tier 3's tone-matched composite.
+		bool ShouldRunRawRecheck(uint64_t nowMs) noexcept
+		{
+			if (!gpuMarkedBroken_ || hudGuardTripped_)
+				return false;
+			if (!rawRecheckLastValid_ || nowMs < rawRecheckLastMs_ || (nowMs - rawRecheckLastMs_) >= kRawRecheckIntervalMs)
+			{
+				rawRecheckLastValid_ = true;
+				rawRecheckLastMs_ = nowMs;
+				return true;
+			}
+			return false;
 		}
 
 		// Feeds the non-blocking GPU readback of |Real - Hudless| > tolerance (1/16 sampled fraction in [0, 1]).
@@ -262,6 +302,19 @@ namespace HudTier
 			lastDiffFromToneMatch_ = fromToneMatched;
 			if (skipVerdict)
 				return;
+
+			if (transitionGraceValid_)
+			{
+				if (nowMs >= transitionGraceStartMs_ && (nowMs - transitionGraceStartMs_) < kTransitionGraceMs)
+				{
+					if (fraction > kBrokenDiffFraction || fraction < kEmptyDiffFraction)
+						return;
+				}
+				else
+				{
+					transitionGraceValid_ = false;
+				}
+			}
 
 			// Sliding-window HudGuard (12 of last 16 samples > 70%, gated on !everHealthy_ && gpuMarkedBroken_ so
 			// long full-screen maps/menus in healthy gameplay still self-recover when closed, while persistently
@@ -388,6 +441,9 @@ namespace HudTier
 					matchedBrokenStreak_ = 0;
 					catastrophicMatchedStreak_ = 0;
 					healthyStreak_ = 0;
+					rawRecheckLastValid_ = false;
+					rawRecheckLastMs_ = 0u;
+					recoveredPending_ = true;
 				}
 			}
 			else
@@ -565,6 +621,7 @@ namespace HudTier
 					d.useHudlessAsSceneSource = true;
 					d.runToneMapMatch = true;
 					d.runHudDiffGuard = true;
+					d.runRawRecheck = gpuMarkedBroken_ && !in.hudlessFormatMismatch && in.hudlessStructurallyValid;
 					d.runHudDiffComposite = !toneMatchedDiffUnsafe;
 					d.reason = in.hudlessFormatMismatch
 						? "hudless-format-mismatch -> tier3-hybrid"
@@ -596,6 +653,12 @@ namespace HudTier
 
 		bool EverHealthy() const noexcept { return everHealthy_; }
 		bool IsInOverlay() const noexcept { return inOverlay_; }
+		bool ConsumeRecovered() noexcept
+		{
+			const bool was = recoveredPending_;
+			recoveredPending_ = false;
+			return was;
+		}
 		bool IsGpuMarkedBroken() const noexcept { return gpuMarkedBroken_; }
 		bool IsGpuMarkedEmpty() const noexcept { return gpuMarkedEmpty_; }
 		bool IsToneMapMatchFailed() const noexcept { return toneMapMatchFailed_; }
@@ -617,6 +680,11 @@ namespace HudTier
 		bool inOverlay_ = false;
 		bool overlayStartValid_ = false;
 		uint64_t overlayStartMs_ = 0u;
+		bool transitionGraceValid_ = false;
+		uint64_t transitionGraceStartMs_ = 0u;
+		bool rawRecheckLastValid_ = false;
+		uint64_t rawRecheckLastMs_ = 0u;
+		bool recoveredPending_ = false;
 		bool gpuMarkedBroken_ = false;
 		bool gpuMarkedEmpty_ = false;
 		bool toneMapMatchFailed_ = false;

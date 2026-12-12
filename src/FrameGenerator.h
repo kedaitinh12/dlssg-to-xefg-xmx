@@ -73,6 +73,7 @@ private:
 		VulkanPolicy::Subrect2D outputInterpolatedSubrect{};
 		bool halved = false;
 		bool padSplat = false;
+		bool rawHudRecheckRecorded = false;
 		bool valid = false;
 	};
 

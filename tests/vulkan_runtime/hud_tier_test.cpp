@@ -711,6 +711,132 @@ int main()
 		CHECK(IsYCoCgStaticMatch(nanVal, -2.0f, infVal, 0.0f, 0.0f, 0.0f, 0.008f, true));
 	}
 
+	// 24. Tier 3 tonemap-mismatch raw HUDless recheck (v17r70):
+	//     - While in T3 with Tone-Map Matcher active, Decision::runRawRecheck is true and throttles at 500ms.
+	//     - Tone-matched samples keep T3 running without recovering; 12 consecutive healthy raw samples (<= 30%)
+	//       recover back to Tier 1 Native and fire ConsumeRecovered() once.
+	//     - Forced Tier 3 and format-mismatch Tier 3 do NOT enable runRawRecheck.
+	{
+		StateMachine sm;
+		Inputs in;
+		in.mode = Mode::Auto;
+		in.hasGameHudless = true;
+		in.hudlessStructurallyValid = true;
+		in.gpuComputeAvailable = true;
+		in.toneMapMatchAvailable = true;
+
+		// Trigger Tier 3 tonemap-mismatch (6 broken raw samples).
+		for (int i = 0; i < 6; ++i)
+			sm.FeedHudDiffFraction(0.85f, false, false, 10000ull + i * 16ull);
+		CHECK(sm.IsGpuMarkedBroken());
+		Decision dT3 = sm.Evaluate(in);
+		CHECK(dT3.activeTier == ActiveTier::Tier3Hybrid);
+		CHECK(dT3.runToneMapMatch);
+		CHECK(dT3.runHudDiffComposite);
+		CHECK(dT3.runRawRecheck);
+
+		// Forced Tier 3 and format-mismatch Tier 3 must NOT request raw recheck.
+		Inputs forcedIn = in;
+		forcedIn.mode = Mode::Tier3Hybrid;
+		CHECK(!sm.Evaluate(forcedIn).runRawRecheck);
+		Inputs fmtMismatchIn = in;
+		fmtMismatchIn.hudlessFormatMismatch = true;
+		CHECK(!sm.Evaluate(fmtMismatchIn).runRawRecheck);
+
+		// Raw recheck cadence is ~500ms.
+		CHECK(sm.ShouldRunRawRecheck(20000ull));
+		CHECK(!sm.ShouldRunRawRecheck(20100ull));
+		CHECK(!sm.ShouldRunRawRecheck(20499ull));
+		CHECK(sm.ShouldRunRawRecheck(20500ull));
+
+		// Tone-matched healthy samples alone do NOT recover T3 -> T1.
+		for (int i = 0; i < 20; ++i)
+			sm.FeedHudDiffFraction(0.05f, true, false, 21000ull + i * 16ull);
+		CHECK(sm.IsGpuMarkedBroken());
+		CHECK(!sm.ConsumeRecovered());
+
+		// Interleaved tone-matched samples + 11 healthy raw rechecks: still in T3 (no premature tier switch).
+		for (int i = 0; i < 11; ++i)
+		{
+			sm.FeedHudDiffFraction(0.08f, true, false, 22000ull + i * 500ull);
+			sm.FeedHudDiffFraction(0.04f, false, false, 22016ull + i * 500ull);
+		}
+		CHECK(sm.IsGpuMarkedBroken());
+		CHECK(sm.Evaluate(in).activeTier == ActiveTier::Tier3Hybrid);
+		CHECK(!sm.ConsumeRecovered());
+
+		// 12th consecutive healthy raw recheck recovers cleanly to Tier 1 Native and latches ConsumeRecovered() once.
+		sm.FeedHudDiffFraction(0.04f, false, false, 28000ull);
+		CHECK(!sm.IsGpuMarkedBroken());
+		CHECK(sm.ConsumeRecovered());
+		CHECK(!sm.ConsumeRecovered());
+		Decision dRec = sm.Evaluate(in);
+		CHECK(dRec.activeTier == ActiveTier::Tier1Native);
+		CHECK(!dRec.runRawRecheck);
+		CHECK(std::string_view(dRec.reason) == "tier1-native-hudless");
+	}
+
+	// 25. Transition grace window (v17r70): 100% diff during the first 2 seconds after context creation,
+	//     game_reset, or long_pause is treated as skipVerdict and does NOT push into Tier 3.
+	{
+		StateMachine sm;
+		Inputs in;
+		in.mode = Mode::Auto;
+		in.hasGameHudless = true;
+		in.hudlessStructurallyValid = true;
+		in.gpuComputeAvailable = true;
+		in.toneMapMatchAvailable = true;
+
+		// Context just created at t=1000ms: 100% diff loading screen for 1.9s must not mark broken.
+		sm.NotifyTransition(1000ull);
+		CHECK(sm.IsInTransitionGrace(1000ull));
+		CHECK(sm.IsInTransitionGrace(2999ull));
+		CHECK(!sm.IsInTransitionGrace(3000ull));
+
+		for (int i = 0; i < 30; ++i)
+			sm.FeedHudDiffFraction(1.00f, false, false, 1050ull + i * 60ull); // up to t=2790ms < 3000ms
+		CHECK(!sm.IsGpuMarkedBroken());
+		CHECK(!sm.IsHudGuardTripped());
+		CHECK(sm.LastDiffFraction() == 1.00f);
+		Decision dGrace = sm.Evaluate(in);
+		CHECK(dGrace.activeTier == ActiveTier::Tier1Native);
+		CHECK(std::string_view(dGrace.reason) == "tier1-native-hudless");
+
+		// Healthy gameplay resumes after loading: stays Tier 1 and latches everHealthy_.
+		for (int i = 0; i < 4; ++i)
+			sm.FeedHudDiffFraction(0.03f, false, false, 3100ull + i * 16ull);
+		CHECK(sm.EverHealthy());
+		CHECK(!sm.IsGpuMarkedBroken());
+	}
+
+	// 26. Truly broken HUDless (e.g. persistent HDR tonemap mismatch > 2s after context creation)
+	//     still escalates to Tier 3 Hybrid once the 2-second grace window expires.
+	{
+		StateMachine sm;
+		Inputs in;
+		in.mode = Mode::Auto;
+		in.hasGameHudless = true;
+		in.hudlessStructurallyValid = true;
+		in.gpuComputeAvailable = true;
+		in.toneMapMatchAvailable = true;
+
+		sm.NotifyTransition(5000ull);
+		// High diff inside grace window (5000..6900ms): ignored.
+		for (int i = 0; i < 10; ++i)
+			sm.FeedHudDiffFraction(0.92f, false, false, 5100ull + i * 180ull);
+		CHECK(!sm.IsGpuMarkedBroken());
+
+		// Grace window expired at t >= 7000ms: 6 broken samples escalate to Tier 3 Hybrid as before.
+		for (int i = 0; i < 6; ++i)
+			sm.FeedHudDiffFraction(0.92f, false, false, 7000ull + i * 50ull);
+		CHECK(sm.IsGpuMarkedBroken());
+		Decision dBroken = sm.Evaluate(in);
+		CHECK(dBroken.activeTier == ActiveTier::Tier3Hybrid);
+		CHECK(dBroken.runToneMapMatch);
+		CHECK(dBroken.runRawRecheck);
+		CHECK(std::string_view(dBroken.reason) == "hudless-tonemap-mismatch -> tier3-hybrid");
+	}
+
 	std::printf("hud_tier_test: %d checks, %d failed\n", gChecks, gFailures);
 	return gFailures == 0 ? 0 : 1;
 }

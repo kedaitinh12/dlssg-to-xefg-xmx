@@ -212,6 +212,7 @@ namespace
 		VkImageView motionView = VK_NULL_HANDLE;
 		bool hasHudless = false;
 		bool hasUi = false;
+		bool rawHudRecheckRecorded = false;
 		bool reset = false;
 		float view[16]{};
 		float projection[16]{};
@@ -1623,6 +1624,7 @@ namespace
 
 		f.context = context;
 		f.vramDrift.Reset();
+		f.hudTierState.NotifyTransition(GetTickCount64());
 		f.outputRecreateCooldownBatches = 0;
 		SetModelName(model);
 
@@ -2263,7 +2265,7 @@ namespace
 				if (canRunDiff && canRunStatic && d.hudHybridReady)
 				{
 					// Single fused Tier 3 Hybrid pass: 1/2 VRAM bandwidth, 0 intermediate compute barrier per generated frame.
-					const bool updateCounter = (outIdx == 0);
+					const bool updateCounter = (outIdx == 0) && !curSlot.rawHudRecheckRecorded;
 					if (updateCounter)
 					{
 						d.vkCmdFillBuffer(command, f.hudCounterGpuBuf, 0, 4, 0u);
@@ -2289,7 +2291,7 @@ namespace
 				{
 					if (canRunDiff)
 					{
-						const bool updateCounter = (outIdx == 0);
+						const bool updateCounter = (outIdx == 0) && !curSlot.rawHudRecheckRecorded;
 						if (updateCounter)
 						{
 							d.vkCmdFillBuffer(command, f.hudCounterGpuBuf, 0, 4, 0u);
@@ -2608,6 +2610,8 @@ namespace
 				f.hudTierState.LastDiffFraction() * 100.0f, f.hudTierState.LastStaticFraction() * 100.0f);
 		}
 		{
+			if (f.hudTierState.ConsumeRecovered())
+				Log::Info("hud_tier \"state\":\"recovered\",\"diff\":{:.4f}", f.hudTierState.LastDiffFraction());
 			const bool nowOverlay = f.hudTierState.IsInOverlay();
 			if (nowOverlay && !f.loggedHudOverlay)
 				Log::Info("hud_tier \"state\":\"overlay\",\"diff\":{:.4f}", f.hudTierState.LastDiffFraction());
@@ -2643,6 +2647,7 @@ namespace
 		if (storm.justEnteredStorm)
 			Log::Warn("fg_reset \"state\":\"game_reset_storm\",\"consecutive_frames\":{}", storm.consecutiveFrames);
 		bool reset = storm.effectiveGameReset;
+		bool longPause = false;
 
 		// Long-pause / Alt+Tab / window-minimize history reset (>500 ms between real frames), matching DX12.
 		const auto nowReal = std::chrono::steady_clock::now();
@@ -2650,9 +2655,12 @@ namespace
 			std::chrono::duration_cast<std::chrono::milliseconds>(nowReal - f.lastRealFrameTime).count() > 500)
 		{
 			reset = true;
+			longPause = true;
 		}
 		f.lastRealFrameTime = nowReal;
 		f.hasLastRealFrameTime = true;
+		if (storm.effectiveGameReset || longPause)
+			f.hudTierState.NotifyTransition(GetTickCount64());
 
 		// DRS / Subrect Change Detector (dlssg-0.4.2 M3): force history reset if any active subrect changes
 		// between consecutive batches even when the game omits DLSSG.Reset.
@@ -2861,6 +2869,7 @@ namespace
 
 		// Record inline Tier 3 Hybrid Tone-Map Match, Tier 1 Pixel-Diff Guard, and/or Tier 3 Static-HUD update (0 extra submits / 0 PCL)
 		f.activeBatchSlot = f.current;
+		slot.rawHudRecheckRecorded = false;
 		if (d.hudPipelinesReady && f.hudResourcesReady)
 		{
 			++f.hudRealFrameCount;
@@ -2873,9 +2882,12 @@ namespace
 			}
 
 			const bool hudTransitionFrame = !f.havePrevious || reset;
-			const bool wantDiffGuard = f.hudDecision.runHudDiffGuard && !f.hudDecision.runHudDiffComposite &&
+			const bool runRawRecheck = f.hudDecision.runRawRecheck && slot.hasHudless && slot.bbView && slot.hudlessView &&
+				!hudTransitionFrame && f.hudTierState.ShouldRunRawRecheck(GetTickCount64());
+			const bool wantDiffGuard = !runRawRecheck && f.hudDecision.runHudDiffGuard && !f.hudDecision.runHudDiffComposite &&
 				slot.hasHudless && slot.bbView && slot.hudlessView && !hudTransitionFrame;
-			const bool doDiffGuard = wantDiffGuard && f.hudTierState.ShouldRunDiffGuard(++f.hudDiffGuardFrameCounter);
+			const bool doDiffGuard = runRawRecheck || (wantDiffGuard && f.hudTierState.ShouldRunDiffGuard(++f.hudDiffGuardFrameCounter));
+			slot.rawHudRecheckRecorded = runRawRecheck;
 			const bool doStaticUpdate = f.hudDecision.runStaticHudUpdate && slot.bbView && f.staticCountView;
 			if (doDiffGuard || doStaticUpdate)
 			{

@@ -2132,6 +2132,7 @@ bool FrameGenerator::CreateContext()
 		DeferredDestroy::Add(std::move(retiredOld), /*heavy=*/true, ActiveGpuSignals());
 	}
 
+	hudTierState.NotifyTransition(GetTickCount64());
 	routeLaunches = UseWmma(settings.model) ? xefg_wmma::Snapshot().launches : xefg_cuda::Snapshot().launches;
 	routeFrames = 0;
 	routeReported = false;
@@ -2608,6 +2609,8 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			hudTierState.LastDiffFraction() * 100.0f, hudTierState.LastStaticFraction() * 100.0f);
 	}
 	{
+		if (hudTierState.ConsumeRecovered())
+			Log::Info("hud_tier \"state\":\"recovered\",\"diff\":{:.4f}", hudTierState.LastDiffFraction());
 		const bool nowOverlay = hudTierState.IsInOverlay();
 		if (nowOverlay && !loggedHudOverlay)
 			Log::Info("hud_tier \"state\":\"overlay\",\"diff\":{:.4f}", hudTierState.LastDiffFraction());
@@ -3073,6 +3076,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	const bool hudTransitionFrame = gameReset || !previous.valid || !previous.backbuffer;
 
 	frame.matchedHudless = nullptr;
+	frame.rawHudRecheckRecorded = false;
 	if (hudComputeReady && captured)
 	{
 		hudTierPass.BeginRealFrame();
@@ -3086,16 +3090,18 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 				tmMode, forceRefit);
 		}
 		// Tier 1 Native (or Tier 3 recovery monitoring): analyze-only 1/16-pixel Real vs Hudless diff guard.
-		// Skip DLSSG.Reset / missing-previous-frame transitions, probe every frame during 8-frame warmup,
-		// 1 in 4 frames while recovering from fallback, and 1 in 16 frames in steady state (>93% less GPU cost).
-		if (hudDecision.runHudDiffGuard && !hudDecision.runHudDiffComposite && hudlessCaptured && frame.hudless && !hudTransitionFrame)
+		// Also runs a periodic (~500ms) raw HUDless recheck in Tier 3 tonemap-mismatch so recovery to Tier 1
+		// is detected without changing the tone-matched composite source.
+		const bool runRawRecheck = hudDecision.runRawRecheck && hudlessCaptured && frame.hudless &&
+			!hudTransitionFrame && hudTierState.ShouldRunRawRecheck(GetTickCount64());
+		const bool runDiffGuard = !runRawRecheck && hudDecision.runHudDiffGuard && !hudDecision.runHudDiffComposite &&
+			hudlessCaptured && frame.hudless && !hudTransitionFrame &&
+			hudTierState.ShouldRunDiffGuard(++context->hudDiffGuardFrameCounter);
+		if (runRawRecheck || runDiffGuard)
 		{
-			const uint64_t guardFrame = ++context->hudDiffGuardFrameCounter;
-			if (hudTierState.ShouldRunDiffGuard(guardFrame))
-			{
-				hudTierPass.RecordHudDiffGuard(cmdList, frame.backbuffer.Get(), XeFGInputState,
-					frame.hudless.Get(), XeFGInputState);
-			}
+			hudTierPass.RecordHudDiffGuard(cmdList, frame.backbuffer.Get(), XeFGInputState,
+				frame.hudless.Get(), XeFGInputState);
+			frame.rawHudRecheckRecorded = runRawRecheck;
 		}
 		// Tier 3 Static HUD Mask: update per-pixel temporal stability map across consecutive real frames.
 		if (hudDecision.runStaticHudUpdate)
@@ -3196,6 +3202,8 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	}
 	if (captured)
 		context->lastRealFrameTickMs = nowTickMs;
+	if (resetMask & (FgResetPolicy::kGameReset | FgResetPolicy::kLongPause))
+		hudTierState.NotifyTransition(nowTickMs);
 
 	// Dynamic Resolution / Subrect Change Detector: reset XeFG history if active render/viewport rect changed
 	if (captured && previous.valid)
@@ -4762,12 +4770,13 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 				{
 					ID3D12Resource* compositeHudless = (hudDecision.runToneMapMatch && curFrame.matchedHudless)
 						? curFrame.matchedHudless : curFrame.hudless.Get();
+					const bool updateDiffCounter = (frameIndex == 1) && !curFrame.rawHudRecheckRecorded;
 					if (runTier2 && runTier3 && compositeHudless && hudTierPass.HasHybridComposite())
 					{
 						// Single fused compute pass for Tier 3 Hybrid (1/2 VRAM bandwidth, 0 intermediate UAV barrier).
 						hudTierPass.RecordHybridHudComposite(cmdList, curFrame.backbuffer.Get(), XeFGInputState,
 							compositeHudless, XeFGInputState, compositeTarget, OutputState,
-							frameIndex == 1, debugMagenta, hudDecision.runToneMapMatch && curFrame.matchedHudless != nullptr);
+							updateDiffCounter, debugMagenta, hudDecision.runToneMapMatch && curFrame.matchedHudless != nullptr);
 					}
 					else
 					{
@@ -4775,7 +4784,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 						{
 							hudTierPass.RecordHudDiffComposite(cmdList, curFrame.backbuffer.Get(), XeFGInputState,
 								compositeHudless, XeFGInputState, compositeTarget, OutputState,
-								frameIndex == 1, debugMagenta, hudDecision.runToneMapMatch && curFrame.matchedHudless != nullptr);
+								updateDiffCounter, debugMagenta, hudDecision.runToneMapMatch && curFrame.matchedHudless != nullptr);
 						}
 						// In Tier 3 Hybrid, Static HUD Mask runs alongside Tone-Map Match to lock fixed UI (crosshairs/text)
 						// sharp, and takes over completely when HUDLess is missing or Tone-Map Match is unavailable.
