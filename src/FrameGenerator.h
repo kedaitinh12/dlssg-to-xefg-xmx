@@ -222,6 +222,7 @@ private:
 	HudTier::Decision hudDecision{};
 	HudTier::ActiveTier loggedHudTier = HudTier::ActiveTier::Interpolated;
 	bool hasLoggedHudTier = false;
+	bool loggedHudOverlay = false;
 	uint32_t vramUsageMiB = 0;
 	uint32_t vramBudgetMiB = 0;
 	VulkanPolicy::VramDriftTracker vramDrift;

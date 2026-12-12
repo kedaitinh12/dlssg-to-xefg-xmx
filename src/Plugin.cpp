@@ -777,15 +777,20 @@ namespace
 		const bool cudaReady = Plugin::cudaSupport.load() == Plugin::CudaSupport::Supported;
 		const bool wmmaReady = Plugin::wmmaSupport.load() == Plugin::WmmaSupport::Supported;
 		const bool dp4aPerfReady = isD3D12;
-		const bool autoRdna2 = !Plugin::options.pathExplicit.load(std::memory_order_relaxed) && xefg_wmma::IsRdna2();
+		const bool pathExplicit = Plugin::options.pathExplicit.load(std::memory_order_relaxed);
+		const bool autoRdna2 = !pathExplicit && xefg_wmma::IsRdna2();
 		const auto resolvedPath = Plugin::ResolveEffectivePath((Plugin::Path)path,
 			Plugin::gpuVendorId.load(std::memory_order_relaxed), xmxReady, cudaReady, wmmaReady, true, dp4aPerfReady, autoRdna2);
 		if ((int32_t)resolvedPath != path)
 		{
-			Plugin::RecordPathFallback((Plugin::Path)path, resolvedPath);
+			if (pathExplicit)
+				Plugin::RecordPathFallback((Plugin::Path)path, resolvedPath);
 			path = (int32_t)resolvedPath;
 			Plugin::options.path = resolvedPath;
-			api->SetInt(self, "NetworkPath", path);
+			// An Auto path is not the user's choice: storing it would make NetworkPath explicit after the next
+			// "Save Settings" and turn the Auto rules (RDNA 2 DP4A Performance, no fallback notice) off for good.
+			if (pathExplicit)
+				api->SetInt(self, "NetworkPath", path);
 		}
 
 		const auto uiVis = VulkanPolicy::ComputeUiFeatureVisibility(
@@ -800,6 +805,7 @@ namespace
 			api->SetInt(self, "NetworkPath", path);
 			NotifySettingChanged(NoticeKind::LiveSaved, "Network path");
 		}
+		if (Plugin::options.pathExplicit.load(std::memory_order_relaxed))
 		{
 			const int32_t fbFrom = Plugin::fallbackFromPath.load(std::memory_order_relaxed);
 			const int32_t fbTo = Plugin::fallbackToPath.load(std::memory_order_relaxed);
@@ -872,10 +878,16 @@ namespace
 				   "  for maximum DX12/Vulkan FPS and lowest frametime overhead.");
 
 		bool hudDebug = Plugin::options.hudDebugMagenta;
-		if (api->Checkbox("HUD mask debug (magenta)", &hudDebug))
+		const bool hudDebugDisabled = !hudlessUi;
 		{
-			Plugin::options.hudDebugMagenta = hudDebug;
-			NotifySettingChanged(NoticeKind::LiveTemp, "HUD mask debug");
+			ScopedDisable dis(hudDebugDisabled);
+			if (api->Checkbox(hudDebugDisabled
+				? "HUD mask debug (magenta) (needs HUDless UI)"
+				: "HUD mask debug (magenta)", &hudDebug))
+			{
+				Plugin::options.hudDebugMagenta = hudDebug;
+				NotifySettingChanged(NoticeKind::LiveTemp, "HUD mask debug");
+			}
 		}
 		HelpMarker("Test mode: highlights detected HUD areas in bright pink so you can\n"
 				   "check if Tier 2 or Tier 3 is protecting your crosshair and UI accurately.");

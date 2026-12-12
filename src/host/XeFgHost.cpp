@@ -703,7 +703,8 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 		s.mfgPortInstalled);
 	if (resolved != curPath)
 	{
-		Plugin::RecordPathFallback(curPath, resolved);
+		if (Plugin::options.pathExplicit.load(std::memory_order_relaxed))
+			Plugin::RecordPathFallback(curPath, resolved);
 		Plugin::options.path.store(resolved, std::memory_order_relaxed);
 		Log::Info("Host route normalized network path '{}' -> '{}' for vendor 0x{:04X}",
 			Plugin::PathName(curPath), Plugin::PathName(resolved), vendorId);

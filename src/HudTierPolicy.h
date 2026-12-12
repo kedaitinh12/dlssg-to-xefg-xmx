@@ -106,6 +106,7 @@ namespace HudTier
 		static constexpr float kHealthyMaxFraction = 0.30f;
 		static constexpr uint32_t kBrokenConfirmFrames = 6u;
 		static constexpr uint32_t kHealthyOverlayConfirmFrames = 14u;
+		static constexpr uint64_t kHealthyOverlayTimeoutMs = 30000ull;
 		static constexpr uint32_t kEverHealthyConfirmFrames = 4u;
 		static constexpr uint32_t kEmptyConfirmFrames = 30u;
 		static constexpr uint32_t kRecoveryConfirmFrames = 12u;
@@ -154,6 +155,9 @@ namespace HudTier
 			hudGuardMeasured_ = 0;
 			hudGuardTripped_ = false;
 			everHealthy_ = false;
+			inOverlay_ = false;
+			overlayStartValid_ = false;
+			overlayStartMs_ = 0u;
 			gpuMarkedBroken_ = false;
 			gpuMarkedEmpty_ = false;
 			toneMapMatchFailed_ = false;
@@ -181,6 +185,9 @@ namespace HudTier
 			{
 				resetEverHealthy = everHealthy_;
 				everHealthy_ = false;
+				inOverlay_ = false;
+				overlayStartValid_ = false;
+				overlayStartMs_ = 0u;
 				healthyConfirmCount_ = 0u;
 				emptyStreak_ = 0u;
 				recentHudlessCount_ = 0u;
@@ -205,6 +212,9 @@ namespace HudTier
 				// Brand-new resource pointer outside the established ring -> game switched HUDLess source.
 				resetEverHealthy = true;
 				everHealthy_ = false;
+				inOverlay_ = false;
+				overlayStartValid_ = false;
+				overlayStartMs_ = 0u;
 				healthyConfirmCount_ = 0u;
 				emptyStreak_ = 0u;
 				recentHudlessCount_ = 0u;
@@ -242,7 +252,7 @@ namespace HudTier
 		// Pass fromToneMatched = true when the sample came from Tier 3's tone-matched HUDless output.
 		// Pass skipVerdict = true on camera-cut / reset / invalid-history transition frames to record telemetry
 		// without advancing escalation or recovery streaks.
-		void FeedHudDiffFraction(float fraction, bool fromToneMatched = false, bool skipVerdict = false) noexcept
+		void FeedHudDiffFraction(float fraction, bool fromToneMatched = false, bool skipVerdict = false, uint64_t nowMs = 0u) noexcept
 		{
 			if (!(fraction >= 0.0f && fraction <= 1.0f))
 				return;
@@ -304,13 +314,34 @@ namespace HudTier
 			{
 				healthyStreak_ = 0;
 				emptyStreak_ = 0;
-				// Once HUDLess is proven healthy in this session, require a longer confirmation streak on
-				// >=60% diff spikes (typical full-screen pause/map/inventory overlays) while still catching
-				// persistent mid-session HDR/exposure mismatches.
-				const uint32_t needed = (everHealthy_ && fraction >= kFullScreenOverlayFraction)
-					? kHealthyOverlayConfirmFrames
-					: kBrokenConfirmFrames;
-				if (++brokenStreak_ >= needed)
+				if (everHealthy_)
+				{
+					// Once HUDLess is proven healthy in this session, treat high-diff spikes (menus/maps)
+					// as an overlay without recreating the XeFG context; only escalate to broken if the
+					// high diff persists continuously for >= kHealthyOverlayTimeoutMs (e.g. mid-session HDR toggle).
+					if (!gpuMarkedBroken_)
+					{
+						if (!overlayStartValid_)
+						{
+							overlayStartValid_ = true;
+							overlayStartMs_ = nowMs;
+							inOverlay_ = true;
+						}
+						else if (nowMs >= overlayStartMs_ && (nowMs - overlayStartMs_) >= kHealthyOverlayTimeoutMs)
+						{
+							gpuMarkedBroken_ = true;
+							gpuMarkedEmpty_ = false;
+							inOverlay_ = false;
+							overlayStartValid_ = false;
+							overlayStartMs_ = 0u;
+						}
+						else
+						{
+							inOverlay_ = true;
+						}
+					}
+				}
+				else if (++brokenStreak_ >= kBrokenConfirmFrames)
 				{
 					gpuMarkedBroken_ = true;
 					gpuMarkedEmpty_ = false;
@@ -320,6 +351,9 @@ namespace HudTier
 			{
 				healthyStreak_ = 0;
 				brokenStreak_ = 0;
+				inOverlay_ = false;
+				overlayStartValid_ = false;
+				overlayStartMs_ = 0u;
 				// Once HUDLess is proven non-empty/healthy, hidden-HUD cutscenes or photo mode (diff == 0)
 				// must not demote it as a duplicate backbuffer.
 				if (!everHealthy_ && ++emptyStreak_ >= kEmptyConfirmFrames)
@@ -331,6 +365,9 @@ namespace HudTier
 			{
 				brokenStreak_ = 0;
 				emptyStreak_ = 0;
+				inOverlay_ = false;
+				overlayStartValid_ = false;
+				overlayStartMs_ = 0u;
 				if (!everHealthy_)
 				{
 					if (fraction >= kEverHealthyMinFraction)
@@ -356,6 +393,9 @@ namespace HudTier
 			else
 			{
 				healthyStreak_ = 0;
+				inOverlay_ = false;
+				overlayStartValid_ = false;
+				overlayStartMs_ = 0u;
 			}
 		}
 
@@ -555,6 +595,7 @@ namespace HudTier
 		}
 
 		bool EverHealthy() const noexcept { return everHealthy_; }
+		bool IsInOverlay() const noexcept { return inOverlay_; }
 		bool IsGpuMarkedBroken() const noexcept { return gpuMarkedBroken_; }
 		bool IsGpuMarkedEmpty() const noexcept { return gpuMarkedEmpty_; }
 		bool IsToneMapMatchFailed() const noexcept { return toneMapMatchFailed_; }
@@ -573,6 +614,9 @@ namespace HudTier
 		uint32_t hudGuardMeasured_ = 0;
 		bool hudGuardTripped_ = false;
 		bool everHealthy_ = false;
+		bool inOverlay_ = false;
+		bool overlayStartValid_ = false;
+		uint64_t overlayStartMs_ = 0u;
 		bool gpuMarkedBroken_ = false;
 		bool gpuMarkedEmpty_ = false;
 		bool toneMapMatchFailed_ = false;

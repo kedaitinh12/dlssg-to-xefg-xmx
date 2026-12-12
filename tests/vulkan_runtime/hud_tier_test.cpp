@@ -318,28 +318,32 @@ int main()
 		CHECK(!smFmt.EverHealthy());
 	}
 
-	// 11. Transient full-screen menu/map overlay (>=60% diff) after everHealthy_ requires extended streak (14 vs 6),
-	//     while persistent mid-session mismatch still escalates cleanly.
+	// 11. Transient menu/map overlay (>38% diff) after everHealthy_ enters overlay state without changing tier
+	//     for up to 30s, while persistent mid-session mismatch (>=30s) still escalates cleanly.
 	{
 		StateMachine sm;
 		for (int i = 0; i < 4; ++i)
-			sm.FeedHudDiffFraction(0.03f, false);
+			sm.FeedHudDiffFraction(0.03f, false, false, 1000ull + i * 250ull);
 		CHECK(sm.EverHealthy());
 
-		// 10 frames of pause/map overlay (75% diff) must NOT falsely trip gpuMarkedBroken_.
-		for (int i = 0; i < 10; ++i)
-			sm.FeedHudDiffFraction(0.75f, false);
+		// 20s of pause/map overlay (51% and 75% diff) stays in overlay and must NOT trip gpuMarkedBroken_.
+		for (int i = 0; i <= 20; ++i)
+			sm.FeedHudDiffFraction((i % 2 == 0) ? 0.51f : 0.75f, false, false, 5000ull + i * 1000ull);
+		CHECK(sm.IsInOverlay());
 		CHECK(!sm.IsGpuMarkedBroken());
 
-		// Returning to normal gameplay clears brokenStreak_.
-		sm.FeedHudDiffFraction(0.03f, false);
+		// Returning to normal gameplay clears overlay state.
+		sm.FeedHudDiffFraction(0.03f, false, false, 26000ull);
+		CHECK(!sm.IsInOverlay());
 		CHECK(!sm.IsGpuMarkedBroken());
 
-		// Persistent >=60% mismatch for 14 consecutive samples still escalates.
-		for (int i = 0; i < 13; ++i)
-			sm.FeedHudDiffFraction(0.75f, false);
+		// Persistent high-diff mismatch >=30s still escalates.
+		sm.FeedHudDiffFraction(0.75f, false, false, 30000ull);
+		sm.FeedHudDiffFraction(0.75f, false, false, 59999ull);
+		CHECK(sm.IsInOverlay());
 		CHECK(!sm.IsGpuMarkedBroken());
-		sm.FeedHudDiffFraction(0.75f, false);
+		sm.FeedHudDiffFraction(0.75f, false, false, 60000ull);
+		CHECK(!sm.IsInOverlay());
 		CHECK(sm.IsGpuMarkedBroken());
 	}
 
@@ -645,9 +649,9 @@ int main()
 			sm.FeedHudDiffFraction(0.03f, false);
 		CHECK(sm.EverHealthy());
 
-		// Open full-screen map for 20 diff-guard samples (~4s+ at 60fps): marks broken, must NOT latch HudGuard.
+		// Open full-screen map for >30s: escalates to broken, must NOT latch HudGuard.
 		for (int i = 0; i < 20; ++i)
-			sm.FeedHudDiffFraction(0.85f, false);
+			sm.FeedHudDiffFraction(0.85f, false, false, 1000ull + i * 2000ull);
 		CHECK(sm.IsGpuMarkedBroken());
 		CHECK(!sm.IsHudGuardTripped());
 

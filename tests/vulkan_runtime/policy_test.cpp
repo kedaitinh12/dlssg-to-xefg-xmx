@@ -4,6 +4,7 @@
 // (xess/ngx_provider_policy.h and xess/standalone_policy.h) and from the formats' registry values, not computed from the
 // header's code.
 #include "vulkan/VulkanPolicy.h"
+#include "HudTierPolicy.h"
 #include "HwSpin.h"
 #include "ShutdownAdmission.h"
 #include "CadenceDiagnostics.h"
@@ -5104,6 +5105,71 @@ int main()
 			CHECK(DescribeTdrLevelWarning(3) == nullptr);
 			CHECK(DescribeTdrLevelWarning(0) != nullptr);
 			CHECK(DescribeTdrLevelWarning(1) != nullptr);
+		}
+
+		// v17r69: everHealthy HUD overlay time-based protection (51%/99% menu for 20s stays on T1; 35s escalates; !everHealthy unchanged)
+		{
+			HudTier::Inputs in{};
+			in.mode = HudTier::Mode::Auto;
+			in.hudlessUiEnabled = true;
+			in.hasGameHudless = true;
+			in.hudlessStructurallyValid = true;
+			in.gpuComputeAvailable = true;
+			in.toneMapMatchAvailable = true;
+
+			// Menu 51% and 99% lasting 20s after everHealthy_ must stay in overlay without tier change.
+			for (float menuDiff : { 0.51f, 0.99f })
+			{
+				HudTier::StateMachine sm;
+				for (uint64_t i = 0; i < 4; ++i)
+					sm.FeedHudDiffFraction(0.03f, false, false, 1000ull + i * 250ull);
+				CHECK(sm.EverHealthy());
+				CHECK(!sm.IsInOverlay());
+
+				for (uint64_t t = 0; t <= 20000ull; t += 1000ull)
+					sm.FeedHudDiffFraction(menuDiff, false, false, 5000ull + t);
+				CHECK(sm.IsInOverlay());
+				CHECK(!sm.IsGpuMarkedBroken());
+				CHECK(sm.Evaluate(in).activeTier == HudTier::ActiveTier::Tier1Native);
+
+				// Returning to gameplay exits overlay cleanly.
+				sm.FeedHudDiffFraction(0.03f, false, false, 26000ull);
+				CHECK(!sm.IsInOverlay());
+				CHECK(!sm.IsGpuMarkedBroken());
+				CHECK(sm.Evaluate(in).activeTier == HudTier::ActiveTier::Tier1Native);
+			}
+
+			// Continuous high diff lasting 35s after everHealthy_ escalates to Tier 3.
+			{
+				HudTier::StateMachine sm;
+				for (uint64_t i = 0; i < 4; ++i)
+					sm.FeedHudDiffFraction(0.03f, false, false, 1000ull + i * 250ull);
+				CHECK(sm.EverHealthy());
+
+				for (uint64_t t = 0; t <= 25000ull; t += 5000ull)
+					sm.FeedHudDiffFraction(0.55f, false, false, 10000ull + t);
+				CHECK(sm.IsInOverlay());
+				CHECK(!sm.IsGpuMarkedBroken());
+				CHECK(sm.Evaluate(in).activeTier == HudTier::ActiveTier::Tier1Native);
+
+				sm.FeedHudDiffFraction(0.55f, false, false, 45000ull); // +35s
+				CHECK(!sm.IsInOverlay());
+				CHECK(sm.IsGpuMarkedBroken());
+				CHECK(sm.Evaluate(in).activeTier == HudTier::ActiveTier::Tier3Hybrid);
+			}
+
+			// Without everHealthy_, broken HUDLess still escalates after kBrokenConfirmFrames (6 samples).
+			{
+				HudTier::StateMachine sm;
+				CHECK(!sm.EverHealthy());
+				for (uint64_t i = 0; i < 5; ++i)
+					sm.FeedHudDiffFraction(0.55f, false, false, 1000ull + i * 100ull);
+				CHECK(!sm.IsGpuMarkedBroken());
+				CHECK(!sm.IsInOverlay());
+				sm.FeedHudDiffFraction(0.55f, false, false, 1600ull);
+				CHECK(sm.IsGpuMarkedBroken());
+				CHECK(sm.Evaluate(in).activeTier == HudTier::ActiveTier::Tier3Hybrid);
+			}
 		}
 	}
 

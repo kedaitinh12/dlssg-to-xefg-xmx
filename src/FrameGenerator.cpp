@@ -1685,7 +1685,8 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 				}
 				else if (curPath == Plugin::Path::Wmma && vid == 0x1002u)
 				{
-					Plugin::RecordPathFallback(curPath, resolved);
+					if (pathExplicit)
+						Plugin::RecordPathFallback(curPath, resolved);
 					std::string detail;
 					if (!vkWmmaFailureReason.empty())
 						detail = "native_disabled, vulkan_bridge:" + vkWmmaFailureReason;
@@ -1698,7 +1699,8 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 				}
 				else
 				{
-					Plugin::RecordPathFallback(curPath, resolved);
+					if (pathExplicit)
+						Plugin::RecordPathFallback(curPath, resolved);
 					Log::Warn("Model '{}' is not supported on GPU vendor 0x{:04X}; automatically switched to '{}'",
 						Plugin::PathName(curPath), vid, Plugin::PathName(resolved));
 				}
@@ -2558,7 +2560,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		float diffFrac = 0.0f;
 		bool fromToneMatched = false;
 		if (hudTierPass.PollDiffFraction(diffFrac, fromToneMatched))
-			hudTierState.FeedHudDiffFraction(diffFrac, fromToneMatched);
+			hudTierState.FeedHudDiffFraction(diffFrac, fromToneMatched, false, GetTickCount64());
 		float staticFrac = 0.0f;
 		if (hudTierPass.PollStaticFraction(staticFrac))
 			hudTierState.FeedStaticHudFraction(staticFrac);
@@ -2604,6 +2606,12 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		Log::Info("HUD protection tier: {} (reason: {}, diff={:.2f}%, static={:.2f}%)",
 			HudTier::ActiveTierShortName(hudDecision.activeTier), hudDecision.reason,
 			hudTierState.LastDiffFraction() * 100.0f, hudTierState.LastStaticFraction() * 100.0f);
+	}
+	{
+		const bool nowOverlay = hudTierState.IsInOverlay();
+		if (nowOverlay && !loggedHudOverlay)
+			Log::Info("hud_tier \"state\":\"overlay\",\"diff\":{:.4f}", hudTierState.LastDiffFraction());
+		loggedHudOverlay = nowOverlay;
 	}
 
 	// Only keep HUD-less capture when Tier 1 Native, Tier 2 Diff-Composite, Tier 4 Tone-Map Match, or diff-guard needs it.

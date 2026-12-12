@@ -254,6 +254,7 @@ namespace
 		HudTier::Decision hudDecision{};
 		HudTier::ActiveTier loggedHudTier = HudTier::ActiveTier::Interpolated;
 		bool hasLoggedHudTier = false;
+		bool loggedHudOverlay = false;
 		ComPtr<ID3D12Resource> staticCountTex;
 		VkImageView staticCountView = VK_NULL_HANDLE;
 		ComPtr<ID3D12Resource> hudCounterGpu;
@@ -1197,7 +1198,8 @@ namespace
 				curPath, d.vendor, false, d.tensorInstalled, d.coopInstalled, d.portInstalled);
 			if (resolved != curPath)
 			{
-				Plugin::RecordPathFallback(curPath, resolved);
+				if (Plugin::options.pathExplicit.load(std::memory_order_relaxed))
+					Plugin::RecordPathFallback(curPath, resolved);
 				Plugin::options.path.store(resolved, std::memory_order_relaxed);
 				Log::Warn("Vulkan: model '{}' is not supported on GPU vendor {:#06x}; automatically switched to '{}'",
 					Plugin::PathName(curPath), d.vendor, Plugin::PathName(resolved));
@@ -2552,7 +2554,7 @@ namespace
 				if (f.hudReadbackHasDiff[rslot])
 				{
 					const float frac = std::clamp(static_cast<float>(f.hudMappedReadback[rslot][0]) / static_cast<float>(sampledTotal), 0.0f, 1.0f);
-					f.hudTierState.FeedHudDiffFraction(frac, f.hudReadbackDiffFromToneMatch[rslot]);
+					f.hudTierState.FeedHudDiffFraction(frac, f.hudReadbackDiffFromToneMatch[rslot], false, GetTickCount64());
 					f.hudReadbackHasDiff[rslot] = false;
 					f.hudReadbackDiffFromToneMatch[rslot] = false;
 				}
@@ -2604,6 +2606,12 @@ namespace
 			Log::Info("Vulkan HUD protection tier: {} (reason: {}, diff={:.2f}%, static={:.2f}%)",
 				HudTier::ActiveTierShortName(f.hudDecision.activeTier), f.hudDecision.reason,
 				f.hudTierState.LastDiffFraction() * 100.0f, f.hudTierState.LastStaticFraction() * 100.0f);
+		}
+		{
+			const bool nowOverlay = f.hudTierState.IsInOverlay();
+			if (nowOverlay && !f.loggedHudOverlay)
+				Log::Info("hud_tier \"state\":\"overlay\",\"diff\":{:.4f}", f.hudTierState.LastDiffFraction());
+			f.loggedHudOverlay = nowOverlay;
 		}
 
 		const NgxResource* contextHudless = in.hudless;
