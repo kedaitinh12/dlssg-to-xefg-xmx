@@ -143,6 +143,7 @@
     <ClInclude Include="src\Log.h" />
     <ClInclude Include="src\MfgKernels.h" />
     <ClInclude Include="src\MfgPort\AdapterIdentity.h" />
+    <ClInclude Include="src\MfgPort\CrashLatchPolicy.h" />
     <ClInclude Include="src\MfgPort\Dp4aPerformancePolicy.h" />
     <ClInclude Include="src\MfgPort\Dp4aPort.h" />
     <ClInclude Include="src\MfgPort\ExecuteGuard.h" />

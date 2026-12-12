@@ -193,6 +193,7 @@ namespace Plugin
 		Cuda,
 		Wmma, // Ported XMX model (16) accelerated with WMMA INT8
 		Fallback, // DP4a model 18, the ported model isn't available
+		Dp4aPerformance, // Model 18 with ShareFlows + FlowUp + Padded Splat (NO matrix cores)
 	};
 
 	// One real frame of the frame generator that ran last

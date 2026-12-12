@@ -67,9 +67,12 @@ struct DXGI_ADAPTER_DESC2
 	UINT ComputePreemptionGranularity;
 };
 
+struct IDXGIDevice : IUnknown {};
+
 struct IDXGIAdapter : IUnknown
 {
 	virtual HRESULT GetDesc(DXGI_ADAPTER_DESC*) { return E_FAIL; }
+	virtual HRESULT CheckInterfaceSupport(REFGUID, LARGE_INTEGER*) { return E_FAIL; }
 };
 
 struct IDXGIAdapter1 : IDXGIAdapter

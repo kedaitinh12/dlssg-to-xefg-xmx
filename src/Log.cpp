@@ -3,6 +3,7 @@
 #include "PeVersion.h"
 #include "Util.h"
 #include "MfgPort/Cuda/cuda_route.h"
+#include "MfgPort/Dp4aPort.h"
 #include "loader/SessionMarkerWin.h"
 
 #include <Windows.h>
@@ -360,6 +361,7 @@ namespace
 		~LogSession()
 		{
 			xefg_cuda::NotifyCleanExit();
+			xefg_dp4a_perf::NotifyCleanExit();
 			// Only our own marker: another process may have taken it over since (it found ours gone, or never had it)
 			if (!sessionMarkerPath.empty() &&
 				EarlyLoader::ShouldDeleteMarkerAtExit(EarlyLoader::ReadSessionMarker(sessionMarkerPath).pid,

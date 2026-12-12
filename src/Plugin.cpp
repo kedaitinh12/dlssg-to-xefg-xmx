@@ -209,6 +209,8 @@ namespace
 			return "WMMA";
 		case Plugin::Network::Fallback:
 			return "Fallback (DP4a)";
+		case Plugin::Network::Dp4aPerformance:
+			return "DP4A Performance";
 		default:
 			return "Unknown";
 		}
@@ -817,13 +819,9 @@ namespace
 				   "- DP4A Performance: Model 18 with ShareFlows, FlowUp, and padded splat (no matrix cores; recommended for RDNA 2).");
 		if (path == (int32_t)Plugin::Path::Dp4aPerformance)
 		{
-			const auto dp4aSt = xefg_dp4a_perf::GetRuntimeStatus();
-			if (dp4aSt.observed)
-			{
-				const auto hint = xefg_dp4a_perf::FormatDisabledFeaturesHint(dp4aSt.shareFlows, dp4aSt.flowUp, dp4aSt.paddedSplat);
-				if (!hint.empty())
-					Yellow(hint.c_str());
-			}
+			const auto hint = xefg_dp4a_perf::GetMenuHint();
+			if (!hint.empty())
+				Yellow(hint.c_str());
 		}
 		if (!wmmaDisabled && isD3D12)
 		{

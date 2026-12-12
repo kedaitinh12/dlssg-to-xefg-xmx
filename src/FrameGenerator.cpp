@@ -1497,8 +1497,13 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 				xefg_cuda::SetLog(CudaRouteLog);
 				xefg_wmma::SetLog(CudaRouteLog);
 				xefg_dp4a_perf::SetLogFunction(CudaRouteLog);
-	xefg_wmma::InitPaddedSplatPrograms(MfgKernels::ProgramsDirectory());
+				xefg_wmma::InitPaddedSplatPrograms(MfgKernels::ProgramsDirectory());
 			});
+			{
+				const LUID adapterLuid = device->GetAdapterLuid();
+				const auto dp4aProbe = adapter_identity::Probe(adapterLuid);
+				xefg_dp4a_perf::InitCrashLatch(adapterLuid, dp4aProbe.deviceId);
+			}
 
 			Plugin::cudaSupport = Plugin::CudaSupport::Unsupported;
 			Plugin::wmmaSupport = Plugin::WmmaSupport::Unsupported;
@@ -1664,7 +1669,7 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 				Plugin::options.path.store(resolved, std::memory_order_relaxed);
 				if (autoRdna2Dp4a && resolved == Plugin::Path::Dp4aPerformance)
 				{
-					Log::Info("auto_path \"rdna2\":\"dp4a_performance\",\"was\":\"wmma\"");
+					Log::Info("auto_path {}", xefg_dp4a_perf::FormatAutoPathLog(static_cast<int32_t>(curPath)));
 				}
 				else if (curPath == Plugin::Path::Wmma && vid == 0x1002u)
 				{
@@ -1853,7 +1858,13 @@ static Plugin::Network CurrentNetwork(int32_t model)
 		return Plugin::Network::XmxNative;
 
 	if (model != MfgKernels::MfgModel)
+	{
+		const auto eff = EffectiveD3D12Path(
+			Plugin::xmxSupport.load(std::memory_order_relaxed) == Plugin::XmxSupport::Supported);
+		if (eff == Plugin::Path::Dp4aPerformance && !xefg_dp4a_perf::IsDegradedToFallback())
+			return Plugin::Network::Dp4aPerformance;
 		return Plugin::Network::Fallback;
+	}
 
 	if (xefg_cuda::Enabled())
 		return Plugin::Network::Cuda;
@@ -2917,8 +2928,11 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	if (settings.model == MfgKernels::Dp4aModel)
 	{
 		const auto capEffPath = EffectiveD3D12Path(Plugin::xmxSupport.load(std::memory_order_relaxed) == Plugin::XmxSupport::Supported);
+		const auto capRuntimePath = (capEffPath == Plugin::Path::Dp4aPerformance && xefg_dp4a_perf::IsDegradedToFallback())
+			? Plugin::Path::Fallback
+			: capEffPath;
 		const auto capFeat = xefg_dp4a_perf::ResolveDp4aFeatures({
-			static_cast<int32_t>(capEffPath),
+			static_cast<int32_t>(capRuntimePath),
 			Plugin::options.shareFlows.load(std::memory_order_relaxed),
 			Plugin::options.shareFlowsExplicit.load(std::memory_order_relaxed),
 			static_cast<int8_t>(rawSplatPadOverride)
@@ -3795,9 +3809,11 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		? FallbackFlowScale::ComputeFlowTime(interpolationTime, frameIndex, frameCount, /*forceMultiGen=*/true)
 		: 0.0f;
 	const auto execEffPath = EffectiveD3D12Path(Plugin::xmxSupport.load(std::memory_order_relaxed) == Plugin::XmxSupport::Supported);
+	const bool dp4aPerfDegraded = (execEffPath == Plugin::Path::Dp4aPerformance) && xefg_dp4a_perf::IsDegradedToFallback();
+	const auto execRuntimePath = dp4aPerfDegraded ? Plugin::Path::Fallback : execEffPath;
 	const auto execSplatOverride = ReadSplatPadEnvOverride();
 	const auto dp4aFeat = xefg_dp4a_perf::ResolveDp4aFeatures({
-		static_cast<int32_t>(execEffPath),
+		static_cast<int32_t>(execRuntimePath),
 		Plugin::options.shareFlows.load(std::memory_order_relaxed),
 		Plugin::options.shareFlowsExplicit.load(std::memory_order_relaxed),
 		static_cast<int8_t>(execSplatOverride)
@@ -3827,15 +3843,22 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		ExecuteGuard::CallScope guardScope(guardCtx, context->handle, execCmdList, params);
 		const auto res = XeFG::Execute(context->handle, execCmdList, params, interpolationTime);
 		guardScope.Finish(res);
-		if (res == XEFGD_RESULT_SUCCESS && settings.model == MfgKernels::Dp4aModel)
+		if (settings.model == MfgKernels::Dp4aModel)
 		{
 			const bool actualFlowUp = wantDp4aFlowUp && xefg_wmma::FallbackFlowUpReady();
 			const bool actualShareFlows = useShareFlowsForDp4a && !xefg_wmma::ShareFlowsOff();
 			const bool actualPaddedSplat = dp4aFeat.allowPaddedSplat && xefg_wmma::PaddedSplatReady();
-			if (execEffPath == Plugin::Path::Dp4aPerformance)
-				xefg_dp4a_perf::RecordDp4aPerfRuntime(actualShareFlows, actualFlowUp, actualPaddedSplat);
-			else if (execEffPath == Plugin::Path::Fallback)
-				xefg_dp4a_perf::RecordFallbackRuntime(actualShareFlows, actualFlowUp, actualPaddedSplat, dp4aFeat.conservativeFallback);
+			const bool dp4aPerfActive = (execRuntimePath == Plugin::Path::Dp4aPerformance);
+			const bool anyFeatureActive = actualShareFlows || actualFlowUp || actualPaddedSplat;
+			if (dp4aPerfActive)
+				xefg_dp4a_perf::NoteExecuteOutcome(true, anyFeatureActive, res != XEFGD_RESULT_SUCCESS, guardCtx.guardException);
+			if (res == XEFGD_RESULT_SUCCESS && !guardCtx.guardException)
+			{
+				if (dp4aPerfActive && !xefg_dp4a_perf::IsDegradedToFallback())
+					xefg_dp4a_perf::RecordDp4aPerfRuntime(actualShareFlows, actualFlowUp, actualPaddedSplat);
+				else if (execRuntimePath == Plugin::Path::Fallback)
+					xefg_dp4a_perf::RecordFallbackRuntime(actualShareFlows, actualFlowUp, actualPaddedSplat, dp4aFeat.conservativeFallback);
+			}
 		}
 		if (tryDot4)
 		{

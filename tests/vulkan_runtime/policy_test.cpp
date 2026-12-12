@@ -4871,8 +4871,84 @@ int main()
 		CHECK(FormatDisabledFeaturesHint(true, true, true).empty());
 		CHECK(FormatDisabledFeaturesHint(true, false, true) == "FlowUp unavailable on this GPU");
 		CHECK(FormatDisabledFeaturesHint(true, false, false).find("FlowUp") != std::string::npos);
-		CHECK(FormatDisabledFeaturesHint(true, false, false).find("Padded splat") != std::string::npos);
+		CHECK(FormatDisabledFeaturesHint(true, false, false).find("Padded splat not ready") != std::string::npos);
+		CHECK(FormatDisabledFeaturesHint(true, true, false) == "Padded splat not ready");
 		CHECK(FormatDisabledFeaturesHint(false, true, true) == "Share flows disabled");
+
+		// v17r67: Shared CrashLatchPolicy evaluation (same key, different key, force override)
+		{
+			using namespace xefg_crash_latch;
+			const CrashLatchKey k1{ "Dec 12 2026 10:00:00", 0x73DFu, "32.0.12033.1030" };
+			const CrashLatchRecord armed{ true, k1 };
+			const std::string ser = FormatCrashLatchRecord(armed);
+			const CrashLatchRecord parsed = ParseCrashLatchRecord(ser);
+			CHECK(parsed.armed && parsed.key == k1);
+			CHECK(EvaluateCrashLatch(parsed, k1, false) == CrashLatchDecision::LatchedOff);
+			CHECK(EvaluateCrashLatch(parsed, k1, true) == CrashLatchDecision::ForceOverride);
+			CrashLatchKey kDiffDriver = k1;
+			kDiffDriver.driverVersion = "32.0.13000.1000";
+			CHECK(EvaluateCrashLatch(parsed, kDiffDriver, false) == CrashLatchDecision::Proceed);
+			CrashLatchKey kDiffDevice = k1;
+			kDiffDevice.deviceId = 0x73BFu;
+			CHECK(EvaluateCrashLatch(parsed, kDiffDevice, false) == CrashLatchDecision::Proceed);
+			CrashLatchKey kDiffBuild = k1;
+			kDiffBuild.build = "Dec 13 2026 10:00:00";
+			CHECK(EvaluateCrashLatch(parsed, kDiffBuild, false) == CrashLatchDecision::Proceed);
+			CHECK(IsForceOverrideEnvValue(L"1") && IsForceOverrideEnvValue(L"true") && !IsForceOverrideEnvValue(L"0"));
+		}
+
+		// v17r67: LatchTracker lifecycle — arm on 1st active Execute, disarm on 120th, disarm on fallback/clean exit
+		{
+			LatchTracker t{};
+			// Execute with no active feature never arms
+			CHECK(t.OnExecute(false, false) == LatchAction::None && !t.armed);
+			// 1st active Execute arms
+			CHECK(t.OnExecute(true, false) == LatchAction::Arm && t.armed);
+			// Executes 2..119 stay armed
+			for (uint64_t i = 2; i < xefg_crash_latch::kStableLaunchesThreshold; ++i)
+				CHECK(t.OnExecute(true, false) == LatchAction::None && t.armed);
+			// Execute 120 disarms permanently
+			CHECK(t.OnExecute(true, false) == LatchAction::Disarm && !t.armed && t.disarmedPermanently);
+			// Subsequent Executes never re-arm
+			CHECK(t.OnExecute(true, false) == LatchAction::None && !t.armed);
+
+			// Fallback immediately disarms an armed latch
+			LatchTracker tFb{};
+			CHECK(tFb.OnExecute(true, false) == LatchAction::Arm && tFb.armed);
+			CHECK(tFb.OnExecute(true, true) == LatchAction::Disarm && !tFb.armed && tFb.disarmedPermanently);
+			CHECK(tFb.OnExecute(true, false) == LatchAction::None && !tFb.armed);
+
+			// Clean exit disarms an armed latch, and is a no-op if never armed
+			LatchTracker tExit{};
+			CHECK(tExit.OnCleanExit() == LatchAction::None);
+			LatchTracker tExit2{};
+			CHECK(tExit2.OnExecute(true, false) == LatchAction::Arm);
+			CHECK(tExit2.OnCleanExit() == LatchAction::Disarm && !tExit2.armed);
+		}
+
+		// v17r67: Execute error / ExecuteGuard exception fallback decisions
+		{
+			const auto ok = EvaluateExecuteFallback(true, false, false);
+			CHECK(!ok.shouldFallBack);
+			const auto err = EvaluateExecuteFallback(true, true, false);
+			CHECK(err.shouldFallBack && std::string(err.reason) == "execute_error");
+			const auto exc = EvaluateExecuteFallback(true, false, true);
+			CHECK(exc.shouldFallBack && std::string(exc.reason) == "execute_exception");
+			const auto both = EvaluateExecuteFallback(true, true, true);
+			CHECK(both.shouldFallBack && std::string(both.reason) == "execute_exception");
+			// Inactive DP4A Performance never triggers DP4A Performance fallback
+			CHECK(!EvaluateExecuteFallback(false, true, true).shouldFallBack);
+		}
+
+		// v17r67: auto_path "was" accurately reflects prior path, and state/hint formatters match spec
+		CHECK(FormatAutoPathLog(kPathXmxNative) == "\"rdna2\":\"dp4a_performance\",\"was\":\"xmx_native\"");
+		CHECK(FormatAutoPathLog(kPathWmma) == "\"rdna2\":\"dp4a_performance\",\"was\":\"wmma\"");
+		CHECK(FormatAutoPathLog(kPathXmxPort) == "\"rdna2\":\"dp4a_performance\",\"was\":\"xmx_port\"");
+		CHECK(FormatDp4aPerfStateLog("fell_back", "execute_error") == "\"state\":\"fell_back\",\"reason\":\"execute_error\"");
+		CHECK(FormatDp4aPerfStateLog("latched_off", "previous_session_crashed") == "\"state\":\"latched_off\",\"reason\":\"previous_session_crashed\"");
+		CHECK(FormatDegradedMenuHint(true, false, "").find("XEFG_DP4A_PERFORMANCE_FORCE=1") != std::string::npos);
+		CHECK(FormatDegradedMenuHint(false, true, "execute_error").find("execute_error") != std::string::npos);
+		CHECK(FormatDegradedMenuHint(false, false, "").empty());
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

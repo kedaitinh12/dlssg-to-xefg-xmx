@@ -85,6 +85,7 @@ struct CallContext
 	bool usedDot4 = false;
 	const char* dot4SkipReason = nullptr;
 	bool ranInDetour = false;
+	bool guardException = false;
 };
 
 namespace detail
@@ -154,6 +155,23 @@ inline void RunAfter(CallContext& ctx, xefgd_result_t result) noexcept
 		xefg_wmma::EndFallbackFlowScale(result);
 }
 
+inline xefgd_result_t InvokeOrigExecuteSafe(ExecuteFn fn, xefgd_handle_t context,
+	ID3D12GraphicsCommandList* cmdList, const xefgd_exec_params_t* params, bool& outException) noexcept
+{
+	outException = false;
+	// C++ exceptions only (catch (...) under /EHsc does not catch SEH). An access violation inside XeFG or
+	// the driver is left to crash as before, so the minidump, DRED attribution and the crash-latch see it.
+	try
+	{
+		return fn(context, cmdList, params);
+	}
+	catch (...)
+	{
+		outException = true;
+		return XEFGD_RESULT_ERROR_NOT_IMPLEMENTED;
+	}
+}
+
 inline xefgd_result_t DetourExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdList,
 	const xefgd_exec_params_t* params)
 {
@@ -172,9 +190,13 @@ inline xefgd_result_t DetourExecute(xefgd_handle_t context, ID3D12GraphicsComman
 		ctx->ranInDetour = true;
 		RunBefore(*ctx, context, cmdList, params);
 	}
-	const xefgd_result_t result = gOrigExecute(context, cmdList, params);
+	bool caughtException = false;
+	const xefgd_result_t result = InvokeOrigExecuteSafe(gOrigExecute, context, cmdList, params, caughtException);
 	if (ctx)
+	{
+		ctx->guardException = caughtException;
 		RunAfter(*ctx, result);
+	}
 	return result;
 }
 } // namespace detail
