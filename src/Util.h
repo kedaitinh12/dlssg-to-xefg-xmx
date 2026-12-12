@@ -735,6 +735,79 @@ inline DXGI_FORMAT TypedFormat(DXGI_FORMAT format)
 	}
 }
 
+// Pins this DLL in memory for the lifetime of the process so installed vtable hooks never become dangling pointers.
+inline bool PinThisModule() noexcept
+{
+	static const bool pinned = []() noexcept {
+		HMODULE mod = nullptr;
+		return GetModuleHandleExW(
+			GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+			reinterpret_cast<LPCWSTR>(&PinThisModule), &mod) != 0;
+	}();
+	return pinned;
+}
+
+inline std::string ModuleLeafNameAscii(HMODULE mod) noexcept
+{
+	if (!mod)
+		return "<unknown>";
+	wchar_t path[MAX_PATH]{};
+	const DWORD len = GetModuleFileNameW(mod, path, MAX_PATH);
+	if (len == 0 || len >= MAX_PATH)
+		return "<unknown>";
+	const wchar_t* leaf = path;
+	for (DWORD i = 0; i < len; ++i)
+	{
+		if (path[i] == L'\\' || path[i] == L'/')
+			leaf = path + i + 1;
+	}
+	std::string out;
+	for (; *leaf && out.size() < 96; ++leaf)
+		out.push_back((*leaf >= 0x20 && *leaf < 0x7F && *leaf != L'"' && *leaf != L'\\') ? static_cast<char>(*leaf) : '?');
+	return out.empty() ? "<unknown>" : out;
+}
+
+// Fast-path return-address module check with bounded RtlCaptureStackBackTrace fallback for layered hooks
+// (ReShade, Special K, overlays). Call ONLY from cold/infrequent hooks — never per-frame or per-dispatch.
+inline bool CalledFrom(HMODULE target, void* returnAddress, bool* outViaStack = nullptr,
+	HMODULE* outIntervening = nullptr) noexcept
+{
+	if (outViaStack)
+		*outViaStack = false;
+	if (outIntervening)
+		*outIntervening = nullptr;
+	if (!target || !returnAddress)
+		return false;
+
+	HMODULE immediateCaller = nullptr;
+	if (GetModuleHandleExW(
+		GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+		reinterpret_cast<LPCWSTR>(returnAddress), &immediateCaller) && immediateCaller == target)
+	{
+		return true;
+	}
+
+	void* frames[16]{};
+	const USHORT count = RtlCaptureStackBackTrace(1, 16, frames, nullptr);
+	for (USHORT i = 0; i < count; ++i)
+	{
+		if (!frames[i])
+			continue;
+		HMODULE frameMod = nullptr;
+		if (GetModuleHandleExW(
+			GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+			reinterpret_cast<LPCWSTR>(frames[i]), &frameMod) && frameMod == target)
+		{
+			if (outViaStack)
+				*outViaStack = true;
+			if (outIntervening)
+				*outIntervening = immediateCaller;
+			return true;
+		}
+	}
+	return false;
+}
+
 inline bool ReadEnvToggleW(const wchar_t* name) noexcept
 {
 	wchar_t env[16]{};

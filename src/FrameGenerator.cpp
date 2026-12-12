@@ -282,6 +282,7 @@ namespace IntelDirectBridge
 		if (orig == reinterpret_cast<void*>(hookFn))
 			return true;
 
+		PinThisModule();
 		gBridge.hooks[n] = { vt, reinterpret_cast<ExecuteCommandListsFn>(orig) };
 		gBridge.hookCount.store(n + 1, std::memory_order_release);
 
@@ -1068,6 +1069,7 @@ static bool PrepareCapture(ID3D12Device* device, ID3D12GraphicsCommandList* cmdL
 	desc.Flags &= D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
 	if (allowUav && !isDepth && desc.SampleDesc.Count == 1)
 		desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+	desc.Alignment = 0;
 	desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
 
 	if (isDepth)
@@ -1552,6 +1554,7 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 			}
 
 			std::string wmmaReason;
+			std::string vkWmmaFailureReason;
 			xefg_wmma::SetRetireResourceCallback([](ID3D12Resource* rawRes) noexcept {
 				if (!rawRes)
 					return;
@@ -1625,8 +1628,9 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 					}
 					else
 					{
+						vkWmmaFailureReason = vkWmmaReason.empty() ? "unknown" : vkWmmaReason;
 						Log::Info("WMMA D3D12->Vulkan hardware bridge unavailable ({}); XMX Port runs stock D3D12 DXIL directly",
-							vkWmmaReason.empty() ? "unknown" : vkWmmaReason);
+							vkWmmaFailureReason);
 					}
 				}
 			}
@@ -1651,8 +1655,24 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 			{
 				Plugin::RecordPathFallback(curPath, resolved);
 				Plugin::options.path.store(resolved, std::memory_order_relaxed);
-				Log::Warn("Model '{}' is not supported on GPU vendor 0x{:04X}; automatically switched to '{}'",
-					Plugin::PathName(curPath), Plugin::gpuVendorId.load(std::memory_order_relaxed), Plugin::PathName(resolved));
+				const uint32_t vid = Plugin::gpuVendorId.load(std::memory_order_relaxed);
+				if (curPath == Plugin::Path::Wmma && vid == 0x1002u)
+				{
+					std::string detail;
+					if (!vkWmmaFailureReason.empty())
+						detail = "native_disabled, vulkan_bridge:" + vkWmmaFailureReason;
+					else if (!wmmaReason.empty())
+						detail = wmmaReason;
+					else
+						detail = "wmma_disabled_or_unavailable";
+					Log::Warn("Model '{}' unavailable on AMD GPU ({}); automatically switched to '{}'",
+						Plugin::PathName(curPath), detail, Plugin::PathName(resolved));
+				}
+				else
+				{
+					Log::Warn("Model '{}' is not supported on GPU vendor 0x{:04X}; automatically switched to '{}'",
+						Plugin::PathName(curPath), vid, Plugin::PathName(resolved));
+				}
 			}
 		});
 }
@@ -2927,7 +2947,11 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	}
 
 	const bool ignoreGameReset = Plugin::options.ignoreGameReset.load(std::memory_order_relaxed);
-	const bool gameReset = !ignoreGameReset && (params.GetOr<uint32_t>("DLSSG.Reset", 0) != 0);
+	const bool rawGameReset = (params.GetOr<uint32_t>("DLSSG.Reset", 0) != 0);
+	const auto storm = context->resetStormDetector.Observe(rawGameReset, ignoreGameReset);
+	if (storm.justEnteredStorm)
+		Log::Warn("fg_reset \"state\":\"game_reset_storm\",\"consecutive_frames\":{}", storm.consecutiveFrames);
+	const bool gameReset = storm.effectiveGameReset;
 	const bool hudTransitionFrame = gameReset || !previous.valid || !previous.backbuffer;
 
 	frame.matchedHudless = nullptr;

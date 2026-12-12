@@ -88,6 +88,7 @@ struct CoopMatrixOptions
     bool computeFullSubgroupsEnabled = true;
     bool coopMatTune = false; // Opt-in tuning (XEFG_COOPMAT_TUNE / CoopMatTune): WG_SWIZZLE + Flow tile_h + parity check
     uint32_t wgSwizzle = 8u;  // Specialization constant WG_SWIZZLE (0=linear, 2..32=band width)
+    bool rdna2OptIn = false;  // Opt-in RDNA 2 coopmat (XEFG_RDNA2_COOPMAT=1) with automatic DP4a parity guard
 };
 
 bool InstallTensorCores(ID3D12Device*, const void* fatbin, size_t bytes, const TensorOptions&, std::string& reason) noexcept;

@@ -706,7 +706,9 @@ namespace EarlyLoader
 
 		d.reportPreviousUnclean = markerPid != 0 && markerPid != selfPid;
 		d.takeMarker = true;
-		d.truncateLog = !logAlreadyStarted;
+		// If this very process already owns the live marker, it already opened the log (avoid truncating our own startup lines).
+		const bool selfAlreadyOwnsLog = (markerPid != 0 && markerPid == selfPid && markerOwnerAlive);
+		d.truncateLog = !logAlreadyStarted && !selfAlreadyOwnsLog;
 		return d;
 	}
 

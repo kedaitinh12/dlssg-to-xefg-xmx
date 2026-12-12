@@ -177,6 +177,8 @@ private:
     std::array<ParityState, 17> parity_{};
     std::mutex parityMutex_;
     std::atomic<uint32_t> paritySlot_{UINT32_MAX};
+    bool rdna2OptInActive_{false};
+    std::atomic<bool> rdna2MismatchLogged_{false};
     std::array<std::atomic<bool>, 17> seen_{};
     std::atomic<bool> active_{};
     std::atomic<bool> enabled_{true};

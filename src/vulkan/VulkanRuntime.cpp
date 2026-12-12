@@ -14,6 +14,7 @@
 #include "../VulkanRuntime.h"
 
 #include "../FrameGenerator.h"
+#include "../FgResetPolicy.h"
 #include "../Log.h"
 #include "../MfgKernels.h"
 #include "../MfgPort/Cuda/cuda_route.h"
@@ -295,6 +296,8 @@ namespace
 		static constexpr uint32_t kProfRing = 4u;
 		VkQueryPool profPool = VK_NULL_HANDLE;
 		uint32_t profSlot = 0;
+		uint32_t coopParitySeq = 0;
+		FgResetPolicy::GameResetStormDetector resetStormDetector;
 		bool profWritten[kProfRing]{};
 		uint32_t profGenFrames[kProfRing]{};
 		VulkanPolicy::BatchStrideKind profBatchStride[kProfRing]{};
@@ -2140,6 +2143,18 @@ namespace
 			FallbackFlowScale::InitVulkanShareBatch(flowShare.batch, f.exec.numInterpolatedFrames, true, f.shareFlowsOff);
 			xvk::SetCommandListFlowShare(f.list.Get(), &flowShare);
 		}
+		if (d.coopInstalled && d.d3d)
+		{
+			// The game submits this recording, so no fence of ours marks it complete: poll a slot only after
+			// kCoopParityRing more recordings (several real frames at FG x2..x6); the sentinel fill in TryLaunch turns
+			// a readback that is still in flight into a mismatch rather than a false match.
+			constexpr uint32_t kCoopParityRing = 16u;
+			const uint32_t pSlot = f.coopParitySeq % kCoopParityRing;
+			if (f.coopParitySeq >= kCoopParityRing)
+				xvk::PollCoopMatrixParity(d.d3d.Get(), pSlot);
+			xvk::SetCoopMatrixParitySlot(d.d3d.Get(), pSlot);
+			++f.coopParitySeq;
+		}
 		const xefgd_result_t result = CallXeFG("Execute", [&] { return XeFG::Execute(f.context, f.list.Get(), f.exec); });
 		if (wantShareFlows)
 		{
@@ -2614,7 +2629,11 @@ namespace
 			XeFG::SetDebugLines(debugLines);
 
 		const bool ignoreGameReset = Plugin::options.ignoreGameReset.load(std::memory_order_relaxed);
-		bool reset = !ignoreGameReset && (parameters.GetOr<uint32_t>("DLSSG.Reset", 0) != 0);
+		const bool rawGameReset = (parameters.GetOr<uint32_t>("DLSSG.Reset", 0) != 0);
+		const auto storm = f.resetStormDetector.Observe(rawGameReset, ignoreGameReset);
+		if (storm.justEnteredStorm)
+			Log::Warn("fg_reset \"state\":\"game_reset_storm\",\"consecutive_frames\":{}", storm.consecutiveFrames);
+		bool reset = storm.effectiveGameReset;
 
 		// Long-pause / Alt+Tab / window-minimize history reset (>500 ms between real frames), matching DX12.
 		const auto nowReal = std::chrono::steady_clock::now();

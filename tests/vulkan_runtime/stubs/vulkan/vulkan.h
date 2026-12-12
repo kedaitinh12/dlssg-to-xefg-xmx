@@ -131,6 +131,7 @@ typedef enum VkStructureType
 	VK_STRUCTURE_TYPE_CU_MODULE_TEXTURING_MODE_CREATE_INFO_NVX = 1000029004,
 	VK_STRUCTURE_TYPE_IMAGE_VIEW_HANDLE_INFO_NVX = 1000030000,
 	VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES = 1000071004,
+	VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES = 1000196000,
 	VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 = 1000314000,
 	VK_STRUCTURE_TYPE_DEPENDENCY_INFO = 1000314003,
 	VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES = 50,
@@ -1686,3 +1687,28 @@ typedef struct VkPhysicalDeviceSubgroupSizeControlFeatures
 	VkBool32 subgroupSizeControl;
 	VkBool32 computeFullSubgroups;
 } VkPhysicalDeviceSubgroupSizeControlFeatures;
+
+typedef enum VkDriverId
+{
+	VK_DRIVER_ID_AMD_PROPRIETARY = 1,
+	VK_DRIVER_ID_AMD_OPEN_SOURCE = 2,
+	VK_DRIVER_ID_MESA_RADV = 3,
+} VkDriverId;
+
+typedef struct VkConformanceVersion
+{
+	uint8_t major;
+	uint8_t minor;
+	uint8_t subminor;
+	uint8_t patch;
+} VkConformanceVersion;
+
+typedef struct VkPhysicalDeviceDriverProperties
+{
+	VkStructureType sType;
+	void* pNext;
+	VkDriverId driverID;
+	char driverName[256];
+	char driverInfo[256];
+	VkConformanceVersion conformanceVersion;
+} VkPhysicalDeviceDriverProperties;

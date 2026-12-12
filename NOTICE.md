@@ -64,5 +64,5 @@ incorporate transactional patching and unlock site designs adapted from:
 `src/MfgPort/HalfInputs.hlsl`, `src/MfgPort/HalfInputs.h`, `src/MfgPort/XeFGSplatPadded.hlsl`,
 `src/MfgPort/XeFGSplatPadded.h`, the `SPLAT_PADDED` edge-padding variant in `src/MfgPort/splat_motion_aware.hlsl`,
 `src/MfgPort/XeFGFlowUp.hlsl`, `src/MfgPort/XeFGFlowUp.h`, and the OptiScaler HUD timing idle gate
-(`Timing::Wanted`) are ported or adapted from upstream
+(`Timing::Wanted`), and the `CalledFrom` return-address + stack-walk fallback pattern in `src/Util.h` are ported or adapted from upstream
 [dlssg-to-xefg](https://github.com/Michau/dlssg-to-xefg) (GPL-3.0-or-later).

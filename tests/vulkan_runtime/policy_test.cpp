@@ -15,6 +15,7 @@
 #include "DredAttribution.h"
 #include "MfgPort/Wmma/MfgUNetChainPolicy.h"
 #include "MfgPort/Wmma/WmmaLayerMaskPolicy.h"
+#include "MfgPort/Cuda/CudaPolicy.h"
 #include "MfgPort/Wmma/DispatchGraphPolicy.h"
 #include "MfgPort/Wmma/VariantSelectionPolicy.h"
 #include "MfgPort/Wmma/LayerBenchPolicy.h"
@@ -4699,6 +4700,73 @@ int main()
 		CHECK(tr.Observe(false, FgResetPolicy::kUiCooldown));
 		CHECK(!tr.Observe(true, 0u));
 		CHECK(tr.Observe(false, FgResetPolicy::kUiCooldown));
+	}
+
+	// v17r64: RDNA 2 Vulkan coopmat opt-in, CUDA layer mask, CUDA crash-latch, and game_reset_storm + continuous fg_reset
+	{
+		// Item 9: AllowVulkanCoopMatrix — RDNA 2 blocked by default, allowed with opt-in; other archs unchanged
+		CHECK(!VulkanPolicy::AllowVulkanCoopMatrix(0x1002u, 0x73BFu, "AMD Radeon RX 6800 XT"));
+		CHECK(!VulkanPolicy::AllowVulkanCoopMatrix(0x1002u, 0x73BFu, "AMD Radeon RX 6800 XT", false));
+		CHECK(VulkanPolicy::AllowVulkanCoopMatrix(0x1002u, 0x73BFu, "AMD Radeon RX 6800 XT", true));
+		CHECK(!VulkanPolicy::AllowVulkanCoopMatrix(0x1002u, 0x73DFu, "AMD Radeon RX 6700 XT", false));
+		CHECK(VulkanPolicy::AllowVulkanCoopMatrix(0x1002u, 0x73DFu, "AMD Radeon RX 6700 XT", true));
+		// Other architectures unchanged regardless of rdna2OptIn
+		CHECK(VulkanPolicy::AllowVulkanCoopMatrix(0x1002u, 0x747Eu, "AMD Radeon RX 7800 XT", false));
+		CHECK(VulkanPolicy::AllowVulkanCoopMatrix(0x1002u, 0x747Eu, "AMD Radeon RX 7800 XT", true));
+		CHECK(VulkanPolicy::AllowVulkanCoopMatrix(0x1002u, 0x7550u, "AMD Radeon RX 9070 XT", false));
+		CHECK(VulkanPolicy::AllowVulkanCoopMatrix(0x8086u, 0x56A0u, "Intel Arc A770", false));
+		CHECK(VulkanPolicy::AllowVulkanCoopMatrix(0x10DEu, 0x2684u, "NVIDIA GeForce RTX 4090", false));
+		CHECK(!VulkanPolicy::ParseRdna2CoopMatOptIn(L""));
+		CHECK(!VulkanPolicy::ParseRdna2CoopMatOptIn(L"0"));
+		CHECK(VulkanPolicy::ParseRdna2CoopMatOptIn(L"1"));
+		CHECK(VulkanPolicy::ParseRdna2CoopMatOptIn(L" true "));
+
+		// Item 5: XEFG_CUDA_LAYER_OFF parsing (e.g. Flow layers 11/12/13)
+		const auto cudaMask = xefg_cuda_policy::ParseCudaLayerOffDetailed("fc1b8a04, 3459485, 3452733");
+		CHECK(cudaMask.unknown.empty());
+		CHECK(cudaMask.offMask == ((1u << 11) | (1u << 12) | (1u << 13)));
+		CHECK(xefg_cuda_policy::ParseCudaLayerOff("flow") == ((1u << 11) | (1u << 12) | (1u << 13) | (1u << 14) | (1u << 15) | (1u << 16)));
+
+		// Item 6: CUDA crash-latch keyed by (build, device_id, driver_version) + XEFG_CUDA_FORCE=1 override
+		const xefg_cuda_policy::CrashLatchKey k1{ "Dec 12 2026 07:13:11", 0x2484u, "32.0.15.6636" };
+		const std::string serialized = xefg_cuda_policy::FormatCrashLatchRecord({ true, k1 });
+		const auto parsed = xefg_cuda_policy::ParseCrashLatchRecord(serialized);
+		CHECK(parsed.armed && parsed.key == k1);
+		CHECK(xefg_cuda_policy::EvaluateCrashLatch(parsed, k1, false) == xefg_cuda_policy::CrashLatchDecision::LatchedOff);
+		CHECK(xefg_cuda_policy::EvaluateCrashLatch(parsed, k1, true) == xefg_cuda_policy::CrashLatchDecision::ForceOverride);
+		// Different build, device, or driver automatically clears/ignores old latch
+		const xefg_cuda_policy::CrashLatchKey kNewBuild{ "Dec 13 2026 09:00:00", 0x2484u, "32.0.15.6636" };
+		const xefg_cuda_policy::CrashLatchKey kNewDev{ "Dec 12 2026 07:13:11", 0x2206u, "32.0.15.6636" };
+		const xefg_cuda_policy::CrashLatchKey kNewDrv{ "Dec 12 2026 07:13:11", 0x2484u, "32.0.15.7216" };
+		CHECK(xefg_cuda_policy::EvaluateCrashLatch(parsed, kNewBuild, false) == xefg_cuda_policy::CrashLatchDecision::Proceed);
+		CHECK(xefg_cuda_policy::EvaluateCrashLatch(parsed, kNewDev, false) == xefg_cuda_policy::CrashLatchDecision::Proceed);
+		CHECK(xefg_cuda_policy::EvaluateCrashLatch(parsed, kNewDrv, false) == xefg_cuda_policy::CrashLatchDecision::Proceed);
+		CHECK(xefg_cuda_policy::IsForceOverrideEnvValue(L" 1 "));
+		CHECK(!xefg_cuda_policy::IsForceOverrideEnvValue(L"0"));
+
+		// Item 7: GameResetStormDetector (> 30 consecutive DLSSG.Reset frames) + Tracker logging with pairValid=true
+		FgResetPolicy::GameResetStormDetector storm;
+		for (uint32_t i = 1; i <= FgResetPolicy::kGameResetStormThreshold; ++i)
+		{
+			const auto r = storm.Observe(true, false);
+			CHECK(r.effectiveGameReset && !r.stormActive && !r.justEnteredStorm);
+		}
+		const auto entered = storm.Observe(true, false);
+		CHECK(!entered.effectiveGameReset && entered.stormActive && entered.justEnteredStorm && entered.consecutiveFrames == 31u);
+		const auto stayed = storm.Observe(true, false);
+		CHECK(!stayed.effectiveGameReset && stayed.stormActive && !stayed.justEnteredStorm);
+		// Clearing DLSSG.Reset resets storm counter
+		const auto cleared = storm.Observe(false, false);
+		CHECK(!cleared.effectiveGameReset && !cleared.stormActive);
+		const auto fresh = storm.Observe(true, false);
+		CHECK(fresh.effectiveGameReset && !fresh.stormActive);
+
+		// Tracker logs continuous reset reason even when pairValid stayed true
+		FgResetPolicy::Tracker trCont;
+		CHECK(trCont.Observe(true, FgResetPolicy::kSubrect));
+		CHECK(!trCont.Observe(true, FgResetPolicy::kSubrect));
+		CHECK(!trCont.Observe(true, 0u));
+		CHECK(trCont.Observe(true, FgResetPolicy::kSubrect));
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

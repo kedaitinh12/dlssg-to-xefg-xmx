@@ -2210,10 +2210,19 @@ namespace VulkanPolicy
 	}
 
 	// AMD RDNA 2 (gfx10.3) has no hardware WMMA units; amdvlk64.dll's software-emulated VK_KHR_cooperative_matrix
-	// causes severe ghosting and is slower than native packed4x8 DP4a SPIR-V. Block coopmat on RDNA 2.
-	inline bool AllowVulkanCoopMatrix(uint32_t vendorId, uint32_t deviceId, std::string_view deviceName) noexcept
+	// causes severe ghosting and is slower than native packed4x8 DP4a SPIR-V. Blocked by default;
+	// opt-in via XEFG_RDNA2_COOPMAT=1 (v17r64) for diagnostic testing with automatic DP4a parity guard.
+	inline bool ParseRdna2CoopMatOptIn(std::wstring_view raw) noexcept
 	{
-		return ClassifyAmdArch(vendorId, deviceId, deviceName, false) != AmdArch::Rdna2;
+		return IsOnWord(raw);
+	}
+
+	inline bool AllowVulkanCoopMatrix(uint32_t vendorId, uint32_t deviceId, std::string_view deviceName,
+		bool rdna2OptIn = false) noexcept
+	{
+		if (ClassifyAmdArch(vendorId, deviceId, deviceName, false) == AmdArch::Rdna2)
+			return rdna2OptIn;
+		return true;
 	}
 
 	// Intel GPU architecture classifier for Vulkan XMX cooperative matrix routing and early no-XMX iGPU rejection.

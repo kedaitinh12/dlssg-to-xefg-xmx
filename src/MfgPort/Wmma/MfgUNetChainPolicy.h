@@ -324,10 +324,12 @@ enum class UNetChainEnvMode : uint8_t
     ForceOff = 2, // XEFG_NATIVE_CHAIN=0
 };
 
-// Runtime gate for the D3D12 native U-Net Wave Matrix chain (v17r54).
+// Runtime gate for the D3D12 native U-Net Wave Matrix chain (v17r54; updated v17r64).
 // - XEFG_NATIVE_CHAIN=0: always disabled.
-// - Unset / XEFG_NATIVE_CHAIN=1: enabled by default on both RDNA 4 and RDNA 3 (verified EXACT + faster
-//   on RX 7800 XT across 1080p/1440p/4K), still requiring native amd_driver_ext, matching amd_ext layout,
+// - Unset / XEFG_NATIVE_CHAIN=1: enabled by default on both RDNA 4 and RDNA 3 (verified on RX 9070 XT
+//   v17r63: chain 2.049 ms clean, per-layer 2.059 ms clean, stock 3.153 ms; all RDNA 4 SKUs share chain
+//   primary + per-layer fallback with no guard; RX 7800 XT chain 2.02 ms vs 3.55 ms stock, rdna3_perlayer_guard
+//   kept pending Run 4), still requiring native amd_driver_ext, matching amd_ext layout,
 //   256/256 self-test for that layout, and ready shader pack.
 // - RDNA 3 iGPUs run D3D12 dot4 (isNativeAmdDriverExt == false) and are excluded.
 inline constexpr bool ShouldEnableUNetChain(UNetArch gpuArch,

@@ -127,6 +127,7 @@ bool VulkanCoopMat::Install(ID3D12Device* device, std::string& reason, xvk::MatC
 			Plugin::options.coopMatTune.load(std::memory_order_relaxed));
 		options.wgSwizzle = VulkanPolicy::ParseCoopMatSwizzle(
 			Environment(L"XEFG_COOPMAT_SWIZZLE"), options.coopMatTune);
+		options.rdna2OptIn = VulkanPolicy::ParseRdna2CoopMatOptIn(Environment(L"XEFG_RDNA2_COOPMAT"));
 
 		if (!xvk::InstallCoopMatrix(device, dir.wstring().c_str(), options, reason))
 		{

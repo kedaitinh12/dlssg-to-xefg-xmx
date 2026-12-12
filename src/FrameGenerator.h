@@ -86,6 +86,7 @@ private:
 		// The previous and the current real frame can be interpolated
 		bool pairValid = false;
 		FgResetPolicy::Tracker resetLogTracker;
+		FgResetPolicy::GameResetStormDetector resetStormDetector;
 		uint32_t batchGeneratedThrough = 0;
 		bool directOutput = false;
 		VulkanPolicy::Subrect2D outputInterpolatedSubrect{};

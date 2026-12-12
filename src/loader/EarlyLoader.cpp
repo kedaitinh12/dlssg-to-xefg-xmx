@@ -73,10 +73,17 @@ namespace
 		// owns the .session marker and is still running: append to it instead.
 		auto markerPath = dllPath;
 		markerPath.replace_extension(L".session");
+		wchar_t mainFlag[8]{};
+		const DWORD mainLen = GetEnvironmentVariableW(L"XEFG_LOG_SESSION_OPEN", mainFlag, 8);
+		const bool mainLogAlreadyOpen = (mainLen > 0 && mainLen < 8 && mainFlag[0] == L'1');
 		const auto marker = EarlyLoader::ReadSessionMarker(markerPath);
 		const auto decision = EarlyLoader::DecideSession(marker.pid, EarlyLoader::IsMarkerOwnerAlive(marker),
-			GetCurrentProcessId(), /*logAlreadyStarted=*/false);
-		std::ofstream file(gUnifiedLogPath, decision.truncateLog ? std::ios::trunc : std::ios::app);
+			GetCurrentProcessId(), /*logAlreadyStarted=*/mainLogAlreadyOpen);
+		if (decision.truncateLog)
+		{
+			std::ofstream truncOnce(gUnifiedLogPath, std::ios::trunc);
+		}
+		std::ofstream file(gUnifiedLogPath, std::ios::app);
 		if (file)
 		{
 			for (const auto& line : gBufferedLines)
@@ -196,6 +203,9 @@ namespace
 			WriteLog("info", std::format("Selected main DLL {} ({})", EarlyLoader::PathToUtf8(selected.path), selected.reason));
 		}
 
+		// Flush buffered EarlyLoader lines and set XEFG_EARLY_LOG_INITIALIZED BEFORE LoadLibraryW so the
+		// main DLL's LogSession always sees the flag and appends rather than truncating EarlyLoader output.
+		FlushLogNextToDll(selected.path);
 		HMODULE module = LoadLibraryW(selected.path.c_str());
 		if (!module)
 		{

@@ -2,6 +2,7 @@
 #include "DredAttribution.h"
 #include "PeVersion.h"
 #include "Util.h"
+#include "MfgPort/Cuda/cuda_route.h"
 #include "loader/SessionMarkerWin.h"
 
 #include <Windows.h>
@@ -293,7 +294,12 @@ namespace
 			const auto marker = EarlyLoader::ReadSessionMarker(markerPath);
 			const auto decision = EarlyLoader::DecideSession(marker.pid, EarlyLoader::IsMarkerOwnerAlive(marker),
 				selfPid, appended);
-			file.open(logPath, decision.truncateLog ? std::ios::trunc : std::ios::app);
+			if (decision.truncateLog)
+			{
+				std::ofstream truncOnce(logPath, std::ios::trunc);
+			}
+			file.open(logPath, std::ios::app);
+			SetEnvironmentVariableW(L"XEFG_LOG_SESSION_OPEN", L"1");
 			const std::string previousUnclean = decision.reportPreviousUnclean ? marker.line : std::string();
 			gPreviousSessionUnclean.store(!previousUnclean.empty(), std::memory_order_release);
 
@@ -353,6 +359,7 @@ namespace
 
 		~LogSession()
 		{
+			xefg_cuda::NotifyCleanExit();
 			// Only our own marker: another process may have taken it over since (it found ours gone, or never had it)
 			if (!sessionMarkerPath.empty() &&
 				EarlyLoader::ShouldDeleteMarkerAtExit(EarlyLoader::ReadSessionMarker(sessionMarkerPath).pid,

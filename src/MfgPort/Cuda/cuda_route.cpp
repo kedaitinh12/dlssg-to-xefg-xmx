@@ -1,5 +1,6 @@
 // Ported from MFG-Unlocker source/native/xess/cuda/cuda_route.cpp, MIT licensed, see NOTICE.md.
 #include "cuda_route.h"
+#include "CudaPolicy.h"
 #include "../Wmma/wmma_route.h"
 #include "xefg_cuda_params.h"
 #include "pipeline_blob_cache.h"
@@ -17,6 +18,8 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <span>
 #include <string_view>
@@ -256,7 +259,201 @@ int gMajor{}, gMinor{};
 Nvapi gNvapi{};
 std::array<void*, std::size(kKernels)> gKernels{};
 std::atomic<bool> gActive{};
+std::atomic<uint32_t> gCudaLayerOffMask{0u};
+std::atomic<bool> gLatchArmed{false};
+xefg_cuda_policy::CrashLatchKey gLatchKey{};   // set by Install before the first launch
+std::atomic<bool> gLayeredLogged{false};
+std::mutex gUnknownFlowMutex;
+std::vector<std::string> gUnknownFlowHashes;
 IUnknown* gDeviceIdentity{};     // held reference; the route's kernels belong to this device
+
+constexpr GUID kFlowRootSigGuid =
+    { 0x9c4b7f12, 0x3e6a, 0x4b8d, { 0xa1, 0x2e, 0x5f, 0x7c, 0x89, 0x0d, 0x41, 0x63 } };
+
+void PinCudaRouteModule() noexcept
+{
+    static const bool pinned = []() noexcept {
+        HMODULE mod = nullptr;
+        return GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&PinCudaRouteModule), &mod) != 0;
+    }();
+    (void)pinned;
+}
+
+std::filesystem::path CrashLatchPath() noexcept
+{
+    try
+    {
+        wchar_t localAppData[MAX_PATH]{};
+        const DWORD len = GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH);
+        if (len == 0 || len >= MAX_PATH)
+            return {};
+        std::filesystem::path dir = std::filesystem::path(localAppData) / L"dlssg-to-xefg";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        return dir / L"cuda_crash_latch.txt";
+    }
+    catch (...)
+    {
+        return {};
+    }
+}
+
+std::string QueryAdapterDriverVersion(const LUID& luid) noexcept
+{
+    try
+    {
+        ComPtr<IDXGIFactory4> factory;
+        if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || !factory)
+            return "unknown";
+        ComPtr<IDXGIAdapter1> adapter;
+        if (FAILED(factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter))) || !adapter)
+            return "unknown";
+        LARGE_INTEGER umd{};
+        if (FAILED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd)))
+            return "unknown";
+        return xefg_cuda_policy::FormatDriverVersion(static_cast<uint64_t>(umd.QuadPart));
+    }
+    catch (...)
+    {
+        return "unknown";
+    }
+}
+
+void WriteCrashLatchFile(const xefg_cuda_policy::CrashLatchRecord& rec) noexcept
+{
+    try
+    {
+        const auto path = CrashLatchPath();
+        if (path.empty())
+            return;
+        std::ofstream out(path, std::ios::trunc);
+        if (out.is_open())
+        {
+            const std::string body = xefg_cuda_policy::FormatCrashLatchRecord(rec);
+            out.write(body.data(), static_cast<std::streamsize>(body.size()));
+            out.flush();
+        }
+    }
+    catch (...) {}
+}
+
+void ClearCrashLatchFile() noexcept
+{
+    if (!gLatchArmed.exchange(false, std::memory_order_acq_rel))
+        return;
+    try
+    {
+        const auto path = CrashLatchPath();
+        if (!path.empty())
+            DeleteFileW(path.c_str());
+    }
+    catch (...) {}
+}
+
+// The latch is armed twice: around kernel creation (Install) and from the first CUDA launch until
+// kStableLaunchesThreshold launches. Between the two, and whenever the route ends up unavailable, it is clear, so a
+// session that never launches a kernel (FG off, another network path, quit at the menu) cannot latch CUDA off.
+void NoteLaunchForCrashLatch(uint64_t launchCount) noexcept
+{
+    if (launchCount == 1u)
+    {
+        if (!gLatchKey.Valid() || gLatchArmed.exchange(true, std::memory_order_acq_rel))
+            return;
+        WriteCrashLatchFile({ true, gLatchKey });
+    }
+    else if (launchCount == xefg_cuda_policy::kStableLaunchesThreshold)
+    {
+        ClearCrashLatchFile();
+    }
+}
+
+// Bounds-checked DXBC RTS0 parser: returns true if root signature matches XeFG Flow layers:
+// 3 root params: [0] DescriptorTable (t0 + u0, 2 descriptors, no t4), [1] DescriptorTable (3 SRVs), [2] 12 32-bit constants.
+bool IsFlowLayerRootSignatureBlob(const void* blob, SIZE_T bytes) noexcept
+{
+    if (!blob || bytes < 36 || bytes > (1u << 20))
+        return false;
+    const auto* base = static_cast<const uint8_t*>(blob);
+    auto readU32 = [&](size_t off, uint32_t& out) -> bool {
+        if (off + 4 > bytes) return false;
+        std::memcpy(&out, base + off, 4);
+        return true;
+    };
+    uint32_t magic = 0, partCount = 0;
+    if (!readU32(0, magic) || magic != 0x43425844u) // 'DXBC'
+        return false;
+    if (!readU32(28, partCount) || partCount == 0 || partCount > 64)
+        return false;
+    for (uint32_t p = 0; p < partCount; ++p)
+    {
+        uint32_t partOff = 0;
+        if (!readU32(32 + size_t(p) * 4, partOff))
+            return false;
+        uint32_t fourcc = 0, partSize = 0;
+        if (!readU32(partOff, fourcc) || !readU32(partOff + 4, partSize))
+            return false;
+        if (fourcc != 0x30535452u) // 'RTS0'
+            continue;
+        const size_t rsBase = size_t(partOff) + 8;
+        if (rsBase + 24 > bytes || partSize < 24 || rsBase + partSize > bytes)
+            return false;
+        uint32_t version = 0, numParams = 0, paramsOff = 0;
+        if (!readU32(rsBase + 0, version) || !readU32(rsBase + 4, numParams) || !readU32(rsBase + 8, paramsOff))
+            return false;
+        if ((version != 1u && version != 2u) || numParams != 3u)
+            return false;
+        const size_t pTable = rsBase + paramsOff;
+        if (pTable + 3 * 12 > rsBase + partSize)
+            return false;
+        uint32_t t0 = 0, v0 = 0, o0 = 0;
+        uint32_t t1 = 0, v1 = 0, o1 = 0;
+        uint32_t t2 = 0, v2 = 0, o2 = 0;
+        if (!readU32(pTable + 0, t0) || !readU32(pTable + 4, v0) || !readU32(pTable + 8, o0)) return false;
+        if (!readU32(pTable + 12, t1) || !readU32(pTable + 16, v1) || !readU32(pTable + 20, o1)) return false;
+        if (!readU32(pTable + 24, t2) || !readU32(pTable + 28, v2) || !readU32(pTable + 32, o2)) return false;
+        (void)v0; (void)v1; (void)v2;
+        if (t0 != 0u || t1 != 0u || t2 != 1u) // DescriptorTable, DescriptorTable, 32BitConstants
+            return false;
+        // Param 2: ShaderRegister(0), RegisterSpace(0), Num32BitValues(12)
+        uint32_t numConsts = 0;
+        if (!readU32(rsBase + o2 + 8, numConsts) || numConsts != 12u)
+            return false;
+        // Param 0: DescriptorTable -> count SRV + UAV descriptors (Flow has 1 SRV t0 + 1 UAV u0 = 2 total, no t4)
+        const size_t rangeStride = (version == 2u) ? 24u : 20u;
+        uint32_t nr0 = 0, ro0 = 0;
+        if (!readU32(rsBase + o0, nr0) || !readU32(rsBase + o0 + 4, ro0) || nr0 == 0 || nr0 > 8)
+            return false;
+        uint32_t p0Srv = 0, p0Uav = 0;
+        for (uint32_t r = 0; r < nr0; ++r)
+        {
+            const size_t rAt = rsBase + ro0 + size_t(r) * rangeStride;
+            uint32_t rType = 0, rNum = 0;
+            if (!readU32(rAt, rType) || !readU32(rAt + 4, rNum)) return false;
+            if (rType == 0u) p0Srv += rNum;      // SRV
+            else if (rType == 1u) p0Uav += rNum; // UAV
+            else return false;
+        }
+        if (p0Srv != 1u || p0Uav != 1u)
+            return false;
+        // Param 1: DescriptorTable -> 3 SRVs (t1, t2, t3)
+        uint32_t nr1 = 0, ro1 = 0;
+        if (!readU32(rsBase + o1, nr1) || !readU32(rsBase + o1 + 4, ro1) || nr1 == 0 || nr1 > 8)
+            return false;
+        uint32_t p1Srv = 0;
+        for (uint32_t r = 0; r < nr1; ++r)
+        {
+            const size_t rAt = rsBase + ro1 + size_t(r) * rangeStride;
+            uint32_t rType = 0, rNum = 0;
+            if (!readU32(rAt, rType) || !readU32(rAt + 4, rNum)) return false;
+            if (rType == 0u) p1Srv += rNum;
+            else return false;
+        }
+        return p1Srv == 3u;
+    }
+    return false;
+}
 ID3D12Device* gDevice{};
 uintptr_t gProviderBegin{}, gProviderEnd{};
 uintptr_t gWrapperBegin{}, gWrapperEnd{};   // the image of the wrapper the provider's device came through, if any
@@ -408,6 +605,7 @@ F DeviceOriginal(void* self, int slot) noexcept
 // Publishes the originals before the exchange, so a hook running on another thread finds them.
 bool ApplyDevice(void** vtable, std::span<const Hook> hooks) noexcept
 {
+    PinCudaRouteModule();
     const uint32_t n = gDevicePatchCount.load(std::memory_order_acquire);
     for (uint32_t i = 0; i < n; ++i) if (gDevicePatches[i].vtable == vtable) return true;
     if (n >= kMaxPatches) return false;
@@ -775,6 +973,8 @@ void RuntimeFault(const char* where) noexcept
 // The layer's Dispatch as a CUDA launch on the same descriptors. False keeps the Dispatch.
 bool Launch(ID3D12GraphicsCommandList* list, Recording& r, UINT x, UINT y, UINT z) noexcept
 {
+    if ((gCudaLayerOffMask.load(std::memory_order_relaxed) & (1u << (r.layer - 1))) != 0u)
+        return false;
     const Layer& layer = kLayers[r.layer - 1];
     if (z != layer.groupsZ || !x || !y || x > 65535 || y > 65535) { Fallback(kShape, "dispatch_shape", layer); return false; }
     if ((r.tableMask & 3u) != 3u || !r.heap) { Fallback(kBindings, "bindings_incomplete", layer); return false; }
@@ -794,7 +994,7 @@ bool Launch(ID3D12GraphicsCommandList* list, Recording& r, UINT x, UINT y, UINT 
             replay.gridX, replay.gridY, layer.gridZ, &replay.params, sizeof(replay.params));
         if (launched == kNvFault) RuntimeFault("launch");
         if (launched != 0) { Fallback(kLaunch, "launch", layer); return false; }
-        gLaunches.fetch_add(1, std::memory_order_relaxed);
+        NoteLaunchForCrashLatch(gLaunches.fetch_add(1, std::memory_order_relaxed) + 1);
         return true;
     }
     const auto gpuStart = r.heapGpuStart;
@@ -835,7 +1035,7 @@ bool Launch(ID3D12GraphicsCommandList* list, Recording& r, UINT x, UINT y, UINT 
     const int launched = GuardedLaunch(gNvapi.launch, list, gKernels[layer.kernel], gridX, gridY, layer.gridZ, &params, sizeof(params));
     if (launched == kNvFault) RuntimeFault("launch");
     if (launched != 0) { Fallback(kLaunch, "launch", layer); return false; }
-    gLaunches.fetch_add(1, std::memory_order_relaxed);
+    NoteLaunchForCrashLatch(gLaunches.fetch_add(1, std::memory_order_relaxed) + 1);
     return true;
 }
 
@@ -1042,6 +1242,7 @@ const char* AdoptList(ID3D12GraphicsCommandList* list, D3D12_COMMAND_LIST_TYPE t
         record->list = list;
         if (temporary) { temporary->AddRef(); record->allocator = temporary; }
     }
+    PinCudaRouteModule();
     for (int slot : kListSlots)
         if (!HookSlot(&table[slot], record->original[slot], hooks[slot], !writable)) return "table_exchange";
     record->complete.store(true, std::memory_order_release);
@@ -1135,13 +1336,27 @@ bool FromWrapper(const void* address) noexcept
 bool ProviderCall(const void* caller) noexcept
 {
     if (FromProvider(caller)) return true;
-    if (!FromWrapper(caller)) return false;
     std::array<void*, 16> frames{};
     const USHORT count = RtlCaptureStackBackTrace(0, USHORT(frames.size()), frames.data(), nullptr);
-    size_t i = 0;
-    while (i < count && !FromWrapper(frames[i])) ++i;  // this module's frames, up to the wrapper's call
-    while (i < count && FromWrapper(frames[i])) ++i;   // the wrapper's frames
-    return i < count && FromProvider(frames[i]);
+    if (FromWrapper(caller))
+    {
+        size_t i = 0;
+        while (i < count && !FromWrapper(frames[i])) ++i;  // this module's frames, up to the wrapper's call
+        while (i < count && FromWrapper(frames[i])) ++i;   // the wrapper's frames
+        if (i < count && FromProvider(frames[i]))
+            return true;
+    }
+    // Layered hook fallback (ReShade/Special K/overlay sitting between libxess_fg and runtime).
+    for (USHORT i = 0; i < count; ++i)
+    {
+        if (FromProvider(frames[i]))
+        {
+            if (!gLayeredLogged.exchange(true, std::memory_order_acq_rel))
+                try { Log("cuda_route", "\"state\":\"layered\",\"via\":\"" + Where(caller) + "\""); } catch (...) {}
+            return true;
+        }
+    }
+    return false;
 }
 
 // psorefused.1 (board #543): where a pipeline state call came from. A module that hooks pipeline creation between the
@@ -1268,8 +1483,19 @@ void Recognize(ID3D12Device* device, const D3D12_COMPUTE_PIPELINE_STATE_DESC& de
     try
     {
         const SIZE_T length = desc.CS.BytecodeLength;
-        if (!desc.CS.pShaderBytecode || length < 32 || length > 1000000
-            || std::none_of(std::begin(kLayers), std::end(kLayers), [length](const Layer& layer) { return length == layer.bytes || length == layer.ownBytes; }))
+        if (!desc.CS.pShaderBytecode || length < 32 || length > 1000000)
+            return;
+        const bool knownSize = std::any_of(std::begin(kLayers), std::end(kLayers),
+            [length](const Layer& layer) { return length == layer.bytes || length == layer.ownBytes; });
+        bool isFlowRs = false;
+        if (desc.pRootSignature)
+        {
+            uint8_t flowFlag = 0u;
+            UINT dataSz = sizeof(flowFlag);
+            if (SUCCEEDED(desc.pRootSignature->GetPrivateData(kFlowRootSigGuid, &dataSz, &flowFlag)) && flowFlag == 1u)
+                isFlowRs = true;
+        }
+        if (!knownSize && !isFlowRs)
             return;
         sha256_util::Digest digest{};
         if (!sha256_util::Compute(desc.CS.pShaderBytecode, length, digest)) return;
@@ -1314,6 +1540,21 @@ void Recognize(ID3D12Device* device, const D3D12_COMPUTE_PIPELINE_STATE_DESC& de
             }
             return;
         }
+        if (isFlowRs && ProviderCall(caller))
+        {
+            bool shouldLog = false;
+            {
+                std::lock_guard flock(gUnknownFlowMutex);
+                if (gUnknownFlowHashes.size() < 8u &&
+                    std::find(gUnknownFlowHashes.begin(), gUnknownFlowHashes.end(), hash) == gUnknownFlowHashes.end())
+                {
+                    gUnknownFlowHashes.push_back(hash);
+                    shouldLog = true;
+                }
+            }
+            if (shouldLog)
+                Log("cuda_unknown_flow_shader", "\"bytes\":" + std::to_string(length) + ",\"sha256\":\"" + hash + "\"");
+        }
     }
     catch (...) {}
 }
@@ -1323,7 +1564,7 @@ HRESULT STDMETHODCALLTYPE HookCreateRootSignature(ID3D12Device* self, UINT nodeM
 {
     void* caller = _ReturnAddress();
     const auto orig = DeviceOriginal<CreateRootSigFn>(self, kCreateRootSignature);
-    const bool providerCaller = blob && blobBytes > 0 && (FromProvider(caller) || FromWrapper(caller));
+    const bool providerCaller = blob && blobBytes > 0 && ProviderCall(caller);
     HRESULT result = S_OK;
     const void* usedBlob = blob;
     SIZE_T usedBytes = blobBytes;
@@ -1335,7 +1576,14 @@ HRESULT STDMETHODCALLTYPE HookCreateRootSignature(ID3D12Device* self, UINT nodeM
     {
         ComPtr<ID3D12RootSignature> rs;
         if (SUCCEEDED(static_cast<IUnknown*>(*out)->QueryInterface(IID_PPV_ARGS(&rs))) && rs)
+        {
             RecordPipelineRootSignature(rs.Get(), nodeMask, usedBlob, usedBytes);
+            if (IsFlowLayerRootSignatureBlob(usedBlob, usedBytes))
+            {
+                const uint8_t flowFlag = 1u;
+                rs->SetPrivateData(kFlowRootSigGuid, sizeof(flowFlag), &flowFlag);
+            }
+        }
     }
     return result;
 }
@@ -1344,7 +1592,7 @@ HRESULT STDMETHODCALLTYPE HookCreateComputePipelineState(ID3D12Device* self, con
 {
     void* caller = _ReturnAddress();
     const auto orig = DeviceOriginal<CreateComputeFn>(self, kCreateComputePipelineState);
-    const bool providerCaller = desc && (FromProvider(caller) || FromWrapper(caller));
+    const bool providerCaller = desc && ProviderCall(caller);
     const HRESULT result = providerCaller
         ? gBlobCache.CreateCompute(desc, iid, out,
             [&](const D3D12_COMPUTE_PIPELINE_STATE_DESC* d, void** o) { return orig(self, d, iid, o); })
@@ -1535,6 +1783,7 @@ bool Contains(std::span<const unsigned char> bytes, const char* name)
 
 void MarkUnavailable(const std::string& reason, int64_t initMs = -1)
 {
+    ClearCrashLatchFile();   // no CUDA kernels will run in this session, so a later crash is not theirs
     gReason = reason;
     gState.store(State::Unavailable, std::memory_order_release);
     std::string extra;
@@ -1613,6 +1862,69 @@ bool Install(ID3D12Device* device, HMODULE providerModule, std::span<const unsig
             reason = gReason;
             return false;
         }
+        // v17r64 Item 6: Cross-session crash-latch keyed by (build, device_id, driver_version).
+        {
+            xefg_cuda_policy::CrashLatchKey curKey{};
+            curKey.build = std::string(__DATE__) + " " + std::string(__TIME__);
+            curKey.deviceId = idInfo.deviceId;
+            curKey.driverVersion = QueryAdapterDriverVersion(luid);
+
+            wchar_t forceBuf[16]{};
+            const DWORD forceLen = GetEnvironmentVariableW(L"XEFG_CUDA_FORCE", forceBuf, static_cast<DWORD>(std::size(forceBuf)));
+            const bool forceOverride = (forceLen > 0 && forceLen < std::size(forceBuf)) &&
+                xefg_cuda_policy::IsForceOverrideEnvValue(std::wstring_view(forceBuf, forceLen));
+
+            xefg_cuda_policy::CrashLatchRecord stored{};
+            const auto latchPath = CrashLatchPath();
+            if (!latchPath.empty())
+            {
+                std::ifstream in(latchPath);
+                if (in.is_open())
+                {
+                    std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                    stored = xefg_cuda_policy::ParseCrashLatchRecord(content);
+                }
+            }
+            const auto decision = xefg_cuda_policy::EvaluateCrashLatch(stored, curKey, forceOverride);
+            if (decision == xefg_cuda_policy::CrashLatchDecision::LatchedOff)
+            {
+                char devHex[16]{};
+                std::snprintf(devHex, sizeof(devHex), "0x%04x", curKey.deviceId);
+                gReason = "previous_session_crashed";
+                gState.store(State::Disabled, std::memory_order_release);
+                Log("cuda_route", "\"state\":\"latched_off\",\"reason\":\"previous_session_crashed\",\"device\":\"" +
+                    std::string(devHex) + "\",\"driver\":\"" + curKey.driverVersion + "\"");
+                reason = gReason;
+                return false;
+            }
+            if (decision == xefg_cuda_policy::CrashLatchDecision::ForceOverride)
+                Log("cuda_route", "\"state\":\"force_override\",\"reason\":\"xefg_cuda_force\"");
+
+            // Arm latch BEFORE kernel creation; disarmed after kStableLaunchesThreshold launches or clean exit.
+            gLatchKey = curKey;
+            WriteCrashLatchFile({ true, curKey });
+            gLatchArmed.store(true, std::memory_order_release);
+        }
+        // v17r64 Item 5: Per-layer CUDA disable mask (XEFG_CUDA_LAYER_OFF).
+        {
+            uint32_t offMask = 0u;
+            std::vector<std::string> unknownTokens;
+            wchar_t offEnv[512]{};
+            const DWORD offLen = GetEnvironmentVariableW(L"XEFG_CUDA_LAYER_OFF", offEnv, static_cast<DWORD>(std::size(offEnv)));
+            if (offLen > 0 && offLen < std::size(offEnv))
+            {
+                std::string offAscii;
+                offAscii.reserve(offLen);
+                for (DWORD k = 0; k < offLen; ++k)
+                    offAscii.push_back(static_cast<char>(offEnv[k] & 0x7Fu));
+                auto parsed = xefg_cuda_policy::ParseCudaLayerOffDetailed(offAscii);
+                offMask = parsed.offMask;
+                unknownTokens = std::move(parsed.unknown);
+            }
+            gCudaLayerOffMask.store(offMask, std::memory_order_release);
+            if (offMask != 0u || !unknownTokens.empty())
+                Log("cuda_layer_mask", xefg_cuda_policy::FormatCudaLayerOffJson(offMask, "env", unknownTokens));
+        }
         if (fatbin.empty()) { MarkUnavailable("no_kernels"); reason = gReason; return false; }
         for (const char* name : kKernels)
             if (!Contains(fatbin, name)) { MarkUnavailable("kernel_missing"); reason = gReason; return false; }
@@ -1648,6 +1960,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, std::span<const unsig
         gDevice->AddRef();
         if (!PatchDevice(device, failure)) { MarkUnavailable(failure); reason = gReason; return false; }
         gReason.clear();
+        ClearCrashLatchFile();   // kernel creation survived; re-armed at the first launch
         gActive.store(true, std::memory_order_release);
         gState.store(State::Active, std::memory_order_release);
         const auto initMs = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1850,6 +2163,8 @@ ID3D12DescriptorHeap* NativeHeap(ID3D12DescriptorHeap* heap) noexcept
 std::span<const LayerInfo> Layers() noexcept { return kLayerInfos; }
 
 // For the Vulkan route (see cuda_route.h): the log sink and the CUDA driver query that Install makes on D3D12
+void NotifyCleanExit() noexcept { ClearCrashLatchFile(); }
+
 void Report(const char* stage, const std::string& fields) noexcept { Log(stage, fields); }
 
 bool AdapterCapability(const LUID& luid, int& major, int& minor, std::string& name) noexcept

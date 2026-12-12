@@ -361,6 +361,10 @@ bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::
             return false;
         }
 
+        const bool isRdna2Gpu = (VulkanPolicy::ClassifyAmdArch(
+            devProps.properties.vendorID, devProps.properties.deviceID,
+            std::string_view(devProps.properties.deviceName), false) == VulkanPolicy::AmdArch::Rdna2);
+        rdna2OptInActive_ = isRdna2Gpu && options.rdna2OptIn;
         gpuArch_ = GpuArch::Generic;
         if (devProps.properties.vendorID == 0x1002u && tileM_ == 16u && tileN_ == 16u && (tileK_ == 16u || tileK_ == 32u) && subgroupSize_ == 32u)
         {
@@ -781,6 +785,9 @@ bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::
         std::snprintf(devIdBuf, sizeof(devIdBuf), "0x%04x", devProps.properties.deviceID);
         char tsPeriodBuf[32]{};
         std::snprintf(tsPeriodBuf, sizeof(tsPeriodBuf), "%.3f", static_cast<double>(devProps.properties.limits.timestampPeriod));
+        const char* rdna2DriverTag = (driverProps.driverID == VK_DRIVER_ID_MESA_RADV) ? "radv"
+                                   : (driverProps.driverID == VK_DRIVER_ID_AMD_PROPRIETARY) ? "amdvlk"
+                                                                                            : "other";
         xefg_cuda::Report("coopmat_device",
             "\"driver_name\":\"" + SanitizeJsonStr(driverProps.driverName) +
             "\",\"driver_info\":\"" + SanitizeJsonStr(driverProps.driverInfo) +
@@ -792,7 +799,10 @@ bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::
             "\",\"tune\":" + (options_.coopMatTune ? "true" : "false") +
             ",\"wg_swizzle\":" + std::to_string(options_.wgSwizzle) +
             ",\"flow_th4_avail\":" + (hasFlowTh_[0] ? "true" : "false") +
-            ",\"flow_th16_avail\":" + (hasFlowTh_[1] ? "true" : "false"));
+            ",\"flow_th16_avail\":" + (hasFlowTh_[1] ? "true" : "false") +
+            (rdna2OptInActive_
+                ? std::string(",\"rdna2_optin\":true,\"driver\":\"") + rdna2DriverTag + "\""
+                : std::string()));
         if (!pipelineExecStats_)
             xefg_cuda::Report("coopmat_isa", "\"status\":\"unsupported\"");
         (void)owner;
@@ -1172,7 +1182,7 @@ bool CoopMatrixRoute::EnsureParityBuffer(size_t layerIdx, VkFormat fmt, uint32_t
 
 void CoopMatrixRoute::PollParityResults(uint32_t completedSlot) noexcept
 {
-    if (!options_.coopMatTune)
+    if (!options_.coopMatTune && !rdna2OptInActive_)
         return;
     std::lock_guard lock(parityMutex_);
     for (size_t idx = 0; idx < parity_.size(); ++idx)
@@ -1209,18 +1219,39 @@ void CoopMatrixRoute::PollParityResults(uint32_t completedSlot) noexcept
                 ++firstDiff;
             const uint32_t expectedByte = firstDiff < static_cast<size_t>(st.halfBytes) ? basePtr[firstDiff] : 0u;
             const uint32_t actualByte = firstDiff < static_cast<size_t>(st.halfBytes) ? tunedPtr[firstDiff] : 0u;
-            tuneDisabled_[idx].store(true, std::memory_order_relaxed);
             st.done = true;
             ReleaseParityBuffer(idx);
-            xefg_cuda::Report("coopmat_parity",
-                "\"status\":\"mismatch\",\"program\":\"" + std::string(layer.info.program) +
-                "\",\"kernel\":\"" + std::string(layer.info.kernel) +
-                "\",\"offset\":" + std::to_string(firstDiff) +
-                ",\"expected\":" + std::to_string(expectedByte) +
-                ",\"actual\":" + std::to_string(actualByte) +
-                ",\"tile_h\":" + std::to_string(st.testedTileH) +
-                ",\"wg_swizzle\":" + std::to_string(st.testedSwizzle) +
-                ",\"action\":\"tune_disabled\"");
+            if (rdna2OptInActive_)
+            {
+                active_.store(false, std::memory_order_release);
+                xefg_cuda::ReportCoopMatrix(xefg_cuda::State::Disabled, tileM_, tileN_, tileK_, installedLayers_,
+                    "rdna2_parity_mismatch");
+                xefg_cuda::Report("coopmat_parity",
+                    "\"status\":\"mismatch\",\"program\":\"" + std::string(layer.info.program) +
+                    "\",\"kernel\":\"" + std::string(layer.info.kernel) +
+                    "\",\"offset\":" + std::to_string(firstDiff) +
+                    ",\"expected\":" + std::to_string(expectedByte) +
+                    ",\"actual\":" + std::to_string(actualByte) +
+                    ",\"action\":\"rdna2_coopmat_disabled\"");
+                if (!rdna2MismatchLogged_.exchange(true, std::memory_order_acq_rel))
+                {
+                    xefg_cuda::Report("coopmat_route",
+                        "\"state\":\"disabled\",\"reason\":\"rdna2_parity_mismatch\"");
+                }
+            }
+            else
+            {
+                tuneDisabled_[idx].store(true, std::memory_order_relaxed);
+                xefg_cuda::Report("coopmat_parity",
+                    "\"status\":\"mismatch\",\"program\":\"" + std::string(layer.info.program) +
+                    "\",\"kernel\":\"" + std::string(layer.info.kernel) +
+                    "\",\"offset\":" + std::to_string(firstDiff) +
+                    ",\"expected\":" + std::to_string(expectedByte) +
+                    ",\"actual\":" + std::to_string(actualByte) +
+                    ",\"tile_h\":" + std::to_string(st.testedTileH) +
+                    ",\"wg_swizzle\":" + std::to_string(st.testedSwizzle) +
+                    ",\"action\":\"tune_disabled\"");
+            }
         }
     }
 }
@@ -1505,13 +1536,15 @@ bool CoopMatrixRoute::TryLaunch(Device& device, VkCommandBuffer buffer, uint8_t 
         VkImage parityImage = VK_NULL_HANDLE;
         const bool isTunedDispatch = tuneAllowed && !useStride5 && flowAbMode == 0u && !useUpSkipCache &&
             (effectiveTileH != layer.tileH || options_.wgSwizzle != 8u);
-        if (isTunedDispatch && uavResource && uavResource->image() && outW && outH && outSlices)
+        const bool isRdna2ParityCheck = rdna2OptInActive_ && (basePso.pipeline() != VK_NULL_HANDLE);
+        if ((isTunedDispatch || isRdna2ParityCheck) && uavResource && uavResource->image() && outW && outH && outSlices)
         {
             std::lock_guard plock(parityMutex_);
             auto& pst = parity_[id - 1];
             const uint32_t recSlot = paritySlot_.load(std::memory_order_relaxed);
-            if (!pst.done && !pst.pending && recSlot != UINT32_MAX &&
-                EnsureParityBasePipeline(device, id, basePso) &&
+            const bool refReady = isRdna2ParityCheck ? (basePso.pipeline() != VK_NULL_HANDLE)
+                                                     : EnsureParityBasePipeline(device, id, basePso);
+            if (!pst.done && !pst.pending && recSlot != UINT32_MAX && refReady &&
                 EnsureParityBuffer(id - 1, uavResource->imageFormat(), outW, outH, outSlices))
             {
                 const uint32_t baseGy = (y * layer.intelH + layer.tileH - 1) / layer.tileH;
@@ -1520,12 +1553,20 @@ bool CoopMatrixRoute::TryLaunch(Device& device, VkCommandBuffer buffer, uint8_t 
                 parityImage = uavResource->image();
                 pst.testedTileH = effectiveTileH;
                 pst.testedSwizzle = options_.wgSwizzle;
+                // Fill the two halves with different bytes before the GPU copies land: a readback polled before
+                // its copies completed then reads as a mismatch (fails closed), never as a false match.
+                if (pst.mapped && pst.halfBytes)
+                {
+                    std::memset(pst.mapped, 0x00, static_cast<size_t>(pst.halfBytes));
+                    std::memset(static_cast<uint8_t*>(pst.mapped) + pst.halfBytes, 0xFF, static_cast<size_t>(pst.halfBytes));
+                }
                 pst.pending = true;
                 pst.slot = recSlot;
                 recordParityTunedCopy = true;
 
-                // 1. Run base reference pipeline and copy UAV -> stagingBuf[0..halfBytes)
-                bindPipeline_(buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipelinesParityBase_[id - 1]);
+                // 1. Run reference pipeline (DP4a SPIR-V for RDNA 2 opt-in, or un-tuned coopmat base) and copy UAV -> stagingBuf[0..halfBytes)
+                bindPipeline_(buffer, VK_PIPELINE_BIND_POINT_COMPUTE,
+                    isRdna2ParityCheck ? basePso.pipeline() : pipelinesParityBase_[id - 1]);
                 if (count)
                     pushDescriptorSet_(buffer, VK_PIPELINE_BIND_POINT_COMPUTE, basePso.layout(), 0, uint32_t(count), writes.data());
                 if (basePso.pushConstantBytes() && basePso.constantsParameter() >= 0)
@@ -1533,7 +1574,10 @@ bool CoopMatrixRoute::TryLaunch(Device& device, VkCommandBuffer buffer, uint8_t 
                     pushConstants_(buffer, basePso.layout(), VK_SHADER_STAGE_COMPUTE_BIT, 0, basePso.pushConstantBytes(),
                                    constants[basePso.constantsParameter()].data());
                 }
-                dispatch_(buffer, gx, baseGy, layer.gridZ);
+                if (isRdna2ParityCheck)
+                    dispatch_(buffer, x, y, z);
+                else
+                    dispatch_(buffer, gx, baseGy, layer.gridZ);
 
                 VkMemoryBarrier2 toCopy{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
                 toCopy.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;

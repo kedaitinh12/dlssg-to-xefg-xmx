@@ -74,6 +74,8 @@ void InvalidateCache() noexcept;
 // Notify CUDA pipeline table & DX12 PSO blob cache when a XeFG context is retired (MFG-Unlocker V1.7.2 #174).
 void ContextRetired() noexcept;
 void FlushBlobCache() noexcept;
+// Clears an armed cross-session CUDA crash-latch on clean process exit (v17r64).
+void NotifyCleanExit() noexcept;
 struct PipelineCacheCounters
 {
     uint64_t hits{};

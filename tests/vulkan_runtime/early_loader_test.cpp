@@ -283,8 +283,11 @@ namespace
 		d = DecideSession(2764, false, self, true);
 		assert(d.reportPreviousUnclean && d.takeMarker && !d.truncateLog);
 
-		// Our own pid in the marker (the early loader's copy, or a reused pid of ours): not unclean
+		// Our own pid in the marker (the early loader's copy, or a reused pid of ours): not unclean.
+		// When our own live process already wrote the marker, never truncate our own already-open log (v17r64).
 		d = DecideSession(self, true, self, true);
+		assert(!d.reportPreviousUnclean && d.takeMarker && !d.truncateLog);
+		d = DecideSession(self, true, self, false);
 		assert(!d.reportPreviousUnclean && d.takeMarker && !d.truncateLog);
 		d = DecideSession(self, false, self, false);
 		assert(!d.reportPreviousUnclean && d.takeMarker && d.truncateLog);

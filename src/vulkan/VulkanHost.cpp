@@ -1295,7 +1295,10 @@ namespace
 			VkPhysicalDeviceVulkan11Properties v11Properties{
 				VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES, &dotProps
 			};
-			VkPhysicalDeviceProperties2 properties{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &v11Properties };
+			VkPhysicalDeviceDriverProperties driverProps{
+				VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES, &v11Properties
+			};
+			VkPhysicalDeviceProperties2 properties{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driverProps };
 			properties2(physical, &properties);
 
 			edit->record.vendor = properties.properties.vendorID;
@@ -1442,12 +1445,30 @@ namespace
 			const bool gpuShaderInt8 = (v12.shaderInt8 == VK_TRUE);
 			const bool gpuSubgroupSizeControl = (v13.subgroupSizeControl == VK_TRUE);
 			const bool gpuComputeFullSubgroups = (v13.computeFullSubgroups == VK_TRUE);
+			const bool rdna2OptIn = []() noexcept -> bool {
+				wchar_t buf[16]{};
+				const DWORD len = GetEnvironmentVariableW(L"XEFG_RDNA2_COOPMAT", buf, static_cast<DWORD>(std::size(buf)));
+				return (len > 0 && len < std::size(buf)) &&
+					VulkanPolicy::ParseRdna2CoopMatOptIn(std::wstring_view(buf, len));
+			}();
+			const bool isRdna2Gpu = VulkanPolicy::ClassifyAmdArch(
+				properties.properties.vendorID, properties.properties.deviceID,
+				properties.properties.deviceName, false) == VulkanPolicy::AmdArch::Rdna2;
 			const bool allowCoopMat = VulkanPolicy::AllowVulkanCoopMatrix(
-				properties.properties.vendorID, properties.properties.deviceID, properties.properties.deviceName);
+				properties.properties.vendorID, properties.properties.deviceID, properties.properties.deviceName, rdna2OptIn);
 			if (edit->record.coopMatrixSpec && coopSupported.cooperativeMatrix && !allowCoopMat)
 			{
 				Log::Info("Vulkan cooperative matrix skipped on AMD RDNA 2 ({}, 0x{:04X}): no hardware WMMA (driver emulation disabled; using native DP4a SPIR-V)",
 					properties.properties.deviceName, properties.properties.deviceID);
+			}
+			else if (isRdna2Gpu && rdna2OptIn && (!edit->record.coopMatrixSpec || !coopSupported.cooperativeMatrix))
+			{
+				const char* drvTag = (driverProps.driverID == VK_DRIVER_ID_MESA_RADV) ? "radv"
+				                   : (driverProps.driverID == VK_DRIVER_ID_AMD_PROPRIETARY) ? "amdvlk"
+				                                                                            : "other";
+				static std::atomic_flag sLoggedRdna2NoExt = ATOMIC_FLAG_INIT;
+				if (!sLoggedRdna2NoExt.test_and_set(std::memory_order_acq_rel))
+					Log::Info("coopmat_device \"rdna2_optin\":true,\"driver\":\"{}\",\"reason\":\"no_extension\"", drvTag);
 			}
 			const bool wantCoopMat = edit->record.coopMatrixSpec && coopSupported.cooperativeMatrix && gpuShaderInt8 &&
 				allowCoopMat && VulkanCoopMat::Wanted() && !edit->record.tensorExtensions;

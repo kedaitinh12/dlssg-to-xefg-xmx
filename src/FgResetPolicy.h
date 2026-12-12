@@ -37,8 +37,64 @@ namespace FgResetPolicy
 		return out;
 	}
 
+	inline constexpr uint32_t kGameResetStormThreshold = 30u;
+
+	// Detects games that hold DLSSG.Reset=1 continuously (> kGameResetStormThreshold real frames).
+	// Once latched for the current storm, ignores DLSSG.Reset while letting internal safety detectors
+	// (camera_cut, ghostbuster, long_pause, subrect, ui_cooldown, hudless_mismatch) continue running.
+	struct GameResetStormResult
+	{
+		bool effectiveGameReset = false;
+		bool stormActive = false;
+		bool justEnteredStorm = false;
+		uint32_t consecutiveFrames = 0u;
+	};
+
+	struct GameResetStormDetector
+	{
+		uint32_t consecutiveResetFrames = 0u;
+		bool stormActive = false;
+		bool stormLogged = false;
+
+		GameResetStormResult Observe(bool rawGameReset, bool userIgnoreGameReset) noexcept
+		{
+			GameResetStormResult r{};
+			if (userIgnoreGameReset || !rawGameReset)
+			{
+				consecutiveResetFrames = 0u;
+				stormActive = false;
+				return r;
+			}
+			if (consecutiveResetFrames < 0xFFFFFFFFu)
+				++consecutiveResetFrames;
+			r.consecutiveFrames = consecutiveResetFrames;
+			if (consecutiveResetFrames > kGameResetStormThreshold)
+			{
+				r.effectiveGameReset = false;
+				r.stormActive = true;
+				stormActive = true;
+				if (!stormLogged)
+				{
+					stormLogged = true;
+					r.justEnteredStorm = true;
+				}
+				return r;
+			}
+			r.effectiveGameReset = true;
+			return r;
+		}
+
+		void Reset() noexcept
+		{
+			consecutiveResetFrames = 0u;
+			stormActive = false;
+			stormLogged = false;
+		}
+	};
+
 	// Coalesces consecutive reset frames with the exact same reason set into one log line,
 	// emitting a new log line only when starting a new reset streak or when the active reason set changes.
+	// v17r64: Also logs non-zero reasonMask even when pairValid stayed true (continuous non-dropping resets).
 	struct Tracker
 	{
 		bool inResetStreak = false;
@@ -52,14 +108,15 @@ namespace FgResetPolicy
 
 		bool Observe(bool pairValid, uint32_t reasonMask) noexcept
 		{
-			if (pairValid)
+			if (reasonMask == 0u)
 			{
-				inResetStreak = false;
-				lastReasonMask = 0u;
+				if (pairValid)
+				{
+					inResetStreak = false;
+					lastReasonMask = 0u;
+				}
 				return false;
 			}
-			if (reasonMask == 0u)
-				return false;
 			if (!inResetStreak || reasonMask != lastReasonMask)
 			{
 				inResetStreak = true;

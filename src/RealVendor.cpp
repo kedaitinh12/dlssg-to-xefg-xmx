@@ -3,6 +3,7 @@
 #include "RealVendorPolicy.h"
 #include "Log.h"
 #include "MfgKernels.h"
+#include "Util.h"
 #include "XeFG.h"
 
 #include <Windows.h>
@@ -84,11 +85,17 @@ namespace
 		if (!xefgModule)
 			return false;
 
-		HMODULE caller = nullptr;
-		return GetModuleHandleExW(
-			       GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-			       static_cast<LPCWSTR>(returnAddress), &caller) &&
-		       caller == xefgModule;
+		bool viaStack = false;
+		HMODULE intervening = nullptr;
+		if (!CalledFrom(xefgModule, returnAddress, &viaStack, &intervening))
+			return false;
+		if (viaStack)
+		{
+			static std::atomic_flag sLoggedLayered = ATOMIC_FLAG_INIT;
+			if (!sLoggedLayered.test_and_set(std::memory_order_acq_rel))
+				Log::Info("real_vendor \"state\":\"layered\",\"via\":\"{}\"", ModuleLeafNameAscii(intervening));
+		}
+		return true;
 	}
 
 	template <class Desc, class Adapter, size_t SlotIndex>
@@ -124,6 +131,7 @@ namespace
 		if (vtable[SlotIndex] == hook)
 			return;
 
+		PinThisModule();
 		DWORD protection = 0;
 		if (!VirtualProtect(&vtable[SlotIndex], sizeof(void*), PAGE_READWRITE, &protection))
 			return;

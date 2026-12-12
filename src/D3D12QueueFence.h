@@ -328,6 +328,7 @@ namespace D3D12QueueFence
 			s.hooks[n] = { vt, reinterpret_cast<ExecuteCommandListsFn>(orig) };
 			s.hookCount.store(n + 1, std::memory_order_release);
 
+			PinThisModule();
 			DWORD oldProtect = 0;
 			if (!VirtualProtect(&vt[kExecuteCommandListsSlot], sizeof(void*), PAGE_EXECUTE_READWRITE, &oldProtect))
 			{
