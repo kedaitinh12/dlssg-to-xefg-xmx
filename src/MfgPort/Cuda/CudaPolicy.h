@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -150,13 +151,12 @@ namespace xefg_cuda_policy
 			}
 			else if (k == "device")
 			{
-				unsigned int parsed = 0u;
-				if (std::sscanf(v.c_str(), "0x%x", &parsed) == 1 ||
-					std::sscanf(v.c_str(), "0X%x", &parsed) == 1 ||
-					std::sscanf(v.c_str(), "%u", &parsed) == 1)
-				{
-					rec.key.deviceId = parsed;
-				}
+				const bool hex = v.size() > 2 && v[0] == '0' && (v[1] == 'x' || v[1] == 'X');
+				const char* digits = v.c_str() + (hex ? 2 : 0);
+				char* end = nullptr;
+				const unsigned long parsed = std::strtoul(digits, &end, hex ? 16 : 10);
+				if (end && end != digits && parsed <= 0xFFFFFFFFul)
+					rec.key.deviceId = static_cast<uint32_t>(parsed);
 			}
 			else if (k == "driver")
 			{
