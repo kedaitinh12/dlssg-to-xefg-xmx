@@ -8,9 +8,13 @@
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 #include "../Log.h"
 #include "xvk.h"
+#include "VulkanCoopMat.h"
+#include "../MfgKernels.h"
+#include "../XeFG.h"
 
 #include <atomic>
 #include <iterator>
+#include <cstring>
 #include <vector>
 
 namespace Vkd3dInterop
@@ -298,6 +302,14 @@ ID3D12Resource* ResourceMapper::Wrap(ID3D12Resource* resource, D3D12_RESOURCE_ST
 	}
 }
 
+ID3D12Resource* ResourceMapper::FindWrapped(ID3D12Resource* resource) const noexcept
+{
+	if (!resource)
+		return nullptr;
+	const auto it = m_entries.find(resource);
+	return (it != m_entries.end()) ? it->second.wrapped.Get() : nullptr;
+}
+
 void ResourceMapper::TransitionToGeneral(VkCommandBuffer cmdBuf, PFN_vkCmdPipelineBarrier cmdPipelineBarrier) noexcept
 {
 	if (!cmdBuf || !cmdPipelineBarrier)
@@ -358,6 +370,358 @@ void ScopedCommandBufferInterop::End() noexcept
 		m_interop->EndVkCommandBufferInterop(m_cmdList);
 	m_active = false;
 	m_commandBuffer = VK_NULL_HANDLE;
+}
+
+
+namespace
+{
+	HMODULE SelfModuleHandle() noexcept
+	{
+		HMODULE mod = nullptr;
+		GetModuleHandleExW(
+			GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+			reinterpret_cast<LPCWSTR>(&SelfModuleHandle), &mod);
+		return mod;
+	}
+
+	D3D12_RESOURCE_STATES ResourceStateForNgxParam(const char* name) noexcept
+	{
+		if (!name)
+			return D3D12_RESOURCE_STATE_COMMON;
+		if (std::strcmp(name, "DLSSG.Backbuffer") == 0)
+			return D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+		if (std::strcmp(name, "DLSSG.OutputInterpolated") == 0 ||
+			std::strcmp(name, "DLSSG.OutputReal") == 0)
+			return D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+		if (std::strcmp(name, "DLSSG.HUDLess") == 0 ||
+			std::strcmp(name, "Opti.Hudless") == 0 ||
+			std::strcmp(name, "DLSSG.Depth") == 0 ||
+			std::strcmp(name, "DLSSG.MVecs") == 0)
+			return D3D12_RESOURCE_STATE_COPY_DEST;
+		return D3D12_RESOURCE_STATE_COMMON;
+	}
+
+	// Per-Evaluate NGXParameter wrapper translating D3D12 resources into xvk-wrapped VkImages
+	// (adapted from upstream dlssg-to-xefg Exports.cpp:79-149, GPL-3.0-or-later).
+	class Vkd3dParameters final : public NGXParameter
+	{
+	public:
+		Vkd3dParameters(const NGXParameter& inner, ResourceMapper& mapper,
+			VkCommandBuffer cmdBuf, PFN_vkCmdPipelineBarrier cmdBarrier) noexcept
+			: m_inner(inner), m_mapper(mapper), m_cmdBuf(cmdBuf), m_cmdBarrier(cmdBarrier)
+		{
+		}
+
+		bool PreWrapKnownResources() noexcept
+		{
+			static constexpr const char* kResourceKeys[] = {
+				"DLSSG.Backbuffer",
+				"DLSSG.OutputInterpolated",
+				"DLSSG.OutputReal",
+				"DLSSG.HUDLess",
+				"Opti.Hudless",
+				"DLSSG.Depth",
+				"DLSSG.MVecs",
+			};
+			for (const char* key : kResourceKeys)
+			{
+				ID3D12Resource* res = nullptr;
+				if (m_inner.Get(key, &res) == NGX_SUCCESS && res)
+				{
+					if (!m_mapper.Wrap(res, ResourceStateForNgxParam(key)))
+					{
+						m_wrapFailed = true;
+						return false;
+					}
+				}
+			}
+			return true;
+		}
+
+		bool AnyWrapFailed() const noexcept { return m_wrapFailed; }
+
+		void Set(const char*, unsigned long long) override {}
+		void Set(const char*, float) override {}
+		void Set(const char*, double) override {}
+		void Set(const char*, unsigned int) override {}
+		void Set(const char*, int) override {}
+		void Set(const char*, ID3D11Resource*) override {}
+		void Set(const char*, ID3D12Resource*) override {}
+		void Set(const char*, void*) override {}
+
+		NGXResult Get(const char* name, unsigned long long* value) const override { return m_inner.Get(name, value); }
+		NGXResult Get(const char* name, float* value) const override { return m_inner.Get(name, value); }
+		NGXResult Get(const char* name, double* value) const override { return m_inner.Get(name, value); }
+		NGXResult Get(const char* name, unsigned int* value) const override { return m_inner.Get(name, value); }
+		NGXResult Get(const char* name, int* value) const override { return m_inner.Get(name, value); }
+		NGXResult Get(const char* name, ID3D11Resource** value) const override { return m_inner.Get(name, value); }
+		NGXResult Get(const char* name, void** value) const override { return m_inner.Get(name, value); }
+
+		NGXResult Get(const char* name, ID3D12Resource** value) const override
+		{
+			if (!value)
+				return NGX_FAIL_INVALID_PARAMETER;
+			ID3D12Resource* res = nullptr;
+			const NGXResult r = m_inner.Get(name, &res);
+			if (r != NGX_SUCCESS || !res)
+			{
+				*value = res;
+				return r;
+			}
+			if (ID3D12Resource* cached = m_mapper.FindWrapped(res))
+			{
+				*value = cached;
+				return NGX_SUCCESS;
+			}
+			ID3D12Resource* wrapped = m_mapper.Wrap(res, ResourceStateForNgxParam(name));
+			if (!wrapped)
+			{
+				m_wrapFailed = true;
+				*value = nullptr;
+				return NGX_FAIL_PLATFORM_ERROR;
+			}
+			m_mapper.TransitionToGeneral(m_cmdBuf, m_cmdBarrier);
+			*value = wrapped;
+			return NGX_SUCCESS;
+		}
+
+		void Reset() override {}
+
+	private:
+		const NGXParameter& m_inner;
+		ResourceMapper& m_mapper;
+		VkCommandBuffer m_cmdBuf = VK_NULL_HANDLE;
+		PFN_vkCmdPipelineBarrier m_cmdBarrier = nullptr;
+		mutable bool m_wrapFailed = false;
+	};
+} // namespace
+
+Runtime::~Runtime() noexcept
+{
+	Shutdown();
+}
+
+bool Runtime::Initialize(ID3D12Device* d3dDevice, int32_t effectivePath, int32_t model) noexcept
+{
+	if (!kRuntimeRoutingEnabled || !d3dDevice)
+		return false;
+
+	if (m_ready && m_d3dDevice.Get() == d3dDevice)
+		return !m_fallbackState.fellBack;
+
+	Shutdown();
+
+	const ProbeResult probe = ProbeDevice(d3dDevice, effectivePath, model);
+	if (!probe.available || !probe.interop || !probe.getInstanceProcAddr ||
+		probe.instance == VK_NULL_HANDLE || probe.physicalDevice == VK_NULL_HANDLE || probe.device == VK_NULL_HANDLE)
+	{
+		return false;
+	}
+
+	const auto gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
+		probe.getInstanceProcAddr(probe.instance, "vkGetDeviceProcAddr"));
+	if (!gdpa)
+		return false;
+
+	const auto cmdBarrier = reinterpret_cast<PFN_vkCmdPipelineBarrier>(
+		gdpa(probe.device, "vkCmdPipelineBarrier"));
+	if (!cmdBarrier)
+		return false;
+
+	xvk::DeviceDesc desc{};
+	desc.instance = probe.instance;
+	desc.physicalDevice = probe.physicalDevice;
+	desc.device = probe.device;
+	desc.getInstanceProcAddr = probe.getInstanceProcAddr;
+	desc.programModule = SelfModuleHandle();
+	desc.recorded = true;
+	desc.recordedFamily = 0u;
+	desc.coopMatrixExtensions = true;
+
+	Microsoft::WRL::ComPtr<ID3D12Device> xvkDev;
+	if (FAILED(xvk::CreateDevice(desc, IID_PPV_ARGS(&xvkDev))) || !xvkDev)
+	{
+		Log::Warn("vkd3d_interop \"state\":\"init_failed\",\"reason\":\"xvk_device\"");
+		return false;
+	}
+
+	if (!XeFG::Load() || !MfgKernels::Install(XeFG::Module()))
+	{
+		Log::Warn("vkd3d_interop \"state\":\"init_failed\",\"reason\":\"no_port\"");
+		return false;
+	}
+
+	std::string coopReason;
+	const bool coopOk = VulkanCoopMat::Install(
+		xvkDev.Get(),
+		coopReason,
+		xvk::MatCLayout::Unknown,
+		probe.subgroupSizeControl,
+		probe.computeFullSubgroups);
+	if (!coopOk)
+	{
+		Log::Warn("vkd3d_interop \"state\":\"init_failed\",\"reason\":\"{}\"",
+			coopReason.empty() ? "coopmat_install_failed" : coopReason);
+		return false;
+	}
+	xvk::SetCoopMatrixEnabled(xvkDev.Get(), true);
+
+	Microsoft::WRL::ComPtr<ID3D12CommandAllocator> alloc;
+	if (FAILED(xvkDev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc))) || !alloc)
+	{
+		Log::Warn("vkd3d_interop \"state\":\"init_failed\",\"reason\":\"command_allocator\"");
+		return false;
+	}
+
+	m_d3dDevice = d3dDevice;
+	m_interop = probe.interop;
+	m_xvkDevice = std::move(xvkDev);
+	m_xvkAllocator = std::move(alloc);
+	m_xvkCmdList.Reset();
+	m_vkCmdPipelineBarrier = cmdBarrier;
+	m_fallbackState = {};
+	m_radvOverride = probe.radvOverride;
+	m_ready = true;
+
+	Log::Info("vkd3d_interop \"state\":\"ready\",\"radv_override\":{}", m_radvOverride ? "true" : "false");
+	return true;
+}
+
+void Runtime::Shutdown() noexcept
+{
+	if (m_xvkDevice)
+		xvk::WaitRecordedIdle(m_xvkDevice.Get(), 1'000'000'000ull);
+	m_xvkCmdList.Reset();
+	m_xvkAllocator.Reset();
+	m_xvkDevice.Reset();
+	m_interop.Reset();
+	m_d3dDevice.Reset();
+	m_vkCmdPipelineBarrier = nullptr;
+	m_fallbackState = {};
+	m_radvOverride = false;
+	m_ready = false;
+}
+
+void Runtime::RecordFallbackOutcome(
+	const Vkd3dInteropPolicy::RuntimeStepOutcome& outcome, bool& outFellBack) noexcept
+{
+	const auto dec = Vkd3dInteropPolicy::EvaluateRuntimeFallback(m_fallbackState, outcome);
+	outFellBack = dec.fellBack;
+	if (dec.justFellBack)
+	{
+		try
+		{
+			Log::Warn("vkd3d_interop {}",
+				Vkd3dInteropPolicy::FormatFallbackLog(dec.reason, dec.consecutiveExecuteErrors));
+		}
+		catch (...)
+		{
+		}
+	}
+}
+
+NGXResult Runtime::Evaluate(ID3D12GraphicsCommandList* d3dCmdList, const NGXParameter& params,
+	const EvalCallback& invokeEval, bool& outFellBack, bool& outRecordedOnCmdList) noexcept
+{
+	outFellBack = m_fallbackState.fellBack;
+	outRecordedOnCmdList = false;
+
+	if (!IsAvailable() || !d3dCmdList || !invokeEval)
+		return NGX_FAIL_PLATFORM_ERROR;
+
+	// Step 1: BeginVkCommandBufferInterop (records directly into vkd3d's active VkCommandBuffer).
+	ScopedCommandBufferInterop scopedInterop(m_interop.Get(), d3dCmdList);
+	if (!scopedInterop.Active())
+	{
+		Vkd3dInteropPolicy::RuntimeStepOutcome outcome{};
+		outcome.beginFailed = true;
+		RecordFallbackOutcome(outcome, outFellBack);
+		return NGX_FAIL_PLATFORM_ERROR;
+	}
+
+	const VkCommandBuffer cmdBuf = scopedInterop.CommandBuffer();
+
+	// Step 2: Fresh per-Evaluate ResourceMapper so raw ID3D12Resource* keys never alias across frames.
+	ResourceMapper mapper(m_xvkDevice.Get(), m_interop.Get());
+	Vkd3dParameters wrappedParams(params, mapper, cmdBuf, m_vkCmdPipelineBarrier);
+	if (!wrappedParams.PreWrapKnownResources())
+	{
+		scopedInterop.End();
+		mapper.Clear();
+		Vkd3dInteropPolicy::RuntimeStepOutcome outcome{};
+		outcome.wrapFailed = true;
+		RecordFallbackOutcome(outcome, outFellBack);
+		return NGX_FAIL_PLATFORM_ERROR;
+	}
+
+	mapper.TransitionToGeneral(cmdBuf, m_vkCmdPipelineBarrier);
+
+	// Step 3: Begin xvk recording into vkd3d's VkCommandBuffer and run XeFG Evaluate.
+	if (!xvk::BeginRecording(m_xvkDevice.Get(), cmdBuf))
+	{
+		mapper.RestoreLayouts(cmdBuf, m_vkCmdPipelineBarrier);
+		scopedInterop.End();
+		mapper.Clear();
+		Vkd3dInteropPolicy::RuntimeStepOutcome outcome{};
+		outcome.recordingFailed = true;
+		RecordFallbackOutcome(outcome, outFellBack);
+		return NGX_FAIL_PLATFORM_ERROR;
+	}
+
+	HRESULT listHr = S_OK;
+	if (!m_xvkCmdList)
+	{
+		listHr = m_xvkDevice->CreateCommandList(
+			0u, D3D12_COMMAND_LIST_TYPE_DIRECT, m_xvkAllocator.Get(), nullptr, IID_PPV_ARGS(&m_xvkCmdList));
+	}
+	else
+	{
+		listHr = m_xvkAllocator->Reset();
+		if (SUCCEEDED(listHr))
+			listHr = m_xvkCmdList->Reset(m_xvkAllocator.Get(), nullptr);
+	}
+
+	if (FAILED(listHr) || !m_xvkCmdList)
+	{
+		xvk::CancelRecording(m_xvkDevice.Get());
+		mapper.RestoreLayouts(cmdBuf, m_vkCmdPipelineBarrier);
+		scopedInterop.End();
+		mapper.Clear();
+		Vkd3dInteropPolicy::RuntimeStepOutcome outcome{};
+		outcome.recordingFailed = true;
+		RecordFallbackOutcome(outcome, outFellBack);
+		return NGX_FAIL_PLATFORM_ERROR;
+	}
+
+	NGXResult evalRes = NGX_FAIL_PLATFORM_ERROR;
+	try
+	{
+		outRecordedOnCmdList = true;
+		evalRes = invokeEval(m_xvkCmdList.Get(), wrappedParams);
+	}
+	catch (...)
+	{
+		evalRes = NGX_FAIL_PLATFORM_ERROR;
+	}
+
+	(void)m_xvkCmdList->Close();
+
+	// Step 4: RestoreLayouts BEFORE EndRecording and EndVkCommandBufferInterop.
+	mapper.RestoreLayouts(cmdBuf, m_vkCmdPipelineBarrier);
+	xvk::EndRecording(m_xvkDevice.Get());
+
+	// Step 5: EndVkCommandBufferInterop and clear per-Evaluate ResourceMapper.
+	scopedInterop.End();
+	mapper.Clear();
+
+	Vkd3dInteropPolicy::RuntimeStepOutcome outcome{};
+	if (wrappedParams.AnyWrapFailed())
+		outcome.wrapFailed = true;
+	else if (evalRes != NGX_SUCCESS)
+		outcome.executeFailed = true;
+
+	RecordFallbackOutcome(outcome, outFellBack);
+	return evalRes;
 }
 
 } // namespace Vkd3dInterop

@@ -5052,6 +5052,59 @@ int main()
 			CHECK(FormatGateLog(EnableReason::OkRadvOverride, false, false, false, true) ==
 				"\"interop\":\"radv_feature_override\",\"matrices\":false,\"coords\":false,\"subgroups\":false,\"radv\":true");
 		}
+
+		// v17r68b: Runtime fallback policy (immediate on begin/wrap/recording failure; 3 consecutive on execute failure)
+		{
+			RuntimeFallbackState st{};
+			const auto dBegin = EvaluateRuntimeFallback(st, { true, false, false, false });
+			CHECK(dBegin.fellBack && dBegin.justFellBack && dBegin.reason == FallbackReason::BeginInteropFailed);
+			CHECK(FormatFallbackLog(dBegin.reason, dBegin.consecutiveExecuteErrors) ==
+				"\"state\":\"fell_back\",\"reason\":\"begin_interop_failed\"");
+			// Subsequent calls do not re-trigger justFellBack
+			const auto dAgain = EvaluateRuntimeFallback(st, { false, false, false, false });
+			CHECK(dAgain.fellBack && !dAgain.justFellBack && dAgain.reason == FallbackReason::BeginInteropFailed);
+		}
+		{
+			RuntimeFallbackState st{};
+			const auto dWrap = EvaluateRuntimeFallback(st, { false, true, false, false });
+			CHECK(dWrap.fellBack && dWrap.justFellBack && dWrap.reason == FallbackReason::WrapResourceFailed);
+			CHECK(FormatFallbackLog(dWrap.reason, dWrap.consecutiveExecuteErrors) ==
+				"\"state\":\"fell_back\",\"reason\":\"wrap_resource_failed\"");
+		}
+		{
+			RuntimeFallbackState st{};
+			const auto dRec = EvaluateRuntimeFallback(st, { false, false, true, false });
+			CHECK(dRec.fellBack && dRec.justFellBack && dRec.reason == FallbackReason::RecordingFailed);
+		}
+		{
+			RuntimeFallbackState st{};
+			// 2 consecutive execute errors do NOT fall back, and a success resets the counter
+			const auto e1 = EvaluateRuntimeFallback(st, { false, false, false, true });
+			CHECK(!e1.fellBack && !e1.justFellBack && e1.consecutiveExecuteErrors == 1u);
+			const auto e2 = EvaluateRuntimeFallback(st, { false, false, false, true });
+			CHECK(!e2.fellBack && !e2.justFellBack && e2.consecutiveExecuteErrors == 2u);
+			const auto ok = EvaluateRuntimeFallback(st, { false, false, false, false });
+			CHECK(!ok.fellBack && !ok.justFellBack && ok.consecutiveExecuteErrors == 0u);
+			// 3 consecutive execute errors trigger fallback
+			CHECK(!EvaluateRuntimeFallback(st, { false, false, false, true }).fellBack);
+			CHECK(!EvaluateRuntimeFallback(st, { false, false, false, true }).fellBack);
+			const auto e3 = EvaluateRuntimeFallback(st, { false, false, false, true });
+			CHECK(e3.fellBack && e3.justFellBack && e3.reason == FallbackReason::ConsecutiveExecuteErrors &&
+				e3.consecutiveExecuteErrors == kMaxConsecutiveExecuteErrors);
+			CHECK(FormatFallbackLog(e3.reason, e3.consecutiveExecuteErrors) ==
+				"\"state\":\"fell_back\",\"reason\":\"consecutive_execute_errors\",\"consecutive_errors\":3");
+		}
+
+		// v17r68b: Windows TDR registry diagnostic helper
+		{
+			CHECK(FormatTdrLog(-1, -1, -1) == "tdr \"level\":-1,\"delay\":-1,\"ddi_delay\":-1");
+			CHECK(FormatTdrLog(3, 10, 5) == "tdr \"level\":3,\"delay\":10,\"ddi_delay\":5");
+			CHECK(DescribeTdrLevelWarning(-1) == nullptr);
+			CHECK(DescribeTdrLevelWarning(2) == nullptr);
+			CHECK(DescribeTdrLevelWarning(3) == nullptr);
+			CHECK(DescribeTdrLevelWarning(0) != nullptr);
+			CHECK(DescribeTdrLevelWarning(1) != nullptr);
+		}
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

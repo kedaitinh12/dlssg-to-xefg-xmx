@@ -71,3 +71,8 @@ probe, resource/layout mapping, Begin/End command-buffer interop, and frame-pair
 `src/Exports.cpp:19–47, 109–243, 368–398`) are ported or adapted from upstream
 [dlssg-to-xefg](https://github.com/Michau/dlssg-to-xefg) (GPL-3.0-or-later).
 
+## larp-dilih (DropItLikeItsHot)
+
+The startup Windows TDR registry diagnostic (`TdrLevel`, `TdrDelay`, `TdrDdiDelay` logging and `TdrLevel` 0/1 warning
+in `src/Log.cpp` and `src/vulkan/Vkd3dInteropPolicy.h`) is adapted from `crates/larp-gpu/src/tdr.rs` in
+`larp-dilih` (DropItLikeItsHot v1.3.2, GPL-3.0-or-later).

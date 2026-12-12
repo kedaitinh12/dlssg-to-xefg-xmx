@@ -9,6 +9,8 @@
 #include "Log.h"
 #include "MfgPort/Cuda/cuda_route.h"
 #include "Util.h"
+#include "vulkan/Vkd3dInterop.h"
+#include "vulkan/xvk.h"
 
 #include <dxgi.h>
 
@@ -20,7 +22,9 @@
 // The handle given out is ours, the caller hands it back untouched
 struct FeatureHandle : NGXHandle
 {
+	ComPtr<ID3D12Device> d3dDevice;
 	std::shared_ptr<FrameGenerator> generator;
+	bool onVulkan = false;
 };
 
 // v17r63: Background reaper for heavy DeferredDestroy entries added by ReleaseFeature when FG is toggled off
@@ -29,6 +33,71 @@ struct FeatureHandle : NGXHandle
 namespace
 {
 	std::mutex gEvalReapMutex;
+	std::unique_ptr<Vkd3dInterop::Runtime> gVkd3dRuntime;
+	ID3D12Device* gVkd3dInitFailedDevice = nullptr;   // compared only, never dereferenced (guarded by gEvalReapMutex)
+
+	// Must be called with gEvalReapMutex held.
+	bool WantVkd3dVulkanLocked(ID3D12Device* d3dDevice) noexcept
+	{
+		if (!Vkd3dInterop::kRuntimeRoutingEnabled || !d3dDevice)
+			return false;
+		int32_t effPath = 0;
+		int32_t model = 0;
+		FrameGenerator::QueryCurrentD3D12PathAndModel(effPath, model);
+		if (effPath != Vkd3dInteropPolicy::kPathWmma || model != Vkd3dInteropPolicy::kMfgModel)
+			return false;
+		if (gVkd3dRuntime && gVkd3dRuntime->D3DDevice() == d3dDevice)
+			return gVkd3dRuntime->IsAvailable();
+		// One attempt per device: a failed Initialize (no port, coopmat install, allocator) must not be retried on
+		// every Evaluate, and the WMMA path it left without a backend gets the legacy bridge instead.
+		if (gVkd3dInitFailedDevice == d3dDevice)
+			return false;
+		auto rt = std::make_unique<Vkd3dInterop::Runtime>();
+		if (!rt->Initialize(d3dDevice, effPath, model))
+		{
+			gVkd3dInitFailedDevice = d3dDevice;
+			FrameGenerator::EnsureLegacyWmmaBridgeFallback(d3dDevice);
+			return false;
+		}
+		gVkd3dRuntime = std::move(rt);
+		return gVkd3dRuntime->IsAvailable();
+	}
+
+	void ArmDeferredReaper() noexcept;
+
+	void RetireGeneratorLocked(FeatureHandle& feature) noexcept
+	{
+		if (!feature.generator)
+			return;
+		if (feature.onVulkan)
+		{
+			if (gVkd3dRuntime && gVkd3dRuntime->XvkDevice())
+				xvk::WaitRecordedIdle(gVkd3dRuntime->XvkDevice(), 500'000'000ull);
+			DeferredDestroy::Add(std::move(feature.generator), /*heavy=*/true);
+			return;
+		}
+		auto signals = feature.generator->ActiveGpuSignals();
+		const bool hasSignals = !signals.empty();
+		DeferredDestroy::Add(std::move(feature.generator), /*heavy=*/true, std::move(signals));
+		if (hasSignals)
+			ArmDeferredReaper();
+	}
+
+	void SwitchFeatureSideLocked(FeatureHandle& feature, bool toVulkan)
+	{
+		RetireGeneratorLocked(feature);
+		if (toVulkan && gVkd3dRuntime && gVkd3dRuntime->IsAvailable() && gVkd3dRuntime->XvkDevice())
+		{
+			feature.generator = std::make_shared<FrameGenerator>(gVkd3dRuntime->XvkDevice(), /*vkd3dInterop=*/true);
+			feature.onVulkan = true;
+		}
+		else
+		{
+			feature.generator = std::make_shared<FrameGenerator>(feature.d3dDevice.Get(), /*vkd3dInterop=*/false);
+			feature.onVulkan = false;
+		}
+		Log::Info("vkd3d {}", Vkd3dInteropPolicy::FormatMovedLog(feature.onVulkan));
+	}
 	std::mutex gReaperTimerMutex;
 	PTP_TIMER gReaperTimer = nullptr;
 	std::atomic<uint64_t> gReaperStartMs{ 0 };
@@ -170,6 +239,15 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_Shutdown()
 	AsyncFrameTimer::Shutdown();
 	HangWatchdog::Shutdown();
 	D3D12QueueFence::WaitAllPending(1000);
+	{
+		std::scoped_lock lock(gEvalReapMutex);
+		gVkd3dInitFailedDevice = nullptr;
+		if (gVkd3dRuntime)
+		{
+			gVkd3dRuntime->Shutdown();
+			gVkd3dRuntime.reset();
+		}
+	}
 	DeferredDestroy::Collect(true);
 	xefg_cuda::FlushBlobCache();
 	return NGX_SUCCESS;
@@ -222,7 +300,23 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_CreateFeature(ID3D12GraphicsCommandList* cm
 	// Vulkan handles while both share a single 1-based counter strictly below 1,000,000.
 	// Serialized with the deferred reaper: an old generator may be destroyed on the threadpool while this one registers.
 	std::scoped_lock reapLock(gEvalReapMutex);
-	*handle = new FeatureHandle{ { AllocateSharedNGXHandleId(), NGXHandleApi::D3D12 }, std::make_shared<FrameGenerator>(device.Get()) };
+	const bool startOnVulkan = WantVkd3dVulkanLocked(device.Get()) && gVkd3dRuntime && gVkd3dRuntime->XvkDevice();
+	auto* fh = new FeatureHandle{};
+	fh->Id = AllocateSharedNGXHandleId();
+	fh->Api = NGXHandleApi::D3D12;
+	fh->d3dDevice = device;
+	if (startOnVulkan)
+	{
+		fh->generator = std::make_shared<FrameGenerator>(gVkd3dRuntime->XvkDevice(), /*vkd3dInterop=*/true);
+		fh->onVulkan = true;
+		Log::Info("vkd3d {}", Vkd3dInteropPolicy::FormatMovedLog(true));
+	}
+	else
+	{
+		fh->generator = std::make_shared<FrameGenerator>(device.Get(), /*vkd3dInterop=*/false);
+		fh->onVulkan = false;
+	}
+	*handle = fh;
 
 	return NGX_SUCCESS;
 }
@@ -237,14 +331,11 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_ReleaseFeature(NGXHandle* handle)
 		return NGX_FAIL_FEATURE_NOT_FOUND;
 
 	auto feature = static_cast<FeatureHandle*>(handle);
-	std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>> signals;
-	if (feature->generator)
-		signals = feature->generator->ActiveGpuSignals();
-	const bool hasSignals = !signals.empty();
-	DeferredDestroy::Add(std::move(feature->generator), /*heavy=*/true, std::move(signals));
+	{
+		std::scoped_lock reapLock(gEvalReapMutex);
+		RetireGeneratorLocked(*feature);
+	}
 	delete feature;
-	if (hasSignals)
-		ArmDeferredReaper();
 
 	return NGX_SUCCESS;
 }
@@ -261,7 +352,38 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_EvaluateFeature(ID3D12GraphicsCommandList* 
 	std::unique_lock evalLock(gEvalReapMutex);
 	DeferredDestroy::Collect();
 
-	return static_cast<const FeatureHandle*>(handle)->generator->Evaluate(cmdList, *params);
+	auto* feature = const_cast<FeatureHandle*>(static_cast<const FeatureHandle*>(handle));
+	const uint32_t multiFrameIndex = params->GetOr<uint32_t>("DLSSG.MultiFrameIndex", 1u);
+	const bool wantVulkan = WantVkd3dVulkanLocked(feature->d3dDevice.Get());
+	const auto sw = Vkd3dInteropPolicy::EvaluateSideSwitch({ feature->onVulkan, wantVulkan, multiFrameIndex });
+	if (sw.shouldSwitch)
+		SwitchFeatureSideLocked(*feature, sw.targetOnVulkan);
+
+	if (feature->onVulkan && gVkd3dRuntime && gVkd3dRuntime->IsAvailable())
+	{
+		bool fellBack = false;
+		bool recordedOnCmdList = false;
+		const NGXResult res = gVkd3dRuntime->Evaluate(
+			cmdList,
+			*params,
+			[&](ID3D12GraphicsCommandList* xvkList, const NGXParameter& wrappedParams) {
+				return feature->generator->Evaluate(xvkList, wrappedParams);
+			},
+			fellBack,
+			recordedOnCmdList);
+		if (fellBack)
+		{
+			FrameGenerator::EnsureLegacyWmmaBridgeFallback(feature->d3dDevice.Get());
+			if (!recordedOnCmdList)
+			{
+				SwitchFeatureSideLocked(*feature, /*toVulkan=*/false);
+				return feature->generator->Evaluate(cmdList, *params);
+			}
+		}
+		return res;
+	}
+
+	return feature->generator->Evaluate(cmdList, *params);
 }
 
 static NGXResult GetCurrentSettingsCallback(NGXHandle* handle, NGXParameter* params)

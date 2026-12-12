@@ -1,7 +1,7 @@
 #pragma once
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Pure cross-platform policy for vkd3d-proton D3D12-to-Vulkan interop (v17r68a).
+// Pure cross-platform policy for vkd3d-proton D3D12-to-Vulkan interop (v17r68a/v17r68b).
 // Zero Win32/Vulkan dependencies so every enablement condition (including the RADV
 // cooperative-matrix feature override), env disable switch, and frame-pair boundary
 // side-switch decision is directly unit-testable under ASan/UBSan.
@@ -185,6 +185,134 @@ inline std::string FormatGateLog(EnableReason reason, bool matrices, bool coords
 	out += subgroups ? "true" : "false";
 	out += ",\"radv\":";
 	out += isRadv ? "true" : "false";
+	return out;
+}
+
+// Runtime fallback policy for vkd3d-proton D3D12-to-Vulkan interop (v17r68b).
+// Falls back immediately on BeginVkCommandBufferInterop / ResourceMapper::Wrap / recording errors,
+// or after kMaxConsecutiveExecuteErrors (3) consecutive Evaluate/Execute failures (matching DP4A Performance).
+inline constexpr uint32_t kMaxConsecutiveExecuteErrors = 3u;
+
+enum class FallbackReason : uint8_t
+{
+	None = 0,
+	BeginInteropFailed = 1,
+	WrapResourceFailed = 2,
+	RecordingFailed = 3,
+	ConsecutiveExecuteErrors = 4,
+};
+
+inline constexpr const char* FallbackReasonName(FallbackReason r) noexcept
+{
+	switch (r)
+	{
+	case FallbackReason::None:                     return "none";
+	case FallbackReason::BeginInteropFailed:       return "begin_interop_failed";
+	case FallbackReason::WrapResourceFailed:       return "wrap_resource_failed";
+	case FallbackReason::RecordingFailed:          return "recording_failed";
+	case FallbackReason::ConsecutiveExecuteErrors: return "consecutive_execute_errors";
+	default:                                       return "unknown";
+	}
+}
+
+struct RuntimeFallbackState
+{
+	bool fellBack = false;
+	FallbackReason reason = FallbackReason::None;
+	uint32_t consecutiveExecuteErrors = 0u;
+};
+
+struct RuntimeStepOutcome
+{
+	bool beginFailed = false;
+	bool wrapFailed = false;
+	bool recordingFailed = false;
+	bool executeFailed = false;
+};
+
+struct RuntimeFallbackDecision
+{
+	bool fellBack = false;
+	bool justFellBack = false;
+	FallbackReason reason = FallbackReason::None;
+	uint32_t consecutiveExecuteErrors = 0u;
+};
+
+inline constexpr RuntimeFallbackDecision EvaluateRuntimeFallback(
+	RuntimeFallbackState& state, const RuntimeStepOutcome& outcome) noexcept
+{
+	if (state.fellBack)
+		return { true, false, state.reason, state.consecutiveExecuteErrors };
+
+	if (outcome.beginFailed)
+	{
+		state.fellBack = true;
+		state.reason = FallbackReason::BeginInteropFailed;
+		return { true, true, state.reason, state.consecutiveExecuteErrors };
+	}
+	if (outcome.wrapFailed)
+	{
+		state.fellBack = true;
+		state.reason = FallbackReason::WrapResourceFailed;
+		return { true, true, state.reason, state.consecutiveExecuteErrors };
+	}
+	if (outcome.recordingFailed)
+	{
+		state.fellBack = true;
+		state.reason = FallbackReason::RecordingFailed;
+		return { true, true, state.reason, state.consecutiveExecuteErrors };
+	}
+	if (outcome.executeFailed)
+	{
+		++state.consecutiveExecuteErrors;
+		if (state.consecutiveExecuteErrors >= kMaxConsecutiveExecuteErrors)
+		{
+			state.fellBack = true;
+			state.reason = FallbackReason::ConsecutiveExecuteErrors;
+			return { true, true, state.reason, state.consecutiveExecuteErrors };
+		}
+		return { false, false, FallbackReason::None, state.consecutiveExecuteErrors };
+	}
+
+	state.consecutiveExecuteErrors = 0u;
+	return { false, false, FallbackReason::None, 0u };
+}
+
+inline std::string FormatFallbackLog(FallbackReason reason, uint32_t consecutiveErrors)
+{
+	std::string out;
+	out.reserve(96u);
+	out += "\"state\":\"fell_back\",\"reason\":\"";
+	out += FallbackReasonName(reason);
+	out += "\"";
+	if (reason == FallbackReason::ConsecutiveExecuteErrors)
+	{
+		out += ",\"consecutive_errors\":";
+		out += std::to_string(consecutiveErrors);
+	}
+	return out;
+}
+
+// Windows TDR registry diagnostic helper (inspired by larp-dilih crates/larp-gpu/src/tdr.rs, GPL-3.0-or-later).
+inline constexpr const char* DescribeTdrLevelWarning(int32_t level) noexcept
+{
+	if (level == 0)
+		return "TdrLevel is 0: Windows never resets a hung GPU, so a GPU hang freezes the whole PC and DEVICE_REMOVED/DRED will never be logged";
+	if (level == 1)
+		return "TdrLevel is 1: a GPU timeout triggers a BSOD instead of device removal, so DEVICE_REMOVED/DRED will never be logged";
+	return nullptr;
+}
+
+inline std::string FormatTdrLog(int32_t level, int32_t delay, int32_t ddiDelay)
+{
+	std::string out;
+	out.reserve(64u);
+	out += "tdr \"level\":";
+	out += std::to_string(level);
+	out += ",\"delay\":";
+	out += std::to_string(delay);
+	out += ",\"ddi_delay\":";
+	out += std::to_string(ddiDelay);
 	return out;
 }
 

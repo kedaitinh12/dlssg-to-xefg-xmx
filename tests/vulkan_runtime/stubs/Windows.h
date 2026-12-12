@@ -528,3 +528,23 @@ extern "C" {
 	BOOL FlushInstructionCache(HANDLE hProcess, LPCVOID lpBaseAddress, SIZE_T dwSize);
 	USHORT RtlCaptureStackBackTrace(ULONG FramesToSkip, ULONG FramesToCapture, PVOID* BackTrace, ULONG* BackTraceHash);
 }
+
+struct HKEY__ { int unused; };
+using HKEY = HKEY__*;
+using LSTATUS = long;
+#define HKEY_LOCAL_MACHINE ((HKEY)(uintptr_t)0x80000002u)
+constexpr LSTATUS ERROR_SUCCESS = 0;
+constexpr DWORD RRF_RT_REG_DWORD = 0x00000010u;
+inline LSTATUS RegGetValueW(HKEY, LPCWSTR, LPCWSTR, DWORD, DWORD*, void*, DWORD*) { return 2; }
+
+struct TP_TIMER {};
+using PTP_TIMER = TP_TIMER*;
+struct TP_CALLBACK_INSTANCE {};
+using PTP_CALLBACK_INSTANCE = TP_CALLBACK_INSTANCE*;
+using PTP_TIMER_CALLBACK = void(WINAPI*)(PTP_CALLBACK_INSTANCE, void*, PTP_TIMER);
+union ULARGE_INTEGER { struct { DWORD LowPart; DWORD HighPart; }; uint64_t QuadPart; };
+inline PTP_TIMER CreateThreadpoolTimer(PTP_TIMER_CALLBACK, void*, void*) { return nullptr; }
+inline void SetThreadpoolTimer(PTP_TIMER, FILETIME*, DWORD, DWORD) {}
+inline void WaitForThreadpoolTimerCallbacks(PTP_TIMER, BOOL) {}
+inline void CloseThreadpoolTimer(PTP_TIMER) {}
+template <size_t N> inline int strcpy_s(char (&dst)[N], const char* src) { return (dst && src) ? 0 : 1; }

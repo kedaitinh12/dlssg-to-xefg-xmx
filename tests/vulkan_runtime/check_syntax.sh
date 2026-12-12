@@ -46,6 +46,7 @@ sources=(
 	src/MfgPort/Wmma/MfgUNetChainPolicy.h
 	tests/vulkan_runtime/tensor_api_check.cpp
 	src/VulkanProvider.cpp
+	src/Exports.cpp
 	src/ExportsVulkan.cpp
 	src/Plugin.cpp
 	src/loader/EarlyLoader.cpp

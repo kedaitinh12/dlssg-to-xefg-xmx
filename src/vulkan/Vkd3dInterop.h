@@ -12,6 +12,7 @@
 // this layer to VulkanRuntime/xvk and activates frame-pair boundary switching.
 
 #include "Vkd3dInteropPolicy.h"
+#include "../NGX.h"
 
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 #ifndef NOMINMAX
@@ -29,6 +30,7 @@
 #include <vulkan/vulkan.h>
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 
@@ -66,8 +68,8 @@ ID3D12DXVKInteropDevice1 : public ID3D12DXVKInteropDevice
 
 namespace Vkd3dInterop
 {
-	// Part 1 (v17r68a) keeps runtime routing disabled; Part 2 (v17r68b) wires VulkanRuntime and flips this on.
-	inline constexpr bool kRuntimeRoutingEnabled = false;
+	// Part 2 (v17r68b): vkd3d-proton D3D12-to-Vulkan interop routing enabled by default (XEFG_VKD3D_INTEROP=0 disables).
+	inline constexpr bool kRuntimeRoutingEnabled = true;
 
 	struct ProbeResult
 	{
@@ -120,6 +122,7 @@ namespace Vkd3dInterop
 		// Wraps `resource` once via GetVulkanResourceInfo1 + GetVulkanImageLayout + xvk::WrapExternalImage.
 		// Subsequent requests for the same `ID3D12Resource*` return the cached wrapper.
 		ID3D12Resource* Wrap(ID3D12Resource* resource, D3D12_RESOURCE_STATES currentState) noexcept;
+		ID3D12Resource* FindWrapped(ID3D12Resource* resource) const noexcept;
 
 		// Transitions any wrapped image whose layout != GENERAL into VK_IMAGE_LAYOUT_GENERAL on `cmdBuf`.
 		void TransitionToGeneral(VkCommandBuffer cmdBuf, PFN_vkCmdPipelineBarrier cmdPipelineBarrier) noexcept;
@@ -156,6 +159,44 @@ namespace Vkd3dInterop
 		ID3D12CommandList* m_cmdList = nullptr;
 		VkCommandBuffer m_commandBuffer = VK_NULL_HANDLE;
 		bool m_active = false;
+	};
+
+	// Manages a recorded xvk ID3D12Device on vkd3d-proton's own VkDevice for Model 16 WMMA/coopmat (v17r68b).
+	// Records directly into vkd3d-proton's active VkCommandBuffer via Begin/EndVkCommandBufferInterop with
+	// zero secondary VkDevice, zero vkQueueSubmit, fresh per-Evaluate ResourceMapper, and automatic fallback.
+	class Runtime
+	{
+	public:
+		Runtime() noexcept = default;
+		~Runtime() noexcept;
+
+		Runtime(const Runtime&) = delete;
+		Runtime& operator=(const Runtime&) = delete;
+
+		bool Initialize(ID3D12Device* d3dDevice, int32_t effectivePath, int32_t model) noexcept;
+		void Shutdown() noexcept;
+
+		bool IsAvailable() const noexcept { return m_ready && !m_fallbackState.fellBack; }
+		bool FellBack() const noexcept { return m_fallbackState.fellBack; }
+		ID3D12Device* XvkDevice() const noexcept { return m_xvkDevice.Get(); }
+		ID3D12Device* D3DDevice() const noexcept { return m_d3dDevice.Get(); }
+
+		using EvalCallback = std::function<NGXResult(ID3D12GraphicsCommandList*, const NGXParameter&)>;
+		NGXResult Evaluate(ID3D12GraphicsCommandList* d3dCmdList, const NGXParameter& params,
+			const EvalCallback& invokeEval, bool& outFellBack, bool& outRecordedOnCmdList) noexcept;
+
+	private:
+		void RecordFallbackOutcome(const Vkd3dInteropPolicy::RuntimeStepOutcome& outcome, bool& outFellBack) noexcept;
+
+		Microsoft::WRL::ComPtr<ID3D12Device> m_d3dDevice;
+		Microsoft::WRL::ComPtr<ID3D12DXVKInteropDevice1> m_interop;
+		Microsoft::WRL::ComPtr<ID3D12Device> m_xvkDevice;
+		Microsoft::WRL::ComPtr<ID3D12CommandAllocator> m_xvkAllocator;
+		Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> m_xvkCmdList;
+		PFN_vkCmdPipelineBarrier m_vkCmdPipelineBarrier = nullptr;
+		Vkd3dInteropPolicy::RuntimeFallbackState m_fallbackState{};
+		bool m_radvOverride = false;
+		bool m_ready = false;
 	};
 } // namespace Vkd3dInterop
 #endif

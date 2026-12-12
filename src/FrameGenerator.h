@@ -27,7 +27,7 @@ public:
 	// 6x
 	static constexpr uint32_t MaxFrames = 5;
 
-	explicit FrameGenerator(ID3D12Device* device);
+	explicit FrameGenerator(ID3D12Device* device, bool vkd3dInterop = false);
 	~FrameGenerator();
 
 	// Called once per generated frame, DLSSG.MultiFrameIndex 1 starts a new real frame
@@ -38,6 +38,9 @@ public:
 	// Plugin::xmxSupport and Plugin::cudaSupport so the menu can disable paths that would fail before the first FG
 	// context. Called from NGX's Init and, as a fallback, from CreateContext.
 	static void ProbeSupport(ID3D12Device* device);
+	static void QueryCurrentD3D12PathAndModel(int32_t& outEffectivePath, int32_t& outModel) noexcept;
+	static void EnsureLegacyWmmaBridgeFallback(ID3D12Device* d3dDevice) noexcept;
+	bool IsVkd3dInterop() const noexcept { return vkd3dInterop; }
 
 private:
 	// What the context was created for, it's recreated when any of it changes
@@ -178,6 +181,7 @@ private:
 		float interpolationTime = 0.0f, bool callerRecording = false);
 
 	ComPtr<ID3D12Device> device;
+	bool vkd3dInterop = false;
 	Log::DredWatchdog dredWatchdog;
 	Settings settings;
 	VulkanPolicy::DepthPolarityLatch depthPolarityLatch;

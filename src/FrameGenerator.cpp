@@ -11,6 +11,7 @@
 #include "MfgPort/Cuda/OverlayNative.h"
 #include "MfgPort/AdapterIdentity.h"
 #include "D3D12VulkanWmma.h"
+#include "vulkan/Vkd3dInterop.h"
 #include "vulkan/VulkanPolicy.h"
 #include "MfgPort/ExecuteGuard.h"
 #include "MfgPort/HalfInputs.h"
@@ -679,7 +680,7 @@ namespace
 	FrameGenerator* gActiveFrameGen = nullptr;
 }
 
-FrameGenerator::FrameGenerator(ID3D12Device* device) : device(device), dredWatchdog(device)
+FrameGenerator::FrameGenerator(ID3D12Device* device, bool vkd3dInterop) : device(device), vkd3dInterop(vkd3dInterop), dredWatchdog(vkd3dInterop ? nullptr : device)
 {
 	std::lock_guard lock(gActiveFrameGenMutex);
 	gActiveFrameGen = this;
@@ -1625,6 +1626,16 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 							st.gpuName.empty() ? "AMD GPU" : st.gpuName, archName, st.deviceId, st.waveMmaTier,
 							st.probeSource);
 					}
+					const auto vkd3dProbe = Vkd3dInterop::kRuntimeRoutingEnabled
+						? Vkd3dInterop::ProbeDevice(device, Vkd3dInteropPolicy::kPathWmma, Vkd3dInteropPolicy::kMfgModel)
+						: Vkd3dInterop::ProbeResult{};
+					if (vkd3dProbe.available)
+					{
+						Plugin::wmmaSupport = Plugin::WmmaSupport::Supported;
+						Log::Info("WMMA route ready (vkd3d-proton Vulkan interop primary, cooperative matrix cores: YES): reusing vkd3d VkDevice (zero secondary VkDevice)");
+					}
+					else
+					{
 					std::string vkWmmaReason;
 					if (D3D12VulkanWmma::Install(device, vkWmmaReason))
 					{
@@ -1638,6 +1649,7 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 						vkWmmaFailureReason = vkWmmaReason.empty() ? "unknown" : vkWmmaReason;
 						Log::Info("WMMA D3D12->Vulkan hardware bridge unavailable ({}); XMX Port runs stock D3D12 DXIL directly",
 							vkWmmaFailureReason);
+					}
 					}
 				}
 			}
@@ -1730,6 +1742,51 @@ static int32_t PickModel(ID3D12Device* device)
 	default:
 		return PortAvailable() ? MfgKernels::MfgModel : MfgKernels::Dp4aModel;
 	}
+}
+
+void FrameGenerator::QueryCurrentD3D12PathAndModel(int32_t& outEffectivePath, int32_t& outModel) noexcept
+{
+	const bool xmxReady = Plugin::xmxSupport.load(std::memory_order_relaxed) == Plugin::XmxSupport::Supported;
+	const auto eff = EffectiveD3D12Path(xmxReady);
+	outEffectivePath = static_cast<int32_t>(eff);
+	switch (eff)
+	{
+	case Plugin::Path::Fallback:
+	case Plugin::Path::Dp4aPerformance:
+		outModel = MfgKernels::Dp4aModel;
+		break;
+	case Plugin::Path::XmxNative:
+		outModel = xmxReady ? XeFGXmxModel : (PortAvailable() ? MfgKernels::MfgModel : MfgKernels::Dp4aModel);
+		break;
+	case Plugin::Path::Cuda:
+	case Plugin::Path::Wmma:
+	case Plugin::Path::XmxPort:
+	default:
+		outModel = PortAvailable() ? MfgKernels::MfgModel : MfgKernels::Dp4aModel;
+		break;
+	}
+}
+
+void FrameGenerator::EnsureLegacyWmmaBridgeFallback(ID3D12Device* d3dDevice) noexcept
+{
+	if (!d3dDevice || D3D12VulkanWmma::Active() || xefg_wmma::NativeWmmaActive() || xefg_wmma::PrefersD3D12Dot4())
+		return;
+	static std::once_flag sVkd3dLegacyFallbackInit;
+	std::call_once(sVkd3dLegacyFallbackInit, [d3dDevice]() {
+		std::string reason;
+		if (D3D12VulkanWmma::Install(d3dDevice, reason))
+		{
+			Plugin::wmmaSupport.store(Plugin::WmmaSupport::Supported, std::memory_order_relaxed);
+			const auto vkSt = D3D12VulkanWmma::Snapshot();
+			Log::Warn("vkd3d_interop fallback: activated legacy D3D12->Vulkan WMMA bridge ({}x{}x{} s8->s32, {} shaders)",
+				vkSt.tileM, vkSt.tileN, vkSt.tileK, vkSt.coopLayers);
+		}
+		else
+		{
+			Log::Warn("vkd3d_interop fallback: legacy D3D12->Vulkan WMMA bridge unavailable ({}); using D3D12 XMX Port",
+				reason.empty() ? "unknown" : reason);
+		}
+	});
 }
 
 // The ported model runs on the CUDA tensor-core route when NVIDIA resolves to CUDA.
@@ -2047,7 +2104,7 @@ bool FrameGenerator::CreateContext()
 		Log::Info("In-game A/B schedule reset after XeFG context recreation ({}x{})", settings.width, settings.height);
 	}
 	lastDownstreamWaitNs = 0;
-	newContext->sharedTexturesMode = UseWmmaBridge(settings.model, D3D12VulkanWmma::WantsSharedTextures());
+	newContext->sharedTexturesMode = !vkd3dInterop && UseWmmaBridge(settings.model, D3D12VulkanWmma::WantsSharedTextures());
 	// Transfer global bridge/cache ownership ONLY AFTER XeFG::CreateContext() and XeFG::Init() succeeded,
 	// serialized against any deferred ~Context() so an old destructor can never reset the new live bridge.
 	std::shared_ptr<Context> retiredOld;
@@ -2276,6 +2333,8 @@ bool FrameGenerator::HalfUsable(ID3D12Resource* depth, ID3D12Resource* mvecs,
 bool FrameGenerator::CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* depth, ID3D12Resource* mvecs,
 	xefgd_2d_t size, xefgd_2d_t depthBase, xefgd_2d_t mvecBase, bool depthInverted, Frame& frame, xefgd_2d_t& outHalf)
 {
+	if (vkd3dInterop)
+		return false;
 	const DXGI_FORMAT depthFormat = HalfDepthViewFormat(depth->GetDesc().Format);
 	const DXGI_FORMAT vectorFormat = HalfVectorViewFormat(mvecs->GetDesc().Format);
 	if (depthFormat == DXGI_FORMAT_UNKNOWN || vectorFormat == DXGI_FORMAT_UNKNOWN)
@@ -2483,7 +2542,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	const int32_t curPath = static_cast<int32_t>(Plugin::options.path.load(std::memory_order_relaxed));
 	if (loggedPath != -1 && curPath != loggedPath)
 		portedModelInitFailed = false;
-	wanted.model = PickModel(device.Get());
+	wanted.model = vkd3dInterop ? MfgKernels::MfgModel : PickModel(device.Get());
 	if (portedModelInitFailed && wanted.model != MfgKernels::Dp4aModel)
 		wanted.model = MfgKernels::Dp4aModel;
 
@@ -2493,7 +2552,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	const bool needHudCompute = (requestedHudMode != HudTier::Mode::Off) ||
 		Plugin::options.hudSplitCompare.load(std::memory_order_relaxed) ||
 		(mvecJittered && wanted.model == MfgKernels::MfgModel);
-	const bool hudComputeReady = needHudCompute && hudTierPass.EnsureInitialized(device.Get(), wanted.width, wanted.height);
+	const bool hudComputeReady = !vkd3dInterop && needHudCompute && hudTierPass.EnsureInitialized(device.Get(), wanted.width, wanted.height);
 	if (hudComputeReady && requestedHudMode != HudTier::Mode::Off)
 	{
 		float diffFrac = 0.0f;
@@ -2581,7 +2640,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	// Switching between the D3D12->Vulkan WMMA bridge and native D3D12 paths (e.g. WMMA <-> XMX Port) must
 	// recreate the context so ResetContext() drains the Vulkan queue and DeferredDestroy retires shared textures
 	// after ActiveGpuSignals() complete, avoiding vkd3d_queue hangs/page faults from in-place shared texture swaps.
-	wanted.useWmmaBridge = VulkanPolicy::ShouldUseWmmaBridgeForSettings(
+	wanted.useWmmaBridge = !vkd3dInterop && VulkanPolicy::ShouldUseWmmaBridgeForSettings(
 		UseWmmaBridge(wanted.model, D3D12VulkanWmma::WantsSharedTextures()), D3D12VulkanWmma::WantsSharedTextures());
 
 	// XMX Port and CUDA share model 16 on native D3D12 without a context change; WMMA toggles wanted.useWmmaBridge above.
@@ -3353,7 +3412,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	const bool customInterpTime = interpolationTime > 0.0f && interpolationTime < 1.0f;
 	// If native D3D12 WMMA degraded at runtime (late PSO/RS failure), activate the Vulkan WMMA bridge
 	// on discrete RDNA 3 / RDNA 4; RDNA 3 iGPU skips the Vulkan bridge and stays on D3D12 DP4a/dot4.
-	if (xefg_wmma::NativeWmmaDegraded() && !xefg_wmma::PrefersD3D12Dot4() && !D3D12VulkanWmma::Active() && device)
+	if (!vkd3dInterop && xefg_wmma::NativeWmmaDegraded() && !xefg_wmma::PrefersD3D12Dot4() && !D3D12VulkanWmma::Active() && device)
 	{
 		static std::once_flag sNativeDegradedBridgeInit;
 		std::call_once(sNativeDegradedBridgeInit, [&]() {
@@ -3392,7 +3451,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		Plugin::options.hudSplitCompare.load(std::memory_order_relaxed);
 	// WMMA bridge runs Vulkan + output copy AFTER the game's cmdList executes, which would overwrite any
 	// post-HUD composite or split-screen pass recorded on cmdList; use native DX12 when either is active.
-	const bool useVulkanWmma = !customInterpTime && !needsPostHudComposite && !needsSplitCompare &&
+	const bool useVulkanWmma = !vkd3dInterop && !customInterpTime && !needsPostHudComposite && !needsSplitCompare &&
 		UseWmmaBridge(settings.model, D3D12VulkanWmma::Active());
 
 	// Multi-frame batch reuse (D3D12->Vulkan WMMA bridge only): when ScheduleBatch already generated 1..frameCount
@@ -3636,7 +3695,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		return (len > 0 && len < std::size(buf)) ? std::wstring(buf, len) : std::wstring();
 	}();
 	const uint32_t benchPair = frameIndex - 1u;
-	const bool benchThis = !useVulkanWmma && execCmdList && benchPair < NativeExecBench::kMaxPairs &&
+	const bool benchThis = !vkd3dInterop && !useVulkanWmma && execCmdList && benchPair < NativeExecBench::kMaxPairs &&
 		VulkanPolicy::ShouldEnableWmmaGpuBench(envGpuBench, Plugin::options.wmmaGpuBench.load(std::memory_order_relaxed)) &&
 		nativeExecBench.EnsureReady(device.Get(), execCmdType);
 	if (benchThis)
@@ -3653,7 +3712,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 
 	bool usedDot4 = false;
 	const char* dot4SkipReason = "d3d12_override_skipped";
-	const bool tryDot4 = currentExecRoute == ActiveExecRoute::D3D12Dot4 &&
+	const bool tryDot4 = !vkd3dInterop && currentExecRoute == ActiveExecRoute::D3D12Dot4 &&
 		settings.model == MfgKernels::MfgModel && xefg_wmma::UsesD3D12Dot4Override() &&
 		!gAbForceBaselineDot4.load(std::memory_order_relaxed);
 	static const bool sFlowTimeHalfEnv = []() noexcept {
@@ -3701,7 +3760,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		return len > 0 && len < std::size(buf) && VulkanPolicy::IsOnWord(std::wstring_view(buf, len));
 	}();
 	const bool abActive = abConfig.valid;
-	const bool profileThis = (sGpuProfilerEnv || abActive) && execCmdList &&
+	const bool profileThis = !vkd3dInterop && (sGpuProfilerEnv || abActive) && execCmdList &&
 		(abProfiler.IsActive() || abProfiler.Initialize(device.Get(), nullptr, execCmdType));
 	if (abActive)
 	{
@@ -3833,7 +3892,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		guardCtx.frameIndex = frameIndex;
 		guardCtx.frameCount = frameCount;
 		guardCtx.flowTime = tryDot4 ? model16FlowTime : fallbackFlowTime;
-		guardCtx.adoptCuda = (currentExecRoute == ActiveExecRoute::Cuda);
+		guardCtx.adoptCuda = !vkd3dInterop && (currentExecRoute == ActiveExecRoute::Cuda);
 		guardCtx.tryDot4 = tryDot4;
 		guardCtx.padSplat = context->frames[context->current].padSplat;
 		guardCtx.shareFlows = useShareFlowsForDp4a;
@@ -4186,8 +4245,11 @@ void FrameGenerator::NativeExecBench::ResolvePair(ID3D12GraphicsCommandList* cmd
 
 NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params)
 {
-	D3D12QueueFence::Install(device.Get());
-	D3D12VulkanWmma::PollReap();
+	if (!vkd3dInterop)
+	{
+		D3D12QueueFence::Install(device.Get());
+		D3D12VulkanWmma::PollReap();
+	}
 	DeferredDestroy::ScopedCommandList deferredScope(cmdList);
 	std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>> evalSignals;
 	if (deferredScope.current)

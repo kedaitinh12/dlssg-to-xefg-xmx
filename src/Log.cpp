@@ -2,6 +2,8 @@
 #include "DredAttribution.h"
 #include "PeVersion.h"
 #include "Util.h"
+#include "WineCompat.h"
+#include "vulkan/Vkd3dInteropPolicy.h"
 #include "MfgPort/Cuda/cuda_route.h"
 #include "MfgPort/Dp4aPort.h"
 #include "loader/SessionMarkerWin.h"
@@ -129,6 +131,22 @@ namespace
 		ULONG dwPlatformId;
 		WCHAR szCSDVersion[128];
 	};
+
+
+	int32_t ReadTdrDword(const wchar_t* valueName) noexcept
+	{
+		DWORD val = 0u;
+		DWORD sz = sizeof(val);
+		const LSTATUS st = RegGetValueW(
+			HKEY_LOCAL_MACHINE,
+			L"SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers",
+			valueName,
+			RRF_RT_REG_DWORD,
+			nullptr,
+			&val,
+			&sz);
+		return (st == ERROR_SUCCESS) ? static_cast<int32_t>(val) : -1;
+	}
 
 	std::string FormatWindowsVersion() noexcept
 	{
@@ -322,6 +340,15 @@ namespace
 				WriteLineLocked(file, "info", std::format(
 					"Session: build {} {}, pid {}, exe {}, module {}, {}",
 					__DATE__, __TIME__, GetCurrentProcessId(), exeName, modName, FormatWindowsVersion()));
+				if (!WineCompat::IsWineOrProton())
+				{
+					const int32_t tdrLevel = ReadTdrDword(L"TdrLevel");
+					const int32_t tdrDelay = ReadTdrDword(L"TdrDelay");
+					const int32_t tdrDdiDelay = ReadTdrDword(L"TdrDdiDelay");
+					WriteLineLocked(file, "info", Vkd3dInteropPolicy::FormatTdrLog(tdrLevel, tdrDelay, tdrDdiDelay));
+					if (const char* tdrWarn = Vkd3dInteropPolicy::DescribeTdrLevelWarning(tdrLevel))
+						WriteLineLocked(file, "warn", tdrWarn);
+				}
 				if (!previousUnclean.empty())
 				{
 					WriteLineLocked(file, "warn", std::format(
