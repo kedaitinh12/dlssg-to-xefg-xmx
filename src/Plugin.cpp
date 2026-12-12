@@ -762,7 +762,7 @@ namespace
 		if (pcRestartNeeded)
 			Yellow("AMD RDNA 4 Flip Meter: updated — restart your PC (Windows) to activate.");
 
-		static constexpr const char* PathNames[] = { "XMX Port", "CUDA", "Fallback (DP4a)", "XMX (native)", "WMMA" };
+		static constexpr const char* PathNames[] = { "XMX Port", "CUDA", "Fallback (DP4a)", "XMX (native)", "WMMA", "DP4A Performance" };
 		const bool cudaDisabled = Plugin::cudaSupport.load() == Plugin::CudaSupport::Unsupported;
 		const bool xmxDisabled = Plugin::xmxSupport.load() != Plugin::XmxSupport::Supported;
 		const bool wmmaDisabled = Plugin::wmmaSupport.load() == Plugin::WmmaSupport::Unsupported;
@@ -773,8 +773,9 @@ namespace
 		const bool xmxReady = !xmxDisabled;
 		const bool cudaReady = Plugin::cudaSupport.load() == Plugin::CudaSupport::Supported;
 		const bool wmmaReady = Plugin::wmmaSupport.load() == Plugin::WmmaSupport::Supported;
+		const bool dp4aPerfReady = isD3D12;
 		const auto resolvedPath = Plugin::ResolveEffectivePath((Plugin::Path)path,
-			Plugin::gpuVendorId.load(std::memory_order_relaxed), xmxReady, cudaReady, wmmaReady, true);
+			Plugin::gpuVendorId.load(std::memory_order_relaxed), xmxReady, cudaReady, wmmaReady, true, dp4aPerfReady);
 		if ((int32_t)resolvedPath != path)
 		{
 			Plugin::RecordPathFallback((Plugin::Path)path, resolvedPath);
@@ -785,9 +786,9 @@ namespace
 
 		const auto uiVis = VulkanPolicy::ComputeUiFeatureVisibility(
 			Plugin::gpuVendorId.load(std::memory_order_relaxed), isD3D12, isVulkan, wmmaDisabled, WineCompat::IsWineOrProton());
-		const bool disabled[] = { false, cudaDisabled, false, xmxDisabled, wmmaDisabled };
+		const bool disabled[] = { false, cudaDisabled, false, xmxDisabled, wmmaDisabled, !dp4aPerfReady };
 
-		if (api->Combo("Network path", &path, PathNames, 5, disabled))
+		if (api->Combo("Network path", &path, PathNames, 6, disabled))
 		{
 			Plugin::ClearPathFallback();
 			Plugin::options.path = (Plugin::Path)path;
@@ -797,7 +798,7 @@ namespace
 		{
 			const int32_t fbFrom = Plugin::fallbackFromPath.load(std::memory_order_relaxed);
 			const int32_t fbTo = Plugin::fallbackToPath.load(std::memory_order_relaxed);
-			if (fbFrom >= 0 && fbFrom < 5 && fbTo >= 0 && fbTo < 5 && fbFrom != fbTo)
+			if (fbFrom >= 0 && fbFrom < 6 && fbTo >= 0 && fbTo < 6 && fbFrom != fbTo)
 			{
 				Yellow(std::format("Model '{}' is not supported on this GPU; automatically switched to '{}'.",
 					PathNames[fbFrom], PathNames[fbTo]).c_str());
@@ -809,7 +810,8 @@ namespace
 				   "- CUDA: Fastest on NVIDIA RTX cards.\n"
 				   "- XMX (native): Best on Intel Arc cards.\n"
 				   "- Fallback (DP4a): Safest backup if a game freezes or crashes (no need to delete folders).\n"
-				   "- XMX Port: Stock D3D12 DXIL ported model (original shaders, no WMMA or dot4 override).");
+				   "- XMX Port: Stock D3D12 DXIL ported model (original shaders, no WMMA or dot4 override).\n"
+				   "- DP4A Performance: Model 18 Port/dot4 route (no matrix cores; for non-matrix GPUs like RDNA 2).");
 		if (!wmmaDisabled && isD3D12)
 		{
 			const auto wmmaBackend = VulkanPolicy::ResolveWmmaD3D12Backend(
@@ -1717,12 +1719,14 @@ Plugin::Path Plugin::PreferredPathForGpu(uint32_t vendorId, bool xmxReady, bool 
 	}
 }
 
-Plugin::Path Plugin::ResolveEffectivePath(Path requested, uint32_t vendorId, bool xmxReady, bool cudaReady, bool wmmaReady, bool portReady) noexcept
+Plugin::Path Plugin::ResolveEffectivePath(Path requested, uint32_t vendorId, bool xmxReady, bool cudaReady, bool wmmaReady, bool portReady, bool dp4aPerfReady) noexcept
 {
 	switch (requested)
 	{
 	case Path::Fallback:
 		return Path::Fallback;
+	case Path::Dp4aPerformance:
+		return dp4aPerfReady ? Path::Dp4aPerformance : Path::Fallback;
 	case Path::XmxPort:
 		return portReady ? Path::XmxPort : Path::Fallback;
 	case Path::Wmma:
@@ -1757,6 +1761,8 @@ const char* Plugin::PathName(Path path)
 		return "XMX (native)";
 	case Path::Wmma:
 		return "WMMA";
+	case Path::Dp4aPerformance:
+		return "DP4A Performance";
 	default:
 		return "Unknown";
 	}
@@ -1958,7 +1964,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Log::Info("OptiScaler plugin API version {}", api->version);
 
 	const int32_t path = api->GetInt(self, "NetworkPath", (int32_t)Plugin::options.path.load());
-	if (path >= (int32_t)Plugin::Path::XmxPort && path <= (int32_t)Plugin::Path::Wmma)
+	if (path >= (int32_t)Plugin::Path::XmxPort && path <= (int32_t)Plugin::Path::Dp4aPerformance)
 		Plugin::options.path = (Plugin::Path)path;
 
 	Plugin::options.hudlessUi = api->GetBool(self, "HudlessUi", Plugin::options.hudlessUi);

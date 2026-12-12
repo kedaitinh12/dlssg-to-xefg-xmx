@@ -20,7 +20,7 @@ void Log::Write(std::string_view, std::string_view) {}
 
 namespace Plugin
 {
-    Path ResolveEffectivePath(Path requested, uint32_t, bool, bool, bool, bool) noexcept
+    Path ResolveEffectivePath(Path requested, uint32_t, bool, bool, bool, bool, bool) noexcept
     {
         return requested;
     }

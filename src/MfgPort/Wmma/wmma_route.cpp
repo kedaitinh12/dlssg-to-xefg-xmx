@@ -16,6 +16,7 @@
 #include "../FallbackFlowScalePolicy.h"
 #include "../XeFGFlowUp.h"
 #include "../XeFGSplatPadded.h"
+#include "../Dp4aPort.h"
 #include "../RuntimePayload.h"
 #include "../SplatPaddedPolicy.h"
 #include <wrl/client.h>
@@ -271,6 +272,7 @@ struct Recording
     // Flow-scaling state (active when flowTime > 0.0f on either Dp4aModel or Model 16).
     float flowTime{0.0f};
     bool flowScaleOnly{false};
+    bool dp4aPerformance{false};
     uint32_t retimed{0};
     FallbackFlowScale::ShaderKind flowKind{FallbackFlowScale::ShaderKind::None};
     ComPtr<ID3D12PipelineState> flowStock;
@@ -574,6 +576,8 @@ void STDMETHODCALLTYPE HookBind(ID3D12GraphicsCommandList* list, ID3D12PipelineS
         gRecording->Bind(pso);
         if (gRecording->splatPaddedReplacement)
             bindPso = gRecording->splatPaddedReplacement.Get();
+        if (gRecording->dp4aPerformance)
+            xefg_dp4a_perf::OnSetPipelineState(list, pso);
     }
     gLists.entries[I].original.bind(list, bindPso);
 }
@@ -588,6 +592,8 @@ void STDMETHODCALLTYPE HookSetComputeRootSignature(ID3D12GraphicsCommandList* li
         gRecording->param1TablePtr = 0;
         gRecording->param2ConstW = 0;
         gRecording->param2ConstH = 0;
+        if (gRecording->dp4aPerformance)
+            xefg_dp4a_perf::OnSetRootSignature(list, rootSig);
     }
     gLists.entries[I].original.setRootSig(list, rootSig);
 }
@@ -603,6 +609,8 @@ void STDMETHODCALLTYPE HookSetComputeRootDescriptorTable(ID3D12GraphicsCommandLi
             gRecording->param0TablePtr = baseDescriptor.ptr;
         else if (rootParamIndex == 1u)
             gRecording->param1TablePtr = baseDescriptor.ptr;
+        if (gRecording->dp4aPerformance)
+            xefg_dp4a_perf::OnSetRootDescriptorTable(list, rootParamIndex, baseDescriptor);
     }
     gLists.entries[I].original.setRootTable(list, rootParamIndex, baseDescriptor);
 }
@@ -621,6 +629,8 @@ void STDMETHODCALLTYPE HookSetComputeRoot32BitConstant(ID3D12GraphicsCommandList
             else if (destOffsetIn32BitValues == 1u)
                 gRecording->param2ConstH = srcData;
         }
+        if (gRecording->dp4aPerformance)
+            xefg_dp4a_perf::OnSetRoot32BitConstant(list, rootParamIndex, srcData, destOffsetIn32BitValues);
     }
     gLists.entries[I].original.setConstant(list, rootParamIndex, srcData, destOffsetIn32BitValues);
 }
@@ -704,7 +714,11 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
 {
     auto* recording = gRecording;
     if (recording && recording->list == list)
+    {
         recording->sawDispatch = true;
+        if (recording->dp4aPerformance && xefg_dp4a_perf::OnDispatch(list, x, y, z))
+            return;
+    }
     const bool dumpCap = recording && recording->list == list && gDispatchDump.IsCapturing();
     // v17r57c: unified pass timing helper covering every GPU dispatch branch without double-timing.
     struct ScopedAbPass
@@ -3026,7 +3040,7 @@ void EndDot4(xefgd_result_t result, bool& usedDot4, const char*& skipReason) noe
 void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* list, float flowTime,
                             uint32_t frameIndex, uint32_t frameCount,
                             bool shareFlows, uint64_t shareGeneration,
-                            bool perBatch, bool padSplat) noexcept
+                            bool perBatch, bool padSplat, bool dp4aPerformance) noexcept
 {
     static const bool sDisabled = IsEnvOn(L"XEFG_DISABLE_FALLBACK_FLOW_SCALE");
     auto& st = gActiveFallbackFlow;
@@ -3035,7 +3049,8 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
         gFallbackFlowUpReady.load(std::memory_order_acquire) &&
         !gFallbackFlowUpFailed.load(std::memory_order_acquire);
     const bool wantPadSplat = padSplat && PaddedSplatReady();
-    if (!wantFlowScale && !wantPadSplat)
+    const bool wantDp4aPerf = dp4aPerformance && !xefg_dp4a_perf::IsDisabledByEnv();
+    if (!wantFlowScale && !wantPadSplat && !wantDp4aPerf)
     {
         return;
     }
@@ -3044,6 +3059,7 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
     st.recording.flowTime = wantFlowScale ? flowTime : 0.0f;
     st.recording.padSplat = wantPadSplat;
     st.recording.flowScaleOnly = true;
+    st.recording.dp4aPerformance = wantDp4aPerf;
     st.recording.perBatchShare = perBatch;
     st.hooks = CheckRecordingHooks(list);
     st.recording.list = st.hooks.status == HookStatus::Ready ? list : nullptr;
@@ -3070,6 +3086,8 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
         }
     }
 
+    if (st.recording.list && wantDp4aPerf)
+        xefg_dp4a_perf::BeginRecording(st.recording.list, true);
     st.prevRecording = gRecording;
     gRecording = &st.recording;
     st.vptrSwap.emplace(st.recording.list, st.hooks.shadow);
@@ -3084,6 +3102,8 @@ void EndFallbackFlowScale(xefgd_result_t result) noexcept
     st.active = false;
     st.vptrSwap.reset();
     gRecording = st.prevRecording;
+    if (st.recording.dp4aPerformance)
+        xefg_dp4a_perf::EndRecording(result);
 
     if (st.recording.perBatchShare)
     {

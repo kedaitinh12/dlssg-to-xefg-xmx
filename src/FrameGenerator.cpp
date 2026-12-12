@@ -17,6 +17,7 @@
 #include "MfgPort/SplatPaddedPolicy.h"
 #include "MfgPort/Wmma/MfgUNetChainPolicy.h"
 #include "MfgPort/Wmma/wmma_route.h"
+#include "MfgPort/Dp4aPort.h"
 #include "MfgPort/FallbackFlowScalePolicy.h"
 #include "Plugin.h"
 #include "RealVendor.h"
@@ -1495,6 +1496,7 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 				ExecuteGuard::SetLog(CudaRouteLog);
 				xefg_cuda::SetLog(CudaRouteLog);
 				xefg_wmma::SetLog(CudaRouteLog);
+				xefg_dp4a_perf::SetLogFunction(CudaRouteLog);
 	xefg_wmma::InitPaddedSplatPrograms(MfgKernels::ProgramsDirectory());
 			});
 
@@ -1698,6 +1700,7 @@ static int32_t PickModel(ID3D12Device* device)
 	switch (eff)
 	{
 	case Plugin::Path::Fallback:
+	case Plugin::Path::Dp4aPerformance:
 		return MfgKernels::Dp4aModel;
 	case Plugin::Path::XmxNative:
 		return (native == XeFGXmxModel) ? XeFGXmxModel : (PortAvailable() ? MfgKernels::MfgModel : MfgKernels::Dp4aModel);
@@ -1715,7 +1718,10 @@ static bool UseCuda(int32_t model)
 	if (model != MfgKernels::MfgModel)
 		return false;
 
-	return EffectiveD3D12Path(Plugin::xmxSupport.load(std::memory_order_relaxed) == Plugin::XmxSupport::Supported) == Plugin::Path::Cuda;
+	const auto eff = EffectiveD3D12Path(Plugin::xmxSupport.load(std::memory_order_relaxed) == Plugin::XmxSupport::Supported);
+	if (xefg_dp4a_perf::GuardMatrixBackend(static_cast<int32_t>(eff), xefg_dp4a_perf::MatrixBackend::CudaTensor) == xefg_dp4a_perf::MatrixBackend::None)
+		return false;
+	return eff == Plugin::Path::Cuda;
 }
 
 // The ported model runs on the AMD WMMA INT8 route when AMD resolves to WMMA (including safety fallback from XMX (native)).
@@ -1727,7 +1733,10 @@ static bool UseWmma(int32_t model)
 	if (model != MfgKernels::MfgModel || !xefg_wmma::Supported())
 		return false;
 
-	return EffectiveD3D12Path(Plugin::xmxSupport.load(std::memory_order_relaxed) == Plugin::XmxSupport::Supported) == Plugin::Path::Wmma;
+	const auto eff = EffectiveD3D12Path(Plugin::xmxSupport.load(std::memory_order_relaxed) == Plugin::XmxSupport::Supported);
+	if (xefg_dp4a_perf::GuardMatrixBackend(static_cast<int32_t>(eff), xefg_dp4a_perf::MatrixBackend::AmdDriverExt) == xefg_dp4a_perf::MatrixBackend::None)
+		return false;
+	return eff == Plugin::Path::Wmma;
 }
 
 static xefg_unet_chain::Rdna3PerLayerGuardAction CurrentRdna3PerLayerGuard(bool bridgeAvailable)
@@ -3775,6 +3784,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		guardCtx.adoptCuda = (currentExecRoute == ActiveExecRoute::Cuda);
 		guardCtx.tryDot4 = tryDot4;
 		guardCtx.padSplat = context->frames[context->current].padSplat;
+		guardCtx.dp4aPerformance = (settings.model == MfgKernels::Dp4aModel) &&
+			(EffectiveD3D12Path(Plugin::xmxSupport.load(std::memory_order_relaxed) == Plugin::XmxSupport::Supported) == Plugin::Path::Dp4aPerformance);
 		guardCtx.shareFlows = useShareFlowsForDp4a;
 		guardCtx.shareFlowsMode = ExecuteGuard::SelectShareFlowsMode(/*isVulkan=*/false, /*isDx12Host=*/false);
 		guardCtx.shareGeneration = context->shareFlowsGeneration;

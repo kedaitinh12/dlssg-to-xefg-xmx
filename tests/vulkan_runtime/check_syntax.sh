@@ -33,6 +33,9 @@ sources=(
 	src/MfgPort/Cuda/cuda_route.h
 	src/MfgPort/Cuda/cuda_layers.h
 	src/MfgPort/Cuda/cuda_vulkan.cpp
+	src/MfgPort/Dp4aPerformancePolicy.h
+	src/MfgPort/Dp4aPort.h
+	src/MfgPort/Dp4aPort.cpp
 	src/MfgPort/ExecuteGuard.h
 	src/MfgPort/Wmma/wmma_route.h
 	src/MfgPort/Wmma/wmma_route.cpp

@@ -2586,10 +2586,10 @@ namespace VulkanPolicy
 	// (MfgKernels::Install, which patches libxess_fg.dll process-wide).
 	// Intel GPUs with native XMX (model 17) running XMX (native) or any GPU running Fallback (DP4a)
 	// must NOT patch libxess_fg.dll, preserving stock Intel XMX shaders and avoiding MfgPort hook conflicts.
-	// requestedPath values match Plugin::Path: 0=XmxPort, 1=Cuda, 2=Fallback, 3=XmxNative, 4=Wmma.
+	// requestedPath values match Plugin::Path: 0=XmxPort, 1=Cuda, 2=Fallback, 3=XmxNative, 4=Wmma, 5=Dp4aPerformance.
 	constexpr bool NeedsD3D12PortInstall(int32_t requestedPath, bool xmxReady) noexcept
 	{
-		if (requestedPath == 2) // Plugin::Path::Fallback (DP4a)
+		if (requestedPath == 2 || requestedPath == 5) // Plugin::Path::Fallback or Dp4aPerformance (model 18)
 			return false;
 		if (requestedPath == 3 && xmxReady) // Plugin::Path::XmxNative on real Intel XMX GPU
 			return false;

@@ -1274,13 +1274,14 @@ namespace
 			d.vendor == 0x8086u && d.coopInstalled,
 			d.tensorInstalled,
 			d.coopInstalled,
-			d.portInstalled);
+			d.portInstalled,
+			/*dp4aPerfReady=*/false);
 	}
 
 	int32_t WantedModel(const Device& d)
 	{
 		const auto eff = EffectiveVulkanPath(d);
-		return (d.portInstalled && eff != Plugin::Path::Fallback) ? MfgKernels::MfgModel : MfgKernels::Dp4aModel;
+		return (d.portInstalled && eff != Plugin::Path::Fallback && eff != Plugin::Path::Dp4aPerformance) ? MfgKernels::MfgModel : MfgKernels::Dp4aModel;
 	}
 
 	// The tensor-core route replaces layers while the ported model runs on the CUDA path (VulkanPolicy::UseTensorCores).

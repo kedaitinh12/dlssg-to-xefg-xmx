@@ -523,6 +523,7 @@ XeFgHost::HostPathPreference ToHostPathPreference(Plugin::Path path) noexcept
 	case Plugin::Path::Fallback: return XeFgHost::HostPathPreference::Fallback;
 	case Plugin::Path::XmxNative: return XeFgHost::HostPathPreference::XmxNative;
 	case Plugin::Path::Wmma: return XeFgHost::HostPathPreference::Wmma;
+	case Plugin::Path::Dp4aPerformance: return XeFgHost::HostPathPreference::Dp4aPerformance;
 	default: return XeFgHost::HostPathPreference::Auto;
 	}
 }

@@ -114,6 +114,7 @@ enum class HostPathPreference : uint8_t
 	Fallback = 3,
 	XmxNative = 4,
 	Wmma = 5,
+	Dp4aPerformance = 6,
 };
 
 struct HostInitModelInput
@@ -169,7 +170,9 @@ inline constexpr HostInitModelDecision SelectHostInitModel(const HostInitModelIn
 		return { 18, false, false, false, 1u, "init_2x_dp4a", 0 };
 
 	if (in.effectivePath == HostPathPreference::Fallback)
-		return { 18, true, false, false, effectiveMax, "user_fallback", 15 };
+		return { 18, true, false, false, effectiveMax, "user_fallback", 18 };
+	if (in.effectivePath == HostPathPreference::Dp4aPerformance)
+		return { 18, true, false, false, effectiveMax, "user_dp4a_performance", 18 };
 
 	if (!in.mfgPortInstalled)
 		return { 18, false, false, false, effectiveMax, "no_mfg_port", 0 };

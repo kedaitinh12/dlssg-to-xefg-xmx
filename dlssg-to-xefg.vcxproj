@@ -80,6 +80,7 @@
     <ClCompile Include="src\MfgPort\RuntimePayload.cpp" />
     <ClCompile Include="src\MfgPort\Cuda\cuda_route.cpp" />
     <ClCompile Include="src\MfgPort\Cuda\cuda_vulkan.cpp" />
+    <ClCompile Include="src\MfgPort\Dp4aPort.cpp" />
     <ClCompile Include="src\MfgPort\Wmma\wmma_route.cpp" />
     <ClCompile Include="src\Plugin.cpp" />
     <ClCompile Include="src\RealVendor.cpp" />
@@ -142,6 +143,8 @@
     <ClInclude Include="src\Log.h" />
     <ClInclude Include="src\MfgKernels.h" />
     <ClInclude Include="src\MfgPort\AdapterIdentity.h" />
+    <ClInclude Include="src\MfgPort\Dp4aPerformancePolicy.h" />
+    <ClInclude Include="src\MfgPort\Dp4aPort.h" />
     <ClInclude Include="src\MfgPort\ExecuteGuard.h" />
     <ClInclude Include="src\MfgPort\FallbackFlowScalePolicy.h" />
     <ClInclude Include="src\pacing\CadenceClock.h" />

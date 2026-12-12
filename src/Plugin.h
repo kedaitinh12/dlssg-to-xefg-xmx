@@ -15,6 +15,7 @@ namespace Plugin
 		Fallback, // DP4a model 18
 		XmxNative, // XeFG's own XMX network (17), no port, Intel GPUs with XMX only
 		Wmma, // Ported XMX model (16) with WMMA INT8 acceleration (AMD RDNA 4 / RDNA 3 & Vulkan Cooperative Matrix)
+		Dp4aPerformance, // Model 18 with Port/dot4 acceleration (NO matrix cores; D3D12 only)
 	};
 
 	// The path's name in the menu and in the log
@@ -29,7 +30,7 @@ namespace Plugin
 
 	// Safely resolves a requested path for the active GPU; if XMX (native) is requested on a GPU that cannot run it
 	// (e.g. AMD/NVIDIA default or stale INI), falls back through that vendor's own priority chain.
-	Path ResolveEffectivePath(Path requested, uint32_t vendorId, bool xmxReady, bool cudaReady, bool wmmaReady, bool portReady) noexcept;
+	Path ResolveEffectivePath(Path requested, uint32_t vendorId, bool xmxReady, bool cudaReady, bool wmmaReady, bool portReady, bool dp4aPerfReady = true) noexcept;
 
 	struct Options
 	{

@@ -78,6 +78,7 @@ struct CallContext
 	bool adoptCuda = false;
 	bool tryDot4 = false;
 	bool padSplat = false;
+	bool dp4aPerformance = false;
 	bool shareFlows = false;
 	ShareFlowsMode shareFlowsMode = ShareFlowsMode::PerFrame;
 	uint64_t shareGeneration = 0;
@@ -139,10 +140,10 @@ inline void RunBefore(CallContext& ctx, xefgd_handle_t context, ID3D12GraphicsCo
 	{
 		xefg_wmma::BeginDot4(context, cmdList, *params, ctx.flowTime, ctx.frameIndex, ctx.frameCount, ctx.padSplat);
 	}
-	else if (ctx.flowTime > 0.0f || ctx.padSplat)
+	else if (ctx.flowTime > 0.0f || ctx.padSplat || ctx.dp4aPerformance)
 	{
 		xefg_wmma::BeginFallbackFlowScale(context, cmdList, ctx.flowTime, ctx.frameIndex, ctx.frameCount,
-			ctx.shareFlows, ctx.shareGeneration, ctx.shareFlowsMode == ShareFlowsMode::PerBatch, ctx.padSplat);
+			ctx.shareFlows, ctx.shareGeneration, ctx.shareFlowsMode == ShareFlowsMode::PerBatch, ctx.padSplat, ctx.dp4aPerformance);
 	}
 }
 
@@ -150,7 +151,7 @@ inline void RunAfter(CallContext& ctx, xefgd_result_t result) noexcept
 {
 	if (ctx.tryDot4)
 		xefg_wmma::EndDot4(result, ctx.usedDot4, ctx.dot4SkipReason);
-	else if (ctx.flowTime > 0.0f || ctx.padSplat)
+	else if (ctx.flowTime > 0.0f || ctx.padSplat || ctx.dp4aPerformance)
 		xefg_wmma::EndFallbackFlowScale(result);
 }
 
