@@ -1646,20 +1646,29 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 
 			// Normalize unsupported default/saved path (e.g. XMX (native) on AMD/NVIDIA) to the GPU's preferred path.
 			const auto curPath = Plugin::options.path.load(std::memory_order_relaxed);
+			const uint32_t vid = Plugin::gpuVendorId.load(std::memory_order_relaxed);
+			const bool pathExplicit = Plugin::options.pathExplicit.load(std::memory_order_relaxed);
+			const bool autoRdna2Dp4a = xefg_dp4a_perf::ShouldAutoSelectDp4aPerformance(
+				vid, xefg_wmma::IsRdna2(), /*isD3D12=*/true, pathExplicit);
 			const auto resolved = Plugin::ResolveEffectivePath(
 				curPath,
-				Plugin::gpuVendorId.load(std::memory_order_relaxed),
+				vid,
 				Plugin::xmxSupport.load(std::memory_order_relaxed) == Plugin::XmxSupport::Supported,
 				Plugin::cudaSupport.load(std::memory_order_relaxed) == Plugin::CudaSupport::Supported,
 				Plugin::wmmaSupport.load(std::memory_order_relaxed) == Plugin::WmmaSupport::Supported,
-				PortAvailable());
+				PortAvailable(),
+				/*dp4aPerfReady=*/true,
+				autoRdna2Dp4a);
 			if (resolved != curPath)
 			{
-				Plugin::RecordPathFallback(curPath, resolved);
 				Plugin::options.path.store(resolved, std::memory_order_relaxed);
-				const uint32_t vid = Plugin::gpuVendorId.load(std::memory_order_relaxed);
-				if (curPath == Plugin::Path::Wmma && vid == 0x1002u)
+				if (autoRdna2Dp4a && resolved == Plugin::Path::Dp4aPerformance)
 				{
+					Log::Info("auto_path \"rdna2\":\"dp4a_performance\",\"was\":\"wmma\"");
+				}
+				else if (curPath == Plugin::Path::Wmma && vid == 0x1002u)
+				{
+					Plugin::RecordPathFallback(curPath, resolved);
 					std::string detail;
 					if (!vkWmmaFailureReason.empty())
 						detail = "native_disabled, vulkan_bridge:" + vkWmmaFailureReason;
@@ -1672,6 +1681,7 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 				}
 				else
 				{
+					Plugin::RecordPathFallback(curPath, resolved);
 					Log::Warn("Model '{}' is not supported on GPU vendor 0x{:04X}; automatically switched to '{}'",
 						Plugin::PathName(curPath), vid, Plugin::PathName(resolved));
 				}
@@ -1683,13 +1693,18 @@ static Plugin::Path EffectiveD3D12Path(bool xmxReady)
 {
 	const auto requested = Plugin::options.path.load(std::memory_order_relaxed);
 	const bool needPort = VulkanPolicy::NeedsD3D12PortInstall(static_cast<int32_t>(requested), xmxReady);
+	const uint32_t vid = Plugin::gpuVendorId.load(std::memory_order_relaxed);
+	const bool autoRdna2Dp4a = xefg_dp4a_perf::ShouldAutoSelectDp4aPerformance(
+		vid, xefg_wmma::IsRdna2(), /*isD3D12=*/true, Plugin::options.pathExplicit.load(std::memory_order_relaxed));
 	return Plugin::ResolveEffectivePath(
 		requested,
-		Plugin::gpuVendorId.load(std::memory_order_relaxed),
+		vid,
 		xmxReady,
 		Plugin::cudaSupport.load(std::memory_order_relaxed) == Plugin::CudaSupport::Supported,
 		Plugin::wmmaSupport.load(std::memory_order_relaxed) == Plugin::WmmaSupport::Supported && xefg_wmma::Supported(),
-		needPort ? PortAvailable() : false);
+		needPort ? PortAvailable() : false,
+		/*dp4aPerfReady=*/true,
+		autoRdna2Dp4a);
 }
 
 static int32_t PickModel(ID3D12Device* device)
@@ -2897,7 +2912,20 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	const xefgd_resource_t preDepthSub = Subrect(params, kDepthSubrect, depth);
 	const xefgd_resource_t preMvSub = Subrect(params, kMVecsSubrect, mvecs);
 	const bool paddedSplatOnRoute = !wantShared && !UseCuda(settings.model) && xefg_wmma::PaddedSplatReady();
-	const auto splatPadOverride = ReadSplatPadEnvOverride();
+	const auto rawSplatPadOverride = ReadSplatPadEnvOverride();
+	auto splatPadOverride = rawSplatPadOverride;
+	if (settings.model == MfgKernels::Dp4aModel)
+	{
+		const auto capEffPath = EffectiveD3D12Path(Plugin::xmxSupport.load(std::memory_order_relaxed) == Plugin::XmxSupport::Supported);
+		const auto capFeat = xefg_dp4a_perf::ResolveDp4aFeatures({
+			static_cast<int32_t>(capEffPath),
+			Plugin::options.shareFlows.load(std::memory_order_relaxed),
+			Plugin::options.shareFlowsExplicit.load(std::memory_order_relaxed),
+			static_cast<int8_t>(rawSplatPadOverride)
+		});
+		if (!capFeat.allowPaddedSplat)
+			splatPadOverride = xefg_splat_policy::SplatPadOverride::ForceOff;
+	}
 	const bool halfInputsReq = Plugin::options.halfInputs.load(std::memory_order_relaxed);
 	const auto halfDecision = xefg_splat_policy::ResolveHalfInputsAndPadSplat(
 		preBbSub.size.x, preBbSub.size.y,
@@ -3766,10 +3794,18 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	const float model16FlowTime = (tryDot4 && forceFlowTimeHalf)
 		? FallbackFlowScale::ComputeFlowTime(interpolationTime, frameIndex, frameCount, /*forceMultiGen=*/true)
 		: 0.0f;
-	const bool useShareFlowsForDp4a = (settings.model == MfgKernels::Dp4aModel) &&
-		Plugin::options.shareFlows.load(std::memory_order_relaxed);
+	const auto execEffPath = EffectiveD3D12Path(Plugin::xmxSupport.load(std::memory_order_relaxed) == Plugin::XmxSupport::Supported);
+	const auto execSplatOverride = ReadSplatPadEnvOverride();
+	const auto dp4aFeat = xefg_dp4a_perf::ResolveDp4aFeatures({
+		static_cast<int32_t>(execEffPath),
+		Plugin::options.shareFlows.load(std::memory_order_relaxed),
+		Plugin::options.shareFlowsExplicit.load(std::memory_order_relaxed),
+		static_cast<int8_t>(execSplatOverride)
+	});
+	const bool useShareFlowsForDp4a = (settings.model == MfgKernels::Dp4aModel) && dp4aFeat.wantShareFlows;
+	const bool wantDp4aFlowUp = (settings.model == MfgKernels::Dp4aModel) && dp4aFeat.wantFlowUp;
 	const float fallbackFlowTime = (!tryDot4 && currentExecRoute == ActiveExecRoute::D3D12Dxil &&
-		(settings.model == MfgKernels::Dp4aModel || (settings.model == MfgKernels::MfgModel && forceFlowTimeHalf)))
+		(wantDp4aFlowUp || (settings.model == MfgKernels::MfgModel && forceFlowTimeHalf)))
 		? FallbackFlowScale::ComputeFlowTime(interpolationTime, frameIndex, frameCount,
 			/*forceMultiGen=*/(settings.model == MfgKernels::MfgModel) || useShareFlowsForDp4a)
 		: 0.0f;
@@ -3784,8 +3820,6 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		guardCtx.adoptCuda = (currentExecRoute == ActiveExecRoute::Cuda);
 		guardCtx.tryDot4 = tryDot4;
 		guardCtx.padSplat = context->frames[context->current].padSplat;
-		guardCtx.dp4aPerformance = (settings.model == MfgKernels::Dp4aModel) &&
-			(EffectiveD3D12Path(Plugin::xmxSupport.load(std::memory_order_relaxed) == Plugin::XmxSupport::Supported) == Plugin::Path::Dp4aPerformance);
 		guardCtx.shareFlows = useShareFlowsForDp4a;
 		guardCtx.shareFlowsMode = ExecuteGuard::SelectShareFlowsMode(/*isVulkan=*/false, /*isDx12Host=*/false);
 		guardCtx.shareGeneration = context->shareFlowsGeneration;
@@ -3793,6 +3827,16 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		ExecuteGuard::CallScope guardScope(guardCtx, context->handle, execCmdList, params);
 		const auto res = XeFG::Execute(context->handle, execCmdList, params, interpolationTime);
 		guardScope.Finish(res);
+		if (res == XEFGD_RESULT_SUCCESS && settings.model == MfgKernels::Dp4aModel)
+		{
+			const bool actualFlowUp = wantDp4aFlowUp && xefg_wmma::FallbackFlowUpReady();
+			const bool actualShareFlows = useShareFlowsForDp4a && !xefg_wmma::ShareFlowsOff();
+			const bool actualPaddedSplat = dp4aFeat.allowPaddedSplat && xefg_wmma::PaddedSplatReady();
+			if (execEffPath == Plugin::Path::Dp4aPerformance)
+				xefg_dp4a_perf::RecordDp4aPerfRuntime(actualShareFlows, actualFlowUp, actualPaddedSplat);
+			else if (execEffPath == Plugin::Path::Fallback)
+				xefg_dp4a_perf::RecordFallbackRuntime(actualShareFlows, actualFlowUp, actualPaddedSplat, dp4aFeat.conservativeFallback);
+		}
 		if (tryDot4)
 		{
 			usedDot4 = guardCtx.usedDot4;

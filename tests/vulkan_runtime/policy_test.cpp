@@ -4770,7 +4770,7 @@ int main()
 		CHECK(trCont.Observe(true, FgResetPolicy::kSubrect));
 	}
 
-	// v17r65: DP4A Performance (no matrix cores; Port/dot4 only) hard guards & model-18 shader table
+	// v17r65/v17r66: DP4A Performance (model 18 stock + ShareFlows/FlowUp/PaddedSplat, NO matrix cores)
 	{
 		using namespace xefg_dp4a_perf;
 
@@ -4782,27 +4782,21 @@ int main()
 		rdna3.hasAmdExt = true;
 		rdna3.hasLinAlg = true;
 		rdna3.hasCoopMat = true;
-		rdna3.shaderPackReady = true;
 		const auto d3 = ResolveRoute(rdna3);
-		CHECK(d3.active && !d3.matrixAllowed && d3.matrixBackend == MatrixBackend::None && d3.usePortDot4 && d3.model == 18);
-		const std::string log3 = FormatRouteLogFields(d3, 0x7u, 0x7u);
-		CHECK(log3.find("\"matrix\":\"off\"") != std::string::npos);
+		CHECK(d3.active && !d3.matrixAllowed && d3.matrixBackend == MatrixBackend::None && d3.model == 18);
 
 		// Hard guard on RDNA 4 (all matrix backends available): NEVER selects amd_ext, linalg, or coopmat
 		RouteInput rdna4 = rdna3;
 		rdna4.isRdna3 = false;
 		rdna4.isRdna4 = true;
-		rdna4.shaderPackReady = false;
 		const auto d4 = ResolveRoute(rdna4);
-		CHECK(d4.active && !d4.matrixAllowed && d4.matrixBackend == MatrixBackend::None && !d4.usePortDot4 && d4.model == 18);
-		CHECK(FormatRouteLogFields(d4, 0u, 0u).find("\"matrix\":\"off\"") != std::string::npos);
+		CHECK(d4.active && !d4.matrixAllowed && d4.matrixBackend == MatrixBackend::None && d4.model == 18);
 
 		// Hard guard on NVIDIA RTX: NEVER selects cuda tensor backend
 		RouteInput rtx{};
 		rtx.requestedPath = kPathDp4aPerformance;
 		rtx.vendorId = 0x10DEu;
 		rtx.hasCuda = true;
-		rtx.shaderPackReady = true;
 		const auto dRtx = ResolveRoute(rtx);
 		CHECK(dRtx.active && !dRtx.matrixAllowed && dRtx.matrixBackend == MatrixBackend::None && dRtx.model == 18);
 
@@ -4810,7 +4804,7 @@ int main()
 		RouteInput envOff = rdna3;
 		envOff.envDisabled = true;
 		const auto dOff = ResolveRoute(envOff);
-		CHECK(!dOff.active && !dOff.matrixAllowed && dOff.matrixBackend == MatrixBackend::None && !dOff.usePortDot4);
+		CHECK(!dOff.active && !dOff.matrixAllowed && dOff.matrixBackend == MatrixBackend::None);
 
 		// GuardMatrixBackend strips every matrix backend on Dp4aPerformance (5) and Fallback (2), preserves on WMMA (4)
 		CHECK(GuardMatrixBackend(kPathDp4aPerformance, MatrixBackend::AmdDriverExt) == MatrixBackend::None);
@@ -4839,28 +4833,46 @@ int main()
 		const auto hostDec = XeFgHost::SelectHostInitModel(hostIn);
 		CHECK(hostDec.model == 18 && !hostDec.useCuda && !hostDec.useWmma && hostDec.overrideToDp4a);
 
-		// Auto-select gate: RDNA 2 only when !wmmaReady && packReady
-		CHECK(ShouldAutoSelectDp4aPerformance(kVendorAmd, true, false, true));
-		CHECK(!ShouldAutoSelectDp4aPerformance(kVendorAmd, true, false, false));
-		CHECK(!ShouldAutoSelectDp4aPerformance(kVendorAmd, false, true, true));
-		CHECK(!ShouldAutoSelectDp4aPerformance(0x10DEu, false, false, true));
+		// v17r66: Auto-select gate switches RDNA 2 on D3D12 ONLY when user is on Auto (!userExplicitPath)
+		CHECK(ShouldAutoSelectDp4aPerformance(kVendorAmd, true, true, false));
+		CHECK(!ShouldAutoSelectDp4aPerformance(kVendorAmd, true, true, true));   // saved INI choice wins
+		CHECK(!ShouldAutoSelectDp4aPerformance(kVendorAmd, true, false, false)); // Vulkan stays Fallback
+		CHECK(!ShouldAutoSelectDp4aPerformance(kVendorAmd, false, true, false)); // RDNA 3/4 stays WMMA
+		CHECK(!ShouldAutoSelectDp4aPerformance(0x10DEu, false, true, false));    // NVIDIA stays CUDA
 
-		// Model-18 shader classification, part mapping, expected dispatches, and tile size class
-		const auto* cIn = ClassifyModel18Shader(6468u, 0x021b07c6f988f1b3ULL);
-		CHECK(cIn != nullptr && cIn->layer == Model18Layer::CoarseIn && PartOf(cIn->layer) == PortPart::CoarseFlow);
-		const auto* rHead = ClassifyModel18Shader(5860u, 0x70ecb216a19116adULL);
-		CHECK(rHead != nullptr && rHead->layer == Model18Layer::RefineHead && PartOf(rHead->layer) == PortPart::RefineFlow);
-		const auto* u0 = ClassifyModel18Shader(47728u, 0xe1baf9b34c7b55d1ULL);
-		CHECK(u0 != nullptr && u0->layer == Model18Layer::UNet0 && PartOf(u0->layer) == PortPart::FusionUNet);
-		const auto* fUp = ClassifyModel18Shader(3892u, 0x0b7ec63a601e6fc4ULL);
-		CHECK(fUp != nullptr && fUp->layer == Model18Layer::FlowUp && PartOf(fUp->layer) == PortPart::None);
-		CHECK(ClassifyModel18Shader(1234u, 0x1234ULL) == nullptr);
-		CHECK(ExpectedPartDispatches(PortPart::CoarseFlow) == 9u);
-		CHECK(ExpectedPartDispatches(PortPart::RefineFlow) == 9u);
-		CHECK(ExpectedPartDispatches(PortPart::FusionUNet) == 12u);
-		CHECK(SelectTileSizeClass(1920u, 1080u) == TileSizeClass::Small);
-		CHECK(SelectTileSizeClass(2560u, 1440u) == TileSizeClass::Medium);
-		CHECK(SelectTileSizeClass(3840u, 2160u) == TileSizeClass::Large);
+		// v17r66: Fallback (conservative) vs DP4A Performance (optimized) + explicit user/env override precedence
+		const auto fbDefault = ResolveDp4aFeatures({ kPathFallback, true, false, -1 });
+		CHECK(!fbDefault.wantShareFlows && !fbDefault.wantFlowUp && !fbDefault.allowPaddedSplat && fbDefault.conservativeFallback);
+
+		const auto fbShareOn = ResolveDp4aFeatures({ kPathFallback, true, true, -1 });
+		CHECK(fbShareOn.wantShareFlows && fbShareOn.wantFlowUp && !fbShareOn.allowPaddedSplat && !fbShareOn.conservativeFallback);
+
+		const auto fbPadOn = ResolveDp4aFeatures({ kPathFallback, true, false, 1 });
+		CHECK(!fbPadOn.wantShareFlows && !fbPadOn.wantFlowUp && fbPadOn.allowPaddedSplat && !fbPadOn.conservativeFallback);
+
+		const auto perfDefault = ResolveDp4aFeatures({ kPathDp4aPerformance, true, false, -1 });
+		CHECK(perfDefault.wantShareFlows && perfDefault.wantFlowUp && perfDefault.allowPaddedSplat && !perfDefault.conservativeFallback);
+
+		const auto perfShareOff = ResolveDp4aFeatures({ kPathDp4aPerformance, false, true, -1 });
+		CHECK(!perfShareOff.wantShareFlows && perfShareOff.wantFlowUp && perfShareOff.allowPaddedSplat);
+
+		const auto perfPadOff = ResolveDp4aFeatures({ kPathDp4aPerformance, true, false, 0 });
+		CHECK(perfPadOff.wantShareFlows && perfPadOff.wantFlowUp && !perfPadOff.allowPaddedSplat);
+
+		// v17r66: Log and menu hint formatting
+		CHECK(FormatDp4aPerfLogFields(true, true, true) ==
+			"\"matrix\":\"off\",\"share_flows\":true,\"flow_up\":true,\"padded_splat\":true");
+		CHECK(FormatDp4aPerfLogFields(true, false, true) ==
+			"\"matrix\":\"off\",\"share_flows\":true,\"flow_up\":false,\"padded_splat\":true");
+		CHECK(FormatFallbackLogFields(false, false, false, true) ==
+			"\"share_flows\":false,\"flow_up\":false,\"padded_splat\":false,\"reason\":\"conservative\"");
+		CHECK(FormatFallbackLogFields(true, true, false, false) ==
+			"\"share_flows\":true,\"flow_up\":true,\"padded_splat\":false,\"reason\":\"user_override\"");
+		CHECK(FormatDisabledFeaturesHint(true, true, true).empty());
+		CHECK(FormatDisabledFeaturesHint(true, false, true) == "FlowUp unavailable on this GPU");
+		CHECK(FormatDisabledFeaturesHint(true, false, false).find("FlowUp") != std::string::npos);
+		CHECK(FormatDisabledFeaturesHint(true, false, false).find("Padded splat") != std::string::npos);
+		CHECK(FormatDisabledFeaturesHint(false, true, true) == "Share flows disabled");
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

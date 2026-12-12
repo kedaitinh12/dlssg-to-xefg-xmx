@@ -1,5 +1,6 @@
 #include "Plugin.h"
 #include "MfgPort/SplatPaddedPolicy.h"
+#include "MfgPort/Dp4aPort.h"
 #include "PluginDiagnostics.h"
 #include "MfgKernels.h"
 #include "D3D12VulkanWmma.h"
@@ -774,8 +775,9 @@ namespace
 		const bool cudaReady = Plugin::cudaSupport.load() == Plugin::CudaSupport::Supported;
 		const bool wmmaReady = Plugin::wmmaSupport.load() == Plugin::WmmaSupport::Supported;
 		const bool dp4aPerfReady = isD3D12;
+		const bool autoRdna2 = !Plugin::options.pathExplicit.load(std::memory_order_relaxed) && xefg_wmma::IsRdna2();
 		const auto resolvedPath = Plugin::ResolveEffectivePath((Plugin::Path)path,
-			Plugin::gpuVendorId.load(std::memory_order_relaxed), xmxReady, cudaReady, wmmaReady, true, dp4aPerfReady);
+			Plugin::gpuVendorId.load(std::memory_order_relaxed), xmxReady, cudaReady, wmmaReady, true, dp4aPerfReady, autoRdna2);
 		if ((int32_t)resolvedPath != path)
 		{
 			Plugin::RecordPathFallback((Plugin::Path)path, resolvedPath);
@@ -792,6 +794,7 @@ namespace
 		{
 			Plugin::ClearPathFallback();
 			Plugin::options.path = (Plugin::Path)path;
+			Plugin::options.pathExplicit = true;
 			api->SetInt(self, "NetworkPath", path);
 			NotifySettingChanged(NoticeKind::LiveSaved, "Network path");
 		}
@@ -811,7 +814,17 @@ namespace
 				   "- XMX (native): Best on Intel Arc cards.\n"
 				   "- Fallback (DP4a): Safest backup if a game freezes or crashes (no need to delete folders).\n"
 				   "- XMX Port: Stock D3D12 DXIL ported model (original shaders, no WMMA or dot4 override).\n"
-				   "- DP4A Performance: Model 18 Port/dot4 route (no matrix cores; for non-matrix GPUs like RDNA 2).");
+				   "- DP4A Performance: Model 18 with ShareFlows, FlowUp, and padded splat (no matrix cores; recommended for RDNA 2).");
+		if (path == (int32_t)Plugin::Path::Dp4aPerformance)
+		{
+			const auto dp4aSt = xefg_dp4a_perf::GetRuntimeStatus();
+			if (dp4aSt.observed)
+			{
+				const auto hint = xefg_dp4a_perf::FormatDisabledFeaturesHint(dp4aSt.shareFlows, dp4aSt.flowUp, dp4aSt.paddedSplat);
+				if (!hint.empty())
+					Yellow(hint.c_str());
+			}
+		}
 		if (!wmmaDisabled && isD3D12)
 		{
 			const auto wmmaBackend = VulkanPolicy::ResolveWmmaD3D12Backend(
@@ -1171,6 +1184,7 @@ namespace
 		if (api->Checkbox("Share flow nets between fake frames", &shareFlows))
 		{
 			Plugin::options.shareFlows = shareFlows;
+			Plugin::options.shareFlowsExplicit = true;
 			api->SetBool(self, "ShareFlows", shareFlows);
 			NotifySettingChanged(NoticeKind::LiveSaved, "Share flow nets");
 		}
@@ -1529,18 +1543,23 @@ namespace
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "UiAlphaMode", "HudTierMode",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-				"CoopRdna3RegMode", "CoopMatTune"
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
 
 			Plugin::ClearPathFallback();
+			Plugin::options.pathExplicit = false;
+			Plugin::options.shareFlows = true;
+			Plugin::options.shareFlowsExplicit = false;
 			Plugin::options.path = Plugin::PreferredPathForGpu(
 				Plugin::gpuVendorId.load(std::memory_order_relaxed),
 				Plugin::xmxSupport.load() == Plugin::XmxSupport::Supported,
 				Plugin::cudaSupport.load() == Plugin::CudaSupport::Supported,
 				Plugin::wmmaSupport.load() == Plugin::WmmaSupport::Supported,
-				true);
+				true,
+				xefg_wmma::IsRdna2(),
+				isD3D12);
 			Plugin::options.hudlessUi = true;
 			Plugin::ApplyBrokenHudlessQuirkOnce();
 			Plugin::options.cameraCutDetection = true;
@@ -1699,11 +1718,13 @@ namespace
 	}
 } // namespace
 
-Plugin::Path Plugin::PreferredPathForGpu(uint32_t vendorId, bool xmxReady, bool cudaReady, bool wmmaReady, bool portReady) noexcept
+Plugin::Path Plugin::PreferredPathForGpu(uint32_t vendorId, bool xmxReady, bool cudaReady, bool wmmaReady, bool portReady, bool isRdna2, bool dp4aPerfReady) noexcept
 {
 	switch (vendorId)
 	{
-	case 0x1002u: // AMD: WMMA -> XMX Port -> Fallback (DP4a)
+	case 0x1002u: // AMD: RDNA 2 (D3D12 Auto) -> DP4A Performance; RDNA 3/4 -> WMMA -> XMX Port -> Fallback (DP4a)
+		if (isRdna2 && dp4aPerfReady)
+			return Path::Dp4aPerformance;
 		if (wmmaReady && portReady)
 			return Path::Wmma;
 		return portReady ? Path::XmxPort : Path::Fallback;
@@ -1719,7 +1740,7 @@ Plugin::Path Plugin::PreferredPathForGpu(uint32_t vendorId, bool xmxReady, bool 
 	}
 }
 
-Plugin::Path Plugin::ResolveEffectivePath(Path requested, uint32_t vendorId, bool xmxReady, bool cudaReady, bool wmmaReady, bool portReady, bool dp4aPerfReady) noexcept
+Plugin::Path Plugin::ResolveEffectivePath(Path requested, uint32_t vendorId, bool xmxReady, bool cudaReady, bool wmmaReady, bool portReady, bool dp4aPerfReady, bool isRdna2) noexcept
 {
 	switch (requested)
 	{
@@ -1741,9 +1762,9 @@ Plugin::Path Plugin::ResolveEffectivePath(Path requested, uint32_t vendorId, boo
 		if (xmxReady && (vendorId == 0x8086u || vendorId == 0u))
 			return Path::XmxNative;
 		// Safety net: any GPU that ends up with XMX (native) without native XMX support falls back via its vendor chain.
-		return PreferredPathForGpu(vendorId, false, cudaReady, wmmaReady, portReady);
+		return PreferredPathForGpu(vendorId, false, cudaReady, wmmaReady, portReady, isRdna2, dp4aPerfReady);
 	default:
-		return PreferredPathForGpu(vendorId, xmxReady, cudaReady, wmmaReady, portReady);
+		return PreferredPathForGpu(vendorId, xmxReady, cudaReady, wmmaReady, portReady, isRdna2, dp4aPerfReady);
 	}
 }
 
@@ -1963,9 +1984,13 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 
 	Log::Info("OptiScaler plugin API version {}", api->version);
 
-	const int32_t path = api->GetInt(self, "NetworkPath", (int32_t)Plugin::options.path.load());
-	if (path >= (int32_t)Plugin::Path::XmxPort && path <= (int32_t)Plugin::Path::Dp4aPerformance)
-		Plugin::options.path = (Plugin::Path)path;
+	const int32_t pathIfA = api->GetInt(self, "NetworkPath", -1);
+	const int32_t pathIfB = api->GetInt(self, "NetworkPath", -2);
+	if (pathIfA == pathIfB && pathIfA >= (int32_t)Plugin::Path::XmxPort && pathIfA <= (int32_t)Plugin::Path::Dp4aPerformance)
+	{
+		Plugin::options.path = (Plugin::Path)pathIfA;
+		Plugin::options.pathExplicit = true;
+	}
 
 	Plugin::options.hudlessUi = api->GetBool(self, "HudlessUi", Plugin::options.hudlessUi);
 	Plugin::ApplyBrokenHudlessQuirkOnce();
@@ -2026,9 +2051,20 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 		else if (_wcsicmp(fmEnv, L"auto") == 0)
 			Plugin::options.nvFlipMeteringMode.store(0, std::memory_order_relaxed);
 	}
-	Plugin::options.shareFlows = api->GetBool(self, "ShareFlows", Plugin::options.shareFlows);
+	{
+		const bool sfIfTrue = api->GetBool(self, "ShareFlows", true);
+		const bool sfIfFalse = api->GetBool(self, "ShareFlows", false);
+		if (sfIfTrue == sfIfFalse)
+		{
+			Plugin::options.shareFlows = sfIfTrue;
+			Plugin::options.shareFlowsExplicit = true;
+		}
+	}
 	if (wchar_t sfEnv[8]{}; GetEnvironmentVariableW(L"XEFG_SHARE_FLOWS", sfEnv, 8) > 0)
+	{
 		Plugin::options.shareFlows = !(sfEnv[0] == L'0' || _wcsicmp(sfEnv, L"off") == 0 || _wcsicmp(sfEnv, L"false") == 0);
+		Plugin::options.shareFlowsExplicit = true;
+	}
 	Plugin::options.halfInputs = api->GetBool(self, "HalfInputs", Plugin::options.halfInputs);
 	if (wchar_t hiEnv[8]{}; GetEnvironmentVariableW(L"XEFG_HALF_INPUTS", hiEnv, 8) > 0 ||
 	    GetEnvironmentVariableW(L"DLSSG_TO_XEFG_HALF_INPUTS", hiEnv, 8) > 0)

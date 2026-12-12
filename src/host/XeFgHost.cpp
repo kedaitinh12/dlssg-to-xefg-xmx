@@ -9,6 +9,7 @@
 #include "../MfgPort/RuntimeLayout.h"
 #include "../MfgPort/Cuda/cuda_route.h"
 #include "../MfgPort/FallbackFlowScalePolicy.h"
+#include "../MfgPort/Dp4aPerformancePolicy.h"
 #include "../MfgPort/Wmma/wmma_route.h"
 #include "../vulkan/VulkanPolicy.h"
 #include "../PeVersion.h"
@@ -547,7 +548,13 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 	in.cudaEnabled = gHostCudaEnabled.load(std::memory_order_acquire) && xefg_cuda::Enabled();
 	in.wmmaEnabled = gHostWmmaEnabled.load(std::memory_order_acquire) && xefg_wmma::Enabled();
 	in.wmmaUsesD3D12Override = xefg_wmma::NativeWmmaActive() || xefg_wmma::UsesD3D12Dot4Override();
-	in.shareFlowsEnabled = Plugin::options.shareFlows.load(std::memory_order_relaxed);
+	const auto hostDp4aFeat = xefg_dp4a_perf::ResolveDp4aFeatures({
+		static_cast<int32_t>(Plugin::options.path.load(std::memory_order_relaxed)),
+		Plugin::options.shareFlows.load(std::memory_order_relaxed),
+		Plugin::options.shareFlowsExplicit.load(std::memory_order_relaxed),
+		-1
+	});
+	in.shareFlowsEnabled = hostDp4aFeat.wantShareFlows;
 	in.numInterpolatedFrames = params->numInterpolatedFrames;
 	in.firstFrameIndex = params->firstFrameIndex;
 	in.paramFrameCount = params->frameCount;

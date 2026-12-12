@@ -67,4 +67,3 @@ incorporate transactional patching and unlock site designs adapted from:
 (`Timing::Wanted`), and the `CalledFrom` return-address + stack-walk fallback pattern in `src/Util.h` are ported or adapted from upstream
 [dlssg-to-xefg](https://github.com/Michau/dlssg-to-xefg) (GPL-3.0-or-later).
 
-- Model-18 shader size/FNV-1a classification table in `src/MfgPort/Dp4aPerformancePolicy.h` derived from upstream `dlssg-to-xefg` (`NetworkPort.cpp`, GPL-3.0-or-later), excluding `WaveMatrix`.

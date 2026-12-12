@@ -15,7 +15,7 @@ namespace Plugin
 		Fallback, // DP4a model 18
 		XmxNative, // XeFG's own XMX network (17), no port, Intel GPUs with XMX only
 		Wmma, // Ported XMX model (16) with WMMA INT8 acceleration (AMD RDNA 4 / RDNA 3 & Vulkan Cooperative Matrix)
-		Dp4aPerformance, // Model 18 with Port/dot4 acceleration (NO matrix cores; D3D12 only)
+		Dp4aPerformance, // Model 18 stock with ShareFlows + FlowUp + Padded Splat (NO matrix cores; D3D12 only)
 	};
 
 	// The path's name in the menu and in the log
@@ -26,17 +26,19 @@ namespace Plugin
 	//   NVIDIA (0x10DE): CUDA -> XMX Port -> Fallback (DP4a)
 	//   Intel (0x8086):  XMX (native) -> XMX Port -> Fallback (DP4a)
 	//   Unknown vendor:  XMX (native) -> XMX Port -> Fallback (DP4a)
-	Path PreferredPathForGpu(uint32_t vendorId, bool xmxReady, bool cudaReady, bool wmmaReady, bool portReady) noexcept;
+	Path PreferredPathForGpu(uint32_t vendorId, bool xmxReady, bool cudaReady, bool wmmaReady, bool portReady, bool isRdna2 = false, bool dp4aPerfReady = false) noexcept;
 
 	// Safely resolves a requested path for the active GPU; if XMX (native) is requested on a GPU that cannot run it
 	// (e.g. AMD/NVIDIA default or stale INI), falls back through that vendor's own priority chain.
-	Path ResolveEffectivePath(Path requested, uint32_t vendorId, bool xmxReady, bool cudaReady, bool wmmaReady, bool portReady, bool dp4aPerfReady = true) noexcept;
+	Path ResolveEffectivePath(Path requested, uint32_t vendorId, bool xmxReady, bool cudaReady, bool wmmaReady, bool portReady, bool dp4aPerfReady = true, bool isRdna2 = false) noexcept;
 
 	struct Options
 	{
 		// XeFG's own XMX network on Intel GPUs with XMX, the ported model on DXIL, CUDA tensor cores, or WMMA INT8,
 		// or its DP4a model. Unsupported choices fall back the way the menu shows
 		std::atomic<Path> path = Path::XmxNative;
+		// True when NetworkPath was explicitly saved in OptiScaler.ini or changed in UI (disables Auto RDNA 2 override)
+		std::atomic_bool pathExplicit = false;
 		// Lets XeFG composite the UI from the game's HUDless color instead of interpolating it with the scene
 		std::atomic_bool hudlessUi = true;
 		// Detects sudden camera teleports / cutscene cuts and forces XeFG history reset to prevent smearing
@@ -68,6 +70,8 @@ namespace Plugin
 		std::atomic_bool ghostClamp = false;
 		// Shares optical flow nets across generated frames 2..N of each 3x+ batch on DP4a model 18 (DX12).
 		std::atomic_bool shareFlows = true;
+		// True when ShareFlows was explicitly set via OptiScaler.ini, XEFG_SHARE_FLOWS, or UI toggle
+		std::atomic_bool shareFlowsExplicit = false;
 		// Opt-in (OFF by default): downsamples full-res depth + MVs to half resolution when padded splat is active.
 		std::atomic_bool halfInputs = false;
 		// Allows Vulkan present pacer spinlock to sleep/yield to reduce CPU usage

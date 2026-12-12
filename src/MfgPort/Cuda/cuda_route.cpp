@@ -2,7 +2,6 @@
 #include "cuda_route.h"
 #include "CudaPolicy.h"
 #include "../Wmma/wmma_route.h"
-#include "../Dp4aPort.h"
 #include "xefg_cuda_params.h"
 #include "pipeline_blob_cache.h"
 #include "../AdapterIdentity.h"
@@ -1608,7 +1607,6 @@ HRESULT STDMETHODCALLTYPE HookCreateComputePipelineState(ID3D12Device* self, con
             if (xefg_wmma::Enabled() && xefg_wmma::UsesD3D12Dot4Override())
                 xefg_wmma::OnCreateComputePipelineState(self, desc, iid, *out, orig);
             xefg_wmma::OnCreateFallbackFlowPipelineState(self, desc, iid, *out, orig);
-            xefg_dp4a_perf::OnCreateComputePipelineState(self, desc, *out);
         }
     }
     return result;
