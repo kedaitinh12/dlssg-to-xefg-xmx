@@ -26,6 +26,9 @@ sources=(
 	src/vulkan/VulkanHost.cpp
 	src/vulkan/VulkanRuntime.cpp
 	src/vulkan/VulkanTensor.cpp
+	src/vulkan/Vkd3dInteropPolicy.h
+	src/vulkan/Vkd3dInterop.h
+	src/vulkan/Vkd3dInterop.cpp
 	src/vulkan/VulkanCoopMat.cpp
 	src/vulkan/xvk_extra.h
 	src/vulkan/xvk_tensor.h

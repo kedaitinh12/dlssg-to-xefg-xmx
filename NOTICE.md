@@ -64,6 +64,10 @@ incorporate transactional patching and unlock site designs adapted from:
 `src/MfgPort/HalfInputs.hlsl`, `src/MfgPort/HalfInputs.h`, `src/MfgPort/XeFGSplatPadded.hlsl`,
 `src/MfgPort/XeFGSplatPadded.h`, the `SPLAT_PADDED` edge-padding variant in `src/MfgPort/splat_motion_aware.hlsl`,
 `src/MfgPort/XeFGFlowUp.hlsl`, `src/MfgPort/XeFGFlowUp.h`, and the OptiScaler HUD timing idle gate
-(`Timing::Wanted`), and the `CalledFrom` return-address + stack-walk fallback pattern in `src/Util.h` are ported or adapted from upstream
+(`Timing::Wanted`), the `CalledFrom` return-address + stack-walk fallback pattern in `src/Util.h`, and the vkd3d-proton
+D3D12-to-Vulkan interop layer (`ID3D12DXVKInteropDevice` / `ID3D12DXVKInteropDevice1`, RADV cooperative-matrix feature
+probe, resource/layout mapping, Begin/End command-buffer interop, and frame-pair side-switch policy in
+`src/vulkan/Vkd3dInterop.h`, `src/vulkan/Vkd3dInterop.cpp`, and `src/vulkan/Vkd3dInteropPolicy.h`, adapted from upstream
+`src/Exports.cpp:19–47, 109–243, 368–398`) are ported or adapted from upstream
 [dlssg-to-xefg](https://github.com/Michau/dlssg-to-xefg) (GPL-3.0-or-later).
 

@@ -109,6 +109,7 @@
        MinHook for the hooks -->
   <ItemGroup Condition="'$(VulkanRuntime)' == 'true'">
     <ClCompile Include="src\vulkan\D3D12VulkanWmma.cpp" />
+    <ClCompile Include="src\vulkan\Vkd3dInterop.cpp" />
     <ClCompile Include="src\vulkan\VulkanCoopMat.cpp" />
     <ClCompile Include="src\vulkan\VulkanHost.cpp" />
     <ClCompile Include="src\vulkan\VulkanRuntime.cpp" />
@@ -185,6 +186,8 @@
     <ClInclude Include="src\MfgPort\Wmma\DispatchGraphPolicy.h" />
     <ClInclude Include="src\RealVendorPolicy.h" />
     <ClInclude Include="src\XeFG.h" />
+    <ClInclude Include="src\vulkan\Vkd3dInterop.h" />
+    <ClInclude Include="src\vulkan\Vkd3dInteropPolicy.h" />
     <ClInclude Include="src\vulkan\VulkanCoopMat.h" />
     <ClInclude Include="src\vulkan\VulkanHost.h" />
     <ClInclude Include="src\vulkan\VulkanFeatureChain.h" />

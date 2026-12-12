@@ -17,6 +17,7 @@
 #include "MfgPort/Wmma/WmmaLayerMaskPolicy.h"
 #include "MfgPort/Cuda/CudaPolicy.h"
 #include "MfgPort/Dp4aPerformancePolicy.h"
+#include "vulkan/Vkd3dInteropPolicy.h"
 #include "MfgPort/Wmma/DispatchGraphPolicy.h"
 #include "MfgPort/Wmma/VariantSelectionPolicy.h"
 #include "MfgPort/Wmma/LayerBenchPolicy.h"
@@ -4949,6 +4950,108 @@ int main()
 		CHECK(FormatDegradedMenuHint(true, false, "").find("XEFG_DP4A_PERFORMANCE_FORCE=1") != std::string::npos);
 		CHECK(FormatDegradedMenuHint(false, true, "execute_error").find("execute_error") != std::string::npos);
 		CHECK(FormatDegradedMenuHint(false, false, "").empty());
+	}
+
+	// v17r68a: vkd3d-proton D3D12-to-Vulkan interop gate & frame-pair side-switch policy
+	{
+		using namespace Vkd3dInteropPolicy;
+
+		// Env disable parsing (both XEFG_VKD3D_INTEROP and DLSSG_TO_XEFG_VKD3D_INTEROP)
+		CHECK(IsDisabledEnvValue(L"0") && IsDisabledEnvValue(L" off ") && IsDisabledEnvValue(L"false") && IsDisabledEnvValue(L"NO"));
+		CHECK(!IsDisabledEnvValue(L"1") && !IsDisabledEnvValue(L"true") && !IsDisabledEnvValue(L""));
+		CHECK(IsDisabledEnvValueAscii("0") && IsDisabledEnvValueAscii("OFF") && !IsDisabledEnvValueAscii("1"));
+		CHECK(ResolveEnvDisabled(true, false) && ResolveEnvDisabled(false, true) && !ResolveEnvDisabled(false, false));
+
+		// Baseline valid Model-16 WMMA vkd3d-proton device with full coopmat features
+		EnableInput base{};
+		base.hasInteropInterface = true;
+		base.hasVulkanEntryPoint = true;
+		base.hasVulkanHandles = true;
+		base.coopMatrixFeature = true;
+		base.coopMatrixCoordsFeature = true;
+		base.subgroupSizeControl = true;
+		base.computeFullSubgroups = true;
+		base.hardwareCoopMatSupported = true;
+		base.effectivePath = kPathWmma;
+		base.model = kMfgModel;
+		{
+			const auto d = EvaluateEnable(base);
+			CHECK(d.enabled && !d.radvOverride && d.reason == EnableReason::Ok);
+		}
+
+		// Every individual blocking condition
+		{
+			auto t = base; t.envDisabled = true;
+			const auto d = EvaluateEnable(t);
+			CHECK(!d.enabled && d.reason == EnableReason::EnvDisabled);
+		}
+		{
+			auto t = base; t.hasInteropInterface = false;
+			CHECK(!EvaluateEnable(t).enabled && EvaluateEnable(t).reason == EnableReason::NoInteropInterface);
+		}
+		{
+			auto t = base; t.hasVulkanEntryPoint = false;
+			CHECK(!EvaluateEnable(t).enabled && EvaluateEnable(t).reason == EnableReason::NoVulkanEntryPoint);
+		}
+		{
+			auto t = base; t.hasVulkanHandles = false;
+			CHECK(!EvaluateEnable(t).enabled && EvaluateEnable(t).reason == EnableReason::NoVulkanHandles);
+		}
+		// DP4A Performance and Fallback MUST stay on D3D12 (never routed to coopmat interop)
+		{
+			auto t = base; t.effectivePath = kPathDp4aPerformance;
+			CHECK(!EvaluateEnable(t).enabled && EvaluateEnable(t).reason == EnableReason::NonWmmaPath);
+		}
+		{
+			auto t = base; t.effectivePath = kPathFallback;
+			CHECK(!EvaluateEnable(t).enabled && EvaluateEnable(t).reason == EnableReason::NonWmmaPath);
+		}
+		{
+			auto t = base; t.model = kDp4aModel;
+			CHECK(!EvaluateEnable(t).enabled && EvaluateEnable(t).reason == EnableReason::NonModel16);
+		}
+		{
+			auto t = base; t.hardwareCoopMatSupported = false; t.isMesaRadv = true;
+			CHECK(!EvaluateEnable(t).enabled && EvaluateEnable(t).reason == EnableReason::NoCoopMatHardware);
+		}
+
+		// Missing device feature bits: non-RADV falls back to legacy bridge; Mesa RADV overrides cleanly
+		{
+			auto t = base;
+			t.coopMatrixFeature = false;
+			t.subgroupSizeControl = false;
+			t.computeFullSubgroups = false;
+			t.isMesaRadv = false;
+			const auto dNonRadv = EvaluateEnable(t);
+			CHECK(!dNonRadv.enabled && !dNonRadv.radvOverride && dNonRadv.reason == EnableReason::NoCoopMatDeviceFeatures);
+
+			t.isMesaRadv = true;
+			const auto dRadv = EvaluateEnable(t);
+			CHECK(dRadv.enabled && dRadv.radvOverride && dRadv.reason == EnableReason::OkRadvOverride);
+		}
+
+		// Frame-pair boundary switching (switches ONLY when multiFrameIndex <= 1)
+		{
+			const auto stay = EvaluateSideSwitch({ false, false, 1u });
+			CHECK(!stay.shouldSwitch && !stay.targetOnVulkan);
+
+			const auto deferMidPair = EvaluateSideSwitch({ false, true, 2u });
+			CHECK(!deferMidPair.shouldSwitch && !deferMidPair.targetOnVulkan);
+
+			const auto deferFrame3 = EvaluateSideSwitch({ true, false, 3u });
+			CHECK(!deferFrame3.shouldSwitch && deferFrame3.targetOnVulkan);
+
+			const auto toVk = EvaluateSideSwitch({ false, true, 1u });
+			CHECK(toVk.shouldSwitch && toVk.targetOnVulkan && std::string(toVk.movedLabel) == "vulkan");
+
+			const auto toD3d = EvaluateSideSwitch({ true, false, 0u });
+			CHECK(toD3d.shouldSwitch && !toD3d.targetOnVulkan && std::string(toD3d.movedLabel) == "d3d12");
+
+			CHECK(FormatMovedLog(true) == "\"moved\":\"vulkan\"");
+			CHECK(FormatMovedLog(false) == "\"moved\":\"d3d12\"");
+			CHECK(FormatGateLog(EnableReason::OkRadvOverride, false, false, false, true) ==
+				"\"interop\":\"radv_feature_override\",\"matrices\":false,\"coords\":false,\"subgroups\":false,\"radv\":true");
+		}
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

@@ -10,6 +10,9 @@
 #define CALLBACK
 #define APIENTRY
 #define STDMETHODCALLTYPE
+#ifndef MIDL_INTERFACE
+#define MIDL_INTERFACE(x) struct
+#endif
 #define MAX_PATH 260
 #define CP_UTF8 65001
 #define __stdcall
