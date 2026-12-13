@@ -110,7 +110,7 @@ findstr /c:"\"smallInputs\":false" "%LOG%" >nul && set "SMALL=no"
 set "SWAP=no"
 findstr /c:"cuda_padded_splat" "%LOG%" >nul && set "SWAP=yes"
 set "NEWBUILD=no"
-findstr /c:"programs_build \"state\":\"match\",\"id\":\"7704aa0" "%LOG%" >nul && set "NEWBUILD=yes"
+findstr /c:"splat_inputs" "%LOG%" >nul && set "NEWBUILD=yes"
 set "GPUT=0"
 for /f %%C in ('findstr /c:"GPU time (60-frame avg)" "%LOG%" ^| find /c /v ""') do set "GPUT=%%C"
 set "LASTGT=-"
@@ -121,14 +121,14 @@ findstr /c:"cuda_route_fault" "%LOG%" >nul && set "FALLBACK=YES"
 >> "%OUT%\results.txt" echo %NAME%  build=%BUILD% build463=%NEWBUILD% cuda=%CUDA% smallInputs=%SMALL% padSplat=%PAD% swapped=%SWAP% gpu_time_lines=%GPUT% last_gpu_ms=%LASTGT% fallback=%FALLBACK%
 echo.
 echo  Saved %NAME%
-echo    build            : %BUILD%  (build 463: %NEWBUILD%)
+echo    build            : %BUILD%  (463 or newer: %NEWBUILD%)
 echo    CUDA route       : %CUDA%
 echo    small inputs     : %SMALL%
 echo    padded splat     : %PAD%  (swapped on CUDA: %SWAP%)
 echo    GPU time lines   : %GPUT%  (last: %LASTGT% ms per real frame)
 echo    CUDA fault       : %FALLBACK%
 if "%FALLBACK%"=="YES" echo  WARNING: the CUDA route hit a fault and turned itself off mid-session. Send the log.
-if "%NEWBUILD%"=="no" echo  WARNING: this is not build 463 (v17r74). Install it and redo this run.
+if "%NEWBUILD%"=="no" echo  WARNING: this build is older than 463 (v17r74). Install a newer one and redo this run.
 if "%CUDA%"=="LATCHED_OFF" echo  WARNING: CUDA was switched off because an earlier session crashed. Send the log, then press R.
 if "%CUDA%"=="no" echo  WARNING: the CUDA route was not active. Check the Network path and send the log anyway.
 if "%GPUT%"=="0" echo  WARNING: no GPU time lines - Steam was probably not restarted. Redo this run.

@@ -107,7 +107,7 @@ set "BUILD=unknown"
 for /f "tokens=5-8" %%A in ('findstr /c:"Session: build" "%LOG%"') do set "BUILD=%%A %%B %%C %%D"
 set "BUILD=%BUILD:,=%"
 set "NEWBUILD=no"
-findstr /c:"programs_build \"state\":\"match\",\"id\":\"af28138" "%LOG%" >nul && set "NEWBUILD=yes"
+findstr /c:"xefg_host \"attach\"" "%LOG%" >nul && set "NEWBUILD=yes"
 set "ATTACH=none"
 findstr /c:"xefg_host \"attach\":\"auto_detour\"" "%LOG%" >nul && set "ATTACH=auto_detour"
 findstr /c:"xefg_host \"attach\":\"skipped\",\"reason\":\"env_disabled\"" "%LOG%" >nul && set "ATTACH=off_by_env"
@@ -123,12 +123,12 @@ findstr /c:"Creating XeFG context:" "%LOG%" >nul && set "DLSSG=YES"
 >> "%OUT%\results.txt" echo %NAME%  build=%BUILD% build467=%NEWBUILD% attach=%ATTACH% host_init=%HOSTINIT% tensor=%TENSOR% dlssg_path=%DLSSG% optiscaler_log=%OPTI%
 echo.
 echo  Saved %NAME%
-echo    build            : %BUILD%  (build 467: %NEWBUILD%)
+echo    build            : %BUILD%  (467 or newer: %NEWBUILD%)
 echo    XeFG host attach : %ATTACH%
 echo    host in use      : %HOSTINIT%
 echo    tensor cores     : %TENSOR%
 echo    OptiScaler.log   : %OPTI%
-if "%NEWBUILD%"=="no" echo  WARNING: this is not build 467 (v17r75) or newer. Install it and redo this run.
+if "%NEWBUILD%"=="no" echo  WARNING: this build is older than 467 (v17r75). Install a newer one and redo this run.
 if "%DLSSG%"=="YES" echo  WARNING: the game used FG Output = DLSSG. Set FG Output = XeFG in the OptiScaler menu and redo.
 if "%OPTI%"=="not_found" echo  NOTE: OptiScaler.log was not found next to OptiScaler. Please attach it yourself.
 if /i "%RUN%"=="run1_xefg_host" if not "%ATTACH%"=="auto_detour" echo  WARNING: the mod did not attach to XeFG output. Send the log anyway.

@@ -188,8 +188,7 @@ if exist "%OUT%\_pm_current.csv" (
   set "PMFOUND=yes"
 )
 set "NEWBUILD=no"
-findstr /c:"programs_build \"state\":\"match\",\"id\":\"af28138" "%LOG%" >nul && set "NEWBUILD=yes"
-findstr /c:"programs_build \"state\":\"match\",\"id\":\"b3400f6" "%LOG%" >nul && set "NEWBUILD=yes"
+findstr /c:"xefg_host \"attach\"" "%LOG%" >nul && set "NEWBUILD=yes"
 set "MISMATCH=no"
 findstr /c:"programs_build_mismatch" "%LOG%" >nul && set "MISMATCH=YES"
 set "ATTACH=none"
@@ -206,8 +205,8 @@ findstr /c:"Creating XeFG context:" "%LOG%" >nul && set "DLSSG=yes"
 >> "%OUT%\results.txt" echo %NAME%  csv=%CSVFOUND%  presentmon=%PMFOUND%  optiscaler_log=%OPTIFOUND%  build467=%NEWBUILD%  attach=%ATTACH%  host_init=%HOSTINIT%  host_pacing=%PACE%  dlssg_path=%DLSSG%
 echo.
 echo  Saved %NAME%  (pacing csv: %CSVFOUND%, PresentMon: %PMFOUND%, OptiScaler.log: %OPTIFOUND%)
-echo    build 467: %NEWBUILD%   XeFG host: %ATTACH% (in use: %HOSTINIT%)   host pacing: %PACE%
-if "%NEWBUILD%"=="no" echo  WARNING: this is not build 467. Install the whole package and redo this run.
+echo    467 or newer: %NEWBUILD%   XeFG host: %ATTACH% (in use: %HOSTINIT%)   host pacing: %PACE%
+if "%NEWBUILD%"=="no" echo  WARNING: this build is older than 467. Install the whole new package and redo this run.
 if "%MISMATCH%"=="YES" echo  WARNING: DLL and xefg_mfg_programs are from different builds. Copy the WHOLE package and redo.
 if /i not "%RUN%"=="D_nvngx_reference" if "%HOSTINIT%"=="no" echo  WARNING: XeFG output did not run through the mod. Check FGOutput=XeFG, XeFGPath=auto, and redo.
 if /i not "%RUN%"=="D_nvngx_reference" if "%DLSSG%"=="yes" echo  WARNING: this run used FG Output DLSSG. Set FGOutput=XeFG and redo.

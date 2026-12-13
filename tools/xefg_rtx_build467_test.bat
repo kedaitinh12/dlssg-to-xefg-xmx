@@ -100,8 +100,7 @@ set "BUILD=unknown"
 for /f "tokens=5-8" %%A in ('findstr /c:"Session: build" "%LOG%"') do set "BUILD=%%A %%B %%C %%D"
 set "BUILD=%BUILD:,=%"
 set "NEWBUILD=no"
-findstr /c:"programs_build \"state\":\"match\",\"id\":\"af28138" "%LOG%" >nul && set "NEWBUILD=yes"
-findstr /c:"programs_build \"state\":\"match\",\"id\":\"b3400f6" "%LOG%" >nul && set "NEWBUILD=yes"
+findstr /c:"xefg_host \"attach\"" "%LOG%" >nul && set "NEWBUILD=yes"
 set "PATHUSED=none"
 findstr /c:"Creating XeFG context:" "%LOG%" >nul && set "PATHUSED=DLSSG"
 findstr /c:"xefg_host_init" "%LOG%" >nul && set "PATHUSED=XeFG"
@@ -131,14 +130,14 @@ for /f "tokens=7" %%T in ('findstr /c:"GPU time (60-frame avg)" "%LOG%"') do set
 >> "%OUT%\results.txt" echo %NAME%  build=%BUILD% build467=%NEWBUILD% path=%PATHUSED% cuda=%CUDA% fault=%FAULT% smallInputs=%SMALL% padSplat=%PAD% swapped=%SWAP% attach=%ATTACH% gpu_time_lines=%GPUT% last_gpu_ms=%LASTGT%
 echo.
 echo  Saved %NAME%
-echo    build            : %BUILD%  (build 467: %NEWBUILD%)
+echo    build            : %BUILD%  (467 or newer: %NEWBUILD%)
 echo    FG path used     : %PATHUSED%
 echo    CUDA route       : %CUDA%   (fault: %FAULT%)
 echo    small inputs     : %SMALL%
 echo    edge fix         : %PAD%  (active on CUDA: %SWAP%)
 echo    XeFG host attach : %ATTACH%
 echo    GPU time lines   : %GPUT%  (last: %LASTGT% ms per real frame)
-if "%NEWBUILD%"=="no" echo  WARNING: this is not build 467. Install it and redo this run.
+if "%NEWBUILD%"=="no" echo  WARNING: this build is older than 467. Install a newer one and redo this run.
 if "%PATHUSED%"=="none" echo  WARNING: frame generation did not run through the mod. Is the game in DX12 and FG on? Redo this run.
 if "%CUDA%"=="LATCHED_OFF" echo  WARNING: CUDA was switched off because an earlier session crashed. Send the log, then press R.
 if "%FAULT%"=="YES" echo  WARNING: the CUDA route hit a fault and turned itself off. Send the log.
