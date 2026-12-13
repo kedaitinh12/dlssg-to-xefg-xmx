@@ -15,6 +15,12 @@
 #include <string>
 #include <vector>
 
+namespace XeFgHost {
+// Original address of a libxess_fg.dll export: the saved one when the host patched that module's export table,
+// GetProcAddress otherwise. Defined in host/XeFgHost.cpp.
+FARPROC OriginalXeFgExport(HMODULE module,const char* name) noexcept;
+}
+
 namespace xess_layout {
 struct Edge { size_t offset, end; int32_t local; unsigned kind; uint32_t key; };
 struct Witness { const unsigned char* bytes; size_t size; const Edge* edges; size_t count; bool unwind; };
@@ -204,7 +210,10 @@ struct Layout {
 
 inline Layout Discover(HMODULE module,bool fg) {
     const Image image(module);
-    const auto version=GetProcAddress(module,fg ? "xefgSwapChainGetVersion" : "xellGetVersion");
+    // libxess_fg.dll's export table may point at the XeFG output host's stubs (v17r75 auto attach), outside the
+    // image; the identity check needs the original export, which the host keeps.
+    const auto version=fg ? ::XeFgHost::OriginalXeFgExport(module,"xefgSwapChainGetVersion")
+        : GetProcAddress(module,"xellGetVersion");
     const auto address=reinterpret_cast<uintptr_t>(version),base=reinterpret_cast<uintptr_t>(module);
     struct Version { uint16_t major,minor,patch,build; } value{};
     if (!version || address<base || address-base>UINT32_MAX || !image.Range(uint32_t(address-base),5,1)

@@ -36,6 +36,13 @@
 #include "Util.h"
 #include "XeFG.h"
 #include "MfgPort/AdapterIdentity.h"
+
+// MfgKernels' layout discovery asks the XeFG output host for libxess_fg's original exports; this tool has no host
+// (nothing patches the export table here), so the export table is the original.
+namespace XeFgHost
+{
+	FARPROC OriginalXeFgExport(HMODULE module, const char* name) noexcept { return GetProcAddress(module, name); }
+}
 #include "MfgPort/Cuda/cuda_layers.h"
 #include "MfgPort/HalfInputs.h"
 #include "MfgPort/RuntimePayload.h"

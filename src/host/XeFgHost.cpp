@@ -2461,3 +2461,15 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12GetInitializationPara
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 	return api.D3D12GetInitializationParameters(hSwapChain, pInitParams);
 }
+
+namespace XeFgHost
+{
+	FARPROC OriginalXeFgExport(HMODULE module, const char* name) noexcept
+	{
+		if (module != nullptr && name != nullptr && gEatAttached.load(std::memory_order_acquire) &&
+			gEatModule.load(std::memory_order_acquire) == module &&
+			std::strcmp(name, "xefgSwapChainGetVersion") == 0 && gEatRealApi.GetVersion != nullptr)
+			return reinterpret_cast<FARPROC>(gEatRealApi.GetVersion);
+		return module != nullptr && name != nullptr ? GetProcAddress(module, name) : nullptr;
+	}
+}
