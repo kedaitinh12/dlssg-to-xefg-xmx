@@ -79,3 +79,7 @@ DXIL shader headers (`src/MfgPort/Dp4aShaders/PortDot.h`, `PortDotDxil.h`, `Port
 The startup Windows TDR registry diagnostic (`TdrLevel`, `TdrDelay`, `TdrDdiDelay` logging and `TdrLevel` 0/1 warning
 in `src/Log.cpp` and `src/vulkan/Vkd3dInteropPolicy.h`) is adapted from `crates/larp-gpu/src/tdr.rs` in
 `larp-dilih` (DropItLikeItsHot v1.3.2, GPL-3.0-or-later).
+
+The opt-in motion-vector edge pre-pass (`kMvEdgeFixHlsl` in `src/HudTierPass.cpp` and the CPU reference logic in
+`src/MvEdgeFixPolicy.h`) adapts pass 1 from `crates/larp-gpu/src/mvfg.hlsl` in `larp` (DropItLikeItsHot, by CNF,
+based on VIctory by Marvisak and its contributors; GNU General Public License v3, GPL-3.0-or-later).

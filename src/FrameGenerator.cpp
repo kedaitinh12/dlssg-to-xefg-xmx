@@ -21,6 +21,7 @@
 #include "MfgPort/Dp4aPort.h"
 #include "MfgPort/Dp4aNetworkPort.h"
 #include "MfgPort/FallbackFlowScalePolicy.h"
+#include "MvEdgeFixPolicy.h"
 #include "Plugin.h"
 #include "RealVendor.h"
 #include "RealVendorPolicy.h"
@@ -1388,13 +1389,13 @@ static bool ResolveEffectiveDepthInverted(const NGXParameter& params, bool repor
 	return resolved;
 }
 
-// Left handed perspective matrix (row vectors) matching the depth buffer: inverted depth swaps near and far,
-// cameraFar == 0 means an infinite far plane
-static void GetProjectionMatrix(const NGXParameter& params, bool depthInverted, bool allowDepthInference, float aspectRatio, float* out)
+// Shared camera near/far/fov resolver used by GetProjectionMatrix and MV edge pre-pass (v17r77).
+static void ResolveCameraNearFar(const NGXParameter& params, bool depthInverted, bool allowDepthInference,
+	float& cameraNear, float& cameraFar, float& fov)
 {
-	float cameraNear = 0.0f;
-	float cameraFar = 0.0f;
-	float fov = 0.0f;
+	cameraNear = 0.0f;
+	cameraFar = 0.0f;
+	fov = 0.0f;
 
 	// Unreal doesn't pass a correct CameraViewToClip, its separate camera values are fine
 	if (!IsUnrealEngine() && CameraFromViewToClip(params, cameraNear, cameraFar, fov))
@@ -1416,6 +1417,16 @@ static void GetProjectionMatrix(const NGXParameter& params, bool depthInverted, 
 		if (cameraFar > 0.0f)
 			VulkanPolicy::NormalizeCameraPlanes(cameraNear, cameraFar, depthInverted, allowDepthInference);
 	}
+}
+
+// Left handed perspective matrix (row vectors) matching the depth buffer: inverted depth swaps near and far,
+// cameraFar == 0 means an infinite far plane
+static void GetProjectionMatrix(const NGXParameter& params, bool depthInverted, bool allowDepthInference, float aspectRatio, float* out)
+{
+	float cameraNear = 0.0f;
+	float cameraFar = 0.0f;
+	float fov = 0.0f;
+	ResolveCameraNearFar(params, depthInverted, allowDepthInference, cameraNear, cameraFar, fov);
 
 	if (float paramAspectRatio = params.GetOr("DLSSG.CameraAspectRatio", 0.0f); paramAspectRatio > 0.0f)
 		aspectRatio = paramAspectRatio;
@@ -2263,6 +2274,18 @@ static xefg_splat_policy::SplatPadOverride ReadSplatPadEnvOverride() noexcept
 	return sOverride;
 }
 
+static MvEdgeFixPolicy::Mode ReadMvEdgeFixEnvMode() noexcept
+{
+	static const MvEdgeFixPolicy::Mode sMode = []() noexcept {
+		wchar_t buf[16]{};
+		const DWORD len = GetEnvironmentVariableW(L"XEFG_MV_EDGE_FIX", buf, static_cast<DWORD>(std::size(buf)));
+		if (len > 0 && len < std::size(buf))
+			return MvEdgeFixPolicy::ParseModeWide(std::wstring_view(buf, len));
+		return MvEdgeFixPolicy::Mode::Off;
+	}();
+	return sMode;
+}
+
 bool FrameGenerator::HalfUsable(ID3D12Resource* depth, ID3D12Resource* mvecs,
 	const xefgd_resource_t& backBufferSub, const xefgd_resource_t& depthSub, const xefgd_resource_t& mvecSub) const
 {
@@ -2503,9 +2526,11 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	// 3-Tier Adaptive HUD Protection (Tier 3 Hybrid = Tone-Map Match + Static HUD Mask): poll readbacks & evaluate.
 	const auto requestedHudMode = static_cast<HudTier::Mode>(
 		std::clamp(Plugin::options.hudTierMode.load(std::memory_order_relaxed), 0, 4));
+	const auto mvEdgeFixEnvMode = ReadMvEdgeFixEnvMode();
 	const bool needHudCompute = (requestedHudMode != HudTier::Mode::Off) ||
 		Plugin::options.hudSplitCompare.load(std::memory_order_relaxed) ||
-		(mvecJittered && wanted.model == MfgKernels::MfgModel);
+		(mvecJittered && wanted.model == MfgKernels::MfgModel) ||
+		(mvEdgeFixEnvMode != MvEdgeFixPolicy::Mode::Off);
 	const bool hudComputeReady = !vkd3dInterop && needHudCompute && hudTierPass.EnsureInitialized(device.Get(), wanted.width, wanted.height);
 	if (hudComputeReady && requestedHudMode != HudTier::Mode::Off)
 	{
@@ -2627,6 +2652,43 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	// after ActiveGpuSignals() complete, avoiding vkd3d_queue hangs/page faults from in-place shared texture swaps.
 	wanted.useWmmaBridge = !vkd3dInterop && VulkanPolicy::ShouldUseWmmaBridgeForSettings(
 		UseWmmaBridge(wanted.model, D3D12VulkanWmma::WantsSharedTextures()), D3D12VulkanWmma::WantsSharedTextures());
+
+	// Opt-in MV edge pre-pass (v17r77, XEFG_MV_EDGE_FIX=1|2): evaluated once per context using clamped subrect sizes.
+	MvEdgeFixPolicy::ActivationDecision mvEdgeFixDecision{};
+	if (mvEdgeFixEnvMode != MvEdgeFixPolicy::Mode::Off)
+	{
+		const auto mvDesc = mvecs ? mvecs->GetDesc() : D3D12_RESOURCE_DESC{};
+		auto depthCopyDesc = depth ? depth->GetDesc() : D3D12_RESOURCE_DESC{};
+		if (depth)
+			MakeReadableDepth(depthCopyDesc);
+		xefgd_resource_t checkDepthSub = Subrect(params, kDepthSubrect, depth);
+		xefgd_resource_t checkMvSub = Subrect(params, kMVecsSubrect, mvecs);
+		if (!GetUpstreamParityFlags().noInputClamp)
+		{
+			(void)XeFgEnabler::ClampSharedDepthMotionSize(
+				checkDepthSub.size.x, checkDepthSub.size.y, checkMvSub.size.x, checkMvSub.size.y);
+		}
+		MvEdgeFixPolicy::ActivationInputs mvEdgeIn{};
+		mvEdgeIn.mode = mvEdgeFixEnvMode;
+		mvEdgeIn.hudComputeReady = hudComputeReady;
+		mvEdgeIn.wantShared = UseWmmaBridge(wanted.model, D3D12VulkanWmma::WantsSharedTextures());
+		mvEdgeIn.mvResourceValid = mvecs != nullptr &&
+			mvDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
+			mvDesc.SampleDesc.Count == 1 &&
+			(mvDesc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) == 0;
+		mvEdgeIn.depthResourceValid = depth != nullptr &&
+			depthCopyDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
+			depthCopyDesc.SampleDesc.Count == 1;
+		mvEdgeIn.mvFormatSupported = hudComputeReady && hudTierPass.IsMvEdgeFixMvFormatSupported(mvDesc.Format);
+		mvEdgeIn.depthFormatSupported = HudTierPass::MvEdgeFixDepthSrvFormat(depthCopyDesc.Format) != DXGI_FORMAT_UNKNOWN;
+		mvEdgeIn.shaderReady = hudComputeReady && hudTierPass.IsMvEdgeFixShaderReady(mvDesc.Format);
+		mvEdgeIn.mvSubrectW = checkMvSub.size.x;
+		mvEdgeIn.mvSubrectH = checkMvSub.size.y;
+		mvEdgeIn.depthSubrectW = checkDepthSub.size.x;
+		mvEdgeIn.depthSubrectH = checkDepthSub.size.y;
+		mvEdgeFixDecision = MvEdgeFixPolicy::EvaluateActivation(mvEdgeIn);
+		wanted.mvEdgeFixActive = mvEdgeFixDecision.active;
+	}
 
 	// XMX Port and CUDA share model 16 on native D3D12 without a context change; WMMA toggles wanted.useWmmaBridge above.
 	// Log the switch, and say whether it took effect below
@@ -3006,9 +3068,10 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		if (!loggedNoPaddedSplat.exchange(true, std::memory_order_relaxed))
 			Log::Info("half_inputs \"no_padded_splat\"");
 	}
-	const bool canCaptureHalf = !isCudaRoute && halfDecision.runHalfInputs && !wantShared && !settings.softwareUnjitterMvecs &&
+	const bool needMvecsUav = settings.softwareUnjitterMvecs || settings.mvEdgeFixActive;
+	const bool canCaptureHalf = !isCudaRoute && halfDecision.runHalfInputs && !wantShared && !needMvecsUav &&
 		HalfUsable(depth, mvecs, preBbSub, preDepthSub, preMvSub);
-	Plugin::halfInputsUsable.store(!isCudaRoute && halfDecision.halfUsable && paddedSplatOnRoute && !wantShared && !settings.softwareUnjitterMvecs,
+	Plugin::halfInputsUsable.store(!isCudaRoute && halfDecision.halfUsable && paddedSplatOnRoute && !wantShared && !needMvecsUav,
 		std::memory_order_relaxed);
 
 	PendingCaptureCopy pendingCopies[4]{};
@@ -3020,7 +3083,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	if (!canCaptureHalf)
 	{
 		captured &= PrepareCapture(device.Get(), cmdList, depth, InputState, frame.depth, "Depth copy", pendingCopies, pendingCopyCount, wantShared, true, &frame.depthScratch, &frame.spareDepth);
-		captured &= PrepareCapture(device.Get(), cmdList, mvecs, InputState, frame.mvecs, "MVecs copy", pendingCopies, pendingCopyCount, wantShared, false, nullptr, &frame.spareMotion, settings.softwareUnjitterMvecs);
+		captured &= PrepareCapture(device.Get(), cmdList, mvecs, InputState, frame.mvecs, "MVecs copy", pendingCopies, pendingCopyCount, wantShared, false, nullptr, &frame.spareMotion, needMvecsUav);
 	}
 	const bool hudlessCaptured = hudless &&
 		PrepareCapture(device.Get(), cmdList, hudless, InputState, frame.hudless, "HUDLess copy", pendingCopies, pendingCopyCount, wantShared);
@@ -3042,7 +3105,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			PendingCaptureCopy fallbackCopies[2]{};
 			UINT fallbackCount = 0;
 			captured &= PrepareCapture(device.Get(), cmdList, depth, InputState, frame.depth, "Depth copy", fallbackCopies, fallbackCount, wantShared, true, &frame.depthScratch, &frame.spareDepth);
-			captured &= PrepareCapture(device.Get(), cmdList, mvecs, InputState, frame.mvecs, "MVecs copy", fallbackCopies, fallbackCount, wantShared, false, nullptr, &frame.spareMotion, settings.softwareUnjitterMvecs);
+			captured &= PrepareCapture(device.Get(), cmdList, mvecs, InputState, frame.mvecs, "MVecs copy", fallbackCopies, fallbackCount, wantShared, false, nullptr, &frame.spareMotion, needMvecsUav);
 			FlushCaptureCopies(cmdList, fallbackCopies, fallbackCount);
 			frame.padSplat = halfDecision.smallInputs && paddedSplatOnRoute &&
 				splatPadOverride != xefg_splat_policy::SplatPadOverride::ForceOff;
@@ -3371,19 +3434,80 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		resetMask |= FgResetPolicy::kUiCooldown;
 	}
 
-	if (captured && settings.softwareUnjitterMvecs && mvecs && frame.mvecs && previous.valid && !reset)
+	if (settings.mvEdgeFixActive)
 	{
-		const float dpx = previous.data.jitterOffset[0] - data.jitterOffset[0];
-		const float dpy = previous.data.jitterOffset[1] - data.jitterOffset[1];
-		const float deltaRawX = dpx / data.motionVectorScale[0];
-		const float deltaRawY = dpy / data.motionVectorScale[1];
-		if (std::isfinite(deltaRawX) && std::isfinite(deltaRawY))
+		if (captured && mvecs && frame.mvecs && frame.depth)
 		{
-			hudTierPass.RecordUnjitterMotionVectors(cmdList, mvecs, InputState,
+			float deltaRawX = 0.0f;
+			float deltaRawY = 0.0f;
+			bool unjitterFolded = false;
+			if (settings.softwareUnjitterMvecs && previous.valid && !reset)
+			{
+				const float dpx = previous.data.jitterOffset[0] - data.jitterOffset[0];
+				const float dpy = previous.data.jitterOffset[1] - data.jitterOffset[1];
+				const float rx = dpx / data.motionVectorScale[0];
+				const float ry = dpy / data.motionVectorScale[1];
+				if (std::isfinite(rx) && std::isfinite(ry))
+				{
+					deltaRawX = rx;
+					deltaRawY = ry;
+					unjitterFolded = true;
+				}
+			}
+
+			float rawNear = 0.0f;
+			float rawFar = 0.0f;
+			float dummyFov = 0.0f;
+			ResolveCameraNearFar(params, depthInverted, allowDepthInference, rawNear, rawFar, dummyFov);
+			const auto planes = MvEdgeFixPolicy::ResolvePlanesForMeters(rawNear, rawFar);
+			const uint32_t edgeFlags = (depthInverted ? MvEdgeFixPolicy::kFlagDepthInverted : 0u) |
+				(planes.ratioOnly ? MvEdgeFixPolicy::kFlagRatioOnly : 0u);
+
+			hudTierPass.RecordMvEdgeFix(cmdList,
+				mvecs, InputState,
+				frame.depth.Get(), XeFGInputState,
 				frame.mvecs.Get(), XeFGInputState,
 				data.motionVectors.base.x, data.motionVectors.base.y,
+				data.depth.base.x, data.depth.base.y,
 				data.motionVectors.size.x, data.motionVectors.size.y,
-				deltaRawX, deltaRawY);
+				deltaRawX, deltaRawY,
+				edgeFlags, planes.nearPlane, planes.farPlane,
+				static_cast<uint32_t>(mvEdgeFixEnvMode));
+
+			if (!context->loggedMvEdgeFix)
+			{
+				context->loggedMvEdgeFix = true;
+				Log::Info("mv_edge_fix \"state\":\"active\",\"mode\":{},\"mv_fmt\":{},\"depth_fmt\":{},\"depth_inverted\":{},\"near\":{:.4f},\"far\":{:.4f},\"unjitter_folded\":{}",
+					static_cast<uint32_t>(mvEdgeFixEnvMode),
+					static_cast<uint32_t>(frame.mvecs->GetDesc().Format),
+					static_cast<uint32_t>(frame.depth->GetDesc().Format),
+					depthInverted, planes.nearPlane, planes.farPlane,
+					settings.softwareUnjitterMvecs || unjitterFolded);
+			}
+		}
+	}
+	else
+	{
+		if (mvEdgeFixEnvMode != MvEdgeFixPolicy::Mode::Off && !context->loggedMvEdgeFix)
+		{
+			context->loggedMvEdgeFix = true;
+			Log::Info("mv_edge_fix \"state\":\"skipped\",\"reason\":\"{}\"",
+				MvEdgeFixPolicy::SkipReasonName(mvEdgeFixDecision.reason));
+		}
+		if (captured && settings.softwareUnjitterMvecs && mvecs && frame.mvecs && previous.valid && !reset)
+		{
+			const float dpx = previous.data.jitterOffset[0] - data.jitterOffset[0];
+			const float dpy = previous.data.jitterOffset[1] - data.jitterOffset[1];
+			const float deltaRawX = dpx / data.motionVectorScale[0];
+			const float deltaRawY = dpy / data.motionVectorScale[1];
+			if (std::isfinite(deltaRawX) && std::isfinite(deltaRawY))
+			{
+				hudTierPass.RecordUnjitterMotionVectors(cmdList, mvecs, InputState,
+					frame.mvecs.Get(), XeFGInputState,
+					data.motionVectors.base.x, data.motionVectors.base.y,
+					data.motionVectors.size.x, data.motionVectors.size.y,
+					deltaRawX, deltaRawY);
+			}
 		}
 	}
 

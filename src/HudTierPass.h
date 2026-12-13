@@ -106,6 +106,22 @@ public:
 		uint32_t baseX, uint32_t baseY, uint32_t sizeX, uint32_t sizeY,
 		float deltaRawX, float deltaRawY) noexcept;
 
+	// Opt-in MV edge pre-pass (v17r77, XEFG_MV_EDGE_FIX=1|2): reads source mvecs (t0) and our readable
+	// depth copy (t1) and writes cleaned MVs (with optional folded unjitter delta) into frame.mvecs (u0).
+	bool IsMvEdgeFixMvFormatSupported(DXGI_FORMAT mvFormat) const noexcept;
+	bool IsMvEdgeFixShaderReady(DXGI_FORMAT mvFormat) const noexcept;
+	static DXGI_FORMAT MvEdgeFixDepthSrvFormat(DXGI_FORMAT depthFormat) noexcept;
+	bool CanMvEdgeFix(DXGI_FORMAT mvFormat, DXGI_FORMAT depthFormat) const noexcept;
+	void RecordMvEdgeFix(ID3D12GraphicsCommandList* cmdList,
+		ID3D12Resource* srcMvecsTex, D3D12_RESOURCE_STATES srcMvecsState,
+		ID3D12Resource* depthTex, D3D12_RESOURCE_STATES depthState,
+		ID3D12Resource* dstMvecsTex, D3D12_RESOURCE_STATES dstMvecsState,
+		uint32_t mvBaseX, uint32_t mvBaseY,
+		uint32_t depthBaseX, uint32_t depthBaseY,
+		uint32_t sizeX, uint32_t sizeY,
+		float deltaRawX, float deltaRawY,
+		uint32_t flags, float nearPlane, float farPlane, uint32_t mode) noexcept;
+
 	bool HasHybridComposite() const noexcept { return hybridRootSig_.Get() != nullptr && psoHybridComposite_.Get() != nullptr; }
 	void RecordHybridHudComposite(ID3D12GraphicsCommandList* cmdList,
 		ID3D12Resource* realTex, D3D12_RESOURCE_STATES realState,
@@ -168,6 +184,9 @@ private:
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> unjitterRootSig_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> psoUnjitterMv2_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> psoUnjitterMv4_;
+	Microsoft::WRL::ComPtr<ID3D12RootSignature> mvEdgeFixRootSig_;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> psoMvEdgeFix2_;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> psoMvEdgeFix4_;
 	bool unjitterFormatSupported_[4]{}; // R16G16F, R32G32F, R16G16B16A16F, R32G32B32A32F
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> psoSplitCompare_;
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> hybridRootSig_;

@@ -891,6 +891,242 @@ void UnjitterMVecs4CS(uint3 id : SV_DispatchThreadID)
 }
 )";
 
+	// MV edge pre-pass: pass 1 adapted from larp mvfg.hlsl (DropItLikeItsHot), GPL-3.0-or-later.
+	// larp by CNF, based on VIctory by Marvisak and its contributors (GNU General Public License v3,
+	// Copyright (C) 2007 Free Software Foundation, Inc.).
+	constexpr char kMvEdgeFixHlsl[] = R"(
+bool IsFiniteF(float v) { return (asuint(v) & 0x7F800000u) != 0x7F800000u; }
+
+cbuffer MvEdgeFixCB : register(b0)
+{
+    uint  BaseX;
+    uint  BaseY;
+    uint  DepthBaseX;
+    uint  DepthBaseY;
+    uint  SizeX;
+    uint  SizeY;
+    float DeltaX;
+    float DeltaY;
+    uint  Flags;     // bit 0 = depthInverted, bit 1 = ratioOnly (no valid near/far)
+    float NearPlane;
+    float FarPlane;
+    uint  Mode;      // 1 = edge-only, 2 = dilate 3x3 + edge
+};
+
+Texture2D<float2>   SrcMVec2 : register(t0);
+Texture2D<float4>   SrcMVec4 : register(t0);
+Texture2D<float>    SrcDepth : register(t1);
+RWTexture2D<float2> DstMVec2 : register(u0);
+RWTexture2D<float4> DstMVec4 : register(u0);
+
+float RzOf(float d) { return (Flags & 1u) != 0u ? d : (1.0 - d); }
+
+float Meters(float rz)
+{
+    const float n = min(NearPlane, FarPlane);
+    const float f = max(NearPlane, FarPlane);
+    const float far_inf = n / max(rz, 1e-9);
+    const float finite = n * f / (n + max(rz, 0.0) * (f - n));
+    return rz <= 0.0 ? 1e5 : ((f > 1e6 || f <= n) ? far_inf : finite);
+}
+
+int2 ClampLocal(int2 q)
+{
+    return clamp(q, int2(0, 0), int2(int(SizeX) - 1, int(SizeY) - 1));
+}
+
+float LoadRz(int2 localPos)
+{
+    const int2 c = ClampLocal(localPos);
+    const int2 p = int2(int(DepthBaseX) + c.x, int(DepthBaseY) + c.y);
+    return RzOf(SrcDepth.Load(int3(p, 0)));
+}
+
+float2 LoadMv2(int2 localPos)
+{
+    const int2 c = ClampLocal(localPos);
+    const int2 p = int2(int(BaseX) + c.x, int(BaseY) + c.y);
+    return SrcMVec2.Load(int3(p, 0));
+}
+
+float2 LoadMv4(int2 localPos)
+{
+    const int2 c = ClampLocal(localPos);
+    const int2 p = int2(int(BaseX) + c.x, int(BaseY) + c.y);
+    return SrcMVec4.Load(int3(p, 0)).xy;
+}
+
+float2 ComputeEdgeFixedMv2(int2 o)
+{
+    float bd = -1.0;
+    float2 bm = float2(0.0, 0.0);
+    if (Mode == 2u)
+    {
+        [unroll]
+        for (int dy = -1; dy <= 1; ++dy)
+        {
+            [unroll]
+            for (int dx = -1; dx <= 1; ++dx)
+            {
+                const int2 q = o + int2(dx, dy);
+                const float d = LoadRz(q);
+                if (d > bd)
+                {
+                    bd = d;
+                    bm = LoadMv2(q);
+                }
+            }
+        }
+    }
+    else
+    {
+        bd = LoadRz(o);
+        bm = LoadMv2(o);
+    }
+
+    if (bd > 0.0)
+    {
+        const int2 DIRS[8] = {
+            int2(1, 0), int2(1, 1), int2(0, 1), int2(-1, 1),
+            int2(-1, 0), int2(-1, -1), int2(0, -1), int2(1, -1)
+        };
+        float2 ms[17];
+        float ds[17];
+        float fd = 1e30;
+        float2 fm = float2(0.0, 0.0);
+        for (int i = 0; i < 17; ++i)
+        {
+            const int2 q = o + (i == 0 ? int2(0, 0) : DIRS[(i - 1) & 7] * (1 + ((i - 1) >> 3)));
+            ms[i] = LoadMv2(q);
+            ds[i] = LoadRz(q);
+            if (i > 0 && max(ds[i], 0.0) < fd)
+            {
+                fd = max(ds[i], 0.0);
+                fm = ms[i];
+            }
+        }
+        const float zn = Meters(bd);
+        const float zf = Meters(fd);
+        const float threshold = ((Flags & 2u) != 0u) ? (zn * 1.2) : (zn * 1.2 + 0.1);
+        if (zf > threshold)
+        {
+            float best = -1.0;
+            for (int j = 0; j < 17; ++j)
+            {
+                if (ds[j] > bd * 0.9)
+                {
+                    const float e = length(ms[j] - fm);
+                    if (IsFiniteF(e) && e > best)
+                    {
+                        best = e;
+                        bm = ms[j];
+                    }
+                }
+            }
+        }
+    }
+    return bm;
+}
+
+float2 ComputeEdgeFixedMv4(int2 o)
+{
+    float bd = -1.0;
+    float2 bm = float2(0.0, 0.0);
+    if (Mode == 2u)
+    {
+        [unroll]
+        for (int dy = -1; dy <= 1; ++dy)
+        {
+            [unroll]
+            for (int dx = -1; dx <= 1; ++dx)
+            {
+                const int2 q = o + int2(dx, dy);
+                const float d = LoadRz(q);
+                if (d > bd)
+                {
+                    bd = d;
+                    bm = LoadMv4(q);
+                }
+            }
+        }
+    }
+    else
+    {
+        bd = LoadRz(o);
+        bm = LoadMv4(o);
+    }
+
+    if (bd > 0.0)
+    {
+        const int2 DIRS[8] = {
+            int2(1, 0), int2(1, 1), int2(0, 1), int2(-1, 1),
+            int2(-1, 0), int2(-1, -1), int2(0, -1), int2(1, -1)
+        };
+        float2 ms[17];
+        float ds[17];
+        float fd = 1e30;
+        float2 fm = float2(0.0, 0.0);
+        for (int i = 0; i < 17; ++i)
+        {
+            const int2 q = o + (i == 0 ? int2(0, 0) : DIRS[(i - 1) & 7] * (1 + ((i - 1) >> 3)));
+            ms[i] = LoadMv4(q);
+            ds[i] = LoadRz(q);
+            if (i > 0 && max(ds[i], 0.0) < fd)
+            {
+                fd = max(ds[i], 0.0);
+                fm = ms[i];
+            }
+        }
+        const float zn = Meters(bd);
+        const float zf = Meters(fd);
+        const float threshold = ((Flags & 2u) != 0u) ? (zn * 1.2) : (zn * 1.2 + 0.1);
+        if (zf > threshold)
+        {
+            float best = -1.0;
+            for (int j = 0; j < 17; ++j)
+            {
+                if (ds[j] > bd * 0.9)
+                {
+                    const float e = length(ms[j] - fm);
+                    if (IsFiniteF(e) && e > best)
+                    {
+                        best = e;
+                        bm = ms[j];
+                    }
+                }
+            }
+        }
+    }
+    return bm;
+}
+
+[numthreads(8, 8, 1)]
+void MvEdgeFix2CS(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= SizeX || id.y >= SizeY)
+        return;
+    const uint2 p = uint2(BaseX + id.x, BaseY + id.y);
+    const float2 mv = ComputeEdgeFixedMv2(int2(id.xy));
+    if (IsFiniteF(mv.x) && IsFiniteF(mv.y))
+        DstMVec2[p] = mv + float2(DeltaX, DeltaY);
+}
+
+[numthreads(8, 8, 1)]
+void MvEdgeFix4CS(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= SizeX || id.y >= SizeY)
+        return;
+    const uint2 p = uint2(BaseX + id.x, BaseY + id.y);
+    float4 orig = SrcMVec4.Load(int3(int(p.x), int(p.y), 0));
+    const float2 mv = ComputeEdgeFixedMv4(int2(id.xy));
+    if (IsFiniteF(mv.x) && IsFiniteF(mv.y))
+    {
+        orig.xy = mv + float2(DeltaX, DeltaY);
+        DstMVec4[p] = orig;
+    }
+}
+)";
+
 	constexpr char kBilateralToneMatchHlsl[] = R"(
 bool IsFiniteF(float v) { return (asuint(v) & 0x7F800000u) != 0x7F800000u; }
 bool3 IsFiniteF3(float3 v) { return (asuint(v) & 0x7F800000u) != 0x7F800000u; }
@@ -1431,6 +1667,50 @@ bool HudTierPass::CreatePipelines(ID3D12Device* device) noexcept
 			makeUnjitterPso("UnjitterMVecs2CS", psoUnjitterMv2_);
 			makeUnjitterPso("UnjitterMVecs4CS", psoUnjitterMv4_);
 		}
+
+		// Opt-in MV edge pre-pass (v17r77): 12-DWORD root constants + descriptor table (t0 MV, t1 Depth, u0 MV copy)
+		D3D12_DESCRIPTOR_RANGE eRanges[2]{};
+		eRanges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+		eRanges[0].NumDescriptors = 2;
+		eRanges[0].BaseShaderRegister = 0;
+		eRanges[0].OffsetInDescriptorsFromTableStart = 0;
+		eRanges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+		eRanges[1].NumDescriptors = 1;
+		eRanges[1].BaseShaderRegister = 0;
+		eRanges[1].OffsetInDescriptorsFromTableStart = 2;
+
+		D3D12_ROOT_PARAMETER eParams[2]{};
+		eParams[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+		eParams[0].Constants.ShaderRegister = 0;
+		eParams[0].Constants.Num32BitValues = 12;
+		eParams[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+		eParams[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+		eParams[1].DescriptorTable.NumDescriptorRanges = 2;
+		eParams[1].DescriptorTable.pDescriptorRanges = eRanges;
+		eParams[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+		static_assert(VulkanPolicy::IsSafeD3D12RootSignatureBudget(12u, 1u), "HudTierPass MV edge fix root signature exceeds 62-DWORD safe ceiling");
+		D3D12_ROOT_SIGNATURE_DESC eRsDesc{};
+		eRsDesc.NumParameters = 2;
+		eRsDesc.pParameters = eParams;
+		Microsoft::WRL::ComPtr<ID3DBlob> eSigBlob, eSigErr;
+		if (SUCCEEDED(D3D12SerializeRootSignature(&eRsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &eSigBlob, &eSigErr)) &&
+			SUCCEEDED(device->CreateRootSignature(0, eSigBlob->GetBufferPointer(), eSigBlob->GetBufferSize(),
+				IID_PPV_ARGS(&mvEdgeFixRootSig_))))
+		{
+			auto makeMvEdgeFixPso = [&](const char* entry, Microsoft::WRL::ComPtr<ID3D12PipelineState>& outPso) {
+				Microsoft::WRL::ComPtr<ID3DBlob> cs;
+				if (!CompileCs(compile, kMvEdgeFixHlsl, sizeof(kMvEdgeFixHlsl) - 1, entry, cs))
+					return;
+				D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+				desc.pRootSignature = mvEdgeFixRootSig_.Get();
+				desc.CS.pShaderBytecode = cs->GetBufferPointer();
+				desc.CS.BytecodeLength = cs->GetBufferSize();
+				(void)device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&outPso));
+			};
+			makeMvEdgeFixPso("MvEdgeFix2CS", psoMvEdgeFix2_);
+			makeMvEdgeFixPso("MvEdgeFix4CS", psoMvEdgeFix4_);
+		}
 	}
 
 	// Optional fused Tier 3 Hybrid root signature (t0..t2, u0..u1) + PSO
@@ -1606,6 +1886,12 @@ bool HudTierPass::EnsureInitialized(ID3D12Device* device, uint32_t width, uint32
 		psoSplitCompare_.Reset();
 		psoHybridComposite_.Reset();
 		hybridRootSig_.Reset();
+		psoMvEdgeFix2_.Reset();
+		psoMvEdgeFix4_.Reset();
+		mvEdgeFixRootSig_.Reset();
+		psoUnjitterMv2_.Reset();
+		psoUnjitterMv4_.Reset();
+		unjitterRootSig_.Reset();
 		rootSig_.Reset();
 		device_ = device;
 		initAttempted_ = false;
@@ -3176,5 +3462,176 @@ void HudTierPass::RecordUnjitterMotionVectors(ID3D12GraphicsCommandList* cmdList
 
 	UavBarrier(cmdList, dstMvecsTex);
 	TransitionBarrier(cmdList, srcMvecsTex, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, srcMvecsState);
+	TransitionBarrier(cmdList, dstMvecsTex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, dstMvecsState);
+}
+
+DXGI_FORMAT HudTierPass::MvEdgeFixDepthSrvFormat(DXGI_FORMAT depthFormat) noexcept
+{
+	switch (depthFormat)
+	{
+	case DXGI_FORMAT_R32_FLOAT:
+	case DXGI_FORMAT_R32_TYPELESS:
+	case DXGI_FORMAT_D32_FLOAT:
+		return DXGI_FORMAT_R32_FLOAT;
+	case DXGI_FORMAT_R24_UNORM_X8_TYPELESS:
+	case DXGI_FORMAT_R24G8_TYPELESS:
+	case DXGI_FORMAT_D24_UNORM_S8_UINT:
+		return DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+	case DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS:
+	case DXGI_FORMAT_R32G8X24_TYPELESS:
+	case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
+		return DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
+	case DXGI_FORMAT_R16_UNORM:
+	case DXGI_FORMAT_R16_TYPELESS:
+	case DXGI_FORMAT_D16_UNORM:
+		return DXGI_FORMAT_R16_UNORM;
+	case DXGI_FORMAT_R16_FLOAT:
+		return DXGI_FORMAT_R16_FLOAT;
+	default:
+		return DXGI_FORMAT_UNKNOWN;
+	}
+}
+
+bool HudTierPass::IsMvEdgeFixMvFormatSupported(DXGI_FORMAT mvFormat) const noexcept
+{
+	if (!Available())
+		return false;
+	bool is4Ch = false;
+	const DXGI_FORMAT uavFmt = MotionVectorUavFormat(mvFormat, is4Ch);
+	int fmtIdx = -1;
+	switch (uavFmt)
+	{
+	case DXGI_FORMAT_R16G16_FLOAT:       fmtIdx = 0; break;
+	case DXGI_FORMAT_R32G32_FLOAT:       fmtIdx = 1; break;
+	case DXGI_FORMAT_R16G16B16A16_FLOAT: fmtIdx = 2; break;
+	case DXGI_FORMAT_R32G32B32A32_FLOAT: fmtIdx = 3; break;
+	default: return false;
+	}
+	return unjitterFormatSupported_[fmtIdx];
+}
+
+bool HudTierPass::IsMvEdgeFixShaderReady(DXGI_FORMAT mvFormat) const noexcept
+{
+	if (!Available() || !mvEdgeFixRootSig_)
+		return false;
+	bool is4Ch = false;
+	if (MotionVectorUavFormat(mvFormat, is4Ch) == DXGI_FORMAT_UNKNOWN)
+		return false;
+	return is4Ch ? (psoMvEdgeFix4_.Get() != nullptr) : (psoMvEdgeFix2_.Get() != nullptr);
+}
+
+bool HudTierPass::CanMvEdgeFix(DXGI_FORMAT mvFormat, DXGI_FORMAT depthFormat) const noexcept
+{
+	return IsMvEdgeFixMvFormatSupported(mvFormat) &&
+		IsMvEdgeFixShaderReady(mvFormat) &&
+		MvEdgeFixDepthSrvFormat(depthFormat) != DXGI_FORMAT_UNKNOWN;
+}
+
+void HudTierPass::RecordMvEdgeFix(ID3D12GraphicsCommandList* cmdList,
+	ID3D12Resource* srcMvecsTex, D3D12_RESOURCE_STATES srcMvecsState,
+	ID3D12Resource* depthTex, D3D12_RESOURCE_STATES depthState,
+	ID3D12Resource* dstMvecsTex, D3D12_RESOURCE_STATES dstMvecsState,
+	uint32_t mvBaseX, uint32_t mvBaseY,
+	uint32_t depthBaseX, uint32_t depthBaseY,
+	uint32_t sizeX, uint32_t sizeY,
+	float deltaRawX, float deltaRawY,
+	uint32_t flags, float nearPlane, float farPlane, uint32_t mode) noexcept
+{
+	if (!Available() || !cmdList || !srcMvecsTex || !depthTex || !dstMvecsTex ||
+		srcMvecsTex == dstMvecsTex || !mvEdgeFixRootSig_ || sizeX == 0u || sizeY == 0u ||
+		(mode != 1u && mode != 2u))
+		return;
+
+	const auto srcDesc = srcMvecsTex->GetDesc();
+	const auto depthDesc = depthTex->GetDesc();
+	const auto dstDesc = dstMvecsTex->GetDesc();
+	if ((srcDesc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) != 0 ||
+		(depthDesc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) != 0 ||
+		(dstDesc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) == 0)
+		return;
+
+	bool srcIs4Ch = false;
+	bool dstIs4Ch = false;
+	const DXGI_FORMAT srcFmt = MotionVectorUavFormat(srcDesc.Format, srcIs4Ch);
+	const DXGI_FORMAT uavFmt = MotionVectorUavFormat(dstDesc.Format, dstIs4Ch);
+	const DXGI_FORMAT depthSrvFmt = MvEdgeFixDepthSrvFormat(depthDesc.Format);
+	ID3D12PipelineState* pso = dstIs4Ch ? psoMvEdgeFix4_.Get() : psoMvEdgeFix2_.Get();
+	if (srcFmt == DXGI_FORMAT_UNKNOWN || uavFmt == DXGI_FORMAT_UNKNOWN ||
+		depthSrvFmt == DXGI_FORMAT_UNKNOWN || srcIs4Ch != dstIs4Ch || !pso)
+		return;
+
+	const uint32_t maxMvW = static_cast<uint32_t>(std::min(srcDesc.Width, dstDesc.Width));
+	const uint32_t maxMvH = std::min(srcDesc.Height, dstDesc.Height);
+	const uint32_t maxDepthW = static_cast<uint32_t>(depthDesc.Width);
+	const uint32_t maxDepthH = depthDesc.Height;
+	if (mvBaseX >= maxMvW || mvBaseY >= maxMvH || depthBaseX >= maxDepthW || depthBaseY >= maxDepthH)
+		return;
+	const uint32_t clampedW = std::min(sizeX, std::min(maxMvW - mvBaseX, maxDepthW - depthBaseX));
+	const uint32_t clampedH = std::min(sizeY, std::min(maxMvH - mvBaseY, maxDepthH - depthBaseY));
+	if (clampedW == 0u || clampedH == 0u)
+		return;
+
+	const uint32_t block = AllocDescriptorBlock();
+	D3D12_CPU_DESCRIPTOR_HANDLE cpu = srvUavHeap_->GetCPUDescriptorHandleForHeapStart();
+	cpu.ptr += static_cast<SIZE_T>(block) * kDescriptorsPerBlock * descSize_;
+	D3D12_GPU_DESCRIPTOR_HANDLE gpu = srvUavHeap_->GetGPUDescriptorHandleForHeapStart();
+	gpu.ptr += static_cast<SIZE_T>(block) * kDescriptorsPerBlock * descSize_;
+
+	D3D12_SHADER_RESOURCE_VIEW_DESC mvSrv{};
+	mvSrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+	mvSrv.Format = srcFmt;
+	mvSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+	mvSrv.Texture2D.MipLevels = 1;
+	device_->CreateShaderResourceView(srcMvecsTex, &mvSrv, cpu);
+
+	D3D12_CPU_DESCRIPTOR_HANDLE depthCpu = cpu;
+	depthCpu.ptr += descSize_;
+	D3D12_SHADER_RESOURCE_VIEW_DESC depthSrv{};
+	depthSrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+	depthSrv.Format = depthSrvFmt;
+	depthSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+	depthSrv.Texture2D.MipLevels = 1;
+	device_->CreateShaderResourceView(depthTex, &depthSrv, depthCpu);
+
+	D3D12_CPU_DESCRIPTOR_HANDLE uavCpu = cpu;
+	uavCpu.ptr += static_cast<SIZE_T>(2u) * descSize_;
+	D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
+	uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+	uav.Format = uavFmt;
+	device_->CreateUnorderedAccessView(dstMvecsTex, nullptr, &uav, uavCpu);
+
+	TransitionBarrier(cmdList, srcMvecsTex, srcMvecsState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+	if (depthState != D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
+		TransitionBarrier(cmdList, depthTex, depthState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+	TransitionBarrier(cmdList, dstMvecsTex, dstMvecsState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
+	ID3D12DescriptorHeap* heaps[] = { srvUavHeap_.Get() };
+	cmdList->SetDescriptorHeaps(1, heaps);
+	cmdList->SetComputeRootSignature(mvEdgeFixRootSig_.Get());
+	cmdList->SetPipelineState(pso);
+
+	struct MvEdgeFixConstants
+	{
+		uint32_t baseX, baseY, depthBaseX, depthBaseY;
+		uint32_t sizeX, sizeY;
+		float deltaX, deltaY;
+		uint32_t flags;
+		float nearPlane, farPlane;
+		uint32_t mode;
+	} rc{
+		mvBaseX, mvBaseY, depthBaseX, depthBaseY,
+		clampedW, clampedH,
+		deltaRawX, deltaRawY,
+		flags, nearPlane, farPlane, mode
+	};
+	static_assert(sizeof(MvEdgeFixConstants) == 12u * sizeof(uint32_t), "MvEdgeFixConstants must be 12 DWORDs");
+	cmdList->SetComputeRoot32BitConstants(0, 12, &rc, 0);
+	cmdList->SetComputeRootDescriptorTable(1, gpu);
+	cmdList->Dispatch((clampedW + 7u) / 8u, (clampedH + 7u) / 8u, 1u);
+
+	UavBarrier(cmdList, dstMvecsTex);
+	TransitionBarrier(cmdList, srcMvecsTex, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, srcMvecsState);
+	if (depthState != D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
+		TransitionBarrier(cmdList, depthTex, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, depthState);
 	TransitionBarrier(cmdList, dstMvecsTex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, dstMvecsState);
 }

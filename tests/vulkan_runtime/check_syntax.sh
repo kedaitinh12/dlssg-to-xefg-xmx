@@ -53,6 +53,7 @@ sources=(
 	src/Plugin.cpp
 	src/loader/EarlyLoader.cpp
 	src/Log.cpp
+	src/MvEdgeFixPolicy.h
 	src/HudTierPass.cpp
 	src/FrameGenerator.cpp
 	src/RealVendor.cpp

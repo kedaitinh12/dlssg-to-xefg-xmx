@@ -721,6 +721,13 @@ jobs:
             -I stubs -I ../../src policy_test.cpp -o policy_test
           ./policy_test
 
+      - name: MV edge fix test
+        working-directory: tests/vulkan_runtime
+        run: |
+          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
+            -I ../../src mv_edge_fix_test.cpp -o mv_edge_fix_test
+          ./mv_edge_fix_test
+
       - name: AB policy test
         working-directory: tests/vulkan_runtime
         run: |

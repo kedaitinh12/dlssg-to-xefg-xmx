@@ -1000,6 +1000,71 @@ int main()
 		CHECK(OverlayExitReasonField(OverlayExitReason::Confirmed) == nullptr);
 	}
 
+	// Tier 2 unsafe-diff / overlay suppression (WWM menu bleed during grace & healthy overlay exit).
+	{
+		StateMachine sm;
+		Inputs in{};
+		in.mode = Mode::Tier2DiffComposite;
+		in.hudlessUiEnabled = true;
+		in.hasGameHudless = true;
+		in.hudlessStructurallyValid = true;
+		in.gpuComputeAvailable = true;
+
+		// 1) Immediate diff=0.80 inside the 2 s transition grace window suppresses HUDLess scene & composite.
+		sm.NotifyTransition(1000ull);
+		sm.FeedHudDiffFraction(0.80f, false, false, 1100ull);
+		CHECK(!sm.IsGpuMarkedBroken());
+		CHECK(!sm.IsInOverlay());
+		Decision dGrace = sm.Evaluate(in);
+		CHECK(dGrace.activeTier == ActiveTier::Tier2DiffComposite);
+		CHECK(!dGrace.useHudlessAsSceneSource);
+		CHECK(dGrace.substituteBackbufferForHudless);
+		CHECK(!dGrace.runHudDiffComposite);
+		CHECK(dGrace.runHudDiffGuard);
+
+		// 2) Before everHealthy_ latches, returning to diff=0.05 restores HUDLess scene & composite immediately.
+		sm.FeedHudDiffFraction(0.05f, false, false, 1200ull);
+		Decision dBack = sm.Evaluate(in);
+		CHECK(dBack.activeTier == ActiveTier::Tier2DiffComposite);
+		CHECK(dBack.useHudlessAsSceneSource);
+		CHECK(!dBack.substituteBackbufferForHudless);
+		CHECK(dBack.runHudDiffComposite);
+		CHECK(dBack.runHudDiffGuard);
+
+		// 3) After everHealthy_ latches, entering overlay suppresses HUDLess and exits only after 3 healthy samples.
+		for (uint32_t i = 0; i < StateMachine::kEverHealthyConfirmFrames; ++i)
+			sm.FeedHudDiffFraction(0.05f, false, false, 4000ull + i * 100ull);
+		CHECK(sm.EverHealthy());
+
+		sm.FeedHudDiffFraction(0.80f, false, false, 5000ull);
+		CHECK(sm.IsInOverlay());
+		Decision dOverlay = sm.Evaluate(in);
+		CHECK(dOverlay.activeTier == ActiveTier::Tier2DiffComposite);
+		CHECK(!dOverlay.useHudlessAsSceneSource);
+		CHECK(dOverlay.substituteBackbufferForHudless);
+		CHECK(!dOverlay.runHudDiffComposite);
+		CHECK(dOverlay.runHudDiffGuard);
+
+		// Two healthy samples keep overlay active (hysteresis requires kOverlayExitConfirmFrames = 3).
+		sm.FeedHudDiffFraction(0.05f, false, false, 5100ull);
+		sm.FeedHudDiffFraction(0.05f, false, false, 5200ull);
+		CHECK(sm.IsInOverlay());
+		Decision dStillOverlay = sm.Evaluate(in);
+		CHECK(!dStillOverlay.useHudlessAsSceneSource);
+		CHECK(dStillOverlay.substituteBackbufferForHudless);
+		CHECK(!dStillOverlay.runHudDiffComposite);
+
+		// Third healthy sample exits overlay and restores HUDLess scene & composite.
+		sm.FeedHudDiffFraction(0.05f, false, false, 5300ull);
+		CHECK(!sm.IsInOverlay());
+		Decision dExited = sm.Evaluate(in);
+		CHECK(dExited.activeTier == ActiveTier::Tier2DiffComposite);
+		CHECK(dExited.useHudlessAsSceneSource);
+		CHECK(!dExited.substituteBackbufferForHudless);
+		CHECK(dExited.runHudDiffComposite);
+		CHECK(dExited.runHudDiffGuard);
+	}
+
 	std::printf("hud_tier_test: %d checks, %d failed\n", gChecks, gFailures);
 	return gFailures == 0 ? 0 : 1;
 }

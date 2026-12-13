@@ -620,10 +620,16 @@ namespace HudTier
 				{
 					if (in.gpuComputeAvailable)
 					{
+						// Suppress raw HUDLess on unsafe diff (>50%, including during the 2 s transition grace
+						// window) or active overlay so XeFG interpolates backbuffer instead of bleeding a stale
+						// 3D HUDLess scene through opaque menus. Note: diffs in 0.38..0.50 during the 2 s grace
+						// window remain unsuppressed (overlay cannot latch yet and rawDiffUnsafe requires >0.50).
+						const bool suppressHudless = rawDiffUnsafe || inOverlay_;
 						d.activeTier = ActiveTier::Tier2DiffComposite;
-						d.useHudlessAsSceneSource = true;
+						d.substituteBackbufferForHudless = suppressHudless;
+						d.useHudlessAsSceneSource = !suppressHudless;
 						d.runHudDiffGuard = true;
-						d.runHudDiffComposite = !rawDiffUnsafe;
+						d.runHudDiffComposite = !suppressHudless;
 						d.reason = (in.mode == Mode::Tier2DiffComposite)
 							? "tier2-diff-composite"
 							: "tier1-issue -> tier2-diff-composite";

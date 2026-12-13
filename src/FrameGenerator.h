@@ -53,6 +53,7 @@ private:
 		uint32_t uiMode = XEFGD_UI_MODE_AUTO;
 		int32_t model = 0;
 		bool softwareUnjitterMvecs = false;
+		bool mvEdgeFixActive = false;
 		bool useWmmaBridge = false;
 
 		bool operator==(const Settings&) const = default;
@@ -145,6 +146,8 @@ private:
 		// Set once per context after logging input dimensions + padSplat/smallInputs diagnostics (v17r74)
 		bool loggedSplatInputs = false;
 		bool loggedSplatInputsReady = false;
+		// Set once per context after logging mv_edge_fix active/skipped diagnostics (v17r77)
+		bool loggedMvEdgeFix = false;
 		// Set when retired via DeferredDestroy upon context replacement so ~Context() does not reset the new live bridge
 		bool retiredForReplacement = false;
 		// Assigned ONLY after XeFG::CreateContext() and XeFG::Init() succeed; 0 means unowned/failed init.
