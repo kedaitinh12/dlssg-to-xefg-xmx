@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
-title XeMFG XMX - RDNA 2 Fallback vs DP4A Performance A/B (v17r66+)
+title XeMFG XMX - RDNA 2 Fallback vs DP4A Performance A/B (build 461+)
 
 rem Put this file next to dlssg_to_xefg_intel_is_better.dll
 set "HERE=%~dp0"
@@ -17,7 +17,7 @@ echo  AMD RX 6000, DX12 game, same scene and settings for every run, FG 3x.
 echo  You switch the Network path in the OptiScaler menu between runs.
 echo.
 echo  Current test variables:
-reg query HKCU\Environment 2>nul | findstr /i "XEFG_GPU_PROFILER XEFG_SHARE_FLOWS XEFG_SPLAT_PAD"
+reg query HKCU\Environment 2>nul | findstr /i "XEFG_GPU_PROFILER XEFG_SHARE_FLOWS XEFG_SPLAT_PAD XEFG_DP4A_PORT DLSSG_TO_XEFG_PORT XEFG_DP4A_PERFORMANCE_FORCE"
 echo.
 echo   1  Run 1: Network path = Fallback (DP4a)
 echo   2  Run 2: Network path = DP4A Performance
@@ -38,8 +38,8 @@ if /i "%choice%"=="Q" exit /b 0
 goto menu
 
 :set
-rem %1 = run name ("reset" = remove everything). ShareFlows / splat overrides are removed so both paths use their defaults.
-for %%V in (XEFG_GPU_PROFILER XEFG_SHARE_FLOWS XEFG_SPLAT_PAD DLSSG_TO_XEFG_PADDED_SPLAT) do (
+rem %1 = run name ("reset" = remove everything). ShareFlows / splat / port / force overrides are removed so both paths use their defaults.
+for %%V in (XEFG_GPU_PROFILER XEFG_SHARE_FLOWS XEFG_SPLAT_PAD DLSSG_TO_XEFG_PADDED_SPLAT XEFG_DP4A_PORT DLSSG_TO_XEFG_PORT XEFG_DP4A_PERFORMANCE_FORCE) do (
   reg delete HKCU\Environment /v %%V /f >nul 2>&1
 )
 if not "%~1"=="reset" reg add HKCU\Environment /v XEFG_GPU_PROFILER /t REG_SZ /d 1 /f >nul
@@ -101,20 +101,35 @@ findstr /c:"Network path: DP4A Performance, model 18" "%LOG%" >nul && set "NETPA
 set "FLAGS=-"
 for /f "tokens=3*" %%A in ('findstr /c:"dp4a_performance \"matrix\"" "%LOG%"') do set "FLAGS=%%B"
 for /f "tokens=3*" %%A in ('findstr /c:"fallback \"share_flows\"" "%LOG%"') do set "FLAGS=%%B"
+set "PORT=none"
+findstr /c:"\"port\":\"dot\"" "%LOG%" >nul && set "PORT=partial"
+findstr /c:"\"parts\":\"3/3\"" "%LOG%" >nul && set "PORT=3/3"
+set "DP4ASTATE=ok"
+findstr /c:"dp4a_performance \"state\":\"fell_back\"" "%LOG%" >nul && set "DP4ASTATE=FELL_BACK"
+findstr /c:"dp4a_performance \"state\":\"latched_off\"" "%LOG%" >nul && set "DP4ASTATE=LATCHED_OFF"
+set "PAD=-"
+findstr /c:"\"padSplat\":false" "%LOG%" >nul && set "PAD=off"
+findstr /c:"\"padSplat\":true" "%LOG%" >nul && set "PAD=on"
 set "GPUT=0"
 for /f %%C in ('findstr /c:"GPU time (60-frame avg)" "%LOG%" ^| find /c /v ""') do set "GPUT=%%C"
 set "LASTGT=-"
 for /f "tokens=7" %%T in ('findstr /c:"GPU time (60-frame avg)" "%LOG%"') do set "LASTGT=%%T"
 
->> "%OUT%\results.txt" echo %NAME%  build=%BUILD% path=%NETPATH% gpu_time_lines=%GPUT% last_gpu_ms=%LASTGT% flags=%FLAGS%
+>> "%OUT%\results.txt" echo %NAME%  build=%BUILD% path=%NETPATH% port=%PORT% dp4a_state=%DP4ASTATE% pad=%PAD% gpu_time_lines=%GPUT% last_gpu_ms=%LASTGT% flags=%FLAGS%
 echo.
 echo  Saved %NAME%
 echo    build            : %BUILD%
 echo    Network path     : %NETPATH%
 echo    flags            : %FLAGS%
+echo    int8 dot port    : %PORT%  (DP4A Performance only)
+echo    DP4A Perf state  : %DP4ASTATE%
+echo    padded splat     : %PAD%
 echo    GPU time lines   : %GPUT%  (last: %LASTGT% ms per real frame)
 if /i "%RUN%"=="run1_fallback" if not "%NETPATH%"=="fallback" echo  WARNING: Network path was not Fallback (DP4a). Set it in the menu and redo run 1.
 if /i "%RUN%"=="run2_dp4a_performance" if not "%NETPATH%"=="dp4a_performance" echo  WARNING: Network path was not DP4A Performance. Set it in the menu and redo run 2.
+if /i "%RUN%"=="run2_dp4a_performance" if "%NETPATH%"=="dp4a_performance" if not "%PORT%"=="3/3" echo  WARNING: the int8 dot port is not fully active (%PORT%). Use build 461 or newer and send the log anyway.
+if "%DP4ASTATE%"=="FELL_BACK" echo  WARNING: DP4A Performance fell back to Fallback during the run. Send the log.
+if "%DP4ASTATE%"=="LATCHED_OFF" echo  WARNING: DP4A Performance was off because an earlier session crashed. Send the log, then press R.
 if "%GPUT%"=="0" echo  WARNING: no GPU time lines - Steam was probably not restarted. Redo this run.
 echo.
 echo  When both runs are saved, press R, then zip the "rdna2_dp4a_perf_logs" folder and send it.
