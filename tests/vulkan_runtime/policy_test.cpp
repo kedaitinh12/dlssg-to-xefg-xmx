@@ -5125,8 +5125,11 @@ int main()
 				CHECK(!sm.IsGpuMarkedBroken());
 				CHECK(sm.Evaluate(in).activeTier == HudTier::ActiveTier::Tier1Native);
 
-				// Returning to gameplay exits overlay cleanly.
+				// Returning to gameplay exits overlay cleanly after kOverlayExitConfirmFrames healthy samples.
 				sm.FeedHudDiffFraction(0.03f, false, false, 26000ull);
+				sm.FeedHudDiffFraction(0.03f, false, false, 26250ull);
+				CHECK(sm.IsInOverlay());
+				sm.FeedHudDiffFraction(0.03f, false, false, 26500ull);
 				CHECK(!sm.IsInOverlay());
 				CHECK(!sm.IsGpuMarkedBroken());
 				CHECK(sm.Evaluate(in).activeTier == HudTier::ActiveTier::Tier1Native);

@@ -332,8 +332,12 @@ int main()
 		CHECK(sm.IsInOverlay());
 		CHECK(!sm.IsGpuMarkedBroken());
 
-		// Returning to normal gameplay clears overlay state.
+		// Returning to normal gameplay requires kOverlayExitConfirmFrames consecutive healthy samples (hysteresis).
 		sm.FeedHudDiffFraction(0.03f, false, false, 26000ull);
+		CHECK(sm.IsInOverlay());
+		sm.FeedHudDiffFraction(0.03f, false, false, 26250ull);
+		CHECK(sm.IsInOverlay());
+		sm.FeedHudDiffFraction(0.03f, false, false, 26500ull);
 		CHECK(!sm.IsInOverlay());
 		CHECK(!sm.IsGpuMarkedBroken());
 
@@ -835,6 +839,80 @@ int main()
 		CHECK(dBroken.runToneMapMatch);
 		CHECK(dBroken.runRawRecheck);
 		CHECK(std::string_view(dBroken.reason) == "hudless-tonemap-mismatch -> tier3-hybrid");
+	}
+
+	// v17r73: Overlay backbuffer substitution for HUDless, no ping-pong while raw diff stays high,
+	// healthyStreak_ hysteresis on exit, accelerated diff-guard cadence, and format/size/state gate.
+	{
+		Inputs in{};
+		in.mode = Mode::Auto;
+		in.hudlessUiEnabled = true;
+		in.hasGameHudless = true;
+		in.hudlessStructurallyValid = true;
+		in.gpuComputeAvailable = true;
+		in.toneMapMatchAvailable = true;
+
+		StateMachine sm;
+		for (uint64_t i = 0; i < 4; ++i)
+			sm.FeedHudDiffFraction(0.03f, false, false, 1000ull + i * 250ull);
+		CHECK(sm.EverHealthy());
+		auto d0 = sm.Evaluate(in);
+		CHECK(d0.activeTier == ActiveTier::Tier1Native);
+		CHECK(d0.useXeFgNativeUi);
+		CHECK(!d0.substituteBackbufferForHudless);
+
+		// Enter overlay on high raw diff (e.g. RDR2 Dead Eye 99% diff): stays T1 Native and requests backbuffer substitution.
+		sm.FeedHudDiffFraction(0.99f, false, false, 5000ull);
+		CHECK(sm.IsInOverlay());
+		CHECK(sm.ShouldRunDiffGuard(12)); // accelerated to kRecoveryGuardStride (4) during overlay
+		auto dOv = sm.Evaluate(in);
+		CHECK(dOv.activeTier == ActiveTier::Tier1Native);
+		CHECK(dOv.useXeFgNativeUi);
+		CHECK(dOv.substituteBackbufferForHudless);
+
+		// Sustained high raw diff (RecordHudDiffGuard measures raw HUDless, not substituted backbuffer)
+		// must stay continuously in overlay without exiting and re-entering (no ping-pong).
+		for (uint64_t i = 1; i <= 15; ++i)
+		{
+			sm.FeedHudDiffFraction((i % 3 == 0) ? 0.52f : 0.999f, false, false, 5000ull + i * 1000ull);
+			CHECK(sm.IsInOverlay());
+			CHECK(!sm.IsGpuMarkedBroken());
+			auto dLoop = sm.Evaluate(in);
+			CHECK(dLoop.activeTier == ActiveTier::Tier1Native);
+			CHECK(dLoop.substituteBackbufferForHudless);
+		}
+
+		// Hysteresis: 2 healthy samples interrupted by a deadband (0.35) or high-diff (0.60) sample must NOT exit overlay.
+		sm.FeedHudDiffFraction(0.03f, false, false, 21000ull);
+		sm.FeedHudDiffFraction(0.03f, false, false, 21200ull);
+		CHECK(sm.IsInOverlay());
+		sm.FeedHudDiffFraction(0.35f, false, false, 21400ull); // deadband resets healthyStreak_ without exiting
+		CHECK(sm.IsInOverlay());
+		sm.FeedHudDiffFraction(0.03f, false, false, 21600ull);
+		sm.FeedHudDiffFraction(0.03f, false, false, 21800ull);
+		CHECK(sm.IsInOverlay());
+		sm.FeedHudDiffFraction(0.60f, false, false, 22000ull); // high diff resets healthyStreak_
+		CHECK(sm.IsInOverlay());
+
+		// 3 consecutive healthy samples cleanly exit overlay and restore real HUDless.
+		sm.FeedHudDiffFraction(0.03f, false, false, 22200ull);
+		CHECK(sm.IsInOverlay());
+		sm.FeedHudDiffFraction(0.03f, false, false, 22400ull);
+		CHECK(sm.IsInOverlay());
+		sm.FeedHudDiffFraction(0.03f, false, false, 22600ull);
+		CHECK(!sm.IsInOverlay());
+		auto dBack = sm.Evaluate(in);
+		CHECK(dBack.activeTier == ActiveTier::Tier1Native);
+		CHECK(dBack.useXeFgNativeUi);
+		CHECK(!dBack.substituteBackbufferForHudless);
+
+		// Format / size / state compatibility gate for substitution.
+		CHECK(CanSubstituteBackbufferForHudless(true, 1920u, 1080u, 87u, true, 1920u, 1080u, 87u, true));
+		CHECK(!CanSubstituteBackbufferForHudless(true, 1920u, 1080u, 87u, true, 1920u, 1080u, 91u, true));  // format mismatch
+		CHECK(!CanSubstituteBackbufferForHudless(true, 1920u, 1080u, 87u, true, 1280u, 720u, 87u, true));   // size mismatch
+		CHECK(!CanSubstituteBackbufferForHudless(true, 1920u, 1080u, 87u, true, 1920u, 1080u, 87u, false)); // state incompatible
+		CHECK(!CanSubstituteBackbufferForHudless(false, 1920u, 1080u, 87u, true, 1920u, 1080u, 87u, true)); // missing bb
+		CHECK(!CanSubstituteBackbufferForHudless(true, 1920u, 1080u, 87u, false, 1920u, 1080u, 87u, true)); // missing hudless
 	}
 
 	std::printf("hud_tier_test: %d checks, %d failed\n", gChecks, gFailures);

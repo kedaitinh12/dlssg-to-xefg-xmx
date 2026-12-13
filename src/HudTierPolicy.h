@@ -89,8 +89,22 @@ namespace HudTier
 		bool runHudDiffComposite = false;     // Run 3x3 HUD-diff composite onto generated output (Tier 2 or Tier 3 Hybrid)
 		bool runStaticHudUpdate = false;      // Tier 3 static engine: temporal stability map update on real frames
 		bool runStaticHudComposite = false;   // Tier 3 static engine: static HUD composite onto generated output
+		bool substituteBackbufferForHudless = false; // Overlay active on Tier 1 Native: feed backbuffer copy as HUDless
 		const char* reason = "interpolated";
 	};
+
+	// Validates whether the captured Backbuffer copy can safely replace HUDless in XeFG's
+	// native UI slot during an active overlay (exact extent, format, and resource state match).
+	inline bool CanSubstituteBackbufferForHudless(
+		bool backbufferValid, uint32_t bbWidth, uint32_t bbHeight, uint32_t bbFormat,
+		bool hudlessValid, uint32_t hlWidth, uint32_t hlHeight, uint32_t hlFormat,
+		bool stateCompatible = true) noexcept
+	{
+		return backbufferValid && hudlessValid && stateCompatible &&
+			bbWidth > 0u && bbHeight > 0u &&
+			bbWidth == hlWidth && bbHeight == hlHeight &&
+			bbFormat != 0u && bbFormat == hlFormat;
+	}
 
 	class StateMachine
 	{
@@ -108,6 +122,7 @@ namespace HudTier
 		static constexpr uint32_t kBrokenConfirmFrames = 6u;
 		static constexpr uint32_t kHealthyOverlayConfirmFrames = 14u;
 		static constexpr uint64_t kHealthyOverlayTimeoutMs = 30000ull;
+		static constexpr uint32_t kOverlayExitConfirmFrames = 3u;
 		static constexpr uint32_t kEverHealthyConfirmFrames = 4u;
 		static constexpr uint32_t kEmptyConfirmFrames = 30u;
 		static constexpr uint32_t kRecoveryConfirmFrames = 12u;
@@ -267,7 +282,7 @@ namespace HudTier
 		{
 			if (guardFrame <= kWarmupGuardFrames)
 				return true;
-			const uint64_t stride = (gpuMarkedBroken_ || gpuMarkedEmpty_)
+			const uint64_t stride = (gpuMarkedBroken_ || gpuMarkedEmpty_ || inOverlay_)
 				? kRecoveryGuardStride
 				: kSteadyGuardStride;
 			return (guardFrame % stride) == 0u;
@@ -418,9 +433,22 @@ namespace HudTier
 			{
 				brokenStreak_ = 0;
 				emptyStreak_ = 0;
-				inOverlay_ = false;
-				overlayStartValid_ = false;
-				overlayStartMs_ = 0u;
+				if (inOverlay_)
+				{
+					// Hysteresis reuses healthyStreak_: overlay ends only after consecutive healthy diff samples.
+					if (++healthyStreak_ >= kOverlayExitConfirmFrames)
+					{
+						inOverlay_ = false;
+						overlayStartValid_ = false;
+						overlayStartMs_ = 0u;
+						healthyStreak_ = 0;
+					}
+				}
+				else
+				{
+					overlayStartValid_ = false;
+					overlayStartMs_ = 0u;
+				}
 				if (!everHealthy_)
 				{
 					if (fraction >= kEverHealthyMinFraction)
@@ -433,7 +461,7 @@ namespace HudTier
 						healthyConfirmCount_ = 0;
 					}
 				}
-				if (!hudGuardTripped_ && (gpuMarkedBroken_ || gpuMarkedEmpty_) && ++healthyStreak_ >= kRecoveryConfirmFrames)
+				if (!inOverlay_ && !hudGuardTripped_ && (gpuMarkedBroken_ || gpuMarkedEmpty_) && ++healthyStreak_ >= kRecoveryConfirmFrames)
 				{
 					gpuMarkedBroken_ = false;
 					gpuMarkedEmpty_ = false;
@@ -448,10 +476,13 @@ namespace HudTier
 			}
 			else
 			{
+				// Deadband (kHealthyMaxFraction..kBrokenDiffFraction]: reset healthyStreak_ without dropping an active overlay.
 				healthyStreak_ = 0;
-				inOverlay_ = false;
-				overlayStartValid_ = false;
-				overlayStartMs_ = 0u;
+				if (!inOverlay_)
+				{
+					overlayStartValid_ = false;
+					overlayStartMs_ = 0u;
+				}
 			}
 		}
 
@@ -562,6 +593,7 @@ namespace HudTier
 				d.activeTier = ActiveTier::Tier1Native;
 				d.useXeFgNativeUi = true;
 				d.runHudDiffGuard = in.gpuComputeAvailable;
+				d.substituteBackbufferForHudless = inOverlay_;
 				d.reason = "tier1-native-hudless";
 				return d;
 			}

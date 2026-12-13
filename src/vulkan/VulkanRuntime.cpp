@@ -1979,7 +1979,31 @@ namespace
 		frame.motionVectors = Region(slot.motion.Get(), f.depthWidth, f.depthHeight, slot.motionBase, slot.motionSize);
 
 		if (effectiveHudless && f.hudDecision.useXeFgNativeUi)
-			frame.hudlessColor = Region(effectiveHudless, f.width, f.height, slot.hudlessBase, slot.hudlessSize);
+		{
+			// Overlay substitution (v17r73): feed captured backbuffer copy into XeFG's HUDless slot during
+			// Tier 1 Native overlay when extent, format, and resource state match; RecordHudDispatch still
+			// measures raw slot.hudlessView so overlay exit cannot ping-pong.
+			bool substituted = false;
+			if (f.hudDecision.substituteBackbufferForHudless && slot.backbuffer)
+			{
+				const auto bbDesc = slot.backbuffer->GetDesc();
+				const auto hlDesc = effectiveHudless->GetDesc();
+				const bool stateCompat =
+					bbDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
+					hlDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
+					bbDesc.SampleDesc.Count == hlDesc.SampleDesc.Count;
+				if (HudTier::CanSubstituteBackbufferForHudless(
+					true, static_cast<uint32_t>(bbDesc.Width), bbDesc.Height, static_cast<uint32_t>(bbDesc.Format),
+					true, static_cast<uint32_t>(hlDesc.Width), hlDesc.Height, static_cast<uint32_t>(hlDesc.Format),
+					stateCompat))
+				{
+					frame.hudlessColor = Region(slot.backbuffer.Get(), f.width, f.height, slot.bbBase, slot.bbSize);
+					substituted = true;
+				}
+			}
+			if (!substituted)
+				frame.hudlessColor = Region(effectiveHudless, f.width, f.height, slot.hudlessBase, slot.hudlessSize);
+		}
 
 		if (slot.hasUi)
 			frame.uiTexture = Region(slot.ui.Get(), f.width, f.height);
@@ -2614,7 +2638,18 @@ namespace
 				Log::Info("hud_tier \"state\":\"recovered\",\"diff\":{:.4f}", f.hudTierState.LastDiffFraction());
 			const bool nowOverlay = f.hudTierState.IsInOverlay();
 			if (nowOverlay && !f.loggedHudOverlay)
-				Log::Info("hud_tier \"state\":\"overlay\",\"diff\":{:.4f}", f.hudTierState.LastDiffFraction());
+			{
+				const bool canSub = f.hudDecision.substituteBackbufferForHudless &&
+					in.backbuffer && in.hudless &&
+					HudTier::CanSubstituteBackbufferForHudless(
+						true, in.backbuffer->width, in.backbuffer->height, static_cast<uint32_t>(ColorFormat(in.backbuffer)),
+						true, in.hudless->width, in.hudless->height, static_cast<uint32_t>(ColorFormat(in.hudless)),
+						in.backbuffer->image != VK_NULL_HANDLE && in.hudless->image != VK_NULL_HANDLE);
+				if (canSub)
+					Log::Info("hud_tier \"state\":\"overlay\",\"diff\":{:.4f},\"hudless\":\"backbuffer\"", f.hudTierState.LastDiffFraction());
+				else
+					Log::Info("hud_tier \"state\":\"overlay\",\"diff\":{:.4f},\"hudless\":\"kept\",\"reason\":\"format_mismatch\"", f.hudTierState.LastDiffFraction());
+			}
 			f.loggedHudOverlay = nowOverlay;
 		}
 
@@ -2899,6 +2934,8 @@ namespace
 
 				if (doDiffGuard)
 				{
+					// Diff guard always measures the raw game/HUDFix HUDless resource (slot.hudlessView),
+					// never the backbuffer-substituted input handed to XeFG during an overlay.
 					RecordHudDispatch(d, command, d.hudPipelines[0][fmtIdx],
 						slot.bbView, slot.hudlessView, slot.bbView, f.hudCounterGpuBuf,
 						f.width, f.height, 0.02f, 1u, 4u);

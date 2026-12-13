@@ -2543,7 +2543,26 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			Log::Info("hud_tier \"state\":\"recovered\",\"diff\":{:.4f}", hudTierState.LastDiffFraction());
 		const bool nowOverlay = hudTierState.IsInOverlay();
 		if (nowOverlay && !loggedHudOverlay)
-			Log::Info("hud_tier \"state\":\"overlay\",\"diff\":{:.4f}", hudTierState.LastDiffFraction());
+		{
+			bool canSub = false;
+			if (hudDecision.substituteBackbufferForHudless && backbuffer && hudless)
+			{
+				const auto bbDesc = backbuffer->GetDesc();
+				const auto hlDesc = hudless->GetDesc();
+				const bool stateCompat =
+					bbDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
+					hlDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
+					bbDesc.SampleDesc.Count == hlDesc.SampleDesc.Count;
+				canSub = HudTier::CanSubstituteBackbufferForHudless(
+					true, static_cast<uint32_t>(bbDesc.Width), bbDesc.Height, static_cast<uint32_t>(bbDesc.Format),
+					true, static_cast<uint32_t>(hlDesc.Width), hlDesc.Height, static_cast<uint32_t>(hlDesc.Format),
+					stateCompat);
+			}
+			if (canSub)
+				Log::Info("hud_tier \"state\":\"overlay\",\"diff\":{:.4f},\"hudless\":\"backbuffer\"", hudTierState.LastDiffFraction());
+			else
+				Log::Info("hud_tier \"state\":\"overlay\",\"diff\":{:.4f},\"hudless\":\"kept\",\"reason\":\"format_mismatch\"", hudTierState.LastDiffFraction());
+		}
 		loggedHudOverlay = nowOverlay;
 	}
 
@@ -3027,6 +3046,8 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			hudTierState.ShouldRunDiffGuard(++context->hudDiffGuardFrameCounter);
 		if (runRawRecheck || runDiffGuard)
 		{
+			// RecordHudDiffGuard always measures the raw game/HUDFix HUDless resource (frame.hudless),
+			// never the backbuffer-substituted input handed to XeFG during an overlay, so overlay exit cannot ping-pong.
 			hudTierPass.RecordHudDiffGuard(cmdList, frame.backbuffer.Get(), XeFGInputState,
 				frame.hudless.Get(), XeFGInputState);
 			frame.rawHudRecheckRecorded = runRawRecheck;
@@ -3451,13 +3472,41 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		}
 	}
 
-	auto fill = [this](const Frame& frame, xefgd_frame_t& out)
+	// Overlay substitution (v17r73): while in Tier 1 Native overlay, feed the captured backbuffer copy into XeFG's
+	// HUDless slot (when extent, format, and resource state match) so XeFG interpolates moving full-screen effects
+	// without flashing. RecordHudDiffGuard still measures raw frame.hudless.
+	auto resolveHudless = [this](const Frame& frame, xefgd_resource_t& outHudlessSubrect) -> ID3D12Resource*
+		{
+			ID3D12Resource* effective = (hudDecision.runToneMapMatch && frame.matchedHudless)
+				? frame.matchedHudless
+				: frame.hudless.Get();
+			if (hudDecision.useXeFgNativeUi && hudDecision.substituteBackbufferForHudless &&
+				frame.backbuffer && effective)
+			{
+				const auto bbDesc = frame.backbuffer->GetDesc();
+				const auto hlDesc = effective->GetDesc();
+				const bool stateCompat =
+					bbDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
+					hlDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
+					bbDesc.SampleDesc.Count == hlDesc.SampleDesc.Count &&
+					bbDesc.MipLevels == hlDesc.MipLevels;
+				if (HudTier::CanSubstituteBackbufferForHudless(
+					true, static_cast<uint32_t>(bbDesc.Width), bbDesc.Height, static_cast<uint32_t>(bbDesc.Format),
+					true, static_cast<uint32_t>(hlDesc.Width), hlDesc.Height, static_cast<uint32_t>(hlDesc.Format),
+					stateCompat))
+				{
+					outHudlessSubrect = frame.data.backBuffer;
+					return frame.backbuffer.Get();
+				}
+			}
+			return effective;
+		};
+
+	auto fill = [&resolveHudless, this](const Frame& frame, xefgd_frame_t& out)
 		{
 			out = frame.data;
 			// Tier 2 / Tier 4: interpolate the clean (or tone-matched) HUD-less scene in UI_MODE_AUTO, then composite HUD on top.
-			ID3D12Resource* effectiveHudless = (hudDecision.runToneMapMatch && frame.matchedHudless)
-				? frame.matchedHudless
-				: frame.hudless.Get();
+			ID3D12Resource* effectiveHudless = resolveHudless(frame, out.hudlessColor);
 			const bool useHudlessScene = hudDecision.useHudlessAsSceneSource && effectiveHudless != nullptr;
 			out.backBuffer.pResource = useHudlessScene ? effectiveHudless : frame.backbuffer.Get();
 			out.depth.pResource = frame.depth.Get();
@@ -3491,20 +3540,20 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		D3D12VulkanWmma::ContextSettings vkSettings{
 			settings.width, settings.height, settings.format, settings.initFlags, settings.uiMode, settings.model
 		};
-		ID3D12Resource* prevEffectiveHudless = (hudDecision.runToneMapMatch && prevFrame.matchedHudless)
-			? prevFrame.matchedHudless : prevFrame.hudless.Get();
-		ID3D12Resource* nextEffectiveHudless = (hudDecision.runToneMapMatch && nextFrame.matchedHudless)
-			? nextFrame.matchedHudless : nextFrame.hudless.Get();
+		xefgd_frame_t vkPrevData = prevFrame.data;
+		xefgd_frame_t vkNextData = nextFrame.data;
+		ID3D12Resource* prevEffectiveHudless = resolveHudless(prevFrame, vkPrevData.hudlessColor);
+		ID3D12Resource* nextEffectiveHudless = resolveHudless(nextFrame, vkNextData.hudlessColor);
 		const bool useHudlessScene = hudDecision.useHudlessAsSceneSource && prevEffectiveHudless != nullptr && nextEffectiveHudless != nullptr;
 		D3D12VulkanWmma::FrameInputs vkPrev{
 			useHudlessScene ? prevEffectiveHudless : prevFrame.backbuffer.Get(),
 			hudDecision.useXeFgNativeUi ? prevEffectiveHudless : nullptr,
-			prevFrame.depth.Get(), prevFrame.mvecs.Get(), prevFrame.data
+			prevFrame.depth.Get(), prevFrame.mvecs.Get(), vkPrevData
 		};
 		D3D12VulkanWmma::FrameInputs vkNext{
 			useHudlessScene ? nextEffectiveHudless : nextFrame.backbuffer.Get(),
 			hudDecision.useXeFgNativeUi ? nextEffectiveHudless : nullptr,
-			nextFrame.depth.Get(), nextFrame.mvecs.Get(), nextFrame.data,
+			nextFrame.depth.Get(), nextFrame.mvecs.Get(), vkNextData,
 			nextFrame.backbuffer.Get(), XeFGInputState
 		};
 		Log::ScopedDredEvent dredBatchEvent(cmdList, L"dlssg-to-xefg: wmma-batch");
