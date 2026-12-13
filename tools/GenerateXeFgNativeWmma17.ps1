@@ -41,6 +41,7 @@ $ErrorActionPreference = "Stop"
 $amdExtSource   = Join-Path $PSScriptRoot "..\src\MfgPort\Wmma\xefg_amd_ext_layers.hlsl"
 $selfTestSource = Join-Path $PSScriptRoot "..\src\MfgPort\Wmma\xefg_amd_ext_selftest.hlsl"
 $linAlgSource   = Join-Path $PSScriptRoot "..\src\MfgPort\Wmma\xefg_linalg_layers.hlsl"
+$linAlgSelfTest = Join-Path $PSScriptRoot "..\src\MfgPort\Wmma\xefg_linalg_selftest.hlsl"
 
 $kernels = @(
     @{ Name="L_aa016078";     Family=0; In=1;  Out=1;  Bias=1; Pool=1; Relu=1; TileH=16; ZSplit=1; AccBits=16; Nt=4; Programs=@("aa016078") },
@@ -147,4 +148,11 @@ if ($Backend -eq "linalg" -or $Backend -eq "both") {
     }
     $linDir = Join-Path $Output "linalg"
     Build-NativeSet -OutDir $linDir -Label "linalg-w$LinAlgWaveSize" -SourcePath $linAlgSource -Profile "cs_6_10" -ExtraArgs @("-I", $HlslIncludeDir, "-DWAVE_SIZE=$LinAlgWaveSize")
+
+    $linSelfTestOut = Join-Path $linDir "xefg_linalg_selftest.dxil"
+    & $DxcPath "-T" "cs_6_10" "-E" "main" "-O3" "-I" $HlslIncludeDir "-DWAVE_SIZE=$LinAlgWaveSize" "-Fo" $linSelfTestOut $linAlgSelfTest
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $linSelfTestOut)) {
+        throw "dxc.exe failed compiling xefg_linalg_selftest.dxil (exit code $LASTEXITCODE)"
+    }
+    Write-Host "ok   [linalg-w$LinAlgWaveSize] xefg_linalg_selftest.dxil ($((Get-Item $linSelfTestOut).Length) bytes)"
 }

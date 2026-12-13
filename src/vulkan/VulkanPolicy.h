@@ -3280,11 +3280,123 @@ namespace VulkanPolicy
 	constexpr uint32_t kLinearAlgebraOpEmulatedInputs = 0x2u;
 	constexpr uint32_t kLinearAlgebraOpEmulatedOutputs = 0x4u;
 
+	constexpr bool IsLinAlgOpEmulatedFlags(uint32_t supportFlags) noexcept
+	{
+		return (supportFlags & (kLinearAlgebraOpEmulatedInputs | kLinearAlgebraOpEmulatedOutputs)) != 0u;
+	}
+
 	constexpr bool IsNativeLinAlgWaveMmaFlags(uint32_t supportFlags) noexcept
 	{
 		return (supportFlags & kLinearAlgebraOpSupported) != 0u &&
-		       (supportFlags & (kLinearAlgebraOpEmulatedInputs | kLinearAlgebraOpEmulatedOutputs)) == 0u;
+		       !IsLinAlgOpEmulatedFlags(supportFlags);
 	}
+
+	enum class LinAlgSupportState : uint8_t
+	{
+		No = 0,
+		Yes = 1,
+		Unknown = 2,
+	};
+
+	constexpr const char* LinAlgSupportStateName(LinAlgSupportState state) noexcept
+	{
+		switch (state)
+		{
+		case LinAlgSupportState::Yes:     return "yes";
+		case LinAlgSupportState::Unknown: return "unknown";
+		case LinAlgSupportState::No:
+		default:                          return "no";
+		}
+	}
+
+	constexpr LinAlgSupportState ResolveLinAlgQueryState(bool supported, bool unlockMode) noexcept
+	{
+		if (supported)
+			return LinAlgSupportState::Yes;
+		return unlockMode ? LinAlgSupportState::Unknown : LinAlgSupportState::No;
+	}
+
+	struct LinAlgShapeCaps
+	{
+		uint32_t m = 0u;
+		uint32_t k = 0u;
+		uint32_t n = 0u;
+		uint32_t waveSize = 32u;
+		LinAlgSupportState multiply = LinAlgSupportState::No;
+		LinAlgSupportState constructA = LinAlgSupportState::No;
+		LinAlgSupportState constructB = LinAlgSupportState::No;
+		LinAlgSupportState constructAcc = LinAlgSupportState::No;
+		bool emulated = false;
+		uint32_t multiplyFlags = 0u;
+		int32_t multiplyHr = 0;
+		int32_t constructAHr = 0;
+		int32_t constructBHr = 0;
+		int32_t constructAccHr = 0;
+
+		constexpr bool AllConfirmed() const noexcept
+		{
+			return multiply == LinAlgSupportState::Yes &&
+			       constructA == LinAlgSupportState::Yes &&
+			       constructB == LinAlgSupportState::Yes &&
+			       constructAcc == LinAlgSupportState::Yes;
+		}
+
+		constexpr bool AnyNo() const noexcept
+		{
+			return multiply == LinAlgSupportState::No ||
+			       constructA == LinAlgSupportState::No ||
+			       constructB == LinAlgSupportState::No ||
+			       constructAcc == LinAlgSupportState::No;
+		}
+
+		constexpr bool Usable() const noexcept
+		{
+			return !AnyNo();
+		}
+
+		constexpr bool NativeConfirmed() const noexcept
+		{
+			return AllConfirmed() && !emulated;
+		}
+	};
+
+	struct LinAlgCaps
+	{
+		uint32_t vendorId = 0u;
+		uint32_t highestShaderModel = 0u;
+		bool sm610 = false;
+		uint32_t linalgTier = 0u;
+		int32_t linalgTierHr = 0;
+		bool wave32 = false;
+		bool wave64 = false;
+		bool amdUnlockEnv = false; // AMD_LINALG_UNLOCK=1
+		bool unlockMode = false;   // vendorId == 0x1002u && amdUnlockEnv
+		LinAlgShapeCaps shape16x16x16{};    // Wave32 16x16x16 (A:16x16, B:16x16, C:16x16)
+		LinAlgShapeCaps shape16x32x8{};     // Wave32 16x32x8  (A:16x32, B:32x8,  C:16x8)
+		LinAlgShapeCaps shape16x16x16W64{}; // Wave64 16x16x16 (A:16x16, B:16x16, C:16x16)
+
+		constexpr bool IsUnlockMode() const noexcept
+		{
+			return vendorId == 0x1002u && amdUnlockEnv;
+		}
+
+		constexpr bool HasBasePrerequisites() const noexcept
+		{
+			return sm610 && (linalgTier >= kLinearAlgebraTier10) && wave32;
+		}
+
+		constexpr bool AnyWave32ShapeUsable() const noexcept
+		{
+			return HasBasePrerequisites() && (shape16x16x16.Usable() || shape16x32x8.Usable());
+		}
+
+		constexpr bool RequiresMandatorySelfTest() const noexcept
+		{
+			return IsUnlockMode() ||
+			       (shape16x16x16.Usable() && !shape16x16x16.AllConfirmed()) ||
+			       (shape16x16x16W64.Usable() && !shape16x16x16W64.AllConfirmed());
+		}
+	};
 
 	// v17r52: resolves whether native D3D12 WMMA is enabled for an AMD architecture and the UI tri-state:
 	//   uiMode < 0 : Auto (INI key absent) -> RDNA 3 & RDNA 4 ON (primary under WMMA), Vulkan bridge fallback if unavailable
@@ -3322,7 +3434,8 @@ namespace VulkanPolicy
 		bool forceLinAlg,
 		bool waveMmaS8Native = true,
 		bool preferAmdExt = false,
-		bool nativeOptIn = false) noexcept
+		bool nativeOptIn = false,
+		bool amdLinAlgUnlock = false) noexcept
 	{
 		D3D12NativeWmmaCandidates out{};
 		if (envOff)
@@ -3336,10 +3449,10 @@ namespace VulkanPolicy
 		(void)preferAmdExt;
 		(void)nativeOptIn;
 
-		// AMD Adrenalin 26.20.12.04 exposes SM 6.10 (GroupWaveIndex / VariableGroupShared) on RX 7000 (RDNA 3)
-		// WITHOUT LinAlg Matrix; require RDNA 4 (unless forceLinAlg) AND verified native non-emulated SINT8 MMA.
+		// AMD Adrenalin 26.20.12.04 exposes SM 6.10 on RX 7000 (RDNA 3) with tier 0 unless unlocked
+		// by AmdLinAlgUnlock.asi (AMD_LINALG_UNLOCK=1); require RDNA 4, forceLinAlg, or RDNA 3 unlock mode.
 		const bool canLinAlg =
-			(arch == AmdArch::Rdna4 || forceLinAlg) &&
+			(arch == AmdArch::Rdna4 || forceLinAlg || (arch == AmdArch::Rdna3 && amdLinAlgUnlock)) &&
 			SupportsD3D12LinAlgShaderModel(highestShaderModel) &&
 			waveSupported && waveMmaS8Native && hasLinAlgShaders;
 		const bool canAmdExt =
@@ -3362,7 +3475,8 @@ namespace VulkanPolicy
 			return out;
 		}
 
-		// RDNA 3: keep AmdDriverExt priority (pending RX 7000 bridge comparison) unless forceLinAlg requested.
+		// RDNA 3: keep AmdDriverExt priority unless forceLinAlg requested; in AMD_LINALG_UNLOCK mode,
+		// allow Sm610LinAlg as fallback (mandatory GPU self-test required).
 		if (forceLinAlg)
 		{
 			if (canLinAlg) out.order[out.count++] = D3D12NativeWmmaBackend::Sm610LinAlg;
@@ -3370,6 +3484,7 @@ namespace VulkanPolicy
 		else
 		{
 			if (canAmdExt) out.order[out.count++] = D3D12NativeWmmaBackend::AmdDriverExt;
+			if (amdLinAlgUnlock && canLinAlg) out.order[out.count++] = D3D12NativeWmmaBackend::Sm610LinAlg;
 		}
 		return out;
 	}
@@ -3385,11 +3500,12 @@ namespace VulkanPolicy
 		bool forceLinAlg,
 		bool waveMmaS8Native = true,
 		bool preferAmdExt = false,
-		bool nativeOptIn = false) noexcept
+		bool nativeOptIn = false,
+		bool amdLinAlgUnlock = false) noexcept
 	{
 		const auto candidates = OrderD3D12NativeWmmaBackends(
 			arch, amdExtEntryFound, hasAmdExtShaders, highestShaderModel,
-			waveSupported, hasLinAlgShaders, envOff, forceLinAlg, waveMmaS8Native, preferAmdExt, nativeOptIn);
+			waveSupported, hasLinAlgShaders, envOff, forceLinAlg, waveMmaS8Native, preferAmdExt, nativeOptIn, amdLinAlgUnlock);
 		return candidates.count > 0 ? candidates.order[0] : D3D12NativeWmmaBackend::None;
 	}
 

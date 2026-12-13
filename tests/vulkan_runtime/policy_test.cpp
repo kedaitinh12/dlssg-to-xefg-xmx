@@ -2390,6 +2390,65 @@ int main()
 		CHECK(VulkanPolicy::ShouldActivateVulkanBridgeOnNativeDegraded(A::Rdna3, true, true));
 		CHECK(!VulkanPolicy::ShouldActivateVulkanBridgeOnNativeDegraded(A::Rdna2, false, false));
 
+		// v17r79: Vendor-agnostic LinAlgCaps, emulated flag preservation, and AMD_LINALG_UNLOCK=1
+		{
+			using LS = VulkanPolicy::LinAlgSupportState;
+			CHECK(VulkanPolicy::ResolveLinAlgQueryState(true, false) == LS::Yes);
+			CHECK(VulkanPolicy::ResolveLinAlgQueryState(true, true) == LS::Yes);
+			CHECK(VulkanPolicy::ResolveLinAlgQueryState(false, false) == LS::No);
+			CHECK(VulkanPolicy::ResolveLinAlgQueryState(false, true) == LS::Unknown);
+			CHECK(!VulkanPolicy::IsLinAlgOpEmulatedFlags(0x1u));
+			CHECK(VulkanPolicy::IsLinAlgOpEmulatedFlags(0x3u));
+			CHECK(VulkanPolicy::IsLinAlgOpEmulatedFlags(0x5u));
+
+			// Non-AMD vendor (NVIDIA 0x10DE) never enters AMD unlock mode even if env is set;
+			// 16x32x8 can be probed independently of 16x16x16 with emulated flag preserved.
+			VulkanPolicy::LinAlgCaps nv{};
+			nv.vendorId = 0x10DEu;
+			nv.amdUnlockEnv = true;
+			nv.sm610 = true;
+			nv.linalgTier = VulkanPolicy::kLinearAlgebraTier10;
+			nv.wave32 = true;
+			nv.shape16x16x16.multiply = LS::No;
+			nv.shape16x32x8.multiply = LS::Yes;
+			nv.shape16x32x8.constructA = LS::Yes;
+			nv.shape16x32x8.constructB = LS::Yes;
+			nv.shape16x32x8.constructAcc = LS::Yes;
+			nv.shape16x32x8.emulated = true;
+			CHECK(!nv.IsUnlockMode());
+			CHECK(nv.HasBasePrerequisites());
+			CHECK(!nv.shape16x16x16.Usable());
+			CHECK(nv.shape16x32x8.Usable());
+			CHECK(nv.shape16x32x8.AllConfirmed());
+			CHECK(!nv.shape16x32x8.NativeConfirmed());
+			CHECK(nv.AnyWave32ShapeUsable());
+
+			// AMD (0x1002) with AMD_LINALG_UNLOCK=1 converts "no" -> Unknown and forces mandatory self-test.
+			VulkanPolicy::LinAlgCaps amdUnlock{};
+			amdUnlock.vendorId = 0x1002u;
+			amdUnlock.amdUnlockEnv = true;
+			amdUnlock.unlockMode = true;
+			amdUnlock.sm610 = true;
+			amdUnlock.linalgTier = VulkanPolicy::kLinearAlgebraTier10;
+			amdUnlock.wave32 = true;
+			amdUnlock.shape16x16x16.multiply = LS::Unknown;
+			amdUnlock.shape16x16x16.constructA = LS::Unknown;
+			amdUnlock.shape16x16x16.constructB = LS::Unknown;
+			amdUnlock.shape16x16x16.constructAcc = LS::Unknown;
+			CHECK(amdUnlock.IsUnlockMode());
+			CHECK(amdUnlock.shape16x16x16.Usable());
+			CHECK(!amdUnlock.shape16x16x16.AllConfirmed());
+			CHECK(amdUnlock.RequiresMandatorySelfTest());
+
+			const auto cRdna3Unlock = VulkanPolicy::OrderD3D12NativeWmmaBackends(
+				A::Rdna3, true, true, 0x6Au, true, true, false, false, true, false, false, true);
+			CHECK(cRdna3Unlock.count == 2u);
+			CHECK(cRdna3Unlock.order[0] == NB::AmdDriverExt);
+			CHECK(cRdna3Unlock.order[1] == NB::Sm610LinAlg);
+			CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(
+				A::Rdna3, true, true, 0x6Au, true, true, false, true, true, false, false, true) == NB::Sm610LinAlg);
+		}
+
 		// v17r21: HwSpin geometric nap + ShutdownAdmission lock-free close/drain
 		CHECK(HwSpin::CalcGeometricNapNs(0ull, HwSpin::kMaxMwaitxNapNs) == 0ull);
 		CHECK(HwSpin::CalcGeometricNapNs(20'000ull, HwSpin::kMaxMwaitxNapNs) == 0ull);

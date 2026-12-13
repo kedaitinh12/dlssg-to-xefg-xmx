@@ -1332,6 +1332,38 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         const bool isUma = SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE, &archData, sizeof(archData))) &&
                            (archData.UMA != FALSE);
 
+        const bool amdLinAlgUnlock = IsEnvOn(L"AMD_LINALG_UNLOCK");
+        {
+            HRESULT linAlgSm610Hr = E_FAIL;
+            const auto linAlgCaps = ProbeLinAlgCaps(device, probe.vendorId, amdLinAlgUnlock, &linAlgSm610Hr);
+            Log("d3d12_linalg_caps",
+                "\"vendor_hex\":\"" + adapter_identity::Hex16(probe.vendorId) +
+                "\",\"highest_sm\":\"" + adapter_identity::Hex16(linAlgCaps.highestShaderModel) +
+                "\",\"sm610_probe_hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(linAlgSm610Hr)) +
+                "\",\"sm610\":" + (linAlgCaps.sm610 ? "true" : "false") +
+                ",\"tier\":\"" + adapter_identity::Hex16(linAlgCaps.linalgTier) +
+                "\",\"tier_hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(linAlgCaps.linalgTierHr)) +
+                "\",\"wave32\":" + (linAlgCaps.wave32 ? "true" : "false") +
+                ",\"wave64\":" + (linAlgCaps.wave64 ? "true" : "false") +
+                ",\"unlock_env\":" + (linAlgCaps.amdUnlockEnv ? "true" : "false") +
+                ",\"unlock_mode\":" + (linAlgCaps.unlockMode ? "true" : "false") +
+                ",\"s16_mul\":\"" + VulkanPolicy::LinAlgSupportStateName(linAlgCaps.shape16x16x16.multiply) +
+                "\",\"s16_a\":\"" + VulkanPolicy::LinAlgSupportStateName(linAlgCaps.shape16x16x16.constructA) +
+                "\",\"s16_b\":\"" + VulkanPolicy::LinAlgSupportStateName(linAlgCaps.shape16x16x16.constructB) +
+                "\",\"s16_c\":\"" + VulkanPolicy::LinAlgSupportStateName(linAlgCaps.shape16x16x16.constructAcc) +
+                "\",\"s16_emulated\":" + (linAlgCaps.shape16x16x16.emulated ? "true" : "false") +
+                ",\"s16_flags\":\"" + adapter_identity::Hex32(linAlgCaps.shape16x16x16.multiplyFlags) +
+                "\",\"s32_mul\":\"" + VulkanPolicy::LinAlgSupportStateName(linAlgCaps.shape16x32x8.multiply) +
+                "\",\"s32_a\":\"" + VulkanPolicy::LinAlgSupportStateName(linAlgCaps.shape16x32x8.constructA) +
+                "\",\"s32_b\":\"" + VulkanPolicy::LinAlgSupportStateName(linAlgCaps.shape16x32x8.constructB) +
+                "\",\"s32_c\":\"" + VulkanPolicy::LinAlgSupportStateName(linAlgCaps.shape16x32x8.constructAcc) +
+                "\",\"s32_emulated\":" + (linAlgCaps.shape16x32x8.emulated ? "true" : "false") +
+                ",\"s32_flags\":\"" + adapter_identity::Hex32(linAlgCaps.shape16x32x8.multiplyFlags) +
+                "\",\"w64_s16_mul\":\"" + VulkanPolicy::LinAlgSupportStateName(linAlgCaps.shape16x16x16W64.multiply) +
+                "\",\"w64_s16_emulated\":" + (linAlgCaps.shape16x16x16W64.emulated ? "true" : "false") +
+                ",\"w64_s16_flags\":\"" + adapter_identity::Hex32(linAlgCaps.shape16x16x16W64.multiplyFlags) + "\"");
+        }
+
         const Arch arch = (probe.vendorId == 0x1002)
             ? DetectAmdArch(probe.vendorId, probe.deviceId, probe.description)
             : Arch::Unknown;
@@ -1382,7 +1414,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         // v17r37: Auto (INI key absent) = ON on RDNA 4, opt-in on RDNA 3; env vars keep top precedence.
         const bool nativeEnabled = VulkanPolicy::ResolveD3D12NativeWmmaEnabled(
             policyArch, nativeWmmaUiMode, nativeWmmaEnvOn, nativeWmmaEnvOff, forceLinAlg, preferAmdExt);
-        const auto nativeProbe = ProbeNativeD3D12Wmma(device, policyArch, wmmaDir, !nativeEnabled, forceLinAlg, preferAmdExt, nativeEnabled);
+        const auto nativeProbe = ProbeNativeD3D12Wmma(device, policyArch, wmmaDir, !nativeEnabled, forceLinAlg, preferAmdExt, nativeEnabled, amdLinAlgUnlock);
         Log("d3d12_native_wmma",
             "\"backend\":\"" + std::string(VulkanPolicy::D3D12NativeWmmaBackendName(nativeProbe.selectedBackend)) +
             "\",\"native_opt_in\":" + (nativeEnabled ? "true" : "false") +
@@ -1540,6 +1572,61 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
                             backendReady = false;
 #endif
                         }
+                    }
+                }
+            }
+            else if (candBackend == VulkanPolicy::D3D12NativeWmmaBackend::Sm610LinAlg)
+            {
+                const bool mandatorySelfTest = nativeProbe.linAlgCaps.RequiresMandatorySelfTest();
+                const bool envSkipSelfTest = IsEnvOff(L"DLSSG_TO_XEFG_WMMA_SELFTEST") || IsEnvOff(L"XEFG_WMMA_SELFTEST");
+                if (envSkipSelfTest && !mandatorySelfTest)
+                {
+                    Log("d3d12_linalg_selftest", "\"status\":\"skipped_env\",\"mandatory\":false");
+                }
+                else
+                {
+                    auto stBlob = LoadDxbcFile(nativeDir / L"xefg_linalg_selftest.dxil");
+                    if (stBlob.empty())
+                        stBlob = LoadDxbcFile(nativeDir / L"xefg_linalg_selftest.dxbc");
+                    if (stBlob.empty())
+                    {
+                        if (mandatorySelfTest)
+                        {
+                            backendReady = false;
+                            Log("d3d12_linalg_selftest",
+                                std::string("\"status\":\"failed\",\"mandatory\":true,\"unlock_mode\":") +
+                                (nativeProbe.linAlgCaps.IsUnlockMode() ? "true" : "false") +
+                                ",\"selftest_forced\":" + (envSkipSelfTest ? "true" : "false") +
+                                ",\"reason\":\"selftest_shader_missing\",\"action\":\"cascade_next\"");
+                        }
+                        else
+                        {
+                            Log("d3d12_linalg_selftest",
+                                "\"status\":\"skipped_missing\",\"mandatory\":false");
+                        }
+                    }
+                    else
+                    {
+#if defined(_WIN32)
+                        const auto stRes = RunLinAlgWmmaSelfTest(device, stBlob.data(), stBlob.size(), 2000u);
+                        char msBuf[32]{};
+                        std::snprintf(msBuf, sizeof(msBuf), "%.1f", stRes.elapsedMs);
+                        Log("d3d12_linalg_selftest",
+                            std::string("\"status\":\"") + (stRes.passed ? "verified" : "rejected") +
+                            "\",\"mandatory\":" + (mandatorySelfTest ? "true" : "false") +
+                            ",\"unlock_mode\":" + (nativeProbe.linAlgCaps.IsUnlockMode() ? "true" : "false") +
+                            ",\"selftest_forced\":" + (envSkipSelfTest ? "true" : "false") +
+                            ",\"matches\":" + std::to_string(stRes.matches) +
+                            ",\"elapsed_ms\":" + msBuf +
+                            ",\"hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(stRes.hr)) +
+                            "\",\"timed_out\":" + (stRes.timedOut ? "true" : "false") +
+                            ",\"device_removed\":" + (stRes.deviceRemoved ? "true" : "false") +
+                            ",\"stage\":\"" + stRes.failStage + "\"");
+                        if (!stRes.passed)
+                            backendReady = false;
+#else
+                        backendReady = false;
+#endif
                     }
                 }
             }
