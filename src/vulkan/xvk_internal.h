@@ -232,6 +232,8 @@ struct Program
 class ProgramSet
 {
 public:
+    void SetFuseDots(bool enable) noexcept { fuseDots_ = enable; }
+    bool FuseDots() const noexcept { return fuseDots_; }
     void Load(HMODULE module);
     const Program* Find(const std::string& sha256);
     const Program* FindForRoot(const std::string& sha256, const RootLayout& root);
@@ -240,6 +242,7 @@ public:
 private:
     const Program* LoadRow(size_t rowIdx, const std::string& key);
     HMODULE module_ = nullptr;
+    bool fuseDots_ = false;
     std::mutex mutex_;
     std::unordered_map<std::string, size_t> index_;              // DXIL SHA-256 -> embedded row
     std::vector<std::pair<std::string, std::string>> dynamicAliases_; // runtime DXIL replacement SHA-256 -> native Intel SHA-256

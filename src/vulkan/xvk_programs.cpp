@@ -1,5 +1,6 @@
 // Root signature (RTS0) parsing and the embedded SPIR-V program set (generate_xvk_programs.py).
 #include "xvk_internal.h"
+#include "SpirvDotFuse.h"
 #include "VulkanPolicy.h"
 #include "VulkanProgramLookup.h"
 #include "../MfgKernels.h"
@@ -272,6 +273,11 @@ const Program* ProgramSet::LoadRow(size_t rowIdx, const std::string& key)
         program->sha256 = key;
         program->spirv.resize(bytes.size() / 4);
         memcpy(program->spirv.data(), bytes.data(), bytes.size());
+        if (fuseDots_) {
+            const size_t fused = FuseDotAccumulate(program->spirv);
+            if (fused > 0)
+                Log("program set: program %u fused %zu dot+add pairs", asset.id, fused);
+        }
         program->pushConstantBytes = asset.pushBytes;
         static constexpr VkDescriptorType types[] = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
                                                      VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_SAMPLER};

@@ -1,4 +1,5 @@
 #include "xvk_internal.h"
+#include "SpirvDotFuse.h"
 #include "VulkanPolicy.h"
 #include <cstdio>
 #include <fstream>
@@ -197,7 +198,9 @@ HRESULT Device::Init(const DeviceDesc& desc)
     Log("low latency: Reflex functions %d, out-of-band queues %d, present ids %d, Anti-Lag 2 %d", int(lowLatency2()),
         int(vk_.vkQueueNotifyOutOfBandNV != nullptr), int(presentIds_), int(vk_.vkAntiLagUpdateAMD != nullptr));
 
-    VkPhysicalDeviceIDProperties id{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+    VkPhysicalDeviceShaderIntegerDotProductProperties dotProps{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_PROPERTIES};
+    VkPhysicalDeviceIDProperties id{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES, &dotProps};
     VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &id};
     vk_.vkGetPhysicalDeviceProperties2(physical_, &properties);
     properties_ = properties.properties;
@@ -241,6 +244,15 @@ HRESULT Device::Init(const DeviceDesc& desc)
             queueHasGraphics_ = (fams[queueFamily_].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0;
         }
     }
+    wchar_t fuseEnvBuf[16]{};
+    const DWORD fuseEnvLen = GetEnvironmentVariableW(L"XEFG_VK_FUSE_DOTS", fuseEnvBuf, 16);
+    const wchar_t* fuseEnv = (fuseEnvLen > 0 && fuseEnvLen < 16) ? fuseEnvBuf : nullptr;
+    const bool accSatSignedAccel =
+        dotProps.integerDotProductAccumulatingSaturating4x8BitPackedSignedAccelerated == VK_TRUE;
+    const DotFuseDecision fuseDecision = ResolveDotFuse(properties_.vendorID, accSatSignedAccel, fuseEnv);
+    programs_.SetFuseDots(fuseDecision.on);
+    Log("dot_fuse \"state\":\"%s\",\"reason\":\"%s\",\"vendor\":\"0x%04x\",\"accSatAccel\":%d",
+        fuseDecision.on ? "on" : "off", fuseDecision.reason, properties_.vendorID, accSatSignedAccel ? 1 : 0);
     programs_.Load(desc.programModule);
 
     // Load persistent VkPipelineCache for base SPIR-V shaders (%LOCALAPPDATA%\dlssg-to-xefg)
@@ -257,7 +269,10 @@ HRESULT Device::Init(const DeviceDesc& desc)
                 std::error_code ec;
                 std::filesystem::create_directories(cacheDir, ec);
                 char fname[96]{};
-                std::snprintf(fname, sizeof(fname), "vk_base_cache_v1_%04x_%04x.bin",
+                // Fused SPIR-V gets its own file, so toggling XEFG_VK_FUSE_DOTS never grows one cache past the
+                // 32 MiB load limit; unfused devices keep the original file name and their warm cache.
+                std::snprintf(fname, sizeof(fname), fuseDecision.on ? "vk_base_cache_v1_%04x_%04x_f1.bin"
+                                                                    : "vk_base_cache_v1_%04x_%04x.bin",
                     properties_.vendorID, properties_.deviceID);
                 baseCachePath_ = cacheDir / fname;
                 const auto sz = std::filesystem::file_size(baseCachePath_, ec);

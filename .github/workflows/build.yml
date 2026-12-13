@@ -728,6 +728,34 @@ jobs:
             -I ../../src mv_edge_fix_test.cpp -o mv_edge_fix_test
           ./mv_edge_fix_test
 
+      - name: SPIR-V dot fuse test
+        working-directory: tests/vulkan_runtime
+        run: |
+          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
+            -I ../../src spirv_dot_fuse_test.cpp -o spirv_dot_fuse_test
+          sudo apt-get install -y --no-install-recommends spirv-tools >/dev/null || true
+          if command -v spirv-val >/dev/null 2>&1; then
+            mkdir -p fused_spv_check
+            ./spirv_dot_fuse_test --real ../../third_party/xefg_mfg_programs/vulkan --dump-fused fused_spv_check
+            n=0; skipped=0
+            for f in fused_spv_check/*.spv; do
+              orig="../../third_party/xefg_mfg_programs/vulkan/$(basename "$f")"
+              # Only a module that validated before fusing must validate after it
+              if spirv-val --target-env vulkan1.3 "$orig" >/dev/null 2>&1; then
+                spirv-val --target-env vulkan1.3 "$f"
+                n=$((n+1))
+              else
+                skipped=$((skipped+1))
+              fi
+            done
+            echo "spirv-val: $n fused modules valid, $skipped skipped (original does not validate)"
+            [ "$n" -gt 0 ] || echo "::warning::no original module validates, fused modules not checked"
+            rm -rf fused_spv_check
+          else
+            echo "::warning::spirv-val unavailable, fused modules not validated"
+            ./spirv_dot_fuse_test --real ../../third_party/xefg_mfg_programs/vulkan
+          fi
+
       - name: AB policy test
         working-directory: tests/vulkan_runtime
         run: |

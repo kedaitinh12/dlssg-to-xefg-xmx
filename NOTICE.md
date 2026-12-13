@@ -71,7 +71,9 @@ probe, resource/layout mapping, Begin/End command-buffer interop, and frame-pair
 `src/Exports.cpp:19–47, 109–243, 368–398`) and the Model-18 D3D12 `DotProduct` NetworkPort (`src/MfgPort/Dp4aNetworkPort.h`, `src/MfgPort/Dp4aNetworkPort.cpp`,
 adapted from upstream `src/NetworkPort.cpp`, archive SHA-256 `be841cbd7eb2`, 2026-12-13) together with its precompiled
 DXIL shader headers (`src/MfgPort/Dp4aShaders/PortDot.h`, `PortDotDxil.h`, `PortCoarse.h`, `PortRefine.h`,
-`PortRefineDot.h`, and `PortUNetUp.h`) are ported or adapted from upstream
+`PortRefineDot.h`, and `PortUNetUp.h`), and the SPIR-V dot-product accumulate fusion pass (`FuseDotAccumulate` in
+`src/vulkan/SpirvDotFuse.h`, ported from upstream `src/D3D12OnVk.cpp:1248`, archive SHA-256 `3328e2406d6a`, 2026-12-13)
+are ported or adapted from upstream
 [dlssg-to-xefg](https://github.com/Michau/dlssg-to-xefg) (GPL-3.0-or-later).
 
 ## larp-dilih (DropItLikeItsHot)
