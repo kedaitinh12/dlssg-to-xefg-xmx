@@ -252,6 +252,35 @@ inline constexpr HostExecuteAction SelectHostExecuteAction(const HostExecuteInpu
 	return {};
 }
 
+// v17r76: Resolves effective output dimensions for host-mode splat-pad evaluation.
+// Prefers backBuffer.size when non-zero; falls back to outputResolution[].
+struct HostOutputDimensions
+{
+	uint32_t width = 0;
+	uint32_t height = 0;
+};
+
+inline constexpr HostOutputDimensions ResolveHostOutputDimensions(
+	uint32_t backBufferW, uint32_t backBufferH,
+	float outputResX, float outputResY) noexcept
+{
+	if (backBufferW > 0u && backBufferH > 0u)
+		return { backBufferW, backBufferH };
+	const uint32_t w = (outputResX > 0.0f) ? static_cast<uint32_t>(outputResX) : 0u;
+	const uint32_t h = (outputResY > 0.0f) ? static_cast<uint32_t>(outputResY) : 0u;
+	return { w, h };
+}
+
+// v17r76: Determines whether host-mode ExecuteGuard should enable padded splat for a given action kind.
+// ShareFlows never pads (matches DLSSG !wantShared); yielded calls never run; AdoptCuda, WmmaD3D12,
+// and None (padSplat-only fallback recording) follow policyPadSplat.
+inline constexpr bool ShouldApplyHostPadSplat(HostExecuteKind kind, bool policyPadSplat, bool yielded) noexcept
+{
+	if (yielded || !policyPadSplat)
+		return false;
+	return kind != HostExecuteKind::ShareFlows;
+}
+
 struct VendorGateMatch
 {
 	bool found = false;

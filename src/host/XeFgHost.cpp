@@ -9,6 +9,7 @@
 #include "../MfgPort/RuntimeLayout.h"
 #include "../MfgPort/Cuda/cuda_route.h"
 #include "../MfgPort/FallbackFlowScalePolicy.h"
+#include "../MfgPort/SplatPaddedPolicy.h"
 #include "../MfgPort/Dp4aPerformancePolicy.h"
 #include "../MfgPort/Dp4aPort.h"
 #include "../MfgPort/Wmma/wmma_route.h"
@@ -207,7 +208,13 @@ struct HostState
 	std::vector<XeFgHost::Patch> appliedLlPatches;
 
 	uint64_t nextGeneration = 1;
+	struct HostSplatLogState
+	{
+		bool logged = false;
+		bool loggedReady = false;
+	};
 	std::unordered_map<xefg_swapchain_handle_t, HostContextEntry> contexts;
+	std::unordered_map<xefgd_handle_t, HostSplatLogState> splatInputsLogged;
 	uint32_t lastVendorId = 0;
 	int32_t lastModel = 0;
 	bool attachLogged = false;
@@ -700,6 +707,20 @@ XeFgHost::HostPathPreference ToHostPathPreference(Plugin::Path path) noexcept
 	}
 }
 
+xefg_splat_policy::SplatPadOverride ReadHostSplatPadEnvOverride() noexcept
+{
+	static const xefg_splat_policy::SplatPadOverride sOverride = []() noexcept {
+		char buf[16]{};
+		DWORD len = GetEnvironmentVariableA("XEFG_SPLAT_PAD", buf, static_cast<DWORD>(sizeof(buf)));
+		if (len == 0 || len >= sizeof(buf))
+			len = GetEnvironmentVariableA("DLSSG_TO_XEFG_PADDED_SPLAT", buf, static_cast<DWORD>(sizeof(buf)));
+		if (len > 0 && len < sizeof(buf))
+			return xefg_splat_policy::ParseSplatPadOverride(std::string_view(buf, len));
+		return xefg_splat_policy::SplatPadOverride::Auto;
+	}();
+	return sOverride;
+}
+
 bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdList,
 	const xefgd_exec_params_t* params, ExecuteGuard::CallContext& outCtx) noexcept
 {
@@ -742,13 +763,82 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 			model, static_cast<int>(action.kind), action.perBatch ? "true" : "false",
 			in.numInterpolatedFrames, in.paramFrameCount);
 	}
+
+	// v17r76: Evaluate padded splat BEFORE branching on action.kind so HostExecuteKind::None
+	// (e.g. DXIL fallback on NVIDIA/AMD when CUDA/WMMA is inactive) can open a padSplat-only recording.
+	const auto outDims = XeFgHost::ResolveHostOutputDimensions(
+		params->next.backBuffer.size.x, params->next.backBuffer.size.y,
+		params->next.outputResolution[0], params->next.outputResolution[1]);
+	const uint32_t depthW = params->next.depth.size.x;
+	const uint32_t depthH = params->next.depth.size.y;
+	const uint32_t mvW = params->next.motionVectors.size.x;
+	const uint32_t mvH = params->next.motionVectors.size.y;
+	const bool paddedReady = xefg_wmma::PaddedSplatReady();
+	const auto splatOverride = ReadHostSplatPadEnvOverride();
+	const auto splatDecision = xefg_splat_policy::ResolveHalfInputsAndPadSplat(
+		outDims.width, outDims.height, depthW, depthH, mvW, mvH,
+		/*halfInputsRequested=*/false, paddedReady, splatOverride);
+	// Model 18 follows the DLSSG path's DP4A gate: Fallback stays conservative (pads only with an explicit
+	// XEFG_SPLAT_PAD=1), DP4A Performance pads unless XEFG_SPLAT_PAD=0.
+	bool policyPadSplat = splatDecision.padSplat;
+	if (model == MfgKernels::Dp4aModel)
+	{
+		const auto padFeat = xefg_dp4a_perf::ResolveDp4aFeatures({
+			static_cast<int32_t>(hostRuntimePath),
+			Plugin::options.shareFlows.load(std::memory_order_relaxed),
+			Plugin::options.shareFlowsExplicit.load(std::memory_order_relaxed),
+			static_cast<int8_t>(splatOverride)
+		});
+		if (!padFeat.allowPaddedSplat)
+			policyPadSplat = false;
+	}
+	const bool effectivePadSplat = XeFgHost::ShouldApplyHostPadSplat(
+		action.kind, policyPadSplat, in.yielded);
+
+	if (context)
+	{
+		bool shouldLogSplat = false;
+		{
+			auto& s = State();
+			std::lock_guard lock(s.mutex);
+			auto& entry = s.splatInputsLogged[context];
+			if (!entry.logged || (!entry.loggedReady && paddedReady))
+			{
+				entry.logged = true;
+				entry.loggedReady = paddedReady;
+				shouldLogSplat = true;
+			}
+		}
+		if (shouldLogSplat)
+		{
+			const char* overrideStr = (splatOverride == xefg_splat_policy::SplatPadOverride::ForceOn) ? "on"
+				: ((splatOverride == xefg_splat_policy::SplatPadOverride::ForceOff) ? "off" : "auto");
+			Log::Info("splat_inputs \"backbuffer\":\"{}x{}\",\"depth\":\"{}x{}\",\"mv\":\"{}x{}\",\"smallInputs\":{},\"padSplat\":{},\"paddedReady\":{},\"cuda\":{},\"override\":\"{}\",\"path\":\"host\"",
+				outDims.width, outDims.height, depthW, depthH, mvW, mvH,
+				splatDecision.smallInputs ? "true" : "false",
+				effectivePadSplat ? "true" : "false",
+				paddedReady ? "true" : "false",
+				(action.kind == XeFgHost::HostExecuteKind::AdoptCuda) ? "true" : "false",
+				overrideStr);
+		}
+	}
+
 	if (action.kind == XeFgHost::HostExecuteKind::None)
 	{
 		if (model == MfgKernels::MfgModel)
 			gHostExecRouteKind.store(3u, std::memory_order_relaxed);
 		else if (model == MfgKernels::Dp4aModel)
 			gHostExecRouteKind.store(4u, std::memory_order_relaxed);
-		return false;
+		if (!effectivePadSplat)
+			return false;
+
+		outCtx = {};
+		outCtx.model = static_cast<uint32_t>(model);
+		outCtx.frameIndex = params->firstFrameIndex;
+		outCtx.frameCount = params->frameCount;
+		outCtx.padSplat = true;
+		outCtx.flowTime = 0.0f;
+		return true;
 	}
 
 	outCtx = {};
@@ -760,10 +850,12 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 	{
 	case XeFgHost::HostExecuteKind::AdoptCuda:
 		outCtx.adoptCuda = true;
+		outCtx.padSplat = effectivePadSplat;
 		gHostExecRouteKind.store(1u, std::memory_order_relaxed);
 		return true;
 	case XeFgHost::HostExecuteKind::WmmaD3D12:
 		outCtx.tryDot4 = true;
+		outCtx.padSplat = effectivePadSplat;
 		gHostExecRouteKind.store(2u, std::memory_order_relaxed);
 		return true;
 	case XeFgHost::HostExecuteKind::ShareFlows:
@@ -794,6 +886,7 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 		xefg_wmma::SetLog(HostRouteLog);
 	});
 	ExecuteGuard::SetHostPrepare(&PrepareHostExecute);
+	xefg_wmma::InitPaddedSplatPrograms(MfgKernels::ProgramsDirectory());
 
 	Plugin::cudaSupport.store(Plugin::CudaSupport::Unsupported, std::memory_order_release);
 	Plugin::wmmaSupport.store(Plugin::WmmaSupport::Unsupported, std::memory_order_release);
@@ -1249,6 +1342,7 @@ xefg_swapchain_result_t Impl_Destroy(const RealXeFgApi& api, xefg_swapchain_hand
 		auto& s = State();
 		std::lock_guard lock(s.mutex);
 		s.contexts.erase(hSwapChain);
+		s.splatInputsLogged.clear();
 		noMoreContexts = s.contexts.empty();
 	}
 	gHostShareGeneration.fetch_add(1u, std::memory_order_acq_rel);

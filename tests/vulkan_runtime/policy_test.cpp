@@ -5493,6 +5493,64 @@ int main()
 		}
 	}
 
+	// v17r76: Host-mode padded splat dimensions and action gating
+	{
+		using namespace XeFgHost;
+		using namespace xefg_splat_policy;
+
+		// Output dimension resolution: backBuffer.size preferred; fallback to outputResolution[]
+		const auto dBb = ResolveHostOutputDimensions(2560u, 1440u, 1920.0f, 1080.0f);
+		CHECK(dBb.width == 2560u && dBb.height == 1440u);
+
+		const auto dFallback = ResolveHostOutputDimensions(0u, 0u, 1920.0f, 1080.0f);
+		CHECK(dFallback.width == 1920u && dFallback.height == 1080u);
+
+		const auto dPartialZero = ResolveHostOutputDimensions(1920u, 0u, 2560.0f, 1440.0f);
+		CHECK(dPartialZero.width == 2560u && dPartialZero.height == 1440u);
+
+		const auto dNeg = ResolveHostOutputDimensions(0u, 0u, -10.0f, 0.0f);
+		CHECK(dNeg.width == 0u && dNeg.height == 0u);
+
+		// ShouldApplyHostPadSplat: AdoptCuda, WmmaD3D12, and None (padSplat-only) follow policyPadSplat;
+		// ShareFlows never pads; yielded calls never pad.
+		CHECK(ShouldApplyHostPadSplat(HostExecuteKind::AdoptCuda, true, false));
+		CHECK(!ShouldApplyHostPadSplat(HostExecuteKind::AdoptCuda, false, false));
+		CHECK(!ShouldApplyHostPadSplat(HostExecuteKind::AdoptCuda, true, true));
+
+		CHECK(ShouldApplyHostPadSplat(HostExecuteKind::WmmaD3D12, true, false));
+		CHECK(!ShouldApplyHostPadSplat(HostExecuteKind::WmmaD3D12, false, false));
+		CHECK(!ShouldApplyHostPadSplat(HostExecuteKind::WmmaD3D12, true, true));
+
+		CHECK(ShouldApplyHostPadSplat(HostExecuteKind::None, true, false));
+		CHECK(!ShouldApplyHostPadSplat(HostExecuteKind::None, false, false));
+		CHECK(!ShouldApplyHostPadSplat(HostExecuteKind::None, true, true));
+
+		CHECK(!ShouldApplyHostPadSplat(HostExecuteKind::ShareFlows, true, false));
+		CHECK(!ShouldApplyHostPadSplat(HostExecuteKind::ShareFlows, false, false));
+
+		// End-to-end policy check with halfInputsRequested=false (host mode)
+		const auto hostSmall = ResolveHalfInputsAndPadSplat(
+			1920u, 1080u, 1280u, 720u, 1280u, 720u, false, true, SplatPadOverride::Auto);
+		CHECK(hostSmall.smallInputs && hostSmall.padSplat && !hostSmall.runHalfInputs);
+		CHECK(ShouldApplyHostPadSplat(HostExecuteKind::AdoptCuda, hostSmall.padSplat, false));
+		CHECK(ShouldApplyHostPadSplat(HostExecuteKind::None, hostSmall.padSplat, false));
+		CHECK(!ShouldApplyHostPadSplat(HostExecuteKind::ShareFlows, hostSmall.padSplat, false));
+
+		const auto hostNotReady = ResolveHalfInputsAndPadSplat(
+			1920u, 1080u, 1280u, 720u, 1280u, 720u, false, false, SplatPadOverride::Auto);
+		CHECK(hostNotReady.smallInputs && !hostNotReady.padSplat);
+		CHECK(!ShouldApplyHostPadSplat(HostExecuteKind::AdoptCuda, hostNotReady.padSplat, false));
+
+		const auto hostForceOff = ResolveHalfInputsAndPadSplat(
+			1920u, 1080u, 1280u, 720u, 1280u, 720u, false, true, SplatPadOverride::ForceOff);
+		CHECK(hostForceOff.smallInputs && !hostForceOff.padSplat);
+
+		const auto hostForceOn = ResolveHalfInputsAndPadSplat(
+			1920u, 1080u, 1920u, 1080u, 1920u, 1080u, false, true, SplatPadOverride::ForceOn);
+		CHECK(!hostForceOn.smallInputs && hostForceOn.padSplat);
+		CHECK(ShouldApplyHostPadSplat(HostExecuteKind::None, hostForceOn.padSplat, false));
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }
