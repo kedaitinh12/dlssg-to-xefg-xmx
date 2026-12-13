@@ -24,10 +24,13 @@ struct RuntimeStatus
 	bool shareFlows = false;
 	bool flowUp = false;
 	bool paddedSplat = false;
+	bool dotPortActive = false;
+	uint32_t dotPortParts = 0u;
 };
 
 void SetLogFunction(LogFn fn) noexcept;
 bool IsDisabledByEnv() noexcept;
+bool IsPortDisabledByEnv() noexcept;
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 void InitCrashLatch(const LUID& adapterLuid, uint32_t deviceId) noexcept;
 #endif
@@ -36,7 +39,8 @@ bool IsFallenBack() noexcept;
 bool IsDegradedToFallback() noexcept;
 void NoteExecuteOutcome(bool dp4aPerfActive, bool anyFeatureActive, bool executeFailed, bool guardException) noexcept;
 void NotifyCleanExit() noexcept;
-void RecordDp4aPerfRuntime(bool shareFlows, bool flowUp, bool paddedSplat) noexcept;
+void RecordDp4aPerfRuntime(bool shareFlows, bool flowUp, bool paddedSplat,
+	bool dotPortActive = false, uint32_t dotPortParts = 0u) noexcept;
 void RecordFallbackRuntime(bool shareFlows, bool flowUp, bool paddedSplat, bool conservative) noexcept;
 RuntimeStatus GetRuntimeStatus() noexcept;
 std::string GetMenuHint() noexcept;

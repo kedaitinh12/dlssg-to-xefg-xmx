@@ -19,6 +19,7 @@
 #include "MfgPort/Wmma/MfgUNetChainPolicy.h"
 #include "MfgPort/Wmma/wmma_route.h"
 #include "MfgPort/Dp4aPort.h"
+#include "MfgPort/Dp4aNetworkPort.h"
 #include "MfgPort/FallbackFlowScalePolicy.h"
 #include "Plugin.h"
 #include "RealVendor.h"
@@ -706,6 +707,7 @@ FrameGenerator::~FrameGenerator()
 	// Destroy XeFG context while gActiveFrameGen is still registered so OnContextDestroyed retires U-Net chain buffers
 	// with explicit ActiveGpuSignals(), then unregister this generator before members tear down.
 	context.reset();
+	xefg_dp4a_port::Release(device.Get());
 	std::lock_guard lock(gActiveFrameGenMutex);
 	if (gActiveFrameGen == this)
 		gActiveFrameGen = nullptr;
@@ -1498,6 +1500,7 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 				xefg_cuda::SetLog(CudaRouteLog);
 				xefg_wmma::SetLog(CudaRouteLog);
 				xefg_dp4a_perf::SetLogFunction(CudaRouteLog);
+				xefg_dp4a_port::SetLog(CudaRouteLog);
 				xefg_wmma::InitPaddedSplatPrograms(MfgKernels::ProgramsDirectory());
 			});
 			{
@@ -3817,6 +3820,22 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	});
 	const bool useShareFlowsForDp4a = (settings.model == MfgKernels::Dp4aModel) && dp4aFeat.wantShareFlows;
 	const bool wantDp4aFlowUp = (settings.model == MfgKernels::Dp4aModel) && dp4aFeat.wantFlowUp;
+	if (!dp4aDotProbed)
+	{
+		dp4aDotProbed = true;
+		const uint32_t vid = Plugin::gpuVendorId.load(std::memory_order_relaxed);
+		dp4aDotPreferred = !vkd3dInterop &&
+			xefg_dp4a_port::CheckDotProductsPreferred(device.Get(), vid, xefg_wmma::IsRdna2(), dp4aDotWaveSize);
+	}
+	const auto dotPortGate = xefg_dp4a_perf::ResolveDotPortGate({
+		static_cast<int32_t>(execRuntimePath),
+		settings.model,
+		!vkd3dInterop && currentExecRoute == ActiveExecRoute::D3D12Dxil,
+		dp4aDotPreferred,
+		dp4aPerfDegraded,
+		xefg_dp4a_perf::IsDisabledByEnv(),
+		xefg_dp4a_perf::IsPortDisabledByEnv()
+	});
 	const float fallbackFlowTime = (!tryDot4 && currentExecRoute == ActiveExecRoute::D3D12Dxil &&
 		(wantDp4aFlowUp || (settings.model == MfgKernels::MfgModel && forceFlowTimeHalf)))
 		? FallbackFlowScale::ComputeFlowTime(interpolationTime, frameIndex, frameCount,
@@ -3833,6 +3852,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		guardCtx.adoptCuda = !vkd3dInterop && (currentExecRoute == ActiveExecRoute::Cuda);
 		guardCtx.tryDot4 = tryDot4;
 		guardCtx.padSplat = context->frames[context->current].padSplat;
+		guardCtx.dp4aDotPort = dotPortGate.active;
+		guardCtx.dp4aDotWaveSize = dp4aDotWaveSize;
 		guardCtx.shareFlows = useShareFlowsForDp4a;
 		guardCtx.shareFlowsMode = ExecuteGuard::SelectShareFlowsMode(/*isVulkan=*/false, /*isDx12Host=*/false);
 		guardCtx.shareGeneration = context->shareFlowsGeneration;
@@ -3846,13 +3867,15 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			const bool actualShareFlows = useShareFlowsForDp4a && !xefg_wmma::ShareFlowsOff();
 			const bool actualPaddedSplat = dp4aFeat.allowPaddedSplat && xefg_wmma::PaddedSplatReady();
 			const bool dp4aPerfActive = (execRuntimePath == Plugin::Path::Dp4aPerformance);
-			const bool anyFeatureActive = actualShareFlows || actualFlowUp || actualPaddedSplat;
+			const uint32_t actualDotParts = dotPortGate.active ? xefg_dp4a_port::PortedParts() : 0u;
+			const bool anyFeatureActive = actualShareFlows || actualFlowUp || actualPaddedSplat || dotPortGate.active;
 			if (dp4aPerfActive)
 				xefg_dp4a_perf::NoteExecuteOutcome(true, anyFeatureActive, res != XEFGD_RESULT_SUCCESS, guardCtx.guardException);
 			if (res == XEFGD_RESULT_SUCCESS && !guardCtx.guardException)
 			{
 				if (dp4aPerfActive && !xefg_dp4a_perf::IsDegradedToFallback())
-					xefg_dp4a_perf::RecordDp4aPerfRuntime(actualShareFlows, actualFlowUp, actualPaddedSplat);
+					xefg_dp4a_perf::RecordDp4aPerfRuntime(actualShareFlows, actualFlowUp, actualPaddedSplat,
+						dotPortGate.active, actualDotParts);
 				else if (execRuntimePath == Plugin::Path::Fallback)
 					xefg_dp4a_perf::RecordFallbackRuntime(actualShareFlows, actualFlowUp, actualPaddedSplat, dp4aFeat.conservativeFallback);
 			}

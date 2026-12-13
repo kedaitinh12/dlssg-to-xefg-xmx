@@ -1,0 +1,1610 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Trimmed upstream dlssg-to-xefg D3D12 DotProduct NetworkPort for Model 18
+// (coarse flow net, refinement flow net, fusion U-Net; INT8 DP4A, NO matrix cores).
+// Ported from upstream dlssg-to-xefg src/NetworkPort.cpp (SHA-256 be841cbd7eb2, 2026-12-13).
+//
+// Key adaptations:
+// - D3D12 DotProduct path only (no AmdIntrinsics, LinAlg, CooperativeMatrix, SPIR-V, or vkd3d).
+// - Zero command-list or device vtable hooking; receives events from wmma_route.cpp and cuda_route.cpp.
+// - Per-part kernel creation failure isolation: if CreateRootSignature or CreateComputePipelineState
+//   fails for a kernel, only the affected part(s) fall back to XeFG stock shaders (logged once).
+
+#include "Dp4aNetworkPort.h"
+#include "Dp4aPerformancePolicy.h"
+
+#if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
+#include "Dp4aShaders/PortDot.h"
+
+#ifndef XEFG_LINUX_SYNTAX_CHECK
+#include "Dp4aShaders/PortCoarse.h"
+#include "Dp4aShaders/PortDotDxil.h"
+#include "Dp4aShaders/PortRefine.h"
+#include "Dp4aShaders/PortRefineDot.h"
+#include "Dp4aShaders/PortUNetUp.h"
+#else
+// Lightweight stubs for Linux check_syntax.sh so the 13 MB PortDotDxil.h is not parsed by g++/clang++.
+namespace
+{
+inline constexpr uint8_t PortCoarseIn[4]{};
+inline constexpr uint8_t PortCoarseHead[4]{};
+inline constexpr uint8_t PortRepack6468[4]{};
+inline constexpr uint8_t PortRepackConv[4]{};
+inline constexpr uint8_t PortRepackParams[4]{};
+inline constexpr uint8_t PortRepackHead[4]{};
+inline constexpr uint8_t PortRepackHeadBias[4]{};
+inline constexpr uint8_t PortRepack16432[4]{};
+inline constexpr uint8_t PortRepackUNet[4]{};
+inline constexpr uint8_t PortRepackUNetParams[4]{};
+inline constexpr uint8_t PortRefineInDot[4]{};
+inline constexpr uint8_t PortRefineHead[4]{};
+inline constexpr uint8_t PortUNetUp[4]{};
+inline constexpr uint8_t PortUNetUpTex[4]{};
+inline constexpr PortDotConv PortDotDxilConvs[2][4][3]{};
+inline constexpr PortUNetDotVariant PortUNetDotDxilLayers[2][3][12]{};
+} // namespace
+#endif
+
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <map>
+#include <mutex>
+#include <set>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+namespace xefg_dp4a_port
+{
+namespace
+{
+using Microsoft::WRL::ComPtr;
+
+constexpr uint32_t kParts = xefg_dp4a_perf::kDotPortTotalParts; // 0=coarse, 1=refine, 2=unet
+constexpr uint32_t kFlowLayers = 9u;
+constexpr uint32_t kUNetLayers = 12u;
+
+enum class Layer : uint8_t
+{
+	CoarseIn,
+	CoarseDown,
+	CoarseConv,
+	CoarseHead,
+	RefineIn,
+	RefineDown,
+	RefineConv,
+	RefineHead,
+	UNet0,
+	UNet1,
+	UNet2,
+	UNet3,
+	UNet4,
+	UNet5,
+	UNet6,
+	UNet7,
+	UNet8,
+	UNet9,
+	UNet10,
+};
+
+struct Known
+{
+	size_t size;
+	uint64_t hash;
+	Layer layer;
+	uint32_t clamp;
+};
+
+// XeFG 1.3.4 Model-18 shaders (AMD and generic sets; FlowUp is handled by wmma_route).
+constexpr Known kKnownShaders[] = {
+	{ 6468,  0x021b07c6f988f1b3ULL, Layer::CoarseIn,   65536 },
+	{ 11764, 0xd4442f2667a7866cULL, Layer::CoarseDown, 131072 },
+	{ 12068, 0x1f938761d8d596fbULL, Layer::CoarseConv, 65536 },
+	{ 12068, 0xff2addc12427364cULL, Layer::CoarseConv, 131072 },
+	{ 6972,  0x230a9c2c11eaaf3eULL, Layer::CoarseHead, 131072 },
+	{ 16432, 0x060fddff6d47a1b9ULL, Layer::RefineIn,   131072 },
+	{ 20336, 0x84c9f8bc7a65a6e8ULL, Layer::RefineDown, 131072 },
+	{ 20832, 0x8fa295ed29c0e8feULL, Layer::RefineConv, 65536 },
+	{ 20832, 0x4716f16ed792e49fULL, Layer::RefineConv, 131072 },
+	{ 5860,  0x70ecb216a19116adULL, Layer::RefineHead, 131072 },
+	{ 7004,  0xba22b3367bf2b905ULL, Layer::CoarseIn,   65536 },
+	{ 13592, 0x2c92381e99dfe77dULL, Layer::CoarseDown, 131072 },
+	{ 13704, 0x11e9e499a6cc469eULL, Layer::CoarseConv, 65536 },
+	{ 13704, 0xf751af3965a7e809ULL, Layer::CoarseConv, 131072 },
+	{ 18264, 0x39a241b9b28c52e6ULL, Layer::RefineIn,   131072 },
+	{ 23508, 0xce3d0c05362738f7ULL, Layer::RefineDown, 131072 },
+	{ 23912, 0xadd67a1f7bdd508aULL, Layer::RefineConv, 65536 },
+	{ 23912, 0xacdcb7bf292678d8ULL, Layer::RefineConv, 131072 },
+	{ 47728, 0xe1baf9b34c7b55d1ULL, Layer::UNet0,      0 },
+	{ 53304, 0xc186d009be4ccbd1ULL, Layer::UNet1,      0 },
+	{ 54196, 0x10c80c9b41dc5a1fULL, Layer::UNet2,      0 },
+	{ 54224, 0x4aad591e03412844ULL, Layer::UNet3,      0 },
+	{ 56256, 0x48ee9d2890e51bd3ULL, Layer::UNet4,      0 },
+	{ 57376, 0x7f5d33a6c12587b0ULL, Layer::UNet5,      0 },
+	{ 56280, 0xa363875501e17d22ULL, Layer::UNet6,      0 },
+	{ 57372, 0x82deeaebb53c1497ULL, Layer::UNet7,      0 },
+	{ 35316, 0xcab87d4c156b9173ULL, Layer::UNet8,      0 },
+	{ 35852, 0x1f9af5ebb3b64e33ULL, Layer::UNet9,      0 },
+	{ 28764, 0xb162cac2c4a02dadULL, Layer::UNet10,     0 },
+};
+
+constexpr uint32_t PartOf(Layer layer) noexcept
+{
+	return layer <= Layer::CoarseHead ? 0u : layer <= Layer::RefineHead ? 1u : 2u;
+}
+
+struct Range
+{
+	D3D12_DESCRIPTOR_RANGE_TYPE type;
+	UINT base, count, space, offset;
+};
+
+struct Param
+{
+	D3D12_ROOT_PARAMETER_TYPE type;
+	UINT reg = 0, space = 0;
+	std::vector<Range> ranges;
+};
+
+struct Shader
+{
+	Layer layer;
+	uint32_t clamp;
+	std::vector<Param> params;
+	ComPtr<ID3D12PipelineState> pso;
+};
+
+struct Arg
+{
+	D3D12_ROOT_PARAMETER_TYPE type = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+	uint64_t value = 0;
+	std::vector<uint32_t> constants;
+};
+
+struct Capture
+{
+	const Shader* shader = nullptr;
+	ID3D12RootSignature* rootSignature = nullptr;
+	ID3D12PipelineState* pso = nullptr;
+	std::map<UINT, Arg> args;
+	UINT groups[3]{};
+};
+
+struct Recording
+{
+	ID3D12GraphicsCommandList* list = nullptr;
+	CmdListOrig orig{};
+	uint32_t waveSize = 32u;
+	ID3D12PipelineState* pso = nullptr;
+	ID3D12RootSignature* rootSignature = nullptr;
+	const Shader* shader = nullptr;
+	std::map<UINT, Arg> args;
+	std::vector<Capture> captured;
+};
+
+struct Kernel
+{
+	ComPtr<ID3D12RootSignature> rootSignature;
+	ComPtr<ID3D12PipelineState> pso;
+};
+
+struct Tensor
+{
+	ComPtr<ID3D12Resource> buffer;
+	uint32_t width = 0, height = 0, channels = 0, padded = 0, rows = 0;
+};
+
+struct Part
+{
+	ComPtr<ID3D12Resource> weights[kUNetLayers];
+	ComPtr<ID3D12Resource> params[kUNetLayers];
+	Tensor tensors[kUNetLayers];
+	Tensor ups[kUNetLayers];
+	bool repacked = false;
+	bool logged = false;
+};
+
+struct Blob
+{
+	const uint8_t* data = nullptr;
+	size_t size = 0;
+};
+
+template <size_t N>
+constexpr Blob B(const uint8_t (&blob)[N]) noexcept
+{
+	return { blob, N };
+}
+
+struct Port
+{
+	ID3D12Device* device = nullptr;
+	UINT increment = 0;
+	uint32_t dotTable = 0; // 0 = wave32, 1 = wave64
+	ComPtr<ID3D12Resource> magic; // dummy 4 KiB UAV buffer for UNet layer 0 in / layer 11 out
+	std::unordered_map<const uint8_t*, Kernel> kernels;
+	std::unordered_set<const uint8_t*> failedBlobs;
+	Part coarse, refine, unet;
+	std::vector<ComPtr<ID3D12Resource>> retired;
+	uint8_t partFailedMask = 0u;
+	bool bufferFailed = false;
+};
+
+struct Job
+{
+	uint64_t generation = 0;
+	ComPtr<ID3D12Device> device;
+	Blob blob;
+	uint8_t partMask = 0u;
+};
+
+struct Queue
+{
+	std::mutex mutex;
+	std::condition_variable wake;
+	std::condition_variable idle;
+	std::deque<Job> jobs;
+	std::set<std::pair<uint64_t, const uint8_t*>> pending;
+	bool started = false;
+	bool busy = false;
+};
+
+std::atomic<LogFn> gLog{ nullptr };
+std::mutex gLock;
+std::unordered_map<ID3D12PipelineState*, Shader> gShaders;
+Port gPort;
+std::array<std::atomic<bool>, kParts> gPartOff{ false, false, false };
+std::array<std::atomic<bool>, kParts> gPartPorted{ false, false, false };
+std::atomic<uint64_t> gGeneration{ 0u };
+Queue& gQueue = *new Queue;
+thread_local Recording* gRecording = nullptr;
+thread_local bool gCreatingKernel = false;
+
+void EmitLog(const char* stage, const std::string& fields) noexcept
+{
+	if (const auto fn = gLog.load(std::memory_order_acquire))
+		fn(stage, fields);
+}
+
+std::string HexHr(HRESULT hr)
+{
+	char buf[16]{};
+	std::snprintf(buf, sizeof(buf), "0x%08x", static_cast<unsigned>(hr));
+	return std::string(buf);
+}
+
+uint64_t Fnv1a64(const void* data, size_t size) noexcept
+{
+	uint64_t h = 0xcbf29ce484222325ULL;
+	const auto* bytes = static_cast<const uint8_t*>(data);
+	for (size_t i = 0; i < size; ++i)
+		h = (h ^ bytes[i]) * 0x100000001b3ULL;
+	return h;
+}
+
+ComPtr<ID3D12Resource> CreateBuffer(uint64_t size) noexcept
+{
+	D3D12_HEAP_PROPERTIES heap{};
+	heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+	D3D12_RESOURCE_DESC desc{};
+	desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+	desc.Width = size;
+	desc.Height = 1;
+	desc.DepthOrArraySize = 1;
+	desc.MipLevels = 1;
+	desc.Format = DXGI_FORMAT_UNKNOWN;
+	desc.SampleDesc = { 1, 0 };
+	desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+	desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+	ComPtr<ID3D12Resource> resource;
+	if (!gPort.device || FAILED(gPort.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+		D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource))))
+		return {};
+	return resource;
+}
+
+struct KernelCreateResult
+{
+	bool ok = false;
+	const char* stage = "";
+	HRESULT hr = S_OK;
+};
+
+KernelCreateResult CreateKernel(const Job& job, Kernel& kernel) noexcept
+{
+	const auto [data, size] = job.blob;
+	HRESULT hr = job.device->CreateRootSignature(0, data, size, IID_PPV_ARGS(&kernel.rootSignature));
+	if (FAILED(hr) || !kernel.rootSignature)
+		return { false, "root_signature", hr };
+
+	D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+	desc.pRootSignature = kernel.rootSignature.Get();
+	desc.CS = { data, size };
+	gCreatingKernel = true;
+	hr = job.device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&kernel.pso));
+	gCreatingKernel = false;
+	if (FAILED(hr) || !kernel.pso)
+		return { false, "pso", hr };
+	return { true, "", S_OK };
+}
+
+void Work() noexcept
+{
+	std::chrono::steady_clock::time_point started;
+	uint32_t created = 0u;
+
+	for (;;)
+	{
+		Job job;
+		{
+			std::unique_lock guard(gQueue.mutex);
+			gQueue.wake.wait(guard, [] { return !gQueue.jobs.empty(); });
+			job = std::move(gQueue.jobs.front());
+			gQueue.jobs.pop_front();
+			gQueue.busy = true;
+		}
+
+		const bool stale = job.generation != gGeneration.load(std::memory_order_acquire);
+		Kernel kernel;
+		KernelCreateResult res{ true, "", S_OK };
+		if (!stale)
+		{
+			if (!created)
+				started = std::chrono::steady_clock::now();
+			res = CreateKernel(job, kernel);
+			if (res.ok)
+				++created;
+		}
+
+		uint8_t newlyFailedParts = 0u;
+		{
+			std::scoped_lock guard(gLock);
+			if (job.generation == gGeneration.load(std::memory_order_acquire))
+			{
+				if (res.ok)
+				{
+					gPort.kernels[job.blob.data] = std::move(kernel);
+				}
+				else
+				{
+					gPort.failedBlobs.insert(job.blob.data);
+					newlyFailedParts = xefg_dp4a_perf::ApplyDotPortKernelFailure(gPort.partFailedMask, job.partMask);
+					for (uint32_t p = 0u; p < kParts; ++p)
+					{
+						if ((newlyFailedParts & (1u << p)) != 0u)
+						{
+							gPartOff[p].store(true, std::memory_order_release);
+							gPartPorted[p].store(false, std::memory_order_release);
+						}
+					}
+				}
+			}
+		}
+
+		if (!res.ok && !stale && newlyFailedParts != 0u)
+		{
+			for (uint32_t p = 0u; p < kParts; ++p)
+			{
+				if ((newlyFailedParts & (1u << p)) != 0u)
+				{
+					try
+					{
+						EmitLog("dp4a_port_part_failed",
+							std::string("\"part\":\"") + xefg_dp4a_perf::DotPortPartName(p) +
+							"\",\"stage\":\"" + res.stage +
+							"\",\"hr\":\"" + HexHr(res.hr) +
+							"\",\"fallback\":\"stock\"");
+					}
+					catch (...)
+					{
+					}
+				}
+			}
+		}
+
+		job.device.Reset();
+		kernel = {};
+
+		bool drained = false;
+		{
+			std::scoped_lock guard(gQueue.mutex);
+			gQueue.pending.erase({ job.generation, job.blob.data });
+			drained = gQueue.jobs.empty();
+			gQueue.busy = false;
+		}
+		gQueue.idle.notify_all();
+
+		if (drained && created > 0u)
+		{
+			const double ms = std::chrono::duration<double, std::milli>(
+				std::chrono::steady_clock::now() - started).count();
+			try
+			{
+				char buf[64]{};
+				std::snprintf(buf, sizeof(buf), "\"kernels\":%u,\"ms\":%.0f", created, ms);
+				EmitLog("dp4a_port_kernels", buf);
+			}
+			catch (...)
+			{
+			}
+			created = 0u;
+		}
+	}
+}
+
+bool Enqueue(ID3D12Device* device, const std::vector<Blob>& blobs, uint32_t part) noexcept
+{
+	const uint8_t partBit = static_cast<uint8_t>(1u << part);
+	std::scoped_lock guard(gQueue.mutex);
+	if (!gQueue.started)
+	{
+		try
+		{
+			std::thread(Work).detach();
+		}
+		catch (...)
+		{
+			return false;
+		}
+		gQueue.started = true;
+	}
+	const uint64_t gen = gGeneration.load(std::memory_order_acquire);
+	bool added = false;
+	for (const auto& blob : blobs)
+	{
+		if (!blob.data || blob.size == 0u)
+			continue;
+		if (gQueue.pending.insert({ gen, blob.data }).second)
+		{
+			gQueue.jobs.push_back({ gen, device, blob, partBit });
+			added = true;
+		}
+		else
+		{
+			// Merge partBit into any already-queued job so a shared kernel failure disables every dependent part.
+			for (auto& existing : gQueue.jobs)
+			{
+				if (existing.generation == gen && existing.blob.data == blob.data)
+				{
+					existing.partMask = static_cast<uint8_t>(existing.partMask | partBit);
+					break;
+				}
+			}
+		}
+	}
+	if (added)
+		gQueue.wake.notify_one();
+	return true;
+}
+
+enum class ReadyState : uint8_t { Ready, NotReady, Failed };
+
+ReadyState Ready(ID3D12Device* device, const std::vector<Blob>& blobs, uint32_t part) noexcept
+{
+	std::vector<Blob> missing;
+	for (const auto& blob : blobs)
+	{
+		if (!blob.data || blob.size == 0u)
+			return ReadyState::Failed;
+		if (gPort.failedBlobs.contains(blob.data))
+		{
+			const uint8_t partBit = static_cast<uint8_t>(1u << part);
+			const uint8_t newly = xefg_dp4a_perf::ApplyDotPortKernelFailure(gPort.partFailedMask, partBit);
+			gPartOff[part].store(true, std::memory_order_release);
+			gPartPorted[part].store(false, std::memory_order_release);
+			if (newly != 0u)
+			{
+				try
+				{
+					EmitLog("dp4a_port_part_failed",
+						std::string("\"part\":\"") + xefg_dp4a_perf::DotPortPartName(part) +
+						"\",\"stage\":\"cached_kernel_failure\",\"fallback\":\"stock\"");
+				}
+				catch (...)
+				{
+				}
+			}
+			return ReadyState::Failed;
+		}
+		if (!gPort.kernels.contains(blob.data))
+			missing.push_back(blob);
+	}
+	if (missing.empty())
+		return ReadyState::Ready;
+	if (!Enqueue(device, missing, part))
+		return ReadyState::Failed;
+	return ReadyState::NotReady;
+}
+
+const Kernel& K(const uint8_t* blob)
+{
+	return gPort.kernels.at(blob);
+}
+
+enum class ConvKind : uint8_t
+{
+	Stride2In112 = 0,
+	In224 = 1,
+	Stride2In32 = 2,
+	In64 = 3,
+};
+
+constexpr int CoarseSizeClass(uint32_t width) noexcept { return width <= 32u ? 0 : width <= 48u ? 1 : 2; }
+constexpr int RefineSizeClass(uint32_t width) noexcept { return width <= 128u ? 0 : width <= 192u ? 1 : 2; }
+
+constexpr int UNetSizeClass(uint32_t width, uint32_t height) noexcept
+{
+	const uint64_t pixels = static_cast<uint64_t>(width) * height;
+	return pixels <= 640ULL * 360ULL ? 0 : pixels <= 960ULL * 540ULL ? 1 : 2;
+}
+
+const PortDotConv& DotConv(ConvKind kind, int sizeClass) noexcept
+{
+	return PortDotDxilConvs[gPort.dotTable][static_cast<size_t>(kind)][sizeClass];
+}
+
+uint32_t UNetDotGroups(const PortUNetDotVariant& v, uint32_t outW, uint32_t outH) noexcept
+{
+	const auto up = [](uint32_t a, uint32_t b) noexcept { return (a + b - 1u) / b; };
+	const uint32_t threads = v.LANES * v.WAVES / (v.OSPLIT * v.BSPLIT);
+	if (v.TW)
+	{
+		const uint32_t tileW = v.patch ? v.TW * v.PX : v.TW;
+		const uint32_t tileH = v.patch ? threads / v.TW : threads * v.PX / v.TW;
+		return up(outW, tileW) * up(outH, tileH);
+	}
+	return v.patch ? up(up(outW, v.PX) * outH, threads) : up(outW * outH, threads * v.PX);
+}
+
+bool Prepare(ID3D12Device* device, uint32_t waveSize) noexcept
+{
+	if (gPort.device == device)
+		return !gPort.bufferFailed;
+
+	gPort = Port{};
+	gPort.device = device;
+	gGeneration.fetch_add(1u, std::memory_order_acq_rel);
+	for (uint32_t p = 0u; p < kParts; ++p)
+	{
+		gPartOff[p].store(false, std::memory_order_release);
+		gPartPorted[p].store(false, std::memory_order_release);
+	}
+	gPort.increment = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+	gPort.dotTable = (waveSize == 64u) ? 1u : 0u;
+	if (!(gPort.magic = CreateBuffer(4096)))
+	{
+		gPort.bufferFailed = true;
+		try
+		{
+			EmitLog("dp4a_port_error", "\"reason\":\"buffer_alloc_failed\",\"fallback\":\"stock\"");
+		}
+		catch (...)
+		{
+		}
+	}
+	return !gPort.bufferFailed;
+}
+
+constexpr auto kSrv = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+constexpr auto kUav = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+
+D3D12_GPU_DESCRIPTOR_HANDLE Descriptor(const Capture& c, D3D12_DESCRIPTOR_RANGE_TYPE type, UINT reg) noexcept
+{
+	for (UINT i = 0; i < static_cast<UINT>(c.shader->params.size()); ++i)
+	{
+		const auto& p = c.shader->params[i];
+		const auto arg = c.args.find(i);
+		if (p.type != D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE || arg == c.args.end())
+			continue;
+		for (const auto& r : p.ranges)
+		{
+			if (r.type == type && r.space == 0 && reg >= r.base && reg - r.base < r.count)
+				return { arg->second.value + static_cast<uint64_t>(r.offset + reg - r.base) * gPort.increment };
+		}
+	}
+	return { 0 };
+}
+
+const std::vector<uint32_t>* Constants(const Capture& c) noexcept
+{
+	for (UINT i = 0; i < static_cast<UINT>(c.shader->params.size()); ++i)
+	{
+		const auto& p = c.shader->params[i];
+		const auto arg = c.args.find(i);
+		if (p.type == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS && p.reg == 0 && p.space == 0 && arg != c.args.end())
+			return &arg->second.constants;
+	}
+	return nullptr;
+}
+
+bool AllConstants(const std::vector<Capture>& c, const std::vector<uint32_t>* (&k)[kFlowLayers],
+	const uint32_t (&count)[kFlowLayers]) noexcept
+{
+	for (uint32_t i = 0; i < kFlowLayers; ++i)
+	{
+		k[i] = Constants(c[i]);
+		if (!k[i] || k[i]->size() < count[i])
+			return false;
+	}
+	return true;
+}
+
+void UavBarrier(const Recording& r) noexcept
+{
+	D3D12_RESOURCE_BARRIER b{};
+	b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+	b.UAV.pResource = nullptr;
+	if (r.orig.resourceBarrier)
+		r.orig.resourceBarrier(r.list, 1, &b);
+}
+
+void Use(const Recording& r, const Kernel& kernel) noexcept
+{
+	r.orig.setRootSig(r.list, kernel.rootSignature.Get());
+	r.orig.bind(r.list, kernel.pso.Get());
+}
+
+bool EnsureTensor(Tensor& t, uint32_t width, uint32_t height, uint32_t channels, uint32_t halo = 2u) noexcept
+{
+	if (t.buffer && t.width == width && t.height == height && t.channels == channels && t.rows == height + halo)
+		return true;
+	if (t.buffer)
+		gPort.retired.push_back(std::move(t.buffer));
+	t = { nullptr, width, height, channels, (width + 15u) / 16u * 16u + 18u, height + halo };
+	t.buffer = CreateBuffer(static_cast<uint64_t>(channels / 16u) * t.rows * t.padded * 16u + 65536ULL);
+	return t.buffer != nullptr;
+}
+
+void Repack(const Recording& r, const Kernel& kernel, ID3D12Resource* out, uint32_t count,
+	uint32_t cout, uint32_t chunks, uint32_t group, D3D12_GPU_DESCRIPTOR_HANDLE t0,
+	D3D12_GPU_DESCRIPTOR_HANDLE t1 = {}) noexcept
+{
+	Use(r, kernel);
+	const uint32_t constants[4] = { count, cout, chunks, group };
+	r.orig.setConstants(r.list, 0, 4, constants, 0);
+	r.orig.setRootTable(r.list, 1, t0);
+	r.orig.setRootTable(r.list, 2, t1.ptr ? t1 : t0);
+	r.orig.setRootUav(r.list, 3, out->GetGPUVirtualAddress());
+	r.orig.dispatch(r.list, (count + 63u) / 64u, 1, 1);
+}
+
+bool CreateLayer(Part& part, uint32_t i, uint64_t weightBytes, uint64_t paramBytes) noexcept
+{
+	part.weights[i] = CreateBuffer(weightBytes);
+	part.params[i] = CreateBuffer(paramBytes);
+	return part.weights[i] && part.params[i];
+}
+
+void ToRead(const Recording& r, Part& part)
+{
+	std::vector<D3D12_RESOURCE_BARRIER> barriers;
+	for (uint32_t i = 0; i < kUNetLayers; ++i)
+	{
+		for (ID3D12Resource* res : { part.weights[i].Get(), part.params[i].Get() })
+		{
+			if (res)
+			{
+				D3D12_RESOURCE_BARRIER b{};
+				b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+				b.Transition.pResource = res;
+				b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+				b.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+				b.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+				barriers.push_back(b);
+			}
+		}
+	}
+	if (!barriers.empty() && r.orig.resourceBarrier)
+		r.orig.resourceBarrier(r.list, static_cast<UINT>(barriers.size()), barriers.data());
+	part.repacked = true;
+}
+
+void RecordConv(const Recording& r, const Kernel& kernel, const PortDotConv& cfg,
+	const Tensor& src, const Tensor& dst, ID3D12Resource* weights, ID3D12Resource* params,
+	uint32_t posScale, uint32_t shifts, uint32_t clamp) noexcept
+{
+	Use(r, kernel);
+	const uint32_t k[12] = { dst.width, dst.height, dst.padded, posScale, shifts, 0u,
+		src.height, src.padded, clamp, 0u, 0u, 0u };
+	r.orig.setConstants(r.list, 0, 12, k, 0);
+	r.orig.setRootUav(r.list, 1, src.buffer->GetGPUVirtualAddress());
+	r.orig.setRootSrv(r.list, 2, weights->GetGPUVirtualAddress());
+	r.orig.setRootSrv(r.list, 3, params->GetGPUVirtualAddress());
+	r.orig.setRootUav(r.list, 4, dst.buffer->GetGPUVirtualAddress());
+	const uint32_t pixels = cfg.LANES * cfg.WAVES / cfg.KSPLIT * cfg.PX;
+	r.orig.dispatch(r.list, (dst.width * dst.height + pixels - 1u) / pixels, dst.channels / cfg.OC, 1);
+	UavBarrier(r);
+}
+
+enum class Result : uint8_t { Failed, NotReady, Done };
+
+bool RepackCoarse(const Recording& r, const std::vector<Capture>& c)
+{
+	auto& part = gPort.coarse;
+	for (uint32_t i = 0; i < kFlowLayers; ++i)
+	{
+		const auto& l = c[i];
+		const auto w = Descriptor(l, kSrv, i == 8u ? 2u : 1u);
+		const auto bias = Descriptor(l, kSrv, i == 8u ? 3u : 2u);
+		const auto neg = Descriptor(l, kSrv, 3u);
+		if (!w.ptr || !bias.ptr || (i < 8u && !neg.ptr))
+			return false;
+
+		const uint32_t cout = i == 0u ? 128u : i == 8u ? 20u : 224u;
+		const uint32_t chunks = i == 1u ? 7u : 14u;
+		const uint64_t weightBytes = i == 0u ? 128ULL * 9 * 4 : i == 8u ? 20ULL * 56 * 4 : static_cast<uint64_t>(cout) * 9 * chunks * 16;
+		if (!CreateLayer(part, i, weightBytes, i == 8u ? 20ULL * 4 : static_cast<uint64_t>(cout) * 8))
+			return false;
+
+		const uint32_t dwords = static_cast<uint32_t>(weightBytes / 4);
+		if (i == 0u)
+			Repack(r, K(PortRepack6468), part.weights[i].Get(), dwords, cout, 0, 0, w);
+		else if (i == 8u)
+			Repack(r, K(PortRepackHead), part.weights[i].Get(), dwords, cout, 0, 0, w);
+		else
+			Repack(r, K(PortRepackConv), part.weights[i].Get(), dwords, cout, chunks, 8, w);
+
+		if (i == 8u)
+			Repack(r, K(PortRepackHeadBias), part.params[i].Get(), 20, 20, 0, 0, bias);
+		else
+			Repack(r, K(PortRepackParams), part.params[i].Get(), cout, cout, 0, 0, bias, neg);
+	}
+	ToRead(r, part);
+	return true;
+}
+
+Result RecordCoarse(Recording& r)
+{
+	ComPtr<ID3D12Device> device;
+	if (FAILED(r.list->GetDevice(IID_PPV_ARGS(&device))) || !Prepare(device.Get(), r.waveSize))
+		return Result::Failed;
+
+	const auto& c = r.captured;
+	const std::vector<uint32_t>* k[kFlowLayers]{};
+	const auto features = Descriptor(c[0], kSrv, 0);
+	const auto flow = Descriptor(c[8], kUav, 0);
+	if (!AllConstants(c, k, { 12, 11, 11, 11, 11, 11, 11, 11, 9 }) || !features.ptr || !flow.ptr)
+		return Result::Failed;
+
+	const auto& k0 = *k[0];
+	const uint32_t w0 = k0[4], h0 = k0[5], w1 = (*k[1])[4], h1 = (*k[1])[5];
+	const int sizeClass = CoarseSizeClass(w1);
+	const auto& convDownCfg = DotConv(ConvKind::Stride2In112, sizeClass);
+	const auto& convCfg = DotConv(ConvKind::In224, sizeClass);
+	const auto readyState = Ready(device.Get(), {
+		B(PortCoarseIn), B(PortCoarseHead), B(PortRepack6468), B(PortRepackConv),
+		B(PortRepackParams), B(PortRepackHead), B(PortRepackHeadBias),
+		Blob{ convDownCfg.blob, convDownCfg.size }, Blob{ convCfg.blob, convCfg.size }
+	}, xefg_dp4a_perf::kDotPortPartCoarse);
+	if (readyState == ReadyState::NotReady)
+		return Result::NotReady;
+	if (readyState == ReadyState::Failed)
+		return Result::Failed;
+
+	auto& part = gPort.coarse;
+	auto& t = part.tensors;
+	if (!EnsureTensor(t[0], w0, h0, 128))
+		return Result::Failed;
+	for (uint32_t i = 1; i < 8; ++i)
+	{
+		if (!EnsureTensor(t[i], w1, h1, 224))
+			return Result::Failed;
+	}
+
+	if (!part.repacked && !RepackCoarse(r, c))
+		return Result::Failed;
+
+	if (!part.logged)
+	{
+		part.logged = true;
+		char buf[128]{};
+		std::snprintf(buf, sizeof(buf), "\"part\":\"coarse\",\"in\":\"%ux%u\",\"mid\":\"%ux%u\",\"out\":\"%ux%u\",\"wave\":%u",
+			k0[2], k0[3], w0, h0, w1, h1, gPort.dotTable ? 64u : 32u);
+		EmitLog("dp4a_port_active", buf);
+	}
+
+	UavBarrier(r);
+
+	Use(r, K(PortCoarseIn));
+	const uint32_t c0[12] = { w0, h0, t[0].padded, k0[9], k0[10], k0[2], k0[3], k0[6], k0[7], k0[11],
+		c[0].shader->clamp, 0 };
+	r.orig.setConstants(r.list, 0, 12, c0, 0);
+	r.orig.setRootTable(r.list, 1, features);
+	r.orig.setRootSrv(r.list, 2, part.weights[0]->GetGPUVirtualAddress());
+	r.orig.setRootSrv(r.list, 3, part.params[0]->GetGPUVirtualAddress());
+	r.orig.setRootUav(r.list, 4, t[0].buffer->GetGPUVirtualAddress());
+	r.orig.dispatch(r.list, (w0 * h0 + 63u) / 64u, 128u / 16u, 1);
+	UavBarrier(r);
+
+	for (uint32_t i = 1; i < 8; ++i)
+	{
+		const auto& cfg = (i == 1u) ? convDownCfg : convCfg;
+		RecordConv(r, K(cfg.blob), cfg, t[i - 1], t[i],
+			part.weights[i].Get(), part.params[i].Get(), (*k[i])[9], (*k[i])[10], c[i].shader->clamp);
+	}
+
+	const auto& kh = *k[8];
+	Use(r, K(PortCoarseHead));
+	const uint32_t ch[12] = { t[7].width, t[7].height, kh[2], kh[7], kh[8], t[7].padded, t[1].padded,
+		c[8].shader->clamp, 0, 0, 0, 0 };
+	r.orig.setConstants(r.list, 0, 12, ch, 0);
+	r.orig.setRootUav(r.list, 1, t[7].buffer->GetGPUVirtualAddress());
+	r.orig.setRootUav(r.list, 2, t[1].buffer->GetGPUVirtualAddress());
+	r.orig.setRootSrv(r.list, 3, part.weights[8]->GetGPUVirtualAddress());
+	r.orig.setRootSrv(r.list, 4, part.params[8]->GetGPUVirtualAddress());
+	r.orig.setRootTable(r.list, 5, flow);
+	r.orig.dispatch(r.list, kh[2] / 2u * t[7].height, 1, 1);
+	UavBarrier(r);
+	return Result::Done;
+}
+
+bool RepackRefine(const Recording& r, const std::vector<Capture>& c)
+{
+	auto& part = gPort.refine;
+	for (uint32_t i = 0; i < 8; ++i)
+	{
+		const auto w = Descriptor(c[i], kSrv, 1), bias = Descriptor(c[i], kSrv, 2), neg = Descriptor(c[i], kSrv, 3);
+		if (!w.ptr || !bias.ptr || !neg.ptr)
+			return false;
+
+		const uint32_t cout = i == 0u ? 32u : 64u;
+		const uint32_t chunks = i == 1u ? 2u : 4u;
+		const uint64_t weightBytes = i == 0u ? static_cast<uint64_t>(cout) * 10 * 8 : static_cast<uint64_t>(cout) * 9 * chunks * 16;
+		if (!CreateLayer(part, i, weightBytes, static_cast<uint64_t>(cout) * 8))
+			return false;
+
+		if (i == 0u)
+			Repack(r, K(PortRepack16432), part.weights[i].Get(), static_cast<uint32_t>(weightBytes / 4), cout, 0, 0, w);
+		else
+			Repack(r, K(PortRepackConv), part.weights[i].Get(), static_cast<uint32_t>(weightBytes / 4), cout, chunks, 16, w);
+		Repack(r, K(PortRepackParams), part.params[i].Get(), cout, cout, 0, 0, bias, neg);
+	}
+	ToRead(r, part);
+	return true;
+}
+
+Result RecordRefine(Recording& r)
+{
+	ComPtr<ID3D12Device> device;
+	if (FAILED(r.list->GetDevice(IID_PPV_ARGS(&device))) || !Prepare(device.Get(), r.waveSize))
+		return Result::Failed;
+
+	const auto& c = r.captured;
+	const std::vector<uint32_t>* k[kFlowLayers]{};
+	const auto flow = Descriptor(c[0], kSrv, 0), features = Descriptor(c[0], kSrv, 4);
+	const auto headWeights = Descriptor(c[8], kSrv, 2), headBias = Descriptor(c[8], kSrv, 3);
+	const auto out = Descriptor(c[8], kUav, 0);
+	if (!AllConstants(c, k, { 12, 11, 11, 11, 11, 11, 11, 11, 9 }) || !flow.ptr || !features.ptr ||
+		!headWeights.ptr || !headBias.ptr || !out.ptr)
+		return Result::Failed;
+
+	const auto& k0 = *k[0];
+	const uint32_t w0 = k0[4], h0 = k0[5], w1 = (*k[1])[4], h1 = (*k[1])[5];
+	for (uint32_t i = 2; i < 8; ++i)
+	{
+		if ((*k[i])[4] != w1 || (*k[i])[5] != h1)
+			return Result::Failed;
+	}
+
+	const int sizeClass = RefineSizeClass(w1);
+	const auto& convDownCfg = DotConv(ConvKind::Stride2In32, sizeClass);
+	const auto& convCfg = DotConv(ConvKind::In64, sizeClass);
+	const auto readyState = Ready(device.Get(), {
+		B(PortRefineHead), B(PortRepack16432), B(PortRepackConv), B(PortRepackParams), B(PortRefineInDot),
+		Blob{ convDownCfg.blob, convDownCfg.size }, Blob{ convCfg.blob, convCfg.size }
+	}, xefg_dp4a_perf::kDotPortPartRefine);
+	if (readyState == ReadyState::NotReady)
+		return Result::NotReady;
+	if (readyState == ReadyState::Failed)
+		return Result::Failed;
+
+	auto& part = gPort.refine;
+	auto& t = part.tensors;
+	if (!EnsureTensor(t[0], w0, h0, 32))
+		return Result::Failed;
+	for (uint32_t i = 1; i < 8; ++i)
+	{
+		if (!EnsureTensor(t[i], w1, h1, 64))
+			return Result::Failed;
+	}
+
+	if (!part.repacked && !RepackRefine(r, c))
+		return Result::Failed;
+
+	if (!part.logged)
+	{
+		part.logged = true;
+		char buf[128]{};
+		std::snprintf(buf, sizeof(buf), "\"part\":\"refine\",\"in\":\"%ux%u\",\"out\":\"%ux%u\",\"wave\":%u",
+			w0, h0, w1, h1, gPort.dotTable ? 64u : 32u);
+		EmitLog("dp4a_port_active", buf);
+	}
+
+	UavBarrier(r);
+
+	Use(r, K(PortRefineInDot));
+	uint32_t c0[16]{};
+	std::copy_n(k0.begin(), 12, c0);
+	c0[12] = t[0].padded;
+	c0[13] = (w0 + 15u) / 16u;
+	r.orig.setConstants(r.list, 0, 16, c0, 0);
+	r.orig.setRootTable(r.list, 1, flow);
+	r.orig.setRootTable(r.list, 2, features);
+	r.orig.setRootSrv(r.list, 3, part.weights[0]->GetGPUVirtualAddress());
+	r.orig.setRootSrv(r.list, 4, part.params[0]->GetGPUVirtualAddress());
+	r.orig.setRootUav(r.list, 5, t[0].buffer->GetGPUVirtualAddress());
+	r.orig.dispatch(r.list, (w0 * h0 + 63u) / 64u, 32u / 16u, 1);
+	UavBarrier(r);
+
+	for (uint32_t i = 1; i < 8; ++i)
+	{
+		const auto& cfg = (i == 1u) ? convDownCfg : convCfg;
+		RecordConv(r, K(cfg.blob), cfg, t[i - 1], t[i],
+			part.weights[i].Get(), part.params[i].Get(), (*k[i])[9], (*k[i])[10], c[i].shader->clamp);
+	}
+
+	const auto& kh = *k[8];
+	Use(r, K(PortRefineHead));
+	uint32_t ch[16]{};
+	std::copy_n(kh.begin(), (std::min)(kh.size(), size_t(12)), ch);
+	const uint32_t gx = c[8].groups[0] * 8u, gy = c[8].groups[1] * 8u;
+	ch[12] = t[7].padded;
+	ch[13] = t[1].padded;
+	ch[14] = h1;
+	ch[15] = gx | (gy << 16);
+	r.orig.setConstants(r.list, 0, 16, ch, 0);
+	r.orig.setRootUav(r.list, 1, t[7].buffer->GetGPUVirtualAddress());
+	r.orig.setRootUav(r.list, 2, t[1].buffer->GetGPUVirtualAddress());
+	r.orig.setRootTable(r.list, 3, headWeights);
+	r.orig.setRootTable(r.list, 4, headBias);
+	r.orig.setRootTable(r.list, 5, out);
+	r.orig.dispatch(r.list, (gx * (std::min)(kh[5] / 2u, gy) * 4u + 63u) / 64u, 1, 1);
+	UavBarrier(r);
+	return Result::Done;
+}
+
+enum class UNetKind : uint8_t { Pool, Conv, Up };
+
+struct UNetLayer
+{
+	uint32_t cin, cout;
+	UNetKind kind;
+	int skip;
+};
+
+constexpr UNetLayer kUNetDefs[kUNetLayers] = {
+	{ 16, 16, UNetKind::Pool, 0 }, { 16, 32, UNetKind::Pool, 0 }, { 32, 64, UNetKind::Pool, 0 },
+	{ 64, 128, UNetKind::Pool, 0 }, { 128, 64, UNetKind::Conv, 0 }, { 64, 64, UNetKind::Up, 2 },
+	{ 64, 32, UNetKind::Conv, 0 }, { 32, 32, UNetKind::Up, 1 }, { 32, 16, UNetKind::Conv, 0 },
+	{ 16, 16, UNetKind::Up, 0 }, { 16, 16, UNetKind::Conv, 0 }, { 16, 16, UNetKind::Up, -1 },
+};
+
+bool RepackUNet(const Recording& r, const std::vector<Capture>& c)
+{
+	auto& part = gPort.unet;
+	for (uint32_t i = 0; i < kUNetLayers; ++i)
+	{
+		const auto w = Descriptor(c[i], kSrv, 1), scale = Descriptor(c[i], kSrv, 2), bias = Descriptor(c[i], kSrv, 3);
+		if (!w.ptr || !scale.ptr || !bias.ptr)
+			return false;
+
+		const auto& d = kUNetDefs[i];
+		const uint32_t dwords = d.cout * 9u * d.cin / 4u;
+		if (!CreateLayer(part, i, static_cast<uint64_t>(dwords) * 4, static_cast<uint64_t>(d.cout) * 8))
+			return false;
+
+		Repack(r, K(PortRepackUNet), part.weights[i].Get(), dwords, d.cout, d.cin, 0, w);
+		Repack(r, K(PortRepackUNetParams), part.params[i].Get(), 2u * d.cout, d.cout, 0, 0, scale, bias);
+	}
+	ToRead(r, part);
+	return true;
+}
+
+Result RecordUNet(Recording& r)
+{
+	ComPtr<ID3D12Device> device;
+	if (FAILED(r.list->GetDevice(IID_PPV_ARGS(&device))) || !Prepare(device.Get(), r.waveSize))
+		return Result::Failed;
+
+	const auto& c = r.captured;
+	const auto input = Descriptor(c[0], kSrv, 0), output = Descriptor(c[11], kUav, 0);
+	const std::vector<uint32_t>* k[kUNetLayers]{};
+	for (uint32_t i = 0; i < kUNetLayers; ++i)
+	{
+		k[i] = Constants(c[i]);
+		if (!k[i] || k[i]->size() < 2u)
+			return Result::Failed;
+	}
+	if (!input.ptr || !output.ptr)
+		return Result::Failed;
+
+	const uint32_t W = (*k[0])[0], H = (*k[0])[1];
+	const int sizeClass = UNetSizeClass(W, H);
+	const auto& dots = PortUNetDotDxilLayers[gPort.dotTable][sizeClass];
+
+	auto& part = gPort.unet;
+	auto& t = part.tensors;
+	uint32_t widths[kUNetLayers]{}, heights[kUNetLayers]{};
+	uint32_t w = W, h = H;
+	for (uint32_t i = 0; i < kUNetLayers; ++i)
+	{
+		const auto& d = kUNetDefs[i];
+		if (d.kind == UNetKind::Pool && ((*k[i])[0] != w || (*k[i])[1] != h))
+			return Result::Failed;
+		if (d.kind == UNetKind::Pool)
+		{
+			w = (w + 1u) / 2u;
+			h = (h + 1u) / 2u;
+		}
+		else if (d.kind == UNetKind::Up)
+		{
+			w = d.skip < 0 ? W : widths[d.skip];
+			h = d.skip < 0 ? H : heights[d.skip];
+		}
+		if (d.kind != UNetKind::Pool && ((*k[i])[0] != w || (*k[i])[1] != h))
+			return Result::Failed;
+		widths[i] = w;
+		heights[i] = h;
+	}
+
+	std::vector<Blob> wanted = { B(PortRepackUNet), B(PortRepackUNetParams), B(PortUNetUp), B(PortUNetUpTex) };
+	for (uint32_t i = 0; i < kUNetLayers; ++i)
+		wanted.push_back({ dots[i].blob, dots[i].size });
+
+	const auto readyState = Ready(device.Get(), wanted, xefg_dp4a_perf::kDotPortPartUNet);
+	if (readyState == ReadyState::NotReady)
+		return Result::NotReady;
+	if (readyState == ReadyState::Failed)
+		return Result::Failed;
+
+	for (uint32_t i = 0; i < kUNetLayers; ++i)
+	{
+		const auto& d = kUNetDefs[i];
+		if (d.kind == UNetKind::Up && !dots[i].fused && !EnsureTensor(part.ups[i], widths[i], heights[i], d.cin, 4u))
+			return Result::Failed;
+		if (i < kUNetLayers - 1u && !EnsureTensor(t[i], widths[i], heights[i], d.cout, 4u))
+			return Result::Failed;
+	}
+
+	if (!part.repacked && !RepackUNet(r, c))
+		return Result::Failed;
+
+	if (!part.logged)
+	{
+		part.logged = true;
+		char buf[128]{};
+		std::snprintf(buf, sizeof(buf), "\"part\":\"unet\",\"size\":\"%ux%u\",\"wave\":%u",
+			W, H, gPort.dotTable ? 64u : 32u);
+		EmitLog("dp4a_port_active", buf);
+	}
+
+	UavBarrier(r);
+
+	for (uint32_t i = 0; i < kUNetLayers; ++i)
+	{
+		const auto& d = kUNetDefs[i];
+		const bool isFused = dots[i].fused;
+		const Tensor* in = i > 0u ? &t[i - 1u] : nullptr;
+		const Tensor* skip = (d.kind == UNetKind::Up && d.skip >= 0) ? &t[d.skip] : nullptr;
+
+		if (d.kind == UNetKind::Up && !isFused)
+		{
+			const Tensor& up = part.ups[i];
+			Use(r, K(skip ? PortUNetUp : PortUNetUpTex));
+			const uint32_t ku[12] = { up.width, up.height, up.padded, up.rows, in->padded, in->rows,
+				skip ? skip->padded : 0u, skip ? skip->rows : 0u, 0u, 0u, 0u, 0u };
+			r.orig.setConstants(r.list, 0, 12, ku, 0);
+			r.orig.setRootUav(r.list, 1, in->buffer->GetGPUVirtualAddress());
+			r.orig.setRootUav(r.list, 2, (skip ? skip : in)->buffer->GetGPUVirtualAddress());
+			r.orig.setRootUav(r.list, 3, up.buffer->GetGPUVirtualAddress());
+			if (!skip)
+				r.orig.setRootTable(r.list, 4, input);
+			r.orig.dispatch(r.list, (up.width * up.height + 63u) / 64u, d.cin / 16u, 1);
+			UavBarrier(r);
+			in = &up;
+		}
+
+		const bool pool = d.kind == UNetKind::Pool;
+		const uint32_t outW = widths[i], outH = heights[i];
+		const uint32_t convW = pool ? 2u * outW : outW;
+		const uint32_t convH = pool ? 2u * outH : outH;
+		const Tensor* out = i < kUNetLayers - 1u ? &t[i] : nullptr;
+		const uint32_t kc[12] = { convW, convH, out ? out->padded : 0u, 0u,
+			in ? in->rows : 0u, in ? in->padded : 0u,
+			outW, outH, out ? out->rows : 0u, 0u,
+			skip ? skip->padded : 0u, skip ? skip->rows : 0u };
+		const auto params = part.params[i]->GetGPUVirtualAddress();
+		Use(r, K(dots[i].blob));
+		r.orig.setConstants(r.list, 0, 12, kc, 0);
+		r.orig.setRootUav(r.list, 1, (in ? in->buffer : gPort.magic)->GetGPUVirtualAddress());
+		r.orig.setRootSrv(r.list, 2, part.weights[i]->GetGPUVirtualAddress());
+		r.orig.setRootSrv(r.list, 3, params);
+		r.orig.setRootSrv(r.list, 4, params + static_cast<uint64_t>(d.cout) * 4u);
+		r.orig.setRootUav(r.list, 5, (out ? out->buffer : gPort.magic)->GetGPUVirtualAddress());
+		UINT slot = 6;
+		if (i == 0u || (isFused && !skip))
+			r.orig.setRootTable(r.list, slot++, input);
+		else if (isFused)
+			r.orig.setRootUav(r.list, slot++, skip->buffer->GetGPUVirtualAddress());
+		if (!out)
+			r.orig.setRootTable(r.list, slot++, output);
+		r.orig.dispatch(r.list, UNetDotGroups(dots[i], outW, outH), d.cout / (dots[i].OC * dots[i].OSPLIT), 1);
+		UavBarrier(r);
+	}
+	return Result::Done;
+}
+
+void Apply(const Recording& r, ID3D12RootSignature* rootSignature, ID3D12PipelineState* pso,
+	const std::map<UINT, Arg>& args) noexcept
+{
+	if (rootSignature)
+		r.orig.setRootSig(r.list, rootSignature);
+	for (const auto& [i, a] : args)
+	{
+		if (a.type == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE)
+			r.orig.setRootTable(r.list, i, { a.value });
+		else if (a.type == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS && !a.constants.empty())
+			r.orig.setConstants(r.list, i, static_cast<UINT>(a.constants.size()), a.constants.data(), 0);
+		else if (a.type == D3D12_ROOT_PARAMETER_TYPE_CBV)
+			r.orig.setRootCbv(r.list, i, a.value);
+		else if (a.type == D3D12_ROOT_PARAMETER_TYPE_SRV)
+			r.orig.setRootSrv(r.list, i, a.value);
+		else if (a.type == D3D12_ROOT_PARAMETER_TYPE_UAV)
+			r.orig.setRootUav(r.list, i, a.value);
+	}
+	if (pso)
+		r.orig.bind(r.list, pso);
+}
+
+void Replay(const Recording& r) noexcept
+{
+	for (const auto& c : r.captured)
+	{
+		Apply(r, c.rootSignature, c.pso, c.args);
+		r.orig.dispatch(r.list, c.groups[0], c.groups[1], c.groups[2]);
+		UavBarrier(r);
+	}
+}
+
+bool IsPart(const std::vector<Capture>& c, Layer first) noexcept
+{
+	if (c.size() != kFlowLayers || c[0].shader->layer != first ||
+		static_cast<uint8_t>(c[1].shader->layer) != static_cast<uint8_t>(first) + 1u ||
+		static_cast<uint8_t>(c[8].shader->layer) != static_cast<uint8_t>(first) + 3u)
+		return false;
+	for (uint32_t i = 2; i < 8; ++i)
+	{
+		if (static_cast<uint8_t>(c[i].shader->layer) != static_cast<uint8_t>(first) + 2u)
+			return false;
+	}
+	return true;
+}
+
+bool IsUNet(const std::vector<Capture>& c) noexcept
+{
+	if (c.size() != kUNetLayers)
+		return false;
+	for (uint32_t i = 0; i < 11; ++i)
+	{
+		if (static_cast<uint8_t>(c[i].shader->layer) != static_cast<uint8_t>(Layer::UNet0) + i)
+			return false;
+	}
+	return c[11].shader->layer == Layer::UNet9;
+}
+
+void FailPart(Recording& r, uint32_t part) noexcept
+{
+	const bool wasOff = gPartOff[part].exchange(true, std::memory_order_acq_rel);
+	gPartPorted[part].store(false, std::memory_order_release);
+	if (!wasOff)
+	{
+		try
+		{
+			EmitLog("dp4a_port_part_failed",
+				std::string("\"part\":\"") + xefg_dp4a_perf::DotPortPartName(part) +
+				"\",\"stage\":\"dispatch_shape_or_alloc\",\"fallback\":\"stock\"");
+		}
+		catch (...)
+		{
+		}
+	}
+	Replay(r);
+	r.captured.clear();
+	Apply(r, r.rootSignature, r.pso, r.args);
+}
+
+} // namespace
+
+void SetLog(LogFn fn) noexcept
+{
+	gLog.store(fn, std::memory_order_release);
+}
+
+bool CheckDotProductsPreferred(ID3D12Device* device, uint32_t vendorId, bool isRdna2, uint32_t& outWaveSize) noexcept
+{
+	outWaveSize = 32u;
+	if (!device || vendorId != xefg_dp4a_perf::kVendorAmd || !isRdna2)
+		return false;
+
+	D3D12_FEATURE_DATA_SHADER_MODEL sm{ D3D_SHADER_MODEL_6_6 };
+	if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm, sizeof(sm))) ||
+		sm.HighestShaderModel < D3D_SHADER_MODEL_6_6)
+		return false;
+
+	D3D12_FEATURE_DATA_D3D12_OPTIONS1 opt1{};
+	if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &opt1, sizeof(opt1))) || !opt1.WaveOps)
+		return false;
+
+	const bool has32 = (opt1.WaveLaneCountMin <= 32u && opt1.WaveLaneCountMax >= 32u);
+	const bool has64 = (opt1.WaveLaneCountMin <= 64u && opt1.WaveLaneCountMax >= 64u);
+	if (!has32 && !has64)
+		return false;
+
+	uint32_t wave = has32 ? 32u : 64u;
+	wchar_t envBuf[16]{};
+	const DWORD envLen = GetEnvironmentVariableW(L"DLSSG_TO_XEFG_DOT_WAVE", envBuf, static_cast<DWORD>(std::size(envBuf)));
+	if (envLen > 0u && envLen < std::size(envBuf))
+	{
+		if (envLen == 2u && envBuf[0] == L'6' && envBuf[1] == L'4' && has64)
+			wave = 64u;
+		else if (envLen == 2u && envBuf[0] == L'3' && envBuf[1] == L'2' && has32)
+			wave = 32u;
+	}
+	outWaveSize = wave;
+	return true;
+}
+
+bool IsCreatingKernel() noexcept
+{
+	return gCreatingKernel;
+}
+
+void OnPipeline(ID3D12PipelineState* pso, const void* blob, size_t size) noexcept
+{
+	if (!pso || !blob || size == 0u || gCreatingKernel)
+		return;
+	try
+	{
+		const uint64_t hash = Fnv1a64(blob, size);
+		const Known* known = nullptr;
+		for (const auto& k : kKnownShaders)
+		{
+			if (k.size == size && k.hash == hash)
+			{
+				known = &k;
+				break;
+			}
+		}
+		if (!known)
+			return;
+
+		Shader shader{ known->layer, known->clamp, {}, pso };
+		ComPtr<ID3D12VersionedRootSignatureDeserializer> deserializer;
+		const D3D12_VERSIONED_ROOT_SIGNATURE_DESC* desc = nullptr;
+		if (FAILED(D3D12CreateVersionedRootSignatureDeserializer(blob, size, IID_PPV_ARGS(&deserializer))) ||
+			!deserializer ||
+			FAILED(deserializer->GetRootSignatureDescAtVersion(D3D_ROOT_SIGNATURE_VERSION_1_1, &desc)) ||
+			!desc)
+			return;
+
+		for (UINT i = 0; i < desc->Desc_1_1.NumParameters; ++i)
+		{
+			const auto& rp = desc->Desc_1_1.pParameters[i];
+			Param param{ rp.ParameterType };
+			if (rp.ParameterType == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE)
+			{
+				UINT offset = 0;
+				for (UINT k = 0; k < rp.DescriptorTable.NumDescriptorRanges; ++k)
+				{
+					const auto& range = rp.DescriptorTable.pDescriptorRanges[k];
+					if (range.OffsetInDescriptorsFromTableStart != D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND)
+						offset = range.OffsetInDescriptorsFromTableStart;
+					param.ranges.push_back({ range.RangeType, range.BaseShaderRegister, range.NumDescriptors,
+						range.RegisterSpace, offset });
+					offset += range.NumDescriptors;
+				}
+			}
+			else if (rp.ParameterType == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS)
+			{
+				param.reg = rp.Constants.ShaderRegister;
+				param.space = rp.Constants.RegisterSpace;
+			}
+			else
+			{
+				param.reg = rp.Descriptor.ShaderRegister;
+				param.space = rp.Descriptor.RegisterSpace;
+			}
+			shader.params.push_back(std::move(param));
+		}
+
+		std::scoped_lock guard(gLock);
+		gShaders[pso] = std::move(shader);
+	}
+	catch (...)
+	{
+	}
+}
+
+void Begin(ID3D12GraphicsCommandList* list, const CmdListOrig& orig, uint32_t waveSize) noexcept
+{
+	if (!list || !orig.bind || !orig.setRootSig || !orig.setRootTable || !orig.setConstants ||
+		!orig.setRootSrv || !orig.setRootUav || !orig.dispatch || !orig.resourceBarrier)
+		return;
+	try
+	{
+		static thread_local Recording sRec;
+		sRec = Recording{};
+		sRec.list = list;
+		sRec.orig = orig;
+		sRec.waveSize = waveSize;
+		gRecording = &sRec;
+
+		std::scoped_lock guard(gLock);
+		for (auto it = gShaders.begin(); it != gShaders.end();)
+		{
+			it->second.pso->AddRef();
+			it = (it->second.pso->Release() == 1u) ? gShaders.erase(it) : std::next(it);
+		}
+		if (gPort.retired.size() > 64u)
+			gPort.retired.erase(gPort.retired.begin(), gPort.retired.begin() + 32);
+	}
+	catch (...)
+	{
+		gRecording = nullptr;
+	}
+}
+
+void End() noexcept
+{
+	auto* r = gRecording;
+	gRecording = nullptr;
+	if (!r || r->captured.empty())
+		return;
+	try
+	{
+		const uint32_t part = PartOf(r->captured.front().shader->layer);
+		FailPart(*r, part);
+	}
+	catch (...)
+	{
+	}
+}
+
+void OnResetOrClear() noexcept
+{
+	auto* r = gRecording;
+	if (!r)
+		return;
+	r->pso = nullptr;
+	r->shader = nullptr;
+	r->rootSignature = nullptr;
+	r->args.clear();
+}
+
+void OnSetPipelineState(ID3D12PipelineState* pso) noexcept
+{
+	auto* r = gRecording;
+	if (!r)
+		return;
+	r->pso = pso;
+	r->shader = nullptr;
+	if (!pso)
+		return;
+	std::scoped_lock guard(gLock);
+	const auto it = gShaders.find(pso);
+	if (it != gShaders.end())
+		r->shader = &it->second;
+}
+
+void OnSetRootSignature(ID3D12RootSignature* rootSignature) noexcept
+{
+	auto* r = gRecording;
+	if (!r)
+		return;
+	r->rootSignature = rootSignature;
+	r->args.clear();
+}
+
+void OnSetTable(UINT rootParamIndex, D3D12_GPU_DESCRIPTOR_HANDLE baseDescriptor) noexcept
+{
+	auto* r = gRecording;
+	if (!r)
+		return;
+	try
+	{
+		r->args[rootParamIndex] = { D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, baseDescriptor.ptr, {} };
+	}
+	catch (...)
+	{
+	}
+}
+
+void OnSetConstant(UINT rootParamIndex, UINT srcData, UINT destOffset) noexcept
+{
+	auto* r = gRecording;
+	if (!r)
+		return;
+	try
+	{
+		auto& a = r->args[rootParamIndex];
+		a.type = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+		if (a.constants.size() <= destOffset)
+			a.constants.resize(static_cast<size_t>(destOffset) + 1u);
+		a.constants[destOffset] = srcData;
+	}
+	catch (...)
+	{
+	}
+}
+
+void OnSetConstants(UINT rootParamIndex, UINT num32BitValues, const void* pSrcData, UINT destOffset) noexcept
+{
+	auto* r = gRecording;
+	if (!r || !pSrcData || num32BitValues == 0u)
+		return;
+	try
+	{
+		auto& a = r->args[rootParamIndex];
+		a.type = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+		const size_t needed = static_cast<size_t>(destOffset) + num32BitValues;
+		if (a.constants.size() < needed)
+			a.constants.resize(needed);
+		std::memcpy(a.constants.data() + destOffset, pSrcData, static_cast<size_t>(num32BitValues) * sizeof(uint32_t));
+	}
+	catch (...)
+	{
+	}
+}
+
+void OnSetCbv(UINT rootParamIndex, D3D12_GPU_VIRTUAL_ADDRESS bufferLocation) noexcept
+{
+	auto* r = gRecording;
+	if (!r)
+		return;
+	try
+	{
+		r->args[rootParamIndex] = { D3D12_ROOT_PARAMETER_TYPE_CBV, bufferLocation, {} };
+	}
+	catch (...)
+	{
+	}
+}
+
+void OnSetSrv(UINT rootParamIndex, D3D12_GPU_VIRTUAL_ADDRESS bufferLocation) noexcept
+{
+	auto* r = gRecording;
+	if (!r)
+		return;
+	try
+	{
+		r->args[rootParamIndex] = { D3D12_ROOT_PARAMETER_TYPE_SRV, bufferLocation, {} };
+	}
+	catch (...)
+	{
+	}
+}
+
+void OnSetUav(UINT rootParamIndex, D3D12_GPU_VIRTUAL_ADDRESS bufferLocation) noexcept
+{
+	auto* r = gRecording;
+	if (!r)
+		return;
+	try
+	{
+		r->args[rootParamIndex] = { D3D12_ROOT_PARAMETER_TYPE_UAV, bufferLocation, {} };
+	}
+	catch (...)
+	{
+	}
+}
+
+bool OnDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z) noexcept
+{
+	auto* r = gRecording;
+	if (!r || r->list != list)
+		return false;
+
+	try
+	{
+		if (!r->captured.empty() &&
+			(!r->shader || PartOf(r->shader->layer) != PartOf(r->captured.front().shader->layer)))
+		{
+			FailPart(*r, PartOf(r->captured.front().shader->layer));
+		}
+
+		if (!r->shader)
+			return false;
+
+		const uint32_t part = PartOf(r->shader->layer);
+		if (gPartOff[part].load(std::memory_order_acquire))
+			return false;
+
+		r->captured.push_back({ r->shader, r->rootSignature, r->pso, r->args, { x, y, z } });
+
+		const Layer layer = r->shader->layer;
+		const bool unetDone = (layer == Layer::UNet9 && r->captured.size() == kUNetLayers);
+		if (layer != Layer::CoarseHead && layer != Layer::RefineHead && !unetDone)
+			return true;
+
+		Result res = Result::Failed;
+		{
+			std::scoped_lock guard(gLock);
+			if (!gPort.bufferFailed)
+			{
+				if (layer == Layer::CoarseHead)
+					res = IsPart(r->captured, Layer::CoarseIn) ? RecordCoarse(*r) : Result::Failed;
+				else if (layer == Layer::RefineHead)
+					res = IsPart(r->captured, Layer::RefineIn) ? RecordRefine(*r) : Result::Failed;
+				else
+					res = IsUNet(r->captured) ? RecordUNet(*r) : Result::Failed;
+			}
+		}
+
+		gPartPorted[part].store(res == Result::Done, std::memory_order_release);
+		if (res == Result::NotReady)
+		{
+			Replay(*r);
+			r->captured.clear();
+			Apply(*r, r->rootSignature, r->pso, r->args);
+			return true;
+		}
+		if (res == Result::Failed)
+		{
+			FailPart(*r, part);
+			return true;
+		}
+
+		r->captured.clear();
+		Apply(*r, r->rootSignature, r->pso, r->args);
+		return true;
+	}
+	catch (...)
+	{
+		if (!r->captured.empty())
+			FailPart(*r, PartOf(r->captured.front().shader->layer));
+		return true;
+	}
+}
+
+uint32_t PortedParts() noexcept
+{
+	uint32_t count = 0u;
+	for (uint32_t p = 0u; p < kParts; ++p)
+		count += gPartPorted[p].load(std::memory_order_acquire) ? 1u : 0u;
+	return count;
+}
+
+void Release(ID3D12Device* device) noexcept
+{
+	{
+		std::scoped_lock guard(gLock);
+		if (device && gPort.device != device)
+			return;
+		gPort = Port{};
+		gGeneration.fetch_add(1u, std::memory_order_acq_rel);
+		gShaders.clear();
+		for (uint32_t p = 0u; p < kParts; ++p)
+		{
+			gPartOff[p].store(false, std::memory_order_release);
+			gPartPorted[p].store(false, std::memory_order_release);
+		}
+	}
+	std::unique_lock guard(gQueue.mutex);
+	gQueue.jobs.clear();
+	gQueue.pending.clear();
+	gQueue.idle.wait(guard, [] { return !gQueue.busy; });
+}
+
+} // namespace xefg_dp4a_port
+#endif

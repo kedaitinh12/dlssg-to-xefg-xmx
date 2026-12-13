@@ -1,4 +1,5 @@
 #include "wmma_route.h"
+#include "../Dp4aNetworkPort.h"
 #include "RecordingTableRegistry.h"
 #include "d3d12_native_wmma.h"
 #include "MfgUNetChainRuntime.h"
@@ -274,6 +275,7 @@ struct Recording
     ComPtr<ID3D12PipelineState> flowStock;
     ComPtr<ID3D12PipelineState> flowUpReplacement;
     bool padSplat{false};
+    bool dp4aDotPort{false};
     ComPtr<ID3D12PipelineState> splatPaddedReplacement;
     std::array<FallbackFlowScale::RootConstantsSlot, FallbackFlowScale::kMaxTrackedRootSlots> rootConstants{};
     uint32_t rootConstantsCount{0};
@@ -537,6 +539,8 @@ HRESULT STDMETHODCALLTYPE HookReset(ID3D12GraphicsCommandList* list, ID3D12Comma
     {
         gRecording->Bind(nullptr);
         gRecording->ClearRootConstants();
+        if (gRecording->dp4aDotPort)
+            xefg_dp4a_port::OnResetOrClear();
     }
     return gLists.entries[I].original.reset(list, allocator, pso);
 }
@@ -548,6 +552,8 @@ void STDMETHODCALLTYPE HookClear(ID3D12GraphicsCommandList* list, ID3D12Pipeline
     {
         gRecording->Bind(nullptr);
         gRecording->ClearRootConstants();
+        if (gRecording->dp4aDotPort)
+            xefg_dp4a_port::OnResetOrClear();
     }
     gLists.entries[I].original.clear(list, pso);
 }
@@ -559,6 +565,8 @@ void STDMETHODCALLTYPE HookBundle(ID3D12GraphicsCommandList* list, ID3D12Graphic
     {
         gRecording->Bind(nullptr);
         gRecording->ClearRootConstants();
+        if (gRecording->dp4aDotPort)
+            xefg_dp4a_port::OnResetOrClear();
     }
     gLists.entries[I].original.bundle(list, bundle);
 }
@@ -570,6 +578,8 @@ void STDMETHODCALLTYPE HookBind(ID3D12GraphicsCommandList* list, ID3D12PipelineS
     if (gRecording && gRecording->list == list)
     {
         gRecording->Bind(pso);
+        if (gRecording->dp4aDotPort)
+            xefg_dp4a_port::OnSetPipelineState(pso);
         if (gRecording->splatPaddedReplacement)
             bindPso = gRecording->splatPaddedReplacement.Get();
     }
@@ -582,6 +592,8 @@ void STDMETHODCALLTYPE HookSetComputeRootSignature(ID3D12GraphicsCommandList* li
     if (gRecording && gRecording->list == list)
     {
         gRecording->hostRootState.OnSetRootSignature(rootSig);
+        if (gRecording->dp4aDotPort)
+            xefg_dp4a_port::OnSetRootSignature(rootSig);
         gRecording->param0TablePtr = 0;
         gRecording->param1TablePtr = 0;
         gRecording->param2ConstW = 0;
@@ -597,6 +609,8 @@ void STDMETHODCALLTYPE HookSetComputeRootDescriptorTable(ID3D12GraphicsCommandLi
     if (gRecording && gRecording->list == list)
     {
         gRecording->hostRootState.OnSetTable(rootParamIndex, baseDescriptor);
+        if (gRecording->dp4aDotPort)
+            xefg_dp4a_port::OnSetTable(rootParamIndex, baseDescriptor);
         if (rootParamIndex == 0u)
             gRecording->param0TablePtr = baseDescriptor.ptr;
         else if (rootParamIndex == 1u)
@@ -612,6 +626,8 @@ void STDMETHODCALLTYPE HookSetComputeRoot32BitConstant(ID3D12GraphicsCommandList
     if (gRecording && gRecording->list == list)
     {
         gRecording->hostRootState.OnSetConstant(rootParamIndex, srcData, destOffsetIn32BitValues);
+        if (gRecording->dp4aDotPort)
+            xefg_dp4a_port::OnSetConstant(rootParamIndex, srcData, destOffsetIn32BitValues);
         if (rootParamIndex == 2u)
         {
             if (destOffsetIn32BitValues == 0u)
@@ -631,6 +647,8 @@ void STDMETHODCALLTYPE HookSetComputeRoot32BitConstants(ID3D12GraphicsCommandLis
     if (gRecording && gRecording->list == list)
     {
         gRecording->hostRootState.OnSetConstants(rootParamIndex, num32BitValues, pSrcData, destOffsetIn32BitValues);
+        if (gRecording->dp4aDotPort)
+            xefg_dp4a_port::OnSetConstants(rootParamIndex, num32BitValues, pSrcData, destOffsetIn32BitValues);
         if (gRecording->flowTime > 0.0f)
         {
             FallbackFlowScale::RecordRootConstants(gRecording->rootConstants, gRecording->rootConstantsCount,
@@ -657,7 +675,11 @@ void STDMETHODCALLTYPE HookSetComputeRootConstantBufferView(ID3D12GraphicsComman
                                                             D3D12_GPU_VIRTUAL_ADDRESS bufferLocation)
 {
     if (gRecording && gRecording->list == list)
+    {
         gRecording->hostRootState.OnSetCbv(rootParamIndex, bufferLocation);
+        if (gRecording->dp4aDotPort)
+            xefg_dp4a_port::OnSetCbv(rootParamIndex, bufferLocation);
+    }
     gLists.entries[I].original.setRootCbv(list, rootParamIndex, bufferLocation);
 }
 
@@ -666,7 +688,11 @@ void STDMETHODCALLTYPE HookSetComputeRootShaderResourceView(ID3D12GraphicsComman
                                                             D3D12_GPU_VIRTUAL_ADDRESS bufferLocation)
 {
     if (gRecording && gRecording->list == list)
+    {
         gRecording->hostRootState.OnSetSrv(rootParamIndex, bufferLocation);
+        if (gRecording->dp4aDotPort)
+            xefg_dp4a_port::OnSetSrv(rootParamIndex, bufferLocation);
+    }
     gLists.entries[I].original.setRootSrv(list, rootParamIndex, bufferLocation);
 }
 
@@ -675,7 +701,11 @@ void STDMETHODCALLTYPE HookSetComputeRootUnorderedAccessView(ID3D12GraphicsComma
                                                              D3D12_GPU_VIRTUAL_ADDRESS bufferLocation)
 {
     if (gRecording && gRecording->list == list)
+    {
         gRecording->hostRootState.OnSetUav(rootParamIndex, bufferLocation);
+        if (gRecording->dp4aDotPort)
+            xefg_dp4a_port::OnSetUav(rootParamIndex, bufferLocation);
+    }
     gLists.entries[I].original.setRootUav(list, rootParamIndex, bufferLocation);
 }
 
@@ -804,7 +834,11 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
                 {
                     auto& slot = recording->rootConstants[i];
                     if (FallbackFlowScale::TryPatchNetConstants(slot.words.data(), slot.count, activeFlowTime, activeRetimed))
+                    {
                         gLists.entries[I].original.setConstants(list, slot.index, slot.count, slot.words.data(), 0);
+                        if (recording->dp4aDotPort)
+                            xefg_dp4a_port::OnSetConstants(slot.index, slot.count, slot.words.data(), 0);
+                    }
                 }
             }
             else if (recording->flowKind == FallbackFlowScale::ShaderKind::FlowUp)
@@ -869,6 +903,11 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
                 }
             }
         }
+    }
+    if (recording && recording->list == list && recording->dp4aDotPort)
+    {
+        if (xefg_dp4a_port::OnDispatch(list, x, y, z))
+            return;
     }
     bool postDispatchAfterStock = false;
     if (recording && recording->list == list && recording->layer && !gNativeDegraded.load(std::memory_order_acquire))
@@ -2990,7 +3029,8 @@ void EndDot4(xefgd_result_t result, bool& usedDot4, const char*& skipReason) noe
 void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* list, float flowTime,
                             uint32_t frameIndex, uint32_t frameCount,
                             bool shareFlows, uint64_t shareGeneration,
-                            bool perBatch, bool padSplat) noexcept
+                            bool perBatch, bool padSplat,
+                            bool dp4aDotPort, uint32_t dp4aDotWaveSize) noexcept
 {
     static const bool sDisabled = IsEnvOn(L"XEFG_DISABLE_FALLBACK_FLOW_SCALE");
     auto& st = gActiveFallbackFlow;
@@ -2999,7 +3039,7 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
         gFallbackFlowUpReady.load(std::memory_order_acquire) &&
         !gFallbackFlowUpFailed.load(std::memory_order_acquire);
     const bool wantPadSplat = padSplat && PaddedSplatReady();
-    if (!wantFlowScale && !wantPadSplat)
+    if (!wantFlowScale && !wantPadSplat && !dp4aDotPort)
     {
         return;
     }
@@ -3007,10 +3047,26 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
     st.recording.context = context;
     st.recording.flowTime = wantFlowScale ? flowTime : 0.0f;
     st.recording.padSplat = wantPadSplat;
+    st.recording.dp4aDotPort = dp4aDotPort;
     st.recording.flowScaleOnly = true;
     st.recording.perBatchShare = perBatch;
     st.hooks = CheckRecordingHooks(list);
     st.recording.list = st.hooks.status == HookStatus::Ready ? list : nullptr;
+    if (st.recording.list && dp4aDotPort && st.hooks.original)
+    {
+        xefg_dp4a_port::CmdListOrig dp4aOrig{};
+        dp4aOrig.bind = st.hooks.original->bind;
+        dp4aOrig.setRootSig = st.hooks.original->setRootSig;
+        dp4aOrig.setRootTable = st.hooks.original->setRootTable;
+        dp4aOrig.setConstant = st.hooks.original->setConstant;
+        dp4aOrig.setConstants = st.hooks.original->setConstants;
+        dp4aOrig.setRootCbv = st.hooks.original->setRootCbv;
+        dp4aOrig.setRootSrv = st.hooks.original->setRootSrv;
+        dp4aOrig.setRootUav = st.hooks.original->setRootUav;
+        dp4aOrig.dispatch = st.hooks.original->dispatch;
+        dp4aOrig.resourceBarrier = st.hooks.original->resourceBarrier;
+        xefg_dp4a_port::Begin(st.recording.list, dp4aOrig, dp4aDotWaveSize);
+    }
     st.ctxKey = reinterpret_cast<uintptr_t>(context);
     st.frameIndex = frameIndex;
     st.frameCount = frameCount;
@@ -3046,6 +3102,8 @@ void EndFallbackFlowScale(xefgd_result_t result) noexcept
     if (!st.active)
         return;
     st.active = false;
+    if (st.recording.dp4aDotPort)
+        xefg_dp4a_port::End();
     st.vptrSwap.reset();
     gRecording = st.prevRecording;
 

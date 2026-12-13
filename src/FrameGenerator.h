@@ -183,6 +183,9 @@ private:
 
 	ComPtr<ID3D12Device> device;
 	bool vkd3dInterop = false;
+	bool dp4aDotProbed = false;
+	bool dp4aDotPreferred = false;
+	uint32_t dp4aDotWaveSize = 32u;
 	Log::DredWatchdog dredWatchdog;
 	Settings settings;
 	VulkanPolicy::DepthPolarityLatch depthPolarityLatch;

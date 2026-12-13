@@ -256,16 +256,109 @@ inline std::string FormatDp4aPerfStateLog(std::string_view state, std::string_vi
 	return out;
 }
 
-inline std::string FormatDp4aPerfLogFields(bool shareFlows, bool flowUp, bool paddedSplat)
+// ---- v17r72: D3D12 DotProduct NetworkPort gate & per-part failure isolation --------------------------
+
+inline constexpr uint32_t kDotPortTotalParts = 3u;
+inline constexpr uint32_t kDotPortPartCoarse = 0u;
+inline constexpr uint32_t kDotPortPartRefine = 1u;
+inline constexpr uint32_t kDotPortPartUNet = 2u;
+
+inline constexpr const char* DotPortPartName(uint32_t part) noexcept
+{
+	switch (part)
+	{
+	case kDotPortPartCoarse: return "coarse";
+	case kDotPortPartRefine: return "refine";
+	case kDotPortPartUNet:   return "unet";
+	default:                 return "unknown";
+	}
+}
+
+struct DotPortGateInput
+{
+	int32_t effectivePath = kPathFallback;
+	int32_t model = kDp4aModel;
+	bool isD3D12 = false;
+	bool dotProductsPreferred = false; // AMD RDNA 2 + SM 6.6 + WaveOps
+	bool degradedToFallback = false;
+	bool wholePathEnvDisabled = false; // XEFG_DP4A_PERF=0
+	bool portEnvDisabled = false;      // XEFG_DP4A_PORT=0 or DLSSG_TO_XEFG_PORT=0
+};
+
+struct DotPortGateDecision
+{
+	bool active = false;
+	const char* reason = "inactive";
+};
+
+inline constexpr DotPortGateDecision ResolveDotPortGate(const DotPortGateInput& in) noexcept
+{
+	if (in.effectivePath != kPathDp4aPerformance)
+		return { false, "other_path" };
+	if (in.model != kDp4aModel)
+		return { false, "other_model" };
+	if (!in.isD3D12)
+		return { false, "non_d3d12" };
+	if (in.wholePathEnvDisabled)
+		return { false, "env_disabled" };
+	if (in.portEnvDisabled)
+		return { false, "port_env_disabled" };
+	if (in.degradedToFallback)
+		return { false, "degraded" };
+	if (!in.dotProductsPreferred)
+		return { false, "dot_not_preferred" };
+	return { true, "rdna2_dot_preferred" };
+}
+
+// Marks only the part(s) in failedPartMask as failed (bits 0..2), returning newly failed bits.
+inline constexpr uint8_t ApplyDotPortKernelFailure(uint8_t& partFailedMask, uint8_t failedPartMask) noexcept
+{
+	const uint8_t clamped = static_cast<uint8_t>(failedPartMask & 0x7u);
+	const uint8_t newlyFailed = static_cast<uint8_t>(clamped & ~partFailedMask);
+	partFailedMask = static_cast<uint8_t>(partFailedMask | clamped);
+	return newlyFailed;
+}
+
+inline constexpr uint32_t CountActiveDotPortParts(uint8_t partFailedMask) noexcept
+{
+	uint32_t active = 0u;
+	for (uint32_t i = 0u; i < kDotPortTotalParts; ++i)
+	{
+		if ((partFailedMask & (1u << i)) == 0u)
+			++active;
+	}
+	return active;
+}
+
+inline std::string FormatDp4aDotPortFields(uint32_t portedParts)
+{
+	const uint32_t clamped = portedParts > kDotPortTotalParts ? kDotPortTotalParts : portedParts;
+	std::string out;
+	out.reserve(32u);
+	out += "\"port\":\"dot\",\"parts\":\"";
+	out += std::to_string(clamped);
+	out += "/";
+	out += std::to_string(kDotPortTotalParts);
+	out += "\"";
+	return out;
+}
+
+inline std::string FormatDp4aPerfLogFields(bool shareFlows, bool flowUp, bool paddedSplat,
+	bool dotPortActive = false, uint32_t dotPortParts = 0u)
 {
 	std::string out;
-	out.reserve(96u);
+	out.reserve(128u);
 	out += "\"matrix\":\"off\",\"share_flows\":";
 	out += shareFlows ? "true" : "false";
 	out += ",\"flow_up\":";
 	out += flowUp ? "true" : "false";
 	out += ",\"padded_splat\":";
 	out += paddedSplat ? "true" : "false";
+	if (dotPortActive)
+	{
+		out += ",";
+		out += FormatDp4aDotPortFields(dotPortParts);
+	}
 	return out;
 }
 

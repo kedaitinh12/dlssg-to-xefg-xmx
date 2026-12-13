@@ -308,6 +308,69 @@ enum D3D_ROOT_SIGNATURE_VERSION
 {
 	D3D_ROOT_SIGNATURE_VERSION_1 = 0x1,
 	D3D_ROOT_SIGNATURE_VERSION_1_0 = 0x1,
+	D3D_ROOT_SIGNATURE_VERSION_1_1 = 0x2,
+};
+
+struct D3D12_DESCRIPTOR_RANGE1
+{
+	D3D12_DESCRIPTOR_RANGE_TYPE RangeType;
+	UINT NumDescriptors;
+	UINT BaseShaderRegister;
+	UINT RegisterSpace;
+	UINT Flags;
+	UINT OffsetInDescriptorsFromTableStart;
+};
+
+struct D3D12_ROOT_DESCRIPTOR_TABLE1
+{
+	UINT NumDescriptorRanges;
+	const D3D12_DESCRIPTOR_RANGE1* pDescriptorRanges;
+};
+
+struct D3D12_ROOT_DESCRIPTOR1
+{
+	UINT ShaderRegister;
+	UINT RegisterSpace;
+	UINT Flags;
+};
+
+struct D3D12_ROOT_PARAMETER1
+{
+	D3D12_ROOT_PARAMETER_TYPE ParameterType;
+	union
+	{
+		D3D12_ROOT_DESCRIPTOR_TABLE1 DescriptorTable;
+		D3D12_ROOT_CONSTANTS Constants;
+		D3D12_ROOT_DESCRIPTOR1 Descriptor;
+	};
+	D3D12_SHADER_VISIBILITY ShaderVisibility;
+};
+
+struct D3D12_ROOT_SIGNATURE_DESC1
+{
+	UINT NumParameters;
+	const D3D12_ROOT_PARAMETER1* pParameters;
+	UINT NumStaticSamplers;
+	const void* pStaticSamplers;
+	D3D12_ROOT_SIGNATURE_FLAGS Flags;
+};
+
+struct D3D12_VERSIONED_ROOT_SIGNATURE_DESC
+{
+	D3D_ROOT_SIGNATURE_VERSION Version;
+	union
+	{
+		D3D12_ROOT_SIGNATURE_DESC Desc_1_0;
+		D3D12_ROOT_SIGNATURE_DESC1 Desc_1_1;
+	};
+};
+
+struct ID3D12VersionedRootSignatureDeserializer : IUnknown
+{
+	virtual HRESULT STDMETHODCALLTYPE GetRootSignatureDescAtVersion(
+		D3D_ROOT_SIGNATURE_VERSION convertToVersion,
+		const D3D12_VERSIONED_ROOT_SIGNATURE_DESC** ppDesc) = 0;
+	virtual const D3D12_VERSIONED_ROOT_SIGNATURE_DESC* STDMETHODCALLTYPE GetUnconvertedRootSignatureDesc() = 0;
 };
 
 struct D3D12_SHADER_BYTECODE
@@ -727,6 +790,8 @@ struct ID3D12Device : ID3D12Object
 struct ID3DBlob;
 extern "C++" HRESULT D3D12SerializeRootSignature(const D3D12_ROOT_SIGNATURE_DESC* pRootSignature,
 	D3D_ROOT_SIGNATURE_VERSION Version, ID3DBlob** ppBlob, ID3DBlob** ppErrorBlob);
+extern "C++" HRESULT D3D12CreateVersionedRootSignatureDeserializer(const void* pSrcData, SIZE_T SrcDataSizeInBytes,
+	REFIID pRootSignatureDeserializerInterface, void** ppRootSignatureDeserializer);
 
 // DRED
 enum D3D12_DRED_ENABLEMENT { D3D12_DRED_ENABLEMENT_FORCED_ON };

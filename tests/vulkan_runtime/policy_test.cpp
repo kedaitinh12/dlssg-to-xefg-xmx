@@ -18,6 +18,7 @@
 #include "MfgPort/Wmma/WmmaLayerMaskPolicy.h"
 #include "MfgPort/Cuda/CudaPolicy.h"
 #include "MfgPort/Dp4aPerformancePolicy.h"
+#include "MfgPort/Dp4aShaders/PortDot.h"
 #include "vulkan/Vkd3dInteropPolicy.h"
 #include "MfgPort/Wmma/DispatchGraphPolicy.h"
 #include "MfgPort/Wmma/VariantSelectionPolicy.h"
@@ -5162,6 +5163,117 @@ int main()
 				CHECK(sm.IsGpuMarkedBroken());
 				CHECK(sm.Evaluate(in).activeTier == HudTier::ActiveTier::Tier3Hybrid);
 			}
+		}
+	}
+
+	// ---- v17r72: D3D12 DotProduct NetworkPort gate, per-part failure isolation & log format ----
+	{
+		using namespace xefg_dp4a_perf;
+
+		// PortDot.h struct layout assertions (must match upstream PortDotDxil.h)
+		CHECK(sizeof(PortDotConv) == 40u);
+		CHECK(sizeof(PortUNetDotVariant) == 48u);
+
+		// Activation gate: active ONLY on DP4A Performance + Model 18 + D3D12 + RDNA 2 DotProducts preferred
+		DotPortGateInput base{};
+		base.effectivePath = kPathDp4aPerformance;
+		base.model = kDp4aModel;
+		base.isD3D12 = true;
+		base.dotProductsPreferred = true;
+		base.degradedToFallback = false;
+		base.wholePathEnvDisabled = false;
+		base.portEnvDisabled = false;
+
+		{
+			const auto d = ResolveDotPortGate(base);
+			CHECK(d.active);
+			CHECK(std::string_view(d.reason) == "rdna2_dot_preferred");
+		}
+		{
+			auto in = base; in.effectivePath = kPathFallback;
+			const auto d = ResolveDotPortGate(in);
+			CHECK(!d.active);
+			CHECK(std::string_view(d.reason) == "other_path");
+		}
+		{
+			auto in = base; in.effectivePath = kPathWmma;
+			CHECK(!ResolveDotPortGate(in).active);
+		}
+		{
+			auto in = base; in.model = 16;
+			const auto d = ResolveDotPortGate(in);
+			CHECK(!d.active);
+			CHECK(std::string_view(d.reason) == "other_model");
+		}
+		{
+			auto in = base; in.isD3D12 = false;
+			const auto d = ResolveDotPortGate(in);
+			CHECK(!d.active);
+			CHECK(std::string_view(d.reason) == "non_d3d12");
+		}
+		{
+			auto in = base; in.dotProductsPreferred = false;
+			const auto d = ResolveDotPortGate(in);
+			CHECK(!d.active);
+			CHECK(std::string_view(d.reason) == "dot_not_preferred");
+		}
+		{
+			auto in = base; in.degradedToFallback = true;
+			const auto d = ResolveDotPortGate(in);
+			CHECK(!d.active);
+			CHECK(std::string_view(d.reason) == "degraded");
+		}
+		{
+			auto in = base; in.wholePathEnvDisabled = true;
+			const auto d = ResolveDotPortGate(in);
+			CHECK(!d.active);
+			CHECK(std::string_view(d.reason) == "env_disabled");
+		}
+		{
+			auto in = base; in.portEnvDisabled = true;
+			const auto d = ResolveDotPortGate(in);
+			CHECK(!d.active);
+			CHECK(std::string_view(d.reason) == "port_env_disabled");
+		}
+
+		// Per-part kernel creation failure isolation (failing one part keeps others active)
+		{
+			uint8_t failedMask = 0u;
+			CHECK(CountActiveDotPortParts(failedMask) == 3u);
+			CHECK(std::string_view(DotPortPartName(kDotPortPartCoarse)) == "coarse");
+			CHECK(std::string_view(DotPortPartName(kDotPortPartRefine)) == "refine");
+			CHECK(std::string_view(DotPortPartName(kDotPortPartUNet)) == "unet");
+
+			// UNet kernel failure only disables UNet; coarse & refine stay active (2/3)
+			const uint8_t newly1 = ApplyDotPortKernelFailure(failedMask, 1u << kDotPortPartUNet);
+			CHECK(newly1 == (1u << kDotPortPartUNet));
+			CHECK(CountActiveDotPortParts(failedMask) == 2u);
+
+			// Repeating the same failure reports 0 newly failed bits (one-shot log)
+			CHECK(ApplyDotPortKernelFailure(failedMask, 1u << kDotPortPartUNet) == 0u);
+			CHECK(CountActiveDotPortParts(failedMask) == 2u);
+
+			// Shared kernel failure across coarse + refine disables both remaining parts -> 0/3
+			const uint8_t newly2 = ApplyDotPortKernelFailure(
+				failedMask, (1u << kDotPortPartCoarse) | (1u << kDotPortPartRefine));
+			CHECK(newly2 == ((1u << kDotPortPartCoarse) | (1u << kDotPortPartRefine)));
+			CHECK(CountActiveDotPortParts(failedMask) == 0u);
+		}
+
+		// Structured log formatting
+		{
+			const auto noPort = FormatDp4aPerfLogFields(true, true, true);
+			CHECK(noPort.find("\"port\"") == std::string::npos);
+
+			const auto withPort3 = FormatDp4aPerfLogFields(true, true, true, true, 3u);
+			CHECK(withPort3.find("\"matrix\":\"off\"") != std::string::npos);
+			CHECK(withPort3.find("\"port\":\"dot\",\"parts\":\"3/3\"") != std::string::npos);
+
+			const auto withPort2 = FormatDp4aPerfLogFields(true, true, false, true, 2u);
+			CHECK(withPort2.find("\"port\":\"dot\",\"parts\":\"2/3\"") != std::string::npos);
+
+			// Clamps >3 to 3/3
+			CHECK(FormatDp4aDotPortFields(9u) == "\"port\":\"dot\",\"parts\":\"3/3\"");
 		}
 	}
 

@@ -25,8 +25,9 @@ namespace
 	using Microsoft::WRL::ComPtr;
 
 	std::atomic<LogFn> gLog{ nullptr };
-	std::atomic<uint8_t> gObservedBits{ 0u }; // bit0=observed, bit1=shareFlows, bit2=flowUp, bit3=paddedSplat
+	std::atomic<uint8_t> gObservedBits{ 0u }; // bit0=observed, bit1=shareFlows, bit2=flowUp, bit3=paddedSplat, bit4=dotPortActive, bits5..6=dotPortParts(0..3)
 	std::atomic<bool> gLoggedDp4aPerf{ false };
+	std::atomic<bool> gLoggedDp4aDotPortReady{ false };
 	std::atomic<bool> gLoggedFallback{ false };
 	std::atomic<bool> gLatchedOff{ false };
 	std::atomic<bool> gFallenBack{ false };
@@ -142,8 +143,14 @@ void SetLogFunction(LogFn fn) noexcept
 
 bool IsDisabledByEnv() noexcept
 {
-	static const bool sDisabled = EnvEqualsZero(L"XEFG_DP4A_PERF") || EnvEqualsZero(L"DLSSG_TO_XEFG_PORT");
+	static const bool sDisabled = EnvEqualsZero(L"XEFG_DP4A_PERF");
 	return sDisabled;
+}
+
+bool IsPortDisabledByEnv() noexcept
+{
+	static const bool sPortDisabled = EnvEqualsZero(L"XEFG_DP4A_PORT") || EnvEqualsZero(L"DLSSG_TO_XEFG_PORT");
+	return sPortDisabled;
 }
 
 void InitCrashLatch(const LUID& adapterLuid, uint32_t deviceId) noexcept
@@ -271,20 +278,38 @@ void NotifyCleanExit() noexcept
 		DeleteCrashLatchFile();
 }
 
-void RecordDp4aPerfRuntime(bool shareFlows, bool flowUp, bool paddedSplat) noexcept
+void RecordDp4aPerfRuntime(bool shareFlows, bool flowUp, bool paddedSplat,
+	bool dotPortActive, uint32_t dotPortParts) noexcept
 {
+	const uint32_t clampedParts = dotPortParts > kDotPortTotalParts ? kDotPortTotalParts : dotPortParts;
 	const uint8_t bits = static_cast<uint8_t>(
 		0x1u |
 		(shareFlows ? 0x2u : 0u) |
 		(flowUp ? 0x4u : 0u) |
-		(paddedSplat ? 0x8u : 0u));
+		(paddedSplat ? 0x8u : 0u) |
+		(dotPortActive ? 0x10u : 0u) |
+		((clampedParts & 0x3u) << 5u));
 	gObservedBits.store(bits, std::memory_order_release);
 
 	if (!gLoggedDp4aPerf.exchange(true, std::memory_order_acq_rel))
 	{
+		if (dotPortActive && clampedParts > 0u)
+			gLoggedDp4aDotPortReady.store(true, std::memory_order_release);
 		try
 		{
-			EmitLog("dp4a_performance", FormatDp4aPerfLogFields(shareFlows, flowUp, paddedSplat));
+			EmitLog("dp4a_performance",
+				FormatDp4aPerfLogFields(shareFlows, flowUp, paddedSplat, dotPortActive, clampedParts));
+		}
+		catch (...)
+		{
+		}
+	}
+	else if (dotPortActive && clampedParts > 0u &&
+		!gLoggedDp4aDotPortReady.exchange(true, std::memory_order_acq_rel))
+	{
+		try
+		{
+			EmitLog("dp4a_performance", FormatDp4aDotPortFields(clampedParts));
 		}
 		catch (...)
 		{
@@ -314,6 +339,8 @@ RuntimeStatus GetRuntimeStatus() noexcept
 	s.shareFlows = (bits & 0x2u) != 0u;
 	s.flowUp = (bits & 0x4u) != 0u;
 	s.paddedSplat = (bits & 0x8u) != 0u;
+	s.dotPortActive = (bits & 0x10u) != 0u;
+	s.dotPortParts = static_cast<uint32_t>((bits >> 5u) & 0x3u);
 	return s;
 }
 

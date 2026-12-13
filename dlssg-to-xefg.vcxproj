@@ -81,6 +81,9 @@
     <ClCompile Include="src\MfgPort\Cuda\cuda_route.cpp" />
     <ClCompile Include="src\MfgPort\Cuda\cuda_vulkan.cpp" />
     <ClCompile Include="src\MfgPort\Dp4aPort.cpp" />
+    <ClCompile Include="src\MfgPort\Dp4aNetworkPort.cpp">
+      <AdditionalOptions>/bigobj %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
     <ClCompile Include="src\MfgPort\Wmma\wmma_route.cpp" />
     <ClCompile Include="src\Plugin.cpp" />
     <ClCompile Include="src\RealVendor.cpp" />
@@ -147,6 +150,13 @@
     <ClInclude Include="src\MfgPort\CrashLatchPolicy.h" />
     <ClInclude Include="src\MfgPort\Dp4aPerformancePolicy.h" />
     <ClInclude Include="src\MfgPort\Dp4aPort.h" />
+    <ClInclude Include="src\MfgPort\Dp4aNetworkPort.h" />
+    <ClInclude Include="src\MfgPort\Dp4aShaders\PortDot.h" />
+    <ClInclude Include="src\MfgPort\Dp4aShaders\PortDotDxil.h" />
+    <ClInclude Include="src\MfgPort\Dp4aShaders\PortCoarse.h" />
+    <ClInclude Include="src\MfgPort\Dp4aShaders\PortRefine.h" />
+    <ClInclude Include="src\MfgPort\Dp4aShaders\PortRefineDot.h" />
+    <ClInclude Include="src\MfgPort\Dp4aShaders\PortUNetUp.h" />
     <ClInclude Include="src\MfgPort\ExecuteGuard.h" />
     <ClInclude Include="src\MfgPort\FallbackFlowScalePolicy.h" />
     <ClInclude Include="src\pacing\CadenceClock.h" />

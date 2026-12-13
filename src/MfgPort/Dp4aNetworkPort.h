@@ -1,0 +1,74 @@
+#pragma once
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Trimmed upstream dlssg-to-xefg D3D12 DotProduct NetworkPort for Model 18
+// (coarse flow net, refinement flow net, fusion U-Net; INT8 DP4A, NO matrix cores).
+// Upstream source: dlssg-to-xefg NetworkPort.cpp (SHA-256 be841cbd7eb2, 2026-12-13).
+//
+// Ownership: wmma_route.cpp remains the sole owner of ID3D12GraphicsCommandList vtable hooks
+// and forwards root-state and dispatch events here after ShareFlows and FlowUp retiming.
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+
+#if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
+#include <d3d12.h>
+
+namespace xefg_dp4a_port
+{
+
+using LogFn = void (*)(const char* stage, const std::string& fields) noexcept;
+
+struct CmdListOrig
+{
+	void (STDMETHODCALLTYPE* bind)(ID3D12GraphicsCommandList*, ID3D12PipelineState*) = nullptr;
+	void (STDMETHODCALLTYPE* setRootSig)(ID3D12GraphicsCommandList*, ID3D12RootSignature*) = nullptr;
+	void (STDMETHODCALLTYPE* setRootTable)(ID3D12GraphicsCommandList*, UINT, D3D12_GPU_DESCRIPTOR_HANDLE) = nullptr;
+	void (STDMETHODCALLTYPE* setConstant)(ID3D12GraphicsCommandList*, UINT, UINT, UINT) = nullptr;
+	void (STDMETHODCALLTYPE* setConstants)(ID3D12GraphicsCommandList*, UINT, UINT, const void*, UINT) = nullptr;
+	void (STDMETHODCALLTYPE* setRootCbv)(ID3D12GraphicsCommandList*, UINT, D3D12_GPU_VIRTUAL_ADDRESS) = nullptr;
+	void (STDMETHODCALLTYPE* setRootSrv)(ID3D12GraphicsCommandList*, UINT, D3D12_GPU_VIRTUAL_ADDRESS) = nullptr;
+	void (STDMETHODCALLTYPE* setRootUav)(ID3D12GraphicsCommandList*, UINT, D3D12_GPU_VIRTUAL_ADDRESS) = nullptr;
+	void (STDMETHODCALLTYPE* dispatch)(ID3D12GraphicsCommandList*, UINT, UINT, UINT) = nullptr;
+	void (STDMETHODCALLTYPE* resourceBarrier)(ID3D12GraphicsCommandList*, UINT, const D3D12_RESOURCE_BARRIER*) = nullptr;
+};
+
+void SetLog(LogFn fn) noexcept;
+
+// Checks AMD RDNA 2 + Shader Model 6.6 + WaveOps, selecting wave32 (default) or wave64.
+bool CheckDotProductsPreferred(ID3D12Device* device, uint32_t vendorId, bool isRdna2, uint32_t& outWaveSize) noexcept;
+
+// True on the worker thread while compiling a ported dot/repack/up kernel PSO so device hooks skip it.
+bool IsCreatingKernel() noexcept;
+
+// Called from HookCreateComputePipelineState for provider compute PSOs.
+void OnPipeline(ID3D12PipelineState* pso, const void* blob, size_t size) noexcept;
+
+// Called by wmma_route around XeFG::Execute when DP4A Performance DotProduct port is active.
+void Begin(ID3D12GraphicsCommandList* list, const CmdListOrig& orig, uint32_t waveSize) noexcept;
+void End() noexcept;
+
+// Forwarded from wmma_route's single command-list vtable hook while Begin..End is active.
+void OnResetOrClear() noexcept;
+void OnSetPipelineState(ID3D12PipelineState* pso) noexcept;
+void OnSetRootSignature(ID3D12RootSignature* rootSignature) noexcept;
+void OnSetTable(UINT rootParamIndex, D3D12_GPU_DESCRIPTOR_HANDLE baseDescriptor) noexcept;
+void OnSetConstant(UINT rootParamIndex, UINT srcData, UINT destOffset) noexcept;
+void OnSetConstants(UINT rootParamIndex, UINT num32BitValues, const void* pSrcData, UINT destOffset) noexcept;
+void OnSetCbv(UINT rootParamIndex, D3D12_GPU_VIRTUAL_ADDRESS bufferLocation) noexcept;
+void OnSetSrv(UINT rootParamIndex, D3D12_GPU_VIRTUAL_ADDRESS bufferLocation) noexcept;
+void OnSetUav(UINT rootParamIndex, D3D12_GPU_VIRTUAL_ADDRESS bufferLocation) noexcept;
+
+// Returns true if the dispatch was consumed (buffered or replaced/replayed by the port).
+// Returns false for non-ported shaders (FlowUp, PaddedSplat, etc.) or failed/disabled parts.
+bool OnDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z) noexcept;
+
+// Number of parts (0..3) actively ported on recent executions.
+uint32_t PortedParts() noexcept;
+
+// Drops device-bound kernels/tensors/shaders and waits for the background compiler thread to go idle.
+void Release(ID3D12Device* device) noexcept;
+
+} // namespace xefg_dp4a_port
+#endif
