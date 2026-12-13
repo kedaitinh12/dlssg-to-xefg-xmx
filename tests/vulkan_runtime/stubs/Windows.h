@@ -548,3 +548,37 @@ inline void SetThreadpoolTimer(PTP_TIMER, FILETIME*, DWORD, DWORD) {}
 inline void WaitForThreadpoolTimerCallbacks(PTP_TIMER, BOOL) {}
 inline void CloseThreadpoolTimer(PTP_TIMER) {}
 template <size_t N> inline int strcpy_s(char (&dst)[N], const char* src) { return (dst && src) ? 0 : 1; }
+
+// v17r75: EAT auto-attach & LdrRegisterDllNotification stubs for Linux check_syntax
+using PWSTR = wchar_t*;
+#ifndef MEM_COMMIT
+#define MEM_COMMIT 0x1000u
+#endif
+#ifndef MEM_RESERVE
+#define MEM_RESERVE 0x2000u
+#endif
+#ifndef MEM_RELEASE
+#define MEM_RELEASE 0x8000u
+#endif
+#ifndef MEM_FREE
+#define MEM_FREE 0x10000u
+#endif
+inline LPVOID WINAPI VirtualAlloc(LPVOID, SIZE_T, DWORD, DWORD) { return nullptr; }
+inline BOOL WINAPI VirtualFree(LPVOID, SIZE_T, DWORD) { return FALSE; }
+#ifndef IMAGE_DIRECTORY_ENTRY_EXPORT
+#define IMAGE_DIRECTORY_ENTRY_EXPORT 0u
+#endif
+struct IMAGE_EXPORT_DIRECTORY
+{
+	DWORD Characteristics;
+	DWORD TimeDateStamp;
+	WORD MajorVersion;
+	WORD MinorVersion;
+	DWORD Name;
+	DWORD Base;
+	DWORD NumberOfFunctions;
+	DWORD NumberOfNames;
+	DWORD AddressOfFunctions;
+	DWORD AddressOfNames;
+	DWORD AddressOfNameOrdinals;
+};

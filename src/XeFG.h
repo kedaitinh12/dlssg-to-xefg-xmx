@@ -175,6 +175,12 @@ namespace XeFG
 	// Locates the hidden API in module, false when it isn't a build we can drive. Replaces the previous module's API
 	bool Resolve(HMODULE module);
 
+	// Loader-lock-safe check against knownBuilds (TimeDateStamp + SizeOfImage only; zero Win32 API calls).
+	bool IsKnownBuildHeader(uint32_t timeDateStamp, uint32_t sizeOfImage, const char** versionOut = nullptr) noexcept;
+
+	// Offline Authenticode verification for Intel publisher on an already-loaded module (NEVER call under loader lock).
+	bool VerifyModuleIntelAuthenticode(HMODULE module) noexcept;
+
 	// Process wide settings, they apply to contexts created afterwards
 	void SetMaxInterpolatedFrames(uint32_t maxFrames); // the library's default cap is 3
 	// Clears any previous max-frames override so libxess_fg.dll uses its native default cap (3)

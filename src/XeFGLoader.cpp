@@ -367,3 +367,32 @@ std::string XeFG::LoadDiagnostic()
 	std::scoped_lock lock(gDiagnosticMutex);
 	return gLoadDiagnostic;
 }
+
+bool XeFG::VerifyModuleIntelAuthenticode(HMODULE module) noexcept
+{
+	if (!module)
+		return false;
+	if (AllowUntrustedXeFGDll())
+		return true;
+	try
+	{
+		const auto path = ModulePath(module);
+		if (path.empty())
+			return false;
+		std::string signer;
+		uint32_t trustStatus = 0;
+		const auto sig = VerifyFileAuthenticode(path, signer, trustStatus);
+		if (sig == XeFGLoaderPolicy::SignatureStatus::ValidIntel ||
+			sig == XeFGLoaderPolicy::SignatureStatus::VerifierUnavailable)
+		{
+			return true;
+		}
+		Log::Warn("xefg_host Authenticode check rejected {} (signer='{}', trust={:#x})",
+			Log::PathToUtf8(path), signer, trustStatus);
+		return false;
+	}
+	catch (...)
+	{
+		return false;
+	}
+}

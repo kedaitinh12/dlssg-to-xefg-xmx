@@ -40,7 +40,8 @@ inline constexpr uint32_t kRefLlGate            = 0x00D1C9u;
 enum class HostMode : int32_t
 {
 	Auto = 0,
-	Off  = 1,
+	On   = 1,
+	Off  = 2,
 };
 
 struct HostRouteInput
@@ -427,5 +428,243 @@ inline bool BuildXeFgUnlockPatches(
 	}
 
 	return true;
+}
+
+// ---- v17r75: Auto-attach EAT detour policy, stub-page selection & transaction ----
+
+enum class AutoAttachOutcome : uint8_t
+{
+	AttachAutoDetour = 0,
+	Skip = 1,
+};
+
+struct HostAutoAttachInput
+{
+	HostMode userMode = HostMode::Auto;
+	bool envForceOff = false;
+	bool envForceOn = false;
+	bool allAdaptersIntel = false; // true ONLY when every hardware GPU adapter is Intel
+	bool hasForeignMod = false;
+	bool isProxyMode = false;      // OptiScaler loaded our DLL via [Libraries] XeFGPath
+	bool alreadyAttached = false;
+	bool knownBuild = false;
+	bool isIgxessFg = false;       // driver-shipped igxess_fg.dll must never be attached
+	bool poisoned = false;
+};
+
+struct HostAutoAttachDecision
+{
+	AutoAttachOutcome outcome = AutoAttachOutcome::Skip;
+	const char* attach = "skipped"; // "auto_detour" | "proxy" | "skipped"
+	const char* reason = "unknown";
+};
+
+inline constexpr HostAutoAttachDecision SelectAutoAttachDecision(const HostAutoAttachInput& in) noexcept
+{
+	if (in.poisoned)
+		return { AutoAttachOutcome::Skip, "skipped", "poisoned" };
+
+	if (in.isProxyMode)
+		return { AutoAttachOutcome::Skip, "proxy", "proxy_active" };
+
+	if (in.alreadyAttached)
+		return { AutoAttachOutcome::Skip, "skipped", "already_attached" };
+
+	if (in.envForceOff)
+		return { AutoAttachOutcome::Skip, "skipped", "env_disabled" };
+
+	if (!in.envForceOn && in.userMode == HostMode::Off)
+		return { AutoAttachOutcome::Skip, "skipped", "user_disabled" };
+
+	if (in.isIgxessFg)
+		return { AutoAttachOutcome::Skip, "skipped", "igxess_fg" };
+
+	if (!in.knownBuild)
+		return { AutoAttachOutcome::Skip, "skipped", "unknown_build" };
+
+	if (in.hasForeignMod)
+		return { AutoAttachOutcome::Skip, "skipped", "foreign_mod" };
+
+	if (in.allAdaptersIntel)
+		return { AutoAttachOutcome::Skip, "skipped", "intel_only" };
+
+	return { AutoAttachOutcome::AttachAutoDetour, "auto_detour", "ok" };
+}
+
+inline constexpr uint64_t kEatStubAllocGranularity = 0x10000ull; // 64 KiB Windows VirtualAlloc granularity
+inline constexpr uint64_t kMaxUint32Rva            = 0xFFFFFFFFull;
+inline constexpr size_t   kEatStubEntrySize        = 16u;        // FF 25 00 00 00 00 + imm64 + CC CC
+
+inline constexpr uint64_t AlignUp64(uint64_t value, uint64_t align) noexcept
+{
+	if (align == 0u)
+		return value;
+	const uint64_t rem = value % align;
+	if (rem == 0u)
+		return value;
+	const uint64_t add = align - rem;
+	if (value > UINT64_MAX - add)
+		return 0u;
+	return value + add;
+}
+
+// Validates that [candidate, candidate + stubPageSize) lies strictly above [moduleBase, moduleBase + sizeOfImage),
+// is 64 KiB aligned, and every byte's 32-bit RVA from moduleBase fits without uint32_t overflow.
+inline constexpr bool IsValidEatStubPageAddress(
+	uint64_t moduleBase,
+	uint32_t sizeOfImage,
+	uint64_t candidate,
+	uint32_t stubPageSize) noexcept
+{
+	if (moduleBase == 0u || sizeOfImage == 0u || stubPageSize == 0u)
+		return false;
+	if (candidate <= moduleBase)
+		return false;
+	if ((candidate % kEatStubAllocGranularity) != 0u)
+		return false;
+	if (moduleBase > UINT64_MAX - static_cast<uint64_t>(sizeOfImage))
+		return false;
+	const uint64_t imageEnd = moduleBase + static_cast<uint64_t>(sizeOfImage);
+	if (candidate < imageEnd)
+		return false;
+	const uint64_t rva = candidate - moduleBase;
+	if (rva > kMaxUint32Rva)
+		return false;
+	if (static_cast<uint64_t>(stubPageSize) > (kMaxUint32Rva - rva))
+		return false;
+	return true;
+}
+
+inline constexpr uint64_t FirstEatStubCandidate(
+	uint64_t moduleBase,
+	uint32_t sizeOfImage,
+	uint32_t stubPageSize) noexcept
+{
+	if (moduleBase == 0u || sizeOfImage == 0u || stubPageSize == 0u)
+		return 0u;
+	if (moduleBase > UINT64_MAX - static_cast<uint64_t>(sizeOfImage))
+		return 0u;
+	const uint64_t cand = AlignUp64(moduleBase + static_cast<uint64_t>(sizeOfImage), kEatStubAllocGranularity);
+	return IsValidEatStubPageAddress(moduleBase, sizeOfImage, cand, stubPageSize) ? cand : 0u;
+}
+
+inline constexpr uint64_t NextEatStubCandidate(
+	uint64_t moduleBase,
+	uint32_t sizeOfImage,
+	uint64_t currentCandidate,
+	uint32_t stubPageSize) noexcept
+{
+	if (currentCandidate == 0u)
+		return FirstEatStubCandidate(moduleBase, sizeOfImage, stubPageSize);
+	if (currentCandidate > UINT64_MAX - kEatStubAllocGranularity)
+		return 0u;
+	const uint64_t next = AlignUp64(currentCandidate + kEatStubAllocGranularity, kEatStubAllocGranularity);
+	return IsValidEatStubPageAddress(moduleBase, sizeOfImage, next, stubPageSize) ? next : 0u;
+}
+
+// Scans upward from AlignUp64(moduleBase + sizeOfImage, 64 KiB) within +4 GiB until tryAlloc(cand) succeeds.
+template <class TryAllocFn>
+uint64_t SelectEatStubPageAddress(
+	uint64_t moduleBase,
+	uint32_t sizeOfImage,
+	uint32_t stubPageSize,
+	TryAllocFn&& tryAlloc,
+	uint32_t maxProbes = 65536u) noexcept
+{
+	uint64_t cand = FirstEatStubCandidate(moduleBase, sizeOfImage, stubPageSize);
+	for (uint32_t i = 0; i < maxProbes && cand != 0u; ++i)
+	{
+		if (tryAlloc(cand))
+			return cand;
+		cand = NextEatStubCandidate(moduleBase, sizeOfImage, cand, stubPageSize);
+	}
+	return 0u;
+}
+
+// Builds a 16-byte x64 absolute indirect jump stub: FF 25 00 00 00 00 <targetAddr:8> CC CC.
+inline std::array<uint8_t, kEatStubEntrySize> BuildAbsJmpStub(uint64_t targetAddr) noexcept
+{
+	std::array<uint8_t, kEatStubEntrySize> out{};
+	out[0] = 0xFFu;
+	out[1] = 0x25u;
+	out[2] = 0x00u;
+	out[3] = 0x00u;
+	out[4] = 0x00u;
+	out[5] = 0x00u;
+	std::memcpy(out.data() + 6u, &targetAddr, sizeof(targetAddr));
+	out[14] = 0xCCu;
+	out[15] = 0xCCu;
+	return out;
+}
+
+// An EAT RVA pointing inside [exportDirRva, exportDirRva + exportDirSize) is a PE forwarder string, not code.
+inline constexpr bool IsExportRvaForwarder(uint32_t rva, uint32_t exportDirRva, uint32_t exportDirSize) noexcept
+{
+	return exportDirSize != 0u && rva >= exportDirRva && (rva - exportDirRva) < exportDirSize;
+}
+
+struct EatTargetCheck
+{
+	const char* name = nullptr;
+	bool found = false;
+	uint32_t slotIndex = 0;
+	uint32_t rva = 0;
+};
+
+struct EatValidationResult
+{
+	bool ok = false;
+	const char* reason = "unknown";
+	const char* failedExport = nullptr;
+};
+
+inline constexpr EatValidationResult ValidateEatTargets(
+	std::span<const EatTargetCheck> targets,
+	uint32_t exportDirRva,
+	uint32_t exportDirSize,
+	uint32_t sizeOfImage) noexcept
+{
+	if (targets.empty())
+		return { false, "empty_targets", nullptr };
+	if (sizeOfImage == 0u || exportDirRva == 0u || exportDirSize == 0u)
+		return { false, "invalid_export_dir", nullptr };
+
+	for (const auto& t : targets)
+	{
+		if (!t.found || t.rva == 0u)
+			return { false, "missing_export", t.name };
+		if (IsExportRvaForwarder(t.rva, exportDirRva, exportDirSize))
+			return { false, "forwarder_export", t.name };
+		if (t.rva >= sizeOfImage)
+			return { false, "rva_out_of_image", t.name };
+	}
+	return { true, "ok", nullptr };
+}
+
+struct EatRvaPatch
+{
+	uint32_t slotIndex = 0;
+	uint32_t originalRva = 0;
+	uint32_t replacementRva = 0;
+	const char* name = nullptr;
+};
+
+// All-or-nothing EAT RVA transaction: writes every replacementRva in order; if entry k fails,
+// restores entries k..0 in reverse order back to originalRva.
+template <class Backend>
+PatchResult ApplyEatTransaction(std::span<const EatRvaPatch> patches, Backend& backend) noexcept
+{
+	if (patches.empty())
+		return PatchResult::Rejected;
+	for (size_t i = 0; i < patches.size(); ++i)
+	{
+		if (backend.WriteRva(patches[i].slotIndex, patches[i].replacementRva))
+			continue;
+		bool restored = true;
+		for (size_t j = i + 1u; j > 0u; --j)
+			restored &= backend.WriteRva(patches[j - 1u].slotIndex, patches[j - 1u].originalRva);
+		return restored ? PatchResult::RolledBack : PatchResult::Poisoned;
+	}
+	return PatchResult::Success;
 }
 } // namespace XeFgHost

@@ -15,12 +15,14 @@
 #include "../vulkan/VulkanPolicy.h"
 #include "../PeVersion.h"
 #include "../Plugin.h"
+#include "../Util.h"
 #include "../XeFG.h"
 #include "../pacing/HostPresentWait.h"
 
 #include <Windows.h>
 #include <d3d12.h>
 #include <dxgi1_4.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <array>
@@ -32,6 +34,7 @@
 #include <fstream>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -96,8 +99,45 @@ struct xefg_swapchain_frame_constant_data_t;
 struct xefg_swapchain_present_status_t;
 struct xefg_swapchain_d3d12_resource_data_t;
 
+// MASM PROC FRAME tail-jump stubs (src/host/XeFgHostTailJump.asm).
+extern "C" void xefgSwapChainSetEnabled_Stub();
+extern "C" void xefgSwapChainSetLatencyReduction_Stub();
+
 namespace
 {
+// Self-contained ntdll LdrRegisterDllNotification ABI (avoids <winternl.h> collisions).
+struct XefgUnicodeString
+{
+	USHORT Length;
+	USHORT MaximumLength;
+	PWSTR Buffer;
+};
+static_assert(sizeof(XefgUnicodeString) == 16);
+
+struct XefgLdrDllLoadedNotificationData
+{
+	ULONG Flags;
+	const XefgUnicodeString* FullDllName;
+	const XefgUnicodeString* BaseDllName;
+	PVOID DllBase;
+	ULONG SizeOfImage;
+};
+static_assert(offsetof(XefgLdrDllLoadedNotificationData, BaseDllName) == 16);
+static_assert(offsetof(XefgLdrDllLoadedNotificationData, DllBase) == 24);
+static_assert(offsetof(XefgLdrDllLoadedNotificationData, SizeOfImage) == 32);
+
+union XefgLdrDllNotificationData
+{
+	XefgLdrDllLoadedNotificationData Loaded;
+	XefgLdrDllLoadedNotificationData Unloaded;
+};
+
+constexpr ULONG kLdrDllNotificationReasonLoaded = 1u;
+using XefgLdrDllNotificationCallback = VOID(CALLBACK*)(ULONG notificationReason,
+	const XefgLdrDllNotificationData* notificationData, PVOID context);
+using XefgLdrRegisterDllNotificationFn = LONG(NTAPI*)(ULONG flags,
+	XefgLdrDllNotificationCallback notificationFunction, PVOID context, PVOID* cookie);
+
 struct RealXeFgApi
 {
 	xefg_swapchain_result_t (*GetVersion)(xefg_swapchain_version_t*) = nullptr;
@@ -158,6 +198,8 @@ struct HostState
 	std::string unlockState = "none";
 	std::string versionString;
 	std::string routeState = "inactive";
+	std::string attachMode;
+	std::string attachReason;
 
 	XeFgHost::Win32ImageBackend fgBackend{};
 	XeFgHost::Win32ImageBackend llBackend{};
@@ -177,6 +219,48 @@ HostState& State()
 	return s;
 }
 
+// ---- Loader-lock-safe EAT auto-detour state ----
+// Populated before publishing gEatAttached=true; never mutated afterwards so Detour_* and
+// tail-jump Pre* handlers read gEatRealApi lock-free without calling GetProcAddress.
+RealXeFgApi gEatRealApi{};
+std::atomic<bool> gEatAttached{ false };
+std::atomic<HMODULE> gEatModule{ nullptr };
+std::atomic<bool> gEatPoisoned{ false };
+std::atomic<bool> gProxyModeActive{ false };
+std::atomic<bool> gAllAdaptersIntel{ false };
+std::atomic<bool> gCachedForeignMod{ false };
+std::atomic<bool> gEnvForceOffCached{ false };
+std::atomic<bool> gEnvForceOnCached{ false };
+std::atomic<HMODULE> gSelfModule{ nullptr };
+std::atomic<void*> gDllNotifyCookie{ nullptr };
+const char* gEatVersionLiteral = "unknown";
+
+// Deferred one-time attach log (written under loader lock with zero heap/Win32 calls, flushed outside loader lock).
+struct PendingAttachRecord
+{
+	const char* attach = "";
+	const char* reason = "";
+	const char* version = "unknown";
+};
+PendingAttachRecord gAttachRecord{};
+// 0 = empty, 1 = writing, 2 = ready to log, 3 = logged
+std::atomic<uint32_t> gAttachRecordState{ 0u };
+
+void RecordAttachOnce(const char* attach, const char* reason, const char* version) noexcept
+{
+	uint32_t expected = 0u;
+	if (!gAttachRecordState.compare_exchange_strong(expected, 1u, std::memory_order_acq_rel))
+		return;
+	gAttachRecord.attach = attach ? attach : "skipped";
+	gAttachRecord.reason = reason ? reason : "unknown";
+	gAttachRecord.version = (version && version[0]) ? version : "unknown";
+	gAttachRecordState.store(2u, std::memory_order_release);
+}
+
+std::once_flag gEatAuthenticodeOnce;
+std::atomic<bool> gEatAuthenticodeOk{ true };
+std::once_flag gEatResolveOnce;
+
 std::atomic<uint32_t> gActiveCallbacks{ 0 };
 
 struct CallbackScope
@@ -185,13 +269,59 @@ struct CallbackScope
 	~CallbackScope() noexcept { gActiveCallbacks.fetch_sub(1u, std::memory_order_release); }
 };
 
+HMODULE SelfModule() noexcept
+{
+	HMODULE cached = gSelfModule.load(std::memory_order_acquire);
+	if (cached)
+		return cached;
+	HMODULE mod = nullptr;
+	if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+		reinterpret_cast<LPCWSTR>(&SelfModule), &mod) && mod)
+	{
+		gSelfModule.store(mod, std::memory_order_release);
+	}
+	return mod;
+}
+
+bool EqualsAsciiInsensitive(std::wstring_view a, std::wstring_view b) noexcept
+{
+	if (a.size() != b.size())
+		return false;
+	for (size_t i = 0; i < a.size(); ++i)
+	{
+		wchar_t ca = a[i];
+		wchar_t cb = b[i];
+		if (ca >= L'A' && ca <= L'Z') ca = static_cast<wchar_t>(ca - L'A' + L'a');
+		if (cb >= L'A' && cb <= L'Z') cb = static_cast<wchar_t>(cb - L'A' + L'a');
+		if (ca != cb)
+			return false;
+	}
+	return true;
+}
+
+XeFgHost::HostMode ReadUserHostMode() noexcept
+{
+	const int32_t raw = Plugin::options.xefgHostMode.load(std::memory_order_relaxed);
+	// Stored values keep v17r74's meaning (0 = Auto, 1 = Off); On was added as 2.
+	if (raw == 1)
+		return XeFgHost::HostMode::Off;
+	if (raw == 2)
+		return XeFgHost::HostMode::On;
+	return XeFgHost::HostMode::Auto;
+}
+
+bool IsHostRouteActiveState(const std::string& state) noexcept
+{
+	return state == "active" || state == "attached";
+}
+
 template <typename Fn>
 void ResolveProc(HMODULE mod, const char* name, Fn& out) noexcept
 {
 	out = reinterpret_cast<Fn>(GetProcAddress(mod, name));
 }
 
-bool EnsureRealApiLocked(HostState& s) noexcept
+bool EnsureProxyRealApiLocked(HostState& s) noexcept
 {
 	if (s.apiResolved && s.fgModule)
 		return true;
@@ -234,11 +364,17 @@ bool EnsureRealApiLocked(HostState& s) noexcept
 	return s.apiResolved;
 }
 
-bool EnsureRealApi(RealXeFgApi& outApi) noexcept
+bool EnsureProxyRealApi(RealXeFgApi& outApi) noexcept
 {
+	gProxyModeActive.store(true, std::memory_order_release);
+	if (gEatAttached.load(std::memory_order_acquire))
+	{
+		outApi = gEatRealApi;
+		return true;
+	}
 	auto& s = State();
 	std::lock_guard lock(s.mutex);
-	if (!EnsureRealApiLocked(s))
+	if (!EnsureProxyRealApiLocked(s))
 		return false;
 	outApi = s.api;
 	return true;
@@ -256,6 +392,46 @@ void ReadEnvHostFlags(bool& forceOff, bool& forceOn) noexcept
 		forceOff = true;
 	else if (buf[0] == L'1' || _wcsicmp(buf, L"on") == 0 || _wcsicmp(buf, L"true") == 0 || _wcsicmp(buf, L"auto") == 0)
 		forceOn = true;
+}
+
+// Returns true ONLY when at least one hardware adapter exists and EVERY hardware adapter is Intel.
+// Hybrid laptops (Intel iGPU + NVIDIA/AMD dGPU) return false so we attach and check the real device in CreateContext.
+bool AreAllHardwareAdaptersIntel() noexcept
+{
+	try
+	{
+		Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+		if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || !factory)
+			return false;
+
+		uint32_t totalHw = 0u;
+		uint32_t intelHw = 0u;
+		for (UINT i = 0; i < 16u; ++i)
+		{
+			Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+			if (FAILED(factory->EnumAdapters1(i, &adapter)) || !adapter)
+				break;
+			DXGI_ADAPTER_DESC1 desc{};
+			if (FAILED(adapter->GetDesc1(&desc)))
+				continue;
+			// Skip WARP / software adapters (DXGI_ADAPTER_FLAG_SOFTWARE == 0x2).
+			if ((desc.Flags & 0x2u) != 0u)
+				continue;
+			const auto probe = adapter_identity::Probe(desc.AdapterLuid);
+			const uint32_t vid = (probe.vendorId != 0u) ? probe.vendorId
+				: (probe.dxgiVendorId != 0u ? probe.dxgiVendorId : desc.VendorId);
+			if (vid == 0u || vid == 0x1414u)
+				continue;
+			++totalHw;
+			if (vid == XeFgHost::kVendorIntel)
+				++intelHw;
+		}
+		return totalHw > 0u && intelHw == totalHw;
+	}
+	catch (...)
+	{
+		return false;
+	}
 }
 
 uint32_t ProbeDeviceVendorId(ID3D12Device* device) noexcept
@@ -382,9 +558,6 @@ void ApplyHostUnlockLocked(HostState& s) noexcept
 		if (fgLayout.addresses.contains(XeFgHost::kRefLiveCountNoReinit))
 			rvas.liveCountNoReinit = fgLayout.Rva(XeFgHost::kRefLiveCountNoReinit);
 
-		// Determine safe unlock ceiling:
-		//   - Up to 5 (6x) if libxell.dll is loaded and either ungated (SDK 2.1.x) or has verified 0xD1C9 gate.
-		//   - Otherwise 3 (4x), which libxell allows without patching libxell.dll.
 		uint8_t targetGenerated = XeFgHost::kStockMaxGenerated;
 		bool patchLl = false;
 		HMODULE llMod = GetModuleHandleW(L"libxell.dll");
@@ -402,13 +575,11 @@ void ApplyHostUnlockLocked(HostState& s) noexcept
 				}
 				else if (llLayout.addresses.contains(0xD1B0u))
 				{
-					// Ungated XeLL setter (SDK 2.1.x): supports up to 6x without patching libxell.dll.
 					targetGenerated = XeFgHost::kMaxUnlockGenerated;
 				}
 			}
 			catch (...)
 			{
-				// Unknown libxell build: stay safely at 4x (3 interpolated frames) without touching libxell.dll.
 				patchLl = false;
 				targetGenerated = XeFgHost::kStockMaxGenerated;
 			}
@@ -446,7 +617,6 @@ void ApplyHostUnlockLocked(HostState& s) noexcept
 			const auto llRes = XeFgHost::InstallPatches(std::span<XeFgHost::Patch>(llPatches), llBackend);
 			if (llRes != XeFgHost::PatchResult::Success)
 			{
-				// Roll back fgPatches so the process never runs half-patched.
 				const bool fgRestored = XeFgHost::RestorePatches(std::span<const XeFgHost::Patch>(fgPatches), fgBackend);
 				if (llRes == XeFgHost::PatchResult::Poisoned || !fgRestored)
 					s.poisoned = true;
@@ -565,7 +735,6 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 	in.paramFrameCount = params->frameCount;
 
 	const auto action = XeFgHost::SelectHostExecuteAction(in);
-	// Proof that libxess_fg's own present path reaches the ExecuteGuard detour (the hardware routes depend on it)
 	static std::atomic<bool> firstExecuteLogged{ false };
 	if (!firstExecuteLogged.exchange(true, std::memory_order_acq_rel))
 	{
@@ -632,7 +801,6 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 
 	if (!s.mfgPortInstalled)
 	{
-		// Still install the lightweight DX12 PSO hook so FallbackFlowScale / ShareFlows can classify flow shaders.
 		xefg_cuda::InstallBlobCacheOnly(device, s.fgModule);
 		return;
 	}
@@ -673,8 +841,6 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 	{
 		xefg_wmma::SetEnabled(false);
 		const auto st = xefg_wmma::Snapshot();
-		// On the DX12 host route, libxess_fg.dll owns D3D12 execution directly (no D3D12->Vulkan bridge),
-		// so WMMA is active when D3D12 native WMMA or D3D12 dot4 overrides are available.
 		if (st.nativeWmmaActive || st.arch == xefg_wmma::Arch::Rdna2 || st.preferD3D12Dot4)
 		{
 			s.hostWmmaD3D12Ready = true;
@@ -723,13 +889,13 @@ void PrepareHostInit(xefg_swapchain_handle_t hSwapChain,
 		if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
 		{
 			vendorId = it->second.vendorId;
-			in.hostAttached = it->second.hostActive && s.routeState == "attached" && !s.poisoned;
+			in.hostAttached = it->second.hostActive && IsHostRouteActiveState(s.routeState) && !s.poisoned;
 			in.intelNative = it->second.hostActive && s.routeState == "intel_native";
 		}
 		else
 		{
 			vendorId = s.lastVendorId;
-			in.hostAttached = (s.routeState == "attached" && !s.poisoned);
+			in.hostAttached = (IsHostRouteActiveState(s.routeState) && !s.poisoned);
 			in.intelNative = (s.routeState == "intel_native");
 		}
 		in.mfgPortInstalled = s.mfgPortInstalled;
@@ -793,52 +959,17 @@ void PrepareHostInit(xefg_swapchain_handle_t hSwapChain,
 		dec.model, dec.effectiveMaxInterpolated, outW, outH,
 		cudaOn ? "true" : "false", wmmaOn ? "true" : "false", dec.reason);
 }
-} // namespace
-
-namespace XeFgHost
-{
-uint64_t GetHostExecuteCount() noexcept
-{
-	return gHostExecuteCount.load(std::memory_order_relaxed);
-}
-
-StatusSnapshot GetStatusSnapshot() noexcept
-{
-	StatusSnapshot snap{};
-	auto& s = State();
-	std::lock_guard lock(s.mutex);
-	snap.attached = (s.routeState == "attached" || s.routeState == "intel_native");
-	snap.poisoned = s.poisoned;
-	snap.activeContexts = static_cast<uint32_t>(s.contexts.size());
-	snap.vendorId = s.lastVendorId;
-	snap.activeModel = s.lastModel;
-	snap.unlockedMax = s.unlockedMax;
-	snap.state = s.routeState;
-	snap.version = s.versionString;
-	snap.unlockState = s.unlockState;
-	snap.execRoute = HostExecRouteName(gHostExecRouteKind.load(std::memory_order_relaxed));
-	return snap;
-}
-} // namespace XeFgHost
 
 // ============================================================================
-// Exported xefgSwapChain* entry points (OptiScaler [Libraries] XeFGPath=...)
+// Shared internal implementations (used by both auto-detour and proxy exports)
 // ============================================================================
 
-XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainGetVersion(xefg_swapchain_version_t* pVersion)
+xefg_swapchain_result_t Impl_D3D12CreateContext(
+	const RealXeFgApi& api, HMODULE fgMod, ID3D12Device* pDevice, xefg_swapchain_handle_t* phSwapChain, bool isAutoDetour) noexcept
 {
-	CallbackScope cb;
-	RealXeFgApi api{};
-	if (!EnsureRealApi(api) || !api.GetVersion)
+	if (!api.D3D12CreateContext)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
-	return api.GetVersion(pVersion);
-}
 
-XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12CreateContext(
-	ID3D12Device* pDevice, xefg_swapchain_handle_t* phSwapChain)
-{
-	CallbackScope cb;
-	RealXeFgApi api{};
 	int32_t modelForWmma = MfgKernels::Dp4aModel;
 	uint32_t vendorId = 0;
 	uint32_t unlockedMax = 0;
@@ -847,8 +978,16 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12CreateContext(
 	{
 		auto& s = State();
 		std::lock_guard lock(s.mutex);
-		if (!EnsureRealApiLocked(s) || !s.api.D3D12CreateContext)
-			return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+		if (fgMod)
+		{
+			s.fgModule = fgMod;
+			s.api = api;
+			s.apiResolved = true;
+			if (s.versionString.empty())
+				s.versionString = isAutoDetour ? std::string(gEatVersionLiteral) : PeVersion::QueryModuleFileVersionString(fgMod);
+		}
+		if (gEatPoisoned.load(std::memory_order_acquire))
+			s.poisoned = true;
 
 		vendorId = ProbeDeviceVendorId(pDevice);
 		if (vendorId != 0)
@@ -860,9 +999,7 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12CreateContext(
 		bool envOff = false;
 		bool envOn = false;
 		ReadEnvHostFlags(envOff, envOn);
-		const auto userMode = (Plugin::options.xefgHostMode.load(std::memory_order_relaxed) == 1)
-			? XeFgHost::HostMode::Off
-			: XeFgHost::HostMode::Auto;
+		const auto userMode = ReadUserHostMode();
 		const bool foreignMod = ExecuteGuard::CheckForeignMods();
 
 		XeFgHost::HostRouteInput routeIn{};
@@ -887,7 +1024,9 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12CreateContext(
 				ExecuteGuard::Install(execAddr);
 			if (decision.applyUnlock)
 				ApplyHostUnlockLocked(s);
-			s.routeState = s.poisoned ? "poisoned" : "attached";
+			s.attachMode = isAutoDetour ? "auto" : "proxy";
+			s.attachReason = "ok";
+			s.routeState = s.poisoned ? "poisoned" : "active";
 			if (!s.poisoned)
 				ProbeHostHardwareRoutesLocked(s, pDevice, vendorId);
 		}
@@ -895,29 +1034,32 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12CreateContext(
 		{
 			modelForWmma = 17;
 			s.unlockState = "skipped";
+			s.attachMode = isAutoDetour ? "auto" : "proxy";
+			s.attachReason = "intel_native";
 			s.routeState = "intel_native";
 		}
 		else
 		{
 			modelForWmma = MfgKernels::Dp4aModel;
 			s.unlockState = "skipped";
+			s.attachMode = (std::strcmp(decision.reason, "user_disabled") == 0 || std::strcmp(decision.reason, "env_disabled") == 0)
+				? "off" : "skipped";
+			s.attachReason = decision.reason;
 			s.routeState = decision.reason;
 		}
 
 		s.lastModel = modelForWmma;
 		unlockedMax = s.unlockedMax;
-		api = s.api;
 
-		// Keep CUDA and WMMA disabled during CreateContext; Init selects the exact model and gates
-		// strictly from pInitParams->maxInterpolatedFrames (v17r59d).
 		xefg_cuda::SetEnabled(false);
 		xefg_wmma::SetEnabled(false);
 
 		if (!s.attachLogged)
 		{
 			s.attachLogged = true;
-			Log::Info("xefg_host \"state\":\"{}\",\"api\":\"d3d12\",\"version\":\"{}\",\"unlock\":\"{}\",\"model\":{}",
-				s.routeState, s.versionString.empty() ? "unknown" : s.versionString, s.unlockState, modelForWmma);
+			Log::Info("xefg_host \"state\":\"{}\",\"mode\":\"{}\",\"api\":\"d3d12\",\"version\":\"{}\",\"unlock\":\"{}\",\"model\":{}",
+				s.routeState, s.attachMode.empty() ? "proxy" : s.attachMode,
+				s.versionString.empty() ? "unknown" : s.versionString, s.unlockState, modelForWmma);
 		}
 	}
 
@@ -941,12 +1083,10 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12CreateContext(
 	return res;
 }
 
-XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainGetProperties(
-	xefg_swapchain_handle_t hSwapChain, xefg_swapchain_properties_t* pProperties)
+xefg_swapchain_result_t Impl_GetProperties(
+	const RealXeFgApi& api, xefg_swapchain_handle_t hSwapChain, xefg_swapchain_properties_t* pProperties) noexcept
 {
-	CallbackScope cb;
-	RealXeFgApi api{};
-	if (!EnsureRealApi(api) || !api.GetProperties)
+	if (!api.GetProperties)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 
 	const xefg_swapchain_result_t res = api.GetProperties(hSwapChain, pProperties);
@@ -960,17 +1100,16 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainGetProperties(
 	return res;
 }
 
-XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12GetProperties(
+xefg_swapchain_result_t Impl_D3D12GetProperties(
+	const RealXeFgApi& api,
 	xefg_swapchain_handle_t hSwapChain,
 	const xefg_swapchain_d3d12_init_params_t* pInitParams,
 	uint32_t backBufferWidth,
 	uint32_t backBufferHeight,
 	DXGI_FORMAT backBufferFormat,
-	xefg_swapchain_properties_t* pProperties)
+	xefg_swapchain_properties_t* pProperties) noexcept
 {
-	CallbackScope cb;
-	RealXeFgApi api{};
-	if (!EnsureRealApi(api) || !api.D3D12GetProperties)
+	if (!api.D3D12GetProperties)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 
 	const xefg_swapchain_result_t res = api.D3D12GetProperties(
@@ -985,24 +1124,54 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12GetProperties(
 	return res;
 }
 
-XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12InitFromSwapChainDesc(
+void PostHostInitSuccess(xefg_swapchain_handle_t hSwapChain, ID3D12CommandQueue* pApplicationSwapChainCommandQueue) noexcept
+{
+	HMODULE fgMod = nullptr;
+	uint32_t vendorId = 0u;
+	uint32_t fgFactor = 2u;
+	bool pace = false;
+	{
+		auto& s = State();
+		std::lock_guard lock(s.mutex);
+		fgMod = s.fgModule;
+		if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
+		{
+			it->second.initialized = true;
+			it->second.enabled = false;
+			vendorId = it->second.vendorId;
+			fgFactor = std::max(2u, it->second.currentInterpolated + 1u);
+			pace = it->second.hostActive && IsHostRouteActiveState(s.routeState);
+		}
+	}
+	Pacing::HostPresentWait::SetFgEnabled(false);
+	const auto rsOv = xefg_wmma::GetRsOverrideStats();
+	Log::Info("rs_override \"applied\":{},\"skipped_route_off\":{}", rsOv.applied, rsOv.skippedRouteOff);
+	xefg_wmma::InvalidateShareFlows(nullptr);
+	gHostShareGeneration.fetch_add(1u, std::memory_order_acq_rel);
+	if (pace)
+		Pacing::HostPresentWait::Attach(fgMod, pApplicationSwapChainCommandQueue, vendorId, fgFactor, false);
+}
+
+void PostHostInitFailure() noexcept
+{
+	gHostCudaEnabled.store(false, std::memory_order_release);
+	gHostWmmaEnabled.store(false, std::memory_order_release);
+	xefg_cuda::SetEnabled(false);
+	xefg_wmma::SetEnabled(false);
+}
+
+xefg_swapchain_result_t Impl_D3D12InitFromSwapChainDesc(
+	const RealXeFgApi& api,
 	xefg_swapchain_handle_t hSwapChain,
 	HWND hWnd,
 	const DXGI_SWAP_CHAIN_DESC1* pDesc,
 	const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* pFullscreenDesc,
 	ID3D12CommandQueue* pApplicationSwapChainCommandQueue,
 	IDXGIFactory2* pDxgiFactory,
-	const xefg_swapchain_d3d12_init_params_t* pInitParams)
+	const xefg_swapchain_d3d12_init_params_t* pInitParams) noexcept
 {
-	CallbackScope cb;
-	RealXeFgApi api{};
-	{
-		auto& s = State();
-		std::lock_guard lock(s.mutex);
-		if (!EnsureRealApiLocked(s) || !s.api.D3D12InitFromSwapChainDesc)
-			return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
-		api = s.api;
-	}
+	if (!api.D3D12InitFromSwapChainDesc)
+		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 
 	const uint32_t outW = pDesc ? pDesc->Width : 0u;
 	const uint32_t outH = pDesc ? pDesc->Height : 0u;
@@ -1011,58 +1180,20 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12InitFromSwapChainDesc
 	const xefg_swapchain_result_t res = api.D3D12InitFromSwapChainDesc(
 		hSwapChain, hWnd, pDesc, pFullscreenDesc, pApplicationSwapChainCommandQueue, pDxgiFactory, pInitParams);
 	if (res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
-	{
-		HMODULE fgMod = nullptr;
-		uint32_t vendorId = 0u;
-		uint32_t fgFactor = 2u;
-		bool pace = false;
-		{
-			auto& s = State();
-			std::lock_guard lock(s.mutex);
-			fgMod = s.fgModule;
-			if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
-			{
-				it->second.initialized = true;
-				it->second.enabled = false;
-				vendorId = it->second.vendorId;
-				fgFactor = std::max(2u, it->second.currentInterpolated + 1u);
-				// Only the attached host route paces: host Off, foreign FG mods, Intel native and unknown
-				// builds leave libxess_fg's thunks untouched.
-				pace = it->second.hostActive && s.routeState == "attached";
-			}
-		}
-		Pacing::HostPresentWait::SetFgEnabled(false);
-		const auto rsOv = xefg_wmma::GetRsOverrideStats();
-		Log::Info("rs_override \"applied\":{},\"skipped_route_off\":{}", rsOv.applied, rsOv.skippedRouteOff);
-		xefg_wmma::InvalidateShareFlows(nullptr);
-		gHostShareGeneration.fetch_add(1u, std::memory_order_acq_rel);
-		if (pace)
-			Pacing::HostPresentWait::Attach(fgMod, pApplicationSwapChainCommandQueue, vendorId, fgFactor, false);
-	}
+		PostHostInitSuccess(hSwapChain, pApplicationSwapChainCommandQueue);
 	else
-	{
-		gHostCudaEnabled.store(false, std::memory_order_release);
-		gHostWmmaEnabled.store(false, std::memory_order_release);
-		xefg_cuda::SetEnabled(false);
-		xefg_wmma::SetEnabled(false);
-	}
+		PostHostInitFailure();
 	return res;
 }
 
-XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12InitFromSwapChain(
+xefg_swapchain_result_t Impl_D3D12InitFromSwapChain(
+	const RealXeFgApi& api,
 	xefg_swapchain_handle_t hSwapChain,
 	ID3D12CommandQueue* pApplicationSwapChainCommandQueue,
-	const xefg_swapchain_d3d12_init_params_t* pInitParams)
+	const xefg_swapchain_d3d12_init_params_t* pInitParams) noexcept
 {
-	CallbackScope cb;
-	RealXeFgApi api{};
-	{
-		auto& s = State();
-		std::lock_guard lock(s.mutex);
-		if (!EnsureRealApiLocked(s) || !s.api.D3D12InitFromSwapChain)
-			return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
-		api = s.api;
-	}
+	if (!api.D3D12InitFromSwapChain)
+		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 
 	uint32_t outW = 0u;
 	uint32_t outH = 0u;
@@ -1080,50 +1211,16 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12InitFromSwapChain(
 	const xefg_swapchain_result_t res = api.D3D12InitFromSwapChain(
 		hSwapChain, pApplicationSwapChainCommandQueue, pInitParams);
 	if (res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
-	{
-		HMODULE fgMod = nullptr;
-		uint32_t vendorId = 0u;
-		uint32_t fgFactor = 2u;
-		bool pace = false;
-		{
-			auto& s = State();
-			std::lock_guard lock(s.mutex);
-			fgMod = s.fgModule;
-			if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
-			{
-				it->second.initialized = true;
-				it->second.enabled = false;
-				vendorId = it->second.vendorId;
-				fgFactor = std::max(2u, it->second.currentInterpolated + 1u);
-				// Only the attached host route paces: host Off, foreign FG mods, Intel native and unknown
-				// builds leave libxess_fg's thunks untouched.
-				pace = it->second.hostActive && s.routeState == "attached";
-			}
-		}
-		Pacing::HostPresentWait::SetFgEnabled(false);
-		const auto rsOv = xefg_wmma::GetRsOverrideStats();
-		Log::Info("rs_override \"applied\":{},\"skipped_route_off\":{}", rsOv.applied, rsOv.skippedRouteOff);
-		xefg_wmma::InvalidateShareFlows(nullptr);
-		gHostShareGeneration.fetch_add(1u, std::memory_order_acq_rel);
-		if (pace)
-			Pacing::HostPresentWait::Attach(fgMod, pApplicationSwapChainCommandQueue, vendorId, fgFactor, false);
-	}
+		PostHostInitSuccess(hSwapChain, pApplicationSwapChainCommandQueue);
 	else
-	{
-		gHostCudaEnabled.store(false, std::memory_order_release);
-		gHostWmmaEnabled.store(false, std::memory_order_release);
-		xefg_cuda::SetEnabled(false);
-		xefg_wmma::SetEnabled(false);
-	}
+		PostHostInitFailure();
 	return res;
 }
 
-XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainSetNumInterpolatedFrames(
-	xefg_swapchain_handle_t hSwapChain, uint32_t numInterpolatedFrames)
+xefg_swapchain_result_t Impl_SetNumInterpolatedFrames(
+	const RealXeFgApi& api, xefg_swapchain_handle_t hSwapChain, uint32_t numInterpolatedFrames) noexcept
 {
-	CallbackScope cb;
-	RealXeFgApi api{};
-	if (!EnsureRealApi(api) || !api.SetNumInterpolatedFrames)
+	if (!api.SetNumInterpolatedFrames)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 
 	const xefg_swapchain_result_t res = api.SetNumInterpolatedFrames(hSwapChain, numInterpolatedFrames);
@@ -1141,54 +1238,9 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainSetNumInterpolatedFrames(
 	return res;
 }
 
-// v17r59g: Export xefgSwapChainSetEnabled and xefgSwapChainSetLatencyReduction directly to the
-// MASM PROC FRAME tail-jump stubs (src/host/XeFgHostTailJump.asm) so _ReturnAddress() seen by
-// real libxess_fg.dll remains inside the caller (OptiScaler's FromOptiScaler check).
-#pragma comment(linker, "/EXPORT:xefgSwapChainSetEnabled=xefgSwapChainSetEnabled_Stub")
-#pragma comment(linker, "/EXPORT:xefgSwapChainSetLatencyReduction=xefgSwapChainSetLatencyReduction_Stub")
-
-extern "C" void* XeFgHost_PreSetEnabled(
-	xefg_swapchain_handle_t hSwapChain, uint32_t enable) noexcept
+xefg_swapchain_result_t Impl_Destroy(const RealXeFgApi& api, xefg_swapchain_handle_t hSwapChain) noexcept
 {
-	CallbackScope cb;
-	RealXeFgApi api{};
-	if (!EnsureRealApi(api) || !api.SetEnabled)
-		return nullptr;
-
-	{
-		auto& s = State();
-		std::lock_guard lock(s.mutex);
-		if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
-			it->second.enabled = (enable != 0u);
-	}
-	if (enable == 0u)
-		gHostShareGeneration.fetch_add(1u, std::memory_order_acq_rel);
-	Pacing::HostPresentWait::SetFgEnabled(enable != 0u);
-	return reinterpret_cast<void*>(api.SetEnabled);
-}
-
-extern "C" void* XeFgHost_PreSetLatencyReduction(
-	xefg_swapchain_handle_t hSwapChain, void* hXeLLContext) noexcept
-{
-	CallbackScope cb;
-	RealXeFgApi api{};
-	if (!EnsureRealApi(api) || !api.SetLatencyReduction)
-		return nullptr;
-
-	{
-		auto& s = State();
-		std::lock_guard lock(s.mutex);
-		if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
-			it->second.latencyReduction = hXeLLContext;
-	}
-	return reinterpret_cast<void*>(api.SetLatencyReduction);
-}
-
-XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainDestroy(xefg_swapchain_handle_t hSwapChain)
-{
-	CallbackScope cb;
-	RealXeFgApi api{};
-	if (!EnsureRealApi(api) || !api.Destroy)
+	if (!api.Destroy)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 
 	const xefg_swapchain_result_t res = api.Destroy(hSwapChain);
@@ -1216,14 +1268,954 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainDestroy(xefg_swapchain_han
 	return res;
 }
 
-// ---- Pass-through exports ----
+// ============================================================================
+// EAT Auto-Detour handlers (invoked via stub page patched into libxess_fg.dll)
+// ============================================================================
+
+xefg_swapchain_result_t Detour_GetVersion(xefg_swapchain_version_t* pVersion) noexcept
+{
+	CallbackScope cb;
+	return gEatRealApi.GetVersion ? gEatRealApi.GetVersion(pVersion) : XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+}
+
+xefg_swapchain_result_t Detour_D3D12CreateContext(ID3D12Device* pDevice, xefg_swapchain_handle_t* phSwapChain) noexcept
+{
+	CallbackScope cb;
+	XeFgHost::FlushPendingAttachLog();
+
+	HMODULE mod = gEatModule.load(std::memory_order_acquire);
+	if (!mod || !gEatRealApi.D3D12CreateContext)
+		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+
+	// Deferred Intel Authenticode check (MUST run outside loader lock, never in LdrRegisterDllNotification).
+	std::call_once(gEatAuthenticodeOnce, [mod]() noexcept {
+		if (XeFG::Module() == mod)
+		{
+			gEatAuthenticodeOk.store(true, std::memory_order_release);
+			return;
+		}
+		gEatAuthenticodeOk.store(XeFG::VerifyModuleIntelAuthenticode(mod), std::memory_order_release);
+	});
+	if (!gEatAuthenticodeOk.load(std::memory_order_acquire))
+	{
+		{
+			auto& s = State();
+			std::lock_guard lock(s.mutex);
+			s.attachMode = "skipped";
+			s.attachReason = "untrusted_signer";
+			s.routeState = "skipped";
+		}
+		return gEatRealApi.D3D12CreateContext(pDevice, phSwapChain);
+	}
+
+	// Bind XeFG internal RVAs to this exact module outside State().mutex (XeFG::Resolve calls GetVersion).
+	std::call_once(gEatResolveOnce, [mod]() noexcept {
+		if (XeFG::Module() != mod)
+			XeFG::Resolve(mod);
+	});
+
+	return Impl_D3D12CreateContext(gEatRealApi, mod, pDevice, phSwapChain, /*isAutoDetour=*/true);
+}
+
+xefg_swapchain_result_t Detour_GetProperties(xefg_swapchain_handle_t hSwapChain, xefg_swapchain_properties_t* pProperties) noexcept
+{
+	CallbackScope cb;
+	return Impl_GetProperties(gEatRealApi, hSwapChain, pProperties);
+}
+
+xefg_swapchain_result_t Detour_D3D12GetProperties(
+	xefg_swapchain_handle_t hSwapChain,
+	const xefg_swapchain_d3d12_init_params_t* pInitParams,
+	uint32_t backBufferWidth,
+	uint32_t backBufferHeight,
+	DXGI_FORMAT backBufferFormat,
+	xefg_swapchain_properties_t* pProperties) noexcept
+{
+	CallbackScope cb;
+	return Impl_D3D12GetProperties(gEatRealApi, hSwapChain, pInitParams, backBufferWidth, backBufferHeight, backBufferFormat, pProperties);
+}
+
+xefg_swapchain_result_t Detour_D3D12InitFromSwapChainDesc(
+	xefg_swapchain_handle_t hSwapChain,
+	HWND hWnd,
+	const DXGI_SWAP_CHAIN_DESC1* pDesc,
+	const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* pFullscreenDesc,
+	ID3D12CommandQueue* pApplicationSwapChainCommandQueue,
+	IDXGIFactory2* pDxgiFactory,
+	const xefg_swapchain_d3d12_init_params_t* pInitParams) noexcept
+{
+	CallbackScope cb;
+	return Impl_D3D12InitFromSwapChainDesc(
+		gEatRealApi, hSwapChain, hWnd, pDesc, pFullscreenDesc, pApplicationSwapChainCommandQueue, pDxgiFactory, pInitParams);
+}
+
+xefg_swapchain_result_t Detour_D3D12InitFromSwapChain(
+	xefg_swapchain_handle_t hSwapChain,
+	ID3D12CommandQueue* pApplicationSwapChainCommandQueue,
+	const xefg_swapchain_d3d12_init_params_t* pInitParams) noexcept
+{
+	CallbackScope cb;
+	return Impl_D3D12InitFromSwapChain(gEatRealApi, hSwapChain, pApplicationSwapChainCommandQueue, pInitParams);
+}
+
+xefg_swapchain_result_t Detour_SetNumInterpolatedFrames(xefg_swapchain_handle_t hSwapChain, uint32_t numInterpolatedFrames) noexcept
+{
+	CallbackScope cb;
+	return Impl_SetNumInterpolatedFrames(gEatRealApi, hSwapChain, numInterpolatedFrames);
+}
+
+xefg_swapchain_result_t Detour_Destroy(xefg_swapchain_handle_t hSwapChain) noexcept
+{
+	CallbackScope cb;
+	return Impl_Destroy(gEatRealApi, hSwapChain);
+}
+
+xefg_swapchain_result_t Detour_TagFrameConstants(
+	xefg_swapchain_handle_t hSwapChain, uint32_t frameId, const xefg_swapchain_frame_constant_data_t* pConstants) noexcept
+{
+	CallbackScope cb;
+	return gEatRealApi.TagFrameConstants ? gEatRealApi.TagFrameConstants(hSwapChain, frameId, pConstants) : XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+}
+
+xefg_swapchain_result_t Detour_SetPresentId(xefg_swapchain_handle_t hSwapChain, uint32_t frameId) noexcept
+{
+	CallbackScope cb;
+	return gEatRealApi.SetPresentId ? gEatRealApi.SetPresentId(hSwapChain, frameId) : XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+}
+
+xefg_swapchain_result_t Detour_GetLastPresentStatus(
+	xefg_swapchain_handle_t hSwapChain, xefg_swapchain_present_status_t* pPresentStatus) noexcept
+{
+	CallbackScope cb;
+	return gEatRealApi.GetLastPresentStatus ? gEatRealApi.GetLastPresentStatus(hSwapChain, pPresentStatus) : XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+}
+
+xefg_swapchain_result_t Detour_SetLoggingCallback(
+	xefg_swapchain_handle_t hSwapChain,
+	xefg_swapchain_logging_level_t loggingLevel,
+	xefg_swapchain_app_log_callback_t loggingCallback,
+	void* userData) noexcept
+{
+	CallbackScope cb;
+	return gEatRealApi.SetLoggingCallback
+		? gEatRealApi.SetLoggingCallback(hSwapChain, loggingLevel, loggingCallback, userData)
+		: XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+}
+
+xefg_swapchain_result_t Detour_SetSceneChangeThreshold(xefg_swapchain_handle_t hSwapChain, float threshold) noexcept
+{
+	CallbackScope cb;
+	return gEatRealApi.SetSceneChangeThreshold
+		? gEatRealApi.SetSceneChangeThreshold(hSwapChain, threshold)
+		: XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+}
+
+xefg_swapchain_result_t Detour_GetPipelineBuildStatus(xefg_swapchain_handle_t hSwapChain) noexcept
+{
+	CallbackScope cb;
+	return gEatRealApi.GetPipelineBuildStatus
+		? gEatRealApi.GetPipelineBuildStatus(hSwapChain)
+		: XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+}
+
+xefg_swapchain_result_t Detour_SetUiCompositionState(
+	xefg_swapchain_handle_t hSwapChain, xefg_swapchain_ui_composition_state_t uiCompositionState) noexcept
+{
+	CallbackScope cb;
+	return gEatRealApi.SetUiCompositionState
+		? gEatRealApi.SetUiCompositionState(hSwapChain, uiCompositionState)
+		: XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+}
+
+xefg_swapchain_result_t Detour_EnableDebugFeature(
+	xefg_swapchain_handle_t hSwapChain,
+	xefg_swapchain_debug_feature_t featureId,
+	uint32_t enable,
+	void* argument) noexcept
+{
+	CallbackScope cb;
+	return gEatRealApi.EnableDebugFeature
+		? gEatRealApi.EnableDebugFeature(hSwapChain, featureId, enable, argument)
+		: XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+}
+
+xefg_swapchain_result_t Detour_D3D12BuildPipelines(
+	xefg_swapchain_handle_t hSwapChain,
+	ID3D12PipelineLibrary* pPipelineLibrary,
+	uint8_t blocking,
+	uint32_t initFlags) noexcept
+{
+	CallbackScope cb;
+	return gEatRealApi.D3D12BuildPipelines
+		? gEatRealApi.D3D12BuildPipelines(hSwapChain, pPipelineLibrary, blocking, initFlags)
+		: XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+}
+
+xefg_swapchain_result_t Detour_D3D12GetSwapChainPtr(
+	xefg_swapchain_handle_t hSwapChain, REFIID riid, void** ppSwapChain) noexcept
+{
+	CallbackScope cb;
+	return gEatRealApi.D3D12GetSwapChainPtr
+		? gEatRealApi.D3D12GetSwapChainPtr(hSwapChain, riid, ppSwapChain)
+		: XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+}
+
+xefg_swapchain_result_t Detour_D3D12TagFrameResource(
+	xefg_swapchain_handle_t hSwapChain,
+	ID3D12CommandList* pCmdList,
+	uint32_t frameId,
+	const xefg_swapchain_d3d12_resource_data_t* pResourceData) noexcept
+{
+	CallbackScope cb;
+	return gEatRealApi.D3D12TagFrameResource
+		? gEatRealApi.D3D12TagFrameResource(hSwapChain, pCmdList, frameId, pResourceData)
+		: XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+}
+
+xefg_swapchain_result_t Detour_D3D12SetDescriptorHeap(
+	xefg_swapchain_handle_t hSwapChain,
+	ID3D12DescriptorHeap* pDescriptorHeap,
+	uint32_t descriptorHeapOffsetInBytes) noexcept
+{
+	CallbackScope cb;
+	return gEatRealApi.D3D12SetDescriptorHeap
+		? gEatRealApi.D3D12SetDescriptorHeap(hSwapChain, pDescriptorHeap, descriptorHeapOffsetInBytes)
+		: XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+}
+
+xefg_swapchain_result_t Detour_D3D12UpdateExternalHeapOnResize(
+	xefg_swapchain_handle_t hSwapChain,
+	ID3D12Heap* pTempBufferHeap,
+	uint64_t bufferHeapOffset,
+	ID3D12Heap* pTempTextureHeap,
+	uint64_t textureHeapOffset) noexcept
+{
+	CallbackScope cb;
+	return gEatRealApi.D3D12UpdateExternalHeapOnResize
+		? gEatRealApi.D3D12UpdateExternalHeapOnResize(
+			hSwapChain, pTempBufferHeap, bufferHeapOffset, pTempTextureHeap, textureHeapOffset)
+		: XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+}
+
+xefg_swapchain_result_t Detour_D3D12GetInitializationParameters(
+	xefg_swapchain_handle_t hSwapChain, xefg_swapchain_d3d12_init_params_t* pInitParams) noexcept
+{
+	CallbackScope cb;
+	return gEatRealApi.D3D12GetInitializationParameters
+		? gEatRealApi.D3D12GetInitializationParameters(hSwapChain, pInitParams)
+		: XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+}
+
+// ============================================================================
+// Loader-lock-safe EAT patcher (v17r75)
+// ============================================================================
+
+struct EatExportSpec
+{
+	const char* name;
+	void* handler;
+	void (*assignOriginal)(RealXeFgApi& api, void* fn) noexcept;
+};
+
+template <typename FnPtr>
+void AssignApiMember(FnPtr& dst, void* fn) noexcept
+{
+	dst = reinterpret_cast<FnPtr>(fn);
+}
+
+constexpr size_t kEatExportCount = 24u;
+
+const std::array<EatExportSpec, kEatExportCount>& EatExportTable() noexcept
+{
+	static const std::array<EatExportSpec, kEatExportCount> kTable = {{
+		{ "xefgSwapChainGetVersion", reinterpret_cast<void*>(&Detour_GetVersion),
+			[](RealXeFgApi& a, void* f) noexcept { AssignApiMember(a.GetVersion, f); } },
+		{ "xefgSwapChainGetProperties", reinterpret_cast<void*>(&Detour_GetProperties),
+			[](RealXeFgApi& a, void* f) noexcept { AssignApiMember(a.GetProperties, f); } },
+		{ "xefgSwapChainTagFrameConstants", reinterpret_cast<void*>(&Detour_TagFrameConstants),
+			[](RealXeFgApi& a, void* f) noexcept { AssignApiMember(a.TagFrameConstants, f); } },
+		{ "xefgSwapChainSetEnabled", reinterpret_cast<void*>(&xefgSwapChainSetEnabled_Stub),
+			[](RealXeFgApi& a, void* f) noexcept { AssignApiMember(a.SetEnabled, f); } },
+		{ "xefgSwapChainSetPresentId", reinterpret_cast<void*>(&Detour_SetPresentId),
+			[](RealXeFgApi& a, void* f) noexcept { AssignApiMember(a.SetPresentId, f); } },
+		{ "xefgSwapChainGetLastPresentStatus", reinterpret_cast<void*>(&Detour_GetLastPresentStatus),
+			[](RealXeFgApi& a, void* f) noexcept { AssignApiMember(a.GetLastPresentStatus, f); } },
+		{ "xefgSwapChainSetLoggingCallback", reinterpret_cast<void*>(&Detour_SetLoggingCallback),
+			[](RealXeFgApi& a, void* f) noexcept { AssignApiMember(a.SetLoggingCallback, f); } },
+		{ "xefgSwapChainDestroy", reinterpret_cast<void*>(&Detour_Destroy),
+			[](RealXeFgApi& a, void* f) noexcept { AssignApiMember(a.Destroy, f); } },
+		{ "xefgSwapChainSetLatencyReduction", reinterpret_cast<void*>(&xefgSwapChainSetLatencyReduction_Stub),
+			[](RealXeFgApi& a, void* f) noexcept { AssignApiMember(a.SetLatencyReduction, f); } },
+		{ "xefgSwapChainSetSceneChangeThreshold", reinterpret_cast<void*>(&Detour_SetSceneChangeThreshold),
+			[](RealXeFgApi& a, void* f) noexcept { AssignApiMember(a.SetSceneChangeThreshold, f); } },
+		{ "xefgSwapChainGetPipelineBuildStatus", reinterpret_cast<void*>(&Detour_GetPipelineBuildStatus),
+			[](RealXeFgApi& a, void* f) noexcept { AssignApiMember(a.GetPipelineBuildStatus, f); } },
+		{ "xefgSwapChainSetNumInterpolatedFrames", reinterpret_cast<void*>(&Detour_SetNumInterpolatedFrames),
+			[](RealXeFgApi& a, void* f) noexcept { AssignApiMember(a.SetNumInterpolatedFrames, f); } },
+		{ "xefgSwapChainSetUiCompositionState", reinterpret_cast<void*>(&Detour_SetUiCompositionState),
+			[](RealXeFgApi& a, void* f) noexcept { AssignApiMember(a.SetUiCompositionState, f); } },
+		{ "xefgSwapChainEnableDebugFeature", reinterpret_cast<void*>(&Detour_EnableDebugFeature),
+			[](RealXeFgApi& a, void* f) noexcept { AssignApiMember(a.EnableDebugFeature, f); } },
+		{ "xefgSwapChainD3D12CreateContext", reinterpret_cast<void*>(&Detour_D3D12CreateContext),
+			[](RealXeFgApi& a, void* f) noexcept { AssignApiMember(a.D3D12CreateContext, f); } },
+		{ "xefgSwapChainD3D12BuildPipelines", reinterpret_cast<void*>(&Detour_D3D12BuildPipelines),
+			[](RealXeFgApi& a, void* f) noexcept { AssignApiMember(a.D3D12BuildPipelines, f); } },
+		{ "xefgSwapChainD3D12GetProperties", reinterpret_cast<void*>(&Detour_D3D12GetProperties),
+			[](RealXeFgApi& a, void* f) noexcept { AssignApiMember(a.D3D12GetProperties, f); } },
+		{ "xefgSwapChainD3D12InitFromSwapChain", reinterpret_cast<void*>(&Detour_D3D12InitFromSwapChain),
+			[](RealXeFgApi& a, void* f) noexcept { AssignApiMember(a.D3D12InitFromSwapChain, f); } },
+		{ "xefgSwapChainD3D12InitFromSwapChainDesc", reinterpret_cast<void*>(&Detour_D3D12InitFromSwapChainDesc),
+			[](RealXeFgApi& a, void* f) noexcept { AssignApiMember(a.D3D12InitFromSwapChainDesc, f); } },
+		{ "xefgSwapChainD3D12GetSwapChainPtr", reinterpret_cast<void*>(&Detour_D3D12GetSwapChainPtr),
+			[](RealXeFgApi& a, void* f) noexcept { AssignApiMember(a.D3D12GetSwapChainPtr, f); } },
+		{ "xefgSwapChainD3D12TagFrameResource", reinterpret_cast<void*>(&Detour_D3D12TagFrameResource),
+			[](RealXeFgApi& a, void* f) noexcept { AssignApiMember(a.D3D12TagFrameResource, f); } },
+		{ "xefgSwapChainD3D12SetDescriptorHeap", reinterpret_cast<void*>(&Detour_D3D12SetDescriptorHeap),
+			[](RealXeFgApi& a, void* f) noexcept { AssignApiMember(a.D3D12SetDescriptorHeap, f); } },
+		{ "xefgSwapChainD3D12UpdateExternalHeapOnResize", reinterpret_cast<void*>(&Detour_D3D12UpdateExternalHeapOnResize),
+			[](RealXeFgApi& a, void* f) noexcept { AssignApiMember(a.D3D12UpdateExternalHeapOnResize, f); } },
+		{ "xefgSwapChainD3D12GetInitializationParameters", reinterpret_cast<void*>(&Detour_D3D12GetInitializationParameters),
+			[](RealXeFgApi& a, void* f) noexcept { AssignApiMember(a.D3D12GetInitializationParameters, f); } },
+	}};
+	return kTable;
+}
+
+struct Win32EatWriteBackend
+{
+	uint32_t* functions = nullptr;
+	uint32_t numFunctions = 0u;
+
+	bool WriteRva(uint32_t slotIndex, uint32_t rva) const noexcept
+	{
+		if (!functions || slotIndex >= numFunctions)
+			return false;
+		functions[slotIndex] = rva;
+		return functions[slotIndex] == rva;
+	}
+};
+
+// Zero heap allocations, zero Log::Info, zero WinVerifyTrust, zero MinHook, zero thread suspension.
+// Safe to invoke directly inside LdrRegisterDllNotification (LOADED) under loader lock.
+bool TryAttachEatToModule(HMODULE mod, std::wstring_view baseName) noexcept
+{
+	if (!mod || mod == SelfModule())
+		return false;
+
+	const bool isIgxess = EqualsAsciiInsensitive(baseName, L"igxess_fg.dll");
+	if (!isIgxess && !EqualsAsciiInsensitive(baseName, L"libxess_fg.dll"))
+		return false;
+	// The driver's igxess_fg.dll is never attached and must not take the one attach record that the
+	// libxess_fg.dll OptiScaler uses would otherwise get.
+	if (isIgxess)
+		return false;
+
+	const auto* base = reinterpret_cast<const uint8_t*>(mod);
+	const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+	if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0 || dos->e_lfanew > 0x1000)
+		return false;
+
+	const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+	if (nt->Signature != IMAGE_NT_SIGNATURE ||
+		nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
+		nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC)
+		return false;
+
+	const uint32_t sizeOfImage = nt->OptionalHeader.SizeOfImage;
+	if (sizeOfImage < 0x10000u)
+		return false;
+
+	const char* knownVer = nullptr;
+	const bool isKnownBuild = !isIgxess &&
+		XeFG::IsKnownBuildHeader(nt->FileHeader.TimeDateStamp, sizeOfImage, &knownVer);
+
+	XeFgHost::HostAutoAttachInput policyIn{};
+	policyIn.userMode = ReadUserHostMode();
+	policyIn.envForceOff = gEnvForceOffCached.load(std::memory_order_acquire);
+	policyIn.envForceOn = gEnvForceOnCached.load(std::memory_order_acquire);
+	policyIn.allAdaptersIntel = gAllAdaptersIntel.load(std::memory_order_acquire);
+	policyIn.hasForeignMod = gCachedForeignMod.load(std::memory_order_acquire);
+	policyIn.isProxyMode = gProxyModeActive.load(std::memory_order_acquire);
+	policyIn.alreadyAttached = gEatAttached.load(std::memory_order_acquire);
+	policyIn.knownBuild = isKnownBuild;
+	policyIn.isIgxessFg = isIgxess;
+	policyIn.poisoned = gEatPoisoned.load(std::memory_order_acquire);
+
+	const auto dec = XeFgHost::SelectAutoAttachDecision(policyIn);
+	if (dec.outcome != XeFgHost::AutoAttachOutcome::AttachAutoDetour)
+	{
+		RecordAttachOnce(dec.attach, dec.reason, knownVer ? knownVer : "unknown");
+		return false;
+	}
+
+	// One attach at a time: the notification callback and StartAutoAttach's already-loaded path can race.
+	// A second attempt that ran after a successful one is refused by ValidateEatTargets (its "original" RVAs
+	// would be the stubs, outside the image), and this flag keeps two attempts from patching concurrently.
+	static std::atomic<bool> sAttaching{ false };
+	if (sAttaching.exchange(true, std::memory_order_acq_rel))
+		return false;
+	struct AttachingReset
+	{
+		~AttachingReset() noexcept { sAttaching.store(false, std::memory_order_release); }
+	} attachingReset;
+	if (gEatAttached.load(std::memory_order_acquire))
+		return false;
+
+	// Parse Export Directory in memory.
+	const auto& expDataDir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+	const uint32_t expDirRva = expDataDir.VirtualAddress;
+	const uint32_t expDirSize = expDataDir.Size;
+	if (expDirRva == 0u || expDirSize < sizeof(IMAGE_EXPORT_DIRECTORY) ||
+		expDirRva >= sizeOfImage || expDirSize > sizeOfImage - expDirRva)
+	{
+		RecordAttachOnce("skipped", "invalid_export_dir", knownVer);
+		return false;
+	}
+
+	const auto* expDir = reinterpret_cast<const IMAGE_EXPORT_DIRECTORY*>(base + expDirRva);
+	const uint32_t numFuncs = expDir->NumberOfFunctions;
+	const uint32_t numNames = expDir->NumberOfNames;
+	const uint32_t funcsRva = expDir->AddressOfFunctions;
+	const uint32_t namesRva = expDir->AddressOfNames;
+	const uint32_t ordsRva = expDir->AddressOfNameOrdinals;
+	if (numFuncs == 0u || numNames == 0u ||
+		funcsRva == 0u || namesRva == 0u || ordsRva == 0u ||
+		funcsRva >= sizeOfImage || numFuncs > (sizeOfImage - funcsRva) / sizeof(uint32_t) ||
+		namesRva >= sizeOfImage || numNames > (sizeOfImage - namesRva) / sizeof(uint32_t) ||
+		ordsRva >= sizeOfImage || numNames > (sizeOfImage - ordsRva) / sizeof(uint16_t))
+	{
+		RecordAttachOnce("skipped", "invalid_export_dir", knownVer);
+		return false;
+	}
+
+	auto* functions = reinterpret_cast<uint32_t*>(const_cast<uint8_t*>(base + funcsRva));
+	const auto* nameRvas = reinterpret_cast<const uint32_t*>(base + namesRva);
+	const auto* ordinals = reinterpret_cast<const uint16_t*>(base + ordsRva);
+
+	const auto& table = EatExportTable();
+	std::array<XeFgHost::EatTargetCheck, kEatExportCount> checks{};
+
+	for (size_t i = 0; i < kEatExportCount; ++i)
+	{
+		checks[i].name = table[i].name;
+		for (uint32_t n = 0; n < numNames; ++n)
+		{
+			const uint32_t nRva = nameRvas[n];
+			if (nRva == 0u || nRva >= sizeOfImage)
+				continue;
+			const char* expName = reinterpret_cast<const char*>(base + nRva);
+			if (std::strcmp(expName, table[i].name) == 0)
+			{
+				const uint16_t ord = ordinals[n];
+				if (ord < numFuncs)
+				{
+					checks[i].found = true;
+					checks[i].slotIndex = ord;
+					checks[i].rva = functions[ord];
+				}
+				break;
+			}
+		}
+	}
+
+	const auto validation = XeFgHost::ValidateEatTargets(
+		std::span<const XeFgHost::EatTargetCheck>(checks), expDirRva, expDirSize, sizeOfImage);
+	if (!validation.ok)
+	{
+		RecordAttachOnce("skipped", validation.reason, knownVer);
+		return false;
+	}
+
+	// Allocate 1 executable stub page strictly above [base, base + sizeOfImage) within +4 GiB (64 KiB aligned).
+	constexpr uint32_t kStubPageSize = 4096u;
+	static_assert(kEatExportCount * XeFgHost::kEatStubEntrySize <= kStubPageSize);
+
+	const uint64_t baseAddr = reinterpret_cast<uint64_t>(base);
+	void* stubMem = nullptr;
+	const uint64_t chosen = XeFgHost::SelectEatStubPageAddress(
+		baseAddr,
+		sizeOfImage,
+		kStubPageSize,
+		[&](uint64_t cand) noexcept -> bool {
+			MEMORY_BASIC_INFORMATION mbi{};
+			if (VirtualQuery(reinterpret_cast<LPCVOID>(cand), &mbi, sizeof(mbi)) != sizeof(mbi))
+				return false;
+			if (mbi.State != MEM_FREE || mbi.RegionSize < kStubPageSize)
+				return false;
+			void* alloc = VirtualAlloc(
+				reinterpret_cast<LPVOID>(cand), kStubPageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+			if (!alloc || reinterpret_cast<uint64_t>(alloc) != cand)
+			{
+				if (alloc)
+					VirtualFree(alloc, 0, MEM_RELEASE);
+				return false;
+			}
+			stubMem = alloc;
+			return true;
+		});
+
+	if (chosen == 0u || !stubMem)
+	{
+		RecordAttachOnce("skipped", "stub_alloc_failed", knownVer);
+		return false;
+	}
+
+	// 1. Write all stubs into RW stub page and record original Intel RVAs into gEatRealApi.
+	auto* stubBytes = static_cast<uint8_t*>(stubMem);
+	std::array<XeFgHost::EatRvaPatch, kEatExportCount> patches{};
+	RealXeFgApi savedApi{};
+
+	for (size_t i = 0; i < kEatExportCount; ++i)
+	{
+		const size_t stubOff = i * XeFgHost::kEatStubEntrySize;
+		const auto stub = XeFgHost::BuildAbsJmpStub(reinterpret_cast<uint64_t>(table[i].handler));
+		std::memcpy(stubBytes + stubOff, stub.data(), stub.size());
+
+		const uint32_t origRva = checks[i].rva;
+		void* origFn = const_cast<uint8_t*>(base + origRva);
+		table[i].assignOriginal(savedApi, origFn);
+
+		patches[i].slotIndex = checks[i].slotIndex;
+		patches[i].originalRva = origRva;
+		patches[i].replacementRva = static_cast<uint32_t>((chosen + stubOff) - baseAddr);
+		patches[i].name = table[i].name;
+	}
+
+	// 2. W^X: seal stub page as PAGE_EXECUTE_READ and flush icache before publishing RVAs in EAT.
+	DWORD stubOldProtect = 0;
+	if (!VirtualProtect(stubMem, kStubPageSize, PAGE_EXECUTE_READ, &stubOldProtect) ||
+		!FlushInstructionCache(GetCurrentProcess(), stubMem, kStubPageSize))
+	{
+		VirtualFree(stubMem, 0, MEM_RELEASE);
+		RecordAttachOnce("skipped", "stub_protect_failed", knownVer);
+		return false;
+	}
+
+	// Publish gEatRealApi before patching EAT so any immediate caller via stub sees valid original pointers.
+	gEatRealApi = savedApi;
+	gEatVersionLiteral = knownVer;
+	gEatModule.store(mod, std::memory_order_release);
+
+	// 3. Patch EAT atomically (all-or-nothing transaction), then restore original page protection.
+	const SIZE_T eatBytes = static_cast<SIZE_T>(numFuncs) * sizeof(uint32_t);
+	DWORD oldEatProtect = 0;
+	if (!VirtualProtect(functions, eatBytes, PAGE_READWRITE, &oldEatProtect))
+	{
+		VirtualFree(stubMem, 0, MEM_RELEASE);
+		gEatModule.store(nullptr, std::memory_order_release);
+		RecordAttachOnce("skipped", "eat_protect_failed", knownVer);
+		return false;
+	}
+
+	Win32EatWriteBackend eatBackend{ functions, numFuncs };
+	const auto txRes = XeFgHost::ApplyEatTransaction(std::span<const XeFgHost::EatRvaPatch>(patches), eatBackend);
+
+	const DWORD restoreProtect = (oldEatProtect == PAGE_WRITECOPY) ? PAGE_READONLY : oldEatProtect;
+	DWORD ignoredProtect = 0;
+	(void)VirtualProtect(functions, eatBytes, restoreProtect, &ignoredProtect);
+
+	if (txRes != XeFgHost::PatchResult::Success)
+	{
+		VirtualFree(stubMem, 0, MEM_RELEASE);
+		gEatModule.store(nullptr, std::memory_order_release);
+		if (txRes == XeFgHost::PatchResult::Poisoned)
+		{
+			gEatPoisoned.store(true, std::memory_order_release);
+			RecordAttachOnce("poisoned", "eat_rollback_failed", knownVer);
+		}
+		else
+		{
+			RecordAttachOnce("rolled_back", "eat_write_failed", knownVer);
+		}
+		return false;
+	}
+
+	// Pin Intel's libxess_fg.dll so the module stays mapped for the lifetime of the process.
+	HMODULE pinnedFg = nullptr;
+	(void)GetModuleHandleExW(
+		GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+		reinterpret_cast<LPCWSTR>(base),
+		&pinnedFg);
+
+	gEatAttached.store(true, std::memory_order_release);
+	RecordAttachOnce("auto_detour", "ok", knownVer);
+	return true;
+}
+
+VOID CALLBACK OnDllNotification(
+	ULONG notificationReason,
+	const XefgLdrDllNotificationData* notificationData,
+	PVOID) noexcept
+{
+	if (notificationReason != kLdrDllNotificationReasonLoaded || !notificationData)
+		return;
+	const auto& loaded = notificationData->Loaded;
+	if (!loaded.DllBase || !loaded.BaseDllName || !loaded.BaseDllName->Buffer || loaded.BaseDllName->Length == 0u)
+		return;
+
+	const std::wstring_view baseName(loaded.BaseDllName->Buffer, loaded.BaseDllName->Length / sizeof(wchar_t));
+	if (ExecuteGuard::MatchForeignMfgModule(baseName))
+	{
+		gCachedForeignMod.store(true, std::memory_order_release);
+		return;
+	}
+
+	(void)TryAttachEatToModule(reinterpret_cast<HMODULE>(loaded.DllBase), baseName);
+}
+
+std::once_flag gStartAutoAttachOnce;
+} // namespace
+
+namespace XeFgHost
+{
+void StartAutoAttach(const char* caller) noexcept
+{
+	// Always refresh cached env flags in case caller ran after OptiPluginInit updated options.
+	bool envOff = false;
+	bool envOn = false;
+	ReadEnvHostFlags(envOff, envOn);
+	gEnvForceOffCached.store(envOff, std::memory_order_release);
+	gEnvForceOnCached.store(envOn, std::memory_order_release);
+
+	std::call_once(gStartAutoAttachOnce, [caller]() noexcept {
+		(void)SelfModule();
+		(void)PinThisModule();
+		gAllAdaptersIntel.store(AreAllHardwareAdaptersIntel(), std::memory_order_release);
+		gCachedForeignMod.store(ExecuteGuard::CheckForeignMods(), std::memory_order_release);
+
+		if (HMODULE ntdll = GetModuleHandleW(L"ntdll.dll"))
+		{
+			const auto regFn = reinterpret_cast<XefgLdrRegisterDllNotificationFn>(
+				GetProcAddress(ntdll, "LdrRegisterDllNotification"));
+			if (regFn)
+			{
+				void* cookie = nullptr;
+				const LONG st = regFn(0u, &OnDllNotification, nullptr, &cookie);
+				if (st == 0 && cookie)
+					gDllNotifyCookie.store(cookie, std::memory_order_release);
+				else
+					Log::Warn("xefg_host LdrRegisterDllNotification failed (status={:#x}, caller={})",
+						static_cast<uint32_t>(st), caller ? caller : "?");
+			}
+		}
+
+		// Handle libxess_fg.dll already loaded before notification registration.
+		if (HMODULE existing = GetModuleHandleW(L"libxess_fg.dll"))
+		{
+			if (existing != SelfModule() && !gEatAttached.load(std::memory_order_acquire) &&
+				!gProxyModeActive.load(std::memory_order_acquire))
+			{
+				(void)TryAttachEatToModule(existing, L"libxess_fg.dll");
+			}
+		}
+	});
+
+	FlushPendingAttachLog();
+}
+
+void FlushPendingAttachLog() noexcept
+{
+	uint32_t expected = 2u;
+	if (!gAttachRecordState.compare_exchange_strong(expected, 3u, std::memory_order_acq_rel))
+		return;
+	Log::Info("xefg_host \"attach\":\"{}\",\"reason\":\"{}\",\"version\":\"{}\"",
+		gAttachRecord.attach, gAttachRecord.reason, gAttachRecord.version);
+}
+
+uint64_t GetHostExecuteCount() noexcept
+{
+	return gHostExecuteCount.load(std::memory_order_relaxed);
+}
+
+StatusSnapshot GetStatusSnapshot() noexcept
+{
+	FlushPendingAttachLog();
+
+	StatusSnapshot snap{};
+	auto& s = State();
+	std::lock_guard lock(s.mutex);
+
+	const bool eatAttached = gEatAttached.load(std::memory_order_acquire);
+	const bool eatPoisoned = gEatPoisoned.load(std::memory_order_acquire);
+	const uint32_t recState = gAttachRecordState.load(std::memory_order_acquire);
+
+	snap.poisoned = s.poisoned || eatPoisoned;
+	snap.activeContexts = static_cast<uint32_t>(s.contexts.size());
+	snap.vendorId = s.lastVendorId;
+	snap.activeModel = s.lastModel;
+	snap.unlockedMax = s.unlockedMax;
+	snap.version = !s.versionString.empty() ? s.versionString
+		: (eatAttached ? std::string(gEatVersionLiteral)
+			: (recState >= 2u ? std::string(gAttachRecord.version) : std::string{}));
+	snap.unlockState = s.unlockState;
+	snap.execRoute = HostExecRouteName(gHostExecRouteKind.load(std::memory_order_relaxed));
+
+	if (snap.poisoned)
+	{
+		snap.state = "poisoned";
+		snap.attachMode = "poisoned";
+		snap.attachReason = !s.attachReason.empty() ? s.attachReason : "poisoned";
+		return snap;
+	}
+
+	if (IsHostRouteActiveState(s.routeState))
+	{
+		snap.active = true;
+		snap.attached = true;
+		snap.armed = eatAttached;
+		snap.state = "active";
+		snap.attachMode = !s.attachMode.empty() ? s.attachMode : (eatAttached ? "auto" : "proxy");
+		snap.attachReason = "ok";
+		return snap;
+	}
+
+	if (s.routeState == "intel_native")
+	{
+		snap.attached = true;
+		snap.armed = eatAttached;
+		snap.state = "intel_native";
+		snap.attachMode = !s.attachMode.empty() ? s.attachMode : (eatAttached ? "auto" : "proxy");
+		snap.attachReason = "intel_native";
+		return snap;
+	}
+
+	if (s.routeState == "skipped" || s.routeState == "off")
+	{
+		snap.state = s.routeState;
+		snap.attachMode = !s.attachMode.empty() ? s.attachMode : s.routeState;
+		snap.attachReason = s.attachReason;
+		return snap;
+	}
+
+	if (eatAttached)
+	{
+		snap.armed = true;
+		snap.state = "armed";
+		snap.attachMode = "auto";
+		snap.attachReason = "ok";
+		return snap;
+	}
+
+	if (recState >= 2u)
+	{
+		if (std::strcmp(gAttachRecord.attach, "late") == 0)
+		{
+			snap.state = "late";
+			snap.attachMode = "late";
+			snap.attachReason = gAttachRecord.reason;
+		}
+		else if (std::strcmp(gAttachRecord.attach, "rolled_back") == 0)
+		{
+			snap.state = "rolled_back";
+			snap.attachMode = "rolled_back";
+			snap.attachReason = gAttachRecord.reason;
+		}
+		else if (std::strcmp(gAttachRecord.reason, "user_disabled") == 0 ||
+			std::strcmp(gAttachRecord.reason, "env_disabled") == 0)
+		{
+			snap.state = "off";
+			snap.attachMode = "off";
+			snap.attachReason = gAttachRecord.reason;
+		}
+		else if (std::strcmp(gAttachRecord.attach, "proxy") == 0)
+		{
+			snap.state = s.routeState;
+			snap.attachMode = "proxy";
+			snap.attachReason = gAttachRecord.reason;
+		}
+		else
+		{
+			snap.state = "skipped";
+			snap.attachMode = "skipped";
+			snap.attachReason = gAttachRecord.reason;
+		}
+		return snap;
+	}
+
+	if (ReadUserHostMode() == HostMode::Off || gEnvForceOffCached.load(std::memory_order_acquire))
+	{
+		snap.state = "off";
+		snap.attachMode = "off";
+		snap.attachReason = gEnvForceOffCached.load(std::memory_order_acquire) ? "env_disabled" : "user_disabled";
+		return snap;
+	}
+
+	snap.state = s.routeState;
+	snap.attachMode = s.attachMode;
+	snap.attachReason = s.attachReason;
+	return snap;
+}
+} // namespace XeFgHost
+
+// ============================================================================
+// Exported xefgSwapChain* entry points (legacy proxy: OptiScaler [Libraries] XeFGPath=...)
+// ============================================================================
+
+XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainGetVersion(xefg_swapchain_version_t* pVersion)
+{
+	CallbackScope cb;
+	RealXeFgApi api{};
+	if (!EnsureProxyRealApi(api) || !api.GetVersion)
+		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+	return api.GetVersion(pVersion);
+}
+
+XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12CreateContext(
+	ID3D12Device* pDevice, xefg_swapchain_handle_t* phSwapChain)
+{
+	CallbackScope cb;
+	RealXeFgApi api{};
+	HMODULE fgMod = nullptr;
+	if (!EnsureProxyRealApi(api) || !api.D3D12CreateContext)
+		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+	{
+		auto& s = State();
+		std::lock_guard lock(s.mutex);
+		fgMod = s.fgModule ? s.fgModule : gEatModule.load(std::memory_order_acquire);
+	}
+	return Impl_D3D12CreateContext(api, fgMod, pDevice, phSwapChain, /*isAutoDetour=*/false);
+}
+
+XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainGetProperties(
+	xefg_swapchain_handle_t hSwapChain, xefg_swapchain_properties_t* pProperties)
+{
+	CallbackScope cb;
+	RealXeFgApi api{};
+	if (!EnsureProxyRealApi(api))
+		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+	return Impl_GetProperties(api, hSwapChain, pProperties);
+}
+
+XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12GetProperties(
+	xefg_swapchain_handle_t hSwapChain,
+	const xefg_swapchain_d3d12_init_params_t* pInitParams,
+	uint32_t backBufferWidth,
+	uint32_t backBufferHeight,
+	DXGI_FORMAT backBufferFormat,
+	xefg_swapchain_properties_t* pProperties)
+{
+	CallbackScope cb;
+	RealXeFgApi api{};
+	if (!EnsureProxyRealApi(api))
+		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+	return Impl_D3D12GetProperties(api, hSwapChain, pInitParams, backBufferWidth, backBufferHeight, backBufferFormat, pProperties);
+}
+
+XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12InitFromSwapChainDesc(
+	xefg_swapchain_handle_t hSwapChain,
+	HWND hWnd,
+	const DXGI_SWAP_CHAIN_DESC1* pDesc,
+	const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* pFullscreenDesc,
+	ID3D12CommandQueue* pApplicationSwapChainCommandQueue,
+	IDXGIFactory2* pDxgiFactory,
+	const xefg_swapchain_d3d12_init_params_t* pInitParams)
+{
+	CallbackScope cb;
+	RealXeFgApi api{};
+	if (!EnsureProxyRealApi(api))
+		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+	return Impl_D3D12InitFromSwapChainDesc(
+		api, hSwapChain, hWnd, pDesc, pFullscreenDesc, pApplicationSwapChainCommandQueue, pDxgiFactory, pInitParams);
+}
+
+XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12InitFromSwapChain(
+	xefg_swapchain_handle_t hSwapChain,
+	ID3D12CommandQueue* pApplicationSwapChainCommandQueue,
+	const xefg_swapchain_d3d12_init_params_t* pInitParams)
+{
+	CallbackScope cb;
+	RealXeFgApi api{};
+	if (!EnsureProxyRealApi(api))
+		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+	return Impl_D3D12InitFromSwapChain(api, hSwapChain, pApplicationSwapChainCommandQueue, pInitParams);
+}
+
+XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainSetNumInterpolatedFrames(
+	xefg_swapchain_handle_t hSwapChain, uint32_t numInterpolatedFrames)
+{
+	CallbackScope cb;
+	RealXeFgApi api{};
+	if (!EnsureProxyRealApi(api))
+		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+	return Impl_SetNumInterpolatedFrames(api, hSwapChain, numInterpolatedFrames);
+}
+
+// v17r59g / v17r75: Export xefgSwapChainSetEnabled and xefgSwapChainSetLatencyReduction directly to the
+// MASM PROC FRAME tail-jump stubs (src/host/XeFgHostTailJump.asm) so _ReturnAddress() seen by
+// real libxess_fg.dll remains inside the caller (OptiScaler's FromOptiScaler check).
+// In auto-detour mode, the EAT stubs jump directly to these same MASM stubs and Pre* returns the saved original RVA.
+#pragma comment(linker, "/EXPORT:xefgSwapChainSetEnabled=xefgSwapChainSetEnabled_Stub")
+#pragma comment(linker, "/EXPORT:xefgSwapChainSetLatencyReduction=xefgSwapChainSetLatencyReduction_Stub")
+
+extern "C" void* XeFgHost_PreSetEnabled(
+	xefg_swapchain_handle_t hSwapChain, uint32_t enable) noexcept
+{
+	CallbackScope cb;
+	RealXeFgApi api{};
+	if (gEatAttached.load(std::memory_order_acquire))
+	{
+		api = gEatRealApi;
+	}
+	else if (!EnsureProxyRealApi(api))
+	{
+		return nullptr;
+	}
+	if (!api.SetEnabled)
+		return nullptr;
+
+	{
+		auto& s = State();
+		std::lock_guard lock(s.mutex);
+		if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
+			it->second.enabled = (enable != 0u);
+	}
+	if (enable == 0u)
+		gHostShareGeneration.fetch_add(1u, std::memory_order_acq_rel);
+	Pacing::HostPresentWait::SetFgEnabled(enable != 0u);
+	return reinterpret_cast<void*>(api.SetEnabled);
+}
+
+extern "C" void* XeFgHost_PreSetLatencyReduction(
+	xefg_swapchain_handle_t hSwapChain, void* hXeLLContext) noexcept
+{
+	CallbackScope cb;
+	RealXeFgApi api{};
+	if (gEatAttached.load(std::memory_order_acquire))
+	{
+		api = gEatRealApi;
+	}
+	else if (!EnsureProxyRealApi(api))
+	{
+		return nullptr;
+	}
+	if (!api.SetLatencyReduction)
+		return nullptr;
+
+	{
+		auto& s = State();
+		std::lock_guard lock(s.mutex);
+		if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
+			it->second.latencyReduction = hXeLLContext;
+	}
+	return reinterpret_cast<void*>(api.SetLatencyReduction);
+}
+
+XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainDestroy(xefg_swapchain_handle_t hSwapChain)
+{
+	CallbackScope cb;
+	RealXeFgApi api{};
+	if (!EnsureProxyRealApi(api))
+		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+	return Impl_Destroy(api, hSwapChain);
+}
+
+// ---- Legacy proxy pass-through exports ----
 
 XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainTagFrameConstants(
 	xefg_swapchain_handle_t hSwapChain, uint32_t frameId, const xefg_swapchain_frame_constant_data_t* pConstants)
 {
 	CallbackScope cb;
 	RealXeFgApi api{};
-	if (!EnsureRealApi(api) || !api.TagFrameConstants)
+	if (!EnsureProxyRealApi(api) || !api.TagFrameConstants)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 	return api.TagFrameConstants(hSwapChain, frameId, pConstants);
 }
@@ -1233,7 +2225,7 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainSetPresentId(
 {
 	CallbackScope cb;
 	RealXeFgApi api{};
-	if (!EnsureRealApi(api) || !api.SetPresentId)
+	if (!EnsureProxyRealApi(api) || !api.SetPresentId)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 	return api.SetPresentId(hSwapChain, frameId);
 }
@@ -1243,7 +2235,7 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainGetLastPresentStatus(
 {
 	CallbackScope cb;
 	RealXeFgApi api{};
-	if (!EnsureRealApi(api) || !api.GetLastPresentStatus)
+	if (!EnsureProxyRealApi(api) || !api.GetLastPresentStatus)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 	return api.GetLastPresentStatus(hSwapChain, pPresentStatus);
 }
@@ -1256,7 +2248,7 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainSetLoggingCallback(
 {
 	CallbackScope cb;
 	RealXeFgApi api{};
-	if (!EnsureRealApi(api) || !api.SetLoggingCallback)
+	if (!EnsureProxyRealApi(api) || !api.SetLoggingCallback)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 	return api.SetLoggingCallback(hSwapChain, loggingLevel, loggingCallback, userData);
 }
@@ -1266,7 +2258,7 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainSetSceneChangeThreshold(
 {
 	CallbackScope cb;
 	RealXeFgApi api{};
-	if (!EnsureRealApi(api) || !api.SetSceneChangeThreshold)
+	if (!EnsureProxyRealApi(api) || !api.SetSceneChangeThreshold)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 	return api.SetSceneChangeThreshold(hSwapChain, threshold);
 }
@@ -1275,7 +2267,7 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainGetPipelineBuildStatus(xef
 {
 	CallbackScope cb;
 	RealXeFgApi api{};
-	if (!EnsureRealApi(api) || !api.GetPipelineBuildStatus)
+	if (!EnsureProxyRealApi(api) || !api.GetPipelineBuildStatus)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 	return api.GetPipelineBuildStatus(hSwapChain);
 }
@@ -1285,7 +2277,7 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainSetUiCompositionState(
 {
 	CallbackScope cb;
 	RealXeFgApi api{};
-	if (!EnsureRealApi(api) || !api.SetUiCompositionState)
+	if (!EnsureProxyRealApi(api) || !api.SetUiCompositionState)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 	return api.SetUiCompositionState(hSwapChain, uiCompositionState);
 }
@@ -1298,7 +2290,7 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainEnableDebugFeature(
 {
 	CallbackScope cb;
 	RealXeFgApi api{};
-	if (!EnsureRealApi(api) || !api.EnableDebugFeature)
+	if (!EnsureProxyRealApi(api) || !api.EnableDebugFeature)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 	return api.EnableDebugFeature(hSwapChain, featureId, enable, argument);
 }
@@ -1311,7 +2303,7 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12BuildPipelines(
 {
 	CallbackScope cb;
 	RealXeFgApi api{};
-	if (!EnsureRealApi(api) || !api.D3D12BuildPipelines)
+	if (!EnsureProxyRealApi(api) || !api.D3D12BuildPipelines)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 	return api.D3D12BuildPipelines(hSwapChain, pPipelineLibrary, blocking, initFlags);
 }
@@ -1321,7 +2313,7 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12GetSwapChainPtr(
 {
 	CallbackScope cb;
 	RealXeFgApi api{};
-	if (!EnsureRealApi(api) || !api.D3D12GetSwapChainPtr)
+	if (!EnsureProxyRealApi(api) || !api.D3D12GetSwapChainPtr)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 	return api.D3D12GetSwapChainPtr(hSwapChain, riid, ppSwapChain);
 }
@@ -1334,7 +2326,7 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12TagFrameResource(
 {
 	CallbackScope cb;
 	RealXeFgApi api{};
-	if (!EnsureRealApi(api) || !api.D3D12TagFrameResource)
+	if (!EnsureProxyRealApi(api) || !api.D3D12TagFrameResource)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 	return api.D3D12TagFrameResource(hSwapChain, pCmdList, frameId, pResourceData);
 }
@@ -1346,7 +2338,7 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12SetDescriptorHeap(
 {
 	CallbackScope cb;
 	RealXeFgApi api{};
-	if (!EnsureRealApi(api) || !api.D3D12SetDescriptorHeap)
+	if (!EnsureProxyRealApi(api) || !api.D3D12SetDescriptorHeap)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 	return api.D3D12SetDescriptorHeap(hSwapChain, pDescriptorHeap, descriptorHeapOffsetInBytes);
 }
@@ -1360,7 +2352,7 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12UpdateExternalHeapOnR
 {
 	CallbackScope cb;
 	RealXeFgApi api{};
-	if (!EnsureRealApi(api) || !api.D3D12UpdateExternalHeapOnResize)
+	if (!EnsureProxyRealApi(api) || !api.D3D12UpdateExternalHeapOnResize)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 	return api.D3D12UpdateExternalHeapOnResize(
 		hSwapChain, pTempBufferHeap, bufferHeapOffset, pTempTextureHeap, textureHeapOffset);
@@ -1371,7 +2363,7 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12GetInitializationPara
 {
 	CallbackScope cb;
 	RealXeFgApi api{};
-	if (!EnsureRealApi(api) || !api.D3D12GetInitializationParameters)
+	if (!EnsureProxyRealApi(api) || !api.D3D12GetInitializationParameters)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 	return api.D3D12GetInitializationParameters(hSwapChain, pInitParams);
 }

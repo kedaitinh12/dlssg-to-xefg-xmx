@@ -198,14 +198,15 @@ namespace
 		uint32_t sizeOfImage;
 		uint32_t createContext, init, execute, destroy, setLoggingCallback, settingsInstance;
 		const SettingsLayout* layout;
+		const char* version;
 	};
 
 	const KnownBuild knownBuilds[] = {
 		// libxess_fg.dll 1.3.1 from XeSS SDK 3.0.2
-		{ 0x69CB0F4D, 0x015ED000, 0x1853B0, 0x1871C0, 0x185800, 0x1874C0, 0x188060, 0x1A4610, &Layout_1_3_1 },
+		{ 0x69CB0F4D, 0x015ED000, 0x1853B0, 0x1871C0, 0x185800, 0x1874C0, 0x188060, 0x1A4610, &Layout_1_3_1, "1.3.1.78" },
 		// libxess_fg.dll 1.3.4.95 (22,866,056 bytes, SHA-256 752b1491350a2983...); tools/CheckXeFgBuild.py checks a file
 		// against this row, and against everything else this dll relies on
-		{ 0x6A95ED0F, 0x015D7000, 0x1856A0, 0x1874B0, 0x185AF0, 0x1877B0, 0x188350, 0x1A4EA0, &Layout_1_3_4 },
+		{ 0x6A95ED0F, 0x015D7000, 0x1856A0, 0x1874B0, 0x185AF0, 0x1877B0, 0x188350, 0x1A4EA0, &Layout_1_3_4, "1.3.4.95" },
 	};
 
 	// Builds other than the known ones are scanned for, only accepted when the struct layouts are likely unchanged
@@ -692,4 +693,18 @@ uint32_t XeFG::ExecuteRva() noexcept
 		return 0u;
 	return static_cast<uint32_t>(
 		reinterpret_cast<const uint8_t*>(api.execute) - reinterpret_cast<const uint8_t*>(api.module));
+}
+
+bool XeFG::IsKnownBuildHeader(uint32_t timeDateStamp, uint32_t sizeOfImage, const char** versionOut) noexcept
+{
+	for (const KnownBuild& build : knownBuilds)
+	{
+		if (build.timeDateStamp == timeDateStamp && build.sizeOfImage == sizeOfImage)
+		{
+			if (versionOut)
+				*versionOut = build.version;
+			return true;
+		}
+	}
+	return false;
 }

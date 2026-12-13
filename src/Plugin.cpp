@@ -1114,30 +1114,56 @@ namespace
 				   "MFG multipliers (3x-6x). Reduces local ghosting halos without dropping\n"
 				   "frames or hitching (0% cost when off; tiny ~0.05-0.15ms GPU cost when on).");
 
-		static const char* const HostModeNames[] = { "Auto", "Off" };
-		int32_t hostMode = std::clamp(Plugin::options.xefgHostMode.load(std::memory_order_relaxed), 0, 1);
-		if (api->Combo("XeFG output host", &hostMode, HostModeNames, 2, nullptr))
+		// Stored values: 0 = Auto, 1 = Off (as before v17r75), 2 = On.
+		static const char* const HostModeNames[] = { "Auto", "Off", "On" };
+		int32_t hostMode = std::clamp(Plugin::options.xefgHostMode.load(std::memory_order_relaxed), 0, 2);
+		if (api->Combo("XeFG output host", &hostMode, HostModeNames, 3, nullptr))
 		{
 			Plugin::options.xefgHostMode.store(hostMode, std::memory_order_relaxed);
 			api->SetInt(self, "XeFgHostMode", hostMode);
 			NotifySettingChanged(NoticeKind::RestartGame, "XeFG output host");
 		}
-		HelpMarker("Enables the DX12 XeFG host route when OptiScaler [Libraries] XeFGPath points to this DLL.\n"
-				   "Auto unlocks MFG + model 16 on non-Intel GPUs and yields to foreign FG mods. Overridden by XEFG_HOST.");
+		HelpMarker("Automatically attaches to Intel's libxess_fg.dll when OptiScaler uses FGOutput=XeFG (no XeFGPath needed),\n"
+				   "and also supports [Libraries] XeFGPath proxy mode. Unlocks MFG + model 16 + CUDA/WMMA on non-Intel GPUs\n"
+				   "and yields to foreign FG mods. Off takes effect after restarting the game. Overridden by XEFG_HOST.");
 		{
 			const auto hs = XeFgHost::GetStatusSnapshot();
-			if (hs.attached)
-			{
-				const std::string line = hs.execRoute.empty()
-					? std::format("XeFG host: {} (v{}, unlock: {}, model {}, contexts: {})",
-						hs.state, hs.version.empty() ? "?" : hs.version, hs.unlockState, hs.activeModel, hs.activeContexts)
-					: std::format("XeFG host: {} (v{}, unlock: {}, model {}, route: {}, contexts: {})",
-						hs.state, hs.version.empty() ? "?" : hs.version, hs.unlockState, hs.activeModel, hs.execRoute, hs.activeContexts);
-				Green(line.c_str());
-			}
-			else if (hs.poisoned)
+			if (hs.poisoned)
 			{
 				Red("XeFG host: poisoned (restart game)");
+			}
+			else if (hs.active)
+			{
+				const char* label = (hs.attachMode == "proxy") ? "proxy" : "active (auto)";
+				const std::string line = hs.execRoute.empty()
+					? std::format("XeFG host: {} (v{}, unlock: {}, model {}, contexts: {})",
+						label, hs.version.empty() ? "?" : hs.version, hs.unlockState, hs.activeModel, hs.activeContexts)
+					: std::format("XeFG host: {} (v{}, unlock: {}, model {}, route: {}, contexts: {})",
+						label, hs.version.empty() ? "?" : hs.version, hs.unlockState, hs.activeModel, hs.execRoute, hs.activeContexts);
+				Green(line.c_str());
+			}
+			else if (hs.state == "intel_native")
+			{
+				const std::string line = std::format("XeFG host: intel_native (v{}, contexts: {})",
+					hs.version.empty() ? "?" : hs.version, hs.activeContexts);
+				Green(line.c_str());
+			}
+			else if (hs.armed)
+			{
+				const std::string line = std::format("XeFG host: armed (auto, v{})",
+					hs.version.empty() ? "?" : hs.version);
+				api->TextDisabled(line.c_str());
+			}
+			else if (hs.state == "off")
+			{
+				api->TextDisabled("XeFG host: off");
+			}
+			else if (hs.state == "skipped" || hs.state == "late" || hs.state == "rolled_back")
+			{
+				const std::string line = hs.attachReason.empty()
+					? std::format("XeFG host: {}", hs.state)
+					: std::format("XeFG host: {} ({})", hs.state, hs.attachReason);
+				Yellow(line.c_str());
 			}
 			else if (hs.state != "inactive" && !hs.state.empty())
 			{
@@ -1678,6 +1704,7 @@ namespace
 		// The dll itself, started by OptiScaler as a plugin or by its early loader
 		if (!IsEarlyCopy())
 		{
+			XeFgHost::StartAutoAttach("InitializeASI");
 			VulkanRuntime::Start("InitializeASI");
 			PreloadVulkanModelsIfLoaded();
 			return;
@@ -1923,6 +1950,7 @@ extern "C" __declspec(dllexport) void XeFgEarlyBootstrap(const char* caller)
 				Log::EnableDred();
 			}
 		}
+		XeFgHost::StartAutoAttach(tag);
 		VulkanRuntime::Start(tag);
 		PreloadVulkanModelsIfLoaded();
 	}
@@ -2035,12 +2063,14 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.ghostClamp = api->GetBool(self, "GhostClamp", Plugin::options.ghostClamp);
 	if (wchar_t gcEnv[8]{}; GetEnvironmentVariableW(L"XEFG_GHOST_CLAMP", gcEnv, 8) > 0)
 		Plugin::options.ghostClamp = (gcEnv[0] == L'1' || _wcsicmp(gcEnv, L"on") == 0 || _wcsicmp(gcEnv, L"true") == 0);
-	Plugin::options.xefgHostMode.store(std::clamp(api->GetInt(self, "XeFgHostMode", 0), 0, 1), std::memory_order_relaxed);
+	Plugin::options.xefgHostMode.store(std::clamp(api->GetInt(self, "XeFgHostMode", 0), 0, 2), std::memory_order_relaxed);
 	if (wchar_t hostEnv[16]{}; GetEnvironmentVariableW(L"XEFG_HOST", hostEnv, 16) > 0)
 	{
 		if (hostEnv[0] == L'0' || _wcsicmp(hostEnv, L"off") == 0 || _wcsicmp(hostEnv, L"false") == 0)
 			Plugin::options.xefgHostMode.store(1, std::memory_order_relaxed);
-		else if (hostEnv[0] == L'1' || _wcsicmp(hostEnv, L"on") == 0 || _wcsicmp(hostEnv, L"true") == 0 || _wcsicmp(hostEnv, L"auto") == 0)
+		else if (hostEnv[0] == L'1' || _wcsicmp(hostEnv, L"on") == 0 || _wcsicmp(hostEnv, L"true") == 0)
+			Plugin::options.xefgHostMode.store(2, std::memory_order_relaxed);
+		else if (_wcsicmp(hostEnv, L"auto") == 0)
 			Plugin::options.xefgHostMode.store(0, std::memory_order_relaxed);
 	}
 	Plugin::options.hostPacingMode.store(std::clamp(api->GetInt(self, "HostPacingMode", 0), 0, 1), std::memory_order_relaxed);
@@ -2124,6 +2154,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	// from DllMain: that is why this is here and not there
 	try
 	{
+		XeFgHost::StartAutoAttach("OptiPluginInit");
 		VulkanRuntime::Start("OptiPluginInit");
 	}
 	catch (const std::exception& error)

@@ -5280,6 +5280,219 @@ int main()
 		}
 	}
 
+	// ---- v17r75: XeFG host auto-attach EAT policy, stub-page selection, export validation & rollback ----
+	{
+		using namespace XeFgHost;
+
+		// 1. SelectAutoAttachDecision matrix
+		{
+			HostAutoAttachInput in{};
+			in.userMode = HostMode::Auto;
+			in.knownBuild = true;
+
+			auto d = SelectAutoAttachDecision(in);
+			CHECK(d.outcome == AutoAttachOutcome::AttachAutoDetour);
+			CHECK(std::string(d.attach) == "auto_detour" && std::string(d.reason) == "ok");
+
+			// Explicit On also attaches
+			in.userMode = HostMode::On;
+			d = SelectAutoAttachDecision(in);
+			CHECK(d.outcome == AutoAttachOutcome::AttachAutoDetour && std::string(d.attach) == "auto_detour");
+
+			// User Off skips unless envForceOn overrides
+			in.userMode = HostMode::Off;
+			d = SelectAutoAttachDecision(in);
+			CHECK(d.outcome == AutoAttachOutcome::Skip && std::string(d.attach) == "skipped" && std::string(d.reason) == "user_disabled");
+
+			in.envForceOn = true;
+			d = SelectAutoAttachDecision(in);
+			CHECK(d.outcome == AutoAttachOutcome::AttachAutoDetour && std::string(d.attach) == "auto_detour");
+
+			// XEFG_HOST=0 always wins over On/envForceOn
+			in.envForceOff = true;
+			d = SelectAutoAttachDecision(in);
+			CHECK(d.outcome == AutoAttachOutcome::Skip && std::string(d.reason) == "env_disabled");
+			in.envForceOff = false;
+			in.envForceOn = false;
+			in.userMode = HostMode::Auto;
+
+			// Intel-only GPU skips; hybrid (allAdaptersIntel=false) attaches
+			in.allAdaptersIntel = true;
+			d = SelectAutoAttachDecision(in);
+			CHECK(d.outcome == AutoAttachOutcome::Skip && std::string(d.reason) == "intel_only");
+			in.allAdaptersIntel = false;
+
+			// Foreign FG mod yields
+			in.hasForeignMod = true;
+			d = SelectAutoAttachDecision(in);
+			CHECK(d.outcome == AutoAttachOutcome::Skip && std::string(d.reason) == "foreign_mod");
+			in.hasForeignMod = false;
+
+			// Unknown build rejected
+			in.knownBuild = false;
+			d = SelectAutoAttachDecision(in);
+			CHECK(d.outcome == AutoAttachOutcome::Skip && std::string(d.reason) == "unknown_build");
+			in.knownBuild = true;
+
+			// igxess_fg.dll rejected even if knownBuild were set
+			in.isIgxessFg = true;
+			d = SelectAutoAttachDecision(in);
+			CHECK(d.outcome == AutoAttachOutcome::Skip && std::string(d.reason) == "igxess_fg");
+			in.isIgxessFg = false;
+
+			// Already in proxy mode (XeFGPath=<mod dll>) reports proxy and does not double-attach
+			in.isProxyMode = true;
+			d = SelectAutoAttachDecision(in);
+			CHECK(d.outcome == AutoAttachOutcome::Skip && std::string(d.attach) == "proxy" && std::string(d.reason) == "proxy_active");
+			in.isProxyMode = false;
+
+			// Already attached does not attach twice
+			in.alreadyAttached = true;
+			d = SelectAutoAttachDecision(in);
+			CHECK(d.outcome == AutoAttachOutcome::Skip && std::string(d.reason) == "already_attached");
+			in.alreadyAttached = false;
+
+			// Poisoned permanently skips
+			in.poisoned = true;
+			d = SelectAutoAttachDecision(in);
+			CHECK(d.outcome == AutoAttachOutcome::Skip && std::string(d.reason) == "poisoned");
+		}
+
+		// 2. EAT stub-page address selection (64 KiB aligned, above base+SizeOfImage, within +4 GiB RVA)
+		{
+			constexpr uint64_t kBase = 0x00007FF800000000ull;
+			constexpr uint32_t kImageSize = 0x015ED000u; // 1.3.1.78
+			constexpr uint32_t kPageSize = 4096u;
+			const uint64_t expectedFirst = AlignUp64(kBase + kImageSize, kEatStubAllocGranularity);
+			CHECK(expectedFirst == kBase + 0x015F0000ull);
+			CHECK(IsValidEatStubPageAddress(kBase, kImageSize, expectedFirst, kPageSize));
+
+			// Reject below base, inside image, or unaligned
+			CHECK(!IsValidEatStubPageAddress(kBase, kImageSize, kBase, kPageSize));
+			CHECK(!IsValidEatStubPageAddress(kBase, kImageSize, kBase + 0x01000000ull, kPageSize));
+			CHECK(!IsValidEatStubPageAddress(kBase, kImageSize, expectedFirst + 0x1000ull, kPageSize));
+
+			// Reject 32-bit RVA overflow: (cand - base) + pageSize > 0xFFFFFFFF
+			CHECK(!IsValidEatStubPageAddress(kBase, kImageSize, kBase + 0xFFFF0000ull, 0x20000u));
+			CHECK(IsValidEatStubPageAddress(kBase, kImageSize, kBase + 0xFFFF0000ull, kPageSize));
+			CHECK(!IsValidEatStubPageAddress(kBase, kImageSize, kBase + 0x100000000ull, kPageSize));
+
+			// Skips first 3 occupied 64 KiB slots and selects slot 3
+			int probes = 0;
+			const uint64_t picked = SelectEatStubPageAddress(kBase, kImageSize, kPageSize, [&](uint64_t cand) noexcept {
+				CHECK((cand % kEatStubAllocGranularity) == 0u);
+				return (++probes) == 4;
+			});
+			CHECK(picked == expectedFirst + 3ull * kEatStubAllocGranularity);
+
+			// Exhausting the +4 GiB window returns 0
+			const uint64_t none = SelectEatStubPageAddress(kBase, 0xFFFE0000u, kPageSize, [](uint64_t) noexcept {
+				return false;
+			});
+			CHECK(none == 0u);
+		}
+
+		// 3. BuildAbsJmpStub encoding
+		{
+			const uint64_t target = 0x00007FF912345678ull;
+			const auto stub = BuildAbsJmpStub(target);
+			CHECK(stub[0] == 0xFFu && stub[1] == 0x25u && stub[2] == 0x00u && stub[3] == 0x00u &&
+				stub[4] == 0x00u && stub[5] == 0x00u);
+			uint64_t decoded = 0;
+			std::memcpy(&decoded, stub.data() + 6u, sizeof(decoded));
+			CHECK(decoded == target);
+			CHECK(stub[14] == 0xCCu && stub[15] == 0xCCu);
+		}
+
+		// 4. ValidateEatTargets: valid, missing export, forwarder, out-of-image RVA
+		{
+			constexpr uint32_t kExpRva = 0x00300000u;
+			constexpr uint32_t kExpSize = 0x00002000u;
+			constexpr uint32_t kImgSize = 0x015ED000u;
+
+			std::array<EatTargetCheck, 3> okTargets = {{
+				{ "xefgSwapChainD3D12CreateContext", true, 0u, 0x00180000u },
+				{ "xefgSwapChainDestroy", true, 1u, 0x00181000u },
+				{ "xefgSwapChainSetEnabled", true, 2u, 0x00182000u },
+			}};
+			auto vr = ValidateEatTargets(okTargets, kExpRva, kExpSize, kImgSize);
+			CHECK(vr.ok && std::string(vr.reason) == "ok");
+
+			// Missing export rejected
+			auto missingTargets = okTargets;
+			missingTargets[1].found = false;
+			vr = ValidateEatTargets(missingTargets, kExpRva, kExpSize, kImgSize);
+			CHECK(!vr.ok && std::string(vr.reason) == "missing_export" &&
+				std::string(vr.failedExport) == "xefgSwapChainDestroy");
+
+			// Forwarder RVA inside [kExpRva, kExpRva + kExpSize) rejected
+			auto fwdTargets = okTargets;
+			fwdTargets[2].rva = kExpRva + 0x100u;
+			CHECK(IsExportRvaForwarder(fwdTargets[2].rva, kExpRva, kExpSize));
+			vr = ValidateEatTargets(fwdTargets, kExpRva, kExpSize, kImgSize);
+			CHECK(!vr.ok && std::string(vr.reason) == "forwarder_export" &&
+				std::string(vr.failedExport) == "xefgSwapChainSetEnabled");
+
+			// Out-of-image RVA rejected
+			auto oobTargets = okTargets;
+			oobTargets[0].rva = kImgSize + 0x10u;
+			vr = ValidateEatTargets(oobTargets, kExpRva, kExpSize, kImgSize);
+			CHECK(!vr.ok && std::string(vr.reason) == "rva_out_of_image");
+		}
+
+		// 5. ApplyEatTransaction: success, failure at hook k -> reverse rollback, rollback failure -> poisoned
+		{
+			struct FakeEatBackend
+			{
+				std::array<uint32_t, 5> table = { 0x1000u, 0x2000u, 0x3000u, 0x4000u, 0x5000u };
+				int failOnCall = -1;
+				int failOnRollbackSlot = -1;
+				int calls = 0;
+				std::vector<uint32_t> writeOrder;
+
+				bool WriteRva(uint32_t slot, uint32_t rva) noexcept
+				{
+					++calls;
+					writeOrder.push_back(slot);
+					if (failOnCall == calls)
+						return false;
+					if (failOnRollbackSlot >= 0 && static_cast<int>(slot) == failOnRollbackSlot && calls > failOnCall)
+						return false;
+					table[slot] = rva;
+					return true;
+				}
+			};
+
+			std::array<EatRvaPatch, 5> patches = {{
+				{ 0u, 0x1000u, 0x015F0000u, "e0" },
+				{ 1u, 0x2000u, 0x015F0010u, "e1" },
+				{ 2u, 0x3000u, 0x015F0020u, "e2" },
+				{ 3u, 0x4000u, 0x015F0030u, "e3" },
+				{ 4u, 0x5000u, 0x015F0040u, "e4" },
+			}};
+
+			// Success path
+			FakeEatBackend okBe{};
+			CHECK(ApplyEatTransaction(patches, okBe) == PatchResult::Success);
+			CHECK(okBe.table[0] == 0x015F0000u && okBe.table[4] == 0x015F0040u);
+
+			// Hook k=3 (slot 2, 3rd write) fails -> rolls back slots 2, 1, 0 in reverse order
+			FakeEatBackend rbBe{};
+			rbBe.failOnCall = 3;
+			CHECK(ApplyEatTransaction(patches, rbBe) == PatchResult::RolledBack);
+			CHECK(rbBe.table[0] == 0x1000u && rbBe.table[1] == 0x2000u && rbBe.table[2] == 0x3000u &&
+				rbBe.table[3] == 0x4000u && rbBe.table[4] == 0x5000u);
+			const std::vector<uint32_t> expectedOrder = { 0u, 1u, 2u, 2u, 1u, 0u };
+			CHECK(rbBe.writeOrder == expectedOrder);
+
+			// Rollback failure -> Poisoned
+			FakeEatBackend poisonBe{};
+			poisonBe.failOnCall = 3;
+			poisonBe.failOnRollbackSlot = 1;
+			CHECK(ApplyEatTransaction(patches, poisonBe) == PatchResult::Poisoned);
+		}
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

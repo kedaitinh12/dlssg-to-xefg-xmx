@@ -116,7 +116,7 @@ namespace Plugin
 		// Session-only live A/B toggle for K=16 Flow LDS buffering (0=double default, 1=single_win, 2=single_wsm, 3=single_both)
 		std::atomic_int32_t coopFlowLdsMode = 0;
 		std::atomic_bool coopUpSkipCache = false;
-		// DX12 XeFG output host (OptiScaler [Libraries] XeFGPath=<mod dll>): 0 = Auto, 1 = Off (overridden by XEFG_HOST)
+		// DX12 XeFG output host (auto-detour on libxess_fg.dll or [Libraries] XeFGPath proxy): 0 = Auto, 1 = Off, 2 = On (1 kept from v17r74; overridden by XEFG_HOST)
 		std::atomic_int32_t xefgHostMode = 0;
 		// Host pacing mode: 0 = Auto (HostPresentWait 3x+), 1 = XeFG Native (overridden by XEFG_PACING_MODE)
 		std::atomic_int32_t hostPacingMode = 0;
