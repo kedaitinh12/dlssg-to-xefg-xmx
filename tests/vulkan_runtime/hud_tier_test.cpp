@@ -915,6 +915,91 @@ int main()
 		CHECK(!CanSubstituteBackbufferForHudless(true, 1920u, 1080u, 87u, false, 1920u, 1080u, 87u, true)); // missing hudless
 	}
 
+	// v17r74 (H): Overlay exit tracking (frames, durationMs, reason) on confirmed exit, deadband, reset, and re-entry.
+	{
+		StateMachine sm;
+		for (uint64_t i = 0; i < 4; ++i)
+			sm.FeedHudDiffFraction(0.03f, false, false, 1000ull + i * 100ull);
+		CHECK(sm.EverHealthy());
+		OverlayExitInfo exitInfo{};
+		CHECK(!sm.ConsumeOverlayExit(exitInfo));
+
+		// 1) Enter overlay, then 3 consecutive healthy samples -> confirmed exit with exact frames & durationMs.
+		sm.FeedHudDiffFraction(0.99f, false, false, 5000ull); // frame 1
+		CHECK(sm.IsInOverlay());
+		CHECK(sm.OverlayFrames() == 1u);
+		sm.FeedHudDiffFraction(0.03f, false, false, 5100ull); // frame 2
+		CHECK(sm.IsInOverlay());
+		CHECK(sm.OverlayFrames() == 2u);
+		sm.FeedHudDiffFraction(0.03f, false, false, 5200ull); // frame 3
+		CHECK(sm.IsInOverlay());
+		CHECK(sm.OverlayFrames() == 3u);
+		sm.FeedHudDiffFraction(0.03f, false, false, 5350ull); // frame 4 -> confirmed exit
+		CHECK(!sm.IsInOverlay());
+		CHECK(sm.OverlayFrames() == 0u);
+		CHECK(sm.ConsumeOverlayExit(exitInfo));
+		CHECK(exitInfo.valid);
+		CHECK(exitInfo.frames == 4u);
+		CHECK(exitInfo.durationMs == 350ull);
+		CHECK(exitInfo.reason == OverlayExitReason::Confirmed);
+		CHECK(!sm.ConsumeOverlayExit(exitInfo)); // consumed once
+
+		// 2) Re-entry starts counter fresh from 0 -> 1; deadband 0.30-0.38 does not exit and increments frames.
+		sm.FeedHudDiffFraction(0.95f, false, false, 10000ull); // frame 1
+		CHECK(sm.IsInOverlay());
+		CHECK(sm.OverlayFrames() == 1u);
+		sm.FeedHudDiffFraction(0.03f, false, false, 10100ull); // frame 2
+		sm.FeedHudDiffFraction(0.34f, false, false, 10200ull); // frame 3 (deadband: resets healthyStreak_, keeps overlay)
+		CHECK(sm.IsInOverlay());
+		CHECK(sm.OverlayFrames() == 3u);
+		CHECK(!sm.ConsumeOverlayExit(exitInfo));
+		sm.FeedHudDiffFraction(0.03f, false, false, 10300ull); // frame 4
+		sm.FeedHudDiffFraction(0.03f, false, false, 10400ull); // frame 5
+		CHECK(sm.IsInOverlay());
+		CHECK(sm.OverlayFrames() == 5u);
+		sm.FeedHudDiffFraction(0.03f, false, false, 10500ull); // frame 6 -> confirmed exit
+		CHECK(!sm.IsInOverlay());
+		CHECK(sm.ConsumeOverlayExit(exitInfo));
+		CHECK(exitInfo.frames == 6u);
+		CHECK(exitInfo.durationMs == 500ull);
+		CHECK(exitInfo.reason == OverlayExitReason::Confirmed);
+
+		// 3) game_reset / long_pause (NotifyTransition) keeps an active overlay (v17r73 behaviour, no exit event);
+		//    tearing the context down (EndOverlay) exits with reason=Reset, once.
+		sm.FeedHudDiffFraction(0.99f, false, false, 20000ull); // frame 1
+		sm.FeedHudDiffFraction(0.99f, false, false, 20120ull); // frame 2
+		CHECK(sm.IsInOverlay());
+		CHECK(sm.OverlayFrames() == 2u);
+		sm.NotifyTransition(20250ull);
+		CHECK(sm.IsInOverlay());
+		CHECK(!sm.ConsumeOverlayExit(exitInfo));
+		sm.EndOverlay(20300ull);
+		CHECK(!sm.IsInOverlay());
+		CHECK(sm.OverlayFrames() == 0u);
+		CHECK(sm.ConsumeOverlayExit(exitInfo));
+		CHECK(exitInfo.frames == 2u);
+		CHECK(exitInfo.durationMs == 300ull);
+		CHECK(exitInfo.reason == OverlayExitReason::Reset);
+		CHECK(OverlayExitReasonField(exitInfo.reason) != nullptr);
+		// Ending again outside overlay must not emit a duplicate exit.
+		sm.EndOverlay(20400ull);
+		CHECK(!sm.ConsumeOverlayExit(exitInfo));
+
+		// 4) Entering overlay a second time after reset restarts counter cleanly from 0 -> 1.
+		sm.FeedHudDiffFraction(0.98f, false, false, 25000ull); // outside grace window (>2000ms)
+		CHECK(sm.IsInOverlay());
+		CHECK(sm.OverlayFrames() == 1u);
+		CHECK(sm.OverlayStartMs() == 25000ull);
+
+		// 5) Overlay held past kHealthyOverlayTimeoutMs -> exits with reason=Timeout (and T3).
+		sm.FeedHudDiffFraction(0.98f, false, false, 25000ull + StateMachine::kHealthyOverlayTimeoutMs);
+		CHECK(!sm.IsInOverlay());
+		CHECK(sm.ConsumeOverlayExit(exitInfo));
+		CHECK(exitInfo.reason == OverlayExitReason::Timeout);
+		CHECK(exitInfo.durationMs == StateMachine::kHealthyOverlayTimeoutMs);
+		CHECK(OverlayExitReasonField(OverlayExitReason::Confirmed) == nullptr);
+	}
+
 	std::printf("hud_tier_test: %d checks, %d failed\n", gChecks, gFailures);
 	return gFailures == 0 ? 0 : 1;
 }

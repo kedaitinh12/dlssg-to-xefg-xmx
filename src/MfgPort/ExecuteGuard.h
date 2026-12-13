@@ -137,6 +137,7 @@ inline void RunBefore(CallContext& ctx, xefgd_handle_t context, ID3D12GraphicsCo
 	if (ctx.adoptCuda)
 	{
 		xefg_cuda::Adopt(cmdList);
+		xefg_cuda::BeginEval(cmdList, ctx.padSplat);
 	}
 	else if (ctx.tryDot4 && params)
 	{
@@ -152,7 +153,9 @@ inline void RunBefore(CallContext& ctx, xefgd_handle_t context, ID3D12GraphicsCo
 
 inline void RunAfter(CallContext& ctx, xefgd_result_t result) noexcept
 {
-	if (ctx.tryDot4)
+	if (ctx.adoptCuda)
+		xefg_cuda::EndEval();
+	else if (ctx.tryDot4)
 		xefg_wmma::EndDot4(result, ctx.usedDot4, ctx.dot4SkipReason);
 	else if (ctx.flowTime > 0.0f || ctx.padSplat || ctx.dp4aDotPort)
 		xefg_wmma::EndFallbackFlowScale(result);

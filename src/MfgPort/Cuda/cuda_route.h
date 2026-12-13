@@ -60,6 +60,9 @@ bool Enabled() noexcept;
 // The command list the provider's Execute records into (the caller's list): adopt its current table if the route
 // has not hooked it yet. No-op for a table that is already hooked.
 void Adopt(ID3D12GraphicsCommandList* list) noexcept;
+// Scopes one XeFG::Execute call on the calling thread so HookSetPipelineState swaps padded splat PSOs only during active evals.
+void BeginEval(ID3D12GraphicsCommandList* list, bool padSplat) noexcept;
+void EndEval() noexcept;
 
 // psorefused.1 (tests): false restores the caller rule pipeline states had before (the provider is the caller, or the
 // first frame after the wrapper's), which lists always keep. On by default.

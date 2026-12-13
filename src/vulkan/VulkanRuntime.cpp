@@ -256,6 +256,7 @@ namespace
 		HudTier::ActiveTier loggedHudTier = HudTier::ActiveTier::Interpolated;
 		bool hasLoggedHudTier = false;
 		bool loggedHudOverlay = false;
+		bool loggedHudOverlayBackbuffer = false;
 		ComPtr<ID3D12Resource> staticCountTex;
 		VkImageView staticCountView = VK_NULL_HANDLE;
 		ComPtr<ID3D12Resource> hudCounterGpu;
@@ -365,6 +366,23 @@ namespace
 		std::array<xefgd_2d_t, MaxGenerated> execBases{};
 		uint32_t generatedThrough = 0; // the batch's outputs recorded so far
 	};
+
+	// v17r74 (H): one line per overlay exit, after the state machine reported it (logged only if its entry was).
+	void LogVkOverlayExit(Feature& f) noexcept
+	{
+		HudTier::OverlayExitInfo exitInfo{};
+		if (!f.hudTierState.ConsumeOverlayExit(exitInfo) || !f.loggedHudOverlay)
+			return;
+		const char* hudlessSrc = f.loggedHudOverlayBackbuffer ? "backbuffer" : "raw";
+		f.loggedHudOverlay = false;
+		f.loggedHudOverlayBackbuffer = false;
+		if (const char* reason = HudTier::OverlayExitReasonField(exitInfo.reason))
+			Log::Info("hud_tier \"state\":\"overlay_exit\",\"frames\":{},\"ms\":{},\"hudless\":\"{}\",\"reason\":\"{}\"",
+				exitInfo.frames, exitInfo.durationMs, hudlessSrc, reason);
+		else
+			Log::Info("hud_tier \"state\":\"overlay_exit\",\"frames\":{},\"ms\":{},\"hudless\":\"{}\"",
+				exitInfo.frames, exitInfo.durationMs, hudlessSrc);
+	}
 
 	struct Inputs
 	{
@@ -1625,6 +1643,7 @@ namespace
 		f.context = context;
 		f.vramDrift.Reset();
 		f.hudTierState.NotifyTransition(GetTickCount64());
+		LogVkOverlayExit(f);
 		f.outputRecreateCooldownBatches = 0;
 		SetModelName(model);
 
@@ -2636,6 +2655,7 @@ namespace
 		{
 			if (f.hudTierState.ConsumeRecovered())
 				Log::Info("hud_tier \"state\":\"recovered\",\"diff\":{:.4f}", f.hudTierState.LastDiffFraction());
+			LogVkOverlayExit(f);
 			const bool nowOverlay = f.hudTierState.IsInOverlay();
 			if (nowOverlay && !f.loggedHudOverlay)
 			{
@@ -2645,12 +2665,15 @@ namespace
 						true, in.backbuffer->width, in.backbuffer->height, static_cast<uint32_t>(ColorFormat(in.backbuffer)),
 						true, in.hudless->width, in.hudless->height, static_cast<uint32_t>(ColorFormat(in.hudless)),
 						in.backbuffer->image != VK_NULL_HANDLE && in.hudless->image != VK_NULL_HANDLE);
+				f.loggedHudOverlayBackbuffer = canSub;
 				if (canSub)
 					Log::Info("hud_tier \"state\":\"overlay\",\"diff\":{:.4f},\"hudless\":\"backbuffer\"", f.hudTierState.LastDiffFraction());
 				else
 					Log::Info("hud_tier \"state\":\"overlay\",\"diff\":{:.4f},\"hudless\":\"kept\",\"reason\":\"format_mismatch\"", f.hudTierState.LastDiffFraction());
 			}
 			f.loggedHudOverlay = nowOverlay;
+			if (!nowOverlay)
+				f.loggedHudOverlayBackbuffer = false;
 		}
 
 		const NgxResource* contextHudless = in.hudless;
@@ -2695,7 +2718,10 @@ namespace
 		f.lastRealFrameTime = nowReal;
 		f.hasLastRealFrameTime = true;
 		if (storm.effectiveGameReset || longPause)
+		{
 			f.hudTierState.NotifyTransition(GetTickCount64());
+			LogVkOverlayExit(f);
+		}
 
 		// DRS / Subrect Change Detector (dlssg-0.4.2 M3): force history reset if any active subrect changes
 		// between consecutive batches even when the game omits DLSSG.Reset.
@@ -3587,6 +3613,8 @@ namespace
 		try
 		{
 			std::scoped_lock lock(gDevice.mutex);
+			f->hudTierState.EndOverlay(GetTickCount64());
+			LogVkOverlayExit(*f);
 			if (const auto p = f->execErrDedup.FlushPending(); p.hasPrevSummary)
 				Log::Warn("Vulkan: XeFG Execute code {} repeated {}x before release", p.prevCode, p.prevSuppressed);
 			if (f->evalDiag.TotalEvals() > 0u)

@@ -93,6 +93,33 @@ namespace HudTier
 		const char* reason = "interpolated";
 	};
 
+	enum class OverlayExitReason : uint8_t
+	{
+		None = 0,
+		Confirmed = 1,
+		Reset = 2,
+		Timeout = 3,
+	};
+
+	// Log field for an exit that was not confirmed by healthy samples (nullptr: confirmed, no field).
+	inline constexpr const char* OverlayExitReasonField(OverlayExitReason reason) noexcept
+	{
+		switch (reason)
+		{
+		case OverlayExitReason::Reset: return "reset";
+		case OverlayExitReason::Timeout: return "timeout";
+		default: return nullptr;
+		}
+	}
+
+	struct OverlayExitInfo
+	{
+		bool valid = false;
+		uint32_t frames = 0u;
+		uint64_t durationMs = 0u;
+		OverlayExitReason reason = OverlayExitReason::None;
+	};
+
 	// Validates whether the captured Backbuffer copy can safely replace HUDless in XeFG's
 	// native UI slot during an active overlay (exact extent, format, and resource state match).
 	inline bool CanSubstituteBackbufferForHudless(
@@ -176,6 +203,9 @@ namespace HudTier
 			inOverlay_ = false;
 			overlayStartValid_ = false;
 			overlayStartMs_ = 0u;
+			overlayFrames_ = 0u;
+			lastFeedMs_ = 0u;
+			pendingOverlayExit_ = {};
 			transitionGraceValid_ = false;
 			transitionGraceStartMs_ = 0u;
 			rawRecheckLastValid_ = false;
@@ -208,9 +238,7 @@ namespace HudTier
 			{
 				resetEverHealthy = everHealthy_;
 				everHealthy_ = false;
-				inOverlay_ = false;
-				overlayStartValid_ = false;
-				overlayStartMs_ = 0u;
+				RecordOverlayExit(lastFeedMs_, OverlayExitReason::Reset);
 				healthyConfirmCount_ = 0u;
 				emptyStreak_ = 0u;
 				recentHudlessCount_ = 0u;
@@ -235,9 +263,7 @@ namespace HudTier
 				// Brand-new resource pointer outside the established ring -> game switched HUDLess source.
 				resetEverHealthy = true;
 				everHealthy_ = false;
-				inOverlay_ = false;
-				overlayStartValid_ = false;
-				overlayStartMs_ = 0u;
+				RecordOverlayExit(lastFeedMs_, OverlayExitReason::Reset);
 				healthyConfirmCount_ = 0u;
 				emptyStreak_ = 0u;
 				recentHudlessCount_ = 0u;
@@ -268,6 +294,18 @@ namespace HudTier
 			transitionGraceValid_ = true;
 			transitionGraceStartMs_ = nowMs;
 			brokenStreak_ = 0;
+			// An active overlay is kept through the grace window (v17r73 behaviour): a full-screen effect that
+			// spans a game_reset/long_pause must not fall back to the raw HUDless while re-entry is suppressed.
+		}
+
+		// Ends an active overlay because its context/feature is going away (logging only; the state is discarded).
+		void EndOverlay(uint64_t nowMs) noexcept
+		{
+			if (inOverlay_)
+			{
+				RecordOverlayExit(nowMs, OverlayExitReason::Reset);
+				healthyStreak_ = 0;
+			}
 		}
 
 		bool IsInTransitionGrace(uint64_t nowMs) const noexcept
@@ -312,6 +350,8 @@ namespace HudTier
 			if (!(fraction >= 0.0f && fraction <= 1.0f))
 				return;
 
+			if (nowMs != 0u)
+				lastFeedMs_ = nowMs;
 			lastDiffFraction_ = fraction;
 			hasDiffSample_ = true;
 			lastDiffFromToneMatch_ = fromToneMatched;
@@ -393,19 +433,19 @@ namespace HudTier
 						{
 							overlayStartValid_ = true;
 							overlayStartMs_ = nowMs;
+							overlayFrames_ = 1u;
 							inOverlay_ = true;
 						}
 						else if (nowMs >= overlayStartMs_ && (nowMs - overlayStartMs_) >= kHealthyOverlayTimeoutMs)
 						{
+							RecordOverlayExit(nowMs, OverlayExitReason::Timeout);
 							gpuMarkedBroken_ = true;
 							gpuMarkedEmpty_ = false;
-							inOverlay_ = false;
-							overlayStartValid_ = false;
-							overlayStartMs_ = 0u;
 						}
 						else
 						{
 							inOverlay_ = true;
+							++overlayFrames_;
 						}
 					}
 				}
@@ -419,9 +459,7 @@ namespace HudTier
 			{
 				healthyStreak_ = 0;
 				brokenStreak_ = 0;
-				inOverlay_ = false;
-				overlayStartValid_ = false;
-				overlayStartMs_ = 0u;
+				RecordOverlayExit(nowMs, OverlayExitReason::Reset);
 				// Once HUDLess is proven non-empty/healthy, hidden-HUD cutscenes or photo mode (diff == 0)
 				// must not demote it as a duplicate backbuffer.
 				if (!everHealthy_ && ++emptyStreak_ >= kEmptyConfirmFrames)
@@ -435,12 +473,11 @@ namespace HudTier
 				emptyStreak_ = 0;
 				if (inOverlay_)
 				{
+					++overlayFrames_;
 					// Hysteresis reuses healthyStreak_: overlay ends only after consecutive healthy diff samples.
 					if (++healthyStreak_ >= kOverlayExitConfirmFrames)
 					{
-						inOverlay_ = false;
-						overlayStartValid_ = false;
-						overlayStartMs_ = 0u;
+						RecordOverlayExit(nowMs, OverlayExitReason::Confirmed);
 						healthyStreak_ = 0;
 					}
 				}
@@ -478,7 +515,11 @@ namespace HudTier
 			{
 				// Deadband (kHealthyMaxFraction..kBrokenDiffFraction]: reset healthyStreak_ without dropping an active overlay.
 				healthyStreak_ = 0;
-				if (!inOverlay_)
+				if (inOverlay_)
+				{
+					++overlayFrames_;
+				}
+				else
 				{
 					overlayStartValid_ = false;
 					overlayStartMs_ = 0u;
@@ -685,6 +726,16 @@ namespace HudTier
 
 		bool EverHealthy() const noexcept { return everHealthy_; }
 		bool IsInOverlay() const noexcept { return inOverlay_; }
+		uint32_t OverlayFrames() const noexcept { return overlayFrames_; }
+		uint64_t OverlayStartMs() const noexcept { return overlayStartMs_; }
+		bool ConsumeOverlayExit(OverlayExitInfo& out) noexcept
+		{
+			if (!pendingOverlayExit_.valid)
+				return false;
+			out = pendingOverlayExit_;
+			pendingOverlayExit_ = {};
+			return true;
+		}
 		bool ConsumeRecovered() noexcept
 		{
 			const bool was = recoveredPending_;
@@ -712,6 +763,9 @@ namespace HudTier
 		bool inOverlay_ = false;
 		bool overlayStartValid_ = false;
 		uint64_t overlayStartMs_ = 0u;
+		uint32_t overlayFrames_ = 0u;
+		uint64_t lastFeedMs_ = 0u;
+		OverlayExitInfo pendingOverlayExit_{};
 		bool transitionGraceValid_ = false;
 		uint64_t transitionGraceStartMs_ = 0u;
 		bool rawRecheckLastValid_ = false;
@@ -735,6 +789,22 @@ namespace HudTier
 		uint32_t lastHudlessW_ = 0u;
 		uint32_t lastHudlessH_ = 0u;
 		uint32_t lastHudlessFmt_ = 0u;
+
+		void RecordOverlayExit(uint64_t nowMs, OverlayExitReason reason) noexcept
+		{
+			if (!inOverlay_)
+				return;
+			pendingOverlayExit_.valid = true;
+			pendingOverlayExit_.frames = overlayFrames_;
+			pendingOverlayExit_.durationMs = (overlayStartValid_ && nowMs >= overlayStartMs_)
+				? (nowMs - overlayStartMs_)
+				: 0u;
+			pendingOverlayExit_.reason = reason;
+			inOverlay_ = false;
+			overlayStartValid_ = false;
+			overlayStartMs_ = 0u;
+			overlayFrames_ = 0u;
+		}
 
 		void ResetHudlessSourceTracking() noexcept
 		{

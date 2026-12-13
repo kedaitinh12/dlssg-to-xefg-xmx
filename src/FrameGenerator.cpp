@@ -687,8 +687,28 @@ FrameGenerator::FrameGenerator(ID3D12Device* device, bool vkd3dInterop) : device
 	gActiveFrameGen = this;
 }
 
+void FrameGenerator::LogPendingHudOverlayExit() noexcept
+{
+	HudTier::OverlayExitInfo exitInfo{};
+	if (!hudTierState.ConsumeOverlayExit(exitInfo))
+		return;
+	if (!loggedHudOverlay)
+		return;
+	const char* hudlessSrc = loggedHudOverlayBackbuffer ? "backbuffer" : "raw";
+	loggedHudOverlay = false;
+	loggedHudOverlayBackbuffer = false;
+	if (const char* reason = HudTier::OverlayExitReasonField(exitInfo.reason))
+		Log::Info("hud_tier \"state\":\"overlay_exit\",\"frames\":{},\"ms\":{},\"hudless\":\"{}\",\"reason\":\"{}\"",
+			exitInfo.frames, exitInfo.durationMs, hudlessSrc, reason);
+	else
+		Log::Info("hud_tier \"state\":\"overlay_exit\",\"frames\":{},\"ms\":{},\"hudless\":\"{}\"",
+			exitInfo.frames, exitInfo.durationMs, hudlessSrc);
+}
+
 FrameGenerator::~FrameGenerator()
 {
+	hudTierState.EndOverlay(GetTickCount64());
+	LogPendingHudOverlayExit();
 	if (const auto p = execErrDedup.FlushPending(); p.hasPrevSummary)
 		Log::Warn("XeFG Execute error {} repeated {}x before release", p.prevCode, p.prevSuppressed);
 	if (const auto p = execWarnDedup.FlushPending(); p.hasPrevSummary)
@@ -2063,6 +2083,7 @@ bool FrameGenerator::CreateContext()
 	}
 
 	hudTierState.NotifyTransition(GetTickCount64());
+	LogPendingHudOverlayExit();
 	routeLaunches = UseWmma(settings.model) ? xefg_wmma::Snapshot().launches : xefg_cuda::Snapshot().launches;
 	routeFrames = 0;
 	routeReported = false;
@@ -2541,6 +2562,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	{
 		if (hudTierState.ConsumeRecovered())
 			Log::Info("hud_tier \"state\":\"recovered\",\"diff\":{:.4f}", hudTierState.LastDiffFraction());
+		LogPendingHudOverlayExit();
 		const bool nowOverlay = hudTierState.IsInOverlay();
 		if (nowOverlay && !loggedHudOverlay)
 		{
@@ -2558,12 +2580,15 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 					true, static_cast<uint32_t>(hlDesc.Width), hlDesc.Height, static_cast<uint32_t>(hlDesc.Format),
 					stateCompat);
 			}
+			loggedHudOverlayBackbuffer = canSub;
 			if (canSub)
 				Log::Info("hud_tier \"state\":\"overlay\",\"diff\":{:.4f},\"hudless\":\"backbuffer\"", hudTierState.LastDiffFraction());
 			else
 				Log::Info("hud_tier \"state\":\"overlay\",\"diff\":{:.4f},\"hudless\":\"kept\",\"reason\":\"format_mismatch\"", hudTierState.LastDiffFraction());
 		}
 		loggedHudOverlay = nowOverlay;
+		if (!nowOverlay)
+			loggedHudOverlayBackbuffer = false;
 	}
 
 	// Only keep HUD-less capture when Tier 1 Native, Tier 2 Diff-Composite, Tier 4 Tone-Map Match, or diff-guard needs it.
@@ -2939,7 +2964,8 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	const xefgd_resource_t preBbSub = Subrect(params, kBackbufferSubrect, backbuffer);
 	const xefgd_resource_t preDepthSub = Subrect(params, kDepthSubrect, depth);
 	const xefgd_resource_t preMvSub = Subrect(params, kMVecsSubrect, mvecs);
-	const bool paddedSplatOnRoute = !wantShared && !UseCuda(settings.model) && xefg_wmma::PaddedSplatReady();
+	const bool isCudaRoute = UseCuda(settings.model);
+	const bool paddedSplatOnRoute = !wantShared && xefg_wmma::PaddedSplatReady();
 	const auto rawSplatPadOverride = ReadSplatPadEnvOverride();
 	auto splatPadOverride = rawSplatPadOverride;
 	if (settings.model == MfgKernels::Dp4aModel)
@@ -2957,7 +2983,16 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		if (!capFeat.allowPaddedSplat)
 			splatPadOverride = xefg_splat_policy::SplatPadOverride::ForceOff;
 	}
-	const bool halfInputsReq = Plugin::options.halfInputs.load(std::memory_order_relaxed);
+	// Keep HalfInputs disabled on CUDA route (v17r74: padded splat enabled on CUDA independently).
+	const bool halfInputsUser = Plugin::options.halfInputs.load(std::memory_order_relaxed);
+	const bool halfInputsReq = !isCudaRoute && halfInputsUser;
+	if (isCudaRoute && halfInputsUser)
+	{
+		// The user's choice is kept; this route just runs full-size inputs. Logged once.
+		static std::atomic<bool> loggedHalfCuda{false};
+		if (!loggedHalfCuda.exchange(true, std::memory_order_relaxed))
+			Log::Info("half_inputs \"cuda_route\"");
+	}
 	const auto halfDecision = xefg_splat_policy::ResolveHalfInputsAndPadSplat(
 		preBbSub.size.x, preBbSub.size.y,
 		preDepthSub.size.x, preDepthSub.size.y,
@@ -2971,9 +3006,9 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		if (!loggedNoPaddedSplat.exchange(true, std::memory_order_relaxed))
 			Log::Info("half_inputs \"no_padded_splat\"");
 	}
-	const bool canCaptureHalf = halfDecision.runHalfInputs && !wantShared && !settings.softwareUnjitterMvecs &&
+	const bool canCaptureHalf = !isCudaRoute && halfDecision.runHalfInputs && !wantShared && !settings.softwareUnjitterMvecs &&
 		HalfUsable(depth, mvecs, preBbSub, preDepthSub, preMvSub);
-	Plugin::halfInputsUsable.store(halfDecision.halfUsable && paddedSplatOnRoute && !wantShared && !settings.softwareUnjitterMvecs,
+	Plugin::halfInputsUsable.store(!isCudaRoute && halfDecision.halfUsable && paddedSplatOnRoute && !wantShared && !settings.softwareUnjitterMvecs,
 		std::memory_order_relaxed);
 
 	PendingCaptureCopy pendingCopies[4]{};
@@ -3012,6 +3047,23 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			frame.padSplat = halfDecision.smallInputs && paddedSplatOnRoute &&
 				splatPadOverride != xefg_splat_policy::SplatPadOverride::ForceOff;
 		}
+	}
+
+	if (!context->loggedSplatInputs || (!context->loggedSplatInputsReady && paddedSplatOnRoute))
+	{
+		context->loggedSplatInputs = true;
+		context->loggedSplatInputsReady = paddedSplatOnRoute;
+		const char* overrideStr = (splatPadOverride == xefg_splat_policy::SplatPadOverride::ForceOn) ? "on"
+			: ((splatPadOverride == xefg_splat_policy::SplatPadOverride::ForceOff) ? "off" : "auto");
+		Log::Info("splat_inputs \"backbuffer\":\"{}x{}\",\"depth\":\"{}x{}\",\"mv\":\"{}x{}\",\"smallInputs\":{},\"padSplat\":{},\"paddedReady\":{},\"cuda\":{},\"override\":\"{}\"",
+			preBbSub.size.x, preBbSub.size.y,
+			preDepthSub.size.x, preDepthSub.size.y,
+			preMvSub.size.x, preMvSub.size.y,
+			halfDecision.smallInputs ? "true" : "false",
+			frame.padSplat ? "true" : "false",
+			paddedSplatOnRoute ? "true" : "false",
+			isCudaRoute ? "true" : "false",
+			overrideStr);
 	}
 
 	const bool ignoreGameReset = Plugin::options.ignoreGameReset.load(std::memory_order_relaxed);
@@ -3152,7 +3204,10 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	if (captured)
 		context->lastRealFrameTickMs = nowTickMs;
 	if (resetMask & (FgResetPolicy::kGameReset | FgResetPolicy::kLongPause))
+	{
 		hudTierState.NotifyTransition(nowTickMs);
+		LogPendingHudOverlayExit();
+	}
 
 	// Dynamic Resolution / Subrect Change Detector: reset XeFG history if active render/viewport rect changed
 	if (captured && previous.valid)

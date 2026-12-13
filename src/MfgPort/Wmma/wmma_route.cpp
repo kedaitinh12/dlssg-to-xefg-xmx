@@ -322,8 +322,8 @@ struct Recording
 
         if (padSplat)
         {
-            UINT ovSize = sizeof(ID3D12PipelineState*);
-            (void)pso->GetPrivateData(kSplatPaddedOverride, &ovSize, splatPaddedReplacement.GetAddressOf());
+            if (ID3D12PipelineState* ov = PaddedSplatReplacementFor(pso))
+                splatPaddedReplacement = ov;
         }
 
         // v17r57c: resolve pre-interned static pass name for every PSO when passes=1 (zero alloc).
@@ -2454,6 +2454,19 @@ bool PaddedSplatReady() noexcept
 {
     return gPaddedSplatReady.load(std::memory_order_acquire) &&
         !gPaddedSplatFailed.load(std::memory_order_acquire);
+}
+
+ID3D12PipelineState* PaddedSplatReplacementFor(ID3D12PipelineState* pso) noexcept
+{
+    if (!pso)
+        return nullptr;
+    ID3D12PipelineState* ov = nullptr;
+    UINT ovSize = sizeof(ov);
+    if (FAILED(pso->GetPrivateData(kSplatPaddedOverride, &ovSize, &ov)) || ovSize != sizeof(ov) || !ov)
+        return nullptr;
+    // stockPso retains its own strong ref via SetPrivateDataInterface; release the transient ref from GetPrivateData.
+    ov->Release();
+    return ov;
 }
 
 bool FallbackFlowUpReady() noexcept

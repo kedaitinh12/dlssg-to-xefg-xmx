@@ -823,8 +823,14 @@ HRESULT STDMETHODCALLTYPE HookReset(ID3D12GraphicsCommandList* self, ID3D12Comma
     }
     return result;
 }
+std::atomic<uint64_t> gEvalEpoch{0};
+std::atomic<bool> gCudaPaddedSplatLogged{false};
+thread_local uint64_t tEvalEpoch = 0;
+thread_local bool tEvalPadSplat = false;
+
 void STDMETHODCALLTYPE HookSetPipelineState(ID3D12GraphicsCommandList* self, ID3D12PipelineState* state)
 {
+    ID3D12PipelineState* bindState = state;
     if (gActive.load(std::memory_order_relaxed))
     {
         auto& r = Track(self);
@@ -834,8 +840,17 @@ void STDMETHODCALLTYPE HookSetPipelineState(ID3D12GraphicsCommandList* self, ID3
             r.layer = Lookup(state);
         }
         if (r.layer) gLayerBinds.fetch_add(1, std::memory_order_relaxed);
+        if (tEvalEpoch != 0 && tEvalPadSplat && state && !r.layer)
+        {
+            if (ID3D12PipelineState* ov = xefg_wmma::PaddedSplatReplacementFor(state))
+            {
+                bindState = ov;
+                if (!gCudaPaddedSplatLogged.exchange(true, std::memory_order_relaxed))
+                    Log("cuda_padded_splat", "\"state\":\"active\"");
+            }
+        }
     }
-    ListOriginal<SetPipelineStateFn>(self, kSetPipelineState)(self, state);
+    ListOriginal<SetPipelineStateFn>(self, kSetPipelineState)(self, bindState);
 }
 void STDMETHODCALLTYPE HookSetDescriptorHeaps(ID3D12GraphicsCommandList* self, UINT count, ID3D12DescriptorHeap* const* heaps)
 {
@@ -2040,6 +2055,19 @@ void Adopt(ID3D12GraphicsCommandList* list) noexcept
             (type == D3D12_COMMAND_LIST_TYPE_COMPUTE ? "compute" : "direct") + "\",\"table\":\"" + kind + "\"");
     }
     catch (...) {}
+}
+
+void BeginEval(ID3D12GraphicsCommandList* list, bool padSplat) noexcept
+{
+    (void)list;
+    tEvalEpoch = gEvalEpoch.fetch_add(1, std::memory_order_relaxed) + 1u;
+    tEvalPadSplat = padSplat && xefg_wmma::PaddedSplatReady();
+}
+
+void EndEval() noexcept
+{
+    tEvalPadSplat = false;
+    tEvalEpoch = 0;
 }
 
 bool Enabled() noexcept

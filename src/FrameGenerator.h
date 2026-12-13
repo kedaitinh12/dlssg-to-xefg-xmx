@@ -142,6 +142,9 @@ private:
 		bool loggedCmdListUnwrap = false;
 		// Set once per context after logging the first D3D12 XeFG::Execute dispatch diagnostics
 		bool loggedFirstExecute = false;
+		// Set once per context after logging input dimensions + padSplat/smallInputs diagnostics (v17r74)
+		bool loggedSplatInputs = false;
+		bool loggedSplatInputsReady = false;
 		// Set when retired via DeferredDestroy upon context replacement so ~Context() does not reset the new live bridge
 		bool retiredForReplacement = false;
 		// Assigned ONLY after XeFG::CreateContext() and XeFG::Init() succeed; 0 means unowned/failed init.
@@ -227,6 +230,8 @@ private:
 	HudTier::ActiveTier loggedHudTier = HudTier::ActiveTier::Interpolated;
 	bool hasLoggedHudTier = false;
 	bool loggedHudOverlay = false;
+	bool loggedHudOverlayBackbuffer = false;
+	void LogPendingHudOverlayExit() noexcept;
 	uint32_t vramUsageMiB = 0;
 	uint32_t vramBudgetMiB = 0;
 	VulkanPolicy::VramDriftTracker vramDrift;
