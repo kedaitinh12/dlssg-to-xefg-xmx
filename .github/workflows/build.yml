@@ -51,7 +51,7 @@ jobs:
         uses: ./.github/actions/vulkan-headers
 
       - name: Cache D3D12 WMMA shaders
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: bin/Release/xefg_mfg_programs/wmma
           key: wmma-${{ hashFiles('src/MfgPort/Wmma/**', 'tools/GenerateXeFgWmma.ps1') }}
@@ -76,7 +76,7 @@ jobs:
 
       - name: Cache CUDA tensor-core fatbin
         id: cuda_fatbin_cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: obj/Release/cuda_cache/xefg_cuda_layers.fatbin
           key: cuda-fatbin-13.5-${{ hashFiles('src/MfgPort/Cuda/**', 'tools/GenerateXeFgCuda.ps1') }}
@@ -264,7 +264,7 @@ jobs:
       # until byte-for-byte EXACT parity is proven on RX 9070 XT and RX 7800 XT.
       - name: Cache Fusion U-Net chain shaders
         id: unet_cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: obj/Release/unet_chain_cache
           key: unet-chain-dxc110-${{ hashFiles('src/MfgPort/Wmma/unet_chain/**', 'src/MfgPort/Wmma/xefg_amd_ext_*', 'src/MfgPort/Wmma/xefg_linalg_*', 'tools/GenerateXeFgUNetChain.ps1') }}
@@ -374,7 +374,7 @@ jobs:
 
       - name: Cache Vulkan cooperative-matrix shaders
         id: coopmat_cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             bin/Release/xefg_mfg_programs/vulkan/coopmat
@@ -524,7 +524,7 @@ jobs:
 
       - name: Cache extract tools (XeFgGraphProbe, XeFgLayerBench, Agility SDK)
         id: extract_cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: obj/Release/extract_tools_cache
           key: extract-tools-agility1.621.0-${{ hashFiles('tools/XeFgGraphProbe.cpp', 'tools/linalg_bench/**', 'src/XeFG.cpp', 'src/MfgKernels.cpp', 'src/MfgPort/RuntimePayload.cpp', 'src/**/*.h') }}
