@@ -304,6 +304,9 @@ extern "C++"
 	BOOL DeleteFileW(LPCWSTR lpFileName);
 	BOOL GetFileInformationByHandle(HANDLE hFile, BY_HANDLE_FILE_INFORMATION* lpFileInformation);
 	void Sleep(DWORD dwMilliseconds);
+	using LPTHREAD_START_ROUTINE = DWORD(WINAPI*)(LPVOID);
+	HANDLE CreateThread(SECURITY_ATTRIBUTES* lpThreadAttributes, SIZE_T dwStackSize, LPTHREAD_START_ROUTINE lpStartAddress,
+		LPVOID lpParameter, DWORD dwCreationFlags, DWORD* lpThreadId);
 	inline void YieldProcessor() {}
 	inline BOOL SwitchToThread() { return 0; }
 	struct FILETIME { DWORD dwLowDateTime; DWORD dwHighDateTime; };

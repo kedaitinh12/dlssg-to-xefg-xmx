@@ -18,3 +18,15 @@ g++ "${common[@]}" -fno-sanitize=address -I "$build" -ffunction-sections -fdata-
     '-D__declspec(x)=' -DNOMINMAX -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN \
     -DVK_USE_PLATFORM_WIN32_KHR -DVK_NO_PROTOTYPES "$here/copy_test.cpp" -o "$build/copy"
 "$build/copy"
+
+# Ensure OriginalXeFgExport returns the MinHook trampoline (gEatRealApi.GetVersion), not raw GetProcAddress.
+python3 - <<PY
+from pathlib import Path
+src = Path("$root/src/host/XeFgHost.cpp").read_text()
+fn_idx = src.find("FARPROC OriginalXeFgExport(")
+assert fn_idx != -1, "OriginalXeFgExport missing"
+fn_body = src[fn_idx:fn_idx + 500]
+assert "gEatRealApi.GetVersion" in fn_body, "OriginalXeFgExport must return gEatRealApi.GetVersion trampoline"
+assert "MH_CreateHook(targetAddr, table[i].handler, &trampoline)" in src, "TryAttachInlineToModule must capture MinHook trampoline"
+assert "table[i].assignOriginal(savedApi, trampoline)" in src, "gEatRealApi must store MinHook trampoline"
+PY

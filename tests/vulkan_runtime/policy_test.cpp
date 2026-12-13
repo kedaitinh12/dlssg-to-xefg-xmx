@@ -5610,6 +5610,104 @@ int main()
 		CHECK(ShouldApplyHostPadSplat(HostExecuteKind::None, hostForceOn.padSplat, false));
 	}
 
+
+	// --- v17r80: Inline host attach policy (PreferHostCopy, HostRedirectedEntry, fallback unlock) ---
+	{
+		using namespace XeFgHost;
+
+		// PreferHostCopy / IsPathInOptiScalerDir
+		CHECK(IsPathInOptiScalerDir(L"I:\\Games\\Crimson Desert\\OptiScaler\\libxess_fg.dll"));
+		CHECK(IsPathInOptiScalerDir(L"C:/Games/RDR2/optiscaler/libxess_fg.dll"));
+		CHECK(!IsPathInOptiScalerDir(L"I:\\Games\\Crimson Desert\\libxess_fg.dll"));
+		CHECK(!IsPathInOptiScalerDir(L"C:\\OptiScalerBackup\\libxess_fg.dll"));
+
+		const std::array<HostModuleCandidate, 4> cands = {{
+			{ 0x1000u, false, true,  false, true,  true  }, // igxess_fg.dll: never pick
+			{ 0x2000u, true,  false, true,  true,  true  }, // self: never pick
+			{ 0x3000u, false, false, true,  false, true  }, // game root libxess_fg.dll
+			{ 0x4000u, false, false, true,  true,  true  }, // OptiScaler dir libxess_fg.dll: preferred
+		}};
+		CHECK(SelectPreferredHostModule(cands) == 3);
+
+		const std::array<HostModuleCandidate, 2> gameOnly = {{
+			{ 0x1000u, false, true,  false, true,  true  },
+			{ 0x3000u, false, false, true,  false, true  },
+		}};
+		CHECK(SelectPreferredHostModule(gameOnly) == 1);
+
+		const std::array<HostModuleCandidate, 1> noneValid = {{
+			{ 0x1000u, true, false, true, true, true },
+		}};
+		CHECK(SelectPreferredHostModule(noneValid) == -1);
+
+		// HostRedirectedEntry: jmp rel32 (E9)
+		constexpr uint64_t optiBase = 0x7FF810000000ull;
+		constexpr uint32_t optiSize = 0x200000u;
+		constexpr uint64_t entryAddr = 0x7FF820001000ull;
+		// Target = 0x7FF810050000 -> disp = 0x7FF810050000 - (0x7FF820001000 + 5) = -0x0FFB1005
+		const int32_t rel32ToOpti = static_cast<int32_t>(
+			static_cast<int64_t>(optiBase + 0x50000ull) - static_cast<int64_t>(entryAddr + 5u));
+		const std::array<uint8_t, 5> jmpRel32 = {
+			0xE9u,
+			static_cast<uint8_t>(rel32ToOpti & 0xFF),
+			static_cast<uint8_t>((rel32ToOpti >> 8) & 0xFF),
+			static_cast<uint8_t>((rel32ToOpti >> 16) & 0xFF),
+			static_cast<uint8_t>((rel32ToOpti >> 24) & 0xFF),
+		};
+		const auto decRel32 = DecodeEntryJump(jmpRel32, entryAddr);
+		CHECK(decRel32.isJump && !decRel32.isRipIndirect && decRel32.directTarget == optiBase + 0x50000ull);
+		CHECK(IsHostRedirectedEntry(jmpRel32, entryAddr, 0u, false, optiBase, optiSize));
+		CHECK(!IsHostRedirectedEntry(jmpRel32, entryAddr, 0u, false, 0x7FF830000000ull, optiSize));
+
+		// HostRedirectedEntry: jmp rel8 (EB)
+		const uint64_t nearEntry = optiBase - 0x10ull;
+		const std::array<uint8_t, 2> jmpRel8 = { 0xEBu, 0x20u }; // target = nearEntry + 2 + 0x20 = optiBase + 0x12
+		const auto decRel8 = DecodeEntryJump(jmpRel8, nearEntry);
+		CHECK(decRel8.isJump && !decRel8.isRipIndirect && decRel8.directTarget == optiBase + 0x12ull);
+		CHECK(IsHostRedirectedEntry(jmpRel8, nearEntry, 0u, false, optiBase, optiSize));
+
+		// HostRedirectedEntry: jmp [rip + disp32] (FF 25)
+		const std::array<uint8_t, 6> jmpRip = { 0xFFu, 0x25u, 0x10u, 0x00u, 0x00u, 0x00u };
+		const auto decRip = DecodeEntryJump(jmpRip, entryAddr);
+		CHECK(decRip.isJump && decRip.isRipIndirect && decRip.indirectSlotAddr == entryAddr + 6u + 0x10u);
+		CHECK(IsHostRedirectedEntry(jmpRip, entryAddr, optiBase + 0x1000ull, true, optiBase, optiSize));
+		CHECK(!IsHostRedirectedEntry(jmpRip, entryAddr, optiBase + 0x1000ull, false, optiBase, optiSize));
+		CHECK(!IsHostRedirectedEntry(jmpRip, entryAddr, 0x7FF890000000ull, true, optiBase, optiSize));
+
+		// HostRedirectedEntry: mov rax, imm64; jmp rax (48 B8 ... FF E0)
+		const uint64_t absTarget = optiBase + 0x1234ull;
+		std::array<uint8_t, 12> jmpAbsRax = { 0x48u, 0xB8u, 0,0,0,0,0,0,0,0, 0xFFu, 0xE0u };
+		for (size_t b = 0; b < 8u; ++b)
+			jmpAbsRax[2u + b] = static_cast<uint8_t>((absTarget >> (b * 8u)) & 0xFFu);
+		const auto decAbsRax = DecodeEntryJump(jmpAbsRax, entryAddr);
+		CHECK(decAbsRax.isJump && !decAbsRax.isRipIndirect && decAbsRax.directTarget == absTarget);
+		CHECK(IsHostRedirectedEntry(jmpAbsRax, entryAddr, 0u, false, optiBase, optiSize));
+
+		// Normal function prologue (sub rsp, 28h) -> not redirected
+		const std::array<uint8_t, 4> normalPrologue = { 0x48u, 0x83u, 0xECu, 0x28u };
+		CHECK(!DecodeEntryJump(normalPrologue, entryAddr).isJump);
+		CHECK(!IsHostRedirectedEntry(normalPrologue, entryAddr, 0u, false, optiBase, optiSize));
+
+		// SelectInlineAttachDecision
+		const auto inlineOk = SelectInlineAttachDecision({ true, 22u, 2u, 0u, true, false });
+		CHECK(inlineOk.outcome == InlineAttachOutcome::InlineActive && std::strcmp(inlineOk.attach, "inline") == 0);
+
+		const auto fallbackOk = SelectInlineAttachDecision({ true, 22u, 2u, 0u, false, true });
+		CHECK(fallbackOk.outcome == InlineAttachOutcome::FallbackUnlock &&
+			std::strcmp(fallbackOk.attach, "fallback_unlock") == 0 &&
+			std::strcmp(fallbackOk.reason, "mh_apply_failed") == 0);
+
+		// One export that could not be hooked: never inline-active on a partial set.
+		const auto partial = SelectInlineAttachDecision({ true, 21u, 2u, 1u, true, true });
+		CHECK(partial.outcome == InlineAttachOutcome::FallbackUnlock && std::strcmp(partial.reason, "mh_create_failed") == 0);
+		const auto allRedirected = SelectInlineAttachDecision({ true, 0u, 24u, 0u, false, false });
+		CHECK(allRedirected.outcome == InlineAttachOutcome::Skipped && std::strcmp(allRedirected.reason, "no_hooks") == 0);
+
+		const auto skippedFail = SelectInlineAttachDecision({ false, 0u, 0u, 0u, false, false });
+		CHECK(skippedFail.outcome == InlineAttachOutcome::Skipped &&
+			std::strcmp(skippedFail.reason, "mh_init_failed") == 0);
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

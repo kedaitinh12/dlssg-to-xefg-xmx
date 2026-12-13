@@ -85,3 +85,10 @@ in `src/Log.cpp` and `src/vulkan/Vkd3dInteropPolicy.h`) is adapted from `crates/
 The opt-in motion-vector edge pre-pass (`kMvEdgeFixHlsl` in `src/HudTierPass.cpp` and the CPU reference logic in
 `src/MvEdgeFixPolicy.h`) adapts pass 1 from `crates/larp-gpu/src/mvfg.hlsl` in `larp` (DropItLikeItsHot, by CNF,
 based on VIctory by Marvisak and its contributors; GNU General Public License v3, GPL-3.0-or-later).
+
+## MFG Unlocker
+
+The MinHook inline-hook host attach pattern, `PreferHostCopy` (`SelectPreferredHostModule`) module selection,
+and `HostRedirectedEntry` (`DecodeEntryJump` / `IsHostRedirectedEntry`) jump-redirection yield check in
+`src/host/XeFgHostPolicy.h` and `src/host/XeFgHost.cpp` are ported from
+[MFG Unlocker](https://github.com/Dashdogy/MFG-Unlocker) (`universal_hooks.cpp`, V1.7.3, MIT License).

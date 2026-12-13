@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstring>
 #include <span>
+#include <string_view>
 #include <vector>
 
 namespace XeFgHost
@@ -695,5 +696,214 @@ PatchResult ApplyEatTransaction(std::span<const EatRvaPatch> patches, Backend& b
 		return restored ? PatchResult::RolledBack : PatchResult::Poisoned;
 	}
 	return PatchResult::Success;
+}
+
+// ============================================================================
+// Inline host attach policy (v17r80, ported from MFG Unlocker, MIT)
+// ============================================================================
+
+inline constexpr bool IsPathInOptiScalerDir(std::wstring_view fullPath) noexcept
+{
+	if (fullPath.size() < 12u)
+		return false;
+	constexpr std::wstring_view kNeedle = L"optiscaler";
+	for (size_t i = 0; i + kNeedle.size() + 2u <= fullPath.size(); ++i)
+	{
+		const wchar_t prev = fullPath[i];
+		if (prev != L'\\' && prev != L'/')
+			continue;
+		bool match = true;
+		for (size_t j = 0; j < kNeedle.size(); ++j)
+		{
+			wchar_t c = fullPath[i + 1u + j];
+			if (c >= L'A' && c <= L'Z')
+				c = static_cast<wchar_t>(c + (L'a' - L'A'));
+			if (c != kNeedle[j])
+			{
+				match = false;
+				break;
+			}
+		}
+		if (!match)
+			continue;
+		const wchar_t after = fullPath[i + 1u + kNeedle.size()];
+		if (after == L'\\' || after == L'/')
+			return true;
+	}
+	return false;
+}
+
+struct HostModuleCandidate
+{
+	uint64_t handle = 0;
+	bool isSelf = false;
+	bool isIgxessFg = false;
+	bool isLibxessFg = false;
+	bool inOptiScalerDir = false;
+	bool knownBuild = false;
+};
+
+// PreferHostCopy: selects the best loaded libxess_fg.dll candidate.
+// Priority: inOptiScalerDir && knownBuild > inOptiScalerDir > knownBuild > first valid libxess_fg.dll.
+inline int32_t SelectPreferredHostModule(std::span<const HostModuleCandidate> candidates) noexcept
+{
+	int32_t bestIdx = -1;
+	int bestScore = -1;
+	for (size_t i = 0; i < candidates.size(); ++i)
+	{
+		const auto& c = candidates[i];
+		if (c.handle == 0u || c.isSelf || c.isIgxessFg || !c.isLibxessFg)
+			continue;
+		const int score = (c.inOptiScalerDir ? 2 : 0) + (c.knownBuild ? 1 : 0);
+		if (score > bestScore)
+		{
+			bestScore = score;
+			bestIdx = static_cast<int32_t>(i);
+		}
+	}
+	return bestIdx;
+}
+
+struct DecodedEntryJump
+{
+	bool isJump = false;
+	bool isRipIndirect = false;
+	uint64_t directTarget = 0;
+	uint64_t indirectSlotAddr = 0;
+};
+
+inline uint32_t ReadLe32(std::span<const uint8_t> bytes, size_t offset) noexcept
+{
+	return static_cast<uint32_t>(bytes[offset]) |
+		(static_cast<uint32_t>(bytes[offset + 1u]) << 8) |
+		(static_cast<uint32_t>(bytes[offset + 2u]) << 16) |
+		(static_cast<uint32_t>(bytes[offset + 3u]) << 24);
+}
+
+inline uint64_t ReadLe64(std::span<const uint8_t> bytes, size_t offset) noexcept
+{
+	uint64_t v = 0;
+	for (size_t i = 0; i < 8u; ++i)
+		v |= static_cast<uint64_t>(bytes[offset + i]) << (i * 8u);
+	return v;
+}
+
+inline DecodedEntryJump DecodeEntryJump(std::span<const uint8_t> bytes, uint64_t entryAddr) noexcept
+{
+	DecodedEntryJump out{};
+	if (bytes.empty() || entryAddr == 0u)
+		return out;
+
+	// E9 rel32 (jmp near)
+	if (bytes[0] == 0xE9u && bytes.size() >= 5u)
+	{
+		const int64_t rel = static_cast<int32_t>(ReadLe32(bytes, 1u));
+		out.isJump = true;
+		out.directTarget = static_cast<uint64_t>(static_cast<int64_t>(entryAddr + 5u) + rel);
+		return out;
+	}
+
+	// EB rel8 (jmp short)
+	if (bytes[0] == 0xEBu && bytes.size() >= 2u)
+	{
+		const int64_t rel = static_cast<int8_t>(bytes[1]);
+		out.isJump = true;
+		out.directTarget = static_cast<uint64_t>(static_cast<int64_t>(entryAddr + 2u) + rel);
+		return out;
+	}
+
+	// FF 25 disp32 (jmp qword ptr [rip + disp32])
+	if (bytes.size() >= 6u && bytes[0] == 0xFFu && bytes[1] == 0x25u)
+	{
+		const int64_t disp = static_cast<int32_t>(ReadLe32(bytes, 2u));
+		out.isJump = true;
+		out.isRipIndirect = true;
+		out.indirectSlotAddr = static_cast<uint64_t>(static_cast<int64_t>(entryAddr + 6u) + disp);
+		return out;
+	}
+
+	// 48 B8 imm64 FF E0 (mov rax, imm64; jmp rax)
+	if (bytes.size() >= 12u && bytes[0] == 0x48u && bytes[1] == 0xB8u &&
+		bytes[10] == 0xFFu && bytes[11] == 0xE0u)
+	{
+		out.isJump = true;
+		out.directTarget = ReadLe64(bytes, 2u);
+		return out;
+	}
+
+	// 49 BB imm64 41 FF E3 (mov r11, imm64; jmp r11)
+	if (bytes.size() >= 13u && bytes[0] == 0x49u && bytes[1] == 0xBBu &&
+		bytes[10] == 0x41u && bytes[11] == 0xFFu && bytes[12] == 0xE3u)
+	{
+		out.isJump = true;
+		out.directTarget = ReadLe64(bytes, 2u);
+		return out;
+	}
+
+	return out;
+}
+
+inline constexpr bool IsAddressInModuleRange(uint64_t addr, uint64_t modBase, uint32_t modSize) noexcept
+{
+	if (addr == 0u || modBase == 0u || modSize == 0u)
+		return false;
+	if (modBase > UINT64_MAX - static_cast<uint64_t>(modSize))
+		return false;
+	return addr >= modBase && addr < (modBase + static_cast<uint64_t>(modSize));
+}
+
+// HostRedirectedEntry (ported from MFG Unlocker, MIT): returns true if entry starts with a
+// jump whose resolved target lies within the host (OptiScaler) module image.
+inline bool IsHostRedirectedEntry(
+	std::span<const uint8_t> bytes,
+	uint64_t entryAddr,
+	uint64_t indirectTarget,
+	bool hasIndirectTarget,
+	uint64_t optiBase,
+	uint32_t optiSize) noexcept
+{
+	const DecodedEntryJump dec = DecodeEntryJump(bytes, entryAddr);
+	if (!dec.isJump)
+		return false;
+	const uint64_t target = dec.isRipIndirect ? (hasIndirectTarget ? indirectTarget : 0u) : dec.directTarget;
+	return IsAddressInModuleRange(target, optiBase, optiSize);
+}
+
+enum class InlineAttachOutcome : uint8_t
+{
+	InlineActive,
+	FallbackUnlock,
+	Skipped,
+};
+
+struct InlineAttachInput
+{
+	bool mhInitOk = false;
+	uint32_t hookedCount = 0;
+	uint32_t redirectedCount = 0;
+	uint32_t failedCount = 0;
+	bool applyQueuedOk = false;
+	bool fallbackUnlockOk = false;
+};
+
+struct InlineAttachDecision
+{
+	InlineAttachOutcome outcome = InlineAttachOutcome::Skipped;
+	const char* attach = "skipped";
+	const char* reason = "unknown";
+};
+
+inline constexpr InlineAttachDecision SelectInlineAttachDecision(const InlineAttachInput& in) noexcept
+{
+	if (in.mhInitOk && in.applyQueuedOk && in.hookedCount > 0u && in.failedCount == 0u)
+		return { InlineAttachOutcome::InlineActive, "inline", "ok" };
+
+	const char* failReason = !in.mhInitOk ? "mh_init_failed"
+		: (in.failedCount > 0u ? "mh_create_failed" : (in.hookedCount == 0u ? "no_hooks" : "mh_apply_failed"));
+
+	if (in.fallbackUnlockOk)
+		return { InlineAttachOutcome::FallbackUnlock, "fallback_unlock", failReason };
+
+	return { InlineAttachOutcome::Skipped, "skipped", failReason };
 }
 } // namespace XeFgHost

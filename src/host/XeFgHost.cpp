@@ -21,6 +21,9 @@
 #include "../pacing/HostPresentWait.h"
 
 #include <Windows.h>
+#include <TlHelp32.h>
+#include <intrin.h>
+#include <MinHook.h>
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <wrl/client.h>
@@ -242,18 +245,27 @@ std::atomic<HMODULE> gSelfModule{ nullptr };
 std::atomic<void*> gDllNotifyCookie{ nullptr };
 const char* gEatVersionLiteral = "unknown";
 
-// Deferred one-time attach log (written under loader lock with zero heap/Win32 calls, flushed outside loader lock).
+// Deferred one-time attach log (written with zero heap/Win32 calls, flushed outside loader lock).
 struct PendingAttachRecord
 {
 	const char* attach = "";
 	const char* reason = "";
 	const char* version = "unknown";
+	uint32_t hooks = 0u;
+	uint32_t redirected = 0u;
+	bool hasHookCounts = false;
 };
 PendingAttachRecord gAttachRecord{};
 // 0 = empty, 1 = writing, 2 = ready to log, 3 = logged
 std::atomic<uint32_t> gAttachRecordState{ 0u };
 
-void RecordAttachOnce(const char* attach, const char* reason, const char* version) noexcept
+void RecordAttachOnce(
+	const char* attach,
+	const char* reason,
+	const char* version,
+	uint32_t hooks = 0u,
+	uint32_t redirected = 0u,
+	bool hasHookCounts = false) noexcept
 {
 	uint32_t expected = 0u;
 	if (!gAttachRecordState.compare_exchange_strong(expected, 1u, std::memory_order_acq_rel))
@@ -261,6 +273,9 @@ void RecordAttachOnce(const char* attach, const char* reason, const char* versio
 	gAttachRecord.attach = attach ? attach : "skipped";
 	gAttachRecord.reason = reason ? reason : "unknown";
 	gAttachRecord.version = (version && version[0]) ? version : "unknown";
+	gAttachRecord.hooks = hooks;
+	gAttachRecord.redirected = redirected;
+	gAttachRecord.hasHookCounts = hasHookCounts;
 	gAttachRecordState.store(2u, std::memory_order_release);
 }
 
@@ -1363,8 +1378,105 @@ xefg_swapchain_result_t Impl_Destroy(const RealXeFgApi& api, xefg_swapchain_hand
 }
 
 // ============================================================================
-// EAT Auto-Detour handlers (invoked via stub page patched into libxess_fg.dll)
+// Inline Auto-Detour helpers & handlers (MinHook inline hooks on libxess_fg.dll)
 // ============================================================================
+
+HMODULE FindOptiScalerModule(uint64_t& outBase, uint32_t& outSize) noexcept
+{
+	outBase = 0u;
+	outSize = 0u;
+	const HMODULE self = SelfModule();
+	const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+	if (snap == INVALID_HANDLE_VALUE)
+		return nullptr;
+
+	MODULEENTRY32W me{};
+	me.dwSize = sizeof(me);
+	HMODULE fallbackProxy = nullptr;
+	uint64_t fallbackBase = 0u;
+	uint32_t fallbackSize = 0u;
+
+	if (Module32FirstW(snap, &me))
+	{
+		do
+		{
+			if (!me.hModule || me.hModule == self)
+				continue;
+			const std::wstring_view modName(me.szModule);
+			const std::wstring_view exePath(me.szExePath);
+			if (EqualsAsciiInsensitive(modName, L"OptiScaler.dll"))
+			{
+				outBase = reinterpret_cast<uint64_t>(me.modBaseAddr);
+				outSize = static_cast<uint32_t>(me.modBaseSize);
+				CloseHandle(snap);
+				return me.hModule;
+			}
+			// Skip system directories when looking for renamed OptiScaler proxy DLLs.
+			bool inWindows = false;
+			for (size_t i = 0; i + 9u <= exePath.size(); ++i)
+			{
+				if ((exePath[i] == L'\\' || exePath[i] == L'/') &&
+					_wcsnicmp(exePath.data() + i + 1u, L"windows", 7) == 0 &&
+					(exePath[i + 8u] == L'\\' || exePath[i + 8u] == L'/'))
+				{
+					inWindows = true;
+					break;
+				}
+			}
+			if (inWindows || fallbackProxy != nullptr)
+				continue;
+			if (EqualsAsciiInsensitive(modName, L"dxgi.dll") ||
+				EqualsAsciiInsensitive(modName, L"d3d12.dll") ||
+				EqualsAsciiInsensitive(modName, L"winmm.dll") ||
+				EqualsAsciiInsensitive(modName, L"version.dll") ||
+				EqualsAsciiInsensitive(modName, L"winhttp.dll") ||
+				EqualsAsciiInsensitive(modName, L"dbghelp.dll") ||
+				EqualsAsciiInsensitive(modName, L"xinput1_3.dll") ||
+				EqualsAsciiInsensitive(modName, L"dinput8.dll"))
+			{
+				fallbackProxy = me.hModule;
+				fallbackBase = reinterpret_cast<uint64_t>(me.modBaseAddr);
+				fallbackSize = static_cast<uint32_t>(me.modBaseSize);
+			}
+		} while (Module32NextW(snap, &me));
+	}
+	CloseHandle(snap);
+
+	outBase = fallbackBase;
+	outSize = fallbackSize;
+	return fallbackProxy;
+}
+
+std::string ResolveCallerName(void* returnAddr) noexcept
+{
+	if (!returnAddr)
+		return "unknown";
+	HMODULE callerMod = nullptr;
+	if (!GetModuleHandleExW(
+			GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+			reinterpret_cast<LPCWSTR>(returnAddr),
+			&callerMod) || !callerMod)
+		return "unknown";
+
+	uint64_t optiBase = 0u;
+	uint32_t optiSize = 0u;
+	const HMODULE optiMod = FindOptiScalerModule(optiBase, optiSize);
+	if (optiMod && callerMod == optiMod)
+		return "OptiScaler";
+
+	wchar_t pathBuf[MAX_PATH]{};
+	const DWORD len = GetModuleFileNameW(callerMod, pathBuf, static_cast<DWORD>(std::size(pathBuf)));
+	if (len == 0u || len >= std::size(pathBuf))
+		return "unknown";
+	const std::wstring_view full(pathBuf, len);
+	const size_t slash = full.find_last_of(L"\\/");
+	const std::wstring_view file = (slash != std::wstring_view::npos) ? full.substr(slash + 1u) : full;
+	std::string out;
+	out.reserve(file.size());
+	for (wchar_t ch : file)
+		out.push_back((ch >= 0x20 && ch <= 0x7E) ? static_cast<char>(ch) : '?');
+	return out.empty() ? "unknown" : out;
+}
 
 xefg_swapchain_result_t Detour_GetVersion(xefg_swapchain_version_t* pVersion) noexcept
 {
@@ -1376,6 +1488,13 @@ xefg_swapchain_result_t Detour_D3D12CreateContext(ID3D12Device* pDevice, xefg_sw
 {
 	CallbackScope cb;
 	XeFgHost::FlushPendingAttachLog();
+
+	static std::once_flag sFirstCallOnce;
+	void* const retAddr = _ReturnAddress();
+	std::call_once(sFirstCallOnce, [retAddr]() noexcept {
+		const std::string caller = ResolveCallerName(retAddr);
+		Log::Info("xefg_host \"state\":\"first_call\",\"fn\":\"D3D12CreateContext\",\"caller\":\"{}\"", caller);
+	});
 
 	HMODULE mod = gEatModule.load(std::memory_order_acquire);
 	if (!mod || !gEatRealApi.D3D12CreateContext)
@@ -1674,23 +1793,28 @@ const std::array<EatExportSpec, kEatExportCount>& EatExportTable() noexcept
 	return kTable;
 }
 
-struct Win32EatWriteBackend
+bool SafeReadBytes(const void* addr, void* dst, size_t size) noexcept
 {
-	uint32_t* functions = nullptr;
-	uint32_t numFunctions = 0u;
+	if (!addr || !dst || size == 0u)
+		return false;
+	SIZE_T bytesRead = 0;
+	return ReadProcessMemory(GetCurrentProcess(), addr, dst, size, &bytesRead) != FALSE && bytesRead == size;
+}
 
-	bool WriteRva(uint32_t slotIndex, uint32_t rva) const noexcept
-	{
-		if (!functions || slotIndex >= numFunctions)
-			return false;
-		functions[slotIndex] = rva;
-		return functions[slotIndex] == rva;
-	}
-};
+bool TryApplyFallbackUnlock(HMODULE mod, const char* knownVer) noexcept
+{
+	if (!mod)
+		return false;
+	auto& s = State();
+	std::lock_guard lock(s.mutex);
+	s.fgModule = mod;
+	if (s.versionString.empty() && knownVer && knownVer[0])
+		s.versionString = knownVer;
+	ApplyHostUnlockLocked(s);
+	return s.unlockState == "ok";
+}
 
-// Zero heap allocations, zero Log::Info, zero WinVerifyTrust, zero MinHook, zero thread suspension.
-// Safe to invoke directly inside LdrRegisterDllNotification (LOADED) under loader lock.
-bool TryAttachEatToModule(HMODULE mod, std::wstring_view baseName) noexcept
+bool TryAttachInlineToModule(HMODULE mod, std::wstring_view baseName) noexcept
 {
 	if (!mod || mod == SelfModule())
 		return false;
@@ -1698,8 +1822,6 @@ bool TryAttachEatToModule(HMODULE mod, std::wstring_view baseName) noexcept
 	const bool isIgxess = EqualsAsciiInsensitive(baseName, L"igxess_fg.dll");
 	if (!isIgxess && !EqualsAsciiInsensitive(baseName, L"libxess_fg.dll"))
 		return false;
-	// The driver's igxess_fg.dll is never attached and must not take the one attach record that the
-	// libxess_fg.dll OptiScaler uses would otherwise get.
 	if (isIgxess)
 		return false;
 
@@ -1719,8 +1841,7 @@ bool TryAttachEatToModule(HMODULE mod, std::wstring_view baseName) noexcept
 		return false;
 
 	const char* knownVer = nullptr;
-	const bool isKnownBuild = !isIgxess &&
-		XeFG::IsKnownBuildHeader(nt->FileHeader.TimeDateStamp, sizeOfImage, &knownVer);
+	const bool isKnownBuild = XeFG::IsKnownBuildHeader(nt->FileHeader.TimeDateStamp, sizeOfImage, &knownVer);
 
 	XeFgHost::HostAutoAttachInput policyIn{};
 	policyIn.userMode = ReadUserHostMode();
@@ -1741,9 +1862,6 @@ bool TryAttachEatToModule(HMODULE mod, std::wstring_view baseName) noexcept
 		return false;
 	}
 
-	// One attach at a time: the notification callback and StartAutoAttach's already-loaded path can race.
-	// A second attempt that ran after a successful one is refused by ValidateEatTargets (its "original" RVAs
-	// would be the stubs, outside the image), and this flag keeps two attempts from patching concurrently.
 	static std::atomic<bool> sAttaching{ false };
 	if (sAttaching.exchange(true, std::memory_order_acq_rel))
 		return false;
@@ -1754,7 +1872,7 @@ bool TryAttachEatToModule(HMODULE mod, std::wstring_view baseName) noexcept
 	if (gEatAttached.load(std::memory_order_acquire))
 		return false;
 
-	// Parse Export Directory in memory.
+	// Parse Export Directory in memory to resolve all target export addresses.
 	const auto& expDataDir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
 	const uint32_t expDirRva = expDataDir.VirtualAddress;
 	const uint32_t expDirSize = expDataDir.Size;
@@ -1781,13 +1899,12 @@ bool TryAttachEatToModule(HMODULE mod, std::wstring_view baseName) noexcept
 		return false;
 	}
 
-	auto* functions = reinterpret_cast<uint32_t*>(const_cast<uint8_t*>(base + funcsRva));
+	const auto* functions = reinterpret_cast<const uint32_t*>(base + funcsRva);
 	const auto* nameRvas = reinterpret_cast<const uint32_t*>(base + namesRva);
 	const auto* ordinals = reinterpret_cast<const uint16_t*>(base + ordsRva);
 
 	const auto& table = EatExportTable();
 	std::array<XeFgHost::EatTargetCheck, kEatExportCount> checks{};
-
 	for (size_t i = 0; i < kEatExportCount; ++i)
 	{
 		checks[i].name = table[i].name;
@@ -1819,120 +1936,200 @@ bool TryAttachEatToModule(HMODULE mod, std::wstring_view baseName) noexcept
 		return false;
 	}
 
-	// Allocate 1 executable stub page strictly above [base, base + sizeOfImage) within +4 GiB (64 KiB aligned).
-	constexpr uint32_t kStubPageSize = 4096u;
-	static_assert(kEatExportCount * XeFgHost::kEatStubEntrySize <= kStubPageSize);
+	const MH_STATUS mhInit = MH_Initialize();
+	const bool mhInitOk = (mhInit == MH_OK || mhInit == MH_ERROR_ALREADY_INITIALIZED);
 
-	const uint64_t baseAddr = reinterpret_cast<uint64_t>(base);
-	void* stubMem = nullptr;
-	const uint64_t chosen = XeFgHost::SelectEatStubPageAddress(
-		baseAddr,
-		sizeOfImage,
-		kStubPageSize,
-		[&](uint64_t cand) noexcept -> bool {
-			MEMORY_BASIC_INFORMATION mbi{};
-			if (VirtualQuery(reinterpret_cast<LPCVOID>(cand), &mbi, sizeof(mbi)) != sizeof(mbi))
-				return false;
-			if (mbi.State != MEM_FREE || mbi.RegionSize < kStubPageSize)
-				return false;
-			void* alloc = VirtualAlloc(
-				reinterpret_cast<LPVOID>(cand), kStubPageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-			if (!alloc || reinterpret_cast<uint64_t>(alloc) != cand)
-			{
-				if (alloc)
-					VirtualFree(alloc, 0, MEM_RELEASE);
-				return false;
-			}
-			stubMem = alloc;
-			return true;
-		});
+	uint64_t optiBase = 0u;
+	uint32_t optiSize = 0u;
+	(void)FindOptiScalerModule(optiBase, optiSize);
 
-	if (chosen == 0u || !stubMem)
-	{
-		RecordAttachOnce("skipped", "stub_alloc_failed", knownVer);
-		return false;
-	}
-
-	// 1. Write all stubs into RW stub page and record original Intel RVAs into gEatRealApi.
-	auto* stubBytes = static_cast<uint8_t*>(stubMem);
-	std::array<XeFgHost::EatRvaPatch, kEatExportCount> patches{};
 	RealXeFgApi savedApi{};
+	std::array<void*, kEatExportCount> hookedTargets{};
+	uint32_t hookedCount = 0u;
+	uint32_t redirectedCount = 0u;
+	uint32_t failedCount = 0u;
 
-	for (size_t i = 0; i < kEatExportCount; ++i)
+	if (mhInitOk)
 	{
-		const size_t stubOff = i * XeFgHost::kEatStubEntrySize;
-		const auto stub = XeFgHost::BuildAbsJmpStub(reinterpret_cast<uint64_t>(table[i].handler));
-		std::memcpy(stubBytes + stubOff, stub.data(), stub.size());
-
-		const uint32_t origRva = checks[i].rva;
-		void* origFn = const_cast<uint8_t*>(base + origRva);
-		table[i].assignOriginal(savedApi, origFn);
-
-		patches[i].slotIndex = checks[i].slotIndex;
-		patches[i].originalRva = origRva;
-		patches[i].replacementRva = static_cast<uint32_t>((chosen + stubOff) - baseAddr);
-		patches[i].name = table[i].name;
-	}
-
-	// 2. W^X: seal stub page as PAGE_EXECUTE_READ and flush icache before publishing RVAs in EAT.
-	DWORD stubOldProtect = 0;
-	if (!VirtualProtect(stubMem, kStubPageSize, PAGE_EXECUTE_READ, &stubOldProtect) ||
-		!FlushInstructionCache(GetCurrentProcess(), stubMem, kStubPageSize))
-	{
-		VirtualFree(stubMem, 0, MEM_RELEASE);
-		RecordAttachOnce("skipped", "stub_protect_failed", knownVer);
-		return false;
-	}
-
-	// Publish gEatRealApi before patching EAT so any immediate caller via stub sees valid original pointers.
-	gEatRealApi = savedApi;
-	gEatVersionLiteral = knownVer;
-	gEatModule.store(mod, std::memory_order_release);
-
-	// 3. Patch EAT atomically (all-or-nothing transaction), then restore original page protection.
-	const SIZE_T eatBytes = static_cast<SIZE_T>(numFuncs) * sizeof(uint32_t);
-	DWORD oldEatProtect = 0;
-	if (!VirtualProtect(functions, eatBytes, PAGE_READWRITE, &oldEatProtect))
-	{
-		VirtualFree(stubMem, 0, MEM_RELEASE);
-		gEatModule.store(nullptr, std::memory_order_release);
-		RecordAttachOnce("skipped", "eat_protect_failed", knownVer);
-		return false;
-	}
-
-	Win32EatWriteBackend eatBackend{ functions, numFuncs };
-	const auto txRes = XeFgHost::ApplyEatTransaction(std::span<const XeFgHost::EatRvaPatch>(patches), eatBackend);
-
-	const DWORD restoreProtect = (oldEatProtect == PAGE_WRITECOPY) ? PAGE_READONLY : oldEatProtect;
-	DWORD ignoredProtect = 0;
-	(void)VirtualProtect(functions, eatBytes, restoreProtect, &ignoredProtect);
-
-	if (txRes != XeFgHost::PatchResult::Success)
-	{
-		VirtualFree(stubMem, 0, MEM_RELEASE);
-		gEatModule.store(nullptr, std::memory_order_release);
-		if (txRes == XeFgHost::PatchResult::Poisoned)
+		for (size_t i = 0; i < kEatExportCount; ++i)
 		{
-			gEatPoisoned.store(true, std::memory_order_release);
-			RecordAttachOnce("poisoned", "eat_rollback_failed", knownVer);
+			void* targetAddr = const_cast<uint8_t*>(base + checks[i].rva);
+			const uint64_t entryAddr = reinterpret_cast<uint64_t>(targetAddr);
+
+			std::array<uint8_t, 16> entryBytes{};
+			if (SafeReadBytes(targetAddr, entryBytes.data(), entryBytes.size()))
+			{
+				const auto jmpDec = XeFgHost::DecodeEntryJump(entryBytes, entryAddr);
+				uint64_t indirectTarget = 0u;
+				bool hasIndirect = false;
+				if (jmpDec.isJump && jmpDec.isRipIndirect && jmpDec.indirectSlotAddr != 0u)
+				{
+					hasIndirect = SafeReadBytes(
+						reinterpret_cast<const void*>(jmpDec.indirectSlotAddr),
+						&indirectTarget,
+						sizeof(indirectTarget));
+				}
+				if (XeFgHost::IsHostRedirectedEntry(
+						entryBytes, entryAddr, indirectTarget, hasIndirect, optiBase, optiSize))
+				{
+					table[i].assignOriginal(savedApi, targetAddr);
+					++redirectedCount;
+					continue;
+				}
+			}
+
+			void* trampoline = nullptr;
+			if (MH_CreateHook(targetAddr, table[i].handler, &trampoline) == MH_OK && trampoline != nullptr)
+			{
+				table[i].assignOriginal(savedApi, trampoline);
+				hookedTargets[hookedCount++] = targetAddr;
+				if (MH_QueueEnableHook(targetAddr) != MH_OK)
+					++failedCount;
+			}
+			else
+			{
+				++failedCount;
+			}
 		}
-		else
-		{
-			RecordAttachOnce("rolled_back", "eat_write_failed", knownVer);
-		}
-		return false;
 	}
 
-	// Pin Intel's libxess_fg.dll so the module stays mapped for the lifetime of the process.
-	HMODULE pinnedFg = nullptr;
-	(void)GetModuleHandleExW(
-		GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-		reinterpret_cast<LPCWSTR>(base),
-		&pinnedFg);
+	// Publish the trampolines before any hook goes live: a caller entering a handler right after MH_ApplyQueued must
+	// already see the originals (MFG Unlocker sets *entry.original before enabling for the same reason).
+	// All or nothing, as MFG Unlocker: one export that cannot be hooked leaves the module to the fallback unlock.
+	if (mhInitOk && hookedCount > 0u && failedCount == 0u)
+	{
+		gEatRealApi = savedApi;
+		gEatVersionLiteral = knownVer;
+		gEatModule.store(mod, std::memory_order_release);
+	}
 
-	gEatAttached.store(true, std::memory_order_release);
-	RecordAttachOnce("auto_detour", "ok", knownVer);
-	return true;
+	bool applyQueuedOk = false;
+	if (mhInitOk && hookedCount > 0u && failedCount == 0u)
+		applyQueuedOk = (MH_ApplyQueued() == MH_OK);
+
+	XeFgHost::InlineAttachInput inlineIn{};
+	inlineIn.mhInitOk = mhInitOk;
+	inlineIn.hookedCount = hookedCount;
+	inlineIn.redirectedCount = redirectedCount;
+	inlineIn.failedCount = failedCount;
+	inlineIn.applyQueuedOk = applyQueuedOk;
+
+	auto outcome = XeFgHost::SelectInlineAttachDecision(inlineIn);
+	if (outcome.outcome == XeFgHost::InlineAttachOutcome::InlineActive)
+	{
+		// Pin Intel's libxess_fg.dll so the module and MinHook trampolines stay valid for process lifetime.
+		HMODULE pinnedFg = nullptr;
+		(void)GetModuleHandleExW(
+			GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+			reinterpret_cast<LPCWSTR>(base),
+			&pinnedFg);
+
+		gEatAttached.store(true, std::memory_order_release);
+		RecordAttachOnce("inline", "ok", knownVer, hookedCount, redirectedCount, true);
+		return true;
+	}
+
+	// Clean up un-enabled hooks before falling back to direct byte-patch unlock. A partially applied queue keeps its
+	// trampolines (and the published originals) alive: some hooks may be live, so nothing they need is torn down.
+	if (!applyQueuedOk)
+	{
+		for (uint32_t i = 0; i < hookedCount; ++i)
+			(void)MH_RemoveHook(hookedTargets[i]);
+		if (hookedCount > 0u && mhInitOk)
+			gEatModule.store(nullptr, std::memory_order_release);
+	}
+
+	inlineIn.fallbackUnlockOk = TryApplyFallbackUnlock(mod, knownVer);
+	outcome = XeFgHost::SelectInlineAttachDecision(inlineIn);
+	RecordAttachOnce(outcome.attach, outcome.reason, knownVer, 0u, redirectedCount, true);
+	return inlineIn.fallbackUnlockOk;
+}
+
+bool ScanAndAttachHostModule() noexcept
+{
+	if (gEatAttached.load(std::memory_order_acquire) || gProxyModeActive.load(std::memory_order_acquire))
+		return gEatAttached.load(std::memory_order_acquire);
+
+	const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+	if (snap == INVALID_HANDLE_VALUE)
+		return false;
+
+	std::vector<XeFgHost::HostModuleCandidate> candidates;
+	std::vector<HMODULE> handles;
+	std::vector<std::wstring> baseNames;
+
+	const HMODULE self = SelfModule();
+	MODULEENTRY32W me{};
+	me.dwSize = sizeof(me);
+	if (Module32FirstW(snap, &me))
+	{
+		do
+		{
+			if (!me.hModule)
+				continue;
+			const std::wstring_view modName(me.szModule);
+			const bool isIgxess = EqualsAsciiInsensitive(modName, L"igxess_fg.dll");
+			const bool isLibxess = EqualsAsciiInsensitive(modName, L"libxess_fg.dll");
+			if (!isIgxess && !isLibxess)
+				continue;
+
+			bool knownBuild = false;
+			if (isLibxess && me.hModule != self)
+			{
+				const auto* base = reinterpret_cast<const uint8_t*>(me.modBaseAddr);
+				const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+				if (dos->e_magic == IMAGE_DOS_SIGNATURE && dos->e_lfanew > 0 && dos->e_lfanew <= 0x1000)
+				{
+					const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+					if (nt->Signature == IMAGE_NT_SIGNATURE &&
+						nt->FileHeader.Machine == IMAGE_FILE_MACHINE_AMD64 &&
+						nt->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC)
+					{
+						knownBuild = XeFG::IsKnownBuildHeader(
+							nt->FileHeader.TimeDateStamp, nt->OptionalHeader.SizeOfImage, nullptr);
+					}
+				}
+			}
+
+			XeFgHost::HostModuleCandidate cand{};
+			cand.handle = reinterpret_cast<uint64_t>(me.hModule);
+			cand.isSelf = (me.hModule == self);
+			cand.isIgxessFg = isIgxess;
+			cand.isLibxessFg = isLibxess;
+			cand.inOptiScalerDir = XeFgHost::IsPathInOptiScalerDir(me.szExePath);
+			cand.knownBuild = knownBuild;
+			candidates.push_back(cand);
+			handles.push_back(me.hModule);
+			baseNames.emplace_back(modName);
+		} while (Module32NextW(snap, &me));
+	}
+	CloseHandle(snap);
+
+	const int32_t chosen = XeFgHost::SelectPreferredHostModule(candidates);
+	if (chosen < 0 || static_cast<size_t>(chosen) >= handles.size())
+		return false;
+
+	const bool ok = TryAttachInlineToModule(handles[static_cast<size_t>(chosen)], baseNames[static_cast<size_t>(chosen)]);
+	XeFgHost::FlushPendingAttachLog();
+	return ok;
+}
+
+DWORD WINAPI DeferredScanThreadProc(LPVOID param) noexcept
+{
+	const DWORD delayMs = static_cast<DWORD>(reinterpret_cast<uintptr_t>(param));
+	if (delayMs > 0u)
+		Sleep(delayMs);
+	(void)ScanAndAttachHostModule();
+	return 0;
+}
+
+void ScheduleDeferredScan(DWORD delayMs) noexcept
+{
+	HANDLE h = CreateThread(
+		nullptr, 0, &DeferredScanThreadProc,
+		reinterpret_cast<LPVOID>(static_cast<uintptr_t>(delayMs)), 0, nullptr);
+	if (h)
+		CloseHandle(h);
 }
 
 VOID CALLBACK OnDllNotification(
@@ -1953,7 +2150,13 @@ VOID CALLBACK OnDllNotification(
 		return;
 	}
 
-	(void)TryAttachEatToModule(reinterpret_cast<HMODULE>(loaded.DllBase), baseName);
+	if (EqualsAsciiInsensitive(baseName, L"libxess_fg.dll") &&
+		!gEatAttached.load(std::memory_order_acquire) &&
+		!gProxyModeActive.load(std::memory_order_acquire))
+	{
+		// Defer MinHook inline patching outside the Windows loader lock.
+		ScheduleDeferredScan(0u);
+	}
 }
 
 std::once_flag gStartAutoAttachOnce;
@@ -1992,16 +2195,15 @@ void StartAutoAttach(const char* caller) noexcept
 			}
 		}
 
-		// Handle libxess_fg.dll already loaded before notification registration.
-		if (HMODULE existing = GetModuleHandleW(L"libxess_fg.dll"))
-		{
-			if (existing != SelfModule() && !gEatAttached.load(std::memory_order_acquire) &&
-				!gProxyModeActive.load(std::memory_order_acquire))
-			{
-				(void)TryAttachEatToModule(existing, L"libxess_fg.dll");
-			}
-		}
+		// OptiScaler calls InitializeASI (and so this) from its own DllMain, under the loader lock: MinHook's thread
+		// freeze and the Toolhelp walk run on a worker instead. The thread starts once the loader lock is released,
+		// long before OptiScaler creates its XeFG swap chain. A second pass catches a missed notification.
+		ScheduleDeferredScan(0u);
+		ScheduleDeferredScan(250u);
 	});
+
+	if (!gEatAttached.load(std::memory_order_acquire))
+		ScheduleDeferredScan(0u);
 
 	FlushPendingAttachLog();
 }
@@ -2011,8 +2213,18 @@ void FlushPendingAttachLog() noexcept
 	uint32_t expected = 2u;
 	if (!gAttachRecordState.compare_exchange_strong(expected, 3u, std::memory_order_acq_rel))
 		return;
-	Log::Info("xefg_host \"attach\":\"{}\",\"reason\":\"{}\",\"version\":\"{}\"",
-		gAttachRecord.attach, gAttachRecord.reason, gAttachRecord.version);
+	if (gAttachRecord.hasHookCounts)
+	{
+		Log::Info(
+			"xefg_host \"attach\":\"{}\",\"hooks\":{},\"redirected\":{},\"reason\":\"{}\",\"version\":\"{}\"",
+			gAttachRecord.attach, gAttachRecord.hooks, gAttachRecord.redirected,
+			gAttachRecord.reason, gAttachRecord.version);
+	}
+	else
+	{
+		Log::Info("xefg_host \"attach\":\"{}\",\"reason\":\"{}\",\"version\":\"{}\"",
+			gAttachRecord.attach, gAttachRecord.reason, gAttachRecord.version);
+	}
 }
 
 uint64_t GetHostExecuteCount() noexcept
@@ -2108,6 +2320,12 @@ StatusSnapshot GetStatusSnapshot() noexcept
 		{
 			snap.state = "off";
 			snap.attachMode = "off";
+			snap.attachReason = gAttachRecord.reason;
+		}
+		else if (std::strcmp(gAttachRecord.attach, "fallback_unlock") == 0)
+		{
+			snap.state = "fallback_unlock";
+			snap.attachMode = "fallback_unlock";
 			snap.attachReason = gAttachRecord.reason;
 		}
 		else if (std::strcmp(gAttachRecord.attach, "proxy") == 0)
