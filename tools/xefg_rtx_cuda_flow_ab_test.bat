@@ -100,7 +100,7 @@ for /f "tokens=5-8" %%A in ('findstr /c:"Session: build" "%LOG%"') do set "BUILD
 set "BUILD=%BUILD:,=%"
 set "CUDA=no"
 findstr /c:"cuda_route \"state\":\"active\"" "%LOG%" >nul && set "CUDA=active"
-findstr /c:"\"state\":\"latched_off\"" "%LOG%" >nul && set "CUDA=LATCHED_OFF"
+findstr /c:"cuda_route \"state\":\"latched_off\"" "%LOG%" >nul && set "CUDA=LATCHED_OFF"
 set "MASK=none"
 findstr /c:"cuda_layer_mask" "%LOG%" >nul && set "MASK=set"
 set "GPUT=0"
@@ -108,7 +108,7 @@ for /f %%C in ('findstr /c:"GPU time (60-frame avg)" "%LOG%" ^| find /c /v ""') 
 set "LASTGT=-"
 for /f "tokens=7" %%T in ('findstr /c:"GPU time (60-frame avg)" "%LOG%"') do set "LASTGT=%%T"
 set "FALLBACK=no"
-findstr /c:"cuda_route \"state\":\"fallback\"" "%LOG%" >nul && set "FALLBACK=YES"
+findstr /c:"cuda_route_fault" "%LOG%" >nul && set "FALLBACK=YES"
 
 >> "%OUT%\results.txt" echo %NAME%  build=%BUILD% cuda=%CUDA% mask=%MASK% gpu_time_lines=%GPUT% last_gpu_ms=%LASTGT% fallback=%FALLBACK%
 echo.
@@ -117,6 +117,8 @@ echo    build            : %BUILD%
 echo    CUDA route       : %CUDA%
 echo    layer mask       : %MASK%
 echo    GPU time lines   : %GPUT%  (last: %LASTGT% ms per real frame)
+echo    CUDA fault       : %FALLBACK%
+if "%FALLBACK%"=="YES" echo  WARNING: the CUDA route hit a fault and turned itself off mid-session. Send the log.
 if "%CUDA%"=="LATCHED_OFF" echo  WARNING: CUDA was switched off because an earlier session crashed. Send the log, then press R.
 if "%CUDA%"=="no" echo  WARNING: the CUDA route was not active. Check the Network path and send the log anyway.
 if "%GPUT%"=="0" echo  WARNING: no GPU time lines - Steam was probably not restarted. Redo this run.
