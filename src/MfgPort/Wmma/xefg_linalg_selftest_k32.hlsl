@@ -25,8 +25,9 @@ using namespace dx::linalg;
 
 RWStructuredBuffer<int> uOut : register(u0);
 
-// 17 texels of 4 words, plus one texel read only against zero weights
-groupshared uint gsW[18 * 4];
+// 17 texels of 4 words, plus one texel read only against zero weights. Sized 512 bytes: the DXIL validator wants the
+// array to hold a full 16x32 A (it does not count the overlapping 16-byte stride); words past 18 texels stay zero.
+groupshared uint gsW[128];
 // [half][8 columns][8 words]
 groupshared uint gsB[2 * 8 * 8];
 groupshared uint gsC[256];
@@ -61,13 +62,13 @@ uint Pack4S8(int b0, int b1, int b2, int b3)
 void main(uint tid : SV_GroupIndex)
 {
     // Window: word w of texel t
-    for (uint idx = tid; idx < 18u * 4u; idx += 32u)
+    for (uint idx = tid; idx < 128u; idx += 32u)
     {
         const int t  = int(idx >> 2u);
         const uint w = idx & 3u;
         const int k0 = int(w) * 4;
         uint v = 0u;
-        if (t <= 16)
+        if (t <= 16) // texel 17 (row 15's pair partner of a zero K half) and the size padding stay zero
         {
             if (w < 2u)
                 v = Pack4S8(TestA(t, k0 + 0), TestA(t, k0 + 1), TestA(t, k0 + 2), TestA(t, k0 + 3));
