@@ -3,7 +3,11 @@
 # Compiles every coopmat kernel the mod ships with the same settings the game uses (16x16x16, Wave32,
 # workgroup 128/256, base + radv_reg sets and their flow/upskip variants) and reads the driver's statistics.
 #
-# Put next to this script: xefg_coopmat_isa_offline (prebuilt) and xefg_rdna3_linux_isa_stats.sh.
+# Second check: dot fuse. Builds every XeFG Vulkan program with packed 4x8-bit dots as shipped and fused
+# (OpSDotAccSat, the runtime's dot_fuse) and compares the driver's instruction/latency statistics.
+#
+# Put next to this script: xefg_coopmat_isa_offline (prebuilt), xefg_rdna3_linux_isa_stats.sh,
+# and for a rebuild from source xefg_coopmat_isa_offline.cpp + vulkan/SpirvDotFuse.h.
 # Run:  bash xefg_rdna3_linux_isa_offline.sh "/path/to/.../dlssg/xefg_mfg_programs/vulkan/coopmat"
 # Then send the rdna3_isa_logs folder.
 set -u
@@ -29,7 +33,7 @@ if [ "$?" -ne 2 ]; then
     src="$here/xefg_coopmat_isa_offline.cpp"
     if command -v g++ >/dev/null 2>&1 && [ -f "$src" ] && [ -f /usr/include/vulkan/vulkan_core.h ]; then
         echo "Building xefg_coopmat_isa_offline from source..."
-        g++ -std=c++20 -O2 "$src" -ldl -o "$here/xefg_coopmat_isa_offline.local" || exit 1
+        g++ -std=c++20 -O2 -I "$here" "$src" -ldl -o "$here/xefg_coopmat_isa_offline.local" || exit 1
         tool="$here/xefg_coopmat_isa_offline.local"
     else
         echo "The prebuilt tool does not run here, and g++ or the Vulkan headers (package vulkan-headers) are missing."
@@ -68,3 +72,14 @@ else
 fi
 [ "$failed" -gt 0 ] && echo "Note: $failed kernels did not compile (listed in the log)."
 echo "Saved $log"
+
+# Dot fuse: the XeFG programs sit one folder up from coopmat
+progs="$(dirname "$dir")"
+fuselog="$out/${n}_dotfuse.log"
+echo
+echo "Dot fuse check on: $progs"
+"$tool" --dot-fuse "$progs" > "$fuselog" 2>> "$out/${n}_offline_errors.txt"
+grep -h 'dot_fuse_offline\|dot_fuse_total\|^DECISION' "$fuselog" | sed 's/^\[offline\] \[info\] //'
+fusefail=$(grep -c 'dot_fuse_isa "program":"[^"]*","error"' "$fuselog")
+[ "$fusefail" -gt 0 ] && echo "Note: $fusefail programs did not compile (listed in the log)."
+echo "Saved $fuselog"

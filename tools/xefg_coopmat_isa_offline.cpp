@@ -6,10 +6,16 @@
 // VulkanPolicy::SelectCoopMatWorkgroupSize, WG_SWIZZLE 8), with VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR, and
 // prints one "coopmat_isa" line per pipeline in the in-game log format, so xefg_rdna3_linux_isa_stats.sh reads it.
 //
-// Build: g++ -std=c++20 -O2 -I <Vulkan-Headers>/include xefg_coopmat_isa_offline.cpp -ldl -o xefg_coopmat_isa_offline
+// Second mode, --dot-fuse <.../xefg_mfg_programs/vulkan>: builds every XeFG program that has packed 4x8-bit dots twice,
+// as shipped and after xvk::FuseDotAccumulate (the runtime's dot_fuse), and compares the driver's statistics.
+//
+// Build: g++ -std=c++20 -O2 -I <Vulkan-Headers>/include -I <repo>/src xefg_coopmat_isa_offline.cpp -ldl -o xefg_coopmat_isa_offline
 // Run:   ./xefg_coopmat_isa_offline <.../xefg_mfg_programs/vulkan/coopmat> [--all-sets]
+//        ./xefg_coopmat_isa_offline --dot-fuse <.../xefg_mfg_programs/vulkan>
 // The Vulkan loader is opened at run time (libvulkan.so.1), nothing links against it.
 #include <vulkan/vulkan.h>
+
+#include "vulkan/SpirvDotFuse.h"
 
 #include <dlfcn.h>
 
@@ -197,6 +203,200 @@ std::string Sanitize(const char* s)
 		out.push_back((*s == '"' || *s == '\\') ? '_' : (*s >= 32 && *s < 127 ? *s : '_'));
 	return out;
 }
+bool HasPackedDot(const std::vector<uint32_t>& w)
+{
+	for (size_t i = 5; i < w.size();)
+	{
+		const uint32_t op = w[i] & 0xFFFFu, n = w[i] >> 16;
+		if (!n)
+			return false;
+		if (op == 4450u || op == 4451u)
+			return true;
+		i += n;
+	}
+	return false;
+}
+
+// Builds one compute pipeline with statistics capture; returns "" on success and fills stats (name -> value text)
+std::string BuildAndStat(const Vk& vk, VkDevice dev, const std::vector<uint32_t>& words, uint32_t pushSize,
+	const VkSpecializationInfo* spec, bool wave32, std::vector<std::pair<std::string, std::string>>& stats,
+	uint32_t& waveOut)
+{
+	const auto refl = Reflect(words);
+	if (!refl.ok)
+		return "reflect: " + refl.error;
+	std::vector<VkDescriptorSetLayoutBinding> lb;
+	for (const auto& [b, tc] : refl.bindings)
+		lb.push_back({ b, tc.first, tc.second, VK_SHADER_STAGE_COMPUTE_BIT, nullptr });
+	VkDescriptorSetLayoutCreateInfo dl{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+	dl.bindingCount = static_cast<uint32_t>(lb.size());
+	dl.pBindings = lb.data();
+	VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+	vk.vkCreateDescriptorSetLayout(dev, &dl, nullptr, &setLayout);
+	VkPushConstantRange pcr{ VK_SHADER_STAGE_COMPUTE_BIT, 0, pushSize };
+	VkPipelineLayoutCreateInfo pl{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+	pl.setLayoutCount = 1;
+	pl.pSetLayouts = &setLayout;
+	pl.pushConstantRangeCount = 1;
+	pl.pPushConstantRanges = &pcr;
+	VkPipelineLayout layout = VK_NULL_HANDLE;
+	vk.vkCreatePipelineLayout(dev, &pl, nullptr, &layout);
+	VkShaderModuleCreateInfo smi{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+	smi.codeSize = words.size() * 4;
+	smi.pCode = words.data();
+	VkShaderModule mod = VK_NULL_HANDLE;
+	vk.vkCreateShaderModule(dev, &smi, nullptr, &mod);
+	VkPipelineShaderStageRequiredSubgroupSizeCreateInfo req{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, nullptr, 32u };
+	VkComputePipelineCreateInfo cpi{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+	cpi.flags = VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
+	cpi.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, wave32 ? &req : nullptr,
+		wave32 ? VkPipelineShaderStageCreateFlags(VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT) : 0u,
+		VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", spec };
+	cpi.layout = layout;
+	VkPipeline pipe = VK_NULL_HANDLE;
+	const VkResult pr = mod && layout ? vk.vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &cpi, nullptr, &pipe) : VK_ERROR_UNKNOWN;
+	std::string err;
+	if (pr != VK_SUCCESS || !pipe)
+		err = "vkCreateComputePipelines " + std::to_string(static_cast<int>(pr));
+	else
+	{
+		VkPipelineInfoKHR pinfo{ VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR, nullptr, pipe };
+		uint32_t execCount = 0;
+		vk.vkGetPipelineExecutablePropertiesKHR(dev, &pinfo, &execCount, nullptr);
+		std::vector<VkPipelineExecutablePropertiesKHR> execs(execCount, { VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR });
+		vk.vkGetPipelineExecutablePropertiesKHR(dev, &pinfo, &execCount, execs.data());
+		if (execCount)
+		{
+			waveOut = execs[0].subgroupSize;
+			VkPipelineExecutableInfoKHR einfo{ VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR, nullptr, pipe, 0 };
+			uint32_t statCount = 0;
+			vk.vkGetPipelineExecutableStatisticsKHR(dev, &einfo, &statCount, nullptr);
+			std::vector<VkPipelineExecutableStatisticKHR> st(statCount, { VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR });
+			vk.vkGetPipelineExecutableStatisticsKHR(dev, &einfo, &statCount, st.data());
+			for (const auto& x : st)
+			{
+				char buf[48]{};
+				switch (x.format)
+				{
+				case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_BOOL32_KHR: std::snprintf(buf, sizeof(buf), "%u", x.value.b32 ? 1u : 0u); break;
+				case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR: std::snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(x.value.i64)); break;
+				case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR: std::snprintf(buf, sizeof(buf), "%llu", static_cast<unsigned long long>(x.value.u64)); break;
+				case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_FLOAT64_KHR: std::snprintf(buf, sizeof(buf), "%.2f", x.value.f64); break;
+				default: std::snprintf(buf, sizeof(buf), "?"); break;
+				}
+				stats.emplace_back(Sanitize(x.name), buf);
+			}
+		}
+		vk.vkDestroyPipeline(dev, pipe, nullptr);
+	}
+	if (mod) vk.vkDestroyShaderModule(dev, mod, nullptr);
+	if (layout) vk.vkDestroyPipelineLayout(dev, layout, nullptr);
+	if (setLayout) vk.vkDestroyDescriptorSetLayout(dev, setLayout, nullptr);
+	return err;
+}
+
+std::string JoinStats(const std::vector<std::pair<std::string, std::string>>& stats)
+{
+	std::string out;
+	for (const auto& [n, v] : stats)
+		out += (out.empty() ? "" : ", ") + n + ":" + v;
+	return out;
+}
+
+// Lower is better for every statistic the comparison uses
+bool IsCostStat(const std::string& name)
+{
+	std::string l(name);
+	std::transform(l.begin(), l.end(), l.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+	return l.find("instruction") != std::string::npos || l.find("throughput") != std::string::npos ||
+		l.find("latency") != std::string::npos || l.find("code size") != std::string::npos ||
+		l.find("vgpr") != std::string::npos || l.find("spill") != std::string::npos || l.find("scratch") != std::string::npos ||
+		l.find("cycles") != std::string::npos;
+}
+
+int RunDotFuse(const Vk& vk, VkDevice dev, uint32_t pushSize, const fs::path& dir, bool accSatAccel)
+{
+	std::printf("[offline] [info] dot_fuse_offline \"acc_sat_accel\":%d\n", accSatAccel ? 1 : 0);
+	std::vector<fs::path> files;
+	for (const auto& e : fs::directory_iterator(dir))
+		if (e.is_regular_file() && e.path().extension() == ".spv")
+			files.push_back(e.path());
+	std::sort(files.begin(), files.end());
+	std::map<std::string, std::pair<double, double>> totals; // stat -> off, on
+	uint32_t compared = 0, failed = 0;
+	size_t pairs = 0;
+	for (const auto& f : files)
+	{
+		const auto off = ReadSpv(f);
+		if (!HasPackedDot(off))
+			continue;
+		auto on = off;
+		const size_t fused = xvk::FuseDotAccumulate(on);
+		if (!fused)
+			continue;
+		std::vector<std::pair<std::string, std::string>> sOff, sOn;
+		uint32_t waveOff = 0, waveOn = 0;
+		const std::string e1 = BuildAndStat(vk, dev, off, pushSize, nullptr, false, sOff, waveOff);
+		const std::string e2 = e1.empty() ? BuildAndStat(vk, dev, on, pushSize, nullptr, false, sOn, waveOn) : std::string();
+		if (!e1.empty() || !e2.empty())
+		{
+			std::printf("[offline] [warn] dot_fuse_isa \"program\":\"%s\",\"error\":\"%s\"\n",
+				f.stem().c_str(), (e1.empty() ? e2 : e1).c_str());
+			++failed;
+			continue;
+		}
+		++compared;
+		pairs += fused;
+		std::printf("[offline] [info] dot_fuse_isa \"program\":\"%s\",\"pairs\":%zu,\"wave\":%u,\"off\":\"%s\",\"on\":\"%s\"\n",
+			f.stem().c_str(), fused, waveOff, JoinStats(sOff).c_str(), JoinStats(sOn).c_str());
+		for (const auto& [n, v] : sOff)
+			totals[n].first += std::atof(v.c_str());
+		for (const auto& [n, v] : sOn)
+			totals[n].second += std::atof(v.c_str());
+	}
+	std::string key;
+	for (const char* pref : { "Inverse Throughput", "Latency", "Instructions", "Code size", "codeSize", "numInstructions" })
+		if (totals.count(pref))
+		{
+			key = pref;
+			break;
+		}
+	for (const auto& [n, t] : totals)
+	{
+		if (!IsCostStat(n))
+			continue;
+		const double pct = t.first > 0.0 ? (t.second - t.first) * 100.0 / t.first : 0.0;
+		std::printf("[offline] [info] dot_fuse_total \"stat\":\"%s\",\"off\":%.0f,\"on\":%.0f,\"delta_pct\":%.2f\n", n.c_str(), t.first, t.second, pct);
+	}
+	std::printf("[offline] [info] dot_fuse_offline \"programs\":%u,\"pairs\":%zu,\"failed\":%u,\"key_stat\":\"%s\"\n",
+		compared, pairs, failed, key.c_str());
+	if (!compared)
+		std::printf("DECISION: no program compiled, cannot decide (see errors).\n");
+	else if (key.empty())
+		std::printf("DECISION: the driver reports no instruction/latency statistic, cannot decide. Send the log.\n");
+	else
+	{
+		const auto& t = totals[key];
+		const double pct = t.first > 0.0 ? (t.second - t.first) * 100.0 / t.first : 0.0;
+		const bool spillWorse = [&] {
+			for (const auto& [n, tt] : totals)
+			{
+				std::string l(n);
+				std::transform(l.begin(), l.end(), l.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+				if ((l.find("spill") != std::string::npos || l.find("scratch") != std::string::npos) && tt.second > tt.first)
+					return true;
+			}
+			return false;
+		}();
+		if (pct <= -1.0 && !spillWorse)
+			std::printf("DECISION: dot fuse ON is cheaper on this driver (%s %.2f%%). Keep it on.\n", key.c_str(), pct);
+		else if (pct >= 1.0 || spillWorse)
+			std::printf("DECISION: dot fuse ON is costlier on this driver (%s %+.2f%%%s). Send the log.\n", key.c_str(), pct, spillWorse ? ", more spill" : "");
+		else
+			std::printf("DECISION: dot fuse makes no static difference on this driver (%s %+.2f%%). Leave the default.\n", key.c_str(), pct);
+	}
+	return compared ? 0 : 5;
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -206,8 +406,14 @@ int main(int argc, char** argv)
 		std::fprintf(stderr, "usage: %s <coopmat folder> [--all-sets]\n", argv[0]);
 		return 2;
 	}
-	const fs::path root = argv[1];
-	const bool allSets = argc > 2 && std::strcmp(argv[2], "--all-sets") == 0;
+	const bool dotFuseMode = std::strcmp(argv[1], "--dot-fuse") == 0;
+	if (dotFuseMode && argc < 3)
+	{
+		std::fprintf(stderr, "usage: %s --dot-fuse <xefg_mfg_programs/vulkan folder>\n", argv[0]);
+		return 2;
+	}
+	const fs::path root = dotFuseMode ? fs::path(argv[2]) : fs::path(argv[1]);
+	const bool allSets = !dotFuseMode && argc > 2 && std::strcmp(argv[2], "--all-sets") == 0;
 	if (!fs::is_directory(root))
 	{
 		std::fprintf(stderr, "error: %s is not a folder\n", root.c_str());
@@ -262,7 +468,8 @@ int main(int argc, char** argv)
 		std::fprintf(stderr, "error: no AMD Vulkan device\n");
 		return 4;
 	}
-	VkPhysicalDeviceDriverProperties driver{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
+	VkPhysicalDeviceShaderIntegerDotProductProperties dotProps{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_PROPERTIES };
+	VkPhysicalDeviceDriverProperties driver{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES, &dotProps };
 	VkPhysicalDeviceProperties2 props2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driver };
 	vk.vkGetPhysicalDeviceProperties2(gpu, &props2);
 
@@ -338,6 +545,16 @@ int main(int argc, char** argv)
 		props.vendorID, Sanitize(props.deviceName).c_str(), props.deviceID);
 	std::printf("[offline] [info] coopmat_device \"driver_name\":\"%s\",\"driver_info\":\"%s\"\n",
 		driverName.c_str(), driverInfo.c_str());
+
+	const uint32_t pushLimit = std::min<uint32_t>(props.limits.maxPushConstantsSize, 256u);
+	if (dotFuseMode)
+	{
+		const int rc = RunDotFuse(vk, dev, pushLimit,
+			root, dotProps.integerDotProductAccumulatingSaturating4x8BitPackedSignedAccelerated == VK_TRUE);
+		vk.vkDestroyDevice(dev, nullptr);
+		vk.vkDestroyInstance(inst, nullptr);
+		return rc;
+	}
 
 	// The runtime's folder per matrix-C layout: gfx11 -> radv_reg, gfx12 -> gfx12_reg, plus the base set
 	std::vector<fs::path> sets = { root, root / "radv_reg" };
