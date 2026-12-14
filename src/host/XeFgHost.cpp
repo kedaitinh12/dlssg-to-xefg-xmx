@@ -2,6 +2,8 @@
 #include "XeFgHostPolicy.h"
 #include "XeFgPatchTransaction.h"
 
+#include "../HudTierPass.h"
+#include "../HudTierPolicy.h"
 #include "../Log.h"
 #include "../MfgKernels.h"
 #include "../MfgPort/AdapterIdentity.h"
@@ -746,6 +748,403 @@ xefg_splat_policy::SplatPadOverride ReadHostSplatPadEnvOverride() noexcept
 	return sOverride;
 }
 
+
+struct HostHudTierRuntime
+{
+	std::mutex mutex;
+	HudTierPass pass;
+	HudTier::StateMachine state;
+	HudTier::Decision lastDecision{};
+	XeFgHost::HostHudExecutePlan lastPlan{};
+	xefgd_handle_t lastContext = nullptr;
+	uint32_t width = 0;
+	uint32_t height = 0;
+	uint32_t diffGuardCounter = 0;
+	uint32_t matchedFrameSlot = 0;
+	ID3D12Resource* matchedHudless = nullptr;
+	bool rawRecheckRecorded = false;
+	bool hasLoggedTier = false;
+	HudTier::ActiveTier loggedTier = HudTier::ActiveTier::Interpolated;
+	bool loggedOverlay = false;
+	bool loggedOverlayBackbuffer = false;
+};
+
+// Never destroyed: a static's destructor would release HudTierPass's D3D12 objects at DLL unload, after the game
+// may have torn its device down
+HostHudTierRuntime& HostHudRuntime()
+{
+	static HostHudTierRuntime* rt = new HostHudTierRuntime();
+	return *rt;
+}
+
+void LogPendingHostHudOverlayExitLocked(HostHudTierRuntime& rt) noexcept
+{
+	HudTier::OverlayExitInfo exitInfo{};
+	if (!rt.state.ConsumeOverlayExit(exitInfo))
+		return;
+	const char* hudlessField = rt.loggedOverlayBackbuffer ? "backbuffer" : "kept";
+	if (const char* reasonField = HudTier::OverlayExitReasonField(exitInfo.reason))
+	{
+		Log::Info("hud_tier \"host\":true,\"state\":\"overlay_exit\",\"frames\":{},\"ms\":{},\"hudless\":\"{}\",\"reason\":\"{}\"",
+			exitInfo.frames, exitInfo.durationMs, hudlessField, reasonField);
+	}
+	else
+	{
+		Log::Info("hud_tier \"host\":true,\"state\":\"overlay_exit\",\"frames\":{},\"ms\":{},\"hudless\":\"{}\"",
+			exitInfo.frames, exitInfo.durationMs, hudlessField);
+	}
+	rt.loggedOverlay = false;
+	rt.loggedOverlayBackbuffer = false;
+}
+
+void ResetHostHudRuntime() noexcept
+{
+	if (Log::IsProcessShuttingDown())
+		return;
+	auto& rt = HostHudRuntime();
+	std::lock_guard lock(rt.mutex);
+	rt.state.EndOverlay(GetTickCount64());
+	LogPendingHostHudOverlayExitLocked(rt);
+	rt.pass.ReleaseTransientScratch();
+	rt.state = HudTier::StateMachine{};
+	rt.lastDecision = HudTier::Decision{};
+	rt.lastPlan = XeFgHost::HostHudExecutePlan{};
+	rt.lastContext = nullptr;
+	rt.width = 0;
+	rt.height = 0;
+	rt.diffGuardCounter = 0;
+	rt.matchedFrameSlot = 0;
+	rt.matchedHudless = nullptr;
+	rt.rawRecheckRecorded = false;
+	rt.hasLoggedTier = false;
+	rt.loggedTier = HudTier::ActiveTier::Interpolated;
+	rt.loggedOverlay = false;
+	rt.loggedOverlayBackbuffer = false;
+}
+
+void RestoreXeFgDescriptorHeap(ID3D12GraphicsCommandList* cmdList, ID3D12DescriptorHeap* heap) noexcept
+{
+	if (cmdList && heap)
+	{
+		ID3D12DescriptorHeap* heaps[1] = { heap };
+		cmdList->SetDescriptorHeaps(1u, heaps);
+	}
+}
+
+void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdList,
+	const xefgd_exec_params_t* params, ExecuteGuard::CallContext& outCtx) noexcept
+{
+	if (!cmdList || !params || Log::IsProcessShuttingDown() || ExecuteGuard::IsYielded())
+		return;
+
+	const auto requestedHudMode = static_cast<HudTier::Mode>(
+		std::clamp(Plugin::options.hudTierMode.load(std::memory_order_relaxed), 0, 4));
+	const bool splitCompare = Plugin::options.hudSplitCompare.load(std::memory_order_relaxed);
+	if (requestedHudMode == HudTier::Mode::Off && !splitCompare)
+		return;
+
+	ID3D12Resource* bbRes = params->next.backBuffer.pResource;
+	ID3D12Resource* prevBbRes = params->prev.backBuffer.pResource;
+	if (!bbRes || !prevBbRes)
+		return;
+
+	const auto bbDesc = bbRes->GetDesc();
+	const bool hideHudless = Plugin::options.debugHideHudless.load(std::memory_order_relaxed);
+	ID3D12Resource* rawHudless = params->next.hudlessColor.pResource;
+
+	XeFgHost::HostHudResourceInput resIn{};
+	resIn.hasBackbuffer = true;
+	resIn.bbTexWidth = static_cast<uint32_t>(bbDesc.Width);
+	resIn.bbTexHeight = bbDesc.Height;
+	resIn.bbBaseX = params->next.backBuffer.base.x;
+	resIn.bbBaseY = params->next.backBuffer.base.y;
+	resIn.bbSizeX = params->next.backBuffer.size.x;
+	resIn.bbSizeY = params->next.backBuffer.size.y;
+	resIn.bbFormat = static_cast<uint32_t>(bbDesc.Format);
+	resIn.bbSampleCount = bbDesc.SampleDesc.Count;
+	resIn.bbIsTex2D = (bbDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D);
+	resIn.hideHudless = hideHudless;
+
+	if (rawHudless)
+	{
+		const auto hlDesc = rawHudless->GetDesc();
+		resIn.hasHudless = true;
+		resIn.hudlessAliasedToBackbuffer = (rawHudless == bbRes);
+		resIn.hlTexWidth = static_cast<uint32_t>(hlDesc.Width);
+		resIn.hlTexHeight = hlDesc.Height;
+		resIn.hlBaseX = params->next.hudlessColor.base.x;
+		resIn.hlBaseY = params->next.hudlessColor.base.y;
+		resIn.hlSizeX = params->next.hudlessColor.size.x;
+		resIn.hlSizeY = params->next.hudlessColor.size.y;
+		resIn.hlFormat = static_cast<uint32_t>(hlDesc.Format);
+		resIn.hlSampleCount = hlDesc.SampleDesc.Count;
+		resIn.hlIsTex2D = (hlDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D);
+	}
+
+	const auto assessed = XeFgHost::AssessHostHudResources(resIn);
+	if (!assessed.backbufferFullTexture)
+		return;
+
+	Microsoft::WRL::ComPtr<ID3D12Device> dev;
+	if (FAILED(cmdList->GetDevice(IID_PPV_ARGS(&dev))) || !dev)
+		return;
+
+	const uint64_t nowMs = GetTickCount64();
+	auto& rt = HostHudRuntime();
+	std::lock_guard lock(rt.mutex);
+
+	if (context != rt.lastContext)
+	{
+		rt.lastContext = context;
+		rt.state.NotifyTransition(nowMs);
+		LogPendingHostHudOverlayExitLocked(rt);
+	}
+
+	const bool hudComputeReady = rt.pass.EnsureInitialized(dev.Get(), resIn.bbTexWidth, resIn.bbTexHeight);
+	rt.width = resIn.bbTexWidth;
+	rt.height = resIn.bbTexHeight;
+
+	const bool isPairStart = (params->firstFrameIndex == 0u);
+	if (isPairStart)
+	{
+		if (hudComputeReady && requestedHudMode != HudTier::Mode::Off)
+		{
+			float diffFrac = 0.0f;
+			bool fromToneMatched = false;
+			if (rt.pass.PollDiffFraction(diffFrac, fromToneMatched))
+				rt.state.FeedHudDiffFraction(diffFrac, fromToneMatched, false, nowMs);
+			float staticFrac = 0.0f;
+			if (rt.pass.PollStaticFraction(staticFrac))
+				rt.state.FeedStaticHudFraction(staticFrac);
+		}
+
+		if (assessed.hasGameHudless && rawHudless)
+		{
+			rt.state.NotifyHudlessSource(
+				static_cast<uint64_t>(reinterpret_cast<uintptr_t>(rawHudless)),
+				resIn.hlTexWidth, resIn.hlTexHeight, resIn.hlFormat);
+		}
+
+		HudTier::Inputs hudInputs{};
+		hudInputs.mode = requestedHudMode;
+		hudInputs.hudlessUiEnabled = Plugin::options.hudlessUi.load(std::memory_order_relaxed);
+		hudInputs.hasGameHudless = assessed.hasGameHudless;
+		hudInputs.hudlessStructurallyValid = assessed.hudlessStructurallyValid;
+		hudInputs.hudlessFormatMismatch = assessed.hudlessFormatMismatch;
+		hudInputs.hasSeparateUiPlane = !hideHudless && params->next.uiTexture.pResource != nullptr;
+		hudInputs.gpuComputeAvailable = hudComputeReady;
+		hudInputs.toneMapMatchAvailable = hudComputeReady && HudTierPass::IsToneMapMatchSupported(bbDesc.Format);
+		hudInputs.preferNativeForWmma = false;
+		rt.lastDecision = rt.state.Evaluate(hudInputs);
+
+		if (!rt.hasLoggedTier || rt.lastDecision.activeTier != rt.loggedTier)
+		{
+			rt.hasLoggedTier = true;
+			rt.loggedTier = rt.lastDecision.activeTier;
+			Log::Info("HUD protection tier (host): {} (reason: {}, diff={:.2f}%, static={:.2f}%)",
+				HudTier::ActiveTierShortName(rt.lastDecision.activeTier), rt.lastDecision.reason,
+				rt.state.LastDiffFraction() * 100.0f, rt.state.LastStaticFraction() * 100.0f);
+		}
+
+		if (rt.state.ConsumeRecovered())
+			Log::Info("hud_tier \"host\":true,\"state\":\"recovered\",\"diff\":{:.4f}", rt.state.LastDiffFraction());
+		LogPendingHostHudOverlayExitLocked(rt);
+
+		const bool nowOverlay = rt.state.IsInOverlay();
+		if (nowOverlay && !rt.loggedOverlay)
+		{
+			rt.loggedOverlayBackbuffer = rt.lastDecision.substituteBackbufferForHudless && assessed.canSubstituteBackbuffer;
+			if (rt.loggedOverlayBackbuffer)
+				Log::Info("hud_tier \"host\":true,\"state\":\"overlay\",\"diff\":{:.4f},\"hudless\":\"backbuffer\"", rt.state.LastDiffFraction());
+			else
+				Log::Info("hud_tier \"host\":true,\"state\":\"overlay\",\"diff\":{:.4f},\"hudless\":\"kept\",\"reason\":\"format_mismatch\"", rt.state.LastDiffFraction());
+		}
+		rt.loggedOverlay = nowOverlay;
+		if (!nowOverlay)
+			rt.loggedOverlayBackbuffer = false;
+
+		rt.matchedHudless = nullptr;
+		rt.rawRecheckRecorded = false;
+		if (hudComputeReady && requestedHudMode != HudTier::Mode::Off)
+			rt.pass.BeginRealFrame();
+	}
+
+	bool prevHudlessValid = false;
+	if (assessed.hudlessStructurallyValid && params->prev.hudlessColor.pResource &&
+		params->prev.hudlessColor.pResource != prevBbRes)
+	{
+		const auto phDesc = params->prev.hudlessColor.pResource->GetDesc();
+		prevHudlessValid = (phDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D) &&
+			(phDesc.SampleDesc.Count == 1u) &&
+			(static_cast<uint32_t>(phDesc.Width) == resIn.bbTexWidth) &&
+			(phDesc.Height == resIn.bbTexHeight) &&
+			(phDesc.Format == bbDesc.Format) &&
+			(params->prev.hudlessColor.base.x == 0u && params->prev.hudlessColor.base.y == 0u) &&
+			(params->prev.hudlessColor.size.x == resIn.bbTexWidth && params->prev.hudlessColor.size.y == resIn.bbTexHeight);
+	}
+
+	XeFgHost::HostHudPlanInput planIn{};
+	planIn.yielded = false;
+	planIn.modeOff = (requestedHudMode == HudTier::Mode::Off);
+	planIn.splitCompare = splitCompare;
+	planIn.backbufferFullTexture = assessed.backbufferFullTexture;
+	planIn.hasPrevBackbuffer = (prevBbRes != nullptr);
+	planIn.hudComputeReady = hudComputeReady;
+	planIn.hasOutputs = (params->ppOutputs != nullptr);
+	planIn.numInterpolatedFrames = params->numInterpolatedFrames;
+	planIn.firstFrameIndex = params->firstFrameIndex;
+	planIn.paramFrameCount = params->frameCount;
+	planIn.uiCompositionEnabled = (params->uiCompositionEnabled != 0u);
+	planIn.canSubstituteBackbuffer = assessed.canSubstituteBackbuffer;
+	planIn.canUseHudlessAsScene = assessed.hudlessStructurallyValid && prevHudlessValid;
+	planIn.hasCompositeHudless = assessed.hasGameHudless && (assessed.hudlessStructurallyValid || assessed.hudlessFormatMismatch);
+	planIn.useXeFgNativeUi = rt.lastDecision.useXeFgNativeUi;
+	planIn.useHudlessAsSceneSource = rt.lastDecision.useHudlessAsSceneSource;
+	planIn.substituteBackbufferForHudless = rt.lastDecision.substituteBackbufferForHudless;
+	planIn.runToneMapMatch = rt.lastDecision.runToneMapMatch;
+	planIn.runHudDiffGuard = rt.lastDecision.runHudDiffGuard;
+	planIn.runStaticHudUpdate = rt.lastDecision.runStaticHudUpdate;
+	planIn.runHudDiffComposite = rt.lastDecision.runHudDiffComposite;
+	planIn.runStaticHudComposite = rt.lastDecision.runStaticHudComposite;
+
+	const auto plan = XeFgHost::PlanHostHudExecute(planIn);
+	rt.lastPlan = plan;
+	if (!plan.eligible)
+		return;
+
+	constexpr D3D12_RESOURCE_STATES kInputState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	bool recordedPreCompute = false;
+	if (plan.isPairStart && hudComputeReady)
+	{
+		if (plan.runToneMapMatch && rawHudless && !hideHudless)
+		{
+			rt.matchedFrameSlot ^= 1u;
+			const int32_t tmMode = std::clamp(Plugin::options.toneMapMatchMode.load(std::memory_order_relaxed), 0, 2);
+			rt.matchedHudless = rt.pass.RecordToneMapMatch(cmdList, rt.matchedFrameSlot, /*wantShared=*/false,
+				bbRes, kInputState, rawHudless, kInputState, kInputState, tmMode, /*forceRefit=*/false);
+			recordedPreCompute = true;
+		}
+		if (rt.lastDecision.runRawRecheck && rawHudless && !hideHudless && rt.state.ShouldRunRawRecheck(nowMs))
+		{
+			rt.pass.RecordHudDiffGuard(cmdList, bbRes, kInputState, rawHudless, kInputState);
+			rt.rawRecheckRecorded = true;
+			recordedPreCompute = true;
+		}
+		else if (plan.runHudDiffGuard && rawHudless && !hideHudless && rt.state.ShouldRunDiffGuard(++rt.diffGuardCounter))
+		{
+			rt.pass.RecordHudDiffGuard(cmdList, bbRes, kInputState, rawHudless, kInputState);
+			recordedPreCompute = true;
+		}
+		if (plan.runStaticHudUpdate)
+		{
+			rt.pass.RecordStaticHudUpdate(cmdList, bbRes, kInputState, prevBbRes, kInputState, params->next.resetHistory != 0u);
+			recordedPreCompute = true;
+		}
+	}
+	if (recordedPreCompute)
+		RestoreXeFgDescriptorHeap(cmdList, params->pDescriptorHeap);
+
+	if (plan.patchDisableNativeUi || plan.patchSubstituteBackbufferForHudless || plan.patchUseHudlessAsScene)
+	{
+		outCtx.patchedExecParams = *params;
+		outCtx.hasPatchedExecParams = true;
+		if (plan.patchUseHudlessAsScene)
+		{
+			outCtx.patchedExecParams.prev.backBuffer = params->prev.hudlessColor;
+			outCtx.patchedExecParams.next.backBuffer = params->next.hudlessColor;
+		}
+		if (plan.patchDisableNativeUi)
+			outCtx.patchedExecParams.uiCompositionEnabled = 0u;
+		if (plan.patchSubstituteBackbufferForHudless)
+		{
+			outCtx.patchedExecParams.prev.hudlessColor = params->prev.backBuffer;
+			outCtx.patchedExecParams.next.hudlessColor = params->next.backBuffer;
+		}
+	}
+
+	if (plan.runHudDiffComposite || plan.runStaticHudComposite || plan.runSplitCompare)
+		outCtx.runHostHudPost = true;
+}
+
+void PostHostHudExecute(xefgd_handle_t /*context*/, ID3D12GraphicsCommandList* cmdList,
+	const xefgd_exec_params_t* origParams, xefgd_result_t result, const ExecuteGuard::CallContext& /*ctx*/) noexcept
+{
+	if (result != XEFGD_RESULT_SUCCESS || !cmdList || !origParams || !origParams->ppOutputs || Log::IsProcessShuttingDown())
+		return;
+
+	ID3D12Resource* bbRes = origParams->next.backBuffer.pResource;
+	if (!bbRes)
+		return;
+
+	auto& rt = HostHudRuntime();
+	std::lock_guard lock(rt.mutex);
+	if (!rt.pass.Available() || !rt.lastPlan.eligible)
+		return;
+
+	const auto& plan = rt.lastPlan;
+	const bool hideHudless = Plugin::options.debugHideHudless.load(std::memory_order_relaxed);
+	ID3D12Resource* rawHudless = hideHudless ? nullptr : origParams->next.hudlessColor.pResource;
+	ID3D12Resource* compositeHudless = (rt.lastDecision.runToneMapMatch && rt.matchedHudless)
+		? rt.matchedHudless
+		: rawHudless;
+	const bool fromToneMatched = rt.lastDecision.runToneMapMatch && (rt.matchedHudless != nullptr);
+	const bool debugMagenta = Plugin::options.hudDebugMagenta.load(std::memory_order_relaxed);
+	const float splitPos = Plugin::options.hudSplitPos.load(std::memory_order_relaxed);
+
+	constexpr D3D12_RESOURCE_STATES kInputState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	constexpr D3D12_RESOURCE_STATES kOutputState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+
+	bool didDispatch = false;
+	const uint32_t outEnd = std::min<uint32_t>(plan.outFirst + plan.outCount, origParams->numInterpolatedFrames);
+	for (uint32_t i = plan.outFirst; i < outEnd; ++i)
+	{
+		ID3D12Resource* outTex = origParams->ppOutputs[i];
+		if (!outTex)
+			continue;
+		const auto outDesc = outTex->GetDesc();
+		if (outDesc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
+			outDesc.SampleDesc.Count != 1u ||
+			static_cast<uint32_t>(outDesc.Width) != rt.width ||
+			outDesc.Height != rt.height ||
+			!HudTierPass::IsUavCompatibleFormat(outDesc.Format))
+			continue;
+
+		const bool updateDiffCounter = (i == 0u) && !rt.rawRecheckRecorded;
+		if (plan.runHudDiffComposite && plan.runStaticHudComposite && compositeHudless && rt.pass.HasHybridComposite())
+		{
+			rt.pass.RecordHybridHudComposite(cmdList, bbRes, kInputState,
+				compositeHudless, kInputState, outTex, kOutputState,
+				updateDiffCounter, debugMagenta, fromToneMatched);
+			didDispatch = true;
+		}
+		else
+		{
+			if (plan.runHudDiffComposite && compositeHudless)
+			{
+				rt.pass.RecordHudDiffComposite(cmdList, bbRes, kInputState,
+					compositeHudless, kInputState, outTex, kOutputState,
+					updateDiffCounter, debugMagenta, fromToneMatched);
+				didDispatch = true;
+			}
+			if (plan.runStaticHudComposite)
+			{
+				rt.pass.RecordStaticHudComposite(cmdList, bbRes, kInputState,
+					outTex, kOutputState, debugMagenta);
+				didDispatch = true;
+			}
+		}
+
+		if (plan.runSplitCompare)
+		{
+			rt.pass.RecordSplitCompare(cmdList, bbRes, kInputState, outTex, kOutputState, splitPos);
+			didDispatch = true;
+		}
+	}
+
+	if (didDispatch)
+		RestoreXeFgDescriptorHeap(cmdList, origParams->pDescriptorHeap);
+}
+
 bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdList,
 	const xefgd_exec_params_t* params, ExecuteGuard::CallContext& outCtx) noexcept
 {
@@ -848,54 +1247,61 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 		}
 	}
 
+	outCtx = {};
+	outCtx.model = static_cast<uint32_t>(model);
+	bool hasRouteWork = false;
+
 	if (action.kind == XeFgHost::HostExecuteKind::None)
 	{
 		if (model == MfgKernels::MfgModel)
 			gHostExecRouteKind.store(3u, std::memory_order_relaxed);
 		else if (model == MfgKernels::Dp4aModel)
 			gHostExecRouteKind.store(4u, std::memory_order_relaxed);
-		if (!effectivePadSplat)
-			return false;
-
-		outCtx = {};
-		outCtx.model = static_cast<uint32_t>(model);
-		outCtx.frameIndex = params->firstFrameIndex;
-		outCtx.frameCount = params->frameCount;
-		outCtx.padSplat = true;
-		outCtx.flowTime = 0.0f;
-		return true;
+		if (effectivePadSplat)
+		{
+			outCtx.frameIndex = params->firstFrameIndex;
+			outCtx.frameCount = params->frameCount;
+			outCtx.padSplat = true;
+			outCtx.flowTime = 0.0f;
+			hasRouteWork = true;
+		}
 	}
-
-	outCtx = {};
-	outCtx.model = static_cast<uint32_t>(model);
-	outCtx.frameIndex = action.frameIndex;
-	outCtx.frameCount = action.frameCount;
-
-	switch (action.kind)
+	else
 	{
-	case XeFgHost::HostExecuteKind::AdoptCuda:
-		outCtx.adoptCuda = true;
-		outCtx.padSplat = effectivePadSplat;
-		gHostExecRouteKind.store(1u, std::memory_order_relaxed);
-		return true;
-	case XeFgHost::HostExecuteKind::WmmaD3D12:
-		outCtx.tryDot4 = true;
-		outCtx.padSplat = effectivePadSplat;
-		gHostExecRouteKind.store(2u, std::memory_order_relaxed);
-		return true;
-	case XeFgHost::HostExecuteKind::ShareFlows:
-		outCtx.shareFlows = true;
-		outCtx.shareFlowsMode = action.perBatch
-			? ExecuteGuard::ShareFlowsMode::PerBatch
-			: ExecuteGuard::ShareFlowsMode::PerFrame;
-		outCtx.shareGeneration = gHostShareGeneration.load(std::memory_order_acquire);
-		outCtx.flowTime = FallbackFlowScale::ComputeFlowTime(
-			0.0f, action.frameIndex, action.frameCount, /*forceMultiGen=*/true);
-		gHostExecRouteKind.store(5u, std::memory_order_relaxed);
-		return outCtx.flowTime > 0.0f;
-	default:
-		return false;
+		outCtx.frameIndex = action.frameIndex;
+		outCtx.frameCount = action.frameCount;
+		switch (action.kind)
+		{
+		case XeFgHost::HostExecuteKind::AdoptCuda:
+			outCtx.adoptCuda = true;
+			outCtx.padSplat = effectivePadSplat;
+			gHostExecRouteKind.store(1u, std::memory_order_relaxed);
+			hasRouteWork = true;
+			break;
+		case XeFgHost::HostExecuteKind::WmmaD3D12:
+			outCtx.tryDot4 = true;
+			outCtx.padSplat = effectivePadSplat;
+			gHostExecRouteKind.store(2u, std::memory_order_relaxed);
+			hasRouteWork = true;
+			break;
+		case XeFgHost::HostExecuteKind::ShareFlows:
+			outCtx.shareFlows = true;
+			outCtx.shareFlowsMode = action.perBatch
+				? ExecuteGuard::ShareFlowsMode::PerBatch
+				: ExecuteGuard::ShareFlowsMode::PerFrame;
+			outCtx.shareGeneration = gHostShareGeneration.load(std::memory_order_acquire);
+			outCtx.flowTime = FallbackFlowScale::ComputeFlowTime(
+				0.0f, action.frameIndex, action.frameCount, /*forceMultiGen=*/true);
+			gHostExecRouteKind.store(5u, std::memory_order_relaxed);
+			hasRouteWork = (outCtx.flowTime > 0.0f);
+			break;
+		default:
+			break;
+		}
 	}
+
+	PrepareHostHudPreExecute(context, cmdList, params, outCtx);
+	return hasRouteWork || outCtx.hasPatchedExecParams || outCtx.runHostHudPost;
 }
 
 void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t vendorId) noexcept
@@ -911,6 +1317,7 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 		xefg_wmma::SetLog(HostRouteLog);
 	});
 	ExecuteGuard::SetHostPrepare(&PrepareHostExecute);
+	ExecuteGuard::SetHostPostExecute(&PostHostHudExecute);
 	xefg_wmma::InitPaddedSplatPrograms(MfgKernels::ProgramsDirectory());
 
 	Plugin::cudaSupport.store(Plugin::CudaSupport::Unsupported, std::memory_order_release);
@@ -1733,6 +2140,7 @@ xefg_swapchain_result_t Impl_Destroy(const RealXeFgApi& api, xefg_swapchain_hand
 		xefg_cuda::SetEnabled(false);
 		xefg_wmma::SetEnabled(false);
 		xefg_cuda::InvalidateCache();
+		ResetHostHudRuntime();
 		Pacing::HostPresentWait::Detach(res == XEFG_SWAPCHAIN_RESULT_SUCCESS);
 	}
 	return res;

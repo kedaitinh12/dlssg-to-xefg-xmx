@@ -162,3 +162,19 @@ assert "kContextReuseMvEdgeFix" in fg and "kContextReuseUnjitter" in fg, "reuse 
 assert "OverlayUnwrapStats::Record" in vk, "Vkd3dInterop.cpp must record unwrapped command lists for overlay_exit"
 assert r'overlay_exit \"unwrapped_lists\":' in fg, "FrameGenerator.cpp missing overlay_exit log"
 PY
+
+# Ensure v17r88 host-mode HudTier is wired cleanly into ExecuteGuard and XeFgHost.
+python3 - <<PY
+from pathlib import Path
+eg = Path("$root/src/MfgPort/ExecuteGuard.h").read_text()
+hp = Path("$root/src/host/XeFgHostPolicy.h").read_text()
+hc = Path("$root/src/host/XeFgHost.cpp").read_text()
+
+assert "SetHostPostExecute" in eg and "hasPatchedExecParams" in eg and "runHostHudPost" in eg, "ExecuteGuard.h missing host post-execute hook"
+assert "AssessHostHudResources" in hp and "PlanHostHudExecute" in hp, "XeFgHostPolicy.h missing host HudTier policy"
+assert "static HostHudTierRuntime* rt = new HostHudTierRuntime();" in hc, "host HudTier runtime must not be destroyed at DLL unload"
+assert "PrepareHostHudPreExecute" in hc and "PostHostHudExecute" in hc, "XeFgHost.cpp missing host HudTier pre/post handlers"
+assert "ExecuteGuard::SetHostPostExecute(&PostHostHudExecute)" in hc, "XeFgHost.cpp must register PostHostHudExecute"
+assert "RestoreXeFgDescriptorHeap" in hc and "SetDescriptorHeaps" in hc, "XeFgHost.cpp must restore XeFG descriptor heap after HudTierPass"
+assert "ResetHostHudRuntime()" in hc, "XeFgHost.cpp Impl_Destroy must reset host HudTier runtime"
+PY

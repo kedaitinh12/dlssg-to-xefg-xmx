@@ -962,4 +962,183 @@ inline constexpr SwapChainProbeDecision ClassifySwapChainProbe(const SwapChainPr
 		? SwapChainProbeDecision{ SwapChainProbeOutcome::CapturedReal, "captured_real", src }
 		: SwapChainProbeDecision{ SwapChainProbeOutcome::AppInputReal, "app_real", src };
 }
+
+struct HostHudResourceInput
+{
+	bool hasBackbuffer = false;
+	uint32_t bbTexWidth = 0;
+	uint32_t bbTexHeight = 0;
+	uint32_t bbBaseX = 0;
+	uint32_t bbBaseY = 0;
+	uint32_t bbSizeX = 0;
+	uint32_t bbSizeY = 0;
+	uint32_t bbFormat = 0;
+	uint32_t bbSampleCount = 1;
+	bool bbIsTex2D = true;
+
+	bool hasHudless = false;
+	bool hudlessAliasedToBackbuffer = false;
+	uint32_t hlTexWidth = 0;
+	uint32_t hlTexHeight = 0;
+	uint32_t hlBaseX = 0;
+	uint32_t hlBaseY = 0;
+	uint32_t hlSizeX = 0;
+	uint32_t hlSizeY = 0;
+	uint32_t hlFormat = 0;
+	uint32_t hlSampleCount = 1;
+	bool hlIsTex2D = true;
+
+	bool hideHudless = false;
+};
+
+struct HostHudResourceAssessment
+{
+	bool backbufferFullTexture = false;
+	bool hasGameHudless = false;
+	bool hudlessStructurallyValid = false;
+	bool hudlessFormatMismatch = false;
+	bool canSubstituteBackbuffer = false;
+};
+
+inline constexpr HostHudResourceAssessment AssessHostHudResources(const HostHudResourceInput& in) noexcept
+{
+	HostHudResourceAssessment out{};
+	out.backbufferFullTexture =
+		in.hasBackbuffer && in.bbIsTex2D && in.bbSampleCount == 1u &&
+		in.bbTexWidth > 0u && in.bbTexHeight > 0u &&
+		in.bbBaseX == 0u && in.bbBaseY == 0u &&
+		in.bbSizeX == in.bbTexWidth && in.bbSizeY == in.bbTexHeight;
+
+	if (!out.backbufferFullTexture)
+		return out;
+
+	out.hasGameHudless = in.hasHudless && !in.hideHudless;
+	if (!out.hasGameHudless || in.hudlessAliasedToBackbuffer)
+		return out;
+
+	const bool hlFullTex =
+		in.hlIsTex2D && in.hlSampleCount == 1u &&
+		in.hlTexWidth == in.bbTexWidth && in.hlTexHeight == in.bbTexHeight &&
+		in.hlBaseX == 0u && in.hlBaseY == 0u &&
+		in.hlSizeX == in.bbTexWidth && in.hlSizeY == in.bbTexHeight;
+
+	if (!hlFullTex)
+		return out;
+
+	if (in.hlFormat == in.bbFormat)
+	{
+		out.hudlessStructurallyValid = true;
+		out.canSubstituteBackbuffer = true;
+	}
+	else
+	{
+		out.hudlessFormatMismatch = true;
+	}
+	return out;
+}
+
+struct HostHudPlanInput
+{
+	bool yielded = false;
+	bool modeOff = false;
+	bool splitCompare = false;
+	bool backbufferFullTexture = false;
+	bool hasPrevBackbuffer = false;
+	bool hudComputeReady = false;
+	bool hasOutputs = false;
+	uint8_t numInterpolatedFrames = 0;
+	uint32_t firstFrameIndex = 0;
+	uint32_t paramFrameCount = 0;
+	bool uiCompositionEnabled = false;
+	bool canSubstituteBackbuffer = false;
+	bool canUseHudlessAsScene = false;
+	bool hasCompositeHudless = false;
+
+	bool useXeFgNativeUi = false;
+	bool useHudlessAsSceneSource = false;
+	bool substituteBackbufferForHudless = false;
+	bool runToneMapMatch = false;
+	bool runHudDiffGuard = false;
+	bool runStaticHudUpdate = false;
+	bool runHudDiffComposite = false;
+	bool runStaticHudComposite = false;
+};
+
+struct HostHudExecutePlan
+{
+	bool eligible = false;
+	bool isPairStart = false;
+	uint32_t outFirst = 0;
+	uint32_t outCount = 0;
+	bool patchDisableNativeUi = false;
+	bool patchSubstituteBackbufferForHudless = false;
+	bool patchUseHudlessAsScene = false;
+	bool runToneMapMatch = false;
+	bool runHudDiffGuard = false;
+	bool runStaticHudUpdate = false;
+	bool runHudDiffComposite = false;
+	bool runStaticHudComposite = false;
+	bool runSplitCompare = false;
+};
+
+inline constexpr HostHudExecutePlan PlanHostHudExecute(const HostHudPlanInput& in) noexcept
+{
+	HostHudExecutePlan plan{};
+	if (in.yielded || !in.backbufferFullTexture || !in.hasPrevBackbuffer)
+		return plan;
+	if (in.modeOff && !in.splitCompare)
+		return plan;
+	if (in.numInterpolatedFrames == 0u || in.firstFrameIndex >= in.numInterpolatedFrames)
+		return plan;
+
+	const uint32_t remaining = static_cast<uint32_t>(in.numInterpolatedFrames) - in.firstFrameIndex;
+	const uint32_t count = (in.paramFrameCount == 0u || in.paramFrameCount > remaining)
+		? remaining
+		: in.paramFrameCount;
+	if (count == 0u)
+		return plan;
+
+	plan.eligible = true;
+	plan.isPairStart = (in.firstFrameIndex == 0u);
+	plan.outFirst = in.firstFrameIndex;
+	plan.outCount = count;
+
+	if (!in.modeOff)
+	{
+		if (in.useHudlessAsSceneSource && in.canUseHudlessAsScene)
+		{
+			plan.patchUseHudlessAsScene = true;
+			plan.patchDisableNativeUi = in.uiCompositionEnabled;
+		}
+		else if (!in.useXeFgNativeUi && in.uiCompositionEnabled)
+		{
+			plan.patchDisableNativeUi = true;
+		}
+		else if (in.substituteBackbufferForHudless && in.canSubstituteBackbuffer && in.uiCompositionEnabled)
+		{
+			plan.patchSubstituteBackbufferForHudless = true;
+		}
+
+		if (in.hudComputeReady)
+		{
+			if (plan.isPairStart)
+			{
+				plan.runToneMapMatch = in.runToneMapMatch;
+				plan.runHudDiffGuard = in.runHudDiffGuard;
+				plan.runStaticHudUpdate = in.runStaticHudUpdate;
+			}
+			if (in.hasOutputs)
+			{
+				plan.runHudDiffComposite = in.runHudDiffComposite && in.hasCompositeHudless;
+				plan.runStaticHudComposite = in.runStaticHudComposite;
+			}
+		}
+	}
+
+	if (in.splitCompare && in.hudComputeReady && in.hasOutputs)
+		plan.runSplitCompare = true;
+
+	return plan;
+}
+
 } // namespace XeFgHost

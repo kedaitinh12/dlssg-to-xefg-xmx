@@ -5860,6 +5860,94 @@ int main()
 		CHECK(std::strcmp(ContextReuseDropReason(false, false, false, false, false), "key_mismatch") == 0);
 	}
 
+	// v17r88: Host-mode HudTier resource assessment and execution plan
+	{
+		XeFgHost::HostHudResourceInput ri{};
+		ri.hasBackbuffer = true;
+		ri.bbTexWidth = 2560; ri.bbTexHeight = 1440;
+		ri.bbSizeX = 2560; ri.bbSizeY = 1440;
+		ri.bbFormat = 24; // R10G10B10A2_UNORM
+		ri.hasHudless = true;
+		ri.hlTexWidth = 2560; ri.hlTexHeight = 1440;
+		ri.hlSizeX = 2560; ri.hlSizeY = 1440;
+		ri.hlFormat = 24;
+		auto a = XeFgHost::AssessHostHudResources(ri);
+		CHECK(a.backbufferFullTexture && a.hasGameHudless && a.hudlessStructurallyValid && !a.hudlessFormatMismatch && a.canSubstituteBackbuffer);
+
+		// Format mismatch (HDR10 backbuffer vs RGBA16F hudless)
+		ri.hlFormat = 10;
+		a = XeFgHost::AssessHostHudResources(ri);
+		CHECK(a.backbufferFullTexture && a.hasGameHudless && !a.hudlessStructurallyValid && a.hudlessFormatMismatch && !a.canSubstituteBackbuffer);
+
+		// Aliased hudless == backbuffer rejected
+		ri.hlFormat = 24;
+		ri.hudlessAliasedToBackbuffer = true;
+		a = XeFgHost::AssessHostHudResources(ri);
+		CHECK(a.backbufferFullTexture && a.hasGameHudless && !a.hudlessStructurallyValid && !a.hudlessFormatMismatch);
+
+		// Subrect (non-zero base) rejected
+		ri.hudlessAliasedToBackbuffer = false;
+		ri.bbBaseX = 16;
+		a = XeFgHost::AssessHostHudResources(ri);
+		CHECK(!a.backbufferFullTexture);
+
+		// Plan: Mode::Off without splitCompare -> ineligible (zero overhead)
+		XeFgHost::HostHudPlanInput pi{};
+		pi.modeOff = true;
+		pi.backbufferFullTexture = true;
+		pi.hasPrevBackbuffer = true;
+		pi.hudComputeReady = true;
+		pi.hasOutputs = true;
+		pi.numInterpolatedFrames = 2;
+		pi.uiCompositionEnabled = true;
+		auto plan = XeFgHost::PlanHostHudExecute(pi);
+		CHECK(!plan.eligible);
+
+		// Plan: Mode::Off with splitCompare -> splitCompare only, no UI patching
+		pi.splitCompare = true;
+		plan = XeFgHost::PlanHostHudExecute(pi);
+		CHECK(plan.eligible && plan.runSplitCompare && !plan.patchDisableNativeUi && !plan.runStaticHudComposite);
+
+		// Plan: Tier 1 Native + DiffGuard on pair start
+		pi.modeOff = false;
+		pi.splitCompare = false;
+		pi.useXeFgNativeUi = true;
+		pi.runHudDiffGuard = true;
+		plan = XeFgHost::PlanHostHudExecute(pi);
+		CHECK(plan.eligible && plan.isPairStart && plan.outFirst == 0 && plan.outCount == 2);
+		CHECK(!plan.patchDisableNativeUi && !plan.patchSubstituteBackbufferForHudless && plan.runHudDiffGuard && !plan.runHudDiffComposite);
+
+		// Plan: Tier 1 Overlay -> substitute backbuffer for hudless
+		pi.substituteBackbufferForHudless = true;
+		pi.canSubstituteBackbuffer = true;
+		plan = XeFgHost::PlanHostHudExecute(pi);
+		CHECK(plan.eligible && plan.patchSubstituteBackbufferForHudless && !plan.patchDisableNativeUi);
+
+		// Plan: Tier 2 DiffComposite with hudless as scene -> swaps scene & disables native UI
+		pi.substituteBackbufferForHudless = false;
+		pi.useXeFgNativeUi = false;
+		pi.useHudlessAsSceneSource = true;
+		pi.canUseHudlessAsScene = true;
+		pi.hasCompositeHudless = true;
+		pi.runHudDiffComposite = true;
+		plan = XeFgHost::PlanHostHudExecute(pi);
+		CHECK(plan.eligible && plan.patchUseHudlessAsScene && plan.patchDisableNativeUi && plan.runHudDiffComposite);
+
+		// Plan: Second sub-batch call (firstFrameIndex == 1) skips pair-start work but still runs post composite
+		pi.firstFrameIndex = 1;
+		pi.paramFrameCount = 1;
+		pi.runStaticHudUpdate = true;
+		pi.runStaticHudComposite = true;
+		plan = XeFgHost::PlanHostHudExecute(pi);
+		CHECK(plan.eligible && !plan.isPairStart && plan.outFirst == 1 && plan.outCount == 1);
+		CHECK(!plan.runHudDiffGuard && !plan.runStaticHudUpdate && plan.runHudDiffComposite && plan.runStaticHudComposite);
+
+		// Plan: Yielded to foreign mod -> ineligible
+		pi.yielded = true;
+		plan = XeFgHost::PlanHostHudExecute(pi);
+		CHECK(!plan.eligible);
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }
