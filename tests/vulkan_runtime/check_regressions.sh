@@ -104,3 +104,37 @@ assert snap != -1 and init != -1 and snap < init, "the application swapchain mus
 assert "single_overlay::native::Unwrap<IDXGISwapChain>" in host, "Missing COM unwrap on captured swapchain"
 assert "D3D12GetSwapChainPtr" in host and "xefg_swapchain_probe" in host, "Missing proxy comparison and xefg_swapchain_probe log"
 PY
+
+# Ensure v17r86 collapsible menu groups have unique IDs, no Menu.* INI keys, and every active kAllKeys option stays drawn.
+python3 - <<PY
+import re
+from collections import Counter
+from pathlib import Path
+
+pc = Path("$root/src/Plugin.cpp").read_text()
+# 1. Unique Group("id", ...) IDs
+group_ids = re.findall(r'Group\("([^"]+)"', pc)
+assert len(group_ids) >= 7, f"Expected >= 7 menu groups, found {group_ids}"
+assert len(group_ids) == len(set(group_ids)), f"Duplicate Group IDs: {group_ids}"
+
+# 2. No SetBool/SetInt for Menu.* keys
+menu_keys = re.findall(r'api->Set(?:Bool|Int)\(self,\s*"(Menu\.[^"]+)"', pc)
+assert not menu_keys, f"Group state must stay session-only, found INI writes: {menu_keys}"
+
+# 3. Every active key in kAllKeys still appears in menu drawing code
+k_match = re.search(r'kAllKeys\[\]\s*=\s*\{(.*?)\};', pc, re.S)
+assert k_match, "kAllKeys missing"
+all_keys = re.findall(r'"([^"]+)"', k_match.group(1))
+legacy_non_ui = {"CoopRdna3RegMode", "CoopMatTune"}
+
+draw_start = pc.find("void DrawVulkanRuntime()")
+draw_end = pc.find("void DrawTab(void*)")
+assert draw_start != -1 and draw_end != -1
+draw_body = pc[draw_start:draw_end]
+set_counts = Counter(re.findall(r'api->Set(?:Bool|Int)\(self,\s*"([^"]+)"', draw_body))
+for key in all_keys:
+    if key in legacy_non_ui:
+        continue
+    expected = 2 if key == "NetworkPath" else 1
+    assert set_counts[key] == expected, f"Key {key} expected {expected} SetBool/SetInt in menu, got {set_counts[key]}"
+PY

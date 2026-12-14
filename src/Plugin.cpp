@@ -32,6 +32,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <unordered_map>
 
 namespace
 {
@@ -151,6 +152,17 @@ namespace
 		api->SameLine();
 		api->TextDisabled("(?)");
 		api->ItemTooltip(text);
+	}
+
+	bool Group(const char* id, const char* title, bool defaultOpen)
+	{
+		static std::unordered_map<std::string, bool> groupOpen;
+		auto [it, inserted] = groupOpen.emplace(id, defaultOpen);
+		(void)inserted;
+		const std::string label = std::format("{}  {}##grp_{}", it->second ? "v" : ">", title, id);
+		if (api->Button(label.c_str()))
+			it->second = !it->second;
+		return it->second;
 	}
 
 	struct ScopedDisable
@@ -655,14 +667,18 @@ namespace
 			info.module).c_str());
 	}
 
+	void DrawVulkanModels();
+
 	void DrawVulkan()
 	{
-		api->Section("Vulkan");
+		if (!Group("vulkan", "Vulkan", false))
+			return;
 
 		if (VulkanRuntime::Built())
 			DrawVulkanRuntime();
 		else
 			DrawVulkanProvider();
+		DrawVulkanModels();
 	}
 
 	// The Vulkan models in xefg_mfg_programs\vulkan, lazily loaded when vulkan-1.dll or the WMMA bridge is used
@@ -798,188 +814,6 @@ namespace
 			Plugin::gpuVendorId.load(std::memory_order_relaxed), isD3D12, isVulkan, wmmaDisabled, WineCompat::IsWineOrProton());
 		const bool disabled[] = { false, cudaDisabled, false, xmxDisabled, wmmaDisabled, !dp4aPerfReady };
 
-		if (api->Combo("Network path", &path, PathNames, 6, disabled))
-		{
-			Plugin::ClearPathFallback();
-			Plugin::options.path = (Plugin::Path)path;
-			Plugin::options.pathExplicit = true;
-			api->SetInt(self, "NetworkPath", path);
-			NotifySettingChanged(NoticeKind::LiveSaved, "Network path");
-		}
-		if (Plugin::options.pathExplicit.load(std::memory_order_relaxed))
-		{
-			const int32_t fbFrom = Plugin::fallbackFromPath.load(std::memory_order_relaxed);
-			const int32_t fbTo = Plugin::fallbackToPath.load(std::memory_order_relaxed);
-			if (fbFrom >= 0 && fbFrom < 6 && fbTo >= 0 && fbTo < 6 && fbFrom != fbTo)
-			{
-				Yellow(std::format("Model '{}' is not supported on this GPU; automatically switched to '{}'.",
-					PathNames[fbFrom], PathNames[fbTo]).c_str());
-			}
-		}
-		HelpMarker("Picks which AI engine on your graphics card creates extra frames.\n"
-				   "- WMMA: Recommended on AMD. RDNA 3 & 4 use D3D12 Native WMMA (Cooperative Matrix cores: YES)\n"
-				   "  with the Vulkan bridge as fallback; RDNA 2 uses D3D12 DP4a / dot4 (Cooperative Matrix cores: NO).\n"
-				   "- CUDA: Fastest on NVIDIA RTX cards.\n"
-				   "  WMMA on NVIDIA RTX: SM 6.10 LinAlg 16x32x8 (Cooperative Matrix cores: YES); needs Agility SDK 1.621+\n"
-				   "  and a driver with LinAlg; used when chosen, or when CUDA is unavailable.\n"
-				   "- XMX (native): Best on Intel Arc cards.\n"
-				   "- Fallback (DP4a): Safest backup if a game freezes or crashes (no need to delete folders).\n"
-				   "- XMX Port: Stock D3D12 DXIL ported model (original shaders, no WMMA or dot4 override).\n"
-				   "- DP4A Performance: Model 18 with ShareFlows, FlowUp, and padded splat (no matrix cores; recommended for RDNA 2).");
-		if (path == (int32_t)Plugin::Path::Dp4aPerformance)
-		{
-			const auto hint = xefg_dp4a_perf::GetMenuHint();
-			if (!hint.empty())
-				Yellow(hint.c_str());
-		}
-		if (!wmmaDisabled && isD3D12)
-		{
-			const auto wmmaBackend = VulkanPolicy::ResolveWmmaD3D12Backend(
-				true,
-				xefg_wmma::NativeWmmaActive(),
-				xefg_wmma::UsesD3D12Dot4Override(),
-				D3D12VulkanWmma::Active());
-			if (wmmaBackend == VulkanPolicy::WmmaD3D12Backend::NativeWmma)
-				api->Text("WMMA backend: D3D12 native primary (Cooperative Matrix cores: YES)");
-			else if (wmmaBackend == VulkanPolicy::WmmaD3D12Backend::VulkanBridge)
-				api->Text("WMMA backend: Vulkan bridge fallback (Cooperative Matrix cores: YES)");
-			else if (wmmaBackend == VulkanPolicy::WmmaD3D12Backend::Dot4)
-				api->Text(xefg_wmma::Rdna2DefaultStockActive()
-					? "WMMA backend: stock (rdna2_default; XEFG_RDNA2_DOT4=1 to enable dot4)"
-					: "WMMA backend: D3D12 DP4a / dot4 (Cooperative Matrix cores: NO)");
-		}
-
-		bool hudlessUi = Plugin::options.hudlessUi;
-
-		if (api->Checkbox("HUDless UI", &hudlessUi))
-		{
-			Plugin::options.hudlessUi = hudlessUi;
-			api->SetBool(self, "HudlessUi", hudlessUi);
-			NotifySettingChanged(NoticeKind::LiveSaved, "HUDless UI");
-		}
-		HelpMarker("Keeps on-screen menus, health bars, and crosshairs sharp instead of blurry.\n"
-				   "Turn OFF only if FPS feels stuck or the HUD looks glitched.");
-
-		static const char* const HudTierNames[] = {
-			"Auto (3-Tier)", "Tier 1 (Native HUDless)", "Tier 2 (HUD-Diff Composite)", "Tier 3 (Hybrid: Tone-Match + Static)", "Off (Pure XeFG / Max FPS)"
-		};
-		int32_t hudTierMode = std::clamp(Plugin::options.hudTierMode.load(), 0, 4);
-		if (api->Combo("HUD protection tier", &hudTierMode, HudTierNames, 5, nullptr))
-		{
-			Plugin::options.hudTierMode = hudTierMode;
-			api->SetInt(self, "HudTierMode", hudTierMode);
-			NotifySettingChanged(NoticeKind::LiveSaved, "HUD protection tier");
-		}
-		HelpMarker("Controls how the mod keeps your crosshair and game HUD clean:\n"
-				   "- Auto (3-Tier): Recommended. Uses fast Tier 1 on normal games (zero\n"
-				   "  extra cost) and auto-switches to Tier 3 only if HUD data breaks.\n"
-				   "- Tier 1: Uses only the game's built-in HUD data.\n"
-				   "- Tier 2: Separates HUD manually (helps if Tier 1 flickers).\n"
-				   "- Tier 3 (Hybrid): Combines Tone-Map Matching (fixes HDR/dynamic UI)\n"
-				   "  with Static Mask (protects fixed crosshairs & text) on DX12 & Vulkan.\n"
-				   "- Off (Pure XeFG / Max FPS): Disables all extra HUD compute passes\n"
-				   "  for maximum DX12/Vulkan FPS and lowest frametime overhead.");
-
-		bool hudDebug = Plugin::options.hudDebugMagenta;
-		const bool hudDebugDisabled = !hudlessUi;
-		{
-			ScopedDisable dis(hudDebugDisabled);
-			if (api->Checkbox(hudDebugDisabled
-				? "HUD mask debug (magenta) (needs HUDless UI)"
-				: "HUD mask debug (magenta)", &hudDebug))
-			{
-				Plugin::options.hudDebugMagenta = hudDebug;
-				NotifySettingChanged(NoticeKind::LiveTemp, "HUD mask debug");
-			}
-		}
-		HelpMarker("Test mode: highlights detected HUD areas in bright pink so you can\n"
-				   "check if Tier 2 or Tier 3 is protecting your crosshair and UI accurately.");
-
-		bool hideHudless = Plugin::options.debugHideHudless;
-		if (api->Checkbox("Hide HUD-less (diagnostic)", &hideHudless))
-		{
-			Plugin::options.debugHideHudless = hideHudless;
-			NotifySettingChanged(NoticeKind::LiveTemp, "Hide HUD-less");
-		}
-		HelpMarker("Diagnostic toggle (not saved): temporarily hides the game's HUD-less texture\n"
-				   "from Frame Generation to isolate pre-FG judder vs HUD-less compositing issues.");
-
-		bool cameraCut = Plugin::options.cameraCutDetection;
-
-		if (api->Checkbox("Camera cut detection", &cameraCut))
-		{
-			Plugin::options.cameraCutDetection = cameraCut;
-			api->SetBool(self, "CameraCutDetection", cameraCut);
-			NotifySettingChanged(NoticeKind::LiveSaved, "Camera cut detection");
-		}
-		HelpMarker("Stops brief image smearing or warping when a cutscene switches\n"
-				   "camera angles or when your character teleports.");
-
-		bool vramGuard = Plugin::options.vramGuard;
-
-		if (api->Checkbox("Adaptive VRAM guard", &vramGuard))
-		{
-			Plugin::options.vramGuard = vramGuard;
-			api->SetBool(self, "VramGuard", vramGuard);
-			NotifySettingChanged(NoticeKind::LiveSaved, "Adaptive VRAM guard");
-		}
-		HelpMarker("Watches your graphics card memory. When memory is almost full,\n"
-				   "it temporarily lowers 3x-6x down to 2x to prevent heavy stuttering.");
-
-		if (uiVis.showVulkanPacing)
-		{
-		bool autoVrr = Plugin::options.autoVrrPacing;
-
-		{
-			ScopedDisable dis(isD3D12);
-			if (api->Checkbox("Auto VRR pacing (Hz - 3)", &autoVrr))
-			{
-				Plugin::options.autoVrrPacing = autoVrr;
-				api->SetBool(self, "AutoVrrPacing", autoVrr);
-				NotifySettingChanged(NoticeKind::LiveSaved, "Auto VRR pacing");
-			}
-		}
-		HelpMarker("Keeps Vulkan frame pacing just under your monitor refresh rate (Hz - 3)\n"
-				   "so FreeSync / G-Sync stays smooth without V-Sync input lag.\n"
-				   "Avoid combining with RTSS / NVCP / AMD Chill FPS caps to prevent double-limiting stutter.");
-
-		bool vkSourcePacing = Plugin::options.vkSourcePacing;
-
-		{
-			ScopedDisable dis(isD3D12);
-			if (api->Checkbox("Vulkan MFG 3x+ source pacing", &vkSourcePacing))
-			{
-				Plugin::options.vkSourcePacing = vkSourcePacing;
-				api->SetBool(self, "VulkanSourcePacing", vkSourcePacing);
-				NotifySettingChanged(NoticeKind::LiveSaved, "Vulkan MFG 3x+ source pacing");
-			}
-		}
-		HelpMarker("Opt-in (OFF by default, Vulkan only): gently pads the short half of persistent\n"
-				   "short/long source-frame alternation at 3x-6x MFG (<= 4% FPS budget, <= 2.5 ms).\n"
-				   "Stays idle on steady frames, 2x FG, V-Sync FIFO, hitches, and D3D12.");
-		}
-
-		if (uiVis.showVulkanAmdAntiLag)
-		{
-		bool vkAmdAntiLag = Plugin::options.vkAmdAntiLag;
-
-		{
-			ScopedDisable dis(isD3D12);
-			if (api->Checkbox("AMD Anti-Lag 2 (Vulkan, experimental)", &vkAmdAntiLag))
-			{
-				Plugin::options.vkAmdAntiLag = vkAmdAntiLag;
-				api->SetBool(self, "VkAmdAntiLag", vkAmdAntiLag);
-				NotifySettingChanged(NoticeKind::RestartGame, "AMD Anti-Lag 2 (Vulkan)");
-			}
-		}
-		HelpMarker("Opt-in (OFF by default; requires game restart): enables VK_AMD_anti_lag\n"
-				   "on AMD GPUs in Vulkan games to reduce input latency during Frame Generation.\n"
-				   "WARNING: Keep OFF if the game or OptiScaler already enables Anti-Lag 2 or\n"
-				   "Reflex, as running two low-latency pacers together can cause stutter or hangs.");
-		}
-
-		bool vkWmmaBridge = Plugin::options.d3d12VulkanWmmaBridge;
-
 		// AMD RDNA 3/4 WMMA uses Stride 4 (16B aligned) exclusively; keep stride mode pinned to 0.
 		if (Plugin::options.wmmaLdsStride.load(std::memory_order_relaxed) != 0)
 		{
@@ -991,598 +825,781 @@ namespace
 			VulkanPolicy::SetUpSkipCacheEnabled(false);
 		}
 
-		if (uiVis.showAmdWmmaD3D12)
+		bool vkWmmaBridge = Plugin::options.d3d12VulkanWmmaBridge;
+		bool hudlessUi = Plugin::options.hudlessUi;
+
+		if (Group("network", "Network & routes", true))
 		{
+			if (api->Combo("Network path", &path, PathNames, 6, disabled))
 			{
-				ScopedDisable dis(isVulkan);
-				if (api->Checkbox("Hardware WMMA acceleration (D3D12)", &vkWmmaBridge))
+				Plugin::ClearPathFallback();
+				Plugin::options.path = (Plugin::Path)path;
+				Plugin::options.pathExplicit = true;
+				api->SetInt(self, "NetworkPath", path);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Network path");
+			}
+			if (Plugin::options.pathExplicit.load(std::memory_order_relaxed))
+			{
+				const int32_t fbFrom = Plugin::fallbackFromPath.load(std::memory_order_relaxed);
+				const int32_t fbTo = Plugin::fallbackToPath.load(std::memory_order_relaxed);
+				if (fbFrom >= 0 && fbFrom < 6 && fbTo >= 0 && fbTo < 6 && fbFrom != fbTo)
 				{
-					Plugin::options.d3d12VulkanWmmaBridge = vkWmmaBridge;
-					api->SetBool(self, "D3D12VulkanWmmaBridge", vkWmmaBridge);
-					NotifySettingChanged(NoticeKind::RestartGame, "Hardware WMMA acceleration (D3D12)");
+					Yellow(std::format("Model '{}' is not supported on this GPU; automatically switched to '{}'.",
+						PathNames[fbFrom], PathNames[fbTo]).c_str());
 				}
 			}
-			HelpMarker("Lets DirectX 12 games use faster hardware AI acceleration (WMMA) on AMD cards.\n"
-					   "Keep ON for best speed; turn OFF if a specific game freezes or crashes.\n"
-					   "Requires clicking 'Save Settings' and restarting the game.");
-			if (bridgeRestartNeeded)
+			HelpMarker("Picks which AI engine on your graphics card creates extra frames.\n"
+					   "- WMMA: Recommended on AMD. RDNA 3 & 4 use D3D12 Native WMMA (Cooperative Matrix cores: YES)\n"
+					   "  with the Vulkan bridge as fallback; RDNA 2 uses D3D12 DP4a / dot4 (Cooperative Matrix cores: NO).\n"
+					   "- CUDA: Fastest on NVIDIA RTX cards.\n"
+					   "  WMMA on NVIDIA RTX: SM 6.10 LinAlg 16x32x8 (Cooperative Matrix cores: YES); needs Agility SDK 1.621+\n"
+					   "  and a driver with LinAlg; used when chosen, or when CUDA is unavailable.\n"
+					   "- XMX (native): Best on Intel Arc cards.\n"
+					   "- Fallback (DP4a): Safest backup if a game freezes or crashes (no need to delete folders).\n"
+					   "- XMX Port: Stock D3D12 DXIL ported model (original shaders, no WMMA or dot4 override).\n"
+					   "- DP4A Performance: Model 18 with ShareFlows, FlowUp, and padded splat (no matrix cores; recommended for RDNA 2).");
+			if (path == (int32_t)Plugin::Path::Dp4aPerformance)
 			{
-				api->SameLine();
-				Yellow("(Save Settings & restart game)");
+				const auto hint = xefg_dp4a_perf::GetMenuHint();
+				if (!hint.empty())
+					Yellow(hint.c_str());
+			}
+			if (!wmmaDisabled && isD3D12)
+			{
+				const auto wmmaBackend = VulkanPolicy::ResolveWmmaD3D12Backend(
+					true,
+					xefg_wmma::NativeWmmaActive(),
+					xefg_wmma::UsesD3D12Dot4Override(),
+					D3D12VulkanWmma::Active());
+				if (wmmaBackend == VulkanPolicy::WmmaD3D12Backend::NativeWmma)
+					api->Text("WMMA backend: D3D12 native primary (Cooperative Matrix cores: YES)");
+				else if (wmmaBackend == VulkanPolicy::WmmaD3D12Backend::VulkanBridge)
+					api->Text("WMMA backend: Vulkan bridge fallback (Cooperative Matrix cores: YES)");
+				else if (wmmaBackend == VulkanPolicy::WmmaD3D12Backend::Dot4)
+					api->Text(xefg_wmma::Rdna2DefaultStockActive()
+						? "WMMA backend: stock (rdna2_default; XEFG_RDNA2_DOT4=1 to enable dot4)"
+						: "WMMA backend: D3D12 DP4a / dot4 (Cooperative Matrix cores: NO)");
 			}
 
-			bool d3d12NativeWmma = curNativeEff;
+			if (uiVis.showAmdWmmaD3D12)
 			{
-				ScopedDisable dis(isVulkan);
-				if (api->Checkbox("D3D12 Native WMMA (RDNA 3 & 4 Default)", &d3d12NativeWmma))
 				{
-					Plugin::options.d3d12NativeWmmaMode.store(d3d12NativeWmma ? 1 : 0, std::memory_order_relaxed);
-					api->SetBool(self, "D3D12NativeWmma", d3d12NativeWmma);
-					NotifySettingChanged(NoticeKind::RestartGame, "D3D12 Native WMMA");
-				}
-			}
-			HelpMarker("Primary WMMA backend on AMD RDNA 3 & RDNA 4 (ON by default, runs directly on D3D12).\n"
-					   "RDNA 4: AMD Driver Ext (wmma\\amd_ext) -> SM 6.10 LinAlg (wmma\\linalg) -> Vulkan bridge fallback.\n"
-					   "RDNA 3: AMD Driver Ext (wmma\\amd_ext_rdna3) -> Vulkan bridge fallback.\n"
-					   "Turn OFF, 'Save Settings' and restart the game to force the Vulkan WMMA bridge fallback.");
-			if (nativeWmmaRestartNeeded)
-			{
-				api->SameLine();
-				Yellow("(Save Settings & restart game)");
-			}
-			// Only when native WMMA would actually run: AMD RDNA 4, or discrete RDNA 3 (iGPUs stay on dot4).
-			const bool nativeArch = xefg_wmma::IsRdna4() || (xefg_wmma::IsRdna3() && !xefg_wmma::IsRdna3Igpu());
-			if (!isVulkan && curNativeEff && nativeArch)
-			{
-				const auto& uiDiag = GetUiDiagnostics();
-				const bool rdna4 = xefg_wmma::IsRdna4();
-				const char* expectedSubdir = rdna4 ? "amd_ext" : "amd_ext_rdna3";
-				const auto expectedCount = rdna4 ? uiDiag.amdExt : uiDiag.amdExtRdna3;
-				// RDNA 4 still tries SM 6.10 LinAlg before the bridge when its 17 shaders are present.
-				const char* fallback = (rdna4 && uiDiag.linAlg.Complete()) ? "SM 6.10 LinAlg, then Vulkan bridge" : "Vulkan bridge";
-				if (!expectedCount.Complete())
-				{
-					const auto missingMsg = PluginDiagnostics::FormatMissingShadersWarning(expectedSubdir, expectedCount, fallback);
-					Yellow(missingMsg.c_str());
-					api->ItemTooltip(
-						"Native D3D12 WMMA requires all 17 compiled layer shaders in xefg_mfg_programs\\wmma\\.\n"
-						"Copy the matching amd_ext (RDNA 4) or amd_ext_rdna3 (RDNA 3) folder from the release zip.");
-				}
-			}
-
-			static const char* const WmmaQueueNames[] = {
-				"Auto (Recommended)",
-				"Async Compute (Family 1)",
-				"Graphics (Family 0)"
-			};
-			int32_t wmmaQueueMode = std::clamp(Plugin::options.wmmaQueueMode.load(std::memory_order_relaxed), 0, 2);
-			{
-				ScopedDisable dis(isVulkan || !vkWmmaBridge);
-				if (api->Combo("WMMA GPU queue (D3D12)", &wmmaQueueMode, WmmaQueueNames, 3, nullptr))
-				{
-					Plugin::options.wmmaQueueMode.store(wmmaQueueMode, std::memory_order_relaxed);
-					api->SetInt(self, "D3D12VulkanWmmaQueue", wmmaQueueMode);
-					NotifySettingChanged(NoticeKind::RestartGame, "WMMA GPU queue (D3D12)");
-				}
-			}
-			HelpMarker("Chooses which lane on your AMD graphics card runs the AI frames in DX12 games.\n"
-					   "- Auto (Recommended): Picks the fastest tested setting for your GPU\n"
-					   "  (Graphics on RX 9000 / RDNA 4; Async Compute on RX 7000 / RDNA 3).\n"
-					   "- Async Compute (Family 1): Runs AI work on a separate background lane.\n"
-					   "- Graphics (Family 0): Runs AI work on the main graphics lane (faster on some setups).\n"
-					   "Requires clicking 'Save Settings' and restarting the game.");
-			if (queueRestartNeeded)
-			{
-				api->SameLine();
-				Yellow("(Save Settings & restart game)");
-			}
-		}
-
-		bool uiCooldown = Plugin::options.uiTransitionCooldown;
-
-		if (api->Checkbox("UI / HUDless transition guard (10 frames)", &uiCooldown))
-		{
-			Plugin::options.uiTransitionCooldown = uiCooldown;
-			api->SetBool(self, "UiTransitionCooldown", uiCooldown);
-			NotifySettingChanged(NoticeKind::LiveSaved, "UI transition guard");
-		}
-		HelpMarker("Opt-in (OFF by default for max smoothness): briefly pauses extra frames\n"
-				   "when opening or closing in-game menus if the screen flashes or glitches.");
-
-		bool ghostBuster = Plugin::options.ghostBuster;
-
-		if (api->Checkbox("GhostBuster anti-ghosting", &ghostBuster))
-		{
-			Plugin::options.ghostBuster = ghostBuster;
-			api->SetBool(self, "GhostBuster", ghostBuster);
-			NotifySettingChanged(NoticeKind::LiveSaved, "GhostBuster anti-ghosting");
-		}
-		HelpMarker("Opt-in (OFF by default for max smoothness): resets history on rapid\n"
-				   "camera snaps (>45 deg/frame, or >30 deg if camera MV is missing) and\n"
-				   "sudden scope/ADS FOV jumps (>14 deg), skipping 1 FG beat each time.\n"
-				   "Avoid in fast-paced shooters/esports or high-speed action games with\n"
-				   "frequent quick-scoping or fast mouse flicks (can cause brief 1-frame\n"
-				   "hitches). Best reserved for single-player games with heavy ghosting.");
-
-		bool ghostClamp = Plugin::options.ghostClamp;
-
-		if (api->Checkbox("3D Ghost Clamp (YCoCg, opt-in)", &ghostClamp))
-		{
-			Plugin::options.ghostClamp = ghostClamp;
-			api->SetBool(self, "GhostClamp", ghostClamp);
-			NotifySettingChanged(NoticeKind::LiveSaved, "3D Ghost Clamp");
-		}
-		HelpMarker("Opt-in (OFF by default): per-pixel YCoCg variance clamping + soft\n"
-				   "nearest-frame fallback on fast-moving 3D edges and disocclusions at high\n"
-				   "MFG multipliers (3x-6x). Reduces local ghosting halos without dropping\n"
-				   "frames or hitching (0% cost when off; tiny ~0.05-0.15ms GPU cost when on).");
-
-		// Stored values: 0 = Auto, 1 = Off (as before v17r75), 2 = On.
-		static const char* const HostModeNames[] = { "Auto", "Off", "On" };
-		int32_t hostMode = std::clamp(Plugin::options.xefgHostMode.load(std::memory_order_relaxed), 0, 2);
-		if (api->Combo("XeFG output host", &hostMode, HostModeNames, 3, nullptr))
-		{
-			Plugin::options.xefgHostMode.store(hostMode, std::memory_order_relaxed);
-			api->SetInt(self, "XeFgHostMode", hostMode);
-			NotifySettingChanged(NoticeKind::RestartGame, "XeFG output host");
-		}
-		HelpMarker("Automatically attaches to Intel's libxess_fg.dll when OptiScaler uses FGOutput=XeFG (no XeFGPath needed),\n"
-				   "and also supports [Libraries] XeFGPath proxy mode. Unlocks MFG + model 16 + CUDA/WMMA on non-Intel GPUs\n"
-				   "and yields to foreign FG mods. Off takes effect after restarting the game. Overridden by XEFG_HOST.");
-		{
-			const auto hs = XeFgHost::GetStatusSnapshot();
-			if (hs.poisoned)
-			{
-				Red("XeFG host: poisoned (restart game)");
-			}
-			else if (hs.active)
-			{
-				const char* label = (hs.attachMode == "proxy") ? "proxy" : "active (auto)";
-				const std::string line = hs.execRoute.empty()
-					? std::format("XeFG host: {} (v{}, unlock: {}, model {}, contexts: {})",
-						label, hs.version.empty() ? "?" : hs.version, hs.unlockState, hs.activeModel, hs.activeContexts)
-					: std::format("XeFG host: {} (v{}, unlock: {}, model {}, route: {}, contexts: {})",
-						label, hs.version.empty() ? "?" : hs.version, hs.unlockState, hs.activeModel, hs.execRoute, hs.activeContexts);
-				Green(line.c_str());
-			}
-			else if (hs.state == "intel_native")
-			{
-				const std::string line = std::format("XeFG host: intel_native (v{}, contexts: {})",
-					hs.version.empty() ? "?" : hs.version, hs.activeContexts);
-				Green(line.c_str());
-			}
-			else if (hs.armed)
-			{
-				const std::string line = std::format("XeFG host: armed (auto, v{})",
-					hs.version.empty() ? "?" : hs.version);
-				api->TextDisabled(line.c_str());
-			}
-			else if (hs.state == "off")
-			{
-				api->TextDisabled("XeFG host: off");
-			}
-			else if (hs.state == "skipped" || hs.state == "late" || hs.state == "rolled_back")
-			{
-				const std::string line = hs.attachReason.empty()
-					? std::format("XeFG host: {}", hs.state)
-					: std::format("XeFG host: {} ({})", hs.state, hs.attachReason);
-				Yellow(line.c_str());
-			}
-			else if (hs.state != "inactive" && !hs.state.empty())
-			{
-				const std::string line = std::format("XeFG host: {} (unlock: {})", hs.state, hs.unlockState);
-				Yellow(line.c_str());
-			}
-			else
-			{
-				api->TextDisabled("XeFG host: inactive (nvngx route)");
-			}
-
-			static const char* const HostPacingNames[] = { "Auto (HostPresentWait)", "XeFG Native" };
-			int32_t hostPacing = std::clamp(Plugin::options.hostPacingMode.load(std::memory_order_relaxed), 0, 1);
-			if (api->Combo("Host pacing", &hostPacing, HostPacingNames, 2, nullptr))
-			{
-				Plugin::options.hostPacingMode.store(hostPacing, std::memory_order_relaxed);
-				api->SetInt(self, "HostPacingMode", hostPacing);
-				Pacing::HostPresentWait::RefreshPolicy();
-			}
-			HelpMarker("Controls frame pacing on the DX12 XeFG host route (3x+; 2x uses XeFG native pacing).\n"
-					   "Overridden by XEFG_PACING_MODE=auto|hostwait|xefg.");
-
-			static const char* const FlipMeterNames[] = { "Auto", "On", "Off" };
-			int32_t flipMeter = std::clamp(Plugin::options.nvFlipMeteringMode.load(std::memory_order_relaxed), 0, 2);
-			if (api->Combo("Host NV flip metering", &flipMeter, FlipMeterNames, 3, nullptr))
-			{
-				Plugin::options.nvFlipMeteringMode.store(flipMeter, std::memory_order_relaxed);
-				api->SetInt(self, "HostFlipMetering", flipMeter);
-				Pacing::HostPresentWait::RefreshPolicy();
-			}
-			HelpMarker("Uses NVIDIA NvAPI_D3D12_SetFlipConfig on the DX12 host route when available.\n"
-					   "Overridden by XEFG_FLIP_METERING=auto|on|off.");
-
-			const auto ps = Pacing::HostPresentWait::GetStatusSnapshot();
-			if (ps.active)
-			{
-				const std::string pLine = std::format("Host pacing: {} ({}x, rate {:.2f} ms, p50/p95 {:.2f}/{:.2f} ms, late {})",
-					ps.state, ps.fgFactor, ps.rateMs, ps.p50Ms, ps.p95Ms, ps.lateFrames);
-				Green(pLine.c_str());
-			}
-			else if (ps.poisoned)
-			{
-				Red("Host pacing: poisoned (restart game)");
-			}
-			else if (hs.attached)
-			{
-				const std::string pLine = std::format("Host pacing: {}", ps.state);
-				Yellow(pLine.c_str());
-			}
-		}
-
-		bool shareFlows = Plugin::options.shareFlows;
-
-		if (api->Checkbox("Share flow nets between fake frames", &shareFlows))
-		{
-			Plugin::options.shareFlows = shareFlows;
-			Plugin::options.shareFlowsExplicit = true;
-			api->SetBool(self, "ShareFlows", shareFlows);
-			NotifySettingChanged(NoticeKind::LiveSaved, "Share flow nets");
-		}
-		HelpMarker("On DX12 Fallback (model 18) at 3x+ frame generation, runs the optical flow\n"
-				   "networks once at t=0.5 on generated frame 1 and reuses the scaled flows for\n"
-				   "frames 2..N instead of recomputing them. Boosts 3x/4x FPS; no effect on 2x.");
-
-		bool halfInputs = Plugin::options.halfInputs;
-		if (api->Checkbox("Half-res MVs and depth", &halfInputs))
-		{
-			Plugin::options.halfInputs = halfInputs;
-			api->SetBool(self, "HalfInputs", halfInputs);
-			NotifySettingChanged(NoticeKind::LiveSaved, "Half-res MVs and depth");
-		}
-		HelpMarker("For games running without an upscaler (native AA): downsamples full-res depth\n"
-				   "and motion vectors to half resolution (~10% faster). Requires padded splat on\n"
-				   "the active route; automatically stays off otherwise.");
-
-		if (uiVis.showVulkanPacing)
-		{
-		bool spinSleep = Plugin::options.pacingSpinlockSleep;
-
-		{
-			ScopedDisable dis(isD3D12);
-			if (api->Checkbox("Pacing spinlock sleep (lower CPU)", &spinSleep))
-			{
-				Plugin::options.pacingSpinlockSleep = spinSleep;
-				api->SetBool(self, "PacingSpinlockSleep", spinSleep);
-				NotifySettingChanged(NoticeKind::LiveSaved, "Pacing spinlock sleep");
-			}
-		}
-		HelpMarker("Lets your processor rest briefly between frames on Vulkan games to reduce\n"
-				   "CPU usage and heat. Turn OFF if frame timing feels less steady.");
-		}
-
-		static const char* const ToneMapNames[] = { "Auto (1D -> 3D Bilateral)", "1D LUT (Fastest)", "3D Bilateral Grid (Local)" };
-		int32_t tmMode = std::clamp(Plugin::options.toneMapMatchMode.load(), 0, 2);
-		if (api->Combo("Tone-Map Matcher", &tmMode, ToneMapNames, 3, nullptr))
-		{
-			Plugin::options.toneMapMatchMode = tmMode;
-			api->SetInt(self, "ToneMapMatchMode", tmMode);
-			NotifySettingChanged(NoticeKind::LiveSaved, "Tone-Map Matcher");
-		}
-		HelpMarker("Matches HUD-less colors to HDR/ReShade/RenoDX backbuffers when Tier 4 activates.\n"
-				   "Auto starts with the fast 1D LUT and promotes asynchronously to 3D Bilateral Grid\n"
-				   "(amortized every 4 frames) if spatial vignette/local exposure mismatch persists.");
-
-		bool debugLines = Plugin::options.debugLines;
-
-		if (api->Checkbox("Debug lines", &debugLines))
-		{
-			Plugin::options.debugLines = debugLines;
-			NotifySettingChanged(NoticeKind::LiveTemp, "Debug lines");
-		}
-		HelpMarker("Test mode: draws Intel's built-in indicator lines on generated frames\n"
-				   "so you can visually confirm frame generation is running.");
-
-		bool loggingOn = Plugin::options.logging;
-		if (api->Checkbox("Enable logging", &loggingOn))
-		{
-			Plugin::options.logging = loggingOn;
-			Log::SetEnabled(loggingOn);
-			api->SetBool(self, "Logging", loggingOn);
-			NotifySettingChanged(NoticeKind::LiveSaved, "Enable logging");
-		}
-		HelpMarker("Writes startup diagnostics, HUD tier switches, and crash/TDR records to\n"
-				   "dlssg_to_xefg_intel_is_better.log. Turn OFF for zero disk I/O.");
-
-		bool crashDump = Plugin::options.crashMiniDump;
-		if (api->Checkbox("Crash minidump (.dmp)", &crashDump))
-		{
-			Plugin::options.crashMiniDump = crashDump;
-			Log::SetCrashMiniDumpEnabled(crashDump);
-			api->SetBool(self, "CrashMiniDump", crashDump);
-			NotifySettingChanged(NoticeKind::LiveSaved, "Crash minidump");
-		}
-		HelpMarker("Off by default. Writes a compact .dmp next to the mod on unhandled crash,\n"
-				   "DX12 TDR/DRED, or in-flight hang (or set XEFG_CRASH_MINIDUMP=1).\n"
-				   "For fastfails/external hangs that skip app filters, use Windows WER LocalDumps.");
-
-		if (uiVis.showD3D12Diagnostics)
-		{
-		bool forceDred = Plugin::options.forceDred;
-		{
-			ScopedDisable dis(isVulkan);
-			if (api->Checkbox("Force DRED crash diagnostics (DX12)", &forceDred))
-			{
-				Plugin::options.forceDred = forceDred;
-				api->SetBool(self, "ForceDRED", forceDred);
-				NotifySettingChanged(NoticeKind::RestartGame, "Force DRED crash diagnostics");
-			}
-		}
-		HelpMarker("DirectX 12 only (opt-in; 0% overhead when OFF): enables D3D12 DRED\n"
-				   "AutoBreadcrumbs + GPU Page Fault tracking so TDR crashes log the exact\n"
-				   "unfinished command list and faulting resource. Adds slight GPU overhead\n"
-				   "while ON; click 'Save Settings' and restart the game to apply.");
-		}
-
-		bool gpuProf = Plugin::options.gpuProfiler;
-		if (api->Checkbox("Per-stage GPU profiler", &gpuProf))
-		{
-			Plugin::options.gpuProfiler = gpuProf;
-			NotifySettingChanged(NoticeKind::LiveTemp, "Per-stage GPU profiler");
-		}
-		HelpMarker("Measures real GPU time per stage (Total / Interp / HUD) in Status above.\n"
-				   "Set XEFG_GPU_PROFILER=1 to log 60-frame averages (D3D12 & native Vulkan; not supported on vkd3d interop).\n"
-				   "Zero overhead when OFF (allocates no query heap or readback buffer).");
-
-		if (uiVis.showAmdWmmaTuning)
-		{
-		bool wmmaBench = Plugin::options.wmmaGpuBench;
-		{
-			ScopedDisable dis(!isVulkan && !isD3D12);
-			if (api->Checkbox("WMMA GPU bench (log)", &wmmaBench))
-			{
-				Plugin::options.wmmaGpuBench = wmmaBench;
-				api->SetBool(self, "WmmaGpuBench", wmmaBench);
-				NotifySettingChanged(isVulkan ? NoticeKind::LiveSaved : NoticeKind::RestartGame, "WMMA GPU bench (log)");
-			}
-		}
-		HelpMarker("For testing & A/B benchmarks (OFF by default; 0% overhead when OFF).\n"
-				   "Logs periodic GPU batch timing (exec_p50 / stall) to the log file.\n"
-				   "On the native D3D12 route it times each XeFG::Execute on the game's queue\n"
-				   "(same wmma_gpu_bench line, with \"route\" and \"queue\" fields).\n"
-				   "Applies live on Vulkan and native D3D12; on DX12->Vulkan WMMA click 'Save Settings' and restart.");
-		if (gpuBenchRestartNeeded)
-		{
-			api->SameLine();
-			Yellow("(Save Settings & restart game)");
-		}
-		}
-
-		if (uiVis.showAmdWmmaD3D12)
-		{
-		bool layerBench = Plugin::options.coopLayerBench;
-		{
-			ScopedDisable dis(isVulkan || !vkWmmaBridge);
-			if (api->Checkbox("Per-layer AI timing (Benchmark)", &layerBench))
-			{
-				Plugin::options.coopLayerBench = layerBench;
-				api->SetBool(self, "CoopLayerBench", layerBench);
-				NotifySettingChanged(NoticeKind::RestartGame, "Per-layer AI timing (Benchmark)");
-			}
-		}
-		HelpMarker("For testing & bug reports only (OFF by default; 0% performance cost when OFF).\n"
-				   "Logs how fast each step of the AMD AI model runs so developers can tune your GPU.\n"
-				   "Leave OFF for normal gaming. Click 'Save Settings' and restart the game to apply.");
-		if (layerBenchRestartNeeded)
-		{
-			api->SameLine();
-			Yellow("(Save Settings & restart game)");
-		}
-		}
-
-		if (uiVis.showAmdWmmaTuning)
-		{
-		static const char* const FlowLdsModeNames[] = {
-			"Auto / Double (Default)",
-			"Single Window (~12.1 KB)",
-			"Single Weight (~10.4 KB)",
-			"Single Both (~7.5 KB)"
-		};
-		int32_t flowLdsMode = static_cast<int32_t>(VulkanPolicy::GetFlowLdsMode());
-		{
-			ScopedDisable dis(!isVulkan && !vkWmmaBridge);
-			if (api->Combo("Flow LDS buffering (A/B test)", &flowLdsMode, FlowLdsModeNames, 4, nullptr))
-			{
-				flowLdsMode = std::clamp(flowLdsMode, 0, 3);
-				Plugin::options.coopFlowLdsMode.store(flowLdsMode, std::memory_order_relaxed);
-				VulkanPolicy::SetFlowLdsMode(static_cast<VulkanPolicy::FlowLdsMode>(flowLdsMode));
-				NotifySettingChanged(NoticeKind::LiveTemp, "Flow LDS buffering (A/B test)");
-			}
-		}
-		HelpMarker("Session-only A/B toggle for AMD WMMA Flow layers.\n"
-				   "Auto uses Double for IN=14 and Single Both for IN=4 on RDNA 3 dGPU, and Double elsewhere.\n"
-				   "Switches live without restarting the game. Not saved across restarts.");
-
-		bool upSkipCache = VulkanPolicy::GetUpSkipCacheEnabled();
-		{
-			ScopedDisable dis(!isVulkan && !vkWmmaBridge);
-			if (api->Checkbox("UpSkip 10x10 LDS cache (A/B test)", &upSkipCache))
-			{
-				Plugin::options.coopUpSkipCache.store(upSkipCache, std::memory_order_relaxed);
-				VulkanPolicy::SetUpSkipCacheEnabled(upSkipCache);
-				NotifySettingChanged(NoticeKind::LiveTemp, "UpSkip 10x10 LDS cache (A/B test)");
-			}
-		}
-		HelpMarker("Session-only A/B toggle (default OFF): caches 10x10 half-res inputs in 1.6 KB LDS\n"
-				   "for UpSkip decoders 3ed03daf (IN=1) and cb391582 (IN=2) to cut redundant VMEM fetches.\n"
-				   "Switches live without restarting. Not saved across restarts.");
-		}
-
-		bool splitCmp = Plugin::options.hudSplitCompare;
-		if (api->Checkbox("Split-screen compare", &splitCmp))
-		{
-			Plugin::options.hudSplitCompare = splitCmp;
-			NotifySettingChanged(NoticeKind::LiveTemp, "Split-screen compare");
-		}
-		HelpMarker("Debug split view: left = original real frame, right = generated/HUD-protected output.\n"
-				   "Zero overhead when OFF.");
-		if (splitCmp)
-		{
-			float splitPos = Plugin::options.hudSplitPos.load();
-			if (api->SliderFloat("Split position", &splitPos, 0.05f, 0.95f, "%.2f"))
-			{
-				Plugin::options.hudSplitPos = splitPos;
-				NotifySettingChanged(NoticeKind::LiveTemp, "Split position");
-			}
-			HelpMarker("Moves the vertical split divider between the original frame (left)\n"
-					   "and the generated/HUD-protected output (right). Applies immediately.");
-		}
-
-		// AMD RDNA 4+ Flip Meter (6x) multi-GPU registry section (shown only on AMD D3D12 when an RDNA 4+ GPU is detected)
-		if (uiVis.showAmdFlipMeter)
-		{
-			AmdFlipMeterReg::ScanResult snap;
-			bool scanned = false;
-			{
-				std::scoped_lock lock(amdFlipMeterMutex);
-				snap = amdFlipMeterState;
-				scanned = amdFlipMeterScanned;
-			}
-			if (!scanned)
-			{
-				RefreshAmdFlipMeterState(false);
-				std::scoped_lock lock(amdFlipMeterMutex);
-				snap = amdFlipMeterState;
-			}
-			if (!snap.rdna4Adapters.empty())
-			{
-				api->Section("AMD RDNA 4 Flip Meter (6x)");
-				for (const auto& a : snap.rdna4Adapters)
-				{
-					const bool ok = a.valuePresent && a.currentValue >= AmdFlipMeterReg::kTargetMaxGenFrames;
-					const auto line = std::format("{} [{}] \xC2\xB7 {}",
-						a.driverDesc, a.subkeyUtf8,
-						ok ? std::format("6x unlocked ({})", a.currentValue)
-						   : (a.valuePresent ? std::format("value={} (below 5)", a.currentValue) : std::string("2x default")));
-					if (ok)
-						Green(line.c_str());
-					else
-						Yellow(line.c_str());
-				}
-				if (snap.rebootRecommended)
-					Yellow("Restart your PC (Windows) so the AMD driver activates this change.");
-
-				if (!snap.allConfigured)
-				{
+					ScopedDisable dis(isVulkan);
+					if (api->Checkbox("Hardware WMMA acceleration (D3D12)", &vkWmmaBridge))
 					{
-						ScopedDisable dis(isVulkan);
-						if (api->Button("Apply 6x FlipMeter (Admin)"))
-						{
-							if (AmdFlipMeterReg::LaunchElevatedApply(snap, false))
-							{
-								Sleep(250);
-								RefreshAmdFlipMeterState(false);
-								std::scoped_lock lock(amdFlipMeterMutex);
-								amdFlipMeterState.appliedThisSession = true;
-								amdFlipMeterState.rebootRecommended = true;
-								NotifySettingChanged(NoticeKind::RestartPc, "AMD RDNA 4 Flip Meter");
-							}
-						}
+						Plugin::options.d3d12VulkanWmmaBridge = vkWmmaBridge;
+						api->SetBool(self, "D3D12VulkanWmmaBridge", vkWmmaBridge);
+						NotifySettingChanged(NoticeKind::RestartGame, "Hardware WMMA acceleration (D3D12)");
 					}
-					HelpMarker("Unlocks smoother 3x-6x frame pacing in the AMD driver for your RX 9000 card.\n"
-							   "Automatically selects your AMD RDNA 4 card and ignores integrated graphics.\n"
-							   "Requires Admin permission and restarting Windows afterwards.");
+				}
+				HelpMarker("Lets DirectX 12 games use faster hardware AI acceleration (WMMA) on AMD cards.\n"
+						   "Keep ON for best speed; turn OFF if a specific game freezes or crashes.\n"
+						   "Requires clicking 'Save Settings' and restarting the game.");
+				if (bridgeRestartNeeded)
+				{
+					api->SameLine();
+					Yellow("(Save Settings & restart game)");
+				}
+
+				bool d3d12NativeWmma = curNativeEff;
+				{
+					ScopedDisable dis(isVulkan);
+					if (api->Checkbox("D3D12 Native WMMA (RDNA 3 & 4 Default)", &d3d12NativeWmma))
+					{
+						Plugin::options.d3d12NativeWmmaMode.store(d3d12NativeWmma ? 1 : 0, std::memory_order_relaxed);
+						api->SetBool(self, "D3D12NativeWmma", d3d12NativeWmma);
+						NotifySettingChanged(NoticeKind::RestartGame, "D3D12 Native WMMA");
+					}
+				}
+				HelpMarker("Primary WMMA backend on AMD RDNA 3 & RDNA 4 (ON by default, runs directly on D3D12).\n"
+						   "RDNA 4: AMD Driver Ext (wmma\\amd_ext) -> SM 6.10 LinAlg (wmma\\linalg) -> Vulkan bridge fallback.\n"
+						   "RDNA 3: AMD Driver Ext (wmma\\amd_ext_rdna3) -> Vulkan bridge fallback.\n"
+						   "Turn OFF, 'Save Settings' and restart the game to force the Vulkan WMMA bridge fallback.");
+				if (nativeWmmaRestartNeeded)
+				{
+					api->SameLine();
+					Yellow("(Save Settings & restart game)");
+				}
+				// Only when native WMMA would actually run: AMD RDNA 4, or discrete RDNA 3 (iGPUs stay on dot4).
+				const bool nativeArch = xefg_wmma::IsRdna4() || (xefg_wmma::IsRdna3() && !xefg_wmma::IsRdna3Igpu());
+				if (!isVulkan && curNativeEff && nativeArch)
+				{
+					const auto& uiDiag = GetUiDiagnostics();
+					const bool rdna4 = xefg_wmma::IsRdna4();
+					const char* expectedSubdir = rdna4 ? "amd_ext" : "amd_ext_rdna3";
+					const auto expectedCount = rdna4 ? uiDiag.amdExt : uiDiag.amdExtRdna3;
+					// RDNA 4 still tries SM 6.10 LinAlg before the bridge when its 17 shaders are present.
+					const char* fallback = (rdna4 && uiDiag.linAlg.Complete()) ? "SM 6.10 LinAlg, then Vulkan bridge" : "Vulkan bridge";
+					if (!expectedCount.Complete())
+					{
+						const auto missingMsg = PluginDiagnostics::FormatMissingShadersWarning(expectedSubdir, expectedCount, fallback);
+						Yellow(missingMsg.c_str());
+						api->ItemTooltip(
+							"Native D3D12 WMMA requires all 17 compiled layer shaders in xefg_mfg_programs\\wmma\\.\n"
+							"Copy the matching amd_ext (RDNA 4) or amd_ext_rdna3 (RDNA 3) folder from the release zip.");
+					}
+				}
+
+				static const char* const WmmaQueueNames[] = {
+					"Auto (Recommended)",
+					"Async Compute (Family 1)",
+					"Graphics (Family 0)"
+				};
+				int32_t wmmaQueueMode = std::clamp(Plugin::options.wmmaQueueMode.load(std::memory_order_relaxed), 0, 2);
+				{
+					ScopedDisable dis(isVulkan || !vkWmmaBridge);
+					if (api->Combo("WMMA GPU queue (D3D12)", &wmmaQueueMode, WmmaQueueNames, 3, nullptr))
+					{
+						Plugin::options.wmmaQueueMode.store(wmmaQueueMode, std::memory_order_relaxed);
+						api->SetInt(self, "D3D12VulkanWmmaQueue", wmmaQueueMode);
+						NotifySettingChanged(NoticeKind::RestartGame, "WMMA GPU queue (D3D12)");
+					}
+				}
+				HelpMarker("Chooses which lane on your AMD graphics card runs the AI frames in DX12 games.\n"
+						   "- Auto (Recommended): Picks the fastest tested setting for your GPU\n"
+						   "  (Graphics on RX 9000 / RDNA 4; Async Compute on RX 7000 / RDNA 3).\n"
+						   "- Async Compute (Family 1): Runs AI work on a separate background lane.\n"
+						   "- Graphics (Family 0): Runs AI work on the main graphics lane (faster on some setups).\n"
+						   "Requires clicking 'Save Settings' and restarting the game.");
+				if (queueRestartNeeded)
+				{
+					api->SameLine();
+					Yellow("(Save Settings & restart game)");
+				}
+			}
+
+			bool shareFlows = Plugin::options.shareFlows;
+			if (api->Checkbox("Share flow nets between fake frames", &shareFlows))
+			{
+				Plugin::options.shareFlows = shareFlows;
+				Plugin::options.shareFlowsExplicit = true;
+				api->SetBool(self, "ShareFlows", shareFlows);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Share flow nets");
+			}
+			HelpMarker("On DX12 Fallback (model 18) at 3x+ frame generation, runs the optical flow\n"
+					   "networks once at t=0.5 on generated frame 1 and reuses the scaled flows for\n"
+					   "frames 2..N instead of recomputing them. Boosts 3x/4x FPS; no effect on 2x.");
+
+			bool halfInputs = Plugin::options.halfInputs;
+			if (api->Checkbox("Half-res MVs and depth", &halfInputs))
+			{
+				Plugin::options.halfInputs = halfInputs;
+				api->SetBool(self, "HalfInputs", halfInputs);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Half-res MVs and depth");
+			}
+			HelpMarker("For games running without an upscaler (native AA): downsamples full-res depth\n"
+					   "and motion vectors to half resolution (~10% faster). Requires padded splat on\n"
+					   "the active route; automatically stays off otherwise.");
+		}
+
+		if (Group("hud", "HUD & UI", false))
+		{
+			if (api->Checkbox("HUDless UI", &hudlessUi))
+			{
+				Plugin::options.hudlessUi = hudlessUi;
+				api->SetBool(self, "HudlessUi", hudlessUi);
+				NotifySettingChanged(NoticeKind::LiveSaved, "HUDless UI");
+			}
+			HelpMarker("Keeps on-screen menus, health bars, and crosshairs sharp instead of blurry.\n"
+					   "Turn OFF only if FPS feels stuck or the HUD looks glitched.");
+
+			static const char* const HudTierNames[] = {
+				"Auto (3-Tier)", "Tier 1 (Native HUDless)", "Tier 2 (HUD-Diff Composite)", "Tier 3 (Hybrid: Tone-Match + Static)", "Off (Pure XeFG / Max FPS)"
+			};
+			int32_t hudTierMode = std::clamp(Plugin::options.hudTierMode.load(), 0, 4);
+			if (api->Combo("HUD protection tier", &hudTierMode, HudTierNames, 5, nullptr))
+			{
+				Plugin::options.hudTierMode = hudTierMode;
+				api->SetInt(self, "HudTierMode", hudTierMode);
+				NotifySettingChanged(NoticeKind::LiveSaved, "HUD protection tier");
+			}
+			HelpMarker("Controls how the mod keeps your crosshair and game HUD clean:\n"
+					   "- Auto (3-Tier): Recommended. Uses fast Tier 1 on normal games (zero\n"
+					   "  extra cost) and auto-switches to Tier 3 only if HUD data breaks.\n"
+					   "- Tier 1: Uses only the game's built-in HUD data.\n"
+					   "- Tier 2: Separates HUD manually (helps if Tier 1 flickers).\n"
+					   "- Tier 3 (Hybrid): Combines Tone-Map Matching (fixes HDR/dynamic UI)\n"
+					   "  with Static Mask (protects fixed crosshairs & text) on DX12 & Vulkan.\n"
+					   "- Off (Pure XeFG / Max FPS): Disables all extra HUD compute passes\n"
+					   "  for maximum DX12/Vulkan FPS and lowest frametime overhead.");
+
+			bool hudDebug = Plugin::options.hudDebugMagenta;
+			const bool hudDebugDisabled = !hudlessUi;
+			{
+				ScopedDisable dis(hudDebugDisabled);
+				if (api->Checkbox(hudDebugDisabled
+					? "HUD mask debug (magenta) (needs HUDless UI)"
+					: "HUD mask debug (magenta)", &hudDebug))
+				{
+					Plugin::options.hudDebugMagenta = hudDebug;
+					NotifySettingChanged(NoticeKind::LiveTemp, "HUD mask debug");
+				}
+			}
+			HelpMarker("Test mode: highlights detected HUD areas in bright pink so you can\n"
+					   "check if Tier 2 or Tier 3 is protecting your crosshair and UI accurately.");
+
+			bool uiCooldown = Plugin::options.uiTransitionCooldown;
+			if (api->Checkbox("UI / HUDless transition guard (10 frames)", &uiCooldown))
+			{
+				Plugin::options.uiTransitionCooldown = uiCooldown;
+				api->SetBool(self, "UiTransitionCooldown", uiCooldown);
+				NotifySettingChanged(NoticeKind::LiveSaved, "UI transition guard");
+			}
+			HelpMarker("Opt-in (OFF by default for max smoothness): briefly pauses extra frames\n"
+					   "when opening or closing in-game menus if the screen flashes or glitches.");
+
+			static const char* const UiAlphaNames[] = { "Auto", "Straight", "Premultiplied" };
+			int32_t uiAlpha = std::clamp(Plugin::options.uiAlphaMode.load(), 0, 2);
+			{
+				ScopedDisable dis(isD3D12);
+				if (api->Combo("UI alpha mode", &uiAlpha, UiAlphaNames, 3, nullptr))
+				{
+					Plugin::options.uiAlphaMode = uiAlpha;
+					api->SetInt(self, "UiAlphaMode", uiAlpha);
+					NotifySettingChanged(NoticeKind::LiveSaved, "UI alpha mode");
+				}
+			}
+			HelpMarker("Fixes dark borders or glowing halos around HUD icons in HDR Vulkan games.\n"
+					   "Leave on 'Auto' unless HUD edges look dark or washed out.");
+
+			static const char* const ToneMapNames[] = { "Auto (1D -> 3D Bilateral)", "1D LUT (Fastest)", "3D Bilateral Grid (Local)" };
+			int32_t tmMode = std::clamp(Plugin::options.toneMapMatchMode.load(), 0, 2);
+			if (api->Combo("Tone-Map Matcher", &tmMode, ToneMapNames, 3, nullptr))
+			{
+				Plugin::options.toneMapMatchMode = tmMode;
+				api->SetInt(self, "ToneMapMatchMode", tmMode);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Tone-Map Matcher");
+			}
+			HelpMarker("Matches HUD-less colors to HDR/ReShade/RenoDX backbuffers when Tier 4 activates.\n"
+					   "Auto starts with the fast 1D LUT and promotes asynchronously to 3D Bilateral Grid\n"
+					   "(amortized every 4 frames) if spatial vignette/local exposure mismatch persists.");
+
+			bool hideHudless = Plugin::options.debugHideHudless;
+			if (api->Checkbox("Hide HUD-less (diagnostic)", &hideHudless))
+			{
+				Plugin::options.debugHideHudless = hideHudless;
+				NotifySettingChanged(NoticeKind::LiveTemp, "Hide HUD-less");
+			}
+			HelpMarker("Diagnostic toggle (not saved): temporarily hides the game's HUD-less texture\n"
+					   "from Frame Generation to isolate pre-FG judder vs HUD-less compositing issues.");
+		}
+
+		if (Group("quality", "Image quality", false))
+		{
+			static constexpr const char* TriStateNames[] = { "Auto (Game)", "Force Off", "Force On" };
+
+			bool ghostBuster = Plugin::options.ghostBuster;
+			if (api->Checkbox("GhostBuster anti-ghosting", &ghostBuster))
+			{
+				Plugin::options.ghostBuster = ghostBuster;
+				api->SetBool(self, "GhostBuster", ghostBuster);
+				NotifySettingChanged(NoticeKind::LiveSaved, "GhostBuster anti-ghosting");
+			}
+			HelpMarker("Opt-in (OFF by default for max smoothness): resets history on rapid\n"
+					   "camera snaps (>45 deg/frame, or >30 deg if camera MV is missing) and\n"
+					   "sudden scope/ADS FOV jumps (>14 deg), skipping 1 FG beat each time.\n"
+					   "Avoid in fast-paced shooters/esports or high-speed action games with\n"
+					   "frequent quick-scoping or fast mouse flicks (can cause brief 1-frame\n"
+					   "hitches). Best reserved for single-player games with heavy ghosting.");
+
+			bool ghostClamp = Plugin::options.ghostClamp;
+			if (api->Checkbox("3D Ghost Clamp (YCoCg, opt-in)", &ghostClamp))
+			{
+				Plugin::options.ghostClamp = ghostClamp;
+				api->SetBool(self, "GhostClamp", ghostClamp);
+				NotifySettingChanged(NoticeKind::LiveSaved, "3D Ghost Clamp");
+			}
+			HelpMarker("Opt-in (OFF by default): per-pixel YCoCg variance clamping + soft\n"
+					   "nearest-frame fallback on fast-moving 3D edges and disocclusions at high\n"
+					   "MFG multipliers (3x-6x). Reduces local ghosting halos without dropping\n"
+					   "frames or hitching (0% cost when off; tiny ~0.05-0.15ms GPU cost when on).");
+
+			static const char* const MvEdgeFixNames[] = { "Off", "1 (Edge-only)", "2 (Dilate 3x3 + Edge)" };
+			int32_t mvEdgeFix = std::clamp(Plugin::options.mvEdgeFixMode.load(), 0, 2);
+			{
+				ScopedDisable dis(!isD3D12);
+				if (api->Combo("MV edge fix", &mvEdgeFix, MvEdgeFixNames, 3, nullptr))
+				{
+					Plugin::options.mvEdgeFixMode = mvEdgeFix;
+					api->SetInt(self, "MvEdgeFixMode", mvEdgeFix);
+					NotifySettingChanged(NoticeKind::LiveSaved, "MV edge fix");
+				}
+			}
+			HelpMarker("Repairs missing or background-bleeding motion vectors at foreground silhouettes\n"
+					   "(e.g. car trails or ghosting behind fast-moving objects over scrolling roads/backgrounds).\n"
+					   "Leave on 'Off' unless you see ghosting trails behind moving objects:\n"
+					   "  - 1 (Edge-only): cleans silhouette edge pixels only (recommended to try first).\n"
+					   "  - 2 (Dilate 3x3 + Edge): dilates foreground MVs across a 3x3 neighborhood first;\n"
+					   "    try if mode 1 still leaves faint trails, though it can over-dilate thin details.\n"
+					   "D3D12 only. XEFG_MV_EDGE_FIX overrides this at startup.");
+
+			bool cameraCut = Plugin::options.cameraCutDetection;
+			if (api->Checkbox("Camera cut detection", &cameraCut))
+			{
+				Plugin::options.cameraCutDetection = cameraCut;
+				api->SetBool(self, "CameraCutDetection", cameraCut);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Camera cut detection");
+			}
+			HelpMarker("Stops brief image smearing or warping when a cutscene switches\n"
+					   "camera angles or when your character teleports.");
+
+			int32_t depthOv = Plugin::options.depthInvertedOverride.load();
+			if (api->Combo("Depth inverted", &depthOv, TriStateNames, 3, nullptr))
+			{
+				Plugin::options.depthInvertedOverride = depthOv;
+				api->SetInt(self, "DepthInvertedOverride", depthOv);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Depth inverted");
+			}
+			HelpMarker("Fixes broken background/foreground blurring if a game sends depth backwards.\n"
+					   "Leave on 'Auto (Game)' unless generated frames look heavily distorted.");
+
+			int32_t jitterOv = Plugin::options.jitteredMvOverride.load();
+			if (api->Combo("Jittered motion vectors", &jitterOv, TriStateNames, 3, nullptr))
+			{
+				Plugin::options.jitteredMvOverride = jitterOv;
+				api->SetInt(self, "JitteredMvOverride", jitterOv);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Jittered motion vectors");
+			}
+			HelpMarker("Fixes shaky or vibrating edges in games that send jittered motion data.\n"
+					   "Leave on 'Auto (Game)' unless thin edges shimmer during motion.");
+
+			bool ignoreReset = Plugin::options.ignoreGameReset;
+			if (api->Checkbox("Ignore game Reset signals", &ignoreReset))
+			{
+				Plugin::options.ignoreGameReset = ignoreReset;
+				api->SetBool(self, "IgnoreGameReset", ignoreReset);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Ignore game Reset signals");
+			}
+			HelpMarker("Fixes rare games where frame generation stutters or turns itself off\n"
+					   "every frame because the game keeps sending false reset signals.");
+		}
+
+		if (Group("pacing", "Pacing & latency", false))
+		{
+			// Stored values: 0 = Auto, 1 = Off (as before v17r75), 2 = On.
+			static const char* const HostModeNames[] = { "Auto", "Off", "On" };
+			int32_t hostMode = std::clamp(Plugin::options.xefgHostMode.load(std::memory_order_relaxed), 0, 2);
+			if (api->Combo("XeFG output host", &hostMode, HostModeNames, 3, nullptr))
+			{
+				Plugin::options.xefgHostMode.store(hostMode, std::memory_order_relaxed);
+				api->SetInt(self, "XeFgHostMode", hostMode);
+				NotifySettingChanged(NoticeKind::RestartGame, "XeFG output host");
+			}
+			HelpMarker("Automatically attaches to Intel's libxess_fg.dll when OptiScaler uses FGOutput=XeFG (no XeFGPath needed),\n"
+					   "and also supports [Libraries] XeFGPath proxy mode. Unlocks MFG + model 16 + CUDA/WMMA on non-Intel GPUs\n"
+					   "and yields to foreign FG mods. Off takes effect after restarting the game. Overridden by XEFG_HOST.");
+			{
+				const auto hs = XeFgHost::GetStatusSnapshot();
+				if (hs.poisoned)
+				{
+					Red("XeFG host: poisoned (restart game)");
+				}
+				else if (hs.active)
+				{
+					const char* label = (hs.attachMode == "proxy") ? "proxy" : "active (auto)";
+					const std::string line = hs.execRoute.empty()
+						? std::format("XeFG host: {} (v{}, unlock: {}, model {}, contexts: {})",
+							label, hs.version.empty() ? "?" : hs.version, hs.unlockState, hs.activeModel, hs.activeContexts)
+						: std::format("XeFG host: {} (v{}, unlock: {}, model {}, route: {}, contexts: {})",
+							label, hs.version.empty() ? "?" : hs.version, hs.unlockState, hs.activeModel, hs.execRoute, hs.activeContexts);
+					Green(line.c_str());
+				}
+				else if (hs.state == "intel_native")
+				{
+					const std::string line = std::format("XeFG host: intel_native (v{}, contexts: {})",
+						hs.version.empty() ? "?" : hs.version, hs.activeContexts);
+					Green(line.c_str());
+				}
+				else if (hs.armed)
+				{
+					const std::string line = std::format("XeFG host: armed (auto, v{})",
+						hs.version.empty() ? "?" : hs.version);
+					api->TextDisabled(line.c_str());
+				}
+				else if (hs.state == "off")
+				{
+					api->TextDisabled("XeFG host: off");
+				}
+				else if (hs.state == "skipped" || hs.state == "late" || hs.state == "rolled_back")
+				{
+					const std::string line = hs.attachReason.empty()
+						? std::format("XeFG host: {}", hs.state)
+						: std::format("XeFG host: {} ({})", hs.state, hs.attachReason);
+					Yellow(line.c_str());
+				}
+				else if (hs.state != "inactive" && !hs.state.empty())
+				{
+					const std::string line = std::format("XeFG host: {} (unlock: {})", hs.state, hs.unlockState);
+					Yellow(line.c_str());
 				}
 				else
 				{
+					api->TextDisabled("XeFG host: inactive (nvngx route)");
+				}
+
+				static const char* const HostPacingNames[] = { "Auto (HostPresentWait)", "XeFG Native" };
+				int32_t hostPacing = std::clamp(Plugin::options.hostPacingMode.load(std::memory_order_relaxed), 0, 1);
+				if (api->Combo("Host pacing", &hostPacing, HostPacingNames, 2, nullptr))
+				{
+					Plugin::options.hostPacingMode.store(hostPacing, std::memory_order_relaxed);
+					api->SetInt(self, "HostPacingMode", hostPacing);
+					Pacing::HostPresentWait::RefreshPolicy();
+				}
+				HelpMarker("Controls frame pacing on the DX12 XeFG host route (3x+; 2x uses XeFG native pacing).\n"
+						   "Overridden by XEFG_PACING_MODE=auto|hostwait|xefg.");
+
+				static const char* const FlipMeterNames[] = { "Auto", "On", "Off" };
+				int32_t flipMeter = std::clamp(Plugin::options.nvFlipMeteringMode.load(std::memory_order_relaxed), 0, 2);
+				if (api->Combo("Host NV flip metering", &flipMeter, FlipMeterNames, 3, nullptr))
+				{
+					Plugin::options.nvFlipMeteringMode.store(flipMeter, std::memory_order_relaxed);
+					api->SetInt(self, "HostFlipMetering", flipMeter);
+					Pacing::HostPresentWait::RefreshPolicy();
+				}
+				HelpMarker("Uses NVIDIA NvAPI_D3D12_SetFlipConfig on the DX12 host route when available.\n"
+						   "Overridden by XEFG_FLIP_METERING=auto|on|off.");
+
+				const auto ps = Pacing::HostPresentWait::GetStatusSnapshot();
+				if (ps.active)
+				{
+					const std::string pLine = std::format("Host pacing: {} ({}x, rate {:.2f} ms, p50/p95 {:.2f}/{:.2f} ms, late {})",
+						ps.state, ps.fgFactor, ps.rateMs, ps.p50Ms, ps.p95Ms, ps.lateFrames);
+					Green(pLine.c_str());
+				}
+				else if (ps.poisoned)
+				{
+					Red("Host pacing: poisoned (restart game)");
+				}
+				else if (hs.attached)
+				{
+					const std::string pLine = std::format("Host pacing: {}", ps.state);
+					Yellow(pLine.c_str());
+				}
+			}
+
+			if (uiVis.showVulkanPacing)
+			{
+				bool autoVrr = Plugin::options.autoVrrPacing;
+				{
+					ScopedDisable dis(isD3D12);
+					if (api->Checkbox("Auto VRR pacing (Hz - 3)", &autoVrr))
 					{
-						ScopedDisable dis(isVulkan);
-						if (api->Button("Revert to 2x default (Admin)"))
+						Plugin::options.autoVrrPacing = autoVrr;
+						api->SetBool(self, "AutoVrrPacing", autoVrr);
+						NotifySettingChanged(NoticeKind::LiveSaved, "Auto VRR pacing");
+					}
+				}
+				HelpMarker("Keeps Vulkan frame pacing just under your monitor refresh rate (Hz - 3)\n"
+						   "so FreeSync / G-Sync stays smooth without V-Sync input lag.\n"
+						   "Avoid combining with RTSS / NVCP / AMD Chill FPS caps to prevent double-limiting stutter.");
+
+				bool vkSourcePacing = Plugin::options.vkSourcePacing;
+				{
+					ScopedDisable dis(isD3D12);
+					if (api->Checkbox("Vulkan MFG 3x+ source pacing", &vkSourcePacing))
+					{
+						Plugin::options.vkSourcePacing = vkSourcePacing;
+						api->SetBool(self, "VulkanSourcePacing", vkSourcePacing);
+						NotifySettingChanged(NoticeKind::LiveSaved, "Vulkan MFG 3x+ source pacing");
+					}
+				}
+				HelpMarker("Opt-in (OFF by default, Vulkan only): gently pads the short half of persistent\n"
+						   "short/long source-frame alternation at 3x-6x MFG (<= 4% FPS budget, <= 2.5 ms).\n"
+						   "Stays idle on steady frames, 2x FG, V-Sync FIFO, hitches, and D3D12.");
+			}
+
+			if (uiVis.showVulkanAmdAntiLag)
+			{
+				bool vkAmdAntiLag = Plugin::options.vkAmdAntiLag;
+				{
+					ScopedDisable dis(isD3D12);
+					if (api->Checkbox("AMD Anti-Lag 2 (Vulkan, experimental)", &vkAmdAntiLag))
+					{
+						Plugin::options.vkAmdAntiLag = vkAmdAntiLag;
+						api->SetBool(self, "VkAmdAntiLag", vkAmdAntiLag);
+						NotifySettingChanged(NoticeKind::RestartGame, "AMD Anti-Lag 2 (Vulkan)");
+					}
+				}
+				HelpMarker("Opt-in (OFF by default; requires game restart): enables VK_AMD_anti_lag\n"
+						   "on AMD GPUs in Vulkan games to reduce input latency during Frame Generation.\n"
+						   "WARNING: Keep OFF if the game or OptiScaler already enables Anti-Lag 2 or\n"
+						   "Reflex, as running two low-latency pacers together can cause stutter or hangs.");
+			}
+
+			if (uiVis.showVulkanPacing)
+			{
+				bool spinSleep = Plugin::options.pacingSpinlockSleep;
+				{
+					ScopedDisable dis(isD3D12);
+					if (api->Checkbox("Pacing spinlock sleep (lower CPU)", &spinSleep))
+					{
+						Plugin::options.pacingSpinlockSleep = spinSleep;
+						api->SetBool(self, "PacingSpinlockSleep", spinSleep);
+						NotifySettingChanged(NoticeKind::LiveSaved, "Pacing spinlock sleep");
+					}
+				}
+				HelpMarker("Lets your processor rest briefly between frames on Vulkan games to reduce\n"
+						   "CPU usage and heat. Turn OFF if frame timing feels less steady.");
+			}
+
+			bool vramGuard = Plugin::options.vramGuard;
+			if (api->Checkbox("Adaptive VRAM guard", &vramGuard))
+			{
+				Plugin::options.vramGuard = vramGuard;
+				api->SetBool(self, "VramGuard", vramGuard);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Adaptive VRAM guard");
+			}
+			HelpMarker("Watches your graphics card memory. When memory is almost full,\n"
+					   "it temporarily lowers 3x-6x down to 2x to prevent heavy stuttering.");
+
+			// AMD RDNA 4+ Flip Meter (6x) multi-GPU registry section (shown only on AMD D3D12 when an RDNA 4+ GPU is detected)
+			if (uiVis.showAmdFlipMeter)
+			{
+				AmdFlipMeterReg::ScanResult snap;
+				bool scanned = false;
+				{
+					std::scoped_lock lock(amdFlipMeterMutex);
+					snap = amdFlipMeterState;
+					scanned = amdFlipMeterScanned;
+				}
+				if (!scanned)
+				{
+					RefreshAmdFlipMeterState(false);
+					std::scoped_lock lock(amdFlipMeterMutex);
+					snap = amdFlipMeterState;
+				}
+				if (!snap.rdna4Adapters.empty())
+				{
+					api->Section("AMD RDNA 4 Flip Meter (6x)");
+					for (const auto& a : snap.rdna4Adapters)
+					{
+						const bool ok = a.valuePresent && a.currentValue >= AmdFlipMeterReg::kTargetMaxGenFrames;
+						const auto line = std::format("{} [{}] \xC2\xB7 {}",
+							a.driverDesc, a.subkeyUtf8,
+							ok ? std::format("6x unlocked ({})", a.currentValue)
+							   : (a.valuePresent ? std::format("value={} (below 5)", a.currentValue) : std::string("2x default")));
+						if (ok)
+							Green(line.c_str());
+						else
+							Yellow(line.c_str());
+					}
+					if (snap.rebootRecommended)
+						Yellow("Restart your PC (Windows) so the AMD driver activates this change.");
+
+					if (!snap.allConfigured)
+					{
 						{
-							if (AmdFlipMeterReg::LaunchElevatedApply(snap, true))
+							ScopedDisable dis(isVulkan);
+							if (api->Button("Apply 6x FlipMeter (Admin)"))
 							{
-								Sleep(250);
-								RefreshAmdFlipMeterState(false);
-								std::scoped_lock lock(amdFlipMeterMutex);
-								amdFlipMeterState.rebootRecommended = true;
-								NotifySettingChanged(NoticeKind::RestartPc, "AMD RDNA 4 Flip Meter");
+								if (AmdFlipMeterReg::LaunchElevatedApply(snap, false))
+								{
+									Sleep(250);
+									RefreshAmdFlipMeterState(false);
+									std::scoped_lock lock(amdFlipMeterMutex);
+									amdFlipMeterState.appliedThisSession = true;
+									amdFlipMeterState.rebootRecommended = true;
+									NotifySettingChanged(NoticeKind::RestartPc, "AMD RDNA 4 Flip Meter");
+								}
 							}
 						}
+						HelpMarker("Unlocks smoother 3x-6x frame pacing in the AMD driver for your RX 9000 card.\n"
+								   "Automatically selects your AMD RDNA 4 card and ignores integrated graphics.\n"
+								   "Requires Admin permission and restarting Windows afterwards.");
 					}
-					HelpMarker("Restores the AMD driver's original 2x frame pacing limit on your RX 9000 card.\n"
-							   "Requires Admin permission and restarting Windows afterwards.");
+					else
+					{
+						{
+							ScopedDisable dis(isVulkan);
+							if (api->Button("Revert to 2x default (Admin)"))
+							{
+								if (AmdFlipMeterReg::LaunchElevatedApply(snap, true))
+								{
+									Sleep(250);
+									RefreshAmdFlipMeterState(false);
+									std::scoped_lock lock(amdFlipMeterMutex);
+									amdFlipMeterState.rebootRecommended = true;
+									NotifySettingChanged(NoticeKind::RestartPc, "AMD RDNA 4 Flip Meter");
+								}
+							}
+						}
+						HelpMarker("Restores the AMD driver's original 2x frame pacing limit on your RX 9000 card.\n"
+								   "Requires Admin permission and restarting Windows afterwards.");
+					}
+					api->SameLine();
+					if (api->Button("Recheck##AmdFlipMeter"))
+						RefreshAmdFlipMeterState(false);
+					HelpMarker("Checks Windows settings again to confirm whether 6x Flip Meter is active.");
 				}
-				api->SameLine();
-				if (api->Button("Recheck##AmdFlipMeter"))
-					RefreshAmdFlipMeterState(false);
-				HelpMarker("Checks Windows settings again to confirm whether 6x Flip Meter is active.");
 			}
 		}
 
-		api->Section("Extended XeFG Overrides");
-
-		static constexpr const char* TriStateNames[] = { "Auto (Game)", "Force Off", "Force On" };
-
-		int32_t depthOv = Plugin::options.depthInvertedOverride.load();
-		if (api->Combo("Depth inverted", &depthOv, TriStateNames, 3, nullptr))
+		if (Group("diag", "Diagnostics", false))
 		{
-			Plugin::options.depthInvertedOverride = depthOv;
-			api->SetInt(self, "DepthInvertedOverride", depthOv);
-			NotifySettingChanged(NoticeKind::LiveSaved, "Depth inverted");
-		}
-		HelpMarker("Fixes broken background/foreground blurring if a game sends depth backwards.\n"
-				   "Leave on 'Auto (Game)' unless generated frames look heavily distorted.");
-
-		int32_t jitterOv = Plugin::options.jitteredMvOverride.load();
-		if (api->Combo("Jittered motion vectors", &jitterOv, TriStateNames, 3, nullptr))
-		{
-			Plugin::options.jitteredMvOverride = jitterOv;
-			api->SetInt(self, "JitteredMvOverride", jitterOv);
-			NotifySettingChanged(NoticeKind::LiveSaved, "Jittered motion vectors");
-		}
-		HelpMarker("Fixes shaky or vibrating edges in games that send jittered motion data.\n"
-				   "Leave on 'Auto (Game)' unless thin edges shimmer during motion.");
-
-		static const char* const MvEdgeFixNames[] = { "Off", "1 (Edge-only)", "2 (Dilate 3x3 + Edge)" };
-		int32_t mvEdgeFix = std::clamp(Plugin::options.mvEdgeFixMode.load(), 0, 2);
-		{
-			ScopedDisable dis(!isD3D12);
-			if (api->Combo("MV edge fix", &mvEdgeFix, MvEdgeFixNames, 3, nullptr))
+			bool debugLines = Plugin::options.debugLines;
+			if (api->Checkbox("Debug lines", &debugLines))
 			{
-				Plugin::options.mvEdgeFixMode = mvEdgeFix;
-				api->SetInt(self, "MvEdgeFixMode", mvEdgeFix);
-				NotifySettingChanged(NoticeKind::LiveSaved, "MV edge fix");
+				Plugin::options.debugLines = debugLines;
+				NotifySettingChanged(NoticeKind::LiveTemp, "Debug lines");
 			}
-		}
-		HelpMarker("Repairs missing or background-bleeding motion vectors at foreground silhouettes\n"
-				   "(e.g. car trails or ghosting behind fast-moving objects over scrolling roads/backgrounds).\n"
-				   "Leave on 'Off' unless you see ghosting trails behind moving objects:\n"
-				   "  - 1 (Edge-only): cleans silhouette edge pixels only (recommended to try first).\n"
-				   "  - 2 (Dilate 3x3 + Edge): dilates foreground MVs across a 3x3 neighborhood first;\n"
-				   "    try if mode 1 still leaves faint trails, though it can over-dilate thin details.\n"
-				   "D3D12 only. XEFG_MV_EDGE_FIX overrides this at startup.");
+			HelpMarker("Test mode: draws Intel's built-in indicator lines on generated frames\n"
+					   "so you can visually confirm frame generation is running.");
 
-		static const char* const UiAlphaNames[] = { "Auto", "Straight", "Premultiplied" };
-		int32_t uiAlpha = std::clamp(Plugin::options.uiAlphaMode.load(), 0, 2);
-		{
-			ScopedDisable dis(isD3D12);
-			if (api->Combo("UI alpha mode", &uiAlpha, UiAlphaNames, 3, nullptr))
+			bool loggingOn = Plugin::options.logging;
+			if (api->Checkbox("Enable logging", &loggingOn))
 			{
-				Plugin::options.uiAlphaMode = uiAlpha;
-				api->SetInt(self, "UiAlphaMode", uiAlpha);
-				NotifySettingChanged(NoticeKind::LiveSaved, "UI alpha mode");
+				Plugin::options.logging = loggingOn;
+				Log::SetEnabled(loggingOn);
+				api->SetBool(self, "Logging", loggingOn);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Enable logging");
+			}
+			HelpMarker("Writes startup diagnostics, HUD tier switches, and crash/TDR records to\n"
+					   "dlssg_to_xefg_intel_is_better.log. Turn OFF for zero disk I/O.");
+
+			bool crashDump = Plugin::options.crashMiniDump;
+			if (api->Checkbox("Crash minidump (.dmp)", &crashDump))
+			{
+				Plugin::options.crashMiniDump = crashDump;
+				Log::SetCrashMiniDumpEnabled(crashDump);
+				api->SetBool(self, "CrashMiniDump", crashDump);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Crash minidump");
+			}
+			HelpMarker("Off by default. Writes a compact .dmp next to the mod on unhandled crash,\n"
+					   "DX12 TDR/DRED, or in-flight hang (or set XEFG_CRASH_MINIDUMP=1).\n"
+					   "For fastfails/external hangs that skip app filters, use Windows WER LocalDumps.");
+
+			if (uiVis.showD3D12Diagnostics)
+			{
+				bool forceDred = Plugin::options.forceDred;
+				{
+					ScopedDisable dis(isVulkan);
+					if (api->Checkbox("Force DRED crash diagnostics (DX12)", &forceDred))
+					{
+						Plugin::options.forceDred = forceDred;
+						api->SetBool(self, "ForceDRED", forceDred);
+						NotifySettingChanged(NoticeKind::RestartGame, "Force DRED crash diagnostics");
+					}
+				}
+				HelpMarker("DirectX 12 only (opt-in; 0% overhead when OFF): enables D3D12 DRED\n"
+						   "AutoBreadcrumbs + GPU Page Fault tracking so TDR crashes log the exact\n"
+						   "unfinished command list and faulting resource. Adds slight GPU overhead\n"
+						   "while ON; click 'Save Settings' and restart the game to apply.");
+			}
+
+			bool gpuProf = Plugin::options.gpuProfiler;
+			if (api->Checkbox("Per-stage GPU profiler", &gpuProf))
+			{
+				Plugin::options.gpuProfiler = gpuProf;
+				NotifySettingChanged(NoticeKind::LiveTemp, "Per-stage GPU profiler");
+			}
+			HelpMarker("Measures real GPU time per stage (Total / Interp / HUD) in Status above.\n"
+					   "Set XEFG_GPU_PROFILER=1 to log 60-frame averages (D3D12 & native Vulkan; not supported on vkd3d interop).\n"
+					   "Zero overhead when OFF (allocates no query heap or readback buffer).");
+
+			if (uiVis.showAmdWmmaTuning)
+			{
+				bool wmmaBench = Plugin::options.wmmaGpuBench;
+				{
+					ScopedDisable dis(!isVulkan && !isD3D12);
+					if (api->Checkbox("WMMA GPU bench (log)", &wmmaBench))
+					{
+						Plugin::options.wmmaGpuBench = wmmaBench;
+						api->SetBool(self, "WmmaGpuBench", wmmaBench);
+						NotifySettingChanged(isVulkan ? NoticeKind::LiveSaved : NoticeKind::RestartGame, "WMMA GPU bench (log)");
+					}
+				}
+				HelpMarker("For testing & A/B benchmarks (OFF by default; 0% overhead when OFF).\n"
+						   "Logs periodic GPU batch timing (exec_p50 / stall) to the log file.\n"
+						   "On the native D3D12 route it times each XeFG::Execute on the game's queue\n"
+						   "(same wmma_gpu_bench line, with \"route\" and \"queue\" fields).\n"
+						   "Applies live on Vulkan and native D3D12; on DX12->Vulkan WMMA click 'Save Settings' and restart.");
+				if (gpuBenchRestartNeeded)
+				{
+					api->SameLine();
+					Yellow("(Save Settings & restart game)");
+				}
+			}
+
+			if (uiVis.showAmdWmmaD3D12)
+			{
+				bool layerBench = Plugin::options.coopLayerBench;
+				{
+					ScopedDisable dis(isVulkan || !vkWmmaBridge);
+					if (api->Checkbox("Per-layer AI timing (Benchmark)", &layerBench))
+					{
+						Plugin::options.coopLayerBench = layerBench;
+						api->SetBool(self, "CoopLayerBench", layerBench);
+						NotifySettingChanged(NoticeKind::RestartGame, "Per-layer AI timing (Benchmark)");
+					}
+				}
+				HelpMarker("For testing & bug reports only (OFF by default; 0% performance cost when OFF).\n"
+						   "Logs how fast each step of the AMD AI model runs so developers can tune your GPU.\n"
+						   "Leave OFF for normal gaming. Click 'Save Settings' and restart the game to apply.");
+				if (layerBenchRestartNeeded)
+				{
+					api->SameLine();
+					Yellow("(Save Settings & restart game)");
+				}
+			}
+
+			bool splitCmp = Plugin::options.hudSplitCompare;
+			if (api->Checkbox("Split-screen compare", &splitCmp))
+			{
+				Plugin::options.hudSplitCompare = splitCmp;
+				NotifySettingChanged(NoticeKind::LiveTemp, "Split-screen compare");
+			}
+			HelpMarker("Debug split view: left = original real frame, right = generated/HUD-protected output.\n"
+					   "Zero overhead when OFF.");
+			if (splitCmp)
+			{
+				float splitPos = Plugin::options.hudSplitPos.load();
+				if (api->SliderFloat("Split position", &splitPos, 0.05f, 0.95f, "%.2f"))
+				{
+					Plugin::options.hudSplitPos = splitPos;
+					NotifySettingChanged(NoticeKind::LiveTemp, "Split position");
+				}
+				HelpMarker("Moves the vertical split divider between the original frame (left)\n"
+						   "and the generated/HUD-protected output (right). Applies immediately.");
 			}
 		}
-		HelpMarker("Fixes dark borders or glowing halos around HUD icons in HDR Vulkan games.\n"
-				   "Leave on 'Auto' unless HUD edges look dark or washed out.");
 
-		bool ignoreReset = Plugin::options.ignoreGameReset;
-		if (api->Checkbox("Ignore game Reset signals", &ignoreReset))
+		if (uiVis.showAmdWmmaTuning && Group("dev_ab", "Developer A/B", false))
 		{
-			Plugin::options.ignoreGameReset = ignoreReset;
-			api->SetBool(self, "IgnoreGameReset", ignoreReset);
-			NotifySettingChanged(NoticeKind::LiveSaved, "Ignore game Reset signals");
+			static const char* const FlowLdsModeNames[] = {
+				"Auto / Double (Default)",
+				"Single Window (~12.1 KB)",
+				"Single Weight (~10.4 KB)",
+				"Single Both (~7.5 KB)"
+			};
+			int32_t flowLdsMode = static_cast<int32_t>(VulkanPolicy::GetFlowLdsMode());
+			{
+				ScopedDisable dis(!isVulkan && !vkWmmaBridge);
+				if (api->Combo("Flow LDS buffering (A/B test)", &flowLdsMode, FlowLdsModeNames, 4, nullptr))
+				{
+					flowLdsMode = std::clamp(flowLdsMode, 0, 3);
+					Plugin::options.coopFlowLdsMode.store(flowLdsMode, std::memory_order_relaxed);
+					VulkanPolicy::SetFlowLdsMode(static_cast<VulkanPolicy::FlowLdsMode>(flowLdsMode));
+					NotifySettingChanged(NoticeKind::LiveTemp, "Flow LDS buffering (A/B test)");
+				}
+			}
+			HelpMarker("Session-only A/B toggle for AMD WMMA Flow layers.\n"
+					   "Auto uses Double for IN=14 and Single Both for IN=4 on RDNA 3 dGPU, and Double elsewhere.\n"
+					   "Switches live without restarting the game. Not saved across restarts.");
+
+			bool upSkipCache = VulkanPolicy::GetUpSkipCacheEnabled();
+			{
+				ScopedDisable dis(!isVulkan && !vkWmmaBridge);
+				if (api->Checkbox("UpSkip 10x10 LDS cache (A/B test)", &upSkipCache))
+				{
+					Plugin::options.coopUpSkipCache.store(upSkipCache, std::memory_order_relaxed);
+					VulkanPolicy::SetUpSkipCacheEnabled(upSkipCache);
+					NotifySettingChanged(NoticeKind::LiveTemp, "UpSkip 10x10 LDS cache (A/B test)");
+				}
+			}
+			HelpMarker("Session-only A/B toggle (default OFF): caches 10x10 half-res inputs in 1.6 KB LDS\n"
+					   "for UpSkip decoders 3ed03daf (IN=1) and cb391582 (IN=2) to cut redundant VMEM fetches.\n"
+					   "Switches live without restarting. Not saved across restarts.");
 		}
-		HelpMarker("Fixes rare games where frame generation stutters or turns itself off\n"
-				   "every frame because the game keeps sending false reset signals.");
 
 		api->Spacing();
 		api->Separator();
@@ -1674,7 +1691,6 @@ namespace
 		Plugin::NoteTabDrawn();
 		DrawStatus();
 		DrawVulkan();
-		DrawVulkanModels();
 		DrawSettings();
 	}
 
