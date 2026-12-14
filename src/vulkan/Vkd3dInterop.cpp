@@ -11,6 +11,7 @@
 #include "VulkanCoopMat.h"
 #include "../MfgKernels.h"
 #include "../XeFG.h"
+#include "../MfgPort/Cuda/OverlayNative.h"
 
 #include <atomic>
 #include <iterator>
@@ -629,8 +630,20 @@ NGXResult Runtime::Evaluate(ID3D12GraphicsCommandList* d3dCmdList, const NGXPara
 	if (!IsAvailable() || !d3dCmdList || !invokeEval)
 		return NGX_FAIL_PLATFORM_ERROR;
 
+	// Unwrap ReShade 6.7+ / overlay command-list proxies before vkd3d interop (same idea as upstream WithoutReShade in src/Vkd3d.h, GPL-3).
+	Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> unwrapped;
+	ID3D12GraphicsCommandList* interopCmdList = d3dCmdList;
+	if (single_overlay::native::Unwrap<ID3D12GraphicsCommandList>(d3dCmdList, unwrapped) &&
+	    unwrapped && unwrapped.Get() != d3dCmdList)
+	{
+		interopCmdList = unwrapped.Get();
+		static std::atomic<bool> sLoggedUnwrap{false};
+		if (!sLoggedUnwrap.exchange(true, std::memory_order_acq_rel))
+			Log::Info("vkd3d_interop \"cmdlist\":\"unwrapped\",\"wrapper\":\"overlay\"");
+	}
+
 	// Step 1: BeginVkCommandBufferInterop (records directly into vkd3d's active VkCommandBuffer).
-	ScopedCommandBufferInterop scopedInterop(m_interop.Get(), d3dCmdList);
+	ScopedCommandBufferInterop scopedInterop(m_interop.Get(), interopCmdList);
 	if (!scopedInterop.Active())
 	{
 		Vkd3dInteropPolicy::RuntimeStepOutcome outcome{};

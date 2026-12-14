@@ -148,6 +148,7 @@ private:
 		bool loggedSplatInputsReady = false;
 		// Set once per context after logging mv_edge_fix active/skipped diagnostics (v17r77)
 		bool loggedMvEdgeFix = false;
+		uint32_t loggedMvEdgeFixMode = 0;
 		// Set when retired via DeferredDestroy upon context replacement so ~Context() does not reset the new live bridge
 		bool retiredForReplacement = false;
 		// Assigned ONLY after XeFG::CreateContext() and XeFG::Init() succeed; 0 means unowned/failed init.

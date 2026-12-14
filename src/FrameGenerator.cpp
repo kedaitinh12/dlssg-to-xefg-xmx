@@ -2275,16 +2275,10 @@ static xefg_splat_policy::SplatPadOverride ReadSplatPadEnvOverride() noexcept
 	return sOverride;
 }
 
-static MvEdgeFixPolicy::Mode ReadMvEdgeFixEnvMode() noexcept
+static MvEdgeFixPolicy::Mode ReadMvEdgeFixMode() noexcept
 {
-	static const MvEdgeFixPolicy::Mode sMode = []() noexcept {
-		wchar_t buf[16]{};
-		const DWORD len = GetEnvironmentVariableW(L"XEFG_MV_EDGE_FIX", buf, static_cast<DWORD>(std::size(buf)));
-		if (len > 0 && len < std::size(buf))
-			return MvEdgeFixPolicy::ParseModeWide(std::wstring_view(buf, len));
-		return MvEdgeFixPolicy::Mode::Off;
-	}();
-	return sMode;
+	return static_cast<MvEdgeFixPolicy::Mode>(
+		std::clamp(Plugin::options.mvEdgeFixMode.load(std::memory_order_relaxed), 0, 2));
 }
 
 bool FrameGenerator::HalfUsable(ID3D12Resource* depth, ID3D12Resource* mvecs,
@@ -2527,7 +2521,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	// 3-Tier Adaptive HUD Protection (Tier 3 Hybrid = Tone-Map Match + Static HUD Mask): poll readbacks & evaluate.
 	const auto requestedHudMode = static_cast<HudTier::Mode>(
 		std::clamp(Plugin::options.hudTierMode.load(std::memory_order_relaxed), 0, 4));
-	const auto mvEdgeFixEnvMode = ReadMvEdgeFixEnvMode();
+	const auto mvEdgeFixEnvMode = ReadMvEdgeFixMode();
 	const bool needHudCompute = (requestedHudMode != HudTier::Mode::Off) ||
 		Plugin::options.hudSplitCompare.load(std::memory_order_relaxed) ||
 		(mvecJittered && wanted.model == MfgKernels::MfgModel) ||
@@ -3475,9 +3469,11 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 				edgeFlags, planes.nearPlane, planes.farPlane,
 				static_cast<uint32_t>(mvEdgeFixEnvMode));
 
-			if (!context->loggedMvEdgeFix)
+			const uint32_t curEdgeMode = static_cast<uint32_t>(mvEdgeFixEnvMode);
+			if (!context->loggedMvEdgeFix || context->loggedMvEdgeFixMode != curEdgeMode)
 			{
 				context->loggedMvEdgeFix = true;
+				context->loggedMvEdgeFixMode = curEdgeMode;
 				Log::Info("mv_edge_fix \"state\":\"active\",\"mode\":{},\"mv_fmt\":{},\"depth_fmt\":{},\"depth_inverted\":{},\"near\":{:.4f},\"far\":{:.4f},\"unjitter_folded\":{}",
 					static_cast<uint32_t>(mvEdgeFixEnvMode),
 					static_cast<uint32_t>(frame.mvecs->GetDesc().Format),

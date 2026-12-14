@@ -79,6 +79,8 @@ namespace Plugin
 		// Extended XeFG flag overrides: 0 = Auto (game), 1 = Force Off, 2 = Force On
 		std::atomic<int32_t> depthInvertedOverride = 0;
 		std::atomic<int32_t> jitteredMvOverride = 0;
+		// Opt-in MV edge pre-pass (v17r77): 0 = Off, 1 = Edge-only, 2 = Dilate 3x3 + Edge (D3D12)
+		std::atomic<int32_t> mvEdgeFixMode = 0;
 		// UI alpha mode for Vulkan separate UI texture: 0 = Auto, 1 = Straight, 2 = Premultiplied (RTX-Encore xefgUiAlpha)
 		std::atomic<int32_t> uiAlphaMode = 0;
 		// 3-Tier Adaptive HUD Protection mode: 0 = Auto (3-Tier), 1 = Tier 1 Native Only, 2 = Tier 2 HUD-Diff Composite, 3 = Tier 3 Hybrid, 4 = Off (Pure XeFG / Max FPS)

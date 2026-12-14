@@ -7,6 +7,7 @@
 #include "MfgPort/Wmma/wmma_route.h"
 #include "MfgPort/Wmma/MfgUNetChainPolicy.h"
 #include "HudTierPolicy.h"
+#include "MvEdgeFixPolicy.h"
 #include "AmdFlipMeterReg.h"
 #include "DisableSentinel.h"
 #include "WineCompat.h"
@@ -1539,6 +1540,25 @@ namespace
 		HelpMarker("Fixes shaky or vibrating edges in games that send jittered motion data.\n"
 				   "Leave on 'Auto (Game)' unless thin edges shimmer during motion.");
 
+		static const char* const MvEdgeFixNames[] = { "Off", "1 (Edge-only)", "2 (Dilate 3x3 + Edge)" };
+		int32_t mvEdgeFix = std::clamp(Plugin::options.mvEdgeFixMode.load(), 0, 2);
+		{
+			ScopedDisable dis(!isD3D12);
+			if (api->Combo("MV edge fix", &mvEdgeFix, MvEdgeFixNames, 3, nullptr))
+			{
+				Plugin::options.mvEdgeFixMode = mvEdgeFix;
+				api->SetInt(self, "MvEdgeFixMode", mvEdgeFix);
+				NotifySettingChanged(NoticeKind::LiveSaved, "MV edge fix");
+			}
+		}
+		HelpMarker("Repairs missing or background-bleeding motion vectors at foreground silhouettes\n"
+				   "(e.g. car trails or ghosting behind fast-moving objects over scrolling roads/backgrounds).\n"
+				   "Leave on 'Off' unless you see ghosting trails behind moving objects:\n"
+				   "  - 1 (Edge-only): cleans silhouette edge pixels only (recommended to try first).\n"
+				   "  - 2 (Dilate 3x3 + Edge): dilates foreground MVs across a 3x3 neighborhood first;\n"
+				   "    try if mode 1 still leaves faint trails, though it can over-dilate thin details.\n"
+				   "D3D12 only. XEFG_MV_EDGE_FIX overrides this at startup.");
+
 		static const char* const UiAlphaNames[] = { "Auto", "Straight", "Premultiplied" };
 		int32_t uiAlpha = std::clamp(Plugin::options.uiAlphaMode.load(), 0, 2);
 		{
@@ -1579,7 +1599,7 @@ namespace
 			static const char* const kAllKeys[] = {
 				"NetworkPath", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag",
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
-				"DepthInvertedOverride", "JitteredMvOverride", "UiAlphaMode", "HudTierMode",
+				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows"
 			};
@@ -1616,6 +1636,7 @@ namespace
 			Plugin::options.pacingSpinlockSleep = false;
 			Plugin::options.depthInvertedOverride = 0;
 			Plugin::options.jitteredMvOverride = 0;
+			Plugin::options.mvEdgeFixMode = 0;
 			Plugin::options.uiAlphaMode = 0;
 			Plugin::options.hudTierMode = 0;
 			Plugin::options.toneMapMatchMode = 0;
@@ -2118,6 +2139,13 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.pacingSpinlockSleep = api->GetBool(self, "PacingSpinlockSleep", Plugin::options.pacingSpinlockSleep);
 	Plugin::options.depthInvertedOverride = std::clamp(api->GetInt(self, "DepthInvertedOverride", 0), 0, 2);
 	Plugin::options.jitteredMvOverride = std::clamp(api->GetInt(self, "JitteredMvOverride", 0), 0, 2);
+	Plugin::options.mvEdgeFixMode = std::clamp(api->GetInt(self, "MvEdgeFixMode", 0), 0, 2);
+	if (wchar_t mefEnv[16]{}; true)
+	{
+		const DWORD mefLen = GetEnvironmentVariableW(L"XEFG_MV_EDGE_FIX", mefEnv, static_cast<DWORD>(std::size(mefEnv)));
+		if (mefLen > 0 && mefLen < std::size(mefEnv))
+			Plugin::options.mvEdgeFixMode = static_cast<int32_t>(MvEdgeFixPolicy::ParseModeWide(std::wstring_view(mefEnv, mefLen)));
+	}
 	Plugin::options.uiAlphaMode = std::clamp(api->GetInt(self, "UiAlphaMode", 0), 0, 2);
 	Plugin::options.hudTierMode = std::clamp(api->GetInt(self, "HudTierMode", 0), 0, 4);
 	Plugin::options.toneMapMatchMode = std::clamp(api->GetInt(self, "ToneMapMatchMode", 0), 0, 2);
