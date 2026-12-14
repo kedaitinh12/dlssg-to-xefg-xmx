@@ -20,6 +20,8 @@ if [ -z "$dir" ] || [ ! -d "$dir" ]; then
     echo "Usage: bash $0 /path/to/xefg_mfg_programs/vulkan/coopmat"
     exit 1
 fi
+# Absolute path: dirname "." would stay "." and the dot-fuse step would scan coopmat instead of vulkan
+dir="$(cd "$dir" && pwd)"
 summary="$here/xefg_rdna3_linux_isa_stats.sh"
 if [ ! -f "$summary" ]; then
     echo "xefg_rdna3_linux_isa_stats.sh is missing. Put it next to this script."
@@ -79,6 +81,11 @@ fuselog="$out/${n}_dotfuse.log"
 echo
 echo "Dot fuse check on: $progs"
 "$tool" --dot-fuse "$progs" > "$fuselog" 2>> "$out/${n}_offline_errors.txt"
+frc=$?
+if [ "$frc" -ne 0 ] && [ "$frc" -ne 5 ]; then
+    echo "The dot fuse step stopped (code $frc):"
+    cat "$out/${n}_offline_errors.txt"
+fi
 grep -h 'dot_fuse_offline\|dot_fuse_total\|^DECISION' "$fuselog" | sed 's/^\[offline\] \[info\] //'
 fusefail=$(grep -c 'dot_fuse_isa "program":"[^"]*","error"' "$fuselog")
 [ "$fusefail" -gt 0 ] && echo "Note: $fusefail programs did not compile (listed in the log)."

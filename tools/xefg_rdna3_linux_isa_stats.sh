@@ -43,7 +43,7 @@ cp -f "$log" "$out/$name.log"
             if (!c) continue
             name = substr(pairs[i], 1, c - 1); value = substr(pairs[i], c + 1)
             lname = tolower(name)
-            if (name ~ /VGPR/ && lname !~ /spill|avail|max/ && vgpr == "?") vgpr = value
+            if (lname ~ /vgpr/ && lname !~ /spill|avail|max/ && vgpr == "?") vgpr = value
             if (lname ~ /scratch|spill/) {
                 detail = detail " " name "=" value
                 if (value + 0 > 0) spill++

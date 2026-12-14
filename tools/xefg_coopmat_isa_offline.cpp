@@ -452,17 +452,40 @@ int main(int argc, char** argv)
 	vk.vkEnumeratePhysicalDevices(inst, &count, nullptr);
 	std::vector<VkPhysicalDevice> gpus(count);
 	vk.vkEnumeratePhysicalDevices(inst, &count, gpus.data());
+	// Prefer a discrete AMD GPU with cooperative matrix: a Ryzen iGPU can come first in the list (RDNA 2 has no
+	// VK_KHR_cooperative_matrix, an RDNA 3 APU is not the card under test)
+	auto hasCoop = [&](VkPhysicalDevice g) {
+		uint32_t n = 0;
+		vk.vkEnumerateDeviceExtensionProperties(g, nullptr, &n, nullptr);
+		std::vector<VkExtensionProperties> e(n);
+		vk.vkEnumerateDeviceExtensionProperties(g, nullptr, &n, e.data());
+		return std::any_of(e.begin(), e.end(), [](const auto& x) {
+			return std::strcmp(x.extensionName, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME) == 0;
+		});
+	};
 	VkPhysicalDevice gpu = VK_NULL_HANDLE;
 	VkPhysicalDeviceProperties props{};
-	for (auto g : gpus)
+	for (int pass = 0; pass < 3 && !gpu; ++pass)
 	{
-		vk.vkGetPhysicalDeviceProperties(g, &props);
-		if (props.vendorID == 0x1002u)
+		for (auto g : gpus)
 		{
-			gpu = g;
-			break;
+			VkPhysicalDeviceProperties p{};
+			vk.vkGetPhysicalDeviceProperties(g, &p);
+			if (p.vendorID != 0x1002u)
+				continue;
+			const bool discrete = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+			// pass 0: discrete + coopmat, pass 1: any AMD + coopmat, pass 2: any AMD (fails later with a clear error)
+			if ((pass == 0 && discrete && hasCoop(g)) || (pass == 1 && hasCoop(g)) || pass == 2)
+			{
+				gpu = g;
+				props = p;
+				break;
+			}
 		}
 	}
+	if (gpu)
+		std::fprintf(stderr, "using %s (%s)\n", props.deviceName,
+			props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? "discrete" : "integrated/other");
 	if (!gpu)
 	{
 		std::fprintf(stderr, "error: no AMD Vulkan device\n");
