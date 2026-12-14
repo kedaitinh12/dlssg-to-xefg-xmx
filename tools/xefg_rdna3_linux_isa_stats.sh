@@ -19,14 +19,21 @@ cp -f "$log" "$out/$name.log"
 {
     route=$(grep 'coopmat_route_vk ' "$log" | tail -n 1)
     echo "route : ${route:-NO coopmat_route_vk line}"
-    grep 'coopmat_isa ' "$log" | awk '
+    grep 'coopmat_isa ' "$log" | grep '"stats":"' | awk '
     {
         kernel = "?"; wave = "?"; flow = ""; stats = ""
         if (match($0, /"kernel":"[^"]*"/)) kernel = substr($0, RSTART + 10, RLENGTH - 11)
         if (match($0, /"wave":[0-9]+/)) wave = substr($0, RSTART + 7, RLENGTH - 7)
         if (match($0, /"flow_lds":"[^"]*"/)) flow = substr($0, RSTART + 12, RLENGTH - 13)
         if (match($0, /"stats":"[^"]*"/)) stats = substr($0, RSTART + 9, RLENGTH - 10)
-        key = kernel "|" wave "|" flow
+        program = "?"; shape = ""
+        if (match($0, /"program":"[^"]*"/)) program = substr($0, RSTART + 11, RLENGTH - 12)
+        if (match($0, /"stride":[0-9]+,"local_x":[0-9]+,"tile_h":[0-9]+/)) {
+            split(substr($0, RSTART, RLENGTH), sv, /[:,]/)
+            shape = "s" sv[2] " x" sv[4] " h" sv[6]
+        }
+        kernel = kernel " " shape
+        key = program "|" kernel "|" wave "|" flow
         if (key in seen) next
         seen[key] = 1
         vgpr = "?"; spill = 0; detail = ""
@@ -44,7 +51,7 @@ cp -f "$log" "$out/$name.log"
         }
         rows++
         if (spill) bad++
-        printf "%-5s %-24s wave=%-3s vgpr=%-4s %s%s\n", (spill ? "SPILL" : "ok"), kernel, wave, vgpr, flow, detail
+        printf "%-5s %-36s wave=%-3s vgpr=%-4s %s%s\n", (spill ? "SPILL" : "ok"), kernel, wave, vgpr, flow, detail
     }
     END {
         print "kernels with stats : " rows + 0
@@ -54,7 +61,7 @@ cp -f "$log" "$out/$name.log"
         echo "VERDICT: the Vulkan coopmat route did not start (Network path WMMA? model 16?)"
     elif ! printf '%s' "$route" | grep -q '"isa_stats":true'; then
         echo "VERDICT: the driver did not expose pipeline statistics (isa_stats false)"
-    elif ! grep -q 'coopmat_isa ' "$log"; then
+    elif ! grep 'coopmat_isa ' "$log" | grep -q '"stats":"'; then
         echo "VERDICT: no coopmat_isa lines (launch option not applied?)"
     fi
 } | tee "$out/${name}_summary.txt"
