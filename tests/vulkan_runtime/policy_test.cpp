@@ -2423,6 +2423,34 @@ int main()
 			CHECK(!nv.shape16x32x8.NativeConfirmed());
 			CHECK(nv.AnyWave32ShapeUsable());
 
+			// v17r81: WMMA on NVIDIA RTX needs the 16x32x8 shape natively (all four answers yes, not emulated)
+			{
+				using VulkanPolicy::EvaluateNvidiaLinAlgK32;
+				CHECK(std::strcmp(EvaluateNvidiaLinAlgK32(nv, false).reason, "shape_16x32x8_emulated") == 0);
+				auto good = nv;
+				good.shape16x32x8.emulated = false;
+				CHECK(EvaluateNvidiaLinAlgK32(good, false).use);
+				CHECK(std::strcmp(EvaluateNvidiaLinAlgK32(good, false).reason, "ok") == 0);
+				CHECK(std::strcmp(EvaluateNvidiaLinAlgK32(good, true).reason, "environment_off") == 0);
+				auto unknownB = good;
+				unknownB.shape16x32x8.constructB = LS::Unknown;
+				CHECK(std::strcmp(EvaluateNvidiaLinAlgK32(unknownB, false).reason, "shape_16x32x8_unsupported") == 0);
+				auto noSm = good;
+				noSm.sm610 = false;
+				CHECK(std::strcmp(EvaluateNvidiaLinAlgK32(noSm, false).reason, "no_sm610") == 0);
+				auto tier0 = good;
+				tier0.linalgTier = 0u;
+				CHECK(std::strcmp(EvaluateNvidiaLinAlgK32(tier0, false).reason, "linalg_tier") == 0);
+				auto noW32 = good;
+				noW32.wave32 = false;
+				CHECK(std::strcmp(EvaluateNvidiaLinAlgK32(noW32, false).reason, "no_wave32") == 0);
+				auto amd = good;
+				amd.vendorId = 0x1002u;
+				CHECK(!EvaluateNvidiaLinAlgK32(amd, false).use);
+				CHECK(std::strcmp(VulkanPolicy::D3D12NativeWmmaBackendName(
+					VulkanPolicy::D3D12NativeWmmaBackend::Sm610LinAlgK32), "sm610_linalg_k32") == 0);
+			}
+
 			// AMD (0x1002) with AMD_LINALG_UNLOCK=1 converts "no" -> Unknown and forces mandatory self-test.
 			VulkanPolicy::LinAlgCaps amdUnlock{};
 			amdUnlock.vendorId = 0x1002u;

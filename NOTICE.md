@@ -92,3 +92,10 @@ The MinHook inline-hook host attach pattern, `PreferHostCopy` (`SelectPreferredH
 and `HostRedirectedEntry` (`DecodeEntryJump` / `IsHostRedirectedEntry`) jump-redirection yield check in
 `src/host/XeFgHostPolicy.h` and `src/host/XeFgHost.cpp` are ported from
 [MFG Unlocker](https://github.com/Dashdogy/MFG-Unlocker) (`universal_hooks.cpp`, V1.7.3, MIT License).
+
+## LinAlg 16x32x8 for NVIDIA (v17r81)
+
+The 16x32x8 layout of `src/MfgPort/Wmma/xefg_linalg_layers.hlsl` (`LINALG_K32`: two adjacent taps as one 32-byte K
+from overlapping 16-byte window rows, the third tap against zero weights, two 8-column accumulator halves) follows
+`src/shaders/PortLinAlg.hlsli` (LINALG 2) of upstream [dlssg-to-xefg](https://github.com/Michau/dlssg-to-xefg)
+(GNU General Public License v3).

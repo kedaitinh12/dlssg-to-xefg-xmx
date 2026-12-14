@@ -1613,7 +1613,8 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 			{
 				xefg_wmma::SetEnabled(false);
 				const auto st = xefg_wmma::Snapshot();
-				const char* archName = st.arch == xefg_wmma::Arch::Rdna4 ? "RDNA 4 (gfx12)"
+				const char* archName = st.arch == xefg_wmma::Arch::Nvidia ? "NVIDIA RTX (SM 6.10 LinAlg 16x32x8)"
+				                     : st.arch == xefg_wmma::Arch::Rdna4 ? "RDNA 4 (gfx12)"
 				                     : st.arch == xefg_wmma::Arch::Rdna3 ? "RDNA 3 (gfx11)"
 				                                                         : "RDNA 2 (gfx10.3)";
 				if (st.arch == xefg_wmma::Arch::Rdna2)
@@ -1636,8 +1637,8 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 					Plugin::wmmaSupport = Plugin::WmmaSupport::Supported;
 					const auto backend = static_cast<VulkanPolicy::D3D12NativeWmmaBackend>(st.nativeWmmaBackend);
 					Log::Info("WMMA route ready (D3D12 native primary, cooperative matrix cores: YES): {} ({}, device 0x{:04X}, {} shaders, backend: {}, zero Vulkan bridge)",
-						st.gpuName.empty() ? "AMD GPU" : st.gpuName, archName, st.deviceId, st.overrideLayers,
-						VulkanPolicy::D3D12NativeWmmaBackendName(backend));
+						st.gpuName.empty() ? (st.arch == xefg_wmma::Arch::Nvidia ? "NVIDIA GPU" : "AMD GPU") : st.gpuName,
+						archName, st.deviceId, st.overrideLayers, VulkanPolicy::D3D12NativeWmmaBackendName(backend));
 				}
 				else if (st.preferD3D12Dot4)
 				{

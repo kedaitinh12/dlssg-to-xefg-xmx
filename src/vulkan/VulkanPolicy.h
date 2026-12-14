@@ -3256,6 +3256,8 @@ namespace VulkanPolicy
 		None = 0,
 		AmdDriverExt = 1,
 		Sm610LinAlg = 2,
+		// v17r81: SM 6.10 LinAlg 16x32x8 Wave32 (NVIDIA RTX), wmma\linalg_k32
+		Sm610LinAlgK32 = 3,
 	};
 
 	struct D3D12NativeWmmaCandidates
@@ -3270,6 +3272,7 @@ namespace VulkanPolicy
 		{
 		case D3D12NativeWmmaBackend::AmdDriverExt: return "amd_driver_ext";
 		case D3D12NativeWmmaBackend::Sm610LinAlg:  return "sm610_linalg";
+		case D3D12NativeWmmaBackend::Sm610LinAlgK32: return "sm610_linalg_k32";
 		case D3D12NativeWmmaBackend::None:
 		default:                                   return "none";
 		}
@@ -3397,6 +3400,34 @@ namespace VulkanPolicy
 			       (shape16x16x16W64.Usable() && !shape16x16x16W64.AllConfirmed());
 		}
 	};
+
+	// v17r81: whether the WMMA path may run on NVIDIA RTX through SM 6.10 LinAlg 16x32x8 (Wave32). The driver has to
+	// report the shape natively (multiply and all three constructions, not emulated); the GPU self-test that Install()
+	// runs afterwards is mandatory. XEFG_NVIDIA_LINALG=0 turns it off.
+	struct NvidiaLinAlgDecision
+	{
+		bool use = false;
+		const char* reason = "not_nvidia";
+	};
+
+	constexpr NvidiaLinAlgDecision EvaluateNvidiaLinAlgK32(const LinAlgCaps& caps, bool envOff) noexcept
+	{
+		if (caps.vendorId != 0x10DEu)
+			return { false, "not_nvidia" };
+		if (envOff)
+			return { false, "environment_off" };
+		if (!caps.sm610)
+			return { false, "no_sm610" };
+		if (caps.linalgTier < kLinearAlgebraTier10)
+			return { false, "linalg_tier" };
+		if (!caps.wave32)
+			return { false, "no_wave32" };
+		if (!caps.shape16x32x8.AllConfirmed())
+			return { false, "shape_16x32x8_unsupported" };
+		if (caps.shape16x32x8.emulated)
+			return { false, "shape_16x32x8_emulated" };
+		return { true, "ok" };
+	}
 
 	// v17r52: resolves whether native D3D12 WMMA is enabled for an AMD architecture and the UI tri-state:
 	//   uiMode < 0 : Auto (INI key absent) -> RDNA 3 & RDNA 4 ON (primary under WMMA), Vulkan bridge fallback if unavailable

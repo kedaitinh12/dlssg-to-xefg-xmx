@@ -7,6 +7,8 @@
 #        <Output>\amd_ext_rdna3\<program>.dxil (17 files) + xefg_amd_ext_selftest_rdna3.dxil + wmma_layers.tsv
 #   3. DirectX SM 6.10 LinAlg (Agility SDK 1.621+, DXC 1.10.2611+, default Wave64):
 #        <Output>\linalg\<program>.dxil (17 files) + wmma_layers.tsv
+#   4. DirectX SM 6.10 LinAlg 16x32x8 Wave32 for NVIDIA RTX (v17r81, -Backend linalg_k32):
+#        <Output>\linalg_k32\<program>.dxil (17 files) + xefg_linalg_selftest.dxil + wmma_layers.tsv
 #      NOTE: Default Wave64 is based on RX 9070 XT (DEV_7550) Phase 0 measurements
 #      (6.37 ms vs 6.56 ms on Flow, 0.42 ms vs 0.50 ms on UpSkip); re-verify on RX 9060 XT.
 #
@@ -26,7 +28,7 @@ param(
 
     [string]$HlslIncludeDir = "",
 
-    [ValidateSet("amd_ext", "amd_ext_rdna4", "amd_ext_rdna3", "amd_ext_rdna3_emu", "linalg", "both")]
+    [ValidateSet("amd_ext", "amd_ext_rdna4", "amd_ext_rdna3", "amd_ext_rdna3_emu", "linalg", "linalg_k32", "both")]
     [string]$Backend = "amd_ext",
 
     [ValidateSet(32, 64)]
@@ -42,6 +44,7 @@ $amdExtSource   = Join-Path $PSScriptRoot "..\src\MfgPort\Wmma\xefg_amd_ext_laye
 $selfTestSource = Join-Path $PSScriptRoot "..\src\MfgPort\Wmma\xefg_amd_ext_selftest.hlsl"
 $linAlgSource   = Join-Path $PSScriptRoot "..\src\MfgPort\Wmma\xefg_linalg_layers.hlsl"
 $linAlgSelfTest = Join-Path $PSScriptRoot "..\src\MfgPort\Wmma\xefg_linalg_selftest.hlsl"
+$linAlgK32SelfTest = Join-Path $PSScriptRoot "..\src\MfgPort\Wmma\xefg_linalg_selftest_k32.hlsl"
 
 $kernels = @(
     @{ Name="L_aa016078";     Family=0; In=1;  Out=1;  Bias=1; Pool=1; Relu=1; TileH=16; ZSplit=1; AccBits=16; Nt=4; Programs=@("aa016078") },
@@ -155,4 +158,19 @@ if ($Backend -eq "linalg" -or $Backend -eq "both") {
         throw "dxc.exe failed compiling xefg_linalg_selftest.dxil (exit code $LASTEXITCODE)"
     }
     Write-Host "ok   [linalg-w$LinAlgWaveSize] xefg_linalg_selftest.dxil ($((Get-Item $linSelfTestOut).Length) bytes)"
+}
+
+if ($Backend -eq "linalg_k32") {
+    if (-not $HlslIncludeDir) {
+        throw "-HlslIncludeDir (DXC 1.10 inc/hlsl containing dx/linalg.h) is required for -Backend linalg_k32"
+    }
+    $k32Dir = Join-Path $Output "linalg_k32"
+    Build-NativeSet -OutDir $k32Dir -Label "linalg-k32-w32" -SourcePath $linAlgSource -Profile "cs_6_10" -ExtraArgs @("-I", $HlslIncludeDir, "-DWAVE_SIZE=32", "-DLINALG_K32=1")
+
+    $k32SelfTestOut = Join-Path $k32Dir "xefg_linalg_selftest.dxil"
+    & $DxcPath "-T" "cs_6_10" "-E" "main" "-O3" "-I" $HlslIncludeDir "-Fo" $k32SelfTestOut $linAlgK32SelfTest
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $k32SelfTestOut)) {
+        throw "dxc.exe failed compiling linalg_k32 xefg_linalg_selftest.dxil (exit code $LASTEXITCODE)"
+    }
+    Write-Host "ok   [linalg-k32-w32] xefg_linalg_selftest.dxil ($((Get-Item $k32SelfTestOut).Length) bytes)"
 }

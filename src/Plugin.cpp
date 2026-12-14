@@ -819,6 +819,8 @@ namespace
 				   "- WMMA: Recommended on AMD. RDNA 3 & 4 use D3D12 Native WMMA (Cooperative Matrix cores: YES)\n"
 				   "  with the Vulkan bridge as fallback; RDNA 2 uses D3D12 DP4a / dot4 (Cooperative Matrix cores: NO).\n"
 				   "- CUDA: Fastest on NVIDIA RTX cards.\n"
+				   "  WMMA on NVIDIA RTX: SM 6.10 LinAlg 16x32x8 (Cooperative Matrix cores: YES); needs Agility SDK 1.621+\n"
+				   "  and a driver with LinAlg; used when chosen, or when CUDA is unavailable.\n"
 				   "- XMX (native): Best on Intel Arc cards.\n"
 				   "- Fallback (DP4a): Safest backup if a game freezes or crashes (no need to delete folders).\n"
 				   "- XMX Port: Stock D3D12 DXIL ported model (original shaders, no WMMA or dot4 override).\n"
@@ -1765,9 +1767,11 @@ Plugin::Path Plugin::PreferredPathForGpu(uint32_t vendorId, bool xmxReady, bool 
 		if (wmmaReady && portReady)
 			return Path::Wmma;
 		return portReady ? Path::XmxPort : Path::Fallback;
-	case 0x10DEu: // NVIDIA: CUDA -> XMX Port -> Fallback (DP4a)
+	case 0x10DEu: // NVIDIA: CUDA -> WMMA (SM 6.10 LinAlg 16x32x8, v17r81) -> XMX Port -> Fallback (DP4a)
 		if (cudaReady && portReady)
 			return Path::Cuda;
+		if (wmmaReady && portReady)
+			return Path::Wmma;
 		return portReady ? Path::XmxPort : Path::Fallback;
 	case 0x8086u: // Intel: XMX (native) -> XMX Port -> Fallback (DP4a)
 	default:      // Unknown GPU: XMX (native) -> XMX Port -> Fallback (DP4a)

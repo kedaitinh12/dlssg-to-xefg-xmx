@@ -11,7 +11,7 @@
 namespace xefg_wmma
 {
 enum class State : uint8_t { NotAttempted, Disabled, Unavailable, Active };
-enum class Arch : uint8_t { Unknown, Rdna2, Rdna3, Rdna4 };
+enum class Arch : uint8_t { Unknown, Rdna2, Rdna3, Rdna4, Nvidia }; // Nvidia: v17r81 SM 6.10 LinAlg 16x32x8
 
 struct Status
 {

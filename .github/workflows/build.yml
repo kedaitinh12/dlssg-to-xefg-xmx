@@ -224,7 +224,7 @@ jobs:
           Write-Host "DXC $($rel.tag_name): $exe"
           "exe=$exe" >> $env:GITHUB_OUTPUT
 
-      - name: Build D3D12 native WMMA test payload (AMD ext RDNA 4 + RDNA 3, LinAlg Wave64)
+      - name: Build D3D12 native WMMA test payload (AMD ext RDNA 4 + RDNA 3, LinAlg Wave64, LinAlg 16x32x8 NVIDIA)
         continue-on-error: true
         shell: pwsh
         env:
@@ -248,10 +248,13 @@ jobs:
             # DXC 1.10.2611 has <dx/linalg.h> built in; the generator only needs a non-empty include dir.
             try { ./tools/GenerateXeFgNativeWmma17.ps1 -Output $wmma -DxcPath $env:DXC110 -HlslIncludeDir $PWD -Backend linalg -LinAlgWaveSize 64 }
             catch { Write-Warning "linalg: $($_.Exception.Message)"; $failed += "linalg" }
+            # v17r81: 16x32x8 Wave32 set for NVIDIA RTX (17 layers + its own self-test)
+            try { ./tools/GenerateXeFgNativeWmma17.ps1 -Output $wmma -DxcPath $env:DXC110 -HlslIncludeDir $PWD -Backend linalg_k32 }
+            catch { Write-Warning "linalg_k32: $($_.Exception.Message)"; $failed += "linalg_k32" }
           } else {
-            Write-Warning "linalg skipped: DXC 1.10.2611 unavailable"; $failed += "linalg"
+            Write-Warning "linalg skipped: DXC 1.10.2611 unavailable"; $failed += "linalg"; $failed += "linalg_k32"
           }
-          foreach ($d in @(@{ Dir = "amd_ext"; Min = 18 }, @{ Dir = "amd_ext_rdna3"; Min = 18 }, @{ Dir = "linalg"; Min = 17 })) {
+          foreach ($d in @(@{ Dir = "amd_ext"; Min = 18 }, @{ Dir = "amd_ext_rdna3"; Min = 18 }, @{ Dir = "linalg"; Min = 17 }, @{ Dir = "linalg_k32"; Min = 18 })) {
             $path = Join-Path $wmma $d.Dir
             $n = (Get-ChildItem (Join-Path $path "*.dxil") -ErrorAction SilentlyContinue).Count
             Write-Host "native payload $($d.Dir): $n .dxil"

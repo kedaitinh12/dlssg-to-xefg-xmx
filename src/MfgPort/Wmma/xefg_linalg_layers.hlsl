@@ -12,6 +12,12 @@
 //
 // Compiled per layer via tools/GenerateXeFgNativeWmma17.ps1 with DXC 1.10.2611 (-T cs_6_10 -O3)
 // into <Output>\linalg\<program>.dxil.
+//
+// LINALG_K32=1 (v17r81, NVIDIA RTX: -Backend linalg_k32 into <Output>\linalg_k32): the same kernels on the 16x32x8
+// shape NVIDIA's driver reports (A 16x32, B 32x8, accumulator 16x8; Wave32). K is the 16 input channels of a slice at
+// two taps next to each other in a row, which are 32 contiguous bytes of the LDS window (a pixel's texel and the next),
+// so A rows overlap with a 16-byte stride; a row's third tap pairs with the texel after it against zero weights, and the
+// 16 output channels take two 8-column halves. Idea from upstream dlssg-to-xefg PortLinAlg.hlsli (LINALG 2, GPL-3.0).
 
 #include <dx/linalg.h>
 
@@ -65,6 +71,22 @@ using namespace dx::linalg;
 #error "WAVE_SIZE must be 32 or 64"
 #endif
 
+#ifndef LINALG_K32
+#define LINALG_K32 0
+#endif
+
+#if LINALG_K32 && (WAVE_SIZE != 32)
+#error "LINALG_K32 (16x32x8) is a Wave32 shape"
+#endif
+
+#if LINALG_K32
+// Two 8-column accumulator halves per 16 output channels; 6 K32 steps (dy * 2 + pair) per 3x3 kernel
+#define NH 2
+#define KSTEPS 6
+#else
+#define NH 1
+#endif
+
 #if LAYER_FAMILY == 1
 #define RS "DescriptorTable(SRV(t0), SRV(t4), UAV(u0)), DescriptorTable(SRV(t1), SRV(t2), SRV(t3)), " \
            "RootConstants(num32BitConstants=4, b0)"
@@ -96,9 +118,15 @@ static const int  WIN_H       = CONV_H + 2;
 static const int  WIN         = WIN_W * WIN_H;
 static const uint ROWS_PER_W  = uint(LAYER_TILE_H) / NUM_WAVES;
 
+#if LINALG_K32
+using MatrixA   = Matrix<ComponentType::I8,  16, 32, MatrixUse::A,           MatrixScope::Wave>;
+using MatrixB   = Matrix<ComponentType::I8,  32,  8, MatrixUse::B,           MatrixScope::Wave>;
+using MatrixAcc = Matrix<ComponentType::I32, 16,  8, MatrixUse::Accumulator, MatrixScope::Wave>;
+#else
 using MatrixA   = Matrix<ComponentType::I8,  16, 16, MatrixUse::A,           MatrixScope::Wave>;
 using MatrixB   = Matrix<ComponentType::I8,  16, 16, MatrixUse::B,           MatrixScope::Wave>;
 using MatrixAcc = Matrix<ComponentType::I32, 16, 16, MatrixUse::Accumulator, MatrixScope::Wave>;
+#endif
 
 Texture2DArray<uint4>   tInput   : register(t0);
 StructuredBuffer<uint4> tWeights : register(t1);
@@ -122,13 +150,26 @@ cbuffer RootConstants : register(b0)
 #endif
 };
 
+#if LINALG_K32
+// One texel of padding: the last window row's third-tap A rows read the texel after the window (zero weights)
+groupshared uint winU32[WIN * 4 + 4];
+#else
 groupshared uint winU32[WIN * 4];
+#endif
 #if LAYER_FAMILY == 2
 static const uint N_TILES = uint(LAYER_NT / 2);
+#if LINALG_K32
+groupshared uint wsmU32[N_TILES * KSTEPS * 128u];
+#else
 groupshared uint wsmU32[N_TILES * 9u * 64u];
+#endif
 #else
 static const int ZPER = LAYER_OUT / LAYER_ZSPLIT;
+#if LINALG_K32
+groupshared uint wsmU32[KSTEPS * 128u];
+#else
 groupshared uint wsmU32[9u * 64u];
+#endif
 #endif
 groupshared uint epiU32[NUM_WAVES * PY * 256u];
 #if LAYER_FAMILY == 1
@@ -140,6 +181,22 @@ static const int HALF_H = (LAYER_TILE_H >> 1) + 2;  // [(Y0>>1)-1 .. (Y0>>1)+(TI
 static const int HALF_N = HALF_W * HALF_H;          // 100 texels (1600 B) @ TILE_H=16, 60 texels (960 B) @ TILE_H=8
 groupshared uint4 halfU32[HALF_N];
 #endif
+
+// Word index of input-channel word w (0..3) of output channel n (0..15) at tap (0..8) of N tile `tile`.
+// 16x16x16: ColMajor 16x16 per tap. 16x32x8: [tile][dy * 2 + pair][16 oc][8 words], the 8 words being the 16 input
+// channels at taps (dy, 0), (dy, 1) for pair 0 and at (dy, 2) then 4 zero words for pair 1.
+uint WsmIndex(uint tile, uint tap, uint n, uint w)
+{
+#if LINALG_K32
+    const uint dy   = tap / 3u;
+    const uint dx   = tap % 3u;
+    const uint step = dy * 2u + (dx == 2u ? 1u : 0u);
+    const uint half = (dx == 1u) ? 1u : 0u;
+    return ((tile * uint(KSTEPS) + step) * 16u + n) * 8u + half * 4u + w;
+#else
+    return tile * 576u + tap * 64u + n * 4u + w;
+#endif
+}
 
 int4 Unpack4S8(uint v)
 {
@@ -202,6 +259,28 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
     uint outW, outH, outD;
     uOutput.GetDimensions(outW, outH, outD);
 
+#if LINALG_K32
+    // Zero the pair-1 halves no weight is staged into (they stay zero for the whole dispatch) and the window pad texel
+    {
+#if LAYER_FAMILY == 2
+        const uint padWords = N_TILES * 3u * 16u * 4u;
+#else
+        const uint padWords = 3u * 16u * 4u;
+#endif
+        for (uint i = tid; i < padWords; i += NUM_THREADS)
+        {
+            const uint w    = i & 3u;
+            const uint n    = (i >> 2u) & 15u;
+            const uint pair = (i >> 6u) % 3u; // dy
+            const uint tile = (i >> 6u) / 3u;
+            wsmU32[((tile * uint(KSTEPS) + pair * 2u + 1u) * 16u + n) * 8u + 4u + w] = 0u;
+        }
+        if (tid < 4u)
+            winU32[uint(WIN) * 4u + tid] = 0u;
+        GroupMemoryBarrierWithGroupSync();
+    }
+#endif
+
 #if LAYER_FAMILY != 2
     // ---- Family 0 (PoolConv) & Family 1 (UpSkip Decoder) ----
     const uint tileW = (LAYER_FAMILY == 0 && LAYER_POOL != 0) ? 8u : 16u;
@@ -222,13 +301,17 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
 
     for (int z = zBegin; z < zBegin + ZPER; ++z)
     {
-        MatrixAcc acc[ROWS_PER_W][PY];
+        MatrixAcc acc[ROWS_PER_W][PY][NH];
         [unroll]
         for (uint r = 0u; r < ROWS_PER_W; ++r)
         {
             [unroll]
             for (uint py = 0u; py < PY; ++py)
-                acc[r][py] = MatrixAcc::Splat(0);
+            {
+                [unroll]
+                for (uint h = 0u; h < uint(NH); ++h)
+                    acc[r][py][h] = MatrixAcc::Splat(0);
+            }
         }
 
         for (int slice = 0; slice < LAYER_IN; ++slice)
@@ -269,11 +352,10 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
                 uint rem = wIdx & 15u;
                 uint w   = rem >> 2u;
                 uint n0  = (rem & 3u) * 4u;
-                uint dst = tap * 64u;
-                wsmU32[dst + (n0 + 0u) * 4u + w] = wv.x;
-                wsmU32[dst + (n0 + 1u) * 4u + w] = wv.y;
-                wsmU32[dst + (n0 + 2u) * 4u + w] = wv.z;
-                wsmU32[dst + (n0 + 3u) * 4u + w] = wv.w;
+                wsmU32[WsmIndex(0u, tap, n0 + 0u, w)] = wv.x;
+                wsmU32[WsmIndex(0u, tap, n0 + 1u, w)] = wv.y;
+                wsmU32[WsmIndex(0u, tap, n0 + 2u, w)] = wv.z;
+                wsmU32[WsmIndex(0u, tap, n0 + 3u, w)] = wv.w;
             }
             GroupMemoryBarrierWithGroupSync();
 
@@ -352,15 +434,38 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
                 uint rem = wIdx & 15u;
                 uint w   = rem >> 2u;
                 uint n0  = (rem & 3u) * 4u;
-                uint dst = tap * 64u;
-                wsmU32[dst + (n0 + 0u) * 4u + w] = wv.x;
-                wsmU32[dst + (n0 + 1u) * 4u + w] = wv.y;
-                wsmU32[dst + (n0 + 2u) * 4u + w] = wv.z;
-                wsmU32[dst + (n0 + 3u) * 4u + w] = wv.w;
+                wsmU32[WsmIndex(0u, tap, n0 + 0u, w)] = wv.x;
+                wsmU32[WsmIndex(0u, tap, n0 + 1u, w)] = wv.y;
+                wsmU32[WsmIndex(0u, tap, n0 + 2u, w)] = wv.z;
+                wsmU32[WsmIndex(0u, tap, n0 + 3u, w)] = wv.w;
             }
             GroupMemoryBarrierWithGroupSync();
 #endif
 
+#if LINALG_K32
+            [unroll]
+            for (uint step = 0u; step < uint(KSTEPS); ++step)
+            {
+                const uint dy  = step >> 1u;
+                const uint dx0 = (step & 1u) * 2u;
+                const MatrixB bLo = MatrixB::Load(wsmU32, ((step * 16u + 0u) * 8u) * 4u, 32u, MatrixLayout::ColMajor);
+                const MatrixB bHi = MatrixB::Load(wsmU32, ((step * 16u + 8u) * 8u) * 4u, 32u, MatrixLayout::ColMajor);
+                [unroll]
+                for (uint r = 0u; r < ROWS_PER_W; ++r)
+                {
+                    const uint outRow = waveIdx + r * NUM_WAVES;
+                    [unroll]
+                    for (uint py = 0u; py < PY; ++py)
+                    {
+                        const uint rowY = (PY > 1u) ? (2u * outRow + py) : outRow;
+                        const uint aOffBytes = ((rowY + dy) * uint(WIN_W) + dx0) * 16u;
+                        MatrixA aMat = MatrixA::Load(winU32, aOffBytes, 16u, MatrixLayout::RowMajor);
+                        acc[r][py][0].MultiplyAccumulate(aMat, bLo);
+                        acc[r][py][1].MultiplyAccumulate(aMat, bHi);
+                    }
+                }
+            }
+#else
             MatrixB bBuf[2];
             bBuf[0] = MatrixB::Load(wsmU32, 0u, 16u, MatrixLayout::ColMajor);
             [unroll]
@@ -383,10 +488,11 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
                         const uint rowY = (PY > 1u) ? (2u * outRow + py) : outRow;
                         const uint aOffBytes = ((rowY + dy) * uint(WIN_W) + dx) * 16u;
                         MatrixA aMat = MatrixA::Load(winU32, aOffBytes, 16u, MatrixLayout::RowMajor);
-                        acc[r][py].MultiplyAccumulate(aMat, bBuf[cur]);
+                        acc[r][py][0].MultiplyAccumulate(aMat, bBuf[cur]);
                     }
                 }
             }
+#endif
             GroupMemoryBarrierWithGroupSync();
         }
 
@@ -409,7 +515,11 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
             const uint epiWaveBase = waveIdx * PY * 256u;
             [unroll]
             for (uint py = 0u; py < PY; ++py)
-                acc[r][py].Store(epiU32, epiWaveBase + py * 256u, 16u, MatrixLayout::RowMajor);
+            {
+                [unroll]
+                for (uint h = 0u; h < uint(NH); ++h)
+                    acc[r][py][h].Store(epiU32, epiWaveBase + py * 256u + h * 8u, 16u, MatrixLayout::RowMajor);
+            }
             GroupMemoryBarrierWithGroupSync();
 
 #if LAYER_FAMILY == 0 && LAYER_POOL != 0
@@ -488,13 +598,17 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
     const int  Y0     = int(groupID.y) * LAYER_TILE_H;
     const int  n0     = int(groupID.z) * LAYER_NT;
 
-    MatrixAcc acc[ROWS_PER_W][N_TILES];
+    MatrixAcc acc[ROWS_PER_W][N_TILES][NH];
     [unroll]
     for (uint r = 0u; r < ROWS_PER_W; ++r)
     {
         [unroll]
         for (uint t = 0u; t < N_TILES; ++t)
-            acc[r][t] = MatrixAcc::Splat(0);
+        {
+            [unroll]
+            for (uint h = 0u; h < uint(NH); ++h)
+                acc[r][t][h] = MatrixAcc::Splat(0);
+        }
     }
 
     for (int step = 0; step < LAYER_IN; ++step)
@@ -535,14 +649,43 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
             uint baseN = uint((nt & 1) * 8 + group * 4);
             uint tap   = uint(k / 4);
             uint w     = uint(k & 3);
-            uint dst   = nTile * 576u + tap * 64u;
-            wsmU32[dst + (baseN + 0u) * 4u + w] = wv.x;
-            wsmU32[dst + (baseN + 1u) * 4u + w] = wv.y;
-            wsmU32[dst + (baseN + 2u) * 4u + w] = wv.z;
-            wsmU32[dst + (baseN + 3u) * 4u + w] = wv.w;
+            wsmU32[WsmIndex(nTile, tap, baseN + 0u, w)] = wv.x;
+            wsmU32[WsmIndex(nTile, tap, baseN + 1u, w)] = wv.y;
+            wsmU32[WsmIndex(nTile, tap, baseN + 2u, w)] = wv.z;
+            wsmU32[WsmIndex(nTile, tap, baseN + 3u, w)] = wv.w;
         }
         GroupMemoryBarrierWithGroupSync();
 
+#if LINALG_K32
+        [unroll]
+        for (uint step = 0u; step < uint(KSTEPS); ++step)
+        {
+            const uint dy  = step >> 1u;
+            const uint dx0 = (step & 1u) * 2u;
+            MatrixB bm[N_TILES][2];
+            [unroll]
+            for (uint t = 0u; t < N_TILES; ++t)
+            {
+                [unroll]
+                for (uint h = 0u; h < 2u; ++h)
+                    bm[t][h] = MatrixB::Load(wsmU32, (((t * uint(KSTEPS) + step) * 16u + h * 8u) * 8u) * 4u, 32u,
+                        MatrixLayout::ColMajor);
+            }
+            [unroll]
+            for (uint r = 0u; r < ROWS_PER_W; ++r)
+            {
+                const uint rowY = waveIdx + r * NUM_WAVES;
+                const uint aOffBytes = ((rowY + dy) * uint(WIN_W) + dx0) * 16u;
+                MatrixA aMat = MatrixA::Load(winU32, aOffBytes, 16u, MatrixLayout::RowMajor);
+                [unroll]
+                for (uint t = 0u; t < N_TILES; ++t)
+                {
+                    acc[r][t][0].MultiplyAccumulate(aMat, bm[t][0]);
+                    acc[r][t][1].MultiplyAccumulate(aMat, bm[t][1]);
+                }
+            }
+        }
+#else
         MatrixB b0Buf[2], b1Buf[2];
         b0Buf[0] = MatrixB::Load(wsmU32, (0u * 576u) * 4u, 16u, MatrixLayout::ColMajor);
         b1Buf[0] = MatrixB::Load(wsmU32, (1u * 576u) * 4u, 16u, MatrixLayout::ColMajor);
@@ -566,10 +709,11 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
                 const uint rowY = waveIdx + r * NUM_WAVES;
                 const uint aOffBytes = ((rowY + dy) * uint(WIN_W) + dx) * 16u;
                 MatrixA aMat = MatrixA::Load(winU32, aOffBytes, 16u, MatrixLayout::RowMajor);
-                acc[r][0].MultiplyAccumulate(aMat, b0Buf[cur]);
-                acc[r][1].MultiplyAccumulate(aMat, b1Buf[cur]);
+                acc[r][0][0].MultiplyAccumulate(aMat, b0Buf[cur]);
+                acc[r][1][0].MultiplyAccumulate(aMat, b1Buf[cur]);
             }
         }
+#endif
         GroupMemoryBarrierWithGroupSync();
     }
 
@@ -596,7 +740,9 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
         [unroll]
         for (uint r = 0u; r < ROWS_PER_W; ++r)
         {
-            acc[r][t].Store(epiU32, waveIdx * 256u, 16u, MatrixLayout::RowMajor);
+            [unroll]
+            for (uint h = 0u; h < uint(NH); ++h)
+                acc[r][t][h].Store(epiU32, waveIdx * 256u + h * 8u, 16u, MatrixLayout::RowMajor);
             GroupMemoryBarrierWithGroupSync();
 
             if (lane < 16u)

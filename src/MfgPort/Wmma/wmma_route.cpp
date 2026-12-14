@@ -1130,6 +1130,31 @@ void Log(const char* stage, const std::string& fields) noexcept
         fn(stage, fields);
 }
 
+// Layer masks of XEFG_WMMA_LAYER_OFF and dlssg_to_xefg_wmma_layers.txt (file overrides env), at Install time.
+void InitWmmaLayerMasks() noexcept
+{
+    uint32_t envOffMask = 0u;
+    std::vector<std::string> envUnknown;
+    wchar_t offEnv[512]{};
+    const DWORD offLen = GetEnvironmentVariableW(L"XEFG_WMMA_LAYER_OFF", offEnv, static_cast<DWORD>(std::size(offEnv)));
+    if (offLen > 0 && offLen < std::size(offEnv))
+    {
+        std::string offAscii;
+        offAscii.reserve(offLen);
+        for (DWORD k = 0; k < offLen; ++k)
+            offAscii.push_back(static_cast<char>(offEnv[k] & 0x7Fu));
+        auto parsed = xefg_wmma_mask::ParseWmmaLayerOffDetailed(offAscii);
+        envOffMask = parsed.offMask;
+        envUnknown = std::move(parsed.unknown);
+    }
+    gWmmaLayerEnvOff.store(envOffMask, std::memory_order_release);
+    gWmmaLayerOff.store(envOffMask, std::memory_order_release);
+    if (envOffMask != 0u || !envUnknown.empty())
+        Log("wmma_layer_mask", xefg_wmma_mask::FormatWmmaLayerOffJson(envOffMask, "env", envUnknown));
+    // If dlssg_to_xefg_wmma_layers.txt exists next to the DLL, file overrides env.
+    PollWmmaLayerMaskFile(/*force=*/true);
+}
+
 void MarkUnavailable(const std::string& why, const std::string& extra = {}) noexcept
 {
     try
@@ -1236,6 +1261,164 @@ void SetLog(LogFunction log) noexcept
     gLog.store(log, std::memory_order_relaxed);
 }
 
+// v17r81: the WMMA path on NVIDIA RTX. Same 17 layer overrides as the AMD LinAlg backend, built for the 16x32x8
+// Wave32 shape (wmma\linalg_k32), behind the mandatory 16x32x8 GPU self-test and a pre-creation of all 17 PSOs.
+// Returns true with the route active; on false gReason holds why. Called with gMutex held.
+bool InstallNvidiaLinAlgK32Locked(ID3D12Device* device, const adapter_identity::ProbeResult& probe,
+                                  const VulkanPolicy::LinAlgCaps& caps, const std::filesystem::path& wmmaDir,
+                                  const char* how)
+{
+    const std::string idFields =
+        "\"vendor_hex\":\"0x10DE\",\"device_hex\":\"" + adapter_identity::Hex16(probe.deviceId) +
+        "\",\"gpu\":\"" + gGpuName + "\"";
+
+    const auto decision = VulkanPolicy::EvaluateNvidiaLinAlgK32(caps, IsEnvOff(L"XEFG_NVIDIA_LINALG"));
+    if (!decision.use)
+    {
+        if (std::strcmp(decision.reason, "environment_off") == 0)
+        {
+            gReason = "nvidia_linalg_environment_off";
+            gState.store(State::Disabled, std::memory_order_release);
+            Log("wmma_route", "\"state\":\"disabled\",\"reason\":\"nvidia_linalg_environment_off\"," + idFields);
+            return false;
+        }
+        MarkUnavailable(std::string("nvidia_linalg_") + decision.reason,
+            idFields + ",\"sm610\":" + (caps.sm610 ? "true" : "false") +
+            ",\"tier\":\"" + adapter_identity::Hex16(caps.linalgTier) +
+            "\",\"s32_mul\":\"" + VulkanPolicy::LinAlgSupportStateName(caps.shape16x32x8.multiply) +
+            "\",\"s32_emulated\":" + (caps.shape16x32x8.emulated ? "true" : "false"));
+        return false;
+    }
+
+    const auto nativeDir = wmmaDir / L"linalg_k32";
+    size_t loaded = 0;
+    for (auto& b : gOverrideBlobs)
+        b.clear();
+    for (size_t i = 0; i < std::size(xefg_cuda::kLayers); ++i)
+    {
+        const auto& l = xefg_cuda::kLayers[i];
+        auto blob = LoadDxbcFile(nativeDir / (std::string(l.info.program) + ".dxil"));
+        if (blob.empty())
+            blob = LoadDxbcFile(nativeDir / (std::string(l.info.kernel) + ".dxil"));
+        if (!blob.empty())
+        {
+            gOverrideBlobs[i] = std::move(blob);
+            ++loaded;
+        }
+    }
+    if (loaded != std::size(xefg_cuda::kLayers))
+    {
+        for (auto& b : gOverrideBlobs)
+            b.clear();
+        MarkUnavailable("nvidia_linalg_shaders_missing",
+            idFields + ",\"dir\":\"wmma/linalg_k32\",\"loaded\":" + std::to_string(loaded) +
+            ",\"required\":" + std::to_string(std::size(xefg_cuda::kLayers)));
+        return false;
+    }
+
+#if defined(_WIN32)
+    // Mandatory, whatever XEFG_WMMA_SELFTEST says: the shape, the overlapping A rows and the 8-column halves
+    auto stBlob = LoadDxbcFile(nativeDir / L"xefg_linalg_selftest.dxil");
+    if (stBlob.empty())
+    {
+        for (auto& b : gOverrideBlobs)
+            b.clear();
+        Log("d3d12_linalg_selftest", "\"status\":\"failed\",\"shape\":\"16x32x8\",\"mandatory\":true,\"reason\":\"selftest_shader_missing\"");
+        MarkUnavailable("nvidia_linalg_selftest_missing", idFields);
+        return false;
+    }
+    const auto stRes = RunLinAlgWmmaSelfTest(device, stBlob.data(), stBlob.size(), 2000u);
+    char stMs[32]{};
+    std::snprintf(stMs, sizeof(stMs), "%.1f", stRes.elapsedMs);
+    Log("d3d12_linalg_selftest",
+        std::string("\"status\":\"") + (stRes.passed ? "verified" : "rejected") +
+        "\",\"shape\":\"16x32x8\",\"mandatory\":true,\"matches\":" + std::to_string(stRes.matches) +
+        ",\"elapsed_ms\":" + stMs +
+        ",\"hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(stRes.hr)) +
+        "\",\"timed_out\":" + (stRes.timedOut ? "true" : "false") +
+        ",\"device_removed\":" + (stRes.deviceRemoved ? "true" : "false") +
+        ",\"stage\":\"" + stRes.failStage + "\"");
+    if (!stRes.passed)
+    {
+        for (auto& b : gOverrideBlobs)
+            b.clear();
+        MarkUnavailable("nvidia_linalg_selftest_failed", idFields + ",\"matches\":" + std::to_string(stRes.matches));
+        return false;
+    }
+
+    const auto preRes = PrecreateNativeWmmaPsos(device, gOverrideBlobs);
+    char preMs[32]{};
+    std::snprintf(preMs, sizeof(preMs), "%.1f", preRes.elapsedMs);
+    if (!preRes.allSucceeded)
+    {
+        const char* failedProg = (preRes.failedLayer >= 1 && preRes.failedLayer <= std::size(xefg_cuda::kLayers))
+            ? xefg_cuda::kLayers[preRes.failedLayer - 1].info.program
+            : "unknown";
+        Log("d3d12_native_wmma_precreate",
+            "\"backend\":\"sm610_linalg_k32\",\"status\":\"failed\",\"created\":" + std::to_string(preRes.createdCount) +
+            ",\"failed_layer\":" + std::to_string(preRes.failedLayer) +
+            ",\"program\":\"" + std::string(failedProg) +
+            "\",\"stage\":\"" + preRes.failStage +
+            "\",\"hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(preRes.hr)) +
+            "\",\"elapsed_ms\":" + preMs);
+        for (auto& b : gOverrideBlobs)
+            b.clear();
+        MarkUnavailable("nvidia_linalg_pso_failed", idFields + ",\"program\":\"" + std::string(failedProg) + "\"");
+        return false;
+    }
+    Log("d3d12_native_wmma_precreate",
+        "\"backend\":\"sm610_linalg_k32\",\"status\":\"ok\",\"created\":" + std::to_string(preRes.createdCount) +
+        ",\"elapsed_ms\":" + preMs);
+#else
+    (void)device;
+    for (auto& b : gOverrideBlobs)
+        b.clear();
+    MarkUnavailable("nvidia_linalg_not_windows", idFields);
+    return false;
+#endif
+
+    // Active: native overrides only (no dot4 sets, no U-Net chain, no Vulkan bridge, no RDNA 2 hybrid)
+    gArch.store(Arch::Nvidia, std::memory_order_release);
+    gIsRdna3Igpu.store(false, std::memory_order_release);
+    gForceRdna3IgpuVkWmma.store(false, std::memory_order_release);
+    gPreferD3D12Dot4.store(true, std::memory_order_release);
+    gNativeWmmaActive.store(true, std::memory_order_release);
+    gNativeWmmaBackend.store(static_cast<uint8_t>(VulkanPolicy::D3D12NativeWmmaBackend::Sm610LinAlgK32),
+        std::memory_order_release);
+    gUNetChain.Disable("nvidia_linalg");
+    gDispatchDump.Initialize(device, ThisModulePath().parent_path(), "nvidia", Log, RetireUNetResource);
+    gAmdExtLayout.store(static_cast<uint8_t>(AmdExtWmmaLayout::None), std::memory_order_release);
+    gUseD3D12Dot4.store(true, std::memory_order_release);
+    gDot4Split.store(false, std::memory_order_release);
+    gDot4Wave64.store(false, std::memory_order_release);
+    gRdna2Dot4OptIn.store(false, std::memory_order_release);
+    gRdna2HybridW32Mask.store(0u, std::memory_order_release);
+    gRdna2HybridW64Mask.store(0u, std::memory_order_release);
+    gRdna2HybridActive.store(false, std::memory_order_release);
+    gShapeRejectLoggedMask.store(0u, std::memory_order_relaxed);
+    gMaskedStock.store(0u, std::memory_order_relaxed);
+    gLayerMaskFilePresent.store(false, std::memory_order_release);
+    gLayerMaskLastMtime.store(0u, std::memory_order_release);
+    gLayerMaskLastPollTickMs.store(0u, std::memory_order_release);
+    InitWmmaLayerMasks();
+    for (auto& b : gHybridW64Blobs)
+        b.clear();
+    gHybridW64BlobsLoaded.store(false, std::memory_order_release);
+    gOverrideLayers.store(static_cast<uint32_t>(loaded), std::memory_order_release);
+    gReason.clear();
+    gPsoHookAdmission.Open();
+    gActive.store(true, std::memory_order_release);
+    gState.store(State::Active, std::memory_order_release);
+
+    Log("wmma_route",
+        "\"state\":\"active\",\"arch\":\"nvidia\"," + idFields +
+        ",\"backend\":\"sm610_linalg_k32\",\"source\":\"" + gProbeSource +
+        "\",\"dxgi_spoofed\":" + (gDxgiSpoofed ? "true" : "false") +
+        ",\"override_layers\":" + std::to_string(loaded) +
+        ",\"device\":\"" + how + "\"");
+    return true;
+}
+
 bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem::path& wmmaDir, std::string& reason, int32_t nativeWmmaUiMode) noexcept
 {
     std::lock_guard lock(gMutex);
@@ -1333,9 +1516,9 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
                            (archData.UMA != FALSE);
 
         const bool amdLinAlgUnlock = IsEnvOn(L"AMD_LINALG_UNLOCK");
+        HRESULT linAlgSm610Hr = E_FAIL;
+        const auto linAlgCaps = ProbeLinAlgCaps(device, probe.vendorId, amdLinAlgUnlock, &linAlgSm610Hr);
         {
-            HRESULT linAlgSm610Hr = E_FAIL;
-            const auto linAlgCaps = ProbeLinAlgCaps(device, probe.vendorId, amdLinAlgUnlock, &linAlgSm610Hr);
             Log("d3d12_linalg_caps",
                 "\"vendor_hex\":\"" + adapter_identity::Hex16(probe.vendorId) +
                 "\",\"highest_sm\":\"" + adapter_identity::Hex16(linAlgCaps.highestShaderModel) +
@@ -1367,6 +1550,14 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         const Arch arch = (probe.vendorId == 0x1002)
             ? DetectAmdArch(probe.vendorId, probe.deviceId, probe.description)
             : Arch::Unknown;
+
+        // v17r81: NVIDIA RTX runs the WMMA path on SM 6.10 LinAlg 16x32x8 (Wave32) when the driver has it natively.
+        if (probe.vendorId == 0x10DE)
+        {
+            const bool ok = InstallNvidiaLinAlgK32Locked(device, probe, linAlgCaps, wmmaDir, how);
+            reason = gReason;
+            return ok;
+        }
 
         if (probe.vendorId != 0x1002)
         {
@@ -1872,28 +2063,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         gLayerMaskFilePresent.store(false, std::memory_order_release);
         gLayerMaskLastMtime.store(0u, std::memory_order_release);
         gLayerMaskLastPollTickMs.store(0u, std::memory_order_release);
-        {
-            uint32_t envOffMask = 0u;
-            std::vector<std::string> envUnknown;
-            wchar_t offEnv[512]{};
-            const DWORD offLen = GetEnvironmentVariableW(L"XEFG_WMMA_LAYER_OFF", offEnv, static_cast<DWORD>(std::size(offEnv)));
-            if (offLen > 0 && offLen < std::size(offEnv))
-            {
-                std::string offAscii;
-                offAscii.reserve(offLen);
-                for (DWORD k = 0; k < offLen; ++k)
-                    offAscii.push_back(static_cast<char>(offEnv[k] & 0x7Fu));
-                auto parsed = xefg_wmma_mask::ParseWmmaLayerOffDetailed(offAscii);
-                envOffMask = parsed.offMask;
-                envUnknown = std::move(parsed.unknown);
-            }
-            gWmmaLayerEnvOff.store(envOffMask, std::memory_order_release);
-            gWmmaLayerOff.store(envOffMask, std::memory_order_release);
-            if (envOffMask != 0u || !envUnknown.empty())
-                Log("wmma_layer_mask", xefg_wmma_mask::FormatWmmaLayerOffJson(envOffMask, "env", envUnknown));
-            // If dlssg_to_xefg_wmma_layers.txt exists next to the DLL, file overrides env.
-            PollWmmaLayerMaskFile(/*force=*/true);
-        }
+        InitWmmaLayerMasks();
 
         // v17r58k: lazily load wave64 blobs on RDNA 2 ONLY when dlssg_to_xefg_ab.txt or XEFG_RDNA2_HYBRID is active.
         for (auto& b : gHybridW64Blobs)
