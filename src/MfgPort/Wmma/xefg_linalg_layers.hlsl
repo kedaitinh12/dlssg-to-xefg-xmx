@@ -79,6 +79,10 @@ using namespace dx::linalg;
 #error "LINALG_K32 (16x32x8) is a Wave32 shape"
 #endif
 
+#ifndef LINALG_K32_PROFILE
+#define LINALG_K32_PROFILE 30 // 30 = Rtx30 (default Ampere/Ada/5060-5080), 50 = Rtx50 (GB202 0x2B80-0x2BFF)
+#endif
+
 #if LINALG_K32
 // Two 8-column accumulator halves per 16 output channels; 6 K32 steps (dy * 2 + pair) per 3x3 kernel
 #define NH 2
@@ -99,7 +103,11 @@ using namespace dx::linalg;
            "RootConstants(num32BitConstants=4, b0)"
 #endif
 
-#if LAYER_TILE_H >= 16
+#if LINALG_K32 && (LINALG_K32_PROFILE == 50) && (LAYER_FAMILY == 0)
+// Rtx50 (GB202): 4 waves (128 threads) on PoolConv TILE_H=16 gives ROWS_PER_W=4 (2x MatrixB reuse per wave, half epiU32 LDS).
+#define WG_THREADS 128
+static const uint NUM_THREADS = 128u;
+#elif LAYER_TILE_H >= 16
 #define WG_THREADS 256
 static const uint NUM_THREADS = 256u;
 #else
@@ -442,7 +450,41 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
             GroupMemoryBarrierWithGroupSync();
 #endif
 
-#if LINALG_K32
+#if LINALG_K32 && (LINALG_K32_PROFILE == 50)
+            // Rtx50 (GB202): double-buffered MatrixB prefetch across the 6 K32 steps to hide LDS latency
+            MatrixB bLoBuf[2];
+            MatrixB bHiBuf[2];
+            bLoBuf[0] = MatrixB::Load(wsmU32, 0u, 32u, MatrixLayout::ColMajor);
+            bHiBuf[0] = MatrixB::Load(wsmU32, (8u * 8u) * 4u, 32u, MatrixLayout::ColMajor);
+            [unroll]
+            for (uint step = 0u; step < uint(KSTEPS); ++step)
+            {
+                const uint cur = step & 1u;
+                const uint nxt = cur ^ 1u;
+                const uint dy  = step >> 1u;
+                const uint dx0 = (step & 1u) * 2u;
+                if (step + 1u < uint(KSTEPS))
+                {
+                    const uint ns = step + 1u;
+                    bLoBuf[nxt] = MatrixB::Load(wsmU32, ((ns * 16u + 0u) * 8u) * 4u, 32u, MatrixLayout::ColMajor);
+                    bHiBuf[nxt] = MatrixB::Load(wsmU32, ((ns * 16u + 8u) * 8u) * 4u, 32u, MatrixLayout::ColMajor);
+                }
+                [unroll]
+                for (uint r = 0u; r < ROWS_PER_W; ++r)
+                {
+                    const uint outRow = waveIdx + r * NUM_WAVES;
+                    [unroll]
+                    for (uint py = 0u; py < PY; ++py)
+                    {
+                        const uint rowY = (PY > 1u) ? (2u * outRow + py) : outRow;
+                        const uint aOffBytes = ((rowY + dy) * uint(WIN_W) + dx0) * 16u;
+                        MatrixA aMat = MatrixA::Load(winU32, aOffBytes, 16u, MatrixLayout::RowMajor);
+                        acc[r][py][0].MultiplyAccumulate(aMat, bLoBuf[cur]);
+                        acc[r][py][1].MultiplyAccumulate(aMat, bHiBuf[cur]);
+                    }
+                }
+            }
+#elif LINALG_K32
             [unroll]
             for (uint step = 0u; step < uint(KSTEPS); ++step)
             {
@@ -656,7 +698,51 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
         }
         GroupMemoryBarrierWithGroupSync();
 
-#if LINALG_K32
+#if LINALG_K32 && (LINALG_K32_PROFILE == 50)
+        // Rtx50 (GB202): double-buffered MatrixB prefetch across K32 steps on Flow layers
+        MatrixB bmBuf[2][N_TILES][2];
+        [unroll]
+        for (uint t = 0u; t < N_TILES; ++t)
+        {
+            [unroll]
+            for (uint h = 0u; h < 2u; ++h)
+                bmBuf[0][t][h] = MatrixB::Load(wsmU32, (((t * uint(KSTEPS) + 0u) * 16u + h * 8u) * 8u) * 4u, 32u,
+                    MatrixLayout::ColMajor);
+        }
+        [unroll]
+        for (uint kStep = 0u; kStep < uint(KSTEPS); ++kStep)
+        {
+            const uint cur = kStep & 1u;
+            const uint nxt = cur ^ 1u;
+            const uint dy  = kStep >> 1u;
+            const uint dx0 = (kStep & 1u) * 2u;
+            if (kStep + 1u < uint(KSTEPS))
+            {
+                const uint ns = kStep + 1u;
+                [unroll]
+                for (uint t = 0u; t < N_TILES; ++t)
+                {
+                    [unroll]
+                    for (uint h = 0u; h < 2u; ++h)
+                        bmBuf[nxt][t][h] = MatrixB::Load(wsmU32, (((t * uint(KSTEPS) + ns) * 16u + h * 8u) * 8u) * 4u, 32u,
+                            MatrixLayout::ColMajor);
+                }
+            }
+            [unroll]
+            for (uint r = 0u; r < ROWS_PER_W; ++r)
+            {
+                const uint rowY = waveIdx + r * NUM_WAVES;
+                const uint aOffBytes = ((rowY + dy) * uint(WIN_W) + dx0) * 16u;
+                MatrixA aMat = MatrixA::Load(winU32, aOffBytes, 16u, MatrixLayout::RowMajor);
+                [unroll]
+                for (uint t = 0u; t < N_TILES; ++t)
+                {
+                    acc[r][t][0].MultiplyAccumulate(aMat, bmBuf[cur][t][0]);
+                    acc[r][t][1].MultiplyAccumulate(aMat, bmBuf[cur][t][1]);
+                }
+            }
+        }
+#elif LINALG_K32
         [unroll]
         for (uint step = 0u; step < uint(KSTEPS); ++step)
         {

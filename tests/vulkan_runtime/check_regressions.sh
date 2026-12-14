@@ -178,3 +178,20 @@ assert "ExecuteGuard::SetHostPostExecute(&PostHostHudExecute)" in hc, "XeFgHost.
 assert "RestoreXeFgDescriptorHeap" in hc and "SetDescriptorHeaps" in hc, "XeFgHost.cpp must restore XeFG descriptor heap after HudTierPass"
 assert "ResetHostHudRuntime()" in hc, "XeFgHost.cpp Impl_Destroy must reset host HudTier runtime"
 PY
+
+# Ensure v17r89 NVIDIA LinAlg K32 Rtx30/Rtx50 keeps GB202 (0x2B80-0x2BFF) scope and CI payload wiring.
+python3 - <<PY
+from pathlib import Path
+vp = Path("$root/src/vulkan/VulkanPolicy.h").read_text()
+wr = Path("$root/src/MfgPort/Wmma/wmma_route.cpp").read_text()
+hl = Path("$root/src/MfgPort/Wmma/xefg_linalg_layers.hlsl").read_text()
+ps = Path("$root/tools/GenerateXeFgNativeWmma17.ps1").read_text()
+by = Path("$root/.github/workflows/build.yml").read_text()
+ry = Path("$root/.github/workflows/release.yml").read_text()
+
+assert "0x2B80u" in vp and "0x2BFFu" in vp and "SelectNvidiaLinAlgProfile" in vp, "VulkanPolicy.h missing GB202 profile selector"
+assert "XEFG_NVIDIA_LINALG_PROFILE" in wr and "SelectNvidiaLinAlgProfile" in wr, "wmma_route.cpp missing profile selection"
+assert "LINALG_K32_PROFILE" in hl, "xefg_linalg_layers.hlsl missing LINALG_K32_PROFILE"
+assert "linalg_k32_rtx50" in ps and "LINALG_K32_PROFILE=50" in ps, "GenerateXeFgNativeWmma17.ps1 missing linalg_k32_rtx50"
+assert "linalg_k32_rtx50" in by and "linalg_k32_rtx50" in ry, "Workflows missing linalg_k32_rtx50 payload build"
+PY

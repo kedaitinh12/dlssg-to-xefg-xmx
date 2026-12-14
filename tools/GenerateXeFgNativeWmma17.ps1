@@ -28,7 +28,7 @@ param(
 
     [string]$HlslIncludeDir = "",
 
-    [ValidateSet("amd_ext", "amd_ext_rdna4", "amd_ext_rdna3", "amd_ext_rdna3_emu", "linalg", "linalg_k32", "both")]
+    [ValidateSet("amd_ext", "amd_ext_rdna4", "amd_ext_rdna3", "amd_ext_rdna3_emu", "linalg", "linalg_k32", "linalg_k32_rtx50", "both")]
     [string]$Backend = "amd_ext",
 
     [ValidateSet(32, 64)]
@@ -165,12 +165,27 @@ if ($Backend -eq "linalg_k32") {
         throw "-HlslIncludeDir (DXC 1.10 inc/hlsl containing dx/linalg.h) is required for -Backend linalg_k32"
     }
     $k32Dir = Join-Path $Output "linalg_k32"
-    Build-NativeSet -OutDir $k32Dir -Label "linalg-k32-w32" -SourcePath $linAlgSource -Profile "cs_6_10" -ExtraArgs @("-I", $HlslIncludeDir, "-DWAVE_SIZE=32", "-DLINALG_K32=1")
+    Build-NativeSet -OutDir $k32Dir -Label "linalg-k32-rtx30" -SourcePath $linAlgSource -Profile "cs_6_10" -ExtraArgs @("-I", $HlslIncludeDir, "-DWAVE_SIZE=32", "-DLINALG_K32=1", "-DLINALG_K32_PROFILE=30")
 
     $k32SelfTestOut = Join-Path $k32Dir "xefg_linalg_selftest.dxil"
     & $DxcPath "-T" "cs_6_10" "-E" "main" "-O3" "-I" $HlslIncludeDir "-Fo" $k32SelfTestOut $linAlgK32SelfTest
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path $k32SelfTestOut)) {
         throw "dxc.exe failed compiling linalg_k32 xefg_linalg_selftest.dxil (exit code $LASTEXITCODE)"
     }
-    Write-Host "ok   [linalg-k32-w32] xefg_linalg_selftest.dxil ($((Get-Item $k32SelfTestOut).Length) bytes)"
+    Write-Host "ok   [linalg-k32-rtx30] xefg_linalg_selftest.dxil ($((Get-Item $k32SelfTestOut).Length) bytes)"
+}
+
+if ($Backend -eq "linalg_k32_rtx50") {
+    if (-not $HlslIncludeDir) {
+        throw "-HlslIncludeDir (DXC 1.10 inc/hlsl containing dx/linalg.h) is required for -Backend linalg_k32_rtx50"
+    }
+    $k32Rtx50Dir = Join-Path $Output "linalg_k32_rtx50"
+    Build-NativeSet -OutDir $k32Rtx50Dir -Label "linalg-k32-rtx50" -SourcePath $linAlgSource -Profile "cs_6_10" -ExtraArgs @("-I", $HlslIncludeDir, "-DWAVE_SIZE=32", "-DLINALG_K32=1", "-DLINALG_K32_PROFILE=50")
+
+    $k32Rtx50SelfTestOut = Join-Path $k32Rtx50Dir "xefg_linalg_selftest.dxil"
+    & $DxcPath "-T" "cs_6_10" "-E" "main" "-O3" "-I" $HlslIncludeDir "-Fo" $k32Rtx50SelfTestOut $linAlgK32SelfTest
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $k32Rtx50SelfTestOut)) {
+        throw "dxc.exe failed compiling linalg_k32_rtx50 xefg_linalg_selftest.dxil (exit code $LASTEXITCODE)"
+    }
+    Write-Host "ok   [linalg-k32-rtx50] xefg_linalg_selftest.dxil ($((Get-Item $k32Rtx50SelfTestOut).Length) bytes)"
 }

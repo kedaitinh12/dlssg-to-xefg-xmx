@@ -470,6 +470,19 @@ bool IsEnvOff(const wchar_t* name) noexcept
         (env[0] == L'0' || _wcsicmp(env, L"off") == 0 || _wcsicmp(env, L"false") == 0 || _wcsicmp(env, L"no") == 0);
 }
 
+VulkanPolicy::NvidiaLinAlgProfileOverride ReadNvidiaLinAlgProfileOverride() noexcept
+{
+    wchar_t env[32]{};
+    const DWORD len = GetEnvironmentVariableW(L"XEFG_NVIDIA_LINALG_PROFILE", env, 32);
+    if (len == 0 || len >= 32)
+        return VulkanPolicy::NvidiaLinAlgProfileOverride::Auto;
+    if (_wcsicmp(env, L"rtx30") == 0 || _wcsicmp(env, L"30") == 0)
+        return VulkanPolicy::NvidiaLinAlgProfileOverride::ForceRtx30;
+    if (_wcsicmp(env, L"rtx50") == 0 || _wcsicmp(env, L"50") == 0)
+        return VulkanPolicy::NvidiaLinAlgProfileOverride::ForceRtx50;
+    return VulkanPolicy::NvidiaLinAlgProfileOverride::Auto;
+}
+
 bool IsEnvOn(const wchar_t* name) noexcept
 {
     wchar_t env[16]{};
@@ -1290,28 +1303,46 @@ bool InstallNvidiaLinAlgK32Locked(ID3D12Device* device, const adapter_identity::
         return false;
     }
 
-    const auto nativeDir = wmmaDir / L"linalg_k32";
-    size_t loaded = 0;
-    for (auto& b : gOverrideBlobs)
-        b.clear();
-    for (size_t i = 0; i < std::size(xefg_cuda::kLayers); ++i)
-    {
-        const auto& l = xefg_cuda::kLayers[i];
-        auto blob = LoadDxbcFile(nativeDir / (std::string(l.info.program) + ".dxil"));
-        if (blob.empty())
-            blob = LoadDxbcFile(nativeDir / (std::string(l.info.kernel) + ".dxil"));
-        if (!blob.empty())
+    const auto profDec = VulkanPolicy::SelectNvidiaLinAlgProfile(probe.deviceId, ReadNvidiaLinAlgProfileOverride());
+    auto activeProfile = profDec.profile;
+    const char* profileReason = profDec.reason;
+    const auto loadSet = [&](const std::filesystem::path& dir) -> size_t {
+        size_t count = 0;
+        for (auto& b : gOverrideBlobs)
+            b.clear();
+        for (size_t i = 0; i < std::size(xefg_cuda::kLayers); ++i)
         {
-            gOverrideBlobs[i] = std::move(blob);
-            ++loaded;
+            const auto& l = xefg_cuda::kLayers[i];
+            auto blob = LoadDxbcFile(dir / (std::string(l.info.program) + ".dxil"));
+            if (blob.empty())
+                blob = LoadDxbcFile(dir / (std::string(l.info.kernel) + ".dxil"));
+            if (!blob.empty())
+            {
+                gOverrideBlobs[i] = std::move(blob);
+                ++count;
+            }
         }
+        return count;
+    };
+
+    auto nativeDir = wmmaDir / VulkanPolicy::NvidiaLinAlgProfileDir(activeProfile);
+    size_t loaded = loadSet(nativeDir);
+    if (loaded != std::size(xefg_cuda::kLayers) && activeProfile == VulkanPolicy::NvidiaLinAlgProfile::Rtx50)
+    {
+        // Graceful fallback to default Rtx30 set if linalg_k32_rtx50 payload is absent
+        activeProfile = VulkanPolicy::NvidiaLinAlgProfile::Rtx30;
+        profileReason = "rtx50_missing_fallback_rtx30";
+        nativeDir = wmmaDir / L"linalg_k32";
+        loaded = loadSet(nativeDir);
     }
+    const std::string activeDirRel = std::string("wmma/") + VulkanPolicy::NvidiaLinAlgProfileDir(activeProfile);
     if (loaded != std::size(xefg_cuda::kLayers))
     {
         for (auto& b : gOverrideBlobs)
             b.clear();
         MarkUnavailable("nvidia_linalg_shaders_missing",
-            idFields + ",\"dir\":\"wmma/linalg_k32\",\"loaded\":" + std::to_string(loaded) +
+            idFields + ",\"dir\":\"" + activeDirRel + "\",\"profile\":\"" +
+            VulkanPolicy::NvidiaLinAlgProfileName(activeProfile) + "\",\"loaded\":" + std::to_string(loaded) +
             ",\"required\":" + std::to_string(std::size(xefg_cuda::kLayers)));
         return false;
     }
@@ -1319,6 +1350,8 @@ bool InstallNvidiaLinAlgK32Locked(ID3D12Device* device, const adapter_identity::
 #if defined(_WIN32)
     // Mandatory, whatever XEFG_WMMA_SELFTEST says: the shape, the overlapping A rows and the 8-column halves
     auto stBlob = LoadDxbcFile(nativeDir / L"xefg_linalg_selftest.dxil");
+    if (stBlob.empty() && activeProfile == VulkanPolicy::NvidiaLinAlgProfile::Rtx50)
+        stBlob = LoadDxbcFile(wmmaDir / L"linalg_k32" / L"xefg_linalg_selftest.dxil");
     if (stBlob.empty())
     {
         for (auto& b : gOverrideBlobs)
@@ -1367,7 +1400,9 @@ bool InstallNvidiaLinAlgK32Locked(ID3D12Device* device, const adapter_identity::
         return false;
     }
     Log("d3d12_native_wmma_precreate",
-        "\"backend\":\"sm610_linalg_k32\",\"status\":\"ok\",\"created\":" + std::to_string(preRes.createdCount) +
+        "\"backend\":\"sm610_linalg_k32\",\"profile\":\"" +
+        std::string(VulkanPolicy::NvidiaLinAlgProfileName(activeProfile)) +
+        "\",\"status\":\"ok\",\"created\":" + std::to_string(preRes.createdCount) +
         ",\"elapsed_ms\":" + preMs);
 #else
     (void)device;
@@ -1412,7 +1447,10 @@ bool InstallNvidiaLinAlgK32Locked(ID3D12Device* device, const adapter_identity::
 
     Log("wmma_route",
         "\"state\":\"active\",\"arch\":\"nvidia\"," + idFields +
-        ",\"backend\":\"sm610_linalg_k32\",\"source\":\"" + gProbeSource +
+        ",\"backend\":\"sm610_linalg_k32\",\"profile\":\"" +
+        std::string(VulkanPolicy::NvidiaLinAlgProfileName(activeProfile)) +
+        "\",\"profile_reason\":\"" + std::string(profileReason) +
+        "\",\"source\":\"" + gProbeSource +
         "\",\"dxgi_spoofed\":" + (gDxgiSpoofed ? "true" : "false") +
         ",\"override_layers\":" + std::to_string(loaded) +
         ",\"device\":\"" + how + "\"");

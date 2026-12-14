@@ -251,10 +251,12 @@ jobs:
             # v17r81: 16x32x8 Wave32 set for NVIDIA RTX (17 layers + its own self-test)
             try { ./tools/GenerateXeFgNativeWmma17.ps1 -Output $wmma -DxcPath $env:DXC110 -HlslIncludeDir $PWD -Backend linalg_k32 }
             catch { Write-Warning "linalg_k32: $($_.Exception.Message)"; $failed += "linalg_k32" }
+            try { ./tools/GenerateXeFgNativeWmma17.ps1 -Output $wmma -DxcPath $env:DXC110 -HlslIncludeDir $PWD -Backend linalg_k32_rtx50 }
+            catch { Write-Warning "linalg_k32_rtx50: $($_.Exception.Message)"; $failed += "linalg_k32_rtx50" }
           } else {
-            Write-Warning "linalg skipped: DXC 1.10.2611 unavailable"; $failed += "linalg"; $failed += "linalg_k32"
+            Write-Warning "linalg skipped: DXC 1.10.2611 unavailable"; $failed += "linalg"; $failed += "linalg_k32"; $failed += "linalg_k32_rtx50"
           }
-          foreach ($d in @(@{ Dir = "amd_ext"; Min = 18 }, @{ Dir = "amd_ext_rdna3"; Min = 18 }, @{ Dir = "linalg"; Min = 17 }, @{ Dir = "linalg_k32"; Min = 18 })) {
+          foreach ($d in @(@{ Dir = "amd_ext"; Min = 18 }, @{ Dir = "amd_ext_rdna3"; Min = 18 }, @{ Dir = "linalg"; Min = 17 }, @{ Dir = "linalg_k32"; Min = 18 }, @{ Dir = "linalg_k32_rtx50"; Min = 18 })) {
             $path = Join-Path $wmma $d.Dir
             $n = (Get-ChildItem (Join-Path $path "*.dxil") -ErrorAction SilentlyContinue).Count
             Write-Host "native payload $($d.Dir): $n .dxil"

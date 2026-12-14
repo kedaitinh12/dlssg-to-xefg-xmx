@@ -3456,6 +3456,55 @@ namespace VulkanPolicy
 		return { true, "ok" };
 	}
 
+	// v17r89: NVIDIA LinAlg K32 (16x32x8 Wave32) tuning profile selection.
+	// Matches upstream WaveMatrix.h:57-60: Rtx30 is default across Ampere/Ada/Blackwell (including 5060 Ti/5070/5080,
+	// where Rtx50 regresses 7-15% vs 4-5% for Rtx30); Rtx50 is auto-selected ONLY on GB202 (0x2B80-0x2BFF, RTX 5090/5090 D).
+	enum class NvidiaLinAlgProfile : uint8_t
+	{
+		Rtx30 = 0,
+		Rtx50 = 1,
+	};
+
+	enum class NvidiaLinAlgProfileOverride : uint8_t
+	{
+		Auto = 0,
+		ForceRtx30 = 1,
+		ForceRtx50 = 2,
+	};
+
+	struct NvidiaLinAlgProfileDecision
+	{
+		NvidiaLinAlgProfile profile = NvidiaLinAlgProfile::Rtx30;
+		const char* reason = "default_rtx30";
+	};
+
+	constexpr const char* NvidiaLinAlgProfileName(NvidiaLinAlgProfile profile) noexcept
+	{
+		return (profile == NvidiaLinAlgProfile::Rtx50) ? "rtx50" : "rtx30";
+	}
+
+	constexpr const char* NvidiaLinAlgProfileDir(NvidiaLinAlgProfile profile) noexcept
+	{
+		return (profile == NvidiaLinAlgProfile::Rtx50) ? "linalg_k32_rtx50" : "linalg_k32";
+	}
+
+	constexpr bool IsNvidiaGb202DeviceId(uint32_t deviceId) noexcept
+	{
+		return deviceId >= 0x2B80u && deviceId <= 0x2BFFu;
+	}
+
+	constexpr NvidiaLinAlgProfileDecision SelectNvidiaLinAlgProfile(
+		uint32_t deviceId, NvidiaLinAlgProfileOverride envOverride) noexcept
+	{
+		if (envOverride == NvidiaLinAlgProfileOverride::ForceRtx30)
+			return { NvidiaLinAlgProfile::Rtx30, "env_rtx30" };
+		if (envOverride == NvidiaLinAlgProfileOverride::ForceRtx50)
+			return { NvidiaLinAlgProfile::Rtx50, "env_rtx50" };
+		if (IsNvidiaGb202DeviceId(deviceId))
+			return { NvidiaLinAlgProfile::Rtx50, "gb202_auto" };
+		return { NvidiaLinAlgProfile::Rtx30, "default_rtx30" };
+	}
+
 	// v17r52: resolves whether native D3D12 WMMA is enabled for an AMD architecture and the UI tri-state:
 	//   uiMode < 0 : Auto (INI key absent) -> RDNA 3 & RDNA 4 ON (primary under WMMA), Vulkan bridge fallback if unavailable
 	//   uiMode == 0: UI unchecked (D3D12NativeWmma=false) -> Vulkan bridge fallback

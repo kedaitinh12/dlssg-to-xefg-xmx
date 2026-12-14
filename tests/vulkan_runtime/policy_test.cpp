@@ -5948,6 +5948,36 @@ int main()
 		CHECK(!plan.eligible);
 	}
 
+	// v17r89: NVIDIA LinAlg K32 Rtx30/Rtx50 profile selection (GB202 0x2B80-0x2BFF only)
+	{
+		CHECK(VulkanPolicy::IsNvidiaGb202DeviceId(0x2B80u));
+		CHECK(VulkanPolicy::IsNvidiaGb202DeviceId(0x2B85u)); // RTX 5090
+		CHECK(VulkanPolicy::IsNvidiaGb202DeviceId(0x2BFFu));
+		CHECK(!VulkanPolicy::IsNvidiaGb202DeviceId(0x2B7Fu));
+		CHECK(!VulkanPolicy::IsNvidiaGb202DeviceId(0x2C00u));
+		CHECK(!VulkanPolicy::IsNvidiaGb202DeviceId(0x2D05u)); // RTX 5060 must stay Rtx30
+		CHECK(!VulkanPolicy::IsNvidiaGb202DeviceId(0x2684u)); // RTX 4090
+		CHECK(!VulkanPolicy::IsNvidiaGb202DeviceId(0x2208u)); // RTX 3080 Ti
+
+		auto p5090 = VulkanPolicy::SelectNvidiaLinAlgProfile(0x2B85u, VulkanPolicy::NvidiaLinAlgProfileOverride::Auto);
+		CHECK(p5090.profile == VulkanPolicy::NvidiaLinAlgProfile::Rtx50);
+		CHECK(std::strcmp(p5090.reason, "gb202_auto") == 0);
+		CHECK(std::strcmp(VulkanPolicy::NvidiaLinAlgProfileName(p5090.profile), "rtx50") == 0);
+		CHECK(std::strcmp(VulkanPolicy::NvidiaLinAlgProfileDir(p5090.profile), "linalg_k32_rtx50") == 0);
+
+		auto p5060 = VulkanPolicy::SelectNvidiaLinAlgProfile(0x2D05u, VulkanPolicy::NvidiaLinAlgProfileOverride::Auto);
+		CHECK(p5060.profile == VulkanPolicy::NvidiaLinAlgProfile::Rtx30);
+		CHECK(std::strcmp(p5060.reason, "default_rtx30") == 0);
+		CHECK(std::strcmp(VulkanPolicy::NvidiaLinAlgProfileName(p5060.profile), "rtx30") == 0);
+		CHECK(std::strcmp(VulkanPolicy::NvidiaLinAlgProfileDir(p5060.profile), "linalg_k32") == 0);
+
+		auto pForce30 = VulkanPolicy::SelectNvidiaLinAlgProfile(0x2B85u, VulkanPolicy::NvidiaLinAlgProfileOverride::ForceRtx30);
+		CHECK(pForce30.profile == VulkanPolicy::NvidiaLinAlgProfile::Rtx30 && std::strcmp(pForce30.reason, "env_rtx30") == 0);
+
+		auto pForce50 = VulkanPolicy::SelectNvidiaLinAlgProfile(0x2208u, VulkanPolicy::NvidiaLinAlgProfileOverride::ForceRtx50);
+		CHECK(pForce50.profile == VulkanPolicy::NvidiaLinAlgProfile::Rtx50 && std::strcmp(pForce50.reason, "env_rtx50") == 0);
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }
