@@ -66,4 +66,4 @@ cp -f "$log" "$out/$name.log"
     fi
 } | tee "$out/${name}_summary.txt"
 echo
-echo "Saved $out/$name.log and ${name}_summary.txt. Remove the launch option, then send the folder."
+[ -n "${XEFG_ISA_OFFLINE:-}" ] || echo "Saved $out/$name.log and ${name}_summary.txt. Remove the launch option, then send the folder."

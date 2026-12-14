@@ -1,0 +1,477 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Offline ISA statistics for the XeMFG Vulkan cooperative-matrix kernels, no game needed.
+// Compiles every L_*.spv of a coopmat payload folder (and its variant subfolders) with the same specialization
+// constants and subgroup settings as CoopMatrixRoute::EnsurePipeline (16x16x16, Wave32, workgroup size from
+// VulkanPolicy::SelectCoopMatWorkgroupSize, WG_SWIZZLE 8), with VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR, and
+// prints one "coopmat_isa" line per pipeline in the in-game log format, so xefg_rdna3_linux_isa_stats.sh reads it.
+//
+// Build: g++ -std=c++20 -O2 -I <Vulkan-Headers>/include xefg_coopmat_isa_offline.cpp -ldl -o xefg_coopmat_isa_offline
+// Run:   ./xefg_coopmat_isa_offline <.../xefg_mfg_programs/vulkan/coopmat> [--all-sets]
+// The Vulkan loader is opened at run time (libvulkan.so.1), nothing links against it.
+#include <vulkan/vulkan.h>
+
+#include <dlfcn.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace fs = std::filesystem;
+
+namespace
+{
+// Kernel table of tools/GenerateXeFgCoopMat.py: name, family (2 = Flow), tile_h
+struct KernelInfo
+{
+	const char* name;
+	uint32_t family;
+	uint32_t tileH;
+};
+constexpr KernelInfo kKernels[] = {
+	{ "L_aa016078", 0, 16 }, { "L_198d6bf8", 0, 8 }, { "L_dcd8becf", 0, 16 }, { "L_efbe3788", 0, 8 },
+	{ "L_50f0c205", 0, 4 }, { "L_a3c3caa1", 0, 8 }, { "L_9481d452", 0, 16 }, { "L_06e97933", 0, 16 },
+	{ "L_3ed03daf", 1, 16 }, { "L_748b0baf", 1, 8 }, { "L_cb391582", 1, 16 }, { "L_fc1b8a04", 2, 8 },
+	{ "L_3459485", 2, 8 }, { "L_3452733", 2, 8 }, { "L_flow16_acc17", 2, 8 }, { "L_3453044", 2, 8 },
+};
+
+const KernelInfo* FindKernel(const std::string& stem)
+{
+	for (const auto& k : kKernels)
+		if (stem == k.name)
+			return &k;
+	return nullptr;
+}
+
+#define VKFN(name) PFN_##name name = nullptr
+struct Vk
+{
+	VKFN(vkGetInstanceProcAddr);
+	VKFN(vkCreateInstance);
+	VKFN(vkEnumerateInstanceVersion);
+	VKFN(vkEnumeratePhysicalDevices);
+	VKFN(vkGetPhysicalDeviceProperties);
+	VKFN(vkGetPhysicalDeviceProperties2);
+	VKFN(vkGetPhysicalDeviceFeatures2);
+	VKFN(vkGetPhysicalDeviceQueueFamilyProperties);
+	VKFN(vkEnumerateDeviceExtensionProperties);
+	VKFN(vkCreateDevice);
+	VKFN(vkGetDeviceProcAddr);
+	VKFN(vkDestroyDevice);
+	VKFN(vkDestroyInstance);
+	VKFN(vkCreateShaderModule);
+	VKFN(vkDestroyShaderModule);
+	VKFN(vkCreateDescriptorSetLayout);
+	VKFN(vkDestroyDescriptorSetLayout);
+	VKFN(vkCreatePipelineLayout);
+	VKFN(vkDestroyPipelineLayout);
+	VKFN(vkCreateComputePipelines);
+	VKFN(vkDestroyPipeline);
+	VKFN(vkGetPipelineExecutablePropertiesKHR);
+	VKFN(vkGetPipelineExecutableStatisticsKHR);
+};
+#undef VKFN
+
+// Descriptor bindings of a compute SPIR-V module (set 0), from its decorations and variable types
+struct Reflected
+{
+	std::map<uint32_t, std::pair<VkDescriptorType, uint32_t>> bindings; // binding -> type, count
+	bool ok = false;
+	std::string error;
+};
+
+Reflected Reflect(const std::vector<uint32_t>& w)
+{
+	Reflected r;
+	if (w.size() < 5 || w[0] != 0x07230203u)
+	{
+		r.error = "not SPIR-V";
+		return r;
+	}
+	std::map<uint32_t, uint32_t> set, binding, constants;
+	std::set<uint32_t> block, bufferBlock;
+	struct Ptr { uint32_t sc, type; };
+	std::map<uint32_t, Ptr> ptrs;
+	struct Img { uint32_t dim, sampled; };
+	std::map<uint32_t, Img> images;
+	std::set<uint32_t> sampledImages, samplers, structs;
+	std::map<uint32_t, std::pair<uint32_t, uint32_t>> arrays; // id -> elem, length id (0 = runtime)
+	struct Var { uint32_t ptrType, sc; };
+	std::map<uint32_t, Var> vars;
+	for (size_t i = 5; i < w.size();)
+	{
+		const uint32_t op = w[i] & 0xFFFFu, n = w[i] >> 16;
+		if (!n || i + n > w.size())
+		{
+			r.error = "truncated";
+			return r;
+		}
+		const uint32_t* a = &w[i + 1];
+		switch (op)
+		{
+		case 71: // OpDecorate
+			if (n >= 4 && a[1] == 34) set[a[0]] = a[2];
+			if (n >= 4 && a[1] == 33) binding[a[0]] = a[2];
+			if (n >= 3 && a[1] == 2) block.insert(a[0]);
+			if (n >= 3 && a[1] == 3) bufferBlock.insert(a[0]);
+			break;
+		case 43: // OpConstant (32-bit)
+			if (n >= 4) constants[a[1]] = a[2];
+			break;
+		case 32: ptrs[a[0]] = { a[1], a[2] }; break;           // OpTypePointer
+		case 25: images[a[0]] = { a[2], a[6] }; break;          // OpTypeImage: id, sampled type, dim, depth, arrayed, ms, sampled
+		case 26: samplers.insert(a[0]); break;
+		case 27: sampledImages.insert(a[0]); break;
+		case 28: arrays[a[0]] = { a[1], a[2] }; break;
+		case 29: arrays[a[0]] = { a[1], 0u }; break;
+		case 30: structs.insert(a[0]); break;
+		case 59: vars[a[1]] = { a[0], a[2] }; break;            // OpVariable: type, id, storage class
+		default: break;
+		}
+		i += n;
+	}
+	for (const auto& [id, v] : vars)
+	{
+		if (!binding.count(id) || (set.count(id) && set[id] != 0u))
+			continue;
+		const auto pit = ptrs.find(v.ptrType);
+		if (pit == ptrs.end())
+			continue;
+		uint32_t type = pit->second.type, count = 1u;
+		if (const auto ait = arrays.find(type); ait != arrays.end())
+		{
+			count = ait->second.second ? constants[ait->second.second] : 1u;
+			type = ait->second.first;
+		}
+		VkDescriptorType dt = VK_DESCRIPTOR_TYPE_MAX_ENUM;
+		if (v.sc == 0u) // UniformConstant
+		{
+			if (const auto iit = images.find(type); iit != images.end())
+			{
+				const bool texel = iit->second.dim == 5u;
+				dt = iit->second.sampled == 2u
+					? (texel ? VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+					: (texel ? VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
+			}
+			else if (sampledImages.count(type))
+				dt = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+			else if (samplers.count(type))
+				dt = VK_DESCRIPTOR_TYPE_SAMPLER;
+		}
+		else if (v.sc == 12u) // StorageBuffer
+			dt = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+		else if (v.sc == 2u) // Uniform
+			dt = bufferBlock.count(type) ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+		if (dt == VK_DESCRIPTOR_TYPE_MAX_ENUM)
+		{
+			r.error = "unknown descriptor type at binding " + std::to_string(binding[id]);
+			return r;
+		}
+		r.bindings[binding[id]] = { dt, std::max(count, 1u) };
+	}
+	r.ok = true;
+	return r;
+}
+
+std::vector<uint32_t> ReadSpv(const fs::path& p)
+{
+	std::ifstream f(p, std::ios::binary);
+	std::vector<char> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	std::vector<uint32_t> w(bytes.size() / 4);
+	if (!w.empty())
+		std::memcpy(w.data(), bytes.data(), w.size() * 4);
+	return w;
+}
+
+std::string Sanitize(const char* s)
+{
+	std::string out;
+	for (; s && *s; ++s)
+		out.push_back((*s == '"' || *s == '\\') ? '_' : (*s >= 32 && *s < 127 ? *s : '_'));
+	return out;
+}
+} // namespace
+
+int main(int argc, char** argv)
+{
+	if (argc < 2)
+	{
+		std::fprintf(stderr, "usage: %s <coopmat folder> [--all-sets]\n", argv[0]);
+		return 2;
+	}
+	const fs::path root = argv[1];
+	const bool allSets = argc > 2 && std::strcmp(argv[2], "--all-sets") == 0;
+	if (!fs::is_directory(root))
+	{
+		std::fprintf(stderr, "error: %s is not a folder\n", root.c_str());
+		return 2;
+	}
+
+	void* lib = dlopen("libvulkan.so.1", RTLD_NOW);
+	if (!lib)
+		lib = dlopen("libvulkan.so", RTLD_NOW);
+	if (!lib)
+	{
+		std::fprintf(stderr, "error: libvulkan.so.1 not found\n");
+		return 3;
+	}
+	Vk vk{};
+	vk.vkGetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(lib, "vkGetInstanceProcAddr"));
+#define IFN(name) vk.name = reinterpret_cast<PFN_##name>(vk.vkGetInstanceProcAddr(inst, #name))
+	VkInstance inst = VK_NULL_HANDLE;
+	IFN(vkCreateInstance);
+	VkApplicationInfo app{ VK_STRUCTURE_TYPE_APPLICATION_INFO };
+	app.pApplicationName = "xefg_coopmat_isa_offline";
+	app.apiVersion = VK_API_VERSION_1_3;
+	VkInstanceCreateInfo ici{ VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
+	ici.pApplicationInfo = &app;
+	if (!vk.vkCreateInstance || vk.vkCreateInstance(&ici, nullptr, &inst) != VK_SUCCESS)
+	{
+		std::fprintf(stderr, "error: vkCreateInstance (Vulkan 1.3) failed\n");
+		return 3;
+	}
+	IFN(vkEnumeratePhysicalDevices); IFN(vkGetPhysicalDeviceProperties); IFN(vkGetPhysicalDeviceProperties2);
+	IFN(vkGetPhysicalDeviceFeatures2); IFN(vkGetPhysicalDeviceQueueFamilyProperties);
+	IFN(vkEnumerateDeviceExtensionProperties); IFN(vkCreateDevice); IFN(vkGetDeviceProcAddr); IFN(vkDestroyInstance);
+#undef IFN
+
+	uint32_t count = 0;
+	vk.vkEnumeratePhysicalDevices(inst, &count, nullptr);
+	std::vector<VkPhysicalDevice> gpus(count);
+	vk.vkEnumeratePhysicalDevices(inst, &count, gpus.data());
+	VkPhysicalDevice gpu = VK_NULL_HANDLE;
+	VkPhysicalDeviceProperties props{};
+	for (auto g : gpus)
+	{
+		vk.vkGetPhysicalDeviceProperties(g, &props);
+		if (props.vendorID == 0x1002u)
+		{
+			gpu = g;
+			break;
+		}
+	}
+	if (!gpu)
+	{
+		std::fprintf(stderr, "error: no AMD Vulkan device\n");
+		return 4;
+	}
+	VkPhysicalDeviceDriverProperties driver{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
+	VkPhysicalDeviceProperties2 props2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driver };
+	vk.vkGetPhysicalDeviceProperties2(gpu, &props2);
+
+	uint32_t extCount = 0;
+	vk.vkEnumerateDeviceExtensionProperties(gpu, nullptr, &extCount, nullptr);
+	std::vector<VkExtensionProperties> exts(extCount);
+	vk.vkEnumerateDeviceExtensionProperties(gpu, nullptr, &extCount, exts.data());
+	auto hasExt = [&](const char* name) {
+		return std::any_of(exts.begin(), exts.end(), [&](const auto& e) { return std::strcmp(e.extensionName, name) == 0; });
+	};
+	std::vector<const char*> enable;
+	for (const char* e : { VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME })
+	{
+		if (!hasExt(e))
+		{
+			std::fprintf(stderr, "error: device lacks %s\n", e);
+			return 4;
+		}
+		enable.push_back(e);
+	}
+
+	// Every feature the device has, as the runtime enables what its shaders need
+	VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR execFeat{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR };
+	VkPhysicalDeviceCooperativeMatrixFeaturesKHR coopFeat{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR, &execFeat };
+	VkPhysicalDeviceVulkan13Features f13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &coopFeat };
+	VkPhysicalDeviceVulkan12Features f12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &f13 };
+	VkPhysicalDeviceVulkan11Features f11{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &f12 };
+	VkPhysicalDeviceFeatures2 feats{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f11 };
+	vk.vkGetPhysicalDeviceFeatures2(gpu, &feats);
+	if (!coopFeat.cooperativeMatrix || !execFeat.pipelineExecutableInfo || !f13.subgroupSizeControl)
+	{
+		std::fprintf(stderr, "error: cooperativeMatrix/pipelineExecutableInfo/subgroupSizeControl missing\n");
+		return 4;
+	}
+
+	uint32_t qCount = 0;
+	vk.vkGetPhysicalDeviceQueueFamilyProperties(gpu, &qCount, nullptr);
+	std::vector<VkQueueFamilyProperties> qfs(qCount);
+	vk.vkGetPhysicalDeviceQueueFamilyProperties(gpu, &qCount, qfs.data());
+	uint32_t family = 0;
+	for (uint32_t i = 0; i < qCount; ++i)
+		if (qfs[i].queueFlags & VK_QUEUE_COMPUTE_BIT)
+		{
+			family = i;
+			break;
+		}
+	const float prio = 1.0f;
+	VkDeviceQueueCreateInfo qci{ VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
+	qci.queueFamilyIndex = family;
+	qci.queueCount = 1;
+	qci.pQueuePriorities = &prio;
+	VkDeviceCreateInfo dci{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &feats };
+	dci.queueCreateInfoCount = 1;
+	dci.pQueueCreateInfos = &qci;
+	dci.enabledExtensionCount = static_cast<uint32_t>(enable.size());
+	dci.ppEnabledExtensionNames = enable.data();
+	VkDevice dev = VK_NULL_HANDLE;
+	if (vk.vkCreateDevice(gpu, &dci, nullptr, &dev) != VK_SUCCESS)
+	{
+		std::fprintf(stderr, "error: vkCreateDevice failed\n");
+		return 4;
+	}
+#define DFN(name) vk.name = reinterpret_cast<PFN_##name>(vk.vkGetDeviceProcAddr(dev, #name))
+	DFN(vkDestroyDevice); DFN(vkCreateShaderModule); DFN(vkDestroyShaderModule); DFN(vkCreateDescriptorSetLayout);
+	DFN(vkDestroyDescriptorSetLayout); DFN(vkCreatePipelineLayout); DFN(vkDestroyPipelineLayout);
+	DFN(vkCreateComputePipelines); DFN(vkDestroyPipeline); DFN(vkGetPipelineExecutablePropertiesKHR);
+	DFN(vkGetPipelineExecutableStatisticsKHR);
+#undef DFN
+
+	const std::string driverName = Sanitize(driver.driverName), driverInfo = Sanitize(driver.driverInfo);
+	std::printf("[offline] [info] coopmat_route_vk \"state\":\"active\",\"vendor\":%u,\"arch\":\"offline\",\"tile\":\"16x16x16\","
+		"\"subgroup\":32,\"isa_stats\":true,\"gpu\":\"%s\",\"device_id\":\"0x%04x\"\n",
+		props.vendorID, Sanitize(props.deviceName).c_str(), props.deviceID);
+	std::printf("[offline] [info] coopmat_device \"driver_name\":\"%s\",\"driver_info\":\"%s\"\n",
+		driverName.c_str(), driverInfo.c_str());
+
+	// The runtime's folder per matrix-C layout: gfx11 -> radv_reg, gfx12 -> gfx12_reg, plus the base set
+	std::vector<fs::path> sets = { root, root / "radv_reg" };
+	if (allSets)
+		sets.push_back(root / "gfx12_reg");
+	std::vector<fs::path> dirs;
+	for (const auto& s : sets)
+	{
+		if (!fs::is_directory(s))
+			continue;
+		dirs.push_back(s);
+		for (const char* sub : { "flow_sw", "flow_swgt", "flow_ss", "flow_th4", "flow_th16", "upskip_cache" })
+			if (fs::is_directory(s / sub))
+				dirs.push_back(s / sub);
+	}
+	for (const char* s5 : { "stride5", "stride5_radv_reg" })
+		if (fs::is_directory(root / s5))
+			dirs.push_back(root / s5);
+
+	const uint32_t pushSize = std::min<uint32_t>(props.limits.maxPushConstantsSize, 256u);
+	uint32_t built = 0, failed = 0;
+	for (const auto& dir : dirs)
+	{
+		std::vector<fs::path> files;
+		for (const auto& e : fs::directory_iterator(dir))
+			if (e.is_regular_file() && e.path().extension() == ".spv" && FindKernel(e.path().stem().string()))
+				files.push_back(e.path());
+		std::sort(files.begin(), files.end());
+		const std::string setName = fs::relative(dir, root).string() == "." ? "base" : fs::relative(dir, root).generic_string();
+		const bool stride5 = setName.find("stride5") != std::string::npos;
+		const bool thVariant = setName.find("flow_th") != std::string::npos;
+		for (const auto& file : files)
+		{
+			const KernelInfo* k = FindKernel(file.stem().string());
+			const auto words = ReadSpv(file);
+			const auto refl = Reflect(words);
+			if (!refl.ok)
+			{
+				std::printf("[offline] [warn] coopmat_isa_offline \"set\":\"%s\",\"kernel\":\"%s\",\"error\":\"reflect: %s\"\n",
+					setName.c_str(), k->name, refl.error.c_str());
+				++failed;
+				continue;
+			}
+			std::vector<VkDescriptorSetLayoutBinding> lb;
+			for (const auto& [b, tc] : refl.bindings)
+				lb.push_back({ b, tc.first, tc.second, VK_SHADER_STAGE_COMPUTE_BIT, nullptr });
+			VkDescriptorSetLayoutCreateInfo dl{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+			dl.bindingCount = static_cast<uint32_t>(lb.size());
+			dl.pBindings = lb.data();
+			VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+			vk.vkCreateDescriptorSetLayout(dev, &dl, nullptr, &setLayout);
+			VkPushConstantRange pcr{ VK_SHADER_STAGE_COMPUTE_BIT, 0, pushSize };
+			VkPipelineLayoutCreateInfo pl{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+			pl.setLayoutCount = 1;
+			pl.pSetLayouts = &setLayout;
+			pl.pushConstantRangeCount = 1;
+			pl.pPushConstantRanges = &pcr;
+			VkPipelineLayout layout = VK_NULL_HANDLE;
+			vk.vkCreatePipelineLayout(dev, &pl, nullptr, &layout);
+
+			VkShaderModuleCreateInfo smi{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+			smi.codeSize = words.size() * 4;
+			smi.pCode = words.data();
+			VkShaderModule mod = VK_NULL_HANDLE;
+			vk.vkCreateShaderModule(dev, &smi, nullptr, &mod);
+
+			// VulkanPolicy::SelectCoopMatWorkgroupSize for RDNA 3/4, Wave32: 256 for non-Flow tile_h 16, else 128
+			const uint32_t tileH = thVariant ? (setName.find("th16") != std::string::npos ? 16u : 4u) : k->tileH;
+			const uint32_t localX = (k->family != 2u && tileH >= 16u) ? 256u : 128u;
+			const uint32_t spec[6] = { 16u, 16u, 16u, 32u, localX, 8u };
+			VkSpecializationMapEntry me[6];
+			for (uint32_t i = 0; i < 6; ++i)
+				me[i] = { i, i * 4u, 4u };
+			VkSpecializationInfo si{ 6, me, sizeof(spec), spec };
+			VkPipelineShaderStageRequiredSubgroupSizeCreateInfo req{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, nullptr, 32u };
+			VkComputePipelineCreateInfo cpi{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+			cpi.flags = VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
+			cpi.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, &req,
+				VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", &si };
+			cpi.layout = layout;
+			VkPipeline pipe = VK_NULL_HANDLE;
+			const VkResult pr = mod && layout
+				? vk.vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &cpi, nullptr, &pipe) : VK_ERROR_UNKNOWN;
+			if (pr != VK_SUCCESS || !pipe)
+			{
+				std::printf("[offline] [warn] coopmat_isa_offline \"set\":\"%s\",\"kernel\":\"%s\",\"error\":\"vkCreateComputePipelines %d\"\n",
+					setName.c_str(), k->name, static_cast<int>(pr));
+				++failed;
+			}
+			else
+			{
+				VkPipelineInfoKHR pinfo{ VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR, nullptr, pipe };
+				uint32_t execCount = 0;
+				vk.vkGetPipelineExecutablePropertiesKHR(dev, &pinfo, &execCount, nullptr);
+				std::vector<VkPipelineExecutablePropertiesKHR> execs(execCount, { VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR });
+				vk.vkGetPipelineExecutablePropertiesKHR(dev, &pinfo, &execCount, execs.data());
+				for (uint32_t e = 0; e < execCount; ++e)
+				{
+					VkPipelineExecutableInfoKHR einfo{ VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR, nullptr, pipe, e };
+					uint32_t statCount = 0;
+					vk.vkGetPipelineExecutableStatisticsKHR(dev, &einfo, &statCount, nullptr);
+					std::vector<VkPipelineExecutableStatisticKHR> stats(statCount, { VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR });
+					vk.vkGetPipelineExecutableStatisticsKHR(dev, &einfo, &statCount, stats.data());
+					std::string fields;
+					for (const auto& st : stats)
+					{
+						if (!fields.empty())
+							fields += ", ";
+						fields += Sanitize(st.name) + ":";
+						char buf[48]{};
+						switch (st.format)
+						{
+						case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_BOOL32_KHR: std::snprintf(buf, sizeof(buf), "%u", st.value.b32 ? 1u : 0u); break;
+						case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR: std::snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(st.value.i64)); break;
+						case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR: std::snprintf(buf, sizeof(buf), "%llu", static_cast<unsigned long long>(st.value.u64)); break;
+						case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_FLOAT64_KHR: std::snprintf(buf, sizeof(buf), "%.2f", st.value.f64); break;
+						default: std::snprintf(buf, sizeof(buf), "?"); break;
+						}
+						fields += buf;
+					}
+					std::printf("[offline] [info] coopmat_isa \"program\":\"%s\",\"kernel\":\"%s\",\"stride\":%u,\"local_x\":%u,\"tile_h\":%u,"
+						"\"wg_swizzle\":8,\"wave\":%u,\"flow_lds\":\"%s\",\"stats\":\"%s\"\n",
+						setName.c_str(), k->name, stride5 ? 5u : 4u, localX, tileH, execs[e].subgroupSize, setName.c_str(), fields.c_str());
+				}
+				++built;
+				vk.vkDestroyPipeline(dev, pipe, nullptr);
+			}
+			if (mod) vk.vkDestroyShaderModule(dev, mod, nullptr);
+			if (layout) vk.vkDestroyPipelineLayout(dev, layout, nullptr);
+			if (setLayout) vk.vkDestroyDescriptorSetLayout(dev, setLayout, nullptr);
+		}
+	}
+	std::printf("[offline] [info] coopmat_isa_offline \"pipelines\":%u,\"failed\":%u,\"sets\":%zu\n", built, failed, dirs.size());
+	vk.vkDestroyDevice(dev, nullptr);
+	vk.vkDestroyInstance(inst, nullptr);
+	return failed && !built ? 5 : 0;
+}
