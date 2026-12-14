@@ -90,3 +90,17 @@ assert "api=vulkan" in vr, "VulkanRuntime.cpp missing api=vulkan tag in GPU time
 assert "f.profGenFrames[profWriteSlot] = f.exec.frameCount" in vr, "profiler must count generated frames per recording (range.count)"
 assert "profWindowRealFrames >= Feature::kProfLogWindow" in vr, "GPU time window must count real frames, not recordings"
 PY
+
+# Ensure v17r85 Step 0 real-swapchain probe hooks CreateSwapChainForHwnd strictly under thread-local Init scope.
+python3 - <<PY
+from pathlib import Path
+host = Path("$root/src/host/XeFgHost.cpp").read_text()
+assert "thread_local SwapChainCaptureScopeState* t_scCapture" in host, "Missing thread-local swapchain capture flag"
+assert host.count("ScopedSwapChainCapture scCapture(probe);") >= 2, "ScopedSwapChainCapture must wrap both D3D12InitFromSwapChainDesc and D3D12InitFromSwapChain"
+assert "ShouldProbeSwapChain(hSwapChain)" in host and "XEFG_SC_PROBE" in host, "probe hooks only on AMD or with XEFG_SC_PROBE"
+snap = host.find("SnapshotSwapChain(pInitParams->pApplicationSwapChain)")
+init = host.find("api.D3D12InitFromSwapChain(", snap)
+assert snap != -1 and init != -1 and snap < init, "the application swapchain must be read before Init (XeFG may release it)"
+assert "single_overlay::native::Unwrap<IDXGISwapChain>" in host, "Missing COM unwrap on captured swapchain"
+assert "D3D12GetSwapChainPtr" in host and "xefg_swapchain_probe" in host, "Missing proxy comparison and xefg_swapchain_probe log"
+PY

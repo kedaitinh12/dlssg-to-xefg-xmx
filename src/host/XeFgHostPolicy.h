@@ -906,4 +906,60 @@ inline constexpr InlineAttachDecision SelectInlineAttachDecision(const InlineAtt
 
 	return { InlineAttachOutcome::Skipped, "skipped", failReason };
 }
+
+enum class SwapChainCaptureVia : uint8_t
+{
+	None = 0,
+	Hwnd = 1,
+	Legacy = 2,
+};
+
+inline constexpr const char* SwapChainCaptureViaTag(SwapChainCaptureVia via) noexcept
+{
+	switch (via)
+	{
+	case SwapChainCaptureVia::Hwnd: return "hwnd";
+	case SwapChainCaptureVia::Legacy: return "legacy";
+	default: return "none";
+	}
+}
+
+enum class SwapChainProbeOutcome : uint8_t
+{
+	NotCaptured = 0,
+	ProxyCollision = 1,
+	NoSwapChain3 = 2,
+	CapturedReal = 3,
+	AppInputReal = 4,
+};
+
+struct SwapChainProbeInput
+{
+	SwapChainCaptureVia capturedVia = SwapChainCaptureVia::None;
+	bool hasAppInput = false;
+	bool sameAsXeFgProxy = false;
+	bool hasSwapChain3 = false;
+};
+
+struct SwapChainProbeDecision
+{
+	SwapChainProbeOutcome outcome = SwapChainProbeOutcome::NotCaptured;
+	const char* verdict = "not_captured";
+	const char* source = "none";
+};
+
+inline constexpr SwapChainProbeDecision ClassifySwapChainProbe(const SwapChainProbeInput& in) noexcept
+{
+	const bool fromHook = in.capturedVia != SwapChainCaptureVia::None;
+	if (!fromHook && !in.hasAppInput)
+		return { SwapChainProbeOutcome::NotCaptured, "not_captured", "none" };
+	const char* src = fromHook ? "dxgi_hook" : "app_input";
+	if (in.sameAsXeFgProxy)
+		return { SwapChainProbeOutcome::ProxyCollision, "proxy_collision", src };
+	if (!in.hasSwapChain3)
+		return { SwapChainProbeOutcome::NoSwapChain3, "no_sc3", src };
+	return fromHook
+		? SwapChainProbeDecision{ SwapChainProbeOutcome::CapturedReal, "captured_real", src }
+		: SwapChainProbeDecision{ SwapChainProbeOutcome::AppInputReal, "app_real", src };
+}
 } // namespace XeFgHost

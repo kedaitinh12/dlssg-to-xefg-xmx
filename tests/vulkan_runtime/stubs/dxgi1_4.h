@@ -90,9 +90,13 @@ struct IDXGIAdapter3 : IDXGIAdapter2
 	virtual HRESULT QueryVideoMemoryInfo(UINT, DXGI_MEMORY_SEGMENT_GROUP, DXGI_QUERY_VIDEO_MEMORY_INFO*) { return E_FAIL; }
 };
 
+struct DXGI_SWAP_CHAIN_DESC;
+struct IDXGISwapChain;
+
 struct IDXGIFactory : IUnknown
 {
 	virtual HRESULT EnumAdapters(UINT, IDXGIAdapter**) { return E_FAIL; }
+	virtual HRESULT CreateSwapChain(IUnknown*, DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**) { return E_FAIL; }
 };
 
 struct IDXGIFactory1 : IDXGIFactory
@@ -124,9 +128,18 @@ struct DXGI_SWAP_CHAIN_DESC
 	UINT Flags;
 };
 
+struct IDXGIOutput : IUnknown {};
+
 struct IDXGISwapChain : IUnknown
 {
 	virtual HRESULT GetDesc(DXGI_SWAP_CHAIN_DESC*) { return E_FAIL; }
+};
+
+struct IDXGISwapChain1 : IDXGISwapChain {};
+struct IDXGISwapChain2 : IDXGISwapChain1 {};
+struct IDXGISwapChain3 : IDXGISwapChain2
+{
+	virtual UINT GetCurrentBackBufferIndex() { return 0; }
 };
 
 struct DXGI_SWAP_CHAIN_DESC1
@@ -157,6 +170,7 @@ struct DXGI_SWAP_CHAIN_FULLSCREEN_DESC
 struct IDXGIFactory2 : IDXGIFactory1
 {
 	virtual BOOL IsWindowedStereoEnabled() { return FALSE; }
+	virtual HRESULT CreateSwapChainForHwnd(IUnknown*, HWND, const DXGI_SWAP_CHAIN_DESC1*, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC*, IDXGIOutput*, IDXGISwapChain1**) { return E_FAIL; }
 };
 
 struct IDXGIFactory4 : IDXGIFactory2

@@ -8,6 +8,7 @@
 #include "../MfgPort/ExecuteGuard.h"
 #include "../MfgPort/RuntimeLayout.h"
 #include "../MfgPort/Cuda/cuda_route.h"
+#include "../MfgPort/Cuda/OverlayNative.h"
 #include "../MfgPort/FallbackFlowScalePolicy.h"
 #include "../MfgPort/SplatPaddedPolicy.h"
 #include "../MfgPort/Dp4aPerformancePolicy.h"
@@ -1277,6 +1278,338 @@ void PostHostInitFailure() noexcept
 	xefg_wmma::SetEnabled(false);
 }
 
+// v17r85 Step 0 (diagnostic-only): thread-local scoped hook on system dxgi.dll CreateSwapChainForHwnd
+// (and CreateSwapChain fallback) to verify real DXGI swapchain capture around XeFG D3D12InitFromSwapChain*.
+// Outside the Init call on the calling thread, both hooks are pure passthroughs and never alter behavior.
+using DxgiCreateSwapChainForHwndFn = HRESULT(STDMETHODCALLTYPE*)(
+	IDXGIFactory2*, IUnknown*, HWND, const DXGI_SWAP_CHAIN_DESC1*,
+	const DXGI_SWAP_CHAIN_FULLSCREEN_DESC*, IDXGIOutput*, IDXGISwapChain1**);
+using DxgiCreateSwapChainFn = HRESULT(STDMETHODCALLTYPE*)(
+	IDXGIFactory*, IUnknown*, DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**);
+
+struct SwapChainCaptureScopeState
+{
+	Microsoft::WRL::ComPtr<IDXGISwapChain> captured;
+	XeFgHost::SwapChainCaptureVia via = XeFgHost::SwapChainCaptureVia::None;
+	uint32_t captureCount = 0u;
+};
+
+thread_local SwapChainCaptureScopeState* t_scCapture = nullptr;
+
+std::atomic<DxgiCreateSwapChainForHwndFn> gOrigDxgiCreateSwapChainForHwnd{ nullptr };
+std::atomic<DxgiCreateSwapChainFn> gOrigDxgiCreateSwapChain{ nullptr };
+std::mutex gDxgiProbeHookMutex;
+bool gDxgiProbeHookAttempted = false;
+const char* gDxgiProbeHookStatus = "uninitialized";
+
+HRESULT STDMETHODCALLTYPE Detour_DxgiCreateSwapChainForHwnd(
+	IDXGIFactory2* self,
+	IUnknown* pDevice,
+	HWND hWnd,
+	const DXGI_SWAP_CHAIN_DESC1* pDesc,
+	const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* pFullscreenDesc,
+	IDXGIOutput* pRestrictToOutput,
+	IDXGISwapChain1** ppSwapChain) noexcept
+{
+	const auto orig = gOrigDxgiCreateSwapChainForHwnd.load(std::memory_order_acquire);
+	if (!orig)
+		return E_FAIL;
+	const HRESULT hr = orig(self, pDevice, hWnd, pDesc, pFullscreenDesc, pRestrictToOutput, ppSwapChain);
+	if (t_scCapture && SUCCEEDED(hr) && ppSwapChain && *ppSwapChain)
+	{
+		++t_scCapture->captureCount;
+		if (!t_scCapture->captured)
+		{
+			t_scCapture->captured = *ppSwapChain;
+			t_scCapture->via = XeFgHost::SwapChainCaptureVia::Hwnd;
+		}
+	}
+	return hr;
+}
+
+HRESULT STDMETHODCALLTYPE Detour_DxgiCreateSwapChain(
+	IDXGIFactory* self,
+	IUnknown* pDevice,
+	DXGI_SWAP_CHAIN_DESC* pDesc,
+	IDXGISwapChain** ppSwapChain) noexcept
+{
+	const auto orig = gOrigDxgiCreateSwapChain.load(std::memory_order_acquire);
+	if (!orig)
+		return E_FAIL;
+	const HRESULT hr = orig(self, pDevice, pDesc, ppSwapChain);
+	if (t_scCapture && SUCCEEDED(hr) && ppSwapChain && *ppSwapChain)
+	{
+		++t_scCapture->captureCount;
+		if (!t_scCapture->captured)
+		{
+			t_scCapture->captured = *ppSwapChain;
+			t_scCapture->via = XeFgHost::SwapChainCaptureVia::Legacy;
+		}
+	}
+	return hr;
+}
+
+std::string ModuleBasenameOfAddress(const void* addr) noexcept
+{
+	if (!addr)
+		return "none";
+	HMODULE mod = nullptr;
+	if (!GetModuleHandleExW(
+		GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+		reinterpret_cast<LPCWSTR>(addr), &mod) || !mod)
+	{
+		return "unknown";
+	}
+	wchar_t path[MAX_PATH]{};
+	const DWORD len = GetModuleFileNameW(mod, path, static_cast<DWORD>(std::size(path)));
+	if (len == 0u || len >= std::size(path))
+		return "unknown";
+	std::wstring_view sv(path, len);
+	const size_t slash = sv.find_last_of(L"\\/");
+	if (slash != std::wstring_view::npos)
+		sv = sv.substr(slash + 1u);
+	std::string out;
+	out.reserve(sv.size());
+	for (wchar_t ch : sv)
+		out.push_back((ch >= 32 && ch < 127 && ch != '"' && ch != '\\') ? static_cast<char>(ch) : '_');
+	return out.empty() ? std::string("unknown") : out;
+}
+
+std::string VtableModuleOfComObject(IUnknown* obj) noexcept
+{
+	if (!obj)
+		return "none";
+	const void* const* vtbl = *reinterpret_cast<const void* const* const*>(obj);
+	return vtbl ? ModuleBasenameOfAddress(vtbl[0]) : std::string("unknown");
+}
+
+const char* EnsureDxgiSwapChainProbeHooks() noexcept
+{
+	std::lock_guard lock(gDxgiProbeHookMutex);
+	if (gDxgiProbeHookAttempted)
+		return gDxgiProbeHookStatus;
+	gDxgiProbeHookAttempted = true;
+
+	wchar_t sysDir[MAX_PATH]{};
+	const UINT sysLen = GetSystemDirectoryW(sysDir, static_cast<UINT>(std::size(sysDir)));
+	if (sysLen == 0u || sysLen >= std::size(sysDir) - 10u)
+	{
+		gDxgiProbeHookStatus = "no_sysdir";
+		return gDxgiProbeHookStatus;
+	}
+	std::wstring sysDxgi(sysDir, sysLen);
+	sysDxgi += L"\\dxgi.dll";
+	HMODULE realDxgi = GetModuleHandleW(sysDxgi.c_str());
+	if (!realDxgi)
+		realDxgi = LoadLibraryExW(L"dxgi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+	if (!realDxgi)
+	{
+		gDxgiProbeHookStatus = "no_sys_dxgi";
+		return gDxgiProbeHookStatus;
+	}
+
+	using CreateFactory1Fn = HRESULT(WINAPI*)(REFIID, void**);
+	const auto createFactory1 = reinterpret_cast<CreateFactory1Fn>(GetProcAddress(realDxgi, "CreateDXGIFactory1"));
+	if (!createFactory1)
+	{
+		gDxgiProbeHookStatus = "no_factory_export";
+		return gDxgiProbeHookStatus;
+	}
+
+	Microsoft::WRL::ComPtr<IDXGIFactory2> factory2;
+	if (FAILED(createFactory1(IID_PPV_ARGS(&factory2))) || !factory2)
+	{
+		gDxgiProbeHookStatus = "factory_create_failed";
+		return gDxgiProbeHookStatus;
+	}
+
+	// Standard DXGI COM vtable layout: IDXGIFactory::CreateSwapChain = 10, IDXGIFactory2::CreateSwapChainForHwnd = 15.
+	constexpr size_t kSlotCreateSwapChain = 10u;
+	constexpr size_t kSlotCreateSwapChainForHwnd = 15u;
+	void* const* vtbl = *reinterpret_cast<void* const* const*>(factory2.Get());
+	void* targetHwnd = vtbl ? vtbl[kSlotCreateSwapChainForHwnd] : nullptr;
+	void* targetLegacy = vtbl ? vtbl[kSlotCreateSwapChain] : nullptr;
+	if (!targetHwnd)
+	{
+		gDxgiProbeHookStatus = "no_vtable_slot";
+		return gDxgiProbeHookStatus;
+	}
+
+	const MH_STATUS mhInit = MH_Initialize();
+	if (mhInit != MH_OK && mhInit != MH_ERROR_ALREADY_INITIALIZED)
+	{
+		gDxgiProbeHookStatus = "mh_init_failed";
+		return gDxgiProbeHookStatus;
+	}
+
+	void* trampHwnd = nullptr;
+	const MH_STATUS stHwnd = MH_CreateHook(
+		targetHwnd, reinterpret_cast<void*>(&Detour_DxgiCreateSwapChainForHwnd), &trampHwnd);
+	if (stHwnd != MH_OK || !trampHwnd)
+	{
+		gDxgiProbeHookStatus = "mh_create_hwnd_failed";
+		return gDxgiProbeHookStatus;
+	}
+	gOrigDxgiCreateSwapChainForHwnd.store(
+		reinterpret_cast<DxgiCreateSwapChainForHwndFn>(trampHwnd), std::memory_order_release);
+
+	bool legacyHooked = false;
+	if (targetLegacy && targetLegacy != targetHwnd)
+	{
+		void* trampLegacy = nullptr;
+		if (MH_CreateHook(targetLegacy, reinterpret_cast<void*>(&Detour_DxgiCreateSwapChain), &trampLegacy) == MH_OK && trampLegacy)
+		{
+			gOrigDxgiCreateSwapChain.store(
+				reinterpret_cast<DxgiCreateSwapChainFn>(trampLegacy), std::memory_order_release);
+			legacyHooked = true;
+		}
+	}
+
+	if (MH_EnableHook(targetHwnd) != MH_OK)
+	{
+		gOrigDxgiCreateSwapChainForHwnd.store(nullptr, std::memory_order_release);
+		(void)MH_RemoveHook(targetHwnd);
+		if (legacyHooked)
+		{
+			gOrigDxgiCreateSwapChain.store(nullptr, std::memory_order_release);
+			(void)MH_RemoveHook(targetLegacy);
+		}
+		gDxgiProbeHookStatus = "mh_enable_failed";
+		return gDxgiProbeHookStatus;
+	}
+	if (legacyHooked && MH_EnableHook(targetLegacy) != MH_OK)
+	{
+		gOrigDxgiCreateSwapChain.store(nullptr, std::memory_order_release);
+		(void)MH_RemoveHook(targetLegacy);
+	}
+
+	gDxgiProbeHookStatus = "ok";
+	return gDxgiProbeHookStatus;
+}
+
+struct ScopedSwapChainCapture
+{
+	SwapChainCaptureScopeState state{};
+	SwapChainCaptureScopeState* prev = nullptr;
+	const char* hookStatus = "uninitialized";
+	bool armed = false;
+
+	explicit ScopedSwapChainCapture(bool enable) noexcept
+	{
+		if (!enable)
+		{
+			hookStatus = "off";
+			return;
+		}
+		hookStatus = EnsureDxgiSwapChainProbeHooks();
+		prev = t_scCapture;
+		t_scCapture = &state;
+		armed = true;
+	}
+
+	void Disarm() noexcept
+	{
+		if (armed)
+		{
+			t_scCapture = prev;
+			armed = false;
+		}
+	}
+
+	~ScopedSwapChainCapture() noexcept
+	{
+		Disarm();
+	}
+};
+
+// Everything the probe reports about one swapchain, read while the caller is sure it is alive. Keeps no reference:
+// XeFG's InitFromSwapChain may release the application swapchain (and DXGI allows one flip swapchain per window, so
+// holding a reference across Init could make XeFG's own swapchain creation fail).
+struct SwapChainSnapshot
+{
+	bool present = false;
+	bool unwrapped = false;
+	bool hasSc3 = false;
+	uintptr_t canonical = 0u; // IUnknown identity of the unwrapped object, compared by value only
+	std::string rawMod = "none";
+	std::string realMod = "none";
+};
+
+SwapChainSnapshot SnapshotSwapChain(IDXGISwapChain* raw) noexcept
+{
+	SwapChainSnapshot snap{};
+	if (!raw)
+		return snap;
+	snap.present = true;
+	snap.rawMod = VtableModuleOfComObject(raw);
+	Microsoft::WRL::ComPtr<IDXGISwapChain> unwrapped;
+	snap.unwrapped = single_overlay::native::Unwrap<IDXGISwapChain>(raw, unwrapped) && unwrapped && unwrapped.Get() != raw;
+	IDXGISwapChain* effective = snap.unwrapped ? unwrapped.Get() : raw;
+	snap.realMod = VtableModuleOfComObject(effective);
+	Microsoft::WRL::ComPtr<IDXGISwapChain3> sc3;
+	snap.hasSc3 = SUCCEEDED(effective->QueryInterface(IID_PPV_ARGS(&sc3))) && sc3 != nullptr;
+	Microsoft::WRL::ComPtr<IUnknown> unk;
+	if (SUCCEEDED(effective->QueryInterface(IID_PPV_ARGS(&unk))) && unk)
+		snap.canonical = reinterpret_cast<uintptr_t>(unk.Get());
+	return snap;
+}
+
+// Step 0 hooks dxgi.dll only where r85 would use the result: AMD adapters, or any vendor with XEFG_SC_PROBE=1.
+bool ShouldProbeSwapChain(xefg_swapchain_handle_t hSwapChain) noexcept
+{
+	static const bool envOn = []() noexcept {
+		wchar_t buf[16]{};
+		const DWORD n = GetEnvironmentVariableW(L"XEFG_SC_PROBE", buf, static_cast<DWORD>(std::size(buf)));
+		return n > 0u && n < std::size(buf) && VulkanPolicy::IsOnWord(std::wstring_view(buf, n));
+	}();
+	if (envOn)
+		return true;
+	auto& s = State();
+	std::lock_guard lock(s.mutex);
+	const auto it = s.contexts.find(hSwapChain);
+	const uint32_t vendorId = it != s.contexts.end() ? it->second.vendorId : s.lastVendorId;
+	return vendorId == 0x1002u;
+}
+
+void LogRealSwapChainProbe(
+	const RealXeFgApi& api,
+	xefg_swapchain_handle_t hSwapChain,
+	const char* initKind,
+	const char* hookStatus,
+	const SwapChainCaptureScopeState& cap,
+	const SwapChainSnapshot& appInput) noexcept
+{
+	// The captured swapchain is held by cap.captured, so it is alive here; the application one was read before Init
+	const SwapChainSnapshot snap = cap.captured ? SnapshotSwapChain(cap.captured.Get()) : appInput;
+
+	Microsoft::WRL::ComPtr<IDXGISwapChain> xefgProxy;
+	if (api.D3D12GetSwapChainPtr)
+		(void)api.D3D12GetSwapChainPtr(hSwapChain, IID_PPV_ARGS(&xefgProxy));
+	const std::string proxyMod = VtableModuleOfComObject(xefgProxy.Get());
+	uintptr_t proxyCanonical = 0u;
+	if (xefgProxy)
+	{
+		Microsoft::WRL::ComPtr<IUnknown> proxyUnk;
+		if (SUCCEEDED(xefgProxy->QueryInterface(IID_PPV_ARGS(&proxyUnk))) && proxyUnk)
+			proxyCanonical = reinterpret_cast<uintptr_t>(proxyUnk.Get());
+	}
+	const bool sameAsProxy = snap.canonical != 0u && snap.canonical == proxyCanonical;
+
+	XeFgHost::SwapChainProbeInput pin{};
+	pin.capturedVia = cap.via;
+	pin.hasAppInput = appInput.present;
+	pin.sameAsXeFgProxy = sameAsProxy;
+	pin.hasSwapChain3 = snap.hasSc3;
+	const auto dec = XeFgHost::ClassifySwapChainProbe(pin);
+
+	Log::Info(
+		"xefg_swapchain_probe \"init\":\"{}\",\"hook\":\"{}\",\"captured_via\":\"{}\",\"capture_count\":{},\"source\":\"{}\","
+		"\"verdict\":\"{}\",\"same_as_proxy\":{},\"has_sc3\":{},\"unwrapped\":{},\"raw_mod\":\"{}\",\"real_mod\":\"{}\",\"proxy_mod\":\"{}\"",
+		initKind, hookStatus, XeFgHost::SwapChainCaptureViaTag(cap.via), cap.captureCount, dec.source,
+		dec.verdict, sameAsProxy ? "true" : "false", snap.hasSc3 ? "true" : "false", snap.unwrapped ? "true" : "false",
+		snap.rawMod, snap.realMod, proxyMod);
+}
+
 xefg_swapchain_result_t Impl_D3D12InitFromSwapChainDesc(
 	const RealXeFgApi& api,
 	xefg_swapchain_handle_t hSwapChain,
@@ -1294,8 +1627,16 @@ xefg_swapchain_result_t Impl_D3D12InitFromSwapChainDesc(
 	const uint32_t outH = pDesc ? pDesc->Height : 0u;
 	PrepareHostInit(hSwapChain, pInitParams, outW, outH);
 
-	const xefg_swapchain_result_t res = api.D3D12InitFromSwapChainDesc(
-		hSwapChain, hWnd, pDesc, pFullscreenDesc, pApplicationSwapChainCommandQueue, pDxgiFactory, pInitParams);
+	xefg_swapchain_result_t res = XEFG_SWAPCHAIN_RESULT_ERROR_UNKNOWN;
+	{
+		const bool probe = ShouldProbeSwapChain(hSwapChain);
+		ScopedSwapChainCapture scCapture(probe);
+		res = api.D3D12InitFromSwapChainDesc(
+			hSwapChain, hWnd, pDesc, pFullscreenDesc, pApplicationSwapChainCommandQueue, pDxgiFactory, pInitParams);
+		scCapture.Disarm();
+		if (probe && res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
+			LogRealSwapChainProbe(api, hSwapChain, "desc", scCapture.hookStatus, scCapture.state, SwapChainSnapshot{});
+	}
 	if (res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
 		PostHostInitSuccess(hSwapChain, pApplicationSwapChainCommandQueue);
 	else
@@ -1325,8 +1666,19 @@ xefg_swapchain_result_t Impl_D3D12InitFromSwapChain(
 	}
 	PrepareHostInit(hSwapChain, pInitParams, outW, outH);
 
-	const xefg_swapchain_result_t res = api.D3D12InitFromSwapChain(
-		hSwapChain, pApplicationSwapChainCommandQueue, pInitParams);
+	xefg_swapchain_result_t res = XEFG_SWAPCHAIN_RESULT_ERROR_UNKNOWN;
+	{
+		const bool probe = ShouldProbeSwapChain(hSwapChain);
+		// Read before Init: XeFG may release the application swapchain inside it
+		const SwapChainSnapshot appInput = probe && pInitParams
+			? SnapshotSwapChain(pInitParams->pApplicationSwapChain) : SwapChainSnapshot{};
+		ScopedSwapChainCapture scCapture(probe);
+		res = api.D3D12InitFromSwapChain(
+			hSwapChain, pApplicationSwapChainCommandQueue, pInitParams);
+		scCapture.Disarm();
+		if (probe && res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
+			LogRealSwapChainProbe(api, hSwapChain, "swapchain", scCapture.hookStatus, scCapture.state, appInput);
+	}
 	if (res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
 		PostHostInitSuccess(hSwapChain, pApplicationSwapChainCommandQueue);
 	else

@@ -5784,6 +5784,34 @@ int main()
 		CHECK(pClamp.canRead && pClamp.writeSlot == 7u && pClamp.readSlot == 0u);
 	}
 
+	// v17r85 Step 0: real DXGI swapchain capture probe classification
+	{
+		using namespace XeFgHost;
+		CHECK(std::strcmp(SwapChainCaptureViaTag(SwapChainCaptureVia::None), "none") == 0);
+		CHECK(std::strcmp(SwapChainCaptureViaTag(SwapChainCaptureVia::Hwnd), "hwnd") == 0);
+		CHECK(std::strcmp(SwapChainCaptureViaTag(SwapChainCaptureVia::Legacy), "legacy") == 0);
+
+		const auto dNone = ClassifySwapChainProbe({ SwapChainCaptureVia::None, false, false, false });
+		CHECK(dNone.outcome == SwapChainProbeOutcome::NotCaptured &&
+			std::strcmp(dNone.verdict, "not_captured") == 0 && std::strcmp(dNone.source, "none") == 0);
+
+		const auto dHookReal = ClassifySwapChainProbe({ SwapChainCaptureVia::Hwnd, false, false, true });
+		CHECK(dHookReal.outcome == SwapChainProbeOutcome::CapturedReal &&
+			std::strcmp(dHookReal.verdict, "captured_real") == 0 && std::strcmp(dHookReal.source, "dxgi_hook") == 0);
+
+		const auto dAppReal = ClassifySwapChainProbe({ SwapChainCaptureVia::None, true, false, true });
+		CHECK(dAppReal.outcome == SwapChainProbeOutcome::AppInputReal &&
+			std::strcmp(dAppReal.verdict, "app_real") == 0 && std::strcmp(dAppReal.source, "app_input") == 0);
+
+		const auto dProxy = ClassifySwapChainProbe({ SwapChainCaptureVia::Hwnd, true, true, true });
+		CHECK(dProxy.outcome == SwapChainProbeOutcome::ProxyCollision &&
+			std::strcmp(dProxy.verdict, "proxy_collision") == 0 && std::strcmp(dProxy.source, "dxgi_hook") == 0);
+
+		const auto dNoSc3 = ClassifySwapChainProbe({ SwapChainCaptureVia::Legacy, false, false, false });
+		CHECK(dNoSc3.outcome == SwapChainProbeOutcome::NoSwapChain3 &&
+			std::strcmp(dNoSc3.verdict, "no_sc3") == 0 && std::strcmp(dNoSc3.source, "dxgi_hook") == 0);
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }
