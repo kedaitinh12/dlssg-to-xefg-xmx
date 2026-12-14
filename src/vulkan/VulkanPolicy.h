@@ -2771,6 +2771,33 @@ namespace VulkanPolicy
 		return uiWmmaGpuBench || uiGpuProfiler;
 	}
 
+	// Native Vulkan per-stage GPU profiler enablement: active when XEFG_GPU_PROFILER is on,
+	// or when the menu GPU Profiler toggle is on and HUD timing display is active.
+	constexpr bool ShouldEnableVkGpuProfiler(bool envOn, bool uiGpuProf, bool hudWanted) noexcept
+	{
+		return envOn || (uiGpuProf && hudWanted);
+	}
+
+	struct ProfRingPlan
+	{
+		uint32_t writeSlot = 0;
+		uint32_t readSlot = 0;
+		bool canRead = false;
+	};
+
+	// Computes the current write slot and the oldest delayed read slot for a non-blocking
+	// timestamp query ring of size `ring` with read delay `delay` frames.
+	constexpr ProfRingPlan ProfRingSlots(uint64_t seq, uint32_t ring = 8u, uint32_t delay = 4u) noexcept
+	{
+		if (ring == 0u)
+			return {};
+		const uint32_t effDelay = delay >= ring ? (ring > 1u ? ring - 1u : 0u) : delay;
+		const uint32_t writeSlot = static_cast<uint32_t>(seq % ring);
+		const bool canRead = effDelay > 0u && seq >= effDelay;
+		const uint32_t readSlot = canRead ? static_cast<uint32_t>((seq - effDelay) % ring) : 0u;
+		return { writeSlot, readSlot, canRead };
+	}
+
 	// Computes the timeline target epoch a deferred-destruction grave must wait for.
 	// In recorded mode, an open recording will become epoch (submitted + 1) when ended.
 	constexpr uint64_t DeferDestroyTargetEpoch(uint64_t submitted, bool recordingOpen, bool hasPendingInit = false) noexcept

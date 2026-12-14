@@ -5744,6 +5744,46 @@ int main()
 			std::strcmp(skippedFail.reason, "mh_init_failed") == 0);
 	}
 
+	// v17r84: Vulkan GPU profiler enablement and ring-slot math
+	{
+		using namespace VulkanPolicy;
+		CHECK(!ShouldEnableVkGpuProfiler(false, false, false));
+		CHECK(!ShouldEnableVkGpuProfiler(false, true, false));
+		CHECK(!ShouldEnableVkGpuProfiler(false, false, true));
+		CHECK(ShouldEnableVkGpuProfiler(false, true, true));
+		CHECK(ShouldEnableVkGpuProfiler(true, false, false));
+		CHECK(ShouldEnableVkGpuProfiler(true, true, false));
+		CHECK(ShouldEnableVkGpuProfiler(true, false, true));
+		CHECK(ShouldEnableVkGpuProfiler(true, true, true));
+
+		// Ring=8, delay=4: seq 0..3 cannot read yet; seq 4..15 wrap cleanly
+		for (uint64_t seq = 0; seq < 4; ++seq)
+		{
+			const auto p = ProfRingSlots(seq, 8u, 4u);
+			CHECK(!p.canRead && p.writeSlot == static_cast<uint32_t>(seq));
+		}
+		const auto p4 = ProfRingSlots(4u, 8u, 4u);
+		CHECK(p4.canRead && p4.writeSlot == 4u && p4.readSlot == 0u);
+		const auto p7 = ProfRingSlots(7u, 8u, 4u);
+		CHECK(p7.canRead && p7.writeSlot == 7u && p7.readSlot == 3u);
+		const auto p8 = ProfRingSlots(8u, 8u, 4u);
+		CHECK(p8.canRead && p8.writeSlot == 0u && p8.readSlot == 4u);
+		const auto p11 = ProfRingSlots(11u, 8u, 4u);
+		CHECK(p11.canRead && p11.writeSlot == 3u && p11.readSlot == 7u);
+		const auto p12 = ProfRingSlots(12u, 8u, 4u);
+		CHECK(p12.canRead && p12.writeSlot == 4u && p12.readSlot == 0u);
+		const auto p15 = ProfRingSlots(15u, 8u, 4u);
+		CHECK(p15.canRead && p15.writeSlot == 7u && p15.readSlot == 3u);
+
+		// Edge cases: ring=0, delay=0, delay>=ring
+		const auto pZero = ProfRingSlots(5u, 0u, 4u);
+		CHECK(!pZero.canRead && pZero.writeSlot == 0u && pZero.readSlot == 0u);
+		const auto pNoDelay = ProfRingSlots(5u, 8u, 0u);
+		CHECK(!pNoDelay.canRead && pNoDelay.writeSlot == 5u);
+		const auto pClamp = ProfRingSlots(7u, 8u, 10u);
+		CHECK(pClamp.canRead && pClamp.writeSlot == 7u && pClamp.readSlot == 0u);
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

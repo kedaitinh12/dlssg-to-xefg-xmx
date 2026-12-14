@@ -118,9 +118,9 @@ set "NETPATH=-"
 for /f "tokens=*" %%A in ('findstr /c:"Network path:" "%LOG%"') do set "NETPATH=%%A"
 set "NETPATH=%NETPATH:*Network path: =%"
 set "GPUT=0"
-for /f %%C in ('findstr /c:"GPU time (60-frame avg)" "%LOG%" ^| find /c /v ""') do set "GPUT=%%C"
+for /f %%C in ('findstr /c:"GPU time (60-frame avg)" "%LOG%" ^| findstr /c:"api=vulkan" ^| find /c /v ""') do set "GPUT=%%C"
 set "LASTGT=-"
-for /f "tokens=7" %%T in ('findstr /c:"GPU time (60-frame avg)" "%LOG%"') do set "LASTGT=%%T"
+for /f "tokens=7" %%T in ('findstr /c:"GPU time (60-frame avg)" "%LOG%" ^| findstr /c:"api=vulkan"') do set "LASTGT=%%T"
 
 >> "%OUT%\results.txt" echo %NAME%  build=%BUILD% vulkan_hooks=%VKHOOKS% xvk=%XVK% fuse=%FUSE% fused_programs_logged=%PROGS% fused_pairs_logged=%PAIRS% gpu_time_lines=%GPUT% last_gpu_ms=%LASTGT% path="%NETPATH%"
 echo.

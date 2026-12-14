@@ -65,8 +65,8 @@ save_run() {
     pairs="$(grep -F 'dot+add pairs' "$LOG" | sed 's/.* fused \([0-9]*\) dot+add pairs.*/\1/' | awk '{s+=$1} END {print s+0}')"
     netpath="$(grep -F 'Network path:' "$LOG" | tail -1 | sed 's/.*Network path: //')"
     [ -n "$netpath" ] || netpath="-"
-    gput="$(count_lines 'GPU time (60-frame avg)')"
-    lastgt="$(grep -F 'GPU time (60-frame avg)' "$LOG" | tail -1 | sed 's/.*avg): \([0-9.]*\) ms.*/\1/')"
+    gput="$(grep -F 'GPU time (60-frame avg)' "$LOG" 2>/dev/null | grep -F 'api=vulkan' | wc -l | tr -d ' ')"
+    lastgt="$(grep -F 'GPU time (60-frame avg)' "$LOG" 2>/dev/null | grep -F 'api=vulkan' | tail -1 | sed 's/.*avg): \([0-9.]*\) ms.*/\1/')"
     [ -n "$lastgt" ] || lastgt="-"
 
     echo "$name  build=$build vulkan_hooks=$vkhooks xvk=$xvk fuse=$fuse fused_programs_logged=$progs fused_pairs_logged=$pairs gpu_time_lines=$gput last_gpu_ms=$lastgt path=\"$netpath\"" >> "$OUT/results.txt"

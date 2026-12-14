@@ -77,3 +77,16 @@ assert "mvEdgeFixMode" in ph, "Plugin.h missing mvEdgeFixMode"
 assert '"MV edge fix"' in pc and '"MvEdgeFixMode"' in pc, "Plugin.cpp missing MV edge fix menu/INI key"
 assert "Plugin::options.mvEdgeFixMode.load" in fg, "FrameGenerator.cpp must read Plugin::options.mvEdgeFixMode"
 PY
+
+# Ensure native Vulkan GPU profiler reads XEFG_GPU_PROFILER and logs 60-frame averages with api=vulkan.
+python3 - <<PY
+from pathlib import Path
+vr = Path("$root/src/vulkan/VulkanRuntime.cpp").read_text()
+assert "XEFG_GPU_PROFILER" in vr, "VulkanRuntime.cpp must read XEFG_GPU_PROFILER"
+assert "ShouldEnableVkGpuProfiler" in vr, "VulkanRuntime.cpp must use ShouldEnableVkGpuProfiler"
+assert "ProfRingSlots" in vr, "VulkanRuntime.cpp must use ProfRingSlots"
+assert "GPU time (60-frame avg)" in vr, "VulkanRuntime.cpp missing 60-frame avg GPU time log"
+assert "api=vulkan" in vr, "VulkanRuntime.cpp missing api=vulkan tag in GPU time log"
+assert "f.profGenFrames[profWriteSlot] = f.exec.frameCount" in vr, "profiler must count generated frames per recording (range.count)"
+assert "profWindowRealFrames >= Feature::kProfLogWindow" in vr, "GPU time window must count real frames, not recordings"
+PY

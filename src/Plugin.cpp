@@ -1329,6 +1329,7 @@ namespace
 			NotifySettingChanged(NoticeKind::LiveTemp, "Per-stage GPU profiler");
 		}
 		HelpMarker("Measures real GPU time per stage (Total / Interp / HUD) in Status above.\n"
+				   "Set XEFG_GPU_PROFILER=1 to log 60-frame averages (D3D12 & native Vulkan; not supported on vkd3d interop).\n"
 				   "Zero overhead when OFF (allocates no query heap or readback buffer).");
 
 		if (uiVis.showAmdWmmaTuning)

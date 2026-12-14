@@ -295,15 +295,31 @@ namespace
 		bool hudBgHasModel = false;
 		int32_t activeToneMapMode = 0; // 0=off, 1=1D LUT, 2=3D Bilateral Grid
 
-		// Optional per-stage GPU profiler (4-slot non-blocking ring, 4 timestamps per slot; lazy-allocated only when ON)
-		static constexpr uint32_t kProfRing = 4u;
+		// Optional per-stage GPU profiler (8-slot non-blocking ring, 4-frame read delay, 4 timestamps per slot; lazy-allocated only when ON)
+		static constexpr uint32_t kProfRing = 8u;
+		static constexpr uint32_t kProfDelay = 4u;
+		static constexpr uint32_t kProfWarmupSamples = 30u;
+		static constexpr uint32_t kProfLogWindow = 60u;
 		VkQueryPool profPool = VK_NULL_HANDLE;
-		uint32_t profSlot = 0;
+		uint64_t profSlot = 0;
 		uint32_t coopParitySeq = 0;
 		FgResetPolicy::GameResetStormDetector resetStormDetector;
 		bool profWritten[kProfRing]{};
+		bool profNotReadyCounted[kProfRing]{};
 		uint32_t profGenFrames[kProfRing]{};
+		// v17r84: true when the recording opened a real frame (range.first == 0). Without whole batches XeFG runs
+		// once per generated frame, so samples are per recording and real frames are counted from these.
+		bool profFrameStart[kProfRing]{};
 		VulkanPolicy::BatchStrideKind profBatchStride[kProfRing]{};
+		uint32_t profWarmupRemaining = kProfWarmupSamples;
+		uint32_t profWindowSamples = 0;
+		uint32_t profWindowRealFrames = 0;
+		uint64_t profWindowGenFrames = 0;
+		double profWindowTotalMs = 0.0;
+		double profWindowInterpMs = 0.0;
+		double profWindowHudMs = 0.0;
+		uint32_t profWindowNotReady = 0;
+		uint32_t profWindowRingFull = 0;
 		VulkanPolicy::BatchStrideKind coopBenchActiveStride = VulkanPolicy::BatchStrideKind::None;
 		uint32_t coopBenchMixedSkipped = 0;
 		uint32_t coopBenchFallbackSkipped = 0;
@@ -2067,10 +2083,18 @@ namespace
 			const DWORD n = GetEnvironmentVariableW(L"XEFG_WMMA_GPU_BENCH", buf, static_cast<DWORD>(std::size(buf)));
 			return (n > 0 && n < std::size(buf)) ? std::wstring(buf, n) : std::wstring();
 		}();
-		const bool uiGpuProf = Plugin::options.gpuProfiler.load(std::memory_order_relaxed) && Plugin::HudTimingWanted();
+		static const bool sGpuProfilerEnv = []() noexcept {
+			wchar_t buf[16]{};
+			const DWORD n = GetEnvironmentVariableW(L"XEFG_GPU_PROFILER", buf, static_cast<DWORD>(std::size(buf)));
+			return n > 0 && n < std::size(buf) && VulkanPolicy::IsOnWord(std::wstring_view(buf, n));
+		}();
+		const bool uiGpuProfOpt = Plugin::options.gpuProfiler.load(std::memory_order_relaxed);
+		const bool hudWanted = Plugin::HudTimingWanted();
+		const bool vkGpuProf = VulkanPolicy::ShouldEnableVkGpuProfiler(sGpuProfilerEnv, uiGpuProfOpt, hudWanted);
+		const bool uiGpuProf = uiGpuProfOpt && hudWanted;
 		const bool uiWmmaBench = Plugin::options.wmmaGpuBench.load(std::memory_order_relaxed);
 		const bool coopBenchWanted = d.coopInstalled && VulkanPolicy::ShouldEnableWmmaGpuBench(sCoopBenchEnv, uiWmmaBench, uiGpuProf);
-		const bool profWanted = (uiGpuProf || coopBenchWanted) &&
+		const bool profWanted = (vkGpuProf || coopBenchWanted) &&
 			d.vkCreateQueryPool && d.vkCmdResetQueryPool && d.vkCmdWriteTimestamp && d.vkGetQueryPoolResults &&
 			d.timestampPeriodNs > 0.0f && d.timestampValidBits > 0u;
 		bool profActive = false;
@@ -2083,92 +2107,184 @@ namespace
 				VkQueryPoolCreateInfo qci{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
 				qci.queryType = VK_QUERY_TYPE_TIMESTAMP;
 				qci.queryCount = Feature::kProfRing * 4u;
-				(void)d.vkCreateQueryPool(d.device, &qci, nullptr, &f.profPool);
+				if (d.vkCreateQueryPool(d.device, &qci, nullptr, &f.profPool) == VK_SUCCESS)
+				{
+					f.profWarmupRemaining = Feature::kProfWarmupSamples;
+					f.profWindowSamples = 0u;
+					f.profWindowRealFrames = 0u;
+					f.profWindowGenFrames = 0u;
+					f.profWindowTotalMs = 0.0;
+					f.profWindowInterpMs = 0.0;
+					f.profWindowHudMs = 0.0;
+					f.profWindowNotReady = 0u;
+					f.profWindowRingFull = 0u;
+				}
 			}
 			if (f.profPool)
 			{
-				const uint32_t readSlot = f.profSlot % Feature::kProfRing;
-				profWriteSlot = readSlot;
-				if (f.profWritten[readSlot])
+				const auto plan = VulkanPolicy::ProfRingSlots(f.profSlot, Feature::kProfRing, Feature::kProfDelay);
+				profWriteSlot = plan.writeSlot;
+				if (f.profWritten[profWriteSlot])
 				{
-					uint64_t ts[4]{};
-					const VkResult qRes = d.vkGetQueryPoolResults(d.device, f.profPool, readSlot * 4u, 4u, sizeof(ts), ts, sizeof(uint64_t),
-						VK_QUERY_RESULT_64_BIT);
-					if (qRes == VK_ERROR_DEVICE_LOST)
+					if (f.profWarmupRemaining == 0u)
+						++f.profWindowRingFull;
+					f.profWritten[profWriteSlot] = false;
+					f.profNotReadyCounted[profWriteSlot] = false;
+				}
+				if (plan.canRead)
+				{
+					const uint64_t oldestSeq = f.profSlot >= (Feature::kProfRing - 1u) ? (f.profSlot - (Feature::kProfRing - 1u)) : 0ull;
+					const uint64_t newestSeq = f.profSlot - Feature::kProfDelay;
+					for (uint64_t qSeq = oldestSeq; qSeq <= newestSeq; ++qSeq)
 					{
-						if (!d.abandoned.exchange(true, std::memory_order_acq_rel))
-							Log::Warn("Vulkan: VK_ERROR_DEVICE_LOST detected in profiler query; abandoning device teardown");
-						if (d.d3d)
-							xvk::AbandonDevice(d.d3d.Get());
-						f.fault = "device_lost";
-						return false;
-					}
-					else if (qRes == VK_SUCCESS)
-					{
-						const float tot = VulkanPolicy::ComputeGpuTimestampMs(ts[0], ts[3], d.timestampValidBits, d.timestampPeriodNs);
-						const float interp = VulkanPolicy::ComputeGpuTimestampMs(ts[1], ts[2], d.timestampValidBits, d.timestampPeriodNs);
-						const float hud = VulkanPolicy::ComputeGpuTimestampMs(ts[2], ts[3], d.timestampValidBits, d.timestampPeriodNs);
-						if (tot >= 0.0f && interp >= 0.0f && hud >= 0.0f)
+						const uint32_t readSlot = static_cast<uint32_t>(qSeq % Feature::kProfRing);
+						if (!f.profWritten[readSlot])
+							continue;
+						uint64_t ts[4]{};
+						const VkResult qRes = d.vkGetQueryPoolResults(d.device, f.profPool, readSlot * 4u, 4u, sizeof(ts), ts, sizeof(uint64_t),
+							VK_QUERY_RESULT_64_BIT);
+						if (qRes == VK_ERROR_DEVICE_LOST)
 						{
-							if (!f.profHasReading)
-							{
-								f.profTotalMs = tot;
-								f.profInterpMs = interp;
-								f.profHudMs = hud;
-								f.profHasReading = true;
-							}
-							else
-							{
-								f.profTotalMs = f.profTotalMs * 0.85f + tot * 0.15f;
-								f.profInterpMs = f.profInterpMs * 0.85f + interp * 0.15f;
-								f.profHudMs = f.profHudMs * 0.85f + hud * 0.15f;
-							}
+							if (!d.abandoned.exchange(true, std::memory_order_acq_rel))
+								Log::Warn("Vulkan: VK_ERROR_DEVICE_LOST detected in profiler query; abandoning device teardown");
+							if (d.d3d)
+								xvk::AbandonDevice(d.d3d.Get());
+							f.fault = "device_lost";
+							return false;
 						}
-						if (coopBenchWanted)
+						if (qRes == VK_NOT_READY)
 						{
-							const auto sampleStride = f.profBatchStride[readSlot];
-							if (sampleStride == VulkanPolicy::BatchStrideKind::Mixed || sampleStride == VulkanPolicy::BatchStrideKind::Fallback)
+							if (!f.profNotReadyCounted[readSlot])
 							{
-								if (sampleStride == VulkanPolicy::BatchStrideKind::Mixed)
-									++f.coopBenchMixedSkipped;
-								else
-									++f.coopBenchFallbackSkipped;
-								const auto now = std::chrono::steady_clock::now();
-								if (f.coopBenchSkipLastLogAt.time_since_epoch().count() == 0 ||
-									(now - f.coopBenchSkipLastLogAt) >= std::chrono::seconds(5))
+								f.profNotReadyCounted[readSlot] = true;
+								if (f.profWarmupRemaining == 0u)
+									++f.profWindowNotReady;
+							}
+							break;
+						}
+						f.profWritten[readSlot] = false;
+						f.profNotReadyCounted[readSlot] = false;
+						if (qRes == VK_SUCCESS)
+						{
+							const float tot = VulkanPolicy::ComputeGpuTimestampMs(ts[0], ts[3], d.timestampValidBits, d.timestampPeriodNs);
+							const float interp = VulkanPolicy::ComputeGpuTimestampMs(ts[1], ts[2], d.timestampValidBits, d.timestampPeriodNs);
+							const float hud = VulkanPolicy::ComputeGpuTimestampMs(ts[2], ts[3], d.timestampValidBits, d.timestampPeriodNs);
+							if (tot >= 0.0f && interp >= 0.0f && hud >= 0.0f)
+							{
+								if (!f.profHasReading)
 								{
-									Log::Info("coopmat_gpu_bench excluded non-uniform batches (mixed={}, fallback={})",
-										f.coopBenchMixedSkipped, f.coopBenchFallbackSkipped);
-									f.coopBenchMixedSkipped = 0;
-									f.coopBenchFallbackSkipped = 0;
-									f.coopBenchSkipLastLogAt = now;
+									f.profTotalMs = tot;
+									f.profInterpMs = interp;
+									f.profHudMs = hud;
+									f.profHasReading = true;
+								}
+								else
+								{
+									f.profTotalMs = f.profTotalMs * 0.85f + tot * 0.15f;
+									f.profInterpMs = f.profInterpMs * 0.85f + interp * 0.15f;
+									f.profHudMs = f.profHudMs * 0.85f + hud * 0.15f;
+								}
+								if (vkGpuProf)
+								{
+									if (f.profWarmupRemaining > 0u)
+									{
+										--f.profWarmupRemaining;
+									}
+									else
+									{
+										++f.profWindowSamples;
+										if (f.profFrameStart[readSlot])
+											++f.profWindowRealFrames;
+										f.profWindowTotalMs += static_cast<double>(tot);
+										f.profWindowInterpMs += static_cast<double>(interp);
+										f.profWindowHudMs += static_cast<double>(hud);
+										f.profWindowGenFrames += f.profGenFrames[readSlot];
+										if (f.profWindowRealFrames >= Feature::kProfLogWindow)
+										{
+											// Per real frame: every recording of the window (one per generated frame without whole
+											// batches) summed, divided by the real frames they belong to
+											const double realFrames = static_cast<double>(f.profWindowRealFrames);
+											const double avgRealMs = f.profWindowTotalMs / realFrames;
+											const double avgInterpMs = f.profWindowInterpMs / realFrames;
+											const double avgHudMs = f.profWindowHudMs / realFrames;
+											const double avgGenMs = f.profWindowGenFrames > 0u
+												? (f.profWindowInterpMs / static_cast<double>(f.profWindowGenFrames))
+												: 0.0;
+											Log::Info(
+												"GPU time (60-frame avg): {:.3f} ms/real frame, {:.3f} ms/gen frame (stale={}) "
+												"api=vulkan interp_ms={:.3f} hud_ms={:.3f} not_ready={} ring_full={}",
+												avgRealMs, avgGenMs, f.profWindowRingFull,
+												avgInterpMs, avgHudMs, f.profWindowNotReady, f.profWindowRingFull);
+											f.profWindowSamples = 0u;
+					f.profWindowRealFrames = 0u;
+											f.profWindowGenFrames = 0u;
+											f.profWindowTotalMs = 0.0;
+											f.profWindowInterpMs = 0.0;
+											f.profWindowHudMs = 0.0;
+											f.profWindowNotReady = 0u;
+											f.profWindowRingFull = 0u;
+										}
+									}
 								}
 							}
-							else if (sampleStride == VulkanPolicy::BatchStrideKind::Stride4 || sampleStride == VulkanPolicy::BatchStrideKind::Stride5)
+							if (coopBenchWanted)
 							{
-								if (f.coopBenchActiveStride != sampleStride)
+								const auto sampleStride = f.profBatchStride[readSlot];
+								if (sampleStride == VulkanPolicy::BatchStrideKind::Mixed || sampleStride == VulkanPolicy::BatchStrideKind::Fallback)
 								{
-									f.coopBenchActiveStride = sampleStride;
-									f.coopBenchWindow.Reset();
+									if (sampleStride == VulkanPolicy::BatchStrideKind::Mixed)
+										++f.coopBenchMixedSkipped;
+									else
+										++f.coopBenchFallbackSkipped;
+									const auto now = std::chrono::steady_clock::now();
+									if (f.coopBenchSkipLastLogAt.time_since_epoch().count() == 0 ||
+										(now - f.coopBenchSkipLastLogAt) >= std::chrono::seconds(5))
+									{
+										Log::Info("coopmat_gpu_bench excluded non-uniform batches (mixed={}, fallback={})",
+											f.coopBenchMixedSkipped, f.coopBenchFallbackSkipped);
+										f.coopBenchMixedSkipped = 0;
+										f.coopBenchFallbackSkipped = 0;
+										f.coopBenchSkipLastLogAt = now;
+									}
 								}
-								if (interp >= 0.0f)
+								else if (sampleStride == VulkanPolicy::BatchStrideKind::Stride4 || sampleStride == VulkanPolicy::BatchStrideKind::Stride5)
 								{
-								const auto rep = f.coopBenchWindow.Sample(interp, f.profGenFrames[readSlot]);
-								if (rep.ready)
-								{
-									Log::Info(
-										"coopmat_gpu_bench \"scope\":\"xefg_execute_only\",\"stride\":{},\"batches\":{},\"gen_frames\":{},\"batch_avg_ms\":{:.3f},"
-										"\"batch_p50_ms\":{:.3f},\"batch_p95_ms\":{:.3f},\"batch_min_ms\":{:.3f},"
-										"\"batch_max_ms\":{:.3f},\"amortized_per_gen_frame_ms\":{:.3f}",
-										VulkanPolicy::BatchStrideTag(sampleStride), rep.batches, rep.genFrames, rep.batchAvgMs, rep.batchP50Ms, rep.batchP95Ms,
-										rep.batchMinMs, rep.batchMaxMs, rep.perGenFrameAvgMs);
-								}
+									if (f.coopBenchActiveStride != sampleStride)
+									{
+										f.coopBenchActiveStride = sampleStride;
+										f.coopBenchWindow.Reset();
+									}
+									if (interp >= 0.0f)
+									{
+									const auto rep = f.coopBenchWindow.Sample(interp, f.profGenFrames[readSlot]);
+									if (rep.ready)
+									{
+										Log::Info(
+											"coopmat_gpu_bench \"scope\":\"xefg_execute_only\",\"stride\":{},\"batches\":{},\"gen_frames\":{},\"batch_avg_ms\":{:.3f},"
+											"\"batch_p50_ms\":{:.3f},\"batch_p95_ms\":{:.3f},\"batch_min_ms\":{:.3f},"
+											"\"batch_max_ms\":{:.3f},\"amortized_per_gen_frame_ms\":{:.3f}",
+											VulkanPolicy::BatchStrideTag(sampleStride), rep.batches, rep.genFrames, rep.batchAvgMs, rep.batchP50Ms, rep.batchP95Ms,
+											rep.batchMinMs, rep.batchMaxMs, rep.perGenFrameAvgMs);
+									}
+									}
 								}
 							}
 						}
 					}
 				}
-				profBase = readSlot * 4u;
+				if (f.exec.next.resetHistory != 0u)
+				{
+					f.profWarmupRemaining = Feature::kProfWarmupSamples;
+					f.profWindowSamples = 0u;
+					f.profWindowRealFrames = 0u;
+					f.profWindowGenFrames = 0u;
+					f.profWindowTotalMs = 0.0;
+					f.profWindowInterpMs = 0.0;
+					f.profWindowHudMs = 0.0;
+					f.profWindowNotReady = 0u;
+					f.profWindowRingFull = 0u;
+				}
+				profBase = profWriteSlot * 4u;
 				if (coopBenchWanted && d.d3d)
 					xvk::ResetCoopMatrixBatchStride(d.d3d.Get());
 				d.vkCmdResetQueryPool(command, f.profPool, profBase, 4u);
@@ -2222,7 +2338,10 @@ namespace
 		if (profActive)
 		{
 			d.vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, f.profPool, profBase + 2u);
-			f.profGenFrames[profWriteSlot] = f.exec.numInterpolatedFrames;
+			// Frames this recording generated (range.count), not the batch size: without whole batches one
+			// recording makes one generated frame
+			f.profGenFrames[profWriteSlot] = f.exec.frameCount;
+			f.profFrameStart[profWriteSlot] = f.exec.firstFrameIndex == 0u;
 			if (coopBenchWanted && d.d3d)
 			{
 				uint32_t s4 = 0u, s5 = 0u, fb = 0u;
@@ -2384,7 +2503,8 @@ namespace
 		if (profActive)
 		{
 			d.vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, f.profPool, profBase + 3u);
-			f.profWritten[f.profSlot % Feature::kProfRing] = true;
+			f.profWritten[profWriteSlot] = true;
+			f.profNotReadyCounted[profWriteSlot] = false;
 			++f.profSlot;
 		}
 
