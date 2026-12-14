@@ -77,9 +77,10 @@ namespace
 			return;
 		}
 		auto signals = feature.generator->ActiveGpuSignals();
+		const bool parked = feature.generator->TryParkContext();
 		const bool hasSignals = !signals.empty();
 		DeferredDestroy::Add(std::move(feature.generator), /*heavy=*/true, std::move(signals));
-		if (hasSignals)
+		if (hasSignals || parked)
 			ArmDeferredReaper();
 	}
 
@@ -129,6 +130,7 @@ namespace
 		const uint64_t startMs = gReaperStartMs.load(std::memory_order_acquire);
 		const uint64_t elapsedMs = (nowMs >= startMs) ? (nowMs - startMs) : 0;
 
+		FrameGenerator::SweepParkedContext(nowMs);
 		const auto res = DeferredDestroy::CollectFenceReady();
 		if (res.freedHeavyCount > 0)
 		{
@@ -136,15 +138,19 @@ namespace
 				elapsedMs, res.freedHeavyCount, res.freedCount);
 		}
 
-		if (res.remainingFencePendingHeavyCount == 0)
+		const bool hasParked = FrameGenerator::HasParkedContext();
+		if (res.remainingFencePendingHeavyCount == 0 && !hasParked)
 		{
 			std::scoped_lock tlock(gReaperTimerMutex);
 			DisarmDeferredReaperLocked(gen);
 			return;
 		}
 
-		if (elapsedMs >= kReaperTimeoutMs)
+		const uint64_t timeoutMs = hasParked ? (kParkedContextMaxAgeMs + 1000) : kReaperTimeoutMs;
+		if (elapsedMs >= timeoutMs)
 		{
+			if (hasParked)
+				FrameGenerator::DropParkedContext("expired");
 			Log::Info("deferred_release \"state\":\"timeout\",\"elapsed_ms\":{},\"pending_heavy\":{}",
 				elapsedMs, res.remainingFencePendingHeavyCount);
 			std::scoped_lock tlock(gReaperTimerMutex);
@@ -236,6 +242,8 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_Shutdown()
 	if (Log::IsProcessShuttingDown())
 		return NGX_SUCCESS;
 	ShutdownDeferredReaper();
+	FrameGenerator::DropParkedContext("shutdown");
+	FrameGenerator::LogOverlayExit();
 	AsyncFrameTimer::Shutdown();
 	HangWatchdog::Shutdown();
 	D3D12QueueFence::WaitAllPending(1000);

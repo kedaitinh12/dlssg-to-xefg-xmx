@@ -27,6 +27,7 @@
 #include "MfgPort/SplatPaddedPolicy.h"
 #include "pacing/CadenceClock.h"
 #include "host/XeFgHostPolicy.h"
+#include "ContextLifecycle.h"
 #include "pacing/PacingPolicy.h"
 #include "pacing/HostPresentWaitPolicy.h"
 #include "MfgPort/ModelPortPolicy.h"
@@ -5810,6 +5811,53 @@ int main()
 		const auto dNoSc3 = ClassifySwapChainProbe({ SwapChainCaptureVia::Legacy, false, false, false });
 		CHECK(dNoSc3.outcome == SwapChainProbeOutcome::NoSwapChain3 &&
 			std::strcmp(dNoSc3.verdict, "no_sc3") == 0 && std::strcmp(dNoSc3.source, "dxgi_hook") == 0);
+	}
+
+	// v17r87: ParkedContext reuse key matching and drop policy
+	{
+		ContextReuseKey a{};
+		a.devicePtr = 0x1000;
+		a.adapterLuid = 0x1403A;
+		a.width = 3840;
+		a.height = 2160;
+		a.format = 24;
+		a.initFlags = 1;
+		a.uiMode = 4;
+		a.maxFrames = 5;
+		a.model = 16;
+		a.networkPath = ContextReuseNetworkPath::Wmma;
+		a.bridgeGeneration = 7;
+
+		ContextReuseKey b = a;
+		CHECK(ContextReuseKeyMatches(a, b));
+
+		b.devicePtr = 0;
+		CHECK(!ContextReuseKeyMatches(a, b));
+		b = a; b.adapterLuid = 0x9999; CHECK(!ContextReuseKeyMatches(a, b));
+		b = a; b.width = 2560; CHECK(!ContextReuseKeyMatches(a, b));
+		b = a; b.height = 1440; CHECK(!ContextReuseKeyMatches(a, b));
+		b = a; b.format = 10; CHECK(!ContextReuseKeyMatches(a, b));
+		b = a; b.initFlags = 0; CHECK(!ContextReuseKeyMatches(a, b));
+		b = a; b.settingFlags = kContextReuseUnjitter; CHECK(!ContextReuseKeyMatches(a, b));
+		b = a; b.settingFlags = kContextReuseMvEdgeFix; CHECK(!ContextReuseKeyMatches(a, b));
+		b = a; b.uiMode = 0; CHECK(!ContextReuseKeyMatches(a, b));
+		b = a; b.maxFrames = 3; CHECK(!ContextReuseKeyMatches(a, b));
+		b = a; b.model = 18; CHECK(!ContextReuseKeyMatches(a, b));
+		b = a; b.networkPath = ContextReuseNetworkPath::Cuda; CHECK(!ContextReuseKeyMatches(a, b));
+		b = a; b.bridgeGeneration = 8; CHECK(!ContextReuseKeyMatches(a, b));
+
+		CHECK(!ShouldDropParked(1000, 1000, false, false, false));
+		CHECK(!ShouldDropParked(10999, 1000, false, false, false));
+		CHECK(ShouldDropParked(11000, 1000, false, false, false));
+		CHECK(ShouldDropParked(1500, 1000, true, false, false));
+		CHECK(ShouldDropParked(1500, 1000, false, true, false));
+		CHECK(ShouldDropParked(1500, 1000, false, false, true));
+		CHECK(std::strcmp(ContextReuseDropReason(true, false, false, false, false), "shutdown") == 0);
+		CHECK(std::strcmp(ContextReuseDropReason(false, true, false, false, false), "device_removed") == 0);
+		CHECK(std::strcmp(ContextReuseDropReason(false, false, true, false, false), "vram_guard") == 0);
+		CHECK(std::strcmp(ContextReuseDropReason(false, false, false, true, false), "expired") == 0);
+		CHECK(std::strcmp(ContextReuseDropReason(false, false, false, false, true), "resize") == 0);
+		CHECK(std::strcmp(ContextReuseDropReason(false, false, false, false, false), "key_mismatch") == 0);
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

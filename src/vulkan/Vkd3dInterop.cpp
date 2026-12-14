@@ -7,6 +7,7 @@
 
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 #include "../Log.h"
+#include "../ContextLifecycle.h"
 #include "xvk.h"
 #include "VulkanCoopMat.h"
 #include "../MfgKernels.h"
@@ -637,6 +638,7 @@ NGXResult Runtime::Evaluate(ID3D12GraphicsCommandList* d3dCmdList, const NGXPara
 	    unwrapped && unwrapped.Get() != d3dCmdList)
 	{
 		interopCmdList = unwrapped.Get();
+		OverlayUnwrapStats::Record("overlay");
 		static std::atomic<bool> sLoggedUnwrap{false};
 		if (!sLoggedUnwrap.exchange(true, std::memory_order_acq_rel))
 			Log::Info("vkd3d_interop \"cmdlist\":\"unwrapped\",\"wrapper\":\"overlay\"");

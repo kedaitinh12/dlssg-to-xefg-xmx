@@ -8,6 +8,7 @@
 #include "HudTierPolicy.h"
 #include "EvalDiagnosticsPolicy.h"
 #include "FgResetPolicy.h"
+#include "ContextLifecycle.h"
 #include "Timing/GpuProfiler.h"
 #include "HudTierPass.h"
 #include "vulkan/VulkanPolicy.h"
@@ -21,6 +22,8 @@
 using Microsoft::WRL::ComPtr;
 
 // One DLSSG feature instance, driving one XeFG context
+struct ParkedContextEntry;
+
 class FrameGenerator
 {
 public:
@@ -41,6 +44,14 @@ public:
 	static void QueryCurrentD3D12PathAndModel(int32_t& outEffectivePath, int32_t& outModel) noexcept;
 	static void EnsureLegacyWmmaBridgeFallback(ID3D12Device* d3dDevice) noexcept;
 	bool IsVkd3dInterop() const noexcept { return vkd3dInterop; }
+	// ParkedContextEntry (FrameGenerator.cpp) holds a retired generator's Context for reuse
+	friend struct ::ParkedContextEntry;
+	bool TryParkContext() noexcept;
+	static void SweepParkedContext(uint64_t nowMs) noexcept;
+	static bool HasParkedContext() noexcept;
+	static void DropParkedContext(const char* reason) noexcept;
+	static void RecordOverlayUnwrapped(const char* wrapper) noexcept;
+	static void LogOverlayExit() noexcept;
 
 private:
 	// What the context was created for, it's recreated when any of it changes
@@ -153,6 +164,7 @@ private:
 		bool retiredForReplacement = false;
 		// Assigned ONLY after XeFG::CreateContext() and XeFG::Init() succeed; 0 means unowned/failed init.
 		uint64_t generation = 0;
+		ContextReuseKey reuseKey{};
 
 		~Context();
 	};

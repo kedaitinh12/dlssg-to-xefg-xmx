@@ -37,6 +37,7 @@
 #include <fstream>
 #include <iterator>
 #include <mutex>
+#include <optional>
 #include <numbers>
 #include <span>
 #include <string>
@@ -666,6 +667,41 @@ static ContextOwnershipCoordinator& ContextOwner() noexcept
 	return *coordinator;
 }
 
+struct ParkedContextEntry
+{
+	std::shared_ptr<FrameGenerator::Context> context;
+	ComPtr<ID3D12Device> device;
+	ContextReuseKey key{};
+	std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>> signals;
+	uint64_t parkedAtMs = 0;
+};
+
+static std::mutex gParkedContextMutex;
+static std::optional<ParkedContextEntry> gParkedContext;
+
+static ContextReuseNetworkPath ToReuseNetworkPath(Plugin::Network net) noexcept
+{
+	switch (net)
+	{
+	case Plugin::Network::Cuda: return ContextReuseNetworkPath::Cuda;
+	case Plugin::Network::Fallback: return ContextReuseNetworkPath::Fallback;
+	case Plugin::Network::XmxNative: return ContextReuseNetworkPath::XmxNative;
+	case Plugin::Network::Wmma: return ContextReuseNetworkPath::Wmma;
+	case Plugin::Network::Dp4aPerformance: return ContextReuseNetworkPath::Dp4aPerformance;
+	case Plugin::Network::XmxPort:
+	default: return ContextReuseNetworkPath::XmxPort;
+	}
+}
+
+static uint64_t QueryDeviceAdapterLuidU64(ID3D12Device* dev) noexcept
+{
+	if (!dev)
+		return 0;
+	const LUID luid = dev->GetAdapterLuid();
+	return (static_cast<uint64_t>(static_cast<uint32_t>(luid.HighPart)) << 32) |
+		static_cast<uint64_t>(static_cast<uint32_t>(luid.LowPart));
+}
+
 static void AppendWmmaBridgeSignal(std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>>& signals)
 {
 	const uint64_t bridgeFence = D3D12VulkanWmma::LastSignaledBridgeFence();
@@ -744,6 +780,110 @@ std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>> FrameGenerator::Activ
 	}
 	AppendWmmaBridgeSignal(out);
 	return out;
+}
+
+bool FrameGenerator::TryParkContext() noexcept
+{
+	if (vkd3dInterop || !context || !context->handle || !device)
+		return false;
+	// The D3D12->Vulkan WMMA bridge keeps its own per-generator init/refresh state (async init, shared-texture
+	// refresh, pinned pre-refresh textures); a new generator would start that over on an adopted handle
+	if (settings.useWmmaBridge || context->sharedTexturesMode)
+		return false;
+	if (Log::IsProcessShuttingDown() || wmmaExitPending || vramGuard.active)
+		return false;
+	if (context->deviceLostLatched || context->consecutiveExecuteFailures > 0u)
+		return false;
+	if (FAILED(device->GetDeviceRemovedReason()))
+		return false;
+	if (context->generation == 0 || context->generation != ContextOwner().ActiveGeneration())
+		return false;
+
+	auto sigs = ActiveGpuSignals();
+	ParkedContextEntry entry{};
+	entry.device = device;
+	entry.key = context->reuseKey;
+	entry.key.bridgeGeneration = context->generation;
+	entry.signals = std::move(sigs);
+	entry.parkedAtMs = GetTickCount64();
+	entry.context = std::move(context);
+
+	std::optional<ParkedContextEntry> prev;
+	{
+		std::lock_guard lock(gParkedContextMutex);
+		prev = std::exchange(gParkedContext, std::move(entry));
+	}
+	if (prev.has_value())
+	{
+		Log::Info("context_reuse \"state\":\"dropped\",\"reason\":\"replaced\"");
+		DeferredDestroy::Add(std::move(prev->context), /*heavy=*/true, std::move(prev->signals));
+	}
+	return true;
+}
+
+bool FrameGenerator::HasParkedContext() noexcept
+{
+	std::lock_guard lock(gParkedContextMutex);
+	return gParkedContext.has_value();
+}
+
+void FrameGenerator::DropParkedContext(const char* reason) noexcept
+{
+	std::optional<ParkedContextEntry> prev;
+	{
+		std::lock_guard lock(gParkedContextMutex);
+		prev = std::exchange(gParkedContext, std::nullopt);
+	}
+	if (!prev.has_value())
+		return;
+	Log::Info("context_reuse \"state\":\"dropped\",\"reason\":\"{}\"", reason ? reason : "unknown");
+	DeferredDestroy::Add(std::move(prev->context), /*heavy=*/true, std::move(prev->signals));
+}
+
+void FrameGenerator::SweepParkedContext(uint64_t nowMs) noexcept
+{
+	std::optional<ParkedContextEntry> dropped;
+	const char* reason = nullptr;
+	ComPtr<ID3D12Device> devToCheck;
+	uint64_t parkedAt = 0;
+	{
+		std::lock_guard lock(gParkedContextMutex);
+		if (!gParkedContext.has_value())
+			return;
+		const bool shuttingDown = Log::IsProcessShuttingDown();
+		parkedAt = gParkedContext->parkedAtMs;
+		if (ShouldDropParked(nowMs, parkedAt, /*vramGuardActive=*/false, /*deviceRemoved=*/false, shuttingDown))
+		{
+			reason = shuttingDown ? "shutdown" : "expired";
+			dropped = std::exchange(gParkedContext, std::nullopt);
+		}
+		else
+		{
+			devToCheck = gParkedContext->device;
+		}
+	}
+	if (dropped.has_value())
+	{
+		Log::Info("context_reuse \"state\":\"dropped\",\"reason\":\"{}\"", reason);
+		DeferredDestroy::Add(std::move(dropped->context), /*heavy=*/true, std::move(dropped->signals));
+		return;
+	}
+	if (devToCheck && FAILED(devToCheck->GetDeviceRemovedReason()))
+		DropParkedContext("device_removed");
+}
+
+void FrameGenerator::RecordOverlayUnwrapped(const char* wrapper) noexcept
+{
+	OverlayUnwrapStats::Record(wrapper);
+}
+
+void FrameGenerator::LogOverlayExit() noexcept
+{
+	static std::atomic<bool> sLogged{ false };
+	if (sLogged.exchange(true, std::memory_order_acq_rel))
+		return;
+	Log::Info("overlay_exit \"unwrapped_lists\":{},\"wrapper\":\"{}\"",
+		OverlayUnwrapStats::TotalCount(), OverlayUnwrapStats::LastWrapper());
 }
 
 FrameGenerator::Context::~Context()
@@ -1902,6 +2042,128 @@ bool FrameGenerator::CreateContext()
 	// Usually already done at NGX Init. Kept as a fallback when the game never called Init with a device.
 	ProbeSupport(device.Get());
 
+
+	const bool useCudaNow = UseCuda(settings.model);
+	const bool useWmmaNow = UseWmma(settings.model) &&
+		xefg_wmma::ValidateContextBeforeInit(settings.width, settings.height);
+	const Plugin::Network expectedNet = [&]() noexcept {
+		if (settings.model == XeFGXmxModel)
+			return Plugin::Network::XmxNative;
+		if (settings.model != MfgKernels::MfgModel)
+		{
+			const auto eff = EffectiveD3D12Path(
+				Plugin::xmxSupport.load(std::memory_order_relaxed) == Plugin::XmxSupport::Supported);
+			return (eff == Plugin::Path::Dp4aPerformance && !xefg_dp4a_perf::IsDegradedToFallback())
+				? Plugin::Network::Dp4aPerformance
+				: Plugin::Network::Fallback;
+		}
+		if (useCudaNow)
+			return Plugin::Network::Cuda;
+		if (useWmmaNow)
+			return Plugin::Network::Wmma;
+		return Plugin::Network::XmxPort;
+	}();
+	// For Intel native XMX, keep libxess_fg.dll's native model selection (modelOverrideSet = 0) and default
+	// maxInterpolatedFrames = MaxFrames (5 = 6x), overridable via XEFG_INTEL_NATIVE_MAX_FRAMES (1..5).
+	uint32_t intelNativeMaxEnv = 0;
+	if (settings.model == XeFGXmxModel)
+	{
+		wchar_t envBuf[16]{};
+		const DWORD len = GetEnvironmentVariableW(L"XEFG_INTEL_NATIVE_MAX_FRAMES", envBuf, static_cast<DWORD>(std::size(envBuf)));
+		if (len > 0 && len < std::size(envBuf))
+		{
+			const unsigned long parsed = wcstoul(envBuf, nullptr, 10);
+			if (parsed >= 1ul && parsed <= MaxFrames)
+				intelNativeMaxEnv = static_cast<uint32_t>(parsed);
+		}
+	}
+	const uint32_t initMaxFrames = VulkanPolicy::IntelNativeMaxInterpolatedFrames(
+		settings.model, XeFGXmxModel, MaxFrames, intelNativeMaxEnv);
+	ContextReuseKey expectedKey{};
+	expectedKey.devicePtr = reinterpret_cast<uintptr_t>(device.Get());
+	expectedKey.adapterLuid = QueryDeviceAdapterLuidU64(device.Get());
+	expectedKey.width = settings.width;
+	expectedKey.height = settings.height;
+	expectedKey.format = static_cast<uint32_t>(settings.format);
+	expectedKey.initFlags = settings.initFlags;
+	expectedKey.uiMode = settings.uiMode;
+	expectedKey.maxFrames = initMaxFrames;
+	expectedKey.model = settings.model;
+	expectedKey.networkPath = ToReuseNetworkPath(expectedNet);
+	expectedKey.bridgeGeneration = ContextOwner().ActiveGeneration();
+	expectedKey.settingFlags = (settings.softwareUnjitterMvecs ? kContextReuseUnjitter : 0u) |
+		(settings.mvEdgeFixActive ? kContextReuseMvEdgeFix : 0u);
+
+	if (!vkd3dInterop && settings.useWmmaBridge)
+		DropParkedContext("bridge");
+	else if (!vkd3dInterop)
+	{
+		std::optional<ParkedContextEntry> parked;
+		bool adopt = false;
+		const char* dropReason = nullptr;
+		const uint64_t nowMs = GetTickCount64();
+		const bool devRemoved = device ? FAILED(device->GetDeviceRemovedReason()) : true;
+		{
+			std::lock_guard lock(gParkedContextMutex);
+			if (gParkedContext.has_value())
+			{
+				const bool matches = ContextReuseKeyMatches(gParkedContext->key, expectedKey);
+				const bool dropByState = ShouldDropParked(nowMs, gParkedContext->parkedAtMs,
+					vramGuard.active, devRemoved, Log::IsProcessShuttingDown());
+				adopt = matches && !dropByState;
+				if (!adopt)
+				{
+					const bool resized = gParkedContext->key.width != expectedKey.width ||
+						gParkedContext->key.height != expectedKey.height;
+					dropReason = ContextReuseDropReason(Log::IsProcessShuttingDown(), devRemoved,
+						vramGuard.active, dropByState && !devRemoved && !vramGuard.active, resized);
+				}
+				parked = std::exchange(gParkedContext, std::nullopt);
+			}
+		}
+		if (parked.has_value() && adopt)
+		{
+			xefg_cuda::SetEnabled(useCudaNow);
+			xefg_wmma::SetActiveResolution(settings.width, settings.height);
+			xefg_wmma::SetEnabled(useWmmaNow);
+			context = std::move(parked->context);
+			context->retiredForReplacement = false;
+			context->pairValid = false;
+			for (auto& f : context->frames)
+				f.valid = false;
+			context->batchGeneratedThrough = 0;
+			context->lastRealFrameTickMs = 0;
+			context->hasPrevCamera = false;
+			context->hasPrevFov = false;
+			context->hasPrevRawHudless = false;
+			context->uiTransitionCooldown = 0;
+			context->consecutiveExecuteFailures = 0;
+			context->stallCooldownEvaluations = 0;
+			context->stallCooldownUntilMs = 0;
+			xefg_wmma::InvalidateShareFlows(context->handle);
+			vramDrift.Reset();
+			cadenceTracker.RestartSequence();
+			evalDiag.OnContextRecreated();
+			lastDownstreamWaitNs = 0;
+			hudTierState.NotifyTransition(nowMs);
+			LogPendingHudOverlayExit();
+			routeLaunches = UseWmma(settings.model) ? xefg_wmma::Snapshot().launches : xefg_cuda::Snapshot().launches;
+			routeFrames = 0;
+			routeReported = false;
+			lastExecRoute = ActiveExecRoute::None;
+			currentExecRoute = ActiveExecRoute::None;
+			currentExecRouteReason = "";
+			const uint64_t parkedMs = (nowMs >= parked->parkedAtMs) ? (nowMs - parked->parkedAtMs) : 0;
+			Log::Info("context_reuse \"state\":\"adopted\",\"parked_ms\":{}", parkedMs);
+			return true;
+		}
+		if (parked.has_value())
+		{
+			Log::Info("context_reuse \"state\":\"dropped\",\"reason\":\"{}\"", dropReason);
+			DeferredDestroy::Add(std::move(parked->context), /*heavy=*/true, std::move(parked->signals));
+		}
+	}
+
 	auto newContext = std::make_shared<Context>();
 
 	// Publishing the ported model patches libxess_fg.dll process wide, so it runs before the first context. The probe
@@ -1920,23 +2182,8 @@ bool FrameGenerator::CreateContext()
 		xefg_wmma::ValidateContextBeforeInit(settings.width, settings.height);
 	xefg_wmma::SetEnabled(wmmaEnabled);
 
-	// Process wide, they also affect other XeFG contexts. Must happen before the context picks its model.
-	// For Intel native XMX, keep libxess_fg.dll's native model selection (modelOverrideSet = 0) and default
-	// maxInterpolatedFrames = MaxFrames (5 = 6x), overridable via XEFG_INTEL_NATIVE_MAX_FRAMES (1..5).
-	uint32_t intelNativeMaxEnv = 0;
-	if (settings.model == XeFGXmxModel)
-	{
-		wchar_t envBuf[16]{};
-		const DWORD len = GetEnvironmentVariableW(L"XEFG_INTEL_NATIVE_MAX_FRAMES", envBuf, static_cast<DWORD>(std::size(envBuf)));
-		if (len > 0 && len < std::size(envBuf))
-		{
-			const unsigned long parsed = wcstoul(envBuf, nullptr, 10);
-			if (parsed >= 1ul && parsed <= MaxFrames)
-				intelNativeMaxEnv = static_cast<uint32_t>(parsed);
-		}
-	}
-	const uint32_t initMaxFrames = VulkanPolicy::IntelNativeMaxInterpolatedFrames(
-		settings.model, XeFGXmxModel, MaxFrames, intelNativeMaxEnv);
+	// Process wide, they also affect other XeFG contexts. Must happen before the context picks its model
+	// (initMaxFrames is worked out before the context reuse check, which keys on it).
 	if (VulkanPolicy::ShouldPatchMaxInterpolatedFrames(initMaxFrames))
 		XeFG::SetMaxInterpolatedFrames(initMaxFrames);
 	else
@@ -2075,6 +2322,8 @@ bool FrameGenerator::CreateContext()
 	std::shared_ptr<Context> retiredOld;
 	ContextOwner().Commit([&](uint64_t gen) noexcept {
 		newContext->generation = gen;
+		newContext->reuseKey = expectedKey;
+		newContext->reuseKey.bridgeGeneration = gen;
 		if (context)
 		{
 			context->retiredForReplacement = true;
@@ -2160,6 +2409,7 @@ bool FrameGenerator::PollVramGuard(uint32_t requestedCount) noexcept
 	switch (vramGuard.Update(memInfo.CurrentUsage, memInfo.Budget, requestedCount, nowMs))
 	{
 	case VulkanPolicy::VramGuardState::Transition::Engaged:
+		DropParkedContext("vram_guard");
 		Log::Warn("Adaptive VRAM guard engaged ({} MiB / {} MiB budget): stepping down MFG by {} to prevent swap stutter",
 			vramUsageMiB, vramBudgetMiB, vramGuard.stepDown);
 		break;
@@ -2913,6 +3163,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		}
 		// Reset global WMMA/CUDA context state now under the ownership lock (before new context creation)
 		// so the old context's deferred destructor never races with or wipes the new active bridge/cache.
+		DropParkedContext("route_changed");
 		ContextOwner().ResetBeforeReplacement(context->generation, []() noexcept {
 			D3D12VulkanWmma::ResetContext();
 			xefg_cuda::InvalidateCache();
@@ -3983,6 +4234,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			{
 				unwrappedCmdList = std::move(candidate);
 				execCmdList = unwrappedCmdList.Get();
+				FrameGenerator::RecordOverlayUnwrapped("overlay");
 				if (!context->loggedCmdListUnwrap)
 				{
 					context->loggedCmdListUnwrap = true;

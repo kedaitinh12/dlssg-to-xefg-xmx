@@ -138,3 +138,27 @@ for key in all_keys:
     expected = 2 if key == "NetworkPath" else 1
     assert set_counts[key] == expected, f"Key {key} expected {expected} SetBool/SetInt in menu, got {set_counts[key]}"
 PY
+
+# Ensure v17r87 ParkedContext reuse drops on every exit path and logs overlay_exit at shutdown.
+python3 - <<PY
+from pathlib import Path
+cl = Path("$root/src/ContextLifecycle.h").read_text()
+fg = Path("$root/src/FrameGenerator.cpp").read_text()
+ex = Path("$root/src/Exports.cpp").read_text()
+vk = Path("$root/src/vulkan/Vkd3dInterop.cpp").read_text()
+
+assert "ContextReuseKeyMatches" in cl and "ShouldDropParked" in cl, "ContextLifecycle.h missing reuse helpers"
+assert "OverlayUnwrapStats" in cl, "ContextLifecycle.h missing OverlayUnwrapStats"
+assert r'context_reuse \"state\":\"adopted\"' in fg and r'context_reuse \"state\":\"dropped\"' in fg, "FrameGenerator.cpp missing context_reuse logs"
+assert 'DropParkedContext("vram_guard")' in fg, "VRAM guard must drop parked context"
+assert 'DropParkedContext("route_changed")' in fg, "Route replacement must drop parked context"
+assert 'DropParkedContext("device_removed")' in fg, "Device removed must drop parked context"
+assert "TryParkContext()" in ex and "SweepParkedContext(nowMs)" in ex, "Exports.cpp must park and sweep context via background reaper"
+assert 'DropParkedContext("shutdown")' in ex and "LogOverlayExit()" in ex, "Exports.cpp shutdown must drop parked context and log overlay_exit"
+park = fg[fg.find("bool FrameGenerator::TryParkContext()"):]
+park = park[:park.find("auto sigs = ActiveGpuSignals();")]
+assert "settings.useWmmaBridge" in park and "sharedTexturesMode" in park, "WMMA bridge contexts must not be parked"
+assert "kContextReuseMvEdgeFix" in fg and "kContextReuseUnjitter" in fg, "reuse key must cover every Settings field that recreates a context"
+assert "OverlayUnwrapStats::Record" in vk, "Vkd3dInterop.cpp must record unwrapped command lists for overlay_exit"
+assert r'overlay_exit \"unwrapped_lists\":' in fg, "FrameGenerator.cpp missing overlay_exit log"
+PY

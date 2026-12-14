@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 
@@ -77,4 +78,106 @@ private:
 	mutable std::mutex mutex_;
 	uint64_t nextGeneration_ = 0;
 	uint64_t activeGeneration_ = 0;
+};
+
+enum class ContextReuseNetworkPath : uint8_t
+{
+	XmxPort = 0,
+	Cuda = 1,
+	Fallback = 2,
+	XmxNative = 3,
+	Wmma = 4,
+	Dp4aPerformance = 5,
+};
+
+struct ContextReuseKey
+{
+	uintptr_t devicePtr = 0;
+	uint64_t adapterLuid = 0;
+	uint32_t width = 0;
+	uint32_t height = 0;
+	uint32_t format = 0;
+	uint32_t initFlags = 0;
+	uint32_t uiMode = 0;
+	uint32_t maxFrames = 0;
+	int32_t model = 0;
+	ContextReuseNetworkPath networkPath = ContextReuseNetworkPath::XmxPort;
+	uint64_t bridgeGeneration = 0;
+	// The rest of FrameGenerator::Settings that recreates a context: kContextReuseUnjitter, kContextReuseMvEdgeFix
+	uint32_t settingFlags = 0;
+};
+
+constexpr uint32_t kContextReuseUnjitter = 1u << 0;
+constexpr uint32_t kContextReuseMvEdgeFix = 1u << 1;
+
+constexpr uint64_t kParkedContextMaxAgeMs = 10000;
+
+inline bool ContextReuseKeyMatches(const ContextReuseKey& a, const ContextReuseKey& b) noexcept
+{
+	return a.devicePtr != 0 &&
+		a.devicePtr == b.devicePtr &&
+		a.adapterLuid == b.adapterLuid &&
+		a.width == b.width &&
+		a.height == b.height &&
+		a.format == b.format &&
+		a.initFlags == b.initFlags &&
+		a.uiMode == b.uiMode &&
+		a.maxFrames == b.maxFrames &&
+		a.model == b.model &&
+		a.networkPath == b.networkPath &&
+		a.bridgeGeneration == b.bridgeGeneration &&
+		a.settingFlags == b.settingFlags;
+}
+
+inline const char* ContextReuseDropReason(bool shuttingDown, bool deviceRemoved, bool vramGuardActive,
+	bool expired, bool resized) noexcept
+{
+	if (shuttingDown) return "shutdown";
+	if (deviceRemoved) return "device_removed";
+	if (vramGuardActive) return "vram_guard";
+	if (expired) return "expired";
+	if (resized) return "resize";
+	return "key_mismatch";
+}
+
+inline bool ShouldDropParked(uint64_t nowMs, uint64_t parkedAtMs, bool vramGuardActive,
+	bool deviceRemoved = false, bool shuttingDown = false, uint64_t maxAgeMs = kParkedContextMaxAgeMs) noexcept
+{
+	if (shuttingDown || deviceRemoved || vramGuardActive)
+		return true;
+	const uint64_t elapsed = (nowMs >= parkedAtMs) ? (nowMs - parkedAtMs) : 0;
+	return elapsed >= maxAgeMs;
+}
+
+struct OverlayUnwrapStats
+{
+	static void Record(const char* wrapper) noexcept
+	{
+		Count().fetch_add(1, std::memory_order_relaxed);
+		if (wrapper && *wrapper)
+			Wrapper().store(wrapper, std::memory_order_relaxed);
+	}
+
+	static uint64_t TotalCount() noexcept
+	{
+		return Count().load(std::memory_order_relaxed);
+	}
+
+	static const char* LastWrapper() noexcept
+	{
+		return TotalCount() > 0 ? Wrapper().load(std::memory_order_relaxed) : "none";
+	}
+
+private:
+	static std::atomic<uint64_t>& Count() noexcept
+	{
+		static std::atomic<uint64_t> c{ 0 };
+		return c;
+	}
+
+	static std::atomic<const char*>& Wrapper() noexcept
+	{
+		static std::atomic<const char*> w{ "none" };
+		return w;
+	}
 };
