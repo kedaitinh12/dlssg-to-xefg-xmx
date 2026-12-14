@@ -1,4 +1,5 @@
 #include "FrameGenerator.h"
+#include <d3dcompiler.h>
 #include "AsyncFrameTimer.h"
 #include "ContextLifecycle.h"
 #include "D3D12QueueFence.h"
@@ -2302,6 +2303,173 @@ bool FrameGenerator::HalfUsable(ID3D12Resource* depth, ID3D12Resource* mvecs,
 		HalfVectorViewFormat(vectorDesc.Format) != DXGI_FORMAT_UNKNOWN;
 }
 
+
+bool FrameGenerator::ResampleDepthToMvSize(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* depth,
+	const xefgd_resource_t& depthSub, const xefgd_resource_t& mvSub,
+	const D3D12_RESOURCE_DESC& mvDesc, bool wantShared, Frame& frame)
+{
+	if (depthResamplePass.failed || !cmdList || !depth ||
+		depthSub.size.x == 0 || depthSub.size.y == 0 ||
+		mvSub.size.x == 0 || mvSub.size.y == 0 ||
+		mvDesc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || mvDesc.SampleDesc.Count != 1)
+	{
+		return false;
+	}
+	const DXGI_FORMAT depthFormat = HalfDepthViewFormat(depth->GetDesc().Format);
+	if (depthFormat == DXGI_FORMAT_UNKNOWN)
+		return false;
+
+	if (!depthResamplePass.pipeline)
+	{
+		using D3DCompileFn = HRESULT(WINAPI*)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*,
+			LPCSTR, LPCSTR, UINT, UINT, ID3DBlob**, ID3DBlob**);
+		static const D3DCompileFn compileFn = []() noexcept -> D3DCompileFn {
+			HMODULE mod = LoadLibraryW(L"d3dcompiler_47.dll");
+			return mod ? reinterpret_cast<D3DCompileFn>(GetProcAddress(mod, "D3DCompile")) : nullptr;
+		}();
+		if (!compileFn)
+		{
+			depthResamplePass.failed = true;
+			return false;
+		}
+		static constexpr const char kDepthResampleHlsl[] =
+			"Texture2D<float> SrcDepth : register(t0);\n"
+			"RWTexture2D<float> DstDepth : register(u0);\n"
+			"cbuffer Params : register(b0) {\n"
+			"    uint depthBaseX, depthBaseY, depthW, depthH;\n"
+			"    uint mvBaseX, mvBaseY, mvW, mvH;\n"
+			"};\n"
+			"[numthreads(8, 8, 1)]\n"
+			"void main(uint3 id : SV_DispatchThreadID) {\n"
+			"    if (id.x >= mvW || id.y >= mvH) return;\n"
+			"    uint sx = depthBaseX + min((id.x * depthW) / mvW, depthW - 1u);\n"
+			"    uint sy = depthBaseY + min((id.y * depthH) / mvH, depthH - 1u);\n"
+			"    DstDepth[uint2(mvBaseX + id.x, mvBaseY + id.y)] = SrcDepth.Load(int3(sx, sy, 0));\n"
+			"}\n";
+		ComPtr<ID3DBlob> csBlob, errBlob;
+		HRESULT hr = compileFn(kDepthResampleHlsl, sizeof(kDepthResampleHlsl) - 1, "DepthResample",
+			nullptr, nullptr, "main", "cs_5_0", 0, 0, &csBlob, &errBlob);
+		if (FAILED(hr) || !csBlob)
+		{
+			Log::Warn("Depth resample pass: shader compile failed ({:X})", static_cast<uint32_t>(hr));
+			depthResamplePass.failed = true;
+			return false;
+		}
+		D3D12_DESCRIPTOR_RANGE ranges[2]{};
+		ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+		ranges[0].NumDescriptors = 1;
+		ranges[0].BaseShaderRegister = 0;
+		ranges[0].OffsetInDescriptorsFromTableStart = 0;
+		ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+		ranges[1].NumDescriptors = 1;
+		ranges[1].BaseShaderRegister = 0;
+		ranges[1].OffsetInDescriptorsFromTableStart = 1;
+
+		D3D12_ROOT_PARAMETER rootParams[2]{};
+		rootParams[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+		rootParams[0].Constants.ShaderRegister = 0;
+		rootParams[0].Constants.Num32BitValues = 8;
+		rootParams[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+		rootParams[1].DescriptorTable.NumDescriptorRanges = 2;
+		rootParams[1].DescriptorTable.pDescriptorRanges = ranges;
+
+		D3D12_ROOT_SIGNATURE_DESC rsDesc{};
+		rsDesc.NumParameters = 2;
+		rsDesc.pParameters = rootParams;
+		ComPtr<ID3DBlob> sigBlob, rsErrBlob;
+		hr = D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &rsErrBlob);
+		if (SUCCEEDED(hr) && sigBlob)
+			hr = device->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&depthResamplePass.rootSignature));
+		const D3D12_DESCRIPTOR_HEAP_DESC heapDesc{
+			D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, DepthResamplePass::Sets * 2,
+			D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0
+		};
+		if (SUCCEEDED(hr))
+			hr = device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&depthResamplePass.heap));
+		D3D12_COMPUTE_PIPELINE_STATE_DESC psoDesc{};
+		psoDesc.pRootSignature = depthResamplePass.rootSignature.Get();
+		psoDesc.CS = { csBlob->GetBufferPointer(), csBlob->GetBufferSize() };
+		if (SUCCEEDED(hr))
+			hr = device->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&depthResamplePass.pipeline));
+		if (FAILED(hr))
+		{
+			Log::Warn("Depth resample pass: pipeline creation failed ({:X})", static_cast<uint32_t>(hr));
+			depthResamplePass.failed = true;
+			return false;
+		}
+	}
+
+	const uint32_t targetW = static_cast<uint32_t>(mvDesc.Width);
+	const uint32_t targetH = mvDesc.Height;
+	if (frame.depth)
+	{
+		const auto d = frame.depth->GetDesc();
+		if (d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || d.Width != targetW || d.Height != targetH ||
+			d.Format != DXGI_FORMAT_R32_FLOAT || d.MipLevels != 1 || d.SampleDesc.Count != 1 ||
+			(d.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) == 0)
+		{
+			D3D12VulkanWmma::ForgetResource(frame.depth.Get());
+			DeferredDestroy::Add(std::make_shared<ComPtr<ID3D12Resource>>(std::move(frame.depth)));
+		}
+	}
+	if (!frame.depth)
+	{
+		D3D12_HEAP_PROPERTIES hp{};
+		hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+		D3D12_RESOURCE_DESC rd{};
+		rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+		rd.Width = targetW;
+		rd.Height = targetH;
+		rd.DepthOrArraySize = 1;
+		rd.MipLevels = 1;
+		rd.Format = DXGI_FORMAT_R32_FLOAT;
+		rd.SampleDesc.Count = 1;
+		rd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+		rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+		const D3D12_HEAP_FLAGS heapFlags = wantShared ? D3D12_HEAP_FLAG_SHARED : D3D12_HEAP_FLAG_NONE;
+		if (FAILED(device->CreateCommittedResource(&hp, heapFlags, &rd, XeFGInputState, nullptr, IID_PPV_ARGS(&frame.depth))) || !frame.depth)
+			return false;
+		frame.depth->SetName(L"Depth copy");
+	}
+
+	const uint32_t increment = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+	const uint32_t first = (depthResamplePass.next++ % DepthResamplePass::Sets) * 2u;
+	auto cpu = depthResamplePass.heap->GetCPUDescriptorHandleForHeapStart();
+	auto gpu = depthResamplePass.heap->GetGPUDescriptorHandleForHeapStart();
+	cpu.ptr += static_cast<size_t>(first) * increment;
+	gpu.ptr += static_cast<uint64_t>(first) * increment;
+
+	D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+	srvDesc.Format = depthFormat;
+	srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+	srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+	srvDesc.Texture2D.MipLevels = 1;
+	device->CreateShaderResourceView(depth, &srvDesc, cpu);
+	cpu.ptr += increment;
+
+	D3D12_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+	uavDesc.Format = DXGI_FORMAT_R32_FLOAT;
+	uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+	device->CreateUnorderedAccessView(frame.depth.Get(), nullptr, &uavDesc, cpu);
+
+	const uint32_t constants[8] = {
+		depthSub.base.x, depthSub.base.y, depthSub.size.x, depthSub.size.y,
+		mvSub.base.x, mvSub.base.y, mvSub.size.x, mvSub.size.y
+	};
+	ID3D12DescriptorHeap* heaps[] = { depthResamplePass.heap.Get() };
+	HalfBarrier(cmdList, depth, InputState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+	HalfBarrier(cmdList, frame.depth.Get(), XeFGInputState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	cmdList->SetDescriptorHeaps(1, heaps);
+	cmdList->SetComputeRootSignature(depthResamplePass.rootSignature.Get());
+	cmdList->SetPipelineState(depthResamplePass.pipeline.Get());
+	cmdList->SetComputeRoot32BitConstants(0, 8, constants, 0);
+	cmdList->SetComputeRootDescriptorTable(1, gpu);
+	cmdList->Dispatch((mvSub.size.x + 7u) / 8u, (mvSub.size.y + 7u) / 8u, 1u);
+	HalfBarrier(cmdList, depth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, InputState);
+	HalfBarrier(cmdList, frame.depth.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, XeFGInputState);
+	return true;
+}
+
 bool FrameGenerator::CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* depth, ID3D12Resource* mvecs,
 	xefgd_2d_t size, xefgd_2d_t depthBase, xefgd_2d_t mvecBase, bool depthInverted, Frame& frame, xefgd_2d_t& outHalf)
 {
@@ -3069,6 +3237,16 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	Plugin::halfInputsUsable.store(!isCudaRoute && halfDecision.halfUsable && paddedSplatOnRoute && !wantShared && !needMvecsUav,
 		std::memory_order_relaxed);
 
+	bool resampledDepthToMv = false;
+	bool wantResampleDepthToMv = false;
+	if (!canCaptureHalf && !GetUpstreamParityFlags().noInputClamp && depth && mvecs)
+	{
+		uint32_t tmpDw = preDepthSub.size.x, tmpDh = preDepthSub.size.y;
+		uint32_t tmpMw = preMvSub.size.x, tmpMh = preMvSub.size.y;
+		const auto preClampRes = XeFgEnabler::ClampSharedDepthMotionSize(tmpDw, tmpDh, tmpMw, tmpMh);
+		wantResampleDepthToMv = XeFgEnabler::ShouldResampleDepthToMv(
+			preDepthSub.size.x, preDepthSub.size.y, preMvSub.size.x, preMvSub.size.y, preClampRes);
+	}
 	PendingCaptureCopy pendingCopies[4]{};
 	UINT pendingCopyCount = 0;
 	bool captured = PrepareCapture(device.Get(), cmdList, backbuffer, BackbufferState, frame.backbuffer, "Backbuffer", pendingCopies, pendingCopyCount, wantShared);
@@ -3077,7 +3255,8 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	xefgd_2d_t halvedSize{};
 	if (!canCaptureHalf)
 	{
-		captured &= PrepareCapture(device.Get(), cmdList, depth, InputState, frame.depth, "Depth copy", pendingCopies, pendingCopyCount, wantShared, true, &frame.depthScratch, &frame.spareDepth);
+		if (!wantResampleDepthToMv)
+			captured &= PrepareCapture(device.Get(), cmdList, depth, InputState, frame.depth, "Depth copy", pendingCopies, pendingCopyCount, wantShared, true, &frame.depthScratch, &frame.spareDepth);
 		captured &= PrepareCapture(device.Get(), cmdList, mvecs, InputState, frame.mvecs, "MVecs copy", pendingCopies, pendingCopyCount, wantShared, false, nullptr, &frame.spareMotion, needMvecsUav);
 	}
 	const bool hudlessCaptured = hudless &&
@@ -3088,6 +3267,17 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		DeferredDestroy::Add(std::make_shared<ComPtr<ID3D12Resource>>(std::move(frame.hudless)));
 	}
 	FlushCaptureCopies(cmdList, pendingCopies, pendingCopyCount);
+	if (wantResampleDepthToMv && captured)
+	{
+		resampledDepthToMv = ResampleDepthToMvSize(cmdList, depth, preDepthSub, preMvSub, mvecs->GetDesc(), wantShared, frame);
+		if (!resampledDepthToMv)
+		{
+			PendingCaptureCopy depthFallback[1]{};
+			UINT depthFallbackCount = 0;
+			captured &= PrepareCapture(device.Get(), cmdList, depth, InputState, frame.depth, "Depth copy", depthFallback, depthFallbackCount, wantShared, true, &frame.depthScratch, &frame.spareDepth);
+			FlushCaptureCopies(cmdList, depthFallback, depthFallbackCount);
+		}
+	}
 	if (canCaptureHalf && captured)
 	{
 		if (CaptureHalf(cmdList, depth, mvecs, preBbSub.size, preDepthSub.base, preMvSub.base, depthInverted, frame, halvedSize))
@@ -3178,7 +3368,16 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		data.backBuffer = Subrect(params, kBackbufferSubrect, backbuffer);
 		data.depth = Subrect(params, kDepthSubrect, depth);
 		data.motionVectors = Subrect(params, kMVecsSubrect, mvecs);
-		if (!GetUpstreamParityFlags().noInputClamp)
+		if (resampledDepthToMv)
+		{
+			static bool loggedDepthResample = false;
+			if (!std::exchange(loggedDepthResample, true))
+				Log::Info("Resampled smaller depth ({}x{}) to match motion vector resolution ({}x{})",
+					data.depth.size.x, data.depth.size.y, data.motionVectors.size.x, data.motionVectors.size.y);
+			data.depth.base = data.motionVectors.base;
+			data.depth.size = data.motionVectors.size;
+		}
+		else if (!GetUpstreamParityFlags().noInputClamp)
 		{
 			const uint32_t rawDepthW = data.depth.size.x, rawDepthH = data.depth.size.y;
 			const uint32_t rawMvW = data.motionVectors.size.x, rawMvH = data.motionVectors.size.y;
@@ -3693,6 +3892,24 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	xefgd_exec_params_t params{};
 	fill(context->frames[context->current ^ 1], params.prev);
 	fill(context->frames[context->current], params.next);
+	auto depthMvMatched = [](const xefgd_frame_t& f) noexcept -> bool {
+		if (!f.depth.pResource || !f.motionVectors.pResource)
+			return true;
+		// Subrect sizes only: the small-clamp path equalizes subrects while the resources may differ by padding
+		// (1920x1088 depth vs 1920x1080 motion vectors), and XeFG accepts that.
+		return f.depth.size.x == f.motionVectors.size.x && f.depth.size.y == f.motionVectors.size.y;
+	};
+	if (!depthMvMatched(params.prev) || !depthMvMatched(params.next))
+	{
+		static bool warnedBypass = false;
+		if (!std::exchange(warnedBypass, true))
+		{
+			Log::Warn("Bypassing XeFG: depth ({}x{}) and motion vector ({}x{}) resolutions do not match",
+				params.next.depth.size.x, params.next.depth.size.y,
+				params.next.motionVectors.size.x, params.next.motionVectors.size.y);
+		}
+		return InterpolateResult::Cooldown;
+	}
 
 	// XeFG wants the same array for every frame of a pair
 	static_assert(sizeof(ComPtr<ID3D12Resource>) == sizeof(ID3D12Resource*));

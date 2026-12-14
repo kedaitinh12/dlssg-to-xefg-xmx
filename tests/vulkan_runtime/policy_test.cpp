@@ -1681,6 +1681,14 @@ int main()
 		uint32_t zw = 0u, zh = 836u, zmw = 1485u, zmh = 836u;
 		CHECK(XeFgEnabler::ClampSharedDepthMotionSize(zw, zh, zmw, zmh) == R::Unchanged);
 		CHECK(zw == 0u && zmw == 1485u);
+		// Silver Palace (1728x972 depth vs 1920x1080 MV): LargeMismatch with depth < mv -> resample depth to MV.
+		uint32_t spDw = 1728u, spDh = 972u, spMw = 1920u, spMh = 1080u;
+		const auto spClamp = XeFgEnabler::ClampSharedDepthMotionSize(spDw, spDh, spMw, spMh);
+		CHECK(spClamp == R::LargeMismatch);
+		CHECK(XeFgEnabler::ShouldResampleDepthToMv(spDw, spDh, spMw, spMh, spClamp));
+		CHECK(!XeFgEnabler::ShouldResampleDepthToMv(dwHalf, dhHalf, mwHalf, mhHalf, R::LargeMismatch));
+		CHECK(!XeFgEnabler::ShouldResampleDepthToMv(1485u, 836u, 1488u, 836u, R::Clamped));
+		CHECK(!XeFgEnabler::ShouldResampleDepthToMv(0u, 972u, 1920u, 1080u, R::LargeMismatch));
 	}
 
 	// RDNA 4 default graphics queue 0 is scoped to Windows driver (Linux/Proton RADV stays async compute on Auto)

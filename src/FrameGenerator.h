@@ -181,6 +181,18 @@ private:
 		const xefgd_resource_t& backBufferSub, const xefgd_resource_t& depthSub, const xefgd_resource_t& mvecSub) const;
 	bool CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* depth, ID3D12Resource* mvecs,
 		xefgd_2d_t size, xefgd_2d_t depthBase, xefgd_2d_t mvecBase, bool depthInverted, Frame& frame, xefgd_2d_t& outHalf);
+	struct DepthResamplePass
+	{
+		static constexpr uint32_t Sets = 8;
+		ComPtr<ID3D12RootSignature> rootSignature;
+		ComPtr<ID3D12PipelineState> pipeline;
+		ComPtr<ID3D12DescriptorHeap> heap;
+		uint32_t next = 0;
+		bool failed = false;
+	};
+	bool ResampleDepthToMvSize(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* depth,
+		const xefgd_resource_t& depthSub, const xefgd_resource_t& mvSub,
+		const D3D12_RESOURCE_DESC& mvDesc, bool wantShared, Frame& frame);
 	bool CreateContext();
 	bool PollVramGuard(uint32_t requestedCount) noexcept;
 	void CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params);
@@ -230,6 +242,7 @@ private:
 	HudTier::StateMachine hudTierState;
 	HudTierPass hudTierPass;
 	HalfPass halfPass;
+	DepthResamplePass depthResamplePass;
 	HudTier::Decision hudDecision{};
 	HudTier::ActiveTier loggedHudTier = HudTier::ActiveTier::Interpolated;
 	bool hasLoggedHudTier = false;

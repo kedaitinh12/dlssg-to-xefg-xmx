@@ -245,6 +245,15 @@ std::atomic<HMODULE> gSelfModule{ nullptr };
 std::atomic<void*> gDllNotifyCookie{ nullptr };
 const char* gEatVersionLiteral = "unknown";
 
+struct HookedPrologue
+{
+	uintptr_t addr = 0;
+	uint8_t bytes[16]{};
+	size_t size = 0;
+};
+std::array<HookedPrologue, 24> gHookedPrologues{};
+std::atomic<uint32_t> gHookedPrologueCount{ 0u };
+
 // Deferred one-time attach log (written with zero heap/Win32 calls, flushed outside loader lock).
 struct PendingAttachRecord
 {
@@ -1945,6 +1954,7 @@ bool TryAttachInlineToModule(HMODULE mod, std::wstring_view baseName) noexcept
 
 	RealXeFgApi savedApi{};
 	std::array<void*, kEatExportCount> hookedTargets{};
+	std::array<HookedPrologue, kEatExportCount> savedPrologues{};
 	uint32_t hookedCount = 0u;
 	uint32_t redirectedCount = 0u;
 	uint32_t failedCount = 0u;
@@ -1957,7 +1967,8 @@ bool TryAttachInlineToModule(HMODULE mod, std::wstring_view baseName) noexcept
 			const uint64_t entryAddr = reinterpret_cast<uint64_t>(targetAddr);
 
 			std::array<uint8_t, 16> entryBytes{};
-			if (SafeReadBytes(targetAddr, entryBytes.data(), entryBytes.size()))
+			const bool hasEntryBytes = SafeReadBytes(targetAddr, entryBytes.data(), entryBytes.size());
+			if (hasEntryBytes)
 			{
 				const auto jmpDec = XeFgHost::DecodeEntryJump(entryBytes, entryAddr);
 				uint64_t indirectTarget = 0u;
@@ -1982,6 +1993,13 @@ bool TryAttachInlineToModule(HMODULE mod, std::wstring_view baseName) noexcept
 			if (MH_CreateHook(targetAddr, table[i].handler, &trampoline) == MH_OK && trampoline != nullptr)
 			{
 				table[i].assignOriginal(savedApi, trampoline);
+				auto& savedPrologue = savedPrologues[hookedCount];
+				savedPrologue.addr = entryAddr;
+				if (hasEntryBytes)
+				{
+					std::memcpy(savedPrologue.bytes, entryBytes.data(), entryBytes.size());
+					savedPrologue.size = entryBytes.size();
+				}
 				hookedTargets[hookedCount++] = targetAddr;
 				if (MH_QueueEnableHook(targetAddr) != MH_OK)
 					++failedCount;
@@ -1998,6 +2016,9 @@ bool TryAttachInlineToModule(HMODULE mod, std::wstring_view baseName) noexcept
 	// All or nothing, as MFG Unlocker: one export that cannot be hooked leaves the module to the fallback unlock.
 	if (mhInitOk && hookedCount > 0u && failedCount == 0u)
 	{
+		for (uint32_t i = 0; i < hookedCount; ++i)
+			gHookedPrologues[i] = savedPrologues[i];
+		gHookedPrologueCount.store(hookedCount, std::memory_order_release);
 		gEatRealApi = savedApi;
 		gEatVersionLiteral = knownVer;
 		gEatModule.store(mod, std::memory_order_release);
@@ -2036,7 +2057,10 @@ bool TryAttachInlineToModule(HMODULE mod, std::wstring_view baseName) noexcept
 		for (uint32_t i = 0; i < hookedCount; ++i)
 			(void)MH_RemoveHook(hookedTargets[i]);
 		if (hookedCount > 0u && mhInitOk)
+		{
+			gHookedPrologueCount.store(0u, std::memory_order_release);
 			gEatModule.store(nullptr, std::memory_order_release);
+		}
 	}
 
 	inlineIn.fallbackUnlockOk = TryApplyFallbackUnlock(mod, knownVer);
@@ -2689,5 +2713,32 @@ namespace XeFgHost
 			std::strcmp(name, "xefgSwapChainGetVersion") == 0 && gEatRealApi.GetVersion != nullptr)
 			return reinterpret_cast<FARPROC>(gEatRealApi.GetVersion);
 		return module != nullptr && name != nullptr ? GetProcAddress(module, name) : nullptr;
+	}
+
+	void RestoreHookedBytes(uintptr_t addr, void* buf, size_t n) noexcept
+	{
+		const uint32_t count = gHookedPrologueCount.load(std::memory_order_acquire);
+		if (count == 0u || buf == nullptr || n == 0u)
+			return;
+		const uintptr_t readStart = addr;
+		const uintptr_t readEnd = (n <= UINTPTR_MAX - addr) ? (addr + n) : UINTPTR_MAX;
+		auto* out = static_cast<uint8_t*>(buf);
+		for (uint32_t i = 0; i < count; ++i)
+		{
+			const auto& entry = gHookedPrologues[i];
+			if (entry.size == 0u)
+				continue;
+			const uintptr_t hookStart = entry.addr;
+			const uintptr_t hookEnd = hookStart + entry.size;
+			const uintptr_t overlapStart = (readStart > hookStart) ? readStart : hookStart;
+			const uintptr_t overlapEnd = (readEnd < hookEnd) ? readEnd : hookEnd;
+			if (overlapStart < overlapEnd)
+			{
+				std::memcpy(
+					out + (overlapStart - readStart),
+					entry.bytes + (overlapStart - hookStart),
+					static_cast<size_t>(overlapEnd - overlapStart));
+			}
+		}
 	}
 }

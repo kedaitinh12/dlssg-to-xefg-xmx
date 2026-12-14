@@ -19,6 +19,7 @@ namespace XeFgHost {
 // Original address of a libxess_fg.dll export: the saved one when the host patched that module's export table,
 // GetProcAddress otherwise. Defined in host/XeFgHost.cpp.
 FARPROC OriginalXeFgExport(HMODULE module,const char* name) noexcept;
+void RestoreHookedBytes(uintptr_t addr,void* buf,size_t n) noexcept;
 }
 
 namespace xess_layout {
@@ -101,7 +102,10 @@ public:
             next=std::min(limit,end);
         }
         SIZE_T got{};
-        return ReadProcessMemory(GetCurrentProcess(),reinterpret_cast<void*>(p),output,count,&got) && got==count;
+        if (!ReadProcessMemory(GetCurrentProcess(),reinterpret_cast<void*>(p),output,count,&got) || got!=count)
+            return false;
+        ::XeFgHost::RestoreHookedBytes(p,output,count);
+        return true;
     }
     bool Range(uint32_t rva,size_t count,unsigned kind) const noexcept {
         for (const auto& s:sections) {
@@ -210,13 +214,13 @@ struct Layout {
 
 inline Layout Discover(HMODULE module,bool fg) {
     const Image image(module);
-    // libxess_fg.dll's export table may point at the XeFG output host's stubs (v17r75 auto attach), outside the
-    // image; the identity check needs the original export, which the host keeps.
-    const auto version=fg ? ::XeFgHost::OriginalXeFgExport(module,"xefgSwapChainGetVersion")
-        : GetProcAddress(module,"xellGetVersion");
-    const auto address=reinterpret_cast<uintptr_t>(version),base=reinterpret_cast<uintptr_t>(module);
+    // MinHook inline hooks keep GetProcAddress inside the image while OriginalXeFgExport returns the trampoline
+    // outside it: verify identity/range on GetProcAddress, and call the trampoline so first_call stays clean.
+    const auto exportAddr=GetProcAddress(module,fg ? "xefgSwapChainGetVersion" : "xellGetVersion");
+    const auto version=fg ? ::XeFgHost::OriginalXeFgExport(module,"xefgSwapChainGetVersion") : exportAddr;
+    const auto address=reinterpret_cast<uintptr_t>(exportAddr),base=reinterpret_cast<uintptr_t>(module);
     struct Version { uint16_t major,minor,patch,build; } value{};
-    if (!version || address<base || address-base>UINT32_MAX || !image.Range(uint32_t(address-base),5,1)
+    if (!exportAddr || !version || address<base || address-base>UINT32_MAX || !image.Range(uint32_t(address-base),5,1)
         || reinterpret_cast<int(__cdecl*)(Version*)>(version)(&value)!=0 || value.major!=1)
         throw std::runtime_error(fg ? "fg_feature_identity" : "ll_feature_identity");
     const auto families=fg ? std::vector<const Family*>(std::begin(generated::fg),std::end(generated::fg))

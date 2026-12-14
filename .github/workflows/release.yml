@@ -134,6 +134,64 @@ jobs:
           python tools/CheckXeFgWmma.py bin/Release/xefg_mfg_programs/wmma
           if ($LASTEXITCODE -ne 0) { throw "D3D12 WMMA shader validation failed" }
 
+      - name: Download DXC 1.10 (SM 6.10) for the LinAlg payload
+        id: dxc110
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $headers = @{ "User-Agent" = "dlssg-to-xefg-ci" }
+          if ($env:GH_TOKEN) { $headers["Authorization"] = "Bearer $env:GH_TOKEN" }
+          $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/microsoft/DirectXShaderCompiler/releases?per_page=15" -Headers $headers
+          $rel = $releases | Where-Object { $_.tag_name -like "v1.10.2611*" } | Select-Object -First 1
+          if (-not $rel) { throw "DXC v1.10.2611 release not found" }
+          $asset = $rel.assets | Where-Object { $_.name -match "^dxc_.*\.zip$" -and $_.name -notmatch "arm64" } | Select-Object -First 1
+          if (-not $asset) { throw "No Windows x64 dxc zip in $($rel.tag_name)" }
+          $zip = Join-Path $env:RUNNER_TEMP "dxc110.zip"
+          $dir = Join-Path $env:RUNNER_TEMP "dxc110"
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -Headers $headers
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          $exe = Get-ChildItem $dir -Recurse -Filter dxc.exe | Where-Object { $_.FullName -match "\\x64\\" } | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $exe) { throw "dxc.exe not found in $($asset.name)" }
+          Write-Host "DXC $($rel.tag_name): $exe"
+          "exe=$exe" >> $env:GITHUB_OUTPUT
+
+      - name: Build D3D12 native WMMA payload (AMD ext RDNA 4 + RDNA 3, LinAlg Wave64, LinAlg 16x32x8 NVIDIA)
+        shell: pwsh
+        env:
+          DXC110: ${{ steps.dxc110.outputs.exe }}
+        run: |
+          $wmma = "bin\Release\xefg_mfg_programs\wmma"
+          $dxc = $env:DXC110
+          if (-not $dxc) {
+            $dxc = (Get-Command dxc.exe -ErrorAction SilentlyContinue).Source
+            if (-not $dxc) {
+              $dxc = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter dxc.exe -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -match "\\x64\\dxc\.exe$" } | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+            }
+          }
+          if (-not $dxc) { throw "dxc.exe not found" }
+          $failed = @()
+          foreach ($b in @("amd_ext_rdna4", "amd_ext_rdna3")) {
+            try { ./tools/GenerateXeFgNativeWmma17.ps1 -Output $wmma -DxcPath $dxc -Backend $b } catch { Write-Warning "$($b): $($_.Exception.Message)"; $failed += $b }
+          }
+          if ($env:DXC110) {
+            try { ./tools/GenerateXeFgNativeWmma17.ps1 -Output $wmma -DxcPath $env:DXC110 -HlslIncludeDir $PWD -Backend linalg -LinAlgWaveSize 64 }
+            catch { Write-Warning "linalg: $($_.Exception.Message)"; $failed += "linalg" }
+            try { ./tools/GenerateXeFgNativeWmma17.ps1 -Output $wmma -DxcPath $env:DXC110 -HlslIncludeDir $PWD -Backend linalg_k32 }
+            catch { Write-Warning "linalg_k32: $($_.Exception.Message)"; $failed += "linalg_k32" }
+          } else {
+            Write-Warning "linalg skipped: DXC 1.10.2611 unavailable"; $failed += "linalg"; $failed += "linalg_k32"
+          }
+          foreach ($d in @(@{ Dir = "amd_ext"; Min = 18 }, @{ Dir = "amd_ext_rdna3"; Min = 18 }, @{ Dir = "linalg"; Min = 17 }, @{ Dir = "linalg_k32"; Min = 18 })) {
+            $path = Join-Path $wmma $d.Dir
+            $n = (Get-ChildItem (Join-Path $path "*.dxil") -ErrorAction SilentlyContinue).Count
+            Write-Host "native payload $($d.Dir): $n .dxil"
+            if ($n -lt $d.Min) { if ($n -gt 0) { Remove-Item $path -Recurse -Force }; Write-Warning "incomplete $($d.Dir) ($n < $($d.Min))"; $failed += $d.Dir }
+          }
+          if ($failed.Count) { throw "native payload incomplete: $($failed -join ', ')" }
+
       - name: Vulkan models (optional when present in repository)
         shell: pwsh
         run: |

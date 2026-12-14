@@ -42,6 +42,7 @@
 namespace XeFgHost
 {
 	FARPROC OriginalXeFgExport(HMODULE module, const char* name) noexcept { return GetProcAddress(module, name); }
+	void RestoreHookedBytes(uintptr_t, void*, size_t) noexcept {}
 }
 #include "MfgPort/Cuda/cuda_layers.h"
 #include "MfgPort/HalfInputs.h"

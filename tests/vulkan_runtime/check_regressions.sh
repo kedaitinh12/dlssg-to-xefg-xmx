@@ -19,16 +19,36 @@ g++ "${common[@]}" -fno-sanitize=address -I "$build" -ffunction-sections -fdata-
     -DVK_USE_PLATFORM_WIN32_KHR -DVK_NO_PROTOTYPES "$here/copy_test.cpp" -o "$build/copy"
 "$build/copy"
 
-# Ensure OriginalXeFgExport returns the MinHook trampoline (gEatRealApi.GetVersion), not raw GetProcAddress.
+g++ "${common[@]}" -I "$build" -DNOMINMAX -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN \
+    "$here/runtime_layout_test.cpp" -o "$build/runtime-layout"
+"$build/runtime-layout"
+
+# Ensure Discover checks GetProcAddress range, calls OriginalXeFgExport, and Image::Read restores hooked prologue bytes.
 python3 - <<PY
 from pathlib import Path
-src = Path("$root/src/host/XeFgHost.cpp").read_text()
-fn_idx = src.find("FARPROC OriginalXeFgExport(")
-assert fn_idx != -1, "OriginalXeFgExport missing"
-fn_body = src[fn_idx:fn_idx + 500]
-assert "gEatRealApi.GetVersion" in fn_body, "OriginalXeFgExport must return gEatRealApi.GetVersion trampoline"
-assert "MH_CreateHook(targetAddr, table[i].handler, &trampoline)" in src, "TryAttachInlineToModule must capture MinHook trampoline"
-assert "table[i].assignOriginal(savedApi, trampoline)" in src, "gEatRealApi must store MinHook trampoline"
+host = Path("$root/src/host/XeFgHost.cpp").read_text()
+rl = Path("$root/src/MfgPort/RuntimeLayout.h").read_text()
+
+assert "MH_CreateHook(targetAddr, table[i].handler, &trampoline)" in host, "TryAttachInlineToModule must capture MinHook trampoline"
+assert "table[i].assignOriginal(savedApi, trampoline)" in host, "gEatRealApi must store MinHook trampoline"
+save_idx = host.find("gHookedPrologueCount.store(hookedCount, std::memory_order_release)")
+apply_idx = host.find("MH_ApplyQueued()")
+assert save_idx != -1 and apply_idx != -1 and save_idx < apply_idx, "Prologue bytes must be published before MH_ApplyQueued"
+assert "void RestoreHookedBytes(" in host, "RestoreHookedBytes missing in XeFgHost.cpp"
+
+disc_idx = rl.find("inline Layout Discover(")
+assert disc_idx != -1, "Discover missing"
+disc_body = rl[disc_idx:disc_idx + 1200]
+assert "GetProcAddress(module" in disc_body, "Discover must use GetProcAddress for range check"
+assert "OriginalXeFgExport(module" in disc_body, "Discover must call OriginalXeFgExport"
+assert "reinterpret_cast<uintptr_t>(exportAddr)" in disc_body, "Discover range check must use exportAddr"
+
+read_idx = rl.find("bool Read(uint32_t rva")
+assert read_idx != -1, "Image::Read missing"
+read_body = rl[read_idx:read_idx + 1200]
+rpm_idx = read_body.find("ReadProcessMemory(")
+restore_idx = read_body.find("RestoreHookedBytes(p,output,count)")
+assert rpm_idx != -1 and restore_idx != -1 and rpm_idx < restore_idx, "Image::Read must call RestoreHookedBytes after ReadProcessMemory"
 PY
 
 # Ensure Vkd3dInterop Runtime::Evaluate unwraps overlay command-list proxies before ScopedCommandBufferInterop.

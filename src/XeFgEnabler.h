@@ -300,6 +300,15 @@ namespace XeFgEnabler
 		return DepthMotionClampResult::Clamped;
 	}
 
+	constexpr bool ShouldResampleDepthToMv(
+		uint32_t depthW, uint32_t depthH, uint32_t mvW, uint32_t mvH, DepthMotionClampResult clampRes) noexcept
+	{
+		return clampRes == DepthMotionClampResult::LargeMismatch &&
+			depthW > 0u && depthH > 0u && mvW > 0u && mvH > 0u &&
+			depthW <= mvW && depthH <= mvH &&
+			(depthW < mvW || depthH < mvH);
+	}
+
 	// Conditional DX12 command-list device-mismatch guard (ReShade 6.8 + RenoDX startup safety):
 	// Fast path keeps matching command lists untouched (zero unwrap overhead, never interferes with
 	// OptiScaler/Streamline wrappers). Attempts COM unwrap ONLY when GetDevice() succeeded and differs
