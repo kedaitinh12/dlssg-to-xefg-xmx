@@ -14,7 +14,7 @@ cls
 echo ============================================================
 echo  XeMFG XMX - RDNA 3 Vulkan coopmat ISA statistics
 echo ============================================================
-echo  Radeon RX 7000 (RDNA 3), a NATIVE VULKAN game, Windows.
+echo  Radeon RX 7000 (RDNA 3), DX12 or Vulkan game, Windows.
 echo  OptiScaler menu: Network path = WMMA (model 16), FG 3x.
 echo  This only reads shader statistics; image and FPS are unchanged.
 echo.
@@ -78,7 +78,7 @@ copy /y "%LOG%" "%OUT%\%NAME%.log" >nul
 echo.
 powershell -NoProfile -ExecutionPolicy Bypass -File "%PS1%" "%OUT%\%NAME%.log" "%OUT%\%NAME%_summary.txt"
 echo.
-findstr /c:"coopmat_route_vk \"state\":\"active\"" "%LOG%" >nul || echo  WARNING: the Vulkan WMMA route did not start. Network path = WMMA? Native Vulkan game? Redo or send the log.
+findstr /c:"coopmat_route_vk \"state\":\"active\"" "%LOG%" >nul || echo  WARNING: the Vulkan WMMA route did not start. Network path = WMMA? Redo or send the log.
 echo.
 echo  Saved %OUT%\%NAME%.log and %NAME%_summary.txt
 echo  Press R, then zip the "rdna3_isa_logs" folder and send it.
