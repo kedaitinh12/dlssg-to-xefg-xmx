@@ -8,6 +8,7 @@ REM GPU time of every XeFG pass. Sets: stock XeFG shaders vs the dot4 override.
 REM Writes dlssg_to_xefg_ab.csv (per set) and dlssg_to_xefg_ab_passes.csv (per pass).
 REM This decides whether a faster model 16 path for GPUs without matrix cores is worth writing.
 REM Put this file next to dlssg_to_xefg_intel_is_better.dll. Build 0ca637f or newer.
+REM DX12 games only: the Vulkan path never reads dlssg_to_xefg_ab.txt or writes the CSV.
 REM ============================================================================
 
 set "HERE=%~dp0"
@@ -52,7 +53,7 @@ reg add HKCU\Environment /v XEFG_RDNA2_DOT4 /t REG_SZ /d 1 /f >nul
 setx XEFG_TEST_REFRESH 1 >nul
 reg delete HKCU\Environment /v XEFG_TEST_REFRESH /f >nul 2>&1
 echo.
-echo  Armed. NOW:
+echo  Armed. DX12 games only ^(a Vulkan game never writes the CSV^). NOW:
 echo   1. Fully close the game AND Steam / the launcher (tray icon -^> Exit), start them again.
 echo   2. Start the game, FG 3x. In the OptiScaler menu choose Network path = WMMA (NOT Auto or
 echo      DP4A Performance - this test needs model 16), restart the game, go to your test scene.
@@ -64,6 +65,14 @@ pause
 goto menu
 
 :save
+REM The DX12 path writes these results; a Vulkan game never does
+set "VKGAME=no"
+if exist "%LOG%" findstr /c:"Vulkan XeFG context" "%LOG%" >nul && set "VKGAME=yes"
+if "%VKGAME%"=="yes" if not exist "%CSV%" (
+  echo  This is a Vulkan game: the A/B CSV is only written in DX12 games. Use a DX12 game with DLSS FG.
+  pause
+  goto menu
+)
 if not exist "%CSV%" (
   echo  No dlssg_to_xefg_ab.csv next to the DLL yet. Play longer ^(3 min^) and close the game normally.
   pause

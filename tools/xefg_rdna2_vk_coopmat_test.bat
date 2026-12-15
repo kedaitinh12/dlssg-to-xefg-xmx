@@ -96,10 +96,15 @@ for /f "tokens=5-8" %%A in ('findstr /c:"Session: build" "%LOG%"') do set "BUILD
 set "BUILD=%BUILD:,=%"
 set "VKHOOKS=on"
 findstr /c:"VulkanHooks is off" "%LOG%" >nul && set "VKHOOKS=OFF"
+REM On RDNA 2 the driver's cooperative matrix is only enabled on the device when the opt-in reached the game.
+REM "rdna2_optin" is only logged when the driver has no extension, so look for the device line too.
 set "OPTIN=no"
 findstr /c:"\"rdna2_optin\":true" "%LOG%" >nul && set "OPTIN=yes"
+findstr /c:"VK_KHR_cooperative_matrix enabled" "%LOG%" >nul && set "OPTIN=yes"
 set "COOP=off"
 findstr /c:"coopmat_device" "%LOG%" >nul && set "COOP=installed"
+findstr /c:"coopmat ready" "%LOG%" >nul && set "COOP=installed"
+findstr /c:"Vulkan cooperative matrix (WMMA/XMX): on" "%LOG%" >nul && set "COOP=ACTIVE"
 findstr /c:"\"reason\":\"no_extension\"" "%LOG%" >nul && set "COOP=NO_EXTENSION"
 findstr /c:"Vulkan cooperative matrix skipped on AMD RDNA 2" "%LOG%" >nul && set "COOP=blocked"
 set "PARITY=-"
@@ -116,11 +121,12 @@ echo  Saved %NAME%
 echo    build            : %BUILD%
 echo    Vulkan hooks     : %VKHOOKS%
 echo    opt-in seen      : %OPTIN%
-echo    coopmat          : %COOP%
+echo    coopmat          : %COOP%  (ACTIVE = model 16 ran on it; installed = available but not used)
 echo    parity           : %PARITY%
 echo    GPU time lines   : %GPUT%  (last: %LASTGT% ms per real frame)
 if "%VKHOOKS%"=="OFF" echo  WARNING: VulkanHooks is off in OptiScaler.ini. Set VulkanHooks=true and redo.
 if /i "%RUN%"=="run1_coopmat_optin" if "%OPTIN%"=="no" echo  WARNING: the opt-in did not reach the game. Restart Steam and redo run 1.
+if /i "%RUN%"=="run1_coopmat_optin" if "%COOP%"=="installed" echo  NOTE: cooperative matrix is available but was not used. Set Network path = WMMA in the menu and redo run 1.
 if /i "%RUN%"=="run1_coopmat_optin" if "%COOP%"=="NO_EXTENSION" echo  NOTE: your driver has no cooperative matrix on this GPU. Nothing more to test - send the log.
 if "%PARITY%"=="MISMATCH" echo  NOTE: the parity guard switched cooperative matrix off. That is the result we need - SEND THIS LOG.
 if /i "%RUN%"=="run2_default_dp4a" if "%OPTIN%"=="yes" echo  WARNING: the opt-in was still on in run 2. Press R, then 2, restart Steam and redo.

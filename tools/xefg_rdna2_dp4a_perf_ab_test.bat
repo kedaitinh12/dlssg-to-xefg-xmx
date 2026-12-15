@@ -95,7 +95,11 @@ copy /y "%LOG%" "%OUT%\%NAME%.log" >nul
 set "BUILD=unknown"
 for /f "tokens=5-8" %%A in ('findstr /c:"Session: build" "%LOG%"') do set "BUILD=%%A %%B %%C %%D"
 set "BUILD=%BUILD:,=%"
+REM The DX12 path writes these results; a Vulkan game never does
+set "VKGAME=no"
+if exist "%LOG%" findstr /c:"Vulkan XeFG context" "%LOG%" >nul && set "VKGAME=yes"
 set "NETPATH=other"
+if "%VKGAME%"=="yes" set "NETPATH=vulkan_game"
 findstr /c:"Network path: Fallback (DP4a), model 18" "%LOG%" >nul && set "NETPATH=fallback"
 findstr /c:"Network path: DP4A Performance, model 18" "%LOG%" >nul && set "NETPATH=dp4a_performance"
 set "FLAGS=-"
@@ -125,12 +129,15 @@ echo    int8 dot port    : %PORT%  (DP4A Performance only)
 echo    DP4A Perf state  : %DP4ASTATE%
 echo    padded splat     : %PAD%
 echo    GPU time lines   : %GPUT%  (last: %LASTGT% ms per real frame)
+if "%VKGAME%"=="yes" echo  WARNING: this is a Vulkan game. DP4A Performance and this test are DX12-only - use a DX12 game with DLSS FG.
+if "%VKGAME%"=="yes" goto saved_tail
 if /i "%RUN%"=="run1_fallback" if not "%NETPATH%"=="fallback" echo  WARNING: Network path was not Fallback (DP4a). Set it in the menu and redo run 1.
 if /i "%RUN%"=="run2_dp4a_performance" if not "%NETPATH%"=="dp4a_performance" echo  WARNING: Network path was not DP4A Performance. Set it in the menu and redo run 2.
 if /i "%RUN%"=="run2_dp4a_performance" if "%NETPATH%"=="dp4a_performance" if not "%PORT%"=="3/3" echo  WARNING: the int8 dot port is not fully active (%PORT%). Use build 461 or newer and send the log anyway.
 if "%DP4ASTATE%"=="FELL_BACK" echo  WARNING: DP4A Performance fell back to Fallback during the run. Send the log.
 if "%DP4ASTATE%"=="LATCHED_OFF" echo  WARNING: DP4A Performance was off because an earlier session crashed. Send the log, then press R.
 if "%GPUT%"=="0" echo  WARNING: no GPU time lines - Steam was probably not restarted. Redo this run.
+:saved_tail
 echo.
 echo  When both runs are saved, press R, then zip the "rdna2_dp4a_perf_logs" folder and send it.
 pause
