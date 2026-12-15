@@ -207,3 +207,25 @@ assert "VK_QUERY_RESULT_64_BIT" in vc and "VK_QUERY_RESULT_WAIT_BIT" not in vc, 
 assert "api=vkd3d_interop" in vc and "XEFG_GPU_PROFILER" in vc, "Vkd3dInterop.cpp missing api=vkd3d_interop log"
 assert "m_vkDestroyQueryPool" in vc, "Vkd3dInterop.cpp Shutdown must destroy query pool"
 PY
+
+# Ensure v17r90 built-in AmdLinAlgUnlock runs from XeFgEarlyBootstrap (never DllMain), patches OpenAdapter12
+# after origLoadLibraryExW with a one-shot atomic_flag, yields to standalone .asi, latches off after 2 unclean
+# sessions, and shares the kernelbase!LoadLibraryExW hook with VulkanHost.
+python3 - <<PY
+from pathlib import Path
+pol = Path("$root/src/AmdLinAlgUnlockPolicy.h").read_text()
+cpp = Path("$root/src/AmdLinAlgUnlock.cpp").read_text()
+plg = Path("$root/src/Plugin.cpp").read_text()
+vh  = Path("$root/src/vulkan/VulkanHost.cpp").read_text()
+vcx = Path("$root/dlssg-to-xefg.vcxproj").read_text()
+
+assert "kCapsLinearAlgebraTier = 1110" in pol and "kMaxConsecutiveUncleanSessions = 2u" in pol, "AmdLinAlgUnlockPolicy.h missing constants"
+assert "DllMain" not in cpp, "AmdLinAlgUnlock.cpp must not define or run from DllMain"
+assert "std::atomic_flag gOpenAdapterPatched" in cpp and "PatchOpenAdapter12Export" in cpp, "AmdLinAlgUnlock.cpp must patch OpenAdapter12 with one-shot atomic_flag"
+assert "AmdLinAlgUnlock.asi" in cpp and "Log::PreviousSessionUnclean()" in cpp, "AmdLinAlgUnlock.cpp must yield to .asi and check PreviousSessionUnclean"
+st = cpp.find("CheckTarget(checks)"); hk = cpp.find("EnsureLoadLibraryHookLocked(why))")
+assert st != -1 and hk != -1 and st < hk, "RDNA 3 and AMD signature checks must run before the LoadLibraryExW hook is armed"
+assert "AmdLinAlgUnlock::Start(tag);" in plg, "Plugin.cpp XeFgEarlyBootstrap must call AmdLinAlgUnlock::Start"
+assert "RegisterLoadLibraryObserver" in vh and 'MH_CreateHookApiEx(L"kernelbase", "LoadLibraryExW"' not in vh, "VulkanHost.cpp must share LoadLibraryExW hook via RegisterLoadLibraryObserver"
+assert "src\\AmdLinAlgUnlock.cpp" in vcx, "dlssg-to-xefg.vcxproj must compile AmdLinAlgUnlock.cpp"
+PY

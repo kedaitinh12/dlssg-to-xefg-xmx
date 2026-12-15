@@ -20,6 +20,7 @@
 #include "MfgPort/Dp4aPerformancePolicy.h"
 #include "MfgPort/Dp4aShaders/PortDot.h"
 #include "vulkan/Vkd3dInteropPolicy.h"
+#include "AmdLinAlgUnlockPolicy.h"
 #include "MfgPort/Wmma/DispatchGraphPolicy.h"
 #include "MfgPort/Wmma/VariantSelectionPolicy.h"
 #include "MfgPort/Wmma/LayerBenchPolicy.h"
@@ -6006,6 +6007,80 @@ int main()
 		CHECK(sum.notReady == 2u && sum.ringFull == 1u);
 		// Real frame 61's first sample starts the new window
 		CHECK(win.windowRealFrames == 1u && win.windowGenFrames == 1u && win.windowRingFull == 0u);
+	}
+
+
+	// ---- v17r90: built-in AmdLinAlgUnlock (RDNA 3) policy ----
+	{
+		using namespace AmdLinAlgUnlockPolicy;
+
+		CHECK(IsInstalledAmdUmdPath(L"C:\\Windows\\System32\\DriverStore\\FileRepository\\u0410212.inf_amd64_abc\\B410212\\amdxc64.dll"));
+		CHECK(IsInstalledAmdUmdPath(L"C:/WINDOWS/system32/driverstore/filerepository/u0410212/AMDXC64.DLL"));
+		CHECK(!IsInstalledAmdUmdPath(L"C:\\Windows\\System32\\amdxc64.dll"));
+		CHECK(!IsInstalledAmdUmdPath(L"D:\\Games\\Cyberpunk\\plugins\\amdxc64.dll"));
+		CHECK(!IsInstalledAmdUmdPath(L"C:\\Windows\\System32\\DriverStore\\FileRepository\\nv\\nvwgf2umx.dll"));
+		CHECK(!IsInstalledAmdUmdPath(L""));
+
+		CHECK(ShouldOverrideLinAlgTierCap(1110, 4u, 0u));
+		CHECK(IsAmdSigner("Advanced Micro Devices, Inc."));
+		CHECK(IsAmdSigner("ADVANCED MICRO DEVICES INC"));
+		CHECK(!IsAmdSigner("Intel Corporation"));
+		CHECK(!IsAmdSigner(""));
+		{
+			TargetChecks t{}; t.hasRdna3 = true; t.x64 = true; t.amdSigned = true;
+			CHECK(CheckTarget(t) == UnlockDecision::Proceed);
+			TargetChecks n = t; n.hasRdna3 = false; CHECK(CheckTarget(n) == UnlockDecision::NotRdna3);
+			n = t; n.hasRdna4 = true; CHECK(CheckTarget(n) == UnlockDecision::NotRdna3);
+			n = t; n.x64 = false; CHECK(CheckTarget(n) == UnlockDecision::BadTargetDll);
+			n = t; n.amdSigned = false; CHECK(CheckTarget(n) == UnlockDecision::BadTargetDll);
+		}
+		CHECK(!ShouldOverrideLinAlgTierCap(1110, 4u, 0x10u));
+		CHECK(!ShouldOverrideLinAlgTierCap(1110, 8u, 0u));
+		CHECK(!ShouldOverrideLinAlgTierCap(1004, 4u, 0u));
+
+		CHECK(ParseEnvControl(L"") == EnvControl::Auto);
+		CHECK(ParseEnvControl(L"0") == EnvControl::Disabled);
+		CHECK(ParseEnvControl(L"off") == EnvControl::Disabled);
+		CHECK(ParseEnvControl(L"FALSE") == EnvControl::Disabled);
+		CHECK(ParseEnvControl(L"force") == EnvControl::Force);
+		CHECK(ParseEnvControl(L"2") == EnvControl::Force);
+
+		const SessionLatchState rt = ParseSessionState(FormatSessionState({ 1u, true }));
+		CHECK(rt.uncleanStreak == 1u && rt.armed);
+
+		SessionLatchState next{};
+		CHECK(EvaluateUnlockPolicy(false, true, EnvControl::Auto, { 0u, false }, false, next) == UnlockDecision::Proceed);
+		CHECK(next.uncleanStreak == 0u && next.armed);
+
+		// 1st unclean exit: still proceeds with streak=1
+		CHECK(EvaluateUnlockPolicy(false, true, EnvControl::Auto, { 0u, true }, true, next) == UnlockDecision::Proceed);
+		CHECK(next.uncleanStreak == 1u && next.armed);
+
+		// Clean exit after 1st crash resets streak to 0
+		CHECK(EvaluateUnlockPolicy(false, true, EnvControl::Auto, { 1u, true }, false, next) == UnlockDecision::Proceed);
+		CHECK(next.uncleanStreak == 0u && next.armed);
+
+		// 2nd consecutive unclean exit: latches off
+		CHECK(EvaluateUnlockPolicy(false, true, EnvControl::Auto, { 1u, true }, true, next) == UnlockDecision::LatchedOff);
+		CHECK(next.uncleanStreak == 2u && !next.armed);
+
+		// Subsequent launch stays latched off even if previous session (without unlock) exited cleanly
+		CHECK(EvaluateUnlockPolicy(false, true, EnvControl::Auto, { 2u, false }, false, next) == UnlockDecision::LatchedOff);
+		CHECK(next.uncleanStreak == 2u && !next.armed);
+
+		// Force override bypasses latch
+		CHECK(EvaluateUnlockPolicy(false, true, EnvControl::Force, { 2u, false }, false, next) == UnlockDecision::ForceOverride);
+		CHECK(next.uncleanStreak == 2u && next.armed);
+
+		// Yield to standalone AmdLinAlgUnlock.asi
+		CHECK(EvaluateUnlockPolicy(true, true, EnvControl::Auto, { 0u, false }, false, next) == UnlockDecision::YieldToStandaloneAsi);
+		CHECK(!next.armed);
+
+		// Missing target amdxc64.dll
+		CHECK(EvaluateUnlockPolicy(false, false, EnvControl::Auto, { 0u, false }, false, next) == UnlockDecision::MissingTargetDll);
+
+		// Disabled by env
+		CHECK(EvaluateUnlockPolicy(false, true, EnvControl::Disabled, { 0u, false }, false, next) == UnlockDecision::DisabledByEnv);
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

@@ -2,6 +2,7 @@
 #include "VulkanCoopMat.h"
 
 #include "../Log.h"
+#include "../AmdLinAlgUnlock.h"
 #include "../Plugin.h"
 #include "../VulkanPrograms.h"
 #include "../WineCompat.h"
@@ -118,7 +119,6 @@ namespace
 		bool gdpaHooked = false;
 		std::atomic_bool presentHooked = false;
 		std::atomic_bool gdpaPresentLogged = false;
-		HMODULE(WINAPI* loadLibraryExW)(LPCWSTR, HANDLE, DWORD) = nullptr;
 
 		// Opt-in AMD Anti-Lag 2 (VK_AMD_anti_lag) paired PRESENT + INPUT markers around vkQueuePresentKHR
 		VkDevice antiLagDevice = VK_NULL_HANDLE;
@@ -2997,65 +2997,23 @@ namespace
 		return _wcsicmp(leaf, L"vulkan-1.dll") == 0 || _wcsicmp(leaf, L"vulkan-1") == 0;
 	}
 
-	HMODULE WINAPI HookLoadLibraryExW(LPCWSTR name, HANDLE file, DWORD flags)
+	void OnLoadLibraryObserved(LPCWSTR name, HMODULE module)
 	{
 		State& s = S();
-		const HMODULE module = s.loadLibraryExW(name, file, flags);
-
-		constexpr DWORD NotCode = LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE | LOAD_LIBRARY_AS_IMAGE_RESOURCE;
-		static thread_local bool inside = false;
-
-		if (module && name && !(flags & NotCode) && !inside)
+		if (!s.loaderHooked && IsLoaderName(name))
 		{
-			if (!s.loaderHooked && IsLoaderName(name))
-			{
-				inside = true;
-				InstallFromLoad(module);
-				inside = false;
-			}
-			else if (!s.icdGipaTramp.load(std::memory_order_acquire) && IsKnownIcdName(name))
-			{
-				inside = true;
-				TryHookLoadedIcd(s);
-				inside = false;
-			}
+			InstallFromLoad(module);
 		}
-
-		return module;
+		else if (!s.icdGipaTramp.load(std::memory_order_acquire) && IsKnownIcdName(name))
+		{
+			TryHookLoadedIcd(s);
+		}
 	}
 
-	// With the install lock held: vulkan-1.dll isn't loaded, catch its loading. This hook is never taken out again, not
-	// even once vulkan-1.dll is hooked: another hook (OptiScaler's own LoadLibrary hooks, an overlay's) may have been put
-	// over this one since, and restoring the function's first bytes would cut it out. It only passes calls on from then on
+	// With the install lock held: vulkan-1.dll isn't loaded, catch its loading via the shared LoadLibraryExW hook.
 	bool HookLoading(std::string& why)
 	{
-		State& s = S();
-
-		if (const auto status = MH_Initialize(); status != MH_OK && status != MH_ERROR_ALREADY_INITIALIZED)
-		{
-			why = std::string("MinHook can't start: ") + MH_StatusToString(status);
-			return false;
-		}
-
-		LPVOID target = nullptr;
-
-		if (const auto status = MH_CreateHookApiEx(L"kernelbase", "LoadLibraryExW",
-				reinterpret_cast<LPVOID>(&HookLoadLibraryExW), reinterpret_cast<LPVOID*>(&s.loadLibraryExW), &target);
-			status != MH_OK)
-		{
-			why = std::string("Can't hook LoadLibraryExW: ") + MH_StatusToString(status);
-			return false;
-		}
-
-		if (const auto status = MH_EnableHook(target); status != MH_OK)
-		{
-			MH_RemoveHook(target);
-			s.loadLibraryExW = nullptr;
-			why = std::string("Can't enable the LoadLibraryExW hook: ") + MH_StatusToString(status);
-			return false;
-		}
-
-		return true;
+		return AmdLinAlgUnlock::RegisterLoadLibraryObserver(&OnLoadLibraryObserved, why);
 	}
 } // namespace
 

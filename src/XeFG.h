@@ -180,6 +180,9 @@ namespace XeFG
 
 	// Offline Authenticode verification for Intel publisher on an already-loaded module (NEVER call under loader lock).
 	bool VerifyModuleIntelAuthenticode(HMODULE module) noexcept;
+	// Authenticode signer common name of a file (empty when unsigned) and the WinVerifyTrust status; false when the
+	// verifier is unavailable
+	bool QueryFileAuthenticodeSigner(const std::filesystem::path& path, std::string& signer, uint32_t& trustStatus) noexcept;
 
 	// Process wide settings, they apply to contexts created afterwards
 	void SetMaxInterpolatedFrames(uint32_t maxFrames); // the library's default cap is 3

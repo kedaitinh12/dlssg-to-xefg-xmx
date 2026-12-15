@@ -51,6 +51,9 @@ sources=(
 	src/VulkanProvider.cpp
 	src/Exports.cpp
 	src/ExportsVulkan.cpp
+	src/AmdLinAlgUnlockPolicy.h
+	src/AmdLinAlgUnlock.h
+	src/AmdLinAlgUnlock.cpp
 	src/Plugin.cpp
 	src/loader/EarlyLoader.cpp
 	src/Log.cpp

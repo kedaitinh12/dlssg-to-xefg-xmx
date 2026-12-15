@@ -368,6 +368,18 @@ std::string XeFG::LoadDiagnostic()
 	return gLoadDiagnostic;
 }
 
+bool XeFG::QueryFileAuthenticodeSigner(const std::filesystem::path& path, std::string& signer, uint32_t& trustStatus) noexcept
+{
+	try
+	{
+		return VerifyFileAuthenticode(path, signer, trustStatus) != XeFGLoaderPolicy::SignatureStatus::VerifierUnavailable;
+	}
+	catch (...)
+	{
+		return false;
+	}
+}
+
 bool XeFG::VerifyModuleIntelAuthenticode(HMODULE module) noexcept
 {
 	if (!module)

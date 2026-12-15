@@ -99,3 +99,10 @@ The 16x32x8 layout of `src/MfgPort/Wmma/xefg_linalg_layers.hlsl` (`LINALG_K32`: 
 from overlapping 16-byte window rows, the third tap against zero weights, two 8-column accumulator halves) follows
 `src/shaders/PortLinAlg.hlsli` (LINALG 2) of upstream [dlssg-to-xefg](https://github.com/Michau/dlssg-to-xefg)
 (GNU General Public License v3).
+
+## AMD LinAlg unlock for RDNA 3 (v17r90)
+
+`src/AmdLinAlgUnlock.cpp` is a port of `AmdLinAlgUnlock.cpp`, shipped with upstream
+[dlssg-to-xefg](https://github.com/Michau/dlssg-to-xefg) (GNU General Public License v3): redirect of the DriverStore
+`amdxc64.dll` to a user-supplied newer AMD user-mode driver, and the GetCaps LinearAlgebraTier (1110) 0 -> 1.0 override
+behind `OpenAdapter12`. No AMD driver file is distributed with this mod.

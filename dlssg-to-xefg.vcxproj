@@ -71,6 +71,7 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="src\AmdLinAlgUnlock.cpp" />
     <ClCompile Include="src\Exports.cpp" />
     <ClCompile Include="src\ExportsVulkan.cpp" />
     <ClCompile Include="src\FrameGenerator.cpp" />
@@ -142,6 +143,8 @@
     <ClInclude Include="src\MvEdgeFixPolicy.h" />
     <ClInclude Include="src\FgResetPolicy.h" />
     <ClInclude Include="src\AmdFlipMeterReg.h" />
+    <ClInclude Include="src\AmdLinAlgUnlock.h" />
+    <ClInclude Include="src\AmdLinAlgUnlockPolicy.h" />
     <ClInclude Include="src\XeFgEnabler.h" />
     <ClInclude Include="src\loader\EarlyLoaderCore.h" />
     <ClInclude Include="src\loader\SessionMarkerWin.h" />

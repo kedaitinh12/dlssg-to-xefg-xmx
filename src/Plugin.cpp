@@ -9,6 +9,7 @@
 #include "HudTierPolicy.h"
 #include "MvEdgeFixPolicy.h"
 #include "AmdFlipMeterReg.h"
+#include "AmdLinAlgUnlock.h"
 #include "DisableSentinel.h"
 #include "WineCompat.h"
 #include "Log.h"
@@ -1992,6 +1993,7 @@ extern "C" __declspec(dllexport) void XeFgEarlyBootstrap(const char* caller)
 				Log::EnableDred();
 			}
 		}
+		AmdLinAlgUnlock::Start(tag);
 		XeFgHost::StartAutoAttach(tag);
 		VulkanRuntime::Start(tag);
 		PreloadVulkanModelsIfLoaded();
