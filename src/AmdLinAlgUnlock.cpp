@@ -3,10 +3,13 @@
 #include "Log.h"
 #include "XeFG.h"
 #include "MfgPort/AdapterIdentity.h"
+#include "MfgPort/Sha256.h"
+#include "PeVersion.h"
 #include "vulkan/VulkanPolicy.h"
 
 #include <MinHook.h>
 
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -259,6 +262,45 @@ namespace
 		{
 			return false;
 		}
+	}
+
+	std::string QueryFileSha256(const std::filesystem::path& p) noexcept
+	{
+		try
+		{
+			std::ifstream in(p, std::ios::binary);
+			if (!in.is_open())
+				return "unknown";
+			sha256_util::Hasher hasher;
+			std::array<char, 65536> buf{};
+			while (in.read(buf.data(), static_cast<std::streamsize>(buf.size())) || in.gcount() > 0)
+			{
+				if (!hasher.Update(buf.data(), static_cast<size_t>(in.gcount())))
+					return "unknown";
+				if (in.eof())
+					break;
+			}
+			if (in.bad())
+				return "unknown";
+			sha256_util::Digest digest{};
+			if (!hasher.Finish(digest))
+				return "unknown";
+			return sha256_util::LowerHex(digest);
+		}
+		catch (...)
+		{
+			return "unknown";
+		}
+	}
+
+	std::string QueryFileVersionString(const std::filesystem::path& p) noexcept
+	{
+		const HMODULE mod = LoadLibraryExW(p.wstring().c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+		if (!mod)
+			return "unknown";
+		std::string ver = PeVersion::QueryModuleFileVersionString(mod);
+		FreeLibrary(mod);
+		return ver;
 	}
 
 	HRESULT APIENTRY HookGetCaps(void* adapter, const GetCapsArgs* args)
@@ -584,9 +626,12 @@ void AmdLinAlgUnlock::Start(const char* caller)
 			return;
 		}
 
+		const std::string targetVersion = QueryFileVersionString(targetDll);
+		const std::string targetSha256 = QueryFileSha256(targetDll);
+
 		gRedirectActive.store(true, std::memory_order_release);
-		Log::Info("AmdLinAlgUnlock ({}): armed, redirecting DriverStore amdxc64.dll -> {} (unclean_streak={}, gpus={}, signer='{}')",
-			caller ? caller : "early", Log::PathToUtf8(targetDll), nextState.uncleanStreak, archSummary, signer);
+		Log::Info("AmdLinAlgUnlock ({}): armed, redirecting DriverStore amdxc64.dll -> {} (unclean_streak={}, gpus={}, signer='{}', version={}, sha256={})",
+			caller ? caller : "early", Log::PathToUtf8(targetDll), nextState.uncleanStreak, archSummary, signer, targetVersion, targetSha256);
 	});
 }
 

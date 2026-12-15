@@ -357,4 +357,26 @@ private:
 	EvalDiag::ExecuteErrorDeduper execErrDedup;
 	EvalDiag::ExecuteErrorDeduper execWarnDedup;
 	bool evalInDiagWindow = false;
+
+	// v17r91: Diagnostic GPU completion stamp via WriteBufferImmediate (ID3D12GraphicsCommandList2 only; no CopyBufferRegion fallback).
+	struct CompletionStampDiag
+	{
+		ComPtr<ID3D12Resource> readback;
+		const uint32_t* mapped = nullptr;
+		bool initAttempted = false;
+		bool ready = false;
+		bool loggedNoCmdList2 = false;
+		EvalDiag::CompletionStampRing ring;
+
+		~CompletionStampDiag()
+		{
+			if (readback && mapped)
+				readback->Unmap(0, nullptr);
+		}
+
+		bool EnsureReady(ID3D12Device* dev) noexcept;
+		void RecordAndPoll(ID3D12Device* dev, ID3D12GraphicsCommandList* cmdList) noexcept;
+		void LogAndReset(const char* eventTag) noexcept;
+	};
+	CompletionStampDiag completionStamp;
 };

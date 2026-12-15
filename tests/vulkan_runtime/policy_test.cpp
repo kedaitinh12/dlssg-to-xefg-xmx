@@ -21,6 +21,7 @@
 #include "MfgPort/Dp4aShaders/PortDot.h"
 #include "vulkan/Vkd3dInteropPolicy.h"
 #include "AmdLinAlgUnlockPolicy.h"
+#include "EvalDiagnosticsPolicy.h"
 #include "MfgPort/Wmma/DispatchGraphPolicy.h"
 #include "MfgPort/Wmma/VariantSelectionPolicy.h"
 #include "MfgPort/Wmma/LayerBenchPolicy.h"
@@ -6081,6 +6082,56 @@ int main()
 
 		// Disabled by env
 		CHECK(EvaluateUnlockPolicy(false, true, EnvControl::Disabled, { 0u, false }, false, next) == UnlockDecision::DisabledByEnv);
+	}
+
+
+	// ---- v17r91: diagnostic completion stamp ring (WriteBufferImmediate only) ----
+	{
+		using namespace EvalDiag;
+		using HR = CompletionStampRing::HarvestResult;
+		{
+			CompletionStampRing ring;
+			uint32_t rb[CompletionStampRing::kRingSize]{};
+			CHECK(ring.ConsumeSlot(0u, rb) == HR::None);
+			uint32_t vals[CompletionStampRing::kRingSize]{};
+			for (uint32_t i = 0u; i < CompletionStampRing::kRingSize; ++i)
+			{
+				const uint32_t slot = ring.NextSlot();
+				CHECK(slot == i);
+				CHECK(ring.ConsumeSlot(slot, rb) == HR::None);
+				vals[i] = ring.PrepareStamp(slot, i != 5u);
+				CHECK((i == 5u) == (vals[i] == 0u));
+			}
+			// GPU behind: nothing landed yet, slot 0 is late, not incomplete
+			CHECK(ring.ConsumeSlot(0u, rb) == HR::Late);
+			// slots 1..8 landed except 3: 3 was overtaken by later stamps -> incomplete
+			for (uint32_t i = 1u; i <= 8u; ++i)
+				if (i != 3u && i != 5u) rb[i] = vals[i];
+			CHECK(ring.ConsumeSlot(1u, rb) == HR::Completed);
+			CHECK(ring.ConsumeSlot(3u, rb) == HR::Incomplete);
+			CHECK(ring.ConsumeSlot(5u, rb) == HR::Unknown);
+			CHECK(ring.CompletedCount() == 1u && ring.IncompleteCount() == 1u && ring.UnknownCount() == 1u && ring.LateCount() == 1u);
+			// Release: 2,4,6,7,8 landed; 9..15 in flight -> pending, never incomplete
+			ring.FlushRemaining(rb);
+			CHECK(ring.CompletedCount() == 6u);
+			CHECK(ring.IncompleteCount() == 1u);
+			CHECK(ring.PendingCount() == 7u);
+			const std::string s = ring.FormatSummary("D3D12", "release");
+			CHECK(s.find("completed=6 incomplete=1 late=1 pending=7 unknown=1") != std::string::npos);
+			ring.Reset(true);
+			CHECK(ring.TotalSampled() == 0u);
+			CHECK(ring.NextSlot() == 0u);
+		}
+		{
+			// Sequence wrap: later = 1 after 0xFFFFFFFF still counts as later
+			CompletionStampRing ring;
+			uint32_t rb[CompletionStampRing::kRingSize]{};
+			const uint32_t a0 = ring.PrepareStamp(ring.NextSlot(), true);
+			const uint32_t a1 = ring.PrepareStamp(ring.NextSlot(), true);
+			rb[1] = a1;
+			CHECK(a0 != 0u && a1 != 0u);
+			CHECK(ring.ConsumeSlot(0u, rb) == HR::Incomplete);
+		}
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

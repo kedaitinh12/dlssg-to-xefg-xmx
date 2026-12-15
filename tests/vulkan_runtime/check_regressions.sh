@@ -229,3 +229,23 @@ assert "AmdLinAlgUnlock::Start(tag);" in plg, "Plugin.cpp XeFgEarlyBootstrap mus
 assert "RegisterLoadLibraryObserver" in vh and 'MH_CreateHookApiEx(L"kernelbase", "LoadLibraryExW"' not in vh, "VulkanHost.cpp must share LoadLibraryExW hook via RegisterLoadLibraryObserver"
 assert "src\\AmdLinAlgUnlock.cpp" in vcx, "dlssg-to-xefg.vcxproj must compile AmdLinAlgUnlock.cpp"
 PY
+
+# Ensure v17r91 diagnostic completion stamp uses WriteBufferImmediate (ID3D12GraphicsCommandList2) only,
+# never falls back to CopyBufferRegion, counts missing CommandList2 as unknown, and logs/resets cleanly.
+python3 - <<PY
+from pathlib import Path
+ed = Path("$root/src/EvalDiagnosticsPolicy.h").read_text()
+fh = Path("$root/src/FrameGenerator.h").read_text()
+fc = Path("$root/src/FrameGenerator.cpp").read_text()
+
+assert "CompletionStampRing" in ed and "SlotKind::Unknown" in ed, "EvalDiagnosticsPolicy.h missing CompletionStampRing"
+assert "CompletionStampDiag completionStamp;" in fh, "FrameGenerator.h missing completionStamp"
+assert "WriteBufferImmediate" in fc and "ID3D12GraphicsCommandList2" in fc, "FrameGenerator.cpp missing WriteBufferImmediate stamp"
+assert "QueryFileSha256" in Path("$root/src/AmdLinAlgUnlock.cpp").read_text() and "version={}, sha256={}" in Path("$root/src/AmdLinAlgUnlock.cpp").read_text(), "AmdLinAlgUnlock.cpp must log target version and sha256 when armed"
+assert "completion_stamp [D3D12" in fc and 'LogAndReset("release")' in fc and 'LogAndReset("periodic")' in fc, "FrameGenerator.cpp missing completion_stamp log/reset"
+assert "HarvestResult::Late" in ed and "pending_" in ed, "a stamp not landed yet must not count as incomplete (late/pending)"
+assert 'if (release)\n\t\tring.FlushRemaining(mapped);' in fc, "only the release log may flush the stamp ring"
+# Verify CompletionStampDiag implementation itself has no CopyBufferRegion fallback
+stamp_section = fc.split("CompletionStampDiag::EnsureReady")[1].split("NativeExecBench::EnsureReady")[0]
+assert "CopyBufferRegion" not in stamp_section, "CompletionStampDiag must never use CopyBufferRegion fallback"
+PY

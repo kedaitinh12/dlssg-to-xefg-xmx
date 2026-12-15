@@ -759,6 +759,18 @@ FrameGenerator::~FrameGenerator()
 		else
 			Log::Info("{}", evalDiag.FormatSummary("D3D12", "release"));
 	}
+	completionStamp.LogAndReset("release");
+	if (completionStamp.readback)
+	{
+		if (completionStamp.mapped)
+		{
+			completionStamp.readback->Unmap(0, nullptr);
+			completionStamp.mapped = nullptr;
+		}
+		completionStamp.ready = false;
+		DeferredDestroy::Add(std::make_shared<ComPtr<ID3D12Resource>>(std::move(completionStamp.readback)),
+			/*heavy=*/false, ActiveGpuSignals());
+	}
 	xefg_wmma::SetAbPairState(false, 2u, true);
 	if (abProfiler.IsActive())
 		abProfiler.ShutdownDeferred(ActiveGpuSignals());
@@ -2144,6 +2156,7 @@ bool FrameGenerator::CreateContext()
 			vramDrift.Reset();
 			cadenceTracker.RestartSequence();
 			evalDiag.OnContextRecreated();
+	completionStamp.LogAndReset("reset");
 			lastDownstreamWaitNs = 0;
 			hudTierState.NotifyTransition(nowMs);
 			LogPendingHudOverlayExit();
@@ -4784,6 +4797,81 @@ void FrameGenerator::HudPassProfiler::ResolveSlot(ID3D12GraphicsCommandList* cmd
 	++framesRecorded;
 }
 
+bool FrameGenerator::CompletionStampDiag::EnsureReady(ID3D12Device* dev) noexcept
+{
+	if (ready)
+		return true;
+	if (initAttempted || !dev)
+		return false;
+	initAttempted = true;
+
+	D3D12_HEAP_PROPERTIES rbHeap{ D3D12_HEAP_TYPE_READBACK };
+	D3D12_RESOURCE_DESC rbDesc{};
+	rbDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+	rbDesc.Width = 256u;
+	rbDesc.Height = 1;
+	rbDesc.DepthOrArraySize = 1;
+	rbDesc.MipLevels = 1;
+	rbDesc.SampleDesc.Count = 1;
+	rbDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+	if (FAILED(dev->CreateCommittedResource(&rbHeap, D3D12_HEAP_FLAG_NONE, &rbDesc,
+		D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&readback))) || !readback)
+	{
+		return false;
+	}
+	void* ptr = nullptr;
+	if (FAILED(readback->Map(0, nullptr, &ptr)) || !ptr)
+	{
+		readback.Reset();
+		return false;
+	}
+	mapped = static_cast<const uint32_t*>(ptr);
+	ready = true;
+	return true;
+}
+
+void FrameGenerator::CompletionStampDiag::RecordAndPoll(ID3D12Device* dev, ID3D12GraphicsCommandList* cmdList) noexcept
+{
+	if (!dev || !cmdList || cmdList->GetType() == D3D12_COMMAND_LIST_TYPE_COPY)
+		return;
+	if (!EnsureReady(dev) || !mapped || !readback)
+		return;
+
+	const uint32_t slot = ring.NextSlot();
+	ring.ConsumeSlot(slot, mapped);
+
+	ComPtr<ID3D12GraphicsCommandList2> cmdList2;
+	const bool hasCmdList2 = SUCCEEDED(cmdList->QueryInterface(IID_PPV_ARGS(&cmdList2))) && cmdList2;
+	const uint32_t stampVal = ring.PrepareStamp(slot, hasCmdList2);
+	if (hasCmdList2 && stampVal != 0u)
+	{
+		D3D12_WRITEBUFFERIMMEDIATE_PARAMETER wp{};
+		wp.Dest = readback->GetGPUVirtualAddress() + static_cast<uint64_t>(slot) * sizeof(uint32_t);
+		wp.Value = stampVal;
+		const D3D12_WRITEBUFFERIMMEDIATE_MODE mode = D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT;
+		cmdList2->WriteBufferImmediate(1u, &wp, &mode);
+	}
+	else if (!hasCmdList2 && !loggedNoCmdList2)
+	{
+		loggedNoCmdList2 = true;
+		Log::Info("completion_stamp [D3D12]: ID3D12GraphicsCommandList2 unavailable; skipping stamp (unknown)");
+	}
+}
+
+void FrameGenerator::CompletionStampDiag::LogAndReset(const char* eventTag) noexcept
+{
+	// Periodic and context reset: counters only, stamps in flight stay in the ring. Release: classify what is left.
+	const bool release = eventTag && std::string_view(eventTag) == "release";
+	if (release)
+		ring.FlushRemaining(mapped);
+	if (ring.TotalSampled() > 0u)
+		Log::Info("{}", ring.FormatSummary("D3D12", eventTag));
+	if (release)
+		ring.Reset(true);
+	else
+		ring.ResetCounters();
+}
+
 bool FrameGenerator::NativeExecBench::EnsureReady(ID3D12Device* dev, D3D12_COMMAND_LIST_TYPE type) noexcept
 {
 	if (ready)
@@ -5008,7 +5096,10 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 			Log::Info("eval_diag [D3D12] ({}) raw_count={} raw_idx={} interp=0 reset={} -> disabled",
 				evalStartEv.transitionReason, rawMultiCount, rawMultiIndex, resetFlag ? 1 : 0);
 		if (evalDiag.RecordOutcome(EvalDiag::EvalOutcome::Disabled, rawMultiIndex <= 1u))
+		{
 			Log::Info("{}", evalDiag.FormatSummary("D3D12"));
+			completionStamp.LogAndReset("periodic");
+		}
 		return NGX_SUCCESS;
 	}
 	idleOffFrames = 0u;
@@ -5252,6 +5343,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 				Log::Info("{} masked_stock={}", evalDiag.FormatSummary("D3D12"), maskedStock);
 			else
 				Log::Info("{}", evalDiag.FormatSummary("D3D12"));
+			completionStamp.LogAndReset("periodic");
 		}
 	}
 	if (frameIndex == 1 && wmmaExitDiagRemaining > 0u)
@@ -5503,6 +5595,8 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		hudPassProfiler.Mark(cmdList, 5);
 		hudPassProfiler.ResolveSlot(cmdList);
 	}
+
+	completionStamp.RecordAndPoll(device.Get(), cmdList);
 
 	return result == InterpolateResult::Failed ? NGX_FAIL : NGX_SUCCESS;
 }
