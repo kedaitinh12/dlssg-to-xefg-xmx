@@ -123,8 +123,72 @@ namespace
 		const auto cfg = EarlyLoader::ParseOptiScalerIni(iniPath);
 		assert(cfg.found);
 		assert(cfg.fgNvngxReplacement == "MyCustomXeFG");
+		assert(cfg.fgOutput.empty());
+		assert(!EarlyLoader::IsXeFgOutput(cfg.fgOutput));
 		assert(cfg.hasVulkanHooks);
 		assert(!cfg.vulkanHooks);
+
+		// FGOutput in wrong section must be ignored
+		const fs::path wrongSecPath = root / "OptiScaler_wrong_sec.ini";
+		WriteText(wrongSecPath,
+			"[Plugins]\r\n"
+			"FGOutput = XeFG\r\n"
+			"[XeFG]\r\n"
+			"FGOutput = xefg\r\n");
+		const auto wrongSec = EarlyLoader::ParseOptiScalerIni(wrongSecPath);
+		assert(wrongSec.found);
+		assert(wrongSec.fgOutput.empty());
+		assert(!EarlyLoader::IsXeFgOutput(wrongSec.fgOutput));
+
+		// FGOutput=XeFG with trailing ';' comment and whitespace
+		const fs::path xefgUpperPath = root / "OptiScaler_xefg_upper.ini";
+		WriteText(xefgUpperPath,
+			"[FrameGen]\r\n"
+			"FGOutput =   XeFG   ; host mode\r\n");
+		const auto xefgUpper = EarlyLoader::ParseOptiScalerIni(xefgUpperPath);
+		assert(xefgUpper.found);
+		assert(xefgUpper.fgOutput == "XeFG");
+		assert(EarlyLoader::IsXeFgOutput(xefgUpper.fgOutput));
+
+		// FGOutput=xefg lowercase
+		const fs::path xefgLowerPath = root / "OptiScaler_xefg_lower.ini";
+		WriteText(xefgLowerPath,
+			"[FrameGen]\r\n"
+			"FGOutput = xefg\r\n");
+		const auto xefgLower = EarlyLoader::ParseOptiScalerIni(xefgLowerPath);
+		assert(xefgLower.found);
+		assert(xefgLower.fgOutput == "xefg");
+		assert(EarlyLoader::IsXeFgOutput(xefgLower.fgOutput));
+
+		// FGOutput=DLSSG must not match XeFG
+		const fs::path dlssgPath = root / "OptiScaler_dlssg.ini";
+		WriteText(dlssgPath,
+			"[FrameGen]\r\n"
+			"FGOutput = DLSSG ; standard\r\n");
+		const auto dlssgCfg = EarlyLoader::ParseOptiScalerIni(dlssgPath);
+		assert(dlssgCfg.found);
+		assert(dlssgCfg.fgOutput == "DLSSG");
+		assert(!EarlyLoader::IsXeFgOutput(dlssgCfg.fgOutput));
+
+		// Section key/value parsing for read-only [Plugin.XeMFG XMX] fallback
+		const fs::path secPath = root / "OptiScaler_section.ini";
+		WriteText(secPath,
+			"[Plugin.Other]\r\n"
+			"GhostBuster = false\r\n"
+			"[Plugin.XeMFG XMX]\r\n"
+			"GhostBuster = true ; enabled\r\n"
+			"HudTierMode = 2 # medium\r\n"
+			"BadInt = abc\r\n");
+		const auto sec = EarlyLoader::ParseIniSection(secPath, "Plugin.XeMFG XMX");
+		assert(sec.found);
+		bool gb = false;
+		assert(sec.TryGetBool("GhostBuster", gb) && gb);
+		int32_t tier = -1;
+		assert(sec.TryGetInt("HudTierMode", tier) && tier == 2);
+		int32_t bad = 99;
+		assert(!sec.TryGetInt("BadInt", bad) && bad == 99);
+		bool missing = true;
+		assert(!sec.TryGetBool("NonExistent", missing));
 	}
 
 	void TestPeExportInspection(const fs::path& root)
@@ -334,6 +398,10 @@ int main()
 		const auto resolvedDirect = EarlyLoader::ResolveOptiScalerIniPath(optiDir);
 		if (resolvedDirect != (optiDir / "OptiScaler.ini"))
 			throw std::runtime_error("ResolveOptiScalerIniPath did not prefer direct optiRoot/OptiScaler.ini");
+		const auto mainDllPath = optiDir / "custom" / "XeMFG XMX" / "dlssg" / "dlssg_to_xefg_intel_is_better.dll";
+		const auto resolvedFromDll = EarlyLoader::ResolveOptiScalerIniFromMainDll(mainDllPath);
+		if (resolvedFromDll != (optiDir / "OptiScaler.ini"))
+			throw std::runtime_error("ResolveOptiScalerIniFromMainDll did not resolve OptiScaler.ini");
 	}
 
 	fs::remove_all(tempRoot, ec);

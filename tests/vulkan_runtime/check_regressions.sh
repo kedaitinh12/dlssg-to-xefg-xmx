@@ -249,3 +249,24 @@ assert 'if (release)\n\t\tring.FlushRemaining(mapped);' in fc, "only the release
 stamp_section = fc.split("CompletionStampDiag::EnsureReady")[1].split("NativeExecBench::EnsureReady")[0]
 assert "CopyBufferRegion" not in stamp_section, "CompletionStampDiag must never use CopyBufferRegion fallback"
 PY
+
+# Ensure v17r93 forwards OptiPluginInit from EarlyLoader.asi to main DLL when FGOutput=XeFG,
+# guards against duplicate OptiPluginInit in Plugin.cpp, and falls back read-only to [Plugin.XeMFG XMX].
+python3 - <<PY
+from pathlib import Path
+elc = Path("$root/src/loader/EarlyLoaderCore.h").read_text()
+el  = Path("$root/src/loader/EarlyLoader.cpp").read_text()
+plg = Path("$root/src/Plugin.cpp").read_text()
+
+assert 'key == "fgoutput" && section == "framegen"' in elc, "EarlyLoaderCore.h must parse FGOutput only under [FrameGen]"
+assert "IsXeFgOutput" in elc and "ParseIniSection" in elc, "EarlyLoaderCore.h missing IsXeFgOutput/ParseIniSection"
+assert "std::atomic<HMODULE> gMainModule" in el, "EarlyLoader.cpp must store main DLL handle in atomic"
+assert 'plugin_api \\\"forward\\\":\\\"main_dll\\\",\\\"fg_output\\\":\\\"xefg\\\",\\\"result\\\":' in el, "EarlyLoader.cpp missing plugin_api forward log"
+i_early = plg.find("if (IsEarlyCopy())")
+i_guard = plg.find("sPluginInitialized.exchange(true")
+i_assign = plg.find("api = optiApi;")
+assert i_early != -1 and i_guard != -1 and i_assign != -1 and i_early < i_guard < i_assign, "Plugin.cpp duplicate_init guard must sit after IsEarlyCopy() and before api = optiApi"
+assert 'duplicate_init' in plg, "Plugin.cpp missing duplicate_init log"
+assert 'plugin_settings \\\"section\\\":\\\"dlssg_to_xefg_loader\\\",\\\"fallback\\\":\\\"{}\\\"' in plg, "Plugin.cpp missing plugin_settings fallback log"
+assert '"Plugin." + provider' in plg, "Plugin.cpp must derive the fallback section from the provider folder"
+PY

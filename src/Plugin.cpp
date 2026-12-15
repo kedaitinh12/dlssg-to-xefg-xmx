@@ -2061,53 +2061,136 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 		return false;
 	}
 
+	if (!optiApi || !plugin)
+		return false;
+
+	static std::atomic<bool> sPluginInitialized{ false };
+	if (sPluginInitialized.exchange(true, std::memory_order_acq_rel))
+	{
+		Log::Info("plugin_api \"state\":\"duplicate_init\"");
+		return false;
+	}
+
 	api = optiApi;
 	self = plugin;
 
 	Log::Info("OptiScaler plugin API version {}", api->version);
 
-	const int32_t pathIfA = api->GetInt(self, "NetworkPath", -1);
-	const int32_t pathIfB = api->GetInt(self, "NetworkPath", -2);
-	if (pathIfA == pathIfB && pathIfA >= (int32_t)Plugin::Path::XmxPort && pathIfA <= (int32_t)Plugin::Path::Dp4aPerformance)
+	// When forwarded from dlssg_to_xefg_loader.asi under FGOutput=XeFG, OptiScaler binds this plugin to
+	// [Plugin.dlssg_to_xefg_loader]. Fall back read-only to [Plugin.XeMFG XMX] for any key not yet present
+	// in the loader section so existing user settings still apply.
+	EarlyLoader::IniSectionValues fallbackIni;
 	{
-		Plugin::options.path = (Plugin::Path)pathIfA;
-		Plugin::options.pathExplicit = true;
+		const auto iniPath = EarlyLoader::ResolveOptiScalerIniFromMainDll(ThisModulePath());
+		const auto iniCfg = EarlyLoader::ParseOptiScalerIni(iniPath);
+		if (iniCfg.found && EarlyLoader::IsXeFgOutput(iniCfg.fgOutput))
+		{
+			// custom\<provider>\dlssg\<dll>: OptiScaler names the provider's section after its folder, which users
+			// may rename, so take it from the path instead of assuming "XeMFG XMX"
+			std::string provider;
+			try
+			{
+				provider = ThisModulePath().parent_path().parent_path().filename().string();
+			}
+			catch (...)
+			{
+				provider.clear();
+			}
+			if (provider.empty())
+				provider = "XeMFG XMX";
+			fallbackIni = EarlyLoader::ParseIniSection(iniPath, "Plugin." + provider);
+			Log::Info("plugin_settings \"section\":\"dlssg_to_xefg_loader\",\"fallback\":\"{}\"", provider);
+		}
 	}
 
-	Plugin::options.hudlessUi = api->GetBool(self, "HudlessUi", Plugin::options.hudlessUi);
+	auto getBoolSetting = [&](const char* key, bool defaultVal, bool* outExplicit = nullptr) -> bool
+	{
+		const bool ifTrue = api->GetBool(self, key, true);
+		const bool ifFalse = api->GetBool(self, key, false);
+		if (ifTrue == ifFalse)
+		{
+			if (outExplicit)
+				*outExplicit = true;
+			return ifTrue;
+		}
+		bool fbVal = defaultVal;
+		if (fallbackIni.TryGetBool(key, fbVal))
+		{
+			if (outExplicit)
+				*outExplicit = true;
+			return fbVal;
+		}
+		if (outExplicit)
+			*outExplicit = false;
+		return defaultVal;
+	};
+
+	auto getIntSetting = [&](const char* key, int32_t defaultVal, bool* outExplicit = nullptr) -> int32_t
+	{
+		const int32_t ifA = api->GetInt(self, key, -1);
+		const int32_t ifB = api->GetInt(self, key, -2);
+		if (ifA == ifB)
+		{
+			if (outExplicit)
+				*outExplicit = true;
+			return ifA;
+		}
+		int32_t fbVal = defaultVal;
+		if (fallbackIni.TryGetInt(key, fbVal))
+		{
+			if (outExplicit)
+				*outExplicit = true;
+			return fbVal;
+		}
+		if (outExplicit)
+			*outExplicit = false;
+		return defaultVal;
+	};
+
+	{
+		bool pathExplicit = false;
+		const int32_t pathVal = getIntSetting("NetworkPath", -1, &pathExplicit);
+		if (pathExplicit && pathVal >= (int32_t)Plugin::Path::XmxPort && pathVal <= (int32_t)Plugin::Path::Dp4aPerformance)
+		{
+			Plugin::options.path = (Plugin::Path)pathVal;
+			Plugin::options.pathExplicit = true;
+		}
+	}
+
+	Plugin::options.hudlessUi = getBoolSetting("HudlessUi", Plugin::options.hudlessUi);
 	Plugin::ApplyBrokenHudlessQuirkOnce();
-	Plugin::options.cameraCutDetection = api->GetBool(self, "CameraCutDetection", Plugin::options.cameraCutDetection);
-	Plugin::options.vramGuard = api->GetBool(self, "VramGuard", Plugin::options.vramGuard);
-	Plugin::options.autoVrrPacing = api->GetBool(self, "AutoVrrPacing", Plugin::options.autoVrrPacing);
-	Plugin::options.vkSourcePacing = api->GetBool(self, "VulkanSourcePacing", Plugin::options.vkSourcePacing);
-	Plugin::options.vkAmdAntiLag = api->GetBool(self, "VkAmdAntiLag", Plugin::options.vkAmdAntiLag);
-	Plugin::options.d3d12VulkanWmmaBridge = api->GetBool(self, "D3D12VulkanWmmaBridge", Plugin::options.d3d12VulkanWmmaBridge);
+	Plugin::options.cameraCutDetection = getBoolSetting("CameraCutDetection", Plugin::options.cameraCutDetection);
+	Plugin::options.vramGuard = getBoolSetting("VramGuard", Plugin::options.vramGuard);
+	Plugin::options.autoVrrPacing = getBoolSetting("AutoVrrPacing", Plugin::options.autoVrrPacing);
+	Plugin::options.vkSourcePacing = getBoolSetting("VulkanSourcePacing", Plugin::options.vkSourcePacing);
+	Plugin::options.vkAmdAntiLag = getBoolSetting("VkAmdAntiLag", Plugin::options.vkAmdAntiLag);
+	Plugin::options.d3d12VulkanWmmaBridge = getBoolSetting("D3D12VulkanWmmaBridge", Plugin::options.d3d12VulkanWmmaBridge);
 	initialVkWmmaBridge = Plugin::options.d3d12VulkanWmmaBridge.load(std::memory_order_relaxed);
 	{
-		const bool nativeIfTrue = api->GetBool(self, "D3D12NativeWmma", true);
-		const bool nativeIfFalse = api->GetBool(self, "D3D12NativeWmma", false);
-		const int32_t nativeMode = (nativeIfTrue == nativeIfFalse) ? (nativeIfTrue ? 1 : 0) : -1;
+		bool nativeExplicit = false;
+		const bool nativeVal = getBoolSetting("D3D12NativeWmma", false, &nativeExplicit);
+		const int32_t nativeMode = nativeExplicit ? (nativeVal ? 1 : 0) : -1;
 		Plugin::options.d3d12NativeWmmaMode.store(nativeMode, std::memory_order_relaxed);
 		initialD3D12NativeWmmaMode = nativeMode;
 	}
-	Plugin::options.wmmaQueueMode.store(std::clamp(api->GetInt(self, "D3D12VulkanWmmaQueue", 0), 0, 2), std::memory_order_relaxed);
+	Plugin::options.wmmaQueueMode.store(std::clamp(getIntSetting("D3D12VulkanWmmaQueue", 0), 0, 2), std::memory_order_relaxed);
 	initialWmmaQueueMode = Plugin::options.wmmaQueueMode.load(std::memory_order_relaxed);
-	Plugin::options.wmmaGpuBench = api->GetBool(self, "WmmaGpuBench", false);
+	Plugin::options.wmmaGpuBench = getBoolSetting("WmmaGpuBench", false);
 	initialWmmaGpuBench = Plugin::options.wmmaGpuBench.load(std::memory_order_relaxed);
-	Plugin::options.coopLayerBench = api->GetBool(self, "CoopLayerBench", false);
-	Plugin::options.coopMatTune = api->GetBool(self, "CoopMatTune", false);
+	Plugin::options.coopLayerBench = getBoolSetting("CoopLayerBench", false);
+	Plugin::options.coopMatTune = getBoolSetting("CoopMatTune", false);
 	initialCoopLayerBench = Plugin::options.coopLayerBench.load(std::memory_order_relaxed);
-	Plugin::options.coopRdna3RegMode.store(std::clamp(api->GetInt(self, "CoopRdna3RegMode", 0), 0, 3), std::memory_order_relaxed);
+	Plugin::options.coopRdna3RegMode.store(std::clamp(getIntSetting("CoopRdna3RegMode", 0), 0, 3), std::memory_order_relaxed);
 	// Diagnostic A/B toggle is session-only (never persisted across restarts so users cannot get stuck on Stride 5).
 	Plugin::options.wmmaLdsStride.store(0, std::memory_order_relaxed);
 	VulkanPolicy::SetWmmaLdsStrideMode(0);
 	initialVkWmmaCaptured = true;
-	Plugin::options.uiTransitionCooldown = api->GetBool(self, "UiTransitionCooldown", Plugin::options.uiTransitionCooldown);
-	Plugin::options.ghostBuster = api->GetBool(self, "GhostBuster", Plugin::options.ghostBuster);
-	Plugin::options.ghostClamp = api->GetBool(self, "GhostClamp", Plugin::options.ghostClamp);
+	Plugin::options.uiTransitionCooldown = getBoolSetting("UiTransitionCooldown", Plugin::options.uiTransitionCooldown);
+	Plugin::options.ghostBuster = getBoolSetting("GhostBuster", Plugin::options.ghostBuster);
+	Plugin::options.ghostClamp = getBoolSetting("GhostClamp", Plugin::options.ghostClamp);
 	if (wchar_t gcEnv[8]{}; GetEnvironmentVariableW(L"XEFG_GHOST_CLAMP", gcEnv, 8) > 0)
 		Plugin::options.ghostClamp = (gcEnv[0] == L'1' || _wcsicmp(gcEnv, L"on") == 0 || _wcsicmp(gcEnv, L"true") == 0);
-	Plugin::options.xefgHostMode.store(std::clamp(api->GetInt(self, "XeFgHostMode", 0), 0, 2), std::memory_order_relaxed);
+	Plugin::options.xefgHostMode.store(std::clamp(getIntSetting("XeFgHostMode", 0), 0, 2), std::memory_order_relaxed);
 	if (wchar_t hostEnv[16]{}; GetEnvironmentVariableW(L"XEFG_HOST", hostEnv, 16) > 0)
 	{
 		if (hostEnv[0] == L'0' || _wcsicmp(hostEnv, L"off") == 0 || _wcsicmp(hostEnv, L"false") == 0)
@@ -2117,7 +2200,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 		else if (_wcsicmp(hostEnv, L"auto") == 0)
 			Plugin::options.xefgHostMode.store(0, std::memory_order_relaxed);
 	}
-	Plugin::options.hostPacingMode.store(std::clamp(api->GetInt(self, "HostPacingMode", 0), 0, 1), std::memory_order_relaxed);
+	Plugin::options.hostPacingMode.store(std::clamp(getIntSetting("HostPacingMode", 0), 0, 1), std::memory_order_relaxed);
 	if (wchar_t pmEnv[24]{}; GetEnvironmentVariableW(L"XEFG_PACING_MODE", pmEnv, 24) > 0)
 	{
 		if (_wcsicmp(pmEnv, L"xefg") == 0 || _wcsicmp(pmEnv, L"native") == 0 || pmEnv[0] == L'0')
@@ -2125,7 +2208,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 		else if (_wcsicmp(pmEnv, L"auto") == 0 || _wcsicmp(pmEnv, L"hostwait") == 0 || _wcsicmp(pmEnv, L"host_present_wait") == 0 || pmEnv[0] == L'1')
 			Plugin::options.hostPacingMode.store(0, std::memory_order_relaxed);
 	}
-	Plugin::options.nvFlipMeteringMode.store(std::clamp(api->GetInt(self, "HostFlipMetering", 0), 0, 2), std::memory_order_relaxed);
+	Plugin::options.nvFlipMeteringMode.store(std::clamp(getIntSetting("HostFlipMetering", 0), 0, 2), std::memory_order_relaxed);
 	if (wchar_t fmEnv[16]{}; GetEnvironmentVariableW(L"XEFG_FLIP_METERING", fmEnv, 16) > 0)
 	{
 		if (_wcsicmp(fmEnv, L"off") == 0 || _wcsicmp(fmEnv, L"false") == 0 || fmEnv[0] == L'0')
@@ -2136,11 +2219,11 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 			Plugin::options.nvFlipMeteringMode.store(0, std::memory_order_relaxed);
 	}
 	{
-		const bool sfIfTrue = api->GetBool(self, "ShareFlows", true);
-		const bool sfIfFalse = api->GetBool(self, "ShareFlows", false);
-		if (sfIfTrue == sfIfFalse)
+		bool sfExplicit = false;
+		const bool sfVal = getBoolSetting("ShareFlows", Plugin::options.shareFlows, &sfExplicit);
+		if (sfExplicit)
 		{
-			Plugin::options.shareFlows = sfIfTrue;
+			Plugin::options.shareFlows = sfVal;
 			Plugin::options.shareFlowsExplicit = true;
 		}
 	}
@@ -2149,32 +2232,32 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 		Plugin::options.shareFlows = !(sfEnv[0] == L'0' || _wcsicmp(sfEnv, L"off") == 0 || _wcsicmp(sfEnv, L"false") == 0);
 		Plugin::options.shareFlowsExplicit = true;
 	}
-	Plugin::options.halfInputs = api->GetBool(self, "HalfInputs", Plugin::options.halfInputs);
+	Plugin::options.halfInputs = getBoolSetting("HalfInputs", Plugin::options.halfInputs);
 	if (wchar_t hiEnv[8]{}; GetEnvironmentVariableW(L"XEFG_HALF_INPUTS", hiEnv, 8) > 0 ||
 	    GetEnvironmentVariableW(L"DLSSG_TO_XEFG_HALF_INPUTS", hiEnv, 8) > 0)
 	{
 		Plugin::options.halfInputs = !(hiEnv[0] == L'0' || _wcsicmp(hiEnv, L"off") == 0 || _wcsicmp(hiEnv, L"false") == 0);
 	}
-	Plugin::options.pacingSpinlockSleep = api->GetBool(self, "PacingSpinlockSleep", Plugin::options.pacingSpinlockSleep);
-	Plugin::options.depthInvertedOverride = std::clamp(api->GetInt(self, "DepthInvertedOverride", 0), 0, 2);
-	Plugin::options.jitteredMvOverride = std::clamp(api->GetInt(self, "JitteredMvOverride", 0), 0, 2);
-	Plugin::options.mvEdgeFixMode = std::clamp(api->GetInt(self, "MvEdgeFixMode", 0), 0, 2);
+	Plugin::options.pacingSpinlockSleep = getBoolSetting("PacingSpinlockSleep", Plugin::options.pacingSpinlockSleep);
+	Plugin::options.depthInvertedOverride = std::clamp(getIntSetting("DepthInvertedOverride", 0), 0, 2);
+	Plugin::options.jitteredMvOverride = std::clamp(getIntSetting("JitteredMvOverride", 0), 0, 2);
+	Plugin::options.mvEdgeFixMode = std::clamp(getIntSetting("MvEdgeFixMode", 0), 0, 2);
 	if (wchar_t mefEnv[16]{}; true)
 	{
 		const DWORD mefLen = GetEnvironmentVariableW(L"XEFG_MV_EDGE_FIX", mefEnv, static_cast<DWORD>(std::size(mefEnv)));
 		if (mefLen > 0 && mefLen < std::size(mefEnv))
 			Plugin::options.mvEdgeFixMode = static_cast<int32_t>(MvEdgeFixPolicy::ParseModeWide(std::wstring_view(mefEnv, mefLen)));
 	}
-	Plugin::options.uiAlphaMode = std::clamp(api->GetInt(self, "UiAlphaMode", 0), 0, 2);
-	Plugin::options.hudTierMode = std::clamp(api->GetInt(self, "HudTierMode", 0), 0, 4);
-	Plugin::options.toneMapMatchMode = std::clamp(api->GetInt(self, "ToneMapMatchMode", 0), 0, 2);
-	Plugin::options.ignoreGameReset = api->GetBool(self, "IgnoreGameReset", Plugin::options.ignoreGameReset);
-	Plugin::options.logging = api->GetBool(self, "Logging", Plugin::options.logging);
+	Plugin::options.uiAlphaMode = std::clamp(getIntSetting("UiAlphaMode", 0), 0, 2);
+	Plugin::options.hudTierMode = std::clamp(getIntSetting("HudTierMode", 0), 0, 4);
+	Plugin::options.toneMapMatchMode = std::clamp(getIntSetting("ToneMapMatchMode", 0), 0, 2);
+	Plugin::options.ignoreGameReset = getBoolSetting("IgnoreGameReset", Plugin::options.ignoreGameReset);
+	Plugin::options.logging = getBoolSetting("Logging", Plugin::options.logging);
 	Log::SetEnabled(Plugin::options.logging);
 	Plugin::options.crashMiniDump = Log::CrashMiniDumpRequestedByEnvironment() ||
-		api->GetBool(self, "CrashMiniDump", false);
+		getBoolSetting("CrashMiniDump", false);
 	Log::SetCrashMiniDumpEnabled(Plugin::options.crashMiniDump);
-	Plugin::options.forceDred = api->GetBool(self, "ForceDRED", Plugin::options.forceDred);
+	Plugin::options.forceDred = getBoolSetting("ForceDRED", Plugin::options.forceDred);
 	{
 		wchar_t envBuf[16]{};
 		const DWORD envLen = GetEnvironmentVariableW(L"XEFG_FORCE_DRED", envBuf, static_cast<DWORD>(std::size(envBuf)));
@@ -2190,7 +2273,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 
 	// Off in OptiScaler.ini, the Vulkan hooks aren't installed. Said before they are, and a copy started by
 	// InitializeASI that has installed them already only passes the game's calls on from here
-	if (!api->GetBool(self, "VulkanHooks", true))
+	if (!getBoolSetting("VulkanHooks", true))
 	{
 		Log::Info("VulkanHooks is off in OptiScaler.ini, the game's Vulkan device is left alone");
 		VulkanRuntime::SetHooksEnabled(false);

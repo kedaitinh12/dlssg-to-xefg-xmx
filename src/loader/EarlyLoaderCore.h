@@ -2,12 +2,14 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace EarlyLoader
@@ -24,10 +26,65 @@ namespace EarlyLoader
 	{
 		bool found = false;
 		std::string fgNvngxReplacement;
+		std::string fgOutput;
 		bool hasVulkanHooks = false;
 		bool vulkanHooks = true;
 		bool hasForceDred = false;
 		bool forceDred = false;
+	};
+
+	struct IniSectionValues
+	{
+		bool found = false;
+		std::unordered_map<std::string, std::string> entries;
+
+		bool TryGetBool(std::string_view key, bool& out) const
+		{
+			std::string lower;
+			lower.reserve(key.size());
+			for (char ch : key)
+				lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+			const auto it = entries.find(lower);
+			if (it == entries.end())
+				return false;
+			const std::string valLower = [&] {
+				std::string v;
+				v.reserve(it->second.size());
+				for (char ch : it->second)
+					v.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+				return v;
+			}();
+			if (valLower == "true" || valLower == "1" || valLower == "yes" || valLower == "on")
+			{
+				out = true;
+				return true;
+			}
+			if (valLower == "false" || valLower == "0" || valLower == "no" || valLower == "off")
+			{
+				out = false;
+				return true;
+			}
+			return false;
+		}
+
+		bool TryGetInt(std::string_view key, int32_t& out) const
+		{
+			std::string lower;
+			lower.reserve(key.size());
+			for (char ch : key)
+				lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+			const auto it = entries.find(lower);
+			if (it == entries.end() || it->second.empty())
+				return false;
+			int32_t parsed = 0;
+			const char* begin = it->second.data();
+			const char* end = begin + it->second.size();
+			const auto [ptr, ec] = std::from_chars(begin, end, parsed);
+			if (ec != std::errc{} || ptr != end)
+				return false;
+			out = parsed;
+			return true;
+		}
 	};
 
 	struct CandidateSelection
@@ -165,70 +222,104 @@ namespace EarlyLoader
 		return direct;
 	}
 
+	inline std::filesystem::path ResolveOptiScalerIniFromMainDll(const std::filesystem::path& dllPath)
+	{
+		const auto dlssgDir = dllPath.parent_path();
+		const auto pluginDir = dlssgDir.parent_path();
+		const auto customDir = pluginDir.parent_path();
+		if (detail::EqualsIgnoreCaseAsciiNative<std::filesystem::path::value_type>(dlssgDir.filename().native(), "dlssg") &&
+			detail::EqualsIgnoreCaseAsciiNative<std::filesystem::path::value_type>(customDir.filename().native(), "custom"))
+		{
+			return ResolveOptiScalerIniPath(customDir.parent_path());
+		}
+		return ResolveOptiScalerIniPath(dlssgDir);
+	}
+
+	inline bool IsXeFgOutput(std::string_view fgOutput)
+	{
+		return detail::EqualsIgnoreCaseAscii(detail::TrimAscii(fgOutput), "xefg");
+	}
+
+	namespace detail
+	{
+		template <class Fn>
+		inline bool ParseIniLines(const std::filesystem::path& iniPath, Fn&& onEntry)
+		{
+			std::ifstream stream(iniPath, std::ios::binary);
+			if (!stream)
+				return false;
+
+			std::string section;
+			std::string line;
+			bool firstLine = true;
+
+			while (std::getline(stream, line))
+			{
+				if (firstLine)
+				{
+					firstLine = false;
+					if (line.size() >= 3 &&
+						static_cast<unsigned char>(line[0]) == 0xEF &&
+						static_cast<unsigned char>(line[1]) == 0xBB &&
+						static_cast<unsigned char>(line[2]) == 0xBF)
+					{
+						line.erase(0, 3);
+					}
+				}
+
+				if (!line.empty() && line.back() == '\r')
+					line.pop_back();
+
+				// Strip inline comments starting with ';' or '#'
+				const size_t commentPos = line.find_first_of(";#");
+				if (commentPos != std::string::npos)
+					line.erase(commentPos);
+
+				std::string trimmed = TrimAscii(line);
+				if (trimmed.empty())
+					continue;
+
+				if (trimmed.front() == '[' && trimmed.back() == ']')
+				{
+					section = ToLowerAscii(TrimAscii(
+						std::string_view(trimmed).substr(1, trimmed.size() - 2)));
+					continue;
+				}
+
+				const size_t eq = trimmed.find('=');
+				if (eq == std::string::npos)
+					continue;
+
+				const std::string key = ToLowerAscii(
+					TrimAscii(std::string_view(trimmed).substr(0, eq)));
+				std::string value = TrimAscii(std::string_view(trimmed).substr(eq + 1));
+
+				// Strip optional surrounding quotes
+				if (value.size() >= 2 &&
+					((value.front() == '"' && value.back() == '"') ||
+					 (value.front() == '\'' && value.back() == '\'')))
+				{
+					value = value.substr(1, value.size() - 2);
+				}
+
+				onEntry(section, key, value);
+			}
+
+			return true;
+		}
+	} // namespace detail
+
 	inline OptiScalerIniConfig ParseOptiScalerIni(const std::filesystem::path& iniPath)
 	{
 		OptiScalerIniConfig config;
-		std::ifstream stream(iniPath, std::ios::binary);
-		if (!stream)
-			return config;
-
-		config.found = true;
-		std::string section;
-		std::string line;
-		bool firstLine = true;
-
-		while (std::getline(stream, line))
-		{
-			if (firstLine)
-			{
-				firstLine = false;
-				if (line.size() >= 3 &&
-					static_cast<unsigned char>(line[0]) == 0xEF &&
-					static_cast<unsigned char>(line[1]) == 0xBB &&
-					static_cast<unsigned char>(line[2]) == 0xBF)
-				{
-					line.erase(0, 3);
-				}
-			}
-
-			if (!line.empty() && line.back() == '\r')
-				line.pop_back();
-
-			// Strip inline comments starting with ';' or '#'
-			const size_t commentPos = line.find_first_of(";#");
-			if (commentPos != std::string::npos)
-				line.erase(commentPos);
-
-			std::string trimmed = detail::TrimAscii(line);
-			if (trimmed.empty())
-				continue;
-
-			if (trimmed.front() == '[' && trimmed.back() == ']')
-			{
-				section = detail::ToLowerAscii(detail::TrimAscii(
-					std::string_view(trimmed).substr(1, trimmed.size() - 2)));
-				continue;
-			}
-
-			const size_t eq = trimmed.find('=');
-			if (eq == std::string::npos)
-				continue;
-
-			const std::string key = detail::ToLowerAscii(
-				detail::TrimAscii(std::string_view(trimmed).substr(0, eq)));
-			std::string value = detail::TrimAscii(std::string_view(trimmed).substr(eq + 1));
-
-			// Strip optional surrounding quotes
-			if (value.size() >= 2 &&
-				((value.front() == '"' && value.back() == '"') ||
-				 (value.front() == '\'' && value.back() == '\'')))
-			{
-				value = value.substr(1, value.size() - 2);
-			}
-
+		config.found = detail::ParseIniLines(iniPath, [&](const std::string& section, const std::string& key, const std::string& value) {
 			if (key == "fgnvngxreplacement" && (section.empty() || section == "framegen"))
 			{
 				config.fgNvngxReplacement = value;
+			}
+			else if (key == "fgoutput" && section == "framegen")
+			{
+				config.fgOutput = detail::TrimAscii(value);
 			}
 			else if (key == "vulkanhooks")
 			{
@@ -248,9 +339,19 @@ namespace EarlyLoader
 					config.forceDred = parsed;
 				}
 			}
-		}
-
+		});
 		return config;
+	}
+
+	inline IniSectionValues ParseIniSection(const std::filesystem::path& iniPath, std::string_view targetSection)
+	{
+		IniSectionValues result;
+		const std::string targetLower = detail::ToLowerAscii(detail::TrimAscii(targetSection));
+		result.found = detail::ParseIniLines(iniPath, [&](const std::string& section, const std::string& key, const std::string& value) {
+			if (section == targetLower)
+				result.entries[key] = value;
+		});
+		return result;
 	}
 
 	// Inspects a PE32 / PE32+ file on disk for an exported ASCII symbol name without calling LoadLibrary

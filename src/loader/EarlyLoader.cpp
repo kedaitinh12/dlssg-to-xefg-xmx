@@ -6,6 +6,7 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 
+#include <atomic>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -154,6 +155,8 @@ namespace
 	}
 
 	std::once_flag gBootstrapOnce;
+	std::atomic<HMODULE> gMainModule{ nullptr };
+	std::atomic<bool> gForwardPluginApi{ false };
 
 	void BootstrapImpl()
 	{
@@ -168,6 +171,7 @@ namespace
 		const auto optiRoot = self.parent_path().parent_path();
 		const auto iniPath = EarlyLoader::ResolveOptiScalerIniPath(optiRoot);
 		const auto ini = EarlyLoader::ParseOptiScalerIni(iniPath);
+		gForwardPluginApi.store(ini.found && EarlyLoader::IsXeFgOutput(ini.fgOutput), std::memory_order_release);
 		const auto selected = EarlyLoader::SelectMainDll(optiRoot, ini);
 
 		if ((ini.hasForceDred && ini.forceDred) || EnvironmentOn(L"XEFG_FORCE_DRED"))
@@ -214,6 +218,7 @@ namespace
 			FlushLogNextToDll(selected.path);
 			return;
 		}
+		gMainModule.store(module, std::memory_order_release);
 
 		using BootstrapFn = void (*)(const char*);
 		if (const auto bootstrap = reinterpret_cast<BootstrapFn>(
@@ -265,12 +270,34 @@ extern "C" __declspec(dllexport) void InitializeASI()
 }
 
 // OptiScaler v10+ may invoke OptiPluginInit instead of InitializeASI on .asi files that export it.
-// Trigger the early bootstrap once, then return false so the loader never registers a duplicate UI tab.
-extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi*, OptiPlugin*)
+// Trigger the early bootstrap once. When FGOutput=XeFG, OptiScaler does not load our custom DLSSG provider,
+// so forward OptiPluginInit to the loaded main DLL to register the XeMFG XMX menu tab and load settings.
+// In all other modes (e.g. DLSSG), return false so CustomProviders owns the tab without duplication.
+extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiApi, OptiPlugin* plugin)
 {
 	try
 	{
 		BootstrapOnce();
+
+		if (!gForwardPluginApi.load(std::memory_order_acquire))
+			return false;
+
+		HMODULE mainModule = gMainModule.load(std::memory_order_acquire);
+		if (!mainModule)
+			return false;
+
+		const auto forwardInit = reinterpret_cast<PFN_OptiPluginInit>(
+			GetProcAddress(mainModule, EarlyLoader::kLegacyPluginExportName));
+		if (!forwardInit)
+		{
+			WriteLog("warn", "plugin_api \"forward\":\"main_dll\",\"fg_output\":\"xefg\",\"result\":false");
+			return false;
+		}
+
+		const bool result = forwardInit(optiApi, plugin);
+		WriteLog("info", std::format("plugin_api \"forward\":\"main_dll\",\"fg_output\":\"xefg\",\"result\":{}",
+			result ? "true" : "false"));
+		return result;
 	}
 	catch (const std::exception& error)
 	{
