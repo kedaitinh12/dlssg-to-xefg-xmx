@@ -1,5 +1,6 @@
 #include "Log.h"
 #include "DredAttribution.h"
+#include "OptiLogMirror.h"
 #include "PeVersion.h"
 #include "Util.h"
 #include "WineCompat.h"
@@ -26,6 +27,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -282,6 +284,27 @@ namespace
 		return result;
 	}
 
+	// Immortal singleton: survives process shutdown so ~LogSession() can safely mirror "Session end".
+	OptiLogMirror::Dispatcher* OptiMirror() noexcept
+	{
+		static OptiLogMirror::Dispatcher* const dispatcher = []() noexcept -> OptiLogMirror::Dispatcher* {
+			auto* d = new (std::nothrow) OptiLogMirror::Dispatcher();
+			if (!d)
+				return nullptr;
+			wchar_t flag[32]{};
+			const DWORD len = GetEnvironmentVariableW(L"XEFG_OPTI_LOG_MIRROR", flag, static_cast<DWORD>(std::size(flag)));
+			if (len > 0 && len < std::size(flag))
+			{
+				char narrow[32]{};
+				for (DWORD i = 0; i < len; ++i)
+					narrow[i] = flag[i] < 0x80 ? static_cast<char>(flag[i]) : '?';
+				d->SetEnabled(OptiLogMirror::ParseEnvEnabled(std::string_view(narrow, len)));
+			}
+			return d;
+		}();
+		return dispatcher;
+	}
+
 	struct LogSession
 	{
 		std::mutex mutex;
@@ -396,6 +419,8 @@ namespace
 				DeleteFileW(sessionMarkerPath.c_str());
 			if (gLoggingEnabled.load(std::memory_order_relaxed))
 			{
+				// Not mirrored: this runs during static destruction / DLL detach, when OptiScaler (and the logger behind
+				// api->Log) may already be gone
 				std::scoped_lock lock(mutex);
 				WriteLineLocked(file, "info", "Session end (clean exit)");
 			}
@@ -1078,14 +1103,27 @@ void Log::DumpDred(ID3D12Device* device) noexcept
 	}
 }
 
+void Log::SetOptiScalerLogSink(const OptiPluginApi* optiApi, OptiPlugin* plugin) noexcept
+{
+	if (auto* m = OptiMirror())
+		m->SetSink(optiApi, plugin);
+}
+
 void Log::Write(std::string_view level, std::string_view message)
 {
 	if (!gLoggingEnabled.load(std::memory_order_relaxed))
 		return;
 
-	auto& s = Session();
-	std::scoped_lock lock(s.mutex);
-	WriteLineLocked(s.file, level, message);
+	{
+		auto& s = Session();
+		std::scoped_lock lock(s.mutex);
+		WriteLineLocked(s.file, level, message);
+	}
+	// Never call into OptiScaler while the process is tearing down: its module or logger may already be unloaded
+	if (IsProcessShuttingDownImpl())
+		return;
+	if (auto* m = OptiMirror())
+		m->TryMirror(level, message, GetTickCount64());
 }
 
 bool Log::IsProcessShuttingDown() noexcept

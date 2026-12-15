@@ -2073,6 +2073,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 
 	api = optiApi;
 	self = plugin;
+	Log::SetOptiScalerLogSink(api, self);
 
 	Log::Info("OptiScaler plugin API version {}", api->version);
 

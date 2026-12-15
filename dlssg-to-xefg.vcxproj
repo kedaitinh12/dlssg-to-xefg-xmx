@@ -149,6 +149,7 @@
     <ClInclude Include="src\loader\EarlyLoaderCore.h" />
     <ClInclude Include="src\loader\SessionMarkerWin.h" />
     <ClInclude Include="src\Log.h" />
+    <ClInclude Include="src\OptiLogMirror.h" />
     <ClInclude Include="src\MfgKernels.h" />
     <ClInclude Include="src\MfgPort\AdapterIdentity.h" />
     <ClInclude Include="src\MfgPort\CrashLatchPolicy.h" />

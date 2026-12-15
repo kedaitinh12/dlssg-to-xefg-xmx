@@ -8,6 +8,8 @@
 
 struct ID3D12Device;
 struct ID3D12GraphicsCommandList;
+struct OptiPluginApi;
+struct OptiPlugin;
 
 // Appends to dlssg_to_xefg_intel_is_better.log next to the dll and to OutputDebugString
 namespace Log
@@ -15,6 +17,8 @@ namespace Log
 	void Write(std::string_view level, std::string_view message);
 	void SetEnabled(bool enabled) noexcept;
 	bool IsEnabled() noexcept;
+	// Registers OptiScaler's plugin log sink after OptiPluginInit (opt-out via XEFG_OPTI_LOG_MIRROR=0).
+	void SetOptiScalerLogSink(const OptiPluginApi* optiApi, OptiPlugin* plugin) noexcept;
 	// True while the Windows loader is tearing down the process (DLL_PROCESS_DETACH / RtlDllShutdownInProgress).
 	bool IsProcessShuttingDown() noexcept;
 	// Lossless UTF-8 path formatting (avoids CP_ACP std::filesystem::path::string() 0xe06d7363 crashes on non-ASCII paths).

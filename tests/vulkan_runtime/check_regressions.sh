@@ -270,3 +270,23 @@ assert 'duplicate_init' in plg, "Plugin.cpp missing duplicate_init log"
 assert 'plugin_settings \\\"section\\\":\\\"dlssg_to_xefg_loader\\\",\\\"fallback\\\":\\\"{}\\\"' in plg, "Plugin.cpp missing plugin_settings fallback log"
 assert '"Plugin." + provider' in plg, "Plugin.cpp must derive the fallback section from the provider folder"
 PY
+
+# Ensure v17r94 mirrors warn/error and whitelisted status lines to OptiScaler.log with rate limiting and env kill switch.
+python3 - <<PY
+from pathlib import Path
+om  = Path("$root/src/OptiLogMirror.h").read_text()
+lg  = Path("$root/src/Log.cpp").read_text()
+plg = Path("$root/src/Plugin.cpp").read_text()
+
+assert "OPTI_API_HAS(optiApi, Log)" in om, "OptiLogMirror.h must guard api->Log with OPTI_API_HAS"
+assert "kDefaultMaxLinesPerSecond = 20u" in om, "OptiLogMirror.h must rate-limit to 20 lines/sec"
+assert "XEFG_OPTI_LOG_MIRROR" in lg, "Log.cpp must support XEFG_OPTI_LOG_MIRROR=0 kill switch"
+assert "kDefaultSessionCap = 2000u" in om, "OptiLogMirror.h must cap mirrored lines per session"
+assert lg.count("m->TryMirror(") == 1, "Log.cpp must mirror only from Log::Write (never from ~LogSession)"
+i_shut = lg.find("if (IsProcessShuttingDownImpl())\n\t\treturn;\n\tif (auto* m = OptiMirror())")
+assert i_shut != -1, "Log::Write must skip the mirror while the process shuts down"
+assert "Log::SetOptiScalerLogSink(api, self);" in plg, "Plugin.cpp must register OptiScaler log sink after assigning api and self"
+i_assign = plg.find("api = optiApi;")
+i_sink   = plg.find("Log::SetOptiScalerLogSink(api, self);")
+assert i_assign != -1 and i_sink != -1 and i_assign < i_sink, "SetOptiScalerLogSink must be called after api = optiApi"
+PY

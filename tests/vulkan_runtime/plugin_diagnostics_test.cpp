@@ -1,4 +1,5 @@
 #include "PluginDiagnostics.h"
+#include "OptiLogMirror.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -116,6 +117,149 @@ int main()
 		CHECK(msg.find("NVIDIA App / NGX OTA override detected") != std::string::npos);
 		CHECK(msg.find("sl.dlss_g.dll") != std::string::npos);
 		CHECK(msg.find("sl_dlss_g_0") != std::string::npos);
+	}
+
+	// 7. OptiScaler log mirroring: whitelist, env toggle, null/pre-init safety, rate limit, re-entrancy
+	{
+		// Whitelist checks
+		CHECK(OptiLogMirror::ShouldMirror("warn", "anything at all"));
+		CHECK(OptiLogMirror::ShouldMirror("error", "fatal failure"));
+		CHECK(!OptiLogMirror::ShouldMirror("warn", ""));
+		CHECK(!OptiLogMirror::ShouldMirror("debug", "xefg_host \"state\":\"active\""));
+		CHECK(OptiLogMirror::ShouldMirror("info", "xefg_host \"state\":\"active\",\"mode\":\"auto\""));
+		CHECK(OptiLogMirror::ShouldMirror("info", "xefg_host_init \"model\":16"));
+		CHECK(OptiLogMirror::ShouldMirror("info", "plugin_api \"forward\":\"main_dll\""));
+		CHECK(OptiLogMirror::ShouldMirror("info", "plugin_settings \"section\":\"dlssg_to_xefg_loader\""));
+		// Session end is written during process teardown and is never mirrored
+		CHECK(!OptiLogMirror::ShouldMirror("info", "Session end (clean exit)"));
+		CHECK(OptiLogMirror::ShouldMirror("info", "cuda_route \"state\":\"active\""));
+		CHECK(OptiLogMirror::ShouldMirror("info", "wmma_route \"state\":\"active\""));
+		CHECK(OptiLogMirror::ShouldMirror("info", "MfgPort cuda_route \"state\":\"active\""));
+		CHECK(OptiLogMirror::ShouldMirror("info", "MfgPort wmma_route \"state\":\"active\""));
+		CHECK(OptiLogMirror::ShouldMirror("info", "MfgPort cuda_route_fault \"call\":\"x\""));
+		CHECK(!OptiLogMirror::ShouldMirror("info", "host_pacing \"mode\":\"host_present_wait\""));
+		CHECK(!OptiLogMirror::ShouldMirror("info", "half_inputs \"cuda_route\""));
+		CHECK(!OptiLogMirror::ShouldMirror("info", "xefg_host \"attach\":\"ok\""));
+		CHECK(!OptiLogMirror::ShouldMirror("info", "OptiScaler plugin API version 1"));
+
+		// Level mapping
+		CHECK(OptiLogMirror::MapLevel("error") == OptiLog_Error);
+		CHECK(OptiLogMirror::MapLevel("warn") == OptiLog_Warn);
+		CHECK(OptiLogMirror::MapLevel("info") == OptiLog_Info);
+		CHECK(OptiLogMirror::MapLevel("debug") == OptiLog_Debug);
+
+		// Env toggle parsing (XEFG_OPTI_LOG_MIRROR)
+		CHECK(OptiLogMirror::ParseEnvEnabled(""));
+		CHECK(OptiLogMirror::ParseEnvEnabled("1"));
+		CHECK(OptiLogMirror::ParseEnvEnabled("true"));
+		CHECK(!OptiLogMirror::ParseEnvEnabled("0"));
+		CHECK(!OptiLogMirror::ParseEnvEnabled(" 0 "));
+		CHECK(!OptiLogMirror::ParseEnvEnabled("false"));
+		CHECK(!OptiLogMirror::ParseEnvEnabled("OFF"));
+		CHECK(!OptiLogMirror::ParseEnvEnabled("No"));
+
+		// Null / pre-init safety
+		OptiLogMirror::Dispatcher dispatcher;
+		CHECK(!dispatcher.HasSink());
+		CHECK(!dispatcher.TryMirror("error", "before init", 1000u));
+
+		struct MockLogCapture
+		{
+			int count = 0;
+			OptiLogLevel lastLevel = OptiLog_Debug;
+			std::string lastMessage;
+			OptiLogMirror::Dispatcher* recursiveDispatcher = nullptr;
+		};
+		MockLogCapture cap{};
+
+		auto mockLogFn = [](OptiPlugin* plug, OptiLogLevel lvl, const char* msg) {
+			auto* c = reinterpret_cast<MockLogCapture*>(plug);
+			++c->count;
+			c->lastLevel = lvl;
+			c->lastMessage = msg ? msg : "";
+			if (c->recursiveDispatcher)
+				c->recursiveDispatcher->TryMirror("error", "recursive", 5000u);
+		};
+
+		// Struct too small to contain Log field -> rejected by OPTI_API_HAS
+		OptiPluginApi smallApi{};
+		smallApi.size = offsetof(OptiPluginApi, Log);
+		smallApi.version = OPTI_PLUGIN_API_VERSION;
+		smallApi.Log = mockLogFn;
+		dispatcher.SetSink(&smallApi, reinterpret_cast<OptiPlugin*>(&cap));
+		CHECK(!dispatcher.HasSink());
+		CHECK(!dispatcher.TryMirror("error", "too small api", 1000u));
+		CHECK(cap.count == 0);
+
+		// Null plugin or null Log function -> rejected
+		OptiPluginApi validApi{};
+		validApi.size = sizeof(OptiPluginApi);
+		validApi.version = OPTI_PLUGIN_API_VERSION;
+		validApi.Log = nullptr;
+		dispatcher.SetSink(&validApi, reinterpret_cast<OptiPlugin*>(&cap));
+		CHECK(!dispatcher.HasSink());
+		validApi.Log = mockLogFn;
+		dispatcher.SetSink(&validApi, nullptr);
+		CHECK(!dispatcher.HasSink());
+
+		// Valid sink + rate limit (20 lines / second)
+		dispatcher.SetSink(&validApi, reinterpret_cast<OptiPlugin*>(&cap));
+		CHECK(dispatcher.HasSink());
+
+		// Non-whitelisted info does not consume rate-limit quota
+		CHECK(!dispatcher.TryMirror("info", "host_pacing \"mode\":\"host_present_wait\"", 1000u));
+		CHECK(cap.count == 0);
+
+		for (int i = 0; i < 20; ++i)
+			CHECK(dispatcher.TryMirror("warn", "burst line", 1000u + static_cast<uint64_t>(i)));
+		CHECK(cap.count == 20);
+		CHECK(cap.lastLevel == OptiLog_Warn);
+		CHECK(cap.lastMessage == "burst line");
+
+		// 21st line within the same 1-second window must be dropped
+		CHECK(!dispatcher.TryMirror("error", "dropped 21st", 1999u));
+		CHECK(cap.count == 20);
+
+		// Next 1-second window opens at t=2000
+		CHECK(dispatcher.TryMirror("info", "xefg_host_init \"model\":16", 2000u));
+		CHECK(cap.count == 21);
+		CHECK(cap.lastLevel == OptiLog_Info);
+		CHECK(cap.lastMessage == "xefg_host_init \"model\":16");
+
+		// Kill switch (XEFG_OPTI_LOG_MIRROR=0) disables mirroring
+		dispatcher.SetEnabled(false);
+		CHECK(!dispatcher.TryMirror("error", "suppressed", 3000u));
+		CHECK(cap.count == 21);
+		dispatcher.SetEnabled(true);
+
+		// Re-entrancy guard prevents infinite recursion if OptiScaler Log re-enters
+		cap.recursiveDispatcher = &dispatcher;
+		CHECK(dispatcher.TryMirror("error", "outer", 5000u));
+		CHECK(cap.count == 22);
+		cap.recursiveDispatcher = nullptr;
+
+		// Clearing sink returns to safe no-op
+		dispatcher.SetSink(nullptr, nullptr);
+		CHECK(!dispatcher.HasSink());
+		CHECK(!dispatcher.TryMirror("error", "after clear", 6000u));
+		CHECK(cap.count == 22);
+
+		// Session cap: the last slot becomes the cap notice, then nothing more is mirrored
+		{
+			MockLogCapture capped{};
+			OptiLogMirror::Dispatcher small(/*maxPerSecond=*/100u, /*sessionCap=*/3u);
+			small.SetSink(&validApi, reinterpret_cast<OptiPlugin*>(&capped));
+			CHECK(small.TryMirror("warn", "one", 1000u));
+			CHECK(small.TryMirror("warn", "two", 1001u));
+			CHECK(!small.TryMirror("warn", "three", 1002u));
+			CHECK(capped.count == 3);
+			CHECK(capped.lastLevel == OptiLog_Warn);
+			CHECK(capped.lastMessage == OptiLogMirror::kCapNotice);
+			CHECK(!small.TryMirror("error", "four", 5000u));
+			CHECK(capped.count == 3);
+			CHECK(small.MirroredCount() == 3u);
+		}
+		CHECK(OptiLogMirror::kDefaultSessionCap == 2000u);
 	}
 
 	fs::remove_all(tmpDir, ec);
