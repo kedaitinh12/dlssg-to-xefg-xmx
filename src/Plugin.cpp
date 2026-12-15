@@ -2,6 +2,7 @@
 #include "MfgPort/SplatPaddedPolicy.h"
 #include "MfgPort/Dp4aPort.h"
 #include "PluginDiagnostics.h"
+#include "PluginStatusPolicy.h"
 #include "MfgKernels.h"
 #include "D3D12VulkanWmma.h"
 #include "MfgPort/Wmma/wmma_route.h"
@@ -318,7 +319,36 @@ namespace
 		}
 		else
 		{
-			api->TextDisabled("Idle");
+			const auto hs = XeFgHost::GetStatusSnapshot();
+			const auto ps = Pacing::HostPresentWait::GetStatusSnapshot();
+			const uint64_t execCount = XeFgHost::GetHostExecuteCount();
+			static uint64_t sLastHostExecCount = 0;
+			static ULONGLONG sLastHostExecTick = 0;
+			const ULONGLONG now = GetTickCount64();
+			if (execCount > sLastHostExecCount)
+			{
+				sLastHostExecCount = execCount;
+				sLastHostExecTick = now;
+			}
+			const bool hostExecuting = sLastHostExecTick != 0 && (now - sLastHostExecTick) < IdleAfterMs;
+
+			PluginStatusPolicy::HostStatusInput input{};
+			input.hostActive = hs.active;
+			input.hostPoisoned = hs.poisoned;
+			input.route = hs.execRoute;
+			input.model = hs.activeModel;
+			input.fgFactor = ps.installed ? ps.fgFactor : 0u;
+			input.executing = hostExecuting;
+
+			const auto hostDisplay = PluginStatusPolicy::EvaluateHostStatus(input);
+			if (hostDisplay.kind == PluginStatusPolicy::HostStatusKind::Active)
+				Green(hostDisplay.text.c_str());
+			else if (hostDisplay.kind == PluginStatusPolicy::HostStatusKind::Ready)
+				api->TextDisabled(hostDisplay.text.c_str());
+			else if (hostDisplay.kind == PluginStatusPolicy::HostStatusKind::Poisoned)
+				Red(hostDisplay.text.c_str());
+			else
+				api->TextDisabled("Idle");
 		}
 
 		if (state != XeFG::LoadState::Loaded)

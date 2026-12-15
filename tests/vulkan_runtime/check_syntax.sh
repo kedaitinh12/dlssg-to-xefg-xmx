@@ -54,6 +54,7 @@ sources=(
 	src/AmdLinAlgUnlockPolicy.h
 	src/AmdLinAlgUnlock.h
 	src/AmdLinAlgUnlock.cpp
+	src/PluginStatusPolicy.h
 	src/Plugin.cpp
 	src/loader/EarlyLoader.cpp
 	src/Log.cpp

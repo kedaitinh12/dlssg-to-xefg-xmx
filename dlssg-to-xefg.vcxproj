@@ -192,6 +192,7 @@
     <ClInclude Include="src\NGX.h" />
     <ClInclude Include="src\optiscaler_plugin.h" />
     <ClInclude Include="src\Plugin.h" />
+    <ClInclude Include="src\PluginStatusPolicy.h" />
     <ClInclude Include="src\Util.h" />
     <ClInclude Include="src\VulkanPrograms.h" />
     <ClInclude Include="src\VulkanProvider.h" />

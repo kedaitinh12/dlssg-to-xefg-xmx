@@ -1,5 +1,6 @@
 #include "PluginDiagnostics.h"
 #include "OptiLogMirror.h"
+#include "PluginStatusPolicy.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -260,6 +261,110 @@ int main()
 			CHECK(small.MirroredCount() == 3u);
 		}
 		CHECK(OptiLogMirror::kDefaultSessionCap == 2000u);
+	}
+
+	// 8. PluginStatusPolicy: host-mode Status display when wrapper is idle
+	{
+		using PluginStatusPolicy::EvaluateHostStatus;
+		using PluginStatusPolicy::HostStatusInput;
+		using PluginStatusPolicy::HostStatusKind;
+
+		// None -> keep wrapper Idle
+		{
+			const auto r = EvaluateHostStatus(HostStatusInput{});
+			CHECK(r.kind == HostStatusKind::None);
+			CHECK(r.text.empty());
+		}
+
+		// Ready (host active, not executing)
+		{
+			HostStatusInput in{};
+			in.hostActive = true;
+			in.route = "cuda";
+			in.model = 16;
+			in.fgFactor = 3;
+			in.executing = false;
+			const auto r = EvaluateHostStatus(in);
+			CHECK(r.kind == HostStatusKind::Ready);
+			CHECK(r.text == "XeFG output mode: ready (FG off)");
+		}
+
+		// Active with route and factors 0, 1, 2, 3, 6
+		{
+			HostStatusInput in{};
+			in.hostActive = true;
+			in.route = "cuda";
+			in.model = 16;
+			in.executing = true;
+
+			in.fgFactor = 0;
+			auto r = EvaluateHostStatus(in);
+			CHECK(r.kind == HostStatusKind::Active);
+			CHECK(r.text == "XeFG output mode: active (cuda)");
+
+			in.fgFactor = 1;
+			r = EvaluateHostStatus(in);
+			CHECK(r.kind == HostStatusKind::Active);
+			CHECK(r.text == "XeFG output mode: active (cuda)");
+
+			in.fgFactor = 2;
+			r = EvaluateHostStatus(in);
+			CHECK(r.kind == HostStatusKind::Active);
+			CHECK(r.text == "XeFG output mode: active (cuda, 2x)");
+
+			in.fgFactor = 3;
+			r = EvaluateHostStatus(in);
+			CHECK(r.kind == HostStatusKind::Active);
+			CHECK(r.text == "XeFG output mode: active (cuda, 3x)");
+
+			in.fgFactor = 6;
+			r = EvaluateHostStatus(in);
+			CHECK(r.kind == HostStatusKind::Active);
+			CHECK(r.text == "XeFG output mode: active (cuda, 6x)");
+		}
+
+		// Active with empty route falls back to "model N"
+		{
+			HostStatusInput in{};
+			in.hostActive = true;
+			in.route = "";
+			in.model = 16;
+			in.executing = true;
+
+			in.fgFactor = 3;
+			auto r = EvaluateHostStatus(in);
+			CHECK(r.kind == HostStatusKind::Active);
+			CHECK(r.text == "XeFG output mode: active (model 16, 3x)");
+
+			in.fgFactor = 0;
+			r = EvaluateHostStatus(in);
+			CHECK(r.kind == HostStatusKind::Active);
+			CHECK(r.text == "XeFG output mode: active (model 16)");
+		}
+
+		// Poisoned takes precedence over active (both executing and idle) and inactive
+		{
+			HostStatusInput in{};
+			in.hostActive = true;
+			in.hostPoisoned = true;
+			in.route = "cuda";
+			in.model = 16;
+			in.fgFactor = 3;
+			in.executing = true;
+			auto r = EvaluateHostStatus(in);
+			CHECK(r.kind == HostStatusKind::Poisoned);
+			CHECK(r.text == "XeFG output mode: poisoned (restart game)");
+
+			in.executing = false;
+			r = EvaluateHostStatus(in);
+			CHECK(r.kind == HostStatusKind::Poisoned);
+			CHECK(r.text == "XeFG output mode: poisoned (restart game)");
+
+			in.hostActive = false;
+			r = EvaluateHostStatus(in);
+			CHECK(r.kind == HostStatusKind::Poisoned);
+			CHECK(r.text == "XeFG output mode: poisoned (restart game)");
+		}
 	}
 
 	fs::remove_all(tmpDir, ec);

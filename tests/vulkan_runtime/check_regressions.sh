@@ -290,3 +290,23 @@ i_assign = plg.find("api = optiApi;")
 i_sink   = plg.find("Log::SetOptiScalerLogSink(api, self);")
 assert i_assign != -1 and i_sink != -1 and i_assign < i_sink, "SetOptiScalerLogSink must be called after api = optiApi"
 PY
+
+# Ensure v17r95 displays XeFG output host-mode status in DrawStatus() when wrapper is idle.
+python3 - <<PY
+from pathlib import Path
+pol = Path("$root/src/PluginStatusPolicy.h").read_text()
+plg = Path("$root/src/Plugin.cpp").read_text()
+
+assert 'XeFG output mode: ' in pol, "PluginStatusPolicy.h missing 'XeFG output mode: ' prefix"
+i_draw = plg.find("void DrawStatus()")
+assert i_draw != -1, "Plugin.cpp missing DrawStatus()"
+i_loaded = plg.find("if (state != XeFG::LoadState::Loaded)", i_draw)
+assert i_loaded != -1, "Plugin.cpp missing LoadState::Loaded check after DrawStatus idle branch"
+draw_block = plg[i_draw:i_loaded]
+i_else = draw_block.rfind("\t\telse\n\t\t{")
+assert i_else != -1, "DrawStatus() missing final else branch"
+else_block = draw_block[i_else:]
+i_eval = else_block.find("PluginStatusPolicy::EvaluateHostStatus(")
+i_idle = else_block.find('api->TextDisabled("Idle");')
+assert i_eval != -1 and i_idle != -1 and i_eval < i_idle, "DrawStatus() must evaluate host status in else branch before Idle fallback"
+PY
