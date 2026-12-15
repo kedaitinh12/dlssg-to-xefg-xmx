@@ -310,3 +310,32 @@ i_eval = else_block.find("PluginStatusPolicy::EvaluateHostStatus(")
 i_idle = else_block.find('api->TextDisabled("Idle");')
 assert i_eval != -1 and i_idle != -1 and i_eval < i_idle, "DrawStatus() must evaluate host status in else branch before Idle fallback"
 PY
+
+# Ensure v17r96 applies XEFG_* env overrides via Plugin::ApplyEnvOverrides() in both OptiPluginInit and NGX Init
+# (priority: env > OptiScaler.ini > Auto) and keeps EnvOverridePolicy.h registered in vcxproj.
+python3 - <<PY
+from pathlib import Path
+pol = Path("$root/src/EnvOverridePolicy.h").read_text()
+plg = Path("$root/src/Plugin.cpp").read_text()
+exp = Path("$root/src/Exports.cpp").read_text()
+vke = Path("$root/src/ExportsVulkan.cpp").read_text()
+vcx = Path("$root/dlssg-to-xefg.vcxproj").read_text()
+
+assert "ParseNetworkPathEnv" in pol and "ParseBoolEnv" in pol, "EnvOverridePolicy.h missing ParseNetworkPathEnv/ParseBoolEnv"
+assert "Windows.h" not in pol and "windows.h" not in pol, "EnvOverridePolicy.h must not include Windows headers"
+
+i_opti = plg.find("bool OptiPluginInit(")
+assert i_opti != -1, "Plugin.cpp missing OptiPluginInit"
+opti_body = plg[i_opti:]
+assert 'GetEnvironmentVariableW(L"XEFG_SHARE_FLOWS"' not in opti_body, "OptiPluginInit must not read XEFG_SHARE_FLOWS directly (moved to ApplyEnvOverrides)"
+assert 'GetEnvironmentVariableW(L"XEFG_GHOST_CLAMP"' not in opti_body, "OptiPluginInit must not read XEFG_GHOST_CLAMP directly"
+assert 'GetEnvironmentVariableW(L"XEFG_HOST"' in opti_body, "OptiPluginInit must keep XEFG_HOST handling"
+
+i_net = opti_body.find('"NetworkPath"')
+i_apply = opti_body.find("Plugin::ApplyEnvOverrides();")
+assert i_net != -1 and i_apply != -1 and i_net < i_apply, "OptiPluginInit must call Plugin::ApplyEnvOverrides() after reading NetworkPath"
+
+assert "Plugin::ApplyEnvOverrides();" in exp, "Exports.cpp must call Plugin::ApplyEnvOverrides() in standalone NGX Init"
+assert "Plugin::ApplyEnvOverrides();" in vke, "ExportsVulkan.cpp must call Plugin::ApplyEnvOverrides() in standalone Vulkan NGX Init"
+assert "src\\EnvOverridePolicy.h" in vcx, "dlssg-to-xefg.vcxproj must list src\\EnvOverridePolicy.h"
+PY

@@ -238,4 +238,8 @@ namespace Plugin
 	// causing XeFG's XEFGD_UI_MODE_BACKBUFFER_HUDLESS UI extractor to overwrite interpolated frames with the real backbuffer.
 	bool IsKnownBrokenHudlessGame() noexcept;
 	void ApplyBrokenHudlessQuirkOnce() noexcept;
+
+	// Applies option-modifying XEFG_* environment variable overrides (env > OptiScaler.ini > Auto).
+	// Safe to call from both OptiPluginInit and standalone NGX Init entry points.
+	void ApplyEnvOverrides() noexcept;
 } // namespace Plugin

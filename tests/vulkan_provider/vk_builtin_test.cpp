@@ -6,6 +6,7 @@
 #include "psapi.h"
 
 #include "Log.h"
+#include "Plugin.h"
 #include "NGX.h"
 #include "VulkanProvider.h"
 #include "VulkanRuntime.h"
@@ -55,6 +56,7 @@ static std::vector<std::string> logLines;
 bool Log::IsEnabled() noexcept { return true; }
 bool Log::IsProcessShuttingDown() noexcept { return false; }
 void Log::WarnForeignFgMods(bool, bool) noexcept {}
+void Plugin::ApplyEnvOverrides() noexcept {}
 void Log::Write(std::string_view level, std::string_view message)
 {
 	logLines.push_back(std::string(level) + ": " + std::string(message));

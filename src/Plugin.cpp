@@ -2,6 +2,7 @@
 #include "MfgPort/SplatPaddedPolicy.h"
 #include "MfgPort/Dp4aPort.h"
 #include "PluginDiagnostics.h"
+#include "EnvOverridePolicy.h"
 #include "PluginStatusPolicy.h"
 #include "MfgKernels.h"
 #include "D3D12VulkanWmma.h"
@@ -2061,6 +2062,174 @@ extern "C" __declspec(dllexport) void InitializeASI()
 	}
 }
 
+void Plugin::ApplyEnvOverrides() noexcept
+{
+	auto readEnvAscii = [](const wchar_t* name, std::string& out) -> bool
+	{
+		wchar_t buf[128]{};
+		const DWORD len = GetEnvironmentVariableW(name, buf, static_cast<DWORD>(std::size(buf)));
+		if (len == 0 || len >= std::size(buf))
+			return false;
+		out.clear();
+		out.reserve(len);
+		for (DWORD i = 0; i < len; ++i)
+			out.push_back(buf[i] < 0x80 ? static_cast<char>(buf[i]) : '?');
+		return true;
+	};
+
+	std::string summary;
+	std::string invalidList;
+	auto appendField = [&](std::string_view key, std::string_view val)
+	{
+		if (!summary.empty())
+			summary.push_back(',');
+		summary.push_back('"');
+		summary.append(key);
+		summary.append("\":\"");
+		summary.append(val);
+		summary.push_back('"');
+	};
+	auto appendInvalid = [&](std::string_view name, std::string_view raw)
+	{
+		if (!invalidList.empty())
+			invalidList.push_back(',');
+		invalidList.append(name);
+		invalidList.push_back('=');
+		invalidList.append(EnvOverridePolicy::SanitizeForLog(raw));
+	};
+
+	std::string raw;
+	if (readEnvAscii(L"XEFG_NETWORK_PATH", raw))
+	{
+		bool invalid = false;
+		const auto parsed = EnvOverridePolicy::ParseNetworkPathEnv(raw, &invalid);
+		if (parsed.has_value())
+		{
+			Plugin::options.path.store(*parsed, std::memory_order_relaxed);
+			Plugin::options.pathExplicit.store(true, std::memory_order_relaxed);
+			appendField("network_path", EnvOverridePolicy::NetworkPathEnvName(*parsed));
+		}
+		else if (invalid)
+		{
+			appendInvalid("XEFG_NETWORK_PATH", raw);
+		}
+		else if (!EnvOverridePolicy::TrimAscii(raw).empty())
+		{
+			appendField("network_path", "auto");
+		}
+	}
+
+	if (readEnvAscii(L"XEFG_GHOST_CLAMP", raw))
+	{
+		bool invalid = false;
+		if (const auto parsed = EnvOverridePolicy::ParseBoolEnv(raw, &invalid); parsed.has_value())
+		{
+			Plugin::options.ghostClamp.store(*parsed, std::memory_order_relaxed);
+			appendField("ghost_clamp", *parsed ? "on" : "off");
+		}
+		else if (invalid)
+		{
+			appendInvalid("XEFG_GHOST_CLAMP", raw);
+		}
+	}
+
+	if (readEnvAscii(L"XEFG_PACING_MODE", raw))
+	{
+		bool invalid = false;
+		if (const auto parsed = EnvOverridePolicy::ParsePacingModeEnv(raw, &invalid); parsed.has_value())
+		{
+			Plugin::options.hostPacingMode.store(*parsed, std::memory_order_relaxed);
+			appendField("pacing_mode", *parsed == 1 ? "xefg" : "auto");
+		}
+		else if (invalid)
+		{
+			appendInvalid("XEFG_PACING_MODE", raw);
+		}
+	}
+
+	if (readEnvAscii(L"XEFG_FLIP_METERING", raw))
+	{
+		bool invalid = false;
+		if (const auto parsed = EnvOverridePolicy::ParseFlipMeteringEnv(raw, &invalid); parsed.has_value())
+		{
+			Plugin::options.nvFlipMeteringMode.store(*parsed, std::memory_order_relaxed);
+			const char* label = (*parsed == 1) ? "on" : (*parsed == 2 ? "off" : "auto");
+			appendField("flip_metering", label);
+		}
+		else if (invalid)
+		{
+			appendInvalid("XEFG_FLIP_METERING", raw);
+		}
+	}
+
+	if (readEnvAscii(L"XEFG_SHARE_FLOWS", raw))
+	{
+		bool invalid = false;
+		if (const auto parsed = EnvOverridePolicy::ParseBoolEnv(raw, &invalid); parsed.has_value())
+		{
+			Plugin::options.shareFlows.store(*parsed, std::memory_order_relaxed);
+			Plugin::options.shareFlowsExplicit.store(true, std::memory_order_relaxed);
+			appendField("share_flows", *parsed ? "on" : "off");
+		}
+		else if (invalid)
+		{
+			appendInvalid("XEFG_SHARE_FLOWS", raw);
+		}
+	}
+
+	if (readEnvAscii(L"XEFG_HALF_INPUTS", raw) || readEnvAscii(L"DLSSG_TO_XEFG_HALF_INPUTS", raw))
+	{
+		bool invalid = false;
+		if (const auto parsed = EnvOverridePolicy::ParseBoolEnv(raw, &invalid); parsed.has_value())
+		{
+			Plugin::options.halfInputs.store(*parsed, std::memory_order_relaxed);
+			appendField("half_inputs", *parsed ? "on" : "off");
+		}
+		else if (invalid)
+		{
+			appendInvalid("XEFG_HALF_INPUTS", raw);
+		}
+	}
+
+	{
+		wchar_t mefEnv[16]{};
+		const DWORD mefLen = GetEnvironmentVariableW(L"XEFG_MV_EDGE_FIX", mefEnv, static_cast<DWORD>(std::size(mefEnv)));
+		if (mefLen > 0 && mefLen < std::size(mefEnv))
+		{
+			const int32_t mode = static_cast<int32_t>(MvEdgeFixPolicy::ParseModeWide(std::wstring_view(mefEnv, mefLen)));
+			Plugin::options.mvEdgeFixMode.store(mode, std::memory_order_relaxed);
+			const char* label = (mode == 2) ? "dilate_edge" : (mode == 1 ? "edge" : "off");
+			appendField("mv_edge_fix", label);
+		}
+	}
+
+	if (readEnvAscii(L"XEFG_FORCE_DRED", raw))
+	{
+		bool invalid = false;
+		if (const auto parsed = EnvOverridePolicy::ParseBoolEnv(raw, &invalid); parsed.has_value())
+		{
+			Plugin::options.forceDred.store(*parsed, std::memory_order_relaxed);
+			if (*parsed)
+				Log::EnableDred();
+			appendField("force_dred", *parsed ? "on" : "off");
+		}
+		else if (invalid)
+		{
+			appendInvalid("XEFG_FORCE_DRED", raw);
+		}
+	}
+
+	if (!invalidList.empty())
+		appendField("invalid", invalidList);
+
+	if (!summary.empty())
+	{
+		static std::atomic<bool> sLogged{ false };
+		if (!sLogged.exchange(true, std::memory_order_relaxed))
+			Log::Info("env_overrides {}", summary);
+	}
+}
+
 extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiApi, OptiPlugin* plugin)
 {
 	if (DisableSentinel::IsDisabled())
@@ -2219,8 +2388,6 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.uiTransitionCooldown = getBoolSetting("UiTransitionCooldown", Plugin::options.uiTransitionCooldown);
 	Plugin::options.ghostBuster = getBoolSetting("GhostBuster", Plugin::options.ghostBuster);
 	Plugin::options.ghostClamp = getBoolSetting("GhostClamp", Plugin::options.ghostClamp);
-	if (wchar_t gcEnv[8]{}; GetEnvironmentVariableW(L"XEFG_GHOST_CLAMP", gcEnv, 8) > 0)
-		Plugin::options.ghostClamp = (gcEnv[0] == L'1' || _wcsicmp(gcEnv, L"on") == 0 || _wcsicmp(gcEnv, L"true") == 0);
 	Plugin::options.xefgHostMode.store(std::clamp(getIntSetting("XeFgHostMode", 0), 0, 2), std::memory_order_relaxed);
 	if (wchar_t hostEnv[16]{}; GetEnvironmentVariableW(L"XEFG_HOST", hostEnv, 16) > 0)
 	{
@@ -2232,23 +2399,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 			Plugin::options.xefgHostMode.store(0, std::memory_order_relaxed);
 	}
 	Plugin::options.hostPacingMode.store(std::clamp(getIntSetting("HostPacingMode", 0), 0, 1), std::memory_order_relaxed);
-	if (wchar_t pmEnv[24]{}; GetEnvironmentVariableW(L"XEFG_PACING_MODE", pmEnv, 24) > 0)
-	{
-		if (_wcsicmp(pmEnv, L"xefg") == 0 || _wcsicmp(pmEnv, L"native") == 0 || pmEnv[0] == L'0')
-			Plugin::options.hostPacingMode.store(1, std::memory_order_relaxed);
-		else if (_wcsicmp(pmEnv, L"auto") == 0 || _wcsicmp(pmEnv, L"hostwait") == 0 || _wcsicmp(pmEnv, L"host_present_wait") == 0 || pmEnv[0] == L'1')
-			Plugin::options.hostPacingMode.store(0, std::memory_order_relaxed);
-	}
 	Plugin::options.nvFlipMeteringMode.store(std::clamp(getIntSetting("HostFlipMetering", 0), 0, 2), std::memory_order_relaxed);
-	if (wchar_t fmEnv[16]{}; GetEnvironmentVariableW(L"XEFG_FLIP_METERING", fmEnv, 16) > 0)
-	{
-		if (_wcsicmp(fmEnv, L"off") == 0 || _wcsicmp(fmEnv, L"false") == 0 || fmEnv[0] == L'0')
-			Plugin::options.nvFlipMeteringMode.store(2, std::memory_order_relaxed);
-		else if (_wcsicmp(fmEnv, L"on") == 0 || _wcsicmp(fmEnv, L"true") == 0 || fmEnv[0] == L'1')
-			Plugin::options.nvFlipMeteringMode.store(1, std::memory_order_relaxed);
-		else if (_wcsicmp(fmEnv, L"auto") == 0)
-			Plugin::options.nvFlipMeteringMode.store(0, std::memory_order_relaxed);
-	}
 	{
 		bool sfExplicit = false;
 		const bool sfVal = getBoolSetting("ShareFlows", Plugin::options.shareFlows, &sfExplicit);
@@ -2258,27 +2409,11 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 			Plugin::options.shareFlowsExplicit = true;
 		}
 	}
-	if (wchar_t sfEnv[8]{}; GetEnvironmentVariableW(L"XEFG_SHARE_FLOWS", sfEnv, 8) > 0)
-	{
-		Plugin::options.shareFlows = !(sfEnv[0] == L'0' || _wcsicmp(sfEnv, L"off") == 0 || _wcsicmp(sfEnv, L"false") == 0);
-		Plugin::options.shareFlowsExplicit = true;
-	}
 	Plugin::options.halfInputs = getBoolSetting("HalfInputs", Plugin::options.halfInputs);
-	if (wchar_t hiEnv[8]{}; GetEnvironmentVariableW(L"XEFG_HALF_INPUTS", hiEnv, 8) > 0 ||
-	    GetEnvironmentVariableW(L"DLSSG_TO_XEFG_HALF_INPUTS", hiEnv, 8) > 0)
-	{
-		Plugin::options.halfInputs = !(hiEnv[0] == L'0' || _wcsicmp(hiEnv, L"off") == 0 || _wcsicmp(hiEnv, L"false") == 0);
-	}
 	Plugin::options.pacingSpinlockSleep = getBoolSetting("PacingSpinlockSleep", Plugin::options.pacingSpinlockSleep);
 	Plugin::options.depthInvertedOverride = std::clamp(getIntSetting("DepthInvertedOverride", 0), 0, 2);
 	Plugin::options.jitteredMvOverride = std::clamp(getIntSetting("JitteredMvOverride", 0), 0, 2);
 	Plugin::options.mvEdgeFixMode = std::clamp(getIntSetting("MvEdgeFixMode", 0), 0, 2);
-	if (wchar_t mefEnv[16]{}; true)
-	{
-		const DWORD mefLen = GetEnvironmentVariableW(L"XEFG_MV_EDGE_FIX", mefEnv, static_cast<DWORD>(std::size(mefEnv)));
-		if (mefLen > 0 && mefLen < std::size(mefEnv))
-			Plugin::options.mvEdgeFixMode = static_cast<int32_t>(MvEdgeFixPolicy::ParseModeWide(std::wstring_view(mefEnv, mefLen)));
-	}
 	Plugin::options.uiAlphaMode = std::clamp(getIntSetting("UiAlphaMode", 0), 0, 2);
 	Plugin::options.hudTierMode = std::clamp(getIntSetting("HudTierMode", 0), 0, 4);
 	Plugin::options.toneMapMatchMode = std::clamp(getIntSetting("ToneMapMatchMode", 0), 0, 2);
@@ -2289,15 +2424,8 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 		getBoolSetting("CrashMiniDump", false);
 	Log::SetCrashMiniDumpEnabled(Plugin::options.crashMiniDump);
 	Plugin::options.forceDred = getBoolSetting("ForceDRED", Plugin::options.forceDred);
-	{
-		wchar_t envBuf[16]{};
-		const DWORD envLen = GetEnvironmentVariableW(L"XEFG_FORCE_DRED", envBuf, static_cast<DWORD>(std::size(envBuf)));
-		if (envLen > 0 && envLen < std::size(envBuf) &&
-			(_wcsicmp(envBuf, L"1") == 0 || _wcsicmp(envBuf, L"true") == 0 || _wcsicmp(envBuf, L"on") == 0 || _wcsicmp(envBuf, L"yes") == 0))
-		{
-			Plugin::options.forceDred = true;
-		}
-	}
+	// Apply option-modifying XEFG_* env overrides after reading OptiScaler.ini (priority: env > ini > Auto).
+	Plugin::ApplyEnvOverrides();
 	if (Plugin::options.forceDred)
 		Log::EnableDred();
 	RefreshAmdFlipMeterState(true);

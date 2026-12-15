@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstring>
+#include <mutex>
 
 #define NGX_EXPORT extern "C" __declspec(dllexport)
 
@@ -60,6 +61,9 @@ namespace
 					                       : "through MFG-Unlocker's XeMFG provider");
 				return true;
 			}();
+
+		static std::once_flag sEnvOnce;
+		std::call_once(sEnvOnce, [] { Plugin::ApplyEnvOverrides(); });
 
 		static std::atomic_bool noProvider;
 		static std::atomic_bool blocked;

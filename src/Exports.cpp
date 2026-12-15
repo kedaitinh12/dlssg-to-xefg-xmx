@@ -213,6 +213,9 @@ static NGXResult Init(ID3D12Device* device)
 			return true;
 		}();
 
+	static std::once_flag sEnvOnce;
+	std::call_once(sEnvOnce, [] { Plugin::ApplyEnvOverrides(); });
+
 	if (!XeFG::Load())
 		return NGX_FAIL_FEATURE_NOT_SUPPORTED;
 

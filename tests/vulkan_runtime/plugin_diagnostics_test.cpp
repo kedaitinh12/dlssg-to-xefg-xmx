@@ -1,5 +1,6 @@
 #include "PluginDiagnostics.h"
 #include "OptiLogMirror.h"
+#include "EnvOverridePolicy.h"
 #include "PluginStatusPolicy.h"
 
 #include <cstdio>
@@ -365,6 +366,120 @@ int main()
 			CHECK(r.kind == HostStatusKind::Poisoned);
 			CHECK(r.text == "XeFG output mode: poisoned (restart game)");
 		}
+	}
+
+
+	// v17r96: EnvOverridePolicy unit tests (ParseNetworkPathEnv, ParseBoolEnv, ParsePacingModeEnv, ParseFlipMeteringEnv)
+	{
+		using namespace EnvOverridePolicy;
+		bool invalid = true;
+
+		// All canonical names + numeric 0..5 + case-insensitive + whitespace trimming
+		auto p = ParseNetworkPathEnv("xmx_port", &invalid);
+		CHECK(p.has_value() && *p == Plugin::Path::XmxPort && !invalid);
+		CHECK(std::string_view(NetworkPathEnvName(*p)) == "xmx_port");
+
+		p = ParseNetworkPathEnv("0", &invalid);
+		CHECK(p.has_value() && *p == Plugin::Path::XmxPort && !invalid);
+
+		p = ParseNetworkPathEnv("  CUDA \t", &invalid);
+		CHECK(p.has_value() && *p == Plugin::Path::Cuda && !invalid);
+		CHECK(std::string_view(NetworkPathEnvName(*p)) == "cuda");
+
+		p = ParseNetworkPathEnv("1", &invalid);
+		CHECK(p.has_value() && *p == Plugin::Path::Cuda && !invalid);
+
+		p = ParseNetworkPathEnv("Fallback", &invalid);
+		CHECK(p.has_value() && *p == Plugin::Path::Fallback && !invalid);
+		CHECK(std::string_view(NetworkPathEnvName(*p)) == "fallback");
+
+		p = ParseNetworkPathEnv("2", &invalid);
+		CHECK(p.has_value() && *p == Plugin::Path::Fallback && !invalid);
+
+		p = ParseNetworkPathEnv("XMX_NATIVE", &invalid);
+		CHECK(p.has_value() && *p == Plugin::Path::XmxNative && !invalid);
+		CHECK(std::string_view(NetworkPathEnvName(*p)) == "xmx_native");
+
+		p = ParseNetworkPathEnv("3", &invalid);
+		CHECK(p.has_value() && *p == Plugin::Path::XmxNative && !invalid);
+
+		p = ParseNetworkPathEnv(" wmma\r\n", &invalid);
+		CHECK(p.has_value() && *p == Plugin::Path::Wmma && !invalid);
+		CHECK(std::string_view(NetworkPathEnvName(*p)) == "wmma");
+
+		p = ParseNetworkPathEnv(" 4 ", &invalid);
+		CHECK(p.has_value() && *p == Plugin::Path::Wmma && !invalid);
+
+		p = ParseNetworkPathEnv("  DP4A_PERF ", &invalid);
+		CHECK(p.has_value() && *p == Plugin::Path::Dp4aPerformance && !invalid);
+		CHECK(std::string_view(NetworkPathEnvName(*p)) == "dp4a_perf");
+
+		p = ParseNetworkPathEnv("5", &invalid);
+		CHECK(p.has_value() && *p == Plugin::Path::Dp4aPerformance && !invalid);
+
+		// auto and empty -> nullopt, not invalid
+		p = ParseNetworkPathEnv("auto", &invalid);
+		CHECK(!p.has_value() && !invalid);
+		p = ParseNetworkPathEnv("  AUTO\t", &invalid);
+		CHECK(!p.has_value() && !invalid);
+		p = ParseNetworkPathEnv("", &invalid);
+		CHECK(!p.has_value() && !invalid);
+		p = ParseNetworkPathEnv("   \t\r\n", &invalid);
+		CHECK(!p.has_value() && !invalid);
+
+		// Garbage / out-of-range -> nullopt + invalid = true
+		for (const char* bad : { "6", "-1", "bogus", "dp4a", "xmx", "10" })
+		{
+			invalid = false;
+			p = ParseNetworkPathEnv(bad, &invalid);
+			CHECK(!p.has_value() && invalid);
+		}
+
+		// ParseBoolEnv
+		for (const char* t : { "1", "on", "ON", "true", "True", "yes", " YES \t" })
+		{
+			invalid = true;
+			auto b = ParseBoolEnv(t, &invalid);
+			CHECK(b.has_value() && *b && !invalid);
+		}
+		for (const char* f : { "0", "off", "OFF", "false", "False", "no", " NO\r\n" })
+		{
+			invalid = true;
+			auto b = ParseBoolEnv(f, &invalid);
+			CHECK(b.has_value() && !*b && !invalid);
+		}
+		invalid = true;
+		CHECK(!ParseBoolEnv("", &invalid).has_value() && !invalid);
+		invalid = true;
+		CHECK(!ParseBoolEnv("  ", &invalid).has_value() && !invalid);
+		for (const char* bad : { "2", "maybe", "tru", "of" })
+		{
+			invalid = false;
+			CHECK(!ParseBoolEnv(bad, &invalid).has_value() && invalid);
+		}
+
+		// ParsePacingModeEnv
+		CHECK(ParsePacingModeEnv("xefg", &invalid) == 1 && !invalid);
+		CHECK(ParsePacingModeEnv(" NATIVE ", &invalid) == 1 && !invalid);
+		CHECK(ParsePacingModeEnv("0", &invalid) == 1 && !invalid);
+		CHECK(ParsePacingModeEnv("auto", &invalid) == 0 && !invalid);
+		CHECK(ParsePacingModeEnv("HostWait", &invalid) == 0 && !invalid);
+		CHECK(ParsePacingModeEnv("host_present_wait", &invalid) == 0 && !invalid);
+		CHECK(ParsePacingModeEnv("1", &invalid) == 0 && !invalid);
+		CHECK(!ParsePacingModeEnv("bogus", &invalid).has_value() && invalid);
+
+		// ParseFlipMeteringEnv
+		CHECK(ParseFlipMeteringEnv("auto", &invalid) == 0 && !invalid);
+		CHECK(ParseFlipMeteringEnv("on", &invalid) == 1 && !invalid);
+		CHECK(ParseFlipMeteringEnv("TRUE", &invalid) == 1 && !invalid);
+		CHECK(ParseFlipMeteringEnv("1", &invalid) == 1 && !invalid);
+		CHECK(ParseFlipMeteringEnv("off", &invalid) == 2 && !invalid);
+		CHECK(ParseFlipMeteringEnv("false", &invalid) == 2 && !invalid);
+		CHECK(ParseFlipMeteringEnv("0", &invalid) == 2 && !invalid);
+		CHECK(!ParseFlipMeteringEnv("2", &invalid).has_value() && invalid);
+
+		// SanitizeForLog
+		CHECK(SanitizeForLog("  bad\"val\\x\n") == "bad_val_x");
 	}
 
 	fs::remove_all(tmpDir, ec);
