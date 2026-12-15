@@ -10,6 +10,8 @@
 #include "../ContextLifecycle.h"
 #include "xvk.h"
 #include "VulkanCoopMat.h"
+#include "VulkanPolicy.h"
+#include "../Plugin.h"
 #include "../MfgKernels.h"
 #include "../XeFG.h"
 #include "../MfgPort/Cuda/OverlayNative.h"
@@ -575,12 +577,53 @@ bool Runtime::Initialize(ID3D12Device* d3dDevice, int32_t effectivePath, int32_t
 		return false;
 	}
 
+	float tsPeriod = 0.0f;
+	uint32_t tsValidBits = 0u;
+	const auto getPhysProps2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+		probe.getInstanceProcAddr(probe.instance, "vkGetPhysicalDeviceProperties2"));
+	const auto getQueueProps = reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
+		probe.getInstanceProcAddr(probe.instance, "vkGetPhysicalDeviceQueueFamilyProperties"));
+	if (getPhysProps2)
+	{
+		VkPhysicalDeviceProperties2 props2{};
+		props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+		getPhysProps2(probe.physicalDevice, &props2);
+		tsPeriod = props2.properties.limits.timestampPeriod;
+	}
+	if (getQueueProps)
+	{
+		uint32_t qCount = 0u;
+		getQueueProps(probe.physicalDevice, &qCount, nullptr);
+		if (qCount > 0u)
+		{
+			std::vector<VkQueueFamilyProperties> qProps(qCount);
+			getQueueProps(probe.physicalDevice, &qCount, qProps.data());
+			tsValidBits = qProps[0].timestampValidBits;
+		}
+	}
+
 	m_d3dDevice = d3dDevice;
 	m_interop = probe.interop;
 	m_xvkDevice = std::move(xvkDev);
 	m_xvkAllocator = std::move(alloc);
 	m_xvkCmdList.Reset();
+	m_vkDevice = probe.device;
 	m_vkCmdPipelineBarrier = cmdBarrier;
+	m_vkCreateQueryPool = reinterpret_cast<PFN_vkCreateQueryPool>(gdpa(probe.device, "vkCreateQueryPool"));
+	m_vkDestroyQueryPool = reinterpret_cast<PFN_vkDestroyQueryPool>(gdpa(probe.device, "vkDestroyQueryPool"));
+	m_vkCmdResetQueryPool = reinterpret_cast<PFN_vkCmdResetQueryPool>(gdpa(probe.device, "vkCmdResetQueryPool"));
+	m_vkCmdWriteTimestamp = reinterpret_cast<PFN_vkCmdWriteTimestamp>(gdpa(probe.device, "vkCmdWriteTimestamp"));
+	m_vkGetQueryPoolResults = reinterpret_cast<PFN_vkGetQueryPoolResults>(gdpa(probe.device, "vkGetQueryPoolResults"));
+	m_profPool = VK_NULL_HANDLE;
+	m_profTimestampPeriod = tsPeriod;
+	m_profValidBits = tsValidBits;
+	m_profReadIdx = 0u;
+	m_profWriteIdx = 0u;
+	m_profPending.fill(false);
+	m_profNotReadyCounted.fill(false);
+	m_profFrameStart.fill(false);
+	m_profWindow = {};
+	m_profInitFailed = false;
 	m_fallbackState = {};
 	m_radvOverride = probe.radvOverride;
 	m_ready = true;
@@ -593,6 +636,27 @@ void Runtime::Shutdown() noexcept
 {
 	if (m_xvkDevice)
 		xvk::WaitRecordedIdle(m_xvkDevice.Get(), 1'000'000'000ull);
+	if (m_profPool != VK_NULL_HANDLE && m_vkDestroyQueryPool && m_vkDevice != VK_NULL_HANDLE &&
+		!Log::IsProcessShuttingDown())
+	{
+		m_vkDestroyQueryPool(m_vkDevice, m_profPool, nullptr);
+	}
+	m_profPool = VK_NULL_HANDLE;
+	m_vkDevice = VK_NULL_HANDLE;
+	m_vkCreateQueryPool = nullptr;
+	m_vkDestroyQueryPool = nullptr;
+	m_vkCmdResetQueryPool = nullptr;
+	m_vkCmdWriteTimestamp = nullptr;
+	m_vkGetQueryPoolResults = nullptr;
+	m_profTimestampPeriod = 0.0f;
+	m_profValidBits = 0u;
+	m_profReadIdx = 0u;
+	m_profWriteIdx = 0u;
+	m_profPending.fill(false);
+	m_profNotReadyCounted.fill(false);
+	m_profFrameStart.fill(false);
+	m_profWindow = {};
+	m_profInitFailed = false;
 	m_xvkCmdList.Reset();
 	m_xvkAllocator.Reset();
 	m_xvkDevice.Reset();
@@ -602,6 +666,61 @@ void Runtime::Shutdown() noexcept
 	m_fallbackState = {};
 	m_radvOverride = false;
 	m_ready = false;
+}
+
+void Runtime::HarvestProfilerLocked() noexcept
+{
+	if (m_profPool == VK_NULL_HANDLE || !m_vkGetQueryPoolResults || m_vkDevice == VK_NULL_HANDLE)
+		return;
+
+	for (uint32_t iter = 0u; iter < kProfRingSlots; ++iter)
+	{
+		const uint32_t slot = m_profReadIdx;
+		if (!m_profPending[slot])
+			break;
+
+		uint64_t data[2]{};
+		const VkResult qRes = m_vkGetQueryPoolResults(
+			m_vkDevice,
+			m_profPool,
+			slot * 2u,
+			2u,
+			sizeof(data),
+			data,
+			sizeof(uint64_t),
+			VK_QUERY_RESULT_64_BIT);
+		if (qRes == VK_NOT_READY)
+		{
+			// Counted once per sample; later frames retry the same slot without counting again
+			if (!m_profNotReadyCounted[slot])
+			{
+				m_profNotReadyCounted[slot] = true;
+				m_profWindow.RecordNotReady();
+			}
+			break;
+		}
+		if (qRes != VK_SUCCESS)
+		{
+			m_profPending[slot] = false;
+			m_profReadIdx = (slot + 1u) % kProfRingSlots;
+			break;
+		}
+
+		const float ms = VulkanPolicy::ComputeGpuTimestampMs(
+			data[0], data[1], m_profValidBits, m_profTimestampPeriod);
+		Vkd3dInteropPolicy::GpuProfilerSummary summary{};
+		if (ms >= 0.0f && m_profWindow.FeedSample(static_cast<double>(ms), m_profFrameStart[slot], 1u, summary))
+		{
+			Log::Info(
+				"GPU time (60-frame avg): {:.3f} ms/real frame, {:.3f} ms/gen frame (stale={}) "
+				"api=vkd3d_interop interp_ms={:.3f} hud_ms={:.3f} not_ready={} ring_full={} total_only=1",
+				summary.avgRealMs, summary.avgGenMs, summary.ringFull,
+				summary.avgRealMs, 0.0, summary.notReady, summary.ringFull);
+		}
+		m_profPending[slot] = false;
+		m_profNotReadyCounted[slot] = false;
+		m_profReadIdx = (slot + 1u) % kProfRingSlots;
+	}
 }
 
 void Runtime::RecordFallbackOutcome(
@@ -669,6 +788,48 @@ NGXResult Runtime::Evaluate(ID3D12GraphicsCommandList* d3dCmdList, const NGXPara
 		return NGX_FAIL_PLATFORM_ERROR;
 	}
 
+	static const bool sGpuProfilerEnv = []() noexcept {
+		wchar_t buf[16]{};
+		const DWORD n = GetEnvironmentVariableW(L"XEFG_GPU_PROFILER", buf, static_cast<DWORD>(std::size(buf)));
+		return n > 0 && n < std::size(buf) && VulkanPolicy::IsOnWord(std::wstring_view(buf, n));
+	}();
+	const bool profWanted = Vkd3dInteropPolicy::ShouldEnableInteropGpuProfiler(
+		sGpuProfilerEnv, Plugin::options.gpuProfiler.load(std::memory_order_relaxed),
+		m_profTimestampPeriod, m_profValidBits);
+	bool profRecording = false;
+	uint32_t profWriteSlot = 0u;
+	if (profWanted && !m_profInitFailed && m_vkDevice != VK_NULL_HANDLE &&
+		m_vkCreateQueryPool && m_vkCmdResetQueryPool && m_vkCmdWriteTimestamp && m_vkGetQueryPoolResults)
+	{
+		if (m_profPool == VK_NULL_HANDLE)
+		{
+			VkQueryPoolCreateInfo qci{};
+			qci.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+			qci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+			qci.queryCount = kProfRingSlots * 2u;
+			if (m_vkCreateQueryPool(m_vkDevice, &qci, nullptr, &m_profPool) != VK_SUCCESS)
+			{
+				m_profPool = VK_NULL_HANDLE;
+				m_profInitFailed = true;
+			}
+		}
+		if (m_profPool != VK_NULL_HANDLE)
+		{
+			HarvestProfilerLocked();
+			profWriteSlot = m_profWriteIdx;
+			if (m_profPending[profWriteSlot])
+			{
+				m_profWindow.RecordRingFull();
+			}
+			else
+			{
+				m_vkCmdResetQueryPool(cmdBuf, m_profPool, profWriteSlot * 2u, 2u);
+				m_vkCmdWriteTimestamp(cmdBuf, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_profPool, profWriteSlot * 2u + 0u);
+				profRecording = true;
+			}
+		}
+	}
+
 	mapper.TransitionToGeneral(cmdBuf, m_vkCmdPipelineBarrier);
 
 	// Step 3: Begin xvk recording into vkd3d's VkCommandBuffer and run XeFG Evaluate.
@@ -724,6 +885,15 @@ NGXResult Runtime::Evaluate(ID3D12GraphicsCommandList* d3dCmdList, const NGXPara
 	// Step 4: RestoreLayouts BEFORE EndRecording and EndVkCommandBufferInterop.
 	mapper.RestoreLayouts(cmdBuf, m_vkCmdPipelineBarrier);
 	xvk::EndRecording(m_xvkDevice.Get());
+
+	if (profRecording && evalRes == NGX_SUCCESS)
+	{
+		m_vkCmdWriteTimestamp(cmdBuf, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_profPool, profWriteSlot * 2u + 1u);
+		m_profPending[profWriteSlot] = true;
+		m_profNotReadyCounted[profWriteSlot] = false;
+		m_profFrameStart[profWriteSlot] = (params.GetOr<uint32_t>("DLSSG.MultiFrameIndex", 1u) <= 1u);
+		m_profWriteIdx = (profWriteSlot + 1u) % kProfRingSlots;
+	}
 
 	// Step 5: EndVkCommandBufferInterop and clear per-Evaluate ResourceMapper.
 	scopedInterop.End();

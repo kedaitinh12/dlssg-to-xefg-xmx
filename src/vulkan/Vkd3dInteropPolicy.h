@@ -316,4 +316,78 @@ inline std::string FormatTdrLog(int32_t level, int32_t delay, int32_t ddiDelay)
 	return out;
 }
 
+
+// v17r92: GPU timestamp profiler policy and 60-real-frame rolling accumulator for vkd3d interop.
+inline constexpr bool ShouldEnableInteropGpuProfiler(
+	bool envOn, bool uiOn, float timestampPeriod, uint32_t validBits) noexcept
+{
+	return (envOn || uiOn) && (timestampPeriod > 0.0f) && (validBits > 0u);
+}
+
+struct GpuProfilerSummary
+{
+	double avgRealMs = 0.0;
+	double avgGenMs = 0.0;
+	uint32_t realFrames = 0u;
+	uint32_t genFrames = 0u;
+	uint32_t notReady = 0u;
+	uint32_t ringFull = 0u;
+};
+
+struct GpuProfilerWindow
+{
+	static constexpr uint32_t kWarmupSamples = 16u;
+	static constexpr uint32_t kLogWindowRealFrames = 60u;
+
+	uint32_t warmupRemaining = kWarmupSamples;
+	uint32_t windowRealFrames = 0u;
+	uint32_t windowGenFrames = 0u;
+	double windowTotalMs = 0.0;
+	uint32_t windowNotReady = 0u;
+	uint32_t windowRingFull = 0u;
+
+	void RecordNotReady() noexcept { ++windowNotReady; }
+
+	void RecordRingFull() noexcept
+	{
+		++windowRingFull;
+		++windowNotReady;
+	}
+
+	bool FeedSample(double ms, bool frameStart, uint32_t genFrames, GpuProfilerSummary& outSummary) noexcept
+	{
+		if (ms < 0.0 || genFrames == 0u)
+			return false;
+		if (warmupRemaining > 0u)
+		{
+			--warmupRemaining;
+			return false;
+		}
+		bool emitted = false;
+		if (frameStart && windowRealFrames >= kLogWindowRealFrames)
+		{
+			outSummary.realFrames = windowRealFrames;
+			outSummary.genFrames = windowGenFrames;
+			outSummary.avgRealMs = windowTotalMs / static_cast<double>(windowRealFrames);
+			outSummary.avgGenMs = windowGenFrames > 0u
+				? (windowTotalMs / static_cast<double>(windowGenFrames))
+				: 0.0;
+			outSummary.notReady = windowNotReady;
+			outSummary.ringFull = windowRingFull;
+
+			windowRealFrames = 0u;
+			windowGenFrames = 0u;
+			windowTotalMs = 0.0;
+			windowNotReady = 0u;
+			windowRingFull = 0u;
+			emitted = true;
+		}
+		if (frameStart)
+			++windowRealFrames;
+		windowGenFrames += genFrames;
+		windowTotalMs += ms;
+		return emitted;
+	}
+};
+
 } // namespace Vkd3dInteropPolicy

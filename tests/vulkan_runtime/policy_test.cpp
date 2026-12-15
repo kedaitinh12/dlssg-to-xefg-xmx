@@ -5978,6 +5978,36 @@ int main()
 		CHECK(pForce50.profile == VulkanPolicy::NvidiaLinAlgProfile::Rtx50 && std::strcmp(pForce50.reason, "env_rtx50") == 0);
 	}
 
+	// v17r92: vkd3d interop GPU profiler policy & 60-real-frame rolling accumulator
+	{
+		CHECK(!Vkd3dInteropPolicy::ShouldEnableInteropGpuProfiler(false, false, 1.0f, 64u));
+		CHECK(!Vkd3dInteropPolicy::ShouldEnableInteropGpuProfiler(true, false, 0.0f, 64u));
+		CHECK(!Vkd3dInteropPolicy::ShouldEnableInteropGpuProfiler(true, false, 1.0f, 0u));
+		CHECK(Vkd3dInteropPolicy::ShouldEnableInteropGpuProfiler(true, false, 1.0f, 64u));
+		CHECK(Vkd3dInteropPolicy::ShouldEnableInteropGpuProfiler(false, true, 1.0f, 64u));
+
+		Vkd3dInteropPolicy::GpuProfilerWindow win{};
+		Vkd3dInteropPolicy::GpuProfilerSummary sum{};
+		// 16 warmup samples are discarded
+		for (uint32_t i = 0; i < 16u; ++i)
+			CHECK(!win.FeedSample(2.0, true, 1u, sum));
+		// 60 real frames x 2 gen frames each (1.5 ms per gen frame -> 3.0 ms/real frame, 1.5 ms/gen frame)
+		win.RecordNotReady();
+		win.RecordRingFull();
+		for (uint32_t rf = 0; rf < 60u; ++rf)
+		{
+			CHECK(!win.FeedSample(1.5, true, 1u, sum));
+			CHECK(!win.FeedSample(1.5, false, 1u, sum));
+		}
+		// Emits the completed 60-real-frame (120-gen-frame) window when real frame 61 starts
+		CHECK(win.FeedSample(2.0, true, 1u, sum));
+		CHECK(sum.realFrames == 60u && sum.genFrames == 120u);
+		CHECK(std::fabs(sum.avgRealMs - 3.0) < 1e-6 && std::fabs(sum.avgGenMs - 1.5) < 1e-6);
+		CHECK(sum.notReady == 2u && sum.ringFull == 1u);
+		// Real frame 61's first sample starts the new window
+		CHECK(win.windowRealFrames == 1u && win.windowGenFrames == 1u && win.windowRingFull == 0u);
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

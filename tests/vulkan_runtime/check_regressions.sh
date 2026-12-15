@@ -195,3 +195,15 @@ assert "LINALG_K32_PROFILE" in hl, "xefg_linalg_layers.hlsl missing LINALG_K32_P
 assert "linalg_k32_rtx50" in ps and "LINALG_K32_PROFILE=50" in ps, "GenerateXeFgNativeWmma17.ps1 missing linalg_k32_rtx50"
 assert "linalg_k32_rtx50" in by and "linalg_k32_rtx50" in ry, "Workflows missing linalg_k32_rtx50 payload build"
 PY
+
+# Ensure v17r92 GPU profiler is wired into Vkd3dInterop with non-blocking availability readback and api=vkd3d_interop log.
+python3 - <<PY
+from pathlib import Path
+vp = Path("$root/src/vulkan/Vkd3dInteropPolicy.h").read_text()
+vc = Path("$root/src/vulkan/Vkd3dInterop.cpp").read_text()
+
+assert "ShouldEnableInteropGpuProfiler" in vp and "GpuProfilerWindow" in vp, "Vkd3dInteropPolicy.h missing GPU profiler policy"
+assert "VK_QUERY_RESULT_64_BIT" in vc and "VK_QUERY_RESULT_WAIT_BIT" not in vc, "Vkd3dInterop.cpp must use non-blocking query readback"
+assert "api=vkd3d_interop" in vc and "XEFG_GPU_PROFILER" in vc, "Vkd3dInterop.cpp missing api=vkd3d_interop log"
+assert "m_vkDestroyQueryPool" in vc, "Vkd3dInterop.cpp Shutdown must destroy query pool"
+PY

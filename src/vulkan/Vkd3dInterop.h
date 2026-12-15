@@ -29,6 +29,7 @@
 #endif
 #include <vulkan/vulkan.h>
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -193,7 +194,27 @@ namespace Vkd3dInterop
 		Microsoft::WRL::ComPtr<ID3D12Device> m_xvkDevice;
 		Microsoft::WRL::ComPtr<ID3D12CommandAllocator> m_xvkAllocator;
 		Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> m_xvkCmdList;
+		void HarvestProfilerLocked() noexcept;
+
+		static constexpr uint32_t kProfRingSlots = 16u;
+
+		VkDevice m_vkDevice = VK_NULL_HANDLE;
 		PFN_vkCmdPipelineBarrier m_vkCmdPipelineBarrier = nullptr;
+		PFN_vkCreateQueryPool m_vkCreateQueryPool = nullptr;
+		PFN_vkDestroyQueryPool m_vkDestroyQueryPool = nullptr;
+		PFN_vkCmdResetQueryPool m_vkCmdResetQueryPool = nullptr;
+		PFN_vkCmdWriteTimestamp m_vkCmdWriteTimestamp = nullptr;
+		PFN_vkGetQueryPoolResults m_vkGetQueryPoolResults = nullptr;
+		VkQueryPool m_profPool = VK_NULL_HANDLE;
+		float m_profTimestampPeriod = 0.0f;
+		uint32_t m_profValidBits = 0u;
+		uint32_t m_profReadIdx = 0u;
+		uint32_t m_profWriteIdx = 0u;
+		std::array<bool, kProfRingSlots> m_profPending{};
+		std::array<bool, kProfRingSlots> m_profFrameStart{};
+		std::array<bool, kProfRingSlots> m_profNotReadyCounted{};
+		Vkd3dInteropPolicy::GpuProfilerWindow m_profWindow{};
+		bool m_profInitFailed = false;
 		Vkd3dInteropPolicy::RuntimeFallbackState m_fallbackState{};
 		bool m_radvOverride = false;
 		bool m_ready = false;
