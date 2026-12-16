@@ -1231,38 +1231,50 @@ void SetLog(LogFn fn) noexcept
 	gLog.store(fn, std::memory_order_release);
 }
 
-bool CheckDotProductsPreferred(ID3D12Device* device, uint32_t vendorId, bool isRdna2, uint32_t& outWaveSize) noexcept
+xefg_dp4a_perf::DotSupportDecision CheckDotProducts(ID3D12Device* device, uint32_t vendorId, bool isRdna2) noexcept
 {
-	outWaveSize = 32u;
-	if (!device || vendorId != xefg_dp4a_perf::kVendorAmd || !isRdna2)
-		return false;
+	xefg_dp4a_perf::DotSupportInput in{};
+	in.hasDevice = (device != nullptr);
+	in.isRdna2 = (vendorId == xefg_dp4a_perf::kVendorAmd) && isRdna2;
 
-	D3D12_FEATURE_DATA_SHADER_MODEL sm{ D3D_SHADER_MODEL_6_6 };
-	if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm, sizeof(sm))) ||
-		sm.HighestShaderModel < D3D_SHADER_MODEL_6_6)
-		return false;
-
-	D3D12_FEATURE_DATA_D3D12_OPTIONS1 opt1{};
-	if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &opt1, sizeof(opt1))) || !opt1.WaveOps)
-		return false;
-
-	const bool has32 = (opt1.WaveLaneCountMin <= 32u && opt1.WaveLaneCountMax >= 32u);
-	const bool has64 = (opt1.WaveLaneCountMin <= 64u && opt1.WaveLaneCountMax >= 64u);
-	if (!has32 && !has64)
-		return false;
-
-	uint32_t wave = has32 ? 32u : 64u;
-	wchar_t envBuf[16]{};
-	const DWORD envLen = GetEnvironmentVariableW(L"DLSSG_TO_XEFG_DOT_WAVE", envBuf, static_cast<DWORD>(std::size(envBuf)));
-	if (envLen > 0u && envLen < std::size(envBuf))
+	if (device)
 	{
-		if (envLen == 2u && envBuf[0] == L'6' && envBuf[1] == L'4' && has64)
-			wave = 64u;
-		else if (envLen == 2u && envBuf[0] == L'3' && envBuf[1] == L'2' && has32)
-			wave = 32u;
+		D3D12_FEATURE_DATA_SHADER_MODEL sm{ D3D_SHADER_MODEL_6_6 };
+		in.sm66 = SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm, sizeof(sm))) &&
+			sm.HighestShaderModel >= D3D_SHADER_MODEL_6_6;
+
+		D3D12_FEATURE_DATA_D3D12_OPTIONS1 opt1{};
+		if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &opt1, sizeof(opt1))))
+		{
+			in.waveOps = (opt1.WaveOps != FALSE);
+			in.waveMin = opt1.WaveLaneCountMin;
+			in.waveMax = opt1.WaveLaneCountMax;
+		}
 	}
-	outWaveSize = wave;
-	return true;
+
+	auto readEnvOpt = [](const wchar_t* name, std::string& storage) -> std::optional<std::string_view>
+	{
+		wchar_t buf[64]{};
+		const DWORD len = GetEnvironmentVariableW(name, buf, static_cast<DWORD>(std::size(buf)));
+		if (len == 0u || len >= std::size(buf))
+			return std::nullopt;
+		storage.clear();
+		storage.reserve(len);
+		for (DWORD i = 0; i < len; ++i)
+			storage.push_back(buf[i] < 0x80 ? static_cast<char>(buf[i]) : '?');
+		return std::string_view(storage);
+	};
+
+	std::string primaryStorage;
+	std::string aliasStorage;
+	std::string waveStorage;
+	in.primaryEnv = readEnvOpt(L"XEFG_DOT_PORT", primaryStorage);
+	in.aliasEnv = readEnvOpt(L"DLSSG_TO_XEFG_DOT", aliasStorage);
+	in.waveEnv = readEnvOpt(L"DLSSG_TO_XEFG_DOT_WAVE", waveStorage);
+
+	const auto decision = xefg_dp4a_perf::ResolveDotSupport(in);
+	EmitLog("dot_port", xefg_dp4a_perf::FormatDotPortSupportLog(decision));
+	return decision;
 }
 
 bool IsCreatingKernel() noexcept

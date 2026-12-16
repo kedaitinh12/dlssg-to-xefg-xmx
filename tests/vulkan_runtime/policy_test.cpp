@@ -5290,6 +5290,153 @@ int main()
 			CHECK(d.active);
 			CHECK(std::string_view(d.reason) == "rdna2_dot_preferred");
 		}
+
+		// v17r99: Upstream-aligned DotSupportLevel (None / Usable / Preferred) + env rules
+		{
+			DotSupportInput rdna2{};
+			rdna2.hasDevice = true;
+			rdna2.isRdna2 = true;
+			rdna2.sm66 = true;
+			rdna2.waveOps = true;
+			rdna2.waveMin = 32u;
+			rdna2.waveMax = 64u;
+
+			DotSupportInput nvidia{};
+			nvidia.hasDevice = true;
+			nvidia.isRdna2 = false;
+			nvidia.sm66 = true;
+			nvidia.waveOps = true;
+			nvidia.waveMin = 32u;
+			nvidia.waveMax = 32u;
+
+			// RDNA 2 default -> Preferred, wave 32
+			auto s = ResolveDotSupport(rdna2);
+			CHECK(s.level == DotSupportLevel::Preferred && s.waveSize == 32u && !s.envInvalid && s.envSource == nullptr);
+			CHECK(std::string_view(s.reason) == "rdna2_default");
+			CHECK(FormatDotPortSupportLog(s) == "\"level\":\"preferred\",\"wave\":32,\"reason\":\"rdna2_default\"");
+
+			// RDNA 2 with wave=64 override
+			{
+				auto in = rdna2;
+				in.waveEnv = "64";
+				s = ResolveDotSupport(in);
+				CHECK(s.level == DotSupportLevel::Preferred && s.waveSize == 64u);
+			}
+			// Wave 64-only GPU selects 64 and ignores "32"
+			{
+				auto in = rdna2;
+				in.waveMin = 64u;
+				in.waveMax = 64u;
+				in.waveEnv = "32";
+				s = ResolveDotSupport(in);
+				CHECK(s.level == DotSupportLevel::Preferred && s.waveSize == 64u);
+			}
+			// NVIDIA wave32-only GPU defaults to Usable (gate stays OFF), ignores wave="64"
+			{
+				auto in = nvidia;
+				in.waveEnv = "64";
+				s = ResolveDotSupport(in);
+				CHECK(s.level == DotSupportLevel::Usable && s.waveSize == 32u && !s.envInvalid && s.envSource == nullptr);
+				CHECK(std::string_view(s.reason) == "sm66_usable");
+				CHECK(FormatDotPortSupportLog(s) == "\"level\":\"usable\",\"wave\":32,\"reason\":\"sm66_usable\"");
+			}
+			// Opt-in on NVIDIA via XEFG_DOT_PORT=1 or DLSSG_TO_XEFG_DOT=1 / "yes" -> Preferred
+			for (const char* onVal : { "1", "on", "true", "yes" })
+			{
+				auto in = nvidia;
+				in.primaryEnv = onVal;
+				s = ResolveDotSupport(in);
+				CHECK(s.level == DotSupportLevel::Preferred && s.waveSize == 32u && !s.envInvalid && std::string_view(s.envSource) == "XEFG_DOT_PORT");
+			}
+			for (const char* onVal : { "1", "yes", "true" })
+			{
+				auto in = nvidia;
+				in.aliasEnv = onVal;
+				s = ResolveDotSupport(in);
+				CHECK(s.level == DotSupportLevel::Preferred && s.waveSize == 32u && !s.envInvalid && std::string_view(s.envSource) == "DLSSG_TO_XEFG_DOT");
+			}
+			// Disable even on RDNA 2 via XEFG_DOT_PORT=0 or DLSSG_TO_XEFG_DOT=0 -> None
+			{
+				auto in = rdna2;
+				in.primaryEnv = "0";
+				s = ResolveDotSupport(in);
+				CHECK(s.level == DotSupportLevel::None && !s.envInvalid && std::string_view(s.envSource) == "XEFG_DOT_PORT");
+				CHECK(std::string_view(s.reason) == "env_disabled");
+			}
+			{
+				auto in = rdna2;
+				in.aliasEnv = "0";
+				s = ResolveDotSupport(in);
+				CHECK(s.level == DotSupportLevel::None && !s.envInvalid && std::string_view(s.envSource) == "DLSSG_TO_XEFG_DOT");
+			}
+			// Precedence: XEFG_DOT_PORT wins over opposite DLSSG_TO_XEFG_DOT
+			{
+				auto in = rdna2;
+				in.primaryEnv = "0";
+				in.aliasEnv = "1";
+				s = ResolveDotSupport(in);
+				CHECK(s.level == DotSupportLevel::None && std::string_view(s.envSource) == "XEFG_DOT_PORT");
+			}
+			{
+				auto in = nvidia;
+				in.primaryEnv = "1";
+				in.aliasEnv = "0";
+				s = ResolveDotSupport(in);
+				CHECK(s.level == DotSupportLevel::Preferred && std::string_view(s.envSource) == "XEFG_DOT_PORT");
+			}
+			// Empty / whitespace treated as unset
+			{
+				auto in = nvidia;
+				in.aliasEnv = "";
+				s = ResolveDotSupport(in);
+				CHECK(s.level == DotSupportLevel::Usable && !s.envInvalid && s.envSource == nullptr);
+			}
+			{
+				auto in = nvidia;
+				in.primaryEnv = "  \t ";
+				in.aliasEnv = "1";
+				s = ResolveDotSupport(in);
+				CHECK(s.level == DotSupportLevel::Preferred && !s.envInvalid && std::string_view(s.envSource) == "DLSSG_TO_XEFG_DOT");
+			}
+			// Invalid XEFG_DOT_PORT blocks alias and reports envInvalid
+			{
+				auto in = nvidia;
+				in.primaryEnv = "bogus";
+				in.aliasEnv = "1";
+				s = ResolveDotSupport(in);
+				CHECK(s.level == DotSupportLevel::Usable && s.envInvalid && std::string_view(s.envSource) == "XEFG_DOT_PORT");
+				CHECK(FormatDotPortSupportLog(s).find("\"invalid\":true") != std::string::npos);
+			}
+			{
+				auto in = rdna2;
+				in.primaryEnv = "2";
+				in.aliasEnv = "0";
+				s = ResolveDotSupport(in);
+				CHECK(s.level == DotSupportLevel::Preferred && s.envInvalid && std::string_view(s.envSource) == "XEFG_DOT_PORT");
+			}
+			// Hardware rejections: no device, no SM 6.6, no WaveOps, unsupported wave size
+			{
+				auto in = rdna2;
+				in.hasDevice = false;
+				CHECK(ResolveDotSupport(in).level == DotSupportLevel::None);
+			}
+			{
+				auto in = rdna2;
+				in.sm66 = false;
+				CHECK(ResolveDotSupport(in).level == DotSupportLevel::None);
+			}
+			{
+				auto in = rdna2;
+				in.waveOps = false;
+				CHECK(ResolveDotSupport(in).level == DotSupportLevel::None);
+			}
+			{
+				auto in = rdna2;
+				in.waveMin = 16u;
+				in.waveMax = 16u;
+				CHECK(ResolveDotSupport(in).level == DotSupportLevel::None);
+			}
+		}
 		{
 			auto in = base; in.effectivePath = kPathFallback;
 			const auto d = ResolveDotPortGate(in);

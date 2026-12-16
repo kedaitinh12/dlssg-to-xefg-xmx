@@ -8,6 +8,8 @@
 // Ownership: wmma_route.cpp remains the sole owner of ID3D12GraphicsCommandList vtable hooks
 // and forwards root-state and dispatch events here after ShareFlows and FlowUp retiming.
 
+#include "Dp4aPerformancePolicy.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -36,8 +38,9 @@ struct CmdListOrig
 
 void SetLog(LogFn fn) noexcept;
 
-// Checks AMD RDNA 2 + Shader Model 6.6 + WaveOps, selecting wave32 (default) or wave64.
-bool CheckDotProductsPreferred(ID3D12Device* device, uint32_t vendorId, bool isRdna2, uint32_t& outWaveSize) noexcept;
+// Checks SM 6.6 + WaveOps + wave 32/64 and XEFG_DOT_PORT / DLSSG_TO_XEFG_DOT / DLSSG_TO_XEFG_DOT_WAVE,
+// returning None / Usable / Preferred and logging a one-line `dot_port` summary.
+xefg_dp4a_perf::DotSupportDecision CheckDotProducts(ID3D12Device* device, uint32_t vendorId, bool isRdna2) noexcept;
 
 // True on the worker thread while compiling a ported dot/repack/up kernel PSO so device hooks skip it.
 bool IsCreatingKernel() noexcept;

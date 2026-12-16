@@ -385,3 +385,25 @@ assert "DLSSG_TO_XEFG_SHARE_FLOWS" in plg and "DLSSG_TO_XEFG_HALF_INPUTS" in plg
 assert "ResolveAliasedBoolEnv(" in plg, "Plugin.cpp must route aliased env vars through ResolveAliasedBoolEnv"
 assert '"share_flows_src"' in plg and '"half_inputs_src"' in plg, "Plugin.cpp must log *_src when an upstream alias is used"
 PY
+
+# Ensure v17r99 exposes upstream-aligned DotSupportLevel (None/Usable/Preferred), wires host mode DotProduct port
+# (CheckDotProducts + ResolveDotPortGate + Release on destroy), and removes CheckDotProductsPreferred.
+python3 - <<PY
+from pathlib import Path
+pol = Path("$root/src/MfgPort/Dp4aPerformancePolicy.h").read_text()
+dnh = Path("$root/src/MfgPort/Dp4aNetworkPort.h").read_text()
+dnc = Path("$root/src/MfgPort/Dp4aNetworkPort.cpp").read_text()
+fg  = Path("$root/src/FrameGenerator.cpp").read_text()
+ho  = Path("$root/src/host/XeFgHost.cpp").read_text()
+
+assert "enum class DotSupportLevel" in pol and "ResolveDotSupport(" in pol and "FormatDotPortSupportLog(" in pol
+assert "CheckDotProducts(" in dnh and "CheckDotProductsPreferred" not in dnh
+assert "CheckDotProducts(" in dnc and "XEFG_DOT_PORT" in dnc and "DLSSG_TO_XEFG_DOT" in dnc and '"dot_port"' in dnc
+assert "CheckDotProducts(" in fg and "CheckDotProductsPreferred" not in fg
+assert "Dp4aNetworkPort.h" in ho
+assert "xefg_dp4a_port::SetLog(" in ho
+assert "xefg_dp4a_port::CheckDotProducts(" in ho
+assert "xefg_dp4a_perf::ResolveDotPortGate(" in ho
+assert "outCtx.dp4aDotPort" in ho and "outCtx.dp4aDotWaveSize" in ho
+assert "xefg_dp4a_port::Release(" in ho
+PY

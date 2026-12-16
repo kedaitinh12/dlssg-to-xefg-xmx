@@ -14,6 +14,7 @@
 #include "../MfgPort/FallbackFlowScalePolicy.h"
 #include "../MfgPort/SplatPaddedPolicy.h"
 #include "../MfgPort/Dp4aPerformancePolicy.h"
+#include "../MfgPort/Dp4aNetworkPort.h"
 #include "../MfgPort/Dp4aPort.h"
 #include "../MfgPort/Wmma/wmma_route.h"
 #include "../vulkan/VulkanPolicy.h"
@@ -678,6 +679,8 @@ std::atomic<bool> gHostAttached{ false };
 std::atomic<int32_t> gHostActiveModel{ 0 };
 std::atomic<bool> gHostCudaEnabled{ false };
 std::atomic<bool> gHostWmmaEnabled{ false };
+std::atomic<bool> gHostDotPortPreferred{ false };
+std::atomic<uint32_t> gHostDotPortWaveSize{ 32u };
 std::atomic<uint64_t> gHostShareGeneration{ 1 };
 std::atomic<uint64_t> gHostExecuteCount{ 0u };
 std::atomic<uint8_t> gHostExecRouteKind{ 0 }; // 0=none, 1=cuda, 2=wmma, 3=dxil, 4=dp4a, 5=dp4a_share_flows, 6=intel_native
@@ -1166,9 +1169,8 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 	in.wmmaEnabled = gHostWmmaEnabled.load(std::memory_order_acquire) && xefg_wmma::Enabled();
 	in.wmmaUsesD3D12Override = xefg_wmma::NativeWmmaActive() || xefg_wmma::UsesD3D12Dot4Override();
 	const auto hostPath = Plugin::options.path.load(std::memory_order_relaxed);
-	const auto hostRuntimePath = (hostPath == Plugin::Path::Dp4aPerformance && xefg_dp4a_perf::IsDegradedToFallback())
-		? Plugin::Path::Fallback
-		: hostPath;
+	const bool hostDp4aDegraded = (hostPath == Plugin::Path::Dp4aPerformance) && xefg_dp4a_perf::IsDegradedToFallback();
+	const auto hostRuntimePath = hostDp4aDegraded ? Plugin::Path::Fallback : hostPath;
 	const auto hostDp4aFeat = xefg_dp4a_perf::ResolveDp4aFeatures({
 		static_cast<int32_t>(hostRuntimePath),
 		Plugin::options.shareFlows.load(std::memory_order_relaxed),
@@ -1248,6 +1250,17 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 		}
 	}
 
+	const auto hostDotPortGate = xefg_dp4a_perf::ResolveDotPortGate({
+		static_cast<int32_t>(hostRuntimePath),
+		model,
+		/*isD3D12=*/true,
+		gHostDotPortPreferred.load(std::memory_order_acquire),
+		hostDp4aDegraded,
+		xefg_dp4a_perf::IsDisabledByEnv(),
+		xefg_dp4a_perf::IsPortDisabledByEnv()
+	});
+	const uint32_t hostDotWaveSize = gHostDotPortWaveSize.load(std::memory_order_acquire);
+
 	outCtx = {};
 	outCtx.model = static_cast<uint32_t>(model);
 	bool hasRouteWork = false;
@@ -1258,11 +1271,13 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 			gHostExecRouteKind.store(3u, std::memory_order_relaxed);
 		else if (model == MfgKernels::Dp4aModel)
 			gHostExecRouteKind.store(4u, std::memory_order_relaxed);
-		if (effectivePadSplat)
+		if (effectivePadSplat || hostDotPortGate.active)
 		{
 			outCtx.frameIndex = params->firstFrameIndex;
 			outCtx.frameCount = params->frameCount;
-			outCtx.padSplat = true;
+			outCtx.padSplat = effectivePadSplat;
+			outCtx.dp4aDotPort = hostDotPortGate.active;
+			outCtx.dp4aDotWaveSize = hostDotWaveSize;
 			outCtx.flowTime = 0.0f;
 			hasRouteWork = true;
 		}
@@ -1293,8 +1308,10 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 			outCtx.shareGeneration = gHostShareGeneration.load(std::memory_order_acquire);
 			outCtx.flowTime = FallbackFlowScale::ComputeFlowTime(
 				0.0f, action.frameIndex, action.frameCount, /*forceMultiGen=*/true);
+			outCtx.dp4aDotPort = hostDotPortGate.active;
+			outCtx.dp4aDotWaveSize = hostDotWaveSize;
 			gHostExecRouteKind.store(5u, std::memory_order_relaxed);
-			hasRouteWork = (outCtx.flowTime > 0.0f);
+			hasRouteWork = (outCtx.flowTime > 0.0f) || outCtx.dp4aDotPort;
 			break;
 		default:
 			break;
@@ -1316,6 +1333,7 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 		ExecuteGuard::SetLog(HostRouteLog);
 		xefg_cuda::SetLog(HostRouteLog);
 		xefg_wmma::SetLog(HostRouteLog);
+		xefg_dp4a_port::SetLog(HostRouteLog);
 	});
 	ExecuteGuard::SetHostPrepare(&PrepareHostExecute);
 	ExecuteGuard::SetHostPostExecute(&PostHostHudExecute);
@@ -1328,6 +1346,9 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 	if (!s.mfgPortInstalled)
 	{
 		xefg_cuda::InstallBlobCacheOnly(device, s.fgModule);
+		const auto dotDecision = xefg_dp4a_port::CheckDotProducts(device, vendorId, /*isRdna2=*/false);
+		gHostDotPortPreferred.store(dotDecision.level == xefg_dp4a_perf::DotSupportLevel::Preferred, std::memory_order_release);
+		gHostDotPortWaveSize.store(dotDecision.waveSize != 0u ? dotDecision.waveSize : 32u, std::memory_order_release);
 		return;
 	}
 
@@ -1383,6 +1404,12 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 	else
 	{
 		Log::Info("Host WMMA route inactive: {}", wmmaReason);
+	}
+
+	{
+		const auto dotDecision = xefg_dp4a_port::CheckDotProducts(device, vendorId, xefg_wmma::IsRdna2());
+		gHostDotPortPreferred.store(dotDecision.level == xefg_dp4a_perf::DotSupportLevel::Preferred, std::memory_order_release);
+		gHostDotPortWaveSize.store(dotDecision.waveSize != 0u ? dotDecision.waveSize : 32u, std::memory_order_release);
 	}
 
 	const auto curPath = Plugin::options.path.load(std::memory_order_relaxed);
@@ -2122,16 +2149,35 @@ xefg_swapchain_result_t Impl_Destroy(const RealXeFgApi& api, xefg_swapchain_hand
 
 	const xefg_swapchain_result_t res = api.Destroy(hSwapChain);
 	bool noMoreContexts = false;
+	ID3D12Device* destroyedDevice = nullptr;
+	bool deviceStillInUse = false;
 	{
 		auto& s = State();
 		std::lock_guard lock(s.mutex);
-		s.contexts.erase(hSwapChain);
+		if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
+		{
+			destroyedDevice = it->second.device;
+			s.contexts.erase(it);
+		}
+		if (destroyedDevice)
+		{
+			for (const auto& [h, entry] : s.contexts)
+			{
+				if (entry.device == destroyedDevice)
+				{
+					deviceStillInUse = true;
+					break;
+				}
+			}
+		}
 		s.splatInputsLogged.clear();
 		noMoreContexts = s.contexts.empty();
 	}
 	gHostShareGeneration.fetch_add(1u, std::memory_order_acq_rel);
 	xefg_wmma::InvalidateShareFlows(nullptr);
 	xefg_cuda::ContextRetired();
+	if (destroyedDevice && !deviceStillInUse)
+		xefg_dp4a_port::Release(destroyedDevice);
 	if (noMoreContexts)
 	{
 		gHostAttached.store(false, std::memory_order_release);

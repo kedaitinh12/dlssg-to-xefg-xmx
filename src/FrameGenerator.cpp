@@ -4531,8 +4531,17 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	{
 		dp4aDotProbed = true;
 		const uint32_t vid = Plugin::gpuVendorId.load(std::memory_order_relaxed);
-		dp4aDotPreferred = !vkd3dInterop &&
-			xefg_dp4a_port::CheckDotProductsPreferred(device.Get(), vid, xefg_wmma::IsRdna2(), dp4aDotWaveSize);
+		if (!vkd3dInterop)
+		{
+			const auto dotDecision = xefg_dp4a_port::CheckDotProducts(device.Get(), vid, xefg_wmma::IsRdna2());
+			dp4aDotPreferred = (dotDecision.level == xefg_dp4a_perf::DotSupportLevel::Preferred);
+			dp4aDotWaveSize = dotDecision.waveSize != 0u ? dotDecision.waveSize : 32u;
+		}
+		else
+		{
+			dp4aDotPreferred = false;
+			dp4aDotWaveSize = 32u;
+		}
 	}
 	const auto dotPortGate = xefg_dp4a_perf::ResolveDotPortGate({
 		static_cast<int32_t>(execRuntimePath),

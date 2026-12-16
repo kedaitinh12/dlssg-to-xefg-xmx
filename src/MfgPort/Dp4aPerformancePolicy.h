@@ -9,6 +9,7 @@
 #include "CrashLatchPolicy.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -253,6 +254,182 @@ inline std::string FormatDp4aPerfStateLog(std::string_view state, std::string_vi
 	out += "\",\"reason\":\"";
 	out += reason;
 	out += "\"";
+	return out;
+}
+
+// ---- v17r99: Upstream-aligned DotProduct DXIL support level & env policy -----------------------------
+
+enum class DotSupportLevel : uint8_t
+{
+	None = 0,
+	Usable = 1,
+	Preferred = 2,
+};
+
+inline constexpr const char* DotSupportLevelName(DotSupportLevel level) noexcept
+{
+	switch (level)
+	{
+	case DotSupportLevel::Preferred: return "preferred";
+	case DotSupportLevel::Usable:    return "usable";
+	case DotSupportLevel::None:
+	default:                         return "none";
+	}
+}
+
+namespace detail
+{
+	inline constexpr char DotToLowerAscii(char c) noexcept
+	{
+		return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : c;
+	}
+
+	inline constexpr std::string_view DotTrimAscii(std::string_view s) noexcept
+	{
+		while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n'))
+			s.remove_prefix(1);
+		while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n'))
+			s.remove_suffix(1);
+		return s;
+	}
+
+	inline constexpr bool DotEqualsIgnoreCaseAscii(std::string_view a, std::string_view b) noexcept
+	{
+		if (a.size() != b.size())
+			return false;
+		for (size_t i = 0; i < a.size(); ++i)
+		{
+			if (DotToLowerAscii(a[i]) != DotToLowerAscii(b[i]))
+				return false;
+		}
+		return true;
+	}
+
+	inline constexpr std::optional<bool> ParseDotPrimaryBool(std::string_view raw, bool& invalid) noexcept
+	{
+		invalid = false;
+		const std::string_view v = DotTrimAscii(raw);
+		if (v.empty())
+			return std::nullopt;
+		if (v == "1" || DotEqualsIgnoreCaseAscii(v, "on") || DotEqualsIgnoreCaseAscii(v, "true") || DotEqualsIgnoreCaseAscii(v, "yes"))
+			return true;
+		if (v == "0" || DotEqualsIgnoreCaseAscii(v, "off") || DotEqualsIgnoreCaseAscii(v, "false") || DotEqualsIgnoreCaseAscii(v, "no"))
+			return false;
+		invalid = true;
+		return std::nullopt;
+	}
+
+	inline constexpr std::optional<bool> ParseDotUpstreamBool(std::string_view raw) noexcept
+	{
+		const std::string_view v = DotTrimAscii(raw);
+		if (v.empty())
+			return std::nullopt;
+		return v.front() != '0';
+	}
+} // namespace detail
+
+struct DotSupportInput
+{
+	bool hasDevice = false;
+	bool isRdna2 = false;          // AMD RDNA 2 (GFX10.3)
+	bool sm66 = false;             // D3D_SHADER_MODEL_6_6 or higher
+	bool waveOps = false;          // D3D12_OPTIONS1.WaveOps
+	uint32_t waveMin = 0u;
+	uint32_t waveMax = 0u;
+	std::optional<std::string_view> primaryEnv; // XEFG_DOT_PORT
+	std::optional<std::string_view> aliasEnv;   // DLSSG_TO_XEFG_DOT
+	std::optional<std::string_view> waveEnv;    // DLSSG_TO_XEFG_DOT_WAVE ("32" or "64")
+};
+
+struct DotSupportDecision
+{
+	DotSupportLevel level = DotSupportLevel::None;
+	uint32_t waveSize = 0u;
+	const char* reason = "none";
+	const char* envSource = nullptr; // "XEFG_DOT_PORT" or "DLSSG_TO_XEFG_DOT" when env decided or invalid
+	bool envInvalid = false;         // true when XEFG_DOT_PORT was non-empty and invalid (blocks alias)
+};
+
+// Matches upstream D3D12OnVk::DotSettings + v17r98 env precedence rules:
+// - SM 6.6 + WaveOps + wave 32/64 -> Usable on any vendor.
+// - Preferred only on RDNA 2 or when opted in via XEFG_DOT_PORT=1 / DLSSG_TO_XEFG_DOT=1.
+// - XEFG_DOT_PORT=0 / DLSSG_TO_XEFG_DOT=0 disables even on RDNA 2 (None).
+// - XEFG_DOT_PORT > DLSSG_TO_XEFG_DOT; empty/whitespace = unset; invalid primary blocks alias.
+inline constexpr DotSupportDecision ResolveDotSupport(const DotSupportInput& in) noexcept
+{
+	if (!in.hasDevice)
+		return { DotSupportLevel::None, 0u, "no_device", nullptr, false };
+	if (!in.sm66)
+		return { DotSupportLevel::None, 0u, "no_sm66", nullptr, false };
+	if (!in.waveOps)
+		return { DotSupportLevel::None, 0u, "no_wave_ops", nullptr, false };
+
+	const bool has32 = (in.waveMin <= 32u && in.waveMax >= 32u);
+	const bool has64 = (in.waveMin <= 64u && in.waveMax >= 64u);
+	if (!has32 && !has64)
+		return { DotSupportLevel::None, 0u, "unsupported_wave_size", nullptr, false };
+
+	uint32_t wave = has32 ? 32u : 64u;
+	if (in.waveEnv.has_value())
+	{
+		const std::string_view w = detail::DotTrimAscii(*in.waveEnv);
+		if (w == "64" && has64)
+			wave = 64u;
+		else if (w == "32" && has32)
+			wave = 32u;
+	}
+
+	if (in.primaryEnv.has_value())
+	{
+		bool inv = false;
+		if (const auto parsed = detail::ParseDotPrimaryBool(*in.primaryEnv, inv); parsed.has_value())
+		{
+			if (!*parsed)
+				return { DotSupportLevel::None, wave, "env_disabled", "XEFG_DOT_PORT", false };
+			return { DotSupportLevel::Preferred, wave, "env_forced", "XEFG_DOT_PORT", false };
+		}
+		if (inv)
+		{
+			if (in.isRdna2)
+				return { DotSupportLevel::Preferred, wave, "rdna2_default_invalid_env", "XEFG_DOT_PORT", true };
+			return { DotSupportLevel::Usable, wave, "usable_invalid_env", "XEFG_DOT_PORT", true };
+		}
+	}
+
+	if (in.aliasEnv.has_value())
+	{
+		if (const auto parsed = detail::ParseDotUpstreamBool(*in.aliasEnv); parsed.has_value())
+		{
+			if (!*parsed)
+				return { DotSupportLevel::None, wave, "env_disabled", "DLSSG_TO_XEFG_DOT", false };
+			return { DotSupportLevel::Preferred, wave, "env_forced", "DLSSG_TO_XEFG_DOT", false };
+		}
+	}
+
+	if (in.isRdna2)
+		return { DotSupportLevel::Preferred, wave, "rdna2_default", nullptr, false };
+	return { DotSupportLevel::Usable, wave, "sm66_usable", nullptr, false };
+}
+
+inline std::string FormatDotPortSupportLog(const DotSupportDecision& d)
+{
+	std::string out;
+	out.reserve(96u);
+	out += "\"level\":\"";
+	out += DotSupportLevelName(d.level);
+	out += "\",\"wave\":";
+	out += std::to_string(d.waveSize);
+	out += ",\"reason\":\"";
+	out += d.reason ? d.reason : "none";
+	out += "\"";
+	if (d.envSource)
+	{
+		out += ",\"src\":\"";
+		out += d.envSource;
+		out += "\"";
+	}
+	if (d.envInvalid)
+		out += ",\"invalid\":true";
 	return out;
 }
 
