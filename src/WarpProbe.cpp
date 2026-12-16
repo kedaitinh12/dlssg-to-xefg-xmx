@@ -86,7 +86,10 @@ UINT WINAPI Detour_GetRawInputBuffer(PRAWINPUT pData, PUINT pcbSize, UINT cbSize
 				break;
 
 			AccumulateRawMouse(cur, static_cast<std::size_t>(dwSize));
-			cur = NEXTRAWINPUTBLOCK(cur);
+			// NEXTRAWINPUTBLOCK without its QWORD typedef (not declared under this project's Windows.h
+			// settings): the next block starts at the 8-byte aligned end of this one
+			const auto next = (reinterpret_cast<uintptr_t>(cur) + dwSize + 7u) & ~static_cast<uintptr_t>(7u);
+			cur = reinterpret_cast<PRAWINPUT>(next);
 		}
 	}
 	return count;

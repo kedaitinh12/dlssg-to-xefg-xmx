@@ -553,6 +553,7 @@ assert "class LagEstimator" in wpp and "class WarpProbeSession" in wpp
 assert "XEFG_WARP_PROBE" in wpc
 assert "GetRawInputData" in wpc and "GetRawInputBuffer" in wpc
 assert "MOUSE_MOVE_ABSOLUTE" in wpc and "RIM_TYPEMOUSE" in wpc
+assert "NEXTRAWINPUTBLOCK(" not in wpc  # needs QWORD, undeclared in the MSVC build (CI #514)
 assert 'Log::Info("warp_probe {}", logJson)' in wpc
 assert "src" + chr(92) + "WarpProbe.cpp" in vcx
 assert "src" + chr(92) + "WarpProbe.h" in vcx
