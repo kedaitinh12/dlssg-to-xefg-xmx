@@ -6,6 +6,11 @@
 // VulkanPolicy::SelectCoopMatWorkgroupSize, WG_SWIZZLE 8), with VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR, and
 // prints one "coopmat_isa" line per pipeline in the in-game log format, so xefg_rdna3_linux_isa_stats.sh reads it.
 //
+// Third mode, --raw <folder with manifest.tsv>: builds arbitrary SPIR-V kernels listed in manifest.tsv (name, header,
+// kind, lanes, source, defines; tools/extract_upstream_spirv.py writes it for upstream dlssg-to-xefg's network port
+// kernels), with a required subgroup size of 32 for "coop" kernels and of the manifest's lanes for "dot" ones, no
+// specialization constants, and prints one "upstream_isa" line per pipeline.
+//
 // Second mode, --dot-fuse <.../xefg_mfg_programs/vulkan>: builds every XeFG program that has packed 4x8-bit dots twice,
 // as shipped and after xvk::FuseDotAccumulate (the runtime's dot_fuse), and compares the driver's statistics.
 //
@@ -219,7 +224,7 @@ bool HasPackedDot(const std::vector<uint32_t>& w)
 
 // Builds one compute pipeline with statistics capture; returns "" on success and fills stats (name -> value text)
 std::string BuildAndStat(const Vk& vk, VkDevice dev, const std::vector<uint32_t>& words, uint32_t pushSize,
-	const VkSpecializationInfo* spec, bool wave32, std::vector<std::pair<std::string, std::string>>& stats,
+	const VkSpecializationInfo* spec, uint32_t requiredSubgroup, std::vector<std::pair<std::string, std::string>>& stats,
 	uint32_t& waveOut)
 {
 	const auto refl = Reflect(words);
@@ -246,11 +251,11 @@ std::string BuildAndStat(const Vk& vk, VkDevice dev, const std::vector<uint32_t>
 	smi.pCode = words.data();
 	VkShaderModule mod = VK_NULL_HANDLE;
 	vk.vkCreateShaderModule(dev, &smi, nullptr, &mod);
-	VkPipelineShaderStageRequiredSubgroupSizeCreateInfo req{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, nullptr, 32u };
+	VkPipelineShaderStageRequiredSubgroupSizeCreateInfo req{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, nullptr, requiredSubgroup };
 	VkComputePipelineCreateInfo cpi{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
 	cpi.flags = VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
-	cpi.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, wave32 ? &req : nullptr,
-		wave32 ? VkPipelineShaderStageCreateFlags(VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT) : 0u,
+	cpi.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, requiredSubgroup ? &req : nullptr,
+		requiredSubgroup ? VkPipelineShaderStageCreateFlags(VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT) : 0u,
 		VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", spec };
 	cpi.layout = layout;
 	VkPipeline pipe = VK_NULL_HANDLE;
@@ -336,8 +341,8 @@ int RunDotFuse(const Vk& vk, VkDevice dev, uint32_t pushSize, const fs::path& di
 			continue;
 		std::vector<std::pair<std::string, std::string>> sOff, sOn;
 		uint32_t waveOff = 0, waveOn = 0;
-		const std::string e1 = BuildAndStat(vk, dev, off, pushSize, nullptr, false, sOff, waveOff);
-		const std::string e2 = e1.empty() ? BuildAndStat(vk, dev, on, pushSize, nullptr, false, sOn, waveOn) : std::string();
+		const std::string e1 = BuildAndStat(vk, dev, off, pushSize, nullptr, 0u, sOff, waveOff);
+		const std::string e2 = e1.empty() ? BuildAndStat(vk, dev, on, pushSize, nullptr, 0u, sOn, waveOn) : std::string();
 		if (!e1.empty() || !e2.empty())
 		{
 			std::printf("[offline] [warn] dot_fuse_isa \"program\":\"%s\",\"error\":\"%s\"\n",
@@ -397,6 +402,58 @@ int RunDotFuse(const Vk& vk, VkDevice dev, uint32_t pushSize, const fs::path& di
 	}
 	return compared ? 0 : 5;
 }
+// --raw: one manifest.tsv row per kernel, the .spv in <dir>/<header>/<name>.spv
+int RunRaw(const Vk& vk, VkDevice dev, uint32_t pushSize, const fs::path& dir)
+{
+	std::ifstream mf(dir / "manifest.tsv");
+	if (!mf)
+	{
+		std::fprintf(stderr, "error: %s has no manifest.tsv\n", dir.c_str());
+		return 2;
+	}
+	std::string line;
+	std::getline(mf, line); // header row
+	uint32_t built = 0, failed = 0;
+	while (std::getline(mf, line))
+	{
+		std::vector<std::string> col;
+		size_t at = 0;
+		for (;;)
+		{
+			const size_t tab = line.find('\t', at);
+			col.push_back(line.substr(at, tab == std::string::npos ? std::string::npos : tab - at));
+			if (tab == std::string::npos)
+				break;
+			at = tab + 1;
+		}
+		if (col.size() < 6 || col[0].empty())
+			continue;
+		const std::string& name = col[0];
+		const std::string& header = col[1];
+		const bool dot = col[2] == "dot";
+		const uint32_t lanes = col[3] == "64" ? 64u : 32u; // strtoul would pull in glibc 2.38 (__isoc23_strtoul)
+		const uint32_t required = dot ? (lanes == 64u ? 64u : 32u) : 32u;
+		const auto words = ReadSpv(dir / header / (name + ".spv"));
+		std::vector<std::pair<std::string, std::string>> stats;
+		uint32_t wave = 0;
+		const std::string err = words.empty() ? std::string("missing .spv")
+			: BuildAndStat(vk, dev, words, pushSize, nullptr, required, stats, wave);
+		if (!err.empty())
+		{
+			std::printf("[offline] [warn] upstream_isa \"name\":\"%s\",\"header\":\"%s\",\"error\":\"%s\"\n",
+				Sanitize(name.c_str()).c_str(), Sanitize(header.c_str()).c_str(), Sanitize(err.c_str()).c_str());
+			++failed;
+			continue;
+		}
+		std::printf("[offline] [info] upstream_isa \"name\":\"%s\",\"header\":\"%s\",\"kind\":\"%s\",\"source\":\"%s\","
+			"\"defines\":\"%s\",\"wave\":%u,\"stats\":\"%s\"\n",
+			Sanitize(name.c_str()).c_str(), Sanitize(header.c_str()).c_str(), dot ? "dot" : "coop",
+			Sanitize(col[4].c_str()).c_str(), Sanitize(col[5].c_str()).c_str(), wave, JoinStats(stats).c_str());
+		++built;
+	}
+	std::printf("[offline] [info] upstream_isa_offline \"pipelines\":%u,\"failed\":%u\n", built, failed);
+	return failed && !built ? 5 : 0;
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -407,13 +464,19 @@ int main(int argc, char** argv)
 		return 2;
 	}
 	const bool dotFuseMode = std::strcmp(argv[1], "--dot-fuse") == 0;
+	const bool rawMode = std::strcmp(argv[1], "--raw") == 0;
+	if (rawMode && argc < 3)
+	{
+		std::fprintf(stderr, "usage: %s --raw <folder with manifest.tsv>\n", argv[0]);
+		return 2;
+	}
 	if (dotFuseMode && argc < 3)
 	{
 		std::fprintf(stderr, "usage: %s --dot-fuse <xefg_mfg_programs/vulkan folder>\n", argv[0]);
 		return 2;
 	}
-	const fs::path root = dotFuseMode ? fs::path(argv[2]) : fs::path(argv[1]);
-	const bool allSets = !dotFuseMode && argc > 2 && std::strcmp(argv[2], "--all-sets") == 0;
+	const fs::path root = (dotFuseMode || rawMode) ? fs::path(argv[2]) : fs::path(argv[1]);
+	const bool allSets = !dotFuseMode && !rawMode && argc > 2 && std::strcmp(argv[2], "--all-sets") == 0;
 	if (!fs::is_directory(root))
 	{
 		std::fprintf(stderr, "error: %s is not a folder\n", root.c_str());
@@ -514,8 +577,20 @@ int main(int argc, char** argv)
 		enable.push_back(e);
 	}
 
+	// VK_EXT_cooperative_matrix_maintenance1 (element coordinates, used by upstream's port kernels): enabled when listed.
+	// The headers here may not have its feature struct yet, so it is declared by hand like upstream's D3D12OnVk.cpp
+	struct CoopMaint1Features
+	{
+		VkStructureType sType = static_cast<VkStructureType>(1000659000);
+		void* pNext = nullptr;
+		VkBool32 f[5]{};
+	} maint1{};
+	const bool hasMaint1 = hasExt("VK_EXT_cooperative_matrix_maintenance1");
+	if (hasMaint1)
+		enable.push_back("VK_EXT_cooperative_matrix_maintenance1");
+
 	// Every feature the device has, as the runtime enables what its shaders need
-	VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR execFeat{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR };
+	VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR execFeat{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR, hasMaint1 ? &maint1 : nullptr };
 	VkPhysicalDeviceCooperativeMatrixFeaturesKHR coopFeat{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR, &execFeat };
 	VkPhysicalDeviceVulkan13Features f13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &coopFeat };
 	VkPhysicalDeviceVulkan12Features f12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &f13 };
@@ -566,10 +641,17 @@ int main(int argc, char** argv)
 	std::printf("[offline] [info] coopmat_route_vk \"state\":\"active\",\"vendor\":%u,\"arch\":\"offline\",\"tile\":\"16x16x16\","
 		"\"subgroup\":32,\"isa_stats\":true,\"gpu\":\"%s\",\"device_id\":\"0x%04x\"\n",
 		props.vendorID, Sanitize(props.deviceName).c_str(), props.deviceID);
-	std::printf("[offline] [info] coopmat_device \"driver_name\":\"%s\",\"driver_info\":\"%s\"\n",
-		driverName.c_str(), driverInfo.c_str());
+	std::printf("[offline] [info] coopmat_device \"driver_name\":\"%s\",\"driver_info\":\"%s\",\"coop_maintenance1\":%s\n",
+		driverName.c_str(), driverInfo.c_str(), hasMaint1 ? "true" : "false");
 
 	const uint32_t pushLimit = std::min<uint32_t>(props.limits.maxPushConstantsSize, 256u);
+	if (rawMode)
+	{
+		const int rc = RunRaw(vk, dev, pushLimit, root);
+		vk.vkDestroyDevice(dev, nullptr);
+		vk.vkDestroyInstance(inst, nullptr);
+		return rc;
+	}
 	if (dotFuseMode)
 	{
 		const int rc = RunDotFuse(vk, dev, pushLimit,
