@@ -42,6 +42,7 @@ sources=(
 	src/MfgPort/Dp4aPort.h
 	src/MfgPort/Dp4aPort.cpp
 	src/MfgPort/AdapterArch.h
+	src/MfgPort/HagsPolicy.h
 	src/MfgPort/Dp4aNetworkPort.h
 	src/MfgPort/Dp4aNetworkPort.cpp
 	src/MfgPort/NetworkPortPolicy.h

@@ -22,13 +22,18 @@
 #endif
 #endif
 
+#include "HagsPolicy.h"
+
 #include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <cwctype>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace adapter_identity
 {
@@ -346,6 +351,109 @@ struct KmtQueryDeviceIds
 constexpr UINT kKmtQaiUmdDriverName = 1;
 constexpr UINT kKmtQaiAdapterRegistryInfo = 8;
 constexpr UINT kKmtQaiPhysicalAdapterDeviceIds = 31;
+constexpr UINT kKmtQaiWddm27Caps = 70;
+
+struct KmtWddm27Caps
+{
+    UINT Value;
+};
+static_assert(sizeof(KmtWddm27Caps) == 4);
+
+struct HagsOsVersionInfoW
+{
+    ULONG dwOSVersionInfoSize;
+    ULONG dwMajorVersion;
+    ULONG dwMinorVersion;
+    ULONG dwBuildNumber;
+    ULONG dwPlatformId;
+    wchar_t szCSDVersion[128];
+};
+
+inline bool QueryWddm27Caps(const LUID& luid, uint32_t& capsOut) noexcept
+{
+    capsOut = 0u;
+    using OpenFn = LONG (WINAPI*)(KmtOpenAdapterFromLuid*);
+    using QueryFn = LONG (WINAPI*)(const KmtQueryAdapterInfo*);
+    using CloseFn = LONG (WINAPI*)(const KmtCloseAdapter*);
+
+    HMODULE gdi = GetModuleHandleW(L"gdi32.dll");
+    bool loadedHere = false;
+    if (!gdi)
+    {
+        gdi = LoadLibraryExW(L"gdi32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        loadedHere = (gdi != nullptr);
+    }
+    if (!gdi)
+        return false;
+
+    auto* openAdapter = reinterpret_cast<OpenFn>(GetProcAddress(gdi, "D3DKMTOpenAdapterFromLuid"));
+    auto* queryInfo = reinterpret_cast<QueryFn>(GetProcAddress(gdi, "D3DKMTQueryAdapterInfo"));
+    auto* closeAdapter = reinterpret_cast<CloseFn>(GetProcAddress(gdi, "D3DKMTCloseAdapter"));
+    if (!openAdapter || !queryInfo || !closeAdapter)
+    {
+        if (loadedHere) FreeLibrary(gdi);
+        return false;
+    }
+
+    KmtOpenAdapterFromLuid openParams{};
+    openParams.AdapterLuid = luid;
+    if (openAdapter(&openParams) < 0 || openParams.hAdapter == 0)
+    {
+        if (loadedHere) FreeLibrary(gdi);
+        return false;
+    }
+
+    KmtWddm27Caps caps{};
+    KmtQueryAdapterInfo q{};
+    q.hAdapter = openParams.hAdapter;
+    q.Type = kKmtQaiWddm27Caps;
+    q.pPrivateDriverData = &caps;
+    q.PrivateDriverDataSize = sizeof(caps);
+    const LONG st = queryInfo(&q);
+
+    KmtCloseAdapter closeParams{};
+    closeParams.hAdapter = openParams.hAdapter;
+    closeAdapter(&closeParams);
+    if (loadedHere) FreeLibrary(gdi);
+
+    if (st < 0)
+        return false;
+    capsOut = static_cast<uint32_t>(caps.Value);
+    return true;
+}
+
+inline std::optional<uint32_t> ReadHwSchMode() noexcept
+{
+    DWORD val = 0u;
+    DWORD sz = sizeof(val);
+    const LSTATUS st = RegGetValueW(
+        HKEY_LOCAL_MACHINE,
+        L"SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers",
+        L"HwSchMode",
+        RRF_RT_REG_DWORD,
+        nullptr,
+        &val,
+        &sz);
+    if (st != ERROR_SUCCESS)
+        return std::nullopt;
+    return static_cast<uint32_t>(val);
+}
+
+inline uint32_t QueryWindowsBuild() noexcept
+{
+    using RtlGetVersionFn = LONG (WINAPI*)(HagsOsVersionInfoW*);
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    if (!ntdll)
+        return 0u;
+    auto* fn = reinterpret_cast<RtlGetVersionFn>(GetProcAddress(ntdll, "RtlGetVersion"));
+    if (!fn)
+        return 0u;
+    HagsOsVersionInfoW vi{};
+    vi.dwOSVersionInfoSize = sizeof(vi);
+    if (fn(&vi) < 0)
+        return 0u;
+    return static_cast<uint32_t>(vi.dwBuildNumber);
+}
 
 inline bool ProbeD3dkmt(const LUID& luid, uint32_t& vendorId, uint32_t& deviceId,
     uint32_t& subSysId, uint32_t& revision, std::wstring& description,
@@ -638,5 +746,76 @@ inline ProbeResult Probe(const LUID& luid) noexcept
     }
 
     return result;
+}
+
+struct HagsProbeResult
+{
+    HagsPolicy::State state{ HagsPolicy::State::Unknown };
+    bool querySucceeded{ false };
+    bool supported{ false };
+    bool running{ false };
+    uint32_t rawCaps{ 0u };
+    std::optional<uint32_t> mode;
+    uint32_t build{ 0u };
+};
+
+inline HagsProbeResult ProbeHags(const LUID& luid) noexcept
+{
+    HagsProbeResult out{};
+    uint32_t caps = 0u;
+    std::optional<bool> runningOpt;
+    if (detail::QueryWddm27Caps(luid, caps))
+    {
+        out.querySucceeded = true;
+        out.rawCaps = caps;
+        out.supported = HagsPolicy::SupportedInCaps(caps);
+        out.running = HagsPolicy::EnabledInCaps(caps);
+        runningOpt = out.running;
+    }
+    out.mode = detail::ReadHwSchMode();
+    out.build = detail::QueryWindowsBuild();
+    out.state = HagsPolicy::Resolve(runningOpt, out.mode, out.build);
+    return out;
+}
+
+inline std::string FormatHagsJson(const HagsProbeResult& h)
+{
+    char modeBuf[24]{};
+    if (h.mode.has_value())
+        std::snprintf(modeBuf, sizeof(modeBuf), "%u", *h.mode);
+    else
+        std::snprintf(modeBuf, sizeof(modeBuf), "null");
+
+    char buf[160]{};
+    std::snprintf(buf, sizeof(buf),
+        "{\"state\":\"%s\",\"supported\":%s,\"mode\":%s,\"build\":%u}",
+        HagsPolicy::StateName(h.state),
+        h.supported ? "true" : "false",
+        modeBuf,
+        h.build);
+    return buf;
+}
+
+inline bool MarkHagsLoggedForLuid(const LUID& luid) noexcept
+{
+    try
+    {
+        const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(luid.HighPart)) << 32) |
+            static_cast<uint64_t>(luid.LowPart);
+        static std::mutex sMutex;
+        static std::vector<uint64_t> sLogged;
+        std::lock_guard<std::mutex> lock(sMutex);
+        for (uint64_t existing : sLogged)
+        {
+            if (existing == key)
+                return false;
+        }
+        sLogged.push_back(key);
+        return true;
+    }
+    catch (...)
+    {
+        return false;
+    }
 }
 } // namespace adapter_identity

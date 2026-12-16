@@ -19,6 +19,7 @@
 #include "MfgPort/Cuda/CudaPolicy.h"
 #include "MfgPort/Dp4aPerformancePolicy.h"
 #include "MfgPort/NetworkPortPolicy.h"
+#include "MfgPort/HagsPolicy.h"
 #include "MfgPort/Dp4aShaders/PortDot.h"
 #include "vulkan/Vkd3dInteropPolicy.h"
 #include "AmdLinAlgUnlockPolicy.h"
@@ -6522,6 +6523,101 @@ int main()
 				CHECK(cK32R50_11.MT == 1u && cK32R50_11.NT == 2u && cK32R50_11.WAVES == 6u && cK32R50_11.KSPLIT == 3u);
 			}
 		}
+	}
+
+	// v17r103: Part A (EnableInterp=0 -> 1 resume reset) + Part B (HagsPolicy)
+	{
+		// Part A: kInterpResume formatting and enabled -> disabled -> enabled -> enabled simulation
+		CHECK(FgResetPolicy::FormatReasons(FgResetPolicy::kInterpResume) == "interp_resume");
+		CHECK(FgResetPolicy::FormatReasons(FgResetPolicy::kGameReset | FgResetPolicy::kInterpResume) == "game_reset,interp_resume");
+
+		FgResetPolicy::InterpResumeSimulator sim{};
+		// Warmup frame 0 -> establishes previous frame
+		const auto s0 = sim.OnCapturedFrame(/*captured=*/true);
+		CHECK(!s0.pairValid && !s0.resetHistory);
+		// Frame 1 (enabled): pairValid=1
+		const auto s1 = sim.OnCapturedFrame(/*captured=*/true);
+		CHECK(s1.pairValid && !s1.resetHistory && s1.resetMask == 0u);
+		const uint64_t genBeforeDisable = sim.shareFlowsGeneration;
+		// Frame 2 (disabled): invalidates frames, arms resumeReset, bumps shareFlowsGeneration
+		sim.OnInterpDisabled();
+		CHECK(!sim.frameValid[0] && !sim.frameValid[1] && sim.resumeReset);
+		CHECK(sim.shareFlowsGeneration == genBeforeDisable + 1u);
+		// Frame 3 (enabled, resume): pairValid=0, resetHistory=1, kInterpResume set, resumeReset cleared
+		const auto s3 = sim.OnCapturedFrame(/*captured=*/true);
+		CHECK(!s3.pairValid && s3.resetHistory && (s3.resetMask == FgResetPolicy::kInterpResume) && !sim.resumeReset);
+		// Frame 4 (enabled): pairs (Frame 3, Frame 4) with prev.resetHistory=1, pairValid=1
+		const auto s4 = sim.OnCapturedFrame(/*captured=*/true);
+		CHECK(s4.pairValid && !s4.resetHistory && s4.prevResetHistory && s4.resetMask == 0u);
+
+		// Uncaptured resume frame keeps resumeReset armed until capture succeeds
+		sim.OnInterpDisabled();
+		const auto sFail = sim.OnCapturedFrame(/*captured=*/false);
+		CHECK(!sFail.pairValid && sFail.resetHistory && sim.resumeReset);
+		const auto sOk = sim.OnCapturedFrame(/*captured=*/true);
+		CHECK(!sOk.pairValid && sOk.resetHistory && !sim.resumeReset);
+		const auto sPair = sim.OnCapturedFrame(/*captured=*/true);
+		CHECK(sPair.pairValid && !sPair.resetHistory && sPair.prevResetHistory);
+	}
+	{
+		// Part B: HagsPolicy (ported from larp-more-better crates/larp-gpu/src/hags.rs + Unknown)
+		using namespace HagsPolicy;
+		constexpr uint32_t kWin10 = 19045u;
+		constexpr uint32_t kWin11_24H2 = 26100u;
+
+		// Adapter running state wins over registry mode and build
+		const std::optional<uint32_t> modes[] = { std::nullopt, 0u, 1u, 2u };
+		const uint32_t builds[] = { kWin10, kWin11_24H2 };
+		for (const auto& m : modes)
+		{
+			for (uint32_t b : builds)
+				CHECK(Resolve(true, m, b) == State::Running);
+		}
+		for (uint32_t b : builds)
+		{
+			CHECK(Resolve(false, std::nullopt, b) == State::Off);
+			CHECK(Resolve(false, 0u, b) == State::Off);
+			CHECK(Resolve(false, 1u, b) == State::Off);
+			CHECK(Resolve(false, 2u, b) == State::AwaitingRestart);
+		}
+
+		// Missing HwSchMode falls back to Win11 default (>= 22000), Off (< 22000), or Unknown (build == 0)
+		CHECK(Resolve(std::nullopt, std::nullopt, kWin11_24H2) == State::Win11Default);
+		CHECK(Resolve(std::nullopt, std::nullopt, kFirstWin11Build) == State::Win11Default);
+		CHECK(Resolve(std::nullopt, std::nullopt, kFirstWin11Build - 1u) == State::Off);
+		CHECK(Resolve(std::nullopt, std::nullopt, kWin10) == State::Off);
+		CHECK(Resolve(std::nullopt, std::nullopt, 0u) == State::Unknown);
+
+		// Explicit HwSchMode decides when adapter query failed
+		for (uint32_t b : builds)
+		{
+			CHECK(Resolve(std::nullopt, 2u, b) == State::SetOn);
+			CHECK(Resolve(std::nullopt, 1u, b) == State::Off);
+			CHECK(Resolve(std::nullopt, 0u, b) == State::Off);
+		}
+		CHECK(Resolve(std::nullopt, 7u, kWin11_24H2) == State::Win11Default);
+		CHECK(Resolve(std::nullopt, 7u, kWin10) == State::Off);
+		CHECK(Resolve(std::nullopt, 7u, 0u) == State::Unknown);
+
+		// Caps bit helpers: bit 0 = supported, bit 1 = enabled/running
+		CHECK(EnabledInCaps(0b0010u));
+		CHECK(EnabledInCaps(0b0011u));
+		CHECK(EnabledInCaps(0xFFFFFFFFu));
+		CHECK(!EnabledInCaps(0u));
+		CHECK(!EnabledInCaps(0b0001u));
+		CHECK(!EnabledInCaps(0b0100u));
+		CHECK(!EnabledInCaps(0b1101u));
+		CHECK(SupportedInCaps(0b0001u));
+		CHECK(SupportedInCaps(0b0011u));
+		CHECK(!SupportedInCaps(0b0010u));
+
+		// All 6 state names
+		CHECK(std::string(StateName(State::Running)) == "running");
+		CHECK(std::string(StateName(State::AwaitingRestart)) == "awaiting_restart");
+		CHECK(std::string(StateName(State::Off)) == "off");
+		CHECK(std::string(StateName(State::SetOn)) == "set_on");
+		CHECK(std::string(StateName(State::Win11Default)) == "win11_default");
+		CHECK(std::string(StateName(State::Unknown)) == "unknown");
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

@@ -1382,6 +1382,15 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 	ExecuteGuard::SetHostPostExecute(&PostHostHudExecute);
 	xefg_wmma::InitPaddedSplatPrograms(MfgKernels::ProgramsDirectory());
 
+	{
+		const LUID hagsLuid = device->GetAdapterLuid();
+		if (adapter_identity::MarkHagsLoggedForLuid(hagsLuid))
+		{
+			const auto hags = adapter_identity::ProbeHags(hagsLuid);
+			Log::Info("hags {}", adapter_identity::FormatHagsJson(hags));
+		}
+	}
+
 	Plugin::cudaSupport.store(Plugin::CudaSupport::Unsupported, std::memory_order_release);
 	Plugin::wmmaSupport.store(Plugin::WmmaSupport::Unsupported, std::memory_order_release);
 	s.hostWmmaD3D12Ready = false;

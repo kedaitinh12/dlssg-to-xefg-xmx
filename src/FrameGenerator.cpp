@@ -1635,6 +1635,15 @@ static int32_t NativeModel(ID3D12Device* device)
 	static const int32_t model = [device]
 		{
 			const auto probe = device ? adapter_identity::Probe(device->GetAdapterLuid()) : adapter_identity::ProbeResult{};
+			if (device)
+			{
+				const LUID hagsLuid = device->GetAdapterLuid();
+				if (adapter_identity::MarkHagsLoggedForLuid(hagsLuid))
+				{
+					const auto hags = adapter_identity::ProbeHags(hagsLuid);
+					Log::Info("hags {}", adapter_identity::FormatHagsJson(hags));
+				}
+			}
 			if (probe.vendorId != 0)
 				Plugin::gpuVendorId.store(probe.vendorId, std::memory_order_relaxed);
 			const bool isRealIntel = (probe.vendorId == 0x8086);
@@ -3726,7 +3735,14 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	}
 	if (captured)
 		context->lastRealFrameTickMs = nowTickMs;
-	if (resetMask & (FgResetPolicy::kGameReset | FgResetPolicy::kLongPause))
+	if (context->resumeReset)
+	{
+		reset = true;
+		resetMask |= FgResetPolicy::kInterpResume;
+		if (captured)
+			context->resumeReset = false;
+	}
+	if (resetMask & (FgResetPolicy::kGameReset | FgResetPolicy::kLongPause | FgResetPolicy::kInterpResume))
 	{
 		hudTierState.NotifyTransition(nowTickMs);
 		LogPendingHudOverlayExit();
@@ -5090,7 +5106,11 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	{
 		if (context)
 		{
+			for (auto& f : context->frames)
+				f.valid = false;
 			context->pairValid = false;
+			context->resumeReset = true;
+			++context->shareFlowsGeneration;
 			context->consecutiveExecuteFailures = 0;
 			context->stallCooldownEvaluations = 0;
 			context->stallCooldownUntilMs = 0;

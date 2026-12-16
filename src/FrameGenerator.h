@@ -102,6 +102,8 @@ private:
 
 		// The previous and the current real frame can be interpolated
 		bool pairValid = false;
+		// Armed when EnableInterp=0 invalidates buffered frames; triggers an internal reset on the next captured frame
+		bool resumeReset = false;
 		FgResetPolicy::Tracker resetLogTracker;
 		FgResetPolicy::GameResetStormDetector resetStormDetector;
 		uint32_t batchGeneratedThrough = 0;

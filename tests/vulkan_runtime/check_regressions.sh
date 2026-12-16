@@ -519,4 +519,28 @@ for hdr in [
 assert "pixels <= 700000ULL ? 0 : pixels <= 1500000ULL ? 1 : 2" in dnc
 assert "640ULL * 360ULL" not in dnc
 assert 'L"DLSSG_TO_XEFG_LINALG_TUNING"' in wmc
+
+# v17r103: Part A (D3D12 EnableInterp=0 resume reset) & Part B (HAGS probe + log)
+fgr = (Path("$root/src/FgResetPolicy.h")).read_text()
+fgh = (Path("$root/src/FrameGenerator.h")).read_text()
+aid = (Path("$root/src/MfgPort/AdapterIdentity.h")).read_text()
+hgp = (Path("$root/src/MfgPort/HagsPolicy.h")).read_text()
+assert "kInterpResume" in fgr and '"interp_resume"' in fgr
+assert "struct InterpResumeSimulator" in fgr
+assert "bool resumeReset = false;" in fgh
+# Verify !enableInterpFlag invalidates frames and arms resumeReset without touching outputs
+interp_off_idx = fg.index("if (!enableInterpFlag)")
+interp_off_block = fg[interp_off_idx:interp_off_idx + 450]
+assert "f.valid = false;" in interp_off_block
+assert "context->resumeReset = true;" in interp_off_block
+assert "++context->shareFlowsGeneration;" in interp_off_block
+assert "context->resumeReset" in fg and "FgResetPolicy::kInterpResume" in fg
+# HAGS policy + D3DKMT probe + once-per-LUID logging in DLSSG & Host
+assert "src\\MfgPort\\HagsPolicy.h" in vcx
+assert "kKmtQaiWddm27Caps = 70" in aid and "ProbeHags(" in aid and "FormatHagsJson(" in aid
+assert 'Log::Info("hags {}", adapter_identity::FormatHagsJson(hags))' in fg
+assert 'Log::Info("hags {}", adapter_identity::FormatHagsJson(hags))' in ho
+assert "State::Unknown" in hgp and "State::AwaitingRestart" in hgp
+# HwSchMode key path keeps its backslashes (single ones were C++ escapes: the read always failed)
+assert "SYSTEM" + chr(92) * 2 + "CurrentControlSet" + chr(92) * 2 + "Control" + chr(92) * 2 + "GraphicsDrivers" in aid
 PY
