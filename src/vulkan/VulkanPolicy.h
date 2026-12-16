@@ -2118,8 +2118,9 @@ namespace VulkanPolicy
 		// RDNA 3 / 3.5 (gfx1100..gfx1103 discrete + Phoenix/Hawk/Strix/Krackan APUs)
 		// Avoid bare 4-digit strings ("7900"/"7700") and exclude "HD " so legacy GCN 1 ("Radeon HD 7900/7700 Series") never misclassifies.
 		if ((deviceId >= 0x7440u && deviceId <= 0x74FFu) ||
+			deviceId == 0x73F0u ||
 			deviceId == 0x15BFu || deviceId == 0x15C8u || deviceId == 0x150Eu ||
-			deviceId == 0x1506u || deviceId == 0x1586u || deviceId == 0x1114u ||
+			deviceId == 0x1586u || deviceId == 0x1114u ||
 			(!isLegacyHd && (
 				up.find("RX 7") != std::string_view::npos ||
 				up.find("PRO W7") != std::string_view::npos ||
@@ -2146,12 +2147,14 @@ namespace VulkanPolicy
 		if (hasWmma16x16x16Wave32)
 			return AmdArch::Rdna3;
 
-		// RDNA 2 (gfx103x: Navi 21/22/23 0x73A0..0x73FF, Navi 24 0x7420..0x743F incl. RX 6500 XT/6400 0x743F,
-		// Steam Deck LCD Van Gogh 0x163F, Steam Deck OLED Sephiroth 0x1435, Rembrandt 0x1681/0x164D, Raphael 0x164E)
-		if ((deviceId >= 0x73A0u && deviceId <= 0x73FFu) ||
+		// RDNA 2 (gfx103x: Navi 21/22/23 0x73A0..0x73EF + 0x73FF [excluding Navi 33 0x73F0],
+		// Navi 24 0x7420..0x743F, Van Gogh 0x163F, Sephiroth 0x1435, Rembrandt 0x1681/0x164D,
+		// Raphael 0x164E, Granite Ridge 0x13C0, Mendocino/610M 0x1506)
+		if ((deviceId >= 0x73A0u && deviceId <= 0x73EFu) || deviceId == 0x73FFu ||
 			(deviceId >= 0x7420u && deviceId <= 0x743Fu) ||
 			deviceId == 0x1681u || deviceId == 0x163Fu || deviceId == 0x1435u ||
-			deviceId == 0x164Du || deviceId == 0x164Eu ||
+			deviceId == 0x164Du || deviceId == 0x164Eu || deviceId == 0x13C0u ||
+			deviceId == 0x1506u ||
 			(!isLegacyHd && (
 				up.find("RX 6") != std::string_view::npos ||
 				up.find("PRO W6") != std::string_view::npos ||
@@ -2360,14 +2363,14 @@ namespace VulkanPolicy
 	{
 		if (vendorId != 0x1002u)
 			return false;
-		if (deviceId >= 0x7440u && deviceId <= 0x74FFu)
+		if ((deviceId >= 0x7440u && deviceId <= 0x74FFu) || deviceId == 0x73F0u)
 			return false;
 		if (ClassifyAmdArch(vendorId, deviceId, name) != AmdArch::Rdna3)
 			return false;
 		if (isUma)
 			return true;
 		if (deviceId == 0x15BFu || deviceId == 0x15C8u || deviceId == 0x150Eu ||
-		    deviceId == 0x1506u || deviceId == 0x1586u || deviceId == 0x1114u)
+		    deviceId == 0x1586u || deviceId == 0x1114u)
 			return true;
 
 		char upBuf[128]{};

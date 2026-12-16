@@ -11,6 +11,7 @@
 //   fails for a kernel, only the affected part(s) fall back to XeFG stock shaders (logged once).
 
 #include "Dp4aNetworkPort.h"
+#include "AdapterArch.h"
 #include "Dp4aPerformancePolicy.h"
 
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
@@ -1231,14 +1232,18 @@ void SetLog(LogFn fn) noexcept
 	gLog.store(fn, std::memory_order_release);
 }
 
-xefg_dp4a_perf::DotSupportDecision CheckDotProducts(ID3D12Device* device, uint32_t vendorId, bool isRdna2) noexcept
+xefg_dp4a_perf::DotSupportDecision CheckDotProducts(ID3D12Device* device, uint32_t vendorId) noexcept
 {
 	xefg_dp4a_perf::DotSupportInput in{};
 	in.hasDevice = (device != nullptr);
-	in.isRdna2 = (vendorId == xefg_dp4a_perf::kVendorAmd) && isRdna2;
 
 	if (device)
 	{
+		const auto info = adapter_arch::ClassifyAdapterInfo(device->GetAdapterLuid());
+		const uint32_t effectiveVendor = (info.vendorId != 0u) ? info.vendorId : vendorId;
+		in.isRdna2 = (effectiveVendor == xefg_dp4a_perf::kVendorAmd) && (info.arch == VulkanPolicy::AmdArch::Rdna2);
+		in.archName = adapter_arch::AmdArchLogName(info.arch);
+		in.deviceId = info.deviceId;
 		D3D12_FEATURE_DATA_SHADER_MODEL sm{ D3D_SHADER_MODEL_6_6 };
 		in.sm66 = SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm, sizeof(sm))) &&
 			sm.HighestShaderModel >= D3D_SHADER_MODEL_6_6;

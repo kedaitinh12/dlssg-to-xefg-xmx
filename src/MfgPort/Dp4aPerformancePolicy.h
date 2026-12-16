@@ -9,6 +9,7 @@
 #include "CrashLatchPolicy.h"
 
 #include <cstdint>
+#include <cstdio>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -332,6 +333,8 @@ struct DotSupportInput
 {
 	bool hasDevice = false;
 	bool isRdna2 = false;          // AMD RDNA 2 (GFX10.3)
+	const char* archName = "other"; // "rdna2" | "rdna3" | "rdna4" | "other"
+	uint32_t deviceId = 0u;
 	bool sm66 = false;             // D3D_SHADER_MODEL_6_6 or higher
 	bool waveOps = false;          // D3D12_OPTIONS1.WaveOps
 	uint32_t waveMin = 0u;
@@ -348,6 +351,8 @@ struct DotSupportDecision
 	const char* reason = "none";
 	const char* envSource = nullptr; // "XEFG_DOT_PORT" or "DLSSG_TO_XEFG_DOT" when env decided or invalid
 	bool envInvalid = false;         // true when XEFG_DOT_PORT was non-empty and invalid (blocks alias)
+	const char* archName = "other";  // "rdna2" | "rdna3" | "rdna4" | "other"
+	uint32_t deviceId = 0u;
 };
 
 // Matches upstream D3D12OnVk::DotSettings + v17r98 env precedence rules:
@@ -357,17 +362,19 @@ struct DotSupportDecision
 // - XEFG_DOT_PORT > DLSSG_TO_XEFG_DOT; empty/whitespace = unset; invalid primary blocks alias.
 inline constexpr DotSupportDecision ResolveDotSupport(const DotSupportInput& in) noexcept
 {
+	const char* arch = in.archName ? in.archName : (in.isRdna2 ? "rdna2" : "other");
+	const uint32_t dev = in.deviceId;
 	if (!in.hasDevice)
-		return { DotSupportLevel::None, 0u, "no_device", nullptr, false };
+		return { DotSupportLevel::None, 0u, "no_device", nullptr, false, arch, dev };
 	if (!in.sm66)
-		return { DotSupportLevel::None, 0u, "no_sm66", nullptr, false };
+		return { DotSupportLevel::None, 0u, "no_sm66", nullptr, false, arch, dev };
 	if (!in.waveOps)
-		return { DotSupportLevel::None, 0u, "no_wave_ops", nullptr, false };
+		return { DotSupportLevel::None, 0u, "no_wave_ops", nullptr, false, arch, dev };
 
 	const bool has32 = (in.waveMin <= 32u && in.waveMax >= 32u);
 	const bool has64 = (in.waveMin <= 64u && in.waveMax >= 64u);
 	if (!has32 && !has64)
-		return { DotSupportLevel::None, 0u, "unsupported_wave_size", nullptr, false };
+		return { DotSupportLevel::None, 0u, "unsupported_wave_size", nullptr, false, arch, dev };
 
 	uint32_t wave = has32 ? 32u : 64u;
 	if (in.waveEnv.has_value())
@@ -385,14 +392,14 @@ inline constexpr DotSupportDecision ResolveDotSupport(const DotSupportInput& in)
 		if (const auto parsed = detail::ParseDotPrimaryBool(*in.primaryEnv, inv); parsed.has_value())
 		{
 			if (!*parsed)
-				return { DotSupportLevel::None, wave, "env_disabled", "XEFG_DOT_PORT", false };
-			return { DotSupportLevel::Preferred, wave, "env_forced", "XEFG_DOT_PORT", false };
+				return { DotSupportLevel::None, wave, "env_disabled", "XEFG_DOT_PORT", false, arch, dev };
+			return { DotSupportLevel::Preferred, wave, "env_forced", "XEFG_DOT_PORT", false, arch, dev };
 		}
 		if (inv)
 		{
 			if (in.isRdna2)
-				return { DotSupportLevel::Preferred, wave, "rdna2_default_invalid_env", "XEFG_DOT_PORT", true };
-			return { DotSupportLevel::Usable, wave, "usable_invalid_env", "XEFG_DOT_PORT", true };
+				return { DotSupportLevel::Preferred, wave, "rdna2_default_invalid_env", "XEFG_DOT_PORT", true, arch, dev };
+			return { DotSupportLevel::Usable, wave, "usable_invalid_env", "XEFG_DOT_PORT", true, arch, dev };
 		}
 	}
 
@@ -401,22 +408,28 @@ inline constexpr DotSupportDecision ResolveDotSupport(const DotSupportInput& in)
 		if (const auto parsed = detail::ParseDotUpstreamBool(*in.aliasEnv); parsed.has_value())
 		{
 			if (!*parsed)
-				return { DotSupportLevel::None, wave, "env_disabled", "DLSSG_TO_XEFG_DOT", false };
-			return { DotSupportLevel::Preferred, wave, "env_forced", "DLSSG_TO_XEFG_DOT", false };
+				return { DotSupportLevel::None, wave, "env_disabled", "DLSSG_TO_XEFG_DOT", false, arch, dev };
+			return { DotSupportLevel::Preferred, wave, "env_forced", "DLSSG_TO_XEFG_DOT", false, arch, dev };
 		}
 	}
 
 	if (in.isRdna2)
-		return { DotSupportLevel::Preferred, wave, "rdna2_default", nullptr, false };
-	return { DotSupportLevel::Usable, wave, "sm66_usable", nullptr, false };
+		return { DotSupportLevel::Preferred, wave, "rdna2_default", nullptr, false, arch, dev };
+	return { DotSupportLevel::Usable, wave, "sm66_usable", nullptr, false, arch, dev };
 }
 
 inline std::string FormatDotPortSupportLog(const DotSupportDecision& d)
 {
 	std::string out;
-	out.reserve(96u);
+	out.reserve(128u);
 	out += "\"level\":\"";
 	out += DotSupportLevelName(d.level);
+	out += "\",\"arch\":\"";
+	out += d.archName ? d.archName : "other";
+	out += "\",\"device_hex\":\"";
+	char hexBuf[16]{};
+	std::snprintf(hexBuf, sizeof(hexBuf), "0x%04X", d.deviceId & 0xFFFFu);
+	out += hexBuf;
 	out += "\",\"wave\":";
 	out += std::to_string(d.waveSize);
 	out += ",\"reason\":\"";

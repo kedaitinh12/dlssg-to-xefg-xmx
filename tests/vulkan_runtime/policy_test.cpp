@@ -1391,6 +1391,21 @@ int main()
 		// Non-AMD vendors always return Unknown even if coopmat flag is set
 		CHECK(ClassifyAmdArch(0x10DEu, 0x2684u, "NVIDIA GeForce RTX 4090", true) == AmdArch::Unknown);
 		CHECK(ClassifyAmdArch(0x8086u, 0xE20Bu, "Intel Arc B580", true) == AmdArch::Unknown);
+
+		// v17r100: Device-ID-only classification (empty name) matching upstream Rdna2() + Navi 33 0x73F0 exclusion
+		CHECK(ClassifyAmdArch(0x1002u, 0x1506u, "") == AmdArch::Rdna2); // Mendocino (Radeon 610M)
+		CHECK(ClassifyAmdArch(0x1002u, 0x13C0u, "") == AmdArch::Rdna2); // Granite Ridge iGPU
+		CHECK(ClassifyAmdArch(0x1002u, 0x73FFu, "") == AmdArch::Rdna2); // Navi 23
+		CHECK(ClassifyAmdArch(0x1002u, 0x73A0u, "") == AmdArch::Rdna2); // Navi 21
+		CHECK(ClassifyAmdArch(0x1002u, 0x73DFu, "") == AmdArch::Rdna2); // RX 6700 XT
+		CHECK(ClassifyAmdArch(0x1002u, 0x73F0u, "") == AmdArch::Rdna3); // Navi 33 (excluded from RDNA 2 range)
+		CHECK(ClassifyAmdArch(0x1002u, 0x15BFu, "") == AmdArch::Rdna3); // Phoenix
+		CHECK(ClassifyAmdArch(0x1002u, 0x1506u, std::wstring_view(L"")) == AmdArch::Rdna2);
+		CHECK(ClassifyAmdArch(0x1002u, 0x13C0u, std::wstring_view(L"")) == AmdArch::Rdna2);
+		CHECK(ClassifyAmdArch(0x1002u, 0x73F0u, std::wstring_view(L"")) == AmdArch::Rdna3);
+		CHECK(ClassifyAmdArch(0x1002u, 0x6798u, "Radeon HD 7900") == AmdArch::Unknown); // legacy GCN guard
+		CHECK(!VulkanPolicy::IsRdna3Igpu(0x1002u, 0x1506u, ""));
+		CHECK(!VulkanPolicy::IsRdna3Igpu(0x1002u, 0x73F0u, ""));
 	}
 
 	{
@@ -5296,6 +5311,8 @@ int main()
 			DotSupportInput rdna2{};
 			rdna2.hasDevice = true;
 			rdna2.isRdna2 = true;
+			rdna2.archName = "rdna2";
+			rdna2.deviceId = 0x73DFu;
 			rdna2.sm66 = true;
 			rdna2.waveOps = true;
 			rdna2.waveMin = 32u;
@@ -5304,6 +5321,8 @@ int main()
 			DotSupportInput nvidia{};
 			nvidia.hasDevice = true;
 			nvidia.isRdna2 = false;
+			nvidia.archName = "other";
+			nvidia.deviceId = 0x1B80u;
 			nvidia.sm66 = true;
 			nvidia.waveOps = true;
 			nvidia.waveMin = 32u;
@@ -5313,7 +5332,7 @@ int main()
 			auto s = ResolveDotSupport(rdna2);
 			CHECK(s.level == DotSupportLevel::Preferred && s.waveSize == 32u && !s.envInvalid && s.envSource == nullptr);
 			CHECK(std::string_view(s.reason) == "rdna2_default");
-			CHECK(FormatDotPortSupportLog(s) == "\"level\":\"preferred\",\"wave\":32,\"reason\":\"rdna2_default\"");
+			CHECK(FormatDotPortSupportLog(s) == "\"level\":\"preferred\",\"arch\":\"rdna2\",\"device_hex\":\"0x73DF\",\"wave\":32,\"reason\":\"rdna2_default\"");
 
 			// RDNA 2 with wave=64 override
 			{
@@ -5338,7 +5357,7 @@ int main()
 				s = ResolveDotSupport(in);
 				CHECK(s.level == DotSupportLevel::Usable && s.waveSize == 32u && !s.envInvalid && s.envSource == nullptr);
 				CHECK(std::string_view(s.reason) == "sm66_usable");
-				CHECK(FormatDotPortSupportLog(s) == "\"level\":\"usable\",\"wave\":32,\"reason\":\"sm66_usable\"");
+				CHECK(FormatDotPortSupportLog(s) == "\"level\":\"usable\",\"arch\":\"other\",\"device_hex\":\"0x1B80\",\"wave\":32,\"reason\":\"sm66_usable\"");
 			}
 			// Opt-in on NVIDIA via XEFG_DOT_PORT=1 or DLSSG_TO_XEFG_DOT=1 / "yes" -> Preferred
 			for (const char* onVal : { "1", "on", "true", "yes" })
@@ -6179,6 +6198,14 @@ int main()
 			CHECK(CheckTarget(t) == UnlockDecision::Proceed);
 			TargetChecks n = t; n.hasRdna3 = false; CHECK(CheckTarget(n) == UnlockDecision::NotRdna3);
 			n = t; n.hasRdna4 = true; CHECK(CheckTarget(n) == UnlockDecision::NotRdna3);
+			// v17r100: Mendocino 0x1506 (Radeon 610M, RDNA 2) must never trigger AmdLinAlgUnlock
+			{
+				const auto mendocinoArch = VulkanPolicy::ClassifyAmdArch(0x1002u, 0x1506u, "");
+				TargetChecks m = t;
+				m.hasRdna3 = (mendocinoArch == VulkanPolicy::AmdArch::Rdna3);
+				m.hasRdna4 = (mendocinoArch == VulkanPolicy::AmdArch::Rdna4);
+				CHECK(CheckTarget(m) == UnlockDecision::NotRdna3);
+			}
 			n = t; n.x64 = false; CHECK(CheckTarget(n) == UnlockDecision::BadTargetDll);
 			n = t; n.amdSigned = false; CHECK(CheckTarget(n) == UnlockDecision::BadTargetDll);
 		}

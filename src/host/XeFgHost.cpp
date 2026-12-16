@@ -1346,7 +1346,7 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 	if (!s.mfgPortInstalled)
 	{
 		xefg_cuda::InstallBlobCacheOnly(device, s.fgModule);
-		const auto dotDecision = xefg_dp4a_port::CheckDotProducts(device, vendorId, /*isRdna2=*/false);
+		const auto dotDecision = xefg_dp4a_port::CheckDotProducts(device, vendorId);
 		gHostDotPortPreferred.store(dotDecision.level == xefg_dp4a_perf::DotSupportLevel::Preferred, std::memory_order_release);
 		gHostDotPortWaveSize.store(dotDecision.waveSize != 0u ? dotDecision.waveSize : 32u, std::memory_order_release);
 		return;
@@ -1407,7 +1407,22 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 	}
 
 	{
-		const auto dotDecision = xefg_dp4a_port::CheckDotProducts(device, vendorId, xefg_wmma::IsRdna2());
+		const auto dotDecision = xefg_dp4a_port::CheckDotProducts(device, vendorId);
+		const auto wmmaSnap = xefg_wmma::Snapshot();
+		if (wmmaSnap.arch != xefg_wmma::Arch::Unknown)
+		{
+			const bool dotIsRdna2 = dotDecision.archName && std::string_view(dotDecision.archName) == "rdna2";
+			if (xefg_wmma::IsRdna2() != dotIsRdna2)
+			{
+				static std::atomic<bool> sHostArchMismatchLogged{ false };
+				if (!sHostArchMismatchLogged.exchange(true, std::memory_order_relaxed))
+				{
+					Log::Warn("dot_port \"warning\":\"arch_mismatch\",\"adapter_arch\":\"{}\",\"wmma_rdna2\":{},\"device_hex\":\"0x{:04X}\"",
+						dotDecision.archName ? dotDecision.archName : "other",
+						xefg_wmma::IsRdna2() ? "true" : "false", dotDecision.deviceId & 0xFFFFu);
+				}
+			}
+		}
 		gHostDotPortPreferred.store(dotDecision.level == xefg_dp4a_perf::DotSupportLevel::Preferred, std::memory_order_release);
 		gHostDotPortWaveSize.store(dotDecision.waveSize != 0u ? dotDecision.waveSize : 32u, std::memory_order_release);
 	}

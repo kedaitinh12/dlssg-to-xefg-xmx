@@ -4533,7 +4533,22 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		const uint32_t vid = Plugin::gpuVendorId.load(std::memory_order_relaxed);
 		if (!vkd3dInterop)
 		{
-			const auto dotDecision = xefg_dp4a_port::CheckDotProducts(device.Get(), vid, xefg_wmma::IsRdna2());
+			const auto dotDecision = xefg_dp4a_port::CheckDotProducts(device.Get(), vid);
+			const auto wmmaSnap = xefg_wmma::Snapshot();
+			if (wmmaSnap.arch != xefg_wmma::Arch::Unknown)
+			{
+				const bool dotIsRdna2 = dotDecision.archName && std::string_view(dotDecision.archName) == "rdna2";
+				if (xefg_wmma::IsRdna2() != dotIsRdna2)
+				{
+					static std::atomic<bool> sArchMismatchLogged{ false };
+					if (!sArchMismatchLogged.exchange(true, std::memory_order_relaxed))
+					{
+						Log::Warn("dot_port \"warning\":\"arch_mismatch\",\"adapter_arch\":\"{}\",\"wmma_rdna2\":{},\"device_hex\":\"0x{:04X}\"",
+							dotDecision.archName ? dotDecision.archName : "other",
+							xefg_wmma::IsRdna2() ? "true" : "false", dotDecision.deviceId & 0xFFFFu);
+					}
+				}
+			}
 			dp4aDotPreferred = (dotDecision.level == xefg_dp4a_perf::DotSupportLevel::Preferred);
 			dp4aDotWaveSize = dotDecision.waveSize != 0u ? dotDecision.waveSize : 32u;
 		}

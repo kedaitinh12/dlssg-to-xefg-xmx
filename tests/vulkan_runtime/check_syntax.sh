@@ -41,6 +41,7 @@ sources=(
 	src/MfgPort/Dp4aPerformancePolicy.h
 	src/MfgPort/Dp4aPort.h
 	src/MfgPort/Dp4aPort.cpp
+	src/MfgPort/AdapterArch.h
 	src/MfgPort/Dp4aNetworkPort.h
 	src/MfgPort/Dp4aNetworkPort.cpp
 	src/MfgPort/ExecuteGuard.h

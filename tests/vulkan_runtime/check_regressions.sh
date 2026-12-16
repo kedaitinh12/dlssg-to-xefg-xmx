@@ -407,3 +407,34 @@ assert "xefg_dp4a_perf::ResolveDotPortGate(" in ho
 assert "outCtx.dp4aDotPort" in ho and "outCtx.dp4aDotWaveSize" in ho
 assert "xefg_dp4a_port::Release(" in ho
 PY
+
+# Ensure v17r100 fixes ClassifyAmdArch (0x1506/0x13C0 RDNA2, 0x73F0 RDNA3), adds shared AdapterArch.h,
+# removes isRdna2 parameter from CheckDotProducts, and removes /*isRdna2=*/false in XeFgHost.cpp.
+python3 - <<PY
+from pathlib import Path
+vp  = Path("$root/src/vulkan/VulkanPolicy.h").read_text()
+aa  = Path("$root/src/MfgPort/AdapterArch.h").read_text()
+dnh = Path("$root/src/MfgPort/Dp4aNetworkPort.h").read_text()
+dnc = Path("$root/src/MfgPort/Dp4aNetworkPort.cpp").read_text()
+ho  = Path("$root/src/host/XeFgHost.cpp").read_text()
+vcx = Path("$root/dlssg-to-xefg.vcxproj").read_text()
+syn = Path("$root/tests/vulkan_runtime/check_syntax.sh").read_text()
+
+i_r3 = vp.find("// RDNA 3 / 3.5")
+i_r2 = vp.find("// RDNA 2 (gfx103x:")
+assert i_r3 != -1 and i_r2 != -1 and i_r3 < i_r2
+r3_block = vp[i_r3:i_r2]
+r2_block = vp[i_r2:i_r2 + 900]
+assert "0x1506u" not in r3_block, "RDNA 3 branch must not contain Mendocino 0x1506"
+assert "0x73F0u" in r3_block, "RDNA 3 branch must contain Navi 33 0x73F0 before RDNA 2"
+assert "0x1506u" in r2_block and "0x13C0u" in r2_block, "RDNA 2 branch must contain 0x1506 and 0x13C0"
+
+assert "ClassifyAdapter(" in aa and "adapter_identity::Probe(" in aa
+assert "CheckDotProducts(ID3D12Device* device, uint32_t vendorId)" in dnh
+assert "isRdna2" not in dnh, "CheckDotProducts declaration must not accept isRdna2"
+assert "adapter_arch::ClassifyAdapterInfo(" in dnc
+assert "/*isRdna2=*/false" not in ho, "XeFgHost.cpp must not pass /*isRdna2=*/false"
+assert "arch_mismatch" in ho
+assert "src\\MfgPort\\AdapterArch.h" in vcx
+assert "src/MfgPort/AdapterArch.h" in syn
+PY
