@@ -659,6 +659,17 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      # Symbols for the shipped dll: "Unhandled exception ... at dlssg_to_xefg_intel_is_better.dll+0x..." in a
+      # tester log maps to a function through these (llvm-pdbutil or the .map), without a minidump
+      - uses: actions/upload-artifact@v6
+        with:
+          name: dlssg-to-xefg-symbols-${{ github.run_number }}
+          path: |
+            bin/Release/dlssg_to_xefg_intel_is_better.pdb
+            bin/Release/dlssg_to_xefg_intel_is_better.map
+          if-no-files-found: warn
+          retention-days: 90
+
       # The build log has the compiler's own messages when something above failed
       - uses: actions/upload-artifact@v6
         if: failure()
