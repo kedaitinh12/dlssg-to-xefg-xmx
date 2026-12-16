@@ -6465,6 +6465,62 @@ int main()
 			CHECK(logStr.find("\"backend\":\"none\"") != std::string::npos);
 			CHECK(logStr.find("\"linalg_shape\":\"none\"") != std::string::npos);
 			CHECK(logStr.find("\"reason\":\"linalg_selftest_failed\"") != std::string::npos);
+
+			// v17r102 (B6): LinAlg RTX50 tuning propagation & conv tile config table
+			{
+				auto rtx50K32 = base;
+				rtx50K32.linAlgRtx50 = true;
+				auto dec = ResolveNetworkPortBackend(rtx50K32);
+				CHECK(dec.backend == NetworkPortBackend::LinAlg);
+				CHECK(dec.linAlgShape == LinAlgShape::K32);
+				CHECK(dec.linAlgRtx50);
+				const std::string r50Log = FormatNetworkPortLog(dec, NetworkPortBackendPref::Auto);
+				CHECK(r50Log.find("\"linalg_tuning\":\"rtx50\"") != std::string::npos);
+
+				// K32 on RTX30/40 logs rtx30
+				auto rtx30K32 = base;
+				rtx30K32.linAlgRtx50 = false;
+				dec = ResolveNetworkPortBackend(rtx30K32);
+				CHECK(dec.backend == NetworkPortBackend::LinAlg && dec.linAlgShape == LinAlgShape::K32 && !dec.linAlgRtx50);
+				const std::string r30Log = FormatNetworkPortLog(dec, NetworkPortBackendPref::Auto);
+				CHECK(r30Log.find("\"linalg_tuning\":\"rtx30\"") != std::string::npos);
+
+				// K16 never carries RTX50 tuning (no Rtx50 K16 kernel family)
+				auto k16Only = rtx50K32;
+				k16Only.selfTestK32Passed = false;
+				dec = ResolveNetworkPortBackend(k16Only);
+				CHECK(dec.backend == NetworkPortBackend::LinAlg && dec.linAlgShape == LinAlgShape::K16 && !dec.linAlgRtx50);
+				const std::string k16Log = FormatNetworkPortLog(dec, NetworkPortBackendPref::Auto);
+				CHECK(k16Log.find("linalg_tuning") == std::string::npos);
+
+				// K32Emu explicit opt-in preserves RTX50 tuning
+				auto k32EmuRtx50 = k16Only;
+				k32EmuRtx50.shapePref = LinAlgShapePref::K32Emu;
+				dec = ResolveNetworkPortBackend(k32EmuRtx50);
+				CHECK(dec.backend == NetworkPortBackend::LinAlg && dec.linAlgShape == LinAlgShape::K32Emu && dec.linAlgRtx50);
+
+				// ResolveLinAlgConvConfig spot checks against upstream NetworkPort.cpp:656-680
+				CHECK(IsLinAlgK32Shape(LinAlgShape::K32));
+				CHECK(IsLinAlgK32Shape(LinAlgShape::K32Emu));
+				CHECK(!IsLinAlgK32Shape(LinAlgShape::K16));
+				CHECK(!IsLinAlgK32Shape(LinAlgShape::None));
+
+				// K16: In224 Small {2,2,6,3}, In224 Large {2,2,2,1}, In64 Medium {1,2,4,1}, Stride2In32 Medium {2,2,2,1}
+				const auto cK16 = ResolveLinAlgConvConfig(LinAlgShape::K16, true, 0u, 0);
+				CHECK(cK16.MT == 2u && cK16.NT == 2u && cK16.WAVES == 6u && cK16.KSPLIT == 3u);
+				const auto cK16L = ResolveLinAlgConvConfig(LinAlgShape::K16, false, 0u, 2);
+				CHECK(cK16L.MT == 2u && cK16L.NT == 2u && cK16L.WAVES == 2u && cK16L.KSPLIT == 1u);
+				// K32 RTX30: In224 Small {2,2,6,3}, In64 Large {2,4,1,1}
+				const auto cK32R30_00 = ResolveLinAlgConvConfig(LinAlgShape::K32, false, 0u, 0);
+				CHECK(cK32R30_00.MT == 2u && cK32R30_00.NT == 2u && cK32R30_00.WAVES == 6u && cK32R30_00.KSPLIT == 3u);
+				const auto cK32R30_22 = ResolveLinAlgConvConfig(LinAlgShape::K32, false, 2u, 2);
+				CHECK(cK32R30_22.MT == 2u && cK32R30_22.NT == 4u && cK32R30_22.WAVES == 1u && cK32R30_22.KSPLIT == 1u);
+				// K32 / K32Emu RTX50: In224 Small {2,2,3,3}, Stride2In112 Medium {1,2,6,3}
+				const auto cK32R50_00 = ResolveLinAlgConvConfig(LinAlgShape::K32, true, 0u, 0);
+				CHECK(cK32R50_00.MT == 2u && cK32R50_00.NT == 2u && cK32R50_00.WAVES == 3u && cK32R50_00.KSPLIT == 3u);
+				const auto cK32R50_11 = ResolveLinAlgConvConfig(LinAlgShape::K32Emu, true, 1u, 1);
+				CHECK(cK32R50_11.MT == 1u && cK32R50_11.NT == 2u && cK32R50_11.WAVES == 6u && cK32R50_11.KSPLIT == 3u);
+			}
 		}
 	}
 

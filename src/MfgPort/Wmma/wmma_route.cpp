@@ -3371,7 +3371,9 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
                             uint32_t frameIndex, uint32_t frameCount,
                             bool shareFlows, uint64_t shareGeneration,
                             bool perBatch, bool padSplat,
-                            bool dp4aDotPort, uint32_t dp4aDotWaveSize) noexcept
+                            bool dp4aDotPort, uint32_t dp4aDotWaveSize,
+                            uint8_t dp4aPortBackend, uint8_t dp4aLinAlgShape,
+                            bool dp4aLinAlgRtx50) noexcept
 {
     static const bool sDisabled = IsEnvOn(L"XEFG_DISABLE_FALLBACK_FLOW_SCALE");
     auto& st = gActiveFallbackFlow;
@@ -3406,7 +3408,12 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
         dp4aOrig.setRootUav = st.hooks.original->setRootUav;
         dp4aOrig.dispatch = st.hooks.original->dispatch;
         dp4aOrig.resourceBarrier = st.hooks.original->resourceBarrier;
-        xefg_dp4a_port::Begin(st.recording.list, dp4aOrig, dp4aDotWaveSize);
+        xefg_dp4a_port::RunConfig portCfg{};
+        portCfg.backend = static_cast<xefg_network_port::NetworkPortBackend>(dp4aPortBackend);
+        portCfg.linAlgShape = static_cast<xefg_network_port::LinAlgShape>(dp4aLinAlgShape);
+        portCfg.linAlgRtx50 = dp4aLinAlgRtx50;
+        portCfg.dotWaveSize = dp4aDotWaveSize;
+        xefg_dp4a_port::Begin(st.recording.list, dp4aOrig, portCfg);
     }
     st.ctxKey = reinterpret_cast<uintptr_t>(context);
     st.frameIndex = frameIndex;

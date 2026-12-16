@@ -36,6 +36,8 @@ struct ProbeResult
 	bool selfTestK32Passed = false;
 	xefg_network_port::LinAlgShapePref shapePref = xefg_network_port::LinAlgShapePref::Auto;
 	bool shapePrefInvalid = false;
+	bool linAlgRtx50 = false;
+	const char* linAlgProfileReason = "default_rtx30";
 };
 
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)

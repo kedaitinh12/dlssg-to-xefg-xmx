@@ -346,15 +346,70 @@ struct NetworkPortInputs
 	bool selfTestK16Passed = false;
 	bool selfTestK32Passed = false;
 	LinAlgShapePref shapePref = LinAlgShapePref::Auto;
+	bool linAlgRtx50 = false;
 };
 
 struct NetworkPortDecision
 {
 	NetworkPortBackend backend = NetworkPortBackend::None;
 	LinAlgShape linAlgShape = LinAlgShape::None;
+	bool linAlgRtx50 = false;
 	uint32_t dotWaveSize = 32u;
 	const char* reason = "other_path";
 };
+
+// LinAlg 3x3 conv dispatch tile config (matches upstream build.py k32_convs / linAlg configs).
+// kind: 0=In224, 1=Stride2In112, 2=In64, 3=Stride2In32; sizeClass: 0=Small, 1=Medium, 2=Large.
+struct LinAlgConvConfig
+{
+	uint32_t MT = 1u;
+	uint32_t NT = 1u;
+	uint32_t WAVES = 2u;
+	uint32_t KSPLIT = 1u;
+};
+
+constexpr bool IsLinAlgK32Shape(LinAlgShape shape) noexcept
+{
+	return shape == LinAlgShape::K32 || shape == LinAlgShape::K32Emu;
+}
+
+constexpr LinAlgConvConfig ResolveLinAlgConvConfig(
+	LinAlgShape shape, bool rtx50, uint32_t kind, int sizeClass) noexcept
+{
+	const uint32_t k = (kind < 4u) ? kind : 0u;
+	const int sc = (sizeClass >= 0 && sizeClass < 3) ? sizeClass : 0;
+	if (IsLinAlgK32Shape(shape))
+	{
+		// [tuning: 0=Rtx30, 1=Rtx50][In224, Stride2In112, In64, Stride2In32][Small, Medium, Large]
+		constexpr LinAlgConvConfig k32[2][4][3] = {
+			{
+				{ { 2, 2, 6, 3 }, { 1, 2, 8, 1 }, { 4, 2, 2, 1 } },
+				{ { 2, 2, 6, 3 }, { 1, 2, 4, 1 }, { 4, 2, 2, 1 } },
+				{ { 4, 2, 2, 1 }, { 2, 2, 4, 1 }, { 2, 4, 1, 1 } },
+				{ { 2, 2, 1, 1 }, { 2, 2, 1, 1 }, { 2, 2, 1, 1 } }
+			},
+			{
+				{ { 2, 2, 3, 3 }, { 2, 2, 6, 3 }, { 2, 2, 3, 3 } },
+				{ { 2, 2, 3, 3 }, { 1, 2, 6, 3 }, { 2, 2, 3, 3 } },
+				{ { 2, 1, 8, 1 }, { 2, 2, 1, 1 }, { 4, 2, 1, 1 } },
+				{ { 1, 2, 4, 1 }, { 1, 2, 1, 1 }, { 2, 4, 1, 1 } }
+			}
+		};
+		return k32[rtx50 ? 1 : 0][k][sc];
+	}
+	if (k == 0u || k == 1u)
+	{
+		constexpr LinAlgConvConfig configs[3] = { { 2, 2, 6, 3 }, { 1, 2, 4, 1 }, { 2, 2, 2, 1 } };
+		return configs[sc];
+	}
+	if (k == 2u)
+	{
+		constexpr LinAlgConvConfig in64[3] = { { 2, 1, 2, 1 }, { 1, 2, 4, 1 }, { 1, 2, 2, 1 } };
+		return in64[sc];
+	}
+	constexpr LinAlgConvConfig stride2In32[3] = { { 1, 2, 2, 1 }, { 2, 2, 2, 1 }, { 1, 2, 2, 1 } };
+	return stride2In32[sc];
+}
 
 // Pure decision gate for Model 18 NetworkPort backend selection.
 // Precedence:
@@ -435,6 +490,7 @@ inline NetworkPortDecision ResolveNetworkPortBackend(const NetworkPortInputs& in
 		{
 			out.backend = NetworkPortBackend::LinAlg;
 			out.linAlgShape = shapeDec.shape;
+			out.linAlgRtx50 = in.linAlgRtx50 && IsLinAlgK32Shape(shapeDec.shape);
 		}
 		out.reason = shapeDec.reason;
 		return out;
@@ -453,6 +509,7 @@ inline NetworkPortDecision ResolveNetworkPortBackend(const NetworkPortInputs& in
 		{
 			out.backend = NetworkPortBackend::LinAlg;
 			out.linAlgShape = shapeDec.shape;
+			out.linAlgRtx50 = in.linAlgRtx50 && IsLinAlgK32Shape(shapeDec.shape);
 			out.reason = shapeDec.reason;
 			return out;
 		}
@@ -479,6 +536,11 @@ inline std::string FormatNetworkPortLog(
 	out += BackendName(d.backend);
 	out += "\",\"linalg_shape\":\"";
 	out += LinAlgShapeName(d.linAlgShape);
+	if (d.backend == NetworkPortBackend::LinAlg && IsLinAlgK32Shape(d.linAlgShape))
+	{
+		out += "\",\"linalg_tuning\":\"";
+		out += d.linAlgRtx50 ? "rtx50" : "rtx30";
+	}
 	out += "\",\"pref\":\"";
 	out += BackendPrefName(pref);
 	out += "\",\"reason\":\"";

@@ -13,6 +13,7 @@
 
 #include <Windows.h>
 #include <atomic>
+#include <cwchar>
 #include <cstdio>
 #include <fstream>
 #include <mutex>
@@ -46,7 +47,40 @@ struct DeviceCacheEntry
 };
 
 std::mutex gCacheMutex;
-std::unordered_map<ID3D12Device*, DeviceCacheEntry> gCache;
+std::unordered_map<uint64_t, DeviceCacheEntry> gCache;
+std::unordered_map<ID3D12Device*, uint64_t> gDeviceToLuid;
+
+uint64_t DeviceLuidKey(ID3D12Device* device) noexcept
+{
+	if (!device)
+		return 0u;
+	const LUID luid = device->GetAdapterLuid();
+	return (static_cast<uint64_t>(static_cast<uint32_t>(luid.HighPart)) << 32) |
+	       static_cast<uint64_t>(luid.LowPart);
+}
+
+VulkanPolicy::NvidiaLinAlgProfileOverride ReadNvidiaLinAlgProfileOverride() noexcept
+{
+	wchar_t env[32]{};
+	const DWORD len = GetEnvironmentVariableW(L"XEFG_NVIDIA_LINALG_PROFILE", env, 32);
+	if (len >= 32)
+		return VulkanPolicy::NvidiaLinAlgProfileOverride::Auto;
+	if (len > 0 && (_wcsicmp(env, L"rtx30") == 0 || _wcsicmp(env, L"30") == 0))
+		return VulkanPolicy::NvidiaLinAlgProfileOverride::ForceRtx30;
+	if (len > 0 && (_wcsicmp(env, L"rtx50") == 0 || _wcsicmp(env, L"50") == 0))
+		return VulkanPolicy::NvidiaLinAlgProfileOverride::ForceRtx50;
+	if (len == 0)
+	{
+		// Upstream alias when XEFG_NVIDIA_LINALG_PROFILE is unset: DLSSG_TO_XEFG_LINALG_TUNING=rtx50 picks the RTX 50
+		// tile configs, any other non-empty value the RTX 30 ones (WaveMatrix.cpp's strcmp)
+		wchar_t up[32]{};
+		const DWORD upLen = GetEnvironmentVariableW(L"DLSSG_TO_XEFG_LINALG_TUNING", up, 32);
+		if (upLen > 0)
+			return (upLen < 32 && std::wcscmp(up, L"rtx50") == 0) ? VulkanPolicy::NvidiaLinAlgProfileOverride::ForceRtx50
+			                                                       : VulkanPolicy::NvidiaLinAlgProfileOverride::ForceRtx30;
+	}
+	return VulkanPolicy::NvidiaLinAlgProfileOverride::Auto;
+}
 
 bool ReadEnvAscii(const wchar_t* name, std::string& out) noexcept
 {
@@ -137,7 +171,9 @@ void RecordExternalLinAlgSelfTest(ID3D12Device* device, bool isK32, bool passed)
 	if (!device)
 		return;
 	std::lock_guard lock(gCacheMutex);
-	auto& entry = gCache[device];
+	const uint64_t key = DeviceLuidKey(device);
+	gDeviceToLuid[device] = key;
+	auto& entry = gCache[key];
 	if (isK32)
 	{
 		entry.hasK32 = true;
@@ -159,7 +195,9 @@ bool TryGetCachedLinAlgSelfTest(ID3D12Device* device, bool isK32, bool& outPasse
 	if (!device)
 		return false;
 	std::lock_guard lock(gCacheMutex);
-	const auto it = gCache.find(device);
+	const uint64_t key = DeviceLuidKey(device);
+	gDeviceToLuid[device] = key;
+	const auto it = gCache.find(key);
 	if (it == gCache.end())
 		return false;
 	if (isK32 && it->second.hasK32)
@@ -187,7 +225,9 @@ ProbeResult Probe(ID3D12Device* device, uint32_t vendorId, const std::filesystem
 	bool k32Passed = false;
 	{
 		std::lock_guard lock(gCacheMutex);
-		const auto it = gCache.find(device);
+		const uint64_t key = DeviceLuidKey(device);
+		gDeviceToLuid[device] = key;
+		const auto it = gCache.find(key);
 		if (it != gCache.end())
 		{
 			if (it->second.probed)
@@ -214,6 +254,10 @@ ProbeResult Probe(ID3D12Device* device, uint32_t vendorId, const std::filesystem
 	res.dot = xefg_dp4a_port::CheckDotProducts(device, vendorId);
 	const auto archInfo = adapter_arch::ClassifyAdapterInfo(device->GetAdapterLuid());
 	const uint32_t effectiveVendorId = (archInfo.vendorId != 0u) ? archInfo.vendorId : vendorId;
+	const uint32_t effectiveDeviceId = (archInfo.deviceId != 0u) ? archInfo.deviceId : res.dot.deviceId;
+	const auto profDec = VulkanPolicy::SelectNvidiaLinAlgProfile(effectiveDeviceId, ReadNvidiaLinAlgProfileOverride());
+	res.linAlgRtx50 = (profDec.profile == VulkanPolicy::NvidiaLinAlgProfile::Rtx50);
+	res.linAlgProfileReason = profDec.reason;
 
 	// Reuse existing SM 6.10 Linear Algebra capability probe.
 	const bool amdLinAlgUnlock = IsEnvOn(L"AMD_LINALG_UNLOCK");
@@ -266,7 +310,9 @@ ProbeResult Probe(ID3D12Device* device, uint32_t vendorId, const std::filesystem
 
 	{
 		std::lock_guard lock(gCacheMutex);
-		auto& entry = gCache[device];
+		const uint64_t key = DeviceLuidKey(device);
+		gDeviceToLuid[device] = key;
+		auto& entry = gCache[key];
 		// Preserve any external self-test recorded while we were probing without holding the lock.
 		if (entry.hasK32 && !res.selfTestK32Ran)
 		{
@@ -298,8 +344,19 @@ void Release(ID3D12Device* device) noexcept
 {
 	if (!device)
 		return;
+	// Never dereference `device` here: callers (e.g. host mode) may call Release after context teardown.
 	std::lock_guard lock(gCacheMutex);
-	gCache.erase(device);
+	const auto mapIt = gDeviceToLuid.find(device);
+	if (mapIt == gDeviceToLuid.end())
+		return;
+	const uint64_t luid = mapIt->second;
+	gDeviceToLuid.erase(mapIt);
+	for (const auto& kv : gDeviceToLuid)
+	{
+		if (kv.second == luid)
+			return;
+	}
+	gCache.erase(luid);
 }
 
 } // namespace xefg_wave_matrix

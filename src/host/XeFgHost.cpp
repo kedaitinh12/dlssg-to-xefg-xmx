@@ -686,6 +686,7 @@ std::atomic<bool> gHostLinAlgPrereqs{ false };
 std::atomic<bool> gHostLinAlgK16Passed{ false };
 std::atomic<bool> gHostLinAlgK32Passed{ false };
 std::atomic<uint8_t> gHostLinAlgShapePref{ static_cast<uint8_t>(xefg_network_port::LinAlgShapePref::Auto) };
+std::atomic<bool> gHostLinAlgRtx50{ false };
 std::atomic<bool> gHostNetworkPortLogged{ false };
 
 void StoreHostWaveMatrixProbe(const xefg_wave_matrix::ProbeResult& probe) noexcept
@@ -696,6 +697,7 @@ void StoreHostWaveMatrixProbe(const xefg_wave_matrix::ProbeResult& probe) noexce
 	gHostLinAlgK16Passed.store(probe.selfTestK16Passed, std::memory_order_release);
 	gHostLinAlgK32Passed.store(probe.selfTestK32Passed, std::memory_order_release);
 	gHostLinAlgShapePref.store(static_cast<uint8_t>(probe.shapePref), std::memory_order_release);
+	gHostLinAlgRtx50.store(probe.linAlgRtx50, std::memory_order_release);
 }
 std::atomic<uint64_t> gHostShareGeneration{ 1 };
 std::atomic<uint64_t> gHostExecuteCount{ 0u };
@@ -1281,15 +1283,19 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 		gHostLinAlgPrereqs.load(std::memory_order_acquire),
 		gHostLinAlgK16Passed.load(std::memory_order_acquire),
 		gHostLinAlgK32Passed.load(std::memory_order_acquire),
-		static_cast<xefg_network_port::LinAlgShapePref>(gHostLinAlgShapePref.load(std::memory_order_acquire))
+		static_cast<xefg_network_port::LinAlgShapePref>(gHostLinAlgShapePref.load(std::memory_order_acquire)),
+		gHostLinAlgRtx50.load(std::memory_order_acquire)
 	});
 	if (model == MfgKernels::Dp4aModel && !gHostNetworkPortLogged.exchange(true, std::memory_order_acq_rel))
 	{
 		Log::Info("network_port {}", xefg_network_port::FormatNetworkPortLog(hostNetPortDecision, hostNetPortPref));
 	}
 	const bool hostDotPortActive =
-		(hostNetPortDecision.backend == xefg_network_port::NetworkPortBackend::DotProduct);
+		(hostNetPortDecision.backend != xefg_network_port::NetworkPortBackend::None);
 	const uint32_t hostDotWaveSize = hostNetPortDecision.dotWaveSize;
+	const uint8_t hostPortBackend = static_cast<uint8_t>(hostNetPortDecision.backend);
+	const uint8_t hostLinAlgShape = static_cast<uint8_t>(hostNetPortDecision.linAlgShape);
+	const bool hostLinAlgRtx50 = hostNetPortDecision.linAlgRtx50;
 
 	outCtx = {};
 	outCtx.model = static_cast<uint32_t>(model);
@@ -1308,6 +1314,9 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 			outCtx.padSplat = effectivePadSplat;
 			outCtx.dp4aDotPort = hostDotPortActive;
 			outCtx.dp4aDotWaveSize = hostDotWaveSize;
+			outCtx.dp4aPortBackend = hostPortBackend;
+			outCtx.dp4aLinAlgShape = hostLinAlgShape;
+			outCtx.dp4aLinAlgRtx50 = hostLinAlgRtx50;
 			outCtx.flowTime = 0.0f;
 			hasRouteWork = true;
 		}
@@ -1340,6 +1349,9 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 				0.0f, action.frameIndex, action.frameCount, /*forceMultiGen=*/true);
 			outCtx.dp4aDotPort = hostDotPortActive;
 			outCtx.dp4aDotWaveSize = hostDotWaveSize;
+			outCtx.dp4aPortBackend = hostPortBackend;
+			outCtx.dp4aLinAlgShape = hostLinAlgShape;
+			outCtx.dp4aLinAlgRtx50 = hostLinAlgRtx50;
 			gHostExecRouteKind.store(5u, std::memory_order_relaxed);
 			hasRouteWork = (outCtx.flowTime > 0.0f) || outCtx.dp4aDotPort;
 			break;

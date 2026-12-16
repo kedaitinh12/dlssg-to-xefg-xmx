@@ -4573,7 +4573,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		waveMatrixProbe.hasLinAlgPrereqs,
 		waveMatrixProbe.selfTestK16Passed,
 		waveMatrixProbe.selfTestK32Passed,
-		waveMatrixProbe.shapePref
+		waveMatrixProbe.shapePref,
+		waveMatrixProbe.linAlgRtx50
 	});
 	if (settings.model == MfgKernels::Dp4aModel && !loggedNetworkPort)
 	{
@@ -4596,9 +4597,12 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		guardCtx.adoptCuda = !vkd3dInterop && (currentExecRoute == ActiveExecRoute::Cuda);
 		guardCtx.tryDot4 = tryDot4;
 		guardCtx.padSplat = context->frames[context->current].padSplat;
-		const bool dp4aDotPortActive = (netPortDecision.backend == xefg_network_port::NetworkPortBackend::DotProduct);
+		const bool dp4aDotPortActive = (netPortDecision.backend != xefg_network_port::NetworkPortBackend::None);
 		guardCtx.dp4aDotPort = dp4aDotPortActive;
 		guardCtx.dp4aDotWaveSize = netPortDecision.dotWaveSize;
+		guardCtx.dp4aPortBackend = static_cast<uint8_t>(netPortDecision.backend);
+		guardCtx.dp4aLinAlgShape = static_cast<uint8_t>(netPortDecision.linAlgShape);
+		guardCtx.dp4aLinAlgRtx50 = netPortDecision.linAlgRtx50;
 		guardCtx.shareFlows = useShareFlowsForDp4a;
 		guardCtx.shareFlowsMode = ExecuteGuard::SelectShareFlowsMode(/*isVulkan=*/false, /*isDx12Host=*/false);
 		guardCtx.shareGeneration = context->shareFlowsGeneration;

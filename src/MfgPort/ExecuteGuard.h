@@ -82,6 +82,9 @@ struct CallContext
 	bool padSplat = false;
 	bool dp4aDotPort = false;
 	uint32_t dp4aDotWaveSize = 32;
+	uint8_t dp4aPortBackend = 1u;
+	uint8_t dp4aLinAlgShape = 0u;
+	bool dp4aLinAlgRtx50 = false;
 	bool shareFlows = false;
 	ShareFlowsMode shareFlowsMode = ShareFlowsMode::PerFrame;
 	uint64_t shareGeneration = 0;
@@ -153,7 +156,7 @@ inline void RunBefore(CallContext& ctx, xefgd_handle_t context, ID3D12GraphicsCo
 	{
 		xefg_wmma::BeginFallbackFlowScale(context, cmdList, ctx.flowTime, ctx.frameIndex, ctx.frameCount,
 			ctx.shareFlows, ctx.shareGeneration, ctx.shareFlowsMode == ShareFlowsMode::PerBatch, ctx.padSplat,
-			ctx.dp4aDotPort, ctx.dp4aDotWaveSize);
+			ctx.dp4aDotPort, ctx.dp4aDotWaveSize, ctx.dp4aPortBackend, ctx.dp4aLinAlgShape, ctx.dp4aLinAlgRtx50);
 	}
 }
 

@@ -471,3 +471,52 @@ assert "src/MfgPort/NetworkPortPolicy.h" in syn
 assert "src/MfgPort/WaveMatrix.h" in syn
 assert "src/MfgPort/WaveMatrix.cpp" in syn
 PY
+
+# Ensure v17r102 (B6) wires upstream Model-18 LinAlg DXIL kernels (K16/K32/K32Rtx50/K32Emu/K32EmuRtx50),
+# switches WaveMatrix cache key to LUID, selects NVIDIA LinAlg tuning profile, and registers all 12 new
+# shader headers in dlssg-to-xefg.vcxproj.
+python3 - <<PY
+from pathlib import Path
+np  = Path("$root/src/MfgPort/NetworkPortPolicy.h").read_text()
+wmh = Path("$root/src/MfgPort/WaveMatrix.h").read_text()
+wmc = Path("$root/src/MfgPort/WaveMatrix.cpp").read_text()
+dnh = Path("$root/src/MfgPort/Dp4aNetworkPort.h").read_text()
+dnc = Path("$root/src/MfgPort/Dp4aNetworkPort.cpp").read_text()
+pc  = Path("$root/src/MfgPort/Dp4aShaders/PortCoarse.h").read_text()
+eg  = Path("$root/src/MfgPort/ExecuteGuard.h").read_text()
+wr  = Path("$root/src/MfgPort/Wmma/wmma_route.cpp").read_text()
+fg  = Path("$root/src/FrameGenerator.cpp").read_text()
+ho  = Path("$root/src/host/XeFgHost.cpp").read_text()
+vcx = Path("$root/dlssg-to-xefg.vcxproj").read_text()
+
+assert "ResolveLinAlgConvConfig(" in np and "IsLinAlgK32Shape(" in np and "linalg_tuning" in np
+assert "linAlgRtx50" in wmh and "linAlgProfileReason" in wmh
+assert "DeviceLuidKey(" in wmc and "SelectNvidiaLinAlgProfile(" in wmc
+assert "struct RunConfig" in dnh
+assert "LinAlgConvBlob(" in dnc and "UNetLinAlgVariants(" in dnc and "RefineInBlob(" in dnc
+assert "PortRepackConvK32" in pc and "PortRepackUNetK32" in pc
+assert "dp4aPortBackend" in eg and "dp4aLinAlgShape" in eg and "dp4aLinAlgRtx50" in eg
+assert "xefg_dp4a_port::RunConfig" in wr
+assert "netPortDecision.backend != xefg_network_port::NetworkPortBackend::None" in fg
+assert "hostNetPortDecision.backend != xefg_network_port::NetworkPortBackend::None" in ho
+for hdr in [
+    "PortConvLinAlg.h",
+    "PortConvLinAlgK32.h",
+    "PortConvLinAlgK32Emu.h",
+    "PortConvLinAlgK32EmuRtx50.h",
+    "PortConvLinAlgK32Rtx50.h",
+    "PortLinAlgK32Emu.h",
+    "PortRefineLinAlg.h",
+    "PortUNetLinAlg.h",
+    "PortUNetLinAlgK32.h",
+    "PortUNetLinAlgK32Emu.h",
+    "PortUNetLinAlgK32EmuRtx50.h",
+    "PortUNetLinAlgK32Rtx50.h",
+]:
+    assert (Path("$root/src/MfgPort/Dp4aShaders") / hdr).is_file(), f"missing {hdr}"
+    assert rf"src\\MfgPort\\Dp4aShaders\\{hdr}" in vcx, f"vcxproj missing {hdr}"
+# v17r102 review: U-Net size class thresholds match upstream (and MfgUNetChainPolicy.h), upstream tuning alias read
+assert "pixels <= 700000ULL ? 0 : pixels <= 1500000ULL ? 1 : 2" in dnc
+assert "640ULL * 360ULL" not in dnc
+assert 'L"DLSSG_TO_XEFG_LINALG_TUNING"' in wmc
+PY

@@ -1,14 +1,15 @@
 #pragma once
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Trimmed upstream dlssg-to-xefg D3D12 DotProduct NetworkPort for Model 18
-// (coarse flow net, refinement flow net, fusion U-Net; INT8 DP4A, NO matrix cores).
-// Upstream source: dlssg-to-xefg NetworkPort.cpp (SHA-256 be841cbd7eb2, 2026-12-13).
+// Trimmed upstream dlssg-to-xefg D3D12 NetworkPort for Model 18
+// (coarse flow net, refinement flow net, fusion U-Net; INT8 DP4A DotProduct + SM 6.10 LinAlg DXIL).
+// Upstream source: dlssg-to-xefg NetworkPort.cpp (2026-12-13 / #207).
 //
 // Ownership: wmma_route.cpp remains the sole owner of ID3D12GraphicsCommandList vtable hooks
 // and forwards root-state and dispatch events here after ShareFlows and FlowUp retiming.
 
 #include "Dp4aPerformancePolicy.h"
+#include "NetworkPortPolicy.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -21,6 +22,14 @@ namespace xefg_dp4a_port
 {
 
 using LogFn = void (*)(const char* stage, const std::string& fields) noexcept;
+
+struct RunConfig
+{
+	xefg_network_port::NetworkPortBackend backend = xefg_network_port::NetworkPortBackend::DotProduct;
+	xefg_network_port::LinAlgShape linAlgShape = xefg_network_port::LinAlgShape::None;
+	bool linAlgRtx50 = false;
+	uint32_t dotWaveSize = 32u;
+};
 
 struct CmdListOrig
 {
@@ -42,14 +51,14 @@ void SetLog(LogFn fn) noexcept;
 // returning None / Usable / Preferred and logging a one-line `dot_port` summary.
 xefg_dp4a_perf::DotSupportDecision CheckDotProducts(ID3D12Device* device, uint32_t vendorId) noexcept;
 
-// True on the worker thread while compiling a ported dot/repack/up kernel PSO so device hooks skip it.
+// True on the worker thread while compiling a ported dot/linalg/repack/up kernel PSO so device hooks skip it.
 bool IsCreatingKernel() noexcept;
 
 // Called from HookCreateComputePipelineState for provider compute PSOs.
 void OnPipeline(ID3D12PipelineState* pso, const void* blob, size_t size) noexcept;
 
-// Called by wmma_route around XeFG::Execute when DP4A Performance DotProduct port is active.
-void Begin(ID3D12GraphicsCommandList* list, const CmdListOrig& orig, uint32_t waveSize) noexcept;
+// Called by wmma_route around XeFG::Execute when DP4A Performance NetworkPort (DotProduct or LinAlg) is active.
+void Begin(ID3D12GraphicsCommandList* list, const CmdListOrig& orig, const RunConfig& cfg) noexcept;
 void End() noexcept;
 
 // Forwarded from wmma_route's single command-list vtable hook while Begin..End is active.
