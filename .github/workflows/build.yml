@@ -469,6 +469,29 @@ jobs:
           Push-Location obj\tailjump_test
           try { .\host_tailjump_test.exe; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } } finally { Pop-Location }
 
+      - name: Resolve crash offsets
+        if: hashFiles('tools/crash_offsets.txt') != ''
+        shell: pwsh
+        run: |
+          $map = "bin\Release\dlssg_to_xefg_intel_is_better.map"
+          if (-not (Test-Path $map)) { Write-Host "no map"; exit 0 }
+          $base = [Convert]::ToUInt64("180000000", 16)
+          $syms = foreach ($line in Get-Content $map) {
+            $c = $line.Trim() -split '\s+'
+            if ($c.Count -ge 3 -and $c[0] -match '^[0-9a-fA-F]{4}:[0-9a-fA-F]{8}$' -and $c[2] -match '^[0-9a-fA-F]{16}$') {
+              $va = [Convert]::ToUInt64($c[2], 16)
+              if ($va -ge $base) { [pscustomobject]@{ Rva = $va - $base; Name = $c[1]; Obj = $c[-1] } }
+            }
+          }
+          $syms = $syms | Sort-Object Rva
+          foreach ($line in Get-Content tools\crash_offsets.txt) {
+            if ($line -notmatch '^\s*0x([0-9a-fA-F]+)') { continue }
+            $rva = [Convert]::ToUInt64($Matches[1], 16)
+            $hit = $syms | Where-Object { $_.Rva -le $rva } | Select-Object -Last 1
+            if ($hit) { Write-Host ("crash_offset 0x{0:X} = {1}+0x{2:X} ({3})" -f $rva, $hit.Name, ($rva - $hit.Rva), $hit.Obj) }
+            else { Write-Host ("crash_offset 0x{0:X} = ?" -f $rva) }
+          }
+
       - name: Stage
         shell: pwsh
         run: |

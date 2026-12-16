@@ -1,0 +1,2 @@
+# dll+0x offsets from tester crash lines; CI prints the function each one falls in (Resolve crash offsets step)
+0xB75E5 Silent Hill 2, #515, after Session end (clean exit), read 0x28/0x38
