@@ -13,6 +13,7 @@
 #include "HudTierPass.h"
 #include "vulkan/VulkanPolicy.h"
 #include "Util.h"
+#include "MfgPort/WaveMatrix.h"
 
 #include <dxgi1_4.h>
 #include <wrl/client.h>
@@ -215,8 +216,8 @@ private:
 	ComPtr<ID3D12Device> device;
 	bool vkd3dInterop = false;
 	bool dp4aDotProbed = false;
-	bool dp4aDotPreferred = false;
-	uint32_t dp4aDotWaveSize = 32u;
+	xefg_wave_matrix::ProbeResult waveMatrixProbe{};
+	bool loggedNetworkPort = false;
 	Log::DredWatchdog dredWatchdog;
 	Settings settings;
 	VulkanPolicy::DepthPolarityLatch depthPolarityLatch;

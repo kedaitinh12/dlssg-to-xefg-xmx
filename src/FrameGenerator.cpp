@@ -778,6 +778,7 @@ FrameGenerator::~FrameGenerator()
 	// with explicit ActiveGpuSignals(), then unregister this generator before members tear down.
 	context.reset();
 	xefg_dp4a_port::Release(device.Get());
+	xefg_wave_matrix::Release(device.Get());
 	std::lock_guard lock(gActiveFrameGenMutex);
 	if (gActiveFrameGen == this)
 		gActiveFrameGen = nullptr;
@@ -1685,6 +1686,7 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 				xefg_wmma::SetLog(CudaRouteLog);
 				xefg_dp4a_perf::SetLogFunction(CudaRouteLog);
 				xefg_dp4a_port::SetLog(CudaRouteLog);
+				xefg_wave_matrix::SetLog(CudaRouteLog);
 				xefg_wmma::InitPaddedSplatPrograms(MfgKernels::ProgramsDirectory());
 			});
 			{
@@ -4533,7 +4535,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		const uint32_t vid = Plugin::gpuVendorId.load(std::memory_order_relaxed);
 		if (!vkd3dInterop)
 		{
-			const auto dotDecision = xefg_dp4a_port::CheckDotProducts(device.Get(), vid);
+			waveMatrixProbe = xefg_wave_matrix::Probe(device.Get(), vid, MfgKernels::ProgramsDirectory());
+			const auto& dotDecision = waveMatrixProbe.dot;
 			const auto wmmaSnap = xefg_wmma::Snapshot();
 			if (wmmaSnap.arch != xefg_wmma::Arch::Unknown)
 			{
@@ -4549,24 +4552,34 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 					}
 				}
 			}
-			dp4aDotPreferred = (dotDecision.level == xefg_dp4a_perf::DotSupportLevel::Preferred);
-			dp4aDotWaveSize = dotDecision.waveSize != 0u ? dotDecision.waveSize : 32u;
 		}
 		else
 		{
-			dp4aDotPreferred = false;
-			dp4aDotWaveSize = 32u;
+			waveMatrixProbe = {};
 		}
 	}
-	const auto dotPortGate = xefg_dp4a_perf::ResolveDotPortGate({
+	const auto netPortPref = xefg_network_port::ClampBackendPref(
+		Plugin::options.networkPortBackend.load(std::memory_order_relaxed));
+	const auto netPortDecision = xefg_network_port::ResolveNetworkPortBackend({
 		static_cast<int32_t>(execRuntimePath),
 		settings.model,
 		!vkd3dInterop && currentExecRoute == ActiveExecRoute::D3D12Dxil,
-		dp4aDotPreferred,
 		dp4aPerfDegraded,
 		xefg_dp4a_perf::IsDisabledByEnv(),
-		xefg_dp4a_perf::IsPortDisabledByEnv()
+		xefg_dp4a_perf::IsPortDisabledByEnv(),
+		netPortPref,
+		waveMatrixProbe.dot.level,
+		waveMatrixProbe.dot.waveSize,
+		waveMatrixProbe.hasLinAlgPrereqs,
+		waveMatrixProbe.selfTestK16Passed,
+		waveMatrixProbe.selfTestK32Passed,
+		waveMatrixProbe.shapePref
 	});
+	if (settings.model == MfgKernels::Dp4aModel && !loggedNetworkPort)
+	{
+		loggedNetworkPort = true;
+		Log::Info("network_port {}", xefg_network_port::FormatNetworkPortLog(netPortDecision, netPortPref));
+	}
 	const float fallbackFlowTime = (!tryDot4 && currentExecRoute == ActiveExecRoute::D3D12Dxil &&
 		(wantDp4aFlowUp || (settings.model == MfgKernels::MfgModel && forceFlowTimeHalf)))
 		? FallbackFlowScale::ComputeFlowTime(interpolationTime, frameIndex, frameCount,
@@ -4583,8 +4596,9 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		guardCtx.adoptCuda = !vkd3dInterop && (currentExecRoute == ActiveExecRoute::Cuda);
 		guardCtx.tryDot4 = tryDot4;
 		guardCtx.padSplat = context->frames[context->current].padSplat;
-		guardCtx.dp4aDotPort = dotPortGate.active;
-		guardCtx.dp4aDotWaveSize = dp4aDotWaveSize;
+		const bool dp4aDotPortActive = (netPortDecision.backend == xefg_network_port::NetworkPortBackend::DotProduct);
+		guardCtx.dp4aDotPort = dp4aDotPortActive;
+		guardCtx.dp4aDotWaveSize = netPortDecision.dotWaveSize;
 		guardCtx.shareFlows = useShareFlowsForDp4a;
 		guardCtx.shareFlowsMode = ExecuteGuard::SelectShareFlowsMode(/*isVulkan=*/false, /*isDx12Host=*/false);
 		guardCtx.shareGeneration = context->shareFlowsGeneration;
@@ -4598,15 +4612,15 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			const bool actualShareFlows = useShareFlowsForDp4a && !xefg_wmma::ShareFlowsOff();
 			const bool actualPaddedSplat = dp4aFeat.allowPaddedSplat && xefg_wmma::PaddedSplatReady();
 			const bool dp4aPerfActive = (execRuntimePath == Plugin::Path::Dp4aPerformance);
-			const uint32_t actualDotParts = dotPortGate.active ? xefg_dp4a_port::PortedParts() : 0u;
-			const bool anyFeatureActive = actualShareFlows || actualFlowUp || actualPaddedSplat || dotPortGate.active;
+			const uint32_t actualDotParts = dp4aDotPortActive ? xefg_dp4a_port::PortedParts() : 0u;
+			const bool anyFeatureActive = actualShareFlows || actualFlowUp || actualPaddedSplat || dp4aDotPortActive;
 			if (dp4aPerfActive)
 				xefg_dp4a_perf::NoteExecuteOutcome(true, anyFeatureActive, res != XEFGD_RESULT_SUCCESS, guardCtx.guardException);
 			if (res == XEFGD_RESULT_SUCCESS && !guardCtx.guardException)
 			{
 				if (dp4aPerfActive && !xefg_dp4a_perf::IsDegradedToFallback())
 					xefg_dp4a_perf::RecordDp4aPerfRuntime(actualShareFlows, actualFlowUp, actualPaddedSplat,
-						dotPortGate.active, actualDotParts);
+						dp4aDotPortActive, actualDotParts);
 				else if (execRuntimePath == Plugin::Path::Fallback)
 					xefg_dp4a_perf::RecordFallbackRuntime(actualShareFlows, actualFlowUp, actualPaddedSplat, dp4aFeat.conservativeFallback);
 			}

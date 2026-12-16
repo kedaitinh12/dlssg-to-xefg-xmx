@@ -85,6 +85,7 @@
     <ClCompile Include="src\MfgPort\Dp4aNetworkPort.cpp">
       <AdditionalOptions>/bigobj %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
+    <ClCompile Include="src\MfgPort\WaveMatrix.cpp" />
     <ClCompile Include="src\MfgPort\Wmma\wmma_route.cpp" />
     <ClCompile Include="src\Plugin.cpp" />
     <ClCompile Include="src\RealVendor.cpp" />
@@ -157,6 +158,8 @@
     <ClInclude Include="src\MfgPort\Dp4aPerformancePolicy.h" />
     <ClInclude Include="src\MfgPort\Dp4aPort.h" />
     <ClInclude Include="src\MfgPort\Dp4aNetworkPort.h" />
+    <ClInclude Include="src\MfgPort\NetworkPortPolicy.h" />
+    <ClInclude Include="src\MfgPort\WaveMatrix.h" />
     <ClInclude Include="src\MfgPort\Dp4aShaders\PortDot.h" />
     <ClInclude Include="src\MfgPort\Dp4aShaders\PortDotDxil.h" />
     <ClInclude Include="src\MfgPort\Dp4aShaders\PortCoarse.h" />

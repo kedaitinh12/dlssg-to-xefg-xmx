@@ -44,6 +44,9 @@ sources=(
 	src/MfgPort/AdapterArch.h
 	src/MfgPort/Dp4aNetworkPort.h
 	src/MfgPort/Dp4aNetworkPort.cpp
+	src/MfgPort/NetworkPortPolicy.h
+	src/MfgPort/WaveMatrix.h
+	src/MfgPort/WaveMatrix.cpp
 	src/MfgPort/ExecuteGuard.h
 	src/MfgPort/Wmma/wmma_route.h
 	src/MfgPort/Wmma/wmma_route.cpp

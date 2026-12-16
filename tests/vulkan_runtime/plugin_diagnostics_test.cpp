@@ -542,6 +542,17 @@ int main()
 			r = ResolveAliasedBoolEnv(std::nullopt, kSharePri, std::nullopt, kShareAli);
 			CHECK(!r.value.has_value() && !r.usedAlias && !r.invalid && r.source == nullptr);
 		}
+		// v17r101: XEFG_NETWORK_PORT_BACKEND env override parsing
+		{
+			bool inv = false;
+			CHECK(!ParseNetworkPortBackendEnv("", &inv).has_value() && !inv);
+			CHECK(ParseNetworkPortBackendEnv("auto", &inv) == 0 && !inv);
+			CHECK(ParseNetworkPortBackendEnv("dot", &inv) == 1 && !inv);
+			CHECK(ParseNetworkPortBackendEnv("linalg", &inv) == 2 && !inv);
+			CHECK(ParseNetworkPortBackendEnv("off", &inv) == 3 && !inv);
+			CHECK(ParseNetworkPortBackendEnv("none", &inv) == 3 && !inv);
+			CHECK(!ParseNetworkPortBackendEnv("coopmat", &inv).has_value() && inv);
+		}
 	}
 
 	fs::remove_all(tmpDir, ec);

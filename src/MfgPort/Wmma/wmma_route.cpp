@@ -1,5 +1,6 @@
 #include "wmma_route.h"
 #include "../Dp4aNetworkPort.h"
+#include "../WaveMatrix.h"
 #include "RecordingTableRegistry.h"
 #include "d3d12_native_wmma.h"
 #include "MfgUNetChainRuntime.h"
@@ -1360,22 +1361,38 @@ bool InstallNvidiaLinAlgK32Locked(ID3D12Device* device, const adapter_identity::
         MarkUnavailable("nvidia_linalg_selftest_missing", idFields);
         return false;
     }
-    const auto stRes = RunLinAlgWmmaSelfTest(device, stBlob.data(), stBlob.size(), 2000u);
-    char stMs[32]{};
-    std::snprintf(stMs, sizeof(stMs), "%.1f", stRes.elapsedMs);
-    Log("d3d12_linalg_selftest",
-        std::string("\"status\":\"") + (stRes.passed ? "verified" : "rejected") +
-        "\",\"shape\":\"16x32x8\",\"mandatory\":true,\"matches\":" + std::to_string(stRes.matches) +
-        ",\"elapsed_ms\":" + stMs +
-        ",\"hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(stRes.hr)) +
-        "\",\"timed_out\":" + (stRes.timedOut ? "true" : "false") +
-        ",\"device_removed\":" + (stRes.deviceRemoved ? "true" : "false") +
-        ",\"stage\":\"" + stRes.failStage + "\"");
-    if (!stRes.passed)
+    bool stPassed = false;
+    uint32_t stMatches = 0u;
+    bool cachedK32Passed = false;
+    if (xefg_wave_matrix::TryGetCachedLinAlgSelfTest(device, /*isK32=*/true, cachedK32Passed))
+    {
+        stPassed = cachedK32Passed;
+        Log("d3d12_linalg_selftest",
+            std::string("\"status\":\"") + (stPassed ? "verified" : "rejected") +
+            "\",\"shape\":\"16x32x8\",\"mandatory\":true,\"cached\":true");
+    }
+    else
+    {
+        const auto stRes = RunLinAlgWmmaSelfTest(device, stBlob.data(), stBlob.size(), 2000u);
+        stPassed = stRes.passed;
+        stMatches = stRes.matches;
+        xefg_wave_matrix::RecordExternalLinAlgSelfTest(device, /*isK32=*/true, stRes.passed);
+        char stMs[32]{};
+        std::snprintf(stMs, sizeof(stMs), "%.1f", stRes.elapsedMs);
+        Log("d3d12_linalg_selftest",
+            std::string("\"status\":\"") + (stRes.passed ? "verified" : "rejected") +
+            "\",\"shape\":\"16x32x8\",\"mandatory\":true,\"matches\":" + std::to_string(stRes.matches) +
+            ",\"elapsed_ms\":" + stMs +
+            ",\"hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(stRes.hr)) +
+            "\",\"timed_out\":" + (stRes.timedOut ? "true" : "false") +
+            ",\"device_removed\":" + (stRes.deviceRemoved ? "true" : "false") +
+            ",\"stage\":\"" + stRes.failStage + "\"");
+    }
+    if (!stPassed)
     {
         for (auto& b : gOverrideBlobs)
             b.clear();
-        MarkUnavailable("nvidia_linalg_selftest_failed", idFields + ",\"matches\":" + std::to_string(stRes.matches));
+        MarkUnavailable("nvidia_linalg_selftest_failed", idFields + ",\"matches\":" + std::to_string(stMatches));
         return false;
     }
 
@@ -1837,22 +1854,38 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
                     else
                     {
 #if defined(_WIN32)
-                        const auto stRes = RunLinAlgWmmaSelfTest(device, stBlob.data(), stBlob.size(), 2000u);
-                        char msBuf[32]{};
-                        std::snprintf(msBuf, sizeof(msBuf), "%.1f", stRes.elapsedMs);
-                        Log("d3d12_linalg_selftest",
-                            std::string("\"status\":\"") + (stRes.passed ? "verified" : "rejected") +
-                            "\",\"mandatory\":" + (mandatorySelfTest ? "true" : "false") +
-                            ",\"unlock_mode\":" + (nativeProbe.linAlgCaps.IsUnlockMode() ? "true" : "false") +
-                            ",\"selftest_forced\":" + (envSkipSelfTest ? "true" : "false") +
-                            ",\"matches\":" + std::to_string(stRes.matches) +
-                            ",\"elapsed_ms\":" + msBuf +
-                            ",\"hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(stRes.hr)) +
-                            "\",\"timed_out\":" + (stRes.timedOut ? "true" : "false") +
-                            ",\"device_removed\":" + (stRes.deviceRemoved ? "true" : "false") +
-                            ",\"stage\":\"" + stRes.failStage + "\"");
-                        if (!stRes.passed)
-                            backendReady = false;
+                        bool cachedK16Passed = false;
+                        if (xefg_wave_matrix::TryGetCachedLinAlgSelfTest(device, /*isK32=*/false, cachedK16Passed))
+                        {
+                            Log("d3d12_linalg_selftest",
+                                std::string("\"status\":\"") + (cachedK16Passed ? "verified" : "rejected") +
+                                "\",\"mandatory\":" + (mandatorySelfTest ? "true" : "false") +
+                                ",\"unlock_mode\":" + (nativeProbe.linAlgCaps.IsUnlockMode() ? "true" : "false") +
+                                ",\"selftest_forced\":" + (envSkipSelfTest ? "true" : "false") +
+                                ",\"cached\":true");
+                            if (!cachedK16Passed)
+                                backendReady = false;
+                        }
+                        else
+                        {
+                            const auto stRes = RunLinAlgWmmaSelfTest(device, stBlob.data(), stBlob.size(), 2000u);
+                            xefg_wave_matrix::RecordExternalLinAlgSelfTest(device, /*isK32=*/false, stRes.passed);
+                            char msBuf[32]{};
+                            std::snprintf(msBuf, sizeof(msBuf), "%.1f", stRes.elapsedMs);
+                            Log("d3d12_linalg_selftest",
+                                std::string("\"status\":\"") + (stRes.passed ? "verified" : "rejected") +
+                                "\",\"mandatory\":" + (mandatorySelfTest ? "true" : "false") +
+                                ",\"unlock_mode\":" + (nativeProbe.linAlgCaps.IsUnlockMode() ? "true" : "false") +
+                                ",\"selftest_forced\":" + (envSkipSelfTest ? "true" : "false") +
+                                ",\"matches\":" + std::to_string(stRes.matches) +
+                                ",\"elapsed_ms\":" + msBuf +
+                                ",\"hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(stRes.hr)) +
+                                "\",\"timed_out\":" + (stRes.timedOut ? "true" : "false") +
+                                ",\"device_removed\":" + (stRes.deviceRemoved ? "true" : "false") +
+                                ",\"stage\":\"" + stRes.failStage + "\"");
+                            if (!stRes.passed)
+                                backendReady = false;
+                        }
 #else
                         backendReady = false;
 #endif

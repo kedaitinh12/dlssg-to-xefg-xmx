@@ -18,6 +18,7 @@
 #include "MfgPort/Wmma/WmmaLayerMaskPolicy.h"
 #include "MfgPort/Cuda/CudaPolicy.h"
 #include "MfgPort/Dp4aPerformancePolicy.h"
+#include "MfgPort/NetworkPortPolicy.h"
 #include "MfgPort/Dp4aShaders/PortDot.h"
 #include "vulkan/Vkd3dInteropPolicy.h"
 #include "AmdLinAlgUnlockPolicy.h"
@@ -6305,6 +6306,165 @@ int main()
 			rb[1] = a1;
 			CHECK(a0 != 0u && a1 != 0u);
 			CHECK(ring.ConsumeSlot(0u, rb) == HR::Incomplete);
+		}
+	}
+
+	// --- v17r101: Model 18 NetworkPort backend & LinAlg shape selection policy (B5) ---
+	{
+		using namespace xefg_network_port;
+		using xefg_dp4a_perf::DotSupportLevel;
+
+		// 1) ParseNetworkPortBackendEnv
+		{
+			bool inv = false;
+			CHECK(!ParseNetworkPortBackendEnv("", &inv).has_value() && !inv);
+			CHECK(!ParseNetworkPortBackendEnv("  \t ", &inv).has_value() && !inv);
+			CHECK(ParseNetworkPortBackendEnv("auto", &inv) == NetworkPortBackendPref::Auto && !inv);
+			CHECK(ParseNetworkPortBackendEnv("0", &inv) == NetworkPortBackendPref::Auto && !inv);
+			CHECK(ParseNetworkPortBackendEnv("DOT", &inv) == NetworkPortBackendPref::Dot && !inv);
+			CHECK(ParseNetworkPortBackendEnv("dotproduct", &inv) == NetworkPortBackendPref::Dot && !inv);
+			CHECK(ParseNetworkPortBackendEnv("1", &inv) == NetworkPortBackendPref::Dot && !inv);
+			CHECK(ParseNetworkPortBackendEnv("LinAlg", &inv) == NetworkPortBackendPref::LinAlg && !inv);
+			CHECK(ParseNetworkPortBackendEnv("2", &inv) == NetworkPortBackendPref::LinAlg && !inv);
+			CHECK(ParseNetworkPortBackendEnv("off", &inv) == NetworkPortBackendPref::Off && !inv);
+			CHECK(ParseNetworkPortBackendEnv("NONE", &inv) == NetworkPortBackendPref::Off && !inv);
+			CHECK(ParseNetworkPortBackendEnv("3", &inv) == NetworkPortBackendPref::Off && !inv);
+			CHECK(!ParseNetworkPortBackendEnv("ags", &inv).has_value() && inv);
+			CHECK(!ParseNetworkPortBackendEnv("4", &inv).has_value() && inv);
+			CHECK(ClampBackendPref(-1) == NetworkPortBackendPref::Auto);
+			CHECK(ClampBackendPref(99) == NetworkPortBackendPref::Auto);
+			CHECK(ClampBackendPref(2) == NetworkPortBackendPref::LinAlg);
+		}
+
+		// 2) ParseLinAlgShapeEnv & ResolveAliasedLinAlgShapeEnv
+		{
+			bool inv = false;
+			CHECK(!ParseLinAlgShapeEnv("", &inv).has_value() && !inv);
+			CHECK(ParseLinAlgShapeEnv("auto", &inv) == LinAlgShapePref::Auto && !inv);
+			CHECK(ParseLinAlgShapeEnv("k16", &inv) == LinAlgShapePref::K16 && !inv);
+			CHECK(ParseLinAlgShapeEnv("16x16x16", &inv) == LinAlgShapePref::K16 && !inv);
+			CHECK(ParseLinAlgShapeEnv("k32", &inv) == LinAlgShapePref::K32 && !inv);
+			CHECK(ParseLinAlgShapeEnv("16x32x8", &inv) == LinAlgShapePref::K32 && !inv);
+			CHECK(ParseLinAlgShapeEnv("k32emu", &inv) == LinAlgShapePref::K32Emu && !inv);
+			CHECK(ParseLinAlgShapeEnv("EMU", &inv) == LinAlgShapePref::K32Emu && !inv);
+			CHECK(!ParseLinAlgShapeEnv("k64", &inv).has_value() && inv);
+
+			// Precedence: primary > alias, empty primary falls through, invalid primary blocks alias
+			auto ar = ResolveAliasedLinAlgShapeEnv("k16", "k32emu");
+			CHECK(ar.value == LinAlgShapePref::K16 && !ar.usedAlias && !ar.invalid);
+			ar = ResolveAliasedLinAlgShapeEnv("", "k32emu");
+			CHECK(ar.value == LinAlgShapePref::K32Emu && ar.usedAlias && !ar.invalid);
+			ar = ResolveAliasedLinAlgShapeEnv("bogus", "k32emu");
+			CHECK(ar.value == LinAlgShapePref::Auto && !ar.usedAlias && ar.invalid);
+			ar = ResolveAliasedLinAlgShapeEnv(std::nullopt, "   ");
+			CHECK(ar.value == LinAlgShapePref::Auto && !ar.usedAlias && !ar.invalid);
+		}
+
+		// 3) ResolveLinAlgShape: K32Emu is NEVER auto-selected
+		{
+			auto sd = ResolveLinAlgShape({ false, true, true, LinAlgShapePref::K32Emu });
+			CHECK(sd.shape == LinAlgShape::None && std::string_view(sd.reason) == "linalg_no_sm610");
+
+			sd = ResolveLinAlgShape({ true, true, true, LinAlgShapePref::Auto });
+			CHECK(sd.shape == LinAlgShape::K32 && std::string_view(sd.reason) == "linalg_k32_auto");
+
+			sd = ResolveLinAlgShape({ true, true, false, LinAlgShapePref::Auto });
+			CHECK(sd.shape == LinAlgShape::K16 && std::string_view(sd.reason) == "linalg_k16_auto");
+
+			sd = ResolveLinAlgShape({ true, false, false, LinAlgShapePref::Auto });
+			CHECK(sd.shape == LinAlgShape::None && std::string_view(sd.reason) == "linalg_selftest_failed");
+
+			// Explicit K32Emu requires K16 self-test pass
+			sd = ResolveLinAlgShape({ true, true, false, LinAlgShapePref::K32Emu });
+			CHECK(sd.shape == LinAlgShape::K32Emu && std::string_view(sd.reason) == "linalg_k32emu_explicit");
+
+			sd = ResolveLinAlgShape({ true, false, true, LinAlgShapePref::K32Emu });
+			CHECK(sd.shape == LinAlgShape::None && std::string_view(sd.reason) == "linalg_selftest_failed");
+		}
+
+		// 4) ResolveNetworkPortBackend: Fallback / other paths ALWAYS None regardless of pref
+		{
+			NetworkPortInputs base{};
+			base.runtimePath = xefg_dp4a_perf::kPathDp4aPerformance;
+			base.model = xefg_dp4a_perf::kDp4aModel;
+			base.isD3D12 = true;
+			base.dotLevel = DotSupportLevel::Preferred;
+			base.dotWaveSize = 64u;
+			base.sm610 = true;
+			base.selfTestK16Passed = true;
+			base.selfTestK32Passed = true;
+
+			// Fallback (path=2) is ALWAYS None, even when pref=Dot or pref=LinAlg
+			auto fb = base;
+			fb.runtimePath = xefg_dp4a_perf::kPathFallback;
+			fb.pref = NetworkPortBackendPref::Dot;
+			auto d = ResolveNetworkPortBackend(fb);
+			CHECK(d.backend == NetworkPortBackend::None && std::string_view(d.reason) == "other_path");
+			fb.pref = NetworkPortBackendPref::LinAlg;
+			d = ResolveNetworkPortBackend(fb);
+			CHECK(d.backend == NetworkPortBackend::None && std::string_view(d.reason) == "other_path");
+
+			// XEFG_DP4A_PORT=0 always blocks, even when pref=Dot or pref=LinAlg
+			auto portOff = base;
+			portOff.portEnvDisabled = true;
+			portOff.pref = NetworkPortBackendPref::Dot;
+			d = ResolveNetworkPortBackend(portOff);
+			CHECK(d.backend == NetworkPortBackend::None && std::string_view(d.reason) == "port_env_disabled");
+
+			// Degraded / wrong model / non-D3D12 -> None
+			auto deg = base; deg.degradedToFallback = true;
+			CHECK(ResolveNetworkPortBackend(deg).backend == NetworkPortBackend::None);
+			auto m16 = base; m16.model = 16;
+			CHECK(ResolveNetworkPortBackend(m16).backend == NetworkPortBackend::None);
+			auto vk = base; vk.isD3D12 = false;
+			CHECK(ResolveNetworkPortBackend(vk).backend == NetworkPortBackend::None);
+
+			// Off -> None ("backend_off")
+			auto off = base; off.pref = NetworkPortBackendPref::Off;
+			d = ResolveNetworkPortBackend(off);
+			CHECK(d.backend == NetworkPortBackend::None && std::string_view(d.reason) == "backend_off");
+
+			// Auto: LinAlg (K32 > K16) > DotProduct (Preferred only) > None
+			d = ResolveNetworkPortBackend(base);
+			CHECK(d.backend == NetworkPortBackend::LinAlg && d.linAlgShape == LinAlgShape::K32);
+
+			auto noSm610 = base; noSm610.sm610 = false;
+			d = ResolveNetworkPortBackend(noSm610);
+			CHECK(d.backend == NetworkPortBackend::DotProduct && d.dotWaveSize == 64u && std::string_view(d.reason) == "dot_preferred");
+
+			// Auto on Pascal/RTX (Usable, not Preferred, no SM 6.10) -> None
+			auto usableOnly = noSm610; usableOnly.dotLevel = DotSupportLevel::Usable; usableOnly.dotWaveSize = 32u;
+			d = ResolveNetworkPortBackend(usableOnly);
+			CHECK(d.backend == NetworkPortBackend::None && std::string_view(d.reason) == "dot_usable_not_preferred");
+
+			// Explicit Dot on Usable (Pascal/RTX) -> DotProduct ("dot_forced")
+			auto forceDot = usableOnly; forceDot.pref = NetworkPortBackendPref::Dot;
+			d = ResolveNetworkPortBackend(forceDot);
+			CHECK(d.backend == NetworkPortBackend::DotProduct && std::string_view(d.reason) == "dot_forced");
+
+			// Explicit Dot when dotLevel == None -> None ("dot_unavailable")
+			auto noDot = forceDot; noDot.dotLevel = DotSupportLevel::None;
+			d = ResolveNetworkPortBackend(noDot);
+			CHECK(d.backend == NetworkPortBackend::None && std::string_view(d.reason) == "dot_unavailable");
+
+			// Explicit LinAlg without SM 6.10 -> None ("linalg_no_sm610"), does NOT fall back to Dot
+			auto forceLinAlgNoSm = noSm610; forceLinAlgNoSm.pref = NetworkPortBackendPref::LinAlg;
+			d = ResolveNetworkPortBackend(forceLinAlgNoSm);
+			CHECK(d.backend == NetworkPortBackend::None && std::string_view(d.reason) == "linalg_no_sm610");
+
+			// Explicit LinAlg with SM 6.10 + failed self-test -> None ("linalg_selftest_failed")
+			auto forceLinAlgFail = base;
+			forceLinAlgFail.pref = NetworkPortBackendPref::LinAlg;
+			forceLinAlgFail.selfTestK16Passed = false;
+			forceLinAlgFail.selfTestK32Passed = false;
+			d = ResolveNetworkPortBackend(forceLinAlgFail);
+			CHECK(d.backend == NetworkPortBackend::None && std::string_view(d.reason) == "linalg_selftest_failed");
+
+			// Log formatting check
+			const std::string logStr = FormatNetworkPortLog(d, NetworkPortBackendPref::LinAlg);
+			CHECK(logStr.find("\"backend\":\"none\"") != std::string::npos);
+			CHECK(logStr.find("\"linalg_shape\":\"none\"") != std::string::npos);
+			CHECK(logStr.find("\"reason\":\"linalg_selftest_failed\"") != std::string::npos);
 		}
 	}
 

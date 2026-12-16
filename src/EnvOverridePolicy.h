@@ -3,6 +3,7 @@
 #pragma once
 
 #include "Plugin.h"
+#include "MfgPort/NetworkPortPolicy.h"
 
 #include <cstdint>
 #include <optional>
@@ -217,6 +218,18 @@ namespace EnvOverridePolicy
 
 		if (invalid)
 			*invalid = true;
+		return std::nullopt;
+	}
+
+	// Parses XEFG_NETWORK_PORT_BACKEND (v17r101):
+	//   - "auto" | "0"                -> 0
+	//   - "dot"  | "dotproduct" | "1" -> 1
+	//   - "linalg" | "2"              -> 2
+	//   - "off"  | "none" | "3"       -> 3
+	inline std::optional<int32_t> ParseNetworkPortBackendEnv(std::string_view raw, bool* invalid = nullptr) noexcept
+	{
+		if (const auto parsed = xefg_network_port::ParseNetworkPortBackendEnv(raw, invalid); parsed.has_value())
+			return static_cast<int32_t>(*parsed);
 		return std::nullopt;
 	}
 

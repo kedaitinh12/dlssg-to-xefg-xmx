@@ -2162,6 +2162,21 @@ void Plugin::ApplyEnvOverrides() noexcept
 		}
 	}
 
+	if (readEnvAscii(L"XEFG_NETWORK_PORT_BACKEND", raw))
+	{
+		bool invalid = false;
+		if (const auto parsed = EnvOverridePolicy::ParseNetworkPortBackendEnv(raw, &invalid); parsed.has_value())
+		{
+			Plugin::options.networkPortBackend.store(*parsed, std::memory_order_relaxed);
+			appendField("network_port_backend",
+				xefg_network_port::BackendPrefName(xefg_network_port::ClampBackendPref(*parsed)));
+		}
+		else if (invalid)
+		{
+			appendInvalid("XEFG_NETWORK_PORT_BACKEND", raw);
+		}
+	}
+
 	auto readOptEnvAscii = [&](const wchar_t* name, std::string& storage) -> std::optional<std::string_view>
 	{
 		if (readEnvAscii(name, storage))
@@ -2427,6 +2442,8 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 		}
 	}
 	Plugin::options.halfInputs = getBoolSetting("HalfInputs", Plugin::options.halfInputs);
+	Plugin::options.networkPortBackend.store(
+		std::clamp(getIntSetting("NetworkPortBackend", 0), 0, 3), std::memory_order_relaxed);
 	Plugin::options.pacingSpinlockSleep = getBoolSetting("PacingSpinlockSleep", Plugin::options.pacingSpinlockSleep);
 	Plugin::options.depthInvertedOverride = std::clamp(getIntSetting("DepthInvertedOverride", 0), 0, 2);
 	Plugin::options.jitteredMvOverride = std::clamp(getIntSetting("JitteredMvOverride", 0), 0, 2);

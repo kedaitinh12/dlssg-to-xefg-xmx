@@ -399,11 +399,11 @@ ho  = Path("$root/src/host/XeFgHost.cpp").read_text()
 assert "enum class DotSupportLevel" in pol and "ResolveDotSupport(" in pol and "FormatDotPortSupportLog(" in pol
 assert "CheckDotProducts(" in dnh and "CheckDotProductsPreferred" not in dnh
 assert "CheckDotProducts(" in dnc and "XEFG_DOT_PORT" in dnc and "DLSSG_TO_XEFG_DOT" in dnc and '"dot_port"' in dnc
-assert "CheckDotProducts(" in fg and "CheckDotProductsPreferred" not in fg
+assert "CheckDotProductsPreferred" not in fg and "xefg_wave_matrix::Probe(" in fg
 assert "Dp4aNetworkPort.h" in ho
 assert "xefg_dp4a_port::SetLog(" in ho
-assert "xefg_dp4a_port::CheckDotProducts(" in ho
-assert "xefg_dp4a_perf::ResolveDotPortGate(" in ho
+assert "xefg_wave_matrix::Probe(" in ho
+assert "xefg_network_port::ResolveNetworkPortBackend(" in ho
 assert "outCtx.dp4aDotPort" in ho and "outCtx.dp4aDotWaveSize" in ho
 assert "xefg_dp4a_port::Release(" in ho
 PY
@@ -437,4 +437,37 @@ assert "/*isRdna2=*/false" not in ho, "XeFgHost.cpp must not pass /*isRdna2=*/fa
 assert "arch_mismatch" in ho
 assert "src\\MfgPort\\AdapterArch.h" in vcx
 assert "src/MfgPort/AdapterArch.h" in syn
+PY
+
+# Ensure v17r101 (B5) adds pure NetworkPortPolicy.h, minimal WaveMatrix (None/DotProduct/LinAlg) with
+# lazy per-device cached self-test shared with wmma_route, NetworkPortBackend INI + env, and wires
+# FrameGenerator + XeFgHost cleanly.
+python3 - <<PY
+from pathlib import Path
+np  = Path("$root/src/MfgPort/NetworkPortPolicy.h").read_text()
+wmh = Path("$root/src/MfgPort/WaveMatrix.h").read_text()
+wmc = Path("$root/src/MfgPort/WaveMatrix.cpp").read_text()
+wr  = Path("$root/src/MfgPort/Wmma/wmma_route.cpp").read_text()
+plh = Path("$root/src/Plugin.h").read_text()
+plc = Path("$root/src/Plugin.cpp").read_text()
+fg  = Path("$root/src/FrameGenerator.cpp").read_text()
+ho  = Path("$root/src/host/XeFgHost.cpp").read_text()
+vcx = Path("$root/dlssg-to-xefg.vcxproj").read_text()
+syn = Path("$root/tests/vulkan_runtime/check_syntax.sh").read_text()
+
+assert "<Windows.h>" not in np and "<d3d12.h>" not in np, "NetworkPortPolicy.h must stay Windows/D3D12-free"
+assert "ResolveNetworkPortBackend(" in np and "ResolveLinAlgShape(" in np and "FormatNetworkPortLog(" in np
+assert "RecordExternalLinAlgSelfTest(" in wmh and "TryGetCachedLinAlgSelfTest(" in wmh and "Release(" in wmh
+assert "xefg_dp4a_port::CheckDotProducts(" in wmc and "xefg_wmma::ProbeLinAlgCaps(" in wmc and "xefg_wmma::RunLinAlgWmmaSelfTest(" in wmc
+assert "xefg_wave_matrix::TryGetCachedLinAlgSelfTest(" in wr and "xefg_wave_matrix::RecordExternalLinAlgSelfTest(" in wr
+assert "networkPortBackend" in plh
+assert "NetworkPortBackend" in plc and "XEFG_NETWORK_PORT_BACKEND" in plc
+assert "xefg_wave_matrix::Probe(" in fg and "xefg_wave_matrix::Release(" in fg and "network_port " in fg
+assert "xefg_wave_matrix::Probe(" in ho and "xefg_wave_matrix::Release(" in ho and "network_port " in ho
+assert r"src\\MfgPort\\NetworkPortPolicy.h" in vcx
+assert r"src\\MfgPort\\WaveMatrix.h" in vcx
+assert r"src\\MfgPort\\WaveMatrix.cpp" in vcx
+assert "src/MfgPort/NetworkPortPolicy.h" in syn
+assert "src/MfgPort/WaveMatrix.h" in syn
+assert "src/MfgPort/WaveMatrix.cpp" in syn
 PY

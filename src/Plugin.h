@@ -74,6 +74,9 @@ namespace Plugin
 		std::atomic_bool shareFlowsExplicit = false;
 		// Opt-in (OFF by default): downsamples full-res depth + MVs to half resolution when padded splat is active.
 		std::atomic_bool halfInputs = false;
+		// Model 18 NetworkPort backend preference (INI NetworkPortBackend, overridden by XEFG_NETWORK_PORT_BACKEND):
+		// 0 = Auto (LinAlg -> DotProduct [Preferred only] -> None), 1 = Dot, 2 = LinAlg, 3 = Off
+		std::atomic<int32_t> networkPortBackend = 0;
 		// Allows Vulkan present pacer spinlock to sleep/yield to reduce CPU usage
 		std::atomic_bool pacingSpinlockSleep = false;
 		// Extended XeFG flag overrides: 0 = Auto (game), 1 = Force Off, 2 = Force On
