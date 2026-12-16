@@ -20,6 +20,7 @@
 #include "MfgPort/Dp4aPerformancePolicy.h"
 #include "MfgPort/NetworkPortPolicy.h"
 #include "MfgPort/HagsPolicy.h"
+#include "WarpProbePolicy.h"
 #include "MfgPort/Dp4aShaders/PortDot.h"
 #include "vulkan/Vkd3dInteropPolicy.h"
 #include "AmdLinAlgUnlockPolicy.h"
@@ -6618,6 +6619,302 @@ int main()
 		CHECK(std::string(StateName(State::SetOn)) == "set_on");
 		CHECK(std::string(StateName(State::Win11Default)) == "win11_default");
 		CHECK(std::string(StateName(State::Unknown)) == "unknown");
+	}
+
+
+	// v17r104: Frame Warp D0 (WarpProbePolicy.h) — AxisCalibrator, view-matrix delta, lag estimator, session
+	{
+		using namespace warp_probe;
+
+		// Env parsing
+		CHECK(ParseBoolEnv("1"));
+		CHECK(ParseBoolEnv(" 1 "));
+		CHECK(ParseBoolEnv("true"));
+		CHECK(ParseBoolEnv("TRUE"));
+		CHECK(ParseBoolEnv("yes"));
+		CHECK(ParseBoolEnv("On"));
+		CHECK(!ParseBoolEnv(""));
+		CHECK(!ParseBoolEnv("0"));
+		CHECK(!ParseBoolEnv("false"));
+		CHECK(!ParseBoolEnv("off"));
+		CHECK(!ParseBoolEnv("2"));
+
+		// 1. Vodka port: axis_calibrator_learns_scale_and_gates_trust
+		{
+			AxisCalibrator cal(6.0, 4000.0, 2e-5);
+			CHECK(!cal.IsTrusted());
+			const double trueScale = 0.0018;
+			for (int i = 0; i < 20; ++i)
+				cal.Measure(20.0, 20.0 * trueScale);
+			CHECK(cal.IsTrusted());
+			CHECK(std::abs(cal.PerUnit() - trueScale) < 1e-6);
+
+			// Sudden unpredicted camera jump cuts trust.
+			for (int i = 0; i < 5; ++i)
+				cal.Measure(20.0, 20.0 * trueScale * 2.5);
+			CHECK(!cal.IsTrusted());
+		}
+
+		// 2. Vodka port: calibrator_weight_eases_up_and_down_without_jumps
+		{
+			AxisCalibrator cal(6.0, 4000.0, 2e-5);
+			const double scale = 0.001;
+			double last = 0.0;
+			int steps = 0;
+			for (int i = 0; i < 40; ++i)
+			{
+				cal.Measure(20.0, 20.0 * scale);
+				const double w = cal.WeightedScale() / scale;
+				CHECK(w >= last - 1e-12 && w - last <= 0.35 + 1e-9);
+				if (w > 0.0 && w < 0.95)
+					++steps;
+				last = w;
+			}
+			CHECK(cal.IsTrusted() && last > 0.99 && steps >= 4);
+
+			bool fell = false;
+			for (int i = 0; i < 24; ++i)
+			{
+				cal.Measure(20.0, -20.0 * scale);
+				const double w = cal.WeightedScale() / scale;
+				CHECK(w >= 0.5 * last - 1e-12);
+				fell = fell || (w < last);
+				last = w;
+			}
+			CHECK(fell && last < 0.01);
+			cal.Reset();
+			CHECK(cal.Eased() == 0.0);
+			CHECK(!cal.IsKnown());
+			CHECK(cal.Trust() == 0);
+		}
+
+		// 3. Vodka port: confidence_and_zoom_recalibrate_without_an_on_off_threshold
+		{
+			AxisCalibrator a(6.0, 4000.0, 2e-5);
+			a.ObserveMouse(10.0, 0.01, 0.001, 0.0);
+			CHECK(a.WeightedScale() > 0.0 && a.WeightedScale() < 0.001);
+			a.ObserveMouse(10.0, -0.005, -0.0005, 0.001);
+			CHECK(a.WeightedScale() < 0.0 && a.WeightedScale() > -0.0005);
+		}
+
+		// 4. Negative sign (Y-invert), auto-turn penalty, out-of-range & non-finite guards
+		{
+			AxisCalibrator cal(6.0, 4000.0, 2e-5);
+			const double negScale = -0.0015;
+			for (int i = 0; i < 20; ++i)
+				cal.Measure(25.0, 25.0 * negScale);
+			CHECK(cal.IsTrusted());
+			CHECK(std::abs(cal.PerUnit() - negScale) < 1e-6);
+
+			const int trustBefore = cal.Trust();
+			// Tiny camera jitter with zero mouse does not trigger auto-turn penalty
+			cal.Measure(0.0, 0.005);
+			CHECK(cal.Trust() == trustBefore);
+			CHECK(cal.AutoTurns() == 0u);
+
+			// Real auto-turn (cutscene/vehicle) cuts trust by 3 and increments AutoTurns
+			cal.Measure(0.0, 0.05);
+			CHECK(cal.Trust() == std::max(0, trustBefore - kTrustCut));
+			CHECK(cal.AutoTurns() == 1u);
+
+			// Non-finite input does not corrupt state
+			const double nanVal = std::numeric_limits<double>::quiet_NaN();
+			cal.Measure(nanVal, 0.01);
+			cal.Measure(20.0, nanVal);
+			CHECK(std::isfinite(cal.RawPerUnit()));
+			CHECK(std::isfinite(cal.Eased()));
+
+			// Delta below min_delta or above max_delta is not pushed into calibration window
+			AxisCalibrator smallCal(6.0, 4000.0, 2e-5);
+			for (int i = 0; i < 15; ++i)
+			{
+				smallCal.Measure(2.0, 0.004);
+				smallCal.Measure(5000.0, 10.0);
+			}
+			CHECK(smallCal.TotalSamples() == 0u);
+			CHECK(!smallCal.IsKnown());
+		}
+
+		// 5. Pure view-matrix angle extraction (row-major AND column-major, Y-up AND Z-up)
+		auto buildRowMajorViewYUp = [](double yaw, double pitch, double tx, double ty, double tz) {
+			const double cy = std::cos(yaw), sy = std::sin(yaw);
+			const double cp = std::cos(pitch), sp = std::sin(pitch);
+			const double rx = cy, ry = 0.0, rz = -sy;
+			const double fx = sy * cp, fy = sp, fz = cy * cp;
+			const double ux = -sy * sp, uy = cp, uz = -cy * sp;
+			std::array<float, 16> m{};
+			m[0] = static_cast<float>(rx);  m[1] = static_cast<float>(ux);  m[2] = static_cast<float>(fx);  m[3] = 0.0f;
+			m[4] = static_cast<float>(ry);  m[5] = static_cast<float>(uy);  m[6] = static_cast<float>(fy);  m[7] = 0.0f;
+			m[8] = static_cast<float>(rz);  m[9] = static_cast<float>(uz);  m[10] = static_cast<float>(fz); m[11] = 0.0f;
+			m[12] = static_cast<float>(tx); m[13] = static_cast<float>(ty); m[14] = static_cast<float>(tz); m[15] = 1.0f;
+			return m;
+		};
+
+		auto transpose4x4 = [](const std::array<float, 16>& in) {
+			std::array<float, 16> out{};
+			for (int r = 0; r < 4; ++r)
+				for (int c = 0; c < 4; ++c)
+					out[r * 4 + c] = in[c * 4 + r];
+			return out;
+		};
+
+		{
+			// Row-major pure yaw
+			const auto v0 = buildRowMajorViewYUp(0.2, 0.0, -5.0, -2.0, -10.0);
+			const auto v1 = buildRowMajorViewYUp(0.2 + 0.05, 0.0, -5.0, -2.0, -10.0);
+			const auto dYaw = ExtractCameraDeltaFromViewMatrix(v0.data(), v1.data(), MatrixLayout::Auto);
+			CHECK(dYaw.valid && !dYaw.isJump);
+			CHECK(dYaw.detectedLayout == MatrixLayout::RowMajor);
+			CHECK(std::abs(dYaw.dyaw - 0.05) < 1e-5);
+			CHECK(std::abs(dYaw.dpitch) < 1e-5);
+
+			// Row-major pure pitch
+			const auto v2 = buildRowMajorViewYUp(0.2, 0.03, -5.0, -2.0, -10.0);
+			const auto dPitch = ExtractCameraDeltaFromViewMatrix(v0.data(), v2.data(), MatrixLayout::Auto);
+			CHECK(dPitch.valid && !dPitch.isJump);
+			CHECK(std::abs(dPitch.dyaw) < 1e-5);
+			CHECK(std::abs(dPitch.dpitch - 0.03) < 1e-5);
+
+			// Column-major (transposed with non-zero translation -> Auto detects ColumnMajor)
+			const auto c0 = transpose4x4(v0);
+			const auto c1 = transpose4x4(v1);
+			const auto c2 = transpose4x4(v2);
+			const auto dcYaw = ExtractCameraDeltaFromViewMatrix(c0.data(), c1.data(), MatrixLayout::Auto);
+			CHECK(dcYaw.valid && !dcYaw.isJump);
+			CHECK(dcYaw.detectedLayout == MatrixLayout::ColumnMajor);
+			CHECK(std::abs(dcYaw.dyaw - 0.05) < 1e-5);
+			CHECK(std::abs(dcYaw.dpitch) < 1e-5);
+
+			const auto dcPitch = ExtractCameraDeltaFromViewMatrix(c0.data(), c2.data(), MatrixLayout::Auto);
+			CHECK(dcPitch.valid && !dcPitch.isJump);
+			CHECK(dcPitch.detectedLayout == MatrixLayout::ColumnMajor);
+			CHECK(std::abs(dcPitch.dyaw) < 1e-5);
+			CHECK(std::abs(dcPitch.dpitch - 0.03) < 1e-5);
+
+			// Column-major at origin (zero translation) with explicit ColumnMajor layout
+			const auto cOrig0 = transpose4x4(buildRowMajorViewYUp(0.0, 0.0, 0.0, 0.0, 0.0));
+			const auto cOrig1 = transpose4x4(buildRowMajorViewYUp(-0.04, 0.02, 0.0, 0.0, 0.0));
+			const auto dcOrig = ExtractCameraDeltaFromViewMatrix(cOrig0.data(), cOrig1.data(), MatrixLayout::ColumnMajor);
+			CHECK(dcOrig.valid && !dcOrig.isJump);
+			CHECK(std::abs(dcOrig.dyaw - (-0.04)) < 1e-4);
+			CHECK(std::abs(dcOrig.dpitch - 0.02) < 1e-4);
+
+			// World Z-up (Unreal convention) row-major: forward +X, right +Y, up +Z
+			auto buildRowMajorViewZUp = [](double yaw, double pitch) {
+				const double cy = std::cos(yaw), sy = std::sin(yaw);
+				const double cp = std::cos(pitch), sp = std::sin(pitch);
+				const double fx = cy * cp, fy = sy * cp, fz = sp;
+				const double rx = -sy, ry = cy, rz = 0.0;
+				const double ux = -cy * sp, uy = -sy * sp, uz = cp;
+				std::array<float, 16> m{};
+				m[0] = static_cast<float>(rx); m[1] = static_cast<float>(ux); m[2] = static_cast<float>(fx); m[3] = 0.0f;
+				m[4] = static_cast<float>(ry); m[5] = static_cast<float>(uy); m[6] = static_cast<float>(fy); m[7] = 0.0f;
+				m[8] = static_cast<float>(rz); m[9] = static_cast<float>(uz); m[10] = static_cast<float>(fz); m[11] = 0.0f;
+				m[12] = 1.0f; m[13] = 2.0f; m[14] = 3.0f; m[15] = 1.0f;
+				return m;
+			};
+			const auto z0 = buildRowMajorViewZUp(0.1, 0.0);
+			const auto z1 = buildRowMajorViewZUp(0.1 + 0.06, 0.025);
+			const auto dz = ExtractCameraDeltaFromViewMatrix(z0.data(), z1.data(), MatrixLayout::RowMajor);
+			CHECK(dz.valid && !dz.isJump);
+			CHECK(std::abs(dz.dyaw - 0.06) < 1e-4);
+			CHECK(std::abs(dz.dpitch - 0.025) < 1e-4);
+
+			// Camera cut jump (> 0.61 rad)
+			const auto vJump = buildRowMajorViewYUp(0.2 + 1.0, 0.0, -5.0, -2.0, -10.0);
+			const auto dJump = ExtractCameraDeltaFromViewMatrix(v0.data(), vJump.data());
+			CHECK(dJump.valid && dJump.isJump);
+
+			// Invalid matrices (all zero & NaN)
+			std::array<float, 16> zeros{};
+			CHECK(!IsValidViewMatrix(zeros.data()));
+			CHECK(!ExtractCameraDeltaFromViewMatrix(zeros.data(), v0.data()).valid);
+			auto nanMat = v0;
+			nanMat[5] = std::numeric_limits<float>::quiet_NaN();
+			CHECK(!IsValidViewMatrix(nanMat.data()));
+			CHECK(!ExtractCameraDeltaFromViewMatrix(nanMat.data(), v0.data()).valid);
+		}
+
+		// 6. LagEstimator tests (lags 0, 1, 2, 3, 6 + negative sensitivity + idle)
+		{
+			const int testLags[] = { 0, 1, 2, 3, 6 };
+			for (int trueLag : testLags)
+			{
+				LagEstimator est;
+				std::array<double, 32> dxSeq{};
+				for (int t = 0; t < 32; ++t)
+				{
+					static constexpr double kPattern[11] = { 20.0, -15.0, 35.0, 0.0, -30.0, 10.0, 40.0, -25.0, 5.0, -40.0, 18.0 };
+					dxSeq[t] = kPattern[t % 11];
+					const double scale = (trueLag % 2 == 0) ? 0.0015 : -0.0015;
+					const double yaw = (t >= trueLag) ? (dxSeq[t - trueLag] * scale) : 0.0;
+					est.Push(dxSeq[t], yaw);
+				}
+				CHECK(est.EstimateLagFrames() == trueLag);
+			}
+
+			LagEstimator idleEst;
+			for (int t = 0; t < 20; ++t)
+				idleEst.Push(0.0, 0.0);
+			CHECK(idleEst.EstimateLagFrames() == -1);
+		}
+
+		// 7. WarpProbeSession end-to-end: calibration -> trusted, 5s throttle, reset on fg_reset
+		{
+			WarpProbeSession sess;
+			double yaw = 0.0;
+			double pitch = 0.0;
+			uint64_t tick = 1000;
+			const auto vInit = buildRowMajorViewYUp(yaw, pitch, -1.0, -1.0, -1.0);
+			sess.ObserveFrame(vInit.data(), 0, 0, false, tick);
+			CHECK(!sess.ShouldEmitLog(tick, 5000));
+
+			for (int i = 0; i < 25; ++i)
+			{
+				tick += 16;
+				const int64_t dx = (i % 3 == 0) ? 25 : ((i % 3 == 1) ? -20 : 30);
+				yaw += static_cast<double>(dx) * 0.0012;
+				const auto v = buildRowMajorViewYUp(yaw, pitch, -1.0, -1.0, -1.0);
+				sess.ObserveFrame(v.data(), dx, 0, false, tick);
+			}
+			CHECK(sess.YawCal().IsTrusted());
+			CHECK(!sess.PitchCal().IsTrusted());
+
+			for (int i = 0; i < 25; ++i)
+			{
+				tick += 16;
+				const int64_t dy = (i % 2 == 0) ? 20 : -18;
+				pitch += static_cast<double>(dy) * (-0.0010);
+				const auto v = buildRowMajorViewYUp(yaw, pitch, -1.0, -1.0, -1.0);
+				sess.ObserveFrame(v.data(), 0, dy, false, tick);
+			}
+			CHECK(sess.YawCal().IsTrusted());
+			CHECK(sess.PitchCal().IsTrusted());
+			CHECK(std::abs(sess.YawCal().PerUnit() - 0.0012) < 1e-4);
+			CHECK(std::abs(sess.PitchCal().PerUnit() - (-0.0010)) < 1e-4);
+
+			CHECK(!sess.ShouldEmitLog(1000 + 4999, 5000));
+			CHECK(sess.ShouldEmitLog(1000 + 5000, 5000));
+			CHECK(!sess.ShouldEmitLog(1000 + 9999, 5000));
+			CHECK(sess.ShouldEmitLog(1000 + 10000, 5000));
+
+			const std::string json = sess.FormatJson();
+			CHECK(json.find("\"yaw_per_unit\":") != std::string::npos);
+			CHECK(json.find("\"pitch_per_unit\":") != std::string::npos);
+			CHECK(json.find("\"trust_yaw\":") != std::string::npos);
+			CHECK(json.find("\"trust_pitch\":") != std::string::npos);
+			CHECK(json.find("\"trusted\":true") != std::string::npos);
+			CHECK(json.find("\"lag_frames\":") != std::string::npos);
+			CHECK(json.find("\"samples\":") != std::string::npos);
+			CHECK(json.find("\"auto_turn\":0") != std::string::npos);
+
+			// fg_reset clears calibrator and lag history
+			sess.ObserveFrame(vInit.data(), 20, 20, true, tick + 16);
+			CHECK(!sess.YawCal().IsTrusted());
+			CHECK(!sess.PitchCal().IsTrusted());
+			CHECK(sess.Lag().EstimateLagFrames() == -1);
+			CHECK(sess.FormatJson().find("\"trusted\":false") != std::string::npos);
+		}
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

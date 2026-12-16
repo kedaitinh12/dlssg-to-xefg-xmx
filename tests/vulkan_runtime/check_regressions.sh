@@ -543,4 +543,21 @@ assert 'Log::Info("hags {}", adapter_identity::FormatHagsJson(hags))' in ho
 assert "State::Unknown" in hgp and "State::AwaitingRestart" in hgp
 # HwSchMode key path keeps its backslashes (single ones were C++ escapes: the read always failed)
 assert "SYSTEM" + chr(92) * 2 + "CurrentControlSet" + chr(92) * 2 + "Control" + chr(92) * 2 + "GraphicsDrivers" in aid
+
+# v17r104: Frame Warp D0 log-only probe (opt-in via XEFG_WARP_PROBE=1)
+wpp = (Path("$root/src/WarpProbePolicy.h")).read_text()
+wph = (Path("$root/src/WarpProbe.h")).read_text()
+wpc = (Path("$root/src/WarpProbe.cpp")).read_text()
+assert "class AxisCalibrator" in wpp and "ExtractCameraDeltaFromViewMatrix" in wpp
+assert "class LagEstimator" in wpp and "class WarpProbeSession" in wpp
+assert "XEFG_WARP_PROBE" in wpc
+assert "GetRawInputData" in wpc and "GetRawInputBuffer" in wpc
+assert "MOUSE_MOVE_ABSOLUTE" in wpc and "RIM_TYPEMOUSE" in wpc
+assert 'Log::Info("warp_probe {}", logJson)' in wpc
+assert "src" + chr(92) + "WarpProbe.cpp" in vcx
+assert "src" + chr(92) + "WarpProbe.h" in vcx
+assert "src" + chr(92) + "WarpProbePolicy.h" in vcx
+assert "sizeof(xefg_swapchain_frame_constant_data_t) == 152" in ho
+assert "warp_probe::ObserveFrame" in ho and "warp_probe::ObserveFrame" in fg
+assert "warp_probe::NotifyReset()" in ho and "warp_probe::NotifyReset()" in fg
 PY

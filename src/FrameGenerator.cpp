@@ -23,6 +23,7 @@
 #include "MfgPort/Dp4aNetworkPort.h"
 #include "MfgPort/FallbackFlowScalePolicy.h"
 #include "MvEdgeFixPolicy.h"
+#include "WarpProbe.h"
 #include "Plugin.h"
 #include "RealVendor.h"
 #include "RealVendorPolicy.h"
@@ -4007,6 +4008,8 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	context->pairValid = captured && previous.valid && !reset && !inUiCooldown && !hudlessMismatch;
 	if (captured && previous.valid && context->resetLogTracker.Observe(context->pairValid, resetMask))
 		Log::Info("fg_reset \"reason\":\"{}\"", FgResetPolicy::FormatReasons(resetMask));
+	if (captured && warp_probe::IsEnabled())
+		warp_probe::ObserveFrame(data.viewMatrix, reset || !context->pairValid, nowTickMs);
 	context->batchGeneratedThrough = 0;
 	context->directOutput = false;
 	frame.valid = captured;
@@ -5111,6 +5114,8 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 			context->pairValid = false;
 			context->resumeReset = true;
 			++context->shareFlowsGeneration;
+			if (warp_probe::IsEnabled())
+				warp_probe::NotifyReset();
 			context->consecutiveExecuteFailures = 0;
 			context->stallCooldownEvaluations = 0;
 			context->stallCooldownUntilMs = 0;

@@ -22,6 +22,7 @@
 #include "../PeVersion.h"
 #include "../Plugin.h"
 #include "../Util.h"
+#include "../WarpProbe.h"
 #include "../XeFG.h"
 #include "../pacing/HostPresentWait.h"
 
@@ -104,7 +105,20 @@ static_assert(offsetof(xefg_swapchain_d3d12_init_params_t, maxInterpolatedFrames
 static_assert(offsetof(xefg_swapchain_d3d12_init_params_t, uiMode) == 0x40);
 static_assert(sizeof(xefg_swapchain_d3d12_init_params_t) == 0x48);
 #pragma pack(pop)
-struct xefg_swapchain_frame_constant_data_t;
+struct xefg_swapchain_frame_constant_data_t
+{
+	float viewMatrix[16];
+	float projectionMatrix[16];
+	float jitterOffsetX;
+	float jitterOffsetY;
+	float motionVectorScaleX;
+	float motionVectorScaleY;
+	uint32_t resetHistory;
+	float frameRenderTime;
+};
+static_assert(offsetof(xefg_swapchain_frame_constant_data_t, viewMatrix) == 0x00);
+static_assert(offsetof(xefg_swapchain_frame_constant_data_t, resetHistory) == 0x90);
+static_assert(sizeof(xefg_swapchain_frame_constant_data_t) == 152);
 struct xefg_swapchain_present_status_t;
 struct xefg_swapchain_d3d12_resource_data_t;
 
@@ -2210,6 +2224,8 @@ xefg_swapchain_result_t Impl_SetNumInterpolatedFrames(
 
 xefg_swapchain_result_t Impl_Destroy(const RealXeFgApi& api, xefg_swapchain_handle_t hSwapChain) noexcept
 {
+	if (warp_probe::IsEnabled())
+		warp_probe::NotifyReset();
 	if (!api.Destroy)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 
@@ -2501,6 +2517,8 @@ xefg_swapchain_result_t Detour_TagFrameConstants(
 	xefg_swapchain_handle_t hSwapChain, uint32_t frameId, const xefg_swapchain_frame_constant_data_t* pConstants) noexcept
 {
 	CallbackScope cb;
+	if (pConstants && warp_probe::IsEnabled())
+		warp_probe::ObserveFrame(pConstants->viewMatrix, pConstants->resetHistory != 0u, GetTickCount64());
 	return gEatRealApi.TagFrameConstants ? gEatRealApi.TagFrameConstants(hSwapChain, frameId, pConstants) : XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 }
 
@@ -3455,6 +3473,8 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainTagFrameConstants(
 	xefg_swapchain_handle_t hSwapChain, uint32_t frameId, const xefg_swapchain_frame_constant_data_t* pConstants)
 {
 	CallbackScope cb;
+	if (pConstants && warp_probe::IsEnabled())
+		warp_probe::ObserveFrame(pConstants->viewMatrix, pConstants->resetHistory != 0u, GetTickCount64());
 	RealXeFgApi api{};
 	if (!EnsureProxyRealApi(api) || !api.TagFrameConstants)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
