@@ -480,6 +480,68 @@ int main()
 
 		// SanitizeForLog
 		CHECK(SanitizeForLog("  bad\"val\\x\n") == "bad_val_x");
+
+		// v17r98: Upstream DLSSG_TO_XEFG_* boolean alias parsing & precedence
+		{
+			// ParseUpstreamBoolEnv: empty/whitespace -> unset; first char != '0' -> true; '0' -> false
+			CHECK(!ParseUpstreamBoolEnv("").has_value());
+			CHECK(!ParseUpstreamBoolEnv("   \t\r\n").has_value());
+			CHECK(ParseUpstreamBoolEnv("0") == false);
+			CHECK(ParseUpstreamBoolEnv("  0 ") == false);
+			CHECK(ParseUpstreamBoolEnv("0foo") == false);
+			CHECK(ParseUpstreamBoolEnv("1") == true);
+			CHECK(ParseUpstreamBoolEnv("yes") == true);
+			CHECK(ParseUpstreamBoolEnv("  YES\t") == true);
+			CHECK(ParseUpstreamBoolEnv("true") == true);
+			CHECK(ParseUpstreamBoolEnv("2") == true);
+
+			constexpr const char* kSharePri = "XEFG_SHARE_FLOWS";
+			constexpr const char* kShareAli = "DLSSG_TO_XEFG_SHARE_FLOWS";
+			constexpr const char* kHalfPri = "XEFG_HALF_INPUTS";
+			constexpr const char* kHalfAli = "DLSSG_TO_XEFG_HALF_INPUTS";
+
+			// 1) Alias only ("0", "1", "yes")
+			auto r = ResolveAliasedBoolEnv(std::nullopt, kSharePri, "0", kShareAli);
+			CHECK(r.value.has_value() && !*r.value && r.usedAlias && !r.invalid && std::string_view(r.source) == kShareAli);
+
+			r = ResolveAliasedBoolEnv(std::nullopt, kSharePri, "1", kShareAli);
+			CHECK(r.value.has_value() && *r.value && r.usedAlias && !r.invalid && std::string_view(r.source) == kShareAli);
+
+			r = ResolveAliasedBoolEnv(std::nullopt, kHalfPri, "yes", kHalfAli);
+			CHECK(r.value.has_value() && *r.value && r.usedAlias && !r.invalid && std::string_view(r.source) == kHalfAli);
+
+			// 2) Alias empty / whitespace-only -> treated as unset
+			r = ResolveAliasedBoolEnv(std::nullopt, kSharePri, "", kShareAli);
+			CHECK(!r.value.has_value() && !r.usedAlias && !r.invalid && r.source == nullptr);
+
+			r = ResolveAliasedBoolEnv(std::nullopt, kHalfPri, "  \t ", kHalfAli);
+			CHECK(!r.value.has_value() && !r.usedAlias && !r.invalid && r.source == nullptr);
+
+			// 3) Both set, valid XEFG_* with opposite alias -> XEFG_* wins
+			r = ResolveAliasedBoolEnv("0", kSharePri, "1", kShareAli);
+			CHECK(r.value.has_value() && !*r.value && !r.usedAlias && !r.invalid && std::string_view(r.source) == kSharePri);
+
+			r = ResolveAliasedBoolEnv("on", kHalfPri, "0", kHalfAli);
+			CHECK(r.value.has_value() && *r.value && !r.usedAlias && !r.invalid && std::string_view(r.source) == kHalfPri);
+
+			// 4) Invalid XEFG_* + valid alias -> do NOT apply alias, report invalid on primary
+			r = ResolveAliasedBoolEnv("bogus", kSharePri, "1", kShareAli);
+			CHECK(!r.value.has_value() && !r.usedAlias && r.invalid && std::string_view(r.source) == kSharePri);
+
+			r = ResolveAliasedBoolEnv("2", kHalfPri, "0", kHalfAli);
+			CHECK(!r.value.has_value() && !r.usedAlias && r.invalid && std::string_view(r.source) == kHalfPri);
+
+			// 5) Empty primary + valid alias -> primary treated as unset, alias applies
+			r = ResolveAliasedBoolEnv("", kSharePri, "0", kShareAli);
+			CHECK(r.value.has_value() && !*r.value && r.usedAlias && !r.invalid && std::string_view(r.source) == kShareAli);
+
+			r = ResolveAliasedBoolEnv("  ", kHalfPri, "yes", kHalfAli);
+			CHECK(r.value.has_value() && *r.value && r.usedAlias && !r.invalid && std::string_view(r.source) == kHalfAli);
+
+			// 6) Neither set -> unset, not invalid
+			r = ResolveAliasedBoolEnv(std::nullopt, kSharePri, std::nullopt, kShareAli);
+			CHECK(!r.value.has_value() && !r.usedAlias && !r.invalid && r.source == nullptr);
+		}
 	}
 
 	fs::remove_all(tmpDir, ec);

@@ -372,3 +372,16 @@ assert "falling back to DP4a model 18" in bat_txt, "bat must detect fallback to 
 assert "second_xefg_module" in bat_txt and "XEFG_HOST=0" in bat_txt, "bat must hint XEFG_HOST=0 when second_xefg_module is present"
 assert "GTR 1" in bat_txt, "bat must require >1 line in passes CSV before setting passes=yes"
 PY
+
+# Ensure v17r98 supports upstream DLSSG_TO_XEFG_SHARE_FLOWS / DLSSG_TO_XEFG_HALF_INPUTS aliases in ApplyEnvOverrides()
+# with XEFG_* > DLSSG_TO_XEFG_* precedence, empty treated as unset, invalid primary blocking alias, and *_src logging.
+python3 - <<PY
+from pathlib import Path
+pol = Path("$root/src/EnvOverridePolicy.h").read_text()
+plg = Path("$root/src/Plugin.cpp").read_text()
+
+assert "ParseUpstreamBoolEnv" in pol and "ResolveAliasedBoolEnv" in pol, "EnvOverridePolicy.h missing v17r98 alias helpers"
+assert "DLSSG_TO_XEFG_SHARE_FLOWS" in plg and "DLSSG_TO_XEFG_HALF_INPUTS" in plg, "Plugin.cpp missing upstream env aliases"
+assert "ResolveAliasedBoolEnv(" in plg, "Plugin.cpp must route aliased env vars through ResolveAliasedBoolEnv"
+assert '"share_flows_src"' in plg and '"half_inputs_src"' in plg, "Plugin.cpp must log *_src when an upstream alias is used"
+PY

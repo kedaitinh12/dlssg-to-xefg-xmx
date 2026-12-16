@@ -110,6 +110,70 @@ namespace EnvOverridePolicy
 		return std::nullopt;
 	}
 
+	// Parses an upstream DLSSG_TO_XEFG_* boolean env value (v17r98):
+	//   - empty / whitespace-only            -> nullopt (treated as unset)
+	//   - first non-whitespace char == '0'   -> false
+	//   - any other first char ("1", "yes")  -> true
+	inline std::optional<bool> ParseUpstreamBoolEnv(std::string_view raw) noexcept
+	{
+		const std::string_view v = TrimAscii(raw);
+		if (v.empty())
+			return std::nullopt;
+		return v.front() != '0';
+	}
+
+	struct AliasedBoolResolution
+	{
+		std::optional<bool> value;
+		const char* source = nullptr; // primaryName or aliasName when resolved or invalid
+		bool usedAlias = false;
+		bool invalid = false;         // true when primary was non-empty and failed ParseBoolEnv
+	};
+
+	// Resolves a boolean override with an upstream alias (v17r98).
+	// Precedence: primary (XEFG_*) > alias (DLSSG_TO_XEFG_*) > unset (INI/default).
+	// If primary is present (non-empty after trim) but invalid, the alias is NOT applied
+	// and invalid=true is reported so misconfigured XEFG_* values surface in env_overrides.
+	inline AliasedBoolResolution ResolveAliasedBoolEnv(
+		std::optional<std::string_view> primaryRaw,
+		const char* primaryName,
+		std::optional<std::string_view> aliasRaw,
+		const char* aliasName) noexcept
+	{
+		AliasedBoolResolution res{};
+		if (primaryRaw.has_value())
+		{
+			bool inv = false;
+			if (const auto parsed = ParseBoolEnv(*primaryRaw, &inv); parsed.has_value())
+			{
+				res.value = *parsed;
+				res.source = primaryName;
+				res.usedAlias = false;
+				return res;
+			}
+			if (inv)
+			{
+				res.invalid = true;
+				res.source = primaryName;
+				return res;
+			}
+			// primaryRaw was empty / whitespace-only -> treat as unset, fall through to alias.
+		}
+
+		if (aliasRaw.has_value())
+		{
+			if (const auto parsed = ParseUpstreamBoolEnv(*aliasRaw); parsed.has_value())
+			{
+				res.value = *parsed;
+				res.source = aliasName;
+				res.usedAlias = true;
+				return res;
+			}
+		}
+
+		return res;
+	}
+
 	// Parses XEFG_PACING_MODE:
 	//   - "xefg" | "native" | "0"                      -> 1 (XeFG Native)
 	//   - "auto" | "hostwait" | "host_present_wait"|"1"-> 0 (Auto / HostPresentWait)

@@ -2162,32 +2162,49 @@ void Plugin::ApplyEnvOverrides() noexcept
 		}
 	}
 
-	if (readEnvAscii(L"XEFG_SHARE_FLOWS", raw))
+	auto readOptEnvAscii = [&](const wchar_t* name, std::string& storage) -> std::optional<std::string_view>
 	{
-		bool invalid = false;
-		if (const auto parsed = EnvOverridePolicy::ParseBoolEnv(raw, &invalid); parsed.has_value())
+		if (readEnvAscii(name, storage))
+			return std::string_view(storage);
+		return std::nullopt;
+	};
+
+	{
+		std::string primaryRaw;
+		std::string aliasRaw;
+		const auto res = EnvOverridePolicy::ResolveAliasedBoolEnv(
+			readOptEnvAscii(L"XEFG_SHARE_FLOWS", primaryRaw), "XEFG_SHARE_FLOWS",
+			readOptEnvAscii(L"DLSSG_TO_XEFG_SHARE_FLOWS", aliasRaw), "DLSSG_TO_XEFG_SHARE_FLOWS");
+		if (res.value.has_value())
 		{
-			Plugin::options.shareFlows.store(*parsed, std::memory_order_relaxed);
+			Plugin::options.shareFlows.store(*res.value, std::memory_order_relaxed);
 			Plugin::options.shareFlowsExplicit.store(true, std::memory_order_relaxed);
-			appendField("share_flows", *parsed ? "on" : "off");
+			appendField("share_flows", *res.value ? "on" : "off");
+			if (res.usedAlias && res.source)
+				appendField("share_flows_src", res.source);
 		}
-		else if (invalid)
+		else if (res.invalid)
 		{
-			appendInvalid("XEFG_SHARE_FLOWS", raw);
+			appendInvalid("XEFG_SHARE_FLOWS", primaryRaw);
 		}
 	}
 
-	if (readEnvAscii(L"XEFG_HALF_INPUTS", raw) || readEnvAscii(L"DLSSG_TO_XEFG_HALF_INPUTS", raw))
 	{
-		bool invalid = false;
-		if (const auto parsed = EnvOverridePolicy::ParseBoolEnv(raw, &invalid); parsed.has_value())
+		std::string primaryRaw;
+		std::string aliasRaw;
+		const auto res = EnvOverridePolicy::ResolveAliasedBoolEnv(
+			readOptEnvAscii(L"XEFG_HALF_INPUTS", primaryRaw), "XEFG_HALF_INPUTS",
+			readOptEnvAscii(L"DLSSG_TO_XEFG_HALF_INPUTS", aliasRaw), "DLSSG_TO_XEFG_HALF_INPUTS");
+		if (res.value.has_value())
 		{
-			Plugin::options.halfInputs.store(*parsed, std::memory_order_relaxed);
-			appendField("half_inputs", *parsed ? "on" : "off");
+			Plugin::options.halfInputs.store(*res.value, std::memory_order_relaxed);
+			appendField("half_inputs", *res.value ? "on" : "off");
+			if (res.usedAlias && res.source)
+				appendField("half_inputs_src", res.source);
 		}
-		else if (invalid)
+		else if (res.invalid)
 		{
-			appendInvalid("XEFG_HALF_INPUTS", raw);
+			appendInvalid("XEFG_HALF_INPUTS", primaryRaw);
 		}
 	}
 
