@@ -233,12 +233,25 @@ namespace
 		return modules;
 	}
 
+	bool ReuseBoundModule(HMODULE bound)
+	{
+		HMODULE pinned = nullptr;
+		GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(bound), &pinned);
+		const std::string ver = PeVersion::QueryModuleFileVersionString(bound);
+		Log::Info("xefg_loader \"reuse_bound\":\"{}\"", ver.empty() ? "unknown" : ver);
+		SetLoadDiagnostic({});
+		return true;
+	}
+
 	bool TryModule(HMODULE module)
 	{
 		Log::Info("Trying {} (PE FileVersion={})", Log::PathToUtf8(ModulePath(module)), PeVersion::QueryModuleFileVersionString(module));
 
-		if (XeFG::Resolve(module))
+		if (XeFG::BindOrMatch(module))
 			return true;
+
+		if (HMODULE bound = XeFG::Module(); bound && bound != module)
+			return false;
 
 		Log::Warn("Incompatible libxess_fg.dll");
 		return false;
@@ -263,6 +276,9 @@ namespace
 
 	bool Search()
 	{
+		if (HMODULE bound = XeFG::Module())
+			return ReuseBoundModule(bound);
+
 		std::string lastDiagnostic;
 		const auto candidates = CandidatePaths();
 
@@ -309,6 +325,12 @@ namespace
 			{
 				SetLoadDiagnostic({});
 				return true;
+			}
+
+			if (HMODULE bound = XeFG::Module(); bound && bound != module)
+			{
+				FreeLibrary(module);
+				return ReuseBoundModule(bound);
 			}
 
 			lastDiagnostic = "Found libxess_fg.dll (" + PeVersion::QueryModuleFileVersionString(module) +

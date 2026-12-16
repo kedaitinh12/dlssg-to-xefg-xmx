@@ -221,7 +221,7 @@ inline PreflightDecision EvaluatePreflight(
 		return d;
 
 	// Unsigned or another publisher only warns: Wine/Proton's WinVerifyTrust can report a genuine Intel DLL as
-	// unsigned, and XeFG::Resolve still accepts only known builds or version-checked scanned ones.
+	// unsigned, and XeFG::BindOrMatch still accepts only known builds or version-checked scanned ones.
 	case SignatureStatus::WrongSigner:
 		d.outcome = PreflightOutcome::AllowWithWarning;
 		d.reason = "wrong_signer";
@@ -237,6 +237,27 @@ inline PreflightDecision EvaluatePreflight(
 			"If frame generation misbehaves, use the official Intel libxess_fg.dll (>= 1.3.1) and keep only one copy.";
 		return d;
 	}
+}
+
+// Single-module binding policy: at most one libxess_fg.dll HMODULE may own the process-wide XeFG API table.
+// First module to bind wins; later attempts for a different HMODULE are rejected without touching the bound table.
+enum class ModuleBindDecision : uint8_t
+{
+	InvalidCandidate, // candidateModule == 0
+	BindNew,          // boundModule == 0 && candidateModule != 0
+	AlreadyBoundSame, // boundModule == candidateModule
+	RejectConflict,   // boundModule != 0 && boundModule != candidateModule
+};
+
+constexpr ModuleBindDecision DecideModuleBind(uintptr_t boundModule, uintptr_t candidateModule) noexcept
+{
+	if (candidateModule == 0u)
+		return ModuleBindDecision::InvalidCandidate;
+	if (boundModule == 0u)
+		return ModuleBindDecision::BindNew;
+	if (boundModule == candidateModule)
+		return ModuleBindDecision::AlreadyBoundSame;
+	return ModuleBindDecision::RejectConflict;
 }
 
 } // namespace XeFGLoaderPolicy

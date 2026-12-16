@@ -339,3 +339,36 @@ assert "Plugin::ApplyEnvOverrides();" in exp, "Exports.cpp must call Plugin::App
 assert "Plugin::ApplyEnvOverrides();" in vke, "ExportsVulkan.cpp must call Plugin::ApplyEnvOverrides() in standalone Vulkan NGX Init"
 assert "src\\EnvOverridePolicy.h" in vcx, "dlssg-to-xefg.vcxproj must list src\\EnvOverridePolicy.h"
 PY
+
+# Ensure v17r97 binds at most one libxess_fg.dll per process (first-bound wins), XeFgHost never calls XeFG::Resolve,
+# MfgKernels::Install verifies module identity, and xefg_rdna2_pass_ab_test.bat checks active=16 and non-empty passes CSV.
+python3 - <<PY
+from pathlib import Path
+xh = Path("$root/src/XeFG.h").read_text()
+xc = Path("$root/src/XeFG.cpp").read_text()
+xl = Path("$root/src/XeFGLoader.cpp").read_text()
+xp = Path("$root/src/XeFGLoaderPolicy.h").read_text()
+ho = Path("$root/src/host/XeFgHost.cpp").read_text()
+mk = Path("$root/src/MfgKernels.cpp").read_text()
+bat = Path("$root/tools/xefg_rdna2_pass_ab_test.bat").read_bytes()
+
+assert "bool BindOrMatch(HMODULE module);" in xh, "XeFG.h must declare BindOrMatch(HMODULE)"
+assert "bool Resolve(HMODULE" not in xh, "XeFG.h must not expose public Resolve(HMODULE)"
+assert "DecideModuleBind(" in xp and "DecideModuleBind(" in xc, "XeFG.cpp must use XeFGLoaderPolicy::DecideModuleBind"
+assert "XeFG::Resolve(" not in ho, "XeFgHost.cpp must not call XeFG::Resolve directly"
+assert "XeFG::BindOrMatch(" in ho, "XeFgHost.cpp must call XeFG::BindOrMatch"
+assert "second_xefg_module" in ho, "XeFgHost.cpp must log second_xefg_module on conflict"
+assert "XeFG::Resolve(" not in xl, "XeFGLoader.cpp must not call XeFG::Resolve directly"
+gp = Path("$root/tools/XeFgGraphProbe.cpp").read_text()
+assert "XeFG::Resolve(" not in gp, "tools/XeFgGraphProbe.cpp must use XeFG::BindOrMatch (CI builds it)"
+assert "XeFG::BindOrMatch(" in xl, "XeFGLoader.cpp must call XeFG::BindOrMatch"
+assert "reuse_bound" in xl, "XeFGLoader.cpp must reuse already-bound module and log reuse_bound"
+assert "installedModule" in mk and "state.installedModule != module" in mk, "MfgKernels::Install must verify module match"
+
+bat_txt = bat.decode("utf-8")
+assert b"\r\n" in bat and b"\n" not in bat.replace(b"\r\n", b""), "xefg_rdna2_pass_ab_test.bat must preserve CRLF line endings"
+assert "First XeFG::Execute: model=16 (active=16)" in bat_txt, "bat must detect model 16 via First XeFG::Execute: model=16 (active=16)"
+assert "falling back to DP4a model 18" in bat_txt, "bat must detect fallback to model 18"
+assert "second_xefg_module" in bat_txt and "XEFG_HOST=0" in bat_txt, "bat must hint XEFG_HOST=0 when second_xefg_module is present"
+assert "GTR 1" in bat_txt, "bat must require >1 line in passes CSV before setting passes=yes"
+PY

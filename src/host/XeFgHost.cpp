@@ -294,6 +294,7 @@ void RecordAttachOnce(
 std::once_flag gEatAuthenticodeOnce;
 std::atomic<bool> gEatAuthenticodeOk{ true };
 std::once_flag gEatResolveOnce;
+std::atomic<bool> gEatBindOk{ false };
 
 std::atomic<uint32_t> gActiveCallbacks{ 0 };
 
@@ -2290,11 +2291,39 @@ xefg_swapchain_result_t Detour_D3D12CreateContext(ID3D12Device* pDevice, xefg_sw
 		return gEatRealApi.D3D12CreateContext(pDevice, phSwapChain);
 	}
 
-	// Bind XeFG internal RVAs to this exact module outside State().mutex (XeFG::Resolve calls GetVersion).
+	// Bind XeFG internal RVAs to this exact module outside State().mutex (first-bound module wins).
 	std::call_once(gEatResolveOnce, [mod]() noexcept {
-		if (XeFG::Module() != mod)
-			XeFG::Resolve(mod);
+		if (XeFG::BindOrMatch(mod))
+		{
+			gEatBindOk.store(true, std::memory_order_release);
+			return;
+		}
+		HMODULE bound = XeFG::Module();
+		if (bound && bound != mod)
+		{
+			const std::string boundVer = PeVersion::QueryModuleFileVersionString(bound);
+			const std::string thisVer = PeVersion::QueryModuleFileVersionString(mod);
+			Log::Info("xefg_host \"attach\":\"skipped\",\"reason\":\"second_xefg_module\",\"bound\":\"{} {}\",\"this\":\"{} {}\"",
+				Log::PathToUtf8(ModulePath(bound)), boundVer.empty() ? "unknown" : boundVer,
+				Log::PathToUtf8(ModulePath(mod)), thisVer.empty() ? "unknown" : thisVer);
+			auto& s = State();
+			std::lock_guard lock(s.mutex);
+			s.attachMode = "skipped";
+			s.attachReason = "second_xefg_module";
+			s.routeState = "skipped";
+		}
+		else
+		{
+			auto& s = State();
+			std::lock_guard lock(s.mutex);
+			s.attachMode = "skipped";
+			s.attachReason = "resolve_failed";
+			s.routeState = "skipped";
+		}
 	});
+
+	if (!gEatBindOk.load(std::memory_order_acquire))
+		return gEatRealApi.D3D12CreateContext(pDevice, phSwapChain);
 
 	return Impl_D3D12CreateContext(gEatRealApi, mod, pDevice, phSwapChain, /*isAutoDetour=*/true);
 }

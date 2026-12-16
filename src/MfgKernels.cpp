@@ -33,8 +33,10 @@ namespace
 	struct State
 	{
 		std::once_flag once;
+		std::once_flag mismatchWarnOnce;
 		std::once_flag buildStampOnce;
 		PluginDiagnostics::BuildStampResult buildStamp{};
+		HMODULE installedModule = nullptr;
 		bool active = false;
 		std::unique_ptr<ShaderPort> shaders;
 		std::unique_ptr<ModelPort> model;
@@ -188,6 +190,7 @@ namespace
 
 			state.shaders = std::move(shaders);
 			state.model = std::move(model);
+			state.installedModule = module;
 			state.active = true;
 
 			Log::Info("Ported XMX MFG model installed, one optical flow field per generated batch");
@@ -207,11 +210,26 @@ namespace
 
 bool MfgKernels::Install(HMODULE module)
 {
+	if (!module)
+		return false;
+
 	auto& state = Get();
 
 	std::call_once(state.once, [module, &state] { TryInstall(module, state); });
 
-	return state.active;
+	if (!state.active)
+		return false;
+
+	if (state.installedModule != module)
+	{
+		std::call_once(state.mismatchWarnOnce, [installed = state.installedModule, module] {
+			Log::Warn("MfgKernels::Install called for a different libxess_fg.dll module (installed={}, requested={}); returning false",
+				Log::PathToUtf8(ModulePath(installed)), Log::PathToUtf8(ModulePath(module)));
+		});
+		return false;
+	}
+
+	return true;
 }
 
 std::filesystem::path MfgKernels::ProgramsDirectory()

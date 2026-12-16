@@ -95,16 +95,29 @@ if exist "%LOG%" (
 set "ARMED=no"
 if exist "%LOG%" findstr /c:"In-game A/B armed" "%LOG%" >nul && set "ARMED=yes"
 set "MODEL=-"
-if exist "%LOG%" findstr /c:"Network path: WMMA, model 16" "%LOG%" >nul && set "MODEL=wmma16"
+if exist "%LOG%" (
+  findstr /c:"First XeFG::Execute: model=18 (active=18)" "%LOG%" >nul && set "MODEL=dp4a18"
+  findstr /c:"First XeFG::Execute: model=16 (active=16)" "%LOG%" >nul && set "MODEL=wmma16"
+)
+set "FALLBACK=no"
+if exist "%LOG%" findstr /c:"falling back to DP4a model 18" "%LOG%" >nul && set "FALLBACK=yes"
+set "SECONDMOD=no"
+if exist "%LOG%" findstr /c:"second_xefg_module" "%LOG%" >nul && set "SECONDMOD=yes"
 set "PASSES=no"
-if exist "%PCSV%" set "PASSES=yes"
+set /a PLINES=0
+if exist "%PCSV%" for /f "usebackq delims=" %%L in ("%PCSV%") do set /a PLINES+=1
+if !PLINES! GTR 1 set "PASSES=yes"
 echo.
 echo  Saved %NAME%   build=%BUILD%  programs=%STAMP%  ab_armed=%ARMED%  path=%MODEL% passes=%PASSES%
 echo %NAME%  build=%BUILD% programs=%STAMP% ab_armed=%ARMED% path=%MODEL% passes=%PASSES%>> "%OUT%\results.txt"
 if "%STAMP%"=="MISMATCH" echo  WARNING: DLL and xefg_mfg_programs are from different builds. Copy the WHOLE package and redo.
 if "%ARMED%"=="no" echo  WARNING: the log has no "In-game A/B armed" line. Was the game restarted after pressing A?
-if not "%MODEL%"=="wmma16" echo  WARNING: Network path was not WMMA (model 16). Choose WMMA in the menu, restart the game and redo.
-if "%PASSES%"=="no" echo  WARNING: no dlssg_to_xefg_ab_passes.csv - play the full 3 minutes and close the game normally.
+if "%FALLBACK%"=="yes" (
+  echo  WARNING: model 16 fell back to DP4a model 18; stock vs dot4 did not test model 16.
+  if "%SECONDMOD%"=="yes" echo  HINT: two libxess_fg.dll copies were loaded ^(second_xefg_module^). Retry with XEFG_HOST=0.
+)
+if not "%MODEL%"=="wmma16" echo  WARNING: active model was not model 16 ^(active=16^). Choose WMMA in the menu, restart the game and redo.
+if "%PASSES%"=="no" echo  WARNING: dlssg_to_xefg_ab_passes.csv is missing or empty ^(header only^) - play the full 3 minutes on model 16 and close the game normally.
 echo.
 echo  First lines of the result:
 powershell -NoProfile -Command "Get-Content -LiteralPath '%OUT%\%NAME%_ab.csv' -TotalCount 12"

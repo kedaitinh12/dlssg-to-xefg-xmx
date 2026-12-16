@@ -166,14 +166,15 @@ namespace XeFG
 	// Actionable reason/fix when Load() fails (empty when Loaded or NotTried)
 	std::string LoadDiagnostic();
 
-	// The module Load picked, null until one is resolved
+	// The module first bound via BindOrMatch, null until one is bound
 	HMODULE Module();
-	// Address and RVA of XeFG's internal Execute function (nullptr / 0 until Resolve succeeds)
+	// Address and RVA of XeFG's internal Execute function (nullptr / 0 until BindOrMatch succeeds)
 	void* ExecuteAddress() noexcept;
 	uint32_t ExecuteRva() noexcept;
 
-	// Locates the hidden API in module, false when it isn't a build we can drive. Replaces the previous module's API
-	bool Resolve(HMODULE module);
+	// Binds the hidden API to module on first success; returns true if module is already bound, or false
+	// (without touching the bound API) if a different libxess_fg.dll is already bound or module is incompatible.
+	bool BindOrMatch(HMODULE module);
 
 	// Loader-lock-safe check against knownBuilds (TimeDateStamp + SizeOfImage only; zero Win32 API calls).
 	bool IsKnownBuildHeader(uint32_t timeDateStamp, uint32_t sizeOfImage, const char** versionOut = nullptr) noexcept;

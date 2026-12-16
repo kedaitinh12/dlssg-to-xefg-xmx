@@ -1191,7 +1191,7 @@ int main(int argc, char** argv)
 	if (!xefgDllPath.empty())
 	{
 		HMODULE h = LoadLibraryW(xefgDllPath.c_str());
-		if (h && XeFG::Resolve(h))
+		if (h && XeFG::BindOrMatch(h))
 			xefgLoaded = true;
 		else
 			std::printf("ERROR: failed to load/resolve libxess_fg.dll from %s\n", Log::PathToUtf8(xefgDllPath).c_str());
@@ -1205,7 +1205,7 @@ int main(int argc, char** argv)
 			if (std::filesystem::exists(localDll))
 			{
 				HMODULE h = LoadLibraryW(localDll.c_str());
-				if (h && XeFG::Resolve(h))
+				if (h && XeFG::BindOrMatch(h))
 					xefgLoaded = true;
 			}
 		}

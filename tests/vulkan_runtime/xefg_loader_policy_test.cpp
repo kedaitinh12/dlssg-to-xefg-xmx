@@ -158,6 +158,18 @@ int main()
 		CHECK(d.outcome == PreflightOutcome::AllowWithWarning && d.reason == "tampered_override");
 	}
 
+	// Single-module binding policy (v17r97): first-bound module wins, conflict rejected without touching bound API
+	{
+		constexpr uintptr_t kModA = 0x10000000u;
+		constexpr uintptr_t kModB = 0x20000000u;
+		CHECK(DecideModuleBind(0u, 0u) == ModuleBindDecision::InvalidCandidate);
+		CHECK(DecideModuleBind(kModA, 0u) == ModuleBindDecision::InvalidCandidate);
+		CHECK(DecideModuleBind(0u, kModA) == ModuleBindDecision::BindNew);
+		CHECK(DecideModuleBind(kModA, kModA) == ModuleBindDecision::AlreadyBoundSame);
+		CHECK(DecideModuleBind(kModA, kModB) == ModuleBindDecision::RejectConflict);
+		CHECK(DecideModuleBind(kModB, kModA) == ModuleBindDecision::RejectConflict);
+	}
+
 	std::printf("xefg_loader_policy_test: %d checks, %d failed\n", gChecks, gFailed);
 	return gFailed == 0 ? 0 : 1;
 }

@@ -1,9 +1,11 @@
 #include "XeFG.h"
+#include "XeFGLoaderPolicy.h"
 #include "Log.h"
 #include "Util.h"
 #include "MfgPort/FallbackFlowScalePolicy.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -450,15 +452,15 @@ namespace
 	}
 
 	XeFG::LibraryInfo library;
-} // namespace
+	std::mutex gBindMutex;
+	std::atomic<HMODULE> gBoundModule{ nullptr };
 
-const XeFG::LibraryInfo& XeFG::Library() { return library; }
-
-bool XeFG::Resolve(HMODULE module)
-{
-	api = {};
-	api.module = module;
-	library = { ModulePath(module) };
+	// Caller must hold gBindMutex and verify gBoundModule == nullptr before calling.
+	bool ResolveInternal(HMODULE module)
+	{
+		api = {};
+		api.module = module;
+		library = { ModulePath(module) };
 
 	const bool hasVersion = GetVersion(module, library);
 	const Image image = ParseImage(module);
@@ -489,7 +491,11 @@ bool XeFG::Resolve(HMODULE module)
 		Log::Info("Unknown libxess_fg.dll build {:08X}, scanning for the API", image.nt->FileHeader.TimeDateStamp);
 
 		if (!hasVersion || library.major != CompatibleMajor || library.minor != CompatibleMinor)
+		{
+			api = {};
+			library = {};
 			return false;
+		}
 
 		Scan(image);
 	}
@@ -533,7 +539,11 @@ bool XeFG::Resolve(HMODULE module)
 		rva(api.destroy), rva(api.setLoggingCallback), rva(api.settingsInstance), rva(api.interpolationTimeSite));
 
 	if (!api.createContext || !api.init || !api.execute || !api.destroy || !api.settings)
+	{
+		api = {};
+		library = {};
 		return false;
+	}
 
 	// Log upstream-parity diagnostic toggles once at startup when any is active.
 	{
@@ -583,6 +593,33 @@ bool XeFG::Resolve(HMODULE module)
 	}
 
 	return true;
+	}
+} // namespace
+
+const XeFG::LibraryInfo& XeFG::Library() { return library; }
+
+bool XeFG::BindOrMatch(HMODULE module)
+{
+	std::lock_guard lock(gBindMutex);
+	const HMODULE current = gBoundModule.load(std::memory_order_acquire);
+	switch (XeFGLoaderPolicy::DecideModuleBind(
+		reinterpret_cast<uintptr_t>(current),
+		reinterpret_cast<uintptr_t>(module)))
+	{
+	case XeFGLoaderPolicy::ModuleBindDecision::AlreadyBoundSame:
+		return true;
+	case XeFGLoaderPolicy::ModuleBindDecision::BindNew:
+		if (ResolveInternal(module))
+		{
+			gBoundModule.store(module, std::memory_order_release);
+			return true;
+		}
+		return false;
+	case XeFGLoaderPolicy::ModuleBindDecision::InvalidCandidate:
+	case XeFGLoaderPolicy::ModuleBindDecision::RejectConflict:
+	default:
+		return false;
+	}
 }
 
 void XeFG::SetMaxInterpolatedFrames(uint32_t maxFrames)
@@ -683,7 +720,7 @@ xefgd_result_t XeFG::Execute(xefgd_handle_t context, ID3D12GraphicsCommandList* 
 
 xefgd_result_t XeFG::Destroy(xefgd_handle_t context) { return api.destroy(context); }
 
-HMODULE XeFG::Module() { return api.module; }
+HMODULE XeFG::Module() { return gBoundModule.load(std::memory_order_acquire); }
 
 void* XeFG::ExecuteAddress() noexcept { return reinterpret_cast<void*>(api.execute); }
 
