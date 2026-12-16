@@ -1,2 +1,2 @@
 # dll+0x offsets from tester crash lines; CI prints the function each one falls in (Resolve crash offsets step)
-0xB75E5 Silent Hill 2, #515, after Session end (clean exit), read 0x28/0x38
+# 0xB75E5 Silent Hill 2, #515 = xefg_unet_chain::Runtime::OnContextDestroyed+0xC5, fixed in v17r104b (parked context at exit)

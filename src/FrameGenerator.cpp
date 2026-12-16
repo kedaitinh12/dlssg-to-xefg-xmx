@@ -678,7 +678,10 @@ struct ParkedContextEntry
 };
 
 static std::mutex gParkedContextMutex;
-static std::optional<ParkedContextEntry> gParkedContext;
+// Never destroyed: a context still parked when the process exits would otherwise be torn down during static
+// destruction (~Context -> xefg_wmma::OnContextDestroyed -> gUNetChain, wmma_route.cpp's static, already gone),
+// an ACCESS_VIOLATION after "Session end" (Silent Hill 2, #515, dll+0xB75E5). Like ContextOwner() above.
+static std::optional<ParkedContextEntry>& gParkedContext = *new std::optional<ParkedContextEntry>();
 
 static ContextReuseNetworkPath ToReuseNetworkPath(Plugin::Network net) noexcept
 {

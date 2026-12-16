@@ -561,4 +561,8 @@ assert "src" + chr(92) + "WarpProbePolicy.h" in vcx
 assert "sizeof(xefg_swapchain_frame_constant_data_t) == 152" in ho
 assert "warp_probe::ObserveFrame" in ho and "warp_probe::ObserveFrame" in fg
 assert "warp_probe::NotifyReset()" in ho and "warp_probe::NotifyReset()" in fg
+# A parked XeFG context must not be torn down by static destruction at exit (#515 crash after Session end)
+fgx = (Path("$root/src/FrameGenerator.cpp")).read_text()
+assert "static std::optional<ParkedContextEntry>& gParkedContext = *new std::optional<ParkedContextEntry>();" in fgx
+assert "static std::optional<ParkedContextEntry> gParkedContext;" not in fgx
 PY
