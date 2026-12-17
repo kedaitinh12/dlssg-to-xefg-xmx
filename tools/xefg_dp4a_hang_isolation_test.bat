@@ -164,7 +164,7 @@ echo    clean exit      : %CLEAN%    evaluations: %EVALS%
 echo    RTSS running now: %RTSSNOW%
 if "%BUILDOK%"=="no" echo  WARNING: older than build 524. Update the mod and redo this run.
 if "%DRED%"=="no" echo  WARNING: DRED was not enabled. Fully restart Steam and redo this run.
-if "%LATCHED%"=="yes" echo  WARNING: DP4A Performance was paused by the crash latch. Press Retry in the menu and redo.
+if /i not "%RUN%"=="run3_fallback_rtss_off" if "%LATCHED%"=="yes" if "%SHARE%"=="?" echo  WARNING: DP4A Performance was paused by the crash latch. Press Retry in the menu and redo.
 if /i not "%RUN%"=="run3_fallback_rtss_off" if "%SHARE%"=="?" echo  WARNING: DP4A Performance never ran. Select it in the menu and redo.
 if /i "%RUN%"=="run3_fallback_rtss_off" if not "%SHARE%"=="?" echo  WARNING: DP4A Performance ran in this session. Select Fallback (DP4a) before playing and redo.
 if /i "%RUN%"=="run4_dp4a_noshare_rtss_off" if "%SHARE%"=="on" echo  WARNING: XEFG_SHARE_FLOWS=0 did not reach the game. Restart Steam and redo run 4.
