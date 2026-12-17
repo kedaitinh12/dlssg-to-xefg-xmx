@@ -1,0 +1,166 @@
+@echo off
+setlocal EnableExtensions EnableDelayedExpansion
+title XeMFG XMX - ReShade freeze A/B (build 518+)
+
+rem Freeze right after pressing Play with ReShade + CUDA model 16. Two runs:
+rem   A = CUDA route off (XEFG_TENSOR_CORES=0), ReShade and RenoDX as usual
+rem   B = CUDA route on, RenoDX add-on disabled, ReShade stays
+rem Put this file next to dlssg_to_xefg_intel_is_better.dll
+set "HERE=%~dp0"
+set "LOG=%HERE%dlssg_to_xefg_intel_is_better.log"
+set "OUT=%HERE%reshade_freeze_ab_logs"
+if not exist "%OUT%" mkdir "%OUT%"
+
+rem The game folder holds ReShade's dxgi.dll and the RenoDX add-on: search up from here
+set "GAMEDIR="
+for %%D in ("%HERE%." "%HERE%.." "%HERE%..\.." "%HERE%..\..\.." "%HERE%..\..\..\.." "%HERE%..\..\..\..\..") do (
+  if not defined GAMEDIR if exist "%%~fD\renodx-dlss5.addon64" set "GAMEDIR=%%~fD"
+  if not defined GAMEDIR if exist "%%~fD\renodx-dlss5.addon64.off" set "GAMEDIR=%%~fD"
+)
+
+:menu
+cls
+echo ============================================================
+echo  XeMFG XMX - ReShade freeze A/B
+echo ============================================================
+echo  Game folder : %GAMEDIR%
+if not defined GAMEDIR echo  ^(renodx-dlss5.addon64 not found above this folder - run B cannot switch it^)
+set "RENO=on"
+if defined GAMEDIR if exist "%GAMEDIR%\renodx-dlss5.addon64.off" set "RENO=OFF (renamed)"
+echo  RenoDX add-on : %RENO%
+echo  Test variable :
+reg query HKCU\Environment /v XEFG_TENSOR_CORES 2>nul | findstr /i "XEFG_TENSOR_CORES" || echo    XEFG_TENSOR_CORES not set
+echo.
+echo   A  Run A: CUDA off (XEFG_TENSOR_CORES=0), RenoDX on
+echo   B  Run B: CUDA on, RenoDX add-on off (ReShade stays)
+echo   S  Save the run you just played
+echo   R  Restore everything (remove the variable, RenoDX back on)
+echo   Q  Quit
+echo.
+echo  Do A, then B. Press S after EACH run, R at the end.
+echo.
+set "choice="
+set /p "choice=Choose: "
+if /i "%choice%"=="A" goto runA
+if /i "%choice%"=="B" goto runB
+if /i "%choice%"=="S" goto save
+if /i "%choice%"=="R" goto restore
+if /i "%choice%"=="Q" exit /b 0
+goto menu
+
+:runA
+call :reno on
+reg add HKCU\Environment /v XEFG_TENSOR_CORES /t REG_SZ /d 0 /f >nul
+call :refresh
+> "%OUT%_current.txt" echo runA_cuda_off
+goto done
+
+:runB
+reg delete HKCU\Environment /v XEFG_TENSOR_CORES /f >nul 2>&1
+call :refresh
+call :reno off
+> "%OUT%_current.txt" echo runB_renodx_off
+goto done
+
+:restore
+reg delete HKCU\Environment /v XEFG_TENSOR_CORES /f >nul 2>&1
+call :refresh
+call :reno on
+echo.
+echo  Restored. Restart Steam before normal play.
+pause
+goto menu
+
+:reno
+if not defined GAMEDIR exit /b 0
+if /i "%~1"=="off" if exist "%GAMEDIR%\renodx-dlss5.addon64" ren "%GAMEDIR%\renodx-dlss5.addon64" "renodx-dlss5.addon64.off"
+if /i "%~1"=="on" if exist "%GAMEDIR%\renodx-dlss5.addon64.off" ren "%GAMEDIR%\renodx-dlss5.addon64.off" "renodx-dlss5.addon64"
+exit /b 0
+
+:refresh
+rem setx broadcasts the change so Explorer/Steam pick up the add or delete above
+setx XEFG_TEST_REFRESH 1 >nul
+reg delete HKCU\Environment /v XEFG_TEST_REFRESH /f >nul 2>&1
+exit /b 0
+
+:done
+echo.
+echo  Set. NOW:
+echo   1. Fully close the game AND Steam (tray icon -^> Exit).
+echo   2. Start Steam again, start the game. Network path stays at the default (CUDA).
+echo   3. Press Play like before.
+echo   4. If it freezes: wait 10 s, End Task the game in Task Manager.
+echo      If it runs: play 30 s, then quit from the game menu.
+echo   5. Come back here and press S BEFORE starting the game again.
+echo.
+pause
+goto menu
+
+:save
+if not exist "%LOG%" (
+  echo  No log found at "%LOG%". Is this file next to the mod DLL?
+  pause
+  goto menu
+)
+set "RUN=unnamed"
+if exist "%OUT%_current.txt" set /p RUN=<"%OUT%_current.txt"
+set "RESULT="
+set /p "RESULT=Did it freeze? (y/n): "
+set /a N=0
+if exist "%OUT%\results.txt" for /f %%L in ('type "%OUT%\results.txt" ^| find /c /v ""') do set /a N=%%L
+set /a N+=1
+set "NAME=%N%_%RUN%_freeze-%RESULT%"
+copy /y "%LOG%" "%OUT%\%NAME%.log" >nul
+
+set "MON=?" & set "DAY=0" & set "YEAR=0" & set "HH=0"
+for /f "tokens=5-8" %%A in ('findstr /c:"Session: build" "%LOG%"') do (
+  set "MON=%%A" & set "DAY=%%B" & set "YEAR=%%C" & set "BT=%%D"
+)
+set "YEAR=%YEAR:,=%"
+if defined BT set "HH=%BT:~0,2%"
+if "%HH:~0,1%"=="0" set "HH=%HH:~1,1%"
+set "BUILDOK=no"
+if %YEAR% GTR 2026 set "BUILDOK=yes"
+if "%YEAR%"=="2026" if /i "%MON%"=="Dec" if %DAY% GTR 16 set "BUILDOK=yes"
+if "%YEAR%"=="2026" if /i "%MON%"=="Dec" if %DAY% EQU 16 if %HH% GEQ 22 set "BUILDOK=yes"
+
+set "TENSOROFF=no"
+findstr /c:"Tensor-core route disabled by XEFG_TENSOR_CORES" "%LOG%" >nul && set "TENSOROFF=yes"
+set "CUDA=no"
+findstr /c:"cuda_route \"state\":\"active\"" "%LOG%" >nul && set "CUDA=yes"
+set "PATHLINE=-"
+for /f "tokens=*" %%A in ('findstr /c:"] Network path: " "%LOG%"') do set "PATHLINE=%%A"
+set "PATHLINE=!PATHLINE:*Network path: =!"
+set "RESHADE=no"
+findstr /c:"cuda_route_device \"owner\":\"dxgi.dll\"" "%LOG%" >nul && set "RESHADE=yes"
+set "INTERP=no"
+findstr /c:"-> interpolated" "%LOG%" >nul && set "INTERP=yes"
+set "CADENCE=0"
+for /f %%C in ('findstr /c:"] cadence " "%LOG%" ^| find /c /v ""') do set "CADENCE=%%C"
+set "CLEAN=no"
+findstr /c:"Session end (clean exit)" "%LOG%" >nul && set "CLEAN=yes"
+set "EXITCRASH=no"
+findstr /c:"Unhandled exception" "%LOG%" >nul && set "EXITCRASH=yes"
+set "LOGFROZE=no"
+if "%INTERP%"=="yes" if "%CADENCE%"=="0" set "LOGFROZE=yes"
+
+>> "%OUT%\results.txt" echo %NAME%  build=%MON% %DAY% %YEAR% %BT% ok=%BUILDOK% tensor_off=%TENSOROFF% cuda_active=%CUDA% reshade_wrap=%RESHADE% renodx=%RENO% interpolated=%INTERP% cadence_lines=%CADENCE% log_froze=%LOGFROZE% clean_exit=%CLEAN% exit_crash=%EXITCRASH% path=!PATHLINE!
+echo.
+echo  Saved %NAME%
+echo    build             : %MON% %DAY% %YEAR% %BT%  (518+: %BUILDOK%)
+echo    Network path      : !PATHLINE!
+echo    CUDA route off    : %TENSOROFF%   (CUDA active: %CUDA%)
+echo    ReShade in front  : %RESHADE%
+echo    RenoDX add-on     : %RENO%
+echo    first FG frame    : %INTERP%   (cadence lines after it: %CADENCE%)
+echo    log looks frozen  : %LOGFROZE%
+echo    clean exit        : %CLEAN%   (crash at exit: %EXITCRASH%)
+if "%BUILDOK%"=="no" echo  WARNING: this build is older than #518. Update the mod and redo this run.
+if /i "%RUN%"=="runA_cuda_off" if "%TENSOROFF%"=="no" echo  WARNING: XEFG_TENSOR_CORES did not reach the game. Fully exit Steam and redo run A.
+if /i "%RUN%"=="runB_renodx_off" if "%CUDA%"=="no" echo  WARNING: CUDA was not active in run B. Press B again, restart Steam, redo.
+if /i "%RUN%"=="runB_renodx_off" if not "%RENO%"=="OFF (renamed)" echo  WARNING: the RenoDX add-on was still on in run B.
+if "%RESHADE%"=="no" echo  NOTE: ReShade was not in front of the device in this run - is its dxgi.dll still next to the game exe?
+echo.
+echo  After both runs: press R, then zip the "reshade_freeze_ab_logs" folder and send it.
+pause
+goto menu
