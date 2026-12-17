@@ -123,7 +123,7 @@ findstr /c:"cuda_route_device \"owner\":\"dxgi.dll\"" "%LOG%" >nul && set "RESHA
 set "PSOLINE=none"
 for /f "tokens=1,* delims={" %%A in ('findstr /c:"] pso_hook {" "%LOG%"') do set "PSOLINE={%%B"
 set "HASSTREAM=no"
-echo !PSOLINE! | findstr /c:"stream_calls" >nul && set "HASSTREAM=yes"
+echo %PSOLINE% | findstr /c:"stream_calls" >nul && set "HASSTREAM=yes"
 set "PARTS=?"
 for %%V in (0/3 1/3 2/3 3/3) do (
   findstr /c:"dp4a_performance \"matrix\"" "%LOG%" | findstr /c:"\"parts\":\"%%V\"" >nul && set "PARTS=%%V"
