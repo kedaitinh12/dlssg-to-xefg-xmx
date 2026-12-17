@@ -7100,6 +7100,74 @@ int main()
 		}
 	}
 
+	// v17r108 H0/H1: Continuous HUD coverage (larp-more-better GPL-3.0) & Tier 2 alpha plan
+	{
+		using namespace HudTier;
+		// H0-1: Opaque HUD -> 1.0
+		{
+			const float a = ComputeHudCoverage(1.0f, 1.0f, 1.0f, 0.2f, 0.2f, 0.2f, false);
+			CHECK(a > 0.999f && a <= 1.0f);
+		}
+		// H0-2: 50% white over 0.4 gray (b = 0.5*1.0 + 0.5*0.4 = 0.7) -> ~0.5
+		{
+			const float a = ComputeHudCoverage(0.7f, 0.7f, 0.7f, 0.4f, 0.4f, 0.4f, false);
+			CHECK(a > 0.49f && a < 0.51f);
+		}
+		// H0-3: Noise below 1.5/255 -> 0.0
+		{
+			const float eps = 1.0f / 255.0f;
+			CHECK(ComputeHudCoverage(0.5f + eps, 0.5f, 0.5f - eps, 0.5f, 0.5f, 0.5f, false) == 0.0f);
+		}
+		// H0-4: Darkening HUD (drop shadow via -d branch) -> > 0
+		{
+			const float a = ComputeHudCoverage(0.3f, 0.3f, 0.3f, 0.6f, 0.6f, 0.6f, false);
+			CHECK(a > 0.49f && a < 0.51f);
+		}
+		// H0-5: scRGB negative and > 1.0 values + NaN/Inf -> finite in [0, 1], no NaN
+		{
+			const float aNeg = ComputeHudCoverage(-0.1f, 0.5f, 3.0f, -0.2f, 0.1f, 2.5f, true);
+			CHECK(aNeg == aNeg && aNeg >= 0.0f && aNeg <= 1.0f);
+			const float nanV = std::numeric_limits<float>::quiet_NaN();
+			const float infV = std::numeric_limits<float>::infinity();
+			const float aNan = ComputeHudCoverage(nanV, infV, -infV, 0.5f, nanV, 2.0f, true);
+			CHECK(aNan == aNan && aNan >= 0.0f && aNan <= 1.0f);
+		}
+		// Blend formula: a == 1 -> b, a == 0 -> gen, 0 < a < 1 -> b + (1-a)*(gen - h)
+		{
+			CHECK(std::fabs(CompositeHudAlphaChannel(0.8f, 0.2f, 0.5f, 1.0f, false) - 0.8f) < 1e-5f);
+			CHECK(std::fabs(CompositeHudAlphaChannel(0.2f, 0.2f, 0.6f, 0.0f, false) - 0.6f) < 1e-5f);
+			CHECK(std::fabs(CompositeHudAlphaChannel(0.7f, 0.4f, 0.6f, 0.5f, false) - 0.8f) < 1e-5f);
+		}
+		// H1 read-path and format gating
+		{
+			const auto off = EvaluateHudAlphaPlan(false, false, HudAlphaFormatKind::SdrUnorm, true, true, true);
+			CHECK(!off.useAlpha && off.readMode == HudAlphaReadMode::Off && std::string(off.state) == "off");
+
+			const auto sdrUav = EvaluateHudAlphaPlan(true, false, HudAlphaFormatKind::SdrUnorm, true, true, true);
+			CHECK(sdrUav.useAlpha && !sdrUav.fp16ScRgb && sdrUav.readMode == HudAlphaReadMode::Uav &&
+				std::string(HudAlphaReadModeName(sdrUav.readMode)) == "uav");
+
+			const auto sdrCopy = EvaluateHudAlphaPlan(true, false, HudAlphaFormatKind::SdrUnorm, false, false, true);
+			CHECK(sdrCopy.useAlpha && sdrCopy.readMode == HudAlphaReadMode::Copy &&
+				std::string(HudAlphaReadModeName(sdrCopy.readMode)) == "copy" &&
+				std::string(sdrCopy.reason) == "no_typed_uav_load");
+
+			const auto scRgbUav = EvaluateHudAlphaPlan(true, false, HudAlphaFormatKind::Fp16ScRgb, true, true, true);
+			CHECK(scRgbUav.useAlpha && scRgbUav.fp16ScRgb && scRgbUav.readMode == HudAlphaReadMode::Uav);
+
+			const auto hdr10Pq = EvaluateHudAlphaPlan(true, false, HudAlphaFormatKind::Hdr10Pq, true, true, true);
+			CHECK(!hdr10Pq.useAlpha && hdr10Pq.readMode == HudAlphaReadMode::Off &&
+				std::string(hdr10Pq.state) == "fallback_binary" && std::string(hdr10Pq.reason) == "hdr10_pq");
+
+			const auto t3Matched = EvaluateHudAlphaPlan(true, true, HudAlphaFormatKind::SdrUnorm, true, true, true);
+			CHECK(!t3Matched.useAlpha && std::string(t3Matched.reason) == "tone_matched_t3");
+
+			const auto noRead = EvaluateHudAlphaPlan(true, false, HudAlphaFormatKind::SdrUnorm, false, false, false);
+			CHECK(!noRead.useAlpha && noRead.readMode == HudAlphaReadMode::Off &&
+				std::string(noRead.reason) == "no_read_path");
+		}
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

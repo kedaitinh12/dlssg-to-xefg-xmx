@@ -1064,6 +1064,23 @@ namespace
 					   "- Off (Pure XeFG / Max FPS): Disables all extra HUD compute passes\n"
 					   "  for maximum DX12/Vulkan FPS and lowest frametime overhead.");
 
+			bool hudAlpha = Plugin::options.hudAlphaComposite;
+			const bool hudAlphaDisabled = !hudlessUi;
+			{
+				ScopedDisable dis(hudAlphaDisabled);
+				if (api->Checkbox(hudAlphaDisabled
+					? "HUD alpha blending (Tier 2, experimental) (needs HUDless UI)"
+					: "HUD alpha blending (Tier 2, experimental)", &hudAlpha))
+				{
+					Plugin::options.hudAlphaComposite = hudAlpha;
+					api->SetBool(self, "HudAlphaComposite", hudAlpha);
+					NotifySettingChanged(NoticeKind::LiveSaved, "HUD alpha blending");
+				}
+			}
+			HelpMarker("Opt-in (OFF by default; XEFG_HUD_ALPHA=1): blends translucent Tier 2 HUD\n"
+					   "edges smoothly using continuous alpha coverage on SDR UNORM and scRGB FP16.\n"
+					   "HDR10 PQ stays on the binary path.");
+
 			bool hudDebug = Plugin::options.hudDebugMagenta;
 			const bool hudDebugDisabled = !hudlessUi;
 			{
@@ -1073,11 +1090,30 @@ namespace
 					: "HUD mask debug (magenta)", &hudDebug))
 				{
 					Plugin::options.hudDebugMagenta = hudDebug;
+					if (hudDebug)
+						Plugin::options.hudDebugAlphaGray = false;
 					NotifySettingChanged(NoticeKind::LiveTemp, "HUD mask debug");
 				}
 			}
 			HelpMarker("Test mode: highlights detected HUD areas in bright pink so you can\n"
 					   "check if Tier 2 or Tier 3 is protecting your crosshair and UI accurately.");
+
+			bool hudAlphaGray = Plugin::options.hudDebugAlphaGray;
+			const bool hudAlphaGrayDisabled = !hudlessUi || !Plugin::options.hudAlphaComposite.load(std::memory_order_relaxed);
+			{
+				ScopedDisable dis(hudAlphaGrayDisabled);
+				if (api->Checkbox(hudAlphaGrayDisabled
+					? "HUD alpha debug (grayscale) (needs HUD alpha)"
+					: "HUD alpha debug (grayscale)", &hudAlphaGray))
+				{
+					Plugin::options.hudDebugAlphaGray = hudAlphaGray;
+					if (hudAlphaGray)
+						Plugin::options.hudDebugMagenta = false;
+					NotifySettingChanged(NoticeKind::LiveTemp, "HUD alpha debug");
+				}
+			}
+			HelpMarker("Test mode: displays Tier 2 continuous HUD alpha coverage as grayscale\n"
+					   "(black = 0 background, gray = translucent edge, white = 1 opaque HUD).");
 
 			bool uiCooldown = Plugin::options.uiTransitionCooldown;
 			if (api->Checkbox("UI / HUDless transition guard (10 frames)", &uiCooldown))
@@ -1658,7 +1694,7 @@ namespace
 			static const char* const kAllKeys[] = {
 				"NetworkPath", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag",
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
-				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode",
+				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudAlphaComposite",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows"
 			};
@@ -1705,7 +1741,9 @@ namespace
 			Plugin::options.crashMiniDump = false;
 			Log::SetEnabled(true);
 			Log::SetCrashMiniDumpEnabled(false);
+			Plugin::options.hudAlphaComposite = false;
 			Plugin::options.hudDebugMagenta = false;
+			Plugin::options.hudDebugAlphaGray = false;
 			Plugin::options.debugHideHudless = false;
 			Plugin::options.hudSplitCompare = false;
 			Plugin::options.hudSplitPos = 0.5f;
@@ -2142,6 +2180,20 @@ void Plugin::ApplyEnvOverrides() noexcept
 		}
 	}
 
+	if (readEnvAscii(L"XEFG_HUD_ALPHA", raw))
+	{
+		bool invalid = false;
+		if (const auto parsed = EnvOverridePolicy::ParseBoolEnv(raw, &invalid); parsed.has_value())
+		{
+			Plugin::options.hudAlphaComposite.store(*parsed, std::memory_order_relaxed);
+			appendField("hud_alpha", *parsed ? "on" : "off");
+		}
+		else if (invalid)
+		{
+			appendInvalid("XEFG_HUD_ALPHA", raw);
+		}
+	}
+
 	if (readEnvAscii(L"XEFG_PACING_MODE", raw))
 	{
 		bool invalid = false;
@@ -2459,6 +2511,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.mvEdgeFixMode = std::clamp(getIntSetting("MvEdgeFixMode", 0), 0, 2);
 	Plugin::options.uiAlphaMode = std::clamp(getIntSetting("UiAlphaMode", 0), 0, 2);
 	Plugin::options.hudTierMode = std::clamp(getIntSetting("HudTierMode", 0), 0, 4);
+	Plugin::options.hudAlphaComposite = getBoolSetting("HudAlphaComposite", false);
 	Plugin::options.toneMapMatchMode = std::clamp(getIntSetting("ToneMapMatchMode", 0), 0, 2);
 	Plugin::options.ignoreGameReset = getBoolSetting("IgnoreGameReset", Plugin::options.ignoreGameReset);
 	Plugin::options.logging = getBoolSetting("Logging", Plugin::options.logging);

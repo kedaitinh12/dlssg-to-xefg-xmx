@@ -65,6 +65,54 @@ namespace
 		return fmt == DXGI_FORMAT_R16G16B16A16_FLOAT || fmt == DXGI_FORMAT_R16G16B16A16_TYPELESS;
 	}
 
+	HudTier::HudAlphaFormatKind ClassifyHudAlphaFormat(DXGI_FORMAT fmt) noexcept
+	{
+		switch (fmt)
+		{
+		case DXGI_FORMAT_R8G8B8A8_UNORM:
+		case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+		case DXGI_FORMAT_B8G8R8A8_UNORM:
+		case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+			return HudTier::HudAlphaFormatKind::SdrUnorm;
+		case DXGI_FORMAT_R16G16B16A16_FLOAT:
+		case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+			return HudTier::HudAlphaFormatKind::Fp16ScRgb;
+		case DXGI_FORMAT_R10G10B10A2_UNORM:
+		case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+			return HudTier::HudAlphaFormatKind::Hdr10Pq;
+		default:
+			return HudTier::HudAlphaFormatKind::Unsupported;
+		}
+	}
+
+	const char* DxgiFormatShortName(DXGI_FORMAT fmt) noexcept
+	{
+		switch (fmt)
+		{
+		case DXGI_FORMAT_R8G8B8A8_UNORM:
+		case DXGI_FORMAT_R8G8B8A8_TYPELESS: return "rgba8_unorm";
+		case DXGI_FORMAT_B8G8R8A8_UNORM:
+		case DXGI_FORMAT_B8G8R8A8_TYPELESS: return "bgra8_unorm";
+		case DXGI_FORMAT_R10G10B10A2_UNORM:
+		case DXGI_FORMAT_R10G10B10A2_TYPELESS: return "r10g10b10a2_unorm";
+		case DXGI_FORMAT_R16G16B16A16_FLOAT:
+		case DXGI_FORMAT_R16G16B16A16_TYPELESS: return "rgba16_float";
+		default: return "other";
+		}
+	}
+
+	int TypedUavLoadFormatIndex(DXGI_FORMAT fmt) noexcept
+	{
+		switch (fmt)
+		{
+		case DXGI_FORMAT_R8G8B8A8_UNORM: return 0;
+		case DXGI_FORMAT_B8G8R8A8_UNORM: return 1;
+		case DXGI_FORMAT_R10G10B10A2_UNORM: return 2;
+		case DXGI_FORMAT_R16G16B16A16_FLOAT: return 3;
+		default: return -1;
+		}
+	}
+
 	// Shared HLSL source for all 3 HUD tier compute shaders (cs_5_0).
 	// Root signature layout:
 	//   b0: 4 root 32-bit constants (width, height, tolerance, flags)
@@ -244,6 +292,289 @@ void SplitCompareCS(uint3 id : SV_DispatchThreadID)
     else if (id.x == splitX || id.x == splitX + 1u)
     {
         OutColor[id.xy] = float4(0.35f, 0.72f, 1.0f, 1.0f);
+    }
+}
+)";
+
+	// Opt-in Tier 2 continuous HUD alpha composite (v17r108 H1, XEFG_HUD_ALPHA=1).
+	// Coverage estimator and blend formula adapted from larp-more-better v0.6.3
+	// (crates/larp-gpu/src/framewarp.hlsl, GPL-3.0-or-later).
+	// Direct typed UAV load path (cs_5_1, shares rootSig_: t0=Real, t1=Hudless, u0=OutColor, u1=Counter).
+	// Flags: bit 0 = counter (1/16), bit 1 = debug magenta, bit 2 = scRGB FP16, bit 3 = debug alpha grayscale.
+	constexpr char kHudDiffAlphaUavHlsl[] = R"(
+bool IsFiniteF(float v) { return (asuint(v) & 0x7F800000u) != 0x7F800000u; }
+cbuffer Params : register(b0)
+{
+    uint Width;
+    uint Height;
+    float Tolerance;
+    uint Flags;
+};
+
+Texture2D<float4> TexA : register(t0);
+Texture2D<float4> TexB : register(t1);
+RWTexture2D<float4> OutColor : register(u0);
+RWStructuredBuffer<uint> Counter : register(u1);
+
+float3 SanitizeAlphaRgb(float3 c, bool scRgb)
+{
+    if (scRgb)
+    {
+        return float3(
+            (IsFiniteF(c.r) && c.r > -1e30f && c.r < 1e30f) ? c.r : 0.0f,
+            (IsFiniteF(c.g) && c.g > -1e30f && c.g < 1e30f) ? c.g : 0.0f,
+            (IsFiniteF(c.b) && c.b > -1e30f && c.b < 1e30f) ? c.b : 0.0f);
+    }
+    return float3(
+        (IsFiniteF(c.r) && c.r > 0.0f && c.r < 1e30f) ? c.r : 0.0f,
+        (IsFiniteF(c.g) && c.g > 0.0f && c.g < 1e30f) ? c.g : 0.0f,
+        (IsFiniteF(c.b) && c.b > 0.0f && c.b < 1e30f) ? c.b : 0.0f);
+}
+
+float HudCoveragePair(float3 bRaw, float3 hRaw, bool scRgb)
+{
+    float3 b = SanitizeAlphaRgb(bRaw, scRgb);
+    float3 h = SanitizeAlphaRgb(hRaw, scRgb);
+    float3 d = b - h;
+    float peak = scRgb
+        ? max(1.0f, max(max(abs(h.r), abs(h.g)), max(abs(h.b), max(max(abs(b.r), abs(b.g)), abs(b.b)))))
+        : 1.0f;
+    float3 lower = scRgb ? max(0.5f, max(-h, -b)) : float3(0.0f, 0.0f, 0.0f);
+    float3 a = max(d / max(peak - h, 1e-3f), -d / max(h + lower, 1e-3f));
+    float maxAbsD = max(abs(d.r), max(abs(d.g), abs(d.b)));
+    return saturate(max(a.r, max(a.g, a.b))) * smoothstep(1.5f / 255.0f, 4.0f / 255.0f, maxAbsD / peak);
+}
+
+groupshared float g_sAlpha[100];
+groupshared uint g_alphaGroupCount;
+groupshared uint g_alphaTileHasAny;
+
+[numthreads(8, 8, 1)]
+void HudDiffAlphaUavCS(uint3 id : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID, uint gidx : SV_GroupIndex)
+{
+    if (gidx == 0u)
+    {
+        g_alphaGroupCount = 0u;
+        g_alphaTileHasAny = 0u;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    const bool scRgb = (Flags & 4u) != 0u;
+    const bool debugGray = (Flags & 8u) != 0u;
+    int2 maxCoord = int2(Width - 1u, Height - 1u);
+    int2 tileOrigin = int2(gid.xy * 8u) - int2(1, 1);
+
+    for (uint idx = gidx; idx < 100u; idx += 64u)
+    {
+        int tx = int(idx % 10u);
+        int ty = int(idx / 10u);
+        int2 q = clamp(tileOrigin + int2(tx, ty), int2(0, 0), maxCoord);
+        float cov = HudCoveragePair(TexA[q].rgb, TexB[q].rgb, scRgb);
+        g_sAlpha[idx] = cov;
+        if (cov > 0.0f) InterlockedOr(g_alphaTileHasAny, 1u);
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    if (g_alphaTileHasAny == 0u)
+    {
+        if (debugGray && id.x < Width && id.y < Height)
+            OutColor[id.xy] = float4(0.0f, 0.0f, 0.0f, 1.0f);
+        return;
+    }
+
+    if (id.x < Width && id.y < Height)
+    {
+        uint base = gtid.y * 10u + gtid.x;
+        float a = g_sAlpha[base + 11u];
+        if (a > 0.0f && a < 1.0f)
+        {
+            a = max(a, max(max(g_sAlpha[base + 0u], g_sAlpha[base + 1u]), g_sAlpha[base + 2u]));
+            a = max(a, max(g_sAlpha[base + 10u], g_sAlpha[base + 12u]));
+            a = max(a, max(max(g_sAlpha[base + 20u], g_sAlpha[base + 21u]), g_sAlpha[base + 22u]));
+        }
+
+        if ((Flags & 1u) != 0u && a > 0.0f && (id.x & 3u) == 0u && (id.y & 3u) == 0u)
+        {
+            uint dummy;
+            InterlockedAdd(g_alphaGroupCount, 1u, dummy);
+        }
+
+        if (debugGray)
+        {
+            OutColor[id.xy] = float4(a, a, a, 1.0f);
+        }
+        else if (a > 0.0f)
+        {
+            if ((Flags & 2u) != 0u)
+            {
+                OutColor[id.xy] = float4(1.0f, 0.0f, 1.0f, 1.0f);
+            }
+            else if (a >= 1.0f)
+            {
+                // Opaque HUD core: write-only fast path (avoids reading OutColor).
+                float4 src = TexA[int2(id.xy)];
+                OutColor[id.xy] = float4(SanitizeAlphaRgb(src.rgb, scRgb), IsFiniteF(src.a) ? src.a : 1.0f);
+            }
+            else
+            {
+                float4 b = TexA[int2(id.xy)];
+                float3 bRgb = SanitizeAlphaRgb(b.rgb, scRgb);
+                float3 hRgb = SanitizeAlphaRgb(TexB[int2(id.xy)].rgb, scRgb);
+                float3 genRgb = SanitizeAlphaRgb(OutColor[id.xy].rgb, scRgb);
+                float3 color = bRgb + (1.0f - a) * (genRgb - hRgb);
+                OutColor[id.xy] = float4(scRgb ? color : max(0.0f, color), IsFiniteF(b.a) ? b.a : 1.0f);
+            }
+        }
+    }
+
+    if ((Flags & 1u) != 0u)
+    {
+        GroupMemoryBarrierWithGroupSync();
+        if (gidx == 0u && g_alphaGroupCount != 0u)
+        {
+            uint dummy;
+            InterlockedAdd(Counter[0], g_alphaGroupCount, dummy);
+        }
+    }
+}
+)";
+
+	// SRV-copy fallback path for GPUs/formats without TypedUAVLoadAdditionalFormats (cs_5_0, shares hybridRootSig_:
+	// t0=Real, t1=Hudless, t2=GenCopy, u0=OutColor, u1=Counter).
+	constexpr char kHudDiffAlphaCopyHlsl[] = R"(
+bool IsFiniteF(float v) { return (asuint(v) & 0x7F800000u) != 0x7F800000u; }
+cbuffer Params : register(b0)
+{
+    uint Width;
+    uint Height;
+    float Tolerance;
+    uint Flags;
+};
+
+Texture2D<float4> TexA : register(t0);
+Texture2D<float4> TexB : register(t1);
+Texture2D<float4> TexGen : register(t2);
+RWTexture2D<float4> OutColor : register(u0);
+RWStructuredBuffer<uint> Counter : register(u1);
+
+float3 SanitizeAlphaRgb(float3 c, bool scRgb)
+{
+    if (scRgb)
+    {
+        return float3(
+            (IsFiniteF(c.r) && c.r > -1e30f && c.r < 1e30f) ? c.r : 0.0f,
+            (IsFiniteF(c.g) && c.g > -1e30f && c.g < 1e30f) ? c.g : 0.0f,
+            (IsFiniteF(c.b) && c.b > -1e30f && c.b < 1e30f) ? c.b : 0.0f);
+    }
+    return float3(
+        (IsFiniteF(c.r) && c.r > 0.0f && c.r < 1e30f) ? c.r : 0.0f,
+        (IsFiniteF(c.g) && c.g > 0.0f && c.g < 1e30f) ? c.g : 0.0f,
+        (IsFiniteF(c.b) && c.b > 0.0f && c.b < 1e30f) ? c.b : 0.0f);
+}
+
+float HudCoveragePair(float3 bRaw, float3 hRaw, bool scRgb)
+{
+    float3 b = SanitizeAlphaRgb(bRaw, scRgb);
+    float3 h = SanitizeAlphaRgb(hRaw, scRgb);
+    float3 d = b - h;
+    float peak = scRgb
+        ? max(1.0f, max(max(abs(h.r), abs(h.g)), max(abs(h.b), max(max(abs(b.r), abs(b.g)), abs(b.b)))))
+        : 1.0f;
+    float3 lower = scRgb ? max(0.5f, max(-h, -b)) : float3(0.0f, 0.0f, 0.0f);
+    float3 a = max(d / max(peak - h, 1e-3f), -d / max(h + lower, 1e-3f));
+    float maxAbsD = max(abs(d.r), max(abs(d.g), abs(d.b)));
+    return saturate(max(a.r, max(a.g, a.b))) * smoothstep(1.5f / 255.0f, 4.0f / 255.0f, maxAbsD / peak);
+}
+
+groupshared float g_sAlpha[100];
+groupshared uint g_alphaGroupCount;
+groupshared uint g_alphaTileHasAny;
+
+[numthreads(8, 8, 1)]
+void HudDiffAlphaCopyCS(uint3 id : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID, uint gidx : SV_GroupIndex)
+{
+    if (gidx == 0u)
+    {
+        g_alphaGroupCount = 0u;
+        g_alphaTileHasAny = 0u;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    const bool scRgb = (Flags & 4u) != 0u;
+    const bool debugGray = (Flags & 8u) != 0u;
+    int2 maxCoord = int2(Width - 1u, Height - 1u);
+    int2 tileOrigin = int2(gid.xy * 8u) - int2(1, 1);
+
+    for (uint idx = gidx; idx < 100u; idx += 64u)
+    {
+        int tx = int(idx % 10u);
+        int ty = int(idx / 10u);
+        int2 q = clamp(tileOrigin + int2(tx, ty), int2(0, 0), maxCoord);
+        float cov = HudCoveragePair(TexA[q].rgb, TexB[q].rgb, scRgb);
+        g_sAlpha[idx] = cov;
+        if (cov > 0.0f) InterlockedOr(g_alphaTileHasAny, 1u);
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    if (g_alphaTileHasAny == 0u)
+    {
+        if (debugGray && id.x < Width && id.y < Height)
+            OutColor[id.xy] = float4(0.0f, 0.0f, 0.0f, 1.0f);
+        return;
+    }
+
+    if (id.x < Width && id.y < Height)
+    {
+        uint base = gtid.y * 10u + gtid.x;
+        float a = g_sAlpha[base + 11u];
+        if (a > 0.0f && a < 1.0f)
+        {
+            a = max(a, max(max(g_sAlpha[base + 0u], g_sAlpha[base + 1u]), g_sAlpha[base + 2u]));
+            a = max(a, max(g_sAlpha[base + 10u], g_sAlpha[base + 12u]));
+            a = max(a, max(max(g_sAlpha[base + 20u], g_sAlpha[base + 21u]), g_sAlpha[base + 22u]));
+        }
+
+        if ((Flags & 1u) != 0u && a > 0.0f && (id.x & 3u) == 0u && (id.y & 3u) == 0u)
+        {
+            uint dummy;
+            InterlockedAdd(g_alphaGroupCount, 1u, dummy);
+        }
+
+        if (debugGray)
+        {
+            OutColor[id.xy] = float4(a, a, a, 1.0f);
+        }
+        else if (a > 0.0f)
+        {
+            if ((Flags & 2u) != 0u)
+            {
+                OutColor[id.xy] = float4(1.0f, 0.0f, 1.0f, 1.0f);
+            }
+            else if (a >= 1.0f)
+            {
+                float4 src = TexA[int2(id.xy)];
+                OutColor[id.xy] = float4(SanitizeAlphaRgb(src.rgb, scRgb), IsFiniteF(src.a) ? src.a : 1.0f);
+            }
+            else
+            {
+                float4 b = TexA[int2(id.xy)];
+                float3 bRgb = SanitizeAlphaRgb(b.rgb, scRgb);
+                float3 hRgb = SanitizeAlphaRgb(TexB[int2(id.xy)].rgb, scRgb);
+                float3 genRgb = SanitizeAlphaRgb(TexGen[int2(id.xy)].rgb, scRgb);
+                float3 color = bRgb + (1.0f - a) * (genRgb - hRgb);
+                OutColor[id.xy] = float4(scRgb ? color : max(0.0f, color), IsFiniteF(b.a) ? b.a : 1.0f);
+            }
+        }
+    }
+
+    if ((Flags & 1u) != 0u)
+    {
+        GroupMemoryBarrierWithGroupSync();
+        if (gidx == 0u && g_alphaGroupCount != 0u)
+        {
+            uint dummy;
+            InterlockedAdd(Counter[0], g_alphaGroupCount, dummy);
+        }
     }
 }
 )";
@@ -1467,10 +1798,10 @@ void BilateralApplyCS(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, ui
 	}
 
 	bool CompileCs(D3DCompileFn compile, const char* src, size_t len, const char* entry,
-		Microsoft::WRL::ComPtr<ID3DBlob>& outBlob) noexcept
+		Microsoft::WRL::ComPtr<ID3DBlob>& outBlob, const char* target = "cs_5_0") noexcept
 	{
 		Microsoft::WRL::ComPtr<ID3DBlob> err;
-		const HRESULT hr = compile(src, len, "HudTierPass.hlsl", nullptr, nullptr, entry, "cs_5_0",
+		const HRESULT hr = compile(src, len, "HudTierPass.hlsl", nullptr, nullptr, entry, target,
 			D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &outBlob, &err);
 		if (FAILED(hr) || !outBlob)
 		{
@@ -1602,6 +1933,38 @@ bool HudTierPass::CreatePipelines(ID3D12Device* device) noexcept
 		return false;
 	}
 	(void)makePso(kHudTierHlsl, sizeof(kHudTierHlsl) - 1, "SplitCompareCS", psoSplitCompare_);
+
+	// Query TypedUAVLoadAdditionalFormats + per-format UAV_TYPED_LOAD for Tier 2 continuous alpha composite (v17r108 H1).
+	typedUavLoadAdditionalFormats_ = false;
+	for (bool& s : typedUavLoadFmtSupported_) s = false;
+	D3D12_FEATURE_DATA_D3D12_OPTIONS opts{};
+	if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &opts, sizeof(opts))))
+		typedUavLoadAdditionalFormats_ = (opts.TypedUAVLoadAdditionalFormats != FALSE);
+	if (typedUavLoadAdditionalFormats_)
+	{
+		static constexpr DXGI_FORMAT kAlphaFmts[4] = {
+			DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM,
+			DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT
+		};
+		for (uint32_t i = 0; i < 4u; ++i)
+		{
+			D3D12_FEATURE_DATA_FORMAT_SUPPORT fmtSup{};
+			fmtSup.Format = kAlphaFmts[i];
+			if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &fmtSup, sizeof(fmtSup))))
+			{
+				typedUavLoadFmtSupported_[i] = (fmtSup.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD) != 0;
+			}
+		}
+		Microsoft::WRL::ComPtr<ID3DBlob> alphaUavCs;
+		if (CompileCs(compile, kHudDiffAlphaUavHlsl, sizeof(kHudDiffAlphaUavHlsl) - 1, "HudDiffAlphaUavCS", alphaUavCs, "cs_5_1"))
+		{
+			D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+			desc.pRootSignature = rootSig_.Get();
+			desc.CS.pShaderBytecode = alphaUavCs->GetBufferPointer();
+			desc.CS.BytecodeLength = alphaUavCs->GetBufferSize();
+			device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&psoDiffAlphaUav_));
+		}
+	}
 
 	// Check per-format SRV SHADER_LOAD + UAV_TYPED_STORE for float2/float4 motion-vector unjittering
 	// (separate SRV t0 -> UAV u0 avoids cs_5_0 FXC X3676 typed UAV load errors and works on all GPUs)
@@ -1759,6 +2122,15 @@ bool HudTierPass::CreatePipelines(ID3D12Device* device) noexcept
 			desc.CS.BytecodeLength = gcCs->GetBufferSize();
 			device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&psoGhostClamp_));
 		}
+		Microsoft::WRL::ComPtr<ID3DBlob> alphaCopyCs;
+		if (CompileCs(compile, kHudDiffAlphaCopyHlsl, sizeof(kHudDiffAlphaCopyHlsl) - 1, "HudDiffAlphaCopyCS", alphaCopyCs, "cs_5_0"))
+		{
+			D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+			desc.pRootSignature = hybridRootSig_.Get();
+			desc.CS.pShaderBytecode = alphaCopyCs->GetBufferPointer();
+			desc.CS.BytecodeLength = alphaCopyCs->GetBufferSize();
+			device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&psoDiffAlphaCopy_));
+		}
 	}
 
 	descSize_ = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -1881,6 +2253,11 @@ bool HudTierPass::EnsureInitialized(ID3D12Device* device, uint32_t width, uint32
 		bilateralPipeReady_ = false;
 		psoDiffGuard_.Reset();
 		psoDiffComposite_.Reset();
+		psoDiffAlphaUav_.Reset();
+		psoDiffAlphaCopy_.Reset();
+		typedUavLoadAdditionalFormats_ = false;
+		for (bool& s : typedUavLoadFmtSupported_) s = false;
+		lastHudAlphaLogKey_ = 0;
 		psoStaticUpdate_.Reset();
 		psoStaticComposite_.Reset();
 		psoSplitCompare_.Reset();
@@ -2070,14 +2447,179 @@ void HudTierPass::RecordHudDiffComposite(ID3D12GraphicsCommandList* cmdList,
 	ID3D12Resource* realTex, D3D12_RESOURCE_STATES realState,
 	ID3D12Resource* hudlessTex, D3D12_RESOURCE_STATES hudlessState,
 	ID3D12Resource* outputTex, D3D12_RESOURCE_STATES outputState,
-	bool updateCounter, bool debugMagenta, bool fromToneMatched) noexcept
+	bool updateCounter, bool debugMagenta, bool fromToneMatched,
+	bool useAlpha, bool debugAlphaGray) noexcept
 {
 	if (!Available() || !cmdList || !realTex || !hudlessTex || !outputTex)
 		return;
 
-	const DXGI_FORMAT outUavFmt = UavFormat(outputTex->GetDesc().Format);
+	const auto outDesc = outputTex->GetDesc();
+	const DXGI_FORMAT outUavFmt = UavFormat(outDesc.Format);
 	if (outUavFmt == DXGI_FORMAT_UNKNOWN)
 		return;
+
+	// Evaluate opt-in Tier 2 continuous HUD alpha plan (v17r108 H1).
+	const auto fmtKind = ClassifyHudAlphaFormat(outUavFmt);
+	const int uavFmtIdx = TypedUavLoadFormatIndex(outUavFmt);
+	const bool canTypedUavLoad = typedUavLoadAdditionalFormats_ && (uavFmtIdx >= 0) && typedUavLoadFmtSupported_[uavFmtIdx];
+	const bool copyReady = (hybridRootSig_.Get() != nullptr) && (psoDiffAlphaCopy_.Get() != nullptr) &&
+		(outDesc.Width == width_ && outDesc.Height == height_) && (SrvFormat(outDesc.Format) != DXGI_FORMAT_UNKNOWN);
+	HudTier::HudAlphaPlan alphaPlan = HudTier::EvaluateHudAlphaPlan(
+		useAlpha, fromToneMatched, fmtKind, canTypedUavLoad, psoDiffAlphaUav_.Get() != nullptr, copyReady);
+
+	auto logHudAlphaOnce = [&](const HudTier::HudAlphaPlan& plan) noexcept {
+		if (!useAlpha && lastHudAlphaLogKey_ == 0)
+			return;
+		const uint64_t key =
+			(static_cast<uint64_t>(useAlpha ? 1u : 0u) << 32) |
+			(static_cast<uint64_t>(static_cast<uint32_t>(outUavFmt)) << 16) |
+			(static_cast<uint64_t>(static_cast<uint8_t>(plan.readMode)) << 8) |
+			(static_cast<uint64_t>(plan.useAlpha ? 1u : 0u) << 4) |
+			static_cast<uint64_t>(fromToneMatched ? 1u : 0u);
+		if (key != lastHudAlphaLogKey_)
+		{
+			lastHudAlphaLogKey_ = key;
+			Log::Info("hud_alpha {{\"state\":\"{}\",\"reason\":\"{}\",\"format\":\"{}\",\"read\":\"{}\"}}",
+				plan.state, plan.reason, DxgiFormatShortName(outUavFmt), HudTier::HudAlphaReadModeName(plan.readMode));
+		}
+	};
+
+	if (alphaPlan.useAlpha && alphaPlan.readMode == HudTier::HudAlphaReadMode::Copy)
+	{
+		if (!ghostScratch_ || ghostScratchFormat_ != outDesc.Format)
+		{
+			DeferRelease(ghostScratch_);
+			ghostScratchFormat_ = DXGI_FORMAT_UNKNOWN;
+			D3D12_HEAP_PROPERTIES defaultHeap{ D3D12_HEAP_TYPE_DEFAULT };
+			D3D12_RESOURCE_DESC scratchDesc{};
+			scratchDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+			scratchDesc.Width = width_;
+			scratchDesc.Height = height_;
+			scratchDesc.DepthOrArraySize = 1;
+			scratchDesc.MipLevels = 1;
+			scratchDesc.Format = outDesc.Format;
+			scratchDesc.SampleDesc.Count = 1;
+			scratchDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+			scratchDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
+			if (FAILED(device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &scratchDesc,
+				D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&ghostScratch_))) || !ghostScratch_)
+			{
+				alphaPlan.useAlpha = false;
+				alphaPlan.readMode = HudTier::HudAlphaReadMode::Off;
+				alphaPlan.state = "fallback_binary";
+				alphaPlan.reason = "scratch_alloc_failed";
+			}
+			else
+			{
+				ghostScratchFormat_ = outDesc.Format;
+			}
+		}
+	}
+
+	logHudAlphaOnce(alphaPlan);
+
+	if (alphaPlan.useAlpha && alphaPlan.readMode == HudTier::HudAlphaReadMode::Copy)
+	{
+		D3D12_RESOURCE_BARRIER copyPre[2]{};
+		UINT copyPreCount = 0;
+		AddTransition(copyPre, copyPreCount, outputTex, outputState, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		AddTransition(copyPre, copyPreCount, ghostScratch_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+		FlushBarriers(cmdList, copyPre, copyPreCount);
+		cmdList->CopyResource(ghostScratch_.Get(), outputTex);
+
+		const uint32_t block = AllocDescriptorBlock();
+		D3D12_CPU_DESCRIPTOR_HANDLE cpu = srvUavHeap_->GetCPUDescriptorHandleForHeapStart();
+		cpu.ptr += static_cast<SIZE_T>(block) * kDescriptorsPerBlock * descSize_;
+		D3D12_GPU_DESCRIPTOR_HANDLE gpu = srvUavHeap_->GetGPUDescriptorHandleForHeapStart();
+		gpu.ptr += static_cast<SIZE_T>(block) * kDescriptorsPerBlock * descSize_;
+
+		D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+		srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+		srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		srv.Texture2D.MipLevels = 1;
+
+		srv.Format = SrvFormat(realTex->GetDesc().Format);
+		device_->CreateShaderResourceView(realTex, &srv, cpu);
+		cpu.ptr += descSize_;
+
+		srv.Format = SrvFormat(hudlessTex->GetDesc().Format);
+		device_->CreateShaderResourceView(hudlessTex, &srv, cpu);
+		cpu.ptr += descSize_;
+
+		srv.Format = SrvFormat(outDesc.Format);
+		device_->CreateShaderResourceView(ghostScratch_.Get(), &srv, cpu);
+		cpu.ptr += descSize_;
+
+		D3D12_UNORDERED_ACCESS_VIEW_DESC uavOut{};
+		uavOut.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+		uavOut.Format = outUavFmt;
+		device_->CreateUnorderedAccessView(outputTex, nullptr, &uavOut, cpu);
+		cpu.ptr += descSize_;
+
+		D3D12_UNORDERED_ACCESS_VIEW_DESC uavBuf{};
+		uavBuf.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+		uavBuf.Format = DXGI_FORMAT_UNKNOWN;
+		uavBuf.Buffer.NumElements = 4;
+		uavBuf.Buffer.StructureByteStride = 4;
+		uavBuf.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_NONE;
+		device_->CreateUnorderedAccessView(counterGpu_.Get(), nullptr, &uavBuf, cpu);
+
+		D3D12_RESOURCE_BARRIER pre[5]{};
+		UINT preCount = 0;
+		if (updateCounter)
+		{
+			TransitionBarrier(cmdList, counterGpu_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
+			cmdList->CopyBufferRegion(counterGpu_.Get(), 0, counterZeroUpload_.Get(), 0, 4);
+			AddTransition(pre, preCount, counterGpu_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		}
+		AddTransition(pre, preCount, realTex, realState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		AddTransition(pre, preCount, hudlessTex, hudlessState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		AddTransition(pre, preCount, ghostScratch_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		AddTransition(pre, preCount, outputTex, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		FlushBarriers(cmdList, pre, preCount);
+
+		ID3D12DescriptorHeap* heaps[] = { srvUavHeap_.Get() };
+		cmdList->SetDescriptorHeaps(1, heaps);
+		cmdList->SetComputeRootSignature(hybridRootSig_.Get());
+		cmdList->SetPipelineState(psoDiffAlphaCopy_.Get());
+
+		const bool fp16ScRgb = alphaPlan.fp16ScRgb || IsFp16ScRgbFormat(realTex->GetDesc().Format) || IsFp16ScRgbFormat(hudlessTex->GetDesc().Format);
+		const uint32_t flags = (updateCounter ? 1u : 0u) | (debugMagenta ? 2u : 0u) |
+			(fp16ScRgb ? HudTier::kHudFlagFp16ScRgb : 0u) |
+			(debugAlphaGray ? HudTier::kHudFlagDebugAlphaGray : 0u);
+		const RootConstants rc{ width_, height_, 0.02f, flags };
+		cmdList->SetComputeRoot32BitConstants(0, 4, &rc, 0);
+		cmdList->SetComputeRootDescriptorTable(1, gpu);
+		cmdList->Dispatch((width_ + 7u) / 8u, (height_ + 7u) / 8u, 1u);
+
+		if (updateCounter)
+		{
+			D3D12_RESOURCE_BARRIER mid[2]{};
+			UINT midCount = 0;
+			mid[midCount].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+			mid[midCount].UAV.pResource = outputTex;
+			++midCount;
+			AddTransition(mid, midCount, counterGpu_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+			FlushBarriers(cmdList, mid, midCount);
+			cmdList->CopyBufferRegion(counterReadback_[readbackSlot_].Get(), 0, counterGpu_.Get(), 0, 4);
+			readbackHasDiff_[readbackSlot_] = true;
+			readbackDiffFromToneMatch_[readbackSlot_] = fromToneMatched;
+		}
+		else
+		{
+			UavBarrier(cmdList, outputTex);
+		}
+
+		D3D12_RESOURCE_BARRIER post[4]{};
+		UINT postCount = 0;
+		if (updateCounter)
+			AddTransition(post, postCount, counterGpu_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		AddTransition(post, postCount, realTex, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, realState);
+		AddTransition(post, postCount, hudlessTex, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, hudlessState);
+		AddTransition(post, postCount, outputTex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, outputState);
+		FlushBarriers(cmdList, post, postCount);
+		return;
+	}
 
 	const uint32_t block = AllocDescriptorBlock();
 	D3D12_CPU_DESCRIPTOR_HANDLE cpu = srvUavHeap_->GetCPUDescriptorHandleForHeapStart();
@@ -2130,10 +2672,13 @@ void HudTierPass::RecordHudDiffComposite(ID3D12GraphicsCommandList* cmdList,
 	ID3D12DescriptorHeap* heaps[] = { srvUavHeap_.Get() };
 	cmdList->SetDescriptorHeaps(1, heaps);
 	cmdList->SetComputeRootSignature(rootSig_.Get());
-	cmdList->SetPipelineState(psoDiffComposite_.Get());
+	const bool runAlphaUav = alphaPlan.useAlpha && (alphaPlan.readMode == HudTier::HudAlphaReadMode::Uav);
+	cmdList->SetPipelineState(runAlphaUav ? psoDiffAlphaUav_.Get() : psoDiffComposite_.Get());
 
-	const bool fp16ScRgb = IsFp16ScRgbFormat(realTex->GetDesc().Format) || IsFp16ScRgbFormat(hudlessTex->GetDesc().Format);
-	const uint32_t flags = (updateCounter ? 1u : 0u) | (debugMagenta ? 2u : 0u) | (fp16ScRgb ? HudTier::kHudFlagFp16ScRgb : 0u);
+	const bool fp16ScRgb = (runAlphaUav && alphaPlan.fp16ScRgb) || IsFp16ScRgbFormat(realTex->GetDesc().Format) || IsFp16ScRgbFormat(hudlessTex->GetDesc().Format);
+	const uint32_t flags = (updateCounter ? 1u : 0u) | (debugMagenta ? 2u : 0u) |
+		(fp16ScRgb ? HudTier::kHudFlagFp16ScRgb : 0u) |
+		((runAlphaUav && debugAlphaGray) ? HudTier::kHudFlagDebugAlphaGray : 0u);
 	const RootConstants rc{ width_, height_, 0.02f, flags };
 	cmdList->SetComputeRoot32BitConstants(0, 4, &rc, 0);
 	cmdList->SetComputeRootDescriptorTable(1, gpu);

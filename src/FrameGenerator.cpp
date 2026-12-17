@@ -5630,9 +5630,12 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 					{
 						if (runTier2 && compositeHudless)
 						{
+							const bool useHudAlpha = Plugin::options.hudAlphaComposite.load(std::memory_order_relaxed);
+							const bool debugAlphaGray = Plugin::options.hudDebugAlphaGray.load(std::memory_order_relaxed);
 							hudTierPass.RecordHudDiffComposite(cmdList, curFrame.backbuffer.Get(), XeFGInputState,
 								compositeHudless, XeFGInputState, compositeTarget, OutputState,
-								updateDiffCounter, debugMagenta, hudDecision.runToneMapMatch && curFrame.matchedHudless != nullptr);
+								updateDiffCounter, debugMagenta, hudDecision.runToneMapMatch && curFrame.matchedHudless != nullptr,
+								useHudAlpha, debugAlphaGray);
 						}
 						// In Tier 3 Hybrid, Static HUD Mask runs alongside Tone-Map Match to lock fixed UI (crosshairs/text)
 						// sharp, and takes over completely when HUDLess is missing or Tone-Map Match is unavailable.

@@ -1159,9 +1159,12 @@ void PostHostHudExecute(xefgd_handle_t /*context*/, ID3D12GraphicsCommandList* c
 		{
 			if (plan.runHudDiffComposite && compositeHudless)
 			{
+				const bool useHudAlpha = Plugin::options.hudAlphaComposite.load(std::memory_order_relaxed);
+				const bool debugAlphaGray = Plugin::options.hudDebugAlphaGray.load(std::memory_order_relaxed);
 				rt.pass.RecordHudDiffComposite(cmdList, bbRes, kInputState,
 					compositeHudless, kInputState, outTex, kOutputState,
-					updateDiffCounter, debugMagenta, fromToneMatched);
+					updateDiffCounter, debugMagenta, fromToneMatched,
+					useHudAlpha, debugAlphaGray);
 				didDispatch = true;
 			}
 			if (plan.runStaticHudComposite)

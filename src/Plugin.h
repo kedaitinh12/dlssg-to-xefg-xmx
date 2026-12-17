@@ -90,8 +90,12 @@ namespace Plugin
 		std::atomic<int32_t> hudTierMode = 0;
 		// Tier 4 Tone-Map Matcher mode: 0 = Auto (1D LUT -> 3D Bilateral Grid), 1 = 1D LUT only, 2 = 3D Bilateral Grid
 		std::atomic<int32_t> toneMapMatchMode = 0;
+		// Opt-in Tier 2 continuous HUD alpha blending (v17r108 H1, OFF by default; overridden by XEFG_HUD_ALPHA)
+		std::atomic_bool hudAlphaComposite = false;
 		// Debug overlay (not saved): paints detected Tier 2 / Tier 3 HUD mask pixels magenta
 		std::atomic_bool hudDebugMagenta = false;
+		// Debug overlay (not saved): renders Tier 2 continuous HUD alpha coverage as grayscale (0..1)
+		std::atomic_bool hudDebugAlphaGray = false;
 		// Diagnostic (not saved; 0% overhead when off): hides game HUD-less input to isolate pre-FG judder vs HUD compositing
 		std::atomic_bool debugHideHudless = false;
 		// Debug split-screen comparison (not saved; 0% overhead when off): left = original real frame, right = generated/HUD-protected output

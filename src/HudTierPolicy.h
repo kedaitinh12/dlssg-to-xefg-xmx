@@ -828,6 +828,8 @@ namespace HudTier
 	// Root-constant flag bit shared with HudTierPass.cpp HLSL (v17r58e): enables FP16 scRGB relative threshold scaling.
 	// Strictly 0 on SDR and HDR10 (R10G10B10A2), keeping those formats bit-identical.
 	inline constexpr uint32_t kHudFlagFp16ScRgb = 4u;
+	// Root-constant flag bit (v17r108): renders continuous HUD alpha coverage as grayscale (0..1) in Tier 2 alpha mode.
+	inline constexpr uint32_t kHudFlagDebugAlphaGray = 8u;
 
 	// CPU reference matching HudTierPass.cpp HLSL YCoCg perceptual diff and static match rules.
 	inline float SanitizeChannel(float v) noexcept
@@ -888,5 +890,161 @@ namespace HudTier
 			tolC *= scale;
 		}
 		return (dY <= tolY) && (dChroma <= tolC);
+	}
+
+	// Continuous HUD coverage & alpha-blended composite policy (v17r108 H0/H1).
+	// Coverage estimator and blend formula adapted from larp-more-better v0.6.3
+	// (crates/larp-gpu/src/framewarp.hlsl, GPL-3.0-or-later).
+	inline float SanitizeScRgbChannel(float v) noexcept
+	{
+		return (v == v && v > -1e30f && v < 1e30f) ? v : 0.0f;
+	}
+
+	inline float HudAbsF(float v) noexcept { return v < 0.0f ? -v : v; }
+	inline float HudMax2(float a, float b) noexcept { return a > b ? a : b; }
+	inline float HudMax3(float a, float b, float c) noexcept { return HudMax2(HudMax2(a, b), c); }
+	inline float HudSaturate(float v) noexcept { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
+
+	inline float HudSmoothstep(float edge0, float edge1, float x) noexcept
+	{
+		if (edge1 <= edge0)
+			return x >= edge1 ? 1.0f : 0.0f;
+		const float t = HudSaturate((x - edge0) / (edge1 - edge0));
+		return t * t * (3.0f - 2.0f * t);
+	}
+
+	// Estimates continuous HUD alpha coverage in [0, 1] from real backbuffer (b) and HUDless (h).
+	// Handles both brightening and darkening HUD (drop shadows via -d) and negative/HDR scRGB values without NaN.
+	inline float ComputeHudCoverage(float bR, float bG, float bB,
+	                                float hR, float hG, float hB,
+	                                bool fp16ScRgb = false) noexcept
+	{
+		const float sbR = fp16ScRgb ? SanitizeScRgbChannel(bR) : SanitizeChannel(bR);
+		const float sbG = fp16ScRgb ? SanitizeScRgbChannel(bG) : SanitizeChannel(bG);
+		const float sbB = fp16ScRgb ? SanitizeScRgbChannel(bB) : SanitizeChannel(bB);
+		const float shR = fp16ScRgb ? SanitizeScRgbChannel(hR) : SanitizeChannel(hR);
+		const float shG = fp16ScRgb ? SanitizeScRgbChannel(hG) : SanitizeChannel(hG);
+		const float shB = fp16ScRgb ? SanitizeScRgbChannel(hB) : SanitizeChannel(hB);
+
+		const float dR = sbR - shR;
+		const float dG = sbG - shG;
+		const float dB = sbB - shB;
+
+		const float peak = fp16ScRgb
+			? HudMax3(1.0f, HudMax3(HudAbsF(shR), HudAbsF(shG), HudAbsF(shB)),
+			          HudMax3(HudAbsF(sbR), HudAbsF(sbG), HudAbsF(sbB)))
+			: 1.0f;
+
+		const float lowerR = fp16ScRgb ? HudMax3(0.5f, -shR, -sbR) : 0.0f;
+		const float lowerG = fp16ScRgb ? HudMax3(0.5f, -shG, -sbG) : 0.0f;
+		const float lowerB = fp16ScRgb ? HudMax3(0.5f, -shB, -sbB) : 0.0f;
+
+		const float aR = HudMax2(dR / HudMax2(peak - shR, 1e-3f), -dR / HudMax2(shR + lowerR, 1e-3f));
+		const float aG = HudMax2(dG / HudMax2(peak - shG, 1e-3f), -dG / HudMax2(shG + lowerG, 1e-3f));
+		const float aB = HudMax2(dB / HudMax2(peak - shB, 1e-3f), -dB / HudMax2(shB + lowerB, 1e-3f));
+
+		const float rawAlpha = HudSaturate(HudMax3(aR, aG, aB));
+		const float maxAbsD = HudMax3(HudAbsF(dR), HudAbsF(dG), HudAbsF(dB));
+		const float gate = HudSmoothstep(1.5f / 255.0f, 4.0f / 255.0f, maxAbsD / peak);
+		return rawAlpha * gate;
+	}
+
+	// Blends generated scene pixel (gen) with real HUD pixel (b) and real HUDless (h): out = b + (1 - a) * (gen - h).
+	inline float CompositeHudAlphaChannel(float b, float h, float gen, float alpha, bool fp16ScRgb = false) noexcept
+	{
+		const float a = HudSaturate(alpha);
+		if (a >= 1.0f)
+			return fp16ScRgb ? SanitizeScRgbChannel(b) : SanitizeChannel(b);
+		const float sb = fp16ScRgb ? SanitizeScRgbChannel(b) : SanitizeChannel(b);
+		const float sh = fp16ScRgb ? SanitizeScRgbChannel(h) : SanitizeChannel(h);
+		const float sg = fp16ScRgb ? SanitizeScRgbChannel(gen) : SanitizeChannel(gen);
+		const float out = sb + (1.0f - a) * (sg - sh);
+		return fp16ScRgb ? out : HudMax2(0.0f, out);
+	}
+
+	enum class HudAlphaFormatKind : uint8_t
+	{
+		Unsupported = 0,
+		SdrUnorm = 1,
+		Fp16ScRgb = 2,
+		Hdr10Pq = 3,
+	};
+
+	enum class HudAlphaReadMode : uint8_t
+	{
+		Off = 0,
+		Uav = 1,
+		Copy = 2,
+	};
+
+	inline const char* HudAlphaReadModeName(HudAlphaReadMode mode) noexcept
+	{
+		switch (mode)
+		{
+		case HudAlphaReadMode::Uav: return "uav";
+		case HudAlphaReadMode::Copy: return "copy";
+		default: return "off";
+		}
+	}
+
+	struct HudAlphaPlan
+	{
+		bool useAlpha = false;
+		bool fp16ScRgb = false;
+		HudAlphaReadMode readMode = HudAlphaReadMode::Off;
+		const char* state = "off";
+		const char* reason = "disabled";
+	};
+
+	inline HudAlphaPlan EvaluateHudAlphaPlan(bool enabled, bool fromToneMatched,
+	                                         HudAlphaFormatKind formatKind,
+	                                         bool typedUavLoadSupported,
+	                                         bool uavPsoReady,
+	                                         bool copyPsoReady,
+	                                         bool allowCopyFallback = true) noexcept
+	{
+		HudAlphaPlan plan{};
+		if (!enabled)
+			return plan;
+		if (fromToneMatched)
+		{
+			plan.state = "fallback_binary";
+			plan.reason = "tone_matched_t3";
+			return plan;
+		}
+		if (formatKind == HudAlphaFormatKind::Hdr10Pq)
+		{
+			plan.state = "fallback_binary";
+			plan.reason = "hdr10_pq";
+			return plan;
+		}
+		if (formatKind == HudAlphaFormatKind::Unsupported)
+		{
+			plan.state = "fallback_binary";
+			plan.reason = "unsupported_format";
+			return plan;
+		}
+		const bool isScRgb = (formatKind == HudAlphaFormatKind::Fp16ScRgb);
+		if (typedUavLoadSupported && uavPsoReady)
+		{
+			plan.useAlpha = true;
+			plan.fp16ScRgb = isScRgb;
+			plan.readMode = HudAlphaReadMode::Uav;
+			plan.state = "active";
+			plan.reason = "typed_uav_load";
+			return plan;
+		}
+		if (allowCopyFallback && copyPsoReady)
+		{
+			plan.useAlpha = true;
+			plan.fp16ScRgb = isScRgb;
+			plan.readMode = HudAlphaReadMode::Copy;
+			plan.state = "active";
+			plan.reason = typedUavLoadSupported ? "uav_pso_unavailable" : "no_typed_uav_load";
+			return plan;
+		}
+		plan.state = "fallback_binary";
+		plan.reason = "no_read_path";
+		return plan;
 	}
 } // namespace HudTier

@@ -56,7 +56,8 @@ public:
 		ID3D12Resource* realTex, D3D12_RESOURCE_STATES realState,
 		ID3D12Resource* hudlessTex, D3D12_RESOURCE_STATES hudlessState,
 		ID3D12Resource* outputTex, D3D12_RESOURCE_STATES outputState,
-		bool updateCounter, bool debugMagenta, bool fromToneMatched = false) noexcept;
+		bool updateCounter, bool debugMagenta, bool fromToneMatched = false,
+		bool useAlpha = false, bool debugAlphaGray = false) noexcept;
 
 	// Tier 4 Tone-Map Match (lazy-allocated, 0 VRAM/cost when unused; async PSO compile = zero 500ms timeout):
 	// toneMapMode: 0 = Auto (1D 256-bin LUT, auto-promotes to 3D Bilateral Grid on residual spatial mismatch),
@@ -179,6 +180,11 @@ private:
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> rootSig_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> psoDiffGuard_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> psoDiffComposite_;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> psoDiffAlphaUav_;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> psoDiffAlphaCopy_;
+	bool typedUavLoadAdditionalFormats_ = false;
+	bool typedUavLoadFmtSupported_[4]{}; // RGBA8_UNORM, BGRA8_UNORM, R10G10B10A2_UNORM, R16G16B16A16_FLOAT
+	uint64_t lastHudAlphaLogKey_ = 0;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> psoStaticUpdate_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> psoStaticComposite_;
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> unjitterRootSig_;
