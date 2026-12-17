@@ -6917,6 +6917,59 @@ int main()
 		}
 	}
 
+	// v17r105: HookCreateComputePipelineState diagnostic counters & pso_hook JSON formatting
+	{
+		using namespace xefg_cuda_policy;
+		CHECK(ExtractWhereModuleKey("dxgi.dll+0x155dbf 0x20") == "dxgi.dll");
+		CHECK(ExtractWhereModuleKey("System32/d3d12.dll+0x1234 0x20") == "System32/d3d12.dll");
+		CHECK(ExtractWhereModuleKey("unreadable") == "unreadable");
+
+		std::vector<std::string> callers;
+		CHECK(!AppendDistinctOtherCaller(callers, ""));
+		CHECK(AppendDistinctOtherCaller(callers, "CONTROLResonant.exe+0x100 0x20"));
+		// Same module at different RVA must be deduplicated
+		CHECK(!AppendDistinctOtherCaller(callers, "CONTROLResonant.exe+0x200 0x20"));
+		CHECK(AppendDistinctOtherCaller(callers, "d3d12.dll+0x400 0x20"));
+		CHECK(AppendDistinctOtherCaller(callers, "dxgi.dll+0x800 0x20"));
+		// Cap at kPsoHookMaxOtherCallers (3)
+		CHECK(!AppendDistinctOtherCaller(callers, "extra.dll+0x900 0x20"));
+		CHECK(callers.size() == kPsoHookMaxOtherCallers);
+		CHECK(callers[0] == "CONTROLResonant.exe+0x100 0x20");
+		CHECK(callers[1] == "d3d12.dll+0x400 0x20");
+		CHECK(callers[2] == "dxgi.dll+0x800 0x20");
+
+		PsoHookDiagnosticFields empty{};
+		const std::string emptyJson = FormatPsoHookLogJson(empty);
+		CHECK(emptyJson == "{\"calls\":0,\"provider_strict\":0,\"provider_layered\":0,\"other\":0,"
+			"\"other_callers\":[],\"origin_provider_hits\":0,\"max_origin_frames\":-1,"
+			"\"dp4a_coarse\":0,\"dp4a_refine\":0,\"dp4a_unet\":0,\"dot4_tagged\":0}");
+
+		PsoHookDiagnosticFields pop{};
+		pop.calls = 120;
+		pop.providerStrict = 10;
+		pop.providerLayered = 5;
+		pop.other = 105;
+		pop.otherCallers = { "d3d12.dll+0x10 0x20", "bad\"mod\\name+0x20 0x20" };
+		pop.originProviderHits = 42;
+		pop.maxOriginFrames = 19;
+		pop.dp4aCoarse = 5;
+		pop.dp4aRefine = 5;
+		pop.dp4aUnet = 11;
+		pop.dot4Tagged = 17;
+		const std::string popJson = FormatPsoHookLogJson(pop);
+		CHECK(popJson.find("\"calls\":120") != std::string::npos);
+		CHECK(popJson.find("\"provider_strict\":10") != std::string::npos);
+		CHECK(popJson.find("\"provider_layered\":5") != std::string::npos);
+		CHECK(popJson.find("\"other\":105") != std::string::npos);
+		CHECK(popJson.find("\"other_callers\":[\"d3d12.dll+0x10 0x20\",\"bad?mod?name+0x20 0x20\"]") != std::string::npos);
+		CHECK(popJson.find("\"origin_provider_hits\":42") != std::string::npos);
+		CHECK(popJson.find("\"max_origin_frames\":19") != std::string::npos);
+		CHECK(popJson.find("\"dp4a_coarse\":5") != std::string::npos);
+		CHECK(popJson.find("\"dp4a_refine\":5") != std::string::npos);
+		CHECK(popJson.find("\"dp4a_unet\":11") != std::string::npos);
+		CHECK(popJson.find("\"dot4_tagged\":17") != std::string::npos);
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

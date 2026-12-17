@@ -98,6 +98,7 @@ struct RsOverrideStats
 };
 void ResetRsOverrideStats() noexcept;
 RsOverrideStats GetRsOverrideStats() noexcept;
+uint64_t GetDot4TaggedLayerCount() noexcept;
 using CreateRootSigFn = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, UINT, const void*, SIZE_T, REFIID, void**);
 bool TryCreateOverrideRootSignature(ID3D12Device* device, UINT nodeMask, const void* blob, SIZE_T blobBytes, REFIID iid, void** out, CreateRootSigFn origCreate, const void** usedBlob = nullptr, SIZE_T* usedBytes = nullptr) noexcept;
 using CreateComputePsoFn = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, const D3D12_COMPUTE_PIPELINE_STATE_DESC*, REFIID, void**);

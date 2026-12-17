@@ -1541,9 +1541,29 @@ xefg_dp4a_perf::DotSupportDecision CheckDotProducts(ID3D12Device* device, uint32
 	return decision;
 }
 
+static std::atomic<uint64_t> gPsoCoarseCount{0};
+static std::atomic<uint64_t> gPsoRefineCount{0};
+static std::atomic<uint64_t> gPsoUNetCount{0};
+
 bool IsCreatingKernel() noexcept
 {
 	return gCreatingKernel;
+}
+
+void ResetPipelineStats() noexcept
+{
+	gPsoCoarseCount.store(0, std::memory_order_relaxed);
+	gPsoRefineCount.store(0, std::memory_order_relaxed);
+	gPsoUNetCount.store(0, std::memory_order_relaxed);
+}
+
+PipelineStats GetPipelineStats() noexcept
+{
+	return PipelineStats{
+		gPsoCoarseCount.load(std::memory_order_relaxed),
+		gPsoRefineCount.load(std::memory_order_relaxed),
+		gPsoUNetCount.load(std::memory_order_relaxed),
+	};
 }
 
 void OnPipeline(ID3D12PipelineState* pso, const void* blob, size_t size) noexcept
@@ -1604,8 +1624,28 @@ void OnPipeline(ID3D12PipelineState* pso, const void* blob, size_t size) noexcep
 			shader.params.push_back(std::move(param));
 		}
 
-		std::scoped_lock guard(gLock);
-		gShaders[pso] = std::move(shader);
+		{
+			std::scoped_lock guard(gLock);
+			gShaders[pso] = std::move(shader);
+		}
+		switch (known->layer)
+		{
+		case Layer::CoarseIn:
+		case Layer::CoarseDown:
+		case Layer::CoarseConv:
+		case Layer::CoarseHead:
+			gPsoCoarseCount.fetch_add(1u, std::memory_order_relaxed);
+			break;
+		case Layer::RefineIn:
+		case Layer::RefineDown:
+		case Layer::RefineConv:
+		case Layer::RefineHead:
+			gPsoRefineCount.fetch_add(1u, std::memory_order_relaxed);
+			break;
+		default:
+			gPsoUNetCount.fetch_add(1u, std::memory_order_relaxed);
+			break;
+		}
 	}
 	catch (...)
 	{

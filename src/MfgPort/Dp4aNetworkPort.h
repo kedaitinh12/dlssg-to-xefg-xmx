@@ -57,6 +57,15 @@ bool IsCreatingKernel() noexcept;
 // Called from HookCreateComputePipelineState for provider compute PSOs.
 void OnPipeline(ID3D12PipelineState* pso, const void* blob, size_t size) noexcept;
 
+struct PipelineStats
+{
+	uint64_t coarse{0};
+	uint64_t refine{0};
+	uint64_t unet{0};
+};
+void ResetPipelineStats() noexcept;
+PipelineStats GetPipelineStats() noexcept;
+
 // Called by wmma_route around XeFG::Execute when DP4A Performance NetworkPort (DotProduct or LinAlg) is active.
 void Begin(ID3D12GraphicsCommandList* list, const CmdListOrig& orig, const RunConfig& cfg) noexcept;
 void End() noexcept;

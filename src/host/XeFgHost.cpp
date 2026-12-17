@@ -9,6 +9,7 @@
 #include "../MfgPort/AdapterIdentity.h"
 #include "../MfgPort/ExecuteGuard.h"
 #include "../MfgPort/RuntimeLayout.h"
+#include "../MfgPort/Cuda/CudaPolicy.h"
 #include "../MfgPort/Cuda/cuda_route.h"
 #include "../MfgPort/Cuda/OverlayNative.h"
 #include "../MfgPort/FallbackFlowScalePolicy.h"
@@ -1557,6 +1558,8 @@ void PrepareHostInit(xefg_swapchain_handle_t hSwapChain,
 
 	xefg_wmma::ResetFallbackFlowShaderSetLog();
 	xefg_wmma::ResetRsOverrideStats();
+	xefg_cuda::ResetPsoHookStats();
+	xefg_dp4a_port::ResetPipelineStats();
 	xefg_wmma::SetActiveResolution(outW, outH);
 
 	const bool cudaOn = dec.useCuda;
@@ -1779,6 +1782,23 @@ void PostHostInitSuccess(xefg_swapchain_handle_t hSwapChain, ID3D12CommandQueue*
 	Pacing::HostPresentWait::SetFgEnabled(false);
 	const auto rsOv = xefg_wmma::GetRsOverrideStats();
 	Log::Info("rs_override \"applied\":{},\"skipped_route_off\":{}", rsOv.applied, rsOv.skippedRouteOff);
+	{
+		const auto psoHook = xefg_cuda::GetPsoHookStats();
+		const auto dp4aPso = xefg_dp4a_port::GetPipelineStats();
+		xefg_cuda_policy::PsoHookDiagnosticFields psoDiag{};
+		psoDiag.calls = psoHook.calls;
+		psoDiag.providerStrict = psoHook.providerStrict;
+		psoDiag.providerLayered = psoHook.providerLayered;
+		psoDiag.other = psoHook.other;
+		psoDiag.otherCallers = psoHook.otherCallers;
+		psoDiag.originProviderHits = psoHook.originProviderHits;
+		psoDiag.maxOriginFrames = psoHook.maxOriginFrames;
+		psoDiag.dp4aCoarse = dp4aPso.coarse;
+		psoDiag.dp4aRefine = dp4aPso.refine;
+		psoDiag.dp4aUnet = dp4aPso.unet;
+		psoDiag.dot4Tagged = xefg_wmma::GetDot4TaggedLayerCount();
+		Log::Info("pso_hook {}", xefg_cuda_policy::FormatPsoHookLogJson(psoDiag));
+	}
 	xefg_wmma::InvalidateShareFlows(nullptr);
 	gHostShareGeneration.fetch_add(1u, std::memory_order_acq_rel);
 	if (pace)

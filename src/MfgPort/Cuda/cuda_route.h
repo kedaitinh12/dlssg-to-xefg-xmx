@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace xefg_cuda
 {
@@ -85,6 +86,19 @@ struct PipelineCacheCounters
     uint64_t misses{};
 };
 PipelineCacheCounters PipelineCacheStats() noexcept;
+
+struct PsoHookStats
+{
+    uint64_t calls{};
+    uint64_t providerStrict{};
+    uint64_t providerLayered{};
+    uint64_t other{};
+    std::vector<std::string> otherCallers;
+    uint64_t originProviderHits{};
+    int32_t maxOriginFrames{-1};
+};
+void ResetPsoHookStats() noexcept;
+PsoHookStats GetPsoHookStats() noexcept;
 
 struct Status
 {

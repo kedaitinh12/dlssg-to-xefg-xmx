@@ -1349,9 +1349,10 @@ bool FromWrapper(const void* address) noexcept
 // holds: the wrapper's image calls the runtime, and the first frame outside that image is the provider's. Anything
 // else the wrapper forwards (the game's calls, the wrapper's own objects) is passed through. The provider's lists are
 // adopted only on this rule; pipeline states also on the provider's frame further up (OriginOf).
-bool ProviderCall(const void* caller) noexcept
+enum class CallerKind : uint8_t { Other = 0, ProviderStrict = 1, ProviderLayered = 2 };
+CallerKind ClassifyProviderCall(const void* caller) noexcept
 {
-    if (FromProvider(caller)) return true;
+    if (FromProvider(caller)) return CallerKind::ProviderStrict;
     std::array<void*, 16> frames{};
     const USHORT count = RtlCaptureStackBackTrace(0, USHORT(frames.size()), frames.data(), nullptr);
     if (FromWrapper(caller))
@@ -1360,7 +1361,7 @@ bool ProviderCall(const void* caller) noexcept
         while (i < count && !FromWrapper(frames[i])) ++i;  // this module's frames, up to the wrapper's call
         while (i < count && FromWrapper(frames[i])) ++i;   // the wrapper's frames
         if (i < count && FromProvider(frames[i]))
-            return true;
+            return CallerKind::ProviderStrict;
     }
     // Layered hook fallback (ReShade/Special K/overlay sitting between libxess_fg and runtime).
     for (USHORT i = 0; i < count; ++i)
@@ -1369,10 +1370,14 @@ bool ProviderCall(const void* caller) noexcept
         {
             if (!gLayeredLogged.exchange(true, std::memory_order_acq_rel))
                 try { Log("cuda_route", "\"state\":\"layered\",\"via\":\"" + Where(caller) + "\""); } catch (...) {}
-            return true;
+            return CallerKind::ProviderLayered;
         }
     }
-    return false;
+    return CallerKind::Other;
+}
+bool ProviderCall(const void* caller) noexcept
+{
+    return ClassifyProviderCall(caller) != CallerKind::Other;
 }
 
 // psorefused.1 (board #543): where a pipeline state call came from. A module that hooks pipeline creation between the
@@ -1604,11 +1609,62 @@ HRESULT STDMETHODCALLTYPE HookCreateRootSignature(ID3D12Device* self, UINT nodeM
     return result;
 }
 
+std::atomic<uint64_t> gPsoHookCalls{0};
+std::atomic<uint64_t> gPsoHookProviderStrict{0};
+std::atomic<uint64_t> gPsoHookProviderLayered{0};
+std::atomic<uint64_t> gPsoHookOther{0};
+std::atomic<uint32_t> gPsoHookOriginProbes{0};
+std::atomic<uint64_t> gPsoHookOriginProviderHits{0};
+std::atomic<int32_t> gPsoHookMaxOriginFrames{-1};
+std::atomic<uint32_t> gPsoHookOtherCallerCount{0};
+std::mutex gPsoHookOtherCallersMutex;
+std::vector<std::string> gPsoHookOtherCallers;
+
+void RecordPsoHookOther(const void* caller) noexcept
+{
+    if (gPsoHookOtherCallerCount.load(std::memory_order_relaxed) < xefg_cuda_policy::kPsoHookMaxOtherCallers)
+    {
+        try
+        {
+            const std::string where = Where(caller);
+            std::lock_guard lock(gPsoHookOtherCallersMutex);
+            if (xefg_cuda_policy::AppendDistinctOtherCaller(gPsoHookOtherCallers, where))
+                gPsoHookOtherCallerCount.store(static_cast<uint32_t>(gPsoHookOtherCallers.size()), std::memory_order_relaxed);
+        }
+        catch (...) {}
+    }
+    if (gPsoHookOriginProbes.load(std::memory_order_relaxed) < xefg_cuda_policy::kPsoHookMaxOriginProbes &&
+        gPsoHookOriginProbes.fetch_add(1u, std::memory_order_relaxed) < xefg_cuda_policy::kPsoHookMaxOriginProbes)
+    {
+        const Origin origin = OriginOf(caller);
+        if (origin.provider >= 0)
+        {
+            gPsoHookOriginProviderHits.fetch_add(1u, std::memory_order_relaxed);
+            int32_t cur = gPsoHookMaxOriginFrames.load(std::memory_order_relaxed);
+            while (origin.provider > cur &&
+                   !gPsoHookMaxOriginFrames.compare_exchange_weak(cur, origin.provider, std::memory_order_relaxed))
+            {}
+        }
+    }
+}
+
 HRESULT STDMETHODCALLTYPE HookCreateComputePipelineState(ID3D12Device* self, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID iid, void** out)
 {
     void* caller = _ReturnAddress();
     const auto orig = DeviceOriginal<CreateComputeFn>(self, kCreateComputePipelineState);
-    const bool providerCaller = desc && ProviderCall(caller);
+    gPsoHookCalls.fetch_add(1u, std::memory_order_relaxed);
+    const CallerKind callerKind = desc ? ClassifyProviderCall(caller) : CallerKind::Other;
+    const bool providerCaller = (callerKind != CallerKind::Other);
+    if (callerKind == CallerKind::ProviderStrict)
+        gPsoHookProviderStrict.fetch_add(1u, std::memory_order_relaxed);
+    else if (callerKind == CallerKind::ProviderLayered)
+        gPsoHookProviderLayered.fetch_add(1u, std::memory_order_relaxed);
+    else
+    {
+        gPsoHookOther.fetch_add(1u, std::memory_order_relaxed);
+        if (desc)
+            RecordPsoHookOther(caller);
+    }
     const HRESULT result = providerCaller
         ? gBlobCache.CreateCompute(desc, iid, out,
             [&](const D3D12_COMPUTE_PIPELINE_STATE_DESC* d, void** o) { return orig(self, d, iid, o); })
@@ -2135,6 +2191,42 @@ PipelineCacheCounters PipelineCacheStats() noexcept
 {
     const auto s = gBlobCache.SnapshotStats();
     return { s.hits, s.misses };
+}
+
+void ResetPsoHookStats() noexcept
+{
+    gPsoHookCalls.store(0, std::memory_order_relaxed);
+    gPsoHookProviderStrict.store(0, std::memory_order_relaxed);
+    gPsoHookProviderLayered.store(0, std::memory_order_relaxed);
+    gPsoHookOther.store(0, std::memory_order_relaxed);
+    gPsoHookOriginProbes.store(0, std::memory_order_relaxed);
+    gPsoHookOriginProviderHits.store(0, std::memory_order_relaxed);
+    gPsoHookMaxOriginFrames.store(-1, std::memory_order_relaxed);
+    gPsoHookOtherCallerCount.store(0, std::memory_order_relaxed);
+    try
+    {
+        std::lock_guard lock(gPsoHookOtherCallersMutex);
+        gPsoHookOtherCallers.clear();
+    }
+    catch (...) {}
+}
+
+PsoHookStats GetPsoHookStats() noexcept
+{
+    PsoHookStats out{};
+    out.calls = gPsoHookCalls.load(std::memory_order_relaxed);
+    out.providerStrict = gPsoHookProviderStrict.load(std::memory_order_relaxed);
+    out.providerLayered = gPsoHookProviderLayered.load(std::memory_order_relaxed);
+    out.other = gPsoHookOther.load(std::memory_order_relaxed);
+    out.originProviderHits = gPsoHookOriginProviderHits.load(std::memory_order_relaxed);
+    out.maxOriginFrames = gPsoHookMaxOriginFrames.load(std::memory_order_relaxed);
+    try
+    {
+        std::lock_guard lock(gPsoHookOtherCallersMutex);
+        out.otherCallers = gPsoHookOtherCallers;
+    }
+    catch (...) {}
+    return out;
 }
 
 void ForgetLayers() noexcept

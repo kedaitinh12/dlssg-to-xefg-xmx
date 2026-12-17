@@ -77,6 +77,7 @@ std::atomic<uint64_t> gLayerMaskLastMtime{0};
 std::atomic<bool> gLayerMaskFilePresent{false};
 std::atomic<uint64_t> gRsOverrideApplied{0};
 std::atomic<uint64_t> gRsOverrideSkippedRouteOff{0};
+std::atomic<uint64_t> gDot4TaggedLayers{0};
 void Log(const char* stage, const std::string& fields) noexcept;
 
 constexpr bool WmmaMaskProgramsMatchKLayers() noexcept
@@ -2572,6 +2573,7 @@ void ResetRsOverrideStats() noexcept
 {
     gRsOverrideApplied.store(0, std::memory_order_relaxed);
     gRsOverrideSkippedRouteOff.store(0, std::memory_order_relaxed);
+    gDot4TaggedLayers.store(0, std::memory_order_relaxed);
 }
 
 RsOverrideStats GetRsOverrideStats() noexcept
@@ -2580,6 +2582,11 @@ RsOverrideStats GetRsOverrideStats() noexcept
         gRsOverrideApplied.load(std::memory_order_relaxed),
         gRsOverrideSkippedRouteOff.load(std::memory_order_relaxed)
     };
+}
+
+uint64_t GetDot4TaggedLayerCount() noexcept
+{
+    return gDot4TaggedLayers.load(std::memory_order_relaxed);
 }
 
 bool TryCreateOverrideRootSignature(ID3D12Device* device, UINT nodeMask, const void* blob, SIZE_T blobBytes,
@@ -2716,8 +2723,9 @@ void OnCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPE
             return;
         }
 
-        if (SUCCEEDED(ovPso->SetPrivateData(kDot4Layer, sizeof(layerIdx), &layerIdx)))
-            stockPso->SetPrivateDataInterface(kDot4Override, ovPso.Get());
+        if (SUCCEEDED(ovPso->SetPrivateData(kDot4Layer, sizeof(layerIdx), &layerIdx)) &&
+            SUCCEEDED(stockPso->SetPrivateDataInterface(kDot4Override, ovPso.Get())))
+            gDot4TaggedLayers.fetch_add(1u, std::memory_order_relaxed);
 
         // v17r56b: pre-create dot4Pso eagerly on the same RS when A/B dot4 blobs were loaded.
         // Failure only marks dot4 A/B unavailable — NEVER triggers gNativeDegraded.

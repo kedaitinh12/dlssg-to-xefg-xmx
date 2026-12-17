@@ -565,4 +565,22 @@ assert "warp_probe::NotifyReset()" in ho and "warp_probe::NotifyReset()" in fg
 fgx = (Path("$root/src/FrameGenerator.cpp")).read_text()
 assert "static std::optional<ParkedContextEntry>& gParkedContext = *new std::optional<ParkedContextEntry>();" in fgx
 assert "static std::optional<ParkedContextEntry> gParkedContext;" not in fgx
+
+# v17r105: HookCreateComputePipelineState diagnostic-only pso_hook telemetry (no behavior change)
+cr_cpp = (Path("$root/src/MfgPort/Cuda/cuda_route.cpp")).read_text()
+cr_h = (Path("$root/src/MfgPort/Cuda/cuda_route.h")).read_text()
+cp_h = (Path("$root/src/MfgPort/Cuda/CudaPolicy.h")).read_text()
+dp_cpp = (Path("$root/src/MfgPort/Dp4aNetworkPort.cpp")).read_text()
+wm_cpp = (Path("$root/src/MfgPort/Wmma/wmma_route.cpp")).read_text()
+assert "kPsoHookMaxOtherCallers = 3u" in cp_h and "kPsoHookMaxOriginProbes = 64u" in cp_h
+assert "FormatPsoHookLogJson(" in cp_h
+assert "ResetPsoHookStats()" in cr_h and "GetPsoHookStats()" in cr_h
+assert "ClassifyProviderCall(" in cr_cpp and "RecordPsoHookOther(" in cr_cpp
+assert "gPsoHookOriginProbes.load(std::memory_order_relaxed) < xefg_cuda_policy::kPsoHookMaxOriginProbes" in cr_cpp
+assert "gPsoCoarseCount.fetch_add(" in dp_cpp and "gPsoRefineCount.fetch_add(" in dp_cpp and "gPsoUNetCount.fetch_add(" in dp_cpp
+assert "gDot4TaggedLayers.fetch_add(" in wm_cpp and "GetDot4TaggedLayerCount()" in wm_cpp
+assert 'Log::Info("pso_hook {}", xefg_cuda_policy::FormatPsoHookLogJson(psoDiag))' in fg
+assert 'Log::Info("pso_hook {}", xefg_cuda_policy::FormatPsoHookLogJson(psoDiag))' in ho
+assert "xefg_cuda::ResetPsoHookStats();" in fg and "xefg_cuda::ResetPsoHookStats();" in ho
+assert "xefg_dp4a_port::ResetPipelineStats();" in fg and "xefg_dp4a_port::ResetPipelineStats();" in ho
 PY
