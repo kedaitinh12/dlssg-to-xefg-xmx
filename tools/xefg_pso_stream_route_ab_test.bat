@@ -132,10 +132,11 @@ set "PATHLINE=-"
 for /f "tokens=*" %%A in ('findstr /c:"] Network path: " "%LOG%"') do set "PATHLINE=%%A"
 set "PATHLINE=!PATHLINE:*Network path: =!"
 set "FAILS=0"
+set "EVLINE="
 for /f "tokens=*" %%A in ('findstr /c:"eval_summary [D3D12/" "%LOG%"') do set "EVLINE=%%A"
-if defined EVLINE for %%T in (!EVLINE!) do (
-  set "TOK=%%T"
-  if "!TOK:~0,5!"=="fail=" set "FAILS=!TOK:~5!"
+if defined EVLINE (
+  set "AFTER=!EVLINE:*fail=!"
+  if not "!AFTER!"=="!EVLINE!" for /f "tokens=1 delims= =" %%F in ("!AFTER!") do set "FAILS=%%F"
 )
 set "HUNG=no"
 findstr /c:"device removed detected by watchdog" "%LOG%" >nul && set "HUNG=yes"

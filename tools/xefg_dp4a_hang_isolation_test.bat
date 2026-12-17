@@ -145,9 +145,9 @@ findstr /c:"Session end (clean exit)" "%LOG%" >nul && set "CLEAN=yes"
 set "EVALS=0"
 set "EVLINE="
 for /f "tokens=*" %%A in ('findstr /c:"eval_summary [D3D12/" "%LOG%"') do set "EVLINE=%%A"
-if defined EVLINE for %%T in (!EVLINE!) do (
-  set "TOK=%%T"
-  if "!TOK:~0,6!"=="evals=" set "EVALS=!TOK:~6!"
+if defined EVLINE (
+  set "AFTER=!EVLINE:*evals=!"
+  if not "!AFTER!"=="!EVLINE!" for /f "tokens=1 delims= =" %%F in ("!AFTER!") do set "EVALS=%%F"
 )
 set "RTSSNOW=no"
 tasklist /fi "imagename eq RTSS.exe" 2>nul | find /i "RTSS.exe" >nul && set "RTSSNOW=yes"
