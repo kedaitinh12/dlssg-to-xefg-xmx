@@ -126,7 +126,7 @@ set "HASSTREAM=no"
 echo %PSOLINE% | findstr /c:"stream_calls" >nul && set "HASSTREAM=yes"
 set "PARTS=?"
 for %%V in (0/3 1/3 2/3 3/3) do (
-  findstr /c:"dp4a_performance \"matrix\"" "%LOG%" | findstr /c:"\"parts\":\"%%V\"" >nul && set "PARTS=%%V"
+  findstr /c:"dp4a_performance " "%LOG%" | findstr /c:"\"parts\":\"%%V\"" >nul && set "PARTS=%%V"
 )
 set "PATHLINE=-"
 for /f "tokens=*" %%A in ('findstr /c:"] Network path: " "%LOG%"') do set "PATHLINE=%%A"
