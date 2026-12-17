@@ -61,6 +61,10 @@ namespace xefg_cuda_policy
 		uint64_t dp4aRefine{0};
 		uint64_t dp4aUnet{0};
 		uint64_t dot4Tagged{0};
+		uint64_t streamCalls{0};
+		uint64_t streamCompute{0};
+		uint64_t streamProvider{0};
+		uint64_t streamRefused{0};
 	};
 
 	inline std::string_view ExtractWhereModuleKey(std::string_view whereStr) noexcept
@@ -101,7 +105,7 @@ namespace xefg_cuda_policy
 	inline std::string FormatPsoHookLogJson(const PsoHookDiagnosticFields& f)
 	{
 		std::string out;
-		out.reserve(256u);
+		out.reserve(320u);
 		out += "{\"calls\":";
 		out += std::to_string(f.calls);
 		out += ",\"provider_strict\":";
@@ -131,8 +135,45 @@ namespace xefg_cuda_policy
 		out += std::to_string(f.dp4aUnet);
 		out += ",\"dot4_tagged\":";
 		out += std::to_string(f.dot4Tagged);
+		out += ",\"stream_calls\":";
+		out += std::to_string(f.streamCalls);
+		out += ",\"stream_compute\":";
+		out += std::to_string(f.streamCompute);
+		out += ",\"stream_provider\":";
+		out += std::to_string(f.streamProvider);
+		out += ",\"stream_refused\":";
+		out += std::to_string(f.streamRefused);
 		out += '}';
 		return out;
+	}
+
+	// v17r109: XEFG_PSO_STREAM_ROUTE toggle (default on; 0/false/off/no disables stream-to-compute routing).
+	struct PsoStreamRouteParseResult
+	{
+		bool enabled = true;
+		bool valid = true;
+	};
+
+	inline PsoStreamRouteParseResult ParsePsoStreamRouteEnabled(std::string_view raw)
+	{
+		while (!raw.empty() && (raw.front() == ' ' || raw.front() == '\t' || raw.front() == '\r' || raw.front() == '\n'))
+			raw.remove_prefix(1u);
+		while (!raw.empty() && (raw.back() == ' ' || raw.back() == '\t' || raw.back() == '\r' || raw.back() == '\n'))
+			raw.remove_suffix(1u);
+
+		if (raw.empty())
+			return { true, true };
+
+		std::string lower;
+		lower.reserve(raw.size());
+		for (const unsigned char ch : raw)
+			lower.push_back((ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : static_cast<char>(ch));
+
+		if (lower == "1" || lower == "true" || lower == "on" || lower == "yes")
+			return { true, true };
+		if (lower == "0" || lower == "false" || lower == "off" || lower == "no")
+			return { false, true };
+		return { true, false };
 	}
 
 	// v17r106: XEFG_RESIDENCY_PRIORITY policy (keep | normal | skip) and diagnostic formatter.

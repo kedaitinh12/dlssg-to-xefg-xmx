@@ -1653,6 +1653,43 @@ std::atomic<int32_t> gPsoHookMaxOriginFrames{-1};
 std::atomic<uint32_t> gPsoHookOtherCallerCount{0};
 std::mutex gPsoHookOtherCallersMutex;
 std::vector<std::string> gPsoHookOtherCallers;
+std::atomic<uint64_t> gPsoHookStreamCalls{0};
+std::atomic<uint64_t> gPsoHookStreamCompute{0};
+std::atomic<uint64_t> gPsoHookStreamProvider{0};
+std::atomic<uint64_t> gPsoHookStreamRefused{0};
+
+std::atomic<bool> gPsoStreamRouteEnabled{true};
+std::once_flag gPsoStreamRouteOnce;
+
+bool PsoStreamRouteEnabled() noexcept
+{
+    std::call_once(gPsoStreamRouteOnce, []() noexcept {
+        char buf[64]{};
+        const DWORD len = GetEnvironmentVariableA("XEFG_PSO_STREAM_ROUTE", buf, static_cast<DWORD>(sizeof(buf)));
+        const std::string_view raw = (len > 0 && len < sizeof(buf)) ? std::string_view(buf, len) : std::string_view{};
+        const auto parsed = xefg_cuda_policy::ParsePsoStreamRouteEnabled(raw);
+        gPsoStreamRouteEnabled.store(parsed.enabled, std::memory_order_release);
+        if (!parsed.valid)
+        {
+            try
+            {
+                Log("pso_stream_route", "\"invalid_env\":\"" + xefg_cuda_policy::SanitizeJsonStringValue(raw) + "\",\"fallback\":\"on\"");
+            }
+            catch (...) {}
+        }
+    });
+    return gPsoStreamRouteEnabled.load(std::memory_order_acquire);
+}
+
+// Bidirectional re-entrancy guard across CreateComputePipelineState and CreatePipelineState.
+thread_local bool tInPsoHook = false;
+struct ScopedPsoHookGuard
+{
+    ScopedPsoHookGuard() noexcept { tInPsoHook = true; }
+    ~ScopedPsoHookGuard() noexcept { tInPsoHook = false; }
+    ScopedPsoHookGuard(const ScopedPsoHookGuard&) = delete;
+    ScopedPsoHookGuard& operator=(const ScopedPsoHookGuard&) = delete;
+};
 
 void RecordPsoHookOther(const void* caller) noexcept
 {
@@ -1682,23 +1719,15 @@ void RecordPsoHookOther(const void* caller) noexcept
     }
 }
 
-HRESULT STDMETHODCALLTYPE HookCreateComputePipelineState(ID3D12Device* self, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID iid, void** out)
+HRESULT HandleComputePipelineStateCreation(
+    ID3D12Device* self,
+    const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc,
+    REFIID iid,
+    void** out,
+    void* caller,
+    bool providerCaller,
+    CreateComputeFn orig)
 {
-    void* caller = _ReturnAddress();
-    const auto orig = DeviceOriginal<CreateComputeFn>(self, kCreateComputePipelineState);
-    gPsoHookCalls.fetch_add(1u, std::memory_order_relaxed);
-    const CallerKind callerKind = desc ? ClassifyProviderCall(caller) : CallerKind::Other;
-    const bool providerCaller = (callerKind != CallerKind::Other);
-    if (callerKind == CallerKind::ProviderStrict)
-        gPsoHookProviderStrict.fetch_add(1u, std::memory_order_relaxed);
-    else if (callerKind == CallerKind::ProviderLayered)
-        gPsoHookProviderLayered.fetch_add(1u, std::memory_order_relaxed);
-    else
-    {
-        gPsoHookOther.fetch_add(1u, std::memory_order_relaxed);
-        if (desc)
-            RecordPsoHookOther(caller);
-    }
     const HRESULT result = providerCaller
         ? gBlobCache.CreateCompute(desc, iid, out,
             [&](const D3D12_COMPUTE_PIPELINE_STATE_DESC* d, void** o) { return orig(self, d, iid, o); })
@@ -1728,6 +1757,30 @@ HRESULT STDMETHODCALLTYPE HookCreateComputePipelineState(ID3D12Device* self, con
     return result;
 }
 
+HRESULT STDMETHODCALLTYPE HookCreateComputePipelineState(ID3D12Device* self, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID iid, void** out)
+{
+    const auto orig = DeviceOriginal<CreateComputeFn>(self, kCreateComputePipelineState);
+    if (tInPsoHook)
+        return orig(self, desc, iid, out);
+    ScopedPsoHookGuard guard;
+
+    void* caller = _ReturnAddress();
+    gPsoHookCalls.fetch_add(1u, std::memory_order_relaxed);
+    const CallerKind callerKind = desc ? ClassifyProviderCall(caller) : CallerKind::Other;
+    const bool providerCaller = (callerKind != CallerKind::Other);
+    if (callerKind == CallerKind::ProviderStrict)
+        gPsoHookProviderStrict.fetch_add(1u, std::memory_order_relaxed);
+    else if (callerKind == CallerKind::ProviderLayered)
+        gPsoHookProviderLayered.fetch_add(1u, std::memory_order_relaxed);
+    else
+    {
+        gPsoHookOther.fetch_add(1u, std::memory_order_relaxed);
+        if (desc)
+            RecordPsoHookOther(caller);
+    }
+    return HandleComputePipelineStateCreation(self, desc, iid, out, caller, providerCaller, orig);
+}
+
 // ---- pipeline state streams (ID3D12Device2::CreatePipelineState) ---------------------------------------------
 // A wrapper whose add-ons may change pipelines creates them all as streams (ReShade with RenoDX loaded): the
 // provider's CreateComputePipelineState reaches the runtime here. Each subobject is its type followed by its
@@ -1741,35 +1794,82 @@ template <class Inner> constexpr size_t SubobjectSize()
 }
 // Where a stream's parse ended without a compute shader (psorefused.1 log).
 struct StreamStop { const char* reason{}; UINT type{}; size_t offset{}; };
-// The stream's compute shader; null for a stream with any other shader, or a subobject not listed here. A stream with
-// another subobject (even default graphics state a wrapper might add) stays unrecognized: that the runtime ignores it
-// in a compute pipeline is not established here, so such a stream is only logged.
-const D3D12_SHADER_BYTECODE* StreamComputeShader(const D3D12_PIPELINE_STATE_STREAM_DESC& desc, StreamStop& stop) noexcept
+// Reconstructs a D3D12_COMPUTE_PIPELINE_STATE_DESC from a compute-only pipeline state stream.
+// Returns false for any non-compute shader, unknown/duplicate subobject, misalignment, or truncation.
+bool StreamComputeDesc(const D3D12_PIPELINE_STATE_STREAM_DESC& desc, D3D12_COMPUTE_PIPELINE_STATE_DESC& out, StreamStop& stop) noexcept
 {
+    out = {};
     const auto* stream = static_cast<const unsigned char*>(desc.pPipelineStateSubobjectStream);
-    if (!stream || reinterpret_cast<uintptr_t>(stream) % alignof(void*)) { stop.reason = "stream_alignment"; return nullptr; }
-    const D3D12_SHADER_BYTECODE* compute{};
-    for (size_t at = 0; at + sizeof(UINT) <= desc.SizeInBytes;)
+    if (!stream || reinterpret_cast<uintptr_t>(stream) % alignof(void*))
     {
-        size_t size{};
-        const UINT type = *reinterpret_cast<const UINT*>(stream + at);
+        stop.reason = "stream_alignment";
+        return false;
+    }
+    bool hasCs = false;
+    uint32_t seenMask = 0u;
+    size_t at = 0;
+    while (at + sizeof(UINT) <= desc.SizeInBytes)
+    {
+        UINT type = 0;
+        std::memcpy(&type, stream + at, sizeof(type));
+        size_t size = 0;
+        uint32_t seenBit = 0u;
         switch (type)
         {
         case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CS:
-            if (at + SubobjectSize<D3D12_SHADER_BYTECODE>() > desc.SizeInBytes) { stop = {"stream_truncated", type, at}; return nullptr; }
-            compute = reinterpret_cast<const D3D12_SHADER_BYTECODE*>(stream + at + InnerOffset<D3D12_SHADER_BYTECODE>());
             size = SubobjectSize<D3D12_SHADER_BYTECODE>();
+            seenBit = 1u << 0;
+            if (at + size > desc.SizeInBytes) { stop = {"stream_truncated", type, at}; return false; }
+            if (seenMask & seenBit) { stop = {"stream_subobject", type, at}; return false; }
+            std::memcpy(&out.CS, stream + at + InnerOffset<D3D12_SHADER_BYTECODE>(), sizeof(out.CS));
+            hasCs = true;
             break;
-        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE: size = SubobjectSize<ID3D12RootSignature*>(); break;
-        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_NODE_MASK: size = SubobjectSize<UINT>(); break;
-        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CACHED_PSO: size = SubobjectSize<D3D12_CACHED_PIPELINE_STATE>(); break;
-        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_FLAGS: size = SubobjectSize<D3D12_PIPELINE_STATE_FLAGS>(); break;
-        default: stop = {"stream_subobject", type, at}; return nullptr; // another shader stage, graphics state, or unknown
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE:
+            size = SubobjectSize<ID3D12RootSignature*>();
+            seenBit = 1u << 1;
+            if (at + size > desc.SizeInBytes) { stop = {"stream_truncated", type, at}; return false; }
+            if (seenMask & seenBit) { stop = {"stream_subobject", type, at}; return false; }
+            std::memcpy(&out.pRootSignature, stream + at + InnerOffset<ID3D12RootSignature*>(), sizeof(out.pRootSignature));
+            break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_NODE_MASK:
+            size = SubobjectSize<UINT>();
+            seenBit = 1u << 2;
+            if (at + size > desc.SizeInBytes) { stop = {"stream_truncated", type, at}; return false; }
+            if (seenMask & seenBit) { stop = {"stream_subobject", type, at}; return false; }
+            std::memcpy(&out.NodeMask, stream + at + InnerOffset<UINT>(), sizeof(out.NodeMask));
+            break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CACHED_PSO:
+            size = SubobjectSize<D3D12_CACHED_PIPELINE_STATE>();
+            seenBit = 1u << 3;
+            if (at + size > desc.SizeInBytes) { stop = {"stream_truncated", type, at}; return false; }
+            if (seenMask & seenBit) { stop = {"stream_subobject", type, at}; return false; }
+            std::memcpy(&out.CachedPSO, stream + at + InnerOffset<D3D12_CACHED_PIPELINE_STATE>(), sizeof(out.CachedPSO));
+            break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_FLAGS:
+            size = SubobjectSize<D3D12_PIPELINE_STATE_FLAGS>();
+            seenBit = 1u << 4;
+            if (at + size > desc.SizeInBytes) { stop = {"stream_truncated", type, at}; return false; }
+            if (seenMask & seenBit) { stop = {"stream_subobject", type, at}; return false; }
+            std::memcpy(&out.Flags, stream + at + InnerOffset<D3D12_PIPELINE_STATE_FLAGS>(), sizeof(out.Flags));
+            break;
+        default:
+            stop = {"stream_subobject", type, at};
+            return false; // another shader stage, graphics state, or unknown
         }
+        seenMask |= seenBit;
         at += size;
     }
-    if (!compute) stop.reason = "stream_no_compute_shader";
-    return compute;
+    if (at != desc.SizeInBytes)
+    {
+        stop = {"stream_truncated", 0u, at};
+        return false;
+    }
+    if (!hasCs || !out.CS.pShaderBytecode || out.CS.BytecodeLength == 0)
+    {
+        stop.reason = "stream_no_compute_shader";
+        return false;
+    }
+    return true;
 }
 
 // psorefused.1: a stream the provider created (either origin rule) that the parse refused: once per subobject type or
@@ -1795,19 +1895,62 @@ void StreamRefused(const StreamStop& stop, const void* caller) noexcept
 using CreateStreamFn = HRESULT (STDMETHODCALLTYPE*)(ID3D12Device2*, const D3D12_PIPELINE_STATE_STREAM_DESC*, REFIID, void**);
 HRESULT STDMETHODCALLTYPE HookCreatePipelineState(ID3D12Device2* self, const D3D12_PIPELINE_STATE_STREAM_DESC* desc, REFIID iid, void** out)
 {
+    const auto origStream = DeviceOriginal<CreateStreamFn>(self, kCreatePipelineState);
+    if (tInPsoHook)
+        return origStream(self, desc, iid, out);
+    ScopedPsoHookGuard guard;
+
     void* caller = _ReturnAddress();
-    const HRESULT result = DeviceOriginal<CreateStreamFn>(self, kCreatePipelineState)(self, desc, iid, out);
+    gPsoHookStreamCalls.fetch_add(1u, std::memory_order_relaxed);
+    const CallerKind callerKind = desc ? ClassifyProviderCall(caller) : CallerKind::Other;
+    const bool providerCaller = (callerKind != CallerKind::Other);
+    if (providerCaller)
+        gPsoHookStreamProvider.fetch_add(1u, std::memory_order_relaxed);
+
+    D3D12_COMPUTE_PIPELINE_STATE_DESC computeDesc{};
+    StreamStop stop{};
+    const bool isComputeStream = desc && StreamComputeDesc(*desc, computeDesc, stop);
+    if (isComputeStream)
+        gPsoHookStreamCompute.fetch_add(1u, std::memory_order_relaxed);
+
+    if (providerCaller)
+    {
+        if (isComputeStream && PsoStreamRouteEnabled())
+        {
+            const auto origCompute = DeviceOriginal<CreateComputeFn>(self, kCreateComputePipelineState);
+            if (origCompute)
+            {
+                const HRESULT routed = HandleComputePipelineStateCreation(
+                    self, &computeDesc, iid, out, caller, true, origCompute);
+                if (SUCCEEDED(routed))
+                    return routed;
+                if (out)
+                    *out = nullptr;
+                gPsoHookStreamRefused.fetch_add(1u, std::memory_order_relaxed);
+            }
+            else
+            {
+                gPsoHookStreamRefused.fetch_add(1u, std::memory_order_relaxed);
+            }
+        }
+        else if (!isComputeStream)
+        {
+            gPsoHookStreamRefused.fetch_add(1u, std::memory_order_relaxed);
+        }
+    }
+
+    const HRESULT result = origStream(self, desc, iid, out);
     if (SUCCEEDED(result) && desc && out && *out)
     {
-        StreamStop stop;
-        if (const D3D12_SHADER_BYTECODE* shader = StreamComputeShader(*desc, stop))
+        if (isComputeStream)
         {
-            D3D12_COMPUTE_PIPELINE_STATE_DESC compute{};
-            compute.CS = *shader;
-            Recognize(self, compute, iid, *out, caller);
+            if (gState.load(std::memory_order_acquire) == State::Active)
+                Recognize(self, computeDesc, iid, *out, caller);
         }
-        else if (FromProvider(caller) || FromWrapper(caller)) // not walked for the game's own pipelines on the runtime's device
+        else if (providerCaller || FromProvider(caller) || FromWrapper(caller)) // not walked for the game's own pipelines on the runtime's device
+        {
             StreamRefused(stop, caller);
+        }
     }
     return result;
 }
@@ -1929,10 +2072,11 @@ bool PatchDeviceBlobCacheOnly(ID3D12Device* device)
     const Hook hooks[] = {
         {kCreateComputePipelineState, reinterpret_cast<void*>(&HookCreateComputePipelineState)},
         {kCreateRootSignature, reinterpret_cast<void*>(&HookCreateRootSignature)},
-        {kSetResidencyPriority, reinterpret_cast<void*>(&HookSetResidencyPriority)}
+        {kSetResidencyPriority, reinterpret_cast<void*>(&HookSetResidencyPriority)},
+        {kCreatePipelineState, reinterpret_cast<void*>(&HookCreatePipelineState)}
     };
     for (const auto& [vtable, level] : vtables)
-        if (!ApplyDevice(vtable, std::span<const Hook>(hooks, level >= 1 ? 3 : 2)))
+        if (!ApplyDevice(vtable, std::span<const Hook>(hooks, level >= 2 ? 4 : level >= 1 ? 3 : 2)))
             return false;
     return true;
 }
@@ -2328,6 +2472,10 @@ void ResetPsoHookStats() noexcept
     gPsoHookOriginProviderHits.store(0, std::memory_order_relaxed);
     gPsoHookMaxOriginFrames.store(-1, std::memory_order_relaxed);
     gPsoHookOtherCallerCount.store(0, std::memory_order_relaxed);
+    gPsoHookStreamCalls.store(0, std::memory_order_relaxed);
+    gPsoHookStreamCompute.store(0, std::memory_order_relaxed);
+    gPsoHookStreamProvider.store(0, std::memory_order_relaxed);
+    gPsoHookStreamRefused.store(0, std::memory_order_relaxed);
     try
     {
         std::lock_guard lock(gPsoHookOtherCallersMutex);
@@ -2345,6 +2493,10 @@ PsoHookStats GetPsoHookStats() noexcept
     out.other = gPsoHookOther.load(std::memory_order_relaxed);
     out.originProviderHits = gPsoHookOriginProviderHits.load(std::memory_order_relaxed);
     out.maxOriginFrames = gPsoHookMaxOriginFrames.load(std::memory_order_relaxed);
+    out.streamCalls = gPsoHookStreamCalls.load(std::memory_order_relaxed);
+    out.streamCompute = gPsoHookStreamCompute.load(std::memory_order_relaxed);
+    out.streamProvider = gPsoHookStreamProvider.load(std::memory_order_relaxed);
+    out.streamRefused = gPsoHookStreamRefused.load(std::memory_order_relaxed);
     try
     {
         std::lock_guard lock(gPsoHookOtherCallersMutex);

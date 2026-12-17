@@ -619,4 +619,16 @@ for hot_path in (hp_cpp, fg, qf_h, ho):
 crc = Path("$root/src/MfgPort/Cuda/cuda_route.cpp").read_text()
 assert "isProvider = OriginOf(caller).provider;" not in crc
 assert "OriginOf(caller).provider >= 0" in crc
+
+# v17r109: ID3D12Device2::CreatePipelineState stream telemetry & compute-only provider routing
+assert "stream_calls" in cp_h and "stream_compute" in cp_h and "stream_provider" in cp_h and "stream_refused" in cp_h
+assert "ParsePsoStreamRouteEnabled(" in cp_h
+assert "streamCalls" in cr_h and "streamCompute" in cr_h and "streamProvider" in cr_h and "streamRefused" in cr_h
+assert "XEFG_PSO_STREAM_ROUTE" in crc
+assert "ScopedPsoHookGuard" in crc and "thread_local bool tInPsoHook" in crc
+assert "HandleComputePipelineStateCreation(" in crc
+assert "StreamComputeDesc(" in crc
+assert "level >= 2 ? 4 : level >= 1 ? 3 : 2" in crc
+assert "psoDiag.streamCalls = psoHook.streamCalls;" in fg
+assert "psoDiag.streamCalls = psoHook.streamCalls;" in ho
 PY

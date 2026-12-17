@@ -96,6 +96,10 @@ struct PsoHookStats
     std::vector<std::string> otherCallers;
     uint64_t originProviderHits{};
     int32_t maxOriginFrames{-1};
+    uint64_t streamCalls{};
+    uint64_t streamCompute{};
+    uint64_t streamProvider{};
+    uint64_t streamRefused{};
 };
 void ResetPsoHookStats() noexcept;
 PsoHookStats GetPsoHookStats() noexcept;

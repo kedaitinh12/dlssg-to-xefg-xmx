@@ -6960,7 +6960,8 @@ int main()
 		const std::string emptyJson = FormatPsoHookLogJson(empty);
 		CHECK(emptyJson == "{\"calls\":0,\"provider_strict\":0,\"provider_layered\":0,\"other\":0,"
 			"\"other_callers\":[],\"origin_provider_hits\":0,\"max_origin_frames\":-1,"
-			"\"dp4a_coarse\":0,\"dp4a_refine\":0,\"dp4a_unet\":0,\"dot4_tagged\":0}");
+			"\"dp4a_coarse\":0,\"dp4a_refine\":0,\"dp4a_unet\":0,\"dot4_tagged\":0,"
+			"\"stream_calls\":0,\"stream_compute\":0,\"stream_provider\":0,\"stream_refused\":0}");
 
 		PsoHookDiagnosticFields pop{};
 		pop.calls = 120;
@@ -7165,6 +7166,66 @@ int main()
 			const auto noRead = EvaluateHudAlphaPlan(true, false, HudAlphaFormatKind::SdrUnorm, false, false, false);
 			CHECK(!noRead.useAlpha && noRead.readMode == HudAlphaReadMode::Off &&
 				std::string(noRead.reason) == "no_read_path");
+		}
+	}
+
+	// v17r109: ID3D12Device2::CreatePipelineState stream telemetry & XEFG_PSO_STREAM_ROUTE parser
+	{
+		using namespace xefg_cuda_policy;
+		PsoHookDiagnosticFields sf{};
+		sf.streamCalls = 42;
+		sf.streamCompute = 30;
+		sf.streamProvider = 25;
+		sf.streamRefused = 2;
+		const std::string sJson = FormatPsoHookLogJson(sf);
+		CHECK(sJson.find("\"stream_calls\":42") != std::string::npos);
+		CHECK(sJson.find("\"stream_compute\":30") != std::string::npos);
+		CHECK(sJson.find("\"stream_provider\":25") != std::string::npos);
+		CHECK(sJson.find("\"stream_refused\":2") != std::string::npos);
+
+		{
+			const auto r = ParsePsoStreamRouteEnabled("");
+			CHECK(r.valid && r.enabled);
+		}
+		{
+			const auto r = ParsePsoStreamRouteEnabled("   \t ");
+			CHECK(r.valid && r.enabled);
+		}
+		{
+			const auto r = ParsePsoStreamRouteEnabled("1");
+			CHECK(r.valid && r.enabled);
+		}
+		{
+			const auto r = ParsePsoStreamRouteEnabled("  TRUE ");
+			CHECK(r.valid && r.enabled);
+		}
+		{
+			const auto r = ParsePsoStreamRouteEnabled("on");
+			CHECK(r.valid && r.enabled);
+		}
+		{
+			const auto r = ParsePsoStreamRouteEnabled("Yes");
+			CHECK(r.valid && r.enabled);
+		}
+		{
+			const auto r = ParsePsoStreamRouteEnabled("0");
+			CHECK(r.valid && !r.enabled);
+		}
+		{
+			const auto r = ParsePsoStreamRouteEnabled("  false\r\n");
+			CHECK(r.valid && !r.enabled);
+		}
+		{
+			const auto r = ParsePsoStreamRouteEnabled("OFF");
+			CHECK(r.valid && !r.enabled);
+		}
+		{
+			const auto r = ParsePsoStreamRouteEnabled("no");
+			CHECK(r.valid && !r.enabled);
+		}
+		{
+			const auto r = ParsePsoStreamRouteEnabled("maybe");
+			CHECK(!r.valid && r.enabled);
 		}
 	}
 

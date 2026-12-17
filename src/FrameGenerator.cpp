@@ -2346,6 +2346,10 @@ bool FrameGenerator::CreateContext()
 			psoDiag.dp4aRefine = dp4aPso.refine;
 			psoDiag.dp4aUnet = dp4aPso.unet;
 			psoDiag.dot4Tagged = xefg_wmma::GetDot4TaggedLayerCount();
+			psoDiag.streamCalls = psoHook.streamCalls;
+			psoDiag.streamCompute = psoHook.streamCompute;
+			psoDiag.streamProvider = psoHook.streamProvider;
+			psoDiag.streamRefused = psoHook.streamRefused;
 			Log::Info("pso_hook {}", xefg_cuda_policy::FormatPsoHookLogJson(psoDiag));
 		}
 		{
