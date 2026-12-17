@@ -219,7 +219,7 @@ void WaitUntilQpc(int64_t targetQpc, int64_t freq) noexcept
 				due.QuadPart = -sleep100ns;
 				if (SetWaitableTimer(timer.handle, &due, 0, nullptr, nullptr, FALSE))
 				{
-					WaitForSingleObject(timer.handle, INFINITE);
+					WaitForSingleObject(timer.handle, HostWaitScheduler::ComputeBoundedTimerWaitMs(sleep100ns));
 					now = NowQpc();
 				}
 			}

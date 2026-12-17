@@ -17,6 +17,8 @@
 #include "MfgPort/Wmma/MfgUNetChainPolicy.h"
 #include "MfgPort/Wmma/WmmaLayerMaskPolicy.h"
 #include "MfgPort/Cuda/CudaPolicy.h"
+#include "StallWatchdog.h"
+#include "pacing/HostPresentWaitPolicy.h"
 #include "MfgPort/Dp4aPerformancePolicy.h"
 #include "MfgPort/NetworkPortPolicy.h"
 #include "MfgPort/HagsPolicy.h"
@@ -6968,6 +6970,118 @@ int main()
 		CHECK(popJson.find("\"dp4a_refine\":5") != std::string::npos);
 		CHECK(popJson.find("\"dp4a_unet\":11") != std::string::npos);
 		CHECK(popJson.find("\"dot4_tagged\":17") != std::string::npos);
+	}
+
+	// v17r106: XEFG_RESIDENCY_PRIORITY policy + formatter
+	{
+		using namespace xefg_cuda_policy;
+		{
+			const auto r = ParseResidencyPriorityMode("");
+			CHECK(r.valid && r.mode == ResidencyPriorityMode::Keep);
+		}
+		{
+			const auto r = ParseResidencyPriorityMode("keep");
+			CHECK(r.valid && r.mode == ResidencyPriorityMode::Keep);
+		}
+		{
+			const auto r = ParseResidencyPriorityMode("  NORMAL\t");
+			CHECK(r.valid && r.mode == ResidencyPriorityMode::Normal);
+		}
+		{
+			const auto r = ParseResidencyPriorityMode("Skip");
+			CHECK(r.valid && r.mode == ResidencyPriorityMode::Skip);
+		}
+		{
+			const auto r = ParseResidencyPriorityMode("high");
+			CHECK(!r.valid && r.mode == ResidencyPriorityMode::Keep);
+		}
+		{
+			ResidencyPriorityDiagnosticFields f{};
+			CHECK(FormatResidencyPriorityLogJson(f) ==
+				"{\"mode\":\"keep\",\"calls\":0,\"objects\":0,\"high\":0,\"max_requested\":\"0x0\"}");
+			f.mode = ResidencyPriorityMode::Normal;
+			f.calls = 2;
+			f.objects = 5;
+			f.high = 5;
+			f.maxRequested = kResidencyPriorityHigh;
+			CHECK(FormatResidencyPriorityLogJson(f) ==
+				"{\"mode\":\"normal\",\"calls\":2,\"objects\":5,\"high\":5,\"max_requested\":\"0xa0010000\"}");
+		}
+	}
+
+	// v17r106: HostPresentWait bounded timer wait (no INFINITE)
+	{
+		CHECK(Pacing::HostWaitScheduler::ComputeBoundedTimerWaitMs(0) == 50u);
+		CHECK(Pacing::HostWaitScheduler::ComputeBoundedTimerWaitMs(-1000) == 50u);
+		CHECK(Pacing::HostWaitScheduler::ComputeBoundedTimerWaitMs(100000) == 260u); // 10ms + 250ms margin
+		CHECK(Pacing::HostWaitScheduler::ComputeBoundedTimerWaitMs(1000000000LL) == 5000u); // clamped
+	}
+
+	// v17r106: StallWatchdog diagnostic policy + XEFG_TEST_FENCE_STALL_MS parser + formatter
+	{
+		using namespace StallWatchdog;
+		CHECK(ParseTestFenceStallMs("") == 0u);
+		CHECK(ParseTestFenceStallMs("0") == 0u);
+		CHECK(ParseTestFenceStallMs(" 4500 ") == 4500u);
+		CHECK(ParseTestFenceStallMs("abc") == 0u);
+		CHECK(ParseTestFenceStallMs("99999999") == kMaxTestFenceStallMs);
+
+		// In-call Evaluate < 2s -> no stall; >= 2s -> stall
+		{
+			StallSnapshot s{};
+			s.activeStage = Stage::Evaluate;
+			s.stageEnterMs = 1000;
+			s.nowMs = 2999;
+			CHECK(!EvaluateStall(s).shouldLog);
+			s.nowMs = 3000;
+			const auto d = EvaluateStall(s);
+			CHECK(d.shouldLog && std::string(d.stage) == "evaluate" && d.elapsedMs == 2000u);
+			s.alreadyLoggedThisStall = true;
+			CHECK(!EvaluateStall(s).shouldLog);
+		}
+		// In-call Execute >= 2s -> stall
+		{
+			StallSnapshot s{};
+			s.activeStage = Stage::Execute;
+			s.stageEnterMs = 5000;
+			s.nowMs = 7500;
+			const auto d = EvaluateStall(s);
+			CHECK(d.shouldLog && std::string(d.stage) == "execute" && d.elapsedMs == 2500u);
+		}
+		// Post-evaluate: >3s with mod fence pending -> stall; with fence done -> no stall
+		{
+			StallSnapshot s{};
+			s.activeStage = Stage::Idle;
+			s.lastEvalActivityMs = 1000;
+			s.hasModFence = true;
+			s.modFenceDone = false;
+			s.nowMs = 3999;
+			CHECK(!EvaluateStall(s).shouldLog);
+			s.nowMs = 4000;
+			const auto d = EvaluateStall(s);
+			CHECK(d.shouldLog && std::string(d.stage) == "post_evaluate" && d.elapsedMs == 3000u);
+			s.modFenceDone = true;
+			const auto dn = EvaluateStall(s);
+			CHECK(dn.shouldLog && std::string(dn.stage) == "no_evaluate" && dn.elapsedMs == 3000u);
+			s.nowMs = 3999;
+			CHECK(!EvaluateStall(s).shouldLog);
+			s.nowMs = 4000;
+			s.hasPendingGpuWait = true;
+			const auto d2 = EvaluateStall(s);
+			CHECK(d2.shouldLog && std::string(d2.stage) == "post_evaluate");
+		}
+		// JSON formatting
+		{
+			std::vector<PendingWaitInfo> waits;
+			waits.push_back({ "fg_caller_direct_wait", 42u, 41u });
+			const std::string j = FormatStallLogJson("post_evaluate", 3200u, false, waits, "cuda", "dxgi.dll+0x155dbf 0x20");
+			CHECK(j == "{\"stage\":\"post_evaluate\",\"ms\":3200,\"mod_fence_done\":false,"
+				"\"pending_waits\":[{\"site\":\"fg_caller_direct_wait\",\"target\":42,\"completed\":41}],"
+				"\"route\":\"cuda\",\"wrapped\":\"dxgi.dll\"}");
+			const std::string j2 = FormatStallLogJson("evaluate", 2100u, true, {}, "dxil", "");
+			CHECK(j2 == "{\"stage\":\"evaluate\",\"ms\":2100,\"mod_fence_done\":true,"
+				"\"pending_waits\":[],\"route\":\"dxil\",\"wrapped\":\"none\"}");
+		}
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

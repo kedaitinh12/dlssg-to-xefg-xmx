@@ -1,5 +1,6 @@
 #pragma once
 
+#include "StallWatchdog.h"
 #include "Util.h"
 
 #include <Windows.h>
@@ -283,6 +284,8 @@ namespace D3D12QueueFence
 				uint64_t value = 0;
 				if (SignalQueuePrivateFence(self, fence, value))
 				{
+					if (!claimed.empty())
+						StallWatchdog::RecordModFence(fence.Get(), value);
 					auto pred = [fence = std::move(fence), value]() noexcept -> bool {
 						const uint64_t done = fence->GetCompletedValue();
 						return done == UINT64_MAX || done >= value;

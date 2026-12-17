@@ -10,6 +10,7 @@
 #include "../MfgPort/ExecuteGuard.h"
 #include "../MfgPort/RuntimeLayout.h"
 #include "../MfgPort/Cuda/CudaPolicy.h"
+#include "../StallWatchdog.h"
 #include "../MfgPort/Cuda/cuda_route.h"
 #include "../MfgPort/Cuda/OverlayNative.h"
 #include "../MfgPort/FallbackFlowScalePolicy.h"
@@ -1559,6 +1560,7 @@ void PrepareHostInit(xefg_swapchain_handle_t hSwapChain,
 	xefg_wmma::ResetFallbackFlowShaderSetLog();
 	xefg_wmma::ResetRsOverrideStats();
 	xefg_cuda::ResetPsoHookStats();
+	xefg_cuda::ResetResidencyPriorityStats();
 	xefg_dp4a_port::ResetPipelineStats();
 	xefg_wmma::SetActiveResolution(outW, outH);
 
@@ -1799,6 +1801,20 @@ void PostHostInitSuccess(xefg_swapchain_handle_t hSwapChain, ID3D12CommandQueue*
 		psoDiag.dot4Tagged = xefg_wmma::GetDot4TaggedLayerCount();
 		Log::Info("pso_hook {}", xefg_cuda_policy::FormatPsoHookLogJson(psoDiag));
 	}
+	{
+		const auto resStats = xefg_cuda::GetResidencyPriorityStats();
+		xefg_cuda_policy::ResidencyPriorityDiagnosticFields resDiag{};
+		resDiag.mode = static_cast<xefg_cuda_policy::ResidencyPriorityMode>(resStats.mode);
+		resDiag.calls = resStats.calls;
+		resDiag.objects = resStats.objects;
+		resDiag.high = resStats.high;
+		resDiag.maxRequested = resStats.maxRequested;
+		Log::Info("residency_priority {}", xefg_cuda_policy::FormatResidencyPriorityLogJson(resDiag));
+	}
+	StallWatchdog::OnContextReady(
+		[](const std::string& json) noexcept { Log::Info("stall {}", json); },
+		[]() noexcept -> const char* { return xefg_cuda::Enabled() ? "cuda" : "dxil"; },
+		[]() -> std::string { return xefg_cuda::WrappedOwner(); });
 	xefg_wmma::InvalidateShareFlows(nullptr);
 	gHostShareGeneration.fetch_add(1u, std::memory_order_acq_rel);
 	if (pace)
@@ -1807,6 +1823,7 @@ void PostHostInitSuccess(xefg_swapchain_handle_t hSwapChain, ID3D12CommandQueue*
 
 void PostHostInitFailure() noexcept
 {
+	StallWatchdog::OnContextInactive();
 	gHostCudaEnabled.store(false, std::memory_order_release);
 	gHostWmmaEnabled.store(false, std::memory_order_release);
 	xefg_cuda::SetEnabled(false);

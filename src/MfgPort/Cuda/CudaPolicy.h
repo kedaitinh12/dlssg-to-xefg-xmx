@@ -134,4 +134,100 @@ namespace xefg_cuda_policy
 		out += '}';
 		return out;
 	}
+
+	// v17r106: XEFG_RESIDENCY_PRIORITY policy (keep | normal | skip) and diagnostic formatter.
+	enum class ResidencyPriorityMode : uint8_t
+	{
+		Keep = 0,
+		Normal = 1,
+		Skip = 2
+	};
+
+	inline constexpr uint32_t kResidencyPriorityNormal = 0x78000000u;
+	inline constexpr uint32_t kResidencyPriorityHigh = 0xA0010000u;
+
+	struct ResidencyPriorityParseResult
+	{
+		ResidencyPriorityMode mode = ResidencyPriorityMode::Keep;
+		bool valid = true;
+	};
+
+	inline const char* ResidencyPriorityModeName(ResidencyPriorityMode mode) noexcept
+	{
+		switch (mode)
+		{
+		case ResidencyPriorityMode::Normal: return "normal";
+		case ResidencyPriorityMode::Skip: return "skip";
+		case ResidencyPriorityMode::Keep:
+		default: return "keep";
+		}
+	}
+
+	inline ResidencyPriorityParseResult ParseResidencyPriorityMode(std::string_view raw)
+	{
+		while (!raw.empty() && (raw.front() == ' ' || raw.front() == '\t' || raw.front() == '\r' || raw.front() == '\n'))
+			raw.remove_prefix(1u);
+		while (!raw.empty() && (raw.back() == ' ' || raw.back() == '\t' || raw.back() == '\r' || raw.back() == '\n'))
+			raw.remove_suffix(1u);
+
+		if (raw.empty())
+			return { ResidencyPriorityMode::Keep, true };
+
+		std::string lower;
+		lower.reserve(raw.size());
+		for (const unsigned char ch : raw)
+			lower.push_back((ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : static_cast<char>(ch));
+
+		if (lower == "keep")
+			return { ResidencyPriorityMode::Keep, true };
+		if (lower == "normal")
+			return { ResidencyPriorityMode::Normal, true };
+		if (lower == "skip")
+			return { ResidencyPriorityMode::Skip, true };
+		return { ResidencyPriorityMode::Keep, false };
+	}
+
+	struct ResidencyPriorityDiagnosticFields
+	{
+		ResidencyPriorityMode mode = ResidencyPriorityMode::Keep;
+		uint64_t calls = 0u;
+		uint64_t objects = 0u;
+		uint64_t high = 0u;
+		uint32_t maxRequested = 0u;
+	};
+
+	inline std::string FormatHexU32(uint32_t value)
+	{
+		static constexpr char kHex[] = "0123456789abcdef";
+		if (value == 0u)
+			return "0x0";
+		std::string digits;
+		while (value != 0u)
+		{
+			digits.push_back(kHex[value & 0xFu]);
+			value >>= 4u;
+		}
+		std::string out = "0x";
+		for (size_t i = digits.size(); i > 0u; --i)
+			out.push_back(digits[i - 1u]);
+		return out;
+	}
+
+	inline std::string FormatResidencyPriorityLogJson(const ResidencyPriorityDiagnosticFields& f)
+	{
+		std::string out;
+		out.reserve(128u);
+		out += "{\"mode\":\"";
+		out += ResidencyPriorityModeName(f.mode);
+		out += "\",\"calls\":";
+		out += std::to_string(f.calls);
+		out += ",\"objects\":";
+		out += std::to_string(f.objects);
+		out += ",\"high\":";
+		out += std::to_string(f.high);
+		out += ",\"max_requested\":\"";
+		out += FormatHexU32(f.maxRequested);
+		out += "\"}";
+		return out;
+	}
 } // namespace xefg_cuda_policy

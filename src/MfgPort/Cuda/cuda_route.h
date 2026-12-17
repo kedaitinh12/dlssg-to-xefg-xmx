@@ -100,6 +100,19 @@ struct PsoHookStats
 void ResetPsoHookStats() noexcept;
 PsoHookStats GetPsoHookStats() noexcept;
 
+// v17r106: ID3D12Device1::SetResidencyPriority telemetry and XEFG_RESIDENCY_PRIORITY control (keep|normal|skip).
+struct ResidencyPriorityStats
+{
+    uint8_t mode = 0; // xefg_cuda_policy::ResidencyPriorityMode
+    uint64_t calls = 0;
+    uint64_t objects = 0;
+    uint64_t high = 0;
+    uint32_t maxRequested = 0;
+};
+void ResetResidencyPriorityStats() noexcept;
+ResidencyPriorityStats GetResidencyPriorityStats() noexcept;
+std::string WrappedOwner();
+
 struct Status
 {
     State state{};

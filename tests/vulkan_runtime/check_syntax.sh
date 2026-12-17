@@ -45,6 +45,7 @@ sources=(
 	src/MfgPort/HagsPolicy.h
 	src/WarpProbePolicy.h
 	src/WarpProbe.h
+	src/StallWatchdog.h
 	src/MfgPort/Dp4aNetworkPort.h
 	src/MfgPort/Dp4aNetworkPort.cpp
 	src/MfgPort/NetworkPortPolicy.h

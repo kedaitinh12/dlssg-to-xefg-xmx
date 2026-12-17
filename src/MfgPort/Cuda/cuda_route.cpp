@@ -264,6 +264,31 @@ std::atomic<uint32_t> gCudaLayerOffMask{0u};
 std::atomic<bool> gLatchArmed{false};
 xefg_cuda_policy::CrashLatchKey gLatchKey{};   // set by Install before the first launch
 std::atomic<bool> gLayeredLogged{false};
+std::mutex gWrappedOwnerMutex;
+std::string gWrappedOwner;
+
+void RecordWrappedOwner(std::string_view owner) noexcept
+{
+    if (owner.empty()) return;
+    try
+    {
+        std::lock_guard lock(gWrappedOwnerMutex);
+        gWrappedOwner.assign(owner.begin(), owner.end());
+    }
+    catch (...) {}
+}
+
+void RecordWrappedOwnerIfEmpty(std::string_view owner) noexcept
+{
+    if (owner.empty()) return;
+    try
+    {
+        std::lock_guard lock(gWrappedOwnerMutex);
+        if (gWrappedOwner.empty())
+            gWrappedOwner.assign(owner.begin(), owner.end());
+    }
+    catch (...) {}
+}
 std::mutex gUnknownFlowMutex;
 std::vector<std::string> gUnknownFlowHashes;
 IUnknown* gDeviceIdentity{};     // held reference; the route's kernels belong to this device
@@ -558,7 +583,7 @@ void Prune() noexcept // gMutex held
 // Slots of the D3D12 ABI (d3d12.h). Device: CreateComputePipelineState, CreateCommandList,
 // ID3D12Device2::CreatePipelineState and ID3D12Device4::CreateCommandList1. Command list: the methods that carry
 // compute recording state.
-constexpr int kCreateComputePipelineState = 11, kCreateCommandList = 12, kCreateRootSignature = 16, kCreatePipelineState = 47, kCreateCommandList1 = 51;
+constexpr int kCreateComputePipelineState = 11, kCreateCommandList = 12, kCreateRootSignature = 16, kSetResidencyPriority = 46, kCreatePipelineState = 47, kCreateCommandList1 = 51;
 constexpr int kReset = 10, kDispatch = 14, kSetPipelineState = 25, kSetDescriptorHeaps = 28,
     kSetComputeRootSignature = 29, kSetComputeRootDescriptorTable = 31, kSetComputeRoot32BitConstant = 33,
     kSetComputeRoot32BitConstants = 35;
@@ -801,6 +826,7 @@ using SetTableFn = void (STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, D
 using SetConstantFn = void (STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, UINT, UINT);
 using SetConstantsFn = void (STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, UINT, const void*, UINT);
 using CreateComputeFn = HRESULT (STDMETHODCALLTYPE*)(ID3D12Device*, const D3D12_COMPUTE_PIPELINE_STATE_DESC*, REFIID, void**);
+using SetResidencyPriorityFn = HRESULT (STDMETHODCALLTYPE*)(ID3D12Device1*, UINT, ID3D12Pageable* const*, const D3D12_RESIDENCY_PRIORITY*);
 using CreateListFn = HRESULT (STDMETHODCALLTYPE*)(ID3D12Device*, UINT, D3D12_COMMAND_LIST_TYPE, ID3D12CommandAllocator*,
     ID3D12PipelineState*, REFIID, void**);
 using CreateList1Fn = HRESULT (STDMETHODCALLTYPE*)(ID3D12Device4*, UINT, D3D12_COMMAND_LIST_TYPE, D3D12_COMMAND_LIST_FLAGS, REFIID, void**);
@@ -1369,7 +1395,15 @@ CallerKind ClassifyProviderCall(const void* caller) noexcept
         if (FromProvider(frames[i]))
         {
             if (!gLayeredLogged.exchange(true, std::memory_order_acq_rel))
-                try { Log("cuda_route", "\"state\":\"layered\",\"via\":\"" + Where(caller) + "\""); } catch (...) {}
+            {
+                try
+                {
+                    const std::string where = Where(caller);
+                    RecordWrappedOwnerIfEmpty(xefg_cuda_policy::ExtractWhereModuleKey(where));
+                    Log("cuda_route", "\"state\":\"layered\",\"via\":\"" + where + "\"");
+                }
+                catch (...) {}
+            }
             return CallerKind::ProviderLayered;
         }
     }
@@ -1789,6 +1823,93 @@ void AddDeviceVtable(ID3D12Device* device, int level, std::vector<std::pair<void
     out.emplace_back(vtable, level);
 }
 
+// v17r106: ID3D12Device1::SetResidencyPriority hook and XEFG_RESIDENCY_PRIORITY control.
+std::atomic<uint8_t> gResidencyMode{static_cast<uint8_t>(xefg_cuda_policy::ResidencyPriorityMode::Keep)};
+std::once_flag gResidencyModeOnce;
+std::atomic<uint64_t> gResidencyCalls{0};
+std::atomic<uint64_t> gResidencyObjects{0};
+std::atomic<uint64_t> gResidencyHigh{0};
+std::atomic<uint32_t> gResidencyMaxRequested{0};
+
+xefg_cuda_policy::ResidencyPriorityMode ActiveResidencyPriorityMode() noexcept
+{
+    std::call_once(gResidencyModeOnce, []() noexcept {
+        char buf[64]{};
+        const DWORD len = GetEnvironmentVariableA("XEFG_RESIDENCY_PRIORITY", buf, static_cast<DWORD>(sizeof(buf)));
+        const std::string_view raw = (len > 0 && len < sizeof(buf)) ? std::string_view(buf, len) : std::string_view{};
+        const auto parsed = xefg_cuda_policy::ParseResidencyPriorityMode(raw);
+        gResidencyMode.store(static_cast<uint8_t>(parsed.mode), std::memory_order_release);
+        if (!parsed.valid)
+        {
+            try
+            {
+                Log("residency_priority", "\"invalid_env\":\"" + xefg_cuda_policy::SanitizeJsonStringValue(raw) + "\",\"fallback\":\"keep\"");
+            }
+            catch (...) {}
+        }
+    });
+    return static_cast<xefg_cuda_policy::ResidencyPriorityMode>(gResidencyMode.load(std::memory_order_acquire));
+}
+
+HRESULT STDMETHODCALLTYPE HookSetResidencyPriority(
+    ID3D12Device1* self,
+    UINT numObjects,
+    ID3D12Pageable* const* ppObjects,
+    const D3D12_RESIDENCY_PRIORITY* pPriorities)
+{
+    void* const caller = _ReturnAddress();
+    const auto orig = DeviceOriginal<SetResidencyPriorityFn>(self, kSetResidencyPriority);
+    bool isProvider = ProviderCall(caller);
+    if (!isProvider)
+        isProvider = OriginOf(caller).provider >= 0;  // provider is a frame distance, -1 = not found
+    if (!isProvider)
+        return orig(self, numObjects, ppObjects, pPriorities);
+
+    gResidencyCalls.fetch_add(1u, std::memory_order_relaxed);
+    gResidencyObjects.fetch_add(static_cast<uint64_t>(numObjects), std::memory_order_relaxed);
+
+    if (pPriorities && numObjects > 0u)
+    {
+        uint64_t highCount = 0u;
+        uint32_t localMax = 0u;
+        for (UINT i = 0u; i < numObjects; ++i)
+        {
+            const uint32_t prio = static_cast<uint32_t>(pPriorities[i]);
+            if (prio >= xefg_cuda_policy::kResidencyPriorityHigh)
+                ++highCount;
+            if (prio > localMax)
+                localMax = prio;
+        }
+        if (highCount > 0u)
+            gResidencyHigh.fetch_add(highCount, std::memory_order_relaxed);
+        uint32_t curMax = gResidencyMaxRequested.load(std::memory_order_relaxed);
+        while (localMax > curMax &&
+               !gResidencyMaxRequested.compare_exchange_weak(curMax, localMax, std::memory_order_relaxed))
+        {}
+    }
+
+    const auto mode = ActiveResidencyPriorityMode();
+    if (mode == xefg_cuda_policy::ResidencyPriorityMode::Skip)
+        return S_OK;
+    if (mode == xefg_cuda_policy::ResidencyPriorityMode::Normal && pPriorities && numObjects > 0u)
+    {
+        if (numObjects <= 64u)
+        {
+            D3D12_RESIDENCY_PRIORITY normalBuf[64];
+            for (UINT i = 0u; i < numObjects; ++i)
+                normalBuf[i] = D3D12_RESIDENCY_PRIORITY_NORMAL;
+            return orig(self, numObjects, ppObjects, normalBuf);
+        }
+        try
+        {
+            std::vector<D3D12_RESIDENCY_PRIORITY> normalVec(numObjects, D3D12_RESIDENCY_PRIORITY_NORMAL);
+            return orig(self, numObjects, ppObjects, normalVec.data());
+        }
+        catch (...) {}
+    }
+    return orig(self, numObjects, ppObjects, pPriorities);
+}
+
 bool PatchDeviceBlobCacheOnly(ID3D12Device* device)
 {
     std::vector<std::pair<void**, int>> vtables;
@@ -1807,10 +1928,11 @@ bool PatchDeviceBlobCacheOnly(ID3D12Device* device)
         return false;
     const Hook hooks[] = {
         {kCreateComputePipelineState, reinterpret_cast<void*>(&HookCreateComputePipelineState)},
-        {kCreateRootSignature, reinterpret_cast<void*>(&HookCreateRootSignature)}
+        {kCreateRootSignature, reinterpret_cast<void*>(&HookCreateRootSignature)},
+        {kSetResidencyPriority, reinterpret_cast<void*>(&HookSetResidencyPriority)}
     };
     for (const auto& [vtable, level] : vtables)
-        if (!ApplyDevice(vtable, std::span<const Hook>(hooks, 2)))
+        if (!ApplyDevice(vtable, std::span<const Hook>(hooks, level >= 1 ? 3 : 2)))
             return false;
     return true;
 }
@@ -1836,10 +1958,11 @@ bool PatchDevice(ID3D12Device* device, std::string& reason)
     const Hook hooks[] = {{kCreateComputePipelineState, reinterpret_cast<void*>(&HookCreateComputePipelineState)},
         {kCreateCommandList, reinterpret_cast<void*>(&HookCreateCommandList)},
         {kCreateRootSignature, reinterpret_cast<void*>(&HookCreateRootSignature)},
+        {kSetResidencyPriority, reinterpret_cast<void*>(&HookSetResidencyPriority)},
         {kCreatePipelineState, reinterpret_cast<void*>(&HookCreatePipelineState)},
         {kCreateCommandList1, reinterpret_cast<void*>(&HookCreateCommandList1)}};
     for (const auto& [vtable, level] : vtables)
-        if (!ApplyDevice(vtable, std::span<const Hook>(hooks, level >= 4 ? 5 : level >= 2 ? 4 : 3)))
+        if (!ApplyDevice(vtable, std::span<const Hook>(hooks, level >= 4 ? 6 : level >= 2 ? 5 : level >= 1 ? 4 : 3)))
         { reason = "device_patch"; return false; }
     return true;
 }
@@ -1914,6 +2037,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, std::span<const unsig
         }
         if (native.Get() != device)
         {
+            RecordWrappedOwner(owner);
             // The provider's runtime calls arrive from the wrapper's image (kept mapped: its device lives on).
             HMODULE wrapper{};
             if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
@@ -2153,6 +2277,7 @@ bool InstallBlobCacheOnly(ID3D12Device* device, HMODULE providerModule) noexcept
             return false;
         if (native.Get() != device)
         {
+            RecordWrappedOwner(owner);
             HMODULE wrapper{};
             if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                     static_cast<LPCWSTR>(*reinterpret_cast<void**>(device)), &wrapper))
@@ -2229,6 +2354,32 @@ PsoHookStats GetPsoHookStats() noexcept
     return out;
 }
 
+
+void ResetResidencyPriorityStats() noexcept
+{
+    (void)ActiveResidencyPriorityMode();
+    gResidencyCalls.store(0u, std::memory_order_relaxed);
+    gResidencyObjects.store(0u, std::memory_order_relaxed);
+    gResidencyHigh.store(0u, std::memory_order_relaxed);
+    gResidencyMaxRequested.store(0u, std::memory_order_relaxed);
+}
+
+ResidencyPriorityStats GetResidencyPriorityStats() noexcept
+{
+    ResidencyPriorityStats out{};
+    out.mode = static_cast<uint8_t>(ActiveResidencyPriorityMode());
+    out.calls = gResidencyCalls.load(std::memory_order_relaxed);
+    out.objects = gResidencyObjects.load(std::memory_order_relaxed);
+    out.high = gResidencyHigh.load(std::memory_order_relaxed);
+    out.maxRequested = gResidencyMaxRequested.load(std::memory_order_relaxed);
+    return out;
+}
+
+std::string WrappedOwner()
+{
+    std::lock_guard lock(gWrappedOwnerMutex);
+    return gWrappedOwner.empty() ? std::string("none") : gWrappedOwner;
+}
 void ForgetLayers() noexcept
 {
     std::lock_guard lock(gMutex);

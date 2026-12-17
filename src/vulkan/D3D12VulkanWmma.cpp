@@ -1,6 +1,7 @@
 // D3D12 -> Vulkan VK_KHR_cooperative_matrix (hardware WMMA INT8) bridge for AMD RDNA 4 / RDNA 3.
 // See D3D12VulkanWmma.h for the architecture overview.
 #include "../D3D12VulkanWmma.h"
+#include "../StallWatchdog.h"
 #include <dxgi1_4.h>
 
 #include "../FrameGenerator.h"
@@ -2524,6 +2525,8 @@ void SubmitBatchOnQueue(ID3D12CommandQueue* queue, ExecuteCommandListsFn origExe
 	gBridge.lastSignaledBridgeFence.store(signalVal, std::memory_order_release);
 
 	// 3) D3D12 waits on Vulkan completion (GPU-side wait, zero CPU stall).
+	StallWatchdog::RecordModFence(useFence, signalVal);
+	StallWatchdog::RecordGpuWait("vk_wmma_shared_wait", useFence, signalVal);
 	queue->Wait(useFence, signalVal);
 
 	uint64_t batchDoneFence = signalVal;

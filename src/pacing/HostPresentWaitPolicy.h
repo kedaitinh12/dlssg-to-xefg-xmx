@@ -176,6 +176,22 @@ class HostWaitScheduler
 public:
 	static constexpr int32_t kSampleCount = 15;
 	static constexpr int64_t kSpinMarginNs = 400000;        // 400 us final spin window
+	static constexpr uint32_t kTimerWaitSafetyMarginMs = 250u;
+	static constexpr uint32_t kTimerWaitMinMs = 50u;
+	static constexpr uint32_t kTimerWaitMaxMs = 5000u;
+
+	static uint32_t ComputeBoundedTimerWaitMs(int64_t sleep100ns) noexcept
+	{
+		if (sleep100ns <= 0)
+			return kTimerWaitMinMs;
+		const uint64_t sleepMs = static_cast<uint64_t>((sleep100ns + 9999) / 10000);
+		const uint64_t bounded = sleepMs + kTimerWaitSafetyMarginMs;
+		if (bounded < kTimerWaitMinMs)
+			return kTimerWaitMinMs;
+		if (bounded > kTimerWaitMaxMs)
+			return kTimerWaitMaxMs;
+		return static_cast<uint32_t>(bounded);
+	}
 	static constexpr int64_t kIdleResetNs = 500000000;      // 500 ms gap resets state
 	static constexpr int64_t kMaxValidPeriodNs = 500000000; // ignore > 500 ms stalls
 	static constexpr uint32_t kMaxCatchupSlots = 3u;

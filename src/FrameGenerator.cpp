@@ -9,6 +9,7 @@
 #include "Log.h"
 #include "MfgKernels.h"
 #include "MfgPort/Cuda/CudaPolicy.h"
+#include "StallWatchdog.h"
 #include "MfgPort/Cuda/cuda_route.h"
 #include "MfgPort/Cuda/OverlayNative.h"
 #include "MfgPort/AdapterIdentity.h"
@@ -349,7 +350,8 @@ namespace IntelDirectBridge
 		const uint64_t bridgeVal = ++gBridge.bridgeFenceValue;
 		if (FAILED(callerQueue->Signal(gBridge.bridgeFence.Get(), bridgeVal)))
 			return;
-		if (FAILED(gBridge.directQueue->Wait(gBridge.bridgeFence.Get(), bridgeVal)))
+		StallWatchdog::RecordGpuWait("fg_direct_bridge_wait", gBridge.bridgeFence.Get(), bridgeVal);
+	if (FAILED(gBridge.directQueue->Wait(gBridge.bridgeFence.Get(), bridgeVal)))
 			return;
 
 		const uint32_t slot = gBridge.ringIndex % kDirectRingSize;
@@ -410,7 +412,9 @@ namespace IntelDirectBridge
 			gBridge.slotSrcOutputKeepAlive[slot] = std::move(job.srcOutput);
 			++gBridge.ringIndex;
 			gBridge.totalExecuted.fetch_add(1u, std::memory_order_relaxed);
-			callerQueue->Wait(gBridge.directFence.Get(), doneVal);
+			StallWatchdog::RecordModFence(gBridge.directFence.Get(), doneVal);
+		StallWatchdog::RecordGpuWait("fg_caller_direct_wait", gBridge.directFence.Get(), doneVal);
+		callerQueue->Wait(gBridge.directFence.Get(), doneVal);
 		}
 	}
 
@@ -925,6 +929,7 @@ FrameGenerator::Context::~Context()
 
 	if (handle)
 	{
+		StallWatchdog::OnContextInactive();
 		xefg_wmma::OnContextDestroyed(handle);
 		if (auto result = XeFG::Destroy(handle); result != XEFGD_RESULT_SUCCESS)
 			Log::Warn("XeFG Destroy error: {}", result);
@@ -2226,6 +2231,7 @@ bool FrameGenerator::CreateContext()
 	xefg_wmma::ResetFallbackFlowShaderSetLog();
 	xefg_wmma::ResetRsOverrideStats();
 	xefg_cuda::ResetPsoHookStats();
+	xefg_cuda::ResetResidencyPriorityStats();
 	xefg_dp4a_port::ResetPipelineStats();
 	const auto vendorIds = ResolveRealVendorIds(device.Get());
 	const bool showRealVendor = RealVendorPolicy::ShouldShowRealVendorToXeFG(
@@ -2342,6 +2348,20 @@ bool FrameGenerator::CreateContext()
 			psoDiag.dot4Tagged = xefg_wmma::GetDot4TaggedLayerCount();
 			Log::Info("pso_hook {}", xefg_cuda_policy::FormatPsoHookLogJson(psoDiag));
 		}
+		{
+			const auto resStats = xefg_cuda::GetResidencyPriorityStats();
+			xefg_cuda_policy::ResidencyPriorityDiagnosticFields resDiag{};
+			resDiag.mode = static_cast<xefg_cuda_policy::ResidencyPriorityMode>(resStats.mode);
+			resDiag.calls = resStats.calls;
+			resDiag.objects = resStats.objects;
+			resDiag.high = resStats.high;
+			resDiag.maxRequested = resStats.maxRequested;
+			Log::Info("residency_priority {}", xefg_cuda_policy::FormatResidencyPriorityLogJson(resDiag));
+		}
+		StallWatchdog::OnContextReady(
+			[](const std::string& json) noexcept { Log::Info("stall {}", json); },
+			[]() noexcept -> const char* { return xefg_cuda::Enabled() ? "cuda" : "dxil"; },
+			[]() -> std::string { return xefg_cuda::WrappedOwner(); });
 		D3D12VulkanWmma::LogVramSnapshot(device.Get(), "context_ready");
 	}
 
@@ -5072,6 +5092,7 @@ void FrameGenerator::NativeExecBench::ResolvePair(ID3D12GraphicsCommandList* cmd
 
 NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params)
 {
+	StallWatchdog::ScopedEvaluate stallEvaluateScope;
 	if (!vkd3dInterop)
 	{
 		D3D12QueueFence::Install(device.Get());

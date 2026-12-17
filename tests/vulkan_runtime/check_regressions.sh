@@ -583,4 +583,40 @@ assert 'Log::Info("pso_hook {}", xefg_cuda_policy::FormatPsoHookLogJson(psoDiag)
 assert 'Log::Info("pso_hook {}", xefg_cuda_policy::FormatPsoHookLogJson(psoDiag))' in ho
 assert "xefg_cuda::ResetPsoHookStats();" in fg and "xefg_cuda::ResetPsoHookStats();" in ho
 assert "xefg_dp4a_port::ResetPipelineStats();" in fg and "xefg_dp4a_port::ResetPipelineStats();" in ho
+
+# v17r106: Phần A (XEFG_RESIDENCY_PRIORITY) & Phần B (diagnostic-only StallWatchdog + bounded HostPresentWait)
+sw_h = (Path("$root/src/StallWatchdog.h")).read_text()
+hp_cpp = (Path("$root/src/pacing/HostPresentWait.cpp")).read_text()
+hp_h = (Path("$root/src/pacing/HostPresentWaitPolicy.h")).read_text()
+qf_h = (Path("$root/src/D3D12QueueFence.h")).read_text()
+eg_h = (Path("$root/src/MfgPort/ExecuteGuard.h")).read_text()
+vw_cpp = (Path("$root/src/vulkan/D3D12VulkanWmma.cpp")).read_text()
+
+assert "kSetResidencyPriority = 46" in cr_cpp
+assert "HookSetResidencyPriority" in cr_cpp
+assert "XEFG_RESIDENCY_PRIORITY" in cr_cpp
+assert "FormatResidencyPriorityLogJson(" in cp_h
+assert 'Log::Info("residency_priority {}", xefg_cuda_policy::FormatResidencyPriorityLogJson(resDiag))' in fg
+assert 'Log::Info("residency_priority {}", xefg_cuda_policy::FormatResidencyPriorityLogJson(resDiag))' in ho
+assert "xefg_cuda::ResetResidencyPriorityStats();" in fg and "xefg_cuda::ResetResidencyPriorityStats();" in ho
+
+# Diagnostic-only watchdog: must never call ->Signal( on a fence for auto-recovery
+assert "->Signal(" not in sw_h
+assert "XEFG_TEST_FENCE_STALL_MS" in sw_h
+assert "fg_direct_bridge_wait" in fg and "fg_caller_direct_wait" in fg
+assert "vk_wmma_shared_wait" in vw_cpp
+assert "StallWatchdog::RecordModFence(" in qf_h
+assert "StallWatchdog::ScopedExecute" in eg_h
+assert "StallWatchdog::ScopedEvaluate" in fg
+assert "StallWatchdog::OnContextReady(" in fg and "StallWatchdog::OnContextReady(" in ho
+
+# No WaitForSingleObject(..., INFINITE) on frame hot paths
+assert "ComputeBoundedTimerWaitMs" in hp_h and "ComputeBoundedTimerWaitMs" in hp_cpp
+import re
+for hot_path in (hp_cpp, fg, qf_h, ho):
+    assert not re.search(r"WaitForSingleObject\s*\([^;]*\bINFINITE\b", hot_path)
+# v17r106 review: OriginOf's provider is a frame distance (-1 = none), never used as a bool
+crc = Path("$root/src/MfgPort/Cuda/cuda_route.cpp").read_text()
+assert "isProvider = OriginOf(caller).provider;" not in crc
+assert "OriginOf(caller).provider >= 0" in crc
 PY

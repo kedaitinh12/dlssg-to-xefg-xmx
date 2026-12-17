@@ -9,6 +9,8 @@
 #include <string>
 #include <string_view>
 
+#include "../StallWatchdog.h"
+
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 #include <Windows.h>
 #include <psapi.h>
@@ -190,6 +192,7 @@ inline xefgd_result_t InvokeOrigExecuteSafe(ExecuteFn fn, xefgd_handle_t context
 inline xefgd_result_t DetourExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdList,
 	const xefgd_exec_params_t* params)
 {
+	StallWatchdog::ScopedExecute stallExecuteScope;
 	CallContext* ctx = gActiveContext;
 	CallContext hostCtx{};
 	if (!ctx)
