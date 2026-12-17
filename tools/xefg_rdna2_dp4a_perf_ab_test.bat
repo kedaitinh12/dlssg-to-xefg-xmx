@@ -107,6 +107,11 @@ for /f "tokens=3*" %%A in ('findstr /c:"dp4a_performance \"matrix\"" "%LOG%"') d
 for /f "tokens=3*" %%A in ('findstr /c:"fallback \"share_flows\"" "%LOG%"') do set "FLAGS=%%B"
 set "PORT=none"
 findstr /c:"\"port\":\"dot\"" "%LOG%" >nul && set "PORT=partial"
+set /a NPARTS=0
+findstr /c:"dp4a_port_active" "%LOG%" | findstr /c:"\"part\":\"coarse\"" >nul && set /a NPARTS+=1
+findstr /c:"dp4a_port_active" "%LOG%" | findstr /c:"\"part\":\"refine\"" >nul && set /a NPARTS+=1
+findstr /c:"dp4a_port_active" "%LOG%" | findstr /c:"\"part\":\"unet\"" >nul && set /a NPARTS+=1
+if %NPARTS% GTR 0 set "PORT=%NPARTS%/3"
 findstr /c:"\"parts\":\"3/3\"" "%LOG%" >nul && set "PORT=3/3"
 set "DP4ASTATE=ok"
 findstr /c:"dp4a_performance \"state\":\"fell_back\"" "%LOG%" >nul && set "DP4ASTATE=FELL_BACK"
