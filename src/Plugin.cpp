@@ -895,6 +895,15 @@ namespace
 				const auto hint = xefg_dp4a_perf::GetMenuHint();
 				if (!hint.empty())
 					Yellow(hint.c_str());
+				if (xefg_dp4a_perf::ShouldShowRetryButton(path, xefg_dp4a_perf::IsLatchedOff(), xefg_dp4a_perf::IsFallenBack()))
+				{
+					if (api->Button("Retry##Dp4aPerfRetry"))
+					{
+						xefg_dp4a_perf::RetryAfterLatch();
+					}
+					HelpMarker("Clears the DP4A Performance crash latch and retries immediately.\n"
+							   "If the game crashes again within the first ~120 frames, it will pause again.");
+				}
 			}
 			if (!wmmaDisabled && isD3D12)
 			{

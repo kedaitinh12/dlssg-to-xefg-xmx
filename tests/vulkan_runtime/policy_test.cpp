@@ -5062,6 +5062,22 @@ int main()
 		CHECK(FormatDegradedMenuHint(true, false, "").find("XEFG_DP4A_PERFORMANCE_FORCE=1") != std::string::npos);
 		CHECK(FormatDegradedMenuHint(false, true, "execute_error").find("execute_error") != std::string::npos);
 		CHECK(FormatDegradedMenuHint(false, false, "").empty());
+
+		// v17r107: explicit latched/fell-back Network path log formatter & in-menu Retry button visibility
+		CHECK(FormatNetworkPathLogName("DP4A Performance", kPathDp4aPerformance, true, false) ==
+			"DP4A Performance (latched -> Fallback (DP4a))");
+		CHECK(FormatNetworkPathLogName("DP4A Performance", kPathDp4aPerformance, false, true) ==
+			"DP4A Performance (fell back -> Fallback (DP4a))");
+		CHECK(FormatNetworkPathLogName("DP4A Performance", kPathDp4aPerformance, true, true) ==
+			"DP4A Performance (latched -> Fallback (DP4a))");
+		CHECK(FormatNetworkPathLogName("DP4A Performance", kPathDp4aPerformance, false, false) ==
+			"DP4A Performance");
+		CHECK(FormatNetworkPathLogName("Fallback (DP4a)", kPathFallback, true, true) ==
+			"Fallback (DP4a)");
+		CHECK(ShouldShowRetryButton(kPathDp4aPerformance, true, false));
+		CHECK(ShouldShowRetryButton(kPathDp4aPerformance, false, true));
+		CHECK(!ShouldShowRetryButton(kPathDp4aPerformance, false, false));
+		CHECK(!ShouldShowRetryButton(kPathFallback, true, true));
 	}
 
 	// v17r68a: vkd3d-proton D3D12-to-Vulkan interop gate & frame-pair side-switch policy

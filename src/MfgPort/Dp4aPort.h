@@ -37,6 +37,7 @@ void InitCrashLatch(const LUID& adapterLuid, uint32_t deviceId) noexcept;
 bool IsLatchedOff() noexcept;
 bool IsFallenBack() noexcept;
 bool IsDegradedToFallback() noexcept;
+bool RetryAfterLatch() noexcept;
 void NoteExecuteOutcome(bool dp4aPerfActive, bool anyFeatureActive, bool executeFailed, bool guardException) noexcept;
 void NotifyCleanExit() noexcept;
 void RecordDp4aPerfRuntime(bool shareFlows, bool flowUp, bool paddedSplat,

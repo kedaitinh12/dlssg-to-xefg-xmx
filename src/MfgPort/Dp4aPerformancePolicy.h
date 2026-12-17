@@ -568,6 +568,27 @@ inline std::string FormatFallbackLogFields(bool shareFlows, bool flowUp, bool pa
 	return out;
 }
 
+// Log-line network path formatter: makes latched/fallen-back degradation explicit in
+// "Network path: ..., model 18" instead of printing plain "DP4A Performance" while running Fallback.
+inline std::string FormatNetworkPathLogName(
+	std::string_view basePathName, int32_t effectivePath, bool latchedOff, bool fellBack)
+{
+	std::string out(basePathName);
+	if (effectivePath != kPathDp4aPerformance)
+		return out;
+	if (latchedOff)
+		out += " (latched -> Fallback (DP4a))";
+	else if (fellBack)
+		out += " (fell back -> Fallback (DP4a))";
+	return out;
+}
+
+// Show the in-menu Retry button whenever DP4A Performance is selected but degraded to Fallback.
+inline constexpr bool ShouldShowRetryButton(int32_t selectedPath, bool latchedOff, bool fellBack) noexcept
+{
+	return selectedPath == kPathDp4aPerformance && (latchedOff || fellBack);
+}
+
 // Menu hint shown below the Network path combo when DP4A Performance is latched off or fell back.
 inline std::string FormatDegradedMenuHint(bool latchedOff, bool fellBack, std::string_view fallbackReason)
 {

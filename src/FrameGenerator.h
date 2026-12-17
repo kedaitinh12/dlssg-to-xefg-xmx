@@ -237,6 +237,7 @@ private:
 	// The menu path last seen, and the route launches since the context or the path changed. A few generated frames
 	// later they say whether the selected path really runs on tensor cores
 	int32_t loggedPath = -1;
+	int32_t loggedDp4aDegradedState = 0; // 0=normal, 1=latched, 2=fell_back
 	uint64_t routeLaunches = 0;
 	uint32_t routeFrames = 0;
 	bool routeReported = false;

@@ -3174,12 +3174,18 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	// XMX Port and CUDA share model 16 on native D3D12 without a context change; WMMA toggles wanted.useWmmaBridge above.
 	// Log the switch, and say whether it took effect below
 	const auto path = EffectiveD3D12Path(Plugin::xmxSupport.load(std::memory_order_relaxed) == Plugin::XmxSupport::Supported);
-	const bool pathChanged = (int32_t)path != loggedPath;
+	const bool dp4aLatched = (path == Plugin::Path::Dp4aPerformance) && xefg_dp4a_perf::IsLatchedOff();
+	const bool dp4aFellBack = (path == Plugin::Path::Dp4aPerformance) && xefg_dp4a_perf::IsFallenBack();
+	const int32_t dp4aDegradedState = dp4aLatched ? 1 : (dp4aFellBack ? 2 : 0);
+	const bool pathChanged = (int32_t)path != loggedPath || dp4aDegradedState != loggedDp4aDegradedState;
 
 	if (pathChanged)
 	{
 		loggedPath = (int32_t)path;
-		Log::Info("Network path: {}, model {}", Plugin::PathName(path), wanted.model);
+		loggedDp4aDegradedState = dp4aDegradedState;
+		const auto displayPath = xefg_dp4a_perf::FormatNetworkPathLogName(
+			Plugin::PathName(path), static_cast<int32_t>(path), dp4aLatched, dp4aFellBack);
+		Log::Info("Network path: {}, model {}", displayPath, wanted.model);
 
 		// A switch can retry a context that failed to start
 		createFailed = false;

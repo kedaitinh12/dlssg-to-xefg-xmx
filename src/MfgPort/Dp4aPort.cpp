@@ -185,6 +185,9 @@ void InitCrashLatch(const LUID& adapterLuid, uint32_t deviceId) noexcept
 			}
 		}
 
+		// Save key before the LatchedOff early return so RetryAfterLatch() can re-arm the latch properly.
+		gLatchKey = curKey;
+
 		const auto decision = xefg_crash_latch::EvaluateCrashLatch(stored, curKey, forceOverride);
 		if (decision == xefg_crash_latch::CrashLatchDecision::LatchedOff)
 		{
@@ -202,7 +205,6 @@ void InitCrashLatch(const LUID& adapterLuid, uint32_t deviceId) noexcept
 		}
 
 		// Do NOT arm the latch file yet — it arms only on the first Execute with at least one active feature.
-		gLatchKey = curKey;
 	}
 	catch (...)
 	{
@@ -222,6 +224,38 @@ bool IsFallenBack() noexcept
 bool IsDegradedToFallback() noexcept
 {
 	return IsLatchedOff() || IsFallenBack();
+}
+
+bool RetryAfterLatch() noexcept
+{
+	bool wasLatched = false;
+	bool wasFallenBack = false;
+	{
+		std::scoped_lock lock(gLatchMutex);
+		wasLatched = gLatchedOff.load(std::memory_order_acquire);
+		wasFallenBack = gFallenBack.load(std::memory_order_acquire);
+		if (!wasLatched && !wasFallenBack)
+			return false;
+		gLatchedOff.store(false, std::memory_order_release);
+		gFallenBack.store(false, std::memory_order_release);
+		gFallbackReason.clear();
+		gConsecutiveFailures = 0u;
+		gLatchTracker = LatchTracker{};
+		gLoggedDp4aPerf.store(false, std::memory_order_release);
+		gLoggedDp4aDotPortReady.store(false, std::memory_order_release);
+		gLoggedFellBack.store(false, std::memory_order_release);
+		gObservedBits.store(0u, std::memory_order_release);
+	}
+	DeleteCrashLatchFile();
+	try
+	{
+		EmitLog("dp4a_performance",
+			FormatDp4aPerfStateLog("retry_requested", wasLatched ? "menu_retry_latch" : "menu_retry_fallback"));
+	}
+	catch (...)
+	{
+	}
+	return true;
 }
 
 void NoteExecuteOutcome(bool dp4aPerfActive, bool anyFeatureActive, bool executeFailed, bool guardException) noexcept
