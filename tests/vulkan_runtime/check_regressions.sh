@@ -731,6 +731,22 @@ for _fn in _glob.glob("$root/src/**/*.cpp", recursive=True):
         if _re.search(r'Log(::Info|::Warn)?\("[a-z0-9_]+ "[a-z_]+":', _l):
             _bad.append(f"{_fn}:{_i}")
 assert not _bad, "unescaped JSON quotes in log literal: " + ", ".join(_bad[:5])
+
+# v17r117 (C1a): MFG direct-write to game output at frameIndex == 1
+fg_h = Path("$root/src/FrameGenerator.h").read_text()
+fg_cpp = Path("$root/src/FrameGenerator.cpp").read_text()
+vp_h = Path("$root/src/vulkan/VulkanPolicy.h").read_text()
+mc_h = Path("$root/src/Timing/MfgCopiesPolicy.h").read_text()
+assert "mfgDirectOut0" in fg_h and "mfgDirectArray[MaxFrames]" in fg_h and "mfgDirectPair" in fg_h
+assert "ShouldUseMfgDirectFirst(" in vp_h and "ParseMfgDirectOutputEnv(" in vp_h
+assert "XEFG_MFG_DIRECT_OUTPUT" in fg_cpp
+assert "params.ppOutputs = context->mfgDirectArray;" in fg_cpp
+assert "params.pOutputBases = context->outputBases;" in fg_cpp
+assert "mfgIn.useIntelDirectBridge = useIntelDirectBridge;" in fg_cpp
+assert "mfgDirectFirst={}" in fg_cpp
+clear_fn = fg_cpp.split("FrameGenerator::Context::ClearMfgDirectPair()")[1].split("FrameGenerator::Context::~Context()")[0]
+assert "DeferredDestroy::Add(" in clear_fn and ".Reset()" not in clear_fn, "mfgDirectOut0 must use fence-deferred release"
+assert "direct_first" in mc_h and "direct_first_reason" in mc_h and "out_ptr_stable" in mc_h
 PY
 
 python3 "$root/tests/vulkan_runtime/check_dp4a_vulkan_manifest.py"

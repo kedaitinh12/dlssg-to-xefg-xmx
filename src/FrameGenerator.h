@@ -109,6 +109,13 @@ private:
 		FgResetPolicy::GameResetStormDetector resetStormDetector;
 		uint32_t batchGeneratedThrough = 0;
 		bool directOutput = false;
+		// C1 (v17r117): MFG direct-write to game output at frameIndex == 1.
+		// Held alive with AddRef and fence-deferred release across the entire pair.
+		ComPtr<ID3D12Resource> mfgDirectOut0;
+		ID3D12Resource* mfgDirectArray[MaxFrames]{};
+		bool mfgDirectPair = false;
+		const char* mfgDirectReason = "none";
+		void ClearMfgDirectPair();
 		VulkanPolicy::Subrect2D outputInterpolatedSubrect{};
 		bool hasOutputInterpolatedSubrect = false;
 		bool hudlessMismatchLogged = false;
@@ -214,7 +221,8 @@ private:
 	void CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params);
 	InterpolateResult Interpolate(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* output,
 		D3D12_RESOURCE_DESC outputDesc, uint32_t frameIndex, uint32_t frameCount,
-		float interpolationTime = 0.0f, bool callerRecording = false);
+		float interpolationTime = 0.0f, bool callerRecording = false,
+		ID3D12Resource* outputReal = nullptr, ID3D12Resource* backbuffer = nullptr);
 
 	ComPtr<ID3D12Device> device;
 	bool vkd3dInterop = false;

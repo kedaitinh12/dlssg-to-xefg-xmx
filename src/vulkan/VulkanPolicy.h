@@ -2960,6 +2960,89 @@ namespace VulkanPolicy
 		return true;
 	}
 
+	// C1 (v17r117): MFG direct-write to game output texture at frameIndex == 1.
+	// Decided once at frameIndex == 1 and held across the entire pair using Context::mfgDirectArray.
+	// C1a ships opt-in (defaultEnabled = false, XEFG_MFG_DIRECT_OUTPUT=1 enables);
+	// C1b flips defaultEnabled = true (XEFG_MFG_DIRECT_OUTPUT=0 disables).
+	enum class MfgDirectEnvMode : uint8_t
+	{
+		Unset = 0,
+		Off = 1,
+		On = 2,
+	};
+
+	inline MfgDirectEnvMode ParseMfgDirectOutputEnv(std::string_view value) noexcept
+	{
+		if (value.empty())
+			return MfgDirectEnvMode::Unset;
+		if (value == "0" || value == "false" || value == "FALSE" || value == "False" ||
+		    value == "off" || value == "OFF" || value == "Off")
+			return MfgDirectEnvMode::Off;
+		if (value == "1" || value == "true" || value == "TRUE" || value == "True" ||
+		    value == "on" || value == "ON" || value == "On")
+			return MfgDirectEnvMode::On;
+		return MfgDirectEnvMode::Unset;
+	}
+
+	struct MfgDirectInput
+	{
+		uint32_t frameCount = 1u;
+		uint32_t frameIndex = 1u;
+		MfgDirectEnvMode envMode = MfgDirectEnvMode::Unset;
+		bool defaultEnabled = false;
+		bool allowDirectModel = true;
+		bool useVulkanWmma = false;
+		bool customInterpTime = false;
+		bool useIntelDirectBridge = false;
+		bool hasOutput = false;
+		bool outputHasUav = false;
+		bool outputSampleCount1 = false;
+		bool outputLayoutUnknown = false;
+		bool formatMatches = false;
+		bool hudUavCompat = true;
+		bool sizeMatchesSlot1 = false;
+		bool aliasesOutputReal = false;
+		bool aliasesOtherResource = false;
+		bool strictSubrect = false;
+	};
+
+	struct MfgDirectDecision
+	{
+		bool use = false;
+		const char* reason = "none";
+	};
+
+	constexpr MfgDirectDecision ShouldUseMfgDirectFirst(const MfgDirectInput& in) noexcept
+	{
+		if (in.frameCount <= 1u || in.frameIndex != 1u)
+			return { false, "not_mfg_first" };
+		const bool envEnabled = (in.envMode == MfgDirectEnvMode::On) ||
+			(in.envMode == MfgDirectEnvMode::Unset && in.defaultEnabled);
+		if (!envEnabled)
+			return { false, "env_off" };
+		if (!in.allowDirectModel)
+			return { false, "model_disallowed" };
+		if (in.useVulkanWmma)
+			return { false, "vk_wmma" };
+		if (in.customInterpTime)
+			return { false, "custom_interp" };
+		if (in.useIntelDirectBridge)
+			return { false, "intel_bridge" };
+		if (!in.hasOutput || !in.outputHasUav || !in.outputSampleCount1 || !in.outputLayoutUnknown)
+			return { false, "no_uav" };
+		if (!in.formatMatches || !in.hudUavCompat)
+			return { false, "fmt_mismatch" };
+		if (!in.sizeMatchesSlot1)
+			return { false, "size_mismatch" };
+		if (in.aliasesOutputReal)
+			return { false, "alias_output_real" };
+		if (in.aliasesOtherResource)
+			return { false, "alias_resource" };
+		if (in.strictSubrect)
+			return { false, "strict_subrect" };
+		return { true, "ok" };
+	}
+
 	// Intel native XMX (model 17, libxess_fg.dll) runs on a DIRECT command queue inside Intel's
 	// own xefg_swapchain (as used by OptiScaler's native XeFG output), whereas Streamline sl.dlss_g
 	// invokes NGX EvaluateFeature on an async COMPUTE command list (D3D12_COMMAND_LIST_TYPE_COMPUTE).

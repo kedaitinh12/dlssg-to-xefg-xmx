@@ -916,6 +916,14 @@ void FrameGenerator::LogOverlayExit() noexcept
 		OverlayUnwrapStats::TotalCount(), OverlayUnwrapStats::LastWrapper());
 }
 
+void FrameGenerator::Context::ClearMfgDirectPair()
+{
+	if (mfgDirectOut0)
+		DeferredDestroy::Add(std::make_shared<ComPtr<ID3D12Resource>>(std::move(mfgDirectOut0)));
+	std::fill(std::begin(mfgDirectArray), std::end(mfgDirectArray), nullptr);
+	mfgDirectPair = false;
+}
+
 FrameGenerator::Context::~Context()
 {
 	for (auto& out : outputs)
@@ -2170,6 +2178,8 @@ bool FrameGenerator::CreateContext()
 			context = std::move(parked->context);
 			context->retiredForReplacement = false;
 			context->pairValid = false;
+			context->ClearMfgDirectPair();
+			context->mfgDirectReason = "none";
 			for (auto& f : context->frames)
 				f.valid = false;
 			context->batchGeneratedThrough = 0;
@@ -3266,6 +3276,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 				for (auto& f : context->frames)
 					f.valid = false;
 				context->pairValid = false;
+				context->ClearMfgDirectPair();
 			}
 			wmmaExitPending = false;
 			exitWaitFrames = 0;
@@ -3502,6 +3513,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			f.valid = false;
 		}
 		context->pairValid = false;
+		context->ClearMfgDirectPair();
 		context->batchGeneratedThrough = 0;
 		context->sharedTexturesMode = wantShared;
 		context->wmmaFallbackTouchedShared = false;
@@ -4063,6 +4075,8 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		resetMask |= FgResetPolicy::kHudlessMismatch;
 
 	context->pairValid = captured && previous.valid && !reset && !inUiCooldown && !hudlessMismatch;
+	if (!context->pairValid)
+		context->ClearMfgDirectPair();
 	if (captured && previous.valid && context->resetLogTracker.Observe(context->pairValid, resetMask))
 		Log::Info("fg_reset \"reason\":\"{}\"", FgResetPolicy::FormatReasons(resetMask));
 	if (captured && warp_probe::IsEnabled())
@@ -4073,7 +4087,8 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 }
 
 FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* output,
-	D3D12_RESOURCE_DESC outputDesc, uint32_t frameIndex, uint32_t frameCount, float interpolationTime, bool callerRecording)
+	D3D12_RESOURCE_DESC outputDesc, uint32_t frameIndex, uint32_t frameCount, float interpolationTime, bool callerRecording,
+	ID3D12Resource* outputReal, ID3D12Resource* backbuffer)
 {
 	if (!context)
 		return InterpolateResult::NoContext;
@@ -4161,6 +4176,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	}();
 	// Zero-copy in-place UAV fast-path for 2x FG (frameCount == 1) when the game's output texture is directly UAV-compatible.
 	// Disabled by default for Intel native XMX so CM output shaders write to our private UAV texture first.
+	const D3D12_RESOURCE_DESC rawOutputDesc = outputDesc;
 	const bool canWriteDirect = !useVulkanWmma &&
 		VulkanPolicy::AllowDirectOutputForModel(settings.model, XeFGXmxModel, envForceIntelNativeDirect) &&
 		frameCount == 1 && frameIndex == 1 && output != nullptr &&
@@ -4296,6 +4312,11 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			reinterpret_cast<ID3D12Resource* const*>(context->outputs), context->outputBases, frameCount,
 			output, OutputState, callerRecording))
 		{
+			if (frameCount > 1)
+			{
+				context->ClearMfgDirectPair();
+				context->mfgDirectReason = "vk_wmma";
+			}
 			currentExecRoute = ActiveExecRoute::VulkanWmma;
 			currentExecRouteReason = "hardware_wmma";
 			context->batchGeneratedThrough = frameCount;
@@ -4379,10 +4400,93 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			return 1; // forced
 		return 0;
 	}();
-	if (currentExecRoute == ActiveExecRoute::D3D12Dxil &&
+	const bool useIntelDirectBridge = currentExecRoute == ActiveExecRoute::D3D12Dxil &&
 		VulkanPolicy::ShouldUseIntelNativeDirectQueueBridge(
 			settings.model, XeFGXmxModel, execCmdType == D3D12_COMMAND_LIST_TYPE_COMPUTE,
-			needsPostHudComposite, needsSplitCompare, envDirectQueueMode < 0, envDirectQueueMode > 0))
+			needsPostHudComposite, needsSplitCompare, envDirectQueueMode < 0, envDirectQueueMode > 0);
+
+	// C1a (v17r117): opt-in MFG direct-write to game output at frameIndex == 1 (XEFG_MFG_DIRECT_OUTPUT=1).
+	// Decided once at frameIndex == 1 and held across the entire pair via context->mfgDirectArray.
+	static const VulkanPolicy::MfgDirectEnvMode envMfgDirectMode = []() noexcept {
+		char buf[16]{};
+		const DWORD len = GetEnvironmentVariableA("XEFG_MFG_DIRECT_OUTPUT", buf, static_cast<DWORD>(std::size(buf)));
+		if (len == 0 || len >= std::size(buf))
+			return VulkanPolicy::MfgDirectEnvMode::Unset;
+		return VulkanPolicy::ParseMfgDirectOutputEnv(std::string_view(buf, len));
+	}();
+	if (frameCount > 1)
+	{
+		if (frameIndex == 1)
+		{
+			context->ClearMfgDirectPair();
+			VulkanPolicy::MfgDirectInput mfgIn{};
+			mfgIn.frameCount = frameCount;
+			mfgIn.frameIndex = frameIndex;
+			mfgIn.envMode = envMfgDirectMode;
+			mfgIn.defaultEnabled = false; // C1a: opt-in (=1); C1b flips default ON
+			mfgIn.allowDirectModel = VulkanPolicy::AllowDirectOutputForModel(settings.model, XeFGXmxModel, envForceIntelNativeDirect);
+			mfgIn.useVulkanWmma = useVulkanWmma;
+			mfgIn.customInterpTime = customInterpTime;
+			mfgIn.useIntelDirectBridge = useIntelDirectBridge;
+			mfgIn.hasOutput = (output != nullptr);
+			mfgIn.outputHasUav = (rawOutputDesc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0;
+			mfgIn.outputSampleCount1 = (rawOutputDesc.SampleDesc.Count == 1);
+			mfgIn.outputLayoutUnknown = (rawOutputDesc.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN);
+			mfgIn.formatMatches = (TypedFormat(rawOutputDesc.Format) == settings.format);
+			mfgIn.hudUavCompat = (!needsPostHudComposite || HudTierPass::IsUavCompatibleFormat(rawOutputDesc.Format));
+			if (context->outputs[1])
+			{
+				const auto slot1Desc = context->outputs[1]->GetDesc();
+				mfgIn.sizeMatchesSlot1 = (rawOutputDesc.Width == slot1Desc.Width && rawOutputDesc.Height == slot1Desc.Height);
+			}
+			mfgIn.aliasesOutputReal = (output != nullptr && outputReal != nullptr && output == outputReal);
+			if (output != nullptr)
+			{
+				bool aliasOther = (output == backbuffer) ||
+					(output == context->frames[0].hudless.Get()) || (output == context->frames[1].hudless.Get()) ||
+					(output == context->frames[0].matchedHudless) || (output == context->frames[1].matchedHudless);
+				for (uint32_t i = 0; !aliasOther && i < MaxFrames; ++i)
+				{
+					if (output == context->outputs[i].Get())
+						aliasOther = true;
+				}
+				mfgIn.aliasesOtherResource = aliasOther;
+			}
+			mfgIn.strictSubrect = context->hasOutputInterpolatedSubrect &&
+				VulkanPolicy::IsStrictSubrect(context->outputInterpolatedSubrect,
+					static_cast<uint32_t>(rawOutputDesc.Width), rawOutputDesc.Height);
+
+			const auto mfgDec = VulkanPolicy::ShouldUseMfgDirectFirst(mfgIn);
+			context->mfgDirectReason = mfgDec.reason;
+			if (mfgDec.use)
+			{
+				context->mfgDirectOut0 = output;
+				context->mfgDirectArray[0] = context->mfgDirectOut0.Get();
+				for (uint32_t i = 1; i < frameCount && i < MaxFrames; ++i)
+					context->mfgDirectArray[i] = context->outputs[i].Get();
+				context->mfgDirectPair = true;
+				context->directOutput = true;
+				params.ppOutputs = context->mfgDirectArray;
+			}
+			else
+			{
+				context->directOutput = false;
+			}
+		}
+		else
+		{
+			context->directOutput = false;
+			if (context->mfgDirectPair)
+				params.ppOutputs = context->mfgDirectArray;
+		}
+	}
+	else if (frameIndex == 1)
+	{
+		context->ClearMfgDirectPair();
+		context->mfgDirectReason = "not_mfg_first";
+	}
+
+	if (useIntelDirectBridge)
 	{
 		const bool logFirst = !context->loggedFirstExecute;
 		ID3D12Resource* srcOut = canWriteDirect ? output : context->outputs[frameIndex - 1].Get();
@@ -4390,7 +4494,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 				device.Get(), cmdList, unwrappedCmdList.Get(), context, context->handle,
 				params, canWriteDirect ? 1u : frameCount, interpolationTime,
 				srcOut, output, OutputState, logFirst, settings.model, context->activeModel,
-				frameCount, context->maxInterpolatedFrames, static_cast<uint32_t>(outputDesc.Flags)))
+				frameCount, context->maxInterpolatedFrames, static_cast<uint32_t>(rawOutputDesc.Flags)))
 		{
 			if (logFirst)
 				context->loggedFirstExecute = true;
@@ -4407,11 +4511,11 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			: (execCmdType == D3D12_COMMAND_LIST_TYPE_COMPUTE ? "COMPUTE" : "OTHER");
 		const auto& curF = context->frames[context->current];
 		const auto mvDesc = curF.mvecs ? curF.mvecs->GetDesc() : (curF.depth ? curF.depth->GetDesc() : D3D12_RESOURCE_DESC{});
-		Log::Info("First XeFG::Execute: model={} (active={}), render={}x{}, output={}x{}, cmdList={} ({}), unwrapped={}, canWriteDirect={}, frameCount={}, initMaxFrames={}, outputFlags={:#x}",
+		Log::Info("First XeFG::Execute: model={} (active={}), render={}x{}, output={}x{}, cmdList={} ({}), unwrapped={}, canWriteDirect={}, mfgDirectFirst={}, frameCount={}, initMaxFrames={}, outputFlags={:#x}",
 			settings.model, context->activeModel, static_cast<uint32_t>(mvDesc.Width), static_cast<uint32_t>(mvDesc.Height),
 			settings.width, settings.height, cmdTypeName, static_cast<int>(execCmdType),
-			unwrappedCmdList != nullptr, canWriteDirect, frameCount, context->maxInterpolatedFrames,
-			static_cast<uint32_t>(outputDesc.Flags));
+			unwrappedCmdList != nullptr, canWriteDirect, context->mfgDirectPair, frameCount, context->maxInterpolatedFrames,
+			static_cast<uint32_t>(rawOutputDesc.Flags));
 	}
 
 	// v17r38: native D3D12 wmma_gpu_bench (WmmaGpuBench / XEFG_WMMA_GPU_BENCH=1); never on the Vulkan bridge route.
@@ -4806,6 +4910,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		return InterpolateResult::Warning;
 	}
 
+	// C1: errors only. A warning keeps the pair alive, and XeFG needs the same ppOutputs array for its later calls.
+	context->ClearMfgDirectPair();
 	const HRESULT removed = device ? device->GetDeviceRemovedReason() : S_OK;
 	if (FAILED(removed))
 	{
@@ -5459,6 +5565,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 			for (auto& f : context->frames)
 				f.valid = false;
 			context->pairValid = false;
+			context->ClearMfgDirectPair();
 			context->resumeReset = true;
 			++context->shareFlowsGeneration;
 			if (warp_probe::IsEnabled())
@@ -5580,7 +5687,10 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 				}
 			}
 			if (reclaimedAny)
+			{
 				context->pairValid = false;
+				context->ClearMfgDirectPair();
+			}
 		}
 	}
 
@@ -5733,7 +5843,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	// When VRAM guard steps down 3x-6x or during two-phase WMMA exit wait, skip XeFG::Execute and show the real frame
 	const auto interpWallStart = (frameIndex == 1) ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 	const auto result = (!wmmaExitPending && frameIndex <= effectiveCount)
-		? Interpolate(cmdList, output, targetDesc, frameIndex, effectiveCount, interpolationTime, callerRecording)
+		? Interpolate(cmdList, output, targetDesc, frameIndex, effectiveCount, interpolationTime, callerRecording, outputReal, backbuffer)
 		: InterpolateResult::Cooldown;
 	{
 		auto toDiagOutcome = [](InterpolateResult r) noexcept {
@@ -6054,6 +6164,10 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		copySample.didOutputRealCopy = didOutputRealCopy;
 		copySample.didCaptureCopy = didCaptureCopy;
 		copySample.didGeneratedCopy = didGeneratedCopy;
+		copySample.outputPtr = reinterpret_cast<uintptr_t>(output);
+		copySample.didDirectFirst = (context != nullptr && frameIndex == 1 && effectiveCount > 1 &&
+			context->mfgDirectPair && context->directOutput && result == InterpolateResult::Interpolated);
+		copySample.directFirstReason = (context != nullptr && context->mfgDirectReason) ? context->mfgDirectReason : "none";
 		xefg_mfg_copies::WindowSummary copySummary{};
 		if (mfgCopiesTracker.RecordEval(copySample, evalNowMs, copySummary))
 		{

@@ -31,6 +31,9 @@ struct EvalSample
 	bool didOutputRealCopy = false;
 	bool didCaptureCopy = false;
 	bool didGeneratedCopy = false;
+	uintptr_t outputPtr = 0u;
+	bool didDirectFirst = false;
+	const char* directFirstReason = "none";
 };
 
 struct WindowSummary
@@ -52,6 +55,10 @@ struct WindowSummary
 	uint64_t outputRealCopies = 0u;
 	uint64_t captureCopies = 0u;
 	uint64_t generatedCopies = 0u;
+	uint64_t directFirstCount = 0u;
+	const char* lastDirectFirstReason = "none";
+	uint64_t outPtrPairs = 0u;
+	uint64_t outPtrSameCount = 0u;
 	bool verifyEnabled = false;
 	uint64_t verifySamples = 0u;
 	uint64_t verifySame = 0u;
@@ -104,14 +111,19 @@ inline std::string FormatSummaryJson(const WindowSummary& s, const char* outFmtN
 	const char* outFmt = (outFmtName && outFmtName[0] != '\0') ? outFmtName : "UNKNOWN";
 	const char* realFmt = (outRealFmtName && outRealFmtName[0] != '\0') ? outRealFmtName : "none";
 
-	char buf[768]{};
+	const char* dfReason = (s.lastDirectFirstReason && s.lastDirectFirstReason[0] != '\0')
+		? s.lastDirectFirstReason : "none";
+	const bool outPtrStable = (s.outPtrPairs > 0u) && (s.outPtrSameCount == s.outPtrPairs);
+
+	char buf[1024]{};
 	int n = std::snprintf(buf, sizeof(buf),
 		"mfg_copies {\"real_frames\":%llu,\"evals\":%llu,\"mfg\":%u,"
 		"\"out_real_indices\":\"%s\",\"later_out_real\":%llu,"
 		"\"out_real_same_ptr\":%llu,\"bb_same_ptr\":%llu,\"both_same_ptr\":%llu,"
 		"\"out_uav\":%s,\"out_fmt\":\"%s\",\"out_real_uav\":%s,\"out_real_fmt\":\"%s\","
 		"\"copies_per_real\":{\"output_real\":%.2f,\"capture\":%.2f,\"generated\":%.2f},"
-		"\"copy_counts\":{\"output_real\":%llu,\"capture\":%llu,\"generated\":%llu},",
+		"\"copy_counts\":{\"output_real\":%llu,\"capture\":%llu,\"generated\":%llu},"
+		"\"direct_first\":%llu,\"direct_first_reason\":\"%s\",\"out_ptr_stable\":%s,",
 		static_cast<unsigned long long>(s.realFrames),
 		static_cast<unsigned long long>(s.evals),
 		s.maxFrameCount + 1u,
@@ -129,7 +141,10 @@ inline std::string FormatSummaryJson(const WindowSummary& s, const char* outFmtN
 		genPerReal,
 		static_cast<unsigned long long>(s.outputRealCopies),
 		static_cast<unsigned long long>(s.captureCopies),
-		static_cast<unsigned long long>(s.generatedCopies));
+		static_cast<unsigned long long>(s.generatedCopies),
+		static_cast<unsigned long long>(s.directFirstCount),
+		dfReason,
+		outPtrStable ? "true" : "false");
 
 	std::string res = (n > 0) ? std::string(buf, static_cast<size_t>(n)) : std::string();
 	if (!s.verifyEnabled)
@@ -165,6 +180,7 @@ public:
 		pairHadOutputReal_ = false;
 		pairOutputRealPtr_ = 0u;
 		pairBackbufferPtr_ = 0u;
+		pairOutputPtr_ = 0u;
 	}
 
 	void RecordVerifyResult(bool identical) noexcept
@@ -206,8 +222,21 @@ public:
 			pairHadOutputReal_ = sample.hasOutputReal;
 			pairOutputRealPtr_ = sample.outputRealPtr;
 			pairBackbufferPtr_ = sample.backbufferPtr;
+			pairOutputPtr_ = sample.outputPtr;
+			if (sample.didDirectFirst)
+				++window_.directFirstCount;
+			if (sample.directFirstReason && sample.directFirstReason[0] != '\0')
+				window_.lastDirectFirstReason = sample.directFirstReason;
 		}
-		else if (sample.hasOutputReal)
+		else
+		{
+			if (sample.frameIndex == 2u && pairOutputPtr_ != 0u && sample.outputPtr != 0u)
+			{
+				++window_.outPtrPairs;
+				if (sample.outputPtr == pairOutputPtr_)
+					++window_.outPtrSameCount;
+			}
+			if (sample.hasOutputReal)
 		{
 			++window_.laterOutRealCalls;
 			const bool sameOutReal = pairHadOutputReal_ && (sample.outputRealPtr == pairOutputRealPtr_);
@@ -218,6 +247,7 @@ public:
 				++window_.bbSamePtr;
 			if (sameOutReal && sameBb)
 				++window_.bothSamePtr;
+			}
 		}
 
 		if (sample.hasOutputReal)
@@ -264,6 +294,7 @@ private:
 	bool pairHadOutputReal_ = false;
 	uintptr_t pairOutputRealPtr_ = 0u;
 	uintptr_t pairBackbufferPtr_ = 0u;
+	uintptr_t pairOutputPtr_ = 0u;
 };
 
 } // namespace xefg_mfg_copies

@@ -7862,6 +7862,137 @@ int main()
 		}
 	}
 
+	// v17r117 (C1a): MFG direct-write to game output at frameIndex == 1 policy + telemetry
+	{
+		using namespace VulkanPolicy;
+		CHECK(ParseMfgDirectOutputEnv("") == MfgDirectEnvMode::Unset);
+		CHECK(ParseMfgDirectOutputEnv("1") == MfgDirectEnvMode::On);
+		CHECK(ParseMfgDirectOutputEnv("true") == MfgDirectEnvMode::On);
+		CHECK(ParseMfgDirectOutputEnv("ON") == MfgDirectEnvMode::On);
+		CHECK(ParseMfgDirectOutputEnv("0") == MfgDirectEnvMode::Off);
+		CHECK(ParseMfgDirectOutputEnv("false") == MfgDirectEnvMode::Off);
+		CHECK(ParseMfgDirectOutputEnv("OFF") == MfgDirectEnvMode::Off);
+		CHECK(ParseMfgDirectOutputEnv("maybe") == MfgDirectEnvMode::Unset);
+
+		MfgDirectInput okIn{};
+		okIn.frameCount = 2u; // 3x MFG
+		okIn.frameIndex = 1u;
+		okIn.envMode = MfgDirectEnvMode::On;
+		okIn.defaultEnabled = false;
+		okIn.allowDirectModel = true;
+		okIn.useVulkanWmma = false;
+		okIn.customInterpTime = false;
+		okIn.useIntelDirectBridge = false;
+		okIn.hasOutput = true;
+		okIn.outputHasUav = true;
+		okIn.outputSampleCount1 = true;
+		okIn.outputLayoutUnknown = true;
+		okIn.formatMatches = true;
+		okIn.hudUavCompat = true;
+		okIn.sizeMatchesSlot1 = true;
+		okIn.aliasesOutputReal = false;
+		okIn.aliasesOtherResource = false;
+		okIn.strictSubrect = false;
+
+		const auto dOk = ShouldUseMfgDirectFirst(okIn);
+		CHECK(dOk.use && std::strcmp(dOk.reason, "ok") == 0);
+
+		// C1b default-on behavior + explicit env=0 disable
+		{
+			auto c1b = okIn;
+			c1b.envMode = MfgDirectEnvMode::Unset;
+			c1b.defaultEnabled = true;
+			const auto d = ShouldUseMfgDirectFirst(c1b);
+			CHECK(d.use && std::strcmp(d.reason, "ok") == 0);
+
+			c1b.envMode = MfgDirectEnvMode::Off;
+			const auto dOff = ShouldUseMfgDirectFirst(c1b);
+			CHECK(!dOff.use && std::strcmp(dOff.reason, "env_off") == 0);
+		}
+
+		// 2x (frameCount == 1) and later MFG frameIndex (> 1) -> not_mfg_first
+		{
+			auto in2x = okIn;
+			in2x.frameCount = 1u;
+			const auto d = ShouldUseMfgDirectFirst(in2x);
+			CHECK(!d.use && std::strcmp(d.reason, "not_mfg_first") == 0);
+
+			auto inIdx2 = okIn;
+			inIdx2.frameIndex = 2u;
+			const auto d2 = ShouldUseMfgDirectFirst(inIdx2);
+			CHECK(!d2.use && std::strcmp(d2.reason, "not_mfg_first") == 0);
+		}
+
+		// All 11 failure reasons
+		auto checkFail = [&](auto mutator, const char* expectedReason) {
+			auto in = okIn;
+			mutator(in);
+			const auto d = ShouldUseMfgDirectFirst(in);
+			CHECK(!d.use && std::strcmp(d.reason, expectedReason) == 0);
+		};
+		checkFail([](MfgDirectInput& i) { i.envMode = MfgDirectEnvMode::Unset; i.defaultEnabled = false; }, "env_off");
+		checkFail([](MfgDirectInput& i) { i.allowDirectModel = false; }, "model_disallowed");
+		checkFail([](MfgDirectInput& i) { i.useVulkanWmma = true; }, "vk_wmma");
+		checkFail([](MfgDirectInput& i) { i.customInterpTime = true; }, "custom_interp");
+		checkFail([](MfgDirectInput& i) { i.useIntelDirectBridge = true; }, "intel_bridge");
+		checkFail([](MfgDirectInput& i) { i.hasOutput = false; }, "no_uav");
+		checkFail([](MfgDirectInput& i) { i.outputHasUav = false; }, "no_uav");
+		checkFail([](MfgDirectInput& i) { i.outputSampleCount1 = false; }, "no_uav");
+		checkFail([](MfgDirectInput& i) { i.outputLayoutUnknown = false; }, "no_uav");
+		checkFail([](MfgDirectInput& i) { i.formatMatches = false; }, "fmt_mismatch");
+		checkFail([](MfgDirectInput& i) { i.hudUavCompat = false; }, "fmt_mismatch");
+		checkFail([](MfgDirectInput& i) { i.sizeMatchesSlot1 = false; }, "size_mismatch");
+		checkFail([](MfgDirectInput& i) { i.aliasesOutputReal = true; }, "alias_output_real");
+		checkFail([](MfgDirectInput& i) { i.aliasesOtherResource = true; }, "alias_resource");
+		checkFail([](MfgDirectInput& i) { i.strictSubrect = true; }, "strict_subrect");
+
+		// MfgCopiesTracker + FormatSummaryJson: direct_first, direct_first_reason, out_ptr_stable
+		{
+			xefg_mfg_copies::MfgCopiesTracker tr;
+			xefg_mfg_copies::WindowSummary sum{};
+			xefg_mfg_copies::EvalSample s1{};
+			s1.frameIndex = 1u;
+			s1.frameCount = 2u;
+			s1.hasOutput = true;
+			s1.outputHasUav = true;
+			s1.outputPtr = 0x1000u;
+			s1.didDirectFirst = true;
+			s1.directFirstReason = "ok";
+			CHECK(!tr.RecordEval(s1, 1000ull, sum));
+
+			xefg_mfg_copies::EvalSample s2{};
+			s2.frameIndex = 2u;
+			s2.frameCount = 2u;
+			s2.hasOutput = true;
+			s2.outputHasUav = true;
+			s2.outputPtr = 0x1000u; // same pointer across pair -> out_ptr_stable:true
+			s2.didGeneratedCopy = true;
+			CHECK(tr.RecordEval(s2, 11000ull, sum));
+			CHECK(sum.directFirstCount == 1u);
+			CHECK(std::strcmp(sum.lastDirectFirstReason, "ok") == 0);
+			CHECK(sum.outPtrPairs == 1u && sum.outPtrSameCount == 1u);
+			const std::string j1 = xefg_mfg_copies::FormatSummaryJson(sum, "R10G10B10A2_UNORM", "R10G10B10A2_UNORM");
+			CHECK(j1.find("\"direct_first\":1") != std::string::npos);
+			CHECK(j1.find("\"direct_first_reason\":\"ok\"") != std::string::npos);
+			CHECK(j1.find("\"out_ptr_stable\":true") != std::string::npos);
+
+			// Different outputPtr on frameIndex 2 -> out_ptr_stable:false
+			xefg_mfg_copies::EvalSample s3 = s1;
+			s3.didDirectFirst = false;
+			s3.directFirstReason = "env_off";
+			CHECK(!tr.RecordEval(s3, 12000ull, sum));
+			xefg_mfg_copies::EvalSample s4 = s2;
+			s4.outputPtr = 0x2000u;
+			CHECK(tr.RecordEval(s4, 22000ull, sum));
+			CHECK(sum.directFirstCount == 0u);
+			CHECK(sum.outPtrPairs == 1u && sum.outPtrSameCount == 0u);
+			const std::string j2 = xefg_mfg_copies::FormatSummaryJson(sum, "R10G10B10A2_UNORM", "none");
+			CHECK(j2.find("\"direct_first\":0") != std::string::npos);
+			CHECK(j2.find("\"direct_first_reason\":\"env_off\"") != std::string::npos);
+			CHECK(j2.find("\"out_ptr_stable\":false") != std::string::npos);
+		}
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }
