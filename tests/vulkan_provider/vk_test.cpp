@@ -55,7 +55,7 @@ static std::vector<std::string> logLines;
 
 bool Log::IsEnabled() noexcept { return true; }
 bool Log::IsProcessShuttingDown() noexcept { return false; }
-void Log::WarnForeignFgMods(bool, bool) noexcept {}
+void Log::WarnForeignFgMods(bool, bool, uint32_t) noexcept {}
 void Plugin::ApplyEnvOverrides() noexcept {}
 void Log::Write(std::string_view level, std::string_view message)
 {
