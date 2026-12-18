@@ -102,6 +102,10 @@ set "NETPATH=other"
 if "%VKGAME%"=="yes" set "NETPATH=vulkan_game"
 findstr /c:"Network path: Fallback (DP4a), model 18" "%LOG%" >nul && set "NETPATH=fallback"
 findstr /c:"Network path: DP4A Performance, model 18" "%LOG%" >nul && set "NETPATH=dp4a_performance"
+set "SAWFB=no" & set "SAWDP=no"
+findstr /c:"Network path: Fallback (DP4a), model 18" "%LOG%" >nul && set "SAWFB=yes"
+findstr /c:"Network path: DP4A Performance, model 18" "%LOG%" >nul && set "SAWDP=yes"
+if "%SAWFB%%SAWDP%"=="yesyes" set "NETPATH=MIXED"
 set "FLAGS=-"
 for /f "tokens=3*" %%A in ('findstr /c:"dp4a_performance \"matrix\"" "%LOG%"') do set "FLAGS=%%B"
 for /f "tokens=3*" %%A in ('findstr /c:"fallback \"share_flows\"" "%LOG%"') do set "FLAGS=%%B"
@@ -136,6 +140,7 @@ echo    padded splat     : %PAD%
 echo    GPU time lines   : %GPUT%  (last: %LASTGT% ms per real frame)
 if "%VKGAME%"=="yes" echo  WARNING: this is a Vulkan game. DP4A Performance and this test are DX12-only - use a DX12 game with DLSS FG.
 if "%VKGAME%"=="yes" goto saved_tail
+if "%NETPATH%"=="MIXED" echo  WARNING: the Network path changed during this session ^(both Fallback and DP4A Performance^). Set it BEFORE playing, restart the game and redo.
 if /i "%RUN%"=="run1_fallback" if not "%NETPATH%"=="fallback" echo  WARNING: Network path was not Fallback (DP4a). Set it in the menu and redo run 1.
 if /i "%RUN%"=="run2_dp4a_performance" if not "%NETPATH%"=="dp4a_performance" echo  WARNING: Network path was not DP4A Performance. Set it in the menu and redo run 2.
 if /i "%RUN%"=="run2_dp4a_performance" if "%NETPATH%"=="dp4a_performance" if not "%PORT%"=="3/3" echo  WARNING: the int8 dot port is not fully active (%PORT%). Use build 461 or newer and send the log anyway.
