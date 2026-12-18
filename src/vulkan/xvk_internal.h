@@ -675,6 +675,7 @@ public:
     PassTimestamps* passTimestamps() const noexcept { return passTimestamps_; }
     void SetPassTimestamps(PassTimestamps* timestamps) noexcept { passTimestamps_ = timestamps; }
     bool flowUpReady() const noexcept { return flowUpReady_.load(std::memory_order_acquire); }
+    bool hasFlowUpProgram() const noexcept { return programs_.FlowUpProgram() != nullptr; }
     bool flowUpFailed() const noexcept { return flowUpFailed_.load(std::memory_order_acquire); }
     bool InstallTensor(std::span<const unsigned char> fatbin, const TensorOptions& options, std::string& reason) noexcept
     { return tensor_.Install(tensorDesc_, fatbin, options, reason); }

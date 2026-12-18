@@ -18,6 +18,7 @@
 #include "../Log.h"
 #include "../MfgKernels.h"
 #include "../MfgPort/Cuda/cuda_route.h"
+#include "../MfgPort/Dp4aPerformancePolicy.h"
 #include "../MfgPort/ExecuteGuard.h"
 #include "../NGX.h"
 #include "../Plugin.h"
@@ -274,6 +275,7 @@ namespace
 		int32_t lastExecResult = 0;
 		bool shareFlowsOff = false;
 		bool shareFlowsLogged = false;
+		int32_t dp4aPathLogged = -1;
 		uint64_t hudDiffGuardFrameCounter = 0;
 		uint32_t hudReadbackSlot = 0;
 		bool hudResourcesReady = false;
@@ -1205,9 +1207,13 @@ namespace
 
 		if (FAILED(xvk::CreateDevice(desc, IID_PPV_ARGS(&d.d3d))) || !d.d3d)
 		{
+			Plugin::vulkanDp4aPerfReady.store(false, std::memory_order_release);
 			d.reason = "xvk_device";
 			return false;
 		}
+		Plugin::vulkanDp4aPerfReady.store(
+			Plugin::VulkanDp4aPerfReady(d.d3d != nullptr, xvk::HasFlowUpProgram(d.d3d.Get())),
+			std::memory_order_release);
 
 		ExecuteGuard::SetLog(+[](const char* stage, const std::string& fields) noexcept {
 			try { Log::Info("{} {}", stage, fields); } catch (...) {}
@@ -1229,8 +1235,9 @@ namespace
 
 		{
 			const auto curPath = Plugin::options.path.load(std::memory_order_relaxed);
+			const bool vkDp4aReady = Plugin::VulkanDp4aPerfReady(d.d3d != nullptr, xvk::HasFlowUpProgram(d.d3d.Get()));
 			const auto resolved = Plugin::ResolveEffectivePath(
-				curPath, d.vendor, false, d.tensorInstalled, d.coopInstalled, d.portInstalled);
+				curPath, d.vendor, false, d.tensorInstalled, d.coopInstalled, d.portInstalled, vkDp4aReady);
 			if (resolved != curPath)
 			{
 				if (Plugin::options.pathExplicit.load(std::memory_order_relaxed))
@@ -1303,6 +1310,11 @@ namespace
 
 	// The model this evaluation runs: the ported one unless the menu picks DP4a or the port isn't there. Intel GPUs never
 	// get here, so XeFG's own XMX network (17) isn't an option
+	bool VulkanDp4aReady(const Device& d) noexcept
+	{
+		return Plugin::VulkanDp4aPerfReady(d.d3d != nullptr, d.d3d && xvk::HasFlowUpProgram(d.d3d.Get()));
+	}
+
 	Plugin::Path EffectiveVulkanPath(const Device& d)
 	{
 		return Plugin::ResolveEffectivePath(
@@ -1312,7 +1324,7 @@ namespace
 			d.tensorInstalled,
 			d.coopInstalled,
 			d.portInstalled,
-			/*dp4aPerfReady=*/false);
+			VulkanDp4aReady(d));
 	}
 
 	int32_t WantedModel(const Device& d)
@@ -1358,7 +1370,9 @@ namespace
 	Plugin::Network NetworkOf(int32_t model)
 	{
 		if (model != MfgKernels::MfgModel)
-			return Plugin::Network::Fallback;
+			return EffectiveVulkanPath(gDevice) == Plugin::Path::Dp4aPerformance
+				? Plugin::Network::Dp4aPerformance
+				: Plugin::Network::Fallback;
 
 		// The route turns itself off after a driver fault, then the layers are the SPIR-V ones
 		if (gTensorGate.load() && xefg_cuda::VulkanActive())
@@ -1415,6 +1429,7 @@ namespace
 		{
 			f.loggedPath = path;
 			f.createFailed = false;
+			SetModelName(model);
 		}
 
 		const bool sameSettings = f.width == bb.width && f.height == bb.height && f.format == format &&
@@ -2294,13 +2309,37 @@ namespace
 			}
 		}
 
+		const auto vkEffPath = EffectiveVulkanPath(d);
+		const auto dp4aFeat = xefg_dp4a_perf::ResolveDp4aFeatures({
+			static_cast<int32_t>(vkEffPath),
+			Plugin::options.shareFlows.load(std::memory_order_relaxed),
+			Plugin::options.shareFlowsExplicit.load(std::memory_order_relaxed),
+			/*splatPadOverride=*/0
+		});
+		const bool vkFlowUpReady = d.d3d && xvk::IsFlowUpReady(d.d3d.Get());
+		if (f.model == MfgKernels::Dp4aModel && static_cast<int32_t>(vkEffPath) != f.dp4aPathLogged)
+		{
+			f.dp4aPathLogged = static_cast<int32_t>(vkEffPath);
+			Plugin::vulkanDp4aPerfReady.store(VulkanDp4aReady(d), std::memory_order_release);
+			const bool flowUpActive = dp4aFeat.wantFlowUp && vkFlowUpReady;
+			if (vkEffPath == Plugin::Path::Dp4aPerformance)
+			{
+				Log::Info("dp4a_performance {},\"api\":\"vulkan\"",
+					xefg_dp4a_perf::FormatDp4aPerfLogFields(dp4aFeat.wantShareFlows, flowUpActive, /*paddedSplat=*/false));
+			}
+			else
+			{
+				Log::Info("dp4a_fallback {},\"api\":\"vulkan\"",
+					xefg_dp4a_perf::FormatFallbackLogFields(dp4aFeat.wantShareFlows, flowUpActive, /*paddedSplat=*/false, dp4aFeat.conservativeFallback));
+			}
+		}
 		const bool wantShareFlows = (f.model == MfgKernels::Dp4aModel) &&
-			Plugin::options.shareFlows.load(std::memory_order_relaxed) &&
+			dp4aFeat.wantShareFlows &&
 			!ExecuteGuard::IsYielded() &&
 			(ExecuteGuard::SelectShareFlowsMode(/*isVulkan=*/true, /*isDx12Host=*/false) == ExecuteGuard::ShareFlowsMode::PerBatch) &&
 			!f.shareFlowsOff &&
 			(f.exec.numInterpolatedFrames >= FallbackFlowScale::kMinMultiGenFrames) &&
-			d.d3d && xvk::IsFlowUpReady(d.d3d.Get());
+			vkFlowUpReady;
 		xvk::FlowShareRecording flowShare{};
 		if (wantShareFlows)
 		{

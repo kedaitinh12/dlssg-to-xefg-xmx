@@ -234,4 +234,5 @@ struct FlowShareRecording
 };
 void SetCommandListFlowShare(ID3D12GraphicsCommandList* list, FlowShareRecording* recording) noexcept;
 bool IsFlowUpReady(ID3D12Device* device) noexcept;
+bool HasFlowUpProgram(ID3D12Device* device) noexcept;
 }

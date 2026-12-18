@@ -1412,6 +1412,13 @@ bool IsFlowUpReady(ID3D12Device* device) noexcept
     return dev->flowUpReady() && !dev->flowUpFailed();
 }
 
+bool HasFlowUpProgram(ID3D12Device* device) noexcept
+{
+    if (!device) return false;
+    const auto* dev = static_cast<const Device*>(device);
+    return dev->hasFlowUpProgram() && !dev->flowUpFailed();
+}
+
 } // namespace xvk
 
 // ---------------------------------------------------------------- host entry points

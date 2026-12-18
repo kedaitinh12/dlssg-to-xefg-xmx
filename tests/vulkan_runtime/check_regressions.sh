@@ -680,4 +680,17 @@ assert "const bool backendKnown = Plugin::MenuShouldResolvePath(curApi);" in pl_
 assert "if (backendKnown)" in pl_cpp and "Plugin::ResolveMenuPath(" in pl_cpp
 assert "Plugin::MenuPathDisabled(Plugin::Path::Dp4aPerformance," in pl_cpp
 assert "Network path is checked when frame generation starts." in pl_cpp
+
+# v17r114 (V0): DP4A Performance path on native Vulkan + conservative Vulkan Fallback
+vr_cpp = Path("$root/src/vulkan/VulkanRuntime.cpp").read_text()
+xvk_h = Path("$root/src/vulkan/xvk.h").read_text()
+xvk_dev = Path("$root/src/vulkan/xvk_device.cpp").read_text()
+assert "VulkanDp4aPerfReady(" in pl_h and "vulkanDp4aPerfReady" in pl_h
+assert "Plugin::vulkanDp4aPerfReady.load(" in pl_cpp
+assert "bool HasFlowUpProgram(ID3D12Device* device) noexcept;" in xvk_h
+assert "bool HasFlowUpProgram(ID3D12Device* device) noexcept" in xvk_dev
+assert "Plugin::VulkanDp4aPerfReady(" in vr_cpp
+assert "xefg_dp4a_perf::ResolveDp4aFeatures(" in vr_cpp
+assert 'dp4a_performance {}' in vr_cpp and 'FormatDp4aPerfLogFields(' in vr_cpp and 'FormatFallbackLogFields(' in vr_cpp
+assert "/*dp4aPerfReady=*/false" not in vr_cpp
 PY
