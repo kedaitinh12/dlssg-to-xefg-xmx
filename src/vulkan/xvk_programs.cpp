@@ -362,7 +362,7 @@ void ProgramSet::LoadDp4aManifest()
                 Log("dp4a_payload \"state\":\"disabled\",\"reason\":\"%s\"", dp4aPayloadReason_.c_str());
                 return;
             }
-            if (sha256_util::Compute(fileBuf.data(), fileBuf.size()) != rs.sha256) {
+            if (Sha256(fileBuf.data(), fileBuf.size()) != rs.sha256) {
                 dp4aPayloadReason_ = "sha256_mismatch:" + rs.file;
                 Log("dp4a_payload \"state\":\"disabled\",\"reason\":\"%s\"", dp4aPayloadReason_.c_str());
                 return;
@@ -383,7 +383,7 @@ void ProgramSet::LoadDp4aManifest()
                 Log("dp4a_payload \"state\":\"disabled\",\"reason\":\"%s\"", dp4aPayloadReason_.c_str());
                 return;
             }
-            if (sha256_util::Compute(fileBuf.data(), fileBuf.size()) != spv.sha256) {
+            if (Sha256(fileBuf.data(), fileBuf.size()) != spv.sha256) {
                 dp4aPayloadReason_ = "sha256_mismatch:" + spv.file;
                 Log("dp4a_payload \"state\":\"disabled\",\"reason\":\"%s\"", dp4aPayloadReason_.c_str());
                 return;
@@ -406,7 +406,7 @@ void ProgramSet::LoadDp4aManifest()
                 Log("dp4a_payload \"state\":\"disabled\",\"reason\":\"%s\"", dp4aPayloadReason_.c_str());
                 return;
             }
-            if (sha256_util::Compute(fileBuf.data(), fileBuf.size()) != nc.spvSha256) {
+            if (Sha256(fileBuf.data(), fileBuf.size()) != nc.spvSha256) {
                 dp4aPayloadReason_ = "sha256_mismatch:" + nc.file;
                 Log("dp4a_payload \"state\":\"disabled\",\"reason\":\"%s\"", dp4aPayloadReason_.c_str());
                 return;
