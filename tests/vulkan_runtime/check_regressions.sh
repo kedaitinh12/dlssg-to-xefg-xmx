@@ -631,4 +631,16 @@ assert "StreamComputeDesc(" in crc
 assert "level >= 2 ? 4 : level >= 1 ? 3 : 2" in crc
 assert "psoDiag.streamCalls = psoHook.streamCalls;" in fg
 assert "psoDiag.streamCalls = psoHook.streamCalls;" in ho
+
+# v17r110 (X0): pso_role log-only mapping from AbPolicy pass name to ShaderPort key/family/source
+sp_h = Path("$root/src/MfgPort/ShaderPort.h").read_text()
+assert "ThreadLocalShaderPortKeySlot().Record(" in sp_h
+assert "ShaderPortKeySource::Supplied" in sp_h
+assert "ShaderPortKeySource::Replaced" in sp_h
+assert "ShaderPortKeySource::Miss" in sp_h
+assert "ThreadLocalShaderPortKeySlot" in cp_h and "FormatComputePassName(" in cp_h
+assert "ParseShaderPortKeyFamily(" in cp_h and "FormatPsoRoleLogJson(" in cp_h
+assert "ThreadLocalShaderPortKeySlot().Take()" in crc
+assert "LogProviderPsoRoleOnce(" in crc
+assert 'Log("pso_role", xefg_cuda_policy::FormatPsoRoleLogJson(fields))' in crc
 PY

@@ -8,6 +8,7 @@
 #include "../AdapterIdentity.h"
 #include "AdapterDiscovery.h"
 #include "../Sha256.h"
+#include "../FallbackFlowScalePolicy.h"
 #include "OverlayNative.h"
 #include <dxgi1_4.h>
 #include <intrin.h>
@@ -22,6 +23,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <set>
 #include <span>
 #include <string_view>
 #include <iterator>
@@ -1719,6 +1721,90 @@ void RecordPsoHookOther(const void* caller) noexcept
     }
 }
 
+std::mutex gPsoRoleMutex;
+std::set<std::string> gPsoRoleLogged;
+
+const char* LayerFamilyName(Family family) noexcept
+{
+    switch (family)
+    {
+    case Family::Pool:    return "pool";
+    case Family::Decoder: return "decoder";
+    case Family::Flow:    return "flow";
+    default:              return "";
+    }
+}
+
+// v17r110 (X0): log-only mapping from AbPolicy pass name to the thread_local ShaderPort key/family/source.
+void LogProviderPsoRoleOnce(
+    const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc,
+    const xefg_cuda_policy::ShaderPortLastKey& lastKey) noexcept
+{
+    if (!desc || !desc->CS.pShaderBytecode || desc->CS.BytecodeLength == 0)
+        return;
+    try
+    {
+        const char* preferredName = nullptr;
+        const char* layerName = nullptr;
+        const char* layerFamily = nullptr;
+        const auto flowKind = FallbackFlowScale::ClassifyShader(desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
+        if (flowKind == FallbackFlowScale::ShaderKind::CoarseIn)
+            preferredName = "CoarseIn";
+        else if (flowKind == FallbackFlowScale::ShaderKind::RefineIn)
+            preferredName = "RefineIn";
+        else if (flowKind == FallbackFlowScale::ShaderKind::FlowUp)
+            preferredName = "FlowUp";
+        else
+        {
+            const bool knownSize = std::any_of(std::begin(kLayers), std::end(kLayers),
+                [n = desc->CS.BytecodeLength](const Layer& l) { return n == l.bytes || (l.ownBytes && n == l.ownBytes); });
+            if (knownSize)
+            {
+                sha256_util::Digest digest{};
+                if (sha256_util::Compute(desc->CS.pShaderBytecode, desc->CS.BytecodeLength, digest))
+                {
+                    const std::string hash = sha256_util::LowerHex(digest);
+                    for (const auto& layer : kLayers)
+                    {
+                        if (hash == layer.info.sha256 || (layer.info.ownSha256 && hash == layer.info.ownSha256))
+                        {
+                            preferredName = layer.info.program;
+                            layerName = layer.info.program;
+                            layerFamily = LayerFamilyName(layer.family);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        const uint32_t byteSize = static_cast<uint32_t>(desc->CS.BytecodeLength);
+        const uint64_t fnv = xefg_cuda_policy::ComputeShaderFnv1a64(desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
+        const std::string passName = xefg_cuda_policy::FormatComputePassName(fnv, byteSize, preferredName);
+
+        {
+            std::lock_guard lock(gPsoRoleMutex);
+            if (gPsoRoleLogged.size() >= 256u || !gPsoRoleLogged.insert(passName).second)
+                return;
+        }
+
+        xefg_cuda_policy::PsoRoleLogFields fields{};
+        fields.pass = passName;
+        fields.key = lastKey.key;
+        fields.family = xefg_cuda_policy::ParseShaderPortKeyFamily(lastKey.key);
+        fields.source = lastKey.source;
+        fields.bytes = byteSize;
+        if (layerName && layerName[0] != '\0')
+            fields.layer = layerName;
+        if (layerFamily && layerFamily[0] != '\0')
+            fields.layerFamily = layerFamily;
+        Log("pso_role", xefg_cuda_policy::FormatPsoRoleLogJson(fields));
+    }
+    catch (...)
+    {
+    }
+}
+
 HRESULT HandleComputePipelineStateCreation(
     ID3D12Device* self,
     const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc,
@@ -1728,6 +1814,12 @@ HRESULT HandleComputePipelineStateCreation(
     bool providerCaller,
     CreateComputeFn orig)
 {
+    // Always consume & clear thread_local ShaderPort key on provider PSO creation so a stale key never bleeds
+    // into a subsequent PSO (even on cache hit, failure, or deduped pass name).
+    xefg_cuda_policy::ShaderPortLastKey lastShaderKey{};
+    if (providerCaller)
+        lastShaderKey = xefg_cuda_policy::ThreadLocalShaderPortKeySlot().Take();
+
     const HRESULT result = providerCaller
         ? gBlobCache.CreateCompute(desc, iid, out,
             [&](const D3D12_COMPUTE_PIPELINE_STATE_DESC* d, void** o) { return orig(self, d, iid, o); })
@@ -1738,6 +1830,7 @@ HRESULT HandleComputePipelineStateCreation(
             Recognize(self, *desc, iid, *out, caller);
         if (providerCaller)
         {
+            LogProviderPsoRoleOnce(desc, lastShaderKey);
             xefg_wmma::OnCreateProviderComputePsoForDump(desc, iid, *out);
             if (xefg_wmma::Enabled() && xefg_wmma::UsesD3D12Dot4Override())
                 xefg_wmma::OnCreateComputePipelineState(self, desc, iid, *out, orig);

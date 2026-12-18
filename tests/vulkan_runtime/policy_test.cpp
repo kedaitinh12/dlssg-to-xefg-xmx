@@ -17,6 +17,8 @@
 #include "MfgPort/Wmma/MfgUNetChainPolicy.h"
 #include "MfgPort/Wmma/WmmaLayerMaskPolicy.h"
 #include "MfgPort/Cuda/CudaPolicy.h"
+#include "MfgPort/FallbackFlowScalePolicy.h"
+#include "Timing/AbPolicy.h"
 #include "StallWatchdog.h"
 #include "pacing/HostPresentWaitPolicy.h"
 #include "MfgPort/Dp4aPerformancePolicy.h"
@@ -7227,6 +7229,87 @@ int main()
 			const auto r = ParsePsoStreamRouteEnabled("maybe");
 			CHECK(!r.valid && r.enabled);
 		}
+	}
+
+
+	// v17r110 (X0): pso_role pass naming, ShaderPort key->family parsing, JSON formatting, and thread_local take/clear
+	{
+		using namespace xefg_cuda_policy;
+
+		const uint8_t sampleBlob[] = { 0x44, 0x58, 0x42, 0x43, 0x10, 0x20, 0x30, 0x40 };
+		const uint64_t h1 = ComputeShaderFnv1a64(sampleBlob, sizeof(sampleBlob));
+		const uint64_t h2 = FallbackFlowScale::Fnv1a64(sampleBlob, sizeof(sampleBlob));
+		CHECK(h1 == h2);
+		CHECK(ComputeShaderFnv1a64(nullptr, 0u) == 0xCBF29CE484222325ull);
+
+		const std::string autoName = FormatComputePassName(h1, 6108u);
+		const uint32_t expectedH32 = static_cast<uint32_t>((h1 >> 32) ^ (h1 & 0xFFFFFFFFull));
+		char expectedBuf[32]{};
+		std::snprintf(expectedBuf, sizeof(expectedBuf), "cs_%u_%08x", 6108u, expectedH32);
+		CHECK(autoName == expectedBuf);
+		xefg_ab::PassNameTable passTable{};
+		const uint16_t idx = passTable.Intern(h1, 6108u, nullptr);
+		CHECK(idx != xefg_ab::PassNameTable::kInvalidIndex);
+		CHECK(autoName == passTable.NameAt(idx));
+		CHECK(FormatComputePassName(h1, 47728u, "aa016078") == "aa016078");
+		CHECK(FormatComputePassName(h1, 6108u, "") == expectedBuf);
+
+		CHECK(ParseShaderPortKeyFamily("351987654321") == 351);
+		CHECK(ParseShaderPortKeyFamily("356001") == 356);
+		CHECK(ParseShaderPortKeyFamily("342") == 342);
+		CHECK(ParseShaderPortKeyFamily("") == -1);
+		CHECK(ParseShaderPortKeyFamily("35") == -1);
+		CHECK(ParseShaderPortKeyFamily("35a123") == -1);
+		CHECK(ParseShaderPortKeyFamily("abc") == -1);
+
+		ShaderPortLastKeySlot slot{};
+		CHECK(!slot.HasValue());
+		slot.Record("35612345", ShaderPortKeySource::Miss);
+		CHECK(slot.HasValue());
+		const ShaderPortLastKey taken1 = slot.Take();
+		CHECK(taken1.HasValue());
+		CHECK(taken1.key == "35612345");
+		CHECK(taken1.source == ShaderPortKeySource::Miss);
+		CHECK(!slot.HasValue());
+		const ShaderPortLastKey taken2 = slot.Take();
+		CHECK(!taken2.HasValue());
+		CHECK(taken2.key.empty());
+		CHECK(taken2.source == ShaderPortKeySource::None);
+		CHECK(ParseShaderPortKeyFamily(taken2.key) == -1);
+
+		auto& tlsSlot = ThreadLocalShaderPortKeySlot();
+		tlsSlot.Clear();
+		tlsSlot.Record("351999", ShaderPortKeySource::Supplied);
+		CHECK(tlsSlot.HasValue());
+		const auto tlsTaken = tlsSlot.Take();
+		CHECK(tlsTaken.key == "351999" && tlsTaken.source == ShaderPortKeySource::Supplied);
+		CHECK(!tlsSlot.HasValue());
+
+		PsoRoleLogFields missFields{};
+		missFields.pass = "cs_6108_b5be1038";
+		missFields.key = "35600001";
+		missFields.family = ParseShaderPortKeyFamily(missFields.key);
+		missFields.source = ShaderPortKeySource::Miss;
+		missFields.bytes = 6108u;
+		CHECK(FormatPsoRoleLogJson(missFields) ==
+			"{\"pass\":\"cs_6108_b5be1038\",\"key\":\"35600001\",\"family\":356,\"source\":\"miss\",\"bytes\":6108}");
+
+		PsoRoleLogFields emptyFields{};
+		emptyFields.pass = "cs_1024_deadbeef";
+		emptyFields.bytes = 1024u;
+		CHECK(FormatPsoRoleLogJson(emptyFields) ==
+			"{\"pass\":\"cs_1024_deadbeef\",\"key\":\"\",\"family\":-1,\"source\":\"none\",\"bytes\":1024}");
+
+		PsoRoleLogFields layerFields{};
+		layerFields.pass = "aa016078";
+		layerFields.key = "34500002";
+		layerFields.family = ParseShaderPortKeyFamily(layerFields.key);
+		layerFields.source = ShaderPortKeySource::Replaced;
+		layerFields.bytes = 47728u;
+		layerFields.layer = "aa016078";
+		layerFields.layerFamily = "pool";
+		CHECK(FormatPsoRoleLogJson(layerFields) ==
+			"{\"pass\":\"aa016078\",\"key\":\"34500002\",\"family\":345,\"source\":\"replaced\",\"bytes\":47728,\"layer\":\"aa016078\",\"layer_family\":\"pool\"}");
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

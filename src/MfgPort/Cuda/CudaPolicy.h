@@ -7,8 +7,10 @@
 #include "../Wmma/WmmaLayerMaskPolicy.h"
 
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace xefg_cuda_policy
@@ -269,6 +271,148 @@ namespace xefg_cuda_policy
 		out += ",\"max_requested\":\"";
 		out += FormatHexU32(f.maxRequested);
 		out += "\"}";
+		return out;
+	}
+
+	// v17r110 (X0): log-only mapping from AbPolicy compute pass name (cs_<bytes>_<hash> or kLayers program)
+	// to the most recent ShaderPort key, 3-digit family, and source (supplied / replaced / miss) on the same thread.
+	enum class ShaderPortKeySource : uint8_t
+	{
+		None = 0u,
+		Supplied = 1u,
+		Replaced = 2u,
+		Miss = 3u,
+	};
+
+	inline constexpr const char* ShaderPortKeySourceName(ShaderPortKeySource source) noexcept
+	{
+		switch (source)
+		{
+		case ShaderPortKeySource::Supplied: return "supplied";
+		case ShaderPortKeySource::Replaced: return "replaced";
+		case ShaderPortKeySource::Miss:     return "miss";
+		case ShaderPortKeySource::None:
+		default:                            return "none";
+		}
+	}
+
+	struct ShaderPortLastKey
+	{
+		std::string key;
+		ShaderPortKeySource source = ShaderPortKeySource::None;
+
+		bool HasValue() const noexcept
+		{
+			return !key.empty() && source != ShaderPortKeySource::None;
+		}
+	};
+
+	struct ShaderPortLastKeySlot
+	{
+		ShaderPortLastKey pending{};
+
+		void Record(std::string_view key, ShaderPortKeySource source)
+		{
+			pending.key.assign(key.data(), key.size());
+			pending.source = source;
+		}
+
+		ShaderPortLastKey Take() noexcept
+		{
+			ShaderPortLastKey out = std::move(pending);
+			pending = {};
+			return out;
+		}
+
+		void Clear() noexcept
+		{
+			pending = {};
+		}
+
+		bool HasValue() const noexcept
+		{
+			return pending.HasValue();
+		}
+	};
+
+	inline ShaderPortLastKeySlot& ThreadLocalShaderPortKeySlot() noexcept
+	{
+		thread_local ShaderPortLastKeySlot slot{};
+		return slot;
+	}
+
+	// Byte-identical FNV-1a 64-bit hash to FallbackFlowScale::Fnv1a64 and AbPolicy::PassNameTable::Intern.
+	inline uint64_t ComputeShaderFnv1a64(const void* data, size_t size) noexcept
+	{
+		uint64_t hash = 0xCBF29CE484222325ull;
+		if (!data || size == 0u)
+			return hash;
+		const auto* bytes = static_cast<const uint8_t*>(data);
+		for (size_t i = 0u; i < size; ++i)
+			hash = (hash ^ bytes[i]) * 0x100000001B3ull;
+		return hash;
+	}
+
+	inline std::string FormatComputePassName(uint64_t hash64, uint32_t byteSize, const char* preferredName = nullptr)
+	{
+		if (preferredName && preferredName[0] != '\0')
+			return std::string(preferredName);
+		const uint32_t h32 = static_cast<uint32_t>((hash64 >> 32) ^ (hash64 & 0xFFFFFFFFull));
+		char buf[32]{};
+		std::snprintf(buf, sizeof(buf), "cs_%u_%08x", byteSize, h32);
+		return std::string(buf);
+	}
+
+	inline int32_t ParseShaderPortKeyFamily(std::string_view key) noexcept
+	{
+		if (key.size() < 3u)
+			return -1;
+		for (size_t i = 0u; i < 3u; ++i)
+		{
+			if (key[i] < '0' || key[i] > '9')
+				return -1;
+		}
+		return static_cast<int32_t>((key[0] - '0') * 100 + (key[1] - '0') * 10 + (key[2] - '0'));
+	}
+
+	struct PsoRoleLogFields
+	{
+		std::string pass;
+		std::string key;
+		int32_t family = -1;
+		ShaderPortKeySource source = ShaderPortKeySource::None;
+		uint32_t bytes = 0u;
+		std::string layer;
+		std::string layerFamily;
+	};
+
+	inline std::string FormatPsoRoleLogJson(const PsoRoleLogFields& f)
+	{
+		std::string out;
+		out.reserve(160u);
+		out += "{\"pass\":\"";
+		out += f.pass;
+		out += "\",\"key\":\"";
+		out += f.key;
+		out += "\",\"family\":";
+		out += std::to_string(f.family);
+		out += ",\"source\":\"";
+		out += ShaderPortKeySourceName(f.source);
+		out += "\",\"bytes\":";
+		out += std::to_string(f.bytes);
+		if (!f.layer.empty())
+		{
+			out += ",\"layer\":\"";
+			out += f.layer;
+			out += "\"";
+			if (!f.layerFamily.empty())
+			{
+				out += ",\"layer_family\":\"";
+				out += f.layerFamily;
+				out += "\"";
+			}
+		}
+		out += "}";
 		return out;
 	}
 } // namespace xefg_cuda_policy

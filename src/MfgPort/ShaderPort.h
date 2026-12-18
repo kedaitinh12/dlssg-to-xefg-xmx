@@ -12,6 +12,7 @@
 #include "RuntimeLayout.h"
 #include "RuntimePayload.h"
 #include "SplatPaddedPolicy.h"
+#include "Cuda/CudaPolicy.h"
 
 #include <Windows.h>
 
@@ -96,13 +97,13 @@ class ShaderPort
 
 	// Log every decoded splat candidate once (size + SHA-256) before any replacement, then replace
 	// ONLY when its exact byte size and SHA-256 match a verified byte-identical replacement.
-	void native(const std::string& key, void* output)
+	bool native(const std::string& key, void* output)
 	{
 		const auto o = reinterpret_cast<uintptr_t>(output);
 		const auto start = get<uintptr_t>(o);
 		const auto end = get<uintptr_t>(o + 8);
 		if (!start || end < start || end - start > 1000000)
-			return;
+			return false;
 
 		const size_t decodedSize = static_cast<size_t>(end - start);
 		const bool isSplatCandidate = xefg_splat_policy::IsKnownSplatByteSize(decodedSize);
@@ -116,7 +117,7 @@ class ShaderPort
 			}
 		}
 		if (!isSplatCandidate && !sizeMatch)
-			return;
+			return false;
 
 		std::vector<unsigned char> decoded(decodedSize);
 		if (!decoded.empty())
@@ -136,7 +137,7 @@ class ShaderPort
 			}
 		}
 		if (replacements.empty() || nativeReplacementBypassDepth > 0)
-			return;
+			return false;
 
 		for (const auto& r : replacements)
 		{
@@ -157,8 +158,9 @@ class ShaderPort
 					"\"key\":\"" + key + "\",\"replacement\":\"" + r.name +
 					"\",\"bytes\":" + std::to_string(r.bytes.size()));
 			}
-			return;
+			return true;
 		}
+		return false;
 	}
 
 	static void dispatch(void* store, const void* keyObject, void* output)
@@ -191,7 +193,11 @@ class ShaderPort
 					mfg_port::Event("shader_miss", "\"key\":\"" + key + "\"");
 			}
 			self->decode(store, keyObject, output);
-			self->native(key, output);
+			const bool replaced = self->native(key, output);
+			xefg_cuda_policy::ThreadLocalShaderPortKeySlot().Record(
+				key,
+				replaced ? xefg_cuda_policy::ShaderPortKeySource::Replaced
+				         : xefg_cuda_policy::ShaderPortKeySource::Miss);
 			return;
 		}
 
@@ -206,6 +212,8 @@ class ShaderPort
 			throw std::runtime_error("shader_port_output_allocation");
 
 		memcpy(reinterpret_cast<void*>(start), bytes.data(), bytes.size());
+		xefg_cuda_policy::ThreadLocalShaderPortKeySlot().Record(
+			key, xefg_cuda_policy::ShaderPortKeySource::Supplied);
 
 		{
 			std::scoped_lock lock(self->reportedMutex);
