@@ -148,6 +148,91 @@ namespace Plugin
 
 	inline std::atomic<ActiveApi> activeApi{ ActiveApi::Unknown };
 
+	// v17r113b: pure menu network-path policy (never resolves or overwrites NetworkPath while ActiveApi::Unknown).
+	inline constexpr bool MenuShouldResolvePath(ActiveApi api) noexcept
+	{
+		return api != ActiveApi::Unknown;
+	}
+
+	inline constexpr Path PreferredPathForGpuInline(uint32_t vendorId, bool xmxReady, bool cudaReady, bool wmmaReady,
+		bool portReady, bool isRdna2 = false, bool dp4aPerfReady = false) noexcept
+	{
+		switch (vendorId)
+		{
+		case 0x1002u: // AMD: RDNA 2 (D3D12 Auto) -> DP4A Performance; RDNA 3/4 -> WMMA -> XMX Port -> Fallback (DP4a)
+			if (isRdna2 && dp4aPerfReady)
+				return Path::Dp4aPerformance;
+			if (wmmaReady && portReady)
+				return Path::Wmma;
+			return portReady ? Path::XmxPort : Path::Fallback;
+		case 0x10DEu: // NVIDIA: CUDA -> WMMA (SM 6.10 LinAlg 16x32x8, v17r81) -> XMX Port -> Fallback (DP4a)
+			if (cudaReady && portReady)
+				return Path::Cuda;
+			if (wmmaReady && portReady)
+				return Path::Wmma;
+			return portReady ? Path::XmxPort : Path::Fallback;
+		case 0x8086u: // Intel: XMX (native) -> XMX Port -> Fallback (DP4a)
+		default:      // Unknown GPU: XMX (native) -> XMX Port -> Fallback (DP4a)
+			if (xmxReady)
+				return Path::XmxNative;
+			return portReady ? Path::XmxPort : Path::Fallback;
+		}
+	}
+
+	inline constexpr Path ResolveEffectivePathInline(Path requested, uint32_t vendorId, bool xmxReady, bool cudaReady,
+		bool wmmaReady, bool portReady, bool dp4aPerfReady = true, bool isRdna2 = false) noexcept
+	{
+		switch (requested)
+		{
+		case Path::Fallback:
+			return Path::Fallback;
+		case Path::Dp4aPerformance:
+			return dp4aPerfReady ? Path::Dp4aPerformance : Path::Fallback;
+		case Path::XmxPort:
+			return portReady ? Path::XmxPort : Path::Fallback;
+		case Path::Wmma:
+			if (wmmaReady && portReady)
+				return Path::Wmma;
+			return portReady ? Path::XmxPort : Path::Fallback;
+		case Path::Cuda:
+			if (cudaReady && portReady)
+				return Path::Cuda;
+			return portReady ? Path::XmxPort : Path::Fallback;
+		case Path::XmxNative:
+			if (xmxReady && (vendorId == 0x8086u || vendorId == 0u))
+				return Path::XmxNative;
+			// Safety net: any GPU that ends up with XMX (native) without native XMX support falls back via its vendor chain.
+			return PreferredPathForGpuInline(vendorId, false, cudaReady, wmmaReady, portReady, isRdna2, dp4aPerfReady);
+		default:
+			return PreferredPathForGpuInline(vendorId, xmxReady, cudaReady, wmmaReady, portReady, isRdna2, dp4aPerfReady);
+		}
+	}
+
+	inline constexpr Path ResolveMenuPath(Path requested, ActiveApi api, uint32_t vendorId,
+		bool xmxReady, bool cudaReady, bool wmmaReady, bool portReady, bool isRdna2 = false) noexcept
+	{
+		if (!MenuShouldResolvePath(api))
+			return requested;
+		const bool dp4aPerfReady = (api == ActiveApi::D3D12);
+		return ResolveEffectivePathInline(requested, vendorId, xmxReady, cudaReady, wmmaReady, portReady, dp4aPerfReady, isRdna2);
+	}
+
+	inline constexpr bool MenuPathDisabled(Path candidate, ActiveApi api,
+		bool xmxDisabled, bool cudaDisabled, bool wmmaDisabled) noexcept
+	{
+		const bool backendKnown = MenuShouldResolvePath(api);
+		switch (candidate)
+		{
+		case Path::XmxPort:         return false;
+		case Path::Cuda:            return cudaDisabled;
+		case Path::Fallback:        return false;
+		case Path::XmxNative:       return backendKnown && xmxDisabled;
+		case Path::Wmma:            return wmmaDisabled;
+		case Path::Dp4aPerformance: return backendKnown && (api != ActiveApi::D3D12);
+		default:                    return false;
+		}
+	}
+
 	enum class CudaSupport : int32_t
 	{
 		Unknown, // The startup probe hasn't looked at a GPU yet

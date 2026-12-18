@@ -33,6 +33,7 @@
 #include "MfgPort/Wmma/VariantSelectionPolicy.h"
 #include "MfgPort/Wmma/LayerBenchPolicy.h"
 #include "MfgPort/ExecuteGuard.h"
+#include "Plugin.h"
 #include "MfgPort/SplatPaddedPolicy.h"
 #include "pacing/CadenceClock.h"
 #include "host/XeFgHostPolicy.h"
@@ -7438,6 +7439,48 @@ int main()
 		CHECK(xefg_dp4a_perf::ShouldLogDp4aDotPortProgress(2u, true, 3u));
 		CHECK(!xefg_dp4a_perf::ShouldLogDp4aDotPortProgress(3u, true, 3u));
 		CHECK(!xefg_dp4a_perf::ShouldLogDp4aDotPortProgress(0u, false, 3u));
+	}
+
+	// v17r113b: menu network-path policy while ActiveApi::Unknown (Idle) vs D3D12 / Vulkan
+	{
+		using Plugin::ActiveApi;
+		using Plugin::Path;
+		CHECK(!Plugin::MenuShouldResolvePath(ActiveApi::Unknown));
+		CHECK(Plugin::MenuShouldResolvePath(ActiveApi::D3D12));
+		CHECK(Plugin::MenuShouldResolvePath(ActiveApi::Vulkan));
+
+		// Unknown backend (Idle): keep ALL 6 saved paths unchanged even when support flags are false/Unknown
+		constexpr Path kAllPaths[] = {
+			Path::XmxPort, Path::Cuda, Path::Fallback, Path::XmxNative, Path::Wmma, Path::Dp4aPerformance
+		};
+		for (Path p : kAllPaths)
+		{
+			CHECK(Plugin::ResolveMenuPath(p, ActiveApi::Unknown, 0x10DEu, false, false, false, true, false) == p);
+			CHECK(Plugin::ResolveMenuPath(p, ActiveApi::Unknown, 0x1002u, false, false, false, true, false) == p);
+			CHECK(Plugin::ResolveMenuPath(p, ActiveApi::Unknown, 0x8086u, false, false, false, true, false) == p);
+		}
+		// Unknown backend disabled mask: DP4A Performance & XMX (native) stay enabled; explicit Unsupported stays disabled
+		CHECK(!Plugin::MenuPathDisabled(Path::Dp4aPerformance, ActiveApi::Unknown, true, false, false));
+		CHECK(!Plugin::MenuPathDisabled(Path::XmxNative, ActiveApi::Unknown, true, false, false));
+		CHECK(!Plugin::MenuPathDisabled(Path::XmxPort, ActiveApi::Unknown, true, true, true));
+		CHECK(!Plugin::MenuPathDisabled(Path::Fallback, ActiveApi::Unknown, true, true, true));
+		CHECK(Plugin::MenuPathDisabled(Path::Cuda, ActiveApi::Unknown, true, true, false));
+		CHECK(Plugin::MenuPathDisabled(Path::Wmma, ActiveApi::Unknown, true, false, true));
+
+		// D3D12 + DP4A Performance -> keeps DP4A Performance and stays enabled
+		CHECK(Plugin::ResolveMenuPath(Path::Dp4aPerformance, ActiveApi::D3D12, 0x10DEu, false, false, false, true, false) == Path::Dp4aPerformance);
+		CHECK(!Plugin::MenuPathDisabled(Path::Dp4aPerformance, ActiveApi::D3D12, true, true, true));
+
+		// Vulkan + DP4A Performance -> falls back to Fallback (DP4a) and greys out DP4A Performance
+		CHECK(Plugin::ResolveMenuPath(Path::Dp4aPerformance, ActiveApi::Vulkan, 0x10DEu, false, false, false, true, false) == Path::Fallback);
+		CHECK(Plugin::MenuPathDisabled(Path::Dp4aPerformance, ActiveApi::Vulkan, true, false, false));
+
+		// D3D12 + CUDA unsupported -> falls back to XMX Port; WMMA unsupported -> XMX Port; XMX native on non-Intel -> vendor chain
+		CHECK(Plugin::ResolveMenuPath(Path::Cuda, ActiveApi::D3D12, 0x10DEu, false, false, false, true, false) == Path::XmxPort);
+		CHECK(Plugin::MenuPathDisabled(Path::Cuda, ActiveApi::D3D12, true, true, false));
+		CHECK(Plugin::ResolveMenuPath(Path::Wmma, ActiveApi::D3D12, 0x1002u, false, false, false, true, false) == Path::XmxPort);
+		CHECK(Plugin::ResolveMenuPath(Path::XmxNative, ActiveApi::D3D12, 0x10DEu, false, true, false, true, false) == Path::Cuda);
+		CHECK(Plugin::MenuPathDisabled(Path::XmxNative, ActiveApi::D3D12, true, false, false));
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

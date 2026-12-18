@@ -672,4 +672,12 @@ assert "const bool allowCuda = !tEvalAbActive || tEvalLaunchCuda;" in crc
 assert "xefg_cuda::SetAbPairState(false, true);" in fg
 assert "xefg_cuda::SetAbPairState(tryCuda," in fg
 assert "const bool passTimingHookActive = tryDot4 || tryCuda;" in fg
+
+# v17r113b: never resolve or overwrite NetworkPath in menu while ActiveApi::Unknown (Idle)
+pl_h = Path("$root/src/Plugin.h").read_text()
+assert "MenuShouldResolvePath(" in pl_h and "ResolveMenuPath(" in pl_h and "MenuPathDisabled(" in pl_h
+assert "const bool backendKnown = Plugin::MenuShouldResolvePath(curApi);" in pl_cpp
+assert "if (backendKnown)" in pl_cpp and "Plugin::ResolveMenuPath(" in pl_cpp
+assert "Plugin::MenuPathDisabled(Plugin::Path::Dp4aPerformance," in pl_cpp
+assert "Network path is checked when frame generation starts." in pl_cpp
 PY

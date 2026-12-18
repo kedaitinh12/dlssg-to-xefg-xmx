@@ -822,29 +822,40 @@ namespace
 		int32_t path = (int32_t)Plugin::options.path.load();
 
 		// A saved choice the GPU doesn't support runs something else; auto-switch to the fallback model and notify.
+		// Never resolve or overwrite NetworkPath before frame generation has identified the active backend (Idle).
+		const bool backendKnown = Plugin::MenuShouldResolvePath(curApi);
 		const bool xmxReady = !xmxDisabled;
 		const bool cudaReady = Plugin::cudaSupport.load() == Plugin::CudaSupport::Supported;
 		const bool wmmaReady = Plugin::wmmaSupport.load() == Plugin::WmmaSupport::Supported;
-		const bool dp4aPerfReady = isD3D12;
 		const bool pathExplicit = Plugin::options.pathExplicit.load(std::memory_order_relaxed);
 		const bool autoRdna2 = !pathExplicit && xefg_wmma::IsRdna2();
-		const auto resolvedPath = Plugin::ResolveEffectivePath((Plugin::Path)path,
-			Plugin::gpuVendorId.load(std::memory_order_relaxed), xmxReady, cudaReady, wmmaReady, true, dp4aPerfReady, autoRdna2);
-		if ((int32_t)resolvedPath != path)
+		if (backendKnown)
 		{
-			if (pathExplicit)
-				Plugin::RecordPathFallback((Plugin::Path)path, resolvedPath);
-			path = (int32_t)resolvedPath;
-			Plugin::options.path = resolvedPath;
-			// An Auto path is not the user's choice: storing it would make NetworkPath explicit after the next
-			// "Save Settings" and turn the Auto rules (RDNA 2 DP4A Performance, no fallback notice) off for good.
-			if (pathExplicit)
-				api->SetInt(self, "NetworkPath", path);
+			const auto resolvedPath = Plugin::ResolveMenuPath((Plugin::Path)path, curApi,
+				Plugin::gpuVendorId.load(std::memory_order_relaxed), xmxReady, cudaReady, wmmaReady, true, autoRdna2);
+			if ((int32_t)resolvedPath != path)
+			{
+				if (pathExplicit)
+					Plugin::RecordPathFallback((Plugin::Path)path, resolvedPath);
+				path = (int32_t)resolvedPath;
+				Plugin::options.path = resolvedPath;
+				// An Auto path is not the user's choice: storing it would make NetworkPath explicit after the next
+				// "Save Settings" and turn the Auto rules (RDNA 2 DP4A Performance, no fallback notice) off for good.
+				if (pathExplicit)
+					api->SetInt(self, "NetworkPath", path);
+			}
 		}
 
 		const auto uiVis = VulkanPolicy::ComputeUiFeatureVisibility(
 			Plugin::gpuVendorId.load(std::memory_order_relaxed), isD3D12, isVulkan, wmmaDisabled, WineCompat::IsWineOrProton());
-		const bool disabled[] = { false, cudaDisabled, false, xmxDisabled, wmmaDisabled, !dp4aPerfReady };
+		const bool disabled[] = {
+			Plugin::MenuPathDisabled(Plugin::Path::XmxPort, curApi, xmxDisabled, cudaDisabled, wmmaDisabled),
+			Plugin::MenuPathDisabled(Plugin::Path::Cuda, curApi, xmxDisabled, cudaDisabled, wmmaDisabled),
+			Plugin::MenuPathDisabled(Plugin::Path::Fallback, curApi, xmxDisabled, cudaDisabled, wmmaDisabled),
+			Plugin::MenuPathDisabled(Plugin::Path::XmxNative, curApi, xmxDisabled, cudaDisabled, wmmaDisabled),
+			Plugin::MenuPathDisabled(Plugin::Path::Wmma, curApi, xmxDisabled, cudaDisabled, wmmaDisabled),
+			Plugin::MenuPathDisabled(Plugin::Path::Dp4aPerformance, curApi, xmxDisabled, cudaDisabled, wmmaDisabled),
+		};
 
 		// AMD RDNA 3/4 WMMA uses Stride 4 (16B aligned) exclusively; keep stride mode pinned to 0.
 		if (Plugin::options.wmmaLdsStride.load(std::memory_order_relaxed) != 0)
@@ -870,6 +881,8 @@ namespace
 				api->SetInt(self, "NetworkPath", path);
 				NotifySettingChanged(NoticeKind::LiveSaved, "Network path");
 			}
+			if (!backendKnown)
+				api->TextDisabled("Network path is checked when frame generation starts.");
 			if (Plugin::options.pathExplicit.load(std::memory_order_relaxed))
 			{
 				const int32_t fbFrom = Plugin::fallbackFromPath.load(std::memory_order_relaxed);
@@ -1887,54 +1900,12 @@ namespace
 
 Plugin::Path Plugin::PreferredPathForGpu(uint32_t vendorId, bool xmxReady, bool cudaReady, bool wmmaReady, bool portReady, bool isRdna2, bool dp4aPerfReady) noexcept
 {
-	switch (vendorId)
-	{
-	case 0x1002u: // AMD: RDNA 2 (D3D12 Auto) -> DP4A Performance; RDNA 3/4 -> WMMA -> XMX Port -> Fallback (DP4a)
-		if (isRdna2 && dp4aPerfReady)
-			return Path::Dp4aPerformance;
-		if (wmmaReady && portReady)
-			return Path::Wmma;
-		return portReady ? Path::XmxPort : Path::Fallback;
-	case 0x10DEu: // NVIDIA: CUDA -> WMMA (SM 6.10 LinAlg 16x32x8, v17r81) -> XMX Port -> Fallback (DP4a)
-		if (cudaReady && portReady)
-			return Path::Cuda;
-		if (wmmaReady && portReady)
-			return Path::Wmma;
-		return portReady ? Path::XmxPort : Path::Fallback;
-	case 0x8086u: // Intel: XMX (native) -> XMX Port -> Fallback (DP4a)
-	default:      // Unknown GPU: XMX (native) -> XMX Port -> Fallback (DP4a)
-		if (xmxReady)
-			return Path::XmxNative;
-		return portReady ? Path::XmxPort : Path::Fallback;
-	}
+	return PreferredPathForGpuInline(vendorId, xmxReady, cudaReady, wmmaReady, portReady, isRdna2, dp4aPerfReady);
 }
 
 Plugin::Path Plugin::ResolveEffectivePath(Path requested, uint32_t vendorId, bool xmxReady, bool cudaReady, bool wmmaReady, bool portReady, bool dp4aPerfReady, bool isRdna2) noexcept
 {
-	switch (requested)
-	{
-	case Path::Fallback:
-		return Path::Fallback;
-	case Path::Dp4aPerformance:
-		return dp4aPerfReady ? Path::Dp4aPerformance : Path::Fallback;
-	case Path::XmxPort:
-		return portReady ? Path::XmxPort : Path::Fallback;
-	case Path::Wmma:
-		if (wmmaReady && portReady)
-			return Path::Wmma;
-		return portReady ? Path::XmxPort : Path::Fallback;
-	case Path::Cuda:
-		if (cudaReady && portReady)
-			return Path::Cuda;
-		return portReady ? Path::XmxPort : Path::Fallback;
-	case Path::XmxNative:
-		if (xmxReady && (vendorId == 0x8086u || vendorId == 0u))
-			return Path::XmxNative;
-		// Safety net: any GPU that ends up with XMX (native) without native XMX support falls back via its vendor chain.
-		return PreferredPathForGpu(vendorId, false, cudaReady, wmmaReady, portReady, isRdna2, dp4aPerfReady);
-	default:
-		return PreferredPathForGpu(vendorId, xmxReady, cudaReady, wmmaReady, portReady, isRdna2, dp4aPerfReady);
-	}
+	return ResolveEffectivePathInline(requested, vendorId, xmxReady, cudaReady, wmmaReady, portReady, dp4aPerfReady, isRdna2);
 }
 
 const char* Plugin::PathName(Path path)
