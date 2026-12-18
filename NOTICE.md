@@ -106,3 +106,11 @@ from overlapping 16-byte window rows, the third tap against zero weights, two 8-
 [dlssg-to-xefg](https://github.com/Michau/dlssg-to-xefg) (GNU General Public License v3): redirect of the DriverStore
 `amdxc64.dll` to a user-supplied newer AMD user-mode driver, and the GetCaps LinearAlgebraTier (1110) 0 -> 1.0 override
 behind `OpenAdapter12`. No AMD driver file is distributed with this mod.
+
+## Vulkan DP4A Performance SPIR-V shaders (v17r115 / V1)
+
+The Vulkan DP4A Performance shader sources in `src/MfgPort/Dp4aShaders/src/` (`PortConvDot.comp`,
+`PortUNetConvDot.comp`, `PortUNetUp.comp`, `PortCoarse.hlsl`, `PortRefine.hlsl`, and `PortUNetUp.hlsl`) are
+copied verbatim from upstream [dlssg-to-xefg](https://github.com/Michau/dlssg-to-xefg) (GNU General Public
+License v3, archive `dlssg-to-xefg-master (12).zip`, SHA-256
+`542e344197cfde79341b2ec11766135297eff698ece52352221cbecbeed92724`).

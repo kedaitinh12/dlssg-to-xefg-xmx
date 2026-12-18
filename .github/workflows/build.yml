@@ -440,6 +440,74 @@ jobs:
           if ($magic -ne 0x07230203) { throw ("Invalid SPIR-V magic in " + $outSpv + ": 0x" + $magic.ToString("X8")) }
           Write-Host "Built $outSpv ($($bytes.Length) bytes)"
 
+      - name: Cache SPIRV-Tools (spirv-opt + spirv-val)
+        id: spirv_tools_cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/spirv-tools
+          key: spirv-tools-vulkansdk-1.4.309.0-win64
+
+      - name: Cache Vulkan DP4A SPIR-V payload
+        id: dp4a_vk_cache
+        uses: actions/cache@v4
+        with:
+          path: bin/Release/xefg_mfg_programs/vulkan/dp4a
+          key: dp4a-vk-v1-${{ hashFiles('src/MfgPort/Dp4aShaders/src/**', 'src/MfgPort/Dp4aShaders/PortCoarse.h', 'src/MfgPort/Dp4aShaders/PortRefine.h', 'src/MfgPort/Dp4aShaders/PortRefineDot.h', 'src/MfgPort/Dp4aShaders/PortUNetUp.h', 'tools/BuildXeFgDp4aVulkan.py', 'tools/BuildXeFgDp4aVulkan.ps1', 'third_party/glslang/**') }}
+
+      - name: Ensure SPIRV-Tools (spirv-opt + spirv-val)
+        id: spirv_tools
+        if: steps.dp4a_vk_cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $cacheDir = Join-Path $env:RUNNER_TEMP "spirv-tools"
+          $optExe = Join-Path $cacheDir "spirv-opt.exe"
+          $valExe = Join-Path $cacheDir "spirv-val.exe"
+          if ((Test-Path $optExe -PathType Leaf) -and (Test-Path $valExe -PathType Leaf)) {
+            Write-Host "Using cached SPIRV-Tools: $cacheDir"
+            "dir=$cacheDir" >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          if ($env:VULKAN_SDK -and (Test-Path (Join-Path $env:VULKAN_SDK "Bin\spirv-opt.exe") -PathType Leaf) -and (Test-Path (Join-Path $env:VULKAN_SDK "Bin\spirv-val.exe") -PathType Leaf)) {
+            New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+            Copy-Item (Join-Path $env:VULKAN_SDK "Bin\spirv-opt.exe") $optExe -Force
+            Copy-Item (Join-Path $env:VULKAN_SDK "Bin\spirv-val.exe") $valExe -Force
+            Write-Host "Copied SPIRV-Tools from VULKAN_SDK: $env:VULKAN_SDK"
+            "dir=$cacheDir" >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          $ver = "1.4.309.0"
+          $installer = Join-Path $env:RUNNER_TEMP "VulkanSDK-$ver-Installer.exe"
+          $sdkRoot = Join-Path $env:RUNNER_TEMP "vulkansdk-$ver"
+          $url = "https://sdk.lunarg.com/sdk/download/$ver/windows/VulkanSDK-$ver-Installer.exe"
+          Write-Host "Downloading Vulkan SDK $ver for spirv-opt / spirv-val..."
+          Invoke-WebRequest -Uri $url -OutFile $installer
+          & $installer --root $sdkRoot --accept-licenses --default-answer --confirm-command install | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK installer failed (exit code $LASTEXITCODE)" }
+          New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+          Copy-Item (Join-Path $sdkRoot "Bin\spirv-opt.exe") $optExe -Force
+          Copy-Item (Join-Path $sdkRoot "Bin\spirv-val.exe") $valExe -Force
+          Remove-Item $installer -Force -ErrorAction SilentlyContinue
+          Remove-Item $sdkRoot -Recurse -Force -ErrorAction SilentlyContinue
+          Write-Host "Cached SPIRV-Tools in $cacheDir"
+          "dir=$cacheDir" >> $env:GITHUB_OUTPUT
+
+      - name: Build Vulkan DP4A Performance SPIR-V kernels (V1)
+        shell: pwsh
+        env:
+          DXC110: ${{ steps.dxc110.outputs.exe }}
+          SPIRV_TOOLS_BIN: ${{ steps.spirv_tools.outputs.dir }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $outDir = "bin\Release\xefg_mfg_programs\vulkan\dp4a"
+          if ("${{ steps.dp4a_vk_cache.outputs.cache-hit }}" -eq "true" -and (Test-Path (Join-Path $outDir "dp4a_manifest.json") -PathType Leaf)) {
+            Write-Host "Vulkan DP4A SPIR-V cache hit; verifying manifest and SHA-256 digests"
+            python tests/vulkan_runtime/check_dp4a_vulkan_manifest.py --output $outDir
+            if ($LASTEXITCODE -ne 0) { throw "Cached Vulkan DP4A manifest check failed" }
+          } else {
+            ./tools/BuildXeFgDp4aVulkan.ps1 -Output $outDir
+          }
+
       - name: Stamp xefg_mfg_programs build ID
         shell: pwsh
         run: |

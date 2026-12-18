@@ -695,3 +695,5 @@ assert "xefg_dp4a_perf::ResolveDp4aFeatures(" in vr_cpp
 assert 'dp4a_performance {}' in vr_cpp and 'FormatDp4aPerfLogFields(' in vr_cpp and 'FormatFallbackLogFields(' in vr_cpp
 assert "/*dp4aPerfReady=*/false" not in vr_cpp
 PY
+
+python3 "$root/tests/vulkan_runtime/check_dp4a_vulkan_manifest.py"
