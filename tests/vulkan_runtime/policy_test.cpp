@@ -44,6 +44,8 @@
 #include "MfgPort/Wmma/RecordingTableRegistry.h"
 #include "RealVendorPolicy.h"
 #include "PluginDiagnostics.h"
+#include "FenceStatus.h"
+#include "Timing/MfgCopiesPolicy.h"
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -7342,6 +7344,100 @@ int main()
 		const uint32_t both = m16Only | m18Only;
 		CHECK(PaddedSplatReadyForModel(both, kModelPorted16));
 		CHECK(PaddedSplatReadyForModel(both, kModelDp4a18));
+	}
+
+	// v17r112: C0 MfgCopiesPolicy, AbPolicy StageSlotIndex, adapter overlay_warning, FenceDone DEVICE_REMOVED, progressive parts
+	{
+		// 1. C0 MfgCopiesTracker & CompareTileRows
+		xefg_mfg_copies::MfgCopiesTracker tr;
+		tr.SetVerifyEnabled(false);
+		xefg_mfg_copies::WindowSummary sum{};
+
+		xefg_mfg_copies::EvalSample s1{};
+		s1.frameIndex = 1u; s1.frameCount = 2u;
+		s1.hasOutputReal = true; s1.outputRealPtr = 0x1000u; s1.backbufferPtr = 0x2000u;
+		s1.hasOutput = true; s1.outputHasUav = true; s1.outputFormat = 24u;
+		s1.outputRealHasUav = false; s1.outputRealFormat = 24u;
+		s1.didOutputRealCopy = true; s1.didCaptureCopy = true; s1.didGeneratedCopy = true;
+		CHECK(!tr.RecordEval(s1, 1000u, sum));
+		CHECK(tr.PairOutputRealMatches(0x1000u, 0x2000u));
+		CHECK(!tr.PairOutputRealMatches(0x1000u, 0x2001u));
+		CHECK(!tr.PairOutputRealMatches(0x1001u, 0x2000u));
+
+		xefg_mfg_copies::EvalSample s2 = s1;
+		s2.frameIndex = 2u; s2.didCaptureCopy = false;
+		CHECK(tr.RecordEval(s2, 11000u, sum));
+		CHECK(sum.realFrames == 1u);
+		CHECK(sum.evals == 2u);
+		CHECK(sum.outRealIndexMask == 0x3u);
+		CHECK(sum.laterOutRealCalls == 1u);
+		CHECK(sum.outRealSamePtr == 1u);
+		CHECK(sum.bbSamePtr == 1u);
+		CHECK(sum.bothSamePtr == 1u);
+		CHECK(sum.outputRealCopies == 2u);
+		CHECK(sum.captureCopies == 1u);
+		CHECK(sum.generatedCopies == 2u);
+		const std::string jOff = xefg_mfg_copies::FormatSummaryJson(sum, "R10G10B10A2_UNORM", "R10G10B10A2_UNORM");
+		CHECK(jOff.find("\"out_real_indices\":\"1,2\"") != std::string::npos);
+		CHECK(jOff.find("\"both_same_ptr\":1") != std::string::npos);
+		CHECK(jOff.find("\"verify\":\"off\"") != std::string::npos);
+
+		// Verify ON formatting
+		tr.SetVerifyEnabled(true);
+		tr.RecordVerifyResult(true);
+		tr.RecordVerifyResult(false);
+		tr.RecordVerifySkipped();
+		CHECK(!tr.RecordEval(s1, 12000u, sum));
+		CHECK(tr.RecordEval(s2, 22000u, sum));
+		const std::string jOn = xefg_mfg_copies::FormatSummaryJson(sum, "R10G10B10A2_UNORM", "R10G10B10A2_UNORM");
+		CHECK(jOn.find("\"verify\":{\"samples\":2,\"same\":1,\"diff\":1,\"skipped\":1}") != std::string::npos);
+
+		// CompareTileRows ignores row-pitch padding bytes and catches pixel diffs
+		uint8_t bufA[16] = { 1, 2, 3, 4, 0xAA, 0xBB, 0xCC, 0xDD, 5, 6, 7, 8, 0x11, 0x22, 0x33, 0x44 };
+		uint8_t bufB[16] = { 1, 2, 3, 4, 0x00, 0x00, 0x00, 0x00, 5, 6, 7, 8, 0xFF, 0xFF, 0xFF, 0xFF };
+		CHECK(xefg_mfg_copies::CompareTileRows(bufA, bufB, 2u, 4u, 8u));
+		bufB[10] = 99u;
+		CHECK(!xefg_mfg_copies::CompareTileRows(bufA, bufB, 2u, 4u, 8u));
+		CHECK(!xefg_mfg_copies::CompareTileRows(nullptr, bufB, 2u, 4u, 8u));
+		CHECK(!xefg_mfg_copies::CompareTileRows(bufA, bufB, 2u, 8u, 4u));
+
+		// 2. AbPolicy StageSlotIndex non-overlapping geometry
+		const uint32_t lastPassEnd = xefg_ab::SlotIndex(1u, 0u, static_cast<int32_t>(xefg_ab::kMaxPassesPerExec - 1u), true);
+		const uint32_t st0Start = xefg_ab::StageSlotIndex(1u, 0u, xefg_ab::StageSpan::OutputRealCopy, false);
+		const uint32_t stLastEnd = xefg_ab::StageSlotIndex(1u, 0u, xefg_ab::StageSpan::GeneratedCopy, true);
+		const uint32_t nextExecStart = xefg_ab::SlotIndex(1u, 1u, -1, false);
+		CHECK(st0Start == lastPassEnd + 1u);
+		CHECK(stLastEnd + 1u == nextExecStart);
+		CHECK(xefg_ab::StageSlotIndex(15u, xefg_ab::kMaxExecsPerRealFrame - 1u, xefg_ab::StageSpan::GeneratedCopy, true) < xefg_ab::kTotalRingQueries);
+
+		// 3. RealVendorPolicy::ShouldWarnRtssOnAmd (adapter-based)
+		CHECK(!RealVendorPolicy::ShouldWarnRtssOnAmd(0x10DEu, true));  // NVIDIA dGPU + AMD iGPU DLL loaded -> NO warning
+		CHECK(!RealVendorPolicy::ShouldWarnRtssOnAmd(0x8086u, true));  // Intel dGPU + AMD DLL -> NO warning
+		CHECK(RealVendorPolicy::ShouldWarnRtssOnAmd(0x1002u, false));  // AMD adapter -> warn
+		CHECK(RealVendorPolicy::ShouldWarnRtssOnAmd(0u, true));        // unknown adapter -> fallback to DLL check
+		CHECK(!RealVendorPolicy::ShouldWarnRtssOnAmd(0u, false));
+
+		// 4. FenceStatus DEVICE_REMOVED (UINT64_MAX) classification + StallWatchdog JSON
+		CHECK(xefg_fence::ClassifyFenceDone(UINT64_MAX, 10u) == xefg_fence::FenceState::DeviceRemoved);
+		CHECK(!xefg_fence::IsFenceCompleted(UINT64_MAX, 10u));
+		CHECK(xefg_fence::IsFenceSafeToRetire(UINT64_MAX, 10u));
+		CHECK(xefg_fence::ClassifyFenceDone(10u, 10u) == xefg_fence::FenceState::Completed);
+		CHECK(xefg_fence::IsFenceCompleted(10u, 10u));
+		CHECK(xefg_fence::IsFenceSafeToRetire(10u, 10u));
+		CHECK(xefg_fence::ClassifyFenceDone(9u, 10u) == xefg_fence::FenceState::Pending);
+		CHECK(!xefg_fence::IsFenceCompleted(9u, 10u));
+		CHECK(!xefg_fence::IsFenceSafeToRetire(9u, 10u));
+		const std::string stallDr = StallWatchdog::FormatStallLogJson("evaluate", 5000u, false, {}, "cuda", "none", true);
+		CHECK(stallDr.find("\"mod_fence_done\":false") != std::string::npos);
+		CHECK(stallDr.find("\"mod_fence_device_removed\":true") != std::string::npos);
+
+		// 5. Progressive dp4a dot-port parts logging (1/3 -> 2/3 -> 3/3)
+		CHECK(xefg_dp4a_perf::ShouldLogDp4aDotPortProgress(0u, true, 1u));
+		CHECK(!xefg_dp4a_perf::ShouldLogDp4aDotPortProgress(1u, true, 1u));
+		CHECK(xefg_dp4a_perf::ShouldLogDp4aDotPortProgress(1u, true, 2u));
+		CHECK(xefg_dp4a_perf::ShouldLogDp4aDotPortProgress(2u, true, 3u));
+		CHECK(!xefg_dp4a_perf::ShouldLogDp4aDotPortProgress(3u, true, 3u));
+		CHECK(!xefg_dp4a_perf::ShouldLogDp4aDotPortProgress(0u, false, 3u));
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

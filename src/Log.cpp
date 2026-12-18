@@ -2,6 +2,8 @@
 #include "DredAttribution.h"
 #include "OptiLogMirror.h"
 #include "PeVersion.h"
+#include "Plugin.h"
+#include "RealVendorPolicy.h"
 #include "Util.h"
 #include "WineCompat.h"
 #include "vulkan/Vkd3dInteropPolicy.h"
@@ -527,7 +529,7 @@ const char* Log::DeviceRemovedName(uint32_t hresult) noexcept
 	}
 }
 
-void Log::WarnForeignFgMods(bool isVulkan, bool usingExternalVulkanProvider) noexcept
+void Log::WarnForeignFgMods(bool isVulkan, bool usingExternalVulkanProvider, uint32_t adapterVendorId) noexcept
 {
 	static std::atomic_flag scanned = ATOMIC_FLAG_INIT;
 	if (scanned.test_and_set(std::memory_order_acq_rel))
@@ -593,11 +595,18 @@ void Log::WarnForeignFgMods(bool isVulkan, bool usingExternalVulkanProvider) noe
 				kind = "dlssg_sm86";
 			else if (name.find(L"dlssg_to_xefg_intel_is_better") != std::wstring::npos)
 				kind = "duplicate_xefg_mod";
-			else if (name.find(L"rtsshooks") != std::wstring::npos &&
-				(GetModuleHandleW(L"amdxc64.dll") != nullptr || GetModuleHandleW(L"amdvlk64.dll") != nullptr))
+			else if (name.find(L"rtsshooks") != std::wstring::npos)
 			{
-				Warn("overlay_warning: {} detected on AMD GPU — RTSS overlay hooks can cause XeFG crashes in some titles (e.g. Crimson Desert); disable RTSS overlay for this game if unstable",
-					displayName);
+				const uint32_t resolvedVendor = (adapterVendorId != 0u)
+					? adapterVendorId
+					: Plugin::gpuVendorId.load(std::memory_order_relaxed);
+				const bool amdDllLoaded = (GetModuleHandleW(L"amdxc64.dll") != nullptr ||
+					GetModuleHandleW(L"amdvlk64.dll") != nullptr);
+				if (RealVendorPolicy::ShouldWarnRtssOnAmd(resolvedVendor, amdDllLoaded))
+				{
+					Warn("overlay_warning: {} detected on AMD GPU (vendor=0x{:04X}) — RTSS overlay hooks can cause XeFG crashes in some titles (e.g. Crimson Desert); disable RTSS overlay for this game if unstable",
+						displayName, resolvedVendor);
+				}
 				continue;
 			}
 

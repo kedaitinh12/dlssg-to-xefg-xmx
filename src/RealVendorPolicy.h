@@ -25,4 +25,15 @@ namespace RealVendorPolicy
 			return false;
 		return true;
 	}
+
+	// Determine whether to emit the AMD RTSS overlay warning based on the active adapter's
+	// VendorId (0x1002 = AMD) rather than mere DLL presence (which false-triggers on hybrid
+	// Ryzen iGPU + NVIDIA dGPU systems where amdxc64.dll is loaded). Falls back to
+	// amdDriverDllLoaded only when adapterVendorId is unknown (0).
+	constexpr bool ShouldWarnRtssOnAmd(uint32_t adapterVendorId, bool amdDriverDllLoaded) noexcept
+	{
+		if (adapterVendorId != 0u)
+			return adapterVendorId == kAmdVendorId;
+		return amdDriverDllLoaded;
+	}
 } // namespace RealVendorPolicy

@@ -172,6 +172,13 @@ int main()
 					CHECK(pq0 < kTotalRingQueries && pq1 == pq0 + 1u);
 					CHECK(seenQueries.insert(pq0).second && seenQueries.insert(pq1).second);
 				}
+				for (uint32_t st = 0; st < kStageSpansPerExec; ++st)
+				{
+					const uint32_t sq0 = StageSlotIndex(f, e, static_cast<StageSpan>(st), false);
+					const uint32_t sq1 = StageSlotIndex(f, e, static_cast<StageSpan>(st), true);
+					CHECK(sq0 < kTotalRingQueries && sq1 == sq0 + 1u);
+					CHECK(seenQueries.insert(sq0).second && seenQueries.insert(sq1).second);
+				}
 			}
 		}
 		CHECK(seenQueries.size() == kTotalRingQueries);
@@ -288,10 +295,11 @@ int main()
 		CHECK(cfg.hotSets[3].flowTime && cfg.hotSets[3].route == AbRoute::Stock);
 	}
 
-	// 12. v17r57c: kMaxPassesPerExec == 128 geometry (20,640 queries) & PassNameTable interning + capacity cap
+	// 12. v17r57c + v17r112: kMaxPassesPerExec == 128 + 4 stage spans geometry (21,280 queries) & PassNameTable interning + capacity cap
 	{
 		CHECK(kMaxPassesPerExec == 128u);
-		CHECK(kTotalRingQueries == 20640u);
+		CHECK(kStageSpansPerExec == 4u);
+		CHECK(kTotalRingQueries == 21280u);
 		PassNameTable tbl{};
 		const uint16_t i0 = tbl.Intern(0x1122334455667788ull, 47728u, "aa016078");
 		const uint16_t i0Dup = tbl.Intern(0x1122334455667788ull, 47728u, "ignored_dup");

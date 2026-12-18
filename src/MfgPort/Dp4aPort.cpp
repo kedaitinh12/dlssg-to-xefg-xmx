@@ -27,7 +27,7 @@ namespace
 	std::atomic<LogFn> gLog{ nullptr };
 	std::atomic<uint8_t> gObservedBits{ 0u }; // bit0=observed, bit1=shareFlows, bit2=flowUp, bit3=paddedSplat, bit4=dotPortActive, bits5..6=dotPortParts(0..3)
 	std::atomic<bool> gLoggedDp4aPerf{ false };
-	std::atomic<bool> gLoggedDp4aDotPortReady{ false };
+	std::atomic<uint32_t> gLoggedDp4aDotPortParts{ 0u };
 	std::atomic<bool> gLoggedFallback{ false };
 	std::atomic<bool> gLatchedOff{ false };
 	std::atomic<bool> gFallenBack{ false };
@@ -242,7 +242,7 @@ bool RetryAfterLatch() noexcept
 		gConsecutiveFailures = 0u;
 		gLatchTracker = LatchTracker{};
 		gLoggedDp4aPerf.store(false, std::memory_order_release);
-		gLoggedDp4aDotPortReady.store(false, std::memory_order_release);
+		gLoggedDp4aDotPortParts.store(0u, std::memory_order_release);
 		gLoggedFellBack.store(false, std::memory_order_release);
 		gObservedBits.store(0u, std::memory_order_release);
 	}
@@ -328,7 +328,7 @@ void RecordDp4aPerfRuntime(bool shareFlows, bool flowUp, bool paddedSplat,
 	if (!gLoggedDp4aPerf.exchange(true, std::memory_order_acq_rel))
 	{
 		if (dotPortActive && clampedParts > 0u)
-			gLoggedDp4aDotPortReady.store(true, std::memory_order_release);
+			gLoggedDp4aDotPortParts.store(clampedParts, std::memory_order_release);
 		try
 		{
 			EmitLog("dp4a_performance",
@@ -338,15 +338,23 @@ void RecordDp4aPerfRuntime(bool shareFlows, bool flowUp, bool paddedSplat,
 		{
 		}
 	}
-	else if (dotPortActive && clampedParts > 0u &&
-		!gLoggedDp4aDotPortReady.exchange(true, std::memory_order_acq_rel))
+	else if (dotPortActive)
 	{
-		try
+		uint32_t prevParts = gLoggedDp4aDotPortParts.load(std::memory_order_acquire);
+		while (ShouldLogDp4aDotPortProgress(prevParts, dotPortActive, clampedParts))
 		{
-			EmitLog("dp4a_performance", FormatDp4aDotPortFields(clampedParts));
-		}
-		catch (...)
-		{
+			if (gLoggedDp4aDotPortParts.compare_exchange_weak(
+				prevParts, clampedParts, std::memory_order_acq_rel, std::memory_order_acquire))
+			{
+				try
+				{
+					EmitLog("dp4a_performance", FormatDp4aDotPortFields(clampedParts));
+				}
+				catch (...)
+				{
+				}
+				break;
+			}
 		}
 	}
 }

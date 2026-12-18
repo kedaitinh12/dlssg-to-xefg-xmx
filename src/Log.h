@@ -80,7 +80,7 @@ namespace Log
 		void* state_ = nullptr;
 	};
 	// One-shot startup scan after first CreateFeature: logs competing FG mods/ReShade FG add-ons without blocking.
-	void WarnForeignFgMods(bool isVulkan, bool usingExternalVulkanProvider) noexcept;
+	void WarnForeignFgMods(bool isVulkan, bool usingExternalVulkanProvider, uint32_t adapterVendorId = 0u) noexcept;
 
 	template <class... Args> void Debug(std::format_string<Args...> format, Args&&... args)
 	{

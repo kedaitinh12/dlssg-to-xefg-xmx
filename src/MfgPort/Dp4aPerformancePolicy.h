@@ -520,6 +520,13 @@ inline constexpr uint32_t CountActiveDotPortParts(uint8_t partFailedMask) noexce
 	return active;
 }
 
+// Returns true when dot-port readiness increased above the last logged part count (1/3 -> 2/3 -> 3/3).
+inline constexpr bool ShouldLogDp4aDotPortProgress(uint32_t prevLoggedParts, bool dotPortActive,
+	uint32_t clampedParts) noexcept
+{
+	return dotPortActive && clampedParts > prevLoggedParts;
+}
+
 inline std::string FormatDp4aDotPortFields(uint32_t portedParts)
 {
 	const uint32_t clamped = portedParts > kDotPortTotalParts ? kDotPortTotalParts : portedParts;

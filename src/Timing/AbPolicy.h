@@ -23,10 +23,20 @@ namespace xefg_ab
 
 // ---- Ring timestamp geometry (16 real frames x up to 5 executes/frame (6x) x 128 passes/execute) ----
 // 16 * 5 * (2 + 2 * 128) = 20,640 timestamp queries (~165 KB readback buffer).
+enum class StageSpan : uint8_t
+{
+	OutputRealCopy = 0,
+	Capture = 1,
+	Hud = 2,
+	GeneratedCopy = 3,
+	Count = 4,
+};
+
 inline constexpr uint32_t kRingRealFrames = 16u;
 inline constexpr uint32_t kMaxExecsPerRealFrame = 5u;
 inline constexpr uint32_t kMaxPassesPerExec = 128u;
-inline constexpr uint32_t kQueriesPerExec = 2u + 2u * kMaxPassesPerExec; // [0,1]=exec, [2+2p, 3+2p]=pass p
+inline constexpr uint32_t kStageSpansPerExec = static_cast<uint32_t>(StageSpan::Count);
+inline constexpr uint32_t kQueriesPerExec = 2u + 2u * kMaxPassesPerExec + 2u * kStageSpansPerExec; // [0,1]=exec, [2..2+2p-1]=passes, [tail]=stages
 inline constexpr uint32_t kQueriesPerRealFrame = kMaxExecsPerRealFrame * kQueriesPerExec;
 inline constexpr uint32_t kTotalRingQueries = kRingRealFrames * kQueriesPerRealFrame;
 inline constexpr uint32_t kTotalRingStamps = kRingRealFrames * kMaxExecsPerRealFrame;
@@ -35,12 +45,22 @@ inline constexpr uint32_t SlotIndex(uint64_t realFrameId, uint32_t execIdx, int3
                                     uint32_t maxPasses = kMaxPassesPerExec) noexcept
 {
 	const uint32_t ringSlot = static_cast<uint32_t>(realFrameId % kRingRealFrames);
-	const uint32_t queriesPerExec = 2u + 2u * maxPasses;
+	const uint32_t queriesPerExec = 2u + 2u * maxPasses + 2u * kStageSpansPerExec;
 	const uint32_t queriesPerFrame = kMaxExecsPerRealFrame * queriesPerExec;
 	const uint32_t base = ringSlot * queriesPerFrame + execIdx * queriesPerExec;
 	if (passIdx < 0)
 		return base + (isEnd ? 1u : 0u);
 	return base + 2u + static_cast<uint32_t>(passIdx) * 2u + (isEnd ? 1u : 0u);
+}
+
+inline constexpr uint32_t StageSlotIndex(uint64_t realFrameId, uint32_t execIdx, StageSpan stage, bool isEnd,
+                                         uint32_t maxPasses = kMaxPassesPerExec) noexcept
+{
+	const uint32_t ringSlot = static_cast<uint32_t>(realFrameId % kRingRealFrames);
+	const uint32_t queriesPerExec = 2u + 2u * maxPasses + 2u * kStageSpansPerExec;
+	const uint32_t queriesPerFrame = kMaxExecsPerRealFrame * queriesPerExec;
+	const uint32_t base = ringSlot * queriesPerFrame + execIdx * queriesPerExec + 2u + 2u * maxPasses;
+	return base + static_cast<uint32_t>(stage) * 2u + (isEnd ? 1u : 0u);
 }
 
 inline constexpr uint32_t StampIndex(uint64_t realFrameId, uint32_t execIdx) noexcept

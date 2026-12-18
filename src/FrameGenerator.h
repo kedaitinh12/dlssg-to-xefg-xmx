@@ -10,6 +10,7 @@
 #include "FgResetPolicy.h"
 #include "ContextLifecycle.h"
 #include "Timing/GpuProfiler.h"
+#include "Timing/MfgCopiesPolicy.h"
 #include "HudTierPass.h"
 #include "vulkan/VulkanPolicy.h"
 #include "Util.h"
@@ -342,6 +343,32 @@ private:
 	NativeExecBench nativeExecBench;
 	xefg_ab::GpuProfiler abProfiler;
 	uint64_t profilerRealFrameSeq = 0;
+	bool abProfilerBeganThisPair = false;
+	xefg_mfg_copies::MfgCopiesTracker mfgCopiesTracker;
+	struct MfgCopiesVerifier
+	{
+		ComPtr<ID3D12Resource> tileBuf1;
+		ComPtr<ID3D12Resource> tileBuf2;
+		uint64_t allocatedBytes = 0;
+		D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+		uint32_t tileW = 0;
+		uint32_t tileH = 0;
+		uint32_t rowBytes = 0;
+		uint64_t lastSampleMs = 0;
+		bool pendingIdx1 = false;
+		bool pendingVerify = false;
+		uint32_t pendingCountdown = 0;
+
+		bool EnsureBuffers(ID3D12Device* dev, const D3D12_RESOURCE_DESC& srcDesc,
+			uint32_t& outSrcX, uint32_t& outSrcY) noexcept;
+		void RecordTileCopy(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* src,
+			D3D12_RESOURCE_STATES srcState, ID3D12Resource* dstBuf, uint32_t srcX, uint32_t srcY) noexcept;
+		bool CompareReadyTiles(bool& outIdentical) noexcept;
+		void Retire(std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>> signals) noexcept;
+	};
+	MfgCopiesVerifier mfgCopiesVerifier;
+	uint32_t mfgVerifySrcX = 0;
+	uint32_t mfgVerifySrcY = 0;
 	bool abConfigLoaded = false;
 	xefg_ab::AbConfig abConfig;
 	xefg_ab::AbState abState;

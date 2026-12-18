@@ -305,7 +305,7 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_CreateFeature(ID3D12GraphicsCommandList* cm
 		return NGX_FAIL_FEATURE_NOT_SUPPORTED;
 
 	Plugin::activeApi.store(Plugin::ActiveApi::D3D12, std::memory_order_release);
-	Log::WarnForeignFgMods(false, false);
+	Log::WarnForeignFgMods(false, false, Plugin::gpuVendorId.load(std::memory_order_relaxed));
 
 	// The XeFG context is created on the first evaluation, once the resources are known. Api distinguishes D3D12 from
 	// Vulkan handles while both share a single 1-based counter strictly below 1,000,000.

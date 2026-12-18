@@ -1,4 +1,5 @@
 #include "FrameGenerator.h"
+#include "FenceStatus.h"
 #include <d3dcompiler.h>
 #include "AsyncFrameTimer.h"
 #include "ContextLifecycle.h"
@@ -311,7 +312,11 @@ namespace IntelDirectBridge
 	{
 		if (target == 0 || !gBridge.directFence)
 			return true;
-		if (gBridge.directFence->GetCompletedValue() >= target)
+		const auto fenceSt = xefg_fence::ClassifyFenceDone(gBridge.directFence->GetCompletedValue(), target);
+		if (fenceSt == xefg_fence::FenceState::Completed)
+			return true;
+		// Device removed: nothing is in flight any more, so the slot / keep-alives can be retired.
+		if (fenceSt == xefg_fence::FenceState::DeviceRemoved)
 			return true;
 		if (!gBridge.directFenceEvent)
 			return false;
@@ -781,6 +786,7 @@ FrameGenerator::~FrameGenerator()
 			/*heavy=*/false, ActiveGpuSignals());
 	}
 	xefg_wmma::SetAbPairState(false, 2u, true);
+	mfgCopiesVerifier.Retire(ActiveGpuSignals());
 	if (abProfiler.IsActive())
 		abProfiler.ShutdownDeferred(ActiveGpuSignals());
 	// Destroy XeFG context while gActiveFrameGen is still registered so OnContextDestroyed retires U-Net chain buffers
@@ -2372,6 +2378,7 @@ bool FrameGenerator::CreateContext()
 	vramDrift.Reset();
 	cadenceTracker.RestartSequence();
 	evalDiag.OnContextRecreated();
+	mfgCopiesVerifier.Retire(ActiveGpuSignals());
 	if (abProfiler.IsActive())
 		abProfiler.ShutdownDeferred(ActiveGpuSignals());
 	if (abConfig.valid)
@@ -4551,29 +4558,38 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	{
 		if (frameIndex == 1u)
 		{
-			abProfiler.BeginRealFrame(++profilerRealFrameSeq, abActive ? abLatchedSetIdx : 0u, frameCount,
-				abActive ? abLatchedCounting : false,
-				[this, abActive](const xefg_ab::CompletedFrameSample& s) {
-					if (!abActive || !s.counting || s.setId >= abSetStats.size())
-						return;
-					auto& dst = abSetStats[s.setId];
-					dst.realFrameMs.push_back(s.realFrameMs);
-					dst.passOverflow += s.passOverflow;
-					for (uint32_t gi = 0; gi < s.genFrameCount; ++gi)
-						dst.genFrameMs.push_back(s.genFrameMs[gi]);
-					for (uint32_t pi = 0; pi < s.passCount; ++pi)
-					{
-						const char* pName = s.passes[pi].name ? s.passes[pi].name : "unnamed";
-						const uint32_t pFrameIdx = s.passes[pi].frameIndex;
-						auto it = std::find_if(abPassStats.begin(), abPassStats.end(),
-							[&](const xefg_ab::AbPassStats& ps) {
-								return ps.setName == dst.name && ps.frameIndex == pFrameIdx && ps.passName == pName;
-							});
-						if (it == abPassStats.end())
-							abPassStats.push_back({ dst.name, pFrameIdx, pName, s.passes[pi].ms, 1u });
-						else { it->sumMs += s.passes[pi].ms; ++it->calls; }
-					}
-				});
+			if (abProfilerBeganThisPair)
+			{
+				abProfiler.UpdateRealFrameMeta(abActive ? abLatchedSetIdx : 0u, frameCount,
+					abActive ? abLatchedCounting : false);
+			}
+			else
+			{
+				abProfiler.BeginRealFrame(++profilerRealFrameSeq, abActive ? abLatchedSetIdx : 0u, frameCount,
+					abActive ? abLatchedCounting : false,
+					[this, abActive](const xefg_ab::CompletedFrameSample& s) {
+						if (!abActive || !s.counting || s.setId >= abSetStats.size())
+							return;
+						auto& dst = abSetStats[s.setId];
+						dst.realFrameMs.push_back(s.realFrameMs);
+						dst.passOverflow += s.passOverflow;
+						for (uint32_t gi = 0; gi < s.genFrameCount; ++gi)
+							dst.genFrameMs.push_back(s.genFrameMs[gi]);
+						for (uint32_t pi = 0; pi < s.passCount; ++pi)
+						{
+							const char* pName = s.passes[pi].name ? s.passes[pi].name : "unnamed";
+							const uint32_t pFrameIdx = s.passes[pi].frameIndex;
+							auto it = std::find_if(abPassStats.begin(), abPassStats.end(),
+								[&](const xefg_ab::AbPassStats& ps) {
+									return ps.setName == dst.name && ps.frameIndex == pFrameIdx && ps.passName == pName;
+								});
+							if (it == abPassStats.end())
+								abPassStats.push_back({ dst.name, pFrameIdx, pName, s.passes[pi].ms, 1u });
+							else { it->sumMs += s.passes[pi].ms; ++it->calls; }
+						}
+					});
+				abProfilerBeganThisPair = true;
+			}
 		}
 		static bool sPureExecPassNoteLogged = false;
 		if (abActive && abConfig.passes && !tryDot4 && !sPureExecPassNoteLogged)
@@ -4801,6 +4817,153 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		Log::Warn("XeFG stalled after 3 consecutive Execute errors; bypassing interpolation for >=8 evaluations and >=300ms");
 	}
 	return InterpolateResult::Failed;
+}
+
+bool FrameGenerator::MfgCopiesVerifier::EnsureBuffers(
+	ID3D12Device* dev, const D3D12_RESOURCE_DESC& srcDesc, uint32_t& outSrcX, uint32_t& outSrcY) noexcept
+{
+	if (!dev || srcDesc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
+		srcDesc.Width == 0u || srcDesc.Height == 0u || srcDesc.SampleDesc.Count > 1u)
+		return false;
+
+	const uint32_t w = static_cast<uint32_t>(std::min<uint64_t>(srcDesc.Width, xefg_mfg_copies::kVerifyTileSize));
+	const uint32_t h = std::min<uint32_t>(srcDesc.Height, xefg_mfg_copies::kVerifyTileSize);
+	outSrcX = static_cast<uint32_t>((srcDesc.Width - w) / 2u);
+	outSrcY = (srcDesc.Height - h) / 2u;
+
+	D3D12_RESOURCE_DESC tileDesc{};
+	tileDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+	tileDesc.Width = w;
+	tileDesc.Height = h;
+	tileDesc.DepthOrArraySize = 1u;
+	tileDesc.MipLevels = 1u;
+	tileDesc.Format = TypedFormat(srcDesc.Format);
+	tileDesc.SampleDesc.Count = 1u;
+	tileDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+
+	D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
+	UINT numRows = 0u;
+	UINT64 rowSizeBytes = 0u;
+	UINT64 totalBytes = 0u;
+	dev->GetCopyableFootprints(&tileDesc, 0u, 1u, 0u, &fp, &numRows, &rowSizeBytes, &totalBytes);
+	if (totalBytes == 0u || totalBytes == UINT64_MAX || numRows == 0u || rowSizeBytes == 0u ||
+		rowSizeBytes > fp.Footprint.RowPitch)
+		return false;
+
+	if (!tileBuf1 || !tileBuf2 || totalBytes > allocatedBytes)
+	{
+		tileBuf1.Reset();
+		tileBuf2.Reset();
+		D3D12_HEAP_PROPERTIES hp{};
+		hp.Type = D3D12_HEAP_TYPE_READBACK;
+		D3D12_RESOURCE_DESC bd{};
+		bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+		bd.Width = totalBytes;
+		bd.Height = 1u;
+		bd.DepthOrArraySize = 1u;
+		bd.MipLevels = 1u;
+		bd.SampleDesc.Count = 1u;
+		bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+		if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd,
+				D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&tileBuf1))) || !tileBuf1 ||
+			FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd,
+				D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&tileBuf2))) || !tileBuf2)
+		{
+			tileBuf1.Reset();
+			tileBuf2.Reset();
+			allocatedBytes = 0u;
+			return false;
+		}
+		allocatedBytes = totalBytes;
+	}
+	footprint = fp;
+	tileW = w;
+	tileH = numRows;
+	rowBytes = static_cast<uint32_t>(rowSizeBytes);
+	return true;
+}
+
+void FrameGenerator::MfgCopiesVerifier::RecordTileCopy(
+	ID3D12GraphicsCommandList* cmdList, ID3D12Resource* src,
+	D3D12_RESOURCE_STATES srcState, ID3D12Resource* dstBuf, uint32_t srcX, uint32_t srcY) noexcept
+{
+	if (!cmdList || !src || !dstBuf)
+		return;
+	if (srcState != D3D12_RESOURCE_STATE_COPY_SOURCE)
+	{
+		D3D12_RESOURCE_BARRIER b{};
+		b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		b.Transition.pResource = src;
+		b.Transition.Subresource = 0u;
+		b.Transition.StateBefore = srcState;
+		b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+		cmdList->ResourceBarrier(1u, &b);
+	}
+
+	D3D12_TEXTURE_COPY_LOCATION dstLoc{};
+	dstLoc.pResource = dstBuf;
+	dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+	dstLoc.PlacedFootprint = footprint;
+
+	D3D12_TEXTURE_COPY_LOCATION srcLoc{};
+	srcLoc.pResource = src;
+	srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+	srcLoc.SubresourceIndex = 0u;
+
+	D3D12_BOX box{};
+	box.left = srcX;
+	box.top = srcY;
+	box.front = 0u;
+	box.right = srcX + tileW;
+	box.bottom = srcY + tileH;
+	box.back = 1u;
+	cmdList->CopyTextureRegion(&dstLoc, 0u, 0u, 0u, &srcLoc, &box);
+
+	if (srcState != D3D12_RESOURCE_STATE_COPY_SOURCE)
+	{
+		D3D12_RESOURCE_BARRIER b{};
+		b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		b.Transition.pResource = src;
+		b.Transition.Subresource = 0u;
+		b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+		b.Transition.StateAfter = srcState;
+		cmdList->ResourceBarrier(1u, &b);
+	}
+}
+
+bool FrameGenerator::MfgCopiesVerifier::CompareReadyTiles(bool& outIdentical) noexcept
+{
+	if (!tileBuf1 || !tileBuf2 || tileH == 0u || rowBytes == 0u)
+		return false;
+	D3D12_RANGE readRange{ 0u, static_cast<SIZE_T>(allocatedBytes) };
+	D3D12_RANGE writeRange{ 0u, 0u };
+	void* p1 = nullptr;
+	void* p2 = nullptr;
+	if (FAILED(tileBuf1->Map(0u, &readRange, &p1)) || !p1)
+		return false;
+	if (FAILED(tileBuf2->Map(0u, &readRange, &p2)) || !p2)
+	{
+		tileBuf1->Unmap(0u, &writeRange);
+		return false;
+	}
+	outIdentical = xefg_mfg_copies::CompareTileRows(
+		static_cast<const uint8_t*>(p1), static_cast<const uint8_t*>(p2),
+		tileH, rowBytes, footprint.Footprint.RowPitch);
+	tileBuf2->Unmap(0u, &writeRange);
+	tileBuf1->Unmap(0u, &writeRange);
+	return true;
+}
+
+void FrameGenerator::MfgCopiesVerifier::Retire(std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>> signals) noexcept
+{
+	if (tileBuf1)
+		DeferredDestroy::Add(std::make_shared<ComPtr<ID3D12Resource>>(std::move(tileBuf1)), false, signals);
+	if (tileBuf2)
+		DeferredDestroy::Add(std::make_shared<ComPtr<ID3D12Resource>>(std::move(tileBuf2)), false, std::move(signals));
+	allocatedBytes = 0u;
+	pendingIdx1 = false;
+	pendingVerify = false;
+	pendingCountdown = 0u;
 }
 
 bool FrameGenerator::HudPassProfiler::EnsureReady(ID3D12Device* dev) noexcept
@@ -5146,11 +5309,126 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		return NGX_FAIL_INVALID_PARAMETER;
 	}
 
-	if (outputReal)
-		Copy(cmdList, outputReal, OutputState, backbuffer, BackbufferState);
-
 	const uint32_t rawMultiCount = params.GetOr<uint32_t>("DLSSG.MultiFrameCount", 1u);
 	const uint32_t rawMultiIndex = params.GetOr<uint32_t>("DLSSG.MultiFrameIndex", 1u);
+	const uint32_t earlyCount = std::clamp(rawMultiCount, 1u, MaxFrames);
+	const uint32_t earlyIndex = std::clamp(rawMultiIndex, 1u, earlyCount);
+
+	static const bool sMfgCopiesVerifyEnv = []() noexcept {
+		wchar_t buf[16]{};
+		const DWORD len = GetEnvironmentVariableW(L"XEFG_MFG_COPIES_VERIFY", buf, static_cast<DWORD>(std::size(buf)));
+		return len > 0 && len < std::size(buf) && VulkanPolicy::IsOnWord(std::wstring_view(buf, len));
+	}();
+	static const bool sEvalGpuProfilerEnv = []() noexcept {
+		wchar_t buf[16]{};
+		const DWORD len = GetEnvironmentVariableW(L"XEFG_GPU_PROFILER", buf, static_cast<DWORD>(std::size(buf)));
+		return len > 0 && len < std::size(buf) && VulkanPolicy::IsOnWord(std::wstring_view(buf, len));
+	}();
+	mfgCopiesTracker.SetVerifyEnabled(sMfgCopiesVerifyEnv);
+
+	const uint64_t evalNowMs = GetTickCount64();
+	const bool earlyInterpEnabled = params.GetOr<uint32_t>("DLSSG.EnableInterp", 1u) != 0u &&
+		params.GetOr<uint32_t>("DLSSG.OutputDisableInterpolation", 0u) == 0u;
+	if (earlyIndex == 1u)
+	{
+		abProfilerBeganThisPair = false;
+		// Only open a profiler frame when this pair interpolates: the FG-off path returns before
+		// EndEvalStages, so a frame begun there would never get its completion stamp.
+		const bool wantEarlyProf = earlyInterpEnabled &&
+			(abProfiler.IsActive() || (sEvalGpuProfilerEnv && cmdList->GetType() != D3D12_COMMAND_LIST_TYPE_COPY));
+		if (wantEarlyProf && (abProfiler.IsActive() || abProfiler.Initialize(device.Get(), nullptr, cmdList->GetType())))
+		{
+			const bool abActiveNow = abConfig.valid;
+			abProfiler.BeginRealFrame(++profilerRealFrameSeq, 0u, earlyCount, false,
+				[this, abActiveNow](const xefg_ab::CompletedFrameSample& s) {
+					if (!abActiveNow || !s.counting || s.setId >= abSetStats.size())
+						return;
+					auto& dst = abSetStats[s.setId];
+					dst.realFrameMs.push_back(s.realFrameMs);
+					dst.passOverflow += s.passOverflow;
+					for (uint32_t gi = 0; gi < s.genFrameCount; ++gi)
+						dst.genFrameMs.push_back(s.genFrameMs[gi]);
+					for (uint32_t pi = 0; pi < s.passCount; ++pi)
+					{
+						const char* pName = s.passes[pi].name ? s.passes[pi].name : "unnamed";
+						const uint32_t pFrameIdx = s.passes[pi].frameIndex;
+						auto it = std::find_if(abPassStats.begin(), abPassStats.end(),
+							[&](const xefg_ab::AbPassStats& ps) {
+								return ps.setName == dst.name && ps.frameIndex == pFrameIdx && ps.passName == pName;
+							});
+						if (it == abPassStats.end())
+							abPassStats.push_back({ dst.name, pFrameIdx, pName, s.passes[pi].ms, 1u });
+						else { it->sumMs += s.passes[pi].ms; ++it->calls; }
+					}
+				});
+			abProfilerBeganThisPair = true;
+		}
+		if (sMfgCopiesVerifyEnv && mfgCopiesVerifier.pendingVerify)
+		{
+			if (mfgCopiesVerifier.pendingCountdown > 0u)
+			{
+				--mfgCopiesVerifier.pendingCountdown;
+			}
+			else
+			{
+				bool same = false;
+				if (mfgCopiesVerifier.CompareReadyTiles(same))
+					mfgCopiesTracker.RecordVerifyResult(same);
+				else
+					mfgCopiesTracker.RecordVerifySkipped();
+				mfgCopiesVerifier.pendingVerify = false;
+			}
+		}
+		mfgCopiesVerifier.pendingIdx1 = false;
+	}
+
+	if (sMfgCopiesVerifyEnv && earlyIndex == 2u && outputReal && mfgCopiesVerifier.pendingIdx1 && !mfgCopiesVerifier.pendingVerify)
+	{
+		if (mfgCopiesTracker.PairOutputRealMatches(reinterpret_cast<uintptr_t>(outputReal), reinterpret_cast<uintptr_t>(backbuffer)))
+		{
+			mfgCopiesVerifier.RecordTileCopy(cmdList, outputReal, OutputState,
+				mfgCopiesVerifier.tileBuf2.Get(), mfgVerifySrcX, mfgVerifySrcY);
+			mfgCopiesVerifier.pendingVerify = true;
+			mfgCopiesVerifier.pendingCountdown = 4u;
+		}
+		else
+		{
+			mfgCopiesTracker.RecordVerifySkipped();
+		}
+		mfgCopiesVerifier.pendingIdx1 = false;
+	}
+
+	bool didOutputRealCopy = false;
+	bool didCaptureCopy = false;
+	bool didGeneratedCopy = false;
+	if (outputReal)
+	{
+		if (earlyInterpEnabled && abProfiler.IsActive())
+			abProfiler.BeginStage(cmdList, earlyIndex - 1u, xefg_ab::StageSpan::OutputRealCopy);
+		Copy(cmdList, outputReal, OutputState, backbuffer, BackbufferState);
+		if (earlyInterpEnabled && abProfiler.IsActive())
+			abProfiler.EndStage(cmdList, earlyIndex - 1u, xefg_ab::StageSpan::OutputRealCopy);
+		didOutputRealCopy = true;
+
+		if (sMfgCopiesVerifyEnv && earlyIndex == 1u && earlyCount > 1u && !mfgCopiesVerifier.pendingVerify &&
+			(mfgCopiesVerifier.lastSampleMs == 0u || (evalNowMs >= mfgCopiesVerifier.lastSampleMs &&
+				(evalNowMs - mfgCopiesVerifier.lastSampleMs) >= xefg_mfg_copies::kLogIntervalMs)))
+		{
+			const auto realDesc = outputReal->GetDesc();
+			if (mfgCopiesVerifier.EnsureBuffers(device.Get(), realDesc, mfgVerifySrcX, mfgVerifySrcY))
+			{
+				mfgCopiesVerifier.RecordTileCopy(cmdList, outputReal, OutputState,
+					mfgCopiesVerifier.tileBuf1.Get(), mfgVerifySrcX, mfgVerifySrcY);
+				mfgCopiesVerifier.pendingIdx1 = true;
+				mfgCopiesVerifier.lastSampleMs = evalNowMs;
+			}
+			else
+			{
+				mfgCopiesTracker.RecordVerifySkipped();
+				mfgCopiesVerifier.lastSampleMs = evalNowMs;
+			}
+		}
+	}
 	const bool enableInterpFlag = params.GetOr<uint32_t>("DLSSG.EnableInterp", 1u) != 0u &&
 		params.GetOr<uint32_t>("DLSSG.OutputDisableInterpolation", 0u) == 0u;
 	const bool resetFlag = params.GetOr<uint32_t>("DLSSG.Reset", 0u) != 0u;
@@ -5251,7 +5529,12 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	{
 		HangWatchdog::Beat("DX12::CaptureRealFrame", true);
 		vramGuarded = PollVramGuard(requestedCount);
+		if (abProfiler.IsActive())
+			abProfiler.BeginStage(cmdList, frameIndex - 1u, xefg_ab::StageSpan::Capture);
 		CaptureRealFrame(cmdList, params);
+		if (abProfiler.IsActive())
+			abProfiler.EndStage(cmdList, frameIndex - 1u, xefg_ab::StageSpan::Capture);
+		didCaptureCopy = true;
 	}
 	else
 	{
@@ -5582,6 +5865,8 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	{
 		if (result == InterpolateResult::Interpolated)
 		{
+			if (abProfiler.IsActive())
+				abProfiler.BeginStage(cmdList, frameIndex - 1u, xefg_ab::StageSpan::Hud);
 			// Opt-in 3D Ghost Clamp (YCoCg variance clamping + soft agree->near) runs BEFORE HUD composite
 			// so HUD pixels stay razor-sharp on top while fast-moving 3D edges lose ghosting halos.
 			if (Plugin::options.ghostClamp.load(std::memory_order_relaxed) && hudTierPass.Available() && hudTierPass.HasGhostClamp())
@@ -5672,8 +5957,14 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 				}
 			}
 
+			if (abProfiler.IsActive())
+				abProfiler.EndStage(cmdList, frameIndex - 1u, xefg_ab::StageSpan::Hud);
+
 			if (!context->directOutput && context->outputs[frameIndex - 1])
 			{
+				if (abProfiler.IsActive())
+					abProfiler.BeginStage(cmdList, frameIndex - 1u, xefg_ab::StageSpan::GeneratedCopy);
+				didGeneratedCopy = true;
 				const auto outDesc = output->GetDesc();
 				const uint32_t outW = static_cast<uint32_t>(outDesc.Width);
 				const uint32_t outH = outDesc.Height;
@@ -5705,6 +5996,8 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 				{
 					Copy(cmdList, output, OutputState, context->outputs[frameIndex - 1].Get(), OutputState);
 				}
+				if (abProfiler.IsActive())
+					abProfiler.EndStage(cmdList, frameIndex - 1u, xefg_ab::StageSpan::GeneratedCopy);
 			}
 		}
 		else
@@ -5718,6 +6011,45 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	{
 		hudPassProfiler.Mark(cmdList, 5);
 		hudPassProfiler.ResolveSlot(cmdList);
+	}
+
+	if (abProfiler.IsActive())
+		abProfiler.EndEvalStages(cmdList, frameIndex - 1u);
+
+	{
+		xefg_mfg_copies::EvalSample copySample{};
+		copySample.frameIndex = frameIndex;
+		copySample.frameCount = effectiveCount;
+		copySample.hasOutputReal = (outputReal != nullptr);
+		copySample.outputRealPtr = reinterpret_cast<uintptr_t>(outputReal);
+		copySample.backbufferPtr = reinterpret_cast<uintptr_t>(backbuffer);
+		copySample.hasOutput = (output != nullptr);
+		if (output)
+		{
+			const auto od = output->GetDesc();
+			copySample.outputHasUav = (od.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0;
+			copySample.outputFormat = static_cast<uint32_t>(TypedFormat(od.Format));
+		}
+		if (outputReal)
+		{
+			const auto rd = outputReal->GetDesc();
+			copySample.outputRealHasUav = (rd.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0;
+			copySample.outputRealFormat = static_cast<uint32_t>(TypedFormat(rd.Format));
+		}
+		copySample.didOutputRealCopy = didOutputRealCopy;
+		copySample.didCaptureCopy = didCaptureCopy;
+		copySample.didGeneratedCopy = didGeneratedCopy;
+		xefg_mfg_copies::WindowSummary copySummary{};
+		if (mfgCopiesTracker.RecordEval(copySample, evalNowMs, copySummary))
+		{
+			const char* outFmt = copySummary.outTotalCount > 0u
+				? FormatName(static_cast<DXGI_FORMAT>(copySummary.lastOutFormat))
+				: "none";
+			const char* realFmt = copySummary.outRealTotalCount > 0u
+				? FormatName(static_cast<DXGI_FORMAT>(copySummary.lastOutRealFormat))
+				: "none";
+			Log::Info("{}", xefg_mfg_copies::FormatSummaryJson(copySummary, outFmt, realFmt));
+		}
 	}
 
 	completionStamp.RecordAndPoll(device.Get(), cmdList);

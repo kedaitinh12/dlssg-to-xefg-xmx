@@ -1,6 +1,7 @@
 // D3D12 -> Vulkan VK_KHR_cooperative_matrix (hardware WMMA INT8) bridge for AMD RDNA 4 / RDNA 3.
 // See D3D12VulkanWmma.h for the architecture overview.
 #include "../D3D12VulkanWmma.h"
+#include "../FenceStatus.h"
 #include "../StallWatchdog.h"
 #include <dxgi1_4.h>
 
@@ -893,12 +894,18 @@ bool EnsurePostCopyTimestampResources(ID3D12Device* dev, D3D12_COMMAND_LIST_TYPE
 
 bool WaitFenceCpu(ID3D12Fence* fence, HANDLE ev, uint64_t target, DWORD timeoutMs = 500u) noexcept
 {
-	if (!target || !fence || fence->GetCompletedValue() >= target)
+	if (!target || !fence)
+		return true;
+	const auto st0 = xefg_fence::ClassifyFenceDone(fence->GetCompletedValue(), target);
+	if (st0 == xefg_fence::FenceState::Completed)
+		return true;
+	// Used to retire slots and drain at teardown: after device removal nothing is in flight.
+	if (st0 == xefg_fence::FenceState::DeviceRemoved)
 		return true;
 	if (SUCCEEDED(fence->SetEventOnCompletion(target, ev)))
 	{
 		WaitForSingleObject(ev, timeoutMs);
-		return fence->GetCompletedValue() >= target;
+		return xefg_fence::IsFenceSafeToRetire(fence->GetCompletedValue(), target);
 	}
 	return false;
 }
@@ -4440,7 +4447,7 @@ bool IsBridgeFenceComplete(uint64_t value) noexcept
 		return false;
 	if (!gBridge.sharedFence)
 		return true;
-	return gBridge.sharedFence->GetCompletedValue() >= value;
+	return xefg_fence::IsFenceSafeToRetire(gBridge.sharedFence->GetCompletedValue(), value);
 }
 
 VramTelemetry QueryVramTelemetry() noexcept

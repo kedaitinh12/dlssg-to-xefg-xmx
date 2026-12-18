@@ -1,5 +1,7 @@
 #pragma once
 
+#include "FenceStatus.h"
+
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -47,6 +49,7 @@ namespace StallWatchdog
 		uint64_t lastEvalActivityMs = 0u;
 		bool hasModFence = false;
 		bool modFenceDone = true;
+		bool modFenceDeviceRemoved = false;
 		bool hasPendingGpuWait = false;
 		uint64_t nowMs = 0u;
 		bool alreadyLoggedThisStall = false;
@@ -158,16 +161,19 @@ namespace StallWatchdog
 		bool modFenceDone,
 		const std::vector<PendingWaitInfo>& pendingWaits,
 		const char* route,
-		std::string_view wrapped)
+		std::string_view wrapped,
+		bool modFenceDeviceRemoved = false)
 	{
 		std::string out;
-		out.reserve(256u);
+		out.reserve(288u);
 		out += "{\"stage\":\"";
 		out += SanitizeJsonField(stage ? stage : "unknown");
 		out += "\",\"ms\":";
 		out += std::to_string(ms);
 		out += ",\"mod_fence_done\":";
 		out += modFenceDone ? "true" : "false";
+		if (modFenceDeviceRemoved)
+			out += ",\"mod_fence_device_removed\":true";
 		out += ",\"pending_waits\":[";
 		for (size_t i = 0; i < pendingWaits.size(); ++i)
 		{
@@ -257,9 +263,11 @@ namespace StallWatchdog
 			Runtime& s,
 			uint64_t nowMs,
 			bool& outModFenceDone,
+			bool& outModFenceDeviceRemoved,
 			std::vector<PendingWaitInfo>& outPendingWaits)
 		{
 			outModFenceDone = true;
+			outModFenceDeviceRemoved = false;
 			outPendingWaits.clear();
 
 			Microsoft::WRL::ComPtr<ID3D12Fence> modFence;
@@ -275,7 +283,9 @@ namespace StallWatchdog
 			if (modFence && modTarget > 0u)
 			{
 				const uint64_t done = modFence->GetCompletedValue();
-				outModFenceDone = (done != UINT64_MAX && done >= modTarget);
+				const auto st = xefg_fence::ClassifyFenceDone(done, modTarget);
+				outModFenceDone = (st == xefg_fence::FenceState::Completed);
+				outModFenceDeviceRemoved = (st == xefg_fence::FenceState::DeviceRemoved);
 			}
 
 			for (const auto& slot : waitsCopy)
@@ -322,9 +332,10 @@ namespace StallWatchdog
 
 				const uint64_t nowMs = SteadyNowMs();
 				bool modFenceDone = true;
+				bool modFenceDeviceRemoved = false;
 				try
 				{
-					CollectFenceState(s, nowMs, modFenceDone, pendingWaits);
+					CollectFenceState(s, nowMs, modFenceDone, modFenceDeviceRemoved, pendingWaits);
 				}
 				catch (...)
 				{
@@ -337,6 +348,7 @@ namespace StallWatchdog
 				snap.lastEvalActivityMs = s.lastEvalActivityMs.load(std::memory_order_acquire);
 				snap.hasModFence = s.hasModFence.load(std::memory_order_acquire);
 				snap.modFenceDone = modFenceDone;
+				snap.modFenceDeviceRemoved = modFenceDeviceRemoved;
 				snap.hasPendingGpuWait = !pendingWaits.empty();
 				snap.nowMs = nowMs;
 				snap.alreadyLoggedThisStall = s.loggedThisStall.load(std::memory_order_acquire);
@@ -364,7 +376,7 @@ namespace StallWatchdog
 				{
 					const char* route = routeFn ? routeFn() : "dxil";
 					const std::string wrapped = wrappedFn ? wrappedFn() : std::string("none");
-					logFn(FormatStallLogJson(dec.stage, dec.elapsedMs, snap.modFenceDone, pendingWaits, route, wrapped));
+					logFn(FormatStallLogJson(dec.stage, dec.elapsedMs, snap.modFenceDone, pendingWaits, route, wrapped, snap.modFenceDeviceRemoved));
 				}
 				catch (...)
 				{
