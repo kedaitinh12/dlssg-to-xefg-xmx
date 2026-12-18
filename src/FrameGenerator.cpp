@@ -1,5 +1,6 @@
 #include "FrameGenerator.h"
 #include "FenceStatus.h"
+#include "D3DCompilerLoader.h"
 #include <d3dcompiler.h>
 #include "AsyncFrameTimer.h"
 #include "ContextLifecycle.h"
@@ -2651,12 +2652,7 @@ bool FrameGenerator::ResampleDepthToMvSize(ID3D12GraphicsCommandList* cmdList, I
 
 	if (!depthResamplePass.pipeline)
 	{
-		using D3DCompileFn = HRESULT(WINAPI*)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*,
-			LPCSTR, LPCSTR, UINT, UINT, ID3DBlob**, ID3DBlob**);
-		static const D3DCompileFn compileFn = []() noexcept -> D3DCompileFn {
-			HMODULE mod = LoadLibraryW(L"d3dcompiler_47.dll");
-			return mod ? reinterpret_cast<D3DCompileFn>(GetProcAddress(mod, "D3DCompile")) : nullptr;
-		}();
+		const D3DCompileFn compileFn = LoadSystemD3DCompile();
 		if (!compileFn)
 		{
 			depthResamplePass.failed = true;

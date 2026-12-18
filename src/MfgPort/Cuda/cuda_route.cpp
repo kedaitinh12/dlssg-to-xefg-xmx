@@ -1770,10 +1770,64 @@ const char* LayerFamilyName(Family family) noexcept
     }
 }
 
-// v17r110 (X0): log-only mapping from AbPolicy pass name to the thread_local ShaderPort key/family/source.
-void LogProviderPsoRoleOnce(
-    const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc,
-    const xefg_cuda_policy::ShaderPortLastKey& lastKey) noexcept
+std::mutex gPsoDumpMutex;
+std::set<uint64_t> gPsoDumpedFnvs;
+
+const xefg_cuda_policy::DumpPsoBytesConfig& GetDumpPsoBytesConfig() noexcept
+{
+    static const xefg_cuda_policy::DumpPsoBytesConfig cfg = []() noexcept {
+        char buf[256]{};
+        const DWORD len = GetEnvironmentVariableA("XEFG_DUMP_PSO_BYTES", buf, static_cast<DWORD>(sizeof(buf)));
+        if (len == 0 || len >= sizeof(buf))
+            return xefg_cuda_policy::DumpPsoBytesConfig{};
+        return xefg_cuda_policy::ParseDumpPsoBytesEnv(std::string_view(buf, len));
+    }();
+    return cfg;
+}
+
+void DumpProviderPsoIfRequested(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc) noexcept
+{
+    if (!desc || !desc->CS.pShaderBytecode || desc->CS.BytecodeLength == 0)
+        return;
+    const auto& cfg = GetDumpPsoBytesConfig();
+    if (cfg.count == 0u || !cfg.Contains(desc->CS.BytecodeLength))
+        return;
+    try
+    {
+        const uint32_t byteSize = static_cast<uint32_t>(desc->CS.BytecodeLength);
+        const uint64_t fnv = xefg_cuda_policy::ComputeShaderFnv1a64(desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
+        {
+            std::lock_guard lock(gPsoDumpMutex);
+            if (gPsoDumpedFnvs.size() >= xefg_cuda_policy::kMaxDumpPsoFiles || !gPsoDumpedFnvs.insert(fnv).second)
+                return;
+        }
+        HMODULE selfMod = nullptr;
+        if (!GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                reinterpret_cast<LPCWSTR>(&DumpProviderPsoIfRequested), &selfMod) || !selfMod)
+            return;
+        wchar_t modPath[MAX_PATH]{};
+        const DWORD len = GetModuleFileNameW(selfMod, modPath, MAX_PATH);
+        if (len == 0 || len >= MAX_PATH)
+            return;
+        const std::string filename = xefg_cuda_policy::FormatPsoDumpFilename(byteSize, fnv);
+        const std::filesystem::path outPath = std::filesystem::path(modPath).parent_path() / filename;
+        std::ofstream out(outPath, std::ios::binary | std::ios::trunc);
+        if (!out)
+            return;
+        out.write(static_cast<const char*>(desc->CS.pShaderBytecode), static_cast<std::streamsize>(desc->CS.BytecodeLength));
+        out.flush();
+        if (!out.good())
+            return;
+        Log("pso_dump", xefg_cuda_policy::FormatPsoDumpLogJson(byteSize, fnv, filename));
+    }
+    catch (...)
+    {
+    }
+}
+
+// v17r116b (X0): log-only mapping from AbPolicy pass name to ShaderPort key/family/source via bytecode FNV lookup.
+void LogProviderPsoRoleOnce(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc) noexcept
 {
     if (!desc || !desc->CS.pShaderBytecode || desc->CS.BytecodeLength == 0)
         return;
@@ -1823,11 +1877,15 @@ void LogProviderPsoRoleOnce(
                 return;
         }
 
+        xefg_cuda_policy::ShaderPortBytecodeKey foundKey{};
+        const bool matched = xefg_cuda_policy::GlobalShaderPortKeyMap().Lookup(fnv, foundKey);
+
         xefg_cuda_policy::PsoRoleLogFields fields{};
         fields.pass = passName;
-        fields.key = lastKey.key;
-        fields.family = xefg_cuda_policy::ParseShaderPortKeyFamily(lastKey.key);
-        fields.source = lastKey.source;
+        fields.key = matched ? foundKey.key : std::string{};
+        fields.family = matched ? xefg_cuda_policy::ParseShaderPortKeyFamily(foundKey.key) : -1;
+        fields.source = matched ? foundKey.source : xefg_cuda_policy::ShaderPortKeySource::None;
+        fields.matched = matched;
         fields.bytes = byteSize;
         if (layerName && layerName[0] != '\0')
             fields.layer = layerName;
@@ -1849,12 +1907,6 @@ HRESULT HandleComputePipelineStateCreation(
     bool providerCaller,
     CreateComputeFn orig)
 {
-    // Always consume & clear thread_local ShaderPort key on provider PSO creation so a stale key never bleeds
-    // into a subsequent PSO (even on cache hit, failure, or deduped pass name).
-    xefg_cuda_policy::ShaderPortLastKey lastShaderKey{};
-    if (providerCaller)
-        lastShaderKey = xefg_cuda_policy::ThreadLocalShaderPortKeySlot().Take();
-
     const HRESULT result = providerCaller
         ? gBlobCache.CreateCompute(desc, iid, out,
             [&](const D3D12_COMPUTE_PIPELINE_STATE_DESC* d, void** o) { return orig(self, d, iid, o); })
@@ -1865,7 +1917,8 @@ HRESULT HandleComputePipelineStateCreation(
             Recognize(self, *desc, iid, *out, caller);
         if (providerCaller)
         {
-            LogProviderPsoRoleOnce(desc, lastShaderKey);
+            LogProviderPsoRoleOnce(desc);
+            DumpProviderPsoIfRequested(desc);
             xefg_wmma::OnCreateProviderComputePsoForDump(desc, iid, *out);
             if (xefg_wmma::Enabled() && xefg_wmma::UsesD3D12Dot4Override())
                 xefg_wmma::OnCreateComputePipelineState(self, desc, iid, *out, orig);

@@ -1,5 +1,6 @@
 #include "HudTierPass.h"
 #include "HudTierPolicy.h"
+#include "D3DCompilerLoader.h"
 #include "Log.h"
 #include "vulkan/VulkanPolicy.h"
 #include "Util.h"
@@ -13,19 +14,6 @@
 
 namespace
 {
-	using D3DCompileFn = HRESULT(WINAPI*)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*,
-		LPCSTR, LPCSTR, UINT, UINT, ID3DBlob**, ID3DBlob**);
-
-	D3DCompileFn LoadD3DCompile() noexcept
-	{
-		static D3DCompileFn fn = []() noexcept -> D3DCompileFn {
-			HMODULE mod = LoadLibraryW(L"d3dcompiler_47.dll");
-			if (!mod)
-				return nullptr;
-			return reinterpret_cast<D3DCompileFn>(GetProcAddress(mod, "D3DCompile"));
-		}();
-		return fn;
-	}
 
 	DXGI_FORMAT SrvFormat(DXGI_FORMAT fmt) noexcept
 	{
@@ -1857,7 +1845,7 @@ void HudTierPass::ReleaseResources() noexcept
 
 bool HudTierPass::CreatePipelines(ID3D12Device* device) noexcept
 {
-	const auto compile = LoadD3DCompile();
+	const auto compile = LoadSystemD3DCompile();
 	if (!compile)
 	{
 		Log::Warn("HudTierPass: d3dcompiler_47.dll unavailable; GPU HUD guard/composite disabled");
@@ -3261,7 +3249,7 @@ bool HudTierPass::EnsureBilateralMatchReady(ID3D12Device* device, DXGI_FORMAT ba
 		if (!bilateralPipeAttempted_)
 		{
 			bilateralPipeAttempted_ = true;
-			const auto compile = LoadD3DCompile();
+			const auto compile = LoadSystemD3DCompile();
 			if (!compile)
 				return false;
 
@@ -3472,7 +3460,7 @@ bool HudTierPass::EnsureToneMapMatchReady(ID3D12Device* device, DXGI_FORMAT back
 		if (!toneMatchPipeAttempted_)
 		{
 			toneMatchPipeAttempted_ = true;
-			const auto compile = LoadD3DCompile();
+			const auto compile = LoadSystemD3DCompile();
 			if (!compile)
 				return false;
 

@@ -17,6 +17,7 @@
 namespace xefg_splat_policy
 {
 	inline constexpr size_t kNativeSplatModel18Bytes = 4000u;
+	inline constexpr size_t kLogOnlySplatModel18Bytes = 4004u;
 	inline constexpr size_t kNativeSplatStandardBytes = 4008u;
 	inline constexpr size_t kNativeSplatInvertedBytes = 4012u;
 
@@ -65,6 +66,12 @@ namespace xefg_splat_policy
 		return bytes == kNativeSplatModel18Bytes ||
 			bytes == kNativeSplatStandardBytes ||
 			bytes == kNativeSplatInvertedBytes;
+	}
+
+	// v17r116b: log-only 4004B Model 18 splat discovery (do NOT include in IsKnownSplatByteSize or SplatKind).
+	inline constexpr bool IsLogOnlySplatByteSize(size_t bytes) noexcept
+	{
+		return bytes == kLogOnlySplatModel18Bytes;
 	}
 
 	inline constexpr SplatKind ClassifyNativeSplat(size_t bytes, std::string_view sha256) noexcept

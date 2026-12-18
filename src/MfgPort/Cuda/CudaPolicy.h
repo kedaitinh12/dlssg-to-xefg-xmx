@@ -6,10 +6,13 @@
 #include "../CrashLatchPolicy.h"
 #include "../Wmma/WmmaLayerMaskPolicy.h"
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -296,10 +299,11 @@ namespace xefg_cuda_policy
 		}
 	}
 
-	struct ShaderPortLastKey
+	struct ShaderPortBytecodeKey
 	{
 		std::string key;
 		ShaderPortKeySource source = ShaderPortKeySource::None;
+		uint32_t bytes = 0u;
 
 		bool HasValue() const noexcept
 		{
@@ -307,38 +311,59 @@ namespace xefg_cuda_policy
 		}
 	};
 
-	struct ShaderPortLastKeySlot
+	// v17r116b: cross-thread FNV-1a 64-bit bytecode -> ShaderPort key map (replaces thread_local handoff).
+	class ShaderPortKeyMap
 	{
-		ShaderPortLastKey pending{};
+	public:
+		static constexpr size_t kMaxEntries = 512u;
 
-		void Record(std::string_view key, ShaderPortKeySource source)
+		void Record(uint64_t fnv64, std::string_view key, ShaderPortKeySource source, uint32_t bytes)
 		{
-			pending.key.assign(key.data(), key.size());
-			pending.source = source;
+			std::lock_guard<std::mutex> lock(mutex_);
+			if (entries_.find(fnv64) == entries_.end() && entries_.size() >= kMaxEntries)
+				entries_.clear();
+			ShaderPortBytecodeKey val{};
+			val.key.assign(key.data(), key.size());
+			val.source = source;
+			val.bytes = bytes;
+			entries_[fnv64] = std::move(val);
 		}
 
-		ShaderPortLastKey Take() noexcept
+		bool Lookup(uint64_t fnv64, ShaderPortBytecodeKey& out) const
 		{
-			ShaderPortLastKey out = std::move(pending);
-			pending = {};
-			return out;
+			std::lock_guard<std::mutex> lock(mutex_);
+			const auto it = entries_.find(fnv64);
+			if (it == entries_.end())
+			{
+				out = {};
+				return false;
+			}
+			out = it->second;
+			return true;
 		}
 
-		void Clear() noexcept
+		size_t Size() const
 		{
-			pending = {};
+			std::lock_guard<std::mutex> lock(mutex_);
+			return entries_.size();
 		}
 
-		bool HasValue() const noexcept
+		void Clear()
 		{
-			return pending.HasValue();
+			std::lock_guard<std::mutex> lock(mutex_);
+			entries_.clear();
 		}
+
+	private:
+		mutable std::mutex mutex_{};
+		std::unordered_map<uint64_t, ShaderPortBytecodeKey> entries_{};
 	};
 
-	inline ShaderPortLastKeySlot& ThreadLocalShaderPortKeySlot() noexcept
+	inline ShaderPortKeyMap& GlobalShaderPortKeyMap() noexcept
 	{
-		thread_local ShaderPortLastKeySlot slot{};
-		return slot;
+		// Leaked intentionally to avoid static destruction order issues during DLL unload.
+		static auto& map = *new ShaderPortKeyMap();
+		return map;
 	}
 
 	// Byte-identical FNV-1a 64-bit hash to FallbackFlowScale::Fnv1a64 and AbPolicy::PassNameTable::Intern.
@@ -381,6 +406,7 @@ namespace xefg_cuda_policy
 		std::string key;
 		int32_t family = -1;
 		ShaderPortKeySource source = ShaderPortKeySource::None;
+		bool matched = false;
 		uint32_t bytes = 0u;
 		std::string layer;
 		std::string layerFamily;
@@ -389,7 +415,7 @@ namespace xefg_cuda_policy
 	inline std::string FormatPsoRoleLogJson(const PsoRoleLogFields& f)
 	{
 		std::string out;
-		out.reserve(160u);
+		out.reserve(176u);
 		out += "{\"pass\":\"";
 		out += f.pass;
 		out += "\",\"key\":\"";
@@ -398,6 +424,8 @@ namespace xefg_cuda_policy
 		out += std::to_string(f.family);
 		out += ",\"source\":\"";
 		out += ShaderPortKeySourceName(f.source);
+		out += "\",\"match\":\"";
+		out += (f.matched ? "fnv" : "none");
 		out += "\",\"bytes\":";
 		out += std::to_string(f.bytes);
 		if (!f.layer.empty())
@@ -413,6 +441,103 @@ namespace xefg_cuda_policy
 			}
 		}
 		out += "}";
+		return out;
+	}
+
+	// v17r116b: XEFG_DUMP_PSO_BYTES comma-separated byte-size filter (up to 8 sizes, max 16 dumped files).
+	inline constexpr size_t kMaxDumpPsoByteSizes = 8u;
+	inline constexpr size_t kMaxDumpPsoFiles = 16u;
+
+	struct DumpPsoBytesConfig
+	{
+		std::array<uint32_t, kMaxDumpPsoByteSizes> sizes{};
+		size_t count = 0u;
+
+		bool Contains(size_t bytes) const noexcept
+		{
+			if (bytes == 0u || bytes > 0xFFFFFFFFu)
+				return false;
+			const uint32_t target = static_cast<uint32_t>(bytes);
+			for (size_t i = 0u; i < count; ++i)
+			{
+				if (sizes[i] == target)
+					return true;
+			}
+			return false;
+		}
+	};
+
+	inline DumpPsoBytesConfig ParseDumpPsoBytesEnv(std::string_view raw) noexcept
+	{
+		DumpPsoBytesConfig cfg{};
+		size_t pos = 0u;
+		while (pos < raw.size() && cfg.count < kMaxDumpPsoByteSizes)
+		{
+			size_t comma = raw.find(',', pos);
+			if (comma == std::string_view::npos)
+				comma = raw.size();
+			std::string_view tok = raw.substr(pos, comma - pos);
+			pos = (comma < raw.size()) ? (comma + 1u) : raw.size();
+
+			size_t b = 0u;
+			while (b < tok.size() && (tok[b] == ' ' || tok[b] == '\t' || tok[b] == '\r' || tok[b] == '\n'))
+				++b;
+			size_t e = tok.size();
+			while (e > b && (tok[e - 1u] == ' ' || tok[e - 1u] == '\t' || tok[e - 1u] == '\r' || tok[e - 1u] == '\n'))
+				--e;
+			tok = tok.substr(b, e - b);
+			if (tok.empty())
+				continue;
+
+			uint64_t val = 0u;
+			bool valid = true;
+			for (char c : tok)
+			{
+				if (c < '0' || c > '9')
+				{
+					valid = false;
+					break;
+				}
+				val = val * 10u + static_cast<uint64_t>(c - '0');
+				if (val > 0xFFFFFFFFull)
+				{
+					valid = false;
+					break;
+				}
+			}
+			if (!valid || val == 0u)
+				continue;
+
+			const uint32_t sz = static_cast<uint32_t>(val);
+			if (!cfg.Contains(sz))
+				cfg.sizes[cfg.count++] = sz;
+		}
+		return cfg;
+	}
+
+	inline std::string FormatPsoFnv16(uint64_t fnv64)
+	{
+		char buf[20]{};
+		std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(fnv64));
+		return std::string(buf);
+	}
+
+	inline std::string FormatPsoDumpFilename(uint32_t byteSize, uint64_t fnv64)
+	{
+		return "xefg_pso_" + std::to_string(byteSize) + "_" + FormatPsoFnv16(fnv64) + ".dxil";
+	}
+
+	inline std::string FormatPsoDumpLogJson(uint32_t byteSize, uint64_t fnv64, std::string_view file)
+	{
+		std::string out;
+		out.reserve(96u);
+		out += "{\"bytes\":";
+		out += std::to_string(byteSize);
+		out += ",\"fnv\":\"";
+		out += FormatPsoFnv16(fnv64);
+		out += "\",\"file\":\"";
+		out += file;
+		out += "\"}";
 		return out;
 	}
 } // namespace xefg_cuda_policy

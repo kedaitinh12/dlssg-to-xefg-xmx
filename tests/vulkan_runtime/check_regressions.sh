@@ -632,17 +632,26 @@ assert "level >= 2 ? 4 : level >= 1 ? 3 : 2" in crc
 assert "psoDiag.streamCalls = psoHook.streamCalls;" in fg
 assert "psoDiag.streamCalls = psoHook.streamCalls;" in ho
 
-# v17r110 (X0): pso_role log-only mapping from AbPolicy pass name to ShaderPort key/family/source
+# v17r116b (X0 + System32 d3dcompiler + 4004B log-only splat + XEFG_DUMP_PSO_BYTES)
 sp_h = Path("$root/src/MfgPort/ShaderPort.h").read_text()
-assert "ThreadLocalShaderPortKeySlot().Record(" in sp_h
+hud_cpp = Path("$root/src/HudTierPass.cpp").read_text()
+d3dc_h = Path("$root/src/D3DCompilerLoader.h").read_text()
+assert "ThreadLocalShaderPortKeySlot" not in sp_h and "ThreadLocalShaderPortKeySlot" not in cp_h and "ThreadLocalShaderPortKeySlot" not in crc
+assert "ShaderPortLastKeySlot" not in cp_h
+assert "GlobalShaderPortKeyMap().Record(" in sp_h
+assert "GlobalShaderPortKeyMap().Lookup(" in crc
 assert "ShaderPortKeySource::Supplied" in sp_h
 assert "ShaderPortKeySource::Replaced" in sp_h
 assert "ShaderPortKeySource::Miss" in sp_h
-assert "ThreadLocalShaderPortKeySlot" in cp_h and "FormatComputePassName(" in cp_h
-assert "ParseShaderPortKeyFamily(" in cp_h and "FormatPsoRoleLogJson(" in cp_h
-assert "ThreadLocalShaderPortKeySlot().Take()" in crc
+assert "FormatComputePassName(" in cp_h and "ParseShaderPortKeyFamily(" in cp_h and "FormatPsoRoleLogJson(" in cp_h
 assert "LogProviderPsoRoleOnce(" in crc
 assert 'Log("pso_role", xefg_cuda_policy::FormatPsoRoleLogJson(fields))' in crc
+assert 'mfg_port::Event("shader_miss"' in sp_h and 'std::to_string(decodedBytes)' in sp_h
+assert "IsLogOnlySplatByteSize(" in sp_h
+assert "XEFG_DUMP_PSO_BYTES" in crc and 'Log("pso_dump",' in crc
+assert "GetSystemDirectoryW" in d3dc_h and "LoadLibraryW(full.c_str())" in d3dc_h and "LoadSystemD3DCompile(" in d3dc_h
+assert "LoadSystemD3DCompile()" in hud_cpp and 'LoadLibraryW(L"d3dcompiler_47.dll")' not in hud_cpp
+assert "LoadSystemD3DCompile()" in fg and 'LoadLibraryW(L"d3dcompiler_47.dll")' not in fg
 
 # v17r110b: per-SplatKind padded splat readiness (PaddedSplatReadyFor) + non-yellow XeFG version info
 spp_h = Path("$root/src/MfgPort/SplatPaddedPolicy.h").read_text()

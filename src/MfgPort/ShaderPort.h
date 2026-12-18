@@ -106,7 +106,8 @@ class ShaderPort
 			return false;
 
 		const size_t decodedSize = static_cast<size_t>(end - start);
-		const bool isSplatCandidate = xefg_splat_policy::IsKnownSplatByteSize(decodedSize);
+		const bool isSplatCandidate = xefg_splat_policy::IsKnownSplatByteSize(decodedSize) ||
+			xefg_splat_policy::IsLogOnlySplatByteSize(decodedSize);
 		bool sizeMatch = false;
 		for (const auto& r : replacements)
 		{
@@ -184,20 +185,41 @@ class ShaderPort
 
 		const auto found = self->programs.find(key);
 
-		// Not ours, XeFG's own decoder runs as always; log once per key so Linux/VKD3D missing-key vs DXIL failures are clear
+		// Not ours, XeFG's own decoder runs as always; log once per key (with decoded byte size) and index final output FNV.
 		if (found == self->programs.end())
 		{
+			self->decode(store, keyObject, output);
+			size_t decodedBytes = 0u;
+			{
+				const auto o = reinterpret_cast<uintptr_t>(output);
+				const auto dStart = get<uintptr_t>(o);
+				const auto dEnd = get<uintptr_t>(o + 8);
+				if (dStart && dEnd >= dStart && dEnd - dStart <= 1000000)
+					decodedBytes = static_cast<size_t>(dEnd - dStart);
+			}
 			{
 				std::scoped_lock lock(self->reportedMutex);
 				if (self->missed.size() < 64 && self->missed.insert(key).second)
-					mfg_port::Event("shader_miss", "\"key\":\"" + key + "\"");
+					mfg_port::Event("shader_miss", "\"key\":\"" + key + "\",\"bytes\":" + std::to_string(decodedBytes));
 			}
-			self->decode(store, keyObject, output);
 			const bool replaced = self->native(key, output);
-			xefg_cuda_policy::ThreadLocalShaderPortKeySlot().Record(
-				key,
-				replaced ? xefg_cuda_policy::ShaderPortKeySource::Replaced
-				         : xefg_cuda_policy::ShaderPortKeySource::Miss);
+			{
+				const auto o = reinterpret_cast<uintptr_t>(output);
+				const auto fStart = get<uintptr_t>(o);
+				const auto fEnd = get<uintptr_t>(o + 8);
+				if (fStart && fEnd > fStart && fEnd - fStart <= 1000000)
+				{
+					const size_t finalSize = static_cast<size_t>(fEnd - fStart);
+					std::vector<unsigned char> finalBuf(finalSize);
+					read(fStart, finalBuf.data(), finalSize);
+					const uint64_t fnv = xefg_cuda_policy::ComputeShaderFnv1a64(finalBuf.data(), finalSize);
+					xefg_cuda_policy::GlobalShaderPortKeyMap().Record(
+						fnv, key,
+						replaced ? xefg_cuda_policy::ShaderPortKeySource::Replaced
+						         : xefg_cuda_policy::ShaderPortKeySource::Miss,
+						static_cast<uint32_t>(finalSize));
+				}
+			}
 			return;
 		}
 
@@ -212,8 +234,12 @@ class ShaderPort
 			throw std::runtime_error("shader_port_output_allocation");
 
 		memcpy(reinterpret_cast<void*>(start), bytes.data(), bytes.size());
-		xefg_cuda_policy::ThreadLocalShaderPortKeySlot().Record(
-			key, xefg_cuda_policy::ShaderPortKeySource::Supplied);
+		{
+			const uint64_t fnv = xefg_cuda_policy::ComputeShaderFnv1a64(bytes.data(), bytes.size());
+			xefg_cuda_policy::GlobalShaderPortKeyMap().Record(
+				fnv, key, xefg_cuda_policy::ShaderPortKeySource::Supplied,
+				static_cast<uint32_t>(bytes.size()));
+		}
 
 		{
 			std::scoped_lock lock(self->reportedMutex);

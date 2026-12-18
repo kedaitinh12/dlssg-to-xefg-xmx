@@ -7267,54 +7267,96 @@ int main()
 		CHECK(ParseShaderPortKeyFamily("35a123") == -1);
 		CHECK(ParseShaderPortKeyFamily("abc") == -1);
 
-		ShaderPortLastKeySlot slot{};
-		CHECK(!slot.HasValue());
-		slot.Record("35612345", ShaderPortKeySource::Miss);
-		CHECK(slot.HasValue());
-		const ShaderPortLastKey taken1 = slot.Take();
-		CHECK(taken1.HasValue());
-		CHECK(taken1.key == "35612345");
-		CHECK(taken1.source == ShaderPortKeySource::Miss);
-		CHECK(!slot.HasValue());
-		const ShaderPortLastKey taken2 = slot.Take();
-		CHECK(!taken2.HasValue());
-		CHECK(taken2.key.empty());
-		CHECK(taken2.source == ShaderPortKeySource::None);
-		CHECK(ParseShaderPortKeyFamily(taken2.key) == -1);
+		// v17r116b: ShaderPortKeyMap lookup, overwrite, and 512-entry cap
+		ShaderPortKeyMap keyMap{};
+		ShaderPortBytecodeKey outKey{};
+		CHECK(!keyMap.Lookup(0x1234ull, outKey));
+		CHECK(!outKey.HasValue());
+		keyMap.Record(0x1234ull, "35612345", ShaderPortKeySource::Miss, 4004u);
+		CHECK(keyMap.Size() == 1u);
+		CHECK(keyMap.Lookup(0x1234ull, outKey));
+		CHECK(outKey.HasValue());
+		CHECK(outKey.key == "35612345");
+		CHECK(outKey.source == ShaderPortKeySource::Miss);
+		CHECK(outKey.bytes == 4004u);
+		// Overwrite same FNV on context recreation
+		keyMap.Record(0x1234ull, "35699999", ShaderPortKeySource::Replaced, 5716u);
+		CHECK(keyMap.Size() == 1u);
+		CHECK(keyMap.Lookup(0x1234ull, outKey));
+		CHECK(outKey.key == "35699999" && outKey.source == ShaderPortKeySource::Replaced && outKey.bytes == 5716u);
+		// Fill to kMaxEntries (512): overwriting an existing entry must NOT clear, 513th distinct entry clears & inserts
+		keyMap.Clear();
+		for (uint64_t i = 0u; i < ShaderPortKeyMap::kMaxEntries; ++i)
+			keyMap.Record(0x10000ull + i, "35100000", ShaderPortKeySource::Supplied, 1024u);
+		CHECK(keyMap.Size() == ShaderPortKeyMap::kMaxEntries);
+		keyMap.Record(0x10000ull, "35100001", ShaderPortKeySource::Supplied, 2048u);
+		CHECK(keyMap.Size() == ShaderPortKeyMap::kMaxEntries);
+		CHECK(keyMap.Lookup(0x10000ull, outKey) && outKey.key == "35100001" && outKey.bytes == 2048u);
+		keyMap.Record(0x999999ull, "35446805", ShaderPortKeySource::Miss, 4004u);
+		CHECK(keyMap.Size() == 1u);
+		CHECK(!keyMap.Lookup(0x10000ull, outKey));
+		CHECK(keyMap.Lookup(0x999999ull, outKey) && outKey.key == "35446805" && outKey.bytes == 4004u);
 
-		auto& tlsSlot = ThreadLocalShaderPortKeySlot();
-		tlsSlot.Clear();
-		tlsSlot.Record("351999", ShaderPortKeySource::Supplied);
-		CHECK(tlsSlot.HasValue());
-		const auto tlsTaken = tlsSlot.Take();
-		CHECK(tlsTaken.key == "351999" && tlsTaken.source == ShaderPortKeySource::Supplied);
-		CHECK(!tlsSlot.HasValue());
+		auto& gMap = GlobalShaderPortKeyMap();
+		gMap.Clear();
+		gMap.Record(h1, "351999", ShaderPortKeySource::Supplied, 6108u);
+		CHECK(gMap.Lookup(h1, outKey) && outKey.key == "351999" && outKey.source == ShaderPortKeySource::Supplied);
+		gMap.Clear();
 
 		PsoRoleLogFields missFields{};
 		missFields.pass = "cs_6108_b5be1038";
 		missFields.key = "35600001";
 		missFields.family = ParseShaderPortKeyFamily(missFields.key);
 		missFields.source = ShaderPortKeySource::Miss;
+		missFields.matched = true;
 		missFields.bytes = 6108u;
 		CHECK(FormatPsoRoleLogJson(missFields) ==
-			"{\"pass\":\"cs_6108_b5be1038\",\"key\":\"35600001\",\"family\":356,\"source\":\"miss\",\"bytes\":6108}");
+			"{\"pass\":\"cs_6108_b5be1038\",\"key\":\"35600001\",\"family\":356,\"source\":\"miss\",\"match\":\"fnv\",\"bytes\":6108}");
 
 		PsoRoleLogFields emptyFields{};
 		emptyFields.pass = "cs_1024_deadbeef";
 		emptyFields.bytes = 1024u;
 		CHECK(FormatPsoRoleLogJson(emptyFields) ==
-			"{\"pass\":\"cs_1024_deadbeef\",\"key\":\"\",\"family\":-1,\"source\":\"none\",\"bytes\":1024}");
+			"{\"pass\":\"cs_1024_deadbeef\",\"key\":\"\",\"family\":-1,\"source\":\"none\",\"match\":\"none\",\"bytes\":1024}");
 
 		PsoRoleLogFields layerFields{};
 		layerFields.pass = "aa016078";
 		layerFields.key = "34500002";
 		layerFields.family = ParseShaderPortKeyFamily(layerFields.key);
 		layerFields.source = ShaderPortKeySource::Replaced;
+		layerFields.matched = true;
 		layerFields.bytes = 47728u;
 		layerFields.layer = "aa016078";
 		layerFields.layerFamily = "pool";
 		CHECK(FormatPsoRoleLogJson(layerFields) ==
-			"{\"pass\":\"aa016078\",\"key\":\"34500002\",\"family\":345,\"source\":\"replaced\",\"bytes\":47728,\"layer\":\"aa016078\",\"layer_family\":\"pool\"}");
+			"{\"pass\":\"aa016078\",\"key\":\"34500002\",\"family\":345,\"source\":\"replaced\",\"match\":\"fnv\",\"bytes\":47728,\"layer\":\"aa016078\",\"layer_family\":\"pool\"}");
+
+		// v17r116b: XEFG_DUMP_PSO_BYTES parser & formatting
+		CHECK(ParseDumpPsoBytesEnv("").count == 0u);
+		CHECK(ParseDumpPsoBytesEnv("   , , ").count == 0u);
+		CHECK(ParseDumpPsoBytesEnv("abc,0,-5,4294967296,4004x").count == 0u);
+		{
+			const auto c1 = ParseDumpPsoBytesEnv("4004");
+			CHECK(c1.count == 1u && c1.Contains(4004u) && !c1.Contains(4000u) && !c1.Contains(0u));
+		}
+		{
+			const auto c2 = ParseDumpPsoBytesEnv(" 4004 , 4008, 4004 , bad , 0 , 4012 ");
+			CHECK(c2.count == 3u && c2.Contains(4004u) && c2.Contains(4008u) && c2.Contains(4012u));
+		}
+		{
+			const auto cMax = ParseDumpPsoBytesEnv("1,2,3,4,5,6,7,8,9,10");
+			CHECK(cMax.count == kMaxDumpPsoByteSizes);
+			CHECK(cMax.Contains(1u) && cMax.Contains(8u) && !cMax.Contains(9u) && !cMax.Contains(10u));
+		}
+		CHECK(FormatPsoDumpFilename(4004u, 0x0123456789abcdefull) == "xefg_pso_4004_0123456789abcdef.dxil");
+		CHECK(FormatPsoDumpLogJson(4004u, 0x0123456789abcdefull, "xefg_pso_4004_0123456789abcdef.dxil") ==
+			"{\"bytes\":4004,\"fnv\":\"0123456789abcdef\",\"file\":\"xefg_pso_4004_0123456789abcdef.dxil\"}");
+
+		// v17r116b: 4004B splat is log-only, NOT in IsKnownSplatByteSize
+		CHECK(xefg_splat_policy::IsLogOnlySplatByteSize(4004u));
+		CHECK(!xefg_splat_policy::IsLogOnlySplatByteSize(4000u));
+		CHECK(!xefg_splat_policy::IsLogOnlySplatByteSize(4008u));
+		CHECK(!xefg_splat_policy::IsKnownSplatByteSize(4004u));
 	}
 
 
