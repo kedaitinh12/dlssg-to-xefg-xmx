@@ -6,6 +6,8 @@ rem C1a: at 3x or more, XeFG writes the first generated frame straight into the 
 rem (one copy less per real frame). Opt-in: XEFG_MFG_DIRECT_OUTPUT=1.
 rem   1 = copy path (as today)          XEFG_GPU_PROFILER=1
 rem   2 = direct first frame (C1a)      XEFG_GPU_PROFILER=1 + XEFG_MFG_DIRECT_OUTPUT=1
+rem Run 1 also dumps 4004-byte shaders (XEFG_DUMP_PSO_BYTES=4004, model 18 splat on GTX 10xx) and both runs
+rem report pso_role matching and which d3dcompiler loaded, so this test also covers the Test A / B re-runs.
 rem Put this file next to dlssg_to_xefg_intel_is_better.dll
 set "HERE=%~dp0"
 set "LOG=%HERE%dlssg_to_xefg_intel_is_better.log"
@@ -18,7 +20,7 @@ echo ============================================================
 echo  XeMFG XMX - MFG direct output A/B  (C1a, FG 3x or more)
 echo ============================================================
 echo  Current test variables:
-reg query HKCU\Environment 2>nul | findstr /i "XEFG_GPU_PROFILER XEFG_MFG_DIRECT_OUTPUT" || echo    none set
+reg query HKCU\Environment 2>nul | findstr /i "XEFG_GPU_PROFILER XEFG_MFG_DIRECT_OUTPUT XEFG_DUMP_PSO_BYTES" || echo    none set
 echo.
 echo   1  Run 1: copy path (as today), about 2 minutes
 echo   2  Run 2: direct first frame (C1a), about 2 minutes
@@ -38,12 +40,14 @@ goto menu
 :run1
 reg add HKCU\Environment /v XEFG_GPU_PROFILER /t REG_SZ /d 1 /f >nul
 reg delete HKCU\Environment /v XEFG_MFG_DIRECT_OUTPUT /f >nul 2>&1
+reg add HKCU\Environment /v XEFG_DUMP_PSO_BYTES /t REG_SZ /d 4004 /f >nul
 > "%OUT%\_current.txt" echo run1_copy
 goto armed
 
 :run2
 reg add HKCU\Environment /v XEFG_GPU_PROFILER /t REG_SZ /d 1 /f >nul
 reg add HKCU\Environment /v XEFG_MFG_DIRECT_OUTPUT /t REG_SZ /d 1 /f >nul
+reg delete HKCU\Environment /v XEFG_DUMP_PSO_BYTES /f >nul 2>&1
 > "%OUT%\_current.txt" echo run2_direct
 goto armed
 
@@ -66,6 +70,7 @@ goto menu
 :reset
 reg delete HKCU\Environment /v XEFG_GPU_PROFILER /f >nul 2>&1
 reg delete HKCU\Environment /v XEFG_MFG_DIRECT_OUTPUT /f >nul 2>&1
+reg delete HKCU\Environment /v XEFG_DUMP_PSO_BYTES /f >nul 2>&1
 call :refresh
 if exist "%OUT%\_current.txt" del /q "%OUT%\_current.txt"
 echo.
@@ -149,13 +154,29 @@ for /f "tokens=*" %%A in ('findstr /c:"GPU time (60-frame avg)" "%LOG%"') do set
 if defined LASTGPU set "LASTGEN=!LASTGPU:*generated_copy=!"
 if defined LASTGPU set "LASTGEN=!LASTGEN:~1!"
 if defined LASTGPU set "LASTGEN=!LASTGEN:]=!"
+set "ROLES=0"
+for /f %%C in ('findstr /c:"] pso_role {" "%LOG%" ^| find /c /v ""') do set "ROLES=%%C"
+set "MATCHED=0"
+for /f %%C in ('findstr /c:"] pso_role {" "%LOG%" ^| findstr /c:"\"match\":\"fnv\"" ^| find /c /v ""') do set "MATCHED=%%C"
+set "SPLAT4004=no"
+findstr /c:"splat_shader" "%LOG%" | findstr /c:"\"bytes\":4004" >nul && set "SPLAT4004=yes"
+set "D3DC=-"
+findstr /c:"] d3dcompiler {" "%LOG%" | findstr /c:"\"system32\":true" >nul && set "D3DC=system32"
+findstr /c:"] d3dcompiler {" "%LOG%" | findstr /c:"\"system32\":false" >nul && set "D3DC=not_system32"
+set "X3506=no"
+findstr /c:"X3506" "%LOG%" >nul && set "X3506=yes"
+set "DXIL=0"
+for %%F in ("%HERE%xefg_pso_*.dxil") do (
+  copy /y "%%~fF" "%OUT%\%NAME%_%%~nxF" >nul
+  set /a DXIL+=1
+)
 set "EXECERR=0"
 for /f %%C in ('findstr /c:"XeFG Execute error" "%LOG%" ^| find /c /v ""') do set "EXECERR=%%C"
 set "HUNG=no"
 findstr /c:"device removed detected by watchdog" "%LOG%" >nul && set "HUNG=yes"
 findstr /c:"D3D12 device removed" "%LOG%" >nul && set "HUNG=yes"
 
->> "%OUT%\results.txt" echo %NAME%  artifacts=%ART% build=%MON% %DAY% %YEAR% %BT% ok=%BUILDOK% path=!PATHLINE! mfg_copies_lines=%COPIES% direct_first=%DIRECT% reason=%REASON% out_ptr_stable=%PTRSTABLE% generated_per_real=%GEN% generated_copy_ms=!LASTGEN! gpu_time_lines=%GPUT% execute_errors=%EXECERR% device_hung=%HUNG% optiscaler_log=%OPTI%
+>> "%OUT%\results.txt" echo %NAME%  artifacts=%ART% build=%MON% %DAY% %YEAR% %BT% ok=%BUILDOK% path=!PATHLINE! mfg_copies_lines=%COPIES% direct_first=%DIRECT% reason=%REASON% out_ptr_stable=%PTRSTABLE% generated_per_real=%GEN% generated_copy_ms=!LASTGEN! gpu_time_lines=%GPUT% pso_role=%ROLES% pso_role_matched=%MATCHED% splat4004_logged=%SPLAT4004% dxil_dumped=%DXIL% d3dcompiler=%D3DC% x3506=%X3506% execute_errors=%EXECERR% device_hung=%HUNG% optiscaler_log=%OPTI%
 echo.
 echo  Saved %NAME%
 echo    build             : %MON% %DAY% %YEAR% %BT%  (553+: %BUILDOK%)
@@ -163,6 +184,9 @@ echo    Network path      : !PATHLINE!
 echo    direct first frame: %DIRECT%   (reason: %REASON%, output pointer stable: %PTRSTABLE%)
 echo    generated copies  : %GEN% per real frame   (last generated_copy ms: !LASTGEN!)
 echo    execute errors    : %EXECERR%   device hung: %HUNG%
+echo    pso_role          : %ROLES% lines, %MATCHED% matched to a ShaderPort key
+echo    4004-byte shaders : splat logged=%SPLAT4004%  .dxil copied=%DXIL%
+echo    d3dcompiler       : %D3DC%   (X3506 error: %X3506%)
 if "%BUILDOK%"=="no" echo  WARNING: older than build 553. Update the mod and redo this run.
 if "%COPIES%"=="0" echo  WARNING: no mfg_copies lines. This test needs OptiScaler FG Output = DLSSG and FG 3x or more.
 if "%GPUT%"=="0" echo  WARNING: no GPU time lines - XEFG_GPU_PROFILER did not reach the game. Restart Steam and redo.
