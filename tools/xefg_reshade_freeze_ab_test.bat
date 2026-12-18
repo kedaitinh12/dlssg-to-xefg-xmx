@@ -59,7 +59,7 @@ goto menu
 call :reno on
 call :clearvars
 call :refresh
-> "%OUT%_current.txt" echo run0_baseline
+> "%OUT%\_current.txt" echo run0_baseline
 goto done
 
 :runA
@@ -67,14 +67,14 @@ call :reno on
 call :clearvars
 reg add HKCU\Environment /v XEFG_TENSOR_CORES /t REG_SZ /d 0 /f >nul
 call :refresh
-> "%OUT%_current.txt" echo runA_cuda_off
+> "%OUT%\_current.txt" echo runA_cuda_off
 goto done
 
 :runB
 call :clearvars
 call :refresh
 call :reno off
-> "%OUT%_current.txt" echo runB_renodx_off
+> "%OUT%\_current.txt" echo runB_renodx_off
 goto done
 
 :runC
@@ -82,7 +82,7 @@ call :reno on
 call :clearvars
 reg add HKCU\Environment /v XEFG_PSO_STREAM_ROUTE /t REG_SZ /d 0 /f >nul
 call :refresh
-> "%OUT%_current.txt" echo runC_stream_route_off
+> "%OUT%\_current.txt" echo runC_stream_route_off
 goto done
 
 :restore
@@ -131,7 +131,7 @@ if not exist "%LOG%" (
   goto menu
 )
 set "RUN=unnamed"
-if exist "%OUT%_current.txt" set /p RUN=<"%OUT%_current.txt"
+if exist "%OUT%\_current.txt" set /p RUN=<"%OUT%\_current.txt"
 set "RESULT="
 set /p "RESULT=Did it freeze? (y/n): "
 set /a N=0
@@ -174,16 +174,19 @@ set "LOGFROZE=no"
 if "%INTERP%"=="yes" if "%CADENCE%"=="0" set "LOGFROZE=yes"
 
 set "PSOLINE=none"
+set "HASPSO=no"
 for /f "tokens=1,* delims={" %%A in ('findstr /c:"] pso_hook {" "%LOG%"') do set "PSOLINE={%%B"
+findstr /c:"] pso_hook {" "%LOG%" >nul && set "HASPSO=yes"
 set "HASSTREAM=no"
-echo %PSOLINE% | findstr /c:"stream_calls" >nul && set "HASSTREAM=yes"
+> "%OUT%\_pso_line.txt" echo(!PSOLINE!
+findstr /c:"stream_calls" "%OUT%\_pso_line.txt" >nul && set "HASSTREAM=yes"
 set "SPROV=?"
 if "%HASSTREAM%"=="yes" set "SPROV=yes"
-echo %PSOLINE% | findstr /c:"\"stream_provider\":0," >nul && set "SPROV=0"
+findstr /c:"\"stream_provider\":0," "%OUT%\_pso_line.txt" >nul && set "SPROV=0"
 set "SREF=?"
 if "%HASSTREAM%"=="yes" set "SREF=yes"
-echo %PSOLINE% | findstr /c:"\"stream_refused\":0," >nul && set "SREF=0"
-echo %PSOLINE% | findstr /c:"\"stream_refused\":0}" >nul && set "SREF=0"
+findstr /c:"\"stream_refused\":0," "%OUT%\_pso_line.txt" >nul && set "SREF=0"
+findstr /c:"\"stream_refused\":0}" "%OUT%\_pso_line.txt" >nul && set "SREF=0"
 rem With ReShade in front and the stream route off, provider PSOs skip the blob cache: hits=0, misses=0
 set "CACHE00=no"
 findstr /c:"pso_cache_hits=0, pso_cache_misses=0" "%LOG%" >nul && set "CACHE00=yes"
@@ -209,7 +212,7 @@ echo    stall             : !STALL!
 echo    device hung       : %HUNG%
 echo    clean exit        : %CLEAN%   (crash at exit: %EXITCRASH%)
 if "%BUILDOK%"=="no" echo  WARNING: this build is older than #536. Update the mod and redo this run.
-if "%HASSTREAM%"=="no" if not "%PSOLINE%"=="none" echo  WARNING: pso_hook has no stream fields - not build 536 or newer.
+if "%HASSTREAM%"=="no" if "%HASPSO%"=="yes" echo  WARNING: pso_hook has no stream fields - not build 536 or newer.
 if /i "%RUN%"=="runA_cuda_off" if "%TENSOROFF%"=="no" echo  WARNING: XEFG_TENSOR_CORES did not reach the game. Fully exit Steam and redo run A.
 if /i "%RUN%"=="run0_baseline" if "%CUDA%"=="no" echo  WARNING: CUDA was not active in run 0. Restart Steam and redo.
 if /i "%RUN%"=="runB_renodx_off" if "%CUDA%"=="no" echo  WARNING: CUDA was not active in run B. Press B again, restart Steam, redo.

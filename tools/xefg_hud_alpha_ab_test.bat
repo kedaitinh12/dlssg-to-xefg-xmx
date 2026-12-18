@@ -135,6 +135,8 @@ findstr /c:"env_overrides" "%LOG%" | findstr /c:"hud_alpha\":\"on" >nul && set "
 findstr /c:"env_overrides" "%LOG%" | findstr /c:"hud_alpha\":\"off" >nul && set "ENVALPHA=off"
 set "ALPHALINE=none"
 for /f "tokens=1,* delims={" %%A in ('findstr /c:"] hud_alpha {" "%LOG%"') do set "ALPHALINE={%%B"
+set "HASALPHA=no"
+findstr /c:"] hud_alpha {" "%LOG%" >nul && set "HASALPHA=yes"
 set "READ=?"
 echo %ALPHALINE% | findstr /c:"\"read\":\"uav\"" >nul && set "READ=uav"
 echo %ALPHALINE% | findstr /c:"\"read\":\"copy\"" >nul && set "READ=copy"
@@ -181,7 +183,7 @@ if "%BUILDOK%"=="no" echo  WARNING: older than build 524. Update the mod and red
 if "%T2%"=="no" echo  WARNING: Tier 2 never ran. Check HUDless UI = ON and HUD protection tier = Tier 2. This game may not give HUD-less frames.
 if /i "%RUN%"=="run1_binary" if not "%ENVALPHA%"=="off" echo  WARNING: XEFG_HUD_ALPHA=0 did not reach the game. Restart Steam and redo run 1.
 if /i not "%RUN%"=="run1_binary" if not "%ENVALPHA%"=="on" echo  WARNING: XEFG_HUD_ALPHA=1 did not reach the game. Restart Steam and redo.
-if /i not "%RUN%"=="run1_binary" if "%T2%"=="yes" if "%ALPHALINE%"=="none" echo  WARNING: no hud_alpha line. Send the log anyway.
+if /i not "%RUN%"=="run1_binary" if "%T2%"=="yes" if "%HASALPHA%"=="no" echo  WARNING: no hud_alpha line. Send the log anyway.
 if /i not "%RUN%"=="run1_binary" if "%READ%"=="off" echo  NOTE: alpha fell back to the old binary path (see hud_alpha reason). Send the log.
 if "%GCNT%"=="0" echo  NOTE: no GPU time lines. XEFG_GPU_PROFILER=1 did not reach the game.
 if "%OPTI%"=="not_found" echo  NOTE: OptiScaler.log not found. Please attach it yourself.
