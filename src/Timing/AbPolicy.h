@@ -105,6 +105,7 @@ enum class AbRoute : uint8_t
 	Native = 2, // D3D12 native WMMA (amd_driver_ext)
 	Bridge = 3, // D3D12->Vulkan bridge (restart-only, cannot hot-swap)
 	Hybrid = 4, // Per-layer RDNA 2 hybrid (stock / w32 / w64 via bitmasks)
+	Cuda = 5,   // NVIDIA D3D12 CUDA tensor-core route (NvAPI LaunchCubinShader)
 };
 
 inline constexpr const char* AbRouteName(AbRoute r) noexcept
@@ -116,6 +117,7 @@ inline constexpr const char* AbRouteName(AbRoute r) noexcept
 	case AbRoute::Native: return "native";
 	case AbRoute::Bridge: return "bridge";
 	case AbRoute::Hybrid: return "hybrid";
+	case AbRoute::Cuda:   return "cuda";
 	default: return "unknown";
 	}
 }
@@ -411,6 +413,7 @@ inline AbConfig ParseAbConfig(std::string_view text)
 							else if (v == "native") s.route = AbRoute::Native;
 							else if (v == "bridge") { s.route = AbRoute::Bridge; s.restartOnly = true; }
 							else if (v == "hybrid") s.route = AbRoute::Hybrid;
+							else if (v == "cuda") s.route = AbRoute::Cuda;
 							else
 							{
 								setBad = true;
@@ -459,7 +462,7 @@ inline AbConfig ParseAbConfig(std::string_view text)
 			cfg.warnings.push_back("line " + std::to_string(lineNo) + ": set '" + s.name + "' specifies layers=... without route=hybrid");
 		}
 
-		if (!setBad && s.chain && (s.route == AbRoute::Dot4 || s.route == AbRoute::Stock || s.route == AbRoute::Hybrid))
+		if (!setBad && s.chain && (s.route == AbRoute::Dot4 || s.route == AbRoute::Stock || s.route == AbRoute::Hybrid || s.route == AbRoute::Cuda))
 		{
 			setBad = true;
 			++cfg.parseErrors;

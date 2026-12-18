@@ -414,6 +414,57 @@ int main()
 		CHECK(sHybGen2.activeSetIndex == sHyb.activeSetIndex);
 	}
 
+	// 9. X0-CUDA (v17r113): AbRoute::Cuda parsing, validation, and pair-boundary latching
+	{
+		CHECK(std::string(AbRouteName(AbRoute::Cuda)) == "cuda");
+
+		const AbConfig cfg = ParseAbConfig(
+			"frames=60 warmup=12 delay=30 passes=1\n"
+			"cuda: route=cuda\n"
+			"stock: route=stock\n");
+		CHECK(cfg.valid);
+		CHECK(cfg.passes);
+		CHECK(cfg.parseErrors == 0u);
+		CHECK(cfg.hotSets.size() == 2u);
+		CHECK(cfg.hotSets[0].name == "cuda" && cfg.hotSets[0].route == AbRoute::Cuda && !cfg.hotSets[0].chain);
+		CHECK(cfg.hotSets[1].name == "stock" && cfg.hotSets[1].route == AbRoute::Stock && !cfg.hotSets[1].chain);
+
+		// Reject chain=1 and layers=... with route=cuda
+		const AbConfig badChain = ParseAbConfig(
+			"frames=10\n"
+			"cuda_bad: route=cuda,chain=1\n"
+			"stock: route=stock\n");
+		CHECK(!badChain.valid);
+		CHECK(badChain.parseErrors >= 1u);
+
+		const AbConfig badLayers = ParseAbConfig(
+			"frames=10\n"
+			"cuda_bad: route=cuda,layers=50f0c205:w32\n"
+			"stock: route=stock\n");
+		CHECK(!badLayers.valid);
+		CHECK(badLayers.parseErrors >= 1u);
+
+		// Pair-boundary latching: cuda vs stock switches only on isPairStart=true
+		AbConfig latchCfg = ParseAbConfig(
+			"frames=2 warmup=0 delay=0 passes=1\n"
+			"cuda: route=cuda\n"
+			"stock: route=stock\n");
+		CHECK(latchCfg.valid);
+		AbState st{};
+		st.Init(latchCfg);
+		for (int f = 0; f < 2; ++f)
+		{
+			const auto s1 = NextState(st, latchCfg, true, true);
+			CHECK(latchCfg.hotSets[s1.activeSetIndex].route == AbRoute::Cuda);
+			const auto s2 = NextState(st, latchCfg, false, true);
+			CHECK(s2.activeSetIndex == s1.activeSetIndex);
+		}
+		const auto sStock = NextState(st, latchCfg, true, true);
+		CHECK(latchCfg.hotSets[sStock.activeSetIndex].route == AbRoute::Stock);
+		const auto sStockGen2 = NextState(st, latchCfg, false, true);
+		CHECK(sStockGen2.activeSetIndex == sStock.activeSetIndex);
+	}
+
 	std::printf("ab_policy_test: %d checks, %d failed\n", gChecks, gFailures);
 	return gFailures ? 1 : 0;
 }

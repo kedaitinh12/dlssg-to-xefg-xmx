@@ -57,6 +57,12 @@ void Disable(const char* reason) noexcept;
 // Dispatch passes through while disabled, so a context can switch between the CUDA and DXIL paths without restarting.
 void SetEnabled(bool enabled) noexcept;
 bool Enabled() noexcept;
+bool Installed() noexcept;
+// v17r113 (X0-CUDA): in-game A/B route override & per-pass GPU timestamp hooks (default OFF).
+using AbPassBeginFn = void (*)(void* user, ID3D12GraphicsCommandList* list, const char* passName) noexcept;
+using AbPassEndFn = void (*)(void* user, ID3D12GraphicsCommandList* list) noexcept;
+void SetAbPairState(bool active, bool launchCuda,
+    void* passUser = nullptr, AbPassBeginFn beginPass = nullptr, AbPassEndFn endPass = nullptr) noexcept;
 
 // The command list the provider's Execute records into (the caller's list): adopt its current table if the route
 // has not hooked it yet. No-op for a table that is already hooked.

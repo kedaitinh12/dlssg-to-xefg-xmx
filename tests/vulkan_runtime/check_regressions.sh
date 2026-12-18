@@ -658,4 +658,18 @@ assert "xefg_wmma::PaddedSplatReadyFor(xefg_splat_policy::kModelPorted16)" in cr
 assert "xefg_wmma::PaddedSplatReadyFor(model)" in ho
 assert "FormatPaddedSplatUnavailableInfo(" in dp_h and "Padded splat not ready" not in dp_h
 assert "FormatPaddedSplatUnavailableInfo(" in pl_cpp
+
+# v17r113 (X0-CUDA): per-pass GPU timestamping in CUDA HookDispatch + AbRoute::Cuda
+ab_h = Path("$root/src/Timing/AbPolicy.h").read_text()
+cr_h = Path("$root/src/MfgPort/Cuda/cuda_route.h").read_text()
+assert "Cuda = 5," in ab_h and 'case AbRoute::Cuda:   return "cuda";' in ab_h
+assert 'else if (v == "cuda") s.route = AbRoute::Cuda;' in ab_h
+assert "const char* LookupPassName(ID3D12PipelineState* pso) noexcept;" in wr_h
+assert "const char* LookupPassName(ID3D12PipelineState* pso) noexcept" in wr_cpp
+assert "void SetAbPairState(bool active, bool launchCuda," in cr_h and "bool Installed() noexcept;" in cr_h
+assert "tEvalBeginPass(tEvalPassUser, self," in crc and "tEvalEndPass(tEvalPassUser, self);" in crc
+assert "const bool allowCuda = !tEvalAbActive || tEvalLaunchCuda;" in crc
+assert "xefg_cuda::SetAbPairState(false, true);" in fg
+assert "xefg_cuda::SetAbPairState(tryCuda," in fg
+assert "const bool passTimingHookActive = tryDot4 || tryCuda;" in fg
 PY

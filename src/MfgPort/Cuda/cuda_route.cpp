@@ -782,6 +782,7 @@ struct Recording
     bool tableHooked{};
     ID3D12PipelineState* lastState{};
     uint8_t layer{};
+    const char* passName{};
     ID3D12DescriptorHeap* heap{};
     D3D12_GPU_DESCRIPTOR_HANDLE heapGpuStart{};
     D3D12_CPU_DESCRIPTOR_HANDLE heapCpuStart{};
@@ -840,7 +841,7 @@ HRESULT STDMETHODCALLTYPE HookReset(ID3D12GraphicsCommandList* self, ID3D12Comma
     auto& r = tRecording;
     if (!gActive.load(std::memory_order_relaxed))
     {
-        if (r.list == self) { r.lastState = nullptr; r.layer = 0; }
+        if (r.list == self) { r.lastState = nullptr; r.layer = 0; r.passName = nullptr; }
         return result;
     }
     InitRecording(r, self);
@@ -848,14 +849,25 @@ HRESULT STDMETHODCALLTYPE HookReset(ID3D12GraphicsCommandList* self, ID3D12Comma
     {
         r.lastState = initial;
         r.layer = Lookup(initial);
+        r.passName = nullptr;
         if (r.layer) gLayerBinds.fetch_add(1, std::memory_order_relaxed);
     }
     return result;
 }
 std::atomic<uint64_t> gEvalEpoch{0};
 std::atomic<bool> gCudaPaddedSplatLogged{false};
+std::atomic<bool> gAbPairActive{false};
+std::atomic<bool> gAbPairLaunchCuda{true};
+std::atomic<void*> gAbPassUser{nullptr};
+std::atomic<AbPassBeginFn> gAbBeginPass{nullptr};
+std::atomic<AbPassEndFn> gAbEndPass{nullptr};
 thread_local uint64_t tEvalEpoch = 0;
 thread_local bool tEvalPadSplat = false;
+thread_local bool tEvalAbActive = false;
+thread_local bool tEvalLaunchCuda = true;
+thread_local void* tEvalPassUser = nullptr;
+thread_local AbPassBeginFn tEvalBeginPass = nullptr;
+thread_local AbPassEndFn tEvalEndPass = nullptr;
 
 void STDMETHODCALLTYPE HookSetPipelineState(ID3D12GraphicsCommandList* self, ID3D12PipelineState* state)
 {
@@ -867,7 +879,10 @@ void STDMETHODCALLTYPE HookSetPipelineState(ID3D12GraphicsCommandList* self, ID3
         {
             r.lastState = state;
             r.layer = Lookup(state);
+            r.passName = nullptr;
         }
+        if (tEvalBeginPass && state && !r.passName)
+            r.passName = r.layer ? kLayers[r.layer - 1].info.program : xefg_wmma::LookupPassName(state);
         if (r.layer) gLayerBinds.fetch_add(1, std::memory_order_relaxed);
         if (tEvalEpoch != 0 && tEvalPadSplat && state && !r.layer)
         {
@@ -1089,13 +1104,32 @@ bool Launch(ID3D12GraphicsCommandList* list, Recording& r, UINT x, UINT y, UINT 
 void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* self, UINT x, UINT y, UINT z)
 {
     auto& r = tRecording;
-    if (r.list == self && r.layer && r.table == *reinterpret_cast<void***>(self) && gActive.load(std::memory_order_acquire))
+    const bool recordPass = (tEvalEpoch != 0 && tEvalBeginPass && tEvalEndPass);
+    if (recordPass)
+    {
+        const char* passName = nullptr;
+        if (r.list == self)
+        {
+            if (r.passName)
+                passName = r.passName;
+            else if (r.layer)
+                passName = kLayers[r.layer - 1].info.program;
+            else if (r.lastState)
+                passName = xefg_wmma::LookupPassName(r.lastState);
+        }
+        tEvalBeginPass(tEvalPassUser, self, passName ? passName : "unnamed");
+    }
+    bool launched = false;
+    const bool allowCuda = !tEvalAbActive || tEvalLaunchCuda;
+    if (allowCuda && r.list == self && r.layer && r.table == *reinterpret_cast<void***>(self) && gActive.load(std::memory_order_acquire))
     {
         if ((r.tableRecord && r.tableRecord->complete.load(std::memory_order_acquire)) || (!r.tableRecord && r.tableHooked))
-            if (Launch(self, r, x, y, z))
-                return;
+            launched = Launch(self, r, x, y, z);
     }
-    ListOriginal<DispatchFn>(self, kDispatch)(self, x, y, z);
+    if (!launched)
+        ListOriginal<DispatchFn>(self, kDispatch)(self, x, y, z);
+    if (recordPass)
+        tEvalEndPass(tEvalPassUser, self);
 }
 
 const std::array<void*, kVtableSlots>& ListHooks() noexcept
@@ -2475,22 +2509,47 @@ void Adopt(ID3D12GraphicsCommandList* list) noexcept
     catch (...) {}
 }
 
+void SetAbPairState(bool active, bool launchCuda, void* passUser, AbPassBeginFn beginPass, AbPassEndFn endPass) noexcept
+{
+    gAbPairActive.store(active, std::memory_order_release);
+    gAbPairLaunchCuda.store(launchCuda, std::memory_order_release);
+    gAbPassUser.store(active ? passUser : nullptr, std::memory_order_release);
+    gAbBeginPass.store(active ? beginPass : nullptr, std::memory_order_release);
+    gAbEndPass.store(active ? endPass : nullptr, std::memory_order_release);
+}
+
 void BeginEval(ID3D12GraphicsCommandList* list, bool padSplat) noexcept
 {
     (void)list;
     tEvalEpoch = gEvalEpoch.fetch_add(1, std::memory_order_relaxed) + 1u;
     tEvalPadSplat = padSplat && xefg_wmma::PaddedSplatReadyFor(xefg_splat_policy::kModelPorted16);
+    const bool abOn = gAbPairActive.load(std::memory_order_acquire);
+    tEvalAbActive = abOn;
+    tEvalLaunchCuda = abOn ? gAbPairLaunchCuda.load(std::memory_order_acquire) : true;
+    tEvalPassUser = abOn ? gAbPassUser.load(std::memory_order_acquire) : nullptr;
+    tEvalBeginPass = abOn ? gAbBeginPass.load(std::memory_order_acquire) : nullptr;
+    tEvalEndPass = abOn ? gAbEndPass.load(std::memory_order_acquire) : nullptr;
 }
 
 void EndEval() noexcept
 {
     tEvalPadSplat = false;
     tEvalEpoch = 0;
+    tEvalAbActive = false;
+    tEvalLaunchCuda = true;
+    tEvalPassUser = nullptr;
+    tEvalBeginPass = nullptr;
+    tEvalEndPass = nullptr;
 }
 
 bool Enabled() noexcept
 {
     return gState.load(std::memory_order_acquire) == State::Active && gActive.load(std::memory_order_acquire);
+}
+
+bool Installed() noexcept
+{
+    return gState.load(std::memory_order_acquire) == State::Active;
 }
 
 void InvalidateCache() noexcept
@@ -2639,6 +2698,7 @@ void ForgetLayers() noexcept
     gLayerCount.store(0, std::memory_order_relaxed);
     gPipelineGeneration.fetch_add(1ull, std::memory_order_release);
     gBlobCache.Clear();
+    SetAbPairState(false, true);
     // The provider's lists' own tables get their originals back and the lists are released.
     for (auto& table : gTables) Retire(table);
 }

@@ -2569,6 +2569,17 @@ void OnCreateProviderComputePsoForDump(const D3D12_COMPUTE_PIPELINE_STATE_DESC* 
     }
 }
 
+const char* LookupPassName(ID3D12PipelineState* pso) noexcept
+{
+    if (!pso)
+        return nullptr;
+    uint16_t nameIdx = xefg_ab::PassNameTable::kInvalidIndex;
+    UINT nameSz = sizeof(nameIdx);
+    if (SUCCEEDED(pso->GetPrivateData(kPassNameIndex, &nameSz, &nameIdx)) && nameSz == sizeof(nameIdx))
+        return gPassNameTable.NameAt(nameIdx);
+    return nullptr;
+}
+
 void ResetRsOverrideStats() noexcept
 {
     gRsOverrideApplied.store(0, std::memory_order_relaxed);

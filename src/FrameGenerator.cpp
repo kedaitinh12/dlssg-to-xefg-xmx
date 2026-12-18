@@ -786,6 +786,7 @@ FrameGenerator::~FrameGenerator()
 			/*heavy=*/false, ActiveGpuSignals());
 	}
 	xefg_wmma::SetAbPairState(false, 2u, true);
+	xefg_cuda::SetAbPairState(false, true);
 	mfgCopiesVerifier.Retire(ActiveGpuSignals());
 	if (abProfiler.IsActive())
 		abProfiler.ShutdownDeferred(ActiveGpuSignals());
@@ -4444,6 +4445,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	const bool tryDot4 = !vkd3dInterop && currentExecRoute == ActiveExecRoute::D3D12Dot4 &&
 		settings.model == MfgKernels::MfgModel && xefg_wmma::UsesD3D12Dot4Override() &&
 		!gAbForceBaselineDot4.load(std::memory_order_relaxed);
+	const bool tryCuda = !vkd3dInterop && currentExecRoute == ActiveExecRoute::Cuda &&
+		settings.model == MfgKernels::MfgModel && xefg_cuda::Installed();
 	static const bool sFlowTimeHalfEnv = []() noexcept {
 		wchar_t buf[16]{};
 		const DWORD len = GetEnvironmentVariableW(L"XEFG_FLOW_TIME_HALF", buf, static_cast<DWORD>(std::size(buf)));
@@ -4474,7 +4477,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 					Log::Info("In-game A/B armed: {} hot sets (frames={}, warmup={}, delay={}, passes={})",
 						abConfig.hotSets.size(), abConfig.frames, abConfig.warmup, abConfig.delay, abConfig.passes ? 1 : 0);
 					if (abConfig.passes)
-						Log::Info("In-game A/B pass timing active (max {} passes/exec via ExecuteDot4; use passes=0 for total GPU ms comparisons)", xefg_ab::kMaxPassesPerExec);
+						Log::Info("In-game A/B pass timing active (max {} passes/exec via ExecuteDot4/CUDA; use passes=0 for total GPU ms comparisons)", xefg_ab::kMaxPassesPerExec);
 				}
 				else
 				{
@@ -4499,8 +4502,18 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			const auto& nextSet = abConfig.hotSets[nextIdx];
 			bool unavail = false;
 			const bool wantFlowScale = nextSet.flowTime && (frameCount >= FallbackFlowScale::kMinMultiGenFrames || customInterpTime);
-			const bool setReady = xefg_wmma::CheckAbSetReadiness(
-				static_cast<uint8_t>(nextSet.route), nextSet.chain, unavail, wantFlowScale);
+			bool setReady = false;
+			if (nextSet.route == xefg_ab::AbRoute::Cuda)
+			{
+				setReady = tryCuda;
+				if (!setReady)
+					unavail = true;
+			}
+			else
+			{
+				setReady = xefg_wmma::CheckAbSetReadiness(
+					static_cast<uint8_t>(nextSet.route), nextSet.chain, unavail, wantFlowScale);
+			}
 			const auto step = xefg_ab::NextState(abState, abConfig, /*isPairStart=*/true, setReady);
 			abLatchedSetIdx = step.activeSetIndex;
 			abLatchedRoute = static_cast<uint8_t>(abConfig.hotSets[abLatchedSetIdx].route);
@@ -4526,6 +4539,11 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 				(profileThis && abConfig.passes) ? +beginPassCb : nullptr,
 				(profileThis && abConfig.passes) ? +endPassCb : nullptr,
 				abLatchedW32Mask, abLatchedW64Mask);
+			xefg_cuda::SetAbPairState(tryCuda,
+				abLatchedRoute == static_cast<uint8_t>(xefg_ab::AbRoute::Cuda),
+				(profileThis && abConfig.passes && tryCuda) ? &abProfiler : nullptr,
+				(profileThis && abConfig.passes && tryCuda) ? +beginPassCb : nullptr,
+				(profileThis && abConfig.passes && tryCuda) ? +endPassCb : nullptr);
 
 			if (step.flushCsv)
 			{
@@ -4591,13 +4609,14 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 				abProfilerBeganThisPair = true;
 			}
 		}
+		const bool passTimingHookActive = tryDot4 || tryCuda;
 		static bool sPureExecPassNoteLogged = false;
-		if (abActive && abConfig.passes && !tryDot4 && !sPureExecPassNoteLogged)
+		if (abActive && abConfig.passes && !passTimingHookActive && !sPureExecPassNoteLogged)
 		{
 			sPureExecPassNoteLogged = true;
 			Log::Info("In-game A/B pass timing skipped on pure XeFG::Execute route (no dispatch hook; total GPU ms still recorded)");
 		}
-		abProfiler.BeginExecute(execCmdList, frameIndex - 1u, abActive && abConfig.passes && tryDot4);
+		abProfiler.BeginExecute(execCmdList, frameIndex - 1u, abActive && abConfig.passes && passTimingHookActive);
 	}
 	// Flow retiming requires the recognized flow PSOs. Model 16 captures so far share the field and do not match them.
 	// 2x (frameCount == 1, no custom interpolationTime) stays 0.0f (unchanged).
