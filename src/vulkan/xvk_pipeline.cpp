@@ -1,4 +1,5 @@
 #include "xvk_internal.h"
+#include <cstdlib>
 
 namespace xvk {
 
@@ -23,6 +24,51 @@ bool Compatible(D3D12_DESCRIPTOR_RANGE_TYPE range, VkDescriptorType type)
     case D3D12_DESCRIPTOR_RANGE_TYPE_UAV: return type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE || type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     case D3D12_DESCRIPTOR_RANGE_TYPE_CBV: return type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     default: return type == VK_DESCRIPTOR_TYPE_SAMPLER;
+    }
+}
+
+uint32_t RootParamClassBase(D3D12_ROOT_PARAMETER_TYPE type) noexcept
+{
+    switch (type) {
+    case D3D12_ROOT_PARAMETER_TYPE_SRV: return kSrvBase;
+    case D3D12_ROOT_PARAMETER_TYPE_UAV: return kUavBase;
+    case D3D12_ROOT_PARAMETER_TYPE_CBV: return kCbvBase;
+    default: return 0u;
+    }
+}
+
+bool CompatibleRootParam(D3D12_ROOT_PARAMETER_TYPE paramType, VkDescriptorType descType) noexcept
+{
+    switch (paramType) {
+    case D3D12_ROOT_PARAMETER_TYPE_SRV:
+    case D3D12_ROOT_PARAMETER_TYPE_UAV:
+        return descType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    case D3D12_ROOT_PARAMETER_TYPE_CBV:
+        return descType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    default:
+        return false;
+    }
+}
+
+VkDescriptorType ToVkDescriptorType(VulkanDp4aPolicy::DescriptorType t) noexcept
+{
+    switch (t) {
+    case VulkanDp4aPolicy::DescriptorType::StorageBuffer: return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    case VulkanDp4aPolicy::DescriptorType::UniformBuffer: return VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    case VulkanDp4aPolicy::DescriptorType::SampledImage: return VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    case VulkanDp4aPolicy::DescriptorType::StorageImage: return VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    case VulkanDp4aPolicy::DescriptorType::Sampler: return VK_DESCRIPTOR_TYPE_SAMPLER;
+    default: return VK_DESCRIPTOR_TYPE_MAX_ENUM;
+    }
+}
+
+VulkanDp4aPolicy::RangeKind ToRangeKind(D3D12_DESCRIPTOR_RANGE_TYPE t) noexcept
+{
+    switch (t) {
+    case D3D12_DESCRIPTOR_RANGE_TYPE_SRV: return VulkanDp4aPolicy::RangeKind::Srv;
+    case D3D12_DESCRIPTOR_RANGE_TYPE_UAV: return VulkanDp4aPolicy::RangeKind::Uav;
+    case D3D12_DESCRIPTOR_RANGE_TYPE_CBV: return VulkanDp4aPolicy::RangeKind::Cbv;
+    default: return VulkanDp4aPolicy::RangeKind::Sampler;
     }
 }
 
@@ -83,7 +129,20 @@ HRESULT PipelineState::Init(RootSignature* rootSignature, const Program& program
             if (parameter.num32 > 64) return fail("root constants above 64 dwords");
             continue;
         }
-        if (parameter.type != D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE) return fail("root descriptors are not supported");
+        if (parameter.type == D3D12_ROOT_PARAMETER_TYPE_SRV ||
+            parameter.type == D3D12_ROOT_PARAMETER_TYPE_UAV ||
+            parameter.type == D3D12_ROOT_PARAMETER_TYPE_CBV) {
+            if (parameter.space) return fail("root descriptor register space other than 0");
+            const uint32_t binding = RootParamClassBase(parameter.type) + parameter.shaderRegister;
+            auto it = declared.find(binding);
+            if (it == declared.end()) continue;
+            if (!CompatibleRootParam(parameter.type, it->second))
+                return fail("root descriptor binding " + std::to_string(binding) + " type does not match SPIR-V");
+            rootDescriptors_.push_back({p, binding, it->second, parameter.type == D3D12_ROOT_PARAMETER_TYPE_UAV});
+            covered[binding] = true;
+            continue;
+        }
+        if (parameter.type != D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE) return fail("unsupported root parameter type");
         for (const auto& range : parameter.ranges) {
             if (range.space) return fail("register space other than 0");
             for (uint32_t i = 0; i < range.count; ++i) {
@@ -147,6 +206,148 @@ HRESULT PipelineState::Init(RootSignature* rootSignature, const Program& program
     const VkResult result = vk.vkCreateComputePipelines(device, device_->basePipelineCache(), 1, &info, nullptr, &pipeline_);
     vk.vkDestroyShaderModule(device, module, nullptr);
     if (result != VK_SUCCESS) return fail("vkCreateComputePipelines " + std::to_string(int(result)));
+    device_->MarkBasePipelineCacheDirty();
+    return S_OK;
+}
+
+HRESULT PipelineState::InitKernel(RootSignature* rootSignature, const uint32_t* spirv, size_t wordCount,
+                                  uint32_t requiredSubgroupSize, bool requireFullSubgroups, const std::string& label)
+{
+    if (!rootSignature || !spirv || wordCount < 5u) return E_INVALIDARG;
+    program_ = label;
+    if (label.size() >= 16u) {
+        char* end = nullptr;
+        programKey_ = std::strtoull(label.substr(0, 16).c_str(), &end, 16);
+    }
+
+    const auto iface = VulkanDp4aPolicy::InspectSpirvInterface(spirv, wordCount);
+    if (!iface.valid) {
+        Log("kernel pipeline %s: invalid SPIR-V module", program_.c_str());
+        return E_INVALIDARG;
+    }
+
+    const RootLayout& root = rootSignature->layout();
+    std::vector<VulkanDp4aPolicy::RootParamSpec> specs;
+    specs.reserve(root.parameters.size());
+    for (const auto& param : root.parameters) {
+        VulkanDp4aPolicy::RootParamSpec s{};
+        switch (param.type) {
+        case D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS:
+            s.kind = VulkanDp4aPolicy::RootParamKind::RootConstants;
+            s.num32 = param.num32;
+            break;
+        case D3D12_ROOT_PARAMETER_TYPE_SRV:
+            s.kind = VulkanDp4aPolicy::RootParamKind::RootSrv;
+            s.shaderRegister = param.shaderRegister;
+            s.space = param.space;
+            break;
+        case D3D12_ROOT_PARAMETER_TYPE_UAV:
+            s.kind = VulkanDp4aPolicy::RootParamKind::RootUav;
+            s.shaderRegister = param.shaderRegister;
+            s.space = param.space;
+            break;
+        case D3D12_ROOT_PARAMETER_TYPE_CBV:
+            s.kind = VulkanDp4aPolicy::RootParamKind::RootCbv;
+            s.shaderRegister = param.shaderRegister;
+            s.space = param.space;
+            break;
+        case D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE:
+            s.kind = VulkanDp4aPolicy::RootParamKind::DescriptorTable;
+            for (const auto& r : param.ranges)
+                s.ranges.push_back({ToRangeKind(r.type), r.count, r.baseRegister, r.space, r.offset});
+            break;
+        default:
+            Log("kernel pipeline %s: unsupported root parameter type %d", program_.c_str(), int(param.type));
+            return E_INVALIDARG;
+        }
+        specs.push_back(std::move(s));
+    }
+
+    const auto mapRes = VulkanDp4aPolicy::BuildBindingMap(
+        VulkanDp4aPolicy::BindingScheme::RootParamIndex,
+        specs,
+        {},
+        iface.bindings,
+        iface.hasPushConstant ? 4u : 0u);
+    if (!mapRes.ok) {
+        Log("kernel pipeline %s: root layout binding map failed (%s)", program_.c_str(), mapRes.error.c_str());
+        return E_INVALIDARG;
+    }
+
+    constantsParameter_ = mapRes.constantsParameter;
+    pushConstantBytes_ = mapRes.pushConstantBytes;
+
+    std::vector<VkDescriptorSetLayoutBinding> setBindings;
+    setBindings.reserve(mapRes.rootDescriptors.size() + mapRes.ranges.size());
+    for (const auto& rd : mapRes.rootDescriptors) {
+        const VkDescriptorType vkType = ToVkDescriptorType(rd.type);
+        rootDescriptors_.push_back({rd.parameter, rd.binding, vkType, rd.isUav});
+        setBindings.push_back({rd.binding, vkType, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+    }
+    for (const auto& rg : mapRes.ranges) {
+        const VkDescriptorType vkType = ToVkDescriptorType(rg.type);
+        ranges_.push_back({rg.parameter, rg.offset, rg.binding, vkType});
+        setBindings.push_back({rg.binding, vkType, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+    }
+
+    VkPipelineShaderStageRequiredSubgroupSizeCreateInfo reqSubgroup{
+        VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO};
+    bool attachSubgroupSize = false;
+    if (requiredSubgroupSize > 0u) {
+        const auto& sp = device_->subgroupSizeProps();
+        const bool stageOk = (sp.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0;
+        const bool rangeOk = (sp.minSubgroupSize <= requiredSubgroupSize && requiredSubgroupSize <= sp.maxSubgroupSize);
+        if (!device_->subgroupSizeControlEnabled() || !stageOk || !rangeOk) {
+            Log("kernel pipeline %s: required subgroup size %u unsupported (enabled=%d, stage=%d, range=%u..%u)",
+                program_.c_str(), requiredSubgroupSize, int(device_->subgroupSizeControlEnabled()),
+                int(stageOk), sp.minSubgroupSize, sp.maxSubgroupSize);
+            return E_FAIL;
+        }
+        reqSubgroup.requiredSubgroupSize = requiredSubgroupSize;
+        attachSubgroupSize = true;
+    }
+    if (requireFullSubgroups && !device_->computeFullSubgroupsEnabled()) {
+        Log("kernel pipeline %s: computeFullSubgroups required but not enabled on device", program_.c_str());
+        return E_FAIL;
+    }
+
+    const auto& vk = device_->vk();
+    const VkDevice device = device_->vkDevice();
+    VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    setInfo.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+    setInfo.bindingCount = uint32_t(setBindings.size());
+    setInfo.pBindings = setBindings.data();
+    if (vk.vkCreateDescriptorSetLayout(device, &setInfo, nullptr, &setLayout_) != VK_SUCCESS) return E_FAIL;
+
+    VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, pushConstantBytes_};
+    VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    layoutInfo.setLayoutCount = 1;
+    layoutInfo.pSetLayouts = &setLayout_;
+    if (pushConstantBytes_) {
+        layoutInfo.pushConstantRangeCount = 1;
+        layoutInfo.pPushConstantRanges = &push;
+    }
+    if (vk.vkCreatePipelineLayout(device, &layoutInfo, nullptr, &layout_) != VK_SUCCESS) return E_FAIL;
+
+    VkShaderModuleCreateInfo moduleInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    moduleInfo.codeSize = wordCount * sizeof(uint32_t);
+    moduleInfo.pCode = spirv;
+    VkShaderModule module = VK_NULL_HANDLE;
+    if (vk.vkCreateShaderModule(device, &moduleInfo, nullptr, &module) != VK_SUCCESS) return E_FAIL;
+
+    VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    info.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                  attachSubgroupSize ? &reqSubgroup : nullptr,
+                  requireFullSubgroups ? VkPipelineShaderStageCreateFlags(VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT) : 0u,
+                  VK_SHADER_STAGE_COMPUTE_BIT, module, "main", nullptr};
+    info.layout = layout_;
+    const VkResult result = vk.vkCreateComputePipelines(device, device_->basePipelineCache(), 1, &info, nullptr, &pipeline_);
+    vk.vkDestroyShaderModule(device, module, nullptr);
+    if (result != VK_SUCCESS) {
+        Log("kernel pipeline %s: vkCreateComputePipelines %d (subgroup=%u, full=%d)",
+            program_.c_str(), int(result), requiredSubgroupSize, int(requireFullSubgroups));
+        return E_FAIL;
+    }
     device_->MarkBasePipelineCacheDirty();
     return S_OK;
 }

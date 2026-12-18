@@ -230,6 +230,7 @@
     <ClInclude Include="src\vulkan\Vkd3dInteropPolicy.h" />
     <ClInclude Include="src\vulkan\VulkanCoopMat.h" />
     <ClInclude Include="src\vulkan\VulkanHost.h" />
+    <ClInclude Include="src\vulkan\VulkanDp4aPolicy.h" />
     <ClInclude Include="src\vulkan\VulkanFeatureChain.h" />
     <ClInclude Include="src\vulkan\VulkanInputCopy.h" />
     <ClInclude Include="src\vulkan\VulkanPolicy.h" />

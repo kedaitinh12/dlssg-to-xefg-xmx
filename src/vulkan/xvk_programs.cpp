@@ -61,6 +61,58 @@ bool Compatible(D3D12_DESCRIPTOR_RANGE_TYPE range, VkDescriptorType type)
     }
 }
 
+VkDescriptorType ToVkDescriptorType(VulkanDp4aPolicy::DescriptorType t) noexcept
+{
+    switch (t) {
+    case VulkanDp4aPolicy::DescriptorType::StorageBuffer: return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    case VulkanDp4aPolicy::DescriptorType::UniformBuffer: return VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    case VulkanDp4aPolicy::DescriptorType::SampledImage: return VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    case VulkanDp4aPolicy::DescriptorType::StorageImage: return VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    case VulkanDp4aPolicy::DescriptorType::Sampler: return VK_DESCRIPTOR_TYPE_SAMPLER;
+    default: return VK_DESCRIPTOR_TYPE_MAX_ENUM;
+    }
+}
+
+uint32_t RootParamClassBase(D3D12_ROOT_PARAMETER_TYPE type) noexcept
+{
+    switch (type) {
+    case D3D12_ROOT_PARAMETER_TYPE_SRV: return kSrvBase;
+    case D3D12_ROOT_PARAMETER_TYPE_UAV: return kUavBase;
+    case D3D12_ROOT_PARAMETER_TYPE_CBV: return kCbvBase;
+    default: return 0u;
+    }
+}
+
+bool CompatibleRootParam(D3D12_ROOT_PARAMETER_TYPE paramType, VkDescriptorType descType) noexcept
+{
+    switch (paramType) {
+    case D3D12_ROOT_PARAMETER_TYPE_SRV:
+    case D3D12_ROOT_PARAMETER_TYPE_UAV:
+        return descType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    case D3D12_ROOT_PARAMETER_TYPE_CBV:
+        return descType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    default:
+        return false;
+    }
+}
+
+bool ReadFileBytes(const std::filesystem::path& path, size_t maxBytes, std::vector<uint8_t>& out)
+{
+    out.clear();
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) return false;
+    const auto sz = std::filesystem::file_size(path, ec);
+    if (ec || sz == 0u || sz > maxBytes) return false;
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    out.resize(static_cast<size_t>(sz));
+    if (!in.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(sz))) {
+        out.clear();
+        return false;
+    }
+    return true;
+}
+
 bool MatchesRootLayout(const Program& program, const RootLayout& root)
 {
     std::map<uint32_t, VkDescriptorType> declared;
@@ -75,6 +127,17 @@ bool MatchesRootLayout(const Program& program, const RootLayout& root)
             if (constantsParam >= 0 || parameter.num32 > 64) return false;
             constantsParam = int(p);
             pushBytes = parameter.num32 * 4;
+            continue;
+        }
+        if (parameter.type == D3D12_ROOT_PARAMETER_TYPE_SRV ||
+            parameter.type == D3D12_ROOT_PARAMETER_TYPE_UAV ||
+            parameter.type == D3D12_ROOT_PARAMETER_TYPE_CBV) {
+            if (parameter.space) return false;
+            const uint32_t binding = RootParamClassBase(parameter.type) + parameter.shaderRegister;
+            auto it = declared.find(binding);
+            if (it == declared.end()) continue;
+            if (!CompatibleRootParam(parameter.type, it->second)) return false;
+            covered[binding] = true;
             continue;
         }
         if (parameter.type != D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE) return false;
@@ -253,8 +316,179 @@ void ProgramSet::Load(HMODULE module)
     } catch (...) {
         flowUpProgram_.reset();
     }
-    Log("program set: %zu programs from xefg_mfg_programs\\vulkan, manifest %.16s (%zu replacement aliases, %zu splat SPIR-V overrides)",
-        index_.size(), set.manifestSha256.c_str(), dynamicAliases_.size(), overridePrograms_.size());
+    LoadDp4aManifest();
+    Log("program set: %zu programs from xefg_mfg_programs\\vulkan, manifest %.16s (%zu replacement aliases, %zu SPIR-V overrides, dp4a=%s)",
+        index_.size(), set.manifestSha256.c_str(), dynamicAliases_.size(), overridePrograms_.size(),
+        dp4aPayloadReady_ ? "ready" : dp4aPayloadReason_.c_str());
+}
+
+void ProgramSet::LoadDp4aManifest()
+{
+    dp4aPayloadReady_ = false;
+    dp4aPayloadReason_ = "missing_manifest";
+    dotVariants_.clear();
+    dotSpvShaToLanes_.clear();
+    dp4aDir_.clear();
+
+    try {
+        const auto dir = MfgKernels::ProgramsDirectory() / "vulkan" / "dp4a";
+        const auto manifestPath = dir / "dp4a_manifest.json";
+        std::vector<uint8_t> manifestBytes;
+        if (!ReadFileBytes(manifestPath, 4u * 1024u * 1024u, manifestBytes)) {
+            dp4aPayloadReason_ = "missing_manifest";
+            return;
+        }
+
+        VulkanDp4aPolicy::Dp4aManifest manifest;
+        std::string parseErr;
+        if (!VulkanDp4aPolicy::ParseDp4aManifestJson(
+                std::string_view(reinterpret_cast<const char*>(manifestBytes.data()), manifestBytes.size()),
+                manifest, parseErr)) {
+            dp4aPayloadReason_ = "manifest_parse:" + parseErr;
+            Log("dp4a_payload \"state\":\"disabled\",\"reason\":\"%s\"", dp4aPayloadReason_.c_str());
+            return;
+        }
+
+        // 1. Verify every .rs blob
+        std::vector<uint8_t> fileBuf;
+        for (const auto& rs : manifest.rootSignatures) {
+            if (!ReadFileBytes(dir / rs.file, 64u * 1024u, fileBuf)) {
+                dp4aPayloadReason_ = "missing_file:" + rs.file;
+                Log("dp4a_payload \"state\":\"disabled\",\"reason\":\"%s\"", dp4aPayloadReason_.c_str());
+                return;
+            }
+            if (fileBuf.size() != rs.bytes || !VulkanDp4aPolicy::IsDxbcBlob(fileBuf.data(), fileBuf.size())) {
+                dp4aPayloadReason_ = "invalid_rs:" + rs.file;
+                Log("dp4a_payload \"state\":\"disabled\",\"reason\":\"%s\"", dp4aPayloadReason_.c_str());
+                return;
+            }
+            if (sha256_util::Compute(fileBuf.data(), fileBuf.size()) != rs.sha256) {
+                dp4aPayloadReason_ = "sha256_mismatch:" + rs.file;
+                Log("dp4a_payload \"state\":\"disabled\",\"reason\":\"%s\"", dp4aPayloadReason_.c_str());
+                return;
+            }
+        }
+
+        // 2. Verify every dot .spv file and index spv_sha256 -> lanes
+        std::unordered_map<std::string, uint32_t> shaToLanes;
+        for (const auto& spv : manifest.spvFiles) {
+            if (!ReadFileBytes(dir / spv.file, 8u * 1024u * 1024u, fileBuf)) {
+                dp4aPayloadReason_ = "missing_file:" + spv.file;
+                Log("dp4a_payload \"state\":\"disabled\",\"reason\":\"%s\"", dp4aPayloadReason_.c_str());
+                return;
+            }
+            if (fileBuf.size() != spv.bytes ||
+                !VulkanDp4aPolicy::IsRawSpirvBytecode(fileBuf.data(), fileBuf.size())) {
+                dp4aPayloadReason_ = "invalid_spv:" + spv.file;
+                Log("dp4a_payload \"state\":\"disabled\",\"reason\":\"%s\"", dp4aPayloadReason_.c_str());
+                return;
+            }
+            if (sha256_util::Compute(fileBuf.data(), fileBuf.size()) != spv.sha256) {
+                dp4aPayloadReason_ = "sha256_mismatch:" + spv.file;
+                Log("dp4a_payload \"state\":\"disabled\",\"reason\":\"%s\"", dp4aPayloadReason_.c_str());
+                return;
+            }
+            shaToLanes[spv.sha256] = spv.lanes;
+        }
+
+        // 3. Verify and load all 14 non-conv .spv files into a temporary map before committing
+        std::vector<std::pair<std::string, std::unique_ptr<Program>>> nonConvProgs;
+        nonConvProgs.reserve(manifest.nonConv.size());
+        for (const auto& nc : manifest.nonConv) {
+            if (!ReadFileBytes(dir / nc.file, 4u * 1024u * 1024u, fileBuf)) {
+                dp4aPayloadReason_ = "missing_file:" + nc.file;
+                Log("dp4a_payload \"state\":\"disabled\",\"reason\":\"%s\"", dp4aPayloadReason_.c_str());
+                return;
+            }
+            if (fileBuf.size() != nc.bytes ||
+                !VulkanDp4aPolicy::IsRawSpirvBytecode(fileBuf.data(), fileBuf.size())) {
+                dp4aPayloadReason_ = "invalid_non_conv:" + nc.file;
+                Log("dp4a_payload \"state\":\"disabled\",\"reason\":\"%s\"", dp4aPayloadReason_.c_str());
+                return;
+            }
+            if (sha256_util::Compute(fileBuf.data(), fileBuf.size()) != nc.spvSha256) {
+                dp4aPayloadReason_ = "sha256_mismatch:" + nc.file;
+                Log("dp4a_payload \"state\":\"disabled\",\"reason\":\"%s\"", dp4aPayloadReason_.c_str());
+                return;
+            }
+            std::vector<uint32_t> words(fileBuf.size() / 4u);
+            memcpy(words.data(), fileBuf.data(), fileBuf.size());
+            const auto iface = VulkanDp4aPolicy::InspectSpirvInterface(words.data(), words.size());
+            if (!iface.valid) {
+                dp4aPayloadReason_ = "spirv_reflect_failed:" + nc.file;
+                Log("dp4a_payload \"state\":\"disabled\",\"reason\":\"%s\"", dp4aPayloadReason_.c_str());
+                return;
+            }
+            auto prog = std::make_unique<Program>();
+            prog->sha256 = nc.dxilSha256;
+            prog->spirv = std::move(words);
+            prog->pushConstantBytes = iface.hasPushConstant ? 4u : 0u;
+            for (const auto& b : iface.bindings) {
+                const VkDescriptorType vkType = ToVkDescriptorType(b.type);
+                if (vkType != VK_DESCRIPTOR_TYPE_MAX_ENUM)
+                    prog->bindings.push_back({ b.binding, vkType });
+            }
+            nonConvProgs.emplace_back(nc.dxilSha256, std::move(prog));
+        }
+
+        // All files verified: commit atomically
+        for (auto& [dxilSha, prog] : nonConvProgs)
+            overridePrograms_[dxilSha] = std::move(prog);
+        for (const auto& v : manifest.variants)
+            dotVariants_[v.name] = { v.file, v.rsFile, v.lanes };
+        dotSpvShaToLanes_ = std::move(shaToLanes);
+        dp4aDir_ = dir;
+        dp4aPayloadReady_ = true;
+        dp4aPayloadReason_ = "ok";
+        Log("dp4a_payload \"state\":\"ready\",\"dot_spv\":%zu,\"non_conv\":%zu,\"rs\":%zu,\"variants\":%zu",
+            dotSpvShaToLanes_.size(), manifest.nonConv.size(), manifest.rootSignatures.size(), dotVariants_.size());
+    } catch (...) {
+        dp4aPayloadReady_ = false;
+        dp4aPayloadReason_ = "exception";
+        dotVariants_.clear();
+        dotSpvShaToLanes_.clear();
+        Log("dp4a_payload \"state\":\"disabled\",\"reason\":\"exception\"");
+    }
+}
+
+bool ProgramSet::FindDotKernelLanes(const std::string& spvSha256, uint32_t& outLanes)
+{
+    std::lock_guard lock(mutex_);
+    auto it = dotSpvShaToLanes_.find(spvSha256);
+    if (it == dotSpvShaToLanes_.end()) return false;
+    outLanes = it->second;
+    return true;
+}
+
+bool ProgramSet::ReadDotVariant(const std::string& variantName, std::vector<uint32_t>& outSpv,
+                                std::vector<uint8_t>& outRs, uint32_t& outLanes)
+{
+    outSpv.clear();
+    outRs.clear();
+    outLanes = 0;
+    DotVariantEntry entry;
+    std::filesystem::path dir;
+    {
+        std::lock_guard lock(mutex_);
+        if (!dp4aPayloadReady_) return false;
+        auto it = dotVariants_.find(variantName);
+        if (it == dotVariants_.end()) return false;
+        entry = it->second;
+        dir = dp4aDir_;
+    }
+    std::vector<uint8_t> spvBytes;
+    if (!ReadFileBytes(dir / entry.spvFile, 8u * 1024u * 1024u, spvBytes) ||
+        !VulkanDp4aPolicy::IsRawSpirvBytecode(spvBytes.data(), spvBytes.size()))
+        return false;
+    if (!ReadFileBytes(dir / entry.rsFile, 64u * 1024u, outRs) ||
+        !VulkanDp4aPolicy::IsDxbcBlob(outRs.data(), outRs.size())) {
+        outRs.clear();
+        return false;
+    }
+    outSpv.resize(spvBytes.size() / 4u);
+    memcpy(outSpv.data(), spvBytes.data(), spvBytes.size());
+    outLanes = entry.lanes;
+    return true;
 }
 
 

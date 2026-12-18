@@ -14,8 +14,9 @@ class FeatureChain
     std::vector<std::unique_ptr<std::max_align_t[]>> copies;
     const void* head = nullptr;
 
-    static bool NeedsEdit(const VkBaseInStructure* node, bool wantCoopMat)
+    static bool NeedsEdit(const VkBaseInStructure* node, bool wantCoopMat, bool wantSubgroupControl = false)
     {
+        const bool needSubgroup = wantCoopMat || wantSubgroupControl;
         switch (node->sType)
         {
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2:
@@ -27,7 +28,7 @@ class FeatureChain
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES: {
             const auto* f = reinterpret_cast<const VkPhysicalDeviceVulkan13Features*>(node);
             return f->synchronization2 != VK_TRUE || f->maintenance4 != VK_TRUE || f->shaderIntegerDotProduct != VK_TRUE ||
-                (wantCoopMat && (f->subgroupSizeControl != VK_TRUE || f->computeFullSubgroups != VK_TRUE));
+                (needSubgroup && (f->subgroupSizeControl != VK_TRUE || f->computeFullSubgroups != VK_TRUE));
         }
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES:
             return reinterpret_cast<const VkPhysicalDeviceTimelineSemaphoreFeatures*>(node)->timelineSemaphore != VK_TRUE;
@@ -41,7 +42,7 @@ class FeatureChain
             return wantCoopMat && reinterpret_cast<const VkPhysicalDeviceShaderFloat16Int8Features*>(node)->shaderInt8 != VK_TRUE;
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES: {
             const auto* f = reinterpret_cast<const VkPhysicalDeviceSubgroupSizeControlFeatures*>(node);
-            return wantCoopMat && (f->subgroupSizeControl != VK_TRUE || f->computeFullSubgroups != VK_TRUE);
+            return needSubgroup && (f->subgroupSizeControl != VK_TRUE || f->computeFullSubgroups != VK_TRUE);
         }
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR:
             return wantCoopMat && reinterpret_cast<const VkPhysicalDeviceCooperativeMatrixFeaturesKHR*>(node)->cooperativeMatrix != VK_TRUE;
@@ -173,7 +174,7 @@ class FeatureChain
 #undef X
     }
 public:
-    bool Copy(const void* chain, bool wantCoopMat = false)
+    bool Copy(const void* chain, bool wantCoopMat = false, bool wantSubgroupControl = false)
     {
         copies.clear();
         head = chain;
@@ -182,7 +183,7 @@ public:
         for (auto* n = static_cast<const VkBaseInStructure*>(chain); n; n = n->pNext)
         {
             if (++links > 64) return false;
-            if (NeedsEdit(n, wantCoopMat)) last = n;
+            if (NeedsEdit(n, wantCoopMat, wantSubgroupControl)) last = n;
         }
         if (!last) return true;
         VkBaseOutStructure* previous = nullptr;

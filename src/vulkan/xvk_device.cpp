@@ -198,12 +198,16 @@ HRESULT Device::Init(const DeviceDesc& desc)
     Log("low latency: Reflex functions %d, out-of-band queues %d, present ids %d, Anti-Lag 2 %d", int(lowLatency2()),
         int(vk_.vkQueueNotifyOutOfBandNV != nullptr), int(presentIds_), int(vk_.vkAntiLagUpdateAMD != nullptr));
 
+    subgroupSizeProps_ = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES};
     VkPhysicalDeviceShaderIntegerDotProductProperties dotProps{
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_PROPERTIES};
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_PROPERTIES, &subgroupSizeProps_};
     VkPhysicalDeviceIDProperties id{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES, &dotProps};
     VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &id};
     vk_.vkGetPhysicalDeviceProperties2(physical_, &properties);
     properties_ = properties.properties;
+    dot4x8SignedAccel_ = (dotProps.integerDotProduct4x8BitPackedSignedAccelerated == VK_TRUE);
+    subgroupSizeControlEnabled_ = desc.subgroupSizeControlEnabled;
+    computeFullSubgroupsEnabled_ = desc.computeFullSubgroupsEnabled;
     if (!id.deviceLUIDValid) { Log("physical device has no LUID"); return E_FAIL; }
     memcpy(&luid_, id.deviceLUID, sizeof(LUID));
     vk_.vkGetPhysicalDeviceMemoryProperties(physical_, &memory_);
@@ -298,6 +302,7 @@ HRESULT Device::Init(const DeviceDesc& desc)
     if (vk_.vkCreateSemaphore(device_, &semaphore, nullptr, &initSemaphore_) != VK_SUCCESS ||
         vk_.vkCreateSemaphore(device_, &semaphore, nullptr, &wakeSemaphore_) != VK_SUCCESS) return E_FAIL;
     waiter_ = std::thread([this] { WaiterThread(); });
+    InitDotSupportAndSelfTest(desc.selfTestQueue);
     Log("device ready: %s, %u queues (family %u), %zu programs", properties_.deviceName, desc.queueCount, queueFamily_, programs_.Size());
     return S_OK;
 }
@@ -933,6 +938,26 @@ HRESULT STDMETHODCALLTYPE Device::CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE
 HRESULT STDMETHODCALLTYPE Device::CreateComputePipelineState(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID riid, void** out)
 {
     if (!desc || !desc->CS.pShaderBytecode || !desc->CS.BytecodeLength) return E_INVALIDARG;
+    if (VulkanDp4aPolicy::IsRawSpirvBytecode(desc->CS.pShaderBytecode, desc->CS.BytecodeLength)) {
+        if (!desc->pRootSignature) {
+            Log("CreateComputePipelineState: raw SPIR-V requires explicit pRootSignature (%zu bytes)",
+                desc->CS.BytecodeLength);
+            return E_INVALIDARG;
+        }
+        const std::string spvSha = Sha256(desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
+        uint32_t requiredSubgroup = 0u;
+        const bool isManifestDot = programs_.FindDotKernelLanes(spvSha, requiredSubgroup);
+        const bool requireFullSubgroups = isManifestDot;
+        auto* pso = new PipelineState(this);
+        const HRESULT hr = pso->InitKernel(
+            Own<RootSignature>(desc->pRootSignature),
+            static_cast<const uint32_t*>(desc->CS.pShaderBytecode),
+            desc->CS.BytecodeLength / sizeof(uint32_t),
+            requiredSubgroup,
+            requireFullSubgroups,
+            spvSha);
+        return Hand(pso, hr, riid, out);
+    }
     const std::string sha = Sha256(desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
     RootSignature* rootSignature = Own<RootSignature>(desc->pRootSignature);
     ID3D12RootSignature* embedded = nullptr;
@@ -1573,5 +1598,449 @@ void ConsumeCoopMatrixBatchStride(ID3D12Device* device, uint32_t& outStride4, ui
         outStride5 = 0u;
         outFallbacks = 0u;
     }
+}
+
+namespace {
+std::optional<std::string_view> ReadAsciiEnv(const wchar_t* name, std::string& storage) noexcept
+{
+    wchar_t buf[64]{};
+    const DWORD len = GetEnvironmentVariableW(name, buf, static_cast<DWORD>(std::size(buf)));
+    if (len == 0u || len >= std::size(buf)) return std::nullopt;
+    storage.clear();
+    storage.reserve(len);
+    for (DWORD i = 0; i < len; ++i)
+        storage.push_back(buf[i] < 0x80 ? static_cast<char>(buf[i]) : '?');
+    return std::string_view(storage);
+}
+
+struct SelfTestBuf
+{
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    void* mapped = nullptr;
+    VkDeviceSize size = 0;
+};
+
+bool CreateHostSelfTestBuffer(Device& dev, VkDeviceSize bytes, const void* initData, SelfTestBuf& out)
+{
+    const auto& vk = dev.vk();
+    const VkDevice vkDev = dev.vkDevice();
+    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bci.size = bytes;
+    bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vk.vkCreateBuffer(vkDev, &bci, nullptr, &out.buffer) != VK_SUCCESS) return false;
+
+    VkMemoryRequirements req{};
+    vk.vkGetBufferMemoryRequirements(vkDev, out.buffer, &req);
+    uint32_t memType = 0;
+    if (!dev.FindMemoryType(req.memoryTypeBits, D3D12_HEAP_TYPE_READBACK, memType) &&
+        !dev.FindMemoryType(req.memoryTypeBits, D3D12_HEAP_TYPE_UPLOAD, memType))
+        return false;
+
+    VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    mai.allocationSize = req.size;
+    mai.memoryTypeIndex = memType;
+    if (vk.vkAllocateMemory(vkDev, &mai, nullptr, &out.memory) != VK_SUCCESS) return false;
+    if (vk.vkBindBufferMemory(vkDev, out.buffer, out.memory, 0) != VK_SUCCESS) return false;
+    if (vk.vkMapMemory(vkDev, out.memory, 0, bytes, 0, &out.mapped) != VK_SUCCESS || !out.mapped) return false;
+    if (initData)
+        memcpy(out.mapped, initData, static_cast<size_t>(bytes));
+    else
+        memset(out.mapped, 0xCC, static_cast<size_t>(bytes));
+    out.size = bytes;
+    return true;
+}
+
+void DestroySelfTestBuffer(const VkFns& vk, VkDevice vkDev, SelfTestBuf& b) noexcept
+{
+    if (b.mapped && b.memory != VK_NULL_HANDLE) {
+        vk.vkUnmapMemory(vkDev, b.memory);
+        b.mapped = nullptr;
+    }
+    if (b.buffer != VK_NULL_HANDLE) {
+        vk.vkDestroyBuffer(vkDev, b.buffer, nullptr);
+        b.buffer = VK_NULL_HANDLE;
+    }
+    if (b.memory != VK_NULL_HANDLE) {
+        vk.vkFreeMemory(vkDev, b.memory, nullptr);
+        b.memory = VK_NULL_HANDLE;
+    }
+}
+} // namespace
+
+xefg_dp4a_perf::DotSupportLevel Device::DotSupport(uint32_t* outWaveSize) const noexcept
+{
+    if (outWaveSize) *outWaveSize = dotBaseDecision_.waveSize;
+    const auto st = static_cast<VulkanDp4aPolicy::SelfTestState>(dotSelfTestState_.load(std::memory_order_acquire));
+    if (st == VulkanDp4aPolicy::SelfTestState::Failed)
+        return xefg_dp4a_perf::DotSupportLevel::None;
+    return dotBaseDecision_.level;
+}
+
+const char* Device::DotSupportReason() const noexcept
+{
+    const auto st = static_cast<VulkanDp4aPolicy::SelfTestState>(dotSelfTestState_.load(std::memory_order_acquire));
+    if (st == VulkanDp4aPolicy::SelfTestState::Failed)
+        return "self_test_failed";
+    return dotBaseDecision_.reason ? dotBaseDecision_.reason : "none";
+}
+
+bool Device::RunDotSelfTestSync(VkQueue queue, uint32_t waveSize,
+                                const std::vector<uint32_t>& spv, const std::vector<uint8_t>& rs,
+                                std::string& outReason)
+{
+    if (queue == VK_NULL_HANDLE) { outReason = "no_queue"; return false; }
+
+    ID3D12RootSignature* rootSigIface = nullptr;
+    if (FAILED(CreateRootSignature(0, rs.data(), rs.size(), IID_PPV_ARGS(&rootSigIface))) || !rootSigIface) {
+        outReason = "root_sig_create";
+        return false;
+    }
+    D3D12_COMPUTE_PIPELINE_STATE_DESC psoDesc{};
+    psoDesc.pRootSignature = rootSigIface;
+    psoDesc.CS = {spv.data(), spv.size() * sizeof(uint32_t)};
+    ID3D12PipelineState* psoIface = nullptr;
+    const HRESULT psoHr = CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&psoIface));
+    rootSigIface->Release();
+    if (FAILED(psoHr) || !psoIface) {
+        outReason = "pipeline_create";
+        return false;
+    }
+    PipelineState* pso = Own<PipelineState>(psoIface);
+
+    const auto testCase = VulkanDp4aPolicy::In64SmallTest::BuildDeterministicCase();
+    SelfTestBuf inBuf{}, wtBuf{}, paramBuf{}, outBuf{};
+    VkCommandPool pool = VK_NULL_HANDLE;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+
+    auto cleanup = [&]() noexcept {
+        if (fence != VK_NULL_HANDLE) vk_.vkDestroyFence(device_, fence, nullptr);
+        if (pool != VK_NULL_HANDLE) vk_.vkDestroyCommandPool(device_, pool, nullptr);
+        DestroySelfTestBuffer(vk_, device_, outBuf);
+        DestroySelfTestBuffer(vk_, device_, paramBuf);
+        DestroySelfTestBuffer(vk_, device_, wtBuf);
+        DestroySelfTestBuffer(vk_, device_, inBuf);
+        psoIface->Release();
+    };
+
+    if (!CreateHostSelfTestBuffer(*this, testCase.input.size() * sizeof(uint32_t), testCase.input.data(), inBuf) ||
+        !CreateHostSelfTestBuffer(*this, testCase.weights.size() * sizeof(int32_t), testCase.weights.data(), wtBuf) ||
+        !CreateHostSelfTestBuffer(*this, testCase.params.size() * sizeof(int32_t), testCase.params.data(), paramBuf) ||
+        !CreateHostSelfTestBuffer(*this, testCase.expectedOut.size() * sizeof(uint32_t), nullptr, outBuf)) {
+        outReason = "buffer_alloc";
+        cleanup();
+        return false;
+    }
+
+    VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr,
+                                VK_COMMAND_POOL_CREATE_TRANSIENT_BIT, queueFamily_};
+    if (vk_.vkCreateCommandPool(device_, &pci, nullptr, &pool) != VK_SUCCESS) {
+        outReason = "cmd_pool";
+        cleanup();
+        return false;
+    }
+    VkCommandBufferAllocateInfo cbai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, pool,
+                                     VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
+    if (vk_.vkAllocateCommandBuffers(device_, &cbai, &cmd) != VK_SUCCESS) {
+        outReason = "cmd_alloc";
+        cleanup();
+        return false;
+    }
+    VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    if (vk_.vkCreateFence(device_, &fci, nullptr, &fence) != VK_SUCCESS) {
+        outReason = "fence_create";
+        cleanup();
+        return false;
+    }
+
+    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr,
+                                VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+    if (vk_.vkBeginCommandBuffer(cmd, &bi) != VK_SUCCESS) {
+        outReason = "cmd_begin";
+        cleanup();
+        return false;
+    }
+
+    vk_.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pso->pipeline());
+    VkDescriptorBufferInfo dbis[4] = {
+        {inBuf.buffer, 0, inBuf.size},
+        {wtBuf.buffer, 0, wtBuf.size},
+        {paramBuf.buffer, 0, paramBuf.size},
+        {outBuf.buffer, 0, outBuf.size},
+    };
+    VkWriteDescriptorSet writes[4]{};
+    for (uint32_t i = 0; i < 4; ++i) {
+        writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE,
+                     i + 1u, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &dbis[i], nullptr};
+    }
+    vk_.vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pso->layout(), 0, 4, writes);
+    vk_.vkCmdPushConstants(cmd, pso->layout(), VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                           sizeof(testCase.pushConstants), testCase.pushConstants);
+    vk_.vkCmdDispatch(cmd,
+                      VulkanDp4aPolicy::In64SmallTest::kDispatchX,
+                      VulkanDp4aPolicy::In64SmallTest::kDispatchY,
+                      VulkanDp4aPolicy::In64SmallTest::kDispatchZ);
+
+    VkMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    barrier.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+    barrier.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dep.memoryBarrierCount = 1;
+    dep.pMemoryBarriers = &barrier;
+    vk_.vkCmdPipelineBarrier2(cmd, &dep);
+
+    if (vk_.vkEndCommandBuffer(cmd) != VK_SUCCESS) {
+        outReason = "cmd_end";
+        cleanup();
+        return false;
+    }
+
+    VkCommandBufferSubmitInfo cbsi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, nullptr, cmd, 0};
+    VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+    si.commandBufferInfoCount = 1;
+    si.pCommandBufferInfos = &cbsi;
+    if (vk_.vkQueueSubmit2(queue, 1, &si, fence) != VK_SUCCESS) {
+        outReason = "queue_submit";
+        cleanup();
+        return false;
+    }
+    if (vk_.vkWaitForFences(device_, 1, &fence, VK_TRUE, 2'000'000'000ull) != VK_SUCCESS) {
+        outReason = "fence_timeout";
+        cleanup();
+        return false;
+    }
+
+    const auto cmp = VulkanDp4aPolicy::In64SmallTest::CompareOutput(
+        static_cast<const uint32_t*>(outBuf.mapped),
+        testCase.expectedOut.size(),
+        testCase.expectedOut);
+    cleanup();
+    if (!cmp.ok) {
+        char buf[96]{};
+        std::snprintf(buf, sizeof(buf), "mismatch_%u_of_%u_at_%u_exp_0x%08x_got_0x%08x",
+                      cmp.mismatches, cmp.checkedWords, cmp.firstMismatchWord, cmp.expected, cmp.actual);
+        outReason = buf;
+        return false;
+    }
+    outReason = "ok";
+    (void)waveSize;
+    return true;
+}
+
+void Device::QueueDotSelfTestRecorded(uint32_t waveSize,
+                                      const std::vector<uint32_t>& spv, const std::vector<uint8_t>& rs)
+{
+    // Compile once during Init to fail closed immediately if subgroup control or SPIR-V compilation fails,
+    // then release before queuing into pendingInit_ so pendingInit_ never holds a Device ref-count cycle.
+    ID3D12RootSignature* probeRs = nullptr;
+    if (FAILED(CreateRootSignature(0, rs.data(), rs.size(), IID_PPV_ARGS(&probeRs))) || !probeRs) {
+        dotSelfTestState_.store(static_cast<uint8_t>(VulkanDp4aPolicy::SelfTestState::Failed), std::memory_order_release);
+        Log("vk_dot_kernel \"state\":\"failed\",\"reason\":\"root_sig_create\",\"wave\":%u", waveSize);
+        return;
+    }
+    D3D12_COMPUTE_PIPELINE_STATE_DESC probeDesc{};
+    probeDesc.pRootSignature = probeRs;
+    probeDesc.CS = {spv.data(), spv.size() * sizeof(uint32_t)};
+    ID3D12PipelineState* probePso = nullptr;
+    const HRESULT probeHr = CreateComputePipelineState(&probeDesc, IID_PPV_ARGS(&probePso));
+    probeRs->Release();
+    if (FAILED(probeHr) || !probePso) {
+        dotSelfTestState_.store(static_cast<uint8_t>(VulkanDp4aPolicy::SelfTestState::Failed), std::memory_order_release);
+        Log("vk_dot_kernel \"state\":\"failed\",\"reason\":\"pipeline_create\",\"wave\":%u", waveSize);
+        return;
+    }
+    probePso->Release();
+
+    dotSelfTestState_.store(static_cast<uint8_t>(VulkanDp4aPolicy::SelfTestState::Pending), std::memory_order_release);
+    std::lock_guard lock(recordMutex_);
+    pendingInit_.push_back([this, waveSize, spv, rs](VkCommandBuffer cmd) {
+        ID3D12RootSignature* rootSigIface = nullptr;
+        if (FAILED(CreateRootSignature(0, rs.data(), rs.size(), IID_PPV_ARGS(&rootSigIface))) || !rootSigIface) {
+            dotSelfTestState_.store(static_cast<uint8_t>(VulkanDp4aPolicy::SelfTestState::Failed), std::memory_order_release);
+            Log("vk_dot_kernel \"state\":\"failed\",\"reason\":\"root_sig_create\",\"wave\":%u", waveSize);
+            return;
+        }
+        D3D12_COMPUTE_PIPELINE_STATE_DESC psoDesc{};
+        psoDesc.pRootSignature = rootSigIface;
+        psoDesc.CS = {spv.data(), spv.size() * sizeof(uint32_t)};
+        ID3D12PipelineState* psoIface = nullptr;
+        const HRESULT psoHr = CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&psoIface));
+        rootSigIface->Release();
+        if (FAILED(psoHr) || !psoIface) {
+            dotSelfTestState_.store(static_cast<uint8_t>(VulkanDp4aPolicy::SelfTestState::Failed), std::memory_order_release);
+            Log("vk_dot_kernel \"state\":\"failed\",\"reason\":\"pipeline_create\",\"wave\":%u", waveSize);
+            return;
+        }
+
+        struct RecordedSelfTestState
+        {
+            ID3D12PipelineState* psoIface = nullptr;
+            VulkanDp4aPolicy::In64SmallTest::Buffers testCase;
+            SelfTestBuf inBuf{}, wtBuf{}, paramBuf{}, outBuf{};
+            uint32_t waveSize = 32u;
+        };
+        auto st = std::make_shared<RecordedSelfTestState>();
+        st->psoIface = psoIface;
+        st->waveSize = waveSize;
+        st->testCase = VulkanDp4aPolicy::In64SmallTest::BuildDeterministicCase();
+
+        if (!CreateHostSelfTestBuffer(*this, st->testCase.input.size() * sizeof(uint32_t), st->testCase.input.data(), st->inBuf) ||
+            !CreateHostSelfTestBuffer(*this, st->testCase.weights.size() * sizeof(int32_t), st->testCase.weights.data(), st->wtBuf) ||
+            !CreateHostSelfTestBuffer(*this, st->testCase.params.size() * sizeof(int32_t), st->testCase.params.data(), st->paramBuf) ||
+            !CreateHostSelfTestBuffer(*this, st->testCase.expectedOut.size() * sizeof(uint32_t), nullptr, st->outBuf)) {
+            DestroySelfTestBuffer(vk_, device_, st->outBuf);
+            DestroySelfTestBuffer(vk_, device_, st->paramBuf);
+            DestroySelfTestBuffer(vk_, device_, st->wtBuf);
+            DestroySelfTestBuffer(vk_, device_, st->inBuf);
+            psoIface->Release();
+            dotSelfTestState_.store(static_cast<uint8_t>(VulkanDp4aPolicy::SelfTestState::Failed), std::memory_order_release);
+            Log("vk_dot_kernel \"state\":\"failed\",\"reason\":\"buffer_alloc\",\"wave\":%u", waveSize);
+            return;
+        }
+
+        PipelineState* pso = Own<PipelineState>(st->psoIface);
+        vk_.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pso->pipeline());
+        VkDescriptorBufferInfo dbis[4] = {
+            {st->inBuf.buffer, 0, st->inBuf.size},
+            {st->wtBuf.buffer, 0, st->wtBuf.size},
+            {st->paramBuf.buffer, 0, st->paramBuf.size},
+            {st->outBuf.buffer, 0, st->outBuf.size},
+        };
+        VkWriteDescriptorSet writes[4]{};
+        for (uint32_t i = 0; i < 4; ++i) {
+            writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE,
+                         i + 1u, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &dbis[i], nullptr};
+        }
+        vk_.vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pso->layout(), 0, 4, writes);
+        vk_.vkCmdPushConstants(cmd, pso->layout(), VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                               sizeof(st->testCase.pushConstants), st->testCase.pushConstants);
+        vk_.vkCmdDispatch(cmd,
+                          VulkanDp4aPolicy::In64SmallTest::kDispatchX,
+                          VulkanDp4aPolicy::In64SmallTest::kDispatchY,
+                          VulkanDp4aPolicy::In64SmallTest::kDispatchZ);
+        VkMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+        barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        barrier.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+        barrier.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+        barrier.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+        VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        dep.memoryBarrierCount = 1;
+        dep.pMemoryBarriers = &barrier;
+        vk_.vkCmdPipelineBarrier2(cmd, &dep);
+
+        DeferDestroy([this, st]() {
+            if (!abandoned()) {
+                const auto cmp = VulkanDp4aPolicy::In64SmallTest::CompareOutput(
+                    static_cast<const uint32_t*>(st->outBuf.mapped),
+                    st->testCase.expectedOut.size(),
+                    st->testCase.expectedOut);
+                if (cmp.ok) {
+                    dotSelfTestState_.store(static_cast<uint8_t>(VulkanDp4aPolicy::SelfTestState::Passed), std::memory_order_release);
+                    Log("vk_dot_kernel \"state\":\"ok\",\"wave\":%u,\"checked_words\":%u", st->waveSize, cmp.checkedWords);
+                } else {
+                    dotSelfTestState_.store(static_cast<uint8_t>(VulkanDp4aPolicy::SelfTestState::Failed), std::memory_order_release);
+                    Log("vk_dot_kernel \"state\":\"failed\",\"reason\":\"mismatch_%u_of_%u_at_%u_exp_0x%08x_got_0x%08x\",\"wave\":%u",
+                        cmp.mismatches, cmp.checkedWords, cmp.firstMismatchWord, cmp.expected, cmp.actual, st->waveSize);
+                }
+                DestroySelfTestBuffer(vk_, device_, st->outBuf);
+                DestroySelfTestBuffer(vk_, device_, st->paramBuf);
+                DestroySelfTestBuffer(vk_, device_, st->wtBuf);
+                DestroySelfTestBuffer(vk_, device_, st->inBuf);
+            }
+            if (st->psoIface) {
+                st->psoIface->Release();
+                st->psoIface = nullptr;
+            }
+        });
+    });
+}
+
+void Device::InitDotSupportAndSelfTest(VkQueue selfTestQueue)
+{
+    VulkanDp4aPolicy::VulkanDotSupportInput in{};
+    in.hasDevice = true;
+    in.dot4x8SignedAccelerated = dot4x8SignedAccel_;
+    in.subgroupSizeControl = subgroupSizeControlEnabled_;
+    in.computeFullSubgroups = computeFullSubgroupsEnabled_;
+    in.requiredSubgroupComputeStage = (subgroupSizeProps_.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0;
+    in.minSubgroupSize = subgroupSizeProps_.minSubgroupSize;
+    in.maxSubgroupSize = subgroupSizeProps_.maxSubgroupSize;
+    in.vendorId = properties_.vendorID;
+    in.deviceId = properties_.deviceID;
+    in.amdArch = VulkanPolicy::ClassifyAmdArch(properties_.vendorID, properties_.deviceID, properties_.deviceName, false);
+    in.payloadReady = programs_.Dp4aPayloadReady();
+    in.selfTestState = VulkanDp4aPolicy::SelfTestState::NotRun;
+
+    std::string primaryStorage, aliasStorage, waveStorage;
+    in.primaryEnv = ReadAsciiEnv(L"XEFG_DOT_PORT", primaryStorage);
+    in.aliasEnv = ReadAsciiEnv(L"DLSSG_TO_XEFG_DOT", aliasStorage);
+    in.waveEnv = ReadAsciiEnv(L"DLSSG_TO_XEFG_DOT_WAVE", waveStorage);
+
+    dotBaseDecision_ = VulkanDp4aPolicy::ResolveVulkanDotSupport(in);
+    if (dotBaseDecision_.level == xefg_dp4a_perf::DotSupportLevel::None) {
+        Log("vk_dot_kernel \"state\":\"skipped\",\"reason\":\"%s\",\"payload\":\"%s\"",
+            dotBaseDecision_.reason, programs_.Dp4aPayloadReason().c_str());
+        return;
+    }
+
+    const uint32_t waveSize = dotBaseDecision_.waveSize;
+    const char* variantName = VulkanDp4aPolicy::In64SmallTest::VariantNameForWave(waveSize);
+    std::vector<uint32_t> spv;
+    std::vector<uint8_t> rs;
+    uint32_t lanes = 0;
+    if (!programs_.ReadDotVariant(variantName, spv, rs, lanes)) {
+        dotSelfTestState_.store(static_cast<uint8_t>(VulkanDp4aPolicy::SelfTestState::Failed), std::memory_order_release);
+        Log("vk_dot_kernel \"state\":\"failed\",\"reason\":\"missing_variant_%s\"", variantName);
+        return;
+    }
+
+    if (selfTestQueue != VK_NULL_HANDLE) {
+        std::string reason;
+        const bool ok = RunDotSelfTestSync(selfTestQueue, waveSize, spv, rs, reason);
+        dotSelfTestState_.store(
+            static_cast<uint8_t>(ok ? VulkanDp4aPolicy::SelfTestState::Passed : VulkanDp4aPolicy::SelfTestState::Failed),
+            std::memory_order_release);
+        Log("vk_dot_kernel \"state\":\"%s\",\"reason\":\"%s\",\"wave\":%u",
+            ok ? "ok" : "failed", reason.c_str(), waveSize);
+        return;
+    }
+
+    if (!recorded_ && !slots_.empty() && slots_[0]->queue != VK_NULL_HANDLE) {
+        std::string reason;
+        bool ok = false;
+        {
+            std::lock_guard qLock(slots_[0]->mutex);
+            ok = RunDotSelfTestSync(slots_[0]->queue, waveSize, spv, rs, reason);
+        }
+        dotSelfTestState_.store(
+            static_cast<uint8_t>(ok ? VulkanDp4aPolicy::SelfTestState::Passed : VulkanDp4aPolicy::SelfTestState::Failed),
+            std::memory_order_release);
+        Log("vk_dot_kernel \"state\":\"%s\",\"reason\":\"%s\",\"wave\":%u",
+            ok ? "ok" : "failed", reason.c_str(), waveSize);
+        return;
+    }
+
+    // Recorded mode with no dedicated queue: compile pipeline now and run GPU verification on the first BeginRecording epoch.
+    QueueDotSelfTestRecorded(waveSize, spv, rs);
+}
+
+xefg_dp4a_perf::DotSupportLevel DotSupport(ID3D12Device* device, uint32_t* outWaveSize) noexcept
+{
+    auto* own = Own<Device>(device);
+    if (!own) {
+        if (outWaveSize) *outWaveSize = 0u;
+        return xefg_dp4a_perf::DotSupportLevel::None;
+    }
+    return own->DotSupport(outWaveSize);
+}
+
+const char* DotSupportReason(ID3D12Device* device) noexcept
+{
+    auto* own = Own<Device>(device);
+    return own ? own->DotSupportReason() : "no_device";
 }
 } // namespace xvk

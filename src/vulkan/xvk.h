@@ -20,6 +20,7 @@
 #include <functional>
 #include <string>
 #include "../MfgPort/FallbackFlowScalePolicy.h"
+#include "../MfgPort/Dp4aPerformancePolicy.h"
 
 namespace xvk
 {
@@ -60,6 +61,11 @@ struct DeviceDesc
     bool pipelineExecutableProperties = false;
     // Optional VK_EXT_memory_priority (priority=1.0 on device-local allocations to resist WDDM eviction)
     bool memoryPriority = false;
+    // Vulkan 1.3 subgroupSizeControl / computeFullSubgroups enabled on VkDevice (required for DP4A dot kernels)
+    bool subgroupSizeControlEnabled = false;
+    bool computeFullSubgroupsEnabled = false;
+    // Optional dedicated queue for synchronous startup self-test (null = use xvk queue or deferred recorded epoch)
+    VkQueue selfTestQueue = VK_NULL_HANDLE;
 };
 
 struct TensorOptions
@@ -235,4 +241,6 @@ struct FlowShareRecording
 void SetCommandListFlowShare(ID3D12GraphicsCommandList* list, FlowShareRecording* recording) noexcept;
 bool IsFlowUpReady(ID3D12Device* device) noexcept;
 bool HasFlowUpProgram(ID3D12Device* device) noexcept;
+xefg_dp4a_perf::DotSupportLevel DotSupport(ID3D12Device* device, uint32_t* outWaveSize = nullptr) noexcept;
+const char* DotSupportReason(ID3D12Device* device) noexcept;
 }

@@ -1608,7 +1608,10 @@ namespace
 
 			// Features: raise bits in an owned copy of the game's chain (never in its const storage); the individual structures it doesn't pass are added in front of the chain. A request that
 			// holds a Vulkan 1.2 or 1.3 features structure must not also hold the single feature structures it covers
-			if (!edit->chain.Copy(info->pNext, wantCoopMat))
+			const bool wantSubgroupControl = (gpuSubgroupSizeControl || gpuComputeFullSubgroups) &&
+				(properties.properties.apiVersion >= VK_API_VERSION_1_3 ||
+				 enabled(VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME));
+			if (!edit->chain.Copy(info->pNext, wantCoopMat, wantSubgroupControl))
 				return Refuse(physical, "feature_chain_unsupported");
 			const void* chain = edit->chain.Head();
 
@@ -1678,7 +1681,7 @@ namespace
 				edit->Raise(f13->synchronization2);
 				edit->Raise(f13->maintenance4);
 				edit->Raise(f13->shaderIntegerDotProduct);
-				if (wantCoopMat)
+				if (wantCoopMat || wantSubgroupControl)
 				{
 					if (gpuSubgroupSizeControl)
 					{
@@ -1718,7 +1721,7 @@ namespace
 					prepend(edit->dot);
 				}
 
-				if (wantCoopMat && (gpuSubgroupSizeControl || gpuComputeFullSubgroups))
+				if ((wantCoopMat || wantSubgroupControl) && (gpuSubgroupSizeControl || gpuComputeFullSubgroups))
 				{
 					if (auto* ssc = FindStruct<VkPhysicalDeviceSubgroupSizeControlFeatures>(chain, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES))
 					{

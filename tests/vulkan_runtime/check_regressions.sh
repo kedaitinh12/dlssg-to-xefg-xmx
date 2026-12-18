@@ -694,6 +694,34 @@ assert "Plugin::VulkanDp4aPerfReady(" in vr_cpp
 assert "xefg_dp4a_perf::ResolveDp4aFeatures(" in vr_cpp
 assert 'dp4a_performance {}' in vr_cpp and 'FormatDp4aPerfLogFields(' in vr_cpp and 'FormatFallbackLogFields(' in vr_cpp
 assert "/*dp4aPerfReady=*/false" not in vr_cpp
+
+# v17r116 (V2): xvk raw SPIR-V kernel pipeline + root SRV/UAV/CBV + manifest loader + DotSupport + self-test
+xvk_int = Path("$root/src/vulkan/xvk_internal.h").read_text()
+xvk_pipe = Path("$root/src/vulkan/xvk_pipeline.cpp").read_text()
+xvk_prog = Path("$root/src/vulkan/xvk_programs.cpp").read_text()
+xvk_cmd = Path("$root/src/vulkan/xvk_commandlist.cpp").read_text()
+vk_host = Path("$root/src/vulkan/VulkanHost.cpp").read_text()
+assert Path("$root/src/vulkan/VulkanDp4aPolicy.h").is_file()
+assert "DotSupport(" in xvk_h and "subgroupSizeControlEnabled" in xvk_h
+assert "InitKernel(" in xvk_int and "struct BoundRoot" in xvk_int and "rootVa_" in xvk_int
+assert "XVK_UNIMPLEMENTED_VOID" not in xvk_int.split("SetComputeRootConstantBufferView")[1].split("SetGraphicsRootConstantBufferView")[0]
+assert "XVK_UNIMPLEMENTED_VOID" not in xvk_int.split("SetComputeRootShaderResourceView")[1].split("SetGraphicsRootShaderResourceView")[0]
+assert "XVK_UNIMPLEMENTED_VOID" not in xvk_int.split("SetComputeRootUnorderedAccessView")[1].split("SetGraphicsRootUnorderedAccessView")[0]
+assert "PipelineState::InitKernel(" in xvk_pipe and "VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT" in xvk_pipe
+assert "VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO" in xvk_pipe
+assert "LoadDp4aManifest()" in xvk_prog and "dp4a_manifest.json" in xvk_prog
+assert "SetComputeRootShaderResourceView(" in xvk_cmd and "SetComputeRootUnorderedAccessView(" in xvk_cmd
+assert "CheckRootOffsetAlignment(" in xvk_cmd and "NoteWrite()" in xvk_cmd
+assert "IsRawSpirvBytecode(" in xvk_dev and "vk_dot_kernel" in xvk_dev and "RunDotSelfTestSync(" in xvk_dev
+assert "wantSubgroupControl" in vk_host
+# A Log("stage {json}") literal whose inner quotes lost their backslashes compiles nowhere (MSVC only builds these files)
+import glob as _glob, re as _re
+_bad = []
+for _fn in _glob.glob("$root/src/**/*.cpp", recursive=True):
+    for _i, _l in enumerate(open(_fn, encoding="utf-8", errors="replace"), 1):
+        if _re.search(r'Log(::Info|::Warn)?\("[a-z0-9_]+ "[a-z_]+":', _l):
+            _bad.append(f"{_fn}:{_i}")
+assert not _bad, "unescaped JSON quotes in log literal: " + ", ".join(_bad[:5])
 PY
 
 python3 "$root/tests/vulkan_runtime/check_dp4a_vulkan_manifest.py"

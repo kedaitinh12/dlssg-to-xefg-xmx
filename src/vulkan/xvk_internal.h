@@ -7,6 +7,7 @@
 #endif
 #include <windows.h>
 #include "xvk.h"
+#include "VulkanDp4aPolicy.h"
 #include "xvk_tensor.h"
 #include "xvk_coopmat.h"
 #include <algorithm>
@@ -238,8 +239,20 @@ public:
     const Program* Find(const std::string& sha256);
     const Program* FindForRoot(const std::string& sha256, const RootLayout& root);
     const Program* FlowUpProgram() const noexcept { return flowUpProgram_.get(); }
+    bool Dp4aPayloadReady() const noexcept { return dp4aPayloadReady_; }
+    const std::string& Dp4aPayloadReason() const noexcept { return dp4aPayloadReason_; }
+    bool FindDotKernelLanes(const std::string& spvSha256, uint32_t& outLanes);
+    bool ReadDotVariant(const std::string& variantName, std::vector<uint32_t>& outSpv,
+                        std::vector<uint8_t>& outRs, uint32_t& outLanes);
     size_t Size() const { return index_.size(); }
 private:
+    struct DotVariantEntry
+    {
+        std::string spvFile;
+        std::string rsFile;
+        uint32_t lanes = 0;
+    };
+    void LoadDp4aManifest();
     const Program* LoadRow(size_t rowIdx, const std::string& key);
     HMODULE module_ = nullptr;
     bool fuseDots_ = false;
@@ -249,6 +262,11 @@ private:
     std::unordered_map<std::string, std::unique_ptr<Program>> overridePrograms_; // optional SPIR-V overrides keyed by native DXIL SHA-256
     std::unordered_map<std::string, std::unique_ptr<Program>> loaded_;
     std::unique_ptr<Program> flowUpProgram_;
+    bool dp4aPayloadReady_ = false;
+    std::string dp4aPayloadReason_ = "not_loaded";
+    std::filesystem::path dp4aDir_;
+    std::unordered_map<std::string, DotVariantEntry> dotVariants_;
+    std::unordered_map<std::string, uint32_t> dotSpvShaToLanes_;
 };
 std::string Sha256(const void* data, size_t size);
 // Logs (once per program) and counts a pipeline that failed closed for a missing program.
@@ -396,12 +414,22 @@ struct BoundRange
     VkDescriptorType type;
 };
 
+struct BoundRoot
+{
+    uint32_t parameter;
+    uint32_t binding;
+    VkDescriptorType type;
+    bool isUav;
+};
+
 class PipelineState final : public DeviceChild<ID3D12PipelineState>
 {
 public:
     PipelineState(Device* device) : DeviceChild(device) {}
     ~PipelineState() override;
     HRESULT Init(RootSignature* rootSignature, const Program& program);
+    HRESULT InitKernel(RootSignature* rootSignature, const uint32_t* spirv, size_t wordCount,
+                       uint32_t requiredSubgroupSize, bool requireFullSubgroups, const std::string& label);
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override;
     HRESULT STDMETHODCALLTYPE GetCachedBlob(ID3DBlob**) override { XVK_UNIMPLEMENTED_HR("PipelineState::GetCachedBlob"); }
 
@@ -410,6 +438,7 @@ public:
     VkPipeline pipeline() const { return pipeline_; }
     VkPipelineLayout layout() const { return layout_; }
     const std::vector<BoundRange>& ranges() const { return ranges_; }
+    const std::vector<BoundRoot>& rootDescriptors() const { return rootDescriptors_; }
     const std::vector<VkSampler>& staticSamplers() const { return samplers_; }
     const std::vector<uint32_t>& staticBindings() const { return staticBindings_; }
     int constantsParameter() const { return constantsParameter_; }
@@ -431,6 +460,7 @@ private:
     std::vector<uint32_t>& staticSamplersMutable() { return staticBindings_; }
     std::vector<uint32_t> staticBindings_;
     std::vector<BoundRange> ranges_;
+    std::vector<BoundRoot> rootDescriptors_;
     int constantsParameter_ = -1;
     uint32_t pushConstantBytes_ = 0;
     std::string program_;
@@ -594,16 +624,13 @@ public:
     void STDMETHODCALLTYPE SetComputeRoot32BitConstants(UINT parameter, UINT count, const void* data, UINT offset) override;
     void STDMETHODCALLTYPE SetGraphicsRoot32BitConstants(UINT, UINT, const void*, UINT) override
     { XVK_UNIMPLEMENTED_VOID("CommandList::SetGraphicsRoot32BitConstants"); }
-    void STDMETHODCALLTYPE SetComputeRootConstantBufferView(UINT, D3D12_GPU_VIRTUAL_ADDRESS) override
-    { XVK_UNIMPLEMENTED_VOID("CommandList::SetComputeRootConstantBufferView"); }
+    void STDMETHODCALLTYPE SetComputeRootConstantBufferView(UINT parameter, D3D12_GPU_VIRTUAL_ADDRESS va) override;
     void STDMETHODCALLTYPE SetGraphicsRootConstantBufferView(UINT, D3D12_GPU_VIRTUAL_ADDRESS) override
     { XVK_UNIMPLEMENTED_VOID("CommandList::SetGraphicsRootConstantBufferView"); }
-    void STDMETHODCALLTYPE SetComputeRootShaderResourceView(UINT, D3D12_GPU_VIRTUAL_ADDRESS) override
-    { XVK_UNIMPLEMENTED_VOID("CommandList::SetComputeRootShaderResourceView"); }
+    void STDMETHODCALLTYPE SetComputeRootShaderResourceView(UINT parameter, D3D12_GPU_VIRTUAL_ADDRESS va) override;
     void STDMETHODCALLTYPE SetGraphicsRootShaderResourceView(UINT, D3D12_GPU_VIRTUAL_ADDRESS) override
     { XVK_UNIMPLEMENTED_VOID("CommandList::SetGraphicsRootShaderResourceView"); }
-    void STDMETHODCALLTYPE SetComputeRootUnorderedAccessView(UINT, D3D12_GPU_VIRTUAL_ADDRESS) override
-    { XVK_UNIMPLEMENTED_VOID("CommandList::SetComputeRootUnorderedAccessView"); }
+    void STDMETHODCALLTYPE SetComputeRootUnorderedAccessView(UINT parameter, D3D12_GPU_VIRTUAL_ADDRESS va) override;
     void STDMETHODCALLTYPE SetGraphicsRootUnorderedAccessView(UINT, D3D12_GPU_VIRTUAL_ADDRESS) override
     { XVK_UNIMPLEMENTED_VOID("CommandList::SetGraphicsRootUnorderedAccessView"); }
     void STDMETHODCALLTYPE IASetIndexBuffer(const D3D12_INDEX_BUFFER_VIEW*) override { XVK_UNIMPLEMENTED_VOID("CommandList::IASetIndexBuffer"); }
@@ -642,6 +669,7 @@ private:
     {
         PipelineState* pso = nullptr;
         std::array<const Descriptor*, 64> tables{};
+        std::array<D3D12_GPU_VIRTUAL_ADDRESS, 64> rootVa_{};
         std::array<std::array<uint32_t, 64>, 16> constants{};
         std::array<uint32_t, 16> constantMasks{};
         UINT x = 0, y = 0, z = 0;
@@ -658,6 +686,7 @@ private:
     RootSignature* rootSignature_ = nullptr;
     VkPipeline boundPipeline_ = VK_NULL_HANDLE;
     std::array<const Descriptor*, 64> tables_{};
+    std::array<D3D12_GPU_VIRTUAL_ADDRESS, 64> rootVa_{};
     std::array<std::array<uint32_t, 64>, 16> constants_{};
     std::array<uint32_t, 16> constantMasks_{};
     uint16_t constantsDirty_ = 0xFFFFu;
@@ -677,6 +706,11 @@ public:
     bool flowUpReady() const noexcept { return flowUpReady_.load(std::memory_order_acquire); }
     bool hasFlowUpProgram() const noexcept { return programs_.FlowUpProgram() != nullptr; }
     bool flowUpFailed() const noexcept { return flowUpFailed_.load(std::memory_order_acquire); }
+    bool subgroupSizeControlEnabled() const noexcept { return subgroupSizeControlEnabled_; }
+    bool computeFullSubgroupsEnabled() const noexcept { return computeFullSubgroupsEnabled_; }
+    const VkPhysicalDeviceSubgroupSizeControlProperties& subgroupSizeProps() const noexcept { return subgroupSizeProps_; }
+    xefg_dp4a_perf::DotSupportLevel DotSupport(uint32_t* outWaveSize = nullptr) const noexcept;
+    const char* DotSupportReason() const noexcept;
     bool InstallTensor(std::span<const unsigned char> fatbin, const TensorOptions& options, std::string& reason) noexcept
     { return tensor_.Install(tensorDesc_, fatbin, options, reason); }
     bool InstallCoopMat(const std::filesystem::path& moduleDir, const CoopMatrixOptions& options, std::string& reason) noexcept
@@ -841,6 +875,12 @@ public:
 
 private:
     void WaiterThread();
+    void InitDotSupportAndSelfTest(VkQueue selfTestQueue);
+    bool RunDotSelfTestSync(VkQueue queue, uint32_t waveSize,
+                            const std::vector<uint32_t>& spv, const std::vector<uint8_t>& rs,
+                            std::string& outReason);
+    void QueueDotSelfTestRecorded(uint32_t waveSize,
+                                  const std::vector<uint32_t>& spv, const std::vector<uint8_t>& rs);
     TensorRoute tensor_;
     CoopMatrixRoute coopmat_;
     PassTimestamps* passTimestamps_ = nullptr; // recording thread only
@@ -886,6 +926,12 @@ private:
     std::atomic<bool> abandoned_{false};
     std::atomic<bool> flowUpReady_{false};
     std::atomic<bool> flowUpFailed_{false};
+    bool dot4x8SignedAccel_ = false;
+    bool subgroupSizeControlEnabled_ = false;
+    bool computeFullSubgroupsEnabled_ = false;
+    VkPhysicalDeviceSubgroupSizeControlProperties subgroupSizeProps_{};
+    VulkanDp4aPolicy::VulkanDotSupportDecision dotBaseDecision_{};
+    std::atomic<uint8_t> dotSelfTestState_{static_cast<uint8_t>(VulkanDp4aPolicy::SelfTestState::NotRun)};
 
     // vkprov.1: recorded mode. One queue-less slot carries the progress timeline; each ended recording is an epoch
     // whose event, set by the GPU at the end of the caller's command buffer, moves the timeline to its value.

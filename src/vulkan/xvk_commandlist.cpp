@@ -139,6 +139,7 @@ void STDMETHODCALLTYPE CommandList::ClearState(ID3D12PipelineState* pso)
     rootSignature_ = nullptr;
     boundPipeline_ = VK_NULL_HANDLE;
     tables_.fill(nullptr);
+    rootVa_.fill(0);
     constantMasks_.fill(0);
     constantsDirty_ = 0xFFFFu;
     skippedDispatches_.clear();
@@ -156,6 +157,7 @@ void STDMETHODCALLTYPE CommandList::SetComputeRootSignature(ID3D12RootSignature*
     if (next != rootSignature_) {
         // D3D12: changing the root signature invalidates all root arguments.
         tables_.fill(nullptr);
+        rootVa_.fill(0);
         constantMasks_.fill(0);
         constantsDirty_ = 0xFFFFu;
         rootSignature_ = next;
@@ -184,6 +186,24 @@ void STDMETHODCALLTYPE CommandList::SetComputeRoot32BitConstants(UINT parameter,
     constantsDirty_ |= uint16_t(1u << parameter);
 }
 
+void STDMETHODCALLTYPE CommandList::SetComputeRootConstantBufferView(UINT parameter, D3D12_GPU_VIRTUAL_ADDRESS va)
+{
+    if (parameter >= rootVa_.size()) { Fail("root CBV parameter index"); return; }
+    rootVa_[parameter] = va;
+}
+
+void STDMETHODCALLTYPE CommandList::SetComputeRootShaderResourceView(UINT parameter, D3D12_GPU_VIRTUAL_ADDRESS va)
+{
+    if (parameter >= rootVa_.size()) { Fail("root SRV parameter index"); return; }
+    rootVa_[parameter] = va;
+}
+
+void STDMETHODCALLTYPE CommandList::SetComputeRootUnorderedAccessView(UINT parameter, D3D12_GPU_VIRTUAL_ADDRESS va)
+{
+    if (parameter >= rootVa_.size()) { Fail("root UAV parameter index"); return; }
+    rootVa_[parameter] = va;
+}
+
 void STDMETHODCALLTYPE CommandList::Dispatch(UINT x, UINT y, UINT z)
 {
     if (!recording_ || failed_) return;
@@ -198,6 +218,7 @@ void STDMETHODCALLTYPE CommandList::Dispatch(UINT x, UINT y, UINT z)
             SkippedDispatch cap{};
             cap.pso = pso_;
             cap.tables = tables_;
+            cap.rootVa_ = rootVa_;
             cap.constants = constants_;
             cap.constantMasks = constantMasks_;
             cap.x = x; cap.y = y; cap.z = z;
@@ -207,6 +228,7 @@ void STDMETHODCALLTYPE CommandList::Dispatch(UINT x, UINT y, UINT z)
         if (shareAction == FallbackFlowScale::ShareDispatchAction::UnshareAndPassThrough) {
             PipelineState* savedPso = pso_;
             const auto savedTables = tables_;
+            const auto savedRootVa = rootVa_;
             const auto savedConstants = constants_;
             const auto savedMasks = constantMasks_;
             const auto& vk = device_->vk();
@@ -221,6 +243,7 @@ void STDMETHODCALLTYPE CommandList::Dispatch(UINT x, UINT y, UINT z)
             for (const auto& cap : skippedDispatches_) {
                 pso_ = cap.pso;
                 tables_ = cap.tables;
+                rootVa_ = cap.rootVa_;
                 constants_ = cap.constants;
                 constantMasks_ = cap.constantMasks;
                 constantsDirty_ = 0xFFFFu;
@@ -230,6 +253,7 @@ void STDMETHODCALLTYPE CommandList::Dispatch(UINT x, UINT y, UINT z)
             skippedDispatches_.clear();
             pso_ = savedPso;
             tables_ = savedTables;
+            rootVa_ = savedRootVa;
             constants_ = savedConstants;
             constantMasks_ = savedMasks;
             constantsDirty_ = 0xFFFFu;
@@ -337,8 +361,43 @@ void CommandList::DispatchRaw(UINT x, UINT y, UINT z)
         }
     }
     size_t count = ranges.size();
+    const auto& roots = pso_->rootDescriptors();
     const auto& samplers = pso_->staticSamplers();
-    if (count + samplers.size() > writes.size()) { Fail("too many bindings"); return; }
+    if (count + roots.size() + samplers.size() > writes.size()) { Fail("too many bindings"); return; }
+    std::array<Resource*, 64> rootUavResources;
+    size_t rootUavCount = 0;
+    const auto& limits = device_->properties().limits;
+    for (const auto& rd : roots) {
+        const D3D12_GPU_VIRTUAL_ADDRESS va = rootVa_[rd.parameter];
+        uint64_t offset = 0;
+        Resource* res = va ? device_->ResolveVa(va, offset) : nullptr;
+        if (!res || !res->IsBuffer() || res->buffer() == VK_NULL_HANDLE) {
+            Log("DispatchRaw: root descriptor param %u (binding %u) VA 0x%llx unresolved or not a buffer",
+                rd.parameter, rd.binding, static_cast<unsigned long long>(va));
+            Fail("unresolved root descriptor VA");
+            return;
+        }
+        const uint64_t minAlign = (rd.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
+            ? limits.minUniformBufferOffsetAlignment
+            : limits.minStorageBufferOffsetAlignment;
+        const auto alignCheck = VulkanDp4aPolicy::CheckRootOffsetAlignment(offset, res->size(), minAlign);
+        if (!alignCheck.ok) {
+            Log("DispatchRaw: root descriptor param %u (binding %u) offset %llu size %llu align %llu failed (%s)",
+                rd.parameter, rd.binding,
+                static_cast<unsigned long long>(offset),
+                static_cast<unsigned long long>(res->size()),
+                static_cast<unsigned long long>(minAlign),
+                alignCheck.reason);
+            Fail("misaligned root descriptor offset");
+            return;
+        }
+        buffers[count] = {res->buffer(), offset, alignCheck.range};
+        writes[count] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, rd.binding, 0, 1, rd.type,
+                         nullptr, &buffers[count], nullptr};
+        ++count;
+        if (rd.isUav && rootUavCount < rootUavResources.size())
+            rootUavResources[rootUavCount++] = res;
+    }
     for (size_t s = 0; s < samplers.size(); ++s, ++count) {
         images[count] = {samplers[s], VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
         writes[count] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, pso_->staticBindings()[s], 0, 1, VK_DESCRIPTOR_TYPE_SAMPLER,
@@ -358,6 +417,8 @@ void CommandList::DispatchRaw(UINT x, UINT y, UINT z)
     for (const auto& range : ranges)
         if (const auto* table = tables_[range.parameter]; table && table[range.offset].kind == DescriptorKind::UavBuffer && table[range.offset].resource)
             table[range.offset].resource->NoteWrite();
+    for (size_t u = 0; u < rootUavCount; ++u)
+        rootUavResources[u]->NoteWrite();
 }
 
 void CommandList::Barrier()

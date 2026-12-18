@@ -22,6 +22,7 @@
 #include "StallWatchdog.h"
 #include "pacing/HostPresentWaitPolicy.h"
 #include "MfgPort/Dp4aPerformancePolicy.h"
+#include "vulkan/VulkanDp4aPolicy.h"
 #include "MfgPort/NetworkPortPolicy.h"
 #include "MfgPort/HagsPolicy.h"
 #include "WarpProbePolicy.h"
@@ -7506,6 +7507,317 @@ int main()
 		CHECK(Plugin::ResolveMenuPath(Path::Wmma, ActiveApi::D3D12, 0x1002u, false, false, false, true, false) == Path::XmxPort);
 		CHECK(Plugin::ResolveMenuPath(Path::XmxNative, ActiveApi::D3D12, 0x10DEu, false, true, false, true, false) == Path::Cuda);
 		CHECK(Plugin::MenuPathDisabled(Path::XmxNative, ActiveApi::D3D12, true, false, false));
+	}
+
+	// ---- v17r116 (V2): Vulkan DP4A xvk policy, dual binding maps, SPIR-V reflection, manifest, DotSupport & In64Small ----
+	{
+		using namespace VulkanDp4aPolicy;
+
+		// 1. SPIR-V magic detection & DXBC magic detection
+		const uint32_t validSpv[5] = { kSpirvMagic, 0x00010600u, 0u, 1u, 0u };
+		const uint32_t dxilHdr[5] = { kDxbcMagic, 0u, 0u, 0u, 0u };
+		CHECK(IsRawSpirvBytecode(validSpv, sizeof(validSpv)));
+		CHECK(!IsRawSpirvBytecode(validSpv, 16u));         // < 20 bytes
+		CHECK(!IsRawSpirvBytecode(validSpv, 22u));         // not multiple of 4
+		CHECK(!IsRawSpirvBytecode(dxilHdr, sizeof(dxilHdr)));
+		CHECK(!IsRawSpirvBytecode(nullptr, 20u));
+		CHECK(IsDxbcBlob(dxilHdr, 32u));
+		CHECK(!IsDxbcBlob(validSpv, 32u));
+		CHECK(!IsDxbcBlob(dxilHdr, 16u));
+
+		// 2. Root descriptor offset alignment check
+		{
+			const auto a0 = CheckRootOffsetAlignment(0u, 4096u, 16u);
+			CHECK(a0.ok && a0.range == 4096u);
+			const auto a1 = CheckRootOffsetAlignment(256u, 4096u, 64u);
+			CHECK(a1.ok && a1.range == 3840u);
+			const auto badAlign = CheckRootOffsetAlignment(12u, 4096u, 16u);
+			CHECK(!badAlign.ok && std::string_view(badAlign.reason) == "misaligned_offset");
+			const auto badRange = CheckRootOffsetAlignment(4096u, 4096u, 16u);
+			CHECK(!badRange.ok && std::string_view(badRange.reason) == "offset_out_of_range");
+			const auto zeroSize = CheckRootOffsetAlignment(0u, 0u, 16u);
+			CHECK(!zeroSize.ok && std::string_view(zeroSize.reason) == "offset_out_of_range");
+		}
+
+		// 3. BindingScheme::RootParamIndex across all 6 V1 .rs root signatures
+		auto makeRsBase = [](bool unet) {
+			std::vector<RootParamSpec> ps;
+			RootParamSpec rc{}; rc.kind = RootParamKind::RootConstants; rc.num32 = 12u;
+			ps.push_back(rc);
+			RootParamSpec u1{}; u1.kind = RootParamKind::RootUav; u1.shaderRegister = 1u;
+			ps.push_back(u1);
+			RootParamSpec t1{}; t1.kind = RootParamKind::RootSrv; t1.shaderRegister = 1u;
+			ps.push_back(t1);
+			RootParamSpec t2{}; t2.kind = RootParamKind::RootSrv; t2.shaderRegister = 2u;
+			ps.push_back(t2);
+			if (unet) {
+				RootParamSpec t3{}; t3.kind = RootParamKind::RootSrv; t3.shaderRegister = 3u;
+				ps.push_back(t3);
+			}
+			RootParamSpec u0{}; u0.kind = RootParamKind::RootUav; u0.shaderRegister = 0u;
+			ps.push_back(u0);
+			return ps;
+		};
+		auto makeTable = [](RangeKind kind, uint32_t reg) {
+			RootParamSpec t{}; t.kind = RootParamKind::DescriptorTable;
+			t.ranges.push_back({ kind, 1u, reg, 0u, 0u });
+			return t;
+		};
+
+		// 3a. rs_conv_dot: bindings 1..4 (StorageBuffer), param 0 = push constants (48B)
+		{
+			auto ps = makeRsBase(false);
+			std::vector<SpirvBinding> sb = {
+				{1u, DescriptorType::StorageBuffer},
+				{2u, DescriptorType::StorageBuffer},
+				{3u, DescriptorType::StorageBuffer},
+				{4u, DescriptorType::StorageBuffer},
+			};
+			const auto m = BuildBindingMap(BindingScheme::RootParamIndex, ps, {}, sb, 36u);
+			CHECK(m.ok && m.constantsParameter == 0 && m.pushConstantBytes == 48u);
+			CHECK(m.rootDescriptors.size() == 4u && m.ranges.empty());
+			CHECK(m.rootDescriptors[0].parameter == 1u && m.rootDescriptors[0].binding == 1u && m.rootDescriptors[0].isUav);
+			CHECK(m.rootDescriptors[1].parameter == 2u && m.rootDescriptors[1].binding == 2u && !m.rootDescriptors[1].isUav);
+			CHECK(m.rootDescriptors[3].parameter == 4u && m.rootDescriptors[3].binding == 4u && m.rootDescriptors[3].isUav);
+		}
+		// 3b. rs_unet_base: bindings 1..5
+		{
+			auto ps = makeRsBase(true);
+			std::vector<SpirvBinding> sb = {
+				{1u, DescriptorType::StorageBuffer}, {2u, DescriptorType::StorageBuffer},
+				{3u, DescriptorType::StorageBuffer}, {4u, DescriptorType::StorageBuffer},
+				{5u, DescriptorType::StorageBuffer},
+			};
+			const auto m = BuildBindingMap(BindingScheme::RootParamIndex, ps, {}, sb, 48u);
+			CHECK(m.ok && m.rootDescriptors.size() == 5u && m.ranges.empty());
+		}
+		// 3c. rs_unet_in_tex (IN_TEX=1): binding 1 unused/skipped, binding 6 = SampledImage (t4)
+		{
+			auto ps = makeRsBase(true);
+			ps.push_back(makeTable(RangeKind::Srv, 4u));
+			std::vector<SpirvBinding> sb = {
+				{2u, DescriptorType::StorageBuffer}, {3u, DescriptorType::StorageBuffer},
+				{4u, DescriptorType::StorageBuffer}, {5u, DescriptorType::StorageBuffer},
+				{6u, DescriptorType::SampledImage},
+			};
+			const auto m = BuildBindingMap(BindingScheme::RootParamIndex, ps, {}, sb, 48u);
+			CHECK(m.ok && m.rootDescriptors.size() == 4u && m.ranges.size() == 1u);
+			CHECK(m.rootDescriptors[0].binding == 2u); // binding 1 cleanly skipped
+			CHECK(m.ranges[0].parameter == 6u && m.ranges[0].binding == 6u && m.ranges[0].type == DescriptorType::SampledImage);
+		}
+		// 3d. rs_unet_up (UP=1): binding 6 = RootUav (u2, SkipBuffer)
+		{
+			auto ps = makeRsBase(true);
+			RootParamSpec u2{}; u2.kind = RootParamKind::RootUav; u2.shaderRegister = 2u;
+			ps.push_back(u2);
+			std::vector<SpirvBinding> sb = {
+				{1u, DescriptorType::StorageBuffer}, {2u, DescriptorType::StorageBuffer},
+				{3u, DescriptorType::StorageBuffer}, {4u, DescriptorType::StorageBuffer},
+				{5u, DescriptorType::StorageBuffer}, {6u, DescriptorType::StorageBuffer},
+			};
+			const auto m = BuildBindingMap(BindingScheme::RootParamIndex, ps, {}, sb, 48u);
+			CHECK(m.ok && m.rootDescriptors.size() == 6u && m.rootDescriptors[5].binding == 6u);
+		}
+		// 3e. rs_unet_out_tex (OUT_TEX=1, no UP): binding 5 unused/skipped, binding 6 = StorageImage (u3)
+		{
+			auto ps = makeRsBase(true);
+			ps.push_back(makeTable(RangeKind::Uav, 3u));
+			std::vector<SpirvBinding> sb = {
+				{1u, DescriptorType::StorageBuffer}, {2u, DescriptorType::StorageBuffer},
+				{3u, DescriptorType::StorageBuffer}, {4u, DescriptorType::StorageBuffer},
+				{6u, DescriptorType::StorageImage},
+			};
+			const auto m = BuildBindingMap(BindingScheme::RootParamIndex, ps, {}, sb, 48u);
+			CHECK(m.ok && m.rootDescriptors.size() == 4u && m.ranges.size() == 1u);
+			CHECK(m.ranges[0].parameter == 6u && m.ranges[0].binding == 6u && m.ranges[0].type == DescriptorType::StorageImage);
+		}
+		// 3f. rs_unet_skip_tex_out_tex (SKIP_TEX=1 & OUT_TEX=1): binding 5 skipped, binding 6 = SampledImage, binding 7 = StorageImage
+		{
+			auto ps = makeRsBase(true);
+			ps.push_back(makeTable(RangeKind::Srv, 4u));
+			ps.push_back(makeTable(RangeKind::Uav, 3u));
+			std::vector<SpirvBinding> sb = {
+				{1u, DescriptorType::StorageBuffer}, {2u, DescriptorType::StorageBuffer},
+				{3u, DescriptorType::StorageBuffer}, {4u, DescriptorType::StorageBuffer},
+				{6u, DescriptorType::SampledImage},  {7u, DescriptorType::StorageImage},
+			};
+			const auto m = BuildBindingMap(BindingScheme::RootParamIndex, ps, {}, sb, 48u);
+			CHECK(m.ok && m.rootDescriptors.size() == 4u && m.ranges.size() == 2u);
+			CHECK(m.ranges[0].parameter == 6u && m.ranges[0].binding == 6u);
+			CHECK(m.ranges[1].parameter == 7u && m.ranges[1].binding == 7u);
+		}
+
+		// 4. BindingScheme::ClassBase with root SRV/UAV/CBV + descriptor table (non-conv dxc -spirv shaders)
+		{
+			std::vector<RootParamSpec> ps;
+			RootParamSpec rc{}; rc.kind = RootParamKind::RootConstants; rc.num32 = 8u;
+			ps.push_back(rc);
+			RootParamSpec u1{}; u1.kind = RootParamKind::RootUav; u1.shaderRegister = 1u; // binding 64 + 1 = 65
+			ps.push_back(u1);
+			RootParamSpec t1{}; t1.kind = RootParamKind::RootSrv; t1.shaderRegister = 1u; // binding 0 + 1 = 1
+			ps.push_back(t1);
+			RootParamSpec b0{}; b0.kind = RootParamKind::RootCbv; b0.shaderRegister = 0u; // binding 128 + 0 = 128
+			ps.push_back(b0);
+			ps.push_back(makeTable(RangeKind::Srv, 0u)); // binding 0 (SampledImage)
+
+			std::vector<SpirvBinding> sb = {
+				{0u, DescriptorType::SampledImage},
+				{1u, DescriptorType::StorageBuffer},
+				{65u, DescriptorType::StorageBuffer},
+				{128u, DescriptorType::UniformBuffer},
+			};
+			const auto m = BuildBindingMap(BindingScheme::ClassBase, ps, {}, sb, 32u);
+			CHECK(m.ok && m.rootDescriptors.size() == 3u && m.ranges.size() == 1u);
+			CHECK(m.rootDescriptors[0].parameter == 1u && m.rootDescriptors[0].binding == 65u && m.rootDescriptors[0].isUav);
+			CHECK(m.rootDescriptors[1].parameter == 2u && m.rootDescriptors[1].binding == 1u && !m.rootDescriptors[1].isUav);
+			CHECK(m.rootDescriptors[2].parameter == 3u && m.rootDescriptors[2].binding == 128u && m.rootDescriptors[2].type == DescriptorType::UniformBuffer);
+			CHECK(m.ranges[0].parameter == 4u && m.ranges[0].binding == 0u);
+
+			// Nonzero space on root descriptor must fail
+			ps[1].space = 1u;
+			const auto badSpace = BuildBindingMap(BindingScheme::ClassBase, ps, {}, sb, 32u);
+			CHECK(!badSpace.ok && badSpace.error == "nonzero_root_descriptor_space");
+		}
+
+		// 5. InspectSpirvInterface on a minimal synthetic SPIR-V module
+		{
+			auto op = [](uint16_t code, uint16_t words) -> uint32_t { return (uint32_t(words) << 16) | code; };
+			std::vector<uint32_t> spv = {
+				kSpirvMagic, 0x00010600u, 0u, 20u, 0u,
+				// OpDecorate %10 DescriptorSet 0; OpDecorate %10 Binding 1
+				op(71, 4), 10u, 34u, 0u,
+				op(71, 4), 10u, 33u, 1u,
+				// OpDecorate %11 Binding 6
+				op(71, 4), 11u, 33u, 6u,
+				// OpTypeStruct %1; OpTypePointer %2 StorageBuffer(12) %1; OpVariable %2 %10 StorageBuffer(12)
+				op(30, 2), 1u,
+				op(32, 4), 2u, 12u, 1u,
+				op(59, 4), 2u, 10u, 12u,
+				// OpTypeImage %3 (sampled=1 -> SampledImage); OpTypePointer %4 UniformConstant(0) %3; OpVariable %4 %11 UniformConstant(0)
+				op(25, 9), 3u, 1u, 1u, 0u, 0u, 0u, 1u, 0u,
+				op(32, 4), 4u, 0u, 3u,
+				op(59, 4), 4u, 11u, 0u,
+				// OpTypePointer %5 PushConstant(9) %1; OpVariable %5 %12 PushConstant(9)
+				op(32, 4), 5u, 9u, 1u,
+				op(59, 4), 5u, 12u, 9u,
+			};
+			const auto iface = InspectSpirvInterface(spv.data(), spv.size());
+			CHECK(iface.valid && iface.hasPushConstant && iface.bindings.size() == 2u);
+			CHECK(iface.bindings[0].binding == 1u && iface.bindings[0].type == DescriptorType::StorageBuffer);
+			CHECK(iface.bindings[1].binding == 6u && iface.bindings[1].type == DescriptorType::SampledImage);
+		}
+
+		// 6. ParseDp4aManifestJson (valid + path traversal rejection + bad schema)
+		{
+			const std::string shaA(64, 'a');
+			const std::string shaB(64, 'b');
+			const std::string shaC(64, 'c');
+			const std::string shaD(64, 'd');
+			const std::string goodJson =
+				"{\"schema_version\":1,"
+				"\"root_signatures\":[{\"file\":\"rs_conv_dot.rs\",\"sha256\":\"" + shaA + "\",\"bytes\":128}],"
+				"\"spv_files\":{\"PortConvDot32In64Small.spv\":{\"sha256\":\"" + shaB + "\",\"bytes\":2048,\"lanes\":32,\"rs_file\":\"rs_conv_dot.rs\"}},"
+				"\"variants\":{\"PortConvDot32In64Small\":{\"file\":\"PortConvDot32In64Small.spv\",\"rs_file\":\"rs_conv_dot.rs\",\"lanes\":32}},"
+				"\"non_conv\":[{\"name\":\"PortCoarseIn\",\"file\":\"PortCoarseIn.spv\",\"dxil_sha256\":\"" + shaC + "\",\"spv_sha256\":\"" + shaD + "\",\"bytes\":1024}]}";
+			Dp4aManifest m;
+			std::string err;
+			CHECK(ParseDp4aManifestJson(goodJson, m, err));
+			CHECK(m.schemaVersion == 1u && m.rootSignatures.size() == 1u && m.spvFiles.size() == 1u && m.variants.size() == 1u && m.nonConv.size() == 1u);
+
+			// Path traversal must be rejected
+			const std::string badPath =
+				"{\"schema_version\":1,"
+				"\"root_signatures\":[{\"file\":\"../evil.rs\",\"sha256\":\"" + shaA + "\",\"bytes\":128}],"
+				"\"spv_files\":{},\"variants\":{},\"non_conv\":[]}";
+			CHECK(!ParseDp4aManifestJson(badPath, m, err));
+			CHECK(!ParseDp4aManifestJson("{\"schema_version\":2}", m, err));
+		}
+
+		// 7. ResolveVulkanDotSupport (RDNA 2 Preferred wave32, GFX11+ Usable wave64, payload/self-test fallback, env precedence)
+		{
+			VulkanDotSupportInput base{};
+			base.hasDevice = true;
+			base.dot4x8SignedAccelerated = true;
+			base.subgroupSizeControl = true;
+			base.computeFullSubgroups = true;
+			base.requiredSubgroupComputeStage = true;
+			base.minSubgroupSize = 32u;
+			base.maxSubgroupSize = 64u;
+			base.vendorId = xefg_dp4a_perf::kVendorAmd;
+			base.amdArch = VulkanPolicy::AmdArch::Rdna2;
+			base.payloadReady = true;
+			base.selfTestState = SelfTestState::Passed;
+
+			const auto rdna2 = ResolveVulkanDotSupport(base);
+			CHECK(rdna2.level == xefg_dp4a_perf::DotSupportLevel::Preferred && rdna2.waveSize == 32u);
+
+			// Missing payload -> None (graceful fallback)
+			auto noPayload = base;
+			noPayload.payloadReady = false;
+			CHECK(ResolveVulkanDotSupport(noPayload).level == xefg_dp4a_perf::DotSupportLevel::None);
+
+			// Self-test failed -> None
+			auto badSelfTest = base;
+			badSelfTest.selfTestState = SelfTestState::Failed;
+			CHECK(ResolveVulkanDotSupport(badSelfTest).level == xefg_dp4a_perf::DotSupportLevel::None);
+
+			// Missing subgroup control -> None
+			auto noSub = base;
+			noSub.computeFullSubgroups = false;
+			CHECK(ResolveVulkanDotSupport(noSub).level == xefg_dp4a_perf::DotSupportLevel::None);
+
+			// GFX11+ (RDNA 3 / RDNA 4) -> Usable + wave64 default
+			auto rdna3 = base;
+			rdna3.amdArch = VulkanPolicy::AmdArch::Rdna3;
+			const auto d3 = ResolveVulkanDotSupport(rdna3);
+			CHECK(d3.level == xefg_dp4a_perf::DotSupportLevel::Usable && d3.waveSize == 64u);
+
+			// NVIDIA -> Usable + wave32 default
+			auto nv = base;
+			nv.vendorId = 0x10DEu;
+			nv.amdArch = VulkanPolicy::AmdArch::Unknown;
+			nv.minSubgroupSize = 32u; nv.maxSubgroupSize = 32u;
+			const auto dnv = ResolveVulkanDotSupport(nv);
+			CHECK(dnv.level == xefg_dp4a_perf::DotSupportLevel::Usable && dnv.waveSize == 32u);
+
+			// Env overrides: XEFG_DOT_PORT=0 disables RDNA 2; XEFG_DOT_PORT=1 forces Preferred; invalid primary blocks alias
+			auto envOff = base;
+			envOff.primaryEnv = "0";
+			envOff.aliasEnv = "1";
+			CHECK(ResolveVulkanDotSupport(envOff).level == xefg_dp4a_perf::DotSupportLevel::None);
+
+			auto envForce = nv;
+			envForce.aliasEnv = "1";
+			CHECK(ResolveVulkanDotSupport(envForce).level == xefg_dp4a_perf::DotSupportLevel::Preferred);
+
+			auto envInvalidBlocksAlias = base;
+			envInvalidBlocksAlias.primaryEnv = "maybe";
+			envInvalidBlocksAlias.aliasEnv = "0";
+			const auto dinv = ResolveVulkanDotSupport(envInvalidBlocksAlias);
+			CHECK(dinv.level == xefg_dp4a_perf::DotSupportLevel::Preferred && dinv.envInvalid);
+
+			// DLSSG_TO_XEFG_DOT_WAVE override
+			auto envWave = base;
+			envWave.waveEnv = "64";
+			CHECK(ResolveVulkanDotSupport(envWave).waveSize == 64u);
+		}
+
+		// 8. In64Small deterministic self-test CPU reference & comparator
+		{
+			const auto tc = In64SmallTest::BuildDeterministicCase();
+			CHECK(tc.input.size() == In64SmallTest::kInputDwords);
+			CHECK(tc.weights.size() == In64SmallTest::kWeightDwords);
+			CHECK(tc.params.size() == In64SmallTest::kParamDwords);
+			CHECK(tc.expectedOut.size() == In64SmallTest::kOutputDwords);
+			const auto okCmp = In64SmallTest::CompareOutput(tc.expectedOut.data(), tc.expectedOut.size(), tc.expectedOut);
+			CHECK(okCmp.ok && okCmp.checkedWords == 256u && okCmp.mismatches == 0u);
+
+			auto corrupted = tc.expectedOut;
+			const uint32_t probeIdx = (1u * In64SmallTest::kWP + 1u) * 4u;
+			corrupted[probeIdx] ^= 0x00000001u;
+			const auto badCmp = In64SmallTest::CompareOutput(corrupted.data(), corrupted.size(), tc.expectedOut);
+			CHECK(!badCmp.ok && badCmp.mismatches == 1u && badCmp.firstMismatchWord == probeIdx);
+		}
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

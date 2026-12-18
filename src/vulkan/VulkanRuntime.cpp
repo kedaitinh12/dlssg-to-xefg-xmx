@@ -1204,6 +1204,8 @@ namespace
 		desc.coopMatrixExtensions = record.coopMatrixExtensions;
 		desc.coopMatrixSpec = record.coopMatrixSpec;
 		desc.pipelineExecutableProperties = record.pipelineExecutableProperties;
+		desc.subgroupSizeControlEnabled = record.coopSubgroupSizeControl;
+		desc.computeFullSubgroupsEnabled = record.coopComputeFullSubgroups;
 
 		if (FAILED(xvk::CreateDevice(desc, IID_PPV_ARGS(&d.d3d))) || !d.d3d)
 		{
