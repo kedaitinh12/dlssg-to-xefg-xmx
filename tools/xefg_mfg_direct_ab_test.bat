@@ -1,0 +1,177 @@
+@echo off
+setlocal EnableExtensions EnableDelayedExpansion
+title XeMFG XMX - MFG direct output A/B (C1a, build 553+)
+
+rem C1a: at 3x or more, XeFG writes the first generated frame straight into the game's output
+rem (one copy less per real frame). Opt-in: XEFG_MFG_DIRECT_OUTPUT=1.
+rem   1 = copy path (as today)          XEFG_GPU_PROFILER=1
+rem   2 = direct first frame (C1a)      XEFG_GPU_PROFILER=1 + XEFG_MFG_DIRECT_OUTPUT=1
+rem Put this file next to dlssg_to_xefg_intel_is_better.dll
+set "HERE=%~dp0"
+set "LOG=%HERE%dlssg_to_xefg_intel_is_better.log"
+set "OUT=%HERE%mfg_direct_ab_logs"
+if not exist "%OUT%" mkdir "%OUT%"
+
+:menu
+cls
+echo ============================================================
+echo  XeMFG XMX - MFG direct output A/B  (C1a, FG 3x or more)
+echo ============================================================
+echo  Current test variables:
+reg query HKCU\Environment 2>nul | findstr /i "XEFG_GPU_PROFILER XEFG_MFG_DIRECT_OUTPUT" || echo    none set
+echo.
+echo   1  Run 1: copy path (as today), about 2 minutes
+echo   2  Run 2: direct first frame (C1a), about 2 minutes
+echo   S  Save the run you just played
+echo   R  Reset (remove the test variables)
+echo   Q  Quit
+echo.
+set "choice="
+set /p "choice=Choose: "
+if /i "%choice%"=="1" goto run1
+if /i "%choice%"=="2" goto run2
+if /i "%choice%"=="S" goto save
+if /i "%choice%"=="R" goto reset
+if /i "%choice%"=="Q" exit /b 0
+goto menu
+
+:run1
+reg add HKCU\Environment /v XEFG_GPU_PROFILER /t REG_SZ /d 1 /f >nul
+reg delete HKCU\Environment /v XEFG_MFG_DIRECT_OUTPUT /f >nul 2>&1
+> "%OUT%\_current.txt" echo run1_copy
+goto armed
+
+:run2
+reg add HKCU\Environment /v XEFG_GPU_PROFILER /t REG_SZ /d 1 /f >nul
+reg add HKCU\Environment /v XEFG_MFG_DIRECT_OUTPUT /t REG_SZ /d 1 /f >nul
+> "%OUT%\_current.txt" echo run2_direct
+goto armed
+
+:armed
+call :refresh
+echo.
+echo  Set. NOW:
+echo   1. Fully close the game AND Steam (tray icon -^> Exit), start them again.
+echo   2. Start the game with FG 3x (or 4x), your usual Network path and settings.
+echo   3. Same save and spot for both runs. Play about 2 minutes:
+echo        30 s  stand still
+echo        60 s  turn the camera left and right, slow then fast
+echo        30 s  play normally
+echo      Record a 60 fps clip of the camera turns if you can.
+echo   4. Exit to desktop normally, wait 10 s, come back here and press S.
+echo.
+pause
+goto menu
+
+:reset
+reg delete HKCU\Environment /v XEFG_GPU_PROFILER /f >nul 2>&1
+reg delete HKCU\Environment /v XEFG_MFG_DIRECT_OUTPUT /f >nul 2>&1
+call :refresh
+if exist "%OUT%\_current.txt" del /q "%OUT%\_current.txt"
+echo.
+echo  Reset done. Restart Steam before normal play.
+pause
+goto menu
+
+:refresh
+rem setx broadcasts the change so Explorer/Steam pick up the adds and deletes above
+setx XEFG_TEST_REFRESH 1 >nul
+reg delete HKCU\Environment /v XEFG_TEST_REFRESH /f >nul 2>&1
+exit /b 0
+
+:save
+if not exist "%LOG%" (
+  echo  No log found at "%LOG%". Is this file next to the mod DLL?
+  pause
+  goto menu
+)
+set "RUN=unnamed"
+if exist "%OUT%\_current.txt" set /p RUN=<"%OUT%\_current.txt"
+set "ANS="
+set /p "ANS=Any flicker, tearing or an old frame showing during camera turns?  Y / N / U (unsure): "
+set "ART=unsure"
+if /i "!ANS!"=="Y" set "ART=yes"
+if /i "!ANS!"=="N" set "ART=no"
+set /a N=0
+if exist "%OUT%\results.txt" for /f %%L in ('type "%OUT%\results.txt" ^| find /c /v ""') do set /a N=%%L
+set /a N+=1
+set "NAME=%N%_%RUN%"
+copy /y "%LOG%" "%OUT%\%NAME%.log" >nul
+set "OPTI=not_found"
+for %%P in ("%HERE%..\..\..\" "%HERE%..\..\..\..\" "%HERE%" "%HERE%..\") do (
+  if "!OPTI!"=="not_found" if exist "%%~POptiScaler.log" (
+    copy /y "%%~POptiScaler.log" "%OUT%\%NAME%_OptiScaler.log" >nul
+    set "OPTI=copied"
+  )
+)
+
+rem Build check: #553 was built on Dec 18 2026 after 23:00 UTC
+set "MON=?" & set "DAY=0" & set "YEAR=0" & set "HH=0" & set "BT="
+for /f "tokens=5-8" %%A in ('findstr /c:"Session: build" "%LOG%"') do (
+  set "MON=%%A" & set "DAY=%%B" & set "YEAR=%%C" & set "BT=%%D"
+)
+set "YEAR=%YEAR:,=%"
+if defined BT set "HH=%BT:~0,2%"
+if "%HH:~0,1%"=="0" set "HH=%HH:~1,1%"
+set "BUILDOK=no"
+if %YEAR% GTR 2026 set "BUILDOK=yes"
+if "%YEAR%"=="2026" if /i "%MON%"=="Dec" if %DAY% GTR 18 set "BUILDOK=yes"
+if "%YEAR%"=="2026" if /i "%MON%"=="Dec" if %DAY% EQU 18 if %HH% GEQ 23 set "BUILDOK=yes"
+
+set "PATHLINE=-"
+for /f "tokens=*" %%A in ('findstr /c:"] Network path: " "%LOG%"') do set "PATHLINE=%%A"
+set "PATHLINE=!PATHLINE:*Network path: =!"
+
+rem mfg_copies lines hold quotes: write them to a file and search the file
+findstr /c:"] mfg_copies {" "%LOG%" > "%OUT%\_copies.txt" 2>nul
+set "COPIES=0"
+for /f %%C in ('type "%OUT%\_copies.txt" ^| find /c /v ""') do set "COPIES=%%C"
+set "DIRECT=no"
+findstr /c:"\"direct_first\":" "%OUT%\_copies.txt" | findstr /v /c:"\"direct_first\":0," >nul && set "DIRECT=yes"
+set "REASON=-"
+for %%R in (ok env_off model_disallowed vk_wmma custom_interp intel_bridge no_uav fmt_mismatch size_mismatch alias_output_real alias_resource strict_subrect not_mfg_first) do (
+  findstr /c:"\"direct_first_reason\":\"%%R\"" "%OUT%\_copies.txt" >nul && set "REASON=%%R"
+)
+set "PTRSTABLE=-"
+findstr /c:"\"out_ptr_stable\":true" "%OUT%\_copies.txt" >nul && set "PTRSTABLE=yes"
+findstr /c:"\"out_ptr_stable\":false" "%OUT%\_copies.txt" >nul && set "PTRSTABLE=no"
+rem generated copies per real frame from the last line (copies_per_real comes before copy_counts)
+set "GEN=-"
+set "LASTC="
+for /f "usebackq tokens=*" %%A in ("%OUT%\_copies.txt") do set "LASTC=%%A"
+if defined LASTC set "GEN=!LASTC:*"generated":=!"
+if defined LASTC set "GEN=!GEN:~0,4!"
+del /q "%OUT%\_copies.txt" >nul 2>&1
+set "GPUT=0"
+for /f %%C in ('findstr /c:"GPU time (60-frame avg)" "%LOG%" ^| find /c /v ""') do set "GPUT=%%C"
+set "LASTGEN=-"
+for /f "tokens=*" %%A in ('findstr /c:"GPU time (60-frame avg)" "%LOG%"') do set "LASTGPU=%%A"
+if defined LASTGPU set "LASTGEN=!LASTGPU:*generated_copy=!"
+if defined LASTGPU set "LASTGEN=!LASTGEN:~1!"
+if defined LASTGPU set "LASTGEN=!LASTGEN:]=!"
+set "EXECERR=0"
+for /f %%C in ('findstr /c:"XeFG Execute error" "%LOG%" ^| find /c /v ""') do set "EXECERR=%%C"
+set "HUNG=no"
+findstr /c:"device removed detected by watchdog" "%LOG%" >nul && set "HUNG=yes"
+findstr /c:"D3D12 device removed" "%LOG%" >nul && set "HUNG=yes"
+
+>> "%OUT%\results.txt" echo %NAME%  artifacts=%ART% build=%MON% %DAY% %YEAR% %BT% ok=%BUILDOK% path=!PATHLINE! mfg_copies_lines=%COPIES% direct_first=%DIRECT% reason=%REASON% out_ptr_stable=%PTRSTABLE% generated_per_real=%GEN% generated_copy_ms=!LASTGEN! gpu_time_lines=%GPUT% execute_errors=%EXECERR% device_hung=%HUNG% optiscaler_log=%OPTI%
+echo.
+echo  Saved %NAME%
+echo    build             : %MON% %DAY% %YEAR% %BT%  (553+: %BUILDOK%)
+echo    Network path      : !PATHLINE!
+echo    direct first frame: %DIRECT%   (reason: %REASON%, output pointer stable: %PTRSTABLE%)
+echo    generated copies  : %GEN% per real frame   (last generated_copy ms: !LASTGEN!)
+echo    execute errors    : %EXECERR%   device hung: %HUNG%
+if "%BUILDOK%"=="no" echo  WARNING: older than build 553. Update the mod and redo this run.
+if "%COPIES%"=="0" echo  WARNING: no mfg_copies lines. This test needs OptiScaler FG Output = DLSSG and FG 3x or more.
+if "%GPUT%"=="0" echo  WARNING: no GPU time lines - XEFG_GPU_PROFILER did not reach the game. Restart Steam and redo.
+if /i "%RUN%"=="run2_direct" if "%DIRECT%"=="no" if "%REASON%"=="env_off" echo  WARNING: XEFG_MFG_DIRECT_OUTPUT did not reach the game. Restart Steam fully and redo.
+if /i "%RUN%"=="run2_direct" if "%DIRECT%"=="no" if not "%REASON%"=="env_off" echo  NOTE: direct output could not be used in this game ^(reason: %REASON%^). Send the logs anyway.
+if /i "%RUN%"=="run1_copy" if "%DIRECT%"=="yes" echo  WARNING: direct output was on in the copy run. Press 1 again, restart Steam and redo.
+if not "%EXECERR%"=="0" echo  NOTE: XeFG Execute errors in this run. Send the logs.
+if "%OPTI%"=="not_found" echo  NOTE: OptiScaler.log not found. Please attach it yourself.
+echo.
+echo  Next: do the other run. When done, press R, zip "mfg_direct_ab_logs" with your clips and send it.
+pause
+goto menu
