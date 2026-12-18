@@ -110,7 +110,7 @@ set "NAME=%N%_%RUN%_look-%LOOK%"
 copy /y "%LOG%" "%OUT%\%NAME%.log" >nul
 
 set "OPTI=not_found"
-for %%P in ("%HERE%..\..\..\" "%HERE%..\..\..\..\") do (
+for %%P in ("%HERE%..\..\..\" "%HERE%..\..\..\..\" "%HERE%" "%HERE%..\") do (
   if "!OPTI!"=="not_found" if exist "%%~POptiScaler.log" (
     copy /y "%%~POptiScaler.log" "%OUT%\%NAME%_OptiScaler.log" >nul
     set "OPTI=copied"

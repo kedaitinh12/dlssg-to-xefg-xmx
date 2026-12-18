@@ -127,7 +127,7 @@ if exist "%HERE%dlssg_to_xefg_ab_passes.csv" (
   set "PASSCSV=yes"
 )
 set "OPTI=not_found"
-for %%P in ("%HERE%..\..\..\" "%HERE%..\..\..\..\") do (
+for %%P in ("%HERE%..\..\..\" "%HERE%..\..\..\..\" "%HERE%" "%HERE%..\") do (
   if "!OPTI!"=="not_found" if exist "%%~POptiScaler.log" (
     copy /y "%%~POptiScaler.log" "%OUT%\%NAME%_OptiScaler.log" >nul
     set "OPTI=copied"
