@@ -6,6 +6,7 @@ rem One file for the short profiling runs:
 rem   1 = GPU profiler run (any GPU): pso_role, mfg_copies and GPU time stage spans
 rem   2 = RTX per-pass A/B, CUDA vs stock (writes dlssg_to_xefg_ab.txt)
 rem   V = also compare OutputReal between calls (XEFG_MFG_COPIES_VERIFY=1)
+rem   D = also dump the 4004-byte shaders (XEFG_DUMP_PSO_BYTES=4004, build 551+, GTX 1080 / model 18)
 rem Put this file next to dlssg_to_xefg_intel_is_better.dll
 set "HERE=%~dp0"
 set "LOG=%HERE%dlssg_to_xefg_intel_is_better.log"
@@ -19,12 +20,13 @@ echo ============================================================
 echo  XeMFG XMX - GPU profile capture  (build 541+)
 echo ============================================================
 echo  Current test variables:
-reg query HKCU\Environment 2>nul | findstr /i "XEFG_GPU_PROFILER XEFG_MFG_COPIES_VERIFY" || echo    none set
+reg query HKCU\Environment 2>nul | findstr /i "XEFG_GPU_PROFILER XEFG_MFG_COPIES_VERIFY XEFG_DUMP_PSO_BYTES" || echo    none set
 if exist "%ABTXT%" (echo  A/B file      : dlssg_to_xefg_ab.txt present) else (echo  A/B file      : none)
 echo.
 echo   1  Run 1: GPU profiler (any GPU, about 2 minutes)
 echo   2  Run 2: RTX only - CUDA vs stock per-pass A/B (about 3 minutes)
 echo   V  Toggle OutputReal compare (XEFG_MFG_COPIES_VERIFY) on/off
+echo   D  Toggle 4004-byte shader dump (XEFG_DUMP_PSO_BYTES) on/off
 echo   S  Save the run you just played
 echo   R  Reset (remove the variables and the A/B file)
 echo   Q  Quit
@@ -34,6 +36,7 @@ set /p "choice=Choose: "
 if /i "%choice%"=="1" goto run1
 if /i "%choice%"=="2" goto run2
 if /i "%choice%"=="V" goto toggleverify
+if /i "%choice%"=="D" goto toggledump
 if /i "%choice%"=="S" goto save
 if /i "%choice%"=="R" goto reset
 if /i "%choice%"=="Q" exit /b 0
@@ -87,9 +90,23 @@ call :refresh
 pause
 goto menu
 
+:toggledump
+reg query HKCU\Environment /v XEFG_DUMP_PSO_BYTES >nul 2>&1
+if errorlevel 1 (
+  reg add HKCU\Environment /v XEFG_DUMP_PSO_BYTES /t REG_SZ /d 4004 /f >nul
+  echo  4004-byte shader dump: ON  ^(files xefg_pso_4004_*.dxil appear next to the DLL^)
+) else (
+  reg delete HKCU\Environment /v XEFG_DUMP_PSO_BYTES /f >nul 2>&1
+  echo  4004-byte shader dump: OFF
+)
+call :refresh
+pause
+goto menu
+
 :reset
 reg delete HKCU\Environment /v XEFG_GPU_PROFILER /f >nul 2>&1
 reg delete HKCU\Environment /v XEFG_MFG_COPIES_VERIFY /f >nul 2>&1
+reg delete HKCU\Environment /v XEFG_DUMP_PSO_BYTES /f >nul 2>&1
 call :refresh
 if exist "%ABTXT%" del /q "%ABTXT%"
 echo.
@@ -146,6 +163,11 @@ set "BUILDOK=no"
 if %YEAR% GTR 2026 set "BUILDOK=yes"
 if "%YEAR%"=="2026" if /i "%MON%"=="Dec" if %DAY% GTR 18 set "BUILDOK=yes"
 if "%YEAR%"=="2026" if /i "%MON%"=="Dec" if %DAY% EQU 18 if %HH% GEQ 12 set "BUILDOK=yes"
+rem Build #551 (pso_role by FNV, shader_miss bytes, 4004 splat log, shader dump) was built Dec 18 2026 after 22:00 UTC
+set "NEWOK=no"
+if %YEAR% GTR 2026 set "NEWOK=yes"
+if "%YEAR%"=="2026" if /i "%MON%"=="Dec" if %DAY% GTR 18 set "NEWOK=yes"
+if "%YEAR%"=="2026" if /i "%MON%"=="Dec" if %DAY% EQU 18 if %HH% GEQ 22 set "NEWOK=yes"
 
 set "PATHLINE=-"
 for /f "tokens=*" %%A in ('findstr /c:"] Network path: " "%LOG%"') do set "PATHLINE=%%A"
@@ -155,7 +177,19 @@ findstr /c:"cuda_route \"state\":\"active\"" "%LOG%" >nul && set "CUDA=yes"
 set "ROLES=0"
 for /f %%C in ('findstr /c:"] pso_role {" "%LOG%" ^| find /c /v ""') do set "ROLES=%%C"
 set "SPLAT18=no"
-findstr /c:"pso_role {" "%LOG%" | findstr /c:"3544680502281068082690" >nul && set "SPLAT18=yes"
+findstr /c:"3544680502281068082690" "%LOG%" >nul && set "SPLAT18=yes"
+set "MATCHED=0"
+for /f %%C in ('findstr /c:"] pso_role {" "%LOG%" ^| findstr /c:"\"match\":\"fnv\"" ^| find /c /v ""') do set "MATCHED=%%C"
+set "SPLAT4004=no"
+findstr /c:"splat_shader" "%LOG%" | findstr /c:"\"bytes\":4004" >nul && set "SPLAT4004=yes"
+set "D3DC=-"
+findstr /c:"] d3dcompiler {" "%LOG%" | findstr /c:"\"system32\":true" >nul && set "D3DC=system32"
+findstr /c:"] d3dcompiler {" "%LOG%" | findstr /c:"\"system32\":false" >nul && set "D3DC=not_system32"
+set "DXIL=0"
+for %%F in ("%HERE%xefg_pso_*.dxil") do (
+  copy /y "%%~fF" "%OUT%\%NAME%_%%~nxF" >nul
+  set /a DXIL+=1
+)
 set "COPIES=0"
 for /f %%C in ('findstr /c:"] mfg_copies {" "%LOG%" ^| find /c /v ""') do set "COPIES=%%C"
 set "GPUT=0"
@@ -169,17 +203,21 @@ for /f %%C in ('findstr /c:"In-game A/B round" "%LOG%" ^| find /c /v ""') do set
 set "HUNG=no"
 findstr /c:"device removed detected by watchdog" "%LOG%" >nul && set "HUNG=yes"
 
->> "%OUT%\results.txt" echo %NAME%  build=%MON% %DAY% %YEAR% %BT% ok=%BUILDOK% path=!PATHLINE! cuda_active=%CUDA% pso_role_lines=%ROLES% model18_splat_key=%SPLAT18% mfg_copies_lines=%COPIES% gpu_time_lines=%GPUT% stage_spans=%SPANS% ab_armed=%ABARMED% ab_rounds=%ABROUNDS% ab_csv=%ABCSV% ab_passes_csv=%PASSCSV% device_hung=%HUNG% optiscaler_log=%OPTI%
+>> "%OUT%\results.txt" echo %NAME%  build=%MON% %DAY% %YEAR% %BT% ok=%BUILDOK% path=!PATHLINE! cuda_active=%CUDA% pso_role_lines=%ROLES% model18_splat_key=%SPLAT18% pso_role_matched=%MATCHED% splat4004_logged=%SPLAT4004% d3dcompiler=%D3DC% dxil_dumped=%DXIL% mfg_copies_lines=%COPIES% gpu_time_lines=%GPUT% stage_spans=%SPANS% ab_armed=%ABARMED% ab_rounds=%ABROUNDS% ab_csv=%ABCSV% ab_passes_csv=%PASSCSV% device_hung=%HUNG% optiscaler_log=%OPTI%
 echo.
 echo  Saved %NAME%
 echo    build            : %MON% %DAY% %YEAR% %BT%  (541+: %BUILDOK%)
 echo    Network path     : !PATHLINE!   (CUDA active: %CUDA%)
-echo    pso_role lines   : %ROLES%   (model 18 splat key seen: %SPLAT18%)
+echo    pso_role lines   : %ROLES%   (matched to a ShaderPort key: %MATCHED%)
+echo    model 18 splat   : key seen=%SPLAT18%  4004-byte splat logged=%SPLAT4004%  .dxil copied=%DXIL%
+echo    d3dcompiler      : %D3DC%
 echo    mfg_copies lines : %COPIES%
 echo    GPU time lines   : %GPUT%   (stage spans: %SPANS%)
 echo    A/B              : armed=%ABARMED% rounds=%ABROUNDS% csv=%ABCSV% passes_csv=%PASSCSV%
 echo    device hung      : %HUNG%
 if "%BUILDOK%"=="no" echo  WARNING: older than build 541. Update the mod and redo this run.
+if "%NEWOK%"=="no" echo  NOTE: older than build 551 - pso_role matching, the 4004 splat line and the shader dump need 551 or newer.
+if "%NEWOK%"=="yes" if not "%ROLES%"=="0" if "%MATCHED%"=="0" echo  NOTE: no pso_role line matched a ShaderPort key. Send the logs anyway.
 if "%ROLES%"=="0" echo  WARNING: no pso_role lines - not build 541 or newer, or frame generation never started.
 if /i "%RUN%"=="run1_gpu_profiler" if "%GPUT%"=="0" echo  WARNING: no GPU time lines - XEFG_GPU_PROFILER did not reach the game. Restart Steam and redo.
 if /i "%RUN%"=="run2_rtx_cuda_vs_stock" if "%CUDA%"=="no" echo  WARNING: the CUDA route was not active - run 2 is for RTX cards on the default Network path.
