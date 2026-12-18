@@ -7471,25 +7471,34 @@ int main()
 		CHECK(Plugin::ResolveMenuPath(Path::Dp4aPerformance, ActiveApi::D3D12, 0x10DEu, false, false, false, true, false) == Path::Dp4aPerformance);
 		CHECK(!Plugin::MenuPathDisabled(Path::Dp4aPerformance, ActiveApi::D3D12, true, true, true));
 
-		// v17r114 (V0): Vulkan DP4A Performance readiness helper + menu resolve/disabled
+		// v17r114 / v17r114b: Vulkan DP4A Performance tri-state readiness + menu resolve/disabled
+		using Plugin::VulkanDp4aPerfState;
 		CHECK(!Plugin::VulkanDp4aPerfReady(false, false));
 		CHECK(!Plugin::VulkanDp4aPerfReady(true, false));
 		CHECK(!Plugin::VulkanDp4aPerfReady(false, true));
 		CHECK(Plugin::VulkanDp4aPerfReady(true, true));
+		CHECK(Plugin::VulkanDp4aPerfStateFor(false, false) == VulkanDp4aPerfState::Unavailable);
+		CHECK(Plugin::VulkanDp4aPerfStateFor(true, false) == VulkanDp4aPerfState::Unavailable);
+		CHECK(Plugin::VulkanDp4aPerfStateFor(true, true) == VulkanDp4aPerfState::Ready);
 
-		// Vulkan + DP4A Performance when not ready -> falls back to Fallback (DP4a) and greys out DP4A Performance
-		CHECK(Plugin::ResolveMenuPath(Path::Dp4aPerformance, ActiveApi::Vulkan, 0x10DEu, false, false, false, true, false, false) == Path::Fallback);
-		CHECK(Plugin::MenuPathDisabled(Path::Dp4aPerformance, ActiveApi::Vulkan, true, false, false, false));
+		// Vulkan + Unknown (window before first xvk::CreateDevice): do NOT overwrite saved DP4A Performance or grey it out
+		CHECK(Plugin::ResolveMenuPath(Path::Dp4aPerformance, ActiveApi::Vulkan, 0x1002u, false, false, false, true, false, VulkanDp4aPerfState::Unknown) == Path::Dp4aPerformance);
+		CHECK(Plugin::ResolveMenuPath(Path::Dp4aPerformance, ActiveApi::Vulkan, 0x10DEu, false, false, false, true, false, VulkanDp4aPerfState::Unknown) == Path::Dp4aPerformance);
+		CHECK(!Plugin::MenuPathDisabled(Path::Dp4aPerformance, ActiveApi::Vulkan, true, true, true, VulkanDp4aPerfState::Unknown));
 
-		// Vulkan + DP4A Performance when xvk + FlowUp ready -> keeps DP4A Performance and stays enabled
-		CHECK(Plugin::ResolveMenuPath(Path::Dp4aPerformance, ActiveApi::Vulkan, 0x1002u, false, false, false, true, false, true) == Path::Dp4aPerformance);
-		CHECK(Plugin::ResolveMenuPath(Path::Dp4aPerformance, ActiveApi::Vulkan, 0x10DEu, false, false, false, true, false, true) == Path::Dp4aPerformance);
-		CHECK(!Plugin::MenuPathDisabled(Path::Dp4aPerformance, ActiveApi::Vulkan, true, true, true, true));
+		// Vulkan + Unavailable -> falls back to Fallback (DP4a) and greys out DP4A Performance
+		CHECK(Plugin::ResolveMenuPath(Path::Dp4aPerformance, ActiveApi::Vulkan, 0x10DEu, false, false, false, true, false, VulkanDp4aPerfState::Unavailable) == Path::Fallback);
+		CHECK(Plugin::MenuPathDisabled(Path::Dp4aPerformance, ActiveApi::Vulkan, true, false, false, VulkanDp4aPerfState::Unavailable));
+
+		// Vulkan + Ready -> keeps DP4A Performance and stays enabled
+		CHECK(Plugin::ResolveMenuPath(Path::Dp4aPerformance, ActiveApi::Vulkan, 0x1002u, false, false, false, true, false, VulkanDp4aPerfState::Ready) == Path::Dp4aPerformance);
+		CHECK(Plugin::ResolveMenuPath(Path::Dp4aPerformance, ActiveApi::Vulkan, 0x10DEu, false, false, false, true, false, VulkanDp4aPerfState::Ready) == Path::Dp4aPerformance);
+		CHECK(!Plugin::MenuPathDisabled(Path::Dp4aPerformance, ActiveApi::Vulkan, true, true, true, VulkanDp4aPerfState::Ready));
 
 		// Vulkan RDNA 2 Auto stays off until V6 (must NOT auto-pick DP4A Performance on Vulkan, still does on D3D12)
-		CHECK(Plugin::ResolveMenuPath(Path::XmxNative, ActiveApi::Vulkan, 0x1002u, false, false, false, true, true, true) == Path::XmxPort);
-		CHECK(Plugin::ResolveMenuPath(Path::XmxNative, ActiveApi::Vulkan, 0x1002u, false, false, false, false, true, true) == Path::Fallback);
-		CHECK(Plugin::ResolveMenuPath(Path::XmxNative, ActiveApi::D3D12, 0x1002u, false, false, false, true, true, false) == Path::Dp4aPerformance);
+		CHECK(Plugin::ResolveMenuPath(Path::XmxNative, ActiveApi::Vulkan, 0x1002u, false, false, false, true, true, VulkanDp4aPerfState::Ready) == Path::XmxPort);
+		CHECK(Plugin::ResolveMenuPath(Path::XmxNative, ActiveApi::Vulkan, 0x1002u, false, false, false, false, true, VulkanDp4aPerfState::Ready) == Path::Fallback);
+		CHECK(Plugin::ResolveMenuPath(Path::XmxNative, ActiveApi::D3D12, 0x1002u, false, false, false, true, true, VulkanDp4aPerfState::Unavailable) == Path::Dp4aPerformance);
 
 		// D3D12 + CUDA unsupported -> falls back to XMX Port; WMMA unsupported -> XMX Port; XMX native on non-Intel -> vendor chain
 		CHECK(Plugin::ResolveMenuPath(Path::Cuda, ActiveApi::D3D12, 0x10DEu, false, false, false, true, false) == Path::XmxPort);

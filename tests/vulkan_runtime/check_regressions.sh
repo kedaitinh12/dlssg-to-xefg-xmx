@@ -685,8 +685,9 @@ assert "Network path is checked when frame generation starts." in pl_cpp
 vr_cpp = Path("$root/src/vulkan/VulkanRuntime.cpp").read_text()
 xvk_h = Path("$root/src/vulkan/xvk.h").read_text()
 xvk_dev = Path("$root/src/vulkan/xvk_device.cpp").read_text()
-assert "VulkanDp4aPerfReady(" in pl_h and "vulkanDp4aPerfReady" in pl_h
-assert "Plugin::vulkanDp4aPerfReady.load(" in pl_cpp
+assert "VulkanDp4aPerfReady(" in pl_h and "VulkanDp4aPerfState" in pl_h and "vulkanDp4aPerfState" in pl_h
+assert "Plugin::vulkanDp4aPerfState.load(" in pl_cpp
+assert '"fallback {},' in vr_cpp and "dp4a_fallback" not in vr_cpp
 assert "bool HasFlowUpProgram(ID3D12Device* device) noexcept;" in xvk_h
 assert "bool HasFlowUpProgram(ID3D12Device* device) noexcept" in xvk_dev
 assert "Plugin::VulkanDp4aPerfReady(" in vr_cpp

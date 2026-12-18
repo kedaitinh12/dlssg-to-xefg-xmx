@@ -147,13 +147,30 @@ namespace Plugin
 	};
 
 	inline std::atomic<ActiveApi> activeApi{ ActiveApi::Unknown };
-	inline std::atomic_bool vulkanDp4aPerfReady{ false };
+
+	// v17r114b: tri-state Vulkan DP4A Performance readiness so opening the menu in the
+	// window between ActiveApi::Vulkan and first xvk::CreateDevice never overwrites NetworkPath.
+	enum class VulkanDp4aPerfState : int32_t
+	{
+		Unknown = 0,
+		Ready = 1,
+		Unavailable = 2,
+	};
+
+	inline std::atomic<VulkanDp4aPerfState> vulkanDp4aPerfState{ VulkanDp4aPerfState::Unknown };
 
 	// v17r114 (V0): DP4A Performance is ready on native Vulkan when the xvk device exists
 	// and the FlowUp SPIR-V program is loaded (and has not failed PSO init).
 	inline constexpr bool VulkanDp4aPerfReady(bool xvkDevice, bool flowUpReady) noexcept
 	{
 		return xvkDevice && flowUpReady;
+	}
+
+	inline constexpr VulkanDp4aPerfState VulkanDp4aPerfStateFor(bool xvkDevice, bool flowUpReady) noexcept
+	{
+		return VulkanDp4aPerfReady(xvkDevice, flowUpReady)
+			? VulkanDp4aPerfState::Ready
+			: VulkanDp4aPerfState::Unavailable;
 	}
 
 	// v17r113b: pure menu network-path policy (never resolves or overwrites NetworkPath while ActiveApi::Unknown).
@@ -218,11 +235,14 @@ namespace Plugin
 
 	inline constexpr Path ResolveMenuPath(Path requested, ActiveApi api, uint32_t vendorId,
 		bool xmxReady, bool cudaReady, bool wmmaReady, bool portReady,
-		bool isRdna2 = false, bool vulkanDp4aPerfReady = false) noexcept
+		bool isRdna2 = false, VulkanDp4aPerfState vkDp4aState = VulkanDp4aPerfState::Unavailable) noexcept
 	{
 		if (!MenuShouldResolvePath(api))
 			return requested;
-		const bool dp4aPerfReady = (api == ActiveApi::D3D12) || (api == ActiveApi::Vulkan && vulkanDp4aPerfReady);
+		if (api == ActiveApi::Vulkan && requested == Path::Dp4aPerformance && vkDp4aState == VulkanDp4aPerfState::Unknown)
+			return Path::Dp4aPerformance;
+		const bool dp4aPerfReady = (api == ActiveApi::D3D12) ||
+			(api == ActiveApi::Vulkan && vkDp4aState == VulkanDp4aPerfState::Ready);
 		// Auto RDNA 2 -> DP4A Performance stays D3D12-only until Vulkan dot port (V6) is verified.
 		const bool allowAutoRdna2 = isRdna2 && (api == ActiveApi::D3D12);
 		return ResolveEffectivePathInline(requested, vendorId, xmxReady, cudaReady, wmmaReady, portReady, dp4aPerfReady, allowAutoRdna2);
@@ -230,7 +250,7 @@ namespace Plugin
 
 	inline constexpr bool MenuPathDisabled(Path candidate, ActiveApi api,
 		bool xmxDisabled, bool cudaDisabled, bool wmmaDisabled,
-		bool vulkanDp4aPerfReady = false) noexcept
+		VulkanDp4aPerfState vkDp4aState = VulkanDp4aPerfState::Unavailable) noexcept
 	{
 		const bool backendKnown = MenuShouldResolvePath(api);
 		switch (candidate)
@@ -241,7 +261,11 @@ namespace Plugin
 		case Path::XmxNative:       return backendKnown && xmxDisabled;
 		case Path::Wmma:            return wmmaDisabled;
 		case Path::Dp4aPerformance:
-			return backendKnown && !((api == ActiveApi::D3D12) || (api == ActiveApi::Vulkan && vulkanDp4aPerfReady));
+			if (!backendKnown || api == ActiveApi::D3D12)
+				return false;
+			if (api == ActiveApi::Vulkan)
+				return vkDp4aState == VulkanDp4aPerfState::Unavailable;
+			return true;
 		default:                    return false;
 		}
 	}

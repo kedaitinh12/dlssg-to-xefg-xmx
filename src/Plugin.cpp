@@ -828,12 +828,12 @@ namespace
 		const bool cudaReady = Plugin::cudaSupport.load() == Plugin::CudaSupport::Supported;
 		const bool wmmaReady = Plugin::wmmaSupport.load() == Plugin::WmmaSupport::Supported;
 		const bool pathExplicit = Plugin::options.pathExplicit.load(std::memory_order_relaxed);
-		const bool vkDp4aPerfReady = Plugin::vulkanDp4aPerfReady.load(std::memory_order_acquire);
+		const auto vkDp4aState = Plugin::vulkanDp4aPerfState.load(std::memory_order_acquire);
 		const bool autoRdna2 = !pathExplicit && isD3D12 && xefg_wmma::IsRdna2();
 		if (backendKnown)
 		{
 			const auto resolvedPath = Plugin::ResolveMenuPath((Plugin::Path)path, curApi,
-				Plugin::gpuVendorId.load(std::memory_order_relaxed), xmxReady, cudaReady, wmmaReady, true, autoRdna2, vkDp4aPerfReady);
+				Plugin::gpuVendorId.load(std::memory_order_relaxed), xmxReady, cudaReady, wmmaReady, true, autoRdna2, vkDp4aState);
 			if ((int32_t)resolvedPath != path)
 			{
 				if (pathExplicit)
@@ -850,12 +850,12 @@ namespace
 		const auto uiVis = VulkanPolicy::ComputeUiFeatureVisibility(
 			Plugin::gpuVendorId.load(std::memory_order_relaxed), isD3D12, isVulkan, wmmaDisabled, WineCompat::IsWineOrProton());
 		const bool disabled[] = {
-			Plugin::MenuPathDisabled(Plugin::Path::XmxPort, curApi, xmxDisabled, cudaDisabled, wmmaDisabled, vkDp4aPerfReady),
-			Plugin::MenuPathDisabled(Plugin::Path::Cuda, curApi, xmxDisabled, cudaDisabled, wmmaDisabled, vkDp4aPerfReady),
-			Plugin::MenuPathDisabled(Plugin::Path::Fallback, curApi, xmxDisabled, cudaDisabled, wmmaDisabled, vkDp4aPerfReady),
-			Plugin::MenuPathDisabled(Plugin::Path::XmxNative, curApi, xmxDisabled, cudaDisabled, wmmaDisabled, vkDp4aPerfReady),
-			Plugin::MenuPathDisabled(Plugin::Path::Wmma, curApi, xmxDisabled, cudaDisabled, wmmaDisabled, vkDp4aPerfReady),
-			Plugin::MenuPathDisabled(Plugin::Path::Dp4aPerformance, curApi, xmxDisabled, cudaDisabled, wmmaDisabled, vkDp4aPerfReady),
+			Plugin::MenuPathDisabled(Plugin::Path::XmxPort, curApi, xmxDisabled, cudaDisabled, wmmaDisabled, vkDp4aState),
+			Plugin::MenuPathDisabled(Plugin::Path::Cuda, curApi, xmxDisabled, cudaDisabled, wmmaDisabled, vkDp4aState),
+			Plugin::MenuPathDisabled(Plugin::Path::Fallback, curApi, xmxDisabled, cudaDisabled, wmmaDisabled, vkDp4aState),
+			Plugin::MenuPathDisabled(Plugin::Path::XmxNative, curApi, xmxDisabled, cudaDisabled, wmmaDisabled, vkDp4aState),
+			Plugin::MenuPathDisabled(Plugin::Path::Wmma, curApi, xmxDisabled, cudaDisabled, wmmaDisabled, vkDp4aState),
+			Plugin::MenuPathDisabled(Plugin::Path::Dp4aPerformance, curApi, xmxDisabled, cudaDisabled, wmmaDisabled, vkDp4aState),
 		};
 
 		// AMD RDNA 3/4 WMMA uses Stride 4 (16B aligned) exclusively; keep stride mode pinned to 0.

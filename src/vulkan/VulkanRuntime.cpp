@@ -1207,12 +1207,12 @@ namespace
 
 		if (FAILED(xvk::CreateDevice(desc, IID_PPV_ARGS(&d.d3d))) || !d.d3d)
 		{
-			Plugin::vulkanDp4aPerfReady.store(false, std::memory_order_release);
+			Plugin::vulkanDp4aPerfState.store(Plugin::VulkanDp4aPerfState::Unavailable, std::memory_order_release);
 			d.reason = "xvk_device";
 			return false;
 		}
-		Plugin::vulkanDp4aPerfReady.store(
-			Plugin::VulkanDp4aPerfReady(d.d3d != nullptr, xvk::HasFlowUpProgram(d.d3d.Get())),
+		Plugin::vulkanDp4aPerfState.store(
+			Plugin::VulkanDp4aPerfStateFor(d.d3d != nullptr, xvk::HasFlowUpProgram(d.d3d.Get())),
 			std::memory_order_release);
 
 		ExecuteGuard::SetLog(+[](const char* stage, const std::string& fields) noexcept {
@@ -2320,7 +2320,9 @@ namespace
 		if (f.model == MfgKernels::Dp4aModel && static_cast<int32_t>(vkEffPath) != f.dp4aPathLogged)
 		{
 			f.dp4aPathLogged = static_cast<int32_t>(vkEffPath);
-			Plugin::vulkanDp4aPerfReady.store(VulkanDp4aReady(d), std::memory_order_release);
+			Plugin::vulkanDp4aPerfState.store(
+				Plugin::VulkanDp4aPerfStateFor(d.d3d != nullptr, d.d3d && xvk::HasFlowUpProgram(d.d3d.Get())),
+				std::memory_order_release);
 			const bool flowUpActive = dp4aFeat.wantFlowUp && vkFlowUpReady;
 			if (vkEffPath == Plugin::Path::Dp4aPerformance)
 			{
@@ -2329,7 +2331,7 @@ namespace
 			}
 			else
 			{
-				Log::Info("dp4a_fallback {},\"api\":\"vulkan\"",
+				Log::Info("fallback {},\"api\":\"vulkan\"",
 					xefg_dp4a_perf::FormatFallbackLogFields(dp4aFeat.wantShareFlows, flowUpActive, /*paddedSplat=*/false, dp4aFeat.conservativeFallback));
 			}
 		}
