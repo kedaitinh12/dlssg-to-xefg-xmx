@@ -208,8 +208,8 @@ constexpr GUID kFallbackFlowUpOverride = {0x7e91b3a5, 0x24c8, 0x4d19, {0x86,0x0b
 constexpr GUID kSplatPaddedOverride = {0x9b4e2f10, 0x7d3a, 0x4c81, {0xa1,0x5e,0x33,0x82,0xc4,0x09,0x6f,0x27}};
 std::atomic<bool> gFallbackFlowUpReady{false};
 std::atomic<bool> gFallbackFlowUpFailed{false};
-std::atomic<bool> gPaddedSplatReady{false};
-std::atomic<bool> gPaddedSplatFailed{false};
+std::atomic<uint32_t> gPaddedSplatReadyMask{0u};
+std::atomic<uint32_t> gPaddedSplatFailedMask{0u};
 std::mutex gPaddedSplatMutex;
 std::vector<unsigned char> gPaddedSplatStdDxil;
 std::vector<unsigned char> gPaddedSplatInvDxil;
@@ -2788,8 +2788,16 @@ void InitPaddedSplatPrograms(const std::filesystem::path& programsRoot) noexcept
 
 bool PaddedSplatReady() noexcept
 {
-    return gPaddedSplatReady.load(std::memory_order_acquire) &&
-        !gPaddedSplatFailed.load(std::memory_order_acquire);
+    const uint32_t ready = gPaddedSplatReadyMask.load(std::memory_order_acquire);
+    const uint32_t failed = gPaddedSplatFailedMask.load(std::memory_order_acquire);
+    return (ready & ~failed) != 0u;
+}
+
+bool PaddedSplatReadyFor(int32_t model) noexcept
+{
+    const uint32_t ready = gPaddedSplatReadyMask.load(std::memory_order_acquire);
+    const uint32_t failed = gPaddedSplatFailedMask.load(std::memory_order_acquire);
+    return xefg_splat_policy::PaddedSplatReadyForModel(ready & ~failed, model);
 }
 
 ID3D12PipelineState* PaddedSplatReplacementFor(ID3D12PipelineState* pso) noexcept
@@ -2861,7 +2869,8 @@ static void OnCreateSplatPipelineState(ID3D12Device* device, const D3D12_COMPUTE
             }
         }
 
-        if (kind == xefg_splat_policy::SplatKind::None || gPaddedSplatFailed.load(std::memory_order_acquire))
+        const uint32_t kindBit = xefg_splat_policy::SplatKindBit(kind);
+        if (kind == xefg_splat_policy::SplatKind::None || (gPaddedSplatFailedMask.load(std::memory_order_acquire) & kindBit) != 0u)
             return;
 
         const void* padBytes = nullptr;
@@ -2905,11 +2914,11 @@ static void OnCreateSplatPipelineState(ID3D12Device* device, const D3D12_COMPUTE
         if (SUCCEEDED(ovHr) && ovPso)
         {
             if (SUCCEEDED(stockPso->SetPrivateDataInterface(kSplatPaddedOverride, ovPso.Get())))
-                gPaddedSplatReady.store(true, std::memory_order_release);
+                gPaddedSplatReadyMask.fetch_or(kindBit, std::memory_order_release);
         }
         else
         {
-            gPaddedSplatFailed.store(true, std::memory_order_release);
+            gPaddedSplatFailedMask.fetch_or(kindBit, std::memory_order_release);
             Log("splat_padded", "\"state\":\"failed\",\"kind\":\"" +
                 std::string(xefg_splat_policy::SplatKindName(kind)) +
                 "\",\"hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(ovHr)) + "\"");
@@ -3308,7 +3317,7 @@ void BeginDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* list, const xe
     st.recording.context = context;
     st.recording.model = XeFG::ContextModel(context);
     st.recording.flowScaleOnly = false;
-    st.recording.padSplat = padSplat && PaddedSplatReady();
+    st.recording.padSplat = padSplat && PaddedSplatReadyFor(st.recording.model);
     if (!sFlowScaleDisabled && flowTime > 0.0f && flowTime < 1.0f &&
         gFallbackFlowUpReady.load(std::memory_order_acquire) &&
         !gFallbackFlowUpFailed.load(std::memory_order_acquire))
@@ -3389,7 +3398,7 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
     const bool wantFlowScale = !sDisabled && (flowTime > 0.0f && flowTime < 1.0f) &&
         gFallbackFlowUpReady.load(std::memory_order_acquire) &&
         !gFallbackFlowUpFailed.load(std::memory_order_acquire);
-    const bool wantPadSplat = padSplat && PaddedSplatReady();
+    const bool wantPadSplat = padSplat && PaddedSplatReadyFor(XeFG::ContextModel(context));
     if (!wantFlowScale && !wantPadSplat && !dp4aDotPort)
     {
         return;

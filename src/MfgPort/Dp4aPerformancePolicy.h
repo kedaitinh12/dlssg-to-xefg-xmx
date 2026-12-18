@@ -608,9 +608,10 @@ inline std::string FormatDegradedMenuHint(bool latchedOff, bool fellBack, std::s
 	return {};
 }
 
-// Menu hint shown below the Network path combo ONLY when DP4A Performance is active and at least one
-// runtime feature is unavailable or disabled. Returns empty string when all three are active.
-inline std::string FormatDisabledFeaturesHint(bool shareFlows, bool flowUp, bool paddedSplat)
+// Menu warning shown in yellow below the Network path combo when DP4A Performance is active and a
+// core runtime feature (FlowUp or ShareFlows) is unavailable or disabled. Padded splat unavailability
+// is informational (non-yellow) via FormatPaddedSplatUnavailableInfo().
+inline std::string FormatDisabledFeaturesHint(bool shareFlows, bool flowUp, bool /*paddedSplat*/)
 {
 	std::string out;
 	auto append = [&](const char* msg) {
@@ -620,11 +621,20 @@ inline std::string FormatDisabledFeaturesHint(bool shareFlows, bool flowUp, bool
 	};
 	if (!flowUp)
 		append("FlowUp unavailable on this GPU");
-	if (!paddedSplat)
-		append("Padded splat not ready");
 	if (!shareFlows)
 		append("Share flows disabled");
 	return out;
+}
+
+inline std::string FormatPaddedSplatUnavailableInfo(std::string_view xefgVersion)
+{
+	if (!xefgVersion.empty())
+	{
+		std::string out = "Padded splat: not available with XeFG ";
+		out += xefgVersion;
+		return out;
+	}
+	return "Padded splat: not available with this XeFG version";
 }
 
 } // namespace xefg_dp4a_perf

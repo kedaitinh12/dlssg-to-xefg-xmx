@@ -33,6 +33,26 @@ namespace xefg_splat_policy
 		MotionAwareInverted = 3, // 4012-byte native / splat_motion_aware_inverted -> splat_motion_aware_inverted_padded
 	};
 
+	inline constexpr int32_t kModelPorted16 = 16;
+	inline constexpr int32_t kModelDp4a18 = 18;
+
+	inline constexpr uint32_t SplatKindBit(SplatKind kind) noexcept
+	{
+		return (kind == SplatKind::None) ? 0u : (1u << static_cast<uint32_t>(kind));
+	}
+
+	inline constexpr uint32_t SplatKindMaskForModel(int32_t model) noexcept
+	{
+		if (model == kModelDp4a18)
+			return SplatKindBit(SplatKind::Native4000);
+		return SplatKindBit(SplatKind::MotionAwareStandard) | SplatKindBit(SplatKind::MotionAwareInverted);
+	}
+
+	inline constexpr bool PaddedSplatReadyForModel(uint32_t readyMask, int32_t model) noexcept
+	{
+		return (readyMask & SplatKindMaskForModel(model)) != 0u;
+	}
+
 	enum class SplatPadOverride : int8_t
 	{
 		Auto = -1,

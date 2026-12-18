@@ -895,6 +895,17 @@ namespace
 				const auto hint = xefg_dp4a_perf::GetMenuHint();
 				if (!hint.empty())
 					Yellow(hint.c_str());
+				const auto dp4aSt = xefg_dp4a_perf::GetRuntimeStatus();
+				if (dp4aSt.observed && !dp4aSt.paddedSplat && !xefg_dp4a_perf::IsLatchedOff() && !xefg_dp4a_perf::IsFallenBack())
+				{
+					std::string xefgVer;
+					if (XeFG::State() == XeFG::LoadState::Loaded)
+					{
+						const auto& lib = XeFG::Library();
+						xefgVer = std::format("{}.{}.{}", lib.major, lib.minor, lib.patch);
+					}
+					api->Text(xefg_dp4a_perf::FormatPaddedSplatUnavailableInfo(xefgVer).c_str());
+				}
 				if (xefg_dp4a_perf::ShouldShowRetryButton(path, xefg_dp4a_perf::IsLatchedOff(), xefg_dp4a_perf::IsFallenBack()))
 				{
 					if (api->Button("Retry##Dp4aPerfRetry"))

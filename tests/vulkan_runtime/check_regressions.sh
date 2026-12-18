@@ -643,4 +643,19 @@ assert "ParseShaderPortKeyFamily(" in cp_h and "FormatPsoRoleLogJson(" in cp_h
 assert "ThreadLocalShaderPortKeySlot().Take()" in crc
 assert "LogProviderPsoRoleOnce(" in crc
 assert 'Log("pso_role", xefg_cuda_policy::FormatPsoRoleLogJson(fields))' in crc
+
+# v17r110b: per-SplatKind padded splat readiness (PaddedSplatReadyFor) + non-yellow XeFG version info
+spp_h = Path("$root/src/MfgPort/SplatPaddedPolicy.h").read_text()
+wr_h = Path("$root/src/MfgPort/Wmma/wmma_route.h").read_text()
+wr_cpp = Path("$root/src/MfgPort/Wmma/wmma_route.cpp").read_text()
+dp_h = Path("$root/src/MfgPort/Dp4aPerformancePolicy.h").read_text()
+pl_cpp = Path("$root/src/Plugin.cpp").read_text()
+assert "PaddedSplatReadyForModel(" in spp_h and "SplatKindMaskForModel(" in spp_h
+assert "bool PaddedSplatReadyFor(int32_t model) noexcept;" in wr_h
+assert "gPaddedSplatReadyMask" in wr_cpp and "bool PaddedSplatReadyFor(int32_t model) noexcept" in wr_cpp
+assert "xefg_wmma::PaddedSplatReadyFor(settings.model)" in fg
+assert "xefg_wmma::PaddedSplatReadyFor(xefg_splat_policy::kModelPorted16)" in crc
+assert "xefg_wmma::PaddedSplatReadyFor(model)" in ho
+assert "FormatPaddedSplatUnavailableInfo(" in dp_h and "Padded splat not ready" not in dp_h
+assert "FormatPaddedSplatUnavailableInfo(" in pl_cpp
 PY

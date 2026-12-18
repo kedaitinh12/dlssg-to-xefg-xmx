@@ -1237,7 +1237,7 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 	const uint32_t depthH = params->next.depth.size.y;
 	const uint32_t mvW = params->next.motionVectors.size.x;
 	const uint32_t mvH = params->next.motionVectors.size.y;
-	const bool paddedReady = xefg_wmma::PaddedSplatReady();
+	const bool paddedReady = xefg_wmma::PaddedSplatReadyFor(model);
 	const auto splatOverride = ReadHostSplatPadEnvOverride();
 	const auto splatDecision = xefg_splat_policy::ResolveHalfInputsAndPadSplat(
 		outDims.width, outDims.height, depthW, depthH, mvW, mvH,

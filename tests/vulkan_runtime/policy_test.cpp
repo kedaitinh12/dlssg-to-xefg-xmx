@@ -4985,10 +4985,11 @@ int main()
 			"\"share_flows\":true,\"flow_up\":true,\"padded_splat\":false,\"reason\":\"user_override\"");
 		CHECK(FormatDisabledFeaturesHint(true, true, true).empty());
 		CHECK(FormatDisabledFeaturesHint(true, false, true) == "FlowUp unavailable on this GPU");
-		CHECK(FormatDisabledFeaturesHint(true, false, false).find("FlowUp") != std::string::npos);
-		CHECK(FormatDisabledFeaturesHint(true, false, false).find("Padded splat not ready") != std::string::npos);
-		CHECK(FormatDisabledFeaturesHint(true, true, false) == "Padded splat not ready");
+		CHECK(FormatDisabledFeaturesHint(true, false, false) == "FlowUp unavailable on this GPU");
+		CHECK(FormatDisabledFeaturesHint(true, true, false).empty());
 		CHECK(FormatDisabledFeaturesHint(false, true, true) == "Share flows disabled");
+		CHECK(FormatPaddedSplatUnavailableInfo("1.3.4") == "Padded splat: not available with XeFG 1.3.4");
+		CHECK(FormatPaddedSplatUnavailableInfo("") == "Padded splat: not available with this XeFG version");
 
 		// v17r67: Shared CrashLatchPolicy evaluation (same key, different key, force override)
 		{
@@ -7310,6 +7311,37 @@ int main()
 		layerFields.layerFamily = "pool";
 		CHECK(FormatPsoRoleLogJson(layerFields) ==
 			"{\"pass\":\"aa016078\",\"key\":\"34500002\",\"family\":345,\"source\":\"replaced\",\"bytes\":47728,\"layer\":\"aa016078\",\"layer_family\":\"pool\"}");
+	}
+
+
+	// v17r110b: per-SplatKind padded splat readiness (switching model 16 -> 18 must disable HalfInputs when model 18 has no padded splat)
+	{
+		using namespace xefg_splat_policy;
+		const uint32_t m16Only = SplatKindBit(SplatKind::MotionAwareInverted);
+		CHECK(PaddedSplatReadyForModel(m16Only, kModelPorted16));
+		CHECK(!PaddedSplatReadyForModel(m16Only, kModelDp4a18));
+
+		// Model 16 ready -> HalfInputs allowed
+		const auto d16 = ResolveHalfInputsAndPadSplat(
+			1920u, 1080u, 1920u, 1080u, 1920u, 1080u,
+			/*halfInputsRequested=*/true, PaddedSplatReadyForModel(m16Only, kModelPorted16), SplatPadOverride::Auto);
+		CHECK(d16.runHalfInputs && d16.padSplat && !d16.deniedNoPaddedSplat);
+
+		// Switch to Model 18 in the same session -> Model 18 has no padded splat, so HalfInputs MUST stay off
+		const auto d18 = ResolveHalfInputsAndPadSplat(
+			1920u, 1080u, 1920u, 1080u, 1920u, 1080u,
+			/*halfInputsRequested=*/true, PaddedSplatReadyForModel(m16Only, kModelDp4a18), SplatPadOverride::Auto);
+		CHECK(!d18.runHalfInputs && !d18.padSplat && d18.deniedNoPaddedSplat);
+
+		// Model 18 ready alone does not mark Model 16 ready
+		const uint32_t m18Only = SplatKindBit(SplatKind::Native4000);
+		CHECK(PaddedSplatReadyForModel(m18Only, kModelDp4a18));
+		CHECK(!PaddedSplatReadyForModel(m18Only, kModelPorted16));
+
+		// Both ready -> both models ready
+		const uint32_t both = m16Only | m18Only;
+		CHECK(PaddedSplatReadyForModel(both, kModelPorted16));
+		CHECK(PaddedSplatReadyForModel(both, kModelDp4a18));
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

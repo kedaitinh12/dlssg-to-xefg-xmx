@@ -9,6 +9,7 @@
 #include "AdapterDiscovery.h"
 #include "../Sha256.h"
 #include "../FallbackFlowScalePolicy.h"
+#include "../SplatPaddedPolicy.h"
 #include "OverlayNative.h"
 #include <dxgi1_4.h>
 #include <intrin.h>
@@ -2478,7 +2479,7 @@ void BeginEval(ID3D12GraphicsCommandList* list, bool padSplat) noexcept
 {
     (void)list;
     tEvalEpoch = gEvalEpoch.fetch_add(1, std::memory_order_relaxed) + 1u;
-    tEvalPadSplat = padSplat && xefg_wmma::PaddedSplatReady();
+    tEvalPadSplat = padSplat && xefg_wmma::PaddedSplatReadyFor(xefg_splat_policy::kModelPorted16);
 }
 
 void EndEval() noexcept

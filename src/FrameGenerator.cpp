@@ -3519,7 +3519,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	const xefgd_resource_t preDepthSub = Subrect(params, kDepthSubrect, depth);
 	const xefgd_resource_t preMvSub = Subrect(params, kMVecsSubrect, mvecs);
 	const bool isCudaRoute = UseCuda(settings.model);
-	const bool paddedSplatOnRoute = !wantShared && xefg_wmma::PaddedSplatReady();
+	const bool paddedSplatOnRoute = !wantShared && xefg_wmma::PaddedSplatReadyFor(settings.model);
 	const auto rawSplatPadOverride = ReadSplatPadEnvOverride();
 	auto splatPadOverride = rawSplatPadOverride;
 	if (settings.model == MfgKernels::Dp4aModel)
@@ -4686,7 +4686,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		{
 			const bool actualFlowUp = wantDp4aFlowUp && xefg_wmma::FallbackFlowUpReady();
 			const bool actualShareFlows = useShareFlowsForDp4a && !xefg_wmma::ShareFlowsOff();
-			const bool actualPaddedSplat = dp4aFeat.allowPaddedSplat && xefg_wmma::PaddedSplatReady();
+			const bool actualPaddedSplat = dp4aFeat.allowPaddedSplat && xefg_wmma::PaddedSplatReadyFor(settings.model);
 			const bool dp4aPerfActive = (execRuntimePath == Plugin::Path::Dp4aPerformance);
 			const uint32_t actualDotParts = dp4aDotPortActive ? xefg_dp4a_port::PortedParts() : 0u;
 			const bool anyFeatureActive = actualShareFlows || actualFlowUp || actualPaddedSplat || dp4aDotPortActive;

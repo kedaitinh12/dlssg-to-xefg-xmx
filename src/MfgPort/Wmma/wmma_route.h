@@ -108,6 +108,7 @@ void OnCreateFallbackFlowPipelineState(ID3D12Device* device, const D3D12_COMPUTE
 void ResetFallbackFlowShaderSetLog() noexcept;
 void InitPaddedSplatPrograms(const std::filesystem::path& programsRoot) noexcept;
 bool PaddedSplatReady() noexcept;
+bool PaddedSplatReadyFor(int32_t model) noexcept;
 ID3D12PipelineState* PaddedSplatReplacementFor(ID3D12PipelineState* pso) noexcept;
 bool FallbackFlowUpReady() noexcept;
 bool FallbackFlowUpFailed() noexcept;
