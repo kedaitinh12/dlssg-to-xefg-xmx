@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
-title XeMFG XMX - D3D12 queue probe (Overlap O0, build 557+)
+title XeMFG XMX - D3D12 queue probe (Overlap O0 + O0b, build 561+)
 
 rem Overlap O0: logs, for 10 real frames, which D3D12 queues run the game and the frame generation and how they
 rem wait for each other. Log only, the picture does not change. XEFG_QUEUE_PROBE=1.
@@ -18,7 +18,7 @@ echo ============================================================
 echo  XeMFG XMX - D3D12 queue probe  (Overlap O0, log only)
 echo ============================================================
 echo  Current test variables:
-reg query HKCU\Environment 2>nul | findstr /i "XEFG_QUEUE_PROBE" || echo    none set
+reg query HKCU\Environment 2>nul | findstr /i "XEFG_QUEUE_PROBE XEFG_MFG_DIRECT_OUTPUT XEFG_MFG_COPIES_VERIFY" || echo    none set
 echo.
 echo   1  Run 1: OptiScaler FG Output = DLSSG
 echo   2  Run 2: OptiScaler FG Output = XeFG (optional)
@@ -46,6 +46,9 @@ set "FGOUT=XeFG"
 goto armed
 
 :armed
+rem leftovers from other tests change the result: remove them
+reg delete HKCU\Environment /v XEFG_MFG_DIRECT_OUTPUT /f >nul 2>&1
+reg delete HKCU\Environment /v XEFG_MFG_COPIES_VERIFY /f >nul 2>&1
 reg add HKCU\Environment /v XEFG_QUEUE_PROBE /t REG_SZ /d 1 /f >nul
 call :refresh
 echo.
@@ -95,18 +98,21 @@ for %%P in ("%HERE%..\..\..\" "%HERE%..\..\..\..\" "%HERE%" "%HERE%..\") do (
   )
 )
 
-rem Build check: #557 was built on Dec 19 2026 after 01:00 UTC
-set "MON=?" & set "DAY=0" & set "YEAR=0" & set "HH=0" & set "BT="
+rem Build check: #561 was built on Dec 19 2026 after 03:50 UTC
+set "MON=?" & set "DAY=0" & set "YEAR=0" & set "HH=0" & set "MM=0" & set "BT="
 for /f "tokens=5-8" %%A in ('findstr /c:"Session: build" "%LOG%"') do (
   set "MON=%%A" & set "DAY=%%B" & set "YEAR=%%C" & set "BT=%%D"
 )
 set "YEAR=%YEAR:,=%"
 if defined BT set "HH=%BT:~0,2%"
 if "%HH:~0,1%"=="0" set "HH=%HH:~1,1%"
+if defined BT set "MM=%BT:~3,2%"
+if "%MM:~0,1%"=="0" set "MM=%MM:~1,1%"
 set "BUILDOK=no"
 if %YEAR% GTR 2026 set "BUILDOK=yes"
 if "%YEAR%"=="2026" if /i "%MON%"=="Dec" if %DAY% GTR 19 set "BUILDOK=yes"
-if "%YEAR%"=="2026" if /i "%MON%"=="Dec" if %DAY% EQU 19 if %HH% GEQ 1 set "BUILDOK=yes"
+if "%YEAR%"=="2026" if /i "%MON%"=="Dec" if %DAY% EQU 19 if %HH% GTR 3 set "BUILDOK=yes"
+if "%YEAR%"=="2026" if /i "%MON%"=="Dec" if %DAY% EQU 19 if %HH% EQU 3 if %MM% GEQ 50 set "BUILDOK=yes"
 
 set "PATHLINE=-"
 for /f "tokens=*" %%A in ('findstr /c:"] Network path: " "%LOG%"') do set "PATHLINE=%%A"
@@ -135,26 +141,76 @@ findstr /c:"\"b_after_last_eval\":false" "%OUT%\_summary.txt" >nul 2>&1 && set "
 set "HOST=-"
 findstr /c:"\"host\":true" "%OUT%\_summary.txt" >nul 2>&1 && set "HOST=yes"
 findstr /c:"\"host\":false" "%OUT%\_summary.txt" >nul 2>&1 && set "HOST=no"
-del /q "%OUT%\_probe.txt" "%OUT%\_summary.txt" >nul 2>&1
+rem O0b host mode: tag validity per resource type, then the host_reads_done verdict
+set "TAGV="
+for %%T in (depth mv hudless ui backbuffer) do (
+  set "TV=-"
+  for %%V in (none only_now until_present mixed unknown) do (
+    findstr /c:"\"%%T\":\"%%V\"" "%OUT%\_summary.txt" >nul 2>&1 && set "TV=%%V"
+  )
+  set "TAGV=!TAGV! %%T=!TV!"
+)
+findstr /c:"] host_reads_done {" "%LOG%" > "%OUT%\_hrd.txt" 2>nul
+set "HRD_EL=-"
+findstr /c:"\"eligible\":true" "%OUT%\_hrd.txt" >nul 2>&1 && set "HRD_EL=yes"
+findstr /c:"\"eligible\":false" "%OUT%\_hrd.txt" >nul 2>&1 && set "HRD_EL=no"
+set "HRD_WHY=-"
+for %%R in (ok fg_off no_tags unknown_validity until_present_depth until_present_mv until_present_hudless until_present_ui until_present_other) do (
+  findstr /c:"\"reason\":\"%%R\"" "%OUT%\_hrd.txt" >nul 2>&1 && set "HRD_WHY=%%R"
+)
+del /q "%OUT%\_probe.txt" "%OUT%\_summary.txt" "%OUT%\_hrd.txt" >nul 2>&1
+call :grd_report
 set "HUNG=no"
 findstr /c:"device removed detected by watchdog" "%LOG%" >nul && set "HUNG=yes"
 findstr /c:"D3D12 device removed" "%LOG%" >nul && set "HUNG=yes"
 
->> "%OUT%\results.txt" echo %NAME%  build=%MON% %DAY% %YEAR% %BT% ok=%BUILDOK% path=!PATHLINE! armed=%ARMED% done=%DONE% event_lines=%LINES% summary=%SUMMARY% pattern=%PATTERN% same_queue=%SAMEQ% b_after_last_eval=%BLAST% host=%HOST% device_hung=%HUNG% optiscaler_log=%OPTI%
+>> "%OUT%\results.txt" echo %NAME%  build=%MON% %DAY% %YEAR% %BT% ok=%BUILDOK% path=!PATHLINE! armed=%ARMED% done=%DONE% event_lines=%LINES% summary=%SUMMARY% pattern=%PATTERN% same_queue=%SAMEQ% b_after_last_eval=%BLAST% host=%HOST% grd_summaries=%GRD_LINES% grd_done=%GRD_DONE% grd_sets=%GRD_SETS% grd_set_dropped=%GRD_DROP% grd_top_reason=!GRD_TOP! grd_reasons_seen=!GRD_SEEN: =,! tag_validity=!TAGV: =,! host_reads_eligible=%HRD_EL% host_reads_reason=%HRD_WHY% device_hung=%HUNG% optiscaler_log=%OPTI%
 echo.
 echo  Saved %NAME%
-echo    build        : %MON% %DAY% %YEAR% %BT%  (557+: %BUILDOK%)
+echo    build        : %MON% %DAY% %YEAR% %BT%  (561+: %BUILDOK%)
 echo    Network path : !PATHLINE!
 echo    probe        : armed=%ARMED%  done=%DONE%  event lines=%LINES%
 echo    result       : pattern=%PATTERN%  same queue=%SAMEQ%  B after last eval=%BLAST%  host=%HOST%
+if /i "%RUN%"=="run1_dlssg" echo    inputs capt. : %GRD_DONE% of %GRD_SETS% frame sets   ^(dropped: %GRD_DROP%, top reason: !GRD_TOP!, seen:!GRD_SEEN!^)
+if /i "%RUN%"=="run2_xefg_host" echo    tag validity :!TAGV!
+if /i "%RUN%"=="run2_xefg_host" echo    host reads   : eligible=%HRD_EL%  reason=%HRD_WHY%
 echo    device hung  : %HUNG%
-if "%BUILDOK%"=="no" echo  WARNING: older than build 557. Update the mod and redo this run.
+if "%BUILDOK%"=="no" echo  WARNING: older than build 561. Update the mod and redo this run.
 if "%ARMED%"=="no" echo  WARNING: the probe never started. XEFG_QUEUE_PROBE did not reach the game, or FG never ran. Restart Steam and redo.
 if "%ARMED%"=="yes" if "%DONE%"=="no" echo  WARNING: the probe did not finish. Play at least 1 minute with frame generation ON and redo.
 if /i "%RUN%"=="run2_xefg_host" if "%HOST%"=="no" echo  WARNING: this was not host mode. Set OptiScaler FG Output = XeFG, Save, restart the game and redo.
 if /i "%RUN%"=="run1_dlssg" if "%HOST%"=="yes" echo  WARNING: this was host mode. Set OptiScaler FG Output = DLSSG, Save, restart the game and redo.
+if /i "%RUN%"=="run1_dlssg" if "%BUILDOK%"=="yes" if "%GRD_LINES%"=="0" echo  NOTE: no game_reads_done summary lines. Play at least 15 seconds with frame generation ON.
+if /i "%RUN%"=="run2_xefg_host" if "%HOST%"=="yes" if "%HRD_EL%"=="-" echo  NOTE: no host_reads_done line. Send the logs anyway.
 if "%OPTI%"=="not_found" echo  NOTE: OptiScaler.log not found. Please attach it yourself.
 echo.
 echo  When you are done, press R, zip the "queue_probe_logs" folder and send it.
 pause
 goto menu
+
+:grd_report
+rem game_reads_done (InputsCaptured): sum the 10 s summaries, keep the last top_reason
+set /a GRD_SETS=0, GRD_DONE=0, GRD_DROP=0, GRD_LINES=0
+set "GRD_TOP=-"
+findstr /c:"] game_reads_done_summary {" "%LOG%" > "%OUT%\_grd.txt" 2>nul
+for /f "usebackq tokens=*" %%A in ("%OUT%\_grd.txt") do (
+  set "L=%%A"
+  set "L=!L:"=!"
+  set /a GRD_LINES+=1
+  set "S=!L:*{sets:=!"
+  for /f "delims=," %%X in ("!S!") do set /a GRD_SETS+=%%X
+  set "S=!L:*,done:=!"
+  for /f "delims=," %%X in ("!S!") do set /a GRD_DONE+=%%X
+  set "S=!L:*set_dropped:=!"
+  for /f "delims=," %%X in ("!S!") do set /a GRD_DROP+=%%X
+  set "S=!L:*top_reason:=!"
+  set "GRD_TOP=!S:}=!"
+)
+set "GRD_SEEN="
+findstr /c:"] game_reads_done {" "%LOG%" > "%OUT%\_grd.txt" 2>nul
+for %%R in (ok no_context interp_off missing_input capture_failed fp16_no_context copy_mismatch subrect_mismatch verify_on mfg_direct intel_bridge vk_wmma_bridge vkd3d set_dropped) do (
+  findstr /c:"\"reason\":\"%%R\"" "%OUT%\_grd.txt" >nul && set "GRD_SEEN=!GRD_SEEN! %%R"
+)
+if not defined GRD_SEEN set "GRD_SEEN= -"
+del /q "%OUT%\_grd.txt" >nul 2>&1
+exit /b 0

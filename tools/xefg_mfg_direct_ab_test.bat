@@ -140,13 +140,97 @@ for %%R in (ok env_off model_disallowed vk_wmma custom_interp intel_bridge no_ua
 set "PTRSTABLE=-"
 findstr /c:"\"out_ptr_stable\":true" "%OUT%\_copies.txt" >nul && set "PTRSTABLE=yes"
 findstr /c:"\"out_ptr_stable\":false" "%OUT%\_copies.txt" >nul && set "PTRSTABLE=no"
-rem generated copies per real frame from the last line (copies_per_real comes before copy_counts)
+rem generated copies per real frame over the whole run: sum copy_counts.generated / sum real_frames
+set /a GSUM=0, RSUM=0
+for /f "usebackq tokens=*" %%A in ("%OUT%\_copies.txt") do (
+  set "L=%%A"
+  set "L=!L:"=!"
+  set "S=!L:*real_frames:=!"
+  for /f "delims=," %%X in ("!S!") do set /a RSUM+=%%X
+  set "S=!L:*copy_counts:=!"
+  set "S=!S:*generated:=!"
+  for /f "delims=,}" %%X in ("!S!") do set /a GSUM+=%%X
+)
 set "GEN=-"
-set "LASTC="
-for /f "usebackq tokens=*" %%A in ("%OUT%\_copies.txt") do set "LASTC=%%A"
-if defined LASTC set "GEN=!LASTC:*"generated":=!"
-if defined LASTC set "GEN=!GEN:~0,4!"
+if !RSUM! GTR 0 (
+  set /a G100=GSUM*100/RSUM, GI=G100/100, GF=100+G100%%100
+  set "GEN=!GI!.!GF:~1!"
+)
 del /q "%OUT%\_copies.txt" >nul 2>&1
+call :grd_report
+set "GPUT=0"
+for /f %%C in ('findstr /c:"GPU time (60-frame avg)" "%LOG%" ^| find /c /v ""') do set "GPUT=%%C"
+rem generated_copy ms averaged over every GPU time line (values parsed as microseconds)
+set /a USUM=0, UCNT=0
+for /f "tokens=*" %%A in ('findstr /c:"GPU time (60-frame avg)" "%LOG%"') do (
+  set "L=%%A"
+  set "V=!L:*generated_copy=!"
+  if not "!V!"=="!L!" (
+    set "V=!V:~1!"
+    set "V=!V:]=!"
+    for /f "tokens=1,2 delims=." %%I in ("!V!") do (
+      set "F=%%J000"
+      set "F=!F:~0,3!"
+      set /a USUM+=%%I*1000+1!F!-1000, UCNT+=1
+    )
+  )
+)
+set "LASTGEN=-"
+if !UCNT! GTR 0 (
+  set /a UAVG=USUM/UCNT, UI=UAVG/1000, UF=1000+UAVG%%1000
+  set "LASTGEN=!UI!.!UF:~1!"
+)
+set "ROLES=0"
+for /f %%C in ('findstr /c:"] pso_role {" "%LOG%" ^| find /c /v ""') do set "ROLES=%%C"
+set "MATCHED=0"
+for /f %%C in ('findstr /c:"] pso_role {" "%LOG%" ^| findstr /c:"\"match\":\"fnv\"" ^| find /c /v ""') do set "MATCHED=%%C"
+set "SPLAT4004=no"
+findstr /c:"splat_shader" "%LOG%" | findstr /c:"\"bytes\":4004" >nul && set "SPLAT4004=yes"
+set "D3DC=-"
+findstr /c:"] d3dcompiler {" "%LOG%" | findstr /c:"\"system32\":true" >nul && set "D3DC=system32"
+findstr /c:"] d3dcompiler {" "%LOG%" | findstr /c:"\"system32\":false" >nul && set "D3DC=not_system32"
+set "X3506=no"
+findstr /c:"X3506" "%LOG%" >nul && set "X3506=yes"
+set "DXIL=0"
+for %%F in ("%HERE%xefg_pso_*.dxil") do (
+  copy /y "%%~fF" "%OUT%\%NAME%_%%~nxF" >nul
+  set /a DXIL+=1
+)
+set "EXECERR=0"
+for /f %%C in ('findstr /c:"XeFG Execute error" "%LOG%" ^| find /c /v ""') do set "EXECERR=%%C"
+set "HUNG=no"
+findstr /c:"device removed detected by watchdog" "%LOG%" >nul && set "HUNG=yes"
+findstr /c:"D3D12 device removed" "%LOG%" >nul && set "HUNG=yes"
+
+>> "%OUT%\results.txt" echo %NAME%  artifacts=%ART% build=%MON% %DAY% %YEAR% %BT% ok=%BUILDOK% path=!PATHLINE! mfg_copies_lines=%COPIES% direct_first=%DIRECT% reason=%REASON% out_ptr_stable=%PTRSTABLE% generated_per_real=%GEN% generated_copy_ms_avg=!LASTGEN! gpu_time_lines=%GPUT% pso_role=%ROLES% pso_role_matched=%MATCHED% splat4004_logged=%SPLAT4004% dxil_dumped=%DXIL% d3dcompiler=%D3DC% x3506=%X3506% grd_summaries=%GRD_LINES% grd_done=%GRD_DONE% grd_sets=%GRD_SETS% grd_set_dropped=%GRD_DROP% grd_top_reason=!GRD_TOP! grd_reasons_seen=!GRD_SEEN: =,! execute_errors=%EXECERR% device_hung=%HUNG% optiscaler_log=%OPTI%
+echo.
+echo  Saved %NAME%
+echo    build             : %MON% %DAY% %YEAR% %BT%  (559+: %BUILDOK%)
+echo    Network path      : !PATHLINE!
+echo    direct first frame: %DIRECT%   (reason: %REASON%, output pointer stable: %PTRSTABLE%)
+echo    generated copies  : %GEN% per real frame   (generated_copy avg: !LASTGEN! ms)
+echo    execute errors    : %EXECERR%   device hung: %HUNG%
+echo    pso_role          : %ROLES% lines, %MATCHED% matched to a ShaderPort key
+echo    4004-byte shaders : splat logged=%SPLAT4004%  .dxil copied=%DXIL%
+echo    d3dcompiler       : %D3DC%   (X3506 error: %X3506%)
+echo    inputs captured   : %GRD_DONE% of %GRD_SETS% frame sets   (dropped: %GRD_DROP%, top reason: !GRD_TOP!)
+echo    reasons seen      :!GRD_SEEN!
+if "%BUILDOK%"=="no" echo  WARNING: older than build 559. Update the mod and redo this run.
+if "%COPIES%"=="0" echo  WARNING: no mfg_copies lines. This test needs OptiScaler FG Output = DLSSG and FG 3x or more.
+if "%GPUT%"=="0" echo  WARNING: no GPU time lines - XEFG_GPU_PROFILER did not reach the game. Restart Steam and redo.
+if /i "%RUN%"=="run2_direct" if "%DIRECT%"=="no" if "%REASON%"=="env_off" echo  WARNING: XEFG_MFG_DIRECT_OUTPUT did not reach the game. Restart Steam fully and redo.
+if /i "%RUN%"=="run2_direct" if "%DIRECT%"=="no" if not "%REASON%"=="env_off" echo  NOTE: direct output could not be used in this game ^(reason: %REASON%^). Send the logs anyway.
+if /i "%RUN%"=="run1_copy" if "%DIRECT%"=="yes" echo  WARNING: direct output was on in the copy run. Press 1 again, restart Steam and redo.
+if not "%EXECERR%"=="0" echo  NOTE: XeFG Execute errors in this run. Send the logs.
+if "%BUILDOK%"=="yes" if "%GRD_LINES%"=="0" echo  NOTE: no game_reads_done summary lines. Play at least 15 seconds with frame generation on.
+if /i "%RUN%"=="run1_copy" if not "%GRD_SETS%"=="0" if "%GRD_DONE%"=="0" echo  NOTE: inputs were never reported as captured ^(top reason: !GRD_TOP!^). Send the logs anyway.
+if "%OPTI%"=="not_found" echo  NOTE: OptiScaler.log not found. Please attach it yourself.
+echo.
+echo  Next: do the other run. When done, press R, zip "mfg_direct_ab_logs" with your clips and send it.
+pause
+goto menu
+
+:grd_report
 rem game_reads_done (InputsCaptured): sum the 10 s summaries, keep the last top_reason
 set /a GRD_SETS=0, GRD_DONE=0, GRD_DROP=0, GRD_LINES=0
 set "GRD_TOP=-"
@@ -171,59 +255,4 @@ for %%R in (ok no_context interp_off missing_input capture_failed fp16_no_contex
 )
 if not defined GRD_SEEN set "GRD_SEEN= -"
 del /q "%OUT%\_grd.txt" >nul 2>&1
-set "GPUT=0"
-for /f %%C in ('findstr /c:"GPU time (60-frame avg)" "%LOG%" ^| find /c /v ""') do set "GPUT=%%C"
-set "LASTGEN=-"
-for /f "tokens=*" %%A in ('findstr /c:"GPU time (60-frame avg)" "%LOG%"') do set "LASTGPU=%%A"
-if defined LASTGPU set "LASTGEN=!LASTGPU:*generated_copy=!"
-if defined LASTGPU set "LASTGEN=!LASTGEN:~1!"
-if defined LASTGPU set "LASTGEN=!LASTGEN:]=!"
-set "ROLES=0"
-for /f %%C in ('findstr /c:"] pso_role {" "%LOG%" ^| find /c /v ""') do set "ROLES=%%C"
-set "MATCHED=0"
-for /f %%C in ('findstr /c:"] pso_role {" "%LOG%" ^| findstr /c:"\"match\":\"fnv\"" ^| find /c /v ""') do set "MATCHED=%%C"
-set "SPLAT4004=no"
-findstr /c:"splat_shader" "%LOG%" | findstr /c:"\"bytes\":4004" >nul && set "SPLAT4004=yes"
-set "D3DC=-"
-findstr /c:"] d3dcompiler {" "%LOG%" | findstr /c:"\"system32\":true" >nul && set "D3DC=system32"
-findstr /c:"] d3dcompiler {" "%LOG%" | findstr /c:"\"system32\":false" >nul && set "D3DC=not_system32"
-set "X3506=no"
-findstr /c:"X3506" "%LOG%" >nul && set "X3506=yes"
-set "DXIL=0"
-for %%F in ("%HERE%xefg_pso_*.dxil") do (
-  copy /y "%%~fF" "%OUT%\%NAME%_%%~nxF" >nul
-  set /a DXIL+=1
-)
-set "EXECERR=0"
-for /f %%C in ('findstr /c:"XeFG Execute error" "%LOG%" ^| find /c /v ""') do set "EXECERR=%%C"
-set "HUNG=no"
-findstr /c:"device removed detected by watchdog" "%LOG%" >nul && set "HUNG=yes"
-findstr /c:"D3D12 device removed" "%LOG%" >nul && set "HUNG=yes"
-
->> "%OUT%\results.txt" echo %NAME%  artifacts=%ART% build=%MON% %DAY% %YEAR% %BT% ok=%BUILDOK% path=!PATHLINE! mfg_copies_lines=%COPIES% direct_first=%DIRECT% reason=%REASON% out_ptr_stable=%PTRSTABLE% generated_per_real=%GEN% generated_copy_ms=!LASTGEN! gpu_time_lines=%GPUT% pso_role=%ROLES% pso_role_matched=%MATCHED% splat4004_logged=%SPLAT4004% dxil_dumped=%DXIL% d3dcompiler=%D3DC% x3506=%X3506% grd_summaries=%GRD_LINES% grd_done=%GRD_DONE% grd_sets=%GRD_SETS% grd_set_dropped=%GRD_DROP% grd_top_reason=!GRD_TOP! grd_reasons_seen=!GRD_SEEN: =,! execute_errors=%EXECERR% device_hung=%HUNG% optiscaler_log=%OPTI%
-echo.
-echo  Saved %NAME%
-echo    build             : %MON% %DAY% %YEAR% %BT%  (559+: %BUILDOK%)
-echo    Network path      : !PATHLINE!
-echo    direct first frame: %DIRECT%   (reason: %REASON%, output pointer stable: %PTRSTABLE%)
-echo    generated copies  : %GEN% per real frame   (last generated_copy ms: !LASTGEN!)
-echo    execute errors    : %EXECERR%   device hung: %HUNG%
-echo    pso_role          : %ROLES% lines, %MATCHED% matched to a ShaderPort key
-echo    4004-byte shaders : splat logged=%SPLAT4004%  .dxil copied=%DXIL%
-echo    d3dcompiler       : %D3DC%   (X3506 error: %X3506%)
-echo    inputs captured   : %GRD_DONE% of %GRD_SETS% frame sets   (dropped: %GRD_DROP%, top reason: !GRD_TOP!)
-echo    reasons seen      :!GRD_SEEN!
-if "%BUILDOK%"=="no" echo  WARNING: older than build 559. Update the mod and redo this run.
-if "%COPIES%"=="0" echo  WARNING: no mfg_copies lines. This test needs OptiScaler FG Output = DLSSG and FG 3x or more.
-if "%GPUT%"=="0" echo  WARNING: no GPU time lines - XEFG_GPU_PROFILER did not reach the game. Restart Steam and redo.
-if /i "%RUN%"=="run2_direct" if "%DIRECT%"=="no" if "%REASON%"=="env_off" echo  WARNING: XEFG_MFG_DIRECT_OUTPUT did not reach the game. Restart Steam fully and redo.
-if /i "%RUN%"=="run2_direct" if "%DIRECT%"=="no" if not "%REASON%"=="env_off" echo  NOTE: direct output could not be used in this game ^(reason: %REASON%^). Send the logs anyway.
-if /i "%RUN%"=="run1_copy" if "%DIRECT%"=="yes" echo  WARNING: direct output was on in the copy run. Press 1 again, restart Steam and redo.
-if not "%EXECERR%"=="0" echo  NOTE: XeFG Execute errors in this run. Send the logs.
-if "%BUILDOK%"=="yes" if "%GRD_LINES%"=="0" echo  NOTE: no game_reads_done summary lines. Play at least 15 seconds with frame generation on.
-if /i "%RUN%"=="run1_copy" if not "%GRD_SETS%"=="0" if "%GRD_DONE%"=="0" echo  NOTE: inputs were never reported as captured ^(top reason: !GRD_TOP!^). Send the logs anyway.
-if "%OPTI%"=="not_found" echo  NOTE: OptiScaler.log not found. Please attach it yourself.
-echo.
-echo  Next: do the other run. When done, press R, zip "mfg_direct_ab_logs" with your clips and send it.
-pause
-goto menu
+exit /b 0
