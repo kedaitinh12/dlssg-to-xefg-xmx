@@ -139,6 +139,8 @@ set "BLAST=-"
 findstr /c:"\"b_after_last_eval\":true" "%OUT%\_summary.txt" >nul 2>&1 && set "BLAST=yes"
 findstr /c:"\"b_after_last_eval\":false" "%OUT%\_summary.txt" >nul 2>&1 && set "BLAST=no"
 set "HOST=-"
+rem the summary writes "host":true only in host mode; no key means the DLSSG path
+if "%SUMMARY%"=="yes" set "HOST=no"
 findstr /c:"\"host\":true" "%OUT%\_summary.txt" >nul 2>&1 && set "HOST=yes"
 findstr /c:"\"host\":false" "%OUT%\_summary.txt" >nul 2>&1 && set "HOST=no"
 rem O0b host mode: tag validity per resource type, then the host_reads_done verdict
