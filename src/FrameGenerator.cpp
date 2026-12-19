@@ -28,6 +28,7 @@
 #include "MfgPort/FallbackFlowScalePolicy.h"
 #include "MvEdgeFixPolicy.h"
 #include "WarpProbe.h"
+#include "QueueHooks.h"
 #include "Plugin.h"
 #include "RealVendor.h"
 #include "RealVendorPolicy.h"
@@ -193,14 +194,7 @@ static bool IsSupportedXeFGColorFormat(DXGI_FORMAT format) noexcept
 namespace IntelDirectBridge
 {
 	constexpr uint32_t kDirectRingSize = 8;
-	constexpr int kExecuteCommandListsSlot = 10;
-	using ExecuteCommandListsFn = void (STDMETHODCALLTYPE*)(ID3D12CommandQueue*, UINT, ID3D12CommandList* const*);
-
-	struct QueueHookEntry
-	{
-		void** vtable = nullptr;
-		ExecuteCommandListsFn original = nullptr;
-	};
+	using ExecuteCommandListsFn = QueueHooks::ExecuteCommandListsFn;
 
 	struct PendingDirectJob
 	{
@@ -247,9 +241,6 @@ namespace IntelDirectBridge
 		ComPtr<ID3D12Resource> slotSrcOutputKeepAlive[kDirectRingSize];
 		uint32_t ringIndex = 0;
 
-		std::mutex hookMutex;
-		std::array<QueueHookEntry, 8> hooks{};
-		std::atomic<size_t> hookCount{ 0 };
 		std::atomic<ID3D12CommandQueue*> directQueueRaw{ nullptr };
 
 		std::mutex pendingMutex;
@@ -264,50 +255,7 @@ namespace IntelDirectBridge
 	// Kept alive for process lifetime so CRT exit never calls into a torn-down D3D12 driver.
 	BridgeState& gBridge = *new BridgeState;
 
-	VulkanPolicy::QueueHookLookupResult<ExecuteCommandListsFn> FindOriginalExecute(ID3D12CommandQueue* queue) noexcept
-	{
-		void** vt = queue ? *reinterpret_cast<void***>(queue) : nullptr;
-		const size_t n = gBridge.hookCount.load(std::memory_order_acquire);
-		return VulkanPolicy::ResolveQueueHookOriginal(gBridge.hooks.data(), n, vt);
-	}
-
-	bool PatchQueueVtable(ID3D12CommandQueue* queue, ExecuteCommandListsFn hookFn) noexcept
-	{
-		if (!queue)
-			return false;
-		void** vt = *reinterpret_cast<void***>(queue);
-		if (!vt || !vt[kExecuteCommandListsSlot])
-			return false;
-
-		std::lock_guard lock(gBridge.hookMutex);
-		const size_t n = gBridge.hookCount.load(std::memory_order_relaxed);
-		for (size_t i = 0; i < n; ++i)
-		{
-			if (gBridge.hooks[i].vtable == vt)
-				return true;
-		}
-		if (n >= gBridge.hooks.size())
-			return false;
-
-		void* orig = vt[kExecuteCommandListsSlot];
-		if (orig == reinterpret_cast<void*>(hookFn))
-			return true;
-
-		PinThisModule();
-		gBridge.hooks[n] = { vt, reinterpret_cast<ExecuteCommandListsFn>(orig) };
-		gBridge.hookCount.store(n + 1, std::memory_order_release);
-
-		DWORD oldProtect = 0;
-		if (!VirtualProtect(&vt[kExecuteCommandListsSlot], sizeof(void*), PAGE_EXECUTE_READWRITE, &oldProtect))
-		{
-			gBridge.hookCount.store(n, std::memory_order_release);
-			return false;
-		}
-		InterlockedExchangePointer(&vt[kExecuteCommandListsSlot], reinterpret_cast<void*>(hookFn));
-		DWORD ignored = 0;
-		VirtualProtect(&vt[kExecuteCommandListsSlot], sizeof(void*), oldProtect, &ignored);
-		return true;
-	}
+	// Vtable patching is shared via QueueHooks so Intel DIRECT bridge and O0 Queue Probe never clobber each other.
 
 	bool WaitDirectFenceLocked(uint64_t target, DWORD timeoutMs) noexcept
 	{
@@ -424,20 +372,19 @@ namespace IntelDirectBridge
 		}
 	}
 
-	void STDMETHODCALLTYPE HookExecuteCommandLists(
-		ID3D12CommandQueue* self, UINT numCommandLists, ID3D12CommandList* const* ppCommandLists)
+	bool BridgeExecuteHandler(
+		ID3D12CommandQueue* self, UINT numCommandLists, ID3D12CommandList* const* ppCommandLists,
+		ExecuteCommandListsFn orig) noexcept
 	{
-		const auto resolved = FindOriginalExecute(self);
-		ExecuteCommandListsFn orig = resolved.fn;
 		if (!orig)
-			return;
+			return true;
 
 		if (self == gBridge.directQueueRaw.load(std::memory_order_acquire) ||
 			gBridge.pendingCount.load(std::memory_order_acquire) == 0 ||
 			!numCommandLists || !ppCommandLists)
 		{
 			orig(self, numCommandLists, ppCommandLists);
-			return;
+			return true;
 		}
 
 		struct MatchedSlice
@@ -473,7 +420,7 @@ namespace IntelDirectBridge
 		if (matched.empty())
 		{
 			orig(self, numCommandLists, ppCommandLists);
-			return;
+			return true;
 		}
 
 		// Split the caller's ExecuteCommandLists batch at each matched command list so any subsequent
@@ -491,6 +438,7 @@ namespace IntelDirectBridge
 		}
 		if (sliceStart < numCommandLists)
 			orig(self, numCommandLists - sliceStart, ppCommandLists + sliceStart);
+		return true;
 	}
 
 	void ResetLocked() noexcept
@@ -562,13 +510,14 @@ namespace IntelDirectBridge
 			}
 		}
 
+		QueueHooks::SetExecuteBridgeHandler(&BridgeExecuteHandler);
 		bool hooked = false;
 		auto tryHook = [&](ID3D12Device* d, D3D12_COMMAND_LIST_TYPE type) {
 			D3D12_COMMAND_QUEUE_DESC probeDesc{};
 			probeDesc.Type = type;
 			ComPtr<ID3D12CommandQueue> probeQ;
 			if (SUCCEEDED(d->CreateCommandQueue(&probeDesc, IID_PPV_ARGS(&probeQ))) && probeQ)
-				hooked |= PatchQueueVtable(probeQ.Get(), &HookExecuteCommandLists);
+				hooked |= QueueHooks::HookQueueExecuteForBridge(probeQ.Get());
 		};
 		tryHook(dev, D3D12_COMMAND_LIST_TYPE_COMPUTE);
 		tryHook(dev, D3D12_COMMAND_LIST_TYPE_DIRECT);
@@ -5452,6 +5401,16 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	const uint64_t evalNowMs = GetTickCount64();
 	const bool earlyInterpEnabled = params.GetOr<uint32_t>("DLSSG.EnableInterp", 1u) != 0u &&
 		params.GetOr<uint32_t>("DLSSG.OutputDisableInterpolation", 0u) == 0u;
+
+	const bool queueProbeActive = earlyInterpEnabled && !vkd3dInterop && QueueHooks::IsProbeEnabled();
+	ComPtr<ID3D12GraphicsCommandList> probeUnwrappedCmdList;
+	if (queueProbeActive)
+	{
+		QueueHooks::EnsureProbeInstalled(device.Get(), /*isHost=*/false, nullptr);
+		single_overlay::native::Unwrap<ID3D12GraphicsCommandList>(cmdList, probeUnwrappedCmdList);
+	}
+	QueueHooks::ScopedEvalProbe queueProbeScope(
+		cmdList, probeUnwrappedCmdList.Get(), earlyIndex, earlyCount, /*isHost=*/false, queueProbeActive);
 	if (earlyIndex == 1u)
 	{
 		abProfilerBeganThisPair = false;

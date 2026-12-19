@@ -27,6 +27,7 @@
 #include "../WarpProbe.h"
 #include "../XeFG.h"
 #include "../pacing/HostPresentWait.h"
+#include "../QueueHooks.h"
 
 #include <Windows.h>
 #include <TlHelp32.h>
@@ -1107,6 +1108,12 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 void PostHostHudExecute(xefgd_handle_t /*context*/, ID3D12GraphicsCommandList* cmdList,
 	const xefgd_exec_params_t* origParams, xefgd_result_t result, const ExecuteGuard::CallContext& /*ctx*/) noexcept
 {
+	if (QueueHooks::IsProbeEnabled() && origParams)
+	{
+		const uint32_t totalFrames = std::max<uint32_t>(1u, origParams->numInterpolatedFrames);
+		const uint32_t idx1 = std::min<uint32_t>(origParams->firstFrameIndex + 1u, totalFrames);
+		QueueHooks::OnEvalEnd(cmdList, idx1, totalFrames);
+	}
 	if (result != XEFGD_RESULT_SUCCESS || !cmdList || !origParams || !origParams->ppOutputs || Log::IsProcessShuttingDown())
 		return;
 
@@ -1193,6 +1200,16 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 		return false;
 
 	gHostExecuteCount.fetch_add(1u, std::memory_order_relaxed);
+
+	if (QueueHooks::IsProbeEnabled())
+	{
+		const uint32_t totalFrames = std::max<uint32_t>(1u, params->numInterpolatedFrames);
+		const uint32_t idx1 = std::min<uint32_t>(params->firstFrameIndex + 1u, totalFrames);
+		Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> unwrapped;
+		single_overlay::native::Unwrap<ID3D12GraphicsCommandList>(cmdList, unwrapped);
+		QueueHooks::OnEvalStart(cmdList, unwrapped.Get(), idx1, totalFrames, /*isHost=*/true);
+		outCtx.runHostHudPost = true;
+	}
 
 	int32_t model = context ? XeFG::ContextModel(context) : 0;
 	if (model == 0)
@@ -1826,6 +1843,12 @@ void PostHostInitSuccess(xefg_swapchain_handle_t hSwapChain, ID3D12CommandQueue*
 	gHostShareGeneration.fetch_add(1u, std::memory_order_acq_rel);
 	if (pace)
 		Pacing::HostPresentWait::Attach(fgMod, pApplicationSwapChainCommandQueue, vendorId, fgFactor, false);
+	if (QueueHooks::IsProbeEnabled() && pApplicationSwapChainCommandQueue)
+	{
+		Microsoft::WRL::ComPtr<ID3D12Device> hostDev;
+		if (SUCCEEDED(pApplicationSwapChainCommandQueue->GetDevice(IID_PPV_ARGS(&hostDev))) && hostDev)
+			QueueHooks::EnsureProbeInstalled(hostDev.Get(), /*isHost=*/true, pApplicationSwapChainCommandQueue);
+	}
 }
 
 void PostHostInitFailure() noexcept

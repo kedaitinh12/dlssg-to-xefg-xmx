@@ -26,6 +26,7 @@
 #include "MfgPort/NetworkPortPolicy.h"
 #include "MfgPort/HagsPolicy.h"
 #include "WarpProbePolicy.h"
+#include "QueueProbePolicy.h"
 #include "MfgPort/Dp4aShaders/PortDot.h"
 #include "vulkan/Vkd3dInteropPolicy.h"
 #include "AmdLinAlgUnlockPolicy.h"
@@ -8130,6 +8131,191 @@ int main()
 			CHECK(j2.find("\"direct_first\":0") != std::string::npos);
 			CHECK(j2.find("\"direct_first_reason\":\"env_off\"") != std::string::npos);
 			CHECK(j2.find("\"out_ptr_stable\":false") != std::string::npos);
+		}
+	}
+
+	// ---- v17r119 (O0): QueueProbePolicy env parsing, window bounds, classifier & JSON ----
+	{
+		using namespace QueueProbePolicy;
+
+		// Env parsing (default off)
+		CHECK(!ParseProbeEnabledEnv(std::string_view("")));
+		CHECK(!ParseProbeEnabledEnv(std::string_view("0")));
+		CHECK(!ParseProbeEnabledEnv(std::string_view("false")));
+		CHECK(!ParseProbeEnabledEnv(std::string_view("off")));
+		CHECK(ParseProbeEnabledEnv(std::string_view("1")));
+		CHECK(ParseProbeEnabledEnv(std::string_view(" true ")));
+		CHECK(ParseProbeEnabledEnv(std::string_view("ON")));
+		CHECK(ParseProbeEnabledEnv(std::wstring_view(L"1")));
+		CHECK(!ParseProbeEnabledEnv(std::wstring_view(L"0")));
+
+		// Frame count env parsing & max-60 clamp
+		CHECK(ParseProbeFramesEnv(std::string_view("")) == kDefaultProbeRealFrames);
+		CHECK(ParseProbeFramesEnv(std::string_view("0")) == kDefaultProbeRealFrames);
+		CHECK(ParseProbeFramesEnv(std::string_view("-5")) == kDefaultProbeRealFrames);
+		CHECK(ParseProbeFramesEnv(std::string_view("abc")) == kDefaultProbeRealFrames);
+		CHECK(ParseProbeFramesEnv(std::string_view("1")) == 1u);
+		CHECK(ParseProbeFramesEnv(std::string_view("25")) == 25u);
+		CHECK(ParseProbeFramesEnv(std::string_view("60")) == 60u);
+		CHECK(ParseProbeFramesEnv(std::string_view("120")) == kMaxProbeRealFrames);
+		CHECK(ParseProbeFramesEnv(std::wstring_view(L"75")) == kMaxProbeRealFrames);
+
+		// Window warmup (120 real frames) -> capture (10 real frames) -> done
+		{
+			WindowState ws;
+			ws.Configure(10u, 120u, 5000u);
+			for (uint32_t i = 0; i < 120u; ++i)
+				CHECK(ws.OnRealFrameStart() == WindowState::Transition::None);
+			CHECK(!ws.active && !ws.done);
+			CHECK(ws.OnRealFrameStart() == WindowState::Transition::Started);
+			CHECK(ws.active && ws.capturedFrames == 1u);
+			for (uint32_t i = 2u; i <= 10u; ++i)
+				CHECK(ws.OnRealFrameStart() == WindowState::Transition::None);
+			CHECK(ws.active && ws.capturedFrames == 10u);
+			CHECK(ws.OnRealFrameStart() == WindowState::Transition::Finished);
+			CHECK(!ws.active && ws.done);
+			CHECK(ws.OnRealFrameStart() == WindowState::Transition::None);
+		}
+
+		// Line cap enforcement (5000 lines)
+		{
+			WindowState ws;
+			ws.Configure(10u, 0u, 3u);
+			CHECK(ws.OnRealFrameStart() == WindowState::Transition::Started);
+			bool hitCap = false;
+			CHECK(ws.TryConsumeLine(hitCap) && !hitCap);
+			CHECK(ws.TryConsumeLine(hitCap) && !hitCap);
+			CHECK(ws.TryConsumeLine(hitCap) && hitCap);
+			CHECK(ws.done && !ws.active && ws.linesEmitted == 3u);
+			CHECK(!ws.TryConsumeLine(hitCap));
+		}
+
+		auto makeExec = [](uint64_t q, QueueType qt, uint32_t n, std::initializer_list<uint32_t> fg) {
+			ProbeEvent e{};
+			e.kind = EventKind::Exec;
+			e.queue = q;
+			e.queueType = qt;
+			e.listCount = n;
+			for (uint32_t k : fg)
+			{
+				if (e.fgIndexCount < e.fgIndices.size())
+					e.fgIndices[e.fgIndexCount++] = k;
+			}
+			return e;
+		};
+		auto makeFenceEv = [](EventKind k, uint64_t q, QueueType qt, uint64_t f, uint64_t v) {
+			ProbeEvent e{};
+			e.kind = k;
+			e.queue = q;
+			e.queueType = qt;
+			e.fence = f;
+			e.value = v;
+			return e;
+		};
+
+		constexpr uint64_t kGameQ = 0x1000u;
+		constexpr uint64_t kFgQ = 0x2000u;
+		constexpr uint64_t kFenceA = 0xA000u;
+		constexpr uint64_t kFenceB = 0xB000u;
+
+		// Case 1: A/B serial (game Signal A -> fg Wait A -> fg eval 1..2 -> fg Signal B -> game Wait B)
+		{
+			std::vector<ProbeEvent> evs;
+			for (uint64_t f = 1; f <= 3; ++f)
+			{
+				evs.push_back(makeExec(kGameQ, QueueType::Direct, 2, {}));
+				evs.push_back(makeFenceEv(EventKind::Signal, kGameQ, QueueType::Direct, kFenceA, f));
+				evs.push_back(makeFenceEv(EventKind::Wait, kFgQ, QueueType::Compute, kFenceA, f));
+				evs.push_back(makeExec(kFgQ, QueueType::Compute, 1, { 1u }));
+				evs.push_back(makeExec(kFgQ, QueueType::Compute, 1, { 2u }));
+				evs.push_back(makeFenceEv(EventKind::Signal, kFgQ, QueueType::Compute, kFenceB, f));
+				evs.push_back(makeFenceEv(EventKind::Wait, kGameQ, QueueType::Direct, kFenceB, f));
+			}
+			const Summary s = Classify(evs.data(), evs.size(), 10u, false, false);
+			CHECK(s.pattern == Pattern::ABSerial);
+			CHECK(s.gameQ == kGameQ && s.fgQ == kFgQ);
+			CHECK(s.fenceA == kFenceA && s.fenceB == kFenceB);
+			CHECK(s.bAfterLastEval && s.gameWaitsB && !s.sameQueue);
+			const std::string js = FormatSummaryJson(s);
+			CHECK(js.find("\"pattern\":\"a_b_serial\"") != std::string::npos);
+			CHECK(js.find("\"b_after_last_eval\":true") != std::string::npos);
+			CHECK(js.find("\"game_waits_b\":true") != std::string::npos);
+			CHECK(js.find("\"same_queue\":false") != std::string::npos);
+			CHECK(js.find("\"present\":\"n/a\"") != std::string::npos);
+			CHECK(js.find("\"host\":true") == std::string::npos);
+		}
+
+		// Case 2: Same queue (FG shares queue with game)
+		{
+			std::vector<ProbeEvent> evs = {
+				makeExec(kGameQ, QueueType::Direct, 2, {}),
+				makeExec(kGameQ, QueueType::Direct, 1, { 1u }),
+				makeExec(kGameQ, QueueType::Direct, 1, { 2u }),
+			};
+			const Summary s = Classify(evs.data(), evs.size(), 10u, true, true);
+			CHECK(s.sameQueue);
+			CHECK(s.pattern == Pattern::Other);
+			CHECK(s.gameQ == kGameQ && s.fgQ == kGameQ);
+			const std::string js = FormatSummaryJson(s);
+			CHECK(js.find("\"same_queue\":true") != std::string::npos);
+			CHECK(js.find("\"host\":true") != std::string::npos);
+			CHECK(js.find("\"present\":\"n/a\"") == std::string::npos);
+		}
+
+		// Case 3: No fence handoff observed
+		{
+			std::vector<ProbeEvent> evs = {
+				makeExec(kGameQ, QueueType::Direct, 2, {}),
+				makeExec(kFgQ, QueueType::Compute, 1, { 1u }),
+				makeExec(kFgQ, QueueType::Compute, 1, { 2u }),
+			};
+			const Summary s = Classify(evs.data(), evs.size(), 10u, false, false);
+			CHECK(!s.sameQueue);
+			CHECK(s.pattern == Pattern::Unknown);
+			CHECK(s.fenceA == 0u && s.fenceB == 0u);
+			CHECK(!s.bAfterLastEval && !s.gameWaitsB);
+		}
+
+		// Case 4: B signaled right after eval 1 (before eval 2)
+		{
+			std::vector<ProbeEvent> evs = {
+				makeExec(kGameQ, QueueType::Direct, 2, {}),
+				makeFenceEv(EventKind::Signal, kGameQ, QueueType::Direct, kFenceA, 1u),
+				makeFenceEv(EventKind::Wait, kFgQ, QueueType::Compute, kFenceA, 1u),
+				makeExec(kFgQ, QueueType::Compute, 1, { 1u }),
+				makeFenceEv(EventKind::Signal, kFgQ, QueueType::Compute, kFenceB, 1u),
+				makeFenceEv(EventKind::Wait, kGameQ, QueueType::Direct, kFenceB, 1u),
+				makeExec(kFgQ, QueueType::Compute, 1, { 2u }),
+			};
+			const Summary s = Classify(evs.data(), evs.size(), 10u, false, false);
+			CHECK(!s.sameQueue);
+			CHECK(s.fenceA == kFenceA && s.fenceB == kFenceB);
+			CHECK(s.gameWaitsB);
+			CHECK(!s.bAfterLastEval);
+			CHECK(s.pattern == Pattern::Other);
+		}
+
+		// JSON formatting sanity
+		{
+			ProbeEvent execEv = makeExec(kFgQ, QueueType::Compute, 2, { 1u, 2u });
+			execEv.tUs = 420u;
+			const std::string jExec = FormatEventJson(execEv);
+			CHECK(jExec.find("\"ev\":\"exec\"") != std::string::npos);
+			CHECK(jExec.find("\"fg\":[1,2]") != std::string::npos);
+
+			ProbeEvent cpuWait{};
+			cpuWait.tUs = 500u;
+			cpuWait.kind = EventKind::CpuWait;
+			cpuWait.queueType = QueueType::Cpu;
+			cpuWait.fence = kFenceB;
+			cpuWait.value = 7u;
+			cpuWait.completedValue = 6u;
+			const std::string jWait = FormatEventJson(cpuWait);
+			CHECK(jWait.find("\"ev\":\"cpu_wait\"") != std::string::npos);
+			CHECK(jWait.find("\"done\":6") != std::string::npos);
+
+			const std::string jDone = FormatDoneJson(123u);
+			CHECK(jDone == "queue_probe {\"state\":\"done\",\"lines\":123}");
 		}
 	}
 

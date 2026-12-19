@@ -750,6 +750,25 @@ assert "mfgDirectFirst={}" in fg_cpp
 clear_fn = fg_cpp.split("FrameGenerator::Context::ClearMfgDirectPair()")[1].split("FrameGenerator::Context::~Context()")[0]
 assert "DeferredDestroy::Add(" in clear_fn and ".Reset()" not in clear_fn, "mfgDirectOut0 must use fence-deferred release"
 assert "direct_first" in mc_h and "direct_first_reason" in mc_h and "out_ptr_stable" in mc_h
+
+# v17r119 (O0): Unified QueueHooks helper (Intel DIRECT bridge + opt-in Queue Probe)
+qp_h = Path("$root/src/QueueProbePolicy.h").read_text()
+qh_h = Path("$root/src/QueueHooks.h").read_text()
+qh_cpp = Path("$root/src/QueueHooks.cpp").read_text()
+host_cpp = Path("$root/src/host/XeFgHost.cpp").read_text()
+hpw_cpp = Path("$root/src/pacing/HostPresentWait.cpp").read_text()
+assert "Classify(" in qp_h and "kMaxProbeLines = 5000u" in qp_h and "kMaxProbeRealFrames = 60u" in qp_h
+assert "SetExecuteBridgeHandler(" in qh_h and "HookQueueExecuteForBridge(" in qh_h
+assert "QueueHooks::SetExecuteBridgeHandler(" in fg_cpp
+assert "QueueHooks::HookQueueExecuteForBridge(" in fg_cpp
+assert "vt[kExecuteCommandListsSlot]" not in fg_cpp, "Intel bridge must use QueueHooks instead of patching vt[kExecuteCommandListsSlot] directly"
+assert "XEFG_QUEUE_PROBE" in qh_cpp and "XEFG_QUEUE_PROBE_FRAMES" in qh_cpp
+assert "thread_local bool tInsideHook" in qh_cpp
+assert "EnsureFenceHooked(" in qh_cpp and "UninstallProbeHooks(" in qh_cpp
+assert "if (!s.bridgeActive.load(" in qh_cpp, "unhooking probe must preserve Intel bridge ExecuteCommandLists hook"
+assert "QueueHooks::EnsureProbeInstalled(" in fg_cpp and "QueueHooks::ScopedEvalProbe" in fg_cpp
+assert "QueueHooks::EnsureProbeInstalled(" in host_cpp and "QueueHooks::OnEvalStart(" in host_cpp and "QueueHooks::OnEvalEnd(" in host_cpp
+assert "QueueHooks::OnPresent(" in hpw_cpp
 PY
 
 python3 "$root/tests/vulkan_runtime/check_dp4a_vulkan_manifest.py"

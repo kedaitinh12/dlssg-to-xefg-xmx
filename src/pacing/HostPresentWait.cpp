@@ -4,6 +4,7 @@
 
 #include "HostPresentWait.h"
 #include "HostPresentWaitPolicy.h"
+#include "../QueueHooks.h"
 #include "PacingPolicy.h"
 
 #include "../Log.h"
@@ -126,6 +127,7 @@ struct RuntimeState
 	TimestampFn nativeTimestamp = nullptr;
 
 	ID3D12CommandQueue* presentQueue = nullptr;
+	std::atomic<ID3D12CommandQueue*> presentQueueAtomic{ nullptr };
 	NvApiSetFlipConfigFn nvSetFlipConfig = nullptr;
 	std::mutex flipMutex;
 	bool nvFlipConfigActive = false;
@@ -563,6 +565,8 @@ int64_t PresentDetour(void* ctx, uint32_t a2, uint32_t a3, uint64_t a4, void* ar
 			TryPacePresent(s, ctx, arg5, arg6, arg7, true, index, mult, waitNs, late);
 	}
 
+	if (QueueHooks::IsProbeEnabled())
+		QueueHooks::OnPresent(s.presentQueueAtomic.load(std::memory_order_acquire));
 	const int64_t beforeQpc = NowQpc();
 	const int64_t res = s.nativePresent(ctx, a2, a3, a4, arg5, arg6, arg7);
 
@@ -721,6 +725,7 @@ bool Attach(
 	std::lock_guard lock(s.mutex);
 
 	s.presentQueue = presentQueue;
+	s.presentQueueAtomic.store(presentQueue, std::memory_order_release);
 	s.vendorId = vendorId;
 	s.fgFactor = std::max(2u, fgFactor);
 	s.vsync = vsync;
@@ -927,6 +932,8 @@ bool Detach(bool workersStopped) noexcept
 		return false;
 	}
 
+	s.presentQueue = nullptr;
+	s.presentQueueAtomic.store(nullptr, std::memory_order_release);
 	s.thunksInstalled = false;
 	s.fgModule = nullptr;
 	s.fgBase = nullptr;
