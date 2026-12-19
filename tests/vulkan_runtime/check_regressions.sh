@@ -834,6 +834,24 @@ bs = chr(92)
 assert f'hud_shaders {{{{{bs}"precompiled{bs}":{{}},{bs}"fallback{bs}":{{}}}}}}' in hud_cpp
 assert f'hud_shader {{{{{bs}"entry{bs}":{bs}"{{}}{bs}",{bs}"source{bs}":{bs}"fallback{bs}",{bs}"reason{bs}":{bs}"{{}}{bs}"}}}}' in hud_cpp
 assert f'hud_shader {{{{{bs}"entry{bs}":{bs}"main{bs}",{bs}"source{bs}":{bs}"fallback{bs}",{bs}"reason{bs}":{bs}"{{}}{bs}"}}}}' in fg_cpp
+
+# v17r122b (Step 2): Defer NVIDIA SM 6.10 LinAlg K32 when CUDA is active
+vp_h = Path("$root/src/vulkan/VulkanPolicy.h").read_text()
+wm_h = Path("$root/src/MfgPort/Wmma/wmma_route.h").read_text()
+wm_cpp = Path("$root/src/MfgPort/Wmma/wmma_route.cpp").read_text()
+assert "ShouldDeferNvidiaLinAlg(" in vp_h and "NvidiaLinAlgDeferredMachine" in vp_h
+assert "EnsureNvidiaLinAlgReady(" in wm_h and "IsNvidiaLinAlgDeferred(" in wm_h
+assert "deferNvidiaLinAlg = false" in wm_h
+assert "CompleteNvidiaLinAlgInitLocked(" in wm_cpp and (bs + '"deferred' + bs + '"') in wm_cpp and "cuda_active" in wm_cpp
+assert 'deferredField = deferred ? ",' + bs + '"deferred' + bs + '":true" : ""' in wm_cpp
+assert "VulkanPolicy::ShouldDeferNvidiaLinAlg(" in fg_cpp
+assert "EnsureNvidiaLinAlgReadyTimed(" in fg_cpp
+assert "FrameGenerator::RecordWmmaDeferredTicks(" in fg_cpp
+assert f'wmma_route {{{{{bs}"state{bs}":{bs}"unavailable{bs}",{bs}"reason{bs}":{bs}"deferred_selftest_failed{bs}"}}}}' in fg_cpp
+# review: SetEnabled(true) refuses while deferred, host mode finishes the deferred init, no-defer keeps old behaviour
+assert "deferred_not_ready" in wm_cpp
+assert "xefg_wmma::EnsureNvidiaLinAlgReady(device)" in Path("$root/src/host/XeFgHost.cpp").read_text()
+assert "return xefg_wmma::Supported();" not in fg_cpp.split("EnsureNvidiaLinAlgReadyTimed(")[1].split("\n}\n")[0]
 PY
 
 python3 "$root/tools/BuildHudShaders.py" --check

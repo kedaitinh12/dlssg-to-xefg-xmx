@@ -4356,4 +4356,59 @@ namespace VulkanPolicy
 			return rep;
 		}
 	};
+
+	// v17r122b: Defer NVIDIA SM 6.10 LinAlg K32 shader load + mandatory selftest + 17-PSO precreate
+	// during startup when CUDA is already active and neither env nor UI explicitly requests WMMA.
+	// AMD RDNA 2/3/4 and Intel are never deferred.
+	constexpr bool ShouldDeferNvidiaLinAlg(uint32_t vendorId, bool cudaOk, bool envForceWmma, int32_t uiMode) noexcept
+	{
+		if (vendorId != 0x10DEu)
+			return false;
+		if (!cudaOk)
+			return false;
+		if (envForceWmma)
+			return false;
+		if (uiMode > 0)
+			return false;
+		return true;
+	}
+
+	enum class NvidiaLinAlgDeferredState : uint8_t
+	{
+		NotStarted = 0,
+		Ready = 1,
+		Failed = 2,
+	};
+
+	struct NvidiaLinAlgEnsureOutcome
+	{
+		bool ready = false;
+		bool ranNow = false;
+		NvidiaLinAlgDeferredState state = NvidiaLinAlgDeferredState::NotStarted;
+	};
+
+	struct NvidiaLinAlgDeferredMachine
+	{
+		NvidiaLinAlgDeferredState state = NvidiaLinAlgDeferredState::NotStarted;
+		uint32_t runCount = 0u;
+
+		void Reset(NvidiaLinAlgDeferredState initial = NvidiaLinAlgDeferredState::NotStarted) noexcept
+		{
+			state = initial;
+			runCount = (initial == NvidiaLinAlgDeferredState::NotStarted) ? 0u : 1u;
+		}
+
+		template <typename InitFn>
+		NvidiaLinAlgEnsureOutcome Ensure(InitFn&& initFn) noexcept(noexcept(initFn()))
+		{
+			if (state == NvidiaLinAlgDeferredState::Ready)
+				return { true, false, state };
+			if (state == NvidiaLinAlgDeferredState::Failed)
+				return { false, false, state };
+			++runCount;
+			const bool ok = static_cast<bool>(initFn());
+			state = ok ? NvidiaLinAlgDeferredState::Ready : NvidiaLinAlgDeferredState::Failed;
+			return { ok, true, state };
+		}
+	};
 } // namespace VulkanPolicy

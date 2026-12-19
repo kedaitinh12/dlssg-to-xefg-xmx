@@ -57,6 +57,11 @@ std::atomic<bool> gIsRdna3Igpu{false};
 std::atomic<bool> gForceRdna3IgpuVkWmma{false};
 std::atomic<bool> gPreferD3D12Dot4{false};
 std::atomic<bool> gNativeWmmaActive{false};
+std::atomic<bool> gNvidiaLinAlgDeferredPending{false};
+VulkanPolicy::NvidiaLinAlgDeferredMachine gNvidiaDeferredMachine{};
+adapter_identity::ProbeResult gDeferredNvidiaProbe{};
+std::filesystem::path gDeferredNvidiaWmmaDir{};
+std::string gDeferredNvidiaHow;
 std::atomic<uint8_t> gNativeWmmaBackend{0};
 std::atomic<uint8_t> gAmdExtLayout{0};
 std::atomic<bool> gUseD3D12Dot4{false};
@@ -1276,34 +1281,26 @@ void SetLog(LogFunction log) noexcept
     gLog.store(log, std::memory_order_relaxed);
 }
 
-// v17r81: the WMMA path on NVIDIA RTX. Same 17 layer overrides as the AMD LinAlg backend, built for the 16x32x8
-// Wave32 shape (wmma\linalg_k32), behind the mandatory 16x32x8 GPU self-test and a pre-creation of all 17 PSOs.
-// Returns true with the route active; on false gReason holds why. Called with gMutex held.
-bool InstallNvidiaLinAlgK32Locked(ID3D12Device* device, const adapter_identity::ProbeResult& probe,
-                                  const VulkanPolicy::LinAlgCaps& caps, const std::filesystem::path& wmmaDir,
-                                  const char* how)
+// v17r122b: Executes the 3 heavy NVIDIA SM 6.10 LinAlg K32 steps (load 17 shaders, mandatory selftest, precreate 17 PSOs).
+// Shared between eager Install (when CUDA is unavailable/forced off or WMMA is forced) and deferred EnsureNvidiaLinAlgReady.
+// Called with gMutex held.
+bool CompleteNvidiaLinAlgInitLocked(ID3D12Device* device, const adapter_identity::ProbeResult& probe,
+                                    const std::filesystem::path& wmmaDir, const char* how, bool deferred)
 {
     const std::string idFields =
         "\"vendor_hex\":\"0x10DE\",\"device_hex\":\"" + adapter_identity::Hex16(probe.deviceId) +
         "\",\"gpu\":\"" + gGpuName + "\"";
-
-    const auto decision = VulkanPolicy::EvaluateNvidiaLinAlgK32(caps, IsEnvOff(L"XEFG_NVIDIA_LINALG"));
-    if (!decision.use)
-    {
-        if (std::strcmp(decision.reason, "environment_off") == 0)
-        {
-            gReason = "nvidia_linalg_environment_off";
-            gState.store(State::Disabled, std::memory_order_release);
-            Log("wmma_route", "\"state\":\"disabled\",\"reason\":\"nvidia_linalg_environment_off\"," + idFields);
-            return false;
-        }
-        MarkUnavailable(std::string("nvidia_linalg_") + decision.reason,
-            idFields + ",\"sm610\":" + (caps.sm610 ? "true" : "false") +
-            ",\"tier\":\"" + adapter_identity::Hex16(caps.linalgTier) +
-            "\",\"s32_mul\":\"" + VulkanPolicy::LinAlgSupportStateName(caps.shape16x32x8.multiply) +
-            "\",\"s32_emulated\":" + (caps.shape16x32x8.emulated ? "true" : "false"));
-        return false;
-    }
+    const std::string deferredField = deferred ? ",\"deferred\":true" : "";
+    const auto markFailed = [&](const std::string& failReason, const std::string& extra = {}) {
+        for (auto& b : gOverrideBlobs)
+            b.clear();
+        gNativeWmmaActive.store(false, std::memory_order_release);
+        gUseD3D12Dot4.store(false, std::memory_order_release);
+        gPreferD3D12Dot4.store(false, std::memory_order_release);
+        gActive.store(false, std::memory_order_release);
+        gOverrideLayers.store(0u, std::memory_order_release);
+        MarkUnavailable(failReason, extra);
+    };
 
     const auto profDec = VulkanPolicy::SelectNvidiaLinAlgProfile(probe.deviceId, ReadNvidiaLinAlgProfileOverride());
     auto activeProfile = profDec.profile;
@@ -1340,12 +1337,10 @@ bool InstallNvidiaLinAlgK32Locked(ID3D12Device* device, const adapter_identity::
     const std::string activeDirRel = std::string("wmma/") + VulkanPolicy::NvidiaLinAlgProfileDir(activeProfile);
     if (loaded != std::size(xefg_cuda::kLayers))
     {
-        for (auto& b : gOverrideBlobs)
-            b.clear();
-        MarkUnavailable("nvidia_linalg_shaders_missing",
+        markFailed("nvidia_linalg_shaders_missing",
             idFields + ",\"dir\":\"" + activeDirRel + "\",\"profile\":\"" +
             VulkanPolicy::NvidiaLinAlgProfileName(activeProfile) + "\",\"loaded\":" + std::to_string(loaded) +
-            ",\"required\":" + std::to_string(std::size(xefg_cuda::kLayers)));
+            ",\"required\":" + std::to_string(std::size(xefg_cuda::kLayers)) + deferredField);
         return false;
     }
 
@@ -1356,10 +1351,9 @@ bool InstallNvidiaLinAlgK32Locked(ID3D12Device* device, const adapter_identity::
         stBlob = LoadDxbcFile(wmmaDir / L"linalg_k32" / L"xefg_linalg_selftest.dxil");
     if (stBlob.empty())
     {
-        for (auto& b : gOverrideBlobs)
-            b.clear();
-        Log("d3d12_linalg_selftest", "\"status\":\"failed\",\"shape\":\"16x32x8\",\"mandatory\":true,\"reason\":\"selftest_shader_missing\"");
-        MarkUnavailable("nvidia_linalg_selftest_missing", idFields);
+        Log("d3d12_linalg_selftest",
+            "\"status\":\"failed\",\"shape\":\"16x32x8\",\"mandatory\":true,\"reason\":\"selftest_shader_missing\"" + deferredField);
+        markFailed("nvidia_linalg_selftest_missing", idFields + deferredField);
         return false;
     }
     bool stPassed = false;
@@ -1370,7 +1364,7 @@ bool InstallNvidiaLinAlgK32Locked(ID3D12Device* device, const adapter_identity::
         stPassed = cachedK32Passed;
         Log("d3d12_linalg_selftest",
             std::string("\"status\":\"") + (stPassed ? "verified" : "rejected") +
-            "\",\"shape\":\"16x32x8\",\"mandatory\":true,\"cached\":true");
+            "\",\"shape\":\"16x32x8\",\"mandatory\":true,\"cached\":true" + deferredField);
     }
     else
     {
@@ -1387,13 +1381,11 @@ bool InstallNvidiaLinAlgK32Locked(ID3D12Device* device, const adapter_identity::
             ",\"hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(stRes.hr)) +
             "\",\"timed_out\":" + (stRes.timedOut ? "true" : "false") +
             ",\"device_removed\":" + (stRes.deviceRemoved ? "true" : "false") +
-            ",\"stage\":\"" + stRes.failStage + "\"");
+            ",\"stage\":\"" + stRes.failStage + "\"" + deferredField);
     }
     if (!stPassed)
     {
-        for (auto& b : gOverrideBlobs)
-            b.clear();
-        MarkUnavailable("nvidia_linalg_selftest_failed", idFields + ",\"matches\":" + std::to_string(stMatches));
+        markFailed("nvidia_linalg_selftest_failed", idFields + ",\"matches\":" + std::to_string(stMatches) + deferredField);
         return false;
     }
 
@@ -1411,22 +1403,18 @@ bool InstallNvidiaLinAlgK32Locked(ID3D12Device* device, const adapter_identity::
             ",\"program\":\"" + std::string(failedProg) +
             "\",\"stage\":\"" + preRes.failStage +
             "\",\"hr\":\"" + adapter_identity::Hex32(static_cast<uint32_t>(preRes.hr)) +
-            "\",\"elapsed_ms\":" + preMs);
-        for (auto& b : gOverrideBlobs)
-            b.clear();
-        MarkUnavailable("nvidia_linalg_pso_failed", idFields + ",\"program\":\"" + std::string(failedProg) + "\"");
+            "\",\"elapsed_ms\":" + preMs + deferredField);
+        markFailed("nvidia_linalg_pso_failed", idFields + ",\"program\":\"" + std::string(failedProg) + "\"" + deferredField);
         return false;
     }
     Log("d3d12_native_wmma_precreate",
         "\"backend\":\"sm610_linalg_k32\",\"profile\":\"" +
         std::string(VulkanPolicy::NvidiaLinAlgProfileName(activeProfile)) +
         "\",\"status\":\"ok\",\"created\":" + std::to_string(preRes.createdCount) +
-        ",\"elapsed_ms\":" + preMs);
+        ",\"elapsed_ms\":" + preMs + deferredField);
 #else
     (void)device;
-    for (auto& b : gOverrideBlobs)
-        b.clear();
-    MarkUnavailable("nvidia_linalg_not_windows", idFields);
+    markFailed("nvidia_linalg_not_windows", idFields + deferredField);
     return false;
 #endif
 
@@ -1460,7 +1448,8 @@ bool InstallNvidiaLinAlgK32Locked(ID3D12Device* device, const adapter_identity::
     gOverrideLayers.store(static_cast<uint32_t>(loaded), std::memory_order_release);
     gReason.clear();
     gPsoHookAdmission.Open();
-    gActive.store(true, std::memory_order_release);
+    if (!deferred)
+        gActive.store(true, std::memory_order_release);
     gState.store(State::Active, std::memory_order_release);
 
     Log("wmma_route",
@@ -1471,11 +1460,78 @@ bool InstallNvidiaLinAlgK32Locked(ID3D12Device* device, const adapter_identity::
         "\",\"source\":\"" + gProbeSource +
         "\",\"dxgi_spoofed\":" + (gDxgiSpoofed ? "true" : "false") +
         ",\"override_layers\":" + std::to_string(loaded) +
-        ",\"device\":\"" + how + "\"");
+        ",\"device\":\"" + std::string(how ? how : "unknown") + "\"" + deferredField);
     return true;
 }
 
-bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem::path& wmmaDir, std::string& reason, int32_t nativeWmmaUiMode) noexcept
+// v17r81: the WMMA path on NVIDIA RTX. Same 17 layer overrides as the AMD LinAlg backend, built for the 16x32x8
+// Wave32 shape (wmma\linalg_k32), behind the mandatory 16x32x8 GPU self-test and a pre-creation of all 17 PSOs.
+// When deferNvidiaLinAlg is true (CUDA active), probe/caps run now while shader load, selftest, and PSO precreate
+// are deferred until EnsureNvidiaLinAlgReady(). Called with gMutex held.
+bool InstallNvidiaLinAlgK32Locked(ID3D12Device* device, const adapter_identity::ProbeResult& probe,
+                                  const VulkanPolicy::LinAlgCaps& caps, const std::filesystem::path& wmmaDir,
+                                  const char* how, bool deferNvidiaLinAlg)
+{
+    const std::string idFields =
+        "\"vendor_hex\":\"0x10DE\",\"device_hex\":\"" + adapter_identity::Hex16(probe.deviceId) +
+        "\",\"gpu\":\"" + gGpuName + "\"";
+
+    const auto decision = VulkanPolicy::EvaluateNvidiaLinAlgK32(caps, IsEnvOff(L"XEFG_NVIDIA_LINALG"));
+    if (!decision.use)
+    {
+        if (std::strcmp(decision.reason, "environment_off") == 0)
+        {
+            gReason = "nvidia_linalg_environment_off";
+            gState.store(State::Disabled, std::memory_order_release);
+            Log("wmma_route", "\"state\":\"disabled\",\"reason\":\"nvidia_linalg_environment_off\"," + idFields);
+            return false;
+        }
+        MarkUnavailable(std::string("nvidia_linalg_") + decision.reason,
+            idFields + ",\"sm610\":" + (caps.sm610 ? "true" : "false") +
+            ",\"tier\":\"" + adapter_identity::Hex16(caps.linalgTier) +
+            "\",\"s32_mul\":\"" + VulkanPolicy::LinAlgSupportStateName(caps.shape16x32x8.multiply) +
+            "\",\"s32_emulated\":" + (caps.shape16x32x8.emulated ? "true" : "false"));
+        return false;
+    }
+
+    if (deferNvidiaLinAlg)
+    {
+        gDeferredNvidiaProbe = probe;
+        gDeferredNvidiaWmmaDir = wmmaDir;
+        gDeferredNvidiaHow = how ? how : "unknown";
+        gNvidiaDeferredMachine.Reset(VulkanPolicy::NvidiaLinAlgDeferredState::NotStarted);
+        gNvidiaLinAlgDeferredPending.store(true, std::memory_order_release);
+
+        gArch.store(Arch::Nvidia, std::memory_order_release);
+        gIsRdna3Igpu.store(false, std::memory_order_release);
+        gForceRdna3IgpuVkWmma.store(false, std::memory_order_release);
+        gPreferD3D12Dot4.store(true, std::memory_order_release);
+        gNativeWmmaActive.store(true, std::memory_order_release);
+        gNativeWmmaBackend.store(static_cast<uint8_t>(VulkanPolicy::D3D12NativeWmmaBackend::Sm610LinAlgK32),
+            std::memory_order_release);
+        gUseD3D12Dot4.store(true, std::memory_order_release);
+        gOverrideLayers.store(0u, std::memory_order_release);
+        gReason.clear();
+        gActive.store(false, std::memory_order_release);
+        gState.store(State::Active, std::memory_order_release);
+
+        Log("wmma_route",
+            "\"state\":\"deferred\",\"reason\":\"cuda_active\",\"arch\":\"nvidia\"," + idFields +
+            ",\"backend\":\"sm610_linalg_k32\",\"source\":\"" + gProbeSource +
+            "\",\"dxgi_spoofed\":" + (gDxgiSpoofed ? "true" : "false") +
+            ",\"device\":\"" + gDeferredNvidiaHow + "\"");
+        return true;
+    }
+
+    const bool ok = CompleteNvidiaLinAlgInitLocked(device, probe, wmmaDir, how, /*deferred=*/false);
+    gNvidiaDeferredMachine.Reset(ok
+        ? VulkanPolicy::NvidiaLinAlgDeferredState::Ready
+        : VulkanPolicy::NvidiaLinAlgDeferredState::Failed);
+    gNvidiaLinAlgDeferredPending.store(false, std::memory_order_release);
+    return ok;
+}
+
+bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem::path& wmmaDir, std::string& reason, int32_t nativeWmmaUiMode, bool deferNvidiaLinAlg) noexcept
 {
     std::lock_guard lock(gMutex);
     try
@@ -1610,7 +1666,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         // v17r81: NVIDIA RTX runs the WMMA path on SM 6.10 LinAlg 16x32x8 (Wave32) when the driver has it natively.
         if (probe.vendorId == 0x10DE)
         {
-            const bool ok = InstallNvidiaLinAlgK32Locked(device, probe, linAlgCaps, wmmaDir, how);
+            const bool ok = InstallNvidiaLinAlgK32Locked(device, probe, linAlgCaps, wmmaDir, how, deferNvidiaLinAlg);
             reason = gReason;
             return ok;
         }
@@ -2305,8 +2361,82 @@ bool CheckAbSetReadiness(uint8_t routeMode, bool chainEnabled, bool& unavailable
     return false;
 }
 
+bool IsNvidiaLinAlgDeferred() noexcept
+{
+    return gNvidiaLinAlgDeferredPending.load(std::memory_order_acquire);
+}
+
+bool EnsureNvidiaLinAlgReady(ID3D12Device* device, bool* ranNowOut) noexcept
+{
+    if (ranNowOut)
+        *ranNowOut = false;
+    if (!gNvidiaLinAlgDeferredPending.load(std::memory_order_acquire))
+    {
+        if (gArch.load(std::memory_order_acquire) == Arch::Nvidia)
+            return gState.load(std::memory_order_acquire) == State::Active;
+        return true;
+    }
+
+    std::lock_guard lock(gMutex);
+    if (!gNvidiaLinAlgDeferredPending.load(std::memory_order_acquire))
+    {
+        if (gArch.load(std::memory_order_acquire) == Arch::Nvidia)
+            return gState.load(std::memory_order_acquire) == State::Active;
+        return true;
+    }
+
+    if (!device)
+    {
+        gNvidiaDeferredMachine.Reset(VulkanPolicy::NvidiaLinAlgDeferredState::Failed);
+        gNvidiaLinAlgDeferredPending.store(false, std::memory_order_release);
+        gNativeWmmaActive.store(false, std::memory_order_release);
+        gUseD3D12Dot4.store(false, std::memory_order_release);
+        gPreferD3D12Dot4.store(false, std::memory_order_release);
+        gActive.store(false, std::memory_order_release);
+        gOverrideLayers.store(0u, std::memory_order_release);
+        MarkUnavailable("nvidia_linalg_no_device");
+        return false;
+    }
+
+    std::string owner;
+    const char* how = gDeferredNvidiaHow.c_str();
+    ComPtr<ID3D12Device> native;
+    if (ResolveNative(device, native, owner, how))
+        device = native.Get();
+
+    const auto outcome = gNvidiaDeferredMachine.Ensure([&]() noexcept {
+        try
+        {
+            return CompleteNvidiaLinAlgInitLocked(
+                device, gDeferredNvidiaProbe, gDeferredNvidiaWmmaDir, how, /*deferred=*/true);
+        }
+        catch (...)
+        {
+            gNativeWmmaActive.store(false, std::memory_order_release);
+            gUseD3D12Dot4.store(false, std::memory_order_release);
+            gPreferD3D12Dot4.store(false, std::memory_order_release);
+            gActive.store(false, std::memory_order_release);
+            gOverrideLayers.store(0u, std::memory_order_release);
+            MarkUnavailable("nvidia_linalg_deferred_exception");
+            return false;
+        }
+    });
+    gNvidiaLinAlgDeferredPending.store(false, std::memory_order_release);
+    if (ranNowOut)
+        *ranNowOut = outcome.ranNow;
+    return outcome.ready;
+}
+
 void SetEnabled(bool enabled) noexcept
 {
+    // v17r122b: a caller that skipped EnsureNvidiaLinAlgReady must not turn on a route that has no shaders yet
+    if (enabled && gNvidiaLinAlgDeferredPending.load(std::memory_order_acquire))
+    {
+        static std::atomic<bool> sLogged{false};
+        if (!sLogged.exchange(true, std::memory_order_relaxed))
+            Log("wmma_route", "\"state\":\"blocked\",\"reason\":\"deferred_not_ready\"");
+        enabled = false;
+    }
     if (gState.load(std::memory_order_acquire) == State::Active && gActive.load(std::memory_order_relaxed) == enabled)
         return;
     std::lock_guard lock(gMutex);
@@ -3561,6 +3691,7 @@ Status Snapshot() noexcept
     s.preferD3D12Dot4 = gPreferD3D12Dot4.load(std::memory_order_acquire);
     s.rdna2Dot4OptIn = gRdna2Dot4OptIn.load(std::memory_order_acquire);
     s.nativeWmmaActive = gNativeWmmaActive.load(std::memory_order_acquire);
+    s.nvidiaLinAlgDeferred = gNvidiaLinAlgDeferredPending.load(std::memory_order_acquire);
     s.nativeWmmaBackend = gNativeWmmaBackend.load(std::memory_order_acquire);
     s.amdExtLayout = gAmdExtLayout.load(std::memory_order_acquire);
     s.nativeDegraded = gNativeDegraded.load(std::memory_order_acquire);

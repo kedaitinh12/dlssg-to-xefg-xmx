@@ -8679,6 +8679,53 @@ int main()
 		CHECK(missFlags.bytes == nullptr && std::strcmp(missFlags.missReason, "missing") == 0);
 	}
 
+	// v17r122b: Defer NVIDIA SM 6.10 LinAlg K32 when CUDA is active + idempotent deferred state machine
+	{
+		using namespace VulkanPolicy;
+		// Pure deferral policy: NVIDIA + cudaOk + no env/UI WMMA force -> defer
+		CHECK(ShouldDeferNvidiaLinAlg(0x10DEu, /*cudaOk=*/true, /*envForceWmma=*/false, /*uiMode=*/-1));
+		CHECK(ShouldDeferNvidiaLinAlg(0x10DEu, /*cudaOk=*/true, /*envForceWmma=*/false, /*uiMode=*/0));
+		// XEFG_TENSOR_CORES=0 or CUDA install failure -> cudaOk=false -> must NOT defer
+		CHECK(!ShouldDeferNvidiaLinAlg(0x10DEu, /*cudaOk=*/false, /*envForceWmma=*/false, /*uiMode=*/-1));
+		// Env or UI explicitly requests WMMA -> must NOT defer
+		CHECK(!ShouldDeferNvidiaLinAlg(0x10DEu, /*cudaOk=*/true, /*envForceWmma=*/true, /*uiMode=*/-1));
+		CHECK(!ShouldDeferNvidiaLinAlg(0x10DEu, /*cudaOk=*/true, /*envForceWmma=*/false, /*uiMode=*/1));
+		// Non-NVIDIA vendors (AMD RDNA 2/3/4, Intel, unknown) -> never defer
+		CHECK(!ShouldDeferNvidiaLinAlg(0x1002u, /*cudaOk=*/true, /*envForceWmma=*/false, /*uiMode=*/-1));
+		CHECK(!ShouldDeferNvidiaLinAlg(0x8086u, /*cudaOk=*/true, /*envForceWmma=*/false, /*uiMode=*/-1));
+		CHECK(!ShouldDeferNvidiaLinAlg(0x0000u, /*cudaOk=*/true, /*envForceWmma=*/false, /*uiMode=*/-1));
+
+		// Deferred state machine: success, idempotent second call, and CUDA <-> WMMA toggles after ready
+		NvidiaLinAlgDeferredMachine sm{};
+		CHECK(sm.state == NvidiaLinAlgDeferredState::NotStarted && sm.runCount == 0u);
+		uint32_t calls = 0u;
+		const auto r1 = sm.Ensure([&]() noexcept { ++calls; return true; });
+		CHECK(r1.ready && r1.ranNow && r1.state == NvidiaLinAlgDeferredState::Ready && calls == 1u && sm.runCount == 1u);
+		const auto r2 = sm.Ensure([&]() noexcept { ++calls; return false; });
+		CHECK(r2.ready && !r2.ranNow && r2.state == NvidiaLinAlgDeferredState::Ready && calls == 1u && sm.runCount == 1u);
+		// Simulate switching CUDA -> WMMA -> CUDA -> WMMA after ready: cached result, zero re-runs
+		for (int toggle = 0; toggle < 4; ++toggle)
+		{
+			const auto rt = sm.Ensure([&]() noexcept { ++calls; return false; });
+			CHECK(rt.ready && !rt.ranNow && rt.state == NvidiaLinAlgDeferredState::Ready && calls == 1u);
+		}
+
+		// Failure path: sticky Failed state, subsequent calls do not re-run
+		NvidiaLinAlgDeferredMachine smFail{};
+		uint32_t failCalls = 0u;
+		const auto f1 = smFail.Ensure([&]() noexcept { ++failCalls; return false; });
+		CHECK(!f1.ready && f1.ranNow && f1.state == NvidiaLinAlgDeferredState::Failed && failCalls == 1u && smFail.runCount == 1u);
+		const auto f2 = smFail.Ensure([&]() noexcept { ++failCalls; return true; });
+		CHECK(!f2.ready && !f2.ranNow && f2.state == NvidiaLinAlgDeferredState::Failed && failCalls == 1u && smFail.runCount == 1u);
+
+		// Eager init (Reset to Ready): Ensure returns ready immediately without running
+		NvidiaLinAlgDeferredMachine smEager{};
+		smEager.Reset(NvidiaLinAlgDeferredState::Ready);
+		uint32_t eagerCalls = 0u;
+		const auto e1 = smEager.Ensure([&]() noexcept { ++eagerCalls; return false; });
+		CHECK(e1.ready && !e1.ranNow && e1.state == NvidiaLinAlgDeferredState::Ready && eagerCalls == 0u);
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

@@ -1512,6 +1512,10 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 		Plugin::options.d3d12NativeWmmaMode.load(std::memory_order_relaxed)))
 	{
 		xefg_wmma::SetEnabled(false);
+		// v17r122b: the DLSSG probe may have deferred the NVIDIA LinAlg init. Host mode picks WMMA later in
+		// PrepareHostInit, where there is no device, so finish it here.
+		if (xefg_wmma::IsNvidiaLinAlgDeferred())
+			(void)xefg_wmma::EnsureNvidiaLinAlgReady(device);
 		const auto st = xefg_wmma::Snapshot();
 		if (st.nativeWmmaActive || st.arch == xefg_wmma::Arch::Rdna2 || st.preferD3D12Dot4)
 		{

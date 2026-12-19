@@ -26,6 +26,7 @@ struct Status
     bool preferD3D12Dot4{false};
     bool rdna2Dot4OptIn{false};
     bool nativeWmmaActive{false};
+    bool nvidiaLinAlgDeferred{false};
     uint8_t nativeWmmaBackend{0}; // VulkanPolicy::D3D12NativeWmmaBackend
     uint8_t amdExtLayout{0};      // xefg_wmma::AmdExtWmmaLayout
     bool nativeDegraded{false};
@@ -51,7 +52,11 @@ struct Status
 using LogFunction = void (*)(const char* stage, const std::string& fields);
 void SetLog(LogFunction log) noexcept;
 
-bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem::path& wmmaDir, std::string& reason, int32_t nativeWmmaUiMode = -1) noexcept;
+bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem::path& wmmaDir, std::string& reason, int32_t nativeWmmaUiMode = -1, bool deferNvidiaLinAlg = false) noexcept;
+// Completes deferred NVIDIA SM 6.10 LinAlg K32 shader load, mandatory selftest, and 17-PSO precreate.
+// Idempotent and thread-safe; sets *ranNowOut = true only on the single call that runs the deferred init.
+bool EnsureNvidiaLinAlgReady(ID3D12Device* device, bool* ranNowOut = nullptr) noexcept;
+bool IsNvidiaLinAlgDeferred() noexcept;
 void Disable(const char* reason) noexcept;
 void SetEnabled(bool enabled) noexcept;
 bool Enabled() noexcept;

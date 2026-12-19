@@ -1806,8 +1806,27 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 				}
 				DeferredDestroy::Add(std::make_shared<ComPtr<ID3D12Resource>>(std::move(owned)), /*heavy=*/false, std::move(signals));
 			});
+			const auto isEnvOnW = [](const wchar_t* name) noexcept {
+				wchar_t buf[16]{};
+				const DWORD len = GetEnvironmentVariableW(name, buf, static_cast<DWORD>(std::size(buf)));
+				return len > 0 && len < std::size(buf) && VulkanPolicy::IsOnWord(std::wstring_view(buf, len));
+			};
+			const bool cudaOk = Plugin::cudaSupport.load(std::memory_order_relaxed) == Plugin::CudaSupport::Supported;
+			const bool envForceWmma =
+				isEnvOnW(L"XEFG_NVIDIA_LINALG") ||
+				isEnvOnW(L"XEFG_WMMA") ||
+				isEnvOnW(L"XEFG_D3D12_NATIVE_WMMA") ||
+				isEnvOnW(L"XEFG_D3D12_NATIVE_WMMA_LINALG");
+			const int32_t nativeWmmaUiMode = Plugin::options.d3d12NativeWmmaMode.load(std::memory_order_relaxed);
+			const int32_t deferUiMode =
+				(Plugin::options.path.load(std::memory_order_relaxed) == Plugin::Path::Wmma) ? 1 : nativeWmmaUiMode;
+			const bool deferNvidiaLinAlg = VulkanPolicy::ShouldDeferNvidiaLinAlg(
+				Plugin::gpuVendorId.load(std::memory_order_relaxed),
+				cudaOk,
+				envForceWmma,
+				deferUiMode);
 			const int64_t tWmma0 = QpcNow();
-			if (xefg_wmma::Install(device, XeFG::Module(), MfgKernels::ProgramsDirectory() / L"wmma", wmmaReason, Plugin::options.d3d12NativeWmmaMode.load(std::memory_order_relaxed)))
+			if (xefg_wmma::Install(device, XeFG::Module(), MfgKernels::ProgramsDirectory() / L"wmma", wmmaReason, nativeWmmaUiMode, deferNvidiaLinAlg))
 			{
 				xefg_wmma::SetEnabled(false);
 				const auto st = xefg_wmma::Snapshot();
@@ -1834,9 +1853,18 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 				{
 					Plugin::wmmaSupport = Plugin::WmmaSupport::Supported;
 					const auto backend = static_cast<VulkanPolicy::D3D12NativeWmmaBackend>(st.nativeWmmaBackend);
-					Log::Info("WMMA route ready (D3D12 native primary, cooperative matrix cores: YES): {} ({}, device 0x{:04X}, {} shaders, backend: {}, zero Vulkan bridge)",
-						st.gpuName.empty() ? (st.arch == xefg_wmma::Arch::Nvidia ? "NVIDIA GPU" : "AMD GPU") : st.gpuName,
-						archName, st.deviceId, st.overrideLayers, VulkanPolicy::D3D12NativeWmmaBackendName(backend));
+					if (st.nvidiaLinAlgDeferred)
+					{
+						Log::Info("WMMA route deferred (D3D12 native primary, CUDA active): {} ({}, device 0x{:04X}, backend: {}; shaders/selftest/PSO precreate deferred until WMMA is selected)",
+							st.gpuName.empty() ? "NVIDIA GPU" : st.gpuName,
+							archName, st.deviceId, VulkanPolicy::D3D12NativeWmmaBackendName(backend));
+					}
+					else
+					{
+						Log::Info("WMMA route ready (D3D12 native primary, cooperative matrix cores: YES): {} ({}, device 0x{:04X}, {} shaders, backend: {}, zero Vulkan bridge)",
+							st.gpuName.empty() ? (st.arch == xefg_wmma::Arch::Nvidia ? "NVIDIA GPU" : "AMD GPU") : st.gpuName,
+							archName, st.deviceId, st.overrideLayers, VulkanPolicy::D3D12NativeWmmaBackendName(backend));
+					}
 				}
 				else if (st.preferD3D12Dot4)
 				{
@@ -2056,6 +2084,33 @@ static bool UseWmma(int32_t model)
 	return eff == Plugin::Path::Wmma;
 }
 
+static bool EnsureNvidiaLinAlgReadyTimed(ID3D12Device* device, bool onLiveSwitch = false) noexcept
+{
+	// Nothing deferred: leave the decision to the callers exactly as before (a WMMA path served by the Vulkan
+	// bridge has no active D3D12 route, so Supported() would wrongly turn it off).
+	if (!xefg_wmma::IsNvidiaLinAlgDeferred())
+		return true;
+
+	const int64_t t0 = QpcNow();
+	bool ranNow = false;
+	const bool ok = xefg_wmma::EnsureNvidiaLinAlgReady(device, &ranNow);
+	const int64_t t1 = QpcNow();
+	if (ranNow && t1 > t0)
+		FrameGenerator::RecordWmmaDeferredTicks(t1 - t0);
+
+	if (!ok)
+	{
+		Plugin::wmmaSupport.store(Plugin::WmmaSupport::Unsupported, std::memory_order_relaxed);
+		if (onLiveSwitch)
+		{
+			if (Plugin::cudaSupport.load(std::memory_order_relaxed) == Plugin::CudaSupport::Supported)
+				Plugin::options.path.store(Plugin::Path::Cuda, std::memory_order_relaxed);
+			Log::Warn("wmma_route {{\"state\":\"unavailable\",\"reason\":\"deferred_selftest_failed\"}}");
+		}
+	}
+	return ok;
+}
+
 static VulkanPolicy::WmmaD3D12Backend ActiveWmmaBackend(int32_t model, bool bridgeAvailable)
 {
 	return VulkanPolicy::ResolveWmmaD3D12Backend(
@@ -2106,9 +2161,11 @@ bool FrameGenerator::CreateContext()
 	ProbeSupport(device.Get());
 
 
+	bool useWmmaNow = UseWmma(settings.model);
+	if (useWmmaNow)
+		useWmmaNow = EnsureNvidiaLinAlgReadyTimed(device.Get(), /*onLiveSwitch=*/false) &&
+			xefg_wmma::ValidateContextBeforeInit(settings.width, settings.height);
 	const bool useCudaNow = UseCuda(settings.model);
-	const bool useWmmaNow = UseWmma(settings.model) &&
-		xefg_wmma::ValidateContextBeforeInit(settings.width, settings.height);
 	const Plugin::Network expectedNet = [&]() noexcept {
 		if (settings.model == XeFGXmxModel)
 			return Plugin::Network::XmxNative;
@@ -2246,10 +2303,12 @@ bool FrameGenerator::CreateContext()
 		Log::Info("Hardware matrix route skipped: the ported MFG model is not available");
 	}
 
+	bool wmmaEnabled = UseWmma(settings.model);
+	if (wmmaEnabled)
+		wmmaEnabled = EnsureNvidiaLinAlgReadyTimed(device.Get(), /*onLiveSwitch=*/false) &&
+			xefg_wmma::ValidateContextBeforeInit(settings.width, settings.height);
 	xefg_cuda::SetEnabled(UseCuda(settings.model));
 	xefg_wmma::SetActiveResolution(settings.width, settings.height);
-	const bool wmmaEnabled = UseWmma(settings.model) &&
-		xefg_wmma::ValidateContextBeforeInit(settings.width, settings.height);
 	xefg_wmma::SetEnabled(wmmaEnabled);
 
 	// Process wide, they also affect other XeFG contexts. Must happen before the context picks its model
@@ -3479,8 +3538,11 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	if (!context)
 		return;
 
+	bool wmmaLiveEnabled = UseWmma(settings.model);
+	if (wmmaLiveEnabled && xefg_wmma::IsNvidiaLinAlgDeferred())
+		wmmaLiveEnabled = EnsureNvidiaLinAlgReadyTimed(device.Get(), /*onLiveSwitch=*/true);
 	xefg_cuda::SetEnabled(UseCuda(settings.model));
-	xefg_wmma::SetEnabled(UseWmma(settings.model));
+	xefg_wmma::SetEnabled(wmmaLiveEnabled);
 	const bool debugLines = Plugin::options.debugLines.load(std::memory_order_relaxed);
 	static std::atomic<int> sLastDebugLines{ -1 };
 	if (sLastDebugLines.exchange(debugLines ? 1 : 0, std::memory_order_relaxed) != (debugLines ? 1 : 0))
