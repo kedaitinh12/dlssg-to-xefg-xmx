@@ -25,8 +25,15 @@ constexpr int kTrustMost = 24;
 constexpr int kTrustOn = 10;
 constexpr int kTrustCut = 3;
 constexpr int kSoftResetTrustCap = 5;
-constexpr std::size_t kAccWindow = 3;
-constexpr uint64_t kAccMaxFrameGapMs = 100ull;
+constexpr uint64_t kFrameGapMs = 100ull;
+
+constexpr double kModeMatchBand = 0.15;      // ±15% around other mode's scale
+constexpr std::size_t kModeMatchSamples = 3; // >= 3/4 recent samples match
+constexpr double kModeMinGap = 0.25;         // 2 scales must differ by >25% to open 2nd slot
+constexpr int kModeSwitchTrust = 5;          // trust cap right after switching mode
+
+constexpr uint64_t kLatchMaxFreezeMs = 2000ull;
+constexpr double kWarpLatchMaxRad = 0.035;   // ~2.0 deg per-axis latch clamp
 
 constexpr double kCameraJumpThresholdRad = 0.61;     // ~35 deg/frame (matches Vodka framewarp.rs)
 constexpr double kAutoTurnAngleThresholdRad = 0.01;  // ~0.57 deg/frame with zero mouse input
@@ -68,7 +75,45 @@ inline bool ParseBoolEnv(std::string_view raw) noexcept
 	return trimmed == "1" || eqIgnoreCase("true") || eqIgnoreCase("yes") || eqIgnoreCase("on");
 }
 
-// Median-window online axis calibrator with trust gate and smoothstep weight easing.
+enum class AxisMode : uint8_t
+{
+	Normal = 0,
+	Aim = 1,
+};
+
+struct AxisLatchInputs
+{
+	bool trusted = false;
+	uint64_t freezeMs = 0;
+	bool modeJustSwitched = false;
+	double perUnit = 0.0;
+	double predictedRad = 0.0;
+};
+
+struct AxisLatchResult
+{
+	bool allowed = false;
+	double warpRad = 0.0;
+	const char* reason = "untrusted";
+};
+
+inline AxisLatchResult EvaluateAxisLatch(const AxisLatchInputs& in) noexcept
+{
+	if (!in.trusted || !std::isfinite(in.perUnit) || !std::isfinite(in.predictedRad))
+		return AxisLatchResult{ false, 0.0, "untrusted" };
+	if (in.freezeMs > kLatchMaxFreezeMs)
+		return AxisLatchResult{ false, 0.0, "frozen" };
+	if (in.modeJustSwitched)
+		return AxisLatchResult{ false, 0.0, "mode_switch" };
+	if (std::abs(in.predictedRad) > kWarpLatchMaxRad)
+	{
+		const double clamped = (in.predictedRad > 0.0) ? kWarpLatchMaxRad : -kWarpLatchMaxRad;
+		return AxisLatchResult{ true, clamped, "clamped" };
+	}
+	return AxisLatchResult{ true, in.predictedRad, "ok" };
+}
+
+// Median-window online axis calibrator with 2-slot (Normal/Aim) scales, trust gate, and smoothstep weight easing.
 // Learns signed radians per input unit (automatically captures axis sign & Y-invert).
 class AxisCalibrator
 {
@@ -89,9 +134,18 @@ public:
 	std::size_t WindowCount() const noexcept { return m_count; }
 	uint64_t TotalSamples() const noexcept { return m_totalSamples; }
 	uint64_t AutoTurns() const noexcept { return m_autoTurns; }
-	int AccTrust() const noexcept { return m_accTrust; }
-	bool IsAccTrusted() const noexcept { return m_known && m_accTrust >= kTrustOn; }
-	std::size_t AccWindowCount() const noexcept { return m_accCount; }
+	AxisMode Mode() const noexcept { return m_mode; }
+	const char* ModeName() const noexcept { return (m_mode == AxisMode::Aim) ? "aim" : "normal"; }
+	double Scale(AxisMode mode) const noexcept
+	{
+		const auto idx = static_cast<std::size_t>(mode);
+		return m_scaleKnown[idx] ? m_scale[idx] : 0.0;
+	}
+	bool IsScaleKnown(AxisMode mode) const noexcept { return m_scaleKnown[static_cast<std::size_t>(mode)]; }
+	uint32_t ModeSwitches() const noexcept { return m_modeSwitches; }
+	bool ModeJustSwitched() const noexcept { return m_modeJustSwitched; }
+	std::size_t RecentCount() const noexcept { return m_recentCount; }
+
 	uint64_t PerUnitFreezeMs(uint64_t nowTickMs) const noexcept
 	{
 		if (!m_known || m_lastPerUnitUpdateTickMs == 0 || nowTickMs < m_lastPerUnitUpdateTickMs)
@@ -99,12 +153,12 @@ public:
 		return nowTickMs - m_lastPerUnitUpdateTickMs;
 	}
 
-	// Empties the K-frame accumulation window without touching learned m_perUnit or m_accTrust.
-	void ClearAccWindow() noexcept
+	// Empties the 4-sample recent-ratio buffer on inter-frame gaps (> kFrameGapMs) without touching scale or trust.
+	void NoteGap() noexcept
 	{
-		m_accDelta = 0.0;
-		m_accAngle = 0.0;
-		m_accCount = 0;
+		m_recent.fill(0.0);
+		m_recentCount = 0;
+		m_recentNext = 0;
 	}
 
 	double WeightedScale() const noexcept
@@ -118,41 +172,30 @@ public:
 	{
 		m_perUnit = 0.0;
 		m_known = false;
+		m_scale[0] = 0.0;
+		m_scale[1] = 0.0;
+		m_scaleKnown[0] = false;
+		m_scaleKnown[1] = false;
+		m_mode = AxisMode::Normal;
+		m_modeSwitches = 0;
+		m_modeJustSwitched = false;
 		m_window.fill(0.0);
 		m_count = 0;
 		m_next = 0;
 		m_trust = 0;
 		m_eased = 0.0;
-		m_accTrust = 0;
-		ClearAccWindow();
+		NoteGap();
 		m_lastPerUnitUpdateTickMs = 0;
 	}
 
-	// Soft reset for camera cuts / fg_reset: keeps learned m_perUnit, caps trust at kSoftResetTrustCap.
+	// Soft reset for camera cuts / fg_reset: keeps learned scales & active mode, caps trust at kSoftResetTrustCap.
 	void SoftReset() noexcept
 	{
 		if (m_trust > kSoftResetTrustCap)
 			m_trust = kSoftResetTrustCap;
 		const double clamped = std::clamp(static_cast<double>(m_trust) / static_cast<double>(kTrustOn), 0.0, 1.0);
 		m_eased = clamped * clamped * (3.0 - 2.0 * clamped);
-		// Same cap as m_trust, so both trust schemes start equal after a cut or fg_reset
-		if (m_accTrust > kSoftResetTrustCap)
-			m_accTrust = kSoftResetTrustCap;
-		ClearAccWindow();
-	}
-
-	void ObserveMouse(double delta, double angle, double scale, double oldScale, uint64_t nowTickMs = 0) noexcept
-	{
-		if ((delta != 0.0 || m_known) && std::isfinite(scale) && std::abs(scale) >= m_minAbsPerUnit &&
-			(!m_known || std::abs(scale - oldScale) > 0.04 * std::abs(oldScale)))
-		{
-			Reset();
-			m_perUnit = scale;
-			m_known = true;
-			m_trust = 5;
-			m_lastPerUnitUpdateTickMs = nowTickMs;
-		}
-		Measure(delta, angle, true, nowTickMs);
+		NoteGap();
 	}
 
 	// Updates calibration from one observed frame transition (`delta` input units
@@ -162,12 +205,7 @@ public:
 	{
 		if (!std::isfinite(delta) || !std::isfinite(angle))
 			return;
-		const uint64_t prevAutoTurns = m_autoTurns;
 		Judge(delta, angle, allowAutoTurn, nowTickMs);
-		if (m_autoTurns != prevAutoTurns)
-			ClearAccWindow();
-		else
-			MeasureAccumulated(delta, angle);
 		const double clamped = std::clamp(static_cast<double>(m_trust) / static_cast<double>(kTrustOn), 0.0, 1.0);
 		const double weight = clamped * clamped * (3.0 - 2.0 * clamped);
 		const double rate = (weight < m_eased) ? 0.5 : 0.35;
@@ -175,28 +213,27 @@ public:
 	}
 
 private:
-	void MeasureAccumulated(double delta, double angle) noexcept
+	bool PassesRatioGuard(double candidate, double reference) const noexcept
 	{
-		// Open a K-frame window on the first non-zero mouse delta; idle frames outside a window are ignored.
-		if (m_accCount == 0 && std::abs(delta) < 1e-9)
-			return;
-		m_accDelta += delta;
-		m_accAngle += angle;
-		++m_accCount;
-		if (m_accCount < kAccWindow)
-			return;
+		if (m_minDelta < 1.0)
+			return true;
+		if (std::abs(reference) < m_minAbsPerUnit)
+			return false;
+		const double ratio = candidate / reference;
+		return ratio >= 0.15 && ratio <= 3.0;
+	}
 
-		if (m_known && std::abs(m_accDelta) >= m_minDelta)
-		{
-			const double told = m_perUnit * m_accDelta;
-			const double off = std::abs(m_accAngle - told);
-			const double tol = std::min(1.5 * std::abs(m_perUnit), 0.0025) + 0.20 * std::abs(told);
-			if (off <= tol)
-				m_accTrust = std::min(kTrustMost, m_accTrust + 1);
-			else
-				m_accTrust = std::max(0, m_accTrust - kTrustCut);
-		}
-		ClearAccWindow();
+	void SwitchMode(AxisMode target, uint64_t nowTickMs) noexcept
+	{
+		m_mode = target;
+		m_perUnit = m_scale[static_cast<std::size_t>(target)];
+		if (m_trust > kModeSwitchTrust)
+			m_trust = kModeSwitchTrust;
+		m_count = 0;
+		m_next = 0;
+		++m_modeSwitches;
+		m_modeJustSwitched = true;
+		m_lastPerUnitUpdateTickMs = nowTickMs;
 	}
 
 	void Judge(double delta, double angle, bool allowAutoTurn, uint64_t nowTickMs) noexcept
@@ -213,6 +250,44 @@ private:
 			return;
 		}
 
+		const double absDelta = std::abs(delta);
+		const bool inRange = (absDelta >= m_minDelta && absDelta <= m_maxDelta);
+		const double sampleRatio = inRange ? (angle / delta) : 0.0;
+
+		// 1. Push recent ratio sample for fast 2-mode detection.
+		if (inRange)
+		{
+			m_recent[m_recentNext] = sampleRatio;
+			m_recentNext = (m_recentNext + 1u) % m_recent.size();
+			if (m_recentCount < m_recent.size())
+				++m_recentCount;
+
+			// 2. Fast switch to the already-learned other mode when >= 3/4 recent samples match it
+			//    and deviate > ±15% from the active scale.
+			const AxisMode otherMode = (m_mode == AxisMode::Normal) ? AxisMode::Aim : AxisMode::Normal;
+			const std::size_t otherIdx = static_cast<std::size_t>(otherMode);
+			if (m_known && m_recentCount >= m_recent.size() && m_scaleKnown[otherIdx] &&
+				std::abs(m_scale[otherIdx]) >= m_minAbsPerUnit && std::abs(m_perUnit) >= m_minAbsPerUnit)
+			{
+				std::size_t matches = 0;
+				for (std::size_t i = 0; i < m_recent.size(); ++i)
+				{
+					const double r = m_recent[i];
+					if (std::abs(r / m_scale[otherIdx] - 1.0) <= kModeMatchBand &&
+						std::abs(r / m_perUnit - 1.0) > kModeMatchBand)
+					{
+						++matches;
+					}
+				}
+				if (matches >= kModeMatchSamples)
+				{
+					SwitchMode(otherMode, nowTickMs);
+					return;
+				}
+			}
+		}
+
+		// 3. Per-frame trust scoring against active m_perUnit.
 		if (m_known)
 		{
 			const double told = m_perUnit * delta;
@@ -223,14 +298,16 @@ private:
 				m_trust = std::min(kTrustMost, m_trust + 1);
 			else
 				m_trust = std::max(0, m_trust - kTrustCut);
+			if (m_trust >= kTrustOn)
+				m_modeJustSwitched = false;
 		}
 
-		const double absDelta = std::abs(delta);
-		if (absDelta < m_minDelta || absDelta > m_maxDelta)
+		if (!inRange)
 			return;
 
-		m_window[m_next] = angle / delta;
-		m_next = (m_next + 1) % kCalWindow;
+		// 4. Median-window consensus (>= 60% within ±15%).
+		m_window[m_next] = sampleRatio;
+		m_next = (m_next + 1u) % kCalWindow;
 		if (m_count < kCalWindow)
 			++m_count;
 		++m_totalSamples;
@@ -251,22 +328,72 @@ private:
 
 		if (std::abs(middle) >= m_minAbsPerUnit && agree * 10 >= m_count * 6)
 		{
-			// A smoothed camera can lag input by several frames. Do not let that
-			// transient reverse a known mouse axis or amplify it wildly.
-			if (m_known && m_minDelta >= 1.0)
+			if (!m_known)
 			{
-				const double ratio = middle / m_perUnit;
-				if (!(ratio >= 0.15 && ratio <= 3.0))
-					return;
+				m_mode = AxisMode::Normal;
+				m_scale[0] = middle;
+				m_scaleKnown[0] = true;
+				m_perUnit = middle;
+				m_known = true;
+				m_lastPerUnitUpdateTickMs = nowTickMs;
+				return;
 			}
-			m_perUnit = middle;
-			m_known = true;
+
+			const std::size_t curIdx = static_cast<std::size_t>(m_mode);
+			const AxisMode otherMode = (m_mode == AxisMode::Normal) ? AxisMode::Aim : AxisMode::Normal;
+			const std::size_t otherIdx = static_cast<std::size_t>(otherMode);
+			const double relDiff = std::abs(middle / m_perUnit - 1.0);
+
+			if (relDiff <= kModeMinGap)
+			{
+				if (!PassesRatioGuard(middle, m_perUnit))
+					return;
+				m_scale[curIdx] = middle;
+				m_scaleKnown[curIdx] = true;
+				m_perUnit = middle;
+				m_lastPerUnitUpdateTickMs = nowTickMs;
+				return;
+			}
+
+			if (!m_scaleKnown[otherIdx])
+			{
+				if (!PassesRatioGuard(middle, m_perUnit))
+					return;
+				const AxisMode target = (std::abs(m_perUnit) > std::abs(middle)) ? AxisMode::Aim : AxisMode::Normal;
+				if (target == m_mode)
+				{
+					m_scale[otherIdx] = m_perUnit;
+					m_scaleKnown[otherIdx] = true;
+				}
+				const std::size_t targetIdx = static_cast<std::size_t>(target);
+				m_scale[targetIdx] = middle;
+				m_scaleKnown[targetIdx] = true;
+				SwitchMode(target, nowTickMs);
+				return;
+			}
+
+			const double distCur = std::abs(middle / m_scale[curIdx] - 1.0);
+			const double distOther = std::abs(middle / m_scale[otherIdx] - 1.0);
+			const std::size_t closerIdx = (distOther < distCur) ? otherIdx : curIdx;
+			if (!PassesRatioGuard(middle, m_scale[closerIdx]))
+				return;
+			m_scale[closerIdx] = middle;
+			if (closerIdx == curIdx)
+				m_perUnit = middle;
 			m_lastPerUnitUpdateTickMs = nowTickMs;
 		}
 	}
 
 	double m_perUnit = 0.0;
 	bool m_known = false;
+	double m_scale[2] = { 0.0, 0.0 };
+	bool m_scaleKnown[2] = { false, false };
+	AxisMode m_mode = AxisMode::Normal;
+	uint32_t m_modeSwitches = 0;
+	bool m_modeJustSwitched = false;
+	std::array<double, 4> m_recent{};
+	std::size_t m_recentCount = 0;
+	std::size_t m_recentNext = 0;
 	std::array<double, kCalWindow> m_window{};
 	std::size_t m_count = 0;
 	std::size_t m_next = 0;
@@ -277,10 +404,6 @@ private:
 	double m_minAbsPerUnit = 2e-5;
 	uint64_t m_totalSamples = 0;
 	uint64_t m_autoTurns = 0;
-	double m_accDelta = 0.0;
-	double m_accAngle = 0.0;
-	std::size_t m_accCount = 0;
-	int m_accTrust = 0;
 	uint64_t m_lastPerUnitUpdateTickMs = 0;
 };
 
@@ -611,12 +734,13 @@ private:
 };
 
 // Pure stateful session combining view-matrix tracking, 8-entry input delay ring,
-// lag-aligned axis calibrators, soft/hard resets, lag smoothing, and 5s log throttling.
+// lag-aligned 2-slot axis calibrators, per-axis latch evaluation, soft/hard resets,
+// lag smoothing, and 5s log throttling.
 class WarpProbeSession
 {
 public:
 	// Soft reset for camera cuts, isJump, and fg_reset: drops previous view and caps trust <= 5,
-	// preserving learned sensitivity (m_perUnit) and smoothed lag.
+	// preserving learned scales, active mode, and smoothed lag.
 	void SoftReset() noexcept
 	{
 		m_hasPrevView = false;
@@ -628,7 +752,7 @@ public:
 		++m_resets;
 	}
 
-	// Hard reset for game/device teardown: clears learned sensitivity, trust, lag, and input history.
+	// Hard reset for game/device teardown: clears learned scales, trust, lag, latch counters, and input history.
 	void HardReset() noexcept
 	{
 		m_hasPrevView = false;
@@ -636,6 +760,8 @@ public:
 		m_pitchCal.Reset();
 		m_lagEstimator.Reset();
 		ClearInputRing();
+		m_yawLatch = {};
+		m_pitchLatch = {};
 		m_lastFrameTickMs = 0;
 		m_lastTickMs = 0;
 		++m_hardResets;
@@ -649,9 +775,10 @@ public:
 	{
 		m_lastTickMs = nowTickMs;
 		if (m_lastFrameTickMs != 0 && nowTickMs > m_lastFrameTickMs &&
-			(nowTickMs - m_lastFrameTickMs) > kAccMaxFrameGapMs)
+			(nowTickMs - m_lastFrameTickMs) > kFrameGapMs)
 		{
-			ClearAccWindows();
+			m_yawCal.NoteGap();
+			m_pitchCal.NoteGap();
 		}
 		m_lastFrameTickMs = nowTickMs;
 
@@ -686,13 +813,42 @@ public:
 				const std::size_t quietWindow =
 					std::min<std::size_t>(static_cast<std::size_t>(lag) + 2u, kInputRingSize);
 				const bool allowAutoTurn = (m_inputCount >= quietWindow) && !HasRecentMouseInput(quietWindow);
-				const uint64_t prevYawAuto = m_yawCal.AutoTurns();
-				const uint64_t prevPitchAuto = m_pitchCal.AutoTurns();
 				m_yawCal.Measure(static_cast<double>(delayed.dx), delta.dyaw, allowAutoTurn, nowTickMs);
 				m_pitchCal.Measure(static_cast<double>(delayed.dy), delta.dpitch, allowAutoTurn, nowTickMs);
-				if (m_yawCal.AutoTurns() != prevYawAuto || m_pitchCal.AutoTurns() != prevPitchAuto)
-					ClearAccWindows();
 			}
+
+			double unrefDx = 0.0;
+			double unrefDy = 0.0;
+			if (lag > 0)
+			{
+				const std::size_t unrefCount = std::min<std::size_t>(static_cast<std::size_t>(lag), m_inputCount);
+				for (std::size_t i = 0; i < unrefCount; ++i)
+				{
+					const InputSample& s = GetInputAtOffset(i);
+					unrefDx += static_cast<double>(s.dx);
+					unrefDy += static_cast<double>(s.dy);
+				}
+			}
+
+			const double yawPerUnit = m_yawCal.RawPerUnit();
+			const double pitchPerUnit = m_pitchCal.RawPerUnit();
+			// Count only frames with input the camera has not shown yet: idle frames would read as "ok"
+			if (unrefDx != 0.0)
+				RecordLatch(m_yawLatch, EvaluateAxisLatch(AxisLatchInputs{
+				m_yawCal.IsTrusted(),
+				m_yawCal.PerUnitFreezeMs(nowTickMs),
+				m_yawCal.ModeJustSwitched(),
+				yawPerUnit,
+				yawPerUnit * unrefDx,
+			}));
+			if (unrefDy != 0.0)
+				RecordLatch(m_pitchLatch, EvaluateAxisLatch(AxisLatchInputs{
+				m_pitchCal.IsTrusted(),
+				m_pitchCal.PerUnitFreezeMs(nowTickMs),
+				m_pitchCal.ModeJustSwitched(),
+				pitchPerUnit,
+				pitchPerUnit * unrefDy,
+			}));
 		}
 
 		std::memcpy(m_prevView.data(), viewMatrix, sizeof(m_prevView));
@@ -714,7 +870,7 @@ public:
 		return false;
 	}
 
-	std::string FormatJson(uint64_t nowTickMs = 0) const
+	std::string FormatJson(uint64_t nowTickMs = 0)
 	{
 		const uint64_t tick = (nowTickMs != 0) ? nowTickMs : m_lastTickMs;
 		const double yawPerUnit = m_yawCal.RawPerUnit();
@@ -724,29 +880,62 @@ public:
 		const bool trustedYaw = m_yawCal.IsTrusted();
 		const bool trustedPitch = m_pitchCal.IsTrusted();
 		const bool trusted = trustedYaw && trustedPitch;
-		const int accTrustYaw = m_yawCal.AccTrust();
-		const int accTrustPitch = m_pitchCal.AccTrust();
-		const bool accTrustedYaw = m_yawCal.IsAccTrusted();
-		const bool accTrustedPitch = m_pitchCal.IsAccTrusted();
 		const unsigned long long freezeYaw = static_cast<unsigned long long>(m_yawCal.PerUnitFreezeMs(tick));
 		const unsigned long long freezePitch = static_cast<unsigned long long>(m_pitchCal.PerUnitFreezeMs(tick));
+		const uint32_t modeSwitches = m_yawCal.ModeSwitches() + m_pitchCal.ModeSwitches();
 		const int lagFrames = m_lagEstimator.EstimateLagFrames();
 		const int lagRaw = m_lagEstimator.EstimateRawLagFrames();
-		const unsigned long long samples = static_cast<unsigned long long>(m_yawCal.TotalSamples() + m_pitchCal.TotalSamples());
+		const unsigned long long samples =
+			static_cast<unsigned long long>(m_yawCal.TotalSamples() + m_pitchCal.TotalSamples());
 		const unsigned long long autoTurn =
 			static_cast<unsigned long long>(m_yawCal.AutoTurns() + m_pitchCal.AutoTurns());
-		char buf[640]{};
-		std::snprintf(buf, sizeof(buf),
+
+		const LatchCounters yawLatch = m_yawLatch;
+		const LatchCounters pitchLatch = m_pitchLatch;
+		m_yawLatch = {};
+		m_pitchLatch = {};
+
+		char buf[1024]{};
+		const int written = std::snprintf(buf, sizeof(buf),
 			"{\"yaw_per_unit\":%.7f,\"pitch_per_unit\":%.7f,\"trust_yaw\":%d,\"trust_pitch\":%d,"
 			"\"trusted_yaw\":%s,\"trusted_pitch\":%s,\"trusted\":%s,"
-			"\"acc_trust_yaw\":%d,\"acc_trust_pitch\":%d,\"acc_trusted_yaw\":%s,\"acc_trusted_pitch\":%s,"
 			"\"perunit_freeze_ms_yaw\":%llu,\"perunit_freeze_ms_pitch\":%llu,"
+			"\"mode_yaw\":\"%s\",\"mode_pitch\":\"%s\","
+			"\"scale_yaw_normal\":%.7f,\"scale_yaw_aim\":%.7f,"
+			"\"scale_pitch_normal\":%.7f,\"scale_pitch_aim\":%.7f,"
+			"\"mode_switches\":%u,"
+			"\"latch_yaw_ok\":%u,\"latch_yaw_clamped\":%u,\"latch_yaw_untrusted\":%u,"
+			"\"latch_yaw_frozen\":%u,\"latch_yaw_mode\":%u,"
+			"\"latch_pitch_ok\":%u,\"latch_pitch_clamped\":%u,\"latch_pitch_untrusted\":%u,"
+			"\"latch_pitch_frozen\":%u,\"latch_pitch_mode\":%u,"
 			"\"lag_frames\":%d,\"lag_raw\":%d,\"samples\":%llu,\"auto_turn\":%llu}",
 			yawPerUnit, pitchPerUnit, trustYaw, trustPitch,
 			trustedYaw ? "true" : "false", trustedPitch ? "true" : "false", trusted ? "true" : "false",
-			accTrustYaw, accTrustPitch, accTrustedYaw ? "true" : "false", accTrustedPitch ? "true" : "false",
-			freezeYaw, freezePitch, lagFrames, lagRaw, samples, autoTurn);
-		return std::string(buf);
+			freezeYaw, freezePitch,
+			m_yawCal.ModeName(), m_pitchCal.ModeName(),
+			m_yawCal.Scale(AxisMode::Normal), m_yawCal.Scale(AxisMode::Aim),
+			m_pitchCal.Scale(AxisMode::Normal), m_pitchCal.Scale(AxisMode::Aim),
+			modeSwitches,
+			yawLatch.ok, yawLatch.clamped, yawLatch.untrusted, yawLatch.frozen, yawLatch.mode,
+			pitchLatch.ok, pitchLatch.clamped, pitchLatch.untrusted, pitchLatch.frozen, pitchLatch.mode,
+			lagFrames, lagRaw, samples, autoTurn);
+
+		if (written < 0 || static_cast<std::size_t>(written) >= sizeof(buf))
+		{
+			static constexpr std::string_view kTruncSuffix = ",\"truncated\":true}";
+			std::string out(buf, sizeof(buf) - 1u);
+			const std::size_t maxPrefix = (sizeof(buf) - 1u > kTruncSuffix.size())
+				? (sizeof(buf) - 1u - kTruncSuffix.size()) : 0u;
+			const std::size_t cut = out.rfind(',', maxPrefix);
+			if (cut != std::string::npos)
+			{
+				out.resize(cut);
+				out.append(kTruncSuffix);
+				return out;
+			}
+			return "{\"truncated\":true}";
+		}
+		return std::string(buf, static_cast<std::size_t>(written));
 	}
 
 	const AxisCalibrator& YawCal() const noexcept { return m_yawCal; }
@@ -764,10 +953,27 @@ private:
 		int64_t dy = 0;
 	};
 
-	void ClearAccWindows() noexcept
+	struct LatchCounters
 	{
-		m_yawCal.ClearAccWindow();
-		m_pitchCal.ClearAccWindow();
+		uint32_t ok = 0;
+		uint32_t clamped = 0;
+		uint32_t untrusted = 0;
+		uint32_t frozen = 0;
+		uint32_t mode = 0;
+	};
+
+	static void RecordLatch(LatchCounters& c, const AxisLatchResult& r) noexcept
+	{
+		if (std::strcmp(r.reason, "ok") == 0)
+			++c.ok;
+		else if (std::strcmp(r.reason, "clamped") == 0)
+			++c.clamped;
+		else if (std::strcmp(r.reason, "frozen") == 0)
+			++c.frozen;
+		else if (std::strcmp(r.reason, "mode_switch") == 0)
+			++c.mode;
+		else
+			++c.untrusted;
 	}
 
 	void ClearInputRing() noexcept
@@ -811,6 +1017,8 @@ private:
 	std::size_t m_inputCount = 0;
 	std::array<float, 16> m_prevView{};
 	bool m_hasPrevView = false;
+	LatchCounters m_yawLatch{};
+	LatchCounters m_pitchLatch{};
 	uint64_t m_lastLogTickMs = 0;
 	uint64_t m_lastFrameTickMs = 0;
 	uint64_t m_lastTickMs = 0;

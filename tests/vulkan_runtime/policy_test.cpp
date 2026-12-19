@@ -6664,15 +6664,6 @@ int main()
 			CHECK(cal.Trust() == 0);
 		}
 
-		// 3. Vodka port: confidence_and_zoom_recalibrate_without_an_on_off_threshold
-		{
-			AxisCalibrator a(6.0, 4000.0, 2e-5);
-			a.ObserveMouse(10.0, 0.01, 0.001, 0.0);
-			CHECK(a.WeightedScale() > 0.0 && a.WeightedScale() < 0.001);
-			a.ObserveMouse(10.0, -0.005, -0.0005, 0.001);
-			CHECK(a.WeightedScale() < 0.0 && a.WeightedScale() > -0.0005);
-		}
-
 		// 4. Negative sign (Y-invert), auto-turn penalty, out-of-range & non-finite guards
 		{
 			AxisCalibrator cal(6.0, 4000.0, 2e-5);
@@ -7032,177 +7023,217 @@ int main()
 			CHECK(est.EstimateRawLagFrames() == 4);
 		}
 
-		// 10. v17r125 (warp probe B1): per-axis trust, K=3 accumulated trust, freeze timer, resets & auto_turn
+		// 10. v17r127 (warp probe B2): 2-slot Normal/Aim per axis, EvaluateAxisLatch, SoftReset/Reset, gap & JSON counters
 		{
-			// 10a. Camera smoothing 50/30/20 across 3 frames: old per-frame trust drops, K=3 acc trust holds
+			// 10a. Normal (0.00106) -> Aim (0.00060) -> fast switch back to Normal in <= 4 frames
 			{
 				AxisCalibrator cal;
-				constexpr double kSens = 0.0010;
 				uint64_t tick = 1000;
-				// First establish m_perUnit and bring both old trust and acc_trust above kTrustOn (10).
-				for (int i = 0; i < 45; ++i)
+				for (int i = 0; i < 20; ++i)
 				{
 					tick += 16;
-					cal.Measure(30.0, 30.0 * kSens, false, tick);
+					cal.Measure(25.0, 25.0 * 0.00106, false, tick);
 				}
-				CHECK(cal.IsKnown());
 				CHECK(cal.IsTrusted());
-				CHECK(cal.IsAccTrusted());
-				CHECK(cal.PerUnitFreezeMs(tick) == 0u);
-				const uint64_t lastConsensusTick = tick;
+				CHECK(cal.Mode() == AxisMode::Normal);
+				CHECK(std::abs(cal.Scale(AxisMode::Normal) - 0.00106) < 1e-6);
+				CHECK(!cal.IsScaleKnown(AxisMode::Aim));
+				CHECK(cal.ModeSwitches() == 0u);
 
-				// Now feed 8 repeated 50/30/20 smoothed flicks (dx=30, 0, 0).
-				// Each flick has 50% error on frame 0 (>20% tol -> old trust -3: 24->0), while 3-frame sum matches 100% (+1).
-				// By flicks 7-8 neither 0.0010 nor 0.0005 holds >=60% of the 15-sample window, so m_perUnit freezes.
-				for (int flick = 0; flick < 8; ++flick)
+				// Enter Aim (0.00060, ~0.57x Normal -> >25% gap): learns Aim via median consensus and switches
+				for (int i = 0; i < 16; ++i)
 				{
 					tick += 16;
-					cal.Measure(30.0, 0.50 * 30.0 * kSens, false, tick);
-					tick += 16;
-					cal.Measure(0.0, 0.30 * 30.0 * kSens, false, tick);
-					tick += 16;
-					cal.Measure(0.0, 0.20 * 30.0 * kSens, false, tick);
+					cal.Measure(25.0, 25.0 * 0.00060, false, tick);
 				}
-				CHECK(!cal.IsTrusted());
-				CHECK(cal.Trust() < kTrustOn);
-				CHECK(cal.IsAccTrusted());
-				CHECK(cal.AccTrust() >= kTrustOn);
-				CHECK(cal.PerUnitFreezeMs(tick) > 0u);
-				CHECK(cal.PerUnitFreezeMs(tick) <= (tick - lastConsensusTick));
+				CHECK(cal.Mode() == AxisMode::Aim);
+				CHECK(cal.IsScaleKnown(AxisMode::Normal));
+				CHECK(cal.IsScaleKnown(AxisMode::Aim));
+				CHECK(std::abs(cal.Scale(AxisMode::Normal) - 0.00106) < 1e-6);
+				CHECK(std::abs(cal.Scale(AxisMode::Aim) - 0.00060) < 1e-6);
+				CHECK(std::abs(cal.RawPerUnit() - 0.00060) < 1e-6);
+				CHECK(cal.ModeSwitches() == 1u);
 
-				// Zero-sum K=3 window (+20, -20, 0 -> |sumDelta| < m_minDelta) must be skipped without penalizing acc_trust.
-				const int accBeforeZero = cal.AccTrust();
-				tick += 16; cal.Measure(20.0, 0.02, false, tick);
-				tick += 16; cal.Measure(-20.0, 0.05, false, tick);
-				tick += 16; cal.Measure(0.0, 0.01, false, tick);
-				CHECK(cal.AccTrust() == accBeforeZero);
-				CHECK(cal.AccWindowCount() == 0u);
+				// Rebuild trust in Aim so ModeJustSwitched clears
+				for (int i = 0; i < 12; ++i)
+				{
+					tick += 16;
+					cal.Measure(25.0, 25.0 * 0.00060, false, tick);
+				}
+				CHECK(cal.IsTrusted());
+				CHECK(!cal.ModeJustSwitched());
+
+				// Return to Normal: fast switch must trigger within <= 4 frames
+				int framesToReturn = 0;
+				for (int i = 1; i <= 4; ++i)
+				{
+					tick += 16;
+					cal.Measure(25.0, 25.0 * 0.00106, false, tick);
+					if (cal.Mode() == AxisMode::Normal)
+					{
+						framesToReturn = i;
+						break;
+					}
+				}
+				CHECK(framesToReturn >= 3 && framesToReturn <= 4);
+				CHECK(cal.Mode() == AxisMode::Normal);
+				CHECK(cal.ModeSwitches() == 2u);
+				CHECK(cal.ModeJustSwitched());
+				CHECK(cal.Trust() <= kModeSwitchTrust);
+				CHECK(std::abs(cal.RawPerUnit() - 0.00106) < 1e-6);
 			}
 
-			// 10b. Yaw-only horizontal pan: acc_trusted_yaw & trusted_yaw turn on while pitch stays untouched
+			// 10b. Independent negative pitch (-0.00061 -> -0.000415 = 0.68x): std::abs slot assignment works
 			{
-				WarpProbeSession sess;
-				double yaw = 0.0;
-				const double pitch = 0.0;
-				uint64_t tick = 5000;
-				const auto vInit = buildRowMajorViewYUp(yaw, pitch, -1.0, -1.0, -1.0);
-				sess.ObserveFrame(vInit.data(), 0, 0, false, tick);
-
-				for (int i = 0; i < 48; ++i)
+				AxisCalibrator pitchCal;
+				uint64_t tick = 2000;
+				constexpr double kPitchNormal = -0.00061;
+				constexpr double kPitchAim = -0.00061 * 0.68; // ~ -0.0004148
+				for (int i = 0; i < 20; ++i)
 				{
 					tick += 16;
-					const int64_t dx = (i % 3 == 0) ? 28 : ((i % 3 == 1) ? -22 : 34);
-					yaw += static_cast<double>(dx) * 0.0011;
-					const auto v = buildRowMajorViewYUp(yaw, pitch, -1.0, -1.0, -1.0);
-					sess.ObserveFrame(v.data(), dx, 0, false, tick);
+					pitchCal.Measure(20.0, 20.0 * kPitchNormal, false, tick);
 				}
-				CHECK(sess.YawCal().IsTrusted());
-				CHECK(sess.YawCal().IsAccTrusted());
-				CHECK(!sess.PitchCal().IsTrusted());
-				CHECK(!sess.PitchCal().IsAccTrusted());
-				CHECK(sess.PitchCal().AccTrust() == 0);
-				CHECK(sess.PitchCal().TotalSamples() == 0u);
+				CHECK(pitchCal.Mode() == AxisMode::Normal);
+				CHECK(std::abs(pitchCal.Scale(AxisMode::Normal) - kPitchNormal) < 1e-6);
 
-				const std::string json = sess.FormatJson();
-				CHECK(json.find("\"trusted_yaw\":true") != std::string::npos);
-				CHECK(json.find("\"trusted_pitch\":false") != std::string::npos);
-				CHECK(json.find("\"trusted\":false") != std::string::npos);
-				CHECK(json.find("\"acc_trusted_yaw\":true") != std::string::npos);
-				CHECK(json.find("\"acc_trusted_pitch\":false") != std::string::npos);
-				CHECK(json.find("\"perunit_freeze_ms_yaw\":") != std::string::npos);
-				CHECK(json.find("\"perunit_freeze_ms_pitch\":0") != std::string::npos);
+				for (int i = 0; i < 16; ++i)
+				{
+					tick += 16;
+					pitchCal.Measure(20.0, 20.0 * kPitchAim, false, tick);
+				}
+				CHECK(pitchCal.Mode() == AxisMode::Aim);
+				CHECK(std::abs(pitchCal.Scale(AxisMode::Normal) - kPitchNormal) < 1e-6);
+				CHECK(std::abs(pitchCal.Scale(AxisMode::Aim) - kPitchAim) < 1e-6);
+				CHECK(pitchCal.ModeSwitches() == 1u);
 			}
 
-			// 10c. Reset mid-window (fg_reset, camera cut > kCameraJumpThresholdRad, and >100ms frame gap):
-			// clears accumulation window without touching m_perUnit or penalizing acc_trust
-			{
-				WarpProbeSession sess;
-				double yaw = 0.0;
-				const double pitch = 0.0;
-				uint64_t tick = 8000;
-				const auto vInit = buildRowMajorViewYUp(yaw, pitch, -1.0, -1.0, -1.0);
-				sess.ObserveFrame(vInit.data(), 0, 0, false, tick);
-
-				for (int i = 0; i < 48; ++i)
-				{
-					tick += 16;
-					const int64_t dx = (i % 3 == 0) ? 25 : ((i % 3 == 1) ? -19 : 31);
-					yaw += static_cast<double>(dx) * 0.0010;
-					const auto v = buildRowMajorViewYUp(yaw, pitch, -1.0, -1.0, -1.0);
-					sess.ObserveFrame(v.data(), dx, 0, false, tick);
-				}
-				const double learnedYaw = sess.YawCal().RawPerUnit();
-				CHECK(learnedYaw > 0.0);
-
-				// Ensure a partial K=3 window is open, then trigger fg_reset (resetHistory=true)
-				while (sess.YawCal().AccWindowCount() == 0u)
-				{
-					tick += 16;
-					yaw += 25.0 * 0.0010;
-					sess.ObserveFrame(buildRowMajorViewYUp(yaw, pitch, -1.0, -1.0, -1.0).data(), 25, 0, false, tick);
-				}
-				CHECK(sess.YawCal().AccWindowCount() > 0u);
-				const int accBeforeReset = sess.YawCal().AccTrust();
-
-				tick += 16;
-				sess.ObserveFrame(buildRowMajorViewYUp(yaw, pitch, -1.0, -1.0, -1.0).data(), 0, 0, true, tick);
-				CHECK(sess.YawCal().AccWindowCount() == 0u);
-				CHECK(std::abs(sess.YawCal().RawPerUnit() - learnedYaw) < 1e-9);
-				CHECK(sess.YawCal().AccTrust() == std::min(accBeforeReset, kSoftResetTrustCap));
-
-				// Re-open partial window, then trigger camera cut (> kCameraJumpThresholdRad)
-				tick += 16;
-				yaw += 25.0 * 0.0010;
-				sess.ObserveFrame(buildRowMajorViewYUp(yaw, pitch, -1.0, -1.0, -1.0).data(), 25, 0, false, tick);
-				CHECK(sess.YawCal().AccWindowCount() > 0u);
-
-				tick += 16;
-				yaw += 0.9; // > kCameraJumpThresholdRad (0.61)
-				sess.ObserveFrame(buildRowMajorViewYUp(yaw, pitch, -1.0, -1.0, -1.0).data(), 0, 0, false, tick);
-				CHECK(sess.YawCal().AccWindowCount() == 0u);
-				CHECK(std::abs(sess.YawCal().RawPerUnit() - learnedYaw) < 1e-9);
-				CHECK(sess.YawCal().AccTrust() <= kSoftResetTrustCap);
-				const int accAfterCut = sess.YawCal().AccTrust();
-
-				// Re-open partial window, then pause > 100ms (menu / alt-tab)
-				tick += 16;
-				yaw += 25.0 * 0.0010;
-				sess.ObserveFrame(buildRowMajorViewYUp(yaw, pitch, -1.0, -1.0, -1.0).data(), 25, 0, false, tick);
-				CHECK(sess.YawCal().AccWindowCount() > 0u);
-
-				tick += 150; // > kAccMaxFrameGapMs (100ms)
-				sess.ObserveFrame(buildRowMajorViewYUp(yaw, pitch, -1.0, -1.0, -1.0).data(), 0, 0, false, tick);
-				CHECK(sess.YawCal().AccWindowCount() == 0u);
-				CHECK(std::abs(sess.YawCal().RawPerUnit() - learnedYaw) < 1e-9);
-				// A pause is not a reset: the window is emptied, the trust stays
-				CHECK(sess.YawCal().AccTrust() == accAfterCut);
-			}
-
-			// 10d. auto_turn mid-window clears the accumulation window without touching m_perUnit
+			// 10c. +-12% noise over 200 frames -> mode_switches == 0
 			{
 				AxisCalibrator cal;
-				uint64_t tick = 12000;
-				for (int i = 0; i < 45; ++i)
+				uint64_t tick = 3000;
+				static constexpr double kNoise[8] = { 0.88, 1.12, 0.94, 1.07, 0.90, 1.10, 0.96, 1.04 };
+				for (int i = 0; i < 200; ++i)
+				{
+					tick += 16;
+					cal.Measure(24.0, 24.0 * 0.0010 * kNoise[i % 8], false, tick);
+				}
+				CHECK(cal.IsTrusted());
+				CHECK(cal.Mode() == AxisMode::Normal);
+				CHECK(!cal.IsScaleKnown(AxisMode::Aim));
+				CHECK(cal.ModeSwitches() == 0u);
+			}
+
+			// 10d. Full 5-row EvaluateAxisLatch truth table + +-0.1 -> +-0.035 clamp
+			{
+				const auto rUntrusted = EvaluateAxisLatch(AxisLatchInputs{ false, 0, false, 0.001, 0.01 });
+				CHECK(!rUntrusted.allowed && rUntrusted.warpRad == 0.0 && std::strcmp(rUntrusted.reason, "untrusted") == 0);
+
+				const auto rFrozen = EvaluateAxisLatch(AxisLatchInputs{ true, kLatchMaxFreezeMs + 1, false, 0.001, 0.01 });
+				CHECK(!rFrozen.allowed && rFrozen.warpRad == 0.0 && std::strcmp(rFrozen.reason, "frozen") == 0);
+
+				const auto rMode = EvaluateAxisLatch(AxisLatchInputs{ true, kLatchMaxFreezeMs, true, 0.001, 0.01 });
+				CHECK(!rMode.allowed && rMode.warpRad == 0.0 && std::strcmp(rMode.reason, "mode_switch") == 0);
+
+				const auto rClampPos = EvaluateAxisLatch(AxisLatchInputs{ true, 100, false, 0.001, 0.1 });
+				CHECK(rClampPos.allowed && std::abs(rClampPos.warpRad - kWarpLatchMaxRad) < 1e-9 &&
+					std::strcmp(rClampPos.reason, "clamped") == 0);
+
+				const auto rClampNeg = EvaluateAxisLatch(AxisLatchInputs{ true, 100, false, 0.001, -0.1 });
+				CHECK(rClampNeg.allowed && std::abs(rClampNeg.warpRad - (-kWarpLatchMaxRad)) < 1e-9 &&
+					std::strcmp(rClampNeg.reason, "clamped") == 0);
+
+				const auto rOk = EvaluateAxisLatch(AxisLatchInputs{ true, 100, false, 0.001, -0.02 });
+				CHECK(rOk.allowed && std::abs(rOk.warpRad - (-0.02)) < 1e-9 &&
+					std::strcmp(rOk.reason, "ok") == 0);
+			}
+
+			// 10e. SoftReset preserves scales & mode, caps trust <= 5, clears m_recent; Reset clears all
+			{
+				AxisCalibrator cal;
+				uint64_t tick = 4000;
+				for (int i = 0; i < 20; ++i)
 				{
 					tick += 16;
 					cal.Measure(25.0, 25.0 * 0.0010, false, tick);
 				}
-				const double learned = cal.RawPerUnit();
-				const int accBefore = cal.AccTrust();
-				CHECK(cal.IsAccTrusted());
+				for (int i = 0; i < 16; ++i)
+				{
+					tick += 16;
+					cal.Measure(25.0, 25.0 * 0.00055, false, tick);
+				}
+				for (int i = 0; i < 12; ++i)
+				{
+					tick += 16;
+					cal.Measure(25.0, 25.0 * 0.00055, false, tick);
+				}
+				CHECK(cal.Mode() == AxisMode::Aim);
+				CHECK(cal.Trust() >= kTrustOn);
+				CHECK(cal.RecentCount() == 4u);
 
-				// Open partial K=3 window (1 frame)
-				tick += 16;
-				cal.Measure(25.0, 0.50 * 25.0 * 0.0010, false, tick);
-				CHECK(cal.AccWindowCount() == 1u);
+				cal.SoftReset();
+				CHECK(cal.Mode() == AxisMode::Aim);
+				CHECK(cal.IsScaleKnown(AxisMode::Normal) && cal.IsScaleKnown(AxisMode::Aim));
+				CHECK(std::abs(cal.Scale(AxisMode::Normal) - 0.0010) < 1e-6);
+				CHECK(std::abs(cal.Scale(AxisMode::Aim) - 0.00055) < 1e-6);
+				CHECK(cal.Trust() <= kSoftResetTrustCap);
+				CHECK(cal.RecentCount() == 0u);
 
-				// Camera rotates on its own (delta=0, |angle| > kAutoTurnAngleThresholdRad, allowAutoTurn=true)
-				tick += 16;
-				cal.Measure(0.0, 0.04, true, tick);
-				CHECK(cal.AutoTurns() == 1u);
-				CHECK(cal.AccWindowCount() == 0u);
-				CHECK(std::abs(cal.RawPerUnit() - learned) < 1e-9);
-				CHECK(cal.AccTrust() == accBefore);
+				cal.Reset();
+				CHECK(cal.Mode() == AxisMode::Normal);
+				CHECK(!cal.IsKnown());
+				CHECK(!cal.IsScaleKnown(AxisMode::Normal) && !cal.IsScaleKnown(AxisMode::Aim));
+				CHECK(cal.Scale(AxisMode::Normal) == 0.0 && cal.Scale(AxisMode::Aim) == 0.0);
+				CHECK(cal.Trust() == 0);
+				CHECK(cal.ModeSwitches() == 0u);
+				CHECK(cal.RecentCount() == 0u);
+			}
+
+			// 10f. >100ms frame gap calls NoteGap (clears m_recent, keeps trust/scale), PerUnitFreezeMs & JSON latch counter reset
+			{
+				WarpProbeSession sess;
+				double yaw = 0.0;
+				const double pitch = 0.0;
+				uint64_t tick = 6000;
+				sess.ObserveFrame(buildRowMajorViewYUp(yaw, pitch, -1.0, -1.0, -1.0).data(), 0, 0, false, tick);
+
+				for (int i = 0; i < 30; ++i)
+				{
+					tick += 16;
+					const int64_t dx = (i % 3 == 0) ? 28 : ((i % 3 == 1) ? -22 : 32);
+					yaw += static_cast<double>(dx) * 0.0011;
+					sess.ObserveFrame(buildRowMajorViewYUp(yaw, pitch, -1.0, -1.0, -1.0).data(), dx, 0, false, tick);
+				}
+				CHECK(sess.YawCal().IsTrusted());
+				CHECK(sess.YawCal().RecentCount() == 4u);
+				const int trustBeforeGap = sess.YawCal().Trust();
+				const double scaleBeforeGap = sess.YawCal().RawPerUnit();
+
+				// Pause > kFrameGapMs (100ms): NoteGap clears m_recent, preserves trust & scale
+				tick += 150;
+				sess.ObserveFrame(buildRowMajorViewYUp(yaw, pitch, -1.0, -1.0, -1.0).data(), 0, 0, false, tick);
+				CHECK(sess.YawCal().RecentCount() == 0u);
+				CHECK(sess.YawCal().Trust() == trustBeforeGap);
+				CHECK(std::abs(sess.YawCal().RawPerUnit() - scaleBeforeGap) < 1e-9);
+				CHECK(sess.YawCal().PerUnitFreezeMs(tick) >= 150u);
+
+				const std::string json1 = sess.FormatJson(tick);
+				CHECK(json1.find("\"acc_trusted") == std::string::npos);
+				CHECK(json1.find("\"mode_yaw\":\"normal\"") != std::string::npos);
+				CHECK(json1.find("\"mode_pitch\":\"normal\"") != std::string::npos);
+				CHECK(json1.find("\"scale_yaw_normal\":") != std::string::npos);
+				CHECK(json1.find("\"scale_yaw_aim\":0.0000000") != std::string::npos);
+				CHECK(json1.find("\"mode_switches\":0") != std::string::npos);
+				CHECK(json1.find("\"latch_yaw_ok\":") != std::string::npos);
+				// The camera follows the mouse in the same frame here (lag 0): nothing is left to warp, so no frame counts
+				CHECK(json1.find("\"latch_yaw_ok\":0,") != std::string::npos);
+				CHECK(json1.find("\"latch_pitch_untrusted\":") != std::string::npos);
+
+				// Subsequent FormatJson with no new frames reports zeroed latch counters
+				const std::string json2 = sess.FormatJson(tick);
+				CHECK(json2.find("\"latch_yaw_ok\":0") != std::string::npos);
+				CHECK(json2.find("\"latch_yaw_untrusted\":0") != std::string::npos);
+				CHECK(json2.find("\"latch_pitch_untrusted\":0") != std::string::npos);
 			}
 		}
 	}

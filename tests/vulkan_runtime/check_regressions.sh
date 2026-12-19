@@ -6,6 +6,7 @@ root="$(cd "$here/../.." && pwd)"
 build="$(mktemp -d)"
 trap 'rm -rf "$build"' EXIT
 printf '#include "Windows.h"\n' > "$build/windows.h"
+if [[ "${XEFG_REGRESS_PY_ONLY:-0}" != "1" ]]; then
 common=(-std=c++20 -g -fsanitize=address,undefined -fno-sanitize-recover=all
     -I "$root/src" -I "$here/stubs")
 g++ "${common[@]}" "$here/feature_chain_test.cpp" -o "$build/feature-chain"
@@ -22,6 +23,9 @@ g++ "${common[@]}" -fno-sanitize=address -I "$build" -ffunction-sections -fdata-
 g++ "${common[@]}" -I "$build" -DNOMINMAX -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN \
     "$here/runtime_layout_test.cpp" -o "$build/runtime-layout"
 "$build/runtime-layout"
+else
+    echo "skip: C++ harnesses (XEFG_REGRESS_PY_ONLY=1)"
+fi
 
 # Ensure Discover checks GetProcAddress range, calls OriginalXeFgExport, and Image::Read restores hooked prologue bytes.
 python3 - <<PY
@@ -927,16 +931,18 @@ assert 'StallWatchdog::RecordGpuWait("xvk_sync_wait", this, value);' in sync_wai
 assert 'StallWatchdog::ClearGpuWait("xvk_sync_wait", fence, value);' in sync_wait_body
 assert 'stalled >1s (' in sync_wait_body and bs + '"site' + bs + '":' + bs + '"xvk_sync_wait' + bs + '"' in sync_wait_body
 
-# v17r125: warp probe B1 parallel logging (per-axis trust, K=3 accumulated trust, perunit_freeze_ms)
-for tok in ("kAccWindow = 3", "kAccMaxFrameGapMs = 100ull", "trusted_yaw", "trusted_pitch",
-            "acc_trust_yaw", "acc_trust_pitch", "acc_trusted_yaw", "acc_trusted_pitch",
-            "perunit_freeze_ms_yaw", "perunit_freeze_ms_pitch", "ClearAccWindow()"):
-    assert tok in wpp, f"missing v17r125 token: {tok}"
+# v17r127: warp probe B2 (per-axis latch + 2-slot Normal/Aim scales, K=3 acc removed)
+for tok in ("kFrameGapMs = 100ull", "trusted_yaw", "trusted_pitch",
+            "perunit_freeze_ms_yaw", "perunit_freeze_ms_pitch",
+            "mode_yaw", "latch_yaw_ok", "kWarpLatchMaxRad = 0.035",
+            "kLatchMaxFreezeMs = 2000ull", "EvaluateAxisLatch("):
+    assert tok in wpp, f"missing v17r127 token: {tok}"
+assert "acc_trusted" not in wpp, "v17r127 must remove K=3 acc_trusted fields"
 
 # v17r126: XEFG_VK_PACING=force yields to hardware metering; unused pacing helpers removed
-vh = Path("$root/src/vulkan/VulkanHost.cpp").read_text()
-assert bs + '"hw_metering_active' + bs + '"' in vh, "VulkanHost.cpp must log hw_metering_active when Force yields to hardware metering"
-assert "VulkanPolicy::ResolveCpuPacer(" in vh, "VulkanHost.cpp must delegate PacingActive decision to VulkanPolicy::ResolveCpuPacer"
+vh_v126 = Path("$root/src/vulkan/VulkanHost.cpp").read_text()
+assert bs + '"hw_metering_active' + bs + '"' in vh_v126, "VulkanHost.cpp must log hw_metering_active when Force yields to hardware metering"
+assert "VulkanPolicy::ResolveCpuPacer(" in vh_v126, "VulkanHost.cpp must delegate PacingActive decision to VulkanPolicy::ResolveCpuPacer"
 assert not (Path("$root/src/pacing/CadenceClock.h")).exists(), "CadenceClock.h must be removed"
 PY
 
