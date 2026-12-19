@@ -2127,6 +2127,10 @@ bool FrameGenerator::CreateContext()
 			xefg_wmma::SetActiveResolution(settings.width, settings.height);
 			xefg_wmma::SetEnabled(useWmmaNow);
 			context = std::move(parked->context);
+			context->gameReadsDoneGen = ++nextGameReadsDoneGen;
+			context->gameReadsDoneSet = false;
+			context->gameReadsDoneReason = "none";
+			context->lastUsedIntelBridge = false;
 			context->retiredForReplacement = false;
 			context->pairValid = false;
 			context->ClearMfgDirectPair();
@@ -2372,6 +2376,10 @@ bool FrameGenerator::CreateContext()
 			retiredOld = std::move(context);
 		}
 		context = std::move(newContext);
+		context->gameReadsDoneGen = ++nextGameReadsDoneGen;
+		context->gameReadsDoneSet = false;
+		context->gameReadsDoneReason = "none";
+		context->lastUsedIntelBridge = false;
 		if (UseWmmaBridge(settings.model, D3D12VulkanWmma::Active()))
 		{
 			const D3D12VulkanWmma::ContextSettings vkSettings{
@@ -4355,6 +4363,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		VulkanPolicy::ShouldUseIntelNativeDirectQueueBridge(
 			settings.model, XeFGXmxModel, execCmdType == D3D12_COMMAND_LIST_TYPE_COMPUTE,
 			needsPostHudComposite, needsSplitCompare, envDirectQueueMode < 0, envDirectQueueMode > 0);
+	context->lastUsedIntelBridge = useIntelDirectBridge;
 
 	// C1a (v17r117): opt-in MFG direct-write to game output at frameIndex == 1 (XEFG_MFG_DIRECT_OUTPUT=1).
 	// Decided once at frameIndex == 1 and held across the entire pair via context->mfgDirectArray.
@@ -5335,6 +5344,17 @@ void FrameGenerator::NativeExecBench::ResolvePair(ID3D12GraphicsCommandList* cmd
 	slotRoute[slot] = route;
 }
 
+FrameGenerator::RealSourceRef FrameGenerator::RealSourceForLaterEval(
+	uint32_t evalFrameIndex, ID3D12Resource* gameBackbuffer) const noexcept
+{
+	if (context && context->gameReadsDoneSet && evalFrameIndex > 1u &&
+		context->frames[context->current].backbuffer)
+	{
+		return { context->frames[context->current].backbuffer.Get(), XeFGInputState, true };
+	}
+	return { gameBackbuffer, BackbufferState, false };
+}
+
 NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params)
 {
 	StallWatchdog::ScopedEvaluate stallEvaluateScope;
@@ -5374,6 +5394,22 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	float interpolationTime = params.GetOr<float>("DLSSG.InterpolationTime", 0.0f);
 	if (!(interpolationTime > 0.0f && interpolationTime < 1.0f) || !XeFG::SupportsInterpolationTime())
 		interpolationTime = 0.0f;
+
+	auto setInputsCapturedParam = [&](uint32_t val) noexcept {
+		// NGX param map is writable; upstream writes InputsCaptured the same way
+		const_cast<NGXParameter&>(params).Set("OptiScaler.DLSSG.InputsCaptured", val);
+	};
+	setInputsCapturedParam(0u);
+
+	auto recordGameReadsDone = [&](const game_reads_done::Decision& dec, bool recordSet) noexcept {
+		if (lastGameReadsDoneReason == nullptr || std::strcmp(lastGameReadsDoneReason, dec.reason) != 0)
+		{
+			lastGameReadsDoneReason = dec.reason;
+			Log::Info("{}", game_reads_done::FormatDecisionJson(dec));
+		}
+		if (recordSet)
+			gameReadsDoneTracker.RecordSet(dec);
+	};
 
 	if (!backbuffer || (!output && interpolationTime == 0.0f))
 	{
@@ -5480,6 +5516,39 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		mfgCopiesVerifier.pendingIdx1 = false;
 	}
 
+	if (earlyIndex == 1u)
+	{
+		pairGameReadsDoneSet = false;
+		pairGameReadsDoneGen = 0u;
+		pairGameReadsDoneDroppedLogged = false;
+	}
+	else if (pairGameReadsDoneSet)
+	{
+		game_reads_done::LaterEvalInput leIn{};
+		leIn.frameIndex = earlyIndex;
+		leIn.pairDoneSet = pairGameReadsDoneSet;
+		leIn.pairDoneGen = pairGameReadsDoneGen;
+		leIn.hasContext = (context != nullptr);
+		leIn.contextGen = context ? context->gameReadsDoneGen : 0u;
+		leIn.pairValid = context ? context->pairValid : false;
+		leIn.hasCapturedBackbuffer = (context != nullptr && context->frames[context->current].backbuffer != nullptr);
+		setInputsCapturedParam(1u);
+		if (game_reads_done::ResolveLaterEval(leIn) == game_reads_done::LaterEvalAction::DropLeaveOutput)
+		{
+			if (!pairGameReadsDoneDroppedLogged)
+			{
+				pairGameReadsDoneDroppedLogged = true;
+				gameReadsDoneTracker.RecordSetDropped();
+				lastGameReadsDoneReason = "set_dropped";
+				Log::Info("{}", "game_reads_done {\"inputs_captured\":1,\"overlap_eligible\":false,\"reason\":\"set_dropped\"}");
+			}
+			game_reads_done::SummaryWindow grdSummary{};
+			if (gameReadsDoneTracker.MaybeFlush(evalNowMs, grdSummary))
+				Log::Info("{}", game_reads_done::FormatSummaryJson(grdSummary));
+			return NGX_SUCCESS;
+		}
+	}
+
 	bool didOutputRealCopy = false;
 	bool didCaptureCopy = false;
 	bool didGeneratedCopy = false;
@@ -5487,7 +5556,10 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	{
 		if (earlyInterpEnabled && abProfiler.IsActive())
 			abProfiler.BeginStage(cmdList, earlyIndex - 1u, xefg_ab::StageSpan::OutputRealCopy);
-		Copy(cmdList, outputReal, OutputState, backbuffer, BackbufferState);
+		const auto realSrc = RealSourceForLaterEval(earlyIndex, backbuffer);
+		Copy(cmdList, outputReal, OutputState, realSrc.resource, realSrc.state);
+		if (realSrc.redirected)
+			gameReadsDoneTracker.RecordRedirectedReal();
 		if (earlyInterpEnabled && abProfiler.IsActive())
 			abProfiler.EndStage(cmdList, earlyIndex - 1u, xefg_ab::StageSpan::OutputRealCopy);
 		didOutputRealCopy = true;
@@ -5527,6 +5599,8 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 				f.valid = false;
 			context->pairValid = false;
 			context->ClearMfgDirectPair();
+			context->gameReadsDoneSet = false;
+			context->gameReadsDoneReason = "interp_off";
 			context->resumeReset = true;
 			++context->shareFlowsGeneration;
 			if (warp_probe::IsEnabled())
@@ -5582,6 +5656,16 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 			Log::Info("{}", evalDiag.FormatSummary("D3D12"));
 			completionStamp.LogAndReset("periodic");
 		}
+		{
+			game_reads_done::Inputs grdOff{};
+			grdOff.hasContext = (context != nullptr);
+			grdOff.hasXefgHandle = (context != nullptr && context->handle != nullptr);
+			grdOff.interpEnabled = false;
+			recordGameReadsDone(game_reads_done::Decide(grdOff), earlyIndex == 1u);
+			game_reads_done::SummaryWindow grdSummary{};
+			if (gameReadsDoneTracker.MaybeFlush(evalNowMs, grdSummary))
+				Log::Info("{}", game_reads_done::FormatSummaryJson(grdSummary));
+		}
 		return NGX_SUCCESS;
 	}
 	idleOffFrames = 0u;
@@ -5589,6 +5673,12 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	if (!params.GetOr<ID3D12Resource*>("DLSSG.Depth", nullptr) ||
 		!params.GetOr<ID3D12Resource*>("DLSSG.MVecs", nullptr))
 	{
+		game_reads_done::Inputs grdMiss{};
+		grdMiss.hasContext = (context != nullptr);
+		grdMiss.hasXefgHandle = (context != nullptr && context->handle != nullptr);
+		grdMiss.interpEnabled = true;
+		grdMiss.hasAllInputs = false;
+		recordGameReadsDone(game_reads_done::Decide(grdMiss), earlyIndex == 1u);
 		Log::Error("Missing depth or motion vectors");
 		return NGX_FAIL_INVALID_PARAMETER;
 	}
@@ -5806,6 +5896,67 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	const auto result = (!wmmaExitPending && frameIndex <= effectiveCount)
 		? Interpolate(cmdList, output, targetDesc, frameIndex, effectiveCount, interpolationTime, callerRecording, outputReal, backbuffer)
 		: InterpolateResult::Cooldown;
+	if (frameIndex == 1u)
+	{
+		game_reads_done::Inputs grdIn{};
+		grdIn.hasContext = (context != nullptr);
+		grdIn.hasXefgHandle = (context != nullptr && context->handle != nullptr);
+		grdIn.interpEnabled = enableInterpFlag;
+		grdIn.hasAllInputs = true;
+		ID3D12Resource* capturedBb = (context != nullptr) ? context->frames[context->current].backbuffer.Get() : nullptr;
+		grdIn.captureOk = (context != nullptr && context->frames[context->current].valid && capturedBb != nullptr);
+		const auto bbDesc = backbuffer->GetDesc();
+		// Upstream keeps 0 only for a 16-bit float backbuffer *without* a context; an HDR game with a
+		// live context must not be blocked here (that would report 0 for every scRGB title).
+		grdIn.fp16NoContext = (context == nullptr) &&
+			((TypedFormat(bbDesc.Format) == DXGI_FORMAT_R16G16B16A16_FLOAT) ||
+			 (settings.format == DXGI_FORMAT_R16G16B16A16_FLOAT));
+		bool copyMatches = (capturedBb != nullptr);
+		if (copyMatches)
+		{
+			const auto capDesc = capturedBb->GetDesc();
+			if (output)
+			{
+				const auto outDescCheck = output->GetDesc();
+				copyMatches &= (capDesc.Width == outDescCheck.Width && capDesc.Height == outDescCheck.Height &&
+					TypedFormat(capDesc.Format) == TypedFormat(outDescCheck.Format));
+			}
+			if (outputReal)
+			{
+				const auto realDescCheck = outputReal->GetDesc();
+				copyMatches &= (capDesc.Width == realDescCheck.Width && capDesc.Height == realDescCheck.Height &&
+					TypedFormat(capDesc.Format) == TypedFormat(realDescCheck.Format));
+			}
+		}
+		grdIn.copyMatchesOutput = copyMatches;
+		if (context && output && context->hasOutputInterpolatedSubrect)
+		{
+			const auto outDescCheck = output->GetDesc();
+			if (VulkanPolicy::IsStrictSubrect(context->outputInterpolatedSubrect,
+				static_cast<uint32_t>(outDescCheck.Width), outDescCheck.Height))
+			{
+				grdIn.strictSubrectMismatch = !copyMatches ||
+					(bbDesc.Width != outDescCheck.Width || bbDesc.Height != outDescCheck.Height ||
+					 TypedFormat(bbDesc.Format) != TypedFormat(outDescCheck.Format));
+			}
+		}
+		grdIn.verifyOn = sMfgCopiesVerifyEnv;
+		grdIn.mfgDirectPair = (context != nullptr && context->mfgDirectPair);
+		grdIn.intelBridge = (context != nullptr && context->lastUsedIntelBridge);
+		grdIn.vkWmmaBridge = (currentExecRoute == ActiveExecRoute::VulkanWmma);
+		grdIn.vkd3d = vkd3dInterop;
+
+		const auto grdDec = game_reads_done::Decide(grdIn);
+		if (context)
+		{
+			context->gameReadsDoneSet = grdDec.done;
+			context->gameReadsDoneReason = grdDec.reason;
+		}
+		pairGameReadsDoneSet = grdDec.done;
+		pairGameReadsDoneGen = context ? context->gameReadsDoneGen : 0u;
+		setInputsCapturedParam(grdDec.done ? 1u : 0u);
+		recordGameReadsDone(grdDec, /*recordSet=*/true);
+	}
 	{
 		auto toDiagOutcome = [](InterpolateResult r) noexcept {
 			switch (r)
@@ -6057,13 +6208,16 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 				if (context->hasOutputInterpolatedSubrect &&
 					VulkanPolicy::IsStrictSubrect(context->outputInterpolatedSubrect, outW, outH))
 				{
-					if (backbuffer && output != backbuffer)
+					const auto borderSrc = RealSourceForLaterEval(frameIndex, backbuffer);
+					if (borderSrc.resource && output != borderSrc.resource)
 					{
-						const auto bbDesc = backbuffer->GetDesc();
+						const auto bbDesc = borderSrc.resource->GetDesc();
 						if (bbDesc.Width == outDesc.Width && bbDesc.Height == outDesc.Height &&
 							TypedFormat(bbDesc.Format) == TypedFormat(outDesc.Format))
 						{
-							Copy(cmdList, output, OutputState, backbuffer, BackbufferState);
+							Copy(cmdList, output, OutputState, borderSrc.resource, borderSrc.state);
+							if (borderSrc.redirected)
+								gameReadsDoneTracker.RecordRedirectedBorder();
 						}
 						else
 						{
@@ -6089,7 +6243,10 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		else
 		{
 			Log::ScopedDredEvent dredSkipCopy(cmdList, L"dlssg-to-xefg: skip-copy");
-			Copy(cmdList, output, OutputState, backbuffer, BackbufferState);
+			const auto skipSrc = RealSourceForLaterEval(frameIndex, backbuffer);
+			Copy(cmdList, output, OutputState, skipSrc.resource, skipSrc.state);
+			if (skipSrc.redirected)
+				gameReadsDoneTracker.RecordRedirectedSkip();
 		}
 	}
 
@@ -6129,6 +6286,8 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		copySample.didDirectFirst = (context != nullptr && frameIndex == 1 && effectiveCount > 1 &&
 			context->mfgDirectPair && context->directOutput && result == InterpolateResult::Interpolated);
 		copySample.directFirstReason = (context != nullptr && context->mfgDirectReason) ? context->mfgDirectReason : "none";
+		copySample.gameReadsDoneReason = (lastGameReadsDoneReason && lastGameReadsDoneReason[0] != '\0')
+			? lastGameReadsDoneReason : "none";
 		xefg_mfg_copies::WindowSummary copySummary{};
 		if (mfgCopiesTracker.RecordEval(copySample, evalNowMs, copySummary))
 		{
@@ -6140,6 +6299,9 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 				: "none";
 			Log::Info("{}", xefg_mfg_copies::FormatSummaryJson(copySummary, outFmt, realFmt));
 		}
+		game_reads_done::SummaryWindow grdSummary{};
+		if (gameReadsDoneTracker.MaybeFlush(evalNowMs, grdSummary))
+			Log::Info("{}", game_reads_done::FormatSummaryJson(grdSummary));
 	}
 
 	completionStamp.RecordAndPoll(device.Get(), cmdList);

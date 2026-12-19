@@ -25,6 +25,7 @@
 #include "vulkan/VulkanDp4aPolicy.h"
 #include "MfgPort/NetworkPortPolicy.h"
 #include "MfgPort/HagsPolicy.h"
+#include "GameReadsDonePolicy.h"
 #include "WarpProbePolicy.h"
 #include "QueueProbePolicy.h"
 #include "MfgPort/Dp4aShaders/PortDot.h"
@@ -8316,6 +8317,158 @@ int main()
 
 			const std::string jDone = FormatDoneJson(123u);
 			CHECK(jDone == "queue_probe {\"state\":\"done\",\"lines\":123}");
+		}
+	}
+
+	// v17r120 (Step 1): GameReadsDonePolicy — shared invariant for OptiScaler InputsCaptured + future O1 overlap
+	{
+		using namespace game_reads_done;
+
+		auto makeOk = []() noexcept {
+			Inputs in{};
+			in.hasContext = true;
+			in.hasXefgHandle = true;
+			in.interpEnabled = true;
+			in.captureOk = true;
+			in.hasAllInputs = true;
+			in.fp16NoContext = false;
+			in.copyMatchesOutput = true;
+			in.strictSubrectMismatch = false;
+			in.verifyOn = false;
+			in.mfgDirectPair = false;
+			in.intelBridge = false;
+			in.vkWmmaBridge = false;
+			in.vkd3d = false;
+			return in;
+		};
+
+		// All-good case -> done=true, reason="ok"
+		{
+			const auto d = Decide(makeOk());
+			CHECK(d.done);
+			CHECK(std::strcmp(d.reason, "ok") == 0);
+			const std::string j = FormatDecisionJson(d);
+			CHECK(j == "game_reads_done {\"inputs_captured\":1,\"overlap_eligible\":true,\"reason\":\"ok\"}");
+		}
+
+		// Individual reason checks
+		{ auto in = makeOk(); in.hasContext = false; const auto d = Decide(in); CHECK(!d.done && std::strcmp(d.reason, "no_context") == 0); }
+		{ auto in = makeOk(); in.hasXefgHandle = false; const auto d = Decide(in); CHECK(!d.done && std::strcmp(d.reason, "no_context") == 0); }
+		{ auto in = makeOk(); in.interpEnabled = false; const auto d = Decide(in); CHECK(!d.done && std::strcmp(d.reason, "interp_off") == 0); }
+		{ auto in = makeOk(); in.hasAllInputs = false; const auto d = Decide(in); CHECK(!d.done && std::strcmp(d.reason, "missing_input") == 0); }
+		{ auto in = makeOk(); in.captureOk = false; const auto d = Decide(in); CHECK(!d.done && std::strcmp(d.reason, "capture_failed") == 0); }
+		{ auto in = makeOk(); in.fp16NoContext = true; const auto d = Decide(in); CHECK(!d.done && std::strcmp(d.reason, "fp16_no_context") == 0); }
+		{ auto in = makeOk(); in.copyMatchesOutput = false; const auto d = Decide(in); CHECK(!d.done && std::strcmp(d.reason, "copy_mismatch") == 0); }
+		{ auto in = makeOk(); in.strictSubrectMismatch = true; const auto d = Decide(in); CHECK(!d.done && std::strcmp(d.reason, "subrect_mismatch") == 0); }
+		{ auto in = makeOk(); in.verifyOn = true; const auto d = Decide(in); CHECK(!d.done && std::strcmp(d.reason, "verify_on") == 0); }
+		{ auto in = makeOk(); in.mfgDirectPair = true; const auto d = Decide(in); CHECK(!d.done && std::strcmp(d.reason, "mfg_direct") == 0); }
+		{ auto in = makeOk(); in.intelBridge = true; const auto d = Decide(in); CHECK(!d.done && std::strcmp(d.reason, "intel_bridge") == 0); }
+		{ auto in = makeOk(); in.vkWmmaBridge = true; const auto d = Decide(in); CHECK(!d.done && std::strcmp(d.reason, "vk_wmma_bridge") == 0); }
+		{ auto in = makeOk(); in.vkd3d = true; const auto d = Decide(in); CHECK(!d.done && std::strcmp(d.reason, "vkd3d") == 0); }
+
+		// Priority order checks
+		{
+			auto in = makeOk();
+			in.verifyOn = true;
+			in.intelBridge = true;
+			const auto d = Decide(in);
+			CHECK(!d.done && std::strcmp(d.reason, "verify_on") == 0);
+		}
+		{
+			auto in = makeOk();
+			in.hasContext = false;
+			in.interpEnabled = false;
+			const auto d = Decide(in);
+			CHECK(!d.done && std::strcmp(d.reason, "no_context") == 0);
+		}
+		{
+			auto in = makeOk();
+			in.captureOk = false;
+			in.fp16NoContext = true;
+			const auto d = Decide(in);
+			CHECK(!d.done && std::strcmp(d.reason, "capture_failed") == 0);
+		}
+		{
+			auto in = makeOk();
+			in.mfgDirectPair = true;
+			in.vkWmmaBridge = true;
+			in.vkd3d = true;
+			const auto d = Decide(in);
+			CHECK(!d.done && std::strcmp(d.reason, "mfg_direct") == 0);
+			const std::string j = FormatDecisionJson(d);
+			CHECK(j == "game_reads_done {\"inputs_captured\":0,\"overlap_eligible\":false,\"reason\":\"mfg_direct\"}");
+		}
+
+		// ResolveLaterEval: R1/R2/R3 redirection and mid-pair context reset drop
+		{
+			LaterEvalInput le{};
+			le.frameIndex = 1u;
+			le.pairDoneSet = true;
+			le.pairDoneGen = 5u;
+			le.hasContext = true;
+			le.contextGen = 5u;
+			le.pairValid = true;
+			le.hasCapturedBackbuffer = true;
+			CHECK(ResolveLaterEval(le) == LaterEvalAction::UseGameBackbuffer);
+
+			le.frameIndex = 2u;
+			CHECK(ResolveLaterEval(le) == LaterEvalAction::UseDllCopy);
+
+			le.pairDoneSet = false;
+			CHECK(ResolveLaterEval(le) == LaterEvalAction::UseGameBackbuffer);
+
+			le.pairDoneSet = true;
+			le.contextGen = 6u; // mid-pair context recreate
+			CHECK(ResolveLaterEval(le) == LaterEvalAction::DropLeaveOutput);
+
+			le.contextGen = 5u;
+			le.hasContext = false;
+			CHECK(ResolveLaterEval(le) == LaterEvalAction::DropLeaveOutput);
+
+			le.hasContext = true;
+			le.pairValid = false;
+			CHECK(ResolveLaterEval(le) == LaterEvalAction::DropLeaveOutput);
+
+			le.pairValid = true;
+			le.hasCapturedBackbuffer = false;
+			CHECK(ResolveLaterEval(le) == LaterEvalAction::DropLeaveOutput);
+		}
+
+		// 10s SummaryTracker + FormatSummaryJson
+		{
+			SummaryTracker tr;
+			SummaryWindow w{};
+			CHECK(!tr.MaybeFlush(1000u, w));
+			tr.RecordSet({ true, "ok" });
+			tr.RecordSet({ true, "ok" });
+			tr.RecordSet({ false, "intel_bridge" });
+			tr.RecordRedirectedReal();
+			tr.RecordRedirectedReal();
+			tr.RecordRedirectedSkip();
+			tr.RecordRedirectedBorder();
+			tr.RecordSetDropped();
+			CHECK(!tr.MaybeFlush(10999u, w));
+			CHECK(tr.MaybeFlush(11000u, w));
+			CHECK(w.sets == 3u && w.done == 2u);
+			CHECK(w.redirectedReal == 2u && w.redirectedSkip == 1u && w.redirectedBorder == 1u && w.setDropped == 1u);
+			CHECK(std::strcmp(w.topReason, "ok") == 0);
+			const std::string j = FormatSummaryJson(w);
+			CHECK(j == "game_reads_done_summary {\"sets\":3,\"done\":2,\"redirected_real\":2,\"redirected_skip\":1,\"redirected_border\":1,\"set_dropped\":1,\"top_reason\":\"ok\"}");
+		}
+
+		// mfg_copies JSON includes "game_reads_done"
+		{
+			xefg_mfg_copies::MfgCopiesTracker mct;
+			xefg_mfg_copies::EvalSample s{};
+			s.frameIndex = 1u;
+			s.frameCount = 2u;
+			s.gameReadsDoneReason = "ok";
+			xefg_mfg_copies::WindowSummary sum{};
+			CHECK(!mct.RecordEval(s, 1000u, sum));
+			s.gameReadsDoneReason = "intel_bridge";
+			CHECK(mct.RecordEval(s, 12000u, sum));
+			const std::string j = xefg_mfg_copies::FormatSummaryJson(sum, "R8G8B8A8_UNORM", "none");
+			CHECK(j.find("\"game_reads_done\":\"intel_bridge\"") != std::string::npos);
 		}
 	}
 

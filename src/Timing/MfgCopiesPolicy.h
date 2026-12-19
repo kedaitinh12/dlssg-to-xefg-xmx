@@ -34,6 +34,7 @@ struct EvalSample
 	uintptr_t outputPtr = 0u;
 	bool didDirectFirst = false;
 	const char* directFirstReason = "none";
+	const char* gameReadsDoneReason = "none";
 };
 
 struct WindowSummary
@@ -57,6 +58,7 @@ struct WindowSummary
 	uint64_t generatedCopies = 0u;
 	uint64_t directFirstCount = 0u;
 	const char* lastDirectFirstReason = "none";
+	const char* lastGameReadsDoneReason = "none";
 	uint64_t outPtrPairs = 0u;
 	uint64_t outPtrSameCount = 0u;
 	bool verifyEnabled = false;
@@ -113,6 +115,8 @@ inline std::string FormatSummaryJson(const WindowSummary& s, const char* outFmtN
 
 	const char* dfReason = (s.lastDirectFirstReason && s.lastDirectFirstReason[0] != '\0')
 		? s.lastDirectFirstReason : "none";
+	const char* grdReason = (s.lastGameReadsDoneReason && s.lastGameReadsDoneReason[0] != '\0')
+		? s.lastGameReadsDoneReason : "none";
 	const bool outPtrStable = (s.outPtrPairs > 0u) && (s.outPtrSameCount == s.outPtrPairs);
 
 	char buf[1024]{};
@@ -123,7 +127,7 @@ inline std::string FormatSummaryJson(const WindowSummary& s, const char* outFmtN
 		"\"out_uav\":%s,\"out_fmt\":\"%s\",\"out_real_uav\":%s,\"out_real_fmt\":\"%s\","
 		"\"copies_per_real\":{\"output_real\":%.2f,\"capture\":%.2f,\"generated\":%.2f},"
 		"\"copy_counts\":{\"output_real\":%llu,\"capture\":%llu,\"generated\":%llu},"
-		"\"direct_first\":%llu,\"direct_first_reason\":\"%s\",\"out_ptr_stable\":%s,",
+		"\"direct_first\":%llu,\"direct_first_reason\":\"%s\",\"out_ptr_stable\":%s,\"game_reads_done\":\"%s\",",
 		static_cast<unsigned long long>(s.realFrames),
 		static_cast<unsigned long long>(s.evals),
 		s.maxFrameCount + 1u,
@@ -144,7 +148,8 @@ inline std::string FormatSummaryJson(const WindowSummary& s, const char* outFmtN
 		static_cast<unsigned long long>(s.generatedCopies),
 		static_cast<unsigned long long>(s.directFirstCount),
 		dfReason,
-		outPtrStable ? "true" : "false");
+		outPtrStable ? "true" : "false",
+		grdReason);
 
 	std::string res = (n > 0) ? std::string(buf, static_cast<size_t>(n)) : std::string();
 	if (!s.verifyEnabled)
@@ -213,6 +218,8 @@ public:
 		}
 
 		++window_.evals;
+		if (sample.gameReadsDoneReason && sample.gameReadsDoneReason[0] != '\0')
+			window_.lastGameReadsDoneReason = sample.gameReadsDoneReason;
 		if (sample.frameCount > window_.maxFrameCount)
 			window_.maxFrameCount = sample.frameCount;
 

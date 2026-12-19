@@ -10,6 +10,7 @@
 #include "FgResetPolicy.h"
 #include "ContextLifecycle.h"
 #include "Timing/GpuProfiler.h"
+#include "GameReadsDonePolicy.h"
 #include "Timing/MfgCopiesPolicy.h"
 #include "HudTierPass.h"
 #include "vulkan/VulkanPolicy.h"
@@ -116,6 +117,11 @@ private:
 		bool mfgDirectPair = false;
 		const char* mfgDirectReason = "none";
 		void ClearMfgDirectPair();
+		// Step 1 (v17r120): shared game-reads-done state for OptiScaler InputsCaptured and future O1 overlap.
+		bool gameReadsDoneSet = false;
+		uint64_t gameReadsDoneGen = 0;
+		const char* gameReadsDoneReason = "none";
+		bool lastUsedIntelBridge = false;
 		VulkanPolicy::Subrect2D outputInterpolatedSubrect{};
 		bool hasOutputInterpolatedSubrect = false;
 		bool hudlessMismatchLogged = false;
@@ -353,6 +359,19 @@ private:
 	uint64_t profilerRealFrameSeq = 0;
 	bool abProfilerBeganThisPair = false;
 	xefg_mfg_copies::MfgCopiesTracker mfgCopiesTracker;
+	struct RealSourceRef
+	{
+		ID3D12Resource* resource = nullptr;
+		D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
+		bool redirected = false;
+	};
+	RealSourceRef RealSourceForLaterEval(uint32_t evalFrameIndex, ID3D12Resource* gameBackbuffer) const noexcept;
+	uint64_t nextGameReadsDoneGen = 0;
+	bool pairGameReadsDoneSet = false;
+	uint64_t pairGameReadsDoneGen = 0;
+	bool pairGameReadsDoneDroppedLogged = false;
+	const char* lastGameReadsDoneReason = nullptr;
+	game_reads_done::SummaryTracker gameReadsDoneTracker;
 	struct MfgCopiesVerifier
 	{
 		ComPtr<ID3D12Resource> tileBuf1;

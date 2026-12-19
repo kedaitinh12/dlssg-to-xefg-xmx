@@ -769,6 +769,29 @@ assert "if (!s.bridgeActive.load(" in qh_cpp, "unhooking probe must preserve Int
 assert "QueueHooks::EnsureProbeInstalled(" in fg_cpp and "QueueHooks::ScopedEvalProbe" in fg_cpp
 assert "QueueHooks::EnsureProbeInstalled(" in host_cpp and "QueueHooks::OnEvalStart(" in host_cpp and "QueueHooks::OnEvalEnd(" in host_cpp
 assert "QueueHooks::OnPresent(" in hpw_cpp
+
+# v17r120 (Step 1): GameReadsDonePolicy + OptiScaler.DLSSG.InputsCaptured
+grd_h = Path("$root/src/GameReadsDonePolicy.h").read_text()
+vcx_text = Path("$root/dlssg-to-xefg.vcxproj").read_text()
+assert "src" + chr(92) + "GameReadsDonePolicy.h" in vcx_text
+for _inc in ("NGX.h", "d3d12.h", "vulkan"):
+    assert _inc.lower() not in grd_h.lower(), f"GameReadsDonePolicy.h must not depend on {_inc}"
+assert "namespace game_reads_done" in grd_h and "Decision Decide(" in grd_h and "ResolveLaterEval(" in grd_h
+assert "game_reads_done" in grd_h and "game_reads_done_summary" in grd_h
+assert "game_reads_done" in mc_h
+
+eval_body = fg_cpp.split("NGXResult FrameGenerator::Evaluate(")[1].split("\n}\n")[0]
+assert eval_body.count("RealSourceForLaterEval(") == 3, f"expected 3 RealSourceForLaterEval calls in Evaluate, got {eval_body.count('RealSourceForLaterEval(')}"
+after_capture = eval_body.split("CaptureRealFrame(cmdList, params);")[1]
+assert "Copy(cmdList, output, OutputState, backbuffer, BackbufferState)" not in after_capture, "no raw backbuffer Copy allowed after CaptureRealFrame"
+assert "Copy(cmdList, outputReal, OutputState, backbuffer, BackbufferState)" not in eval_body, "R1 must use RealSourceForLaterEval"
+assert "const_cast<NGXParameter&>(params).Set(\"OptiScaler.DLSSG.InputsCaptured\"" in eval_body
+assert "// NGX param map is writable; upstream writes InputsCaptured the same way" in eval_body
 PY
+
+# std::format: a literal JSON brace in a Log:: format string must be doubled ({{) or passed via "{}".
+if grep -rnE 'Log::[A-Za-z]+\("[^"]*\{\\"' "$root/src" | grep -v '{{\\"'; then
+  echo "FAIL: Log:: format string has an undoubled JSON brace (consteval error on MSVC/C++20)"; exit 1
+fi
 
 python3 "$root/tests/vulkan_runtime/check_dp4a_vulkan_manifest.py"
