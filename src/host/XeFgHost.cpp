@@ -1,4 +1,5 @@
 #include "XeFgHost.h"
+#include "HostReadsDonePolicy.h"
 #include "XeFgHostPolicy.h"
 #include "XeFgPatchTransaction.h"
 
@@ -123,7 +124,44 @@ static_assert(offsetof(xefg_swapchain_frame_constant_data_t, viewMatrix) == 0x00
 static_assert(offsetof(xefg_swapchain_frame_constant_data_t, resetHistory) == 0x90);
 static_assert(sizeof(xefg_swapchain_frame_constant_data_t) == 152);
 struct xefg_swapchain_present_status_t;
-struct xefg_swapchain_d3d12_resource_data_t;
+// Exact ABI mirror of Intel XeSS SDK 3.0.1 inc/xess_fg/xefg_swapchain.h & xefg_swapchain_d3d12.h
+enum xefg_swapchain_resource_type_t : uint32_t
+{
+	XEFG_SWAPCHAIN_RES_HUDLESS_COLOR = 0,
+	XEFG_SWAPCHAIN_RES_DEPTH = 1,
+	XEFG_SWAPCHAIN_RES_MOTION_VECTOR = 2,
+	XEFG_SWAPCHAIN_RES_UI = 3,
+	XEFG_SWAPCHAIN_RES_BACKBUFFER = 4,
+	XEFG_SWAPCHAIN_RES_COUNT = 5
+};
+enum xefg_swapchain_resource_validity_t : uint32_t
+{
+	XEFG_SWAPCHAIN_RV_UNTIL_NEXT_PRESENT = 0,
+	XEFG_SWAPCHAIN_RV_ONLY_NOW = 1,
+	XEFG_SWAPCHAIN_RV_COUNT = 2
+};
+struct xefg_swapchain_2d_t
+{
+	uint32_t x;
+	uint32_t y;
+};
+static_assert(sizeof(xefg_swapchain_2d_t) == 8);
+struct xefg_swapchain_d3d12_resource_data_t
+{
+	xefg_swapchain_resource_type_t type;
+	xefg_swapchain_resource_validity_t validity;
+	xefg_swapchain_2d_t resourceBase;
+	xefg_swapchain_2d_t resourceSize;
+	ID3D12Resource* pResource;
+	D3D12_RESOURCE_STATES incomingState;
+};
+static_assert(offsetof(xefg_swapchain_d3d12_resource_data_t, type) == 0);
+static_assert(offsetof(xefg_swapchain_d3d12_resource_data_t, validity) == 4);
+static_assert(offsetof(xefg_swapchain_d3d12_resource_data_t, resourceBase) == 8);
+static_assert(offsetof(xefg_swapchain_d3d12_resource_data_t, resourceSize) == 16);
+static_assert(offsetof(xefg_swapchain_d3d12_resource_data_t, pResource) == 24);
+static_assert(offsetof(xefg_swapchain_d3d12_resource_data_t, incomingState) == 32);
+static_assert(sizeof(xefg_swapchain_d3d12_resource_data_t) == 40);
 
 // MASM PROC FRAME tail-jump stubs (src/host/XeFgHostTailJump.asm).
 extern "C" void xefgSwapChainSetEnabled_Stub();
@@ -1782,6 +1820,8 @@ xefg_swapchain_result_t Impl_D3D12GetProperties(
 	return res;
 }
 
+void OnHostProbeSummaryFinish(std::string& outTagValidityJson, std::string& outHostReadsDoneLine) noexcept;
+
 void PostHostInitSuccess(xefg_swapchain_handle_t hSwapChain, ID3D12CommandQueue* pApplicationSwapChainCommandQueue) noexcept
 {
 	HMODULE fgMod = nullptr;
@@ -1847,7 +1887,10 @@ void PostHostInitSuccess(xefg_swapchain_handle_t hSwapChain, ID3D12CommandQueue*
 	{
 		Microsoft::WRL::ComPtr<ID3D12Device> hostDev;
 		if (SUCCEEDED(pApplicationSwapChainCommandQueue->GetDevice(IID_PPV_ARGS(&hostDev))) && hostDev)
+		{
+			QueueHooks::SetHostProbeSummaryCallback(&OnHostProbeSummaryFinish);
 			QueueHooks::EnsureProbeInstalled(hostDev.Get(), /*isHost=*/true, pApplicationSwapChainCommandQueue);
+		}
 	}
 }
 
@@ -2289,10 +2332,127 @@ xefg_swapchain_result_t Impl_SetNumInterpolatedFrames(
 	return res;
 }
 
+// O0b: Host-mode tag validity counter (log-only; no behavior change).
+struct HostReadsDoneState
+{
+	std::mutex mutex;
+	host_reads_done::TagCounts counts{};
+	bool fgEnabled = false;
+	bool windowOpen = false;
+	bool windowLogged = false;
+	uint64_t windowStartMs = 0u;
+};
+
+HostReadsDoneState& HostReadsDone() noexcept
+{
+	static HostReadsDoneState* s = new HostReadsDoneState();
+	return *s;
+}
+
+host_reads_done::ResType MapSdkResType(xefg_swapchain_resource_type_t t) noexcept
+{
+	switch (t)
+	{
+	case XEFG_SWAPCHAIN_RES_DEPTH:         return host_reads_done::ResType::Depth;
+	case XEFG_SWAPCHAIN_RES_MOTION_VECTOR: return host_reads_done::ResType::MotionVector;
+	case XEFG_SWAPCHAIN_RES_UI:            return host_reads_done::ResType::Ui;
+	case XEFG_SWAPCHAIN_RES_HUDLESS_COLOR: return host_reads_done::ResType::Hudless;
+	case XEFG_SWAPCHAIN_RES_BACKBUFFER:    return host_reads_done::ResType::Backbuffer;
+	default:                               return host_reads_done::ResType::Other;
+	}
+}
+
+host_reads_done::Validity MapSdkValidity(xefg_swapchain_resource_validity_t v) noexcept
+{
+	switch (v)
+	{
+	case XEFG_SWAPCHAIN_RV_ONLY_NOW:           return host_reads_done::Validity::OnlyNow;
+	case XEFG_SWAPCHAIN_RV_UNTIL_NEXT_PRESENT: return host_reads_done::Validity::UntilPresent;
+	default:                                   return host_reads_done::Validity::Unknown;
+	}
+}
+
+void ResetHostReadsDoneState() noexcept
+{
+	auto& st = HostReadsDone();
+	std::lock_guard lock(st.mutex);
+	st.counts.Reset();
+	st.fgEnabled = false;
+	st.windowOpen = false;
+	st.windowLogged = false;
+	st.windowStartMs = 0u;
+}
+
+void OnHostFgEnabledChanged(bool enabled) noexcept
+{
+	auto& st = HostReadsDone();
+	std::lock_guard lock(st.mutex);
+	st.fgEnabled = enabled;
+	if (enabled && !QueueHooks::IsProbeEnabled() && !st.windowOpen && !st.windowLogged)
+	{
+		st.counts.Reset();
+		st.windowOpen = true;
+		st.windowStartMs = GetTickCount64();
+	}
+}
+
+void OnHostProbeSummaryFinish(std::string& outTagValidityJson, std::string& outHostReadsDoneLine) noexcept
+{
+	host_reads_done::TagCounts snap{};
+	bool fgOn = false;
+	{
+		auto& st = HostReadsDone();
+		std::lock_guard lock(st.mutex);
+		snap = st.counts;
+		fgOn = st.fgEnabled;
+		st.windowOpen = false;
+		st.windowLogged = true;
+	}
+	outTagValidityJson = host_reads_done::FormatTagValidityJson(snap);
+	const auto dec = host_reads_done::Decide(snap, fgOn);
+	outHostReadsDoneLine = host_reads_done::FormatDecisionJson(dec, snap.TotalTags());
+}
+
+void RecordHostTagFrameResource(const xefg_swapchain_d3d12_resource_data_t* pResourceData) noexcept
+{
+	if (!pResourceData)
+		return;
+	const bool probeMode = QueueHooks::IsProbeEnabled();
+	if (probeMode)
+	{
+		if (!QueueHooks::IsProbeCapturing())
+			return;
+		auto& st = HostReadsDone();
+		std::lock_guard lock(st.mutex);
+		st.counts.Add(MapSdkResType(pResourceData->type), MapSdkValidity(pResourceData->validity));
+		return;
+	}
+
+	std::string flushLine;
+	{
+		auto& st = HostReadsDone();
+		std::lock_guard lock(st.mutex);
+		if (!st.windowOpen)
+			return;
+		st.counts.Add(MapSdkResType(pResourceData->type), MapSdkValidity(pResourceData->validity));
+		const uint64_t nowMs = GetTickCount64();
+		if (nowMs >= st.windowStartMs && (nowMs - st.windowStartMs) >= host_reads_done::kDefaultWindowMs)
+		{
+			const auto dec = host_reads_done::Decide(st.counts, st.fgEnabled);
+			flushLine = host_reads_done::FormatDecisionJson(dec, st.counts.TotalTags());
+			st.windowOpen = false;
+			st.windowLogged = true;
+		}
+	}
+	if (!flushLine.empty())
+		Log::Info("{}", flushLine);
+}
+
 xefg_swapchain_result_t Impl_Destroy(const RealXeFgApi& api, xefg_swapchain_handle_t hSwapChain) noexcept
 {
 	if (warp_probe::IsEnabled())
 		warp_probe::NotifyHardReset();
+	ResetHostReadsDoneState();
 	if (!api.Destroy)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 
@@ -2679,6 +2839,7 @@ xefg_swapchain_result_t Detour_D3D12TagFrameResource(
 	const xefg_swapchain_d3d12_resource_data_t* pResourceData) noexcept
 {
 	CallbackScope cb;
+	RecordHostTagFrameResource(pResourceData);
 	return gEatRealApi.D3D12TagFrameResource
 		? gEatRealApi.D3D12TagFrameResource(hSwapChain, pCmdList, frameId, pResourceData)
 		: XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
@@ -3497,6 +3658,7 @@ extern "C" void* XeFgHost_PreSetEnabled(
 	if (enable == 0u)
 		gHostShareGeneration.fetch_add(1u, std::memory_order_acq_rel);
 	Pacing::HostPresentWait::SetFgEnabled(enable != 0u);
+	OnHostFgEnabledChanged(enable != 0u);
 	return reinterpret_cast<void*>(api.SetEnabled);
 }
 
@@ -3653,6 +3815,7 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12TagFrameResource(
 	const xefg_swapchain_d3d12_resource_data_t* pResourceData)
 {
 	CallbackScope cb;
+	RecordHostTagFrameResource(pResourceData);
 	RealXeFgApi api{};
 	if (!EnsureProxyRealApi(api) || !api.D3D12TagFrameResource)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;

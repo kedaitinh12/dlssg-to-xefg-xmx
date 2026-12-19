@@ -84,6 +84,7 @@ sources=(
 	src/pacing/HostPresentWaitPolicy.h
 	src/pacing/HostPresentWait.cpp
 	src/host/XeFgPatchTransaction.h
+	src/host/HostReadsDonePolicy.h
 	src/host/XeFgHostPolicy.h
 	src/host/XeFgHost.cpp
 )

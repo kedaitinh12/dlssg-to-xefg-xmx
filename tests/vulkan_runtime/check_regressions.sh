@@ -787,6 +787,23 @@ assert "Copy(cmdList, output, OutputState, backbuffer, BackbufferState)" not in 
 assert "Copy(cmdList, outputReal, OutputState, backbuffer, BackbufferState)" not in eval_body, "R1 must use RealSourceForLaterEval"
 assert "const_cast<NGXParameter&>(params).Set(\"OptiScaler.DLSSG.InputsCaptured\"" in eval_body
 assert "// NGX param map is writable; upstream writes InputsCaptured the same way" in eval_body
+
+# v17r121 (O0b): HostReadsDonePolicy + host TagFrameResource validity telemetry
+hrd_h = Path("$root/src/host/HostReadsDonePolicy.h").read_text()
+assert "src" + chr(92) + "host" + chr(92) + "HostReadsDonePolicy.h" in vcx_text
+for _inc in ("d3d12", "xefg", "ngx"):
+    assert _inc not in hrd_h.lower(), f"HostReadsDonePolicy.h must not depend on {_inc}"
+assert "namespace host_reads_done" in hrd_h and "Decision Decide(" in hrd_h and "ValiditySummary(" in hrd_h
+assert "host_reads_done" in hrd_h
+assert "tag_validity" in qp_h
+assert "static_assert(sizeof(xefg_swapchain_d3d12_resource_data_t) == 40)" in host_cpp
+assert "static_assert(offsetof(xefg_swapchain_d3d12_resource_data_t, validity) == 4)" in host_cpp
+detour_tag = host_cpp.split("Detour_D3D12TagFrameResource(")[1].split("\n}\n")[0]
+export_tag = host_cpp.split("xefgSwapChainD3D12TagFrameResource(")[1].split("\n}\n")[0]
+assert "RecordHostTagFrameResource(pResourceData);" in detour_tag
+assert "RecordHostTagFrameResource(pResourceData);" in export_tag
+assert "SetHostProbeSummaryCallback(&OnHostProbeSummaryFinish)" in host_cpp
+assert "ResetHostReadsDoneState();" in host_cpp
 PY
 
 # std::format: a literal JSON brace in a Log:: format string must be doubled ({{) or passed via "{}".

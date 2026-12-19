@@ -659,9 +659,9 @@ namespace QueueProbePolicy
 		return std::string(buf);
 	}
 
-	inline std::string FormatSummaryJson(const Summary& s)
+	inline std::string FormatSummaryJson(const Summary& s, const char* hostTagValidityJson = nullptr)
 	{
-		char buf[448]{};
+		char buf[640]{};
 		int pos = std::snprintf(buf, sizeof(buf),
 			"queue_probe_summary {\"pattern\":\"%s\",\"game_q\":\"0x%" PRIx64
 			"\",\"fg_q\":\"0x%" PRIx64 "\",\"fence_a\":\"0x%" PRIx64 "\",\"fence_b\":\"0x%" PRIx64
@@ -675,6 +675,9 @@ namespace QueueProbePolicy
 			pos += std::snprintf(buf + pos, sizeof(buf) - static_cast<size_t>(pos), ",\"host\":true");
 		if (!s.hasPresent && pos > 0 && static_cast<size_t>(pos) < sizeof(buf))
 			pos += std::snprintf(buf + pos, sizeof(buf) - static_cast<size_t>(pos), ",\"present\":\"n/a\"");
+		if (s.isHost && hostTagValidityJson && hostTagValidityJson[0] != '\0' &&
+			pos > 0 && static_cast<size_t>(pos) < sizeof(buf))
+			pos += std::snprintf(buf + pos, sizeof(buf) - static_cast<size_t>(pos), ",\"tag_validity\":%s", hostTagValidityJson);
 		if (pos > 0 && static_cast<size_t>(pos) < sizeof(buf))
 			std::snprintf(buf + pos, sizeof(buf) - static_cast<size_t>(pos), "}");
 		return std::string(buf);

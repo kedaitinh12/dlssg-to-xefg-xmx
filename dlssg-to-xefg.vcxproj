@@ -196,6 +196,7 @@
     <ClInclude Include="src\pacing\HostPresentWait.h" />
     <ClInclude Include="src\pacing\HostPresentWaitPolicy.h" />
     <ClInclude Include="src\host\XeFgHost.h" />
+    <ClInclude Include="src\host\HostReadsDonePolicy.h" />
     <ClInclude Include="src\host\XeFgHostPolicy.h" />
     <ClInclude Include="src\host\XeFgPatchTransaction.h" />
     <ClInclude Include="src\MfgPort\HalfInputs.h" />

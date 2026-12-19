@@ -2,6 +2,7 @@
 
 #include <d3d12.h>
 #include <cstdint>
+#include <string>
 
 namespace QueueHooks
 {
@@ -20,6 +21,10 @@ namespace QueueHooks
 
 	// O0 Queue Probe (env-gated via XEFG_QUEUE_PROBE=1, default off).
 	bool IsProbeEnabled() noexcept;
+	bool IsProbeCapturing() noexcept;
+	// O0b: optional host callback invoked when the host probe window closes.
+	using HostProbeSummaryCallbackFn = void (*)(std::string& outTagValidityJson, std::string& outHostReadsDoneLine) noexcept;
+	void SetHostProbeSummaryCallback(HostProbeSummaryCallbackFn cb) noexcept;
 	bool EnsureProbeInstalled(
 		ID3D12Device* device, bool isHost, ID3D12CommandQueue* knownGameQueue = nullptr) noexcept;
 

@@ -166,6 +166,7 @@ namespace
 		std::atomic<bool> probeInstalled{ false };
 		std::atomic<bool> probeRecording{ false };
 		std::atomic<bool> probeDone{ false };
+		std::atomic<HostProbeSummaryCallbackFn> hostSummaryCallback{ nullptr };
 		std::atomic<bool> isHostMode{ false };
 		std::atomic<bool> hasPresent{ false };
 		std::atomic<uint64_t> knownGameQueue{ 0 };
@@ -248,7 +249,17 @@ namespace
 		Log::Info("{}", QueueProbePolicy::FormatDoneJson(linesEmitted));
 		const auto summary = QueueProbePolicy::Classify(
 			captured.data(), captured.size(), frames, isHost, hasPresent);
-		Log::Info("{}", QueueProbePolicy::FormatSummaryJson(summary));
+		std::string tagValidityJson;
+		std::string hostReadsDoneLine;
+		if (isHost)
+		{
+			if (const auto cb = State().hostSummaryCallback.load(std::memory_order_acquire))
+				cb(tagValidityJson, hostReadsDoneLine);
+		}
+		Log::Info("{}", QueueProbePolicy::FormatSummaryJson(
+			summary, tagValidityJson.empty() ? nullptr : tagValidityJson.c_str()));
+		if (!hostReadsDoneLine.empty())
+			Log::Info("{}", hostReadsDoneLine);
 	}
 
 	QueueProbePolicy::QueueType DescribeQueueIfNewLocked(
@@ -527,6 +538,19 @@ bool HookQueueExecuteForBridge(ID3D12CommandQueue* queue) noexcept
 	if (!queue)
 		return false;
 	return State().execHook.Patch(queue, &HookExecuteCommandLists);
+}
+
+bool IsProbeCapturing() noexcept
+{
+	if (!IsProbeEnabled())
+		return false;
+	const auto& s = State();
+	return !s.probeDone.load(std::memory_order_acquire);
+}
+
+void SetHostProbeSummaryCallback(HostProbeSummaryCallbackFn cb) noexcept
+{
+	State().hostSummaryCallback.store(cb, std::memory_order_release);
 }
 
 bool IsProbeEnabled() noexcept

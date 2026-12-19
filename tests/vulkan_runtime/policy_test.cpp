@@ -26,6 +26,7 @@
 #include "MfgPort/NetworkPortPolicy.h"
 #include "MfgPort/HagsPolicy.h"
 #include "GameReadsDonePolicy.h"
+#include "host/HostReadsDonePolicy.h"
 #include "WarpProbePolicy.h"
 #include "QueueProbePolicy.h"
 #include "MfgPort/Dp4aShaders/PortDot.h"
@@ -8469,6 +8470,107 @@ int main()
 			CHECK(mct.RecordEval(s, 12000u, sum));
 			const std::string j = xefg_mfg_copies::FormatSummaryJson(sum, "R8G8B8A8_UNORM", "none");
 			CHECK(j.find("\"game_reads_done\":\"intel_bridge\"") != std::string::npos);
+		}
+	}
+
+	// v17r121 (O0b): HostReadsDonePolicy — host-mode resource tag validity classification
+	{
+		using namespace host_reads_done;
+
+		auto makeOnlyNowAll = []() noexcept {
+			TagCounts c{};
+			c.Add(ResType::Depth, Validity::OnlyNow);
+			c.Add(ResType::MotionVector, Validity::OnlyNow);
+			c.Add(ResType::Hudless, Validity::OnlyNow);
+			c.Add(ResType::Ui, Validity::OnlyNow);
+			return c;
+		};
+
+		// fg_off
+		{
+			const auto d = Decide(makeOnlyNowAll(), false);
+			CHECK(!d.eligible && std::strcmp(d.reason, "fg_off") == 0);
+		}
+		// no_tags
+		{
+			TagCounts empty{};
+			const auto d = Decide(empty, true);
+			CHECK(!d.eligible && std::strcmp(d.reason, "no_tags") == 0);
+			CHECK(std::strcmp(ValiditySummary(empty, ResType::Depth), "none") == 0);
+		}
+		// unknown_validity
+		{
+			auto c = makeOnlyNowAll();
+			c.Add(ResType::Depth, Validity::Unknown);
+			const auto d = Decide(c, true);
+			CHECK(!d.eligible && std::strcmp(d.reason, "unknown_validity") == 0);
+			CHECK(std::strcmp(ValiditySummary(c, ResType::Depth), "unknown") == 0);
+		}
+		// until_present_depth (and mixed summary check)
+		{
+			auto c = makeOnlyNowAll();
+			c.Add(ResType::Depth, Validity::UntilPresent);
+			const auto d = Decide(c, true);
+			CHECK(!d.eligible && std::strcmp(d.reason, "until_present_depth") == 0);
+			CHECK(std::strcmp(ValiditySummary(c, ResType::Depth), "mixed") == 0);
+		}
+		// until_present_mv
+		{
+			auto c = makeOnlyNowAll();
+			c.Add(ResType::MotionVector, Validity::UntilPresent);
+			const auto d = Decide(c, true);
+			CHECK(!d.eligible && std::strcmp(d.reason, "until_present_mv") == 0);
+		}
+		// until_present_hudless
+		{
+			auto c = makeOnlyNowAll();
+			c.Add(ResType::Hudless, Validity::UntilPresent);
+			const auto d = Decide(c, true);
+			CHECK(!d.eligible && std::strcmp(d.reason, "until_present_hudless") == 0);
+		}
+		// until_present_ui
+		{
+			auto c = makeOnlyNowAll();
+			c.Add(ResType::Ui, Validity::UntilPresent);
+			const auto d = Decide(c, true);
+			CHECK(!d.eligible && std::strcmp(d.reason, "until_present_ui") == 0);
+		}
+		// until_present_other
+		{
+			auto c = makeOnlyNowAll();
+			c.Add(ResType::Other, Validity::UntilPresent);
+			const auto d = Decide(c, true);
+			CHECK(!d.eligible && std::strcmp(d.reason, "until_present_other") == 0);
+		}
+		// Priority check: depth + mv until_present -> until_present_depth
+		{
+			auto c = makeOnlyNowAll();
+			c.Add(ResType::MotionVector, Validity::UntilPresent);
+			c.Add(ResType::Depth, Validity::UntilPresent);
+			const auto d = Decide(c, true);
+			CHECK(!d.eligible && std::strcmp(d.reason, "until_present_depth") == 0);
+		}
+		// Backbuffer until_present while all other types are only_now -> eligible=true, reason="ok"
+		{
+			auto c = makeOnlyNowAll();
+			c.Add(ResType::Backbuffer, Validity::UntilPresent);
+			const auto d = Decide(c, true);
+			CHECK(d.eligible && std::strcmp(d.reason, "ok") == 0);
+			CHECK(std::strcmp(ValiditySummary(c, ResType::Backbuffer), "until_present") == 0);
+			CHECK(std::strcmp(ValiditySummary(c, ResType::Depth), "only_now") == 0);
+			const std::string tv = FormatTagValidityJson(c);
+			CHECK(tv == "{\"depth\":\"only_now\",\"mv\":\"only_now\",\"hudless\":\"only_now\",\"ui\":\"only_now\",\"backbuffer\":\"until_present\"}");
+			const std::string dj = FormatDecisionJson(d, c.TotalTags());
+			CHECK(dj == "host_reads_done {\"eligible\":true,\"reason\":\"ok\",\"tags\":5}");
+
+			// QueueProbePolicy host summary includes tag_validity
+			QueueProbePolicy::Summary qs{};
+			qs.isHost = true;
+			qs.hasPresent = true;
+			qs.frames = 10u;
+			const std::string qj = QueueProbePolicy::FormatSummaryJson(qs, tv.c_str());
+			CHECK(qj.find("\"host\":true") != std::string::npos);
+			CHECK(qj.find("\"tag_validity\":{\"depth\":\"only_now\"") != std::string::npos);
 		}
 	}
 
