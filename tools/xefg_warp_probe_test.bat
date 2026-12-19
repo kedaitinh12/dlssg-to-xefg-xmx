@@ -1,10 +1,10 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
-title XeMFG XMX - frame warp probe (B1, log only)
+title XeMFG XMX - frame warp probe (B2, log only)
 
 rem Frame warp D0 probe (v17r104+): XEFG_WARP_PROBE=1 reads raw mouse deltas and the game camera,
 rem and logs one "warp_probe {...}" line every 5 s. It does NOT change the picture.
-rem v17r125 (build 573+) adds per-axis trust and 3-frame accumulated trust next to the old fields.
+rem v17r127 (build 576+): per-axis trust, Normal/Aim scales per axis and a per-axis warp latch (log only).
 rem   1 = scripted mouse run at your normal mouse sensitivity
 rem   2 = same run with the in-game mouse sensitivity at HALF or DOUBLE (checks the calibration)
 rem Put this file next to dlssg_to_xefg_intel_is_better.dll
@@ -17,7 +17,7 @@ if not exist "%OUT%" mkdir "%OUT%"
 :menu
 cls
 echo ============================================================
-echo  XeMFG XMX - frame warp probe  (B1, log only, build 573+)
+echo  XeMFG XMX - frame warp probe  (B2, log only, build 576+)
 echo ============================================================
 echo  Current test variables:
 reg query HKCU\Environment 2>nul | findstr /i "XEFG_WARP_PROBE" || echo    none set
@@ -58,7 +58,7 @@ echo      FG on (any multiplier), your usual settings.
 echo   3. In one open area, about 4 minutes in total:
 echo        20 s  stand still, do not touch the mouse
 echo        60 s  walk and run while turning left and right
-echo        60 s  on a horse or vehicle, turning left and right (skip if the game has none)
+echo        60 s  on a horse or vehicle, turning left and right; first-person game: sprint and jump instead
 echo        60 s  aim (hold aim / scope) and look around slowly, up-down too
 echo        40 s  play normally
 echo      No cutscenes, menus or map screens during these 4 minutes if possible.
@@ -124,13 +124,19 @@ set "MOVED=no"
 findstr /c:"warp_probe {" "%OUT%\_warp_lines.txt" | findstr /v /c:"\"samples\":0," >nul && set "MOVED=yes"
 set "LAGFOUND=no"
 findstr /c:"warp_probe {" "%OUT%\_warp_lines.txt" | findstr /v /c:"\"lag_frames\":-1," >nul && set "LAGFOUND=yes"
-rem B1 fields (v17r125): count probe lines where each trust is on
-set "B1=no"
-findstr /c:"\"acc_trusted_yaw\"" "%OUT%\_warp_lines.txt" >nul && set "B1=yes"
-for %%K in (trusted trusted_yaw trusted_pitch acc_trusted_yaw acc_trusted_pitch) do (
+rem B2 fields (v17r127): count probe lines where each trust is on, and lines where the latch let an axis warp
+set "B2=no"
+findstr /c:"\"latch_yaw_ok\"" "%OUT%\_warp_lines.txt" >nul && set "B2=yes"
+for %%K in (trusted trusted_yaw trusted_pitch) do (
   set "CNT_%%K=0"
   for /f %%C in ('findstr /c:"\"%%K\":true" "%OUT%\_warp_lines.txt" ^| find /c /v ""') do set "CNT_%%K=%%C"
 )
+for %%K in (latch_yaw_ok latch_pitch_ok) do (
+  set "CNT_%%K=0"
+  for /f %%C in ('findstr /c:"warp_probe {" "%OUT%\_warp_lines.txt" ^| findstr /v /c:"\"%%K\":0," ^| find /c /v ""') do set "CNT_%%K=%%C"
+)
+set "CNT_aim=0"
+for /f %%C in ('findstr /c:"\"mode_yaw\":\"aim\"" "%OUT%\_warp_lines.txt" ^| find /c /v ""') do set "CNT_aim=%%C"
 del /q "%OUT%\_warp_lines.txt" >nul 2>&1
 set "PATHLINE=-"
 for /f "tokens=*" %%A in ('findstr /c:"] Network path: " "%LOG%"') do set "PATHLINE=%%A"
@@ -138,7 +144,7 @@ set "PATHLINE=!PATHLINE:*Network path: =!"
 set "HUNG=no"
 findstr /c:"device removed detected by watchdog" "%LOG%" >nul && set "HUNG=yes"
 
->> "%OUT%\results.txt" echo %NAME%  game=!GAME! sens=!SENS! mouse=!MOUSE! path=!PATHLINE! hooks=%HOOKS% raw_input_data=%RAWDATA% probe_lines=%LINES% samples_seen=%MOVED% trusted=%TRUSTED% lag_found=%LAGFOUND% device_hung=%HUNG% b1=%B1% lines_trusted=!CNT_trusted! trusted_yaw=!CNT_trusted_yaw! trusted_pitch=!CNT_trusted_pitch! acc_yaw=!CNT_acc_trusted_yaw! acc_pitch=!CNT_acc_trusted_pitch! optiscaler_log=%OPTI%
+>> "%OUT%\results.txt" echo %NAME%  game=!GAME! sens=!SENS! mouse=!MOUSE! path=!PATHLINE! hooks=%HOOKS% raw_input_data=%RAWDATA% probe_lines=%LINES% samples_seen=%MOVED% trusted=%TRUSTED% lag_found=%LAGFOUND% device_hung=%HUNG% b2=%B2% lines_trusted=!CNT_trusted! trusted_yaw=!CNT_trusted_yaw! trusted_pitch=!CNT_trusted_pitch! latch_yaw_lines=!CNT_latch_yaw_ok! latch_pitch_lines=!CNT_latch_pitch_ok! aim_lines=!CNT_aim! optiscaler_log=%OPTI%
 echo.
 echo  Saved %NAME%
 echo    Network path   : !PATHLINE!
@@ -147,8 +153,8 @@ echo    probe lines    : %LINES%   (camera samples seen: %MOVED%)
 echo    calibration    : trusted=%TRUSTED%   lag found=%LAGFOUND%
 echo    device hung    : %HUNG%
 echo    trusted lines  : both=!CNT_trusted!  yaw=!CNT_trusted_yaw!  pitch=!CNT_trusted_pitch!  (of %LINES%)
-echo    3-frame trust  : yaw=!CNT_acc_trusted_yaw!  pitch=!CNT_acc_trusted_pitch!
-if "%B1%"=="no" echo  WARNING: this mod build has no B1 fields. Use build 573 or newer and redo.
+echo    latch could warp: yaw lines=!CNT_latch_yaw_ok!  pitch lines=!CNT_latch_pitch_ok!   aim mode lines=!CNT_aim!
+if "%B2%"=="no" echo  WARNING: this mod build has no B2 fields. Use build 576 or newer and redo.
 if "%HOOKS%"=="no" echo  WARNING: the probe never started. XEFG_WARP_PROBE did not reach the game, or FG never ran. Restart Steam and redo.
 if "%HOOKS%"=="yes" if "%LINES%"=="0" echo  WARNING: no probe lines. Play at least 1 minute with FG on and redo.
 if "%HOOKS%"=="yes" if not "%LINES%"=="0" if "%MOVED%"=="no" echo  NOTE: no camera samples. This game may not send camera data to the mod. Send the logs anyway.
