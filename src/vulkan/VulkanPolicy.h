@@ -4411,4 +4411,21 @@ namespace VulkanPolicy
 			return { ok, true, state };
 		}
 	};
+
+	// v17r126: XEFG_VK_PACING=force must never double-pace on top of hardware present metering.
+	enum class PacingMode : uint8_t
+	{
+		Off = 0,
+		Auto = 1,
+		Force = 2,
+	};
+
+	constexpr bool ResolveCpuPacer(PacingMode env, bool hwPacing) noexcept
+	{
+		if (env == PacingMode::Off)
+			return false;
+		if (hwPacing)
+			return false;
+		return true;
+	}
 } // namespace VulkanPolicy

@@ -191,33 +191,35 @@ namespace
 		s.detail = std::move(detail);
 	}
 
-	enum class PacingMode { Off, Auto, Force };
-
-	PacingMode GetPacingMode() noexcept
+	VulkanPolicy::PacingMode GetPacingMode() noexcept
 	{
-		static const PacingMode mode = [] {
+		static const VulkanPolicy::PacingMode mode = [] {
 			wchar_t value[16]{};
 			const DWORD len = GetEnvironmentVariableW(L"XEFG_VK_PACING", value, 16);
 			if (len && len < 16)
 			{
 				if (value[0] == L'0' || _wcsicmp(value, L"off") == 0 || _wcsicmp(value, L"false") == 0)
-					return PacingMode::Off;
+					return VulkanPolicy::PacingMode::Off;
 				if (_wcsicmp(value, L"force") == 0 || _wcsicmp(value, L"always") == 0)
-					return PacingMode::Force;
+					return VulkanPolicy::PacingMode::Force;
 			}
-			return PacingMode::Auto;
+			return VulkanPolicy::PacingMode::Auto;
 		}();
 		return mode;
 	}
 
-	bool PacingActive(const State& s) noexcept
+	bool PacingActive(const State& s)
 	{
-		const PacingMode mode = GetPacingMode();
-		if (mode == PacingMode::Off)
-			return false;
-		if (mode == PacingMode::Force)
-			return true;
-		return !s.hwPacingActive.load(std::memory_order_relaxed);
+		const VulkanPolicy::PacingMode mode = GetPacingMode();
+		const bool hwPacing = s.hwPacingActive.load(std::memory_order_relaxed);
+		const bool active = VulkanPolicy::ResolveCpuPacer(mode, hwPacing);
+		if (mode == VulkanPolicy::PacingMode::Force && hwPacing)
+		{
+			static std::atomic<bool> loggedForceIgnored{ false };
+			if (!loggedForceIgnored.exchange(true, std::memory_order_relaxed))
+				Log::Info("vk_pacing {{\"force\":\"ignored\",\"reason\":\"hw_metering_active\"}}");
+		}
+		return active;
 	}
 
 	uint32_t GetSwapchainBufferTarget() noexcept

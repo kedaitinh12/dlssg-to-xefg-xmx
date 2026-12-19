@@ -61,7 +61,6 @@ struct UserSettings
 	FlipMeteringUserMode flipMetering = FlipMeteringUserMode::Auto;
 	bool disableNvFlipMetering = false;
 	bool disableVkPresentMetering = false;
-	uint32_t xefgNativeLatency = 0u;
 };
 
 inline constexpr uint32_t kVendorNvidia = 0x10DEu;
@@ -92,11 +91,6 @@ inline constexpr bool UsesFlipQueue(PacingMode mode) noexcept
 inline constexpr bool UsesHostPresentWait(PacingMode mode) noexcept
 {
 	return mode == PacingMode::HostPresentWait;
-}
-
-inline constexpr bool AllowXeFGNativeLatency(PacingMode mode, uint32_t requestedNativeLatency) noexcept
-{
-	return requestedNativeLatency > 0u && !UsesFlipQueue(mode);
 }
 
 inline constexpr bool ShouldUseNvFlipMetering(

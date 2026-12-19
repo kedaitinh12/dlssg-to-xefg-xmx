@@ -39,7 +39,6 @@
 #include "MfgPort/ExecuteGuard.h"
 #include "Plugin.h"
 #include "MfgPort/SplatPaddedPolicy.h"
-#include "pacing/CadenceClock.h"
 #include "host/XeFgHostPolicy.h"
 #include "ContextLifecycle.h"
 #include "pacing/PacingPolicy.h"
@@ -3719,7 +3718,7 @@ int main()
 		CHECK(!ExecuteGuard::MatchForeignMfgModule(L""));
 	}
 
-	// v17r59c-1: PacingPolicy::SelectPacingMode & CadenceClock
+	// v17r59c-1: PacingPolicy::SelectPacingMode
 	{
 		using namespace Pacing;
 		const DriverCaps allCaps{ true, true, true };
@@ -3778,76 +3777,19 @@ int main()
 		CHECK(SelectPacingMode(PacingRoute::Vulkan, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, noVkMeter) == PacingMode::CpuPacer);
 		CHECK(SelectPacingMode(PacingRoute::Vulkan, kVendorAmd, GpuArch::Rdna4, 3u, false, allCaps, autoUser) == PacingMode::CpuPacer);
 
-		// 5. User Xefg mode & XeFGNativeLatency gating (never with FlipQueue)
+		// 5. User Xefg mode
 		UserSettings xefgMode = autoUser;
 		xefgMode.mode = PacingUserMode::Xefg;
 		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, xefgMode) == PacingMode::XefgNative);
 		CHECK(SelectPacingMode(PacingRoute::Vulkan, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, xefgMode) == PacingMode::CpuPacer);
-		CHECK(AllowXeFGNativeLatency(PacingMode::XefgNative, 4u));
-		CHECK(AllowXeFGNativeLatency(PacingMode::Streamline, 4u));
-		CHECK(!AllowXeFGNativeLatency(PacingMode::FlipQueue, 4u));
-		CHECK(!AllowXeFGNativeLatency(PacingMode::FlipQueueNvMetered, 4u));
-		CHECK(!AllowXeFGNativeLatency(PacingMode::XefgNative, 0u));
 
-		// 6. CadenceClock: 120 FPS -> 28 FPS scene transition (raises on 2nd slow frame)
-		CadenceClock clock;
-		clock.SetFgFactor(3u);
-		for (int i = 0; i < 10; ++i)
-			clock.ObserveSourceFrame(8.333);
-		CHECK(clock.IsStable());
-		CHECK(Near(clock.TargetFrameMs(), 8.333, 1e-2f));
-		CHECK(Near(clock.OutputIntervalMs(), 8.333 / 3.0, 1e-2f));
-
-		// 1st slow frame (28 FPS = 35.714 ms): must NOT raise yet (protects against isolated spikes)
-		clock.ObserveSourceFrame(35.714);
-		CHECK(clock.TargetFrameMs() < 12.0);
-		// 2nd consecutive slow frame: must raise immediately
-		clock.ObserveSourceFrame(35.714);
-		CHECK(Near(clock.TargetFrameMs(), 35.714, 1e-2f));
-
-		// 7. Recovery 28 FPS -> 120 FPS: only lowers on 3rd consecutive fast frame
-		clock.ObserveSourceFrame(8.333);
-		CHECK(clock.TargetFrameMs() > 30.0);
-		clock.ObserveSourceFrame(8.333);
-		CHECK(clock.TargetFrameMs() > 30.0);
-		clock.ObserveSourceFrame(8.333);
-		CHECK(Near(clock.TargetFrameMs(), 8.333, 1e-2f));
-
-		// 8. Isolated single spikes (both slow and fast): target must remain untouched on the spike itself
-		for (int i = 0; i < 8; ++i)
-			clock.ObserveSourceFrame(8.333);
-		const double beforeSlowSpike = clock.TargetFrameMs();
-		clock.ObserveSourceFrame(45.0);
-		CHECK(Near(clock.TargetFrameMs(), beforeSlowSpike, 1e-6f));
-		clock.ObserveSourceFrame(8.333);
-		CHECK(Near(clock.TargetFrameMs(), beforeSlowSpike, 1e-2f));
-		const double beforeFastSpike = clock.TargetFrameMs();
-		clock.ObserveSourceFrame(2.0);
-		CHECK(Near(clock.TargetFrameMs(), beforeFastSpike, 1e-6f));
-
-		// 9. Bimodal (two-peak) cadence: alternating 6.0 ms and 11.0 ms stays near ~8.5 ms
-		clock.Reset();
-		clock.ObserveSourceFrame(8.5);
-		for (int i = 0; i < 20; ++i)
-			clock.ObserveSourceFrame((i % 2 == 0) ? 6.0 : 11.0);
-		CHECK(clock.TargetFrameMs() > 7.5 && clock.TargetFrameMs() < 9.5);
-
-		// 10. Continuous FG factor changes preserve TargetFrameMs and recompute OutputIntervalMs
-		const double savedTarget = clock.TargetFrameMs();
-		clock.SetFgFactor(2u);
-		CHECK(Near(clock.TargetFrameMs(), savedTarget, 1e-6f));
-		CHECK(Near(clock.OutputIntervalMs(), savedTarget / 2.0, 1e-6f));
-		clock.SetFgFactor(6u);
-		CHECK(Near(clock.TargetFrameMs(), savedTarget, 1e-6f));
-		CHECK(Near(clock.OutputIntervalMs(), savedTarget / 6.0, 1e-6f));
-
-		// 11. Held or slept batches are never fed into the learning set
-		const uint32_t prevSamples = clock.SampleCount();
-		clock.ObserveSourceFrame(50.0, /*batchHeldOrSlept=*/true);
-		clock.ObserveSourceFrame(60.0, /*batchHeldOrSlept=*/true);
-		CHECK(clock.SampleCount() == prevSamples);
-		CHECK(clock.IgnoredSampleCount() == 2u);
-		CHECK(Near(clock.TargetFrameMs(), savedTarget, 1e-6f));
+		// 6. v17r126: VulkanPolicy::ResolveCpuPacer (3 env modes x 2 hwPacing states)
+		CHECK(!VulkanPolicy::ResolveCpuPacer(VulkanPolicy::PacingMode::Off, false));
+		CHECK(!VulkanPolicy::ResolveCpuPacer(VulkanPolicy::PacingMode::Off, true));
+		CHECK(VulkanPolicy::ResolveCpuPacer(VulkanPolicy::PacingMode::Auto, false));
+		CHECK(!VulkanPolicy::ResolveCpuPacer(VulkanPolicy::PacingMode::Auto, true));
+		CHECK(VulkanPolicy::ResolveCpuPacer(VulkanPolicy::PacingMode::Force, false));
+		CHECK(!VulkanPolicy::ResolveCpuPacer(VulkanPolicy::PacingMode::Force, true));
 	}
 
 

@@ -932,6 +932,12 @@ for tok in ("kAccWindow = 3", "kAccMaxFrameGapMs = 100ull", "trusted_yaw", "trus
             "acc_trust_yaw", "acc_trust_pitch", "acc_trusted_yaw", "acc_trusted_pitch",
             "perunit_freeze_ms_yaw", "perunit_freeze_ms_pitch", "ClearAccWindow()"):
     assert tok in wpp, f"missing v17r125 token: {tok}"
+
+# v17r126: XEFG_VK_PACING=force yields to hardware metering; unused pacing helpers removed
+vh = Path("$root/src/vulkan/VulkanHost.cpp").read_text()
+assert bs + '"hw_metering_active' + bs + '"' in vh, "VulkanHost.cpp must log hw_metering_active when Force yields to hardware metering"
+assert "VulkanPolicy::ResolveCpuPacer(" in vh, "VulkanHost.cpp must delegate PacingActive decision to VulkanPolicy::ResolveCpuPacer"
+assert not (Path("$root/src/pacing/CadenceClock.h")).exists(), "CadenceClock.h must be removed"
 PY
 
 python3 "$root/tools/BuildHudShaders.py" --check

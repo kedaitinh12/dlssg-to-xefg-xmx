@@ -203,7 +203,6 @@
     <ClInclude Include="src\MfgPort\Dp4aShaders\PortUNetUp.h" />
     <ClInclude Include="src\MfgPort\ExecuteGuard.h" />
     <ClInclude Include="src\MfgPort\FallbackFlowScalePolicy.h" />
-    <ClInclude Include="src\pacing\CadenceClock.h" />
     <ClInclude Include="src\pacing\PacingPolicy.h" />
     <ClInclude Include="src\pacing\HostPresentWait.h" />
     <ClInclude Include="src\pacing\HostPresentWaitPolicy.h" />
