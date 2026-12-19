@@ -926,6 +926,12 @@ assert "for (int attempt = 0; attempt < 10; ++attempt)" in sync_wait_body
 assert 'StallWatchdog::RecordGpuWait("xvk_sync_wait", this, value);' in sync_wait_body
 assert 'StallWatchdog::ClearGpuWait("xvk_sync_wait", fence, value);' in sync_wait_body
 assert 'stalled >1s (' in sync_wait_body and bs + '"site' + bs + '":' + bs + '"xvk_sync_wait' + bs + '"' in sync_wait_body
+
+# v17r125: warp probe B1 parallel logging (per-axis trust, K=3 accumulated trust, perunit_freeze_ms)
+for tok in ("kAccWindow = 3", "kAccMaxFrameGapMs = 100ull", "trusted_yaw", "trusted_pitch",
+            "acc_trust_yaw", "acc_trust_pitch", "acc_trusted_yaw", "acc_trusted_pitch",
+            "perunit_freeze_ms_yaw", "perunit_freeze_ms_pitch", "ClearAccWindow()"):
+    assert tok in wpp, f"missing v17r125 token: {tok}"
 PY
 
 python3 "$root/tools/BuildHudShaders.py" --check

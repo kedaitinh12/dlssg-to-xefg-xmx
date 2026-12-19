@@ -25,6 +25,8 @@ constexpr int kTrustMost = 24;
 constexpr int kTrustOn = 10;
 constexpr int kTrustCut = 3;
 constexpr int kSoftResetTrustCap = 5;
+constexpr std::size_t kAccWindow = 3;
+constexpr uint64_t kAccMaxFrameGapMs = 100ull;
 
 constexpr double kCameraJumpThresholdRad = 0.61;     // ~35 deg/frame (matches Vodka framewarp.rs)
 constexpr double kAutoTurnAngleThresholdRad = 0.01;  // ~0.57 deg/frame with zero mouse input
@@ -87,6 +89,23 @@ public:
 	std::size_t WindowCount() const noexcept { return m_count; }
 	uint64_t TotalSamples() const noexcept { return m_totalSamples; }
 	uint64_t AutoTurns() const noexcept { return m_autoTurns; }
+	int AccTrust() const noexcept { return m_accTrust; }
+	bool IsAccTrusted() const noexcept { return m_known && m_accTrust >= kTrustOn; }
+	std::size_t AccWindowCount() const noexcept { return m_accCount; }
+	uint64_t PerUnitFreezeMs(uint64_t nowTickMs) const noexcept
+	{
+		if (!m_known || m_lastPerUnitUpdateTickMs == 0 || nowTickMs < m_lastPerUnitUpdateTickMs)
+			return 0;
+		return nowTickMs - m_lastPerUnitUpdateTickMs;
+	}
+
+	// Empties the K-frame accumulation window without touching learned m_perUnit or m_accTrust.
+	void ClearAccWindow() noexcept
+	{
+		m_accDelta = 0.0;
+		m_accAngle = 0.0;
+		m_accCount = 0;
+	}
 
 	double WeightedScale() const noexcept
 	{
@@ -104,6 +123,9 @@ public:
 		m_next = 0;
 		m_trust = 0;
 		m_eased = 0.0;
+		m_accTrust = 0;
+		ClearAccWindow();
+		m_lastPerUnitUpdateTickMs = 0;
 	}
 
 	// Soft reset for camera cuts / fg_reset: keeps learned m_perUnit, caps trust at kSoftResetTrustCap.
@@ -113,9 +135,13 @@ public:
 			m_trust = kSoftResetTrustCap;
 		const double clamped = std::clamp(static_cast<double>(m_trust) / static_cast<double>(kTrustOn), 0.0, 1.0);
 		m_eased = clamped * clamped * (3.0 - 2.0 * clamped);
+		// Same cap as m_trust, so both trust schemes start equal after a cut or fg_reset
+		if (m_accTrust > kSoftResetTrustCap)
+			m_accTrust = kSoftResetTrustCap;
+		ClearAccWindow();
 	}
 
-	void ObserveMouse(double delta, double angle, double scale, double oldScale) noexcept
+	void ObserveMouse(double delta, double angle, double scale, double oldScale, uint64_t nowTickMs = 0) noexcept
 	{
 		if ((delta != 0.0 || m_known) && std::isfinite(scale) && std::abs(scale) >= m_minAbsPerUnit &&
 			(!m_known || std::abs(scale - oldScale) > 0.04 * std::abs(oldScale)))
@@ -124,18 +150,24 @@ public:
 			m_perUnit = scale;
 			m_known = true;
 			m_trust = 5;
+			m_lastPerUnitUpdateTickMs = nowTickMs;
 		}
-		Measure(delta, angle);
+		Measure(delta, angle, true, nowTickMs);
 	}
 
 	// Updates calibration from one observed frame transition (`delta` input units
 	// produced `angle` radians of camera rotation), then eases weight toward the
 	// trust's smoothstep: halfway down, 35% up per frame.
-	void Measure(double delta, double angle, bool allowAutoTurn = true) noexcept
+	void Measure(double delta, double angle, bool allowAutoTurn = true, uint64_t nowTickMs = 0) noexcept
 	{
 		if (!std::isfinite(delta) || !std::isfinite(angle))
 			return;
-		Judge(delta, angle, allowAutoTurn);
+		const uint64_t prevAutoTurns = m_autoTurns;
+		Judge(delta, angle, allowAutoTurn, nowTickMs);
+		if (m_autoTurns != prevAutoTurns)
+			ClearAccWindow();
+		else
+			MeasureAccumulated(delta, angle);
 		const double clamped = std::clamp(static_cast<double>(m_trust) / static_cast<double>(kTrustOn), 0.0, 1.0);
 		const double weight = clamped * clamped * (3.0 - 2.0 * clamped);
 		const double rate = (weight < m_eased) ? 0.5 : 0.35;
@@ -143,7 +175,31 @@ public:
 	}
 
 private:
-	void Judge(double delta, double angle, bool allowAutoTurn) noexcept
+	void MeasureAccumulated(double delta, double angle) noexcept
+	{
+		// Open a K-frame window on the first non-zero mouse delta; idle frames outside a window are ignored.
+		if (m_accCount == 0 && std::abs(delta) < 1e-9)
+			return;
+		m_accDelta += delta;
+		m_accAngle += angle;
+		++m_accCount;
+		if (m_accCount < kAccWindow)
+			return;
+
+		if (m_known && std::abs(m_accDelta) >= m_minDelta)
+		{
+			const double told = m_perUnit * m_accDelta;
+			const double off = std::abs(m_accAngle - told);
+			const double tol = std::min(1.5 * std::abs(m_perUnit), 0.0025) + 0.20 * std::abs(told);
+			if (off <= tol)
+				m_accTrust = std::min(kTrustMost, m_accTrust + 1);
+			else
+				m_accTrust = std::max(0, m_accTrust - kTrustCut);
+		}
+		ClearAccWindow();
+	}
+
+	void Judge(double delta, double angle, bool allowAutoTurn, uint64_t nowTickMs) noexcept
 	{
 		if (std::abs(delta) < 1e-9)
 		{
@@ -205,6 +261,7 @@ private:
 			}
 			m_perUnit = middle;
 			m_known = true;
+			m_lastPerUnitUpdateTickMs = nowTickMs;
 		}
 	}
 
@@ -220,6 +277,11 @@ private:
 	double m_minAbsPerUnit = 2e-5;
 	uint64_t m_totalSamples = 0;
 	uint64_t m_autoTurns = 0;
+	double m_accDelta = 0.0;
+	double m_accAngle = 0.0;
+	std::size_t m_accCount = 0;
+	int m_accTrust = 0;
+	uint64_t m_lastPerUnitUpdateTickMs = 0;
 };
 
 enum class MatrixLayout : uint8_t
@@ -574,6 +636,8 @@ public:
 		m_pitchCal.Reset();
 		m_lagEstimator.Reset();
 		ClearInputRing();
+		m_lastFrameTickMs = 0;
+		m_lastTickMs = 0;
 		++m_hardResets;
 		++m_resets;
 	}
@@ -583,7 +647,14 @@ public:
 	void ObserveFrame(
 		const float viewMatrix[16], int64_t dx, int64_t dy, bool resetHistory, uint64_t nowTickMs) noexcept
 	{
-		(void)nowTickMs;
+		m_lastTickMs = nowTickMs;
+		if (m_lastFrameTickMs != 0 && nowTickMs > m_lastFrameTickMs &&
+			(nowTickMs - m_lastFrameTickMs) > kAccMaxFrameGapMs)
+		{
+			ClearAccWindows();
+		}
+		m_lastFrameTickMs = nowTickMs;
+
 		if (resetHistory)
 			SoftReset();
 
@@ -615,8 +686,12 @@ public:
 				const std::size_t quietWindow =
 					std::min<std::size_t>(static_cast<std::size_t>(lag) + 2u, kInputRingSize);
 				const bool allowAutoTurn = (m_inputCount >= quietWindow) && !HasRecentMouseInput(quietWindow);
-				m_yawCal.Measure(static_cast<double>(delayed.dx), delta.dyaw, allowAutoTurn);
-				m_pitchCal.Measure(static_cast<double>(delayed.dy), delta.dpitch, allowAutoTurn);
+				const uint64_t prevYawAuto = m_yawCal.AutoTurns();
+				const uint64_t prevPitchAuto = m_pitchCal.AutoTurns();
+				m_yawCal.Measure(static_cast<double>(delayed.dx), delta.dyaw, allowAutoTurn, nowTickMs);
+				m_pitchCal.Measure(static_cast<double>(delayed.dy), delta.dpitch, allowAutoTurn, nowTickMs);
+				if (m_yawCal.AutoTurns() != prevYawAuto || m_pitchCal.AutoTurns() != prevPitchAuto)
+					ClearAccWindows();
 			}
 		}
 
@@ -639,23 +714,38 @@ public:
 		return false;
 	}
 
-	std::string FormatJson() const
+	std::string FormatJson(uint64_t nowTickMs = 0) const
 	{
+		const uint64_t tick = (nowTickMs != 0) ? nowTickMs : m_lastTickMs;
 		const double yawPerUnit = m_yawCal.RawPerUnit();
 		const double pitchPerUnit = m_pitchCal.RawPerUnit();
 		const int trustYaw = m_yawCal.Trust();
 		const int trustPitch = m_pitchCal.Trust();
-		const bool trusted = m_yawCal.IsTrusted() && m_pitchCal.IsTrusted();
+		const bool trustedYaw = m_yawCal.IsTrusted();
+		const bool trustedPitch = m_pitchCal.IsTrusted();
+		const bool trusted = trustedYaw && trustedPitch;
+		const int accTrustYaw = m_yawCal.AccTrust();
+		const int accTrustPitch = m_pitchCal.AccTrust();
+		const bool accTrustedYaw = m_yawCal.IsAccTrusted();
+		const bool accTrustedPitch = m_pitchCal.IsAccTrusted();
+		const unsigned long long freezeYaw = static_cast<unsigned long long>(m_yawCal.PerUnitFreezeMs(tick));
+		const unsigned long long freezePitch = static_cast<unsigned long long>(m_pitchCal.PerUnitFreezeMs(tick));
 		const int lagFrames = m_lagEstimator.EstimateLagFrames();
 		const int lagRaw = m_lagEstimator.EstimateRawLagFrames();
 		const unsigned long long samples = static_cast<unsigned long long>(m_yawCal.TotalSamples() + m_pitchCal.TotalSamples());
 		const unsigned long long autoTurn =
 			static_cast<unsigned long long>(m_yawCal.AutoTurns() + m_pitchCal.AutoTurns());
-		char buf[320]{};
+		char buf[640]{};
 		std::snprintf(buf, sizeof(buf),
 			"{\"yaw_per_unit\":%.7f,\"pitch_per_unit\":%.7f,\"trust_yaw\":%d,\"trust_pitch\":%d,"
-			"\"trusted\":%s,\"lag_frames\":%d,\"lag_raw\":%d,\"samples\":%llu,\"auto_turn\":%llu}",
-			yawPerUnit, pitchPerUnit, trustYaw, trustPitch, trusted ? "true" : "false", lagFrames, lagRaw, samples, autoTurn);
+			"\"trusted_yaw\":%s,\"trusted_pitch\":%s,\"trusted\":%s,"
+			"\"acc_trust_yaw\":%d,\"acc_trust_pitch\":%d,\"acc_trusted_yaw\":%s,\"acc_trusted_pitch\":%s,"
+			"\"perunit_freeze_ms_yaw\":%llu,\"perunit_freeze_ms_pitch\":%llu,"
+			"\"lag_frames\":%d,\"lag_raw\":%d,\"samples\":%llu,\"auto_turn\":%llu}",
+			yawPerUnit, pitchPerUnit, trustYaw, trustPitch,
+			trustedYaw ? "true" : "false", trustedPitch ? "true" : "false", trusted ? "true" : "false",
+			accTrustYaw, accTrustPitch, accTrustedYaw ? "true" : "false", accTrustedPitch ? "true" : "false",
+			freezeYaw, freezePitch, lagFrames, lagRaw, samples, autoTurn);
 		return std::string(buf);
 	}
 
@@ -673,6 +763,12 @@ private:
 		int64_t dx = 0;
 		int64_t dy = 0;
 	};
+
+	void ClearAccWindows() noexcept
+	{
+		m_yawCal.ClearAccWindow();
+		m_pitchCal.ClearAccWindow();
+	}
 
 	void ClearInputRing() noexcept
 	{
@@ -716,6 +812,8 @@ private:
 	std::array<float, 16> m_prevView{};
 	bool m_hasPrevView = false;
 	uint64_t m_lastLogTickMs = 0;
+	uint64_t m_lastFrameTickMs = 0;
+	uint64_t m_lastTickMs = 0;
 	uint64_t m_validFrames = 0;
 	uint64_t m_resets = 0;
 	uint64_t m_softResets = 0;
