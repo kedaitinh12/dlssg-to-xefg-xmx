@@ -52,6 +52,7 @@
 #include "FenceStatus.h"
 #include "Timing/MfgCopiesPolicy.h"
 #include "InitTimingPolicy.h"
+#include "HudShaderCache.h"
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -8646,6 +8647,36 @@ int main()
 		f4.xefgInitMs = 50.0;
 		CHECK(ComputeOtherMs(f4) == 0.0);
 		CHECK(FormatInitTimingJson(f4).find("\"other\":0.00") != std::string::npos);
+	}
+
+	// v17r122a: HudShaderCache (FNV-64 Python/C++ parity, CRLF invariance, hit/mismatch/missing)
+	{
+		using namespace hud_shaders;
+		constexpr char kSrcLf[] = "// test\nvoid main() {}\n";
+		constexpr char kSrcCrlf[] = "// test\r\nvoid main() {}\r\n";
+		const uint64_t hLf = ComputeShaderKeyHash(kSrcLf, sizeof(kSrcLf) - 1, "main", "cs_5_0", 0x8000u);
+		const uint64_t hCrlf = ComputeShaderKeyHash(kSrcCrlf, sizeof(kSrcCrlf) - 1, "main", "cs_5_0", 0x8000u);
+		CHECK(hLf == 0xD9A64FB5A28D3F85ull);
+		CHECK(hLf == hCrlf);
+		CHECK(hLf != ComputeShaderKeyHash(kSrcLf, sizeof(kSrcLf) - 1, "main", "cs_5_1", 0x8000u));
+		CHECK(hLf != ComputeShaderKeyHash(kSrcLf, sizeof(kSrcLf) - 1, "main", "cs_5_0", 0u));
+
+		static constexpr uint8_t kFakeDxbc[4] = { 'D', 'X', 'B', 'C' };
+		const PrecompiledShaderEntry tbl[1] = {
+			{ "main", "cs_5_0", 0x8000u, hLf, kFakeDxbc, sizeof(kFakeDxbc) },
+		};
+		const auto hit = FindPrecompiledInTable(tbl, 1, kSrcCrlf, sizeof(kSrcCrlf) - 1, "main", "cs_5_0", 0x8000u);
+		CHECK(hit.bytes == kFakeDxbc && hit.size == sizeof(kFakeDxbc) && hit.missReason == nullptr);
+
+		constexpr char kModified[] = "// changed\nvoid main() {}\n";
+		const auto mismatch = FindPrecompiledInTable(tbl, 1, kModified, sizeof(kModified) - 1, "main", "cs_5_0", 0x8000u);
+		CHECK(mismatch.bytes == nullptr && mismatch.size == 0 && std::strcmp(mismatch.missReason, "src_mismatch") == 0);
+
+		const auto missTarget = FindPrecompiledInTable(tbl, 1, kSrcLf, sizeof(kSrcLf) - 1, "main", "cs_5_1", 0x8000u);
+		CHECK(missTarget.bytes == nullptr && std::strcmp(missTarget.missReason, "missing") == 0);
+
+		const auto missFlags = FindPrecompiledInTable(tbl, 1, kSrcLf, sizeof(kSrcLf) - 1, "main", "cs_5_0", 0u);
+		CHECK(missFlags.bytes == nullptr && std::strcmp(missFlags.missReason, "missing") == 0);
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

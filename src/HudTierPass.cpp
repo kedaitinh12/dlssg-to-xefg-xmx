@@ -1,6 +1,7 @@
 #include "HudTierPass.h"
 #include "HudTierPolicy.h"
 #include "D3DCompilerLoader.h"
+#include "HudShaderCache.h"
 #include "Log.h"
 #include "vulkan/VulkanPolicy.h"
 #include "Util.h"
@@ -1785,18 +1786,50 @@ void BilateralApplyCS(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, ui
 			cmdList->ResourceBarrier(count, arr);
 	}
 
-	bool CompileCs(D3DCompileFn compile, const char* src, size_t len, const char* entry,
-		Microsoft::WRL::ComPtr<ID3DBlob>& outBlob, const char* target = "cs_5_0") noexcept
+	struct ShaderBytecode
 	{
+		const void* data = nullptr;
+		size_t size = 0;
+		Microsoft::WRL::ComPtr<ID3DBlob> ownedBlob;
+	};
+
+	bool ResolveCs(D3DCompileFn& compile, const char* src, size_t len, const char* entry,
+		ShaderBytecode& out, const char* target = "cs_5_0",
+		uint32_t* precompiledCount = nullptr, uint32_t* fallbackCount = nullptr) noexcept
+	{
+		const auto hit = hud_shaders::FindPrecompiledHudShader(
+			src, len, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3);
+		if (hit.bytes && hit.size > 0)
+		{
+			out.data = hit.bytes;
+			out.size = hit.size;
+			out.ownedBlob.Reset();
+			if (precompiledCount)
+				++(*precompiledCount);
+			return true;
+		}
+		Log::Info("hud_shader {{\"entry\":\"{}\",\"source\":\"fallback\",\"reason\":\"{}\"}}",
+			entry, hit.missReason ? hit.missReason : "missing");
+		if (!compile)
+			compile = LoadSystemD3DCompile();
+		if (!compile)
+		{
+			Log::Warn("HudTierPass: d3dcompiler_47.dll unavailable; failed to compile {}", entry);
+			return false;
+		}
 		Microsoft::WRL::ComPtr<ID3DBlob> err;
 		const HRESULT hr = compile(src, len, "HudTierPass.hlsl", nullptr, nullptr, entry, target,
-			D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &outBlob, &err);
-		if (FAILED(hr) || !outBlob)
+			D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &out.ownedBlob, &err);
+		if (FAILED(hr) || !out.ownedBlob)
 		{
 			const char* msg = err ? static_cast<const char*>(err->GetBufferPointer()) : "unknown error";
 			Log::Warn("HudTierPass: failed to compile {} ({:#010x}): {}", entry, static_cast<uint32_t>(hr), msg);
 			return false;
 		}
+		out.data = out.ownedBlob->GetBufferPointer();
+		out.size = out.ownedBlob->GetBufferSize();
+		if (fallbackCount)
+			++(*fallbackCount);
 		return true;
 	}
 	template <typename T>
@@ -1845,12 +1878,9 @@ void HudTierPass::ReleaseResources() noexcept
 
 bool HudTierPass::CreatePipelines(ID3D12Device* device) noexcept
 {
-	const auto compile = LoadSystemD3DCompile();
-	if (!compile)
-	{
-		Log::Warn("HudTierPass: d3dcompiler_47.dll unavailable; GPU HUD guard/composite disabled");
-		return false;
-	}
+	D3DCompileFn compile = nullptr;
+	uint32_t precompiledCount = 0;
+	uint32_t fallbackCount = 0;
 
 	// Root signature: [0] 4 root constants (b0), [1] descriptor table (t0..t1, u0..u1)
 	D3D12_DESCRIPTOR_RANGE ranges[2]{};
@@ -1897,13 +1927,13 @@ bool HudTierPass::CreatePipelines(ID3D12Device* device) noexcept
 
 	auto makePso = [&](const char* src, size_t len, const char* entry,
 		Microsoft::WRL::ComPtr<ID3D12PipelineState>& outPso) -> bool {
-		Microsoft::WRL::ComPtr<ID3DBlob> cs;
-		if (!CompileCs(compile, src, len, entry, cs))
+		ShaderBytecode cs;
+		if (!ResolveCs(compile, src, len, entry, cs, "cs_5_0", &precompiledCount, &fallbackCount))
 			return false;
 		D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
 		desc.pRootSignature = rootSig_.Get();
-		desc.CS.pShaderBytecode = cs->GetBufferPointer();
-		desc.CS.BytecodeLength = cs->GetBufferSize();
+		desc.CS.pShaderBytecode = cs.data;
+		desc.CS.BytecodeLength = cs.size;
 		const HRESULT psoHr = device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&outPso));
 		if (FAILED(psoHr))
 		{
@@ -1943,13 +1973,13 @@ bool HudTierPass::CreatePipelines(ID3D12Device* device) noexcept
 				typedUavLoadFmtSupported_[i] = (fmtSup.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD) != 0;
 			}
 		}
-		Microsoft::WRL::ComPtr<ID3DBlob> alphaUavCs;
-		if (CompileCs(compile, kHudDiffAlphaUavHlsl, sizeof(kHudDiffAlphaUavHlsl) - 1, "HudDiffAlphaUavCS", alphaUavCs, "cs_5_1"))
+		ShaderBytecode alphaUavCs;
+		if (ResolveCs(compile, kHudDiffAlphaUavHlsl, sizeof(kHudDiffAlphaUavHlsl) - 1, "HudDiffAlphaUavCS", alphaUavCs, "cs_5_1", &precompiledCount, &fallbackCount))
 		{
 			D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
 			desc.pRootSignature = rootSig_.Get();
-			desc.CS.pShaderBytecode = alphaUavCs->GetBufferPointer();
-			desc.CS.BytecodeLength = alphaUavCs->GetBufferSize();
+			desc.CS.pShaderBytecode = alphaUavCs.data;
+			desc.CS.BytecodeLength = alphaUavCs.size;
 			device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&psoDiffAlphaUav_));
 		}
 	}
@@ -2006,13 +2036,13 @@ bool HudTierPass::CreatePipelines(ID3D12Device* device) noexcept
 				IID_PPV_ARGS(&unjitterRootSig_))))
 		{
 			auto makeUnjitterPso = [&](const char* entry, Microsoft::WRL::ComPtr<ID3D12PipelineState>& outPso) {
-				Microsoft::WRL::ComPtr<ID3DBlob> cs;
-				if (!CompileCs(compile, kUnjitterMVecsHlsl, sizeof(kUnjitterMVecsHlsl) - 1, entry, cs))
+				ShaderBytecode cs;
+				if (!ResolveCs(compile, kUnjitterMVecsHlsl, sizeof(kUnjitterMVecsHlsl) - 1, entry, cs, "cs_5_0", &precompiledCount, &fallbackCount))
 					return;
 				D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
 				desc.pRootSignature = unjitterRootSig_.Get();
-				desc.CS.pShaderBytecode = cs->GetBufferPointer();
-				desc.CS.BytecodeLength = cs->GetBufferSize();
+				desc.CS.pShaderBytecode = cs.data;
+				desc.CS.BytecodeLength = cs.size;
 				(void)device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&outPso));
 			};
 			makeUnjitterPso("UnjitterMVecs2CS", psoUnjitterMv2_);
@@ -2050,13 +2080,13 @@ bool HudTierPass::CreatePipelines(ID3D12Device* device) noexcept
 				IID_PPV_ARGS(&mvEdgeFixRootSig_))))
 		{
 			auto makeMvEdgeFixPso = [&](const char* entry, Microsoft::WRL::ComPtr<ID3D12PipelineState>& outPso) {
-				Microsoft::WRL::ComPtr<ID3DBlob> cs;
-				if (!CompileCs(compile, kMvEdgeFixHlsl, sizeof(kMvEdgeFixHlsl) - 1, entry, cs))
+				ShaderBytecode cs;
+				if (!ResolveCs(compile, kMvEdgeFixHlsl, sizeof(kMvEdgeFixHlsl) - 1, entry, cs, "cs_5_0", &precompiledCount, &fallbackCount))
 					return;
 				D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
 				desc.pRootSignature = mvEdgeFixRootSig_.Get();
-				desc.CS.pShaderBytecode = cs->GetBufferPointer();
-				desc.CS.BytecodeLength = cs->GetBufferSize();
+				desc.CS.pShaderBytecode = cs.data;
+				desc.CS.BytecodeLength = cs.size;
 				(void)device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&outPso));
 			};
 			makeMvEdgeFixPso("MvEdgeFix2CS", psoMvEdgeFix2_);
@@ -2092,35 +2122,36 @@ bool HudTierPass::CreatePipelines(ID3D12Device* device) noexcept
 		hybridSigBlob &&
 		SUCCEEDED(device->CreateRootSignature(0, hybridSigBlob->GetBufferPointer(), hybridSigBlob->GetBufferSize(), IID_PPV_ARGS(&hybridRootSig_))))
 	{
-		Microsoft::WRL::ComPtr<ID3DBlob> cs;
-		if (CompileCs(compile, kHybridHudCompositeHlsl, sizeof(kHybridHudCompositeHlsl) - 1, "HybridHudCompositeCS", cs))
+		ShaderBytecode cs;
+		if (ResolveCs(compile, kHybridHudCompositeHlsl, sizeof(kHybridHudCompositeHlsl) - 1, "HybridHudCompositeCS", cs, "cs_5_0", &precompiledCount, &fallbackCount))
 		{
 			D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
 			desc.pRootSignature = hybridRootSig_.Get();
-			desc.CS.pShaderBytecode = cs->GetBufferPointer();
-			desc.CS.BytecodeLength = cs->GetBufferSize();
+			desc.CS.pShaderBytecode = cs.data;
+			desc.CS.BytecodeLength = cs.size;
 			device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&psoHybridComposite_));
 		}
-		Microsoft::WRL::ComPtr<ID3DBlob> gcCs;
-		if (CompileCs(compile, kGhostClampHlsl, sizeof(kGhostClampHlsl) - 1, "GhostClampCS", gcCs))
+		ShaderBytecode gcCs;
+		if (ResolveCs(compile, kGhostClampHlsl, sizeof(kGhostClampHlsl) - 1, "GhostClampCS", gcCs, "cs_5_0", &precompiledCount, &fallbackCount))
 		{
 			D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
 			desc.pRootSignature = hybridRootSig_.Get();
-			desc.CS.pShaderBytecode = gcCs->GetBufferPointer();
-			desc.CS.BytecodeLength = gcCs->GetBufferSize();
+			desc.CS.pShaderBytecode = gcCs.data;
+			desc.CS.BytecodeLength = gcCs.size;
 			device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&psoGhostClamp_));
 		}
-		Microsoft::WRL::ComPtr<ID3DBlob> alphaCopyCs;
-		if (CompileCs(compile, kHudDiffAlphaCopyHlsl, sizeof(kHudDiffAlphaCopyHlsl) - 1, "HudDiffAlphaCopyCS", alphaCopyCs, "cs_5_0"))
+		ShaderBytecode alphaCopyCs;
+		if (ResolveCs(compile, kHudDiffAlphaCopyHlsl, sizeof(kHudDiffAlphaCopyHlsl) - 1, "HudDiffAlphaCopyCS", alphaCopyCs, "cs_5_0", &precompiledCount, &fallbackCount))
 		{
 			D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
 			desc.pRootSignature = hybridRootSig_.Get();
-			desc.CS.pShaderBytecode = alphaCopyCs->GetBufferPointer();
-			desc.CS.BytecodeLength = alphaCopyCs->GetBufferSize();
+			desc.CS.pShaderBytecode = alphaCopyCs.data;
+			desc.CS.BytecodeLength = alphaCopyCs.size;
 			device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&psoDiffAlphaCopy_));
 		}
 	}
 
+	Log::Info("hud_shaders {{\"precompiled\":{},\"fallback\":{}}}", precompiledCount, fallbackCount);
 	descSize_ = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 	return true;
 }
@@ -3249,9 +3280,6 @@ bool HudTierPass::EnsureBilateralMatchReady(ID3D12Device* device, DXGI_FORMAT ba
 		if (!bilateralPipeAttempted_)
 		{
 			bilateralPipeAttempted_ = true;
-			const auto compile = LoadSystemD3DCompile();
-			if (!compile)
-				return false;
 
 			// Compile all 4 3D Bilateral-Grid compute PSOs strictly asynchronously so DX12 Evaluate never stalls
 			// and never hits Streamline's 500ms waitCPUFence / GPU TDR timeout.
@@ -3260,7 +3288,8 @@ bool HudTierPass::EnsureBilateralMatchReady(ID3D12Device* device, DXGI_FORMAT ba
 				auto job = std::make_shared<BilateralCompileJob>();
 				job->device = device;
 				bilateralCompileJob_ = job;
-				bilateralCompileThread_ = std::thread([job, compile]() noexcept {
+				bilateralCompileThread_ = std::thread([job]() noexcept {
+					D3DCompileFn compile = nullptr;
 					SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 					try
 					{
@@ -3307,8 +3336,8 @@ bool HudTierPass::EnsureBilateralMatchReady(ID3D12Device* device, DXGI_FORMAT ba
 								job->state.store(2, std::memory_order_release);
 								return;
 							}
-							Microsoft::WRL::ComPtr<ID3DBlob> cs;
-							if (!CompileCs(compile, kBilateralToneMatchHlsl, sizeof(kBilateralToneMatchHlsl) - 1, kEntries[i], cs))
+							ShaderBytecode cs;
+							if (!ResolveCs(compile, kBilateralToneMatchHlsl, sizeof(kBilateralToneMatchHlsl) - 1, kEntries[i], cs))
 							{
 								job->state.store(2, std::memory_order_release);
 								return;
@@ -3320,8 +3349,8 @@ bool HudTierPass::EnsureBilateralMatchReady(ID3D12Device* device, DXGI_FORMAT ba
 							}
 							D3D12_COMPUTE_PIPELINE_STATE_DESC psoDesc{};
 							psoDesc.pRootSignature = job->rootSig.Get();
-							psoDesc.CS.pShaderBytecode = cs->GetBufferPointer();
-							psoDesc.CS.BytecodeLength = cs->GetBufferSize();
+							psoDesc.CS.pShaderBytecode = cs.data;
+							psoDesc.CS.BytecodeLength = cs.size;
 							if (FAILED(job->device->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&job->pso[i]))))
 							{
 								job->state.store(2, std::memory_order_release);
@@ -3460,9 +3489,6 @@ bool HudTierPass::EnsureToneMapMatchReady(ID3D12Device* device, DXGI_FORMAT back
 		if (!toneMatchPipeAttempted_)
 		{
 			toneMatchPipeAttempted_ = true;
-			const auto compile = LoadSystemD3DCompile();
-			if (!compile)
-				return false;
 
 			// Compile the 5 Tier 4 Tone-Map Matcher compute PSOs asynchronously on a worker thread so the DX12
 			// Evaluate thread never stalls >500ms and trips Streamline's waitCPUFence / GPU TDR timeout.
@@ -3471,7 +3497,8 @@ bool HudTierPass::EnsureToneMapMatchReady(ID3D12Device* device, DXGI_FORMAT back
 				auto job = std::make_shared<ToneMatchCompileJob>();
 				job->device = device;
 				toneMatchCompileJob_ = job;
-				toneMatchCompileThread_ = std::thread([job, compile]() noexcept {
+				toneMatchCompileThread_ = std::thread([job]() noexcept {
+					D3DCompileFn compile = nullptr;
 					SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 					try
 					{
@@ -3518,8 +3545,8 @@ bool HudTierPass::EnsureToneMapMatchReady(ID3D12Device* device, DXGI_FORMAT back
 								job->state.store(2, std::memory_order_release);
 								return;
 							}
-							Microsoft::WRL::ComPtr<ID3DBlob> cs;
-							if (!CompileCs(compile, kToneMatchHlsl, sizeof(kToneMatchHlsl) - 1, kEntries[i], cs))
+							ShaderBytecode cs;
+							if (!ResolveCs(compile, kToneMatchHlsl, sizeof(kToneMatchHlsl) - 1, kEntries[i], cs))
 							{
 								job->state.store(2, std::memory_order_release);
 								return;
@@ -3531,8 +3558,8 @@ bool HudTierPass::EnsureToneMapMatchReady(ID3D12Device* device, DXGI_FORMAT back
 							}
 							D3D12_COMPUTE_PIPELINE_STATE_DESC psoDesc{};
 							psoDesc.pRootSignature = job->rootSig.Get();
-							psoDesc.CS.pShaderBytecode = cs->GetBufferPointer();
-							psoDesc.CS.BytecodeLength = cs->GetBufferSize();
+							psoDesc.CS.pShaderBytecode = cs.data;
+							psoDesc.CS.BytecodeLength = cs.size;
 							if (FAILED(job->device->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&job->pso[i]))))
 							{
 								job->state.store(2, std::memory_order_release);

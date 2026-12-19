@@ -55,6 +55,7 @@
       <SDLCheck>true</SDLCheck>
       <ConformanceMode>true</ConformanceMode>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <AdditionalIncludeDirectories>$(ProjectDir)obj\generated;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;NOMINMAX;XEFG_BUILD_ID="$(XefgBuildId)";%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <!-- Static CRT: we can be loaded from any folder, a dll we'd depend on might not be found there -->
       <RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreadedDebug</RuntimeLibrary>
@@ -71,6 +72,11 @@
       <EnableCOMDATFolding Condition="'$(Configuration)'=='Release'">true</EnableCOMDATFolding>
       <OptimizeReferences Condition="'$(Configuration)'=='Release'">true</OptimizeReferences>
     </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(XefgRequirePrecompiledHud)'=='1'">
+    <ClCompile>
+      <PreprocessorDefinitions>XEFG_REQUIRE_PRECOMPILED_HUD=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="src\AmdLinAlgUnlock.cpp" />
@@ -154,6 +160,7 @@
     <ClInclude Include="src\WarpProbe.h" />
     <ClInclude Include="src\GameReadsDonePolicy.h" />
     <ClInclude Include="src\InitTimingPolicy.h" />
+    <ClInclude Include="src\HudShaderCache.h" />
     <ClInclude Include="src\WarpProbePolicy.h" />
     <ClInclude Include="src\QueueHooks.h" />
     <ClInclude Include="src\QueueProbePolicy.h" />

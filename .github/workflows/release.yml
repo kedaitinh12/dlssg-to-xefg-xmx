@@ -21,11 +21,17 @@ jobs:
         id: vulkan
         uses: ./.github/actions/vulkan-headers
 
+      - name: Precompile HUD shaders
+        shell: pwsh
+        run: |
+          python tools/BuildHudShaders.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Build
         shell: pwsh
         run: |
           $id = $env:GITHUB_SHA.Substring(0, 12)
-          msbuild dlssg-to-xefg.sln -p:Configuration=Release -p:Platform=x64 -m "-p:VulkanIncludeDir=${{ steps.vulkan.outputs.include }}" "-p:XefgBuildId=$id" '-flp:logfile=msbuild.log;verbosity=minimal'
+          msbuild dlssg-to-xefg.sln -p:Configuration=Release -p:Platform=x64 -m "-p:VulkanIncludeDir=${{ steps.vulkan.outputs.include }}" "-p:XefgBuildId=$id" "-p:XefgRequirePrecompiledHud=1" '-flp:logfile=msbuild.log;verbosity=minimal'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           # A release without the Vulkan runtime would build the same and only warn

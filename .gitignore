@@ -1,5 +1,6 @@
 bin/
 obj/
+obj/generated/
 .vs/
 *.user
 msbuild.log

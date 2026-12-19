@@ -818,7 +818,25 @@ init_timing_sites = [
 ]
 assert len(init_timing_sites) == 1, f"expected exactly 1 init_timing log site in src/, got {len(init_timing_sites)}: {init_timing_sites}"
 assert 'Log::Info("init_timing {}", init_timing::FormatInitTimingJson(' in fg_cpp
+
+# v17r122a (Step 1): Precompiled HUD shaders generator + CI wiring + runtime fallback
+hsc_h = Path("$root/src/HudShaderCache.h").read_text()
+assert "src" + chr(92) + "HudShaderCache.h" in vcx_text
+assert chr(36) + "(ProjectDir)obj" + chr(92) + "generated" in vcx_text
+assert "XefgRequirePrecompiledHud" in vcx_text and "XEFG_REQUIRE_PRECOMPILED_HUD=1" in vcx_text
+assert "XEFG_REQUIRE_PRECOMPILED_HUD" in hsc_h and "#    error" in hsc_h
+for _wf in (".github/workflows/build.yml", ".github/workflows/release.yml"):
+    _wft = Path("$root/" + _wf).read_text()
+    assert "python tools/BuildHudShaders.py" in _wft, f"{_wf} missing BuildHudShaders.py step"
+    assert '"-p:XefgRequirePrecompiledHud=1"' in _wft, f"{_wf} missing XefgRequirePrecompiledHud=1"
+hud_cpp = Path("$root/src/HudTierPass.cpp").read_text()
+bs = chr(92)
+assert f'hud_shaders {{{{{bs}"precompiled{bs}":{{}},{bs}"fallback{bs}":{{}}}}}}' in hud_cpp
+assert f'hud_shader {{{{{bs}"entry{bs}":{bs}"{{}}{bs}",{bs}"source{bs}":{bs}"fallback{bs}",{bs}"reason{bs}":{bs}"{{}}{bs}"}}}}' in hud_cpp
+assert f'hud_shader {{{{{bs}"entry{bs}":{bs}"main{bs}",{bs}"source{bs}":{bs}"fallback{bs}",{bs}"reason{bs}":{bs}"{{}}{bs}"}}}}' in fg_cpp
 PY
+
+python3 "$root/tools/BuildHudShaders.py" --check
 
 # std::format: a literal JSON brace in a Log:: format string must be doubled ({{) or passed via "{}".
 if grep -rnE 'Log::[A-Za-z]+\("[^"]*\{\\"' "$root/src" | grep -v '{{\\"'; then

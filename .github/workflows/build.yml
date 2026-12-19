@@ -56,11 +56,17 @@ jobs:
           path: bin/Release/xefg_mfg_programs/wmma
           key: wmma-${{ hashFiles('src/MfgPort/Wmma/**', 'tools/GenerateXeFgWmma.ps1') }}
 
+      - name: Precompile HUD shaders
+        shell: pwsh
+        run: |
+          python tools/BuildHudShaders.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Build
         shell: pwsh
         run: |
           $id = $env:GITHUB_SHA.Substring(0, 12)
-          msbuild dlssg-to-xefg.sln -p:Configuration=Release -p:Platform=x64 -m "-p:VulkanIncludeDir=${{ steps.vulkan.outputs.include }}" "-p:XefgBuildId=$id" '-flp:logfile=msbuild.log;verbosity=minimal'
+          msbuild dlssg-to-xefg.sln -p:Configuration=Release -p:Platform=x64 -m "-p:VulkanIncludeDir=${{ steps.vulkan.outputs.include }}" "-p:XefgBuildId=$id" "-p:XefgRequirePrecompiledHud=1" '-flp:logfile=msbuild.log;verbosity=minimal'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           # Without the headers the project builds a dll that has no Vulkan runtime and only warns, which this job must not pass for a good build

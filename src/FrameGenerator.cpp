@@ -1,6 +1,7 @@
 #include "FrameGenerator.h"
 #include "FenceStatus.h"
 #include "D3DCompilerLoader.h"
+#include "HudShaderCache.h"
 #include <d3dcompiler.h>
 #include "AsyncFrameTimer.h"
 #include "ContextLifecycle.h"
@@ -2717,12 +2718,6 @@ bool FrameGenerator::ResampleDepthToMvSize(ID3D12GraphicsCommandList* cmdList, I
 
 	if (!depthResamplePass.pipeline)
 	{
-		const D3DCompileFn compileFn = LoadSystemD3DCompile();
-		if (!compileFn)
-		{
-			depthResamplePass.failed = true;
-			return false;
-		}
 		static constexpr const char kDepthResampleHlsl[] =
 			"Texture2D<float> SrcDepth : register(t0);\n"
 			"RWTexture2D<float> DstDepth : register(u0);\n"
@@ -2737,14 +2732,37 @@ bool FrameGenerator::ResampleDepthToMvSize(ID3D12GraphicsCommandList* cmdList, I
 			"    uint sy = depthBaseY + min((id.y * depthH) / mvH, depthH - 1u);\n"
 			"    DstDepth[uint2(mvBaseX + id.x, mvBaseY + id.y)] = SrcDepth.Load(int3(sx, sy, 0));\n"
 			"}\n";
-		ComPtr<ID3DBlob> csBlob, errBlob;
-		HRESULT hr = compileFn(kDepthResampleHlsl, sizeof(kDepthResampleHlsl) - 1, "DepthResample",
-			nullptr, nullptr, "main", "cs_5_0", 0, 0, &csBlob, &errBlob);
-		if (FAILED(hr) || !csBlob)
+		ComPtr<ID3DBlob> csBlob;
+		const void* csBytecode = nullptr;
+		size_t csBytecodeLen = 0;
+		const auto precompiled = hud_shaders::FindPrecompiledHudShader(
+			kDepthResampleHlsl, sizeof(kDepthResampleHlsl) - 1, "main", "cs_5_0", 0);
+		if (precompiled.bytes && precompiled.size > 0)
 		{
-			Log::Warn("Depth resample pass: shader compile failed ({:X})", static_cast<uint32_t>(hr));
-			depthResamplePass.failed = true;
-			return false;
+			csBytecode = precompiled.bytes;
+			csBytecodeLen = precompiled.size;
+		}
+		else
+		{
+			Log::Info("hud_shader {{\"entry\":\"main\",\"source\":\"fallback\",\"reason\":\"{}\"}}",
+				precompiled.missReason ? precompiled.missReason : "missing");
+			const D3DCompileFn compileFn = LoadSystemD3DCompile();
+			if (!compileFn)
+			{
+				depthResamplePass.failed = true;
+				return false;
+			}
+			ComPtr<ID3DBlob> errBlob;
+			HRESULT hr = compileFn(kDepthResampleHlsl, sizeof(kDepthResampleHlsl) - 1, "DepthResample",
+				nullptr, nullptr, "main", "cs_5_0", 0, 0, &csBlob, &errBlob);
+			if (FAILED(hr) || !csBlob)
+			{
+				Log::Warn("Depth resample pass: shader compile failed ({:X})", static_cast<uint32_t>(hr));
+				depthResamplePass.failed = true;
+				return false;
+			}
+			csBytecode = csBlob->GetBufferPointer();
+			csBytecodeLen = csBlob->GetBufferSize();
 		}
 		D3D12_DESCRIPTOR_RANGE ranges[2]{};
 		ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
@@ -2768,7 +2786,7 @@ bool FrameGenerator::ResampleDepthToMvSize(ID3D12GraphicsCommandList* cmdList, I
 		rsDesc.NumParameters = 2;
 		rsDesc.pParameters = rootParams;
 		ComPtr<ID3DBlob> sigBlob, rsErrBlob;
-		hr = D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &rsErrBlob);
+		HRESULT hr = D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &rsErrBlob);
 		if (SUCCEEDED(hr) && sigBlob)
 			hr = device->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&depthResamplePass.rootSignature));
 		const D3D12_DESCRIPTOR_HEAP_DESC heapDesc{
@@ -2779,7 +2797,7 @@ bool FrameGenerator::ResampleDepthToMvSize(ID3D12GraphicsCommandList* cmdList, I
 			hr = device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&depthResamplePass.heap));
 		D3D12_COMPUTE_PIPELINE_STATE_DESC psoDesc{};
 		psoDesc.pRootSignature = depthResamplePass.rootSignature.Get();
-		psoDesc.CS = { csBlob->GetBufferPointer(), csBlob->GetBufferSize() };
+		psoDesc.CS = { csBytecode, csBytecodeLen };
 		if (SUCCEEDED(hr))
 			hr = device->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&depthResamplePass.pipeline));
 		if (FAILED(hr))
