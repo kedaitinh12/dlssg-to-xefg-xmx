@@ -227,6 +227,8 @@ static NGXResult Init(ID3D12Device* device)
 			return NGX_FAIL_FEATURE_NOT_SUPPORTED;
 	}
 
+	Log::NotifyDlssgIdleInit();
+
 	// Probe XMX (native) and CUDA support now, so the menu can disable paths that would fail before the first FG
 	// context. The device is the earliest reliable one, and a null one leaves the probe to CreateContext.
 	FrameGenerator::ProbeSupport(device);
@@ -252,6 +254,7 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_Shutdown()
 	// (avoids loader-lock deadlocks and late driver-detach aborts such as amdxc64.dll 0xC0000409 / 0x40000015).
 	if (Log::IsProcessShuttingDown())
 		return NGX_SUCCESS;
+	Log::ShutdownDlssgIdleTimer();
 	ShutdownDeferredReaper();
 	FrameGenerator::DropParkedContext("shutdown");
 	FrameGenerator::LogOverlayExit();
@@ -336,6 +339,7 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_CreateFeature(ID3D12GraphicsCommandList* cm
 		fh->onVulkan = false;
 	}
 	*handle = fh;
+	Log::NotifyDlssgIdleFeatureCreated();
 
 	return NGX_SUCCESS;
 }

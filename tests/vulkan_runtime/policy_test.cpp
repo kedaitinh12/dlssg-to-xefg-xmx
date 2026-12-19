@@ -52,6 +52,7 @@
 #include "FenceStatus.h"
 #include "Timing/MfgCopiesPolicy.h"
 #include "InitTimingPolicy.h"
+#include "DlssgIdlePolicy.h"
 #include "HudShaderCache.h"
 #include <cmath>
 #include <cstdio>
@@ -8724,6 +8725,67 @@ int main()
 		uint32_t eagerCalls = 0u;
 		const auto e1 = smEager.Ensure([&]() noexcept { ++eagerCalls; return false; });
 		CHECK(e1.ready && !e1.ranNow && e1.state == NvidiaLinAlgDeferredState::Ready && eagerCalls == 0u);
+	}
+
+	// v17r123: DlssgIdlePolicy (checkpoints 60s/180s, dedup, feature/host suppression, exit log, JSON format)
+	{
+		using namespace dlssg_idle;
+		static_assert(std::size(kCheckpointsS) == 2 && kCheckpointsS[0] == 60u && kCheckpointsS[1] == 180u);
+
+		// Before Init: never due and never logs at exit
+		State s{};
+		CHECK(DueCheckpoint(s, 0u) == 0u);
+		CHECK(DueCheckpoint(s, 500000u) == 0u);
+		CHECK(!ShouldLogAtExit(s));
+
+		// After Init at t=1000ms: 59s -> 0, 60s -> 60, repeated call -> 0, 179s -> 0, 180s -> 180, repeated -> 0
+		s.initSeen = true;
+		s.initMs = 1000u;
+		CHECK(DueCheckpoint(s, 1000u + 59000u) == 0u);
+		CHECK(DueCheckpoint(s, 1000u + 59999u) == 0u);
+		CHECK(DueCheckpoint(s, 1000u + 60000u) == 60u);
+		CHECK(ClaimDueCheckpoint(s, 1000u + 60000u) == 60u);
+		CHECK(DueCheckpoint(s, 1000u + 60000u) == 0u);
+		CHECK(ClaimDueCheckpoint(s, 1000u + 179999u) == 0u);
+		CHECK(DueCheckpoint(s, 1000u + 180000u) == 180u);
+		CHECK(ClaimDueCheckpoint(s, 1000u + 180000u) == 180u);
+		CHECK(DueCheckpoint(s, 1000u + 300000u) == 0u);
+		CHECK(AllCheckpointsLogged(s));
+
+		// featureCreated or hostActive suppresses both timer checkpoints and exit log
+		State sFeat{};
+		sFeat.initSeen = true;
+		sFeat.initMs = 1000u;
+		sFeat.featureCreated = true;
+		CHECK(DueCheckpoint(sFeat, 1000u + 60000u) == 0u);
+		CHECK(DueCheckpoint(sFeat, 1000u + 180000u) == 0u);
+		CHECK(!ShouldLogAtExit(sFeat));
+
+		State sHost{};
+		sHost.initSeen = true;
+		sHost.initMs = 1000u;
+		sHost.hostActive = true;
+		CHECK(DueCheckpoint(sHost, 1000u + 60000u) == 0u);
+		CHECK(DueCheckpoint(sHost, 1000u + 180000u) == 0u);
+		CHECK(!ShouldLogAtExit(sHost));
+
+		// Exit before 60s logs once
+		State sShort{};
+		sShort.initSeen = true;
+		sShort.initMs = 1000u;
+		CHECK(DueCheckpoint(sShort, 1000u + 25000u) == 0u);
+		CHECK(ShouldLogAtExit(sShort));
+		CHECK(ElapsedSeconds(sShort, 1000u + 25000u) == 25u);
+		sShort.exitLogged = true;
+		CHECK(!ShouldLogAtExit(sShort));
+
+		// Exact JSON formatting for timer and exit
+		const std::string jTimer = FormatJson(60u, "timer");
+		CHECK(jTimer == "{\"since_init_s\":60,\"at\":\"timer\",\"feature_created\":false,"
+			"\"hint\":\"no DLSS-G feature created yet; if FG is on in game, "
+			"Streamline never called the mod (check the NVIDIA DLSS override / SL_DLSS_OVERRIDE and sl.dlss_g hooks)\"}");
+		const std::string jExit = FormatJson(25u, "exit");
+		CHECK(jExit.find("\"since_init_s\":25,\"at\":\"exit\",\"feature_created\":false") != std::string::npos);
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

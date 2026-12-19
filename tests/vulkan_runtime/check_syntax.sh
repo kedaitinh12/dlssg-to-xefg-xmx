@@ -71,6 +71,7 @@ sources=(
 	src/PluginStatusPolicy.h
 	src/Plugin.cpp
 	src/loader/EarlyLoader.cpp
+	src/DlssgIdlePolicy.h
 	src/Log.cpp
 	src/MvEdgeFixPolicy.h
 	src/HudTierPass.cpp

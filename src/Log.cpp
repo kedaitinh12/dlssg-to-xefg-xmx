@@ -1,4 +1,5 @@
 #include "Log.h"
+#include "DlssgIdlePolicy.h"
 #include "DredAttribution.h"
 #include "OptiLogMirror.h"
 #include "PeVersion.h"
@@ -307,6 +308,70 @@ namespace
 		return dispatcher;
 	}
 
+	struct DlssgIdleRuntime
+	{
+		std::mutex mutex;
+		dlssg_idle::State state{};
+		PTP_TIMER timer = nullptr;
+	};
+
+	// Immortal singleton: avoids static-destructor order races with an in-flight threadpool timer callback.
+	DlssgIdleRuntime& DlssgIdle()
+	{
+		static auto* rt = new DlssgIdleRuntime();
+		return *rt;
+	}
+
+	VOID CALLBACK DlssgIdleTimerCallback(PTP_CALLBACK_INSTANCE, PVOID, PTP_TIMER) noexcept
+	{
+		if (Log::IsProcessShuttingDown())
+			return;
+		uint64_t checkpointS = 0u;
+		{
+			auto& rt = DlssgIdle();
+			std::scoped_lock lock(rt.mutex);
+			checkpointS = dlssg_idle::ClaimDueCheckpoint(rt.state, GetTickCount64());
+			if (rt.timer && (rt.state.featureCreated || rt.state.hostActive || dlssg_idle::AllCheckpointsLogged(rt.state)))
+				SetThreadpoolTimer(rt.timer, nullptr, 0, 0);
+		}
+		if (checkpointS != 0u)
+			Log::Info("dlssg_idle {}", dlssg_idle::FormatJson(checkpointS, "timer"));
+	}
+
+	// waitCallbacks: only from NVSDK_NGX_D3D12_Shutdown, a normal call outside the loader lock. OptiScaler can
+	// FreeLibrary this dll after Shutdown (switching FG providers), so a callback still queued then would run in
+	// unmapped code. Never true on the DllMain / ~LogSession path.
+	void StopDlssgIdleTimer(bool waitCallbacks) noexcept
+	{
+		PTP_TIMER timer = nullptr;
+		{
+			auto& rt = DlssgIdle();
+			std::scoped_lock lock(rt.mutex);
+			timer = rt.timer;
+			rt.timer = nullptr;
+			if (timer)
+				SetThreadpoolTimer(timer, nullptr, 0, 0);
+		}
+		if (timer)
+		{
+			if (waitCallbacks)
+				WaitForThreadpoolTimerCallbacks(timer, TRUE);
+			CloseThreadpoolTimer(timer);
+		}
+	}
+
+	bool ConsumeDlssgIdleExit(uint64_t& outSinceInitS) noexcept
+	{
+		StopDlssgIdleTimer(/*waitCallbacks=*/false);
+		auto& rt = DlssgIdle();
+		std::scoped_lock lock(rt.mutex);
+		if (!dlssg_idle::ShouldLogAtExit(rt.state))
+			return false;
+		rt.state.exitLogged = true;
+		outSinceInitS = dlssg_idle::ElapsedSeconds(rt.state, GetTickCount64());
+		return true;
+	}
+
 	struct LogSession
 	{
 		std::mutex mutex;
@@ -419,11 +484,15 @@ namespace
 				EarlyLoader::ShouldDeleteMarkerAtExit(EarlyLoader::ReadSessionMarker(sessionMarkerPath).pid,
 					GetCurrentProcessId()))
 				DeleteFileW(sessionMarkerPath.c_str());
+			uint64_t idleExitS = 0u;
+			const bool logIdleExit = ConsumeDlssgIdleExit(idleExitS);
 			if (gLoggingEnabled.load(std::memory_order_relaxed))
 			{
 				// Not mirrored: this runs during static destruction / DLL detach, when OptiScaler (and the logger behind
 				// api->Log) may already be gone
 				std::scoped_lock lock(mutex);
+				if (logIdleExit)
+					WriteLineLocked(file, "info", std::format("dlssg_idle {}", dlssg_idle::FormatJson(idleExitS, "exit")));
 				WriteLineLocked(file, "info", "Session end (clean exit)");
 			}
 		}
@@ -444,6 +513,58 @@ void Log::SetEnabled(bool enabled) noexcept
 bool Log::IsEnabled() noexcept
 {
 	return gLoggingEnabled.load(std::memory_order_relaxed);
+}
+
+void Log::NotifyDlssgIdleInit() noexcept
+{
+	if (Log::IsProcessShuttingDown())
+		return;
+	auto& rt = DlssgIdle();
+	std::scoped_lock lock(rt.mutex);
+	if (!rt.state.initSeen)
+	{
+		rt.state.initSeen = true;
+		rt.state.initMs = GetTickCount64();
+	}
+	if (rt.state.featureCreated || rt.state.hostActive || dlssg_idle::AllCheckpointsLogged(rt.state))
+		return;
+	if (!rt.timer)
+	{
+		rt.timer = CreateThreadpoolTimer(&DlssgIdleTimerCallback, nullptr, nullptr);
+		if (rt.timer)
+		{
+			constexpr DWORD kDlssgIdlePeriodMs = 10000u;
+			ULARGE_INTEGER due{};
+			due.QuadPart = static_cast<ULONGLONG>(-static_cast<LONGLONG>(kDlssgIdlePeriodMs) * 10000LL);
+			FILETIME ft{};
+			ft.dwLowDateTime = due.LowPart;
+			ft.dwHighDateTime = due.HighPart;
+			SetThreadpoolTimer(rt.timer, &ft, kDlssgIdlePeriodMs, 250u);
+		}
+	}
+}
+
+void Log::NotifyDlssgIdleFeatureCreated() noexcept
+{
+	auto& rt = DlssgIdle();
+	std::scoped_lock lock(rt.mutex);
+	rt.state.featureCreated = true;
+	if (rt.timer)
+		SetThreadpoolTimer(rt.timer, nullptr, 0, 0);
+}
+
+void Log::NotifyDlssgIdleHostActive() noexcept
+{
+	auto& rt = DlssgIdle();
+	std::scoped_lock lock(rt.mutex);
+	rt.state.hostActive = true;
+	if (rt.timer)
+		SetThreadpoolTimer(rt.timer, nullptr, 0, 0);
+}
+
+void Log::ShutdownDlssgIdleTimer() noexcept
+{
+	StopDlssgIdleTimer(/*waitCallbacks=*/true);
 }
 
 bool Log::PreviousSessionUnclean() noexcept

@@ -1845,6 +1845,7 @@ void PostHostInitSuccess(xefg_swapchain_handle_t hSwapChain, ID3D12CommandQueue*
 			pace = it->second.hostActive && IsHostRouteActiveState(s.routeState);
 		}
 	}
+	Log::NotifyDlssgIdleHostActive();
 	Pacing::HostPresentWait::SetFgEnabled(false);
 	const auto rsOv = xefg_wmma::GetRsOverrideStats();
 	Log::Info("rs_override \"applied\":{},\"skipped_route_off\":{}", rsOv.applied, rsOv.skippedRouteOff);

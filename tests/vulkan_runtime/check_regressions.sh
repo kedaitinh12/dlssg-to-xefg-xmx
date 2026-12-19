@@ -852,6 +852,35 @@ assert f'wmma_route {{{{{bs}"state{bs}":{bs}"unavailable{bs}",{bs}"reason{bs}":{
 assert "deferred_not_ready" in wm_cpp
 assert "xefg_wmma::EnsureNvidiaLinAlgReady(device)" in Path("$root/src/host/XeFgHost.cpp").read_text()
 assert "return xefg_wmma::Supported();" not in fg_cpp.split("EnsureNvidiaLinAlgReadyTimed(")[1].split("\n}\n")[0]
+
+# v17r123: dlssg_idle diagnostic log when NGX Init succeeded without DLSS-G CreateFeature
+idle_h = Path("$root/src/DlssgIdlePolicy.h").read_text()
+assert "src" + bs + "DlssgIdlePolicy.h" in vcx_text
+for _inc in ("windows.h", "d3d12.h", "ngx.h"):
+    assert _inc not in idle_h.lower(), f"DlssgIdlePolicy.h must not depend on {_inc}"
+assert "namespace dlssg_idle" in idle_h and "DueCheckpoint(" in idle_h and "ShouldLogAtExit(" in idle_h and "FormatJson(" in idle_h
+timer_idle_sites = [
+    f"{p}:{i+1}" for p in Path("$root/src").rglob("*.cpp")
+    for i, line in enumerate(p.read_text(errors="ignore").splitlines())
+    if '"dlssg_idle {}"' in line and '"timer"' in line
+]
+exit_idle_sites = [
+    f"{p}:{i+1}" for p in Path("$root/src").rglob("*.cpp")
+    for i, line in enumerate(p.read_text(errors="ignore").splitlines())
+    if '"dlssg_idle {}"' in line and '"exit"' in line
+]
+assert len(timer_idle_sites) == 1, f"expected 1 dlssg_idle timer log site, got {timer_idle_sites}"
+assert len(exit_idle_sites) == 1, f"expected 1 dlssg_idle exit log site, got {exit_idle_sites}"
+log_cpp = Path("$root/src/Log.cpp").read_text()
+exp_cpp = Path("$root/src/Exports.cpp").read_text()
+# Waiting is allowed only behind waitCallbacks, which only Log::ShutdownDlssgIdleTimer (NGX Shutdown) passes as true;
+# the exit path (~LogSession, DllMain) must not wait.
+assert log_cpp.count("WaitForThreadpoolTimerCallbacks") == 1 and "if (waitCallbacks)" in log_cpp
+assert "StopDlssgIdleTimer(/*waitCallbacks=*/false)" in log_cpp.split("bool ConsumeDlssgIdleExit")[1].split("\n\t}\n")[0]
+assert log_cpp.count("StopDlssgIdleTimer(/*waitCallbacks=*/true)") == 1
+assert "StopDlssgIdleTimer(/*waitCallbacks=*/true)" in log_cpp.split("void Log::ShutdownDlssgIdleTimer()")[1].split("\n}\n")[0]
+assert "NotifyDlssgIdleInit()" in exp_cpp and "NotifyDlssgIdleFeatureCreated()" in exp_cpp and "ShutdownDlssgIdleTimer()" in exp_cpp
+assert "NotifyDlssgIdleHostActive()" in Path("$root/src/host/XeFgHost.cpp").read_text()
 PY
 
 python3 "$root/tools/BuildHudShaders.py" --check
