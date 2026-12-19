@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
-title XeMFG XMX - D3D12 queue probe (Overlap O0 + O0b, build 561+)
+title XeMFG XMX - D3D12 queue probe (Overlap O0 + O0b, build 578+)
 
 rem Overlap O0: logs, for 10 real frames, which D3D12 queues run the game and the frame generation and how they
 rem wait for each other. Log only, the picture does not change. XEFG_QUEUE_PROBE=1.
@@ -100,7 +100,7 @@ for %%P in ("%HERE%..\..\..\" "%HERE%..\..\..\..\" "%HERE%" "%HERE%..\") do (
   )
 )
 
-rem Build check: #561 was built on Dec 19 2026 after 03:50 UTC
+rem Build check: #578 (v17r128, probe installs on the native device) was built on Dec 19 2026 after 17:50 UTC
 set "MON=?" & set "DAY=0" & set "YEAR=0" & set "HH=0" & set "MM=0" & set "BT="
 for /f "tokens=5-8" %%A in ('findstr /c:"Session: build" "%LOG%"') do (
   set "MON=%%A" & set "DAY=%%B" & set "YEAR=%%C" & set "BT=%%D"
@@ -113,8 +113,8 @@ if "%MM:~0,1%"=="0" set "MM=%MM:~1,1%"
 set "BUILDOK=no"
 if %YEAR% GTR 2026 set "BUILDOK=yes"
 if "%YEAR%"=="2026" if /i "%MON%"=="Dec" if %DAY% GTR 19 set "BUILDOK=yes"
-if "%YEAR%"=="2026" if /i "%MON%"=="Dec" if %DAY% EQU 19 if %HH% GTR 3 set "BUILDOK=yes"
-if "%YEAR%"=="2026" if /i "%MON%"=="Dec" if %DAY% EQU 19 if %HH% EQU 3 if %MM% GEQ 50 set "BUILDOK=yes"
+if "%YEAR%"=="2026" if /i "%MON%"=="Dec" if %DAY% EQU 19 if %HH% GTR 17 set "BUILDOK=yes"
+if "%YEAR%"=="2026" if /i "%MON%"=="Dec" if %DAY% EQU 19 if %HH% EQU 17 if %MM% GEQ 50 set "BUILDOK=yes"
 
 set "PATHLINE=-"
 for /f "tokens=*" %%A in ('findstr /c:"] Network path: " "%LOG%"') do set "PATHLINE=%%A"
@@ -124,6 +124,10 @@ rem probe lines hold quotes: write them to a file and search the file
 findstr /c:"] queue_probe" "%LOG%" > "%OUT%\_probe.txt" 2>nul
 set "ARMED=no"
 findstr /c:"queue_probe {\"state\":\"armed\"" "%OUT%\_probe.txt" >nul && set "ARMED=yes"
+set "INSTALLING=no"
+findstr /c:"queue_probe {\"state\":\"installing\"" "%OUT%\_probe.txt" >nul && set "INSTALLING=yes"
+set "INSTALLSTALL=no"
+findstr /c:"queue_probe_install" "%LOG%" >nul && set "INSTALLSTALL=yes"
 set "DONE=no"
 findstr /c:"queue_probe {\"state\":\"done\"" "%OUT%\_probe.txt" >nul && set "DONE=yes"
 set "LINES=0"
@@ -171,7 +175,7 @@ findstr /c:"D3D12 device removed" "%LOG%" >nul && set "HUNG=yes"
 >> "%OUT%\results.txt" echo %NAME%  build=%MON% %DAY% %YEAR% %BT% ok=%BUILDOK% path=!PATHLINE! armed=%ARMED% done=%DONE% event_lines=%LINES% summary=%SUMMARY% pattern=%PATTERN% same_queue=%SAMEQ% b_after_last_eval=%BLAST% host=%HOST% grd_summaries=%GRD_LINES% grd_done=%GRD_DONE% grd_sets=%GRD_SETS% grd_set_dropped=%GRD_DROP% grd_top_reason=!GRD_TOP! grd_reasons_seen=!GRD_SEEN: =,! tag_validity=!TAGV: =,! host_reads_eligible=%HRD_EL% host_reads_reason=%HRD_WHY% device_hung=%HUNG% optiscaler_log=%OPTI%
 echo.
 echo  Saved %NAME%
-echo    build        : %MON% %DAY% %YEAR% %BT%  (561+: %BUILDOK%)
+echo    build        : %MON% %DAY% %YEAR% %BT%  (578+: %BUILDOK%)
 echo    Network path : !PATHLINE!
 echo    probe        : armed=%ARMED%  done=%DONE%  event lines=%LINES%
 echo    result       : pattern=%PATTERN%  same queue=%SAMEQ%  B after last eval=%BLAST%  host=%HOST%
@@ -179,7 +183,9 @@ if /i "%RUN%"=="run1_dlssg" echo    inputs capt. : %GRD_DONE% of %GRD_SETS% fram
 if /i "%RUN%"=="run2_xefg_host" echo    tag validity :!TAGV!
 if /i "%RUN%"=="run2_xefg_host" echo    host reads   : eligible=%HRD_EL%  reason=%HRD_WHY%
 echo    device hung  : %HUNG%
-if "%BUILDOK%"=="no" echo  WARNING: older than build 561. Update the mod and redo this run.
+if "%BUILDOK%"=="no" echo  WARNING: older than build 578. Update the mod and redo this run.
+if "%INSTALLING%"=="yes" if "%ARMED%"=="no" echo  WARNING: the probe started installing but never armed. Send the logs, this is the hang being fixed.
+if "%INSTALLSTALL%"=="yes" echo  WARNING: the probe install stalled for more than 1 s ^(see "queue_probe_install" in the log^).
 if "%ARMED%"=="no" echo  WARNING: the probe never started. XEFG_QUEUE_PROBE did not reach the game, or FG never ran. Restart Steam and redo.
 if "%ARMED%"=="yes" if "%DONE%"=="no" echo  WARNING: the probe did not finish. Play at least 1 minute with frame generation ON and redo.
 if /i "%RUN%"=="run2_xefg_host" if "%HOST%"=="no" echo  WARNING: this was not host mode. Set OptiScaler FG Output = XeFG, Save, restart the game and redo.
