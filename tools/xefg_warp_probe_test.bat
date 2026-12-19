@@ -9,6 +9,7 @@ rem   2 = same run with the in-game mouse sensitivity at HALF (checks the calibr
 rem Put this file next to dlssg_to_xefg_intel_is_better.dll
 set "HERE=%~dp0"
 set "LOG=%HERE%dlssg_to_xefg_intel_is_better.log"
+call :xefg_pick_log
 set "OUT=%HERE%warp_probe_logs"
 if not exist "%OUT%" mkdir "%OUT%"
 
@@ -80,6 +81,7 @@ reg delete HKCU\Environment /v XEFG_TEST_REFRESH /f >nul 2>&1
 exit /b 0
 
 :save
+call :xefg_pick_log
 if not exist "%LOG%" (
   echo  No log found at "%LOG%". Is this file next to the mod DLL?
   pause
@@ -145,3 +147,10 @@ echo.
 echo  When you are done, press R, zip the "warp_probe_logs" folder and send it.
 pause
 goto menu
+
+:xefg_pick_log
+rem v17r124a: when the game folder is read-only the mod logs under %LOCALAPPDATA%\dlssg-to-xefg (one folder per game)
+set "LOG=%HERE%dlssg_to_xefg_intel_is_better.log"
+if exist "%LOG%" exit /b 0
+for /f "delims=" %%F in ('dir /b /s /o:d "%LOCALAPPDATA%\dlssg-to-xefg\dlssg_to_xefg_intel_is_better.log" 2^>nul') do set "LOG=%%F"
+exit /b 0

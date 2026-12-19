@@ -5,6 +5,7 @@ title XeMFG XMX - RDR2 texture streaming / residency A/B (build 521+)
 rem Put this file next to dlssg_to_xefg_intel_is_better.dll
 set "HERE=%~dp0"
 set "LOG=%HERE%dlssg_to_xefg_intel_is_better.log"
+call :xefg_pick_log
 set "OUT=%HERE%rdr2_residency_logs"
 if not exist "%OUT%" mkdir "%OUT%"
 
@@ -93,6 +94,7 @@ pause
 goto menu
 
 :save
+call :xefg_pick_log
 set "RUN=unnamed"
 if exist "%OUT%\_current.txt" set /p RUN=<"%OUT%\_current.txt"
 set "RESULT="
@@ -174,3 +176,10 @@ echo.
 echo  When you are done, press R, then zip the "rdr2_residency_logs" folder and send it.
 pause
 goto menu
+
+:xefg_pick_log
+rem v17r124a: when the game folder is read-only the mod logs under %LOCALAPPDATA%\dlssg-to-xefg (one folder per game)
+set "LOG=%HERE%dlssg_to_xefg_intel_is_better.log"
+if exist "%LOG%" exit /b 0
+for /f "delims=" %%F in ('dir /b /s /o:d "%LOCALAPPDATA%\dlssg-to-xefg\dlssg_to_xefg_intel_is_better.log" 2^>nul') do set "LOG=%%F"
+exit /b 0

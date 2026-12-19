@@ -5,6 +5,7 @@ title XeMFG XMX - XeFG host pacing test (build 467+, auto attach)
 rem Put this file next to dlssg_to_xefg_intel_is_better.dll
 set "HERE=%~dp0"
 set "LOG=%HERE%dlssg_to_xefg_intel_is_better.log"
+call :xefg_pick_log
 set "OUT=%HERE%host_pacing_test_logs"
 set "CFG=%OUT%_config.txt"
 set "EXECFG=%OUT%_exe.txt"
@@ -141,6 +142,7 @@ pause
 goto menu
 
 :save
+call :xefg_pick_log
 if not exist "%LOG%" (
   echo  No log found at "%LOG%". Is this file next to the mod DLL?
   pause
@@ -218,3 +220,10 @@ if "%OPTIFOUND%"=="no" echo  OptiScaler.log not found. Copy it into host_pacing_
 echo  Send the whole "host_pacing_test_logs" folder (zip) when done.
 pause
 goto menu
+
+:xefg_pick_log
+rem v17r124a: when the game folder is read-only the mod logs under %LOCALAPPDATA%\dlssg-to-xefg (one folder per game)
+set "LOG=%HERE%dlssg_to_xefg_intel_is_better.log"
+if exist "%LOG%" exit /b 0
+for /f "delims=" %%F in ('dir /b /s /o:d "%LOCALAPPDATA%\dlssg-to-xefg\dlssg_to_xefg_intel_is_better.log" 2^>nul') do set "LOG=%%F"
+exit /b 0

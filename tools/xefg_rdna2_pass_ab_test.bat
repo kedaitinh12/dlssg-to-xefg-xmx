@@ -13,6 +13,7 @@ REM ============================================================================
 
 set "HERE=%~dp0"
 set "LOG=%HERE%dlssg_to_xefg_intel_is_better.log"
+call :xefg_pick_log
 set "AB=%HERE%dlssg_to_xefg_ab.txt"
 set "CSV=%HERE%dlssg_to_xefg_ab.csv"
 set "OUT=%HERE%rdna2_pass_ab_logs"
@@ -65,6 +66,7 @@ pause
 goto menu
 
 :save
+call :xefg_pick_log
 REM The DX12 path writes these results; a Vulkan game never does
 set "VKGAME=no"
 if exist "%LOG%" findstr /c:"Vulkan XeFG context" "%LOG%" >nul && set "VKGAME=yes"
@@ -136,3 +138,10 @@ echo  In the OptiScaler menu press "Reset to defaults" for Network path (or pick
 echo  so the game goes back to the automatic choice for RDNA 2.
 pause
 goto menu
+
+:xefg_pick_log
+rem v17r124a: when the game folder is read-only the mod logs under %LOCALAPPDATA%\dlssg-to-xefg (one folder per game)
+set "LOG=%HERE%dlssg_to_xefg_intel_is_better.log"
+if exist "%LOG%" exit /b 0
+for /f "delims=" %%F in ('dir /b /s /o:d "%LOCALAPPDATA%\dlssg-to-xefg\dlssg_to_xefg_intel_is_better.log" 2^>nul') do set "LOG=%%F"
+exit /b 0

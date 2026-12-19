@@ -5,6 +5,7 @@ title XeMFG XMX - RTX CUDA Flow layer A/B (v17r64+)
 rem Put this file next to dlssg_to_xefg_intel_is_better.dll
 set "HERE=%~dp0"
 set "LOG=%HERE%dlssg_to_xefg_intel_is_better.log"
+call :xefg_pick_log
 set "OUT=%HERE%rtx_cuda_flow_logs"
 if not exist "%OUT%" mkdir "%OUT%"
 rem The three Flow layers some builds keep on shaders (bits 11-13 of the 17-layer table)
@@ -74,6 +75,7 @@ pause
 goto menu
 
 :save
+call :xefg_pick_log
 if not exist "%LOG%" (
   echo  No log found at "%LOG%". Is this file next to the mod DLL?
   pause
@@ -128,3 +130,10 @@ echo.
 echo  When both runs are saved, press R, then zip the "rtx_cuda_flow_logs" folder and send it.
 pause
 goto menu
+
+:xefg_pick_log
+rem v17r124a: when the game folder is read-only the mod logs under %LOCALAPPDATA%\dlssg-to-xefg (one folder per game)
+set "LOG=%HERE%dlssg_to_xefg_intel_is_better.log"
+if exist "%LOG%" exit /b 0
+for /f "delims=" %%F in ('dir /b /s /o:d "%LOCALAPPDATA%\dlssg-to-xefg\dlssg_to_xefg_intel_is_better.log" 2^>nul') do set "LOG=%%F"
+exit /b 0
