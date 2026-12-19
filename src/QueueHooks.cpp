@@ -1,5 +1,6 @@
 #include "QueueHooks.h"
 #include "QueueProbePolicy.h"
+#include "StallWatchdog.h"
 #include "Log.h"
 #include "MfgPort/Cuda/OverlayNative.h"
 #include "vulkan/VulkanPolicy.h"
@@ -610,9 +611,10 @@ bool EnsureProbeInstalled(
 	if (knownGameQueue)
 		hooked |= PatchAllQueueSlots(knownGameQueue);
 
-	auto tryPatchDevice = [&](ID3D12Device* d) noexcept {
+	auto tryPatchDevice = [&](ID3D12Device* d) noexcept -> bool {
 		if (!d)
-			return;
+			return false;
+		bool any = false;
 		constexpr D3D12_COMMAND_LIST_TYPE kTypes[] = {
 			D3D12_COMMAND_LIST_TYPE_DIRECT,
 			D3D12_COMMAND_LIST_TYPE_COMPUTE,
@@ -623,16 +625,29 @@ bool EnsureProbeInstalled(
 			D3D12_COMMAND_QUEUE_DESC desc{};
 			desc.Type = ty;
 			ComPtr<ID3D12CommandQueue> probeQ;
-			if (SUCCEEDED(d->CreateCommandQueue(&desc, IID_PPV_ARGS(&probeQ))) && probeQ)
-				hooked |= PatchAllQueueSlots(probeQ.Get());
+			HRESULT hr = E_FAIL;
+			{
+				StallWatchdog::ScopedQueueProbeInstall stallGuard(
+					[](const std::string& json) noexcept { Log::Warn("stalled {}", json); });
+				hr = d->CreateCommandQueue(&desc, IID_PPV_ARGS(&probeQ));
+			}
+			if (SUCCEEDED(hr) && probeQ)
+				any |= PatchAllQueueSlots(probeQ.Get());
 		}
+		return any;
 	};
 
-	tryPatchDevice(device);
 	ComPtr<ID3D12Device> nativeDev;
-	single_overlay::native::Unwrap<ID3D12Device>(device, nativeDev);
-	if (nativeDev && nativeDev.Get() != device)
-		tryPatchDevice(nativeDev.Get());
+	hooked |= QueueProbePolicy::RunProbeDeviceInstall(
+		device,
+		[&](ID3D12Device* inDev) noexcept -> ID3D12Device* {
+			single_overlay::native::Unwrap<ID3D12Device>(inDev, nativeDev);
+			return nativeDev.Get();
+		},
+		[](bool unwrappedNative) noexcept {
+			Log::Info("{}", QueueProbePolicy::FormatInstallingJson(unwrappedNative));
+		},
+		tryPatchDevice);
 
 	if (hooked)
 	{

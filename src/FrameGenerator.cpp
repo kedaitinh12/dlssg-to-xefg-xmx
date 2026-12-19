@@ -747,8 +747,12 @@ void FrameGenerator::RecordWmmaDeferredTicks(int64_t ticks) noexcept
 FrameGenerator::FrameGenerator(ID3D12Device* device, bool vkd3dInterop) : device(device), vkd3dInterop(vkd3dInterop), dredWatchdog(vkd3dInterop ? nullptr : device)
 {
 	dredArmedQpc = QpcNow();
-	std::lock_guard lock(gActiveFrameGenMutex);
-	gActiveFrameGen = this;
+	{
+		std::lock_guard lock(gActiveFrameGenMutex);
+		gActiveFrameGen = this;
+	}
+	if (!vkd3dInterop && QueueHooks::IsProbeEnabled())
+		QueueHooks::EnsureProbeInstalled(device, /*isHost=*/false, nullptr);
 }
 
 void FrameGenerator::LogPendingHudOverlayExit() noexcept
@@ -5643,10 +5647,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	const bool queueProbeActive = earlyInterpEnabled && !vkd3dInterop && QueueHooks::IsProbeEnabled();
 	ComPtr<ID3D12GraphicsCommandList> probeUnwrappedCmdList;
 	if (queueProbeActive)
-	{
-		QueueHooks::EnsureProbeInstalled(device.Get(), /*isHost=*/false, nullptr);
 		single_overlay::native::Unwrap<ID3D12GraphicsCommandList>(cmdList, probeUnwrappedCmdList);
-	}
 	QueueHooks::ScopedEvalProbe queueProbeScope(
 		cmdList, probeUnwrappedCmdList.Get(), earlyIndex, earlyCount, /*isHost=*/false, queueProbeActive);
 	if (earlyIndex == 1u)

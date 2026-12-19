@@ -944,6 +944,20 @@ vh_v126 = Path("$root/src/vulkan/VulkanHost.cpp").read_text()
 assert bs + '"hw_metering_active' + bs + '"' in vh_v126, "VulkanHost.cpp must log hw_metering_active when Force yields to hardware metering"
 assert "VulkanPolicy::ResolveCpuPacer(" in vh_v126, "VulkanHost.cpp must delegate PacingActive decision to VulkanPolicy::ResolveCpuPacer"
 assert not (Path("$root/src/pacing/CadenceClock.h")).exists(), "CadenceClock.h must be removed"
+
+# v17r128: QueueProbe installs on unwrapped native device at CreateFeature (not Evaluate) with StallWatchdog guard
+fg_v128 = Path("$root/src/FrameGenerator.cpp").read_text()
+qh_v128 = Path("$root/src/QueueHooks.cpp").read_text()
+sw_v128 = Path("$root/src/StallWatchdog.h").read_text()
+eval_v128 = fg_v128.split("NGXResult FrameGenerator::Evaluate(")[1].split("\n}\n")[0]
+ctor_v128 = fg_v128.split("FrameGenerator::FrameGenerator(")[1].split("\n}\n")[0]
+assert "QueueHooks::EnsureProbeInstalled(" not in eval_v128, "EnsureProbeInstalled must not be called inside FrameGenerator::Evaluate"
+assert "QueueHooks::EnsureProbeInstalled(" in ctor_v128, "EnsureProbeInstalled must be called during FrameGenerator construction (CreateFeature)"
+assert "QueueProbePolicy::RunProbeDeviceInstall(" in qh_v128, "QueueHooks.cpp must route probe install through RunProbeDeviceInstall"
+assert "QueueProbePolicy::FormatInstallingJson(" in qh_v128, "QueueHooks.cpp must log installing state before CreateCommandQueue"
+assert "StallWatchdog::ScopedQueueProbeInstall" in qh_v128, "QueueHooks.cpp must guard CreateCommandQueue with StallWatchdog"
+assert "tryPatchDevice(device);" not in qh_v128, "QueueHooks.cpp must not call tryPatchDevice directly on wrapped device"
+assert "kQueueProbeInstallStallMs = 1000u" in sw_v128 and "queue_probe_install" in sw_v128, "StallWatchdog.h must define 1s queue_probe_install stall stage"
 PY
 
 python3 "$root/tools/BuildHudShaders.py" --check

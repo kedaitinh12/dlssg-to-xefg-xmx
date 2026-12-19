@@ -26,11 +26,13 @@ namespace StallWatchdog
 	{
 		Idle = 0,
 		Evaluate = 1,
-		Execute = 2
+		Execute = 2,
+		QueueProbeInstall = 3
 	};
 
 	inline constexpr uint64_t kPollIntervalMs = 500u;
 	inline constexpr uint64_t kInCallStallMs = 2000u;
+	inline constexpr uint64_t kQueueProbeInstallStallMs = 1000u;
 	inline constexpr uint64_t kPostEvalStallMs = 3000u;
 	inline constexpr uint64_t kMaxTestFenceStallMs = 60000u;
 	inline constexpr size_t kMaxTrackedGpuWaits = 8u;
@@ -101,6 +103,14 @@ namespace StallWatchdog
 			const uint64_t elapsed = s.nowMs - s.stageEnterMs;
 			if (elapsed >= kInCallStallMs)
 				return { true, "execute", elapsed };
+			return {};
+		}
+
+		if (s.activeStage == Stage::QueueProbeInstall && s.nowMs >= s.stageEnterMs)
+		{
+			const uint64_t elapsed = s.nowMs - s.stageEnterMs;
+			if (elapsed >= kQueueProbeInstallStallMs)
+				return { true, "queue_probe_install", elapsed };
 			return {};
 		}
 
@@ -327,7 +337,8 @@ namespace StallWatchdog
 					s.cv.wait_for(lock, std::chrono::milliseconds(kPollIntervalMs));
 				}
 
-				if (!s.contextActive.load(std::memory_order_acquire))
+				const Stage activeStageNow = static_cast<Stage>(s.activeStage.load(std::memory_order_acquire));
+				if (!s.contextActive.load(std::memory_order_acquire) && activeStageNow != Stage::QueueProbeInstall)
 					continue;
 
 				const uint64_t nowMs = SteadyNowMs();
@@ -567,6 +578,56 @@ namespace StallWatchdog
 		}
 		ScopedExecute(const ScopedExecute&) = delete;
 		ScopedExecute& operator=(const ScopedExecute&) = delete;
+	};
+
+	struct ScopedQueueProbeInstall
+	{
+		uint8_t prevStage = static_cast<uint8_t>(Stage::Idle);
+		uint64_t prevEnterMs = 0u;
+		bool prevLogged = false;
+
+		explicit ScopedQueueProbeInstall(LogFn fallbackLogFn = nullptr) noexcept
+		{
+			detail::Runtime& s = detail::State();
+			if (fallbackLogFn)
+			{
+				std::lock_guard lock(s.cbMutex);
+				if (!s.logFn)
+					s.logFn = fallbackLogFn;
+			}
+			{
+				std::lock_guard lock(s.threadMutex);
+				if (!s.threadStarted)
+				{
+					s.threadStarted = true;
+					try
+					{
+						s.worker = std::thread(&detail::WorkerLoop);
+						s.worker.detach();
+					}
+					catch (...)
+					{
+						s.threadStarted = false;
+					}
+				}
+			}
+			const uint64_t now = detail::SteadyNowMs();
+			prevStage = s.activeStage.load(std::memory_order_acquire);
+			prevEnterMs = s.stageEnterMs.load(std::memory_order_acquire);
+			prevLogged = s.loggedThisStall.load(std::memory_order_acquire);
+			s.stageEnterMs.store(now, std::memory_order_release);
+			s.activeStage.store(static_cast<uint8_t>(Stage::QueueProbeInstall), std::memory_order_release);
+			s.loggedThisStall.store(false, std::memory_order_release);
+		}
+		~ScopedQueueProbeInstall() noexcept
+		{
+			detail::Runtime& s = detail::State();
+			s.stageEnterMs.store(prevEnterMs, std::memory_order_release);
+			s.activeStage.store(prevStage, std::memory_order_release);
+			s.loggedThisStall.store(prevLogged, std::memory_order_release);
+		}
+		ScopedQueueProbeInstall(const ScopedQueueProbeInstall&) = delete;
+		ScopedQueueProbeInstall& operator=(const ScopedQueueProbeInstall&) = delete;
 	};
 #endif
 } // namespace StallWatchdog

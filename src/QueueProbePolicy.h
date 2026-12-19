@@ -659,6 +659,49 @@ namespace QueueProbePolicy
 		return std::string(buf);
 	}
 
+	inline std::string FormatInstallingJson(bool unwrappedNative)
+	{
+		return unwrappedNative
+			? std::string("queue_probe {\"state\":\"installing\",\"device\":\"native\"}")
+			: std::string("queue_probe {\"state\":\"installing\",\"device\":\"wrapped\"}");
+	}
+
+	template <typename DeviceT>
+	struct ProbeInstallTarget
+	{
+		DeviceT* device = nullptr;
+		bool unwrappedNative = false;
+	};
+
+	// Unwrap first and select only the unwrapped native device when available so CreateCommandQueue is
+	// never invoked on a hooked/wrapped device wrapper (e.g. Streamline/OptiScaler).
+	template <typename DeviceT, typename UnwrapFn>
+	inline ProbeInstallTarget<DeviceT> ResolveProbeInstallTarget(
+		DeviceT* inputDevice, UnwrapFn&& unwrapFn) noexcept
+	{
+		if (!inputDevice)
+			return {};
+		DeviceT* const nativeDev = unwrapFn(inputDevice);
+		if (nativeDev && nativeDev != inputDevice)
+			return { nativeDev, true };
+		return { inputDevice, false };
+	}
+
+	// Orchestrates unwrap -> installing log -> single-target patch (never double-patching wrapped + native).
+	template <typename DeviceT, typename UnwrapFn, typename OnInstallingFn, typename PatchDeviceFn>
+	inline bool RunProbeDeviceInstall(
+		DeviceT* inputDevice,
+		UnwrapFn&& unwrapFn,
+		OnInstallingFn&& onInstalling,
+		PatchDeviceFn&& patchDevice) noexcept
+	{
+		const ProbeInstallTarget<DeviceT> target = ResolveProbeInstallTarget(inputDevice, unwrapFn);
+		if (!target.device)
+			return false;
+		onInstalling(target.unwrappedNative);
+		return patchDevice(target.device);
+	}
+
 	inline std::string FormatSummaryJson(const Summary& s, const char* hostTagValidityJson = nullptr)
 	{
 		char buf[640]{};

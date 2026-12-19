@@ -9017,6 +9017,90 @@ int main()
 		CHECK(FormatTestStallJson(Kind::Wmma, 800u, 150u) == "{\"kind\":\"wmma\",\"ms\":800,\"at\":150}");
 	}
 
+	// v17r128: QueueProbe native-only install (unwrap first, zero CreateCommandQueue on wrapped) + StallWatchdog queue_probe_install
+	{
+		struct MockDevice
+		{
+			int createQueueCalls = 0;
+			MockDevice* unwrapped = nullptr;
+			void CreateCommandQueue() noexcept { ++createQueueCalls; }
+		};
+
+		// Wrapped device -> unwrap first, log installing:native, create queues ONLY on native device (0 on wrapped)
+		{
+			MockDevice nativeDev{};
+			MockDevice wrappedDev{ 0, &nativeDev };
+			std::vector<std::string> order;
+			std::string installLog;
+			const bool ok = QueueProbePolicy::RunProbeDeviceInstall(
+				&wrappedDev,
+				[&](MockDevice* in) noexcept -> MockDevice* {
+					order.push_back("unwrap");
+					return in ? in->unwrapped : nullptr;
+				},
+				[&](bool unwrappedNative) {
+					order.push_back(unwrappedNative ? "installing:native" : "installing:wrapped");
+					installLog = QueueProbePolicy::FormatInstallingJson(unwrappedNative);
+				},
+				[&](MockDevice* target) noexcept -> bool {
+					order.push_back(target == &nativeDev ? "patch:native" : "patch:wrapped");
+					for (int i = 0; i < 3; ++i)
+						target->CreateCommandQueue();
+					return true;
+				});
+			CHECK(ok);
+			CHECK(wrappedDev.createQueueCalls == 0);
+			CHECK(nativeDev.createQueueCalls == 3);
+			CHECK(installLog == "queue_probe {\"state\":\"installing\",\"device\":\"native\"}");
+			CHECK(order.size() == 3u && order[0] == "unwrap" && order[1] == "installing:native" && order[2] == "patch:native");
+		}
+
+		// Un-unwrappable / already-native device -> falls back to input device with installing:wrapped
+		{
+			MockDevice rawDev{ 0, nullptr };
+			std::string installLog;
+			const bool ok = QueueProbePolicy::RunProbeDeviceInstall(
+				&rawDev,
+				[](MockDevice* in) noexcept -> MockDevice* { return in ? in->unwrapped : nullptr; },
+				[&](bool unwrappedNative) { installLog = QueueProbePolicy::FormatInstallingJson(unwrappedNative); },
+				[](MockDevice* target) noexcept -> bool {
+					for (int i = 0; i < 3; ++i)
+						target->CreateCommandQueue();
+					return true;
+				});
+			CHECK(ok);
+			CHECK(rawDev.createQueueCalls == 3);
+			CHECK(installLog == "queue_probe {\"state\":\"installing\",\"device\":\"wrapped\"}");
+		}
+
+		// Null device -> no-op, zero callbacks
+		{
+			int callbacks = 0;
+			MockDevice* nullDev = nullptr;
+			const bool ok = QueueProbePolicy::RunProbeDeviceInstall(
+				nullDev,
+				[&](MockDevice*) noexcept -> MockDevice* { ++callbacks; return nullptr; },
+				[&](bool) noexcept { ++callbacks; },
+				[&](MockDevice*) noexcept -> bool { ++callbacks; return true; });
+			CHECK(!ok && callbacks == 0);
+		}
+
+		// StallWatchdog queue_probe_install site fires at >= 1000 ms
+		{
+			using namespace StallWatchdog;
+			StallSnapshot s{};
+			s.activeStage = Stage::QueueProbeInstall;
+			s.stageEnterMs = 2000u;
+			s.nowMs = 2999u;
+			CHECK(!EvaluateStall(s).shouldLog);
+			s.nowMs = 3000u;
+			const auto d = EvaluateStall(s);
+			CHECK(d.shouldLog && std::string(d.stage) == "queue_probe_install" && d.elapsedMs == 1000u);
+			s.alreadyLoggedThisStall = true;
+			CHECK(!EvaluateStall(s).shouldLog);
+		}
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }
