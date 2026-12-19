@@ -21,7 +21,7 @@ echo  Current test variables:
 reg query HKCU\Environment 2>nul | findstr /i "XEFG_QUEUE_PROBE XEFG_MFG_DIRECT_OUTPUT XEFG_MFG_COPIES_VERIFY" || echo    none set
 echo.
 echo   1  Run 1: OptiScaler FG Output = DLSSG
-echo   2  Run 2: OptiScaler FG Output = XeFG (optional)
+echo   2  Run 2: OptiScaler FG Output = XeFG (host mode, please do this one too)
 echo   S  Save the run you just played
 echo   R  Reset (remove the variable)
 echo   Q  Quit
