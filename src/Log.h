@@ -15,6 +15,7 @@ struct OptiPlugin;
 namespace Log
 {
 	void Write(std::string_view level, std::string_view message);
+	std::filesystem::path ResolveLogDir() noexcept;
 	void SetEnabled(bool enabled) noexcept;
 	bool IsEnabled() noexcept;
 	// Registers OptiScaler's plugin log sink after OptiPluginInit (opt-out via XEFG_OPTI_LOG_MIRROR=0).

@@ -881,6 +881,20 @@ assert log_cpp.count("StopDlssgIdleTimer(/*waitCallbacks=*/true)") == 1
 assert "StopDlssgIdleTimer(/*waitCallbacks=*/true)" in log_cpp.split("void Log::ShutdownDlssgIdleTimer()")[1].split("\n}\n")[0]
 assert "NotifyDlssgIdleInit()" in exp_cpp and "NotifyDlssgIdleFeatureCreated()" in exp_cpp and "ShutdownDlssgIdleTimer()" in exp_cpp
 assert "NotifyDlssgIdleHostActive()" in Path("$root/src/host/XeFgHost.cpp").read_text()
+
+# v17r124a: fallback log directory via single Log::ResolveLogDir resolver
+ld_h = Path("$root/src/LogDirPolicy.h").read_text()
+loader_vcx = Path("$root/dlssg-to-xefg-loader.vcxproj").read_text()
+early_cpp = Path("$root/src/loader/EarlyLoader.cpp").read_text()
+assert "src" + bs + "LogDirPolicy.h" in vcx_text
+assert "src" + bs + "LogDirPolicy.h" in loader_vcx
+assert "ChooseLogDir(" in ld_h and "ResolveLogDir(" in ld_h and "SHGetKnownFolderPath" in ld_h and "SHCreateDirectoryExW" in ld_h
+assert 'replace_extension(L".log")' not in log_cpp, "Log.cpp must not compose .log path outside ResolveLogDir"
+assert 'replace_extension(L".session")' not in log_cpp, "Log.cpp must not compose .session path outside ResolveLogDir"
+assert 'replace_extension(L".log")' not in early_cpp, "EarlyLoader.cpp must not compose .log path outside ResolveLogDir"
+assert 'replace_extension(L".session")' not in early_cpp, "EarlyLoader.cpp must not compose .session path outside ResolveLogDir"
+assert "Log::ResolveLogDir(" in log_cpp and "Log::ResolveLogDir(" in early_cpp
+assert 'log_dir {}' in log_cpp and '"log_dir"' in Path("$root/src/OptiLogMirror.h").read_text()
 PY
 
 python3 "$root/tools/BuildHudShaders.py" --check

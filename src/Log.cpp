@@ -1,5 +1,6 @@
 #include "Log.h"
 #include "DlssgIdlePolicy.h"
+#include "LogDirPolicy.h"
 #include "DredAttribution.h"
 #include "OptiLogMirror.h"
 #include "PeVersion.h"
@@ -52,6 +53,14 @@ namespace
 	using MiniDumpWriteDumpFn = decltype(&MiniDumpWriteDump);
 	constexpr auto kMiniDumpType = static_cast<MINIDUMP_TYPE>(MiniDumpWithUnloadedModules | MiniDumpWithThreadInfo);
 
+	const Log::ResolvedLogDir& CachedResolvedLogDir() noexcept
+	{
+		static const auto* resolved = new Log::ResolvedLogDir(Log::ResolveLogDir(ThisModulePath()));
+		return *resolved;
+	}
+
+	std::atomic<bool> gFallbackLogDirMirrored{ false };
+
 	struct CrashDumpWriter
 	{
 		MiniDumpWriteDumpFn write{};
@@ -61,9 +70,10 @@ namespace
 
 		CrashDumpWriter()
 		{
-			dir = ThisModulePath().parent_path();
+			dir = CachedResolvedLogDir().dir;
 			pid = GetCurrentProcessId();
-			path = dir / (L"dlssg_to_xefg_crash_" + std::to_wstring(pid) + L".dmp");
+			if (!dir.empty())
+				path = dir / (L"dlssg_to_xefg_crash_" + std::to_wstring(pid) + L".dmp");
 			if (HMODULE dbghelp = LoadLibraryExW(L"dbghelp.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32))
 			{
 				write = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dbghelp, "MiniDumpWriteDump"));
@@ -388,8 +398,14 @@ namespace
 				return;
 			}
 
-			const auto logPath = ThisModulePath().replace_extension(L".log");
-			const auto markerPath = ThisModulePath().replace_extension(L".session");
+			const auto& resolved = CachedResolvedLogDir();
+			if (resolved.choice == log_dir::Choice::Off)
+			{
+				gLoggingEnabled.store(false, std::memory_order_release);
+				return;
+			}
+			const auto& logPath = resolved.logPath;
+			const auto& markerPath = resolved.sessionPath;
 			wchar_t flag[8]{};
 			const DWORD len = GetEnvironmentVariableW(L"XEFG_EARLY_LOG_INITIALIZED", flag, 8);
 			const bool appended = (len > 0 && len < 8 && flag[0] == L'1');
@@ -427,6 +443,9 @@ namespace
 
 			if (gLoggingEnabled.load(std::memory_order_relaxed))
 			{
+				const bool isFallback = (resolved.choice == log_dir::Choice::Fallback);
+				WriteLineLocked(file, "info", std::format("log_dir {}",
+					log_dir::FormatLogDirJson(isFallback, EarlyLoader::PathToUtf8(logPath))));
 				WriteLineLocked(file, "info", std::format(
 					"Session: build {} {}, pid {}, exe {}, module {}, {}",
 					__DATE__, __TIME__, GetCurrentProcessId(), exeName, modName, FormatWindowsVersion()));
@@ -1233,10 +1252,24 @@ void Log::DumpDred(ID3D12Device* device) noexcept
 	}
 }
 
+std::filesystem::path Log::ResolveLogDir() noexcept
+{
+	return CachedResolvedLogDir().dir;
+}
+
 void Log::SetOptiScalerLogSink(const OptiPluginApi* optiApi, OptiPlugin* plugin) noexcept
 {
 	if (auto* m = OptiMirror())
 		m->SetSink(optiApi, plugin);
+	if (optiApi && plugin && !IsProcessShuttingDownImpl())
+	{
+		const auto& resolved = CachedResolvedLogDir();
+		if (resolved.choice == log_dir::Choice::Fallback &&
+			!gFallbackLogDirMirrored.exchange(true, std::memory_order_acq_rel))
+		{
+			Log::Info("log_dir {}", log_dir::FormatLogDirJson(true, EarlyLoader::PathToUtf8(resolved.logPath)));
+		}
+	}
 }
 
 void Log::Write(std::string_view level, std::string_view message)

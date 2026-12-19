@@ -53,6 +53,8 @@
 #include "Timing/MfgCopiesPolicy.h"
 #include "InitTimingPolicy.h"
 #include "DlssgIdlePolicy.h"
+#include "LogDirPolicy.h"
+#include "OptiLogMirror.h"
 #include "HudShaderCache.h"
 #include <cmath>
 #include <cstdio>
@@ -8786,6 +8788,41 @@ int main()
 			"Streamline never called the mod (check the NVIDIA DLSS override / SL_DLSS_OVERRIDE and sl.dlss_g hooks)\"}");
 		const std::string jExit = FormatJson(25u, "exit");
 		CHECK(jExit.find("\"since_init_s\":25,\"at\":\"exit\",\"feature_created\":false") != std::string::npos);
+	}
+
+	// v17r124a: LogDirPolicy (ChooseLogDir, fallback trigger errors, long-path prefix, JSON escaping, OptiLogMirror log_dir)
+	{
+		using namespace log_dir;
+		CHECK(ChooseLogDir(/*primaryWritable=*/true, /*localAppDataOk=*/false) == Choice::Primary);
+		CHECK(ChooseLogDir(/*primaryWritable=*/true, /*localAppDataOk=*/true) == Choice::Primary);
+		CHECK(ChooseLogDir(/*primaryWritable=*/false, /*localAppDataOk=*/true) == Choice::Fallback);
+		CHECK(ChooseLogDir(/*primaryWritable=*/false, /*localAppDataOk=*/false) == Choice::Off);
+
+		// ERROR_PATH_NOT_FOUND (3), ERROR_ACCESS_DENIED (5), ERROR_WRITE_PROTECT (19)
+		CHECK(IsFallbackTriggerError(3u));
+		CHECK(IsFallbackTriggerError(5u));
+		CHECK(IsFallbackTriggerError(19u));
+		CHECK(!IsFallbackTriggerError(0u));
+		CHECK(!IsFallbackTriggerError(32u));
+
+		// Long-path prefix for >= MAX_PATH (260)
+		const std::wstring shortPath = L"C:\\Games\\foo.log";
+		CHECK(ApplyLongPathPrefix(shortPath) == shortPath);
+		const std::wstring longPath = L"C:\\" + std::wstring(260u, L'a') + L"\\foo.log";
+		CHECK(ApplyLongPathPrefix(longPath) == L"\\\\?\\" + longPath);
+		CHECK(ApplyLongPathPrefix(L"\\\\?\\" + longPath) == L"\\\\?\\" + longPath);
+		const std::wstring longUnc = L"\\\\server\\share\\" + std::wstring(260u, L'b');
+		CHECK(ApplyLongPathPrefix(longUnc) == L"\\\\?\\UNC\\server\\share\\" + std::wstring(260u, L'b'));
+
+		// Exe stem sanitization & JSON formatting
+		CHECK(SanitizeExeStem(L"RDR2") == L"RDR2");
+		CHECK(SanitizeExeStem(L"game:bad/name.") == L"game_bad_name");
+		CHECK(SanitizeExeStem(L"") == L"unknown");
+		CHECK(FormatLogDirJson(false, "C:\\Game\\dlssg.log") ==
+			"{\"fallback\":false,\"path\":\"C:\\\\Game\\\\dlssg.log\"}");
+		CHECK(FormatLogDirJson(true, "C:\\Users\\u\\AppData\\Local\\dlssg-to-xefg\\RDR2\\dlssg.log") ==
+			"{\"fallback\":true,\"path\":\"C:\\\\Users\\\\u\\\\AppData\\\\Local\\\\dlssg-to-xefg\\\\RDR2\\\\dlssg.log\"}");
+		CHECK(OptiLogMirror::ShouldMirror("info", "log_dir {\"fallback\":true,\"path\":\"x\"}"));
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

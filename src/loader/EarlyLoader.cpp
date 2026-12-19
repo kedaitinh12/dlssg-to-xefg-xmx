@@ -1,4 +1,5 @@
 #include "EarlyLoaderCore.h"
+#include "../LogDirPolicy.h"
 #include "SessionMarkerWin.h"
 #include "../optiscaler_plugin.h"
 
@@ -67,13 +68,18 @@ namespace
 		std::scoped_lock lock(gLogMutex);
 		if (gUnifiedLogFlushed)
 			return;
-		gUnifiedLogPath = dllPath;
-		gUnifiedLogPath.replace_extension(L".log");
+		const auto resolved = Log::ResolveLogDir(dllPath);
+		if (resolved.choice == log_dir::Choice::Off)
+		{
+			gBufferedLines.clear();
+			gUnifiedLogFlushed = true;
+			return;
+		}
+		gUnifiedLogPath = resolved.logPath;
 
 		// A process outside the helper list (an unknown launcher or reporter) must not wipe the log of the game that
 		// owns the .session marker and is still running: append to it instead.
-		auto markerPath = dllPath;
-		markerPath.replace_extension(L".session");
+		const auto& markerPath = resolved.sessionPath;
 		wchar_t mainFlag[8]{};
 		const DWORD mainLen = GetEnvironmentVariableW(L"XEFG_LOG_SESSION_OPEN", mainFlag, 8);
 		const bool mainLogAlreadyOpen = (mainLen > 0 && mainLen < 8 && mainFlag[0] == L'1');

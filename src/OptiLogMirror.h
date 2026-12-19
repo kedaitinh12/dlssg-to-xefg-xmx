@@ -103,6 +103,7 @@ namespace OptiLogMirror
 
 		if (message.starts_with("xefg_host \"state\"") ||
 			detail::StartsWithToken(message, "xefg_host_init") ||
+			detail::StartsWithToken(message, "log_dir") ||
 			detail::StartsWithToken(message, "plugin_api") ||
 			detail::StartsWithToken(message, "plugin_settings") ||
 			detail::StartsWithToken(message, "cuda_route") ||

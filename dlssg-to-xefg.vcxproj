@@ -161,6 +161,7 @@
     <ClInclude Include="src\GameReadsDonePolicy.h" />
     <ClInclude Include="src\InitTimingPolicy.h" />
     <ClInclude Include="src\DlssgIdlePolicy.h" />
+    <ClInclude Include="src\LogDirPolicy.h" />
     <ClInclude Include="src\HudShaderCache.h" />
     <ClInclude Include="src\WarpProbePolicy.h" />
     <ClInclude Include="src\QueueHooks.h" />
