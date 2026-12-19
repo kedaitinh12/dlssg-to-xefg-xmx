@@ -24,14 +24,18 @@ constexpr std::size_t kCalMinSamples = 8;
 constexpr int kTrustMost = 24;
 constexpr int kTrustOn = 10;
 constexpr int kTrustCut = 3;
+constexpr int kSoftResetTrustCap = 5;
 
 constexpr double kCameraJumpThresholdRad = 0.61;     // ~35 deg/frame (matches Vodka framewarp.rs)
 constexpr double kAutoTurnAngleThresholdRad = 0.01;  // ~0.57 deg/frame with zero mouse input
 
+constexpr std::size_t kInputRingSize = 8;
 constexpr std::size_t kLagHistory = 32;
 constexpr int kLagMaxFrames = 6;
 constexpr std::size_t kLagMinPairs = 8;
 constexpr double kLagMinCorrelation = 0.35;
+constexpr std::size_t kLagModeWindows = 5;
+constexpr int kLagSwitchStreak = 2;
 
 constexpr uint64_t kDefaultLogIntervalMs = 5000ull;
 
@@ -102,6 +106,15 @@ public:
 		m_eased = 0.0;
 	}
 
+	// Soft reset for camera cuts / fg_reset: keeps learned m_perUnit, caps trust at kSoftResetTrustCap.
+	void SoftReset() noexcept
+	{
+		if (m_trust > kSoftResetTrustCap)
+			m_trust = kSoftResetTrustCap;
+		const double clamped = std::clamp(static_cast<double>(m_trust) / static_cast<double>(kTrustOn), 0.0, 1.0);
+		m_eased = clamped * clamped * (3.0 - 2.0 * clamped);
+	}
+
 	void ObserveMouse(double delta, double angle, double scale, double oldScale) noexcept
 	{
 		if ((delta != 0.0 || m_known) && std::isfinite(scale) && std::abs(scale) >= m_minAbsPerUnit &&
@@ -118,11 +131,11 @@ public:
 	// Updates calibration from one observed frame transition (`delta` input units
 	// produced `angle` radians of camera rotation), then eases weight toward the
 	// trust's smoothstep: halfway down, 35% up per frame.
-	void Measure(double delta, double angle) noexcept
+	void Measure(double delta, double angle, bool allowAutoTurn = true) noexcept
 	{
 		if (!std::isfinite(delta) || !std::isfinite(angle))
 			return;
-		Judge(delta, angle);
+		Judge(delta, angle, allowAutoTurn);
 		const double clamped = std::clamp(static_cast<double>(m_trust) / static_cast<double>(kTrustOn), 0.0, 1.0);
 		const double weight = clamped * clamped * (3.0 - 2.0 * clamped);
 		const double rate = (weight < m_eased) ? 0.5 : 0.35;
@@ -130,12 +143,13 @@ public:
 	}
 
 private:
-	void Judge(double delta, double angle) noexcept
+	void Judge(double delta, double angle, bool allowAutoTurn) noexcept
 	{
 		if (std::abs(delta) < 1e-9)
 		{
 			// Camera turned on its own (cutscene, auto-center, vehicle, smoothing tail).
-			if (std::abs(angle) > kAutoTurnAngleThresholdRad)
+			// Only count auto_turn when no mouse input occurred within the caller's quiet window.
+			if (allowAutoTurn && std::abs(angle) > kAutoTurnAngleThresholdRad)
 			{
 				m_trust = std::max(0, m_trust - kTrustCut);
 				++m_autoTurns;
@@ -334,16 +348,29 @@ inline CameraDelta ExtractCameraDeltaFromViewMatrix(
 }
 
 // Estimates input-to-camera lag in frames (0..6) by finding the lag k that maximizes
-// |correlation(dx[t - k], yaw[t])| over the recent frame history.
+// |corr(dx[t-k], dyaw[t])| over a sliding window, smoothed by the mode of the last 5 windows
+// with 2-consecutive-window hysteresis before switching values.
 class LagEstimator
 {
 public:
-	void Reset() noexcept
+	void ClearSamples() noexcept
 	{
 		m_dx.fill(0.0);
-		m_yaw.fill(0.0);
-		m_count = 0;
+		m_dyaw.fill(0.0);
 		m_head = 0;
+		m_count = 0;
+		m_lastRawLag = -1;
+	}
+
+	void Reset() noexcept
+	{
+		ClearSamples();
+		m_windowLags.fill(-1);
+		m_windowHead = 0;
+		m_windowCount = 0;
+		m_smoothedLag = -1;
+		m_candidateLag = -1;
+		m_candidateStreak = 0;
 	}
 
 	void Push(double dx, double yaw) noexcept
@@ -351,14 +378,27 @@ public:
 		if (!std::isfinite(dx) || !std::isfinite(yaw))
 			return;
 		m_dx[m_head] = dx;
-		m_yaw[m_head] = yaw;
-		m_head = (m_head + 1) % kLagHistory;
+		m_dyaw[m_head] = yaw;
+		m_head = (m_head + 1u) % kLagHistory;
 		if (m_count < kLagHistory)
 			++m_count;
+
+		const int rawLag = ComputeRawLagFrames();
+		m_lastRawLag = rawLag;
+		if (rawLag >= 0)
+			UpdateSmoothedLag(rawLag);
 	}
 
-	// Returns best lag in [0, kLagMaxFrames], or -1 if insufficient motion / samples.
-	int EstimateLagFrames() const noexcept
+	// Raw single-window lag estimate in [0, kLagMaxFrames], or -1 if insufficient motion / samples.
+	int EstimateRawLagFrames() const noexcept { return m_lastRawLag; }
+
+	// Smoothed lag estimate (mode of last 5 windows, switching only after 2 consecutive wins), or -1 if unknown.
+	int EstimateLagFrames() const noexcept { return m_smoothedLag; }
+
+	std::size_t Count() const noexcept { return m_count; }
+
+private:
+	int ComputeRawLagFrames() const noexcept
 	{
 		if (m_count < kLagMinPairs)
 			return -1;
@@ -373,22 +413,34 @@ public:
 				continue;
 
 			const std::size_t pairs = std::min<std::size_t>(m_count - lagSz, 24);
+			double meanX = 0.0;
+			double meanY = 0.0;
+			for (std::size_t i = 0; i < pairs; ++i)
+			{
+				// Most recent sample is at (m_head - 1), walking backwards.
+				const std::size_t idxY = (m_head + kLagHistory - 1u - i) % kLagHistory;
+				const std::size_t idxX = (m_head + kLagHistory - 1u - i - lagSz) % kLagHistory;
+				meanX += m_dx[idxX];
+				meanY += m_dyaw[idxY];
+			}
+			meanX /= static_cast<double>(pairs);
+			meanY /= static_cast<double>(pairs);
+
 			double sumXY = 0.0;
 			double sumX2 = 0.0;
 			double sumY2 = 0.0;
-
 			for (std::size_t i = 0; i < pairs; ++i)
 			{
-				// Index 0 is the newest sample: (m_head + kLagHistory - 1 - i) % kLagHistory.
-				const std::size_t idxY = (m_head + kLagHistory - 1 - i) % kLagHistory;
-				const std::size_t idxX = (m_head + kLagHistory - 1 - i - lagSz) % kLagHistory;
-				const double x = m_dx[idxX];
-				const double y = m_yaw[idxY];
+				const std::size_t idxY = (m_head + kLagHistory - 1u - i) % kLagHistory;
+				const std::size_t idxX = (m_head + kLagHistory - 1u - i - lagSz) % kLagHistory;
+				const double x = m_dx[idxX] - meanX;
+				const double y = m_dyaw[idxY] - meanY;
 				sumXY += x * y;
 				sumX2 += x * x;
 				sumY2 += y * y;
 			}
 
+			// Require meaningful variance on both mouse input and camera rotation (flat constant pans carry no lag info).
 			if (sumX2 < 100.0 || sumY2 < 1e-8)
 				continue;
 
@@ -403,33 +455,137 @@ public:
 		return bestLag;
 	}
 
-	std::size_t Count() const noexcept { return m_count; }
+	int ComputeWindowMode() const noexcept
+	{
+		if (m_windowCount == 0)
+			return -1;
 
-private:
+		std::array<int, static_cast<std::size_t>(kLagMaxFrames) + 1u> freq{};
+		int maxCount = 0;
+		for (std::size_t i = 0; i < m_windowCount; ++i)
+		{
+			const int v = m_windowLags[i];
+			if (v >= 0 && v <= kLagMaxFrames)
+			{
+				const int c = ++freq[static_cast<std::size_t>(v)];
+				if (c > maxCount)
+					maxCount = c;
+			}
+		}
+		if (maxCount == 0)
+			return -1;
+
+		// On ties, prefer the current smoothed lag for stability; otherwise pick the most recent tied lag.
+		if (m_smoothedLag >= 0 && m_smoothedLag <= kLagMaxFrames &&
+			freq[static_cast<std::size_t>(m_smoothedLag)] == maxCount)
+		{
+			return m_smoothedLag;
+		}
+
+		for (std::size_t back = 0; back < m_windowCount; ++back)
+		{
+			const std::size_t idx = (m_windowHead + kLagModeWindows - 1u - back) % kLagModeWindows;
+			const int v = m_windowLags[idx];
+			if (v >= 0 && v <= kLagMaxFrames && freq[static_cast<std::size_t>(v)] == maxCount)
+				return v;
+		}
+		return -1;
+	}
+
+	void UpdateSmoothedLag(int rawLag) noexcept
+	{
+		m_windowLags[m_windowHead] = rawLag;
+		m_windowHead = (m_windowHead + 1u) % kLagModeWindows;
+		if (m_windowCount < kLagModeWindows)
+			++m_windowCount;
+
+		const int modeLag = ComputeWindowMode();
+		if (modeLag < 0)
+			return;
+
+		if (m_smoothedLag < 0)
+		{
+			m_smoothedLag = modeLag;
+			m_candidateLag = -1;
+			m_candidateStreak = 0;
+			return;
+		}
+
+		if (modeLag == m_smoothedLag)
+		{
+			m_candidateLag = -1;
+			m_candidateStreak = 0;
+			return;
+		}
+
+		if (modeLag == m_candidateLag)
+			++m_candidateStreak;
+		else
+		{
+			m_candidateLag = modeLag;
+			m_candidateStreak = 1;
+		}
+
+		if (m_candidateStreak >= kLagSwitchStreak)
+		{
+			m_smoothedLag = modeLag;
+			m_candidateLag = -1;
+			m_candidateStreak = 0;
+		}
+	}
+
 	std::array<double, kLagHistory> m_dx{};
-	std::array<double, kLagHistory> m_yaw{};
-	std::size_t m_count = 0;
+	std::array<double, kLagHistory> m_dyaw{};
 	std::size_t m_head = 0;
+	std::size_t m_count = 0;
+
+	std::array<int, kLagModeWindows> m_windowLags{ -1, -1, -1, -1, -1 };
+	std::size_t m_windowHead = 0;
+	std::size_t m_windowCount = 0;
+	int m_lastRawLag = -1;
+	int m_smoothedLag = -1;
+	int m_candidateLag = -1;
+	int m_candidateStreak = 0;
 };
 
+// Pure stateful session combining view-matrix tracking, 8-entry input delay ring,
+// lag-aligned axis calibrators, soft/hard resets, lag smoothing, and 5s log throttling.
 class WarpProbeSession
 {
 public:
-	void OnReset() noexcept
+	// Soft reset for camera cuts, isJump, and fg_reset: drops previous view and caps trust <= 5,
+	// preserving learned sensitivity (m_perUnit) and smoothed lag.
+	void SoftReset() noexcept
+	{
+		m_hasPrevView = false;
+		m_yawCal.SoftReset();
+		m_pitchCal.SoftReset();
+		m_lagEstimator.ClearSamples();
+		ClearInputRing();
+		++m_softResets;
+		++m_resets;
+	}
+
+	// Hard reset for game/device teardown: clears learned sensitivity, trust, lag, and input history.
+	void HardReset() noexcept
 	{
 		m_hasPrevView = false;
 		m_yawCal.Reset();
 		m_pitchCal.Reset();
 		m_lagEstimator.Reset();
+		ClearInputRing();
+		++m_hardResets;
 		++m_resets;
 	}
+
+	void OnReset() noexcept { SoftReset(); }
 
 	void ObserveFrame(
 		const float viewMatrix[16], int64_t dx, int64_t dy, bool resetHistory, uint64_t nowTickMs) noexcept
 	{
 		(void)nowTickMs;
 		if (resetHistory)
-			OnReset();
+			SoftReset();
 
 		if (!viewMatrix || !IsValidViewMatrix(viewMatrix))
 		{
@@ -442,16 +598,26 @@ public:
 			const CameraDelta delta = ExtractCameraDeltaFromViewMatrix(m_prevView.data(), viewMatrix);
 			if (!delta.valid || delta.isJump)
 			{
-				OnReset();
+				SoftReset();
 				std::memcpy(m_prevView.data(), viewMatrix, sizeof(m_prevView));
 				m_hasPrevView = true;
 				return;
 			}
 
 			++m_validFrames;
-			m_yawCal.Measure(static_cast<double>(dx), delta.dyaw);
-			m_pitchCal.Measure(static_cast<double>(dy), delta.dpitch);
+			PushInput(dx, dy);
 			m_lagEstimator.Push(static_cast<double>(dx), delta.dyaw);
+
+			const int lag = m_lagEstimator.EstimateLagFrames();
+			if (lag >= 0 && static_cast<std::size_t>(lag) < m_inputCount)
+			{
+				const InputSample& delayed = GetInputAtOffset(static_cast<std::size_t>(lag));
+				const std::size_t quietWindow =
+					std::min<std::size_t>(static_cast<std::size_t>(lag) + 2u, kInputRingSize);
+				const bool allowAutoTurn = (m_inputCount >= quietWindow) && !HasRecentMouseInput(quietWindow);
+				m_yawCal.Measure(static_cast<double>(delayed.dx), delta.dyaw, allowAutoTurn);
+				m_pitchCal.Measure(static_cast<double>(delayed.dy), delta.dpitch, allowAutoTurn);
+			}
 		}
 
 		std::memcpy(m_prevView.data(), viewMatrix, sizeof(m_prevView));
@@ -481,16 +647,15 @@ public:
 		const int trustPitch = m_pitchCal.Trust();
 		const bool trusted = m_yawCal.IsTrusted() && m_pitchCal.IsTrusted();
 		const int lagFrames = m_lagEstimator.EstimateLagFrames();
-		const unsigned long long samples =
-			static_cast<unsigned long long>(m_yawCal.TotalSamples() + m_pitchCal.TotalSamples());
+		const int lagRaw = m_lagEstimator.EstimateRawLagFrames();
+		const unsigned long long samples = static_cast<unsigned long long>(m_yawCal.TotalSamples() + m_pitchCal.TotalSamples());
 		const unsigned long long autoTurn =
 			static_cast<unsigned long long>(m_yawCal.AutoTurns() + m_pitchCal.AutoTurns());
-
 		char buf[320]{};
 		std::snprintf(buf, sizeof(buf),
 			"{\"yaw_per_unit\":%.7f,\"pitch_per_unit\":%.7f,\"trust_yaw\":%d,\"trust_pitch\":%d,"
-			"\"trusted\":%s,\"lag_frames\":%d,\"samples\":%llu,\"auto_turn\":%llu}",
-			yawPerUnit, pitchPerUnit, trustYaw, trustPitch, trusted ? "true" : "false", lagFrames, samples, autoTurn);
+			"\"trusted\":%s,\"lag_frames\":%d,\"lag_raw\":%d,\"samples\":%llu,\"auto_turn\":%llu}",
+			yawPerUnit, pitchPerUnit, trustYaw, trustPitch, trusted ? "true" : "false", lagFrames, lagRaw, samples, autoTurn);
 		return std::string(buf);
 	}
 
@@ -499,16 +664,62 @@ public:
 	const LagEstimator& Lag() const noexcept { return m_lagEstimator; }
 	uint64_t ValidFrames() const noexcept { return m_validFrames; }
 	uint64_t Resets() const noexcept { return m_resets; }
+	uint64_t SoftResets() const noexcept { return m_softResets; }
+	uint64_t HardResets() const noexcept { return m_hardResets; }
 
 private:
-	AxisCalibrator m_yawCal{ 6.0, 4000.0, 2e-5 };
-	AxisCalibrator m_pitchCal{ 6.0, 4000.0, 2e-5 };
+	struct InputSample
+	{
+		int64_t dx = 0;
+		int64_t dy = 0;
+	};
+
+	void ClearInputRing() noexcept
+	{
+		m_inputRing.fill(InputSample{});
+		m_inputHead = 0;
+		m_inputCount = 0;
+	}
+
+	void PushInput(int64_t dx, int64_t dy) noexcept
+	{
+		m_inputRing[m_inputHead] = InputSample{ dx, dy };
+		m_inputHead = (m_inputHead + 1u) % kInputRingSize;
+		if (m_inputCount < kInputRingSize)
+			++m_inputCount;
+	}
+
+	const InputSample& GetInputAtOffset(std::size_t offset) const noexcept
+	{
+		const std::size_t idx = (m_inputHead + kInputRingSize - 1u - offset) % kInputRingSize;
+		return m_inputRing[idx];
+	}
+
+	bool HasRecentMouseInput(std::size_t window) const noexcept
+	{
+		const std::size_t n = std::min(window, m_inputCount);
+		for (std::size_t i = 0; i < n; ++i)
+		{
+			const InputSample& s = GetInputAtOffset(i);
+			if (s.dx != 0 || s.dy != 0)
+				return true;
+		}
+		return false;
+	}
+
+	AxisCalibrator m_yawCal{};
+	AxisCalibrator m_pitchCal{};
 	LagEstimator m_lagEstimator{};
+	std::array<InputSample, kInputRingSize> m_inputRing{};
+	std::size_t m_inputHead = 0;
+	std::size_t m_inputCount = 0;
 	std::array<float, 16> m_prevView{};
 	bool m_hasPrevView = false;
 	uint64_t m_lastLogTickMs = 0;
 	uint64_t m_validFrames = 0;
 	uint64_t m_resets = 0;
+	uint64_t m_softResets = 0;
+	uint64_t m_hardResets = 0;
 };
 
 } // namespace warp_probe

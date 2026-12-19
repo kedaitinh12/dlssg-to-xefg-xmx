@@ -2269,7 +2269,7 @@ xefg_swapchain_result_t Impl_SetNumInterpolatedFrames(
 xefg_swapchain_result_t Impl_Destroy(const RealXeFgApi& api, xefg_swapchain_handle_t hSwapChain) noexcept
 {
 	if (warp_probe::IsEnabled())
-		warp_probe::NotifyReset();
+		warp_probe::NotifyHardReset();
 	if (!api.Destroy)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 

@@ -195,7 +195,18 @@ void NotifyReset() noexcept
 	gMouseDx.store(0, std::memory_order_relaxed);
 	gMouseDy.store(0, std::memory_order_relaxed);
 	std::lock_guard lock(gSessionMutex);
-	gSession.OnReset();
+	gSession.SoftReset();
+}
+
+void NotifyHardReset() noexcept
+{
+	if (!IsEnabled())
+		return;
+
+	gMouseDx.store(0, std::memory_order_relaxed);
+	gMouseDy.store(0, std::memory_order_relaxed);
+	std::lock_guard lock(gSessionMutex);
+	gSession.HardReset();
 }
 
 } // namespace warp_probe

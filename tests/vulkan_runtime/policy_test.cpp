@@ -6929,16 +6929,156 @@ int main()
 			CHECK(json.find("\"trust_yaw\":") != std::string::npos);
 			CHECK(json.find("\"trust_pitch\":") != std::string::npos);
 			CHECK(json.find("\"trusted\":true") != std::string::npos);
-			CHECK(json.find("\"lag_frames\":") != std::string::npos);
+			CHECK(json.find("\"lag_frames\":0") != std::string::npos);
+			CHECK(json.find("\"lag_raw\":") != std::string::npos);
 			CHECK(json.find("\"samples\":") != std::string::npos);
 			CHECK(json.find("\"auto_turn\":0") != std::string::npos);
 
-			// fg_reset clears calibrator and lag history
+			// v17r118 (D0b): fg_reset performs SoftReset (caps trust <= 5, preserves per_unit & smoothed lag)
 			sess.ObserveFrame(vInit.data(), 20, 20, true, tick + 16);
 			CHECK(!sess.YawCal().IsTrusted());
 			CHECK(!sess.PitchCal().IsTrusted());
-			CHECK(sess.Lag().EstimateLagFrames() == -1);
+			CHECK(sess.YawCal().Trust() <= kSoftResetTrustCap);
+			CHECK(sess.PitchCal().Trust() <= kSoftResetTrustCap);
+			CHECK(std::abs(sess.YawCal().RawPerUnit() - 0.0012) < 1e-4);
+			CHECK(std::abs(sess.PitchCal().RawPerUnit() - (-0.0010)) < 1e-4);
+			CHECK(sess.Lag().EstimateLagFrames() == 0);
+			CHECK(sess.Lag().EstimateRawLagFrames() == -1);
+			CHECK(sess.SoftResets() >= 1u);
 			CHECK(sess.FormatJson().find("\"trusted\":false") != std::string::npos);
+
+			// HardReset clears sensitivity and smoothed lag (game/device teardown)
+			sess.HardReset();
+			CHECK(sess.YawCal().RawPerUnit() == 0.0);
+			CHECK(sess.PitchCal().RawPerUnit() == 0.0);
+			CHECK(sess.YawCal().Trust() == 0);
+			CHECK(sess.Lag().EstimateLagFrames() == -1);
+			CHECK(sess.HardResets() == 1u);
+		}
+
+		// 8. v17r118 (D0b): synthetic lag=3 + 2-frame smoothing sequence with pauses -> trust >= 10 held, auto_turn == 0
+		{
+			WarpProbeSession sess;
+			double yaw = 0.0;
+			double pitch = 0.0;
+			uint64_t tick = 2000;
+			const auto v0 = buildRowMajorViewYUp(yaw, pitch, -1.0, -1.0, -1.0);
+			sess.ObserveFrame(v0.data(), 0, 0, false, tick);
+
+			constexpr int kTrueLag = 3;
+			constexpr double kYawSens = 0.00065;
+			constexpr double kPitchSens = -0.00055;
+			// Alternating pan bursts with pauses so smoothing tails occur after mouse stops
+			std::vector<int64_t> dxHist;
+			std::vector<int64_t> dyHist;
+			auto genDx = [](int t) -> int64_t {
+				if (t < 24) return (t % 4 == 0) ? 35 : ((t % 4 == 1) ? -25 : ((t % 4 == 2) ? 30 : -20)); // rich excitation for lag lock
+				if (t < 56) return 28;   // steady right pan
+				if (t < 64) return 0;    // pause (triggers 2-frame smoothing tail!)
+				if (t < 96) return -26;  // steady left pan
+				if (t < 104) return 0;   // pause (triggers 2-frame smoothing tail!)
+				return 24;               // steady right pan
+			};
+			auto genDy = [](int t) -> int64_t {
+				if (t < 24) return 0;
+				if (t < 56) return 22;
+				if (t < 64) return 0;
+				if (t < 96) return -20;
+				if (t < 104) return 0;
+				return 20;
+			};
+
+			int trustAfterFirstPause = 0;
+			int trustAfterSecondPause = 0;
+			for (int t = 0; t < 130; ++t)
+			{
+				tick += 16;
+				const int64_t dx = genDx(t);
+				const int64_t dy = genDy(t);
+				dxHist.push_back(dx);
+				dyHist.push_back(dy);
+
+				// 3-frame pipeline lag + 2-frame smoothing (0.65 * input[t-3] + 0.35 * input[t-4])
+				const double effDx =
+					((t >= kTrueLag) ? 0.65 * static_cast<double>(dxHist[t - kTrueLag]) : 0.0) +
+					((t >= kTrueLag + 1) ? 0.35 * static_cast<double>(dxHist[t - kTrueLag - 1]) : 0.0);
+				const double effDy =
+					((t >= kTrueLag) ? 0.65 * static_cast<double>(dyHist[t - kTrueLag]) : 0.0) +
+					((t >= kTrueLag + 1) ? 0.35 * static_cast<double>(dyHist[t - kTrueLag - 1]) : 0.0);
+
+				yaw += effDx * kYawSens;
+				pitch += effDy * kPitchSens;
+				const auto v = buildRowMajorViewYUp(yaw, pitch, -1.0, -1.0, -1.0);
+				sess.ObserveFrame(v.data(), dx, dy, false, tick);
+
+				if (t == 63)
+					trustAfterFirstPause = sess.YawCal().Trust();
+				if (t == 103)
+					trustAfterSecondPause = sess.YawCal().Trust();
+			}
+
+			CHECK(sess.Lag().EstimateLagFrames() == kTrueLag);
+			CHECK(sess.YawCal().IsTrusted());
+			CHECK(sess.PitchCal().IsTrusted());
+			CHECK(sess.YawCal().Trust() >= kTrustOn);
+			CHECK(sess.PitchCal().Trust() >= kTrustOn);
+			CHECK(trustAfterFirstPause >= kTrustOn);
+			CHECK(trustAfterSecondPause >= kTrustOn);
+			CHECK(sess.YawCal().AutoTurns() == 0u);
+			CHECK(sess.PitchCal().AutoTurns() == 0u);
+			CHECK(std::abs(sess.YawCal().PerUnit() - kYawSens) < 1e-4);
+			CHECK(std::abs(sess.PitchCal().PerUnit() - kPitchSens) < 1e-4);
+
+			// Camera jump triggers SoftReset: preserves sensitivity, caps trust <= 5
+			yaw += 1.0;
+			const auto vJump = buildRowMajorViewYUp(yaw, pitch, -1.0, -1.0, -1.0);
+			sess.ObserveFrame(vJump.data(), 0, 0, false, tick + 16);
+			CHECK(sess.YawCal().Trust() <= kSoftResetTrustCap);
+			CHECK(std::abs(sess.YawCal().RawPerUnit() - kYawSens) < 1e-4);
+
+			// True auto_turn after > lag + 2 quiet frames increments auto_turn
+			for (int q = 0; q < kTrueLag + 4; ++q)
+			{
+				tick += 16;
+				const double autoYaw = (q >= kTrueLag + 2) ? 0.03 : 0.0;
+				yaw += autoYaw;
+				const auto v = buildRowMajorViewYUp(yaw, pitch, -1.0, -1.0, -1.0);
+				sess.ObserveFrame(v.data(), 0, 0, false, tick);
+			}
+			CHECK(sess.YawCal().AutoTurns() >= 1u);
+		}
+
+		// 9. v17r118 (D0b): LagEstimator 5-window mode + 2-consecutive-window hysteresis
+		{
+			LagEstimator est;
+			std::vector<double> dxHist;
+			// First lock firmly to lag=2
+			static constexpr double kPat[11] = { 24.0, -18.0, 32.0, -12.0, 28.0, -35.0, 15.0, 40.0, -22.0, 10.0, -30.0 };
+			for (int t = 0; t < 30; ++t)
+			{
+				const double dx = kPat[t % 11];
+				dxHist.push_back(dx);
+				const double y = (t >= 2) ? dxHist[t - 2] * 0.001 : 0.0;
+				est.Push(dx, y);
+			}
+			CHECK(est.EstimateLagFrames() == 2);
+			CHECK(est.EstimateRawLagFrames() == 2);
+
+			// Single noisy frame cannot flip smoothed lag
+			dxHist.push_back(25.0);
+			est.Push(25.0, -0.04);
+			CHECK(est.EstimateLagFrames() == 2);
+
+			// Sustained shift to lag=4 eventually wins mode for 2 consecutive windows and switches
+			for (int t = 0; t < 35; ++t)
+			{
+				const double dx = kPat[t % 11];
+				dxHist.push_back(dx);
+				const double y = dxHist[dxHist.size() - 1u - 4u] * 0.001;
+				est.Push(dx, y);
+			}
+			CHECK(est.EstimateLagFrames() == 4);
+			CHECK(est.EstimateRawLagFrames() == 4);
 		}
 	}
 

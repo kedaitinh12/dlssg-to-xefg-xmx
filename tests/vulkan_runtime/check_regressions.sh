@@ -560,7 +560,10 @@ assert "src" + chr(92) + "WarpProbe.h" in vcx
 assert "src" + chr(92) + "WarpProbePolicy.h" in vcx
 assert "sizeof(xefg_swapchain_frame_constant_data_t) == 152" in ho
 assert "warp_probe::ObserveFrame" in ho and "warp_probe::ObserveFrame" in fg
-assert "warp_probe::NotifyReset()" in ho and "warp_probe::NotifyReset()" in fg
+assert "warp_probe::NotifyHardReset()" in ho and "warp_probe::NotifyReset()" in fg and "warp_probe::NotifyHardReset()" in fg
+assert "kInputRingSize = 8" in wpp and "kLagModeWindows = 5" in wpp and "kLagSwitchStreak = 2" in wpp
+assert "void SoftReset()" in wpp and "void HardReset()" in wpp and "EstimateRawLagFrames" in wpp
+assert "lag_raw" in wpp
 # A parked XeFG context must not be torn down by static destruction at exit (#515 crash after Session end)
 fgx = (Path("$root/src/FrameGenerator.cpp")).read_text()
 assert "static std::optional<ParkedContextEntry>& gParkedContext = *new std::optional<ParkedContextEntry>();" in fgx

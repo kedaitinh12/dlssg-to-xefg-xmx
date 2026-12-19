@@ -760,6 +760,8 @@ void FrameGenerator::LogPendingHudOverlayExit() noexcept
 
 FrameGenerator::~FrameGenerator()
 {
+	if (warp_probe::IsEnabled())
+		warp_probe::NotifyHardReset();
 	hudTierState.EndOverlay(GetTickCount64());
 	LogPendingHudOverlayExit();
 	if (const auto p = execErrDedup.FlushPending(); p.hasPrevSummary)
