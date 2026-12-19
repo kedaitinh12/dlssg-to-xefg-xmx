@@ -51,6 +51,7 @@
 #include "PluginDiagnostics.h"
 #include "FenceStatus.h"
 #include "Timing/MfgCopiesPolicy.h"
+#include "InitTimingPolicy.h"
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -8572,6 +8573,79 @@ int main()
 			CHECK(qj.find("\"host\":true") != std::string::npos);
 			CHECK(qj.find("\"tag_validity\":{\"depth\":\"only_now\"") != std::string::npos);
 		}
+	}
+
+	// v17r122c: InitTimingPolicy (first init, recreate, deferred WMMA, QPC clamping)
+	{
+		using namespace init_timing;
+		CHECK(TicksToMs(10000, 10000000) > 0.999 && TicksToMs(10000, 10000000) < 1.001);
+		CHECK(TicksToMs(0, 10000000) == 0.0);
+		CHECK(TicksToMs(-5, 10000000) == 0.0);
+		CHECK(TicksToMs(100, 0) == 0.0);
+		CHECK(DeltaMs(100, 250, 1000) > 149.99 && DeltaMs(100, 250, 1000) < 150.01);
+		CHECK(DeltaMs(0, 250, 1000) == 0.0);
+		CHECK(DeltaMs(300, 250, 1000) == 0.0);
+
+		// First context: plugin_to_ready_ms + all first-init fields + other
+		Fields f1{};
+		f1.recreate = false;
+		f1.totalMs = 1200.0;
+		f1.xefgLoadMs = 12.5;
+		f1.modelPortMs = 8.25;
+		f1.cudaInstallMs = 30.0;
+		f1.wmmaInstallMs = 122.0;
+		f1.preContextMs = 260.0;
+		f1.hudPipelinesMs = 180.0;
+		f1.xefgCreateMs = 5.33;
+		f1.xefgInitMs = 219.69;
+		const double other1 = ComputeOtherMs(f1);
+		CHECK(other1 > 362.22 && other1 < 362.24);
+		const std::string j1 = FormatInitTimingJson(f1);
+		CHECK(j1 == "{\"plugin_to_ready_ms\":1200.00,\"xefg_load\":12.50,\"model_port\":8.25,"
+		            "\"cuda_install\":30.00,\"wmma_install\":122.00,\"pre_context\":260.00,"
+		            "\"hud_pipelines\":180.00,\"xefg_create\":5.33,\"xefg_init\":219.69,"
+		            "\"other\":362.23}");
+		CHECK(j1.find("\"recreate\"") == std::string::npos);
+		CHECK(j1.find("\"wmma_deferred_ms\"") == std::string::npos);
+
+		// Recreated context: recreate=true, recreate_ms, omits first-init fields
+		Fields f2{};
+		f2.recreate = true;
+		f2.totalMs = 250.0;
+		f2.xefgLoadMs = 99.0; // must be ignored on recreate
+		f2.cudaInstallMs = 88.0; // must be ignored on recreate
+		f2.preContextMs = 2.0;
+		f2.hudPipelinesMs = 0.0;
+		f2.xefgCreateMs = 5.0;
+		f2.xefgInitMs = 220.0;
+		const double other2 = ComputeOtherMs(f2);
+		CHECK(other2 > 22.99 && other2 < 23.01);
+		const std::string j2 = FormatInitTimingJson(f2);
+		CHECK(j2 == "{\"recreate\":true,\"recreate_ms\":250.00,\"pre_context\":2.00,"
+		            "\"hud_pipelines\":0.00,\"xefg_create\":5.00,\"xefg_init\":220.00,"
+		            "\"other\":23.00}");
+		CHECK(j2.find("plugin_to_ready_ms") == std::string::npos);
+		CHECK(j2.find("xefg_load") == std::string::npos);
+		CHECK(j2.find("model_port") == std::string::npos);
+		CHECK(j2.find("cuda_install") == std::string::npos);
+		CHECK(j2.find("wmma_install") == std::string::npos);
+
+		// Recreated context with deferred WMMA cost
+		Fields f3 = f2;
+		f3.totalMs = 370.0;
+		f3.hasWmmaDeferred = true;
+		f3.wmmaDeferredMs = 120.5;
+		const std::string j3 = FormatInitTimingJson(f3);
+		CHECK(j3.find("\"wmma_deferred_ms\":120.50") != std::string::npos);
+		CHECK(j3.find("\"other\":22.50") != std::string::npos);
+
+		// Sum exceeding total clamps other to 0.00
+		Fields f4{};
+		f4.recreate = true;
+		f4.totalMs = 10.0;
+		f4.xefgInitMs = 50.0;
+		CHECK(ComputeOtherMs(f4) == 0.0);
+		CHECK(FormatInitTimingJson(f4).find("\"other\":0.00") != std::string::npos);
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

@@ -11,6 +11,7 @@
 #include "ContextLifecycle.h"
 #include "Timing/GpuProfiler.h"
 #include "GameReadsDonePolicy.h"
+#include "InitTimingPolicy.h"
 #include "Timing/MfgCopiesPolicy.h"
 #include "HudTierPass.h"
 #include "vulkan/VulkanPolicy.h"
@@ -55,6 +56,8 @@ public:
 	static void DropParkedContext(const char* reason) noexcept;
 	static void RecordOverlayUnwrapped(const char* wrapper) noexcept;
 	static void LogOverlayExit() noexcept;
+	static void RecordXeFgLoadTicks(int64_t ticks) noexcept;
+	static void RecordWmmaDeferredTicks(int64_t ticks) noexcept;
 
 private:
 	// What the context was created for, it's recreated when any of it changes
@@ -236,6 +239,9 @@ private:
 	xefg_wave_matrix::ProbeResult waveMatrixProbe{};
 	bool loggedNetworkPort = false;
 	Log::DredWatchdog dredWatchdog;
+	int64_t dredArmedQpc = 0;
+	int64_t hudPipelinesStartQpc = 0;
+	int64_t hudPipelinesTicks = 0;
 	Settings settings;
 	VulkanPolicy::DepthPolarityLatch depthPolarityLatch;
 	std::shared_ptr<Context> context;

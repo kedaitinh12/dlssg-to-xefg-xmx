@@ -681,10 +681,59 @@ namespace
 {
 	std::mutex gActiveFrameGenMutex;
 	FrameGenerator* gActiveFrameGen = nullptr;
+
+	int64_t QpcNow() noexcept
+	{
+		LARGE_INTEGER li{};
+		QueryPerformanceCounter(&li);
+		return li.QuadPart;
+	}
+
+	int64_t QpcFreq() noexcept
+	{
+		static const int64_t sFreq = []() noexcept {
+			LARGE_INTEGER li{};
+			return (QueryPerformanceFrequency(&li) && li.QuadPart > 0) ? li.QuadPart : 0;
+		}();
+		return sFreq;
+	}
+
+	const int64_t gPluginLoadQpc = QpcNow();
+	std::atomic<int64_t> gInitXeFgLoadTicks{ 0 };
+	std::atomic<int64_t> gInitModelPortTicks{ 0 };
+	std::atomic<int64_t> gInitCudaInstallTicks{ 0 };
+	std::atomic<int64_t> gInitWmmaInstallTicks{ 0 };
+	std::atomic<int64_t> gInitWmmaDeferredTicks{ 0 };
+	std::atomic<bool> gHasWmmaDeferredTicks{ false };
+	std::atomic<bool> gFirstContextInitTimingLogged{ false };
+
+	bool InstallMfgKernelsTimed()
+	{
+		const int64_t t0 = QpcNow();
+		const bool ok = MfgKernels::Install(XeFG::Module());
+		const int64_t t1 = QpcNow();
+		if (t1 > t0)
+			gInitModelPortTicks.fetch_add(t1 - t0, std::memory_order_relaxed);
+		return ok;
+	}
+}
+
+void FrameGenerator::RecordXeFgLoadTicks(int64_t ticks) noexcept
+{
+	if (ticks > 0)
+		gInitXeFgLoadTicks.fetch_add(ticks, std::memory_order_relaxed);
+}
+
+void FrameGenerator::RecordWmmaDeferredTicks(int64_t ticks) noexcept
+{
+	if (ticks > 0)
+		gInitWmmaDeferredTicks.fetch_add(ticks, std::memory_order_relaxed);
+	gHasWmmaDeferredTicks.store(true, std::memory_order_release);
 }
 
 FrameGenerator::FrameGenerator(ID3D12Device* device, bool vkd3dInterop) : device(device), vkd3dInterop(vkd3dInterop), dredWatchdog(vkd3dInterop ? nullptr : device)
 {
+	dredArmedQpc = QpcNow();
 	std::lock_guard lock(gActiveFrameGenMutex);
 	gActiveFrameGen = this;
 }
@@ -1597,7 +1646,7 @@ static bool PortAvailable()
 {
 	static const bool available = []
 		{
-			const bool installed = MfgKernels::Install(XeFG::Module());
+			const bool installed = InstallMfgKernelsTimed();
 			Log::Info("Ported XMX MFG model available: {}", installed);
 			return installed;
 		}();
@@ -1694,7 +1743,7 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 
 			// Publishing the ported model patches libxess_fg.dll process wide. It's installed even when another path
 			// is selected, so the menu knows whether CUDA/WMMA are available and switching paths needs no new context.
-			const bool mfgModel = MfgKernels::Install(XeFG::Module());
+			const bool mfgModel = InstallMfgKernelsTimed();
 
 			if (!mfgModel)
 			{
@@ -1709,31 +1758,37 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 			const bool tensorOff = tensorCoresLength && tensorCoresLength < 16 && (tensorCores[0] == L'0'
 				|| _wcsicmp(tensorCores, L"off") == 0 || _wcsicmp(tensorCores, L"false") == 0);
 
-			if (tensorOff)
 			{
-				Log::Info("Tensor-core route disabled by XEFG_TENSOR_CORES");
-			}
-			else
-			{
-				const auto fatbin = LoadCudaFatbin(MfgKernels::ProgramsDirectory() / L"xefg_cuda_layers.fatbin");
-				std::string reason;
-				if (xefg_cuda::Install(device, XeFG::Module(), fatbin, reason))
+				const int64_t tCuda0 = QpcNow();
+				if (tensorOff)
 				{
-					Plugin::cudaSupport = Plugin::CudaSupport::Supported;
-					// The route's hooks stay installed, but only a context that selects CUDA turns Dispatch replacement on
-					xefg_cuda::SetEnabled(false);
+					Log::Info("Tensor-core route disabled by XEFG_TENSOR_CORES");
 				}
 				else
 				{
-					Log::Info("Tensor-core route inactive: {}", reason);
+					const auto fatbin = LoadCudaFatbin(MfgKernels::ProgramsDirectory() / L"xefg_cuda_layers.fatbin");
+					std::string reason;
+					if (xefg_cuda::Install(device, XeFG::Module(), fatbin, reason))
+					{
+						Plugin::cudaSupport = Plugin::CudaSupport::Supported;
+						// The route's hooks stay installed, but only a context that selects CUDA turns Dispatch replacement on
+						xefg_cuda::SetEnabled(false);
+					}
+					else
+					{
+						Log::Info("Tensor-core route inactive: {}", reason);
+					}
 				}
-			}
 
-			// Enable lightweight DX12 compute PSO blob cache + disk persistence on AMD/Intel/non-CUDA too
-			if (Plugin::cudaSupport != Plugin::CudaSupport::Supported)
-			{
-				if (xefg_cuda::InstallBlobCacheOnly(device, XeFG::Module()))
-					Log::Info("D3D12 compute PSO blob cache active (disk-backed)");
+				// Enable lightweight DX12 compute PSO blob cache + disk persistence on AMD/Intel/non-CUDA too
+				if (Plugin::cudaSupport != Plugin::CudaSupport::Supported)
+				{
+					if (xefg_cuda::InstallBlobCacheOnly(device, XeFG::Module()))
+						Log::Info("D3D12 compute PSO blob cache active (disk-backed)");
+				}
+				const int64_t tCuda1 = QpcNow();
+				if (tCuda1 > tCuda0)
+					gInitCudaInstallTicks.fetch_add(tCuda1 - tCuda0, std::memory_order_relaxed);
 			}
 
 			std::string wmmaReason;
@@ -1750,6 +1805,7 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 				}
 				DeferredDestroy::Add(std::make_shared<ComPtr<ID3D12Resource>>(std::move(owned)), /*heavy=*/false, std::move(signals));
 			});
+			const int64_t tWmma0 = QpcNow();
 			if (xefg_wmma::Install(device, XeFG::Module(), MfgKernels::ProgramsDirectory() / L"wmma", wmmaReason, Plugin::options.d3d12NativeWmmaMode.load(std::memory_order_relaxed)))
 			{
 				xefg_wmma::SetEnabled(false);
@@ -1835,6 +1891,11 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 				Log::Info("WMMA route inactive: {} (real GPU: {}, vendor 0x{:04X}, device 0x{:04X}, source: {}, DXGI spoofed: {}, WaveMMA tier: {})",
 					wmmaReason, st.gpuName.empty() ? "unknown" : st.gpuName, st.vendorId, st.deviceId,
 					st.probeSource.empty() ? "none" : st.probeSource, st.dxgiSpoofed ? "true" : "false", st.waveMmaTier);
+			}
+			{
+				const int64_t tWmma1 = QpcNow();
+				if (tWmma1 > tWmma0)
+					gInitWmmaInstallTicks.fetch_add(tWmma1 - tWmma0, std::memory_order_relaxed);
 			}
 
 			// Normalize unsupported default/saved path (e.g. XMX (native) on AMD/NVIDIA) to the GPU's preferred path.
@@ -2039,6 +2100,7 @@ static Plugin::Network CurrentNetwork(int32_t model)
 
 bool FrameGenerator::CreateContext()
 {
+	const int64_t tCreateContextStartQpc = QpcNow();
 	// Usually already done at NGX Init. Kept as a fallback when the game never called Init with a device.
 	ProbeSupport(device.Get());
 
@@ -2175,7 +2237,7 @@ bool FrameGenerator::CreateContext()
 
 	// Publishing the ported model patches libxess_fg.dll process wide, so it runs before the first context. The probe
 	// already installed it when XeFG's own XMX network isn't available; this also covers a port path chosen later.
-	const bool mfgModel = settings.model == MfgKernels::MfgModel && MfgKernels::Install(XeFG::Module());
+	const bool mfgModel = settings.model == MfgKernels::MfgModel && InstallMfgKernelsTimed();
 
 	if (!mfgModel && settings.model == MfgKernels::MfgModel)
 	{
@@ -2211,8 +2273,8 @@ bool FrameGenerator::CreateContext()
 		settings.model, vendorIds.realVendorId, vendorIds.dxgiVendorId, RealVendor::IsDisabledByEnv());
 
 	const auto psoCacheBefore = xefg_cuda::PipelineCacheStats();
-	const auto tCreateStart = std::chrono::steady_clock::now();
-	auto tInitStart = tCreateStart;
+	const int64_t tCreateStartQpc = QpcNow();
+	int64_t tInitStartQpc = tCreateStartQpc;
 	{
 		RealVendor::Scope realVendor(device.Get(), showRealVendor, vendorIds.dxgiVendorId);
 		if (auto result = XeFG::CreateContext(device.Get(), &newContext->handle); result != XEFGD_RESULT_SUCCESS)
@@ -2239,7 +2301,7 @@ bool FrameGenerator::CreateContext()
 		initParams.uiMode = settings.uiMode;
 
 		Plugin::CheckNgxOtaOverrideOnce();
-		tInitStart = std::chrono::steady_clock::now();
+		tInitStartQpc = QpcNow();
 		Log::Info("Creating XeFG context: {}x{}, format: {}, flags: {:X}, ui mode: {}, maxFrames: {}, model: {}{}, textures from #{}", settings.width,
 			settings.height, (uint32_t)settings.format, settings.initFlags, settings.uiMode, initMaxFrames, settings.model,
 			overrideModel ? "" : " (auto/native)", gTextureSeq.load(std::memory_order_relaxed) + 1);
@@ -2294,14 +2356,48 @@ bool FrameGenerator::CreateContext()
 			newContext->activeModel, newContext->maxInterpolatedFrames);
 	}
 	{
-		const auto tInitEnd = std::chrono::steady_clock::now();
+		const int64_t tInitEndQpc = QpcNow();
+		const int64_t qpcFreq = QpcFreq();
 		const auto psoCacheAfter = xefg_cuda::PipelineCacheStats();
-		const double createMs = std::chrono::duration<double, std::milli>(tInitStart - tCreateStart).count();
-		const double initMs = std::chrono::duration<double, std::milli>(tInitEnd - tInitStart).count();
+		const double createMs = init_timing::DeltaMs(tCreateStartQpc, tInitStartQpc, qpcFreq);
+		const double initMs = init_timing::DeltaMs(tInitStartQpc, tInitEndQpc, qpcFreq);
 		Log::Info("XeFG D3D12 context timing: create_ms={:.2f}, init_ms={:.2f}, total_ms={:.2f}, pso_cache_hits={}, pso_cache_misses={}",
 			createMs, initMs, createMs + initMs,
 			psoCacheAfter.hits - psoCacheBefore.hits,
 			psoCacheAfter.misses - psoCacheBefore.misses);
+		{
+			const bool isRecreate = gFirstContextInitTimingLogged.exchange(true, std::memory_order_acq_rel);
+			init_timing::Fields tf{};
+			tf.recreate = isRecreate;
+			tf.xefgCreateMs = createMs;
+			tf.xefgInitMs = initMs;
+			tf.hudPipelinesMs = init_timing::TicksToMs(hudPipelinesTicks, qpcFreq);
+			if (!isRecreate)
+			{
+				tf.totalMs = init_timing::DeltaMs(gPluginLoadQpc, tInitEndQpc, qpcFreq);
+				tf.xefgLoadMs = init_timing::TicksToMs(gInitXeFgLoadTicks.load(std::memory_order_relaxed), qpcFreq);
+				tf.modelPortMs = init_timing::TicksToMs(gInitModelPortTicks.load(std::memory_order_relaxed), qpcFreq);
+				tf.cudaInstallMs = init_timing::TicksToMs(gInitCudaInstallTicks.load(std::memory_order_relaxed), qpcFreq);
+				tf.wmmaInstallMs = init_timing::TicksToMs(gInitWmmaInstallTicks.load(std::memory_order_relaxed), qpcFreq);
+				const int64_t preContextEndQpc = (hudPipelinesStartQpc > 0) ? hudPipelinesStartQpc : tCreateContextStartQpc;
+				tf.preContextMs = init_timing::DeltaMs(dredArmedQpc, preContextEndQpc, qpcFreq);
+			}
+			else
+			{
+				tf.totalMs = init_timing::DeltaMs(tCreateContextStartQpc, tInitEndQpc, qpcFreq);
+				tf.preContextMs = init_timing::DeltaMs(tCreateContextStartQpc, tCreateStartQpc, qpcFreq);
+			}
+			if (gHasWmmaDeferredTicks.exchange(false, std::memory_order_acq_rel))
+			{
+				tf.hasWmmaDeferred = true;
+				tf.wmmaDeferredMs = init_timing::TicksToMs(gInitWmmaDeferredTicks.exchange(0, std::memory_order_acq_rel), qpcFreq);
+				if (isRecreate && tf.preContextMs >= tf.wmmaDeferredMs)
+					tf.preContextMs -= tf.wmmaDeferredMs;
+			}
+			hudPipelinesStartQpc = 0;
+			hudPipelinesTicks = 0;
+			Log::Info("init_timing {}", init_timing::FormatInitTimingJson(tf));
+		}
 		const auto rsOv = xefg_wmma::GetRsOverrideStats();
 		Log::Info("rs_override \"applied\":{},\"skipped_route_off\":{}", rsOv.applied, rsOv.skippedRouteOff);
 		{
@@ -2989,7 +3085,21 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		Plugin::options.hudSplitCompare.load(std::memory_order_relaxed) ||
 		(mvecJittered && wanted.model == MfgKernels::MfgModel) ||
 		(mvEdgeFixEnvMode != MvEdgeFixPolicy::Mode::Off);
-	const bool hudComputeReady = !vkd3dInterop && needHudCompute && hudTierPass.EnsureInitialized(device.Get(), wanted.width, wanted.height);
+	bool hudComputeReady = false;
+	if (!vkd3dInterop && needHudCompute)
+	{
+		const bool measureHudInit = !context || !hudTierPass.Available();
+		const int64_t tHudStart = measureHudInit ? QpcNow() : 0;
+		if (measureHudInit && hudPipelinesStartQpc == 0)
+			hudPipelinesStartQpc = tHudStart;
+		hudComputeReady = hudTierPass.EnsureInitialized(device.Get(), wanted.width, wanted.height);
+		if (measureHudInit)
+		{
+			const int64_t tHudEnd = QpcNow();
+			if (tHudEnd > tHudStart)
+				hudPipelinesTicks += (tHudEnd - tHudStart);
+		}
+	}
 	if (hudComputeReady && requestedHudMode != HudTier::Mode::Off)
 	{
 		float diffFrac = 0.0f;

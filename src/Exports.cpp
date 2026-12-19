@@ -216,8 +216,16 @@ static NGXResult Init(ID3D12Device* device)
 	static std::once_flag sEnvOnce;
 	std::call_once(sEnvOnce, [] { Plugin::ApplyEnvOverrides(); });
 
-	if (!XeFG::Load())
-		return NGX_FAIL_FEATURE_NOT_SUPPORTED;
+	{
+		LARGE_INTEGER qpcStart{}, qpcEnd{};
+		QueryPerformanceCounter(&qpcStart);
+		const bool loaded = XeFG::Load();
+		QueryPerformanceCounter(&qpcEnd);
+		if (qpcEnd.QuadPart > qpcStart.QuadPart)
+			FrameGenerator::RecordXeFgLoadTicks(qpcEnd.QuadPart - qpcStart.QuadPart);
+		if (!loaded)
+			return NGX_FAIL_FEATURE_NOT_SUPPORTED;
+	}
 
 	// Probe XMX (native) and CUDA support now, so the menu can disable paths that would fail before the first FG
 	// context. The device is the earliest reliable one, and a null one leaves the probe to CreateContext.

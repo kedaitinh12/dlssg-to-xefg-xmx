@@ -804,6 +804,20 @@ assert "RecordHostTagFrameResource(pResourceData);" in detour_tag
 assert "RecordHostTagFrameResource(pResourceData);" in export_tag
 assert "SetHostProbeSummaryCallback(&OnHostProbeSummaryFinish)" in host_cpp
 assert "ResetHostReadsDoneState();" in host_cpp
+
+# v17r122c (Step 3): init_timing single structured log line
+it_h = Path("$root/src/InitTimingPolicy.h").read_text()
+assert "src" + chr(92) + "InitTimingPolicy.h" in vcx_text
+for _inc in ("windows.h", "d3d12.h", "ngx.h"):
+    assert _inc not in it_h.lower(), f"InitTimingPolicy.h must not depend on {_inc}"
+assert "namespace init_timing" in it_h and "FormatInitTimingJson(" in it_h and "ComputeOtherMs(" in it_h
+init_timing_sites = [
+    str(p) for p in Path("$root/src").rglob("*.cpp")
+    for line in p.read_text(errors="ignore").splitlines()
+    if 'Log::Info("init_timing' in line
+]
+assert len(init_timing_sites) == 1, f"expected exactly 1 init_timing log site in src/, got {len(init_timing_sites)}: {init_timing_sites}"
+assert 'Log::Info("init_timing {}", init_timing::FormatInitTimingJson(' in fg_cpp
 PY
 
 # std::format: a literal JSON brace in a Log:: format string must be doubled ({{) or passed via "{}".
