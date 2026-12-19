@@ -915,6 +915,17 @@ assert "if (rt.config.closeFailAt == 0u" in bft_h
 assert "BridgeFaultTest::MaybeInjectQueueStall(bridge_fault_test::Kind::Intel" in fg_cpp
 assert "BridgeFaultTest::MaybeInjectQueueStall(bridge_fault_test::Kind::Wmma" in wmma_vk_cpp
 assert "TestCloseFail" in fg_cpp and "TestCloseFail" in wmma_vk_cpp
+
+# v17r124c: xvk Fence::SetEventOnCompletion(value, nullptr) keeps 10x1s wait cap and registers xvk_sync_wait
+xvk_q_cpp = Path("$root/src/vulkan/xvk_queue.cpp").read_text()
+sw_h = Path("$root/src/StallWatchdog.h").read_text()
+assert "ClearGpuWait(" in sw_h
+sync_wait_body = xvk_q_cpp.split("HRESULT STDMETHODCALLTYPE Fence::SetEventOnCompletion")[1].split("HRESULT STDMETHODCALLTYPE Fence::Signal")[0]
+assert "constexpr uint64_t kStepNs = 1'000'000'000ull;" in sync_wait_body
+assert "for (int attempt = 0; attempt < 10; ++attempt)" in sync_wait_body
+assert 'StallWatchdog::RecordGpuWait("xvk_sync_wait", this, value);' in sync_wait_body
+assert 'StallWatchdog::ClearGpuWait("xvk_sync_wait", fence, value);' in sync_wait_body
+assert 'stalled >1s (' in sync_wait_body and bs + '"site' + bs + '":' + bs + '"xvk_sync_wait' + bs + '"' in sync_wait_body
 PY
 
 python3 "$root/tools/BuildHudShaders.py" --check

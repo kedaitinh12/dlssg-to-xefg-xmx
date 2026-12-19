@@ -494,6 +494,28 @@ namespace StallWatchdog
 		s.loggedThisStall.store(false, std::memory_order_release);
 	}
 
+	// RecordGpuWait keeps one slot per site, so a later wait on the same site overwrites it. With fence/target given,
+	// the slot is cleared only while it still holds that wait, so one thread finishing does not drop another's.
+	inline void ClearGpuWait(const char* site, ID3D12Fence* fence = nullptr, uint64_t target = 0u) noexcept
+	{
+		if (!site)
+			return;
+		detail::Runtime& s = detail::State();
+		std::lock_guard lock(s.fenceMutex);
+		for (auto& slot : s.gpuWaits)
+		{
+			if (slot.site && (slot.site == site || std::strcmp(slot.site, site) == 0))
+			{
+				if (fence && (slot.fence.Get() != fence || slot.target != target))
+					break;
+				slot.site = nullptr;
+				slot.fence.Reset();
+				slot.target = 0u;
+				break;
+			}
+		}
+	}
+
 	struct ScopedEvaluate
 	{
 		ScopedEvaluate() noexcept

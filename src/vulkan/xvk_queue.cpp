@@ -1,4 +1,5 @@
 #include "xvk_internal.h"
+#include "../StallWatchdog.h"
 
 namespace xvk {
 
@@ -109,16 +110,28 @@ HRESULT STDMETHODCALLTYPE Fence::SetEventOnCompletion(UINT64 value, HANDLE event
         return S_OK;
     }
     if (!event) {
+        StallWatchdog::RecordGpuWait("xvk_sync_wait", this, value);
+        struct SyncWaitGuard {
+            ID3D12Fence* fence;
+            UINT64 value;
+            ~SyncWaitGuard() noexcept { StallWatchdog::ClearGpuWait("xvk_sync_wait", fence, value); }
+        } syncWaitGuard{this, value};
+        const uint64_t waitStartMs = GetTickCount64();
         VkSemaphoreWaitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, nullptr, 0, 1, &semaphore_, &value};
         constexpr uint64_t kStepNs = 1'000'000'000ull;
         for (int attempt = 0; attempt < 10; ++attempt) {
             const VkResult res = device_->vk().vkWaitSemaphores(device_->vkDevice(), &wait, kStepNs);
             if (res == VK_SUCCESS) return S_OK;
             if (res != VK_TIMEOUT) return E_FAIL;
-            if (attempt == 0)
-                Log("Fence::SetEventOnCompletion: synchronous semaphore wait stalled >1s (value %llu)", value);
+            if (attempt == 0) {
+                const uint64_t elapsedMs = GetTickCount64() - waitStartMs;
+                Log("Fence::SetEventOnCompletion: synchronous semaphore wait stalled >1s (\"site\":\"xvk_sync_wait\", elapsed_ms %llu, value %llu)",
+                    static_cast<unsigned long long>(elapsedMs), static_cast<unsigned long long>(value));
+            }
         }
-        Log("Fence::SetEventOnCompletion: synchronous semaphore wait timed out after 10s (value %llu)", value);
+        const uint64_t elapsedMs = GetTickCount64() - waitStartMs;
+        Log("Fence::SetEventOnCompletion: synchronous semaphore wait timed out after 10s (\"site\":\"xvk_sync_wait\", elapsed_ms %llu, value %llu)",
+            static_cast<unsigned long long>(elapsedMs), static_cast<unsigned long long>(value));
         return E_FAIL;
     }
     {
