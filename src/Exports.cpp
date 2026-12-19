@@ -3,6 +3,7 @@
 // the calls to MFG-Unlocker's provider
 #include "D3D12QueueFence.h"
 #include "FrameGenerator.h"
+#include "BridgeFaultTest.h"
 #include "HangWatchdog.h"
 #include "AsyncFrameTimer.h"
 #include "DisableSentinel.h"
@@ -255,6 +256,7 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_Shutdown()
 	if (Log::IsProcessShuttingDown())
 		return NGX_SUCCESS;
 	Log::ShutdownDlssgIdleTimer();
+	BridgeFaultTest::Shutdown(/*waitCallbacks=*/true);
 	ShutdownDeferredReaper();
 	FrameGenerator::DropParkedContext("shutdown");
 	FrameGenerator::LogOverlayExit();

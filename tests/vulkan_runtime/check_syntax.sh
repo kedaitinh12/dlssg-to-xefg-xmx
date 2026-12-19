@@ -73,6 +73,8 @@ sources=(
 	src/loader/EarlyLoader.cpp
 	src/DlssgIdlePolicy.h
 	src/LogDirPolicy.h
+	src/BridgeFaultTestPolicy.h
+	src/BridgeFaultTest.h
 	src/Log.cpp
 	src/MvEdgeFixPolicy.h
 	src/HudTierPass.cpp

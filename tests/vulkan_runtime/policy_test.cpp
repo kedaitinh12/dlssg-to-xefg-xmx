@@ -54,6 +54,7 @@
 #include "InitTimingPolicy.h"
 #include "DlssgIdlePolicy.h"
 #include "LogDirPolicy.h"
+#include "BridgeFaultTestPolicy.h"
 #include "OptiLogMirror.h"
 #include "HudShaderCache.h"
 #include <cmath>
@@ -8823,6 +8824,50 @@ int main()
 		CHECK(FormatLogDirJson(true, "C:\\Users\\u\\AppData\\Local\\dlssg-to-xefg\\RDR2\\dlssg.log") ==
 			"{\"fallback\":true,\"path\":\"C:\\\\Users\\\\u\\\\AppData\\\\Local\\\\dlssg-to-xefg\\\\RDR2\\\\dlssg.log\"}");
 		CHECK(OptiLogMirror::ShouldMirror("info", "log_dir {\"fallback\":true,\"path\":\"x\"}"));
+	}
+
+	// v17r124b: BridgeFaultTestPolicy (env parsing, 0..5000 ms clamp, default at=600, kind matching, one-shot triggers)
+	{
+		using namespace bridge_fault_test;
+		// Defaults when all env vars empty -> disabled
+		const Config def = ParseConfig("", "", "", "");
+		CHECK(def.stallMs == 0u && def.stallKind == Kind::None && def.stallAt == 600u && def.closeFailAt == 0u);
+		CHECK(!IsStallEnabled(def, Kind::Intel) && !IsStallEnabled(def, Kind::Wmma));
+		CHECK(!ShouldTriggerStall(def, Kind::Intel, 600u, false));
+		CHECK(!ShouldTriggerCloseFail(def, 1u, false));
+
+		// Stall ms clamping 0..5000 and invalid inputs
+		CHECK(ParseStallMs("0") == 0u);
+		CHECK(ParseStallMs(" 750 ") == 750u);
+		CHECK(ParseStallMs("5000") == 5000u);
+		CHECK(ParseStallMs("99999") == 5000u);
+		CHECK(ParseStallMs("-100") == 0u);
+		CHECK(ParseStallMs("abc") == 0u);
+
+		// Kind parsing (case-insensitive)
+		CHECK(ParseStallKind("intel") == Kind::Intel);
+		CHECK(ParseStallKind("INTEL") == Kind::Intel);
+		CHECK(ParseStallKind(" wmMa ") == Kind::Wmma);
+		CHECK(ParseStallKind("cuda") == Kind::None);
+
+		// Positive index parsing & default at=600
+		CHECK(ParsePositiveIndex("", kDefaultStallAt) == 600u);
+		CHECK(ParsePositiveIndex("0", kDefaultStallAt) == 600u);
+		CHECK(ParsePositiveIndex("abc", kDefaultStallAt) == 600u);
+		CHECK(ParsePositiveIndex("120", kDefaultStallAt) == 120u);
+
+		// Active config: fires only on matching kind, exact jobIndex, and once
+		const Config c = ParseConfig("800", "wmma", "150", "42");
+		CHECK(c.stallMs == 800u && c.stallKind == Kind::Wmma && c.stallAt == 150u && c.closeFailAt == 42u);
+		CHECK(!IsStallEnabled(c, Kind::Intel) && IsStallEnabled(c, Kind::Wmma));
+		CHECK(!ShouldTriggerStall(c, Kind::Wmma, 149u, false));
+		CHECK(ShouldTriggerStall(c, Kind::Wmma, 150u, false));
+		CHECK(!ShouldTriggerStall(c, Kind::Wmma, 150u, true));
+		CHECK(!ShouldTriggerStall(c, Kind::Intel, 150u, false));
+		CHECK(!ShouldTriggerCloseFail(c, 41u, false));
+		CHECK(ShouldTriggerCloseFail(c, 42u, false));
+		CHECK(!ShouldTriggerCloseFail(c, 42u, true));
+		CHECK(FormatTestStallJson(Kind::Wmma, 800u, 150u) == "{\"kind\":\"wmma\",\"ms\":800,\"at\":150}");
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

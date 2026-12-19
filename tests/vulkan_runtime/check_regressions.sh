@@ -895,6 +895,26 @@ assert 'replace_extension(L".log")' not in early_cpp, "EarlyLoader.cpp must not 
 assert 'replace_extension(L".session")' not in early_cpp, "EarlyLoader.cpp must not compose .session path outside ResolveLogDir"
 assert "Log::ResolveLogDir(" in log_cpp and "Log::ResolveLogDir(" in early_cpp
 assert 'log_dir {}' in log_cpp and '"log_dir"' in Path("$root/src/OptiLogMirror.h").read_text()
+
+# v17r124b: debug-only bridge queue stall & CloseFail injection (off by default, env-gated, v17r123 timer teardown)
+bftp_h = Path("$root/src/BridgeFaultTestPolicy.h").read_text()
+bft_h = Path("$root/src/BridgeFaultTest.h").read_text()
+wmma_vk_cpp = Path("$root/src/vulkan/D3D12VulkanWmma.cpp").read_text()
+assert "src" + bs + "BridgeFaultTestPolicy.h" in vcx_text and "src" + bs + "BridgeFaultTest.h" in vcx_text
+for _inc in ("windows.h", "d3d12.h", "ngx.h"):
+    assert _inc not in bftp_h.lower(), f"BridgeFaultTestPolicy.h must not depend on {_inc}"
+for _env in ("XEFG_TEST_BRIDGE_STALL_MS", "XEFG_TEST_BRIDGE_STALL_KIND", "XEFG_TEST_BRIDGE_STALL_AT", "XEFG_TEST_CLOSEFAIL"):
+    assert _env in bft_h, f"BridgeFaultTest.h missing {_env}"
+assert "kMaxStallMs = 5000u" in bftp_h and "kDefaultStallAt = 600u" in bftp_h
+assert 'Log::Info("test_stall {}"' in bft_h
+assert bft_h.count("WaitForThreadpoolTimerCallbacks") == 1 and "if (waitCallbacks)" in bft_h
+assert "BridgeFaultTest::Shutdown(/*waitCallbacks=*/true)" in exp_cpp
+assert "BridgeFaultTest::Shutdown(/*waitCallbacks=*/false)" in log_cpp
+assert "if (!bridge_fault_test::IsStallEnabled(rt.config, kind))" in bft_h
+assert "if (rt.config.closeFailAt == 0u" in bft_h
+assert "BridgeFaultTest::MaybeInjectQueueStall(bridge_fault_test::Kind::Intel" in fg_cpp
+assert "BridgeFaultTest::MaybeInjectQueueStall(bridge_fault_test::Kind::Wmma" in wmma_vk_cpp
+assert "TestCloseFail" in fg_cpp and "TestCloseFail" in wmma_vk_cpp
 PY
 
 python3 "$root/tools/BuildHudShaders.py" --check

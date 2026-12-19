@@ -2,6 +2,7 @@
 // See D3D12VulkanWmma.h for the architecture overview.
 #include "../D3D12VulkanWmma.h"
 #include "../FenceStatus.h"
+#include "../BridgeFaultTest.h"
 #include "../StallWatchdog.h"
 #include <dxgi1_4.h>
 
@@ -2622,32 +2623,39 @@ void SubmitBatchOnQueue(ID3D12CommandQueue* queue, ExecuteCommandListsFn origExe
 						ring.tsFrames[slot] = batch.frameCount;
 					}
 					RecordD3D12CopiesBatched(ring.list[slot].Get(), batch.copies);
-					ring.list[slot]->Close();
-
-					ID3D12CommandList* postLists[1] = { ring.list[slot].Get() };
-					origExec(queue, 1, postLists);
-
-					const uint64_t doneVal = gBridge.fenceValue.fetch_add(1, std::memory_order_acq_rel) + 1;
-					if (SUCCEEDED(queue->Signal(useFence, doneVal)))
+					const HRESULT closeHr = ring.list[slot]->Close();
+					if (SUCCEEDED(closeHr) && BridgeFaultTest::ShouldInjectCloseFail())
 					{
-						gBridge.lastSignaledBridgeFence.store(doneVal, std::memory_order_release);
-						batchDoneFence = doneVal;
+						Log::Warn("WARNING: D3D12->Vulkan WMMA bridge: TestCloseFail (skipping ExecuteCommandLists)");
 					}
-					const uint64_t qVal = ++qf->nextValue;
-					ring.slotQueue[slot] = queue;
-					ring.slotFence[slot] = qf->fence;
-					if (SUCCEEDED(queue->Signal(qf->fence.Get(), qVal)))
+					else if (SUCCEEDED(closeHr))
 					{
-						qf->lastSignaled = qVal;
-						ring.doneFence[slot] = qVal;
-						ring.slotSignalPending[slot] = false;
-					}
-					else
-					{
-						// Private signal failed after submit: never fall back to shared useFence.
-						// Block slot reuse and teardown until a retry signal on this exact queue succeeds and completes.
-						ring.doneFence[slot] = qVal;
-						ring.slotSignalPending[slot] = true;
+						BridgeFaultTest::MaybeInjectQueueStall(bridge_fault_test::Kind::Wmma, ringDev, queue);
+						ID3D12CommandList* postLists[1] = { ring.list[slot].Get() };
+						origExec(queue, 1, postLists);
+
+						const uint64_t doneVal = gBridge.fenceValue.fetch_add(1, std::memory_order_acq_rel) + 1;
+						if (SUCCEEDED(queue->Signal(useFence, doneVal)))
+						{
+							gBridge.lastSignaledBridgeFence.store(doneVal, std::memory_order_release);
+							batchDoneFence = doneVal;
+						}
+						const uint64_t qVal = ++qf->nextValue;
+						ring.slotQueue[slot] = queue;
+						ring.slotFence[slot] = qf->fence;
+						if (SUCCEEDED(queue->Signal(qf->fence.Get(), qVal)))
+						{
+							qf->lastSignaled = qVal;
+							ring.doneFence[slot] = qVal;
+							ring.slotSignalPending[slot] = false;
+						}
+						else
+						{
+							// Private signal failed after submit: never fall back to shared useFence.
+							// Block slot reuse and teardown until a retry signal on this exact queue succeeds and completes.
+							ring.doneFence[slot] = qVal;
+							ring.slotSignalPending[slot] = true;
+						}
 					}
 			}
 		}

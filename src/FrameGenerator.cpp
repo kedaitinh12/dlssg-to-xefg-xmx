@@ -12,6 +12,7 @@
 #include "Log.h"
 #include "MfgKernels.h"
 #include "MfgPort/Cuda/CudaPolicy.h"
+#include "BridgeFaultTest.h"
 #include "StallWatchdog.h"
 #include "MfgPort/Cuda/cuda_route.h"
 #include "MfgPort/Cuda/OverlayNative.h"
@@ -354,6 +355,17 @@ namespace IntelDirectBridge
 
 		if (FAILED(list->Close()))
 			return;
+		if (BridgeFaultTest::ShouldInjectCloseFail())
+		{
+			Log::Warn("WARNING: Intel DIRECT queue bridge: TestCloseFail (skipping ExecuteCommandLists)");
+			return;
+		}
+		if (BridgeFaultTest::IsStallArmed(bridge_fault_test::Kind::Intel))
+		{
+			ComPtr<ID3D12Device> bridgeDev;
+			if (SUCCEEDED(gBridge.directQueue->GetDevice(IID_PPV_ARGS(&bridgeDev))) && bridgeDev)
+				BridgeFaultTest::MaybeInjectQueueStall(bridge_fault_test::Kind::Intel, bridgeDev.Get(), gBridge.directQueue.Get());
+		}
 
 		ID3D12CommandList* submitList = list;
 		gBridge.directQueue->ExecuteCommandLists(1, &submitList);

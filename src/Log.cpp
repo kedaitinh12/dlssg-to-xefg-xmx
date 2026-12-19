@@ -1,4 +1,5 @@
 #include "Log.h"
+#include "BridgeFaultTest.h"
 #include "DlssgIdlePolicy.h"
 #include "LogDirPolicy.h"
 #include "DredAttribution.h"
@@ -503,6 +504,7 @@ namespace
 				EarlyLoader::ShouldDeleteMarkerAtExit(EarlyLoader::ReadSessionMarker(sessionMarkerPath).pid,
 					GetCurrentProcessId()))
 				DeleteFileW(sessionMarkerPath.c_str());
+			BridgeFaultTest::Shutdown(/*waitCallbacks=*/false);
 			uint64_t idleExitS = 0u;
 			const bool logIdleExit = ConsumeDlssgIdleExit(idleExitS);
 			if (gLoggingEnabled.load(std::memory_order_relaxed))

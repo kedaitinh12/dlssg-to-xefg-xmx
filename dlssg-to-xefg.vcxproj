@@ -162,6 +162,8 @@
     <ClInclude Include="src\InitTimingPolicy.h" />
     <ClInclude Include="src\DlssgIdlePolicy.h" />
     <ClInclude Include="src\LogDirPolicy.h" />
+    <ClInclude Include="src\BridgeFaultTestPolicy.h" />
+    <ClInclude Include="src\BridgeFaultTest.h" />
     <ClInclude Include="src\HudShaderCache.h" />
     <ClInclude Include="src\WarpProbePolicy.h" />
     <ClInclude Include="src\QueueHooks.h" />
