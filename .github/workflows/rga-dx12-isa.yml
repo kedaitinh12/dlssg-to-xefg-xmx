@@ -1,0 +1,18 @@
+name: D3D12 WMMA ISA Benchmark (Windows RGA)
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        description: Select test/rga-dx12-isa in "Use workflow from" before running
+        options: [smoke, all]
+        default: smoke
+        required: true
+permissions: {}
+jobs:
+  select-test-branch:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "::error::Select test/rga-dx12-isa in Use workflow from."
+          exit 1
