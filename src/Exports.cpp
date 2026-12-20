@@ -17,6 +17,7 @@
 #include <dxgi.h>
 
 #include <atomic>
+#include <chrono>
 #include <mutex>
 
 #define NGX_EXPORT extern "C" __declspec(dllexport)
@@ -441,7 +442,25 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_PopulateParameters_Impl(NGXParameter* param
 	params->Set("DLSSG.GetCurrentSettingsCallback", reinterpret_cast<void*>(&GetCurrentSettingsCallback));
 	params->Set("DLSSG.EstimateVRAMCallback", reinterpret_cast<void*>(&EstimateVRAMCallback));
 	params->Set("DLSSG.MultiFrameCountMax", (int)FrameGenerator::MaxFrames);
-	xefg_time::Publish(*params, !DisableSentinel::IsDisabled() && XeFG::ProbeInterpolationTime());
+	static std::atomic<uint32_t> sPopulateProbeLogs{ 0 };
+	const uint32_t callIndex = sPopulateProbeLogs.fetch_add(1, std::memory_order_relaxed) + 1u;
+	const bool preInit = (XeFG::Module() == nullptr);
+	const bool disabled = DisableSentinel::IsDisabled();
+	const auto probeStart = std::chrono::steady_clock::now();
+	const bool supported = !disabled && XeFG::ProbeInterpolationTime();
+	const double probeMs = std::chrono::duration<double, std::milli>(
+		std::chrono::steady_clock::now() - probeStart).count();
+	xefg_time::Publish(*params, supported);
+	if (callIndex <= 3u)
+	{
+		int currentVal = -1;
+		int legacyVal = -1;
+		params->Get("FrameInterpolation.SupportsInterpolationTime", &currentVal);
+		params->Get("DLSSG.SupportsInterpolationTime", &legacyVal);
+		Log::Info("interp_time_probe \"call\":{},\"pre_init\":{},\"disabled\":{},\"supported\":{},\"current\":{},\"legacy\":{},\"ms\":{:.3f},\"xefg_loaded_after\":{}",
+			callIndex, preInit ? 1 : 0, disabled ? 1 : 0, supported ? 1 : 0,
+			currentVal, legacyVal, probeMs, XeFG::Module() != nullptr ? 1 : 0);
+	}
 
 	return NGX_SUCCESS;
 }

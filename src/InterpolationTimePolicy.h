@@ -59,13 +59,41 @@ namespace xefg_time
 		params.Set("DLSSG.SupportsInterpolationTime", supported ? 1 : 0);
 	}
 
+	enum class Source : unsigned char
+	{
+		None = 0,
+		Current = 1,
+		Legacy = 2,
+	};
+
+	struct Lookup
+	{
+		Source source = Source::None;
+		float value = 0.0f;
+		bool explicitZero = false;
+	};
+
+	// Read returns true for a successful NGX lookup, including an explicit zero.
+	template<class Read>
+	Lookup ResolveDetailed(Read read)
+	{
+		Lookup out{};
+		float t = 0.0f;
+		if (read("FrameInterpolation.InterpolationTime", t))
+			out.source = Source::Current;
+		else if (read("DLSSG.InterpolationTime", t))
+			out.source = Source::Legacy;
+		else
+			return out;
+		out.explicitZero = (t == 0.0f);
+		out.value = (t > 0.0f && t < 1.0f) ? t : 0.0f;
+		return out;
+	}
+
 	// Read returns true for a successful NGX lookup, including an explicit zero.
 	template<class Read>
 	float Resolve(Read read)
 	{
-		float t = 0.0f;
-		if (!read("FrameInterpolation.InterpolationTime", t) && !read("DLSSG.InterpolationTime", t))
-			return 0.0f;
-		return t > 0.0f && t < 1.0f ? t : 0.0f;
+		return ResolveDetailed(read).value;
 	}
 }

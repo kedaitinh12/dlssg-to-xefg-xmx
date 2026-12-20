@@ -143,6 +143,32 @@ int main()
 		CHECK(fallbackReads == 0);
 		CHECK(resolve(false, 0.75f) == 0.25f);
 		CHECK(resolve(false, 0.75f, false) == 0.0f);
+
+		// ResolveDetailed: source attribution + explicit zero tracking
+		int detailedFallbackReads = 0;
+		auto resolveDetailed = [&](bool present, float value, bool legacyPresent = true, float legacyValue = 0.25f) {
+			return xefg_time::ResolveDetailed([&](std::string_view key, float& out) {
+				if (key == "FrameInterpolation.InterpolationTime") { out = value; return present; }
+				++detailedFallbackReads;
+				out = legacyValue;
+				return key == "DLSSG.InterpolationTime" && legacyPresent;
+			});
+		};
+		const auto dFrac = resolveDetailed(true, 0.5f);
+		CHECK(dFrac.source == xefg_time::Source::Current && dFrac.value == 0.5f && !dFrac.explicitZero);
+		const auto dZero = resolveDetailed(true, 0.0f);
+		CHECK(dZero.source == xefg_time::Source::Current && dZero.value == 0.0f && dZero.explicitZero);
+		const auto dOob = resolveDetailed(true, 1.0f);
+		CHECK(dOob.source == xefg_time::Source::Current && dOob.value == 0.0f && !dOob.explicitZero);
+		const auto dNan = resolveDetailed(true, std::numeric_limits<float>::quiet_NaN());
+		CHECK(dNan.source == xefg_time::Source::Current && dNan.value == 0.0f && !dNan.explicitZero);
+		CHECK(detailedFallbackReads == 0);
+		const auto dLeg = resolveDetailed(false, 0.75f, true, 0.25f);
+		CHECK(dLeg.source == xefg_time::Source::Legacy && dLeg.value == 0.25f && !dLeg.explicitZero);
+		const auto dLegZero = resolveDetailed(false, 0.75f, true, 0.0f);
+		CHECK(dLegZero.source == xefg_time::Source::Legacy && dLegZero.value == 0.0f && dLegZero.explicitZero);
+		const auto dNone = resolveDetailed(false, 0.75f, false, 0.0f);
+		CHECK(dNone.source == xefg_time::Source::None && dNone.value == 0.0f && !dNone.explicitZero);
 		CHECK(fallbackReads == 2);
 	}
 	{

@@ -5597,10 +5597,19 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	auto output = params.GetOr<ID3D12Resource*>("DLSSG.OutputInterpolated", nullptr);
 	auto outputReal = params.GetOr<ID3D12Resource*>("DLSSG.OutputReal", nullptr);
 
-	const float interpolationTime = XeFG::SupportsInterpolationTime()
-		? xefg_time::Resolve([&params](const char* key, float& value) {
+	const xefg_time::Lookup interpLookup = XeFG::SupportsInterpolationTime()
+		? xefg_time::ResolveDetailed([&params](const char* key, float& value) {
 			return params.Get(key, &value) == NGX_SUCCESS;
-		}) : 0.0f;
+		}) : xefg_time::Lookup{};
+	if (interpLookup.source == xefg_time::Source::Current)
+		++interpTimeStats.fiKey;
+	else if (interpLookup.source == xefg_time::Source::Legacy)
+		++interpTimeStats.dlssgKey;
+	if (interpLookup.explicitZero)
+		++interpTimeStats.explicitZero;
+	if (interpLookup.value > 0.0f && interpLookup.value < 1.0f)
+		++interpTimeStats.fractionalT;
+	const float interpolationTime = interpLookup.value;
 
 	auto setInputsCapturedParam = [&](uint32_t val) noexcept {
 		// NGX param map is writable; upstream writes InputsCaptured the same way
@@ -6046,6 +6055,20 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		CadenceDiagnostics::LogReport cadenceRep{};
 		cadenceTracker.Observe(nowNs, lastDownstreamWaitNs, &cadenceRep);
 		lastDownstreamWaitNs = 0;
+		if (currentExecRoute == ActiveExecRoute::D3D12WmmaFallback && currentExecRouteReason)
+		{
+			if (std::strcmp(currentExecRouteReason, "custom_interp_time") == 0)
+				++interpTimeStats.wmmaCustomT;
+			else if (std::strcmp(currentExecRouteReason, "vk_bridge_fallback") == 0)
+				++interpTimeStats.wmmaVkFallback;
+		}
+		if (interpTimeStats.prevFrameNs > 0 && nowNs > interpTimeStats.prevFrameNs)
+		{
+			const float frameDtMs = static_cast<float>(static_cast<double>(nowNs - interpTimeStats.prevFrameNs) * 1e-6);
+			if (frameDtMs > 0.0f && frameDtMs < 5000.0f && interpTimeStats.dtSampleCount < interpTimeStats.dtMsSamples.size())
+				interpTimeStats.dtMsSamples[interpTimeStats.dtSampleCount++] = frameDtMs;
+		}
+		interpTimeStats.prevFrameNs = nowNs;
 		if (cadenceRep.ready)
 		{
 			D3D12VulkanWmma::UpdateCadenceBaseMs(cadenceRep.baseMs);
@@ -6053,6 +6076,26 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 			Log::Info("cadence \"frames\":{},\"gen_frames\":{},\"base_ms\":{:.3f},\"fps\":{:.1f},\"output_fps\":{:.1f},\"wait_avg_ms\":{:.3f},\"reanchors\":{}",
 				cadenceRep.frames, effectiveCount, cadenceRep.baseMs, cadenceRep.fps, outputFps,
 				cadenceRep.waitAvgMs, cadenceRep.reanchors);
+			float p99BaseMs = 0.0f;
+			if (interpTimeStats.dtSampleCount > 0)
+			{
+				std::sort(interpTimeStats.dtMsSamples.begin(),
+					interpTimeStats.dtMsSamples.begin() + static_cast<std::ptrdiff_t>(interpTimeStats.dtSampleCount));
+				const size_t p99Idx = std::min(interpTimeStats.dtSampleCount - 1u,
+					(interpTimeStats.dtSampleCount * 99u) / 100u);
+				p99BaseMs = interpTimeStats.dtMsSamples[p99Idx];
+			}
+			const float low1OutFps = (p99BaseMs > 0.001f)
+				? (1000.0f / p99BaseMs) * static_cast<float>(effectiveCount + 1u)
+				: 0.0f;
+			const char* routeName = (currentExecRouteReason && currentExecRouteReason[0] != '\0')
+				? currentExecRouteReason : "none";
+			Log::Info("interp_time_stats \"frames\":{},\"fi_key\":{},\"dlssg_key\":{},\"explicit_zero\":{},\"fractional_t\":{},\"wmma_custom_t\":{},\"wmma_vk_fallback\":{},\"p99_base_ms\":{:.3f},\"low1_out_fps\":{:.1f},\"last_route\":\"{}\"",
+				cadenceRep.frames, interpTimeStats.fiKey, interpTimeStats.dlssgKey,
+				interpTimeStats.explicitZero, interpTimeStats.fractionalT,
+				interpTimeStats.wmmaCustomT, interpTimeStats.wmmaVkFallback,
+				p99BaseMs, low1OutFps, routeName);
+			interpTimeStats.ResetWindow();
 		}
 		if (wantFrameTiming)
 		{
