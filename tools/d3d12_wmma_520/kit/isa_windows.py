@@ -22,10 +22,16 @@ with (out/'isa.csv').open('w',newline='') as f:
             subprocess.run(args,stdout=log,stderr=err,check=True)
         isa,=p.glob('*.isa')
         stats,=p.glob('*.csv')
-        ops=re.findall(r'(?im)^\s*(v_\w+)',isa.read_text(errors='replace').lower())
+        assembly=isa.read_text(errors='replace')
+        ops=re.findall(r'(?im)^\s*(v_\w+)',assembly.lower())
         mma=sum('wmma' in x and ('iu8' in x or 'i8' in x) for x in ops)
         r,=csv.DictReader(stats.read_text(encoding='utf-8-sig').splitlines())
-        if not mma or r['DEVICE'].lower()!=gpu or r['WAVEFRONT_SIZE']!='32':
+        # RGA DX12 offline can emit zero for an unknown wave size.
+        # Only accept that case with explicit W32 evidence in the ISA header.
+        wave=r['WAVEFRONT_SIZE'].strip()
+        w32=bool(re.search(r'(?im)^\s*s_version\s+[^/\r\n]*\bUC_VERSION_W32_BIT\b',assembly))
+        if not mma or r['DEVICE'].lower()!=gpu or not (wave=='32' or (wave=='0' and w32)):
+            print(f'{stem}: target={r["DEVICE"]}, wave={wave}, ISA_W32={w32}, INT8_WMMA={mma}')
             raise SystemExit('Unverified WMMA or target/wave size. Inspect '+str(p))
         w.writerow([stem,gpu,*[int(r[k]) for k in 'USED_VGPRs USED_SGPRs USED_LDS_BYTES SCRATCH_MEM SGPR_SPILLS VGPR_SPILLS'.split()],len(ops)-mma,mma])
         f.flush()
