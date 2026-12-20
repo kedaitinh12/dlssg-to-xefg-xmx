@@ -958,6 +958,14 @@ assert "QueueProbePolicy::FormatInstallingJson(" in qh_v128, "QueueHooks.cpp mus
 assert "StallWatchdog::ScopedQueueProbeInstall" in qh_v128, "QueueHooks.cpp must guard CreateCommandQueue with StallWatchdog"
 assert "tryPatchDevice(device);" not in qh_v128, "QueueHooks.cpp must not call tryPatchDevice directly on wrapped device"
 assert "kQueueProbeInstallStallMs = 1000u" in sw_v128 and "queue_probe_install" in sw_v128, "StallWatchdog.h must define 1s queue_probe_install stall stage"
+
+# v17r129: QueueProbe a_b_per_eval_serial classifier + per-eval fence telemetry
+qpp_v129 = Path("$root/src/QueueProbePolicy.h").read_text()
+bat_v129 = Path("$root/tools/xefg_queue_probe_test.bat").read_text()
+for tok in ("ABPerEvalSerial", "a_b_per_eval_serial", "bPerEval", "b_per_eval",
+            "fgEvalExecs", "bSignalsPerEval", "bGameWaitsPerEval", "bCpuWaitsPerEval", "eval_sync"):
+    assert tok in qpp_v129, f"missing v17r129 QueueProbePolicy token: {tok}"
+assert "a_b_per_eval_serial" in bat_v129 and "b_per_eval" in bat_v129, "xefg_queue_probe_test.bat must parse a_b_per_eval_serial and b_per_eval"
 PY
 
 python3 "$root/tools/BuildHudShaders.py" --check

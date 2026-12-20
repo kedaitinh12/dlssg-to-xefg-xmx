@@ -9101,6 +9101,136 @@ int main()
 		}
 	}
 
+	// v17r129: QueueProbe a_b_per_eval_serial classifier + per-eval fence telemetry
+	{
+		using namespace QueueProbePolicy;
+		constexpr uint64_t kGameQ = 0x7f370f0ull;
+		constexpr uint64_t kFgQ = 0x7f37d20ull;
+		constexpr uint64_t kFenceA = 0x53deac50ull;
+		constexpr uint64_t kFenceB = 0x53deaa30ull;
+
+		auto mkExec = [](uint64_t q, QueueType qt, uint32_t n, std::initializer_list<uint32_t> fgs) {
+			ProbeEvent e{};
+			e.kind = EventKind::Exec;
+			e.queue = q;
+			e.queueType = qt;
+			e.listCount = n;
+			for (uint32_t idx : fgs)
+				if (e.fgIndexCount < e.fgIndices.size())
+					e.fgIndices[e.fgIndexCount++] = idx;
+			return e;
+		};
+		auto mkFence = [](EventKind k, uint64_t q, QueueType qt, uint64_t f, uint64_t v) {
+			ProbeEvent e{};
+			e.kind = k;
+			e.queue = q;
+			e.queueType = qt;
+			e.fence = f;
+			e.value = v;
+			return e;
+		};
+
+		// Case 1: 10 x3-MFG bursts with per-eval exec -> signal B -> game wait B + cpu_wait B (Crimson Desert DLSS-G)
+		{
+			std::vector<ProbeEvent> evs;
+			uint64_t bVal = 100u;
+			for (uint64_t f = 1u; f <= 10u; ++f)
+			{
+				evs.push_back(mkExec(kGameQ, QueueType::Direct, 2u, {}));
+				evs.push_back(mkFence(EventKind::Signal, kGameQ, QueueType::Direct, kFenceA, f));
+				evs.push_back(mkFence(EventKind::Wait, kFgQ, QueueType::Compute, kFenceA, f));
+				for (uint32_t idx = 1u; idx <= 2u; ++idx)
+				{
+					const uint64_t v = ++bVal;
+					evs.push_back(mkExec(kFgQ, QueueType::Compute, 1u, { idx }));
+					evs.push_back(mkFence(EventKind::Signal, kFgQ, QueueType::Compute, kFenceB, v));
+					evs.push_back(mkFence(EventKind::Wait, kGameQ, QueueType::Direct, kFenceB, v));
+					evs.push_back(mkFence(EventKind::CpuWait, 0u, QueueType::Cpu, kFenceB, v));
+				}
+			}
+			const Summary s = Classify(evs.data(), evs.size(), 10u, false, false);
+			CHECK(s.pattern == Pattern::ABPerEvalSerial);
+			CHECK(!s.bAfterLastEval && s.bPerEval && s.gameWaitsB && !s.sameQueue);
+			CHECK(s.fgEvalExecs == 20u && s.bSignalsPerEval == 20u &&
+			      s.bGameWaitsPerEval == 20u && s.bCpuWaitsPerEval == 20u);
+			const std::string js = FormatSummaryJson(s);
+			CHECK(js.find("\"pattern\":\"a_b_per_eval_serial\"") != std::string::npos);
+			CHECK(js.find("\"b_after_last_eval\":false") != std::string::npos);
+			CHECK(js.find("\"b_per_eval\":true") != std::string::npos);
+			CHECK(js.find("\"eval_sync\":{\"execs\":20,\"sig_b\":20,\"wait_b\":20,\"cpu_wait_b\":20}") != std::string::npos);
+		}
+
+		// Case 2: Per-eval GPU wait without cpu_wait -> still a_b_per_eval_serial with cpu_wait_b=0
+		{
+			std::vector<ProbeEvent> evs;
+			uint64_t bVal = 50u;
+			for (uint64_t f = 1u; f <= 3u; ++f)
+			{
+				evs.push_back(mkFence(EventKind::Signal, kGameQ, QueueType::Direct, kFenceA, f));
+				evs.push_back(mkFence(EventKind::Wait, kFgQ, QueueType::Compute, kFenceA, f));
+				for (uint32_t idx = 1u; idx <= 2u; ++idx)
+				{
+					const uint64_t v = ++bVal;
+					evs.push_back(mkExec(kFgQ, QueueType::Compute, 1u, { idx }));
+					evs.push_back(mkFence(EventKind::Signal, kFgQ, QueueType::Compute, kFenceB, v));
+					evs.push_back(mkFence(EventKind::Wait, kGameQ, QueueType::Direct, kFenceB, v));
+				}
+			}
+			const Summary s = Classify(evs.data(), evs.size(), 3u, false, false);
+			CHECK(s.pattern == Pattern::ABPerEvalSerial);
+			CHECK(s.bPerEval && !s.bAfterLastEval);
+			CHECK(s.fgEvalExecs == 6u && s.bSignalsPerEval == 6u &&
+			      s.bGameWaitsPerEval == 6u && s.bCpuWaitsPerEval == 0u);
+
+			// A matching wait after exec 2 cannot serialize exec 1.
+			std::swap(evs[4], evs[5]);
+			const Summary late = Classify(evs.data(), evs.size(), 3u, false, false);
+			CHECK(late.pattern == Pattern::Other && !late.bPerEval);
+			CHECK(late.bGameWaitsPerEval == 5u);
+
+			// A wait from the next burst must not repair the preceding one.
+			std::swap(evs[4], evs[5]);
+			std::swap(evs[7], evs[9]);
+			const Summary crossed = Classify(evs.data(), evs.size(), 3u, false, false);
+			CHECK(crossed.pattern == Pattern::Other && crossed.bGameWaitsPerEval == 5u);
+		}
+
+		// Case 3: Single-eval burst (2x FG) -> stays a_b_serial (not a_b_per_eval_serial)
+		{
+			std::vector<ProbeEvent> evs;
+			for (uint64_t f = 1u; f <= 4u; ++f)
+			{
+				evs.push_back(mkFence(EventKind::Signal, kGameQ, QueueType::Direct, kFenceA, f));
+				evs.push_back(mkFence(EventKind::Wait, kFgQ, QueueType::Compute, kFenceA, f));
+				evs.push_back(mkExec(kFgQ, QueueType::Compute, 1u, { 1u }));
+				evs.push_back(mkFence(EventKind::Signal, kFgQ, QueueType::Compute, kFenceB, f));
+				evs.push_back(mkFence(EventKind::Wait, kGameQ, QueueType::Direct, kFenceB, f));
+			}
+			const Summary s = Classify(evs.data(), evs.size(), 4u, false, false);
+			CHECK(s.pattern == Pattern::ABSerial);
+			CHECK(s.bAfterLastEval && !s.bPerEval);
+			CHECK(s.fgEvalExecs == 4u && s.bSignalsPerEval == 4u && s.bGameWaitsPerEval == 4u);
+		}
+
+		// Case 4: Mismatched fence_b value on eval 2 wait -> does NOT misclassify as a_b_per_eval_serial
+		{
+			std::vector<ProbeEvent> evs = {
+				mkFence(EventKind::Signal, kGameQ, QueueType::Direct, kFenceA, 1u),
+				mkFence(EventKind::Wait, kFgQ, QueueType::Compute, kFenceA, 1u),
+				mkExec(kFgQ, QueueType::Compute, 1u, { 1u }),
+				mkFence(EventKind::Signal, kFgQ, QueueType::Compute, kFenceB, 10u),
+				mkFence(EventKind::Wait, kGameQ, QueueType::Direct, kFenceB, 10u),
+				mkExec(kFgQ, QueueType::Compute, 1u, { 2u }),
+				mkFence(EventKind::Signal, kFgQ, QueueType::Compute, kFenceB, 11u),
+				mkFence(EventKind::Wait, kGameQ, QueueType::Direct, kFenceB, 99u),
+			};
+			const Summary s = Classify(evs.data(), evs.size(), 1u, false, false);
+			CHECK(s.pattern == Pattern::Other);
+			CHECK(!s.bPerEval && !s.bAfterLastEval);
+			CHECK(s.fgEvalExecs == 2u && s.bSignalsPerEval == 2u && s.bGameWaitsPerEval == 1u);
+		}
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

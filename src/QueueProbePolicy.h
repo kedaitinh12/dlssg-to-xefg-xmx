@@ -44,6 +44,7 @@ namespace QueueProbePolicy
 		Unknown = 0,
 		ABSerial = 1,
 		Other = 2,
+		ABPerEvalSerial = 3,
 	};
 
 	inline constexpr const char* QueueTypeName(QueueType qt) noexcept
@@ -63,6 +64,7 @@ namespace QueueProbePolicy
 		switch (p)
 		{
 		case Pattern::ABSerial: return "a_b_serial";
+		case Pattern::ABPerEvalSerial: return "a_b_per_eval_serial";
 		case Pattern::Other: return "other";
 		default: return "unknown";
 		}
@@ -275,9 +277,14 @@ namespace QueueProbePolicy
 		uint64_t fenceA = 0;
 		uint64_t fenceB = 0;
 		bool bAfterLastEval = false;
+		bool bPerEval = false;
 		bool gameWaitsB = false;
 		bool sameQueue = false;
 		uint32_t frames = 0;
+		uint32_t fgEvalExecs = 0;
+		uint32_t bSignalsPerEval = 0;
+		uint32_t bGameWaitsPerEval = 0;
+		uint32_t bCpuWaitsPerEval = 0;
 		bool isHost = false;
 		bool hasPresent = false;
 	};
@@ -505,7 +512,7 @@ namespace QueueProbePolicy
 			}
 		}
 
-		// 4. Determine b_after_last_eval across FG bursts.
+		// 4. Determine b_after_last_eval and per-eval fence_b telemetry across FG bursts.
 		//    A burst starts when fg_q waits on fence_a OR executes an fg list containing frameIndex == 1
 		//    after the previous burst already had an fg exec.
 		if (out.fenceB != 0)
@@ -513,6 +520,8 @@ namespace QueueProbePolicy
 			uint32_t burstsWithB = 0;
 			uint32_t burstsBAfterLast = 0;
 			uint32_t burstsBEarly = 0;
+			uint32_t burstsMultiEval = 0;
+			uint32_t burstsPerEvalSerial = 0;
 
 			auto hasIndex1 = [](const ProbeEvent& e) noexcept {
 				for (uint8_t k = 0; k < e.fgIndexCount && k < e.fgIndices.size(); ++k)
@@ -522,6 +531,14 @@ namespace QueueProbePolicy
 				}
 				return false;
 			};
+
+			// Each FG exec owns only the events before the next exec or burst boundary.
+			uint32_t burstEvalCount = 0;
+			uint32_t matchedGameWaits = 0;
+			uint64_t sigBVal = 0;
+			bool hasSigB = false;
+			bool sawGameWait = false;
+			bool sawCpuWait = false;
 
 			size_t firstFgPos = count;
 			size_t lastFgPos = count;
@@ -536,6 +553,15 @@ namespace QueueProbePolicy
 					else
 						++burstsBEarly;
 				}
+				if (burstEvalCount >= 2u)
+				{
+					++burstsMultiEval;
+					if (matchedGameWaits == burstEvalCount)
+						++burstsPerEvalSerial;
+				}
+				burstEvalCount = 0;
+				matchedGameWaits = 0;
+				hasSigB = false;
 				firstFgPos = count;
 				lastFgPos = count;
 				firstSigBPos = count;
@@ -557,22 +583,48 @@ namespace QueueProbePolicy
 					if (firstFgPos == count)
 						firstFgPos = i;
 					lastFgPos = i;
+					++burstEvalCount;
+					++out.fgEvalExecs;
+					hasSigB = false;
+					sawGameWait = false;
+					sawCpuWait = false;
 					continue;
 				}
-				if (e.kind == EventKind::Signal && e.queue == out.fgQ && e.fence == out.fenceB &&
-					firstFgPos < count && firstSigBPos == count)
+				if (firstFgPos == count || e.fence != out.fenceB)
+					continue;
+				if (e.kind == EventKind::Signal && e.queue == out.fgQ && !hasSigB)
 				{
-					firstSigBPos = i;
+					if (firstSigBPos == count)
+						firstSigBPos = i;
+					sigBVal = e.value;
+					hasSigB = true;
+					++out.bSignalsPerEval;
+				}
+				if (!hasSigB || e.value != sigBVal)
+					continue;
+				if (e.kind == EventKind::Wait && e.queue == out.gameQ && !sawGameWait)
+				{
+					sawGameWait = true;
+					++matchedGameWaits;
+					++out.bGameWaitsPerEval;
+				}
+				if (e.kind == EventKind::CpuWait && !sawCpuWait)
+				{
+					sawCpuWait = true;
+					++out.bCpuWaitsPerEval;
 				}
 			}
 			flushBurst();
 
 			out.bAfterLastEval = (burstsWithB > 0 && burstsBAfterLast > 0 && burstsBEarly == 0);
+			out.bPerEval = (burstsMultiEval > 0 && burstsPerEvalSerial == burstsMultiEval);
 		}
 
 		// 5. Final pattern classification.
 		if (out.fenceA != 0 && out.fenceB != 0 && out.gameWaitsB && out.bAfterLastEval)
 			out.pattern = Pattern::ABSerial;
+		else if (out.fenceA != 0 && out.fenceB != 0 && out.gameWaitsB && out.bPerEval)
+			out.pattern = Pattern::ABPerEvalSerial;
 		else if (out.fenceA == 0 && out.fenceB == 0)
 			out.pattern = Pattern::Unknown;
 		else
@@ -704,16 +756,23 @@ namespace QueueProbePolicy
 
 	inline std::string FormatSummaryJson(const Summary& s, const char* hostTagValidityJson = nullptr)
 	{
-		char buf[640]{};
+		char buf[768]{};
 		int pos = std::snprintf(buf, sizeof(buf),
 			"queue_probe_summary {\"pattern\":\"%s\",\"game_q\":\"0x%" PRIx64
 			"\",\"fg_q\":\"0x%" PRIx64 "\",\"fence_a\":\"0x%" PRIx64 "\",\"fence_b\":\"0x%" PRIx64
-			"\",\"b_after_last_eval\":%s,\"game_waits_b\":%s,\"same_queue\":%s,\"frames\":%u",
+			"\",\"b_after_last_eval\":%s,\"b_per_eval\":%s,\"game_waits_b\":%s,\"same_queue\":%s,\"frames\":%u",
 			PatternName(s.pattern), s.gameQ, s.fgQ, s.fenceA, s.fenceB,
 			s.bAfterLastEval ? "true" : "false",
+			s.bPerEval ? "true" : "false",
 			s.gameWaitsB ? "true" : "false",
 			s.sameQueue ? "true" : "false",
 			s.frames);
+		if (s.fgEvalExecs > 0 && pos > 0 && static_cast<size_t>(pos) < sizeof(buf))
+		{
+			pos += std::snprintf(buf + pos, sizeof(buf) - static_cast<size_t>(pos),
+				",\"eval_sync\":{\"execs\":%u,\"sig_b\":%u,\"wait_b\":%u,\"cpu_wait_b\":%u}",
+				s.fgEvalExecs, s.bSignalsPerEval, s.bGameWaitsPerEval, s.bCpuWaitsPerEval);
+		}
 		if (s.isHost && pos > 0 && static_cast<size_t>(pos) < sizeof(buf))
 			pos += std::snprintf(buf + pos, sizeof(buf) - static_cast<size_t>(pos), ",\"host\":true");
 		if (!s.hasPresent && pos > 0 && static_cast<size_t>(pos) < sizeof(buf))

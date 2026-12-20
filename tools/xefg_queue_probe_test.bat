@@ -135,7 +135,7 @@ for /f %%C in ('findstr /c:"queue_probe {\"t_us\"" "%OUT%\_probe.txt" ^| find /c
 set "SUMMARY=no"
 findstr /c:"] queue_probe_summary {" "%OUT%\_probe.txt" > "%OUT%\_summary.txt" 2>nul && set "SUMMARY=yes"
 set "PATTERN=-"
-for %%P in (a_b_serial other unknown) do (
+for %%P in (a_b_serial a_b_per_eval_serial other unknown) do (
   findstr /c:"\"pattern\":\"%%P\"" "%OUT%\_summary.txt" >nul 2>&1 && set "PATTERN=%%P"
 )
 set "SAMEQ=-"
@@ -144,6 +144,9 @@ findstr /c:"\"same_queue\":false" "%OUT%\_summary.txt" >nul 2>&1 && set "SAMEQ=n
 set "BLAST=-"
 findstr /c:"\"b_after_last_eval\":true" "%OUT%\_summary.txt" >nul 2>&1 && set "BLAST=yes"
 findstr /c:"\"b_after_last_eval\":false" "%OUT%\_summary.txt" >nul 2>&1 && set "BLAST=no"
+set "BPEREVAL=-"
+findstr /c:"\"b_per_eval\":true" "%OUT%\_summary.txt" >nul 2>&1 && set "BPEREVAL=yes"
+findstr /c:"\"b_per_eval\":false" "%OUT%\_summary.txt" >nul 2>&1 && set "BPEREVAL=no"
 set "HOST=-"
 rem the summary writes "host":true only in host mode; no key means the DLSSG path
 if "%SUMMARY%"=="yes" set "HOST=no"
@@ -172,13 +175,13 @@ set "HUNG=no"
 findstr /c:"device removed detected by watchdog" "%LOG%" >nul && set "HUNG=yes"
 findstr /c:"D3D12 device removed" "%LOG%" >nul && set "HUNG=yes"
 
->> "%OUT%\results.txt" echo %NAME%  build=%MON% %DAY% %YEAR% %BT% ok=%BUILDOK% path=!PATHLINE! armed=%ARMED% done=%DONE% event_lines=%LINES% summary=%SUMMARY% pattern=%PATTERN% same_queue=%SAMEQ% b_after_last_eval=%BLAST% host=%HOST% grd_summaries=%GRD_LINES% grd_done=%GRD_DONE% grd_sets=%GRD_SETS% grd_set_dropped=%GRD_DROP% grd_top_reason=!GRD_TOP! grd_reasons_seen=!GRD_SEEN: =,! tag_validity=!TAGV: =,! host_reads_eligible=%HRD_EL% host_reads_reason=%HRD_WHY% device_hung=%HUNG% optiscaler_log=%OPTI%
+>> "%OUT%\results.txt" echo %NAME%  build=%MON% %DAY% %YEAR% %BT% ok=%BUILDOK% path=!PATHLINE! armed=%ARMED% done=%DONE% event_lines=%LINES% summary=%SUMMARY% pattern=%PATTERN% same_queue=%SAMEQ% b_after_last_eval=%BLAST% b_per_eval=%BPEREVAL% host=%HOST% grd_summaries=%GRD_LINES% grd_done=%GRD_DONE% grd_sets=%GRD_SETS% grd_set_dropped=%GRD_DROP% grd_top_reason=!GRD_TOP! grd_reasons_seen=!GRD_SEEN: =,! tag_validity=!TAGV: =,! host_reads_eligible=%HRD_EL% host_reads_reason=%HRD_WHY% device_hung=%HUNG% optiscaler_log=%OPTI%
 echo.
 echo  Saved %NAME%
 echo    build        : %MON% %DAY% %YEAR% %BT%  (578+: %BUILDOK%)
 echo    Network path : !PATHLINE!
 echo    probe        : armed=%ARMED%  done=%DONE%  event lines=%LINES%
-echo    result       : pattern=%PATTERN%  same queue=%SAMEQ%  B after last eval=%BLAST%  host=%HOST%
+echo    result       : pattern=%PATTERN%  same queue=%SAMEQ%  B after last eval=%BLAST%  B per eval=%BPEREVAL%  host=%HOST%
 if /i "%RUN%"=="run1_dlssg" echo    inputs capt. : %GRD_DONE% of %GRD_SETS% frame sets   ^(dropped: %GRD_DROP%, top reason: !GRD_TOP!, seen:!GRD_SEEN!^)
 if /i "%RUN%"=="run2_xefg_host" echo    tag validity :!TAGV!
 if /i "%RUN%"=="run2_xefg_host" echo    host reads   : eligible=%HRD_EL%  reason=%HRD_WHY%
@@ -186,7 +189,7 @@ echo    device hung  : %HUNG%
 if "%BUILDOK%"=="no" echo  WARNING: older than build 578. Update the mod and redo this run.
 if "%INSTALLING%"=="yes" if "%ARMED%"=="no" echo  WARNING: the probe started installing but never armed. Send the logs, this is the hang being fixed.
 if "%INSTALLSTALL%"=="yes" echo  WARNING: the probe install stalled for more than 1 s ^(see "queue_probe_install" in the log^).
-if "%ARMED%"=="no" echo  WARNING: the probe never started. XEFG_QUEUE_PROBE did not reach the game, or FG never ran. Restart Steam and redo.
+if "%INSTALLING%"=="no" if "%ARMED%"=="no" echo  WARNING: the probe never started. XEFG_QUEUE_PROBE did not reach the game, or FG never ran. Restart Steam and redo.
 if "%ARMED%"=="yes" if "%DONE%"=="no" echo  WARNING: the probe did not finish. Play at least 1 minute with frame generation ON and redo.
 if /i "%RUN%"=="run2_xefg_host" if "%HOST%"=="no" echo  WARNING: this was not host mode. Set OptiScaler FG Output = XeFG, Save, restart the game and redo.
 if /i "%RUN%"=="run1_dlssg" if "%HOST%"=="yes" echo  WARNING: this was host mode. Set OptiScaler FG Output = DLSSG, Save, restart the game and redo.
