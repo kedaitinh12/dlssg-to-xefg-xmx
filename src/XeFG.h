@@ -205,6 +205,9 @@ namespace XeFG
 	// True when libxess_fg.dll's fixed interpolation-step calculation was located and can be patched for
 	// arbitrary fractional timestamps (DLSSG.InterpolationTime / OptiScaler FlipMeter TargetFps + VRR)
 	bool SupportsInterpolationTime();
+	// Capability query only. Never publishes an API pointer from an offline image.
+	bool ProbeInterpolationTime() noexcept;
+	bool ImageSupportsInterpolationTime(HMODULE imageBase);
 
 	xefgd_result_t Init(xefgd_handle_t context, const xefgd_init_params_t& params);
 	// Leaves XeFG's descriptor heap bound. When interpolationTime is in (0, 1), overrides XeFG's fixed step

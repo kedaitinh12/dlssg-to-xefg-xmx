@@ -231,7 +231,7 @@ st = cpp.find("CheckTarget(checks)"); hk = cpp.find("EnsureLoadLibraryHookLocked
 assert st != -1 and hk != -1 and st < hk, "RDNA 3 and AMD signature checks must run before the LoadLibraryExW hook is armed"
 assert "AmdLinAlgUnlock::Start(tag);" in plg, "Plugin.cpp XeFgEarlyBootstrap must call AmdLinAlgUnlock::Start"
 assert "RegisterLoadLibraryObserver" in vh and 'MH_CreateHookApiEx(L"kernelbase", "LoadLibraryExW"' not in vh, "VulkanHost.cpp must share LoadLibraryExW hook via RegisterLoadLibraryObserver"
-assert "src\\AmdLinAlgUnlock.cpp" in vcx, "dlssg-to-xefg.vcxproj must compile AmdLinAlgUnlock.cpp"
+assert r"src\\AmdLinAlgUnlock.cpp" in vcx, r"dlssg-to-xefg.vcxproj must compile AmdLinAlgUnlock.cpp"
 PY
 
 # Ensure v17r91 diagnostic completion stamp uses WriteBufferImmediate (ID3D12GraphicsCommandList2) only,
@@ -341,7 +341,7 @@ assert i_net != -1 and i_apply != -1 and i_net < i_apply, "OptiPluginInit must c
 
 assert "Plugin::ApplyEnvOverrides();" in exp, "Exports.cpp must call Plugin::ApplyEnvOverrides() in standalone NGX Init"
 assert "Plugin::ApplyEnvOverrides();" in vke, "ExportsVulkan.cpp must call Plugin::ApplyEnvOverrides() in standalone Vulkan NGX Init"
-assert "src\\EnvOverridePolicy.h" in vcx, "dlssg-to-xefg.vcxproj must list src\\EnvOverridePolicy.h"
+assert r"src\\EnvOverridePolicy.h" in vcx, r"dlssg-to-xefg.vcxproj must list src\\EnvOverridePolicy.h"
 PY
 
 # Ensure v17r97 binds at most one libxess_fg.dll per process (first-bound wins), XeFgHost never calls XeFG::Resolve,
@@ -439,7 +439,7 @@ assert "isRdna2" not in dnh, "CheckDotProducts declaration must not accept isRdn
 assert "adapter_arch::ClassifyAdapterInfo(" in dnc
 assert "/*isRdna2=*/false" not in ho, "XeFgHost.cpp must not pass /*isRdna2=*/false"
 assert "arch_mismatch" in ho
-assert "src\\MfgPort\\AdapterArch.h" in vcx
+assert r"src\\MfgPort\\AdapterArch.h" in vcx
 assert "src/MfgPort/AdapterArch.h" in syn
 PY
 
@@ -540,7 +540,7 @@ assert "context->resumeReset = true;" in interp_off_block
 assert "++context->shareFlowsGeneration;" in interp_off_block
 assert "context->resumeReset" in fg and "FgResetPolicy::kInterpResume" in fg
 # HAGS policy + D3DKMT probe + once-per-LUID logging in DLSSG & Host
-assert "src\\MfgPort\\HagsPolicy.h" in vcx
+assert r"src\\MfgPort\\HagsPolicy.h" in vcx
 assert "kKmtQaiWddm27Caps = 70" in aid and "ProbeHags(" in aid and "FormatHagsJson(" in aid
 assert 'Log::Info("hags {}", adapter_identity::FormatHagsJson(hags))' in fg
 assert 'Log::Info("hags {}", adapter_identity::FormatHagsJson(hags))' in ho

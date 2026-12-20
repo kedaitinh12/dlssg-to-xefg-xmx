@@ -1,4 +1,5 @@
 #include "FrameGenerator.h"
+#include "InterpolationTimePolicy.h"
 #include "FenceStatus.h"
 #include "D3DCompilerLoader.h"
 #include "HudShaderCache.h"
@@ -5584,11 +5585,10 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 			activeGpuSignals.push_back(deferredScope.current);
 		evalSignals = activeGpuSignals;
 	}
+	if (deferredScope.current)
+		AppendWmmaBridgeSignal(evalSignals);
 	else
-	{
-		evalSignals = ActiveGpuSignals();
-	}
-	AppendWmmaBridgeSignal(evalSignals);
+		evalSignals = ActiveGpuSignals(); // Includes the bridge signal already.
 	// Bind ALL in-flight queue signals + active Vulkan WMMA bridge fence to every DeferredDestroy::Add inside Evaluate
 	// so neither a faster Compute queue nor D3D12->Vulkan overlap frees a texture still read on the GPU.
 	DeferredDestroy::ScopedSignals deferredSignalsScope(std::move(evalSignals));
@@ -5597,9 +5597,10 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	auto output = params.GetOr<ID3D12Resource*>("DLSSG.OutputInterpolated", nullptr);
 	auto outputReal = params.GetOr<ID3D12Resource*>("DLSSG.OutputReal", nullptr);
 
-	float interpolationTime = params.GetOr<float>("DLSSG.InterpolationTime", 0.0f);
-	if (!(interpolationTime > 0.0f && interpolationTime < 1.0f) || !XeFG::SupportsInterpolationTime())
-		interpolationTime = 0.0f;
+	const float interpolationTime = XeFG::SupportsInterpolationTime()
+		? xefg_time::Resolve([&params](const char* key, float& value) {
+			return params.Get(key, &value) == NGX_SUCCESS;
+		}) : 0.0f;
 
 	auto setInputsCapturedParam = [&](uint32_t val) noexcept {
 		// NGX param map is writable; upstream writes InputsCaptured the same way

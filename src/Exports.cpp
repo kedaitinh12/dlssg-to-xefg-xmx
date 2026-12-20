@@ -3,6 +3,7 @@
 // the calls to MFG-Unlocker's provider
 #include "D3D12QueueFence.h"
 #include "FrameGenerator.h"
+#include "InterpolationTimePolicy.h"
 #include "BridgeFaultTest.h"
 #include "HangWatchdog.h"
 #include "AsyncFrameTimer.h"
@@ -440,7 +441,7 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_PopulateParameters_Impl(NGXParameter* param
 	params->Set("DLSSG.GetCurrentSettingsCallback", reinterpret_cast<void*>(&GetCurrentSettingsCallback));
 	params->Set("DLSSG.EstimateVRAMCallback", reinterpret_cast<void*>(&EstimateVRAMCallback));
 	params->Set("DLSSG.MultiFrameCountMax", (int)FrameGenerator::MaxFrames);
-	params->Set("DLSSG.SupportsInterpolationTime", XeFG::SupportsInterpolationTime() ? 1 : 0);
+	xefg_time::Publish(*params, !DisableSentinel::IsDisabled() && XeFG::ProbeInterpolationTime());
 
 	return NGX_SUCCESS;
 }

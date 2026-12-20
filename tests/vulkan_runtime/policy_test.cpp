@@ -5,6 +5,9 @@
 // header's code.
 #include "vulkan/VulkanPolicy.h"
 #include "HudTierPolicy.h"
+#include "InterpolationTimePolicy.h"
+#include <string_view>
+#include <limits>
 #include "HwSpin.h"
 #include "ShutdownAdmission.h"
 #include "CadenceDiagnostics.h"
@@ -86,6 +89,62 @@ using VulkanPolicy::OutputRange;
 
 int main()
 {
+	{
+		CHECK(xefg_time::FitsImage(16, 16, 32));
+		CHECK(!xefg_time::FitsImage(16, 17, 32));
+		CHECK(!xefg_time::FitsImage(32, 1, 32));
+		CHECK(!xefg_time::FitsImage(0, 0, 32));
+		CHECK(!xefg_time::FitsImage(0xfffffff0u, 32, 0xffffffffu));
+		xefg_time::OfflineProbe yes, no, failed;
+		int scans = 0;
+		const bool supported = yes.Query([&] {
+			++scans;
+			CHECK(!yes.Query([&] { ++scans; return true; }));
+			return true;
+		});
+		CHECK(supported);
+		CHECK(yes.Query([&] { ++scans; return false; }));
+		CHECK(scans == 1);
+		CHECK(!no.Query([&] { ++scans; return false; }));
+		CHECK(!no.Query([&] { ++scans; return true; }));
+		CHECK(scans == 2);
+		CHECK(!failed.Query([&]() -> bool { ++scans; throw 1; }));
+		CHECK(!failed.Query([&] { ++scans; return true; }));
+		CHECK(scans == 3);
+	}
+	{
+		struct Params
+		{
+			int current = -1, legacy = -1;
+			void Set(std::string_view name, int v)
+			{
+				if (name == "FrameInterpolation.SupportsInterpolationTime") current = v;
+				if (name == "DLSSG.SupportsInterpolationTime") legacy = v;
+			}
+		} p;
+		xefg_time::Publish(p, false);
+		CHECK(p.current == 0 && p.legacy == 0);
+		xefg_time::Publish(p, true);
+		CHECK(p.current == 1 && p.legacy == 1);
+		int fallbackReads = 0;
+		auto resolve = [&](bool present, float value, bool legacy = true) {
+			return xefg_time::Resolve([&](std::string_view key, float& out) {
+				if (key == "FrameInterpolation.InterpolationTime") { out = value; return present; }
+				++fallbackReads;
+				out = 0.25f;
+				return key == "DLSSG.InterpolationTime" && legacy;
+			});
+		};
+		CHECK(resolve(true, 0.5f) == 0.5f);
+		CHECK(resolve(true, 0.0f) == 0.0f);
+		CHECK(resolve(true, 1.0f) == 0.0f);
+		CHECK(resolve(true, -0.1f) == 0.0f);
+		CHECK(resolve(true, std::numeric_limits<float>::quiet_NaN()) == 0.0f);
+		CHECK(fallbackReads == 0);
+		CHECK(resolve(false, 0.75f) == 0.25f);
+		CHECK(resolve(false, 0.75f, false) == 0.0f);
+		CHECK(fallbackReads == 2);
+	}
 	{
 		using Registry = xefg_wmma::RecordingTableRegistry<unsigned>;
 		Registry registry;

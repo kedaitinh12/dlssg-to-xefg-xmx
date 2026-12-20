@@ -749,6 +749,29 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+      - name: Build v17r130 GPU test kit (probe.exe)
+        if: hashFiles('tools/v17r130_gpu_kit/preinit.cpp') != ''
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+          $kitOut = "staging_v17r130_kit"
+          New-Item -ItemType Directory -Path $kitOut -Force | Out-Null
+          New-Item -ItemType Directory -Path obj\v17r130_probe -Force | Out-Null
+          cmd /c "call `"$vcvars`" && cl /nologo /std:c++20 /EHsc /W4 /O2 /MT /Isrc tools\v17r130_gpu_kit\preinit.cpp /Fo:obj\v17r130_probe\probe.obj /Fe:$kitOut\probe.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -Path "bin\Release\dlssg_to_xefg_intel_is_better.dll" -Destination $kitOut -Force
+          Copy-Item -Path "tools\v17r130_gpu_kit\run_probe.cmd","tools\v17r130_gpu_kit\capture_presentmon.cmd","tools\v17r130_gpu_kit\analyze_v17r130_run.py","tools\v17r130_gpu_kit\HUONG_DAN_DO_v17r130.md" -Destination $kitOut -Force
+
+      - uses: actions/upload-artifact@v6
+        if: hashFiles('staging_v17r130_kit/probe.exe') != ''
+        with:
+          name: v17r130-gpu-test-kit-${{ github.run_number }}
+          path: staging_v17r130_kit
+          if-no-files-found: error
+          retention-days: 30
+
       - uses: actions/upload-artifact@v6
         with:
           name: dlssg-to-xefg-${{ github.run_number }}
