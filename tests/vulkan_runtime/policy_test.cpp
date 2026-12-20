@@ -6700,6 +6700,53 @@ int main()
 		CHECK(!ParseBoolEnv("off"));
 		CHECK(!ParseBoolEnv("2"));
 
+		// A stale initial scale must not permanently exclude the gameplay scale.
+		{
+			auto feed = [](AxisCalibrator& cal, uint64_t& tick, double scale, int n) {
+				for (int i = 0; i < n; ++i)
+					cal.Measure(20.0, 20.0 * scale, false, tick += 40);
+			};
+			for (double initial : { 0.000498, -0.0002385, 0.0041 })
+			{
+				const double target = initial < 0 ? -0.00243 : (initial > 0.003 ? 0.000498 : 0.0041);
+				AxisCalibrator cal;
+				uint64_t tick = 100;
+				feed(cal, tick, initial, 40);
+				feed(cal, tick, target, 70);
+				CHECK(cal.Trust() == 0 && cal.Reacquires() == 0);
+				for (int i = 0; i < 30 && cal.Reacquires() == 0; ++i)
+					feed(cal, tick, target, 1);
+				CHECK(cal.Reacquires() == 1 && cal.Trust() == 0 && !cal.IsTrusted());
+				CHECK(cal.PerUnitFreezeMs(tick) == 0 && cal.PerUnit() == 0.0);
+				CHECK(std::abs(cal.RawPerUnit() - target) < 1e-9);
+				feed(cal, tick, target, kTrustOn);
+				CHECK(cal.IsTrusted() && !cal.ModeJustSwitched());
+				feed(cal, tick, target, 300);
+				CHECK(cal.Reacquires() == 1);
+			}
+			AxisCalibrator cal;
+			uint64_t tick = 100;
+			feed(cal, tick, 0.001, 40);
+			feed(cal, tick, 0.0005, 40);
+			CHECK(cal.IsScaleKnown(AxisMode::Aim));
+			feed(cal, tick, -0.008, 100);
+			CHECK(cal.Reacquires() == 0);
+			for (int i = 0; i < 100; ++i)
+				feed(cal, tick, (i % 2) ? 0.008 : 0.004, 1);
+			CHECK(cal.Reacquires() == 0);
+			cal.SoftReset();
+			feed(cal, tick, 0.008, 14);
+			CHECK(cal.Reacquires() == 0);
+			cal.NoteGap();
+			feed(cal, tick, 0.008, 14);
+			CHECK(cal.Reacquires() == 0);
+			feed(cal, tick, 0.008, 1);
+			CHECK(cal.Reacquires() == 1 && !cal.IsScaleKnown(AxisMode::Aim));
+			CHECK(cal.Mode() == AxisMode::Normal && cal.TotalSamples() == 309);
+			cal.Reset();
+			CHECK(cal.Reacquires() == 0);
+		}
+
 		// 1. Vodka port: axis_calibrator_learns_scale_and_gates_trust
 		{
 			AxisCalibrator cal(6.0, 4000.0, 2e-5);

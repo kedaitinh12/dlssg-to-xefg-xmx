@@ -21,6 +21,7 @@ namespace warp_probe
 
 constexpr std::size_t kCalWindow = 15;
 constexpr std::size_t kCalMinSamples = 8;
+constexpr uint64_t kReacquireFreezeMs = 3000;
 constexpr int kTrustMost = 24;
 constexpr int kTrustOn = 10;
 constexpr int kTrustCut = 3;
@@ -142,6 +143,7 @@ public:
 		return m_scaleKnown[idx] ? m_scale[idx] : 0.0;
 	}
 	bool IsScaleKnown(AxisMode mode) const noexcept { return m_scaleKnown[static_cast<std::size_t>(mode)]; }
+	uint32_t Reacquires() const noexcept { return m_reacquires; }
 	uint32_t ModeSwitches() const noexcept { return m_modeSwitches; }
 	bool ModeJustSwitched() const noexcept { return m_modeJustSwitched; }
 	std::size_t RecentCount() const noexcept { return m_recentCount; }
@@ -156,6 +158,7 @@ public:
 	// Empties the 4-sample recent-ratio buffer on inter-frame gaps (> kFrameGapMs) without touching scale or trust.
 	void NoteGap() noexcept
 	{
+		m_samplesAtGap = m_totalSamples;
 		m_recent.fill(0.0);
 		m_recentCount = 0;
 		m_recentNext = 0;
@@ -178,6 +181,7 @@ public:
 		m_scaleKnown[1] = false;
 		m_mode = AxisMode::Normal;
 		m_modeSwitches = 0;
+		m_reacquires = 0;
 		m_modeJustSwitched = false;
 		m_window.fill(0.0);
 		m_count = 0;
@@ -221,6 +225,32 @@ private:
 			return false;
 		const double ratio = candidate / reference;
 		return ratio >= 0.15 && ratio <= 3.0;
+	}
+
+	// A bad bootstrap can put both stored scales outside the ratio guard forever.
+	// Require a fresh, strongly supported window and a matching tail after a gap.
+	void TryReacquire(double middle, std::size_t agree, uint64_t nowTickMs) noexcept
+	{
+		if (m_trust != 0 || PerUnitFreezeMs(nowTickMs) < kReacquireFreezeMs ||
+			m_totalSamples - m_samplesAtGap < kCalWindow || m_count != kCalWindow ||
+			agree * 5 < kCalWindow * 4 || m_recentCount != m_recent.size() ||
+			!std::isfinite(middle) || std::signbit(middle) != std::signbit(m_perUnit))
+			return;
+		for (double ratio : m_recent)
+			if (std::abs(ratio / middle - 1.0) > kModeMatchBand)
+				return;
+		// Preserve diagnostics. Require normal trust buildup before allowing a latch.
+		m_mode = AxisMode::Normal;
+		m_perUnit = m_scale[0] = middle;
+		m_scaleKnown[0] = true;
+		m_scale[1] = 0.0;
+		m_scaleKnown[1] = false;
+		m_modeJustSwitched = true;
+		m_eased = 0.0;
+		m_count = m_next = 0;
+		NoteGap();
+		m_lastPerUnitUpdateTickMs = nowTickMs;
+		++m_reacquires;
 	}
 
 	void SwitchMode(AxisMode target, uint64_t nowTickMs) noexcept
@@ -358,7 +388,10 @@ private:
 			if (!m_scaleKnown[otherIdx])
 			{
 				if (!PassesRatioGuard(middle, m_perUnit))
+				{
+					TryReacquire(middle, agree, nowTickMs);
 					return;
+				}
 				const AxisMode target = (std::abs(m_perUnit) > std::abs(middle)) ? AxisMode::Aim : AxisMode::Normal;
 				if (target == m_mode)
 				{
@@ -376,7 +409,11 @@ private:
 			const double distOther = std::abs(middle / m_scale[otherIdx] - 1.0);
 			const std::size_t closerIdx = (distOther < distCur) ? otherIdx : curIdx;
 			if (!PassesRatioGuard(middle, m_scale[closerIdx]))
+			{
+				if (!PassesRatioGuard(middle, m_scale[1u - closerIdx]))
+					TryReacquire(middle, agree, nowTickMs);
 				return;
+			}
 			m_scale[closerIdx] = middle;
 			if (closerIdx == curIdx)
 				m_perUnit = middle;
@@ -403,6 +440,8 @@ private:
 	double m_maxDelta = 4000.0;
 	double m_minAbsPerUnit = 2e-5;
 	uint64_t m_totalSamples = 0;
+	uint64_t m_samplesAtGap = 0;
+	uint32_t m_reacquires = 0;
 	uint64_t m_autoTurns = 0;
 	uint64_t m_lastPerUnitUpdateTickMs = 0;
 };
@@ -903,7 +942,7 @@ public:
 			"\"mode_yaw\":\"%s\",\"mode_pitch\":\"%s\","
 			"\"scale_yaw_normal\":%.7f,\"scale_yaw_aim\":%.7f,"
 			"\"scale_pitch_normal\":%.7f,\"scale_pitch_aim\":%.7f,"
-			"\"mode_switches\":%u,"
+			"\"mode_switches\":%u,\"reacquire_yaw\":%u,\"reacquire_pitch\":%u,"
 			"\"latch_yaw_ok\":%u,\"latch_yaw_clamped\":%u,\"latch_yaw_untrusted\":%u,"
 			"\"latch_yaw_frozen\":%u,\"latch_yaw_mode\":%u,"
 			"\"latch_pitch_ok\":%u,\"latch_pitch_clamped\":%u,\"latch_pitch_untrusted\":%u,"
@@ -915,7 +954,7 @@ public:
 			m_yawCal.ModeName(), m_pitchCal.ModeName(),
 			m_yawCal.Scale(AxisMode::Normal), m_yawCal.Scale(AxisMode::Aim),
 			m_pitchCal.Scale(AxisMode::Normal), m_pitchCal.Scale(AxisMode::Aim),
-			modeSwitches,
+			modeSwitches, m_yawCal.Reacquires(), m_pitchCal.Reacquires(),
 			yawLatch.ok, yawLatch.clamped, yawLatch.untrusted, yawLatch.frozen, yawLatch.mode,
 			pitchLatch.ok, pitchLatch.clamped, pitchLatch.untrusted, pitchLatch.frozen, pitchLatch.mode,
 			lagFrames, lagRaw, samples, autoTurn);
