@@ -3043,6 +3043,32 @@ namespace VulkanPolicy
 		return { true, "ok" };
 	}
 
+	// C1b (FakeMichau / Delta-FG build 31 "Optimize MFG copies"):
+	// Batch DLSSG.OutputReal copy into CaptureRealFrame's FlushCaptureCopies on frameIndex == 1
+	// when no separate CaptureList is provided so backbuffer transitions to COPY_SOURCE once.
+	constexpr bool ShouldBatchOutputRealWithCapture(bool hasOutputReal, bool outputRealAliasesBackbuffer,
+		uint32_t frameIndex, bool interpEnabled, bool hasCaptureList, bool hasDepthAndMvecs) noexcept
+	{
+		return hasOutputReal && !outputRealAliasesBackbuffer &&
+			frameIndex == 1u && interpEnabled && !hasCaptureList && hasDepthAndMvecs;
+	}
+
+	// C1b (Delta-FG build 31): detect mid-pair MFG sequence breaks on frameIndex > 1
+	// (reset flag, multiplier change, or skipped/repeated/out-of-order frameIndex).
+	constexpr bool ShouldInterruptMfgPair(uint32_t frameIndex, uint32_t effectiveCount,
+		uint32_t publishedCount, uint32_t expectedNextIndex, bool resetFlag) noexcept
+	{
+		if (frameIndex <= 1u)
+			return false;
+		if (resetFlag)
+			return true;
+		if (publishedCount == 0u || publishedCount != effectiveCount)
+			return true;
+		if (expectedNextIndex != frameIndex)
+			return true;
+		return false;
+	}
+
 	// Intel native XMX (model 17, libxess_fg.dll) runs on a DIRECT command queue inside Intel's
 	// own xefg_swapchain (as used by OptiScaler's native XeFG output), whereas Streamline sl.dlss_g
 	// invokes NGX EvaluateFeature on an async COMPUTE command list (D3D12_COMMAND_LIST_TYPE_COMPUTE).

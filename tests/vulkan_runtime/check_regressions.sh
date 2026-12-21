@@ -786,7 +786,7 @@ assert "game_reads_done" in mc_h
 
 eval_body = fg_cpp.split("NGXResult FrameGenerator::Evaluate(")[1].split("\n}\n")[0]
 assert eval_body.count("RealSourceForLaterEval(") == 3, f"expected 3 RealSourceForLaterEval calls in Evaluate, got {eval_body.count('RealSourceForLaterEval(')}"
-after_capture = eval_body.split("CaptureRealFrame(cmdList, params, captureList);")[1]
+after_capture = eval_body.split("CaptureRealFrame(cmdList, params, captureList")[1]
 assert "Copy(cmdList, output, OutputState, backbuffer, BackbufferState)" not in after_capture, "no raw backbuffer Copy allowed after CaptureRealFrame"
 assert "Copy(cmdList, outputReal, OutputState, backbuffer, BackbufferState)" not in eval_body, "R1 must use RealSourceForLaterEval"
 assert "const_cast<NGXParameter&>(params).Set(\"OptiScaler.DLSSG.InputsCaptured\"" in eval_body
@@ -1063,6 +1063,16 @@ det_sc_body = ho_p2.split("xefg_swapchain_result_t Detour_D3D12InitFromSwapChain
 assert "!gEatBindOk.load(std::memory_order_acquire)" in det_sc_body, "Detour_D3D12InitFromSwapChain must pass through when second_xefg_module / !gEatBindOk"
 det_bp_body = ho_p2.split("xefg_swapchain_result_t Detour_D3D12BuildPipelines(")[1].split("\n}\n")[0]
 assert "!gEatBindOk.load(std::memory_order_acquire)" in det_bp_body, "Detour_D3D12BuildPipelines must pass through when second_xefg_module / !gEatBindOk"
+# C1b (FakeMichau / Delta-FG build 31): default-ON MFG direct-write + batched OutputReal capture + mid-pair sequence guard
+assert "mfgIn.defaultEnabled = true;" in fg_cpp, "C1b must flip MfgDirectFirst defaultEnabled ON"
+assert "ShouldBatchOutputRealWithCapture(" in vp_h and "ShouldBatchOutputRealWithCapture(" in fg_cpp
+assert "ShouldInterruptMfgPair(" in vp_h and "ShouldInterruptMfgPair(" in fg_cpp
+assert "D3D12_RESOURCE_BARRIER before[10]{};" in fg_cpp and "PendingCaptureCopy pendingCopies[5]{};" in fg_cpp
+assert "pending[i].destinationState" in fg_cpp, "FlushCaptureCopies must use per-entry destinationState for batched OutputReal"
+assert "mfgPublishedCount" in fg_h and "mfgNextIndex" in fg_h
+assert "!pendingCopies[0].copyMip0Only" in fg_cpp, "batched OutputReal must require full-resource backbuffer barrier"
+assert "context->mfgPairStartReset = resetFlag;" in fg_cpp and "!context->mfgPairStartReset" in fg_cpp, "only a reset that did not come with the pair's first evaluation interrupts the pair (games send Reset on every eval, or every frame)"
+assert "ShouldInterruptMfgPair(frameIndex, effectiveCount,\n\t\tcontext->mfgPublishedCount, context->mfgNextIndex, midPairReset)" in fg_cpp
 PY
 
 python3 "$root/tools/BuildHudShaders.py" --check

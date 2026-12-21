@@ -9590,6 +9590,29 @@ int main()
 			f1.outsideInit = 7u;
 			CHECK(FormatPsoHookLogJson(f1).find(",\"outside_init\":7}") != std::string::npos);
 		}
+		// 4l. C1b (FakeMichau / Delta-FG build 31): batched OutputReal capture + mid-pair MFG sequence guard
+		{
+			using VulkanPolicy::ShouldBatchOutputRealWithCapture;
+			using VulkanPolicy::ShouldInterruptMfgPair;
+			// Batching OutputReal into CaptureRealFrame's FlushCaptureCopies
+			CHECK(ShouldBatchOutputRealWithCapture(true, false, 1u, true, false, true));
+			CHECK(!ShouldBatchOutputRealWithCapture(false, false, 1u, true, false, true)); // no outputReal
+			CHECK(!ShouldBatchOutputRealWithCapture(true, true, 1u, true, false, true));   // aliases backbuffer
+			CHECK(!ShouldBatchOutputRealWithCapture(true, false, 2u, true, false, true));  // later eval
+			CHECK(!ShouldBatchOutputRealWithCapture(true, false, 1u, false, false, true)); // interp off
+			CHECK(!ShouldBatchOutputRealWithCapture(true, false, 1u, true, true, true));   // CaptureList present (P0)
+			CHECK(!ShouldBatchOutputRealWithCapture(true, false, 1u, true, false, false)); // missing depth/mvecs
+			// Mid-pair sequence consistency guard
+			CHECK(!ShouldInterruptMfgPair(1u, 2u, 0u, 0u, true));  // frameIndex == 1 never mid-pair
+			CHECK(!ShouldInterruptMfgPair(2u, 2u, 2u, 2u, false)); // normal 3x eval 2
+			CHECK(!ShouldInterruptMfgPair(2u, 3u, 3u, 2u, false)); // normal 4x eval 2
+			CHECK(!ShouldInterruptMfgPair(3u, 3u, 3u, 3u, false)); // normal 4x eval 3
+			CHECK(ShouldInterruptMfgPair(2u, 2u, 2u, 2u, true));   // mid-pair DLSSG.Reset
+			CHECK(ShouldInterruptMfgPair(2u, 3u, 2u, 2u, false));  // multiplier changed mid-pair
+			CHECK(ShouldInterruptMfgPair(2u, 2u, 0u, 2u, false));  // no published pair
+			CHECK(ShouldInterruptMfgPair(3u, 3u, 3u, 2u, false));  // skipped index 2
+			CHECK(ShouldInterruptMfgPair(2u, 3u, 3u, 3u, false));  // repeated index 2
+		}
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

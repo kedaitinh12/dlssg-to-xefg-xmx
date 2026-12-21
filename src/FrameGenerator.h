@@ -122,6 +122,13 @@ private:
 		ID3D12Resource* mfgDirectArray[MaxFrames]{};
 		bool mfgDirectPair = false;
 		const char* mfgDirectReason = "none";
+		// C1b (Delta-FG build 31): track published MFG pair count and expected next frameIndex
+		// so mid-pair resets, multiplier changes, or out-of-order indices invalidate the pair cleanly.
+		uint32_t mfgPublishedCount = 0;
+		uint32_t mfgNextIndex = 0;
+		// DLSSG.Reset as given to the pair's first evaluation: the same reset repeated on the later evaluations of
+		// that pair (or a game that sends Reset every frame) is not a mid-pair reset.
+		bool mfgPairStartReset = false;
 		void ClearMfgDirectPair();
 		// Step 1 (v17r120): shared game-reads-done state for OptiScaler InputsCaptured and future O1 overlap.
 		bool gameReadsDoneSet = false;
@@ -231,7 +238,9 @@ private:
 	bool CreateContext();
 	bool PollVramGuard(uint32_t requestedCount) noexcept;
 	bool CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params,
-		ID3D12GraphicsCommandList* captureList = nullptr);
+		ID3D12GraphicsCommandList* captureList = nullptr,
+		ID3D12Resource* batchedOutputReal = nullptr,
+		bool* outBatchedOutputRealDone = nullptr);
 	InterpolateResult Interpolate(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* output,
 		D3D12_RESOURCE_DESC outputDesc, uint32_t frameIndex, uint32_t frameCount,
 		float interpolationTime = 0.0f, bool callerRecording = false,

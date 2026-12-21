@@ -944,6 +944,8 @@ void FrameGenerator::Context::ClearMfgDirectPair()
 		DeferredDestroy::Add(std::make_shared<ComPtr<ID3D12Resource>>(std::move(mfgDirectOut0)));
 	std::fill(std::begin(mfgDirectArray), std::end(mfgDirectArray), nullptr);
 	mfgDirectPair = false;
+	mfgPublishedCount = 0;
+	mfgNextIndex = 0;
 }
 
 FrameGenerator::Context::~Context()
@@ -1242,6 +1244,7 @@ struct PendingCaptureCopy
 	ID3D12Resource* source{};
 	D3D12_RESOURCE_STATES sourceState{};
 	bool copyMip0Only{ false };
+	D3D12_RESOURCE_STATES destinationState{ XeFGInputState };
 };
 
 // Prepares copy texture for source (recreated on desc change) and queues a batched CopyResource instead of
@@ -1345,16 +1348,16 @@ static void FlushCaptureCopies(ID3D12GraphicsCommandList* cmdList, const Pending
 	if (!count)
 		return;
 
-	D3D12_RESOURCE_BARRIER before[8]{};
+	D3D12_RESOURCE_BARRIER before[10]{};
 	UINT beforeCount = 0;
 	for (UINT i = 0; i < count; ++i)
 	{
 		const UINT subresource = pending[i].copyMip0Only ? 0u : D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-		if (XeFGInputState != D3D12_RESOURCE_STATE_COPY_DEST)
+		if (pending[i].destinationState != D3D12_RESOURCE_STATE_COPY_DEST)
 		{
 			before[beforeCount].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
 			before[beforeCount].Transition = { pending[i].destination, subresource,
-				XeFGInputState, D3D12_RESOURCE_STATE_COPY_DEST };
+				pending[i].destinationState, D3D12_RESOURCE_STATE_COPY_DEST };
 			++beforeCount;
 		}
 		if (pending[i].sourceState != D3D12_RESOURCE_STATE_COPY_SOURCE)
@@ -3056,8 +3059,11 @@ bool FrameGenerator::CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resou
 }
 
 bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params,
-	ID3D12GraphicsCommandList* captureList)
+	ID3D12GraphicsCommandList* captureList, ID3D12Resource* batchedOutputReal,
+	bool* outBatchedOutputRealDone)
 {
+	if (outBatchedOutputRealDone)
+		*outBatchedOutputRealDone = false;
 	static bool warnedCameraMotion = false;
 	if (params.GetOr<uint32_t>("DLSSG.CameraMotionIncluded", 1) == 0 && !std::exchange(warnedCameraMotion, true))
 		Log::Warn("DLSSG.CameraMotionIncluded is 0, the camera's motion is missing from the motion vectors");
@@ -3766,7 +3772,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		wantResampleDepthToMv = XeFgEnabler::ShouldResampleDepthToMv(
 			preDepthSub.size.x, preDepthSub.size.y, preMvSub.size.x, preMvSub.size.y, preClampRes);
 	}
-	PendingCaptureCopy pendingCopies[4]{};
+	PendingCaptureCopy pendingCopies[5]{};
 	UINT pendingCopyCount = 0;
 	bool captured = PrepareCapture(device.Get(), copyCmdList, backbuffer, BackbufferState, frame.backbuffer, "Backbuffer", pendingCopies, pendingCopyCount, wantShared);
 	frame.halved = false;
@@ -3785,7 +3791,32 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		D3D12VulkanWmma::ForgetResource(frame.hudless.Get());
 		DeferredDestroy::Add(std::make_shared<ComPtr<ID3D12Resource>>(std::move(frame.hudless)));
 	}
+	// C1b (FakeMichau / Delta-FG build 31 "Optimize MFG copies"): batch DLSSG.OutputReal copy
+	// with backbuffer capture so backbuffer transitions to COPY_SOURCE once instead of twice.
+	bool queuedBatchedOutputReal = false;
+	if (batchedOutputReal && !captureList && pendingCopyCount > 0 && pendingCopyCount < std::size(pendingCopies) &&
+		pendingCopies[0].source == backbuffer && !pendingCopies[0].copyMip0Only &&
+		batchedOutputReal != backbuffer && batchedOutputReal != depth &&
+		batchedOutputReal != mvecs && batchedOutputReal != hudless)
+	{
+		bool aliasesDst = false;
+		for (UINT i = 0; i < pendingCopyCount; ++i)
+		{
+			if (pendingCopies[i].destination == batchedOutputReal)
+			{
+				aliasesDst = true;
+				break;
+			}
+		}
+		if (!aliasesDst)
+		{
+			pendingCopies[pendingCopyCount++] = { batchedOutputReal, backbuffer, BackbufferState, false, OutputState };
+			queuedBatchedOutputReal = true;
+		}
+	}
 	FlushCaptureCopies(copyCmdList, pendingCopies, pendingCopyCount);
+	if (queuedBatchedOutputReal && outBatchedOutputRealDone)
+		*outBatchedOutputRealDone = true;
 	if (wantResampleDepthToMv && captured)
 	{
 		resampledDepthToMv = ResampleDepthToMvSize(copyCmdList, depth, preDepthSub, preMvSub, mvecs->GetDesc(), wantShared, frame);
@@ -4585,8 +4616,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			needsPostHudComposite, needsSplitCompare, envDirectQueueMode < 0, envDirectQueueMode > 0);
 	context->lastUsedIntelBridge = useIntelDirectBridge;
 
-	// C1a (v17r117): opt-in MFG direct-write to game output at frameIndex == 1 (XEFG_MFG_DIRECT_OUTPUT=1).
-	// Decided once at frameIndex == 1 and held across the entire pair via context->mfgDirectArray.
+	// C1b (FakeMichau / Delta-FG): default-ON MFG direct-write to game output at frameIndex == 1
+	// (XEFG_MFG_DIRECT_OUTPUT=0 disables). Decided once at frameIndex == 1 and held across the pair.
 	static const VulkanPolicy::MfgDirectEnvMode envMfgDirectMode = []() noexcept {
 		char buf[16]{};
 		const DWORD len = GetEnvironmentVariableA("XEFG_MFG_DIRECT_OUTPUT", buf, static_cast<DWORD>(std::size(buf)));
@@ -4603,7 +4634,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			mfgIn.frameCount = frameCount;
 			mfgIn.frameIndex = frameIndex;
 			mfgIn.envMode = envMfgDirectMode;
-			mfgIn.defaultEnabled = false; // C1a: opt-in (=1); C1b flips default ON
+			mfgIn.defaultEnabled = true; // C1b (FakeMichau / Delta-FG): default ON; XEFG_MFG_DIRECT_OUTPUT=0 disables
 			mfgIn.allowDirectModel = VulkanPolicy::AllowDirectOutputForModel(settings.model, XeFGXmxModel, envForceIntelNativeDirect);
 			mfgIn.useVulkanWmma = useVulkanWmma;
 			mfgIn.customInterpTime = customInterpTime;
@@ -5808,20 +5839,8 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	bool didOutputRealCopy = false;
 	bool didCaptureCopy = false;
 	bool didGeneratedCopy = false;
-	auto recordOutputRealCopy = [&](bool capturedOnSeparateList) noexcept {
-		if (!outputReal || didOutputRealCopy)
-			return;
-		if (earlyInterpEnabled && abProfiler.IsActive())
-			abProfiler.BeginStage(cmdList, earlyIndex - 1u, xefg_ab::StageSpan::OutputRealCopy);
-		const auto realSrc = RealSourceForLaterEval(earlyIndex, backbuffer, capturedOnSeparateList);
-		Copy(cmdList, outputReal, OutputState, realSrc.resource, realSrc.state);
-		if (realSrc.redirected)
-			gameReadsDoneTracker.RecordRedirectedReal();
-		if (earlyInterpEnabled && abProfiler.IsActive())
-			abProfiler.EndStage(cmdList, earlyIndex - 1u, xefg_ab::StageSpan::OutputRealCopy);
-		didOutputRealCopy = true;
-
-		if (sMfgCopiesVerifyEnv && earlyIndex == 1u && earlyCount > 1u && !mfgCopiesVerifier.pendingVerify &&
+	auto recordMfgCopiesVerifyTile1 = [&]() noexcept {
+		if (sMfgCopiesVerifyEnv && outputReal && earlyIndex == 1u && earlyCount > 1u && !mfgCopiesVerifier.pendingVerify &&
 			(mfgCopiesVerifier.lastSampleMs == 0u || (evalNowMs >= mfgCopiesVerifier.lastSampleMs &&
 				(evalNowMs - mfgCopiesVerifier.lastSampleMs) >= xefg_mfg_copies::kLogIntervalMs)))
 		{
@@ -5840,12 +5859,29 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 			}
 		}
 	};
+	auto recordOutputRealCopy = [&](bool capturedOnSeparateList) noexcept {
+		if (!outputReal || didOutputRealCopy)
+			return;
+		if (earlyInterpEnabled && abProfiler.IsActive())
+			abProfiler.BeginStage(cmdList, earlyIndex - 1u, xefg_ab::StageSpan::OutputRealCopy);
+		const auto realSrc = RealSourceForLaterEval(earlyIndex, backbuffer, capturedOnSeparateList);
+		Copy(cmdList, outputReal, OutputState, realSrc.resource, realSrc.state);
+		if (realSrc.redirected)
+			gameReadsDoneTracker.RecordRedirectedReal();
+		if (earlyInterpEnabled && abProfiler.IsActive())
+			abProfiler.EndStage(cmdList, earlyIndex - 1u, xefg_ab::StageSpan::OutputRealCopy);
+		didOutputRealCopy = true;
+		recordMfgCopiesVerifyTile1();
+	};
 	const bool hasDepthAndMvecsEarly =
 		params.GetOr<ID3D12Resource*>("DLSSG.Depth", nullptr) != nullptr &&
 		params.GetOr<ID3D12Resource*>("DLSSG.MVecs", nullptr) != nullptr;
 	const bool deferOutputRealForCaptureList =
 		(outputReal != nullptr) && (earlyIndex == 1u) && earlyInterpEnabled && (captureList != nullptr) && hasDepthAndMvecsEarly;
-	if (outputReal && !deferOutputRealForCaptureList)
+	const bool batchOutputRealInCapture =
+		VulkanPolicy::ShouldBatchOutputRealWithCapture(outputReal != nullptr, outputReal == backbuffer,
+			earlyIndex, earlyInterpEnabled, captureList != nullptr, hasDepthAndMvecsEarly);
+	if (outputReal && !deferOutputRealForCaptureList && !batchOutputRealInCapture)
 		recordOutputRealCopy(/*capturedOnSeparateList=*/false);
 	const bool enableInterpFlag = params.GetOr<uint32_t>("DLSSG.EnableInterp", 1u) != 0u &&
 		params.GetOr<uint32_t>("DLSSG.OutputDisableInterpolation", 0u) == 0u;
@@ -5971,12 +6007,21 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		vramGuarded = PollVramGuard(requestedCount);
 		if (abProfiler.IsActive())
 			abProfiler.BeginStage(cmdList, frameIndex - 1u, xefg_ab::StageSpan::Capture);
-		usedCaptureList = CaptureRealFrame(cmdList, params, captureList);
+		bool batchedOutputRealDone = false;
+		usedCaptureList = CaptureRealFrame(cmdList, params, captureList,
+			batchOutputRealInCapture ? outputReal : nullptr, &batchedOutputRealDone);
 		if (abProfiler.IsActive())
 			abProfiler.EndStage(cmdList, frameIndex - 1u, xefg_ab::StageSpan::Capture);
 		didCaptureCopy = true;
-		if (deferOutputRealForCaptureList)
+		if (batchedOutputRealDone)
+		{
+			didOutputRealCopy = true;
+			recordMfgCopiesVerifyTile1();
+		}
+		else if (deferOutputRealForCaptureList || batchOutputRealInCapture)
+		{
 			recordOutputRealCopy(usedCaptureList);
+		}
 	}
 	else
 	{
@@ -6160,11 +6205,43 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	// skip the bridge's 50ms CPU paceWait there so FlipMeter's _averageFrameQpc pacing stays undistorted.
 	const bool callerRecording = params.GetOr<uint32_t>("DLSSG.IsRecording", 0u) != 0u;
 
+	// C1b (Delta-FG build 31): invalidate the active pair on mid-pair reset, multiplier change, or out-of-order frameIndex
+	if (frameIndex == 1u && context)
+		context->mfgPairStartReset = resetFlag;
+	const bool midPairReset = resetFlag && context && !context->mfgPairStartReset &&
+		!Plugin::options.ignoreGameReset.load(std::memory_order_relaxed);
+	if (frameIndex > 1u && context && VulkanPolicy::ShouldInterruptMfgPair(frameIndex, effectiveCount,
+		context->mfgPublishedCount, context->mfgNextIndex, midPairReset))
+	{
+		context->pairValid = false;
+		context->ClearMfgDirectPair();
+	}
+
 	// When VRAM guard steps down 3x-6x or during two-phase WMMA exit wait, skip XeFG::Execute and show the real frame
 	const auto interpWallStart = (frameIndex == 1) ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 	const auto result = (!wmmaExitPending && frameIndex <= effectiveCount)
 		? Interpolate(cmdList, output, targetDesc, frameIndex, effectiveCount, interpolationTime, callerRecording, outputReal, backbuffer)
 		: InterpolateResult::Cooldown;
+	if (context)
+	{
+		if (result == InterpolateResult::Interpolated && context->pairValid && effectiveCount > 1u)
+		{
+			if (frameIndex == 1u)
+			{
+				context->mfgPublishedCount = effectiveCount;
+				context->mfgNextIndex = 2u;
+			}
+			else
+			{
+				context->mfgNextIndex = (frameIndex < effectiveCount) ? (frameIndex + 1u) : 0u;
+			}
+		}
+		else
+		{
+			context->mfgPublishedCount = 0u;
+			context->mfgNextIndex = 0u;
+		}
+	}
 	if (frameIndex == 1u)
 	{
 		game_reads_done::Inputs grdIn{};
