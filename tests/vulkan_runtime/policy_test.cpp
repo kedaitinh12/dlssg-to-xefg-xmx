@@ -9613,6 +9613,22 @@ int main()
 			CHECK(ShouldInterruptMfgPair(3u, 3u, 3u, 2u, false));  // skipped index 2
 			CHECK(ShouldInterruptMfgPair(2u, 3u, 3u, 3u, false));  // repeated index 2
 		}
+		// 4m. P3 (upstream FakeMichau NetworkPort::Release(device)): padded splat pair device release policy
+		{
+			using xefg_splat_policy::ShouldReleasePaddedSplatEntry;
+			using xefg_splat_policy::ShouldResetPaddedSplatFailedMask;
+			const uintptr_t devA = 0x1000u;
+			const uintptr_t devB = 0x2000u;
+			CHECK(ShouldReleasePaddedSplatEntry(devA, devA, devA));  // exact match
+			CHECK(ShouldReleasePaddedSplatEntry(devA, devB, devB));  // GetDevice() owner match (wrapped device)
+			CHECK(ShouldReleasePaddedSplatEntry(devA, 0u, devA));    // creation device match
+			CHECK(ShouldReleasePaddedSplatEntry(devA, devA, 0u));    // nullptr target releases all
+			CHECK(!ShouldReleasePaddedSplatEntry(devA, devA, devB)); // other device untouched
+			CHECK(!ShouldReleasePaddedSplatEntry(0u, 0u, devA));     // unknown owner != non-null target
+			CHECK(ShouldResetPaddedSplatFailedMask(0u, 1u));         // released last entry -> reset failed mask
+			CHECK(!ShouldResetPaddedSplatFailedMask(1u, 1u));        // other device entries remain
+			CHECK(!ShouldResetPaddedSplatFailedMask(0u, 0u));        // nothing released
+		}
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

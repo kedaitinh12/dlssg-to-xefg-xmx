@@ -216,9 +216,60 @@ std::atomic<bool> gFallbackFlowUpFailed{false};
 std::atomic<uint32_t> gPaddedSplatReadyMask{0u};
 std::atomic<uint32_t> gPaddedSplatFailedMask{0u};
 std::mutex gPaddedSplatMutex;
+struct PaddedSplatPair
+{
+    ID3D12Device* device{};
+    ComPtr<ID3D12PipelineState> stock;
+    ComPtr<ID3D12PipelineState> padded;
+    uint32_t kindBit{0u};
+};
+std::vector<PaddedSplatPair> gPaddedSplats;
 std::vector<unsigned char> gPaddedSplatStdDxil;
 std::vector<unsigned char> gPaddedSplatInvDxil;
 std::set<std::string> gLoggedPsoSplats;
+
+static void RecomputePaddedSplatReadyMaskLocked() noexcept
+{
+    uint32_t mask = 0u;
+    for (const auto& s : gPaddedSplats)
+        mask |= s.kindBit;
+    gPaddedSplatReadyMask.store(mask, std::memory_order_release);
+}
+
+static void DetachAndReleasePaddedSplatPairs(std::vector<PaddedSplatPair>& pairs) noexcept
+{
+    for (auto& s : pairs)
+    {
+        if (s.stock)
+            s.stock->SetPrivateDataInterface(kSplatPaddedOverride, nullptr);
+        s.padded.Reset();
+        s.stock.Reset();
+    }
+    pairs.clear();
+}
+
+// Collect pairs whose stock PSO is only held by gPaddedSplats (XeFG destroyed its previous context's PSO).
+static void PruneOrphanedPaddedSplatsLocked(std::vector<PaddedSplatPair>& outToRelease) noexcept
+{
+    for (auto it = gPaddedSplats.begin(); it != gPaddedSplats.end(); )
+    {
+        bool orphaned = !it->stock;
+        if (!orphaned)
+        {
+            it->stock->AddRef();
+            orphaned = (it->stock->Release() == 1u);
+        }
+        if (orphaned)
+        {
+            outToRelease.push_back(std::move(*it));
+            it = gPaddedSplats.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+}
 std::atomic<bool> gFallbackFlowScaledLogged{false};
 std::mutex gShareFlowsMutex;
 FallbackFlowScale::ShareFlowsCache gShareFlowsCache{};
@@ -2644,6 +2695,14 @@ void OnContextDestroyed(xefgd_handle_t context) noexcept
     InvalidateShareFlows(context);
     gUNetChain.OnContextDestroyed(context);
     gDispatchDump.OnContextReset();
+    std::vector<PaddedSplatPair> toRelease;
+    {
+        std::lock_guard lock(gPaddedSplatMutex);
+        PruneOrphanedPaddedSplatsLocked(toRelease);
+        if (!toRelease.empty())
+            RecomputePaddedSplatReadyMaskLocked();
+    }
+    DetachAndReleasePaddedSplatPairs(toRelease);
 }
 
 void OnCreateProviderComputePsoForDump(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID iid, void* stockPsoObj) noexcept
@@ -2954,6 +3013,41 @@ ID3D12PipelineState* PaddedSplatReplacementFor(ID3D12PipelineState* pso) noexcep
     return ov;
 }
 
+// P3 (upstream FakeMichau NetworkPort::Release(device)): release padded splat PSO pairs belonging
+// to `device` so Vulkan/D3D12 pipeline objects cannot outlive the device even if stockPso stays alive.
+void ReleasePaddedSplats(ID3D12Device* device) noexcept
+{
+    std::vector<PaddedSplatPair> toRelease;
+    const uintptr_t targetDev = reinterpret_cast<uintptr_t>(device);
+    {
+        std::lock_guard lock(gPaddedSplatMutex);
+        for (auto it = gPaddedSplats.begin(); it != gPaddedSplats.end(); )
+        {
+            ComPtr<ID3D12Device> owner;
+            uintptr_t ownerDev = 0u;
+            if (it->stock && SUCCEEDED(it->stock->GetDevice(IID_PPV_ARGS(&owner))) && owner)
+                ownerDev = reinterpret_cast<uintptr_t>(owner.Get());
+            if (xefg_splat_policy::ShouldReleasePaddedSplatEntry(
+                    reinterpret_cast<uintptr_t>(it->device), ownerDev, targetDev))
+            {
+                toRelease.push_back(std::move(*it));
+                it = gPaddedSplats.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+        if (!toRelease.empty())
+        {
+            RecomputePaddedSplatReadyMaskLocked();
+            if (xefg_splat_policy::ShouldResetPaddedSplatFailedMask(gPaddedSplats.size(), toRelease.size()))
+                gPaddedSplatFailedMask.store(0u, std::memory_order_release);
+        }
+    }
+    DetachAndReleasePaddedSplatPairs(toRelease);
+}
+
 bool FallbackFlowUpReady() noexcept
 {
     return gFallbackFlowUpReady.load(std::memory_order_acquire) &&
@@ -3055,7 +3149,29 @@ static void OnCreateSplatPipelineState(ID3D12Device* device, const D3D12_COMPUTE
         if (SUCCEEDED(ovHr) && ovPso)
         {
             if (SUCCEEDED(stockPso->SetPrivateDataInterface(kSplatPaddedOverride, ovPso.Get())))
-                gPaddedSplatReadyMask.fetch_or(kindBit, std::memory_order_release);
+            {
+                std::vector<PaddedSplatPair> toRelease;
+                {
+                    std::lock_guard lock(gPaddedSplatMutex);
+                    PruneOrphanedPaddedSplatsLocked(toRelease);
+                    bool updated = false;
+                    for (auto& existing : gPaddedSplats)
+                    {
+                        if (existing.stock.Get() == stockPso.Get())
+                        {
+                            existing.device = device;
+                            existing.padded = ovPso;
+                            existing.kindBit = kindBit;
+                            updated = true;
+                            break;
+                        }
+                    }
+                    if (!updated)
+                        gPaddedSplats.push_back({ device, stockPso, ovPso, kindBit });
+                    RecomputePaddedSplatReadyMaskLocked();
+                }
+                DetachAndReleasePaddedSplatPairs(toRelease);
+            }
         }
         else
         {

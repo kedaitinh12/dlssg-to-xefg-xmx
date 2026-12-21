@@ -95,6 +95,9 @@ bool UNetChainVerified() noexcept;
 uint8_t UNetChainState() noexcept;
 uint32_t UNetChainKernelsDone() noexcept;
 uint32_t UNetChainKernelsTotal() noexcept;
+// P3 (upstream FakeMichau): release padded splat PSO pairs owned by `device` (or all when nullptr).
+void ReleasePaddedSplats(ID3D12Device* device) noexcept;
+
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 struct RsOverrideStats
 {

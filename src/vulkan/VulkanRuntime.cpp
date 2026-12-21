@@ -49,6 +49,11 @@
 #include <string>
 #include <vector>
 
+// P3: these two release a device's DP4A port and padded splat pairs. Declared here rather than through
+// Dp4aNetworkPort.h / wmma_route.h, whose declarations are Windows-only and this file also builds in copy_test.
+namespace xefg_dp4a_port { void Release(ID3D12Device* device) noexcept; }
+namespace xefg_wmma { void ReleasePaddedSplats(ID3D12Device* device) noexcept; }
+
 namespace
 {
 	using Microsoft::WRL::ComPtr;
@@ -3847,7 +3852,11 @@ namespace
 
 			DrainRetiredFeaturesLocked(gDevice, 2'000'000'000ull);
 			if (gDevice.d3d)
+			{
 				xvk::WaitRecordedIdle(gDevice.d3d.Get(), 2'000'000'000ull);
+				xefg_dp4a_port::Release(gDevice.d3d.Get());
+				xefg_wmma::ReleasePaddedSplats(gDevice.d3d.Get());
+			}
 			if (!gDevice.retiredFeatures.empty())
 				Log::Warn("Vulkan Shutdown: exit retire left fences_pending={}", gDevice.retiredFeatures.size());
 

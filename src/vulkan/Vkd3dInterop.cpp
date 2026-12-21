@@ -15,6 +15,9 @@
 #include "../MfgKernels.h"
 #include "../XeFG.h"
 #include "../MfgPort/Cuda/OverlayNative.h"
+#include "../MfgPort/Dp4aNetworkPort.h"
+#include "../MfgPort/WaveMatrix.h"
+#include "../MfgPort/Wmma/wmma_route.h"
 
 #include <atomic>
 #include <iterator>
@@ -659,6 +662,12 @@ void Runtime::Shutdown() noexcept
 	m_profInitFailed = false;
 	m_xvkCmdList.Reset();
 	m_xvkAllocator.Reset();
+	if (m_xvkDevice)
+	{
+		xefg_dp4a_port::Release(m_xvkDevice.Get());
+		xefg_wave_matrix::Release(m_xvkDevice.Get());
+		xefg_wmma::ReleasePaddedSplats(m_xvkDevice.Get());
+	}
 	m_xvkDevice.Reset();
 	m_interop.Reset();
 	m_d3dDevice.Reset();

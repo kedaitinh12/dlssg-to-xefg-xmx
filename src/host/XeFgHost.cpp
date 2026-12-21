@@ -2609,6 +2609,8 @@ xefg_swapchain_result_t Impl_Destroy(const RealXeFgApi& api, xefg_swapchain_hand
 	{
 		xefg_dp4a_port::Release(destroyedDevice);
 		xefg_wave_matrix::Release(destroyedDevice);
+		// P3: no context left on this device, so its padded splat pairs go even if something still holds XeFG's PSOs
+		xefg_wmma::ReleasePaddedSplats(destroyedDevice);
 		gHostNetworkPortLogged.store(false, std::memory_order_release);
 	}
 	if (noMoreContexts)

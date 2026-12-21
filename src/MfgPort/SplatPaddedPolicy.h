@@ -54,6 +54,23 @@ namespace xefg_splat_policy
 		return (readyMask & SplatKindMaskForModel(model)) != 0u;
 	}
 
+	// P3 (upstream FakeMichau NetworkPort::Release(device)):
+	// A tracked padded-splat pair belongs to targetDevice when either its recorded creation device
+	// or its GetDevice() owner matches targetDevice (or targetDevice == 0 for full teardown).
+	inline constexpr bool ShouldReleasePaddedSplatEntry(uintptr_t entryDevice,
+		uintptr_t queriedOwnerDevice, uintptr_t targetDevice) noexcept
+	{
+		if (targetDevice == 0u)
+			return true;
+		return (entryDevice != 0u && entryDevice == targetDevice) ||
+		       (queriedOwnerDevice != 0u && queriedOwnerDevice == targetDevice);
+	}
+
+	inline constexpr bool ShouldResetPaddedSplatFailedMask(size_t remainingCount, size_t releasedCount) noexcept
+	{
+		return releasedCount > 0u && remainingCount == 0u;
+	}
+
 	enum class SplatPadOverride : int8_t
 	{
 		Auto = -1,

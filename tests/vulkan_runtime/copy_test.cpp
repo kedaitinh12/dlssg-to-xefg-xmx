@@ -47,6 +47,15 @@ namespace xvk
 }
 
 static int gBypassNativeReplacementsDepth = 0;
+namespace xefg_dp4a_port
+{
+    void Release(ID3D12Device*) noexcept {}
+}
+namespace xefg_wmma
+{
+    void ReleasePaddedSplats(ID3D12Device*) noexcept {}
+}
+
 namespace MfgKernels
 {
     ScopedBypassNativeReplacements::ScopedBypassNativeReplacements() noexcept { ++gBypassNativeReplacementsDepth; }

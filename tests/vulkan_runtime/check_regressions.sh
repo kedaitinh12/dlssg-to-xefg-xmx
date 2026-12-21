@@ -1073,6 +1073,22 @@ assert "mfgPublishedCount" in fg_h and "mfgNextIndex" in fg_h
 assert "!pendingCopies[0].copyMip0Only" in fg_cpp, "batched OutputReal must require full-resource backbuffer barrier"
 assert "context->mfgPairStartReset = resetFlag;" in fg_cpp and "!context->mfgPairStartReset" in fg_cpp, "only a reset that did not come with the pair's first evaluation interrupts the pair (games send Reset on every eval, or every frame)"
 assert "ShouldInterruptMfgPair(frameIndex, effectiveCount,\n\t\tcontext->mfgPublishedCount, context->mfgNextIndex, midPairReset)" in fg_cpp
+# P3 (upstream FakeMichau): Release(device) releases padded splat pairs before device teardown (D3D12/Host/Vulkan)
+sp_p3 = Path("$root/src/MfgPort/SplatPaddedPolicy.h").read_text()
+wrh_p3 = Path("$root/src/MfgPort/Wmma/wmma_route.h").read_text()
+wrc_p3 = Path("$root/src/MfgPort/Wmma/wmma_route.cpp").read_text()
+dp_p3 = Path("$root/src/MfgPort/Dp4aNetworkPort.cpp").read_text()
+vkd_p3 = Path("$root/src/vulkan/Vkd3dInterop.cpp").read_text()
+vr_p3 = Path("$root/src/vulkan/VulkanRuntime.cpp").read_text()
+assert "ShouldReleasePaddedSplatEntry(" in sp_p3 and "ShouldResetPaddedSplatFailedMask(" in sp_p3
+assert "void ReleasePaddedSplats(ID3D12Device* device) noexcept;" in wrh_p3
+assert "std::vector<PaddedSplatPair> gPaddedSplats;" in wrc_p3
+assert "SetPrivateDataInterface(kSplatPaddedOverride, nullptr)" in wrc_p3, "P3 must detach padded splat override from stockPso"
+assert "ReleasePaddedSplats" not in dp_p3, "~FrameGenerator calls xefg_dp4a_port::Release on a device that lives on (another feature may already use its pairs); OnContextDestroyed prunes the orphaned pairs there"
+ho_p3 = Path("$root/src/host/XeFgHost.cpp").read_text()
+assert "xefg_wmma::ReleasePaddedSplats(destroyedDevice);" in ho_p3, "host route releases a device's padded splats once no context is left on it"
+assert "xefg_wmma::ReleasePaddedSplats(m_xvkDevice.Get());" in vkd_p3, "Vkd3dInterop Shutdown must release padded splats before m_xvkDevice.Reset()"
+assert "xefg_wmma::ReleasePaddedSplats(gDevice.d3d.Get());" in vr_p3, "VulkanRuntime Shutdown must release padded splats for gDevice.d3d"
 PY
 
 python3 "$root/tools/BuildHudShaders.py" --check
