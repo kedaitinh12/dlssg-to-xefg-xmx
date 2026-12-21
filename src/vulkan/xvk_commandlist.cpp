@@ -837,8 +837,8 @@ bool ReadVulkanDotVariant(ID3D12Device* device, const char* variantName,
 bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize) noexcept
 {
     auto* own = Own<CommandList>(list);
-    if (!own || !own->device()) return false;
-    Device* dev = own->device();
+    if (!own || !own->ownerDevice()) return false;
+    Device* dev = own->ownerDevice();
     if (!dev->HasDotPayload() || (waveSize != 32u && waveSize != 64u)) return false;
 
     xefg_dp4a_port::SetLog(&VulkanDotPortLog);

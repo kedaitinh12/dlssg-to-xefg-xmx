@@ -668,6 +668,7 @@ public:
     void SetDotPortActive(bool active) noexcept { dotPortActive_ = active; }
     void SetInDotPortCallback(bool inCb) noexcept { inDotPortCallback_ = inCb; }
     bool inDotPortCallback() const noexcept { return inDotPortCallback_; }
+    Device* ownerDevice() const noexcept { return device_; }
     void DispatchFromDotPort(UINT x, UINT y, UINT z);
 
 private:
