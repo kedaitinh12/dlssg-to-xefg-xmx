@@ -76,6 +76,12 @@ reg add HKCU\Environment /v XEFG_DP4A_PORT /t REG_SZ /d 0 /f >nul
 goto armed
 
 :armed
+rem A DP4A Performance crash latch from an earlier session would run every test on Fallback (Test J, Control
+rem Resonant: the game never exits cleanly, so only the menu Retry clears it). Each run starts without it.
+if exist "%LOCALAPPDATA%\dlssg-to-xefg\dp4a_perf_crash_latch.txt" (
+  del /q "%LOCALAPPDATA%\dlssg-to-xefg\dp4a_perf_crash_latch.txt" >nul 2>&1
+  echo  Cleared an old DP4A Performance crash latch.
+)
 call :refresh
 echo.
 echo  Set. NOW:
@@ -168,7 +174,7 @@ echo    dot port     : %DOT%   (parts %PARTS%)
 echo    padded splat : %PADDED%
 echo    device hung  : %HUNG%
 if "%DP4A%"=="no" echo  WARNING: Network path was not DP4A Performance. Select it in the menu, Save Settings, and redo this run.
-if "%LATCH%"=="yes" echo  WARNING: DP4A Performance was paused or fell back. Press Retry under it in the menu and redo this run.
+if "%LATCH%"=="yes" echo  WARNING: DP4A Performance was paused or fell back, so this run tested Fallback, not the features. Press the run number again ^(it clears the latch^), and if it comes back, the game crashed with DP4A Performance on: send that log.
 if /i "%RUN%"=="run1_share_flows_off" if not "%SHARE%"=="off" echo  WARNING: share flows did not turn off. Restart Steam fully and redo this run.
 if /i "%RUN%"=="run2_flow_up_off" if "%FLOWUP%"=="on" echo  WARNING: flow up still ran. Restart Steam fully and redo this run.
 if /i "%RUN%"=="run3_dp4a_port_off" if "%DOT%"=="on" echo  WARNING: the dot port still ran. Restart Steam fully and redo this run.
