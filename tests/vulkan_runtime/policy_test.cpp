@@ -9561,6 +9561,35 @@ int main()
 			// CalledFrom(gProviderModule) fallback -> ProviderLayered
 			CHECK(ClassifyProviderStack(kOverlay, deepFrames, 32u, kProvBeg, kProvEnd, kWrapBeg, kWrapEnd, true) == ProviderCallerKind::ProviderLayered);
 		}
+		// 4k. P2 (7b98268): process-wide XeFG Init window gating & outside-init skip log formatting
+		{
+			using xefg_cuda_policy::ShouldRecognizePsoInInitWindow;
+			using xefg_cuda_policy::NextInitDepthOnEnter;
+			using xefg_cuda_policy::NextInitDepthOnExit;
+			using xefg_cuda_policy::ShouldOpenHostInitWindow;
+			using xefg_cuda_policy::FormatPsoOutsideInitLogFields;
+			using xefg_cuda_policy::FormatPsoHookLogJson;
+			using xefg_cuda_policy::PsoHookDiagnosticFields;
+			CHECK(!ShouldRecognizePsoInInitWindow(0u));
+			CHECK(ShouldRecognizePsoInInitWindow(1u));
+			CHECK(ShouldRecognizePsoInInitWindow(2u));
+			CHECK(NextInitDepthOnEnter(0u) == 1u);
+			CHECK(NextInitDepthOnEnter(1u) == 2u);
+			CHECK(NextInitDepthOnEnter(0xFFFFFFFFu) == 0xFFFFFFFFu);
+			CHECK(NextInitDepthOnExit(2u) == 1u);
+			CHECK(NextInitDepthOnExit(1u) == 0u);
+			CHECK(NextInitDepthOnExit(0u) == 0u); // underflow guard
+			CHECK(ShouldOpenHostInitWindow(/*hostAttached=*/true, /*eatBindOk=*/true));
+			CHECK(!ShouldOpenHostInitWindow(/*hostAttached=*/false, /*eatBindOk=*/true));
+			CHECK(!ShouldOpenHostInitWindow(/*hostAttached=*/true, /*eatBindOk=*/false));
+			const std::string skipLog = FormatPsoOutsideInitLogFields("compute", 12345u, true, true, "libxess_fg.dll+0x1234");
+			CHECK(skipLog == "\"reason\":\"outside_init\",\"api\":\"compute\",\"bytes\":12345,\"layer_sized\":true,\"second_xefg_module\":true,\"caller\":\"libxess_fg.dll+0x1234\"");
+			PsoHookDiagnosticFields f0{};
+			CHECK(FormatPsoHookLogJson(f0).find("\"outside_init\"") == std::string::npos);
+			PsoHookDiagnosticFields f1{};
+			f1.outsideInit = 7u;
+			CHECK(FormatPsoHookLogJson(f1).find(",\"outside_init\":7}") != std::string::npos);
+		}
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

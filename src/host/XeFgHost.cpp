@@ -242,6 +242,7 @@ struct HostContextEntry
 	bool enabled = false;
 	bool initialized = false;
 	bool hostActive = false;
+	bool asyncPipelineBuildActive = false;
 	void* latencyReduction = nullptr;
 };
 
@@ -1588,7 +1589,33 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 	}
 }
 
-void PrepareHostInit(xefg_swapchain_handle_t hSwapChain,
+bool IsHostContextAttached(xefg_swapchain_handle_t hSwapChain) noexcept
+{
+	auto& s = State();
+	std::lock_guard lock(s.mutex);
+	if (!IsHostRouteActiveState(s.routeState) || s.poisoned)
+		return false;
+	const auto it = s.contexts.find(hSwapChain);
+	return it != s.contexts.end() && it->second.hostActive;
+}
+
+void ClearHostAsyncPipelineBuild(xefg_swapchain_handle_t hSwapChain) noexcept
+{
+	bool wasActive = false;
+	{
+		auto& s = State();
+		std::lock_guard lock(s.mutex);
+		if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end() && it->second.asyncPipelineBuildActive)
+		{
+			it->second.asyncPipelineBuildActive = false;
+			wasActive = true;
+		}
+	}
+	if (wasActive)
+		xefg_cuda::EndXeFgInit();
+}
+
+bool PrepareHostInit(xefg_swapchain_handle_t hSwapChain,
 	const xefg_swapchain_d3d12_init_params_t* pInitParams,
 	uint32_t outW, uint32_t outH) noexcept
 {
@@ -1672,6 +1699,7 @@ void PrepareHostInit(xefg_swapchain_handle_t hSwapChain,
 	Log::Info("xefg_host_init \"model\":{},\"max_interp\":{},\"res\":\"{}x{}\",\"cuda\":{},\"wmma\":{},\"reason\":\"{}\"",
 		dec.model, dec.effectiveMaxInterpolated, outW, outH,
 		cudaOn ? "true" : "false", wmmaOn ? "true" : "false", dec.reason);
+	return in.hostAttached;
 }
 
 // ============================================================================
@@ -1777,7 +1805,13 @@ xefg_swapchain_result_t Impl_D3D12CreateContext(
 		}
 	}
 
-	const xefg_swapchain_result_t res = api.D3D12CreateContext(pDevice, phSwapChain);
+	xefg_swapchain_result_t res = XEFG_SWAPCHAIN_RESULT_ERROR_UNKNOWN;
+	{
+		// P2: libxess_fg's swapchain API was never measured for where it creates its pipelines (the 49 of the
+		// DLSS-G route all come before Init returns), so context creation counts as part of this dll's Init too.
+		xefg_cuda::ScopedXeFgInit createScope;
+		res = api.D3D12CreateContext(pDevice, phSwapChain);
+	}
 	if (res == XEFG_SWAPCHAIN_RESULT_SUCCESS && phSwapChain && *phSwapChain)
 	{
 		Plugin::activeApi.store(Plugin::ActiveApi::D3D12, std::memory_order_release);
@@ -1882,6 +1916,7 @@ void PostHostInitSuccess(xefg_swapchain_handle_t hSwapChain, ID3D12CommandQueue*
 		psoDiag.streamCompute = psoHook.streamCompute;
 		psoDiag.streamProvider = psoHook.streamProvider;
 		psoDiag.streamRefused = psoHook.streamRefused;
+		psoDiag.outsideInit = psoHook.outsideInit;
 		Log::Info("pso_hook {}", xefg_cuda_policy::FormatPsoHookLogJson(psoDiag));
 	}
 	{
@@ -2269,10 +2304,11 @@ xefg_swapchain_result_t Impl_D3D12InitFromSwapChainDesc(
 
 	const uint32_t outW = pDesc ? pDesc->Width : 0u;
 	const uint32_t outH = pDesc ? pDesc->Height : 0u;
-	PrepareHostInit(hSwapChain, pInitParams, outW, outH);
+	const bool hostAttached = PrepareHostInit(hSwapChain, pInitParams, outW, outH);
 
 	xefg_swapchain_result_t res = XEFG_SWAPCHAIN_RESULT_ERROR_UNKNOWN;
 	{
+		xefg_cuda::ScopedXeFgInit initScope(hostAttached);
 		const bool probe = ShouldProbeSwapChain(hSwapChain);
 		ScopedSwapChainCapture scCapture(probe);
 		res = api.D3D12InitFromSwapChainDesc(
@@ -2281,6 +2317,7 @@ xefg_swapchain_result_t Impl_D3D12InitFromSwapChainDesc(
 		if (probe && res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
 			LogRealSwapChainProbe(api, hSwapChain, "desc", scCapture.hookStatus, scCapture.state, SwapChainSnapshot{});
 	}
+	ClearHostAsyncPipelineBuild(hSwapChain);
 	if (res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
 		PostHostInitSuccess(hSwapChain, pApplicationSwapChainCommandQueue);
 	else
@@ -2308,10 +2345,11 @@ xefg_swapchain_result_t Impl_D3D12InitFromSwapChain(
 			outH = scDesc.BufferDesc.Height;
 		}
 	}
-	PrepareHostInit(hSwapChain, pInitParams, outW, outH);
+	const bool hostAttached = PrepareHostInit(hSwapChain, pInitParams, outW, outH);
 
 	xefg_swapchain_result_t res = XEFG_SWAPCHAIN_RESULT_ERROR_UNKNOWN;
 	{
+		xefg_cuda::ScopedXeFgInit initScope(hostAttached);
 		const bool probe = ShouldProbeSwapChain(hSwapChain);
 		// Read before Init: XeFG may release the application swapchain inside it
 		const SwapChainSnapshot appInput = probe && pInitParams
@@ -2323,6 +2361,7 @@ xefg_swapchain_result_t Impl_D3D12InitFromSwapChain(
 		if (probe && res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
 			LogRealSwapChainProbe(api, hSwapChain, "swapchain", scCapture.hookStatus, scCapture.state, appInput);
 	}
+	ClearHostAsyncPipelineBuild(hSwapChain);
 	if (res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
 		PostHostInitSuccess(hSwapChain, pApplicationSwapChainCommandQueue);
 	else
@@ -2482,12 +2521,58 @@ void RecordHostTagFrameResource(const xefg_swapchain_d3d12_resource_data_t* pRes
 		Log::Info("{}", flushLine);
 }
 
+xefg_swapchain_result_t Impl_D3D12BuildPipelines(
+	const RealXeFgApi& api,
+	xefg_swapchain_handle_t hSwapChain,
+	ID3D12PipelineLibrary* pPipelineLibrary,
+	uint8_t blocking,
+	uint32_t initFlags) noexcept
+{
+	if (!api.D3D12BuildPipelines)
+		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+	const bool hostAttached = IsHostContextAttached(hSwapChain);
+	xefg_swapchain_result_t res = XEFG_SWAPCHAIN_RESULT_ERROR_UNKNOWN;
+	{
+		xefg_cuda::ScopedXeFgInit buildScope(hostAttached);
+		res = api.D3D12BuildPipelines(hSwapChain, pPipelineLibrary, blocking, initFlags);
+	}
+	if (hostAttached && blocking == 0u && res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
+	{
+		bool started = false;
+		{
+			auto& s = State();
+			std::lock_guard lock(s.mutex);
+			if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end() && !it->second.asyncPipelineBuildActive)
+			{
+				it->second.asyncPipelineBuildActive = true;
+				started = true;
+			}
+		}
+		if (started)
+			xefg_cuda::BeginXeFgInit();
+	}
+	return res;
+}
+
+xefg_swapchain_result_t Impl_GetPipelineBuildStatus(
+	const RealXeFgApi& api,
+	xefg_swapchain_handle_t hSwapChain) noexcept
+{
+	if (!api.GetPipelineBuildStatus)
+		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+	const xefg_swapchain_result_t res = api.GetPipelineBuildStatus(hSwapChain);
+	if (res <= 0)
+		ClearHostAsyncPipelineBuild(hSwapChain);
+	return res;
+}
+
 xefg_swapchain_result_t Impl_Destroy(const RealXeFgApi& api, xefg_swapchain_handle_t hSwapChain) noexcept
 {
 	if (warp_probe::IsEnabled())
 		warp_probe::NotifyHardReset();
 	QueueHooks::NotifyOverlapDisarm("destroy");
 	ResetHostReadsDoneState();
+	ClearHostAsyncPipelineBuild(hSwapChain);
 	if (!api.Destroy)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 
@@ -2701,6 +2786,7 @@ xefg_swapchain_result_t Detour_D3D12CreateContext(ID3D12Device* pDevice, xefg_sw
 			Log::Info("xefg_host \"attach\":\"skipped\",\"reason\":\"second_xefg_module\",\"bound\":\"{} {}\",\"this\":\"{} {}\"",
 				Log::PathToUtf8(ModulePath(bound)), boundVer.empty() ? "unknown" : boundVer,
 				Log::PathToUtf8(ModulePath(mod)), thisVer.empty() ? "unknown" : thisVer);
+			xefg_cuda::NotifySecondXeFgModule();
 			auto& s = State();
 			std::lock_guard lock(s.mutex);
 			s.attachMode = "skipped";
@@ -2751,6 +2837,11 @@ xefg_swapchain_result_t Detour_D3D12InitFromSwapChainDesc(
 	const xefg_swapchain_d3d12_init_params_t* pInitParams) noexcept
 {
 	CallbackScope cb;
+	if (!gEatBindOk.load(std::memory_order_acquire))
+		return gEatRealApi.D3D12InitFromSwapChainDesc
+			? gEatRealApi.D3D12InitFromSwapChainDesc(
+				hSwapChain, hWnd, pDesc, pFullscreenDesc, pApplicationSwapChainCommandQueue, pDxgiFactory, pInitParams)
+			: XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 	return Impl_D3D12InitFromSwapChainDesc(
 		gEatRealApi, hSwapChain, hWnd, pDesc, pFullscreenDesc, pApplicationSwapChainCommandQueue, pDxgiFactory, pInitParams);
 }
@@ -2761,6 +2852,10 @@ xefg_swapchain_result_t Detour_D3D12InitFromSwapChain(
 	const xefg_swapchain_d3d12_init_params_t* pInitParams) noexcept
 {
 	CallbackScope cb;
+	if (!gEatBindOk.load(std::memory_order_acquire))
+		return gEatRealApi.D3D12InitFromSwapChain
+			? gEatRealApi.D3D12InitFromSwapChain(hSwapChain, pApplicationSwapChainCommandQueue, pInitParams)
+			: XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 	return Impl_D3D12InitFromSwapChain(gEatRealApi, hSwapChain, pApplicationSwapChainCommandQueue, pInitParams);
 }
 
@@ -2821,9 +2916,11 @@ xefg_swapchain_result_t Detour_SetSceneChangeThreshold(xefg_swapchain_handle_t h
 xefg_swapchain_result_t Detour_GetPipelineBuildStatus(xefg_swapchain_handle_t hSwapChain) noexcept
 {
 	CallbackScope cb;
-	return gEatRealApi.GetPipelineBuildStatus
-		? gEatRealApi.GetPipelineBuildStatus(hSwapChain)
-		: XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+	if (!gEatBindOk.load(std::memory_order_acquire))
+		return gEatRealApi.GetPipelineBuildStatus
+			? gEatRealApi.GetPipelineBuildStatus(hSwapChain)
+			: XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+	return Impl_GetPipelineBuildStatus(gEatRealApi, hSwapChain);
 }
 
 xefg_swapchain_result_t Detour_SetUiCompositionState(
@@ -2854,9 +2951,11 @@ xefg_swapchain_result_t Detour_D3D12BuildPipelines(
 	uint32_t initFlags) noexcept
 {
 	CallbackScope cb;
-	return gEatRealApi.D3D12BuildPipelines
-		? gEatRealApi.D3D12BuildPipelines(hSwapChain, pPipelineLibrary, blocking, initFlags)
-		: XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+	if (!gEatBindOk.load(std::memory_order_acquire))
+		return gEatRealApi.D3D12BuildPipelines
+			? gEatRealApi.D3D12BuildPipelines(hSwapChain, pPipelineLibrary, blocking, initFlags)
+			: XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+	return Impl_D3D12BuildPipelines(gEatRealApi, hSwapChain, pPipelineLibrary, blocking, initFlags);
 }
 
 xefg_swapchain_result_t Detour_D3D12GetSwapChainPtr(
@@ -3796,7 +3895,7 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainGetPipelineBuildStatus(xef
 	RealXeFgApi api{};
 	if (!EnsureProxyRealApi(api) || !api.GetPipelineBuildStatus)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
-	return api.GetPipelineBuildStatus(hSwapChain);
+	return Impl_GetPipelineBuildStatus(api, hSwapChain);
 }
 
 XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainSetUiCompositionState(
@@ -3832,7 +3931,7 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12BuildPipelines(
 	RealXeFgApi api{};
 	if (!EnsureProxyRealApi(api) || !api.D3D12BuildPipelines)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
-	return api.D3D12BuildPipelines(hSwapChain, pPipelineLibrary, blocking, initFlags);
+	return Impl_D3D12BuildPipelines(api, hSwapChain, pPipelineLibrary, blocking, initFlags);
 }
 
 XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12GetSwapChainPtr(

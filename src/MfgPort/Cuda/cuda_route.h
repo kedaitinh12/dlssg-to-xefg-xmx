@@ -71,6 +71,29 @@ void Adopt(ID3D12GraphicsCommandList* list) noexcept;
 void BeginEval(ID3D12GraphicsCommandList* list, bool padSplat) noexcept;
 void EndEval() noexcept;
 
+// P2 (7b98268): process-wide counter for this mod's own XeFG Init / BuildPipelines windows.
+// PSO recognition runs only while the counter is > 0 so a second libxess_fg.dll or external caller
+// creating pipelines outside our Init never pollutes our layer table or overrides.
+void BeginXeFgInit() noexcept;
+void EndXeFgInit() noexcept;
+bool IsXeFgInitActive() noexcept;
+void NotifySecondXeFgModule() noexcept;
+bool SecondXeFgModuleDetected() noexcept;
+struct ScopedXeFgInit
+{
+    bool active = false;
+    explicit ScopedXeFgInit(bool enable = true) noexcept : active(enable)
+    {
+        if (active) BeginXeFgInit();
+    }
+    ~ScopedXeFgInit() noexcept
+    {
+        if (active) EndXeFgInit();
+    }
+    ScopedXeFgInit(const ScopedXeFgInit&) = delete;
+    ScopedXeFgInit& operator=(const ScopedXeFgInit&) = delete;
+};
+
 // psorefused.1 (tests): false restores the caller rule pipeline states had before (the provider is the caller, or the
 // first frame after the wrapper's), which lists always keep. On by default.
 void SetStackRecognition(bool enabled) noexcept;
@@ -106,6 +129,7 @@ struct PsoHookStats
     uint64_t streamCompute{};
     uint64_t streamProvider{};
     uint64_t streamRefused{};
+    uint64_t outsideInit{};
 };
 void ResetPsoHookStats() noexcept;
 PsoHookStats GetPsoHookStats() noexcept;

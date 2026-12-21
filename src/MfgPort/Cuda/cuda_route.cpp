@@ -1491,18 +1491,50 @@ std::string OriginFields(const void* caller, const Origin& origin)
 // not within the walk; device: another device than the route's), or the provider created it as a stream the route does
 // not parse. Each reason is logged once (a stream once per subobject type, four lines at most), so a tester log names
 // the module or the stream shape in the way. Logging only: recognition does not depend on it.
-enum PsoRefusal : uint32_t { kPsoCaller = 1, kPsoDevice = 2 };
+enum PsoRefusal : uint32_t { kPsoCaller = 1, kPsoDevice = 2, kPsoOutsideInit = 4 };
 std::atomic<uint32_t> gPsoRefusals{};
 std::atomic<uint64_t> gPsoStreamKinds{};
 std::atomic<uint32_t> gPsoStreamLines{};
 std::atomic<bool> gPsoCapacityLogged{};
+// P2 (7b98268): process-wide counter for this mod's own XeFG Init / BuildPipelines windows (not thread_local,
+// because libxess_fg may compile PSOs on worker threads spawned during Init).
+std::atomic<uint32_t> gXeFgInitDepth{0};
+std::atomic<bool> gSecondXeFgModule{false};
+std::atomic<uint64_t> gPsoOutsideInitSkipped{0};
+std::atomic<uint32_t> gPsoOutsideInitLogCount{0};
+
+bool IsXeFgInitWindowOpen() noexcept
+{
+    return xefg_cuda_policy::ShouldRecognizePsoInInitWindow(gXeFgInitDepth.load(std::memory_order_acquire));
+}
+
+void LogPsoOutsideInitSkipped(const char* api, uint64_t bytes, bool layerSized, const void* caller) noexcept
+{
+    gPsoOutsideInitSkipped.fetch_add(1u, std::memory_order_relaxed);
+    if (gPsoOutsideInitLogCount.fetch_add(1u, std::memory_order_relaxed) >= xefg_cuda_policy::kPsoOutsideInitMaxLogs)
+        return;
+    try
+    {
+        Log("cuda_pso_skipped", xefg_cuda_policy::FormatPsoOutsideInitLogFields(
+            api, bytes, layerSized, gSecondXeFgModule.load(std::memory_order_acquire), Where(caller)));
+    }
+    catch (...) {}
+}
+
 void LayerRefused(PsoRefusal reason, const char* text, const Layer& layer, const void* caller, const Origin* known = nullptr) noexcept
 {
     if (gPsoRefusals.fetch_or(reason) & reason) return;
     try
     {
+        std::string extra;
+        if (reason == kPsoOutsideInit)
+        {
+            extra = gSecondXeFgModule.load(std::memory_order_acquire)
+                ? ",\"second_xefg_module\":true"
+                : ",\"second_xefg_module\":false";
+        }
         Log("cuda_pso_refused", std::string("\"reason\":\"") + text + "\",\"program\":\"" + layer.info.program + "\"," +
-            OriginFields(caller, known ? *known : OriginOf(caller)));
+            OriginFields(caller, known ? *known : OriginOf(caller)) + extra);
     }
     catch (...) {}
 }
@@ -1611,6 +1643,12 @@ void Recognize(ID3D12Device* device, const D3D12_COMPUTE_PIPELINE_STATE_DESC& de
         {
             const bool own = kLayers[i].info.ownSha256 && hash == kLayers[i].info.ownSha256;
             if (hash != kLayers[i].info.sha256 && !own) continue;
+            if (!IsXeFgInitWindowOpen())
+            {
+                gPsoOutsideInitSkipped.fetch_add(1u, std::memory_order_relaxed);
+                LayerRefused(kPsoOutsideInit, "outside_init", kLayers[i], caller);
+                return;
+            }
             ComPtr<IUnknown> identity;
             if (FAILED(device->QueryInterface(IID_PPV_ARGS(&identity))) || identity.Get() != gDeviceIdentity)
             { LayerRefused(kPsoDevice, "device", kLayers[i], caller); return; }
@@ -1969,6 +2007,14 @@ XEFG_CUDA_NOINLINE HRESULT HandleCreateComputePipelineStateProvider(
         gPsoHookProviderStrict.fetch_add(1u, std::memory_order_relaxed);
     else
         gPsoHookProviderLayered.fetch_add(1u, std::memory_order_relaxed);
+    if (!IsXeFgInitWindowOpen())
+    {
+        const SIZE_T bytes = (desc && desc->CS.pShaderBytecode) ? desc->CS.BytecodeLength : 0u;
+        const bool layerSized = std::any_of(std::begin(kLayers), std::end(kLayers),
+            [bytes](const Layer& layer) { return bytes != 0u && (bytes == layer.bytes || bytes == layer.ownBytes); });
+        LogPsoOutsideInitSkipped("compute", static_cast<uint64_t>(bytes), layerSized, caller);
+        return orig(self, desc, iid, out);
+    }
     return HandleComputePipelineStateCreation(self, desc, iid, out, caller, /*providerCaller=*/true, orig);
 }
 
@@ -2131,6 +2177,11 @@ XEFG_CUDA_NOINLINE HRESULT HandleCreatePipelineStateProvider(
 {
     ScopedPsoHookGuard guard;
     gPsoHookStreamProvider.fetch_add(1u, std::memory_order_relaxed);
+    if (!IsXeFgInitWindowOpen())
+    {
+        LogPsoOutsideInitSkipped("stream", desc ? static_cast<uint64_t>(desc->SizeInBytes) : 0u, false, caller);
+        return origStream(self, desc, iid, out);
+    }
 
     D3D12_COMPUTE_PIPELINE_STATE_DESC computeDesc{};
     StreamStop stop{};
@@ -2657,6 +2708,39 @@ void EndEval() noexcept
     tEvalEndPass = nullptr;
 }
 
+void BeginXeFgInit() noexcept
+{
+    uint32_t cur = gXeFgInitDepth.load(std::memory_order_acquire);
+    while (!gXeFgInitDepth.compare_exchange_weak(
+        cur, xefg_cuda_policy::NextInitDepthOnEnter(cur),
+        std::memory_order_acq_rel, std::memory_order_acquire))
+    {}
+}
+
+void EndXeFgInit() noexcept
+{
+    uint32_t cur = gXeFgInitDepth.load(std::memory_order_acquire);
+    while (cur > 0u && !gXeFgInitDepth.compare_exchange_weak(
+        cur, xefg_cuda_policy::NextInitDepthOnExit(cur),
+        std::memory_order_acq_rel, std::memory_order_acquire))
+    {}
+}
+
+bool IsXeFgInitActive() noexcept
+{
+    return IsXeFgInitWindowOpen();
+}
+
+void NotifySecondXeFgModule() noexcept
+{
+    gSecondXeFgModule.store(true, std::memory_order_release);
+}
+
+bool SecondXeFgModuleDetected() noexcept
+{
+    return gSecondXeFgModule.load(std::memory_order_acquire);
+}
+
 bool Enabled() noexcept
 {
     return gState.load(std::memory_order_acquire) == State::Active && gActive.load(std::memory_order_acquire);
@@ -2744,6 +2828,7 @@ void ResetPsoHookStats() noexcept
     gPsoHookStreamCompute.store(0, std::memory_order_relaxed);
     gPsoHookStreamProvider.store(0, std::memory_order_relaxed);
     gPsoHookStreamRefused.store(0, std::memory_order_relaxed);
+    gPsoOutsideInitSkipped.store(0, std::memory_order_relaxed);
     try
     {
         std::lock_guard lock(gPsoHookOtherCallersMutex);
@@ -2765,6 +2850,7 @@ PsoHookStats GetPsoHookStats() noexcept
     out.streamCompute = gPsoHookStreamCompute.load(std::memory_order_relaxed);
     out.streamProvider = gPsoHookStreamProvider.load(std::memory_order_relaxed);
     out.streamRefused = gPsoHookStreamRefused.load(std::memory_order_relaxed);
+    out.outsideInit = gPsoOutsideInitSkipped.load(std::memory_order_relaxed);
     try
     {
         std::lock_guard lock(gPsoHookOtherCallersMutex);

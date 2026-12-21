@@ -3,6 +3,7 @@
 #include "Log.h"
 #include "Util.h"
 #include "MfgPort/FallbackFlowScalePolicy.h"
+#include "MfgPort/Cuda/cuda_route.h"
 
 #include <algorithm>
 #include <atomic>
@@ -699,6 +700,7 @@ void XeFG::SetLoggingCallback(xefgd_handle_t context, xefgd_logging_level_t leve
 
 xefgd_result_t XeFG::Init(xefgd_handle_t context, const xefgd_init_params_t& params)
 {
+	xefg_cuda::ScopedXeFgInit initScope;
 	return api.init(context, &params);
 }
 

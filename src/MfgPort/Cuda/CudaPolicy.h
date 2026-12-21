@@ -70,6 +70,7 @@ namespace xefg_cuda_policy
 		uint64_t streamCompute{0};
 		uint64_t streamProvider{0};
 		uint64_t streamRefused{0};
+		uint64_t outsideInit{0};
 	};
 
 	inline std::string_view ExtractWhereModuleKey(std::string_view whereStr) noexcept
@@ -148,6 +149,11 @@ namespace xefg_cuda_policy
 		out += std::to_string(f.streamProvider);
 		out += ",\"stream_refused\":";
 		out += std::to_string(f.streamRefused);
+		if (f.outsideInit > 0u)
+		{
+			out += ",\"outside_init\":";
+			out += std::to_string(f.outsideInit);
+		}
 		out += '}';
 		return out;
 	}
@@ -589,6 +595,52 @@ namespace xefg_cuda_policy
 		if (calledFromFallback)
 			return ProviderCallerKind::ProviderLayered;
 		return ProviderCallerKind::Other;
+	}
+
+	// ---- P2 (7b98268): process-wide XeFG Init window gating for PSO recognition -------------------------
+	inline constexpr uint32_t kPsoOutsideInitMaxLogs = 4u;
+
+	inline constexpr bool ShouldRecognizePsoInInitWindow(uint32_t activeInitDepth) noexcept
+	{
+		return activeInitDepth > 0u;
+	}
+
+	inline constexpr uint32_t NextInitDepthOnEnter(uint32_t currentDepth) noexcept
+	{
+		return (currentDepth < 0xFFFFFFFFu) ? (currentDepth + 1u) : currentDepth;
+	}
+
+	inline constexpr uint32_t NextInitDepthOnExit(uint32_t currentDepth) noexcept
+	{
+		return (currentDepth > 0u) ? (currentDepth - 1u) : 0u;
+	}
+
+	inline constexpr bool ShouldOpenHostInitWindow(bool hostAttached, bool eatBindOk) noexcept
+	{
+		return hostAttached && eatBindOk;
+	}
+
+	inline std::string FormatPsoOutsideInitLogFields(
+		std::string_view api,
+		uint64_t bytes,
+		bool layerSized,
+		bool secondXeFgModule,
+		std::string_view caller)
+	{
+		std::string out;
+		out.reserve(160u);
+		out += "\"reason\":\"outside_init\",\"api\":\"";
+		out += SanitizeJsonStringValue(api);
+		out += "\",\"bytes\":";
+		out += std::to_string(bytes);
+		out += ",\"layer_sized\":";
+		out += layerSized ? "true" : "false";
+		out += ",\"second_xefg_module\":";
+		out += secondXeFgModule ? "true" : "false";
+		out += ",\"caller\":\"";
+		out += SanitizeJsonStringValue(caller);
+		out += '"';
+		return out;
 	}
 
 } // namespace xefg_cuda_policy

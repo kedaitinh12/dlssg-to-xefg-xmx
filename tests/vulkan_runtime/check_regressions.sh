@@ -1044,6 +1044,24 @@ assert "DescribeForXeFG(" in rv_p1b and "if (!desc || !ForXeFG(returnAddress))" 
 assert "GET_MODULE_HANDLE_EX_FLAG_PIN" in vk_p1b, "D3D12VulkanWmma.cpp must pin DLL before patching queue vtable"
 assert "GET_MODULE_HANDLE_EX_FLAG_PIN" in dg_p1b, "DispatchGraphDumper.h must pin DLL before patching device vtable"
 assert "HandleCreateComputePipelineStateOtherLayerSized(self, desc, iid, out, caller, orig)" in cr_p1, "layer-sized pipelines from callers outside the provider must still reach Recognize for their psorefused line"
+# P2 (7b98268): process-wide XeFG Init window gating + second_xefg_module wiring + outside-init skip logging
+xf_p2 = Path("$root/src/XeFG.cpp").read_text()
+ho_p2 = Path("$root/src/host/XeFgHost.cpp").read_text()
+assert "xefg_cuda::ScopedXeFgInit createScope;" in ho_p2, "host D3D12CreateContext must count as part of this dll's XeFG Init (pipelines may be created there)"
+assert "std::atomic<uint32_t> gXeFgInitDepth{0};" in cr_p1, "cuda_route.cpp must use a process-wide atomic counter gXeFgInitDepth (not thread_local)"
+assert "thread_local" not in cr_p1.split("gXeFgInitDepth")[0].splitlines()[-1], "gXeFgInitDepth must not be thread_local"
+assert "kPsoOutsideInit = 4" in cr_p1 and "cuda_pso_skipped" in cr_p1 and "outside_init" in cr_p1, "cuda_route.cpp must log PSOs skipped outside our mod Init window"
+assert "ShouldRecognizePsoInInitWindow(" in cr_p1, "cuda_route.cpp must gate PSO recognition through ShouldRecognizePsoInInitWindow"
+assert "xefg_cuda::ScopedXeFgInit initScope;" in xf_p2, "XeFG.cpp::Init must scope gXeFgInitDepth via ScopedXeFgInit"
+assert "xefg_cuda::NotifySecondXeFgModule();" in ho_p2, "XeFgHost.cpp must notify cuda_route on second_xefg_module"
+assert "xefg_cuda::ScopedXeFgInit initScope(hostAttached);" in ho_p2, "XeFgHost.cpp InitFromSwapChain* must scope gXeFgInitDepth only when hostAttached"
+assert "xefg_cuda::ScopedXeFgInit buildScope(hostAttached);" in ho_p2, "XeFgHost.cpp Impl_D3D12BuildPipelines must scope gXeFgInitDepth only when hostAttached"
+det_desc_body = ho_p2.split("xefg_swapchain_result_t Detour_D3D12InitFromSwapChainDesc(")[1].split("\n}\n")[0]
+assert "!gEatBindOk.load(std::memory_order_acquire)" in det_desc_body, "Detour_D3D12InitFromSwapChainDesc must pass through when second_xefg_module / !gEatBindOk"
+det_sc_body = ho_p2.split("xefg_swapchain_result_t Detour_D3D12InitFromSwapChain(")[1].split("\n}\n")[0]
+assert "!gEatBindOk.load(std::memory_order_acquire)" in det_sc_body, "Detour_D3D12InitFromSwapChain must pass through when second_xefg_module / !gEatBindOk"
+det_bp_body = ho_p2.split("xefg_swapchain_result_t Detour_D3D12BuildPipelines(")[1].split("\n}\n")[0]
+assert "!gEatBindOk.load(std::memory_order_acquire)" in det_bp_body, "Detour_D3D12BuildPipelines must pass through when second_xefg_module / !gEatBindOk"
 PY
 
 python3 "$root/tools/BuildHudShaders.py" --check

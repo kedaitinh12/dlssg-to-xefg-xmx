@@ -2500,6 +2500,7 @@ bool FrameGenerator::CreateContext()
 			psoDiag.streamCompute = psoHook.streamCompute;
 			psoDiag.streamProvider = psoHook.streamProvider;
 			psoDiag.streamRefused = psoHook.streamRefused;
+			psoDiag.outsideInit = psoHook.outsideInit;
 			Log::Info("pso_hook {}", xefg_cuda_policy::FormatPsoHookLogJson(psoDiag));
 		}
 		{
