@@ -14,6 +14,22 @@ namespace game_reads_done
 {
 
 inline constexpr uint64_t kSummaryIntervalMs = 10'000ull;
+inline constexpr uint32_t kFrameSlotCount = 3u;
+
+inline constexpr uint32_t NextFrameSlot(uint32_t current) noexcept
+{
+	return (current + 1u) % kFrameSlotCount;
+}
+
+inline constexpr uint32_t PrevFrameSlot(uint32_t current) noexcept
+{
+	return (current + kFrameSlotCount - 1u) % kFrameSlotCount;
+}
+
+inline constexpr bool ShouldUseCaptureList(bool hasCaptureList, bool isCopyCmdList) noexcept
+{
+	return hasCaptureList && !isCopyCmdList;
+}
 
 struct Inputs
 {

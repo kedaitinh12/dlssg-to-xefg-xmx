@@ -786,7 +786,7 @@ assert "game_reads_done" in mc_h
 
 eval_body = fg_cpp.split("NGXResult FrameGenerator::Evaluate(")[1].split("\n}\n")[0]
 assert eval_body.count("RealSourceForLaterEval(") == 3, f"expected 3 RealSourceForLaterEval calls in Evaluate, got {eval_body.count('RealSourceForLaterEval(')}"
-after_capture = eval_body.split("CaptureRealFrame(cmdList, params);")[1]
+after_capture = eval_body.split("CaptureRealFrame(cmdList, params, captureList);")[1]
 assert "Copy(cmdList, output, OutputState, backbuffer, BackbufferState)" not in after_capture, "no raw backbuffer Copy allowed after CaptureRealFrame"
 assert "Copy(cmdList, outputReal, OutputState, backbuffer, BackbufferState)" not in eval_body, "R1 must use RealSourceForLaterEval"
 assert "const_cast<NGXParameter&>(params).Set(\"OptiScaler.DLSSG.InputsCaptured\"" in eval_body
@@ -1000,6 +1000,21 @@ assert 'QueueHooks::NotifyOverlapDisarm("factor_changed");' in fg_o1a, "DLSS-G p
 assert 'QueueHooks::NotifyOverlapSkipPair();' in fg_o1a, "DLSS-G path must skip the pair (not disarm) on a history reset"
 assert 'NotifyOverlapDisarm("fg_reset")' not in fg_o1a, "a history reset must not disarm overlap for the whole session"
 assert 'QueueHooks::SetEvalInputsCaptured(cmdList,' in fg_o1a, "DLSS-G path must propagate game_reads_done inputsCaptured into QueueHooks"
+# P0: OptiScaler.DLSSG.CaptureList (D3D12 only; vkd3d interop never records into it), 3-slot frame ring, and O1a DLSS-G yield
+fgh_p0 = Path("$root/src/FrameGenerator.h").read_text()
+htph_p0 = Path("$root/src/HudTierPass.h").read_text()
+htpc_p0 = Path("$root/src/HudTierPass.cpp").read_text()
+assert 'params->Set("OptiScaler.DLSSG.SupportsCaptureList", 1);' in ex_o1a, "Exports.cpp must advertise OptiScaler.DLSSG.SupportsCaptureList = 1"
+assert "Frame frames[kFrameSlots];" in fgh_p0 and "Frame frames[2];" not in fgh_p0, "FrameGenerator.h must use 3-slot Frame frames[kFrameSlots]"
+assert "context->current ^ 1" not in fg_o1a and "context->current ^= 1" not in fg_o1a and "1u - context->current" not in fg_o1a, "FrameGenerator.cpp must have no 2-slot frame indexing left"
+assert '"OptiScaler.DLSSG.CaptureList"' in fg_o1a and '"OptiScaler.DLSSG.CaptureListUsed"' in fg_o1a, "FrameGenerator.cpp must read CaptureList and report CaptureListUsed"
+assert "QueueHooks::NotifyOptiScalerCaptureList();" in fg_o1a, "FrameGenerator.cpp must yield O1a DLSS-G when OptiScaler provides CaptureList"
+assert "ID3D12GraphicsCommandList* captureList = (!vkd3dInterop && game_reads_done::ShouldUseCaptureList(" in fg_o1a, "vkd3d interop must never record into OptiScaler's capture list (it belongs to vkd3d-proton's device)"
+assert "PrepareCapture(device.Get(), copyCmdList, backbuffer" in fg_o1a and "FlushCaptureCopies(copyCmdList," in fg_o1a, "CaptureRealFrame must record game-resource copies on copyCmdList"
+assert "ResampleDepthToMvSize(copyCmdList," in fg_o1a and "CaptureHalf(copyCmdList," in fg_o1a, "CaptureRealFrame must record depth resample and CaptureHalf on copyCmdList"
+assert "RecordMvEdgeFix(copyCmdList," in fg_o1a and "RecordUnjitterMotionVectors(copyCmdList," in fg_o1a, "CaptureRealFrame must record MV passes that read game mvecs on copyCmdList"
+assert "kToneMatchFrameSlots = 3u;" in htph_p0 and "frameSlot & 1u" not in htpc_p0, "HudTierPass must use 3-slot toneMatchOutput_ ring matching FrameGenerator"
+assert "void NotifyOptiScalerCaptureList()" in qh_o1a and '"optiscaler_overlap"' in qh_o1a, "QueueHooks.cpp must implement NotifyOptiScalerCaptureList yielding DLSS-G with optiscaler_overlap"
 PY
 
 python3 "$root/tools/BuildHudShaders.py" --check

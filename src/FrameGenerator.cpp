@@ -3054,7 +3054,8 @@ bool FrameGenerator::CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resou
 	return true;
 }
 
-void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params)
+bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params,
+	ID3D12GraphicsCommandList* captureList)
 {
 	static bool warnedCameraMotion = false;
 	if (params.GetOr<uint32_t>("DLSSG.CameraMotionIncluded", 1) == 0 && !std::exchange(warnedCameraMotion, true))
@@ -3403,7 +3404,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 
 	auto teardownContextForReplacement = [&](bool wasUsingWmmaBridge) {
 		if (!context)
-			return;
+			return false;
 		if (wasUsingWmmaBridge)
 		{
 			// Proactively evict shared texture imports from the WMMA bridge before ResetContext()
@@ -3458,7 +3459,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			const bool quiescent = D3D12VulkanWmma::IsQuiescent(&diag);
 			const auto action = VulkanPolicy::EvaluateWmmaExitWait(exitWaitFrames, elapsedMs, quiescent);
 			if (action == VulkanPolicy::WmmaExitWaitAction::Wait)
-				return;
+				return false;
 
 			if (action == VulkanPolicy::WmmaExitWaitAction::ProceedTimeout)
 			{
@@ -3485,7 +3486,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			Log::Info("Deferring XeFG context creation after WMMA teardown: skipping teardown frame + createDelayFrames={} ({} total frame(s) skipped)",
 				createDelayFrames, createDelayFrames + 1u);
 			// Do not decrement createDelayFrames on the teardown frame itself.
-			return;
+			return false;
 		}
 	}
 
@@ -3511,7 +3512,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 				diag.d3d12Completed, diag.lastSignaledBridgeFence, diag.pendingCount,
 				diag.busyRingSlots, diag.busyParkedAllocs, diag.lockContended ? "true" : "false");
 			D3D12VulkanWmma::LogPendingBatches("wmma_exit_phase1");
-			return;
+			return false;
 		}
 
 		logFormatTransition();
@@ -3535,7 +3536,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			{
 				Log::Info("Deferring XeFG context creation after WMMA teardown: skipping teardown frame + createDelayFrames={} ({} total frame(s) skipped)",
 					createDelayFrames, createDelayFrames + 1u);
-				return;
+				return false;
 			}
 		}
 	}
@@ -3544,20 +3545,20 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		settings.width == 0 || settings.height == 0)
 	{
 		createFailed = true;
-		return;
+		return false;
 	}
 
 	if (!context && !createFailed && createDelayFrames > 0u)
 	{
 		--createDelayFrames;
-		return;
+		return false;
 	}
 
 	if (!context && !createFailed)
 		createFailed = !CreateContext();
 
 	if (!context)
-		return;
+		return false;
 
 	bool wmmaLiveEnabled = UseWmma(settings.model);
 	if (wmmaLiveEnabled && xefg_wmma::IsNvidiaLinAlgDeferred())
@@ -3697,9 +3698,11 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		}
 	}
 
-	context->current ^= 1;
+	context->AdvanceSlot();
 	auto& frame = context->frames[context->current];
-	auto& previous = context->frames[context->current ^ 1];
+	auto& previous = context->frames[context->PrevIndex()];
+	// P0: record all game-resource reads onto OptiScaler.DLSSG.CaptureList when provided.
+	ID3D12GraphicsCommandList* const copyCmdList = captureList ? captureList : cmdList;
 
 	const xefgd_resource_t preBbSub = Subrect(params, kBackbufferSubrect, backbuffer);
 	const xefgd_resource_t preDepthSub = Subrect(params, kDepthSubrect, depth);
@@ -3764,38 +3767,38 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	}
 	PendingCaptureCopy pendingCopies[4]{};
 	UINT pendingCopyCount = 0;
-	bool captured = PrepareCapture(device.Get(), cmdList, backbuffer, BackbufferState, frame.backbuffer, "Backbuffer", pendingCopies, pendingCopyCount, wantShared);
+	bool captured = PrepareCapture(device.Get(), copyCmdList, backbuffer, BackbufferState, frame.backbuffer, "Backbuffer", pendingCopies, pendingCopyCount, wantShared);
 	frame.halved = false;
 	frame.padSplat = halfDecision.padSplat;
 	xefgd_2d_t halvedSize{};
 	if (!canCaptureHalf)
 	{
 		if (!wantResampleDepthToMv)
-			captured &= PrepareCapture(device.Get(), cmdList, depth, InputState, frame.depth, "Depth copy", pendingCopies, pendingCopyCount, wantShared, true, &frame.depthScratch, &frame.spareDepth);
-		captured &= PrepareCapture(device.Get(), cmdList, mvecs, InputState, frame.mvecs, "MVecs copy", pendingCopies, pendingCopyCount, wantShared, false, nullptr, &frame.spareMotion, needMvecsUav);
+			captured &= PrepareCapture(device.Get(), copyCmdList, depth, InputState, frame.depth, "Depth copy", pendingCopies, pendingCopyCount, wantShared, true, &frame.depthScratch, &frame.spareDepth);
+		captured &= PrepareCapture(device.Get(), copyCmdList, mvecs, InputState, frame.mvecs, "MVecs copy", pendingCopies, pendingCopyCount, wantShared, false, nullptr, &frame.spareMotion, needMvecsUav);
 	}
 	const bool hudlessCaptured = hudless &&
-		PrepareCapture(device.Get(), cmdList, hudless, InputState, frame.hudless, "HUDLess copy", pendingCopies, pendingCopyCount, wantShared);
+		PrepareCapture(device.Get(), copyCmdList, hudless, InputState, frame.hudless, "HUDLess copy", pendingCopies, pendingCopyCount, wantShared);
 	if (!hudlessCaptured && frame.hudless)
 	{
 		D3D12VulkanWmma::ForgetResource(frame.hudless.Get());
 		DeferredDestroy::Add(std::make_shared<ComPtr<ID3D12Resource>>(std::move(frame.hudless)));
 	}
-	FlushCaptureCopies(cmdList, pendingCopies, pendingCopyCount);
+	FlushCaptureCopies(copyCmdList, pendingCopies, pendingCopyCount);
 	if (wantResampleDepthToMv && captured)
 	{
-		resampledDepthToMv = ResampleDepthToMvSize(cmdList, depth, preDepthSub, preMvSub, mvecs->GetDesc(), wantShared, frame);
+		resampledDepthToMv = ResampleDepthToMvSize(copyCmdList, depth, preDepthSub, preMvSub, mvecs->GetDesc(), wantShared, frame);
 		if (!resampledDepthToMv)
 		{
 			PendingCaptureCopy depthFallback[1]{};
 			UINT depthFallbackCount = 0;
-			captured &= PrepareCapture(device.Get(), cmdList, depth, InputState, frame.depth, "Depth copy", depthFallback, depthFallbackCount, wantShared, true, &frame.depthScratch, &frame.spareDepth);
-			FlushCaptureCopies(cmdList, depthFallback, depthFallbackCount);
+			captured &= PrepareCapture(device.Get(), copyCmdList, depth, InputState, frame.depth, "Depth copy", depthFallback, depthFallbackCount, wantShared, true, &frame.depthScratch, &frame.spareDepth);
+			FlushCaptureCopies(copyCmdList, depthFallback, depthFallbackCount);
 		}
 	}
 	if (canCaptureHalf && captured)
 	{
-		if (CaptureHalf(cmdList, depth, mvecs, preBbSub.size, preDepthSub.base, preMvSub.base, depthInverted, frame, halvedSize))
+		if (CaptureHalf(copyCmdList, depth, mvecs, preBbSub.size, preDepthSub.base, preMvSub.base, depthInverted, frame, halvedSize))
 		{
 			frame.halved = true;
 			frame.padSplat = true;
@@ -3804,9 +3807,9 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		{
 			PendingCaptureCopy fallbackCopies[2]{};
 			UINT fallbackCount = 0;
-			captured &= PrepareCapture(device.Get(), cmdList, depth, InputState, frame.depth, "Depth copy", fallbackCopies, fallbackCount, wantShared, true, &frame.depthScratch, &frame.spareDepth);
-			captured &= PrepareCapture(device.Get(), cmdList, mvecs, InputState, frame.mvecs, "MVecs copy", fallbackCopies, fallbackCount, wantShared, false, nullptr, &frame.spareMotion, needMvecsUav);
-			FlushCaptureCopies(cmdList, fallbackCopies, fallbackCount);
+			captured &= PrepareCapture(device.Get(), copyCmdList, depth, InputState, frame.depth, "Depth copy", fallbackCopies, fallbackCount, wantShared, true, &frame.depthScratch, &frame.spareDepth);
+			captured &= PrepareCapture(device.Get(), copyCmdList, mvecs, InputState, frame.mvecs, "MVecs copy", fallbackCopies, fallbackCount, wantShared, false, nullptr, &frame.spareMotion, needMvecsUav);
+			FlushCaptureCopies(copyCmdList, fallbackCopies, fallbackCount);
 			frame.padSplat = halfDecision.smallInputs && paddedSplatOnRoute &&
 				splatPadOverride != xefg_splat_policy::SplatPadOverride::ForceOff;
 		}
@@ -4183,7 +4186,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			const uint32_t edgeFlags = (depthInverted ? MvEdgeFixPolicy::kFlagDepthInverted : 0u) |
 				(planes.ratioOnly ? MvEdgeFixPolicy::kFlagRatioOnly : 0u);
 
-			hudTierPass.RecordMvEdgeFix(cmdList,
+			hudTierPass.RecordMvEdgeFix(copyCmdList,
 				mvecs, InputState,
 				frame.depth.Get(), XeFGInputState,
 				frame.mvecs.Get(), XeFGInputState,
@@ -4224,7 +4227,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			const float deltaRawY = dpy / data.motionVectorScale[1];
 			if (std::isfinite(deltaRawX) && std::isfinite(deltaRawY))
 			{
-				hudTierPass.RecordUnjitterMotionVectors(cmdList, mvecs, InputState,
+				hudTierPass.RecordUnjitterMotionVectors(copyCmdList, mvecs, InputState,
 					frame.mvecs.Get(), XeFGInputState,
 					data.motionVectors.base.x, data.motionVectors.base.y,
 					data.motionVectors.size.x, data.motionVectors.size.y,
@@ -4258,6 +4261,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	context->batchGeneratedThrough = 0;
 	context->directOutput = false;
 	frame.valid = captured;
+	return (captureList != nullptr) && captured;
 }
 
 FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* output,
@@ -4422,7 +4426,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		};
 
 	xefgd_exec_params_t params{};
-	fill(context->frames[context->current ^ 1], params.prev);
+	fill(context->frames[context->PrevIndex()], params.prev);
 	fill(context->frames[context->current], params.next);
 	auto depthMvMatched = [](const xefgd_frame_t& f) noexcept -> bool {
 		if (!f.depth.pResource || !f.motionVectors.pResource)
@@ -4460,7 +4464,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	// batch on Vulkan hardware WMMA (16x16x16 SINT8->SINT32) with 1 fence bounce instead of D3D12 cs_6_6 DP4a.
 	if (useVulkanWmma && frameIndex == 1 && output != nullptr)
 	{
-		const Frame& prevFrame = context->frames[context->current ^ 1];
+		const Frame& prevFrame = context->frames[context->PrevIndex()];
 		const Frame& nextFrame = context->frames[context->current];
 		D3D12VulkanWmma::ContextSettings vkSettings{
 			settings.width, settings.height, settings.format, settings.initFlags, settings.uiMode, settings.model
@@ -4617,9 +4621,12 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			mfgIn.aliasesOutputReal = (output != nullptr && outputReal != nullptr && output == outputReal);
 			if (output != nullptr)
 			{
-				bool aliasOther = (output == backbuffer) ||
-					(output == context->frames[0].hudless.Get()) || (output == context->frames[1].hudless.Get()) ||
-					(output == context->frames[0].matchedHudless) || (output == context->frames[1].matchedHudless);
+				bool aliasOther = (output == backbuffer);
+				for (uint32_t i = 0; !aliasOther && i < Context::kFrameSlots; ++i)
+				{
+					if (output == context->frames[i].hudless.Get() || output == context->frames[i].matchedHudless)
+						aliasOther = true;
+				}
 				for (uint32_t i = 0; !aliasOther && i < MaxFrames; ++i)
 				{
 					if (output == context->outputs[i].Get())
@@ -5560,10 +5567,10 @@ void FrameGenerator::NativeExecBench::ResolvePair(ID3D12GraphicsCommandList* cmd
 }
 
 FrameGenerator::RealSourceRef FrameGenerator::RealSourceForLaterEval(
-	uint32_t evalFrameIndex, ID3D12Resource* gameBackbuffer) const noexcept
+	uint32_t evalFrameIndex, ID3D12Resource* gameBackbuffer, bool capturedOnSeparateList) const noexcept
 {
-	if (context && context->gameReadsDoneSet && evalFrameIndex > 1u &&
-		context->frames[context->current].backbuffer)
+	if (context && context->frames[context->current].backbuffer &&
+		(capturedOnSeparateList || (context->gameReadsDoneSet && evalFrameIndex > 1u)))
 	{
 		return { context->frames[context->current].backbuffer.Get(), XeFGInputState, true };
 	}
@@ -5614,7 +5621,19 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		// NGX param map is writable; upstream writes InputsCaptured the same way
 		const_cast<NGXParameter&>(params).Set("OptiScaler.DLSSG.InputsCaptured", val);
 	};
+	auto setCaptureListUsedParam = [&](uint32_t val) noexcept {
+		const_cast<NGXParameter&>(params).Set("OptiScaler.DLSSG.CaptureListUsed", val);
+	};
 	setInputsCapturedParam(0u);
+	setCaptureListUsedParam(0u);
+	auto* rawCaptureList = static_cast<ID3D12GraphicsCommandList*>(
+		params.GetOr<void*>("OptiScaler.DLSSG.CaptureList", nullptr));
+	// On vkd3d interop the mod records through xvk's lists, and OptiScaler's capture list belongs to
+	// vkd3d-proton's device: never record into it there (CaptureListUsed stays 0, OptiScaler falls back).
+	ID3D12GraphicsCommandList* captureList = (!vkd3dInterop && game_reads_done::ShouldUseCaptureList(
+		rawCaptureList != nullptr,
+		rawCaptureList != nullptr && rawCaptureList->GetType() == D3D12_COMMAND_LIST_TYPE_COPY))
+		? rawCaptureList : nullptr;
 
 	auto recordGameReadsDone = [&](const game_reads_done::Decision& dec, bool recordSet) noexcept {
 		if (lastGameReadsDoneReason == nullptr || std::strcmp(lastGameReadsDoneReason, dec.reason) != 0)
@@ -5662,6 +5681,8 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		lastOverlapMultiCount = earlyInterpEnabled ? earlyCount : 0u;
 	}
 
+	if (!vkd3dInterop && captureList != nullptr)
+		QueueHooks::NotifyOptiScalerCaptureList();
 	const bool queueProbeActive = earlyInterpEnabled && !vkd3dInterop && QueueHooks::IsProbeOrOverlapActive(/*isHost=*/false);
 	ComPtr<ID3D12GraphicsCommandList> probeUnwrappedCmdList;
 	if (queueProbeActive)
@@ -5774,7 +5795,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		if (queueProbeActive && context && context->pairValid)
 		{
 			const Frame& cf = context->frames[context->current];
-			const Frame& pf = context->frames[1u - context->current];
+			const Frame& pf = context->frames[context->PrevIndex()];
 			const bool allCopiesReady = cf.valid && pf.valid &&
 				cf.backbuffer != nullptr && cf.depth != nullptr && cf.mvecs != nullptr &&
 				pf.backbuffer != nullptr && pf.depth != nullptr && pf.mvecs != nullptr &&
@@ -5786,11 +5807,12 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	bool didOutputRealCopy = false;
 	bool didCaptureCopy = false;
 	bool didGeneratedCopy = false;
-	if (outputReal)
-	{
+	auto recordOutputRealCopy = [&](bool capturedOnSeparateList) noexcept {
+		if (!outputReal || didOutputRealCopy)
+			return;
 		if (earlyInterpEnabled && abProfiler.IsActive())
 			abProfiler.BeginStage(cmdList, earlyIndex - 1u, xefg_ab::StageSpan::OutputRealCopy);
-		const auto realSrc = RealSourceForLaterEval(earlyIndex, backbuffer);
+		const auto realSrc = RealSourceForLaterEval(earlyIndex, backbuffer, capturedOnSeparateList);
 		Copy(cmdList, outputReal, OutputState, realSrc.resource, realSrc.state);
 		if (realSrc.redirected)
 			gameReadsDoneTracker.RecordRedirectedReal();
@@ -5816,7 +5838,14 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 				mfgCopiesVerifier.lastSampleMs = evalNowMs;
 			}
 		}
-	}
+	};
+	const bool hasDepthAndMvecsEarly =
+		params.GetOr<ID3D12Resource*>("DLSSG.Depth", nullptr) != nullptr &&
+		params.GetOr<ID3D12Resource*>("DLSSG.MVecs", nullptr) != nullptr;
+	const bool deferOutputRealForCaptureList =
+		(outputReal != nullptr) && (earlyIndex == 1u) && earlyInterpEnabled && (captureList != nullptr) && hasDepthAndMvecsEarly;
+	if (outputReal && !deferOutputRealForCaptureList)
+		recordOutputRealCopy(/*capturedOnSeparateList=*/false);
 	const bool enableInterpFlag = params.GetOr<uint32_t>("DLSSG.EnableInterp", 1u) != 0u &&
 		params.GetOr<uint32_t>("DLSSG.OutputDisableInterpolation", 0u) == 0u;
 	const bool resetFlag = params.GetOr<uint32_t>("DLSSG.Reset", 0u) != 0u;
@@ -5934,16 +5963,19 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	}
 
 	bool vramGuarded = vramGuard.active;
+	bool usedCaptureList = false;
 	if (frameIndex == 1)
 	{
 		HangWatchdog::Beat("DX12::CaptureRealFrame", true);
 		vramGuarded = PollVramGuard(requestedCount);
 		if (abProfiler.IsActive())
 			abProfiler.BeginStage(cmdList, frameIndex - 1u, xefg_ab::StageSpan::Capture);
-		CaptureRealFrame(cmdList, params);
+		usedCaptureList = CaptureRealFrame(cmdList, params, captureList);
 		if (abProfiler.IsActive())
 			abProfiler.EndStage(cmdList, frameIndex - 1u, xefg_ab::StageSpan::Capture);
 		didCaptureCopy = true;
+		if (deferOutputRealForCaptureList)
+			recordOutputRealCopy(usedCaptureList);
 	}
 	else
 	{
@@ -6183,14 +6215,16 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		grdIn.vkd3d = vkd3dInterop;
 
 		const auto grdDec = game_reads_done::Decide(grdIn);
+		const bool inputsCapturedOk = usedCaptureList || grdDec.done;
 		if (context)
 		{
-			context->gameReadsDoneSet = grdDec.done;
-			context->gameReadsDoneReason = grdDec.reason;
+			context->gameReadsDoneSet = inputsCapturedOk;
+			context->gameReadsDoneReason = usedCaptureList ? "capture_list" : grdDec.reason;
 		}
-		pairGameReadsDoneSet = grdDec.done;
+		pairGameReadsDoneSet = inputsCapturedOk;
 		pairGameReadsDoneGen = context ? context->gameReadsDoneGen : 0u;
-		setInputsCapturedParam(grdDec.done ? 1u : 0u);
+		setInputsCapturedParam(inputsCapturedOk ? 1u : 0u);
+		setCaptureListUsedParam(usedCaptureList ? 1u : 0u);
 		recordGameReadsDone(grdDec, /*recordSet=*/true);
 		if (queueProbeActive)
 		{
@@ -6199,7 +6233,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 			if (allCopiesReady)
 			{
 				const Frame& cf = context->frames[context->current];
-				const Frame& pf = context->frames[1u - context->current];
+				const Frame& pf = context->frames[context->PrevIndex()];
 				allCopiesReady = cf.valid && pf.valid &&
 					cf.backbuffer != nullptr && cf.depth != nullptr && cf.mvecs != nullptr &&
 					pf.backbuffer != nullptr && pf.depth != nullptr && pf.mvecs != nullptr &&
@@ -6360,7 +6394,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 			if (Plugin::options.ghostClamp.load(std::memory_order_relaxed) && hudTierPass.Available() && hudTierPass.HasGhostClamp())
 			{
 				const Frame& curFrame = context->frames[context->current];
-				const Frame& prevFrame = context->frames[1u - context->current];
+				const Frame& prevFrame = context->frames[context->PrevIndex()];
 				ID3D12Resource* clampTarget = context->directOutput
 					? (HudTierPass::IsUavCompatibleFormat(output->GetDesc().Format) ? output : nullptr)
 					: (context->outputs[frameIndex - 1] != nullptr
@@ -6459,7 +6493,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 				if (context->hasOutputInterpolatedSubrect &&
 					VulkanPolicy::IsStrictSubrect(context->outputInterpolatedSubrect, outW, outH))
 				{
-					const auto borderSrc = RealSourceForLaterEval(frameIndex, backbuffer);
+					const auto borderSrc = RealSourceForLaterEval(frameIndex, backbuffer, usedCaptureList);
 					if (borderSrc.resource && output != borderSrc.resource)
 					{
 						const auto bbDesc = borderSrc.resource->GetDesc();
@@ -6494,7 +6528,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		else
 		{
 			Log::ScopedDredEvent dredSkipCopy(cmdList, L"dlssg-to-xefg: skip-copy");
-			const auto skipSrc = RealSourceForLaterEval(frameIndex, backbuffer);
+			const auto skipSrc = RealSourceForLaterEval(frameIndex, backbuffer, usedCaptureList);
 			Copy(cmdList, output, OutputState, skipSrc.resource, skipSrc.state);
 			if (skipSrc.redirected)
 				gameReadsDoneTracker.RecordRedirectedSkip();

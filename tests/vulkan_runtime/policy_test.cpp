@@ -9514,6 +9514,29 @@ int main()
 			CHECK(stDlssg.find("\"host\":false") != std::string::npos);
 			CHECK(stDlssg.find("\"released_early\":10") != std::string::npos);
 		}
+		// 4i. P0 CaptureList: 3-slot ring invariant + O1a DLSS-G yield (Host unaffected)
+		{
+			CHECK(game_reads_done::kFrameSlotCount == 3u);
+			uint32_t cur = 0u;
+			for (uint32_t step = 0u; step < 9u; ++step)
+			{
+				const uint32_t prev = game_reads_done::PrevFrameSlot(cur);
+				const uint32_t next = game_reads_done::NextFrameSlot(cur);
+				CHECK(next != cur && next != prev && prev != cur);
+				CHECK(game_reads_done::PrevFrameSlot(next) == cur);
+				cur = next;
+			}
+			CHECK(game_reads_done::ShouldUseCaptureList(/*hasCaptureList=*/true, /*isCopyCmdList=*/false));
+			CHECK(!game_reads_done::ShouldUseCaptureList(/*hasCaptureList=*/false, /*isCopyCmdList=*/false));
+			CHECK(!game_reads_done::ShouldUseCaptureList(/*hasCaptureList=*/true, /*isCopyCmdList=*/true));
+			// OptiScaler CaptureList yields O1a DLSS-G even when mode=2 or env=1, but never affects Host
+			CHECK(!IsOverlapEnabledForRoute(2, -1, /*isHost=*/false, /*optiScalerCaptureListSeen=*/true));
+			CHECK(!IsOverlapEnabledForRoute(2, 1, /*isHost=*/false, /*optiScalerCaptureListSeen=*/true));
+			CHECK(IsOverlapEnabledForRoute(2, -1, /*isHost=*/true, /*optiScalerCaptureListSeen=*/true));
+			CHECK(IsOverlapEnabledForRoute(1, -1, /*isHost=*/true, /*optiScalerCaptureListSeen=*/true));
+			CHECK(FormatOffJson("optiscaler_overlap", false) ==
+			      "overlap {\"state\":\"off\",\"host\":false,\"reason\":\"optiscaler_overlap\"}");
+		}
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

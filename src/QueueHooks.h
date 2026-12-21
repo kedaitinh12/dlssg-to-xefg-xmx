@@ -31,6 +31,8 @@ namespace QueueHooks
 	// History reset: skip the early release of the current pair only (stays armed).
 	void NotifyOverlapSkipPair() noexcept;
 	void NotifyOverlapDisarm(const char* reason) noexcept;
+	// P0: OptiScaler provided CaptureList on the DLSS-G path; yield O1a DLSS-G to OptiScaler overlap (Host unaffected).
+	void NotifyOptiScalerCaptureList() noexcept;
 	// v17r123 teardown rule: waitThread=true only from NVSDK_NGX_D3D12_Shutdown / context destroy;
 	// waitThread=false from DllMain / ~LogSession (sets stopEvent and intentionally leaks D3D12 objects).
 	void ShutdownOverlap(bool waitThread) noexcept;

@@ -101,9 +101,12 @@ private:
 		ComPtr<ID3D12Resource> outputs[MaxFrames];
 		xefgd_2d_t outputBases[MaxFrames]{};
 
-		// Ping-ponged between the previous and the current real frame
-		Frame frames[2];
+		// 3-slot ring so CaptureList can capture frame N+1 while pair (N-1, N) is still executing on the FG queue
+		static constexpr uint32_t kFrameSlots = game_reads_done::kFrameSlotCount;
+		Frame frames[kFrameSlots];
 		uint32_t current = 0;
+		uint32_t PrevIndex() const noexcept { return game_reads_done::PrevFrameSlot(current); }
+		uint32_t AdvanceSlot() noexcept { current = game_reads_done::NextFrameSlot(current); return current; }
 
 		// The previous and the current real frame can be interpolated
 		bool pairValid = false;
@@ -227,7 +230,8 @@ private:
 		const D3D12_RESOURCE_DESC& mvDesc, bool wantShared, Frame& frame);
 	bool CreateContext();
 	bool PollVramGuard(uint32_t requestedCount) noexcept;
-	void CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params);
+	bool CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params,
+		ID3D12GraphicsCommandList* captureList = nullptr);
 	InterpolateResult Interpolate(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* output,
 		D3D12_RESOURCE_DESC outputDesc, uint32_t frameIndex, uint32_t frameCount,
 		float interpolationTime = 0.0f, bool callerRecording = false,
@@ -371,7 +375,8 @@ private:
 		D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
 		bool redirected = false;
 	};
-	RealSourceRef RealSourceForLaterEval(uint32_t evalFrameIndex, ID3D12Resource* gameBackbuffer) const noexcept;
+	RealSourceRef RealSourceForLaterEval(uint32_t evalFrameIndex, ID3D12Resource* gameBackbuffer,
+		bool capturedOnSeparateList = false) const noexcept;
 	uint64_t nextGameReadsDoneGen = 0;
 	bool pairGameReadsDoneSet = false;
 	uint64_t pairGameReadsDoneGen = 0;

@@ -223,7 +223,8 @@ private:
 	uint32_t toneMatchDescCursor_ = 0;
 	Microsoft::WRL::ComPtr<ID3D12Resource> toneMatchHistogram_;   // 3 * 256 * 1024 * 4 = 3 MiB
 	Microsoft::WRL::ComPtr<ID3D12Resource> toneMatchLut_;         // 3 * 256 * 4 = 3 KiB
-	Microsoft::WRL::ComPtr<ID3D12Resource> toneMatchOutput_[2];   // Ping-pong matched HUDless (slot 0 / 1)
+	static constexpr uint32_t kToneMatchFrameSlots = 3u;
+	Microsoft::WRL::ComPtr<ID3D12Resource> toneMatchOutput_[kToneMatchFrameSlots]; // 3-slot matched HUDless ring
 	DXGI_FORMAT toneMatchFormat_ = DXGI_FORMAT_UNKNOWN;
 	bool toneMatchShared_ = false;
 	std::shared_ptr<ToneMatchCompileJob> toneMatchCompileJob_;

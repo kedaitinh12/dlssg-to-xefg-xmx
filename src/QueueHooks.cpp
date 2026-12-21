@@ -210,6 +210,8 @@ namespace
 		std::atomic<HostProbeSummaryCallbackFn> hostSummaryCallback{ nullptr };
 		std::atomic<bool> isHostMode{ false };
 		std::atomic<bool> hasPresent{ false };
+		std::atomic<bool> optiScalerCaptureListSeen{ false };
+		std::atomic<bool> optiScalerYieldLogged{ false };
 		std::atomic<uint64_t> knownGameQueue{ 0 };
 
 		std::mutex probeMutex;
@@ -488,6 +490,13 @@ namespace
 	{
 		auto& s = State();
 		auto& ov = s.overlap;
+
+		if (!isHost && s.optiScalerCaptureListSeen.load(std::memory_order_acquire))
+		{
+			if (!s.optiScalerYieldLogged.exchange(true, std::memory_order_acq_rel))
+				Log::Info("{}", OverlapPolicy::FormatOffJson("optiscaler_overlap", /*isHost=*/false));
+			return false;
+		}
 
 		ComPtr<ID3D12Device> nativeDev;
 		ID3D12Fence* rawFenceB = nullptr;
@@ -1108,7 +1117,8 @@ bool IsOverlapEnabled(bool isHost) noexcept
 				dlssgOverride = (parsed != 0) ? 1 : 0;
 		}
 	}
-	return OverlapPolicy::IsOverlapEnabledForRoute(mode, dlssgOverride, isHost);
+	const bool yieldedToOptiScaler = !isHost && State().optiScalerCaptureListSeen.load(std::memory_order_acquire);
+	return OverlapPolicy::IsOverlapEnabledForRoute(mode, dlssgOverride, isHost, yieldedToOptiScaler);
 }
 
 bool IsProbeOrOverlapActive(bool isHost) noexcept
@@ -1170,6 +1180,37 @@ void NotifyOverlapDisarm(const char* reason) noexcept
 	}
 	if (didDisarm)
 		Log::Info("{}", OverlapPolicy::FormatDisarmJson(reason, armedHostCopy));
+}
+
+void NotifyOptiScalerCaptureList() noexcept
+{
+	auto& s = State();
+	if (s.optiScalerCaptureListSeen.load(std::memory_order_acquire))
+		return;
+	const bool dlssgWasEnabled = IsOverlapEnabled(/*isHost=*/false) && !WineCompat::IsWineOrProton();
+	s.optiScalerCaptureListSeen.store(true, std::memory_order_release);
+	auto& ov = s.overlap;
+	bool didDisarmDlssg = false;
+	if (ov.armed.load(std::memory_order_acquire))
+	{
+		std::lock_guard lock(ov.mutex);
+		if (!ov.armedHost && ov.sm.armed)
+		{
+			didDisarmDlssg = ov.sm.Disarm("optiscaler_overlap");
+			if (didDisarmDlssg)
+				ov.armed.store(false, std::memory_order_release);
+		}
+	}
+	if (didDisarmDlssg)
+	{
+		s.optiScalerYieldLogged.store(true, std::memory_order_release);
+		Log::Info("{}", OverlapPolicy::FormatOffJson("optiscaler_overlap", /*isHost=*/false));
+	}
+	else if (dlssgWasEnabled && !s.isHostMode.load(std::memory_order_acquire) &&
+	         !s.optiScalerYieldLogged.exchange(true, std::memory_order_acq_rel))
+	{
+		Log::Info("{}", OverlapPolicy::FormatOffJson("optiscaler_overlap", /*isHost=*/false));
+	}
 }
 
 void ShutdownOverlap(bool waitThread) noexcept

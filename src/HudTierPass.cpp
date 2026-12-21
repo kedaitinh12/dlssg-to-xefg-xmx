@@ -3182,12 +3182,12 @@ void HudTierPass::StopBilateralCompile() noexcept
 
 void HudTierPass::ReleaseToneMapMatchResources() noexcept
 {
-	if (toneMatchOutput_[0])
-		D3D12VulkanWmma::ForgetResource(toneMatchOutput_[0].Get());
-	if (toneMatchOutput_[1])
-		D3D12VulkanWmma::ForgetResource(toneMatchOutput_[1].Get());
-	DeferRelease(toneMatchOutput_[0]);
-	DeferRelease(toneMatchOutput_[1]);
+	for (uint32_t s = 0; s < kToneMatchFrameSlots; ++s)
+	{
+		if (toneMatchOutput_[s])
+			D3D12VulkanWmma::ForgetResource(toneMatchOutput_[s].Get());
+		DeferRelease(toneMatchOutput_[s]);
+	}
 	DeferRelease(toneMatchHistogram_);
 	DeferRelease(toneMatchLut_);
 	DeferRelease(bilateralStats_);
@@ -3399,7 +3399,7 @@ bool HudTierPass::EnsureBilateralMatchReady(ID3D12Device* device, DXGI_FORMAT ba
 			return false;
 	}
 
-	// Reuse toneMatchHeap_ & toneMatchOutput_[0..1] (allocating them if 1D LUT wasn't created first).
+	// Reuse toneMatchHeap_ & toneMatchOutput_[0..2] (allocating them if 1D LUT wasn't created first).
 	if (!toneMatchResReady_ || toneMatchFormat_ != outFmt || toneMatchShared_ != wantShared)
 	{
 		ReleaseToneMapMatchResources();
@@ -3423,7 +3423,7 @@ bool HudTierPass::EnsureBilateralMatchReady(ID3D12Device* device, DXGI_FORMAT ba
 		texDesc.SampleDesc.Count = 1;
 		texDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
 		const D3D12_HEAP_FLAGS heapFlags = wantShared ? D3D12_HEAP_FLAG_SHARED : D3D12_HEAP_FLAG_NONE;
-		for (uint32_t s = 0; s < 2; ++s)
+		for (uint32_t s = 0; s < kToneMatchFrameSlots; ++s)
 		{
 			if (FAILED(device->CreateCommittedResource(&defaultHeap, heapFlags, &texDesc,
 				D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
@@ -3668,7 +3668,7 @@ bool HudTierPass::EnsureToneMapMatchReady(ID3D12Device* device, DXGI_FORMAT back
 	texDesc.SampleDesc.Count = 1;
 	texDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
 	const D3D12_HEAP_FLAGS heapFlags = wantShared ? D3D12_HEAP_FLAG_SHARED : D3D12_HEAP_FLAG_NONE;
-	for (uint32_t s = 0; s < 2; ++s)
+	for (uint32_t s = 0; s < kToneMatchFrameSlots; ++s)
 	{
 		if (FAILED(device->CreateCommittedResource(&defaultHeap, heapFlags, &texDesc,
 			D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
@@ -3700,7 +3700,7 @@ ID3D12Resource* HudTierPass::RecordToneMapMatch(ID3D12GraphicsCommandList* cmdLi
 
 	if (wantBilateral && EnsureBilateralMatchReady(device_.Get(), bbDesc.Format, wantShared))
 	{
-		const uint32_t slot = frameSlot & 1u;
+		const uint32_t slot = frameSlot % kToneMatchFrameSlots;
 		ID3D12Resource* outTex = toneMatchOutput_[slot].Get();
 		if (!outTex)
 			return nullptr;
@@ -3806,7 +3806,7 @@ ID3D12Resource* HudTierPass::RecordToneMapMatch(ID3D12GraphicsCommandList* cmdLi
 		return nullptr;
 	activeToneMapMode_ = 1;
 
-	const uint32_t slot = frameSlot & 1u;
+	const uint32_t slot = frameSlot % kToneMatchFrameSlots;
 	ID3D12Resource* outTex = toneMatchOutput_[slot].Get();
 	if (!outTex)
 		return nullptr;

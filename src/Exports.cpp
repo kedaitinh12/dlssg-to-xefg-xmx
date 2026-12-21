@@ -443,6 +443,7 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_PopulateParameters_Impl(NGXParameter* param
 	params->Set("DLSSG.EstimateVRAMCallback", reinterpret_cast<void*>(&EstimateVRAMCallback));
 	params->Set("DLSSG.MultiFrameCountMax", (int)FrameGenerator::MaxFrames);
 	params->Set("DLSSG.SupportsInterpolationTime", XeFG::SupportsInterpolationTime() ? 1 : 0);
+	params->Set("OptiScaler.DLSSG.SupportsCaptureList", 1);
 
 	return NGX_SUCCESS;
 }

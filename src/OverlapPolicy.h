@@ -74,10 +74,13 @@ namespace OverlapPolicy
 	//   overlapMode: 0 = off, 1 = host only, 2 = host + DLSS-G
 	//   dlssgEnvOverride: -1 = unset, 0 = XEFG_OVERLAP_DLSSG=0, 1 = XEFG_OVERLAP_DLSSG=1
 	// Host route is controlled solely by overlapMode >= 1 (XEFG_OVERLAP=1 stays host-only).
-	inline constexpr bool IsOverlapEnabledForRoute(int overlapMode, int dlssgEnvOverride, bool isHost) noexcept
+	inline constexpr bool IsOverlapEnabledForRoute(
+		int overlapMode, int dlssgEnvOverride, bool isHost, bool optiScalerCaptureListSeen = false) noexcept
 	{
 		if (isHost)
 			return overlapMode >= 1;
+		if (optiScalerCaptureListSeen)
+			return false;
 		if (dlssgEnvOverride >= 0)
 			return dlssgEnvOverride != 0;
 		return overlapMode >= 2;
