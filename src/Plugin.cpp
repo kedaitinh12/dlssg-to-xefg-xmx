@@ -2531,7 +2531,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 		if (overlapIntExplicit)
 			Plugin::options.overlapMode.store(std::clamp(ovInt, 0, 2), std::memory_order_relaxed);
 		else
-			Plugin::options.overlapMode.store(getBoolSetting("Overlap", true) ? 1 : 0, std::memory_order_relaxed);
+			Plugin::options.overlapMode.store(getBoolSetting("Overlap", true) ? 2 : 0, std::memory_order_relaxed);
 	}
 	Plugin::options.logging = getBoolSetting("Logging", Plugin::options.logging);
 	Log::SetEnabled(Plugin::options.logging);

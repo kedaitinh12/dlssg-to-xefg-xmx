@@ -967,7 +967,7 @@ for tok in ("ABPerEvalSerial", "a_b_per_eval_serial", "bPerEval", "b_per_eval",
     assert tok in qpp_v129, f"missing v17r129 QueueProbePolicy token: {tok}"
 assert "a_b_per_eval_serial" in bat_v129 and "b_per_eval" in bat_v129, "xefg_queue_probe_test.bat must parse a_b_per_eval_serial and b_per_eval"
 
-# O1a: D3D12 host queue overlap (host on by default, DLSS-G opt-in, 7 arm conditions, native fence F, lifetime mirror, v17r123 exit rule)
+# O1a: D3D12 host queue overlap (on by default on host and DLSS-G, 7 arm conditions, native fence F, lifetime mirror, v17r123 exit rule)
 op_o1a = Path("$root/src/OverlapPolicy.h").read_text()
 qh_o1a = Path("$root/src/QueueHooks.cpp").read_text()
 ph_o1a = Path("$root/src/Plugin.h").read_text()
@@ -978,8 +978,8 @@ lg_o1a = Path("$root/src/Log.cpp").read_text()
 nt_o1a = Path("$root/NOTICE.md").read_text()
 fg_o1a = Path("$root/src/FrameGenerator.cpp").read_text()
 assert "std::atomic_int32_t overlapDlssgOverride = -1;" in ph_o1a, "Plugin.h must default overlapDlssgOverride to -1"
-assert 'getBoolSetting("Overlap", true)' in pc_o1a and 'getIntSetting("Overlap"' in pc_o1a, "Plugin.cpp must support Overlap=0/1/2 and bool fallback defaulting to host overlap on"
-assert "std::atomic_int32_t overlapMode = 1;" in ph_o1a, "host overlap must be on by default; the DLSS-G route stays opt-in"
+assert 'getBoolSetting("Overlap", true) ? 2 : 0' in pc_o1a and 'getIntSetting("Overlap"' in pc_o1a, "Plugin.cpp must support Overlap=0/1/2 and bool fallback defaulting to overlap on for both routes"
+assert "std::atomic_int32_t overlapMode = 2;" in ph_o1a, "overlap must be on by default on the host and DLSS-G routes"
 assert 'L"XEFG_OVERLAP_DLSSG"' in pc_o1a and 'L"XEFG_OVERLAP_DLSSG"' in qh_o1a, "XEFG_OVERLAP_DLSSG separate flag must be wired in Plugin.cpp and QueueHooks.cpp"
 assert "b_not_on_fgq" in op_o1a and "value_mismatch" in op_o1a, "OverlapPolicy.h must enforce all 7 arm conditions"
 assert "ShouldRewriteGameWaitB()" in qh_o1a, "QueueHooks.cpp must only rewrite Wait fence when armed"
