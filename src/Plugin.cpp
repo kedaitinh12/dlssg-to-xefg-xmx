@@ -4,6 +4,7 @@
 #include "PluginDiagnostics.h"
 #include "EnvOverridePolicy.h"
 #include "OverlapPolicy.h"
+#include "QueueHooks.h"
 #include "PluginStatusPolicy.h"
 #include "MfgKernels.h"
 #include "D3D12VulkanWmma.h"
@@ -905,6 +906,12 @@ namespace
 					   "- Fallback (DP4a): Safest backup if a game freezes or crashes (no need to delete folders).\n"
 					   "- XMX Port: Stock D3D12 DXIL ported model (original shaders, no WMMA or dot4 override).\n"
 					   "- DP4A Performance: Model 18 with ShareFlows, FlowUp, and padded splat (no matrix cores; recommended for RDNA 2).");
+			if (const auto* overlapHint = QueueHooks::OverlapLatchHint())
+			{
+				Yellow(overlapHint);
+				if (api->Button("Retry next launch##OverlapRetry"))
+					QueueHooks::RetryOverlapNextLaunch();
+			}
 			if (path == (int32_t)Plugin::Path::Dp4aPerformance)
 			{
 				const auto hint = xefg_dp4a_perf::GetMenuHint();

@@ -35,7 +35,8 @@ namespace
 
 	std::mutex gLatchMutex;
 	bool gLatchInitialized = false;
-	xefg_crash_latch::CrashLatchKey gLatchKey{};
+	xefg_crash_latch::CrashLatchSession gLatchSession{};
+	std::atomic<bool> gCountPending{ false };
 	LatchTracker gLatchTracker{};
 	std::string gFallbackReason;
 	uint32_t gConsecutiveFailures = 0u;   // guarded by gLatchMutex
@@ -158,7 +159,7 @@ void InitCrashLatch(const LUID& adapterLuid, uint32_t deviceId) noexcept
 	try
 	{
 		std::scoped_lock lock(gLatchMutex);
-		if (gLatchInitialized)
+		if (gLatchInitialized || !deviceId)
 			return;
 		gLatchInitialized = true;
 
@@ -185,20 +186,20 @@ void InitCrashLatch(const LUID& adapterLuid, uint32_t deviceId) noexcept
 			}
 		}
 
-		// Save key before the LatchedOff early return so RetryAfterLatch() can re-arm the latch properly.
-		gLatchKey = curKey;
-
-		const auto decision = xefg_crash_latch::EvaluateCrashLatch(stored, curKey, forceOverride);
+		const auto decision = gLatchSession.Begin(stored, curKey, forceOverride);
 		if (decision == xefg_crash_latch::CrashLatchDecision::LatchedOff)
 		{
 			char devHex[16]{};
 			std::snprintf(devHex, sizeof(devHex), "0x%04x", curKey.deviceId);
+			gCountPending.store(!gLatchSession.Hard(), std::memory_order_release);
 			gLatchedOff.store(true, std::memory_order_release);
 			EmitLog("dp4a_performance",
-				FormatDp4aPerfStateLog("latched_off", "previous_session_crashed") +
+				FormatDp4aPerfStateLog("latched_off", "previous_session_crashed") + gLatchSession.Fields() +
 				",\"device\":\"" + std::string(devHex) + "\",\"driver\":\"" + curKey.driverVersion + "\"");
 			return;
 		}
+		if (decision == xefg_crash_latch::CrashLatchDecision::AutoRetry)
+			EmitLog("dp4a_performance", "\"state\":\"auto_retry\"" + gLatchSession.Fields());
 		if (decision == xefg_crash_latch::CrashLatchDecision::ForceOverride)
 		{
 			EmitLog("dp4a_performance", FormatDp4aPerfStateLog("force_override", "xefg_dp4a_performance_force"));
@@ -236,6 +237,9 @@ bool RetryAfterLatch() noexcept
 		wasFallenBack = gFallenBack.load(std::memory_order_acquire);
 		if (!wasLatched && !wasFallenBack)
 			return false;
+		gCountPending.store(false, std::memory_order_release);
+		gLatchSession.Reset();
+		DeleteCrashLatchFile();
 		gLatchedOff.store(false, std::memory_order_release);
 		gFallenBack.store(false, std::memory_order_release);
 		gFallbackReason.clear();
@@ -246,7 +250,6 @@ bool RetryAfterLatch() noexcept
 		gLoggedFellBack.store(false, std::memory_order_release);
 		gObservedBits.store(0u, std::memory_order_release);
 	}
-	DeleteCrashLatchFile();
 	try
 	{
 		EmitLog("dp4a_performance",
@@ -261,10 +264,17 @@ bool RetryAfterLatch() noexcept
 void NoteExecuteOutcome(bool dp4aPerfActive, bool anyFeatureActive, bool executeFailed, bool guardException) noexcept
 {
 	if (!dp4aPerfActive)
+	{
+		// Called only for a requested Performance path degraded to Fallback.
+		if (gCountPending.exchange(false, std::memory_order_acq_rel))
+		{
+			std::scoped_lock lock(gLatchMutex);
+			gLatchSession.CountFallback(WriteCrashLatchFile);
+		}
 		return;
+	}
 
 	LatchAction action = LatchAction::None;
-	xefg_crash_latch::CrashLatchKey keyCopy{};
 	ExecuteFallbackDecision fb{};
 	{
 		std::scoped_lock lock(gLatchMutex);
@@ -280,14 +290,14 @@ void NoteExecuteOutcome(bool dp4aPerfActive, bool anyFeatureActive, bool execute
 				gFallbackReason = fb.reason;
 		}
 		action = gLatchTracker.OnExecute(anyFeatureActive, fb.shouldFallBack);
-		if (action == LatchAction::Arm)
-			keyCopy = gLatchKey;
+		if (action == LatchAction::Arm && gLatchSession.record.key.Valid())
+			WriteCrashLatchFile(gLatchSession.Arm());
+		else if (action == LatchAction::Disarm)
+		{
+			DeleteCrashLatchFile();
+			gLatchSession.Reset();
+		}
 	}
-
-	if (action == LatchAction::Arm && keyCopy.Valid())
-		WriteCrashLatchFile({ true, keyCopy });
-	else if (action == LatchAction::Disarm)
-		DeleteCrashLatchFile();
 
 	if (fb.shouldFallBack && !gLoggedFellBack.exchange(true, std::memory_order_acq_rel))
 	{
@@ -303,13 +313,12 @@ void NoteExecuteOutcome(bool dp4aPerfActive, bool anyFeatureActive, bool execute
 
 void NotifyCleanExit() noexcept
 {
-	LatchAction action = LatchAction::None;
+	std::scoped_lock lock(gLatchMutex);
+	if (gLatchTracker.OnCleanExit() == LatchAction::Disarm)
 	{
-		std::scoped_lock lock(gLatchMutex);
-		action = gLatchTracker.OnCleanExit();
-	}
-	if (action == LatchAction::Disarm)
 		DeleteCrashLatchFile();
+		gLatchSession.Reset();
+	}
 }
 
 void UpdateRuntimeStatus(bool shareFlows, bool flowUp, bool paddedSplat,
@@ -399,15 +408,16 @@ std::string GetMenuHint() noexcept
 	{
 		const bool latched = IsLatchedOff();
 		const bool fellBack = IsFallenBack();
-		if (latched || fellBack)
+		if (latched)
 		{
-			std::string reason;
-			if (fellBack)
-			{
-				std::scoped_lock lock(gLatchMutex);
-				reason = gFallbackReason;
-			}
-			return FormatDegradedMenuHint(latched, fellBack, reason);
+			std::scoped_lock lock(gLatchMutex);
+			return gLatchSession.Hard() ? "DP4A Performance paused (crashed again, press Retry)"
+				: "DP4A Performance paused (retrying after 2 sessions)";
+		}
+		if (fellBack)
+		{
+			std::scoped_lock lock(gLatchMutex);
+			return FormatDegradedMenuHint(false, true, gFallbackReason);
 		}
 		const auto st = GetRuntimeStatus();
 		if (st.observed)

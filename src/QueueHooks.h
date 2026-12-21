@@ -36,6 +36,8 @@ namespace QueueHooks
 	// v17r123 teardown rule: waitThread=true only from NVSDK_NGX_D3D12_Shutdown / context destroy;
 	// waitThread=false from DllMain / ~LogSession (sets stopEvent and intentionally leaks D3D12 objects).
 	void ShutdownOverlap(bool waitThread) noexcept;
+	const char* OverlapLatchHint() noexcept;
+	void RetryOverlapNextLaunch() noexcept;
 
 	// O0b: optional host callback invoked when the host probe window closes.
 	using HostProbeSummaryCallbackFn = void (*)(std::string& outTagValidityJson, std::string& outHostReadsDoneLine) noexcept;

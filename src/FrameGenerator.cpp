@@ -5039,8 +5039,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			const bool dp4aPerfActive = (execRuntimePath == Plugin::Path::Dp4aPerformance);
 			const uint32_t actualDotParts = dp4aDotPortActive ? xefg_dp4a_port::PortedParts() : 0u;
 			const bool anyFeatureActive = actualShareFlows || actualFlowUp || actualPaddedSplat || dp4aDotPortActive;
-			if (dp4aPerfActive)
-				xefg_dp4a_perf::NoteExecuteOutcome(true, anyFeatureActive, res != XEFGD_RESULT_SUCCESS, guardCtx.guardException);
+			if (dp4aPerfActive || dp4aPerfDegraded)
+				xefg_dp4a_perf::NoteExecuteOutcome(dp4aPerfActive, anyFeatureActive, res != XEFGD_RESULT_SUCCESS, guardCtx.guardException);
 			if (res == XEFGD_RESULT_SUCCESS && !guardCtx.guardException)
 			{
 				if (dp4aPerfActive && !xefg_dp4a_perf::IsDegradedToFallback())

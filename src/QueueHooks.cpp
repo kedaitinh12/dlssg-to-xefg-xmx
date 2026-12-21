@@ -188,7 +188,8 @@ namespace
 		HANDLE stopEvent = nullptr;
 		std::thread mirrorThread;
 
-		xefg_crash_latch::CrashLatchKey latchKey{};
+		xefg_crash_latch::CrashLatchSession latch{};
+		std::atomic<const char*> latchHint{ nullptr };
 		OverlapPolicy::StateMachine sm{};
 	};
 
@@ -299,7 +300,7 @@ namespace
 		return key;
 	}
 
-	bool IsOverlapCrashLatched(const xefg_crash_latch::CrashLatchKey& curKey) noexcept
+	void ReadOverlapLatch(xefg_crash_latch::CrashLatchSession& session, const xefg_crash_latch::CrashLatchKey& curKey) noexcept
 	{
 		try
 		{
@@ -320,18 +321,17 @@ namespace
 					stored = xefg_crash_latch::ParseCrashLatchRecord(content);
 				}
 			}
-			const auto dec = xefg_crash_latch::EvaluateCrashLatch(stored, curKey, forceOverride);
-			return dec == xefg_crash_latch::CrashLatchDecision::LatchedOff;
+			session.Begin(stored, curKey, forceOverride);
 		}
 		catch (...)
 		{
-			return false;
+			session = {};
 		}
 	}
 
-	void WriteOverlapCrashLatch(const xefg_crash_latch::CrashLatchKey& key) noexcept
+	void WriteOverlapCrashLatch(const xefg_crash_latch::CrashLatchRecord& record) noexcept
 	{
-		if (!key.Valid())
+		if (!record.key.Valid())
 			return;
 		try
 		{
@@ -341,7 +341,7 @@ namespace
 			std::ofstream out(path, std::ios::trunc);
 			if (out.is_open())
 			{
-				const std::string body = xefg_crash_latch::FormatCrashLatchRecord({ true, key });
+				const std::string body = xefg_crash_latch::FormatCrashLatchRecord(record);
 				out.write(body.data(), static_cast<std::streamsize>(body.size()));
 				out.flush();
 			}
@@ -517,11 +517,39 @@ namespace
 		}
 
 		const auto latchKey = BuildOverlapLatchKey(nativeDev.Get());
-		const bool latchedOff = IsOverlapCrashLatched(latchKey);
+		using xefg_crash_latch::CrashLatchDecision;
+		bool latchedOff = false;
+		std::string fields;
+		{
+			std::lock_guard lock(ov.mutex);
+			if (!ov.latch.record.key.Valid() || !(ov.latch.record.key == latchKey))
+				ReadOverlapLatch(ov.latch, latchKey);
+			latchedOff = ov.latch.decision == CrashLatchDecision::LatchedOff;
+			if (latchedOff || ov.latch.decision == CrashLatchDecision::AutoRetry)
+				fields = ov.latch.Fields();
+			if (latchedOff)
+			{
+				ov.latchHint.store(ov.latch.Hard() ? "Overlap paused (crashed again, press Retry)"
+					: "Overlap paused (retrying after 2 sessions)", std::memory_order_release);
+				for (const auto& event : captured)
+				{
+					if (event.kind == QueueProbePolicy::EventKind::Exec && event.fgIndexCount)
+					{
+						ov.latch.CountFallback(WriteOverlapCrashLatch);
+						break;
+					}
+				}
+			}
+			else
+				ov.latchHint.store(nullptr, std::memory_order_release);
+		}
 		const auto dec = OverlapPolicy::DecideArm(summary, captured.data(), captured.size(), latchedOff);
 		if (!dec.shouldArm)
 		{
-			Log::Info("{}", OverlapPolicy::FormatOffJson(dec.reason, isHost));
+			auto off = OverlapPolicy::FormatOffJson(dec.reason, isHost);
+			if (latchedOff && !off.empty())
+				off.insert(off.size() - 1, fields);
+			Log::Info("{}", off);
 			return false;
 		}
 		if (!nativeDev || !rawFenceB)
@@ -569,7 +597,6 @@ namespace
 			ov.fenceF = fenceF;
 			ov.fenceEvent = fenceEv;
 			ov.stopEvent = stopEv;
-			ov.latchKey = latchKey;
 			ov.firstWaitRewrittenLogged = false;
 			ov.sm.Arm(initVal);
 			ov.mirrorActive.store(true, std::memory_order_release);
@@ -578,6 +605,8 @@ namespace
 				&OverlapMirrorThreadMain, nativeDev, fenceBRef, fenceF, fenceEv, stopEv);
 		}
 
+		if (!fields.empty())
+			Log::Info("overlap {{\"state\":\"auto_retry\",\"host\":{}{}}}", isHost, fields);
 		StallWatchdog::SetStallNotifyCallback(&OnOverlapStallNotify);
 		Log::Info("{}", OverlapPolicy::FormatArmedJson(
 			summary.gameQ, summary.fgQ, summary.fenceA, summary.fenceB, dec.k, isHost));
@@ -821,7 +850,7 @@ namespace
 			const uint64_t qPtr = reinterpret_cast<uintptr_t>(self);
 			ComPtr<ID3D12Fence> fenceF;
 			OverlapPolicy::SubmitResult sr{};
-			xefg_crash_latch::CrashLatchKey latchKeyCopy{};
+			xefg_crash_latch::CrashLatchRecord latchCopy{};
 			OverlapPolicy::Stats statsCopy{};
 			bool deviceRemoved = false;
 			bool armedHostCopy = true;
@@ -849,7 +878,9 @@ namespace
 						if (sr.shouldSignalF)
 							fenceF = ov.fenceF;
 						if (sr.armCrashLatchNow)
-							latchKeyCopy = ov.latchKey;
+							latchCopy = ov.latch.Arm();
+						else if (sr.clearCrashLatchNow)
+							ov.latch.Reset();
 						if (sr.shouldLogStats)
 							statsCopy = ov.sm.stats;
 					}
@@ -865,7 +896,7 @@ namespace
 				CallOrigQueueSignal(self, fenceF.Get(), sr.signalValue);
 
 			if (sr.armCrashLatchNow)
-				WriteOverlapCrashLatch(latchKeyCopy);
+				WriteOverlapCrashLatch(latchCopy);
 			else if (sr.clearCrashLatchNow)
 				DeleteOverlapCrashLatch();
 
@@ -1211,6 +1242,21 @@ void NotifyOptiScalerCaptureList() noexcept
 	{
 		Log::Info("{}", OverlapPolicy::FormatOffJson("optiscaler_overlap", /*isHost=*/false));
 	}
+}
+
+const char* OverlapLatchHint() noexcept
+{
+	return State().overlap.latchHint.load(std::memory_order_acquire);
+}
+
+void RetryOverlapNextLaunch() noexcept
+{
+	auto& ov = State().overlap;
+	std::lock_guard lock(ov.mutex);
+	if (!ov.latchHint.exchange(nullptr, std::memory_order_acq_rel))
+		return;
+	DeleteOverlapCrashLatch();
+	ov.latch.Reset();
 }
 
 void ShutdownOverlap(bool waitThread) noexcept

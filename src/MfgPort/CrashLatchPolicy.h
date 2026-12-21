@@ -6,6 +6,7 @@
 // DP4A Performance so latch formatting, parsing, key matching, and force-override env checks
 // share one canonical implementation.
 
+#include <charconv>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -15,6 +16,9 @@
 namespace xefg_crash_latch
 {
 	inline constexpr uint64_t kStableLaunchesThreshold = 120u;
+
+	inline constexpr uint32_t kAutoRetryAfterLatchedSessions = 2u;
+	inline constexpr uint32_t kMaxAutoRetries = 1u;
 
 	struct CrashLatchKey
 	{
@@ -39,6 +43,8 @@ namespace xefg_crash_latch
 	{
 		bool armed = false;
 		CrashLatchKey key;
+		uint32_t latchedSessions = 0;
+		uint32_t retries = 0;
 	};
 
 	enum class CrashLatchDecision : uint8_t
@@ -46,6 +52,7 @@ namespace xefg_crash_latch
 		Proceed = 0,       // No matching armed latch: proceed normally
 		LatchedOff = 1,    // Previous session armed latch for same (build, device, driver) and never cleared it
 		ForceOverride = 2, // Matching armed latch bypassed via explicit *_FORCE=1 environment variable
+		AutoRetry = 3,
 	};
 
 	inline std::string TrimAscii(std::string_view sv)
@@ -98,13 +105,15 @@ namespace xefg_crash_latch
 		out += devBuf;
 		out += "\ndriver=";
 		out += rec.key.driverVersion.empty() ? "unknown" : rec.key.driverVersion;
-		out += "\n";
+		out += "\nlatched_sessions=" + std::to_string(rec.latchedSessions);
+		out += "\nretries=" + std::to_string(rec.retries) + "\n";
 		return out;
 	}
 
 	inline CrashLatchRecord ParseCrashLatchRecord(std::string_view text)
 	{
 		CrashLatchRecord rec{};
+		bool invalidCounter = false;
 		size_t pos = 0;
 		while (pos < text.size())
 		{
@@ -132,14 +141,29 @@ namespace xefg_crash_latch
 				const char* digits = v.c_str() + (hex ? 2 : 0);
 				char* end = nullptr;
 				const unsigned long parsed = std::strtoul(digits, &end, hex ? 16 : 10);
-				if (end && end != digits && parsed <= 0xFFFFFFFFul)
+				if (end && end != digits && *end == '\0' && parsed <= 0xFFFFFFFFul)
 					rec.key.deviceId = static_cast<uint32_t>(parsed);
 			}
 			else if (k == "driver")
 			{
 				rec.key.driverVersion = v;
 			}
+			else if (k == "latched_sessions" || k == "retries")
+			{
+				uint32_t value = 0;
+				const auto end = v.data() + v.size();
+				const auto parsed = std::from_chars(v.data(), end, value);
+				if (parsed.ec != std::errc{} || parsed.ptr != end)
+					invalidCounter = true;
+				else if (k == "latched_sessions")
+					rec.latchedSessions = value;
+				else
+					rec.retries = value;
+			}
 		}
+		// Missing counters are legacy. Malformed counters must not grant a retry.
+		if (invalidCounter)
+			rec.retries = kMaxAutoRetries;
 		return rec;
 	}
 
@@ -150,6 +174,65 @@ namespace xefg_crash_latch
 			return CrashLatchDecision::Proceed;
 		if (!(stored.key == current))
 			return CrashLatchDecision::Proceed;
-		return forceOverride ? CrashLatchDecision::ForceOverride : CrashLatchDecision::LatchedOff;
+		if (forceOverride)
+			return CrashLatchDecision::ForceOverride;
+		if (stored.retries >= kMaxAutoRetries)
+			return CrashLatchDecision::LatchedOff;
+		return stored.latchedSessions >= kAutoRetryAfterLatchedSessions
+			? CrashLatchDecision::AutoRetry : CrashLatchDecision::LatchedOff;
 	}
+
+	// One instance per route per process. Caller serializes access. Keep the
+	// launch decision fixed even when the second fallback writes sessions=2.
+	struct CrashLatchSession
+	{
+		CrashLatchRecord record{};
+		CrashLatchDecision decision = CrashLatchDecision::Proceed;
+		bool counted = false;
+
+		CrashLatchDecision Begin(const CrashLatchRecord& stored, const CrashLatchKey& key, bool force)
+		{
+			decision = EvaluateCrashLatch(stored, key, force);
+			record = decision == CrashLatchDecision::Proceed ? CrashLatchRecord{ false, key } : stored;
+			counted = false;
+			return decision;
+		}
+
+		bool Hard() const noexcept
+		{
+			return decision == CrashLatchDecision::LatchedOff && record.retries >= kMaxAutoRetries;
+		}
+
+		template<class Write>
+		void CountFallback(Write write)
+		{
+			if (decision != CrashLatchDecision::LatchedOff || Hard() || counted)
+				return;
+			counted = true;
+			++record.latchedSessions;
+			write(record);
+		}
+
+		const CrashLatchRecord& Arm() noexcept
+		{
+			record.armed = true;
+			record.latchedSessions = 0;
+			record.retries = decision == CrashLatchDecision::AutoRetry ? 1u : 0u;
+			return record;
+		}
+
+		void Reset() noexcept
+		{
+			record.armed = false;
+			record.latchedSessions = record.retries = 0;
+			counted = false;
+			decision = CrashLatchDecision::Proceed;
+		}
+
+		std::string Fields() const
+		{
+			return ",\"latched_sessions\":" + std::to_string(record.latchedSessions) +
+				",\"retries\":" + std::to_string(record.retries) + ",\"hard\":" + (Hard() ? "true" : "false");
+		}
+	};
 } // namespace xefg_crash_latch

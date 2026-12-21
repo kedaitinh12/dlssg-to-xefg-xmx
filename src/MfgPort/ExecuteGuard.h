@@ -98,6 +98,8 @@ struct CallContext
 	bool hasPatchedExecParams = false;
 	xefgd_exec_params_t patchedExecParams{};
 	bool runHostHudPost = false;
+	bool hostPerfRequested = false;
+	bool hostPerfActive = false;
 };
 
 namespace detail
@@ -215,7 +217,7 @@ inline xefgd_result_t DetourExecute(xefgd_handle_t context, ID3D12GraphicsComman
 	{
 		ctx->guardException = caughtException;
 		RunAfter(*ctx, result);
-		if (!gActiveContext && ctx->runHostHudPost)
+		if (!gActiveContext && (ctx->runHostHudPost || ctx->hostPerfRequested))
 		{
 			if (const auto postCb = gHostPostExecute.load(std::memory_order_acquire))
 				postCb(context, cmdList, params, result, *ctx);

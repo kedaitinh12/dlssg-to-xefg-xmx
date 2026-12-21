@@ -4966,6 +4966,77 @@ int main()
 			CrashLatchKey kDiffBuild = k1;
 			kDiffBuild.build = "Dec 13 2026 10:00:00";
 			CHECK(EvaluateCrashLatch(parsed, kDiffBuild, false) == CrashLatchDecision::Proceed);
+			// A legacy marker survives two real fallback sessions. Merely
+			// launching a menu does not debit a session or consume a retry.
+			using Decision = CrashLatchDecision;
+			const auto legacy = ser.substr(0, ser.find("latched_sessions="));
+			auto disk = legacy;
+			unsigned writes = 0;
+			auto persist = [&](const CrashLatchRecord& rec) {
+				++writes;
+				disk = FormatCrashLatchRecord(rec);
+			};
+			const auto old = ParseCrashLatchRecord(legacy);
+			CHECK(old.armed && old.key == k1 && !old.latchedSessions && !old.retries);
+			CHECK(ParseCrashLatchRecord(legacy + "retries=1\n").latchedSessions == 0u);
+			CHECK(ParseCrashLatchRecord(legacy + "latched_sessions=2\n").retries == 0u);
+			CHECK(EvaluateCrashLatch({}, k1, true) == Decision::Proceed);
+			CHECK(EvaluateCrashLatch({true, {}, 2, 1}, k1, false) == Decision::Proceed);
+			CHECK(EvaluateCrashLatch(old, {}, false) == Decision::Proceed);
+			CrashLatchSession first;
+			CHECK(first.Begin({}, k1, false) == Decision::Proceed);
+			persist(first.Arm());
+			CHECK(disk == ser && writes == 1u);
+			disk = legacy;
+			for (unsigned n = 0; n < 2; ++n)
+			{
+				CrashLatchSession launcher;
+				CHECK(launcher.Begin(ParseCrashLatchRecord(disk), k1, false) == Decision::LatchedOff);
+				CHECK(writes == n + 1 && !launcher.counted);
+				CrashLatchSession soft;
+				CHECK(soft.Begin(ParseCrashLatchRecord(disk), k1, false) == Decision::LatchedOff);
+				CHECK(!soft.Hard() && soft.Fields().find("\"hard\":false") != std::string::npos);
+				for (int i = 0; i < 500; ++i)
+					soft.CountFallback(persist);
+				const auto after = ParseCrashLatchRecord(disk);
+				CHECK(writes == n + 2 && after.latchedSessions == n + 1 && !after.retries);
+				CHECK(soft.decision == Decision::LatchedOff && after.armed && after.key == k1);
+			}
+			CrashLatchSession retry;
+			CHECK(retry.Begin(ParseCrashLatchRecord(disk), k1, false) == Decision::AutoRetry);
+			retry.CountFallback(persist);
+			CHECK(writes == 3u);
+			CHECK(EvaluateCrashLatch(ParseCrashLatchRecord(disk), k1, true) == Decision::ForceOverride);
+			persist(retry.Arm());
+			const auto hardFile = disk;
+			const auto hard = ParseCrashLatchRecord(disk);
+			CHECK(hard.key == k1 && hard.armed && hard.retries == 1 && hard.latchedSessions == 0);
+			CHECK(EvaluateCrashLatch(hard, k1, true) == Decision::ForceOverride);
+			CHECK(EvaluateCrashLatch(hard, kDiffDriver, false) == Decision::Proceed);
+			CHECK(EvaluateCrashLatch(hard, kDiffBuild, false) == Decision::Proceed);
+			CHECK(EvaluateCrashLatch(hard, kDiffDevice, true) == Decision::Proceed);
+			CHECK(EvaluateCrashLatch({true, k1, 9, 2}, k1, false) == Decision::LatchedOff);
+			CHECK(EvaluateCrashLatch(ParseCrashLatchRecord(legacy + "latched_sessions=2\nretries=-1\n"),
+				k1, false) == Decision::LatchedOff);
+			CrashLatchSession blocked;
+			for (int i = 0; i < 3; ++i)
+			{
+				CHECK(blocked.Begin(ParseCrashLatchRecord(disk), k1, false) == Decision::LatchedOff);
+				CHECK(blocked.Hard() && blocked.Fields().find("\"hard\":true") != std::string::npos);
+				for (int j = 0; j < 500; ++j)
+					blocked.CountFallback(persist);
+				CHECK(writes == 4u && disk == hardFile && !blocked.counted);
+			}
+			blocked.Reset(); // explicit Retry
+			disk.clear();
+			CHECK(blocked.decision == Decision::Proceed && !blocked.record.armed && !blocked.record.retries);
+			CHECK(EvaluateCrashLatch(ParseCrashLatchRecord(disk), k1, false) == Decision::Proceed);
+			CHECK(blocked.Arm().retries == 0 && blocked.record.key == k1);
+			CHECK(retry.Begin({true, k1, 2, 0}, k1, false) == Decision::AutoRetry);
+			CHECK(retry.Arm().retries == 1);
+			retry.Reset(); // successful stable run / clean disarm
+			CHECK(retry.decision == Decision::Proceed && retry.record.retries == 0 && !retry.record.armed);
+
 			CHECK(IsForceOverrideEnvValue(L"1") && IsForceOverrideEnvValue(L"true") && !IsForceOverrideEnvValue(L"0"));
 		}
 

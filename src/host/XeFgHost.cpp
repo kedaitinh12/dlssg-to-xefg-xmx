@@ -1147,8 +1147,15 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 bool IsHostReadsDoneEligible() noexcept;
 
 void PostHostHudExecute(xefgd_handle_t /*context*/, ID3D12GraphicsCommandList* cmdList,
-	const xefgd_exec_params_t* origParams, xefgd_result_t result, const ExecuteGuard::CallContext& /*ctx*/) noexcept
+	const xefgd_exec_params_t* origParams, xefgd_result_t result, const ExecuteGuard::CallContext& ctx) noexcept
 {
+	if (ctx.hostPerfRequested)
+	{
+		const bool active = ctx.shareFlows || ctx.padSplat || ctx.dp4aDotPort;
+		xefg_dp4a_perf::NoteExecuteOutcome(ctx.hostPerfActive, active, result != XEFGD_RESULT_SUCCESS, ctx.guardException);
+	}
+	if (!ctx.runHostHudPost)
+		return;
 	if (QueueHooks::IsProbeEnabled() && origParams)
 	{
 		const uint32_t totalFrames = std::max<uint32_t>(1u, origParams->numInterpolatedFrames);
@@ -1450,7 +1457,11 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 	}
 
 	PrepareHostHudPreExecute(context, cmdList, params, outCtx);
-	return hasRouteWork || outCtx.hasPatchedExecParams || outCtx.runHostHudPost;
+	// Host calls Execute directly, bypassing FrameGenerator::Interpolate.
+	outCtx.hostPerfRequested = model == MfgKernels::Dp4aModel && !in.yielded &&
+		hostPath == Plugin::Path::Dp4aPerformance;
+	outCtx.hostPerfActive = outCtx.hostPerfRequested && !hostDp4aDegraded;
+	return hasRouteWork || outCtx.hasPatchedExecParams || outCtx.runHostHudPost || outCtx.hostPerfRequested;
 }
 
 void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t vendorId) noexcept
@@ -1465,6 +1476,7 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 		xefg_cuda::SetLog(HostRouteLog);
 		xefg_wmma::SetLog(HostRouteLog);
 		xefg_dp4a_port::SetLog(HostRouteLog);
+		xefg_dp4a_perf::SetLogFunction(HostRouteLog);
 		xefg_wave_matrix::SetLog(HostRouteLog);
 	});
 	ExecuteGuard::SetHostPrepare(&PrepareHostExecute);
@@ -1473,6 +1485,7 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 
 	{
 		const LUID hagsLuid = device->GetAdapterLuid();
+		xefg_dp4a_perf::InitCrashLatch(hagsLuid, adapter_identity::Probe(hagsLuid).deviceId);
 		if (adapter_identity::MarkHagsLoggedForLuid(hagsLuid))
 		{
 			const auto hags = adapter_identity::ProbeHags(hagsLuid);

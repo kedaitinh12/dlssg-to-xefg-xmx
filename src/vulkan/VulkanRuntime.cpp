@@ -1341,14 +1341,14 @@ namespace
 
 	// The model this evaluation runs: the ported one unless the menu picks DP4a or the port isn't there. Intel GPUs never
 	// get here, so XeFG's own XMX network (17) isn't an option
-	bool VulkanDp4aReady(const Device& d) noexcept
+	bool VulkanDp4aReady(const Device& d, bool ignoreLatch = false) noexcept
 	{
 		return Plugin::VulkanDp4aPerfReady(d.d3d != nullptr, d.d3d && xvk::HasFlowUpProgram(d.d3d.Get())) &&
 			!xefg_dp4a_perf::IsDisabledByEnv() &&
-			!xefg_dp4a_perf::IsDegradedToFallback();
+			(ignoreLatch || !xefg_dp4a_perf::IsDegradedToFallback());
 	}
 
-	Plugin::Path EffectiveVulkanPath(const Device& d)
+	Plugin::Path EffectiveVulkanPath(const Device& d, bool ignoreLatch = false)
 	{
 		return Plugin::ResolveEffectivePath(
 			Plugin::options.path.load(std::memory_order_relaxed),
@@ -1357,7 +1357,7 @@ namespace
 			d.tensorInstalled,
 			d.coopInstalled,
 			d.portInstalled,
-			VulkanDp4aReady(d));
+			VulkanDp4aReady(d, ignoreLatch));
 	}
 
 	int32_t WantedModel(const Device& d)
@@ -2343,6 +2343,8 @@ namespace
 		}
 
 		const auto vkEffPath = EffectiveVulkanPath(d);
+		const bool vkLatchedFallback = vkEffPath == Plugin::Path::Fallback &&
+			xefg_dp4a_perf::IsLatchedOff() && EffectiveVulkanPath(d, true) == Plugin::Path::Dp4aPerformance;
 		const auto dp4aFeat = xefg_dp4a_perf::ResolveDp4aFeatures({
 			static_cast<int32_t>(vkEffPath),
 			Plugin::options.shareFlows.load(std::memory_order_relaxed),
@@ -2464,6 +2466,8 @@ namespace
 			xefg_dp4a_perf::UpdateRuntimeStatus(actualShareFlows, actualFlowUp, /*paddedSplat=*/false,
 				dotPortBegan, dotPartsNow);
 		}
+		else if (f.model == MfgKernels::Dp4aModel && vkLatchedFallback)
+			xefg_dp4a_perf::NoteExecuteOutcome(false, false, false, false);
 		f.list->Close();
 		if (profActive)
 		{
