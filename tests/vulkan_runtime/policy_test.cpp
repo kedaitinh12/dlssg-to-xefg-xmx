@@ -29,6 +29,7 @@
 #include "host/HostReadsDonePolicy.h"
 #include "WarpProbePolicy.h"
 #include "QueueProbePolicy.h"
+#include "OverlapPolicy.h"
 #include "MfgPort/Dp4aShaders/PortDot.h"
 #include "vulkan/Vkd3dInteropPolicy.h"
 #include "AmdLinAlgUnlockPolicy.h"
@@ -9228,6 +9229,239 @@ int main()
 			CHECK(s.pattern == Pattern::Other);
 			CHECK(!s.bPerEval && !s.bAfterLastEval);
 			CHECK(s.fgEvalExecs == 2u && s.bSignalsPerEval == 2u && s.bGameWaitsPerEval == 1u);
+		}
+	}
+
+
+	// ---- O1a Queue Overlap policy (OverlapPolicy.h) ----
+	{
+		using namespace OverlapPolicy;
+		using namespace QueueProbePolicy;
+
+		// 1. ParseOverlapEnv
+		CHECK(ParseOverlapEnv("1") == 1 && ParseOverlapEnv("true") == 1 && ParseOverlapEnv("ON") == 1);
+		CHECK(ParseOverlapEnv("0") == 0 && ParseOverlapEnv("false") == 0 && ParseOverlapEnv("off") == 0);
+		CHECK(ParseOverlapEnv("") == -1 && ParseOverlapEnv("maybe") == -1);
+		CHECK(ParseOverlapEnv(L"1") == 1 && ParseOverlapEnv(L"0") == 0 && ParseOverlapEnv(L"") == -1);
+
+		// 2. ReleaseAfterEval table (2x..6x + >6x cap at max 3 overlapped gen frames)
+		CHECK(ReleaseAfterEval(0u) == 0u);
+		CHECK(ReleaseAfterEval(1u) == 0u); // 2x: no early release
+		CHECK(ReleaseAfterEval(2u) == 1u); // 3x: K=1, 1 overlapped
+		CHECK(ReleaseAfterEval(3u) == 1u); // 4x: K=1, 2 overlapped
+		CHECK(ReleaseAfterEval(4u) == 1u); // 5x: K=1, 3 overlapped
+		CHECK(ReleaseAfterEval(5u) == 2u); // 6x: K=2, 3 overlapped
+		CHECK(ReleaseAfterEval(6u) == 3u); // 7x: K=3, 3 overlapped
+		for (uint32_t fc = 2u; fc <= 10u; ++fc)
+		{
+			const uint32_t k = ReleaseAfterEval(fc);
+			CHECK(k >= 1u && (fc - k) <= kMaxOverlappedGenFrames);
+		}
+
+		// Helper to build a valid 3x ABSerial event stream matching all 7 O1a conditions
+		constexpr uint64_t kGameQ = 0x1001ull;
+		constexpr uint64_t kFgQ = 0x2002ull;
+		constexpr uint64_t kOtherQ = 0x3003ull;
+		constexpr uint64_t kFenceA = 0xAAAAull;
+		constexpr uint64_t kFenceB = 0xBBBBull;
+
+		auto mkEv = [](EventKind k, uint64_t q, QueueType qt, uint64_t f, uint64_t v) {
+			ProbeEvent e{};
+			e.kind = k; e.queue = q; e.queueType = qt; e.fence = f; e.value = v;
+			return e;
+		};
+		auto mkEx = [](uint64_t q, QueueType qt, uint32_t idx) {
+			ProbeEvent e{};
+			e.kind = EventKind::Exec; e.queue = q; e.queueType = qt;
+			e.fgIndexCount = 1u; e.fgIndices[0] = idx;
+			return e;
+		};
+		auto makeValidStream = [&](uint32_t frames, uint32_t evalsPerFrame) {
+			std::vector<ProbeEvent> evs;
+			for (uint64_t f = 1u; f <= frames; ++f)
+			{
+				evs.push_back(mkEv(EventKind::Signal, kGameQ, QueueType::Direct, kFenceA, f));
+				evs.push_back(mkEv(EventKind::Wait, kFgQ, QueueType::Compute, kFenceA, f));
+				for (uint32_t e = 1u; e <= evalsPerFrame; ++e)
+					evs.push_back(mkEx(kFgQ, QueueType::Compute, e));
+				evs.push_back(mkEv(EventKind::Signal, kFgQ, QueueType::Compute, kFenceB, f));
+				evs.push_back(mkEv(EventKind::Wait, kGameQ, QueueType::Direct, kFenceB, f));
+			}
+			return evs;
+		};
+
+		// 3. DecideArm: all 7 conditions pass
+		{
+			const auto evs = makeValidStream(5u, 2u);
+			const Summary sum = Classify(evs.data(), evs.size(), 5u, true, true);
+			const ArmDecision dec = DecideArm(sum, evs.data(), evs.size(), false);
+			CHECK(dec.shouldArm && std::strcmp(dec.reason, "ok") == 0 && dec.k == 1u);
+		}
+		// 3a. Fail condition 0: crash-latched
+		{
+			const auto evs = makeValidStream(5u, 2u);
+			const Summary sum = Classify(evs.data(), evs.size(), 5u, true, true);
+			const ArmDecision dec = DecideArm(sum, evs.data(), evs.size(), true);
+			CHECK(!dec.shouldArm && std::strcmp(dec.reason, "latched") == 0);
+		}
+		// 3b. Fail condition 1: same_queue
+		{
+			const auto evs = makeValidStream(5u, 2u);
+			Summary sum = Classify(evs.data(), evs.size(), 5u, true, true);
+			sum.sameQueue = true;
+			const ArmDecision dec = DecideArm(sum, evs.data(), evs.size(), false);
+			CHECK(!dec.shouldArm && std::strcmp(dec.reason, "same_queue") == 0);
+		}
+		// 3c. Fail condition 2: no_fences (missing fenceA / fenceB / !gameWaitsB)
+		{
+			const auto evs = makeValidStream(5u, 2u);
+			Summary sum = Classify(evs.data(), evs.size(), 5u, true, true);
+			sum.fenceA = 0u;
+			CHECK(!DecideArm(sum, evs.data(), evs.size(), false).shouldArm);
+			CHECK(std::strcmp(DecideArm(sum, evs.data(), evs.size(), false).reason, "no_fences") == 0);
+			sum = Classify(evs.data(), evs.size(), 5u, true, true);
+			sum.fenceB = 0u;
+			CHECK(std::strcmp(DecideArm(sum, evs.data(), evs.size(), false).reason, "no_fences") == 0);
+			sum = Classify(evs.data(), evs.size(), 5u, true, true);
+			sum.gameWaitsB = false;
+			CHECK(std::strcmp(DecideArm(sum, evs.data(), evs.size(), false).reason, "no_fences") == 0);
+		}
+		// 3d. Fail condition 3: pattern != ABSerial
+		{
+			const auto evs = makeValidStream(5u, 2u);
+			Summary sum = Classify(evs.data(), evs.size(), 5u, true, true);
+			sum.pattern = Pattern::ABPerEvalSerial;
+			const ArmDecision dec = DecideArm(sum, evs.data(), evs.size(), false);
+			CHECK(!dec.shouldArm && std::strcmp(dec.reason, "pattern") == 0);
+		}
+		// 3e. Fail condition 4: 2x (avg < 2 evals per pair)
+		{
+			const auto evs = makeValidStream(5u, 1u);
+			const Summary sum = Classify(evs.data(), evs.size(), 5u, true, true);
+			const ArmDecision dec = DecideArm(sum, evs.data(), evs.size(), false);
+			CHECK(!dec.shouldArm && std::strcmp(dec.reason, "2x") == 0);
+		}
+		// 3f. Fail condition 5: value_mismatch (Wait(B, v) != preceding Signal(A, v))
+		{
+			auto evs = makeValidStream(3u, 2u);
+			Summary sum = Classify(evs.data(), evs.size(), 3u, true, true);
+			// Corrupt the last gameQ Wait(B, 3) to value 99
+			evs.back().value = 99u;
+			const ArmDecision dec = DecideArm(sum, evs.data(), evs.size(), false);
+			CHECK(!dec.shouldArm && std::strcmp(dec.reason, "value_mismatch") == 0);
+		}
+		// 3g. Fail condition 6: b_not_on_fgq (B signaled on another queue or from CPU)
+		{
+			auto evs = makeValidStream(3u, 2u);
+			const Summary sum = Classify(evs.data(), evs.size(), 3u, true, true);
+			evs.push_back(mkEv(EventKind::Signal, kOtherQ, QueueType::Copy, kFenceB, 4u));
+			const ArmDecision decOther = DecideArm(sum, evs.data(), evs.size(), false);
+			CHECK(!decOther.shouldArm && std::strcmp(decOther.reason, "b_not_on_fgq") == 0);
+
+			auto evsCpu = makeValidStream(3u, 2u);
+			evsCpu.push_back(mkEv(EventKind::CpuSignal, 0u, QueueType::Cpu, kFenceB, 4u));
+			const ArmDecision decCpu = DecideArm(sum, evsCpu.data(), evsCpu.size(), false);
+			CHECK(!decCpu.shouldArm && std::strcmp(decCpu.reason, "b_not_on_fgq") == 0);
+		}
+
+		// 4. Value State Machine
+		// 4a. Normal: Wait A=N, eval 1 (3x), release N; arm crash latch on 1st release
+		{
+			StateMachine sm{};
+			CHECK(!sm.ShouldRewriteGameWaitB());
+			sm.Arm(10u);
+			CHECK(sm.ShouldRewriteGameWaitB());
+			sm.OnFgWaitA(11u);
+			const auto s1 = sm.OnEvalSubmit(1u, 2u, true, 10u);
+			CHECK(s1.shouldSignalF && s1.signalValue == 11u && s1.armCrashLatchNow && !s1.disarmedNow);
+			CHECK(sm.stats.releasedEarly == 1u && sm.lastSignaledF == 11u);
+			// Eval 2 does not re-signal F
+			const auto s2 = sm.OnEvalSubmit(2u, 2u, true, 10u);
+			CHECK(!s2.shouldSignalF);
+			// Normal B=11 signal does not re-signal F (already at 11)
+			const auto mb = sm.OnBSignalObserved(kFgQ, kFgQ, false, 11u);
+			CHECK(!mb.shouldSignalF && !mb.disarmedNow && sm.stats.releasedByB == 0u);
+		}
+		// 4b. Missing InputsCaptured -> skipped_no_capture, no disarm, B releases normally
+		{
+			StateMachine sm{};
+			sm.Arm(10u);
+			sm.OnFgWaitA(11u);
+			const auto s1 = sm.OnEvalSubmit(1u, 2u, false, 10u);
+			CHECK(!s1.shouldSignalF && !s1.disarmedNow && sm.armed && sm.stats.skippedNoCapture == 1u);
+			const auto mb = sm.OnBSignalObserved(kFgQ, kFgQ, false, 11u);
+			CHECK(mb.shouldSignalF && mb.signalValue == 11u && sm.stats.releasedByB == 1u);
+		}
+		// 4c. B arrives before eval K -> F never goes backwards
+		{
+			StateMachine sm{};
+			sm.Arm(10u);
+			sm.OnFgWaitA(11u);
+			const auto s1 = sm.OnEvalSubmit(1u, 2u, true, 12u); // B->GetCompletedValue() already at 12
+			CHECK(!s1.shouldSignalF && sm.lastSignaledF == 10u);
+			const auto mc = sm.OnMirrorCpuComplete(12u);
+			CHECK(mc.shouldSignalF && mc.signalValue == 12u && sm.stats.mirrorCpu == 1u);
+			// Stale smaller value cannot pull F backwards
+			CHECK(!sm.OnMirrorCpuComplete(11u).shouldSignalF);
+		}
+		// 4d. Mid-pair factor change -> disarm; mirror still advances F after disarm!
+		{
+			StateMachine sm{};
+			sm.Arm(20u);
+			sm.OnFgWaitA(21u);
+			CHECK(!sm.OnEvalSubmit(1u, 5u, true, 20u).shouldSignalF); // 6x K=2, eval 1 does not release yet
+			const auto s2 = sm.OnEvalSubmit(2u, 3u, true, 20u); // factor changed mid-pair (5 -> 3)
+			CHECK(!s2.shouldSignalF && s2.disarmedNow && !sm.armed && !sm.ShouldRewriteGameWaitB());
+			CHECK(sm.stats.disarms == 1u);
+			// Mirror STILL runs after disarm!
+			const auto mb = sm.OnBSignalObserved(kFgQ, kFgQ, false, 21u);
+			CHECK(mb.shouldSignalF && mb.signalValue == 21u);
+			const auto mc = sm.OnMirrorCpuComplete(22u);
+			CHECK(mc.shouldSignalF && mc.signalValue == 22u);
+		}
+		// 4e. Runtime b_not_on_fgq + pending_mismatch disarm, and reset disarm
+		{
+			StateMachine sm{};
+			sm.Arm(30u);
+			sm.OnFgWaitA(31u);
+			const auto mCpu = sm.OnBSignalObserved(0u, kFgQ, true, 31u);
+			CHECK(mCpu.disarmedNow && mCpu.shouldSignalF && mCpu.signalValue == 31u && !sm.armed);
+
+			StateMachine sm2{};
+			sm2.Arm(40u);
+			sm2.OnFgWaitA(41u);
+			const auto mMis = sm2.OnBSignalObserved(kFgQ, kFgQ, false, 45u);
+			CHECK(mMis.disarmedNow && mMis.shouldSignalF && mMis.signalValue == 45u && !sm2.armed);
+
+			StateMachine sm3{};
+			sm3.Arm(50u);
+			CHECK(sm3.Disarm("reset") && !sm3.armed && !sm3.Disarm("reset"));
+			CHECK(sm3.OnMirrorCpuComplete(51u).shouldSignalF);
+		}
+		// 4f. Crash latch clears + stats flush at 600 clean frames
+		{
+			StateMachine sm{};
+			sm.Arm(0u);
+			bool sawArm = false;
+			bool sawClear = false;
+			bool sawStats = false;
+			for (uint64_t n = 1u; n <= kCrashLatchClearFrames; ++n)
+			{
+				sm.OnFgWaitA(n);
+				const auto r = sm.OnEvalSubmit(1u, 2u, true, n - 1u);
+				CHECK(r.shouldSignalF && r.signalValue == n);
+				if (r.armCrashLatchNow) sawArm = true;
+				if (r.clearCrashLatchNow) sawClear = true;
+				if (r.shouldLogStats) sawStats = true;
+			}
+			CHECK(sawArm && sawClear && sawStats && sm.stats.releasedEarly == kCrashLatchClearFrames);
+		}
+		// 4g. JSON formatters
+		{
+			CHECK(FormatOffJson("b_not_on_fgq").find("\"reason\":\"b_not_on_fgq\"") != std::string::npos);
+			CHECK(FormatArmedJson(kGameQ, kFgQ, kFenceA, kFenceB, 1u).find("\"state\":\"armed\"") != std::string::npos);
+			Stats st{ 10u, 2u, 1u, 3u, 1u };
+			CHECK(FormatStatsJson(st).find("\"skipped_no_capture\":3") != std::string::npos);
 		}
 	}
 

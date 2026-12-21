@@ -114,3 +114,6 @@ The Vulkan DP4A Performance shader sources in `src/MfgPort/Dp4aShaders/src/` (`P
 copied verbatim from upstream [dlssg-to-xefg](https://github.com/Michau/dlssg-to-xefg) (GNU General Public
 License v3, archive `dlssg-to-xefg-master (12).zip`, SHA-256
 `542e344197cfde79341b2ec11766135297eff698ece52352221cbecbeed92724`).
+
+### O1a Queue Overlap (Delta-FG / dlssg-to-xefg)
+- The O1a D3D12 host queue overlap design (`src/OverlapPolicy.h`, `src/QueueHooks.cpp`) is derived from **dlssg-to-xefg** (FakeMichau, GPL-3.0) and **Delta-FG** (Valarck82/Delta-FG build 37–45, GPL-3.0).

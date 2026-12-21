@@ -207,6 +207,7 @@ namespace StallWatchdog
 
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 	using LogFn = void (*)(const std::string& jsonFields) noexcept;
+	using StallNotifyFn = void (*)() noexcept;
 	using RouteFn = const char* (*)() noexcept;
 	using WrappedFn = std::string (*)();
 
@@ -246,6 +247,7 @@ namespace StallWatchdog
 			LogFn logFn = nullptr;
 			RouteFn routeFn = nullptr;
 			WrappedFn wrappedFn = nullptr;
+			std::atomic<StallNotifyFn> stallNotifyFn{ nullptr };
 
 			std::mutex threadMutex;
 			std::condition_variable cv;
@@ -383,6 +385,8 @@ namespace StallWatchdog
 				if (!logFn)
 					continue;
 
+				if (const auto notifyFn = s.stallNotifyFn.load(std::memory_order_acquire))
+					notifyFn();
 				try
 				{
 					const char* route = routeFn ? routeFn() : "dxil";
@@ -395,6 +399,11 @@ namespace StallWatchdog
 			}
 		}
 	} // namespace detail
+
+	inline void SetStallNotifyCallback(StallNotifyFn fn) noexcept
+	{
+		detail::State().stallNotifyFn.store(fn, std::memory_order_release);
+	}
 
 	inline void OnContextReady(LogFn logFn, RouteFn routeFn, WrappedFn wrappedFn) noexcept
 	{

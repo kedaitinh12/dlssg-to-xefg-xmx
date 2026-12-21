@@ -47,6 +47,7 @@ sources=(
 	src/WarpProbePolicy.h
 	src/WarpProbe.h
 	src/QueueProbePolicy.h
+	src/OverlapPolicy.h
 	src/QueueHooks.h
 	src/QueueHooks.cpp
 	src/StallWatchdog.h

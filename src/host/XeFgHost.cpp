@@ -1143,6 +1143,8 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 		outCtx.runHostHudPost = true;
 }
 
+bool IsHostReadsDoneEligible() noexcept;
+
 void PostHostHudExecute(xefgd_handle_t /*context*/, ID3D12GraphicsCommandList* cmdList,
 	const xefgd_exec_params_t* origParams, xefgd_result_t result, const ExecuteGuard::CallContext& /*ctx*/) noexcept
 {
@@ -1239,13 +1241,25 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 
 	gHostExecuteCount.fetch_add(1u, std::memory_order_relaxed);
 
-	if (QueueHooks::IsProbeEnabled())
+	if (params->next.resetHistory != 0u)
+		QueueHooks::NotifyOverlapDisarm("reset");
+	if (QueueHooks::IsProbeOrOverlapActive())
 	{
 		const uint32_t totalFrames = std::max<uint32_t>(1u, params->numInterpolatedFrames);
 		const uint32_t idx1 = std::min<uint32_t>(params->firstFrameIndex + 1u, totalFrames);
+		bool hostInputsCaptured = false;
+		if (params->next.backBuffer.pResource && params->next.depth.pResource && params->next.motionVectors.pResource)
+		{
+			const bool uiOk = (params->uiCompositionEnabled == 0u) ||
+				(params->next.hudlessColor.pResource != nullptr || params->next.uiTexture.pResource != nullptr);
+			if (uiOk)
+			{
+				hostInputsCaptured = IsHostReadsDoneEligible();
+			}
+		}
 		Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> unwrapped;
 		single_overlay::native::Unwrap<ID3D12GraphicsCommandList>(cmdList, unwrapped);
-		QueueHooks::OnEvalStart(cmdList, unwrapped.Get(), idx1, totalFrames, /*isHost=*/true);
+		QueueHooks::OnEvalStart(cmdList, unwrapped.Get(), idx1, totalFrames, /*isHost=*/true, hostInputsCaptured);
 		outCtx.runHostHudPost = true;
 	}
 
@@ -1888,7 +1902,7 @@ void PostHostInitSuccess(xefg_swapchain_handle_t hSwapChain, ID3D12CommandQueue*
 	gHostShareGeneration.fetch_add(1u, std::memory_order_acq_rel);
 	if (pace)
 		Pacing::HostPresentWait::Attach(fgMod, pApplicationSwapChainCommandQueue, vendorId, fgFactor, false);
-	if (QueueHooks::IsProbeEnabled() && pApplicationSwapChainCommandQueue)
+	if ((QueueHooks::IsProbeEnabled() || QueueHooks::IsOverlapEnabled()) && pApplicationSwapChainCommandQueue)
 	{
 		Microsoft::WRL::ComPtr<ID3D12Device> hostDev;
 		if (SUCCEEDED(pApplicationSwapChainCommandQueue->GetDevice(IID_PPV_ARGS(&hostDev))) && hostDev)
@@ -2354,6 +2368,19 @@ HostReadsDoneState& HostReadsDone() noexcept
 	return *s;
 }
 
+bool IsHostReadsDoneEligible() noexcept
+{
+	host_reads_done::TagCounts snap{};
+	bool fgOn = false;
+	{
+		auto& st = HostReadsDone();
+		std::lock_guard lock(st.mutex);
+		snap = st.counts;
+		fgOn = st.fgEnabled;
+	}
+	return host_reads_done::Decide(snap, fgOn).eligible;
+}
+
 host_reads_done::ResType MapSdkResType(xefg_swapchain_resource_type_t t) noexcept
 {
 	switch (t)
@@ -2390,6 +2417,8 @@ void ResetHostReadsDoneState() noexcept
 
 void OnHostFgEnabledChanged(bool enabled) noexcept
 {
+	if (!enabled)
+		QueueHooks::NotifyOverlapDisarm("reset");
 	auto& st = HostReadsDone();
 	std::lock_guard lock(st.mutex);
 	st.fgEnabled = enabled;
@@ -2457,6 +2486,7 @@ xefg_swapchain_result_t Impl_Destroy(const RealXeFgApi& api, xefg_swapchain_hand
 {
 	if (warp_probe::IsEnabled())
 		warp_probe::NotifyHardReset();
+	QueueHooks::NotifyOverlapDisarm("destroy");
 	ResetHostReadsDoneState();
 	if (!api.Destroy)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
@@ -2506,6 +2536,7 @@ xefg_swapchain_result_t Impl_Destroy(const RealXeFgApi& api, xefg_swapchain_hand
 		xefg_wmma::SetEnabled(false);
 		xefg_cuda::InvalidateCache();
 		ResetHostHudRuntime();
+		QueueHooks::ShutdownOverlap(/*waitThread=*/true);
 		Pacing::HostPresentWait::Detach(res == XEFG_SWAPCHAIN_RESULT_SUCCESS);
 	}
 	return res;
@@ -2869,6 +2900,7 @@ xefg_swapchain_result_t Detour_D3D12UpdateExternalHeapOnResize(
 	uint64_t textureHeapOffset) noexcept
 {
 	CallbackScope cb;
+	QueueHooks::NotifyOverlapDisarm("resize");
 	return gEatRealApi.D3D12UpdateExternalHeapOnResize
 		? gEatRealApi.D3D12UpdateExternalHeapOnResize(
 			hSwapChain, pTempBufferHeap, bufferHeapOffset, pTempTextureHeap, textureHeapOffset)

@@ -284,6 +284,7 @@ extern "C++"
 	BOOL SetWaitableTimer(HANDLE hTimer, const LARGE_INTEGER* lpDueTime, long lPeriod,
 		void* pfnCompletionRoutine, void* lpArgToCompletionRoutine, BOOL fResume);
 	DWORD WaitForSingleObject(HANDLE hHandle, DWORD dwMilliseconds);
+	DWORD WaitForMultipleObjects(DWORD nCount, const HANDLE* lpHandles, BOOL bWaitAll, DWORD dwMilliseconds);
 	BOOL CloseHandle(HANDLE hObject);
 	// The .session marker's owner check (src/loader/SessionMarkerWin.h)
 	#define PROCESS_QUERY_LIMITED_INFORMATION 0x1000

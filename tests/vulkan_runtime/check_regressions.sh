@@ -966,6 +966,30 @@ for tok in ("ABPerEvalSerial", "a_b_per_eval_serial", "bPerEval", "b_per_eval",
             "fgEvalExecs", "bSignalsPerEval", "bGameWaitsPerEval", "bCpuWaitsPerEval", "eval_sync"):
     assert tok in qpp_v129, f"missing v17r129 QueueProbePolicy token: {tok}"
 assert "a_b_per_eval_serial" in bat_v129 and "b_per_eval" in bat_v129, "xefg_queue_probe_test.bat must parse a_b_per_eval_serial and b_per_eval"
+
+# O1a: D3D12 host queue overlap (default off, 7 arm conditions, native fence F, lifetime mirror, v17r123 exit rule)
+op_o1a = Path("$root/src/OverlapPolicy.h").read_text()
+qh_o1a = Path("$root/src/QueueHooks.cpp").read_text()
+ph_o1a = Path("$root/src/Plugin.h").read_text()
+pc_o1a = Path("$root/src/Plugin.cpp").read_text()
+xh_o1a = Path("$root/src/host/XeFgHost.cpp").read_text()
+ex_o1a = Path("$root/src/Exports.cpp").read_text()
+lg_o1a = Path("$root/src/Log.cpp").read_text()
+nt_o1a = Path("$root/NOTICE.md").read_text()
+assert "std::atomic_bool overlap = false;" in ph_o1a, "Plugin.h must default overlap to false"
+assert 'getBoolSetting("Overlap", false)' in pc_o1a, "Plugin.cpp must default Overlap INI key to false"
+assert "b_not_on_fgq" in op_o1a and "value_mismatch" in op_o1a, "OverlapPolicy.h must enforce all 7 arm conditions"
+assert "ShouldRewriteGameWaitB()" in qh_o1a, "QueueHooks.cpp must only rewrite Wait fence when armed"
+assert "single_overlay::native::Unwrap<ID3D12Device>" in qh_o1a and "CreateFence(initVal" in qh_o1a, "QueueHooks.cpp must create fence F on unwrapped native device initialized to B->GetCompletedValue()"
+assert "SetEventOnCompletion" in qh_o1a and "GetDeviceRemovedReason()" in qh_o1a, "QueueHooks.cpp mirror thread must use SetEventOnCompletion with TDR poll"
+assert "inputsCaptured" in qh_o1a and "IsHostReadsDoneEligible()" in xh_o1a, "O1a must verify InputsCaptured before early release"
+assert "QueueHooks::ShutdownOverlap(/*waitThread=*/true);" in ex_o1a, "Exports.cpp NVSDK_NGX_D3D12_Shutdown must join overlap mirror thread"
+assert "QueueHooks::ShutdownOverlap(/*waitThread=*/false);" in lg_o1a, "Log.cpp ~LogSession must use non-blocking v17r123 exit rule"
+assert "new ComPtr<ID3D12Fence>(std::move(fRef));" in qh_o1a, "QueueHooks.cpp must intentionally leak D3D12 objects on DllMain/process exit"
+assert "Delta-FG" in nt_o1a and "FakeMichau" in nt_o1a, "NOTICE.md must credit FakeMichau and Delta-FG"
+assert "maxRewrittenWait" in qh_o1a and "CallOrigFenceSignal(fRef.Get(), releaseTo)" in qh_o1a, "ShutdownOverlap must release every game Wait already redirected to F before the mirror stops"
+assert "clearLatch" in qh_o1a and "hazardDisarm" in qh_o1a, "a clean shutdown must clear the overlap crash latch unless a device-removed or stall disarm happened"
+assert "registeredTarget" in qh_o1a, "the mirror thread must not re-register SetEventOnCompletion on every 500 ms timeout"
 PY
 
 python3 "$root/tools/BuildHudShaders.py" --check

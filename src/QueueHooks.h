@@ -22,6 +22,15 @@ namespace QueueHooks
 	// O0 Queue Probe (env-gated via XEFG_QUEUE_PROBE=1, default off).
 	bool IsProbeEnabled() noexcept;
 	bool IsProbeCapturing() noexcept;
+
+	// O1a D3D12 Host Queue Overlap (opt-in via XEFG_OVERLAP=1 or OptiScaler.ini Overlap=1, default off).
+	bool IsOverlapEnabled() noexcept;
+	bool IsProbeOrOverlapActive() noexcept;
+	void NotifyOverlapDisarm(const char* reason) noexcept;
+	// v17r123 teardown rule: waitThread=true only from NVSDK_NGX_D3D12_Shutdown / context destroy;
+	// waitThread=false from DllMain / ~LogSession (sets stopEvent and intentionally leaks D3D12 objects).
+	void ShutdownOverlap(bool waitThread) noexcept;
+
 	// O0b: optional host callback invoked when the host probe window closes.
 	using HostProbeSummaryCallbackFn = void (*)(std::string& outTagValidityJson, std::string& outHostReadsDoneLine) noexcept;
 	void SetHostProbeSummaryCallback(HostProbeSummaryCallbackFn cb) noexcept;
@@ -31,7 +40,7 @@ namespace QueueHooks
 	// Called at the start and end of FrameGenerator::Evaluate (or Host XeFG::Execute).
 	void OnEvalStart(
 		ID3D12GraphicsCommandList* cmdList, ID3D12GraphicsCommandList* unwrappedCmdList,
-		uint32_t frameIndex, uint32_t frameCount, bool isHost) noexcept;
+		uint32_t frameIndex, uint32_t frameCount, bool isHost, bool inputsCaptured = false) noexcept;
 	void OnEvalEnd(
 		ID3D12GraphicsCommandList* cmdList, uint32_t frameIndex, uint32_t frameCount) noexcept;
 
@@ -43,11 +52,12 @@ namespace QueueHooks
 	public:
 		ScopedEvalProbe(
 			ID3D12GraphicsCommandList* cmdList, ID3D12GraphicsCommandList* unwrappedCmdList,
-			uint32_t frameIndex, uint32_t frameCount, bool isHost, bool active) noexcept
+			uint32_t frameIndex, uint32_t frameCount, bool isHost, bool active,
+			bool inputsCaptured = false) noexcept
 			: m_cmdList(cmdList), m_frameIndex(frameIndex), m_frameCount(frameCount), m_active(active)
 		{
 			if (m_active)
-				OnEvalStart(m_cmdList, unwrappedCmdList, m_frameIndex, m_frameCount, isHost);
+				OnEvalStart(m_cmdList, unwrappedCmdList, m_frameIndex, m_frameCount, isHost, inputsCaptured);
 		}
 
 		~ScopedEvalProbe()

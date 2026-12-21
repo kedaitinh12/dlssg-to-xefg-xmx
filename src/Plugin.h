@@ -133,6 +133,8 @@ namespace Plugin
 		std::atomic_int32_t nvFlipMeteringMode = 0;
 		// Ignores game-supplied DLSSG.Reset (fixes games that spam Reset=1 every frame; internal safety resets still apply)
 		std::atomic_bool ignoreGameReset = false;
+		// O1a D3D12 host queue overlap (opt-in via OptiScaler.ini Overlap=1 or XEFG_OVERLAP=1; default off)
+		std::atomic_bool overlap = false;
 		// Not saved
 		std::atomic_bool debugLines = false;
 	};

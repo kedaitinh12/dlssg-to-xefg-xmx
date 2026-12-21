@@ -168,6 +168,7 @@
     <ClInclude Include="src\WarpProbePolicy.h" />
     <ClInclude Include="src\QueueHooks.h" />
     <ClInclude Include="src\QueueProbePolicy.h" />
+    <ClInclude Include="src\OverlapPolicy.h" />
     <ClInclude Include="src\XeFgEnabler.h" />
     <ClInclude Include="src\loader\EarlyLoaderCore.h" />
     <ClInclude Include="src\loader\SessionMarkerWin.h" />

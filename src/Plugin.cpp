@@ -2295,6 +2295,20 @@ void Plugin::ApplyEnvOverrides() noexcept
 		}
 	}
 
+	if (readEnvAscii(L"XEFG_OVERLAP", raw))
+	{
+		bool invalid = false;
+		if (const auto parsed = EnvOverridePolicy::ParseBoolEnv(raw, &invalid); parsed.has_value())
+		{
+			Plugin::options.overlap.store(*parsed, std::memory_order_relaxed);
+			appendField("overlap", *parsed ? "on" : "off");
+		}
+		else if (invalid)
+		{
+			appendInvalid("XEFG_OVERLAP", raw);
+		}
+	}
+
 	if (!invalidList.empty())
 		appendField("invalid", invalidList);
 
@@ -2497,6 +2511,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.hudAlphaComposite = getBoolSetting("HudAlphaComposite", false);
 	Plugin::options.toneMapMatchMode = std::clamp(getIntSetting("ToneMapMatchMode", 0), 0, 2);
 	Plugin::options.ignoreGameReset = getBoolSetting("IgnoreGameReset", Plugin::options.ignoreGameReset);
+	Plugin::options.overlap = getBoolSetting("Overlap", false);
 	Plugin::options.logging = getBoolSetting("Logging", Plugin::options.logging);
 	Log::SetEnabled(Plugin::options.logging);
 	Plugin::options.crashMiniDump = Log::CrashMiniDumpRequestedByEnvironment() ||

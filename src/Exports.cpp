@@ -4,6 +4,7 @@
 #include "D3D12QueueFence.h"
 #include "FrameGenerator.h"
 #include "BridgeFaultTest.h"
+#include "QueueHooks.h"
 #include "HangWatchdog.h"
 #include "AsyncFrameTimer.h"
 #include "DisableSentinel.h"
@@ -257,6 +258,7 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_Shutdown()
 		return NGX_SUCCESS;
 	Log::ShutdownDlssgIdleTimer();
 	BridgeFaultTest::Shutdown(/*waitCallbacks=*/true);
+	QueueHooks::ShutdownOverlap(/*waitThread=*/true);
 	ShutdownDeferredReaper();
 	FrameGenerator::DropParkedContext("shutdown");
 	FrameGenerator::LogOverlayExit();
