@@ -23,7 +23,7 @@ namespace QueueHooks
 	bool IsProbeEnabled() noexcept;
 	bool IsProbeCapturing() noexcept;
 
-	// O1a D3D12 Queue Overlap (opt-in: Overlap=1 / XEFG_OVERLAP=1 host-only; Overlap=2 / XEFG_OVERLAP_DLSSG=1 adds DLSS-G).
+	// O1a D3D12 Queue Overlap (host route on by default, Overlap=0 / XEFG_OVERLAP=0 turns it off; Overlap=2 / XEFG_OVERLAP_DLSSG=1 adds DLSS-G).
 	bool IsOverlapEnabled(bool isHost = true) noexcept;
 	bool IsProbeOrOverlapActive(bool isHost = true) noexcept;
 	void SetEvalInputsCaptured(ID3D12GraphicsCommandList* cmdList, bool inputsCaptured) noexcept;
