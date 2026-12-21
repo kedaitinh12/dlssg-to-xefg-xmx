@@ -1,4 +1,6 @@
 #pragma once
+#include <atomic>
+#include <cstdint>
 // Ported from MFG-Unlocker source/native/xess/cuda/cuda_route.h, MIT licensed, see NOTICE.md.
 // The tensor-core route for XeFG's ported MFG model (V1.5.1).
 //
@@ -74,9 +76,27 @@ void EndEval() noexcept;
 // P2 (7b98268): process-wide counter for this mod's own XeFG Init / BuildPipelines windows.
 // PSO recognition runs only while the counter is > 0 so a second libxess_fg.dll or external caller
 // creating pipelines outside our Init never pollutes our layer table or overrides.
-void BeginXeFgInit() noexcept;
-void EndXeFgInit() noexcept;
-bool IsXeFgInitActive() noexcept;
+// Header-only so every translation unit that wraps XeFG's Init (XeFG.cpp, also built into the extract tools
+// without cuda_route.cpp) shares the one counter of the image it is linked into.
+inline std::atomic<uint32_t> gXeFgInitDepth{0};
+inline void BeginXeFgInit() noexcept
+{
+    uint32_t cur = gXeFgInitDepth.load(std::memory_order_acquire);
+    while (cur != 0xFFFFFFFFu && !gXeFgInitDepth.compare_exchange_weak(
+        cur, cur + 1u, std::memory_order_acq_rel, std::memory_order_acquire))
+    {}
+}
+inline void EndXeFgInit() noexcept
+{
+    uint32_t cur = gXeFgInitDepth.load(std::memory_order_acquire);
+    while (cur > 0u && !gXeFgInitDepth.compare_exchange_weak(
+        cur, cur - 1u, std::memory_order_acq_rel, std::memory_order_acquire))
+    {}
+}
+inline bool IsXeFgInitActive() noexcept
+{
+    return gXeFgInitDepth.load(std::memory_order_acquire) > 0u;
+}
 void NotifySecondXeFgModule() noexcept;
 bool SecondXeFgModuleDetected() noexcept;
 struct ScopedXeFgInit

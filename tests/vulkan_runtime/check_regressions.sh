@@ -1048,8 +1048,9 @@ assert "HandleCreateComputePipelineStateOtherLayerSized(self, desc, iid, out, ca
 xf_p2 = Path("$root/src/XeFG.cpp").read_text()
 ho_p2 = Path("$root/src/host/XeFgHost.cpp").read_text()
 assert "xefg_cuda::ScopedXeFgInit createScope;" in ho_p2, "host D3D12CreateContext must count as part of this dll's XeFG Init (pipelines may be created there)"
-assert "std::atomic<uint32_t> gXeFgInitDepth{0};" in cr_p1, "cuda_route.cpp must use a process-wide atomic counter gXeFgInitDepth (not thread_local)"
-assert "thread_local" not in cr_p1.split("gXeFgInitDepth")[0].splitlines()[-1], "gXeFgInitDepth must not be thread_local"
+crh_p2 = Path("$root/src/MfgPort/Cuda/cuda_route.h").read_text()
+assert "inline std::atomic<uint32_t> gXeFgInitDepth{0};" in crh_p2, "gXeFgInitDepth must be one process-wide atomic, header-only so XeFG.cpp links without cuda_route.cpp (extract tools)"
+assert "void BeginXeFgInit() noexcept;" not in crh_p2, "BeginXeFgInit/EndXeFgInit must stay inline: XeFgGraphProbe links XeFG.cpp without cuda_route.cpp"
 assert "kPsoOutsideInit = 4" in cr_p1 and "cuda_pso_skipped" in cr_p1 and "outside_init" in cr_p1, "cuda_route.cpp must log PSOs skipped outside our mod Init window"
 assert "ShouldRecognizePsoInInitWindow(" in cr_p1, "cuda_route.cpp must gate PSO recognition through ShouldRecognizePsoInInitWindow"
 assert "xefg_cuda::ScopedXeFgInit initScope;" in xf_p2, "XeFG.cpp::Init must scope gXeFgInitDepth via ScopedXeFgInit"

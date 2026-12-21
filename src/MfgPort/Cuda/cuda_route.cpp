@@ -1498,14 +1498,13 @@ std::atomic<uint32_t> gPsoStreamLines{};
 std::atomic<bool> gPsoCapacityLogged{};
 // P2 (7b98268): process-wide counter for this mod's own XeFG Init / BuildPipelines windows (not thread_local,
 // because libxess_fg may compile PSOs on worker threads spawned during Init).
-std::atomic<uint32_t> gXeFgInitDepth{0};
 std::atomic<bool> gSecondXeFgModule{false};
 std::atomic<uint64_t> gPsoOutsideInitSkipped{0};
 std::atomic<uint32_t> gPsoOutsideInitLogCount{0};
 
 bool IsXeFgInitWindowOpen() noexcept
 {
-    return xefg_cuda_policy::ShouldRecognizePsoInInitWindow(gXeFgInitDepth.load(std::memory_order_acquire));
+    return xefg_cuda_policy::ShouldRecognizePsoInInitWindow(xefg_cuda::gXeFgInitDepth.load(std::memory_order_acquire));
 }
 
 void LogPsoOutsideInitSkipped(const char* api, uint64_t bytes, bool layerSized, const void* caller) noexcept
@@ -2706,29 +2705,6 @@ void EndEval() noexcept
     tEvalPassUser = nullptr;
     tEvalBeginPass = nullptr;
     tEvalEndPass = nullptr;
-}
-
-void BeginXeFgInit() noexcept
-{
-    uint32_t cur = gXeFgInitDepth.load(std::memory_order_acquire);
-    while (!gXeFgInitDepth.compare_exchange_weak(
-        cur, xefg_cuda_policy::NextInitDepthOnEnter(cur),
-        std::memory_order_acq_rel, std::memory_order_acquire))
-    {}
-}
-
-void EndXeFgInit() noexcept
-{
-    uint32_t cur = gXeFgInitDepth.load(std::memory_order_acquire);
-    while (cur > 0u && !gXeFgInitDepth.compare_exchange_weak(
-        cur, xefg_cuda_policy::NextInitDepthOnExit(cur),
-        std::memory_order_acq_rel, std::memory_order_acquire))
-    {}
-}
-
-bool IsXeFgInitActive() noexcept
-{
-    return IsXeFgInitWindowOpen();
 }
 
 void NotifySecondXeFgModule() noexcept
