@@ -63,6 +63,9 @@
 #ifndef AMD_EXT_RDNA3
 #define AMD_EXT_RDNA3 0
 #endif
+#ifndef AMD_EXT_PREFETCH
+#define AMD_EXT_PREFETCH 1
+#endif
 
 #if LAYER_FAMILY == 1
 #define RS "DescriptorTable(SRV(t0), SRV(t4), UAV(u0)), DescriptorTable(SRV(t1), SRV(t2), SRV(t3)), " \
@@ -572,6 +575,35 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
             GroupMemoryBarrierWithGroupSync();
 #endif
 
+#if AMD_EXT_PREFETCH == 0
+            // PF0 (opt-in A/B): direct 3x3 tap loads without register double-buffering (lower VGPR pressure).
+            [unroll]
+            for (uint tap = 0u; tap < 9u; ++tap)
+            {
+                const uint dy = tap / 3u;
+                const uint dx = tap % 3u;
+                const OP_TYPE wTap = LOAD_W(tap * 64u + m * 4u + K_OFF);
+                OP_TYPE xTap[ROWS_PER_W][PY];
+                [unroll]
+                for (uint r = 0u; r < ROWS_PER_W; ++r)
+                {
+                    const uint outRow = waveIdx + r * NUM_WAVES;
+                    [unroll]
+                    for (uint py = 0u; py < PY; ++py)
+                    {
+                        const uint rowY = (PY > 1u) ? (2u * outRow + py) : outRow;
+                        xTap[r][py] = LOAD_X(((rowY + dy) * uint(WIN_W) + dx + m) * 4u + K_OFF);
+                    }
+                }
+                [unroll]
+                for (uint r = 0u; r < ROWS_PER_W; ++r)
+                {
+                    [unroll]
+                    for (uint py = 0u; py < PY; ++py)
+                        MatMulAccI8(wTap, xTap[r][py], acc[r][py]);
+                }
+            }
+#else
             // Register double-buffered 3x3 tap loop: C (oc x px) += W (oc x ic) * X (ic x px)
             OP_TYPE wBuf[2];
             OP_TYPE xBuf[2][ROWS_PER_W][PY];
@@ -619,6 +651,7 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
                         MatMulAccI8(wBuf[cur], xBuf[cur][r][py], acc[r][py]);
                 }
             }
+#endif
             GroupMemoryBarrierWithGroupSync();
         }
 
@@ -763,6 +796,30 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
         }
         GroupMemoryBarrierWithGroupSync();
 
+#if AMD_EXT_PREFETCH == 0
+        // PF0 (opt-in A/B): direct 3x3 tap loads without register double-buffering (lower VGPR pressure).
+        [unroll]
+        for (uint tap = 0u; tap < 9u; ++tap)
+        {
+            const uint dy = tap / 3u;
+            const uint dx = tap % 3u;
+            const OP_TYPE w0Tap = LOAD_W(0u * 576u + tap * 64u + m * 4u + K_OFF);
+            const OP_TYPE w1Tap = LOAD_W(1u * 576u + tap * 64u + m * 4u + K_OFF);
+            OP_TYPE xTap[ROWS_PER_W];
+            [unroll]
+            for (uint r = 0u; r < ROWS_PER_W; ++r)
+            {
+                const uint rowY = waveIdx + r * NUM_WAVES;
+                xTap[r] = LOAD_X(((rowY + dy) * uint(WIN_W) + dx + m) * 4u + K_OFF);
+            }
+            [unroll]
+            for (uint r = 0u; r < ROWS_PER_W; ++r)
+            {
+                MatMulAccI8(w0Tap, xTap[r], acc[r][0]);
+                MatMulAccI8(w1Tap, xTap[r], acc[r][1]);
+            }
+        }
+#else
         // Register double-buffered 3x3 tap loop: C (oc x px) += W (oc x ic) * X (ic x px)
         OP_TYPE w0Buf[2], w1Buf[2];
         OP_TYPE xBuf[2][ROWS_PER_W];
@@ -801,6 +858,7 @@ void main(uint3 groupID : SV_GroupID, uint tid : SV_GroupIndex)
                 MatMulAccI8(w1Buf[cur], xBuf[cur][r], acc[r][1]);
             }
         }
+#endif
         GroupMemoryBarrierWithGroupSync();
     }
 

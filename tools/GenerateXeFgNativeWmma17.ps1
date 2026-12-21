@@ -34,7 +34,10 @@ param(
     [ValidateSet(32, 64)]
     [int]$LinAlgWaveSize = 64,
 
-    [switch]$IncludeRdna3Emu
+    [switch]$IncludeRdna3Emu,
+
+    [ValidateSet(0, 1)]
+    [int]$AmdExtPrefetch = 1
 )
 
 $ErrorActionPreference = "Stop"
@@ -110,8 +113,9 @@ function Build-NativeSet {
 }
 
 if ($Backend -eq "amd_ext" -or $Backend -eq "amd_ext_rdna4" -or $Backend -eq "both") {
-    $amdDir = Join-Path $Output "amd_ext"
-    Build-NativeSet -OutDir $amdDir -Label "amd-ext-rdna4" -SourcePath $amdExtSource -Profile "cs_6_6" -ExtraArgs @()
+    $amdDir = Join-Path $Output ($(if ($AmdExtPrefetch -eq 0) { "amd_ext_pf0" } else { "amd_ext" }))
+    $pfExtra = @(if ($AmdExtPrefetch -eq 0) { @("-DAMD_EXT_PREFETCH=0") } else { @() })
+    Build-NativeSet -OutDir $amdDir -Label ($(if ($AmdExtPrefetch -eq 0) { "amd-ext-rdna4-pf0" } else { "amd-ext-rdna4" })) -SourcePath $amdExtSource -Profile "cs_6_6" -ExtraArgs $pfExtra
 
     $selfTestOut = Join-Path $amdDir "xefg_amd_ext_selftest.dxil"
     & $DxcPath "-T" "cs_6_6" "-E" "main" "-O3" "-Fo" $selfTestOut $selfTestSource
@@ -122,8 +126,9 @@ if ($Backend -eq "amd_ext" -or $Backend -eq "amd_ext_rdna4" -or $Backend -eq "bo
 }
 
 if ($Backend -eq "amd_ext" -or $Backend -eq "amd_ext_rdna3" -or $Backend -eq "both") {
-    $amdRdna3Dir = Join-Path $Output "amd_ext_rdna3"
-    Build-NativeSet -OutDir $amdRdna3Dir -Label "amd-ext-rdna3" -SourcePath $amdExtSource -Profile "cs_6_6" -ExtraArgs @("-DAMD_EXT_RDNA3=1")
+    $amdRdna3Dir = Join-Path $Output ($(if ($AmdExtPrefetch -eq 0) { "amd_ext_rdna3_pf0" } else { "amd_ext_rdna3" }))
+    $pfRdna3Extra = $(if ($AmdExtPrefetch -eq 0) { @("-DAMD_EXT_RDNA3=1", "-DAMD_EXT_PREFETCH=0") } else { @("-DAMD_EXT_RDNA3=1") })
+    Build-NativeSet -OutDir $amdRdna3Dir -Label ($(if ($AmdExtPrefetch -eq 0) { "amd-ext-rdna3-pf0" } else { "amd-ext-rdna3" })) -SourcePath $amdExtSource -Profile "cs_6_6" -ExtraArgs $pfRdna3Extra
 
     $selfTestRdna3Out = Join-Path $amdRdna3Dir "xefg_amd_ext_selftest_rdna3.dxil"
     & $DxcPath "-T" "cs_6_6" "-E" "main" "-O3" "-DAMD_EXT_RDNA3=1" "-Fo" $selfTestRdna3Out $selfTestSource

@@ -250,6 +250,9 @@ jobs:
           foreach ($b in @("amd_ext_rdna4", "amd_ext_rdna3")) {
             try { ./tools/GenerateXeFgNativeWmma17.ps1 -Output $wmma -DxcPath $dxc -Backend $b } catch { Write-Warning "$($b): $($_.Exception.Message)"; $failed += $b }
           }
+          if ($env:GITHUB_REF -eq 'refs/heads/test/wmma-pf0-ab') {
+            ./tools/GenerateXeFgNativeWmma17.ps1 -Output $wmma -DxcPath $dxc -Backend amd_ext -AmdExtPrefetch 0
+          }
           if ($env:DXC110) {
             # DXC 1.10.2611 has <dx/linalg.h> built in; the generator only needs a non-empty include dir.
             try { ./tools/GenerateXeFgNativeWmma17.ps1 -Output $wmma -DxcPath $env:DXC110 -HlslIncludeDir $PWD -Backend linalg -LinAlgWaveSize 64 }
@@ -582,6 +585,21 @@ jobs:
             Copy-Item third_party\libxess_fg.dll staging\libxess_fg.dll
           }
           Copy-Item bin\Release\xefg_mfg_programs\* $programs -Recurse
+
+          if ($env:GITHUB_REF -eq 'refs/heads/test/wmma-pf0-ab') {
+            . ./tools/Sha256Helper.ps1
+            Copy-Item tools/dlssg_to_xefg_ab.txt.example $dlssg
+            foreach ($backend in @('amd_ext','amd_ext_rdna3','amd_ext_pf0','amd_ext_rdna3_pf0')) {
+              $dir = Join-Path $programs "wmma/$backend"
+              $rows = @(Import-Csv (Join-Path $dir 'wmma_layers.tsv') -Delimiter "`t")
+              if (@($rows.program | Sort-Object -Unique).Count -ne 17) { throw "Incomplete payload $backend" }
+              foreach ($row in $rows) {
+                $blob = Join-Path $dir "$($row.program).dxil"
+                if ((Get-FileSha256Hex $blob) -ne $row.sha256) { throw "Invalid shader $blob" }
+              }
+              Write-Host "Validated $backend (17 programs)"
+            }
+          }
 
           # The licenses a binary distribution has to carry: this project's, MFG-Unlocker's (its code is in the dll), MinHook's
           Copy-Item LICENSE (Join-Path $dlssg "LICENSE")

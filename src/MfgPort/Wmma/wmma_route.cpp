@@ -1955,7 +1955,47 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             if (backendReady)
             {
 #if defined(_WIN32)
-                const auto preRes = PrecreateNativeWmmaPsos(device, gOverrideBlobs);
+                // Keep the original set until every PF0 program passes validation.
+                // Both variants share the backend, root signature and layout self-test.
+                const bool amdExt = candBackend == VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt;
+                const bool wantPf0 = amdExt && IsEnvOff(L"XEFG_WMMA_PREFETCH");
+                bool selectedPf0 = false;
+                const char* pfReason = "default";
+                const auto preRes = [&]() {
+                    if (wantPf0)
+                    {
+                        const auto dir = wmmaDir / (isRdna3AmdExt ? L"amd_ext_rdna3_pf0" : L"amd_ext_pf0");
+                        decltype(gOverrideBlobs) pf0{};
+                        for (size_t i = 0; i < pf0.size(); ++i)
+                        {
+                            pf0[i] = LoadDxbcFile(dir / (std::string(xefg_cuda::kLayers[i].info.program) + ".dxil"));
+                            if (pf0[i].empty())
+                            {
+                                pfReason = "pf0_missing_or_invalid";
+                                return PrecreateNativeWmmaPsos(device, gOverrideBlobs);
+                            }
+                        }
+                        const auto candidate = PrecreateNativeWmmaPsos(device, pf0);
+                        if (candidate.allSucceeded)
+                        {
+                            gOverrideBlobs.swap(pf0);
+                            selectedPf0 = true;
+                            pfReason = "validated";
+                            return candidate;
+                        }
+                        if (candidate.deviceRemoved)
+                            return candidate;
+                        pfReason = "pf0_pso_failed";
+                    }
+                    return PrecreateNativeWmmaPsos(device, gOverrideBlobs);
+                }();
+                if (amdExt && preRes.allSucceeded)
+                {
+                    const char* mode = selectedPf0 ? "pf0" : (wantPf0 ? "pf1_fallback" : "pf1");
+                    Log("wmma_prefetch", std::string("\"mode\":\"") + mode +
+                        "\",\"arch\":\"" + (isRdna3AmdExt ? "rdna3" : "rdna4") +
+                        "\",\"reason\":\"" + pfReason + "\"");
+                }
                 char msBuf[32]{};
                 std::snprintf(msBuf, sizeof(msBuf), "%.1f", preRes.elapsedMs);
                 if (preRes.allSucceeded)
