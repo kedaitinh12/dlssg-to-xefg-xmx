@@ -52,7 +52,21 @@ namespace xvk
     bool HasDotPayload(ID3D12Device*) noexcept { return false; }
     bool BeginDotPort(ID3D12GraphicsCommandList*, uint32_t) noexcept { return false; }
     void EndDotPort(ID3D12GraphicsCommandList*) noexcept {}
+    const char* DotSupportReason(ID3D12Device*) noexcept { return "stub"; }
+    VulkanDp4aPolicy::SelfTestState DotSelfTestState(ID3D12Device*) noexcept { return VulkanDp4aPolicy::SelfTestState::NotRun; }
     uint32_t DotPortedParts() noexcept { return 0u; }
+}
+
+namespace xefg_dp4a_perf
+{
+    void SetLogFunction(LogFn) noexcept {}
+    bool IsDisabledByEnv() noexcept { return false; }
+    bool IsPortDisabledByEnv() noexcept { return false; }
+    void InitCrashLatch(const LUID&, uint32_t) noexcept {}
+    bool IsDegradedToFallback() noexcept { return false; }
+    void NoteExecuteOutcome(bool, bool, bool, bool) noexcept {}
+    void NotifyCleanExit() noexcept {}
+    void UpdateRuntimeStatus(bool, bool, bool, bool, uint32_t) noexcept {}
 }
 
 static int gBypassNativeReplacementsDepth = 0;

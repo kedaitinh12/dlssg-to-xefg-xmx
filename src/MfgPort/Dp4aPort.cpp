@@ -312,7 +312,7 @@ void NotifyCleanExit() noexcept
 		DeleteCrashLatchFile();
 }
 
-void RecordDp4aPerfRuntime(bool shareFlows, bool flowUp, bool paddedSplat,
+void UpdateRuntimeStatus(bool shareFlows, bool flowUp, bool paddedSplat,
 	bool dotPortActive, uint32_t dotPortParts) noexcept
 {
 	const uint32_t clampedParts = dotPortParts > kDotPortTotalParts ? kDotPortTotalParts : dotPortParts;
@@ -324,6 +324,13 @@ void RecordDp4aPerfRuntime(bool shareFlows, bool flowUp, bool paddedSplat,
 		(dotPortActive ? 0x10u : 0u) |
 		((clampedParts & 0x3u) << 5u));
 	gObservedBits.store(bits, std::memory_order_release);
+}
+
+void RecordDp4aPerfRuntime(bool shareFlows, bool flowUp, bool paddedSplat,
+	bool dotPortActive, uint32_t dotPortParts) noexcept
+{
+	const uint32_t clampedParts = dotPortParts > kDotPortTotalParts ? kDotPortTotalParts : dotPortParts;
+	UpdateRuntimeStatus(shareFlows, flowUp, paddedSplat, dotPortActive, clampedParts);
 
 	if (!gLoggedDp4aPerf.exchange(true, std::memory_order_acq_rel))
 	{

@@ -30,6 +30,7 @@
 #include "VulkanInputCopy.h"
 #include "VulkanPolicy.h"
 #include "VulkanDp4aPolicy.h"
+#include "../MfgPort/Dp4aPort.h"
 #include "../EvalDiagnosticsPolicy.h"
 #include "../HudTierPolicy.h"
 #include "VulkanTensor.h"
@@ -283,6 +284,7 @@ namespace
 		bool shareFlowsLogged = false;
 		int32_t dp4aPathLogged = -1;
 		uint32_t dp4aDotPortLoggedParts = 0u;
+		std::string dp4aDotPortOffReason;
 		uint64_t hudDiffGuardFrameCounter = 0;
 		uint32_t hudReadbackSlot = 0;
 		bool hudResourcesReady = false;
@@ -1143,13 +1145,33 @@ namespace
 		d.vkCmdResetQueryPool = reinterpret_cast<PFN_vkCmdResetQueryPool>(gdpa(d.device, "vkCmdResetQueryPool"));
 		d.vkCmdWriteTimestamp = reinterpret_cast<PFN_vkCmdWriteTimestamp>(gdpa(d.device, "vkCmdWriteTimestamp"));
 		d.vkGetQueryPoolResults = reinterpret_cast<PFN_vkGetQueryPoolResults>(gdpa(d.device, "vkGetQueryPoolResults"));
+		LUID dp4aAdapterLuid{};
+		uint32_t dp4aDeviceId = 0u;
 		if (const auto getProps2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
 			d.gipa(d.instance, "vkGetPhysicalDeviceProperties2")))
 		{
-			VkPhysicalDeviceProperties2 p2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+			VkPhysicalDeviceIDProperties idProps{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES };
+			VkPhysicalDeviceProperties2 p2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &idProps };
 			getProps2(d.physical, &p2);
 			d.timestampPeriodNs = p2.properties.limits.timestampPeriod;
+			dp4aDeviceId = p2.properties.deviceID;
+			if (idProps.deviceLUIDValid)
+				std::memcpy(&dp4aAdapterLuid, idProps.deviceLUID, sizeof(dp4aAdapterLuid));
 		}
+		xefg_dp4a_perf::SetLogFunction(+[](const char* stage, const std::string& fields) noexcept {
+			try
+			{
+				if (!stage) return;
+				if (fields.find("\"api\":") != std::string::npos)
+					Log::Info("{} {}", stage, fields);
+				else if (!fields.empty())
+					Log::Info("{} {},\"api\":\"vulkan\"", stage, fields);
+				else
+					Log::Info("{} \"api\":\"vulkan\"", stage);
+			}
+			catch (...) {}
+		});
+		xefg_dp4a_perf::InitCrashLatch(dp4aAdapterLuid, dp4aDeviceId);
 		if (const auto getQueueProps = reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
 			d.gipa(d.instance, "vkGetPhysicalDeviceQueueFamilyProperties")))
 		{
@@ -1321,7 +1343,9 @@ namespace
 	// get here, so XeFG's own XMX network (17) isn't an option
 	bool VulkanDp4aReady(const Device& d) noexcept
 	{
-		return Plugin::VulkanDp4aPerfReady(d.d3d != nullptr, d.d3d && xvk::HasFlowUpProgram(d.d3d.Get()));
+		return Plugin::VulkanDp4aPerfReady(d.d3d != nullptr, d.d3d && xvk::HasFlowUpProgram(d.d3d.Get())) &&
+			!xefg_dp4a_perf::IsDisabledByEnv() &&
+			!xefg_dp4a_perf::IsDegradedToFallback();
 	}
 
 	Plugin::Path EffectiveVulkanPath(const Device& d)
@@ -2329,8 +2353,8 @@ namespace
 		uint32_t vkDotWave = 0u;
 		const auto vkDotSupport = d.d3d ? xvk::DotSupport(d.d3d.Get(), &vkDotWave) : xefg_dp4a_perf::DotSupportLevel::None;
 		const bool vkDotPayload = d.d3d && xvk::HasDotPayload(d.d3d.Get());
-		const bool vkDotWholeOff = EnvironmentOff(L"XEFG_DP4A_PERF");
-		const bool vkDotPortOff = EnvironmentOff(L"XEFG_DP4A_PORT") || EnvironmentOff(L"DLSSG_TO_XEFG_PORT");
+		const bool vkDotWholeOff = xefg_dp4a_perf::IsDisabledByEnv();
+		const bool vkDotPortOff = xefg_dp4a_perf::IsPortDisabledByEnv();
 		const auto vkDotGate = VulkanDp4aPolicy::ResolveVulkanDotPortGate({
 			static_cast<int32_t>(vkEffPath),
 			f.model,
@@ -2346,6 +2370,7 @@ namespace
 		{
 			f.dp4aPathLogged = static_cast<int32_t>(vkEffPath);
 			f.dp4aDotPortLoggedParts = 0u;
+			f.dp4aDotPortOffReason.clear();
 			Plugin::vulkanDp4aPerfState.store(
 				Plugin::VulkanDp4aPerfStateFor(d.d3d != nullptr, d.d3d && xvk::HasFlowUpProgram(d.d3d.Get())),
 				std::memory_order_release);
@@ -2363,6 +2388,18 @@ namespace
 			{
 				Log::Info("fallback {},\"api\":\"vulkan\"",
 					xefg_dp4a_perf::FormatFallbackLogFields(dp4aFeat.wantShareFlows, flowUpActive, /*paddedSplat=*/false, dp4aFeat.conservativeFallback));
+			}
+		}
+		if (f.model == MfgKernels::Dp4aModel && vkEffPath == Plugin::Path::Dp4aPerformance && !vkDotGate.active)
+		{
+			const char* supportReason = d.d3d ? xvk::DotSupportReason(d.d3d.Get()) : "no_device";
+			std::string key = std::string(vkDotGate.reason ? vkDotGate.reason : "inactive") + ":" + (supportReason ? supportReason : "none");
+			if (key != f.dp4aDotPortOffReason)
+			{
+				f.dp4aDotPortOffReason = std::move(key);
+				Log::Info("dp4a_performance \"dot_port\":\"off\",\"reason\":\"{}\",\"dot_support\":\"{}\",\"api\":\"vulkan\"",
+					vkDotGate.reason ? vkDotGate.reason : "inactive",
+					supportReason ? supportReason : "none");
 			}
 		}
 		const bool wantShareFlows = (f.model == MfgKernels::Dp4aModel) &&
@@ -2392,14 +2429,15 @@ namespace
 		}
 		const bool dotPortBegan = vkDotGate.active && xvk::BeginDotPort(f.list.Get(), vkDotGate.waveSize);
 		const xefgd_result_t result = CallXeFG("Execute", [&] { return XeFG::Execute(f.context, f.list.Get(), f.exec); });
+		uint32_t dotPartsNow = 0u;
 		if (dotPortBegan)
 		{
 			xvk::EndDotPort(f.list.Get());
-			const uint32_t parts = std::min<uint32_t>(xvk::DotPortedParts(), 3u);
-			if (xefg_dp4a_perf::ShouldLogDp4aDotPortProgress(f.dp4aDotPortLoggedParts, true, parts))
+			dotPartsNow = std::min<uint32_t>(xvk::DotPortedParts(), 3u);
+			if (xefg_dp4a_perf::ShouldLogDp4aDotPortProgress(f.dp4aDotPortLoggedParts, true, dotPartsNow))
 			{
-				f.dp4aDotPortLoggedParts = parts;
-				Log::Info("dp4a_performance {},\"api\":\"vulkan\"", xefg_dp4a_perf::FormatDp4aDotPortFields(parts));
+				f.dp4aDotPortLoggedParts = dotPartsNow;
+				Log::Info("dp4a_performance {},\"api\":\"vulkan\"", xefg_dp4a_perf::FormatDp4aDotPortFields(dotPartsNow));
 			}
 		}
 		if (wantShareFlows)
@@ -2415,6 +2453,16 @@ namespace
 				f.shareFlowsLogged = true;
 				Log::Info("share_flows \"state\":\"active\",\"api\":\"vulkan\",\"model\":18,\"span\":{}", flowShare.firstSpan);
 			}
+		}
+		if (f.model == MfgKernels::Dp4aModel && vkEffPath == Plugin::Path::Dp4aPerformance)
+		{
+			const bool actualShareFlows = wantShareFlows && !flowShare.batch.unshared;
+			const bool actualFlowUp = dp4aFeat.wantFlowUp && vkFlowUpReady;
+			const bool anyFeatureActive = actualShareFlows || actualFlowUp || dotPortBegan;
+			xefg_dp4a_perf::NoteExecuteOutcome(true, anyFeatureActive,
+				result != XEFGD_RESULT_SUCCESS, result == XeFGThrew);
+			xefg_dp4a_perf::UpdateRuntimeStatus(actualShareFlows, actualFlowUp, /*paddedSplat=*/false,
+				dotPortBegan, dotPartsNow);
 		}
 		f.list->Close();
 		if (profActive)
@@ -3891,6 +3939,7 @@ namespace
 				xefg_dp4a_port::Release(gDevice.d3d.Get());
 				xefg_wmma::ReleasePaddedSplats(gDevice.d3d.Get());
 			}
+			xefg_dp4a_perf::NotifyCleanExit();
 			if (!gDevice.retiredFeatures.empty())
 				Log::Warn("Vulkan Shutdown: exit retire left fences_pending={}", gDevice.retiredFeatures.size());
 

@@ -9831,6 +9831,47 @@ int main()
 				CHECK(!ParseDp4aManifestJson(badJson, mBad, errBad));
 			}
 		}
+		// 4o. P4 V4/V5: UNet L10 Small deterministic self-test CPU reference (+64 byte Bias offset, LO=-128 clamp)
+		{
+			using VulkanDp4aPolicy::UNetL10SmallTest::BuildDeterministicCase;
+			using VulkanDp4aPolicy::UNetL10SmallTest::CompareOutput;
+			const auto tc = BuildDeterministicCase();
+			CHECK(VulkanDp4aPolicy::UNetL10SmallTest::kBiasByteOffset == 64u);
+			CHECK(tc.pushConstants[0] == 4u && tc.pushConstants[1] == 4u && tc.pushConstants[2] == 6u);
+			CHECK(tc.pushConstants[4] == 6u && tc.pushConstants[5] == 6u);
+			CHECK(tc.pushConstants[6] == 4u && tc.pushConstants[7] == 4u && tc.pushConstants[8] == 6u);
+			CHECK(tc.input.size() == 36u * 4u);
+			CHECK(tc.weights.size() == 9u * 64u);
+			CHECK(tc.params.size() == 32u);
+			CHECK(tc.expectedOut.size() == 36u * 4u);
+			// Halo rows/cols must remain 0; interior must have non-zero + both positive and negative signed bytes
+			bool hasNonZero = false, hasNegative = false, hasPositive = false;
+			for (uint32_t py = 0u; py < 6u; ++py) {
+				for (uint32_t px = 0u; px < 6u; ++px) {
+					const bool halo = (py == 0u || py == 5u || px == 0u || px == 5u);
+					for (uint32_t q = 0u; q < 4u; ++q) {
+						const uint32_t w = tc.expectedOut[(py * 6u + px) * 4u + q];
+						if (halo) {
+							CHECK(w == 0u);
+						} else if (w != 0u) {
+							hasNonZero = true;
+							for (uint32_t c = 0u; c < 4u; ++c) {
+								const int8_t b = static_cast<int8_t>((w >> (8u * c)) & 0xFFu);
+								if (b < 0) hasNegative = true;
+								if (b > 0) hasPositive = true;
+							}
+						}
+					}
+				}
+			}
+			CHECK(hasNonZero && hasNegative && hasPositive);
+			const auto okCmp = CompareOutput(tc.expectedOut.data(), tc.expectedOut.size(), tc.expectedOut);
+			CHECK(okCmp.ok && okCmp.mismatches == 0u && okCmp.checkedWords == 64u);
+			auto mutated = tc.expectedOut;
+			mutated[(1u * 6u + 1u) * 4u] ^= 0x00010000u;
+			const auto badCmp = CompareOutput(mutated.data(), mutated.size(), tc.expectedOut);
+			CHECK(!badCmp.ok && badCmp.mismatches == 1u && badCmp.firstMismatchWord == 28u);
+		}
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

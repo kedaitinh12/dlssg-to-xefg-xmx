@@ -9,7 +9,7 @@
 #include <cstdint>
 #include <string>
 
-#if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
+#if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK) || defined(VK_USE_PLATFORM_WIN32_KHR)
 #include <Windows.h>
 #endif
 
@@ -31,7 +31,7 @@ struct RuntimeStatus
 void SetLogFunction(LogFn fn) noexcept;
 bool IsDisabledByEnv() noexcept;
 bool IsPortDisabledByEnv() noexcept;
-#if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
+#if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK) || defined(VK_USE_PLATFORM_WIN32_KHR)
 void InitCrashLatch(const LUID& adapterLuid, uint32_t deviceId) noexcept;
 #endif
 bool IsLatchedOff() noexcept;
@@ -40,6 +40,8 @@ bool IsDegradedToFallback() noexcept;
 bool RetryAfterLatch() noexcept;
 void NoteExecuteOutcome(bool dp4aPerfActive, bool anyFeatureActive, bool executeFailed, bool guardException) noexcept;
 void NotifyCleanExit() noexcept;
+void UpdateRuntimeStatus(bool shareFlows, bool flowUp, bool paddedSplat,
+	bool dotPortActive = false, uint32_t dotPortParts = 0u) noexcept;
 void RecordDp4aPerfRuntime(bool shareFlows, bool flowUp, bool paddedSplat,
 	bool dotPortActive = false, uint32_t dotPortParts = 0u) noexcept;
 void RecordFallbackRuntime(bool shareFlows, bool flowUp, bool paddedSplat, bool conservative) noexcept;

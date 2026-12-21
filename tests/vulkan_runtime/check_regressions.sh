@@ -1109,6 +1109,17 @@ assert "xefg_dp4a_port::OnSetConstants(UINT(param), FallbackFlowScale::kNetRootC
 assert "VulkanDp4aPolicy::ResolveVulkanDotPortGate(" in vr_p3 and "xvk::BeginDotPort(" in vr_p3 and "xvk::EndDotPort(" in vr_p3
 assert "ShouldLogDp4aDotPortProgress(" in vr_p3
 assert "BeginDotPort(" in ct_v3 and "HasDotPayload(" in ct_v3
+# P4 V4/V5: Vulkan DP4A runtime lifecycle (Dp4aPort crash latch/status/cached env) + dual conv+unet on-device self-test
+dp_port_h = Path("$root/src/MfgPort/Dp4aPort.h").read_text()
+assert "namespace UNetL10SmallTest" in vdp_v3 and "kBiasByteOffset" in vdp_v3
+assert "DotSelfTestState(" in xvk_h_v3 and "DotSelfTestState(" in xvk_dev_v3
+assert "UNetL10SmallTest::BuildDeterministicCase()" in xvk_dev_v3 and 'conv+unet' in xvk_dev_v3
+assert "void UpdateRuntimeStatus(" in dp_port_h
+assert "xefg_dp4a_perf::InitCrashLatch(" in vr_p3 and "xefg_dp4a_perf::NotifyCleanExit()" in vr_p3
+assert "xefg_dp4a_perf::IsDisabledByEnv()" in vr_p3 and "xefg_dp4a_perf::IsPortDisabledByEnv()" in vr_p3
+assert "xefg_dp4a_perf::IsDegradedToFallback()" in vr_p3 and "xefg_dp4a_perf::NoteExecuteOutcome(" in vr_p3
+assert "xefg_dp4a_perf::UpdateRuntimeStatus(" in vr_p3
+assert 'EnvironmentOff(L"XEFG_DP4A_PERF")' not in vr_p3, "VulkanRuntime must use cached IsDisabledByEnv/IsPortDisabledByEnv, not per-Execute EnvironmentOff"
 PY
 
 python3 "$root/tools/BuildHudShaders.py" --check

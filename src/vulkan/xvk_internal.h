@@ -720,6 +720,7 @@ public:
     const VkPhysicalDeviceSubgroupSizeControlProperties& subgroupSizeProps() const noexcept { return subgroupSizeProps_; }
     xefg_dp4a_perf::DotSupportLevel DotSupport(uint32_t* outWaveSize = nullptr) const noexcept;
     const char* DotSupportReason() const noexcept;
+    VulkanDp4aPolicy::SelfTestState DotSelfTestState() const noexcept;
     ProgramSet& programs() noexcept { return programs_; }
     const ProgramSet& programs() const noexcept { return programs_; }
     bool HasDotPayload() const noexcept { return programs_.Dp4aPayloadReady() && programs_.DotTables().valid; }
@@ -889,10 +890,12 @@ private:
     void WaiterThread();
     void InitDotSupportAndSelfTest(VkQueue selfTestQueue);
     bool RunDotSelfTestSync(VkQueue queue, uint32_t waveSize,
-                            const std::vector<uint32_t>& spv, const std::vector<uint8_t>& rs,
+                            const std::vector<uint32_t>& convSpv, const std::vector<uint8_t>& convRs,
+                            const std::vector<uint32_t>& unetSpv, const std::vector<uint8_t>& unetRs,
                             std::string& outReason);
     void QueueDotSelfTestRecorded(uint32_t waveSize,
-                                  const std::vector<uint32_t>& spv, const std::vector<uint8_t>& rs);
+                                  const std::vector<uint32_t>& convSpv, const std::vector<uint8_t>& convRs,
+                                  const std::vector<uint32_t>& unetSpv, const std::vector<uint8_t>& unetRs);
     TensorRoute tensor_;
     CoopMatrixRoute coopmat_;
     PassTimestamps* passTimestamps_ = nullptr; // recording thread only

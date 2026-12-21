@@ -1519,4 +1519,185 @@ inline const char* VariantNameForWave(uint32_t waveSize) noexcept
 	return (waveSize == 64u) ? "PortConvDot64In64Small" : "PortConvDot32In64Small";
 }
 } // namespace In64SmallTest
+
+// ---- Deterministic UNet L10 Small startup self-test (matches PortUNetConvDot.comp CIN=16 COUT=16 LO=-128) ----
+
+namespace UNetL10SmallTest
+{
+constexpr uint32_t kLayerIndex = 10u;
+constexpr uint32_t kSizeClass = 0u; // Small
+constexpr uint32_t kCin = 16u;
+constexpr uint32_t kCout = 16u;
+constexpr uint32_t kKs = 3u;
+constexpr uint32_t kCb = kCin / 16u;     // 1
+constexpr uint32_t kTaps = kKs * kKs;    // 9
+constexpr uint32_t kW = 4u;
+constexpr uint32_t kH = 4u;
+constexpr uint32_t kWP = kW + 2u;        // 6
+constexpr uint32_t kInWP = kW + 2u;      // 6
+constexpr uint32_t kInHB = kH + 2u;      // 6
+constexpr uint32_t kOutW = kW;           // 4
+constexpr uint32_t kOutH = kH;           // 4
+constexpr uint32_t kOutHB = kH + 2u;     // 6
+constexpr size_t kOutputDwords = size_t(kOutHB) * kWP * 4u; // 144 dwords (576 B)
+constexpr uint32_t kBiasByteOffset = kCout * sizeof(float); // 64 bytes (validates minStorageBufferOffsetAlignment <= 64)
+constexpr uint32_t kDispatchX = 1u;
+constexpr uint32_t kDispatchY = 1u;
+constexpr uint32_t kDispatchZ = 1u;
+constexpr int32_t kLoClamp = -128;
+
+struct Buffers
+{
+	uint32_t pushConstants[12]{};
+	std::vector<uint32_t> input;     // [CB * inHB * inWP * 4]
+	std::vector<int32_t> weights;    // [TAPS * CB * 64]
+	std::vector<float> params;       // [16 Scale | 16 Bias] = 32 floats (128 bytes)
+	std::vector<uint32_t> expectedOut; // [outHB * WP * 4]
+};
+
+inline uint32_t PackS8x4(int8_t a, int8_t b, int8_t c, int8_t d) noexcept
+{
+	return static_cast<uint32_t>(static_cast<uint8_t>(a))
+		| (static_cast<uint32_t>(static_cast<uint8_t>(b)) << 8u)
+		| (static_cast<uint32_t>(static_cast<uint8_t>(c)) << 16u)
+		| (static_cast<uint32_t>(static_cast<uint8_t>(d)) << 24u);
+}
+
+inline Buffers BuildDeterministicCase()
+{
+	Buffers b{};
+	// { W, H, WP, unitsX, inHB, inWP, outW, outH, outHB, unitsY, skipWP, skipHB }
+	b.pushConstants[0] = kW;
+	b.pushConstants[1] = kH;
+	b.pushConstants[2] = kWP;
+	b.pushConstants[3] = 0u;
+	b.pushConstants[4] = kInHB;
+	b.pushConstants[5] = kInWP;
+	b.pushConstants[6] = kOutW;
+	b.pushConstants[7] = kOutH;
+	b.pushConstants[8] = kOutHB;
+	b.pushConstants[9] = 0u;
+	b.pushConstants[10] = 0u;
+	b.pushConstants[11] = 0u;
+
+	const uint32_t blockPixels = kInHB * kInWP; // 36
+	b.input.assign(static_cast<size_t>(kCb) * blockPixels * 4u, 0u);
+	for (uint32_t y = 0u; y < kH; ++y)
+	{
+		for (uint32_t x = 0u; x < kW; ++x)
+		{
+			const uint32_t pix = (y + 1u) * kInWP + (x + 1u);
+			for (uint32_t d = 0u; d < 4u; ++d)
+			{
+				int8_t vals[4]{};
+				for (uint32_t lane = 0u; lane < 4u; ++lane)
+				{
+					const uint32_t ch = d * 4u + lane;
+					const uint32_t h = (x * 13u + y * 29u + ch * 7u + 5u) & 31u;
+					vals[lane] = static_cast<int8_t>(static_cast<int32_t>(h) - 16);
+				}
+				b.input[pix * 4u + d] = PackS8x4(vals[0], vals[1], vals[2], vals[3]);
+			}
+		}
+	}
+
+	b.weights.assign(static_cast<size_t>(kTaps) * kCb * 64u, 0);
+	for (uint32_t tap = 0u; tap < kTaps; ++tap)
+	{
+		for (uint32_t oc = 0u; oc < kCout; ++oc)
+		{
+			for (uint32_t d = 0u; d < 4u; ++d)
+			{
+				int8_t vals[4]{};
+				for (uint32_t lane = 0u; lane < 4u; ++lane)
+				{
+					const uint32_t ic = d * 4u + lane;
+					const uint32_t h = (tap * 11u + oc * 5u + ic * 3u + 1u) % 7u;
+					vals[lane] = static_cast<int8_t>(static_cast<int32_t>(h) - 3);
+				}
+				const uint32_t packed = PackS8x4(vals[0], vals[1], vals[2], vals[3]);
+				b.weights[tap * 64u + oc * 4u + d] = static_cast<int32_t>(packed);
+			}
+		}
+	}
+
+	// Exact power-of-two scales + integer biases => zero cross-vendor float rounding ambiguity.
+	b.params.assign(kCout * 2u, 0.0f);
+	static constexpr float kScales[4] = { 0.25f, -0.25f, 0.5f, -0.5f };
+	for (uint32_t oc = 0u; oc < kCout; ++oc)
+	{
+		b.params[oc] = kScales[oc & 3u];
+		b.params[kCout + oc] = static_cast<float>(static_cast<int32_t>((oc * 7u) % 19u) - 9);
+	}
+
+	b.expectedOut.assign(static_cast<size_t>(kOutHB) * kWP * 4u, 0u);
+	for (uint32_t py = 0u; py < kOutH; ++py)
+	{
+		for (uint32_t px = 0u; px < kOutW; ++px)
+		{
+			const uint32_t outBase = ((py + 1u) * kWP + (px + 1u)) * 4u;
+			for (uint32_t q = 0u; q < 4u; ++q)
+			{
+				uint32_t packedOut = 0u;
+				for (uint32_t c = 0u; c < 4u; ++c)
+				{
+					const uint32_t oc = q * 4u + c;
+					int32_t acc = 0;
+					for (uint32_t tap = 0u; tap < kTaps; ++tap)
+					{
+						const uint32_t dy = tap / 3u;
+						const uint32_t dx = tap % 3u;
+						const uint32_t inPix = (py + dy) * kInWP + (px + dx);
+						for (uint32_t d = 0u; d < 4u; ++d)
+						{
+							const uint32_t act = b.input[inPix * 4u + d];
+							acc += In64SmallTest::DotPacked4x8Signed(act, b.weights[tap * 64u + oc * 4u + d]);
+						}
+					}
+					const float f = static_cast<float>(acc) * b.params[oc] + b.params[kCout + oc];
+					int32_t qv = static_cast<int32_t>(f);
+					if (qv < kLoClamp) qv = kLoClamp;
+					if (qv > 127) qv = 127;
+					packedOut |= (static_cast<uint32_t>(qv) & 0xFFu) << (8u * c);
+				}
+				b.expectedOut[outBase + q] = packedOut;
+			}
+		}
+	}
+	return b;
+}
+
+inline In64SmallTest::CompareResult CompareOutput(const uint32_t* actual, size_t actualWords,
+                                                  const std::vector<uint32_t>& expected) noexcept
+{
+	In64SmallTest::CompareResult r;
+	if (!actual || actualWords < kOutputDwords || expected.size() < kOutputDwords)
+		return r;
+	for (uint32_t y = 0u; y < kH; ++y)
+	{
+		for (uint32_t x = 0u; x < kW; ++x)
+		{
+			const uint32_t at = (y + 1u) * kWP + (x + 1u);
+			const uint32_t base = at * 4u;
+			for (uint32_t q = 0u; q < 4u; ++q)
+			{
+				const uint32_t idx = base + q;
+				++r.checkedWords;
+				if (actual[idx] != expected[idx])
+				{
+					if (r.mismatches == 0u)
+					{
+						r.firstMismatchWord = idx;
+						r.expected = expected[idx];
+						r.actual = actual[idx];
+					}
+					++r.mismatches;
+				}
+			}
+		}
+	}
+	r.ok = (r.mismatches == 0u && r.checkedWords == kW * kH * 4u);
+	return r;
+}
+} // namespace UNetL10SmallTest
 } // namespace VulkanDp4aPolicy
