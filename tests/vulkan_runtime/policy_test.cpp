@@ -9537,6 +9537,30 @@ int main()
 			CHECK(FormatOffJson("optiscaler_overlap", false) ==
 			      "overlap {\"state\":\"off\",\"host\":false,\"reason\":\"optiscaler_overlap\"}");
 		}
+		// 4j. P1 (cde463f): 32-frame provider stack classification & CalledFrom fallback for PSO/RootSig hooks
+		{
+			using xefg_cuda_policy::ProviderCallerKind;
+			using xefg_cuda_policy::ClassifyProviderStack;
+			constexpr uintptr_t kProvBeg = 0x100000u, kProvEnd = 0x200000u;
+			constexpr uintptr_t kWrapBeg = 0x300000u, kWrapEnd = 0x400000u;
+			constexpr uintptr_t kOverlay = 0x500000u;
+			CHECK(xefg_cuda_policy::kProviderStackWalkDepth == 32u);
+			// Direct provider caller -> ProviderStrict
+			CHECK(ClassifyProviderStack(kProvBeg + 0x10u, nullptr, 0u, kProvBeg, kProvEnd, kWrapBeg, kWrapEnd) == ProviderCallerKind::ProviderStrict);
+			// Wrapper directly wrapping provider -> ProviderStrict
+			const uintptr_t wrapFrames[3] = { kWrapBeg + 0x10u, kWrapBeg + 0x20u, kProvBeg + 0x40u };
+			CHECK(ClassifyProviderStack(kWrapBeg + 0x10u, wrapFrames, 3u, kProvBeg, kProvEnd, kWrapBeg, kWrapEnd) == ProviderCallerKind::ProviderStrict);
+			// Deep layered stack (provider at frame 24 > old 16-frame limit) -> ProviderLayered
+			uintptr_t deepFrames[32]{};
+			for (size_t i = 0; i < 32u; ++i) deepFrames[i] = kOverlay + i * 0x10u;
+			deepFrames[24] = kProvBeg + 0x80u;
+			CHECK(ClassifyProviderStack(kOverlay, deepFrames, 32u, kProvBeg, kProvEnd, kWrapBeg, kWrapEnd) == ProviderCallerKind::ProviderLayered);
+			// Non-provider stack without fallback -> Other
+			deepFrames[24] = kOverlay + 0x999u;
+			CHECK(ClassifyProviderStack(kOverlay, deepFrames, 32u, kProvBeg, kProvEnd, kWrapBeg, kWrapEnd, false) == ProviderCallerKind::Other);
+			// CalledFrom(gProviderModule) fallback -> ProviderLayered
+			CHECK(ClassifyProviderStack(kOverlay, deepFrames, 32u, kProvBeg, kProvEnd, kWrapBeg, kWrapEnd, true) == ProviderCallerKind::ProviderLayered);
+		}
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

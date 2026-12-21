@@ -769,6 +769,7 @@ inline std::string ModuleLeafNameAscii(HMODULE mod) noexcept
 
 // Fast-path return-address module check with bounded RtlCaptureStackBackTrace fallback for layered hooks
 // (ReShade, Special K, overlays). Call ONLY from cold/infrequent hooks — never per-frame or per-dispatch.
+inline constexpr USHORT kCalledFromMaxFrames = 32u;
 inline bool CalledFrom(HMODULE target, void* returnAddress, bool* outViaStack = nullptr,
 	HMODULE* outIntervening = nullptr) noexcept
 {
@@ -787,8 +788,8 @@ inline bool CalledFrom(HMODULE target, void* returnAddress, bool* outViaStack = 
 		return true;
 	}
 
-	void* frames[16]{};
-	const USHORT count = RtlCaptureStackBackTrace(1, 16, frames, nullptr);
+	void* frames[kCalledFromMaxFrames]{};
+	const USHORT count = RtlCaptureStackBackTrace(1, kCalledFromMaxFrames, frames, nullptr);
 	for (USHORT i = 0; i < count; ++i)
 	{
 		if (!frames[i])

@@ -175,7 +175,7 @@ bool LoadNvapi(Nvapi& api, std::string& reason)
         reinterpret_cast<LPCWSTR>(dispatcher), &pinned);
     const DWORD stubLength = GetModuleFileNameW(dispatcher, loadedPath.data(), static_cast<DWORD>(loadedPath.size()));
     if (!stubLength || stubLength >= loadedPath.size()
-        || (!NvapiOwnerPath(systemDirectory.data(), loadedPath.data(), true) && !SameFile(loadedPath.data(), stubPath.data())))
+        || (!NvapiOwnerPath(systemDirectory.data(), loadedPath.data(), true) && !adapter_discovery::SameFile(loadedPath.data(), stubPath.data())))
     { reason = "nvapi_not_system"; return false; }
     const auto query = reinterpret_cast<NvQuery>(GetProcAddress(dispatcher, "nvapi_QueryInterface"));
     if (!OwnedCode(dispatcher, reinterpret_cast<void*>(query))) { reason = "nvapi_query_owner"; return false; }
@@ -1412,39 +1412,29 @@ bool FromWrapper(const void* address) noexcept
 // holds: the wrapper's image calls the runtime, and the first frame outside that image is the provider's. Anything
 // else the wrapper forwards (the game's calls, the wrapper's own objects) is passed through. The provider's lists are
 // adopted only on this rule; pipeline states also on the provider's frame further up (OriginOf).
-enum class CallerKind : uint8_t { Other = 0, ProviderStrict = 1, ProviderLayered = 2 };
+using CallerKind = xefg_cuda_policy::ProviderCallerKind;
 CallerKind ClassifyProviderCall(const void* caller) noexcept
 {
     if (FromProvider(caller)) return CallerKind::ProviderStrict;
-    std::array<void*, 16> frames{};
-    const USHORT count = RtlCaptureStackBackTrace(0, USHORT(frames.size()), frames.data(), nullptr);
-    if (FromWrapper(caller))
-    {
-        size_t i = 0;
-        while (i < count && !FromWrapper(frames[i])) ++i;  // this module's frames, up to the wrapper's call
-        while (i < count && FromWrapper(frames[i])) ++i;   // the wrapper's frames
-        if (i < count && FromProvider(frames[i]))
-            return CallerKind::ProviderStrict;
-    }
-    // Layered hook fallback (ReShade/Special K/overlay sitting between libxess_fg and runtime).
+    std::array<void*, xefg_cuda_policy::kProviderStackWalkDepth> frames{};
+    const USHORT count = RtlCaptureStackBackTrace(1, USHORT(frames.size()), frames.data(), nullptr);
+    std::array<uintptr_t, xefg_cuda_policy::kProviderStackWalkDepth> addrs{};
     for (USHORT i = 0; i < count; ++i)
+        addrs[i] = reinterpret_cast<uintptr_t>(frames[i]);
+    CallerKind kind = xefg_cuda_policy::ClassifyProviderStack(
+        reinterpret_cast<uintptr_t>(caller), addrs.data(), count,
+        gProviderBegin, gProviderEnd, gWrapperBegin, gWrapperEnd, /*calledFromFallback=*/false);
+    if (kind == CallerKind::ProviderLayered && !gLayeredLogged.exchange(true, std::memory_order_acq_rel))
     {
-        if (FromProvider(frames[i]))
+        try
         {
-            if (!gLayeredLogged.exchange(true, std::memory_order_acq_rel))
-            {
-                try
-                {
-                    const std::string where = Where(caller);
-                    RecordWrappedOwnerIfEmpty(xefg_cuda_policy::ExtractWhereModuleKey(where));
-                    Log("cuda_route", "\"state\":\"layered\",\"via\":\"" + where + "\"");
-                }
-                catch (...) {}
-            }
-            return CallerKind::ProviderLayered;
+            const std::string where = Where(caller);
+            RecordWrappedOwnerIfEmpty(xefg_cuda_policy::ExtractWhereModuleKey(where));
+            Log("cuda_route", "\"state\":\"layered\",\"via\":\"" + where + "\"");
         }
+        catch (...) {}
     }
-    return CallerKind::Other;
+    return kind;
 }
 bool ProviderCall(const void* caller) noexcept
 {

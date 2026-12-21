@@ -540,4 +540,55 @@ namespace xefg_cuda_policy
 		out += "\"}";
 		return out;
 	}
+
+	// ---- P1 (cde463f): 32-frame provider caller classification for PSO & RootSignature hooks ------------
+	enum class ProviderCallerKind : uint8_t
+	{
+		Other = 0,
+		ProviderStrict = 1,
+		ProviderLayered = 2,
+	};
+
+	inline constexpr size_t kProviderStackWalkDepth = 32u;
+
+	inline constexpr bool AddressInRange(uintptr_t addr, uintptr_t begin, uintptr_t end) noexcept
+	{
+		return begin != 0u && addr >= begin && addr < end;
+	}
+
+	inline ProviderCallerKind ClassifyProviderStack(
+		uintptr_t caller,
+		const uintptr_t* frames,
+		size_t frameCount,
+		uintptr_t providerBegin,
+		uintptr_t providerEnd,
+		uintptr_t wrapperBegin,
+		uintptr_t wrapperEnd,
+		bool calledFromFallback = false) noexcept
+	{
+		if (AddressInRange(caller, providerBegin, providerEnd))
+			return ProviderCallerKind::ProviderStrict;
+		const size_t n = (frames != nullptr)
+			? ((frameCount < kProviderStackWalkDepth) ? frameCount : kProviderStackWalkDepth)
+			: 0u;
+		if (AddressInRange(caller, wrapperBegin, wrapperEnd))
+		{
+			size_t i = 0u;
+			while (i < n && !AddressInRange(frames[i], wrapperBegin, wrapperEnd))
+				++i;
+			while (i < n && AddressInRange(frames[i], wrapperBegin, wrapperEnd))
+				++i;
+			if (i < n && AddressInRange(frames[i], providerBegin, providerEnd))
+				return ProviderCallerKind::ProviderStrict;
+		}
+		for (size_t i = 0u; i < n; ++i)
+		{
+			if (AddressInRange(frames[i], providerBegin, providerEnd))
+				return ProviderCallerKind::ProviderLayered;
+		}
+		if (calledFromFallback)
+			return ProviderCallerKind::ProviderLayered;
+		return ProviderCallerKind::Other;
+	}
+
 } // namespace xefg_cuda_policy

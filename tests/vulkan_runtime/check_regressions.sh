@@ -1015,6 +1015,14 @@ assert "ResampleDepthToMvSize(copyCmdList," in fg_o1a and "CaptureHalf(copyCmdLi
 assert "RecordMvEdgeFix(copyCmdList," in fg_o1a and "RecordUnjitterMotionVectors(copyCmdList," in fg_o1a, "CaptureRealFrame must record MV passes that read game mvecs on copyCmdList"
 assert "kToneMatchFrameSlots = 3u;" in htph_p0 and "frameSlot & 1u" not in htpc_p0, "HudTierPass must use 3-slot toneMatchOutput_ ring matching FrameGenerator"
 assert "void NotifyOptiScalerCaptureList()" in qh_o1a and '"optiscaler_overlap"' in qh_o1a, "QueueHooks.cpp must implement NotifyOptiScalerCaptureList yielding DLSS-G with optiscaler_overlap"
+# P1 (cde463f): CalledFrom & 32-frame stack walk for PSO and RootSignature hooks
+ut_p1 = Path("$root/src/Util.h").read_text()
+cr_p1 = Path("$root/src/MfgPort/Cuda/cuda_route.cpp").read_text()
+cp_p1 = Path("$root/src/MfgPort/Cuda/CudaPolicy.h").read_text()
+assert "kCalledFromMaxFrames = 32u;" in ut_p1, "Util.h CalledFrom must walk up to 32 stack frames"
+assert "kProviderStackWalkDepth = 32u;" in cp_p1 and "ClassifyProviderStack(" in cp_p1, "CudaPolicy.h must provide 32-frame ClassifyProviderStack"
+assert "CalledFrom(provMod," not in cr_p1, "ClassifyProviderStack already walks the same 32 frames; a second CalledFrom walk only doubles the cost of every game PSO"
+assert "std::array<void*, 16> frames{};" not in cr_p1, "cuda_route.cpp ClassifyProviderCall must not cap stack walk at 16 frames"
 PY
 
 python3 "$root/tools/BuildHudShaders.py" --check
