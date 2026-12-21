@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <fstream>
 #include "../MfgPort/Cuda/cuda_layers.h"
+#include "../MfgPort/Dp4aNetworkPort.h"
 
 namespace xvk {
 
@@ -997,6 +998,9 @@ HRESULT STDMETHODCALLTYPE Device::CreateComputePipelineState(const D3D12_COMPUTE
     }
     if (SUCCEEDED(hr) && pso->tensorLayer() != 0 && coopmat_.active())
         coopmat_.PrecompileLayer(*this, pso->tensorLayer(), *pso);
+    if (SUCCEEDED(hr) && dotBaseDecision_.level != xefg_dp4a_perf::DotSupportLevel::None &&
+        !xefg_dp4a_port::IsCreatingKernel())
+        xefg_dp4a_port::OnPipeline(pso, desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
     if (embedded) embedded->Release();
     return Hand(pso, hr, riid, out);
 }
@@ -1972,7 +1976,8 @@ void Device::InitDotSupportAndSelfTest(VkQueue selfTestQueue)
     in.vendorId = properties_.vendorID;
     in.deviceId = properties_.deviceID;
     in.amdArch = VulkanPolicy::ClassifyAmdArch(properties_.vendorID, properties_.deviceID, properties_.deviceName, false);
-    in.payloadReady = programs_.Dp4aPayloadReady();
+    in.minStorageBufferOffsetAlignment = properties_.limits.minStorageBufferOffsetAlignment;
+    in.payloadReady = programs_.Dp4aPayloadReady() && programs_.DotTables().valid;
     in.selfTestState = VulkanDp4aPolicy::SelfTestState::NotRun;
 
     std::string primaryStorage, aliasStorage, waveStorage;
@@ -2042,5 +2047,11 @@ const char* DotSupportReason(ID3D12Device* device) noexcept
 {
     auto* own = Own<Device>(device);
     return own ? own->DotSupportReason() : "no_device";
+}
+
+bool HasDotPayload(ID3D12Device* device) noexcept
+{
+    auto* own = Own<Device>(device);
+    return own && own->HasDotPayload();
 }
 } // namespace xvk

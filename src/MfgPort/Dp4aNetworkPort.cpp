@@ -267,12 +267,18 @@ struct Blob
 {
 	const uint8_t* data = nullptr;
 	size_t size = 0;
+	const char* variant = nullptr; // non-null for Vulkan raw SPIR-V dot variants
+
+	constexpr bool IsVulkanVariant() const noexcept
+	{
+		return variant != nullptr && variant[0] != '\0';
+	}
 };
 
 template <size_t N>
 constexpr Blob B(const uint8_t (&blob)[N]) noexcept
 {
-	return { blob, N };
+	return { blob, N, nullptr };
 }
 
 struct Port
@@ -283,6 +289,8 @@ struct Port
 	ComPtr<ID3D12Resource> magic; // dummy 4 KiB UAV buffer for UNet layer 0 in / layer 11 out
 	std::unordered_map<const uint8_t*, Kernel> kernels;
 	std::unordered_set<const uint8_t*> failedBlobs;
+	std::unordered_map<std::string, Kernel> vkKernels;
+	std::unordered_set<std::string> vkFailedVariants;
 	Part coarse, refine, unet;
 	std::vector<ComPtr<ID3D12Resource>> retired;
 	uint8_t partFailedMask = 0u;
@@ -295,6 +303,8 @@ struct Job
 	ComPtr<ID3D12Device> device;
 	Blob blob;
 	uint8_t partMask = 0u;
+	std::string variant;
+	RunConfig::VulkanVariantReaderFn readVulkanVariant = nullptr;
 };
 
 struct Queue
@@ -304,6 +314,7 @@ struct Queue
 	std::condition_variable idle;
 	std::deque<Job> jobs;
 	std::set<std::pair<uint64_t, const uint8_t*>> pending;
+	std::set<std::pair<uint64_t, std::string>> pendingVariants;
 	bool started = false;
 	bool busy = false;
 };
@@ -371,7 +382,34 @@ struct KernelCreateResult
 
 KernelCreateResult CreateKernel(const Job& job, Kernel& kernel) noexcept
 {
-	const auto [data, size] = job.blob;
+	if (!job.variant.empty())
+	{
+		if (!job.readVulkanVariant)
+			return { false, "vulkan_reader_missing", E_INVALIDARG };
+		std::vector<uint32_t> spv;
+		std::vector<uint8_t> rs;
+		uint32_t lanes = 0u;
+		if (!job.readVulkanVariant(job.device.Get(), job.variant.c_str(), spv, rs, lanes) ||
+		    spv.empty() || rs.empty())
+			return { false, "vulkan_variant_read", E_FAIL };
+
+		HRESULT hr = job.device->CreateRootSignature(0, rs.data(), rs.size(), IID_PPV_ARGS(&kernel.rootSignature));
+		if (FAILED(hr) || !kernel.rootSignature)
+			return { false, "root_signature", hr };
+
+		D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+		desc.pRootSignature = kernel.rootSignature.Get();
+		desc.CS = { spv.data(), spv.size() * sizeof(uint32_t) };
+		gCreatingKernel = true;
+		hr = job.device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&kernel.pso));
+		gCreatingKernel = false;
+		if (FAILED(hr) || !kernel.pso)
+			return { false, "pso", hr };
+		return { true, "", S_OK };
+	}
+
+	const void* data = job.blob.data;
+	const size_t size = job.blob.size;
 	HRESULT hr = job.device->CreateRootSignature(0, data, size, IID_PPV_ARGS(&kernel.rootSignature));
 	if (FAILED(hr) || !kernel.rootSignature)
 		return { false, "root_signature", hr };
@@ -422,11 +460,17 @@ void Work() noexcept
 			{
 				if (res.ok)
 				{
-					gPort.kernels[job.blob.data] = std::move(kernel);
+					if (!job.variant.empty())
+						gPort.vkKernels[job.variant] = std::move(kernel);
+					else
+						gPort.kernels[job.blob.data] = std::move(kernel);
 				}
 				else
 				{
-					gPort.failedBlobs.insert(job.blob.data);
+					if (!job.variant.empty())
+						gPort.vkFailedVariants.insert(job.variant);
+					else
+						gPort.failedBlobs.insert(job.blob.data);
 					newlyFailedParts = xefg_dp4a_perf::ApplyDotPortKernelFailure(gPort.partFailedMask, job.partMask);
 					for (uint32_t p = 0u; p < kParts; ++p)
 					{
@@ -467,7 +511,10 @@ void Work() noexcept
 		bool drained = false;
 		{
 			std::scoped_lock guard(gQueue.mutex);
-			gQueue.pending.erase({ job.generation, job.blob.data });
+			if (!job.variant.empty())
+				gQueue.pendingVariants.erase({ job.generation, job.variant });
+			else
+				gQueue.pending.erase({ job.generation, job.blob.data });
 			drained = gQueue.jobs.empty();
 			gQueue.busy = false;
 		}
@@ -491,7 +538,8 @@ void Work() noexcept
 	}
 }
 
-bool Enqueue(ID3D12Device* device, const std::vector<Blob>& blobs, uint32_t part) noexcept
+bool Enqueue(ID3D12Device* device, const std::vector<Blob>& blobs, uint32_t part,
+	RunConfig::VulkanVariantReaderFn vkReader = nullptr) noexcept
 {
 	const uint8_t partBit = static_cast<uint8_t>(1u << part);
 	std::scoped_lock guard(gQueue.mutex);
@@ -511,11 +559,32 @@ bool Enqueue(ID3D12Device* device, const std::vector<Blob>& blobs, uint32_t part
 	bool added = false;
 	for (const auto& blob : blobs)
 	{
+		if (blob.IsVulkanVariant())
+		{
+			std::string vname(blob.variant);
+			if (gQueue.pendingVariants.insert({ gen, vname }).second)
+			{
+				gQueue.jobs.push_back({ gen, device, blob, partBit, std::move(vname), vkReader });
+				added = true;
+			}
+			else
+			{
+				for (auto& existing : gQueue.jobs)
+				{
+					if (existing.generation == gen && existing.variant == vname)
+					{
+						existing.partMask = static_cast<uint8_t>(existing.partMask | partBit);
+						break;
+					}
+				}
+			}
+			continue;
+		}
 		if (!blob.data || blob.size == 0u)
 			continue;
 		if (gQueue.pending.insert({ gen, blob.data }).second)
 		{
-			gQueue.jobs.push_back({ gen, device, blob, partBit });
+			gQueue.jobs.push_back({ gen, device, blob, partBit, {}, nullptr });
 			added = true;
 		}
 		else
@@ -523,7 +592,7 @@ bool Enqueue(ID3D12Device* device, const std::vector<Blob>& blobs, uint32_t part
 			// Merge partBit into any already-queued job so a shared kernel failure disables every dependent part.
 			for (auto& existing : gQueue.jobs)
 			{
-				if (existing.generation == gen && existing.blob.data == blob.data)
+				if (existing.generation == gen && existing.variant.empty() && existing.blob.data == blob.data)
 				{
 					existing.partMask = static_cast<uint8_t>(existing.partMask | partBit);
 					break;
@@ -538,39 +607,51 @@ bool Enqueue(ID3D12Device* device, const std::vector<Blob>& blobs, uint32_t part
 
 enum class ReadyState : uint8_t { Ready, NotReady, Failed };
 
-ReadyState Ready(ID3D12Device* device, const std::vector<Blob>& blobs, uint32_t part) noexcept
+ReadyState Ready(ID3D12Device* device, const std::vector<Blob>& blobs, uint32_t part,
+	RunConfig::VulkanVariantReaderFn vkReader = nullptr) noexcept
 {
+	auto markCachedFail = [&]() noexcept {
+		const uint8_t partBit = static_cast<uint8_t>(1u << part);
+		const uint8_t newly = xefg_dp4a_perf::ApplyDotPortKernelFailure(gPort.partFailedMask, partBit);
+		gPartOff[part].store(true, std::memory_order_release);
+		gPartPorted[part].store(false, std::memory_order_release);
+		if (newly != 0u)
+		{
+			try
+			{
+				EmitLog("dp4a_port_part_failed",
+					std::string("\"part\":\"") + xefg_dp4a_perf::DotPortPartName(part) +
+					"\",\"stage\":\"cached_kernel_failure\",\"fallback\":\"stock\"");
+			}
+			catch (...)
+			{
+			}
+		}
+		return ReadyState::Failed;
+	};
+
 	std::vector<Blob> missing;
 	for (const auto& blob : blobs)
 	{
+		if (blob.IsVulkanVariant())
+		{
+			const std::string vname(blob.variant);
+			if (gPort.vkFailedVariants.contains(vname))
+				return markCachedFail();
+			if (!gPort.vkKernels.contains(vname))
+				missing.push_back(blob);
+			continue;
+		}
 		if (!blob.data || blob.size == 0u)
 			return ReadyState::Failed;
 		if (gPort.failedBlobs.contains(blob.data))
-		{
-			const uint8_t partBit = static_cast<uint8_t>(1u << part);
-			const uint8_t newly = xefg_dp4a_perf::ApplyDotPortKernelFailure(gPort.partFailedMask, partBit);
-			gPartOff[part].store(true, std::memory_order_release);
-			gPartPorted[part].store(false, std::memory_order_release);
-			if (newly != 0u)
-			{
-				try
-				{
-					EmitLog("dp4a_port_part_failed",
-						std::string("\"part\":\"") + xefg_dp4a_perf::DotPortPartName(part) +
-						"\",\"stage\":\"cached_kernel_failure\",\"fallback\":\"stock\"");
-				}
-				catch (...)
-				{
-				}
-			}
-			return ReadyState::Failed;
-		}
+			return markCachedFail();
 		if (!gPort.kernels.contains(blob.data))
 			missing.push_back(blob);
 	}
 	if (missing.empty())
 		return ReadyState::Ready;
-	if (!Enqueue(device, missing, part))
+	if (!Enqueue(device, missing, part, vkReader))
 		return ReadyState::Failed;
 	return ReadyState::NotReady;
 }
@@ -578,6 +659,13 @@ ReadyState Ready(ID3D12Device* device, const std::vector<Blob>& blobs, uint32_t 
 const Kernel& K(const uint8_t* blob)
 {
 	return gPort.kernels.at(blob);
+}
+
+const Kernel& K(const Blob& blob)
+{
+	if (blob.IsVulkanVariant())
+		return gPort.vkKernels.at(blob.variant);
+	return gPort.kernels.at(blob.data);
 }
 
 enum class ConvKind : uint8_t
@@ -718,7 +806,8 @@ UNetLayerTable UNetLinAlgVariants(const RunConfig& cfg) noexcept
 	}
 }
 
-uint32_t UNetDotGroups(const PortUNetDotVariant& v, uint32_t outW, uint32_t outH) noexcept
+template <typename VariantT>
+uint32_t UNetDotGroups(const VariantT& v, uint32_t outW, uint32_t outH) noexcept
 {
 	const auto up = [](uint32_t a, uint32_t b) noexcept { return (a + b - 1u) / b; };
 	const uint32_t threads = v.LANES * v.WAVES / (v.OSPLIT * v.BSPLIT);
@@ -902,6 +991,12 @@ void RecordConv(const Recording& r, const Kernel& kernel, ConvKind kind, int siz
 		const uint32_t perGroup = laCfg.WAVES / laCfg.KSPLIT;
 		r.orig.dispatch(r.list, (unitsX * dst.height + perGroup - 1u) / perGroup, dst.channels / 16u / laCfg.NT, 1);
 	}
+	else if (r.cfg.vulkan)
+	{
+		const auto& dotCfg = r.cfg.vulkanTables->conv[gPort.dotTable][static_cast<size_t>(kind)][sizeClass];
+		const uint32_t pixels = dotCfg.LANES * dotCfg.WAVES / dotCfg.KSPLIT * dotCfg.PX;
+		r.orig.dispatch(r.list, (dst.width * dst.height + pixels - 1u) / pixels, dst.channels / dotCfg.OC, 1);
+	}
 	else
 	{
 		const auto& dotCfg = DotConv(kind, sizeClass);
@@ -965,20 +1060,26 @@ Result RecordCoarse(Recording& r)
 	const auto& k0 = *k[0];
 	const uint32_t w0 = k0[4], h0 = k0[5], w1 = (*k[1])[4], h1 = (*k[1])[5];
 	const int sizeClass = CoarseSizeClass(w1);
-	const bool linAlg = IsLinAlg(r.cfg);
-	const bool k32 = IsK32(r.cfg);
-	const Blob convDown = linAlg
-		? LinAlgConvBlob(r.cfg, ConvKind::Stride2In112, sizeClass)
-		: Blob{ DotConv(ConvKind::Stride2In112, sizeClass).blob, DotConv(ConvKind::Stride2In112, sizeClass).size };
-	const Blob conv = linAlg
-		? LinAlgConvBlob(r.cfg, ConvKind::In224, sizeClass)
-		: Blob{ DotConv(ConvKind::In224, sizeClass).blob, DotConv(ConvKind::In224, sizeClass).size };
+	const bool linAlg = !r.cfg.vulkan && IsLinAlg(r.cfg);
+	const bool k32 = !r.cfg.vulkan && IsK32(r.cfg);
+	if (r.cfg.vulkan && (!r.cfg.vulkanTables || !r.cfg.vulkanTables->valid || !r.cfg.readVulkanVariant))
+		return Result::Failed;
+	const Blob convDown = r.cfg.vulkan
+		? Blob{ nullptr, 0u, r.cfg.vulkanTables->conv[gPort.dotTable][static_cast<size_t>(ConvKind::Stride2In112)][sizeClass].variant.c_str() }
+		: linAlg
+			? LinAlgConvBlob(r.cfg, ConvKind::Stride2In112, sizeClass)
+			: Blob{ DotConv(ConvKind::Stride2In112, sizeClass).blob, DotConv(ConvKind::Stride2In112, sizeClass).size };
+	const Blob conv = r.cfg.vulkan
+		? Blob{ nullptr, 0u, r.cfg.vulkanTables->conv[gPort.dotTable][static_cast<size_t>(ConvKind::In224)][sizeClass].variant.c_str() }
+		: linAlg
+			? LinAlgConvBlob(r.cfg, ConvKind::In224, sizeClass)
+			: Blob{ DotConv(ConvKind::In224, sizeClass).blob, DotConv(ConvKind::In224, sizeClass).size };
 	const auto readyState = Ready(device.Get(), {
 		B(PortCoarseIn), B(PortCoarseHead), B(PortRepack6468),
 		k32 ? B(PortRepackConvK32) : B(PortRepackConv),
 		B(PortRepackParams), B(PortRepackHead), B(PortRepackHeadBias),
 		convDown, conv
-	}, xefg_dp4a_perf::kDotPortPartCoarse);
+	}, xefg_dp4a_perf::kDotPortPartCoarse, r.cfg.readVulkanVariant);
 	if (readyState == ReadyState::NotReady)
 		return Result::NotReady;
 	if (readyState == ReadyState::Failed)
@@ -1011,8 +1112,8 @@ Result RecordCoarse(Recording& r)
 		else
 		{
 			std::snprintf(buf, sizeof(buf),
-				"\"part\":\"coarse\",\"backend\":\"dot\",\"in\":\"%ux%u\",\"mid\":\"%ux%u\",\"out\":\"%ux%u\",\"wave\":%u",
-				k0[2], k0[3], w0, h0, w1, h1, gPort.dotTable ? 64u : 32u);
+				"\"part\":\"coarse\",\"backend\":\"dot\",\"api\":\"%s\",\"in\":\"%ux%u\",\"mid\":\"%ux%u\",\"out\":\"%ux%u\",\"wave\":%u",
+				r.cfg.vulkan ? "vulkan" : "d3d12", k0[2], k0[3], w0, h0, w1, h1, gPort.dotTable ? 64u : 32u);
 		}
 		EmitLog("dp4a_port_active", buf);
 	}
@@ -1034,7 +1135,7 @@ Result RecordCoarse(Recording& r)
 	{
 		const ConvKind kind = (i == 1u) ? ConvKind::Stride2In112 : ConvKind::In224;
 		const Blob& b = (i == 1u) ? convDown : conv;
-		RecordConv(r, K(b.data), kind, sizeClass, t[i - 1], t[i],
+		RecordConv(r, K(b), kind, sizeClass, t[i - 1], t[i],
 			part.weights[i].Get(), part.params[i].Get(), (*k[i])[9], (*k[i])[10], c[i].shader->clamp);
 	}
 
@@ -1105,20 +1206,26 @@ Result RecordRefine(Recording& r)
 	}
 
 	const int sizeClass = RefineSizeClass(w1);
-	const bool linAlg = IsLinAlg(r.cfg);
-	const bool k32 = IsK32(r.cfg);
-	const Blob refineIn = RefineInBlob(r.cfg);
-	const Blob convDown = linAlg
-		? LinAlgConvBlob(r.cfg, ConvKind::Stride2In32, sizeClass)
-		: Blob{ DotConv(ConvKind::Stride2In32, sizeClass).blob, DotConv(ConvKind::Stride2In32, sizeClass).size };
-	const Blob conv = linAlg
-		? LinAlgConvBlob(r.cfg, ConvKind::In64, sizeClass)
-		: Blob{ DotConv(ConvKind::In64, sizeClass).blob, DotConv(ConvKind::In64, sizeClass).size };
+	const bool linAlg = !r.cfg.vulkan && IsLinAlg(r.cfg);
+	const bool k32 = !r.cfg.vulkan && IsK32(r.cfg);
+	if (r.cfg.vulkan && (!r.cfg.vulkanTables || !r.cfg.vulkanTables->valid || !r.cfg.readVulkanVariant))
+		return Result::Failed;
+	const Blob refineIn = r.cfg.vulkan ? B(PortRefineInDot) : RefineInBlob(r.cfg);
+	const Blob convDown = r.cfg.vulkan
+		? Blob{ nullptr, 0u, r.cfg.vulkanTables->conv[gPort.dotTable][static_cast<size_t>(ConvKind::Stride2In32)][sizeClass].variant.c_str() }
+		: linAlg
+			? LinAlgConvBlob(r.cfg, ConvKind::Stride2In32, sizeClass)
+			: Blob{ DotConv(ConvKind::Stride2In32, sizeClass).blob, DotConv(ConvKind::Stride2In32, sizeClass).size };
+	const Blob conv = r.cfg.vulkan
+		? Blob{ nullptr, 0u, r.cfg.vulkanTables->conv[gPort.dotTable][static_cast<size_t>(ConvKind::In64)][sizeClass].variant.c_str() }
+		: linAlg
+			? LinAlgConvBlob(r.cfg, ConvKind::In64, sizeClass)
+			: Blob{ DotConv(ConvKind::In64, sizeClass).blob, DotConv(ConvKind::In64, sizeClass).size };
 	const auto readyState = Ready(device.Get(), {
 		B(PortRefineHead), B(PortRepack16432),
 		k32 ? B(PortRepackConvK32) : B(PortRepackConv),
 		B(PortRepackParams), refineIn, convDown, conv
-	}, xefg_dp4a_perf::kDotPortPartRefine);
+	}, xefg_dp4a_perf::kDotPortPartRefine, r.cfg.readVulkanVariant);
 	if (readyState == ReadyState::NotReady)
 		return Result::NotReady;
 	if (readyState == ReadyState::Failed)
@@ -1151,8 +1258,8 @@ Result RecordRefine(Recording& r)
 		else
 		{
 			std::snprintf(buf, sizeof(buf),
-				"\"part\":\"refine\",\"backend\":\"dot\",\"in\":\"%ux%u\",\"out\":\"%ux%u\",\"wave\":%u",
-				w0, h0, w1, h1, gPort.dotTable ? 64u : 32u);
+				"\"part\":\"refine\",\"backend\":\"dot\",\"api\":\"%s\",\"in\":\"%ux%u\",\"out\":\"%ux%u\",\"wave\":%u",
+				r.cfg.vulkan ? "vulkan" : "d3d12", w0, h0, w1, h1, gPort.dotTable ? 64u : 32u);
 		}
 		EmitLog("dp4a_port_active", buf);
 	}
@@ -1180,7 +1287,7 @@ Result RecordRefine(Recording& r)
 	{
 		const ConvKind kind = (i == 1u) ? ConvKind::Stride2In32 : ConvKind::In64;
 		const Blob& b = (i == 1u) ? convDown : conv;
-		RecordConv(r, K(b.data), kind, sizeClass, t[i - 1], t[i],
+		RecordConv(r, K(b), kind, sizeClass, t[i - 1], t[i],
 			part.weights[i].Get(), part.params[i].Get(), (*k[i])[9], (*k[i])[10], c[i].shader->clamp);
 	}
 
@@ -1261,14 +1368,21 @@ Result RecordUNet(Recording& r)
 
 	const uint32_t W = (*k[0])[0], H = (*k[0])[1];
 	const int sizeClass = UNetSizeClass(W, H);
-	const bool linAlg = IsLinAlg(r.cfg);
-	const bool k32 = IsK32(r.cfg);
+	const bool linAlg = !r.cfg.vulkan && IsLinAlg(r.cfg);
+	const bool k32 = !r.cfg.vulkan && IsK32(r.cfg);
+	if (r.cfg.vulkan && (!r.cfg.vulkanTables || !r.cfg.vulkanTables->valid || !r.cfg.readVulkanVariant))
+		return Result::Failed;
 	const auto& dots = PortUNetDotDxilLayers[gPort.dotTable][sizeClass];
+	const auto* vkDots = r.cfg.vulkan ? &r.cfg.vulkanTables->unet[gPort.dotTable][sizeClass] : nullptr;
 	const auto& laVariants = UNetLinAlgVariants(r.cfg)[sizeClass];
 	const auto blobOf = [&](uint32_t i) noexcept -> Blob {
+		if (vkDots)
+			return Blob{ nullptr, 0u, (*vkDots)[i].variant.c_str() };
 		return linAlg ? Blob{ laVariants[i].blob, laVariants[i].size } : Blob{ dots[i].blob, dots[i].size };
 	};
 	const auto isFusedLayer = [&](uint32_t i) noexcept -> bool {
+		if (vkDots)
+			return (*vkDots)[i].fused;
 		return linAlg ? laVariants[i].fused : dots[i].fused;
 	};
 
@@ -1304,7 +1418,7 @@ Result RecordUNet(Recording& r)
 	for (uint32_t i = 0; i < kUNetLayers; ++i)
 		wanted.push_back(blobOf(i));
 
-	const auto readyState = Ready(device.Get(), wanted, xefg_dp4a_perf::kDotPortPartUNet);
+	const auto readyState = Ready(device.Get(), wanted, xefg_dp4a_perf::kDotPortPartUNet, r.cfg.readVulkanVariant);
 	if (readyState == ReadyState::NotReady)
 		return Result::NotReady;
 	if (readyState == ReadyState::Failed)
@@ -1335,8 +1449,8 @@ Result RecordUNet(Recording& r)
 		else
 		{
 			std::snprintf(buf, sizeof(buf),
-				"\"part\":\"unet\",\"backend\":\"dot\",\"size\":\"%ux%u\",\"wave\":%u",
-				W, H, gPort.dotTable ? 64u : 32u);
+				"\"part\":\"unet\",\"backend\":\"dot\",\"api\":\"%s\",\"size\":\"%ux%u\",\"wave\":%u",
+				r.cfg.vulkan ? "vulkan" : "d3d12", W, H, gPort.dotTable ? 64u : 32u);
 		}
 		EmitLog("dp4a_port_active", buf);
 	}
@@ -1382,7 +1496,7 @@ Result RecordUNet(Recording& r)
 			outW, outH, out ? out->rows : 0u, unitsY,
 			skip ? skip->padded : 0u, skip ? skip->rows : 0u };
 		const auto params = part.params[i]->GetGPUVirtualAddress();
-		Use(r, K(blobOf(i).data));
+		Use(r, K(blobOf(i)));
 		r.orig.setConstants(r.list, 0, 12, kc, 0);
 		r.orig.setRootUav(r.list, 1, (in ? in->buffer : gPort.magic)->GetGPUVirtualAddress());
 		r.orig.setRootSrv(r.list, 2, part.weights[i]->GetGPUVirtualAddress());
@@ -1396,7 +1510,12 @@ Result RecordUNet(Recording& r)
 			r.orig.setRootUav(r.list, slot++, skip->buffer->GetGPUVirtualAddress());
 		if (!out)
 			r.orig.setRootTable(r.list, slot++, output);
-		if (linAlg)
+		if (vkDots)
+		{
+			const auto& vd = (*vkDots)[i];
+			r.orig.dispatch(r.list, UNetDotGroups(vd, outW, outH), d.cout / (vd.OC * vd.OSPLIT), 1);
+		}
+		else if (linAlg)
 			r.orig.dispatch(r.list, (unitsX * unitsY + v.WAVES - 1u) / v.WAVES, d.cout / 16u / v.NT, 1);
 		else
 			r.orig.dispatch(r.list, UNetDotGroups(dots[i], outW, outH), d.cout / (dots[i].OC * dots[i].OSPLIT), 1);
@@ -1907,7 +2026,17 @@ void Release(ID3D12Device* device) noexcept
 	{
 		std::scoped_lock guard(gLock);
 		if (device && gPort.device != device)
+		{
+			for (auto it = gShaders.begin(); it != gShaders.end();)
+			{
+				ComPtr<ID3D12Device> psoDev;
+				if (it->second.pso && SUCCEEDED(it->second.pso->GetDevice(IID_PPV_ARGS(&psoDev))) && psoDev.Get() == device)
+					it = gShaders.erase(it);
+				else
+					++it;
+			}
 			return;
+		}
 		gPort = Port{};
 		gGeneration.fetch_add(1u, std::memory_order_acq_rel);
 		gShaders.clear();
@@ -1920,6 +2049,7 @@ void Release(ID3D12Device* device) noexcept
 	std::unique_lock guard(gQueue.mutex);
 	gQueue.jobs.clear();
 	gQueue.pending.clear();
+	gQueue.pendingVariants.clear();
 	gQueue.idle.wait(guard, [] { return !gQueue.busy; });
 }
 

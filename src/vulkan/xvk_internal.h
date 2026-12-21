@@ -241,6 +241,7 @@ public:
     const Program* FlowUpProgram() const noexcept { return flowUpProgram_.get(); }
     bool Dp4aPayloadReady() const noexcept { return dp4aPayloadReady_; }
     const std::string& Dp4aPayloadReason() const noexcept { return dp4aPayloadReason_; }
+    const VulkanDp4aPolicy::VulkanDotTables& DotTables() const noexcept { return dotTables_; }
     bool FindDotKernelLanes(const std::string& spvSha256, uint32_t& outLanes);
     bool ReadDotVariant(const std::string& variantName, std::vector<uint32_t>& outSpv,
                         std::vector<uint8_t>& outRs, uint32_t& outLanes);
@@ -267,6 +268,7 @@ private:
     std::filesystem::path dp4aDir_;
     std::unordered_map<std::string, DotVariantEntry> dotVariants_;
     std::unordered_map<std::string, uint32_t> dotSpvShaToLanes_;
+    VulkanDp4aPolicy::VulkanDotTables dotTables_{};
 };
 std::string Sha256(const void* data, size_t size);
 // Logs (once per program) and counts a pipeline that failed closed for a missing program.
@@ -663,6 +665,10 @@ public:
     bool closed() const { return !recording_; }
     bool failed() const { return failed_; }
     void SetFlowShare(FlowShareRecording* recording) noexcept { flowShare_ = recording; }
+    void SetDotPortActive(bool active) noexcept { dotPortActive_ = active; }
+    void SetInDotPortCallback(bool inCb) noexcept { inDotPortCallback_ = inCb; }
+    bool inDotPortCallback() const noexcept { return inDotPortCallback_; }
+    void DispatchFromDotPort(UINT x, UINT y, UINT z);
 
 private:
     struct SkippedDispatch
@@ -692,6 +698,8 @@ private:
     uint16_t constantsDirty_ = 0xFFFFu;
     FlowShareRecording* flowShare_ = nullptr;
     std::vector<SkippedDispatch> skippedDispatches_;
+    bool dotPortActive_ = false;
+    bool inDotPortCallback_ = false;
 };
 
 // ------------------------------------------------------------------ device
@@ -711,6 +719,9 @@ public:
     const VkPhysicalDeviceSubgroupSizeControlProperties& subgroupSizeProps() const noexcept { return subgroupSizeProps_; }
     xefg_dp4a_perf::DotSupportLevel DotSupport(uint32_t* outWaveSize = nullptr) const noexcept;
     const char* DotSupportReason() const noexcept;
+    ProgramSet& programs() noexcept { return programs_; }
+    const ProgramSet& programs() const noexcept { return programs_; }
+    bool HasDotPayload() const noexcept { return programs_.Dp4aPayloadReady() && programs_.DotTables().valid; }
     bool InstallTensor(std::span<const unsigned char> fatbin, const TensorOptions& options, std::string& reason) noexcept
     { return tensor_.Install(tensorDesc_, fatbin, options, reason); }
     bool InstallCoopMat(const std::filesystem::path& moduleDir, const CoopMatrixOptions& options, std::string& reason) noexcept

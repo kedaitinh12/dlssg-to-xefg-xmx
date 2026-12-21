@@ -9,6 +9,7 @@
 #include "VulkanPolicy.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstdint>
 #include <cstring>
@@ -598,6 +599,40 @@ struct ManifestNonConvEntry
 	uint64_t bytes = 0u;
 };
 
+struct ConvDotTableEntry
+{
+	std::string variant;
+	uint32_t OC = 0u;
+	uint32_t PX = 0u;
+	uint32_t LANES = 0u;
+	uint32_t WAVES = 0u;
+	uint32_t KSPLIT = 0u;
+};
+
+struct UNetDotTableEntry
+{
+	std::string variant;
+	uint32_t OC = 0u;
+	uint32_t PX = 0u;
+	uint32_t LANES = 0u;
+	uint32_t WAVES = 0u;
+	uint32_t OSPLIT = 0u;
+	uint32_t BSPLIT = 0u;
+	uint32_t TW = 0u;
+	bool patch = false;
+	bool fused = false;
+};
+
+// Dispatch tables indexed to match Dp4aNetworkPort directly:
+// - conv[waveIdx][convKind][sizeClass] where convKind: 0=Stride2In112, 1=In224, 2=Stride2In32, 3=In64
+// - unet[waveIdx][sizeClass][layerIdx] where layerIdx: 0..11
+struct VulkanDotTables
+{
+	bool valid = false;
+	std::array<std::array<std::array<ConvDotTableEntry, 3>, 4>, 2> conv{};
+	std::array<std::array<std::array<UNetDotTableEntry, 12>, 3>, 2> unet{};
+};
+
 struct Dp4aManifest
 {
 	uint32_t schemaVersion = 0u;
@@ -605,6 +640,7 @@ struct Dp4aManifest
 	std::vector<ManifestSpvEntry> spvFiles;
 	std::vector<ManifestVariantEntry> variants;
 	std::vector<ManifestNonConvEntry> nonConv;
+	VulkanDotTables tables;
 };
 
 namespace json_detail
@@ -978,6 +1014,150 @@ inline bool ParseDp4aManifestJson(std::string_view jsonText, Dp4aManifest& out, 
 		error = "empty_manifest_sections";
 		return false;
 	}
+
+	// Optional dispatch tables (conv_table & unet_table); when present, validate strictly against variants.
+	const auto* convTbl = root.Get("conv_table");
+	const auto* unetTbl = root.Get("unet_table");
+	if (convTbl || unetTbl)
+	{
+		if (!convTbl || convTbl->kind != json_detail::Value::Kind::Array || convTbl->arr.size() != 2u ||
+		    !unetTbl || unetTbl->kind != json_detail::Value::Kind::Array || unetTbl->arr.size() != 2u)
+		{
+			error = "invalid_dispatch_tables";
+			return false;
+		}
+		std::unordered_map<std::string, bool> knownVariants;
+		knownVariants.reserve(out.variants.size());
+		for (const auto& v : out.variants)
+			knownVariants[v.name] = true;
+
+		auto convKindIndex = [](std::string_view layer) noexcept -> int {
+			if (layer == "Stride2In112") return 0;
+			if (layer == "In224")        return 1;
+			if (layer == "Stride2In32")  return 2;
+			if (layer == "In64")         return 3;
+			return -1;
+		};
+		auto readPosU32 = [](const json_detail::Value& obj, const char* key, uint32_t& dst) noexcept -> bool {
+			const auto* v = obj.Get(key);
+			if (!v || v->kind != json_detail::Value::Kind::Number || v->num < 1.0)
+				return false;
+			dst = static_cast<uint32_t>(v->num);
+			return true;
+		};
+		auto readNonNegU32 = [](const json_detail::Value& obj, const char* key, uint32_t& dst) noexcept -> bool {
+			const auto* v = obj.Get(key);
+			if (!v || v->kind != json_detail::Value::Kind::Number || v->num < 0.0)
+				return false;
+			dst = static_cast<uint32_t>(v->num);
+			return true;
+		};
+		auto readBool = [](const json_detail::Value& obj, const char* key, bool& dst) noexcept -> bool {
+			const auto* v = obj.Get(key);
+			if (!v || v->kind != json_detail::Value::Kind::Bool)
+				return false;
+			dst = v->b;
+			return true;
+		};
+
+		for (size_t w = 0u; w < 2u; ++w)
+		{
+			const auto& waveRows = convTbl->arr[w];
+			if (waveRows.kind != json_detail::Value::Kind::Array || waveRows.arr.size() != 4u)
+			{
+				error = "invalid_conv_table_layers";
+				return false;
+			}
+			uint32_t seenKindsMask = 0u;
+			for (size_t l = 0u; l < 4u; ++l)
+			{
+				const auto& sizeRows = waveRows.arr[l];
+				if (sizeRows.kind != json_detail::Value::Kind::Array || sizeRows.arr.size() != 3u)
+				{
+					error = "invalid_conv_table_sizes";
+					return false;
+				}
+				int rowKind = -1;
+				for (size_t s = 0u; s < 3u; ++s)
+				{
+					const auto& item = sizeRows.arr[s];
+					const auto* vname = item.Get("variant");
+					const auto* lname = item.Get("layer");
+					if (!vname || vname->kind != json_detail::Value::Kind::String || !knownVariants.count(vname->str) ||
+					    !lname || lname->kind != json_detail::Value::Kind::String)
+					{
+						error = "invalid_conv_table_entry";
+						return false;
+					}
+					const int kIdx = convKindIndex(lname->str);
+					if (kIdx < 0 || (rowKind >= 0 && kIdx != rowKind))
+					{
+						error = "invalid_conv_table_layer_name";
+						return false;
+					}
+					rowKind = kIdx;
+					ConvDotTableEntry e{};
+					e.variant = vname->str;
+					if (!readPosU32(item, "OC", e.OC) || !readPosU32(item, "PX", e.PX) ||
+					    !readPosU32(item, "LANES", e.LANES) || !readPosU32(item, "WAVES", e.WAVES) ||
+					    !readPosU32(item, "KSPLIT", e.KSPLIT))
+					{
+						error = "invalid_conv_table_params";
+						return false;
+					}
+					out.tables.conv[w][static_cast<size_t>(kIdx)][s] = std::move(e);
+				}
+				seenKindsMask |= (1u << static_cast<uint32_t>(rowKind));
+			}
+			if (seenKindsMask != 0xFu)
+			{
+				error = "incomplete_conv_table_layers";
+				return false;
+			}
+		}
+
+		for (size_t w = 0u; w < 2u; ++w)
+		{
+			const auto& sizeRows = unetTbl->arr[w];
+			if (sizeRows.kind != json_detail::Value::Kind::Array || sizeRows.arr.size() != 3u)
+			{
+				error = "invalid_unet_table_sizes";
+				return false;
+			}
+			for (size_t s = 0u; s < 3u; ++s)
+			{
+				const auto& layerRows = sizeRows.arr[s];
+				if (layerRows.kind != json_detail::Value::Kind::Array || layerRows.arr.size() != 12u)
+				{
+					error = "invalid_unet_table_layers";
+					return false;
+				}
+				for (size_t l = 0u; l < 12u; ++l)
+				{
+					const auto& item = layerRows.arr[l];
+					const auto* vname = item.Get("variant");
+					if (!vname || vname->kind != json_detail::Value::Kind::String || !knownVariants.count(vname->str))
+					{
+						error = "invalid_unet_table_entry";
+						return false;
+					}
+					UNetDotTableEntry e{};
+					e.variant = vname->str;
+					if (!readPosU32(item, "OC", e.OC) || !readPosU32(item, "PX", e.PX) ||
+					    !readPosU32(item, "LANES", e.LANES) || !readPosU32(item, "WAVES", e.WAVES) ||
+					    !readPosU32(item, "OSPLIT", e.OSPLIT) || !readPosU32(item, "BSPLIT", e.BSPLIT) ||
+					    !readNonNegU32(item, "TW", e.TW) || !readBool(item, "patch", e.patch) ||
+					    !readBool(item, "fused", e.fused))
+					{
+						error = "invalid_unet_table_params";
+						return false;
+					}
+					out.tables.unet[w][s][l] = std::move(e);
+				}
+			}
+		}
+		out.tables.valid = true;
+	}
 	return true;
 }
 
@@ -1008,6 +1188,7 @@ struct VulkanDotSupportInput
 	std::optional<std::string_view> primaryEnv; // XEFG_DOT_PORT
 	std::optional<std::string_view> aliasEnv;   // DLSSG_TO_XEFG_DOT
 	std::optional<std::string_view> waveEnv;    // DLSSG_TO_XEFG_DOT_WAVE ("32" or "64")
+	uint64_t minStorageBufferOffsetAlignment = 0u; // > 64 breaks U-Net params+64 root SRV offset
 };
 
 struct VulkanDotSupportDecision
@@ -1031,6 +1212,8 @@ inline constexpr VulkanDotSupportDecision ResolveVulkanDotSupport(const VulkanDo
 		return { xefg_dp4a_perf::DotSupportLevel::None, 0u, "no_dot4x8_accel", nullptr, false };
 	if (!in.subgroupSizeControl || !in.computeFullSubgroups || !in.requiredSubgroupComputeStage)
 		return { xefg_dp4a_perf::DotSupportLevel::None, 0u, "no_subgroup_control", nullptr, false };
+	if (in.minStorageBufferOffsetAlignment > 64u)
+		return { xefg_dp4a_perf::DotSupportLevel::None, 0u, "storage_offset_align_gt_64", nullptr, false };
 
 	const bool has32 = (in.minSubgroupSize <= 32u && in.maxSubgroupSize >= 32u);
 	const bool has64 = (in.minSubgroupSize <= 64u && in.maxSubgroupSize >= 64u);
@@ -1083,6 +1266,50 @@ inline constexpr VulkanDotSupportDecision ResolveVulkanDotSupport(const VulkanDo
 	if (isRdna2)
 		return { xefg_dp4a_perf::DotSupportLevel::Preferred, wave, "rdna2_default", nullptr, false };
 	return { xefg_dp4a_perf::DotSupportLevel::Usable, wave, "vk_dot_usable", nullptr, false };
+}
+
+// ---- V3: Vulkan in-frame DP4A dot port gate (keeps Fallback conservative) --------------------------
+
+struct VulkanDotPortGateInput
+{
+	int32_t effectivePath = xefg_dp4a_perf::kPathFallback;
+	int32_t model = xefg_dp4a_perf::kDp4aModel;
+	xefg_dp4a_perf::DotSupportLevel dotSupport = xefg_dp4a_perf::DotSupportLevel::None;
+	uint32_t waveSize = 0u;
+	bool payloadReady = false;
+	bool hasDispatchTables = false;
+	bool yielded = false;
+	bool wholePathEnvDisabled = false; // XEFG_DP4A_PERF=0
+	bool portEnvDisabled = false;      // XEFG_DP4A_PORT=0 or DLSSG_TO_XEFG_PORT=0
+};
+
+struct VulkanDotPortGateDecision
+{
+	bool active = false;
+	uint32_t waveSize = 0u;
+	const char* reason = "inactive";
+};
+
+inline constexpr VulkanDotPortGateDecision ResolveVulkanDotPortGate(const VulkanDotPortGateInput& in) noexcept
+{
+	if (in.effectivePath != xefg_dp4a_perf::kPathDp4aPerformance)
+		return { false, 0u, "other_path" };
+	if (in.model != xefg_dp4a_perf::kDp4aModel)
+		return { false, 0u, "other_model" };
+	if (in.yielded)
+		return { false, 0u, "yielded" };
+	if (in.wholePathEnvDisabled)
+		return { false, 0u, "env_disabled" };
+	if (in.portEnvDisabled)
+		return { false, 0u, "port_env_disabled" };
+	if (!in.payloadReady || !in.hasDispatchTables)
+		return { false, 0u, "no_payload" };
+	if (in.dotSupport == xefg_dp4a_perf::DotSupportLevel::None)
+		return { false, 0u, "dot_unsupported" };
+	if (in.waveSize != 32u && in.waveSize != 64u)
+		return { false, 0u, "invalid_wave_size" };
+	const bool preferred = (in.dotSupport == xefg_dp4a_perf::DotSupportLevel::Preferred);
+	return { true, in.waveSize, preferred ? "vk_dot_preferred" : "vk_dot_usable" };
 }
 
 // ---- Deterministic In64Small startup self-test (matches PortConvDot.comp CIN=64 COUT=64 KS=3) ------

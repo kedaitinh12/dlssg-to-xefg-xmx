@@ -431,12 +431,19 @@ void ProgramSet::LoadDp4aManifest()
             nonConvProgs.emplace_back(nc.dxilSha256, std::move(prog));
         }
 
+        if (!manifest.tables.valid) {
+            dp4aPayloadReason_ = "missing_dispatch_tables";
+            Log("dp4a_payload \"state\":\"disabled\",\"reason\":\"missing_dispatch_tables\"");
+            return;
+        }
+
         // All files verified: commit atomically
         for (auto& [dxilSha, prog] : nonConvProgs)
             overridePrograms_[dxilSha] = std::move(prog);
         for (const auto& v : manifest.variants)
             dotVariants_[v.name] = { v.file, v.rsFile, v.lanes };
         dotSpvShaToLanes_ = std::move(shaToLanes);
+        dotTables_ = std::move(manifest.tables);
         dp4aDir_ = dir;
         dp4aPayloadReady_ = true;
         dp4aPayloadReason_ = "ok";
@@ -447,6 +454,7 @@ void ProgramSet::LoadDp4aManifest()
         dp4aPayloadReason_ = "exception";
         dotVariants_.clear();
         dotSpvShaToLanes_.clear();
+        dotTables_ = {};
         Log("dp4a_payload \"state\":\"disabled\",\"reason\":\"exception\"");
     }
 }

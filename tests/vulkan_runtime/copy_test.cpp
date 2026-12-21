@@ -44,6 +44,15 @@ namespace xvk
     bool WaitRecordedIdle(ID3D12Device*, uint64_t) noexcept { return gFakeWaitRecordedIdleResult; }
     void AbandonDevice(ID3D12Device*) noexcept {}
     bool HasFlowUpProgram(ID3D12Device*) noexcept { return false; }
+    xefg_dp4a_perf::DotSupportLevel DotSupport(ID3D12Device*, uint32_t* outWaveSize) noexcept
+    {
+        if (outWaveSize) *outWaveSize = 0u;
+        return xefg_dp4a_perf::DotSupportLevel::None;
+    }
+    bool HasDotPayload(ID3D12Device*) noexcept { return false; }
+    bool BeginDotPort(ID3D12GraphicsCommandList*, uint32_t) noexcept { return false; }
+    void EndDotPort(ID3D12GraphicsCommandList*) noexcept {}
+    uint32_t DotPortedParts() noexcept { return 0u; }
 }
 
 static int gBypassNativeReplacementsDepth = 0;

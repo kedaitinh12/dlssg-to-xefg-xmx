@@ -1089,6 +1089,26 @@ ho_p3 = Path("$root/src/host/XeFgHost.cpp").read_text()
 assert "xefg_wmma::ReleasePaddedSplats(destroyedDevice);" in ho_p3, "host route releases a device's padded splats once no context is left on it"
 assert "xefg_wmma::ReleasePaddedSplats(m_xvkDevice.Get());" in vkd_p3, "Vkd3dInterop Shutdown must release padded splats before m_xvkDevice.Reset()"
 assert "xefg_wmma::ReleasePaddedSplats(gDevice.d3d.Get());" in vr_p3, "VulkanRuntime Shutdown must release padded splats for gDevice.d3d"
+# P4 V3: Vulkan in-frame DP4A dot kernels on xvk (Fallback stays conservative)
+vdp_v3 = Path("$root/src/vulkan/VulkanDp4aPolicy.h").read_text()
+dph_v3 = Path("$root/src/MfgPort/Dp4aNetworkPort.h").read_text()
+xvk_h_v3 = Path("$root/src/vulkan/xvk.h").read_text()
+xvk_prog_v3 = Path("$root/src/vulkan/xvk_programs.cpp").read_text()
+xvk_dev_v3 = Path("$root/src/vulkan/xvk_device.cpp").read_text()
+xvk_cl_v3 = Path("$root/src/vulkan/xvk_commandlist.cpp").read_text()
+ct_v3 = Path("$root/tests/vulkan_runtime/copy_test.cpp").read_text()
+assert "ResolveVulkanDotPortGate(" in vdp_v3 and "storage_offset_align_gt_64" in vdp_v3 and "struct VulkanDotTables" in vdp_v3
+assert "vulkanTables" in dph_v3 and "readVulkanVariant" in dph_v3
+assert 'r.cfg.vulkan ? "vulkan" : "d3d12"' in dp_p3
+assert "bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize) noexcept;" in xvk_h_v3
+assert "missing_dispatch_tables" in xvk_prog_v3 and "dotTables_ = std::move(manifest.tables);" in xvk_prog_v3
+assert "in.minStorageBufferOffsetAlignment = properties_.limits.minStorageBufferOffsetAlignment;" in xvk_dev_v3
+assert "!xefg_dp4a_port::IsCreatingKernel()" in xvk_dev_v3 and "xefg_dp4a_port::OnPipeline(" in xvk_dev_v3
+assert "ScopedDotPortCallback" in xvk_cl_v3 and "xefg_dp4a_port::OnDispatch(this, x, y, z)" in xvk_cl_v3
+assert "xefg_dp4a_port::OnSetConstants(UINT(param), FallbackFlowScale::kNetRootConstantsDwords" in xvk_cl_v3
+assert "VulkanDp4aPolicy::ResolveVulkanDotPortGate(" in vr_p3 and "xvk::BeginDotPort(" in vr_p3 and "xvk::EndDotPort(" in vr_p3
+assert "ShouldLogDp4aDotPortProgress(" in vr_p3
+assert "BeginDotPort(" in ct_v3 and "HasDotPayload(" in ct_v3
 PY
 
 python3 "$root/tools/BuildHudShaders.py" --check

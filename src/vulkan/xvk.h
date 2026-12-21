@@ -243,4 +243,8 @@ bool IsFlowUpReady(ID3D12Device* device) noexcept;
 bool HasFlowUpProgram(ID3D12Device* device) noexcept;
 xefg_dp4a_perf::DotSupportLevel DotSupport(ID3D12Device* device, uint32_t* outWaveSize = nullptr) noexcept;
 const char* DotSupportReason(ID3D12Device* device) noexcept;
+bool HasDotPayload(ID3D12Device* device) noexcept;
+bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize) noexcept;
+void EndDotPort(ID3D12GraphicsCommandList* list) noexcept;
+uint32_t DotPortedParts() noexcept;
 }

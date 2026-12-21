@@ -10,10 +10,12 @@
 
 #include "Dp4aPerformancePolicy.h"
 #include "NetworkPortPolicy.h"
+#include "../vulkan/VulkanDp4aPolicy.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 #include <d3d12.h>
@@ -25,10 +27,16 @@ using LogFn = void (*)(const char* stage, const std::string& fields) noexcept;
 
 struct RunConfig
 {
+	using VulkanVariantReaderFn = bool (*)(ID3D12Device* device, const char* variantName,
+		std::vector<uint32_t>& outSpv, std::vector<uint8_t>& outRs, uint32_t& outLanes) noexcept;
+
 	xefg_network_port::NetworkPortBackend backend = xefg_network_port::NetworkPortBackend::DotProduct;
 	xefg_network_port::LinAlgShape linAlgShape = xefg_network_port::LinAlgShape::None;
 	bool linAlgRtx50 = false;
 	uint32_t dotWaveSize = 32u;
+	bool vulkan = false;
+	const VulkanDp4aPolicy::VulkanDotTables* vulkanTables = nullptr;
+	VulkanVariantReaderFn readVulkanVariant = nullptr;
 };
 
 struct CmdListOrig

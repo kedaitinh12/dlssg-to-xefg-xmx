@@ -9629,6 +9629,208 @@ int main()
 			CHECK(!ShouldResetPaddedSplatFailedMask(1u, 1u));        // other device entries remain
 			CHECK(!ShouldResetPaddedSplatFailedMask(0u, 0u));        // nothing released
 		}
+		// 4n. P4 V3: Vulkan in-frame DP4A dot port gate (conservative Fallback), storage offset alignment, and dispatch tables
+		{
+			using VulkanDp4aPolicy::VulkanDotSupportInput;
+			using VulkanDp4aPolicy::ResolveVulkanDotSupport;
+			using VulkanDp4aPolicy::VulkanDotPortGateInput;
+			using VulkanDp4aPolicy::ResolveVulkanDotPortGate;
+			using VulkanDp4aPolicy::ParseDp4aManifestJson;
+			using VulkanDp4aPolicy::Dp4aManifest;
+			using xefg_dp4a_perf::DotSupportLevel;
+
+			// Storage buffer offset alignment guard (> 64 breaks U-Net params+64 root SRV offset)
+			VulkanDotSupportInput sup{};
+			sup.hasDevice = true;
+			sup.dot4x8SignedAccelerated = true;
+			sup.subgroupSizeControl = true;
+			sup.computeFullSubgroups = true;
+			sup.requiredSubgroupComputeStage = true;
+			sup.minSubgroupSize = 32u;
+			sup.maxSubgroupSize = 64u;
+			sup.vendorId = 0x1002u;
+			sup.amdArch = VulkanPolicy::AmdArch::Rdna2;
+			sup.payloadReady = true;
+			sup.selfTestState = VulkanDp4aPolicy::SelfTestState::Passed;
+			sup.minStorageBufferOffsetAlignment = 64u;
+			CHECK(ResolveVulkanDotSupport(sup).level == DotSupportLevel::Preferred);
+			sup.minStorageBufferOffsetAlignment = 16u;
+			CHECK(ResolveVulkanDotSupport(sup).level == DotSupportLevel::Preferred);
+			sup.minStorageBufferOffsetAlignment = 128u;
+			{
+				const auto d128 = ResolveVulkanDotSupport(sup);
+				CHECK(d128.level == DotSupportLevel::None);
+				CHECK(std::strcmp(d128.reason, "storage_offset_align_gt_64") == 0);
+			}
+			sup.minStorageBufferOffsetAlignment = 256u;
+			CHECK(ResolveVulkanDotSupport(sup).level == DotSupportLevel::None);
+
+			// VulkanDotPortGate: active ONLY on Dp4aPerformance + Model 18; Fallback stays strictly conservative
+			VulkanDotPortGateInput gate{};
+			gate.effectivePath = xefg_dp4a_perf::kPathDp4aPerformance;
+			gate.model = xefg_dp4a_perf::kDp4aModel;
+			gate.dotSupport = DotSupportLevel::Preferred;
+			gate.waveSize = 32u;
+			gate.payloadReady = true;
+			gate.hasDispatchTables = true;
+			{
+				const auto g = ResolveVulkanDotPortGate(gate);
+				CHECK(g.active);
+				CHECK(g.waveSize == 32u);
+				CHECK(std::strcmp(g.reason, "vk_dot_preferred") == 0);
+			}
+			{
+				auto g64 = gate;
+				g64.dotSupport = DotSupportLevel::Usable;
+				g64.waveSize = 64u;
+				const auto r = ResolveVulkanDotPortGate(g64);
+				CHECK(r.active);
+				CHECK(r.waveSize == 64u);
+				CHECK(std::strcmp(r.reason, "vk_dot_usable") == 0);
+			}
+			// Fallback MUST remain conservative (off)
+			{
+				auto fb = gate;
+				fb.effectivePath = xefg_dp4a_perf::kPathFallback;
+				const auto r = ResolveVulkanDotPortGate(fb);
+				CHECK(!r.active);
+				CHECK(r.waveSize == 0u);
+				CHECK(std::strcmp(r.reason, "other_path") == 0);
+			}
+			{
+				auto autoP = gate;
+				autoP.effectivePath = 0; // Path::Auto
+				CHECK(!ResolveVulkanDotPortGate(autoP).active);
+			}
+			{
+				auto otherModel = gate;
+				otherModel.model = 14;
+				const auto r = ResolveVulkanDotPortGate(otherModel);
+				CHECK(!r.active);
+				CHECK(std::strcmp(r.reason, "other_model") == 0);
+			}
+			{
+				auto y = gate;
+				y.yielded = true;
+				CHECK(!ResolveVulkanDotPortGate(y).active);
+			}
+			{
+				auto envOff = gate;
+				envOff.wholePathEnvDisabled = true;
+				CHECK(!ResolveVulkanDotPortGate(envOff).active);
+			}
+			{
+				auto portOff = gate;
+				portOff.portEnvDisabled = true;
+				CHECK(!ResolveVulkanDotPortGate(portOff).active);
+			}
+			{
+				auto noPayload = gate;
+				noPayload.payloadReady = false;
+				CHECK(!ResolveVulkanDotPortGate(noPayload).active);
+			}
+			{
+				auto noTables = gate;
+				noTables.hasDispatchTables = false;
+				CHECK(!ResolveVulkanDotPortGate(noTables).active);
+			}
+			{
+				auto noDot = gate;
+				noDot.dotSupport = DotSupportLevel::None;
+				CHECK(!ResolveVulkanDotPortGate(noDot).active);
+			}
+			{
+				auto badWave = gate;
+				badWave.waveSize = 16u;
+				CHECK(!ResolveVulkanDotPortGate(badWave).active);
+			}
+
+			// ParseDp4aManifestJson: conv_table + unet_table parsing and validation
+			{
+				const std::string sha64(64, 'a');
+				const std::string sha64b(64, 'b');
+				std::string json = "{";
+				json += "\"schema_version\":1,";
+				json += "\"root_signatures\":[{\"file\":\"port_conv_dot.rs\",\"bytes\":128,\"sha256\":\"" + sha64 + "\"}],";
+				json += "\"spv_files\":{";
+				json += "\"k_w32.spv\":{\"bytes\":400,\"sha256\":\"" + sha64 + "\",\"lanes\":32,\"rs_file\":\"port_conv_dot.rs\"},";
+				json += "\"k_w64.spv\":{\"bytes\":400,\"sha256\":\"" + sha64b + "\",\"lanes\":64,\"rs_file\":\"port_conv_dot.rs\"}";
+				json += "},";
+				json += "\"variants\":{";
+				json += "\"v32\":{\"file\":\"k_w32.spv\",\"rs_file\":\"port_conv_dot.rs\",\"lanes\":32},";
+				json += "\"v64\":{\"file\":\"k_w64.spv\",\"rs_file\":\"port_conv_dot.rs\",\"lanes\":64}";
+				json += "},";
+				json += "\"non_conv\":[{\"name\":\"nc0\",\"file\":\"nc0.spv\",\"bytes\":200,\"dxil_sha256\":\"" + sha64 + "\",\"spv_sha256\":\"" + sha64b + "\"}],";
+				const char* kinds[4] = { "Stride2In112", "In224", "Stride2In32", "In64" };
+				json += "\"conv_table\":[";
+				for (int w = 0; w < 2; ++w) {
+					if (w) json += ",";
+					json += "[";
+					const char* vn = (w == 0 ? "v32" : "v64");
+					const int lanes = (w == 0 ? 32 : 64);
+					for (int k = 0; k < 4; ++k) {
+						if (k) json += ",";
+						json += "[";
+						for (int sc = 0; sc < 3; ++sc) {
+							if (sc) json += ",";
+							json += "{\"layer\":\"" + std::string(kinds[k]) + "\",\"variant\":\"" + std::string(vn)
+								+ "\",\"OC\":2,\"PX\":1,\"LANES\":" + std::to_string(lanes) + ",\"WAVES\":4,\"KSPLIT\":1}";
+						}
+						json += "]";
+					}
+					json += "]";
+				}
+				json += "],";
+				json += "\"unet_table\":[";
+				for (int w = 0; w < 2; ++w) {
+					if (w) json += ",";
+					json += "[";
+					const char* vn = (w == 0 ? "v32" : "v64");
+					const int lanes = (w == 0 ? 32 : 64);
+					for (int sc = 0; sc < 3; ++sc) {
+						if (sc) json += ",";
+						json += "[";
+						for (int l = 0; l < 12; ++l) {
+							if (l) json += ",";
+							const uint32_t oc = (w == 0 && sc == 2 && l == 4) ? 2u : 4u;
+							const uint32_t tw = (w == 0 && sc == 2 && l == 4) ? 32u : 16u;
+							const uint32_t osplit = (w == 0 && sc == 2 && l == 4) ? 2u : 1u;
+							json += "{\"variant\":\"" + std::string(vn) + "\",\"OC\":" + std::to_string(oc)
+								+ ",\"PX\":1,\"LANES\":" + std::to_string(lanes) + ",\"WAVES\":4,\"OSPLIT\":" + std::to_string(osplit)
+								+ ",\"BSPLIT\":1,\"TW\":" + std::to_string(tw) + ",\"patch\":false,\"fused\":true}";
+						}
+						json += "]";
+					}
+					json += "]";
+				}
+				json += "]}";
+
+				Dp4aManifest m{};
+				std::string err;
+				CHECK(ParseDp4aManifestJson(json, m, err));
+				CHECK(m.tables.valid);
+				CHECK(m.tables.conv[0][0][0].variant == "v32");
+				CHECK(m.tables.conv[1][3][2].variant == "v64");
+				CHECK(m.tables.conv[0][0][0].OC == 2u);
+				CHECK(m.tables.conv[0][0][0].LANES == 32u);
+				CHECK(m.tables.conv[1][3][2].LANES == 64u);
+				CHECK(m.tables.unet[0][2][4].TW == 32u);
+				CHECK(m.tables.unet[0][2][4].OC == 2u);
+				CHECK(m.tables.unet[0][2][4].OSPLIT == 2u);
+				CHECK(m.tables.unet[0][2][4].fused);
+				CHECK(m.tables.unet[1][2][4].TW == 16u);
+				CHECK(m.tables.unet[1][2][4].OC == 4u);
+
+				// Unknown variant name inside dispatch table must fail closed
+				std::string badJson = json;
+				const size_t pos = badJson.find("\"variant\":\"v64\"");
+				CHECK(pos != std::string::npos);
+				badJson.replace(pos, 15u, "\"variant\":\"bad\"");
+				Dp4aManifest mBad{};
+				std::string errBad;
+				CHECK(!ParseDp4aManifestJson(badJson, mBad, errBad));
+			}
+		}
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

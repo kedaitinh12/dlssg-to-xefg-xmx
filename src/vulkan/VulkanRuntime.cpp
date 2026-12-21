@@ -29,6 +29,7 @@
 #include "VulkanHost.h"
 #include "VulkanInputCopy.h"
 #include "VulkanPolicy.h"
+#include "VulkanDp4aPolicy.h"
 #include "../EvalDiagnosticsPolicy.h"
 #include "../HudTierPolicy.h"
 #include "VulkanTensor.h"
@@ -281,6 +282,7 @@ namespace
 		bool shareFlowsOff = false;
 		bool shareFlowsLogged = false;
 		int32_t dp4aPathLogged = -1;
+		uint32_t dp4aDotPortLoggedParts = 0u;
 		uint64_t hudDiffGuardFrameCounter = 0;
 		uint32_t hudReadbackSlot = 0;
 		bool hudResourcesReady = false;
@@ -2324,17 +2326,38 @@ namespace
 			/*splatPadOverride=*/0
 		});
 		const bool vkFlowUpReady = d.d3d && xvk::IsFlowUpReady(d.d3d.Get());
+		uint32_t vkDotWave = 0u;
+		const auto vkDotSupport = d.d3d ? xvk::DotSupport(d.d3d.Get(), &vkDotWave) : xefg_dp4a_perf::DotSupportLevel::None;
+		const bool vkDotPayload = d.d3d && xvk::HasDotPayload(d.d3d.Get());
+		const bool vkDotWholeOff = EnvironmentOff(L"XEFG_DP4A_PERF");
+		const bool vkDotPortOff = EnvironmentOff(L"XEFG_DP4A_PORT") || EnvironmentOff(L"DLSSG_TO_XEFG_PORT");
+		const auto vkDotGate = VulkanDp4aPolicy::ResolveVulkanDotPortGate({
+			static_cast<int32_t>(vkEffPath),
+			f.model,
+			vkDotSupport,
+			vkDotWave,
+			vkDotPayload,
+			vkDotPayload,
+			ExecuteGuard::IsYielded(),
+			vkDotWholeOff,
+			vkDotPortOff
+		});
 		if (f.model == MfgKernels::Dp4aModel && static_cast<int32_t>(vkEffPath) != f.dp4aPathLogged)
 		{
 			f.dp4aPathLogged = static_cast<int32_t>(vkEffPath);
+			f.dp4aDotPortLoggedParts = 0u;
 			Plugin::vulkanDp4aPerfState.store(
 				Plugin::VulkanDp4aPerfStateFor(d.d3d != nullptr, d.d3d && xvk::HasFlowUpProgram(d.d3d.Get())),
 				std::memory_order_release);
 			const bool flowUpActive = dp4aFeat.wantFlowUp && vkFlowUpReady;
 			if (vkEffPath == Plugin::Path::Dp4aPerformance)
 			{
+				const uint32_t parts = vkDotGate.active ? std::min<uint32_t>(xvk::DotPortedParts(), 3u) : 0u;
+				if (vkDotGate.active)
+					f.dp4aDotPortLoggedParts = parts;
 				Log::Info("dp4a_performance {},\"api\":\"vulkan\"",
-					xefg_dp4a_perf::FormatDp4aPerfLogFields(dp4aFeat.wantShareFlows, flowUpActive, /*paddedSplat=*/false));
+					xefg_dp4a_perf::FormatDp4aPerfLogFields(dp4aFeat.wantShareFlows, flowUpActive, /*paddedSplat=*/false,
+						vkDotGate.active, parts));
 			}
 			else
 			{
@@ -2367,7 +2390,18 @@ namespace
 			xvk::SetCoopMatrixParitySlot(d.d3d.Get(), pSlot);
 			++f.coopParitySeq;
 		}
+		const bool dotPortBegan = vkDotGate.active && xvk::BeginDotPort(f.list.Get(), vkDotGate.waveSize);
 		const xefgd_result_t result = CallXeFG("Execute", [&] { return XeFG::Execute(f.context, f.list.Get(), f.exec); });
+		if (dotPortBegan)
+		{
+			xvk::EndDotPort(f.list.Get());
+			const uint32_t parts = std::min<uint32_t>(xvk::DotPortedParts(), 3u);
+			if (xefg_dp4a_perf::ShouldLogDp4aDotPortProgress(f.dp4aDotPortLoggedParts, true, parts))
+			{
+				f.dp4aDotPortLoggedParts = parts;
+				Log::Info("dp4a_performance {},\"api\":\"vulkan\"", xefg_dp4a_perf::FormatDp4aDotPortFields(parts));
+			}
+		}
 		if (wantShareFlows)
 		{
 			xvk::SetCommandListFlowShare(f.list.Get(), nullptr);

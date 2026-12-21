@@ -1,4 +1,6 @@
 #include "xvk_internal.h"
+#include "../Log.h"
+#include "../MfgPort/Dp4aNetworkPort.h"
 
 namespace xvk {
 
@@ -129,7 +131,10 @@ HRESULT STDMETHODCALLTYPE CommandList::Reset(ID3D12CommandAllocator* allocator, 
 {
     if (recording_) return E_FAIL;
     const HRESULT hr = Begin(Own<CommandAllocator>(allocator));
-    if (SUCCEEDED(hr) && initial) SetPipelineState(initial);
+    if (SUCCEEDED(hr)) {
+        if (dotPortActive_ && !inDotPortCallback_) xefg_dp4a_port::OnResetOrClear();
+        if (initial) SetPipelineState(initial);
+    }
     return hr;
 }
 
@@ -143,12 +148,14 @@ void STDMETHODCALLTYPE CommandList::ClearState(ID3D12PipelineState* pso)
     constantMasks_.fill(0);
     constantsDirty_ = 0xFFFFu;
     skippedDispatches_.clear();
+    if (dotPortActive_ && !inDotPortCallback_) xefg_dp4a_port::OnResetOrClear();
     if (pso) SetPipelineState(pso);
 }
 
 void STDMETHODCALLTYPE CommandList::SetPipelineState(ID3D12PipelineState* pso)
 {
     pso_ = Own<PipelineState>(pso);
+    if (dotPortActive_ && !inDotPortCallback_) xefg_dp4a_port::OnSetPipelineState(pso);
 }
 
 void STDMETHODCALLTYPE CommandList::SetComputeRootSignature(ID3D12RootSignature* rootSignature)
@@ -162,12 +169,14 @@ void STDMETHODCALLTYPE CommandList::SetComputeRootSignature(ID3D12RootSignature*
         constantsDirty_ = 0xFFFFu;
         rootSignature_ = next;
     }
+    if (dotPortActive_ && !inDotPortCallback_) xefg_dp4a_port::OnSetRootSignature(rootSignature);
 }
 
 void STDMETHODCALLTYPE CommandList::SetComputeRootDescriptorTable(UINT parameter, D3D12_GPU_DESCRIPTOR_HANDLE base)
 {
     if (parameter >= tables_.size()) { Fail("root parameter index"); return; }
     tables_[parameter] = reinterpret_cast<const Descriptor*>(base.ptr);
+    if (dotPortActive_ && !inDotPortCallback_) xefg_dp4a_port::OnSetTable(parameter, base);
 }
 
 void STDMETHODCALLTYPE CommandList::SetComputeRoot32BitConstant(UINT parameter, UINT value, UINT offset)
@@ -176,6 +185,7 @@ void STDMETHODCALLTYPE CommandList::SetComputeRoot32BitConstant(UINT parameter, 
     constants_[parameter][offset] = value;
     if (offset < 32) constantMasks_[parameter] |= 1u << offset;
     constantsDirty_ |= uint16_t(1u << parameter);
+    if (dotPortActive_ && !inDotPortCallback_) xefg_dp4a_port::OnSetConstant(parameter, value, offset);
 }
 
 void STDMETHODCALLTYPE CommandList::SetComputeRoot32BitConstants(UINT parameter, UINT count, const void* data, UINT offset)
@@ -184,24 +194,28 @@ void STDMETHODCALLTYPE CommandList::SetComputeRoot32BitConstants(UINT parameter,
     memcpy(constants_[parameter].data() + offset, data, size_t(count) * 4);
     for (UINT i = offset; i < std::min<UINT>(offset + count, 32); ++i) constantMasks_[parameter] |= 1u << i;
     constantsDirty_ |= uint16_t(1u << parameter);
+    if (dotPortActive_ && !inDotPortCallback_) xefg_dp4a_port::OnSetConstants(parameter, count, data, offset);
 }
 
 void STDMETHODCALLTYPE CommandList::SetComputeRootConstantBufferView(UINT parameter, D3D12_GPU_VIRTUAL_ADDRESS va)
 {
     if (parameter >= rootVa_.size()) { Fail("root CBV parameter index"); return; }
     rootVa_[parameter] = va;
+    if (dotPortActive_ && !inDotPortCallback_) xefg_dp4a_port::OnSetCbv(parameter, va);
 }
 
 void STDMETHODCALLTYPE CommandList::SetComputeRootShaderResourceView(UINT parameter, D3D12_GPU_VIRTUAL_ADDRESS va)
 {
     if (parameter >= rootVa_.size()) { Fail("root SRV parameter index"); return; }
     rootVa_[parameter] = va;
+    if (dotPortActive_ && !inDotPortCallback_) xefg_dp4a_port::OnSetSrv(parameter, va);
 }
 
 void STDMETHODCALLTYPE CommandList::SetComputeRootUnorderedAccessView(UINT parameter, D3D12_GPU_VIRTUAL_ADDRESS va)
 {
     if (parameter >= rootVa_.size()) { Fail("root UAV parameter index"); return; }
     rootVa_[parameter] = va;
+    if (dotPortActive_ && !inDotPortCallback_) xefg_dp4a_port::OnSetUav(parameter, va);
 }
 
 void STDMETHODCALLTYPE CommandList::Dispatch(UINT x, UINT y, UINT z)
@@ -268,8 +282,12 @@ void STDMETHODCALLTYPE CommandList::Dispatch(UINT x, UINT y, UINT z)
                 const int param = pso_->constantsParameter();
                 if (param >= 0 && pso_->pushConstantBytes() == FallbackFlowScale::kNetRootConstantsDwords * 4u) {
                     if (FallbackFlowScale::TryPatchNetConstants(constants_[param].data(),
-                            FallbackFlowScale::kNetRootConstantsDwords, batch.flowTime, batch.retimed))
+                            FallbackFlowScale::kNetRootConstantsDwords, batch.flowTime, batch.retimed)) {
                         constantsDirty_ |= uint16_t(1u << param);
+                        if (dotPortActive_ && !inDotPortCallback_)
+                            xefg_dp4a_port::OnSetConstants(UINT(param), FallbackFlowScale::kNetRootConstantsDwords,
+                                constants_[param].data(), 0u);
+                    }
                 }
             } else if (kind == FallbackFlowScale::ShaderKind::FlowUp) {
                 PipelineState* flowUpPso = pso_->flowUpReplacement();
@@ -296,6 +314,15 @@ void STDMETHODCALLTYPE CommandList::Dispatch(UINT x, UINT y, UINT z)
             }
         }
     }
+    if (dotPortActive_ && !inDotPortCallback_ && xefg_dp4a_port::OnDispatch(this, x, y, z))
+        return;
+    DispatchRaw(x, y, z);
+}
+
+void CommandList::DispatchFromDotPort(UINT x, UINT y, UINT z)
+{
+    if (!recording_ || failed_) return;
+    if (!pso_) { Fail("DispatchFromDotPort without a pipeline state"); return; }
     DispatchRaw(x, y, z);
 }
 
@@ -678,6 +705,180 @@ void STDMETHODCALLTYPE CommandList::ResolveQueryData(ID3D12QueryHeap* heap, D3D1
     if (type != D3D12_QUERY_TYPE_TIMESTAMP) { Unimplemented("ResolveQueryData(non-timestamp)"); return; }
     device_->vk().vkCmdCopyQueryPoolResults(buffer_, Own<QueryHeap>(heap)->pool(), start, count, Own<Resource>(dst)->buffer(), offset, 8,
                                             VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+}
+
+namespace {
+
+struct ScopedDotPortCallback
+{
+    CommandList* list = nullptr;
+    bool prev = false;
+    explicit ScopedDotPortCallback(CommandList* l) noexcept : list(l), prev(l ? l->inDotPortCallback() : false)
+    {
+        if (list) list->SetInDotPortCallback(true);
+    }
+    ~ScopedDotPortCallback() noexcept
+    {
+        if (list) list->SetInDotPortCallback(prev);
+    }
+};
+
+void STDMETHODCALLTYPE DotPortBind(ID3D12GraphicsCommandList* l, ID3D12PipelineState* pso)
+{
+    auto* own = Own<CommandList>(l);
+    if (!own) return;
+    ScopedDotPortCallback guard(own);
+    own->SetPipelineState(pso);
+}
+
+void STDMETHODCALLTYPE DotPortSetRootSig(ID3D12GraphicsCommandList* l, ID3D12RootSignature* rs)
+{
+    auto* own = Own<CommandList>(l);
+    if (!own) return;
+    ScopedDotPortCallback guard(own);
+    own->SetComputeRootSignature(rs);
+}
+
+void STDMETHODCALLTYPE DotPortSetRootTable(ID3D12GraphicsCommandList* l, UINT param, D3D12_GPU_DESCRIPTOR_HANDLE h)
+{
+    auto* own = Own<CommandList>(l);
+    if (!own) return;
+    ScopedDotPortCallback guard(own);
+    own->SetComputeRootDescriptorTable(param, h);
+}
+
+void STDMETHODCALLTYPE DotPortSetConstant(ID3D12GraphicsCommandList* l, UINT param, UINT val, UINT off)
+{
+    auto* own = Own<CommandList>(l);
+    if (!own) return;
+    ScopedDotPortCallback guard(own);
+    own->SetComputeRoot32BitConstant(param, val, off);
+}
+
+void STDMETHODCALLTYPE DotPortSetConstants(ID3D12GraphicsCommandList* l, UINT param, UINT count, const void* data, UINT off)
+{
+    auto* own = Own<CommandList>(l);
+    if (!own) return;
+    ScopedDotPortCallback guard(own);
+    own->SetComputeRoot32BitConstants(param, count, data, off);
+}
+
+void STDMETHODCALLTYPE DotPortSetRootCbv(ID3D12GraphicsCommandList* l, UINT param, D3D12_GPU_VIRTUAL_ADDRESS va)
+{
+    auto* own = Own<CommandList>(l);
+    if (!own) return;
+    ScopedDotPortCallback guard(own);
+    own->SetComputeRootConstantBufferView(param, va);
+}
+
+void STDMETHODCALLTYPE DotPortSetRootSrv(ID3D12GraphicsCommandList* l, UINT param, D3D12_GPU_VIRTUAL_ADDRESS va)
+{
+    auto* own = Own<CommandList>(l);
+    if (!own) return;
+    ScopedDotPortCallback guard(own);
+    own->SetComputeRootShaderResourceView(param, va);
+}
+
+void STDMETHODCALLTYPE DotPortSetRootUav(ID3D12GraphicsCommandList* l, UINT param, D3D12_GPU_VIRTUAL_ADDRESS va)
+{
+    auto* own = Own<CommandList>(l);
+    if (!own) return;
+    ScopedDotPortCallback guard(own);
+    own->SetComputeRootUnorderedAccessView(param, va);
+}
+
+void STDMETHODCALLTYPE DotPortDispatch(ID3D12GraphicsCommandList* l, UINT x, UINT y, UINT z)
+{
+    auto* own = Own<CommandList>(l);
+    if (!own) return;
+    ScopedDotPortCallback guard(own);
+    own->DispatchFromDotPort(x, y, z);
+}
+
+void STDMETHODCALLTYPE DotPortResourceBarrier(ID3D12GraphicsCommandList* l, UINT count, const D3D12_RESOURCE_BARRIER* barriers)
+{
+    auto* own = Own<CommandList>(l);
+    if (!own) return;
+    ScopedDotPortCallback guard(own);
+    own->ResourceBarrier(count, barriers);
+}
+
+void VulkanDotPortLog(const char* stage, const std::string& fields) noexcept
+{
+    try {
+        if (!stage) return;
+        std::string msg(stage);
+        if (!fields.empty()) {
+            msg.push_back(' ');
+            msg += fields;
+        }
+        ::Log::Write("info", msg);
+    } catch (...) {
+    }
+}
+
+bool ReadVulkanDotVariant(ID3D12Device* device, const char* variantName,
+                          std::vector<uint32_t>& outSpv, std::vector<uint8_t>& outRs, uint32_t& outLanes) noexcept
+{
+    auto* own = Own<Device>(device);
+    if (!own || !variantName || !*variantName) return false;
+    try {
+        return own->programs().ReadDotVariant(variantName, outSpv, outRs, outLanes);
+    } catch (...) {
+        outSpv.clear();
+        outRs.clear();
+        outLanes = 0u;
+        return false;
+    }
+}
+
+} // namespace
+
+bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize) noexcept
+{
+    auto* own = Own<CommandList>(list);
+    if (!own || !own->device()) return false;
+    Device* dev = own->device();
+    if (!dev->HasDotPayload() || (waveSize != 32u && waveSize != 64u)) return false;
+
+    xefg_dp4a_port::SetLog(&VulkanDotPortLog);
+
+    xefg_dp4a_port::CmdListOrig orig{};
+    orig.bind = &DotPortBind;
+    orig.setRootSig = &DotPortSetRootSig;
+    orig.setRootTable = &DotPortSetRootTable;
+    orig.setConstant = &DotPortSetConstant;
+    orig.setConstants = &DotPortSetConstants;
+    orig.setRootCbv = &DotPortSetRootCbv;
+    orig.setRootSrv = &DotPortSetRootSrv;
+    orig.setRootUav = &DotPortSetRootUav;
+    orig.dispatch = &DotPortDispatch;
+    orig.resourceBarrier = &DotPortResourceBarrier;
+
+    xefg_dp4a_port::RunConfig cfg{};
+    cfg.backend = xefg_network_port::NetworkPortBackend::DotProduct;
+    cfg.dotWaveSize = waveSize;
+    cfg.vulkan = true;
+    cfg.vulkanTables = &dev->programs().DotTables();
+    cfg.readVulkanVariant = &ReadVulkanDotVariant;
+
+    own->SetDotPortActive(true);
+    xefg_dp4a_port::Begin(list, orig, cfg);
+    return true;
+}
+
+void EndDotPort(ID3D12GraphicsCommandList* list) noexcept
+{
+    xefg_dp4a_port::End();
+    if (auto* own = Own<CommandList>(list)) {
+        own->SetDotPortActive(false);
+        own->SetInDotPortCallback(false);
+    }
+}
+
+uint32_t DotPortedParts() noexcept
+{
+    return xefg_dp4a_port::PortedParts();
 }
 
 } // namespace xvk
