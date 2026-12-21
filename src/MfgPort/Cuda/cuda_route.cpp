@@ -37,6 +37,12 @@ namespace
 {
 using Microsoft::WRL::ComPtr;
 
+#if defined(_MSC_VER)
+#define XEFG_CUDA_NOINLINE __declspec(noinline)
+#else
+#define XEFG_CUDA_NOINLINE __attribute__((noinline))
+#endif
+
 // ---- the layer table ------------------------------------------------------------------------------
 // One entry per Intel program the kernels reproduce byte for byte (tests/xess_cuda; research
 // build\cubin-bench-20261014 and build\vk-layer-port-20261008). The SHA-256 is of the DXIL container
@@ -1503,58 +1509,77 @@ void LayerRefused(PsoRefusal reason, const char* text, const Layer& layer, const
 
 // The open list CreateCommandList returns (recording into allocator from initial), made as
 // CreateCommandList1 + Reset: its first Reset has happened before the provider records.
+XEFG_CUDA_NOINLINE HRESULT HandleCreateCommandListProvider(ID3D12Device* self, UINT mask, D3D12_COMMAND_LIST_TYPE type,
+    ID3D12CommandAllocator* allocator, ID3D12PipelineState* initial, REFIID iid, void** out, void* caller, CreateListFn orig)
+{
+    ComPtr<ID3D12Device4> device4;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    // The original CreateCommandList1 (not our hook: the provider's list is opened below).
+    CreateList1Fn create1{};
+    if (SUCCEEDED(self->QueryInterface(IID_PPV_ARGS(&device4)))
+        && (create1 = DeviceOriginal<CreateList1Fn>(device4.Get(), kCreateCommandList1)) != nullptr
+        && SUCCEEDED(create1(device4.Get(), mask, type, D3D12_COMMAND_LIST_FLAG_NONE, IID_PPV_ARGS(&list))))
+    {
+        if (SUCCEEDED(list->Reset(allocator, initial)))
+        {
+            void* requested{};
+            if (SUCCEEDED(list->QueryInterface(iid, &requested)))
+            {
+                PinCudaRouteModule();
+                AdoptCreated(list.Get(), type, nullptr, "list", caller);
+                auto& r = tRecording;
+                InitRecording(r, list.Get());
+                r.lastState = initial;
+                r.layer = Lookup(initial);
+                if (r.layer) gLayerBinds.fetch_add(1, std::memory_order_relaxed);
+                *out = requested;
+                return S_OK;
+            }
+            list->Close();
+        }
+    }
+    return orig(self, mask, type, allocator, initial, iid, out);
+}
+
 HRESULT STDMETHODCALLTYPE HookCreateCommandList(ID3D12Device* self, UINT mask, D3D12_COMMAND_LIST_TYPE type,
     ID3D12CommandAllocator* allocator, ID3D12PipelineState* initial, REFIID iid, void** out)
 {
-    void* caller = _ReturnAddress();
-    if (out && allocator && ProviderCall(caller) && Routable(self, type))
-    {
-        ComPtr<ID3D12Device4> device4;
-        ComPtr<ID3D12GraphicsCommandList> list;
-        // The original CreateCommandList1 (not our hook: the provider's list is opened below).
-        CreateList1Fn create1{};
-        if (SUCCEEDED(self->QueryInterface(IID_PPV_ARGS(&device4)))
-            && (create1 = DeviceOriginal<CreateList1Fn>(device4.Get(), kCreateCommandList1)) != nullptr
-            && SUCCEEDED(create1(device4.Get(), mask, type, D3D12_COMMAND_LIST_FLAG_NONE, IID_PPV_ARGS(&list))))
-        {
-            if (SUCCEEDED(list->Reset(allocator, initial)))
-            {
-                void* requested{};
-                if (SUCCEEDED(list->QueryInterface(iid, &requested)))
-                {
-                    AdoptCreated(list.Get(), type, nullptr, "list", caller);
-                    auto& r = tRecording;
-                    InitRecording(r, list.Get());
-                    r.lastState = initial;
-                    r.layer = Lookup(initial);
-                    if (r.layer) gLayerBinds.fetch_add(1, std::memory_order_relaxed);
-                    *out = requested;
-                    return S_OK;
-                }
-                list->Close();
-            }
-        }
-    }
-    return DeviceOriginal<CreateListFn>(self, kCreateCommandList)(self, mask, type, allocator, initial, iid, out);
+    void* const caller = _ReturnAddress();
+    const auto orig = DeviceOriginal<CreateListFn>(self, kCreateCommandList);
+    if (!out || !allocator || !ProviderCall(caller) || !Routable(self, type))
+        return orig(self, mask, type, allocator, initial, iid, out);
+    return HandleCreateCommandListProvider(self, mask, type, allocator, initial, iid, out, caller, orig);
 }
 
 // A closed list: its first Reset (on a temporary allocator, held with the list) and Close happen here, so
 // the provider's first Reset finds the table the list keeps.
-HRESULT STDMETHODCALLTYPE HookCreateCommandList1(ID3D12Device4* self, UINT mask, D3D12_COMMAND_LIST_TYPE type,
-    D3D12_COMMAND_LIST_FLAGS flags, REFIID iid, void** out)
+XEFG_CUDA_NOINLINE HRESULT HandleCreateCommandList1Provider(ID3D12Device4* self, UINT mask, D3D12_COMMAND_LIST_TYPE type,
+    D3D12_COMMAND_LIST_FLAGS flags, REFIID iid, void** out, void* caller, CreateList1Fn orig)
 {
-    void* caller = _ReturnAddress();
-    const HRESULT result = DeviceOriginal<CreateList1Fn>(self, kCreateCommandList1)(self, mask, type, flags, iid, out);
-    if (SUCCEEDED(result) && out && *out && ProviderCall(caller) && Routable(self, type))
+    const HRESULT result = orig(self, mask, type, flags, iid, out);
+    if (SUCCEEDED(result) && out && *out)
     {
         ComPtr<ID3D12GraphicsCommandList> list;
         ComPtr<ID3D12CommandAllocator> temporary;
         if (SUCCEEDED(static_cast<IUnknown*>(*out)->QueryInterface(IID_PPV_ARGS(&list)))
             && SUCCEEDED(self->CreateCommandAllocator(type, IID_PPV_ARGS(&temporary)))
             && SUCCEEDED(list->Reset(temporary.Get(), nullptr)) && SUCCEEDED(list->Close()))
+        {
+            PinCudaRouteModule();
             AdoptCreated(list.Get(), type, temporary.Get(), "list1", caller);
+        }
     }
     return result;
+}
+
+HRESULT STDMETHODCALLTYPE HookCreateCommandList1(ID3D12Device4* self, UINT mask, D3D12_COMMAND_LIST_TYPE type,
+    D3D12_COMMAND_LIST_FLAGS flags, REFIID iid, void** out)
+{
+    void* const caller = _ReturnAddress();
+    const auto orig = DeviceOriginal<CreateList1Fn>(self, kCreateCommandList1);
+    if (!out || !ProviderCall(caller) || !Routable(self, type))
+        return orig(self, mask, type, flags, iid, out);
+    return HandleCreateCommandList1Provider(self, mask, type, flags, iid, out, caller, orig);
 }
 
 // A pipeline state whose program is a layer's, on the route's device, created by the provider (OriginOf). Only a program
@@ -1642,19 +1667,17 @@ void Recognize(ID3D12Device* device, const D3D12_COMPUTE_PIPELINE_STATE_DESC& de
 }
 
 using CreateRootSigFn = HRESULT (STDMETHODCALLTYPE*)(ID3D12Device*, UINT, const void*, SIZE_T, REFIID, void**);
-HRESULT STDMETHODCALLTYPE HookCreateRootSignature(ID3D12Device* self, UINT nodeMask, const void* blob, SIZE_T blobBytes, REFIID iid, void** out)
+XEFG_CUDA_NOINLINE HRESULT HandleCreateRootSignatureProvider(
+    ID3D12Device* self, UINT nodeMask, const void* blob, SIZE_T blobBytes, REFIID iid, void** out, CreateRootSigFn orig)
 {
-    void* caller = _ReturnAddress();
-    const auto orig = DeviceOriginal<CreateRootSigFn>(self, kCreateRootSignature);
-    const bool providerCaller = blob && blobBytes > 0 && ProviderCall(caller);
     HRESULT result = S_OK;
     const void* usedBlob = blob;
     SIZE_T usedBytes = blobBytes;
-    const bool overridden = providerCaller &&
+    const bool overridden =
         xefg_wmma::TryCreateOverrideRootSignature(self, nodeMask, blob, blobBytes, iid, out, orig, &usedBlob, &usedBytes);
     if (!overridden)
         result = orig(self, nodeMask, blob, blobBytes, iid, out);
-    if (SUCCEEDED(result) && usedBlob && usedBytes > 0 && out && *out && providerCaller)
+    if (SUCCEEDED(result) && usedBlob && usedBytes > 0 && out && *out)
     {
         ComPtr<ID3D12RootSignature> rs;
         if (SUCCEEDED(static_cast<IUnknown*>(*out)->QueryInterface(IID_PPV_ARGS(&rs))) && rs)
@@ -1668,6 +1691,15 @@ HRESULT STDMETHODCALLTYPE HookCreateRootSignature(ID3D12Device* self, UINT nodeM
         }
     }
     return result;
+}
+
+HRESULT STDMETHODCALLTYPE HookCreateRootSignature(ID3D12Device* self, UINT nodeMask, const void* blob, SIZE_T blobBytes, REFIID iid, void** out)
+{
+    void* const caller = _ReturnAddress();
+    const auto orig = DeviceOriginal<CreateRootSigFn>(self, kCreateRootSignature);
+    if (!blob || blobBytes == 0 || !ProviderCall(caller))
+        return orig(self, nodeMask, blob, blobBytes, iid, out);
+    return HandleCreateRootSignatureProvider(self, nodeMask, blob, blobBytes, iid, out, orig);
 }
 
 std::atomic<uint64_t> gPsoHookCalls{0};
@@ -1928,28 +1960,57 @@ HRESULT HandleComputePipelineStateCreation(
     return result;
 }
 
+XEFG_CUDA_NOINLINE HRESULT HandleCreateComputePipelineStateProvider(
+    ID3D12Device* self, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID iid, void** out,
+    void* caller, CallerKind callerKind, CreateComputeFn orig)
+{
+    ScopedPsoHookGuard guard;
+    if (callerKind == CallerKind::ProviderStrict)
+        gPsoHookProviderStrict.fetch_add(1u, std::memory_order_relaxed);
+    else
+        gPsoHookProviderLayered.fetch_add(1u, std::memory_order_relaxed);
+    return HandleComputePipelineStateCreation(self, desc, iid, out, caller, /*providerCaller=*/true, orig);
+}
+
+// A pipeline of a layer's exact program size from a caller the stack walk did not place under the provider: still
+// created through the original, then handed to Recognize so its psorefused line names the module in between
+// (board #543). The game's own pipelines never have these sizes, so they keep the plain tail call.
+bool IsLayerSizedProgram(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc) noexcept
+{
+    if (!desc || !desc->CS.pShaderBytecode)
+        return false;
+    const SIZE_T length = desc->CS.BytecodeLength;
+    return std::any_of(std::begin(kLayers), std::end(kLayers),
+        [length](const Layer& layer) { return length == layer.bytes || length == layer.ownBytes; });
+}
+
+XEFG_CUDA_NOINLINE HRESULT HandleCreateComputePipelineStateOtherLayerSized(
+    ID3D12Device* self, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID iid, void** out,
+    void* caller, CreateComputeFn orig)
+{
+    ScopedPsoHookGuard guard;
+    return HandleComputePipelineStateCreation(self, desc, iid, out, caller, /*providerCaller=*/false, orig);
+}
+
 HRESULT STDMETHODCALLTYPE HookCreateComputePipelineState(ID3D12Device* self, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID iid, void** out)
 {
     const auto orig = DeviceOriginal<CreateComputeFn>(self, kCreateComputePipelineState);
     if (tInPsoHook)
         return orig(self, desc, iid, out);
-    ScopedPsoHookGuard guard;
 
-    void* caller = _ReturnAddress();
+    void* const caller = _ReturnAddress();
     gPsoHookCalls.fetch_add(1u, std::memory_order_relaxed);
     const CallerKind callerKind = desc ? ClassifyProviderCall(caller) : CallerKind::Other;
-    const bool providerCaller = (callerKind != CallerKind::Other);
-    if (callerKind == CallerKind::ProviderStrict)
-        gPsoHookProviderStrict.fetch_add(1u, std::memory_order_relaxed);
-    else if (callerKind == CallerKind::ProviderLayered)
-        gPsoHookProviderLayered.fetch_add(1u, std::memory_order_relaxed);
-    else
+    if (callerKind == CallerKind::Other)
     {
         gPsoHookOther.fetch_add(1u, std::memory_order_relaxed);
         if (desc)
             RecordPsoHookOther(caller);
+        if (gState.load(std::memory_order_acquire) == State::Active && IsLayerSizedProgram(desc))
+            return HandleCreateComputePipelineStateOtherLayerSized(self, desc, iid, out, caller, orig);
+        return orig(self, desc, iid, out);
     }
-    return HandleComputePipelineStateCreation(self, desc, iid, out, caller, providerCaller, orig);
+    return HandleCreateComputePipelineStateProvider(self, desc, iid, out, caller, callerKind, orig);
 }
 
 // ---- pipeline state streams (ID3D12Device2::CreatePipelineState) ---------------------------------------------
@@ -2064,29 +2125,20 @@ void StreamRefused(const StreamStop& stop, const void* caller) noexcept
 }
 
 using CreateStreamFn = HRESULT (STDMETHODCALLTYPE*)(ID3D12Device2*, const D3D12_PIPELINE_STATE_STREAM_DESC*, REFIID, void**);
-HRESULT STDMETHODCALLTYPE HookCreatePipelineState(ID3D12Device2* self, const D3D12_PIPELINE_STATE_STREAM_DESC* desc, REFIID iid, void** out)
+XEFG_CUDA_NOINLINE HRESULT HandleCreatePipelineStateProvider(
+    ID3D12Device2* self, const D3D12_PIPELINE_STATE_STREAM_DESC* desc, REFIID iid, void** out,
+    void* caller, CreateStreamFn origStream)
 {
-    const auto origStream = DeviceOriginal<CreateStreamFn>(self, kCreatePipelineState);
-    if (tInPsoHook)
-        return origStream(self, desc, iid, out);
     ScopedPsoHookGuard guard;
-
-    void* caller = _ReturnAddress();
-    gPsoHookStreamCalls.fetch_add(1u, std::memory_order_relaxed);
-    const CallerKind callerKind = desc ? ClassifyProviderCall(caller) : CallerKind::Other;
-    const bool providerCaller = (callerKind != CallerKind::Other);
-    if (providerCaller)
-        gPsoHookStreamProvider.fetch_add(1u, std::memory_order_relaxed);
+    gPsoHookStreamProvider.fetch_add(1u, std::memory_order_relaxed);
 
     D3D12_COMPUTE_PIPELINE_STATE_DESC computeDesc{};
     StreamStop stop{};
     const bool isComputeStream = desc && StreamComputeDesc(*desc, computeDesc, stop);
     if (isComputeStream)
-        gPsoHookStreamCompute.fetch_add(1u, std::memory_order_relaxed);
-
-    if (providerCaller)
     {
-        if (isComputeStream && PsoStreamRouteEnabled())
+        gPsoHookStreamCompute.fetch_add(1u, std::memory_order_relaxed);
+        if (PsoStreamRouteEnabled())
         {
             const auto origCompute = DeviceOriginal<CreateComputeFn>(self, kCreateComputePipelineState);
             if (origCompute)
@@ -2104,10 +2156,10 @@ HRESULT STDMETHODCALLTYPE HookCreatePipelineState(ID3D12Device2* self, const D3D
                 gPsoHookStreamRefused.fetch_add(1u, std::memory_order_relaxed);
             }
         }
-        else if (!isComputeStream)
-        {
-            gPsoHookStreamRefused.fetch_add(1u, std::memory_order_relaxed);
-        }
+    }
+    else
+    {
+        gPsoHookStreamRefused.fetch_add(1u, std::memory_order_relaxed);
     }
 
     const HRESULT result = origStream(self, desc, iid, out);
@@ -2118,12 +2170,26 @@ HRESULT STDMETHODCALLTYPE HookCreatePipelineState(ID3D12Device2* self, const D3D
             if (gState.load(std::memory_order_acquire) == State::Active)
                 Recognize(self, computeDesc, iid, *out, caller);
         }
-        else if (providerCaller || FromProvider(caller) || FromWrapper(caller)) // not walked for the game's own pipelines on the runtime's device
+        else
         {
             StreamRefused(stop, caller);
         }
     }
     return result;
+}
+
+HRESULT STDMETHODCALLTYPE HookCreatePipelineState(ID3D12Device2* self, const D3D12_PIPELINE_STATE_STREAM_DESC* desc, REFIID iid, void** out)
+{
+    const auto origStream = DeviceOriginal<CreateStreamFn>(self, kCreatePipelineState);
+    if (tInPsoHook)
+        return origStream(self, desc, iid, out);
+
+    void* const caller = _ReturnAddress();
+    gPsoHookStreamCalls.fetch_add(1u, std::memory_order_relaxed);
+    const CallerKind callerKind = desc ? ClassifyProviderCall(caller) : CallerKind::Other;
+    if (callerKind == CallerKind::Other)
+        return origStream(self, desc, iid, out);
+    return HandleCreatePipelineStateProvider(self, desc, iid, out, caller, origStream);
 }
 
 // Every distinct vtable of the device's interfaces, with the highest interface level it serves.
@@ -2165,20 +2231,13 @@ xefg_cuda_policy::ResidencyPriorityMode ActiveResidencyPriorityMode() noexcept
     return static_cast<xefg_cuda_policy::ResidencyPriorityMode>(gResidencyMode.load(std::memory_order_acquire));
 }
 
-HRESULT STDMETHODCALLTYPE HookSetResidencyPriority(
+XEFG_CUDA_NOINLINE HRESULT HandleSetResidencyPriorityProvider(
     ID3D12Device1* self,
     UINT numObjects,
     ID3D12Pageable* const* ppObjects,
-    const D3D12_RESIDENCY_PRIORITY* pPriorities)
+    const D3D12_RESIDENCY_PRIORITY* pPriorities,
+    SetResidencyPriorityFn orig)
 {
-    void* const caller = _ReturnAddress();
-    const auto orig = DeviceOriginal<SetResidencyPriorityFn>(self, kSetResidencyPriority);
-    bool isProvider = ProviderCall(caller);
-    if (!isProvider)
-        isProvider = OriginOf(caller).provider >= 0;  // provider is a frame distance, -1 = not found
-    if (!isProvider)
-        return orig(self, numObjects, ppObjects, pPriorities);
-
     gResidencyCalls.fetch_add(1u, std::memory_order_relaxed);
     gResidencyObjects.fetch_add(static_cast<uint64_t>(numObjects), std::memory_order_relaxed);
 
@@ -2222,6 +2281,19 @@ HRESULT STDMETHODCALLTYPE HookSetResidencyPriority(
         catch (...) {}
     }
     return orig(self, numObjects, ppObjects, pPriorities);
+}
+
+HRESULT STDMETHODCALLTYPE HookSetResidencyPriority(
+    ID3D12Device1* self,
+    UINT numObjects,
+    ID3D12Pageable* const* ppObjects,
+    const D3D12_RESIDENCY_PRIORITY* pPriorities)
+{
+    void* const caller = _ReturnAddress();
+    const auto orig = DeviceOriginal<SetResidencyPriorityFn>(self, kSetResidencyPriority);
+    if (!ProviderCall(caller))
+        return orig(self, numObjects, ppObjects, pPriorities);
+    return HandleSetResidencyPriorityProvider(self, numObjects, ppObjects, pPriorities, orig);
 }
 
 bool PatchDeviceBlobCacheOnly(ID3D12Device* device)

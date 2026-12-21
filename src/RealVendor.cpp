@@ -98,6 +98,20 @@ namespace
 		return true;
 	}
 
+	template <class Desc, class Adapter>
+#if defined(_MSC_VER)
+	__declspec(noinline)
+#else
+	__attribute__((noinline))
+#endif
+	HRESULT DescribeForXeFG(Adapter* self, Desc* desc, HRESULT(STDMETHODCALLTYPE* original)(Adapter*, Desc*))
+	{
+		const HRESULT hr = original(self, desc);
+		if (SUCCEEDED(hr) && desc)
+			desc->VendorId = RealVendorPolicy::kAmdVendorId;
+		return hr;
+	}
+
 	template <class Desc, class Adapter, size_t SlotIndex>
 	HRESULT STDMETHODCALLTYPE Describe(Adapter* self, Desc* desc)
 	{
@@ -105,13 +119,9 @@ namespace
 		auto original = reinterpret_cast<HRESULT(STDMETHODCALLTYPE*)(Adapter*, Desc*)>(OriginalOf(self, SlotIndex));
 		if (!original)
 			return E_FAIL;
-
-		const HRESULT hr = original(self, desc);
-
-		if (SUCCEEDED(hr) && desc && ForXeFG(returnAddress))
-			desc->VendorId = RealVendorPolicy::kAmdVendorId;
-
-		return hr;
+		if (!desc || !ForXeFG(returnAddress))
+			return original(self, desc);
+		return DescribeForXeFG(self, desc, original);
 	}
 
 	// Hooks the method behind interface pointer object, once per vtable.

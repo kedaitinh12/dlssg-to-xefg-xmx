@@ -729,6 +729,14 @@ bool PatchQueueVtable(ID3D12CommandQueue* queue, ExecuteCommandListsFn hookFn) n
 	gQueueHooks[n] = { vt, reinterpret_cast<ExecuteCommandListsFn>(orig) };
 	gQueueHookCount.store(n + 1, std::memory_order_release);
 
+	{
+		static const bool pinned = []() noexcept {
+			HMODULE selfMod = nullptr;
+			return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+				reinterpret_cast<LPCWSTR>(&gQueueHooks), &selfMod) != 0;
+		}();
+		(void)pinned;
+	}
 	DWORD oldProtect = 0;
 	if (!VirtualProtect(&vt[kExecuteCommandListsSlot], sizeof(void*), PAGE_EXECUTE_READWRITE, &oldProtect))
 	{

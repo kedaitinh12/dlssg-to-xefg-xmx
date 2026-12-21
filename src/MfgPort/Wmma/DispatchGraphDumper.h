@@ -507,6 +507,14 @@ private:
         sDevOrig.copyDesc = reinterpret_cast<CopyDescFn>(vtable[kCopyDesc]);
         sDevOrig.copyDescSimple = reinterpret_cast<CopyDescSimpleFn>(vtable[kCopyDescSimple]);
 
+        {
+            static const bool pinned = []() noexcept {
+                HMODULE selfMod = nullptr;
+                return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                    reinterpret_cast<LPCWSTR>(&HookCreateSrv), &selfMod) != 0;
+            }();
+            (void)pinned;
+        }
         DWORD oldProt = 0;
         if (!VirtualProtect(&vtable[kCreateSrv], (kCopyDescSimple - kCreateSrv + 1u) * sizeof(void*), PAGE_READWRITE, &oldProt))
             return;

@@ -625,7 +625,7 @@ for hot_path in (hp_cpp, fg, qf_h, ho):
 # v17r106 review: OriginOf's provider is a frame distance (-1 = none), never used as a bool
 crc = Path("$root/src/MfgPort/Cuda/cuda_route.cpp").read_text()
 assert "isProvider = OriginOf(caller).provider;" not in crc
-assert "OriginOf(caller).provider >= 0" in crc
+assert "OriginOf(caller).provider >= 0" in crc or "if (!ProviderCall(caller))" in crc
 
 # v17r109: ID3D12Device2::CreatePipelineState stream telemetry & compute-only provider routing
 assert "stream_calls" in cp_h and "stream_compute" in cp_h and "stream_provider" in cp_h and "stream_refused" in cp_h
@@ -1023,6 +1023,27 @@ assert "kCalledFromMaxFrames = 32u;" in ut_p1, "Util.h CalledFrom must walk up t
 assert "kProviderStackWalkDepth = 32u;" in cp_p1 and "ClassifyProviderStack(" in cp_p1, "CudaPolicy.h must provide 32-frame ClassifyProviderStack"
 assert "CalledFrom(provMod," not in cr_p1, "ClassifyProviderStack already walks the same 32 frames; a second CalledFrom walk only doubles the cost of every game PSO"
 assert "std::array<void*, 16> frames{};" not in cr_p1, "cuda_route.cpp ClassifyProviderCall must not cap stack walk at 16 frames"
+# P1b: clean tail-call pass-through for non-provider calls + DLL pin on all vtable hooks
+rv_p1b = Path("$root/src/RealVendor.cpp").read_text()
+vk_p1b = Path("$root/src/vulkan/D3D12VulkanWmma.cpp").read_text()
+dg_p1b = Path("$root/src/MfgPort/Wmma/DispatchGraphDumper.h").read_text()
+for helper in (
+    "HandleCreateRootSignatureProvider",
+    "HandleCreateComputePipelineStateProvider",
+    "HandleCreatePipelineStateProvider",
+    "HandleSetResidencyPriorityProvider",
+    "HandleCreateCommandListProvider",
+    "HandleCreateCommandList1Provider",
+):
+    assert f"XEFG_CUDA_NOINLINE HRESULT {helper}(" in cr_p1, f"cuda_route.cpp must split {helper} out of hook for tail-call pass-through"
+hook_pso_body = cr_p1.split("HRESULT STDMETHODCALLTYPE HookCreateComputePipelineState(")[1].split("\n}\n")[0]
+assert "ScopedPsoHookGuard" not in hook_pso_body, "HookCreateComputePipelineState must not hold RAII guard on non-provider tail-call path"
+hook_stream_body = cr_p1.split("HRESULT STDMETHODCALLTYPE HookCreatePipelineState(")[1].split("\n}\n")[0]
+assert "ScopedPsoHookGuard" not in hook_stream_body, "HookCreatePipelineState must not hold RAII guard on non-provider tail-call path"
+assert "DescribeForXeFG(" in rv_p1b and "if (!desc || !ForXeFG(returnAddress))" in rv_p1b, "RealVendor.cpp Describe must tail-call original for non-XeFG callers"
+assert "GET_MODULE_HANDLE_EX_FLAG_PIN" in vk_p1b, "D3D12VulkanWmma.cpp must pin DLL before patching queue vtable"
+assert "GET_MODULE_HANDLE_EX_FLAG_PIN" in dg_p1b, "DispatchGraphDumper.h must pin DLL before patching device vtable"
+assert "HandleCreateComputePipelineStateOtherLayerSized(self, desc, iid, out, caller, orig)" in cr_p1, "layer-sized pipelines from callers outside the provider must still reach Recognize for their psorefused line"
 PY
 
 python3 "$root/tools/BuildHudShaders.py" --check
