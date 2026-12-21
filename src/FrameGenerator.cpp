@@ -751,7 +751,7 @@ FrameGenerator::FrameGenerator(ID3D12Device* device, bool vkd3dInterop) : device
 		std::lock_guard lock(gActiveFrameGenMutex);
 		gActiveFrameGen = this;
 	}
-	if (!vkd3dInterop && QueueHooks::IsProbeEnabled())
+	if (!vkd3dInterop && QueueHooks::IsProbeOrOverlapActive(/*isHost=*/false))
 		QueueHooks::EnsureProbeInstalled(device, /*isHost=*/false, nullptr);
 }
 
@@ -775,6 +775,11 @@ void FrameGenerator::LogPendingHudOverlayExit() noexcept
 
 FrameGenerator::~FrameGenerator()
 {
+	if (!vkd3dInterop)
+	{
+		QueueHooks::NotifyOverlapDisarm("destroy");
+		QueueHooks::ShutdownOverlap(!Log::IsProcessShuttingDown());
+	}
 	if (warp_probe::IsEnabled())
 		warp_probe::NotifyHardReset();
 	hudTierState.EndOverlay(GetTickCount64());
@@ -4004,7 +4009,11 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	// ignoreGameReset is on; adaptive camera-step scale prevents meter-threshold false positives in UE cm-scale games)
 	constexpr uint32_t kSyntheticResetQuietFrames = 4u;
 	if (reset)
+	{
 		context->syntheticResetQuietFrames = kSyntheticResetQuietFrames;
+		if (!vkd3dInterop)
+			QueueHooks::NotifyOverlapSkipPair();
+	}
 	else if (context->syntheticResetQuietFrames > 0u)
 		--context->syntheticResetQuietFrames;
 	const bool quietBeforeSynthetic = context->syntheticResetQuietFrames > 0u;
@@ -5643,13 +5652,23 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	const uint64_t evalNowMs = GetTickCount64();
 	const bool earlyInterpEnabled = params.GetOr<uint32_t>("DLSSG.EnableInterp", 1u) != 0u &&
 		params.GetOr<uint32_t>("DLSSG.OutputDisableInterpolation", 0u) == 0u;
+	if (!vkd3dInterop)
+	{
+		if (lastOverlapInterpEnabled && !earlyInterpEnabled)
+			QueueHooks::NotifyOverlapDisarm("interp_disabled");
+		else if (earlyInterpEnabled && lastOverlapMultiCount != 0u && earlyCount != lastOverlapMultiCount)
+			QueueHooks::NotifyOverlapDisarm("factor_changed");
+		lastOverlapInterpEnabled = earlyInterpEnabled;
+		lastOverlapMultiCount = earlyInterpEnabled ? earlyCount : 0u;
+	}
 
-	const bool queueProbeActive = earlyInterpEnabled && !vkd3dInterop && QueueHooks::IsProbeEnabled();
+	const bool queueProbeActive = earlyInterpEnabled && !vkd3dInterop && QueueHooks::IsProbeOrOverlapActive(/*isHost=*/false);
 	ComPtr<ID3D12GraphicsCommandList> probeUnwrappedCmdList;
 	if (queueProbeActive)
 		single_overlay::native::Unwrap<ID3D12GraphicsCommandList>(cmdList, probeUnwrappedCmdList);
 	QueueHooks::ScopedEvalProbe queueProbeScope(
-		cmdList, probeUnwrappedCmdList.Get(), earlyIndex, earlyCount, /*isHost=*/false, queueProbeActive);
+		cmdList, probeUnwrappedCmdList.Get(), earlyIndex, earlyCount, /*isHost=*/false, queueProbeActive,
+		/*inputsCaptured=*/false);
 	if (earlyIndex == 1u)
 	{
 		abProfilerBeganThisPair = false;
@@ -5738,6 +5757,8 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		setInputsCapturedParam(1u);
 		if (game_reads_done::ResolveLaterEval(leIn) == game_reads_done::LaterEvalAction::DropLeaveOutput)
 		{
+			if (queueProbeActive)
+				QueueHooks::SetEvalInputsCaptured(cmdList, false);
 			if (!pairGameReadsDoneDroppedLogged)
 			{
 				pairGameReadsDoneDroppedLogged = true;
@@ -5749,6 +5770,16 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 			if (gameReadsDoneTracker.MaybeFlush(evalNowMs, grdSummary))
 				Log::Info("{}", game_reads_done::FormatSummaryJson(grdSummary));
 			return NGX_SUCCESS;
+		}
+		if (queueProbeActive && context && context->pairValid)
+		{
+			const Frame& cf = context->frames[context->current];
+			const Frame& pf = context->frames[1u - context->current];
+			const bool allCopiesReady = cf.valid && pf.valid &&
+				cf.backbuffer != nullptr && cf.depth != nullptr && cf.mvecs != nullptr &&
+				pf.backbuffer != nullptr && pf.depth != nullptr && pf.mvecs != nullptr &&
+				(pf.hudless == nullptr || cf.hudless != nullptr || cf.matchedHudless != nullptr);
+			QueueHooks::SetEvalInputsCaptured(cmdList, allCopiesReady);
 		}
 	}
 
@@ -5796,6 +5827,8 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 
 	if (!enableInterpFlag)
 	{
+		if (!vkd3dInterop)
+			QueueHooks::NotifyOverlapDisarm("interp_disabled");
 		if (context)
 		{
 			for (auto& f : context->frames)
@@ -6159,6 +6192,21 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		pairGameReadsDoneGen = context ? context->gameReadsDoneGen : 0u;
 		setInputsCapturedParam(grdDec.done ? 1u : 0u);
 		recordGameReadsDone(grdDec, /*recordSet=*/true);
+		if (queueProbeActive)
+		{
+			bool allCopiesReady = grdDec.done && result == InterpolateResult::Interpolated &&
+				context != nullptr && context->pairValid;
+			if (allCopiesReady)
+			{
+				const Frame& cf = context->frames[context->current];
+				const Frame& pf = context->frames[1u - context->current];
+				allCopiesReady = cf.valid && pf.valid &&
+					cf.backbuffer != nullptr && cf.depth != nullptr && cf.mvecs != nullptr &&
+					pf.backbuffer != nullptr && pf.depth != nullptr && pf.mvecs != nullptr &&
+					(pf.hudless == nullptr || cf.hudless != nullptr || cf.matchedHudless != nullptr);
+			}
+			QueueHooks::SetEvalInputsCaptured(cmdList, allCopiesReady);
+		}
 	}
 	{
 		auto toDiagOutcome = [](InterpolateResult r) noexcept {

@@ -168,6 +168,7 @@ namespace
 		std::mutex mutex;
 		std::atomic<bool> mirrorActive{ false };
 		std::atomic<bool> armed{ false };
+		bool armedHost = true;
 		bool firstWaitRewrittenLogged = false;
 		// Highest value of a game Wait that was redirected to F: shutdown releases F up to here so no
 		// queued Wait(F, v) can outlive the mirror
@@ -482,7 +483,8 @@ namespace
 
 	bool TryArmOverlapFromWindow(
 		const QueueProbePolicy::Summary& summary,
-		const std::vector<QueueProbePolicy::ProbeEvent>& captured) noexcept
+		const std::vector<QueueProbePolicy::ProbeEvent>& captured,
+		bool isHost) noexcept
 	{
 		auto& s = State();
 		auto& ov = s.overlap;
@@ -510,12 +512,12 @@ namespace
 		const auto dec = OverlapPolicy::DecideArm(summary, captured.data(), captured.size(), latchedOff);
 		if (!dec.shouldArm)
 		{
-			Log::Info("{}", OverlapPolicy::FormatOffJson(dec.reason));
+			Log::Info("{}", OverlapPolicy::FormatOffJson(dec.reason, isHost));
 			return false;
 		}
 		if (!nativeDev || !rawFenceB)
 		{
-			Log::Info("{}", OverlapPolicy::FormatOffJson("no_fences"));
+			Log::Info("{}", OverlapPolicy::FormatOffJson("no_fences", isHost));
 			return false;
 		}
 
@@ -524,14 +526,14 @@ namespace
 		const UINT64 initVal = rawFenceB->GetCompletedValue();
 		if (initVal == UINT64_MAX)
 		{
-			Log::Info("{}", OverlapPolicy::FormatOffJson("device_removed"));
+			Log::Info("{}", OverlapPolicy::FormatOffJson("device_removed", isHost));
 			return false;
 		}
 
 		ComPtr<ID3D12Fence> fenceF;
 		if (FAILED(nativeDev->CreateFence(initVal, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fenceF))) || !fenceF)
 		{
-			Log::Info("{}", OverlapPolicy::FormatOffJson("no_fences"));
+			Log::Info("{}", OverlapPolicy::FormatOffJson("no_fences", isHost));
 			return false;
 		}
 
@@ -541,13 +543,14 @@ namespace
 		{
 			if (fenceEv) CloseHandle(fenceEv);
 			if (stopEv) CloseHandle(stopEv);
-			Log::Info("{}", OverlapPolicy::FormatOffJson("no_fences"));
+			Log::Info("{}", OverlapPolicy::FormatOffJson("no_fences", isHost));
 			return false;
 		}
 
 		ComPtr<ID3D12Fence> fenceBRef = rawFenceB;
 		{
 			std::lock_guard lock(ov.mutex);
+			ov.armedHost = isHost;
 			ov.gameQ = summary.gameQ;
 			ov.fgQ = summary.fgQ;
 			ov.fenceAPtr = summary.fenceA;
@@ -568,7 +571,7 @@ namespace
 
 		StallWatchdog::SetStallNotifyCallback(&OnOverlapStallNotify);
 		Log::Info("{}", OverlapPolicy::FormatArmedJson(
-			summary.gameQ, summary.fgQ, summary.fenceA, summary.fenceB, dec.k));
+			summary.gameQ, summary.fgQ, summary.fenceA, summary.fenceB, dec.k, isHost));
 		return true;
 	}
 
@@ -596,8 +599,8 @@ namespace
 			captured.data(), captured.size(), frames, isHost, hasPresent);
 
 		bool overlapArmed = false;
-		if (IsOverlapEnabled() && isHost && !WineCompat::IsWineOrProton())
-			overlapArmed = TryArmOverlapFromWindow(summary, captured);
+		if (IsOverlapEnabled(isHost) && !WineCompat::IsWineOrProton())
+			overlapArmed = TryArmOverlapFromWindow(summary, captured, isHost);
 
 		UninstallProbeHooks(/*keepForOverlap=*/overlapArmed);
 
@@ -812,9 +815,11 @@ namespace
 			xefg_crash_latch::CrashLatchKey latchKeyCopy{};
 			OverlapPolicy::Stats statsCopy{};
 			bool deviceRemoved = false;
+			bool armedHostCopy = true;
 
 			{
 				std::lock_guard lock(ov.mutex);
+				armedHostCopy = ov.armedHost;
 				if (ov.sm.armed && qPtr == ov.fgQ && ov.fenceB && ov.fenceF)
 				{
 					const UINT64 bDone = ov.fenceB->GetCompletedValue();
@@ -843,9 +848,9 @@ namespace
 			}
 
 			if (deviceRemoved)
-				Log::Info("{}", OverlapPolicy::FormatDisarmJson("device_removed"));
+				Log::Info("{}", OverlapPolicy::FormatDisarmJson("device_removed", armedHostCopy));
 			else if (sr.disarmedNow && sr.disarmReason)
-				Log::Info("{}", OverlapPolicy::FormatDisarmJson(sr.disarmReason));
+				Log::Info("{}", OverlapPolicy::FormatDisarmJson(sr.disarmReason, armedHostCopy));
 
 			if (sr.shouldSignalF && fenceF)
 				CallOrigQueueSignal(self, fenceF.Get(), sr.signalValue);
@@ -856,7 +861,7 @@ namespace
 				DeleteOverlapCrashLatch();
 
 			if (sr.shouldLogStats)
-				Log::Info("{}", OverlapPolicy::FormatStatsJson(statsCopy));
+				Log::Info("{}", OverlapPolicy::FormatStatsJson(statsCopy, armedHostCopy));
 		}
 	}
 
@@ -893,8 +898,10 @@ namespace
 			const uint64_t qPtr = reinterpret_cast<uintptr_t>(self);
 			ComPtr<ID3D12Fence> fenceF;
 			OverlapPolicy::MirrorResult mr{};
+			bool armedHostCopy = true;
 			{
 				std::lock_guard lock(ov.mutex);
+				armedHostCopy = ov.armedHost;
 				if (ov.sm.mirrorActive && fPtr == ov.fenceBPtr && ov.fenceF)
 				{
 					mr = ov.sm.OnBSignalObserved(qPtr, ov.fgQ, /*isCpuSignal=*/false, value);
@@ -905,7 +912,7 @@ namespace
 				}
 			}
 			if (mr.disarmedNow && mr.disarmReason)
-				Log::Info("{}", OverlapPolicy::FormatDisarmJson(mr.disarmReason));
+				Log::Info("{}", OverlapPolicy::FormatDisarmJson(mr.disarmReason, armedHostCopy));
 			if (mr.shouldSignalF && fenceF)
 				CallOrigQueueSignal(self, fenceF.Get(), mr.signalValue);
 		}
@@ -1026,8 +1033,10 @@ namespace
 			const uint64_t fPtr = reinterpret_cast<uintptr_t>(self);
 			ComPtr<ID3D12Fence> fenceF;
 			OverlapPolicy::MirrorResult mr{};
+			bool armedHostCopy = true;
 			{
 				std::lock_guard lock(ov.mutex);
+				armedHostCopy = ov.armedHost;
 				if (ov.sm.mirrorActive && fPtr == ov.fenceBPtr && ov.fenceF)
 				{
 					mr = ov.sm.OnBSignalObserved(0u, ov.fgQ, /*isCpuSignal=*/true, value);
@@ -1038,7 +1047,7 @@ namespace
 				}
 			}
 			if (mr.disarmedNow && mr.disarmReason)
-				Log::Info("{}", OverlapPolicy::FormatDisarmJson(mr.disarmReason));
+				Log::Info("{}", OverlapPolicy::FormatDisarmJson(mr.disarmReason, armedHostCopy));
 			if (mr.shouldSignalF && fenceF)
 				CallOrigFenceSignal(fenceF.Get(), mr.signalValue);
 		}
@@ -1072,28 +1081,71 @@ bool HookQueueExecuteForBridge(ID3D12CommandQueue* queue) noexcept
 	return State().execHook.Patch(queue, &HookExecuteCommandLists);
 }
 
-bool IsOverlapEnabled() noexcept
+bool IsOverlapEnabled(bool isHost) noexcept
 {
-	wchar_t buf[32]{};
-	const DWORD len = GetEnvironmentVariableW(
-		L"XEFG_OVERLAP", buf, static_cast<DWORD>(std::size(buf)));
-	if (len > 0 && len < std::size(buf))
+	int mode = Plugin::options.overlapMode.load(std::memory_order_relaxed);
 	{
-		const int parsed = OverlapPolicy::ParseOverlapEnv(std::wstring_view(buf, len));
-		if (parsed >= 0)
-			return parsed != 0;
+		wchar_t buf[32]{};
+		const DWORD len = GetEnvironmentVariableW(
+			L"XEFG_OVERLAP", buf, static_cast<DWORD>(std::size(buf)));
+		if (len > 0 && len < std::size(buf))
+		{
+			const int parsed = OverlapPolicy::ParseOverlapEnv(std::wstring_view(buf, len));
+			if (parsed >= 0)
+				mode = parsed;
+		}
 	}
-	return Plugin::options.overlap.load(std::memory_order_relaxed);
+	int dlssgOverride = Plugin::options.overlapDlssgOverride.load(std::memory_order_relaxed);
+	if (!isHost)
+	{
+		wchar_t buf[32]{};
+		const DWORD len = GetEnvironmentVariableW(
+			L"XEFG_OVERLAP_DLSSG", buf, static_cast<DWORD>(std::size(buf)));
+		if (len > 0 && len < std::size(buf))
+		{
+			const int parsed = OverlapPolicy::ParseOverlapEnv(std::wstring_view(buf, len));
+			if (parsed >= 0)
+				dlssgOverride = (parsed != 0) ? 1 : 0;
+		}
+	}
+	return OverlapPolicy::IsOverlapEnabledForRoute(mode, dlssgOverride, isHost);
 }
 
-bool IsProbeOrOverlapActive() noexcept
+bool IsProbeOrOverlapActive(bool isHost) noexcept
 {
 	const auto& s = State();
 	if (IsProbeEnabled() && !s.probeDone.load(std::memory_order_acquire))
 		return true;
-	if (IsOverlapEnabled() && !WineCompat::IsWineOrProton())
+	if (IsOverlapEnabled(isHost) && !WineCompat::IsWineOrProton())
 		return !s.probeDone.load(std::memory_order_acquire) || s.overlap.armed.load(std::memory_order_acquire);
 	return false;
+}
+
+void SetEvalInputsCaptured(ID3D12GraphicsCommandList* cmdList, bool inputsCaptured) noexcept
+{
+	if (!cmdList)
+		return;
+	auto& s = State();
+	if (!s.probeInstalled.load(std::memory_order_acquire))
+		return;
+	std::lock_guard lock(s.probeMutex);
+	for (auto& entry : s.evalCmds)
+	{
+		if (entry.pending && entry.cmdList == cmdList)
+		{
+			entry.inputsCaptured = inputsCaptured;
+			break;
+		}
+	}
+}
+
+void NotifyOverlapSkipPair() noexcept
+{
+	auto& ov = State().overlap;
+	if (!ov.armed.load(std::memory_order_acquire))
+		return;
+	std::lock_guard lock(ov.mutex);
+	ov.sm.SkipPair();
 }
 
 void NotifyOverlapDisarm(const char* reason) noexcept
@@ -1108,14 +1160,16 @@ void NotifyOverlapDisarm(const char* reason) noexcept
 	if (!ov.armed.load(std::memory_order_acquire))
 		return;
 	bool didDisarm = false;
+	bool armedHostCopy = true;
 	{
 		std::lock_guard lock(ov.mutex);
+		armedHostCopy = ov.armedHost;
 		didDisarm = ov.sm.Disarm(reason);
 		if (didDisarm)
 			ov.armed.store(false, std::memory_order_release);
 	}
 	if (didDisarm)
-		Log::Info("{}", OverlapPolicy::FormatDisarmJson(reason));
+		Log::Info("{}", OverlapPolicy::FormatDisarmJson(reason, armedHostCopy));
 }
 
 void ShutdownOverlap(bool waitThread) noexcept
@@ -1232,7 +1286,7 @@ bool EnsureProbeInstalled(
 	ID3D12Device* device, bool isHost, ID3D12CommandQueue* knownGameQueue) noexcept
 {
 	const bool probeOn = IsProbeEnabled();
-	const bool overlapOn = IsOverlapEnabled() && isHost && !WineCompat::IsWineOrProton();
+	const bool overlapOn = IsOverlapEnabled(isHost) && !WineCompat::IsWineOrProton();
 	if ((!probeOn && !overlapOn) || !device)
 		return false;
 	auto& s = State();
@@ -1335,7 +1389,7 @@ void OnEvalStart(
 	ID3D12GraphicsCommandList* cmdList, ID3D12GraphicsCommandList* unwrappedCmdList,
 	uint32_t frameIndex, uint32_t frameCount, bool isHost, bool inputsCaptured) noexcept
 {
-	if (!IsProbeOrOverlapActive())
+	if (!IsProbeOrOverlapActive(isHost))
 		return;
 	auto& s = State();
 	if (!s.probeInstalled.load(std::memory_order_acquire))

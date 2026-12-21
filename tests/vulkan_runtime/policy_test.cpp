@@ -9435,7 +9435,10 @@ int main()
 
 			StateMachine sm3{};
 			sm3.Arm(50u);
+			sm3.OnFgWaitA(51u);
+			CHECK(sm3.hasPendingN && sm3.SkipPair() && sm3.armed && !sm3.hasPendingN);
 			CHECK(sm3.Disarm("reset") && !sm3.armed && !sm3.Disarm("reset"));
+			CHECK(!sm3.SkipPair());
 			CHECK(sm3.OnMirrorCpuComplete(51u).shouldSignalF);
 		}
 		// 4f. Crash latch clears + stats flush at 600 clean frames
@@ -9456,12 +9459,60 @@ int main()
 			}
 			CHECK(sawArm && sawClear && sawStats && sm.stats.releasedEarly == kCrashLatchClearFrames);
 		}
-		// 4g. JSON formatters
+		// 4g. O1a r2 route-gating & env parser (Overlap=0/1/2 + XEFG_OVERLAP_DLSSG)
 		{
-			CHECK(FormatOffJson("b_not_on_fgq").find("\"reason\":\"b_not_on_fgq\"") != std::string::npos);
-			CHECK(FormatArmedJson(kGameQ, kFgQ, kFenceA, kFenceB, 1u).find("\"state\":\"armed\"") != std::string::npos);
+			CHECK(ParseOverlapEnv("2") == 2);
+			CHECK(ParseOverlapEnv("all") == 2);
+			CHECK(ParseOverlapEnv("both") == 2);
+			CHECK(ParseOverlapEnv("dlssg") == 2);
+			CHECK(ParseOverlapEnv("host") == 1);
+			CHECK(ParseOverlapEnv("1") == 1);
+			CHECK(ParseOverlapEnv("0") == 0);
+			CHECK(ParseOverlapEnv("bogus") == -1);
+
+			// Default off: both routes off
+			CHECK(!IsOverlapEnabledForRoute(0, -1, /*isHost=*/true));
+			CHECK(!IsOverlapEnabledForRoute(0, -1, /*isHost=*/false));
+			// Overlap=1 / XEFG_OVERLAP=1: host ONLY, DLSS-G stays off
+			CHECK(IsOverlapEnabledForRoute(1, -1, /*isHost=*/true));
+			CHECK(!IsOverlapEnabledForRoute(1, -1, /*isHost=*/false));
+			// Overlap=2 / XEFG_OVERLAP=2: host + DLSS-G
+			CHECK(IsOverlapEnabledForRoute(2, -1, /*isHost=*/true));
+			CHECK(IsOverlapEnabledForRoute(2, -1, /*isHost=*/false));
+			// XEFG_OVERLAP_DLSSG=1 enables DLSS-G even when Overlap=0, without turning on host
+			CHECK(!IsOverlapEnabledForRoute(0, 1, /*isHost=*/true));
+			CHECK(IsOverlapEnabledForRoute(0, 1, /*isHost=*/false));
+			// XEFG_OVERLAP_DLSSG=0 disables DLSS-G even when Overlap=2, keeping host on
+			CHECK(IsOverlapEnabledForRoute(2, 0, /*isHost=*/true));
+			CHECK(!IsOverlapEnabledForRoute(2, 0, /*isHost=*/false));
+		}
+		// 4h. JSON formatters (host:true and host:false)
+		{
+			const auto offHost = FormatOffJson("b_not_on_fgq", true);
+			CHECK(offHost.find("\"host\":true") != std::string::npos);
+			CHECK(offHost.find("\"reason\":\"b_not_on_fgq\"") != std::string::npos);
+			const auto offDlssg = FormatOffJson("same_queue", false);
+			CHECK(offDlssg.find("\"host\":false") != std::string::npos);
+			CHECK(offDlssg.find("\"reason\":\"same_queue\"") != std::string::npos);
+
+			const auto armHost = FormatArmedJson(kGameQ, kFgQ, kFenceA, kFenceB, 1u, true);
+			CHECK(armHost.find("\"state\":\"armed\"") != std::string::npos);
+			CHECK(armHost.find("\"host\":true") != std::string::npos);
+			const auto armDlssg = FormatArmedJson(kGameQ, kFgQ, kFenceA, kFenceB, 1u, false);
+			CHECK(armDlssg.find("\"state\":\"armed\"") != std::string::npos);
+			CHECK(armDlssg.find("\"host\":false") != std::string::npos);
+
+			const auto disDlssg = FormatDisarmJson("interp_disabled", false);
+			CHECK(disDlssg.find("\"host\":false") != std::string::npos);
+			CHECK(disDlssg.find("\"reason\":\"interp_disabled\"") != std::string::npos);
+
 			Stats st{ 10u, 2u, 1u, 3u, 1u };
-			CHECK(FormatStatsJson(st).find("\"skipped_no_capture\":3") != std::string::npos);
+			const auto stHost = FormatStatsJson(st, true);
+			CHECK(stHost.find("\"host\":true") != std::string::npos);
+			CHECK(stHost.find("\"skipped_no_capture\":3") != std::string::npos);
+			const auto stDlssg = FormatStatsJson(st, false);
+			CHECK(stDlssg.find("\"host\":false") != std::string::npos);
+			CHECK(stDlssg.find("\"released_early\":10") != std::string::npos);
 		}
 	}
 

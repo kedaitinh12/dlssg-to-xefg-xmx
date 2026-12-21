@@ -1242,7 +1242,7 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 	gHostExecuteCount.fetch_add(1u, std::memory_order_relaxed);
 
 	if (params->next.resetHistory != 0u)
-		QueueHooks::NotifyOverlapDisarm("reset");
+		QueueHooks::NotifyOverlapSkipPair();
 	if (QueueHooks::IsProbeOrOverlapActive())
 	{
 		const uint32_t totalFrames = std::max<uint32_t>(1u, params->numInterpolatedFrames);

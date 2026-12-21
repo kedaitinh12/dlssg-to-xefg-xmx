@@ -3,6 +3,7 @@
 #include "MfgPort/Dp4aPort.h"
 #include "PluginDiagnostics.h"
 #include "EnvOverridePolicy.h"
+#include "OverlapPolicy.h"
 #include "PluginStatusPolicy.h"
 #include "MfgKernels.h"
 #include "D3D12VulkanWmma.h"
@@ -2297,15 +2298,28 @@ void Plugin::ApplyEnvOverrides() noexcept
 
 	if (readEnvAscii(L"XEFG_OVERLAP", raw))
 	{
+		const int parsed = OverlapPolicy::ParseOverlapEnv(raw);
+		if (parsed >= 0)
+		{
+			Plugin::options.overlapMode.store(parsed, std::memory_order_relaxed);
+			appendField("overlap", parsed == 2 ? "all" : (parsed == 1 ? "host" : "off"));
+		}
+		else
+		{
+			appendInvalid("XEFG_OVERLAP", raw);
+		}
+	}
+	if (readEnvAscii(L"XEFG_OVERLAP_DLSSG", raw))
+	{
 		bool invalid = false;
 		if (const auto parsed = EnvOverridePolicy::ParseBoolEnv(raw, &invalid); parsed.has_value())
 		{
-			Plugin::options.overlap.store(*parsed, std::memory_order_relaxed);
-			appendField("overlap", *parsed ? "on" : "off");
+			Plugin::options.overlapDlssgOverride.store(*parsed ? 1 : 0, std::memory_order_relaxed);
+			appendField("overlap_dlssg", *parsed ? "on" : "off");
 		}
 		else if (invalid)
 		{
-			appendInvalid("XEFG_OVERLAP", raw);
+			appendInvalid("XEFG_OVERLAP_DLSSG", raw);
 		}
 	}
 
@@ -2511,7 +2525,14 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.hudAlphaComposite = getBoolSetting("HudAlphaComposite", false);
 	Plugin::options.toneMapMatchMode = std::clamp(getIntSetting("ToneMapMatchMode", 0), 0, 2);
 	Plugin::options.ignoreGameReset = getBoolSetting("IgnoreGameReset", Plugin::options.ignoreGameReset);
-	Plugin::options.overlap = getBoolSetting("Overlap", false);
+	{
+		bool overlapIntExplicit = false;
+		const int32_t ovInt = getIntSetting("Overlap", -1, &overlapIntExplicit);
+		if (overlapIntExplicit)
+			Plugin::options.overlapMode.store(std::clamp(ovInt, 0, 2), std::memory_order_relaxed);
+		else
+			Plugin::options.overlapMode.store(getBoolSetting("Overlap", false) ? 1 : 0, std::memory_order_relaxed);
+	}
 	Plugin::options.logging = getBoolSetting("Logging", Plugin::options.logging);
 	Log::SetEnabled(Plugin::options.logging);
 	Plugin::options.crashMiniDump = Log::CrashMiniDumpRequestedByEnvironment() ||

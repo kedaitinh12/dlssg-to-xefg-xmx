@@ -976,8 +976,11 @@ xh_o1a = Path("$root/src/host/XeFgHost.cpp").read_text()
 ex_o1a = Path("$root/src/Exports.cpp").read_text()
 lg_o1a = Path("$root/src/Log.cpp").read_text()
 nt_o1a = Path("$root/NOTICE.md").read_text()
-assert "std::atomic_bool overlap = false;" in ph_o1a, "Plugin.h must default overlap to false"
-assert 'getBoolSetting("Overlap", false)' in pc_o1a, "Plugin.cpp must default Overlap INI key to false"
+fg_o1a = Path("$root/src/FrameGenerator.cpp").read_text()
+assert "std::atomic_int32_t overlapMode = 0;" in ph_o1a, "Plugin.h must default overlapMode to 0"
+assert "std::atomic_int32_t overlapDlssgOverride = -1;" in ph_o1a, "Plugin.h must default overlapDlssgOverride to -1"
+assert 'getBoolSetting("Overlap", false)' in pc_o1a and 'getIntSetting("Overlap"' in pc_o1a, "Plugin.cpp must support Overlap=0/1/2 and bool fallback defaulting to 0"
+assert 'L"XEFG_OVERLAP_DLSSG"' in pc_o1a and 'L"XEFG_OVERLAP_DLSSG"' in qh_o1a, "XEFG_OVERLAP_DLSSG separate flag must be wired in Plugin.cpp and QueueHooks.cpp"
 assert "b_not_on_fgq" in op_o1a and "value_mismatch" in op_o1a, "OverlapPolicy.h must enforce all 7 arm conditions"
 assert "ShouldRewriteGameWaitB()" in qh_o1a, "QueueHooks.cpp must only rewrite Wait fence when armed"
 assert "single_overlay::native::Unwrap<ID3D12Device>" in qh_o1a and "CreateFence(initVal" in qh_o1a, "QueueHooks.cpp must create fence F on unwrapped native device initialized to B->GetCompletedValue()"
@@ -990,6 +993,13 @@ assert "Delta-FG" in nt_o1a and "FakeMichau" in nt_o1a, "NOTICE.md must credit F
 assert "maxRewrittenWait" in qh_o1a and "CallOrigFenceSignal(fRef.Get(), releaseTo)" in qh_o1a, "ShutdownOverlap must release every game Wait already redirected to F before the mirror stops"
 assert "clearLatch" in qh_o1a and "hazardDisarm" in qh_o1a, "a clean shutdown must clear the overlap crash latch unless a device-removed or stall disarm happened"
 assert "registeredTarget" in qh_o1a, "the mirror thread must not re-register SetEventOnCompletion on every 500 ms timeout"
+assert r'\"host\":%s' in op_o1a, "OverlapPolicy JSON formatters must emit host:true/false"
+assert 'QueueHooks::ShutdownOverlap(!Log::IsProcessShuttingDown());' in fg_o1a, "~FrameGenerator must follow v17r123 exit rule via !Log::IsProcessShuttingDown()"
+assert 'QueueHooks::NotifyOverlapDisarm("interp_disabled");' in fg_o1a, "DLSS-G path must disarm overlap when EnableInterp turns off"
+assert 'QueueHooks::NotifyOverlapDisarm("factor_changed");' in fg_o1a, "DLSS-G path must disarm overlap when MultiFrameCount changes"
+assert 'QueueHooks::NotifyOverlapSkipPair();' in fg_o1a, "DLSS-G path must skip the pair (not disarm) on a history reset"
+assert 'NotifyOverlapDisarm("fg_reset")' not in fg_o1a, "a history reset must not disarm overlap for the whole session"
+assert 'QueueHooks::SetEvalInputsCaptured(cmdList,' in fg_o1a, "DLSS-G path must propagate game_reads_done inputsCaptured into QueueHooks"
 PY
 
 python3 "$root/tools/BuildHudShaders.py" --check

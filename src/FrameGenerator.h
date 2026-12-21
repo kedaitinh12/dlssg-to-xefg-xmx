@@ -377,6 +377,8 @@ private:
 	uint64_t pairGameReadsDoneGen = 0;
 	bool pairGameReadsDoneDroppedLogged = false;
 	const char* lastGameReadsDoneReason = nullptr;
+	bool lastOverlapInterpEnabled = false;
+	uint32_t lastOverlapMultiCount = 0u;
 	game_reads_done::SummaryTracker gameReadsDoneTracker;
 	struct MfgCopiesVerifier
 	{

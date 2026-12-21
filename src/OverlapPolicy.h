@@ -46,7 +46,9 @@ namespace OverlapPolicy
 			}
 			return true;
 		};
-		if (ieq("1") || ieq("true") || ieq("on") || ieq("yes"))
+		if (ieq("2") || ieq("all") || ieq("both") || ieq("dlssg"))
+			return 2;
+		if (ieq("1") || ieq("true") || ieq("on") || ieq("yes") || ieq("host"))
 			return 1;
 		if (ieq("0") || ieq("false") || ieq("off") || ieq("no"))
 			return 0;
@@ -66,6 +68,19 @@ namespace OverlapPolicy
 			buf[n++] = static_cast<char>(ch);
 		}
 		return ParseOverlapEnv(std::string_view(buf, n));
+	}
+
+	// Resolves whether O1a overlap is enabled for a route given:
+	//   overlapMode: 0 = off, 1 = host only, 2 = host + DLSS-G
+	//   dlssgEnvOverride: -1 = unset, 0 = XEFG_OVERLAP_DLSSG=0, 1 = XEFG_OVERLAP_DLSSG=1
+	// Host route is controlled solely by overlapMode >= 1 (XEFG_OVERLAP=1 stays host-only).
+	inline constexpr bool IsOverlapEnabledForRoute(int overlapMode, int dlssgEnvOverride, bool isHost) noexcept
+	{
+		if (isHost)
+			return overlapMode >= 1;
+		if (dlssgEnvOverride >= 0)
+			return dlssgEnvOverride != 0;
+		return overlapMode >= 2;
 	}
 
 	// Returns K (1-based eval index after which gameQ may be released) for a given generated frame count per pair.
@@ -240,6 +255,18 @@ namespace OverlapPolicy
 			return armed;
 		}
 
+		// History reset (camera cut, long pause, subrect change): the queue pattern is unchanged, so only the
+		// current pair loses its early release; F is still released by the B mirror. Stays armed.
+		bool SkipPair() noexcept
+		{
+			if (!armed)
+				return false;
+			hasPendingN = false;
+			pairFrameCount = 0u;
+			pairReleasedEarly = false;
+			return true;
+		}
+
 		bool Disarm(const char* /*reason*/) noexcept
 		{
 			if (!armed)
@@ -390,42 +417,44 @@ namespace OverlapPolicy
 		}
 	};
 
-	inline std::string FormatOffJson(const char* reason)
+	inline std::string FormatOffJson(const char* reason, bool isHost = true)
 	{
 		const char* r = (reason && reason[0] != '\0') ? reason : "unknown";
-		char buf[160]{};
+		char buf[192]{};
 		const int n = std::snprintf(buf, sizeof(buf),
-			"overlap {\"state\":\"off\",\"reason\":\"%s\"}", r);
+			"overlap {\"state\":\"off\",\"host\":%s,\"reason\":\"%s\"}",
+			isHost ? "true" : "false", r);
 		return (n > 0) ? std::string(buf, static_cast<size_t>(n)) : std::string();
 	}
 
 	inline std::string FormatArmedJson(
-		uint64_t gameQ, uint64_t fgQ, uint64_t fenceA, uint64_t fenceB, uint32_t k)
+		uint64_t gameQ, uint64_t fgQ, uint64_t fenceA, uint64_t fenceB, uint32_t k, bool isHost = true)
 	{
-		char buf[256]{};
+		char buf[288]{};
 		const int n = std::snprintf(buf, sizeof(buf),
-			"overlap {\"state\":\"armed\",\"gameQ\":\"0x%" PRIx64 "\",\"fgQ\":\"0x%" PRIx64
+			"overlap {\"state\":\"armed\",\"host\":%s,\"gameQ\":\"0x%" PRIx64 "\",\"fgQ\":\"0x%" PRIx64
 			"\",\"fenceA\":\"0x%" PRIx64 "\",\"fenceB\":\"0x%" PRIx64 "\",\"k\":%u}",
-			gameQ, fgQ, fenceA, fenceB, k);
+			isHost ? "true" : "false", gameQ, fgQ, fenceA, fenceB, k);
 		return (n > 0) ? std::string(buf, static_cast<size_t>(n)) : std::string();
 	}
 
-	inline std::string FormatDisarmJson(const char* reason)
+	inline std::string FormatDisarmJson(const char* reason, bool isHost = true)
 	{
 		const char* r = (reason && reason[0] != '\0') ? reason : "unknown";
-		char buf[160]{};
+		char buf[192]{};
 		const int n = std::snprintf(buf, sizeof(buf),
-			"overlap {\"state\":\"disarmed\",\"reason\":\"%s\"}", r);
+			"overlap {\"state\":\"disarmed\",\"host\":%s,\"reason\":\"%s\"}",
+			isHost ? "true" : "false", r);
 		return (n > 0) ? std::string(buf, static_cast<size_t>(n)) : std::string();
 	}
 
-	inline std::string FormatStatsJson(const Stats& s)
+	inline std::string FormatStatsJson(const Stats& s, bool isHost = true)
 	{
-		char buf[256]{};
+		char buf[288]{};
 		const int n = std::snprintf(buf, sizeof(buf),
-			"overlap_stats {\"released_early\":%" PRIu64 ",\"released_by_b\":%" PRIu64
+			"overlap_stats {\"host\":%s,\"released_early\":%" PRIu64 ",\"released_by_b\":%" PRIu64
 			",\"mirror_cpu\":%" PRIu64 ",\"skipped_no_capture\":%" PRIu64 ",\"disarms\":%" PRIu64 "}",
-			s.releasedEarly, s.releasedByB, s.mirrorCpu, s.skippedNoCapture, s.disarms);
+			isHost ? "true" : "false", s.releasedEarly, s.releasedByB, s.mirrorCpu, s.skippedNoCapture, s.disarms);
 		return (n > 0) ? std::string(buf, static_cast<size_t>(n)) : std::string();
 	}
 } // namespace OverlapPolicy

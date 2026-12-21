@@ -23,9 +23,12 @@ namespace QueueHooks
 	bool IsProbeEnabled() noexcept;
 	bool IsProbeCapturing() noexcept;
 
-	// O1a D3D12 Host Queue Overlap (opt-in via XEFG_OVERLAP=1 or OptiScaler.ini Overlap=1, default off).
-	bool IsOverlapEnabled() noexcept;
-	bool IsProbeOrOverlapActive() noexcept;
+	// O1a D3D12 Queue Overlap (opt-in: Overlap=1 / XEFG_OVERLAP=1 host-only; Overlap=2 / XEFG_OVERLAP_DLSSG=1 adds DLSS-G).
+	bool IsOverlapEnabled(bool isHost = true) noexcept;
+	bool IsProbeOrOverlapActive(bool isHost = true) noexcept;
+	void SetEvalInputsCaptured(ID3D12GraphicsCommandList* cmdList, bool inputsCaptured) noexcept;
+	// History reset: skip the early release of the current pair only (stays armed).
+	void NotifyOverlapSkipPair() noexcept;
 	void NotifyOverlapDisarm(const char* reason) noexcept;
 	// v17r123 teardown rule: waitThread=true only from NVSDK_NGX_D3D12_Shutdown / context destroy;
 	// waitThread=false from DllMain / ~LogSession (sets stopEvent and intentionally leaks D3D12 objects).
