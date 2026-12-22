@@ -131,7 +131,7 @@ assert not menu_keys, f"Group state must stay session-only, found INI writes: {m
 k_match = re.search(r'kAllKeys\[\]\s*=\s*\{(.*?)\};', pc, re.S)
 assert k_match, "kAllKeys missing"
 all_keys = re.findall(r'"([^"]+)"', k_match.group(1))
-legacy_non_ui = {"CoopRdna3RegMode", "CoopMatTune", "RewrittenWarp"}
+legacy_non_ui = {"CoopRdna3RegMode", "CoopMatTune", "RewrittenWarp", "OpticalCompose"}
 
 draw_start = pc.find("void DrawVulkanRuntime()")
 draw_end = pc.find("void DrawTab(void*)")
@@ -1195,5 +1195,110 @@ for other_rel in (
         other_txt = other_path.read_text(encoding="utf-8")
         assert "4d0dee8a" not in other_txt.lower(), f"{other_rel} must not override 4d0dee8a"
 
-print("W1 + W1b DeltaWarp regression checks passed")
+# W1c: OpticalCompose + MotionMap + Quad Composition (W1c-B §8 static assertions)
+for rel in (
+    "src/vulkan/DeferredWindow.h",
+    "tests/vulkan_runtime/deferred_window_test.cpp",
+    "tools/VkComposeCompare.cpp",
+    "third_party/delta_fg/DeltaWarpMotion.spv",
+    "third_party/delta_fg/DeltaMotionMap.spv",
+    "third_party/delta_fg/DeltaWarpMap.spv",
+    "third_party/delta_fg/DeltaWarpMapHdr.spv",
+    "third_party/delta_fg/DeltaCompose.spv",
+    "third_party/delta_fg/DeltaComposeMap.spv",
+    "third_party/delta_fg/DeltaComposeQuads.spv",
+    "third_party/delta_fg/DeltaComposeMapRounded.spv",
+):
+    assert (root / rel).is_file(), f"missing W1c file: {rel}"
+
+# Helper to extract function bodies by matching balanced braces
+def extract_func_body(text: str, sig_substr: str) -> str:
+    idx = text.find(sig_substr)
+    assert idx != -1, f"function signature not found: {sig_substr}"
+    brace = text.find("{", idx)
+    assert brace != -1, f"opening brace not found for: {sig_substr}"
+    depth = 0
+    for i in range(brace, len(text)):
+        c = text[i]
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return text[brace:i + 1]
+    raise AssertionError(f"unbalanced braces for: {sig_substr}")
+
+cl_txt = (root / "src/vulkan/xvk_commandlist.cpp").read_text(encoding="utf-8")
+emit_dispatch_body = extract_func_body(cl_txt, "void CommandList::EmitDispatch(")
+emit_barrier_body = extract_func_body(cl_txt, "void CommandList::EmitBarrier(")
+begin_body = extract_func_body(cl_txt, "HRESULT CommandList::Begin(")
+close_body = extract_func_body(cl_txt, "HRESULT STDMETHODCALLTYPE CommandList::Close(")
+fail_body = extract_func_body(cl_txt, "void CommandList::Fail(")
+dev_init_body = extract_func_body(xvk_dev, "void Device::InitializeResource(")
+
+# 1. vkCmdDispatch and vkCmdBindPipeline appear ONLY inside EmitDispatch
+assert cl_txt.count("vkCmdDispatch(") == emit_dispatch_body.count("vkCmdDispatch(") and cl_txt.count("vkCmdDispatch(") >= 1, \
+    "vkCmdDispatch must appear only in CommandList::EmitDispatch"
+assert cl_txt.count("vkCmdBindPipeline(") == emit_dispatch_body.count("vkCmdBindPipeline(") and cl_txt.count("vkCmdBindPipeline(") >= 1, \
+    "vkCmdBindPipeline must appear only in CommandList::EmitDispatch"
+
+# 2. vkCmdPipelineBarrier2 appears ONLY inside EmitBarrier and Begin
+total_bar = cl_txt.count("vkCmdPipelineBarrier2(")
+allowed_bar = emit_barrier_body.count("vkCmdPipelineBarrier2(") + begin_body.count("vkCmdPipelineBarrier2(")
+assert total_bar == allowed_bar and total_bar >= 2, \
+    f"vkCmdPipelineBarrier2 must appear only in EmitBarrier and Begin (total={total_bar}, allowed={allowed_bar})"
+
+# 3. Every function containing vkCmdCopy*, vkCmdFill*, vkCmdClear*, vkCmdWriteTimestamp2, vkCmdResetQueryPool, or TryLaunch
+#    must have FlushWindow( before it (sole exception: PassStampScope).
+cmd_funcs = [
+    ("CommandList::DispatchRaw", "void CommandList::DispatchRaw(", ["TryLaunch("]),
+    ("CommandList::CopyBufferRegion", "void STDMETHODCALLTYPE CommandList::CopyBufferRegion(", ["vkCmdCopyBuffer("]),
+    ("CommandList::CopyResource", "void STDMETHODCALLTYPE CommandList::CopyResource(", ["vkCmdCopyBuffer(", "vkCmdCopyImage("]),
+    ("CommandList::CopyTextureRegion", "void STDMETHODCALLTYPE CommandList::CopyTextureRegion(", ["vkCmdCopyBufferToImage(", "vkCmdCopyImageToBuffer(", "vkCmdCopyImage("]),
+    ("CommandList::ClearUav", "void CommandList::ClearUav(", ["vkCmdFillBuffer(", "vkCmdClearColorImage("]),
+    ("CommandList::EndQuery", "void STDMETHODCALLTYPE CommandList::EndQuery(", ["vkCmdResetQueryPool(", "vkCmdWriteTimestamp2("]),
+    ("CommandList::ResolveQueryData", "void STDMETHODCALLTYPE CommandList::ResolveQueryData(", ["vkCmdCopyQueryPoolResults("]),
+]
+for fname, sig, tokens in cmd_funcs:
+    body = extract_func_body(cl_txt, sig)
+    fw_pos = body.find("FlushWindow(")
+    assert fw_pos != -1, f"{fname} must call FlushWindow("
+    for tok in tokens:
+        t_pos = body.find(tok)
+        assert t_pos != -1, f"{fname} expected token {tok}"
+        assert fw_pos < t_pos, f"{fname} must call FlushWindow( before {tok}"
+
+# Verify no unexpected vkCmdCopy/Fill/Clear/ResetQueryPool/WriteTimestamp2/TryLaunch outside checked functions + PassStampScope
+pass_stamp_body = extract_func_body(cl_txt, "class PassStampScope")
+checked_bodies = [pass_stamp_body] + [extract_func_body(cl_txt, sig) for _, sig, _ in cmd_funcs]
+for tok in ("vkCmdCopy", "vkCmdFill", "vkCmdClear", "vkCmdWriteTimestamp2", "vkCmdResetQueryPool", "TryLaunch("):
+    total_tok = cl_txt.count(tok)
+    covered_tok = sum(b.count(tok) for b in checked_bodies)
+    assert total_tok == covered_tok, f"Uncovered {tok} in xvk_commandlist.cpp (total={total_tok}, covered={covered_tok})"
+
+# 4. FlushWindow( present in Close, Fail, and Device::InitializeResource
+assert "FlushWindow(" in close_body, "CommandList::Close must call FlushWindow("
+assert "FlushWindow(" in fail_body, "CommandList::Fail must call FlushWindow("
+assert "FlushWindow(" in dev_init_body, "Device::InitializeResource must call FlushWindow("
+
+# 5. Other xvk routes (D3D12VulkanWmma, Vkd3dInterop) do not enable W1/W1c
+for route_rel in ("src/vulkan/D3D12VulkanWmma.cpp", "src/vulkan/Vkd3dInterop.cpp"):
+    rt_txt = (root / route_rel).read_text(encoding="utf-8")
+    assert "rewrittenWarpEnabled" not in rt_txt, f"{route_rel} must not enable W1"
+    assert "opticalComposeEnabled" not in rt_txt, f"{route_rel} must not enable W1c"
+
+# 6. Crash latch, UI tooltip, and NOTICE accuracy wording (never "max 1/1023")
+vk_rt = (root / "src/vulkan/VulkanRuntime.cpp").read_text(encoding="utf-8")
+assert "optical_compose_crash_latch.txt" in vk_rt
+assert "XEFG_OPTICAL_COMPOSE_FORCE" in vk_rt
+assert "OpticalComposeCommitCount(" in vk_rt
+assert "OpticalComposeUiLabel(" in plugin
+assert "OpticalCompose" in plugin
+assert "4/1023" in plugin
+assert "max 1/1023" not in plugin.lower()
+notice_txt = (root / "NOTICE.md").read_text(encoding="utf-8")
+assert "4/1023" in notice_txt
+assert "max 1/1023" not in notice_txt.lower()
+
+print("W1 + W1b + W1c DeltaWarp/OpticalCompose regression checks passed")
 PY

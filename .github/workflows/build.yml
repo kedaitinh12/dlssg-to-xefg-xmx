@@ -387,6 +387,18 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "DeltaWarp7423.spv verification failed" }
             New-Item -ItemType Directory -Path $deltaDst -Force | Out-Null
             Copy-Item (Join-Path $deltaSrc "DeltaWarp7423.spv") $deltaDst -Force
+            foreach ($optSpv in @(
+              "DeltaWarpMotion.spv",
+              "DeltaMotionMap.spv",
+              "DeltaWarpMap.spv",
+              "DeltaWarpMapHdr.spv",
+              "DeltaCompose.spv",
+              "DeltaComposeMap.spv",
+              "DeltaComposeQuads.spv",
+              "DeltaComposeMapRounded.spv"
+            )) {
+              Copy-Item (Join-Path $deltaSrc $optSpv) $deltaDst -Force
+            }
             Copy-Item (Join-Path $deltaSrc "DeltaWarp4d0dee8a.dxil") $deltaDst -Force
             Copy-Item (Join-Path $deltaSrc "manifest.json") $deltaDst -Force
             Copy-Item (Join-Path $deltaSrc "LICENSE") $deltaDst -Force
@@ -1019,6 +1031,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends libvulkan-dev mesa-vulkan-drivers spirv-tools >/dev/null
           g++ -std=c++20 -O2 -Wall -Wextra -Wno-missing-field-initializers tools/VkWarpCompare.cpp -lvulkan -o /tmp/VkWarpCompare
           /tmp/VkWarpCompare third_party/xefg_mfg_programs/vulkan/7423.spv third_party/delta_fg/DeltaWarp7423.spv
+          g++ -std=c++20 -O2 -Wall -Wextra -Wno-missing-field-initializers -I src tools/VkComposeCompare.cpp -lvulkan -o /tmp/VkComposeCompare
+          /tmp/VkComposeCompare third_party/xefg_mfg_programs/vulkan third_party/delta_fg
           # W1b 6a: compile DeltaWarp.hlsl with linux_dxc v1.10.2611 -> SPIR-V -> spirv-val -> VkWarpCompare
           python3 - <<'PY'
           import json, os, tarfile, urllib.request

@@ -71,6 +71,12 @@ struct DeviceDesc
     bool storageImageWriteWithoutFormatEnabled = false;
     // INI RewrittenWarp setting (default true; overridden by XEFG_DELTA_WARP)
     bool rewrittenWarpEnabled = true;
+    // Vulkan 1.0 shaderStorageImageExtendedFormats enabled on VkDevice (required for W1c OpticalCompose)
+    bool storageImageExtendedFormatsEnabled = false;
+    // INI OpticalCompose setting (default true; overridden by XEFG_OPTICAL_COMPOSE)
+    bool opticalComposeEnabled = true;
+    // Cross-session crash latch status for W1c OpticalCompose (read by VulkanRuntime before device creation)
+    bool opticalComposeCrashLatched = false;
 };
 
 struct TensorOptions
@@ -256,4 +262,21 @@ uint32_t DotPortedParts() noexcept;
 bool IsXvkDevice(ID3D12Device* device) noexcept;
 bool IsDeltaWarpActive(ID3D12Device* device) noexcept;
 std::string DeltaWarpReason(ID3D12Device* device);
+
+struct OpticalComposeStats
+{
+    bool active = false;
+    bool mapActive = false;
+    bool gpuVerified = false;
+    std::string reason;
+    std::string path;
+    std::string compose;
+    std::string lastFlush;
+    uint64_t committed = 0;
+    uint64_t mapCommitted = 0;
+    uint64_t flushed = 0;
+};
+bool IsOpticalComposeActive(ID3D12Device* device) noexcept;
+uint64_t OpticalComposeCommitCount(ID3D12Device* device) noexcept;
+OpticalComposeStats GetOpticalComposeStats(ID3D12Device* device);
 }

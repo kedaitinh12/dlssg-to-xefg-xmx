@@ -1620,6 +1620,7 @@ namespace
 			if (auto* f2 = FindStruct<VkPhysicalDeviceFeatures2>(chain, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2))
 			{
 				edit->Raise(f2->features.shaderStorageImageExtendedFormats);
+				edit->record.storageImageExtendedFormats = true;
 				if (supported.features.shaderStorageImageReadWithoutFormat)
 					edit->Raise(f2->features.shaderStorageImageReadWithoutFormat);
 				if (supported.features.shaderStorageImageWriteWithoutFormat)
@@ -1634,6 +1635,7 @@ namespace
 					edit->features10 = *info->pEnabledFeatures;
 
 				edit->features10.shaderStorageImageExtendedFormats = VK_TRUE;
+				edit->record.storageImageExtendedFormats = true;
 				if (supported.features.shaderStorageImageReadWithoutFormat)
 					edit->features10.shaderStorageImageReadWithoutFormat = VK_TRUE;
 				if (supported.features.shaderStorageImageWriteWithoutFormat)

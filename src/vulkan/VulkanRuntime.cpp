@@ -19,6 +19,7 @@
 #include "../MfgKernels.h"
 #include "../MfgPort/Cuda/cuda_route.h"
 #include "../MfgPort/Dp4aPerformancePolicy.h"
+#include "../MfgPort/CrashLatchPolicy.h"
 #include "../MfgPort/ExecuteGuard.h"
 #include "../NGX.h"
 #include "../Plugin.h"
@@ -119,6 +120,94 @@ namespace
 	X(vkDestroyDescriptorSetLayout) X(vkCreatePipelineLayout) X(vkDestroyPipelineLayout) X(vkCreateShaderModule)      \
 	X(vkDestroyShaderModule) X(vkCreateComputePipelines) X(vkDestroyPipeline) X(vkCmdCopyBuffer) X(vkCmdFillBuffer)
 
+	std::filesystem::path OpticalCrashLatchPath() noexcept
+	{
+		try
+		{
+			wchar_t localAppData[MAX_PATH]{};
+			const DWORD len = GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH);
+			if (len == 0 || len >= MAX_PATH)
+				return {};
+			std::filesystem::path dir = std::filesystem::path(localAppData) / L"dlssg-to-xefg";
+			std::error_code ec;
+			std::filesystem::create_directories(dir, ec);
+			return dir / L"optical_compose_crash_latch.txt";
+		}
+		catch (...)
+		{
+			return {};
+		}
+	}
+
+	void ReadOpticalCrashLatch(xefg_crash_latch::CrashLatchSession& session, uint32_t deviceId, uint32_t driverVersion) noexcept
+	{
+		try
+		{
+			xefg_crash_latch::CrashLatchKey curKey{};
+			curKey.build = std::string(__DATE__) + " " + std::string(__TIME__);
+			curKey.deviceId = deviceId;
+			curKey.driverVersion = std::to_string(driverVersion);
+
+			wchar_t forceBuf[32]{};
+			const DWORD forceLen = GetEnvironmentVariableW(
+				L"XEFG_OPTICAL_COMPOSE_FORCE", forceBuf, static_cast<DWORD>(std::size(forceBuf)));
+			const bool forceOverride = (forceLen > 0 && forceLen < std::size(forceBuf)) &&
+				xefg_crash_latch::IsForceOverrideEnvValue(std::wstring_view(forceBuf, forceLen));
+
+			xefg_crash_latch::CrashLatchRecord stored{};
+			const auto path = OpticalCrashLatchPath();
+			if (!path.empty())
+			{
+				std::ifstream in(path);
+				if (in.is_open())
+				{
+					std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+					stored = xefg_crash_latch::ParseCrashLatchRecord(content);
+				}
+			}
+			session.Begin(stored, curKey, forceOverride);
+		}
+		catch (...)
+		{
+			session = {};
+		}
+	}
+
+	void WriteOpticalCrashLatch(const xefg_crash_latch::CrashLatchRecord& record) noexcept
+	{
+		if (!record.key.Valid())
+			return;
+		try
+		{
+			const auto path = OpticalCrashLatchPath();
+			if (path.empty())
+				return;
+			std::ofstream out(path, std::ios::trunc);
+			if (out.is_open())
+			{
+				const std::string body = xefg_crash_latch::FormatCrashLatchRecord(record);
+				out.write(body.data(), static_cast<std::streamsize>(body.size()));
+				out.flush();
+			}
+		}
+		catch (...)
+		{
+		}
+	}
+
+	void DeleteOpticalCrashLatch() noexcept
+	{
+		try
+		{
+			const auto path = OpticalCrashLatchPath();
+			if (!path.empty())
+				DeleteFileW(path.c_str());
+		}
+		catch (...)
+		{
+		}
+	}
+
 	struct Device
 	{
 		std::mutex mutex;
@@ -152,6 +241,10 @@ namespace
 		// is the VulkanPolicy::DescribeCoopMatrix code
 		bool coopInstalled = false;
 		std::string coopReason = "not_attempted";
+		// W1c OpticalCompose crash latch (file: optical_compose_crash_latch.txt)
+		xefg_crash_latch::CrashLatchSession opticalLatch{};
+		bool opticalLatchArmed = false;
+		bool opticalLatchCleared = false;
 
 #define VULKAN_RUNTIME_FIELD(name) PFN_##name name = nullptr;
 		VULKAN_RUNTIME_FNS(VULKAN_RUNTIME_FIELD)
@@ -1149,6 +1242,7 @@ namespace
 		d.vkGetQueryPoolResults = reinterpret_cast<PFN_vkGetQueryPoolResults>(gdpa(d.device, "vkGetQueryPoolResults"));
 		LUID dp4aAdapterLuid{};
 		uint32_t dp4aDeviceId = 0u;
+		uint32_t vkDriverVersion = 0u;
 		if (const auto getProps2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
 			d.gipa(d.instance, "vkGetPhysicalDeviceProperties2")))
 		{
@@ -1157,6 +1251,7 @@ namespace
 			getProps2(d.physical, &p2);
 			d.timestampPeriodNs = p2.properties.limits.timestampPeriod;
 			dp4aDeviceId = p2.properties.deviceID;
+			vkDriverVersion = p2.properties.driverVersion;
 			if (idProps.deviceLUIDValid)
 				std::memcpy(&dp4aAdapterLuid, idProps.deviceLUID, sizeof(dp4aAdapterLuid));
 		}
@@ -1238,7 +1333,15 @@ namespace
 		desc.subgroupSizeControlEnabled = record.coopSubgroupSizeControl;
 		desc.computeFullSubgroupsEnabled = record.coopComputeFullSubgroups;
 		desc.storageImageWriteWithoutFormatEnabled = record.storageImageWriteWithoutFormat;
+		desc.storageImageExtendedFormatsEnabled = record.storageImageExtendedFormats;
 		desc.rewrittenWarpEnabled = Plugin::options.rewrittenWarp.load(std::memory_order_relaxed);
+		ReadOpticalCrashLatch(d.opticalLatch, dp4aDeviceId, vkDriverVersion);
+		if (d.opticalLatch.decision == xefg_crash_latch::CrashLatchDecision::LatchedOff)
+			d.opticalLatch.CountFallback(WriteOpticalCrashLatch);
+		d.opticalLatchArmed = false;
+		d.opticalLatchCleared = false;
+		desc.opticalComposeEnabled = Plugin::options.opticalCompose.load(std::memory_order_relaxed);
+		desc.opticalComposeCrashLatched = (d.opticalLatch.decision == xefg_crash_latch::CrashLatchDecision::LatchedOff);
 
 		if (FAILED(xvk::CreateDevice(desc, IID_PPV_ARGS(&d.d3d))) || !d.d3d)
 		{
@@ -2433,8 +2536,20 @@ namespace
 			xvk::SetCoopMatrixParitySlot(d.d3d.Get(), pSlot);
 			++f.coopParitySeq;
 		}
+		if (d.d3d && !d.opticalLatchArmed && !d.opticalLatchCleared && xvk::IsOpticalComposeActive(d.d3d.Get()))
+		{
+			WriteOpticalCrashLatch(d.opticalLatch.Arm());
+			d.opticalLatchArmed = true;
+		}
 		const bool dotPortBegan = vkDotGate.active && xvk::BeginDotPort(f.list.Get(), vkDotGate.waveSize);
 		const xefgd_result_t result = CallXeFG("Execute", [&] { return XeFG::Execute(f.context, f.list.Get(), f.exec); });
+		if (d.opticalLatchArmed && !d.opticalLatchCleared && d.d3d &&
+		    xvk::OpticalComposeCommitCount(d.d3d.Get()) >= VulkanPolicy::kOpticalCrashLatchClearCommits)
+		{
+			DeleteOpticalCrashLatch();
+			d.opticalLatch.Reset();
+			d.opticalLatchCleared = true;
+		}
 		uint32_t dotPartsNow = 0u;
 		if (dotPortBegan)
 		{
@@ -3948,6 +4063,12 @@ namespace
 				xefg_wmma::ReleasePaddedSplats(gDevice.d3d.Get());
 			}
 			xefg_dp4a_perf::NotifyCleanExit();
+			if (gDevice.opticalLatchArmed && !gDevice.opticalLatchCleared)
+			{
+				DeleteOpticalCrashLatch();
+				gDevice.opticalLatch.Reset();
+				gDevice.opticalLatchCleared = true;
+			}
 			if (!gDevice.retiredFeatures.empty())
 				Log::Warn("Vulkan Shutdown: exit retire left fences_pending={}", gDevice.retiredFeatures.size());
 
@@ -4196,5 +4317,29 @@ VulkanRuntime::DeltaWarpStatus VulkanRuntime::GetDeltaWarpStatus()
 	status.evaluated = true;
 	status.active = xvk::IsDeltaWarpActive(dev.Get());
 	status.reason = xvk::DeltaWarpReason(dev.Get());
+	return status;
+}
+
+VulkanRuntime::OpticalComposeStatus VulkanRuntime::GetOpticalComposeStatus()
+{
+	Microsoft::WRL::ComPtr<ID3D12Device> dev;
+	{
+		std::scoped_lock lock(gStatusMutex);
+		dev = gStatusXvkDevice;
+	}
+	if (!dev)
+		return {};
+
+	const auto st = xvk::GetOpticalComposeStats(dev.Get());
+	OpticalComposeStatus status;
+	status.evaluated = true;
+	status.active = st.active;
+	status.reason = st.reason;
+	status.path = st.path;
+	status.compose = st.compose;
+	status.lastFlush = st.lastFlush;
+	status.committed = st.committed;
+	status.mapCommitted = st.mapCommitted;
+	status.flushed = st.flushed;
 	return status;
 }

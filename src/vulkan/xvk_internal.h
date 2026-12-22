@@ -8,6 +8,8 @@
 #include <windows.h>
 #include "xvk.h"
 #include "DeferredWindow.h"
+#include "VulkanPolicy.h"
+#include <set>
 #include "VulkanDp4aPolicy.h"
 #include "xvk_tensor.h"
 #include "xvk_coopmat.h"
@@ -249,6 +251,14 @@ public:
                         std::vector<uint8_t>& outRs, uint32_t& outLanes);
     bool InstallDeltaWarpFromDisk(std::string& outReason);
     bool RemoveOverride(const std::string& dxilSha);
+    struct OpticalProgramSet
+    {
+        bool loaded = false;
+        bool gpuVerified = false;
+        Program shaders[8]{};
+    };
+    bool LoadOpticalFromDisk(std::string& outReason);
+    const OpticalProgramSet& opticalPrograms() const noexcept { return opticalPrograms_; }
     size_t Size() const { return index_.size(); }
 private:
     struct DotVariantEntry
@@ -274,6 +284,7 @@ private:
     std::unordered_map<std::string, DotVariantEntry> dotVariants_;
     std::unordered_map<std::string, uint32_t> dotSpvShaToLanes_;
     VulkanDp4aPolicy::VulkanDotTables dotTables_{};
+    OpticalProgramSet opticalPrograms_{};
 };
 std::string Sha256(const void* data, size_t size);
 // Logs (once per program) and counts a pipeline that failed closed for a missing program.
@@ -294,6 +305,10 @@ struct Descriptor
     VkImageViewType viewType = VK_IMAGE_VIEW_TYPE_MAX_ENUM;
     VkImageView cudaArrayView = VK_NULL_HANDLE; // 2D twin as a one-layer array; owned/cached by resource
     uint32_t stride = 0;
+    VkFormat viewFormat = VK_FORMAT_UNDEFINED;
+    uint32_t baseMip = 0;
+    uint32_t baseLayer = 0;
+    bool defaultSwizzle = true;
 };
 
 // ------------------------------------------------------------------ resource descriptions
@@ -333,6 +348,10 @@ public:
     VkImageView View(VkFormat format, VkImageViewType type, VkImageAspectFlags aspect, uint32_t baseMip, uint32_t mips,
                      uint32_t baseLayer, uint32_t layers, VkImageUsageFlags usage);
     uint64_t size() const { return size_; }
+    Heap* heap() const noexcept { return heap_; }
+    uint64_t heapOffset() const noexcept { return heapOffset_; }
+    uint64_t memorySize() const noexcept { return memorySize_; }
+    bool isExternalImage() const noexcept { return !ownsImage_; }
     void NoteWrite() noexcept { writeGeneration_.fetch_add(1, std::memory_order_relaxed); }
     uint64_t CudaHandle(VkImageView view, bool storage, TensorRoute& route);
     uint64_t TensorShadow(VkCommandBuffer, uint64_t offset, uint64_t range, TensorRoute&, std::string& reason);
@@ -342,6 +361,8 @@ private:
     D3D12_HEAP_PROPERTIES heapProperties_;
     D3D12_HEAP_FLAGS heapFlags_;
     Heap* heap_ = nullptr;             // placed: referenced heap
+    uint64_t heapOffset_ = 0;
+    uint64_t memorySize_ = 0;          // VkMemoryRequirements::size (buffers and images)
     VkDeviceMemory ownMemory_ = VK_NULL_HANDLE;
     uint64_t ownMemoryBytes_ = 0;
     uint8_t ownMemoryBucket_ = 0;
@@ -359,6 +380,17 @@ private:
     std::map<std::pair<VkImageView, bool>, uint64_t> cudaHandles_;
     std::atomic<uint64_t> writeGeneration_{1};
 };
+
+inline bool Overlaps(const Resource* a, const Resource* b) noexcept
+{
+    if (!a || !b) return false;
+    if (a == b) return true;
+    if (a->image() && a->image() == b->image()) return true;
+    if (a->buffer() && a->buffer() == b->buffer()) return true;
+    return a->heap() && a->heap() == b->heap() &&
+           a->heapOffset() < b->heapOffset() + b->memorySize() &&
+           b->heapOffset() < a->heapOffset() + a->memorySize();
+}
 
 class Heap final : public DeviceChild<ID3D12Heap>
 {
@@ -455,11 +487,43 @@ public:
     FallbackFlowScale::ShaderKind flowKind() const noexcept { return flowKind_; }
     void SetFlowUpReplacement(std::unique_ptr<PipelineState> rep) noexcept { flowUpReplacement_ = std::move(rep); }
     PipelineState* flowUpReplacement() const noexcept { return flowUpReplacement_.get(); }
+
+    enum class OpticalRole : uint8_t { None = 0, Warp7423 = 1, Compose7475 = 2 };
+    struct OpticalPipeline
+    {
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        VkPipelineLayout layout = VK_NULL_HANDLE;
+        VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+        uint32_t pushConstantBytes = 0;
+        bool valid() const noexcept { return pipeline != VK_NULL_HANDLE && layout != VK_NULL_HANDLE; }
+    };
+    struct OpticalVariants
+    {
+        Device* owner = nullptr;
+        // 7423 warp variants
+        OpticalPipeline motionWarp{};
+        OpticalPipeline motionMap{};
+        OpticalPipeline mapWarp{};
+        OpticalPipeline mapWarpHdr{};
+        VkSampler mapClampSampler = VK_NULL_HANDLE; // cached by device
+        // 7475 compose variants
+        OpticalPipeline compose{};
+        OpticalPipeline composeMap{};
+        OpticalPipeline composeQuads{};
+        OpticalPipeline composeMapRounded{};
+        ~OpticalVariants();
+    };
+    void SetOpticalRole(OpticalRole role) noexcept { opticalRole_ = role; }
+    OpticalRole opticalRole() const noexcept { return opticalRole_; }
+    void SetOpticalVariants(std::unique_ptr<OpticalVariants> v) noexcept { opticalVariants_ = std::move(v); }
+    OpticalVariants* opticalVariants() const noexcept { return opticalVariants_.get(); }
 private:
     uint64_t programKey_ = 0; // first 16 hex digits of the program's SHA-256 (pass timing)
     uint8_t tensorLayer_{};
     FallbackFlowScale::ShaderKind flowKind_{FallbackFlowScale::ShaderKind::None};
     std::unique_ptr<PipelineState> flowUpReplacement_;
+    OpticalRole opticalRole_{OpticalRole::None};
+    std::unique_ptr<OpticalVariants> opticalVariants_;
     VkPipeline pipeline_ = VK_NULL_HANDLE;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout setLayout_ = VK_NULL_HANDLE;
@@ -675,6 +739,7 @@ public:
     bool inDotPortCallback() const noexcept { return inDotPortCallback_; }
     Device* ownerDevice() const noexcept { return device_; }
     void DispatchFromDotPort(UINT x, UINT y, UINT z);
+    void FlushWindow(const char* reason);
 
 private:
     struct SkippedDispatch
@@ -694,6 +759,11 @@ private:
         bool isUav = false;
         VkDescriptorImageInfo image{};
         VkDescriptorBufferInfo buffer{};
+        VkFormat viewFormat = VK_FORMAT_UNDEFINED;
+        VkImageViewType viewType = VK_IMAGE_VIEW_TYPE_MAX_ENUM;
+        uint32_t baseMip = 0;
+        uint32_t baseLayer = 0;
+        bool defaultSwizzle = true;
     };
     struct ResolvedDispatch
     {
@@ -720,7 +790,6 @@ private:
     void EmitDispatch(const ResolvedDispatch& rd, bool forceState = false);
     void EmitBarrier(const VkMemoryBarrier2& memory, bool lockRecording = false);
     void EmitOrDeferBarrier(const VkMemoryBarrier2& memory, bool lockRecording = false);
-    void FlushWindow(const char* reason);
     void Fail(const char* what);
     void Barrier();
     void ClearUav(Resource* resource, D3D12_CPU_DESCRIPTOR_HANDLE cpu, const VkClearColorValue& value, uint32_t fillValue);
@@ -740,7 +809,41 @@ private:
     std::vector<SkippedDispatch> skippedDispatches_;
     bool dotPortActive_ = false;
     bool inDotPortCallback_ = false;
+    void DiscardWindow(const char* reason);
+    void ReleaseWindowRefs() noexcept;
+    bool TryOpenOpticalWindow(const ResolvedDispatch& rd);
+    bool CheckWindowDispatchConflict(const ResolvedDispatch& rd);
+    bool TryCommitOpticalComposition(const ResolvedDispatch& rd);
+    void CheckAndUpdateStaleOnDispatch(const ResolvedDispatch& rd);
+
     DeferredWindow<ResolvedDispatch, DeferredBarrier> window_;
+    struct OpticalWindowState
+    {
+        PipelineState* warpPso = nullptr; // AddRef'd while open
+        bool hasMap = false;
+        Resource* flow = nullptr;         // AddRef'd
+        Resource* frameA = nullptr;       // AddRef'd
+        Resource* frameB = nullptr;       // AddRef'd
+        Resource* motion = nullptr;       // AddRef'd (optional)
+        Resource* noise = nullptr;        // AddRef'd (optional)
+        Resource* u[4]{};                 // AddRef'd u1..u4
+        Resource* map0 = nullptr;         // AddRef'd
+        Resource* map1 = nullptr;         // AddRef'd
+        VulkanPolicy::OpticalResourceDesc flowDesc{};
+        VulkanPolicy::OpticalResourceDesc frameADesc{};
+        VulkanPolicy::OpticalResourceDesc frameBDesc{};
+        VulkanPolicy::OpticalResourceDesc motionDesc{};
+        VulkanPolicy::OpticalResourceDesc noiseDesc{};
+        VulkanPolicy::OpticalResourceDesc uDesc[4]{};
+        VulkanPolicy::OpticalResourceDesc map0Desc{};
+        VulkanPolicy::OpticalResourceDesc map1Desc{};
+        VkDescriptorImageInfo map0Srv{};
+        VkDescriptorImageInfo map1Srv{};
+        VkDescriptorImageInfo map0Uav{};
+        VkDescriptorImageInfo map1Uav{};
+        uint32_t warpW = 0, warpH = 0;
+        std::vector<VkImage> writtenImages;
+    } optWin_;
 };
 
 // ------------------------------------------------------------------ device
@@ -762,6 +865,26 @@ public:
     const char* DotSupportReason() const noexcept;
     bool IsDeltaWarpActive() const noexcept { return deltaWarpActive_.load(std::memory_order_acquire); }
     std::string DeltaWarpReason() const;
+    bool IsOpticalComposeActive() const noexcept { return opticalComposeActive_.load(std::memory_order_acquire); }
+    bool opticalForceRounded() const noexcept { return opticalForceRounded_; }
+    bool IsOpticalMapEnabled() const noexcept { return !opticalMapFailed_.load(std::memory_order_acquire); }
+    void MarkOpticalMapFailed() noexcept { opticalMapFailed_.store(true, std::memory_order_release); }
+    void DisableOpticalCompose(const char* reason, uint64_t programKey = 0);
+    bool CreateOpticalPipeline(const Program& prog, PipelineState::OpticalPipeline& out);
+    bool EnsureOpticalMapImages(uint32_t mW, uint32_t mH, Resource*& outMap0, Resource*& outMap1);
+    void SetActiveWindowList(CommandList* list) noexcept;
+    void ClearActiveWindowList(CommandList* list) noexcept;
+    void FlushActiveWindowOnCurrentThread(const char* reason);
+    void OnImageDestroyed(VkImage image) noexcept;
+    void MarkOpticalStaleImages(const VkImage images[4]);
+    void ClearOpticalStaleImage(VkImage image) noexcept;
+    bool IsOpticalStaleImage(VkImage image) const noexcept;
+    void LogOpticalSkipOnce(const char* stage, const char* reason);
+    void NoteOpticalWarpSeen();
+    void NoteOpticalFlush(const char* reason);
+    void NoteOpticalCommit(bool usedMap, const char* composeMode, bool hdr, uint32_t w, uint32_t h, uint32_t steps);
+    uint64_t OpticalComposeCommitCount() const noexcept { return opticalCommitted_.load(std::memory_order_relaxed); }
+    OpticalComposeStats GetOpticalComposeStats() const;
     VulkanDp4aPolicy::SelfTestState DotSelfTestState() const noexcept;
     ProgramSet& programs() noexcept { return programs_; }
     const ProgramSet& programs() const noexcept { return programs_; }
@@ -932,6 +1055,7 @@ private:
     void WaiterThread();
     void InitDotSupportAndSelfTest(VkQueue selfTestQueue);
     void InitDeltaWarpOverride();
+    void InitOpticalCompose();
     bool RunDotSelfTestSync(VkQueue queue, uint32_t waveSize,
                             const std::vector<uint32_t>& convSpv, const std::vector<uint8_t>& convRs,
                             const std::vector<uint32_t>& unetSpv, const std::vector<uint8_t>& unetRs,
@@ -996,6 +1120,35 @@ private:
     std::atomic<bool> deltaWarpActive_{false};
     mutable std::mutex deltaWarpMutex_;
     std::string deltaWarpReason_ = "not_initialized";
+    bool storageImageExtendedFormatsEnabled_ = false;
+    bool opticalComposeEnabled_ = true;
+    bool opticalComposeCrashLatched_ = false;
+    bool opticalGpuVerified_ = false;
+    bool opticalForceRounded_ = false;
+    uint32_t maxPushDescriptors_ = 0u;
+    std::atomic<bool> opticalComposeActive_{false};
+    std::atomic<bool> opticalMapFailed_{false};
+    mutable std::mutex opticalMutex_;
+    std::string opticalReason_ = "not_initialized";
+    std::string opticalPath_;
+    std::string opticalComposeMode_;
+    std::string opticalLastFlush_;
+    uint32_t opticalPathLogCount_ = 0;
+    std::set<std::string> opticalSkipLogged_;
+    std::atomic<uint64_t> opticalWarpSeen_{0};
+    std::atomic<uint64_t> opticalCommitted_{0};
+    std::atomic<uint64_t> opticalMapCommitted_{0};
+    std::atomic<uint64_t> opticalFlushed_{0};
+    mutable std::mutex opticalStaleMutex_;
+    VulkanPolicy::OpticalStaleTracker opticalStale_;
+    std::mutex opticalMapMutex_;
+    Resource* opticalMap0_ = nullptr;
+    Resource* opticalMap1_ = nullptr;
+    uint32_t opticalMapW_ = 0;
+    uint32_t opticalMapH_ = 0;
+    std::mutex activeWindowMutex_;
+    CommandList* activeWindowList_ = nullptr;
+    std::thread::id activeWindowThread_{};
 
     // vkprov.1: recorded mode. One queue-less slot carries the progress timeline; each ended recording is an epoch
     // whose event, set by the GPU at the end of the caller's command buffer, moves the timeline to its value.

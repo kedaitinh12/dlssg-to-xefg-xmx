@@ -105,6 +105,7 @@ Resource::Resource(Device* device, const D3D12_RESOURCE_DESC& desc, const D3D12_
 Resource::~Resource()
 {
     if (va_) device_->FreeVa(va_);
+    if (image_) device_->OnImageDestroyed(image_);
     std::vector<VkImageView> views;
     for (auto& [key, view] : views_) views.push_back(view);
     Device* owner = device_;
@@ -147,6 +148,7 @@ HRESULT Resource::Init(Heap* placedHeap, UINT64 placedOffset)
                 gpu.vendorID, gpu.deviceID, requirements.size, requirements.alignment);
         }
         size_ = desc_.Width;
+        memorySize_ = requirements.size;
     } else {
         VkImageCreateInfo info{};
         if (!ImageCreateInfo(desc_, info, format)) return E_INVALIDARG;
@@ -161,6 +163,7 @@ HRESULT Resource::Init(Heap* placedHeap, UINT64 placedOffset)
         if (vk.vkCreateImage(device, &info, nullptr, &image_) != VK_SUCCESS) return E_OUTOFMEMORY;
         vk.vkGetImageMemoryRequirements(device, image_, &requirements);
         size_ = requirements.size;
+        memorySize_ = requirements.size;
     }
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkDeviceSize offset = 0;
@@ -177,6 +180,7 @@ HRESULT Resource::Init(Heap* placedHeap, UINT64 placedOffset)
         heap_->AddRef();
         memory = placedHeap->memory();
         offset = placedOffset;
+        heapOffset_ = placedOffset;
         hostBase = placedHeap->mapped();
     } else {
         uint32_t type = 0;

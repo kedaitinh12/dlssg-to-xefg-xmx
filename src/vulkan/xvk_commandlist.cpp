@@ -1,6 +1,7 @@
 #include "xvk_internal.h"
 #include "../Log.h"
 #include "../MfgPort/Dp4aNetworkPort.h"
+#include "../MfgPort/Cuda/cuda_route.h"
 
 namespace xvk {
 
@@ -65,7 +66,11 @@ private:
 };
 } // namespace
 
-CommandList::~CommandList() = default;
+CommandList::~CommandList()
+{
+    ReleaseWindowRefs();
+    if (device_) device_->ClearActiveWindowList(this);
+}
 
 HRESULT STDMETHODCALLTYPE CommandList::QueryInterface(REFIID riid, void** out)
 {
@@ -74,6 +79,7 @@ HRESULT STDMETHODCALLTYPE CommandList::QueryInterface(REFIID riid, void** out)
 
 void CommandList::Fail(const char* what)
 {
+    FlushWindow("fail");
     if (!failed_) Log("command list error: %s", what);
     failed_ = true;
 }
@@ -81,6 +87,7 @@ void CommandList::Fail(const char* what)
 HRESULT CommandList::Begin(CommandAllocator* allocator)
 {
     if (!allocator) return E_INVALIDARG;
+    if (window_.IsOpen()) DiscardWindow("stale_begin");
     if (device_->recorded()) {
         // vkprov.1: straight into the open recording (begun and ended by its owner, never here).
         buffer_ = device_->RecordingBuffer();
@@ -122,6 +129,7 @@ HRESULT CommandList::Begin(CommandAllocator* allocator)
 HRESULT STDMETHODCALLTYPE CommandList::Close()
 {
     if (!recording_) return E_FAIL;
+    FlushWindow("close");
     recording_ = false;
     if (!device_->recorded() && device_->vk().vkEndCommandBuffer(buffer_) != VK_SUCCESS) Fail("vkEndCommandBuffer");
     return failed_ ? E_INVALIDARG : S_OK;
@@ -355,6 +363,11 @@ bool CommandList::ResolveDispatch(UINT x, UINT y, UINT z, ResolvedDispatch& out)
             if (d.kind != DescriptorKind::SrvImage) { Fail("binding expects a texture SRV"); return false; }
             bv.isImage = true;
             bv.image = d.image;
+            bv.viewFormat = d.viewFormat;
+            bv.viewType = d.viewType;
+            bv.baseMip = d.baseMip;
+            bv.baseLayer = d.baseLayer;
+            bv.defaultSwizzle = d.defaultSwizzle;
             out.resources[count] = d.resource;
             break;
         case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
@@ -362,6 +375,11 @@ bool CommandList::ResolveDispatch(UINT x, UINT y, UINT z, ResolvedDispatch& out)
             bv.isImage = true;
             bv.isUav = true;
             bv.image = d.image;
+            bv.viewFormat = d.viewFormat;
+            bv.viewType = d.viewType;
+            bv.baseMip = d.baseMip;
+            bv.baseLayer = d.baseLayer;
+            bv.defaultSwizzle = d.defaultSwizzle;
             out.resources[count] = d.resource;
             break;
         case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
@@ -487,6 +505,7 @@ void CommandList::EmitDispatch(const ResolvedDispatch& rd, bool forceState)
         }
     }
     vk.vkCmdDispatch(buffer_, rd.x, rd.y, rd.z);
+    CheckAndUpdateStaleOnDispatch(rd);
 }
 
 void CommandList::EmitBarrier(const VkMemoryBarrier2& memory, bool lockRecording)
@@ -510,7 +529,78 @@ void CommandList::EmitOrDeferBarrier(const VkMemoryBarrier2& memory, bool lockRe
     EmitBarrier(memory, lockRecording);
 }
 
-void CommandList::FlushWindow(const char* /*reason*/)
+namespace {
+VulkanPolicy::OpticalResourceDesc MakeOpticalResourceDesc(const Resource* res,
+    VkFormat viewFormat = VK_FORMAT_UNDEFINED,
+    VkImageViewType viewType = VK_IMAGE_VIEW_TYPE_MAX_ENUM,
+    uint32_t baseMip = 0, uint32_t baseLayer = 0, bool defaultSwizzle = true) noexcept
+{
+    VulkanPolicy::OpticalResourceDesc d{};
+    if (!res) return d;
+    if (res->IsBuffer()) {
+        d.handle = res->buffer() ? reinterpret_cast<uint64_t>(res->buffer()) : reinterpret_cast<uint64_t>(res);
+        d.isBuffer = true;
+    } else {
+        d.handle = res->image() ? reinterpret_cast<uint64_t>(res->image()) : reinterpret_cast<uint64_t>(res);
+        d.isBuffer = false;
+        d.width = static_cast<uint32_t>(res->desc().Width);
+        d.height = res->desc().Height;
+        d.vkFormat = static_cast<uint32_t>(viewFormat != VK_FORMAT_UNDEFINED ? viewFormat : res->imageFormat());
+        d.viewType2d = (viewType == VK_IMAGE_VIEW_TYPE_2D);
+        d.baseMip = baseMip;
+        d.baseLayer = baseLayer;
+        d.defaultSwizzle = defaultSwizzle;
+        d.external = res->isExternalImage();
+    }
+    d.heap = res->heap() ? reinterpret_cast<uint64_t>(res->heap()) : 0ull;
+    d.heapOffset = res->heapOffset();
+    d.memorySize = res->memorySize();
+    return d;
+}
+
+template <class Rd>
+int FindBindingIndex(const Rd& rd, uint32_t binding) noexcept
+{
+    for (uint32_t i = 0; i < rd.bindingCount; ++i) {
+        if (rd.bindings[i].binding == binding) return static_cast<int>(i);
+    }
+    return -1;
+}
+} // namespace
+
+void CommandList::ReleaseWindowRefs() noexcept
+{
+    auto releaseRes = [](Resource*& r) {
+        if (r) { r->Release(); r = nullptr; }
+    };
+    if (optWin_.warpPso) { optWin_.warpPso->Release(); optWin_.warpPso = nullptr; }
+    releaseRes(optWin_.flow);
+    releaseRes(optWin_.frameA);
+    releaseRes(optWin_.frameB);
+    releaseRes(optWin_.motion);
+    releaseRes(optWin_.noise);
+    for (int i = 0; i < 4; ++i) releaseRes(optWin_.u[i]);
+    releaseRes(optWin_.map0);
+    releaseRes(optWin_.map1);
+    optWin_.hasMap = false;
+    optWin_.warpW = 0;
+    optWin_.warpH = 0;
+    optWin_.writtenImages.clear();
+}
+
+void CommandList::DiscardWindow(const char* reason)
+{
+    if (!window_.IsOpen()) return;
+    Log("optical_compose: discarding open window (%s, steps=%zu)", reason ? reason : "unknown", window_.Size());
+    window_.Discard();
+    ReleaseWindowRefs();
+    device_->ClearActiveWindowList(this);
+    device_->NoteOpticalFlush(reason ? reason : "discard");
+    boundPipeline_ = VK_NULL_HANDLE;
+    constantsDirty_ = 0xFFFFu;
+}
+
+void CommandList::FlushWindow(const char* reason)
 {
     if (!window_.IsOpen()) return;
     struct FlushSink
@@ -520,14 +610,462 @@ void CommandList::FlushWindow(const char* /*reason*/)
         void EmitBarrier(const DeferredBarrier& b) { self->EmitBarrier(b.memory, b.lockRecording); }
     } sink{this};
     window_.Flush(sink);
+    ReleaseWindowRefs();
+    device_->ClearActiveWindowList(this);
+    device_->NoteOpticalFlush(reason);
     boundPipeline_ = VK_NULL_HANDLE;
     constantsDirty_ = 0xFFFFu;
 }
 
+void CommandList::CheckAndUpdateStaleOnDispatch(const ResolvedDispatch& rd)
+{
+    if (!device_->IsOpticalComposeActive()) return;
+    for (uint32_t i = 0; i < rd.bindingCount; ++i) {
+        const auto& bv = rd.bindings[i];
+        Resource* res = rd.resources[i];
+        if (!bv.isImage || !res || res->IsBuffer() || !res->image()) continue;
+        if (bv.isUav) {
+            device_->ClearOpticalStaleImage(res->image());
+        } else if (bv.type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) {
+            if (device_->IsOpticalStaleImage(res->image())) {
+                device_->DisableOpticalCompose("stale_read", rd.programKey);
+                return;
+            }
+        }
+    }
+}
+
+bool CommandList::TryOpenOpticalWindow(const ResolvedDispatch& rd)
+{
+    auto* variants = pso_->opticalVariants();
+    if (!variants || !variants->motionWarp.valid()) return false;
+
+    const int iFlow = FindBindingIndex(rd, 0);
+    const int iFrameA = FindBindingIndex(rd, 2);
+    const int iFrameB = FindBindingIndex(rd, 3);
+    const int iMv = FindBindingIndex(rd, 4);
+    const int iDepth = FindBindingIndex(rd, 5);
+    const int iNoise = FindBindingIndex(rd, 6);
+    const int iProj = FindBindingIndex(rd, 8);
+    const int iU0 = FindBindingIndex(rd, 64);
+    const int iU[4] = {
+        FindBindingIndex(rd, 65),
+        FindBindingIndex(rd, 66),
+        FindBindingIndex(rd, 67),
+        FindBindingIndex(rd, 68),
+    };
+    const int iS0 = FindBindingIndex(rd, 192);
+    if (iFlow < 0 || iFrameA < 0 || iFrameB < 0 || iU0 < 0 || iS0 < 0 ||
+        iU[0] < 0 || iU[1] < 0 || iU[2] < 0 || iU[3] < 0) {
+        device_->LogOpticalSkipOnce("warp", "missing_binding");
+        return false;
+    }
+
+    auto descOf = [&](int idx) -> VulkanPolicy::OpticalResourceDesc {
+        if (idx < 0) return {};
+        const auto& bv = rd.bindings[idx];
+        return MakeOpticalResourceDesc(rd.resources[idx], bv.viewFormat, bv.viewType,
+                                       bv.baseMip, bv.baseLayer, bv.defaultSwizzle);
+    };
+
+    VulkanPolicy::OpticalWarpInputs win{};
+    win.x = rd.x; win.y = rd.y; win.z = rd.z;
+    win.w = rd.push.data();
+    win.pushWords = rd.pushBytes / 4u;
+    win.flow = descOf(iFlow);
+    win.frameA = descOf(iFrameA);
+    win.frameB = descOf(iFrameB);
+    win.u0 = descOf(iU0);
+    for (int i = 0; i < 4; ++i) win.u[i] = descOf(iU[i]);
+
+    const auto warpCheck = VulkanPolicy::CheckOpticalWarp(win);
+    if (!warpCheck.ok) {
+        device_->LogOpticalSkipOnce("warp", warpCheck.reason);
+        return false;
+    }
+
+    // Check optional motion map path and allocate map images BEFORE opening the window (W1c-B §4).
+    bool useMap = false;
+    Resource* map0 = nullptr;
+    Resource* map1 = nullptr;
+    VkDescriptorImageInfo map0Srv{}, map1Srv{}, map0Uav{}, map1Uav{};
+    const bool mapPipelinesReady = device_->IsOpticalMapEnabled() &&
+        variants->motionMap.valid() && variants->mapWarp.valid() &&
+        variants->mapWarpHdr.valid() && variants->mapClampSampler != VK_NULL_HANDLE;
+
+    VulkanPolicy::OpticalMotionMapInputs minp{};
+    minp.w = rd.push.data();
+    minp.pushWords = rd.pushBytes / 4u;
+    minp.pipelinesReady = mapPipelinesReady;
+    minp.mapImagesReady = true; // checked after EnsureOpticalMapImages
+    minp.motion = descOf(iMv);
+    minp.depth = descOf(iDepth);
+    minp.noise = descOf(iNoise);
+    minp.proj = descOf(iProj);
+
+    const auto mapPreCheck = VulkanPolicy::CheckMotionMap(minp);
+    if (mapPreCheck.ok) {
+        if (device_->EnsureOpticalMapImages(rd.push[12], rd.push[13], map0, map1) && map0 && map1) {
+            VkImageView m0s = map0->View(VK_FORMAT_R32_UINT, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1, VK_IMAGE_USAGE_SAMPLED_BIT);
+            VkImageView m0u = map0->View(VK_FORMAT_R32_UINT, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1, VK_IMAGE_USAGE_STORAGE_BIT);
+            VkImageView m1s = map1->View(VK_FORMAT_R32G32_UINT, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1, VK_IMAGE_USAGE_SAMPLED_BIT);
+            VkImageView m1u = map1->View(VK_FORMAT_R32G32_UINT, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1, VK_IMAGE_USAGE_STORAGE_BIT);
+            if (m0s && m0u && m1s && m1u) {
+                map0Srv = {VK_NULL_HANDLE, m0s, VK_IMAGE_LAYOUT_GENERAL};
+                map0Uav = {VK_NULL_HANDLE, m0u, VK_IMAGE_LAYOUT_GENERAL};
+                map1Srv = {VK_NULL_HANDLE, m1s, VK_IMAGE_LAYOUT_GENERAL};
+                map1Uav = {VK_NULL_HANDLE, m1u, VK_IMAGE_LAYOUT_GENERAL};
+                useMap = true;
+            } else {
+                device_->MarkOpticalMapFailed();
+                device_->LogOpticalSkipOnce("map", "map_view_failed");
+            }
+        } else {
+            device_->LogOpticalSkipOnce("map", "no_map_images");
+        }
+    } else {
+        device_->LogOpticalSkipOnce("map", mapPreCheck.reason);
+    }
+
+    if (!window_.Open(rd)) return false;
+
+    optWin_.warpPso = pso_;
+    optWin_.warpPso->AddRef();
+    optWin_.hasMap = useMap;
+    optWin_.warpW = rd.push[38];
+    optWin_.warpH = rd.push[39];
+    optWin_.flow = rd.resources[iFlow]; optWin_.flow->AddRef();
+    optWin_.frameA = rd.resources[iFrameA]; optWin_.frameA->AddRef();
+    optWin_.frameB = rd.resources[iFrameB]; optWin_.frameB->AddRef();
+    optWin_.flowDesc = win.flow;
+    optWin_.frameADesc = win.frameA;
+    optWin_.frameBDesc = win.frameB;
+    for (int i = 0; i < 4; ++i) {
+        optWin_.u[i] = rd.resources[iU[i]];
+        optWin_.u[i]->AddRef();
+        optWin_.uDesc[i] = win.u[i];
+    }
+    if (useMap) {
+        optWin_.motion = rd.resources[iMv]; optWin_.motion->AddRef();
+        optWin_.noise = rd.resources[iNoise]; optWin_.noise->AddRef();
+        optWin_.motionDesc = minp.motion;
+        optWin_.noiseDesc = minp.noise;
+        optWin_.map0 = map0; optWin_.map0->AddRef();
+        optWin_.map1 = map1; optWin_.map1->AddRef();
+        optWin_.map0Desc = MakeOpticalResourceDesc(map0);
+        optWin_.map1Desc = MakeOpticalResourceDesc(map1);
+        optWin_.map0Srv = map0Srv;
+        optWin_.map1Srv = map1Srv;
+        optWin_.map0Uav = map0Uav;
+        optWin_.map1Uav = map1Uav;
+    }
+    optWin_.writtenImages.clear();
+    device_->SetActiveWindowList(this);
+    return true;
+}
+
+bool CommandList::CheckWindowDispatchConflict(const ResolvedDispatch& rd)
+{
+    for (uint32_t i = 0; i < rd.bindingCount; ++i) {
+        const auto& bv = rd.bindings[i];
+        if (bv.type == VK_DESCRIPTOR_TYPE_SAMPLER) continue;
+        Resource* res = rd.resources[i];
+        if (!res) {
+            FlushWindow("conflict_unknown");
+            return true;
+        }
+        // Any access to u1..u4
+        for (int u = 0; u < 4; ++u) {
+            if (Overlaps(res, optWin_.u[u])) {
+                FlushWindow("conflict_warp_image");
+                return true;
+            }
+        }
+        // Any access to map images
+        if (optWin_.hasMap && (Overlaps(res, optWin_.map0) || Overlaps(res, optWin_.map1))) {
+            FlushWindow("conflict_unknown");
+            return true;
+        }
+        // UAV writes to flow, frameA, frameB
+        if (bv.isUav) {
+            if (Overlaps(res, optWin_.flow) || Overlaps(res, optWin_.frameA) || Overlaps(res, optWin_.frameB)) {
+                FlushWindow("conflict_source");
+                return true;
+            }
+            // UAV writes to motion or noise: drop map path, keep window open (W1c-B §5.2)
+            if (optWin_.hasMap && (Overlaps(res, optWin_.motion) || Overlaps(res, optWin_.noise))) {
+                optWin_.hasMap = false;
+            }
+        }
+    }
+    return false;
+}
+
+bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
+{
+    auto* compVar = pso_->opticalVariants();
+    auto* warpVar = optWin_.warpPso ? optWin_.warpPso->opticalVariants() : nullptr;
+    if (!compVar || !warpVar || !compVar->compose.valid() || !warpVar->motionWarp.valid()) {
+        device_->LogOpticalSkipOnce("composition", "no_pipeline");
+        return false;
+    }
+
+    const int iT0 = FindBindingIndex(rd, 0);
+    const int iT[4] = {
+        FindBindingIndex(rd, 1),
+        FindBindingIndex(rd, 2),
+        FindBindingIndex(rd, 3),
+        FindBindingIndex(rd, 4),
+    };
+    const int iOut = FindBindingIndex(rd, 64);
+    if (iT0 < 0 || iOut < 0 || iT[0] < 0 || iT[1] < 0 || iT[2] < 0 || iT[3] < 0) {
+        device_->LogOpticalSkipOnce("composition", "missing_binding");
+        return false;
+    }
+
+    auto descOf = [&](int idx) -> VulkanPolicy::OpticalResourceDesc {
+        if (idx < 0) return {};
+        const auto& bv = rd.bindings[idx];
+        return MakeOpticalResourceDesc(rd.resources[idx], bv.viewFormat, bv.viewType,
+                                       bv.baseMip, bv.baseLayer, bv.defaultSwizzle);
+    };
+
+    bool t0Written = false;
+    if (Resource* t0Res = rd.resources[iT0]; t0Res && !t0Res->IsBuffer() && t0Res->image()) {
+        const VkImage img = t0Res->image();
+        for (VkImage w : optWin_.writtenImages) {
+            if (w == img) { t0Written = true; break; }
+        }
+    }
+
+    bool useMap = optWin_.hasMap && compVar->composeMap.valid();
+    if (useMap && device_->opticalForceRounded() && !compVar->composeMapRounded.valid())
+        useMap = false;
+
+    VulkanPolicy::OpticalComposeInputs cinp{};
+    cinp.x = rd.x; cinp.y = rd.y; cinp.z = rd.z;
+    cinp.c = rd.push.data();
+    cinp.pushWords = rd.pushBytes / 4u;
+    cinp.warpW = optWin_.warpW;
+    cinp.warpH = optWin_.warpH;
+    for (int i = 0; i < 4; ++i) {
+        cinp.warpU[i] = optWin_.uDesc[i];
+        cinp.compT[i] = descOf(iT[i]);
+    }
+    cinp.t0WrittenInWindow = t0Written;
+    cinp.outU0 = descOf(iOut);
+    cinp.flow = optWin_.flowDesc;
+    cinp.frameA = optWin_.frameADesc;
+    cinp.frameB = optWin_.frameBDesc;
+    cinp.motion = optWin_.motionDesc;
+    cinp.noise = optWin_.noiseDesc;
+    cinp.map0 = optWin_.map0Desc;
+    cinp.map1 = optWin_.map1Desc;
+    cinp.useMap = useMap;
+
+    // Verify all required composition bindings exist in rd.
+    const uint32_t reqComp[] = {0, 5, 6, 7, 8, 9, 10, 11, 12, 64};
+    bool allValid = true;
+    for (uint32_t b : reqComp) {
+        const int idx = FindBindingIndex(rd, b);
+        if (idx < 0 || !rd.resources[idx]) { allValid = false; break; }
+    }
+    cinp.otherBindingsValid = allValid;
+
+    const auto compCheck = VulkanPolicy::CheckOpticalComposition(cinp);
+    if (!compCheck.ok) {
+        device_->LogOpticalSkipOnce("composition", compCheck.reason);
+        return false;
+    }
+
+    const ResolvedDispatch& origWarp = window_.WarpDispatch();
+    auto copyFrom = [](ResolvedDispatch& dst, const ResolvedDispatch& src, uint32_t srcBind, uint32_t dstBind) -> bool {
+        const int idx = FindBindingIndex(src, srcBind);
+        if (idx < 0 || dst.bindingCount >= dst.bindings.size()) return false;
+        dst.bindings[dst.bindingCount] = src.bindings[idx];
+        dst.bindings[dst.bindingCount].binding = dstBind;
+        dst.resources[dst.bindingCount] = src.resources[idx];
+        ++dst.bindingCount;
+        return true;
+    };
+    auto addImg = [](ResolvedDispatch& dst, uint32_t bind, VkDescriptorType type, bool isUav,
+                     const VkDescriptorImageInfo& info, Resource* res) {
+        if (dst.bindingCount >= dst.bindings.size()) return;
+        auto& bv = dst.bindings[dst.bindingCount];
+        bv = {};
+        bv.binding = bind;
+        bv.type = type;
+        bv.isImage = true;
+        bv.isUav = isUav;
+        bv.image = info;
+        dst.resources[dst.bindingCount] = res;
+        ++dst.bindingCount;
+    };
+
+    DeferredWindow<ResolvedDispatch, DeferredBarrier>::Replacement rep{};
+    rep.hasMap = useMap;
+    const bool hdr = (origWarp.push[48] == 1u);
+    const char* composeMode = "pixels";
+
+    if (useMap) {
+        VkMemoryBarrier2 mapBar{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+        mapBar.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        mapBar.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        mapBar.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+        mapBar.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+                               VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+        rep.preMapBarrier = DeferredBarrier{mapBar, false};
+        rep.postMapBarrier = DeferredBarrier{mapBar, false};
+
+        // 1) DeltaMotionMap
+        rep.motionMap.pipeline = warpVar->motionMap.pipeline;
+        rep.motionMap.layout = warpVar->motionMap.layout;
+        rep.motionMap.programKey = 0x444D4D4150303031ull; // distinct key for DeltaMotionMap
+        rep.motionMap.stampKind = 0u;
+        VulkanPolicy::OpticalMotionMapGroups(origWarp.push[12], origWarp.push[13], rep.motionMap.x, rep.motionMap.y);
+        rep.motionMap.z = 1u;
+        rep.motionMap.pushBytes = 204u;
+        rep.motionMap.constantsParameter = -1;
+        memcpy(rep.motionMap.push.data(), origWarp.push.data(), 204u);
+        if (!copyFrom(rep.motionMap, origWarp, 4, 4) ||
+            !copyFrom(rep.motionMap, origWarp, 5, 5) ||
+            !copyFrom(rep.motionMap, origWarp, 8, 8)) {
+            return false;
+        }
+        addImg(rep.motionMap, 95, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, true, optWin_.map0Uav, optWin_.map0);
+        addImg(rep.motionMap, 96, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, true, optWin_.map1Uav, optWin_.map1);
+
+        // 2) DeltaWarpMap / DeltaWarpMapHdr
+        const auto& mwPipe = hdr ? warpVar->mapWarpHdr : warpVar->mapWarp;
+        rep.warp.pipeline = mwPipe.pipeline;
+        rep.warp.layout = mwPipe.layout;
+        rep.warp.programKey = origWarp.programKey;
+        rep.warp.stampKind = origWarp.stampKind;
+        rep.warp.x = origWarp.x; rep.warp.y = origWarp.y; rep.warp.z = origWarp.z;
+        rep.warp.pushBytes = 128u;
+        rep.warp.constantsParameter = -1;
+        VulkanPolicy::PackMapWarpConstants(origWarp.push.data(), rep.warp.push.data());
+        for (uint32_t b : {0u, 2u, 3u, 4u, 6u, 64u, 130u, 131u, 132u}) {
+            if (!copyFrom(rep.warp, origWarp, b, b)) return false;
+        }
+        addImg(rep.warp, 27, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, false, optWin_.map0Srv, optWin_.map0);
+        addImg(rep.warp, 28, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, false, optWin_.map1Srv, optWin_.map1);
+        addImg(rep.warp, 192, VK_DESCRIPTOR_TYPE_SAMPLER, false, {warpVar->mapClampSampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED}, nullptr);
+
+        // 3) DeltaComposeMap / DeltaComposeQuads / DeltaComposeMapRounded
+        const bool forceRounded = device_->opticalForceRounded();
+        const bool quadOk = !forceRounded &&
+            VulkanPolicy::OpticalComposeQuadAllowed(rd.push[14], rd.push[15], optWin_.warpW, optWin_.warpH) &&
+            compVar->composeQuads.valid();
+        const PipelineState::OpticalPipeline* cPipe = &compVar->composeMap;
+        uint32_t cx = rd.x, cy = rd.y;
+        bool isQuads = false;
+        if (forceRounded && compVar->composeMapRounded.valid()) {
+            cPipe = &compVar->composeMapRounded;
+            composeMode = "rounded";
+        } else if (quadOk) {
+            cPipe = &compVar->composeQuads;
+            VulkanPolicy::OpticalComposeQuadGroups(rd.x, rd.y, cx, cy);
+            composeMode = "quads";
+            isQuads = true;
+        } else {
+            cPipe = &compVar->composeMap;
+            composeMode = "pixels";
+        }
+        rep.compose.pipeline = cPipe->pipeline;
+        rep.compose.layout = cPipe->layout;
+        rep.compose.programKey = rd.programKey;
+        rep.compose.stampKind = rd.stampKind;
+        rep.compose.x = cx; rep.compose.y = cy; rep.compose.z = 1u;
+        rep.compose.pushBytes = 192u;
+        rep.compose.constantsParameter = -1;
+        VulkanPolicy::PackOpticalComposeMapConstants(rd.push.data(), origWarp.push.data(), rep.compose.push.data());
+        for (uint32_t b : {0u, 5u, 6u, 7u, 11u, 12u, 64u}) {
+            if (!copyFrom(rep.compose, rd, b, b)) return false;
+        }
+        if (!isQuads) {
+            for (uint32_t b : {8u, 9u, 10u}) {
+                if (!copyFrom(rep.compose, rd, b, b)) return false;
+            }
+        }
+        if (!copyFrom(rep.compose, origWarp, 0, 17) ||
+            !copyFrom(rep.compose, origWarp, 2, 20) ||
+            !copyFrom(rep.compose, origWarp, 3, 21) ||
+            !copyFrom(rep.compose, origWarp, 4, 29) ||
+            !copyFrom(rep.compose, origWarp, 6, 31)) {
+            return false;
+        }
+        addImg(rep.compose, 27, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, false, optWin_.map0Srv, optWin_.map0);
+        addImg(rep.compose, 28, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, false, optWin_.map1Srv, optWin_.map1);
+        addImg(rep.compose, 192, VK_DESCRIPTOR_TYPE_SAMPLER, false, {warpVar->mapClampSampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED}, nullptr);
+    } else {
+        // Motion-only path: DeltaWarpMotion + DeltaCompose
+        rep.warp.pipeline = warpVar->motionWarp.pipeline;
+        rep.warp.layout = warpVar->motionWarp.layout;
+        rep.warp.programKey = origWarp.programKey;
+        rep.warp.stampKind = origWarp.stampKind;
+        rep.warp.x = origWarp.x; rep.warp.y = origWarp.y; rep.warp.z = origWarp.z;
+        rep.warp.pushBytes = 204u;
+        rep.warp.constantsParameter = -1;
+        memcpy(rep.warp.push.data(), origWarp.push.data(), 204u);
+        for (uint32_t b : {0u, 2u, 3u, 4u, 5u, 6u, 8u, 64u, 67u, 68u, 130u, 131u, 132u, 192u}) {
+            if (!copyFrom(rep.warp, origWarp, b, b)) return false;
+        }
+
+        rep.compose.pipeline = compVar->compose.pipeline;
+        rep.compose.layout = compVar->compose.layout;
+        rep.compose.programKey = rd.programKey;
+        rep.compose.stampKind = rd.stampKind;
+        rep.compose.x = rd.x; rep.compose.y = rd.y; rep.compose.z = 1u;
+        rep.compose.pushBytes = 160u;
+        rep.compose.constantsParameter = -1;
+        VulkanPolicy::PackOpticalComposeConstants(rd.push.data(), origWarp.push.data(), rep.compose.push.data());
+        for (uint32_t b : {0u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 64u}) {
+            if (!copyFrom(rep.compose, rd, b, b)) return false;
+        }
+        if (!copyFrom(rep.compose, origWarp, 0, 17) ||
+            !copyFrom(rep.compose, origWarp, 2, 20) ||
+            !copyFrom(rep.compose, origWarp, 3, 21) ||
+            !copyFrom(rep.compose, origWarp, 192, 192)) {
+            return false;
+        }
+        composeMode = "pixels";
+    }
+
+    const uint32_t stepCount = static_cast<uint32_t>(window_.Size());
+    const uint32_t commitW = optWin_.warpW;
+    const uint32_t commitH = optWin_.warpH;
+    VkImage staleImages[4]{
+        optWin_.u[0] ? optWin_.u[0]->image() : VK_NULL_HANDLE,
+        optWin_.u[1] ? optWin_.u[1]->image() : VK_NULL_HANDLE,
+        useMap && optWin_.u[2] ? optWin_.u[2]->image() : VK_NULL_HANDLE,
+        useMap && optWin_.u[3] ? optWin_.u[3]->image() : VK_NULL_HANDLE,
+    };
+
+    struct CommitSink
+    {
+        CommandList* self;
+        void EmitDispatch(const ResolvedDispatch& d) { self->EmitDispatch(d, /*forceState=*/true); }
+        void EmitBarrier(const DeferredBarrier& b) { self->EmitBarrier(b.memory, b.lockRecording); }
+    } sink{this};
+    window_.Commit(sink, rep);
+    ReleaseWindowRefs();
+    device_->ClearActiveWindowList(this);
+    boundPipeline_ = VK_NULL_HANDLE;
+    constantsDirty_ = 0xFFFFu;
+    device_->MarkOpticalStaleImages(staleImages);
+    device_->NoteOpticalCommit(useMap, composeMode, hdr, commitW, commitH, stepCount);
+    return true;
+}
+
 void CommandList::DispatchRaw(UINT x, UINT y, UINT z)
 {
+    if (window_.IsOpen() && device_->tensor().active() && xefg_cuda::LayerEnabled(pso_->tensorLayer()))
+        FlushWindow("tensor");
     if (device_->tensor().TryLaunch(*device_, buffer_, pso_->tensorLayer(), tables_[0], tables_[1], constants_[2].data(), constantMasks_[2], x, y, z))
     { boundPipeline_ = VK_NULL_HANDLE; return; }
+    if (window_.IsOpen() && device_->coopmat().active() && xefg_cuda::CoopMatrixLayerEnabled(pso_->tensorLayer()))
+        FlushWindow("tensor");
     if (device_->coopmat().TryLaunch(*device_, buffer_, pso_->tensorLayer(), *pso_, tables_, constants_, constantMasks_, x, y, z))
     {
         boundPipeline_ = VK_NULL_HANDLE;
@@ -538,6 +1076,43 @@ void CommandList::DispatchRaw(UINT x, UINT y, UINT z)
     }
     ResolvedDispatch rd;
     if (!ResolveDispatch(x, y, z, rd)) return;
+
+    const auto role = pso_->opticalRole();
+    if (role == PipelineState::OpticalRole::Warp7423) {
+        device_->NoteOpticalWarpSeen();
+        if (window_.IsOpen()) FlushWindow("second_warp");
+        if (device_->IsOpticalComposeActive() && TryOpenOpticalWindow(rd))
+            return;
+        EmitDispatch(rd, /*forceState=*/false);
+        return;
+    }
+
+    if (window_.IsOpen()) {
+        if (role == PipelineState::OpticalRole::Compose7475) {
+            if (TryCommitOpticalComposition(rd))
+                return;
+            FlushWindow("no_match");
+            EmitDispatch(rd, /*forceState=*/false);
+            return;
+        }
+        if (CheckWindowDispatchConflict(rd)) {
+            EmitDispatch(rd, /*forceState=*/false);
+            return;
+        }
+        if (!window_.Push(rd)) {
+            FlushWindow("too_long");
+            EmitDispatch(rd, /*forceState=*/false);
+            return;
+        }
+        for (uint32_t i = 0; i < rd.bindingCount; ++i) {
+            if (rd.bindings[i].isImage && rd.bindings[i].isUav && rd.resources[i] &&
+                !rd.resources[i]->IsBuffer() && rd.resources[i]->image()) {
+                optWin_.writtenImages.push_back(rd.resources[i]->image());
+            }
+        }
+        return;
+    }
+
     EmitDispatch(rd, /*forceState=*/false);
 }
 
@@ -598,6 +1173,7 @@ void STDMETHODCALLTYPE CommandList::ResourceBarrier(UINT count, const D3D12_RESO
     if (!recording_ || failed_ || !count || !barriers) return;
     VkMemoryBarrier2 memory{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
     bool needed = false;
+    bool hasAliasing = false;
     for (UINT i = 0; i < count; ++i) {
         const auto& b = barriers[i];
         switch (b.Type) {
@@ -622,6 +1198,7 @@ void STDMETHODCALLTYPE CommandList::ResourceBarrier(UINT count, const D3D12_RESO
             needed = true;
             break;
         default:   // aliasing: everything
+            hasAliasing = true;
             memory.srcStageMask |= VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
             memory.srcAccessMask |= VK_ACCESS_2_MEMORY_WRITE_BIT;
             memory.dstStageMask |= VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -631,12 +1208,14 @@ void STDMETHODCALLTYPE CommandList::ResourceBarrier(UINT count, const D3D12_RESO
         }
     }
     if (!needed) return;
+    if (hasAliasing) FlushWindow("aliasing");
     EmitOrDeferBarrier(memory, /*lockRecording=*/false);
 }
 
 void STDMETHODCALLTYPE CommandList::CopyBufferRegion(ID3D12Resource* dst, UINT64 dstOffset, ID3D12Resource* src, UINT64 srcOffset, UINT64 bytes)
 {
     if (!recording_ || failed_) return;
+    FlushWindow("copy");
     auto* d = Own<Resource>(dst);
     auto* s = Own<Resource>(src);
     if (!d->IsBuffer() || !s->IsBuffer()) { Fail("CopyBufferRegion on a texture"); return; }
@@ -649,10 +1228,15 @@ void STDMETHODCALLTYPE CommandList::CopyBufferRegion(ID3D12Resource* dst, UINT64
 void STDMETHODCALLTYPE CommandList::CopyResource(ID3D12Resource* dst, ID3D12Resource* src)
 {
     if (!recording_ || failed_) return;
+    FlushWindow("copy");
     auto* d = Own<Resource>(dst);
     auto* s = Own<Resource>(src);
     const auto& vk = device_->vk();
     if (d->IsBuffer() != s->IsBuffer()) { Fail("CopyResource between a buffer and a texture"); return; }
+    if (!s->IsBuffer() && s->image() && device_->IsOpticalStaleImage(s->image()))
+        device_->DisableOpticalCompose("stale_read", 0);
+    if (!d->IsBuffer() && d->image())
+        device_->ClearOpticalStaleImage(d->image());
     PassStampScope passStamp(*device_, buffer_, 0, 3u);
     if (d->IsBuffer()) {
         d->NoteWrite();
@@ -681,9 +1265,14 @@ void STDMETHODCALLTYPE CommandList::CopyTextureRegion(const D3D12_TEXTURE_COPY_L
     const D3D12_TEXTURE_COPY_LOCATION* src, const D3D12_BOX* box)
 {
     if (!recording_ || failed_) return;
+    FlushWindow("copy");
     if (!dst || !src) { Fail("CopyTextureRegion arguments"); return; }
     auto* d = Own<Resource>(dst->pResource);
     auto* s = Own<Resource>(src->pResource);
+    if (s && !s->IsBuffer() && s->image() && device_->IsOpticalStaleImage(s->image()))
+        device_->DisableOpticalCompose("stale_read", 0);
+    if (d && !d->IsBuffer() && d->image())
+        device_->ClearOpticalStaleImage(d->image());
     const auto& vk = device_->vk();
     PassStampScope passStamp(*device_, buffer_, 0, 4u);
     if (dst->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX && src->Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT) {
@@ -740,7 +1329,10 @@ void STDMETHODCALLTYPE CommandList::CopyTextureRegion(const D3D12_TEXTURE_COPY_L
 
 void CommandList::ClearUav(Resource* resource, D3D12_CPU_DESCRIPTOR_HANDLE cpu, const VkClearColorValue& value, uint32_t fillValue)
 {
+    FlushWindow("clear");
     const Descriptor& d = *At(cpu);
+    if (d.kind == DescriptorKind::UavImage && resource && !resource->IsBuffer() && resource->image())
+        device_->ClearOpticalStaleImage(resource->image());
     const auto& vk = device_->vk();
     PassStampScope passStamp(*device_, buffer_, 0, 5u);
     if (d.kind == DescriptorKind::UavBuffer) {
@@ -778,6 +1370,7 @@ void STDMETHODCALLTYPE CommandList::ClearUnorderedAccessViewFloat(D3D12_GPU_DESC
 void STDMETHODCALLTYPE CommandList::EndQuery(ID3D12QueryHeap* heap, D3D12_QUERY_TYPE type, UINT index)
 {
     if (!recording_ || failed_) return;
+    FlushWindow("query");
     if (type != D3D12_QUERY_TYPE_TIMESTAMP) { Unimplemented("EndQuery(non-timestamp)"); return; }
     const VkQueryPool pool = Own<QueryHeap>(heap)->pool();
     device_->vk().vkCmdResetQueryPool(buffer_, pool, index, 1);
@@ -788,6 +1381,7 @@ void STDMETHODCALLTYPE CommandList::ResolveQueryData(ID3D12QueryHeap* heap, D3D1
     UINT64 offset)
 {
     if (!recording_ || failed_) return;
+    FlushWindow("query");
     if (type != D3D12_QUERY_TYPE_TIMESTAMP) { Unimplemented("ResolveQueryData(non-timestamp)"); return; }
     device_->vk().vkCmdCopyQueryPoolResults(buffer_, Own<QueryHeap>(heap)->pool(), start, count, Own<Resource>(dst)->buffer(), offset, 8,
                                             VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);

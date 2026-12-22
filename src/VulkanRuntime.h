@@ -115,5 +115,21 @@ namespace VulkanRuntime
 	};
 
 	DeltaWarpStatus GetDeltaWarpStatus();
+
+	// W1c: OpticalCompose + MotionMap + Quad Composition status on the active xvk device
+	struct OpticalComposeStatus
+	{
+		bool evaluated = false;
+		bool active = false;
+		std::string reason;
+		std::string path;
+		std::string compose;
+		std::string lastFlush;
+		uint64_t committed = 0;
+		uint64_t mapCommitted = 0;
+		uint64_t flushed = 0;
+	};
+
+	OpticalComposeStatus GetOpticalComposeStatus();
 	bool IsXvkDevice(ID3D12Device* device) noexcept;
 } // namespace VulkanRuntime

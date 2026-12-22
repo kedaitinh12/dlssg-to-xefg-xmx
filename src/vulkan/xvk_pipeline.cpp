@@ -82,6 +82,32 @@ VkBorderColor StaticBorder(D3D12_STATIC_BORDER_COLOR color)
 }
 } // namespace
 
+PipelineState::OpticalVariants::~OpticalVariants()
+{
+    if (!owner) return;
+    struct Handles { VkPipeline p; VkPipelineLayout l; VkDescriptorSetLayout s; };
+    std::array<Handles, 8> h{{
+        {motionWarp.pipeline, motionWarp.layout, motionWarp.setLayout},
+        {motionMap.pipeline, motionMap.layout, motionMap.setLayout},
+        {mapWarp.pipeline, mapWarp.layout, mapWarp.setLayout},
+        {mapWarpHdr.pipeline, mapWarpHdr.layout, mapWarpHdr.setLayout},
+        {compose.pipeline, compose.layout, compose.setLayout},
+        {composeMap.pipeline, composeMap.layout, composeMap.setLayout},
+        {composeQuads.pipeline, composeQuads.layout, composeQuads.setLayout},
+        {composeMapRounded.pipeline, composeMapRounded.layout, composeMapRounded.setLayout},
+    }};
+    Device* dev = owner;
+    dev->DeferDestroy([dev, h] {
+        const auto& vk = dev->vk();
+        const VkDevice device = dev->vkDevice();
+        for (const auto& e : h) {
+            if (e.p) vk.vkDestroyPipeline(device, e.p, nullptr);
+            if (e.l) vk.vkDestroyPipelineLayout(device, e.l, nullptr);
+            if (e.s) vk.vkDestroyDescriptorSetLayout(device, e.s, nullptr);
+        }
+    });
+}
+
 PipelineState::~PipelineState()
 {
     Device* owner = device_;

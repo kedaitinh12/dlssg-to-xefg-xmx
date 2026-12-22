@@ -549,6 +549,87 @@ bool ProgramSet::InstallDeltaWarpFromDisk(std::string& outReason)
     }
 }
 
+bool ProgramSet::LoadOpticalFromDisk(std::string& outReason)
+{
+    outReason = "no_program";
+    try {
+        const auto programsDir = MfgKernels::ProgramsDirectory();
+        auto deltaDir = programsDir / "vulkan" / "delta_fg";
+        auto manifestPath = deltaDir / "manifest.json";
+        std::vector<uint8_t> manifestBytes;
+        if (!ReadFileBytes(manifestPath, 64u * 1024u, manifestBytes)) {
+            deltaDir = programsDir / "delta_fg";
+            manifestPath = deltaDir / "manifest.json";
+            if (!ReadFileBytes(manifestPath, 64u * 1024u, manifestBytes)) {
+                outReason = "missing_manifest";
+                return false;
+            }
+        }
+
+        VulkanPolicy::OpticalManifestInfo manifest;
+        if (!VulkanPolicy::ParseOpticalManifestJson(
+                std::string(reinterpret_cast<const char*>(manifestBytes.data()), manifestBytes.size()),
+                manifest)) {
+            outReason = "manifest_invalid";
+            return false;
+        }
+
+        OpticalProgramSet loadedSet{};
+        loadedSet.gpuVerified = manifest.gpuVerified;
+
+        for (int i = 0; i < 8; ++i) {
+            const auto& entry = manifest.shaders[i];
+            std::vector<uint8_t> spvBytes;
+            if (!ReadFileBytes(deltaDir / entry.spvFile, 2u * 1024u * 1024u, spvBytes)) {
+                outReason = "missing_spv";
+                return false;
+            }
+            if (spvBytes.size() != entry.bytes || (spvBytes.size() % 4u) != 0u) {
+                outReason = "spv_size_mismatch";
+                return false;
+            }
+            std::vector<uint32_t> words(spvBytes.size() / 4u);
+            memcpy(words.data(), spvBytes.data(), spvBytes.size());
+            if (!VulkanPolicy::IsValidSpirvBlob(spvBytes.size(), words[0])) {
+                outReason = "invalid_spv";
+                return false;
+            }
+            if (Sha256(spvBytes.data(), spvBytes.size()) != entry.spvSha256) {
+                outReason = "sha256_mismatch";
+                return false;
+            }
+            const auto iface = VulkanDp4aPolicy::InspectSpirvInterface(words.data(), words.size());
+            if (!iface.valid || iface.bindings.size() != entry.bindings.size()) {
+                outReason = "spv_interface_mismatch";
+                return false;
+            }
+            Program& prog = loadedSet.shaders[i];
+            prog.sha256 = entry.spvSha256;
+            prog.spirv = std::move(words);
+            prog.pushConstantBytes = entry.pushConstantBytes;
+            for (const auto& b : iface.bindings) {
+                const VkDescriptorType vkType = ToVkDescriptorType(b.type);
+                if (vkType == VK_DESCRIPTOR_TYPE_MAX_ENUM) {
+                    outReason = "spv_descriptor_type";
+                    return false;
+                }
+                prog.bindings.push_back({b.binding, vkType});
+            }
+        }
+
+        loadedSet.loaded = true;
+        {
+            std::lock_guard lock(mutex_);
+            opticalPrograms_ = std::move(loadedSet);
+        }
+        outReason = "ok";
+        return true;
+    } catch (...) {
+        outReason = "exception";
+        return false;
+    }
+}
+
 bool ProgramSet::RemoveOverride(const std::string& dxilSha)
 {
     std::lock_guard lock(mutex_);

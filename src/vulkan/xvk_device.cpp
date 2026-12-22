@@ -59,6 +59,11 @@ Device::~Device()
 {
     const bool abandoned = abandoned_.load(std::memory_order_acquire);
     {
+        std::lock_guard lock(opticalMapMutex_);
+        if (opticalMap0_) { opticalMap0_->Release(); opticalMap0_ = nullptr; }
+        if (opticalMap1_) { opticalMap1_->Release(); opticalMap1_ = nullptr; }
+    }
+    {
         std::lock_guard lock(waitMutex_);
         stopping_ = true;
         if (!abandoned && wakeSemaphore_) {
@@ -199,7 +204,9 @@ HRESULT Device::Init(const DeviceDesc& desc)
     Log("low latency: Reflex functions %d, out-of-band queues %d, present ids %d, Anti-Lag 2 %d", int(lowLatency2()),
         int(vk_.vkQueueNotifyOutOfBandNV != nullptr), int(presentIds_), int(vk_.vkAntiLagUpdateAMD != nullptr));
 
-    subgroupSizeProps_ = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES};
+    VkPhysicalDevicePushDescriptorPropertiesKHR pushDescProps{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR};
+    subgroupSizeProps_ = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES, &pushDescProps};
     VkPhysicalDeviceDriverProperties driverProps{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES, &subgroupSizeProps_};
     VkPhysicalDeviceShaderIntegerDotProductProperties dotProps{
@@ -214,6 +221,10 @@ HRESULT Device::Init(const DeviceDesc& desc)
     computeFullSubgroupsEnabled_ = desc.computeFullSubgroupsEnabled;
     storageImageWriteWithoutFormatEnabled_ = desc.storageImageWriteWithoutFormatEnabled;
     rewrittenWarpEnabled_ = desc.rewrittenWarpEnabled;
+    storageImageExtendedFormatsEnabled_ = desc.storageImageExtendedFormatsEnabled;
+    opticalComposeEnabled_ = desc.opticalComposeEnabled;
+    opticalComposeCrashLatched_ = desc.opticalComposeCrashLatched;
+    maxPushDescriptors_ = pushDescProps.maxPushDescriptors;
     if (!id.deviceLUIDValid) { Log("physical device has no LUID"); return E_FAIL; }
     memcpy(&luid_, id.deviceLUID, sizeof(LUID));
     vk_.vkGetPhysicalDeviceMemoryProperties(physical_, &memory_);
@@ -411,6 +422,14 @@ void RecordInitialization(const VkFns& vk, VkCommandBuffer command, VkImage imag
 void Device::InitializeResource(VkImage image, VkImageAspectFlags aspect, VkBuffer buffer)
 {
     if (recorded_) {
+        CommandList* toFlush = nullptr;
+        {
+            std::lock_guard wlock(activeWindowMutex_);
+            if (activeWindowList_ && activeWindowThread_ == std::this_thread::get_id())
+                toFlush = activeWindowList_;
+        }
+        if (toFlush)
+            toFlush->FlushWindow("resource_init");
         // vkprov.1: into the open recording, ahead of any use (lists record into the same command buffer after this);
         // before the first recording, at its start.
         std::lock_guard lock(recordMutex_);
@@ -586,6 +605,7 @@ bool Device::BeginRecording(VkCommandBuffer commandBuffer)
 
 void Device::EndRecording()
 {
+    ClearActiveWindowList(nullptr);
     VkEvent event = VK_NULL_HANDLE;
     {
         std::lock_guard lock(recordMutex_);
@@ -632,6 +652,7 @@ void Device::EndRecording()
 
 void Device::CancelRecording()
 {
+    ClearActiveWindowList(nullptr);
     if (!recorded_) return;
     {
         std::lock_guard lock(recordMutex_);
@@ -1019,6 +1040,67 @@ HRESULT STDMETHODCALLTYPE Device::CreateComputePipelineState(const D3D12_COMPUTE
                 Log("vk_flow_up \"state\":\"failed\"");
         }
     }
+    if (SUCCEEDED(hr)) {
+        const bool isWarp7423 = (sha == VulkanPolicy::kDeltaWarpDxilSha256);
+        const bool isCompose7475 = (sha == VulkanPolicy::kOpticalComposeDxilSha256);
+        if (isWarp7423) pso->SetOpticalRole(PipelineState::OpticalRole::Warp7423);
+        else if (isCompose7475) pso->SetOpticalRole(PipelineState::OpticalRole::Compose7475);
+
+        if ((isWarp7423 || isCompose7475) && IsOpticalComposeActive() && programs_.opticalPrograms().loaded) {
+            const auto& optSet = programs_.opticalPrograms();
+            auto variants = std::make_unique<PipelineState::OpticalVariants>();
+            variants->owner = this;
+            if (isWarp7423) {
+                if (!CreateOpticalPipeline(optSet.shaders[0], variants->motionWarp)) {
+                    DisableOpticalCompose("pipeline_failed");
+                } else {
+                    const bool mapOk =
+                        CreateOpticalPipeline(optSet.shaders[1], variants->motionMap) &&
+                        CreateOpticalPipeline(optSet.shaders[2], variants->mapWarp) &&
+                        CreateOpticalPipeline(optSet.shaders[3], variants->mapWarpHdr);
+                    if (!mapOk) MarkOpticalMapFailed();
+                    // W1c-B §0.2: copy s0 static sampler desc and clamp all 3 axes for map shaders.
+                    VkSamplerCreateInfo clampInfo = SamplerInfo(
+                        D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+                        D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+                        D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+                        D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+                        0.0f, 1u, D3D12_COMPARISON_FUNC_NEVER,
+                        VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK, 0.0f, 1000.0f);
+                    for (const auto& st : rootSignature->layout().samplers) {
+                        if (st.desc.ShaderRegister == 0 && st.desc.RegisterSpace == 0) {
+                            const VkBorderColor border =
+                                (st.desc.BorderColor == D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE) ? VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE :
+                                (st.desc.BorderColor == D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK) ? VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK :
+                                VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+                            clampInfo = SamplerInfo(
+                                st.desc.Filter,
+                                D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+                                D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+                                D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+                                st.desc.MipLODBias, st.desc.MaxAnisotropy,
+                                st.desc.ComparisonFunc, border, st.desc.MinLOD, st.desc.MaxLOD);
+                            break;
+                        }
+                    }
+                    variants->mapClampSampler = Sampler(clampInfo);
+                    if (!variants->mapClampSampler) MarkOpticalMapFailed();
+                    pso->SetOpticalVariants(std::move(variants));
+                }
+            } else {
+                if (!CreateOpticalPipeline(optSet.shaders[4], variants->compose)) {
+                    DisableOpticalCompose("pipeline_failed");
+                } else {
+                    const bool mapOk =
+                        CreateOpticalPipeline(optSet.shaders[5], variants->composeMap) &&
+                        CreateOpticalPipeline(optSet.shaders[6], variants->composeQuads) &&
+                        CreateOpticalPipeline(optSet.shaders[7], variants->composeMapRounded);
+                    if (!mapOk) MarkOpticalMapFailed();
+                    pso->SetOpticalVariants(std::move(variants));
+                }
+            }
+        }
+    }
     if (SUCCEEDED(hr) && pso->tensorLayer() != 0 && coopmat_.active())
         coopmat_.PrecompileLayer(*this, pso->tensorLayer(), *pso);
     if (SUCCEEDED(hr) && dotBaseDecision_.level != xefg_dp4a_perf::DotSupportLevel::None &&
@@ -1316,7 +1398,8 @@ void STDMETHODCALLTYPE Device::CreateShaderResourceView(ID3D12Resource* resource
     if (!resourceIn) { Unimplemented("CreateShaderResourceView(null resource)"); return; }
     Resource* resource = Own<Resource>(resourceIn);
     d->resource = resource;
-    if (desc && desc->Shader4ComponentMapping != D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING) Unimplemented("SRV component mapping");
+    d->defaultSwizzle = (!desc || desc->Shader4ComponentMapping == D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);
+    if (!d->defaultSwizzle) Unimplemented("SRV component mapping");
     if (resource->IsBuffer()) {
         if (!desc || desc->ViewDimension != D3D12_SRV_DIMENSION_BUFFER) { Log("buffer SRV without buffer desc"); return; }
         uint64_t stride = desc->Buffer.StructureByteStride;
@@ -1350,6 +1433,9 @@ void STDMETHODCALLTYPE Device::CreateShaderResourceView(ID3D12Resource* resource
     VkImageView view = resource->View(format, type, aspect, baseMip, mips, baseLayer, layers, VK_IMAGE_USAGE_SAMPLED_BIT);
     if (!view) return;
     d->viewType = type;
+    d->viewFormat = format;
+    d->baseMip = baseMip;
+    d->baseLayer = baseLayer;
     d->kind = DescriptorKind::SrvImage;
     d->image = {VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
     if (type == VK_IMAGE_VIEW_TYPE_2D)
@@ -1394,6 +1480,10 @@ void STDMETHODCALLTYPE Device::CreateUnorderedAccessView(ID3D12Resource* resourc
     VkImageView view = resource->View(format, type, aspect, mip, 1, baseLayer, layers, VK_IMAGE_USAGE_STORAGE_BIT);
     if (!view) return;
     d->viewType = type;
+    d->viewFormat = format;
+    d->baseMip = mip;
+    d->baseLayer = baseLayer;
+    d->defaultSwizzle = true;
     d->kind = DescriptorKind::UavImage;
     d->image = {VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
     if (type == VK_IMAGE_VIEW_TYPE_2D)
@@ -1469,6 +1559,25 @@ bool HasFlowUpProgram(ID3D12Device* device) noexcept
     if (!device) return false;
     const auto* dev = static_cast<const Device*>(device);
     return dev->hasFlowUpProgram() && !dev->flowUpFailed();
+}
+
+
+bool IsOpticalComposeActive(ID3D12Device* device) noexcept
+{
+    auto* own = Own<Device>(device);
+    return own && own->IsOpticalComposeActive();
+}
+
+uint64_t OpticalComposeCommitCount(ID3D12Device* device) noexcept
+{
+    auto* own = Own<Device>(device);
+    return own ? own->OpticalComposeCommitCount() : 0u;
+}
+
+OpticalComposeStats GetOpticalComposeStats(ID3D12Device* device)
+{
+    auto* own = Own<Device>(device);
+    return own ? own->GetOpticalComposeStats() : OpticalComposeStats{};
 }
 
 } // namespace xvk
@@ -2221,6 +2330,7 @@ void Device::InitDotSupportAndSelfTest(VkQueue selfTestQueue)
 
     dotBaseDecision_ = VulkanDp4aPolicy::ResolveVulkanDotSupport(in);
     InitDeltaWarpOverride();
+    InitOpticalCompose();
     if (dotBaseDecision_.level == xefg_dp4a_perf::DotSupportLevel::None) {
         Log("vk_dot_kernel \"state\":\"skipped\",\"reason\":\"%s\",\"payload\":\"%s\"",
             dotBaseDecision_.reason, programs_.Dp4aPayloadReason().c_str());
@@ -2315,6 +2425,318 @@ bool IsDeltaWarpActive(ID3D12Device* device) noexcept
 {
     auto* own = Own<Device>(device);
     return own && own->IsDeltaWarpActive();
+}
+
+void Device::InitOpticalCompose()
+{
+    std::string envStorage;
+    const auto envOpt = ReadAsciiEnv(L"XEFG_OPTICAL_COMPOSE", envStorage);
+    int envVal = -1;
+    if (envOpt) {
+        if (envStorage == "0" || envStorage == "off" || envStorage == "false") envVal = 0;
+        else if (envStorage == "1" || envStorage == "on" || envStorage == "true") envVal = 1;
+    }
+
+    std::string roundStorage;
+    if (ReadAsciiEnv(L"XEFG_OPTICAL_COMPOSE_ROUNDED", roundStorage)) {
+        opticalForceRounded_ = (roundStorage == "1" || roundStorage == "on" || roundStorage == "true");
+    }
+
+    std::string loadReason;
+    const bool programsOk = programs_.LoadOpticalFromDisk(loadReason);
+    opticalGpuVerified_ = programsOk && programs_.opticalPrograms().gpuVerified;
+
+    VulkanPolicy::OpticalGateInputs in{};
+    in.envOverride = envVal;
+    in.iniEnabled = opticalComposeEnabled_;
+    in.warpActive = deltaWarpActive_.load(std::memory_order_acquire);
+    in.crashLatched = opticalComposeCrashLatched_;
+    in.extendedFormatsEnabled = storageImageExtendedFormatsEnabled_;
+    in.maxPushDescriptors = maxPushDescriptors_;
+    in.maxPushConstantsSize = properties_.limits.maxPushConstantsSize;
+    in.programsValid = programsOk;
+    in.deviceId = properties_.deviceID;
+    in.gpuVerified = opticalGpuVerified_;
+
+    const auto dec = VulkanPolicy::EvaluateOpticalComposeGate(in);
+    opticalComposeActive_.store(dec.enabled, std::memory_order_release);
+    {
+        std::lock_guard lock(opticalMutex_);
+        opticalReason_ = dec.reason ? dec.reason : "unknown";
+    }
+    Log("optical_compose {"state":"%s","reason":"%s","gpu_verified":%d}",
+        dec.enabled ? "on" : "off",
+        dec.reason ? dec.reason : "unknown",
+        dec.gpuVerified ? 1 : 0);
+}
+
+void Device::DisableOpticalCompose(const char* reason, uint64_t programKey)
+{
+    const bool wasActive = opticalComposeActive_.exchange(false, std::memory_order_acq_rel);
+    {
+        std::lock_guard lock(opticalMutex_);
+        opticalReason_ = reason ? reason : "disabled";
+    }
+    if (wasActive) {
+        if (programKey) {
+            Log("optical_compose {"state":"off","reason":"%s","program":"%016llx","gpu_verified":%d}",
+                reason ? reason : "disabled",
+                static_cast<unsigned long long>(programKey),
+                opticalGpuVerified_ ? 1 : 0);
+        } else {
+            Log("optical_compose {"state":"off","reason":"%s","gpu_verified":%d}",
+                reason ? reason : "disabled",
+                opticalGpuVerified_ ? 1 : 0);
+        }
+    }
+}
+
+bool Device::CreateOpticalPipeline(const Program& prog, PipelineState::OpticalPipeline& out)
+{
+    out = {};
+    if (prog.spirv.empty() || prog.bindings.empty()) return false;
+    std::vector<VkDescriptorSetLayoutBinding> bindings;
+    bindings.reserve(prog.bindings.size());
+    for (const auto& b : prog.bindings)
+        bindings.push_back({b.binding, b.type, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+
+    VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    setInfo.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+    setInfo.bindingCount = uint32_t(bindings.size());
+    setInfo.pBindings = bindings.data();
+    if (vk_.vkCreateDescriptorSetLayout(device_, &setInfo, nullptr, &out.setLayout) != VK_SUCCESS)
+        return false;
+
+    VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, prog.pushConstantBytes};
+    VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    layoutInfo.setLayoutCount = 1;
+    layoutInfo.pSetLayouts = &out.setLayout;
+    layoutInfo.pushConstantRangeCount = prog.pushConstantBytes ? 1 : 0;
+    layoutInfo.pPushConstantRanges = &push;
+    if (vk_.vkCreatePipelineLayout(device_, &layoutInfo, nullptr, &out.layout) != VK_SUCCESS) {
+        vk_.vkDestroyDescriptorSetLayout(device_, out.setLayout, nullptr);
+        out = {};
+        return false;
+    }
+
+    VkShaderModuleCreateInfo moduleInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    moduleInfo.codeSize = prog.spirv.size() * sizeof(uint32_t);
+    moduleInfo.pCode = prog.spirv.data();
+    VkShaderModule mod = VK_NULL_HANDLE;
+    if (vk_.vkCreateShaderModule(device_, &moduleInfo, nullptr, &mod) != VK_SUCCESS) {
+        vk_.vkDestroyPipelineLayout(device_, out.layout, nullptr);
+        vk_.vkDestroyDescriptorSetLayout(device_, out.setLayout, nullptr);
+        out = {};
+        return false;
+    }
+
+    VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    info.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main"};
+    info.layout = out.layout;
+    const VkResult res = vk_.vkCreateComputePipelines(device_, basePipelineCache_, 1, &info, nullptr, &out.pipeline);
+    vk_.vkDestroyShaderModule(device_, mod, nullptr);
+    if (res != VK_SUCCESS) {
+        vk_.vkDestroyPipelineLayout(device_, out.layout, nullptr);
+        vk_.vkDestroyDescriptorSetLayout(device_, out.setLayout, nullptr);
+        out = {};
+        return false;
+    }
+    out.pushConstantBytes = prog.pushConstantBytes;
+    MarkBasePipelineCacheDirty();
+    return true;
+}
+
+bool Device::EnsureOpticalMapImages(uint32_t mW, uint32_t mH, Resource*& outMap0, Resource*& outMap1)
+{
+    outMap0 = nullptr;
+    outMap1 = nullptr;
+    if (opticalMapFailed_.load(std::memory_order_acquire)) return false;
+    const uint32_t needW = mW + 2u;
+    const uint32_t needH = mH + 2u;
+    std::lock_guard lock(opticalMapMutex_);
+    if (opticalMap0_ && opticalMap1_ && opticalMapW_ >= needW && opticalMapH_ >= needH) {
+        outMap0 = opticalMap0_;
+        outMap1 = opticalMap1_;
+        return true;
+    }
+    const uint32_t newW = std::max(opticalMapW_, needW);
+    const uint32_t newH = std::max(opticalMapH_, needH);
+
+    D3D12_HEAP_PROPERTIES hp{};
+    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    hp.CreationNodeMask = hp.VisibleNodeMask = 1;
+
+    auto makeImg = [&](DXGI_FORMAT fmt) -> Resource* {
+        D3D12_RESOURCE_DESC d{};
+        d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        d.Width = newW;
+        d.Height = newH;
+        d.DepthOrArraySize = 1;
+        d.MipLevels = 1;
+        d.Format = fmt;
+        d.SampleDesc = {1, 0};
+        d.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        ID3D12Resource* raw = nullptr;
+        if (FAILED(CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&raw))) || !raw)
+            return nullptr;
+        return Own<Resource>(raw);
+    };
+
+    Resource* img0 = makeImg(DXGI_FORMAT_R32_UINT);
+    Resource* img1 = img0 ? makeImg(DXGI_FORMAT_R32G32_UINT) : nullptr;
+    if (!img0 || !img1) {
+        if (img0) img0->Release();
+        if (img1) img1->Release();
+        opticalMapFailed_.store(true, std::memory_order_release);
+        return false;
+    }
+    if (opticalMap0_) opticalMap0_->Release();
+    if (opticalMap1_) opticalMap1_->Release();
+    opticalMap0_ = img0;
+    opticalMap1_ = img1;
+    opticalMapW_ = newW;
+    opticalMapH_ = newH;
+    outMap0 = opticalMap0_;
+    outMap1 = opticalMap1_;
+    return true;
+}
+
+void Device::SetActiveWindowList(CommandList* list) noexcept
+{
+    std::lock_guard lock(activeWindowMutex_);
+    activeWindowList_ = list;
+    activeWindowThread_ = std::this_thread::get_id();
+}
+
+void Device::ClearActiveWindowList(CommandList* list) noexcept
+{
+    std::lock_guard lock(activeWindowMutex_);
+    if (!list || activeWindowList_ == list) {
+        activeWindowList_ = nullptr;
+        activeWindowThread_ = std::thread::id{};
+    }
+}
+
+void Device::FlushActiveWindowOnCurrentThread(const char* reason)
+{
+    CommandList* toFlush = nullptr;
+    {
+        std::lock_guard lock(activeWindowMutex_);
+        if (activeWindowList_ && activeWindowThread_ == std::this_thread::get_id())
+            toFlush = activeWindowList_;
+    }
+    if (toFlush)
+        toFlush->FlushWindow(reason);
+}
+
+void Device::OnImageDestroyed(VkImage image) noexcept
+{
+    if (!image) return;
+    std::lock_guard lock(opticalStaleMutex_);
+    opticalStale_.ClearOnDestroy(reinterpret_cast<uint64_t>(image));
+}
+
+void Device::MarkOpticalStaleImages(const VkImage images[4])
+{
+    uint64_t handles[4]{};
+    for (int i = 0; i < 4; ++i) handles[i] = reinterpret_cast<uint64_t>(images[i]);
+    std::lock_guard lock(opticalStaleMutex_);
+    opticalStale_.MarkStale(handles);
+}
+
+void Device::ClearOpticalStaleImage(VkImage image) noexcept
+{
+    if (!image) return;
+    std::lock_guard lock(opticalStaleMutex_);
+    opticalStale_.ClearOnWrite(reinterpret_cast<uint64_t>(image));
+}
+
+bool Device::IsOpticalStaleImage(VkImage image) const noexcept
+{
+    if (!image) return false;
+    std::lock_guard lock(opticalStaleMutex_);
+    return opticalStale_.IsStale(reinterpret_cast<uint64_t>(image));
+}
+
+void Device::LogOpticalSkipOnce(const char* stage, const char* reason)
+{
+    if (!stage || !reason) return;
+    const std::string key = std::string(stage) + ":" + reason;
+    {
+        std::lock_guard lock(opticalMutex_);
+        if (!opticalSkipLogged_.insert(key).second) return;
+    }
+    Log("optical_compose_skip {"stage":"%s","reason":"%s"}", stage, reason);
+}
+
+void Device::NoteOpticalWarpSeen()
+{
+    const uint64_t seen = opticalWarpSeen_.fetch_add(1, std::memory_order_relaxed) + 1u;
+    const uint64_t committed = opticalCommitted_.load(std::memory_order_relaxed);
+    if (seen >= VulkanPolicy::kOpticalNeverMatchedLimit && committed == 0u && IsOpticalComposeActive())
+        DisableOpticalCompose("never_matched");
+    if ((seen % 600u) == 0u) {
+        std::string lastFlush;
+        {
+            std::lock_guard lock(opticalMutex_);
+            lastFlush = opticalLastFlush_;
+        }
+        Log("optical_compose_stats {"committed":%llu,"map":%llu,"flushed":%llu,"last_flush":"%s"}",
+            static_cast<unsigned long long>(committed),
+            static_cast<unsigned long long>(opticalMapCommitted_.load(std::memory_order_relaxed)),
+            static_cast<unsigned long long>(opticalFlushed_.load(std::memory_order_relaxed)),
+            lastFlush.c_str());
+    }
+}
+
+void Device::NoteOpticalFlush(const char* reason)
+{
+    opticalFlushed_.fetch_add(1, std::memory_order_relaxed);
+    std::lock_guard lock(opticalMutex_);
+    opticalLastFlush_ = reason ? reason : "unknown";
+}
+
+void Device::NoteOpticalCommit(bool usedMap, const char* composeMode, bool hdr, uint32_t w, uint32_t h, uint32_t steps)
+{
+    opticalCommitted_.fetch_add(1, std::memory_order_relaxed);
+    if (usedMap) opticalMapCommitted_.fetch_add(1, std::memory_order_relaxed);
+    const char* pathStr = usedMap ? "map" : "motion";
+    const char* compStr = composeMode ? composeMode : "pixels";
+    bool shouldLog = false;
+    {
+        std::lock_guard lock(opticalMutex_);
+        if ((opticalPath_ != pathStr || opticalComposeMode_ != compStr) && opticalPathLogCount_ < 8u) {
+            ++opticalPathLogCount_;
+            shouldLog = true;
+        }
+        opticalPath_ = pathStr;
+        opticalComposeMode_ = compStr;
+    }
+    if (shouldLog) {
+        Log("optical_compose_path {"path":"%s","compose":"%s","hdr":%d,"w":%u,"h":%u,"steps":%u}",
+            pathStr, compStr, hdr ? 1 : 0, w, h, steps);
+    }
+}
+
+OpticalComposeStats Device::GetOpticalComposeStats() const
+{
+    OpticalComposeStats st{};
+    st.active = opticalComposeActive_.load(std::memory_order_acquire);
+    st.mapActive = st.active && !opticalMapFailed_.load(std::memory_order_acquire);
+    st.gpuVerified = opticalGpuVerified_;
+    st.committed = opticalCommitted_.load(std::memory_order_relaxed);
+    st.mapCommitted = opticalMapCommitted_.load(std::memory_order_relaxed);
+    st.flushed = opticalFlushed_.load(std::memory_order_relaxed);
+    {
+        std::lock_guard lock(opticalMutex_);
+        st.reason = opticalReason_;
+        st.path = opticalPath_;
+        st.compose = opticalComposeMode_;
+        st.lastFlush = opticalLastFlush_;
+    }
+    return st;
 }
 
 std::string DeltaWarpReason(ID3D12Device* device)
