@@ -10330,6 +10330,13 @@ int main()
 			// Non-MAP: word 24,25 = rectB.xy = w[4], w[5] (NOT flowStep!)
 			CHECK(p40[24] == 30u && p40[25] == 40u && p40[26] == 2560u && p40[27] == 1440u);
 			CHECK(p40[38] == 640u && p40[39] == w[47]);
+			// Words 28..39 are w[36..47] as they are. All different, so that frame A's inverse size (34, 35) can't be frame B's (36, 37)
+			for (uint32_t i = 36u; i < 48u; ++i) w[i] = 9000u + i;
+			PackOpticalComposeConstants(c, w, p40);
+			for (uint32_t i = 0; i < 12u; ++i) CHECK(p40[28u + i] == 9036u + i);
+			w[36] = 640u; w[37] = 360u; w[38] = 2560u; w[39] = 1440u; w[40] = w[41] = 0u;
+			w[42] = OpticalFloatToUintBits(1.0f / 2560.0f); w[43] = OpticalFloatToUintBits(1.0f / 1440.0f);
+			w[44] = w[42]; w[45] = w[43]; w[46] = 640u; w[47] = OpticalFloatToUintBits(4.0f);
 
 			uint32_t p48[48]{};
 			PackOpticalComposeMapConstants(c, w, p48);

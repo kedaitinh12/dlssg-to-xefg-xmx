@@ -815,6 +815,15 @@ private:
     bool CheckWindowDispatchConflict(const ResolvedDispatch& rd);
     bool TryCommitOpticalComposition(const ResolvedDispatch& rd);
     void CheckAndUpdateStaleOnDispatch(const ResolvedDispatch& rd);
+    bool EnsureOpticalMapImages(uint32_t mW, uint32_t mH, Resource*& outMap0, Resource*& outMap1);
+    void ReleaseOpticalMapImages() noexcept;
+
+    // The motion map's two images. The list owns them, not the Device: a Resource holds a reference to its Device, so a
+    // Device that owned one would never be destroyed.
+    Resource* opticalMap0_ = nullptr;
+    Resource* opticalMap1_ = nullptr;
+    uint32_t opticalMapW_ = 0;
+    uint32_t opticalMapH_ = 0;
 
     DeferredWindow<ResolvedDispatch, DeferredBarrier> window_;
     struct OpticalWindowState
@@ -871,7 +880,6 @@ public:
     void MarkOpticalMapFailed() noexcept { opticalMapFailed_.store(true, std::memory_order_release); }
     void DisableOpticalCompose(const char* reason, uint64_t programKey = 0);
     bool CreateOpticalPipeline(const Program& prog, PipelineState::OpticalPipeline& out);
-    bool EnsureOpticalMapImages(uint32_t mW, uint32_t mH, Resource*& outMap0, Resource*& outMap1);
     void SetActiveWindowList(CommandList* list) noexcept;
     void ClearActiveWindowList(CommandList* list) noexcept;
     void FlushActiveWindowOnCurrentThread(const char* reason);
@@ -1141,11 +1149,6 @@ private:
     std::atomic<uint64_t> opticalFlushed_{0};
     mutable std::mutex opticalStaleMutex_;
     VulkanPolicy::OpticalStaleTracker opticalStale_;
-    std::mutex opticalMapMutex_;
-    Resource* opticalMap0_ = nullptr;
-    Resource* opticalMap1_ = nullptr;
-    uint32_t opticalMapW_ = 0;
-    uint32_t opticalMapH_ = 0;
     std::mutex activeWindowMutex_;
     CommandList* activeWindowList_ = nullptr;
     std::thread::id activeWindowThread_{};

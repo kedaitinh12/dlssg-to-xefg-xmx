@@ -1100,14 +1100,16 @@ int main(int argc, char** argv)
 
         const double u0MapPct = 100.0 * double(u0MapDiff.diffWords) / double(std::max<uint64_t>(1, u0MapDiff.totalWords));
         const bool pass = (u0MotionDiff == 0) && (imgMotionDiff.maxDiff <= 1) && (imgMotionDiff.ge2Pixels == 0) &&
+                          (imgMotionDiff.diffPixels * 10000u <= imgMotionDiff.totalPixels) && // same math: a stray pixel at most
                           (u0MapDiff.maxByteDiff <= 1) && (u0MapPct < 0.5) && (imgRndDiff.maxDiff <= maxDiff) &&
                           (imgMapDiff.maxDiff <= maxDiff) && (!quadOk || imgQuadDiff.maxDiff == 0);
         if (!pass) ++failures;
 
         const double mapPct = 100.0 * double(imgMapDiff.diffPixels) / double(std::max<uint64_t>(1, imgMapDiff.totalPixels));
-        std::printf("scene %-14s (%4ux%-4u t=%.2f hdr=%u hud=%u dbg=%u%s): motion(u0=%llu img=%u) rnd(u0max=%u %.2f%% img=%u) map(img=%u %.2f%% ge2=%llu) quads(%s) %s\n",
+        std::printf("scene %-14s (%4ux%-4u t=%.2f hdr=%u hud=%u dbg=%u%s): motion(u0=%llu img=%u px=%llu) rnd(u0max=%u %.2f%% img=%u) map(img=%u %.2f%% ge2=%llu) quads(%s) %s\n",
                     sc.name, W, H, sc.t, sc.hdr, sc.hudMode, sc.debugMark, twoFramesSharedMap ? " 2f-cb" : "",
                     static_cast<unsigned long long>(u0MotionDiff), imgMotionDiff.maxDiff,
+                    static_cast<unsigned long long>(imgMotionDiff.diffPixels),
                     u0MapDiff.maxByteDiff, u0MapPct, imgRndDiff.maxDiff,
                     imgMapDiff.maxDiff, mapPct, static_cast<unsigned long long>(imgMapDiff.ge2Pixels),
                     quadOk ? (imgQuadDiff.maxDiff == 0 ? "exact" : "DIFF") : "skip",

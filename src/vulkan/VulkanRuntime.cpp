@@ -2544,7 +2544,8 @@ namespace
 		const bool dotPortBegan = vkDotGate.active && xvk::BeginDotPort(f.list.Get(), vkDotGate.waveSize);
 		const xefgd_result_t result = CallXeFG("Execute", [&] { return XeFG::Execute(f.context, f.list.Get(), f.exec); });
 		if (d.opticalLatchArmed && !d.opticalLatchCleared && d.d3d &&
-		    xvk::OpticalComposeCommitCount(d.d3d.Get()) >= VulkanPolicy::kOpticalCrashLatchClearCommits)
+		    (xvk::OpticalComposeCommitCount(d.d3d.Get()) >= VulkanPolicy::kOpticalCrashLatchClearCommits ||
+		     !xvk::IsOpticalComposeActive(d.d3d.Get()))) // it turned itself off (never_matched, stale_read): no crash of its own
 		{
 			DeleteOpticalCrashLatch();
 			d.opticalLatch.Reset();

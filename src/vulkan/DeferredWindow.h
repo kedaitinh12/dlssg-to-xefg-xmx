@@ -15,7 +15,7 @@ namespace xvk {
 // - Capacity is kMaxSteps (128): Open() occupies slot 0; up to 127 subsequent Push() calls succeed.
 // - Flush() and Commit() transition state_ to Closed *before* invoking the sink, and emit from a
 //   separate pre-reserved scratch buffer so re-entrant sink callbacks cannot corrupt in-flight iteration.
-// - No heap allocation per frame after construction (both buffers reserve kMaxSteps once).
+// - No heap allocation per frame after the first Open() (both buffers reserve kMaxSteps once).
 template <class DispatchT, class BarrierT>
 class DeferredWindow
 {
@@ -42,11 +42,7 @@ public:
         DispatchT compose{};
     };
 
-    DeferredWindow()
-    {
-        steps_.reserve(kMaxSteps);
-        emitBuf_.reserve(kMaxSteps);
-    }
+    DeferredWindow() = default;
 
     State state() const noexcept { return state_; }
     bool IsOpen() const noexcept { return state_ == State::Open; }
@@ -58,6 +54,9 @@ public:
     bool Open(DispatchT warp)
     {
         if (state_ != State::Closed) return false;
+        // At the first window, not in the constructor: a step is ~7 KB and most lists never open one
+        steps_.reserve(kMaxSteps);
+        emitBuf_.reserve(kMaxSteps);
         steps_.clear();
         Step s{};
         s.kind = StepKind::Dispatch;

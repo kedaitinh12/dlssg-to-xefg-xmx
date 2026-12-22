@@ -5197,10 +5197,9 @@ namespace VulkanPolicy
 		out[18] = 0u; out[19] = 0u;
 		// rectA (20..23) = w[0..3], rectB (24..27) = w[4..7]
 		for (uint32_t i = 0; i < 8u; ++i) out[20u + i] = w[i];
-		// flowSize (28..31) = w[36..39], inverseSize (32..35) = w[42..45], flowParams (36..39) = w[44..47]
-		out[28] = w[36]; out[29] = w[37]; out[30] = w[38]; out[31] = w[39];
-		out[32] = w[42]; out[33] = w[43]; out[34] = w[44]; out[35] = w[45];
-		out[36] = w[44]; out[37] = w[45]; out[38] = w[46]; out[39] = w[47];
+		// flowSize, inverseSize, flowParams (28..39) = b6[9..11] = w[36..47], as Delta-FG's OpticalDispatch copies them.
+		// The shader reads frame A's inverse size from inverseSize.zw (w[42..43]) and frame B's from flowParams.xy (w[44..45]).
+		for (uint32_t i = 0; i < 12u; ++i) out[28u + i] = w[36u + i];
 	}
 
 	// 48 words (192 B) for MAP compositions (DeltaComposeMap, DeltaComposeMapRounded, DeltaComposeQuads)

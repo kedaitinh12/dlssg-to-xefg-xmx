@@ -1281,6 +1281,14 @@ assert "FlushWindow(" in close_body, "CommandList::Close must call FlushWindow("
 assert "FlushWindow(" in fail_body, "CommandList::Fail must call FlushWindow("
 assert "FlushWindow(" in dev_init_body, "Device::InitializeResource must call FlushWindow("
 
+# 4b. The Linux syntax check does not cover xvk_*.cpp: a JSON log line with bare quotes would only fail on Windows
+import re as _re
+for xvk_file in sorted((root / "src/vulkan").glob("xvk_*.cpp")):
+    for num, line in enumerate(xvk_file.read_text(encoding="utf-8").splitlines(), 1):
+        assert not _re.search(r'Log\("[^"\\]*\{"[A-Za-z]', line), f"{xvk_file.name}:{num}: unescaped quotes in a log line"
+# A Resource holds a reference to its Device: a Device that owns the map images would never be destroyed
+assert "Device::EnsureOpticalMapImages" not in xvk_dev and "CommandList::EnsureOpticalMapImages" in cl_txt
+
 # 5. Other xvk routes (D3D12VulkanWmma, Vkd3dInterop) do not enable W1/W1c
 for route_rel in ("src/vulkan/D3D12VulkanWmma.cpp", "src/vulkan/Vkd3dInterop.cpp"):
     rt_txt = (root / route_rel).read_text(encoding="utf-8")

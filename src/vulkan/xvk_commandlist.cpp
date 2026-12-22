@@ -69,6 +69,7 @@ private:
 CommandList::~CommandList()
 {
     ReleaseWindowRefs();
+    ReleaseOpticalMapImages();
     if (device_) device_->ClearActiveWindowList(this);
 }
 
@@ -635,6 +636,68 @@ void CommandList::CheckAndUpdateStaleOnDispatch(const ResolvedDispatch& rd)
     }
 }
 
+void CommandList::ReleaseOpticalMapImages() noexcept
+{
+    if (opticalMap0_) { opticalMap0_->Release(); opticalMap0_ = nullptr; }
+    if (opticalMap1_) { opticalMap1_->Release(); opticalMap1_ = nullptr; }
+    opticalMapW_ = opticalMapH_ = 0;
+}
+
+bool CommandList::EnsureOpticalMapImages(uint32_t mW, uint32_t mH, Resource*& outMap0, Resource*& outMap1)
+{
+    outMap0 = nullptr;
+    outMap1 = nullptr;
+    if (!device_->IsOpticalMapEnabled()) return false;
+    const uint32_t needW = mW + 2u;
+    const uint32_t needH = mH + 2u;
+    if (opticalMap0_ && opticalMap1_ && opticalMapW_ >= needW && opticalMapH_ >= needH) {
+        outMap0 = opticalMap0_;
+        outMap1 = opticalMap1_;
+        return true;
+    }
+    const uint32_t newW = std::max(opticalMapW_, needW);
+    const uint32_t newH = std::max(opticalMapH_, needH);
+
+    D3D12_HEAP_PROPERTIES hp{};
+    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    hp.CreationNodeMask = hp.VisibleNodeMask = 1;
+
+    auto makeImg = [&](DXGI_FORMAT fmt) -> Resource* {
+        D3D12_RESOURCE_DESC d{};
+        d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        d.Width = newW;
+        d.Height = newH;
+        d.DepthOrArraySize = 1;
+        d.MipLevels = 1;
+        d.Format = fmt;
+        d.SampleDesc = {1, 0};
+        d.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        ID3D12Resource* raw = nullptr;
+        if (FAILED(device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&raw))) || !raw)
+            return nullptr;
+        return Own<Resource>(raw);
+    };
+
+    Resource* img0 = makeImg(DXGI_FORMAT_R32_UINT);
+    Resource* img1 = img0 ? makeImg(DXGI_FORMAT_R32G32_UINT) : nullptr;
+    if (!img0 || !img1) {
+        if (img0) img0->Release();
+        if (img1) img1->Release();
+        device_->MarkOpticalMapFailed();
+        return false;
+    }
+    ReleaseOpticalMapImages();
+    opticalMap0_ = img0;
+    opticalMap1_ = img1;
+    opticalMapW_ = newW;
+    opticalMapH_ = newH;
+    outMap0 = opticalMap0_;
+    outMap1 = opticalMap1_;
+    return true;
+}
+
 bool CommandList::TryOpenOpticalWindow(const ResolvedDispatch& rd)
 {
     auto* variants = pso_->opticalVariants();
@@ -705,7 +768,7 @@ bool CommandList::TryOpenOpticalWindow(const ResolvedDispatch& rd)
 
     const auto mapPreCheck = VulkanPolicy::CheckMotionMap(minp);
     if (mapPreCheck.ok) {
-        if (device_->EnsureOpticalMapImages(rd.push[12], rd.push[13], map0, map1) && map0 && map1) {
+        if (EnsureOpticalMapImages(rd.push[12], rd.push[13], map0, map1) && map0 && map1) {
             VkImageView m0s = map0->View(VK_FORMAT_R32_UINT, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1, VK_IMAGE_USAGE_SAMPLED_BIT);
             VkImageView m0u = map0->View(VK_FORMAT_R32_UINT, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1, VK_IMAGE_USAGE_STORAGE_BIT);
             VkImageView m1s = map1->View(VK_FORMAT_R32G32_UINT, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1, VK_IMAGE_USAGE_SAMPLED_BIT);

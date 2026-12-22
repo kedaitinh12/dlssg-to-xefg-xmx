@@ -59,11 +59,6 @@ Device::~Device()
 {
     const bool abandoned = abandoned_.load(std::memory_order_acquire);
     {
-        std::lock_guard lock(opticalMapMutex_);
-        if (opticalMap0_) { opticalMap0_->Release(); opticalMap0_ = nullptr; }
-        if (opticalMap1_) { opticalMap1_->Release(); opticalMap1_ = nullptr; }
-    }
-    {
         std::lock_guard lock(waitMutex_);
         stopping_ = true;
         if (!abandoned && wakeSemaphore_) {
@@ -2438,13 +2433,9 @@ void Device::InitOpticalCompose()
     }
 
     std::string roundStorage;
-    if (ReadAsciiEnv(L"XEFG_OPTICAL_COMPOSE_ROUNDED", roundStorage)) {
+    if (ReadAsciiEnv(L"XEFG_OPTICAL_ROUNDED", roundStorage)) {
         opticalForceRounded_ = (roundStorage == "1" || roundStorage == "on" || roundStorage == "true");
     }
-
-    std::string loadReason;
-    const bool programsOk = programs_.LoadOpticalFromDisk(loadReason);
-    opticalGpuVerified_ = programsOk && programs_.opticalPrograms().gpuVerified;
 
     VulkanPolicy::OpticalGateInputs in{};
     in.envOverride = envVal;
@@ -2454,17 +2445,25 @@ void Device::InitOpticalCompose()
     in.extendedFormatsEnabled = storageImageExtendedFormatsEnabled_;
     in.maxPushDescriptors = maxPushDescriptors_;
     in.maxPushConstantsSize = properties_.limits.maxPushConstantsSize;
-    in.programsValid = programsOk;
+    in.programsValid = true;
     in.deviceId = properties_.deviceID;
-    in.gpuVerified = opticalGpuVerified_;
 
-    const auto dec = VulkanPolicy::EvaluateOpticalComposeGate(in);
+    // The files are only read on a device every other condition lets through
+    auto dec = VulkanPolicy::EvaluateOpticalComposeGate(in);
+    if (dec.enabled) {
+        std::string loadReason;
+        in.programsValid = programs_.LoadOpticalFromDisk(loadReason);
+        opticalGpuVerified_ = in.programsValid && programs_.opticalPrograms().gpuVerified;
+        in.gpuVerified = opticalGpuVerified_;
+        if (!in.programsValid) Log("optical_compose: shaders not loaded (%s)", loadReason.c_str());
+        dec = VulkanPolicy::EvaluateOpticalComposeGate(in);
+    }
     opticalComposeActive_.store(dec.enabled, std::memory_order_release);
     {
         std::lock_guard lock(opticalMutex_);
         opticalReason_ = dec.reason ? dec.reason : "unknown";
     }
-    Log("optical_compose {"state":"%s","reason":"%s","gpu_verified":%d}",
+    Log("optical_compose {\"state\":\"%s\",\"reason\":\"%s\",\"gpu_verified\":%d}",
         dec.enabled ? "on" : "off",
         dec.reason ? dec.reason : "unknown",
         dec.gpuVerified ? 1 : 0);
@@ -2479,12 +2478,12 @@ void Device::DisableOpticalCompose(const char* reason, uint64_t programKey)
     }
     if (wasActive) {
         if (programKey) {
-            Log("optical_compose {"state":"off","reason":"%s","program":"%016llx","gpu_verified":%d}",
+            Log("optical_compose {\"state\":\"off\",\"reason\":\"%s\",\"program\":\"%016llx\",\"gpu_verified\":%d}",
                 reason ? reason : "disabled",
                 static_cast<unsigned long long>(programKey),
                 opticalGpuVerified_ ? 1 : 0);
         } else {
-            Log("optical_compose {"state":"off","reason":"%s","gpu_verified":%d}",
+            Log("optical_compose {\"state\":\"off\",\"reason\":\"%s\",\"gpu_verified\":%d}",
                 reason ? reason : "disabled",
                 opticalGpuVerified_ ? 1 : 0);
         }
@@ -2543,63 +2542,6 @@ bool Device::CreateOpticalPipeline(const Program& prog, PipelineState::OpticalPi
     }
     out.pushConstantBytes = prog.pushConstantBytes;
     MarkBasePipelineCacheDirty();
-    return true;
-}
-
-bool Device::EnsureOpticalMapImages(uint32_t mW, uint32_t mH, Resource*& outMap0, Resource*& outMap1)
-{
-    outMap0 = nullptr;
-    outMap1 = nullptr;
-    if (opticalMapFailed_.load(std::memory_order_acquire)) return false;
-    const uint32_t needW = mW + 2u;
-    const uint32_t needH = mH + 2u;
-    std::lock_guard lock(opticalMapMutex_);
-    if (opticalMap0_ && opticalMap1_ && opticalMapW_ >= needW && opticalMapH_ >= needH) {
-        outMap0 = opticalMap0_;
-        outMap1 = opticalMap1_;
-        return true;
-    }
-    const uint32_t newW = std::max(opticalMapW_, needW);
-    const uint32_t newH = std::max(opticalMapH_, needH);
-
-    D3D12_HEAP_PROPERTIES hp{};
-    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
-    hp.CreationNodeMask = hp.VisibleNodeMask = 1;
-
-    auto makeImg = [&](DXGI_FORMAT fmt) -> Resource* {
-        D3D12_RESOURCE_DESC d{};
-        d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-        d.Width = newW;
-        d.Height = newH;
-        d.DepthOrArraySize = 1;
-        d.MipLevels = 1;
-        d.Format = fmt;
-        d.SampleDesc = {1, 0};
-        d.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-        d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-        ID3D12Resource* raw = nullptr;
-        if (FAILED(CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d,
-                D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&raw))) || !raw)
-            return nullptr;
-        return Own<Resource>(raw);
-    };
-
-    Resource* img0 = makeImg(DXGI_FORMAT_R32_UINT);
-    Resource* img1 = img0 ? makeImg(DXGI_FORMAT_R32G32_UINT) : nullptr;
-    if (!img0 || !img1) {
-        if (img0) img0->Release();
-        if (img1) img1->Release();
-        opticalMapFailed_.store(true, std::memory_order_release);
-        return false;
-    }
-    if (opticalMap0_) opticalMap0_->Release();
-    if (opticalMap1_) opticalMap1_->Release();
-    opticalMap0_ = img0;
-    opticalMap1_ = img1;
-    opticalMapW_ = newW;
-    opticalMapH_ = newH;
-    outMap0 = opticalMap0_;
-    outMap1 = opticalMap1_;
     return true;
 }
 
@@ -2668,7 +2610,7 @@ void Device::LogOpticalSkipOnce(const char* stage, const char* reason)
         std::lock_guard lock(opticalMutex_);
         if (!opticalSkipLogged_.insert(key).second) return;
     }
-    Log("optical_compose_skip {"stage":"%s","reason":"%s"}", stage, reason);
+    Log("optical_compose_skip {\"stage\":\"%s\",\"reason\":\"%s\"}", stage, reason);
 }
 
 void Device::NoteOpticalWarpSeen()
@@ -2683,7 +2625,7 @@ void Device::NoteOpticalWarpSeen()
             std::lock_guard lock(opticalMutex_);
             lastFlush = opticalLastFlush_;
         }
-        Log("optical_compose_stats {"committed":%llu,"map":%llu,"flushed":%llu,"last_flush":"%s"}",
+        Log("optical_compose_stats {\"committed\":%llu,\"map\":%llu,\"flushed\":%llu,\"last_flush\":\"%s\"}",
             static_cast<unsigned long long>(committed),
             static_cast<unsigned long long>(opticalMapCommitted_.load(std::memory_order_relaxed)),
             static_cast<unsigned long long>(opticalFlushed_.load(std::memory_order_relaxed)),
@@ -2715,7 +2657,7 @@ void Device::NoteOpticalCommit(bool usedMap, const char* composeMode, bool hdr, 
         opticalComposeMode_ = compStr;
     }
     if (shouldLog) {
-        Log("optical_compose_path {"path":"%s","compose":"%s","hdr":%d,"w":%u,"h":%u,"steps":%u}",
+        Log("optical_compose_path {\"path\":\"%s\",\"compose\":\"%s\",\"hdr\":%d,\"w\":%u,\"h\":%u,\"steps\":%u}",
             pathStr, compStr, hdr ? 1 : 0, w, h, steps);
     }
 }
