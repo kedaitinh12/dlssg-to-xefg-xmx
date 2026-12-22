@@ -121,8 +121,21 @@ License v3, archive `dlssg-to-xefg-master (12).zip`, SHA-256
 ## Delta-FG
 
 `third_party/delta_fg/DeltaWarp.comp`, `third_party/delta_fg/DeltaWarp.inl`,
-`third_party/delta_fg/DeltaWarp.hlsl`, and the compiled `third_party/delta_fg/DeltaWarp7423.spv`
-and `third_party/delta_fg/DeltaWarp4d0dee8a.dxil` are derived from
-[Valarck82/Delta-FG](https://github.com/Valarck82/Delta-FG) (commit `e8aaf00`, Build 58),
+`third_party/delta_fg/DeltaWarp.hlsl`, `third_party/delta_fg/DeltaOptical.comp`,
+`third_party/delta_fg/DeltaMotionMap.comp`, `third_party/delta_fg/DeltaMotionMap.glsl`,
+`third_party/delta_fg/DeltaWarpMap.comp`, `third_party/delta_fg/DeltaCompositionQuads.comp`,
+and the compiled SPIR-V / DXIL artifacts in `third_party/delta_fg/` are derived from
+[Valarck82/Delta-FG](https://github.com/Valarck82/Delta-FG) (Valarck: OpticalCompose Build 49–50,
+motion map Build 57–58 `e8aaf00`, and optimized map warp / quad composition Build 61 `2aab793`),
 licensed under the GNU General Public License v3.0 (GPL-3.0). See `third_party/delta_fg/LICENSE`
 and the repository root `LICENSE` for the full license text.
+
+Fork arithmetic modifications in W1c (only two locations):
+- `DeltaOptical.comp` (`MAP` branch only; non-`MAP` `DeltaCompose` untouched) and
+  `DeltaCompositionQuads.comp` compute `vec2(flowLast.xy) / flowStep.xy` and
+  `flowStep.w / (1.0 - flowStep.w)` on the GPU instead of receiving CPU-predivided values,
+  matching XeFG/RDNA 2 division rounding.
+- On the unrounded map path (`DeltaComposeMap` / `DeltaComposeQuads`), most pixels are identical
+  or within 1/1023 of stock XeFG; on RDNA 2 hardware, a few pixels on high-contrast edges can
+  differ by up to 4/1023. `DeltaComposeMapRounded` is verified bit-exact on llvmpipe (not claimed
+  bit-exact on real GPU hardware).

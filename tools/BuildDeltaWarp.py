@@ -491,6 +491,201 @@ def verify_artifacts(delta_dir: Path, orig_path: Path | None = None) -> int:
             f"OK: --orig match ({orig_path.name}: RTS0 byte-for-byte {cmp_info['rts0_bytes']} B, "
             f"PSV0 {cmp_info['psv0_resources']} resources matched on {cmp_info['psv0_cmp_words']} fields)"
         )
+    if verify_optical_artifacts(delta_dir, manifest) != 0:
+        return 1
+    return 0
+
+
+OPTICAL_SOURCE_COMMIT = "2aab793"
+
+# W1c OpticalCompose + motion map + quad composition shaders (Spec r3 §3–§4)
+OPTICAL_SHADERS: list[dict] = [
+    {
+        "name": "DeltaWarpMotion",
+        "spv_file": "DeltaWarpMotion.spv",
+        "source": "DeltaWarp.comp",
+        "defines": [],
+        "push_constant_bytes": 204,
+        "local_size": "8x16x1",
+        "binding_remap": {
+            0: 0, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 8: 8,
+            20: 64, 23: 67, 24: 68,
+            41: 130, 42: 131, 43: 132, 30: 192,
+        },
+    },
+    {
+        "name": "DeltaMotionMap",
+        "spv_file": "DeltaMotionMap.spv",
+        "source": "DeltaMotionMap.comp",
+        "defines": [],
+        "push_constant_bytes": 204,
+        "local_size": "16x16x1",
+        "binding_remap": {
+            4: 4, 5: 5, 8: 8, 31: 95, 32: 96,
+        },
+    },
+    {
+        "name": "DeltaWarpMap",
+        "spv_file": "DeltaWarpMap.spv",
+        "source": "DeltaWarpMap.comp",
+        "defines": [],
+        "push_constant_bytes": 128,
+        "local_size": "8x16x1",
+        "binding_remap": {
+            0: 0, 2: 2, 3: 3, 4: 4, 6: 6, 27: 27, 28: 28,
+            20: 64, 41: 130, 42: 131, 43: 132, 30: 192,
+        },
+    },
+    {
+        "name": "DeltaWarpMapHdr",
+        "spv_file": "DeltaWarpMapHdr.spv",
+        "source": "DeltaWarpMap.comp",
+        "defines": ["HDR"],
+        "push_constant_bytes": 128,
+        "local_size": "8x16x1",
+        "binding_remap": {
+            0: 0, 2: 2, 3: 3, 4: 4, 6: 6, 27: 27, 28: 28,
+            20: 64, 41: 130, 42: 131, 43: 132, 30: 192,
+        },
+    },
+    {
+        "name": "DeltaCompose",
+        "spv_file": "DeltaCompose.spv",
+        "source": "DeltaOptical.comp",
+        "defines": [],
+        "push_constant_bytes": 160,
+        "local_size": "8x8x1",
+        "binding_remap": {
+            0: 0, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7, 8: 8, 9: 9, 10: 10, 11: 11, 12: 12,
+            14: 64, 17: 17, 20: 20, 21: 21, 19: 192,
+        },
+    },
+    {
+        "name": "DeltaComposeMap",
+        "spv_file": "DeltaComposeMap.spv",
+        "source": "DeltaOptical.comp",
+        "defines": ["MAP"],
+        "push_constant_bytes": 192,
+        "local_size": "8x8x1",
+        "binding_remap": {
+            0: 0, 5: 5, 6: 6, 7: 7, 8: 8, 9: 9, 10: 10, 11: 11, 12: 12,
+            14: 64, 17: 17, 20: 20, 21: 21, 27: 27, 28: 28, 29: 29, 31: 31, 19: 192,
+        },
+    },
+    {
+        "name": "DeltaComposeQuads",
+        "spv_file": "DeltaComposeQuads.spv",
+        "source": "DeltaCompositionQuads.comp",
+        "defines": [],
+        "push_constant_bytes": 192,
+        "local_size": "8x8x1",
+        "binding_remap": {
+            0: 0, 5: 5, 6: 6, 7: 7, 11: 11, 12: 12,
+            14: 64, 17: 17, 20: 20, 21: 21, 27: 27, 28: 28, 29: 29, 31: 31, 19: 192,
+        },
+    },
+    {
+        "name": "DeltaComposeMapRounded",
+        "spv_file": "DeltaComposeMapRounded.spv",
+        "source": "DeltaOptical.comp",
+        "defines": ["MAP", "ROUNDED"],
+        "push_constant_bytes": 192,
+        "local_size": "8x8x1",
+        "binding_remap": {
+            0: 0, 5: 5, 6: 6, 7: 7, 8: 8, 9: 9, 10: 10, 11: 11, 12: 12,
+            14: 64, 17: 17, 20: 20, 21: 21, 27: 27, 28: 28, 29: 29, 31: 31, 19: 192,
+        },
+    },
+]
+
+
+def remap_bindings_table(words: list[int], table: dict[int, int]) -> list[int]:
+    out = list(words)
+    seen_src: list[int] = []
+    seen_dst: list[int] = []
+    i = 5
+    while i < len(out):
+        op = out[i] & 0xFFFF
+        count = out[i] >> 16
+        if count <= 0 or i + count > len(out):
+            raise ValueError(f"Malformed SPIR-V instruction at word {i}")
+        if op == OP_DECORATE and count == 4 and out[i + 2] == DECORATION_BINDING:
+            src = out[i + 3]
+            if src not in table:
+                raise ValueError(f"Unexpected unmapped binding {src}")
+            dst = table[src]
+            out[i + 3] = dst
+            seen_src.append(src)
+            seen_dst.append(dst)
+        i += count
+    if sorted(seen_src) != sorted(table.keys()):
+        raise ValueError(f"Source bindings mismatch: got {sorted(seen_src)}, expected {sorted(table.keys())}")
+    expected_dst = sorted(table.values())
+    if sorted(seen_dst) != expected_dst:
+        raise ValueError(f"Mapped bindings mismatch: got {sorted(seen_dst)}, expected {expected_dst}")
+    return out
+
+
+def compile_optical_spv(delta_dir: Path, spec: dict) -> tuple[bytes, int]:
+    src_path = delta_dir / spec["source"]
+    if not src_path.is_file():
+        raise FileNotFoundError(f"Missing shader source {src_path}")
+    with tempfile.TemporaryDirectory() as tmp:
+        raw_spv = Path(tmp) / "raw.spv"
+        opt_spv = Path(tmp) / "opt.spv"
+        out_spv = Path(tmp) / "out.spv"
+        cmd = ["glslangValidator", "-V", "--target-env", "vulkan1.3", "-g0", "-I" + str(delta_dir)]
+        for d in spec["defines"]:
+            cmd.append(f"-D{d}")
+        cmd += [str(src_path), "-o", str(raw_spv)]
+        subprocess.run(cmd, check=True)
+        subprocess.run(["spirv-opt", "-O", str(raw_spv), "-o", str(opt_spv)], check=True)
+        opt_bytes = opt_spv.read_bytes()
+        words = [w for (w,) in struct.iter_unpack("<I", opt_bytes)]
+        words, fma_count = exact_fma(words)
+        words = remap_bindings_table(words, spec["binding_remap"])
+        final_bytes = struct.pack(f"<{len(words)}I", *words)
+        out_spv.write_bytes(final_bytes)
+        subprocess.run(["spirv-val", "--target-env", "vulkan1.3", str(out_spv)], check=True)
+        return final_bytes, fma_count
+
+
+def verify_optical_artifacts(delta_dir: Path, manifest: dict) -> int:
+    opt_map = manifest.get("optical_shaders")
+    if not isinstance(opt_map, dict):
+        print("ERROR: manifest missing optical_shaders object", file=sys.stderr)
+        return 1
+    if not isinstance(manifest.get("optical_gpu_verified"), bool):
+        print("ERROR: manifest optical_gpu_verified must be a JSON boolean", file=sys.stderr)
+        return 1
+    for spec in OPTICAL_SHADERS:
+        name = spec["name"]
+        entry = opt_map.get(name)
+        if not isinstance(entry, dict):
+            print(f"ERROR: manifest missing optical_shaders.{name}", file=sys.stderr)
+            return 1
+        spv_path = delta_dir / spec["spv_file"]
+        if not spv_path.is_file():
+            print(f"ERROR: missing {spv_path}", file=sys.stderr)
+            return 1
+        data = spv_path.read_bytes()
+        actual_sha = sha256_hex(data)
+        if entry.get("spv_sha256") != actual_sha:
+            print(f"ERROR: {name} sha256 mismatch: manifest={entry.get('spv_sha256')} actual={actual_sha}", file=sys.stderr)
+            return 1
+        if entry.get("bytes") != len(data):
+            print(f"ERROR: {name} byte size mismatch: manifest={entry.get('bytes')} actual={len(data)}", file=sys.stderr)
+            return 1
+        if entry.get("push_constant_bytes") != spec["push_constant_bytes"]:
+            print(f"ERROR: {name} push_constant_bytes mismatch", file=sys.stderr)
+            return 1
+        expected_bindings = sorted(spec["binding_remap"].values())
+        actual_bindings = inspect_bindings(data)
+        if actual_bindings != expected_bindings or entry.get("bindings") != expected_bindings:
+            print(f"ERROR: {name} bindings mismatch: actual={actual_bindings} expected={expected_bindings}", file=sys.stderr)
+            return 1
+        print(f"OK: {spec['spv_file']} ({len(data)} B, sha256={actual_sha[:16]}..., push={spec['push_constant_bytes']} B, {len(actual_bindings)} bindings)")
+    print(f"OK: optical_gpu_verified={manifest['optical_gpu_verified']}")
     return 0
 
 
@@ -501,6 +696,7 @@ def main() -> int:
                         help="Directory containing DeltaWarp shaders and manifest.json")
     parser.add_argument("--check", action="store_true", help="Verify existing artifacts against manifest.json")
     parser.add_argument("--build-dxil", action="store_true", help="Rebuild DeltaWarp4d0dee8a.dxil using --dxc")
+    parser.add_argument("--build-optical", action="store_true", help="Rebuild all 8 W1c optical SPIR-V shaders")
     parser.add_argument("--dxc", type=Path, default=None, help="Path to dxc executable (for --build-dxil)")
     parser.add_argument("--orig", type=Path, default=None,
                         help="Original 4d0dee8a DXBC to compare RTS0 byte-for-byte and PSV0 resource bindings")
@@ -513,6 +709,30 @@ def main() -> int:
 
     manifest_path = delta_dir / "manifest.json"
     existing_manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+
+    if args.build_optical:
+        opt_entries: dict[str, dict] = {}
+        for spec in OPTICAL_SHADERS:
+            data, fma_count = compile_optical_spv(delta_dir, spec)
+            digest = sha256_hex(data)
+            (delta_dir / spec["spv_file"]).write_bytes(data)
+            opt_entries[spec["name"]] = {
+                "spv_file": spec["spv_file"],
+                "spv_sha256": digest,
+                "bytes": len(data),
+                "push_constant_bytes": spec["push_constant_bytes"],
+                "local_size": spec["local_size"],
+                "source": spec["source"],
+                "source_commit": OPTICAL_SOURCE_COMMIT,
+                "defines": spec["defines"],
+                "fma_no_contraction_count": fma_count,
+                "bindings": sorted(spec["binding_remap"].values()),
+            }
+            print(f"BUILT: {spec['spv_file']} ({len(data)} B, sha256={digest[:16]}..., push={spec['push_constant_bytes']} B, exact_fma={fma_count})")
+        existing_manifest["optical_gpu_verified"] = existing_manifest.get("optical_gpu_verified", False)
+        existing_manifest["optical_shaders"] = opt_entries
+        manifest_path.write_text(json.dumps(existing_manifest, indent=2) + "\n", encoding="utf-8")
+        return verify_artifacts(delta_dir, orig_path=orig_path)
 
     if args.build_dxil:
         if args.dxc is None:

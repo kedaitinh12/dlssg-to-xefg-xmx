@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <vector>
 #include <string_view>
 #include <utility>
 
@@ -4866,4 +4867,592 @@ namespace VulkanPolicy
 	{
 		return active ? "Warp: rewritten (Delta-FG)" : "Warp: Intel";
 	}
+
+	// =========================================================================
+	// W1c: OpticalCompose + MotionMap + Quad Composition (xvk, Vulkan native)
+	// Derived from Delta-FG Build 49–61 (GPL-3.0); Spec r3 + W1c-B.
+	// =========================================================================
+
+	inline constexpr uint32_t kOpticalComposeProgramId = 7475u;
+	inline constexpr const char* kOpticalComposeDxilSha256 =
+		"efc1536e7b04f1ea3a4a5deacabad372464e198b0a1ff6e1891b02ef6332cd54";
+	inline constexpr uint64_t kOpticalComposeDxilFnv = 0x1213971ea7ad8726ull;
+	inline constexpr uint32_t kOpticalWindowMaxSteps = 128u;
+	inline constexpr uint32_t kOpticalNeverMatchedLimit = 300u;
+	inline constexpr uint32_t kOpticalCrashLatchClearCommits = 600u;
+	inline constexpr uint32_t kOpticalMaxPushDescriptors = 18u;
+	inline constexpr uint32_t kOpticalVkFormatRgb10A2 = 64u; // VK_FORMAT_A2B10G10R10_UNORM_PACK32
+	inline constexpr uint32_t kOpticalNavi22DeviceId = 0x73dfu;
+
+	inline float OpticalUintBitsToFloat(uint32_t u) noexcept
+	{
+		float f = 0.0f;
+		std::memcpy(&f, &u, sizeof(f));
+		return f;
+	}
+
+	inline uint32_t OpticalFloatToUintBits(float f) noexcept
+	{
+		uint32_t u = 0u;
+		std::memcpy(&u, &f, sizeof(u));
+		return u;
+	}
+
+	struct OpticalResourceDesc
+	{
+		uint64_t handle = 0;      // unique VkImage/VkBuffer or Resource* identity
+		uint64_t heap = 0;        // VkDeviceMemory / Heap* (0 if dedicated/external)
+		uint64_t heapOffset = 0;
+		uint64_t memorySize = 0;  // VkMemoryRequirements::size
+		uint32_t width = 0;
+		uint32_t height = 0;
+		uint32_t vkFormat = 0;
+		bool viewType2d = false;
+		uint32_t baseMip = 0;
+		uint32_t baseLayer = 0;
+		bool defaultSwizzle = true;
+		bool external = false;
+		bool isBuffer = false;
+	};
+
+	inline bool OpticalResourceOverlaps(const OpticalResourceDesc& a, const OpticalResourceDesc& b) noexcept
+	{
+		if (a.handle != 0 && a.handle == b.handle)
+			return true;
+		if (a.heap != 0 && a.heap == b.heap && a.memorySize > 0 && b.memorySize > 0)
+		{
+			const uint64_t aEnd = a.heapOffset + a.memorySize;
+			const uint64_t bEnd = b.heapOffset + b.memorySize;
+			return a.heapOffset < bEnd && b.heapOffset < aEnd;
+		}
+		return false;
+	}
+
+	inline constexpr bool OpticalOutputSizeAllowed(uint32_t w, uint32_t h) noexcept
+	{
+		return (w == 1920u && h == 1080u) ||
+		       (w == 2560u && h == 1440u) ||
+		       (w == 3440u && h == 1440u) ||
+		       (w == 3840u && h == 2160u);
+	}
+
+	struct OpticalCheckResult
+	{
+		bool ok = false;
+		const char* reason = "unknown";
+	};
+
+	struct OpticalWarpInputs
+	{
+		uint32_t x = 0, y = 0, z = 0;
+		const uint32_t* w = nullptr; // 51 words
+		uint32_t pushWords = 0;
+		OpticalResourceDesc flow{};
+		OpticalResourceDesc frameA{};
+		OpticalResourceDesc frameB{};
+		OpticalResourceDesc u0{};
+		OpticalResourceDesc u[4]{}; // u1..u4
+		bool allowAnyResolution = false; // for small synthetic harness tests
+	};
+
+	inline OpticalCheckResult CheckOpticalWarp(const OpticalWarpInputs& in) noexcept
+	{
+		if (!in.w || in.pushWords < 51u)
+			return {false, "push_size"};
+		if (in.z != 1u)
+			return {false, "group_z"};
+		const uint32_t W = in.w[38];
+		const uint32_t H = in.w[39];
+		if (W == 0u || H == 0u || (W & 1u) != 0u || (H & 1u) != 0u)
+			return {false, "odd_size"};
+		if (!in.allowAnyResolution && !OpticalOutputSizeAllowed(W, H))
+			return {false, "unsupported_size"};
+		if (in.w[28] != W / 2u || in.w[29] != H / 2u)
+			return {false, "half_size"};
+		if (in.w[30] < in.w[28] || in.w[31] < in.w[29])
+			return {false, "aligned_size"};
+		if (in.x < (in.w[28] + 7u) / 8u || in.y < (in.w[29] + 15u) / 16u)
+			return {false, "group_xy"};
+		if (in.w[36] == 0u || in.w[37] == 0u || in.w[36] > in.w[46] || in.w[46] > W || in.w[37] > H)
+			return {false, "flow_dims"};
+
+		auto checkColorImg = [&](const OpticalResourceDesc& r, bool forbidExternal) -> bool {
+			if (r.handle == 0 || r.isBuffer) return false;
+			if (r.vkFormat != kOpticalVkFormatRgb10A2) return false;
+			if (!r.viewType2d || r.baseMip != 0u || r.baseLayer != 0u || !r.defaultSwizzle) return false;
+			if (r.width != W || r.height != H) return false;
+			if (forbidExternal && r.external) return false;
+			return true;
+		};
+
+		if (!checkColorImg(in.frameA, false) || !checkColorImg(in.frameB, false))
+			return {false, "frame_format"};
+		for (int i = 0; i < 4; ++i)
+		{
+			if (!checkColorImg(in.u[i], true))
+				return {false, "warp_uav_format"};
+		}
+		// u1..u4 pairwise distinct (and non-overlapping)
+		for (int i = 0; i < 4; ++i)
+		{
+			for (int j = i + 1; j < 4; ++j)
+			{
+				if (OpticalResourceOverlaps(in.u[i], in.u[j]))
+					return {false, "warp_uav_alias"};
+			}
+			if (OpticalResourceOverlaps(in.u[i], in.flow) ||
+			    OpticalResourceOverlaps(in.u[i], in.frameA) ||
+			    OpticalResourceOverlaps(in.u[i], in.frameB))
+				return {false, "warp_uav_overlap_src"};
+		}
+		if (in.flow.handle == 0 || !in.flow.isBuffer)
+			return {false, "flow_missing"};
+		const uint64_t needFlowBytes =
+			(static_cast<uint64_t>(in.w[37] - 1u) * static_cast<uint64_t>(in.w[46]) + static_cast<uint64_t>(in.w[36])) * 8ull;
+		if (in.flow.memorySize < needFlowBytes)
+			return {false, "flow_size"};
+		if (in.u0.handle == 0 ||
+		    OpticalResourceOverlaps(in.u0, in.flow) ||
+		    OpticalResourceOverlaps(in.u0, in.frameA) ||
+		    OpticalResourceOverlaps(in.u0, in.frameB))
+			return {false, "u0_overlap_src"};
+
+		return {true, "ok"};
+	}
+
+	struct OpticalMotionMapInputs
+	{
+		const uint32_t* w = nullptr; // 51 words
+		uint32_t pushWords = 0;
+		bool pipelinesReady = false;
+		bool mapImagesReady = false;
+		OpticalResourceDesc motion{};
+		OpticalResourceDesc depth{};
+		OpticalResourceDesc noise{};
+		OpticalResourceDesc proj{};
+	};
+
+	inline OpticalCheckResult CheckMotionMap(const OpticalMotionMapInputs& in) noexcept
+	{
+		if (!in.w || in.pushWords < 51u)
+			return {false, "push_size"};
+		if (!in.pipelinesReady)
+			return {false, "no_map_pipeline"};
+		if (!in.mapImagesReady)
+			return {false, "no_map_images"};
+		if (in.motion.handle == 0 || in.depth.handle == 0 || in.noise.handle == 0 || in.proj.handle == 0)
+			return {false, "missing_map_binding"};
+
+		const uint32_t W = in.w[38];
+		const uint32_t H = in.w[39];
+		if (in.w[12] == 0u || in.w[13] == 0u || in.w[12] > W || in.w[13] > H)
+			return {false, "mv_dims"};
+		if (in.w[16] == 0u || in.w[17] == 0u)
+			return {false, "depth_dims"};
+		if (in.w[8] != W || in.w[9] != H)
+			return {false, "output_dims"};
+
+		const float jitX = OpticalUintBitsToFloat(in.w[22]);
+		const float jitY = OpticalUintBitsToFloat(in.w[23]);
+		const float invW = OpticalUintBitsToFloat(in.w[10]);
+		const float invH = OpticalUintBitsToFloat(in.w[11]);
+		const float t = OpticalUintBitsToFloat(in.w[50]);
+		if (!(std::fabs(jitX) < 1.0f) || !(std::fabs(jitY) < 1.0f))
+			return {false, "jitter"};
+		if (!(invW > 0.0f && invW * float(W) < 1.0001f) || !(invH > 0.0f && invH * float(H) < 1.0001f))
+			return {false, "inv_size"};
+		if (!(t > 0.0f && t < 1.0f))
+			return {false, "when_t"};
+
+		// Full-texture frames (no subrect offset/crop)
+		if (in.w[0] != 0u || in.w[1] != 0u || in.w[4] != 0u || in.w[5] != 0u ||
+		    in.w[2] != W || in.w[3] != H || in.w[6] != W || in.w[7] != H)
+			return {false, "subrect_frame"};
+		const float invAW = OpticalUintBitsToFloat(in.w[42]);
+		const float invAH = OpticalUintBitsToFloat(in.w[43]);
+		const float invBW = OpticalUintBitsToFloat(in.w[44]);
+		const float invBH = OpticalUintBitsToFloat(in.w[45]);
+		if (!(std::fabs(invAW * float(W) - 1.0f) < 0.0001f) ||
+		    !(std::fabs(invAH * float(H) - 1.0f) < 0.0001f) ||
+		    !(std::fabs(invBW * float(W) - 1.0f) < 0.0001f) ||
+		    !(std::fabs(invBH * float(H) - 1.0f) < 0.0001f))
+			return {false, "frame_inv_size"};
+
+		return {true, "ok"};
+	}
+
+	struct OpticalComposeInputs
+	{
+		uint32_t x = 0, y = 0, z = 0;
+		const uint32_t* c = nullptr; // 18 words
+		uint32_t pushWords = 0;
+		uint32_t warpW = 0, warpH = 0;
+		OpticalResourceDesc warpU[4]{};
+		OpticalResourceDesc compT[4]{}; // t1..t4
+		bool t0WrittenInWindow = false;
+		OpticalResourceDesc outU0{};
+		OpticalResourceDesc flow{};
+		OpticalResourceDesc frameA{};
+		OpticalResourceDesc frameB{};
+		OpticalResourceDesc motion{};
+		OpticalResourceDesc noise{};
+		OpticalResourceDesc map0{};
+		OpticalResourceDesc map1{};
+		bool useMap = false;
+		bool otherBindingsValid = true;
+	};
+
+	inline OpticalCheckResult CheckOpticalComposition(const OpticalComposeInputs& in) noexcept
+	{
+		if (!in.c || in.pushWords < 18u)
+			return {false, "push_size"};
+		if (in.c[8] != 0u || in.c[9] != 0u || in.c[12] != in.warpW || in.c[13] != in.warpH)
+			return {false, "compose_rect"};
+		if (in.z != 1u || in.x != (in.warpW + 7u) / 8u || in.y != (in.warpH + 7u) / 8u)
+			return {false, "compose_groups"};
+		for (int i = 0; i < 4; ++i)
+		{
+			if (in.compT[i].handle == 0 || in.compT[i].handle != in.warpU[i].handle ||
+			    in.compT[i].vkFormat != in.warpU[i].vkFormat ||
+			    in.compT[i].baseMip != in.warpU[i].baseMip ||
+			    in.compT[i].baseLayer != in.warpU[i].baseLayer ||
+			    !in.compT[i].viewType2d || !in.compT[i].defaultSwizzle)
+				return {false, "warp_image_mismatch"};
+		}
+		if (!in.t0WrittenInWindow)
+			return {false, "t0_not_written"};
+		if (in.outU0.handle == 0 || in.outU0.isBuffer ||
+		    in.outU0.vkFormat != kOpticalVkFormatRgb10A2 ||
+		    in.outU0.width != in.warpW || in.outU0.height != in.warpH)
+			return {false, "output_format"};
+		if (OpticalResourceOverlaps(in.outU0, in.flow) ||
+		    OpticalResourceOverlaps(in.outU0, in.frameA) ||
+		    OpticalResourceOverlaps(in.outU0, in.frameB))
+			return {false, "output_overlap_src"};
+		if (in.useMap)
+		{
+			if (OpticalResourceOverlaps(in.outU0, in.motion) ||
+			    OpticalResourceOverlaps(in.outU0, in.noise) ||
+			    OpticalResourceOverlaps(in.outU0, in.map0) ||
+			    OpticalResourceOverlaps(in.outU0, in.map1))
+				return {false, "output_overlap_map"};
+		}
+		if (!in.otherBindingsValid)
+			return {false, "missing_binding"};
+		return {true, "ok"};
+	}
+
+	inline constexpr bool OpticalComposeQuadAllowed(uint32_t word14, uint32_t word15, uint32_t w, uint32_t h) noexcept
+	{
+		const bool hudMode = (word14 >= 2u && word14 <= 5u);
+		return !hudMode && word15 == 0u && (w & 1u) == 0u && (h & 1u) == 0u;
+	}
+
+	inline constexpr void OpticalMotionMapGroups(uint32_t mW, uint32_t mH, uint32_t& gx, uint32_t& gy) noexcept
+	{
+		gx = ((mW + 2u) + 15u) / 16u;
+		gy = ((mH + 2u) + 15u) / 16u;
+	}
+
+	inline constexpr void OpticalComposeQuadGroups(uint32_t gx, uint32_t gy, uint32_t& qx, uint32_t& qy) noexcept
+	{
+		qx = (gx + 1u) / 2u;
+		qy = (gy + 1u) / 2u;
+	}
+
+	// 32 words (128 B) for DeltaWarpMap / DeltaWarpMapHdr (Build 61 DeltaWarp.inl MapWarpNumbers)
+	inline void PackMapWarpConstants(const uint32_t w[51], uint32_t out[32]) noexcept
+	{
+		// rect (0..3): b6[7] = w[28..31]
+		out[0] = w[28]; out[1] = w[29]; out[2] = w[30]; out[3] = w[31];
+		// inverse (4..7) = w[42..45]
+		out[4] = w[42]; out[5] = w[43]; out[6] = w[44]; out[7] = w[45];
+		// flowStep (8..11): last pixel of flow's frame, flow scale, t
+		out[8] = OpticalFloatToUintBits(float(w[38] - 1u));
+		out[9] = OpticalFloatToUintBits(float(w[39] - 1u));
+		out[10] = w[47];
+		out[11] = w[50];
+		// flowLast (12..15): last flow cell, flow pitch, 0
+		out[12] = w[36] - 1u;
+		out[13] = w[37] - 1u;
+		out[14] = w[46];
+		out[15] = 0u;
+		// size (16..19): b6[2] = w[8..11]
+		out[16] = w[8]; out[17] = w[9]; out[18] = w[10]; out[19] = w[11];
+		// cells (20..23): float(w[12]), float(w[13]), w[26], w[27]
+		out[20] = OpticalFloatToUintBits(float(w[12]));
+		out[21] = OpticalFloatToUintBits(float(w[13]));
+		out[22] = w[26];
+		out[23] = w[27];
+		// motionScale (24..27): b6[5] = w[20..23]
+		out[24] = w[20]; out[25] = w[21]; out[26] = w[22]; out[27] = w[23];
+		// motionOrigin (28..31): w[32], w[33], w[12], w[13]
+		out[28] = w[32]; out[29] = w[33]; out[30] = w[12]; out[31] = w[13];
+	}
+
+	// 40 words (160 B) for non-MAP DeltaCompose (Spec r3 §3–§4: word 20..27 = rectA, rectB)
+	inline void PackOpticalComposeConstants(const uint32_t c[18], const uint32_t w[51], uint32_t out[40]) noexcept
+	{
+		for (uint32_t i = 0; i < 18u; ++i) out[i] = c[i];
+		out[18] = 0u; out[19] = 0u;
+		// rectA (20..23) = w[0..3], rectB (24..27) = w[4..7]
+		for (uint32_t i = 0; i < 8u; ++i) out[20u + i] = w[i];
+		// flowSize (28..31) = w[36..39], inverseSize (32..35) = w[42..45], flowParams (36..39) = w[44..47]
+		out[28] = w[36]; out[29] = w[37]; out[30] = w[38]; out[31] = w[39];
+		out[32] = w[42]; out[33] = w[43]; out[34] = w[44]; out[35] = w[45];
+		out[36] = w[44]; out[37] = w[45]; out[38] = w[46]; out[39] = w[47];
+	}
+
+	// 48 words (192 B) for MAP compositions (DeltaComposeMap, DeltaComposeMapRounded, DeltaComposeQuads)
+	// Spec r3 §3: word 24,25 = float(w[38]-1), float(w[39]-1); word 27 = t (w[50]) (GPU divides).
+	inline void PackOpticalComposeMapConstants(const uint32_t c[18], const uint32_t w[51], uint32_t out[48]) noexcept
+	{
+		for (uint32_t i = 0; i < 18u; ++i) out[i] = c[i];
+		out[18] = 0u; out[19] = 0u;
+		uint32_t mapWarp[32]{};
+		PackMapWarpConstants(w, mapWarp);
+		// Copy words 4..31 (inverse, flowStep, flowLast, size, cells, motionScale, motionOrigin)
+		for (uint32_t i = 0; i < 28u; ++i) out[20u + i] = mapWarp[4u + i];
+	}
+
+	struct OpticalGateInputs
+	{
+		int envOverride = -1; // -1 unset, 0 off, 1 force unverified_gpu
+		bool iniEnabled = true;
+		bool warpActive = false;
+		bool crashLatched = false;
+		bool extendedFormatsEnabled = false;
+		uint32_t maxPushDescriptors = 0;
+		uint32_t maxPushConstantsSize = 0;
+		bool programsValid = false;
+		uint32_t deviceId = 0;
+		bool gpuVerified = false;
+	};
+
+	struct OpticalGateDecision
+	{
+		bool enabled = false;
+		const char* reason = "unknown";
+		bool gpuVerified = false;
+	};
+
+	// W1c-B §6 exact order: env_off -> warp_off -> latched -> no_extended_formats ->
+	// push_descriptors -> no_program -> unverified_gpu.
+	// XEFG_OPTICAL_COMPOSE=1 ONLY bypasses unverified_gpu (never warp_off or latched).
+	inline OpticalGateDecision EvaluateOpticalComposeGate(const OpticalGateInputs& in) noexcept
+	{
+		if (in.envOverride == 0 || (in.envOverride < 0 && !in.iniEnabled))
+			return {false, "env_off", in.gpuVerified};
+		if (!in.warpActive)
+			return {false, "warp_off", in.gpuVerified};
+		if (in.crashLatched)
+			return {false, "latched", in.gpuVerified};
+		if (!in.extendedFormatsEnabled)
+			return {false, "no_extended_formats", in.gpuVerified};
+		if (in.maxPushDescriptors < kOpticalMaxPushDescriptors || in.maxPushConstantsSize < 204u)
+			return {false, "push_descriptors", in.gpuVerified};
+		if (!in.programsValid)
+			return {false, "no_program", in.gpuVerified};
+		if (in.deviceId != kOpticalNavi22DeviceId)
+		{
+			if (in.envOverride == 1)
+				return {true, "forced_unverified_gpu", in.gpuVerified};
+			return {false, "unverified_gpu", in.gpuVerified};
+		}
+		return {true, "ok", in.gpuVerified};
+	}
+
+	// W1c-B §5.4: track stale warp images (u1..u4) across Close/Begin by VkImage handle.
+	class OpticalStaleTracker
+	{
+	public:
+		void MarkStale(const uint64_t images[4])
+		{
+			for (int i = 0; i < 4; ++i)
+			{
+				if (images[i] == 0) continue;
+				if (!IsStale(images[i]))
+					stale_.push_back(images[i]);
+			}
+		}
+
+		void ClearOnWrite(uint64_t image) noexcept
+		{
+			Erase(image);
+		}
+
+		void ClearOnDestroy(uint64_t image) noexcept
+		{
+			Erase(image);
+		}
+
+		bool IsStale(uint64_t image) const noexcept
+		{
+			if (image == 0) return false;
+			for (uint64_t h : stale_)
+				if (h == image) return true;
+			return false;
+		}
+
+		void ClearAll() noexcept { stale_.clear(); }
+		size_t Size() const noexcept { return stale_.size(); }
+
+	private:
+		void Erase(uint64_t image) noexcept
+		{
+			if (image == 0) return;
+			for (size_t i = 0; i < stale_.size(); )
+			{
+				if (stale_[i] == image)
+				{
+					stale_[i] = stale_.back();
+					stale_.pop_back();
+				}
+				else
+				{
+					++i;
+				}
+			}
+		}
+
+		std::vector<uint64_t> stale_;
+	};
+
+	struct OpticalShaderManifestEntry
+	{
+		std::string name;
+		std::string spvFile;
+		std::string spvSha256;
+		uint32_t bytes = 0;
+		uint32_t pushConstantBytes = 0;
+		std::vector<uint32_t> bindings;
+	};
+
+	struct OpticalManifestInfo
+	{
+		bool gpuVerified = false;
+		OpticalShaderManifestEntry shaders[8]{};
+	};
+
+	inline constexpr const char* kOpticalShaderNames[8] = {
+		"DeltaWarpMotion",
+		"DeltaMotionMap",
+		"DeltaWarpMap",
+		"DeltaWarpMapHdr",
+		"DeltaCompose",
+		"DeltaComposeMap",
+		"DeltaComposeQuads",
+		"DeltaComposeMapRounded",
+	};
+
+	inline bool ParseOpticalManifestJson(const std::string& json, OpticalManifestInfo& out)
+	{
+		out = OpticalManifestInfo{};
+		auto findKeyPos = [&](const std::string& hay, size_t start, size_t end, const char* key) -> size_t {
+			const std::string pat = std::string("\"") + key + "\"";
+			size_t pos = hay.find(pat, start);
+			if (pos == std::string::npos || pos >= end) return std::string::npos;
+			pos = hay.find(':', pos + pat.size());
+			if (pos == std::string::npos || pos >= end) return std::string::npos;
+			++pos;
+			while (pos < end && (hay[pos] == ' ' || hay[pos] == '\t' || hay[pos] == '\r' || hay[pos] == '\n')) ++pos;
+			return pos < end ? pos : std::string::npos;
+		};
+		auto parseBoolAt = [&](size_t pos, bool& val) -> bool {
+			if (pos == std::string::npos) return false;
+			if (json.compare(pos, 4, "true") == 0) { val = true; return true; }
+			if (json.compare(pos, 5, "false") == 0) { val = false; return true; }
+			return false;
+		};
+		auto parseStrAt = [&](size_t pos, size_t end, std::string& val) -> bool {
+			if (pos == std::string::npos || pos >= end || json[pos] != '"') return false;
+			size_t close = json.find('"', pos + 1);
+			if (close == std::string::npos || close >= end) return false;
+			val = json.substr(pos + 1, close - pos - 1);
+			return true;
+		};
+		auto parseUintAt = [&](size_t pos, size_t end, uint32_t& val) -> bool {
+			if (pos == std::string::npos || pos >= end || json[pos] < '0' || json[pos] > '9') return false;
+			uint64_t acc = 0;
+			while (pos < end && json[pos] >= '0' && json[pos] <= '9')
+			{
+				acc = acc * 10u + uint64_t(json[pos] - '0');
+				++pos;
+			}
+			val = static_cast<uint32_t>(acc);
+			return true;
+		};
+		auto parseUintArrayAt = [&](size_t pos, size_t end, std::vector<uint32_t>& vals) -> bool {
+			if (pos == std::string::npos || pos >= end || json[pos] != '[') return false;
+			size_t close = json.find(']', pos + 1);
+			if (close == std::string::npos || close >= end) return false;
+			vals.clear();
+			size_t cur = pos + 1;
+			while (cur < close)
+			{
+				while (cur < close && (json[cur] < '0' || json[cur] > '9')) ++cur;
+				if (cur >= close) break;
+				uint32_t v = 0;
+				while (cur < close && json[cur] >= '0' && json[cur] <= '9')
+				{
+					v = v * 10u + uint32_t(json[cur] - '0');
+					++cur;
+				}
+				vals.push_back(v);
+			}
+			return !vals.empty();
+		};
+		auto findObjectEnd = [&](size_t openBrace) -> size_t {
+			if (openBrace == std::string::npos || openBrace >= json.size() || json[openBrace] != '{')
+				return std::string::npos;
+			int depth = 0;
+			bool inStr = false;
+			for (size_t i = openBrace; i < json.size(); ++i)
+			{
+				char ch = json[i];
+				if (ch == '"' && (i == 0 || json[i - 1] != '\\')) inStr = !inStr;
+				if (inStr) continue;
+				if (ch == '{') ++depth;
+				else if (ch == '}')
+				{
+					if (--depth == 0) return i + 1;
+				}
+			}
+			return std::string::npos;
+		};
+
+		const size_t gvPos = findKeyPos(json, 0, json.size(), "optical_gpu_verified");
+		if (!parseBoolAt(gvPos, out.gpuVerified))
+			return false;
+		const size_t optPos = findKeyPos(json, 0, json.size(), "optical_shaders");
+		const size_t optEnd = findObjectEnd(optPos);
+		if (optEnd == std::string::npos)
+			return false;
+
+		for (int i = 0; i < 8; ++i)
+		{
+			const size_t sPos = findKeyPos(json, optPos, optEnd, kOpticalShaderNames[i]);
+			const size_t sEnd = findObjectEnd(sPos);
+			if (sEnd == std::string::npos)
+				return false;
+			auto& e = out.shaders[i];
+			e.name = kOpticalShaderNames[i];
+			if (!parseStrAt(findKeyPos(json, sPos, sEnd, "spv_file"), sEnd, e.spvFile)) return false;
+			if (!parseStrAt(findKeyPos(json, sPos, sEnd, "spv_sha256"), sEnd, e.spvSha256)) return false;
+			if (e.spvSha256.size() != 64u) return false;
+			if (!parseUintAt(findKeyPos(json, sPos, sEnd, "bytes"), sEnd, e.bytes) || e.bytes == 0u) return false;
+			if (!parseUintAt(findKeyPos(json, sPos, sEnd, "push_constant_bytes"), sEnd, e.pushConstantBytes) ||
+			    e.pushConstantBytes == 0u)
+				return false;
+			if (!parseUintArrayAt(findKeyPos(json, sPos, sEnd, "bindings"), sEnd, e.bindings)) return false;
+		}
+		return true;
+	}
+
+	inline constexpr const char* OpticalComposeUiLabel(bool opticalActive, bool warpActive) noexcept
+	{
+		if (opticalActive) return "Warp: rewritten, not stored (Delta-FG)";
+		return DeltaWarpUiLabel(warpActive);
+	}
+
 } // namespace VulkanPolicy

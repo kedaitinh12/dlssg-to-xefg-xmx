@@ -10254,6 +10254,261 @@ int main()
 		}
 	}
 
+
+	// W1c: OpticalCompose + MotionMap + Quad composition policy tests (Spec r3 + W1c-B §8)
+	{
+		using namespace VulkanPolicy;
+
+		// 1. OpticalResourceOverlaps: adjacent, partial overlap, different heap, requirements.size > desc.Width
+		{
+			OpticalResourceDesc a{}; a.handle = 1; a.heap = 100; a.heapOffset = 0; a.memorySize = 4096; a.isBuffer = true;
+			OpticalResourceDesc b{}; b.handle = 2; b.heap = 100; b.heapOffset = 4096; b.memorySize = 4096; b.isBuffer = true;
+			CHECK(!OpticalResourceOverlaps(a, b)); // adjacent, non-overlapping
+			b.heapOffset = 4095;
+			CHECK(OpticalResourceOverlaps(a, b));  // 1-byte overlap
+			b.heap = 200;
+			CHECK(!OpticalResourceOverlaps(a, b)); // different heap
+			b.handle = 1;
+			CHECK(OpticalResourceOverlaps(a, b));  // same handle always overlaps
+			// Buffer where VkMemoryRequirements::size (aligned 65536) exceeds desc.Width (1000)
+			OpticalResourceDesc c{}; c.handle = 3; c.heap = 100; c.heapOffset = 0; c.memorySize = 65536; c.isBuffer = true;
+			OpticalResourceDesc d{}; d.handle = 4; d.heap = 100; d.heapOffset = 4096; d.memorySize = 4096; d.isBuffer = true;
+			CHECK(OpticalResourceOverlaps(c, d));
+		}
+
+		// 2. Quad dispatch groups: 1080p must round up to 120 x 68 (not 120 x 67!)
+		{
+			uint32_t qx = 0, qy = 0;
+			const uint32_t gx1080 = (1920u + 7u) / 8u; // 240
+			const uint32_t gy1080 = (1080u + 7u) / 8u; // 135
+			OpticalComposeQuadGroups(gx1080, gy1080, qx, qy);
+			CHECK(qx == 120u && qy == 68u);
+			uint32_t mx = 0, my = 0;
+			OpticalMotionMapGroups(480u, 270u, mx, my);
+			CHECK(mx == ((482u + 15u) / 16u) && my == ((272u + 15u) / 16u));
+			CHECK(OpticalComposeQuadAllowed(0u, 0u, 1920u, 1080u));
+			CHECK(OpticalComposeQuadAllowed(1u, 0u, 2560u, 1440u));
+			CHECK(!OpticalComposeQuadAllowed(2u, 0u, 2560u, 1440u));
+			CHECK(!OpticalComposeQuadAllowed(5u, 0u, 2560u, 1440u));
+			CHECK(!OpticalComposeQuadAllowed(0u, 1u, 2560u, 1440u));
+			CHECK(!OpticalComposeQuadAllowed(0u, 0u, 1921u, 1080u));
+		}
+
+		// 3. Push constant packers: 32, 40, 48 words (explicitly verifying words 24, 25, 27)
+		{
+			uint32_t w[51]{};
+			w[0] = 10u; w[1] = 20u; w[2] = 2560u; w[3] = 1440u;
+			w[4] = 30u; w[5] = 40u; w[6] = 2560u; w[7] = 1440u;
+			w[8] = 2560u; w[9] = 1440u;
+			w[10] = OpticalFloatToUintBits(1.0f / 2560.0f); w[11] = OpticalFloatToUintBits(1.0f / 1440.0f);
+			w[12] = 640u; w[13] = 360u;
+			w[20] = OpticalFloatToUintBits(1.0f); w[21] = OpticalFloatToUintBits(1.0f);
+			w[22] = OpticalFloatToUintBits(0.1f); w[23] = OpticalFloatToUintBits(-0.1f);
+			w[26] = OpticalFloatToUintBits(2560.0f); w[27] = OpticalFloatToUintBits(1440.0f);
+			w[28] = 1280u; w[29] = 720u; w[30] = 1280u; w[31] = 720u;
+			w[32] = 2u; w[33] = 3u;
+			w[36] = 640u; w[37] = 360u; w[38] = 2560u; w[39] = 1440u;
+			w[42] = OpticalFloatToUintBits(1.0f / 2560.0f); w[43] = OpticalFloatToUintBits(1.0f / 1440.0f);
+			w[44] = OpticalFloatToUintBits(1.0f / 2560.0f); w[45] = OpticalFloatToUintBits(1.0f / 1440.0f);
+			w[46] = 640u; w[47] = OpticalFloatToUintBits(4.0f); w[48] = 0u; w[50] = OpticalFloatToUintBits(0.5f);
+
+			uint32_t c[18]{};
+			for (uint32_t i = 0; i < 18u; ++i) c[i] = 100u + i;
+
+			uint32_t p32[32]{};
+			PackMapWarpConstants(w, p32);
+			CHECK(p32[0] == 1280u && p32[1] == 720u && p32[2] == 1280u && p32[3] == 720u);
+			CHECK(p32[8] == OpticalFloatToUintBits(2559.0f));
+			CHECK(p32[9] == OpticalFloatToUintBits(1439.0f));
+			CHECK(p32[11] == OpticalFloatToUintBits(0.5f));
+			CHECK(p32[12] == 639u && p32[13] == 359u && p32[14] == 640u && p32[15] == 0u);
+			CHECK(p32[28] == 2u && p32[29] == 3u && p32[30] == 640u && p32[31] == 360u);
+
+			uint32_t p40[40]{};
+			PackOpticalComposeConstants(c, w, p40);
+			CHECK(p40[0] == 100u && p40[17] == 117u && p40[18] == 0u && p40[19] == 0u);
+			// Non-MAP: word 24,25 = rectB.xy = w[4], w[5] (NOT flowStep!)
+			CHECK(p40[24] == 30u && p40[25] == 40u && p40[26] == 2560u && p40[27] == 1440u);
+			CHECK(p40[38] == 640u && p40[39] == w[47]);
+
+			uint32_t p48[48]{};
+			PackOpticalComposeMapConstants(c, w, p48);
+			CHECK(p48[0] == 100u && p48[17] == 117u && p48[18] == 0u && p48[19] == 0u);
+			// MAP: word 24,25 = float(W-1), float(H-1); word 27 = t (w[50])
+			CHECK(p48[24] == OpticalFloatToUintBits(2559.0f));
+			CHECK(p48[25] == OpticalFloatToUintBits(1439.0f));
+			CHECK(p48[26] == w[47]);
+			CHECK(p48[27] == OpticalFloatToUintBits(0.5f));
+			CHECK(p48[28] == 639u && p48[29] == 359u && p48[30] == 640u);
+		}
+
+		// 4. CheckOpticalWarp: pass for all 4 allowed resolutions + fail cases
+		auto makeRes = [](uint64_t h, uint32_t W, uint32_t H, bool buf = false) {
+			OpticalResourceDesc r{};
+			r.handle = h; r.heap = 1000u + h; r.heapOffset = 0; r.memorySize = buf ? 16ull * 1024ull * 1024ull : 4ull * W * H;
+			r.width = W; r.height = H; r.vkFormat = kOpticalVkFormatRgb10A2;
+			r.viewType2d = !buf; r.baseMip = 0; r.baseLayer = 0; r.defaultSwizzle = true; r.external = false; r.isBuffer = buf;
+			return r;
+		};
+		auto makeWarpCase = [&](uint32_t W, uint32_t H, uint32_t w[51], OpticalWarpInputs& wi) {
+			std::memset(w, 0, sizeof(uint32_t) * 51u);
+			const uint32_t fW = W / 4u, fH = H / 4u, mW = W / 4u, mH = H / 4u;
+			w[2] = W; w[3] = H; w[6] = W; w[7] = H; w[8] = W; w[9] = H;
+			w[10] = OpticalFloatToUintBits(1.0f / float(W)); w[11] = OpticalFloatToUintBits(1.0f / float(H));
+			w[12] = mW; w[13] = mH; w[16] = mW; w[17] = mH;
+			w[20] = OpticalFloatToUintBits(1.0f); w[21] = OpticalFloatToUintBits(1.0f);
+			w[22] = OpticalFloatToUintBits(0.1f); w[23] = OpticalFloatToUintBits(-0.1f);
+			w[26] = OpticalFloatToUintBits(float(W)); w[27] = OpticalFloatToUintBits(float(H));
+			w[28] = W / 2u; w[29] = H / 2u; w[30] = W / 2u; w[31] = H / 2u;
+			w[36] = fW; w[37] = fH; w[38] = W; w[39] = H;
+			w[42] = OpticalFloatToUintBits(1.0f / float(W)); w[43] = OpticalFloatToUintBits(1.0f / float(H));
+			w[44] = OpticalFloatToUintBits(1.0f / float(W)); w[45] = OpticalFloatToUintBits(1.0f / float(H));
+			w[46] = fW; w[47] = OpticalFloatToUintBits(4.0f); w[50] = OpticalFloatToUintBits(0.5f);
+
+			wi = {};
+			wi.x = (w[28] + 7u) / 8u; wi.y = (w[29] + 15u) / 16u; wi.z = 1u;
+			wi.w = w; wi.pushWords = 51u;
+			wi.flow = makeRes(1, W, H, true);
+			wi.frameA = makeRes(2, W, H);
+			wi.frameB = makeRes(3, W, H);
+			wi.u0 = makeRes(4, W / 2u, H / 2u);
+			for (int i = 0; i < 4; ++i) wi.u[i] = makeRes(10 + i, W, H);
+		};
+		const std::pair<uint32_t, uint32_t> allowedRes[4] = {{1920,1080},{2560,1440},{3440,1440},{3840,2160}};
+		for (const auto& [rw, rh] : allowedRes)
+		{
+			uint32_t w[51]{}; OpticalWarpInputs wi{};
+			makeWarpCase(rw, rh, w, wi);
+			CHECK(CheckOpticalWarp(wi).ok);
+		}
+		{
+			uint32_t w[51]{}; OpticalWarpInputs wi{};
+			makeWarpCase(2560u, 1440u, w, wi);
+			{ auto t = wi; t.pushWords = 50u; CHECK(!CheckOpticalWarp(t).ok); }
+			{ auto t = wi; t.z = 2u; CHECK(!CheckOpticalWarp(t).ok); }
+			{ auto t = wi; t.x -= 1u; CHECK(!CheckOpticalWarp(t).ok); }
+			{ auto t = wi; t.frameA.vkFormat = 37u; CHECK(!CheckOpticalWarp(t).ok); }
+			{ auto t = wi; t.u[2].external = true; CHECK(!CheckOpticalWarp(t).ok); }
+			{ auto t = wi; t.u[1].handle = t.u[0].handle; CHECK(!CheckOpticalWarp(t).ok); }
+			{ auto t = wi; t.u[0].heap = t.frameA.heap; t.u[0].heapOffset = 0; CHECK(!CheckOpticalWarp(t).ok); }
+			{ auto t = wi; t.flow.memorySize = 100u; CHECK(!CheckOpticalWarp(t).ok); }
+			{ auto t = wi; t.u0.heap = t.flow.heap; CHECK(!CheckOpticalWarp(t).ok); }
+			{ auto t = wi; t.frameB.defaultSwizzle = false; CHECK(!CheckOpticalWarp(t).ok); }
+			{ uint32_t w2[51]{}; OpticalWarpInputs t{}; makeWarpCase(1280u, 720u, w2, t); CHECK(!CheckOpticalWarp(t).ok); }
+		}
+
+		// 5. CheckMotionMap pass + fail cases
+		{
+			uint32_t w[51]{}; OpticalWarpInputs wi{};
+			makeWarpCase(2560u, 1440u, w, wi);
+			OpticalMotionMapInputs mi{};
+			mi.w = w; mi.pushWords = 51u; mi.pipelinesReady = true; mi.mapImagesReady = true;
+			mi.motion = makeRes(20, 640, 360);
+			mi.depth  = makeRes(21, 640, 360);
+			mi.noise  = makeRes(22, 32, 32);
+			mi.proj   = makeRes(23, 640, 360, true);
+			CHECK(CheckMotionMap(mi).ok);
+			{ auto t = mi; t.pipelinesReady = false; CHECK(!CheckMotionMap(t).ok); }
+			{ auto t = mi; t.mapImagesReady = false; CHECK(!CheckMotionMap(t).ok); }
+			{ uint32_t w2[51]; std::memcpy(w2, w, sizeof(w2)); w2[22] = OpticalFloatToUintBits(1.0f); auto t = mi; t.w = w2; CHECK(!CheckMotionMap(t).ok); }
+			{ uint32_t w2[51]; std::memcpy(w2, w, sizeof(w2)); w2[50] = OpticalFloatToUintBits(1.0f); auto t = mi; t.w = w2; CHECK(!CheckMotionMap(t).ok); }
+			{ uint32_t w2[51]; std::memcpy(w2, w, sizeof(w2)); w2[0] = 4u; auto t = mi; t.w = w2; CHECK(!CheckMotionMap(t).ok); }
+			{ uint32_t w2[51]; std::memcpy(w2, w, sizeof(w2)); w2[42] = OpticalFloatToUintBits(0.5f); auto t = mi; t.w = w2; CHECK(!CheckMotionMap(t).ok); }
+		}
+
+		// 6. CheckOpticalComposition pass + fail cases
+		{
+			uint32_t c[18]{}; c[12] = 2560u; c[13] = 1440u;
+			OpticalComposeInputs ci{};
+			ci.x = 320u; ci.y = 180u; ci.z = 1u;
+			ci.c = c; ci.pushWords = 18u; ci.warpW = 2560u; ci.warpH = 1440u;
+			for (int i = 0; i < 4; ++i) { ci.warpU[i] = makeRes(10 + i, 2560, 1440); ci.compT[i] = ci.warpU[i]; }
+			ci.t0WrittenInWindow = true;
+			ci.outU0 = makeRes(30, 2560, 1440);
+			ci.flow = makeRes(1, 2560, 1440, true);
+			ci.frameA = makeRes(2, 2560, 1440);
+			ci.frameB = makeRes(3, 2560, 1440);
+			ci.motion = makeRes(20, 640, 360);
+			ci.noise = makeRes(22, 32, 32);
+			ci.map0 = makeRes(24, 642, 362);
+			ci.map1 = makeRes(25, 642, 362);
+			ci.useMap = true;
+			CHECK(CheckOpticalComposition(ci).ok);
+			{ auto t = ci; t.t0WrittenInWindow = false; CHECK(!CheckOpticalComposition(t).ok); }
+			{ auto t = ci; t.x = 319u; CHECK(!CheckOpticalComposition(t).ok); }
+			{ auto t = ci; t.compT[2].handle = 999u; CHECK(!CheckOpticalComposition(t).ok); }
+			{ auto t = ci; t.outU0.vkFormat = 37u; CHECK(!CheckOpticalComposition(t).ok); }
+			{ auto t = ci; t.outU0.heap = t.frameA.heap; CHECK(!CheckOpticalComposition(t).ok); }
+			{ auto t = ci; t.outU0.heap = t.map0.heap; CHECK(!CheckOpticalComposition(t).ok); }
+			{ auto t = ci; t.otherBindingsValid = false; CHECK(!CheckOpticalComposition(t).ok); }
+		}
+
+		// 7. Gate truth table (W1c-B §6): exact order; env=1 ONLY bypasses unverified_gpu
+		{
+			OpticalGateInputs base{};
+			base.envOverride = -1;
+			base.iniEnabled = true;
+			base.warpActive = true;
+			base.crashLatched = false;
+			base.extendedFormatsEnabled = true;
+			base.maxPushDescriptors = 32u;
+			base.maxPushConstantsSize = 256u;
+			base.programsValid = true;
+			base.deviceId = kOpticalNavi22DeviceId;
+			base.gpuVerified = false;
+			{
+				const auto d = EvaluateOpticalComposeGate(base);
+				CHECK(d.enabled && std::string_view(d.reason) == "ok" && !d.gpuVerified);
+			}
+			{ auto t = base; t.envOverride = 0; const auto d = EvaluateOpticalComposeGate(t); CHECK(!d.enabled && std::string_view(d.reason) == "env_off"); }
+			{ auto t = base; t.iniEnabled = false; const auto d = EvaluateOpticalComposeGate(t); CHECK(!d.enabled && std::string_view(d.reason) == "env_off"); }
+			{ auto t = base; t.warpActive = false; t.envOverride = 1; const auto d = EvaluateOpticalComposeGate(t); CHECK(!d.enabled && std::string_view(d.reason) == "warp_off"); }
+			{ auto t = base; t.crashLatched = true; t.envOverride = 1; const auto d = EvaluateOpticalComposeGate(t); CHECK(!d.enabled && std::string_view(d.reason) == "latched"); }
+			{ auto t = base; t.extendedFormatsEnabled = false; t.envOverride = 1; const auto d = EvaluateOpticalComposeGate(t); CHECK(!d.enabled && std::string_view(d.reason) == "no_extended_formats"); }
+			{ auto t = base; t.maxPushDescriptors = 16u; t.envOverride = 1; const auto d = EvaluateOpticalComposeGate(t); CHECK(!d.enabled && std::string_view(d.reason) == "push_descriptors"); }
+			{ auto t = base; t.programsValid = false; t.envOverride = 1; const auto d = EvaluateOpticalComposeGate(t); CHECK(!d.enabled && std::string_view(d.reason) == "no_program"); }
+			{ auto t = base; t.deviceId = 0x73bfu; const auto d = EvaluateOpticalComposeGate(t); CHECK(!d.enabled && std::string_view(d.reason) == "unverified_gpu"); }
+			{ auto t = base; t.deviceId = 0x73bfu; t.envOverride = 1; const auto d = EvaluateOpticalComposeGate(t); CHECK(d.enabled && std::string_view(d.reason) == "forced_unverified_gpu"); }
+		}
+
+		// 8. OpticalStaleTracker: mark, write-clear, destroy-clear
+		{
+			OpticalStaleTracker st;
+			const uint64_t imgs[4] = {101, 102, 103, 104};
+			st.MarkStale(imgs);
+			CHECK(st.IsStale(101) && st.IsStale(104) && !st.IsStale(999));
+			st.ClearOnWrite(102);
+			CHECK(!st.IsStale(102) && st.IsStale(103));
+			st.ClearOnDestroy(104);
+			CHECK(!st.IsStale(104) && st.Size() == 2u);
+			st.ClearAll();
+			CHECK(st.Size() == 0u);
+		}
+
+		// 9. ParseOpticalManifestJson on real third_party/delta_fg/manifest.json
+		{
+			std::ifstream ifs("../../third_party/delta_fg/manifest.json");
+			if (!ifs) ifs.open("third_party/delta_fg/manifest.json");
+			CHECK(static_cast<bool>(ifs));
+			if (ifs)
+			{
+				const std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+				OpticalManifestInfo mi{};
+				CHECK(ParseOpticalManifestJson(text, mi));
+				CHECK(!mi.gpuVerified);
+				CHECK(mi.shaders[0].name == "DeltaWarpMotion" && mi.shaders[0].pushConstantBytes == 204u);
+				CHECK(mi.shaders[2].name == "DeltaWarpMap" && mi.shaders[2].pushConstantBytes == 128u);
+				CHECK(mi.shaders[4].name == "DeltaCompose" && mi.shaders[4].pushConstantBytes == 160u);
+				CHECK(mi.shaders[6].name == "DeltaComposeQuads" && mi.shaders[6].pushConstantBytes == 192u);
+			}
+		}
+
+		// 10. UI label
+		CHECK(std::string_view(OpticalComposeUiLabel(true, true)) == "Warp: rewritten, not stored (Delta-FG)");
+		CHECK(std::string_view(OpticalComposeUiLabel(false, true)) == "Warp: rewritten (Delta-FG)");
+		CHECK(std::string_view(OpticalComposeUiLabel(false, false)) == "Warp: Intel");
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }
