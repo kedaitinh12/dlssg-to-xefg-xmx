@@ -9,6 +9,7 @@
 #include "MfgKernels.h"
 #include "D3D12VulkanWmma.h"
 #include "MfgPort/Wmma/wmma_route.h"
+#include "MfgPort/Cuda/cuda_route.h"
 #include "MfgPort/Wmma/MfgUNetChainPolicy.h"
 #include "HudTierPolicy.h"
 #include "MvEdgeFixPolicy.h"
@@ -408,6 +409,16 @@ namespace
 			const auto compactDll = PluginDiagnostics::CompactDllDisplayPath(library.path);
 			api->Text(std::format("XeFG DLL: {}", compactDll).c_str());
 			api->ItemTooltip(Log::PathToUtf8(library.path).c_str());
+		}
+
+		if (const auto warp = xefg_cuda::GetDeltaWarpD3d12Status(); warp.evaluated)
+		{
+			api->Text(VulkanPolicy::DeltaWarpUiLabel(warp.active));
+			if (!warp.reason.empty())
+			{
+				const auto tip = std::format("D3D12 4d0dee8a warp shader ({})", warp.reason);
+				api->ItemTooltip(tip.c_str());
+			}
 		}
 
 		const auto& uiDiag = GetUiDiagnostics();

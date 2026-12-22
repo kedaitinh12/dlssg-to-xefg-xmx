@@ -10124,6 +10124,136 @@ int main()
 		CHECK(std::string_view(DeltaWarpUiLabel(false)) == "Warp: Intel");
 	}
 
+	// W1b: D3D12 HLSL DeltaWarp (4d0dee8a) manifest, DXBC/RTS0/PSV0 decode, and gate truth table
+	{
+		using namespace VulkanPolicy;
+		CHECK(kDeltaWarpDxilBytes == 42068u);
+		CHECK(kDeltaWarpDxilFnv1a64 == 0x650b97d5a03a5927ULL);
+		CHECK(kDeltaWarpD3d12MinShaderModel == 0x64u);
+
+		// 1. Real manifest.json + DeltaWarp4d0dee8a.dxil container, digest, RTS0 v1.1 & PSV0 checks
+		const std::string mfPath = "../../third_party/delta_fg/manifest.json";
+		std::ifstream mfIn(mfPath, std::ios::binary);
+		CHECK(mfIn.good());
+		if (mfIn.good())
+		{
+			const std::string mfText((std::istreambuf_iterator<char>(mfIn)), std::istreambuf_iterator<char>());
+			DeltaWarpManifest parsed{};
+			CHECK(ParseDeltaWarpManifestJson(mfText, parsed));
+			CHECK(parsed.valid);
+			CHECK(parsed.dxilValid);
+			CHECK(parsed.dxilFile == "DeltaWarp4d0dee8a.dxil");
+			CHECK(parsed.dxilBytes >= 32u);
+			CHECK(!parsed.d3d12WarpVerified); // Must stay false until local WARP compare log is attached
+
+			const std::string dxilPath = std::string("../../third_party/delta_fg/") + parsed.dxilFile;
+			std::ifstream dxIn(dxilPath, std::ios::binary);
+			CHECK(dxIn.good());
+			if (dxIn.good())
+			{
+				std::vector<uint8_t> dxBytes((std::istreambuf_iterator<char>(dxIn)), std::istreambuf_iterator<char>());
+				CHECK(dxBytes.size() == parsed.dxilBytes);
+				std::string reason;
+				CHECK(ValidateDeltaWarpDxilContainer(dxBytes.data(), dxBytes.size(), &reason));
+				CHECK(reason == "ok");
+
+				// Negative: zeroed digest (unsigned DXIL) must fail
+				auto unsignedCopy = dxBytes;
+				for (size_t i = 4u; i < 20u; ++i) unsignedCopy[i] = 0u;
+				CHECK(!ValidateDeltaWarpDxilContainer(unsignedCopy.data(), unsignedCopy.size(), &reason));
+				CHECK(reason == "unsigned_digest");
+
+				// Negative: bad magic
+				auto badMagic = dxBytes;
+				badMagic[0] = 'X';
+				CHECK(!ValidateDeltaWarpDxilContainer(badMagic.data(), badMagic.size(), &reason));
+				CHECK(reason == "bad_magic");
+			}
+		}
+
+		// 2. D3D12 gate truth table
+		DeltaWarpD3d12GateInput base{};
+		base.vendorId = kDeltaWarpVendorAmd;
+		base.shaderModelQueryOk = true;
+		base.highestShaderModel = kDeltaWarpD3d12MinShaderModel;
+		base.waveQueryOk = true;
+		base.waveLaneCountMin = 32u;
+		base.waveLaneCountMax = 64u;
+		base.isXvkDevice = false;
+		base.isXmxPort = false;
+		base.programLoaded = true;
+		base.warpVerified = true;
+		base.iniEnabled = true;
+		base.envOverride = nullptr;
+
+		{
+			const auto d = ResolveDeltaWarpD3d12Gate(base);
+			CHECK(d.enabled && std::string_view(d.reason) == "ok");
+		}
+		{
+			auto in = base; in.warpVerified = false;
+			const auto d = ResolveDeltaWarpD3d12Gate(in);
+			CHECK(!d.enabled && std::string_view(d.reason) == "unverified");
+		}
+		{
+			auto in = base; in.warpVerified = false; in.envOverride = "1";
+			const auto d = ResolveDeltaWarpD3d12Gate(in);
+			CHECK(d.enabled && std::string_view(d.reason) == "forced_unverified");
+		}
+		{
+			auto in = base; in.envOverride = "0";
+			const auto d = ResolveDeltaWarpD3d12Gate(in);
+			CHECK(!d.enabled && std::string_view(d.reason) == "env_off");
+		}
+		{
+			auto in = base; in.iniEnabled = false;
+			const auto d = ResolveDeltaWarpD3d12Gate(in);
+			CHECK(!d.enabled && std::string_view(d.reason) == "env_off");
+		}
+		// XEFG_DELTA_WARP=1 MUST NOT bypass hardware / route gates
+		{
+			auto in = base; in.isXvkDevice = true; in.envOverride = "1";
+			const auto d = ResolveDeltaWarpD3d12Gate(in);
+			CHECK(!d.enabled && std::string_view(d.reason) == "vulkan_route");
+		}
+		{
+			auto in = base; in.isXmxPort = true; in.envOverride = "1";
+			const auto d = ResolveDeltaWarpD3d12Gate(in);
+			CHECK(!d.enabled && std::string_view(d.reason) == "xmx_port");
+		}
+		{
+			auto in = base; in.vendorId = 0x10DEu; in.envOverride = "1";
+			const auto d = ResolveDeltaWarpD3d12Gate(in);
+			CHECK(!d.enabled && std::string_view(d.reason) == "not_amd");
+		}
+		{
+			auto in = base; in.shaderModelQueryOk = false; in.envOverride = "1";
+			const auto d = ResolveDeltaWarpD3d12Gate(in);
+			CHECK(!d.enabled && std::string_view(d.reason) == "sm");
+		}
+		{
+			auto in = base; in.highestShaderModel = 0x63u; in.envOverride = "1";
+			const auto d = ResolveDeltaWarpD3d12Gate(in);
+			CHECK(!d.enabled && std::string_view(d.reason) == "sm");
+		}
+		{
+			auto in = base; in.waveQueryOk = false; in.envOverride = "1";
+			const auto d = ResolveDeltaWarpD3d12Gate(in);
+			CHECK(!d.enabled && std::string_view(d.reason) == "wave");
+		}
+		{
+			// GCN (64/64) must be rejected even with XEFG_DELTA_WARP=1
+			auto in = base; in.waveLaneCountMin = 64u; in.waveLaneCountMax = 64u; in.envOverride = "1";
+			const auto d = ResolveDeltaWarpD3d12Gate(in);
+			CHECK(!d.enabled && std::string_view(d.reason) == "wave");
+		}
+		{
+			auto in = base; in.programLoaded = false; in.envOverride = "1";
+			const auto d = ResolveDeltaWarpD3d12Gate(in);
+			CHECK(!d.enabled && std::string_view(d.reason) == "no_program");
+		}
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
-"""Build or verify third_party/delta_fg/DeltaWarp7423.spv from DeltaWarp.comp (-DOPTICAL).
+"""Build or verify Delta-FG warp artifacts:
+  - W1  (Vulkan): third_party/delta_fg/DeltaWarp7423.spv from DeltaWarp.comp (-DOPTICAL)
+  - W1b (D3D12):  third_party/delta_fg/DeltaWarp4d0dee8a.dxil from DeltaWarp.hlsl (cs_6_4)
 
-Pipeline:
+Vulkan pipeline:
   1. glslangValidator -V --target-env vulkan1.3 -g0 -DOPTICAL
   2. spirv-opt -O (MUST run before exact_fma so optimizer cannot contract FMA)
   3. exact_fma: decorate every OpExtInst GLSL.std.450 Fma with NoContraction
   4. Static 16-binding remap (Delta-FG bindings -> fork xvk bindings for program 7423)
   5. spirv-val --target-env vulkan1.3
-  6. Write/verify third_party/delta_fg/DeltaWarp7423.spv and manifest.json
+
+D3D12 pipeline:
+  1. Verify dxil.dll (Windows) or libdxil.so (Linux) is present beside dxc so DXIL is signed
+  2. dxc -T cs_6_4 -E main -O3 -Fo DeltaWarp4d0dee8a.dxil DeltaWarp.hlsl
+  3. Verify DXBC magic, non-zero 16-byte digest, DXIL/PSV0/RTS0 parts, RTS0 v1.1 layout,
+     PSV0 numthreads (8, 16, 1), and SHA-256 against manifest.json
 """
 
 from __future__ import annotations
@@ -15,6 +22,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import struct
 import subprocess
 import sys
@@ -26,6 +34,9 @@ DXIL_SHA256 = "4d0dee8aaa33801a863bd9b531a6713e770d33d2168dbf9dcb7d06ef31301b26"
 SOURCE_COMMIT = "e8aaf00"
 PUSH_CONSTANT_BYTES = 204
 LOCAL_SIZE = "8x16x1"
+DXIL_FILE = "DeltaWarp4d0dee8a.dxil"
+DXIL_DXC_VERSION = "v1.10.2611"
+DXIL_DXC_CMD = "dxc -T cs_6_4 -E main -O3 -Fo DeltaWarp4d0dee8a.dxil DeltaWarp.hlsl"
 
 # Static 16-binding remap: Delta-FG binding -> fork xvk binding (row 7423 in programs.tsv)
 BINDING_REMAP: dict[int, int] = {
@@ -48,6 +59,32 @@ BINDING_REMAP: dict[int, int] = {
 }
 
 EXPECTED_FORK_BINDINGS: list[int] = sorted(BINDING_REMAP.values())
+
+# Expected RTS0 v1.1 layout of 4d0dee8a (7 params, flags 0, 1 static sampler s0):
+# Range tuple: (range_type, num_descriptors, base_reg, space, flags)
+# range_type: 0=SRV, 1=UAV, 2=CBV
+EXPECTED_RTS0_TABLES: dict[int, list[tuple[int, int, int, int, int]]] = {
+    0: [(0, 1, 0, 0, 0), (0, 1, 8, 0, 0), (1, 5, 0, 0, 0)],
+    1: [(0, 1, 2, 0, 0)],
+    2: [(0, 1, 3, 0, 0)],
+    3: [(0, 1, 4, 0, 0)],
+    4: [(0, 1, 5, 0, 0)],
+    5: [(2, 4, 1, 0, 0), (0, 1, 6, 0, 0)],
+}
+EXPECTED_RTS0_CONSTS = (6, 0, 51)  # b6, space 0, 51 32-bit constants
+# Static sampler s0: MIN_MAG_LINEAR_MIP_POINT(0x14), CLAMP(3), CLAMP(3), WRAP(1),
+# maxAniso=16, LESS_EQUAL(4), OPAQUE_WHITE(2), minLOD=0.0, s0 space 0
+EXPECTED_RTS0_SAMPLER = {
+    "filter": 0x14,
+    "address_u": 3,
+    "address_v": 3,
+    "address_w": 1,
+    "max_anisotropy": 16,
+    "comparison_func": 4,
+    "border_color": 2,
+    "shader_register": 0,
+    "register_space": 0,
+}
 
 OP_EXT_INST = 12
 OP_DECORATE = 71
@@ -124,7 +161,135 @@ def inspect_bindings(spv_bytes: bytes) -> list[int]:
     return sorted(bindings)
 
 
-def compile_delta_warp(comp_path: Path) -> tuple[bytes, int]:
+def parse_dxbc_parts(dxil_bytes: bytes) -> tuple[bytes, dict[str, bytes]]:
+    if len(dxil_bytes) < 32:
+        raise ValueError(f"DXIL too small: {len(dxil_bytes)} B")
+    if dxil_bytes[:4] != b"DXBC":
+        raise ValueError(f"Bad DXBC magic: {dxil_bytes[:4]!r}")
+    digest = dxil_bytes[4:20]
+    _ver, total_sz, part_count = struct.unpack_from("<III", dxil_bytes, 20)
+    if total_sz != len(dxil_bytes):
+        raise ValueError(f"DXBC total_size mismatch: header={total_sz} actual={len(dxil_bytes)}")
+    if 32 + part_count * 4 > len(dxil_bytes):
+        raise ValueError(f"DXBC part table truncated: count={part_count}")
+    offsets = struct.unpack_from(f"<{part_count}I", dxil_bytes, 32)
+    parts: dict[str, bytes] = {}
+    for off in offsets:
+        if off + 8 > len(dxil_bytes):
+            raise ValueError(f"DXBC part offset out of range: {off}")
+        fourcc = dxil_bytes[off:off + 4].decode("ascii", "replace")
+        sz, = struct.unpack_from("<I", dxil_bytes, off + 4)
+        if off + 8 + sz > len(dxil_bytes):
+            raise ValueError(f"DXBC part {fourcc} truncated: off={off} sz={sz}")
+        parts[fourcc] = dxil_bytes[off + 8:off + 8 + sz]
+    return digest, parts
+
+
+def verify_rts0(rts: bytes) -> None:
+    if len(rts) < 24:
+        raise ValueError(f"RTS0 too small: {len(rts)} B")
+    rs_ver, num_params, params_off, num_samplers, samplers_off, rs_flags = struct.unpack_from("<IIIIII", rts, 0)
+    if rs_ver != 2:
+        raise ValueError(f"RTS0 version {rs_ver} != 2 (v1.1)")
+    if rs_flags != 0:
+        raise ValueError(f"RTS0 root flags 0x{rs_flags:x} != 0")
+    if num_params != 7:
+        raise ValueError(f"RTS0 param count {num_params} != 7")
+    if num_samplers != 1:
+        raise ValueError(f"RTS0 static sampler count {num_samplers} != 1")
+
+    for idx in range(num_params):
+        ptype, _pvis, poff = struct.unpack_from("<III", rts, params_off + idx * 12)
+        if idx in EXPECTED_RTS0_TABLES:
+            if ptype != 0:
+                raise ValueError(f"RTS0 param[{idx}] type {ptype} != 0 (DESCRIPTOR_TABLE)")
+            nranges, roff = struct.unpack_from("<II", rts, poff)
+            actual_ranges: list[tuple[int, int, int, int, int]] = []
+            for j in range(nranges):
+                rtype, ndesc, breg, space, rflags, _off_in_table = struct.unpack_from("<IIIIII", rts, roff + j * 24)
+                actual_ranges.append((rtype, ndesc, breg, space, rflags))
+            if actual_ranges != EXPECTED_RTS0_TABLES[idx]:
+                raise ValueError(f"RTS0 param[{idx}] mismatch: actual={actual_ranges} expected={EXPECTED_RTS0_TABLES[idx]}")
+        elif idx == 6:
+            if ptype != 1:
+                raise ValueError(f"RTS0 param[6] type {ptype} != 1 (32BIT_CONSTANTS)")
+            sreg, space, nvals = struct.unpack_from("<III", rts, poff)
+            if (sreg, space, nvals) != EXPECTED_RTS0_CONSTS:
+                raise ValueError(f"RTS0 param[6] consts {(sreg, space, nvals)} != {EXPECTED_RTS0_CONSTS}")
+
+    (flt, au, av, aw, _miplod, aniso, cmpf, border, minlod, maxlod, sreg, space, _svis) = struct.unpack_from(
+        "<IIIIfIIIffIII", rts, samplers_off
+    )
+    actual_smp = {
+        "filter": flt,
+        "address_u": au,
+        "address_v": av,
+        "address_w": aw,
+        "max_anisotropy": aniso,
+        "comparison_func": cmpf,
+        "border_color": border,
+        "shader_register": sreg,
+        "register_space": space,
+    }
+    if actual_smp != EXPECTED_RTS0_SAMPLER:
+        raise ValueError(f"RTS0 sampler[0] mismatch: actual={actual_smp} expected={EXPECTED_RTS0_SAMPLER}")
+    if minlod != 0.0 or maxlod < 1e30:
+        raise ValueError(f"RTS0 sampler[0] LOD mismatch: min={minlod} max={maxlod}")
+
+
+def verify_psv0(psv: bytes) -> tuple[int, int, int]:
+    if len(psv) < 52:
+        raise ValueError(f"PSV0 too small: {len(psv)} B")
+    info_sz, = struct.unpack_from("<I", psv, 0)
+    if info_sz < 48 or 4 + info_sz > len(psv):
+        raise ValueError(f"PSV0 info_size invalid: {info_sz} (len={len(psv)})")
+    # PSVRuntimeInfo2 NumThreadsX/Y/Z sit at byte offset 36 inside PSVRuntimeInfo
+    tx, ty, tz = struct.unpack_from("<III", psv, 4 + 36)
+    if (tx, ty, tz) != (8, 16, 1):
+        raise ValueError(f"PSV0 NumThreads {(tx, ty, tz)} != (8, 16, 1)")
+    return tx, ty, tz
+
+
+def verify_dxil_binary(dxil_bytes: bytes) -> dict[str, object]:
+    digest, parts = parse_dxbc_parts(dxil_bytes)
+    if not any(digest):
+        raise ValueError("DXIL digest (bytes 4..19) is all zeros (unsigned DXIL; dxil.dll / libdxil.so missing?)")
+    for req in ("DXIL", "PSV0", "RTS0"):
+        if req not in parts:
+            raise ValueError(f"DXIL missing required part {req} (found {sorted(parts.keys())})")
+    verify_rts0(parts["RTS0"])
+    threads = verify_psv0(parts["PSV0"])
+    return {
+        "digest": digest.hex(),
+        "parts": sorted(parts.keys()),
+        "numthreads": threads,
+    }
+
+
+def check_dxc_signer(dxc_path: Path) -> None:
+    """Verify dxil.dll (Windows) or libdxil.so (Linux) is present beside dxc so DXIL will be signed."""
+    dxc_resolved = dxc_path.resolve()
+    if os.name == "nt" or dxc_resolved.suffix.lower() == ".exe":
+        signer = dxc_resolved.parent / "dxil.dll"
+        if not signer.is_file():
+            raise FileNotFoundError(f"Missing dxil.dll next to {dxc_resolved} (required to sign DXIL)")
+    else:
+        candidates = [
+            dxc_resolved.parent.parent / "lib" / "libdxil.so",
+            dxc_resolved.parent / "libdxil.so",
+        ]
+        # Also honor LD_LIBRARY_PATH if user runs dxc via a wrapper script
+        for lp in os.environ.get("LD_LIBRARY_PATH", "").split(":"):
+            if lp:
+                candidates.append(Path(lp) / "libdxil.so")
+        if not any(c.is_file() for c in candidates):
+            raise FileNotFoundError(
+                f"Missing libdxil.so next to libdxcompiler.so for {dxc_resolved} "
+                f"(checked {[str(c) for c in candidates]})"
+            )
+
+
+def compile_delta_warp_spv(comp_path: Path) -> tuple[bytes, int]:
     with tempfile.TemporaryDirectory() as tmp:
         raw = Path(tmp) / "raw.spv"
         opt = Path(tmp) / "opt.spv"
@@ -144,20 +309,38 @@ def compile_delta_warp(comp_path: Path) -> tuple[bytes, int]:
         return data, fma_count
 
 
+def compile_delta_warp_dxil(hlsl_path: Path, dxc_path: Path, out_dxil: Path) -> bytes:
+    if not os.environ.get("XEFG_SKIP_SIGNER_PATH_CHECK"):
+        check_dxc_signer(dxc_path)
+    subprocess.run(
+        [str(dxc_path), "-T", "cs_6_4", "-E", "main", "-O3", "-Fo", str(out_dxil), str(hlsl_path)],
+        check=True,
+    )
+    data = out_dxil.read_bytes()
+    verify_dxil_binary(data)
+    return data
+
+
 def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
 def verify_artifacts(delta_dir: Path) -> int:
     spv_path = delta_dir / "DeltaWarp7423.spv"
+    dxil_path = delta_dir / DXIL_FILE
     manifest_path = delta_dir / "manifest.json"
     if not spv_path.is_file():
         print(f"ERROR: missing {spv_path}", file=sys.stderr)
+        return 1
+    if not dxil_path.is_file():
+        print(f"ERROR: missing {dxil_path}", file=sys.stderr)
         return 1
     if not manifest_path.is_file():
         print(f"ERROR: missing {manifest_path}", file=sys.stderr)
         return 1
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    # --- W1 SPIR-V verification ---
     data = spv_path.read_bytes()
     actual_sha = sha256_hex(data)
     actual_bindings = inspect_bindings(data)
@@ -176,20 +359,78 @@ def verify_artifacts(delta_dir: Path) -> int:
     if actual_bindings != EXPECTED_FORK_BINDINGS:
         print(f"ERROR: spv bindings mismatch: {actual_bindings} != {EXPECTED_FORK_BINDINGS}", file=sys.stderr)
         return 1
+
+    # --- W1b DXIL verification ---
+    dxil_data = dxil_path.read_bytes()
+    actual_dxil_sha = sha256_hex(dxil_data)
+    try:
+        info = verify_dxil_binary(dxil_data)
+    except ValueError as exc:
+        print(f"ERROR: {DXIL_FILE} validation failed: {exc}", file=sys.stderr)
+        return 1
+    if manifest.get("dxil_file") != DXIL_FILE:
+        print(f"ERROR: manifest dxil_file {manifest.get('dxil_file')!r} != {DXIL_FILE!r}", file=sys.stderr)
+        return 1
+    if manifest.get("dxil_override_sha256") != actual_dxil_sha:
+        print(
+            f"ERROR: dxil sha256 mismatch: manifest={manifest.get('dxil_override_sha256')} actual={actual_dxil_sha}",
+            file=sys.stderr,
+        )
+        return 1
+    if manifest.get("dxil_bytes") != len(dxil_data):
+        print(
+            f"ERROR: dxil bytes mismatch: manifest={manifest.get('dxil_bytes')} actual={len(dxil_data)}",
+            file=sys.stderr,
+        )
+        return 1
+    if not isinstance(manifest.get("d3d12_warp_verified"), bool):
+        print("ERROR: manifest d3d12_warp_verified must be a JSON boolean", file=sys.stderr)
+        return 1
+
     print(f"OK: DeltaWarp7423.spv ({len(data)} B, sha256={actual_sha[:16]}..., 16 bindings verified)")
+    print(
+        f"OK: {DXIL_FILE} ({len(dxil_data)} B, sha256={actual_dxil_sha[:16]}..., "
+        f"digest={info['digest']}, RTS0 v1.1 + PSV0 {info['numthreads']} verified, "
+        f"d3d12_warp_verified={manifest['d3d12_warp_verified']})"
+    )
     return 0
 
 
 def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
-    parser = argparse.ArgumentParser(description="Build or verify DeltaWarp7423.spv")
+    parser = argparse.ArgumentParser(description="Build or verify DeltaWarp7423.spv and DeltaWarp4d0dee8a.dxil")
     parser.add_argument("--dir", type=Path, default=repo_root / "third_party" / "delta_fg",
-                        help="Directory containing DeltaWarp.comp and outputs")
-    parser.add_argument("--check", action="store_true", help="Verify existing DeltaWarp7423.spv against manifest.json")
+                        help="Directory containing DeltaWarp shaders and manifest.json")
+    parser.add_argument("--check", action="store_true", help="Verify existing artifacts against manifest.json")
+    parser.add_argument("--build-dxil", action="store_true", help="Rebuild DeltaWarp4d0dee8a.dxil using --dxc")
+    parser.add_argument("--dxc", type=Path, default=None, help="Path to dxc executable (for --build-dxil)")
     args = parser.parse_args()
 
     delta_dir = args.dir.resolve()
     if args.check:
+        return verify_artifacts(delta_dir)
+
+    manifest_path = delta_dir / "manifest.json"
+    existing_manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+
+    if args.build_dxil:
+        if args.dxc is None:
+            print("ERROR: --build-dxil requires --dxc <path>", file=sys.stderr)
+            return 1
+        hlsl_path = delta_dir / "DeltaWarp.hlsl"
+        if not hlsl_path.is_file():
+            print(f"ERROR: missing {hlsl_path}", file=sys.stderr)
+            return 1
+        dxil_path = delta_dir / DXIL_FILE
+        dxil_data = compile_delta_warp_dxil(hlsl_path, args.dxc, dxil_path)
+        existing_manifest["dxil_file"] = DXIL_FILE
+        existing_manifest["dxil_override_sha256"] = sha256_hex(dxil_data)
+        existing_manifest["dxil_bytes"] = len(dxil_data)
+        existing_manifest["dxil_dxc_version"] = DXIL_DXC_VERSION
+        existing_manifest["dxil_dxc_cmd"] = DXIL_DXC_CMD
+        existing_manifest.setdefault("d3d12_warp_verified", False)
+        manifest_path.write_text(json.dumps(existing_manifest, indent=2) + "\n", encoding="utf-8")
+        print(f"BUILT: {DXIL_FILE} ({len(dxil_data)} B, sha256={existing_manifest['dxil_override_sha256']})")
         return verify_artifacts(delta_dir)
 
     comp_path = delta_dir / "DeltaWarp.comp"
@@ -197,12 +438,13 @@ def main() -> int:
         print(f"ERROR: missing {comp_path}", file=sys.stderr)
         return 1
 
-    data, fma_count = compile_delta_warp(comp_path)
+    data, fma_count = compile_delta_warp_spv(comp_path)
     digest = sha256_hex(data)
     spv_path = delta_dir / "DeltaWarp7423.spv"
     spv_path.write_bytes(data)
 
-    manifest = {
+    manifest = dict(existing_manifest)
+    manifest.update({
         "program": PROGRAM_ID,
         "dxil_sha256": DXIL_SHA256,
         "spv_file": "DeltaWarp7423.spv",
@@ -216,8 +458,8 @@ def main() -> int:
         "fma_no_contraction_count": fma_count,
         "binding_remap": {str(k): v for k, v in sorted(BINDING_REMAP.items())},
         "bindings": EXPECTED_FORK_BINDINGS,
-    }
-    manifest_path = delta_dir / "manifest.json"
+    })
+    manifest.setdefault("d3d12_warp_verified", False)
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(f"BUILT: {spv_path.name} ({len(data)} B, sha256={digest}, exact_fma={fma_count})")
     return verify_artifacts(delta_dir)

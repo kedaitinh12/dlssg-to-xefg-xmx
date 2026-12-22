@@ -1164,5 +1164,34 @@ plugin = (root / "src/Plugin.cpp").read_text(encoding="utf-8")
 assert "RewrittenWarp" in plugin
 assert "DeltaWarpUiLabel(" in plugin
 
-print("W1 DeltaWarp regression checks passed")
+
+# W1b: D3D12 HLSL DeltaWarp (4d0dee8a)
+for rel in (
+    "third_party/delta_fg/DeltaWarp.hlsl",
+    "third_party/delta_fg/DeltaWarp4d0dee8a.dxil",
+    "tools/D3D12WarpCompare.cpp",
+):
+    assert (root / rel).is_file(), f"missing W1b file: {rel}"
+
+cr_w1b = (root / "src/MfgPort/Cuda/cuda_route.cpp").read_text(encoding="utf-8")
+assert "IsTargetDeltaWarpDxil4d0dee8a" in cr_w1b
+assert "ResolveDeltaWarpD3d12Gate" in cr_w1b
+assert "delta_warp_d3d12" in cr_w1b
+assert "pipeline_failed" in cr_w1b
+assert "D3D_SHADER_MODEL_6_4" in cr_w1b
+assert "GetDeltaWarpD3d12Status(" in plugin
+
+# Assert no other D3D12 route overrides 4d0dee8a
+for other_rel in (
+    "src/MfgPort/Wmma/wmma_route.cpp",
+    "src/MfgPort/Dp4aNetworkPort.cpp",
+    "src/MfgPort/Cuda/cuda_layers.h",
+    "src/MfgPort/FallbackFlowScalePolicy.h",
+):
+    other_path = root / other_rel
+    if other_path.is_file():
+        other_txt = other_path.read_text(encoding="utf-8")
+        assert "4d0dee8a" not in other_txt.lower(), f"{other_rel} must not override 4d0dee8a"
+
+print("W1 + W1b DeltaWarp regression checks passed")
 PY

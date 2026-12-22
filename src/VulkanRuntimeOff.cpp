@@ -44,6 +44,11 @@ VulkanRuntime::CoopMatrixStatus VulkanRuntime::GetCoopMatrixStatus()
 	return {};
 }
 
+bool VulkanRuntime::IsXvkDevice(ID3D12Device*) noexcept
+{
+	return false;
+}
+
 VulkanRuntime::DeltaWarpStatus VulkanRuntime::GetDeltaWarpStatus()
 {
 	return {};

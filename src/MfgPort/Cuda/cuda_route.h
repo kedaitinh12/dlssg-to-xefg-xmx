@@ -217,4 +217,15 @@ bool CoopMatrixLaunched() noexcept;
 struct LayerInfo { const char* program; const char* sha256; const char* kernel; const char* ownSha256 = nullptr; };
 ID3D12DescriptorHeap* NativeHeap(ID3D12DescriptorHeap* heap) noexcept;
 std::span<const LayerInfo> Layers() noexcept;
+
+// W1b: Delta-FG HLSL rewritten warp shader (DXIL 4d0dee8a) on D3D12 / vkd3d-proton.
+struct DeltaWarpD3d12Status
+{
+    bool evaluated = false;
+    bool active = false;
+    std::string reason;
+};
+void SetDeltaWarpD3d12Config(bool iniEnabled, bool isXmxPort, const wchar_t* programsDir) noexcept;
+void SetDeltaWarpD3d12XmxPort(bool isXmxPort) noexcept;
+DeltaWarpD3d12Status GetDeltaWarpD3d12Status() noexcept;
 }

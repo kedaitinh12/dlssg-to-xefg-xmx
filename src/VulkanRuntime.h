@@ -16,6 +16,8 @@
 #include <cstdint>
 #include <string>
 
+struct ID3D12Device;
+
 namespace VulkanRuntime
 {
 	// This build carries the runtime
@@ -113,4 +115,5 @@ namespace VulkanRuntime
 	};
 
 	DeltaWarpStatus GetDeltaWarpStatus();
+	bool IsXvkDevice(ID3D12Device* device) noexcept;
 } // namespace VulkanRuntime

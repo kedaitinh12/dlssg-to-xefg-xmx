@@ -1497,6 +1497,10 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 	Plugin::wmmaSupport.store(Plugin::WmmaSupport::Unsupported, std::memory_order_release);
 	s.hostWmmaD3D12Ready = false;
 
+	xefg_cuda::SetDeltaWarpD3d12Config(
+		Plugin::options.rewrittenWarp.load(std::memory_order_relaxed),
+		Plugin::options.path.load(std::memory_order_relaxed) == Plugin::Path::XmxPort,
+		MfgKernels::ProgramsDirectory().wstring().c_str());
 	if (!s.mfgPortInstalled)
 	{
 		xefg_cuda::InstallBlobCacheOnly(device, s.fgModule);

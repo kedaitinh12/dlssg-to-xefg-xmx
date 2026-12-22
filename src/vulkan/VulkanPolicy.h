@@ -4463,6 +4463,10 @@ namespace VulkanPolicy
 	inline constexpr uint32_t kDeltaWarpVendorAmd = 0x1002u;
 	inline constexpr uint32_t kDeltaWarpDriverMesaRadv = 3u; // VK_DRIVER_ID_MESA_RADV
 	inline constexpr uint32_t kDeltaWarpMinApiVersion = (1u << 22) | (3u << 12); // VK_API_VERSION_1_3
+	// W1b: D3D12 HLSL DeltaWarp replacing Intel DXIL 4d0dee8a (42068 B).
+	inline constexpr size_t kDeltaWarpDxilBytes = 42068u;
+	inline constexpr uint64_t kDeltaWarpDxilFnv1a64 = 0x650b97d5a03a5927ULL;
+	inline constexpr uint32_t kDeltaWarpD3d12MinShaderModel = 0x64u; // D3D_SHADER_MODEL_6_4
 
 	struct DeltaWarpBindingPair
 	{
@@ -4591,6 +4595,20 @@ namespace VulkanPolicy
 			out = val;
 			return true;
 		}
+
+		inline bool ExtractJsonBoolField(std::string_view json, std::string_view key, bool& out) noexcept
+		{
+			const std::string needle = "\"" + std::string(key) + "\"";
+			size_t pos = json.find(needle);
+			if (pos == std::string_view::npos) return false;
+			pos = json.find(':', pos + needle.size());
+			if (pos == std::string_view::npos) return false;
+			++pos;
+			while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\r' || json[pos] == '\n')) ++pos;
+			if (json.substr(pos, 4u) == "true") { out = true; return true; }
+			if (json.substr(pos, 5u) == "false") { out = false; return true; }
+			return false;
+		}
 	} // namespace detail
 
 	constexpr DeltaWarpGateDecision ResolveDeltaWarpGate(const DeltaWarpGateInput& in) noexcept
@@ -4615,6 +4633,51 @@ namespace VulkanPolicy
 		return { true, "ok" };
 	}
 
+	struct DeltaWarpD3d12GateInput
+	{
+		uint32_t vendorId = 0u;
+		bool shaderModelQueryOk = false;
+		uint32_t highestShaderModel = 0u; // D3D_SHADER_MODEL (0x64 = SM 6.4)
+		bool waveQueryOk = false;
+		uint32_t waveLaneCountMin = 0u;
+		uint32_t waveLaneCountMax = 0u;
+		bool isXvkDevice = false;
+		bool isXmxPort = false;
+		bool programLoaded = false;
+		bool warpVerified = false; // manifest.json d3d12_warp_verified
+		bool iniEnabled = true;    // RewrittenWarp
+		const char* envOverride = nullptr; // XEFG_DELTA_WARP
+	};
+
+	constexpr DeltaWarpGateDecision ResolveDeltaWarpD3d12Gate(const DeltaWarpD3d12GateInput& in) noexcept
+	{
+		const int envVal = detail::ParseDeltaWarpBoolEnv(in.envOverride);
+		if (envVal == 0)
+			return { false, "env_off" };
+		if (!in.iniEnabled && envVal != 1)
+			return { false, "env_off" };
+		// Hardware and route gates are never bypassed by XEFG_DELTA_WARP=1.
+		if (in.isXvkDevice)
+			return { false, "vulkan_route" };
+		if (in.isXmxPort)
+			return { false, "xmx_port" };
+		if (in.vendorId != kDeltaWarpVendorAmd)
+			return { false, "not_amd" };
+		if (!in.shaderModelQueryOk || in.highestShaderModel < kDeltaWarpD3d12MinShaderModel)
+			return { false, "sm" };
+		if (!in.waveQueryOk || !(in.waveLaneCountMin <= 32u && in.waveLaneCountMax >= 32u))
+			return { false, "wave" };
+		if (!in.programLoaded)
+			return { false, "no_program" };
+		if (!in.warpVerified)
+		{
+			if (envVal == 1)
+				return { true, "forced_unverified" };
+			return { false, "unverified" };
+		}
+		return { true, "ok" };
+	}
+
 	struct DeltaWarpManifest
 	{
 		uint32_t program = 0u;
@@ -4624,6 +4687,12 @@ namespace VulkanPolicy
 		size_t bytes = 0u;
 		uint32_t pushConstantBytes = 0u;
 		bool valid = false;
+		// W1b D3D12 fields
+		std::string dxilFile;
+		std::string dxilOverrideSha256;
+		size_t dxilBytes = 0u;
+		bool d3d12WarpVerified = false;
+		bool dxilValid = false;
 	};
 
 	inline bool ParseDeltaWarpManifestJson(std::string_view json, DeltaWarpManifest& out)
@@ -4648,6 +4717,142 @@ namespace VulkanPolicy
 		out.bytes = static_cast<size_t>(bytes);
 		out.pushConstantBytes = static_cast<uint32_t>(pushBytes);
 		out.valid = true;
+
+		// Optional W1b D3D12 fields
+		std::string dxilFile, dxilOverrideSha;
+		uint64_t dxilBytes = 0u;
+		bool warpVerified = false;
+		if (detail::ExtractJsonStringField(json, "dxil_file", dxilFile) &&
+			detail::ExtractJsonStringField(json, "dxil_override_sha256", dxilOverrideSha) &&
+			detail::ExtractJsonUintField(json, "dxil_bytes", dxilBytes) &&
+			detail::ExtractJsonBoolField(json, "d3d12_warp_verified", warpVerified))
+		{
+			const bool safeFile = !dxilFile.empty() && dxilFile.find('/') == std::string::npos &&
+				dxilFile.find('\\') == std::string::npos && dxilFile.find("..") == std::string::npos;
+			if (safeFile && detail::IsLowerHex64(dxilOverrideSha) &&
+				dxilBytes >= 32u && dxilBytes <= (2u * 1024u * 1024u))
+			{
+				out.dxilFile = std::move(dxilFile);
+				out.dxilOverrideSha256 = std::move(dxilOverrideSha);
+				out.dxilBytes = static_cast<size_t>(dxilBytes);
+				out.d3d12WarpVerified = warpVerified;
+				out.dxilValid = true;
+			}
+		}
+		return true;
+	}
+
+	// Validates a signed DXBC/DXIL container for W1b (magic, non-zero digest, DXIL/PSV0/RTS0 parts,
+	// RTS0 v1.1 7-param layout matching 4d0dee8a, and PSV0 numthreads 8x16x1).
+	inline bool ValidateDeltaWarpDxilContainer(const uint8_t* data, size_t size, std::string* outReason = nullptr)
+	{
+		auto fail = [&](const char* r) {
+			if (outReason) *outReason = r;
+			return false;
+		};
+		auto rd32 = [](const uint8_t* p, size_t off) noexcept -> uint32_t {
+			return static_cast<uint32_t>(p[off]) |
+			       (static_cast<uint32_t>(p[off + 1u]) << 8u) |
+			       (static_cast<uint32_t>(p[off + 2u]) << 16u) |
+			       (static_cast<uint32_t>(p[off + 3u]) << 24u);
+		};
+		if (!data || size < 32u) return fail("too_small");
+		if (data[0] != 'D' || data[1] != 'X' || data[2] != 'B' || data[3] != 'C') return fail("bad_magic");
+		bool nonzeroDigest = false;
+		for (size_t i = 4u; i < 20u; ++i)
+			if (data[i] != 0u) { nonzeroDigest = true; break; }
+		if (!nonzeroDigest) return fail("unsigned_digest");
+		const uint32_t totalSz = rd32(data, 24u);
+		const uint32_t partCount = rd32(data, 28u);
+		if (totalSz != size || partCount == 0u || partCount > 64u || 32u + size_t(partCount) * 4u > size)
+			return fail("bad_header");
+
+		const uint8_t* dxilPart = nullptr; size_t dxilSz = 0u;
+		const uint8_t* psvPart = nullptr; size_t psvSz = 0u;
+		const uint8_t* rtsPart = nullptr; size_t rtsSz = 0u;
+		for (uint32_t i = 0u; i < partCount; ++i)
+		{
+			const uint32_t off = rd32(data, 32u + size_t(i) * 4u);
+			if (size_t(off) + 8u > size) return fail("bad_part_offset");
+			const uint32_t psz = rd32(data, size_t(off) + 4u);
+			if (size_t(off) + 8u + size_t(psz) > size) return fail("part_truncated");
+			const uint32_t tag = rd32(data, off);
+			if (tag == 0x4C495844u) { dxilPart = data + off + 8u; dxilSz = psz; } // 'DXIL'
+			else if (tag == 0x30565350u) { psvPart = data + off + 8u; psvSz = psz; } // 'PSV0'
+			else if (tag == 0x30535452u) { rtsPart = data + off + 8u; rtsSz = psz; } // 'RTS0'
+		}
+		if (!dxilPart || dxilSz == 0u) return fail("missing_dxil");
+		if (!psvPart || psvSz < 52u) return fail("missing_psv0");
+		if (!rtsPart || rtsSz < 24u) return fail("missing_rts0");
+
+		// PSV0 NumThreads (8, 16, 1) at offset 4 + 36
+		const uint32_t infoSz = rd32(psvPart, 0u);
+		if (infoSz < 48u || 4u + size_t(infoSz) > psvSz) return fail("bad_psv0");
+		if (rd32(psvPart, 40u) != 8u || rd32(psvPart, 44u) != 16u || rd32(psvPart, 48u) != 1u)
+			return fail("bad_numthreads");
+
+		// RTS0 v1.1 (version=2, 7 params, 1 static sampler, flags=0)
+		const uint32_t rsVer = rd32(rtsPart, 0u);
+		const uint32_t numParams = rd32(rtsPart, 4u);
+		const uint32_t paramsOff = rd32(rtsPart, 8u);
+		const uint32_t numSamplers = rd32(rtsPart, 12u);
+		const uint32_t samplersOff = rd32(rtsPart, 16u);
+		const uint32_t rsFlags = rd32(rtsPart, 20u);
+		if (rsVer != 2u || numParams != 7u || numSamplers != 1u || rsFlags != 0u)
+			return fail("bad_rts0_header");
+		if (size_t(paramsOff) + 7u * 12u > rtsSz || size_t(samplersOff) + 52u > rtsSz)
+			return fail("bad_rts0_bounds");
+
+		struct RangeSpec { uint32_t type, count, reg, space, flags; };
+		auto checkTable = [&](uint32_t idx, const RangeSpec* expected, uint32_t expCount) -> bool {
+			const uint32_t ptype = rd32(rtsPart, size_t(paramsOff) + size_t(idx) * 12u);
+			const uint32_t poff = rd32(rtsPart, size_t(paramsOff) + size_t(idx) * 12u + 8u);
+			if (ptype != 0u || size_t(poff) + 8u > rtsSz) return false;
+			const uint32_t nr = rd32(rtsPart, poff);
+			const uint32_t roff = rd32(rtsPart, size_t(poff) + 4u);
+			if (nr != expCount || size_t(roff) + size_t(nr) * 24u > rtsSz) return false;
+			for (uint32_t j = 0u; j < nr; ++j)
+			{
+				const size_t base = size_t(roff) + size_t(j) * 24u;
+				if (rd32(rtsPart, base + 0u) != expected[j].type ||
+				    rd32(rtsPart, base + 4u) != expected[j].count ||
+				    rd32(rtsPart, base + 8u) != expected[j].reg ||
+				    rd32(rtsPart, base + 12u) != expected[j].space ||
+				    rd32(rtsPart, base + 16u) != expected[j].flags)
+					return false;
+			}
+			return true;
+		};
+		static constexpr RangeSpec kP0[] = { {0u,1u,0u,0u,0u}, {0u,1u,8u,0u,0u}, {1u,5u,0u,0u,0u} };
+		static constexpr RangeSpec kP1[] = { {0u,1u,2u,0u,0u} };
+		static constexpr RangeSpec kP2[] = { {0u,1u,3u,0u,0u} };
+		static constexpr RangeSpec kP3[] = { {0u,1u,4u,0u,0u} };
+		static constexpr RangeSpec kP4[] = { {0u,1u,5u,0u,0u} };
+		static constexpr RangeSpec kP5[] = { {2u,4u,1u,0u,0u}, {0u,1u,6u,0u,0u} };
+		if (!checkTable(0u, kP0, 3u) || !checkTable(1u, kP1, 1u) || !checkTable(2u, kP2, 1u) ||
+		    !checkTable(3u, kP3, 1u) || !checkTable(4u, kP4, 1u) || !checkTable(5u, kP5, 2u))
+			return fail("bad_rts0_tables");
+
+		// Param 6: RootConstants 51 words at b6 space 0
+		const uint32_t p6Type = rd32(rtsPart, size_t(paramsOff) + 6u * 12u);
+		const uint32_t p6Off = rd32(rtsPart, size_t(paramsOff) + 6u * 12u + 8u);
+		if (p6Type != 1u || size_t(p6Off) + 12u > rtsSz) return fail("bad_rts0_consts");
+		if (rd32(rtsPart, p6Off) != 6u || rd32(rtsPart, size_t(p6Off) + 4u) != 0u || rd32(rtsPart, size_t(p6Off) + 8u) != 51u)
+			return fail("bad_rts0_consts");
+
+		// Static sampler s0
+		if (rd32(rtsPart, size_t(samplersOff) + 0u) != 0x14u || // MIN_MAG_LINEAR_MIP_POINT
+		    rd32(rtsPart, size_t(samplersOff) + 4u) != 3u ||    // CLAMP
+		    rd32(rtsPart, size_t(samplersOff) + 8u) != 3u ||    // CLAMP
+		    rd32(rtsPart, size_t(samplersOff) + 12u) != 1u ||   // WRAP
+		    rd32(rtsPart, size_t(samplersOff) + 20u) != 16u ||  // maxAniso
+		    rd32(rtsPart, size_t(samplersOff) + 24u) != 4u ||   // LESS_EQUAL
+		    rd32(rtsPart, size_t(samplersOff) + 28u) != 2u ||   // OPAQUE_WHITE
+		    rd32(rtsPart, size_t(samplersOff) + 40u) != 0u ||   // s0
+		    rd32(rtsPart, size_t(samplersOff) + 44u) != 0u)     // space 0
+			return fail("bad_rts0_sampler");
+
+		if (outReason) *outReason = "ok";
 		return true;
 	}
 

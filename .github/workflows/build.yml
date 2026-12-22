@@ -206,9 +206,8 @@ jobs:
       #   wmma\amd_ext_rdna3  AMD driver ext, RDNA 3 layout (17 layers + self-test, cs_6_6)
       #   wmma\linalg         SM 6.10 LinAlg Wave64 (17 layers, cs_6_10, needs DXC 1.10.2611 and Agility SDK 1.621 at runtime)
       # Each set is all-or-nothing: an incomplete folder is removed so the runtime never sees a partial set.
-      - name: Download DXC 1.10 (SM 6.10) for the LinAlg payload
+      - name: Download DXC 1.10 (SM 6.10) for the LinAlg & W1b payloads
         id: dxc110
-        continue-on-error: true
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -227,6 +226,8 @@ jobs:
           Expand-Archive -Path $zip -DestinationPath $dir -Force
           $exe = Get-ChildItem $dir -Recurse -Filter dxc.exe | Where-Object { $_.FullName -match "\\x64\\" } | Select-Object -First 1 -ExpandProperty FullName
           if (-not $exe) { throw "dxc.exe not found in $($asset.name)" }
+          $dxilDll = Join-Path (Split-Path $exe -Parent) "dxil.dll"
+          if (-not (Test-Path -LiteralPath $dxilDll -PathType Leaf)) { throw "dxil.dll not found next to $exe" }
           Write-Host "DXC $($rel.tag_name): $exe"
           "exe=$exe" >> $env:GITHUB_OUTPUT
 
@@ -386,8 +387,14 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "DeltaWarp7423.spv verification failed" }
             New-Item -ItemType Directory -Path $deltaDst -Force | Out-Null
             Copy-Item (Join-Path $deltaSrc "DeltaWarp7423.spv") $deltaDst -Force
+            Copy-Item (Join-Path $deltaSrc "DeltaWarp4d0dee8a.dxil") $deltaDst -Force
             Copy-Item (Join-Path $deltaSrc "manifest.json") $deltaDst -Force
             Copy-Item (Join-Path $deltaSrc "LICENSE") $deltaDst -Force
+            $deltaRootDst = "bin\Release\xefg_mfg_programs\delta_fg"
+            New-Item -ItemType Directory -Path $deltaRootDst -Force | Out-Null
+            Copy-Item (Join-Path $deltaSrc "DeltaWarp4d0dee8a.dxil") $deltaRootDst -Force
+            Copy-Item (Join-Path $deltaSrc "manifest.json") $deltaRootDst -Force
+            Copy-Item (Join-Path $deltaSrc "LICENSE") $deltaRootDst -Force
           }
 
           "source=$source" >> $env:GITHUB_OUTPUT
@@ -553,6 +560,53 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Push-Location obj\tailjump_test
           try { .\host_tailjump_test.exe; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } } finally { Pop-Location }
+
+      - name: Verify W1b DeltaWarp4d0dee8a.dxil (DXC 1.10.2611 + WARP debug-layer PSO)
+        id: w1b_dxil
+        shell: pwsh
+        env:
+          DXC110: ${{ steps.dxc110.outputs.exe }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not $env:DXC110 -or -not (Test-Path -LiteralPath $env:DXC110 -PathType Leaf)) {
+            throw "DXC 1.10.2611 exe missing (never fall back to Windows SDK dxc for W1b)"
+          }
+          $dxilDll = Join-Path (Split-Path $env:DXC110 -Parent) "dxil.dll"
+          if (-not (Test-Path -LiteralPath $dxilDll -PathType Leaf)) {
+            throw "dxil.dll missing next to $env:DXC110"
+          }
+          New-Item -ItemType Directory -Path obj\w1b_test -Force | Out-Null
+          $rebuilt = "obj\w1b_test\DeltaWarp4d0dee8a.dxil"
+          & $env:DXC110 -T cs_6_4 -E main -O3 -Fo $rebuilt "third_party\delta_fg\DeltaWarp.hlsl"
+          if ($LASTEXITCODE -ne 0) { throw "DXC failed compiling DeltaWarp.hlsl" }
+          $rebuiltSha = (Get-FileHash -Algorithm SHA256 -Path $rebuilt).Hash.ToLowerInvariant()
+          $committedPath = "third_party\delta_fg\DeltaWarp4d0dee8a.dxil"
+          $committedSha = (Get-FileHash -Algorithm SHA256 -Path $committedPath).Hash.ToLowerInvariant()
+          Write-Host "W1b Windows DXC rebuilt : $((Get-Item $rebuilt).Length) B, sha256=$rebuiltSha"
+          Write-Host "W1b committed DXIL      : $((Get-Item $committedPath).Length) B, sha256=$committedSha"
+
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+          cmd /c "call `"$vcvars`" && cl /nologo /std:c++20 /EHsc /O2 /W3 tools\D3D12WarpCompare.cpp /Fo:obj\w1b_test\D3D12WarpCompare.obj /Fe:obj\w1b_test\D3D12WarpCompare.exe /link d3d12.lib dxgi.lib"
+          if ($LASTEXITCODE -ne 0) { throw "Failed building D3D12WarpCompare.cpp" }
+          & obj\w1b_test\D3D12WarpCompare.exe --pso-only $rebuilt
+          if ($LASTEXITCODE -ne 0) { throw "WARP PSO verification failed on Windows-rebuilt DXIL" }
+
+          if ($rebuiltSha -ne $committedSha) {
+            "dxil_mismatch=true" >> $env:GITHUB_OUTPUT
+            Write-Host "::error::DeltaWarp4d0dee8a.dxil differs from Windows DXC 1.10.2611 build. Download artifact 'delta-warp-windows-dxil' and update manifest.json to dxil_override_sha256=$rebuiltSha (dxil_bytes=$((Get-Item $rebuilt).Length))."
+            exit 1
+          }
+          "dxil_mismatch=false" >> $env:GITHUB_OUTPUT
+
+      - name: Upload Windows-built DeltaWarp4d0dee8a.dxil (on byte mismatch)
+        if: always() && steps.w1b_dxil.outputs.dxil_mismatch == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: delta-warp-windows-dxil
+          path: obj/w1b_test/DeltaWarp4d0dee8a.dxil
+          retention-days: 14
 
       - name: Resolve crash offsets
         if: hashFiles('tools/crash_offsets.txt') != ''
@@ -948,13 +1002,36 @@ jobs:
           clang++ --version || true
           bash tests/vulkan_runtime/check_syntax.sh
 
-      - name: DeltaWarp manifest & llvmpipe compare (VkWarpCompare)
+      - name: DeltaWarp manifest & llvmpipe compare (VkWarpCompare W1 + W1b 6a)
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          set -e
           python3 tools/BuildDeltaWarp.py --check
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libvulkan-dev mesa-vulkan-drivers >/dev/null
+          sudo apt-get install -y --no-install-recommends libvulkan-dev mesa-vulkan-drivers spirv-tools >/dev/null
           g++ -std=c++20 -O2 -Wall -Wextra -Wno-missing-field-initializers tools/VkWarpCompare.cpp -lvulkan -o /tmp/VkWarpCompare
           /tmp/VkWarpCompare third_party/xefg_mfg_programs/vulkan/7423.spv third_party/delta_fg/DeltaWarp7423.spv
+          # W1b 6a: compile DeltaWarp.hlsl with linux_dxc v1.10.2611 -> SPIR-V -> spirv-val -> VkWarpCompare
+          python3 - <<'PY'
+          import json, os, tarfile, urllib.request
+          headers = {"User-Agent": "dlssg-to-xefg-ci"}
+          if os.environ.get("GH_TOKEN"):
+              headers["Authorization"] = f"Bearer {os.environ['GH_TOKEN']}"
+          req = urllib.request.Request("https://api.github.com/repos/microsoft/DirectXShaderCompiler/releases?per_page=15", headers=headers)
+          rels = json.loads(urllib.request.urlopen(req, timeout=30).read().decode())
+          rel = next(r for r in rels if r["tag_name"].startswith("v1.10.2611"))
+          asset = next(a for a in rel["assets"] if a["name"].startswith("linux_dxc_") and a["name"].endswith(".tar.gz"))
+          tgz = "/tmp/linux_dxc.tar.gz"
+          urllib.request.urlretrieve(asset["browser_download_url"], tgz)
+          os.makedirs("/tmp/linux_dxc", exist_ok=True)
+          with tarfile.open(tgz, "r:gz") as tf:
+              tf.extractall("/tmp/linux_dxc")
+          PY
+          test -f /tmp/linux_dxc/lib/libdxil.so
+          LD_LIBRARY_PATH=/tmp/linux_dxc/lib /tmp/linux_dxc/bin/dxc -spirv -T cs_6_4 -E main -O3             -fspv-target-env=vulkan1.3 -fspv-use-unknown-image-format             -fvk-t-shift 0 0 -fvk-u-shift 64 0 -fvk-b-shift 128 0 -fvk-s-shift 192 0             -Fo /tmp/DeltaWarpHlsl.spv third_party/delta_fg/DeltaWarp.hlsl
+          spirv-val --target-env vulkan1.3 /tmp/DeltaWarpHlsl.spv
+          /tmp/VkWarpCompare third_party/xefg_mfg_programs/vulkan/7423.spv /tmp/DeltaWarpHlsl.spv --max-diff 1
 
       - name: Tools
         run: python3 -m py_compile tools/*.py tests/vulkan_runtime/check_reasons.py tests/vulkan_runtime/check_layer_tables.py tests/xefg_build/check_tool.py

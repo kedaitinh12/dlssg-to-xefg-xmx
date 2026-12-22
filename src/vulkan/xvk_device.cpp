@@ -1476,12 +1476,19 @@ bool HasFlowUpProgram(ID3D12Device* device) noexcept
 // ---------------------------------------------------------------- host entry points
 namespace xvk {
 
+namespace {
+// The vtable of xvk's Device, recorded when the first one is made. Device is final, so every xvk device has this
+// vtable and no other ID3D12Device does; IsXvkDevice compares it without casting a device that may not be ours.
+std::atomic<const void*> gDeviceVtable{nullptr};
+}
+
 HRESULT CreateDevice(const DeviceDesc& desc, REFIID riid, void** out) noexcept
 {
     if (!out) return E_INVALIDARG;
     *out = nullptr;
     try {
         auto* device = new Device();
+        gDeviceVtable.store(*reinterpret_cast<const void* const*>(static_cast<ID3D12Device*>(device)), std::memory_order_release);
         const HRESULT hr = device->Init(desc);
         if (FAILED(hr)) { device->Release(); return hr; }
         const HRESULT qi = device->QueryInterface(riid, out);
@@ -2295,6 +2302,13 @@ bool HasDotPayload(ID3D12Device* device) noexcept
 {
     auto* own = Own<Device>(device);
     return own && own->HasDotPayload();
+}
+
+bool IsXvkDevice(ID3D12Device* device) noexcept
+{
+    if (!device) return false;
+    const void* vtable = gDeviceVtable.load(std::memory_order_acquire);
+    return vtable && *reinterpret_cast<const void* const*>(device) == vtable;
 }
 
 bool IsDeltaWarpActive(ID3D12Device* device) noexcept

@@ -1805,6 +1805,10 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 					}
 				}
 
+				xefg_cuda::SetDeltaWarpD3d12Config(
+					Plugin::options.rewrittenWarp.load(std::memory_order_relaxed),
+					false,
+					MfgKernels::ProgramsDirectory().wstring().c_str());
 				// Enable lightweight DX12 compute PSO blob cache + disk persistence on AMD/Intel/non-CUDA too
 				if (Plugin::cudaSupport != Plugin::CudaSupport::Supported)
 				{
@@ -2207,6 +2211,7 @@ bool FrameGenerator::CreateContext()
 			return Plugin::Network::Wmma;
 		return Plugin::Network::XmxPort;
 	}();
+	xefg_cuda::SetDeltaWarpD3d12XmxPort(expectedNet == Plugin::Network::XmxPort);
 	// For Intel native XMX, keep libxess_fg.dll's native model selection (modelOverrideSet = 0) and default
 	// maxInterpolatedFrames = MaxFrames (5 = 6x), overridable via XEFG_INTEL_NATIVE_MAX_FRAMES (1..5).
 	uint32_t intelNativeMaxEnv = 0;

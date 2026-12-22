@@ -11,6 +11,8 @@
 #include "../FallbackFlowScalePolicy.h"
 #include "../SplatPaddedPolicy.h"
 #include "OverlayNative.h"
+#include "../../vulkan/VulkanPolicy.h"
+#include "../../VulkanRuntime.h"
 #include <dxgi1_4.h>
 #include <intrin.h>
 #include <wrl/client.h>
@@ -1957,6 +1959,233 @@ void LogProviderPsoRoleOnce(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc) noexc
     }
 }
 
+// ---- W1b: Delta-FG HLSL rewritten warp shader (DXIL 4d0dee8a) on D3D12 / vkd3d-proton -----------------------
+struct DeltaWarpD3d12DeviceState
+{
+    bool evaluated = false;
+    bool allowOverride = false;
+    bool active = false;
+    bool vkd3d = false;
+    std::string reason;
+};
+
+struct DeltaWarpD3d12ProgramCache
+{
+    bool attempted = false;
+    bool loaded = false;
+    bool warpVerified = false;
+    std::vector<uint8_t> bytecode;
+};
+
+std::mutex gDeltaWarpD3d12Mutex;
+std::atomic<bool> gDeltaWarpIniEnabled{true};
+std::atomic<bool> gDeltaWarpXmxPort{false};
+std::wstring gDeltaWarpProgramsDir;
+DeltaWarpD3d12ProgramCache gDeltaWarpProgram;
+std::vector<std::pair<ID3D12Device*, DeltaWarpD3d12DeviceState>> gDeltaWarpDevices;
+DeltaWarpD3d12Status gDeltaWarpLastStatus{};
+
+// {39da4e09-bd1c-4198-9fae-86bbe3be41fd} (ID3D12DXVKInteropDevice from vkd3d-proton)
+constexpr GUID kIidId3d12DxvkInteropDevice =
+    { 0x39da4e09u, 0xbd1cu, 0x4198u, { 0x9fu, 0xaeu, 0x86u, 0xbbu, 0xe3u, 0xbeu, 0x41u, 0xfdu } };
+
+bool ReadFileBytesBounded(const std::filesystem::path& path, size_t maxBytes, std::vector<uint8_t>& out) noexcept
+{
+    try
+    {
+        std::ifstream f(path, std::ios::binary | std::ios::ate);
+        if (!f) return false;
+        const auto pos = f.tellg();
+        if (pos <= 0 || static_cast<uint64_t>(pos) > maxBytes) return false;
+        out.resize(static_cast<size_t>(pos));
+        f.seekg(0, std::ios::beg);
+        return static_cast<bool>(f.read(reinterpret_cast<char*>(out.data()), pos));
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
+
+void EnsureDeltaWarpD3d12ProgramLoadedLocked() noexcept
+{
+    if (gDeltaWarpProgram.attempted)
+        return;
+    gDeltaWarpProgram.attempted = true;
+    try
+    {
+        std::filesystem::path baseDir(gDeltaWarpProgramsDir);
+        if (baseDir.empty())
+            return;
+        std::filesystem::path deltaDir = baseDir / L"delta_fg";
+        std::vector<uint8_t> manifestBytes;
+        if (!ReadFileBytesBounded(deltaDir / L"manifest.json", 64u * 1024u, manifestBytes))
+        {
+            deltaDir = baseDir / L"vulkan" / L"delta_fg";
+            if (!ReadFileBytesBounded(deltaDir / L"manifest.json", 64u * 1024u, manifestBytes))
+                return;
+        }
+        VulkanPolicy::DeltaWarpManifest manifest{};
+        if (!VulkanPolicy::ParseDeltaWarpManifestJson(
+                std::string_view(reinterpret_cast<const char*>(manifestBytes.data()), manifestBytes.size()),
+                manifest) || !manifest.dxilValid)
+            return;
+
+        std::vector<uint8_t> dxilBytes;
+        if (!ReadFileBytesBounded(deltaDir / manifest.dxilFile, 2u * 1024u * 1024u, dxilBytes))
+            return;
+        if (dxilBytes.size() != manifest.dxilBytes)
+            return;
+        sha256_util::Digest digest{};
+        if (!sha256_util::Compute(dxilBytes.data(), dxilBytes.size(), digest))
+            return;
+        if (sha256_util::LowerHex(digest) != manifest.dxilOverrideSha256)
+            return;
+        if (!VulkanPolicy::ValidateDeltaWarpDxilContainer(dxilBytes.data(), dxilBytes.size()))
+            return;
+
+        gDeltaWarpProgram.bytecode = std::move(dxilBytes);
+        gDeltaWarpProgram.warpVerified = manifest.d3d12WarpVerified;
+        gDeltaWarpProgram.loaded = true;
+    }
+    catch (...)
+    {
+        gDeltaWarpProgram.loaded = false;
+        gDeltaWarpProgram.bytecode.clear();
+    }
+}
+
+uint32_t QueryAdapterVendorId(ID3D12Device* device) noexcept
+{
+    if (!device) return 0u;
+    const LUID luid = device->GetAdapterLuid();
+    ComPtr<IDXGIFactory4> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || !factory)
+        return 0u;
+    ComPtr<IDXGIAdapter1> adapter;
+    if (SUCCEEDED(factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter))) && adapter)
+    {
+        DXGI_ADAPTER_DESC1 desc{};
+        if (SUCCEEDED(adapter->GetDesc1(&desc)))
+            return desc.VendorId;
+    }
+    return 0u;
+}
+
+bool IsVkd3dProtonDevice(ID3D12Device* device) noexcept
+{
+    if (!device) return false;
+    ComPtr<IUnknown> interop;
+    return SUCCEEDED(device->QueryInterface(kIidId3d12DxvkInteropDevice, reinterpret_cast<void**>(interop.GetAddressOf()))) && interop;
+}
+
+bool TryEvaluateDeltaWarpD3d12ForDevice(ID3D12Device* device, std::span<const uint8_t>& outBytecode) noexcept
+{
+    outBytecode = {};
+    if (!device)
+        return false;
+
+    const auto cached = [&]() -> int {
+        for (auto& kv : gDeltaWarpDevices)
+        {
+            if (kv.first == device)
+            {
+                if (kv.second.allowOverride && gDeltaWarpProgram.loaded)
+                {
+                    outBytecode = gDeltaWarpProgram.bytecode;
+                    return 1;
+                }
+                return 0;
+            }
+        }
+        return -1;
+    };
+    {
+        std::lock_guard lock(gDeltaWarpD3d12Mutex);
+        if (const int hit = cached(); hit >= 0)
+            return hit == 1;
+    }
+
+    // Device queries (DXGI factory, CheckFeatureSupport, QueryInterface) run without our mutex held.
+    const bool isXvk = VulkanRuntime::IsXvkDevice(device);
+    const bool isVkd3d = IsVkd3dProtonDevice(device);
+    const uint32_t vendorId = QueryAdapterVendorId(device);
+
+    D3D12_FEATURE_DATA_SHADER_MODEL sm{ D3D_SHADER_MODEL_6_4 };
+    const bool smOk = SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm, sizeof(sm)));
+
+    D3D12_FEATURE_DATA_D3D12_OPTIONS1 opt1{};
+    const bool waveOk = SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &opt1, sizeof(opt1)));
+
+    char envBuf[32]{};
+    const DWORD envLen = GetEnvironmentVariableA("XEFG_DELTA_WARP", envBuf, static_cast<DWORD>(sizeof(envBuf)));
+    const char* envPtr = (envLen > 0 && envLen < sizeof(envBuf)) ? envBuf : nullptr;
+
+    std::lock_guard lock(gDeltaWarpD3d12Mutex);
+    if (const int hit = cached(); hit >= 0)
+        return hit == 1;
+    EnsureDeltaWarpD3d12ProgramLoadedLocked();
+
+    VulkanPolicy::DeltaWarpD3d12GateInput in{};
+    in.vendorId = vendorId;
+    in.shaderModelQueryOk = smOk;
+    in.highestShaderModel = smOk ? static_cast<uint32_t>(sm.HighestShaderModel) : 0u;
+    in.waveQueryOk = waveOk;
+    in.waveLaneCountMin = waveOk ? opt1.WaveLaneCountMin : 0u;
+    in.waveLaneCountMax = waveOk ? opt1.WaveLaneCountMax : 0u;
+    in.isXvkDevice = isXvk;
+    in.isXmxPort = gDeltaWarpXmxPort.load(std::memory_order_acquire);
+    in.programLoaded = gDeltaWarpProgram.loaded;
+    in.warpVerified = gDeltaWarpProgram.warpVerified;
+    in.iniEnabled = gDeltaWarpIniEnabled.load(std::memory_order_acquire);
+    in.envOverride = envPtr;
+
+    const auto decision = VulkanPolicy::ResolveDeltaWarpD3d12Gate(in);
+
+    DeltaWarpD3d12DeviceState st{};
+    st.evaluated = true;
+    st.allowOverride = decision.enabled && gDeltaWarpProgram.loaded;
+    st.active = false;
+    st.vkd3d = isVkd3d;
+    st.reason = decision.reason;
+    gDeltaWarpDevices.emplace_back(device, st);
+
+    gDeltaWarpLastStatus.evaluated = true;
+    gDeltaWarpLastStatus.active = st.allowOverride;
+    gDeltaWarpLastStatus.reason = st.reason;
+
+    try
+    {
+        Log("delta_warp_d3d12",
+            std::string("\"state\":\"") + (st.allowOverride ? "on" : "off") +
+            "\",\"reason\":\"" + st.reason +
+            "\",\"api\":\"d3d12\",\"vkd3d\":" + (isVkd3d ? "1" : "0"));
+    }
+    catch (...)
+    {
+    }
+
+    if (st.allowOverride)
+    {
+        outBytecode = gDeltaWarpProgram.bytecode;
+        return true;
+    }
+    return false;
+}
+
+bool IsTargetDeltaWarpDxil4d0dee8a(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc) noexcept
+{
+    if (!desc || !desc->CS.pShaderBytecode || desc->CS.BytecodeLength != VulkanPolicy::kDeltaWarpDxilBytes)
+        return false;
+    if (xefg_cuda_policy::ComputeShaderFnv1a64(desc->CS.pShaderBytecode, desc->CS.BytecodeLength) !=
+        VulkanPolicy::kDeltaWarpDxilFnv1a64)
+        return false;
+    sha256_util::Digest digest{};
+    if (!sha256_util::Compute(desc->CS.pShaderBytecode, desc->CS.BytecodeLength, digest))
+        return false;
+    return sha256_util::LowerHex(digest) == VulkanPolicy::kDeltaWarpDxilSha256;
+}
+
 HRESULT HandleComputePipelineStateCreation(
     ID3D12Device* self,
     const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc,
@@ -2013,6 +2242,62 @@ XEFG_CUDA_NOINLINE HRESULT HandleCreateComputePipelineStateProvider(
             [bytes](const Layer& layer) { return bytes != 0u && (bytes == layer.bytes || bytes == layer.ownBytes); });
         LogPsoOutsideInitSkipped("compute", static_cast<uint64_t>(bytes), layerSized, caller);
         return orig(self, desc, iid, out);
+    }
+    if (IsTargetDeltaWarpDxil4d0dee8a(desc))
+    {
+        std::span<const uint8_t> overrideDxil;
+        if (TryEvaluateDeltaWarpD3d12ForDevice(self, overrideDxil))
+        {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC modified = *desc;
+            modified.CS.pShaderBytecode = overrideDxil.data();
+            modified.CS.BytecodeLength = overrideDxil.size();
+            modified.CachedPSO = {};
+            const HRESULT hr = orig(self, &modified, iid, out);
+            if (SUCCEEDED(hr) && out && *out)
+            {
+                {
+                    std::lock_guard lock(gDeltaWarpD3d12Mutex);
+                    for (auto& kv : gDeltaWarpDevices)
+                    {
+                        if (kv.first == self)
+                        {
+                            kv.second.active = true;
+                            break;
+                        }
+                    }
+                    gDeltaWarpLastStatus.evaluated = true;
+                    gDeltaWarpLastStatus.active = true;
+                }
+                LogProviderPsoRoleOnce(desc);
+                DumpProviderPsoIfRequested(desc);
+                return hr;
+            }
+            {
+                std::lock_guard lock(gDeltaWarpD3d12Mutex);
+                for (auto& kv : gDeltaWarpDevices)
+                {
+                    if (kv.first == self)
+                    {
+                        kv.second.allowOverride = false;
+                        kv.second.active = false;
+                        kv.second.reason = "pipeline_failed";
+                        break;
+                    }
+                }
+                gDeltaWarpLastStatus.evaluated = true;
+                gDeltaWarpLastStatus.active = false;
+                gDeltaWarpLastStatus.reason = "pipeline_failed";
+            }
+            try
+            {
+                char hrHex[16]{};
+                std::snprintf(hrHex, sizeof(hrHex), "0x%08X", static_cast<unsigned>(hr));
+                Log("delta_warp_d3d12", std::string("\"state\":\"off\",\"reason\":\"pipeline_failed\",\"hr\":\"") + hrHex + "\"");
+            }
+            catch (...)
+            {
+            }
+        }
     }
     return HandleComputePipelineStateCreation(self, desc, iid, out, caller, /*providerCaller=*/true, orig);
 }
@@ -2936,5 +3221,39 @@ bool AdapterCapability(const LUID& luid, int& major, int& minor, std::string& na
 {
     try { return Capability(luid, major, minor, name); }
     catch (...) { return false; }
+}
+
+void SetDeltaWarpD3d12Config(bool iniEnabled, bool isXmxPort, const wchar_t* programsDir) noexcept
+{
+    gDeltaWarpIniEnabled.store(iniEnabled, std::memory_order_release);
+    gDeltaWarpXmxPort.store(isXmxPort, std::memory_order_release);
+    try
+    {
+        std::lock_guard lock(gDeltaWarpD3d12Mutex);
+        if (programsDir && programsDir[0] != L'\0')
+        {
+            if (gDeltaWarpProgramsDir != programsDir)
+            {
+                gDeltaWarpProgramsDir = programsDir;
+                // A loaded program stays: a PSO creation on another thread may still be reading its bytes.
+                if (!gDeltaWarpProgram.loaded)
+                    gDeltaWarpProgram.attempted = false;
+            }
+        }
+    }
+    catch (...)
+    {
+    }
+}
+
+void SetDeltaWarpD3d12XmxPort(bool isXmxPort) noexcept
+{
+    gDeltaWarpXmxPort.store(isXmxPort, std::memory_order_release);
+}
+
+DeltaWarpD3d12Status GetDeltaWarpD3d12Status() noexcept
+{
+    std::lock_guard lock(gDeltaWarpD3d12Mutex);
+    return gDeltaWarpLastStatus;
 }
 }

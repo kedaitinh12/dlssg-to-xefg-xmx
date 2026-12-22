@@ -253,6 +253,7 @@ bool HasDotPayload(ID3D12Device* device) noexcept;
 bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize) noexcept;
 void EndDotPort(ID3D12GraphicsCommandList* list) noexcept;
 uint32_t DotPortedParts() noexcept;
+bool IsXvkDevice(ID3D12Device* device) noexcept;
 bool IsDeltaWarpActive(ID3D12Device* device) noexcept;
 std::string DeltaWarpReason(ID3D12Device* device);
 }
