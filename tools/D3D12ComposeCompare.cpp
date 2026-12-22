@@ -1046,8 +1046,9 @@ bool RunScene(DeviceCtx& ctx, const W1dPsos& psos, const Reference& ref, const S
     if (quads) dQuads = Compare(mapImg, readWords(out[2].Get(), W, H, 4, kWrite), true);
     expect(dU0.maxDiff <= 1u && dU0.Percent(dU0.different) <= 0.5, "u0 differs too much");
     expect(dImg.maxDiff <= 4u && dImg.Percent(dImg.atLeast2) <= 0.1, "the image differs too much");
-    // The same formulas compiled in another shape: the compiler may round a pixel differently
-    expect(dQuads.maxDiff <= 1u && dQuads.Percent(dQuads.different) <= 0.1, "quads and per-pixel compositions differ");
+    // The same formulas compiled in another shape may round a sampling position the other way: one step of the filter,
+    // 1/256 of a texel, is worth up to 4 levels between two neighbours of these noise frames. Only stray pixels.
+    expect(dQuads.maxDiff <= 4u && dQuads.Percent(dQuads.different) <= 0.05, "quads and per-pixel compositions differ");
     expect(DrainDebugErrors(ctx.infoQueue.Get()) == 0, "D3D12 debug layer errors");
     std::printf("scene %-14s (%4ux%-4u mv=%4ux%-4u hdr=%u hud=%u): u0 max=%u %.3f%% | image max=%u %.2f%%, >=2: %.4f%% | quads %s max=%u (%llu px) | %s\n",
         sc.name, W, H, mW, mH, sc.hdr, sc.hudMode, dU0.maxDiff, dU0.Percent(dU0.different), dImg.maxDiff,
