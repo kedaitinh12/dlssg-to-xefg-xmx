@@ -111,6 +111,7 @@ struct ScopedXeFgInit
         if (active)
         {
             BeginXeFgInit();
+            if (!xefg_provider_desc::IsInProviderCall()) xefg_provider_desc::BeginProviderInit();
             xefg_provider_desc::EnterProviderCall();
         }
     }

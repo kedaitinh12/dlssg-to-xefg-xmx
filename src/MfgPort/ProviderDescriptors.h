@@ -61,7 +61,12 @@ namespace xefg_provider_desc
 		uint64_t heap = 0;
 		uint64_t offset = 0;
 		uint64_t size = 0;
+		uint32_t generation = 0; // XeFG::Init call that made it
 	};
+
+	// A new XeFG::Init. Resources of earlier contexts are never told to us when they go, and their heaps' addresses are
+	// used again: overlap is only looked for among resources of the same Init.
+	void BeginProviderInit() noexcept;
 
 	using LogFunction = void (*)(const char* stage, const std::string& fields) noexcept;
 	void SetLog(LogFunction log) noexcept;

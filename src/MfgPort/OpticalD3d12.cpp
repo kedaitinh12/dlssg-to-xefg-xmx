@@ -2,9 +2,11 @@
 #include "OpticalD3d12.h"
 #include "ProviderDescriptors.h"
 #include "CrashLatchPolicy.h"
+#include "Sha256.h"
 
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 #include <Windows.h>
+#include <dxgi1_4.h>
 #include <wrl/client.h>
 #endif
 
@@ -32,12 +34,15 @@ namespace
 	constexpr SIZE_T kWarpBytecodeSize = 42068u;
 	constexpr SIZE_T kComposeBytecodeSize = 6108u;
 
-	constexpr uint32_t kSlotStrideBytes = 1024u; // 3*12 dispatch args + 2*256 CBVs (256B aligned)
+	constexpr uint32_t kSlotStrideBytes = 1024u; // 3*12 dispatch args + 3*256 CBVs (256B aligned)
 	constexpr uint32_t kOffArgsMap = 0u;
 	constexpr uint32_t kOffArgsWarpNew = 12u;
 	constexpr uint32_t kOffArgsWarpOld = 24u;
 	constexpr uint32_t kOffCbvWarp = 256u;
 	constexpr uint32_t kOffCbvCompose = 512u;
+	constexpr uint32_t kOffCbvWarpMap = 768u;
+	static_assert(kOffCbvWarpMap + 256u <= kSlotStrideBytes);
+	constexpr uint64_t kRetiredMapExecutes = 256u; // keep a replaced map this many Execute calls
 
 	std::atomic<LogFunction> gLog{nullptr};
 	std::atomic<bool> gMeasureSuspended{false};
@@ -66,64 +71,10 @@ namespace
 		return -1;
 	}
 
-	// Minimal SHA-256 for verifying D12*.dxil against manifest.json and tagging PSOs.
 	std::string Sha256Hex(const uint8_t* data, size_t len) noexcept
 	{
-		static constexpr uint32_t kK[64] = {
-			0x428a2f98u,0x71374491u,0xb5c0fbcfu,0xe9b5dba5u,0x3956c25bu,0x59f111f1u,0x923f82a4u,0xab1c5ed5u,
-			0xd807aa98u,0x12835b01u,0x243185beu,0x550c7dc3u,0x72be5d74u,0x80deb1feu,0x9bdc06a7u,0xc19bf174u,
-			0xe49b69c1u,0xefbe4786u,0x0fc19dc6u,0x240ca1ccu,0x2de92c6fu,0x4a7484aau,0x5cb0a9dcu,0x76f988dau,
-			0x983e5152u,0xa831c66du,0xb00327c8u,0xbf597fc7u,0xc6e00bf3u,0xd5a79147u,0x06ca6351u,0x14292967u,
-			0x27b70a85u,0x2e1b2138u,0x4d2c6dfcu,0x53380d13u,0x650a7354u,0x766a0abbu,0x81c2c92eu,0x92722c85u,
-			0xa2bfe8a1u,0xa81a664bu,0xc24b8b70u,0xc76c51a3u,0xd192e819u,0xd6990624u,0xf40e3585u,0x106aa070u,
-			0x19a4c116u,0x1e376c08u,0x2748774cu,0x34b0bcb5u,0x391c0cb3u,0x4ed8aa4au,0x5b9cca4fu,0x682e6ff3u,
-			0x748f82eeu,0x78a5636fu,0x84c87814u,0x8cc70208u,0x90befffau,0xa4506cebu,0xbef9a3f7u,0xc67178f2u
-		};
-		auto rotr = [](uint32_t x, uint32_t n) noexcept { return (x >> n) | (x << (32u - n)); };
-		uint32_t h[8] = {
-			0x6a09e667u,0xbb67ae85u,0x3c6ef372u,0xa54ff53au,0x510e527fu,0x9b05688cu,0x1f83d9abu,0x5be0cd19u
-		};
-		const uint64_t bitLen = static_cast<uint64_t>(len) * 8ull;
-		const size_t padLen = ((len + 9u + 63u) / 64u) * 64u;
-		std::vector<uint8_t> buf(padLen, 0u);
-		if (len > 0u) std::memcpy(buf.data(), data, len);
-		buf[len] = 0x80u;
-		for (int i = 0; i < 8; ++i)
-			buf[padLen - 1u - i] = static_cast<uint8_t>((bitLen >> (i * 8)) & 0xFFu);
-
-		for (size_t off = 0; off < padLen; off += 64u)
-		{
-			uint32_t w[64]{};
-			for (int i = 0; i < 16; ++i)
-			{
-				w[i] = (uint32_t(buf[off + i * 4]) << 24) | (uint32_t(buf[off + i * 4 + 1]) << 16) |
-				       (uint32_t(buf[off + i * 4 + 2]) << 8) | uint32_t(buf[off + i * 4 + 3]);
-			}
-			for (int i = 16; i < 64; ++i)
-			{
-				const uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
-				const uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
-				w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-			}
-			uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
-			for (int i = 0; i < 64; ++i)
-			{
-				const uint32_t S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
-				const uint32_t ch = (e & f) ^ ((~e) & g);
-				const uint32_t t1 = hh + S1 + ch + kK[i] + w[i];
-				const uint32_t S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
-				const uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-				const uint32_t t2 = S0 + maj;
-				hh = g; g = f; f = e; e = d + t1;
-				d = c; c = b; b = a; a = t1 + t2;
-			}
-			h[0] += a; h[1] += b; h[2] += c; h[3] += d;
-			h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
-		}
-		char hex[65]{};
-		for (int i = 0; i < 8; ++i)
-			std::snprintf(hex + i * 8, 9, "%08x", h[i]);
-		return std::string(hex, 64);
+		sha256_util::Digest digest{};
+		return sha256_util::Compute(data, len, digest) ? sha256_util::LowerHex(digest) : std::string{};
 	}
 
 	bool ReadBinaryFile(const std::filesystem::path& path, std::vector<uint8_t>& out) noexcept
@@ -184,7 +135,13 @@ namespace
 		ComPtr<ID3D12Resource> map1;
 		uint64_t map0Bytes = 0;
 		uint64_t map1Bytes = 0;
-		std::vector<ComPtr<ID3D12Resource>> retiredMaps;
+		struct RetiredMap
+		{
+			ComPtr<ID3D12Resource> resource;
+			uint64_t execSeq = 0;
+		};
+		std::vector<RetiredMap> retiredMaps;
+		ComPtr<ID3D12Device> ringDevice; // the device behind our own objects, whatever wrapper made them
 
 		OpticalD3d12Policy::OpticalD3d12StateMachine sm{};
 		std::unordered_set<std::string> loggedSkipReasons;
@@ -222,7 +179,48 @@ namespace
 		bool probeArmed = false;
 	};
 
-	RuntimeState gRt;
+	// Never destroyed: at process exit D3D12 may be gone before our statics.
+	RuntimeState& gRt = *new RuntimeState();
+
+	// Same key as the overlap latch: this build on this GPU and driver.
+	xefg_crash_latch::CrashLatchKey BuildLatchKey(ID3D12Device* device) noexcept
+	{
+		xefg_crash_latch::CrashLatchKey key{};
+		try
+		{
+			key.build = std::string(__DATE__) + " " + std::string(__TIME__);
+			key.driverVersion = "unknown";
+			ComPtr<IDXGIFactory4> factory;
+			ComPtr<IDXGIAdapter1> adapter;
+			if (device && SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) && factory &&
+			    SUCCEEDED(factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&adapter))) && adapter)
+			{
+				DXGI_ADAPTER_DESC1 desc{};
+				if (SUCCEEDED(adapter->GetDesc1(&desc)))
+					key.deviceId = desc.DeviceId;
+				LARGE_INTEGER umd{};
+				if (SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd)))
+					key.driverVersion = xefg_crash_latch::FormatDriverVersion(static_cast<uint64_t>(umd.QuadPart));
+			}
+		}
+		catch (...)
+		{
+		}
+		return key;
+	}
+
+	bool Requested() noexcept
+	{
+		const int env = ReadEnvSwitch(L"XEFG_OPTICAL_COMPOSE_D3D12");
+		return env >= 0 ? env == 1 : gRt.iniEnabled;
+	}
+
+	void TurnOff(const char* reason) noexcept
+	{
+		gRt.enabled = false;
+		gRt.gateReason = reason;
+		EmitLog("optical_compose_d3d12", std::string(R"({"state":"off","reason":")") + reason + R"("})");
+	}
 
 	void LogSkipOnce(const char* reason) noexcept
 	{
@@ -257,7 +255,7 @@ namespace
 			const std::string expectedSha = mf.substr(qStart, 64u);
 			if (!ReadBinaryFile(dir / file, dst)) return false;
 			const std::string actualSha = Sha256Hex(dst.data(), dst.size());
-			return actualSha == expectedSha;
+			return !actualSha.empty() && actualSha == expectedSha;
 		};
 
 		if (!loadOne("D12MotionMap", "D12MotionMap.dxil", out.motionMap)) return false;
@@ -324,8 +322,8 @@ namespace
 		ComPtr<ID3D12Resource> n0, n1;
 		if (!makeDefaultUavBuf(need0, n0) || !makeDefaultUavBuf(need1, n1))
 			return false;
-		if (gRt.map0) gRt.retiredMaps.push_back(std::move(gRt.map0));
-		if (gRt.map1) gRt.retiredMaps.push_back(std::move(gRt.map1));
+		if (gRt.map0) gRt.retiredMaps.push_back({ std::move(gRt.map0), gRt.execSeq });
+		if (gRt.map1) gRt.retiredMaps.push_back({ std::move(gRt.map1), gRt.execSeq });
 		gRt.map0 = std::move(n0);
 		gRt.map1 = std::move(n1);
 		gRt.map0Bytes = need0;
@@ -465,7 +463,6 @@ void Configure(
 	gRt.deltaFgDir = deltaFgDir;
 	gRt.latchPath = latchDir / "optical_compose_d3d12_crash_latch.txt";
 	gRt.probeActive = xefg_provider_desc::ProbeEnvEnabled();
-	LoadShaderBlobs(deltaFgDir, gRt.blobs);
 #else
 	(void)iniEnabled; (void)isVulkanRoute; (void)isXmxPort; (void)deltaFgDir; (void)latchDir;
 #endif
@@ -487,7 +484,7 @@ Status GetStatus() noexcept
 	s.abandoned = gRt.sm.AbandonedCount();
 	s.quads = gRt.sm.QuadsCount();
 	s.hdr = gRt.sm.HdrCount();
-	s.reason = gRt.gateReason;
+	s.reason = (gRt.enabled && gRt.isXmxPort) ? "xmx_port" : gRt.gateReason;
 	s.lastReason = gRt.sm.LastReason();
 #endif
 	return s;
@@ -497,7 +494,7 @@ bool IsEnabledOrProbe() noexcept
 {
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 	std::lock_guard lock(gRt.mutex);
-	return gRt.enabled || gRt.probeActive;
+	return (gRt.enabled || gRt.probeActive) && !gRt.isXmxPort;
 #else
 	return false;
 #endif
@@ -520,7 +517,7 @@ void OnCleanShutdown(bool deviceLost) noexcept
 	if (gRt.latchArmed && !gRt.latchCleared && !deviceLost)
 	{
 		std::error_code ec; std::filesystem::remove(gRt.latchPath, ec); gRt.crashLatch.Reset();
-		gRt.latchCleared = true;
+		gRt.latchArmed = false; // the next context arms it again: 600 commits have not passed yet
 	}
 #else
 	(void)deviceLost;
@@ -553,20 +550,22 @@ void InitForDevice(ID3D12Device* device, uint32_t vendorId) noexcept
 	const uint32_t waveMax = hasOpt1 ? opt1.WaveLaneCountMax : 0u;
 
 	bool latched = false;
-	if (!gRt.latchPath.empty())
+	if (Requested() && !gRt.latchPath.empty())
 	{
 		xefg_crash_latch::CrashLatchRecord stored{};
 		if (std::ifstream in(gRt.latchPath); in)
 		{
 			std::ostringstream ss;
 			ss << in.rdbuf();
-			stored = xefg_crash_latch::ParseCrashLatch(ss.str());
+			stored = xefg_crash_latch::ParseCrashLatchRecord(ss.str());
 		}
-		xefg_crash_latch::CrashLatchKey key{};
-		key.vendorId = vendorId;
-		const auto decLatch = gRt.crashLatch.Begin(stored, key, /*force=*/false);
+		const auto decLatch = gRt.crashLatch.Begin(stored, BuildLatchKey(device), /*force=*/false);
 		latched = (decLatch == xefg_crash_latch::CrashLatchDecision::LatchedOff);
 	}
+
+	// Read once and only when asked for: the worker below uses these bytes without the lock.
+	if (Requested())
+		LoadShaderBlobs(gRt.deltaFgDir, gRt.blobs);
 
 	OpticalD3d12Policy::OpticalD3d12GateInputs in{};
 	in.envOverride = ReadEnvSwitch(L"XEFG_OPTICAL_COMPOSE_D3D12");
@@ -621,8 +620,22 @@ void InitForDevice(ID3D12Device* device, uint32_t vendorId) noexcept
 		return;
 	}
 
+	if (FAILED(gRt.uploadRing->GetDevice(IID_PPV_ARGS(&gRt.ringDevice))))
+	{
+		TurnOff("init_failed");
+		return;
+	}
+
 	gRt.psosCompiling.store(true, std::memory_order_release);
-	std::thread([device]() { BuildPsosWorker(device); }).detach();
+	try
+	{
+		std::thread([keep = ComPtr<ID3D12Device>(device)]() { BuildPsosWorker(keep.Get()); }).detach();
+	}
+	catch (...)
+	{
+		gRt.psosCompiling.store(false, std::memory_order_release);
+		TurnOff("init_failed");
+	}
 }
 
 void TagProviderComputePso(ID3D12PipelineState* pso, const void* bytecode, SIZE_T bytecodeBytes) noexcept
@@ -641,6 +654,11 @@ void TagProviderComputePso(ID3D12PipelineState* pso, const void* bytecode, SIZE_
 		pso->SetPrivateData(kOpticalPsoTagGuid, sizeof(tag), &tag);
 }
 
+bool IsTaggedPso(ID3D12PipelineState* pso) noexcept
+{
+	return QueryPsoTag(pso) != 0u;
+}
+
 void BeginExecute(
 	void* contextKey,
 	ID3D12Device* device,
@@ -655,22 +673,38 @@ void BeginExecute(
 		return;
 	if (device && !gRt.device)
 		gRt.device = device;
+	// The game made its device again: our objects belong to the old one.
+	if (gRt.enabled && device && gRt.ringDevice)
+	{
+		ComPtr<IUnknown> ours, theirs;
+		if (SUCCEEDED(gRt.ringDevice.As(&ours)) &&
+		    SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&theirs))) && ours.Get() != theirs.Get())
+		{
+			TurnOff("device_changed");
+			return;
+		}
+	}
+	if (gRt.execContextKey != contextKey)
+		gRt.sm.OnContextChanged();
 	gRt.execContextKey = contextKey;
 	const uint64_t seq = ++gRt.execSeq;
+	std::erase_if(gRt.retiredMaps, [seq](const auto& m) { return m.execSeq + kRetiredMapExecutes < seq; });
 	gRt.execCompletedFence = (completedFence != 0) ? completedFence : (seq > 16ull ? seq - 16ull : 0ull);
 	gRt.fallbackHeap = fallbackHeap;
 	gRt.boundHeap = fallbackHeap;
 	gRt.routeName = routeName ? routeName : "stock";
 
-	// Spec §5: M1 suspend flag is read at Begin on real-frame boundaries only (frameIndex == 0).
-	if (frameIndex == 0u)
+	// Spec §5: M1 suspend flag is read at Begin on real-frame boundaries only. The DLSS-G route counts
+	// generated frames from 1, the host from 0.
+	if (frameIndex <= 1u)
 		gRt.latchedSuspend = gMeasureSuspended.load(std::memory_order_acquire);
 
-	if (gRt.enabled && !gRt.latchArmed && !gRt.latchPath.empty() && gRt.psosReady.load(std::memory_order_acquire))
+	if (gRt.enabled && !gRt.latchArmed && !gRt.latchPath.empty() && gRt.psosReady.load(std::memory_order_acquire) &&
+	    gRt.crashLatch.record.key.Valid())
 	{
 		const auto& rec = gRt.crashLatch.Arm();
 		if (std::ofstream out(gRt.latchPath, std::ios::trunc); out)
-			out << xefg_crash_latch::FormatCrashLatch(rec);
+			out << xefg_crash_latch::FormatCrashLatchRecord(rec);
 		gRt.latchArmed = true;
 	}
 
@@ -832,7 +866,11 @@ bool OnDispatch(
 		wIn.frameA = OpticalD3d12Policy::ToOpticalResourceDesc(dFrameA);
 		wIn.frameB = OpticalD3d12Policy::ToOpticalResourceDesc(dFrameB);
 		wIn.u0 = OpticalD3d12Policy::ToOpticalResourceDesc(dU0);
-		for (int i = 0; i < 4; ++i) wIn.u[i] = OpticalD3d12Policy::ToOpticalResourceDesc(dU[i]);
+		for (int i = 0; i < 4; ++i) {
+			wIn.u[i] = OpticalD3d12Policy::ToOpticalResourceDesc(dU[i]);
+			// XeFG's own images even when it did not place them in a heap (committed)
+			wIn.u[i].external = dU[i].resource == dFrameA.resource || dU[i].resource == dFrameB.resource;
+		}
 
 		const bool mapReady = gRt.enabled ? EnsureMapBuffers(gRt.device, w[12], w[13]) : true;
 		VulkanPolicy::OpticalMotionMapInputs mIn{};
@@ -896,8 +934,6 @@ bool OnDispatch(
 		OpticalD3d12Policy::PackD3d12MotionMapCbv(w, cbMotion);
 		OpticalD3d12Policy::PackD3d12WarpMapCbv(w, cbWarp);
 		std::memcpy(slotBase + kOffCbvWarp, cbMotion, sizeof(cbMotion));
-		// Store warp CBV right after compose CBV? Use 768 offset for WarpMap CBV (slot stride is 1024 B!)
-		constexpr uint32_t kOffCbvWarpMap = 768u;
 		std::memcpy(slotBase + kOffCbvWarpMap, cbWarp, sizeof(cbWarp));
 
 		std::memcpy(gRt.armedWarpWords, w, sizeof(w));
@@ -952,7 +988,8 @@ bool OnDispatch(
 			cTbl[i] = hostRootState.params[i].table;
 		}
 
-		OpticalD3d12Policy::D3d12DescriptorInfo dCompT[4]{}, dOutU0{};
+		OpticalD3d12Policy::D3d12DescriptorInfo dCompT[4]{}, dOutU0{}, dT0{};
+		xefg_provider_desc::ResolveGpuHandle(gRt.device, heap, cTbl[0], 0u, dT0);
 		for (uint32_t i = 0; i < 4u; ++i)
 			xefg_provider_desc::ResolveGpuHandle(gRt.device, heap, cTbl[0], 1u + i, dCompT[i]);
 		xefg_provider_desc::ResolveGpuHandle(gRt.device, heap, cTbl[2], 0u, dOutU0);
@@ -1006,7 +1043,7 @@ bool OnDispatch(
 		if (!gRt.enabled)
 			return false;
 
-		const auto act = gRt.sm.OnCompose(cIn);
+		const auto act = gRt.sm.OnCompose(cIn, dT0.resource);
 		if (!act.emitNewCompose)
 		{
 			LogSkipOnce(act.skipReason);

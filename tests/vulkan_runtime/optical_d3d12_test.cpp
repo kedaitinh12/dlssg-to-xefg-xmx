@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <string_view>
 
 namespace
@@ -161,7 +162,6 @@ namespace
 				compIn.warpU[i] = warpIn.u[i];
 				compIn.compT[i] = warpIn.u[i];
 			}
-			compIn.t0WrittenInWindow = true;
 			compIn.outU0 = MakeTex(0x4001, outW, outH, OpticalD3d12Policy::kDxgiFormatR10G10B10A2Unorm, true);
 			compIn.flow = warpIn.flow;
 			compIn.frameA = warpIn.frameA;
@@ -424,7 +424,8 @@ namespace
 					else if (rng.Range(6) == 0)
 						c.compT[2].handle = 0xDEAD;
 
-					const auto act = sm.OnCompose(c);
+					sm.OnBarrierTransition(0x7070, kStateUnorderedAccess, kStateNonPixelShaderResource, false);
+					const auto act = sm.OnCompose(c, 0x7070);
 					if (act.emitNewCompose)
 					{
 						CHECK(hasArmed && act.slot == armedSlot);
@@ -547,6 +548,31 @@ namespace
 			static_cast<unsigned long long>(totalAbandons),
 			static_cast<unsigned long long>(totalRingFull));
 	}
+
+	// The composition is only replaced when its own t0 was written and made readable since the warp.
+	void TestT0AndBarriers()
+	{
+		using namespace OpticalD3d12Policy;
+		ValidFixture fx;
+		fx.Init(1920, 1080, 960, 540, 0);
+		constexpr uint64_t kT0 = 0x7070, kOther = 0x7171;
+		auto run = [&](uint64_t transitioned, uint64_t uavBarrier, bool hasUavBarrier) {
+			auto sm = std::make_unique<OpticalD3d12StateMachine>();
+			sm->BeginExecute(false, 0x5000);
+			CHECK(sm->OnWarp(fx.warpIn, fx.mapIn, 0, false, false).emitIndirect);
+			if (hasUavBarrier)
+				sm->OnBarrierUav(uavBarrier, false);
+			if (transitioned)
+				sm->OnBarrierTransition(transitioned, kStateUnorderedAccess, kStateNonPixelShaderResource, false);
+			return sm->OnCompose(fx.compIn, kT0).emitNewCompose;
+		};
+		CHECK(run(kT0, 0, false));
+		CHECK(!run(0, 0, false));
+		CHECK(!run(kOther, 0, false));  // something else was written, not the network's output
+		CHECK(run(kT0, 0, true));       // a null UAV barrier names no resource
+		CHECK(run(kT0, kOther, true));
+		CHECK(!run(kT0, fx.warpIn.flow.handle, true));
+	}
 } // namespace
 
 int main()
@@ -555,6 +581,7 @@ int main()
 	Test51WordRootConstantsAndMapSizing();
 	TestRingRetirementAndExhaustion();
 	TestStateMachine100kFuzz();
+	TestT0AndBarriers();
 
 	std::printf("optical_d3d12_test: %llu checks, %llu failed\n",
 		static_cast<unsigned long long>(gChecks),

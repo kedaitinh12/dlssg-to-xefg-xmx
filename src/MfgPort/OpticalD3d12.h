@@ -75,6 +75,9 @@ namespace xefg_optical_d3d12
 	// Tag provider compute PSOs on create (even if W1b replaced 4d0dee8a).
 	void TagProviderComputePso(ID3D12PipelineState* pso, const void* bytecode, SIZE_T bytecodeBytes) noexcept;
 
+	// True for XeFG's warp and composition PSOs, tagged above.
+	bool IsTaggedPso(ID3D12PipelineState* pso) noexcept;
+
 	// Returns true while W1d is creating its own 5 internal PSOs so mod hooks ignore them.
 	bool IsInternalPsoCreation() noexcept;
 

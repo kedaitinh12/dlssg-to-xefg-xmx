@@ -12,16 +12,23 @@ cbuffer ComposeMapParams : register(b0)
     float4 cells;
     float4 motionScale;
     int4 motionOrigin;
-    uint pad0[12];
+    uint4 pad0[3]; // never a scalar array here: each element takes 16 bytes
     uint mapStride; // word 60
     uint mapRows;   // word 61
-    uint pad1[2];
+    uint2 pad1;
 };
 
 Texture2D<uint4> net : register(t0);
-ByteAddressBuffer d18 : register(t5);
-ByteAddressBuffer d19 : register(t6);
-ByteAddressBuffer d20 : register(t7);
+// XeFG's own views: structured, 16 bytes per element (PSV0 and metadata of efc1536e)
+StructuredBuffer<uint4> d18 : register(t5);
+StructuredBuffer<float4> d19 : register(t6);
+StructuredBuffer<float4> d20 : register(t7);
+#ifdef STORED // tools/D3D12ComposeCompare only: read what the warp stored, as XeFG's own pass does
+Texture2D<float4> storedOpticalA : register(t1);
+Texture2D<float4> storedOpticalB : register(t2);
+Texture2D<float4> storedMotionA : register(t3);
+Texture2D<float4> storedMotionB : register(t4);
+#endif
 Texture2D<float4> _21 : register(t8);
 Texture2D<float4> _22 : register(t9);
 Texture2D<float4> _23 : register(t10);
@@ -83,13 +90,12 @@ void motionWarps(uint2 q, out float4 A, out float4 B)
 
 float weight(uint4 n, uint quad, uint k)
 {
-    const uint w = (quad | (k * 4u)) * 4u;
-    int s = dot4add_i8packed(n.x, d18.Load(w * 4u), 0);
-    s = dot4add_i8packed(n.y, d18.Load((w + 1u) * 4u), s);
-    s = dot4add_i8packed(n.z, d18.Load((w + 2u) * 4u), s);
-    s = dot4add_i8packed(n.w, d18.Load((w + 3u) * 4u), s);
-    const uint idx = quad + k * 4u;
-    return 1.0f / (exp2((asfloat(d20.Load(idx * 4u)) + asfloat(d19.Load(idx * 4u)) * float(s)) * (-1.44269502162933349609375f)) + 1.0f);
+    const uint4 weights = d18[quad | (k * 4u)];
+    int s = dot4add_i8packed(n.x, weights.x, 0);
+    s = dot4add_i8packed(n.y, weights.y, s);
+    s = dot4add_i8packed(n.z, weights.z, s);
+    s = dot4add_i8packed(n.w, weights.w, s);
+    return 1.0f / (exp2((d20[k][quad] + d19[k][quad] * float(s)) * (-1.44269502162933349609375f)) + 1.0f);
 }
 
 [RootSignature(DELTA_OPTICAL_COMPOSE_ROOT_SIG)]
@@ -119,9 +125,17 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     const float _601 = weight(_95, _106, 4u);
 
     float4 _602, _607;
-    motionWarps(q, _602, _607);
     float4 _612, _617;
+#ifdef STORED
+    const int3 at = int3(int2(q), 0);
+    _612 = storedOpticalA.Load(at);
+    _617 = storedOpticalB.Load(at);
+    _602 = storedMotionA.Load(at);
+    _607 = storedMotionB.Load(at);
+#else
+    motionWarps(q, _602, _607);
     optical(q, _612, _617);
+#endif
     const float4 _622 = stillA.Load(int3(int2(_91_92), 0));
     const float4 _627 = stillB.Load(int3(int2(_91_92), 0));
 

@@ -1029,6 +1029,15 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
         ocb.resourceBarrier = orig.resourceBarrier;
         ocb.dispatch = orig.dispatch;
         ocb.executeIndirect = &CallExecuteIndirect;
+        // Pass timing on: the warp and the composition are timed whole, whichever version runs
+        if (recording->abBeginPass && xefg_optical_d3d12::IsTaggedPso(recording->currentPso))
+        {
+            ScopedAbPass pass(recording, list, recording->passName ? recording->passName : "optical_d3d12");
+            if (!xefg_optical_d3d12::OnDispatch(list, ocb, recording->currentPso, recording->hostRootState, x, y, z) &&
+                !(recording->dp4aDotPort && xefg_dp4a_port::OnDispatch(list, x, y, z)))
+                orig.dispatch(list, x, y, z);
+            return;
+        }
         if (xefg_optical_d3d12::OnDispatch(list, ocb, recording->currentPso, recording->hostRootState, x, y, z))
             return;
     }

@@ -20,6 +20,7 @@ namespace
 	std::mutex gMutex;
 	std::unordered_map<uint64_t, DescriptorRecord> gDescriptors;
 	std::unordered_map<uint64_t, PlacedRecord> gPlaced;
+	uint32_t gGeneration = 0; // gMutex held
 
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 	bool ReadEnvOn(const wchar_t* name) noexcept
@@ -122,6 +123,12 @@ bool DispatchDumpEnvEnabled() noexcept
 #else
 	return false;
 #endif
+}
+
+void BeginProviderInit() noexcept
+{
+	std::lock_guard lock(gMutex);
+	++gGeneration;
 }
 
 void ResetTracking() noexcept
@@ -360,6 +367,7 @@ void OnCreatePlacedResource(ID3D12Device* device, ID3D12Heap* heap, UINT64 heapO
 	rec.size = info.SizeInBytes;
 
 	std::lock_guard lock(gMutex);
+	rec.generation = gGeneration;
 	gPlaced[reinterpret_cast<uint64_t>(created)] = rec;
 }
 
@@ -427,7 +435,8 @@ bool HasPlacedOverlap(uint64_t resourcePtr) noexcept
 	const uint64_t tEnd = target.offset + target.size;
 	for (const auto& [otherPtr, other] : gPlaced)
 	{
-		if (otherPtr == resourcePtr || other.heap != target.heap || other.size == 0)
+		if (otherPtr == resourcePtr || other.heap != target.heap || other.size == 0 ||
+			other.generation != target.generation)
 			continue;
 		const uint64_t oEnd = other.offset + other.size;
 		if (target.offset < oEnd && other.offset < tEnd)

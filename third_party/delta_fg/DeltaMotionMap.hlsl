@@ -11,10 +11,11 @@ cbuffer MotionMapParams : register(b6)
     uint hdr;
     uint unused;
     float when;
-    uint pad0[9];
+    uint pad0;
+    uint4 pad1[2]; // never a scalar array here: each element takes 16 bytes
     uint mapStride; // word 60
     uint mapRows;   // word 61
-    uint pad1[2];
+    uint2 pad2;
 };
 
 ByteAddressBuffer sd : register(t8);

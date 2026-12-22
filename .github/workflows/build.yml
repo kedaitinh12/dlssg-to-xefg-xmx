@@ -671,15 +671,17 @@ jobs:
               if ($rebuiltSha -ne $committedSha) { $mismatch = $true }
             }
           }
+          & $env:DXC110 -T cs_6_4 -E main -O3 -DSTORED -I third_party\delta_fg -Fo obj\w1d_test\RefCompose.dxil third_party\delta_fg\DeltaCompose.hlsl
+          if ($LASTEXITCODE -ne 0) { throw "DXC failed compiling the reference composition" }
           python tools/BuildDeltaWarp.py --check-d3d12-dir obj/w1d_test
           if ($LASTEXITCODE -ne 0) { throw "BuildDeltaWarp.py --check-d3d12-dir failed" }
 
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
-          cmd /c "call `"$vcvars`" && cl /nologo /std:c++20 /EHsc /O2 /W3 tools\D3D12ComposeCompare.cpp /Fo:obj\w1d_test\D3D12ComposeCompare.obj /Fe:obj\w1d_test\D3D12ComposeCompare.exe /link d3d12.lib dxgi.lib"
+          cmd /c "call `"$vcvars`" && cl /nologo /std:c++20 /EHsc /O2 /W3 /I src tools\D3D12ComposeCompare.cpp /Fo:obj\w1d_test\D3D12ComposeCompare.obj /Fe:obj\w1d_test\D3D12ComposeCompare.exe /link d3d12.lib dxgi.lib"
           if ($LASTEXITCODE -ne 0) { throw "Failed building D3D12ComposeCompare.cpp" }
-          & obj\w1d_test\D3D12ComposeCompare.exe --warp --dir obj\w1d_test --warp-old third_party\delta_fg\DeltaWarp4d0dee8a.dxil
+          & obj\w1d_test\D3D12ComposeCompare.exe --warp --dir obj\w1d_test --warp-old third_party\delta_fg\DeltaWarp4d0dee8a.dxil --ref obj\w1d_test\RefCompose.dxil
           if ($LASTEXITCODE -ne 0) { throw "D3D12ComposeCompare WARP checks failed" }
 
           if ($mismatch) {

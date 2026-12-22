@@ -10,6 +10,7 @@
 #include "../Util.h"
 #include "../VulkanRuntime.h"
 #include "../MfgPort/CrashLatchPolicy.h"
+#include "../MfgPort/OpticalD3d12.h"
 
 #include <Windows.h>
 #include <d3d12.h>
@@ -253,7 +254,7 @@ void ApplyToggleSuspendLocked(CoordinatorState& st, const FeatureToggle* toggle,
 	{
 		gOverlapSuspended.store(false, std::memory_order_release);
 		VulkanRuntime::SetOpticalComposeMeasureSuspended(false);
-	xefg_optical_d3d12::SetMeasureSuspended(false);
+		xefg_optical_d3d12::SetMeasureSuspended(false);
 		VulkanRuntime::SetDeltaWarpMeasureSuspended(false);
 		VulkanRuntime::SetSkipWaitsMeasureSuspended(false);
 		VulkanRuntime::SetFastNetworksMeasureSuspended(false);

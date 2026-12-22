@@ -868,6 +868,29 @@ def verify_psv0_threads(psv: bytes, expected_threads: tuple[int, int, int]) -> t
     return tx, ty, tz
 
 
+# How the shader reads each buffer must match the views XeFG makes: PSVResourceType 4 = raw SRV, 5 = structured SRV,
+# 7 = raw UAV. A wrong kind compiles and passes on some drivers, and reads garbage or nothing on others.
+D3D12_OPTICAL_BUFFER_KINDS = {
+    "warp": {("t", 0): 4, ("t", 8): 4, ("u", 10): 7, ("u", 11): 7},
+    "compose": {("t", 5): 5, ("t", 6): 5, ("t", 7): 5, ("t", 17): 4, ("u", 10): 7, ("u", 11): 7},
+}
+
+
+def verify_d3d12_optical_kinds(psv: bytes, layout: str) -> None:
+    expected = D3D12_OPTICAL_BUFFER_KINDS[layout]
+    seen = set()
+    for entry in parse_psv0_resources(psv)[1]:
+        rtype, _space, reg = entry[0], entry[1], entry[2]
+        key = ("t" if rtype in (3, 4, 5) else "u" if rtype >= 6 else "", reg)
+        if key not in expected:
+            continue
+        seen.add(key)
+        if rtype != expected[key]:
+            raise ValueError(f"PSV0 {key[0]}{key[1]} has resource type {rtype}, expected {expected[key]}")
+    if layout == "compose" and seen != set(expected):
+        raise ValueError(f"PSV0 is missing buffers: {sorted(set(expected) - seen)}")
+
+
 def verify_d3d12_optical_dxil(dxil_bytes: bytes, spec: dict) -> dict[str, object]:
     digest, parts = parse_dxbc_parts(dxil_bytes)
     if not any(digest):
@@ -877,6 +900,7 @@ def verify_d3d12_optical_dxil(dxil_bytes: bytes, spec: dict) -> dict[str, object
             raise ValueError(f"DXIL missing required part {req} (found {sorted(parts.keys())})")
     verify_d3d12_optical_rts0(parts["RTS0"], spec["layout"])
     threads = verify_psv0_threads(parts["PSV0"], spec["numthreads"])
+    verify_d3d12_optical_kinds(parts["PSV0"], spec["layout"])
     return {
         "digest": digest.hex(),
         "rts0_bytes": len(parts["RTS0"]),

@@ -234,7 +234,8 @@ namespace OpticalD3d12Policy
 		uint64_t retireFence = 0;
 	};
 
-	// Spec §4.2: 128-slot fence-retired ring. Never overwrites an in-flight slot.
+	// Spec §4.2: 128-slot ring, reused oldest first. The runtime passes a counter of Execute calls as the fence, so a
+	// slot comes back 128 warps later at the earliest: over 20 real frames at 6x.
 	class SlotRing
 	{
 	public:
@@ -371,8 +372,11 @@ namespace OpticalD3d12Policy
 			newComposeDispatchedThisExec_ = false;
 			state_ = WindowState::Idle;
 			boundHeap_ = initialHeap;
-			t0WrittenInWindow_ = false;
+			writtenCount_ = 0;
 		}
+
+		// Another XeFG context (or the same one made again): what turned the last one off says nothing about it.
+		void OnContextChanged() noexcept { contextDisabled_ = false; }
 
 		WarpAction OnWarp(
 			const VulkanPolicy::OpticalWarpInputs& warpIn,
@@ -468,7 +472,7 @@ namespace OpticalD3d12Policy
 			armedWarpNewArgs_ = warpNewArgs;
 			armedHdr_ = (warpIn.w[48] == 1u);
 			heapAtWarp_ = boundHeap_;
-			t0WrittenInWindow_ = false;
+			writtenCount_ = 0;
 			flowRes_ = warpIn.flow.handle;
 			frameARes_ = warpIn.frameA.handle;
 			frameBRes_ = warpIn.frameB.handle;
@@ -507,11 +511,11 @@ namespace OpticalD3d12Policy
 			if (state_ != WindowState::Armed)
 				return;
 
-			// Spec §4.5: t0WrittenInWindow = a resource transitioned from UAV to read state after warp.
+			// Spec §4.5: remember what was written and made readable since the warp.
 			if ((stateBefore & kStateUnorderedAccess) != 0u && (stateAfter & kStateNonPixelShaderResource) != 0u)
 			{
-				if (!IsWarpImage(resource))
-					t0WrittenInWindow_ = true;
+				if (!IsWarpImage(resource) && writtenCount_ < written_.size())
+					written_[writtenCount_++] = resource;
 			}
 
 			// Spec §4.4: source resource transitioned to non-SRV state -> abandon.
@@ -533,7 +537,8 @@ namespace OpticalD3d12Policy
 		{
 			if (isInternal || state_ != WindowState::Armed)
 				return;
-			if (resource == 0 || IsSourceResource(resource))
+			// A null UAV barrier only orders UAV work. Writing a source would need a transition out of its read state.
+			if (IsSourceResource(resource))
 				Abandon("source_written");
 		}
 
@@ -550,7 +555,8 @@ namespace OpticalD3d12Policy
 				Abandon("list_reset");
 		}
 
-		ComposeAction OnCompose(const VulkanPolicy::OpticalComposeInputs& compIn) noexcept
+		// t0: the network's output that the composition reads. It must have been written between the two passes.
+		ComposeAction OnCompose(const VulkanPolicy::OpticalComposeInputs& compIn, uint64_t t0) noexcept
 		{
 			ComposeAction act{};
 			if (state_ != WindowState::Armed)
@@ -578,7 +584,7 @@ namespace OpticalD3d12Policy
 			}
 
 			VulkanPolicy::OpticalComposeInputs checked = compIn;
-			checked.t0WrittenInWindow = checked.t0WrittenInWindow || t0WrittenInWindow_;
+			checked.t0WrittenInWindow = WrittenInWindow(t0);
 			const auto cRes = VulkanPolicy::CheckOpticalComposition(checked);
 			if (!cRes.ok)
 			{
@@ -660,6 +666,14 @@ namespace OpticalD3d12Policy
 			return r != 0 && (r == flowRes_ || r == frameARes_ || r == frameBRes_ || r == motionRes_ || r == noiseRes_);
 		}
 
+		bool WrittenInWindow(uint64_t r) const noexcept
+		{
+			for (uint32_t i = 0; r != 0 && i < writtenCount_; ++i)
+				if (written_[i] == r)
+					return true;
+			return false;
+		}
+
 		bool IsWarpImage(uint64_t r) const noexcept
 		{
 			return r != 0 && (r == u1to4_[0] || r == u1to4_[1] || r == u1to4_[2] || r == u1to4_[3]);
@@ -681,7 +695,8 @@ namespace OpticalD3d12Policy
 		bool armedHdr_ = false;
 		uint64_t boundHeap_ = 0;
 		uint64_t heapAtWarp_ = 0;
-		bool t0WrittenInWindow_ = false;
+		std::array<uint64_t, 128> written_{}; // resources that went from UAV to readable since the warp
+		uint32_t writtenCount_ = 0;
 		uint64_t flowRes_ = 0, frameARes_ = 0, frameBRes_ = 0, motionRes_ = 0, noiseRes_ = 0;
 		uint64_t u1to4_[4]{};
 		bool inExecute_ = false;

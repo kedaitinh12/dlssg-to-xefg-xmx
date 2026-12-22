@@ -16,16 +16,17 @@ cbuffer ComposeQuadsParams : register(b0)
     float4 cells;
     float4 motionScale;
     int4 motionOrigin;
-    uint pad0[12];
+    uint4 pad0[3]; // never a scalar array here: each element takes 16 bytes
     uint mapStride;    // word 60
     uint mapRows;      // word 61
-    uint pad1[2];
+    uint2 pad1;
 };
 
 Texture2D<uint4> net : register(t0);
-ByteAddressBuffer d18 : register(t5);
-ByteAddressBuffer d19 : register(t6);
-ByteAddressBuffer d20 : register(t7);
+// XeFG's own views: structured, 16 bytes per element (PSV0 and metadata of efc1536e)
+StructuredBuffer<uint4> d18 : register(t5);
+StructuredBuffer<float4> d19 : register(t6);
+StructuredBuffer<float4> d20 : register(t7);
 Texture2D<float4> stillA : register(t11);
 Texture2D<float4> stillB : register(t12);
 RWTexture2D<unorm float4> image : register(u0);
@@ -54,13 +55,12 @@ float3 movedB(float2 here, float2 v) { return warpB.SampleLevel(bilinear, (here 
 
 float weight(uint4 n, uint quad, uint k)
 {
-    const uint w = (quad | (k * 4u)) * 4u;
-    int s = dot4add_i8packed(n.x, d18.Load(w * 4u), 0);
-    s = dot4add_i8packed(n.y, d18.Load((w + 1u) * 4u), s);
-    s = dot4add_i8packed(n.z, d18.Load((w + 2u) * 4u), s);
-    s = dot4add_i8packed(n.w, d18.Load((w + 3u) * 4u), s);
-    const uint idx = quad + k * 4u;
-    return 1.0f / (exp2((asfloat(d20.Load(idx * 4u)) + asfloat(d19.Load(idx * 4u)) * float(s)) * (-1.44269502162933349609375f)) + 1.0f);
+    const uint4 weights = d18[quad | (k * 4u)];
+    int s = dot4add_i8packed(n.x, weights.x, 0);
+    s = dot4add_i8packed(n.y, weights.y, s);
+    s = dot4add_i8packed(n.z, weights.z, s);
+    s = dot4add_i8packed(n.w, weights.w, s);
+    return 1.0f / (exp2((d20[k][quad] + d19[k][quad] * float(s)) * (-1.44269502162933349609375f)) + 1.0f);
 }
 
 #define BLEND(a, b, w) (((a) - (b)) * (w) + (b))

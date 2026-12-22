@@ -1374,5 +1374,18 @@ if apply_rec_pos >= 0:
 assert "OpticalComposeD3D12" in pl_cpp, "W1d: OpticalComposeD3D12 ini key missing in Plugin.cpp"
 assert "kMaxConstWords = 64u" in (root / "src/MfgPort/Wmma/MfgUNetChainRuntime.h").read_text(encoding="utf-8"), "W1d: ComputeRootState must hold 64 words for 51-word warp"
 
+# In a cbuffer each element of a scalar array takes 16 bytes: padding made of one moves every field after it.
+import re
+for name in ("DeltaMotionMap", "DeltaWarpMap", "DeltaCompose", "DeltaCompositionQuads"):
+    src = (root / f"third_party/delta_fg/{name}.hlsl").read_text(encoding="utf-8")
+    for block in re.findall(r"cbuffer[^{]*\{([^}]*)\}", src):
+        assert not re.search(r"\b(?:uint|int|float|half|bool)[23]?\s+\w+\s*\[", block), f"W1d: {name}.hlsl has a cbuffer array that is not made of 16-byte elements"
+for name in ("DeltaCompose", "DeltaCompositionQuads"):
+    src = (root / f"third_party/delta_fg/{name}.hlsl").read_text(encoding="utf-8")
+    for buf in ("d18", "d19", "d20"):
+        assert re.search(rf"StructuredBuffer<(?:uint4|float4)> {buf}\b", src), f"W1d: {name}.hlsl must read {buf} through XeFG's structured view"
+assert "device_changed" in od_cpp and "BeginProviderInit" in (root / "src/MfgPort/Cuda/cuda_route.h").read_text(encoding="utf-8"), "W1d: device change and provider generations must be handled"
+assert "frameIndex <= 1u" in od_cpp, "W1d: the DLSS-G route counts generated frames from 1"
+
 print("W1 + W1b + W1c + M1 + W3 + W1d regression checks passed")
 PY

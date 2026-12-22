@@ -13,10 +13,10 @@ cbuffer WarpMapParams : register(b6)
     float4 cells;      // of the motion vectors, b6[6].zw
     float4 motionScale;// b6[5]
     int4 motionOrigin; // b6[8].xy, cells again
-    uint pad0[28];
+    uint4 pad0[7];     // never a scalar array here: each element takes 16 bytes
     uint mapStride;    // word 60
     uint mapRows;      // word 61
-    uint pad1[2];
+    uint2 pad1;
 };
 
 cbuffer PackedConvolutionWeights : register(b2)

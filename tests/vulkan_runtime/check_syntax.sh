@@ -55,6 +55,11 @@ sources=(
 	src/StallWatchdog.h
 	src/MfgPort/Dp4aNetworkPort.h
 	src/MfgPort/Dp4aNetworkPort.cpp
+	src/MfgPort/OpticalD3d12Policy.h
+	src/MfgPort/OpticalD3d12.h
+	src/MfgPort/OpticalD3d12.cpp
+	src/MfgPort/ProviderDescriptors.h
+	src/MfgPort/ProviderDescriptors.cpp
 	src/MfgPort/NetworkPortPolicy.h
 	src/MfgPort/WaveMatrix.h
 	src/MfgPort/WaveMatrix.cpp
