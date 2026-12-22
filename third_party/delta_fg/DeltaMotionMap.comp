@@ -20,7 +20,15 @@ layout(set = 0, binding = 32) uniform writeonly uimage2D map1;
 #define KEY(w, code) bitfieldInsert(w, code, 0, 16)
 uint hole(float z) { return 0x80000000u | min(floatBitsToUint(1000.0 + z) - 0x447A0000u, 0x7FFFu) << 16; }
 uint nearest(uint c, uint ul, uint ur, uint dl, uint dr) { return max(max(max(ul, ur), max(dl, dr)), c); }
+#ifdef COLUMNS // as DeltaSplat.comp leaves them: a cell more in a row, and what's in a cell is the maximum of it and the next
+#define ROW (ssz.x + 1)
+uint load(uint i) { return max(sd[i], sd[i + 1u]); }
+uvec4 load4(uint i) { const uvec4 r = uvec4(sd[i], sd[i + 1u], sd[i + 2u], sd[i + 3u]); return max(r, uvec4(r.yzw, sd[i + 4u])); }
+#else
+#define ROW ssz.x
+uint load(uint i) { return sd[i]; }
 uvec4 load4(uint i) { return uvec4(sd[i], sd[i + 1u], sd[i + 2u], sd[i + 3u]); }
+#endif
 void main()
 {
     const ivec2 msz = ivec2(floatBitsToUint(C[3]).xy), ssz = ivec2(floatBitsToUint(C[4]).xy), smx = ssz - 1, org = ivec2(floatBitsToUint(C[8]).zw);
@@ -30,8 +38,8 @@ void main()
     if (all(greaterThanEqual(w0, ivec2(0))) && all(lessThan(w0 + 3, min(msz, ssz))))
     {
         uvec4 r[4];
-        const uint b = uint(ssz.x * w0.y + w0.x);
-        [[unroll]] for (uint i = 0u; i < 4u; i++) r[i] = load4(b + ssz.x * i);
+        const uint b = uint(ROW * w0.y + w0.x);
+        [[unroll]] for (uint i = 0u; i < 4u; i++) r[i] = load4(b + ROW * i);
         const uvec4 m = min(min(r[0], r[1]), min(r[2], r[3]));
         [[branch]] if (min(min(m.x, m.y), min(m.z, m.w)) < 0x80000000u)
         {
@@ -49,7 +57,7 @@ void main()
         [[unroll]] for (uint k = 0u; k < 5u; k++)
         {
             const ivec2 t = m + (ivec2(0x188 >> (2u * k), 0x1A0 >> (2u * k)) & 3) - 1, u = clamp(t, ivec2(0), smx);
-            const uint w = sd[ssz.x * u.y + u.x];
+            const uint w = load(ROW * u.y + u.x);
             const uint v = KEY(w == 0u ? hole(texelFetch(depth, k == 4u ? t + org : clamp(t + org, org, org + msz - 1), 0).x) : w & 0x7FFFFFFFu, k);
             best[i] = k == 0u ? v : max(best[i], v);
         }
@@ -60,8 +68,8 @@ void main()
     {
         const int k = int(best[i] & 7u) * 2;
         n[i] = clamp(c0 + ivec2(i & 1u, i >> 1u) - 2 + ivec2(bitfieldExtract(0x188u, k, 2), bitfieldExtract(0x1A0u, k, 2)), ivec2(0), msz - 1);
-        const uint ni = uint(ssz.x * n[i].y + n[i].x);
-        wx[i] = sd[ni]; wy[i] = sd[ni + uint(ssz.y * ssz.x)];
+        const uint ni = uint(ROW * n[i].y + n[i].x);
+        wx[i] = load(ni); wy[i] = load(ni + uint(ssz.y * ROW));
     }
     uint code[4], both[4];
     [[unroll]] for (uint i = 0u; i < 4u; i++)

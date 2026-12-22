@@ -576,6 +576,358 @@ VkDescriptorSetLayoutBinding B(uint32_t binding, VkDescriptorType type)
     return {binding, type, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
 }
 
+
+static std::vector<uint32_t> ReadbackBufU32(const VkCtx& ctx, const Buf& b, size_t u32Count)
+{
+    std::vector<uint32_t> out(u32Count);
+    void* ptr = nullptr;
+    VkCheck(vkMapMemory(ctx.device, b.mem, 0, u32Count * 4u, 0, &ptr), "vkMapMemory(buf readback)");
+    std::memcpy(out.data(), ptr, u32Count * 4u);
+    vkUnmapMemory(ctx.device, b.mem);
+    return out;
+}
+
+static int RunColumnSplatHarness(VkCtx& ctx, const std::string& stockDir, const std::string& deltaDir, const Pipe& pMotionMap)
+{
+    const std::vector<VkDescriptorSetLayoutBinding> bSplat = {
+        B(0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE),
+        B(1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE),
+        B(64, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+    };
+    const std::vector<VkDescriptorSetLayoutBinding> bMotionMap = {
+        B(4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE),
+        B(5, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE),
+        B(8, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+        B(95, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+        B(96, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+    };
+
+    Pipe pStock7456 = ctx.CreatePipeline(stockDir + "/7456.spv", bSplat, 40);
+    Pipe pStock7463 = ctx.CreatePipeline(stockDir + "/7463.spv", bSplat, 40);
+    Pipe pColInv = ctx.CreatePipeline(deltaDir + "/DeltaSplatInverted.spv", bSplat, 40);
+    Pipe pColStd = ctx.CreatePipeline(deltaDir + "/DeltaSplatStandard.spv", bSplat, 40);
+    Pipe pMapCol = ctx.CreatePipeline(deltaDir + "/DeltaMotionMapColumns.spv", bMotionMap, 204);
+
+    enum class VecMode : uint8_t {
+        Still, PanInt, PanFrac, ZoomIn, ZoomOut, NoiseSmall, Noise900, Opposing, Special2Pct, AllNaN
+    };
+    struct ColScene {
+        const char* name;
+        uint32_t w, h;
+        VecMode vec;
+        float sx, sy;
+        int32_t vx, vy, dx, dy;
+        bool quantizedDepth;
+        bool expectHoles;
+    };
+
+    const std::vector<ColScene> cases = {
+        {"1205x678_opposing",   1205, 678, VecMode::Opposing,    1.0f,  1.0f,  0, 0, 0, 0, false, true},
+        {"853x480_pan_frac",     853, 480, VecMode::PanFrac,     0.37f,-0.71f, 5, 3, 2, 7, true,  false},
+        {"333x187_zoom_out",     333, 187, VecMode::ZoomOut,     1.0f,  1.0f,  0, 0, 0, 0, false, true},
+        {"64x37_special_2pct",    64,  37, VecMode::Special2Pct, 0.37f,-0.71f, 3, 2, 4, 1, true,  true},
+        {"17x9_noise900",         17,   9, VecMode::Noise900,    1.0f,  1.0f,  0, 0, 0, 0, false, true},
+        {"9x7_still",              9,   7, VecMode::Still,       1.0f,  1.0f,  2, 1, 1, 3, true,  false},
+        {"3x2_pan_int",            3,   2, VecMode::PanInt,      1.0f,  1.0f,  0, 0, 0, 0, false, false},
+        {"17x1_zoom_in",          17,   1, VecMode::ZoomIn,      1.0f,  1.0f,  1, 0, 2, 0, false, false},
+        {"1x17_noise_small",       1,  17, VecMode::NoiseSmall,  0.37f,-0.71f, 0, 1, 0, 2, true,  false},
+        {"1920x1080_pan_frac",  1920,1080, VecMode::PanFrac,     0.37f,-0.71f, 0, 0, 0, 0, false, false},
+        {"64x37_all_nan",         64,  37, VecMode::AllNaN,      1.0f,  1.0f,  0, 0, 0, 0, false, true},
+    };
+
+    auto hashU32 = [](uint32_t x) -> uint32_t {
+        x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+        return x;
+    };
+    auto rand01 = [&](uint32_t seed) -> float {
+        return float(hashU32(seed) & 0x00FFFFFFu) / float(0x01000000u);
+    };
+
+    int failures = 0;
+    int totalRuns = 0;
+    constexpr uint32_t kGuardU32 = 64u; // 256 bytes
+    constexpr uint32_t kGuardVal = 0xA5A55A5Au;
+
+    for (const auto& sc : cases)
+    {
+        const uint32_t W = sc.w, H = sc.h;
+        const uint32_t texW = W + uint32_t(std::max(sc.vx, sc.dx)) + 4u;
+        const uint32_t texH = H + uint32_t(std::max(sc.vy, sc.dy)) + 4u;
+
+        std::vector<float> mvData(size_t(texW) * texH * 2u, 0.0f);
+        std::vector<float> depData(size_t(texW) * texH, 0.5f);
+
+        for (uint32_t y = 0; y < H; ++y)
+        {
+            for (uint32_t x = 0; x < W; ++x)
+            {
+                const uint32_t idx = y * W + x;
+                const uint32_t s0 = idx * 3u + W * 17u + H * 31u;
+                float vx = 0.0f, vy = 0.0f;
+                switch (sc.vec)
+                {
+                case VecMode::Still: vx = 0.0f; vy = 0.0f; break;
+                case VecMode::PanInt: vx = 2.0f; vy = -1.0f; break;
+                case VecMode::PanFrac: vx = 3.35f; vy = -2.65f; break;
+                case VecMode::ZoomIn:
+                    vx = (float(x) - 0.5f * float(W)) * -0.15f;
+                    vy = (float(y) - 0.5f * float(H)) * -0.15f;
+                    break;
+                case VecMode::ZoomOut:
+                    vx = (float(x) - 0.5f * float(W)) * 1.35f;
+                    vy = (float(y) - 0.5f * float(H)) * 1.35f;
+                    break;
+                case VecMode::NoiseSmall:
+                    vx = (rand01(s0) - 0.5f) * 3.0f;
+                    vy = (rand01(s0 + 1u) - 0.5f) * 3.0f;
+                    break;
+                case VecMode::Noise900:
+                    vx = (rand01(s0) - 0.5f) * 1800.0f;
+                    vy = (rand01(s0 + 1u) - 0.5f) * 1800.0f;
+                    break;
+                case VecMode::Opposing:
+                    if (x > W / 4 && x < (3 * W) / 4 && y > H / 4 && y < (3 * H) / 4)
+                    { vx = 14.25f; vy = -9.75f; }
+                    else
+                    { vx = -11.4f; vy = 7.6f; }
+                    break;
+                case VecMode::Special2Pct:
+                {
+                    const uint32_t r = hashU32(s0) % 100u;
+                    if (r < 2u)
+                    {
+                        const uint32_t kind = hashU32(s0 + 7u) % 6u;
+                        const float qnan = std::numeric_limits<float>::quiet_NaN();
+                        const float inf = std::numeric_limits<float>::infinity();
+                        if (kind == 0) { vx = qnan; vy = 1.0f; }
+                        else if (kind == 1) { vx = inf; vy = -inf; }
+                        else if (kind == 2) { vx = 60000.0f; vy = -60000.0f; }
+                        else if (kind == 3) { vx = -0.0f; vy = 0.0f; }
+                        else if (kind == 4) { vx = -1.0f; vy = -1.0f; }
+                        else { vx = 65504.0f; vy = -65504.0f; }
+                    }
+                    else
+                    {
+                        vx = (rand01(s0) - 0.5f) * 24.0f;
+                        vy = (rand01(s0 + 1u) - 0.5f) * 24.0f;
+                    }
+                    break;
+                }
+                case VecMode::AllNaN:
+                    vx = std::numeric_limits<float>::quiet_NaN();
+                    vy = std::numeric_limits<float>::quiet_NaN();
+                    break;
+                }
+                const size_t mvPos = (size_t(y + uint32_t(sc.vy)) * texW + (x + uint32_t(sc.vx))) * 2u;
+                mvData[mvPos + 0] = vx;
+                mvData[mvPos + 1] = vy;
+
+                float z = rand01(s0 + 2u);
+                if (sc.quantizedDepth)
+                    z = float(hashU32(s0 + 2u) % 4u) / 3.0f;
+                const size_t dpPos = size_t(y + uint32_t(sc.dy)) * texW + (x + uint32_t(sc.dx));
+                depData[dpPos] = z;
+            }
+        }
+
+        Img imgMv = ctx.CreateImg(texW, texH, 1, VK_FORMAT_R32G32_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT);
+        Img imgDep = ctx.CreateImg(texW, texH, 1, VK_FORMAT_R32_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT);
+        ctx.UploadImg(imgMv, mvData.data(), mvData.size() * sizeof(float));
+        ctx.UploadImg(imgDep, depData.data(), depData.size() * sizeof(float));
+
+        const size_t stockU32 = size_t(W) * H * 2u;
+        const size_t colU32 = size_t(W + 1u) * H * 2u;
+        Buf bufA = ctx.CreateBuf(stockU32 * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        Buf bufB = ctx.CreateBuf((colU32 + kGuardU32) * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+
+        const uint32_t mapW = W + 2u, mapH = H + 2u;
+        Img map0A = ctx.CreateImg(mapW, mapH, 1, VK_FORMAT_R32_UINT, VK_IMAGE_USAGE_STORAGE_BIT);
+        Img map1A = ctx.CreateImg(mapW, mapH, 1, VK_FORMAT_R32G32_UINT, VK_IMAGE_USAGE_STORAGE_BIT);
+        Img map0B = ctx.CreateImg(mapW, mapH, 1, VK_FORMAT_R32_UINT, VK_IMAGE_USAGE_STORAGE_BIT);
+        Img map1B = ctx.CreateImg(mapW, mapH, 1, VK_FORMAT_R32G32_UINT, VK_IMAGE_USAGE_STORAGE_BIT);
+
+        struct SplatPush {
+            uint32_t inW, inH, outW, outH;
+            float sx, sy;
+            int32_t vx, vy, dx, dy;
+        } spc{W, H, W, H, sc.sx, sc.sy, sc.vx, sc.vy, sc.dx, sc.dy};
+
+        uint32_t mapPc[51]{};
+        mapPc[10] = FloatBits(1.0f / float(W)); mapPc[11] = FloatBits(1.0f / float(H)); // C[2].zw
+        mapPc[12] = W; mapPc[13] = H; // C[3].xy = msz
+        mapPc[16] = W; mapPc[17] = H; // C[4].xy = ssz
+        mapPc[20] = FloatBits(sc.sx); mapPc[21] = FloatBits(sc.sy); // C[5].xy
+        mapPc[26] = FloatBits(float(W)); mapPc[27] = FloatBits(float(H)); // C[6].zw
+        mapPc[32] = static_cast<uint32_t>(sc.vx); mapPc[33] = static_cast<uint32_t>(sc.vy); // C[8].xy = mv org
+        mapPc[34] = static_cast<uint32_t>(sc.dx); mapPc[35] = static_cast<uint32_t>(sc.dy); // C[8].zw = depth org
+
+        for (int variant = 0; variant < 2; ++variant)
+        {
+            const bool standard = (variant == 1);
+            const Pipe& pStock = standard ? pStock7463 : pStock7456;
+            const Pipe& pCol = standard ? pColStd : pColInv;
+
+            std::vector<uint32_t> initA(stockU32, 0u);
+            std::vector<uint32_t> initB(colU32 + kGuardU32, 0u);
+            for (size_t g = 0; g < kGuardU32; ++g) initB[colU32 + g] = kGuardVal;
+            ctx.UploadBuf(bufA, initA.data(), initA.size() * 4u);
+            ctx.UploadBuf(bufB, initB.data(), initB.size() * 4u);
+
+            VkDescriptorSet dsStock = ctx.AllocSet(pStock.dsl);
+            VkDescriptorSet dsCol = ctx.AllocSet(pCol.dsl);
+            VkDescriptorSet dsMapA = ctx.AllocSet(pMotionMap.dsl);
+            VkDescriptorSet dsMapB = ctx.AllocSet(pMapCol.dsl);
+
+            VkDescriptorImageInfo iiMv{VK_NULL_HANDLE, imgMv.view, VK_IMAGE_LAYOUT_GENERAL};
+            VkDescriptorImageInfo iiDep{VK_NULL_HANDLE, imgDep.view, VK_IMAGE_LAYOUT_GENERAL};
+            VkDescriptorBufferInfo biA{bufA.buf, 0, stockU32 * 4u};
+            VkDescriptorBufferInfo biBCol{bufB.buf, 0, (colU32 + kGuardU32) * 4u};
+            VkDescriptorBufferInfo biBMap{bufB.buf, 0, colU32 * 4u};
+            VkDescriptorImageInfo iiM0A{VK_NULL_HANDLE, map0A.view, VK_IMAGE_LAYOUT_GENERAL};
+            VkDescriptorImageInfo iiM1A{VK_NULL_HANDLE, map1A.view, VK_IMAGE_LAYOUT_GENERAL};
+            VkDescriptorImageInfo iiM0B{VK_NULL_HANDLE, map0B.view, VK_IMAGE_LAYOUT_GENERAL};
+            VkDescriptorImageInfo iiM1B{VK_NULL_HANDLE, map1B.view, VK_IMAGE_LAYOUT_GENERAL};
+
+            auto mkI = [](VkDescriptorSet ds, uint32_t b, VkDescriptorType t, const VkDescriptorImageInfo* p) {
+                VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                w.dstSet = ds; w.dstBinding = b; w.descriptorCount = 1; w.descriptorType = t; w.pImageInfo = p;
+                return w;
+            };
+            auto mkB = [](VkDescriptorSet ds, uint32_t b, const VkDescriptorBufferInfo* p) {
+                VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                w.dstSet = ds; w.dstBinding = b; w.descriptorCount = 1; w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; w.pBufferInfo = p;
+                return w;
+            };
+            std::vector<VkWriteDescriptorSet> ws = {
+                mkI(dsStock, 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &iiMv),
+                mkI(dsStock, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &iiDep),
+                mkB(dsStock, 64, &biA),
+                mkI(dsCol, 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &iiMv),
+                mkI(dsCol, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &iiDep),
+                mkB(dsCol, 64, &biBCol),
+                mkI(dsMapA, 4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &iiMv),
+                mkI(dsMapA, 5, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &iiDep),
+                mkB(dsMapA, 8, &biA),
+                mkI(dsMapA, 95, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &iiM0A),
+                mkI(dsMapA, 96, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &iiM1A),
+                mkI(dsMapB, 4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &iiMv),
+                mkI(dsMapB, 5, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &iiDep),
+                mkB(dsMapB, 8, &biBMap),
+                mkI(dsMapB, 95, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &iiM0B),
+                mkI(dsMapB, 96, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &iiM1B),
+            };
+            vkUpdateDescriptorSets(ctx.device, static_cast<uint32_t>(ws.size()), ws.data(), 0, nullptr);
+
+            ctx.Submit([&](VkCommandBuffer cmd) {
+                ctx.TransitionToGeneral(cmd, map0A);
+                ctx.TransitionToGeneral(cmd, map1A);
+                ctx.TransitionToGeneral(cmd, map0B);
+                ctx.TransitionToGeneral(cmd, map1B);
+                VkClearColorValue zeroClear{};
+                VkImageSubresourceRange sub{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                vkCmdClearColorImage(cmd, map0A.img, VK_IMAGE_LAYOUT_GENERAL, &zeroClear, 1, &sub);
+                vkCmdClearColorImage(cmd, map1A.img, VK_IMAGE_LAYOUT_GENERAL, &zeroClear, 1, &sub);
+                vkCmdClearColorImage(cmd, map0B.img, VK_IMAGE_LAYOUT_GENERAL, &zeroClear, 1, &sub);
+                vkCmdClearColorImage(cmd, map1B.img, VK_IMAGE_LAYOUT_GENERAL, &zeroClear, 1, &sub);
+
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pStock.pipe);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pStock.layout, 0, 1, &dsStock, 0, nullptr);
+                vkCmdPushConstants(cmd, pStock.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 40, &spc);
+                vkCmdDispatch(cmd, (W + 7u) / 8u, (H + 7u) / 8u, 1);
+
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pCol.pipe);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pCol.layout, 0, 1, &dsCol, 0, nullptr);
+                vkCmdPushConstants(cmd, pCol.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 40, &spc);
+                vkCmdDispatch(cmd, (W + 15u) / 16u, (H + 7u) / 8u, 1);
+
+                VkCtx::ComputeBarrier(cmd);
+
+                // DeltaMotionMap: local_size 16x16, each thread covers 2x2 cells in [0..mapW-1, 0..mapH-1]
+                const uint32_t mgx = (mapW + 15u) / 16u;
+                const uint32_t mgy = (mapH + 15u) / 16u;
+
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pMotionMap.pipe);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pMotionMap.layout, 0, 1, &dsMapA, 0, nullptr);
+                vkCmdPushConstants(cmd, pMotionMap.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 204, mapPc);
+                vkCmdDispatch(cmd, mgx, mgy, 1);
+
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pMapCol.pipe);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pMapCol.layout, 0, 1, &dsMapB, 0, nullptr);
+                vkCmdPushConstants(cmd, pMapCol.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 204, mapPc);
+                vkCmdDispatch(cmd, mgx, mgy, 1);
+            });
+
+            const auto vecA = ReadbackBufU32(ctx, bufA, stockU32);
+            const auto vecB = ReadbackBufU32(ctx, bufB, colU32 + kGuardU32);
+
+            uint64_t splatDiff = 0;
+            uint64_t nonZeroCells = 0;
+            const size_t planeA = size_t(W) * H;
+            const size_t planeB = size_t(W + 1u) * H;
+            for (uint32_t y = 0; y < H; ++y)
+            {
+                for (uint32_t x = 0; x < W; ++x)
+                {
+                    const size_t ia = size_t(y) * W + x;
+                    const size_t ib = size_t(y) * (W + 1u) + x;
+                    const uint32_t ax = vecA[ia];
+                    const uint32_t ay = vecA[planeA + ia];
+                    const uint32_t bx = std::max(vecB[ib], vecB[ib + 1u]);
+                    const uint32_t by = std::max(vecB[planeB + ib], vecB[planeB + ib + 1u]);
+                    if (ax != bx) ++splatDiff;
+                    if (ay != by) ++splatDiff;
+                    if (ax != 0u) ++nonZeroCells;
+                }
+            }
+
+            uint64_t guardDiff = 0;
+            for (size_t g = 0; g < kGuardU32; ++g)
+                if (vecB[colU32 + g] != kGuardVal) ++guardDiff;
+
+            const auto m0A = ctx.ReadbackImgU32(map0A, size_t(mapW) * mapH);
+            const auto m0B = ctx.ReadbackImgU32(map0B, size_t(mapW) * mapH);
+            const auto m1A = ctx.ReadbackImgU32(map1A, size_t(mapW) * mapH * 2u);
+            const auto m1B = ctx.ReadbackImgU32(map1B, size_t(mapW) * mapH * 2u);
+            uint64_t map0Diff = 0, map1Diff = 0;
+            for (size_t i = 0; i < m0A.size(); ++i)
+                if (m0A[i] != m0B[i]) ++map0Diff;
+            for (size_t i = 0; i < m1A.size(); ++i)
+                if (m1A[i] != m1B[i]) ++map1Diff;
+
+            const double nzPct = 100.0 * double(nonZeroCells) / double(std::max<size_t>(1, planeA));
+            bool antiEmptyOk = true;
+            if (sc.vec == VecMode::AllNaN)
+                antiEmptyOk = (nonZeroCells == 0);
+            else if (sc.vec == VecMode::Noise900)
+                antiEmptyOk = (nonZeroCells < planeA);
+            else
+                antiEmptyOk = (nonZeroCells * 10u >= planeA) && (!sc.expectHoles || nonZeroCells < planeA);
+
+            const bool ok = (splatDiff == 0) && (guardDiff == 0) && (map0Diff == 0) && (map1Diff == 0) && antiEmptyOk;
+            if (!ok) ++failures;
+            ++totalRuns;
+            std::printf("column_splat %-18s [%s]: nz=%.1f%% splatDiff=%llu guardDiff=%llu map0Diff=%llu map1Diff=%llu %s\n",
+                        sc.name, standard ? "4000B/std" : "4004B/inv", nzPct,
+                        static_cast<unsigned long long>(splatDiff),
+                        static_cast<unsigned long long>(guardDiff),
+                        static_cast<unsigned long long>(map0Diff),
+                        static_cast<unsigned long long>(map1Diff),
+                        ok ? "OK" : "FAIL");
+            vkResetDescriptorPool(ctx.device, ctx.descPool, 0);
+        }
+
+        ctx.DestroyImg(imgMv); ctx.DestroyImg(imgDep);
+        ctx.DestroyImg(map0A); ctx.DestroyImg(map1A);
+        ctx.DestroyImg(map0B); ctx.DestroyImg(map1B);
+        ctx.DestroyBuf(bufA); ctx.DestroyBuf(bufB);
+    }
+
+    for (Pipe* p : {&pStock7456, &pStock7463, &pColInv, &pColStd, &pMapCol})
+        ctx.DestroyPipe(*p);
+    std::printf("ColumnSplat harness summary: %d runs, failures=%d\n", totalRuns, failures);
+    return failures;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -1125,6 +1477,8 @@ int main(int argc, char** argv)
 
     for (size_t i = 0; i < scenes.size(); ++i)
         runScene(scenes[i], i == 0);
+
+    failures += RunColumnSplatHarness(ctx, stockDir, deltaDir, pMotionMap);
 
     std::printf("VkComposeCompare summary: %zu scenes, failures=%d, max_diff_limit=%u, worst(motion=%u, rounded=%u, quads=%u, map=%u), map_ge2_pixels=%llu\n",
                 scenes.size(), failures, maxDiff, worstMotion, worstRounded, worstQuads, worstMap,

@@ -157,3 +157,9 @@ Fork arithmetic modifications in W1c (only two locations):
   `third_party/delta_fg/DeltaMotionMap.hlsli`, `DeltaMotionMap.hlsl`, `DeltaWarpMap.hlsl`,
   `DeltaCompose.hlsl`, and `DeltaCompositionQuads.hlsl` (plus their compiled `D12*.dxil` shaders),
   are derived from **Valarck82/Delta-FG** (Build 63–64, archive #290, GPL-3.0).
+
+### ColumnSplat (Delta-FG)
+- `third_party/delta_fg/DeltaSplat.comp`, the `COLUMNS` path in `third_party/delta_fg/DeltaMotionMap.comp`,
+  the compiled `DeltaSplatInverted.spv`, `DeltaSplatStandard.spv`, and `DeltaMotionMapColumns.spv` shaders,
+  and the Vulkan column-splat policy (`src/vulkan/ColumnSplatPolicy.h`) are derived from
+  **Valarck82/Delta-FG** (Build 64, archive #290, GPL-3.0; 2-cell column splat design by Codex in that project).

@@ -398,7 +398,10 @@ jobs:
               "DeltaCompose.spv",
               "DeltaComposeMap.spv",
               "DeltaComposeQuads.spv",
-              "DeltaComposeMapRounded.spv"
+              "DeltaComposeMapRounded.spv",
+              "DeltaSplatInverted.spv",
+              "DeltaSplatStandard.spv",
+              "DeltaMotionMapColumns.spv"
             )) {
               Copy-Item (Join-Path $deltaSrc $optSpv) $deltaDst -Force
             }

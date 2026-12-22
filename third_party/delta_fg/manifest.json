@@ -276,6 +276,60 @@
         64,
         192
       ]
+    },
+    "DeltaSplatInverted": {
+      "spv_file": "DeltaSplatInverted.spv",
+      "spv_sha256": "99ec808aaddad961ce937473022fad69a6b37e9ea71d982ffb5fb86f4df19595",
+      "bytes": 4720,
+      "push_constant_bytes": 40,
+      "local_size": "16x8x1",
+      "source": "DeltaSplat.comp",
+      "source_commit": "build64",
+      "defines": [],
+      "fma_no_contraction_count": 0,
+      "bindings": [
+        0,
+        1,
+        64
+      ]
+    },
+    "DeltaSplatStandard": {
+      "spv_file": "DeltaSplatStandard.spv",
+      "spv_sha256": "f771e64a15501e713ce9924e504b2703526db003059ee46a75d2e075ffb6247e",
+      "bytes": 4688,
+      "push_constant_bytes": 40,
+      "local_size": "16x8x1",
+      "source": "DeltaSplat.comp",
+      "source_commit": "build64",
+      "defines": [
+        "STANDARD_DEPTH"
+      ],
+      "fma_no_contraction_count": 0,
+      "bindings": [
+        0,
+        1,
+        64
+      ]
+    },
+    "DeltaMotionMapColumns": {
+      "spv_file": "DeltaMotionMapColumns.spv",
+      "spv_sha256": "46c6b3e04428990f8bc146d2105060404a231d5db27fcd8d7d0661664e945416",
+      "bytes": 35380,
+      "push_constant_bytes": 204,
+      "local_size": "16x16x1",
+      "source": "DeltaMotionMap.comp",
+      "source_commit": "build64",
+      "defines": [
+        "COLUMNS"
+      ],
+      "fma_no_contraction_count": 16,
+      "bindings": [
+        4,
+        5,
+        8,
+        95,
+        96
+      ]
     }
   },
   "d3d12_optical_verified": false,

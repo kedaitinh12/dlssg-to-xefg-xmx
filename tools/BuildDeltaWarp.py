@@ -598,7 +598,42 @@ OPTICAL_SHADERS: list[dict] = [
             14: 64, 17: 17, 20: 20, 21: 21, 27: 27, 28: 28, 29: 29, 31: 31, 19: 192,
         },
     },
+    {
+        "name": "DeltaSplatInverted",
+        "spv_file": "DeltaSplatInverted.spv",
+        "source": "DeltaSplat.comp",
+        "defines": [],
+        "push_constant_bytes": 40,
+        "local_size": "16x8x1",
+        "binding_remap": {
+            0: 0, 1: 1, 2: 64,
+        },
+    },
+    {
+        "name": "DeltaSplatStandard",
+        "spv_file": "DeltaSplatStandard.spv",
+        "source": "DeltaSplat.comp",
+        "defines": ["STANDARD_DEPTH"],
+        "push_constant_bytes": 40,
+        "local_size": "16x8x1",
+        "binding_remap": {
+            0: 0, 1: 1, 2: 64,
+        },
+    },
+    {
+        "name": "DeltaMotionMapColumns",
+        "spv_file": "DeltaMotionMapColumns.spv",
+        "source": "DeltaMotionMap.comp",
+        "defines": ["COLUMNS"],
+        "push_constant_bytes": 204,
+        "local_size": "16x16x1",
+        "binding_remap": {
+            4: 4, 5: 5, 8: 8, 31: 95, 32: 96,
+        },
+    },
 ]
+
+COLUMN_SPLAT_NAMES = {"DeltaSplatInverted", "DeltaSplatStandard", "DeltaMotionMapColumns"}
 
 
 def remap_bindings_table(words: list[int], table: dict[int, int]) -> list[int]:
@@ -998,6 +1033,7 @@ def main() -> int:
                         help="Directory containing DeltaWarp shaders and manifest.json")
     parser.add_argument("--check", action="store_true", help="Verify existing artifacts against manifest.json")
     parser.add_argument("--build-dxil", action="store_true", help="Rebuild DeltaWarp4d0dee8a.dxil using --dxc")
+    parser.add_argument("--build-columns", action="store_true", help="Build only the 3 ColumnSplat SPIR-V shaders without rebuilding existing W1c SPVs")
     parser.add_argument("--build-optical", action="store_true", help="Rebuild all 8 W1c optical SPIR-V shaders")
     parser.add_argument("--build-d3d12-optical", action="store_true", help="Rebuild all 5 W1d D3D12 optical DXIL shaders using --dxc")
     parser.add_argument("--require-d3d12-optical", action="store_true", help="Require all 5 W1d D3D12 optical DXIL files during --check")
@@ -1016,6 +1052,32 @@ def main() -> int:
 
     manifest_path = delta_dir / "manifest.json"
     existing_manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+
+    if args.build_columns:
+        opt_entries: dict[str, dict] = dict(existing_manifest.get("optical_shaders", {}))
+        for spec in OPTICAL_SHADERS:
+            if spec["name"] not in COLUMN_SPLAT_NAMES:
+                continue
+            data, fma_count = compile_optical_spv(delta_dir, spec)
+            digest = sha256_hex(data)
+            (delta_dir / spec["spv_file"]).write_bytes(data)
+            opt_entries[spec["name"]] = {
+                "spv_file": spec["spv_file"],
+                "spv_sha256": digest,
+                "bytes": len(data),
+                "push_constant_bytes": spec["push_constant_bytes"],
+                "local_size": spec["local_size"],
+                "source": spec["source"],
+                "source_commit": "build64",
+                "defines": spec["defines"],
+                "fma_no_contraction_count": fma_count,
+                "bindings": sorted(spec["binding_remap"].values()),
+            }
+            print(f"BUILT: {spec['spv_file']} ({len(data)} B, sha256={digest[:16]}..., push={spec['push_constant_bytes']} B, exact_fma={fma_count})")
+        existing_manifest["optical_gpu_verified"] = existing_manifest.get("optical_gpu_verified", False)
+        existing_manifest["optical_shaders"] = opt_entries
+        manifest_path.write_text(json.dumps(existing_manifest, indent=2) + "\n", encoding="utf-8")
+        return verify_artifacts(delta_dir, orig_path=orig_path)
 
     if args.build_optical:
         opt_entries: dict[str, dict] = {}
