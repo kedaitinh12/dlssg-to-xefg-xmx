@@ -20,7 +20,6 @@ namespace
 	std::mutex gMutex;
 	std::unordered_map<uint64_t, DescriptorRecord> gDescriptors;
 	std::unordered_map<uint64_t, PlacedRecord> gPlaced;
-	uint32_t gGeneration = 0; // gMutex held
 
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 	bool ReadEnvOn(const wchar_t* name) noexcept
@@ -123,12 +122,6 @@ bool DispatchDumpEnvEnabled() noexcept
 #else
 	return false;
 #endif
-}
-
-void BeginProviderInit() noexcept
-{
-	std::lock_guard lock(gMutex);
-	++gGeneration;
 }
 
 void ResetTracking() noexcept
@@ -367,7 +360,7 @@ void OnCreatePlacedResource(ID3D12Device* device, ID3D12Heap* heap, UINT64 heapO
 	rec.size = info.SizeInBytes;
 
 	std::lock_guard lock(gMutex);
-	rec.generation = gGeneration;
+	rec.generation = gProviderGeneration.load(std::memory_order_acquire);
 	gPlaced[reinterpret_cast<uint64_t>(created)] = rec;
 }
 

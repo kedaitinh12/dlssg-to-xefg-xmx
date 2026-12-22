@@ -66,7 +66,9 @@ namespace xefg_provider_desc
 
 	// A new XeFG::Init. Resources of earlier contexts are never told to us when they go, and their heaps' addresses are
 	// used again: overlap is only looked for among resources of the same Init.
-	void BeginProviderInit() noexcept;
+	// Inline: tools/XeFgGraphProbe.cpp includes cuda_route.h without linking ProviderDescriptors.cpp.
+	inline std::atomic<uint32_t> gProviderGeneration{ 0u };
+	inline void BeginProviderInit() noexcept { gProviderGeneration.fetch_add(1u, std::memory_order_acq_rel); }
 
 	using LogFunction = void (*)(const char* stage, const std::string& fields) noexcept;
 	void SetLog(LogFunction log) noexcept;
