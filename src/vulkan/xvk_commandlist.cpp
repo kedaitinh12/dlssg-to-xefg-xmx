@@ -70,7 +70,10 @@ CommandList::~CommandList()
 {
     ReleaseWindowRefs();
     ReleaseOpticalMapImages();
-    if (device_) device_->ClearActiveWindowList(this);
+    if (device_) {
+        device_->SetRecordingList(nullptr);
+        device_->ClearActiveWindowList(this);
+    }
 }
 
 HRESULT STDMETHODCALLTYPE CommandList::QueryInterface(REFIID riid, void** out)
@@ -81,6 +84,7 @@ HRESULT STDMETHODCALLTYPE CommandList::QueryInterface(REFIID riid, void** out)
 void CommandList::Fail(const char* what)
 {
     FlushWindow("fail");
+    SettleSkipper();
     if (!failed_) Log("command list error: %s", what);
     failed_ = true;
 }
@@ -123,6 +127,13 @@ HRESULT CommandList::Begin(CommandAllocator* allocator)
     }
     recording_ = true;
     failed_ = false;
+    device_->SetRecordingList(this);
+    {
+        const bool skipOn = !device_->IsSkipWaitsSuspended() && device_->IsSkipWaitsEnabled();
+        pendingBarrier_ = {VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+        hasPendingBarrier_ = false;
+        skipper_.Begin(skipOn);
+    }
     ClearState(nullptr);
     return S_OK;
 }
@@ -131,6 +142,9 @@ HRESULT STDMETHODCALLTYPE CommandList::Close()
 {
     if (!recording_) return E_FAIL;
     FlushWindow("close");
+    SettleSkipper();
+    device_->RecordSkipWaitsStats(skipper_.on, skipper_.asked, skipper_.skipped);
+    device_->SetRecordingList(nullptr);
     recording_ = false;
     if (!device_->recorded() && device_->vk().vkEndCommandBuffer(buffer_) != VK_SUCCESS) Fail("vkEndCommandBuffer");
     return failed_ ? E_INVALIDARG : S_OK;
@@ -475,6 +489,29 @@ bool CommandList::ResolveDispatch(UINT x, UINT y, UINT z, ResolvedDispatch& out)
 
 void CommandList::EmitDispatch(const ResolvedDispatch& rd, bool forceState)
 {
+    std::vector<xvk_waits::Memory> touched;
+    bool markUnknown = false;
+    if (skipper_.on) {
+        touched.reserve(rd.bindingCount);
+        for (uint32_t i = 0; i < rd.bindingCount; ++i) {
+            const BindingValue& bv = rd.bindings[i];
+            if (bv.type == VK_DESCRIPTOR_TYPE_SAMPLER) continue;
+            Resource* res = rd.resources[i];
+            if (!res) { markUnknown = true; continue; }
+            if (bv.isUav && res->isExternalImage()) { markUnknown = true; continue; }
+            xvk_waits::Memory mem{};
+            mem.handle = res->IsBuffer()
+                ? uint64_t(reinterpret_cast<uintptr_t>(res->buffer()))
+                : uint64_t(reinterpret_cast<uintptr_t>(res->image()));
+            mem.heap = res->heap();
+            mem.offset = res->heapOffset();
+            mem.size = res->memorySize();
+            mem.write = bv.isUav;
+            touched.push_back(mem);
+        }
+        if (markUnknown || skipper_.Needed(touched))
+            SettleSkipper();
+    }
     const auto& vk = device_->vk();
     PassStampScope passStamp(*device_, buffer_, rd.programKey, rd.stampKind, rd.x, rd.y, rd.z);
     if (forceState || boundPipeline_ != rd.pipeline) {
@@ -511,16 +548,77 @@ void CommandList::EmitDispatch(const ResolvedDispatch& rd, bool forceState)
         }
     }
     vk.vkCmdDispatch(buffer_, rd.x, rd.y, rd.z);
+    if (skipper_.on) {
+        if (markUnknown) MarkSkipperUnknown();
+        else skipper_.Add(touched);
+    }
     CheckAndUpdateStaleOnDispatch(rd);
+}
+
+void CommandList::MarkSkipperUnknown()
+{
+    skipper_.Unknown();
+}
+
+void CommandList::SettleSkipper(bool lockRecording)
+{
+    if (!hasPendingBarrier_) return;
+    VkMemoryBarrier2 out = pendingBarrier_;
+    hasPendingBarrier_ = false;
+    pendingBarrier_ = {VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    if (skipper_.on) {
+        const auto w = xvk_waits::WidenBarrierMasks({out.srcStageMask, out.dstStageMask, out.srcAccessMask, out.dstAccessMask});
+        out.srcStageMask = w.srcStage;
+        out.dstStageMask = w.dstStage;
+        out.srcAccessMask = w.srcAccess;
+        out.dstAccessMask = w.dstAccess;
+    }
+    auto recLock = lockRecording ? device_->LockRecording() : std::unique_lock<std::recursive_mutex>{};
+    VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dependency.memoryBarrierCount = 1;
+    dependency.pMemoryBarriers = &out;
+    device_->vk().vkCmdPipelineBarrier2(buffer_, &dependency);
+    skipper_.Recorded();
 }
 
 void CommandList::EmitBarrier(const VkMemoryBarrier2& memory, bool lockRecording)
 {
+    constexpr VkPipelineStageFlags2 kComputeTransfer =
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    const bool deferrable = skipper_.on && device_->passTimestamps() == nullptr &&
+        ((memory.srcStageMask & ~kComputeTransfer) == 0) &&
+        ((memory.dstStageMask & ~kComputeTransfer) == 0);
+    if (deferrable && skipper_.Defer()) {
+        pendingBarrier_.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+        pendingBarrier_.srcStageMask |= memory.srcStageMask;
+        pendingBarrier_.dstStageMask |= memory.dstStageMask;
+        pendingBarrier_.srcAccessMask |= memory.srcAccessMask;
+        pendingBarrier_.dstAccessMask |= memory.dstAccessMask;
+        hasPendingBarrier_ = true;
+        return;
+    }
+    VkMemoryBarrier2 out = memory;
+    if (hasPendingBarrier_) {
+        out.srcStageMask |= pendingBarrier_.srcStageMask;
+        out.dstStageMask |= pendingBarrier_.dstStageMask;
+        out.srcAccessMask |= pendingBarrier_.srcAccessMask;
+        out.dstAccessMask |= pendingBarrier_.dstAccessMask;
+        hasPendingBarrier_ = false;
+        pendingBarrier_ = {VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    }
+    if (skipper_.on) {
+        const auto w = xvk_waits::WidenBarrierMasks({out.srcStageMask, out.dstStageMask, out.srcAccessMask, out.dstAccessMask});
+        out.srcStageMask = w.srcStage;
+        out.dstStageMask = w.dstStage;
+        out.srcAccessMask = w.srcAccess;
+        out.dstAccessMask = w.dstAccess;
+    }
     auto recLock = lockRecording ? device_->LockRecording() : std::unique_lock<std::recursive_mutex>{};
     VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     dependency.memoryBarrierCount = 1;
-    dependency.pMemoryBarriers = &memory;
+    dependency.pMemoryBarriers = &out;
     device_->vk().vkCmdPipelineBarrier2(buffer_, &dependency);
+    if (skipper_.on) skipper_.Recorded();
 }
 
 void CommandList::EmitOrDeferBarrier(const VkMemoryBarrier2& memory, bool lockRecording)
@@ -1130,12 +1228,18 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
 
 void CommandList::DispatchRaw(UINT x, UINT y, UINT z)
 {
-    if (window_.IsOpen() && device_->tensor().active() && xefg_cuda::LayerEnabled(pso_->tensorLayer()))
-        FlushWindow("tensor");
+    if (device_->tensor().active() && xefg_cuda::LayerEnabled(pso_->tensorLayer())) {
+        if (window_.IsOpen()) FlushWindow("tensor");
+        SettleSkipper();
+        MarkSkipperUnknown();
+    }
     if (device_->tensor().TryLaunch(*device_, buffer_, pso_->tensorLayer(), tables_[0], tables_[1], constants_[2].data(), constantMasks_[2], x, y, z))
-    { boundPipeline_ = VK_NULL_HANDLE; return; }
-    if (window_.IsOpen() && device_->coopmat().active() && xefg_cuda::CoopMatrixLayerEnabled(pso_->tensorLayer()))
-        FlushWindow("tensor");
+    { MarkSkipperUnknown(); boundPipeline_ = VK_NULL_HANDLE; return; }
+    if (device_->coopmat().active() && xefg_cuda::CoopMatrixLayerEnabled(pso_->tensorLayer())) {
+        if (window_.IsOpen()) FlushWindow("tensor");
+        SettleSkipper();
+        MarkSkipperUnknown();
+    }
     if (device_->coopmat().TryLaunch(*device_, buffer_, pso_->tensorLayer(), *pso_, tables_, constants_, constantMasks_, x, y, z))
     {
         boundPipeline_ = VK_NULL_HANDLE;
@@ -1287,6 +1391,8 @@ void STDMETHODCALLTYPE CommandList::CopyBufferRegion(ID3D12Resource* dst, UINT64
 {
     if (!recording_ || failed_) return;
     FlushWindow("copy");
+    SettleSkipper();
+    MarkSkipperUnknown();
     auto* d = Own<Resource>(dst);
     auto* s = Own<Resource>(src);
     if (!d->IsBuffer() || !s->IsBuffer()) { Fail("CopyBufferRegion on a texture"); return; }
@@ -1300,6 +1406,8 @@ void STDMETHODCALLTYPE CommandList::CopyResource(ID3D12Resource* dst, ID3D12Reso
 {
     if (!recording_ || failed_) return;
     FlushWindow("copy");
+    SettleSkipper();
+    MarkSkipperUnknown();
     auto* d = Own<Resource>(dst);
     auto* s = Own<Resource>(src);
     const auto& vk = device_->vk();
@@ -1337,6 +1445,8 @@ void STDMETHODCALLTYPE CommandList::CopyTextureRegion(const D3D12_TEXTURE_COPY_L
 {
     if (!recording_ || failed_) return;
     FlushWindow("copy");
+    SettleSkipper();
+    MarkSkipperUnknown();
     if (!dst || !src) { Fail("CopyTextureRegion arguments"); return; }
     auto* d = Own<Resource>(dst->pResource);
     auto* s = Own<Resource>(src->pResource);
@@ -1401,6 +1511,8 @@ void STDMETHODCALLTYPE CommandList::CopyTextureRegion(const D3D12_TEXTURE_COPY_L
 void CommandList::ClearUav(Resource* resource, D3D12_CPU_DESCRIPTOR_HANDLE cpu, const VkClearColorValue& value, uint32_t fillValue)
 {
     FlushWindow("clear");
+    SettleSkipper();
+    MarkSkipperUnknown();
     const Descriptor& d = *At(cpu);
     if (d.kind == DescriptorKind::UavImage && resource && !resource->IsBuffer() && resource->image())
         device_->ClearOpticalStaleImage(resource->image());
@@ -1442,6 +1554,8 @@ void STDMETHODCALLTYPE CommandList::EndQuery(ID3D12QueryHeap* heap, D3D12_QUERY_
 {
     if (!recording_ || failed_) return;
     FlushWindow("query");
+    SettleSkipper();
+    MarkSkipperUnknown();
     if (type != D3D12_QUERY_TYPE_TIMESTAMP) { Unimplemented("EndQuery(non-timestamp)"); return; }
     const VkQueryPool pool = Own<QueryHeap>(heap)->pool();
     device_->vk().vkCmdResetQueryPool(buffer_, pool, index, 1);
@@ -1453,6 +1567,8 @@ void STDMETHODCALLTYPE CommandList::ResolveQueryData(ID3D12QueryHeap* heap, D3D1
 {
     if (!recording_ || failed_) return;
     FlushWindow("query");
+    SettleSkipper();
+    MarkSkipperUnknown();
     if (type != D3D12_QUERY_TYPE_TIMESTAMP) { Unimplemented("ResolveQueryData(non-timestamp)"); return; }
     device_->vk().vkCmdCopyQueryPoolResults(buffer_, Own<QueryHeap>(heap)->pool(), start, count, Own<Resource>(dst)->buffer(), offset, 8,
                                             VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);

@@ -8,6 +8,7 @@
 #include <windows.h>
 #include "xvk.h"
 #include "DeferredWindow.h"
+#include "BarrierSkipper.h"
 #include "VulkanPolicy.h"
 #include <set>
 #include "VulkanDp4aPolicy.h"
@@ -744,6 +745,8 @@ public:
     Device* ownerDevice() const noexcept { return device_; }
     void DispatchFromDotPort(UINT x, UINT y, UINT z);
     void FlushWindow(const char* reason);
+    void SettleSkipper(bool lockRecording = false);
+    void MarkSkipperUnknown();
 
 private:
     struct SkippedDispatch
@@ -830,6 +833,9 @@ private:
     uint32_t opticalMapH_ = 0;
 
     DeferredWindow<ResolvedDispatch, DeferredBarrier> window_;
+    xvk_waits::BarrierSkipper skipper_;
+    VkMemoryBarrier2 pendingBarrier_{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    bool hasPendingBarrier_ = false;
     struct OpticalWindowState
     {
         PipelineState* warpPso = nullptr; // AddRef'd while open
@@ -890,6 +896,13 @@ public:
     void DisableOpticalCompose(const char* reason, uint64_t programKey = 0);
     bool CreateOpticalPipeline(const Program& prog, PipelineState::OpticalPipeline& out);
     void SetActiveWindowList(CommandList* list) noexcept;
+    void SetRecordingList(CommandList* list) noexcept;
+    void SetSkipWaitsEnabled(bool on) noexcept { skipWaitsEnabled_.store(on, std::memory_order_release); }
+    bool IsSkipWaitsEnabled() const noexcept { return skipWaitsEnabled_.load(std::memory_order_acquire); }
+    void SetSkipWaitsSuspended(bool off) noexcept { skipWaitsSuspended_.store(off, std::memory_order_release); }
+    bool IsSkipWaitsSuspended() const noexcept { return skipWaitsSuspended_.load(std::memory_order_acquire); }
+    void RecordSkipWaitsStats(bool active, uint32_t asked, uint32_t skipped) noexcept;
+    SkipWaitsStats GetSkipWaitsStats() const noexcept;
     void ClearActiveWindowList(CommandList* list) noexcept;
     void FlushActiveWindowOnCurrentThread(const char* reason);
     void OnImageDestroyed(VkImage image) noexcept;
@@ -1164,6 +1177,15 @@ private:
     std::mutex activeWindowMutex_;
     CommandList* activeWindowList_ = nullptr;
     std::thread::id activeWindowThread_{};
+    std::mutex recordingListMutex_;
+    CommandList* recordingList_ = nullptr;
+    std::thread::id recordingListThread_{};
+    std::atomic<bool> skipWaitsEnabled_{false};
+    std::atomic<bool> skipWaitsSuspended_{false};
+    std::atomic<bool> skipWaitsLastActive_{false};
+    std::atomic<uint32_t> skipWaitsLastAsked_{0};
+    std::atomic<uint32_t> skipWaitsLastSkipped_{0};
+    std::atomic<uint64_t> skipWaitsCloseCount_{0};
 
     // vkprov.1: recorded mode. One queue-less slot carries the progress timeline; each ended recording is an epoch
     // whose event, set by the GPU at the end of the caller's command buffer, moves the timeline to its value.

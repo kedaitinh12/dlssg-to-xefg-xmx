@@ -426,6 +426,16 @@ void Device::InitializeResource(VkImage image, VkImageAspectFlags aspect, VkBuff
         }
         if (toFlush)
             toFlush->FlushWindow("resource_init");
+        CommandList* recList = nullptr;
+        {
+            std::lock_guard rlock(recordingListMutex_);
+            if (recordingList_ && recordingListThread_ == std::this_thread::get_id())
+                recList = recordingList_;
+        }
+        if (recList) {
+            recList->SettleSkipper();
+            recList->MarkSkipperUnknown();
+        }
         // vkprov.1: into the open recording, ahead of any use (lists record into the same command buffer after this);
         // before the first recording, at its start.
         std::lock_guard lock(recordMutex_);
@@ -2711,10 +2721,62 @@ void SetDeltaWarpMeasureSuspended(ID3D12Device* device, bool off) noexcept
         own->SetDeltaWarpSuspended(off);
 }
 
+void Device::SetRecordingList(CommandList* list) noexcept
+{
+    std::lock_guard lock(recordingListMutex_);
+    if (list) {
+        recordingList_ = list;
+        recordingListThread_ = std::this_thread::get_id();
+    } else if (recordingListThread_ == std::this_thread::get_id()) {
+        recordingList_ = nullptr;
+        recordingListThread_ = {};
+    }
+}
+
+void Device::RecordSkipWaitsStats(bool active, uint32_t asked, uint32_t skipped) noexcept
+{
+    const bool prev = skipWaitsLastActive_.exchange(active, std::memory_order_acq_rel);
+    skipWaitsLastAsked_.store(asked, std::memory_order_relaxed);
+    skipWaitsLastSkipped_.store(skipped, std::memory_order_relaxed);
+    const uint64_t closes = skipWaitsCloseCount_.fetch_add(1u, std::memory_order_relaxed) + 1u;
+    if (prev != active || (closes % 600u) == 0u) {
+        Log("skip_waits {\"state\":\"%s\",\"asked\":%u,\"skipped\":%u}",
+            active ? "on" : "off", asked, skipped);
+    }
+}
+
+SkipWaitsStats Device::GetSkipWaitsStats() const noexcept
+{
+    SkipWaitsStats s{};
+    s.active = skipWaitsLastActive_.load(std::memory_order_acquire);
+    s.lastAsked = skipWaitsLastAsked_.load(std::memory_order_relaxed);
+    s.lastSkipped = skipWaitsLastSkipped_.load(std::memory_order_relaxed);
+    return s;
+}
+
 bool HasStockWarpFallback(ID3D12Device* device) noexcept
 {
     if (auto* own = Own<Device>(device))
         return own->HasStockWarpFallback();
     return false;
+}
+
+void SetSkipWaitsEnabled(ID3D12Device* device, bool on) noexcept
+{
+    if (auto* own = Own<Device>(device))
+        own->SetSkipWaitsEnabled(on);
+}
+
+void SetSkipWaitsMeasureSuspended(ID3D12Device* device, bool off) noexcept
+{
+    if (auto* own = Own<Device>(device))
+        own->SetSkipWaitsSuspended(off);
+}
+
+SkipWaitsStats GetSkipWaitsStats(ID3D12Device* device) noexcept
+{
+    if (auto* own = Own<Device>(device))
+        return own->GetSkipWaitsStats();
+    return {};
 }
 } // namespace xvk

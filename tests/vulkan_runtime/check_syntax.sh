@@ -32,6 +32,7 @@ sources=(
 	src/vulkan/Vkd3dInterop.cpp
 	src/vulkan/VulkanCoopMat.cpp
 	src/vulkan/DeferredWindow.h
+	src/vulkan/BarrierSkipper.h
 	src/vulkan/xvk_extra.h
 	src/vulkan/xvk_tensor.h
 	src/vulkan/xvk_coopmat.h

@@ -1360,6 +1360,7 @@ namespace
 			d.reason = "xvk_device";
 			return false;
 		}
+		xvk::SetSkipWaitsEnabled(d.d3d.Get(), Plugin::options.skipWaits.load(std::memory_order_relaxed));
 		Plugin::vulkanDp4aPerfState.store(
 			Plugin::VulkanDp4aPerfStateFor(d.d3d != nullptr, xvk::HasFlowUpProgram(d.d3d.Get())),
 			std::memory_order_release);
@@ -2856,6 +2857,8 @@ namespace
 		const NgxResource* rawGameUi = ImageParameter(parameters, "DLSSG.UI");
 		const auto vkHudMode = static_cast<HudTier::Mode>(
 			std::clamp(Plugin::options.hudTierMode.load(std::memory_order_relaxed), 0, 4));
+		if (d.d3d)
+			xvk::SetSkipWaitsEnabled(d.d3d.Get(), Plugin::options.skipWaits.load(std::memory_order_relaxed));
 		const bool hudlessUiEnabled = Plugin::options.hudlessUi.load(std::memory_order_relaxed);
 		const bool hideHudless = Plugin::options.debugHideHudless.load(std::memory_order_relaxed);
 		if (hudlessUiEnabled)

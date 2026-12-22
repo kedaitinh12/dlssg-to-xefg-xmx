@@ -1329,5 +1329,14 @@ fg_txt = (root / "src/FrameGenerator.cpp").read_text(encoding="utf-8")
 assert "dlssg_to_xefg_ab.txt" in fg_txt and "FormatAbSummaryCsv" in fg_txt, "M1 must preserve route A/B"
 assert "M1 In-Game Feature Measurement" in notice_txt, "M1 Delta-FG credit missing in NOTICE.md"
 
-print("W1 + W1b + W1c + M1 regression checks passed")
+# 8. P1-B (W3) BarrierSkipper checks
+assert "SettleSkipper(" in close_body, "CommandList::Close must call SettleSkipper("
+assert "SettleSkipper(" in fail_body, "CommandList::Fail must call SettleSkipper("
+assert "SettleSkipper(" in dev_init_body, "Device::InitializeResource must call SettleSkipper("
+for tag in ('FlushWindow("copy");', 'FlushWindow("clear");', 'FlushWindow("query");', 'FlushWindow("tensor");'):
+    pos = cl_txt.find(tag)
+    assert pos >= 0, f"missing {tag} in xvk_commandlist.cpp"
+    assert "SettleSkipper(" in cl_txt[pos:pos + 160], f"missing SettleSkipper( after {tag}"
+
+print("W1 + W1b + W1c + M1 + W3 regression checks passed")
 PY

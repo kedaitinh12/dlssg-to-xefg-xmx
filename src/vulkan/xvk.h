@@ -282,4 +282,13 @@ OpticalComposeStats GetOpticalComposeStats(ID3D12Device* device);
 void SetOpticalComposeMeasureSuspended(ID3D12Device* device, bool off) noexcept;
 void SetDeltaWarpMeasureSuspended(ID3D12Device* device, bool off) noexcept;
 bool HasStockWarpFallback(ID3D12Device* device) noexcept;
+void SetSkipWaitsEnabled(ID3D12Device* device, bool on) noexcept;
+void SetSkipWaitsMeasureSuspended(ID3D12Device* device, bool off) noexcept;
+struct SkipWaitsStats
+{
+    bool active = false;
+    uint32_t lastAsked = 0;
+    uint32_t lastSkipped = 0;
+};
+SkipWaitsStats GetSkipWaitsStats(ID3D12Device* device) noexcept;
 }
