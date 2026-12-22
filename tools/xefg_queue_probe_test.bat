@@ -205,12 +205,11 @@ if "%INSTALLING%"=="yes" if "%ARMED%"=="no" echo  WARNING: the probe started ins
 if "%INSTALLSTALL%"=="yes" echo  WARNING: the probe install stalled for more than 1 s ^(see "queue_probe_install" in the log^).
 if "%INSTALLING%"=="no" if "%ARMED%"=="no" echo  WARNING: the probe never started. XEFG_QUEUE_PROBE did not reach the game, or FG never ran. Restart Steam and redo.
 if "%ARMED%"=="yes" if "%DONE%"=="no" echo  WARNING: the probe did not finish. Play at least 1 minute with frame generation ON and redo.
-if /i "%RUN%"=="run2_xefg_host" if "%HOST%"=="no" echo  WARNING: this was not host mode. Set OptiScaler FG Output = XeFG, Save, restart the game and redo.
 if /i "%RUN%"=="run1_dlssg" if "%HOST%"=="yes" echo  WARNING: this was host mode. Set OptiScaler FG Output = DLSSG, Save, restart the game and redo.
 if /i "%RUN%"=="run1_dlssg" if "%BUILDOK%"=="yes" if "%GRD_LINES%"=="0" echo  NOTE: no game_reads_done summary lines. Play at least 15 seconds with frame generation ON.
 if /i "%RUN%"=="run2_xefg_host" if "%HOST%"=="yes" if "%HRD_EL%"=="-" echo  NOTE: no host_reads_done line. Send the logs anyway.
 if "%OPTI%"=="not_found" echo  NOTE: OptiScaler.log not found. Please attach it yourself.
-if /i "%RUN%"=="run2_xefg_host" if not "%HOST%"=="yes" echo  WARNING: host mode did not attach. Check LoadAsiPlugins = true and that OptiScaler\plugins has dlssg_to_xefg_loader.asi from the mod package, then redo Run 2.
+if /i "%RUN%"=="run2_xefg_host" if not "%HOST%"=="yes" echo  WARNING: host mode did not attach. Check FG Output = XeFG ^(Save, restart^), LoadAsiPlugins = true, and OptiScaler\plugins\dlssg_to_xefg_loader.asi from the mod package, then redo Run 2.
 echo.
 echo  When you are done, press R, zip the "queue_probe_logs" folder and send it.
 pause

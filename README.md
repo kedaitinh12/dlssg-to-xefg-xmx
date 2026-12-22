@@ -107,16 +107,18 @@ tab and the log say why, in words; the reasons are listed in `src/vulkan/VulkanP
 
 The hooks add what the programs need to the game's `VkInstance` and `VkDevice` *when the game creates them*, so they have to be
 installed before that. OptiScaler loads a custom frame generation dll when the game asks for DLSS Frame Generation, which for a
-Vulkan game can be after the device exists. When that happens the log says so and the tab says *Unavailable*. For those games
-start the hooks earlier, with a copy of this dll as an OptiScaler plugin:
+Vulkan game can be after the device exists. When that happens the log says so and the tab says *Unavailable*. OptiScaler also
+never loads it when **FG Output = XeFG** (it uses Intel's `libxess_fg.dll` then), so the XeFG output host mode needs the same
+early start. Both come from the loader plugin in the package:
 
-1. Copy `dlssg_to_xefg_intel_is_better.dll` to OptiScaler's `plugins` folder and rename the copy to
-   `dlssg_to_xefg_intel_is_better.asi`. (It is this dll under another extension, not MFG-Unlocker's file.)
-2. Set `LoadAsiPlugins = true` under `[Plugins]` in `OptiScaler.ini`.
+1. Keep `plugins\dlssg_to_xefg_loader.asi` from the package in OptiScaler's `plugins` folder.
+2. Set `LoadAsiPlugins = true` under `[Plugins]` in `OptiScaler.ini` (or in the menu) and save.
 
-OptiScaler then loads the copy when it starts and calls its `InitializeASI`. The copy loads the real dll from
-`custom\<name>\dlssg\dlssg_to_xefg_intel_is_better.dll` and starts its hooks; it has no tab, settings or models of its own. Keep
-both copies the same build. A game that creates its device after OptiScaler loaded the dll needs none of this.
+OptiScaler then loads the loader when it starts. The loader finds the dll in `custom\<name>\dlssg` (a renamed folder or dll is
+found too; the log names the one it picked), loads it, and starts its Vulkan hooks and the XeFG host. With FG Output = XeFG it
+also forwards OptiScaler's `OptiPluginInit` to the dll, so the tab and settings are there; in the other modes OptiScaler loads the
+dll itself and the loader stays out of the way. The log of a run where it worked has `[EarlyLoader]` lines. A game that creates
+its device after OptiScaler loaded the dll, with an FG Output other than XeFG, needs none of this.
 
 `XEFG_VULKAN_HOOKS=0` in the environment, `VulkanHooks = false` in `[Plugin.<name>]` of `OptiScaler.ini` (the dll's own section, see
 [OptiScaler menu](#optiscaler-menu)) or the tab's **Vulkan hooks** checkbox leave the game's Vulkan device alone. The hooks only change what a game's Vulkan instance and device
