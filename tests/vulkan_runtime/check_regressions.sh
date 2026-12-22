@@ -1308,5 +1308,26 @@ notice_txt = (root / "NOTICE.md").read_text(encoding="utf-8")
 assert "4/1023" in notice_txt
 assert "max 1/1023" not in notice_txt.lower()
 
-print("W1 + W1b + W1c DeltaWarp/OpticalCompose regression checks passed")
+# 7. M1 per-feature measurement checks
+fm_cpp = (root / "src/Timing/FeatureMeasure.cpp").read_text(encoding="utf-8")
+suspend_true_hits = []
+for src_file in sorted((root / "src").rglob("*")):
+    if src_file.is_file() and src_file.suffix in (".h", ".hpp", ".cpp", ".inl"):
+        txt = src_file.read_text(encoding="utf-8", errors="ignore")
+        for num, line in enumerate(txt.splitlines(), 1):
+            if "suspend(true)" in line and not line.lstrip().startswith("//"):
+                suspend_true_hits.append(f"{src_file.relative_to(root)}:{num}")
+assert len(suspend_true_hits) == 1 and suspend_true_hits[0].startswith("src/Timing/FeatureMeasure.cpp:"), (
+    f"M1: suspend(true) must exist in exactly one place in FeatureMeasure.cpp, found: {suspend_true_hits}"
+)
+
+bat_bytes = (root / "tools/xefg_measure_test.bat").read_bytes()
+assert b"\r\n" in bat_bytes and b"\n" not in bat_bytes.replace(b"\r\n", b""), (
+    "M1: tools/xefg_measure_test.bat must use CRLF line endings"
+)
+fg_txt = (root / "src/FrameGenerator.cpp").read_text(encoding="utf-8")
+assert "dlssg_to_xefg_ab.txt" in fg_txt and "FormatAbSummaryCsv" in fg_txt, "M1 must preserve route A/B"
+assert "M1 In-Game Feature Measurement" in notice_txt, "M1 Delta-FG credit missing in NOTICE.md"
+
+print("W1 + W1b + W1c + M1 regression checks passed")
 PY

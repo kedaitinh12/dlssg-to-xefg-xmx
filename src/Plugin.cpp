@@ -22,6 +22,7 @@
 #include "VulkanPrograms.h"
 #include "VulkanProvider.h"
 #include "VulkanRuntime.h"
+#include "Timing/FeatureMeasure.h"
 #include "XeFG.h"
 #include "host/XeFgHost.h"
 #include "pacing/HostPresentWait.h"
@@ -1608,6 +1609,61 @@ namespace
 				Log::SetCrashMiniDumpEnabled(crashDump);
 				api->SetBool(self, "CrashMiniDump", crashDump);
 				NotifySettingChanged(NoticeKind::LiveSaved, "Crash minidump");
+			}
+
+			{
+				const auto mSt = xefg_measure::GetUiStatus();
+				if (mSt.running)
+				{
+					if (api->Button("Stop##FeatureMeasure"))
+						xefg_measure::StopFromMenu();
+					api->SameLine();
+					if (mSt.inDelay)
+					{
+						char buf[96]{};
+						std::snprintf(buf, sizeof(buf), "Starting in %.0fs... (close menu, stand still)", mSt.delayRemainingSec);
+						api->Text(buf);
+					}
+					else
+					{
+						char buf[128]{};
+						std::snprintf(buf, sizeof(buf), "Measuring %s (%.0f%%)",
+							mSt.activeFeature.empty() ? "..." : mSt.activeFeature.c_str(),
+							mSt.progress01 * 100.0);
+						api->Text(buf);
+					}
+				}
+				else
+				{
+					ScopedDisable dis(mSt.routeAbBlocking);
+					if (api->Button("Measure features (about 1 minute)##FeatureMeasure"))
+						xefg_measure::StartFromMenu();
+				}
+				HelpMarker(mSt.routeAbBlocking
+					? "Disabled while route A/B (dlssg_to_xefg_ab.txt) is active."
+					: "Measures each active feature in-game (off-on-on-off, 16 pairs).\n"
+					  "Starts after a 5-second countdown so you can close the menu.\n"
+					  "Stand still and turn OFF V-Sync and any FPS cap.\n"
+					  "Results are written to dlssg_to_xefg_measure_result.txt.");
+
+				for (const auto& r : mSt.results)
+				{
+					char line[256]{};
+					if (r.status == "ok")
+					{
+						std::snprintf(line, sizeof(line), "%s: %+.3f +/- %.3f ms (%s)%s",
+							r.name.c_str(), r.deltaMs, r.stderrMs,
+							xefg_ab::FeatureVerdict(r),
+							r.possibleFpsCap ? " [possible FPS cap]" : "");
+					}
+					else
+					{
+						std::snprintf(line, sizeof(line), "%s: %s (%s)",
+							r.name.c_str(), r.status.c_str(),
+							r.reason.empty() ? "-" : r.reason.c_str());
+					}
+					api->Text(line);
+				}
 			}
 			HelpMarker("Off by default. Writes a compact .dmp next to the mod on unhandled crash,\n"
 					   "DX12 TDR/DRED, or in-flight hang (or set XEFG_CRASH_MINIDUMP=1).\n"

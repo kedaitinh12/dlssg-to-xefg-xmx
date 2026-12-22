@@ -289,6 +289,20 @@ SHA-256, all 16 kernels) and that the two routes' layer tables agree, `build.yml
    unavailable, the line `Vulkan tensor cores: unavailable, <reason>` is the thing to send, with the `Vulkan device … prepared for XeFG`
    line (it says whether the device got the NVX extensions), the `Vulkan XeMFG ready` line and any `cuda_vk_fallback` lines.
 
+## Measuring features in-game (M1)
+
+To measure the real-frame time impact of each active feature (`overlap`, `optical_compose`, `rewritten_warp`) using
+paired off–on–on–off ABBA blocks:
+
+1. **Turn OFF V-Sync and any FPS cap** (in-game, driver, or RTSS). When the frame rate is capped, the measured delta is
+   meaningless and the result file flags `fps_cap=1`.
+2. Either click **Measure features (about 1 minute)** in the overlay **Diagnostics** section (5-second countdown to close
+   the menu), or run `tools/xefg_measure_test.bat` next to the DLL before launching the game (`rewritten_warp` requires
+   the config file created by the `.bat` so both stock and rewritten 7423 pipelines are prepared at startup).
+3. Load into a scene and **stand still** for about 1 minute. Results are written incrementally to
+   `dlssg_to_xefg_measure_result.txt` next to the DLL (and logged); run the `.bat` a second time to print the results
+   and remove `dlssg_to_xefg_measure.txt`.
+
 ## Credits
 
 The port in `src/MfgPort/` and `src/MfgKernels.cpp` is from [MFG-Unlocker](https://github.com/dashdogy/MFG-Unlocker),
