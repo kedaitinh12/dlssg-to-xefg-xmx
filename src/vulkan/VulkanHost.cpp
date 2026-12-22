@@ -1623,7 +1623,10 @@ namespace
 				if (supported.features.shaderStorageImageReadWithoutFormat)
 					edit->Raise(f2->features.shaderStorageImageReadWithoutFormat);
 				if (supported.features.shaderStorageImageWriteWithoutFormat)
+				{
 					edit->Raise(f2->features.shaderStorageImageWriteWithoutFormat);
+					edit->record.storageImageWriteWithoutFormat = true;
+				}
 			}
 			else
 			{
@@ -1634,7 +1637,10 @@ namespace
 				if (supported.features.shaderStorageImageReadWithoutFormat)
 					edit->features10.shaderStorageImageReadWithoutFormat = VK_TRUE;
 				if (supported.features.shaderStorageImageWriteWithoutFormat)
+				{
 					edit->features10.shaderStorageImageWriteWithoutFormat = VK_TRUE;
+					edit->record.storageImageWriteWithoutFormat = true;
+				}
 				edit->info.pEnabledFeatures = &edit->features10;
 			}
 

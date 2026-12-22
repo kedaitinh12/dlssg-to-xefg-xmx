@@ -228,6 +228,7 @@ struct Program
     std::vector<uint32_t> spirv;
     std::vector<ProgramBinding> bindings;
     uint32_t pushConstantBytes = 0;
+    bool isDeltaWarp = false;
 };
 // The embedded set (RCDATA): a program's SPIR-V is read and its SHA-256 verified on first use.
 class ProgramSet
@@ -245,6 +246,8 @@ public:
     bool FindDotKernelLanes(const std::string& spvSha256, uint32_t& outLanes);
     bool ReadDotVariant(const std::string& variantName, std::vector<uint32_t>& outSpv,
                         std::vector<uint8_t>& outRs, uint32_t& outLanes);
+    bool InstallDeltaWarpFromDisk(std::string& outReason);
+    bool RemoveOverride(const std::string& dxilSha);
     size_t Size() const { return index_.size(); }
 private:
     struct DotVariantEntry
@@ -261,6 +264,7 @@ private:
     std::unordered_map<std::string, size_t> index_;              // DXIL SHA-256 -> embedded row
     std::vector<std::pair<std::string, std::string>> dynamicAliases_; // runtime DXIL replacement SHA-256 -> native Intel SHA-256
     std::unordered_map<std::string, std::unique_ptr<Program>> overridePrograms_; // optional SPIR-V overrides keyed by native DXIL SHA-256
+    std::vector<std::unique_ptr<Program>> retiredOverrides_; // keeps removed overrides alive until ~ProgramSet
     std::unordered_map<std::string, std::unique_ptr<Program>> loaded_;
     std::unique_ptr<Program> flowUpProgram_;
     bool dp4aPayloadReady_ = false;
@@ -720,6 +724,8 @@ public:
     const VkPhysicalDeviceSubgroupSizeControlProperties& subgroupSizeProps() const noexcept { return subgroupSizeProps_; }
     xefg_dp4a_perf::DotSupportLevel DotSupport(uint32_t* outWaveSize = nullptr) const noexcept;
     const char* DotSupportReason() const noexcept;
+    bool IsDeltaWarpActive() const noexcept { return deltaWarpActive_.load(std::memory_order_acquire); }
+    std::string DeltaWarpReason() const;
     VulkanDp4aPolicy::SelfTestState DotSelfTestState() const noexcept;
     ProgramSet& programs() noexcept { return programs_; }
     const ProgramSet& programs() const noexcept { return programs_; }
@@ -889,6 +895,7 @@ public:
 private:
     void WaiterThread();
     void InitDotSupportAndSelfTest(VkQueue selfTestQueue);
+    void InitDeltaWarpOverride();
     bool RunDotSelfTestSync(VkQueue queue, uint32_t waveSize,
                             const std::vector<uint32_t>& convSpv, const std::vector<uint8_t>& convRs,
                             const std::vector<uint32_t>& unetSpv, const std::vector<uint8_t>& unetRs,
@@ -947,6 +954,12 @@ private:
     VkPhysicalDeviceSubgroupSizeControlProperties subgroupSizeProps_{};
     VulkanDp4aPolicy::VulkanDotSupportDecision dotBaseDecision_{};
     std::atomic<uint8_t> dotSelfTestState_{static_cast<uint8_t>(VulkanDp4aPolicy::SelfTestState::NotRun)};
+    uint32_t driverId_ = 0u;
+    bool storageImageWriteWithoutFormatEnabled_ = false;
+    bool rewrittenWarpEnabled_ = true;
+    std::atomic<bool> deltaWarpActive_{false};
+    mutable std::mutex deltaWarpMutex_;
+    std::string deltaWarpReason_ = "not_initialized";
 
     // vkprov.1: recorded mode. One queue-less slot carries the progress timeline; each ended recording is an epoch
     // whose event, set by the GPU at the end of the caller's command buffer, moves the timeline to its value.

@@ -200,15 +200,20 @@ HRESULT Device::Init(const DeviceDesc& desc)
         int(vk_.vkQueueNotifyOutOfBandNV != nullptr), int(presentIds_), int(vk_.vkAntiLagUpdateAMD != nullptr));
 
     subgroupSizeProps_ = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES};
+    VkPhysicalDeviceDriverProperties driverProps{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES, &subgroupSizeProps_};
     VkPhysicalDeviceShaderIntegerDotProductProperties dotProps{
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_PROPERTIES, &subgroupSizeProps_};
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_PROPERTIES, &driverProps};
     VkPhysicalDeviceIDProperties id{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES, &dotProps};
     VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &id};
     vk_.vkGetPhysicalDeviceProperties2(physical_, &properties);
     properties_ = properties.properties;
+    driverId_ = static_cast<uint32_t>(driverProps.driverID);
     dot4x8SignedAccel_ = (dotProps.integerDotProduct4x8BitPackedSignedAccelerated == VK_TRUE);
     subgroupSizeControlEnabled_ = desc.subgroupSizeControlEnabled;
     computeFullSubgroupsEnabled_ = desc.computeFullSubgroupsEnabled;
+    storageImageWriteWithoutFormatEnabled_ = desc.storageImageWriteWithoutFormatEnabled;
+    rewrittenWarpEnabled_ = desc.rewrittenWarpEnabled;
     if (!id.deviceLUIDValid) { Log("physical device has no LUID"); return E_FAIL; }
     memcpy(&luid_, id.deviceLUID, sizeof(LUID));
     vk_.vkGetPhysicalDeviceMemoryProperties(physical_, &memory_);
@@ -982,7 +987,25 @@ HRESULT STDMETHODCALLTYPE Device::CreateComputePipelineState(const D3D12_COMPUTE
         if ((sLoggedFlowKinds.fetch_or(bit, std::memory_order_relaxed) & bit) == 0u)
             Log("vk_flow_shader_set kind=%u bytes=%zu", static_cast<unsigned>(flowKind), desc->CS.BytecodeLength);
     }
-    const HRESULT hr = pso->Init(rootSignature, *program);
+    HRESULT hr = pso->Init(rootSignature, *program);
+    if (FAILED(hr) && program->isDeltaWarp) {
+        programs_.RemoveOverride(VulkanPolicy::kDeltaWarpDxilSha256);
+        const bool wasActive = deltaWarpActive_.exchange(false, std::memory_order_acq_rel);
+        {
+            std::lock_guard lock(deltaWarpMutex_);
+            deltaWarpReason_ = "pipeline_failed";
+        }
+        if (wasActive)
+            Log("delta_warp {\"state\":\"off\",\"reason\":\"pipeline_failed\",\"program\":7423}");
+        if (const Program* stockProgram = programs_.FindForRoot(sha, rootSignature->layout());
+            stockProgram && !stockProgram->isDeltaWarp) {
+            pso->Release();
+            pso = new PipelineState(this);
+            pso->SetTensorLayer(xefg_cuda::LayerForSha256(sha));
+            pso->SetFlowKind(flowKind);
+            hr = pso->Init(rootSignature, *stockProgram);
+        }
+    }
     if (SUCCEEDED(hr) && flowKind == FallbackFlowScale::ShaderKind::FlowUp) {
         const Program* flowUpProg = programs_.FlowUpProgram();
         auto flowUpPso = flowUpProg ? std::make_unique<PipelineState>(this) : nullptr;
@@ -1690,6 +1713,62 @@ const char* Device::DotSupportReason() const noexcept
     return dotBaseDecision_.reason ? dotBaseDecision_.reason : "none";
 }
 
+std::string Device::DeltaWarpReason() const
+{
+    std::lock_guard lock(deltaWarpMutex_);
+    return deltaWarpReason_;
+}
+
+void Device::InitDeltaWarpOverride()
+{
+    std::string envStorage;
+    const auto envOpt = ReadAsciiEnv(L"XEFG_DELTA_WARP", envStorage);
+
+    VulkanPolicy::DeltaWarpGateInput gateIn{};
+    gateIn.vendorId = properties_.vendorID;
+    gateIn.driverId = driverId_;
+    gateIn.apiVersion = properties_.apiVersion;
+    gateIn.maxPushConstantsSize = properties_.limits.maxPushConstantsSize;
+    gateIn.storageImageWriteWithoutFormat = storageImageWriteWithoutFormatEnabled_;
+    gateIn.minSubgroupSize = subgroupSizeProps_.minSubgroupSize;
+    gateIn.maxSubgroupSize = subgroupSizeProps_.maxSubgroupSize;
+    gateIn.requiredSubgroupComputeStage =
+        (subgroupSizeProps_.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0;
+    gateIn.dotPreferred = (dotBaseDecision_.level == xefg_dp4a_perf::DotSupportLevel::Preferred);
+    gateIn.iniEnabled = rewrittenWarpEnabled_;
+    gateIn.envOverride = envOpt ? envStorage.c_str() : nullptr;
+
+    const auto decision = VulkanPolicy::ResolveDeltaWarpGate(gateIn);
+    if (!decision.enabled) {
+        deltaWarpActive_.store(false, std::memory_order_release);
+        {
+            std::lock_guard lock(deltaWarpMutex_);
+            deltaWarpReason_ = decision.reason ? decision.reason : "unknown";
+        }
+        Log("delta_warp {\"state\":\"off\",\"reason\":\"%s\",\"program\":7423}",
+            decision.reason ? decision.reason : "unknown");
+        return;
+    }
+
+    std::string installReason;
+    if (programs_.InstallDeltaWarpFromDisk(installReason)) {
+        deltaWarpActive_.store(true, std::memory_order_release);
+        {
+            std::lock_guard lock(deltaWarpMutex_);
+            deltaWarpReason_ = "ok";
+        }
+        Log("delta_warp {\"state\":\"on\",\"reason\":\"ok\",\"program\":7423}");
+    } else {
+        deltaWarpActive_.store(false, std::memory_order_release);
+        {
+            std::lock_guard lock(deltaWarpMutex_);
+            deltaWarpReason_ = installReason;
+        }
+        Log("delta_warp {\"state\":\"off\",\"reason\":\"%s\",\"program\":7423}",
+            installReason.c_str());
+    }
+}
+
 VulkanDp4aPolicy::SelfTestState Device::DotSelfTestState() const noexcept
 {
     return static_cast<VulkanDp4aPolicy::SelfTestState>(dotSelfTestState_.load(std::memory_order_acquire));
@@ -2134,6 +2213,7 @@ void Device::InitDotSupportAndSelfTest(VkQueue selfTestQueue)
     in.waveEnv = ReadAsciiEnv(L"DLSSG_TO_XEFG_DOT_WAVE", waveStorage);
 
     dotBaseDecision_ = VulkanDp4aPolicy::ResolveVulkanDotSupport(in);
+    InitDeltaWarpOverride();
     if (dotBaseDecision_.level == xefg_dp4a_perf::DotSupportLevel::None) {
         Log("vk_dot_kernel \"state\":\"skipped\",\"reason\":\"%s\",\"payload\":\"%s\"",
             dotBaseDecision_.reason, programs_.Dp4aPayloadReason().c_str());
@@ -2215,5 +2295,17 @@ bool HasDotPayload(ID3D12Device* device) noexcept
 {
     auto* own = Own<Device>(device);
     return own && own->HasDotPayload();
+}
+
+bool IsDeltaWarpActive(ID3D12Device* device) noexcept
+{
+    auto* own = Own<Device>(device);
+    return own && own->IsDeltaWarpActive();
+}
+
+std::string DeltaWarpReason(ID3D12Device* device)
+{
+    auto* own = Own<Device>(device);
+    return own ? own->DeltaWarpReason() : std::string("no_device");
 }
 } // namespace xvk

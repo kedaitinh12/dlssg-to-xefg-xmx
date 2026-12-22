@@ -204,6 +204,7 @@ namespace
 	std::string gModelName;
 	std::string gTensorReason = "not_attempted";
 	std::string gCoopReason = "not_attempted";
+	Microsoft::WRL::ComPtr<ID3D12Device> gStatusXvkDevice;
 
 	// The route is replacing layers: installed, and the CUDA path selected with the ported model (ApplyTensorGate)
 	std::atomic_bool gTensorGate = false;
@@ -490,6 +491,7 @@ namespace
 		gDeviceReason = d.reason;
 		gTensorReason = d.tensorReason;
 		gCoopReason = d.coopReason;
+		gStatusXvkDevice = d.d3d;
 	}
 
 	void SetModelName(int32_t model)
@@ -1235,6 +1237,8 @@ namespace
 		desc.pipelineExecutableProperties = record.pipelineExecutableProperties;
 		desc.subgroupSizeControlEnabled = record.coopSubgroupSizeControl;
 		desc.computeFullSubgroupsEnabled = record.coopComputeFullSubgroups;
+		desc.storageImageWriteWithoutFormatEnabled = record.storageImageWriteWithoutFormat;
+		desc.rewrittenWarpEnabled = Plugin::options.rewrittenWarp.load(std::memory_order_relaxed);
 
 		if (FAILED(xvk::CreateDevice(desc, IID_PPV_ARGS(&d.d3d))) || !d.d3d)
 		{
@@ -4077,6 +4081,10 @@ void VulkanRuntime::AbandonInstance(const void* instance) noexcept
 				Log::Info("Vulkan: VkInstance destroyed; abandoning tracked VkDevice so teardown skips dead ICD calls");
 			if (gDevice.d3d)
 				xvk::AbandonDevice(gDevice.d3d.Get());
+			{
+				std::scoped_lock statusLock(gStatusMutex);
+				gStatusXvkDevice.Reset();
+			}
 		}
 	}
 	catch (...)
@@ -4166,5 +4174,22 @@ VulkanRuntime::CoopMatrixStatus VulkanRuntime::GetCoopMatrixStatus()
 		status.reason = gCoopReason;
 	}
 
+	return status;
+}
+
+VulkanRuntime::DeltaWarpStatus VulkanRuntime::GetDeltaWarpStatus()
+{
+	Microsoft::WRL::ComPtr<ID3D12Device> dev;
+	{
+		std::scoped_lock lock(gStatusMutex);
+		dev = gStatusXvkDevice;
+	}
+	if (!dev)
+		return {};
+
+	DeltaWarpStatus status;
+	status.evaluated = true;
+	status.active = xvk::IsDeltaWarpActive(dev.Get());
+	status.reason = xvk::DeltaWarpReason(dev.Get());
 	return status;
 }

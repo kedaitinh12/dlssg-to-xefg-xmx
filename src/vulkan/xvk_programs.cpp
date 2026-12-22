@@ -459,6 +459,108 @@ void ProgramSet::LoadDp4aManifest()
     }
 }
 
+bool ProgramSet::InstallDeltaWarpFromDisk(std::string& outReason)
+{
+    outReason = "missing_manifest";
+    try {
+        const auto programsDir = MfgKernels::ProgramsDirectory();
+        std::filesystem::path deltaDir = programsDir / "vulkan" / "delta_fg";
+        std::filesystem::path manifestPath = deltaDir / "manifest.json";
+        std::vector<uint8_t> manifestBytes;
+        if (!ReadFileBytes(manifestPath, 64u * 1024u, manifestBytes)) {
+            deltaDir = programsDir / "delta_fg";
+            manifestPath = deltaDir / "manifest.json";
+            if (!ReadFileBytes(manifestPath, 64u * 1024u, manifestBytes)) {
+                outReason = "missing_manifest";
+                return false;
+            }
+        }
+
+        VulkanPolicy::DeltaWarpManifest manifest;
+        if (!VulkanPolicy::ParseDeltaWarpManifestJson(
+                std::string_view(reinterpret_cast<const char*>(manifestBytes.data()), manifestBytes.size()),
+                manifest)) {
+            outReason = "manifest_invalid";
+            return false;
+        }
+
+        std::vector<uint8_t> spvBytes;
+        if (!ReadFileBytes(deltaDir / manifest.spvFile, 2u * 1024u * 1024u, spvBytes)) {
+            outReason = "missing_spv";
+            return false;
+        }
+        if (spvBytes.size() != manifest.bytes || (spvBytes.size() % 4u) != 0u) {
+            outReason = "spv_size_mismatch";
+            return false;
+        }
+        std::vector<uint32_t> words(spvBytes.size() / 4u);
+        memcpy(words.data(), spvBytes.data(), spvBytes.size());
+        if (!VulkanPolicy::IsValidSpirvBlob(spvBytes.size(), words[0])) {
+            outReason = "invalid_spv";
+            return false;
+        }
+        if (Sha256(spvBytes.data(), spvBytes.size()) != manifest.spvSha256) {
+            outReason = "sha256_mismatch";
+            return false;
+        }
+
+        std::lock_guard lock(mutex_);
+        const std::string key(VulkanPolicy::kDeltaWarpDxilSha256);
+        auto rowIt = index_.find(key);
+        if (rowIt == index_.end()) {
+            outReason = "missing_program_7423";
+            return false;
+        }
+        const auto& set = VulkanPrograms::Installed();
+        if (!set.Usable() || rowIt->second >= set.programs.size()) {
+            outReason = "missing_program_7423";
+            return false;
+        }
+        const auto& asset = set.programs[rowIt->second];
+        if (asset.id != VulkanPolicy::kDeltaWarpProgramId ||
+            asset.pushBytes != VulkanPolicy::kDeltaWarpPushConstantBytes) {
+            outReason = "program_7423_mismatch";
+            return false;
+        }
+
+        auto prog = std::make_unique<Program>();
+        prog->sha256 = key;
+        prog->spirv = std::move(words);
+        prog->pushConstantBytes = asset.pushBytes;
+        prog->isDeltaWarp = true;
+        static constexpr VkDescriptorType types[] = {
+            VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+            VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+            VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+            VK_DESCRIPTOR_TYPE_SAMPLER,
+        };
+        for (const auto& b : asset.bindingRows)
+            prog->bindings.push_back({b.binding, types[static_cast<size_t>(b.type)]});
+
+        if (auto prev = overridePrograms_.find(key); prev != overridePrograms_.end() && prev->second)
+            retiredOverrides_.push_back(std::move(prev->second));
+        overridePrograms_[key] = std::move(prog);
+        outReason = "ok";
+        return true;
+    } catch (...) {
+        outReason = "exception";
+        return false;
+    }
+}
+
+bool ProgramSet::RemoveOverride(const std::string& dxilSha)
+{
+    std::lock_guard lock(mutex_);
+    auto it = overridePrograms_.find(dxilSha);
+    if (it == overridePrograms_.end())
+        return false;
+    if (it->second)
+        retiredOverrides_.push_back(std::move(it->second));
+    overridePrograms_.erase(it);
+    return true;
+}
+
 bool ProgramSet::FindDotKernelLanes(const std::string& spvSha256, uint32_t& outLanes)
 {
     std::lock_guard lock(mutex_);

@@ -1,0 +1,51 @@
+{
+  "program": 7423,
+  "dxil_sha256": "4d0dee8aaa33801a863bd9b531a6713e770d33d2168dbf9dcb7d06ef31301b26",
+  "spv_file": "DeltaWarp7423.spv",
+  "spv_sha256": "e61015d89603693def57f0806b244b676ef177a4ab5512be5824715cbbd9698f",
+  "bytes": 80996,
+  "push_constant_bytes": 204,
+  "local_size": "8x16x1",
+  "source_repo": "Valarck82/Delta-FG",
+  "source_commit": "e8aaf00",
+  "defines": [
+    "OPTICAL"
+  ],
+  "fma_no_contraction_count": 14,
+  "binding_remap": {
+    "0": 0,
+    "2": 2,
+    "3": 3,
+    "4": 4,
+    "5": 5,
+    "6": 6,
+    "8": 8,
+    "20": 64,
+    "21": 65,
+    "22": 66,
+    "23": 67,
+    "24": 68,
+    "30": 192,
+    "41": 130,
+    "42": 131,
+    "43": 132
+  },
+  "bindings": [
+    0,
+    2,
+    3,
+    4,
+    5,
+    6,
+    8,
+    64,
+    65,
+    66,
+    67,
+    68,
+    130,
+    131,
+    132,
+    192
+  ]
+}

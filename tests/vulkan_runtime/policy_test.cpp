@@ -4,6 +4,7 @@
 // (xess/ngx_provider_policy.h and xess/standalone_policy.h) and from the formats' registry values, not computed from the
 // header's code.
 #include "vulkan/VulkanPolicy.h"
+#include <fstream>
 #include "HudTierPolicy.h"
 #include "HwSpin.h"
 #include "ShutdownAdmission.h"
@@ -9943,6 +9944,184 @@ int main()
 			const auto badCmp = CompareOutput(mutated.data(), mutated.size(), tc.expectedOut);
 			CHECK(!badCmp.ok && badCmp.mismatches == 1u && badCmp.firstMismatchWord == 28u);
 		}
+	}
+
+
+	// W1: DeltaWarp (program 7423) 16-binding map, manifest SHA-256 verification, gate truth table & UI labels
+	{
+		using namespace VulkanPolicy;
+
+		// 1. Exact 16-binding remap table
+		CHECK(kDeltaWarpProgramId == 7423u);
+		CHECK(kDeltaWarpPushConstantBytes == 204u);
+		CHECK(std::string_view(kDeltaWarpDxilSha256) == "4d0dee8aaa33801a863bd9b531a6713e770d33d2168dbf9dcb7d06ef31301b26");
+		CHECK(kDeltaWarpBindingMap.size() == 16u);
+		static constexpr uint32_t kExpectedFork[16] = {
+			0u, 2u, 3u, 4u, 5u, 6u, 8u, 64u, 65u, 66u, 67u, 68u, 130u, 131u, 132u, 192u
+		};
+		std::array<uint32_t, 16> mappedFork{};
+		for (size_t i = 0; i < 16u; ++i) mappedFork[i] = kDeltaWarpBindingMap[i].forkBinding;
+		std::sort(mappedFork.begin(), mappedFork.end());
+		for (size_t i = 0; i < 16u; ++i) CHECK(mappedFork[i] == kExpectedFork[i]);
+
+		// 2. Real third_party/delta_fg/manifest.json and DeltaWarp7423.spv SHA-256 verification
+		{
+			std::ifstream mf("../../third_party/delta_fg/manifest.json", std::ios::binary);
+			CHECK(mf.good());
+			std::string mfText((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
+			DeltaWarpManifest parsed{};
+			CHECK(ParseDeltaWarpManifestJson(mfText, parsed));
+			CHECK(parsed.valid && parsed.program == 7423u && parsed.pushConstantBytes == 204u);
+			CHECK(parsed.spvFile == "DeltaWarp7423.spv");
+
+			std::ifstream sf("../../third_party/delta_fg/" + parsed.spvFile, std::ios::binary);
+			CHECK(sf.good());
+			std::vector<uint8_t> spvBytes((std::istreambuf_iterator<char>(sf)), std::istreambuf_iterator<char>());
+			CHECK(spvBytes.size() == parsed.bytes);
+			uint32_t magic = 0u;
+			if (spvBytes.size() >= 4u) std::memcpy(&magic, spvBytes.data(), 4u);
+			CHECK(IsValidSpirvBlob(spvBytes.size(), magic));
+
+			auto sha256Hex = [](const uint8_t* data, size_t len) -> std::string {
+				static constexpr uint32_t k[64] = {
+					0x428a2f98u,0x71374491u,0xb5c0fbcfu,0xe9b5dba5u,0x3956c25bu,0x59f111f1u,0x923f82a4u,0xab1c5ed5u,
+					0xd807aa98u,0x12835b01u,0x243185beu,0x550c7dc3u,0x72be5d74u,0x80deb1feu,0x9bdc06a7u,0xc19bf174u,
+					0xe49b69c1u,0xefbe4786u,0x0fc19dc6u,0x240ca1ccu,0x2de92c6fu,0x4a7484aau,0x5cb0a9dcu,0x76f988dau,
+					0x983e5152u,0xa831c66du,0xb00327c8u,0xbf597fc7u,0xc6e00bf3u,0xd5a79147u,0x06ca6351u,0x14292967u,
+					0x27b70a85u,0x2e1b2138u,0x4d2c6dfcu,0x53380d13u,0x650a7354u,0x766a0abbu,0x81c2c92eu,0x92722c85u,
+					0xa2bfe8a1u,0xa81a664bu,0xc24b8b70u,0xc76c51a3u,0xd192e819u,0xd6990624u,0xf40e3585u,0x106aa070u,
+					0x19a4c116u,0x1e376c08u,0x2748774cu,0x34b0bcb5u,0x391c0cb3u,0x4ed8aa4au,0x5b9cca4fu,0x682e6ff3u,
+					0x748f82eeu,0x78a5636fu,0x84c87814u,0x8cc70208u,0x90befffau,0xa4506cebu,0xbef9a3f7u,0xc67178f2u
+				};
+				auto rotr = [](uint32_t x, uint32_t n) { return (x >> n) | (x << (32u - n)); };
+				uint32_t h[8] = {
+					0x6a09e667u,0xbb67ae85u,0x3c6ef372u,0xa54ff53au,
+					0x510e527fu,0x9b05688cu,0x1f83d9abu,0x5be0cd19u
+				};
+				std::vector<uint8_t> msg(data, data + len);
+				msg.push_back(0x80u);
+				while ((msg.size() % 64u) != 56u) msg.push_back(0u);
+				const uint64_t bitLen = uint64_t(len) * 8u;
+				for (int i = 7; i >= 0; --i) msg.push_back(uint8_t((bitLen >> (i * 8)) & 0xFFu));
+				for (size_t off = 0; off < msg.size(); off += 64u) {
+					uint32_t w[64];
+					for (int i = 0; i < 16; ++i)
+						w[i] = (uint32_t(msg[off + i*4]) << 24) | (uint32_t(msg[off + i*4 + 1]) << 16) |
+						       (uint32_t(msg[off + i*4 + 2]) << 8) | uint32_t(msg[off + i*4 + 3]);
+					for (int i = 16; i < 64; ++i) {
+						uint32_t s0 = rotr(w[i-15], 7) ^ rotr(w[i-15], 18) ^ (w[i-15] >> 3);
+						uint32_t s1 = rotr(w[i-2], 17) ^ rotr(w[i-2], 19) ^ (w[i-2] >> 10);
+						w[i] = w[i-16] + s0 + w[i-7] + s1;
+					}
+					uint32_t a=h[0],b=h[1],c=h[2],d=h[3],e=h[4],f=h[5],g=h[6],hh=h[7];
+					for (int i = 0; i < 64; ++i) {
+						uint32_t S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+						uint32_t ch = (e & f) ^ ((~e) & g);
+						uint32_t t1 = hh + S1 + ch + k[i] + w[i];
+						uint32_t S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+						uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+						uint32_t t2 = S0 + maj;
+						hh = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+					}
+					h[0]+=a; h[1]+=b; h[2]+=c; h[3]+=d; h[4]+=e; h[5]+=f; h[6]+=g; h[7]+=hh;
+				}
+				static constexpr char hex[] = "0123456789abcdef";
+				std::string out; out.reserve(64);
+				for (uint32_t v : h)
+					for (int i = 7; i >= 0; --i) out.push_back(hex[(v >> (i * 4)) & 0xFu]);
+				return out;
+			};
+			CHECK(sha256Hex(spvBytes.data(), spvBytes.size()) == parsed.spvSha256);
+
+			// Malformed / tampered manifests fail closed
+			DeltaWarpManifest bad{};
+			CHECK(!ParseDeltaWarpManifestJson("{}", bad));
+			CHECK(!ParseDeltaWarpManifestJson(R"({"program":7417,"dxil_sha256":"4d0dee8aaa33801a863bd9b531a6713e770d33d2168dbf9dcb7d06ef31301b26","spv_file":"DeltaWarp7423.spv","spv_sha256":"0000000000000000000000000000000000000000000000000000000000000000","bytes":80,"push_constant_bytes":204})", bad));
+			CHECK(!ParseDeltaWarpManifestJson(R"({"program":7423,"dxil_sha256":"4d0dee8aaa33801a863bd9b531a6713e770d33d2168dbf9dcb7d06ef31301b26","spv_file":"../escape.spv","spv_sha256":"0000000000000000000000000000000000000000000000000000000000000000","bytes":80,"push_constant_bytes":204})", bad));
+		}
+
+		// 3. Gate truth table
+		DeltaWarpGateInput base{};
+		base.vendorId = 0x1002u;
+		base.driverId = kDeltaWarpDriverMesaRadv;
+		base.apiVersion = kDeltaWarpMinApiVersion;
+		base.maxPushConstantsSize = 256u;
+		base.storageImageWriteWithoutFormat = true;
+		base.minSubgroupSize = 32u;
+		base.maxSubgroupSize = 64u;
+		base.requiredSubgroupComputeStage = true;
+		base.dotPreferred = true;
+		base.iniEnabled = true;
+		base.envOverride = nullptr;
+
+		{
+			const auto d = ResolveDeltaWarpGate(base);
+			CHECK(d.enabled && std::string_view(d.reason) == "ok");
+		}
+		{
+			auto in = base; in.envOverride = "0";
+			const auto d = ResolveDeltaWarpGate(in);
+			CHECK(!d.enabled && std::string_view(d.reason) == "env_off");
+		}
+		{
+			auto in = base; in.iniEnabled = false;
+			const auto d = ResolveDeltaWarpGate(in);
+			CHECK(!d.enabled && std::string_view(d.reason) == "env_off");
+		}
+		{
+			auto in = base; in.iniEnabled = false; in.envOverride = "1";
+			const auto d = ResolveDeltaWarpGate(in);
+			CHECK(d.enabled && std::string_view(d.reason) == "ok");
+		}
+		{
+			auto in = base; in.vendorId = 0x10deu;
+			const auto d = ResolveDeltaWarpGate(in);
+			CHECK(!d.enabled && std::string_view(d.reason) == "not_radv");
+		}
+		{
+			auto in = base; in.driverId = 1u; // AMD proprietary, not RADV
+			const auto d = ResolveDeltaWarpGate(in);
+			CHECK(!d.enabled && std::string_view(d.reason) == "not_radv");
+		}
+		{
+			auto in = base; in.apiVersion = (1u << 22) | (2u << 12);
+			const auto d = ResolveDeltaWarpGate(in);
+			CHECK(!d.enabled && std::string_view(d.reason) == "api_below_1_3");
+		}
+		{
+			auto in = base; in.maxPushConstantsSize = 128u;
+			const auto d = ResolveDeltaWarpGate(in);
+			CHECK(!d.enabled && std::string_view(d.reason) == "push_constants_too_small");
+		}
+		{
+			auto in = base; in.storageImageWriteWithoutFormat = false;
+			const auto d = ResolveDeltaWarpGate(in);
+			CHECK(!d.enabled && std::string_view(d.reason) == "no_write_without_format");
+		}
+		{
+			auto in = base; in.minSubgroupSize = 64u;
+			const auto d = ResolveDeltaWarpGate(in);
+			CHECK(!d.enabled && std::string_view(d.reason) == "no_subgroup32");
+		}
+		{
+			auto in = base; in.maxSubgroupSize = 16u;
+			const auto d = ResolveDeltaWarpGate(in);
+			CHECK(!d.enabled && std::string_view(d.reason) == "no_subgroup32");
+		}
+		{
+			auto in = base; in.requiredSubgroupComputeStage = false;
+			const auto d = ResolveDeltaWarpGate(in);
+			CHECK(!d.enabled && std::string_view(d.reason) == "no_subgroup32");
+		}
+		{
+			auto in = base; in.dotPreferred = false;
+			const auto d = ResolveDeltaWarpGate(in);
+			CHECK(!d.enabled && std::string_view(d.reason) == "dot_not_preferred");
+		}
+
+		// 4. UI labels
+		CHECK(std::string_view(DeltaWarpUiLabel(true)) == "Warp: rewritten (Delta-FG)");
+		CHECK(std::string_view(DeltaWarpUiLabel(false)) == "Warp: Intel");
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

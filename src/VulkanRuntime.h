@@ -103,4 +103,14 @@ namespace VulkanRuntime
 	};
 
 	CoopMatrixStatus GetCoopMatrixStatus();
+
+	// W1: Delta-FG rewritten warp shader status on the active xvk device
+	struct DeltaWarpStatus
+	{
+		bool evaluated = false;
+		bool active = false;
+		std::string reason;
+	};
+
+	DeltaWarpStatus GetDeltaWarpStatus();
 } // namespace VulkanRuntime

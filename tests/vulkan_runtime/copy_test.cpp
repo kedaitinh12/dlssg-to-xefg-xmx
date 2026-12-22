@@ -53,6 +53,8 @@ namespace xvk
     bool BeginDotPort(ID3D12GraphicsCommandList*, uint32_t) noexcept { return false; }
     void EndDotPort(ID3D12GraphicsCommandList*) noexcept {}
     const char* DotSupportReason(ID3D12Device*) noexcept { return "stub"; }
+    bool IsDeltaWarpActive(ID3D12Device*) noexcept { return false; }
+    std::string DeltaWarpReason(ID3D12Device*) { return "stub"; }
     VulkanDp4aPolicy::SelfTestState DotSelfTestState(ID3D12Device*) noexcept { return VulkanDp4aPolicy::SelfTestState::NotRun; }
     uint32_t DotPortedParts() noexcept { return 0u; }
 }

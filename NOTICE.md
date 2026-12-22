@@ -117,3 +117,11 @@ License v3, archive `dlssg-to-xefg-master (12).zip`, SHA-256
 
 ### O1a Queue Overlap (Delta-FG / dlssg-to-xefg)
 - The O1a D3D12 host queue overlap design (`src/OverlapPolicy.h`, `src/QueueHooks.cpp`) is derived from **dlssg-to-xefg** (FakeMichau, GPL-3.0) and **Delta-FG** (Valarck82/Delta-FG build 37–45, GPL-3.0).
+
+## Delta-FG
+
+`third_party/delta_fg/DeltaWarp.comp`, `third_party/delta_fg/DeltaWarp.inl`, and the compiled
+`third_party/delta_fg/DeltaWarp7423.spv` are derived from
+[Valarck82/Delta-FG](https://github.com/Valarck82/Delta-FG) (commit `e8aaf00`, Build 58),
+licensed under the GNU General Public License v3.0 (GPL-3.0). See `third_party/delta_fg/LICENSE`
+and the repository root `LICENSE` for the full license text.

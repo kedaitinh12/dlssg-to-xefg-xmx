@@ -67,6 +67,10 @@ struct DeviceDesc
     bool computeFullSubgroupsEnabled = false;
     // Optional dedicated queue for synchronous startup self-test (null = use xvk queue or deferred recorded epoch)
     VkQueue selfTestQueue = VK_NULL_HANDLE;
+    // Vulkan 1.0 shaderStorageImageWriteWithoutFormat enabled on VkDevice (required for W1 DeltaWarp)
+    bool storageImageWriteWithoutFormatEnabled = false;
+    // INI RewrittenWarp setting (default true; overridden by XEFG_DELTA_WARP)
+    bool rewrittenWarpEnabled = true;
 };
 
 struct TensorOptions
@@ -249,4 +253,6 @@ bool HasDotPayload(ID3D12Device* device) noexcept;
 bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize) noexcept;
 void EndDotPort(ID3D12GraphicsCommandList* list) noexcept;
 uint32_t DotPortedParts() noexcept;
+bool IsDeltaWarpActive(ID3D12Device* device) noexcept;
+std::string DeltaWarpReason(ID3D12Device* device);
 }

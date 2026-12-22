@@ -4454,4 +4454,205 @@ namespace VulkanPolicy
 			return false;
 		return true;
 	}
+
+	// W1: Delta-FG rewritten warp shader (Rdna2Warp -DOPTICAL) replacing ONLY program 7423 on xvk/RADV.
+	inline constexpr uint32_t kDeltaWarpProgramId = 7423u;
+	inline constexpr char kDeltaWarpDxilSha256[] =
+		"4d0dee8aaa33801a863bd9b531a6713e770d33d2168dbf9dcb7d06ef31301b26";
+	inline constexpr uint32_t kDeltaWarpPushConstantBytes = 204u;
+	inline constexpr uint32_t kDeltaWarpVendorAmd = 0x1002u;
+	inline constexpr uint32_t kDeltaWarpDriverMesaRadv = 3u; // VK_DRIVER_ID_MESA_RADV
+	inline constexpr uint32_t kDeltaWarpMinApiVersion = (1u << 22) | (3u << 12); // VK_API_VERSION_1_3
+
+	struct DeltaWarpBindingPair
+	{
+		uint32_t deltaBinding;
+		uint32_t forkBinding;
+	};
+
+	inline constexpr std::array<DeltaWarpBindingPair, 16> kDeltaWarpBindingMap = {{
+		{ 0u, 0u },     // t0  optical flow SSBO
+		{ 2u, 2u },     // t2  frame A sampled image
+		{ 3u, 3u },     // t3  frame B sampled image
+		{ 4u, 4u },     // t4  motion vector sampled image
+		{ 5u, 5u },     // t5  depth sampled image
+		{ 6u, 6u },     // t6  noise/threshold sampled image
+		{ 8u, 8u },     // t8  projected MV SSBO
+		{ 20u, 64u },   // u0  U-Net input storage image
+		{ 21u, 65u },   // u1  optical flow warp A storage image
+		{ 22u, 66u },   // u2  optical flow warp B storage image
+		{ 23u, 67u },   // u3  MV warp A storage image
+		{ 24u, 68u },   // u4  MV warp B storage image
+		{ 30u, 192u },  // s0  sampler
+		{ 41u, 130u },  // b2  weights UBO
+		{ 42u, 131u },  // b3  scale UBO
+		{ 43u, 132u },  // b4  bias UBO
+	}};
+
+	struct DeltaWarpGateInput
+	{
+		uint32_t vendorId = 0u;
+		uint32_t driverId = 0u;
+		uint32_t apiVersion = 0u;
+		uint32_t maxPushConstantsSize = 0u;
+		bool storageImageWriteWithoutFormat = false;
+		uint32_t minSubgroupSize = 0u;
+		uint32_t maxSubgroupSize = 0u;
+		bool requiredSubgroupComputeStage = false;
+		bool dotPreferred = false;
+		bool iniEnabled = true;
+		const char* envOverride = nullptr; // XEFG_DELTA_WARP
+	};
+
+	struct DeltaWarpGateDecision
+	{
+		bool enabled = false;
+		const char* reason = "unknown";
+	};
+
+	namespace detail
+	{
+		constexpr bool DeltaWarpEqualsAsciiIgnoreCase(std::string_view a, std::string_view b) noexcept
+		{
+			if (a.size() != b.size()) return false;
+			for (size_t i = 0; i < a.size(); ++i)
+			{
+				char ca = a[i];
+				char cb = b[i];
+				if (ca >= 'A' && ca <= 'Z') ca = static_cast<char>(ca - 'A' + 'a');
+				if (cb >= 'A' && cb <= 'Z') cb = static_cast<char>(cb - 'A' + 'a');
+				if (ca != cb) return false;
+			}
+			return true;
+		}
+
+		constexpr int ParseDeltaWarpBoolEnv(const char* raw) noexcept
+		{
+			if (!raw || raw[0] == '\0') return -1;
+			std::string_view sv(raw);
+			while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t')) sv.remove_prefix(1);
+			while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t')) sv.remove_suffix(1);
+			if (sv.empty()) return -1;
+			if (sv == "0" || DeltaWarpEqualsAsciiIgnoreCase(sv, "false") ||
+				DeltaWarpEqualsAsciiIgnoreCase(sv, "off") || DeltaWarpEqualsAsciiIgnoreCase(sv, "no"))
+				return 0;
+			if (sv == "1" || DeltaWarpEqualsAsciiIgnoreCase(sv, "true") ||
+				DeltaWarpEqualsAsciiIgnoreCase(sv, "on") || DeltaWarpEqualsAsciiIgnoreCase(sv, "yes"))
+				return 1;
+			return -1;
+		}
+
+		inline bool IsLowerHex64(std::string_view s) noexcept
+		{
+			if (s.size() != 64u) return false;
+			for (char c : s)
+			{
+				const bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+				if (!ok) return false;
+			}
+			return true;
+		}
+
+		inline bool ExtractJsonStringField(std::string_view json, std::string_view key, std::string& out)
+		{
+			const std::string needle = "\"" + std::string(key) + "\"";
+			size_t pos = json.find(needle);
+			if (pos == std::string_view::npos) return false;
+			pos = json.find(':', pos + needle.size());
+			if (pos == std::string_view::npos) return false;
+			++pos;
+			while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\r' || json[pos] == '\n')) ++pos;
+			if (pos >= json.size() || json[pos] != '"') return false;
+			++pos;
+			const size_t end = json.find('"', pos);
+			if (end == std::string_view::npos) return false;
+			out.assign(json.substr(pos, end - pos));
+			return true;
+		}
+
+		inline bool ExtractJsonUintField(std::string_view json, std::string_view key, uint64_t& out) noexcept
+		{
+			const std::string needle = "\"" + std::string(key) + "\"";
+			size_t pos = json.find(needle);
+			if (pos == std::string_view::npos) return false;
+			pos = json.find(':', pos + needle.size());
+			if (pos == std::string_view::npos) return false;
+			++pos;
+			while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\r' || json[pos] == '\n')) ++pos;
+			if (pos >= json.size() || json[pos] < '0' || json[pos] > '9') return false;
+			uint64_t val = 0u;
+			while (pos < json.size() && json[pos] >= '0' && json[pos] <= '9')
+			{
+				const uint64_t d = static_cast<uint64_t>(json[pos] - '0');
+				if (val > (UINT64_MAX - d) / 10u) return false;
+				val = val * 10u + d;
+				++pos;
+			}
+			out = val;
+			return true;
+		}
+	} // namespace detail
+
+	constexpr DeltaWarpGateDecision ResolveDeltaWarpGate(const DeltaWarpGateInput& in) noexcept
+	{
+		const int envVal = detail::ParseDeltaWarpBoolEnv(in.envOverride);
+		if (envVal == 0)
+			return { false, "env_off" };
+		if (!in.iniEnabled && envVal != 1)
+			return { false, "env_off" };
+		if (in.vendorId != kDeltaWarpVendorAmd || in.driverId != kDeltaWarpDriverMesaRadv)
+			return { false, "not_radv" };
+		if (in.apiVersion < kDeltaWarpMinApiVersion)
+			return { false, "api_below_1_3" };
+		if (in.maxPushConstantsSize < kDeltaWarpPushConstantBytes)
+			return { false, "push_constants_too_small" };
+		if (!in.storageImageWriteWithoutFormat)
+			return { false, "no_write_without_format" };
+		if (!(in.minSubgroupSize <= 32u && in.maxSubgroupSize >= 32u && in.requiredSubgroupComputeStage))
+			return { false, "no_subgroup32" };
+		if (!in.dotPreferred)
+			return { false, "dot_not_preferred" };
+		return { true, "ok" };
+	}
+
+	struct DeltaWarpManifest
+	{
+		uint32_t program = 0u;
+		std::string dxilSha256;
+		std::string spvFile;
+		std::string spvSha256;
+		size_t bytes = 0u;
+		uint32_t pushConstantBytes = 0u;
+		bool valid = false;
+	};
+
+	inline bool ParseDeltaWarpManifestJson(std::string_view json, DeltaWarpManifest& out)
+	{
+		out = {};
+		uint64_t prog = 0u, bytes = 0u, pushBytes = 0u;
+		if (!detail::ExtractJsonUintField(json, "program", prog)) return false;
+		if (!detail::ExtractJsonStringField(json, "dxil_sha256", out.dxilSha256)) return false;
+		if (!detail::ExtractJsonStringField(json, "spv_file", out.spvFile)) return false;
+		if (!detail::ExtractJsonStringField(json, "spv_sha256", out.spvSha256)) return false;
+		if (!detail::ExtractJsonUintField(json, "bytes", bytes)) return false;
+		if (!detail::ExtractJsonUintField(json, "push_constant_bytes", pushBytes)) return false;
+		if (prog != kDeltaWarpProgramId) return false;
+		if (out.dxilSha256 != kDeltaWarpDxilSha256) return false;
+		if (out.spvFile.empty() || out.spvFile.find('/') != std::string::npos ||
+			out.spvFile.find('\\') != std::string::npos || out.spvFile.find("..") != std::string::npos)
+			return false;
+		if (!detail::IsLowerHex64(out.spvSha256)) return false;
+		if (bytes < 20u || bytes > (2u * 1024u * 1024u) || (bytes % 4u) != 0u) return false;
+		if (pushBytes != kDeltaWarpPushConstantBytes) return false;
+		out.program = static_cast<uint32_t>(prog);
+		out.bytes = static_cast<size_t>(bytes);
+		out.pushConstantBytes = static_cast<uint32_t>(pushBytes);
+		out.valid = true;
+		return true;
+	}
+
+	inline constexpr const char* DeltaWarpUiLabel(bool active) noexcept
+	{
+		return active ? "Warp: rewritten (Delta-FG)" : "Warp: Intel";
+	}
 } // namespace VulkanPolicy

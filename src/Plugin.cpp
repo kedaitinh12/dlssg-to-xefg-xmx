@@ -619,6 +619,15 @@ namespace
 
 		DrawVulkanTensor();
 		DrawVulkanCoopMat();
+		if (const auto warp = VulkanRuntime::GetDeltaWarpStatus(); warp.evaluated)
+		{
+			api->Text(VulkanPolicy::DeltaWarpUiLabel(warp.active));
+			if (!warp.reason.empty())
+			{
+				const auto tip = std::format("Program 7423 warp shader ({})", warp.reason);
+				api->ItemTooltip(tip.c_str());
+			}
+		}
 
 		auto hooks = std::format("Hooks: {}", HooksText(host));
 
@@ -1729,7 +1738,7 @@ namespace
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudAlphaComposite",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows"
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "RewrittenWarp"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -1754,6 +1763,7 @@ namespace
 			Plugin::options.vkSourcePacing = false;
 			Plugin::options.vkAmdAntiLag = false;
 			Plugin::options.d3d12VulkanWmmaBridge = true;
+			Plugin::options.rewrittenWarp = true;
 			Plugin::options.d3d12NativeWmmaMode.store(-1, std::memory_order_relaxed);
 			Plugin::options.wmmaQueueMode.store(0, std::memory_order_relaxed);
 			Plugin::options.wmmaLdsStride.store(0, std::memory_order_relaxed);
@@ -2476,6 +2486,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.vkSourcePacing = getBoolSetting("VulkanSourcePacing", Plugin::options.vkSourcePacing);
 	Plugin::options.vkAmdAntiLag = getBoolSetting("VkAmdAntiLag", Plugin::options.vkAmdAntiLag);
 	Plugin::options.d3d12VulkanWmmaBridge = getBoolSetting("D3D12VulkanWmmaBridge", Plugin::options.d3d12VulkanWmmaBridge);
+	Plugin::options.rewrittenWarp = getBoolSetting("RewrittenWarp", Plugin::options.rewrittenWarp);
 	initialVkWmmaBridge = Plugin::options.d3d12VulkanWmmaBridge.load(std::memory_order_relaxed);
 	{
 		bool nativeExplicit = false;

@@ -379,6 +379,17 @@ jobs:
             throw "Vulkan payload missing: commit third_party/xefg_mfg_programs/vulkan from the supplied ZIP, or provide third_party/MFGUnlocker.asi."
           }
 
+          $deltaSrc = "third_party\delta_fg"
+          $deltaDst = Join-Path $target "delta_fg"
+          if ((Test-Path (Join-Path $deltaSrc "DeltaWarp7423.spv")) -and (Test-Path (Join-Path $deltaSrc "manifest.json"))) {
+            python tools/BuildDeltaWarp.py --check
+            if ($LASTEXITCODE -ne 0) { throw "DeltaWarp7423.spv verification failed" }
+            New-Item -ItemType Directory -Path $deltaDst -Force | Out-Null
+            Copy-Item (Join-Path $deltaSrc "DeltaWarp7423.spv") $deltaDst -Force
+            Copy-Item (Join-Path $deltaSrc "manifest.json") $deltaDst -Force
+            Copy-Item (Join-Path $deltaSrc "LICENSE") $deltaDst -Force
+          }
+
           "source=$source" >> $env:GITHUB_OUTPUT
           Write-Host "Vulkan models from $source"
           exit 0
@@ -936,6 +947,14 @@ jobs:
           g++ --version
           clang++ --version || true
           bash tests/vulkan_runtime/check_syntax.sh
+
+      - name: DeltaWarp manifest & llvmpipe compare (VkWarpCompare)
+        run: |
+          python3 tools/BuildDeltaWarp.py --check
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libvulkan-dev mesa-vulkan-drivers >/dev/null
+          g++ -std=c++20 -O2 -Wall -Wextra -Wno-missing-field-initializers tools/VkWarpCompare.cpp -lvulkan -o /tmp/VkWarpCompare
+          /tmp/VkWarpCompare third_party/xefg_mfg_programs/vulkan/7423.spv third_party/delta_fg/DeltaWarp7423.spv
 
       - name: Tools
         run: python3 -m py_compile tools/*.py tests/vulkan_runtime/check_reasons.py tests/vulkan_runtime/check_layer_tables.py tests/xefg_build/check_tool.py

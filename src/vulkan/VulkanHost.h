@@ -50,6 +50,8 @@ namespace VulkanHost
 		// Diagnostic-only hardware DP4a acceleration properties (logged at device creation; not gating execution)
 		bool dotProductSigned8Accelerated = false;
 		bool dotProductPacked4x8Accelerated = false;
+		// Vulkan 1.0 shaderStorageImageWriteWithoutFormat enabled on the prepared device (used by W1 DeltaWarp gate)
+		bool storageImageWriteWithoutFormat = false;
 	};
 
 	// Installs the hooks, or arranges for them to be installed when vulkan-1.dll is loaded. Later calls do nothing. Not

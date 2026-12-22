@@ -43,3 +43,8 @@ VulkanRuntime::CoopMatrixStatus VulkanRuntime::GetCoopMatrixStatus()
 {
 	return {};
 }
+
+VulkanRuntime::DeltaWarpStatus VulkanRuntime::GetDeltaWarpStatus()
+{
+	return {};
+}

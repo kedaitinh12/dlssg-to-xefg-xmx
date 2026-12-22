@@ -129,7 +129,7 @@ assert not menu_keys, f"Group state must stay session-only, found INI writes: {m
 k_match = re.search(r'kAllKeys\[\]\s*=\s*\{(.*?)\};', pc, re.S)
 assert k_match, "kAllKeys missing"
 all_keys = re.findall(r'"([^"]+)"', k_match.group(1))
-legacy_non_ui = {"CoopRdna3RegMode", "CoopMatTune"}
+legacy_non_ui = {"CoopRdna3RegMode", "CoopMatTune", "RewrittenWarp"}
 
 draw_start = pc.find("void DrawVulkanRuntime()")
 draw_end = pc.find("void DrawTab(void*)")
@@ -1130,3 +1130,39 @@ if grep -rnE 'Log::[A-Za-z]+\("[^"]*\{\\"' "$root/src" | grep -v '{{\\"'; then
 fi
 
 python3 "$root/tests/vulkan_runtime/check_dp4a_vulkan_manifest.py"
+
+# W1: Delta-FG rewritten warp (program 7423) on xvk/RADV
+python3 - "$root" <<'PY'
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+for rel in (
+    "third_party/delta_fg/DeltaWarp.comp",
+    "third_party/delta_fg/DeltaWarp.inl",
+    "third_party/delta_fg/DeltaWarp7423.spv",
+    "third_party/delta_fg/manifest.json",
+    "third_party/delta_fg/LICENSE",
+    "tools/BuildDeltaWarp.py",
+    "tools/VkWarpCompare.cpp",
+):
+    assert (root / rel).is_file(), f"missing W1 file: {rel}"
+
+notice = (root / "NOTICE.md").read_text(encoding="utf-8")
+assert "Valarck82/Delta-FG" in notice and "e8aaf00" in notice
+
+xvk_dev = (root / "src/vulkan/xvk_device.cpp").read_text(encoding="utf-8")
+assert "InitDeltaWarpOverride();" in xvk_dev
+assert "RemoveOverride(VulkanPolicy::kDeltaWarpDxilSha256)" in xvk_dev
+assert "pipeline_failed" in xvk_dev
+assert "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES" in xvk_dev
+
+xvk_prog = (root / "src/vulkan/xvk_programs.cpp").read_text(encoding="utf-8")
+assert "InstallDeltaWarpFromDisk(" in xvk_prog
+assert "RemoveOverride(" in xvk_prog
+
+plugin = (root / "src/Plugin.cpp").read_text(encoding="utf-8")
+assert "RewrittenWarp" in plugin
+assert "DeltaWarpUiLabel(" in plugin
+
+print("W1 DeltaWarp regression checks passed")
+PY
