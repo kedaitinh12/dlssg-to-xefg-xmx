@@ -248,6 +248,7 @@ public:
     bool Dp4aPayloadReady() const noexcept { return dp4aPayloadReady_; }
     const std::string& Dp4aPayloadReason() const noexcept { return dp4aPayloadReason_; }
     const VulkanDp4aPolicy::VulkanDotTables& DotTables() const noexcept { return dotTables_; }
+    const VulkanDp4aPolicy::VulkanDotTables& FastDotTables() const noexcept { return fastDotTables_; }
     bool FindDotKernelLanes(const std::string& spvSha256, uint32_t& outLanes);
     bool ReadDotVariant(const std::string& variantName, std::vector<uint32_t>& outSpv,
                         std::vector<uint8_t>& outRs, uint32_t& outLanes);
@@ -286,6 +287,7 @@ private:
     std::unordered_map<std::string, DotVariantEntry> dotVariants_;
     std::unordered_map<std::string, uint32_t> dotSpvShaToLanes_;
     VulkanDp4aPolicy::VulkanDotTables dotTables_{};
+    VulkanDp4aPolicy::VulkanDotTables fastDotTables_{};
     OpticalProgramSet opticalPrograms_{};
 };
 std::string Sha256(const void* data, size_t size);
@@ -903,6 +905,21 @@ public:
     bool IsSkipWaitsSuspended() const noexcept { return skipWaitsSuspended_.load(std::memory_order_acquire); }
     void RecordSkipWaitsStats(bool active, uint32_t asked, uint32_t skipped) noexcept;
     SkipWaitsStats GetSkipWaitsStats() const noexcept;
+    void SetFastNetworksEnabled(bool on) noexcept { fastNetworksEnabled_.store(on, std::memory_order_release); }
+    bool IsFastNetworksEnabled() const noexcept { return fastNetworksEnabled_.load(std::memory_order_acquire); }
+    void SetFastNetworksEnvOverride(bool set, bool val) noexcept {
+        fastNetworksEnvSet_.store(set, std::memory_order_release);
+        fastNetworksEnvVal_.store(val, std::memory_order_release);
+    }
+    bool IsFastNetworksEnvSet() const noexcept { return fastNetworksEnvSet_.load(std::memory_order_acquire); }
+    bool IsFastNetworksEnvVal() const noexcept { return fastNetworksEnvVal_.load(std::memory_order_acquire); }
+    void SetFastNetworksSuspended(bool off) noexcept { fastNetworksSuspended_.store(off, std::memory_order_release); }
+    bool IsFastNetworksSuspended() const noexcept { return fastNetworksSuspended_.load(std::memory_order_acquire); }
+    void DisableFastNetworksPipelineFailed() noexcept { fastNetworksPipelineFailed_.store(true, std::memory_order_release); }
+    bool IsFastNetworksPipelineFailed() const noexcept { return fastNetworksPipelineFailed_.load(std::memory_order_acquire); }
+    void RecordFastNetworksState(bool active, const char* reason) noexcept;
+    FastNetworksStats GetFastNetworksStats() const noexcept;
+    bool AreFastNetworksReadyForMeasure() const noexcept;
     void ClearActiveWindowList(CommandList* list) noexcept;
     void FlushActiveWindowOnCurrentThread(const char* reason);
     void OnImageDestroyed(VkImage image) noexcept;
@@ -919,6 +936,7 @@ public:
     ProgramSet& programs() noexcept { return programs_; }
     const ProgramSet& programs() const noexcept { return programs_; }
     bool HasDotPayload() const noexcept { return programs_.Dp4aPayloadReady() && programs_.DotTables().valid; }
+    bool IsRdna2() const noexcept { return VulkanPolicy::ClassifyAmdArch(properties_.vendorID, properties_.deviceID, properties_.deviceName, false) == VulkanPolicy::AmdArch::Rdna2; }
     bool InstallTensor(std::span<const unsigned char> fatbin, const TensorOptions& options, std::string& reason) noexcept
     { return tensor_.Install(tensorDesc_, fatbin, options, reason); }
     bool InstallCoopMat(const std::filesystem::path& moduleDir, const CoopMatrixOptions& options, std::string& reason) noexcept
@@ -1186,6 +1204,14 @@ private:
     std::atomic<uint32_t> skipWaitsLastAsked_{0};
     std::atomic<uint32_t> skipWaitsLastSkipped_{0};
     std::atomic<uint64_t> skipWaitsCloseCount_{0};
+    std::atomic<bool> fastNetworksEnabled_{false};
+    std::atomic<bool> fastNetworksEnvSet_{false};
+    std::atomic<bool> fastNetworksEnvVal_{false};
+    std::atomic<bool> fastNetworksSuspended_{false};
+    std::atomic<bool> fastNetworksPipelineFailed_{false};
+    mutable std::mutex fastNetworksMutex_;
+    bool fastNetworksLastActive_ = false;
+    std::string fastNetworksLastReason_ = "off_in_menu";
 
     // vkprov.1: recorded mode. One queue-less slot carries the progress timeline; each ended recording is an epoch
     // whose event, set by the GPU at the end of the caller's command buffer, moves the timeline to its value.

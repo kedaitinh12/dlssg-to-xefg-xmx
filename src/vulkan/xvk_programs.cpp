@@ -444,6 +444,7 @@ void ProgramSet::LoadDp4aManifest()
             dotVariants_[v.name] = { v.file, v.rsFile, v.lanes };
         dotSpvShaToLanes_ = std::move(shaToLanes);
         dotTables_ = std::move(manifest.tables);
+        fastDotTables_ = std::move(manifest.fastTables);
         dp4aDir_ = dir;
         dp4aPayloadReady_ = true;
         dp4aPayloadReason_ = "ok";
@@ -455,6 +456,7 @@ void ProgramSet::LoadDp4aManifest()
         dotVariants_.clear();
         dotSpvShaToLanes_.clear();
         dotTables_ = {};
+        fastDotTables_ = {};
         Log("dp4a_payload \"state\":\"disabled\",\"reason\":\"exception\"");
     }
 }

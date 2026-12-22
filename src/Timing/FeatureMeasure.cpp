@@ -116,6 +116,41 @@ void RewrittenWarpSuspend(bool off)
 	VulkanRuntime::SetDeltaWarpMeasureSuspended(off);
 }
 
+bool SkipWaitsAvailable(std::string& reason)
+{
+	const auto st = VulkanRuntime::GetSkipWaitsStatus();
+	if (st.active)
+		return true;
+	reason = "skip_waits_off";
+	return false;
+}
+
+void SkipWaitsSuspend(bool off)
+{
+	VulkanRuntime::SetSkipWaitsMeasureSuspended(off);
+}
+
+bool FastNetworksAvailable(std::string& reason)
+{
+	const auto st = VulkanRuntime::GetFastNetworksStatus();
+	if (!st.active)
+	{
+		reason = st.reason.empty() ? "fast_networks_off" : st.reason;
+		return false;
+	}
+	if (!VulkanRuntime::AreFastNetworksReadyForMeasure())
+	{
+		reason = "not_ready";
+		return false;
+	}
+	return true;
+}
+
+void FastNetworksSuspend(bool off)
+{
+	VulkanRuntime::SetFastNetworksMeasureSuspended(off);
+}
+
 const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 {
 	static const FeatureToggle kOverlapDlssg{ "overlap", &OverlapAvailableDlssg, &OverlapSuspend };
@@ -123,6 +158,8 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	static const FeatureToggle kOverlapVulkan{ "overlap", &OverlapAvailableVulkan, &OverlapSuspend };
 	static const FeatureToggle kOptical{ "optical_compose", &OpticalComposeAvailable, &OpticalComposeSuspend };
 	static const FeatureToggle kWarp{ "rewritten_warp", &RewrittenWarpAvailable, &RewrittenWarpSuspend };
+	static const FeatureToggle kSkipWaits{ "skip_waits", &SkipWaitsAvailable, &SkipWaitsSuspend };
+	static const FeatureToggle kFastNetworks{ "fast_networks", &FastNetworksAvailable, &FastNetworksSuspend };
 
 	if (name == "overlap")
 	{
@@ -132,6 +169,8 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	}
 	if (name == "optical_compose") return &kOptical;
 	if (name == "rewritten_warp") return &kWarp;
+	if (name == "skip_waits") return &kSkipWaits;
+	if (name == "fast_networks") return &kFastNetworks;
 	return nullptr;
 }
 
@@ -200,6 +239,8 @@ void ApplyToggleSuspendLocked(CoordinatorState& st, const FeatureToggle* toggle,
 		gOverlapSuspended.store(false, std::memory_order_release);
 		VulkanRuntime::SetOpticalComposeMeasureSuspended(false);
 		VulkanRuntime::SetDeltaWarpMeasureSuspended(false);
+		VulkanRuntime::SetSkipWaitsMeasureSuspended(false);
+		VulkanRuntime::SetFastNetworksMeasureSuspended(false);
 		st.suspendedToggle = nullptr;
 		st.suspendedFeature.clear();
 	}

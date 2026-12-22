@@ -1361,6 +1361,15 @@ namespace
 			return false;
 		}
 		xvk::SetSkipWaitsEnabled(d.d3d.Get(), Plugin::options.skipWaits.load(std::memory_order_relaxed));
+		xvk::SetFastNetworksEnabled(d.d3d.Get(), Plugin::options.fastNetworks.load(std::memory_order_relaxed));
+		{
+			wchar_t fnBuf[16]{};
+			const DWORD fnLen = GetEnvironmentVariableW(L"XEFG_FAST_NETWORKS", fnBuf, 16u);
+			if (fnLen > 0u && (fnBuf[0] == L'0' || fnBuf[0] == L'1') && fnBuf[1] == L'\0')
+				xvk::SetFastNetworksEnvOverride(d.d3d.Get(), true, fnBuf[0] == L'1');
+			else
+				xvk::SetFastNetworksEnvOverride(d.d3d.Get(), false, false);
+		}
 		Plugin::vulkanDp4aPerfState.store(
 			Plugin::VulkanDp4aPerfStateFor(d.d3d != nullptr, xvk::HasFlowUpProgram(d.d3d.Get())),
 			std::memory_order_release);
@@ -2857,8 +2866,10 @@ namespace
 		const NgxResource* rawGameUi = ImageParameter(parameters, "DLSSG.UI");
 		const auto vkHudMode = static_cast<HudTier::Mode>(
 			std::clamp(Plugin::options.hudTierMode.load(std::memory_order_relaxed), 0, 4));
-		if (d.d3d)
+		if (d.d3d) {
 			xvk::SetSkipWaitsEnabled(d.d3d.Get(), Plugin::options.skipWaits.load(std::memory_order_relaxed));
+			xvk::SetFastNetworksEnabled(d.d3d.Get(), Plugin::options.fastNetworks.load(std::memory_order_relaxed));
+		}
 		const bool hudlessUiEnabled = Plugin::options.hudlessUi.load(std::memory_order_relaxed);
 		const bool hideHudless = Plugin::options.debugHideHudless.load(std::memory_order_relaxed);
 		if (hudlessUiEnabled)
@@ -4416,6 +4427,62 @@ void VulkanRuntime::SetDeltaWarpMeasureSuspended(bool off) noexcept
 	}
 	if (dev)
 		xvk::SetDeltaWarpMeasureSuspended(dev.Get(), off);
+}
+
+VulkanRuntime::SkipWaitsStatus VulkanRuntime::GetSkipWaitsStatus() noexcept
+{
+	Microsoft::WRL::ComPtr<ID3D12Device> dev;
+	{
+		std::scoped_lock lock(gStatusMutex);
+		dev = gStatusXvkDevice;
+	}
+	if (!dev) return {};
+	const auto st = xvk::GetSkipWaitsStats(dev.Get());
+	return { st.active, st.lastAsked, st.lastSkipped };
+}
+
+VulkanRuntime::FastNetworksStatus VulkanRuntime::GetFastNetworksStatus() noexcept
+{
+	Microsoft::WRL::ComPtr<ID3D12Device> dev;
+	{
+		std::scoped_lock lock(gStatusMutex);
+		dev = gStatusXvkDevice;
+	}
+	if (!dev) return { false, "no_device" };
+	const auto st = xvk::GetFastNetworksStats(dev.Get());
+	return { st.active, st.reason };
+}
+
+void VulkanRuntime::SetSkipWaitsMeasureSuspended(bool off) noexcept
+{
+	Microsoft::WRL::ComPtr<ID3D12Device> dev;
+	{
+		std::scoped_lock lock(gStatusMutex);
+		dev = gStatusXvkDevice;
+	}
+	if (dev)
+		xvk::SetSkipWaitsMeasureSuspended(dev.Get(), off);
+}
+
+void VulkanRuntime::SetFastNetworksMeasureSuspended(bool off) noexcept
+{
+	Microsoft::WRL::ComPtr<ID3D12Device> dev;
+	{
+		std::scoped_lock lock(gStatusMutex);
+		dev = gStatusXvkDevice;
+	}
+	if (dev)
+		xvk::SetFastNetworksMeasureSuspended(dev.Get(), off);
+}
+
+bool VulkanRuntime::AreFastNetworksReadyForMeasure() noexcept
+{
+	Microsoft::WRL::ComPtr<ID3D12Device> dev;
+	{
+		std::scoped_lock lock(gStatusMutex);
+		dev = gStatusXvkDevice;
+	}
+	return dev && xvk::AreFastNetworksReadyForMeasure(dev.Get());
 }
 
 bool VulkanRuntime::HasStockWarpFallback() noexcept

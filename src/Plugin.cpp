@@ -1267,7 +1267,13 @@ namespace
 					}
 				}
 				api->SameLine();
-				api->Text(swOn ? "on" : "off: off_in_menu");
+				{
+					const auto swSt = VulkanRuntime::GetSkipWaitsStatus();
+					if (swSt.active)
+						api->Text(std::format("on ({} passes per recording)", swSt.lastSkipped).c_str());
+					else
+						api->Text(swOn ? "off: waiting_for_vulkan" : "off: off_in_menu");
+				}
 				HelpMarker(envLocked
 					? "Overridden by XEFG_SKIP_WAITS environment variable. (new, untested) Applies immediately."
 					: "Defers barriers between independent XeFG passes on Vulkan native. (new, untested) Applies immediately.");
@@ -1288,7 +1294,13 @@ namespace
 					}
 				}
 				api->SameLine();
-				api->Text(fnOn ? "on" : "off: off_in_menu");
+				{
+					const auto fnSt = VulkanRuntime::GetFastNetworksStatus();
+					if (fnSt.active)
+						api->Text("on");
+					else
+						api->Text(std::format("off: {}", fnSt.reason).c_str());
+				}
 				HelpMarker(envLocked
 					? "Overridden by XEFG_FAST_NETWORKS environment variable. (new, untested) Applies immediately."
 					: "Uses 6 tuned RDNA 2 1440p DP4A Vulkan kernels (flow + U-Net 7/9/11). (new, untested) Applies immediately.");

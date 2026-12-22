@@ -488,7 +488,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: bin/Release/xefg_mfg_programs/vulkan/dp4a
-          key: dp4a-vk-v1-${{ hashFiles('src/MfgPort/Dp4aShaders/src/**', 'src/MfgPort/Dp4aShaders/PortCoarse.h', 'src/MfgPort/Dp4aShaders/PortRefine.h', 'src/MfgPort/Dp4aShaders/PortRefineDot.h', 'src/MfgPort/Dp4aShaders/PortUNetUp.h', 'tools/BuildXeFgDp4aVulkan.py', 'tools/BuildXeFgDp4aVulkan.ps1', 'third_party/glslang/**') }}
+          key: dp4a-vk-v2-${{ hashFiles('third_party/delta_fg/networks/**', 'src/MfgPort/Dp4aShaders/src/**', 'src/MfgPort/Dp4aShaders/PortCoarse.h', 'src/MfgPort/Dp4aShaders/PortRefine.h', 'src/MfgPort/Dp4aShaders/PortRefineDot.h', 'src/MfgPort/Dp4aShaders/PortUNetUp.h', 'tools/BuildXeFgDp4aVulkan.py', 'tools/BuildXeFgDp4aVulkan.ps1', 'third_party/glslang/**') }}
 
       - name: Ensure SPIRV-Tools (spirv-opt + spirv-val)
         id: spirv_tools

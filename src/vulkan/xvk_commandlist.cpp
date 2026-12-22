@@ -1726,7 +1726,20 @@ bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize) noexcept
     cfg.backend = xefg_network_port::NetworkPortBackend::DotProduct;
     cfg.dotWaveSize = waveSize;
     cfg.vulkan = true;
-    cfg.vulkanTables = &dev->programs().DotTables();
+    if (xefg_dp4a_port::HasFailedVulkanFastVariant())
+        dev->DisableFastNetworksPipelineFailed();
+    VulkanDp4aPolicy::FastNetworksGateInput fnIn{};
+    fnIn.iniEnabled = dev->IsFastNetworksEnabled();
+    fnIn.envSet = dev->IsFastNetworksEnvSet();
+    fnIn.envValue = dev->IsFastNetworksEnvVal();
+    fnIn.isRdna2 = dev->IsRdna2();
+    fnIn.waveSize = waveSize;
+    fnIn.hasFastPayload = dev->programs().FastDotTables().valid;
+    fnIn.pipelineFailed = dev->IsFastNetworksPipelineFailed();
+    const auto fnDec = VulkanDp4aPolicy::ResolveFastNetworksGate(fnIn);
+    const bool useFast = fnDec.enabled && !dev->IsFastNetworksSuspended();
+    dev->RecordFastNetworksState(fnDec.enabled, fnDec.reason);
+    cfg.vulkanTables = useFast ? &dev->programs().FastDotTables() : &dev->programs().DotTables();
     cfg.readVulkanVariant = &ReadVulkanDotVariant;
 
     own->SetDotPortActive(true);

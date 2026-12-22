@@ -353,6 +353,57 @@ def build_all(args: argparse.Namespace) -> None:
                 "aliased": (canonical_file != f"{name}.spv"),
             }
 
+        # 1b. Copy & validate the 6 prebuilt RDNA 2 1440p SPIR-V network kernels (Delta-FG #288, GPL-3.0)
+        fast_dir = repo_root / "third_party" / "delta_fg" / "networks"
+        fast_conv_specs = [
+            {"variant": "DeltaCoarseStride2", "layer": 1, "layer_name": "Stride2In112", "OC": 32, "PX": 1, "LANES": 32, "WAVES": 6, "KSPLIT": 3},
+            {"variant": "DeltaRefineConv",    "layer": 2, "layer_name": "In64",         "OC": 16, "PX": 1, "LANES": 32, "WAVES": 8, "KSPLIT": 4},
+            {"variant": "DeltaRefineStride2", "layer": 3, "layer_name": "Stride2In32",  "OC": 32, "PX": 1, "LANES": 32, "WAVES": 1, "KSPLIT": 1},
+        ]
+        fast_unet_specs = [
+            {"variant": "DeltaUNetLayer7",  "layer": 7,  "OC": 16, "PX": 2, "LANES": 32, "WAVES": 4, "OSPLIT": 1, "BSPLIT": 1, "TW": 16, "patch": True, "fused": True},
+            {"variant": "DeltaUNetLayer9",  "layer": 9,  "OC": 16, "PX": 2, "LANES": 32, "WAVES": 4, "OSPLIT": 1, "BSPLIT": 1, "TW": 16, "patch": True, "fused": True},
+            {"variant": "DeltaUNetLayer11", "layer": 11, "OC": 16, "PX": 2, "LANES": 32, "WAVES": 4, "OSPLIT": 1, "BSPLIT": 1, "TW": 16, "patch": True, "fused": True},
+        ]
+        for fc in fast_conv_specs:
+            name = fc["variant"]
+            src_spv = fast_dir / f"{name}.spv"
+            data = src_spv.read_bytes()
+            validate_spirv_bytes(data, name)
+            run_cmd([args.spirv_val, "--target-env", "vulkan1.3", str(src_spv)], f"spirv-val {name}")
+            rs_file = ensure_rs(CONV_DOT_RS)
+            canonical_file = f"{name}.spv"
+            (out_dir / canonical_file).write_bytes(data)
+            spv_files[canonical_file] = {
+                "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "lanes": 32,
+                "source": f"third_party/delta_fg/networks/{name}.spv",
+                "optimized": True,
+                "rs_file": rs_file,
+            }
+            variant_to_spv[name] = {"file": canonical_file, "rs_file": rs_file, "lanes": 32, "aliased": False}
+        for fu in fast_unet_specs:
+            name = fu["variant"]
+            src_spv = fast_dir / f"{name}.spv"
+            data = src_spv.read_bytes()
+            validate_spirv_bytes(data, name)
+            run_cmd([args.spirv_val, "--target-env", "vulkan1.3", str(src_spv)], f"spirv-val {name}")
+            is_l11 = (fu["layer"] == 11)
+            rs_file = ensure_rs(unet_rs({"IN_TEX": 0, "SKIP_TEX": int(is_l11), "UP": 1, "OUT_TEX": int(is_l11)}))
+            canonical_file = f"{name}.spv"
+            (out_dir / canonical_file).write_bytes(data)
+            spv_files[canonical_file] = {
+                "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "lanes": 32,
+                "source": f"third_party/delta_fg/networks/{name}.spv",
+                "optimized": False,
+                "rs_file": rs_file,
+            }
+            variant_to_spv[name] = {"file": canonical_file, "rs_file": rs_file, "lanes": 32, "aliased": False}
+        fast_table = {"lanes": 32, "size": "Medium", "conv": fast_conv_specs, "unet": fast_unet_specs}
+
         # 2. Compile 14 non-conv HLSL kernels via dxc -spirv
         non_conv_manifest = []
         rewritten_cache: dict[str, Path] = {}
@@ -397,6 +448,7 @@ def build_all(args: argparse.Namespace) -> None:
         "variants": variant_to_spv,
         "conv_table": spec["conv_table"],
         "unet_table": spec["unet_table"],
+        "fast_table": fast_table,
         "non_conv": non_conv_manifest,
     }
     manifest_path = out_dir / "dp4a_manifest.json"

@@ -2779,4 +2779,73 @@ SkipWaitsStats GetSkipWaitsStats(ID3D12Device* device) noexcept
         return own->GetSkipWaitsStats();
     return {};
 }
+
+void Device::RecordFastNetworksState(bool active, const char* reason) noexcept
+{
+    const char* r = reason ? reason : "unknown";
+    bool changed = false;
+    {
+        std::lock_guard lock(fastNetworksMutex_);
+        if (fastNetworksLastActive_ != active || fastNetworksLastReason_ != r) {
+            fastNetworksLastActive_ = active;
+            fastNetworksLastReason_ = r;
+            changed = true;
+        }
+    }
+    if (changed)
+        Log("fast_networks {\"state\":\"%s\",\"reason\":\"%s\"}", active ? "on" : "off", r);
+}
+
+FastNetworksStats Device::GetFastNetworksStats() const noexcept
+{
+    std::lock_guard lock(fastNetworksMutex_);
+    return { fastNetworksLastActive_, fastNetworksLastReason_ };
+}
+
+bool Device::AreFastNetworksReadyForMeasure() const noexcept
+{
+    if (!programs_.FastDotTables().valid || !programs_.DotTables().valid)
+        return false;
+    const auto& n = programs_.DotTables();
+    const auto& f = programs_.FastDotTables();
+    const char* names[12] = {
+        n.conv[0][0][1].variant.c_str(), n.conv[0][2][1].variant.c_str(), n.conv[0][3][1].variant.c_str(),
+        n.unet[0][1][7].variant.c_str(), n.unet[0][1][9].variant.c_str(), n.unet[0][1][11].variant.c_str(),
+        f.conv[0][0][1].variant.c_str(), f.conv[0][2][1].variant.c_str(), f.conv[0][3][1].variant.c_str(),
+        f.unet[0][1][7].variant.c_str(), f.unet[0][1][9].variant.c_str(), f.unet[0][1][11].variant.c_str(),
+    };
+    return xefg_dp4a_port::AreVulkanVariantsReady(names, 12u);
+}
+
+void SetFastNetworksEnabled(ID3D12Device* device, bool on) noexcept
+{
+    if (auto* own = Own<Device>(device))
+        own->SetFastNetworksEnabled(on);
+}
+
+void SetFastNetworksEnvOverride(ID3D12Device* device, bool set, bool val) noexcept
+{
+    if (auto* own = Own<Device>(device))
+        own->SetFastNetworksEnvOverride(set, val);
+}
+
+void SetFastNetworksMeasureSuspended(ID3D12Device* device, bool off) noexcept
+{
+    if (auto* own = Own<Device>(device))
+        own->SetFastNetworksSuspended(off);
+}
+
+FastNetworksStats GetFastNetworksStats(ID3D12Device* device) noexcept
+{
+    if (auto* own = Own<Device>(device))
+        return own->GetFastNetworksStats();
+    return {};
+}
+
+bool AreFastNetworksReadyForMeasure(ID3D12Device* device) noexcept
+{
+    if (auto* own = Own<Device>(device))
+        return own->AreFastNetworksReadyForMeasure();
+    return false;
+}
 } // namespace xvk

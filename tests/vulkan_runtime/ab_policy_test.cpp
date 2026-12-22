@@ -866,8 +866,9 @@ int main()
 
 		const auto cAll = ParseFeatureMeasureConfig("features=all\ndelay=999\n");
 		CHECK(cAll.valid);
-		CHECK(cAll.features.size() == 3u);
-		CHECK(cAll.HasFeature("overlap") && cAll.HasFeature("optical_compose") && cAll.HasFeature("rewritten_warp"));
+		CHECK(cAll.features.size() == 5u);
+		CHECK(cAll.HasFeature("overlap") && cAll.HasFeature("optical_compose") && cAll.HasFeature("rewritten_warp") &&
+		      cAll.HasFeature("skip_waits") && cAll.HasFeature("fast_networks"));
 		CHECK(cAll.delaySec == 600u && cAll.delayClamped);
 
 		const auto cNeg = ParseFeatureMeasureConfig("features=overlap\ndelay=-5\n");

@@ -36,7 +36,9 @@ struct RunConfig
 	uint32_t dotWaveSize = 32u;
 	bool vulkan = false;
 	const VulkanDp4aPolicy::VulkanDotTables* vulkanTables = nullptr;
+	using VulkanPipelineFailedFn = void (*)(ID3D12Device* device, const char* variantName) noexcept;
 	VulkanVariantReaderFn readVulkanVariant = nullptr;
+	VulkanPipelineFailedFn onVulkanPipelineFailed = nullptr;
 };
 
 struct CmdListOrig
@@ -95,6 +97,8 @@ bool OnDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z) noexcep
 
 // Number of parts (0..3) actively ported on recent executions.
 uint32_t PortedParts() noexcept;
+bool HasFailedVulkanFastVariant() noexcept;
+bool AreVulkanVariantsReady(const char* const* names, size_t count) noexcept;
 
 // Drops device-bound kernels/tensors/shaders and waits for the background compiler thread to go idle.
 void Release(ID3D12Device* device) noexcept;

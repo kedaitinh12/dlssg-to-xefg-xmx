@@ -641,6 +641,7 @@ struct Dp4aManifest
 	std::vector<ManifestVariantEntry> variants;
 	std::vector<ManifestNonConvEntry> nonConv;
 	VulkanDotTables tables;
+	VulkanDotTables fastTables;
 };
 
 namespace json_detail
@@ -1157,8 +1158,128 @@ inline bool ParseDp4aManifestJson(std::string_view jsonText, Dp4aManifest& out, 
 			}
 		}
 		out.tables.valid = true;
+
+		// Optional P1-C (W2) RDNA 2 1440p fast_table: copy base tables and replace up to 6 [wave32][Medium] entries.
+		// Any unknown variant or malformed entry discards the entire fast table without failing the base manifest.
+		const auto* fastTbl = root.Get("fast_table");
+		if (fastTbl && fastTbl->kind == json_detail::Value::Kind::Object)
+		{
+			VulkanDotTables fast = out.tables;
+			fast.valid = false;
+			bool fastOk = true;
+			const auto* fLanes = fastTbl->Get("lanes");
+			const auto* fSize = fastTbl->Get("size");
+			const auto* fConv = fastTbl->Get("conv");
+			const auto* fUnet = fastTbl->Get("unet");
+			if (!fLanes || fLanes->kind != json_detail::Value::Kind::Number || static_cast<uint32_t>(fLanes->num) != 32u ||
+			    !fSize || fSize->kind != json_detail::Value::Kind::String || fSize->str != "Medium" ||
+			    !fConv || fConv->kind != json_detail::Value::Kind::Array ||
+			    !fUnet || fUnet->kind != json_detail::Value::Kind::Array ||
+			    fConv->arr.size() != 3u || fUnet->arr.size() != 3u)
+			{
+				fastOk = false;
+			}
+			if (fastOk)
+			{
+				for (const auto& item : fConv->arr)
+				{
+					const auto* vname = item.Get("variant");
+					const auto* lname = item.Get("layer_name");
+					if (!vname || vname->kind != json_detail::Value::Kind::String || !knownVariants.count(vname->str) ||
+					    !lname || lname->kind != json_detail::Value::Kind::String)
+					{
+						fastOk = false;
+						break;
+					}
+					const int kIdx = convKindIndex(lname->str);
+					if (kIdx < 0)
+					{
+						fastOk = false;
+						break;
+					}
+					ConvDotTableEntry e{};
+					e.variant = vname->str;
+					if (!readPosU32(item, "OC", e.OC) || !readPosU32(item, "PX", e.PX) ||
+					    !readPosU32(item, "LANES", e.LANES) || !readPosU32(item, "WAVES", e.WAVES) ||
+					    !readPosU32(item, "KSPLIT", e.KSPLIT))
+					{
+						fastOk = false;
+						break;
+					}
+					fast.conv[0][static_cast<size_t>(kIdx)][1] = std::move(e);
+				}
+			}
+			if (fastOk)
+			{
+				for (const auto& item : fUnet->arr)
+				{
+					const auto* vname = item.Get("variant");
+					const auto* layerNum = item.Get("layer");
+					if (!vname || vname->kind != json_detail::Value::Kind::String || !knownVariants.count(vname->str) ||
+					    !layerNum || layerNum->kind != json_detail::Value::Kind::Number)
+					{
+						fastOk = false;
+						break;
+					}
+					const int lIdx = static_cast<int>(layerNum->num);
+					if (lIdx < 0 || lIdx >= 12)
+					{
+						fastOk = false;
+						break;
+					}
+					UNetDotTableEntry e{};
+					e.variant = vname->str;
+					if (!readPosU32(item, "OC", e.OC) || !readPosU32(item, "PX", e.PX) ||
+					    !readPosU32(item, "LANES", e.LANES) || !readPosU32(item, "WAVES", e.WAVES) ||
+					    !readPosU32(item, "OSPLIT", e.OSPLIT) || !readPosU32(item, "BSPLIT", e.BSPLIT) ||
+					    !readNonNegU32(item, "TW", e.TW) || !readBool(item, "patch", e.patch) ||
+					    !readBool(item, "fused", e.fused))
+					{
+						fastOk = false;
+						break;
+					}
+					fast.unet[0][1][static_cast<size_t>(lIdx)] = std::move(e);
+				}
+			}
+			if (fastOk)
+			{
+				fast.valid = true;
+				out.fastTables = std::move(fast);
+			}
+		}
 	}
 	return true;
+}
+
+// ---- P1-C (W2) FastNetworks gate policy (RDNA 2, wave32, Medium 1440p) ---------------------------
+
+struct FastNetworksGateInput
+{
+	bool iniEnabled = false;
+	bool envSet = false;
+	bool envValue = false;
+	bool isRdna2 = false;
+	uint32_t waveSize = 0u;
+	bool hasFastPayload = false;
+	bool pipelineFailed = false;
+};
+
+struct FastNetworksGateDecision
+{
+	bool enabled = false;
+	const char* reason = "off_in_menu";
+};
+
+inline constexpr FastNetworksGateDecision ResolveFastNetworksGate(const FastNetworksGateInput& in) noexcept
+{
+	if (in.pipelineFailed) return { false, "pipeline_failed" };
+	if (in.envSet && !in.envValue) return { false, "env_off" };
+	const bool requested = in.envSet ? in.envValue : in.iniEnabled;
+	if (!requested) return { false, "off_in_menu" };
+	if (!in.isRdna2) return { false, "not_rdna2" };
+	if (in.waveSize != 32u) return { false, "not_wave32" };
+	if (!in.hasFastPayload) return { false, "no_payload" };
+	return { true, "on" };
 }
 
 // ---- Vulkan DotSupport policy (RDNA 2 Preferred, GFX11+ wave64 else wave32, env overrides) ---------

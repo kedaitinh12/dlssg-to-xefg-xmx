@@ -291,4 +291,14 @@ struct SkipWaitsStats
     uint32_t lastSkipped = 0;
 };
 SkipWaitsStats GetSkipWaitsStats(ID3D12Device* device) noexcept;
+struct FastNetworksStats
+{
+    bool active = false;
+    std::string reason = "off_in_menu";
+};
+void SetFastNetworksEnabled(ID3D12Device* device, bool on) noexcept;
+void SetFastNetworksEnvOverride(ID3D12Device* device, bool set, bool val) noexcept;
+void SetFastNetworksMeasureSuspended(ID3D12Device* device, bool off) noexcept;
+FastNetworksStats GetFastNetworksStats(ID3D12Device* device) noexcept;
+bool AreFastNetworksReadyForMeasure(ID3D12Device* device) noexcept;
 }

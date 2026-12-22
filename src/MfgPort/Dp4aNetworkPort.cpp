@@ -467,17 +467,21 @@ void Work() noexcept
 				}
 				else
 				{
+					const bool isFastDelta = job.variant.rfind("Delta", 0) == 0;
 					if (!job.variant.empty())
 						gPort.vkFailedVariants.insert(job.variant);
 					else
 						gPort.failedBlobs.insert(job.blob.data);
-					newlyFailedParts = xefg_dp4a_perf::ApplyDotPortKernelFailure(gPort.partFailedMask, job.partMask);
-					for (uint32_t p = 0u; p < kParts; ++p)
+					if (!isFastDelta)
 					{
-						if ((newlyFailedParts & (1u << p)) != 0u)
+						newlyFailedParts = xefg_dp4a_perf::ApplyDotPortKernelFailure(gPort.partFailedMask, job.partMask);
+						for (uint32_t p = 0u; p < kParts; ++p)
 						{
-							gPartOff[p].store(true, std::memory_order_release);
-							gPartPorted[p].store(false, std::memory_order_release);
+							if ((newlyFailedParts & (1u << p)) != 0u)
+							{
+								gPartOff[p].store(true, std::memory_order_release);
+								gPartPorted[p].store(false, std::memory_order_release);
+							}
 						}
 					}
 				}
@@ -637,7 +641,11 @@ ReadyState Ready(ID3D12Device* device, const std::vector<Blob>& blobs, uint32_t 
 		{
 			const std::string vname(blob.variant);
 			if (gPort.vkFailedVariants.contains(vname))
+			{
+				if (vname.rfind("Delta", 0) == 0)
+					return ReadyState::Failed;
 				return markCachedFail();
+			}
 			if (!gPort.vkKernels.contains(vname))
 				missing.push_back(blob);
 			continue;
@@ -2011,6 +2019,27 @@ bool OnDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z) noexcep
 			FailPart(*r, PartOf(r->captured.front().shader->layer));
 		return true;
 	}
+}
+
+bool HasFailedVulkanFastVariant() noexcept
+{
+	std::scoped_lock lock(gLock);
+	for (const auto& v : gPort.vkFailedVariants)
+		if (v.rfind("Delta", 0) == 0)
+			return true;
+	return false;
+}
+
+bool AreVulkanVariantsReady(const char* const* names, size_t count) noexcept
+{
+	if (!names || count == 0u) return false;
+	std::scoped_lock lock(gLock);
+	for (size_t i = 0u; i < count; ++i)
+	{
+		if (!names[i] || !*names[i]) return false;
+		if (!gPort.vkKernels.contains(names[i])) return false;
+	}
+	return true;
 }
 
 uint32_t PortedParts() noexcept

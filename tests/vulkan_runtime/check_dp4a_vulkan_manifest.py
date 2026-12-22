@@ -190,7 +190,27 @@ def check_built_output(out_dir: Path) -> int:
         checks += 1
 
     # Check every variant name in conv + U-Net tables resolves in manifest (aliasing allowed)
-    expected_variants = {j["name"] for j in spec["conv_jobs"] + spec["unet_jobs"]}
+    expected_fast_conv = {
+        "DeltaCoarseStride2": (1, 32, 1, 32, 6, 3),
+        "DeltaRefineConv":    (2, 16, 1, 32, 8, 4),
+        "DeltaRefineStride2": (3, 32, 1, 32, 1, 1),
+    }
+    expected_fast_unet = {
+        "DeltaUNetLayer7":  (7,  16, 2, 32, 4, 1, 1, 16, True, True),
+        "DeltaUNetLayer9":  (9,  16, 2, 32, 4, 1, 1, 16, True, True),
+        "DeltaUNetLayer11": (11, 16, 2, 32, 4, 1, 1, 16, True, True),
+    }
+    assert "fast_table" in m, "dp4a_manifest.json missing fast_table"
+    ft = m["fast_table"]
+    assert ft["lanes"] == 32 and ft["size"] == "Medium"
+    assert len(ft["conv"]) == 3 and len(ft["unet"]) == 3
+    for fc in ft["conv"]:
+        tup = (fc["layer"], fc["OC"], fc["PX"], fc["LANES"], fc["WAVES"], fc["KSPLIT"])
+        assert tup == expected_fast_conv[fc["variant"]], f"fast_table conv mismatch: {fc}"
+    for fu in ft["unet"]:
+        tup = (fu["layer"], fu["OC"], fu["PX"], fu["LANES"], fu["WAVES"], fu["OSPLIT"], fu["BSPLIT"], fu["TW"], fu["patch"], fu["fused"])
+        assert tup == expected_fast_unet[fu["variant"]], f"fast_table unet mismatch: {fu}"
+    expected_variants = {j["name"] for j in spec["conv_jobs"] + spec["unet_jobs"]} | set(expected_fast_conv) | set(expected_fast_unet)
     assert set(m["variants"].keys()) == expected_variants, (
         f"Variant set mismatch: missing={expected_variants - set(m['variants'])}, "
         f"extra={set(m['variants']) - expected_variants}"

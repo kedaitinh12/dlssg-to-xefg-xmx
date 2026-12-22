@@ -133,6 +133,13 @@ namespace VulkanRuntime
 	OpticalComposeStatus GetOpticalComposeStatus();
 	void SetOpticalComposeMeasureSuspended(bool off) noexcept;
 	void SetDeltaWarpMeasureSuspended(bool off) noexcept;
+	struct SkipWaitsStatus { bool active = false; uint32_t lastAsked = 0; uint32_t lastSkipped = 0; };
+	struct FastNetworksStatus { bool active = false; std::string reason = "off_in_menu"; };
+	SkipWaitsStatus GetSkipWaitsStatus() noexcept;
+	FastNetworksStatus GetFastNetworksStatus() noexcept;
+	void SetSkipWaitsMeasureSuspended(bool off) noexcept;
+	void SetFastNetworksMeasureSuspended(bool off) noexcept;
+	bool AreFastNetworksReadyForMeasure() noexcept;
 	bool HasStockWarpFallback() noexcept;
 	bool IsXvkDevice(ID3D12Device* device) noexcept;
 } // namespace VulkanRuntime

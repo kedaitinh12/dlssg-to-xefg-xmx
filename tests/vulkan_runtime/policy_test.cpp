@@ -10213,7 +10213,7 @@ int main()
 		{
 			auto in = base; in.iniEnabled = false;
 			const auto d = ResolveDeltaWarpD3d12Gate(in);
-			CHECK(!d.enabled && std::string_view(d.reason) == "env_off");
+			CHECK(!d.enabled && std::string_view(d.reason) == "off_in_menu");
 		}
 		// XEFG_DELTA_WARP=1 MUST NOT bypass hardware / route gates
 		{
@@ -10519,6 +10519,99 @@ int main()
 		CHECK(std::string_view(OpticalComposeUiLabel(true, true)) == "Warp: rewritten, not stored (Delta-FG)");
 		CHECK(std::string_view(OpticalComposeUiLabel(false, true)) == "Warp: rewritten (Delta-FG)");
 		CHECK(std::string_view(OpticalComposeUiLabel(false, false)) == "Warp: Intel");
+	}
+
+	// P1-C (W2): FastNetworks gate + fast_table manifest parsing
+	{
+		using namespace VulkanDp4aPolicy;
+		FastNetworksGateInput base{};
+		base.iniEnabled = true;
+		base.isRdna2 = true;
+		base.waveSize = 32u;
+		base.hasFastPayload = true;
+
+		auto d = ResolveFastNetworksGate(base);
+		CHECK(d.enabled && std::string_view(d.reason) == "on");
+
+		{ auto g = base; g.iniEnabled = false; d = ResolveFastNetworksGate(g); CHECK(!d.enabled && std::string_view(d.reason) == "off_in_menu"); }
+		{ auto g = base; g.envSet = true; g.envValue = false; d = ResolveFastNetworksGate(g); CHECK(!d.enabled && std::string_view(d.reason) == "env_off"); }
+		{ auto g = base; g.iniEnabled = false; g.envSet = true; g.envValue = true; d = ResolveFastNetworksGate(g); CHECK(d.enabled && std::string_view(d.reason) == "on"); }
+		{ auto g = base; g.isRdna2 = false; d = ResolveFastNetworksGate(g); CHECK(!d.enabled && std::string_view(d.reason) == "not_rdna2"); }
+		{ auto g = base; g.waveSize = 64u; d = ResolveFastNetworksGate(g); CHECK(!d.enabled && std::string_view(d.reason) == "not_wave32"); }
+		{ auto g = base; g.hasFastPayload = false; d = ResolveFastNetworksGate(g); CHECK(!d.enabled && std::string_view(d.reason) == "no_payload"); }
+		{ auto g = base; g.pipelineFailed = true; d = ResolveFastNetworksGate(g); CHECK(!d.enabled && std::string_view(d.reason) == "pipeline_failed"); }
+
+		// Synthetic manifest with and without fast_table, and with an unknown variant
+		const std::string sha(64u, 'a');
+		auto makeConv = [&](const char* v, const char* layer) {
+			return std::string("{\"variant\":\"") + v + "\",\"layer\":\"" + layer +
+				"\",\"OC\":8,\"PX\":1,\"LANES\":32,\"WAVES\":2,\"KSPLIT\":1}";
+		};
+		auto makeConvLayer = [&](const char* layer) {
+			return "[" + makeConv("BaseV", layer) + "," + makeConv("BaseV", layer) + "," + makeConv("BaseV", layer) + "]";
+		};
+		const std::string convWave = "[" + makeConvLayer("Stride2In112") + "," + makeConvLayer("In224") + "," +
+			makeConvLayer("Stride2In32") + "," + makeConvLayer("In64") + "]";
+		const std::string convTbl = "[" + convWave + "," + convWave + "]";
+		const std::string oneUnet = "{\"variant\":\"BaseV\",\"OC\":8,\"PX\":1,\"LANES\":32,\"WAVES\":2,\"OSPLIT\":1,\"BSPLIT\":1,\"TW\":0,\"patch\":false,\"fused\":false}";
+		std::string unetSize = "[";
+		for (int i = 0; i < 12; ++i) { if (i) unetSize += ","; unetSize += oneUnet; }
+		unetSize += "]";
+		const std::string unetWave = "[" + unetSize + "," + unetSize + "," + unetSize + "]";
+		const std::string unetTbl = "[" + unetWave + "," + unetWave + "]";
+
+		auto makeJson = [&](const std::string& extraVariants, const std::string& fastSection) {
+			return std::string("{\"schema_version\":1,\"root_signatures\":[{\"file\":\"r.rs\",\"sha256\":\"") + sha +
+				"\",\"bytes\":64}],\"spv_files\":{\"b.spv\":{\"sha256\":\"" + sha +
+				"\",\"bytes\":64,\"lanes\":32,\"rs_file\":\"r.rs\"}},\"variants\":{\"BaseV\":{\"file\":\"b.spv\",\"rs_file\":\"r.rs\",\"lanes\":32}" +
+				extraVariants + "},\"non_conv\":[{\"name\":\"N\",\"file\":\"b.spv\",\"dxil_sha256\":\"" + sha +
+				"\",\"spv_sha256\":\"" + sha + "\",\"bytes\":64}],\"conv_table\":" + convTbl +
+				",\"unet_table\":" + unetTbl + fastSection + "}";
+		};
+		const std::string fastVars =
+			",\"DeltaCoarseStride2\":{\"file\":\"b.spv\",\"rs_file\":\"r.rs\",\"lanes\":32}"
+			",\"DeltaRefineConv\":{\"file\":\"b.spv\",\"rs_file\":\"r.rs\",\"lanes\":32}"
+			",\"DeltaRefineStride2\":{\"file\":\"b.spv\",\"rs_file\":\"r.rs\",\"lanes\":32}"
+			",\"DeltaUNetLayer7\":{\"file\":\"b.spv\",\"rs_file\":\"r.rs\",\"lanes\":32}"
+			",\"DeltaUNetLayer9\":{\"file\":\"b.spv\",\"rs_file\":\"r.rs\",\"lanes\":32}"
+			",\"DeltaUNetLayer11\":{\"file\":\"b.spv\",\"rs_file\":\"r.rs\",\"lanes\":32}";
+		const std::string fastSec =
+			",\"fast_table\":{\"lanes\":32,\"size\":\"Medium\",\"conv\":["
+			"{\"variant\":\"DeltaCoarseStride2\",\"layer_name\":\"Stride2In112\",\"OC\":32,\"PX\":1,\"LANES\":32,\"WAVES\":6,\"KSPLIT\":3},"
+			"{\"variant\":\"DeltaRefineConv\",\"layer_name\":\"In64\",\"OC\":16,\"PX\":1,\"LANES\":32,\"WAVES\":8,\"KSPLIT\":4},"
+			"{\"variant\":\"DeltaRefineStride2\",\"layer_name\":\"Stride2In32\",\"OC\":32,\"PX\":1,\"LANES\":32,\"WAVES\":1,\"KSPLIT\":1}"
+			"],\"unet\":["
+			"{\"variant\":\"DeltaUNetLayer7\",\"layer\":7,\"OC\":16,\"PX\":2,\"LANES\":32,\"WAVES\":4,\"OSPLIT\":1,\"BSPLIT\":1,\"TW\":16,\"patch\":true,\"fused\":true},"
+			"{\"variant\":\"DeltaUNetLayer9\",\"layer\":9,\"OC\":16,\"PX\":2,\"LANES\":32,\"WAVES\":4,\"OSPLIT\":1,\"BSPLIT\":1,\"TW\":16,\"patch\":true,\"fused\":true},"
+			"{\"variant\":\"DeltaUNetLayer11\",\"layer\":11,\"OC\":16,\"PX\":2,\"LANES\":32,\"WAVES\":4,\"OSPLIT\":1,\"BSPLIT\":1,\"TW\":16,\"patch\":true,\"fused\":true}"
+			"]}";
+
+		std::string err;
+		Dp4aManifest mNoFast{};
+		CHECK(ParseDp4aManifestJson(makeJson("", ""), mNoFast, err));
+		CHECK(mNoFast.tables.valid && !mNoFast.fastTables.valid);
+
+		Dp4aManifest mFast{};
+		CHECK(ParseDp4aManifestJson(makeJson(fastVars, fastSec), mFast, err));
+		CHECK(mFast.tables.valid && mFast.fastTables.valid);
+		CHECK(mFast.fastTables.conv[0][0][1].variant == "DeltaCoarseStride2" && mFast.fastTables.conv[0][0][1].WAVES == 6u);
+		CHECK(mFast.fastTables.conv[0][1][1].variant == "BaseV");
+		CHECK(mFast.fastTables.conv[0][2][1].variant == "DeltaRefineStride2" && mFast.fastTables.conv[0][2][1].WAVES == 1u);
+		CHECK(mFast.fastTables.conv[0][3][1].variant == "DeltaRefineConv" && mFast.fastTables.conv[0][3][1].KSPLIT == 4u);
+		CHECK(mFast.fastTables.conv[0][0][0].variant == "BaseV" && mFast.fastTables.conv[1][0][1].variant == "BaseV");
+		CHECK(mFast.fastTables.unet[0][1][7].variant == "DeltaUNetLayer7" && mFast.fastTables.unet[0][1][7].TW == 16u);
+		CHECK(mFast.fastTables.unet[0][1][9].variant == "DeltaUNetLayer9" && mFast.fastTables.unet[0][1][9].fused);
+		CHECK(mFast.fastTables.unet[0][1][11].variant == "DeltaUNetLayer11" && mFast.fastTables.unet[0][1][11].patch);
+		CHECK(mFast.fastTables.unet[0][1][0].variant == "BaseV" && mFast.fastTables.unet[1][1][7].variant == "BaseV");
+
+		// Unknown variant in fast_table must discard entire fastTables while keeping base manifest valid
+		std::string badSec = fastSec;
+		const auto pos = badSec.find("DeltaUNetLayer11");
+		CHECK(pos != std::string::npos);
+		badSec.replace(pos, 16u, "UnknownVariant11");
+		Dp4aManifest mBadFast{};
+		CHECK(ParseDp4aManifestJson(makeJson(fastVars, badSec), mBadFast, err));
+		CHECK(mBadFast.tables.valid && !mBadFast.fastTables.valid);
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);
