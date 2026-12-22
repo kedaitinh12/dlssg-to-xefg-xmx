@@ -8,17 +8,24 @@
     "DescriptorTable(" \
         "SRV(t0, numDescriptors=1, space=0, flags=0)," \
         "SRV(t8, numDescriptors=1, space=0, flags=0)," \
-        "UAV(u0, numDescriptors=5, space=0, flags=0))," \
+        "UAV(u0, numDescriptors=1, space=0, flags=0)," \
+        "UAV(u1, numDescriptors=1, space=0, flags=0)," \
+        "UAV(u2, numDescriptors=1, space=0, flags=0)," \
+        "UAV(u3, numDescriptors=1, space=0, flags=0)," \
+        "UAV(u4, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t2, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t3, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t4, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t5, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(" \
-        "CBV(b1, numDescriptors=4, space=0, flags=0)," \
+        "CBV(b1, numDescriptors=1, space=0, flags=0)," \
+        "CBV(b2, numDescriptors=1, space=0, flags=0)," \
+        "CBV(b3, numDescriptors=1, space=0, flags=0)," \
+        "CBV(b4, numDescriptors=1, space=0, flags=0)," \
         "SRV(t6, numDescriptors=1, space=0, flags=0))," \
     "RootConstants(num32BitConstants=51, b6, space=0)," \
     "StaticSampler(s0," \
-        "filter=FILTER_MIN_MAG_LINEAR_MIP_POINT," \
+        "filter=FILTER_MIN_MAG_MIP_LINEAR," \
         "addressU=TEXTURE_ADDRESS_CLAMP," \
         "addressV=TEXTURE_ADDRESS_CLAMP," \
         "addressW=TEXTURE_ADDRESS_WRAP," \
@@ -37,7 +44,10 @@ struct RootConstants
     float when;
 };
 
-[[vk::push_constant]] ConstantBuffer<RootConstants> pass_cb : register(b6);
+#ifdef __spirv__
+[[vk::push_constant]]
+#endif
+ConstantBuffer<RootConstants> pass_cb : register(b6);
 
 cbuffer PackedConvolutionWeights : register(b2)
 {

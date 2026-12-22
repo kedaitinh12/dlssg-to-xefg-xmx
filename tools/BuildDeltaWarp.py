@@ -63,19 +63,34 @@ EXPECTED_FORK_BINDINGS: list[int] = sorted(BINDING_REMAP.values())
 # Expected RTS0 v1.1 layout of 4d0dee8a (7 params, flags 0, 1 static sampler s0):
 # Range tuple: (range_type, num_descriptors, base_reg, space, flags)
 # range_type: 0=SRV, 1=UAV, 2=CBV
+EXPECTED_RTS0_BYTES = 604
 EXPECTED_RTS0_TABLES: dict[int, list[tuple[int, int, int, int, int]]] = {
-    0: [(0, 1, 0, 0, 0), (0, 1, 8, 0, 0), (1, 5, 0, 0, 0)],
+    0: [
+        (0, 1, 0, 0, 0),
+        (0, 1, 8, 0, 0),
+        (1, 1, 0, 0, 0),
+        (1, 1, 1, 0, 0),
+        (1, 1, 2, 0, 0),
+        (1, 1, 3, 0, 0),
+        (1, 1, 4, 0, 0),
+    ],
     1: [(0, 1, 2, 0, 0)],
     2: [(0, 1, 3, 0, 0)],
     3: [(0, 1, 4, 0, 0)],
     4: [(0, 1, 5, 0, 0)],
-    5: [(2, 4, 1, 0, 0), (0, 1, 6, 0, 0)],
+    5: [
+        (2, 1, 1, 0, 0),
+        (2, 1, 2, 0, 0),
+        (2, 1, 3, 0, 0),
+        (2, 1, 4, 0, 0),
+        (0, 1, 6, 0, 0),
+    ],
 }
 EXPECTED_RTS0_CONSTS = (6, 0, 51)  # b6, space 0, 51 32-bit constants
-# Static sampler s0: MIN_MAG_LINEAR_MIP_POINT(0x14), CLAMP(3), CLAMP(3), WRAP(1),
+# Static sampler s0: MIN_MAG_MIP_LINEAR(0x15), CLAMP(3), CLAMP(3), WRAP(1),
 # maxAniso=16, LESS_EQUAL(4), OPAQUE_WHITE(2), minLOD=0.0, s0 space 0
 EXPECTED_RTS0_SAMPLER = {
-    "filter": 0x14,
+    "filter": 0x15,
     "address_u": 3,
     "address_v": 3,
     "address_w": 1,
@@ -250,6 +265,73 @@ def verify_psv0(psv: bytes) -> tuple[int, int, int]:
     return tx, ty, tz
 
 
+def parse_psv0_resources(psv: bytes) -> tuple[int, list[tuple[int, ...]]]:
+    """Parse PSV0 resource binding table (PSVResourceBindInfo0=16B or PSVResourceBindInfo1=24B)."""
+    if len(psv) < 12:
+        raise ValueError(f"PSV0 too small: {len(psv)} B")
+    info_sz, = struct.unpack_from("<I", psv, 0)
+    off = 4 + info_sz
+    if off + 4 > len(psv):
+        raise ValueError(f"PSV0 truncated before resource_count (info_sz={info_sz}, len={len(psv)})")
+    res_count, = struct.unpack_from("<I", psv, off)
+    off += 4
+    if res_count == 0:
+        return 0, []
+    if off + 4 > len(psv):
+        raise ValueError(f"PSV0 truncated before resource_size (res_count={res_count})")
+    res_size, = struct.unpack_from("<I", psv, off)
+    off += 4
+    if res_size < 16 or (res_size % 4) != 0 or off + res_count * res_size > len(psv):
+        raise ValueError(f"PSV0 invalid resource table: count={res_count} size={res_size} len={len(psv)}")
+    nwords = min(res_size // 4, 6)
+    entries: list[tuple[int, ...]] = []
+    for i in range(res_count):
+        entries.append(struct.unpack_from(f"<{nwords}I", psv, off + i * res_size))
+    return res_size, entries
+
+
+def compare_against_orig(dxil_bytes: bytes, orig_bytes: bytes) -> dict[str, object]:
+    """Compare RTS0 byte-for-byte and PSV0 resource binding table against original 4d0dee8a DXBC."""
+    _, cur_parts = parse_dxbc_parts(dxil_bytes)
+    _, orig_parts = parse_dxbc_parts(orig_bytes)
+    for req in ("RTS0", "PSV0"):
+        if req not in cur_parts:
+            raise ValueError(f"Override DXIL missing {req}")
+        if req not in orig_parts:
+            raise ValueError(f"Original DXBC missing {req}")
+
+    cur_rts = cur_parts["RTS0"]
+    orig_rts = orig_parts["RTS0"]
+    if len(cur_rts) != EXPECTED_RTS0_BYTES or len(orig_rts) != EXPECTED_RTS0_BYTES:
+        raise ValueError(
+            f"RTS0 byte length mismatch: override={len(cur_rts)} B, orig={len(orig_rts)} B, expected={EXPECTED_RTS0_BYTES} B"
+        )
+    if cur_rts != orig_rts:
+        first_diff = next((i for i, (a, b) in enumerate(zip(cur_rts, orig_rts)) if a != b), -1)
+        raise ValueError(
+            f"RTS0 byte-for-byte mismatch at offset {first_diff} "
+            f"(override=0x{cur_rts[first_diff]:02x}, orig=0x{orig_rts[first_diff]:02x})"
+        )
+
+    cur_rsz, cur_res = parse_psv0_resources(cur_parts["PSV0"])
+    orig_rsz, orig_res = parse_psv0_resources(orig_parts["PSV0"])
+    cmp_words = min(cur_rsz, orig_rsz) // 4 if (cur_res and orig_res) else 4
+    cur_norm = sorted(r[:cmp_words] for r in cur_res)
+    orig_norm = sorted(r[:cmp_words] for r in orig_res)
+    if cur_norm != orig_norm:
+        only_cur = [r for r in cur_norm if r not in orig_norm]
+        only_orig = [r for r in orig_norm if r not in cur_norm]
+        raise ValueError(
+            f"PSV0 resource table mismatch (override={len(cur_res)}, orig={len(orig_res)}): "
+            f"only_in_override={only_cur} only_in_orig={only_orig}"
+        )
+    return {
+        "rts0_bytes": len(cur_rts),
+        "psv0_resources": len(cur_res),
+        "psv0_cmp_words": cmp_words,
+    }
+
+
 def verify_dxil_binary(dxil_bytes: bytes) -> dict[str, object]:
     digest, parts = parse_dxbc_parts(dxil_bytes)
     if not any(digest):
@@ -257,11 +339,14 @@ def verify_dxil_binary(dxil_bytes: bytes) -> dict[str, object]:
     for req in ("DXIL", "PSV0", "RTS0"):
         if req not in parts:
             raise ValueError(f"DXIL missing required part {req} (found {sorted(parts.keys())})")
+    if len(parts["RTS0"]) != EXPECTED_RTS0_BYTES:
+        raise ValueError(f"RTS0 size {len(parts['RTS0'])} B != {EXPECTED_RTS0_BYTES} B")
     verify_rts0(parts["RTS0"])
     threads = verify_psv0(parts["PSV0"])
     return {
         "digest": digest.hex(),
         "parts": sorted(parts.keys()),
+        "rts0_bytes": len(parts["RTS0"]),
         "numthreads": threads,
     }
 
@@ -325,7 +410,7 @@ def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def verify_artifacts(delta_dir: Path) -> int:
+def verify_artifacts(delta_dir: Path, orig_path: Path | None = None) -> int:
     spv_path = delta_dir / "DeltaWarp7423.spv"
     dxil_path = delta_dir / DXIL_FILE
     manifest_path = delta_dir / "manifest.json"
@@ -390,9 +475,22 @@ def verify_artifacts(delta_dir: Path) -> int:
     print(f"OK: DeltaWarp7423.spv ({len(data)} B, sha256={actual_sha[:16]}..., 16 bindings verified)")
     print(
         f"OK: {DXIL_FILE} ({len(dxil_data)} B, sha256={actual_dxil_sha[:16]}..., "
-        f"digest={info['digest']}, RTS0 v1.1 + PSV0 {info['numthreads']} verified, "
+        f"digest={info['digest']}, RTS0 v1.1 ({info['rts0_bytes']} B) + PSV0 {info['numthreads']} verified, "
         f"d3d12_warp_verified={manifest['d3d12_warp_verified']})"
     )
+    if orig_path is not None:
+        if not orig_path.is_file():
+            print(f"ERROR: missing --orig file {orig_path}", file=sys.stderr)
+            return 1
+        try:
+            cmp_info = compare_against_orig(dxil_data, orig_path.read_bytes())
+        except ValueError as exc:
+            print(f"ERROR: --orig comparison failed: {exc}", file=sys.stderr)
+            return 1
+        print(
+            f"OK: --orig match ({orig_path.name}: RTS0 byte-for-byte {cmp_info['rts0_bytes']} B, "
+            f"PSV0 {cmp_info['psv0_resources']} resources matched on {cmp_info['psv0_cmp_words']} fields)"
+        )
     return 0
 
 
@@ -404,11 +502,14 @@ def main() -> int:
     parser.add_argument("--check", action="store_true", help="Verify existing artifacts against manifest.json")
     parser.add_argument("--build-dxil", action="store_true", help="Rebuild DeltaWarp4d0dee8a.dxil using --dxc")
     parser.add_argument("--dxc", type=Path, default=None, help="Path to dxc executable (for --build-dxil)")
+    parser.add_argument("--orig", type=Path, default=None,
+                        help="Original 4d0dee8a DXBC to compare RTS0 byte-for-byte and PSV0 resource bindings")
     args = parser.parse_args()
 
     delta_dir = args.dir.resolve()
+    orig_path = args.orig.resolve() if args.orig is not None else None
     if args.check:
-        return verify_artifacts(delta_dir)
+        return verify_artifacts(delta_dir, orig_path=orig_path)
 
     manifest_path = delta_dir / "manifest.json"
     existing_manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
@@ -431,7 +532,7 @@ def main() -> int:
         existing_manifest.setdefault("d3d12_warp_verified", False)
         manifest_path.write_text(json.dumps(existing_manifest, indent=2) + "\n", encoding="utf-8")
         print(f"BUILT: {DXIL_FILE} ({len(dxil_data)} B, sha256={existing_manifest['dxil_override_sha256']})")
-        return verify_artifacts(delta_dir)
+        return verify_artifacts(delta_dir, orig_path=orig_path)
 
     comp_path = delta_dir / "DeltaWarp.comp"
     if not comp_path.is_file():

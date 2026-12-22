@@ -4823,14 +4823,20 @@ namespace VulkanPolicy
 			}
 			return true;
 		};
-		static constexpr RangeSpec kP0[] = { {0u,1u,0u,0u,0u}, {0u,1u,8u,0u,0u}, {1u,5u,0u,0u,0u} };
+		static constexpr RangeSpec kP0[] = {
+			{0u,1u,0u,0u,0u}, {0u,1u,8u,0u,0u},
+			{1u,1u,0u,0u,0u}, {1u,1u,1u,0u,0u}, {1u,1u,2u,0u,0u}, {1u,1u,3u,0u,0u}, {1u,1u,4u,0u,0u}
+		};
 		static constexpr RangeSpec kP1[] = { {0u,1u,2u,0u,0u} };
 		static constexpr RangeSpec kP2[] = { {0u,1u,3u,0u,0u} };
 		static constexpr RangeSpec kP3[] = { {0u,1u,4u,0u,0u} };
 		static constexpr RangeSpec kP4[] = { {0u,1u,5u,0u,0u} };
-		static constexpr RangeSpec kP5[] = { {2u,4u,1u,0u,0u}, {0u,1u,6u,0u,0u} };
-		if (!checkTable(0u, kP0, 3u) || !checkTable(1u, kP1, 1u) || !checkTable(2u, kP2, 1u) ||
-		    !checkTable(3u, kP3, 1u) || !checkTable(4u, kP4, 1u) || !checkTable(5u, kP5, 2u))
+		static constexpr RangeSpec kP5[] = {
+			{2u,1u,1u,0u,0u}, {2u,1u,2u,0u,0u}, {2u,1u,3u,0u,0u}, {2u,1u,4u,0u,0u},
+			{0u,1u,6u,0u,0u}
+		};
+		if (!checkTable(0u, kP0, 7u) || !checkTable(1u, kP1, 1u) || !checkTable(2u, kP2, 1u) ||
+		    !checkTable(3u, kP3, 1u) || !checkTable(4u, kP4, 1u) || !checkTable(5u, kP5, 5u))
 			return fail("bad_rts0_tables");
 
 		// Param 6: RootConstants 51 words at b6 space 0
@@ -4841,7 +4847,7 @@ namespace VulkanPolicy
 			return fail("bad_rts0_consts");
 
 		// Static sampler s0
-		if (rd32(rtsPart, size_t(samplersOff) + 0u) != 0x14u || // MIN_MAG_LINEAR_MIP_POINT
+		if (rd32(rtsPart, size_t(samplersOff) + 0u) != 0x15u || // MIN_MAG_MIP_LINEAR
 		    rd32(rtsPart, size_t(samplersOff) + 4u) != 3u ||    // CLAMP
 		    rd32(rtsPart, size_t(samplersOff) + 8u) != 3u ||    // CLAMP
 		    rd32(rtsPart, size_t(samplersOff) + 12u) != 1u ||   // WRAP

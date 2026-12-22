@@ -49,8 +49,8 @@
     192
   ],
   "dxil_file": "DeltaWarp4d0dee8a.dxil",
-  "dxil_override_sha256": "a3fa6a14c4e83457ba3e430bb5c770c8dc34f0ea3a9b0d902768e536f164e05b",
-  "dxil_bytes": 44200,
+  "dxil_override_sha256": "060773c056a717fd43b5b47744af9caf09acbbadcc7ca0592753897a8a4a4541",
+  "dxil_bytes": 44368,
   "dxil_dxc_version": "v1.10.2611",
   "dxil_dxc_cmd": "dxc -T cs_6_4 -E main -O3 -Fo DeltaWarp4d0dee8a.dxil DeltaWarp.hlsl",
   "d3d12_warp_verified": false
