@@ -1051,6 +1051,13 @@ jobs:
             -I ../../src barrier_skipper_test.cpp -o barrier_skipper_test
           ./barrier_skipper_test
 
+      - name: ColumnSplat policy & fuzz test
+        working-directory: tests/vulkan_runtime
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
+            -I ../../src column_splat_test.cpp -o column_splat_test
+          ./column_splat_test
+
       - name: MV edge fix test
         working-directory: tests/vulkan_runtime
         run: |
