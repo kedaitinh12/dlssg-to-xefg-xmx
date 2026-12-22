@@ -242,6 +242,7 @@ public:
     void Load(HMODULE module);
     const Program* Find(const std::string& sha256);
     const Program* FindForRoot(const std::string& sha256, const RootLayout& root);
+    const Program* FindStockForRoot(const std::string& sha256, const RootLayout& root);
     const Program* FlowUpProgram() const noexcept { return flowUpProgram_.get(); }
     bool Dp4aPayloadReady() const noexcept { return dp4aPayloadReady_; }
     const std::string& Dp4aPayloadReason() const noexcept { return dp4aPayloadReason_; }
@@ -487,6 +488,8 @@ public:
     FallbackFlowScale::ShaderKind flowKind() const noexcept { return flowKind_; }
     void SetFlowUpReplacement(std::unique_ptr<PipelineState> rep) noexcept { flowUpReplacement_ = std::move(rep); }
     PipelineState* flowUpReplacement() const noexcept { return flowUpReplacement_.get(); }
+    void SetStockWarpFallback(std::unique_ptr<PipelineState> rep) noexcept { stockWarpFallback_ = std::move(rep); }
+    PipelineState* stockWarpFallback() const noexcept { return stockWarpFallback_.get(); }
 
     enum class OpticalRole : uint8_t { None = 0, Warp7423 = 1, Compose7475 = 2 };
     struct OpticalPipeline
@@ -522,6 +525,7 @@ private:
     uint8_t tensorLayer_{};
     FallbackFlowScale::ShaderKind flowKind_{FallbackFlowScale::ShaderKind::None};
     std::unique_ptr<PipelineState> flowUpReplacement_;
+    std::unique_ptr<PipelineState> stockWarpFallback_;
     OpticalRole opticalRole_{OpticalRole::None};
     std::unique_ptr<OpticalVariants> opticalVariants_;
     VkPipeline pipeline_ = VK_NULL_HANDLE;
@@ -875,6 +879,11 @@ public:
     bool IsDeltaWarpActive() const noexcept { return deltaWarpActive_.load(std::memory_order_acquire); }
     std::string DeltaWarpReason() const;
     bool IsOpticalComposeActive() const noexcept { return opticalComposeActive_.load(std::memory_order_acquire); }
+    void SetOpticalComposeSuspended(bool off) noexcept { opticalComposeSuspended_.store(off, std::memory_order_release); }
+    bool IsOpticalComposeSuspended() const noexcept { return opticalComposeSuspended_.load(std::memory_order_acquire); }
+    void SetDeltaWarpSuspended(bool off) noexcept { deltaWarpSuspended_.store(off, std::memory_order_release); }
+    bool IsDeltaWarpSuspended() const noexcept { return deltaWarpSuspended_.load(std::memory_order_acquire); }
+    bool HasStockWarpFallback() const noexcept { return hasStockWarpFallback_.load(std::memory_order_acquire); }
     bool opticalForceRounded() const noexcept { return opticalForceRounded_; }
     bool IsOpticalMapEnabled() const noexcept { return !opticalMapFailed_.load(std::memory_order_acquire); }
     void MarkOpticalMapFailed() noexcept { opticalMapFailed_.store(true, std::memory_order_release); }
@@ -1126,6 +1135,9 @@ private:
     bool storageImageWriteWithoutFormatEnabled_ = false;
     bool rewrittenWarpEnabled_ = true;
     std::atomic<bool> deltaWarpActive_{false};
+    std::atomic<bool> opticalComposeSuspended_{false};
+    std::atomic<bool> deltaWarpSuspended_{false};
+    std::atomic<bool> hasStockWarpFallback_{false};
     mutable std::mutex deltaWarpMutex_;
     std::string deltaWarpReason_ = "not_initialized";
     bool storageImageExtendedFormatsEnabled_ = false;

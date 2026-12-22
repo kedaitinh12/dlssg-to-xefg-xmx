@@ -84,6 +84,7 @@ sources=(
 	src/RealVendor.cpp
 	src/vulkan/D3D12VulkanWmma.cpp
 	src/Timing/AbPolicy.h
+	src/Timing/FeatureMeasure.cpp
 	src/Timing/GpuProfiler.cpp
 	src/pacing/PacingPolicy.h
 	src/pacing/HostPresentWaitPolicy.h

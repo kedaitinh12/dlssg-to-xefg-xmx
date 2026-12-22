@@ -279,4 +279,7 @@ struct OpticalComposeStats
 bool IsOpticalComposeActive(ID3D12Device* device) noexcept;
 uint64_t OpticalComposeCommitCount(ID3D12Device* device) noexcept;
 OpticalComposeStats GetOpticalComposeStats(ID3D12Device* device);
+void SetOpticalComposeMeasureSuspended(ID3D12Device* device, bool off) noexcept;
+void SetDeltaWarpMeasureSuspended(ID3D12Device* device, bool off) noexcept;
+bool HasStockWarpFallback(ID3D12Device* device) noexcept;
 }

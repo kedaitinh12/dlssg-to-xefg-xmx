@@ -131,5 +131,8 @@ namespace VulkanRuntime
 	};
 
 	OpticalComposeStatus GetOpticalComposeStatus();
+	void SetOpticalComposeMeasureSuspended(bool off) noexcept;
+	void SetDeltaWarpMeasureSuspended(bool off) noexcept;
+	bool HasStockWarpFallback() noexcept;
 	bool IsXvkDevice(ID3D12Device* device) noexcept;
 } // namespace VulkanRuntime

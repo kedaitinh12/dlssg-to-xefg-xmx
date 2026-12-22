@@ -1152,6 +1152,25 @@ bool IsOverlapEnabled(bool isHost) noexcept
 	return OverlapPolicy::IsOverlapEnabledForRoute(mode, dlssgOverride, isHost, yieldedToOptiScaler);
 }
 
+bool IsOverlapRuntimeAvailable(bool isHost, std::string& reason) noexcept
+{
+	if (WineCompat::IsWineOrProton())
+	{
+		reason = "wine_or_proton";
+		return false;
+	}
+	if (!IsOverlapEnabled(isHost))
+	{
+		reason = "overlap_off";
+		return false;
+	}
+	const auto& s = State();
+	if (s.overlap.armed.load(std::memory_order_acquire))
+		return true;
+	reason = "not_armed";
+	return false;
+}
+
 bool IsProbeOrOverlapActive(bool isHost) noexcept
 {
 	const auto& s = State();

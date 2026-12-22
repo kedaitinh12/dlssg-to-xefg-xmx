@@ -12,6 +12,7 @@
 // the layer turns them into Vulkan commands in the same command buffer, and the generated frame is copied into the
 // game's output. Nothing is submitted here: the game submits its command buffer.
 #include "../VulkanRuntime.h"
+#include "../Timing/FeatureMeasure.h"
 
 #include "../FrameGenerator.h"
 #include "../FgResetPolicy.h"
@@ -285,6 +286,8 @@ namespace
 		PFN_vkGetQueryPoolResults vkGetQueryPoolResults = nullptr;
 		float timestampPeriodNs = 0.0f;
 		uint32_t timestampValidBits = 64u;
+		std::string gpuName;
+		uint32_t driverVersion = 0u;
 	};
 
 	// The game owns the VkDevice and destroys it before the CRT is torn down. The layer's device is kept for the life of
@@ -415,6 +418,11 @@ namespace
 		// v17r84: true when the recording opened a real frame (range.first == 0). Without whole batches XeFG runs
 		// once per generated frame, so samples are per recording and real frames are counted from these.
 		bool profFrameStart[kProfRing]{};
+		uint64_t profMeasureRealFrameId[kProfRing]{};
+		bool profMeasureFrameLast[kProfRing]{};
+		uint64_t measureRealFrameId = 0;
+		uint64_t profMeasureAccumId = 0;
+		double profMeasureAccumMs = 0.0;
 		VulkanPolicy::BatchStrideKind profBatchStride[kProfRing]{};
 		uint32_t profWarmupRemaining = kProfWarmupSamples;
 		uint32_t profWindowSamples = 0;
@@ -1252,6 +1260,8 @@ namespace
 			d.timestampPeriodNs = p2.properties.limits.timestampPeriod;
 			dp4aDeviceId = p2.properties.deviceID;
 			vkDriverVersion = p2.properties.driverVersion;
+			d.gpuName = p2.properties.deviceName;
+			d.driverVersion = p2.properties.driverVersion;
 			if (idProps.deviceLUIDValid)
 				std::memcpy(&dp4aAdapterLuid, idProps.deviceLUID, sizeof(dp4aAdapterLuid));
 		}
@@ -2249,7 +2259,8 @@ namespace
 		const bool uiGpuProf = uiGpuProfOpt && hudWanted;
 		const bool uiWmmaBench = Plugin::options.wmmaGpuBench.load(std::memory_order_relaxed);
 		const bool coopBenchWanted = d.coopInstalled && VulkanPolicy::ShouldEnableWmmaGpuBench(sCoopBenchEnv, uiWmmaBench, uiGpuProf);
-		const bool profWanted = (vkGpuProf || coopBenchWanted) &&
+		const bool measureGpuProf = xefg_measure::IsMeasuringOnRoute(xefg_measure::Route::Vulkan);
+		const bool profWanted = (vkGpuProf || coopBenchWanted || measureGpuProf) &&
 			d.vkCreateQueryPool && d.vkCmdResetQueryPool && d.vkCmdWriteTimestamp && d.vkGetQueryPoolResults &&
 			d.timestampPeriodNs > 0.0f && d.timestampValidBits > 0u;
 		bool profActive = false;
@@ -2326,6 +2337,24 @@ namespace
 							const float hud = VulkanPolicy::ComputeGpuTimestampMs(ts[2], ts[3], d.timestampValidBits, d.timestampPeriodNs);
 							if (tot >= 0.0f && interp >= 0.0f && hud >= 0.0f)
 							{
+								const uint64_t mId = f.profMeasureRealFrameId[readSlot];
+								if (mId != 0u)
+								{
+									if (f.profMeasureAccumId != 0u && f.profMeasureAccumId != mId)
+									{
+										xefg_measure::OnGpuSample(xefg_measure::Route::Vulkan, f.profMeasureAccumId, f.profMeasureAccumMs);
+										f.profMeasureAccumId = 0u;
+										f.profMeasureAccumMs = 0.0;
+									}
+									f.profMeasureAccumId = mId;
+									f.profMeasureAccumMs += static_cast<double>(tot);
+									if (f.profMeasureFrameLast[readSlot])
+									{
+										xefg_measure::OnGpuSample(xefg_measure::Route::Vulkan, f.profMeasureAccumId, f.profMeasureAccumMs);
+										f.profMeasureAccumId = 0u;
+										f.profMeasureAccumMs = 0.0;
+									}
+								}
 								if (!f.profHasReading)
 								{
 									f.profTotalMs = tot;
@@ -2596,6 +2625,9 @@ namespace
 			// recording makes one generated frame
 			f.profGenFrames[profWriteSlot] = f.exec.frameCount;
 			f.profFrameStart[profWriteSlot] = f.exec.firstFrameIndex == 0u;
+			f.profMeasureRealFrameId[profWriteSlot] = measureGpuProf ? f.measureRealFrameId : 0u;
+			f.profMeasureFrameLast[profWriteSlot] =
+				(f.exec.firstFrameIndex + f.exec.frameCount >= f.exec.numInterpolatedFrames);
 			if (coopBenchWanted && d.d3d)
 			{
 				uint32_t s4 = 0u, s5 = 0u, fb = 0u;
@@ -3634,6 +3666,24 @@ namespace
 			const bool ignoreGameResetEval = Plugin::options.ignoreGameReset.load(std::memory_order_relaxed);
 			const bool resetRequested = !ignoreGameResetEval && (parameters->GetOr<uint32_t>("DLSSG.Reset", 0) != 0);
 			const bool interpolate = parameters->GetOr<uint32_t>("DLSSG.EnableInterp", 1) != 0 && !disableInterp;
+			if (index == 1u)
+			{
+				++f.measureRealFrameId;
+				xefg_ab::FeatureFrameInfo mInfo{};
+				mInfo.realFrameId = f.measureRealFrameId;
+				mInfo.mult = count + 1u;
+				mInfo.width = backbuffer->width;
+				mInfo.height = backbuffer->height;
+				mInfo.resetHistory = resetRequested;
+				mInfo.fgActive = interpolate;
+				xefg_measure::SessionMeta mMeta{};
+				mMeta.gpu = d.gpuName;
+				mMeta.driver = std::to_string(d.driverVersion);
+				mMeta.mult = count + 1u;
+				mMeta.width = backbuffer->width;
+				mMeta.height = backbuffer->height;
+				xefg_measure::OnRealFrame(xefg_measure::Route::Vulkan, mInfo, mMeta);
+			}
 			const auto evalStartEv = f.evalDiag.OnEvalStart(GetTickCount64(), count, interpolate, resetRequested);
 			f.evalInDiagWindow = evalStartEv.inDiagWindow;
 			if (evalStartEv.gapDetected)
@@ -3979,6 +4029,7 @@ namespace
 
 	NGXResult ReleaseFeature(void* handle)
 	{
+		xefg_measure::OnContextRecreated(xefg_measure::Route::Vulkan);
 		if (!handle)
 			return NGX_FAIL_INVALID_PARAMETER;
 
@@ -4343,4 +4394,36 @@ VulkanRuntime::OpticalComposeStatus VulkanRuntime::GetOpticalComposeStatus()
 	status.mapCommitted = st.mapCommitted;
 	status.flushed = st.flushed;
 	return status;
+}
+
+void VulkanRuntime::SetOpticalComposeMeasureSuspended(bool off) noexcept
+{
+	Microsoft::WRL::ComPtr<ID3D12Device> dev;
+	{
+		std::scoped_lock lock(gStatusMutex);
+		dev = gStatusXvkDevice;
+	}
+	if (dev)
+		xvk::SetOpticalComposeMeasureSuspended(dev.Get(), off);
+}
+
+void VulkanRuntime::SetDeltaWarpMeasureSuspended(bool off) noexcept
+{
+	Microsoft::WRL::ComPtr<ID3D12Device> dev;
+	{
+		std::scoped_lock lock(gStatusMutex);
+		dev = gStatusXvkDevice;
+	}
+	if (dev)
+		xvk::SetDeltaWarpMeasureSuspended(dev.Get(), off);
+}
+
+bool VulkanRuntime::HasStockWarpFallback() noexcept
+{
+	Microsoft::WRL::ComPtr<ID3D12Device> dev;
+	{
+		std::scoped_lock lock(gStatusMutex);
+		dev = gStatusXvkDevice;
+	}
+	return dev && xvk::HasStockWarpFallback(dev.Get());
 }

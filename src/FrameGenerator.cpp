@@ -1,4 +1,5 @@
 #include "FrameGenerator.h"
+#include "Timing/FeatureMeasure.h"
 #include "FenceStatus.h"
 #include "D3DCompilerLoader.h"
 #include "HudShaderCache.h"
@@ -2534,6 +2535,7 @@ bool FrameGenerator::CreateContext()
 	mfgCopiesVerifier.Retire(ActiveGpuSignals());
 	if (abProfiler.IsActive())
 		abProfiler.ShutdownDeferred(ActiveGpuSignals());
+	xefg_measure::OnContextRecreated(xefg_measure::Route::DlssgD3D12);
 	if (abConfig.valid)
 	{
 		abState.OnContextReset(abConfig);
@@ -4054,6 +4056,10 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		if (!vkd3dInterop)
 			QueueHooks::NotifyOverlapSkipPair();
 	}
+	else if (!vkd3dInterop && xefg_measure::IsOverlapSuspended())
+	{
+		QueueHooks::NotifyOverlapSkipPair();
+	}
 	else if (context->syntheticResetQuietFrames > 0u)
 		--context->syntheticResetQuietFrames;
 	const bool quietBeforeSynthetic = context->syntheticResetQuietFrames > 0u;
@@ -4811,7 +4817,26 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		return len > 0 && len < std::size(buf) && VulkanPolicy::IsOnWord(std::wstring_view(buf, len));
 	}();
 	const bool abActive = abConfig.valid;
-	const bool profileThis = !vkd3dInterop && (sGpuProfilerEnv || abActive) && execCmdList &&
+	xefg_measure::SetRouteAbActive(abActive);
+	if (!vkd3dInterop && frameIndex == 1u)
+	{
+		xefg_ab::FeatureFrameInfo mInfo{};
+		mInfo.realFrameId = profilerRealFrameSeq + 1u;
+		mInfo.mult = frameCount + 1u;
+		mInfo.width = static_cast<uint32_t>(outputDesc.Width);
+		mInfo.height = outputDesc.Height;
+		mInfo.resetHistory = (params.next.resetHistory != 0u);
+		mInfo.fgActive = true;
+		xefg_measure::SessionMeta mMeta{};
+		mMeta.gpu = xefg_wmma::Snapshot().gpuName;
+		mMeta.driver = "d3d12";
+		mMeta.mult = frameCount + 1u;
+		mMeta.width = static_cast<uint32_t>(outputDesc.Width);
+		mMeta.height = outputDesc.Height;
+		xefg_measure::OnRealFrame(xefg_measure::Route::DlssgD3D12, mInfo, mMeta);
+	}
+	const bool measureActive = !vkd3dInterop && !abActive && xefg_measure::IsMeasuringOnRoute(xefg_measure::Route::DlssgD3D12);
+	const bool profileThis = !vkd3dInterop && (sGpuProfilerEnv || abActive || measureActive) && execCmdList &&
 		(abProfiler.IsActive() || abProfiler.Initialize(device.Get(), nullptr, execCmdType));
 	if (abActive)
 	{
@@ -4903,8 +4928,10 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			else
 			{
 				abProfiler.BeginRealFrame(++profilerRealFrameSeq, abActive ? abLatchedSetIdx : 0u, frameCount,
-					abActive ? abLatchedCounting : false,
+					abActive ? abLatchedCounting : measureActive,
 					[this, abActive](const xefg_ab::CompletedFrameSample& s) {
+						if (!abActive && s.realFrameMs > 0.0)
+							xefg_measure::OnGpuSample(xefg_measure::Route::DlssgD3D12, s.realFrameId, s.realFrameMs);
 						if (!abActive || !s.counting || s.setId >= abSetStats.size())
 							return;
 						auto& dst = abSetStats[s.setId];
@@ -4935,7 +4962,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			sPureExecPassNoteLogged = true;
 			Log::Info("In-game A/B pass timing skipped on pure XeFG::Execute route (no dispatch hook; total GPU ms still recorded)");
 		}
-		abProfiler.BeginExecute(execCmdList, frameIndex - 1u, abActive && abConfig.passes && passTimingHookActive);
+		abProfiler.BeginExecute(execCmdList, frameIndex - 1u, abActive && !measureActive && abConfig.passes && passTimingHookActive);
 	}
 	// Flow retiming requires the recognized flow PSOs. Model 16 captures so far share the field and do not match them.
 	// 2x (frameCount == 1, no custom interpolationTime) stays 0.0f (unchanged).

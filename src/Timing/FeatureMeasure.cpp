@@ -1,0 +1,602 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// M1: Per-feature in-game A/B measurement coordinator.
+// All suspend(true) calls live in a single helper (ApplyToggleSuspendLocked) in this file.
+
+#include "FeatureMeasure.h"
+
+#include "../Log.h"
+#include "../QueueHooks.h"
+#include "../Util.h"
+#include "../VulkanRuntime.h"
+
+#include <Windows.h>
+#include <atomic>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace xefg_measure
+{
+namespace
+{
+
+std::atomic<bool> gOverlapSuspended{ false };
+std::atomic<bool> gRouteAbActive{ false };
+std::atomic<uint8_t> gActiveRoute{ 0u };
+std::atomic<bool> gSessionRunning{ false };
+
+const char* RouteToken(Route r) noexcept
+{
+	switch (r)
+	{
+	case Route::DlssgD3D12: return "dlssg_d3d12";
+	case Route::Vulkan:     return "vulkan";
+	case Route::Host:       return "host";
+	default:                return "unknown";
+	}
+}
+
+uint64_t QueryQpcNs() noexcept
+{
+	static const double sTicksToNs = []() noexcept {
+		LARGE_INTEGER freq{};
+		if (!QueryPerformanceFrequency(&freq) || freq.QuadPart <= 0)
+			return 1.0;
+		return 1e9 / static_cast<double>(freq.QuadPart);
+	}();
+	LARGE_INTEGER now{};
+	QueryPerformanceCounter(&now);
+	if (now.QuadPart <= 0)
+		return 0u;
+	return static_cast<uint64_t>(static_cast<double>(now.QuadPart) * sTicksToNs);
+}
+
+// ---- Concrete FeatureToggle implementations ----
+
+bool OverlapAvailable(Route route, std::string& reason)
+{
+	if (route == Route::Vulkan)
+	{
+		reason = "not_applicable_route";
+		return false;
+	}
+	const bool isHost = (route == Route::Host);
+	return QueueHooks::IsOverlapRuntimeAvailable(isHost, reason);
+}
+
+bool OverlapAvailableDlssg(std::string& reason) { return OverlapAvailable(Route::DlssgD3D12, reason); }
+bool OverlapAvailableHost(std::string& reason) { return OverlapAvailable(Route::Host, reason); }
+bool OverlapAvailableVulkan(std::string& reason) { return OverlapAvailable(Route::Vulkan, reason); }
+
+void OverlapSuspend(bool off)
+{
+	gOverlapSuspended.store(off, std::memory_order_release);
+}
+
+bool OpticalComposeAvailable(std::string& reason)
+{
+	const auto st = VulkanRuntime::GetOpticalComposeStatus();
+	if (st.active)
+		return true;
+	reason = st.reason.empty() ? "unavailable" : st.reason;
+	return false;
+}
+
+void OpticalComposeSuspend(bool off)
+{
+	VulkanRuntime::SetOpticalComposeMeasureSuspended(off);
+}
+
+bool RewrittenWarpAvailable(std::string& reason)
+{
+	const auto st = VulkanRuntime::GetDeltaWarpStatus();
+	if (!st.active)
+	{
+		reason = st.reason.empty() ? "warp_off" : st.reason;
+		return false;
+	}
+	if (!VulkanRuntime::HasStockWarpFallback())
+	{
+		reason = "requires_config_file";
+		return false;
+	}
+	return true;
+}
+
+void RewrittenWarpSuspend(bool off)
+{
+	VulkanRuntime::SetDeltaWarpMeasureSuspended(off);
+}
+
+const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
+{
+	static const FeatureToggle kOverlapDlssg{ "overlap", &OverlapAvailableDlssg, &OverlapSuspend };
+	static const FeatureToggle kOverlapHost{ "overlap", &OverlapAvailableHost, &OverlapSuspend };
+	static const FeatureToggle kOverlapVulkan{ "overlap", &OverlapAvailableVulkan, &OverlapSuspend };
+	static const FeatureToggle kOptical{ "optical_compose", &OpticalComposeAvailable, &OpticalComposeSuspend };
+	static const FeatureToggle kWarp{ "rewritten_warp", &RewrittenWarpAvailable, &RewrittenWarpSuspend };
+
+	if (name == "overlap")
+	{
+		if (route == Route::Host) return &kOverlapHost;
+		if (route == Route::DlssgD3D12) return &kOverlapDlssg;
+		return &kOverlapVulkan;
+	}
+	if (name == "optical_compose") return &kOptical;
+	if (name == "rewritten_warp") return &kWarp;
+	return nullptr;
+}
+
+struct CoordinatorState
+{
+	std::mutex mutex;
+	bool configLoaded{ false };
+	bool configArmed{ false };
+	xefg_ab::FeatureMeasureConfig fileCfg{};
+
+	bool menuPendingStart{ false };
+	Route activeRoute{ Route::None };
+	SessionMeta headerMeta{};
+	std::string headerLine;
+	size_t loggedResultCount{ 0u };
+	std::string suspendedFeature;
+	const FeatureToggle* suspendedToggle{ nullptr };
+
+	xefg_ab::FeatureMeasure engine;
+	xefg_ab::FeatureMeasureStep lastStep{};
+};
+
+CoordinatorState& State()
+{
+	static CoordinatorState s;
+	return s;
+}
+
+// Single place in the entire codebase that calls toggle->suspend(true).
+void ApplyToggleSuspendLocked(CoordinatorState& st, const FeatureToggle* toggle, bool off) noexcept
+{
+	try
+	{
+		if (st.suspendedToggle && st.suspendedToggle != toggle)
+		{
+			st.suspendedToggle->suspend(false);
+			st.suspendedToggle = nullptr;
+			st.suspendedFeature.clear();
+		}
+		if (!toggle)
+			return;
+		if (off)
+		{
+			toggle->suspend(true);
+			st.suspendedToggle = toggle;
+			st.suspendedFeature = toggle->name;
+		}
+		else
+		{
+			toggle->suspend(false);
+			if (st.suspendedToggle == toggle)
+			{
+				st.suspendedToggle = nullptr;
+				st.suspendedFeature.clear();
+			}
+		}
+	}
+	catch (...)
+	{
+		gOverlapSuspended.store(false, std::memory_order_release);
+		VulkanRuntime::SetOpticalComposeMeasureSuspended(false);
+		VulkanRuntime::SetDeltaWarpMeasureSuspended(false);
+		st.suspendedToggle = nullptr;
+		st.suspendedFeature.clear();
+	}
+}
+
+void RestoreAllTogglesLocked(CoordinatorState& st) noexcept
+{
+	ApplyToggleSuspendLocked(st, st.suspendedToggle, false);
+	OverlapSuspend(false);
+	OpticalComposeSuspend(false);
+	RewrittenWarpSuspend(false);
+	st.suspendedToggle = nullptr;
+	st.suspendedFeature.clear();
+}
+
+void EnsureConfigLoadedLocked(CoordinatorState& st) noexcept
+{
+	if (st.configLoaded)
+		return;
+	st.configLoaded = true;
+	try
+	{
+		const auto cfgPath = ThisModulePath().parent_path() / L"dlssg_to_xefg_measure.txt";
+		std::error_code ec;
+		if (!std::filesystem::exists(cfgPath, ec))
+			return;
+		std::ifstream f(cfgPath, std::ios::binary);
+		if (!f.is_open())
+			return;
+		std::string txt((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+		st.fileCfg = xefg_ab::ParseFeatureMeasureConfig(txt);
+		if (st.fileCfg.valid)
+		{
+			st.configArmed = true;
+			Log::Info("M1 feature measure armed from dlssg_to_xefg_measure.txt: {} feature(s), delay={}s",
+				st.fileCfg.features.size(), st.fileCfg.delaySec);
+		}
+		else
+		{
+			Log::Warn("M1 feature measure ignored dlssg_to_xefg_measure.txt: no valid features");
+		}
+	}
+	catch (...)
+	{
+	}
+}
+
+void FlushResultsLocked(CoordinatorState& st) noexcept
+{
+	try
+	{
+		const auto& results = st.engine.Results();
+		if (st.headerLine.empty())
+		{
+			st.headerLine = xefg_ab::FormatFeatureMeasureHeader(
+				__DATE__ "_" __TIME__,
+				st.headerMeta.gpu.empty() ? "unknown" : st.headerMeta.gpu,
+				st.headerMeta.driver.empty() ? "unknown" : st.headerMeta.driver,
+				RouteToken(st.activeRoute),
+				st.headerMeta.mult,
+				st.headerMeta.width,
+				st.headerMeta.height);
+			Log::Info("M1 measure: {}", xefg_ab::TrimAscii(st.headerLine));
+		}
+
+		std::string content = st.headerLine;
+		for (size_t i = 0; i < results.size(); ++i)
+		{
+			const std::string line = xefg_ab::FormatFeatureResultLine(results[i]);
+			content += line;
+			if (i >= st.loggedResultCount)
+				Log::Info("M1 measure: {}", xefg_ab::TrimAscii(line));
+		}
+		st.loggedResultCount = results.size();
+
+		const auto dst = ThisModulePath().parent_path() / L"dlssg_to_xefg_measure_result.txt";
+		auto tmp = dst;
+		tmp += L".tmp";
+		std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+		if (out.is_open())
+		{
+			out.write(content.data(), static_cast<std::streamsize>(content.size()));
+			out.flush();
+			out.close();
+			MoveFileExW(tmp.wstring().c_str(), dst.wstring().c_str(), MOVEFILE_REPLACE_EXISTING);
+		}
+	}
+	catch (...)
+	{
+	}
+}
+
+void StartSessionLocked(CoordinatorState& st, Route route, const std::vector<std::string>& features,
+	uint32_t delaySec, const SessionMeta& meta)
+{
+	RestoreAllTogglesLocked(st);
+	st.activeRoute = route;
+	st.headerMeta = meta;
+	st.headerLine.clear();
+	st.loggedResultCount = 0u;
+
+	std::vector<xefg_ab::FeatureMeasure::FeatureQueueItem> queue;
+	queue.reserve(features.size());
+	for (const auto& name : features)
+	{
+		xefg_ab::FeatureMeasure::FeatureQueueItem item{};
+		item.name = name;
+		const FeatureToggle* toggle = FindToggle(route, name);
+		if (!toggle)
+		{
+			item.skipped = true;
+			item.skipReason = "unknown_feature";
+		}
+		else
+		{
+			std::string reason;
+			if (!toggle->available(reason))
+			{
+				item.skipped = true;
+				item.skipReason = reason.empty() ? "unavailable" : reason;
+			}
+			else if (name == "rewritten_warp")
+			{
+				const auto optSt = VulkanRuntime::GetOpticalComposeStatus();
+				if (optSt.active)
+					item.note = "also_disables_optical_compose";
+			}
+		}
+		queue.push_back(std::move(item));
+	}
+
+	const bool expectGpuDrain = (route != Route::Host);
+	st.engine.Start(std::move(queue), delaySec, expectGpuDrain);
+	const bool running = st.engine.IsRunning();
+	gActiveRoute.store(running ? static_cast<uint8_t>(route) : 0u, std::memory_order_release);
+	gSessionRunning.store(running, std::memory_order_release);
+	if (!running)
+	{
+		// All features were skipped; write results immediately.
+		FlushResultsLocked(st);
+		st.activeRoute = Route::None;
+	}
+}
+
+} // namespace
+
+bool WantsRewrittenWarpDualPipeline() noexcept
+{
+	auto& st = State();
+	std::lock_guard lock(st.mutex);
+	EnsureConfigLoadedLocked(st);
+	return st.fileCfg.valid && st.fileCfg.HasFeature("rewritten_warp");
+}
+
+void SetRouteAbActive(bool active) noexcept
+{
+	gRouteAbActive.store(active, std::memory_order_release);
+}
+
+bool IsRouteAbActive() noexcept
+{
+	return gRouteAbActive.load(std::memory_order_acquire);
+}
+
+void StartFromMenu() noexcept
+{
+	if (gRouteAbActive.load(std::memory_order_acquire))
+		return;
+	auto& st = State();
+	std::lock_guard lock(st.mutex);
+	if (st.engine.IsRunning())
+		return;
+	st.configArmed = false;
+	st.menuPendingStart = true;
+}
+
+void StopFromMenu() noexcept
+{
+	auto& st = State();
+	std::lock_guard lock(st.mutex);
+	st.menuPendingStart = false;
+	st.configArmed = false;
+	if (st.engine.IsRunning())
+	{
+		st.engine.Abort("user_stopped");
+		RestoreAllTogglesLocked(st);
+		FlushResultsLocked(st);
+		st.activeRoute = Route::None;
+		gActiveRoute.store(0u, std::memory_order_release);
+		gSessionRunning.store(false, std::memory_order_release);
+	}
+}
+
+UiStatus GetUiStatus()
+{
+	UiStatus out{};
+	out.routeAbBlocking = gRouteAbActive.load(std::memory_order_acquire);
+	auto& st = State();
+	std::lock_guard lock(st.mutex);
+	out.running = st.engine.IsRunning() || st.menuPendingStart;
+	out.activeRoute = RouteToken(st.activeRoute);
+	out.results = st.engine.Results();
+	if (st.menuPendingStart && !st.engine.IsRunning())
+	{
+		out.inDelay = true;
+		out.delayRemainingSec = 5.0;
+	}
+	else if (st.engine.IsRunning())
+	{
+		out.inDelay = st.lastStep.inDelay;
+		out.delayRemainingSec = st.lastStep.delayRemainingSec;
+		out.progress01 = st.lastStep.progress01;
+		out.activeFeature = st.lastStep.activeFeature;
+	}
+	return out;
+}
+
+bool IsMeasuringOnRoute(Route route) noexcept
+{
+	return gSessionRunning.load(std::memory_order_acquire) &&
+		gActiveRoute.load(std::memory_order_acquire) == static_cast<uint8_t>(route);
+}
+
+bool IsOverlapSuspended() noexcept
+{
+	return gOverlapSuspended.load(std::memory_order_acquire);
+}
+
+void OnRealFrame(Route route, const xefg_ab::FeatureFrameInfo& info, const SessionMeta& meta) noexcept
+{
+	if (route == Route::None)
+		return;
+
+	auto& st = State();
+	std::lock_guard lock(st.mutex);
+	try
+	{
+		EnsureConfigLoadedLocked(st);
+
+		if (gRouteAbActive.load(std::memory_order_acquire))
+		{
+			if (st.engine.IsRunning())
+			{
+				st.engine.Abort("route_ab_active");
+				RestoreAllTogglesLocked(st);
+				FlushResultsLocked(st);
+				st.activeRoute = Route::None;
+				gActiveRoute.store(0u, std::memory_order_release);
+				gSessionRunning.store(false, std::memory_order_release);
+			}
+			return;
+		}
+
+		if (!st.engine.IsRunning())
+		{
+			if (st.menuPendingStart)
+			{
+				st.menuPendingStart = false;
+				std::vector<std::string> menuFeatures = { "overlap", "optical_compose" };
+				StartSessionLocked(st, route, menuFeatures, /*delaySec=*/5u, meta);
+			}
+			else if (st.configArmed)
+			{
+				st.configArmed = false;
+				StartSessionLocked(st, route, st.fileCfg.features, st.fileCfg.delaySec, meta);
+			}
+			else
+			{
+				return;
+			}
+			if (!st.engine.IsRunning())
+				return;
+		}
+
+		// Only one route measures at a time.
+		if (st.activeRoute != route)
+			return;
+
+		// Keep metadata updated with latest valid resolution/multiplier.
+		if (meta.mult > 0u) st.headerMeta.mult = meta.mult;
+		if (meta.width > 0u) st.headerMeta.width = meta.width;
+		if (meta.height > 0u) st.headerMeta.height = meta.height;
+		if (!meta.gpu.empty()) st.headerMeta.gpu = meta.gpu;
+		if (!meta.driver.empty()) st.headerMeta.driver = meta.driver;
+
+		// Verify active feature is still genuinely running before stepping.
+		xefg_ab::FeatureFrameInfo checked = info;
+		if (!st.suspendedFeature.empty() || st.engine.IsRunning())
+		{
+			// Check availability on the currently active feature via a lightweight peek:
+			// if suspendedToggle is set, check it; otherwise we will check after peeking.
+		}
+
+		const uint64_t qpcNs = QueryQpcNs();
+		// Check availability of currently tracked feature if any.
+		if (st.suspendedToggle)
+		{
+			std::string unavailReason;
+			if (!st.suspendedToggle->available(unavailReason))
+			{
+				checked.featureStillAvailable = false;
+				checked.unavailableReason = unavailReason;
+			}
+		}
+
+		const auto step = st.engine.OnRealFrame(qpcNs, checked);
+		st.lastStep = step;
+
+		if (step.featureCompleted || step.allCompleted || !step.running)
+		{
+			RestoreAllTogglesLocked(st);
+			FlushResultsLocked(st);
+		}
+
+		if (!step.running)
+		{
+			st.activeRoute = Route::None;
+			gActiveRoute.store(0u, std::memory_order_release);
+			gSessionRunning.store(false, std::memory_order_release);
+			return;
+		}
+
+		if (step.inDelay || step.activeFeature.empty())
+		{
+			RestoreAllTogglesLocked(st);
+			return;
+		}
+
+		const FeatureToggle* activeToggle = FindToggle(route, step.activeFeature);
+		if (activeToggle)
+		{
+			// If not yet checked (e.g. during ON block), verify it didn't disable mid-run.
+			if (activeToggle != st.suspendedToggle)
+			{
+				std::string unavailReason;
+				if (!activeToggle->available(unavailReason))
+				{
+					xefg_ab::FeatureFrameInfo unavailInfo = info;
+					unavailInfo.featureStillAvailable = false;
+					unavailInfo.unavailableReason = unavailReason;
+					(void)st.engine.OnRealFrame(qpcNs, unavailInfo);
+					RestoreAllTogglesLocked(st);
+					FlushResultsLocked(st);
+					if (!st.engine.IsRunning())
+					{
+						st.activeRoute = Route::None;
+						gActiveRoute.store(0u, std::memory_order_release);
+						gSessionRunning.store(false, std::memory_order_release);
+					}
+					return;
+				}
+			}
+			ApplyToggleSuspendLocked(st, activeToggle, step.suspendActiveFeature);
+		}
+		else
+		{
+			RestoreAllTogglesLocked(st);
+		}
+	}
+	catch (...)
+	{
+		RestoreAllTogglesLocked(st);
+		st.engine.Abort("exception");
+		FlushResultsLocked(st);
+		st.activeRoute = Route::None;
+		gActiveRoute.store(0u, std::memory_order_release);
+		gSessionRunning.store(false, std::memory_order_release);
+	}
+}
+
+void OnGpuSample(Route route, uint64_t realFrameId, double ms) noexcept
+{
+	if (!IsMeasuringOnRoute(route))
+		return;
+	auto& st = State();
+	std::lock_guard lock(st.mutex);
+	if (st.activeRoute == route && st.engine.IsRunning())
+		st.engine.OnGpuSample(realFrameId, ms);
+}
+
+void OnContextRecreated(Route route) noexcept
+{
+	auto& st = State();
+	std::lock_guard lock(st.mutex);
+	if (st.activeRoute == route && st.engine.IsRunning())
+	{
+		st.engine.Abort("context_recreated");
+		RestoreAllTogglesLocked(st);
+		FlushResultsLocked(st);
+		st.activeRoute = Route::None;
+		gActiveRoute.store(0u, std::memory_order_release);
+		gSessionRunning.store(false, std::memory_order_release);
+	}
+}
+
+void OnShutdown() noexcept
+{
+	auto& st = State();
+	std::lock_guard lock(st.mutex);
+	if (st.engine.IsRunning())
+	{
+		st.engine.Abort("shutdown");
+		FlushResultsLocked(st);
+	}
+	RestoreAllTogglesLocked(st);
+	st.activeRoute = Route::None;
+	gActiveRoute.store(0u, std::memory_order_release);
+	gSessionRunning.store(false, std::memory_order_release);
+}
+
+} // namespace xefg_measure

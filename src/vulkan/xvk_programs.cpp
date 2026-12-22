@@ -751,6 +751,18 @@ const Program* ProgramSet::FindForRoot(const std::string& requested, const RootL
     return nullptr;
 }
 
+const Program* ProgramSet::FindStockForRoot(const std::string& requested, const RootLayout& root)
+{
+    std::lock_guard lock(mutex_);
+    const std::string sha256 = ResolveProgramHash(index_, requested, dynamicAliases_);
+    auto row = index_.find(sha256);
+    if (row == index_.end()) return nullptr;
+    const Program* direct = LoadRow(row->second, sha256);
+    if (direct && MatchesRootLayout(*direct, root))
+        return direct;
+    return nullptr;
+}
+
 namespace {
 std::mutex gMissingMutex;
 std::set<std::string> gMissing;

@@ -29,6 +29,7 @@
 #include "../XeFG.h"
 #include "../pacing/HostPresentWait.h"
 #include "../QueueHooks.h"
+#include "../Timing/FeatureMeasure.h"
 
 #include <Windows.h>
 #include <TlHelp32.h>
@@ -1249,7 +1250,37 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 
 	gHostExecuteCount.fetch_add(1u, std::memory_order_relaxed);
 
-	if (params->next.resetHistory != 0u)
+	{
+		const uint32_t mTotal = std::max<uint32_t>(1u, params->numInterpolatedFrames);
+		const uint32_t mIdx1 = std::min<uint32_t>(params->firstFrameIndex + 1u, mTotal);
+		if (mIdx1 == 1u)
+		{
+			static std::atomic<uint64_t> sHostMeasureFrameSeq{ 0u };
+			xefg_ab::FeatureFrameInfo mInfo{};
+			mInfo.realFrameId = sHostMeasureFrameSeq.fetch_add(1u, std::memory_order_relaxed) + 1u;
+			mInfo.mult = mTotal + 1u;
+			uint32_t bw = 0u, bh = 0u;
+			if (params->next.backBuffer.pResource)
+			{
+				const auto d = params->next.backBuffer.pResource->GetDesc();
+				bw = static_cast<uint32_t>(d.Width);
+				bh = d.Height;
+			}
+			mInfo.width = bw;
+			mInfo.height = bh;
+			mInfo.resetHistory = (params->next.resetHistory != 0u);
+			mInfo.fgActive = true;
+			xefg_measure::SessionMeta mMeta{};
+			mMeta.gpu = xefg_wmma::Snapshot().gpuName;
+			mMeta.driver = "d3d12";
+			mMeta.mult = mTotal + 1u;
+			mMeta.width = bw;
+			mMeta.height = bh;
+			xefg_measure::OnRealFrame(xefg_measure::Route::Host, mInfo, mMeta);
+		}
+	}
+
+	if (params->next.resetHistory != 0u || xefg_measure::IsOverlapSuspended())
 		QueueHooks::NotifyOverlapSkipPair();
 	if (QueueHooks::IsProbeOrOverlapActive())
 	{
@@ -2632,6 +2663,7 @@ xefg_swapchain_result_t Impl_Destroy(const RealXeFgApi& api, xefg_swapchain_hand
 	}
 	if (noMoreContexts)
 	{
+		xefg_measure::OnShutdown();
 		gHostAttached.store(false, std::memory_order_release);
 		gHostCudaEnabled.store(false, std::memory_order_release);
 		gHostWmmaEnabled.store(false, std::memory_order_release);

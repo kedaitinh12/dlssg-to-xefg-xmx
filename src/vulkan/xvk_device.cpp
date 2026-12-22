@@ -1,4 +1,5 @@
 #include "xvk_internal.h"
+#include "../Timing/FeatureMeasure.h"
 #include "SpirvDotFuse.h"
 #include "VulkanPolicy.h"
 #include <cstdio>
@@ -1040,6 +1041,17 @@ HRESULT STDMETHODCALLTYPE Device::CreateComputePipelineState(const D3D12_COMPUTE
         const bool isCompose7475 = (sha == VulkanPolicy::kOpticalComposeDxilSha256);
         if (isWarp7423) pso->SetOpticalRole(PipelineState::OpticalRole::Warp7423);
         else if (isCompose7475) pso->SetOpticalRole(PipelineState::OpticalRole::Compose7475);
+
+        if (isWarp7423 && program->isDeltaWarp && xefg_measure::WantsRewrittenWarpDualPipeline()) {
+            if (const Program* stockProgram = programs_.FindStockForRoot(sha, rootSignature->layout());
+                stockProgram && !stockProgram->isDeltaWarp) {
+                auto stockPso = std::make_unique<PipelineState>(this);
+                if (SUCCEEDED(stockPso->Init(rootSignature, *stockProgram))) {
+                    pso->SetStockWarpFallback(std::move(stockPso));
+                    hasStockWarpFallback_.store(true, std::memory_order_release);
+                }
+            }
+        }
 
         if ((isWarp7423 || isCompose7475) && IsOpticalComposeActive() && programs_.opticalPrograms().loaded) {
             const auto& optSet = programs_.opticalPrograms();
@@ -2685,5 +2697,24 @@ std::string DeltaWarpReason(ID3D12Device* device)
 {
     auto* own = Own<Device>(device);
     return own ? own->DeltaWarpReason() : std::string("no_device");
+}
+
+void SetOpticalComposeMeasureSuspended(ID3D12Device* device, bool off) noexcept
+{
+    if (auto* own = Own<Device>(device))
+        own->SetOpticalComposeSuspended(off);
+}
+
+void SetDeltaWarpMeasureSuspended(ID3D12Device* device, bool off) noexcept
+{
+    if (auto* own = Own<Device>(device))
+        own->SetDeltaWarpSuspended(off);
+}
+
+bool HasStockWarpFallback(ID3D12Device* device) noexcept
+{
+    if (auto* own = Own<Device>(device))
+        return own->HasStockWarpFallback();
+    return false;
 }
 } // namespace xvk

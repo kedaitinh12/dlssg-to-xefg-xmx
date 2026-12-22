@@ -333,8 +333,13 @@ void CommandList::DispatchFromDotPort(UINT x, UINT y, UINT z)
 
 bool CommandList::ResolveDispatch(UINT x, UINT y, UINT z, ResolvedDispatch& out)
 {
-    out.pipeline = pso_->pipeline();
-    out.layout = pso_->layout();
+    const PipelineState* dispatchPso = pso_;
+    if (pso_->opticalRole() == PipelineState::OpticalRole::Warp7423 &&
+        device_->IsDeltaWarpSuspended() && pso_->stockWarpFallback()) {
+        dispatchPso = pso_->stockWarpFallback();
+    }
+    out.pipeline = dispatchPso->pipeline();
+    out.layout = dispatchPso->layout();
     out.x = x;
     out.y = y;
     out.z = z;
@@ -700,6 +705,8 @@ bool CommandList::EnsureOpticalMapImages(uint32_t mW, uint32_t mH, Resource*& ou
 
 bool CommandList::TryOpenOpticalWindow(const ResolvedDispatch& rd)
 {
+    if (device_->IsOpticalComposeSuspended() || device_->IsDeltaWarpSuspended())
+        return false;
     auto* variants = pso_->opticalVariants();
     if (!variants || !variants->motionWarp.valid()) return false;
 
@@ -1142,7 +1149,8 @@ void CommandList::DispatchRaw(UINT x, UINT y, UINT z)
 
     const auto role = pso_->opticalRole();
     if (role == PipelineState::OpticalRole::Warp7423) {
-        device_->NoteOpticalWarpSeen();
+        if (!device_->IsOpticalComposeSuspended() && !device_->IsDeltaWarpSuspended())
+            device_->NoteOpticalWarpSeen();
         if (window_.IsOpen()) FlushWindow("second_warp");
         if (device_->IsOpticalComposeActive() && TryOpenOpticalWindow(rd))
             return;

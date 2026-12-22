@@ -26,6 +26,7 @@ namespace QueueHooks
 	// O1a D3D12 Queue Overlap (host and DLSS-G routes on by default; Overlap=0 / XEFG_OVERLAP=0 turns both off, Overlap=1 keeps host only,
 	// XEFG_OVERLAP_DLSSG=0 turns off only the DLSS-G route).
 	bool IsOverlapEnabled(bool isHost = true) noexcept;
+	bool IsOverlapRuntimeAvailable(bool isHost, std::string& reason) noexcept;
 	bool IsProbeOrOverlapActive(bool isHost = true) noexcept;
 	void SetEvalInputsCaptured(ID3D12GraphicsCommandList* cmdList, bool inputsCaptured) noexcept;
 	// History reset: skip the early release of the current pair only (stays armed).
