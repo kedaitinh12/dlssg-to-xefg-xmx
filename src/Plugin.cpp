@@ -1316,6 +1316,39 @@ namespace
 					  "Applies after game restart.");
 			}
 
+			// 4b. Faster motion splat (Vulkan)
+			{
+				int envCol = 0;
+				const bool envLocked = readEnvOverride(L"XEFG_COLUMN_SPLAT", envCol);
+				bool colOn = envLocked ? envCol != 0 : Plugin::options.columnSplat.load(std::memory_order_relaxed);
+				const auto opt = VulkanRuntime::GetOpticalComposeStatus();
+				int envOpt = 0;
+				const bool optEnvLocked = readEnvOverride(L"XEFG_OPTICAL_COMPOSE", envOpt);
+				const bool optMenuOn = optEnvLocked ? envOpt != 0 : Plugin::options.opticalCompose.load(std::memory_order_relaxed);
+				const bool w1cOff = !optMenuOn || (!opt.active && opt.reason != "no_device" && !opt.reason.empty());
+				{
+					ScopedDisable dis(envLocked || w1cOff);
+					if (api->Checkbox("Faster motion splat (Vulkan)", &colOn))
+					{
+						auto next = ReadPerfOptions();
+						next.columnSplat = colOn;
+						StorePerfOptions(next);
+						NotifySettingChanged(NoticeKind::LiveSaved, "Faster motion splat");
+					}
+				}
+				api->SameLine();
+				{
+					const auto cs = VulkanRuntime::GetColumnSplatStatus();
+					if (cs.active)
+						api->Text(std::format("on ({}x{})", cs.gridW, cs.gridH).c_str());
+					else
+						api->Text(std::format("off: {}", cs.reason.empty() ? "off" : cs.reason).c_str());
+				}
+				HelpMarker(envLocked
+					? "Overridden by XEFG_COLUMN_SPLAT environment variable. Moves the game's motion vectors with half the writes. Same image. Helps most when the camera moves. Needs \"Rewritten warp\" and \"Optical compose\"."
+					: "Moves the game's motion vectors with half the writes. Same image. Helps most when the camera moves. Needs \"Rewritten warp\" and \"Optical compose\".");
+			}
+
 			// 5. Skip unneeded waits (Vulkan)
 			{
 				int envSw = 0;

@@ -192,6 +192,7 @@ int main()
 		xefg_perf::PerfOptions o{ 0, false, false, false, false, false, false };
 		xefg_perf::ApplyRecommended(o);
 		Check(o == xefg_perf::PerfOptions{ 2, true, true, true, false, true, true }, "Recommended turns on all but the DX12 composition");
+		Check(!o.columnSplat, "Recommended does not enable columnSplat");
 		Check(xefg_perf::ParseSwitch(L"0") == 0 && xefg_perf::ParseSwitch(L"off") == 0, "switch off");
 		Check(xefg_perf::ParseSwitch(L"1") == 1 && xefg_perf::ParseSwitch(L"true") == 1, "switch on");
 		Check(xefg_perf::ParseSwitch(L"") == -1 && xefg_perf::ParseSwitch(L"2") == -1, "switch not understood");

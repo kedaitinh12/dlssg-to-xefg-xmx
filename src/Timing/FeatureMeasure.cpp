@@ -166,6 +166,26 @@ void FastNetworksSuspend(bool off)
 	VulkanRuntime::SetFastNetworksMeasureSuspended(off);
 }
 
+bool ColumnSplatAvailable(std::string& reason)
+{
+	const auto opt = VulkanRuntime::GetOpticalComposeStatus();
+	if (!opt.active || opt.mapCommitted == 0u)
+	{
+		reason = "no_optical";
+		return false;
+	}
+	const auto st = VulkanRuntime::GetColumnSplatStatus();
+	if (st.active)
+		return true;
+	reason = st.reason.empty() ? "column_splat_off" : st.reason;
+	return false;
+}
+
+void ColumnSplatSuspend(bool off)
+{
+	VulkanRuntime::SetColumnSplatMeasureSuspended(off);
+}
+
 const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 {
 	static const FeatureToggle kOverlapDlssg{ "overlap", &OverlapAvailableDlssg, &OverlapSuspend };
@@ -176,6 +196,7 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	static const FeatureToggle kWarp{ "rewritten_warp", &RewrittenWarpAvailable, &RewrittenWarpSuspend };
 	static const FeatureToggle kSkipWaits{ "skip_waits", &SkipWaitsAvailable, &SkipWaitsSuspend };
 	static const FeatureToggle kFastNetworks{ "fast_networks", &FastNetworksAvailable, &FastNetworksSuspend };
+	static const FeatureToggle kColumnSplat{ "column_splat", &ColumnSplatAvailable, &ColumnSplatSuspend };
 
 	if (name == "overlap")
 	{
@@ -187,6 +208,7 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	if (name == "rewritten_warp") return &kWarp;
 	if (name == "skip_waits") return &kSkipWaits;
 	if (name == "fast_networks") return &kFastNetworks;
+	if (name == "column_splat") return &kColumnSplat;
 	return nullptr;
 }
 

@@ -1270,7 +1270,8 @@ for fname, sig, tokens in cmd_funcs:
 
 # Verify no unexpected vkCmdCopy/Fill/Clear/ResetQueryPool/WriteTimestamp2/TryLaunch outside checked functions + PassStampScope
 pass_stamp_body = extract_func_body(cl_txt, "class PassStampScope")
-checked_bodies = [pass_stamp_body] + [extract_func_body(cl_txt, sig) for _, sig, _ in cmd_funcs]
+undo_col_body = extract_func_body(cl_txt, "void CommandList::UndoColumns(")
+checked_bodies = [pass_stamp_body, undo_col_body] + [extract_func_body(cl_txt, sig) for _, sig, _ in cmd_funcs]
 for tok in ("vkCmdCopy", "vkCmdFill", "vkCmdClear", "vkCmdWriteTimestamp2", "vkCmdResetQueryPool", "TryLaunch("):
     total_tok = cl_txt.count(tok)
     covered_tok = sum(b.count(tok) for b in checked_bodies)
@@ -1387,5 +1388,72 @@ for name in ("DeltaCompose", "DeltaCompositionQuads"):
 assert "device_changed" in od_cpp and "BeginProviderInit" in (root / "src/MfgPort/Cuda/cuda_route.h").read_text(encoding="utf-8"), "W1d: device change and provider generations must be handled"
 assert "frameIndex <= 1u" in od_cpp, "W1d: the DLSS-G route counts generated frames from 1"
 
-print("W1 + W1b + W1c + M1 + W3 + W1d regression checks passed")
+# 10. ColumnSplat regression checks (Spec §6)
+vp_h = (root / "src/vulkan/VulkanPolicy.h").read_text(encoding="utf-8")
+prog_cpp = (root / "src/vulkan/xvk_programs.cpp").read_text(encoding="utf-8")
+dev_cpp = (root / "src/vulkan/xvk_device.cpp").read_text(encoding="utf-8")
+tsv_txt = (root / "third_party/xefg_mfg_programs/vulkan/programs.tsv").read_text(encoding="utf-8")
+
+# 10.1 UndoColumns sets Idle (BeginUndo) strictly BEFORE EmitDispatch
+undo_pos = cl_txt.find("void CommandList::UndoColumns(")
+assert undo_pos >= 0, "ColumnSplat: UndoColumns missing in xvk_commandlist.cpp"
+undo_end = cl_txt.find("void CommandList::CheckColumnSplatConflictOnDispatch(", undo_pos)
+undo_body = cl_txt[undo_pos:undo_end]
+pos_idle = undo_body.find("colTracker_.BeginUndo();")
+pos_emit = undo_body.find("EmitDispatch(origRd")
+assert pos_idle >= 0 and pos_emit > pos_idle, "ColumnSplat: UndoColumns must set Idle (BeginUndo) before EmitDispatch"
+
+# 10.2 Reader/writer check runs BEFORE skipper_.Needed in EmitDispatch
+ed_pos = cl_txt.find("void CommandList::EmitDispatch(")
+ed_end = cl_txt.find("static_assert(xvk_waits::kWidenStageCompute", ed_pos)
+ed_body = cl_txt[ed_pos:ed_end]
+pos_chk = ed_body.find("CheckColumnSplatConflictOnDispatch(rd);")
+pos_skip = ed_body.find("skipper_.Needed(")
+assert pos_chk >= 0 and pos_skip > pos_chk, "ColumnSplat: CheckColumnSplatConflictOnDispatch must run before skipper_.Needed in EmitDispatch"
+
+# 10.3 All 3 copy functions, tensor/coopmat branches, aliasing barrier, and Close call conflict checks
+for fn_sig in (
+    "void STDMETHODCALLTYPE CommandList::CopyBufferRegion(",
+    "void STDMETHODCALLTYPE CommandList::CopyResource(",
+    "void STDMETHODCALLTYPE CommandList::CopyTextureRegion(",
+):
+    fp = cl_txt.find(fn_sig)
+    assert fp >= 0, f"ColumnSplat: missing {fn_sig}"
+    assert "CheckColumnSplatConflictOnResource(" in cl_txt[fp:fp + 700], f"ColumnSplat: {fn_sig} missing conflict check"
+dr_pos = cl_txt.find("void CommandList::DispatchRaw(")
+dr_body = cl_txt[dr_pos:dr_pos + 1600]
+assert dr_body.count("CheckColumnSplatConflictOnPsoTables(") >= 2, "ColumnSplat: tensor and coopmat branches must call CheckColumnSplatConflictOnPsoTables"
+rb_pos = cl_txt.find("if (hasAliasing)")
+assert rb_pos >= 0 and "UndoColumns(\"aliasing\")" in cl_txt[rb_pos:rb_pos + 250], "ColumnSplat: aliasing barrier must undo before barrier"
+assert "colTracker_.OnClose(" in close_body and "UndoColumns(\"close\")" in close_body, "ColumnSplat: Close must check colTracker_.OnClose and UndoColumns"
+
+# 10.4 columnSplat is NOT in ApplyRecommended
+assert "columnSplat = false" in po_h, "ColumnSplat: columnSplat must default to false"
+apply_rec_pos = po_h.find("constexpr void ApplyRecommended(")
+apply_rec_end = po_h.find("}", apply_rec_pos)
+assert "columnSplat" not in po_h[apply_rec_pos:apply_rec_end], "ColumnSplat: columnSplat must NOT be in ApplyRecommended"
+
+# 10.5 Both SHA-256 hashes match programs.tsv rows 7456 and 7463
+m4004 = re.search(r'kColumnSplat4004DxilSha256\s*=\s*"([0-9a-f]{64})"', vp_h)
+m4000 = re.search(r'kColumnSplat4000DxilSha256\s*=\s*"([0-9a-f]{64})"', vp_h)
+assert m4004 and m4000, "ColumnSplat: SHA-256 constants missing in VulkanPolicy.h"
+tsv_by_id = {}
+for line in tsv_txt.splitlines():
+    parts = line.split("\t")
+    if len(parts) >= 7 and parts[0].isdigit():
+        tsv_by_id[parts[0]] = parts[6].strip()
+assert tsv_by_id.get("7456") == m4004.group(1), "ColumnSplat: 4004B SHA-256 mismatch with programs.tsv row 7456"
+assert tsv_by_id.get("7463") == m4000.group(1), "ColumnSplat: 4000B SHA-256 mismatch with programs.tsv row 7463"
+
+# 10.6 Missing/failing ColumnSplat shaders do NOT disable W1c
+cs_load_pos = prog_cpp.find("if (manifest.hasColumnShaders)")
+cs_load_end = prog_cpp.find("loadedSet.loaded = true;", cs_load_pos)
+assert cs_load_pos >= 0 and cs_load_end > cs_load_pos, "ColumnSplat: optional loader block missing in xvk_programs.cpp"
+assert "return false;" not in prog_cpp[cs_load_pos:cs_load_end], "ColumnSplat: missing/bad ColumnSplat shader must not fail LoadOpticalFromDisk"
+cs_dev_pos = dev_cpp.find("else if ((isSplat4004 || isSplat4000)")
+cs_dev_end = dev_cpp.find("if (SUCCEEDED(hr) && pso->tensorLayer()", cs_dev_pos)
+assert cs_dev_pos >= 0 and cs_dev_end > cs_dev_pos, "ColumnSplat: Splat PSO block missing in xvk_device.cpp"
+assert "DisableOpticalCompose" not in dev_cpp[cs_dev_pos:cs_dev_end] and "MarkOpticalMapFailed" not in dev_cpp[cs_dev_pos:cs_dev_end], "ColumnSplat: splat pipeline failure must not disable W1c"
+
+print("W1 + W1b + W1c + M1 + W3 + W1d + ColumnSplat regression checks passed")
 PY

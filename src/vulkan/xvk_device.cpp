@@ -2664,11 +2664,21 @@ void Device::NoteOpticalWarpSeen()
             std::lock_guard lock(opticalMutex_);
             lastFlush = opticalLastFlush_;
         }
-        Log("optical_compose_stats {\"committed\":%llu,\"map\":%llu,\"flushed\":%llu,\"last_flush\":\"%s\"}",
+        const auto cs = GetColumnSplatStats();
+        const char* csState = cs.active ? "active" : (IsColumnSplatEnabled() ? "inactive" : "off");
+        Log("optical_compose_stats {\"committed\":%llu,\"map\":%llu,\"flushed\":%llu,\"last_flush\":\"%s\","
+            "\"column_splat\":{\"state\":\"%s\",\"reason\":\"%s\",\"grid\":\"%ux%u\",\"splats\":%llu,\"stock\":%llu,\"undone\":%llu,\"last_undo\":\"%s\"}}",
             static_cast<unsigned long long>(committed),
             static_cast<unsigned long long>(opticalMapCommitted_.load(std::memory_order_relaxed)),
             static_cast<unsigned long long>(opticalFlushed_.load(std::memory_order_relaxed)),
-            lastFlush.c_str());
+            lastFlush.c_str(),
+            csState,
+            cs.reason.c_str(),
+            cs.gridW, cs.gridH,
+            static_cast<unsigned long long>(cs.splats),
+            static_cast<unsigned long long>(cs.stock),
+            static_cast<unsigned long long>(cs.undone),
+            cs.lastUndo.c_str());
     }
 }
 
