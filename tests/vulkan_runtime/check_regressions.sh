@@ -11,6 +11,8 @@ common=(-std=c++20 -g -fsanitize=address,undefined -fno-sanitize-recover=all
     -I "$root/src" -I "$here/stubs")
 g++ "${common[@]}" "$here/feature_chain_test.cpp" -o "$build/feature-chain"
 "$build/feature-chain"
+g++ "${common[@]}" "$here/deferred_window_test.cpp" -o "$build/deferred-window"
+"$build/deferred-window"
 g++ "${common[@]}" "$here/spirv_dot_fuse_test.cpp" -o "$build/spirv-dot-fuse"
 "$build/spirv-dot-fuse" --real "$root/third_party/xefg_mfg_programs/vulkan"
 # ASan retains unused global provider tables and their Windows dependencies.

@@ -7,6 +7,7 @@
 #endif
 #include <windows.h>
 #include "xvk.h"
+#include "DeferredWindow.h"
 #include "VulkanDp4aPolicy.h"
 #include "xvk_tensor.h"
 #include "xvk_coopmat.h"
@@ -685,7 +686,41 @@ private:
         std::array<uint32_t, 16> constantMasks{};
         UINT x = 0, y = 0, z = 0;
     };
+    struct BindingValue
+    {
+        uint32_t binding = 0;
+        VkDescriptorType type = VK_DESCRIPTOR_TYPE_SAMPLER;
+        bool isImage = false;
+        bool isUav = false;
+        VkDescriptorImageInfo image{};
+        VkDescriptorBufferInfo buffer{};
+    };
+    struct ResolvedDispatch
+    {
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        VkPipelineLayout layout = VK_NULL_HANDLE;
+        uint32_t bindingCount = 0;
+        std::array<BindingValue, 64> bindings{};
+        std::array<Resource*, 64> resources{};
+        uint32_t pushBytes = 0;
+        int constantsParameter = -1;
+        std::array<uint32_t, 64> push{};
+        uint32_t x = 0, y = 0, z = 0;
+        uint64_t programKey = 0;
+        uint8_t stampKind = 0;
+    };
+    struct DeferredBarrier
+    {
+        VkMemoryBarrier2 memory{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+        bool lockRecording = false;
+    };
+
     void DispatchRaw(UINT x, UINT y, UINT z);
+    bool ResolveDispatch(UINT x, UINT y, UINT z, ResolvedDispatch& out);
+    void EmitDispatch(const ResolvedDispatch& rd, bool forceState = false);
+    void EmitBarrier(const VkMemoryBarrier2& memory, bool lockRecording = false);
+    void EmitOrDeferBarrier(const VkMemoryBarrier2& memory, bool lockRecording = false);
+    void FlushWindow(const char* reason);
     void Fail(const char* what);
     void Barrier();
     void ClearUav(Resource* resource, D3D12_CPU_DESCRIPTOR_HANDLE cpu, const VkClearColorValue& value, uint32_t fillValue);
@@ -705,6 +740,7 @@ private:
     std::vector<SkippedDispatch> skippedDispatches_;
     bool dotPortActive_ = false;
     bool inDotPortCallback_ = false;
+    DeferredWindow<ResolvedDispatch, DeferredBarrier> window_;
 };
 
 // ------------------------------------------------------------------ device

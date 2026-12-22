@@ -899,6 +899,13 @@ jobs:
             -I stubs -I ../../src policy_test.cpp -o policy_test
           ./policy_test
 
+      - name: Deferred window test
+        working-directory: tests/vulkan_runtime
+        run: |
+          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
+            -I ../../src deferred_window_test.cpp -o deferred_window_test
+          ./deferred_window_test
+
       - name: MV edge fix test
         working-directory: tests/vulkan_runtime
         run: |

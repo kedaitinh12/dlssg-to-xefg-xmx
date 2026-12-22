@@ -256,6 +256,7 @@
     <ClInclude Include="src\vulkan\xvk.h" />
     <ClInclude Include="src\vulkan\xvk_coopmat.h" />
     <ClInclude Include="src\vulkan\xvk_extra.h" />
+    <ClInclude Include="src\vulkan\DeferredWindow.h" />
     <ClInclude Include="src\vulkan\xvk_internal.h" />
     <ClInclude Include="src\vulkan\xvk_output_frame.h" />
     <ClInclude Include="src\vulkan\xvk_tensor.h" />

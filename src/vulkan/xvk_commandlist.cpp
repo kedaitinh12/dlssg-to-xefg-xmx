@@ -245,15 +245,11 @@ void STDMETHODCALLTYPE CommandList::Dispatch(UINT x, UINT y, UINT z)
             const auto savedRootVa = rootVa_;
             const auto savedConstants = constants_;
             const auto savedMasks = constantMasks_;
-            const auto& vk = device_->vk();
             VkMemoryBarrier2 mem{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
             mem.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
             mem.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
             mem.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
             mem.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-            VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-            dep.memoryBarrierCount = 1;
-            dep.pMemoryBarriers = &mem;
             for (const auto& cap : skippedDispatches_) {
                 pso_ = cap.pso;
                 tables_ = cap.tables;
@@ -262,7 +258,7 @@ void STDMETHODCALLTYPE CommandList::Dispatch(UINT x, UINT y, UINT z)
                 constantMasks_ = cap.constantMasks;
                 constantsDirty_ = 0xFFFFu;
                 DispatchRaw(cap.x, cap.y, cap.z);
-                vk.vkCmdPipelineBarrier2(buffer_, &dep);
+                EmitOrDeferBarrier(mem, false);
             }
             skippedDispatches_.clear();
             pso_ = savedPso;
@@ -326,73 +322,73 @@ void CommandList::DispatchFromDotPort(UINT x, UINT y, UINT z)
     DispatchRaw(x, y, z);
 }
 
-void CommandList::DispatchRaw(UINT x, UINT y, UINT z)
+bool CommandList::ResolveDispatch(UINT x, UINT y, UINT z, ResolvedDispatch& out)
 {
-    if (device_->tensor().TryLaunch(*device_, buffer_, pso_->tensorLayer(), tables_[0], tables_[1], constants_[2].data(), constantMasks_[2], x, y, z))
-    { boundPipeline_ = VK_NULL_HANDLE; return; }
-    if (device_->coopmat().TryLaunch(*device_, buffer_, pso_->tensorLayer(), *pso_, tables_, constants_, constantMasks_, x, y, z))
-    {
-        boundPipeline_ = VK_NULL_HANDLE;
-        for (const auto& range : pso_->ranges())
-            if (const auto* table = tables_[range.parameter]; table && table[range.offset].kind == DescriptorKind::UavBuffer && table[range.offset].resource)
-                table[range.offset].resource->NoteWrite();
-        return;
-    }
-    const auto& vk = device_->vk();
-    PassStampScope passStamp(*device_, buffer_, pso_->programKey(), pso_->tensorLayer() ? 1u : 0u, x, y, z);
-    if (boundPipeline_ != pso_->pipeline()) {
-        vk.vkCmdBindPipeline(buffer_, VK_PIPELINE_BIND_POINT_COMPUTE, pso_->pipeline());
-        boundPipeline_ = pso_->pipeline();
-        constantsDirty_ = 0xFFFFu;
-    }
+    out.pipeline = pso_->pipeline();
+    out.layout = pso_->layout();
+    out.x = x;
+    out.y = y;
+    out.z = z;
+    out.programKey = pso_->programKey();
+    out.stampKind = pso_->tensorLayer() ? 1u : 0u;
+
     const auto& ranges = pso_->ranges();
-    // Avoid zero-initializing 6 KB of stack memory on every Dispatch; only indices [0..count) are written and passed.
-    std::array<VkWriteDescriptorSet, 64> writes;
-    std::array<VkDescriptorImageInfo, 64> images;
-    std::array<VkDescriptorBufferInfo, 64> buffers;
-    if (ranges.size() > writes.size()) { Fail("too many bindings"); return; }
-    for (size_t i = 0; i < ranges.size(); ++i) {
-        const BoundRange& r = ranges[i];
-        const Descriptor* table = tables_[r.parameter];
-        if (!table) { Fail("descriptor table not set before Dispatch"); return; }
-        const Descriptor& d = table[r.offset];
-        VkWriteDescriptorSet& w = writes[i];
-        w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, r.binding, 0, 1, r.type};
-        switch (r.type) {
-        case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
-            if (d.kind != DescriptorKind::SrvImage) { Fail("binding expects a texture SRV"); return; }
-            images[i] = d.image;
-            w.pImageInfo = &images[i];
-            break;
-        case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
-            if (d.kind != DescriptorKind::UavImage) { Fail("binding expects a texture UAV"); return; }
-            images[i] = d.image;
-            w.pImageInfo = &images[i];
-            break;
-        case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
-            if (d.kind != DescriptorKind::SrvBuffer && d.kind != DescriptorKind::UavBuffer) { Fail("binding expects a buffer view"); return; }
-            buffers[i] = d.buffer;
-            w.pBufferInfo = &buffers[i];
-            break;
-        case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
-            if (d.kind != DescriptorKind::Cbv) { Fail("binding expects a CBV"); return; }
-            buffers[i] = d.buffer;
-            w.pBufferInfo = &buffers[i];
-            break;
-        case VK_DESCRIPTOR_TYPE_SAMPLER:
-            if (d.kind != DescriptorKind::Sampler) { Fail("binding expects a sampler"); return; }
-            images[i] = d.image;
-            w.pImageInfo = &images[i];
-            break;
-        default: Fail("descriptor type"); return;
-        }
-    }
-    size_t count = ranges.size();
     const auto& roots = pso_->rootDescriptors();
     const auto& samplers = pso_->staticSamplers();
-    if (count + roots.size() + samplers.size() > writes.size()) { Fail("too many bindings"); return; }
-    std::array<Resource*, 64> rootUavResources;
-    size_t rootUavCount = 0;
+    if (ranges.size() + roots.size() + samplers.size() > out.bindings.size()) {
+        Fail("too many bindings");
+        return false;
+    }
+
+    uint32_t count = 0;
+    for (size_t i = 0; i < ranges.size(); ++i, ++count) {
+        const BoundRange& r = ranges[i];
+        const Descriptor* table = tables_[r.parameter];
+        if (!table) { Fail("descriptor table not set before Dispatch"); return false; }
+        const Descriptor& d = table[r.offset];
+        BindingValue& bv = out.bindings[count];
+        bv.binding = r.binding;
+        bv.type = r.type;
+        bv.isUav = false;
+        switch (r.type) {
+        case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
+            if (d.kind != DescriptorKind::SrvImage) { Fail("binding expects a texture SRV"); return false; }
+            bv.isImage = true;
+            bv.image = d.image;
+            out.resources[count] = d.resource;
+            break;
+        case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
+            if (d.kind != DescriptorKind::UavImage) { Fail("binding expects a texture UAV"); return false; }
+            bv.isImage = true;
+            bv.isUav = true;
+            bv.image = d.image;
+            out.resources[count] = d.resource;
+            break;
+        case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
+            if (d.kind != DescriptorKind::SrvBuffer && d.kind != DescriptorKind::UavBuffer) { Fail("binding expects a buffer view"); return false; }
+            bv.isImage = false;
+            bv.isUav = (d.kind == DescriptorKind::UavBuffer);
+            bv.buffer = d.buffer;
+            out.resources[count] = d.resource;
+            break;
+        case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
+            if (d.kind != DescriptorKind::Cbv) { Fail("binding expects a CBV"); return false; }
+            bv.isImage = false;
+            bv.buffer = d.buffer;
+            out.resources[count] = d.resource;
+            break;
+        case VK_DESCRIPTOR_TYPE_SAMPLER:
+            if (d.kind != DescriptorKind::Sampler) { Fail("binding expects a sampler"); return false; }
+            bv.isImage = true;
+            bv.image = d.image;
+            out.resources[count] = nullptr;
+            break;
+        default:
+            Fail("descriptor type");
+            return false;
+        }
+    }
+
     const auto& limits = device_->properties().limits;
     for (const auto& rd : roots) {
         const D3D12_GPU_VIRTUAL_ADDRESS va = rootVa_[rd.parameter];
@@ -402,7 +398,7 @@ void CommandList::DispatchRaw(UINT x, UINT y, UINT z)
             Log("DispatchRaw: root descriptor param %u (binding %u) VA 0x%llx unresolved or not a buffer",
                 rd.parameter, rd.binding, static_cast<unsigned long long>(va));
             Fail("unresolved root descriptor VA");
-            return;
+            return false;
         }
         const uint64_t minAlign = (rd.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
             ? limits.minUniformBufferOffsetAlignment
@@ -416,49 +412,142 @@ void CommandList::DispatchRaw(UINT x, UINT y, UINT z)
                 static_cast<unsigned long long>(minAlign),
                 alignCheck.reason);
             Fail("misaligned root descriptor offset");
-            return;
+            return false;
         }
-        buffers[count] = {res->buffer(), offset, alignCheck.range};
-        writes[count] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, rd.binding, 0, 1, rd.type,
-                         nullptr, &buffers[count], nullptr};
+        BindingValue& bv = out.bindings[count];
+        bv.binding = rd.binding;
+        bv.type = rd.type;
+        bv.isImage = false;
+        bv.isUav = rd.isUav;
+        bv.buffer = {res->buffer(), offset, alignCheck.range};
+        out.resources[count] = res;
         ++count;
-        if (rd.isUav && rootUavCount < rootUavResources.size())
-            rootUavResources[rootUavCount++] = res;
     }
+
     for (size_t s = 0; s < samplers.size(); ++s, ++count) {
-        images[count] = {samplers[s], VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
-        writes[count] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, pso_->staticBindings()[s], 0, 1, VK_DESCRIPTOR_TYPE_SAMPLER,
-                         &images[count]};
+        BindingValue& bv = out.bindings[count];
+        bv.binding = pso_->staticBindings()[s];
+        bv.type = VK_DESCRIPTOR_TYPE_SAMPLER;
+        bv.isImage = true;
+        bv.isUav = false;
+        bv.image = {samplers[s], VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
+        out.resources[count] = nullptr;
     }
-    if (count)
-        vk.vkCmdPushDescriptorSetKHR(buffer_, VK_PIPELINE_BIND_POINT_COMPUTE, pso_->layout(), 0, uint32_t(count), writes.data());
-    if (pso_->pushConstantBytes()) {
-        const uint16_t paramBit = uint16_t(1u << pso_->constantsParameter());
-        if (constantsDirty_ & paramBit) {
-            vk.vkCmdPushConstants(buffer_, pso_->layout(), VK_SHADER_STAGE_COMPUTE_BIT, 0, pso_->pushConstantBytes(),
-                                  constants_[pso_->constantsParameter()].data());
-            constantsDirty_ &= ~paramBit;
-        }
+
+    out.bindingCount = count;
+    out.pushBytes = pso_->pushConstantBytes();
+    out.constantsParameter = pso_->constantsParameter();
+    if (out.pushBytes) {
+        const size_t copyBytes = std::min<size_t>(out.pushBytes, out.push.size() * sizeof(uint32_t));
+        memcpy(out.push.data(), constants_[out.constantsParameter].data(), copyBytes);
     }
-    vk.vkCmdDispatch(buffer_, x, y, z);
-    for (const auto& range : ranges)
-        if (const auto* table = tables_[range.parameter]; table && table[range.offset].kind == DescriptorKind::UavBuffer && table[range.offset].resource)
-            table[range.offset].resource->NoteWrite();
-    for (size_t u = 0; u < rootUavCount; ++u)
-        rootUavResources[u]->NoteWrite();
+
+    for (uint32_t i = 0; i < count; ++i) {
+        if (out.bindings[i].isUav && !out.bindings[i].isImage && out.resources[i])
+            out.resources[i]->NoteWrite();
+    }
+    return true;
 }
 
-void CommandList::Barrier()
+void CommandList::EmitDispatch(const ResolvedDispatch& rd, bool forceState)
 {
-    auto recLock = device_->LockRecording();
-    VkMemoryBarrier2 memory{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
-    memory.srcStageMask = memory.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    memory.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
-    memory.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    const auto& vk = device_->vk();
+    PassStampScope passStamp(*device_, buffer_, rd.programKey, rd.stampKind, rd.x, rd.y, rd.z);
+    if (forceState || boundPipeline_ != rd.pipeline) {
+        vk.vkCmdBindPipeline(buffer_, VK_PIPELINE_BIND_POINT_COMPUTE, rd.pipeline);
+        boundPipeline_ = rd.pipeline;
+        constantsDirty_ = 0xFFFFu;
+    }
+    std::array<VkWriteDescriptorSet, 64> writes;
+    std::array<VkDescriptorImageInfo, 64> images;
+    std::array<VkDescriptorBufferInfo, 64> buffers;
+    for (uint32_t i = 0; i < rd.bindingCount; ++i) {
+        const BindingValue& bv = rd.bindings[i];
+        VkWriteDescriptorSet& w = writes[i];
+        w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, bv.binding, 0, 1, bv.type};
+        if (bv.isImage) {
+            images[i] = bv.image;
+            w.pImageInfo = &images[i];
+        } else {
+            buffers[i] = bv.buffer;
+            w.pBufferInfo = &buffers[i];
+        }
+    }
+    if (rd.bindingCount)
+        vk.vkCmdPushDescriptorSetKHR(buffer_, VK_PIPELINE_BIND_POINT_COMPUTE, rd.layout, 0, rd.bindingCount, writes.data());
+    if (rd.pushBytes) {
+        if (forceState || rd.constantsParameter < 0) {
+            vk.vkCmdPushConstants(buffer_, rd.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, rd.pushBytes, rd.push.data());
+        } else {
+            const uint16_t paramBit = uint16_t(1u << rd.constantsParameter);
+            if (constantsDirty_ & paramBit) {
+                vk.vkCmdPushConstants(buffer_, rd.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, rd.pushBytes, rd.push.data());
+                constantsDirty_ &= ~paramBit;
+            }
+        }
+    }
+    vk.vkCmdDispatch(buffer_, rd.x, rd.y, rd.z);
+}
+
+void CommandList::EmitBarrier(const VkMemoryBarrier2& memory, bool lockRecording)
+{
+    auto recLock = lockRecording ? device_->LockRecording() : std::unique_lock<std::recursive_mutex>{};
     VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     dependency.memoryBarrierCount = 1;
     dependency.pMemoryBarriers = &memory;
     device_->vk().vkCmdPipelineBarrier2(buffer_, &dependency);
+}
+
+void CommandList::EmitOrDeferBarrier(const VkMemoryBarrier2& memory, bool lockRecording)
+{
+    if (window_.IsOpen()) {
+        if (!window_.Push(DeferredBarrier{memory, lockRecording})) {
+            FlushWindow("too_long");
+            EmitBarrier(memory, lockRecording);
+        }
+        return;
+    }
+    EmitBarrier(memory, lockRecording);
+}
+
+void CommandList::FlushWindow(const char* /*reason*/)
+{
+    if (!window_.IsOpen()) return;
+    struct FlushSink
+    {
+        CommandList* self;
+        void EmitDispatch(const ResolvedDispatch& rd) { self->EmitDispatch(rd, /*forceState=*/true); }
+        void EmitBarrier(const DeferredBarrier& b) { self->EmitBarrier(b.memory, b.lockRecording); }
+    } sink{this};
+    window_.Flush(sink);
+    boundPipeline_ = VK_NULL_HANDLE;
+    constantsDirty_ = 0xFFFFu;
+}
+
+void CommandList::DispatchRaw(UINT x, UINT y, UINT z)
+{
+    if (device_->tensor().TryLaunch(*device_, buffer_, pso_->tensorLayer(), tables_[0], tables_[1], constants_[2].data(), constantMasks_[2], x, y, z))
+    { boundPipeline_ = VK_NULL_HANDLE; return; }
+    if (device_->coopmat().TryLaunch(*device_, buffer_, pso_->tensorLayer(), *pso_, tables_, constants_, constantMasks_, x, y, z))
+    {
+        boundPipeline_ = VK_NULL_HANDLE;
+        for (const auto& range : pso_->ranges())
+            if (const auto* table = tables_[range.parameter]; table && table[range.offset].kind == DescriptorKind::UavBuffer && table[range.offset].resource)
+                table[range.offset].resource->NoteWrite();
+        return;
+    }
+    ResolvedDispatch rd;
+    if (!ResolveDispatch(x, y, z, rd)) return;
+    EmitDispatch(rd, /*forceState=*/false);
+}
+
+void CommandList::Barrier()
+{
+    VkMemoryBarrier2 memory{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    memory.srcStageMask = memory.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    memory.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+    memory.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    EmitOrDeferBarrier(memory, /*lockRecording=*/true);
 }
 
 namespace {
@@ -542,10 +631,7 @@ void STDMETHODCALLTYPE CommandList::ResourceBarrier(UINT count, const D3D12_RESO
         }
     }
     if (!needed) return;
-    VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    dependency.memoryBarrierCount = 1;
-    dependency.pMemoryBarriers = &memory;
-    device_->vk().vkCmdPipelineBarrier2(buffer_, &dependency);
+    EmitOrDeferBarrier(memory, /*lockRecording=*/false);
 }
 
 void STDMETHODCALLTYPE CommandList::CopyBufferRegion(ID3D12Resource* dst, UINT64 dstOffset, ID3D12Resource* src, UINT64 srcOffset, UINT64 bytes)
