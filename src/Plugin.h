@@ -55,8 +55,14 @@ namespace Plugin
 		std::atomic_bool d3d12VulkanWmmaBridge = true;
 		// W1: Delta-FG rewritten warp shader (program 7423) on xvk/RADV (default on inside gate; overridden by XEFG_DELTA_WARP)
 		std::atomic_bool rewrittenWarp = true;
-		// W1c: Delta-FG OpticalCompose + MotionMap + Quad Composition on xvk (default on inside gate; overridden by XEFG_OPTICAL_COMPOSE)
-		std::atomic_bool opticalCompose = true;
+		// W1b: Delta-FG rewritten warp HLSL on native D3D12 (AMD, SM 6.4, wave 32). Off by default until verified on real HW.
+		std::atomic_bool rewrittenWarpD3d12 = false;
+		// W1c: Delta-FG OpticalCompose + MotionMap + Quad Composition on xvk. Off by default until verified on real HW.
+		std::atomic_bool opticalCompose = false;
+		// W3: Skip unneeded barriers inside xvk CommandList (Vulkan native). Off by default.
+		std::atomic_bool skipWaits = false;
+		// W2: Fast RDNA 2 1440p DP4A Vulkan network kernels (6 kernels, Medium size). Off by default.
+		std::atomic_bool fastNetworks = false;
 		// Native D3D12 WMMA tri-state (-1 = Auto [RDNA 4 ON, RDNA 3 opt-in OFF], 0 = Off, 1 = On)
 		std::atomic_int32_t d3d12NativeWmmaMode = -1;
 		// D3D12->Vulkan WMMA queue family preference (requires game restart; overridden by XEFG_D3D12_VULKAN_WMMA_GFX_QUEUE):

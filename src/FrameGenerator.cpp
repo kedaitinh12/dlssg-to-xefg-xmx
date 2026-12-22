@@ -1807,7 +1807,7 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 				}
 
 				xefg_cuda::SetDeltaWarpD3d12Config(
-					Plugin::options.rewrittenWarp.load(std::memory_order_relaxed),
+					Plugin::options.rewrittenWarpD3d12.load(std::memory_order_relaxed),
 					false,
 					MfgKernels::ProgramsDirectory().wstring().c_str());
 				// Enable lightweight DX12 compute PSO blob cache + disk persistence on AMD/Intel/non-CUDA too

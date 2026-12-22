@@ -10193,12 +10193,17 @@ int main()
 		{
 			auto in = base; in.warpVerified = false;
 			const auto d = ResolveDeltaWarpD3d12Gate(in);
-			CHECK(!d.enabled && std::string_view(d.reason) == "unverified");
+			CHECK(d.enabled && std::string_view(d.reason) == "on_unverified");
+		}
+		{
+			auto in = base; in.iniEnabled = false;
+			const auto d = ResolveDeltaWarpD3d12Gate(in);
+			CHECK(!d.enabled && std::string_view(d.reason) == "off_in_menu");
 		}
 		{
 			auto in = base; in.warpVerified = false; in.envOverride = "1";
 			const auto d = ResolveDeltaWarpD3d12Gate(in);
-			CHECK(d.enabled && std::string_view(d.reason) == "forced_unverified");
+			CHECK(d.enabled && std::string_view(d.reason) == "on_unverified");
 		}
 		{
 			auto in = base; in.envOverride = "0";

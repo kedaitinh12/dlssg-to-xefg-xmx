@@ -144,3 +144,10 @@ Fork arithmetic modifications in W1c (only two locations):
 - The M1 in-game per-feature A/B measurement design (`src/Timing/AbPolicy.h`, `tools/xefg_measure_test.bat`)
   is derived in concept from **Delta-FG** (*Measure and save frames* and *Measure the FG overlap*,
   Valarck82/Delta-FG Build 62, GPL-3.0).
+
+### P1 Performance Menu, SkipWaits (W3), and FastNetworks (W2) (Delta-FG)
+- `src/vulkan/BarrierSkipper.h` (port of `DeltaWaits.h`) and the 6 RDNA 2 1440p SPIR-V network
+  kernels in `third_party/delta_fg/networks/` (`DeltaCoarseStride2`, `DeltaRefineStride2`,
+  `DeltaRefineConv`, `DeltaUNetLayer7`, `DeltaUNetLayer9`, `DeltaUNetLayer11`, plus
+  `DeltaUNetQuads.glsl` and `build_networks.py`) are derived from **Delta-FG**
+  (Valarck82/Delta-FG Build 62, archive #288, GPL-3.0).

@@ -4646,7 +4646,7 @@ namespace VulkanPolicy
 		bool isXmxPort = false;
 		bool programLoaded = false;
 		bool warpVerified = false; // manifest.json d3d12_warp_verified
-		bool iniEnabled = true;    // RewrittenWarp
+		bool iniEnabled = false;   // RewrittenWarpD3D12
 		const char* envOverride = nullptr; // XEFG_DELTA_WARP
 	};
 
@@ -4656,7 +4656,7 @@ namespace VulkanPolicy
 		if (envVal == 0)
 			return { false, "env_off" };
 		if (!in.iniEnabled && envVal != 1)
-			return { false, "env_off" };
+			return { false, "off_in_menu" };
 		// Hardware and route gates are never bypassed by XEFG_DELTA_WARP=1.
 		if (in.isXvkDevice)
 			return { false, "vulkan_route" };
@@ -4671,11 +4671,7 @@ namespace VulkanPolicy
 		if (!in.programLoaded)
 			return { false, "no_program" };
 		if (!in.warpVerified)
-		{
-			if (envVal == 1)
-				return { true, "forced_unverified" };
-			return { false, "unverified" };
-		}
+			return { true, "on_unverified" };
 		return { true, "ok" };
 	}
 

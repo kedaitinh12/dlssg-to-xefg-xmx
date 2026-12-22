@@ -1,4 +1,5 @@
 #include "Plugin.h"
+#include "PerfOptions.h"
 #include "MfgPort/SplatPaddedPolicy.h"
 #include "MfgPort/Dp4aPort.h"
 #include "PluginDiagnostics.h"
@@ -1078,6 +1079,222 @@ namespace
 				}
 			}
 
+		if (Group("perf_same_img", "Performance (same image)", false))
+		{
+			static bool sHasPerfUndo = false;
+			static xefg_perf::PerfOptions sPerfUndoSnapshot{};
+
+			const auto readEnvOverride = [](const wchar_t* name, int& outVal) noexcept -> bool {
+				wchar_t buf[32]{};
+				const DWORD len = GetEnvironmentVariableW(name, buf, static_cast<DWORD>(std::size(buf)));
+				if (len == 0 || len >= std::size(buf))
+					return false;
+				const std::wstring_view sv(buf, len);
+				if (sv == L"0" || sv == L"off" || sv == L"OFF" || sv == L"false" || sv == L"FALSE")
+				{
+					outVal = 0;
+					return true;
+				}
+				if (sv == L"1" || sv == L"2" || sv == L"on" || sv == L"ON" || sv == L"true" || sv == L"TRUE")
+				{
+					outVal = (sv == L"2") ? 2 : 1;
+					return true;
+				}
+				return false;
+			};
+
+			if (api->Button("Apply recommended settings##PerfRec"))
+			{
+				sPerfUndoSnapshot.overlapMode = Plugin::options.overlapMode.load(std::memory_order_relaxed);
+				sPerfUndoSnapshot.rewrittenWarp = Plugin::options.rewrittenWarp.load(std::memory_order_relaxed);
+				sPerfUndoSnapshot.rewrittenWarpD3d12 = Plugin::options.rewrittenWarpD3d12.load(std::memory_order_relaxed);
+				sPerfUndoSnapshot.opticalCompose = Plugin::options.opticalCompose.load(std::memory_order_relaxed);
+				sPerfUndoSnapshot.skipWaits = Plugin::options.skipWaits.load(std::memory_order_relaxed);
+				sPerfUndoSnapshot.fastNetworks = Plugin::options.fastNetworks.load(std::memory_order_relaxed);
+				sHasPerfUndo = true;
+
+				xefg_perf::PerfOptions rec = sPerfUndoSnapshot;
+				xefg_perf::ApplyRecommended(rec);
+
+				Plugin::options.overlapMode.store(rec.overlapMode, std::memory_order_relaxed);
+				Plugin::options.rewrittenWarp.store(rec.rewrittenWarp, std::memory_order_relaxed);
+				Plugin::options.rewrittenWarpD3d12.store(rec.rewrittenWarpD3d12, std::memory_order_relaxed);
+				Plugin::options.opticalCompose.store(rec.opticalCompose, std::memory_order_relaxed);
+				Plugin::options.skipWaits.store(rec.skipWaits, std::memory_order_relaxed);
+				Plugin::options.fastNetworks.store(rec.fastNetworks, std::memory_order_relaxed);
+
+				api->SetInt(self, "Overlap", rec.overlapMode);
+				api->SetBool(self, "RewrittenWarp", rec.rewrittenWarp);
+				api->SetBool(self, "RewrittenWarpD3D12", rec.rewrittenWarpD3d12);
+				api->SetBool(self, "OpticalCompose", rec.opticalCompose);
+				api->SetBool(self, "SkipWaits", rec.skipWaits);
+				api->SetBool(self, "FastNetworks", rec.fastNetworks);
+				NotifySettingChanged(NoticeKind::RestartGame, "Recommended settings");
+			}
+			HelpMarker("Turns on every speed-up that keeps the image the same or within invisible rounding. "
+					   "What your GPU or API can't use stays off by itself. If you see a problem, press Undo or untick the new options.");
+			if (sHasPerfUndo)
+			{
+				api->SameLine();
+				if (api->Button("Undo##PerfRec"))
+				{
+					Plugin::options.overlapMode.store(sPerfUndoSnapshot.overlapMode, std::memory_order_relaxed);
+					Plugin::options.rewrittenWarp.store(sPerfUndoSnapshot.rewrittenWarp, std::memory_order_relaxed);
+					Plugin::options.rewrittenWarpD3d12.store(sPerfUndoSnapshot.rewrittenWarpD3d12, std::memory_order_relaxed);
+					Plugin::options.opticalCompose.store(sPerfUndoSnapshot.opticalCompose, std::memory_order_relaxed);
+					Plugin::options.skipWaits.store(sPerfUndoSnapshot.skipWaits, std::memory_order_relaxed);
+					Plugin::options.fastNetworks.store(sPerfUndoSnapshot.fastNetworks, std::memory_order_relaxed);
+
+					api->SetInt(self, "Overlap", sPerfUndoSnapshot.overlapMode);
+					api->SetBool(self, "RewrittenWarp", sPerfUndoSnapshot.rewrittenWarp);
+					api->SetBool(self, "RewrittenWarpD3D12", sPerfUndoSnapshot.rewrittenWarpD3d12);
+					api->SetBool(self, "OpticalCompose", sPerfUndoSnapshot.opticalCompose);
+					api->SetBool(self, "SkipWaits", sPerfUndoSnapshot.skipWaits);
+					api->SetBool(self, "FastNetworks", sPerfUndoSnapshot.fastNetworks);
+					sHasPerfUndo = false;
+					NotifySettingChanged(NoticeKind::RestartGame, "Undo recommended settings");
+				}
+			}
+
+			// 1. FG overlap (DX12)
+			{
+				int envOv = 0;
+				const bool envLocked = readEnvOverride(L"XEFG_OVERLAP", envOv);
+				bool ovOn = Plugin::options.overlapMode.load(std::memory_order_relaxed) != 0;
+				{
+					ScopedDisable dis(envLocked);
+					if (api->Checkbox("FG overlap (DX12)", &ovOn))
+					{
+						const int32_t nextMode = ovOn ? 2 : 0;
+						Plugin::options.overlapMode.store(nextMode, std::memory_order_relaxed);
+						api->SetInt(self, "Overlap", nextMode);
+						NotifySettingChanged(NoticeKind::RestartGame, "FG overlap (DX12)");
+					}
+				}
+				std::string ovReason;
+				const bool ovActive = QueueHooks::IsOverlapRuntimeAvailable(/*isHost=*/true, ovReason) ||
+					QueueHooks::IsOverlapRuntimeAvailable(/*isHost=*/false, ovReason);
+				api->SameLine();
+				api->Text(ovActive ? "on" : ("off: " + (ovReason.empty() ? "inactive" : ovReason)).c_str());
+				HelpMarker(envLocked
+					? "Overridden by XEFG_OVERLAP environment variable. Applies after game restart."
+					: "Lets the game start its next frame while XeFG finishes generating the previous one (DX12). Applies after game restart.");
+			}
+
+			// 2. Rewritten warp (Vulkan, AMD on Linux)
+			{
+				int envW = 0;
+				const bool envLocked = readEnvOverride(L"XEFG_DELTA_WARP", envW);
+				bool wVk = Plugin::options.rewrittenWarp.load(std::memory_order_relaxed);
+				{
+					ScopedDisable dis(envLocked);
+					if (api->Checkbox("Rewritten warp (Vulkan, AMD on Linux)", &wVk))
+					{
+						Plugin::options.rewrittenWarp.store(wVk, std::memory_order_relaxed);
+						api->SetBool(self, "RewrittenWarp", wVk);
+						NotifySettingChanged(NoticeKind::RestartGame, "Rewritten warp (Vulkan)");
+					}
+				}
+				const auto wst = VulkanRuntime::GetDeltaWarpStatus();
+				const std::string wLabel = wst.active ? "on" : ("off: " + (wst.reason.empty() ? "not_active" : wst.reason));
+				api->SameLine();
+				api->Text(wLabel.c_str());
+				HelpMarker(envLocked
+					? "Overridden by XEFG_DELTA_WARP environment variable. Applies after game restart."
+					: "Replaces XeFG warp program 7423 on Vulkan native (RDNA 2 + RADV). Applies after game restart.");
+			}
+
+			// 3. Rewritten warp (DX12, AMD)
+			{
+				int envW12 = 0;
+				const bool envLocked = readEnvOverride(L"XEFG_DELTA_WARP", envW12);
+				bool w12 = Plugin::options.rewrittenWarpD3d12.load(std::memory_order_relaxed);
+				{
+					ScopedDisable dis(envLocked);
+					if (api->Checkbox("Rewritten warp (DX12, AMD)", &w12))
+					{
+						Plugin::options.rewrittenWarpD3d12.store(w12, std::memory_order_relaxed);
+						api->SetBool(self, "RewrittenWarpD3D12", w12);
+						NotifySettingChanged(NoticeKind::RestartGame, "Rewritten warp (DX12)");
+					}
+				}
+				const auto wst = xefg_cuda::GetDeltaWarpD3d12Status();
+				const std::string wLabel = wst.active ? "on" : ("off: " + (wst.reason.empty() ? "not_active" : wst.reason));
+				api->SameLine();
+				api->Text(wLabel.c_str());
+				HelpMarker(envLocked
+					? "Overridden by XEFG_DELTA_WARP environment variable. (new, untested) Applies after game restart."
+					: "Replaces XeFG warp program 4d0dee8a on native D3D12 (AMD, SM 6.4, wave32). (new, untested) Applies after game restart.");
+			}
+
+			// 4. Warp colors in composition (Vulkan, RX 6700/6750)
+			{
+				int envOpt = 0;
+				const bool envLocked = readEnvOverride(L"XEFG_OPTICAL_COMPOSE", envOpt);
+				bool optOn = Plugin::options.opticalCompose.load(std::memory_order_relaxed);
+				{
+					ScopedDisable dis(envLocked);
+					if (api->Checkbox("Warp colors in composition (Vulkan, RX 6700/6750)", &optOn))
+					{
+						Plugin::options.opticalCompose.store(optOn, std::memory_order_relaxed);
+						api->SetBool(self, "OpticalCompose", optOn);
+						NotifySettingChanged(NoticeKind::RestartGame, "Warp colors in composition");
+					}
+				}
+				const auto opt = VulkanRuntime::GetOpticalComposeStatus();
+				const std::string oLabel = opt.active ? "on" : ("off: " + (opt.reason.empty() ? "not_active" : opt.reason));
+				api->SameLine();
+				api->Text(oLabel.c_str());
+				HelpMarker(envLocked
+					? "Overridden by XEFG_OPTICAL_COMPOSE environment variable. (new, untested) Most pixels match or are within 1/1023; on RDNA 2 a few high-contrast edge pixels can differ by up to 4/1023. Applies after game restart."
+					: "Fuses optical warp into composition (W1c, Vulkan native, RX 6700/6750). (new, untested)\n"
+					  "Most pixels match or are within 1/1023; on RDNA 2 a few high-contrast edge pixels can differ by up to 4/1023.\n"
+					  "Applies after game restart.");
+			}
+
+			// 5. Skip unneeded waits (Vulkan)
+			{
+				int envSw = 0;
+				const bool envLocked = readEnvOverride(L"XEFG_SKIP_WAITS", envSw);
+				bool swOn = Plugin::options.skipWaits.load(std::memory_order_relaxed);
+				{
+					ScopedDisable dis(envLocked);
+					if (api->Checkbox("Skip unneeded waits (Vulkan)", &swOn))
+					{
+						Plugin::options.skipWaits.store(swOn, std::memory_order_relaxed);
+						api->SetBool(self, "SkipWaits", swOn);
+						NotifySettingChanged(NoticeKind::LiveSaved, "Skip unneeded waits");
+					}
+				}
+				api->SameLine();
+				api->Text(swOn ? "on" : "off: off_in_menu");
+				HelpMarker(envLocked
+					? "Overridden by XEFG_SKIP_WAITS environment variable. (new, untested) Applies immediately."
+					: "Defers barriers between independent XeFG passes on Vulkan native. (new, untested) Applies immediately.");
+			}
+
+			// 6. Faster networks (Vulkan, RDNA 2)
+			{
+				int envFn = 0;
+				const bool envLocked = readEnvOverride(L"XEFG_FAST_NETWORKS", envFn);
+				bool fnOn = Plugin::options.fastNetworks.load(std::memory_order_relaxed);
+				{
+					ScopedDisable dis(envLocked);
+					if (api->Checkbox("Faster networks (Vulkan, RDNA 2)", &fnOn))
+					{
+						Plugin::options.fastNetworks.store(fnOn, std::memory_order_relaxed);
+						api->SetBool(self, "FastNetworks", fnOn);
+						NotifySettingChanged(NoticeKind::LiveSaved, "Faster networks");
+					}
+				}
+				api->SameLine();
+				api->Text(fnOn ? "on" : "off: off_in_menu");
+				HelpMarker(envLocked
+					? "Overridden by XEFG_FAST_NETWORKS environment variable. (new, untested) Applies immediately."
+					: "Uses 6 tuned RDNA 2 1440p DP4A Vulkan kernels (flow + U-Net 7/9/11). (new, untested) Applies immediately.");
+			}
+		}
+
 			bool shareFlows = Plugin::options.shareFlows;
 			if (api->Checkbox("Share flow nets between fake frames", &shareFlows))
 			{
@@ -1820,7 +2037,7 @@ namespace
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudAlphaComposite",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "RewrittenWarp", "OpticalCompose"
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "RewrittenWarp", "RewrittenWarpD3D12", "OpticalCompose", "SkipWaits", "FastNetworks"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -1845,8 +2062,12 @@ namespace
 			Plugin::options.vkSourcePacing = false;
 			Plugin::options.vkAmdAntiLag = false;
 			Plugin::options.d3d12VulkanWmmaBridge = true;
+			Plugin::options.overlapMode = 2;
 			Plugin::options.rewrittenWarp = true;
-			Plugin::options.opticalCompose = true;
+			Plugin::options.rewrittenWarpD3d12 = false;
+			Plugin::options.opticalCompose = false;
+			Plugin::options.skipWaits = false;
+			Plugin::options.fastNetworks = false;
 			Plugin::options.d3d12NativeWmmaMode.store(-1, std::memory_order_relaxed);
 			Plugin::options.wmmaQueueMode.store(0, std::memory_order_relaxed);
 			Plugin::options.wmmaLdsStride.store(0, std::memory_order_relaxed);
@@ -2570,7 +2791,31 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.vkAmdAntiLag = getBoolSetting("VkAmdAntiLag", Plugin::options.vkAmdAntiLag);
 	Plugin::options.d3d12VulkanWmmaBridge = getBoolSetting("D3D12VulkanWmmaBridge", Plugin::options.d3d12VulkanWmmaBridge);
 	Plugin::options.rewrittenWarp = getBoolSetting("RewrittenWarp", Plugin::options.rewrittenWarp);
+	Plugin::options.rewrittenWarpD3d12 = getBoolSetting("RewrittenWarpD3D12", Plugin::options.rewrittenWarpD3d12);
 	Plugin::options.opticalCompose = getBoolSetting("OpticalCompose", Plugin::options.opticalCompose);
+	Plugin::options.skipWaits = getBoolSetting("SkipWaits", Plugin::options.skipWaits);
+	Plugin::options.fastNetworks = getBoolSetting("FastNetworks", Plugin::options.fastNetworks);
+	{
+		wchar_t envBuf[16]{};
+		const DWORD swLen = GetEnvironmentVariableW(L"XEFG_SKIP_WAITS", envBuf, static_cast<DWORD>(std::size(envBuf)));
+		if (swLen > 0 && swLen < std::size(envBuf))
+		{
+			const std::wstring_view sv(envBuf, swLen);
+			if (sv == L"0" || sv == L"off" || sv == L"OFF" || sv == L"false" || sv == L"FALSE")
+				Plugin::options.skipWaits = false;
+			else if (sv == L"1" || sv == L"on" || sv == L"ON" || sv == L"true" || sv == L"TRUE")
+				Plugin::options.skipWaits = true;
+		}
+		const DWORD fnLen = GetEnvironmentVariableW(L"XEFG_FAST_NETWORKS", envBuf, static_cast<DWORD>(std::size(envBuf)));
+		if (fnLen > 0 && fnLen < std::size(envBuf))
+		{
+			const std::wstring_view sv(envBuf, fnLen);
+			if (sv == L"0" || sv == L"off" || sv == L"OFF" || sv == L"false" || sv == L"FALSE")
+				Plugin::options.fastNetworks = false;
+			else if (sv == L"1" || sv == L"on" || sv == L"ON" || sv == L"true" || sv == L"TRUE")
+				Plugin::options.fastNetworks = true;
+		}
+	}
 	initialVkWmmaBridge = Plugin::options.d3d12VulkanWmmaBridge.load(std::memory_order_relaxed);
 	{
 		bool nativeExplicit = false;

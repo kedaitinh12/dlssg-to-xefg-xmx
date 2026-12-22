@@ -131,7 +131,7 @@ assert not menu_keys, f"Group state must stay session-only, found INI writes: {m
 k_match = re.search(r'kAllKeys\[\]\s*=\s*\{(.*?)\};', pc, re.S)
 assert k_match, "kAllKeys missing"
 all_keys = re.findall(r'"([^"]+)"', k_match.group(1))
-legacy_non_ui = {"CoopRdna3RegMode", "CoopMatTune", "RewrittenWarp", "OpticalCompose"}
+legacy_non_ui = {"CoopRdna3RegMode", "CoopMatTune"}
 
 draw_start = pc.find("void DrawVulkanRuntime()")
 draw_end = pc.find("void DrawTab(void*)")
