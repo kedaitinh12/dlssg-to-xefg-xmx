@@ -9,8 +9,12 @@
 #include "../QueueHooks.h"
 #include "../Util.h"
 #include "../VulkanRuntime.h"
+#include "../MfgPort/CrashLatchPolicy.h"
 
 #include <Windows.h>
+#include <d3d12.h>
+#include <dxgi1_4.h>
+#include <wrl/client.h>
 #include <atomic>
 #include <filesystem>
 #include <fstream>
@@ -27,6 +31,7 @@ std::atomic<bool> gOverlapSuspended{ false };
 std::atomic<bool> gRouteAbActive{ false };
 std::atomic<uint8_t> gActiveRoute{ 0u };
 std::atomic<bool> gSessionRunning{ false };
+std::atomic<bool> gWantsRealFrames{ true }; // until the config file has been looked for
 
 const char* RouteToken(Route r) noexcept
 {
@@ -137,7 +142,11 @@ struct CoordinatorState
 	bool configArmed{ false };
 	xefg_ab::FeatureMeasureConfig fileCfg{};
 
-	bool menuPendingStart{ false };
+	// Waiting to start: which features are available is only asked after the delay (the overlap arms a while into the game)
+	bool pendingStart{ false };
+	bool pendingFromMenu{ false };
+	uint64_t pendingSinceNs{ 0u };
+	double pendingRemainingSec{ 0.0 };
 	Route activeRoute{ Route::None };
 	SessionMeta headerMeta{};
 	std::string headerLine;
@@ -154,6 +163,8 @@ CoordinatorState& State()
 	static CoordinatorState s;
 	return s;
 }
+
+constexpr double kMenuDelaySec = 5.0;
 
 // Single place in the entire codebase that calls toggle->suspend(true).
 void ApplyToggleSuspendLocked(CoordinatorState& st, const FeatureToggle* toggle, bool off) noexcept
@@ -282,7 +293,7 @@ void FlushResultsLocked(CoordinatorState& st) noexcept
 }
 
 void StartSessionLocked(CoordinatorState& st, Route route, const std::vector<std::string>& features,
-	uint32_t delaySec, const SessionMeta& meta)
+	const SessionMeta& meta)
 {
 	RestoreAllTogglesLocked(st);
 	st.activeRoute = route;
@@ -321,7 +332,7 @@ void StartSessionLocked(CoordinatorState& st, Route route, const std::vector<std
 	}
 
 	const bool expectGpuDrain = (route != Route::Host);
-	st.engine.Start(std::move(queue), delaySec, expectGpuDrain);
+	st.engine.Start(std::move(queue), 0u, expectGpuDrain);
 	const bool running = st.engine.IsRunning();
 	gActiveRoute.store(running ? static_cast<uint8_t>(route) : 0u, std::memory_order_release);
 	gSessionRunning.store(running, std::memory_order_release);
@@ -362,14 +373,17 @@ void StartFromMenu() noexcept
 	if (st.engine.IsRunning())
 		return;
 	st.configArmed = false;
-	st.menuPendingStart = true;
+	st.pendingStart = st.pendingFromMenu = true;
+	st.pendingSinceNs = 0u;
+	st.pendingRemainingSec = kMenuDelaySec;
+	gWantsRealFrames.store(true, std::memory_order_release);
 }
 
 void StopFromMenu() noexcept
 {
 	auto& st = State();
 	std::lock_guard lock(st.mutex);
-	st.menuPendingStart = false;
+	st.pendingStart = false;
 	st.configArmed = false;
 	if (st.engine.IsRunning())
 	{
@@ -388,13 +402,13 @@ UiStatus GetUiStatus()
 	out.routeAbBlocking = gRouteAbActive.load(std::memory_order_acquire);
 	auto& st = State();
 	std::lock_guard lock(st.mutex);
-	out.running = st.engine.IsRunning() || st.menuPendingStart;
+	out.running = st.engine.IsRunning() || st.pendingStart;
 	out.activeRoute = RouteToken(st.activeRoute);
 	out.results = st.engine.Results();
-	if (st.menuPendingStart && !st.engine.IsRunning())
+	if (st.pendingStart && !st.engine.IsRunning())
 	{
 		out.inDelay = true;
-		out.delayRemainingSec = 5.0;
+		out.delayRemainingSec = st.pendingRemainingSec;
 	}
 	else if (st.engine.IsRunning())
 	{
@@ -404,6 +418,30 @@ UiStatus GetUiStatus()
 		out.activeFeature = st.lastStep.activeFeature;
 	}
 	return out;
+}
+
+bool WantsRealFrames() noexcept
+{
+	return gWantsRealFrames.load(std::memory_order_acquire);
+}
+
+std::string DriverVersion(ID3D12Device* device)
+{
+	static std::mutex sMutex;
+	static std::string sVersion;
+	std::lock_guard lock(sMutex);
+	if (!sVersion.empty() || !device)
+		return sVersion;
+	sVersion = "unknown";
+	const LUID luid = device->GetAdapterLuid();
+	Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
+	Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+	LARGE_INTEGER umd{};
+	if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) && factory &&
+		SUCCEEDED(factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter))) && adapter &&
+		SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd)))
+		sVersion = xefg_crash_latch::FormatDriverVersion(static_cast<uint64_t>(umd.QuadPart));
+	return sVersion;
 }
 
 bool IsMeasuringOnRoute(Route route) noexcept
@@ -444,21 +482,27 @@ void OnRealFrame(Route route, const xefg_ab::FeatureFrameInfo& info, const Sessi
 
 		if (!st.engine.IsRunning())
 		{
-			if (st.menuPendingStart)
-			{
-				st.menuPendingStart = false;
-				std::vector<std::string> menuFeatures = { "overlap", "optical_compose" };
-				StartSessionLocked(st, route, menuFeatures, /*delaySec=*/5u, meta);
-			}
-			else if (st.configArmed)
+			if (st.configArmed)
 			{
 				st.configArmed = false;
-				StartSessionLocked(st, route, st.fileCfg.features, st.fileCfg.delaySec, meta);
+				st.pendingStart = true;
+				st.pendingFromMenu = false;
+				st.pendingSinceNs = 0u;
 			}
-			else
+			if (!st.pendingStart)
 			{
+				gWantsRealFrames.store(false, std::memory_order_release);
 				return;
 			}
+			const uint64_t nowNs = QueryQpcNs();
+			if (st.pendingSinceNs == 0u)
+				st.pendingSinceNs = nowNs;
+			const double delaySec = st.pendingFromMenu ? kMenuDelaySec : static_cast<double>(st.fileCfg.delaySec);
+			st.pendingRemainingSec = delaySec - static_cast<double>(nowNs - st.pendingSinceNs) / 1e9;
+			if (st.pendingRemainingSec > 0.0)
+				return;
+			st.pendingStart = false;
+			StartSessionLocked(st, route, st.pendingFromMenu ? std::vector<std::string>{ "overlap", "optical_compose" } : st.fileCfg.features, meta);
 			if (!st.engine.IsRunning())
 				return;
 		}
@@ -476,12 +520,6 @@ void OnRealFrame(Route route, const xefg_ab::FeatureFrameInfo& info, const Sessi
 
 		// Verify active feature is still genuinely running before stepping.
 		xefg_ab::FeatureFrameInfo checked = info;
-		if (!st.suspendedFeature.empty() || st.engine.IsRunning())
-		{
-			// Check availability on the currently active feature via a lightweight peek:
-			// if suspendedToggle is set, check it; otherwise we will check after peeking.
-		}
-
 		const uint64_t qpcNs = QueryQpcNs();
 		// Check availability of currently tracked feature if any.
 		if (st.suspendedToggle)

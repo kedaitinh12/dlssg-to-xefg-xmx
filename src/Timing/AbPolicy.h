@@ -1457,6 +1457,13 @@ private:
 
 	void DiscardCurrentBlockAndRetry()
 	{
+		// The block's 16th frame has already moved the schedule on, while its last interval is still open: go back to its slot,
+		// or the pair would get two blocks of the same kind from here on
+		if (currentBlock_.active && abState_.measuredInSlot == 0u && !abState_.schedule.empty())
+		{
+			const size_t sz = abState_.schedule.size();
+			abState_.schedulePos = static_cast<uint32_t>((abState_.schedulePos + sz - 1u) % sz);
+		}
 		currentBlock_ = {};
 		abState_.measuredInSlot = 0u;
 		abState_.notReadyInSlot = 0u;

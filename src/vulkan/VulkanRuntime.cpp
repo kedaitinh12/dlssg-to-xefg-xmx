@@ -419,10 +419,11 @@ namespace
 		// once per generated frame, so samples are per recording and real frames are counted from these.
 		bool profFrameStart[kProfRing]{};
 		uint64_t profMeasureRealFrameId[kProfRing]{};
-		bool profMeasureFrameLast[kProfRing]{};
+		uint32_t profMeasureTotalGen[kProfRing]{}; // generated frames of that real frame
 		uint64_t measureRealFrameId = 0;
 		uint64_t profMeasureAccumId = 0;
 		double profMeasureAccumMs = 0.0;
+		uint32_t profMeasureAccumGen = 0;
 		VulkanPolicy::BatchStrideKind profBatchStride[kProfRing]{};
 		uint32_t profWarmupRemaining = kProfWarmupSamples;
 		uint32_t profWindowSamples = 0;
@@ -2340,20 +2341,17 @@ namespace
 								const uint64_t mId = f.profMeasureRealFrameId[readSlot];
 								if (mId != 0u)
 								{
-									if (f.profMeasureAccumId != 0u && f.profMeasureAccumId != mId)
+									// Only a real frame with every generated frame's reading counts: a sum with one missing would look faster
+									if (f.profMeasureAccumId != mId)
 									{
-										xefg_measure::OnGpuSample(xefg_measure::Route::Vulkan, f.profMeasureAccumId, f.profMeasureAccumMs);
-										f.profMeasureAccumId = 0u;
+										f.profMeasureAccumId = mId;
 										f.profMeasureAccumMs = 0.0;
+										f.profMeasureAccumGen = 0u;
 									}
-									f.profMeasureAccumId = mId;
 									f.profMeasureAccumMs += static_cast<double>(tot);
-									if (f.profMeasureFrameLast[readSlot])
-									{
-										xefg_measure::OnGpuSample(xefg_measure::Route::Vulkan, f.profMeasureAccumId, f.profMeasureAccumMs);
-										f.profMeasureAccumId = 0u;
-										f.profMeasureAccumMs = 0.0;
-									}
+									f.profMeasureAccumGen += f.profGenFrames[readSlot];
+									if (f.profMeasureAccumGen == f.profMeasureTotalGen[readSlot])
+										xefg_measure::OnGpuSample(xefg_measure::Route::Vulkan, mId, f.profMeasureAccumMs);
 								}
 								if (!f.profHasReading)
 								{
@@ -2626,8 +2624,7 @@ namespace
 			f.profGenFrames[profWriteSlot] = f.exec.frameCount;
 			f.profFrameStart[profWriteSlot] = f.exec.firstFrameIndex == 0u;
 			f.profMeasureRealFrameId[profWriteSlot] = measureGpuProf ? f.measureRealFrameId : 0u;
-			f.profMeasureFrameLast[profWriteSlot] =
-				(f.exec.firstFrameIndex + f.exec.frameCount >= f.exec.numInterpolatedFrames);
+			f.profMeasureTotalGen[profWriteSlot] = f.exec.numInterpolatedFrames;
 			if (coopBenchWanted && d.d3d)
 			{
 				uint32_t s4 = 0u, s5 = 0u, fb = 0u;
@@ -3666,7 +3663,7 @@ namespace
 			const bool ignoreGameResetEval = Plugin::options.ignoreGameReset.load(std::memory_order_relaxed);
 			const bool resetRequested = !ignoreGameResetEval && (parameters->GetOr<uint32_t>("DLSSG.Reset", 0) != 0);
 			const bool interpolate = parameters->GetOr<uint32_t>("DLSSG.EnableInterp", 1) != 0 && !disableInterp;
-			if (index == 1u)
+			if (index == 1u && xefg_measure::WantsRealFrames())
 			{
 				++f.measureRealFrameId;
 				xefg_ab::FeatureFrameInfo mInfo{};

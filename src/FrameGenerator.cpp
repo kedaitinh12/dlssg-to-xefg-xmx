@@ -4053,15 +4053,11 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	if (reset)
 	{
 		context->syntheticResetQuietFrames = kSyntheticResetQuietFrames;
-		if (!vkd3dInterop)
-			QueueHooks::NotifyOverlapSkipPair();
-	}
-	else if (!vkd3dInterop && xefg_measure::IsOverlapSuspended())
-	{
-		QueueHooks::NotifyOverlapSkipPair();
 	}
 	else if (context->syntheticResetQuietFrames > 0u)
 		--context->syntheticResetQuietFrames;
+	if (!vkd3dInterop && (reset || xefg_measure::IsOverlapSuspended()))
+		QueueHooks::NotifyOverlapSkipPair();
 	const bool quietBeforeSynthetic = context->syntheticResetQuietFrames > 0u;
 
 	const bool camCutOn = Plugin::options.cameraCutDetection.load(std::memory_order_relaxed);
@@ -4818,10 +4814,11 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	}();
 	const bool abActive = abConfig.valid;
 	xefg_measure::SetRouteAbActive(abActive);
-	if (!vkd3dInterop && frameIndex == 1u)
+	if (!vkd3dInterop && frameIndex == 1u && xefg_measure::WantsRealFrames())
 	{
 		xefg_ab::FeatureFrameInfo mInfo{};
-		mInfo.realFrameId = profilerRealFrameSeq + 1u;
+		// EvaluateFeature may have opened this pair's profiler frame already
+		mInfo.realFrameId = abProfilerBeganThisPair ? profilerRealFrameSeq : profilerRealFrameSeq + 1u;
 		mInfo.mult = frameCount + 1u;
 		mInfo.width = static_cast<uint32_t>(outputDesc.Width);
 		mInfo.height = outputDesc.Height;
@@ -4829,7 +4826,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		mInfo.fgActive = true;
 		xefg_measure::SessionMeta mMeta{};
 		mMeta.gpu = xefg_wmma::Snapshot().gpuName;
-		mMeta.driver = "d3d12";
+		mMeta.driver = xefg_measure::DriverVersion(device.Get());
 		mMeta.mult = frameCount + 1u;
 		mMeta.width = static_cast<uint32_t>(outputDesc.Width);
 		mMeta.height = outputDesc.Height;
@@ -4923,7 +4920,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			if (abProfilerBeganThisPair)
 			{
 				abProfiler.UpdateRealFrameMeta(abActive ? abLatchedSetIdx : 0u, frameCount,
-					abActive ? abLatchedCounting : false);
+					abActive ? abLatchedCounting : measureActive);
 			}
 			else
 			{
@@ -5766,6 +5763,8 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 			const bool abActiveNow = abConfig.valid;
 			abProfiler.BeginRealFrame(++profilerRealFrameSeq, 0u, earlyCount, false,
 				[this, abActiveNow](const xefg_ab::CompletedFrameSample& s) {
+					if (!abActiveNow && s.realFrameMs > 0.0)
+						xefg_measure::OnGpuSample(xefg_measure::Route::DlssgD3D12, s.realFrameId, s.realFrameMs);
 					if (!abActiveNow || !s.counting || s.setId >= abSetStats.size())
 						return;
 					auto& dst = abSetStats[s.setId];

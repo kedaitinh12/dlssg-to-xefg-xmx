@@ -715,6 +715,26 @@ int main()
 			CHECK(!lastSuspend);
 			CHECK(fm.Results().size() == 1u && fm.Results()[0].status == "ok");
 		}
+		// 6a2: one reset at any frame, the one after a block's last counted frame included, costs no more than a block
+		for (uint32_t resetAt = 1u; resetAt <= 100u; ++resetAt)
+		{
+			FeatureMeasure fm;
+			fm.Start({ { "overlap", false, "", "" } }, 0u, false);
+			uint64_t tNs = 1000000000ull;
+			uint32_t frames = 0u;
+			for (; frames < 1200u && fm.IsRunning(); ++frames)
+			{
+				FeatureFrameInfo info{};
+				info.realFrameId = frames + 1u;
+				info.mult = 2u; info.width = 1920u; info.height = 1080u;
+				info.resetHistory = (frames == resetAt);
+				const auto step = fm.OnRealFrame(tNs, info);
+				tNs += static_cast<uint64_t>((step.suspendActiveFeature ? 14.0 : 12.0) * 1e6);
+			}
+			CHECK(fm.Results().size() == 1u && fm.Results()[0].status == "ok");
+			CHECK(std::fabs(fm.Results()[0].deltaMs + 2.0) < 0.001);
+			CHECK(frames <= 640u + 25u);
+		}
 		// 6b: feature becomes unavailable mid-run -> became_unavailable, moves to next feature, ends suspend=false
 		{
 			FeatureMeasure fm;

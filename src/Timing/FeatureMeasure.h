@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+struct ID3D12Device;
+
 namespace xefg_measure
 {
 
@@ -67,6 +69,12 @@ bool IsMeasuringOnRoute(Route route) noexcept;
 
 // Overlap feature suspend flag read at the exact two NotifyOverlapSkipPair() sites (FrameGenerator & XeFgHost).
 bool IsOverlapSuspended() noexcept;
+
+// False once there is nothing to measure or to wait for: the routes then skip building OnRealFrame's arguments.
+bool WantsRealFrames() noexcept;
+
+// The user-mode driver version of a D3D12 device's adapter ("a.b.c.d"), looked up once. "unknown" if DXGI doesn't say.
+std::string DriverVersion(ID3D12Device* device);
 
 // Real-frame boundary hook (frameIndex == 1 / first evaluate of a real frame), before recording any commands.
 void OnRealFrame(Route route, const xefg_ab::FeatureFrameInfo& info, const SessionMeta& meta) noexcept;

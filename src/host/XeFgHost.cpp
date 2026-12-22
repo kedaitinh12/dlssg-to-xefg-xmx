@@ -1253,7 +1253,7 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 	{
 		const uint32_t mTotal = std::max<uint32_t>(1u, params->numInterpolatedFrames);
 		const uint32_t mIdx1 = std::min<uint32_t>(params->firstFrameIndex + 1u, mTotal);
-		if (mIdx1 == 1u)
+		if (mIdx1 == 1u && xefg_measure::WantsRealFrames())
 		{
 			static std::atomic<uint64_t> sHostMeasureFrameSeq{ 0u };
 			xefg_ab::FeatureFrameInfo mInfo{};
@@ -1272,7 +1272,9 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 			mInfo.fgActive = true;
 			xefg_measure::SessionMeta mMeta{};
 			mMeta.gpu = xefg_wmma::Snapshot().gpuName;
-			mMeta.driver = "d3d12";
+			Microsoft::WRL::ComPtr<ID3D12Device> mDevice;
+			if (cmdList && SUCCEEDED(cmdList->GetDevice(IID_PPV_ARGS(&mDevice))))
+				mMeta.driver = xefg_measure::DriverVersion(mDevice.Get());
 			mMeta.mult = mTotal + 1u;
 			mMeta.width = bw;
 			mMeta.height = bh;

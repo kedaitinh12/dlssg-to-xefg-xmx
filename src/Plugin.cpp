@@ -1610,6 +1610,9 @@ namespace
 				api->SetBool(self, "CrashMiniDump", crashDump);
 				NotifySettingChanged(NoticeKind::LiveSaved, "Crash minidump");
 			}
+			HelpMarker("Off by default. Writes a compact .dmp next to the mod on unhandled crash,\n"
+					   "DX12 TDR/DRED, or in-flight hang (or set XEFG_CRASH_MINIDUMP=1).\n"
+					   "For fastfails/external hangs that skip app filters, use Windows WER LocalDumps.");
 
 			{
 				const auto mSt = xefg_measure::GetUiStatus();
@@ -1665,9 +1668,6 @@ namespace
 					api->Text(line);
 				}
 			}
-			HelpMarker("Off by default. Writes a compact .dmp next to the mod on unhandled crash,\n"
-					   "DX12 TDR/DRED, or in-flight hang (or set XEFG_CRASH_MINIDUMP=1).\n"
-					   "For fastfails/external hangs that skip app filters, use Windows WER LocalDumps.");
 
 			if (uiVis.showD3D12Diagnostics)
 			{
