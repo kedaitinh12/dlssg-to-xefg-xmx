@@ -59,6 +59,7 @@ namespace Plugin
 		std::atomic_bool rewrittenWarpD3d12 = false;
 		// W1c: Delta-FG OpticalCompose + MotionMap + Quad Composition on xvk. Off by default until verified on real HW.
 		std::atomic_bool opticalCompose = false;
+		std::atomic_bool opticalComposeD3d12 = false;
 		// W3: Skip unneeded barriers inside xvk CommandList (Vulkan native). Off by default.
 		std::atomic_bool skipWaits = false;
 		// W2: Fast RDNA 2 1440p DP4A Vulkan network kernels (6 kernels, Medium size). Off by default.

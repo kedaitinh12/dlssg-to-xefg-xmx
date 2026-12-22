@@ -1,0 +1,701 @@
+#pragma once
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Pure platform-independent policy, descriptor conversion, CBV packing,
+// device gate, 128-slot upload ring, and state machine for W1d (D3D12 OpticalCompose).
+// Built and tested on Linux with ASan/UBSan without Windows headers.
+
+#include "../vulkan/VulkanPolicy.h"
+
+#include <array>
+#include <cstdint>
+#include <cstring>
+
+namespace OpticalD3d12Policy
+{
+	inline constexpr uint32_t kDxgiFormatR10G10B10A2Unorm = 24u;
+	inline constexpr uint32_t kOpticalD3d12RingSlots = 128u;
+	inline constexpr uint32_t kOpticalD3d12NeverMatchedLimit = 300u;
+	inline constexpr uint32_t kOpticalD3d12StatsInterval = 600u;
+	inline constexpr uint32_t kOpticalD3d12CrashLatchClearCommits = 600u;
+	inline constexpr uint32_t kOpticalD3d12ProbeMaxLinesPerContext = 8u;
+	inline constexpr uint32_t kOpticalD3d12VendorAmd = 0x1002u;
+	inline constexpr uint32_t kOpticalD3d12MinShaderModel = 0x64u; // D3D_SHADER_MODEL_6_4
+
+	// D3D12_RESOURCE_STATES bit constants (matching d3d12.h)
+	inline constexpr uint32_t kStateUnorderedAccess = 0x8u;
+	inline constexpr uint32_t kStateNonPixelShaderResource = 0x40u;
+
+	// Map DXGI format to shared VulkanPolicy OpticalResourceDesc::vkFormat.
+	// Spec §3.3: only DXGI_FORMAT_R10G10B10A2_UNORM (24) maps to kOpticalVkFormatRgb10A2; all others -> 0.
+	inline constexpr uint32_t DxgiToOpticalVkFormat(uint32_t dxgiFormat) noexcept
+	{
+		return (dxgiFormat == kDxgiFormatR10G10B10A2Unorm) ? VulkanPolicy::kOpticalVkFormatRgb10A2 : 0u;
+	}
+
+	// Spec §2.3: root UAV has no bounds check, and MotionMap writes 2x2 cells.
+	// stride = (w[12] + 3) & ~1, rows = (w[13] + 3) & ~1.
+	inline constexpr uint32_t OpticalMapStride(uint32_t mvW) noexcept
+	{
+		return (mvW + 3u) & ~1u;
+	}
+
+	inline constexpr uint32_t OpticalMapRows(uint32_t mvH) noexcept
+	{
+		return (mvH + 3u) & ~1u;
+	}
+
+	inline constexpr uint64_t OpticalMap0Bytes(uint32_t mvW, uint32_t mvH) noexcept
+	{
+		return static_cast<uint64_t>(OpticalMapStride(mvW)) * static_cast<uint64_t>(OpticalMapRows(mvH)) * 4ull;
+	}
+
+	inline constexpr uint64_t OpticalMap1Bytes(uint32_t mvW, uint32_t mvH) noexcept
+	{
+		return static_cast<uint64_t>(OpticalMapStride(mvW)) * static_cast<uint64_t>(OpticalMapRows(mvH)) * 8ull;
+	}
+
+	struct D3d12DescriptorInfo
+	{
+		uint64_t resource = 0;      // raw ID3D12Resource* pointer (comparison identity only, never dereferenced later)
+		uint32_t viewFormat = 0;    // DXGI_FORMAT
+		uint32_t viewDim = 0;       // 0=unknown, 1=buffer, 4=texture2d
+		uint32_t mip = 0;
+		uint32_t layer = 0;
+		bool defaultMapping = true; // D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING
+		bool isUav = false;
+		bool isBuffer = false;
+		uint64_t firstElement = 0;
+		uint64_t bytes = 0;
+		uint32_t width = 0;
+		uint32_t height = 0;
+		// Placed resource metadata (0 if committed or external)
+		uint64_t heap = 0;
+		uint64_t heapOffset = 0;
+		uint64_t placedSize = 0;
+		bool createdByProvider = false;
+	};
+
+	// Spec §3.3: convert D3D12 descriptor + placed-resource metadata to VulkanPolicy::OpticalResourceDesc.
+	inline VulkanPolicy::OpticalResourceDesc ToOpticalResourceDesc(const D3d12DescriptorInfo& d) noexcept
+	{
+		VulkanPolicy::OpticalResourceDesc out{};
+		if (d.resource == 0)
+			return out;
+		// Buffer views must start at firstElement == 0 to be valid for flow/t8.
+		if (d.isBuffer && d.firstElement != 0)
+			return out;
+
+		out.handle = d.resource;
+		out.heap = d.heap;
+		out.heapOffset = d.heapOffset;
+		out.memorySize = d.isBuffer ? d.bytes : d.placedSize;
+		out.width = d.width;
+		out.height = d.height;
+		out.vkFormat = DxgiToOpticalVkFormat(d.viewFormat);
+		out.viewType2d = (!d.isBuffer && d.viewDim == 4u);
+		out.baseMip = d.mip;
+		out.baseLayer = d.layer;
+		out.defaultSwizzle = d.defaultMapping;
+		out.external = !d.createdByProvider;
+		out.isBuffer = d.isBuffer;
+		return out;
+	}
+
+	// Spec §2.3 & §4.3: 256-byte (64-word) CBV for D12MotionMap.
+	inline void PackD3d12MotionMapCbv(const uint32_t w[51], uint32_t out64[64]) noexcept
+	{
+		std::memset(out64, 0, 64u * sizeof(uint32_t));
+		for (uint32_t i = 0; i < 51u; ++i)
+			out64[i] = w[i];
+		out64[60] = OpticalMapStride(w[12]);
+		out64[61] = OpticalMapRows(w[13]);
+	}
+
+	// Spec §2.3 & §4.3: 256-byte (64-word) CBV for D12WarpMap / D12WarpMapHdr.
+	inline void PackD3d12WarpMapCbv(const uint32_t w[51], uint32_t out64[64]) noexcept
+	{
+		std::memset(out64, 0, 64u * sizeof(uint32_t));
+		VulkanPolicy::PackMapWarpConstants(w, out64);
+		out64[60] = OpticalMapStride(w[12]);
+		out64[61] = OpticalMapRows(w[13]);
+	}
+
+	// Spec §2.3 & §4.5: 256-byte (64-word) CBV for D12ComposeMap / D12ComposeQuads.
+	inline void PackD3d12ComposeMapCbv(const uint32_t c[18], const uint32_t w[51], uint32_t out64[64]) noexcept
+	{
+		std::memset(out64, 0, 64u * sizeof(uint32_t));
+		VulkanPolicy::PackOpticalComposeMapConstants(c, w, out64);
+		out64[60] = OpticalMapStride(w[12]);
+		out64[61] = OpticalMapRows(w[13]);
+	}
+
+	struct RootConstWordTracker
+	{
+		static constexpr uint32_t kMaxWords = 64u;
+		std::array<uint32_t, kMaxWords> words{};
+		uint64_t validMask = 0ull;
+
+		void Clear() noexcept { words.fill(0u); validMask = 0ull; }
+
+		void SetConstant(uint32_t val, uint32_t offset) noexcept
+		{
+			if (offset >= kMaxWords) return;
+			words[offset] = val;
+			validMask |= (1ull << offset);
+		}
+
+		void SetConstants(uint32_t count, const uint32_t* src, uint32_t offset) noexcept
+		{
+			if (!src || count == 0u) return;
+			for (uint32_t i = 0; i < count; ++i)
+			{
+				const uint32_t pos = offset + i;
+				if (pos < kMaxWords)
+				{
+					words[pos] = src[i];
+					validMask |= (1ull << pos);
+				}
+			}
+		}
+
+		bool HasAllWords(uint32_t count) const noexcept
+		{
+			if (count == 0u || count > kMaxWords) return false;
+			const uint64_t need = (count == 64u) ? ~0ull : ((1ull << count) - 1ull);
+			return (validMask & need) == need;
+		}
+	};
+
+	// Spec §5: Device gate in exact priority order.
+	struct OpticalD3d12GateInputs
+	{
+		int envOverride = -1; // -1 unset, 0 off, 1 on (overrides ini only, never bypasses checks)
+		bool iniEnabled = false;
+		bool isVulkanRoute = false;
+		bool isXmxPort = false;
+		uint32_t vendorId = 0;
+		uint32_t shaderModel = 0; // e.g. 0x64 for SM 6.4
+		uint32_t waveLaneMin = 0;
+		uint32_t waveLaneMax = 0;
+		bool crashLatched = false;
+		bool programsValid = false;
+		bool dispatchDumpEnabled = false;
+		bool d3d12OpticalVerified = false;
+	};
+
+	struct OpticalD3d12GateDecision
+	{
+		bool enabled = false;
+		const char* reason = "unknown";
+	};
+
+	inline OpticalD3d12GateDecision EvaluateOpticalD3d12Gate(const OpticalD3d12GateInputs& in) noexcept
+	{
+		if (in.envOverride == 0)
+			return {false, "env_off"};
+		if (in.envOverride < 0 && !in.iniEnabled)
+			return {false, "off_in_menu"};
+		if (in.isVulkanRoute)
+			return {false, "vulkan_route"};
+		if (in.isXmxPort)
+			return {false, "xmx_port"};
+		if (in.vendorId != kOpticalD3d12VendorAmd)
+			return {false, "not_amd"};
+		if (in.shaderModel < kOpticalD3d12MinShaderModel)
+			return {false, "sm"};
+		if (!(in.waveLaneMin <= 32u && 32u <= in.waveLaneMax))
+			return {false, "wave"};
+		if (in.crashLatched)
+			return {false, "latched"};
+		if (!in.programsValid)
+			return {false, "no_program"};
+		if (in.dispatchDumpEnabled)
+			return {false, "dispatch_dump"};
+		return {true, in.d3d12OpticalVerified ? "ok" : "on_unverified"};
+	}
+
+	struct DispatchArgs
+	{
+		uint32_t x = 0;
+		uint32_t y = 0;
+		uint32_t z = 0;
+		bool IsZero() const noexcept { return x == 0u && y == 0u && z == 0u; }
+		bool operator==(const DispatchArgs& o) const noexcept { return x == o.x && y == o.y && z == o.z; }
+		bool operator!=(const DispatchArgs& o) const noexcept { return !(*this == o); }
+	};
+
+	struct SlotState
+	{
+		DispatchArgs map{};
+		DispatchArgs warpNew{};
+		DispatchArgs warpOld{};
+		bool inUse = false;
+		bool pendingFence = false;
+		uint64_t retireFence = 0;
+	};
+
+	// Spec §4.2: 128-slot fence-retired ring. Never overwrites an in-flight slot.
+	class SlotRing
+	{
+	public:
+		static constexpr uint32_t kSlots = kOpticalD3d12RingSlots;
+
+		void Reset() noexcept
+		{
+			for (auto& s : slots_) s = {};
+			cursor_ = 0u;
+		}
+
+		bool Acquire(uint64_t completedFence, uint32_t& outSlot) noexcept
+		{
+			for (uint32_t i = 0; i < kSlots; ++i)
+			{
+				const uint32_t idx = (cursor_ + i) % kSlots;
+				auto& s = slots_[idx];
+				const bool freeNow = !s.inUse || (!s.pendingFence && s.retireFence <= completedFence);
+				if (freeNow)
+				{
+					s.inUse = true;
+					s.pendingFence = true;
+					s.retireFence = 0;
+					s.map = {};
+					s.warpNew = {};
+					s.warpOld = {};
+					cursor_ = (idx + 1u) % kSlots;
+					outSlot = idx;
+					return true;
+				}
+			}
+			return false;
+		}
+
+		void WriteInitial(uint32_t idx, DispatchArgs oldArgs) noexcept
+		{
+			if (idx >= kSlots) return;
+			slots_[idx].map = {0u, 0u, 0u};
+			slots_[idx].warpNew = {0u, 0u, 0u};
+			slots_[idx].warpOld = oldArgs;
+		}
+
+		void CommitNew(uint32_t idx, DispatchArgs mapArgs, DispatchArgs warpNewArgs) noexcept
+		{
+			if (idx >= kSlots) return;
+			slots_[idx].map = mapArgs;
+			slots_[idx].warpNew = warpNewArgs;
+			slots_[idx].warpOld = {0u, 0u, 0u};
+		}
+
+		void AssignFenceToPending(uint64_t signalFence) noexcept
+		{
+			for (auto& s : slots_)
+			{
+				if (s.inUse && s.pendingFence)
+				{
+					s.pendingFence = false;
+					s.retireFence = signalFence;
+				}
+			}
+		}
+
+		const SlotState& Slot(uint32_t idx) const noexcept { return slots_[idx]; }
+
+		// Invariant helper for fuzz testing: every in-use slot has either (old=real, new=0) or (old=0, new=real).
+		bool SlotHasValidForm(uint32_t idx) const noexcept
+		{
+			const auto& s = slots_[idx];
+			if (!s.inUse) return true;
+			const bool oldForm = !s.warpOld.IsZero() && s.map.IsZero() && s.warpNew.IsZero();
+			const bool newForm = s.warpOld.IsZero() && !s.map.IsZero() && !s.warpNew.IsZero();
+			return oldForm || newForm;
+		}
+
+	private:
+		std::array<SlotState, kSlots> slots_{};
+		uint32_t cursor_ = 0u;
+	};
+
+	enum class WindowState : uint8_t
+	{
+		Idle = 0,
+		Armed = 1,
+	};
+
+	struct WarpAction
+	{
+		bool emitIndirect = false;
+		uint32_t slot = 0;
+		bool hdr = false;
+		DispatchArgs mapArgs{};
+		DispatchArgs warpNewArgs{};
+		DispatchArgs warpOldArgs{};
+		const char* skipReason = "ok";
+	};
+
+	struct ComposeAction
+	{
+		bool emitNewCompose = false;
+		bool useQuads = false;
+		uint32_t slot = 0;
+		DispatchArgs composeArgs{};
+		const char* skipReason = "ok";
+	};
+
+	// Pure state machine for W1d (Spec §4.3–§4.6), testable in isolation on Linux with 100k fuzz sequences.
+	class OpticalD3d12StateMachine
+	{
+	public:
+		void ResetAll() noexcept
+		{
+			ring_.Reset();
+			stale_.ClearAll();
+			state_ = WindowState::Idle;
+			activeSlot_ = 0;
+			inExecute_ = false;
+			suspendedThisExec_ = false;
+			newComposeDispatchedThisExec_ = false;
+			contextDisabled_ = false;
+			sessionDisabled_ = false;
+			neverMatched_ = false;
+			warpCount_ = 0;
+			committedCount_ = 0;
+			abandonedCount_ = 0;
+			quadsCount_ = 0;
+			hdrCount_ = 0;
+			lastReason_ = "none";
+		}
+
+		void BeginExecute(bool suspended, uint64_t initialHeap) noexcept
+		{
+			inExecute_ = true;
+			suspendedThisExec_ = suspended;
+			newComposeDispatchedThisExec_ = false;
+			state_ = WindowState::Idle;
+			boundHeap_ = initialHeap;
+			t0WrittenInWindow_ = false;
+		}
+
+		WarpAction OnWarp(
+			const VulkanPolicy::OpticalWarpInputs& warpIn,
+			const VulkanPolicy::OpticalMotionMapInputs& mapIn,
+			uint64_t completedFence,
+			bool compiling,
+			bool sourceAliased) noexcept
+		{
+			WarpAction act{};
+			if (!inExecute_)
+			{
+				act.skipReason = "not_in_execute";
+				return act;
+			}
+			if (sessionDisabled_)
+			{
+				act.skipReason = lastReason_;
+				return act;
+			}
+			if (contextDisabled_)
+			{
+				act.skipReason = lastReason_;
+				return act;
+			}
+			if (neverMatched_)
+			{
+				act.skipReason = "never_matched";
+				return act;
+			}
+			if (suspendedThisExec_)
+			{
+				act.skipReason = "measure_suspended";
+				return act;
+			}
+			if (compiling)
+			{
+				act.skipReason = "compiling";
+				return act;
+			}
+
+			++warpCount_;
+
+			// Spec §4.4: a second warp while armed abandons the armed window and runs stock.
+			if (state_ == WindowState::Armed)
+			{
+				Abandon("second_warp");
+				act.skipReason = "second_warp";
+				return act;
+			}
+
+			const auto wRes = VulkanPolicy::CheckOpticalWarp(warpIn);
+			if (!wRes.ok)
+			{
+				lastReason_ = wRes.reason;
+				act.skipReason = wRes.reason;
+				return act;
+			}
+			const auto mRes = VulkanPolicy::CheckMotionMap(mapIn);
+			if (!mRes.ok)
+			{
+				lastReason_ = mRes.reason;
+				act.skipReason = mRes.reason;
+				return act;
+			}
+			if (sourceAliased)
+			{
+				contextDisabled_ = true;
+				lastReason_ = "source_aliased";
+				act.skipReason = "source_aliased";
+				return act;
+			}
+
+			uint32_t slot = 0;
+			if (!ring_.Acquire(completedFence, slot))
+			{
+				lastReason_ = "ring_full";
+				act.skipReason = "ring_full";
+				return act;
+			}
+
+			uint32_t mapGx = 0, mapGy = 0;
+			VulkanPolicy::OpticalMotionMapGroups(warpIn.w[12], warpIn.w[13], mapGx, mapGy);
+			const DispatchArgs mapArgs{mapGx, mapGy, 1u};
+			const DispatchArgs warpNewArgs{warpIn.x, warpIn.y, warpIn.z};
+			const DispatchArgs warpOldArgs{warpIn.x, warpIn.y, warpIn.z};
+
+			// Spec §4.2: write all 36 bytes immediately (old = real, new = 0).
+			ring_.WriteInitial(slot, warpOldArgs);
+
+			state_ = WindowState::Armed;
+			activeSlot_ = slot;
+			armedMapArgs_ = mapArgs;
+			armedWarpNewArgs_ = warpNewArgs;
+			armedHdr_ = (warpIn.w[48] == 1u);
+			heapAtWarp_ = boundHeap_;
+			t0WrittenInWindow_ = false;
+			flowRes_ = warpIn.flow.handle;
+			frameARes_ = warpIn.frameA.handle;
+			frameBRes_ = warpIn.frameB.handle;
+			motionRes_ = mapIn.motion.handle;
+			noiseRes_ = mapIn.noise.handle;
+			for (int i = 0; i < 4; ++i)
+			{
+				u1to4_[i] = warpIn.u[i].handle;
+				// Note: warpOld is initially active; u1..u4 only become stale when CommitAfterNewComposeDispatch runs.
+			}
+
+			act.emitIndirect = true;
+			act.slot = slot;
+			act.hdr = armedHdr_;
+			act.mapArgs = mapArgs;
+			act.warpNewArgs = warpNewArgs;
+			act.warpOldArgs = warpOldArgs;
+			act.skipReason = "ok";
+			return act;
+		}
+
+		void OnSetDescriptorHeap(uint64_t heap) noexcept
+		{
+			boundHeap_ = heap;
+		}
+
+		void OnBarrierTransition(uint64_t resource, uint32_t stateBefore, uint32_t stateAfter, bool isInternal) noexcept
+		{
+			if (isInternal)
+				return;
+
+			// Stale tracker: any write (transition to UAV) clears stale mark for that warp image.
+			if ((stateAfter & kStateUnorderedAccess) != 0u)
+				stale_.ClearOnWrite(resource);
+
+			if (state_ != WindowState::Armed)
+				return;
+
+			// Spec §4.5: t0WrittenInWindow = a resource transitioned from UAV to read state after warp.
+			if ((stateBefore & kStateUnorderedAccess) != 0u && (stateAfter & kStateNonPixelShaderResource) != 0u)
+			{
+				if (!IsWarpImage(resource))
+					t0WrittenInWindow_ = true;
+			}
+
+			// Spec §4.4: source resource transitioned to non-SRV state -> abandon.
+			if (IsSourceResource(resource) && (stateAfter & kStateNonPixelShaderResource) == 0u)
+			{
+				Abandon("source_transition");
+				return;
+			}
+
+			// Spec §4.4: u1..u4 transitioned back to UAV -> abandon.
+			if (IsWarpImage(resource) && (stateAfter & kStateUnorderedAccess) != 0u)
+			{
+				Abandon("warp_image_written");
+				return;
+			}
+		}
+
+		void OnBarrierUav(uint64_t resource, bool isInternal) noexcept
+		{
+			if (isInternal || state_ != WindowState::Armed)
+				return;
+			if (resource == 0 || IsSourceResource(resource))
+				Abandon("source_written");
+		}
+
+		void OnBarrierAliasing(bool isInternal) noexcept
+		{
+			if (isInternal || state_ != WindowState::Armed)
+				return;
+			Abandon("aliasing");
+		}
+
+		void OnResetOrClearOrBundle() noexcept
+		{
+			if (state_ == WindowState::Armed)
+				Abandon("list_reset");
+		}
+
+		ComposeAction OnCompose(const VulkanPolicy::OpticalComposeInputs& compIn) noexcept
+		{
+			ComposeAction act{};
+			if (state_ != WindowState::Armed)
+			{
+				// Spec §4.6: stock composition reading stale u1..u4 without a prior old warp -> disable session.
+				for (int i = 0; i < 4; ++i)
+				{
+					if (stale_.IsStale(compIn.compT[i].handle))
+					{
+						sessionDisabled_ = true;
+						lastReason_ = "stale_read";
+						act.skipReason = "stale_read";
+						return act;
+					}
+				}
+				act.skipReason = "not_armed";
+				return act;
+			}
+
+			if (boundHeap_ != heapAtWarp_)
+			{
+				Abandon("heap_changed");
+				act.skipReason = "heap_changed";
+				return act;
+			}
+
+			VulkanPolicy::OpticalComposeInputs checked = compIn;
+			checked.t0WrittenInWindow = checked.t0WrittenInWindow || t0WrittenInWindow_;
+			const auto cRes = VulkanPolicy::CheckOpticalComposition(checked);
+			if (!cRes.ok)
+			{
+				Abandon("no_match");
+				act.skipReason = cRes.reason;
+				return act;
+			}
+
+			const bool useQuads = VulkanPolicy::OpticalComposeQuadAllowed(
+				compIn.c[14], compIn.c[15], compIn.warpW, compIn.warpH);
+			DispatchArgs dArgs{compIn.x, compIn.y, compIn.z};
+			if (useQuads)
+			{
+				uint32_t qx = 0, qy = 0;
+				VulkanPolicy::OpticalComposeQuadGroups(compIn.x, compIn.y, qx, qy);
+				dArgs = {qx, qy, 1u};
+			}
+
+			act.emitNewCompose = true;
+			act.useQuads = useQuads;
+			act.slot = activeSlot_;
+			act.composeArgs = dArgs;
+			act.skipReason = "ok";
+			return act;
+		}
+
+		// Spec §4.5: MUST be called ONLY AFTER the new composition dispatch has been emitted!
+		void CommitAfterNewComposeDispatch(bool usedQuads) noexcept
+		{
+			if (state_ != WindowState::Armed)
+				return;
+			newComposeDispatchedThisExec_ = true;
+			// Commit slot: map = real, warpNew = real, warpOld = (0,0,0).
+			ring_.CommitNew(activeSlot_, armedMapArgs_, armedWarpNewArgs_);
+			stale_.MarkStale(u1to4_);
+			++committedCount_;
+			if (usedQuads) ++quadsCount_;
+			if (armedHdr_) ++hdrCount_;
+			lastReason_ = "ok";
+			state_ = WindowState::Idle;
+		}
+
+		// Called if emitting the new composition failed before dispatch (leaves warpOld active).
+		void AbortComposeBeforeCommit(const char* reason) noexcept
+		{
+			if (state_ == WindowState::Armed)
+				Abandon(reason ? reason : "compose_error");
+		}
+
+		void EndExecute(uint64_t signalFence) noexcept
+		{
+			if (state_ == WindowState::Armed)
+				Abandon("no_composition");
+			ring_.AssignFenceToPending(signalFence);
+			inExecute_ = false;
+			if (!neverMatched_ && warpCount_ >= kOpticalD3d12NeverMatchedLimit && committedCount_ == 0u)
+			{
+				neverMatched_ = true;
+				lastReason_ = "never_matched";
+			}
+		}
+
+		WindowState State() const noexcept { return state_; }
+		bool NewComposeDispatchedThisExec() const noexcept { return newComposeDispatchedThisExec_; }
+		bool IsSessionDisabled() const noexcept { return sessionDisabled_; }
+		bool IsContextDisabled() const noexcept { return contextDisabled_; }
+		bool IsNeverMatched() const noexcept { return neverMatched_; }
+		uint64_t WarpCount() const noexcept { return warpCount_; }
+		uint64_t CommittedCount() const noexcept { return committedCount_; }
+		uint64_t AbandonedCount() const noexcept { return abandonedCount_; }
+		uint64_t QuadsCount() const noexcept { return quadsCount_; }
+		uint64_t HdrCount() const noexcept { return hdrCount_; }
+		const char* LastReason() const noexcept { return lastReason_; }
+		const SlotRing& Ring() const noexcept { return ring_; }
+
+	private:
+		bool IsSourceResource(uint64_t r) const noexcept
+		{
+			return r != 0 && (r == flowRes_ || r == frameARes_ || r == frameBRes_ || r == motionRes_ || r == noiseRes_);
+		}
+
+		bool IsWarpImage(uint64_t r) const noexcept
+		{
+			return r != 0 && (r == u1to4_[0] || r == u1to4_[1] || r == u1to4_[2] || r == u1to4_[3]);
+		}
+
+		void Abandon(const char* reason) noexcept
+		{
+			state_ = WindowState::Idle;
+			++abandonedCount_;
+			lastReason_ = reason;
+		}
+
+		SlotRing ring_{};
+		VulkanPolicy::OpticalStaleTracker stale_{};
+		WindowState state_ = WindowState::Idle;
+		uint32_t activeSlot_ = 0;
+		DispatchArgs armedMapArgs_{};
+		DispatchArgs armedWarpNewArgs_{};
+		bool armedHdr_ = false;
+		uint64_t boundHeap_ = 0;
+		uint64_t heapAtWarp_ = 0;
+		bool t0WrittenInWindow_ = false;
+		uint64_t flowRes_ = 0, frameARes_ = 0, frameBRes_ = 0, motionRes_ = 0, noiseRes_ = 0;
+		uint64_t u1to4_[4]{};
+		bool inExecute_ = false;
+		bool suspendedThisExec_ = false;
+		bool newComposeDispatchedThisExec_ = false;
+		bool contextDisabled_ = false;
+		bool sessionDisabled_ = false;
+		bool neverMatched_ = false;
+		uint64_t warpCount_ = 0;
+		uint64_t committedCount_ = 0;
+		uint64_t abandonedCount_ = 0;
+		uint64_t quadsCount_ = 0;
+		uint64_t hdrCount_ = 0;
+		const char* lastReason_ = "none";
+	};
+
+} // namespace OpticalD3d12Policy

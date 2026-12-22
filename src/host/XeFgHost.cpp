@@ -18,6 +18,7 @@
 #include "../MfgPort/SplatPaddedPolicy.h"
 #include "../MfgPort/Dp4aPerformancePolicy.h"
 #include "../MfgPort/Dp4aNetworkPort.h"
+#include "../MfgPort/OpticalD3d12.h"
 #include "../MfgPort/WaveMatrix.h"
 #include "../MfgPort/Dp4aPort.h"
 #include "../MfgPort/Wmma/wmma_route.h"
@@ -1428,6 +1429,7 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 
 	outCtx = {};
 	outCtx.model = static_cast<uint32_t>(model);
+	const bool hostOpticalD3d12 = !in.yielded && xefg_optical_d3d12::IsEnabledOrProbe();
 	bool hasRouteWork = false;
 
 	if (action.kind == XeFgHost::HostExecuteKind::None)
@@ -1436,7 +1438,7 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 			gHostExecRouteKind.store(3u, std::memory_order_relaxed);
 		else if (model == MfgKernels::Dp4aModel)
 			gHostExecRouteKind.store(4u, std::memory_order_relaxed);
-		if (effectivePadSplat || hostDotPortActive)
+		if (effectivePadSplat || hostDotPortActive || hostOpticalD3d12)
 		{
 			outCtx.frameIndex = params->firstFrameIndex;
 			outCtx.frameCount = params->frameCount;
@@ -1446,6 +1448,7 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 			outCtx.dp4aPortBackend = hostPortBackend;
 			outCtx.dp4aLinAlgShape = hostLinAlgShape;
 			outCtx.dp4aLinAlgRtx50 = hostLinAlgRtx50;
+			outCtx.opticalD3d12 = hostOpticalD3d12;
 			outCtx.flowTime = 0.0f;
 			hasRouteWork = true;
 		}
@@ -1465,6 +1468,7 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 		case XeFgHost::HostExecuteKind::WmmaD3D12:
 			outCtx.tryDot4 = true;
 			outCtx.padSplat = effectivePadSplat;
+			outCtx.opticalD3d12 = hostOpticalD3d12;
 			gHostExecRouteKind.store(2u, std::memory_order_relaxed);
 			hasRouteWork = true;
 			break;
@@ -1481,8 +1485,9 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 			outCtx.dp4aPortBackend = hostPortBackend;
 			outCtx.dp4aLinAlgShape = hostLinAlgShape;
 			outCtx.dp4aLinAlgRtx50 = hostLinAlgRtx50;
+			outCtx.opticalD3d12 = hostOpticalD3d12;
 			gHostExecRouteKind.store(5u, std::memory_order_relaxed);
-			hasRouteWork = (outCtx.flowTime > 0.0f) || outCtx.dp4aDotPort;
+			hasRouteWork = (outCtx.flowTime > 0.0f) || outCtx.dp4aDotPort || hostOpticalD3d12;
 			break;
 		default:
 			break;
@@ -1511,6 +1516,7 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 		xefg_dp4a_port::SetLog(HostRouteLog);
 		xefg_dp4a_perf::SetLogFunction(HostRouteLog);
 		xefg_wave_matrix::SetLog(HostRouteLog);
+		xefg_optical_d3d12::SetLog(HostRouteLog);
 	});
 	ExecuteGuard::SetHostPrepare(&PrepareHostExecute);
 	ExecuteGuard::SetHostPostExecute(&PostHostHudExecute);
@@ -1534,9 +1540,16 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 		Plugin::options.rewrittenWarpD3d12.load(std::memory_order_relaxed),
 		Plugin::options.path.load(std::memory_order_relaxed) == Plugin::Path::XmxPort,
 		MfgKernels::ProgramsDirectory().wstring().c_str());
+	xefg_optical_d3d12::Configure(
+		Plugin::options.opticalComposeD3d12.load(std::memory_order_relaxed),
+		/*isVulkanRoute=*/false,
+		Plugin::options.path.load(std::memory_order_relaxed) == Plugin::Path::XmxPort,
+		MfgKernels::ProgramsDirectory() / L"delta_fg",
+		MfgKernels::ProgramsDirectory());
 	if (!s.mfgPortInstalled)
 	{
 		xefg_cuda::InstallBlobCacheOnly(device, s.fgModule);
+		xefg_optical_d3d12::InitForDevice(device, vendorId);
 		const auto wmProbe = xefg_wave_matrix::Probe(device, vendorId, MfgKernels::ProgramsDirectory());
 		StoreHostWaveMatrixProbe(wmProbe);
 		return;
@@ -1571,6 +1584,7 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 		if (xefg_cuda::InstallBlobCacheOnly(device, s.fgModule))
 			Log::Info("Host D3D12 compute PSO blob cache active (disk-backed)");
 	}
+	xefg_optical_d3d12::InitForDevice(device, vendorId);
 
 	std::string wmmaReason;
 	if (xefg_wmma::Install(device, s.fgModule, MfgKernels::ProgramsDirectory() / L"wmma", wmmaReason,
@@ -2666,6 +2680,7 @@ xefg_swapchain_result_t Impl_Destroy(const RealXeFgApi& api, xefg_swapchain_hand
 	if (noMoreContexts)
 	{
 		xefg_measure::OnShutdown();
+		xefg_optical_d3d12::OnCleanShutdown(false);
 		gHostAttached.store(false, std::memory_order_release);
 		gHostCudaEnabled.store(false, std::memory_order_release);
 		gHostWmmaEnabled.store(false, std::memory_order_release);

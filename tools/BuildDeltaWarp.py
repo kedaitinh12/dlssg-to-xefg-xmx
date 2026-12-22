@@ -410,7 +410,7 @@ def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def verify_artifacts(delta_dir: Path, orig_path: Path | None = None) -> int:
+def verify_artifacts(delta_dir: Path, orig_path: Path | None = None, require_d3d12_optical: bool = False) -> int:
     spv_path = delta_dir / "DeltaWarp7423.spv"
     dxil_path = delta_dir / DXIL_FILE
     manifest_path = delta_dir / "manifest.json"
@@ -492,6 +492,8 @@ def verify_artifacts(delta_dir: Path, orig_path: Path | None = None) -> int:
             f"PSV0 {cmp_info['psv0_resources']} resources matched on {cmp_info['psv0_cmp_words']} fields)"
         )
     if verify_optical_artifacts(delta_dir, manifest) != 0:
+        return 1
+    if verify_d3d12_optical_artifacts(delta_dir, manifest, require_files=require_d3d12_optical) != 0:
         return 1
     return 0
 
@@ -689,6 +691,282 @@ def verify_optical_artifacts(delta_dir: Path, manifest: dict) -> int:
     return 0
 
 
+D3D12_OPTICAL_SHADERS: list[dict] = [
+    {
+        "name": "D12MotionMap",
+        "dxil_file": "D12MotionMap.dxil",
+        "source": "DeltaMotionMap.hlsl",
+        "defines": [],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "warp",
+    },
+    {
+        "name": "D12WarpMap",
+        "dxil_file": "D12WarpMap.dxil",
+        "source": "DeltaWarpMap.hlsl",
+        "defines": [],
+        "local_size": "8x16x1",
+        "numthreads": (8, 16, 1),
+        "layout": "warp",
+    },
+    {
+        "name": "D12WarpMapHdr",
+        "dxil_file": "D12WarpMapHdr.dxil",
+        "source": "DeltaWarpMap.hlsl",
+        "defines": ["HDR"],
+        "local_size": "8x16x1",
+        "numthreads": (8, 16, 1),
+        "layout": "warp",
+    },
+    {
+        "name": "D12ComposeMap",
+        "dxil_file": "D12ComposeMap.dxil",
+        "source": "DeltaCompose.hlsl",
+        "defines": [],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "compose",
+    },
+    {
+        "name": "D12ComposeQuads",
+        "dxil_file": "D12ComposeQuads.dxil",
+        "source": "DeltaCompositionQuads.hlsl",
+        "defines": [],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "compose",
+    },
+]
+
+# Expected RTS0 v1.1 layouts for W1d D3D12 OpticalCompose shaders
+# Descriptor range tuple: (range_type, num_descriptors, base_reg, space, flags, offset_in_table)
+# D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND = 0xFFFFFFFF; DATA_VOLATILE = 0x2
+EXPECTED_D12_WARP_TABLES: dict[int, list[tuple[int, int, int, int, int, int]]] = {
+    0: [
+        (0, 1, 0, 0, 2, 0xFFFFFFFF),  # t0 DATA_VOLATILE
+        (0, 1, 8, 0, 2, 0xFFFFFFFF),  # t8 DATA_VOLATILE
+        (1, 1, 0, 0, 0, 0xFFFFFFFF),  # u0 (NO u1..u4)
+    ],
+    1: [(0, 1, 2, 0, 0, 0xFFFFFFFF)],
+    2: [(0, 1, 3, 0, 0, 0xFFFFFFFF)],
+    3: [(0, 1, 4, 0, 0, 0xFFFFFFFF)],
+    4: [(0, 1, 5, 0, 0, 0xFFFFFFFF)],
+    5: [
+        (2, 1, 1, 0, 0, 0xFFFFFFFF),
+        (2, 1, 2, 0, 0, 0xFFFFFFFF),
+        (2, 1, 3, 0, 0, 0xFFFFFFFF),
+        (2, 1, 4, 0, 0, 0xFFFFFFFF),
+        (0, 1, 6, 0, 0, 0xFFFFFFFF),
+    ],
+}
+# Root descriptor tuple: (ptype, shader_reg, space, flags)  ptype: 2=CBV, 4=UAV
+EXPECTED_D12_WARP_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
+    6: (2, 6, 0, 2),   # CBV b6 DATA_VOLATILE
+    7: (4, 10, 0, 2),  # UAV u10 DATA_VOLATILE
+    8: (4, 11, 0, 2),  # UAV u11 DATA_VOLATILE
+}
+
+EXPECTED_D12_COMPOSE_TABLES: dict[int, list[tuple[int, int, int, int, int, int]]] = {
+    0: [(0, 5, 0, 0, 0, 0xFFFFFFFF)],   # t0..t4
+    1: [(0, 3, 5, 0, 0, 0xFFFFFFFF)],   # t5..t7
+    2: [(1, 1, 0, 0, 0, 0xFFFFFFFF)],   # u0
+    3: [(0, 1, 8, 0, 0, 0xFFFFFFFF)],   # t8
+    4: [(0, 1, 9, 0, 0, 0xFFFFFFFF)],   # t9
+    5: [(0, 1, 10, 0, 0, 0xFFFFFFFF)],  # t10
+    6: [(0, 1, 11, 0, 0, 0xFFFFFFFF)],  # t11
+    7: [(0, 1, 12, 0, 0, 0xFFFFFFFF)],  # t12
+    8: [(0, 1, 17, 0, 2, 0xFFFFFFFF)],  # t17 DATA_VOLATILE (warp table 0)
+    9: [(0, 1, 20, 0, 0, 0xFFFFFFFF)],  # t20 (warp table 1)
+    10: [(0, 1, 21, 0, 0, 0xFFFFFFFF)], # t21 (warp table 2)
+    11: [(0, 1, 29, 0, 0, 0xFFFFFFFF)], # t29 (warp table 3)
+    12: [(0, 1, 31, 0, 0, 4)],          # t31 offset=4 (warp table 5)
+}
+EXPECTED_D12_COMPOSE_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
+    13: (2, 0, 0, 2),   # CBV b0 DATA_VOLATILE
+    14: (4, 10, 0, 2),  # UAV u10 DATA_VOLATILE
+    15: (4, 11, 0, 2),  # UAV u11 DATA_VOLATILE
+}
+
+
+def verify_d3d12_optical_rts0(rts: bytes, layout: str) -> None:
+    if len(rts) < 24:
+        raise ValueError(f"RTS0 too small: {len(rts)} B")
+    rs_ver, num_params, params_off, num_samplers, samplers_off, rs_flags = struct.unpack_from("<IIIIII", rts, 0)
+    if rs_ver != 2:
+        raise ValueError(f"RTS0 version {rs_ver} != 2 (v1.1)")
+    if rs_flags != 0:
+        raise ValueError(f"RTS0 root flags 0x{rs_flags:x} != 0")
+    if num_samplers != 1:
+        raise ValueError(f"RTS0 static sampler count {num_samplers} != 1")
+
+    if layout == "warp":
+        exp_tables = EXPECTED_D12_WARP_TABLES
+        exp_descs = EXPECTED_D12_WARP_ROOT_DESCS
+        exp_count = 9
+    elif layout == "compose":
+        exp_tables = EXPECTED_D12_COMPOSE_TABLES
+        exp_descs = EXPECTED_D12_COMPOSE_ROOT_DESCS
+        exp_count = 16
+    else:
+        raise ValueError(f"Unknown D3D12 optical layout {layout!r}")
+
+    if num_params != exp_count:
+        raise ValueError(f"RTS0 param count {num_params} != {exp_count} for layout {layout}")
+
+    for idx in range(num_params):
+        ptype, _pvis, poff = struct.unpack_from("<III", rts, params_off + idx * 12)
+        if idx in exp_tables:
+            if ptype != 0:
+                raise ValueError(f"RTS0 param[{idx}] type {ptype} != 0 (DESCRIPTOR_TABLE)")
+            nranges, roff = struct.unpack_from("<II", rts, poff)
+            actual_ranges: list[tuple[int, int, int, int, int, int]] = []
+            for j in range(nranges):
+                rtype, ndesc, breg, space, rflags, off_in_table = struct.unpack_from("<IIIIII", rts, roff + j * 24)
+                actual_ranges.append((rtype, ndesc, breg, space, rflags, off_in_table))
+            if actual_ranges != exp_tables[idx]:
+                raise ValueError(f"RTS0 param[{idx}] mismatch: actual={actual_ranges} expected={exp_tables[idx]}")
+        elif idx in exp_descs:
+            exp_ptype, exp_reg, exp_space, exp_flags = exp_descs[idx]
+            if ptype != exp_ptype:
+                raise ValueError(f"RTS0 param[{idx}] type {ptype} != {exp_ptype}")
+            sreg, space, dflags = struct.unpack_from("<III", rts, poff)
+            if (sreg, space, dflags) != (exp_reg, exp_space, exp_flags):
+                raise ValueError(
+                    f"RTS0 param[{idx}] desc {(sreg, space, dflags)} != {(exp_reg, exp_space, exp_flags)}"
+                )
+
+    (flt, au, av, aw, _miplod, aniso, cmpf, border, minlod, maxlod, sreg, space, _svis) = struct.unpack_from(
+        "<IIIIfIIIffIII", rts, samplers_off
+    )
+    actual_smp = {
+        "filter": flt,
+        "address_u": au,
+        "address_v": av,
+        "address_w": aw,
+        "max_anisotropy": aniso,
+        "comparison_func": cmpf,
+        "border_color": border,
+        "shader_register": sreg,
+        "register_space": space,
+    }
+    if actual_smp != EXPECTED_RTS0_SAMPLER:
+        raise ValueError(f"RTS0 sampler[0] mismatch: actual={actual_smp} expected={EXPECTED_RTS0_SAMPLER}")
+    if minlod != 0.0 or maxlod < 1e30:
+        raise ValueError(f"RTS0 sampler[0] LOD mismatch: min={minlod} max={maxlod}")
+
+
+def verify_psv0_threads(psv: bytes, expected_threads: tuple[int, int, int]) -> tuple[int, int, int]:
+    if len(psv) < 52:
+        raise ValueError(f"PSV0 too small: {len(psv)} B")
+    info_sz, = struct.unpack_from("<I", psv, 0)
+    if info_sz < 48 or 4 + info_sz > len(psv):
+        raise ValueError(f"PSV0 info_size invalid: {info_sz} (len={len(psv)})")
+    tx, ty, tz = struct.unpack_from("<III", psv, 4 + 36)
+    if (tx, ty, tz) != expected_threads:
+        raise ValueError(f"PSV0 NumThreads {(tx, ty, tz)} != {expected_threads}")
+    return tx, ty, tz
+
+
+def verify_d3d12_optical_dxil(dxil_bytes: bytes, spec: dict) -> dict[str, object]:
+    digest, parts = parse_dxbc_parts(dxil_bytes)
+    if not any(digest):
+        raise ValueError("DXIL digest (bytes 4..19) is all zeros (unsigned DXIL; dxil.dll missing?)")
+    for req in ("DXIL", "PSV0", "RTS0"):
+        if req not in parts:
+            raise ValueError(f"DXIL missing required part {req} (found {sorted(parts.keys())})")
+    verify_d3d12_optical_rts0(parts["RTS0"], spec["layout"])
+    threads = verify_psv0_threads(parts["PSV0"], spec["numthreads"])
+    return {
+        "digest": digest.hex(),
+        "rts0_bytes": len(parts["RTS0"]),
+        "numthreads": threads,
+    }
+
+
+def compile_d3d12_optical_dxil(delta_dir: Path, spec: dict, dxc_path: Path, out_dxil: Path) -> bytes:
+    if not os.environ.get("XEFG_SKIP_SIGNER_PATH_CHECK"):
+        check_dxc_signer(dxc_path)
+    src_path = delta_dir / spec["source"]
+    if not src_path.is_file():
+        raise FileNotFoundError(f"Missing HLSL source {src_path}")
+    cmd = [str(dxc_path), "-T", "cs_6_4", "-E", "main", "-O3", "-I", str(delta_dir)]
+    for d in spec["defines"]:
+        cmd.append(f"-D{d}")
+    cmd += ["-Fo", str(out_dxil), str(src_path)]
+    subprocess.run(cmd, check=True)
+    data = out_dxil.read_bytes()
+    verify_d3d12_optical_dxil(data, spec)
+    return data
+
+
+def verify_d3d12_optical_dir(dxil_dir: Path) -> int:
+    """Verify all 5 W1d D3D12 optical DXIL files in a directory (RTS0, PSV0, digest)."""
+    for spec in D3D12_OPTICAL_SHADERS:
+        dxil_path = dxil_dir / spec["dxil_file"]
+        if not dxil_path.is_file():
+            print(f"ERROR: missing {dxil_path}", file=sys.stderr)
+            return 1
+        data = dxil_path.read_bytes()
+        try:
+            info = verify_d3d12_optical_dxil(data, spec)
+        except ValueError as exc:
+            print(f"ERROR: {spec['dxil_file']} validation failed: {exc}", file=sys.stderr)
+            return 1
+        print(
+            f"OK: {spec['dxil_file']} ({len(data)} B, sha256={sha256_hex(data)[:16]}..., "
+            f"digest={info['digest']}, RTS0 {info['rts0_bytes']} B, PSV0 {info['numthreads']})"
+        )
+    return 0
+
+
+def verify_d3d12_optical_artifacts(delta_dir: Path, manifest: dict, require_files: bool = False) -> int:
+    if not isinstance(manifest.get("d3d12_optical_verified"), bool):
+        print("ERROR: manifest d3d12_optical_verified must be a JSON boolean", file=sys.stderr)
+        return 1
+    d12_map = manifest.get("d3d12_optical_shaders")
+    if not isinstance(d12_map, dict):
+        print("ERROR: manifest missing d3d12_optical_shaders object", file=sys.stderr)
+        return 1
+    pending = 0
+    for spec in D3D12_OPTICAL_SHADERS:
+        name = spec["name"]
+        entry = d12_map.get(name)
+        if not isinstance(entry, dict):
+            print(f"ERROR: manifest missing d3d12_optical_shaders.{name}", file=sys.stderr)
+            return 1
+        if entry.get("dxil_file") != spec["dxil_file"] or entry.get("layout") != spec["layout"]:
+            print(f"ERROR: manifest d3d12_optical_shaders.{name} metadata mismatch", file=sys.stderr)
+            return 1
+        dxil_path = delta_dir / spec["dxil_file"]
+        if not dxil_path.is_file():
+            if not require_files and entry.get("dxil_sha256") == "" and entry.get("bytes") == 0:
+                pending += 1
+                continue
+            print(f"ERROR: missing {dxil_path}", file=sys.stderr)
+            return 1
+        data = dxil_path.read_bytes()
+        actual_sha = sha256_hex(data)
+        try:
+            info = verify_d3d12_optical_dxil(data, spec)
+        except ValueError as exc:
+            print(f"ERROR: {spec['dxil_file']} validation failed: {exc}", file=sys.stderr)
+            return 1
+        if entry.get("dxil_sha256") != actual_sha:
+            print(f"ERROR: {name} sha256 mismatch: manifest={entry.get('dxil_sha256')} actual={actual_sha}", file=sys.stderr)
+            return 1
+        if entry.get("bytes") != len(data):
+            print(f"ERROR: {name} bytes mismatch: manifest={entry.get('bytes')} actual={len(data)}", file=sys.stderr)
+            return 1
+        print(
+            f"OK: {spec['dxil_file']} ({len(data)} B, sha256={actual_sha[:16]}..., "
+            f"digest={info['digest']}, RTS0 {info['rts0_bytes']} B, PSV0 {info['numthreads']})"
+        )
+    if pending > 0:
+        print(f"INFO: {pending}/5 W1d D3D12 optical DXIL files pending Windows DXC 1.10.2611 build")
+    print(f"OK: d3d12_optical_verified={manifest['d3d12_optical_verified']}")
+    return 0
+
 def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description="Build or verify DeltaWarp7423.spv and DeltaWarp4d0dee8a.dxil")
@@ -697,6 +975,9 @@ def main() -> int:
     parser.add_argument("--check", action="store_true", help="Verify existing artifacts against manifest.json")
     parser.add_argument("--build-dxil", action="store_true", help="Rebuild DeltaWarp4d0dee8a.dxil using --dxc")
     parser.add_argument("--build-optical", action="store_true", help="Rebuild all 8 W1c optical SPIR-V shaders")
+    parser.add_argument("--build-d3d12-optical", action="store_true", help="Rebuild all 5 W1d D3D12 optical DXIL shaders using --dxc")
+    parser.add_argument("--require-d3d12-optical", action="store_true", help="Require all 5 W1d D3D12 optical DXIL files during --check")
+    parser.add_argument("--check-d3d12-dir", type=Path, default=None, help="Verify RTS0/PSV0/digest of all 5 W1d D3D12 optical DXIL files in a directory")
     parser.add_argument("--dxc", type=Path, default=None, help="Path to dxc executable (for --build-dxil)")
     parser.add_argument("--orig", type=Path, default=None,
                         help="Original 4d0dee8a DXBC to compare RTS0 byte-for-byte and PSV0 resource bindings")
@@ -704,8 +985,10 @@ def main() -> int:
 
     delta_dir = args.dir.resolve()
     orig_path = args.orig.resolve() if args.orig is not None else None
+    if args.check_d3d12_dir is not None:
+        return verify_d3d12_optical_dir(args.check_d3d12_dir.resolve())
     if args.check:
-        return verify_artifacts(delta_dir, orig_path=orig_path)
+        return verify_artifacts(delta_dir, orig_path=orig_path, require_d3d12_optical=args.require_d3d12_optical)
 
     manifest_path = delta_dir / "manifest.json"
     existing_manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
@@ -733,6 +1016,32 @@ def main() -> int:
         existing_manifest["optical_shaders"] = opt_entries
         manifest_path.write_text(json.dumps(existing_manifest, indent=2) + "\n", encoding="utf-8")
         return verify_artifacts(delta_dir, orig_path=orig_path)
+
+    if args.build_d3d12_optical:
+        if args.dxc is None:
+            print("ERROR: --build-d3d12-optical requires --dxc <path>", file=sys.stderr)
+            return 1
+        d12_entries: dict[str, dict] = {}
+        for spec in D3D12_OPTICAL_SHADERS:
+            out_path = delta_dir / spec["dxil_file"]
+            data = compile_d3d12_optical_dxil(delta_dir, spec, args.dxc, out_path)
+            digest = sha256_hex(data)
+            d12_entries[spec["name"]] = {
+                "dxil_file": spec["dxil_file"],
+                "dxil_sha256": digest,
+                "bytes": len(data),
+                "local_size": spec["local_size"],
+                "layout": spec["layout"],
+                "source": spec["source"],
+                "source_commit": "build64",
+                "defines": spec["defines"],
+                "dxc_version": DXIL_DXC_VERSION,
+            }
+            print(f"BUILT: {spec['dxil_file']} ({len(data)} B, sha256={digest})")
+        existing_manifest["d3d12_optical_verified"] = existing_manifest.get("d3d12_optical_verified", False)
+        existing_manifest["d3d12_optical_shaders"] = d12_entries
+        manifest_path.write_text(json.dumps(existing_manifest, indent=2) + "\n", encoding="utf-8")
+        return verify_artifacts(delta_dir, orig_path=orig_path, require_d3d12_optical=True)
 
     if args.build_dxil:
         if args.dxc is None:

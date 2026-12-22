@@ -259,12 +259,12 @@ public:
         for (uint32_t p = 0; p < xefg_unet_chain::ComputeRootState::kMaxParams; ++p)
         {
             const auto& param = hostRootState.params[p];
-            if (param.kind == xefg_unet_chain::ComputeRootState::Kind::Constants && param.validMask != 0u)
+            if (param.kind == xefg_unet_chain::ComputeRootState::Kind::Constants && param.validMask != 0ull)
             {
                 uint32_t highest = 0u;
                 for (uint32_t w = 0; w < xefg_unet_chain::ComputeRootState::kMaxConstWords; ++w)
                 {
-                    if ((param.validMask & (1u << w)) != 0u)
+                    if ((param.validMask & (1ull << w)) != 0ull)
                         highest = w + 1u;
                 }
                 for (uint32_t w = 0; w < highest; ++w)

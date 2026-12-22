@@ -1,5 +1,6 @@
 #include "wmma_route.h"
 #include "../Dp4aNetworkPort.h"
+#include "../OpticalD3d12.h"
 #include "../WaveMatrix.h"
 #include "RecordingTableRegistry.h"
 #include "d3d12_native_wmma.h"
@@ -334,6 +335,7 @@ struct Recording
     ComPtr<ID3D12PipelineState> flowUpReplacement;
     bool padSplat{false};
     bool dp4aDotPort{false};
+    bool opticalD3d12{false};
     ComPtr<ID3D12PipelineState> splatPaddedReplacement;
     std::array<FallbackFlowScale::RootConstantsSlot, FallbackFlowScale::kMaxTrackedRootSlots> rootConstants{};
     uint32_t rootConstantsCount{0};
@@ -451,6 +453,19 @@ using SetRootTableFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT
 using SetRootViewFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, D3D12_GPU_VIRTUAL_ADDRESS);
 using ResourceBarrierFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, const D3D12_RESOURCE_BARRIER*);
 using SetDescriptorHeapsFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, ID3D12DescriptorHeap* const*);
+static void STDMETHODCALLTYPE CallExecuteIndirect(
+    ID3D12GraphicsCommandList* list,
+    ID3D12CommandSignature* pCommandSignature,
+    UINT maxCommandCount,
+    ID3D12Resource* pArgumentBuffer,
+    UINT64 argumentBufferOffset,
+    ID3D12Resource* pCountBuffer,
+    UINT64 countBufferOffset) noexcept
+{
+    list->ExecuteIndirect(pCommandSignature, maxCommandCount, pArgumentBuffer,
+                          argumentBufferOffset, pCountBuffer, countBufferOffset);
+}
+
 struct ListVtableOrig
 {
     ResetFn reset{};
@@ -485,17 +500,17 @@ inline void ReplayComputeRootState(ID3D12GraphicsCommandList* list, const ListVt
                 orig.setRootTable(list, pIdx, p.table);
             break;
         case xefg_unet_chain::ComputeRootState::Kind::Constants:
-            if (orig.setConstants && p.validMask != 0u)
+            if (orig.setConstants && p.validMask != 0ull)
             {
                 UINT pos = 0;
                 while (pos < xefg_unet_chain::ComputeRootState::kMaxConstWords)
                 {
-                    while (pos < xefg_unet_chain::ComputeRootState::kMaxConstWords && ((p.validMask & (1u << pos)) == 0u))
+                    while (pos < xefg_unet_chain::ComputeRootState::kMaxConstWords && ((p.validMask & (1ull << pos)) == 0ull))
                         ++pos;
                     if (pos >= xefg_unet_chain::ComputeRootState::kMaxConstWords)
                         break;
                     const UINT start = pos;
-                    while (pos < xefg_unet_chain::ComputeRootState::kMaxConstWords && ((p.validMask & (1u << pos)) != 0u))
+                    while (pos < xefg_unet_chain::ComputeRootState::kMaxConstWords && ((p.validMask & (1ull << pos)) != 0ull))
                         ++pos;
                     orig.setConstants(list, pIdx, pos - start, &p.words[start], start);
                 }
@@ -612,6 +627,8 @@ HRESULT STDMETHODCALLTYPE HookReset(ID3D12GraphicsCommandList* list, ID3D12Comma
         gRecording->ClearRootConstants();
         if (gRecording->dp4aDotPort)
             xefg_dp4a_port::OnResetOrClear();
+        if (gRecording->opticalD3d12)
+            xefg_optical_d3d12::OnResetOrClearOrBundle(list);
     }
     return gLists.entries[I].original.reset(list, allocator, pso);
 }
@@ -625,6 +642,8 @@ void STDMETHODCALLTYPE HookClear(ID3D12GraphicsCommandList* list, ID3D12Pipeline
         gRecording->ClearRootConstants();
         if (gRecording->dp4aDotPort)
             xefg_dp4a_port::OnResetOrClear();
+        if (gRecording->opticalD3d12)
+            xefg_optical_d3d12::OnResetOrClearOrBundle(list);
     }
     gLists.entries[I].original.clear(list, pso);
 }
@@ -638,6 +657,8 @@ void STDMETHODCALLTYPE HookBundle(ID3D12GraphicsCommandList* list, ID3D12Graphic
         gRecording->ClearRootConstants();
         if (gRecording->dp4aDotPort)
             xefg_dp4a_port::OnResetOrClear();
+        if (gRecording->opticalD3d12)
+            xefg_optical_d3d12::OnResetOrClearOrBundle(list);
     }
     gLists.entries[I].original.bundle(list, bundle);
 }
@@ -784,8 +805,13 @@ template<size_t I>
 void STDMETHODCALLTYPE HookResourceBarrier(ID3D12GraphicsCommandList* list, UINT numBarriers,
                                            const D3D12_RESOURCE_BARRIER* pBarriers)
 {
-    if (gRecording && gRecording->list == list && gDispatchDump.IsCapturing())
-        gDispatchDump.OnResourceBarrier(numBarriers);
+    if (gRecording && gRecording->list == list)
+    {
+        if (gDispatchDump.IsCapturing())
+            gDispatchDump.OnResourceBarrier(numBarriers);
+        if (gRecording->opticalD3d12)
+            xefg_optical_d3d12::OnResourceBarrier(list, numBarriers, pBarriers);
+    }
     gLists.entries[I].original.resourceBarrier(list, numBarriers, pBarriers);
 }
 
@@ -793,8 +819,22 @@ template<size_t I>
 void STDMETHODCALLTYPE HookSetDescriptorHeaps(ID3D12GraphicsCommandList* list, UINT numHeaps,
                                               ID3D12DescriptorHeap* const* ppHeaps)
 {
-    if (gRecording && gRecording->list == list && gDispatchDump.IsCapturing())
-        gDispatchDump.OnSetDescriptorHeaps(numHeaps, ppHeaps);
+    if (gRecording && gRecording->list == list)
+    {
+        if (gDispatchDump.IsCapturing())
+            gDispatchDump.OnSetDescriptorHeaps(numHeaps, ppHeaps);
+        if (gRecording->opticalD3d12 && ppHeaps)
+        {
+            for (UINT h = 0; h < numHeaps; ++h)
+            {
+                if (ppHeaps[h] && ppHeaps[h]->GetDesc().Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
+                {
+                    xefg_optical_d3d12::OnSetDescriptorHeap(list, ppHeaps[h]);
+                    break;
+                }
+            }
+        }
+    }
     gLists.entries[I].original.setDescriptorHeaps(list, numHeaps, ppHeaps);
 }
 
@@ -974,6 +1014,23 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
                 }
             }
         }
+    }
+    if (recording && recording->list == list && recording->opticalD3d12)
+    {
+        const auto& orig = gLists.entries[I].original;
+        xefg_optical_d3d12::CmdListCallbacks ocb{};
+        ocb.setRootSig = orig.setRootSig;
+        ocb.setPso = orig.bind;
+        ocb.setRootTable = orig.setRootTable;
+        ocb.setRootConsts = orig.setConstants;
+        ocb.setRootCbv = orig.setRootCbv;
+        ocb.setRootSrv = orig.setRootSrv;
+        ocb.setRootUav = orig.setRootUav;
+        ocb.resourceBarrier = orig.resourceBarrier;
+        ocb.dispatch = orig.dispatch;
+        ocb.executeIndirect = &CallExecuteIndirect;
+        if (xefg_optical_d3d12::OnDispatch(list, ocb, recording->currentPso, recording->hostRootState, x, y, z))
+            return;
     }
     if (recording && recording->list == list && recording->dp4aDotPort)
     {
@@ -3604,7 +3661,7 @@ struct ActiveFallbackFlowState
 thread_local ActiveFallbackFlowState gActiveFallbackFlow{};
 
 void BeginDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& params,
-               float flowTime, uint32_t frameIndex, uint32_t frameCount, bool padSplat) noexcept
+               float flowTime, uint32_t frameIndex, uint32_t frameCount, bool padSplat, bool opticalD3d12) noexcept
 {
     static const bool sFlowScaleDisabled = IsEnvOn(L"XEFG_DISABLE_FALLBACK_FLOW_SCALE");
     auto& st = gActiveDot4;
@@ -3615,6 +3672,13 @@ void BeginDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* list, const xe
     st.recording.model = XeFG::ContextModel(context);
     st.recording.flowScaleOnly = false;
     st.recording.padSplat = padSplat && PaddedSplatReadyFor(st.recording.model);
+    st.recording.opticalD3d12 = opticalD3d12 && (st.recording.list != nullptr);
+    if (st.recording.opticalD3d12)
+    {
+        ComPtr<ID3D12Device> dev;
+        (void)list->GetDevice(IID_PPV_ARGS(&dev));
+        xefg_optical_d3d12::BeginExecute(context, dev.Get(), list, nullptr, frameIndex, 0ull, "wmma_dot4");
+    }
     if (!sFlowScaleDisabled && flowTime > 0.0f && flowTime < 1.0f &&
         gFallbackFlowUpReady.load(std::memory_order_acquire) &&
         !gFallbackFlowUpFailed.load(std::memory_order_acquire))
@@ -3649,6 +3713,8 @@ void EndDot4(xefgd_result_t result, bool& usedDot4, const char*& skipReason) noe
     if (!st.active)
         return;
     st.active = false;
+    if (st.recording.opticalD3d12)
+        xefg_optical_d3d12::EndExecute(st.recording.list, result == XEFGD_RESULT_SUCCESS, 0ull, 0ull);
     st.vptrSwap.reset();
     gRecording = st.prevRecording;
     if (st.dumpThis)
@@ -3687,7 +3753,7 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
                             bool perBatch, bool padSplat,
                             bool dp4aDotPort, uint32_t dp4aDotWaveSize,
                             uint8_t dp4aPortBackend, uint8_t dp4aLinAlgShape,
-                            bool dp4aLinAlgRtx50) noexcept
+                            bool dp4aLinAlgRtx50, bool opticalD3d12) noexcept
 {
     static const bool sDisabled = IsEnvOn(L"XEFG_DISABLE_FALLBACK_FLOW_SCALE");
     auto& st = gActiveFallbackFlow;
@@ -3696,7 +3762,7 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
         gFallbackFlowUpReady.load(std::memory_order_acquire) &&
         !gFallbackFlowUpFailed.load(std::memory_order_acquire);
     const bool wantPadSplat = padSplat && PaddedSplatReadyFor(XeFG::ContextModel(context));
-    if (!wantFlowScale && !wantPadSplat && !dp4aDotPort)
+    if (!wantFlowScale && !wantPadSplat && !dp4aDotPort && !opticalD3d12)
     {
         return;
     }
@@ -3709,6 +3775,13 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
     st.recording.perBatchShare = perBatch;
     st.hooks = CheckRecordingHooks(list);
     st.recording.list = st.hooks.status == HookStatus::Ready ? list : nullptr;
+    st.recording.opticalD3d12 = opticalD3d12 && (st.recording.list != nullptr);
+    if (st.recording.opticalD3d12)
+    {
+        ComPtr<ID3D12Device> dev;
+        (void)list->GetDevice(IID_PPV_ARGS(&dev));
+        xefg_optical_d3d12::BeginExecute(context, dev.Get(), list, nullptr, frameIndex, 0ull, "d3d12_fallback");
+    }
     if (st.recording.list && dp4aDotPort && st.hooks.original)
     {
         xefg_dp4a_port::CmdListOrig dp4aOrig{};
@@ -3764,6 +3837,8 @@ void EndFallbackFlowScale(xefgd_result_t result) noexcept
     if (!st.active)
         return;
     st.active = false;
+    if (st.recording.opticalD3d12)
+        xefg_optical_d3d12::EndExecute(st.recording.list, result == XEFGD_RESULT_SUCCESS, 0ull, 0ull);
     if (st.recording.dp4aDotPort)
         xefg_dp4a_port::End();
     st.vptrSwap.reset();

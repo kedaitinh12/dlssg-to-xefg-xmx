@@ -63,6 +63,8 @@ void add(uint channel, uint v)
 {
     [[unroll]] for (uint i = 0u; i < 4u; i++) [[unroll]] for (uint j = 0u; j < 4u; j++) sums[i][j] += sdot(v, W[channel * 4u + i][j], 0);
 }
+// The sum of a word's 4 signed bytes, plus 512, with scalar instructions (Delta-FG Build 63)
+uint total(uint w) { w ^= 0x80808080u; w = (w & 0xFF00FFu) + ((w >> 8u) & 0xFF00FFu); return (w + (w >> 16u)) & 0xFFFFu; }
 uvec3 bytes(vec3 c) { return uvec3(network(c) * 255.0); }
 void addColor(uint channel, vec3 c[4])
 {
@@ -81,11 +83,12 @@ void main()
     const vec4 fp = (vec2(pc.flowLast.xy) / pc.flowStep.xy).xyxy * at;
     back = pc.flowStep.w / (1.0 - pc.flowStep.w);
     vec4 f = fract(fp);
-    uvec4 f0 = uvec4(ivec4(floor(fp)));
+    uvec4 f0 = uvec4(fp);
     // The last column reads the last two with all the weight on the second
     if (f0.x >= pc.flowLast.x) { f0.x = pc.flowLast.x - 1u; f.x = 1.0; }
     if (f0.z >= pc.flowLast.x) { f0.z = pc.flowLast.x - 1u; f.z = 1.0; }
-    const uvec2 r0 = pc.flowLast.z * min(f0.yw, pc.flowLast.yy), r1 = pc.flowLast.z * min(f0.yw + 1u, pc.flowLast.yy);
+    const uint rowCells = pc.flowLast.z & 0xFFFFu, lastRow = pc.flowLast.y & 0xFFFFu;
+    const uvec2 r0 = rowCells * min(f0.yw, uvec2(lastRow)), r1 = rowCells * min(f0.yw + 1u, uvec2(lastRow));
     const ivec4 cell = ivec4(floor(pc.size.zwzw * here * pc.cells.xyxy + pc.motionScale.zwzw)) + 1;
 #define X(i) ((i & 1u) * 2u)
 #define Y(i) ((i >> 1u) * 2u + 1u)
@@ -108,7 +111,13 @@ void main()
             + vec4(unpackHalf2x16(cd[i].x), unpackHalf2x16(cd[i].y)) * (g.x * w.y)) + vec4(unpackHalf2x16(cd[i].z), unpackHalf2x16(cd[i].w)) * (w.y * w.x);
         op[i] = pc.inverse * (pc.flowStep.z * flow + vec2(PIXEL(here, i)).xyxy);
     }
-    [[unroll]] for (uint i = 0u; i < 4u; i++) sums[i] = uvec4(0u);
+    // Precompute channels that are constant for almost every texel: 12 (127 when found) and 19 (always -128)
+    uvec4 found[4];
+    [[unroll]] for (uint i = 0u; i < 4u; i++) [[unroll]] for (uint j = 0u; j < 4u; j++)
+    {
+        found[i][j] = (total(W[48u + i][j]) - 512u) * 127u;
+        sums[i][j] = found[i][j] - ((total(W[76u + i][j]) - 512u) << 7u);
+    }
 
     vec2 v[4];
     uint mask = 0xFFFFFFFFu; // Which come from a projected motion vector
@@ -136,7 +145,11 @@ void main()
     [[branch]] if (((size.x | size.y) & 1u) != 0u)
         [[unroll]] for (uint i = 0u; i < 4u; i++) if (any(greaterThanEqual(uvec2(PIXEL(q, i)), size))) mA[i] = mB[i] = vec3(0.0);
     addColor(0u, mA); addColor(3u, mB);
-    add(12u, mask ^ 0x80808080u); add(19u, 0x80808080u);
+    [[branch]] if (mask != 0xFFFFFFFFu)
+    {
+        [[unroll]] for (uint i = 0u; i < 4u; i++) sums[i] -= found[i];
+        add(12u, mask ^ 0x80808080u);
+    }
     uvec4 o;
     [[unroll]] for (uint i = 0u; i < 4u; i++)
     {

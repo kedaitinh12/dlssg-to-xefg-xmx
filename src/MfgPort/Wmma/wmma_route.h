@@ -125,7 +125,7 @@ bool FallbackFlowUpFailed() noexcept;
 bool ShareFlowsOff() noexcept;
 void BeginDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& params,
                float flowTime = 0.0f, uint32_t frameIndex = 0u, uint32_t frameCount = 0u,
-               bool padSplat = false) noexcept;
+               bool padSplat = false, bool opticalD3d12 = false) noexcept;
 void EndDot4(xefgd_result_t result, bool& usedDot4, const char*& skipReason) noexcept;
 void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* list, float flowTime,
                             uint32_t frameIndex = 0u, uint32_t frameCount = 0u,
@@ -133,7 +133,7 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
                             bool perBatch = false, bool padSplat = false,
                             bool dp4aDotPort = false, uint32_t dp4aDotWaveSize = 32u,
                             uint8_t dp4aPortBackend = 1u, uint8_t dp4aLinAlgShape = 0u,
-                            bool dp4aLinAlgRtx50 = false) noexcept;
+                            bool dp4aLinAlgRtx50 = false, bool opticalD3d12 = false) noexcept;
 void EndFallbackFlowScale(xefgd_result_t result) noexcept;
 xefgd_result_t ExecuteDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& params,
                            float interpolationTime, bool& usedDot4, const char*& skipReason, float flowTime = 0.0f,

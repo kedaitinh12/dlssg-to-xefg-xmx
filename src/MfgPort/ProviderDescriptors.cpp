@@ -1,0 +1,441 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "ProviderDescriptors.h"
+
+#if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
+#include <Windows.h>
+#include "Cuda/cuda_route.h"
+#endif
+
+#include <algorithm>
+#include <atomic>
+#include <mutex>
+#include <unordered_map>
+
+namespace xefg_provider_desc
+{
+namespace
+{
+	std::atomic<LogFunction> gLog{nullptr};
+	std::atomic<bool> gHooksInstalled{false};
+	std::mutex gMutex;
+	std::unordered_map<uint64_t, DescriptorRecord> gDescriptors;
+	std::unordered_map<uint64_t, PlacedRecord> gPlaced;
+
+#if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
+	bool ReadEnvOn(const wchar_t* name) noexcept
+	{
+		wchar_t buf[16]{};
+		const DWORD n = GetEnvironmentVariableW(name, buf, 16);
+		if (n == 0 || n >= 16)
+			return false;
+		return buf[0] == L'1' || _wcsicmp(buf, L"true") == 0 || _wcsicmp(buf, L"on") == 0 || _wcsicmp(buf, L"yes") == 0;
+	}
+
+	uint32_t FormatBytesPerElement(DXGI_FORMAT fmt) noexcept
+	{
+		switch (fmt)
+		{
+		case DXGI_FORMAT_R32G32B32A32_TYPELESS:
+		case DXGI_FORMAT_R32G32B32A32_FLOAT:
+		case DXGI_FORMAT_R32G32B32A32_UINT:
+		case DXGI_FORMAT_R32G32B32A32_SINT:
+			return 16u;
+		case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+		case DXGI_FORMAT_R16G16B16A16_FLOAT:
+		case DXGI_FORMAT_R16G16B16A16_UNORM:
+		case DXGI_FORMAT_R16G16B16A16_UINT:
+		case DXGI_FORMAT_R16G16B16A16_SNORM:
+		case DXGI_FORMAT_R16G16B16A16_SINT:
+		case DXGI_FORMAT_R32G32_TYPELESS:
+		case DXGI_FORMAT_R32G32_FLOAT:
+		case DXGI_FORMAT_R32G32_UINT:
+		case DXGI_FORMAT_R32G32_SINT:
+			return 8u;
+		case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+		case DXGI_FORMAT_R10G10B10A2_UNORM:
+		case DXGI_FORMAT_R10G10B10A2_UINT:
+		case DXGI_FORMAT_R11G11B10_FLOAT:
+		case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+		case DXGI_FORMAT_R8G8B8A8_UNORM:
+		case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+		case DXGI_FORMAT_R8G8B8A8_UINT:
+		case DXGI_FORMAT_R8G8B8A8_SNORM:
+		case DXGI_FORMAT_R8G8B8A8_SINT:
+		case DXGI_FORMAT_R16G16_TYPELESS:
+		case DXGI_FORMAT_R16G16_FLOAT:
+		case DXGI_FORMAT_R16G16_UNORM:
+		case DXGI_FORMAT_R16G16_UINT:
+		case DXGI_FORMAT_R16G16_SNORM:
+		case DXGI_FORMAT_R16G16_SINT:
+		case DXGI_FORMAT_R32_TYPELESS:
+		case DXGI_FORMAT_D32_FLOAT:
+		case DXGI_FORMAT_R32_FLOAT:
+		case DXGI_FORMAT_R32_UINT:
+		case DXGI_FORMAT_R32_SINT:
+			return 4u;
+		case DXGI_FORMAT_R8G8_TYPELESS:
+		case DXGI_FORMAT_R8G8_UNORM:
+		case DXGI_FORMAT_R8G8_UINT:
+		case DXGI_FORMAT_R8G8_SNORM:
+		case DXGI_FORMAT_R8G8_SINT:
+		case DXGI_FORMAT_R16_TYPELESS:
+		case DXGI_FORMAT_R16_FLOAT:
+		case DXGI_FORMAT_D16_UNORM:
+		case DXGI_FORMAT_R16_UNORM:
+		case DXGI_FORMAT_R16_UINT:
+		case DXGI_FORMAT_R16_SNORM:
+		case DXGI_FORMAT_R16_SINT:
+			return 2u;
+		case DXGI_FORMAT_R8_TYPELESS:
+		case DXGI_FORMAT_R8_UNORM:
+		case DXGI_FORMAT_R8_UINT:
+		case DXGI_FORMAT_R8_SNORM:
+		case DXGI_FORMAT_R8_SINT:
+			return 1u;
+		default:
+			return 4u;
+		}
+	}
+#endif
+} // namespace
+
+void SetLog(LogFunction log) noexcept
+{
+	gLog.store(log, std::memory_order_release);
+}
+
+bool ProbeEnvEnabled() noexcept
+{
+#if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
+	static const bool v = ReadEnvOn(L"XEFG_OPTICAL_D3D12_PROBE");
+	return v;
+#else
+	return false;
+#endif
+}
+
+bool DispatchDumpEnvEnabled() noexcept
+{
+#if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
+	static const bool v = ReadEnvOn(L"XEFG_DISPATCH_DUMP");
+	return v;
+#else
+	return false;
+#endif
+}
+
+void ResetTracking() noexcept
+{
+	std::lock_guard lock(gMutex);
+	gDescriptors.clear();
+	gPlaced.clear();
+}
+
+#if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
+
+bool InstallDeviceHooks(ID3D12Device* device, bool w1dEnabled, bool probeEnabled) noexcept
+{
+	// Spec §3.2: install ONLY when W1d or XEFG_OPTICAL_D3D12_PROBE=1 is enabled at startup,
+	// and never when XEFG_DISPATCH_DUMP=1 (same vtable slots).
+	if (!device || (!w1dEnabled && !probeEnabled) || DispatchDumpEnvEnabled())
+		return false;
+	if (gHooksInstalled.load(std::memory_order_acquire))
+		return true;
+	const bool ok = xefg_cuda::InstallProviderDescriptorHooks(device);
+	if (ok)
+		gHooksInstalled.store(true, std::memory_order_release);
+	return ok;
+}
+
+bool HooksInstalled() noexcept
+{
+	return gHooksInstalled.load(std::memory_order_acquire);
+}
+
+void OnCreateShaderResourceView(ID3D12Device* /*device*/, ID3D12Resource* resource,
+	const D3D12_SHADER_RESOURCE_VIEW_DESC* desc, D3D12_CPU_DESCRIPTOR_HANDLE dest) noexcept
+{
+	if (!IsInProviderCall() || dest.ptr == 0)
+		return;
+
+	DescriptorRecord rec{};
+	rec.resource = reinterpret_cast<uint64_t>(resource);
+	rec.isUav = false;
+	if (resource)
+	{
+		const D3D12_RESOURCE_DESC rdesc = resource->GetDesc();
+		rec.width = static_cast<uint32_t>(std::min<UINT64>(rdesc.Width, 0xFFFFFFFFull));
+		rec.height = rdesc.Height;
+		rec.isBuffer = (rdesc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER);
+		rec.viewFormat = static_cast<uint32_t>(rdesc.Format);
+		if (rec.isBuffer)
+		{
+			rec.viewDim = 1u;
+			rec.bytes = rdesc.Width;
+		}
+		else if (rdesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D)
+		{
+			rec.viewDim = 4u;
+		}
+	}
+	if (desc)
+	{
+		if (desc->Format != DXGI_FORMAT_UNKNOWN)
+			rec.viewFormat = static_cast<uint32_t>(desc->Format);
+		rec.defaultMapping = (desc->Shader4ComponentMapping == D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);
+		switch (desc->ViewDimension)
+		{
+		case D3D12_SRV_DIMENSION_BUFFER:
+			rec.isBuffer = true;
+			rec.viewDim = 1u;
+			rec.firstElement = desc->Buffer.FirstElement;
+			if ((desc->Buffer.Flags & D3D12_BUFFER_SRV_FLAG_RAW) != 0)
+				rec.bytes = static_cast<uint64_t>(desc->Buffer.NumElements) * 4ull;
+			else if (desc->Buffer.StructureByteStride > 0u)
+				rec.bytes = static_cast<uint64_t>(desc->Buffer.NumElements) * static_cast<uint64_t>(desc->Buffer.StructureByteStride);
+			else
+				rec.bytes = static_cast<uint64_t>(desc->Buffer.NumElements) * FormatBytesPerElement(desc->Format);
+			break;
+		case D3D12_SRV_DIMENSION_TEXTURE2D:
+			rec.isBuffer = false;
+			rec.viewDim = 4u;
+			rec.mip = desc->Texture2D.MostDetailedMip;
+			rec.layer = 0u;
+			break;
+		case D3D12_SRV_DIMENSION_TEXTURE2DARRAY:
+			rec.isBuffer = false;
+			rec.viewDim = (desc->Texture2DArray.ArraySize == 1u) ? 4u : 5u;
+			rec.mip = desc->Texture2DArray.MostDetailedMip;
+			rec.layer = desc->Texture2DArray.FirstArraySlice;
+			break;
+		default:
+			rec.viewDim = 0u;
+			break;
+		}
+	}
+
+	std::lock_guard lock(gMutex);
+	gDescriptors[static_cast<uint64_t>(dest.ptr)] = rec;
+}
+
+void OnCreateUnorderedAccessView(ID3D12Device* /*device*/, ID3D12Resource* resource,
+	ID3D12Resource* /*counterResource*/, const D3D12_UNORDERED_ACCESS_VIEW_DESC* desc,
+	D3D12_CPU_DESCRIPTOR_HANDLE dest) noexcept
+{
+	if (!IsInProviderCall() || dest.ptr == 0)
+		return;
+
+	DescriptorRecord rec{};
+	rec.resource = reinterpret_cast<uint64_t>(resource);
+	rec.isUav = true;
+	rec.defaultMapping = true;
+	if (resource)
+	{
+		const D3D12_RESOURCE_DESC rdesc = resource->GetDesc();
+		rec.width = static_cast<uint32_t>(std::min<UINT64>(rdesc.Width, 0xFFFFFFFFull));
+		rec.height = rdesc.Height;
+		rec.isBuffer = (rdesc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER);
+		rec.viewFormat = static_cast<uint32_t>(rdesc.Format);
+		if (rec.isBuffer)
+		{
+			rec.viewDim = 1u;
+			rec.bytes = rdesc.Width;
+		}
+		else if (rdesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D)
+		{
+			rec.viewDim = 4u;
+		}
+	}
+	if (desc)
+	{
+		if (desc->Format != DXGI_FORMAT_UNKNOWN)
+			rec.viewFormat = static_cast<uint32_t>(desc->Format);
+		switch (desc->ViewDimension)
+		{
+		case D3D12_UAV_DIMENSION_BUFFER:
+			rec.isBuffer = true;
+			rec.viewDim = 1u;
+			rec.firstElement = desc->Buffer.FirstElement;
+			if ((desc->Buffer.Flags & D3D12_BUFFER_UAV_FLAG_RAW) != 0)
+				rec.bytes = static_cast<uint64_t>(desc->Buffer.NumElements) * 4ull;
+			else if (desc->Buffer.StructureByteStride > 0u)
+				rec.bytes = static_cast<uint64_t>(desc->Buffer.NumElements) * static_cast<uint64_t>(desc->Buffer.StructureByteStride);
+			else
+				rec.bytes = static_cast<uint64_t>(desc->Buffer.NumElements) * FormatBytesPerElement(desc->Format);
+			break;
+		case D3D12_UAV_DIMENSION_TEXTURE2D:
+			rec.isBuffer = false;
+			rec.viewDim = 4u;
+			rec.mip = desc->Texture2D.MipSlice;
+			rec.layer = 0u;
+			break;
+		case D3D12_UAV_DIMENSION_TEXTURE2DARRAY:
+			rec.isBuffer = false;
+			rec.viewDim = (desc->Texture2DArray.ArraySize == 1u) ? 4u : 5u;
+			rec.mip = desc->Texture2DArray.MipSlice;
+			rec.layer = desc->Texture2DArray.FirstArraySlice;
+			break;
+		default:
+			rec.viewDim = 0u;
+			break;
+		}
+	}
+
+	std::lock_guard lock(gMutex);
+	gDescriptors[static_cast<uint64_t>(dest.ptr)] = rec;
+}
+
+void OnCopyDescriptors(ID3D12Device* device, UINT numDestRanges,
+	const D3D12_CPU_DESCRIPTOR_HANDLE* destStarts, const UINT* destSizes,
+	UINT numSrcRanges, const D3D12_CPU_DESCRIPTOR_HANDLE* srcStarts, const UINT* srcSizes,
+	D3D12_DESCRIPTOR_HEAP_TYPE heapType) noexcept
+{
+	if (!IsInProviderCall() || !device || heapType != D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV || !destStarts || !srcStarts)
+		return;
+	const UINT inc = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+	if (inc == 0u)
+		return;
+
+	std::lock_guard lock(gMutex);
+	UINT sRange = 0u, sOff = 0u;
+	for (UINT dRange = 0u; dRange < numDestRanges; ++dRange)
+	{
+		const UINT dCount = destSizes ? destSizes[dRange] : 1u;
+		for (UINT dOff = 0u; dOff < dCount; ++dOff)
+		{
+			while (sRange < numSrcRanges)
+			{
+				const UINT sCount = srcSizes ? srcSizes[sRange] : 1u;
+				if (sOff < sCount)
+					break;
+				++sRange;
+				sOff = 0u;
+			}
+			if (sRange >= numSrcRanges)
+				return;
+			const uint64_t srcKey = static_cast<uint64_t>(srcStarts[sRange].ptr) + static_cast<uint64_t>(sOff) * inc;
+			const uint64_t dstKey = static_cast<uint64_t>(destStarts[dRange].ptr) + static_cast<uint64_t>(dOff) * inc;
+			const auto it = gDescriptors.find(srcKey);
+			if (it != gDescriptors.end())
+				gDescriptors[dstKey] = it->second;
+			else
+				gDescriptors.erase(dstKey);
+			++sOff;
+		}
+	}
+}
+
+void OnCopyDescriptorsSimple(ID3D12Device* device, UINT numDescriptors,
+	D3D12_CPU_DESCRIPTOR_HANDLE destStart, D3D12_CPU_DESCRIPTOR_HANDLE srcStart,
+	D3D12_DESCRIPTOR_HEAP_TYPE heapType) noexcept
+{
+	if (!IsInProviderCall() || !device || heapType != D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV || numDescriptors == 0u)
+		return;
+	const UINT inc = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+	if (inc == 0u)
+		return;
+
+	std::lock_guard lock(gMutex);
+	for (UINT i = 0u; i < numDescriptors; ++i)
+	{
+		const uint64_t srcKey = static_cast<uint64_t>(srcStart.ptr) + static_cast<uint64_t>(i) * inc;
+		const uint64_t dstKey = static_cast<uint64_t>(destStart.ptr) + static_cast<uint64_t>(i) * inc;
+		const auto it = gDescriptors.find(srcKey);
+		if (it != gDescriptors.end())
+			gDescriptors[dstKey] = it->second;
+		else
+			gDescriptors.erase(dstKey);
+	}
+}
+
+void OnCreatePlacedResource(ID3D12Device* device, ID3D12Heap* heap, UINT64 heapOffset,
+	const D3D12_RESOURCE_DESC* desc, ID3D12Resource* created) noexcept
+{
+	if (!IsInProviderCall() || !device || !heap || !desc || !created)
+		return;
+	const D3D12_RESOURCE_ALLOCATION_INFO info = device->GetResourceAllocationInfo(0u, 1u, desc);
+	PlacedRecord rec{};
+	rec.heap = reinterpret_cast<uint64_t>(heap);
+	rec.offset = heapOffset;
+	rec.size = info.SizeInBytes;
+
+	std::lock_guard lock(gMutex);
+	gPlaced[reinterpret_cast<uint64_t>(created)] = rec;
+}
+
+bool ResolveGpuHandle(ID3D12Device* device, ID3D12DescriptorHeap* heap,
+	D3D12_GPU_DESCRIPTOR_HANDLE gpuHandle, uint32_t descriptorOffset,
+	OpticalD3d12Policy::D3d12DescriptorInfo& out) noexcept
+{
+	out = {};
+	if (!device || !heap || gpuHandle.ptr == 0)
+		return false;
+	const UINT inc = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+	if (inc == 0u)
+		return false;
+	const D3D12_GPU_DESCRIPTOR_HANDLE gpuStart = heap->GetGPUDescriptorHandleForHeapStart();
+	const D3D12_CPU_DESCRIPTOR_HANDLE cpuStart = heap->GetCPUDescriptorHandleForHeapStart();
+	if (gpuHandle.ptr < gpuStart.ptr)
+		return false;
+	const uint64_t byteDelta = gpuHandle.ptr - gpuStart.ptr;
+	if ((byteDelta % inc) != 0u)
+		return false;
+	const uint64_t descIdx = (byteDelta / inc) + static_cast<uint64_t>(descriptorOffset);
+	const D3D12_DESCRIPTOR_HEAP_DESC hd = heap->GetDesc();
+	if (descIdx >= hd.NumDescriptors)
+		return false;
+	const uint64_t cpuKey = static_cast<uint64_t>(cpuStart.ptr) + descIdx * inc;
+
+	std::lock_guard lock(gMutex);
+	const auto it = gDescriptors.find(cpuKey);
+	if (it == gDescriptors.end())
+		return false;
+	const DescriptorRecord& r = it->second;
+	out.resource = r.resource;
+	out.viewFormat = r.viewFormat;
+	out.viewDim = r.viewDim;
+	out.mip = r.mip;
+	out.layer = r.layer;
+	out.defaultMapping = r.defaultMapping;
+	out.isUav = r.isUav;
+	out.isBuffer = r.isBuffer;
+	out.firstElement = r.firstElement;
+	out.bytes = r.bytes;
+	out.width = r.width;
+	out.height = r.height;
+
+	const auto pit = gPlaced.find(r.resource);
+	if (pit != gPlaced.end())
+	{
+		out.heap = pit->second.heap;
+		out.heapOffset = pit->second.offset;
+		out.placedSize = pit->second.size;
+		out.createdByProvider = true;
+	}
+	return true;
+}
+
+bool HasPlacedOverlap(uint64_t resourcePtr) noexcept
+{
+	if (resourcePtr == 0)
+		return false;
+	std::lock_guard lock(gMutex);
+	const auto it = gPlaced.find(resourcePtr);
+	if (it == gPlaced.end() || it->second.heap == 0 || it->second.size == 0)
+		return false;
+	const PlacedRecord& target = it->second;
+	const uint64_t tEnd = target.offset + target.size;
+	for (const auto& [otherPtr, other] : gPlaced)
+	{
+		if (otherPtr == resourcePtr || other.heap != target.heap || other.size == 0)
+			continue;
+		const uint64_t oEnd = other.offset + other.size;
+		if (target.offset < oEnd && other.offset < tEnd)
+			return true;
+	}
+	return false;
+}
+
+#endif // _WIN32 || XEFG_LINUX_SYNTAX_CHECK
+
+} // namespace xefg_provider_desc

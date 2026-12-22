@@ -29,6 +29,7 @@
 #include "MfgPort/Wmma/wmma_route.h"
 #include "MfgPort/Dp4aPort.h"
 #include "MfgPort/Dp4aNetworkPort.h"
+#include "MfgPort/OpticalD3d12.h"
 #include "MfgPort/FallbackFlowScalePolicy.h"
 #include "MvEdgeFixPolicy.h"
 #include "WarpProbe.h"
@@ -820,6 +821,7 @@ FrameGenerator::~FrameGenerator()
 	context.reset();
 	xefg_dp4a_port::Release(device.Get());
 	xefg_wave_matrix::Release(device.Get());
+	xefg_optical_d3d12::OnCleanShutdown(device && FAILED(device->GetDeviceRemovedReason()));
 	std::lock_guard lock(gActiveFrameGenMutex);
 	if (gActiveFrameGen == this)
 		gActiveFrameGen = nullptr;
@@ -1749,6 +1751,7 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 				xefg_dp4a_perf::SetLogFunction(CudaRouteLog);
 				xefg_dp4a_port::SetLog(CudaRouteLog);
 				xefg_wave_matrix::SetLog(CudaRouteLog);
+				xefg_optical_d3d12::SetLog(CudaRouteLog);
 				xefg_wmma::InitPaddedSplatPrograms(MfgKernels::ProgramsDirectory());
 			});
 			{
@@ -1811,12 +1814,19 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 					Plugin::options.rewrittenWarpD3d12.load(std::memory_order_relaxed),
 					false,
 					MfgKernels::ProgramsDirectory().wstring().c_str());
+				xefg_optical_d3d12::Configure(
+					Plugin::options.opticalComposeD3d12.load(std::memory_order_relaxed),
+					/*isVulkanRoute=*/false,
+					/*isXmxPort=*/false,
+					MfgKernels::ProgramsDirectory() / L"delta_fg",
+					MfgKernels::ProgramsDirectory());
 				// Enable lightweight DX12 compute PSO blob cache + disk persistence on AMD/Intel/non-CUDA too
 				if (Plugin::cudaSupport != Plugin::CudaSupport::Supported)
 				{
 					if (xefg_cuda::InstallBlobCacheOnly(device, XeFG::Module()))
 						Log::Info("D3D12 compute PSO blob cache active (disk-backed)");
 				}
+				xefg_optical_d3d12::InitForDevice(device, ResolveRealVendorIds(device).realVendorId);
 				const int64_t tCuda1 = QpcNow();
 				if (tCuda1 > tCuda0)
 					gInitCudaInstallTicks.fetch_add(tCuda1 - tCuda0, std::memory_order_relaxed);
@@ -2214,6 +2224,10 @@ bool FrameGenerator::CreateContext()
 		return Plugin::Network::XmxPort;
 	}();
 	xefg_cuda::SetDeltaWarpD3d12XmxPort(expectedNet == Plugin::Network::XmxPort);
+	if (expectedNet == Plugin::Network::XmxPort)
+		xefg_optical_d3d12::Configure(Plugin::options.opticalComposeD3d12.load(std::memory_order_relaxed),
+			/*isVulkanRoute=*/false, /*isXmxPort=*/true,
+			MfgKernels::ProgramsDirectory() / L"delta_fg", MfgKernels::ProgramsDirectory());
 	// For Intel native XMX, keep libxess_fg.dll's native model selection (modelOverrideSet = 0) and default
 	// maxInterpolatedFrames = MaxFrames (5 = 6x), overridable via XEFG_INTEL_NATIVE_MAX_FRAMES (1..5).
 	uint32_t intelNativeMaxEnv = 0;
@@ -5057,6 +5071,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		guardCtx.shareFlows = useShareFlowsForDp4a;
 		guardCtx.shareFlowsMode = ExecuteGuard::SelectShareFlowsMode(/*isVulkan=*/false, /*isDx12Host=*/false);
 		guardCtx.shareGeneration = context->shareFlowsGeneration;
+		guardCtx.opticalD3d12 = !vkd3dInterop && xefg_optical_d3d12::IsEnabledOrProbe();
 		guardCtx.dot4SkipReason = dot4SkipReason;
 		ExecuteGuard::CallScope guardScope(guardCtx, context->handle, execCmdList, params);
 		const auto res = XeFG::Execute(context->handle, execCmdList, params, interpolationTime);

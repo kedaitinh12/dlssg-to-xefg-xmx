@@ -408,6 +408,18 @@ jobs:
             $deltaRootDst = "bin\Release\xefg_mfg_programs\delta_fg"
             New-Item -ItemType Directory -Path $deltaRootDst -Force | Out-Null
             Copy-Item (Join-Path $deltaSrc "DeltaWarp4d0dee8a.dxil") $deltaRootDst -Force
+            foreach ($d12Opt in @(
+              "D12MotionMap.dxil",
+              "D12WarpMap.dxil",
+              "D12WarpMapHdr.dxil",
+              "D12ComposeMap.dxil",
+              "D12ComposeQuads.dxil"
+            )) {
+              $d12Path = Join-Path $deltaSrc $d12Opt
+              if (Test-Path -LiteralPath $d12Path -PathType Leaf) {
+                Copy-Item $d12Path $deltaRootDst -Force
+              }
+            }
             Copy-Item (Join-Path $deltaSrc "manifest.json") $deltaRootDst -Force
             Copy-Item (Join-Path $deltaSrc "LICENSE") $deltaRootDst -Force
           }
@@ -621,6 +633,68 @@ jobs:
         with:
           name: delta-warp-windows-dxil
           path: obj/w1b_test/DeltaWarp4d0dee8a.dxil
+          retention-days: 14
+
+      - name: Verify W1d D3D12 OpticalCompose DXIL (DXC 1.10.2611 + WARP D3D12ComposeCompare)
+        id: w1d_dxil
+        shell: pwsh
+        env:
+          DXC110: ${{ steps.dxc110.outputs.exe }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not $env:DXC110 -or -not (Test-Path -LiteralPath $env:DXC110 -PathType Leaf)) {
+            throw "DXC 1.10.2611 exe missing"
+          }
+          New-Item -ItemType Directory -Path obj\w1d_test -Force | Out-Null
+          $shaders = @(
+            @{ Out = "D12MotionMap.dxil";    Src = "DeltaMotionMap.hlsl";        Def = @() },
+            @{ Out = "D12WarpMap.dxil";      Src = "DeltaWarpMap.hlsl";          Def = @() },
+            @{ Out = "D12WarpMapHdr.dxil";   Src = "DeltaWarpMap.hlsl";          Def = @("-DHDR") },
+            @{ Out = "D12ComposeMap.dxil";   Src = "DeltaCompose.hlsl";          Def = @() },
+            @{ Out = "D12ComposeQuads.dxil"; Src = "DeltaCompositionQuads.hlsl"; Def = @() }
+          )
+          $mismatch = $false
+          foreach ($s in $shaders) {
+            $outPath = Join-Path "obj\w1d_test" $s.Out
+            $srcPath = Join-Path "third_party\delta_fg" $s.Src
+            $dxcArgs = @("-T", "cs_6_4", "-E", "main", "-O3", "-I", "third_party\delta_fg") + $s.Def + @("-Fo", $outPath, $srcPath)
+            & $env:DXC110 @dxcArgs
+            if ($LASTEXITCODE -ne 0) { throw "DXC failed compiling $($s.Src) -> $($s.Out)" }
+            $rebuiltSha = (Get-FileHash -Algorithm SHA256 -Path $outPath).Hash.ToLowerInvariant()
+            $committed = Join-Path "third_party\delta_fg" $s.Out
+            if (-not (Test-Path -LiteralPath $committed -PathType Leaf)) {
+              Write-Host "W1d rebuilt (not yet committed): $($s.Out) ($((Get-Item $outPath).Length) B, sha256=$rebuiltSha)"
+              $mismatch = $true
+            } else {
+              $committedSha = (Get-FileHash -Algorithm SHA256 -Path $committed).Hash.ToLowerInvariant()
+              Write-Host "W1d $($s.Out): rebuilt=$rebuiltSha committed=$committedSha"
+              if ($rebuiltSha -ne $committedSha) { $mismatch = $true }
+            }
+          }
+          python tools/BuildDeltaWarp.py --check-d3d12-dir obj/w1d_test
+          if ($LASTEXITCODE -ne 0) { throw "BuildDeltaWarp.py --check-d3d12-dir failed" }
+
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+          cmd /c "call `"$vcvars`" && cl /nologo /std:c++20 /EHsc /O2 /W3 tools\D3D12ComposeCompare.cpp /Fo:obj\w1d_test\D3D12ComposeCompare.obj /Fe:obj\w1d_test\D3D12ComposeCompare.exe /link d3d12.lib dxgi.lib"
+          if ($LASTEXITCODE -ne 0) { throw "Failed building D3D12ComposeCompare.cpp" }
+          & obj\w1d_test\D3D12ComposeCompare.exe --warp --dir obj\w1d_test --warp-old third_party\delta_fg\DeltaWarp4d0dee8a.dxil
+          if ($LASTEXITCODE -ne 0) { throw "D3D12ComposeCompare WARP checks failed" }
+
+          if ($mismatch) {
+            "dxil_mismatch=true" >> $env:GITHUB_OUTPUT
+            Write-Host "::warning::Committed D12*.dxil missing or differs from Windows DXC 1.10.2611 build; uploaded artifact 'delta-optical-d3d12-windows-dxil'."
+          } else {
+            "dxil_mismatch=false" >> $env:GITHUB_OUTPUT
+          }
+
+      - name: Upload Windows-built W1d D3D12 OpticalCompose DXIL (on missing/mismatch)
+        if: always() && steps.w1d_dxil.outputs.dxil_mismatch == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: delta-optical-d3d12-windows-dxil
+          path: obj/w1d_test/D12*.dxil
           retention-days: 14
 
       - name: Resolve crash offsets
@@ -951,6 +1025,13 @@ jobs:
           g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
             -I stubs -I ../../src policy_test.cpp -o policy_test
           ./policy_test
+
+      - name: Optical D3D12 test
+        working-directory: tests/vulkan_runtime
+        run: |
+          g++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
+            -I ../../src optical_d3d12_test.cpp -o optical_d3d12_test
+          ./optical_d3d12_test
 
       - name: Deferred window test
         working-directory: tests/vulkan_runtime

@@ -59,7 +59,7 @@ struct RuntimeCallbacks
 struct ComputeRootState
 {
     static constexpr uint32_t kMaxParams = 16u;
-    static constexpr uint32_t kMaxConstWords = 32u;
+    static constexpr uint32_t kMaxConstWords = 64u;
 
     enum class Kind : uint8_t { Empty = 0, Table, Constants, Cbv, Srv, Uav };
 
@@ -69,7 +69,7 @@ struct ComputeRootState
         D3D12_GPU_DESCRIPTOR_HANDLE table{0};
         D3D12_GPU_VIRTUAL_ADDRESS gpuVa{0};
         std::array<uint32_t, kMaxConstWords> words{};
-        uint32_t validMask = 0u;
+        uint64_t validMask = 0ull;
     };
 
     ID3D12RootSignature* rootSig = nullptr;
@@ -88,7 +88,7 @@ struct ComputeRootState
             p.kind = Kind::Empty;
             p.table.ptr = 0;
             p.gpuVa = 0;
-            p.validMask = 0u;
+            p.validMask = 0ull;
         }
     }
 
@@ -112,10 +112,10 @@ struct ComputeRootState
         if (p.kind != Kind::Constants)
         {
             p.kind = Kind::Constants;
-            p.validMask = 0u;
+            p.validMask = 0ull;
         }
         p.words[offset] = val;
-        p.validMask |= (1u << offset);
+        p.validMask |= (1ull << offset);
     }
 
     void OnSetConstants(UINT idx, UINT count, const void* src, UINT offset) noexcept
@@ -125,7 +125,7 @@ struct ComputeRootState
         if (p.kind != Kind::Constants)
         {
             p.kind = Kind::Constants;
-            p.validMask = 0u;
+            p.validMask = 0ull;
         }
         const auto* w = static_cast<const uint32_t*>(src);
         for (UINT i = 0; i < count; ++i)
@@ -134,7 +134,7 @@ struct ComputeRootState
             if (pos < kMaxConstWords)
             {
                 p.words[pos] = w[i];
-                p.validMask |= (1u << pos);
+                p.validMask |= (1ull << pos);
             }
         }
     }
@@ -175,17 +175,17 @@ struct ComputeRootState
                     cb.setRootTable(list, i, p.table);
                 break;
             case Kind::Constants:
-                if (cb.setRootConsts && p.validMask != 0u)
+                if (cb.setRootConsts && p.validMask != 0ull)
                 {
                     UINT pos = 0;
                     while (pos < kMaxConstWords)
                     {
-                        while (pos < kMaxConstWords && ((p.validMask & (1u << pos)) == 0u))
+                        while (pos < kMaxConstWords && ((p.validMask & (1ull << pos)) == 0ull))
                             ++pos;
                         if (pos >= kMaxConstWords)
                             break;
                         const UINT start = pos;
-                        while (pos < kMaxConstWords && ((p.validMask & (1u << pos)) != 0u))
+                        while (pos < kMaxConstWords && ((p.validMask & (1ull << pos)) != 0ull))
                             ++pos;
                         cb.setRootConsts(list, i, pos - start, &p.words[start], start);
                     }

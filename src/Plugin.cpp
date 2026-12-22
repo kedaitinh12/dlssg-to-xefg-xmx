@@ -1,5 +1,6 @@
 #include "Plugin.h"
 #include "PerfOptions.h"
+#include "MfgPort/OpticalD3d12.h"
 #include "MfgPort/SplatPaddedPolicy.h"
 #include "MfgPort/Dp4aPort.h"
 #include "PluginDiagnostics.h"
@@ -804,6 +805,7 @@ namespace
 		o.rewrittenWarp = Plugin::options.rewrittenWarp.load(std::memory_order_relaxed);
 		o.rewrittenWarpD3d12 = Plugin::options.rewrittenWarpD3d12.load(std::memory_order_relaxed);
 		o.opticalCompose = Plugin::options.opticalCompose.load(std::memory_order_relaxed);
+		o.opticalComposeD3d12 = Plugin::options.opticalComposeD3d12.load(std::memory_order_relaxed);
 		o.skipWaits = Plugin::options.skipWaits.load(std::memory_order_relaxed);
 		o.fastNetworks = Plugin::options.fastNetworks.load(std::memory_order_relaxed);
 		return o;
@@ -833,6 +835,11 @@ namespace
 		{
 			Plugin::options.opticalCompose.store(next.opticalCompose, std::memory_order_relaxed);
 			api->SetBool(self, "OpticalCompose", next.opticalCompose);
+		}
+		if (next.opticalComposeD3d12 != cur.opticalComposeD3d12)
+		{
+			Plugin::options.opticalComposeD3d12.store(next.opticalComposeD3d12, std::memory_order_relaxed);
+			api->SetBool(self, "OpticalComposeD3D12", next.opticalComposeD3d12);
 		}
 		if (next.skipWaits != cur.skipWaits)
 		{
@@ -1245,6 +1252,36 @@ namespace
 				HelpMarker(envLocked
 					? "Overridden by XEFG_DELTA_WARP environment variable. (new, untested) Applies after game restart."
 					: "Replaces XeFG warp program 4d0dee8a on native D3D12 (AMD, SM 6.4, wave32). (new, untested) Applies after game restart.");
+			}
+
+			// 3b. Warp colors in composition (DX12, AMD) (W1d)
+			{
+				int envOpt12 = 0;
+				const bool envLocked = readEnvOverride(L"XEFG_OPTICAL_COMPOSE_D3D12", envOpt12);
+				bool opt12On = envLocked ? envOpt12 != 0 : Plugin::options.opticalComposeD3d12.load(std::memory_order_relaxed);
+				{
+					ScopedDisable dis(envLocked);
+					if (api->Checkbox("Warp colors in composition (DX12, AMD)", &opt12On))
+					{
+						auto next = ReadPerfOptions();
+						next.opticalComposeD3d12 = opt12On;
+						StorePerfOptions(next);
+						NotifySettingChanged(NoticeKind::RestartGame, "Warp colors in composition (DX12)");
+					}
+				}
+				const auto opt12 = xefg_optical_d3d12::GetStatus();
+				std::string o12Label;
+				if (opt12.active && opt12.committed > 0)
+					o12Label = "on (map, quads)";
+				else if (opt12.enabled || (opt12On && opt12.reason == "off_in_menu"))
+					o12Label = "waiting";
+				else
+					o12Label = "off: " + (opt12.reason.empty() ? "not_active" : opt12.reason);
+				api->SameLine();
+				api->Text(o12Label.c_str());
+				HelpMarker(envLocked
+					? "Overridden by XEFG_OPTICAL_COMPOSE_D3D12 environment variable. New, untested. 10-bit (RGB10A2) output only. Most pixels match or differ by 1/1023. Up to 4/1023 was seen on a few high-contrast edges on RDNA 2. Other GPUs have not been measured. Applies after game restart."
+					: "New, untested. 10-bit (RGB10A2) output only. Most pixels match or differ by 1/1023. Up to 4/1023 was seen on a few high-contrast edges on RDNA 2. Other GPUs have not been measured. Applies after game restart.");
 			}
 
 			// 4. Warp colors in composition (Vulkan, RX 6700/6750)
@@ -2074,7 +2111,7 @@ namespace
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudAlphaComposite",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "RewrittenWarp", "RewrittenWarpD3D12", "OpticalCompose", "SkipWaits", "FastNetworks"
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "RewrittenWarp", "RewrittenWarpD3D12", "OpticalCompose", "OpticalComposeD3D12", "SkipWaits", "FastNetworks"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -2103,6 +2140,7 @@ namespace
 			Plugin::options.rewrittenWarp = true;
 			Plugin::options.rewrittenWarpD3d12 = false;
 			Plugin::options.opticalCompose = false;
+			Plugin::options.opticalComposeD3d12 = false;
 			Plugin::options.skipWaits = false;
 			Plugin::options.fastNetworks = false;
 			Plugin::options.d3d12NativeWmmaMode.store(-1, std::memory_order_relaxed);
@@ -2830,6 +2868,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.rewrittenWarp = getBoolSetting("RewrittenWarp", Plugin::options.rewrittenWarp);
 	Plugin::options.rewrittenWarpD3d12 = getBoolSetting("RewrittenWarpD3D12", Plugin::options.rewrittenWarpD3d12);
 	Plugin::options.opticalCompose = getBoolSetting("OpticalCompose", Plugin::options.opticalCompose);
+	Plugin::options.opticalComposeD3d12 = getBoolSetting("OpticalComposeD3D12", Plugin::options.opticalComposeD3d12);
 	Plugin::options.skipWaits = getBoolSetting("SkipWaits", Plugin::options.skipWaits);
 	Plugin::options.fastNetworks = getBoolSetting("FastNetworks", Plugin::options.fastNetworks);
 	initialVkWmmaBridge = Plugin::options.d3d12VulkanWmmaBridge.load(std::memory_order_relaxed);

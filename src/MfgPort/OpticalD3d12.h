@@ -1,0 +1,103 @@
+#pragma once
+// SPDX-License-Identifier: GPL-3.0-or-later
+// W1d: D3D12 OpticalCompose runtime (skips 4 warp image writes via ExecuteIndirect).
+
+#include "OpticalD3d12Policy.h"
+
+#include <cstdint>
+#include <filesystem>
+#include <string>
+
+#if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
+#include <d3d12.h>
+#include "Wmma/MfgUNetChainRuntime.h"
+#endif
+
+namespace xefg_optical_d3d12
+{
+	struct Status
+	{
+		bool enabled = false;
+		bool active = false;
+		bool compiling = false;
+		bool probeActive = false;
+		bool measureSuspended = false;
+		uint64_t warps = 0;
+		uint64_t committed = 0;
+		uint64_t abandoned = 0;
+		uint64_t quads = 0;
+		uint64_t hdr = 0;
+		std::string reason = "off_in_menu";
+		std::string lastReason = "none";
+	};
+
+	using LogFunction = void (*)(const char* stage, const std::string& fields) noexcept;
+	void SetLog(LogFunction log) noexcept;
+
+	// Initialize at startup/device discovery with delta_fg directory, crash latch directory, and menu setting.
+	// Evaluates the 8-step device gate, loads/verifies D12*.dxil, and conditionally installs descriptor hooks.
+	void Configure(
+		bool iniEnabled,
+		bool isVulkanRoute,
+		bool isXmxPort,
+		const std::filesystem::path& deltaFgDir,
+		const std::filesystem::path& latchDir) noexcept;
+
+	Status GetStatus() noexcept;
+	bool IsEnabledOrProbe() noexcept;
+
+	// M1 per-feature measurement suspend toggle (latched at BeginExecute on real-frame boundaries only).
+	void SetMeasureSuspended(bool suspended) noexcept;
+	bool IsMeasureSuspended() noexcept;
+
+	// Clean shutdown: clears crash latch if no device-lost occurred.
+	void OnCleanShutdown(bool deviceLost = false) noexcept;
+
+#if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
+	struct CmdListCallbacks
+	{
+		void (STDMETHODCALLTYPE* setRootSig)(ID3D12GraphicsCommandList*, ID3D12RootSignature*) = nullptr;
+		void (STDMETHODCALLTYPE* setPso)(ID3D12GraphicsCommandList*, ID3D12PipelineState*) = nullptr;
+		void (STDMETHODCALLTYPE* setRootTable)(ID3D12GraphicsCommandList*, UINT, D3D12_GPU_DESCRIPTOR_HANDLE) = nullptr;
+		void (STDMETHODCALLTYPE* setRootConsts)(ID3D12GraphicsCommandList*, UINT, UINT, const void*, UINT) = nullptr;
+		void (STDMETHODCALLTYPE* setRootCbv)(ID3D12GraphicsCommandList*, UINT, D3D12_GPU_VIRTUAL_ADDRESS) = nullptr;
+		void (STDMETHODCALLTYPE* setRootSrv)(ID3D12GraphicsCommandList*, UINT, D3D12_GPU_VIRTUAL_ADDRESS) = nullptr;
+		void (STDMETHODCALLTYPE* setRootUav)(ID3D12GraphicsCommandList*, UINT, D3D12_GPU_VIRTUAL_ADDRESS) = nullptr;
+		void (STDMETHODCALLTYPE* resourceBarrier)(ID3D12GraphicsCommandList*, UINT, const D3D12_RESOURCE_BARRIER*) = nullptr;
+		void (STDMETHODCALLTYPE* dispatch)(ID3D12GraphicsCommandList*, UINT, UINT, UINT) = nullptr;
+		void (STDMETHODCALLTYPE* executeIndirect)(ID3D12GraphicsCommandList*, ID3D12CommandSignature*, UINT, ID3D12Resource*, UINT64, ID3D12Resource*, UINT64) = nullptr;
+	};
+
+	// Bind device once device is known: evaluates SM 6.4 / wave32 / AMD vendor, installs descriptor hooks if enabled/probe,
+	// creates CommandSignature, and starts async worker PSO build.
+	void InitForDevice(ID3D12Device* device, uint32_t vendorId) noexcept;
+
+	// Tag provider compute PSOs on create (even if W1b replaced 4d0dee8a).
+	void TagProviderComputePso(ID3D12PipelineState* pso, const void* bytecode, SIZE_T bytecodeBytes) noexcept;
+
+	// Returns true while W1d is creating its own 5 internal PSOs so mod hooks ignore them.
+	bool IsInternalPsoCreation() noexcept;
+
+	void BeginExecute(
+		void* contextKey,
+		ID3D12Device* device,
+		ID3D12GraphicsCommandList* list,
+		ID3D12DescriptorHeap* fallbackHeap,
+		uint32_t frameIndex,
+		uint64_t completedFence,
+		const char* routeName) noexcept;
+
+	void EndExecute(ID3D12GraphicsCommandList* list, bool succeeded, uint64_t completedFence, uint64_t signalFence) noexcept;
+	void OnSetDescriptorHeap(ID3D12GraphicsCommandList* list, ID3D12DescriptorHeap* cbvSrvUavHeap) noexcept;
+	void OnResourceBarrier(ID3D12GraphicsCommandList* list, UINT numBarriers, const D3D12_RESOURCE_BARRIER* barriers) noexcept;
+	void OnResetOrClearOrBundle(ID3D12GraphicsCommandList* list) noexcept;
+
+	// Returns true if W1d emitted the dispatch (warp ExecuteIndirect or new composition + post-dispatch slot commit).
+	bool OnDispatch(
+		ID3D12GraphicsCommandList* list,
+		const CmdListCallbacks& cb,
+		ID3D12PipelineState* currentPso,
+		const xefg_unet_chain::ComputeRootState& hostRootState,
+		UINT x, UINT y, UINT z) noexcept;
+#endif
+} // namespace xefg_optical_d3d12

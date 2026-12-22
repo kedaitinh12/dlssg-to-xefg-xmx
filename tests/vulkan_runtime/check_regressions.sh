@@ -1342,5 +1342,37 @@ assert "ClearRecordingList(this)" in close_body, "Close must clear only its own 
 assert "xvk_waits::kWidenAccessShaderStorageWrite == VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT" in cl_txt, "the widened mask bits must be checked against the Vulkan headers"
 assert "overlapModeInUse" in (root / "src/QueueHooks.cpp").read_text(encoding="utf-8"), "a menu click must not change overlap mid-game"
 
-print("W1 + W1b + W1c + M1 + W3 regression checks passed")
+# 9. W1d (OpticalCompose D3D12) regression checks (Spec §7.5)
+od_cpp = (root / "src/MfgPort/OpticalD3d12.cpp").read_text(encoding="utf-8")
+od_pol = (root / "src/MfgPort/OpticalD3d12Policy.h").read_text(encoding="utf-8")
+wm_cpp = (root / "src/MfgPort/Wmma/wmma_route.cpp").read_text(encoding="utf-8")
+cu_cpp = (root / "src/MfgPort/Cuda/cuda_route.cpp").read_text(encoding="utf-8")
+po_h = (root / "src/PerfOptions.h").read_text(encoding="utf-8")
+pl_cpp = (root / "src/Plugin.cpp").read_text(encoding="utf-8")
+
+# Descriptor hooks only enabled when W1d enabled or probe is active
+assert "ApplyDeviceExtraSlots" in cu_cpp and "InstallProviderDescriptorHooks" in cu_cpp, "W1d: conditional descriptor hook missing in cuda_route.cpp"
+pd_cpp = (root / "src/MfgPort/ProviderDescriptors.cpp").read_text(encoding="utf-8")
+assert "xefg_provider_desc::InstallDeviceHooks(" in od_cpp and "InstallProviderDescriptorHooks(" in pd_cpp, "W1d: descriptor hooks must be installed conditionally via ProviderDescriptors"
+
+# warpOld = 0 (CommitAfterNewComposeDispatch) only AFTER new composition dispatch
+pos_comp_disp = od_cpp.find("cb.dispatch(list, act.composeArgs.x, act.composeArgs.y, act.composeArgs.z);")
+pos_commit = od_cpp.find("gRt.sm.CommitAfterNewComposeDispatch(act.useQuads);")
+assert pos_comp_disp > 0 and pos_commit > pos_comp_disp, "W1d: CommitAfterNewComposeDispatch (warpOld=0) must run strictly AFTER new composition dispatch"
+
+# W1d OnDispatch runs BEFORE xefg_dp4a_port::OnDispatch
+pos_w1d_disp = wm_cpp.find("xefg_optical_d3d12::OnDispatch(")
+pos_dp4a_disp = wm_cpp.find("xefg_dp4a_port::OnDispatch(")
+assert pos_w1d_disp > 0 and pos_dp4a_disp > pos_w1d_disp, "W1d: xefg_optical_d3d12::OnDispatch must run before xefg_dp4a_port::OnDispatch"
+
+# Default OFF and NOT in ApplyRecommended
+assert "opticalComposeD3d12 = false" in po_h or "opticalComposeD3d12{ false }" in po_h, "W1d: opticalComposeD3d12 must default to false"
+apply_rec_pos = po_h.find("constexpr void ApplyRecommended(")
+if apply_rec_pos >= 0:
+    apply_rec_end = po_h.find("}", apply_rec_pos)
+    assert "opticalComposeD3d12" not in po_h[apply_rec_pos:apply_rec_end], "W1d: opticalComposeD3d12 must NOT be in ApplyRecommended"
+assert "OpticalComposeD3D12" in pl_cpp, "W1d: OpticalComposeD3D12 ini key missing in Plugin.cpp"
+assert "kMaxConstWords = 64u" in (root / "src/MfgPort/Wmma/MfgUNetChainRuntime.h").read_text(encoding="utf-8"), "W1d: ComputeRootState must hold 64 words for 51-word warp"
+
+print("W1 + W1b + W1c + M1 + W3 + W1d regression checks passed")
 PY

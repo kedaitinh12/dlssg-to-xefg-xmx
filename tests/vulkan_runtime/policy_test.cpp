@@ -4,6 +4,7 @@
 // (xess/ngx_provider_policy.h and xess/standalone_policy.h) and from the formats' registry values, not computed from the
 // header's code.
 #include "vulkan/VulkanPolicy.h"
+#include "MfgPort/OpticalD3d12Policy.h"
 #include <fstream>
 #include "HudTierPolicy.h"
 #include "InterpolationTimePolicy.h"
@@ -10744,6 +10745,101 @@ int main()
 		Dp4aManifest mBadFast{};
 		CHECK(ParseDp4aManifestJson(makeJson(fastVars, badSec), mBadFast, err));
 		CHECK(mBadFast.tables.valid && !mBadFast.fastTables.valid);
+	}
+
+
+	// W1d-B: DXGI->OpticalResourceDesc, map stride/rows (even & odd), CBV packing, 51-word root consts
+	{
+		using namespace OpticalD3d12Policy;
+
+		// DXGI format mapping
+		CHECK(DxgiToOpticalVkFormat(24u) == VulkanPolicy::kOpticalVkFormatRgb10A2);
+		CHECK(DxgiToOpticalVkFormat(28u) == 0u); // R8G8B8A8_UNORM -> unsupported (0)
+		CHECK(DxgiToOpticalVkFormat(10u) == 0u); // R16G16B16A16_FLOAT -> 0
+
+		// Map stride & rows (even and odd MV sizes)
+		CHECK(OpticalMapStride(1920u) == 1922u);
+		CHECK(OpticalMapRows(1080u) == 1082u);
+		CHECK(OpticalMapStride(65u) == 68u);
+		CHECK(OpticalMapRows(37u) == 40u);
+		CHECK(OpticalMapStride(64u) == 66u);
+		CHECK(OpticalMapRows(36u) == 38u);
+		CHECK(OpticalMap0Bytes(65u, 37u) == 68ull * 40ull * 4ull);
+		CHECK(OpticalMap1Bytes(65u, 37u) == 68ull * 40ull * 8ull);
+
+		// D3d12DescriptorInfo -> OpticalResourceDesc
+		D3d12DescriptorInfo img{};
+		img.resource = 0x1000u;
+		img.viewFormat = 24u;
+		img.viewDim = 4u;
+		img.width = 2560u;
+		img.height = 1440u;
+		img.heap = 0x2000u;
+		img.heapOffset = 4096u;
+		img.placedSize = 16777216u;
+		img.createdByProvider = true;
+		const auto dImg = ToOpticalResourceDesc(img);
+		CHECK(dImg.handle == 0x1000u && dImg.vkFormat == VulkanPolicy::kOpticalVkFormatRgb10A2);
+		CHECK(dImg.viewType2d && !dImg.isBuffer && !dImg.external);
+		CHECK(dImg.heap == 0x2000u && dImg.heapOffset == 4096u && dImg.memorySize == 16777216u);
+
+		D3d12DescriptorInfo extImg = img;
+		extImg.createdByProvider = false;
+		CHECK(ToOpticalResourceDesc(extImg).external);
+
+		D3d12DescriptorInfo buf{};
+		buf.resource = 0x3000u;
+		buf.isBuffer = true;
+		buf.viewDim = 1u;
+		buf.firstElement = 0u;
+		buf.bytes = 65536u;
+		const auto dBuf = ToOpticalResourceDesc(buf);
+		CHECK(dBuf.handle == 0x3000u && dBuf.isBuffer && dBuf.memorySize == 65536u);
+
+		// Non-zero firstElement buffer must be rejected (handle == 0)
+		buf.firstElement = 4u;
+		CHECK(ToOpticalResourceDesc(buf).handle == 0u);
+
+		// CBV packing (MotionMap, WarpMap, ComposeMap) with word 60/61 = stride/rows
+		uint32_t w[51]{};
+		for (uint32_t i = 0; i < 51u; ++i) w[i] = 0x100u + i;
+		w[12] = 65u;
+		w[13] = 37u;
+		w[36] = 64u;
+		w[37] = 36u;
+		w[38] = 1920u;
+		w[39] = 1080u;
+		w[46] = 64u;
+		uint32_t c[18]{};
+		for (uint32_t i = 0; i < 18u; ++i) c[i] = 0x200u + i;
+
+		uint32_t cbMotion[64]{};
+		PackD3d12MotionMapCbv(w, cbMotion);
+		for (uint32_t i = 0; i < 51u; ++i) CHECK(cbMotion[i] == w[i]);
+		CHECK(cbMotion[60] == 68u && cbMotion[61] == 40u);
+
+		uint32_t cbWarp[64]{};
+		uint32_t refWarp[32]{};
+		PackD3d12WarpMapCbv(w, cbWarp);
+		VulkanPolicy::PackMapWarpConstants(w, refWarp);
+		for (uint32_t i = 0; i < 32u; ++i) CHECK(cbWarp[i] == refWarp[i]);
+		CHECK(cbWarp[60] == 68u && cbWarp[61] == 40u);
+
+		uint32_t cbComp[64]{};
+		uint32_t refComp[48]{};
+		PackD3d12ComposeMapCbv(c, w, cbComp);
+		VulkanPolicy::PackOpticalComposeMapConstants(c, w, refComp);
+		for (uint32_t i = 0; i < 48u; ++i) CHECK(cbComp[i] == refComp[i]);
+		CHECK(cbComp[60] == 68u && cbComp[61] == 40u);
+
+		// 51-word root constant save/replay + partial offset
+		RootConstWordTracker rt{};
+		rt.SetConstants(32u, w, 0u);
+		rt.SetConstants(19u, w + 32u, 32u);
+		CHECK(rt.HasAllWords(51u));
+		for (uint32_t i = 0; i < 51u; ++i) CHECK(rt.words[i] == w[i]);
+		rt.SetConstant(0xCAFEBABEu, 50u);
+		CHECK(rt.words[50] == 0xCAFEBABEu && (rt.validMask & (1ull << 50u)) != 0ull);
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

@@ -61,10 +61,11 @@ void main()
     if (q.x >= pc.limit.x || q.y >= pc.limit.y) return;
     const vec4 at = vec4(q), here = at + 0.5;
     const vec4 fp = (vec2(pc.flowLast.xy) / pc.flowStep.xy).xyxy * at;
-    vec4 f = fract(fp); uvec4 f0 = uvec4(ivec4(floor(fp)));
+    vec4 f = fract(fp); uvec4 f0 = uvec4(fp);
     if (f0.x >= pc.flowLast.x) { f0.x = pc.flowLast.x - 1u; f.x = 1.0; }
     if (f0.z >= pc.flowLast.x) { f0.z = pc.flowLast.x - 1u; f.z = 1.0; }
-    const uvec2 r0 = pc.flowLast.z * min(f0.yw, pc.flowLast.yy), r1 = pc.flowLast.z * min(f0.yw + 1u, pc.flowLast.yy);
+    const uint rowCells = pc.flowLast.z & 0xFFFFu, lastRow = pc.flowLast.y & 0xFFFFu;
+    const uvec2 r0 = rowCells * min(f0.yw, uvec2(lastRow)), r1 = rowCells * min(f0.yw + 1u, uvec2(lastRow));
     const ivec4 cell = ivec4(floor(pc.size.zwzw * here * pc.cells.xyxy + pc.motionScale.zwzw)) + 1;
 #define X(i) ((i & 1u) * 2u)
 #define Y(i) ((i >> 1u) * 2u + 1u)

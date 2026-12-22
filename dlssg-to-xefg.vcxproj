@@ -90,6 +90,8 @@
     <ClCompile Include="src\MfgKernels.cpp" />
     <ClCompile Include="src\MfgPort\RuntimePayload.cpp" />
     <ClCompile Include="src\MfgPort\Cuda\cuda_route.cpp" />
+    <ClCompile Include="src\MfgPort\ProviderDescriptors.cpp" />
+    <ClCompile Include="src\MfgPort\OpticalD3d12.cpp" />
     <ClCompile Include="src\MfgPort\Cuda\cuda_vulkan.cpp" />
     <ClCompile Include="src\MfgPort\Dp4aPort.cpp" />
     <ClCompile Include="src\MfgPort\Dp4aNetworkPort.cpp">
@@ -184,6 +186,9 @@
     <ClInclude Include="src\MfgPort\Dp4aPerformancePolicy.h" />
     <ClInclude Include="src\MfgPort\Dp4aPort.h" />
     <ClInclude Include="src\MfgPort\Dp4aNetworkPort.h" />
+    <ClInclude Include="src\MfgPort\OpticalD3d12Policy.h" />
+    <ClInclude Include="src\MfgPort\OpticalD3d12.h" />
+    <ClInclude Include="src\MfgPort\ProviderDescriptors.h" />
     <ClInclude Include="src\MfgPort\NetworkPortPolicy.h" />
     <ClInclude Include="src\MfgPort\WaveMatrix.h" />
     <ClInclude Include="src\MfgPort\Dp4aShaders\PortDot.h" />

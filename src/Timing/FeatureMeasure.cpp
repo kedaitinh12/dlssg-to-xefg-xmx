@@ -95,6 +95,20 @@ void OpticalComposeSuspend(bool off)
 	VulkanRuntime::SetOpticalComposeMeasureSuspended(off);
 }
 
+bool OpticalComposeD3d12Available(std::string& reason)
+{
+	const auto st = xefg_optical_d3d12::GetStatus();
+	if (st.active && st.committed > 0)
+		return true;
+	reason = st.reason.empty() ? "unavailable" : st.reason;
+	return false;
+}
+
+void OpticalComposeD3d12Suspend(bool off)
+{
+	xefg_optical_d3d12::SetMeasureSuspended(off);
+}
+
 bool RewrittenWarpAvailable(std::string& reason)
 {
 	const auto st = VulkanRuntime::GetDeltaWarpStatus();
@@ -157,6 +171,7 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	static const FeatureToggle kOverlapHost{ "overlap", &OverlapAvailableHost, &OverlapSuspend };
 	static const FeatureToggle kOverlapVulkan{ "overlap", &OverlapAvailableVulkan, &OverlapSuspend };
 	static const FeatureToggle kOptical{ "optical_compose", &OpticalComposeAvailable, &OpticalComposeSuspend };
+	static const FeatureToggle kOpticalD3d12{ "optical_compose", &OpticalComposeD3d12Available, &OpticalComposeD3d12Suspend };
 	static const FeatureToggle kWarp{ "rewritten_warp", &RewrittenWarpAvailable, &RewrittenWarpSuspend };
 	static const FeatureToggle kSkipWaits{ "skip_waits", &SkipWaitsAvailable, &SkipWaitsSuspend };
 	static const FeatureToggle kFastNetworks{ "fast_networks", &FastNetworksAvailable, &FastNetworksSuspend };
@@ -167,7 +182,7 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 		if (route == Route::DlssgD3D12) return &kOverlapDlssg;
 		return &kOverlapVulkan;
 	}
-	if (name == "optical_compose") return &kOptical;
+	if (name == "optical_compose") return (route == Route::DlssgD3D12 || route == Route::Host) ? &kOpticalD3d12 : &kOptical;
 	if (name == "rewritten_warp") return &kWarp;
 	if (name == "skip_waits") return &kSkipWaits;
 	if (name == "fast_networks") return &kFastNetworks;
@@ -238,6 +253,7 @@ void ApplyToggleSuspendLocked(CoordinatorState& st, const FeatureToggle* toggle,
 	{
 		gOverlapSuspended.store(false, std::memory_order_release);
 		VulkanRuntime::SetOpticalComposeMeasureSuspended(false);
+	xefg_optical_d3d12::SetMeasureSuspended(false);
 		VulkanRuntime::SetDeltaWarpMeasureSuspended(false);
 		VulkanRuntime::SetSkipWaitsMeasureSuspended(false);
 		VulkanRuntime::SetFastNetworksMeasureSuspended(false);

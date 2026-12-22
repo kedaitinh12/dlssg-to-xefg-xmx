@@ -15,6 +15,7 @@ struct PerfOptions
 	bool rewrittenWarp = true;
 	bool rewrittenWarpD3d12 = false;
 	bool opticalCompose = false;
+	bool opticalComposeD3d12 = false;
 	bool skipWaits = false;
 	bool fastNetworks = false;
 };
@@ -35,6 +36,7 @@ constexpr bool operator==(const PerfOptions& a, const PerfOptions& b) noexcept
 		a.rewrittenWarp == b.rewrittenWarp &&
 		a.rewrittenWarpD3d12 == b.rewrittenWarpD3d12 &&
 		a.opticalCompose == b.opticalCompose &&
+		a.opticalComposeD3d12 == b.opticalComposeD3d12 &&
 		a.skipWaits == b.skipWaits &&
 		a.fastNetworks == b.fastNetworks;
 }

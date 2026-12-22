@@ -1,5 +1,7 @@
 // Ported from MFG-Unlocker source/native/xess/cuda/cuda_route.cpp, MIT licensed, see NOTICE.md.
 #include "cuda_route.h"
+#include "../ProviderDescriptors.h"
+#include "../OpticalD3d12.h"
 #include "CudaPolicy.h"
 #include "../Wmma/wmma_route.h"
 #include "../Dp4aNetworkPort.h"
@@ -595,6 +597,7 @@ void Prune() noexcept // gMutex held
 // ID3D12Device2::CreatePipelineState and ID3D12Device4::CreateCommandList1. Command list: the methods that carry
 // compute recording state.
 constexpr int kCreateComputePipelineState = 11, kCreateCommandList = 12, kCreateRootSignature = 16, kSetResidencyPriority = 46, kCreatePipelineState = 47, kCreateCommandList1 = 51;
+constexpr int kCreateShaderResourceView = 18, kCreateUnorderedAccessView = 19, kCopyDescriptors = 23, kCopyDescriptorsSimple = 24, kCreatePlacedResource = 29;
 constexpr int kReset = 10, kDispatch = 14, kSetPipelineState = 25, kSetDescriptorHeaps = 28,
     kSetComputeRootSignature = 29, kSetComputeRootDescriptorTable = 31, kSetComputeRoot32BitConstant = 33,
     kSetComputeRoot32BitConstants = 35;
@@ -657,6 +660,110 @@ bool ApplyDevice(void** vtable, std::span<const Hook> hooks) noexcept
     for (const auto& [slot, hook] : hooks)
         if (!HookSlot(&vtable[slot], patch.original[slot], hook, true)) return false;
     return true;
+}
+
+// W1d-B: appends extra device vtable hooks (descriptor/placed tracking) to an already-patched
+// or newly tracked vtable without disturbing existing slots.
+bool ApplyDeviceExtraSlots(void** vtable, std::span<const Hook> hooks) noexcept
+{
+    PinCudaRouteModule();
+    const uint32_t n = gDevicePatchCount.load(std::memory_order_acquire);
+    Patch* target = nullptr;
+    for (uint32_t i = 0; i < n; ++i)
+    {
+        if (gDevicePatches[i].vtable == vtable) { target = &gDevicePatches[i]; break; }
+    }
+    if (!target)
+    {
+        if (n >= kMaxPatches) return false;
+        target = &gDevicePatches[n];
+        target->vtable = vtable;
+        for (const auto& [slot, hook] : hooks)
+        {
+            if (vtable[slot] == hook) return true;
+            target->original[slot] = vtable[slot];
+        }
+        gDevicePatchCount.store(n + 1, std::memory_order_release);
+    }
+    else
+    {
+        for (const auto& [slot, hook] : hooks)
+        {
+            if (vtable[slot] == hook || target->original[slot] != nullptr)
+                continue;
+            target->original[slot] = vtable[slot];
+        }
+    }
+    for (const auto& [slot, hook] : hooks)
+    {
+        if (vtable[slot] == hook) continue;
+        if (!HookSlot(&vtable[slot], target->original[slot], hook, true)) return false;
+    }
+    return true;
+}
+
+using CreateSrvFn = void(STDMETHODCALLTYPE*)(ID3D12Device*, ID3D12Resource*, const D3D12_SHADER_RESOURCE_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE);
+using CreateUavFn = void(STDMETHODCALLTYPE*)(ID3D12Device*, ID3D12Resource*, ID3D12Resource*, const D3D12_UNORDERED_ACCESS_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE);
+using CopyDescriptorsFn = void(STDMETHODCALLTYPE*)(ID3D12Device*, UINT, const D3D12_CPU_DESCRIPTOR_HANDLE*, const UINT*, UINT, const D3D12_CPU_DESCRIPTOR_HANDLE*, const UINT*, D3D12_DESCRIPTOR_HEAP_TYPE);
+using CopyDescriptorsSimpleFn = void(STDMETHODCALLTYPE*)(ID3D12Device*, UINT, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_DESCRIPTOR_HEAP_TYPE);
+using CreatePlacedResourceFn = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, ID3D12Heap*, UINT64, const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID, void**);
+
+void STDMETHODCALLTYPE HookCreateShaderResourceView(ID3D12Device* self, ID3D12Resource* resource,
+    const D3D12_SHADER_RESOURCE_VIEW_DESC* desc, D3D12_CPU_DESCRIPTOR_HANDLE dest)
+{
+    const auto orig = DeviceOriginal<CreateSrvFn>(self, kCreateShaderResourceView);
+    if (orig) orig(self, resource, desc, dest);
+    if (!xefg_provider_desc::IsInProviderCall()) return;
+    xefg_provider_desc::OnCreateShaderResourceView(self, resource, desc, dest);
+}
+
+void STDMETHODCALLTYPE HookCreateUnorderedAccessView(ID3D12Device* self, ID3D12Resource* resource,
+    ID3D12Resource* counter, const D3D12_UNORDERED_ACCESS_VIEW_DESC* desc, D3D12_CPU_DESCRIPTOR_HANDLE dest)
+{
+    const auto orig = DeviceOriginal<CreateUavFn>(self, kCreateUnorderedAccessView);
+    if (orig) orig(self, resource, counter, desc, dest);
+    if (!xefg_provider_desc::IsInProviderCall()) return;
+    xefg_provider_desc::OnCreateUnorderedAccessView(self, resource, counter, desc, dest);
+}
+
+void STDMETHODCALLTYPE HookCopyDescriptors(ID3D12Device* self, UINT numDestRanges,
+    const D3D12_CPU_DESCRIPTOR_HANDLE* destStarts, const UINT* destSizes,
+    UINT numSrcRanges, const D3D12_CPU_DESCRIPTOR_HANDLE* srcStarts, const UINT* srcSizes,
+    D3D12_DESCRIPTOR_HEAP_TYPE heapType)
+{
+    const auto orig = DeviceOriginal<CopyDescriptorsFn>(self, kCopyDescriptors);
+    if (orig) orig(self, numDestRanges, destStarts, destSizes, numSrcRanges, srcStarts, srcSizes, heapType);
+    if (!xefg_provider_desc::IsInProviderCall()) return;
+    xefg_provider_desc::OnCopyDescriptors(self, numDestRanges, destStarts, destSizes, numSrcRanges, srcStarts, srcSizes, heapType);
+}
+
+void STDMETHODCALLTYPE HookCopyDescriptorsSimple(ID3D12Device* self, UINT numDescriptors,
+    D3D12_CPU_DESCRIPTOR_HANDLE destStart, D3D12_CPU_DESCRIPTOR_HANDLE srcStart,
+    D3D12_DESCRIPTOR_HEAP_TYPE heapType)
+{
+    const auto orig = DeviceOriginal<CopyDescriptorsSimpleFn>(self, kCopyDescriptorsSimple);
+    if (orig) orig(self, numDescriptors, destStart, srcStart, heapType);
+    if (!xefg_provider_desc::IsInProviderCall()) return;
+    xefg_provider_desc::OnCopyDescriptorsSimple(self, numDescriptors, destStart, srcStart, heapType);
+}
+
+HRESULT STDMETHODCALLTYPE HookCreatePlacedResource(ID3D12Device* self, ID3D12Heap* heap, UINT64 heapOffset,
+    const D3D12_RESOURCE_DESC* desc, D3D12_RESOURCE_STATES initialState, const D3D12_CLEAR_VALUE* clearValue,
+    REFIID riid, void** outRes)
+{
+    const auto orig = DeviceOriginal<CreatePlacedResourceFn>(self, kCreatePlacedResource);
+    const HRESULT hr = orig ? orig(self, heap, heapOffset, desc, initialState, clearValue, riid, outRes) : E_FAIL;
+    if (SUCCEEDED(hr) && outRes && *outRes && xefg_provider_desc::IsInProviderCall())
+    {
+        ID3D12Resource* res = nullptr;
+        if (riid == __uuidof(ID3D12Resource))
+            res = static_cast<ID3D12Resource*>(*outRes);
+        else if (SUCCEEDED(static_cast<IUnknown*>(*outRes)->QueryInterface(__uuidof(ID3D12Resource), reinterpret_cast<void**>(&res))) && res)
+            res->Release();
+        if (res)
+            xefg_provider_desc::OnCreatePlacedResource(self, heap, heapOffset, desc, res);
+    }
+    return hr;
 }
 
 // ---- the provider's command lists ----------------------------------------------------------------------
@@ -2219,7 +2326,10 @@ HRESULT HandleComputePipelineStateCreation(
                 else
                     (void)static_cast<IUnknown*>(*out)->QueryInterface(IID_PPV_ARGS(&dp4aPso));
                 if (dp4aPso)
+                {
                     xefg_dp4a_port::OnPipeline(dp4aPso.Get(), desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
+                    xefg_optical_d3d12::TagProviderComputePso(dp4aPso.Get(), desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
+                }
             }
         }
     }
@@ -2267,6 +2377,14 @@ XEFG_CUDA_NOINLINE HRESULT HandleCreateComputePipelineStateProvider(
                     }
                     gDeltaWarpLastStatus.evaluated = true;
                     gDeltaWarpLastStatus.active = true;
+                }
+                if (iid == __uuidof(ID3D12PipelineState))
+                    xefg_optical_d3d12::TagProviderComputePso(static_cast<ID3D12PipelineState*>(*out), desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
+                else
+                {
+                    ComPtr<ID3D12PipelineState> w1dPso;
+                    if (SUCCEEDED(static_cast<IUnknown*>(*out)->QueryInterface(IID_PPV_ARGS(&w1dPso))) && w1dPso)
+                        xefg_optical_d3d12::TagProviderComputePso(w1dPso.Get(), desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
                 }
                 LogProviderPsoRoleOnce(desc);
                 DumpProviderPsoIfRequested(desc);
@@ -2325,7 +2443,7 @@ XEFG_CUDA_NOINLINE HRESULT HandleCreateComputePipelineStateOtherLayerSized(
 HRESULT STDMETHODCALLTYPE HookCreateComputePipelineState(ID3D12Device* self, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID iid, void** out)
 {
     const auto orig = DeviceOriginal<CreateComputeFn>(self, kCreateComputePipelineState);
-    if (tInPsoHook)
+    if (tInPsoHook || xefg_optical_d3d12::IsInternalPsoCreation())
         return orig(self, desc, iid, out);
 
     void* const caller = _ReturnAddress();
@@ -3255,5 +3373,37 @@ DeltaWarpD3d12Status GetDeltaWarpD3d12Status() noexcept
 {
     std::lock_guard lock(gDeltaWarpD3d12Mutex);
     return gDeltaWarpLastStatus;
+}
+
+bool InstallProviderDescriptorHooks(ID3D12Device* device) noexcept
+{
+    if (!device) return false;
+    std::lock_guard lock(gMutex);
+    std::vector<std::pair<void**, int>> vtables;
+    AddDeviceVtable<ID3D12Device>(device, 0, vtables);
+    AddDeviceVtable<ID3D12Device1>(device, 1, vtables);
+    AddDeviceVtable<ID3D12Device2>(device, 2, vtables);
+    AddDeviceVtable<ID3D12Device3>(device, 3, vtables);
+    AddDeviceVtable<ID3D12Device4>(device, 4, vtables);
+    AddDeviceVtable<ID3D12Device5>(device, 5, vtables);
+    AddDeviceVtable<ID3D12Device6>(device, 6, vtables);
+    AddDeviceVtable<ID3D12Device7>(device, 7, vtables);
+    AddDeviceVtable<ID3D12Device8>(device, 8, vtables);
+    AddDeviceVtable<ID3D12Device9>(device, 9, vtables);
+    AddDeviceVtable<ID3D12Device10>(device, 10, vtables);
+    if (vtables.empty()) return false;
+    const Hook hooks[] = {
+        {kCreateShaderResourceView, reinterpret_cast<void*>(&HookCreateShaderResourceView)},
+        {kCreateUnorderedAccessView, reinterpret_cast<void*>(&HookCreateUnorderedAccessView)},
+        {kCopyDescriptors, reinterpret_cast<void*>(&HookCopyDescriptors)},
+        {kCopyDescriptorsSimple, reinterpret_cast<void*>(&HookCopyDescriptorsSimple)},
+        {kCreatePlacedResource, reinterpret_cast<void*>(&HookCreatePlacedResource)},
+    };
+    for (const auto& [vtable, _level] : vtables)
+    {
+        if (!ApplyDeviceExtraSlots(vtable, hooks))
+            return false;
+    }
+    return true;
 }
 }

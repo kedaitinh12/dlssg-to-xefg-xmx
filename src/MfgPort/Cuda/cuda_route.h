@@ -29,6 +29,7 @@
 #include <span>
 #include <string>
 #include <vector>
+#include "../ProviderDescriptors.h"
 
 namespace xefg_cuda
 {
@@ -51,6 +52,9 @@ bool Install(ID3D12Device* device, HMODULE providerModule, std::span<const unsig
 // Installs only the lightweight DX12 compute PSO blob cache hooks (CreateRootSignature + CreateComputePipelineState)
 // with disk persistence for non-CUDA GPUs (AMD, Intel, or NVIDIA with Tensor Cores disabled).
 bool InstallBlobCacheOnly(ID3D12Device* device, HMODULE providerModule) noexcept;
+
+// W1d-B: conditionally installs provider descriptor/placed-resource hooks (slots 18, 19, 23, 24, 29).
+bool InstallProviderDescriptorHooks(ID3D12Device* device) noexcept;
 
 // The configuration turned the route off (OptiScaler.ini [XeFG] XeFGTensorCores = off).
 void Disable(const char* reason) noexcept;
@@ -104,11 +108,19 @@ struct ScopedXeFgInit
     bool active = false;
     explicit ScopedXeFgInit(bool enable = true) noexcept : active(enable)
     {
-        if (active) BeginXeFgInit();
+        if (active)
+        {
+            BeginXeFgInit();
+            xefg_provider_desc::EnterProviderCall();
+        }
     }
     ~ScopedXeFgInit() noexcept
     {
-        if (active) EndXeFgInit();
+        if (active)
+        {
+            xefg_provider_desc::LeaveProviderCall();
+            EndXeFgInit();
+        }
     }
     ScopedXeFgInit(const ScopedXeFgInit&) = delete;
     ScopedXeFgInit& operator=(const ScopedXeFgInit&) = delete;

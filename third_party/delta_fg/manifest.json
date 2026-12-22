@@ -103,8 +103,8 @@
     },
     "DeltaWarpMap": {
       "spv_file": "DeltaWarpMap.spv",
-      "spv_sha256": "1ee0ac6679d7bd0e265c1230da4c87b358cef455a4237116702af42de0aec98d",
-      "bytes": 62700,
+      "spv_sha256": "0013a0e32cb1809fb8a88705e535c4824a4c39a56582af2bbb591b243c7f1e47",
+      "bytes": 69940,
       "push_constant_bytes": 128,
       "local_size": "8x16x1",
       "source": "DeltaWarpMap.comp",
@@ -128,8 +128,8 @@
     },
     "DeltaWarpMapHdr": {
       "spv_file": "DeltaWarpMapHdr.spv",
-      "spv_sha256": "f745316c7492f2ead5646ceaa47f81f0ac998e97b93d1b53ebea49805ac5739a",
-      "bytes": 69876,
+      "spv_sha256": "58ea5ac8140f4a36ccdb415e49895f2dda670e085e14f9fae610f7c9d556fcdd",
+      "bytes": 77116,
       "push_constant_bytes": 128,
       "local_size": "8x16x1",
       "source": "DeltaWarpMap.comp",
@@ -217,8 +217,8 @@
     },
     "DeltaComposeQuads": {
       "spv_file": "DeltaComposeQuads.spv",
-      "spv_sha256": "2c72f5aea1d820b42fac7238bf9be903bdf485fa70f1173dfe15b3915e9e1e22",
-      "bytes": 37576,
+      "spv_sha256": "a0edf2c786f2e1233c03a0d822a7965a50992ff7c84b3921de212d4376e57341",
+      "bytes": 37624,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "DeltaCompositionQuads.comp",
@@ -276,6 +276,66 @@
         64,
         192
       ]
+    }
+  },
+  "d3d12_optical_verified": false,
+  "d3d12_optical_shaders": {
+    "D12MotionMap": {
+      "dxil_file": "D12MotionMap.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "warp",
+      "source": "DeltaMotionMap.hlsl",
+      "source_commit": "build64",
+      "defines": [],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12WarpMap": {
+      "dxil_file": "D12WarpMap.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x16x1",
+      "layout": "warp",
+      "source": "DeltaWarpMap.hlsl",
+      "source_commit": "build64",
+      "defines": [],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12WarpMapHdr": {
+      "dxil_file": "D12WarpMapHdr.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x16x1",
+      "layout": "warp",
+      "source": "DeltaWarpMap.hlsl",
+      "source_commit": "build64",
+      "defines": [
+        "HDR"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12ComposeMap": {
+      "dxil_file": "D12ComposeMap.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "compose",
+      "source": "DeltaCompose.hlsl",
+      "source_commit": "build64",
+      "defines": [],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12ComposeQuads": {
+      "dxil_file": "D12ComposeQuads.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "compose",
+      "source": "DeltaCompositionQuads.hlsl",
+      "source_commit": "build64",
+      "defines": [],
+      "dxc_version": "v1.10.2611"
     }
   }
 }

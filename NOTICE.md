@@ -151,3 +151,9 @@ Fork arithmetic modifications in W1c (only two locations):
   `DeltaRefineConv`, `DeltaUNetLayer7`, `DeltaUNetLayer9`, `DeltaUNetLayer11`, plus
   `DeltaUNetQuads.glsl` and `build_networks.py`) are derived from **Delta-FG**
   (Valarck82/Delta-FG Build 62, archive #288, GPL-3.0).
+### W1d D3D12 OpticalCompose and Build 63 Shader Optimizations (Delta-FG)
+- The scalar `total()` / `found[]` precomputed ch12/ch19 sums and 16-bit flow index optimizations in
+  `third_party/delta_fg/DeltaWarpMap.comp` and `DeltaCompositionQuads.comp`, and the HLSL ports
+  `third_party/delta_fg/DeltaMotionMap.hlsli`, `DeltaMotionMap.hlsl`, `DeltaWarpMap.hlsl`,
+  `DeltaCompose.hlsl`, and `DeltaCompositionQuads.hlsl` (plus their compiled `D12*.dxil` shaders),
+  are derived from **Valarck82/Delta-FG** (Build 63–64, archive #290, GPL-3.0).
