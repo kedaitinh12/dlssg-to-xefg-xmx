@@ -282,8 +282,8 @@
   "d3d12_optical_shaders": {
     "D12MotionMap": {
       "dxil_file": "D12MotionMap.dxil",
-      "dxil_sha256": "",
-      "bytes": 0,
+      "dxil_sha256": "9b7588aa3c5e4ac6f1cf65b7fc38a9831d692706abb814d29ddb5339792db5a1",
+      "bytes": 14932,
       "local_size": "8x8x1",
       "layout": "warp",
       "source": "DeltaMotionMap.hlsl",
@@ -293,8 +293,8 @@
     },
     "D12WarpMap": {
       "dxil_file": "D12WarpMap.dxil",
-      "dxil_sha256": "",
-      "bytes": 0,
+      "dxil_sha256": "c03588d24d64bcd770cacab9ee27f03f48c92eb0b4d8f5703e738c3bfb12f099",
+      "bytes": 26216,
       "local_size": "8x16x1",
       "layout": "warp",
       "source": "DeltaWarpMap.hlsl",
@@ -304,8 +304,8 @@
     },
     "D12WarpMapHdr": {
       "dxil_file": "D12WarpMapHdr.dxil",
-      "dxil_sha256": "",
-      "bytes": 0,
+      "dxil_sha256": "09c5dae75e6310f4f3593b3a6cbb8aa2225d85f4f5092a7d55580eaf3fedf3fb",
+      "bytes": 34376,
       "local_size": "8x16x1",
       "layout": "warp",
       "source": "DeltaWarpMap.hlsl",
@@ -317,8 +317,8 @@
     },
     "D12ComposeMap": {
       "dxil_file": "D12ComposeMap.dxil",
-      "dxil_sha256": "",
-      "bytes": 0,
+      "dxil_sha256": "85bfbdac36201b2d164bd4f1dbf8b65dc78aed501cba44708bcc7db9b3951962",
+      "bytes": 12872,
       "local_size": "8x8x1",
       "layout": "compose",
       "source": "DeltaCompose.hlsl",
@@ -328,8 +328,8 @@
     },
     "D12ComposeQuads": {
       "dxil_file": "D12ComposeQuads.dxil",
-      "dxil_sha256": "",
-      "bytes": 0,
+      "dxil_sha256": "d64856e34bfbf5ed4c45f65b3038800a1a76d609ef5b20b887f9760f54674dfc",
+      "bytes": 20176,
       "local_size": "8x8x1",
       "layout": "compose",
       "source": "DeltaCompositionQuads.hlsl",

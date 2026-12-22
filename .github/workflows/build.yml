@@ -386,7 +386,7 @@ jobs:
           $deltaSrc = "third_party\delta_fg"
           $deltaDst = Join-Path $target "delta_fg"
           if ((Test-Path (Join-Path $deltaSrc "DeltaWarp7423.spv")) -and (Test-Path (Join-Path $deltaSrc "manifest.json"))) {
-            python tools/BuildDeltaWarp.py --check
+            python tools/BuildDeltaWarp.py --check --require-d3d12-optical
             if ($LASTEXITCODE -ne 0) { throw "DeltaWarp7423.spv verification failed" }
             New-Item -ItemType Directory -Path $deltaDst -Force | Out-Null
             Copy-Item (Join-Path $deltaSrc "DeltaWarp7423.spv") $deltaDst -Force
@@ -416,9 +416,7 @@ jobs:
               "D12ComposeQuads.dxil"
             )) {
               $d12Path = Join-Path $deltaSrc $d12Opt
-              if (Test-Path -LiteralPath $d12Path -PathType Leaf) {
-                Copy-Item $d12Path $deltaRootDst -Force
-              }
+              Copy-Item $d12Path $deltaRootDst -Force
             }
             Copy-Item (Join-Path $deltaSrc "manifest.json") $deltaRootDst -Force
             Copy-Item (Join-Path $deltaSrc "LICENSE") $deltaRootDst -Force
@@ -686,7 +684,8 @@ jobs:
 
           if ($mismatch) {
             "dxil_mismatch=true" >> $env:GITHUB_OUTPUT
-            Write-Host "::warning::Committed D12*.dxil missing or differs from Windows DXC 1.10.2611 build; uploaded artifact 'delta-optical-d3d12-windows-dxil'."
+            Write-Host "::error::Committed D12*.dxil missing or differs from Windows DXC 1.10.2611 build. Commit the files of artifact 'delta-optical-d3d12-windows-dxil' and their sha256 and size in manifest.json."
+            exit 1
           } else {
             "dxil_mismatch=false" >> $env:GITHUB_OUTPUT
           }
@@ -1157,7 +1156,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -e
-          python3 tools/BuildDeltaWarp.py --check
+          python3 tools/BuildDeltaWarp.py --check --require-d3d12-optical
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libvulkan-dev mesa-vulkan-drivers spirv-tools >/dev/null
           g++ -std=c++20 -O2 -Wall -Wextra -Wno-missing-field-initializers tools/VkWarpCompare.cpp -lvulkan -o /tmp/VkWarpCompare
