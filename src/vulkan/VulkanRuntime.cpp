@@ -12,6 +12,7 @@
 // the layer turns them into Vulkan commands in the same command buffer, and the generated frame is copied into the
 // game's output. Nothing is submitted here: the game submits its command buffer.
 #include "../VulkanRuntime.h"
+#include "../PerfOptions.h"
 #include "../Timing/FeatureMeasure.h"
 
 #include "../FrameGenerator.h"
@@ -60,6 +61,22 @@ namespace xefg_wmma { void ReleasePaddedSplats(ID3D12Device* device) noexcept; }
 
 namespace
 {
+	// -1 unset, 0 off, 1 on. Beats the menu and the ini.
+	int PerfEnvSwitch(const wchar_t* name) noexcept
+	{
+		wchar_t buf[16]{};
+		const DWORD len = GetEnvironmentVariableW(name, buf, static_cast<DWORD>(std::size(buf)));
+		return len > 0u && len < std::size(buf) ? xefg_perf::ParseSwitch(std::wstring_view(buf, len)) : -1;
+	}
+
+	// Options that apply without a restart; called for every evaluation.
+	void ApplyLivePerfOptions(ID3D12Device* device) noexcept
+	{
+		static const int skipEnv = PerfEnvSwitch(L"XEFG_SKIP_WAITS");
+		xvk::SetSkipWaitsEnabled(device, skipEnv >= 0 ? skipEnv == 1 : Plugin::options.skipWaits.load(std::memory_order_relaxed));
+		xvk::SetFastNetworksEnabled(device, Plugin::options.fastNetworks.load(std::memory_order_relaxed));
+	}
+
 	using Microsoft::WRL::ComPtr;
 
 	constexpr uint32_t MaxGenerated = VulkanPolicy::MaxGenerated;
@@ -1360,15 +1377,10 @@ namespace
 			d.reason = "xvk_device";
 			return false;
 		}
-		xvk::SetSkipWaitsEnabled(d.d3d.Get(), Plugin::options.skipWaits.load(std::memory_order_relaxed));
-		xvk::SetFastNetworksEnabled(d.d3d.Get(), Plugin::options.fastNetworks.load(std::memory_order_relaxed));
+		ApplyLivePerfOptions(d.d3d.Get());
 		{
-			wchar_t fnBuf[16]{};
-			const DWORD fnLen = GetEnvironmentVariableW(L"XEFG_FAST_NETWORKS", fnBuf, 16u);
-			if (fnLen > 0u && (fnBuf[0] == L'0' || fnBuf[0] == L'1') && fnBuf[1] == L'\0')
-				xvk::SetFastNetworksEnvOverride(d.d3d.Get(), true, fnBuf[0] == L'1');
-			else
-				xvk::SetFastNetworksEnvOverride(d.d3d.Get(), false, false);
+			const int fn = PerfEnvSwitch(L"XEFG_FAST_NETWORKS");
+			xvk::SetFastNetworksEnvOverride(d.d3d.Get(), fn >= 0, fn == 1);
 		}
 		Plugin::vulkanDp4aPerfState.store(
 			Plugin::VulkanDp4aPerfStateFor(d.d3d != nullptr, xvk::HasFlowUpProgram(d.d3d.Get())),
@@ -2866,10 +2878,8 @@ namespace
 		const NgxResource* rawGameUi = ImageParameter(parameters, "DLSSG.UI");
 		const auto vkHudMode = static_cast<HudTier::Mode>(
 			std::clamp(Plugin::options.hudTierMode.load(std::memory_order_relaxed), 0, 4));
-		if (d.d3d) {
-			xvk::SetSkipWaitsEnabled(d.d3d.Get(), Plugin::options.skipWaits.load(std::memory_order_relaxed));
-			xvk::SetFastNetworksEnabled(d.d3d.Get(), Plugin::options.fastNetworks.load(std::memory_order_relaxed));
-		}
+		if (d.d3d)
+			ApplyLivePerfOptions(d.d3d.Get());
 		const bool hudlessUiEnabled = Plugin::options.hudlessUi.load(std::memory_order_relaxed);
 		const bool hideHudless = Plugin::options.debugHideHudless.load(std::memory_order_relaxed);
 		if (hudlessUiEnabled)

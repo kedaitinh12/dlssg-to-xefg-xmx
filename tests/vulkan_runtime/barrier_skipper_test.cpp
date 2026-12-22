@@ -2,6 +2,7 @@
 //
 // P1-B (W3): Unit & 100,000-sequence fuzz test for xvk_waits::BarrierSkipper.
 
+#include "PerfOptions.h"
 #include "vulkan/BarrierSkipper.h"
 
 #include <cstdio>
@@ -154,6 +155,10 @@ int main()
 		narrow.srcAccess = xvk_waits::kWidenAccessTransferWrite;
 		narrow.dstAccess = xvk_waits::kWidenAccessShaderSampledRead;
 		const auto wide = xvk_waits::WidenBarrierMasks(narrow);
+		// Literal values from vulkan_core.h: comparing the constants with themselves would hide a wrong bit.
+		Check(wide.srcStage == 0x1800ull && wide.dstStage == 0x1800ull, "stage bits are the Vulkan ones");
+		Check(wide.srcAccess == 0x400001000ull, "srcAccess is STORAGE_WRITE | TRANSFER_WRITE");
+		Check(wide.dstAccess == 0x700001808ull, "dstAccess is SAMPLED/STORAGE/UNIFORM/TRANSFER");
 		Check((wide.srcStage & xvk_waits::kWidenStageCompute) != 0, "widened srcStage has COMPUTE");
 		Check((wide.srcStage & xvk_waits::kWidenStageAllTransfer) != 0, "widened srcStage has ALL_TRANSFER");
 		Check((wide.dstStage & xvk_waits::kWidenStageCompute) != 0, "widened dstStage has COMPUTE");
@@ -180,6 +185,16 @@ int main()
 		if (sk.pending)
 			sk.Recorded();
 		Check(!sk.pending, "pending cleared by Close() settle");
+	}
+
+	// 4. Recommended settings and the environment switches.
+	{
+		xefg_perf::PerfOptions o{ 0, false, false, false, false, false };
+		xefg_perf::ApplyRecommended(o);
+		Check(o == xefg_perf::PerfOptions{ 2, true, true, true, true, true }, "Recommended turns on all six");
+		Check(xefg_perf::ParseSwitch(L"0") == 0 && xefg_perf::ParseSwitch(L"off") == 0, "switch off");
+		Check(xefg_perf::ParseSwitch(L"1") == 1 && xefg_perf::ParseSwitch(L"true") == 1, "switch on");
+		Check(xefg_perf::ParseSwitch(L"") == -1 && xefg_perf::ParseSwitch(L"2") == -1, "switch not understood");
 	}
 
 	std::printf("barrier_skipper_test: %d checks, %d failed\n", gChecks, gFailures);

@@ -797,7 +797,7 @@ private:
     void DispatchRaw(UINT x, UINT y, UINT z);
     bool ResolveDispatch(UINT x, UINT y, UINT z, ResolvedDispatch& out);
     void EmitDispatch(const ResolvedDispatch& rd, bool forceState = false);
-    void EmitBarrier(const VkMemoryBarrier2& memory, bool lockRecording = false);
+    void EmitBarrier(const VkMemoryBarrier2& memory, bool lockRecording = false, bool settle = false);
     void EmitOrDeferBarrier(const VkMemoryBarrier2& memory, bool lockRecording = false);
     void Fail(const char* what);
     void Barrier();
@@ -899,6 +899,7 @@ public:
     bool CreateOpticalPipeline(const Program& prog, PipelineState::OpticalPipeline& out);
     void SetActiveWindowList(CommandList* list) noexcept;
     void SetRecordingList(CommandList* list) noexcept;
+    void ClearRecordingList(CommandList* list) noexcept;
     void SetSkipWaitsEnabled(bool on) noexcept { skipWaitsEnabled_.store(on, std::memory_order_release); }
     bool IsSkipWaitsEnabled() const noexcept { return skipWaitsEnabled_.load(std::memory_order_acquire); }
     void SetSkipWaitsSuspended(bool off) noexcept { skipWaitsSuspended_.store(off, std::memory_order_release); }

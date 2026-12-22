@@ -797,6 +797,55 @@ namespace
 				.c_str());
 	}
 
+	xefg_perf::PerfOptions ReadPerfOptions() noexcept
+	{
+		xefg_perf::PerfOptions o{};
+		o.overlapMode = Plugin::options.overlapMode.load(std::memory_order_relaxed);
+		o.rewrittenWarp = Plugin::options.rewrittenWarp.load(std::memory_order_relaxed);
+		o.rewrittenWarpD3d12 = Plugin::options.rewrittenWarpD3d12.load(std::memory_order_relaxed);
+		o.opticalCompose = Plugin::options.opticalCompose.load(std::memory_order_relaxed);
+		o.skipWaits = Plugin::options.skipWaits.load(std::memory_order_relaxed);
+		o.fastNetworks = Plugin::options.fastNetworks.load(std::memory_order_relaxed);
+		return o;
+	}
+
+	// The one place the menu stores these options. Only what changed is written, so a click never pins another option's
+	// default in the ini.
+	void StorePerfOptions(const xefg_perf::PerfOptions& next)
+	{
+		const auto cur = ReadPerfOptions();
+		if (next.overlapMode != cur.overlapMode)
+		{
+			Plugin::options.overlapMode.store(next.overlapMode, std::memory_order_relaxed);
+			api->SetInt(self, "Overlap", next.overlapMode);
+		}
+		if (next.rewrittenWarp != cur.rewrittenWarp)
+		{
+			Plugin::options.rewrittenWarp.store(next.rewrittenWarp, std::memory_order_relaxed);
+			api->SetBool(self, "RewrittenWarp", next.rewrittenWarp);
+		}
+		if (next.rewrittenWarpD3d12 != cur.rewrittenWarpD3d12)
+		{
+			Plugin::options.rewrittenWarpD3d12.store(next.rewrittenWarpD3d12, std::memory_order_relaxed);
+			api->SetBool(self, "RewrittenWarpD3D12", next.rewrittenWarpD3d12);
+		}
+		if (next.opticalCompose != cur.opticalCompose)
+		{
+			Plugin::options.opticalCompose.store(next.opticalCompose, std::memory_order_relaxed);
+			api->SetBool(self, "OpticalCompose", next.opticalCompose);
+		}
+		if (next.skipWaits != cur.skipWaits)
+		{
+			Plugin::options.skipWaits.store(next.skipWaits, std::memory_order_relaxed);
+			api->SetBool(self, "SkipWaits", next.skipWaits);
+		}
+		if (next.fastNetworks != cur.fastNetworks)
+		{
+			Plugin::options.fastNetworks.store(next.fastNetworks, std::memory_order_relaxed);
+			api->SetBool(self, "FastNetworks", next.fastNetworks);
+		}
+	}
+
 	void DrawSettings()
 	{
 		api->Section("Settings");
@@ -1105,30 +1154,11 @@ namespace
 
 			if (api->Button("Apply recommended settings##PerfRec"))
 			{
-				sPerfUndoSnapshot.overlapMode = Plugin::options.overlapMode.load(std::memory_order_relaxed);
-				sPerfUndoSnapshot.rewrittenWarp = Plugin::options.rewrittenWarp.load(std::memory_order_relaxed);
-				sPerfUndoSnapshot.rewrittenWarpD3d12 = Plugin::options.rewrittenWarpD3d12.load(std::memory_order_relaxed);
-				sPerfUndoSnapshot.opticalCompose = Plugin::options.opticalCompose.load(std::memory_order_relaxed);
-				sPerfUndoSnapshot.skipWaits = Plugin::options.skipWaits.load(std::memory_order_relaxed);
-				sPerfUndoSnapshot.fastNetworks = Plugin::options.fastNetworks.load(std::memory_order_relaxed);
+				sPerfUndoSnapshot = ReadPerfOptions();
 				sHasPerfUndo = true;
-
 				xefg_perf::PerfOptions rec = sPerfUndoSnapshot;
 				xefg_perf::ApplyRecommended(rec);
-
-				Plugin::options.overlapMode.store(rec.overlapMode, std::memory_order_relaxed);
-				Plugin::options.rewrittenWarp.store(rec.rewrittenWarp, std::memory_order_relaxed);
-				Plugin::options.rewrittenWarpD3d12.store(rec.rewrittenWarpD3d12, std::memory_order_relaxed);
-				Plugin::options.opticalCompose.store(rec.opticalCompose, std::memory_order_relaxed);
-				Plugin::options.skipWaits.store(rec.skipWaits, std::memory_order_relaxed);
-				Plugin::options.fastNetworks.store(rec.fastNetworks, std::memory_order_relaxed);
-
-				api->SetInt(self, "Overlap", rec.overlapMode);
-				api->SetBool(self, "RewrittenWarp", rec.rewrittenWarp);
-				api->SetBool(self, "RewrittenWarpD3D12", rec.rewrittenWarpD3d12);
-				api->SetBool(self, "OpticalCompose", rec.opticalCompose);
-				api->SetBool(self, "SkipWaits", rec.skipWaits);
-				api->SetBool(self, "FastNetworks", rec.fastNetworks);
+				StorePerfOptions(rec);
 				NotifySettingChanged(NoticeKind::RestartGame, "Recommended settings");
 			}
 			HelpMarker("Turns on every speed-up that keeps the image the same or within invisible rounding. "
@@ -1138,19 +1168,7 @@ namespace
 				api->SameLine();
 				if (api->Button("Undo##PerfRec"))
 				{
-					Plugin::options.overlapMode.store(sPerfUndoSnapshot.overlapMode, std::memory_order_relaxed);
-					Plugin::options.rewrittenWarp.store(sPerfUndoSnapshot.rewrittenWarp, std::memory_order_relaxed);
-					Plugin::options.rewrittenWarpD3d12.store(sPerfUndoSnapshot.rewrittenWarpD3d12, std::memory_order_relaxed);
-					Plugin::options.opticalCompose.store(sPerfUndoSnapshot.opticalCompose, std::memory_order_relaxed);
-					Plugin::options.skipWaits.store(sPerfUndoSnapshot.skipWaits, std::memory_order_relaxed);
-					Plugin::options.fastNetworks.store(sPerfUndoSnapshot.fastNetworks, std::memory_order_relaxed);
-
-					api->SetInt(self, "Overlap", sPerfUndoSnapshot.overlapMode);
-					api->SetBool(self, "RewrittenWarp", sPerfUndoSnapshot.rewrittenWarp);
-					api->SetBool(self, "RewrittenWarpD3D12", sPerfUndoSnapshot.rewrittenWarpD3d12);
-					api->SetBool(self, "OpticalCompose", sPerfUndoSnapshot.opticalCompose);
-					api->SetBool(self, "SkipWaits", sPerfUndoSnapshot.skipWaits);
-					api->SetBool(self, "FastNetworks", sPerfUndoSnapshot.fastNetworks);
+					StorePerfOptions(sPerfUndoSnapshot);
 					sHasPerfUndo = false;
 					NotifySettingChanged(NoticeKind::RestartGame, "Undo recommended settings");
 				}
@@ -1160,14 +1178,14 @@ namespace
 			{
 				int envOv = 0;
 				const bool envLocked = readEnvOverride(L"XEFG_OVERLAP", envOv);
-				bool ovOn = Plugin::options.overlapMode.load(std::memory_order_relaxed) != 0;
+				bool ovOn = envLocked ? envOv != 0 : Plugin::options.overlapMode.load(std::memory_order_relaxed) != 0;
 				{
 					ScopedDisable dis(envLocked);
 					if (api->Checkbox("FG overlap (DX12)", &ovOn))
 					{
-						const int32_t nextMode = ovOn ? 2 : 0;
-						Plugin::options.overlapMode.store(nextMode, std::memory_order_relaxed);
-						api->SetInt(self, "Overlap", nextMode);
+						auto next = ReadPerfOptions();
+						next.overlapMode = ovOn ? 2 : 0;
+						StorePerfOptions(next);
 						NotifySettingChanged(NoticeKind::RestartGame, "FG overlap (DX12)");
 					}
 				}
@@ -1185,13 +1203,14 @@ namespace
 			{
 				int envW = 0;
 				const bool envLocked = readEnvOverride(L"XEFG_DELTA_WARP", envW);
-				bool wVk = Plugin::options.rewrittenWarp.load(std::memory_order_relaxed);
+				bool wVk = envLocked ? envW != 0 : Plugin::options.rewrittenWarp.load(std::memory_order_relaxed);
 				{
 					ScopedDisable dis(envLocked);
 					if (api->Checkbox("Rewritten warp (Vulkan, AMD on Linux)", &wVk))
 					{
-						Plugin::options.rewrittenWarp.store(wVk, std::memory_order_relaxed);
-						api->SetBool(self, "RewrittenWarp", wVk);
+						auto next = ReadPerfOptions();
+						next.rewrittenWarp = wVk;
+						StorePerfOptions(next);
 						NotifySettingChanged(NoticeKind::RestartGame, "Rewritten warp (Vulkan)");
 					}
 				}
@@ -1208,13 +1227,14 @@ namespace
 			{
 				int envW12 = 0;
 				const bool envLocked = readEnvOverride(L"XEFG_DELTA_WARP", envW12);
-				bool w12 = Plugin::options.rewrittenWarpD3d12.load(std::memory_order_relaxed);
+				bool w12 = envLocked ? envW12 != 0 : Plugin::options.rewrittenWarpD3d12.load(std::memory_order_relaxed);
 				{
 					ScopedDisable dis(envLocked);
 					if (api->Checkbox("Rewritten warp (DX12, AMD)", &w12))
 					{
-						Plugin::options.rewrittenWarpD3d12.store(w12, std::memory_order_relaxed);
-						api->SetBool(self, "RewrittenWarpD3D12", w12);
+						auto next = ReadPerfOptions();
+						next.rewrittenWarpD3d12 = w12;
+						StorePerfOptions(next);
 						NotifySettingChanged(NoticeKind::RestartGame, "Rewritten warp (DX12)");
 					}
 				}
@@ -1231,13 +1251,14 @@ namespace
 			{
 				int envOpt = 0;
 				const bool envLocked = readEnvOverride(L"XEFG_OPTICAL_COMPOSE", envOpt);
-				bool optOn = Plugin::options.opticalCompose.load(std::memory_order_relaxed);
+				bool optOn = envLocked ? envOpt != 0 : Plugin::options.opticalCompose.load(std::memory_order_relaxed);
 				{
 					ScopedDisable dis(envLocked);
 					if (api->Checkbox("Warp colors in composition (Vulkan, RX 6700/6750)", &optOn))
 					{
-						Plugin::options.opticalCompose.store(optOn, std::memory_order_relaxed);
-						api->SetBool(self, "OpticalCompose", optOn);
+						auto next = ReadPerfOptions();
+						next.opticalCompose = optOn;
+						StorePerfOptions(next);
 						NotifySettingChanged(NoticeKind::RestartGame, "Warp colors in composition");
 					}
 				}
@@ -1256,13 +1277,14 @@ namespace
 			{
 				int envSw = 0;
 				const bool envLocked = readEnvOverride(L"XEFG_SKIP_WAITS", envSw);
-				bool swOn = Plugin::options.skipWaits.load(std::memory_order_relaxed);
+				bool swOn = envLocked ? envSw != 0 : Plugin::options.skipWaits.load(std::memory_order_relaxed);
 				{
 					ScopedDisable dis(envLocked);
 					if (api->Checkbox("Skip unneeded waits (Vulkan)", &swOn))
 					{
-						Plugin::options.skipWaits.store(swOn, std::memory_order_relaxed);
-						api->SetBool(self, "SkipWaits", swOn);
+						auto next = ReadPerfOptions();
+						next.skipWaits = swOn;
+						StorePerfOptions(next);
 						NotifySettingChanged(NoticeKind::LiveSaved, "Skip unneeded waits");
 					}
 				}
@@ -1283,13 +1305,14 @@ namespace
 			{
 				int envFn = 0;
 				const bool envLocked = readEnvOverride(L"XEFG_FAST_NETWORKS", envFn);
-				bool fnOn = Plugin::options.fastNetworks.load(std::memory_order_relaxed);
+				bool fnOn = envLocked ? envFn != 0 : Plugin::options.fastNetworks.load(std::memory_order_relaxed);
 				{
 					ScopedDisable dis(envLocked);
 					if (api->Checkbox("Faster networks (Vulkan, RDNA 2)", &fnOn))
 					{
-						Plugin::options.fastNetworks.store(fnOn, std::memory_order_relaxed);
-						api->SetBool(self, "FastNetworks", fnOn);
+						auto next = ReadPerfOptions();
+						next.fastNetworks = fnOn;
+						StorePerfOptions(next);
 						NotifySettingChanged(NoticeKind::LiveSaved, "Faster networks");
 					}
 				}
@@ -1297,7 +1320,9 @@ namespace
 				{
 					const auto fnSt = VulkanRuntime::GetFastNetworksStatus();
 					if (fnSt.active)
-						api->Text("on");
+						api->Text("on (used at 1440p)");
+					else if (fnOn && fnSt.reason == "off_in_menu") // nothing has asked for the kernels yet
+						api->Text("off: needs_dp4a_performance");
 					else
 						api->Text(std::format("off: {}", fnSt.reason).c_str());
 				}
@@ -2807,27 +2832,6 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.opticalCompose = getBoolSetting("OpticalCompose", Plugin::options.opticalCompose);
 	Plugin::options.skipWaits = getBoolSetting("SkipWaits", Plugin::options.skipWaits);
 	Plugin::options.fastNetworks = getBoolSetting("FastNetworks", Plugin::options.fastNetworks);
-	{
-		wchar_t envBuf[16]{};
-		const DWORD swLen = GetEnvironmentVariableW(L"XEFG_SKIP_WAITS", envBuf, static_cast<DWORD>(std::size(envBuf)));
-		if (swLen > 0 && swLen < std::size(envBuf))
-		{
-			const std::wstring_view sv(envBuf, swLen);
-			if (sv == L"0" || sv == L"off" || sv == L"OFF" || sv == L"false" || sv == L"FALSE")
-				Plugin::options.skipWaits = false;
-			else if (sv == L"1" || sv == L"on" || sv == L"ON" || sv == L"true" || sv == L"TRUE")
-				Plugin::options.skipWaits = true;
-		}
-		const DWORD fnLen = GetEnvironmentVariableW(L"XEFG_FAST_NETWORKS", envBuf, static_cast<DWORD>(std::size(envBuf)));
-		if (fnLen > 0 && fnLen < std::size(envBuf))
-		{
-			const std::wstring_view sv(envBuf, fnLen);
-			if (sv == L"0" || sv == L"off" || sv == L"OFF" || sv == L"false" || sv == L"FALSE")
-				Plugin::options.fastNetworks = false;
-			else if (sv == L"1" || sv == L"on" || sv == L"ON" || sv == L"true" || sv == L"TRUE")
-				Plugin::options.fastNetworks = true;
-		}
-	}
 	initialVkWmmaBridge = Plugin::options.d3d12VulkanWmmaBridge.load(std::memory_order_relaxed);
 	{
 		bool nativeExplicit = false;
@@ -2891,6 +2895,8 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 			Plugin::options.overlapMode.store(std::clamp(ovInt, 0, 2), std::memory_order_relaxed);
 		else
 			Plugin::options.overlapMode.store(getBoolSetting("Overlap", true) ? 2 : 0, std::memory_order_relaxed);
+		// The menu changes overlapMode only; frames in flight keep the mode the game started with.
+		Plugin::options.overlapModeInUse.store(Plugin::options.overlapMode.load(std::memory_order_relaxed), std::memory_order_relaxed);
 	}
 	Plugin::options.logging = getBoolSetting("Logging", Plugin::options.logging);
 	Log::SetEnabled(Plugin::options.logging);

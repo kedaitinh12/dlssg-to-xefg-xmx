@@ -1338,5 +1338,9 @@ for tag in ('FlushWindow("copy");', 'FlushWindow("clear");', 'FlushWindow("query
     assert pos >= 0, f"missing {tag} in xvk_commandlist.cpp"
     assert "SettleSkipper(" in cl_txt[pos:pos + 160], f"missing SettleSkipper( after {tag}"
 
+assert "ClearRecordingList(this)" in close_body, "Close must clear only its own recording list"
+assert "xvk_waits::kWidenAccessShaderStorageWrite == VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT" in cl_txt, "the widened mask bits must be checked against the Vulkan headers"
+assert "overlapModeInUse" in (root / "src/QueueHooks.cpp").read_text(encoding="utf-8"), "a menu click must not change overlap mid-game"
+
 print("W1 + W1b + W1c + M1 + W3 regression checks passed")
 PY

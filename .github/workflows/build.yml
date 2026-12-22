@@ -918,6 +918,13 @@ jobs:
             -I ../../src deferred_window_test.cpp -o deferred_window_test
           ./deferred_window_test
 
+      - name: Barrier skipper test
+        working-directory: tests/vulkan_runtime
+        run: |
+          g++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
+            -I ../../src barrier_skipper_test.cpp -o barrier_skipper_test
+          ./barrier_skipper_test
+
       - name: MV edge fix test
         working-directory: tests/vulkan_runtime
         run: |

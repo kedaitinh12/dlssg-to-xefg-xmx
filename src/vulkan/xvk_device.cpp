@@ -2724,13 +2724,18 @@ void SetDeltaWarpMeasureSuspended(ID3D12Device* device, bool off) noexcept
 void Device::SetRecordingList(CommandList* list) noexcept
 {
     std::lock_guard lock(recordingListMutex_);
-    if (list) {
-        recordingList_ = list;
-        recordingListThread_ = std::this_thread::get_id();
-    } else if (recordingListThread_ == std::this_thread::get_id()) {
-        recordingList_ = nullptr;
-        recordingListThread_ = {};
-    }
+    recordingList_ = list;
+    recordingListThread_ = std::this_thread::get_id();
+}
+
+// Only the list that is set may clear itself: destroying an idle list must not hide the one being recorded,
+// and a list destroyed on another thread must not leave a dangling pointer.
+void Device::ClearRecordingList(CommandList* list) noexcept
+{
+    std::lock_guard lock(recordingListMutex_);
+    if (recordingList_ != list) return;
+    recordingList_ = nullptr;
+    recordingListThread_ = {};
 }
 
 void Device::RecordSkipWaitsStats(bool active, uint32_t asked, uint32_t skipped) noexcept

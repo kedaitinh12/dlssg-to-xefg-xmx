@@ -71,7 +71,7 @@ CommandList::~CommandList()
     ReleaseWindowRefs();
     ReleaseOpticalMapImages();
     if (device_) {
-        device_->SetRecordingList(nullptr);
+        device_->ClearRecordingList(this);
         device_->ClearActiveWindowList(this);
     }
 }
@@ -144,7 +144,7 @@ HRESULT STDMETHODCALLTYPE CommandList::Close()
     FlushWindow("close");
     SettleSkipper();
     device_->RecordSkipWaitsStats(skipper_.on, skipper_.asked, skipper_.skipped);
-    device_->SetRecordingList(nullptr);
+    device_->ClearRecordingList(this);
     recording_ = false;
     if (!device_->recorded() && device_->vk().vkEndCommandBuffer(buffer_) != VK_SUCCESS) Fail("vkEndCommandBuffer");
     return failed_ ? E_INVALIDARG : S_OK;
@@ -555,6 +555,16 @@ void CommandList::EmitDispatch(const ResolvedDispatch& rd, bool forceState)
     CheckAndUpdateStaleOnDispatch(rd);
 }
 
+// BarrierSkipper.h is Vulkan-free so it can be tested alone; its bits must be the real ones.
+static_assert(xvk_waits::kWidenStageCompute == VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT &&
+              xvk_waits::kWidenStageAllTransfer == VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT &&
+              xvk_waits::kWidenAccessShaderStorageRead == VK_ACCESS_2_SHADER_STORAGE_READ_BIT &&
+              xvk_waits::kWidenAccessShaderStorageWrite == VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT &&
+              xvk_waits::kWidenAccessShaderSampledRead == VK_ACCESS_2_SHADER_SAMPLED_READ_BIT &&
+              xvk_waits::kWidenAccessUniformRead == VK_ACCESS_2_UNIFORM_READ_BIT &&
+              xvk_waits::kWidenAccessTransferRead == VK_ACCESS_2_TRANSFER_READ_BIT &&
+              xvk_waits::kWidenAccessTransferWrite == VK_ACCESS_2_TRANSFER_WRITE_BIT);
+
 void CommandList::MarkSkipperUnknown()
 {
     skipper_.Unknown();
@@ -563,29 +573,17 @@ void CommandList::MarkSkipperUnknown()
 void CommandList::SettleSkipper(bool lockRecording)
 {
     if (!hasPendingBarrier_) return;
-    VkMemoryBarrier2 out = pendingBarrier_;
+    const VkMemoryBarrier2 out = pendingBarrier_;
     hasPendingBarrier_ = false;
     pendingBarrier_ = {VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
-    if (skipper_.on) {
-        const auto w = xvk_waits::WidenBarrierMasks({out.srcStageMask, out.dstStageMask, out.srcAccessMask, out.dstAccessMask});
-        out.srcStageMask = w.srcStage;
-        out.dstStageMask = w.dstStage;
-        out.srcAccessMask = w.srcAccess;
-        out.dstAccessMask = w.dstAccess;
-    }
-    auto recLock = lockRecording ? device_->LockRecording() : std::unique_lock<std::recursive_mutex>{};
-    VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    dependency.memoryBarrierCount = 1;
-    dependency.pMemoryBarriers = &out;
-    device_->vk().vkCmdPipelineBarrier2(buffer_, &dependency);
-    skipper_.Recorded();
+    EmitBarrier(out, lockRecording, /*settle=*/true);
 }
 
-void CommandList::EmitBarrier(const VkMemoryBarrier2& memory, bool lockRecording)
+void CommandList::EmitBarrier(const VkMemoryBarrier2& memory, bool lockRecording, bool settle)
 {
     constexpr VkPipelineStageFlags2 kComputeTransfer =
         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
-    const bool deferrable = skipper_.on && device_->passTimestamps() == nullptr &&
+    const bool deferrable = !settle && skipper_.on && device_->passTimestamps() == nullptr &&
         ((memory.srcStageMask & ~kComputeTransfer) == 0) &&
         ((memory.dstStageMask & ~kComputeTransfer) == 0);
     if (deferrable && skipper_.Defer()) {

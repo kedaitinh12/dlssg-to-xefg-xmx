@@ -642,8 +642,10 @@ ReadyState Ready(ID3D12Device* device, const std::vector<Blob>& blobs, uint32_t 
 			const std::string vname(blob.variant);
 			if (gPort.vkFailedVariants.contains(vname))
 			{
+				// Failed would turn the whole part off for the session. Replay the stock shaders for this
+				// recording; the next BeginDotPort sees the failure and goes back to the normal tables.
 				if (vname.rfind("Delta", 0) == 0)
-					return ReadyState::Failed;
+					return ReadyState::NotReady;
 				return markCachedFail();
 			}
 			if (!gPort.vkKernels.contains(vname))

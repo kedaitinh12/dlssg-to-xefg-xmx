@@ -1123,7 +1123,7 @@ bool HookQueueExecuteForBridge(ID3D12CommandQueue* queue) noexcept
 
 bool IsOverlapEnabled(bool isHost) noexcept
 {
-	int mode = Plugin::options.overlapMode.load(std::memory_order_relaxed);
+	int mode = Plugin::options.overlapModeInUse.load(std::memory_order_relaxed);
 	{
 		wchar_t buf[32]{};
 		const DWORD len = GetEnvironmentVariableW(

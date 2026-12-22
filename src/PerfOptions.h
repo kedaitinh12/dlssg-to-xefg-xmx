@@ -4,6 +4,7 @@
 // P1-A: Pure "Performance (same image)" option bundle and ApplyRecommended helper.
 
 #include <cstdint>
+#include <string_view>
 
 namespace xefg_perf
 {
@@ -36,6 +37,16 @@ constexpr bool operator==(const PerfOptions& a, const PerfOptions& b) noexcept
 		a.opticalCompose == b.opticalCompose &&
 		a.skipWaits == b.skipWaits &&
 		a.fastNetworks == b.fastNetworks;
+}
+
+// XEFG_SKIP_WAITS / XEFG_FAST_NETWORKS: -1 = unset or not understood, 0 = off, 1 = on.
+constexpr int ParseSwitch(std::wstring_view v) noexcept
+{
+	if (v == L"0" || v == L"off" || v == L"OFF" || v == L"false" || v == L"FALSE")
+		return 0;
+	if (v == L"1" || v == L"on" || v == L"ON" || v == L"true" || v == L"TRUE")
+		return 1;
+	return -1;
 }
 
 } // namespace xefg_perf

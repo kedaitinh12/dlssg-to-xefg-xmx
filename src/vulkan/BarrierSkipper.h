@@ -113,10 +113,10 @@ struct BarrierMasks
 
 inline constexpr uint64_t kWidenStageCompute = 1ull << 11;   // VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
 inline constexpr uint64_t kWidenStageAllTransfer = 1ull << 12; // VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT
-inline constexpr uint64_t kWidenAccessShaderStorageRead = 1ull << 39; // VK_ACCESS_2_SHADER_STORAGE_READ_BIT
-inline constexpr uint64_t kWidenAccessShaderStorageWrite = 1ull << 40; // VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
+inline constexpr uint64_t kWidenAccessShaderStorageRead = 1ull << 33; // VK_ACCESS_2_SHADER_STORAGE_READ_BIT
+inline constexpr uint64_t kWidenAccessShaderStorageWrite = 1ull << 34; // VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
 inline constexpr uint64_t kWidenAccessShaderSampledRead = 1ull << 32; // VK_ACCESS_2_SHADER_SAMPLED_READ_BIT
-inline constexpr uint64_t kWidenAccessUniformRead = 1ull << 1; // VK_ACCESS_2_UNIFORM_READ_BIT
+inline constexpr uint64_t kWidenAccessUniformRead = 1ull << 3; // VK_ACCESS_2_UNIFORM_READ_BIT
 inline constexpr uint64_t kWidenAccessTransferRead = 1ull << 11; // VK_ACCESS_2_TRANSFER_READ_BIT
 inline constexpr uint64_t kWidenAccessTransferWrite = 1ull << 12; // VK_ACCESS_2_TRANSFER_WRITE_BIT
 

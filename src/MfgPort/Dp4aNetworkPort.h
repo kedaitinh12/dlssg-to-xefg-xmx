@@ -36,9 +36,7 @@ struct RunConfig
 	uint32_t dotWaveSize = 32u;
 	bool vulkan = false;
 	const VulkanDp4aPolicy::VulkanDotTables* vulkanTables = nullptr;
-	using VulkanPipelineFailedFn = void (*)(ID3D12Device* device, const char* variantName) noexcept;
 	VulkanVariantReaderFn readVulkanVariant = nullptr;
-	VulkanPipelineFailedFn onVulkanPipelineFailed = nullptr;
 };
 
 struct CmdListOrig
