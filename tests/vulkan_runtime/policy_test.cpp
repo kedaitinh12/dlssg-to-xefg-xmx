@@ -6,6 +6,9 @@
 #include "vulkan/VulkanPolicy.h"
 #include <fstream>
 #include "HudTierPolicy.h"
+#include "InterpolationTimePolicy.h"
+#include <string_view>
+#include <limits>
 #include "HwSpin.h"
 #include "ShutdownAdmission.h"
 #include "CadenceDiagnostics.h"
@@ -88,6 +91,88 @@ using VulkanPolicy::OutputRange;
 
 int main()
 {
+	{
+		CHECK(xefg_time::FitsImage(16, 16, 32));
+		CHECK(!xefg_time::FitsImage(16, 17, 32));
+		CHECK(!xefg_time::FitsImage(32, 1, 32));
+		CHECK(!xefg_time::FitsImage(0, 0, 32));
+		CHECK(!xefg_time::FitsImage(0xfffffff0u, 32, 0xffffffffu));
+		xefg_time::OfflineProbe yes, no, failed;
+		int scans = 0;
+		const bool supported = yes.Query([&] {
+			++scans;
+			CHECK(!yes.Query([&] { ++scans; return true; }));
+			return true;
+		});
+		CHECK(supported);
+		CHECK(yes.Query([&] { ++scans; return false; }));
+		CHECK(scans == 1);
+		CHECK(!no.Query([&] { ++scans; return false; }));
+		CHECK(!no.Query([&] { ++scans; return true; }));
+		CHECK(scans == 2);
+		CHECK(!failed.Query([&]() -> bool { ++scans; throw 1; }));
+		CHECK(!failed.Query([&] { ++scans; return true; }));
+		CHECK(scans == 3);
+	}
+	{
+		struct Params
+		{
+			int current = -1, legacy = -1;
+			void Set(std::string_view name, int v)
+			{
+				if (name == "FrameInterpolation.SupportsInterpolationTime") current = v;
+				if (name == "DLSSG.SupportsInterpolationTime") legacy = v;
+			}
+		} p;
+		xefg_time::Publish(p, false);
+		CHECK(p.current == 0 && p.legacy == 0);
+		xefg_time::Publish(p, true);
+		CHECK(p.current == 1 && p.legacy == 1);
+		int fallbackReads = 0;
+		auto resolve = [&](bool present, float value, bool legacy = true) {
+			return xefg_time::Resolve([&](std::string_view key, float& out) {
+				if (key == "FrameInterpolation.InterpolationTime") { out = value; return present; }
+				++fallbackReads;
+				out = 0.25f;
+				return key == "DLSSG.InterpolationTime" && legacy;
+			});
+		};
+		CHECK(resolve(true, 0.5f) == 0.5f);
+		CHECK(resolve(true, 0.0f) == 0.0f);
+		CHECK(resolve(true, 1.0f) == 0.0f);
+		CHECK(resolve(true, -0.1f) == 0.0f);
+		CHECK(resolve(true, std::numeric_limits<float>::quiet_NaN()) == 0.0f);
+		CHECK(fallbackReads == 0);
+		CHECK(resolve(false, 0.75f) == 0.25f);
+		CHECK(resolve(false, 0.75f, false) == 0.0f);
+
+		// ResolveDetailed: source attribution + explicit zero tracking
+		int detailedFallbackReads = 0;
+		auto resolveDetailed = [&](bool present, float value, bool legacyPresent = true, float legacyValue = 0.25f) {
+			return xefg_time::ResolveDetailed([&](std::string_view key, float& out) {
+				if (key == "FrameInterpolation.InterpolationTime") { out = value; return present; }
+				++detailedFallbackReads;
+				out = legacyValue;
+				return key == "DLSSG.InterpolationTime" && legacyPresent;
+			});
+		};
+		const auto dFrac = resolveDetailed(true, 0.5f);
+		CHECK(dFrac.source == xefg_time::Source::Current && dFrac.value == 0.5f && !dFrac.explicitZero);
+		const auto dZero = resolveDetailed(true, 0.0f);
+		CHECK(dZero.source == xefg_time::Source::Current && dZero.value == 0.0f && dZero.explicitZero);
+		const auto dOob = resolveDetailed(true, 1.0f);
+		CHECK(dOob.source == xefg_time::Source::Current && dOob.value == 0.0f && !dOob.explicitZero);
+		const auto dNan = resolveDetailed(true, std::numeric_limits<float>::quiet_NaN());
+		CHECK(dNan.source == xefg_time::Source::Current && dNan.value == 0.0f && !dNan.explicitZero);
+		CHECK(detailedFallbackReads == 0);
+		const auto dLeg = resolveDetailed(false, 0.75f, true, 0.25f);
+		CHECK(dLeg.source == xefg_time::Source::Legacy && dLeg.value == 0.25f && !dLeg.explicitZero);
+		const auto dLegZero = resolveDetailed(false, 0.75f, true, 0.0f);
+		CHECK(dLegZero.source == xefg_time::Source::Legacy && dLegZero.value == 0.0f && dLegZero.explicitZero);
+		const auto dNone = resolveDetailed(false, 0.75f, false, 0.0f);
+		CHECK(dNone.source == xefg_time::Source::None && dNone.value == 0.0f && !dNone.explicitZero);
+		CHECK(fallbackReads == 2);
+	}
 	{
 		using Registry = xefg_wmma::RecordingTableRegistry<unsigned>;
 		Registry registry;
@@ -6687,6 +6772,53 @@ int main()
 		CHECK(!ParseBoolEnv("false"));
 		CHECK(!ParseBoolEnv("off"));
 		CHECK(!ParseBoolEnv("2"));
+
+		// A stale initial scale must not permanently exclude the gameplay scale.
+		{
+			auto feed = [](AxisCalibrator& cal, uint64_t& tick, double scale, int n) {
+				for (int i = 0; i < n; ++i)
+					cal.Measure(20.0, 20.0 * scale, false, tick += 40);
+			};
+			for (double initial : { 0.000498, -0.0002385, 0.0041 })
+			{
+				const double target = initial < 0 ? -0.00243 : (initial > 0.003 ? 0.000498 : 0.0041);
+				AxisCalibrator cal;
+				uint64_t tick = 100;
+				feed(cal, tick, initial, 40);
+				feed(cal, tick, target, 70);
+				CHECK(cal.Trust() == 0 && cal.Reacquires() == 0);
+				for (int i = 0; i < 30 && cal.Reacquires() == 0; ++i)
+					feed(cal, tick, target, 1);
+				CHECK(cal.Reacquires() == 1 && cal.Trust() == 0 && !cal.IsTrusted());
+				CHECK(cal.PerUnitFreezeMs(tick) == 0 && cal.PerUnit() == 0.0);
+				CHECK(std::abs(cal.RawPerUnit() - target) < 1e-9);
+				feed(cal, tick, target, kTrustOn);
+				CHECK(cal.IsTrusted() && !cal.ModeJustSwitched());
+				feed(cal, tick, target, 300);
+				CHECK(cal.Reacquires() == 1);
+			}
+			AxisCalibrator cal;
+			uint64_t tick = 100;
+			feed(cal, tick, 0.001, 40);
+			feed(cal, tick, 0.0005, 40);
+			CHECK(cal.IsScaleKnown(AxisMode::Aim));
+			feed(cal, tick, -0.008, 100);
+			CHECK(cal.Reacquires() == 0);
+			for (int i = 0; i < 100; ++i)
+				feed(cal, tick, (i % 2) ? 0.008 : 0.004, 1);
+			CHECK(cal.Reacquires() == 0);
+			cal.SoftReset();
+			feed(cal, tick, 0.008, 14);
+			CHECK(cal.Reacquires() == 0);
+			cal.NoteGap();
+			feed(cal, tick, 0.008, 14);
+			CHECK(cal.Reacquires() == 0);
+			feed(cal, tick, 0.008, 1);
+			CHECK(cal.Reacquires() == 1 && !cal.IsScaleKnown(AxisMode::Aim));
+			CHECK(cal.Mode() == AxisMode::Normal && cal.TotalSamples() == 309);
+			cal.Reset();
+			CHECK(cal.Reacquires() == 0);
+		}
 
 		// 1. Vodka port: axis_calibrator_learns_scale_and_gates_trust
 		{

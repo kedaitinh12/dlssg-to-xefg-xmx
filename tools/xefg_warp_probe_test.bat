@@ -198,7 +198,7 @@ echo    trusted lines  : both=!CNT_trusted!  yaw=!CNT_trusted_yaw!  pitch=!CNT_t
 echo    latch could warp: yaw lines=!CNT_latch_yaw_ok!  pitch lines=!CNT_latch_pitch_ok!   aim mode lines=!CNT_aim!
 echo    reacquire      : yaw lines=!CNT_reacquire_yaw!  pitch lines=!CNT_reacquire_pitch!
 if "%WRONGAPI%"=="vulkan" goto save_vulkan
-if not "%LINES%"=="0" if "%B3%"=="no" echo  WARNING: this mod build has no reacquire fields. Use build 583 or newer and redo.
+if not "%LINES%"=="0" if "%B3%"=="no" echo  WARNING: this mod build has no reacquire fields. Use build 583 and redo.
 if "%B3%"=="yes" if "%RUN%"=="run2_sens_change" if "!CNT_reacquire_yaw!"=="0" echo  NOTE: no yaw reacquire after the sensitivity change. Send the logs anyway.
 if "%HOOKS%"=="no" echo  WARNING: the probe never started. XEFG_WARP_PROBE did not reach the game, or FG never ran. Restart Steam and redo.
 if "%HOOKS%"=="yes" if "%LINES%"=="0" echo  WARNING: no probe lines. Play at least 1 minute with FG on and redo.

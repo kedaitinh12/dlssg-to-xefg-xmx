@@ -251,6 +251,9 @@ jobs:
           foreach ($b in @("amd_ext_rdna4", "amd_ext_rdna3")) {
             try { ./tools/GenerateXeFgNativeWmma17.ps1 -Output $wmma -DxcPath $dxc -Backend $b } catch { Write-Warning "$($b): $($_.Exception.Message)"; $failed += $b }
           }
+          if ($env:GITHUB_REF -in @('refs/heads/test/wmma-pf0-ab','refs/heads/test/o1a-overlap')) {
+            ./tools/GenerateXeFgNativeWmma17.ps1 -Output $wmma -DxcPath $dxc -Backend amd_ext -AmdExtPrefetch 0
+          }
           if ($env:DXC110) {
             # DXC 1.10.2611 has <dx/linalg.h> built in; the generator only needs a non-empty include dir.
             try { ./tools/GenerateXeFgNativeWmma17.ps1 -Output $wmma -DxcPath $env:DXC110 -HlslIncludeDir $PWD -Backend linalg -LinAlgWaveSize 64 }
@@ -660,6 +663,21 @@ jobs:
           }
           Copy-Item bin\Release\xefg_mfg_programs\* $programs -Recurse
 
+          if ($env:GITHUB_REF -in @('refs/heads/test/wmma-pf0-ab','refs/heads/test/o1a-overlap')) {
+            . ./tools/Sha256Helper.ps1
+            Copy-Item tools/dlssg_to_xefg_ab.txt.example $dlssg
+            foreach ($backend in @('amd_ext','amd_ext_rdna3','amd_ext_pf0','amd_ext_rdna3_pf0')) {
+              $dir = Join-Path $programs "wmma/$backend"
+              $rows = @(Import-Csv (Join-Path $dir 'wmma_layers.tsv') -Delimiter "`t")
+              if (@($rows.program | Sort-Object -Unique).Count -ne 17) { throw "Incomplete payload $backend" }
+              foreach ($row in $rows) {
+                $blob = Join-Path $dir "$($row.program).dxil"
+                if ((Get-FileSha256Hex $blob) -ne $row.sha256) { throw "Invalid shader $blob" }
+              }
+              Write-Host "Validated $backend (17 programs)"
+            }
+          }
+
           # The licenses a binary distribution has to carry: this project's, MFG-Unlocker's (its code is in the dll), MinHook's
           Copy-Item LICENSE (Join-Path $dlssg "LICENSE")
           Copy-Item NOTICE.md $dlssg
@@ -824,6 +842,29 @@ jobs:
           name: xefg-extract-${{ github.run_number }}
           path: bin/Release/xefg_extract
           if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Build v17r130 GPU test kit (probe.exe)
+        if: hashFiles('tools/v17r130_gpu_kit/preinit.cpp') != ''
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+          $kitOut = "staging_v17r130_kit"
+          New-Item -ItemType Directory -Path $kitOut -Force | Out-Null
+          New-Item -ItemType Directory -Path obj\v17r130_probe -Force | Out-Null
+          cmd /c "call `"$vcvars`" && cl /nologo /std:c++20 /EHsc /W4 /O2 /MT /Isrc tools\v17r130_gpu_kit\preinit.cpp /Fo:obj\v17r130_probe\probe.obj /Fe:$kitOut\probe.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -Path "bin\Release\dlssg_to_xefg_intel_is_better.dll" -Destination $kitOut -Force
+          Copy-Item -Path "tools\v17r130_gpu_kit\run_probe.cmd","tools\v17r130_gpu_kit\capture_presentmon.cmd","tools\v17r130_gpu_kit\analyze_v17r130_run.py","tools\v17r130_gpu_kit\HUONG_DAN_DO_v17r130.md" -Destination $kitOut -Force
+
+      - uses: actions/upload-artifact@v6
+        if: hashFiles('staging_v17r130_kit/probe.exe') != ''
+        with:
+          name: v17r130-gpu-test-kit-${{ github.run_number }}
+          path: staging_v17r130_kit
+          if-no-files-found: error
           retention-days: 30
 
       - uses: actions/upload-artifact@v6

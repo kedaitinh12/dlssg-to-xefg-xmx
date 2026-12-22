@@ -303,6 +303,30 @@ private:
 	uint32_t vramBudgetMiB = 0;
 	VulkanPolicy::VramDriftTracker vramDrift;
 	CadenceDiagnostics::Tracker cadenceTracker;
+	struct InterpTimeWindowStats
+	{
+		uint32_t fiKey = 0;
+		uint32_t dlssgKey = 0;
+		uint32_t explicitZero = 0;
+		uint32_t fractionalT = 0;
+		uint32_t wmmaCustomT = 0;
+		uint32_t wmmaVkFallback = 0;
+		uint64_t prevFrameNs = 0;
+		std::array<float, 320> dtMsSamples{};
+		size_t dtSampleCount = 0;
+
+		void ResetWindow() noexcept
+		{
+			fiKey = 0;
+			dlssgKey = 0;
+			explicitZero = 0;
+			fractionalT = 0;
+			wmmaCustomT = 0;
+			wmmaVkFallback = 0;
+			dtSampleCount = 0;
+		}
+	};
+	InterpTimeWindowStats interpTimeStats{};
 	uint64_t lastDownstreamWaitNs = 0;
 
 	// Opt-in Per-Stage GPU Time Profiler (lazy-allocated ONLY when Plugin::options.gpuProfiler is enabled; 0% overhead when off)

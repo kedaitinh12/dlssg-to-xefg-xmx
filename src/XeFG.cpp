@@ -1,4 +1,5 @@
 #include "XeFG.h"
+#include "InterpolationTimePolicy.h"
 #include "XeFGLoaderPolicy.h"
 #include "Log.h"
 #include "Util.h"
@@ -284,7 +285,9 @@ namespace
 
 		std::vector<const uint8_t*> hits;
 
-		for (const uint8_t* p = range.begin; p + bytes.size() <= range.end; p++)
+		if (!range.begin || !range.end || range.end <= range.begin || bytes.empty())
+			return hits;
+		for (const uint8_t* p = range.begin; static_cast<size_t>(range.end - p) >= bytes.size(); p++)
 		{
 			size_t i = 0;
 			while (i < bytes.size() && (bytes[i] < 0 || p[i] == bytes[i]))
@@ -452,6 +455,17 @@ namespace
 		return true;
 	}
 
+	const uint8_t* InterpolationSite(const Image& image)
+	{
+		if (!image.text.begin || image.text.end <= image.text.begin)
+			return nullptr;
+		auto timeHits = FindPattern(image.text,
+			"41 8B 8E 40 02 00 00 44 8B C1 89 4C 24 ?? 41 8B 86 64 02 00 00 85 C0 74 ?? "
+			"41 8B 96 60 02 00 00 89 54 24 ?? 44 8D 04 10 44 89 44 24 ?? "
+			"FF C1 0F 57 C0 F3 48 0F 2A C1 F3 0F 10 3D ?? ?? ?? ?? F3 0F 5E F8");
+		return timeHits.size() == 1 ? timeHits[0] + 0x2d : nullptr;
+	}
+
 	XeFG::LibraryInfo library;
 	std::mutex gBindMutex;
 	std::atomic<HMODULE> gBoundModule{ nullptr };
@@ -523,14 +537,7 @@ namespace
 
 	// Locate the 22-byte interpolation step calculation inside XeFG::Execute for DLSSG.InterpolationTime
 	// (OptiScaler FlipMeter TargetFps + VRR fractional timestamps).
-	if (auto timeHits = FindPattern(image.text,
-			"41 8B 8E 40 02 00 00 44 8B C1 89 4C 24 ?? 41 8B 86 64 02 00 00 85 C0 74 ?? "
-			"41 8B 96 60 02 00 00 89 54 24 ?? 44 8D 04 10 44 89 44 24 ?? "
-			"FF C1 0F 57 C0 F3 48 0F 2A C1 F3 0F 10 3D ?? ?? ?? ?? F3 0F 5E F8");
-		timeHits.size() == 1)
-	{
-		api.interpolationTimeSite = const_cast<uint8_t*>(timeHits[0] + 0x2d);
-	}
+	api.interpolationTimeSite = const_cast<uint8_t*>(InterpolationSite(image));
 
 	auto rva = [&image](const void* function)
 		{ return function ? static_cast<uint32_t>(static_cast<const uint8_t*>(function) - image.base) : 0; };
@@ -704,7 +711,68 @@ xefgd_result_t XeFG::Init(xefgd_handle_t context, const xefgd_init_params_t& par
 	return api.init(context, &params);
 }
 
-bool XeFG::SupportsInterpolationTime() { return api.interpolationTimeSite != nullptr; }
+bool XeFG::ImageSupportsInterpolationTime(HMODULE imageBase)
+{
+	// Inspect the offline mapping only. Reject truncated headers and sections
+	// instead of depending on C++ exception handling for invalid memory access.
+	const auto base = reinterpret_cast<const uint8_t*>(imageBase);
+	auto readable = [base](const uint8_t* address, size_t bytes) {
+		while (bytes)
+		{
+			MEMORY_BASIC_INFORMATION mbi{};
+			if (VirtualQuery(address, &mbi, sizeof(mbi)) != sizeof(mbi) ||
+				mbi.AllocationBase != base || mbi.State != MEM_COMMIT ||
+				(mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) ||
+				!(mbi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+					PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))
+				return false;
+			const auto offset = reinterpret_cast<uintptr_t>(address) - reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+			if (offset >= mbi.RegionSize)
+				return false;
+			const auto available = mbi.RegionSize - offset;
+			if (bytes <= available)
+				return true;
+			bytes -= available;
+			address += available;
+		}
+		return true;
+	};
+	if (!base || !readable(base, sizeof(IMAGE_DOS_HEADER)))
+		return false;
+	const auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+	if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < static_cast<LONG>(sizeof(*dos)) ||
+		dos->e_lfanew > 0x100000 || !readable(base + dos->e_lfanew, sizeof(IMAGE_NT_HEADERS64)))
+		return false;
+	const auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+	const auto& file = nt->FileHeader;
+	const auto& opt = nt->OptionalHeader;
+	if (nt->Signature != IMAGE_NT_SIGNATURE || file.Machine != IMAGE_FILE_MACHINE_AMD64 ||
+		file.SizeOfOptionalHeader != sizeof(IMAGE_OPTIONAL_HEADER64) ||
+		opt.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC || opt.SizeOfHeaders > opt.SizeOfImage ||
+		!IsKnownBuildHeader(file.TimeDateStamp, opt.SizeOfImage))
+		return false;
+	const auto table = static_cast<unsigned>(dos->e_lfanew) + static_cast<unsigned>(sizeof(*nt));
+	const auto bytes = static_cast<unsigned>(file.NumberOfSections * sizeof(IMAGE_SECTION_HEADER));
+	if (!xefg_time::FitsImage(table, bytes, opt.SizeOfHeaders) || !readable(base + table, bytes))
+		return false;
+	auto section = reinterpret_cast<const IMAGE_SECTION_HEADER*>(base + table);
+	for (unsigned i = 0; i < file.NumberOfSections; ++i, ++section)
+	{
+		if (!(section->Characteristics & IMAGE_SCN_MEM_EXECUTE))
+			continue;
+		const auto size = section->Misc.VirtualSize;
+		const auto start = section->VirtualAddress;
+		if (start < opt.SizeOfHeaders || !xefg_time::FitsImage(start, size, opt.SizeOfImage) ||
+			!readable(base + start, size))
+			return false;
+		Image image{};
+		image.text = { base + start, base + start + size };
+		return InterpolationSite(image) != nullptr;
+	}
+	return false;
+}
+
+bool XeFG::SupportsInterpolationTime() { return Module() != nullptr && api.interpolationTimeSite != nullptr; }
 
 xefgd_result_t XeFG::Execute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdList,
 	const xefgd_exec_params_t& params, float interpolationTime)

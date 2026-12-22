@@ -1,5 +1,6 @@
 #include "XeFG.h"
 #include "XeFGLoaderPolicy.h"
+#include "InterpolationTimePolicy.h"
 #include "Log.h"
 #include "PeVersion.h"
 #include "Util.h"
@@ -369,6 +370,48 @@ namespace
 } // namespace
 
 static std::atomic<XeFG::LoadState> state = XeFG::LoadState::NotTried;
+
+bool XeFG::ProbeInterpolationTime() noexcept try
+{
+	if (Module())
+		return SupportsInterpolationTime();
+	if (State() != LoadState::NotTried)
+		return SupportsInterpolationTime();
+
+	// Load() caches failures and may patch the live DLL. Keep the offline result
+	// separate, even when no candidate exists at the time of the first query.
+	static xefg_time::OfflineProbe offline;
+	const bool supported = offline.Query([] {
+		const auto self = ThisModulePath();
+		std::string diagnostic;
+		for (const auto& path : CandidatePaths())
+		{
+			std::error_code ec;
+			if (!std::filesystem::exists(path, ec) ||
+				(!self.empty() && std::filesystem::equivalent(path, self, ec)) ||
+				!PreflightCandidate(path, diagnostic))
+				continue;
+
+			struct ImageGuard
+			{
+				HMODULE handle;
+				~ImageGuard() { if (handle) FreeLibrary(handle); }
+			} image{ LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_AS_IMAGE_RESOURCE) };
+			if (!image.handle)
+				return false;
+			// Strip the image-resource tag for parsing only. FreeLibrary needs the original handle.
+			const auto raw = reinterpret_cast<uintptr_t>(image.handle);
+			return ImageSupportsInterpolationTime(reinterpret_cast<HMODULE>(raw & ~uintptr_t{3}));
+		}
+		return false;
+	});
+	return Module() ? SupportsInterpolationTime() : supported;
+}
+catch (...)
+{
+	// A wait or synchronization failure cannot escape the NGX capability query.
+	return SupportsInterpolationTime();
+}
 
 bool XeFG::Load()
 {
