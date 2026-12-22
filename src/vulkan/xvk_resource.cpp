@@ -106,6 +106,7 @@ Resource::~Resource()
 {
     if (va_) device_->FreeVa(va_);
     if (image_) device_->OnImageDestroyed(image_);
+    if (buffer_) device_->OnBufferDestroyed(buffer_);
     std::vector<VkImageView> views;
     for (auto& [key, view] : views_) views.push_back(view);
     Device* owner = device_;

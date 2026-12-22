@@ -86,7 +86,7 @@ PipelineState::OpticalVariants::~OpticalVariants()
 {
     if (!owner) return;
     struct Handles { VkPipeline p; VkPipelineLayout l; VkDescriptorSetLayout s; };
-    std::array<Handles, 8> h{{
+    std::array<Handles, 10> h{{
         {motionWarp.pipeline, motionWarp.layout, motionWarp.setLayout},
         {motionMap.pipeline, motionMap.layout, motionMap.setLayout},
         {mapWarp.pipeline, mapWarp.layout, mapWarp.setLayout},
@@ -95,6 +95,8 @@ PipelineState::OpticalVariants::~OpticalVariants()
         {composeMap.pipeline, composeMap.layout, composeMap.setLayout},
         {composeQuads.pipeline, composeQuads.layout, composeQuads.setLayout},
         {composeMapRounded.pipeline, composeMapRounded.layout, composeMapRounded.setLayout},
+        {columnSplat.pipeline, columnSplat.layout, columnSplat.setLayout},
+        {motionMapColumns.pipeline, motionMapColumns.layout, motionMapColumns.setLayout},
     }};
     Device* dev = owner;
     dev->DeferDestroy([dev, h] {

@@ -18,6 +18,7 @@ struct PerfOptions
 	bool opticalComposeD3d12 = false;
 	bool skipWaits = false;
 	bool fastNetworks = false;
+	bool columnSplat = false;
 };
 
 constexpr void ApplyRecommended(PerfOptions& opts) noexcept
@@ -38,7 +39,8 @@ constexpr bool operator==(const PerfOptions& a, const PerfOptions& b) noexcept
 		a.opticalCompose == b.opticalCompose &&
 		a.opticalComposeD3d12 == b.opticalComposeD3d12 &&
 		a.skipWaits == b.skipWaits &&
-		a.fastNetworks == b.fastNetworks;
+		a.fastNetworks == b.fastNetworks &&
+		a.columnSplat == b.columnSplat;
 }
 
 // XEFG_SKIP_WAITS / XEFG_FAST_NETWORKS: -1 = unset or not understood, 0 = off, 1 = on.

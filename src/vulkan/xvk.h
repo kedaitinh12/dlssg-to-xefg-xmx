@@ -301,4 +301,18 @@ void SetFastNetworksEnvOverride(ID3D12Device* device, bool set, bool val) noexce
 void SetFastNetworksMeasureSuspended(ID3D12Device* device, bool off) noexcept;
 FastNetworksStats GetFastNetworksStats(ID3D12Device* device) noexcept;
 bool AreFastNetworksReadyForMeasure(ID3D12Device* device) noexcept;
+struct ColumnSplatStats
+{
+    bool active = false;
+    std::string reason = "off";
+    uint32_t gridW = 0;
+    uint32_t gridH = 0;
+    uint64_t splats = 0;
+    uint64_t stock = 0;
+    uint64_t undone = 0;
+    std::string lastUndo;
+};
+void SetColumnSplatEnabled(ID3D12Device* device, bool on) noexcept;
+void SetColumnSplatMeasureSuspended(ID3D12Device* device, bool off) noexcept;
+ColumnSplatStats GetColumnSplatStats(ID3D12Device* device);
 }

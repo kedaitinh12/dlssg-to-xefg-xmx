@@ -808,6 +808,7 @@ namespace
 		o.opticalComposeD3d12 = Plugin::options.opticalComposeD3d12.load(std::memory_order_relaxed);
 		o.skipWaits = Plugin::options.skipWaits.load(std::memory_order_relaxed);
 		o.fastNetworks = Plugin::options.fastNetworks.load(std::memory_order_relaxed);
+		o.columnSplat = Plugin::options.columnSplat.load(std::memory_order_relaxed);
 		return o;
 	}
 
@@ -850,6 +851,11 @@ namespace
 		{
 			Plugin::options.fastNetworks.store(next.fastNetworks, std::memory_order_relaxed);
 			api->SetBool(self, "FastNetworks", next.fastNetworks);
+		}
+		if (next.columnSplat != cur.columnSplat)
+		{
+			Plugin::options.columnSplat.store(next.columnSplat, std::memory_order_relaxed);
+			api->SetBool(self, "ColumnSplat", next.columnSplat);
 		}
 	}
 
@@ -2111,7 +2117,7 @@ namespace
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudAlphaComposite",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "RewrittenWarp", "RewrittenWarpD3D12", "OpticalCompose", "OpticalComposeD3D12", "SkipWaits", "FastNetworks"
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "RewrittenWarp", "RewrittenWarpD3D12", "OpticalCompose", "OpticalComposeD3D12", "SkipWaits", "FastNetworks", "ColumnSplat"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -2143,6 +2149,7 @@ namespace
 			Plugin::options.opticalComposeD3d12 = false;
 			Plugin::options.skipWaits = false;
 			Plugin::options.fastNetworks = false;
+			Plugin::options.columnSplat = false;
 			Plugin::options.d3d12NativeWmmaMode.store(-1, std::memory_order_relaxed);
 			Plugin::options.wmmaQueueMode.store(0, std::memory_order_relaxed);
 			Plugin::options.wmmaLdsStride.store(0, std::memory_order_relaxed);
@@ -2871,6 +2878,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.opticalComposeD3d12 = getBoolSetting("OpticalComposeD3D12", Plugin::options.opticalComposeD3d12);
 	Plugin::options.skipWaits = getBoolSetting("SkipWaits", Plugin::options.skipWaits);
 	Plugin::options.fastNetworks = getBoolSetting("FastNetworks", Plugin::options.fastNetworks);
+	Plugin::options.columnSplat = getBoolSetting("ColumnSplat", Plugin::options.columnSplat);
 	initialVkWmmaBridge = Plugin::options.d3d12VulkanWmmaBridge.load(std::memory_order_relaxed);
 	{
 		bool nativeExplicit = false;

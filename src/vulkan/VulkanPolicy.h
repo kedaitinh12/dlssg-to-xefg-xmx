@@ -4872,6 +4872,10 @@ namespace VulkanPolicy
 	inline constexpr uint32_t kOpticalComposeProgramId = 7475u;
 	inline constexpr const char* kOpticalComposeDxilSha256 =
 		"efc1536e7b04f1ea3a4a5deacabad372464e198b0a1ff6e1891b02ef6332cd54";
+	inline constexpr const char* kColumnSplat4004DxilSha256 =
+		"aae5e2f67110fc0d7496517208027dd27c79d37088746958803af245cc49f1f7";
+	inline constexpr const char* kColumnSplat4000DxilSha256 =
+		"c0481f4f9956f35774f0ae529ef1e84ed7e1eef6eb0fb2e2c64891d649de9f2e";
 	inline constexpr uint64_t kOpticalComposeDxilFnv = 0x1213971ea7ad8726ull;
 	inline constexpr uint32_t kOpticalWindowMaxSteps = 128u;
 	inline constexpr uint32_t kOpticalNeverMatchedLimit = 300u;
@@ -5327,6 +5331,8 @@ namespace VulkanPolicy
 	{
 		bool gpuVerified = false;
 		OpticalShaderManifestEntry shaders[8]{};
+		OpticalShaderManifestEntry columnShaders[3]{};
+		bool hasColumnShaders = false;
 	};
 
 	inline constexpr const char* kOpticalShaderNames[8] = {
@@ -5338,6 +5344,12 @@ namespace VulkanPolicy
 		"DeltaComposeMap",
 		"DeltaComposeQuads",
 		"DeltaComposeMapRounded",
+	};
+
+	inline constexpr const char* kColumnSplatShaderNames[3] = {
+		"DeltaSplatInverted",
+		"DeltaSplatStandard",
+		"DeltaMotionMapColumns",
 	};
 
 	inline bool ParseOpticalManifestJson(const std::string& json, OpticalManifestInfo& out)
@@ -5441,6 +5453,28 @@ namespace VulkanPolicy
 				return false;
 			if (!parseUintArrayAt(findKeyPos(json, sPos, sEnd, "bindings"), sEnd, e.bindings)) return false;
 		}
+		// Optional ColumnSplat shaders: missing or invalid leaves hasColumnShaders=false without breaking W1c.
+		bool colsOk = true;
+		for (int i = 0; i < 3; ++i)
+		{
+			const size_t sPos = findKeyPos(json, optPos, optEnd, kColumnSplatShaderNames[i]);
+			const size_t sEnd = findObjectEnd(sPos);
+			if (sEnd == std::string::npos) { colsOk = false; break; }
+			auto& e = out.columnShaders[i];
+			e.name = kColumnSplatShaderNames[i];
+			if (!parseStrAt(findKeyPos(json, sPos, sEnd, "spv_file"), sEnd, e.spvFile) ||
+			    !parseStrAt(findKeyPos(json, sPos, sEnd, "spv_sha256"), sEnd, e.spvSha256) ||
+			    e.spvSha256.size() != 64u ||
+			    !parseUintAt(findKeyPos(json, sPos, sEnd, "bytes"), sEnd, e.bytes) || e.bytes == 0u ||
+			    !parseUintAt(findKeyPos(json, sPos, sEnd, "push_constant_bytes"), sEnd, e.pushConstantBytes) ||
+			    e.pushConstantBytes == 0u ||
+			    !parseUintArrayAt(findKeyPos(json, sPos, sEnd, "bindings"), sEnd, e.bindings))
+			{
+				colsOk = false;
+				break;
+			}
+		}
+		out.hasColumnShaders = colsOk;
 		return true;
 	}
 

@@ -1049,8 +1049,12 @@ HRESULT STDMETHODCALLTYPE Device::CreateComputePipelineState(const D3D12_COMPUTE
     if (SUCCEEDED(hr)) {
         const bool isWarp7423 = (sha == VulkanPolicy::kDeltaWarpDxilSha256);
         const bool isCompose7475 = (sha == VulkanPolicy::kOpticalComposeDxilSha256);
+        const bool isSplat4004 = (sha == VulkanPolicy::kColumnSplat4004DxilSha256);
+        const bool isSplat4000 = (sha == VulkanPolicy::kColumnSplat4000DxilSha256);
         if (isWarp7423) pso->SetOpticalRole(PipelineState::OpticalRole::Warp7423);
         else if (isCompose7475) pso->SetOpticalRole(PipelineState::OpticalRole::Compose7475);
+        else if (isSplat4004) pso->SetOpticalRole(PipelineState::OpticalRole::Splat4004);
+        else if (isSplat4000) pso->SetOpticalRole(PipelineState::OpticalRole::Splat4000);
 
         if (isWarp7423 && program->isDeltaWarp && xefg_measure::WantsRewrittenWarpDualPipeline()) {
             if (const Program* stockProgram = programs_.FindStockForRoot(sha, rootSignature->layout());
@@ -1102,6 +1106,10 @@ HRESULT STDMETHODCALLTYPE Device::CreateComputePipelineState(const D3D12_COMPUTE
                     }
                     variants->mapClampSampler = Sampler(clampInfo);
                     if (!variants->mapClampSampler) MarkOpticalMapFailed();
+                    // Optional ColumnSplat motionMapColumns variant; failure only disables ColumnSplat, never W1c.
+                    if (optSet.columnsLoaded && CreateOpticalPipeline(optSet.columnShaders[2], variants->motionMapColumns)) {
+                        SetColumnSplatMapReady();
+                    }
                     pso->SetOpticalVariants(std::move(variants));
                 }
             } else {
@@ -1115,6 +1123,15 @@ HRESULT STDMETHODCALLTYPE Device::CreateComputePipelineState(const D3D12_COMPUTE
                     if (!mapOk) MarkOpticalMapFailed();
                     pso->SetOpticalVariants(std::move(variants));
                 }
+            }
+        } else if ((isSplat4004 || isSplat4000) && IsOpticalComposeActive() &&
+                   programs_.opticalPrograms().loaded && programs_.opticalPrograms().columnsLoaded) {
+            const auto& optSet = programs_.opticalPrograms();
+            auto variants = std::make_unique<PipelineState::OpticalVariants>();
+            variants->owner = this;
+            const Program& splatProg = isSplat4004 ? optSet.columnShaders[0] : optSet.columnShaders[1];
+            if (CreateOpticalPipeline(splatProg, variants->columnSplat)) {
+                pso->SetOpticalVariants(std::move(variants));
             }
         }
     }
@@ -2852,5 +2869,210 @@ bool AreFastNetworksReadyForMeasure(ID3D12Device* device) noexcept
     if (auto* own = Own<Device>(device))
         return own->AreFastNetworksReadyForMeasure();
     return false;
+}
+
+void Device::OnBufferDestroyed(VkBuffer buffer) noexcept
+{
+    if (buffer == VK_NULL_HANDLE) return;
+    const uint64_t handle = uint64_t(reinterpret_cast<uintptr_t>(buffer));
+    std::lock_guard lock(columnSplatMutex_);
+    columnKnownGrids_.EraseBuffer(handle);
+    deviceColumnarBuffers_.erase(handle);
+}
+
+void Device::SetColumnSplatEnabled(bool on) noexcept
+{
+    const bool prev = columnSplatEnabled_.exchange(on, std::memory_order_acq_rel);
+    if (on && !prev) {
+        columnSplatUndoneStreak_.store(0u, std::memory_order_release);
+        bool logEnabled = false;
+        {
+            std::lock_guard lock(columnSplatMutex_);
+            columnSplatLoggedUndoneCap_ = false;
+            if (!columnSplatLoggedEnabled_) {
+                columnSplatLoggedEnabled_ = true;
+                logEnabled = true;
+            }
+        }
+        if (logEnabled)
+            Log("column_splat {\"state\":\"enabled\"}");
+    }
+}
+
+void Device::LearnColumnSplatGrid(const xvk_columns::KnownGrid& g) noexcept
+{
+    std::lock_guard lock(columnSplatMutex_);
+    columnKnownGrids_.Learn(g);
+}
+
+uint64_t Device::ExtendColumnSplatClear(xvk_columns::BufferKey key, uint64_t range, uint32_t value, uint64_t resourceSize) noexcept
+{
+    if (!IsColumnSplatEnabled() || IsColumnSplatSuspended() || IsOpticalComposeSuspended() ||
+        IsDeltaWarpSuspended() || IsColumnSplatStaleDisabled() ||
+        !IsOpticalComposeActive() || !IsOpticalMapEnabled() ||
+        ColumnSplatUndoneStreak() >= xvk_columns::kMaxUndone) {
+        return range;
+    }
+    uint64_t extended = range;
+    bool logClear = false;
+    {
+        std::lock_guard lock(columnSplatMutex_);
+        extended = xvk_columns::ExtendClear(columnKnownGrids_, key, range, value, resourceSize);
+        if (extended > range && !columnSplatLoggedClear_) {
+            columnSplatLoggedClear_ = true;
+            logClear = true;
+        }
+    }
+    if (logClear) {
+        Log("column_splat_clear {\"orig\":%llu,\"extended\":%llu}",
+            static_cast<unsigned long long>(range), static_cast<unsigned long long>(extended));
+    }
+    return extended;
+}
+
+xvk_columns::Decision Device::CheckColumnSplat(const xvk_columns::SplatCheckInput& in) const noexcept
+{
+    if (IsColumnSplatStaleDisabled())
+        return {false, "stale_read"};
+    std::lock_guard lock(columnSplatMutex_);
+    return xvk_columns::CheckSplat(in, columnKnownGrids_);
+}
+
+void Device::NoteColumnSplatEmitted(uint32_t w, uint32_t h) noexcept
+{
+    columnSplatCount_.fetch_add(1u, std::memory_order_relaxed);
+    columnSplatGridW_.store(w, std::memory_order_relaxed);
+    columnSplatGridH_.store(h, std::memory_order_relaxed);
+    std::lock_guard lock(columnSplatMutex_);
+    columnSplatLastReason_ = "ok";
+}
+
+void Device::NoteColumnSplatStock(const char* reason) noexcept
+{
+    columnSplatStockCount_.fetch_add(1u, std::memory_order_relaxed);
+    const char* r = reason ? reason : "unknown";
+    {
+        std::lock_guard lock(columnSplatMutex_);
+        columnSplatLastReason_ = r;
+    }
+    if (IsColumnSplatEnabled() && std::string_view(r) != "off" && std::string_view(r) != "ok")
+        LogOpticalSkipOnce("splat", r);
+}
+
+void Device::NoteColumnSplatConsumed() noexcept
+{
+    columnSplatUndoneStreak_.store(0u, std::memory_order_release);
+}
+
+void Device::NoteColumnSplatUndone(const char* reason) noexcept
+{
+    const char* r = reason ? reason : "unknown";
+    const uint32_t streak = columnSplatUndoneStreak_.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+    columnSplatUndoneTotal_.fetch_add(1u, std::memory_order_relaxed);
+    bool logCap = false;
+    {
+        std::lock_guard lock(columnSplatMutex_);
+        columnSplatLastUndo_ = r;
+        if (streak >= xvk_columns::kMaxUndone && !columnSplatLoggedUndoneCap_) {
+            columnSplatLoggedUndoneCap_ = true;
+            columnSplatLastReason_ = "undone";
+            logCap = true;
+        }
+    }
+    if (logCap)
+        Log("column_splat {\"state\":\"disabled\",\"reason\":\"undone\",\"last_undo\":\"%s\"}", r);
+}
+
+void Device::MarkDeviceColumnarBuffer(VkBuffer buffer) noexcept
+{
+    if (buffer == VK_NULL_HANDLE) return;
+    const uint64_t handle = uint64_t(reinterpret_cast<uintptr_t>(buffer));
+    std::lock_guard lock(columnSplatMutex_);
+    deviceColumnarBuffers_.insert(handle);
+}
+
+void Device::ClearDeviceColumnarBuffer(VkBuffer buffer) noexcept
+{
+    if (buffer == VK_NULL_HANDLE) return;
+    const uint64_t handle = uint64_t(reinterpret_cast<uintptr_t>(buffer));
+    std::lock_guard lock(columnSplatMutex_);
+    deviceColumnarBuffers_.erase(handle);
+}
+
+bool Device::IsDeviceColumnarBuffer(VkBuffer buffer) const noexcept
+{
+    if (buffer == VK_NULL_HANDLE) return false;
+    const uint64_t handle = uint64_t(reinterpret_cast<uintptr_t>(buffer));
+    std::lock_guard lock(columnSplatMutex_);
+    return deviceColumnarBuffers_.find(handle) != deviceColumnarBuffers_.end();
+}
+
+void Device::DisableColumnSplatStaleRead() noexcept
+{
+    if (!columnSplatStaleDisabled_.exchange(true, std::memory_order_acq_rel)) {
+        {
+            std::lock_guard lock(columnSplatMutex_);
+            columnSplatLastReason_ = "stale_read";
+        }
+        Log("column_splat {\"state\":\"disabled\",\"reason\":\"stale_read\"}");
+    }
+}
+
+ColumnSplatStats Device::GetColumnSplatStats() const
+{
+    ColumnSplatStats st{};
+    st.gridW = columnSplatGridW_.load(std::memory_order_relaxed);
+    st.gridH = columnSplatGridH_.load(std::memory_order_relaxed);
+    st.splats = columnSplatCount_.load(std::memory_order_relaxed);
+    st.stock = columnSplatStockCount_.load(std::memory_order_relaxed);
+    st.undone = columnSplatUndoneTotal_.load(std::memory_order_relaxed);
+    {
+        std::lock_guard lock(columnSplatMutex_);
+        st.lastUndo = columnSplatLastUndo_;
+        st.reason = columnSplatLastReason_;
+    }
+    const bool enabled = IsColumnSplatEnabled();
+    const bool suspended = IsColumnSplatSuspended() || IsOpticalComposeSuspended() || IsDeltaWarpSuspended();
+    const bool stale = IsColumnSplatStaleDisabled();
+    const bool optOk = IsOpticalComposeActive() && IsOpticalMapEnabled();
+    const bool undoneCap = ColumnSplatUndoneStreak() >= xvk_columns::kMaxUndone;
+    if (!enabled) {
+        st.active = false;
+        st.reason = "off";
+    } else if (stale) {
+        st.active = false;
+        st.reason = "stale_read";
+    } else if (suspended) {
+        st.active = false;
+        st.reason = "suspended";
+    } else if (!optOk) {
+        st.active = false;
+        st.reason = "no_optical";
+    } else if (undoneCap) {
+        st.active = false;
+        st.reason = "undone";
+    } else {
+        st.active = (st.splats > 0u && st.reason == "ok");
+    }
+    return st;
+}
+
+void SetColumnSplatEnabled(ID3D12Device* device, bool on) noexcept
+{
+    if (auto* own = Own<Device>(device))
+        own->SetColumnSplatEnabled(on);
+}
+
+void SetColumnSplatMeasureSuspended(ID3D12Device* device, bool off) noexcept
+{
+    if (auto* own = Own<Device>(device))
+        own->SetColumnSplatSuspended(off);
+}
+
+ColumnSplatStats GetColumnSplatStats(ID3D12Device* device)
+{
+    if (auto* own = Own<Device>(device))
+        return own->GetColumnSplatStats();
+    return {};
 }
 } // namespace xvk

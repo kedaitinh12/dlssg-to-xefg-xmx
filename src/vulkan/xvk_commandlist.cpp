@@ -68,6 +68,8 @@ private:
 
 CommandList::~CommandList()
 {
+    ReleaseSavedColumnSplat();
+    colTracker_.Reset();
     ReleaseWindowRefs();
     ReleaseOpticalMapImages();
     if (device_) {
@@ -84,6 +86,8 @@ HRESULT STDMETHODCALLTYPE CommandList::QueryInterface(REFIID riid, void** out)
 void CommandList::Fail(const char* what)
 {
     FlushWindow("fail");
+    ReleaseSavedColumnSplat();
+    colTracker_.Reset();
     SettleSkipper();
     if (!failed_) Log("command list error: %s", what);
     failed_ = true;
@@ -93,6 +97,8 @@ HRESULT CommandList::Begin(CommandAllocator* allocator)
 {
     if (!allocator) return E_INVALIDARG;
     if (window_.IsOpen()) DiscardWindow("stale_begin");
+    ReleaseSavedColumnSplat();
+    colTracker_.Reset();
     if (device_->recorded()) {
         // vkprov.1: straight into the open recording (begun and ended by its owner, never here).
         buffer_ = device_->RecordingBuffer();
@@ -142,6 +148,15 @@ HRESULT STDMETHODCALLTYPE CommandList::Close()
 {
     if (!recording_) return E_FAIL;
     FlushWindow("close");
+    {
+        xvk_columns::BufferKey markDev{};
+        if (colTracker_.OnClose(&markDev)) {
+            UndoColumns("close");
+        } else if (markDev.Valid()) {
+            device_->MarkDeviceColumnarBuffer(reinterpret_cast<VkBuffer>(uintptr_t(markDev.buffer)));
+            ReleaseSavedColumnSplat();
+        }
+    }
     SettleSkipper();
     device_->RecordSkipWaitsStats(skipper_.on, skipper_.asked, skipper_.skipped);
     device_->ClearRecordingList(this);
@@ -489,6 +504,7 @@ bool CommandList::ResolveDispatch(UINT x, UINT y, UINT z, ResolvedDispatch& out)
 
 void CommandList::EmitDispatch(const ResolvedDispatch& rd, bool forceState)
 {
+    CheckColumnSplatConflictOnDispatch(rd);
     std::vector<xvk_waits::Memory> touched;
     bool markUnknown = false;
     if (skipper_.on) {
@@ -967,6 +983,235 @@ bool CommandList::CheckWindowDispatchConflict(const ResolvedDispatch& rd)
     return false;
 }
 
+void CommandList::ReleaseSavedColumnSplat() noexcept
+{
+    if (!savedColSplat_.valid) return;
+    if (savedColSplat_.pso) savedColSplat_.pso->Release();
+    for (uint32_t i = 0; i < savedColSplat_.origRd.bindingCount; ++i) {
+        if (savedColSplat_.origRd.resources[i])
+            savedColSplat_.origRd.resources[i]->Release();
+    }
+    savedColSplat_ = {};
+}
+
+bool CommandList::TryColumnSplat(const ResolvedDispatch& rd)
+{
+    int splatIdx = -1;
+    Resource* splatRes = nullptr;
+    Resource* motionRes = nullptr;
+    Resource* depthRes = nullptr;
+    for (uint32_t i = 0; i < rd.bindingCount; ++i) {
+        const auto& bv = rd.bindings[i];
+        if (bv.binding == 64u && !bv.isImage && bv.isUav) {
+            splatIdx = static_cast<int>(i);
+            splatRes = rd.resources[i];
+        } else if (bv.binding == 0u) {
+            motionRes = rd.resources[i];
+        } else if (bv.binding == 1u) {
+            depthRes = rd.resources[i];
+        }
+    }
+
+    const auto* sv = pso_ ? pso_->opticalVariants() : nullptr;
+    const bool progReady = sv && sv->columnSplat.valid() && device_->IsColumnSplatMapReady();
+
+    xvk_columns::SplatCheckInput in{};
+    in.enabled = device_->IsColumnSplatEnabled();
+    in.suspended = device_->IsColumnSplatSuspended() || device_->IsOpticalComposeSuspended() || device_->IsDeltaWarpSuspended();
+    in.opticalActive = device_->IsOpticalComposeActive() && device_->IsOpticalMapEnabled();
+    in.programReady = progReady && splatIdx >= 0 && splatRes && splatRes->IsBuffer() &&
+                      rd.bindings[splatIdx].buffer.buffer != VK_NULL_HANDLE;
+    in.undoneStreak = device_->ColumnSplatUndoneStreak();
+    in.pushWords = rd.pushBytes / 4u;
+    if (in.pushWords >= 4u) {
+        in.inW = rd.push[0];
+        in.inH = rd.push[1];
+        in.outW = rd.push[2];
+        in.outH = rd.push[3];
+    }
+    if (splatIdx >= 0) {
+        const auto& bi = rd.bindings[splatIdx].buffer;
+        in.key = {uint64_t(reinterpret_cast<uintptr_t>(bi.buffer)), bi.offset};
+        in.clearedBytes = colTracker_.ClearedBytesFor(in.key);
+    }
+    in.groupX = rd.x;
+    in.groupY = rd.y;
+    in.groupZ = rd.z;
+    in.windowOpen = window_.IsOpen();
+
+    const auto dec = device_->CheckColumnSplat(in);
+    if (!dec.ok) {
+        device_->NoteColumnSplatStock(dec.reason);
+        return false;
+    }
+
+    if (colTracker_.state != xvk_columns::ListState::Idle)
+        UndoColumns("second_splat");
+
+    ResolvedDispatch repl = rd;
+    repl.pipeline = sv->columnSplat.pipeline;
+    repl.layout = sv->columnSplat.layout;
+    repl.x = (in.outW + 15u) / 16u;
+    repl.y = (in.outH + 7u) / 8u;
+    repl.z = 1u;
+    repl.constantsParameter = -1;
+    repl.splatLayout = xvk_columns::SplatLayout::Columns;
+    repl.bindings[splatIdx].buffer.range = xvk_columns::ColumnBytes(in.outW, in.outH);
+
+    ReleaseSavedColumnSplat();
+    savedColSplat_.valid = true;
+    savedColSplat_.pso = pso_;
+    if (savedColSplat_.pso) savedColSplat_.pso->AddRef();
+    savedColSplat_.origRd = rd;
+    for (uint32_t i = 0; i < rd.bindingCount; ++i) {
+        if (rd.resources[i]) rd.resources[i]->AddRef();
+    }
+    savedColSplat_.splatRes = splatRes;
+    savedColSplat_.motionRes = motionRes;
+    savedColSplat_.depthRes = depthRes;
+    savedColSplat_.w = in.outW;
+    savedColSplat_.h = in.outH;
+
+    EmitDispatch(repl, /*forceState=*/true);
+    colTracker_.OnColumnSplatEmitted(in.key, in.outW, in.outH);
+    device_->NoteColumnSplatEmitted(in.outW, in.outH);
+    return true;
+}
+
+void CommandList::UndoColumns(const char* reason)
+{
+    if (!savedColSplat_.valid || colTracker_.state == xvk_columns::ListState::Idle || !savedColSplat_.splatRes) {
+        colTracker_.BeginUndo();
+        ReleaseSavedColumnSplat();
+        return;
+    }
+
+    const ResolvedDispatch origRd = savedColSplat_.origRd;
+    const VkBuffer buf = savedColSplat_.splatRes->buffer();
+    const uint64_t offset = colTracker_.activeKey.offset;
+    const uint64_t colBytes = colTracker_.activeColBytes;
+
+    // §3.4: Transition state to Idle BEFORE EmitDispatch to prevent recursive undo.
+    colTracker_.BeginUndo();
+
+    SettleSkipper();
+    const auto& vk = device_->vk();
+    auto emitRawBarrier = [&](VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess,
+                              VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess) {
+        VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+        mb.srcStageMask = srcStage;
+        mb.srcAccessMask = srcAccess;
+        mb.dstStageMask = dstStage;
+        mb.dstAccessMask = dstAccess;
+        EmitBarrier(mb, /*lockRecording=*/false, /*settle=*/true);
+    };
+
+    emitRawBarrier(
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+        VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+        VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
+        VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
+
+    vk.vkCmdFillBuffer(buffer_, buf, offset, colBytes, 0u);
+
+    emitRawBarrier(
+        VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+        VK_ACCESS_2_TRANSFER_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+        VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+
+    EmitDispatch(origRd, /*forceState=*/true);
+
+    emitRawBarrier(
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+        VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+        VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
+        VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
+
+    MarkSkipperUnknown();
+    boundPipeline_ = VK_NULL_HANDLE;
+    constantsDirty_ = 0xFFFFu;
+    device_->ClearDeviceColumnarBuffer(buf);
+    ReleaseSavedColumnSplat();
+    device_->NoteColumnSplatUndone(reason);
+}
+
+void CommandList::CheckColumnSplatConflictOnDispatch(const ResolvedDispatch& rd)
+{
+    for (uint32_t i = 0; i < rd.bindingCount; ++i) {
+        const auto& bv = rd.bindings[i];
+        if (bv.type == VK_DESCRIPTOR_TYPE_SAMPLER) continue;
+        Resource* res = rd.resources[i];
+        if (!res) continue;
+
+        if (res->IsBuffer() && res->buffer()) {
+            const uint64_t bufHandle = uint64_t(reinterpret_cast<uintptr_t>(res->buffer()));
+            if (device_->IsDeviceColumnarBuffer(res->buffer())) {
+                device_->DisableColumnSplatStaleRead();
+                device_->ClearDeviceColumnarBuffer(res->buffer());
+            }
+            if (colTracker_.state != xvk_columns::ListState::Idle) {
+                const bool hitsSplat =
+                    res == savedColSplat_.splatRes ||
+                    bufHandle == colTracker_.activeKey.buffer ||
+                    Overlaps(res, savedColSplat_.splatRes);
+                if (hitsSplat && rd.splatLayout != xvk_columns::SplatLayout::Columns) {
+                    UndoColumns("other_reader");
+                    return;
+                }
+            }
+            if (bv.isUav && rd.splatLayout != xvk_columns::SplatLayout::Columns) {
+                colTracker_.InvalidateClear(bufHandle);
+            }
+        }
+
+        if (colTracker_.state == xvk_columns::ListState::Columnar && bv.isUav) {
+            if ((savedColSplat_.motionRes && (res == savedColSplat_.motionRes || Overlaps(res, savedColSplat_.motionRes))) ||
+                (savedColSplat_.depthRes && (res == savedColSplat_.depthRes || Overlaps(res, savedColSplat_.depthRes)))) {
+                UndoColumns("input_overwrite");
+                return;
+            }
+        }
+    }
+}
+
+void CommandList::CheckColumnSplatConflictOnResource(Resource* res, const char* reason)
+{
+    if (!res) return;
+    if (res->IsBuffer() && res->buffer() && device_->IsDeviceColumnarBuffer(res->buffer())) {
+        device_->DisableColumnSplatStaleRead();
+        device_->ClearDeviceColumnarBuffer(res->buffer());
+    }
+    if (colTracker_.state == xvk_columns::ListState::Idle) return;
+    const bool hitsSplat =
+        res == savedColSplat_.splatRes ||
+        (res->IsBuffer() && uint64_t(reinterpret_cast<uintptr_t>(res->buffer())) == colTracker_.activeKey.buffer) ||
+        Overlaps(res, savedColSplat_.splatRes);
+    if (hitsSplat) {
+        UndoColumns(reason ? reason : "copy");
+    }
+}
+
+void CommandList::CheckColumnSplatConflictOnPsoTables(const char* reason)
+{
+    if (!pso_) return;
+    for (const auto& range : pso_->ranges()) {
+        if (const auto* table = tables_[range.parameter]) {
+            if (Resource* res = table[range.offset].resource)
+                CheckColumnSplatConflictOnResource(res, reason);
+        }
+    }
+    for (const auto& root : pso_->rootDescriptors()) {
+        if (const uint64_t va = rootVa_[root.parameter]) {
+            uint64_t off = 0;
+            if (Resource* res = device_->ResolveVa(va, off))
+                CheckColumnSplatConflictOnResource(res, reason);
+        }
+    }
+}
+
 bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
 {
     auto* compVar = pso_->opticalVariants();
@@ -1072,6 +1317,8 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
     rep.hasMap = useMap;
     const bool hdr = (origWarp.push[48] == 1u);
     const char* composeMode = "pixels";
+    bool useColMap = false;
+    xvk_columns::KnownGrid learnedGrid{};
 
     if (useMap) {
         VkMemoryBarrier2 mapBar{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
@@ -1083,7 +1330,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         rep.preMapBarrier = DeferredBarrier{mapBar, false};
         rep.postMapBarrier = DeferredBarrier{mapBar, false};
 
-        // 1) DeltaMotionMap
+        // 1) DeltaMotionMap (or DeltaMotionMapColumns when splat buffer is Columnar/Consumed for this grid)
         rep.motionMap.pipeline = warpVar->motionMap.pipeline;
         rep.motionMap.layout = warpVar->motionMap.layout;
         rep.motionMap.programKey = 0x444D4D4150303031ull; // distinct key for DeltaMotionMap
@@ -1097,6 +1344,24 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
             !copyFrom(rep.motionMap, origWarp, 5, 5) ||
             !copyFrom(rep.motionMap, origWarp, 8, 8)) {
             return false;
+        }
+        {
+            const uint32_t b8Idx = rep.motionMap.bindingCount - 1u;
+            const auto& b8 = rep.motionMap.bindings[b8Idx];
+            Resource* splatRes = rep.motionMap.resources[b8Idx];
+            if (!b8.isImage && splatRes && splatRes->IsBuffer() && b8.buffer.buffer != VK_NULL_HANDLE) {
+                const uint32_t gridW = origWarp.push[16];
+                const uint32_t gridH = origWarp.push[17];
+                const xvk_columns::BufferKey b8Key{uint64_t(reinterpret_cast<uintptr_t>(b8.buffer.buffer)), b8.buffer.offset};
+                learnedGrid = {b8Key, gridW, gridH, b8.buffer.range, splatRes->size()};
+                if (warpVar->motionMapColumns.valid() && colTracker_.CanReadAsColumns(b8Key, gridW, gridH)) {
+                    useColMap = true;
+                    rep.motionMap.pipeline = warpVar->motionMapColumns.pipeline;
+                    rep.motionMap.layout = warpVar->motionMapColumns.layout;
+                    rep.motionMap.splatLayout = xvk_columns::SplatLayout::Columns;
+                    rep.motionMap.bindings[b8Idx].buffer.range = xvk_columns::ColumnBytes(gridW, gridH);
+                }
+            }
         }
         addImg(rep.motionMap, 95, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, true, optWin_.map0Uav, optWin_.map0);
         addImg(rep.motionMap, 96, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, true, optWin_.map1Uav, optWin_.map1);
@@ -1215,6 +1480,13 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         void EmitBarrier(const DeferredBarrier& b) { self->EmitBarrier(b.memory, b.lockRecording); }
     } sink{this};
     window_.Commit(sink, rep);
+    if (useColMap) {
+        colTracker_.OnColumnsConsumed();
+        device_->NoteColumnSplatConsumed();
+    }
+    if (learnedGrid.key.Valid()) {
+        device_->LearnColumnSplatGrid(learnedGrid);
+    }
     ReleaseWindowRefs();
     device_->ClearActiveWindowList(this);
     boundPipeline_ = VK_NULL_HANDLE;
@@ -1228,6 +1500,7 @@ void CommandList::DispatchRaw(UINT x, UINT y, UINT z)
 {
     if (device_->tensor().active() && xefg_cuda::LayerEnabled(pso_->tensorLayer())) {
         if (window_.IsOpen()) FlushWindow("tensor");
+        CheckColumnSplatConflictOnPsoTables("tensor");
         SettleSkipper();
         MarkSkipperUnknown();
     }
@@ -1235,6 +1508,7 @@ void CommandList::DispatchRaw(UINT x, UINT y, UINT z)
     { MarkSkipperUnknown(); boundPipeline_ = VK_NULL_HANDLE; return; }
     if (device_->coopmat().active() && xefg_cuda::CoopMatrixLayerEnabled(pso_->tensorLayer())) {
         if (window_.IsOpen()) FlushWindow("tensor");
+        CheckColumnSplatConflictOnPsoTables("coopmat");
         SettleSkipper();
         MarkSkipperUnknown();
     }
@@ -1250,6 +1524,12 @@ void CommandList::DispatchRaw(UINT x, UINT y, UINT z)
     if (!ResolveDispatch(x, y, z, rd)) return;
 
     const auto role = pso_->opticalRole();
+    if (role == PipelineState::OpticalRole::Splat4004 || role == PipelineState::OpticalRole::Splat4000) {
+        if (window_.IsOpen()) FlushWindow("splat");
+        if (TryColumnSplat(rd)) return;
+        EmitDispatch(rd, /*forceState=*/false);
+        return;
+    }
     if (role == PipelineState::OpticalRole::Warp7423) {
         if (!device_->IsOpticalComposeSuspended() && !device_->IsDeltaWarpSuspended())
             device_->NoteOpticalWarpSeen();
@@ -1381,7 +1661,11 @@ void STDMETHODCALLTYPE CommandList::ResourceBarrier(UINT count, const D3D12_RESO
         }
     }
     if (!needed) return;
-    if (hasAliasing) FlushWindow("aliasing");
+    if (hasAliasing) {
+        FlushWindow("aliasing");
+        if (colTracker_.state != xvk_columns::ListState::Idle)
+            UndoColumns("aliasing");
+    }
     EmitOrDeferBarrier(memory, /*lockRecording=*/false);
 }
 
@@ -1394,6 +1678,9 @@ void STDMETHODCALLTYPE CommandList::CopyBufferRegion(ID3D12Resource* dst, UINT64
     auto* d = Own<Resource>(dst);
     auto* s = Own<Resource>(src);
     if (!d->IsBuffer() || !s->IsBuffer()) { Fail("CopyBufferRegion on a texture"); return; }
+    CheckColumnSplatConflictOnResource(s, "copy");
+    CheckColumnSplatConflictOnResource(d, "copy");
+    colTracker_.InvalidateClear(uint64_t(reinterpret_cast<uintptr_t>(d->buffer())));
     d->NoteWrite();
     PassStampScope passStamp(*device_, buffer_, 0, 2u);
     VkBufferCopy region{srcOffset, dstOffset, bytes};
@@ -1410,6 +1697,10 @@ void STDMETHODCALLTYPE CommandList::CopyResource(ID3D12Resource* dst, ID3D12Reso
     auto* s = Own<Resource>(src);
     const auto& vk = device_->vk();
     if (d->IsBuffer() != s->IsBuffer()) { Fail("CopyResource between a buffer and a texture"); return; }
+    CheckColumnSplatConflictOnResource(s, "copy");
+    CheckColumnSplatConflictOnResource(d, "copy");
+    if (d->IsBuffer() && d->buffer())
+        colTracker_.InvalidateClear(uint64_t(reinterpret_cast<uintptr_t>(d->buffer())));
     if (!s->IsBuffer() && s->image() && device_->IsOpticalStaleImage(s->image()))
         device_->DisableOpticalCompose("stale_read", 0);
     if (!d->IsBuffer() && d->image())
@@ -1448,6 +1739,10 @@ void STDMETHODCALLTYPE CommandList::CopyTextureRegion(const D3D12_TEXTURE_COPY_L
     if (!dst || !src) { Fail("CopyTextureRegion arguments"); return; }
     auto* d = Own<Resource>(dst->pResource);
     auto* s = Own<Resource>(src->pResource);
+    CheckColumnSplatConflictOnResource(s, "copy");
+    CheckColumnSplatConflictOnResource(d, "copy");
+    if (d && d->IsBuffer() && d->buffer())
+        colTracker_.InvalidateClear(uint64_t(reinterpret_cast<uintptr_t>(d->buffer())));
     if (s && !s->IsBuffer() && s->image() && device_->IsOpticalStaleImage(s->image()))
         device_->DisableOpticalCompose("stale_read", 0);
     if (d && !d->IsBuffer() && d->image())
@@ -1515,12 +1810,26 @@ void CommandList::ClearUav(Resource* resource, D3D12_CPU_DESCRIPTOR_HANDLE cpu, 
     if (d.kind == DescriptorKind::UavImage && resource && !resource->IsBuffer() && resource->image())
         device_->ClearOpticalStaleImage(resource->image());
     const auto& vk = device_->vk();
-    PassStampScope passStamp(*device_, buffer_, 0, 5u);
     if (d.kind == DescriptorKind::UavBuffer) {
-        if (resource) resource->NoteWrite();
-        vk.vkCmdFillBuffer(buffer_, d.buffer.buffer, d.buffer.offset, d.buffer.range, fillValue);
+        const uint64_t bufHandle = uint64_t(reinterpret_cast<uintptr_t>(d.buffer.buffer));
+        const xvk_columns::BufferKey key{bufHandle, d.buffer.offset};
+        if (colTracker_.OnBeforeClear(key, d.buffer.range)) {
+            UndoColumns("partial_clear");
+        } else if (colTracker_.state == xvk_columns::ListState::Idle && savedColSplat_.valid) {
+            ReleaseSavedColumnSplat();
+        }
+        device_->ClearDeviceColumnarBuffer(d.buffer.buffer);
+        uint64_t fillRange = d.buffer.range;
+        if (resource) {
+            fillRange = device_->ExtendColumnSplatClear(key, d.buffer.range, fillValue, resource->size());
+            resource->NoteWrite();
+        }
+        PassStampScope passStamp(*device_, buffer_, 0, 5u);
+        vk.vkCmdFillBuffer(buffer_, d.buffer.buffer, d.buffer.offset, fillRange, fillValue);
+        colTracker_.OnAfterClear(key, fillRange, fillValue);
         return;
     }
+    PassStampScope passStamp(*device_, buffer_, 0, 5u);
     if (d.kind != DescriptorKind::UavImage || !resource || resource->IsBuffer()) { Fail("ClearUnorderedAccessView descriptor"); return; }
     const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
     vk.vkCmdClearColorImage(buffer_, resource->image(), VK_IMAGE_LAYOUT_GENERAL, &value, 1, &range);

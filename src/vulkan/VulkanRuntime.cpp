@@ -75,6 +75,8 @@ namespace
 		static const int skipEnv = PerfEnvSwitch(L"XEFG_SKIP_WAITS");
 		xvk::SetSkipWaitsEnabled(device, skipEnv >= 0 ? skipEnv == 1 : Plugin::options.skipWaits.load(std::memory_order_relaxed));
 		xvk::SetFastNetworksEnabled(device, Plugin::options.fastNetworks.load(std::memory_order_relaxed));
+		static const int colEnv = PerfEnvSwitch(L"XEFG_COLUMN_SPLAT");
+		xvk::SetColumnSplatEnabled(device, colEnv >= 0 ? colEnv == 1 : Plugin::options.columnSplat.load(std::memory_order_relaxed));
 	}
 
 	using Microsoft::WRL::ComPtr;
@@ -4493,6 +4495,29 @@ bool VulkanRuntime::AreFastNetworksReadyForMeasure() noexcept
 		dev = gStatusXvkDevice;
 	}
 	return dev && xvk::AreFastNetworksReadyForMeasure(dev.Get());
+}
+
+VulkanRuntime::ColumnSplatStatus VulkanRuntime::GetColumnSplatStatus()
+{
+	Microsoft::WRL::ComPtr<ID3D12Device> dev;
+	{
+		std::scoped_lock lock(gStatusMutex);
+		dev = gStatusXvkDevice;
+	}
+	if (!dev) return {};
+	const auto st = xvk::GetColumnSplatStats(dev.Get());
+	return { st.active, st.reason, st.gridW, st.gridH, st.splats, st.stock, st.undone, st.lastUndo };
+}
+
+void VulkanRuntime::SetColumnSplatMeasureSuspended(bool off) noexcept
+{
+	Microsoft::WRL::ComPtr<ID3D12Device> dev;
+	{
+		std::scoped_lock lock(gStatusMutex);
+		dev = gStatusXvkDevice;
+	}
+	if (dev)
+		xvk::SetColumnSplatMeasureSuspended(dev.Get(), off);
 }
 
 bool VulkanRuntime::HasStockWarpFallback() noexcept

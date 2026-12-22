@@ -9,6 +9,7 @@
 #include "xvk.h"
 #include "DeferredWindow.h"
 #include "BarrierSkipper.h"
+#include "ColumnSplatPolicy.h"
 #include "VulkanPolicy.h"
 #include <set>
 #include "VulkanDp4aPolicy.h"
@@ -28,7 +29,9 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -259,6 +262,8 @@ public:
         bool loaded = false;
         bool gpuVerified = false;
         Program shaders[8]{};
+        Program columnShaders[3]{};
+        bool columnsLoaded = false;
     };
     bool LoadOpticalFromDisk(std::string& outReason);
     const OpticalProgramSet& opticalPrograms() const noexcept { return opticalPrograms_; }
@@ -494,7 +499,7 @@ public:
     void SetStockWarpFallback(std::unique_ptr<PipelineState> rep) noexcept { stockWarpFallback_ = std::move(rep); }
     PipelineState* stockWarpFallback() const noexcept { return stockWarpFallback_.get(); }
 
-    enum class OpticalRole : uint8_t { None = 0, Warp7423 = 1, Compose7475 = 2 };
+    enum class OpticalRole : uint8_t { None = 0, Warp7423 = 1, Compose7475 = 2, Splat4004 = 3, Splat4000 = 4 };
     struct OpticalPipeline
     {
         VkPipeline pipeline = VK_NULL_HANDLE;
@@ -517,6 +522,9 @@ public:
         OpticalPipeline composeMap{};
         OpticalPipeline composeQuads{};
         OpticalPipeline composeMapRounded{};
+        // ColumnSplat variants
+        OpticalPipeline columnSplat{};
+        OpticalPipeline motionMapColumns{};
         ~OpticalVariants();
     };
     void SetOpticalRole(OpticalRole role) noexcept { opticalRole_ = role; }
@@ -787,6 +795,7 @@ private:
         uint32_t x = 0, y = 0, z = 0;
         uint64_t programKey = 0;
         uint8_t stampKind = 0;
+        xvk_columns::SplatLayout splatLayout = xvk_columns::SplatLayout::Stock;
     };
     struct DeferredBarrier
     {
@@ -826,6 +835,23 @@ private:
     void CheckAndUpdateStaleOnDispatch(const ResolvedDispatch& rd);
     bool EnsureOpticalMapImages(uint32_t mW, uint32_t mH, Resource*& outMap0, Resource*& outMap1);
     void ReleaseOpticalMapImages() noexcept;
+    bool TryColumnSplat(const ResolvedDispatch& rd);
+    void UndoColumns(const char* reason);
+    void ReleaseSavedColumnSplat() noexcept;
+    void CheckColumnSplatConflictOnDispatch(const ResolvedDispatch& rd);
+    void CheckColumnSplatConflictOnResource(Resource* res, const char* reason);
+    void CheckColumnSplatConflictOnPsoTables(const char* reason);
+    xvk_columns::ListTracker colTracker_{};
+    struct SavedColumnSplat
+    {
+        bool valid = false;
+        PipelineState* pso = nullptr;
+        ResolvedDispatch origRd{};
+        Resource* splatRes = nullptr;
+        Resource* motionRes = nullptr;
+        Resource* depthRes = nullptr;
+        uint32_t w = 0, h = 0;
+    } savedColSplat_{};
 
     // The motion map's two images. The list owns them, not the Device: a Resource holds a reference to its Device, so a
     // Device that owned one would never be destroyed.
@@ -924,6 +950,27 @@ public:
     void ClearActiveWindowList(CommandList* list) noexcept;
     void FlushActiveWindowOnCurrentThread(const char* reason);
     void OnImageDestroyed(VkImage image) noexcept;
+    void OnBufferDestroyed(VkBuffer buffer) noexcept;
+    void SetColumnSplatEnabled(bool on) noexcept;
+    bool IsColumnSplatEnabled() const noexcept { return columnSplatEnabled_.load(std::memory_order_acquire); }
+    void SetColumnSplatSuspended(bool off) noexcept { columnSplatSuspended_.store(off, std::memory_order_release); }
+    bool IsColumnSplatSuspended() const noexcept { return columnSplatSuspended_.load(std::memory_order_acquire); }
+    bool IsColumnSplatStaleDisabled() const noexcept { return columnSplatStaleDisabled_.load(std::memory_order_acquire); }
+    void SetColumnSplatMapReady() noexcept { columnSplatMapReady_.store(true, std::memory_order_release); }
+    bool IsColumnSplatMapReady() const noexcept { return columnSplatMapReady_.load(std::memory_order_acquire); }
+    uint32_t ColumnSplatUndoneStreak() const noexcept { return columnSplatUndoneStreak_.load(std::memory_order_acquire); }
+    void LearnColumnSplatGrid(const xvk_columns::KnownGrid& g) noexcept;
+    uint64_t ExtendColumnSplatClear(xvk_columns::BufferKey key, uint64_t range, uint32_t value, uint64_t resourceSize) noexcept;
+    xvk_columns::Decision CheckColumnSplat(const xvk_columns::SplatCheckInput& in) const noexcept;
+    void NoteColumnSplatEmitted(uint32_t w, uint32_t h) noexcept;
+    void NoteColumnSplatStock(const char* reason) noexcept;
+    void NoteColumnSplatConsumed() noexcept;
+    void NoteColumnSplatUndone(const char* reason) noexcept;
+    void MarkDeviceColumnarBuffer(VkBuffer buffer) noexcept;
+    void ClearDeviceColumnarBuffer(VkBuffer buffer) noexcept;
+    bool IsDeviceColumnarBuffer(VkBuffer buffer) const noexcept;
+    void DisableColumnSplatStaleRead() noexcept;
+    ColumnSplatStats GetColumnSplatStats() const;
     void MarkOpticalStaleImages(const VkImage images[4]);
     void ClearOpticalStaleImage(VkImage image) noexcept;
     bool IsOpticalStaleImage(VkImage image) const noexcept;
@@ -1213,6 +1260,24 @@ private:
     mutable std::mutex fastNetworksMutex_;
     bool fastNetworksLastActive_ = false;
     std::string fastNetworksLastReason_ = "off_in_menu";
+    std::atomic<bool> columnSplatEnabled_{false};
+    std::atomic<bool> columnSplatSuspended_{false};
+    std::atomic<bool> columnSplatStaleDisabled_{false};
+    std::atomic<bool> columnSplatMapReady_{false};
+    std::atomic<uint32_t> columnSplatUndoneStreak_{0};
+    std::atomic<uint64_t> columnSplatUndoneTotal_{0};
+    std::atomic<uint64_t> columnSplatCount_{0};
+    std::atomic<uint64_t> columnSplatStockCount_{0};
+    std::atomic<uint32_t> columnSplatGridW_{0};
+    std::atomic<uint32_t> columnSplatGridH_{0};
+    mutable std::mutex columnSplatMutex_;
+    xvk_columns::KnownGridTable columnKnownGrids_{};
+    std::unordered_set<uint64_t> deviceColumnarBuffers_;
+    std::string columnSplatLastUndo_;
+    std::string columnSplatLastReason_ = "off";
+    bool columnSplatLoggedEnabled_ = false;
+    bool columnSplatLoggedClear_ = false;
+    bool columnSplatLoggedUndoneCap_ = false;
 
     // vkprov.1: recorded mode. One queue-less slot carries the progress timeline; each ended recording is an epoch
     // whose event, set by the GPU at the end of the caller's command buffer, moves the timeline to its value.

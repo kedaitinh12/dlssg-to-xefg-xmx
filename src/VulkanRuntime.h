@@ -140,6 +140,19 @@ namespace VulkanRuntime
 	void SetSkipWaitsMeasureSuspended(bool off) noexcept;
 	void SetFastNetworksMeasureSuspended(bool off) noexcept;
 	bool AreFastNetworksReadyForMeasure() noexcept;
+	struct ColumnSplatStatus
+	{
+		bool active = false;
+		std::string reason = "off";
+		uint32_t gridW = 0;
+		uint32_t gridH = 0;
+		uint64_t splats = 0;
+		uint64_t stock = 0;
+		uint64_t undone = 0;
+		std::string lastUndo;
+	};
+	ColumnSplatStatus GetColumnSplatStatus();
+	void SetColumnSplatMeasureSuspended(bool off) noexcept;
 	bool HasStockWarpFallback() noexcept;
 	bool IsXvkDevice(ID3D12Device* device) noexcept;
 } // namespace VulkanRuntime

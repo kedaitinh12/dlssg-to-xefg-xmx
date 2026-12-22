@@ -64,6 +64,7 @@ namespace Plugin
 		std::atomic_bool skipWaits = false;
 		// W2: Fast RDNA 2 1440p DP4A Vulkan network kernels (6 kernels, Medium size). Off by default.
 		std::atomic_bool fastNetworks = false;
+		std::atomic_bool columnSplat = false;
 		// Native D3D12 WMMA tri-state (-1 = Auto [RDNA 4 ON, RDNA 3 opt-in OFF], 0 = Off, 1 = On)
 		std::atomic_int32_t d3d12NativeWmmaMode = -1;
 		// D3D12->Vulkan WMMA queue family preference (requires game restart; overridden by XEFG_D3D12_VULKAN_WMMA_GFX_QUEUE):
