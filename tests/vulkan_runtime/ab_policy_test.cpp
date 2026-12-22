@@ -12,6 +12,7 @@
 #include "Timing/AbPolicy.h"
 
 #include <cstdio>
+#include <random>
 #include <set>
 #include <string>
 #include <vector>
@@ -463,6 +464,399 @@ int main()
 		CHECK(latchCfg.hotSets[sStock.activeSetIndex].route == AbRoute::Stock);
 		const auto sStockGen2 = NextState(st, latchCfg, false, true);
 		CHECK(sStockGen2.activeSetIndex == sStock.activeSetIndex);
+	}
+
+
+	// 10. M1-1: ABBA schedule (off-on-on-off) and 4-frame warmup exclusion
+	{
+		FeatureMeasure fm;
+		fm.Start({ { "overlap", false, "", "" } }, /*delaySec=*/0u, /*expectGpuDrain=*/false);
+		CHECK(fm.IsRunning());
+
+		std::vector<bool> blockStates;
+		uint64_t tNs = 1000000000ull;
+		uint64_t frameId = 1u;
+		bool prevSuspend = true;
+		uint32_t runLen = 0u;
+
+		// Feed 32 blocks * 20 frames + 1 closing frame, injecting huge 50ms intervals ONLY during warmup frames
+		// to verify warmup frames are excluded from block averages.
+		for (uint32_t i = 0; i < 32u * 20u + 1u && fm.IsRunning(); ++i)
+		{
+			FeatureFrameInfo info{};
+			info.realFrameId = frameId++;
+			info.mult = 2u;
+			info.width = 2560u;
+			info.height = 1440u;
+			const auto step = fm.OnRealFrame(tNs, info);
+			if (i < 32u * 20u)
+			{
+				const uint32_t inBlock = i % 20u;
+				if (inBlock == 0u)
+					blockStates.push_back(!step.suspendActiveFeature); // true=on, false=off
+				else
+					CHECK(step.suspendActiveFeature == prevSuspend);
+				prevSuspend = step.suspendActiveFeature;
+				++runLen;
+				// Warmup frames (0..3) get 40ms; measured frames (4..19) get 14ms (off) or 12ms (on)
+				const double dtMs = (inBlock < 4u) ? 40.0 : (step.suspendActiveFeature ? 14.0 : 12.0);
+				tNs += static_cast<uint64_t>(dtMs * 1e6);
+			}
+			else
+			{
+				tNs += 12000000ull;
+			}
+		}
+		CHECK(!fm.IsRunning());
+		CHECK(blockStates.size() == 32u);
+		// Verify exact off, on, on, off repeating 8 rounds
+		for (size_t r = 0; r < 8u && r * 4u + 3u < blockStates.size(); ++r)
+		{
+			CHECK(blockStates[r * 4u + 0u] == false);
+			CHECK(blockStates[r * 4u + 1u] == true);
+			CHECK(blockStates[r * 4u + 2u] == true);
+			CHECK(blockStates[r * 4u + 3u] == false);
+		}
+		CHECK(fm.Results().size() == 1u);
+		if (!fm.Results().empty())
+		{
+			const auto& r = fm.Results()[0];
+			CHECK(r.status == "ok");
+			CHECK(r.pairs == 16u);
+			// Warmup 40ms must NOT pollute 14ms/12ms averages
+			CHECK(std::fabs(r.offMs - 14.0) < 0.01);
+			CHECK(std::fabs(r.onMs - 12.0) < 0.01);
+			CHECK(std::fabs(r.deltaMs - (-2.0)) < 0.01);
+			CHECK(std::string(FeatureVerdict(r)) == "faster");
+		}
+	}
+
+	// 11. M1-2: Synthetic data with known effect (-1.2 ms) and noise -> within 3*stderr and correct sign
+	{
+		std::mt19937 rng(42u);
+		std::normal_distribution<double> noise(0.0, 0.35);
+		FeatureMeasure fm;
+		fm.Start({ { "overlap", false, "", "" } }, 0u, false);
+		uint64_t tNs = 1000000000ull;
+		uint64_t frameId = 1u;
+		for (uint32_t i = 0; i < 1000u && fm.IsRunning(); ++i)
+		{
+			FeatureFrameInfo info{};
+			info.realFrameId = frameId++;
+			info.mult = 2u; info.width = 1920u; info.height = 1080u;
+			const auto step = fm.OnRealFrame(tNs, info);
+			const double baseMs = step.suspendActiveFeature ? 15.0 : 13.8; // true delta = -1.2 ms
+			const double dtMs = std::max(1.0, baseMs + noise(rng));
+			tNs += static_cast<uint64_t>(dtMs * 1e6);
+		}
+		CHECK(!fm.IsRunning());
+		CHECK(fm.Results().size() == 1u);
+		if (!fm.Results().empty())
+		{
+			const auto& r = fm.Results()[0];
+			CHECK(r.status == "ok");
+			CHECK(r.deltaMs < 0.0);
+			CHECK(r.stderrMs > 0.0);
+			CHECK(std::fabs(r.deltaMs - (-1.2)) <= 3.0 * r.stderrMs);
+			CHECK(std::string(FeatureVerdict(r)) == "faster");
+		}
+	}
+
+	// 12. M1-3: Strong linear drift with zero true effect -> ABBA cancels drift
+	{
+		FeatureMeasure fm;
+		fm.Start({ { "overlap", false, "", "" } }, 0u, false);
+		uint64_t tNs = 1000000000ull;
+		uint64_t frameId = 1u;
+		const double driftPerFrameMs = 0.015; // +9.6 ms total drift over 640 frames
+		for (uint32_t i = 0; i < 1000u && fm.IsRunning(); ++i)
+		{
+			FeatureFrameInfo info{};
+			info.realFrameId = frameId++;
+			info.mult = 2u; info.width = 1920u; info.height = 1080u;
+			(void)fm.OnRealFrame(tNs, info);
+			const double dtMs = 12.0 + driftPerFrameMs * static_cast<double>(i);
+			tNs += static_cast<uint64_t>(dtMs * 1e6);
+		}
+		CHECK(!fm.IsRunning());
+		CHECK(fm.Results().size() == 1u);
+		if (!fm.Results().empty())
+		{
+			const auto& r = fm.Results()[0];
+			CHECK(r.status == "ok");
+			const double totalDrift = driftPerFrameMs * 640.0;
+			CHECK(std::fabs(r.deltaMs) < totalDrift * 0.02); // virtually zero (<2% of drift)
+			CHECK(std::string(FeatureVerdict(r)) == "no measurable change");
+		}
+	}
+
+	// 13. M1-4: 1000 null seeds -> false positive rate <= 10%
+	{
+		uint32_t falsePositives = 0u;
+		for (uint32_t seed = 1u; seed <= 1000u; ++seed)
+		{
+			std::mt19937 rng(seed);
+			std::normal_distribution<double> noise(0.0, 0.5);
+			FeatureMeasure fm;
+			fm.Start({ { "overlap", false, "", "" } }, 0u, false);
+			uint64_t tNs = 1000000000ull;
+			uint64_t frameId = 1u;
+			for (uint32_t i = 0; i < 800u && fm.IsRunning(); ++i)
+			{
+				FeatureFrameInfo info{};
+				info.realFrameId = frameId++;
+				info.mult = 2u; info.width = 1920u; info.height = 1080u;
+				(void)fm.OnRealFrame(tNs, info);
+				const double dtMs = std::max(1.0, 14.0 + noise(rng));
+				tNs += static_cast<uint64_t>(dtMs * 1e6);
+			}
+			if (!fm.Results().empty())
+			{
+				const std::string v = FeatureVerdict(fm.Results()[0]);
+				if (v == "faster" || v == "slower")
+					++falsePositives;
+			}
+		}
+		CHECK(falsePositives <= 100u); // <= 10%
+	}
+
+	// 14. M1-5: Outliers (>250ms or >3x median), pair retry, and exceeding max retries (4)
+	{
+		// 5a: Single outlier in a block -> dropped, block still valid (<=4 dropped)
+		{
+			FeatureMeasure fm;
+			fm.Start({ { "overlap", false, "", "" } }, 0u, false);
+			uint64_t tNs = 1000000000ull;
+			uint64_t frameId = 1u;
+			for (uint32_t i = 0; i < 800u && fm.IsRunning(); ++i)
+			{
+				FeatureFrameInfo info{};
+				info.realFrameId = frameId++;
+				info.mult = 2u; info.width = 1920u; info.height = 1080u;
+				const auto step = fm.OnRealFrame(tNs, info);
+				double dtMs = step.suspendActiveFeature ? 14.0 : 12.0;
+				if (i == 6u) dtMs = 300.0;      // >250ms outlier
+				if (i == 26u) dtMs = 50.0;      // >3x median (3*12=36) outlier
+				tNs += static_cast<uint64_t>(dtMs * 1e6);
+			}
+			CHECK(!fm.IsRunning());
+			CHECK(fm.Results().size() == 1u && fm.Results()[0].status == "ok");
+			CHECK(std::fabs(fm.Results()[0].deltaMs - (-2.0)) < 0.05);
+		}
+		// 5b: Block with 5 outliers (>4) triggers pair retry and still completes with 16 pairs
+		{
+			FeatureMeasure fm;
+			fm.Start({ { "overlap", false, "", "" } }, 0u, false);
+			uint64_t tNs = 1000000000ull;
+			uint64_t frameId = 1u;
+			uint32_t framesUsed = 0u;
+			for (uint32_t i = 0; i < 1200u && fm.IsRunning(); ++i)
+			{
+				FeatureFrameInfo info{};
+				info.realFrameId = frameId++;
+				info.mult = 2u; info.width = 1920u; info.height = 1080u;
+				const auto step = fm.OnRealFrame(tNs, info);
+				double dtMs = step.suspendActiveFeature ? 14.0 : 12.0;
+				// Inject 5 outliers in block 0 measured frames (i = 4..8) -> pair 0 retried
+				if (i >= 4u && i <= 8u) dtMs = 300.0;
+				tNs += static_cast<uint64_t>(dtMs * 1e6);
+				++framesUsed;
+			}
+			CHECK(!fm.IsRunning());
+			CHECK(framesUsed > 641u); // needed extra frames to re-measure the dropped pair
+			CHECK(fm.Results().size() == 1u && fm.Results()[0].status == "ok");
+			CHECK(fm.Results()[0].pairs == 16u);
+		}
+		// 5c: Exceeding max 4 pair retries aborts feature cleanly
+		{
+			FeatureMeasure fm;
+			fm.Start({ { "overlap", false, "", "" } }, 0u, false);
+			uint64_t tNs = 1000000000ull;
+			uint64_t frameId = 1u;
+			for (uint32_t i = 0; i < 1500u && fm.IsRunning(); ++i)
+			{
+				FeatureFrameInfo info{};
+				info.realFrameId = frameId++;
+				info.mult = 2u; info.width = 1920u; info.height = 1080u;
+				(void)fm.OnRealFrame(tNs, info);
+				// Every block has 5 outliers in its measured frames -> every pair fails
+				const uint32_t inBlock = i % 20u;
+				const double dtMs = (inBlock >= 4u && inBlock <= 8u) ? 300.0 : 12.0;
+				tNs += static_cast<uint64_t>(dtMs * 1e6);
+			}
+			CHECK(!fm.IsRunning());
+			CHECK(fm.Results().size() == 1u);
+			CHECK(fm.Results()[0].status == "aborted");
+			CHECK(fm.Results()[0].reason == "retest_limit");
+		}
+	}
+
+	// 15. M1-6: MFG change, resetHistory, context recreate (Abort), feature became_unavailable -> always ends suspend=false
+	{
+		// 6a: resetHistory & mult change mid-block discard block and retry, still finishing ok
+		{
+			FeatureMeasure fm;
+			fm.Start({ { "overlap", false, "", "" } }, 0u, false);
+			uint64_t tNs = 1000000000ull;
+			uint64_t frameId = 1u;
+			bool lastSuspend = true;
+			for (uint32_t i = 0; i < 1200u && fm.IsRunning(); ++i)
+			{
+				FeatureFrameInfo info{};
+				info.realFrameId = frameId++;
+				info.mult = (i < 30u) ? 2u : 3u; // mult change at frame 30
+				info.width = 1920u; info.height = 1080u;
+				info.resetHistory = (i == 10u);
+				const auto step = fm.OnRealFrame(tNs, info);
+				lastSuspend = step.suspendActiveFeature;
+				tNs += static_cast<uint64_t>((step.suspendActiveFeature ? 14.0 : 12.0) * 1e6);
+			}
+			CHECK(!fm.IsRunning());
+			CHECK(!lastSuspend);
+			CHECK(fm.Results().size() == 1u && fm.Results()[0].status == "ok");
+		}
+		// 6b: feature becomes unavailable mid-run -> became_unavailable, moves to next feature, ends suspend=false
+		{
+			FeatureMeasure fm;
+			fm.Start({
+				{ "optical_compose", false, "", "" },
+				{ "overlap", false, "", "" },
+			}, 0u, false);
+			uint64_t tNs = 1000000000ull;
+			uint64_t frameId = 1u;
+			bool lastSuspend = true;
+			for (uint32_t i = 0; i < 1200u && fm.IsRunning(); ++i)
+			{
+				FeatureFrameInfo info{};
+				info.realFrameId = frameId++;
+				info.mult = 2u; info.width = 1920u; info.height = 1080u;
+				if (i == 15u)
+				{
+					info.featureStillAvailable = false;
+					info.unavailableReason = "stale_read";
+				}
+				const auto step = fm.OnRealFrame(tNs, info);
+				lastSuspend = step.suspendActiveFeature;
+				tNs += static_cast<uint64_t>((step.suspendActiveFeature ? 14.0 : 12.0) * 1e6);
+			}
+			CHECK(!fm.IsRunning());
+			CHECK(!lastSuspend);
+			CHECK(fm.Results().size() == 2u);
+			CHECK(fm.Results()[0].name == "optical_compose" && fm.Results()[0].status == "became_unavailable");
+			CHECK(fm.Results()[0].reason == "stale_read");
+			CHECK(fm.Results()[1].name == "overlap" && fm.Results()[1].status == "ok");
+		}
+		// 6c: Abort("context_recreated")
+		{
+			FeatureMeasure fm;
+			fm.Start({ { "overlap", false, "", "" } }, 0u, false);
+			FeatureFrameInfo info{};
+			info.realFrameId = 1u; info.mult = 2u; info.width = 1920u; info.height = 1080u;
+			(void)fm.OnRealFrame(1000000000ull, info);
+			fm.Abort("context_recreated");
+			CHECK(!fm.IsRunning());
+			CHECK(fm.Results().size() == 1u);
+			CHECK(fm.Results()[0].status == "aborted" && fm.Results()[0].reason == "context_recreated");
+		}
+	}
+
+	// 16. M1-7: GPU samples arriving late, out-of-order (including during 16-frame drain), or absent
+	{
+		// 7a: Late & out-of-order GPU samples
+		{
+			FeatureMeasure fm;
+			fm.Start({ { "optical_compose", false, "", "" } }, 0u, /*expectGpuDrain=*/true);
+			uint64_t tNs = 1000000000ull;
+			uint64_t frameId = 1u;
+			std::vector<std::pair<uint64_t, double>> delayedGpu;
+			for (uint32_t i = 0; i < 800u && fm.IsRunning(); ++i)
+			{
+				FeatureFrameInfo info{};
+				info.realFrameId = frameId;
+				info.mult = 2u; info.width = 1920u; info.height = 1080u;
+				const auto step = fm.OnRealFrame(tNs, info);
+				const double gpuMs = step.suspendActiveFeature ? 2.50 : 2.10; // -0.40 ms
+				delayedGpu.emplace_back(frameId, gpuMs);
+				// Deliver 10 frames late, swapping pairs out of order
+				if (delayedGpu.size() >= 12u)
+				{
+					const size_t idx = delayedGpu.size() - 10u;
+					fm.OnGpuSample(delayedGpu[idx].first, delayedGpu[idx].second);
+					if (idx > 0u)
+						fm.OnGpuSample(delayedGpu[idx - 1u].first, delayedGpu[idx - 1u].second);
+				}
+				++frameId;
+				tNs += static_cast<uint64_t>((step.suspendActiveFeature ? 14.0 : 13.6) * 1e6);
+			}
+			CHECK(!fm.IsRunning());
+			CHECK(fm.Results().size() == 1u && fm.Results()[0].status == "ok");
+			CHECK(fm.Results()[0].hasGpu);
+			CHECK(std::fabs(fm.Results()[0].gpuDeltaMs - (-0.40)) < 0.02);
+		}
+		// 7b: No GPU samples -> hasGpu == false
+		{
+			FeatureMeasure fm;
+			fm.Start({ { "overlap", false, "", "" } }, 0u, false);
+			uint64_t tNs = 1000000000ull;
+			uint64_t frameId = 1u;
+			for (uint32_t i = 0; i < 800u && fm.IsRunning(); ++i)
+			{
+				FeatureFrameInfo info{};
+				info.realFrameId = frameId++;
+				info.mult = 2u; info.width = 1920u; info.height = 1080u;
+				(void)fm.OnRealFrame(tNs, info);
+				tNs += 14000000ull;
+			}
+			CHECK(!fm.IsRunning());
+			CHECK(fm.Results().size() == 1u && !fm.Results()[0].hasGpu);
+		}
+	}
+
+	// 17. M1-8: FPS cap detection (constant 16.667 ms +/- 0.05 ms in both states)
+	{
+		std::mt19937 rng(7u);
+		std::normal_distribution<double> tinyJitter(0.0, 0.04);
+		FeatureMeasure fm;
+		fm.Start({ { "overlap", false, "", "" } }, 0u, false);
+		uint64_t tNs = 1000000000ull;
+		uint64_t frameId = 1u;
+		for (uint32_t i = 0; i < 800u && fm.IsRunning(); ++i)
+		{
+			FeatureFrameInfo info{};
+			info.realFrameId = frameId++;
+			info.mult = 2u; info.width = 1920u; info.height = 1080u;
+			(void)fm.OnRealFrame(tNs, info);
+			tNs += static_cast<uint64_t>((16.667 + tinyJitter(rng)) * 1e6);
+		}
+		CHECK(!fm.IsRunning());
+		CHECK(fm.Results().size() == 1u);
+		CHECK(fm.Results()[0].possibleFpsCap);
+		const std::string line = FormatFeatureResultLine(fm.Results()[0]);
+		CHECK(line.find("fps_cap=1") != std::string::npos);
+	}
+
+	// 18. M1-9: ParseFeatureMeasureConfig (unknown names, duplicates, all, delay out of 0..600)
+	{
+		const auto c1 = ParseFeatureMeasureConfig("features=overlap,bogus,overlap,optical_compose\ndelay=20\n");
+		CHECK(c1.valid);
+		CHECK(c1.features.size() == 2u);
+		CHECK(c1.features[0] == "overlap" && c1.features[1] == "optical_compose");
+		CHECK(c1.unknownFeatures.size() == 1u && c1.unknownFeatures[0] == "bogus");
+		CHECK(c1.delaySec == 20u && !c1.delayClamped);
+
+		const auto cAll = ParseFeatureMeasureConfig("features=all\ndelay=999\n");
+		CHECK(cAll.valid);
+		CHECK(cAll.features.size() == 3u);
+		CHECK(cAll.HasFeature("overlap") && cAll.HasFeature("optical_compose") && cAll.HasFeature("rewritten_warp"));
+		CHECK(cAll.delaySec == 600u && cAll.delayClamped);
+
+		const auto cNeg = ParseFeatureMeasureConfig("features=overlap\ndelay=-5\n");
+		CHECK(cNeg.valid);
+		CHECK(cNeg.delaySec == 0u && cNeg.delayClamped);
+
+		const auto cBad = ParseFeatureMeasureConfig("features=unknown_only\ndelay=10\n");
+		CHECK(!cBad.valid);
+		CHECK(cBad.unknownFeatures.size() == 1u);
 	}
 
 	std::printf("ab_policy_test: %d checks, %d failed\n", gChecks, gFailures);

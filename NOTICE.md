@@ -139,3 +139,8 @@ Fork arithmetic modifications in W1c (only two locations):
   or within 1/1023 of stock XeFG; on RDNA 2 hardware, a few pixels on high-contrast edges can
   differ by up to 4/1023. `DeltaComposeMapRounded` is verified bit-exact on llvmpipe (not claimed
   bit-exact on real GPU hardware).
+
+### M1 In-Game Feature Measurement (Delta-FG)
+- The M1 in-game per-feature A/B measurement design (`src/Timing/AbPolicy.h`, `tools/xefg_measure_test.bat`)
+  is derived in concept from **Delta-FG** (*Measure and save frames* and *Measure the FG overlap*,
+  Valarck82/Delta-FG Build 62, GPL-3.0).

@@ -759,4 +759,933 @@ inline std::string FormatAbPassesCsv(const std::vector<AbPassStats>& passes)
 	return out;
 }
 
+// ---- M1: Per-feature in-game A/B measurement (CPU real-frame interval + optional GPU ms) ----
+// Derived in concept from Delta-FG "Measure and save frames" / "Measure the FG overlap" (GPL-3.0).
+// Reuses AbState, NextState, and BuildAbbaOrder with 2 sets (0=off, 1=on), frames=16, warmup=4.
+
+inline constexpr uint32_t kFeatureMeasureWarmupFrames = 4u;
+inline constexpr uint32_t kFeatureMeasureBlockFrames = 16u;
+inline constexpr uint32_t kFeatureMeasureTargetPairs = 16u;
+inline constexpr uint32_t kFeatureMeasureMaxPairRetries = 4u;
+inline constexpr uint32_t kFeatureMeasureMaxDroppedPerBlock = 4u;
+inline constexpr uint32_t kFeatureMeasureGpuDrainFrames = 16u;
+inline constexpr double kFeatureMeasureOutlierMaxMs = 250.0;
+inline constexpr double kFeatureMeasureOutlierMedianFactor = 3.0;
+inline constexpr uint32_t kFeatureMeasureDefaultDelaySec = 20u;
+inline constexpr uint32_t kFeatureMeasureMaxDelaySec = 600u;
+
+inline constexpr std::array<std::string_view, 3> kKnownMeasureFeatures = {
+	"overlap",
+	"optical_compose",
+	"rewritten_warp",
+};
+
+inline bool IsKnownMeasureFeature(std::string_view name) noexcept
+{
+	for (std::string_view k : kKnownMeasureFeatures)
+	{
+		if (k == name)
+			return true;
+	}
+	return false;
+}
+
+struct FeatureMeasureConfig
+{
+	std::vector<std::string> features;
+	std::vector<std::string> unknownFeatures;
+	uint32_t delaySec{ kFeatureMeasureDefaultDelaySec };
+	bool delayClamped{ false };
+	bool valid{ false };
+
+	bool HasFeature(std::string_view name) const noexcept
+	{
+		for (const auto& f : features)
+		{
+			if (f == name)
+				return true;
+		}
+		return false;
+	}
+};
+
+inline FeatureMeasureConfig ParseFeatureMeasureConfig(std::string_view text)
+{
+	FeatureMeasureConfig cfg{};
+	auto addFeature = [&](std::string_view raw) {
+		std::string name = TrimAscii(raw);
+		for (char& c : name)
+		{
+			if (c >= 'A' && c <= 'Z')
+				c = static_cast<char>(c - 'A' + 'a');
+		}
+		if (name.empty())
+			return;
+		if (name == "all")
+		{
+			for (std::string_view known : kKnownMeasureFeatures)
+			{
+				if (!cfg.HasFeature(known))
+					cfg.features.emplace_back(known);
+			}
+			return;
+		}
+		if (!IsKnownMeasureFeature(name))
+		{
+			cfg.unknownFeatures.push_back(std::move(name));
+			return;
+		}
+		if (!cfg.HasFeature(name))
+			cfg.features.push_back(std::move(name));
+	};
+
+	size_t pos = 0u;
+	while (pos < text.size())
+	{
+		size_t nl = text.find('\n', pos);
+		if (nl == std::string_view::npos)
+			nl = text.size();
+		std::string line = TrimAscii(text.substr(pos, nl - pos));
+		pos = (nl < text.size()) ? (nl + 1u) : text.size();
+		if (line.empty() || line[0] == '#' || line[0] == ';')
+			continue;
+
+		const size_t eq = line.find('=');
+		if (eq == std::string::npos)
+			continue;
+		std::string key = TrimAscii(std::string_view(line).substr(0, eq));
+		for (char& c : key)
+		{
+			if (c >= 'A' && c <= 'Z')
+				c = static_cast<char>(c - 'A' + 'a');
+		}
+		const std::string val = TrimAscii(std::string_view(line).substr(eq + 1u));
+		if (key == "features")
+		{
+			size_t start = 0u;
+			while (start <= val.size())
+			{
+				size_t comma = val.find(',', start);
+				if (comma == std::string::npos)
+					comma = val.size();
+				addFeature(std::string_view(val).substr(start, comma - start));
+				if (comma >= val.size())
+					break;
+				start = comma + 1u;
+			}
+		}
+		else if (key == "delay")
+		{
+			if (!val.empty() && val[0] == '-')
+			{
+				cfg.delaySec = 0u;
+				cfg.delayClamped = true;
+			}
+			else
+			{
+				uint32_t parsed = 0u;
+				if (ParseU32Strict(val, parsed))
+				{
+					if (parsed > kFeatureMeasureMaxDelaySec)
+					{
+						cfg.delaySec = kFeatureMeasureMaxDelaySec;
+						cfg.delayClamped = true;
+					}
+					else
+					{
+						cfg.delaySec = parsed;
+					}
+				}
+				else
+				{
+					cfg.delaySec = kFeatureMeasureDefaultDelaySec;
+					cfg.delayClamped = true;
+				}
+			}
+		}
+	}
+
+	cfg.valid = !cfg.features.empty();
+	return cfg;
+}
+
+struct FeatureBlock
+{
+	bool on{ false };
+	double intervalMs{ 0.0 };
+	double gpuMs{ 0.0 };
+	bool hasGpu{ false };
+	uint32_t samples{ 0u };
+	uint32_t dropped{ 0u };
+};
+
+struct FeatureResult
+{
+	std::string name;
+	double offMs{ 0.0 };
+	double onMs{ 0.0 };
+	double deltaMs{ 0.0 };
+	double stderrMs{ 0.0 };
+	double gpuOffMs{ 0.0 };
+	double gpuOnMs{ 0.0 };
+	double gpuDeltaMs{ 0.0 };
+	double gpuStderrMs{ 0.0 };
+	bool hasGpu{ false };
+	uint32_t pairs{ 0u };
+	bool possibleFpsCap{ false };
+	std::string status; // "ok", "skipped", "became_unavailable", "aborted"
+	std::string reason;
+	std::string note;
+};
+
+struct FeatureFrameInfo
+{
+	uint64_t realFrameId{ 0u };
+	uint32_t mult{ 0u };
+	uint32_t width{ 0u };
+	uint32_t height{ 0u };
+	bool resetHistory{ false };
+	bool fgActive{ true };
+	bool featureStillAvailable{ true };
+	std::string unavailableReason;
+};
+
+struct FeatureMeasureStep
+{
+	bool running{ false };
+	bool inDelay{ false };
+	bool suspendActiveFeature{ false };
+	std::string activeFeature;
+	bool featureCompleted{ false };
+	bool allCompleted{ false };
+	double progress01{ 0.0 };
+	double delayRemainingSec{ 0.0 };
+};
+
+inline const char* FeatureVerdict(const FeatureResult& r) noexcept
+{
+	if (r.status != "ok" || r.pairs < 2u)
+		return "no measurable change";
+	if (std::fabs(r.deltaMs) > 2.0 * r.stderrMs)
+		return (r.deltaMs < 0.0) ? "faster" : "slower";
+	return "no measurable change";
+}
+
+inline const char* FeatureVerdictToken(const FeatureResult& r) noexcept
+{
+	if (r.status != "ok" || r.pairs < 2u)
+		return "no_measurable_change";
+	if (std::fabs(r.deltaMs) > 2.0 * r.stderrMs)
+		return (r.deltaMs < 0.0) ? "faster" : "slower";
+	return "no_measurable_change";
+}
+
+inline std::string SanitizeMeasureToken(std::string_view s)
+{
+	std::string out;
+	out.reserve(s.size());
+	for (char c : s)
+	{
+		if (c == '\r' || c == '\n' || c == '\t')
+			out.push_back(' ');
+		else if (c == ' ')
+			out.push_back('_');
+		else
+			out.push_back(c);
+	}
+	return out.empty() ? std::string("unknown") : out;
+}
+
+inline std::string FormatFeatureMeasureHeader(
+	std::string_view build, std::string_view gpu, std::string_view driver,
+	std::string_view route, uint32_t mult, uint32_t width, uint32_t height)
+{
+	char buf[512]{};
+	std::snprintf(buf, sizeof(buf),
+		"build=%s gpu=%s driver=%s route=%s mult=%ux size=%ux%u\n",
+		SanitizeMeasureToken(build).c_str(),
+		SanitizeMeasureToken(gpu).c_str(),
+		SanitizeMeasureToken(driver).c_str(),
+		SanitizeMeasureToken(route).c_str(),
+		mult, width, height);
+	return std::string(buf);
+}
+
+inline std::string FormatFeatureResultLine(const FeatureResult& r)
+{
+	std::string out = "feature=" + SanitizeMeasureToken(r.name) + " status=" + SanitizeMeasureToken(r.status);
+	if (r.status == "ok")
+	{
+		char buf[384]{};
+		std::snprintf(buf, sizeof(buf),
+			" pairs=%u off_ms=%.3f on_ms=%.3f delta_ms=%+.3f stderr_ms=%.3f verdict=%s fps_cap=%u",
+			r.pairs, r.offMs, r.onMs, r.deltaMs, r.stderrMs,
+			FeatureVerdictToken(r), r.possibleFpsCap ? 1u : 0u);
+		out += buf;
+		if (r.hasGpu)
+		{
+			char gbuf[256]{};
+			std::snprintf(gbuf, sizeof(gbuf),
+				" gpu_off_ms=%.3f gpu_on_ms=%.3f gpu_delta_ms=%+.3f gpu_stderr_ms=%.3f",
+				r.gpuOffMs, r.gpuOnMs, r.gpuDeltaMs, r.gpuStderrMs);
+			out += gbuf;
+		}
+		if (!r.note.empty())
+			out += " note=" + SanitizeMeasureToken(r.note);
+	}
+	else
+	{
+		if (!r.reason.empty())
+			out += " reason=" + SanitizeMeasureToken(r.reason);
+		if (!r.note.empty())
+			out += " note=" + SanitizeMeasureToken(r.note);
+	}
+	out.push_back('\n');
+	return out;
+}
+
+class FeatureMeasure
+{
+public:
+	struct FeatureQueueItem
+	{
+		std::string name;
+		bool skipped{ false };
+		std::string skipReason;
+		std::string note;
+	};
+
+	void Reset()
+	{
+		running_ = false;
+		inDelay_ = false;
+		delayStartNs_ = 0u;
+		delaySec_ = 0u;
+		queue_.clear();
+		results_.clear();
+		currentIdx_ = 0u;
+		abCfg_ = {};
+		abState_ = {};
+		activePairs_.clear();
+		pendingFirstBlock_ = {};
+		hasPendingFirstBlock_ = false;
+		currentBlock_ = {};
+		currentBlockToken_ = 0u;
+		pairRetries_ = 0u;
+		drainingGpu_ = false;
+		gpuDrainRemaining_ = 0u;
+		hasPrevFrame_ = false;
+		prevFrameQpcNs_ = 0u;
+		prevFrameCounting_ = false;
+		prevFrameBlockToken_ = 0u;
+		hasRefGeom_ = false;
+		refMult_ = 0u;
+		refWidth_ = 0u;
+		refHeight_ = 0u;
+		frameIdToBlock_.clear();
+	}
+
+	void Start(std::vector<FeatureQueueItem> items, uint32_t delaySec = 0u, bool expectGpuDrain = true)
+	{
+		Reset();
+		queue_ = std::move(items);
+		delaySec_ = delaySec;
+		expectGpuDrain_ = expectGpuDrain;
+		if (queue_.empty())
+			return;
+
+		// Build 2-set ABBA AbConfig reusing AbState / NextState / BuildAbbaOrder.
+		abCfg_ = {};
+		abCfg_.valid = true;
+		abCfg_.frames = kFeatureMeasureBlockFrames;
+		abCfg_.warmup = kFeatureMeasureWarmupFrames;
+		abCfg_.delay = 0u;
+		abCfg_.passes = false;
+		AbSet sOff{};
+		sOff.name = "off";
+		AbSet sOn{};
+		sOn.name = "on";
+		abCfg_.hotSets.push_back(std::move(sOff));
+		abCfg_.hotSets.push_back(std::move(sOn));
+
+		running_ = true;
+		inDelay_ = (delaySec_ > 0u);
+		AdvancePastSkipped();
+		if (currentIdx_ >= queue_.size())
+		{
+			running_ = false;
+			inDelay_ = false;
+			return;
+		}
+		InitCurrentFeature();
+	}
+
+	bool IsRunning() const noexcept { return running_; }
+	const std::vector<FeatureResult>& Results() const noexcept { return results_; }
+
+	FeatureMeasureStep OnRealFrame(uint64_t qpcNs, const FeatureFrameInfo& info)
+	{
+		FeatureMeasureStep step{};
+		if (!running_ || currentIdx_ >= queue_.size())
+			return step;
+
+		step.running = true;
+		step.activeFeature = queue_[currentIdx_].name;
+
+		// Handle initial delay countdown from first real frame.
+		if (inDelay_)
+		{
+			if (delayStartNs_ == 0u)
+				delayStartNs_ = qpcNs;
+			const uint64_t elapsedNs = (qpcNs >= delayStartNs_) ? (qpcNs - delayStartNs_) : 0u;
+			const uint64_t targetNs = static_cast<uint64_t>(delaySec_) * 1000000000ull;
+			if (elapsedNs < targetNs)
+			{
+				step.inDelay = true;
+				step.suspendActiveFeature = false;
+				step.delayRemainingSec = static_cast<double>(targetNs - elapsedNs) / 1e9;
+				step.progress01 = ComputeProgress();
+				return step;
+			}
+			inDelay_ = false;
+		}
+
+		// Check if feature became unavailable mid-run.
+		if (!drainingGpu_ && !info.featureStillAvailable)
+		{
+			FeatureResult r{};
+			r.name = queue_[currentIdx_].name;
+			r.status = "became_unavailable";
+			r.reason = info.unavailableReason.empty() ? "unavailable" : info.unavailableReason;
+			r.note = queue_[currentIdx_].note;
+			results_.push_back(std::move(r));
+			step.featureCompleted = true;
+			step.suspendActiveFeature = false;
+			MoveToNextFeature(step);
+			step.progress01 = ComputeProgress();
+			return step;
+		}
+
+		// Handle GPU drain phase after final block of current feature.
+		if (drainingGpu_)
+		{
+			// Still close the very last frame's CPU interval if it was pending.
+			if (hasPrevFrame_ && prevFrameCounting_ && prevFrameBlockToken_ == currentBlock_.token &&
+				!IsDisruption(info))
+			{
+				const double dtMs = (qpcNs >= prevFrameQpcNs_)
+					? (static_cast<double>(qpcNs - prevFrameQpcNs_) / 1e6)
+					: 0.0;
+				currentBlock_.rawIntervals.push_back(dtMs);
+				FinishCurrentBlock();
+			}
+			hasPrevFrame_ = false;
+			prevFrameCounting_ = false;
+
+			if (gpuDrainRemaining_ > 0u)
+				--gpuDrainRemaining_;
+
+			if (gpuDrainRemaining_ == 0u)
+			{
+				FinalizeCurrentFeatureOk();
+				step.featureCompleted = true;
+				step.suspendActiveFeature = false;
+				MoveToNextFeature(step);
+				step.progress01 = ComputeProgress();
+				return step;
+			}
+
+			step.suspendActiveFeature = false;
+			step.progress01 = ComputeProgress();
+			return step;
+		}
+
+		// Check disruptive events: resetHistory, MFG mult/res change, FG inactive.
+		if (IsDisruption(info))
+		{
+			if (info.fgActive && info.mult > 0u && info.width > 0u && info.height > 0u)
+			{
+				hasRefGeom_ = true;
+				refMult_ = info.mult;
+				refWidth_ = info.width;
+				refHeight_ = info.height;
+			}
+			DiscardCurrentBlockAndRetry();
+			hasPrevFrame_ = false;
+			prevFrameCounting_ = false;
+			step.suspendActiveFeature = (abState_.schedule[abState_.schedulePos] == 0u);
+			step.progress01 = ComputeProgress();
+			return step;
+		}
+
+		if (!hasRefGeom_ && info.mult > 0u && info.width > 0u && info.height > 0u)
+		{
+			hasRefGeom_ = true;
+			refMult_ = info.mult;
+			refWidth_ = info.width;
+			refHeight_ = info.height;
+		}
+
+		// Attribute interval (prev -> now) to previous real frame.
+		if (hasPrevFrame_ && prevFrameCounting_ && prevFrameBlockToken_ == currentBlock_.token)
+		{
+			const double dtMs = (qpcNs >= prevFrameQpcNs_)
+				? (static_cast<double>(qpcNs - prevFrameQpcNs_) / 1e6)
+				: 0.0;
+			currentBlock_.rawIntervals.push_back(dtMs);
+			if (currentBlock_.rawIntervals.size() >= kFeatureMeasureBlockFrames)
+			{
+				FinishCurrentBlock();
+				if (pairRetries_ > kFeatureMeasureMaxPairRetries)
+				{
+					FeatureResult r{};
+					r.name = queue_[currentIdx_].name;
+					r.status = "aborted";
+					r.reason = "retest_limit";
+					r.note = queue_[currentIdx_].note;
+					results_.push_back(std::move(r));
+					step.featureCompleted = true;
+					step.suspendActiveFeature = false;
+					MoveToNextFeature(step);
+					step.progress01 = ComputeProgress();
+					return step;
+				}
+				if (activePairs_.size() >= kFeatureMeasureTargetPairs)
+				{
+					if (expectGpuDrain_ && kFeatureMeasureGpuDrainFrames > 0u)
+					{
+						drainingGpu_ = true;
+						gpuDrainRemaining_ = kFeatureMeasureGpuDrainFrames;
+						hasPrevFrame_ = false;
+						prevFrameCounting_ = false;
+						step.suspendActiveFeature = false;
+						step.progress01 = ComputeProgress();
+						return step;
+					}
+					FinalizeCurrentFeatureOk();
+					step.featureCompleted = true;
+					step.suspendActiveFeature = false;
+					MoveToNextFeature(step);
+					step.progress01 = ComputeProgress();
+					return step;
+				}
+			}
+		}
+
+		// Advance ABBA state machine for this real frame.
+		const AbStepResult ab = NextState(abState_, abCfg_, /*isPairStart=*/true, /*activeSetReady=*/true);
+		const bool isOn = (ab.activeSetIndex == 1u);
+		if (ab.counting)
+		{
+			if (!currentBlock_.active)
+			{
+				currentBlock_ = {};
+				currentBlock_.active = true;
+				currentBlock_.on = isOn;
+				currentBlock_.token = ++currentBlockToken_;
+			}
+			if (info.realFrameId != 0u)
+				RecordFrameToken(info.realFrameId, currentBlock_.token);
+		}
+
+		hasPrevFrame_ = true;
+		prevFrameQpcNs_ = qpcNs;
+		prevFrameCounting_ = ab.counting;
+		prevFrameBlockToken_ = ab.counting ? currentBlock_.token : 0u;
+
+		step.suspendActiveFeature = !isOn;
+		step.progress01 = ComputeProgress();
+		return step;
+	}
+
+	void OnGpuSample(uint64_t realFrameId, double ms)
+	{
+		if (!running_ || realFrameId == 0u || !(ms > 0.0 && ms <= kFeatureMeasureOutlierMaxMs))
+			return;
+		uint64_t token = 0u;
+		for (auto it = frameIdToBlock_.rbegin(); it != frameIdToBlock_.rend(); ++it)
+		{
+			if (it->first == realFrameId)
+			{
+				token = it->second;
+				break;
+			}
+		}
+		if (token == 0u)
+			return;
+
+		if (currentBlock_.active && currentBlock_.token == token)
+		{
+			currentBlock_.gpuSamples.push_back(ms);
+			return;
+		}
+		if (hasPendingFirstBlock_ && pendingFirstBlock_.token == token)
+		{
+			pendingFirstBlock_.gpuSamples.push_back(ms);
+			return;
+		}
+		for (auto& p : activePairs_)
+		{
+			if (p.off.token == token)
+			{
+				p.off.gpuSamples.push_back(ms);
+				return;
+			}
+			if (p.on.token == token)
+			{
+				p.on.gpuSamples.push_back(ms);
+				return;
+			}
+		}
+	}
+
+	void Abort(std::string_view reason)
+	{
+		if (!running_)
+			return;
+		if (currentIdx_ < queue_.size())
+		{
+			FeatureResult r{};
+			r.name = queue_[currentIdx_].name;
+			r.status = "aborted";
+			r.reason = reason.empty() ? "aborted" : std::string(reason);
+			r.note = queue_[currentIdx_].note;
+			results_.push_back(std::move(r));
+		}
+		running_ = false;
+		inDelay_ = false;
+		drainingGpu_ = false;
+	}
+
+private:
+	struct InternalBlock
+	{
+		bool active{ false };
+		bool on{ false };
+		uint64_t token{ 0u };
+		std::vector<double> rawIntervals;
+		std::vector<double> keptIntervals;
+		std::vector<double> gpuSamples;
+		FeatureBlock summary{};
+		bool valid{ false };
+	};
+
+	struct InternalPair
+	{
+		InternalBlock off;
+		InternalBlock on;
+	};
+
+	static double ComputeMedian(std::vector<double> v)
+	{
+		if (v.empty())
+			return 0.0;
+		std::sort(v.begin(), v.end());
+		const size_t n = v.size();
+		if ((n & 1u) != 0u)
+			return v[n / 2u];
+		return 0.5 * (v[n / 2u - 1u] + v[n / 2u]);
+	}
+
+	static double ComputeMean(const std::vector<double>& v)
+	{
+		if (v.empty())
+			return 0.0;
+		double s = 0.0;
+		for (double x : v) s += x;
+		return s / static_cast<double>(v.size());
+	}
+
+	static double ComputeSampleStdDev(const std::vector<double>& v, double mean)
+	{
+		if (v.size() < 2u)
+			return 0.0;
+		double ss = 0.0;
+		for (double x : v)
+		{
+			const double d = x - mean;
+			ss += d * d;
+		}
+		return std::sqrt(ss / static_cast<double>(v.size() - 1u));
+	}
+
+	bool IsDisruption(const FeatureFrameInfo& info) const noexcept
+	{
+		if (info.resetHistory || !info.fgActive)
+			return true;
+		if (hasRefGeom_ && (info.mult != refMult_ || info.width != refWidth_ || info.height != refHeight_))
+			return true;
+		return false;
+	}
+
+	void RecordFrameToken(uint64_t realFrameId, uint64_t token)
+	{
+		if (frameIdToBlock_.size() >= 2048u)
+			frameIdToBlock_.erase(frameIdToBlock_.begin(), frameIdToBlock_.begin() + 512u);
+		frameIdToBlock_.emplace_back(realFrameId, token);
+	}
+
+	void AdvancePastSkipped()
+	{
+		while (currentIdx_ < queue_.size() && queue_[currentIdx_].skipped)
+		{
+			FeatureResult r{};
+			r.name = queue_[currentIdx_].name;
+			r.status = "skipped";
+			r.reason = queue_[currentIdx_].skipReason.empty() ? "unavailable" : queue_[currentIdx_].skipReason;
+			r.note = queue_[currentIdx_].note;
+			results_.push_back(std::move(r));
+			++currentIdx_;
+		}
+	}
+
+	void InitCurrentFeature()
+	{
+		abState_.Init(abCfg_);
+		activePairs_.clear();
+		pendingFirstBlock_ = {};
+		hasPendingFirstBlock_ = false;
+		currentBlock_ = {};
+		pairRetries_ = 0u;
+		drainingGpu_ = false;
+		gpuDrainRemaining_ = 0u;
+		hasPrevFrame_ = false;
+		prevFrameCounting_ = false;
+		hasRefGeom_ = false;
+		frameIdToBlock_.clear();
+	}
+
+	void DiscardCurrentBlockAndRetry()
+	{
+		currentBlock_ = {};
+		abState_.measuredInSlot = 0u;
+		abState_.notReadyInSlot = 0u;
+		abState_.warmupRemaining = abCfg_.warmup;
+		abState_.counting = false;
+	}
+
+	void FinishCurrentBlock()
+	{
+		InternalBlock b = std::move(currentBlock_);
+		currentBlock_ = {};
+		b.active = false;
+
+		// Filter outliers: > 250ms or > 3 * median of block.
+		std::vector<double> underMax;
+		underMax.reserve(b.rawIntervals.size());
+		for (double dt : b.rawIntervals)
+		{
+			if (dt > 0.0 && dt <= kFeatureMeasureOutlierMaxMs)
+				underMax.push_back(dt);
+		}
+		const double med = ComputeMedian(underMax);
+		uint32_t dropped = 0u;
+		b.keptIntervals.clear();
+		b.keptIntervals.reserve(b.rawIntervals.size());
+		for (double dt : b.rawIntervals)
+		{
+			if (!(dt > 0.0 && dt <= kFeatureMeasureOutlierMaxMs) ||
+				(med > 0.0 && dt > kFeatureMeasureOutlierMedianFactor * med))
+			{
+				++dropped;
+			}
+			else
+			{
+				b.keptIntervals.push_back(dt);
+			}
+		}
+
+		b.summary.on = b.on;
+		b.summary.samples = static_cast<uint32_t>(b.keptIntervals.size());
+		b.summary.dropped = dropped;
+		b.summary.intervalMs = ComputeMean(b.keptIntervals);
+		b.valid = (dropped <= kFeatureMeasureMaxDroppedPerBlock && !b.keptIntervals.empty());
+
+		if (!hasPendingFirstBlock_)
+		{
+			pendingFirstBlock_ = std::move(b);
+			hasPendingFirstBlock_ = true;
+			return;
+		}
+
+		InternalBlock first = std::move(pendingFirstBlock_);
+		pendingFirstBlock_ = {};
+		hasPendingFirstBlock_ = false;
+
+		if (!first.valid || !b.valid || first.on == b.on)
+		{
+			++pairRetries_;
+			// Rewind ABBA schedulePos by 2 slots to re-measure the same pair polarity
+			// (preserves balanced [off,on] and [on,off] drift cancellation).
+			if (abState_.schedule.size() >= 2u)
+			{
+				const size_t sz = abState_.schedule.size();
+				abState_.schedulePos = static_cast<uint32_t>((abState_.schedulePos + sz - 2u) % sz);
+				abState_.warmupRemaining = abCfg_.warmup;
+				abState_.measuredInSlot = 0u;
+			}
+			return;
+		}
+
+		InternalPair pair{};
+		if (!first.on)
+		{
+			pair.off = std::move(first);
+			pair.on = std::move(b);
+		}
+		else
+		{
+			pair.on = std::move(first);
+			pair.off = std::move(b);
+		}
+		activePairs_.push_back(std::move(pair));
+	}
+
+	void FinalizeCurrentFeatureOk()
+	{
+		FeatureResult r{};
+		r.name = queue_[currentIdx_].name;
+		r.status = "ok";
+		r.note = queue_[currentIdx_].note;
+		r.pairs = static_cast<uint32_t>(activePairs_.size());
+
+		std::vector<double> pairOff, pairOn, pairDelta;
+		std::vector<double> allOff, allOn;
+		std::vector<double> gpuOff, gpuOn, gpuDelta;
+		pairOff.reserve(activePairs_.size());
+		pairOn.reserve(activePairs_.size());
+		pairDelta.reserve(activePairs_.size());
+
+		for (const auto& p : activePairs_)
+		{
+			pairOff.push_back(p.off.summary.intervalMs);
+			pairOn.push_back(p.on.summary.intervalMs);
+			pairDelta.push_back(p.on.summary.intervalMs - p.off.summary.intervalMs);
+			allOff.insert(allOff.end(), p.off.keptIntervals.begin(), p.off.keptIntervals.end());
+			allOn.insert(allOn.end(), p.on.keptIntervals.begin(), p.on.keptIntervals.end());
+
+			if (!p.off.gpuSamples.empty() && !p.on.gpuSamples.empty())
+			{
+				const double gOff = ComputeMean(p.off.gpuSamples);
+				const double gOn = ComputeMean(p.on.gpuSamples);
+				gpuOff.push_back(gOff);
+				gpuOn.push_back(gOn);
+				gpuDelta.push_back(gOn - gOff);
+			}
+		}
+
+		r.offMs = ComputeMean(pairOff);
+		r.onMs = ComputeMean(pairOn);
+		r.deltaMs = ComputeMean(pairDelta);
+		if (pairDelta.size() >= 2u)
+		{
+			const double sd = ComputeSampleStdDev(pairDelta, r.deltaMs);
+			r.stderrMs = sd / std::sqrt(static_cast<double>(pairDelta.size()));
+		}
+
+		if (!gpuDelta.empty())
+		{
+			r.hasGpu = true;
+			r.gpuOffMs = ComputeMean(gpuOff);
+			r.gpuOnMs = ComputeMean(gpuOn);
+			r.gpuDeltaMs = ComputeMean(gpuDelta);
+			if (gpuDelta.size() >= 2u)
+			{
+				const double gsd = ComputeSampleStdDev(gpuDelta, r.gpuDeltaMs);
+				r.gpuStderrMs = gsd / std::sqrt(static_cast<double>(gpuDelta.size()));
+			}
+		}
+
+		// FPS cap detection: median diff < 0.5% AND relative stddev < 1% in both states.
+		if (allOff.size() >= 2u && allOn.size() >= 2u)
+		{
+			const double medOff = ComputeMedian(allOff);
+			const double medOn = ComputeMedian(allOn);
+			const double meanOff = ComputeMean(allOff);
+			const double meanOn = ComputeMean(allOn);
+			const double sdOff = ComputeSampleStdDev(allOff, meanOff);
+			const double sdOn = ComputeSampleStdDev(allOn, meanOn);
+			const double maxMed = (medOff > medOn) ? medOff : medOn;
+			if (maxMed > 0.0 && meanOff > 0.0 && meanOn > 0.0)
+			{
+				const double medDiffRel = std::fabs(medOn - medOff) / maxMed;
+				const double cvOff = sdOff / meanOff;
+				const double cvOn = sdOn / meanOn;
+				if (medDiffRel < 0.005 && cvOff < 0.01 && cvOn < 0.01)
+					r.possibleFpsCap = true;
+			}
+		}
+
+		results_.push_back(std::move(r));
+	}
+
+	void MoveToNextFeature(FeatureMeasureStep& step)
+	{
+		++currentIdx_;
+		AdvancePastSkipped();
+		if (currentIdx_ >= queue_.size())
+		{
+			running_ = false;
+			step.running = false;
+			step.allCompleted = true;
+			step.activeFeature.clear();
+			return;
+		}
+		InitCurrentFeature();
+		step.activeFeature = queue_[currentIdx_].name;
+	}
+
+	double ComputeProgress() const noexcept
+	{
+		uint32_t activeTotal = 0u;
+		uint32_t activeDone = 0u;
+		for (size_t i = 0; i < queue_.size(); ++i)
+		{
+			if (queue_[i].skipped)
+				continue;
+			++activeTotal;
+			if (i < currentIdx_)
+				++activeDone;
+		}
+		if (activeTotal == 0u)
+			return 1.0;
+		double curFrac = 0.0;
+		if (currentIdx_ < queue_.size() && !queue_[currentIdx_].skipped && !inDelay_)
+		{
+			const double blocksDone = static_cast<double>(activePairs_.size() * 2u + (hasPendingFirstBlock_ ? 1u : 0u));
+			const double totalBlocks = static_cast<double>(kFeatureMeasureTargetPairs * 2u);
+			curFrac = std::min(1.0, blocksDone / totalBlocks);
+		}
+		return std::min(1.0, (static_cast<double>(activeDone) + curFrac) / static_cast<double>(activeTotal));
+	}
+
+	bool running_{ false };
+	bool inDelay_{ false };
+	bool expectGpuDrain_{ true };
+	uint64_t delayStartNs_{ 0u };
+	uint32_t delaySec_{ 0u };
+	std::vector<FeatureQueueItem> queue_;
+	std::vector<FeatureResult> results_;
+	size_t currentIdx_{ 0u };
+	AbConfig abCfg_{};
+	AbState abState_{};
+	std::vector<InternalPair> activePairs_;
+	InternalBlock pendingFirstBlock_{};
+	bool hasPendingFirstBlock_{ false };
+	InternalBlock currentBlock_{};
+	uint64_t currentBlockToken_{ 0u };
+	uint32_t pairRetries_{ 0u };
+	bool drainingGpu_{ false };
+	uint32_t gpuDrainRemaining_{ 0u };
+	bool hasPrevFrame_{ false };
+	uint64_t prevFrameQpcNs_{ 0u };
+	bool prevFrameCounting_{ false };
+	uint64_t prevFrameBlockToken_{ 0u };
+	bool hasRefGeom_{ false };
+	uint32_t refMult_{ 0u };
+	uint32_t refWidth_{ 0u };
+	uint32_t refHeight_{ 0u };
+	std::vector<std::pair<uint64_t, uint64_t>> frameIdToBlock_;
+};
+
 } // namespace xefg_ab
