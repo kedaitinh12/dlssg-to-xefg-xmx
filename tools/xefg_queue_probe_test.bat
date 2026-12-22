@@ -45,16 +45,17 @@ goto armed
 > "%OUT%\_current.txt" echo run2_xefg_host
 set "FGOUT=XeFG"
 rem With FG Output = XeFG OptiScaler loads Intel's libxess_fg.dll and never this dll as FGNvngxReplacement (Miles
-rem Morales, #580). Only the early copy (an .asi in OptiScaler's plugins folder, LoadAsiPlugins=true) attaches the host.
-set "PLUG=%HERE%..\..\..\plugins"
-if not exist "%PLUG%" mkdir "%PLUG%"
-copy /y "%HERE%dlssg_to_xefg_intel_is_better.dll" "%PLUG%\dlssg_to_xefg_intel_is_better.asi" >nul
-if errorlevel 1 (echo  WARNING: could not copy the .asi into "%PLUG%". Copy it by hand, see step 0 below.) else (echo  Copied dlssg_to_xefg_intel_is_better.asi into OptiScaler's plugins folder.)
+rem Morales, #580). The package's plugins\dlssg_to_xefg_loader.asi (LoadAsiPlugins=true) loads it and attaches the host.
+set "LOADER=no"
+for %%P in ("%HERE%..\..\..\plugins\" "%HERE%..\..\..\..\plugins\") do (
+  if exist "%%~Pdlssg_to_xefg_loader.asi" set "LOADER=yes"
+)
 set "ASIOK=no"
 for %%P in ("%HERE%..\..\..\" "%HERE%..\..\..\..\") do (
   if exist "%%~POptiScaler.ini" findstr /r /i /c:"^ *LoadAsiPlugins *= *true" "%%~POptiScaler.ini" >nul && set "ASIOK=yes"
 )
-if "%ASIOK%"=="no" echo  STEP 0: open OptiScaler.ini and set LoadAsiPlugins = true under [Plugins] ^(or in the menu^), then Save.
+if "%LOADER%"=="no" echo  STEP 0a: copy plugins\dlssg_to_xefg_loader.asi from the mod package into OptiScaler's plugins folder.
+if "%ASIOK%"=="no" echo  STEP 0b: set LoadAsiPlugins = true under [Plugins] in OptiScaler.ini ^(or in the menu^), then Save.
 goto armed
 
 :armed
@@ -209,7 +210,7 @@ if /i "%RUN%"=="run1_dlssg" if "%HOST%"=="yes" echo  WARNING: this was host mode
 if /i "%RUN%"=="run1_dlssg" if "%BUILDOK%"=="yes" if "%GRD_LINES%"=="0" echo  NOTE: no game_reads_done summary lines. Play at least 15 seconds with frame generation ON.
 if /i "%RUN%"=="run2_xefg_host" if "%HOST%"=="yes" if "%HRD_EL%"=="-" echo  NOTE: no host_reads_done line. Send the logs anyway.
 if "%OPTI%"=="not_found" echo  NOTE: OptiScaler.log not found. Please attach it yourself.
-if /i "%RUN%"=="run2_xefg_host" if not "%HOST%"=="yes" echo  WARNING: host mode did not attach. Check LoadAsiPlugins = true and that OptiScaler\plugins has dlssg_to_xefg_intel_is_better.asi, then redo Run 2.
+if /i "%RUN%"=="run2_xefg_host" if not "%HOST%"=="yes" echo  WARNING: host mode did not attach. Check LoadAsiPlugins = true and that OptiScaler\plugins has dlssg_to_xefg_loader.asi from the mod package, then redo Run 2.
 echo.
 echo  When you are done, press R, zip the "queue_probe_logs" folder and send it.
 pause
