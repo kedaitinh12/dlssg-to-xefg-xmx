@@ -1034,6 +1034,11 @@ assert exec_hook.index("PacerBeforeSubmit(") < exec_hook.index("forwardedByBridg
 assert exec_hook.index("WriteOverlapCrashLatch(latchCopy);") < exec_hook.index("ov.earlyReleases.fetch_add("), "O1b: starts after the crash latch is on disk"
 shut = qh_o1b[qh_o1b.index("void ShutdownOverlap(bool waitThread) noexcept"):]
 assert shut.index("pc.pacer.Stop();") < shut.index("SetEvent(stopEv)") and "new ComPtr<ID3D12Fence>(std::move(pacerFence))" in shut, "O1b: stop the pacing first and keep P, a Signal of it may still be queued"
+# A window that closed at 2x is no verdict on 3x: the hooks stay and more frames start another one
+fin = qh_o1b[qh_o1b.index("void FinishWindowAndLog("):]
+fin = fin[:fin.index("if (State().probeVerbose")]
+assert "UninstallProbeHooks(/*keepForOverlap=*/overlapArmed || relearn);" in fin and fin.index("UninstallProbeHooks(") < fin.index("relearnAt3x.store(relearn"), "O1a: learn again at 3x"
+assert "summary.knownGameQ = State().knownGameQueue" in fin, "O1a: the host's word on the game's queue has to reach DecideArm"
 ph_o1b = Path("$root/src/Plugin.h").read_text()
 pc_o1b = Path("$root/src/Plugin.cpp").read_text()
 assert "std::atomic_bool overlapPacing = false;" in ph_o1b and '"OverlapPacing", "RewrittenWarp"' in pc_o1b and "Plugin::options.overlapPacing = false;" in pc_o1b, "O1b: off by default, in kAllKeys and in Reset Defaults"

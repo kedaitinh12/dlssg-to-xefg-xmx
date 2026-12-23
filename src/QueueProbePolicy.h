@@ -204,6 +204,13 @@ namespace QueueProbePolicy
 		bool active = false;
 		bool done = false;
 
+		// Another window of the same length
+		void Restart() noexcept
+		{
+			warmupSeen = capturedFrames = linesEmitted = 0;
+			active = done = false;
+		}
+
 		enum class Transition : uint8_t
 		{
 			None = 0,
@@ -289,6 +296,12 @@ namespace QueueProbePolicy
 		uint32_t bCpuWaitsPerEval = 0;
 		bool isHost = false;
 		bool hasPresent = false;
+		// The queue the host says the game renders on, 0 if nobody said. gameQ and fgQ above go by what a queue does: fgQ runs the
+		// frame generation, gameQ waits for it. When the frame generation runs on the game's own queue, gameQ is another one, the one
+		// that presents.
+		uint64_t knownGameQ = 0;
+
+		bool FgOnGameQueue() const noexcept { return knownGameQ != 0 && knownGameQ == fgQ; }
 	};
 
 	inline Summary Classify(const ProbeEvent* events, size_t count,
@@ -777,6 +790,9 @@ namespace QueueProbePolicy
 				",\"eval_sync\":{\"execs\":%u,\"sig_b\":%u,\"wait_b\":%u,\"cpu_wait_b\":%u}",
 				s.fgEvalExecs, s.bSignalsPerEval, s.bGameWaitsPerEval, s.bCpuWaitsPerEval);
 		}
+		if (s.knownGameQ != 0 && pos > 0 && static_cast<size_t>(pos) < sizeof(buf))
+			pos += std::snprintf(buf + pos, sizeof(buf) - static_cast<size_t>(pos), ",\"known_game_q\":\"0x%" PRIx64 "\",\"fg_on_game_queue\":%s",
+				s.knownGameQ, s.FgOnGameQueue() ? "true" : "false");
 		if (s.isHost && pos > 0 && static_cast<size_t>(pos) < sizeof(buf))
 			pos += std::snprintf(buf + pos, sizeof(buf) - static_cast<size_t>(pos), ",\"host\":true");
 		if (!s.hasPresent && pos > 0 && static_cast<size_t>(pos) < sizeof(buf))

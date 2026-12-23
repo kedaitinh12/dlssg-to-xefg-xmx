@@ -123,7 +123,7 @@ namespace OverlapPolicy
 	//  1. !sameQueue ("same_queue")
 	//  2. fenceA != 0 && fenceB != 0 && gameWaitsB ("no_fences")
 	//  3. pattern == ABSerial ("pattern")
-	//  4. Average >= 2 evals per pair / 3x+ ("2x")
+	//  4. Average >= 2 evals per pair / 3x+ ("2x", or "one_submit" if they are 3x+ in one ExecuteCommandLists)
 	//  5. Value match: every gameQ Wait(B, v) matches the immediately preceding gameQ Signal(A, v) ("value_mismatch")
 	//  6. B is always GPU-signaled on fgQ (never CPU-signaled or from another queue) ("b_not_on_fgq")
 	inline ArmDecision DecideArm(
@@ -137,12 +137,23 @@ namespace OverlapPolicy
 			return { false, "latched", 0u };
 		if (summary.sameQueue)
 			return { false, "same_queue", 0u };
+		// XeFG as OptiScaler hosts it: the frames are generated on the queue the game renders on, so its next frame waits behind them
+		// whatever is signalled. What waits for B there is the queue that presents, and that one must not go early.
+		if (summary.FgOnGameQueue())
+			return { false, "fg_on_game_queue", 0u };
 		if (summary.fenceA == 0u || summary.fenceB == 0u || !summary.gameWaitsB)
 			return { false, "no_fences", 0u };
 		if (summary.pattern != QueueProbePolicy::Pattern::ABSerial)
 			return { false, "pattern", 0u };
 		if (summary.frames == 0u || summary.fgEvalExecs < summary.frames * 2u)
+		{
+			// All of a pair's frames in one submit leaves no place to signal between them. It stays that way, unlike 2x, which ends
+			// when the player asks for more frames
+			for (size_t i = 0; events && i < count; ++i)
+				if (events[i].kind == QueueProbePolicy::EventKind::EvalStart && events[i].evalCount >= 2u)
+					return { false, "one_submit", 0u };
 			return { false, "2x", 0u };
+		}
 		if (!events || count == 0u)
 			return { false, "value_mismatch", 0u };
 

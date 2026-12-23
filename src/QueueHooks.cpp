@@ -249,6 +249,8 @@ namespace
 		std::atomic<bool> hasPresent{ false };
 		std::atomic<bool> optiScalerCaptureListSeen{ false };
 		std::atomic<bool> optiScalerYieldLogged{ false };
+		// The window closed at 2x, where there is nothing to overlap. The hooks stay, and more frames start another one (OnEvalStart)
+		std::atomic<bool> relearnAt3x{ false };
 		std::atomic<uint64_t> knownGameQueue{ 0 };
 
 		std::mutex probeMutex;
@@ -914,14 +916,21 @@ namespace
 		uint32_t linesEmitted, uint32_t frames, bool isHost, bool hasPresent,
 		std::vector<QueueProbePolicy::ProbeEvent>&& captured) noexcept
 	{
-		const auto summary = QueueProbePolicy::Classify(
+		auto summary = QueueProbePolicy::Classify(
 			captured.data(), captured.size(), frames, isHost, hasPresent);
+		summary.knownGameQ = State().knownGameQueue.load(std::memory_order_acquire);
 
 		bool overlapArmed = false;
+		bool relearn = false;
 		if (IsOverlapEnabled(isHost) && !WineCompat::IsWineOrProton())
+		{
 			overlapArmed = TryArmOverlapFromWindow(summary, captured, isHost);
+			const char* const why = State().overlap.offReason.load(std::memory_order_acquire);
+			relearn = !overlapArmed && why && std::strcmp(why, "2x") == 0;
+		}
 
-		UninstallProbeHooks(/*keepForOverlap=*/overlapArmed);
+		UninstallProbeHooks(/*keepForOverlap=*/overlapArmed || relearn);
+		State().relearnAt3x.store(relearn, std::memory_order_release);
 
 		if (State().probeVerbose.load(std::memory_order_acquire))
 		{
@@ -1476,7 +1485,8 @@ bool IsOverlapRuntimeAvailable(bool isHost, std::string& reason) noexcept
 	const auto& s = State();
 	if (s.overlap.armed.load(std::memory_order_acquire))
 		return true;
-	reason = "not_armed";
+	const char* const why = s.overlap.offReason.load(std::memory_order_acquire);
+	reason = why ? why : "not_armed";
 	return false;
 }
 
@@ -1520,7 +1530,8 @@ bool IsProbeOrOverlapActive(bool isHost) noexcept
 	if (IsProbeEnabled() && !s.probeDone.load(std::memory_order_acquire))
 		return true;
 	if (IsOverlapEnabled(isHost) && !WineCompat::IsWineOrProton())
-		return !s.probeDone.load(std::memory_order_acquire) || s.overlap.armed.load(std::memory_order_acquire);
+		return !s.probeDone.load(std::memory_order_acquire) || s.overlap.armed.load(std::memory_order_acquire) ||
+			s.relearnAt3x.load(std::memory_order_acquire);
 	return false;
 }
 
@@ -1884,6 +1895,20 @@ void OnEvalStart(
 	auto& s = State();
 	if (!s.probeInstalled.load(std::memory_order_acquire))
 		return;
+
+	if (frameCount >= 2u && s.relearnAt3x.load(std::memory_order_acquire) &&
+		s.relearnAt3x.exchange(false, std::memory_order_acq_rel))
+	{
+		std::lock_guard lock(s.probeMutex);
+		s.window.Restart();
+		s.events.clear();
+		s.seenQueueCount = 0;
+		s.seenFenceCount = 0;
+		for (auto& entry : s.evalCmds)
+			entry.pending = false;
+		s.overlap.offReason.store(nullptr, std::memory_order_release);
+		s.probeDone.store(false, std::memory_order_release);
+	}
 
 	bool finishNow = false;
 	uint32_t doneLines = 0;

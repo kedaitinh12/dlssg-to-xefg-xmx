@@ -9502,6 +9502,68 @@ int main()
 			const ArmDecision dec = DecideArm(sum, evs.data(), evs.size(), false);
 			CHECK(dec.shouldArm && std::strcmp(dec.reason, "ok") == 0 && dec.k == 1u);
 		}
+		// 3aa. XeFG as OptiScaler hosts it, from a log of Dec 23 (RTX 3050, host route): the frames are generated on the queue the game
+		// renders on, and the queue that waits for them is XeFG's own, which presents. With the host's word for it that is the reason;
+		// without it the values already give it away, since that queue signals A after its wait for B and not before
+		{
+			std::vector<ProbeEvent> evs;
+			const uint64_t kRender = 0x1fc7348aeb0ull, kPresents = 0x1fe004b07f0ull;
+			for (uint64_t f = 0u; f < 10u; ++f)
+			{
+				for (uint32_t e = 1u; e <= 3u; ++e)
+				{
+					ProbeEvent start{};
+					start.kind = EventKind::EvalStart; start.evalIndex = e; start.evalCount = 3u;
+					evs.push_back(start);
+					evs.push_back(mkEx(kRender, QueueType::Direct, e));
+				}
+				evs.push_back(mkEv(EventKind::Signal, kRender, QueueType::Direct, kFenceB, 270u + f));
+				evs.push_back(mkEv(EventKind::Wait, kPresents, QueueType::Direct, kFenceB, 270u + f));
+				evs.push_back(mkEv(EventKind::Signal, kPresents, QueueType::Direct, kFenceA, 270u + f));
+				evs.push_back(mkEv(EventKind::Wait, kRender, QueueType::Direct, kFenceA, 270u + f));
+			}
+			Summary sum = Classify(evs.data(), evs.size(), 10u, true, true);
+			CHECK(sum.fgQ == kRender && sum.gameQ == kPresents && !sum.FgOnGameQueue());
+			CHECK(!DecideArm(sum, evs.data(), evs.size(), false).shouldArm);
+			CHECK(FormatSummaryJson(sum).find("known_game_q") == std::string::npos);
+			sum.knownGameQ = kRender;
+			CHECK(!DecideArm(sum, evs.data(), evs.size(), false).shouldArm);
+			CHECK(std::strcmp(DecideArm(sum, evs.data(), evs.size(), false).reason, "fg_on_game_queue") == 0);
+			CHECK(FormatSummaryJson(sum).find("\"known_game_q\":\"0x1fc7348aeb0\",\"fg_on_game_queue\":true") != std::string::npos);
+			sum.knownGameQ = kPresents;
+			CHECK(!sum.FgOnGameQueue() && FormatSummaryJson(sum).find("\"fg_on_game_queue\":false") != std::string::npos);
+		}
+		// 3ab. 2x is only 2x if no frame asked for more: 3 evaluations of a pair in one submit stay that way
+		{
+			auto evs = makeValidStream(5u, 1u);
+			const Summary sum = Classify(evs.data(), evs.size(), 5u, true, true);
+			CHECK(std::strcmp(DecideArm(sum, evs.data(), evs.size(), false).reason, "2x") == 0);
+			ProbeEvent start{};
+			start.kind = EventKind::EvalStart; start.evalIndex = 1u; start.evalCount = 1u;
+			evs.push_back(start);
+			CHECK(std::strcmp(DecideArm(sum, evs.data(), evs.size(), false).reason, "2x") == 0);
+			evs.back().evalCount = 3u;
+			CHECK(std::strcmp(DecideArm(sum, evs.data(), evs.size(), false).reason, "one_submit") == 0);
+		}
+		// 3ac. Another window after the first one is as long as it was
+		{
+			WindowState w{};
+			w.Configure(5u, 3u, 100u);
+			bool hitCap = false;
+			for (int round = 0; round < 2; ++round)
+			{
+				uint32_t frames = 0u;
+				while (w.OnRealFrameStart() != WindowState::Transition::Finished && frames < 100u)
+				{
+					++frames;
+					w.TryConsumeLine(hitCap);
+				}
+				CHECK(frames == 3u + 5u && w.done && w.capturedFrames == 5u && w.linesEmitted == 5u);
+				CHECK(w.OnRealFrameStart() == WindowState::Transition::None);
+				w.Restart();
+				CHECK(!w.done && !w.active && w.captureFrames == 5u && w.warmupTarget == 3u && w.maxLines == 100u);
+			}
+		}
 		// 3a. Fail condition 0: crash-latched
 		{
 			const auto evs = makeValidStream(5u, 2u);
