@@ -428,8 +428,8 @@
         192
       ],
       "dxil_file": "DeltaWarp4008095b.dxil",
-      "dxil_override_sha256": "",
-      "dxil_bytes": 0,
+      "dxil_override_sha256": "8aa3ef4f17837a64ed435943b8ee132ccdbd2b4cacde9f979796b827467f81da",
+      "dxil_bytes": 44368,
       "dxil_dxc_version": "v1.10.2611",
       "hlsl_defines": [
         "HOLE_MINUS"
@@ -469,8 +469,8 @@
         192
       ],
       "dxil_file": "DeltaWarp8c72d23e.dxil",
-      "dxil_override_sha256": "",
-      "dxil_bytes": 0,
+      "dxil_override_sha256": "3e0de859aab1d9591504de667569847246347aab6693217978c36206a9fc18a0",
+      "dxil_bytes": 44168,
       "dxil_dxc_version": "v1.10.2611",
       "hlsl_defines": [
         "PACKED"
@@ -511,8 +511,8 @@
         192
       ],
       "dxil_file": "DeltaWarp41fdd0aa.dxil",
-      "dxil_override_sha256": "",
-      "dxil_bytes": 0,
+      "dxil_override_sha256": "661f3c4ccf817ff80463349d1a9b47cb72ce02f1e05a35a23f974a688b131ec2",
+      "dxil_bytes": 44168,
       "dxil_dxc_version": "v1.10.2611",
       "hlsl_defines": [
         "PACKED",
@@ -526,8 +526,8 @@
       "packed": false,
       "hole_minus": false,
       "spv_file": "DeltaWarp7472.spv",
-      "spv_sha256": "21ba24436c5e72f3d2263c2fb09e8dbd82ed85386a51ef1025c7e0bbba826891",
-      "bytes": 92688,
+      "spv_sha256": "64ea021f01bbb46cf3b0044535f0fb0b2420f724cf282bc820a8445681ab93a3",
+      "bytes": 92212,
       "push_constant_bytes": 204,
       "local_size": "8x16x1",
       "defines": [
@@ -555,8 +555,8 @@
         192
       ],
       "dxil_file": "DeltaWarpe6800a53.dxil",
-      "dxil_override_sha256": "",
-      "dxil_bytes": 0,
+      "dxil_override_sha256": "03abd07b3b77aeca57eea49409d7566181798abb9a34fa8b0cc6dad3ba387bd8",
+      "dxil_bytes": 55392,
       "dxil_dxc_version": "v1.10.2611",
       "hlsl_defines": [
         "MODEL16"
@@ -569,8 +569,8 @@
       "packed": false,
       "hole_minus": true,
       "spv_file": "DeltaWarp7445.spv",
-      "spv_sha256": "d3204a434313a583a87bff91568a142cedaadd90b5c504d8c3ebf70267b4f27c",
-      "bytes": 92688,
+      "spv_sha256": "e96005ac4585a8446e3c1cac6f812f6a0cd29ee3179eade7c01077aad491304a",
+      "bytes": 92212,
       "push_constant_bytes": 204,
       "local_size": "8x16x1",
       "defines": [
@@ -599,8 +599,8 @@
         192
       ],
       "dxil_file": "DeltaWarp8cb7e938.dxil",
-      "dxil_override_sha256": "",
-      "dxil_bytes": 0,
+      "dxil_override_sha256": "2e9d2f80627785508d16032ac7ec2c7f110f0779feaca1dd0d80b6ae1903ac15",
+      "dxil_bytes": 55392,
       "dxil_dxc_version": "v1.10.2611",
       "hlsl_defines": [
         "MODEL16",
@@ -614,8 +614,8 @@
       "packed": true,
       "hole_minus": false,
       "spv_file": "DeltaWarp7440.spv",
-      "spv_sha256": "3d7d2460845dd84878ee2a9b65d9354036ebd4ea35fa53290958b0449d2a638c",
-      "bytes": 92564,
+      "spv_sha256": "d1502ada0a5d35002ab0bc147ef633f52c545d1afe3a45de0f92d1776ebb9c83",
+      "bytes": 92088,
       "push_constant_bytes": 204,
       "local_size": "8x16x1",
       "defines": [
@@ -643,8 +643,8 @@
         192
       ],
       "dxil_file": "DeltaWarp8bde7db0.dxil",
-      "dxil_override_sha256": "",
-      "dxil_bytes": 0,
+      "dxil_override_sha256": "e9be132c90c7ce50c5527fd051f7bc898043498f6eee897ea5a01866870aaa50",
+      "dxil_bytes": 55188,
       "dxil_dxc_version": "v1.10.2611",
       "hlsl_defines": [
         "MODEL16",
@@ -658,8 +658,8 @@
       "packed": true,
       "hole_minus": true,
       "spv_file": "DeltaWarp7478.spv",
-      "spv_sha256": "62e249ddc0e4f083586557054e174aa8b68384b4659b5bd399bdd6053efb7efc",
-      "bytes": 92564,
+      "spv_sha256": "b92ca9adc401085f6062d33cab491cfd508883ca257754a887c4b56a29ba532e",
+      "bytes": 92088,
       "push_constant_bytes": 204,
       "local_size": "8x16x1",
       "defines": [
@@ -688,8 +688,8 @@
         192
       ],
       "dxil_file": "DeltaWarpf5326c8b.dxil",
-      "dxil_override_sha256": "",
-      "dxil_bytes": 0,
+      "dxil_override_sha256": "de0b0f105b946878aeea2e6d43456e026eeaf2d5ac21bff8769b07e95b961173",
+      "dxil_bytes": 55188,
       "dxil_dxc_version": "v1.10.2611",
       "hlsl_defines": [
         "MODEL16",

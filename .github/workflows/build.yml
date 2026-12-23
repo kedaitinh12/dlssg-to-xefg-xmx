@@ -386,7 +386,7 @@ jobs:
           $deltaSrc = "third_party\delta_fg"
           $deltaDst = Join-Path $target "delta_fg"
           if ((Test-Path (Join-Path $deltaSrc "DeltaWarp7423.spv")) -and (Test-Path (Join-Path $deltaSrc "manifest.json"))) {
-            python tools/BuildDeltaWarp.py --check --require-d3d12-optical
+            python tools/BuildDeltaWarp.py --check --require-d3d12-optical --require-warp-variants-dxil
             if ($LASTEXITCODE -ne 0) { throw "DeltaWarp7423.spv verification failed" }
             New-Item -ItemType Directory -Path $deltaDst -Force | Out-Null
             foreach ($wSpv in @(
@@ -712,7 +712,8 @@ jobs:
             exit 1
           }
           if ($missing) {
-            Write-Host "::warning::W16 DeltaWarp*.dxil not yet committed; download artifact 'delta-warp-variants-windows-dxil' to commit into third_party/delta_fg/."
+            Write-Host "::error::Missing committed W16 DeltaWarp*.dxil in third_party/delta_fg/. Download artifact 'delta-warp-variants-windows-dxil' and commit with manifest.json."
+            exit 1
           }
 
       - name: Upload Windows-built W16 DeltaWarp variant DXILs
@@ -1253,7 +1254,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -e
-          python3 tools/BuildDeltaWarp.py --check --require-d3d12-optical
+          python3 tools/BuildDeltaWarp.py --check --require-d3d12-optical --require-warp-variants-dxil
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libvulkan-dev mesa-vulkan-drivers spirv-tools >/dev/null
           g++ -std=c++20 -O2 -Wall -Wextra -Wno-missing-field-initializers tools/VkWarpCompare.cpp -lvulkan -o /tmp/VkWarpCompare
