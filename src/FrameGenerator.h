@@ -39,10 +39,10 @@ public:
 	explicit FrameGenerator(ID3D12Device* device, bool vkd3dInterop = false);
 	~FrameGenerator();
 
-	// Called once per generated frame, DLSSG.MultiFrameIndex 1 starts a new real frame
+	// Called once per generated frame, DLSSG.MultiFrameIndex 1 starts a new real frame. XeFG gets 16-bit HDR as HDR10 (Hdr16.h)
+	NGXResult EvaluateFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params);
+	// The same for a back buffer with colors XeFG takes
 	NGXResult Evaluate(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params);
-	// The same for a back buffer XeFG takes
-	NGXResult EvaluateConverted(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params);
 	std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>> ActiveGpuSignals() const;
 
 	// Probes XeFG's own XMX network and the CUDA tensor-core route once, as soon as a device is available. Fills

@@ -396,7 +396,7 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_EvaluateFeature(ID3D12GraphicsCommandList* 
 			cmdList,
 			*params,
 			[&](ID3D12GraphicsCommandList* xvkList, const NGXParameter& wrappedParams) {
-				return feature->generator->Evaluate(xvkList, wrappedParams);
+				return feature->generator->EvaluateFrame(xvkList, wrappedParams);
 			},
 			fellBack,
 			recordedOnCmdList);
@@ -406,13 +406,13 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_EvaluateFeature(ID3D12GraphicsCommandList* 
 			if (!recordedOnCmdList)
 			{
 				SwitchFeatureSideLocked(*feature, /*toVulkan=*/false);
-				return feature->generator->Evaluate(cmdList, *params);
+				return feature->generator->EvaluateFrame(cmdList, *params);
 			}
 		}
 		return res;
 	}
 
-	return feature->generator->Evaluate(cmdList, *params);
+	return feature->generator->EvaluateFrame(cmdList, *params);
 }
 
 static NGXResult GetCurrentSettingsCallback(NGXHandle* handle, NGXParameter* params)

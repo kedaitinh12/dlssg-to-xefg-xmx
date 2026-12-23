@@ -5730,12 +5730,12 @@ FrameGenerator::RealSourceRef FrameGenerator::RealSourceForLaterEval(
 	return { gameBackbuffer, BackbufferState, false };
 }
 
-NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params)
+NGXResult FrameGenerator::EvaluateFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params)
 {
 	// On vkd3d the lists are xvk's, the mod records no shaders of its own there
 	const bool convert = !vkd3dInterop && Hdr16::Needs(params.GetOr<ID3D12Resource*>("DLSSG.Backbuffer", nullptr));
 	if (!convert && !hdr16.Holds())
-		return EvaluateConverted(cmdList, params);
+		return Evaluate(cmdList, params);
 
 	D3D12QueueFence::Install(device.Get());
 	DeferredDestroy::ScopedCommandList deferredScope(cmdList);
@@ -5746,17 +5746,17 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	if (!convert)
 	{
 		hdr16.Drop();
-		return EvaluateConverted(cmdList, params);
+		return Evaluate(cmdList, params);
 	}
 
 	const NGXParameter* const converted = hdr16.Begin(device.Get(), cmdList, params);
-	const NGXResult result = EvaluateConverted(cmdList, converted ? *converted : params);
+	const NGXResult result = Evaluate(cmdList, converted ? *converted : params);
 	if (converted)
 		hdr16.End(cmdList, result == NGX_SUCCESS);
 	return result;
 }
 
-NGXResult FrameGenerator::EvaluateConverted(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params)
+NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params)
 {
 	StallWatchdog::ScopedEvaluate stallEvaluateScope;
 	if (!vkd3dInterop)

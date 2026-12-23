@@ -111,8 +111,8 @@ private:
 	// How much of its distance to a picture the beat gives in
 	double Gain(double off) const noexcept
 	{
-		const double far = off / period;
-		return (std::min)(kBeatGain + kBeatGainFar * far * far, kBeatGainMost);
+		const double share = off / period;
+		return (std::min)(kBeatGain + kBeatGainFar * share * share, kBeatGainMost);
 	}
 
 	// The period is the median of the last intervals, so one long frame doesn't move it, smoothed. Two in a row that agree on another
