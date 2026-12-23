@@ -1,8 +1,11 @@
 #pragma once
 // SPDX-License-Identifier: GPL-3.0-or-later
-// W1d: D3D12 OpticalCompose runtime (skips 4 warp image writes via ExecuteIndirect).
+// W1d: D3D12 OpticalCompose runtime (skips 4 warp image writes via ExecuteIndirect)
+// + DX-C/DX-D: ColumnSplat (D12SplatClear / D12SplatInverted / D12SplatStandard / D12MotionMapColumns)
+//   and Sharper motion (D12SharpQuads).
 
 #include "OpticalD3d12Policy.h"
+#include "D3d12ColumnPolicy.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -29,26 +32,60 @@ namespace xefg_optical_d3d12
 		uint64_t hdr = 0;
 		std::string reason = "off_in_menu";
 		std::string lastReason = "none";
+
+		// Build 70 warp mismatch diagnostic (non-7423 warp seen on this context)
+		uint32_t seenOtherWarpProgram = 0;
+		std::string seenOtherWarpReason;
+
+		// DX-C: ColumnSplat (D3D12)
+		bool columnSplatEnabled = false;
+		bool columnSplatActive = false;
+		bool columnSplatLearning = false;
+		bool columnSplatCompiling = false;
+		bool columnSplatUsable = false; // independent of M1 suspend flag (Spec §7.1)
+		bool columnSplatMeasureSuspended = false;
+		uint64_t columnSplatColumns = 0;
+		uint64_t columnSplatStock = 0;
+		uint64_t columnSplatBoth = 0;
+		std::string columnSplatReason = "off";
+
+		// DX-D: Sharper motion (D3D12)
+		bool sharpMotionEnabled = false;
+		bool sharpMotionActive = false;
+		bool sharpMotionUsable = false; // independent of M1 suspend flag (Spec §7.1)
+		bool sharpMotionMeasureSuspended = false;
+		uint64_t sharpMotionColumns = 0;
+		uint64_t sharpMotionPlain = 0;
+		std::string sharpMotionReason = "off";
 	};
 
 	using LogFunction = void (*)(const char* stage, const std::string& fields) noexcept;
 	void SetLog(LogFunction log) noexcept;
 
-	// Initialize at startup/device discovery with delta_fg directory, crash latch directory, and menu setting.
+	// Initialize at startup/device discovery with delta_fg directory, crash latch directory, and menu settings.
 	// Evaluates the 8-step device gate, loads/verifies D12*.dxil, and conditionally installs descriptor hooks.
 	void Configure(
 		bool iniEnabled,
 		bool isVulkanRoute,
 		bool isXmxPort,
 		const std::filesystem::path& deltaFgDir,
-		const std::filesystem::path& latchDir) noexcept;
+		const std::filesystem::path& latchDir,
+		bool iniColumnSplat = false,
+		bool iniSharpMotion = false) noexcept;
 
 	Status GetStatus() noexcept;
 	bool IsEnabledOrProbe() noexcept;
+	bool NeedsColumnSplat() noexcept;
 
-	// M1 per-feature measurement suspend toggle (latched at BeginExecute on real-frame boundaries only).
+	// M1 per-feature measurement suspend toggles (latched at BeginExecute on real-frame boundaries only).
 	void SetMeasureSuspended(bool suspended) noexcept;
 	bool IsMeasureSuspended() noexcept;
+	void SetColumnSplatMeasureSuspended(bool suspended) noexcept;
+	bool IsColumnSplatMeasureSuspended() noexcept;
+	void SetSharpMotionMeasureSuspended(bool suspended) noexcept;
+	bool IsSharpMotionMeasureSuspended() noexcept;
+	// Spec §7.1: when measuring optical_compose_d3d12 or rewritten_warp, disable SharpMotion on BOTH blocks.
+	void SetForceDisableSharpForMeasure(bool forceDisable) noexcept;
 
 	// Clean shutdown: clears crash latch if no device-lost occurred.
 	void OnCleanShutdown(bool deviceLost = false) noexcept;
@@ -75,10 +112,10 @@ namespace xefg_optical_d3d12
 	// Tag provider compute PSOs on create (even if W1b replaced 4d0dee8a).
 	void TagProviderComputePso(ID3D12PipelineState* pso, const void* bytecode, SIZE_T bytecodeBytes) noexcept;
 
-	// True for XeFG's warp and composition PSOs, tagged above.
+	// True for XeFG's warp, composition, and splat PSOs, tagged above.
 	bool IsTaggedPso(ID3D12PipelineState* pso) noexcept;
 
-	// Returns true while W1d is creating its own 5 internal PSOs so mod hooks ignore them.
+	// Returns true while W1d is creating its own internal PSOs so mod hooks ignore them.
 	bool IsInternalPsoCreation() noexcept;
 
 	void BeginExecute(
@@ -95,12 +132,27 @@ namespace xefg_optical_d3d12
 	void OnResourceBarrier(ID3D12GraphicsCommandList* list, UINT numBarriers, const D3D12_RESOURCE_BARRIER* barriers) noexcept;
 	void OnResetOrClearOrBundle(ID3D12GraphicsCommandList* list) noexcept;
 
-	// Returns true if W1d emitted the dispatch (warp ExecuteIndirect or new composition + post-dispatch slot commit).
+	// DX-C (§4.2): intercepts ClearUnorderedAccessViewUint on XeFG's splat buffer when ColumnSplat is active.
+	// Returns true if replaced via ExecuteIndirect (D12SplatClear).
+	bool OnClearUnorderedAccessViewUint(
+		ID3D12GraphicsCommandList* list,
+		const CmdListCallbacks& cb,
+		ID3D12PipelineState* currentPso,
+		const xefg_unet_chain::ComputeRootState& hostRootState,
+		D3D12_GPU_DESCRIPTOR_HANDLE viewGpuHandleInCurrentHeap,
+		D3D12_CPU_DESCRIPTOR_HANDLE viewCpuHandle,
+		ID3D12Resource* pResource,
+		const UINT values[4],
+		UINT numRects,
+		const D3D12_RECT* pRects) noexcept;
+
+	// Returns true if W1d emitted the dispatch (splat ExecuteIndirect, warp ExecuteIndirect, or new composition).
 	bool OnDispatch(
 		ID3D12GraphicsCommandList* list,
 		const CmdListCallbacks& cb,
 		ID3D12PipelineState* currentPso,
 		const xefg_unet_chain::ComputeRootState& hostRootState,
-		UINT x, UINT y, UINT z) noexcept;
+		UINT x, UINT y, UINT z,
+		bool paddedSplatActive = false) noexcept;
 #endif
 } // namespace xefg_optical_d3d12

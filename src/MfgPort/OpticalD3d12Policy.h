@@ -65,6 +65,7 @@ namespace OpticalD3d12Policy
 		bool isUav = false;
 		bool isBuffer = false;
 		uint64_t firstElement = 0;
+		uint64_t byteOffset = 0;
 		uint64_t bytes = 0;
 		uint32_t width = 0;
 		uint32_t height = 0;

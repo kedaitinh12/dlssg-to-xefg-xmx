@@ -688,6 +688,7 @@ struct D3D12_TEXTURE_COPY_LOCATION
 	};
 };
 
+struct D3D12_RECT { long left; long top; long right; long bottom; };
 struct D3D12_BOX
 {
 	UINT left;

@@ -453,6 +453,7 @@ using SetRootTableFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT
 using SetRootViewFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, D3D12_GPU_VIRTUAL_ADDRESS);
 using ResourceBarrierFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, const D3D12_RESOURCE_BARRIER*);
 using SetDescriptorHeapsFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, ID3D12DescriptorHeap* const*);
+using ClearUavUintFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, D3D12_GPU_DESCRIPTOR_HANDLE, D3D12_CPU_DESCRIPTOR_HANDLE, ID3D12Resource*, const UINT[4], UINT, const D3D12_RECT*);
 static void STDMETHODCALLTYPE CallExecuteIndirect(
     ID3D12GraphicsCommandList* list,
     ID3D12CommandSignature* pCommandSignature,
@@ -482,6 +483,7 @@ struct ListVtableOrig
     SetRootViewFn setRootUav{};
     ResourceBarrierFn resourceBarrier{};
     SetDescriptorHeapsFn setDescriptorHeaps{};
+    ClearUavUintFn clearUavUint{};
 };
 
 inline void ReplayComputeRootState(ID3D12GraphicsCommandList* list, const ListVtableOrig& orig,
@@ -839,6 +841,40 @@ void STDMETHODCALLTYPE HookSetDescriptorHeaps(ID3D12GraphicsCommandList* list, U
 }
 
 template<size_t I>
+void STDMETHODCALLTYPE HookClearUnorderedAccessViewUint(
+    ID3D12GraphicsCommandList* list,
+    D3D12_GPU_DESCRIPTOR_HANDLE viewGpuHandleInCurrentHeap,
+    D3D12_CPU_DESCRIPTOR_HANDLE viewCpuHandle,
+    ID3D12Resource* pResource,
+    const UINT values[4],
+    UINT numRects,
+    const D3D12_RECT* pRects)
+{
+    if (gRecording && gRecording->list == list && gRecording->opticalD3d12 &&
+        xefg_optical_d3d12::NeedsColumnSplat())
+    {
+        const auto& orig = gLists.entries[I].original;
+        xefg_optical_d3d12::CmdListCallbacks ocb{};
+        ocb.setRootSig = orig.setRootSig;
+        ocb.setPso = orig.bind;
+        ocb.setRootTable = orig.setRootTable;
+        ocb.setRootConsts = orig.setConstants;
+        ocb.setRootCbv = orig.setRootCbv;
+        ocb.setRootSrv = orig.setRootSrv;
+        ocb.setRootUav = orig.setRootUav;
+        ocb.resourceBarrier = orig.resourceBarrier;
+        ocb.dispatch = orig.dispatch;
+        ocb.executeIndirect = &CallExecuteIndirect;
+        if (xefg_optical_d3d12::OnClearUnorderedAccessViewUint(
+            list, ocb, gRecording->currentPso, gRecording->hostRootState,
+            viewGpuHandleInCurrentHeap, viewCpuHandle, pResource, values, numRects, pRects))
+            return;
+    }
+    gLists.entries[I].original.clearUavUint(
+        list, viewGpuHandleInCurrentHeap, viewCpuHandle, pResource, values, numRects, pRects);
+}
+
+template<size_t I>
 void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z)
 {
     auto* recording = gRecording;
@@ -1029,16 +1065,17 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
         ocb.resourceBarrier = orig.resourceBarrier;
         ocb.dispatch = orig.dispatch;
         ocb.executeIndirect = &CallExecuteIndirect;
+        const bool paddedSplatActive = (recording->splatPaddedReplacement != nullptr);
         // Pass timing on: the warp and the composition are timed whole, whichever version runs
         if (recording->abBeginPass && xefg_optical_d3d12::IsTaggedPso(recording->currentPso))
         {
             ScopedAbPass pass(recording, list, recording->passName ? recording->passName : "optical_d3d12");
-            if (!xefg_optical_d3d12::OnDispatch(list, ocb, recording->currentPso, recording->hostRootState, x, y, z) &&
+            if (!xefg_optical_d3d12::OnDispatch(list, ocb, recording->currentPso, recording->hostRootState, x, y, z, paddedSplatActive) &&
                 !(recording->dp4aDotPort && xefg_dp4a_port::OnDispatch(list, x, y, z)))
                 orig.dispatch(list, x, y, z);
             return;
         }
-        if (xefg_optical_d3d12::OnDispatch(list, ocb, recording->currentPso, recording->hostRootState, x, y, z))
+        if (xefg_optical_d3d12::OnDispatch(list, ocb, recording->currentPso, recording->hostRootState, x, y, z, paddedSplatActive))
             return;
     }
     if (recording && recording->list == list && recording->dp4aDotPort)
@@ -3405,6 +3442,7 @@ static auto RecordingThunks()
         reinterpret_cast<void*>(&HookSetComputeRootUnorderedAccessView<I>),
         reinterpret_cast<void*>(&HookResourceBarrier<I>),
         reinterpret_cast<void*>(&HookSetDescriptorHeaps<I>),
+        reinterpret_cast<void*>(&HookClearUnorderedAccessViewUint<I>),
     };
 }
 
@@ -3538,6 +3576,7 @@ static HookResult InstallRecordingHooks(ID3D12GraphicsCommandList* list)
     // SetComputeRootConstantBufferView(37), SetComputeRootShaderResourceView(39), SetComputeRootUnorderedAccessView(41).
     constexpr size_t reset = 10, clear = 11, dispatch = 14, bind = 25, kBarrierSlot = 26, bundle = 27,
         kHeapsSlot = 28, setRootSig = 29, setRootTable = 31, setConstant = 33, setConstants = 35,
+        kClearUavUintSlot = 49,
         setRootCbv = 37, setRootSrv = 39, setRootUav = 41;
 
     // Match both table address and key method pointers so a freed/reused heap vtable cannot serve stale originals.
@@ -3589,7 +3628,8 @@ static HookResult InstallRecordingHooks(ID3D12GraphicsCommandList* list)
     }
 
     const size_t slots[] = {reset, clear, dispatch, bind, bundle, setRootSig, setRootTable,
-        setConstant, setConstants, setRootCbv, setRootSrv, setRootUav, kBarrierSlot, kHeapsSlot};
+        setConstant, setConstants, setRootCbv, setRootSrv, setRootUav, kBarrierSlot, kHeapsSlot,
+        kClearUavUintSlot};
     void* originals[std::size(slots)]{};
     for (size_t i = 0; i < std::size(slots); ++i)
     {
@@ -3606,7 +3646,8 @@ static HookResult InstallRecordingHooks(ID3D12GraphicsCommandList* list)
         reinterpret_cast<SetRootTableFn>(originals[6]), reinterpret_cast<SetConstantFn>(originals[7]),
         reinterpret_cast<SetConstantsFn>(originals[8]), reinterpret_cast<SetRootViewFn>(originals[9]),
         reinterpret_cast<SetRootViewFn>(originals[10]), reinterpret_cast<SetRootViewFn>(originals[11]),
-        reinterpret_cast<ResourceBarrierFn>(originals[12]), reinterpret_cast<SetDescriptorHeapsFn>(originals[13])};
+        reinterpret_cast<ResourceBarrierFn>(originals[12]), reinterpret_cast<SetDescriptorHeapsFn>(originals[13]),
+        reinterpret_cast<ClearUavUintFn>(originals[14])};
 
     static const std::array allHooks{
         RecordingThunks<0>(), RecordingThunks<1>(), RecordingThunks<2>(), RecordingThunks<3>(),

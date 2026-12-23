@@ -51,6 +51,7 @@ namespace xefg_provider_desc
 		bool isUav = false;
 		bool isBuffer = false;
 		uint64_t firstElement = 0;
+		uint64_t byteOffset = 0;
 		uint64_t bytes = 0;
 		uint32_t width = 0;
 		uint32_t height = 0;
@@ -103,6 +104,10 @@ namespace xefg_provider_desc
 	// Resolve GPU descriptor handle using the currently bound CBV_SRV_UAV heap (or fallback heap).
 	bool ResolveGpuHandle(ID3D12Device* device, ID3D12DescriptorHeap* heap,
 		D3D12_GPU_DESCRIPTOR_HANDLE gpuHandle, uint32_t descriptorOffset,
+		OpticalD3d12Policy::D3d12DescriptorInfo& out) noexcept;
+
+	// Resolve a tracked CPU descriptor handle directly (fallback for ClearUnorderedAccessViewUint).
+	bool ResolveCpuHandle(D3D12_CPU_DESCRIPTOR_HANDLE cpuHandle,
 		OpticalD3d12Policy::D3d12DescriptorInfo& out) noexcept;
 
 	// Check if a provider-created placed resource overlaps any other tracked XeFG placed resource.

@@ -186,16 +186,19 @@ void OnCreateShaderResourceView(ID3D12Device* /*device*/, ID3D12Resource* resour
 		switch (desc->ViewDimension)
 		{
 		case D3D12_SRV_DIMENSION_BUFFER:
+		{
 			rec.isBuffer = true;
 			rec.viewDim = 1u;
 			rec.firstElement = desc->Buffer.FirstElement;
-			if ((desc->Buffer.Flags & D3D12_BUFFER_SRV_FLAG_RAW) != 0)
-				rec.bytes = static_cast<uint64_t>(desc->Buffer.NumElements) * 4ull;
-			else if (desc->Buffer.StructureByteStride > 0u)
-				rec.bytes = static_cast<uint64_t>(desc->Buffer.NumElements) * static_cast<uint64_t>(desc->Buffer.StructureByteStride);
-			else
-				rec.bytes = static_cast<uint64_t>(desc->Buffer.NumElements) * FormatBytesPerElement(desc->Format);
+			const uint64_t elemStride = ((desc->Buffer.Flags & D3D12_BUFFER_SRV_FLAG_RAW) != 0)
+				? 4ull
+				: (desc->Buffer.StructureByteStride > 0u
+					? static_cast<uint64_t>(desc->Buffer.StructureByteStride)
+					: static_cast<uint64_t>(FormatBytesPerElement(desc->Format)));
+			rec.byteOffset = rec.firstElement * elemStride;
+			rec.bytes = static_cast<uint64_t>(desc->Buffer.NumElements) * elemStride;
 			break;
+		}
 		case D3D12_SRV_DIMENSION_TEXTURE2D:
 			rec.isBuffer = false;
 			rec.viewDim = 4u;
@@ -253,16 +256,19 @@ void OnCreateUnorderedAccessView(ID3D12Device* /*device*/, ID3D12Resource* resou
 		switch (desc->ViewDimension)
 		{
 		case D3D12_UAV_DIMENSION_BUFFER:
+		{
 			rec.isBuffer = true;
 			rec.viewDim = 1u;
 			rec.firstElement = desc->Buffer.FirstElement;
-			if ((desc->Buffer.Flags & D3D12_BUFFER_UAV_FLAG_RAW) != 0)
-				rec.bytes = static_cast<uint64_t>(desc->Buffer.NumElements) * 4ull;
-			else if (desc->Buffer.StructureByteStride > 0u)
-				rec.bytes = static_cast<uint64_t>(desc->Buffer.NumElements) * static_cast<uint64_t>(desc->Buffer.StructureByteStride);
-			else
-				rec.bytes = static_cast<uint64_t>(desc->Buffer.NumElements) * FormatBytesPerElement(desc->Format);
+			const uint64_t elemStride = ((desc->Buffer.Flags & D3D12_BUFFER_UAV_FLAG_RAW) != 0)
+				? 4ull
+				: (desc->Buffer.StructureByteStride > 0u
+					? static_cast<uint64_t>(desc->Buffer.StructureByteStride)
+					: static_cast<uint64_t>(FormatBytesPerElement(desc->Format)));
+			rec.byteOffset = rec.firstElement * elemStride;
+			rec.bytes = static_cast<uint64_t>(desc->Buffer.NumElements) * elemStride;
 			break;
+		}
 		case D3D12_UAV_DIMENSION_TEXTURE2D:
 			rec.isBuffer = false;
 			rec.viewDim = 4u;
@@ -401,10 +407,46 @@ bool ResolveGpuHandle(ID3D12Device* device, ID3D12DescriptorHeap* heap,
 	out.isUav = r.isUav;
 	out.isBuffer = r.isBuffer;
 	out.firstElement = r.firstElement;
+	out.byteOffset = r.byteOffset;
 	out.bytes = r.bytes;
 	out.width = r.width;
 	out.height = r.height;
 
+	const auto pit = gPlaced.find(r.resource);
+	if (pit != gPlaced.end())
+	{
+		out.heap = pit->second.heap;
+		out.heapOffset = pit->second.offset;
+		out.placedSize = pit->second.size;
+		out.createdByProvider = true;
+	}
+	return true;
+}
+
+bool ResolveCpuHandle(D3D12_CPU_DESCRIPTOR_HANDLE cpuHandle,
+	OpticalD3d12Policy::D3d12DescriptorInfo& out) noexcept
+{
+	out = {};
+	if (cpuHandle.ptr == 0)
+		return false;
+	std::lock_guard lock(gMutex);
+	const auto it = gDescriptors.find(static_cast<uint64_t>(cpuHandle.ptr));
+	if (it == gDescriptors.end())
+		return false;
+	const DescriptorRecord& r = it->second;
+	out.resource = r.resource;
+	out.viewFormat = r.viewFormat;
+	out.viewDim = r.viewDim;
+	out.mip = r.mip;
+	out.layer = r.layer;
+	out.defaultMapping = r.defaultMapping;
+	out.isUav = r.isUav;
+	out.isBuffer = r.isBuffer;
+	out.firstElement = r.firstElement;
+	out.byteOffset = r.byteOffset;
+	out.bytes = r.bytes;
+	out.width = r.width;
+	out.height = r.height;
 	const auto pit = gPlaced.find(r.resource);
 	if (pit != gPlaced.end())
 	{
