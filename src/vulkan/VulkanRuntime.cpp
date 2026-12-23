@@ -374,6 +374,7 @@ namespace
 		DXGI_FORMAT motionFormat = DXGI_FORMAT_UNKNOWN;
 		DXGI_FORMAT hudlessFormat = DXGI_FORMAT_UNKNOWN;
 		DXGI_FORMAT uiFormat = DXGI_FORMAT_UNKNOWN;
+		uint32_t planeChanges = 0; // of the two above since the context was made
 		uint32_t uiMode = XEFGD_UI_MODE_AUTO;
 		bool inverted = false;
 		bool jittered = false;
@@ -1578,6 +1579,46 @@ namespace
 		return Plugin::Network::XmxPort;
 	}
 
+	// The game's image without its interface and its UI texture come and go (menus, cut scenes). XeFG takes what each frame gives, so its
+	// context stays, which takes about 100 ms to make again, and only the copies follow (after MFG Unlock 2.0.0). The copies are kept for the
+	// next time. The frame before has other inputs then, so the pair starts again. An image that can't be made is done without
+	void EnsurePlanes(Device& d, Feature& f, const NgxResource* hudless, DXGI_FORMAT hudlessFormat, const NgxResource* ui, DXGI_FORMAT uiFormat)
+	{
+		bool changed = f.hudlessFormat != hudlessFormat || f.uiFormat != uiFormat;
+		const auto ensure = [&](const NgxResource* source, DXGI_FORMAT format, ComPtr<ID3D12Resource>& plane, bool& has) {
+			if (!source || format == DXGI_FORMAT_UNKNOWN)
+				return false;
+			if (plane)
+			{
+				const D3D12_RESOURCE_DESC desc = plane->GetDesc();
+				if (desc.Width == source->width && desc.Height == source->height && desc.Format == format)
+					return false;
+			}
+			plane.Reset();
+			has = false;
+			changed = true;
+			CreateTexture(d.d3d.Get(), source->width, source->height, format, plane);
+			return true;
+		};
+		for (Slot& slot : f.slots)
+		{
+			if (ensure(hudless, hudlessFormat, slot.hudless, slot.hasHudless))
+				slot.hudlessView = slot.hudless ? xvk::StorageImageView(slot.hudless.Get(), static_cast<VkFormat>(
+					VulkanPolicy::ColorStorageViewFormat(static_cast<uint32_t>(f.format), gDevice.bgra8StorageSupported))) : VK_NULL_HANDLE;
+			ensure(ui, uiFormat, slot.ui, slot.hasUi);
+		}
+		if (!changed)
+			return;
+		f.hudlessFormat = hudlessFormat;
+		f.uiFormat = uiFormat;
+		f.havePrevious = false;
+		f.hudTierState.NotifyTransition(GetTickCount64());
+		LogVkOverlayExit(f);
+		if (++f.planeChanges <= 8u || f.planeChanges % 600u == 0u)
+			Log::Info("Vulkan XeFG inputs: HUDless {}, UI texture {} (change {})", hudlessFormat != DXGI_FORMAT_UNKNOWN,
+				uiFormat != DXGI_FORMAT_UNKNOWN, f.planeChanges);
+	}
+
 	// The images of one feature: back buffer size and format, depth size (the motion vectors are resampled to it). XeFG's
 	// context is destroyed and created again when any of them changes. Inside the recording: XeFG creates its resources and
 	// uploads at Init
@@ -1627,13 +1668,15 @@ namespace
 
 		const bool sameSettings = f.width == bb.width && f.height == bb.height && f.format == format &&
 			f.depthWidth == depth.width && f.depthHeight == depth.height && f.motionFormat == motionFormat &&
-			f.hudlessFormat == hudlessFormat && f.uiFormat == uiFormat && f.uiMode == wantedUiMode &&
-			f.inverted == inverted && f.jittered == jittered && f.model == model;
+			f.uiMode == wantedUiMode && f.inverted == inverted && f.jittered == jittered && f.model == model;
 
 		if (sameSettings)
 		{
 			if (f.context)
+			{
+				EnsurePlanes(d, f, hlSrc, hudlessFormat, uiSrc, uiFormat);
 				return true;
+			}
 			if (!f.initFault.empty())
 			{
 				f.fault = f.initFault;
@@ -1673,8 +1716,6 @@ namespace
 		f.depthWidth = depth.width;
 		f.depthHeight = depth.height;
 		f.motionFormat = motionFormat;
-		f.hudlessFormat = hudlessFormat;
-		f.uiFormat = uiFormat;
 		f.inverted = inverted;
 		f.jittered = jittered;
 		f.model = model;
@@ -1689,11 +1730,7 @@ namespace
 
 			if (FAILED(CreateTexture(d3d, f.width, f.height, format, slot.backbuffer)) ||
 				FAILED(CreateTexture(d3d, f.depthWidth, f.depthHeight, DXGI_FORMAT_R32_FLOAT, slot.depth)) ||
-				FAILED(CreateTexture(d3d, f.depthWidth, f.depthHeight, motionFormat, slot.motion)) ||
-				(hudlessFormat != DXGI_FORMAT_UNKNOWN &&
-					(!hlSrc || FAILED(CreateTexture(d3d, hlSrc->width, hlSrc->height, hudlessFormat, slot.hudless)))) ||
-				(uiFormat != DXGI_FORMAT_UNKNOWN &&
-					(!uiSrc || FAILED(CreateTexture(d3d, uiSrc->width, uiSrc->height, uiFormat, slot.ui)))))
+				FAILED(CreateTexture(d3d, f.depthWidth, f.depthHeight, motionFormat, slot.motion)))
 			{
 				f.fault = "input_images";
 				f.createFailed = true;
@@ -1703,7 +1740,6 @@ namespace
 			const VkFormat vkColorView = static_cast<VkFormat>(
 				VulkanPolicy::ColorStorageViewFormat(static_cast<uint32_t>(format), gDevice.bgra8StorageSupported));
 			slot.bbView = xvk::StorageImageView(slot.backbuffer.Get(), vkColorView);
-			slot.hudlessView = slot.hudless ? xvk::StorageImageView(slot.hudless.Get(), vkColorView) : VK_NULL_HANDLE;
 			slot.depthView = xvk::StorageImageView(slot.depth.Get(), VK_FORMAT_R32_SFLOAT);
 			slot.motionView = xvk::StorageImageView(slot.motion.Get(), motionView);
 
@@ -1879,6 +1915,8 @@ namespace
 		LogVkOverlayExit(f);
 		f.outputRecreateCooldownBatches = 0;
 		SetModelName(model);
+		f.planeChanges = 0;
+		EnsurePlanes(d, f, hlSrc, hudlessFormat, uiSrc, uiFormat);
 
 		Log::Info("Vulkan XeFG context: {}x{}, back buffer format {}{}, depth {}x{}, motion vector format {}, HUDless {}, "
 			"UI texture {}, {}{}, model {} ({})",

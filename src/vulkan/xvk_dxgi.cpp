@@ -699,6 +699,7 @@ void SwapChain::PresentThread()
                 vk.vkCreateFence(device, &fenceInfo, nullptr, &frame.fence);
                 device_->Fault("present thread submit");
             } else {
+                slot->submitted = signals[2].value;
                 VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
                 present.waitSemaphoreCount = 1;
                 present.pWaitSemaphores = &renderDone_[image];

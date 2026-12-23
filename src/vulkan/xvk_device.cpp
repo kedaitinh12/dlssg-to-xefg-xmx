@@ -458,10 +458,10 @@ void Device::InitializeResource(VkImage image, VkImageAspectFlags aspect, VkBuff
         if (vk_.vkAllocateCommandBuffers(device_, &allocate, &command) != VK_SUCCESS) { Fault("init command buffer"); return; }
     }
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-    vk_.vkBeginCommandBuffer(command, &begin);
+    if (vk_.vkBeginCommandBuffer(command, &begin) != VK_SUCCESS) { Fault("init begin"); return; }
     RecordInitialization(vk_, command, image, aspect, buffer, queueHasGraphics_);
-    vk_.vkEndCommandBuffer(command);
-    const uint64_t value = ++initValue_;
+    if (vk_.vkEndCommandBuffer(command) != VK_SUCCESS) { Fault("init end"); return; }
+    const uint64_t value = initValue_ + 1;
     VkCommandBufferSubmitInfo commandInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, nullptr, command};
     QueueSlot& slot = *slots_[0];
     std::lock_guard queueLock(slot.mutex);
@@ -473,6 +473,8 @@ void Device::InitializeResource(VkImage image, VkImageAspectFlags aspect, VkBuff
     submit.signalSemaphoreInfoCount = 2;
     submit.pSignalSemaphoreInfos = signals;
     if (vk_.vkQueueSubmit2(slot.queue, 1, &submit, VK_NULL_HANDLE) != VK_SUCCESS) { Fault("init submit"); return; }
+    slot.submitted = signals[1].value;
+    initValue_ = value;
     initBatches_.push_back({command, value});
 }
 
@@ -741,9 +743,14 @@ void Device::PollRecordings()
     Collect();
 }
 
-void Device::WaitAsync(VkSemaphore semaphore, uint64_t value, HANDLE event)
+bool Device::WaitAsync(VkSemaphore semaphore, uint64_t value, HANDLE event)
 {
-    WaitAsync(semaphore, value, [event] { SetEvent(event); });
+    // The caller may close its event, and the number become another object's, before the waiter gets to it.
+    HANDLE copy = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(), event, GetCurrentProcess(), &copy, 0, FALSE, DUPLICATE_SAME_ACCESS)) return false;
+    const std::shared_ptr<void> owned(copy, [](void* handle) { CloseHandle(handle); });
+    WaitAsync(semaphore, value, [owned] { SetEvent(owned.get()); });
+    return true;
 }
 
 void Device::WaitAsync(VkSemaphore semaphore, uint64_t value, std::function<void()> done)
@@ -831,7 +838,8 @@ void Device::WaiterThread()
             }
             for (auto it = waits_.begin(); it != waits_.end();) {
                 uint64_t current = 0;
-                vk_.vkGetSemaphoreCounterValue(device_, it->semaphore, &current);
+                if (vk_.vkGetSemaphoreCounterValue(device_, it->semaphore, &current) != VK_SUCCESS)
+                    current = UINT64_MAX; // the device is gone: let whoever waits go on, as Direct3D 12 does
                 LARGE_INTEGER now{}, frequency{};
                 QueryPerformanceCounter(&now);
                 QueryPerformanceFrequency(&frequency);

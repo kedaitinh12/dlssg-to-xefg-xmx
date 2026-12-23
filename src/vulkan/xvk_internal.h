@@ -1113,13 +1113,14 @@ public:
     void DiscardLastRecording();
     // Marks recordings the GPU has run as finished on the progress timeline (their events are set), then collects.
     void PollRecordings();
-    // Adds this queue's progress signal to a submission (caller holds slot.mutex).
-    VkSemaphoreSubmitInfo Progress(QueueSlot& slot)
+    // This queue's progress signal for a submission (caller holds slot.mutex and sets slot.submitted to its value once the submission
+    // succeeded: nothing may wait for one that never comes).
+    static VkSemaphoreSubmitInfo Progress(const QueueSlot& slot)
     {
-        return {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, nullptr, slot.timeline, ++slot.submitted, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
+        return {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, nullptr, slot.timeline, slot.submitted + 1, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
     }
-    // Fence waits that signal Win32 events.
-    void WaitAsync(VkSemaphore semaphore, uint64_t value, HANDLE event);
+    // Fence waits that signal Win32 events. False: the event couldn't be kept.
+    bool WaitAsync(VkSemaphore semaphore, uint64_t value, HANDLE event);
     void WaitAsync(VkSemaphore semaphore, uint64_t value, std::function<void()> done);
     void ForgetWaits(VkSemaphore semaphore) noexcept;
     PFN_vkGetInstanceProcAddr gipa() const { return gipa_; }
