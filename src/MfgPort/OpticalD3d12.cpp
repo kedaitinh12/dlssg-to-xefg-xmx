@@ -83,6 +83,8 @@ namespace
 	std::atomic<bool> gColumnSplatMeasureSuspended{false};
 	std::atomic<bool> gSharpMotionMeasureSuspended{false};
 	std::atomic<bool> gForceDisableSharpForMeasure{false};
+	std::atomic<bool> gCleanerUiMeasureSuspended{false};
+	std::atomic<bool> gForceDisableCleanerUiForMeasure{false};
 	thread_local bool gInternalPsoCreate = false;
 	thread_local bool gInternalBarrier = false;
 
@@ -162,6 +164,24 @@ namespace
 		bool colSplatValid = false;
 		bool sharpValid = false;
 		bool colSharpVerified = false;
+
+		// DX-F1/F2 Tier 4 Cleaner UI (12 shaders, optional)
+		std::vector<uint8_t> hudResetLists;
+		std::vector<uint8_t> hudMask;
+		std::vector<uint8_t> hudTiles;
+		std::vector<uint8_t> hudTilesStats;
+		std::vector<uint8_t> hudGrow;
+		std::vector<uint8_t> hudNear;
+		std::vector<uint8_t> hudLayer;
+		std::vector<uint8_t> composeQuadsList;
+		std::vector<uint8_t> composeQuadsHud;
+		std::vector<uint8_t> composeQuadsLayer;
+		std::vector<uint8_t> sharpQuadsList;
+		std::vector<uint8_t> sharpQuadsHud;
+		bool tier4F1Valid = false;
+		bool tier4F2Valid = false;
+		bool tier4SharpValid = false;
+		bool tier4Verified = false;
 	};
 
 	struct RuntimeState
@@ -172,6 +192,8 @@ namespace
 		bool iniEnabled = false;
 		bool iniColumnSplat = false;
 		bool iniSharpMotion = false;
+		bool iniCleanerUiRequested = false;
+		bool iniCleanerUiLayer = true;
 		bool isVulkanRoute = false;
 		bool isXmxPort = false;
 		bool probeActive = false;
@@ -214,6 +236,92 @@ namespace
 		std::atomic<bool> colSplatPsosReady{false};
 		std::atomic<bool> sharpPsosReady{false};
 		std::atomic<bool> colSharpCompiling{false};
+
+		// DX-F1/F2 Tier 4 Cleaner UI separate crash latch, root sigs, PSOs, buffers & stats readback
+		std::filesystem::path cleanerUiLatchPath;
+		xefg_crash_latch::CrashLatchSession cleanerUiCrashLatch{};
+		bool cleanerUiLatchArmed = false;
+		bool cleanerUiLatchCleared = false;
+		bool cleanerUiLatchedOff = false;
+		bool cleanerUiPsoLaunchRequested = false;
+		ComPtr<ID3D12RootSignature> hudResetRs;
+		ComPtr<ID3D12RootSignature> hudWarpRs;
+		ComPtr<ID3D12RootSignature> hudComposeRs;
+		ComPtr<ID3D12PipelineState> psoHudResetLists;
+		ComPtr<ID3D12PipelineState> psoHudMask;
+		ComPtr<ID3D12PipelineState> psoHudTiles;
+		ComPtr<ID3D12PipelineState> psoHudTilesStats;
+		ComPtr<ID3D12PipelineState> psoHudGrow;
+		ComPtr<ID3D12PipelineState> psoHudNear;
+		ComPtr<ID3D12PipelineState> psoHudLayer;
+		ComPtr<ID3D12PipelineState> psoComposeQuadsList;
+		ComPtr<ID3D12PipelineState> psoComposeQuadsHud;
+		ComPtr<ID3D12PipelineState> psoComposeQuadsLayer;
+		ComPtr<ID3D12PipelineState> psoSharpQuadsList;
+		ComPtr<ID3D12PipelineState> psoSharpQuadsHud;
+		std::atomic<bool> tier4F1PsosReady{false};
+		std::atomic<bool> tier4F2PsosReady{false};
+		std::atomic<bool> tier4SharpPsosReady{false};
+		std::atomic<bool> tier4Compiling{false};
+		std::string cleanerUiGateReason = "off";
+
+		ComPtr<ID3D12Resource> dummySrvBuf;
+		ComPtr<ID3D12Resource> zeroBuf;
+		ComPtr<ID3D12Resource> hudLists;
+		ComPtr<ID3D12Resource> hudMask[2];
+		ComPtr<ID3D12Resource> hudTileStamps;
+		ComPtr<ID3D12Resource> hudStatsBuf;
+		ComPtr<ID3D12Resource> hudWide[2];
+		ComPtr<ID3D12Resource> hudWays[2];
+		ComPtr<ID3D12Resource> hudLayer[2];
+		uint32_t hudBufW = 0;
+		uint32_t hudBufH = 0;
+		bool hudF2Allocated = false;
+		struct StatsReadbackSlot
+		{
+			ComPtr<ID3D12Resource> res;
+			const uint32_t* mapped = nullptr;
+			bool pending = false;
+			uint64_t retireSeq = 0;
+			uint32_t realPair = 0;
+			bool consecutivePair = false;
+		};
+		std::array<StatsReadbackSlot, 4> statsRb{};
+		uint32_t statsRbCursor = 0;
+		std::vector<CleanerUiStatsSample> pendingStatsSamples;
+		uint32_t hudCommittedPair = 0;
+		uint32_t hudStamp = 0;
+		uint32_t hudParity = 0;
+		uint64_t cleanerUiCommits = 0;
+		uint64_t cleanerUiLayerCommits = 0;
+		uint64_t lastCleanerUiLogCommits = 0;
+		float cleanerUiLastHudPct = 0.0f;
+		float cleanerUiLastDragPct = 0.0f;
+		float cleanerUiLastLayerPct = 0.0f;
+		bool latchedCleanerUiSuspend = false;
+		bool latchedForceDisableCleanerUi = false;
+
+		// Per-execute Tier 4 state
+		uint32_t execRealPair = 0;
+		bool execPairReset = false;
+		bool execRunCleanerUi = false;
+		bool execRunCleanerUiProbe = false;
+		bool execCleanerUiLayer = true;
+		bool armedHudActive = false;
+		bool armedHudProbe = false;
+		bool armedHudFirstOfPair = false;
+		bool armedHudUseLayer = false;
+		bool armedHudConsecutive = false;
+		uint32_t armedHudCandStamp = 0;
+		uint32_t armedHudCandParity = 0;
+		OpticalD3d12Policy::DispatchArgs armedHudMaskArgs{};
+		OpticalD3d12Policy::DispatchArgs armedHudGrowArgs{};
+		OpticalD3d12Policy::DispatchArgs armedHudNearArgs{};
+		OpticalD3d12Policy::DispatchArgs armedHudTilesArgs{};
+		int32_t armedHudRbSlot = -1;
+		bool armedHudRbCommitted = false;
+		bool lastComposeKnown = false;
+		bool lastComposeUseQuads = true;
 
 		ComPtr<ID3D12Resource> uploadRing;
 		uint8_t* uploadPtr = nullptr;
@@ -361,12 +469,41 @@ namespace
 			gRt.latchCleared = true;
 	}
 
+	void ArmCleanerUiLatchLocked() noexcept
+	{
+		if (gRt.cleanerUiLatchArmed || gRt.cleanerUiLatchPath.empty() || !gRt.cleanerUiCrashLatch.record.key.Valid())
+			return;
+		const auto& rec = gRt.cleanerUiCrashLatch.Arm();
+		if (std::ofstream out(gRt.cleanerUiLatchPath, std::ios::trunc); out)
+			out << xefg_crash_latch::FormatCrashLatchRecord(rec);
+		gRt.cleanerUiLatchArmed = true;
+	}
+
+	void ClearCleanerUiLatchLocked(bool markCleared, bool keepRetry = false) noexcept
+	{
+		if (!gRt.cleanerUiLatchPath.empty())
+		{
+			std::error_code ec;
+			std::filesystem::remove(gRt.cleanerUiLatchPath, ec);
+		}
+		gRt.cleanerUiLatchArmed = false;
+		if (keepRetry)
+			return;
+		gRt.cleanerUiCrashLatch.Reset();
+		if (markCleared)
+			gRt.cleanerUiLatchCleared = true;
+	}
+
 	void TurnOff(const char* reason) noexcept
 	{
 		gRt.enabled = false;
 		gRt.gateReason = reason;
 		gRt.columnSplatEnabled = false;
 		gRt.sharpMotionEnabled = false;
+		if (gRt.latchArmed && !gRt.latchCleared)
+			ClearCrashLatchLocked(/*markCleared=*/false);
+		if (gRt.cleanerUiLatchArmed && !gRt.cleanerUiLatchCleared)
+			ClearCleanerUiLatchLocked(/*markCleared=*/false);
 		EmitLog("optical_compose_d3d12", std::string(R"({"state":"off","reason":")") + reason + R"("})");
 	}
 
@@ -400,7 +537,7 @@ namespace
 		WriteSlotTriplet(slotBase, OpticalD3d12Policy::SlotTriplet::Mask, s.mask);
 		WriteSlotTriplet(slotBase, OpticalD3d12Policy::SlotTriplet::Grow, s.grow);
 		WriteSlotTriplet(slotBase, OpticalD3d12Policy::SlotTriplet::WarpNew, s.warpNew);
-		WriteSlotTriplet(slotBase, OpticalD3d12Policy::SlotTriplet::Layer, s.layer);
+		WriteSlotTriplet(slotBase, OpticalD3d12Policy::SlotTriplet::Near, s.near);
 		WriteSlotTriplet(slotBase, OpticalD3d12Policy::SlotTriplet::Tiles, s.tiles);
 		WriteSlotTriplet(slotBase, OpticalD3d12Policy::SlotTriplet::WarpOld, s.warpOld);
 	}
@@ -447,6 +584,24 @@ namespace
 		const bool c4 = loadOne("D12SharpQuads", "D12SharpQuads.dxil", out.sharpQuads);
 		out.colSplatValid = c0 && c1 && c2 && c3;
 		out.sharpValid = out.colSplatValid && c4;
+
+		// Optional DX-F1/F2 Tier 4 Cleaner UI blobs: missing or pending hashes never break W1d.
+		out.tier4Verified = (mf.find(R"("d3d12_tier4_verified": true)") != std::string::npos);
+		const bool t0 = loadOne("D12HudResetLists", "D12HudResetLists.dxil", out.hudResetLists);
+		const bool t1 = loadOne("D12HudMask", "D12HudMask.dxil", out.hudMask);
+		const bool t2 = loadOne("D12HudTiles", "D12HudTiles.dxil", out.hudTiles);
+		const bool t3 = loadOne("D12HudTilesStats", "D12HudTilesStats.dxil", out.hudTilesStats);
+		const bool t4 = loadOne("D12ComposeQuadsList", "D12ComposeQuadsList.dxil", out.composeQuadsList);
+		const bool t5 = loadOne("D12ComposeQuadsHud", "D12ComposeQuadsHud.dxil", out.composeQuadsHud);
+		const bool t6 = loadOne("D12SharpQuadsList", "D12SharpQuadsList.dxil", out.sharpQuadsList);
+		const bool t7 = loadOne("D12SharpQuadsHud", "D12SharpQuadsHud.dxil", out.sharpQuadsHud);
+		const bool f2a = loadOne("D12HudGrow", "D12HudGrow.dxil", out.hudGrow);
+		const bool f2b = loadOne("D12HudNear", "D12HudNear.dxil", out.hudNear);
+		const bool f2c = loadOne("D12HudLayer", "D12HudLayer.dxil", out.hudLayer);
+		const bool f2d = loadOne("D12ComposeQuadsLayer", "D12ComposeQuadsLayer.dxil", out.composeQuadsLayer);
+		out.tier4F1Valid = t0 && t1 && t2 && t3 && t4 && t5;
+		out.tier4SharpValid = out.tier4F1Valid && t6 && t7;
+		out.tier4F2Valid = out.tier4F1Valid && f2a && f2b && f2c && f2d;
 		return true;
 	}
 
@@ -537,6 +692,285 @@ namespace
 		if (gRt.dummyBuf)
 			return true;
 		return MakeDefaultUavBuffer(device, kDummyBufferBytes, gRt.dummyBuf);
+	}
+
+	bool EnsureHudSupportBuffers(ID3D12Device* device) noexcept
+	{
+		if (!EnsureDummyBuffer(device))
+			return false;
+		if (!gRt.dummySrvBuf)
+		{
+			D3D12_HEAP_PROPERTIES hp{};
+			hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+			D3D12_RESOURCE_DESC rd{};
+			rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+			rd.Width = kDummyBufferBytes;
+			rd.Height = 1;
+			rd.DepthOrArraySize = 1;
+			rd.MipLevels = 1;
+			rd.Format = DXGI_FORMAT_UNKNOWN;
+			rd.SampleDesc.Count = 1;
+			rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+			if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+				D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&gRt.dummySrvBuf))))
+				return false;
+		}
+		if (!gRt.zeroBuf)
+		{
+			D3D12_HEAP_PROPERTIES hp{};
+			hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+			D3D12_RESOURCE_DESC rd{};
+			rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+			rd.Width = kDummyBufferBytes;
+			rd.Height = 1;
+			rd.DepthOrArraySize = 1;
+			rd.MipLevels = 1;
+			rd.Format = DXGI_FORMAT_UNKNOWN;
+			rd.SampleDesc.Count = 1;
+			rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+			if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+				D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&gRt.zeroBuf))))
+				return false;
+			void* zp = nullptr;
+			if (SUCCEEDED(gRt.zeroBuf->Map(0, nullptr, &zp)) && zp)
+			{
+				std::memset(zp, 0, kDummyBufferBytes);
+				gRt.zeroBuf->Unmap(0, nullptr);
+			}
+		}
+		if (!gRt.hudStatsBuf && !MakeDefaultUavBuffer(device, kDummyBufferBytes, gRt.hudStatsBuf))
+			return false;
+		for (auto& slot : gRt.statsRb)
+		{
+			if (slot.res && slot.mapped)
+				continue;
+			D3D12_HEAP_PROPERTIES hp{};
+			hp.Type = D3D12_HEAP_TYPE_READBACK;
+			D3D12_RESOURCE_DESC rd{};
+			rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+			rd.Width = kDummyBufferBytes;
+			rd.Height = 1;
+			rd.DepthOrArraySize = 1;
+			rd.MipLevels = 1;
+			rd.Format = DXGI_FORMAT_UNKNOWN;
+			rd.SampleDesc.Count = 1;
+			rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+			if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+				D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&slot.res))))
+				return false;
+			void* mp = nullptr;
+			if (FAILED(slot.res->Map(0, nullptr, &mp)) || !mp)
+			{
+				slot.res.Reset();
+				return false;
+			}
+			slot.mapped = static_cast<const uint32_t*>(mp);
+			slot.pending = false;
+			slot.retireSeq = 0;
+			slot.realPair = 0;
+		}
+		return true;
+	}
+
+	bool EnsureHudBuffers(ID3D12Device* device, uint32_t outW, uint32_t outH, bool needF2) noexcept
+	{
+		if (outW < 16u || outH < 16u || !EnsureHudSupportBuffers(device))
+			return false;
+		const bool sizeChanged = (gRt.hudBufW != outW || gRt.hudBufH != outH || !gRt.hudLists);
+		const bool needAllocF2 = needF2 && (sizeChanged || !gRt.hudF2Allocated);
+		if (!sizeChanged && !needAllocF2)
+			return true;
+
+		const uint32_t tx = (outW + 15u) / 16u;
+		const uint32_t ty = (outH + 15u) / 16u;
+
+		if (sizeChanged)
+		{
+			ComPtr<ID3D12Resource> nLists, nMask0, nMask1, nStamps;
+			if (!MakeDefaultUavBuffer(device, OpticalD3d12Policy::HudListsBytes(tx, ty), nLists) ||
+			    !MakeDefaultUavBuffer(device, OpticalD3d12Policy::HudMaskBytes(outW, outH), nMask0) ||
+			    !MakeDefaultUavBuffer(device, OpticalD3d12Policy::HudMaskBytes(outW, outH), nMask1) ||
+			    !MakeDefaultUavBuffer(device, OpticalD3d12Policy::HudWaysBytes(tx, ty), nStamps))
+				return false;
+			if (gRt.hudLists) gRt.retiredMaps.push_back({ std::move(gRt.hudLists), gRt.execSeq });
+			if (gRt.hudMask[0]) gRt.retiredMaps.push_back({ std::move(gRt.hudMask[0]), gRt.execSeq });
+			if (gRt.hudMask[1]) gRt.retiredMaps.push_back({ std::move(gRt.hudMask[1]), gRt.execSeq });
+			if (gRt.hudTileStamps) gRt.retiredMaps.push_back({ std::move(gRt.hudTileStamps), gRt.execSeq });
+			gRt.hudLists = std::move(nLists);
+			gRt.hudMask[0] = std::move(nMask0);
+			gRt.hudMask[1] = std::move(nMask1);
+			gRt.hudTileStamps = std::move(nStamps);
+			gRt.hudBufW = outW;
+			gRt.hudBufH = outH;
+			gRt.hudF2Allocated = false;
+			gRt.hudCommittedPair = 0; // force first-pair initialization on new resolution
+		}
+
+		if (needAllocF2)
+		{
+			ComPtr<ID3D12Resource> nWide0, nWide1, nWays0, nWays1, nLayer0, nLayer1;
+			if (!MakeDefaultUavBuffer(device, OpticalD3d12Policy::HudWideBytes(outW, outH), nWide0) ||
+			    !MakeDefaultUavBuffer(device, OpticalD3d12Policy::HudWideBytes(outW, outH), nWide1) ||
+			    !MakeDefaultUavBuffer(device, OpticalD3d12Policy::HudWaysBytes(tx, ty), nWays0) ||
+			    !MakeDefaultUavBuffer(device, OpticalD3d12Policy::HudWaysBytes(tx, ty), nWays1) ||
+			    !MakeDefaultUavBuffer(device, OpticalD3d12Policy::HudLayerBytes(outW, outH), nLayer0) ||
+			    !MakeDefaultUavBuffer(device, OpticalD3d12Policy::HudLayerBytes(outW, outH), nLayer1))
+				return false;
+			for (int i = 0; i < 2; ++i)
+			{
+				if (gRt.hudWide[i]) gRt.retiredMaps.push_back({ std::move(gRt.hudWide[i]), gRt.execSeq });
+				if (gRt.hudWays[i]) gRt.retiredMaps.push_back({ std::move(gRt.hudWays[i]), gRt.execSeq });
+				if (gRt.hudLayer[i]) gRt.retiredMaps.push_back({ std::move(gRt.hudLayer[i]), gRt.execSeq });
+			}
+			gRt.hudWide[0] = std::move(nWide0);
+			gRt.hudWide[1] = std::move(nWide1);
+			gRt.hudWays[0] = std::move(nWays0);
+			gRt.hudWays[1] = std::move(nWays1);
+			gRt.hudLayer[0] = std::move(nLayer0);
+			gRt.hudLayer[1] = std::move(nLayer1);
+			gRt.hudF2Allocated = true;
+			gRt.hudCommittedPair = 0; // force first-pair clear of fresh layer buffers
+		}
+		return true;
+	}
+
+	void EmitResourceTransition(
+		ID3D12GraphicsCommandList* list,
+		const CmdListCallbacks& cb,
+		ID3D12Resource* res,
+		D3D12_RESOURCE_STATES before,
+		D3D12_RESOURCE_STATES after) noexcept
+	{
+		if (!cb.resourceBarrier || !res || before == after)
+			return;
+		D3D12_RESOURCE_BARRIER b{};
+		b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		b.Transition.pResource = res;
+		b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+		b.Transition.StateBefore = before;
+		b.Transition.StateAfter = after;
+		gInternalBarrier = true;
+		cb.resourceBarrier(list, 1u, &b);
+		gInternalBarrier = false;
+	}
+
+	void EmitSingleUavBarrier(ID3D12GraphicsCommandList* list, const CmdListCallbacks& cb, ID3D12Resource* res) noexcept
+	{
+		if (!cb.resourceBarrier || !res)
+			return;
+		D3D12_RESOURCE_BARRIER b{};
+		b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+		b.UAV.pResource = res;
+		gInternalBarrier = true;
+		cb.resourceBarrier(list, 1u, &b);
+		gInternalBarrier = false;
+	}
+
+	void BuildTier4PsosWorker(ID3D12Device* device) noexcept
+	{
+		gInternalPsoCreate = true;
+		auto createPso = [&](const std::vector<uint8_t>& dxil, ComPtr<ID3D12PipelineState>& out) -> bool {
+			D3D12_COMPUTE_PIPELINE_STATE_DESC d{};
+			d.pRootSignature = nullptr;
+			d.CS = { dxil.data(), dxil.size() };
+			return SUCCEEDED(device->CreateComputePipelineState(&d, IID_PPV_ARGS(&out)));
+		};
+
+		ComPtr<ID3D12RootSignature> resetRs, warpRs, composeRs;
+		ComPtr<ID3D12PipelineState> pReset, pMask, pTiles, pTilesStats, pCompList, pCompHud;
+		ComPtr<ID3D12PipelineState> pSharpList, pSharpHud;
+		ComPtr<ID3D12PipelineState> pGrow, pNear, pLayer, pCompLayer;
+
+		bool f1Ok = false;
+		bool sharpOk = false;
+		bool f2Ok = false;
+
+		if (gRt.blobs.tier4F1Valid)
+		{
+			f1Ok = SUCCEEDED(device->CreateRootSignature(0, gRt.blobs.hudResetLists.data(), gRt.blobs.hudResetLists.size(), IID_PPV_ARGS(&resetRs))) &&
+			       SUCCEEDED(device->CreateRootSignature(0, gRt.blobs.hudMask.data(), gRt.blobs.hudMask.size(), IID_PPV_ARGS(&warpRs))) &&
+			       SUCCEEDED(device->CreateRootSignature(0, gRt.blobs.composeQuadsList.data(), gRt.blobs.composeQuadsList.size(), IID_PPV_ARGS(&composeRs))) &&
+			       createPso(gRt.blobs.hudResetLists, pReset) &&
+			       createPso(gRt.blobs.hudMask, pMask) &&
+			       createPso(gRt.blobs.hudTiles, pTiles) &&
+			       createPso(gRt.blobs.hudTilesStats, pTilesStats) &&
+			       createPso(gRt.blobs.composeQuadsList, pCompList) &&
+			       createPso(gRt.blobs.composeQuadsHud, pCompHud);
+		}
+		if (f1Ok && gRt.blobs.tier4SharpValid)
+		{
+			sharpOk = createPso(gRt.blobs.sharpQuadsList, pSharpList) &&
+			          createPso(gRt.blobs.sharpQuadsHud, pSharpHud);
+		}
+		if (f1Ok && gRt.blobs.tier4F2Valid)
+		{
+			f2Ok = createPso(gRt.blobs.hudGrow, pGrow) &&
+			       createPso(gRt.blobs.hudNear, pNear) &&
+			       createPso(gRt.blobs.hudLayer, pLayer) &&
+			       createPso(gRt.blobs.composeQuadsLayer, pCompLayer);
+		}
+		gInternalPsoCreate = false;
+
+		std::lock_guard lock(gRt.mutex);
+		if (gRt.cleanerUiLatchArmed && !gRt.cleanerUiLatchCleared)
+			ClearCleanerUiLatchLocked(/*markCleared=*/false, /*keepRetry=*/true);
+
+		if (f1Ok)
+		{
+			gRt.hudResetRs = std::move(resetRs);
+			gRt.hudWarpRs = std::move(warpRs);
+			gRt.hudComposeRs = std::move(composeRs);
+			gRt.psoHudResetLists = std::move(pReset);
+			gRt.psoHudMask = std::move(pMask);
+			gRt.psoHudTiles = std::move(pTiles);
+			gRt.psoHudTilesStats = std::move(pTilesStats);
+			gRt.psoComposeQuadsList = std::move(pCompList);
+			gRt.psoComposeQuadsHud = std::move(pCompHud);
+			gRt.tier4F1PsosReady.store(true, std::memory_order_release);
+			if (sharpOk)
+			{
+				gRt.psoSharpQuadsList = std::move(pSharpList);
+				gRt.psoSharpQuadsHud = std::move(pSharpHud);
+				gRt.tier4SharpPsosReady.store(true, std::memory_order_release);
+			}
+			if (f2Ok)
+			{
+				gRt.psoHudGrow = std::move(pGrow);
+				gRt.psoHudNear = std::move(pNear);
+				gRt.psoHudLayer = std::move(pLayer);
+				gRt.psoComposeQuadsLayer = std::move(pCompLayer);
+				gRt.tier4F2PsosReady.store(true, std::memory_order_release);
+			}
+			gRt.cleanerUiGateReason = gRt.blobs.tier4Verified ? "ok" : "on_unverified";
+		}
+		else
+		{
+			gRt.cleanerUiGateReason = "pso_create_failed";
+			EmitLog("cleaner_ui", R"({"state":"off","reason":"pso_create_failed"})");
+		}
+		gRt.tier4Compiling.store(false, std::memory_order_release);
+	}
+
+	void StartTier4PsosLocked() noexcept
+	{
+		if (!gRt.enabled || !gRt.device || gRt.cleanerUiLatchedOff || !gRt.blobs.tier4F1Valid)
+			return;
+		if (gRt.cleanerUiPsoLaunchRequested || gRt.tier4F1PsosReady.load(std::memory_order_acquire) ||
+		    gRt.tier4Compiling.load(std::memory_order_acquire))
+			return;
+		gRt.cleanerUiPsoLaunchRequested = true;
+		gRt.tier4Compiling.store(true, std::memory_order_release);
+		ArmCleanerUiLatchLocked();
+		try
+		{
+			std::thread([keep = ComPtr<ID3D12Device>(gRt.device)]() { BuildTier4PsosWorker(keep.Get()); }).detach();
+		}
+		catch (...)
+		{
+			ClearCleanerUiLatchLocked(/*markCleared=*/false);
+			gRt.tier4Compiling.store(false, std::memory_order_release);
+			gRt.cleanerUiGateReason = "pso_create_failed";
+		}
 	}
 
 	void BuildColSharpPsosWorker(ID3D12Device* device) noexcept
@@ -654,6 +1088,8 @@ namespace
 			gRt.psosCompiling.store(false, std::memory_order_release);
 			if (launchColSharpWorker)
 				gRt.colSharpCompiling.store(true, std::memory_order_release);
+			if (ok && gRt.iniCleanerUiRequested)
+				StartTier4PsosLocked();
 		}
 
 		// Spec §4.3: compile new PSOs on a separate background thread AFTER W1d's 5 PSOs.
@@ -866,7 +1302,9 @@ void Configure(
 	const std::filesystem::path& deltaFgDir,
 	const std::filesystem::path& latchDir,
 	bool iniColumnSplat,
-	bool iniSharpMotion) noexcept
+	bool iniSharpMotion,
+	bool iniCleanerUiRequested,
+	bool iniCleanerUiLayer) noexcept
 {
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 	std::lock_guard lock(gRt.mutex);
@@ -874,14 +1312,17 @@ void Configure(
 	gRt.iniEnabled = iniEnabled;
 	gRt.iniColumnSplat = iniColumnSplat;
 	gRt.iniSharpMotion = iniSharpMotion;
+	gRt.iniCleanerUiRequested = iniCleanerUiRequested;
+	gRt.iniCleanerUiLayer = iniCleanerUiLayer;
 	gRt.isVulkanRoute = isVulkanRoute;
 	gRt.isXmxPort = isXmxPort;
 	gRt.deltaFgDir = deltaFgDir;
 	gRt.latchPath = latchDir / "optical_compose_d3d12_crash_latch.txt";
+	gRt.cleanerUiLatchPath = latchDir / "cleaner_ui_d3d12_crash_latch.txt";
 	gRt.probeActive = xefg_provider_desc::ProbeEnvEnabled();
 #else
 	(void)iniEnabled; (void)isVulkanRoute; (void)isXmxPort; (void)deltaFgDir; (void)latchDir;
-	(void)iniColumnSplat; (void)iniSharpMotion;
+	(void)iniColumnSplat; (void)iniSharpMotion; (void)iniCleanerUiRequested; (void)iniCleanerUiLayer;
 #endif
 }
 
@@ -961,6 +1402,40 @@ Status GetStatus() noexcept
 		s.sharpMotionReason = gRt.colTracker.LearnReason();
 	else
 		s.sharpMotionReason = (gRt.sharpLastReason == "none") ? "ok" : gRt.sharpLastReason;
+
+	// Tier 4 Cleaner UI status (usable is independent of M1 suspend flag per Spec §7.1)
+	const bool t4F1Ready = gRt.tier4F1PsosReady.load(std::memory_order_acquire);
+	const bool t4F2Ready = gRt.tier4F2PsosReady.load(std::memory_order_acquire);
+	const bool t4Compiling = gRt.tier4Compiling.load(std::memory_order_acquire);
+	const bool t4Failed = gRt.cleanerUiPsoLaunchRequested && !t4F1Ready && !t4Compiling;
+	OpticalD3d12Policy::CleanerUiGateInputs cIn{};
+	cIn.opticalEnabled = gRt.enabled;
+	cIn.opticalActive = s.active;
+	cIn.crashLatched = gRt.cleanerUiLatchedOff;
+	cIn.f1ProgramsValid = gRt.blobs.tier4F1Valid && !t4Failed && (t4F1Ready || t4Compiling || !gRt.cleanerUiPsoLaunchRequested);
+	cIn.f2ProgramsValid = gRt.blobs.tier4F2Valid && t4F2Ready;
+	cIn.compiling = t4Compiling || (gRt.enabled && !t4F1Ready && !t4Failed && gRt.blobs.tier4F1Valid && gRt.iniCleanerUiRequested);
+	cIn.measureSuspended = gCleanerUiMeasureSuspended.load(std::memory_order_acquire);
+	cIn.forceDisableForMeasure = gForceDisableCleanerUiForMeasure.load(std::memory_order_acquire);
+	cIn.layerRequested = gRt.iniCleanerUiLayer;
+	const auto cGate = OpticalD3d12Policy::EvaluateCleanerUiGate(cIn);
+	s.cleanerUiEnabled = gRt.enabled && gRt.blobs.tier4F1Valid && !gRt.cleanerUiLatchedOff && !t4Failed;
+	s.cleanerUiCompiling = t4Compiling;
+	s.cleanerUiUsable = cGate.usable && t4F1Ready;
+	s.cleanerUiActive = s.cleanerUiUsable && cGate.active && gRt.cleanerUiCommits > 0;
+	s.cleanerUiLayerActive = s.cleanerUiActive && cGate.layerUsable && gRt.cleanerUiLayerCommits > 0;
+	s.cleanerUiMeasureSuspended = cIn.measureSuspended;
+	s.cleanerUiFrames = gRt.cleanerUiCommits;
+	s.cleanerUiLayerFrames = gRt.cleanerUiLayerCommits;
+	s.cleanerUiLastHudPct = gRt.cleanerUiLastHudPct;
+	s.cleanerUiLastDragPct = gRt.cleanerUiLastDragPct;
+	s.cleanerUiLastLayerPct = gRt.cleanerUiLastLayerPct;
+	if (t4Failed)
+		s.cleanerUiReason = gRt.cleanerUiGateReason;
+	else if (!t4F1Ready && !t4Compiling && gRt.blobs.tier4F1Valid && gRt.enabled && !gRt.cleanerUiLatchedOff)
+		s.cleanerUiReason = "waiting";
+	else
+		s.cleanerUiReason = cGate.reason;
 #endif
 	return s;
 }
@@ -1020,12 +1495,54 @@ void SetForceDisableSharpForMeasure(bool forceDisable) noexcept
 	gForceDisableSharpForMeasure.store(forceDisable, std::memory_order_release);
 }
 
+void SetCleanerUiMeasureSuspended(bool suspended) noexcept
+{
+	gCleanerUiMeasureSuspended.store(suspended, std::memory_order_release);
+}
+
+bool IsCleanerUiMeasureSuspended() noexcept
+{
+	return gCleanerUiMeasureSuspended.load(std::memory_order_acquire);
+}
+
+void SetForceDisableCleanerUiForMeasure(bool forceDisable) noexcept
+{
+	gForceDisableCleanerUiForMeasure.store(forceDisable, std::memory_order_release);
+}
+
+void EnsureCleanerUiPsosStarted() noexcept
+{
+#if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
+	std::lock_guard lock(gRt.mutex);
+	gRt.iniCleanerUiRequested = true;
+	if (gRt.enabled && gRt.psosReady.load(std::memory_order_acquire))
+		StartTier4PsosLocked();
+#endif
+}
+
+bool ConsumeCleanerUiStats(CleanerUiStatsSample& out) noexcept
+{
+#if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
+	std::lock_guard lock(gRt.mutex);
+	if (gRt.pendingStatsSamples.empty())
+		return false;
+	out = gRt.pendingStatsSamples.front();
+	gRt.pendingStatsSamples.erase(gRt.pendingStatsSamples.begin());
+	return true;
+#else
+	(void)out;
+	return false;
+#endif
+}
+
 void OnCleanShutdown(bool deviceLost) noexcept
 {
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 	std::lock_guard lock(gRt.mutex);
 	if (gRt.latchArmed && !gRt.latchCleared && !deviceLost)
 		ClearCrashLatchLocked(/*markCleared=*/false);
+	if (gRt.cleanerUiLatchArmed && !gRt.cleanerUiLatchCleared && !deviceLost)
+		ClearCleanerUiLatchLocked(/*markCleared=*/false);
 #else
 	(void)deviceLost;
 #endif
@@ -1068,6 +1585,23 @@ void InitForDevice(ID3D12Device* device, uint32_t vendorId) noexcept
 		}
 		const auto decLatch = gRt.crashLatch.Begin(stored, BuildLatchKey(device), /*force=*/false);
 		latched = (decLatch == xefg_crash_latch::CrashLatchDecision::LatchedOff);
+	}
+	if (Requested() && !gRt.cleanerUiLatchPath.empty())
+	{
+		xefg_crash_latch::CrashLatchRecord stored{};
+		if (std::ifstream in(gRt.cleanerUiLatchPath); in)
+		{
+			std::ostringstream ss;
+			ss << in.rdbuf();
+			stored = xefg_crash_latch::ParseCrashLatchRecord(ss.str());
+		}
+		const auto decHudLatch = gRt.cleanerUiCrashLatch.Begin(stored, BuildLatchKey(device), /*force=*/false);
+		gRt.cleanerUiLatchedOff = (decHudLatch == xefg_crash_latch::CrashLatchDecision::LatchedOff);
+		if (gRt.cleanerUiLatchedOff)
+		{
+			gRt.cleanerUiGateReason = "latched";
+			EmitLog("cleaner_ui", R"({"state":"off","reason":"latched"})");
+		}
 	}
 
 	// Read once and only when asked for: the worker below uses these bytes without the lock.
@@ -1270,7 +1804,12 @@ void BeginExecute(
 	ID3D12DescriptorHeap* fallbackHeap,
 	uint32_t frameIndex,
 	uint64_t completedFence,
-	const char* routeName) noexcept
+	const char* routeName,
+	uint32_t realPair,
+	bool pairReset,
+	bool runCleanerUi,
+	bool runCleanerUiProbe,
+	bool cleanerUiLayer) noexcept
 {
 	std::lock_guard lock(gRt.mutex);
 	if (!gRt.enabled && !gRt.probeActive)
@@ -1294,6 +1833,14 @@ void BeginExecute(
 		gRt.colTracker.OnContextChanged();
 		gRt.loggedColOn = false;
 		gRt.loggedColOff = false;
+		gRt.hudCommittedPair = 0;
+		gRt.hudStamp = 0;
+		gRt.hudParity = 0;
+		gRt.lastComposeKnown = false;
+		gRt.lastComposeUseQuads = true;
+		gRt.pendingStatsSamples.clear();
+		for (auto& rb : gRt.statsRb)
+			rb.pending = false;
 	}
 	gRt.execContextKey = contextKey;
 	const uint64_t seq = ++gRt.execSeq;
@@ -1304,6 +1851,49 @@ void BeginExecute(
 	gRt.routeName = routeName ? routeName : "stock";
 	gRt.execLastSplatResource = 0ull;
 
+	// Poll completed GPU tile-stats readback slots
+	for (auto& rb : gRt.statsRb)
+	{
+		if (rb.pending && rb.mapped && rb.retireSeq <= gRt.execCompletedFence)
+		{
+			const uint32_t hudTiles = rb.mapped[0];
+			const uint32_t dragTiles = rb.mapped[1];
+			const uint32_t totalTiles = rb.mapped[2];
+			const uint32_t movingTiles = rb.mapped[3];
+			const uint32_t layerTiles = rb.mapped[4];
+			if (totalTiles > 0u)
+			{
+				gRt.cleanerUiLastHudPct = 100.0f * float(hudTiles) / float(totalTiles);
+				gRt.cleanerUiLastDragPct = 100.0f * float(dragTiles) / float(totalTiles);
+				gRt.cleanerUiLastLayerPct = 100.0f * float(layerTiles) / float(totalTiles);
+				if (gRt.pendingStatsSamples.size() < 16u)
+				{
+					gRt.pendingStatsSamples.push_back(
+						{ rb.realPair, rb.consecutivePair, hudTiles, dragTiles, totalTiles, movingTiles, layerTiles });
+				}
+			}
+			rb.pending = false;
+		}
+	}
+
+	gRt.execRealPair = realPair;
+	gRt.execPairReset = pairReset;
+	gRt.execRunCleanerUi = runCleanerUi;
+	gRt.execRunCleanerUiProbe = runCleanerUiProbe;
+	gRt.execCleanerUiLayer = cleanerUiLayer;
+	gRt.armedHudActive = false;
+	gRt.armedHudProbe = false;
+	gRt.armedHudFirstOfPair = false;
+	gRt.armedHudUseLayer = false;
+	gRt.armedHudRbSlot = -1;
+	gRt.armedHudRbCommitted = false;
+
+	if ((runCleanerUi || runCleanerUiProbe) && gRt.enabled && gRt.psosReady.load(std::memory_order_acquire) &&
+	    !gRt.tier4F1PsosReady.load(std::memory_order_acquire))
+	{
+		StartTier4PsosLocked();
+	}
+
 	// Spec §7.1: M1 suspend flags are read at Begin on real-frame boundaries only.
 	if (frameIndex <= 1u)
 	{
@@ -1311,6 +1901,8 @@ void BeginExecute(
 		gRt.latchedColSuspend = gColumnSplatMeasureSuspended.load(std::memory_order_acquire);
 		gRt.latchedSharpSuspend = gSharpMotionMeasureSuspended.load(std::memory_order_acquire);
 		gRt.latchedForceDisableSharp = gForceDisableSharpForMeasure.load(std::memory_order_acquire);
+		gRt.latchedCleanerUiSuspend = gCleanerUiMeasureSuspended.load(std::memory_order_acquire);
+		gRt.latchedForceDisableCleanerUi = gForceDisableCleanerUiForMeasure.load(std::memory_order_acquire);
 	}
 
 	gRt.sm.BeginExecute(gRt.latchedSuspend, reinterpret_cast<uint64_t>(gRt.boundHeap));
@@ -1358,10 +1950,26 @@ void EndExecute(ID3D12GraphicsCommandList* /*list*/, bool /*succeeded*/, uint64_
 		}
 	}
 
+	if (gRt.armedHudRbSlot >= 0 && gRt.armedHudRbCommitted)
+	{
+		auto& rb = gRt.statsRb[static_cast<size_t>(gRt.armedHudRbSlot)];
+		rb.pending = true;
+		rb.retireSeq = effSignal;
+		rb.realPair = gRt.execRealPair;
+		rb.consecutivePair = gRt.armedHudConsecutive;
+	}
+	gRt.armedHudRbSlot = -1;
+	gRt.armedHudRbCommitted = false;
+
 	if (gRt.enabled && gRt.latchArmed && !gRt.latchCleared &&
 	    gRt.sm.CommittedCount() >= OpticalD3d12Policy::kOpticalD3d12CrashLatchClearCommits)
 	{
 		ClearCrashLatchLocked(/*markCleared=*/true);
+	}
+	if (gRt.enabled && gRt.cleanerUiLatchArmed && !gRt.cleanerUiLatchCleared &&
+	    gRt.cleanerUiCommits >= OpticalD3d12Policy::kOpticalD3d12CrashLatchClearCommits)
+	{
+		ClearCleanerUiLatchLocked(/*markCleared=*/true);
 	}
 
 	if (gRt.enabled && gRt.sm.WarpCount() >= gRt.lastStatsWarp + OpticalD3d12Policy::kOpticalD3d12StatsInterval)
@@ -1403,6 +2011,20 @@ void EndExecute(ID3D12GraphicsCommandList* /*list*/, bool /*succeeded*/, uint64_
 			static_cast<unsigned long long>(gRt.sharpPlainCount),
 			gRt.sharpLastReason.c_str());
 		EmitLog("sharp_motion", buf);
+	}
+
+	if (gRt.enabled && gRt.cleanerUiCommits >= gRt.lastCleanerUiLogCommits + OpticalD3d12Policy::kOpticalD3d12StatsInterval)
+	{
+		gRt.lastCleanerUiLogCommits = gRt.cleanerUiCommits;
+		char buf[256]{};
+		std::snprintf(buf, sizeof(buf),
+			R"({"state":"active","reason":"ok","hud_tiles":%.1f,"drag":%.1f,"frames":%llu,"layer_frames":%llu,"layer_tiles":%.1f})",
+			gRt.cleanerUiLastHudPct,
+			gRt.cleanerUiLastDragPct,
+			static_cast<unsigned long long>(gRt.cleanerUiCommits),
+			static_cast<unsigned long long>(gRt.cleanerUiLayerCommits),
+			gRt.cleanerUiLastLayerPct);
+		EmitLog("cleaner_ui", buf);
 	}
 }
 
@@ -1850,6 +2472,110 @@ bool OnDispatch(
 		const bool useColsMap = colWarpAct.useColumnsMotionMap &&
 		                        gRt.warp2Rs && gRt.psoMotionMapColumns && gRt.cols && gRt.dummyBuf;
 
+		// DX-F1/F2 (r3 #8 & r4): check quads compatibility & Tier 4 readiness BEFORE recording mask.
+		gRt.armedHudActive = false;
+		gRt.armedHudProbe = false;
+		gRt.armedHudFirstOfPair = false;
+		gRt.armedHudUseLayer = false;
+		gRt.armedHudConsecutive = false;
+		gRt.armedHudRbSlot = -1;
+		gRt.armedHudRbCommitted = false;
+
+		const bool wantCleanerUiActive = gRt.execRunCleanerUi && !gRt.latchedSuspend &&
+		                                 !gRt.latchedCleanerUiSuspend && !gRt.latchedForceDisableCleanerUi;
+		const bool wantCleanerUiProbe = !wantCleanerUiActive && gRt.execRunCleanerUiProbe &&
+		                                !gRt.latchedSuspend && !gRt.latchedCleanerUiSuspend &&
+		                                !gRt.latchedForceDisableCleanerUi;
+		const bool quadsCompatible = !gRt.lastComposeKnown || gRt.lastComposeUseQuads;
+		const bool tier4PsosOk = gRt.tier4F1PsosReady.load(std::memory_order_acquire) &&
+		                         gRt.hudResetRs && gRt.hudWarpRs && gRt.hudComposeRs &&
+		                         gRt.psoHudResetLists && gRt.psoHudMask && gRt.psoHudTiles &&
+		                         gRt.psoComposeQuadsList && gRt.psoComposeQuadsHud;
+
+		bool runHudPasses = false;
+		bool hudUseLayer = false;
+		uint32_t hudPrevParity = 0u;
+		uint32_t hudCurrParity = 0u;
+		bool hudWantStats = false;
+
+		if ((wantCleanerUiActive || wantCleanerUiProbe) && quadsCompatible && tier4PsosOk &&
+		    w[38] > 0u && w[39] > 0u)
+		{
+			const bool wantLayer = wantCleanerUiActive && gRt.execCleanerUiLayer &&
+			                       gRt.tier4F2PsosReady.load(std::memory_order_acquire) &&
+			                       gRt.psoHudGrow && gRt.psoHudNear && gRt.psoHudLayer && gRt.psoComposeQuadsLayer;
+			if (EnsureDummyBuffer(gRt.device) && EnsureHudSupportBuffers(gRt.device) &&
+			    EnsureHudBuffers(gRt.device, w[38], w[39], wantLayer))
+			{
+				if (gRt.execPairReset)
+				{
+					gRt.hudCommittedPair = 0u;
+					gRt.hudStamp = 0u;
+					gRt.hudParity = 0u;
+				}
+				const bool firstOfPair = (gRt.execRealPair == 0u) || (gRt.execRealPair != gRt.hudCommittedPair);
+				const uint32_t candStamp = firstOfPair ? (gRt.hudStamp + 1u) : gRt.hudStamp;
+				const uint32_t candParity = firstOfPair ? (gRt.hudParity ^ 1u) : gRt.hudParity;
+				const bool prevConsecutive = (gRt.hudCommittedPair != 0u) && (gRt.execRealPair == gRt.hudCommittedPair + 1u);
+				const uint32_t pairStamp = (candStamp & 255u) | (prevConsecutive ? 256u : 0u);
+				hudUseLayer = wantLayer && gRt.hudF2Allocated;
+				hudPrevParity = candParity ^ 1u;
+				hudCurrParity = candParity;
+
+				uint32_t cbHud[64]{};
+				OpticalD3d12Policy::PackD3d12HudWarpCbv(w, pairStamp, hudUseLayer, cbHud);
+				std::memcpy(slotBase + kOffCbvHud, cbHud, sizeof(cbHud));
+
+				const uint32_t tx = (w[38] + 15u) / 16u;
+				const uint32_t ty = (w[39] + 15u) / 16u;
+				const uint32_t wideW = (w[38] + 3u) / 4u;
+				const uint32_t wideH = (w[39] + 3u) / 4u;
+				gRt.armedHudMaskArgs = firstOfPair ? OpticalD3d12Policy::DispatchArgs{ tx, ty, 1u }
+				                                   : OpticalD3d12Policy::DispatchArgs{ 0u, 0u, 0u };
+				gRt.armedHudGrowArgs = (firstOfPair && hudUseLayer)
+				                           ? OpticalD3d12Policy::DispatchArgs{ (wideW + 7u) / 8u, (wideH + 7u) / 8u, 1u }
+				                           : OpticalD3d12Policy::DispatchArgs{ 0u, 0u, 0u };
+				gRt.armedHudNearArgs = (firstOfPair && hudUseLayer)
+				                           ? OpticalD3d12Policy::DispatchArgs{ (tx + 7u) / 8u, (ty + 7u) / 8u, 1u }
+				                           : OpticalD3d12Policy::DispatchArgs{ 0u, 0u, 0u };
+				gRt.armedHudTilesArgs = OpticalD3d12Policy::DispatchArgs{ (tx + 7u) / 8u, (ty + 7u) / 8u, 1u };
+
+				gRt.armedHudActive = wantCleanerUiActive;
+				gRt.armedHudProbe = wantCleanerUiProbe;
+				gRt.armedHudFirstOfPair = firstOfPair;
+				gRt.armedHudUseLayer = hudUseLayer;
+				gRt.armedHudConsecutive = prevConsecutive;
+				gRt.armedHudCandStamp = candStamp;
+				gRt.armedHudCandParity = candParity;
+				runHudPasses = true;
+
+				// Collect tile stats on first frame of each pair when readback slot is free
+				if (firstOfPair && gRt.psoHudTilesStats && cb.copyBufferRegion && gRt.zeroBuf && gRt.hudStatsBuf)
+				{
+					for (uint32_t s = 0; s < 4u; ++s)
+					{
+						const uint32_t idx = (gRt.statsRbCursor + s) & 3u;
+						if (!gRt.statsRb[idx].pending && gRt.statsRb[idx].res && gRt.statsRb[idx].mapped)
+						{
+							gRt.armedHudRbSlot = static_cast<int32_t>(idx);
+							gRt.statsRbCursor = (idx + 1u) & 3u;
+							hudWantStats = true;
+							break;
+						}
+					}
+				}
+			}
+		}
+
+		// Spec r4: Reset tile lists via direct Dispatch(1,1,1) BEFORE map (runs even if window is abandoned).
+		if (runHudPasses)
+		{
+			cb.setRootSig(list, gRt.hudResetRs.Get());
+			cb.setRootUav(list, 0u, gRt.hudLists->GetGPUVirtualAddress());
+			cb.setPso(list, gRt.psoHudResetLists.Get());
+			cb.dispatch(list, 1u, 1u, 1u);
+		}
+
 		if (useColsMap)
 		{
 			// Spec §4.3: UAV barrier on cols + map0/map1, bind warp2Rs + D12MotionMapColumns.
@@ -1867,18 +2593,6 @@ bool OnDispatch(
 			cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.uploadRing.Get(),
 				slotOffset + kOffArgsBase + OpticalD3d12Policy::SlotTripletByteOffset(OpticalD3d12Policy::SlotTriplet::Map),
 				nullptr, 0u);
-
-			// warpNew keeps stock warpRs (Spec §4.3)
-			EmitMapUavBarrier(list, cb);
-			cb.setRootSig(list, gRt.warpRs.Get());
-			for (UINT i = 0; i < 6; ++i) cb.setRootTable(list, i, tbl[i]);
-			cb.setRootCbv(list, 6, ringGpu + kOffCbvWarpMap);
-			cb.setRootUav(list, 7, map0Gpu);
-			cb.setRootUav(list, 8, map1Gpu);
-			cb.setPso(list, act.hdr ? gRt.psoWarpMapHdr.Get() : gRt.psoWarpMap.Get());
-			cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.uploadRing.Get(),
-				slotOffset + kOffArgsBase + OpticalD3d12Policy::SlotTripletByteOffset(OpticalD3d12Policy::SlotTriplet::WarpNew),
-				nullptr, 0u);
 		}
 		else
 		{
@@ -1893,14 +2607,134 @@ bool OnDispatch(
 			cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.uploadRing.Get(),
 				slotOffset + kOffArgsBase + OpticalD3d12Policy::SlotTripletByteOffset(OpticalD3d12Policy::SlotTriplet::Map),
 				nullptr, 0u);
+		}
+
+		// Spec r4: map -> mask [-> grow -> near -> layer(indirect list 3)] -> tiles/tilesStats
+		if (runHudPasses)
+		{
+			const D3D12_GPU_VIRTUAL_ADDRESS dummyGpu = gRt.dummyBuf->GetGPUVirtualAddress();
+			const D3D12_GPU_VIRTUAL_ADDRESS dummySrvGpu = gRt.dummySrvBuf->GetGPUVirtualAddress();
+			const D3D12_GPU_VIRTUAL_ADDRESS listsGpu = gRt.hudLists->GetGPUVirtualAddress();
 
 			EmitMapUavBarrier(list, cb);
-			cb.setRootCbv(list, 6, ringGpu + kOffCbvWarpMap);
-			cb.setPso(list, act.hdr ? gRt.psoWarpMapHdr.Get() : gRt.psoWarpMap.Get());
+			EmitSingleUavBarrier(list, cb, gRt.hudLists.Get());
+
+			cb.setRootSig(list, gRt.hudWarpRs.Get());
+			for (UINT i = 0; i < 6; ++i) cb.setRootTable(list, i, tbl[i]);
+			cb.setRootCbv(list, 6u, ringGpu + kOffCbvHud);
+			cb.setRootUav(list, 7u, map0Gpu);
+			cb.setRootUav(list, 8u, map1Gpu);
+			cb.setRootUav(list, 9u, useColsMap ? gRt.cols->GetGPUVirtualAddress() : dummyGpu);
+			cb.setRootUav(list, 10u, gRt.hudMask[hudPrevParity]->GetGPUVirtualAddress());
+			cb.setRootUav(list, 11u, gRt.hudMask[hudCurrParity]->GetGPUVirtualAddress());
+			cb.setRootUav(list, 12u, gRt.hudTileStamps->GetGPUVirtualAddress());
+			cb.setRootUav(list, 13u, listsGpu);
+			cb.setRootUav(list, 14u, gRt.hudStatsBuf->GetGPUVirtualAddress());
+			cb.setRootUav(list, 15u, hudUseLayer ? gRt.hudWide[hudPrevParity]->GetGPUVirtualAddress() : dummyGpu);
+			cb.setRootUav(list, 16u, hudUseLayer ? gRt.hudWide[hudCurrParity]->GetGPUVirtualAddress() : dummyGpu);
+			cb.setRootUav(list, 17u, hudUseLayer ? gRt.hudWays[hudPrevParity]->GetGPUVirtualAddress() : dummyGpu);
+			cb.setRootUav(list, 18u, hudUseLayer ? gRt.hudWays[hudCurrParity]->GetGPUVirtualAddress() : dummyGpu);
+			cb.setRootUav(list, 19u, hudUseLayer ? gRt.hudLayer[hudPrevParity]->GetGPUVirtualAddress() : dummyGpu);
+			cb.setRootUav(list, 20u, hudUseLayer ? gRt.hudLayer[hudCurrParity]->GetGPUVirtualAddress() : dummyGpu);
+			cb.setRootSrv(list, 21u, dummySrvGpu);
+
+			if (gRt.armedHudFirstOfPair)
+			{
+				cb.setPso(list, gRt.psoHudMask.Get());
+				cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.uploadRing.Get(),
+					slotOffset + kOffArgsBase + OpticalD3d12Policy::SlotTripletByteOffset(OpticalD3d12Policy::SlotTriplet::Mask),
+					nullptr, 0u);
+
+				if (hudUseLayer)
+				{
+					EmitSingleUavBarrier(list, cb, gRt.hudMask[hudCurrParity].Get());
+					EmitResourceTransition(list, cb, gRt.hudLists.Get(),
+						D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+						D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+					cb.setRootUav(list, 13u, dummyGpu);
+					cb.setRootSrv(list, 21u, listsGpu);
+
+					cb.setPso(list, gRt.psoHudGrow.Get());
+					cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.uploadRing.Get(),
+						slotOffset + kOffArgsBase + OpticalD3d12Policy::SlotTripletByteOffset(OpticalD3d12Policy::SlotTriplet::Grow),
+						nullptr, 0u);
+
+					EmitSingleUavBarrier(list, cb, gRt.hudWide[hudCurrParity].Get());
+					EmitResourceTransition(list, cb, gRt.hudLists.Get(),
+						D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
+						D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+					cb.setRootUav(list, 13u, listsGpu);
+					cb.setRootSrv(list, 21u, dummySrvGpu);
+
+					cb.setPso(list, gRt.psoHudNear.Get());
+					cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.uploadRing.Get(),
+						slotOffset + kOffArgsBase + OpticalD3d12Policy::SlotTripletByteOffset(OpticalD3d12Policy::SlotTriplet::Near),
+						nullptr, 0u);
+
+					EmitSingleUavBarrier(list, cb, gRt.hudWays[hudCurrParity].Get());
+					EmitResourceTransition(list, cb, gRt.hudLists.Get(),
+						D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+						D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+					cb.setRootUav(list, 13u, dummyGpu);
+					cb.setRootSrv(list, 21u, listsGpu);
+
+					cb.setPso(list, gRt.psoHudLayer.Get());
+					cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.hudLists.Get(), 48u, nullptr, 0u);
+
+					EmitSingleUavBarrier(list, cb, gRt.hudLayer[hudCurrParity].Get());
+					EmitSingleUavBarrier(list, cb, gRt.hudWays[hudCurrParity].Get());
+					EmitResourceTransition(list, cb, gRt.hudLists.Get(),
+						D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
+						D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+					cb.setRootUav(list, 13u, listsGpu);
+					cb.setRootSrv(list, 21u, dummySrvGpu);
+				}
+				else
+				{
+					EmitSingleUavBarrier(list, cb, gRt.hudMask[hudCurrParity].Get());
+					EmitSingleUavBarrier(list, cb, gRt.hudLists.Get());
+				}
+			}
+
+			if (hudWantStats)
+			{
+				EmitResourceTransition(list, cb, gRt.hudStatsBuf.Get(),
+					D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
+				cb.copyBufferRegion(list, gRt.hudStatsBuf.Get(), 0u, gRt.zeroBuf.Get(), 0u, 20u);
+				EmitResourceTransition(list, cb, gRt.hudStatsBuf.Get(),
+					D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				cb.setPso(list, gRt.psoHudTilesStats.Get());
+			}
+			else
+			{
+				cb.setPso(list, gRt.psoHudTiles.Get());
+			}
 			cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.uploadRing.Get(),
-				slotOffset + kOffArgsBase + OpticalD3d12Policy::SlotTripletByteOffset(OpticalD3d12Policy::SlotTriplet::WarpNew),
+				slotOffset + kOffArgsBase + OpticalD3d12Policy::SlotTripletByteOffset(OpticalD3d12Policy::SlotTriplet::Tiles),
 				nullptr, 0u);
+
+			if (hudWantStats)
+			{
+				EmitResourceTransition(list, cb, gRt.hudStatsBuf.Get(),
+					D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+				cb.copyBufferRegion(list, gRt.statsRb[static_cast<size_t>(gRt.armedHudRbSlot)].res.Get(),
+					0u, gRt.hudStatsBuf.Get(), 0u, 20u);
+				EmitResourceTransition(list, cb, gRt.hudStatsBuf.Get(),
+					D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			}
 		}
+
+		// warpNew keeps stock warpRs
+		EmitMapUavBarrier(list, cb);
+		cb.setRootSig(list, gRt.warpRs.Get());
+		for (UINT i = 0; i < 6; ++i) cb.setRootTable(list, i, tbl[i]);
+		cb.setRootCbv(list, 6, ringGpu + kOffCbvWarpMap);
+		cb.setRootUav(list, 7, map0Gpu);
+		cb.setRootUav(list, 8, map1Gpu);
+		cb.setPso(list, act.hdr ? gRt.psoWarpMapHdr.Get() : gRt.psoWarpMap.Get());
+		cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.uploadRing.Get(),
+			slotOffset + kOffArgsBase + OpticalD3d12Policy::SlotTripletByteOffset(OpticalD3d12Policy::SlotTriplet::WarpNew),
+			nullptr, 0u);
 
 		// Restore host root state (all 51 words!) + stock/W1b warp PSO and emit warpOld via ExecuteIndirect
 		ReplayRootState(list, cb, hostRootState);
@@ -2003,14 +2837,83 @@ bool OnDispatch(
 		OpticalD3d12Policy::PackD3d12ComposeMapCbv(c, gRt.armedWarpWords, cbComp);
 		std::memcpy(slotBase + kOffCbvCompose, cbComp, sizeof(cbComp));
 
-		// 2. Bind compose root sig, 13 tables, CBV, root UAVs, PSO (Spec §4.3 D12SharpQuads)
+		gRt.lastComposeKnown = true;
+		gRt.lastComposeUseQuads = act.useQuads;
+
+		// 2. Bind compose root sig, 13 tables, CBV, root UAVs, PSO (Spec §4.3 & r4)
 		const D3D12_GPU_VIRTUAL_ADDRESS ringGpu = gRt.uploadRing->GetGPUVirtualAddress() + slotOffset;
 		const bool sharpWant = gRt.sharpMotionEnabled && !gRt.latchedSharpSuspend && !gRt.latchedForceDisableSharp;
 		const bool sharpReady = sharpWant && gRt.sharpPsosReady.load(std::memory_order_acquire) &&
 		                        gRt.compose2Rs && gRt.psoSharpQuads && gRt.cols && gRt.dummyBuf;
 		const bool useSharpQuads = act.useQuads && sharpReady && gRt.colTracker.IsBound();
 
-		if (useSharpQuads)
+		const bool useHudCompose = gRt.armedHudActive && act.useQuads &&
+		                           gRt.hudComposeRs && gRt.psoComposeQuadsList && gRt.psoComposeQuadsHud &&
+		                           gRt.hudLists && gRt.dummyBuf;
+
+		if (useHudCompose)
+		{
+			const bool useSharpList = useSharpQuads && gRt.tier4SharpPsosReady.load(std::memory_order_acquire) &&
+			                          gRt.psoSharpQuadsList && gRt.psoSharpQuadsHud;
+			const uint32_t currParity = gRt.armedHudCandParity;
+			const uint32_t prevParity = currParity ^ 1u;
+			const D3D12_GPU_VIRTUAL_ADDRESS dummyGpu = gRt.dummyBuf->GetGPUVirtualAddress();
+
+			if (useSharpList)
+				EmitColsUavBarrier(list, cb);
+			EmitMapUavBarrier(list, cb);
+			EmitSingleUavBarrier(list, cb, gRt.hudMask[currParity].Get());
+			if (gRt.armedHudUseLayer)
+			{
+				EmitSingleUavBarrier(list, cb, gRt.hudWide[currParity].Get());
+				EmitSingleUavBarrier(list, cb, gRt.hudLayer[currParity].Get());
+			}
+			EmitResourceTransition(list, cb, gRt.hudLists.Get(),
+				D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+				D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+
+			cb.setRootSig(list, gRt.hudComposeRs.Get());
+			for (UINT i = 0; i < 8; ++i) cb.setRootTable(list, i, cTbl[i]);
+			cb.setRootTable(list, 8u, gRt.armedWarpTables[0]);
+			cb.setRootTable(list, 9u, gRt.armedWarpTables[1]);
+			cb.setRootTable(list, 10u, gRt.armedWarpTables[2]);
+			cb.setRootTable(list, 11u, gRt.armedWarpTables[3]);
+			cb.setRootTable(list, 12u, gRt.armedWarpTables[5]);
+			cb.setRootCbv(list, 13u, ringGpu + kOffCbvCompose);
+			cb.setRootUav(list, 14u, gRt.map0->GetGPUVirtualAddress());
+			cb.setRootUav(list, 15u, gRt.map1->GetGPUVirtualAddress());
+			cb.setRootUav(list, 16u, useSharpList ? gRt.cols->GetGPUVirtualAddress() : dummyGpu);
+			cb.setRootUav(list, 17u, gRt.hudMask[currParity]->GetGPUVirtualAddress());
+			cb.setRootUav(list, 18u, dummyGpu);
+			cb.setRootUav(list, 19u, gRt.armedHudUseLayer ? gRt.hudWide[currParity]->GetGPUVirtualAddress() : dummyGpu);
+			cb.setRootUav(list, 20u, gRt.armedHudUseLayer ? gRt.hudLayer[prevParity]->GetGPUVirtualAddress() : dummyGpu);
+			cb.setRootUav(list, 21u, gRt.armedHudUseLayer ? gRt.hudLayer[currParity]->GetGPUVirtualAddress() : dummyGpu);
+			cb.setRootSrv(list, 22u, gRt.hudLists->GetGPUVirtualAddress());
+
+			// 3 disjoint indirect dispatches (plain=0, mask=16, layer=32), no barrier needed between them
+			cb.setPso(list, useSharpList ? gRt.psoSharpQuadsList.Get() : gRt.psoComposeQuadsList.Get());
+			cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.hudLists.Get(), 0u, nullptr, 0u);
+
+			cb.setPso(list, useSharpList ? gRt.psoSharpQuadsHud.Get() : gRt.psoComposeQuadsHud.Get());
+			cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.hudLists.Get(), 16u, nullptr, 0u);
+
+			if (gRt.armedHudUseLayer && gRt.psoComposeQuadsLayer)
+			{
+				cb.setPso(list, gRt.psoComposeQuadsLayer.Get());
+				cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.hudLists.Get(), 32u, nullptr, 0u);
+			}
+
+			EmitResourceTransition(list, cb, gRt.hudLists.Get(),
+				D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
+				D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
+			if (useSharpList)
+			{
+				++gRt.sharpColumnsCount;
+				gRt.sharpLastReason = "ok";
+			}
+		}
+		else if (useSharpQuads)
 		{
 			cb.setRootSig(list, gRt.compose2Rs.Get());
 			for (UINT i = 0; i < 8; ++i) cb.setRootTable(list, i, cTbl[i]);
@@ -2074,10 +2977,32 @@ bool OnDispatch(
 			cb.dispatch(list, act.composeArgs.x, act.composeArgs.y, act.composeArgs.z);
 		}
 
-		// 4. ONLY AFTER new composition dispatch: patch slot triplets (map/warpNew/warpOld + Clear/Splat)
+		// 4. ONLY AFTER new composition dispatch: patch slot triplets (map/warpNew/warpOld + Clear/Splat + HUD)
 		gRt.sm.CommitAfterNewComposeDispatch(act.useQuads);
 		if (NeedsColumnSplatLocked())
 			gRt.colTracker.OnOpticalCommit(gRt.sm.MutableRing());
+		if ((useHudCompose || (gRt.armedHudProbe && act.useQuads)))
+		{
+			gRt.sm.MutableRing().CommitHud(
+				act.slot,
+				gRt.armedHudMaskArgs,
+				gRt.armedHudGrowArgs,
+				gRt.armedHudNearArgs,
+				gRt.armedHudTilesArgs);
+			gRt.hudCommittedPair = gRt.execRealPair;
+			gRt.hudStamp = gRt.armedHudCandStamp;
+			gRt.hudParity = gRt.armedHudCandParity;
+			if (gRt.armedHudRbSlot >= 0)
+				gRt.armedHudRbCommitted = true;
+			if (useHudCompose)
+			{
+				++gRt.cleanerUiCommits;
+				if (gRt.armedHudUseLayer)
+					++gRt.cleanerUiLayerCommits;
+				if (!gRt.cleanerUiLatchArmed && !gRt.cleanerUiLatchCleared)
+					ArmCleanerUiLatchLocked();
+			}
+		}
 		SyncAllSlotTriplets(act.slot);
 
 		// W16 lesson: re-arm crash latch on first Execute commit (cleared after 600 commits or clean exit).

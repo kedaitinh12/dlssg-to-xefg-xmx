@@ -135,6 +135,67 @@ namespace OpticalD3d12Policy
 		out64[63] = (c[13] + 15u) / 16u;
 	}
 
+	// Phụ lục r4: Tier 4 Cleaner UI buffer sizing helpers.
+	inline constexpr uint64_t HudListsBytes(uint32_t tilesX, uint32_t tilesY) noexcept
+	{
+		return 64ull + (static_cast<uint64_t>(tilesX) * static_cast<uint64_t>(tilesY) * 5ull
+			+ static_cast<uint64_t>(tilesX) * 2ull + 4ull) * 4ull;
+	}
+
+	inline constexpr uint64_t HudMaskBytes(uint32_t outW, uint32_t outH) noexcept
+	{
+		const uint64_t mw = outW / 2u;
+		const uint64_t mh = outH / 2u;
+		return (mw > 0ull && mh > 0ull) ? (mw * mh * 4ull) : 256ull;
+	}
+
+	inline constexpr uint64_t HudWideBytes(uint32_t outW, uint32_t outH) noexcept
+	{
+		const uint64_t ww = (outW + 3u) / 4u;
+		const uint64_t wh = (outH + 3u) / 4u;
+		return (ww > 0ull && wh > 0ull) ? (ww * wh * 4ull) : 256ull;
+	}
+
+	inline constexpr uint64_t HudWaysBytes(uint32_t tilesX, uint32_t tilesY) noexcept
+	{
+		const uint64_t n = static_cast<uint64_t>(tilesX) * static_cast<uint64_t>(tilesY);
+		return (n > 0ull) ? (n * 4ull) : 256ull;
+	}
+
+	inline constexpr uint64_t HudLayerBytes(uint32_t outW, uint32_t outH) noexcept
+	{
+		const uint64_t n = static_cast<uint64_t>(outW) * static_cast<uint64_t>(outH);
+		return (n > 0ull) ? (n * 8ull) : 256ull;
+	}
+
+	// Phụ lục r4 (Build 71 #1): 256-byte (64-word) CBV for HUD warp-time passes (Mask/Grow/Near/Layer/Tiles).
+	// Populates limit.xy (words 12..13) and tilesX/tilesY (words 62..63) from warp constants w[38], w[39],
+	// NOT from compose constants (which do not exist yet at warp time).
+	// word 10 (origin.z) carries useLayer (1 for F2 layer separation, 0 for F1 mask-only).
+	// word 31 (flowLast.w) carries pairStamp = (stamp & 255) | (prevConsecutive ? 256 : 0).
+	inline void PackD3d12HudWarpCbv(
+		const uint32_t w[51],
+		uint32_t pairStamp,
+		bool useLayer,
+		uint32_t out64[64]) noexcept
+	{
+		std::memset(out64, 0, 64u * sizeof(uint32_t));
+		out64[10] = useLayer ? 1u : 0u;
+		out64[12] = w[38];
+		out64[13] = w[39];
+		out64[18] = w[16] + 1u;
+		out64[19] = w[17];
+		uint32_t mapWarp[32]{};
+		VulkanPolicy::PackMapWarpConstants(w, mapWarp);
+		for (uint32_t i = 0; i < 28u; ++i)
+			out64[20u + i] = mapWarp[4u + i];
+		out64[31] = pairStamp;
+		out64[60] = OpticalMapStride(w[12]);
+		out64[61] = OpticalMapRows(w[13]);
+		out64[62] = (w[38] + 15u) / 16u;
+		out64[63] = (w[39] + 15u) / 16u;
+	}
+
 	// DX12 r2 §4.2: 2D dispatch groups and 12-DWORD root constants for D12SplatClear (1024 B/group).
 	inline void PackD3d12SplatClearConstants(
 		uint64_t clearBytes,
@@ -218,6 +279,44 @@ namespace OpticalD3d12Policy
 		const char* reason = "unknown";
 	};
 
+	struct CleanerUiGateInputs
+	{
+		bool opticalEnabled = false;
+		bool opticalActive = false;
+		bool crashLatched = false;
+		bool f1ProgramsValid = false;
+		bool f2ProgramsValid = false;
+		bool compiling = false;
+		bool measureSuspended = false;
+		bool forceDisableForMeasure = false;
+		bool layerRequested = true;
+	};
+
+	struct CleanerUiGateDecision
+	{
+		bool usable = false;       // independent of M1 suspend flag (Spec §7.1)
+		bool active = false;       // usable && !measureSuspended && !forceDisableForMeasure
+		bool layerUsable = false;
+		const char* reason = "off";
+	};
+
+	inline CleanerUiGateDecision EvaluateCleanerUiGate(const CleanerUiGateInputs& in) noexcept
+	{
+		if (!in.opticalEnabled)
+			return {false, false, false, "optical_off"};
+		if (in.crashLatched)
+			return {false, false, false, "latched"};
+		if (!in.f1ProgramsValid)
+			return {false, false, false, "no_program"};
+		if (in.compiling)
+			return {false, false, false, "compiling"};
+		if (!in.opticalActive)
+			return {false, false, false, "optical_inactive"};
+		const bool layerOk = in.layerRequested && in.f2ProgramsValid;
+		const bool active = !in.measureSuspended && !in.forceDisableForMeasure;
+		return {true, active, layerOk, active ? "ok" : "measure_suspended"};
+	}
+
 	inline OpticalD3d12GateDecision EvaluateOpticalD3d12Gate(const OpticalD3d12GateInputs& in) noexcept
 	{
 		if (in.envOverride == 0)
@@ -264,7 +363,7 @@ namespace OpticalD3d12Policy
 		Mask = 5,
 		Grow = 6,
 		WarpNew = 7,
-		Layer = 8,
+		Near = 8,
 		Tiles = 9,
 		WarpOld = 10,
 		Count = 11,
@@ -288,7 +387,7 @@ namespace OpticalD3d12Policy
 		DispatchArgs mask{};
 		DispatchArgs grow{};
 		DispatchArgs warpNew{};
-		DispatchArgs layer{};
+		DispatchArgs near{};
 		DispatchArgs tiles{};
 		DispatchArgs warpOld{};
 		bool bothMode = false;
@@ -376,7 +475,7 @@ namespace OpticalD3d12Policy
 			slots_[idx].mask = {0u, 0u, 0u};
 			slots_[idx].grow = {0u, 0u, 0u};
 			slots_[idx].warpNew = {0u, 0u, 0u};
-			slots_[idx].layer = {0u, 0u, 0u};
+			slots_[idx].near = {0u, 0u, 0u};
 			slots_[idx].tiles = {0u, 0u, 0u};
 			slots_[idx].warpOld = oldArgs;
 		}
@@ -387,6 +486,20 @@ namespace OpticalD3d12Policy
 			slots_[idx].map = mapArgs;
 			slots_[idx].warpNew = warpNewArgs;
 			slots_[idx].warpOld = {0u, 0u, 0u};
+		}
+
+		void CommitHud(
+			uint32_t idx,
+			DispatchArgs maskArgs,
+			DispatchArgs growArgs,
+			DispatchArgs nearArgs,
+			DispatchArgs tilesArgs) noexcept
+		{
+			if (idx >= kSlots) return;
+			slots_[idx].mask = maskArgs;
+			slots_[idx].grow = growArgs;
+			slots_[idx].near = nearArgs;
+			slots_[idx].tiles = tilesArgs;
 		}
 
 		void AssignFenceToPending(uint64_t signalFence) noexcept

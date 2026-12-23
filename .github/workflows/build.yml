@@ -459,6 +459,25 @@ jobs:
                 Copy-Item $d12CsPath $deltaRootDst -Force
               }
             }
+            foreach ($d12T4 in @(
+              "D12HudResetLists.dxil",
+              "D12HudMask.dxil",
+              "D12HudTiles.dxil",
+              "D12HudTilesStats.dxil",
+              "D12HudGrow.dxil",
+              "D12HudNear.dxil",
+              "D12HudLayer.dxil",
+              "D12ComposeQuadsList.dxil",
+              "D12ComposeQuadsHud.dxil",
+              "D12ComposeQuadsLayer.dxil",
+              "D12SharpQuadsList.dxil",
+              "D12SharpQuadsHud.dxil"
+            )) {
+              $d12T4Path = Join-Path $deltaSrc $d12T4
+              if (Test-Path $d12T4Path) {
+                Copy-Item $d12T4Path $deltaRootDst -Force
+              }
+            }
             Copy-Item (Join-Path $deltaSrc "manifest.json") $deltaRootDst -Force
             Copy-Item (Join-Path $deltaSrc "LICENSE") $deltaRootDst -Force
           }
@@ -868,6 +887,78 @@ jobs:
         with:
           name: delta-d3d12-column-sharp-windows-dxil
           path: obj/dx12_colsharp_test/D12*.dxil
+          retention-days: 14
+
+      - name: Verify DX12 Tier 4 Cleaner UI DXIL (DXC 1.10.2611 + WARP)
+        id: dx12_tier4_dxil
+        if: ${{ !cancelled() && steps.dxc110.outputs.exe != '' }}
+        shell: pwsh
+        env:
+          DXC110: ${{ steps.dxc110.outputs.exe }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not $env:DXC110 -or -not (Test-Path -LiteralPath $env:DXC110 -PathType Leaf)) {
+            throw "DXC 1.10.2611 exe missing"
+          }
+          New-Item -ItemType Directory -Path obj\dx12_tier4_test -Force | Out-Null
+          $shaders = @(
+            @{ Out = "D12HudResetLists.dxil";     Src = "DeltaHudResetLists.hlsl";    Def = @() },
+            @{ Out = "D12HudMask.dxil";           Src = "DeltaHudMask.hlsl";          Def = @() },
+            @{ Out = "D12HudTiles.dxil";          Src = "DeltaHudTiles.hlsl";         Def = @() },
+            @{ Out = "D12HudTilesStats.dxil";     Src = "DeltaHudTiles.hlsl";         Def = @("-DSTATS") },
+            @{ Out = "D12HudGrow.dxil";           Src = "DeltaHudGrow.hlsl";          Def = @() },
+            @{ Out = "D12HudNear.dxil";           Src = "DeltaHudNear.hlsl";          Def = @() },
+            @{ Out = "D12HudLayer.dxil";          Src = "DeltaHudLayer.hlsl";         Def = @() },
+            @{ Out = "D12ComposeQuadsList.dxil";  Src = "DeltaCompositionQuads.hlsl"; Def = @("-DLIST=0") },
+            @{ Out = "D12ComposeQuadsHud.dxil";   Src = "DeltaCompositionQuads.hlsl"; Def = @("-DHUD", "-DLIST=1") },
+            @{ Out = "D12ComposeQuadsLayer.dxil"; Src = "DeltaCompositionQuads.hlsl"; Def = @("-DHUD", "-DLAYER", "-DLIST=2") },
+            @{ Out = "D12SharpQuadsList.dxil";    Src = "DeltaSharpQuads.hlsl";       Def = @("-DCOLUMNS", "-DLIST=0") },
+            @{ Out = "D12SharpQuadsHud.dxil";     Src = "DeltaSharpQuads.hlsl";       Def = @("-DCOLUMNS", "-DHUD", "-DLIST=1") }
+          )
+          $missing = $false
+          $mismatch = $false
+          foreach ($s in $shaders) {
+            $outPath = Join-Path "obj\dx12_tier4_test" $s.Out
+            $srcPath = Join-Path "third_party\delta_fg" $s.Src
+            $dxcArgs = @("-T", "cs_6_4", "-E", "main", "-O3", "-opt-disable", "aggressive-reassociation", "-I", "third_party\delta_fg") + $s.Def + @("-Fo", $outPath, $srcPath)
+            & $env:DXC110 @dxcArgs
+            if ($LASTEXITCODE -ne 0) { throw "DXC failed compiling $($s.Src) -> $($s.Out)" }
+            $rebuiltSha = (Get-FileHash -Algorithm SHA256 -Path $outPath).Hash.ToLowerInvariant()
+            $committed = Join-Path "third_party\delta_fg" $s.Out
+            if (-not (Test-Path -LiteralPath $committed -PathType Leaf)) {
+              Write-Host "DX-F rebuilt (not yet committed): $($s.Out) ($((Get-Item $outPath).Length) B, sha256=$rebuiltSha)"
+              $missing = $true
+            } else {
+              $committedSha = (Get-FileHash -Algorithm SHA256 -Path $committed).Hash.ToLowerInvariant()
+              Write-Host "DX-F $($s.Out): rebuilt=$rebuiltSha committed=$committedSha"
+              if ($rebuiltSha -ne $committedSha) { $mismatch = $true }
+            }
+          }
+          python tools/BuildDeltaWarp.py --check-d3d12-tier4-dir obj/dx12_tier4_test
+          if ($LASTEXITCODE -ne 0) { throw "BuildDeltaWarp.py --check-d3d12-tier4-dir failed" }
+
+          & obj\w1d_test\D3D12ComposeCompare.exe --warp --dir obj\w1d_test --colsharp-dir obj\dx12_colsharp_test --tier4-dir obj\dx12_tier4_test --warp-old obj\w1b_test\DeltaWarp4d0dee8a.dxil --ref obj\w1d_test\RefCompose.dxil
+          if ($LASTEXITCODE -ne 0) { throw "D3D12ComposeCompare Tier 4 WARP checks failed" }
+
+          if ($missing -or $mismatch) {
+            "dxil_upload=true" >> $env:GITHUB_OUTPUT
+          } else {
+            "dxil_upload=false" >> $env:GITHUB_OUTPUT
+          }
+          if ($mismatch) {
+            Write-Host "::error::Committed DX-F D12*.dxil differs from Windows DXC 1.10.2611 build. Download artifact 'delta-d3d12-tier4-windows-dxil' and update manifest.json."
+            exit 1
+          }
+          if ($missing) {
+            Write-Host "::warning::DX-F D12*.dxil not yet committed in third_party/delta_fg/. Download artifact 'delta-d3d12-tier4-windows-dxil' and commit with manifest.json."
+          }
+
+      - name: Upload Windows-built DX12 Tier 4 Cleaner UI DXIL
+        if: always() && (steps.dx12_tier4_dxil.outcome == 'failure' || steps.dx12_tier4_dxil.outputs.dxil_upload == 'true')
+        uses: actions/upload-artifact@v4
+        with:
+          name: delta-d3d12-tier4-windows-dxil
+          path: obj/dx12_tier4_test/D12*.dxil
           retention-days: 14
 
       - name: Resolve crash offsets
@@ -1421,7 +1512,19 @@ jobs:
           dis D12ComposeMap DeltaCompose.hlsl
           dis D12ComposeQuads DeltaCompositionQuads.hlsl
           dis D12SharpQuads -DCOLUMNS DeltaSharpQuads.hlsl
-          python3 ../../tools/CheckDxilOrder.py /tmp/DeltaWarp.txt /tmp/DeltaWarp16.txt /tmp/DeltaWarp16Packed.txt /tmp/D12WarpMap.txt /tmp/D12WarpMapHdr.txt /tmp/D12ComposeMap.txt /tmp/D12ComposeQuads.txt /tmp/D12SharpQuads.txt
+          dis D12HudResetLists DeltaHudResetLists.hlsl
+          dis D12HudMask DeltaHudMask.hlsl
+          dis D12HudTiles DeltaHudTiles.hlsl
+          dis D12HudTilesStats -DSTATS DeltaHudTiles.hlsl
+          dis D12HudGrow DeltaHudGrow.hlsl
+          dis D12HudNear DeltaHudNear.hlsl
+          dis D12HudLayer DeltaHudLayer.hlsl
+          dis D12ComposeQuadsList -DLIST=0 DeltaCompositionQuads.hlsl
+          dis D12ComposeQuadsHud -DHUD -DLIST=1 DeltaCompositionQuads.hlsl
+          dis D12ComposeQuadsLayer -DHUD -DLAYER -DLIST=2 DeltaCompositionQuads.hlsl
+          dis D12SharpQuadsList -DCOLUMNS -DLIST=0 DeltaSharpQuads.hlsl
+          dis D12SharpQuadsHud -DCOLUMNS -DHUD -DLIST=1 DeltaSharpQuads.hlsl
+          python3 ../../tools/CheckDxilOrder.py /tmp/DeltaWarp.txt /tmp/DeltaWarp16.txt /tmp/DeltaWarp16Packed.txt /tmp/D12WarpMap.txt /tmp/D12WarpMapHdr.txt /tmp/D12ComposeMap.txt /tmp/D12ComposeQuads.txt /tmp/D12SharpQuads.txt /tmp/D12ComposeQuadsList.txt /tmp/D12ComposeQuadsHud.txt /tmp/D12ComposeQuadsLayer.txt /tmp/D12SharpQuadsList.txt /tmp/D12SharpQuadsHud.txt
 
       - name: Tools
         run: python3 -m py_compile tools/*.py tests/vulkan_runtime/check_reasons.py tests/vulkan_runtime/check_layer_tables.py tests/xefg_build/check_tool.py

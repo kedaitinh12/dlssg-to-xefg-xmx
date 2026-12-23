@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Based on Valarck82/Delta-FG Build 63/64 (kernels/DeltaCompositionQuads.comp) + W1c r3 GPU divisions.
-// W1d D3D12 2x2 quad composition shader (cs_6_4) -> D12ComposeQuads.dxil.
+// Based on Valarck82/Delta-FG Build 63/64/71 (kernels/DeltaCompositionQuads.comp) + W1c r3 GPU divisions.
+// W1d D3D12 2x2 quad composition shader (cs_6_4) -> D12ComposeQuads.dxil (+ Tier 4 LIST/HUD/LAYER variants).
 
 cbuffer ComposeQuadsParams : register(b0)
 {
@@ -38,6 +38,17 @@ Texture2D<float2> motion : register(t29);
 Texture2D<float> noise : register(t31);
 RWByteAddressBuffer map0 : register(u10);
 RWByteAddressBuffer map1 : register(u11);
+#ifdef LIST
+ByteAddressBuffer listsRead : register(t32);
+#endif
+#ifdef HUD
+RWByteAddressBuffer hudMask : register(u13);
+#ifdef LAYER
+RWByteAddressBuffer hudWide : register(u15);
+RWByteAddressBuffer hudLayerA : register(u16);
+RWByteAddressBuffer hudLayerB : register(u17);
+#endif
+#endif
 SamplerState bilinear : register(s0);
 
 #define INVERSE_SIZE size.zw
@@ -49,6 +60,14 @@ SamplerState bilinear : register(s0);
 #define MAP_ROWS mapRows
 #define DELTA_MOTION_MAP_READER
 #include "DeltaMotionMap.hlsli"
+
+#ifdef LIST
+#include "DeltaHudLists.hlsli"
+#endif
+#ifdef HUD
+#define TIME_RATIO (flowStep.w / (1.0f - flowStep.w))
+#include "DeltaHud.hlsli"
+#endif
 
 float3 movedA(float2 here, float2 v) { return warpA.SampleLevel(bilinear, (here + (flowStep.w / (1.0f - flowStep.w)) * v * MOVE) * inverse.xy, 0.0f).xyz; }
 float3 movedB(float2 here, float2 v) { return warpB.SampleLevel(bilinear, (here - MOVE * v) * inverse.zw, 0.0f).xyz; }
@@ -65,10 +84,21 @@ float weight(uint4 n, uint quad, uint k)
 
 #define BLEND(a, b, w) (((a) - (b)) * (w) + (b))
 
+#ifdef LIST
+[RootSignature(DELTA_OPTICAL_HUD_COMPOSE_ROOT_SIG)]
+[numthreads(8, 8, 1)]
+void main(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
+{
+    uint2 tile = uint2(0u, 0u);
+    if (!takeTile(listsRead, limit.xy, LIST, groupId.xy, tile))
+        return;
+    const uint3 dispatchThreadId = uint3(tile * 8u + groupThreadId.xy, 0u);
+#else
 [RootSignature(DELTA_OPTICAL_COMPOSE_ROOT_SIG)]
 [numthreads(8, 8, 1)]
 void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 {
+#endif
     const uint4 q = dispatchThreadId.xyxy * 2u + uint4(0u, 0u, 1u, 1u);
     if (q.x >= limit.x || q.y >= limit.y)
         return;
@@ -139,7 +169,28 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         }
     }
 
+#ifdef HUD
+    uint2 cleaning = uint2(0u, 0u);
+    {
+        const float2 middle = here.xy + 0.5f;
+        cleaning.x = packUnorm4x8(float4(cleaner(middle, TIME_RATIO * v[0] * MOVE, -MOVE * v[0]), hudHere(middle)));
+        cleaning.y = packUnorm4x8(float4(cleaner(middle, op[0].xy / inverse.xy - here.xy, op[0].zw / inverse.zw - here.xy), 0.0f));
+    }
+#endif
+
     float3 s[4], o[4], m[4];
+#ifdef HUD
+    uint shown = 0u;
+    [branch]
+    if ((cleaning.x >> 24u) != 0u)
+    {
+        shown = packUnorm4x8(unpackUnorm4x8(cleaning.x).w * float4(
+            hudUnchanged(sA[0], sB[0]),
+            hudUnchanged(sA[1], sB[1]),
+            hudUnchanged(sA[2], sB[2]),
+            hudUnchanged(sA[3], sB[3])));
+    }
+#endif
     EACH { w[3][i] = weight(n, i, 3u); s[i] = BLEND(sA[i], sB[i], w[3][i]); }
     EACH mA[i] = movedA(PIXEL2_F(here, i), v[i]);
     EACH mB[i] = movedB(PIXEL2_F(here, i), v[i]);
@@ -152,6 +203,78 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         w[2][i] = weight(n, i, 2u);
         w[4][i] = weight(n, i, 4u);
     }
+
+#ifdef HUD
+    float3 color[4];
+    float w0[4], w1[4];
+    EACH { w0[i] = w[0][i]; w1[i] = w[1][i]; }
+    EACH color[i] = BLEND(BLEND(mA[i], mB[i], w[0][i]), BLEND(oA[i], oB[i], w[2][i]), w[1][i]);
+    [branch]
+    if ((cleaning.x | cleaning.y) != 0u)
+    {
+        const float2 middle = here.xy + 0.5f;
+        const float2 older = TIME_RATIO * v[0] * MOVE;
+        const float2 newer = -MOVE * v[0];
+        const float4 stays = hudStays(middle, older, newer,
+            0.25f * (mA[0] + mA[1] + mA[2] + mA[3]),
+            0.25f * (mB[0] + mB[1] + mB[2] + mB[3]));
+        const float4 clean = unpackUnorm4x8(cleaning.x) * stays;
+        const float4 cleanFlow = unpackUnorm4x8(cleaning.y) * stays;
+        float3 now[4];
+        EACH
+        {
+            w[0][i] = CLEANED(w[0][i], clean);
+            w[2][i] = CLEANED(w[2][i], cleanFlow);
+            w[1][i] = lerp(lerp(w[1][i], 0.0f, clean.z * (1.0f - cleanFlow.z)), 1.0f, cleanFlow.z * (1.0f - clean.z));
+            now[i] = BLEND(mA[i], mB[i], w[0][i]);
+            const float3 cleaned = BLEND(now[i], BLEND(oA[i], oB[i], w[2][i]), w[1][i]);
+            color[i] = lerp(color[i], cleaned, hudStray(cleaned, color[i], sA[i], sB[i]));
+        }
+        [branch]
+        if (shown != 0u)
+        {
+            const Behind behind = hudBehind(middle, older - newer);
+            const float4 shownW = unpackUnorm4x8(shown);
+            EACH w[4][i] *= 1.0f - shownW[i] * hudShown(behind, sA[i], sB[i], now[i]);
+        }
+    }
+    EACH color[i] = BLEND(color[i], s[i], w[4][i]);
+#ifdef LAYER
+    {
+        const float2 middle = here.xy + 0.5f;
+        const float2 older = TIME_RATIO * v[0] * MOVE;
+        const float2 newer = -MOVE * v[0];
+        [branch]
+        if (dot(older - newer, older - newer) > 4.0f)
+        {
+            const float2 so = float2(movesSo(middle, older, TIME_RATIO), movesSo(middle, newer, -1.0f));
+            const float2 regionA = hudRegion(middle + older);
+            const float2 regionB = hudRegion(middle + newer);
+            const float2 region = hudRegion(middle);
+            [branch]
+            if (max(so.x, so.y) > 0.0f)
+            {
+                EACH
+                {
+                    const float2 p = PIXEL2_F(here, i);
+                    const float2 pA = p + TIME_RATIO * v[i] * MOVE;
+                    const float2 pB = p - MOVE * v[i];
+                    Layered l;
+                    l.here[0] = loadLayerHalf4(hudLayerA, int2(PIXEL2_U(q, i)), hudLayerDims());
+                    l.here[1] = loadLayerHalf4(hudLayerB, int2(PIXEL2_U(q, i)), hudLayerDims());
+                    l.from[0] = sampleLayerHalf4Bilinear(hudLayerA, pA * INVERSE_SIZE, hudLayerDims());
+                    l.from[1] = sampleLayerHalf4Bilinear(hudLayerB, pB * INVERSE_SIZE, hudLayerDims());
+                    color[i] = hudApart(l, so, region, regionA, regionB, mA[i], mB[i], sA[i], sB[i], w0[i],
+                        BLEND(oA[i], oB[i], w[2][i]),
+                        lerp(1.0f, w1[i], HUD_LINEAR(0.2f, 0.1f, hudMost(abs(oA[i] - oB[i])))),
+                        color[i]);
+                }
+            }
+        }
+    }
+#endif
+    EACH image[origin.xy + PIXEL2_U(q, i)] = float4(color[i], 1.0f);
+#else
     EACH
     {
         m[i] = BLEND(mA[i], mB[i], w[0][i]);
@@ -159,4 +282,5 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         const float3 c = BLEND(m[i], o[i], w[1][i]);
         image[origin.xy + PIXEL2_U(q, i)] = float4(BLEND(c, s[i], w[4][i]), 1.0f);
     }
+#endif
 }

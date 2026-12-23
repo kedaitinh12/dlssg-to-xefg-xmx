@@ -761,5 +761,158 @@
       ],
       "dxc_version": "v1.10.2611"
     }
+  },
+  "d3d12_tier4_verified": false,
+  "d3d12_tier4_shaders": {
+    "D12HudResetLists": {
+      "dxil_file": "D12HudResetLists.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "16x1x1",
+      "layout": "hud_reset",
+      "source": "DeltaHudResetLists.hlsl",
+      "source_commit": "build71",
+      "defines": [],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12HudMask": {
+      "dxil_file": "D12HudMask.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_warp",
+      "source": "DeltaHudMask.hlsl",
+      "source_commit": "build71",
+      "defines": [],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12HudTiles": {
+      "dxil_file": "D12HudTiles.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_warp",
+      "source": "DeltaHudTiles.hlsl",
+      "source_commit": "build71",
+      "defines": [],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12HudTilesStats": {
+      "dxil_file": "D12HudTilesStats.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_warp",
+      "source": "DeltaHudTiles.hlsl",
+      "source_commit": "build71",
+      "defines": [
+        "STATS"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12HudGrow": {
+      "dxil_file": "D12HudGrow.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_warp",
+      "source": "DeltaHudGrow.hlsl",
+      "source_commit": "build71",
+      "defines": [],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12HudNear": {
+      "dxil_file": "D12HudNear.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_warp",
+      "source": "DeltaHudNear.hlsl",
+      "source_commit": "build71",
+      "defines": [],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12HudLayer": {
+      "dxil_file": "D12HudLayer.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "16x16x1",
+      "layout": "hud_warp",
+      "source": "DeltaHudLayer.hlsl",
+      "source_commit": "build71",
+      "defines": [],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12ComposeQuadsList": {
+      "dxil_file": "D12ComposeQuadsList.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_compose",
+      "source": "DeltaCompositionQuads.hlsl",
+      "source_commit": "build71",
+      "defines": [
+        "LIST=0"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12ComposeQuadsHud": {
+      "dxil_file": "D12ComposeQuadsHud.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_compose",
+      "source": "DeltaCompositionQuads.hlsl",
+      "source_commit": "build71",
+      "defines": [
+        "HUD",
+        "LIST=1"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12ComposeQuadsLayer": {
+      "dxil_file": "D12ComposeQuadsLayer.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_compose",
+      "source": "DeltaCompositionQuads.hlsl",
+      "source_commit": "build71",
+      "defines": [
+        "HUD",
+        "LAYER",
+        "LIST=2"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12SharpQuadsList": {
+      "dxil_file": "D12SharpQuadsList.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_compose",
+      "source": "DeltaSharpQuads.hlsl",
+      "source_commit": "build71",
+      "defines": [
+        "COLUMNS",
+        "LIST=0"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12SharpQuadsHud": {
+      "dxil_file": "D12SharpQuadsHud.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_compose",
+      "source": "DeltaSharpQuads.hlsl",
+      "source_commit": "build71",
+      "defines": [
+        "COLUMNS",
+        "HUD",
+        "LIST=1"
+      ],
+      "dxc_version": "v1.10.2611"
+    }
   }
 }

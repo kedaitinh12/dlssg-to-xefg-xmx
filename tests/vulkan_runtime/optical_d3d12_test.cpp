@@ -573,6 +573,71 @@ namespace
 		CHECK(run(kT0, kOther, true));
 		CHECK(!run(kT0, fx.warpIn.flow.handle, true));
 	}
+	void TestTier4CleanerUiPolicyAndHudRing()
+	{
+		using namespace OpticalD3d12Policy;
+
+		// 1. SlotTriplet::Near replaces Layer; ring remains 11 triplets
+		CHECK(kSlotTripletCount == 11u);
+		CHECK(SlotTripletByteOffset(SlotTriplet::Near) == 8u * 12u);
+		CHECK(SlotTripletByteOffset(SlotTriplet::Tiles) == 9u * 12u);
+
+		// 2. Buffer sizing (r4 lists buffer: 64 + (tx*ty*5 + tx*2 + 4)*4)
+		const uint32_t tx = (1920u + 15u) / 16u; // 120
+		const uint32_t ty = (1080u + 15u) / 16u; // 68
+		CHECK(HudListsBytes(tx, ty) == 64ull + (uint64_t(tx) * ty * 5ull + uint64_t(tx) * 2ull + 4ull) * 4ull);
+		CHECK(HudMaskBytes(1920u, 1080u) == uint64_t(960u) * 540u * 4ull);
+		CHECK(HudWideBytes(1920u, 1080u) == uint64_t(480u) * 270u * 4ull);
+		CHECK(HudWaysBytes(tx, ty) == uint64_t(tx) * ty * 4ull);
+		CHECK(HudLayerBytes(1920u, 1080u) == uint64_t(1920u) * 1080u * 8ull);
+
+		// 3. PackD3d12HudWarpCbv: words 12..13 from w[38], w[39] (Build 71 #1), word 31 = pairStamp, word 10 = useLayer
+		uint32_t w[51]{};
+		w[12] = 960u; w[13] = 540u;
+		w[38] = 1920u; w[39] = 1080u;
+		uint32_t cbHud[64]{};
+		PackD3d12HudWarpCbv(w, 0x105u, true, cbHud);
+		CHECK(cbHud[10] == 1u);
+		CHECK(cbHud[12] == 1920u);
+		CHECK(cbHud[13] == 1080u);
+		CHECK(cbHud[31] == 0x105u);
+		CHECK(cbHud[62] == tx);
+		CHECK(cbHud[63] == ty);
+		PackD3d12HudWarpCbv(w, 0x002u, false, cbHud);
+		CHECK(cbHud[10] == 0u);
+		CHECK(cbHud[31] == 0x002u);
+
+		// 4. SlotRing::CommitHud leaves HUD triplets 0 on abandon and writes non-zero on commit
+		SlotRing ring{};
+		uint32_t slot = 0;
+		CHECK(ring.Acquire(0, slot));
+		ring.WriteInitial(slot, {120, 68, 1});
+		CHECK(ring.Slot(slot).mask.IsZero());
+		CHECK(ring.Slot(slot).grow.IsZero());
+		CHECK(ring.Slot(slot).near.IsZero());
+		CHECK(ring.Slot(slot).tiles.IsZero());
+		ring.CommitHud(slot, {120, 68, 1}, {60, 34, 1}, {15, 9, 1}, {15, 9, 1});
+		CHECK(ring.Slot(slot).mask.x == 120u && ring.Slot(slot).mask.y == 68u);
+		CHECK(ring.Slot(slot).grow.x == 60u && ring.Slot(slot).near.x == 15u && ring.Slot(slot).tiles.x == 15u);
+
+		// 5. EvaluateCleanerUiGate: usable is independent of measureSuspended (Spec §7.1)
+		CleanerUiGateInputs g{};
+		g.opticalEnabled = true;
+		g.opticalActive = true;
+		g.f1ProgramsValid = true;
+		g.f2ProgramsValid = true;
+		g.layerRequested = true;
+		g.measureSuspended = false;
+		auto dec = EvaluateCleanerUiGate(g);
+		CHECK(dec.usable && dec.active && dec.layerUsable);
+		g.measureSuspended = true;
+		dec = EvaluateCleanerUiGate(g);
+		CHECK(dec.usable && !dec.active);
+		g.measureSuspended = false;
+		g.crashLatched = true;
+		dec = EvaluateCleanerUiGate(g);
+		CHECK(!dec.usable && !dec.active);
+	}
 } // namespace
 
 int main()
@@ -582,6 +647,7 @@ int main()
 	TestRingRetirementAndExhaustion();
 	TestStateMachine100kFuzz();
 	TestT0AndBarriers();
+	TestTier4CleanerUiPolicyAndHudRing();
 
 	std::printf("optical_d3d12_test: %llu checks, %llu failed\n",
 		static_cast<unsigned long long>(gChecks),

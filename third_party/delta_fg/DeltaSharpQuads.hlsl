@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Based on Valarck82/Delta-FG Build 69 (kernels/DeltaSharpQuads.comp, GPL-3.0) and
+// Based on Valarck82/Delta-FG Build 69/71 (kernels/DeltaSharpQuads.comp, GPL-3.0) and
 // FakeMichau's SharpBlend.hlsl (dlssg-to-xefg build 25).
-// D3D12 "Sharper motion" 2x2 quad composition shader (cs_6_4, -DCOLUMNS) -> D12SharpQuads.dxil.
+// D3D12 "Sharper motion" 2x2 quad composition shader (cs_6_4, -DCOLUMNS) -> D12SharpQuads.dxil (+ Tier 4 LIST/HUD variants).
 
 cbuffer SharpQuadsParams : register(b0)
 {
@@ -40,6 +40,12 @@ Texture2D<float> noise : register(t31);
 RWByteAddressBuffer map0 : register(u10);
 RWByteAddressBuffer map1 : register(u11);
 RWByteAddressBuffer cols : register(u12);
+#ifdef LIST
+ByteAddressBuffer listsRead : register(t32);
+#endif
+#ifdef HUD
+RWByteAddressBuffer hudMask : register(u13);
+#endif
 SamplerState bilinear : register(s0);
 
 #define INVERSE_SIZE size.zw
@@ -53,6 +59,13 @@ SamplerState bilinear : register(s0);
 #define FLOW_SCALE (float2(flowLast.xy) / flowStep.xy)
 #define DELTA_MOTION_MAP_READER
 #include "DeltaMotionMap.hlsli"
+
+#ifdef LIST
+#include "DeltaHudLists.hlsli"
+#endif
+#ifdef HUD
+#include "DeltaHud.hlsli"
+#endif
 
 float3 movedA(float2 here, float2 v)
 {
@@ -194,10 +207,21 @@ float3 sharp(float3 s[4][4], uint i, float3 sharpen, out float3 sum)
     return min(max(sharpen.z * c - sharpen.x * row - sharpen.y * column, low - margin), high + margin);
 }
 
+#ifdef LIST
+[RootSignature(DELTA_OPTICAL_HUD_COMPOSE_ROOT_SIG)]
+[numthreads(8, 8, 1)]
+void main(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
+{
+    uint2 tile = uint2(0u, 0u);
+    if (!takeTile(listsRead, limit.xy, LIST, groupId.xy, tile))
+        return;
+    const uint3 dispatchThreadId = uint3(tile * 8u + groupThreadId.xy, 0u);
+#else
 [RootSignature(DELTA_OPTICAL_COMPOSE2_ROOT_SIG)]
 [numthreads(8, 8, 1)]
 void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 {
+#endif
     const uint4 q = dispatchThreadId.xyxy * 2u + uint4(0u, 0u, 1u, 1u);
     if (q.x >= limit.x || q.y >= limit.y)
         return;
@@ -211,6 +235,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     #define PIXEL2_U(v, i) uint2((v)[PX(i)], (v)[PY(i)])
     #define PIXEL2_F(v, i) float2((v)[PX(i)], (v)[PY(i)])
     #define EACH [unroll] for (uint i = 0u; i < 4u; ++i)
+    #define MEAN(w) (0.25f * ((w)[0] + (w)[1] + (w)[2] + (w)[3]))
 
     bool edge = false;
     const uint4 n = net.Load(int3(int2(dispatchThreadId.xy), 0));
@@ -226,8 +251,26 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         prefersWarps[i] = preference(n, i, 4u);
     }
 
+#ifdef HUD
+    uint cleaning = 0u;
+    float2 full = move * timeSpan;
+    {
+        const float2 middle = here.xy + 0.5f;
+        float3 clean = float3(0.0f, 0.0f, 0.0f);
+        [branch]
+        if (moves)
+        {
+            clean = hudChecked(cleaner(middle, move * TIME_RATIO, -move), middle, move * TIME_RATIO, -move, MEAN(wm));
+            EACH wm[i] = CLEANED(wm[i], clean);
+        }
+        cleaning = packUnorm4x8(float4(clean, hudHere(middle)));
+    }
+    const bool flowUsed = !moves || ((cleaning & 0xFF0000u) != 0u) || (min(min(prefersMoved[0], prefersMoved[1]), min(prefersMoved[2], prefersMoved[3])) < Used);
+    const bool stillUsed = !moves || ((cleaning >> 24u) != 0u) || (min(min(prefersWarps[0], prefersWarps[1]), min(prefersWarps[2], prefersWarps[3])) < Used);
+#else
     const bool flowUsed = !moves || (min(min(prefersMoved[0], prefersMoved[1]), min(prefersMoved[2], prefersMoved[3])) < Used);
     const bool stillUsed = !moves || (min(min(prefersWarps[0], prefersWarps[1]), min(prefersWarps[2], prefersWarps[3])) < Used);
+#endif
 
     float3 result[4];
     float3 movedMean = float3(0.0f, 0.0f, 0.0f);
@@ -258,6 +301,17 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         float3 mA[4], mB[4];
         EACH mA[i] = movedA(PIXEL2_F(here, i), v[i]);
         EACH mB[i] = movedB(PIXEL2_F(here, i), v[i]);
+#ifdef HUD
+        {
+            const float2 middle = here.xy + 0.5f;
+            const float2 older = TIME_RATIO * v[0] * MOVE;
+            const float2 newer = -MOVE * v[0];
+            const float3 clean = hudChecked(cleaner(middle, older, newer), middle, older, newer, MEAN(wm));
+            full = older - newer;
+            EACH wm[i] = CLEANED(wm[i], clean);
+            cleaning = (cleaning & 0xFF000000u) | packUnorm4x8(float4(clean, 0.0f));
+        }
+#endif
         EACH result[i] = BLEND(mA[i], mB[i], wm[i]);
     }
     else
@@ -331,6 +385,11 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         }
     }
 
+#ifdef HUD
+    float3 now[4];
+    EACH now[i] = result[i];
+#endif
+
     [branch]
     if (flowUsed)
     {
@@ -369,10 +428,28 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         float flowError = 0.0f;
         float toVectors = 0.0f;
         float3 flowMean = float3(0.0f, 0.0f, 0.0f);
+#ifdef HUD
+        float3 cleanFlow = float3(0.0f, 0.0f, 0.0f);
+        float wo[4];
+        EACH wo[i] = weight(preference(n, i, 2u));
+        {
+            const float2 middle = here.xy + 0.5f;
+            const float2 older = op[0].xy / inverse.xy - here.xy;
+            const float2 newer = op[0].zw / inverse.zw - here.xy;
+            cleanFlow = hudChecked(cleaner(middle, older, newer), middle, older, newer, MEAN(wo));
+        }
+        const float cleanZ = unpackUnorm4x8(cleaning).z;
+        const float onlyFlow = cleanZ * (1.0f - cleanFlow.z);
+        const float onlyVectors = cleanFlow.z * (1.0f - cleanZ);
+#endif
         EACH
         {
             const float3 apart = oA[i] - oB[i];
+#ifdef HUD
+            o[i] = apart * CLEANED(wo[i], cleanFlow) + oB[i];
+#else
             o[i] = apart * weight(preference(n, i, 2u)) + oB[i];
+#endif
             flowError += dot(apart, apart) * 0.25f;
             flowMean += o[i] * 0.25f;
         }
@@ -386,7 +463,12 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         EACH
         {
             const float w = weight(prefersMoved[i]);
+#ifdef HUD
+            result[i] = BLEND(result[i], o[i],
+                lerp(lerp(lerp(w, 1.0f, toVectors * smoothstep(REFUSED_LO, REFUSED_HI, w)), 0.0f, onlyFlow), 1.0f, onlyVectors));
+#else
             result[i] = BLEND(result[i], o[i], lerp(w, 1.0f, toVectors * smoothstep(REFUSED_LO, REFUSED_HI, w)));
+#endif
         }
     }
 
@@ -402,12 +484,26 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
             const float3 apart = sA[i] - sB[i];
             stillError += dot(apart, apart) * 0.25f;
         }
+#ifdef HUD
+        float4 shown = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        [branch]
+        if ((cleaning >> 24u) != 0u)
+        {
+            const Behind behind = hudBehind(here.xy + 0.5f, full);
+            const float cleanW = unpackUnorm4x8(cleaning).w;
+            EACH shown[i] = cleanW * hudUnchanged(sA[i], sB[i]) * hudShown(behind, sA[i], sB[i], now[i]);
+        }
+#endif
         const float toWarps = moves ? smoothstep(1.0f, 1.6f, (stillError + Noise) / (movedError + Noise)) : 0.0f;
         EACH
         {
             const float w = weight(prefersWarps[i]);
             const float3 s = BLEND(sA[i], sB[i], weight(preference(n, i, 3u)));
+#ifdef HUD
+            result[i] = BLEND(result[i], s, lerp(w, 1.0f, toWarps * smoothstep(0.3f, 0.7f, w)) * (1.0f - shown[i]));
+#else
             result[i] = BLEND(result[i], s, lerp(w, 1.0f, toWarps * smoothstep(0.3f, 0.7f, w)));
+#endif
         }
     }
 

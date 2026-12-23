@@ -454,7 +454,14 @@ using SetRootViewFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT,
 using ResourceBarrierFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, const D3D12_RESOURCE_BARRIER*);
 using SetDescriptorHeapsFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, ID3D12DescriptorHeap* const*);
 using ClearUavUintFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, D3D12_GPU_DESCRIPTOR_HANDLE, D3D12_CPU_DESCRIPTOR_HANDLE, ID3D12Resource*, const UINT[4], UINT, const D3D12_RECT*);
-static void STDMETHODCALLTYPE CallExecuteIndirect(
+static void STDMETHODCALLTYPE CallCopyBufferRegion(
+    ID3D12GraphicsCommandList* list, ID3D12Resource* dst, UINT64 dstOff,
+    ID3D12Resource* src, UINT64 srcOff, UINT64 numBytes)
+{
+    list->CopyBufferRegion(dst, dstOff, src, srcOff, numBytes);
+}
+
+void STDMETHODCALLTYPE CallExecuteIndirect(
     ID3D12GraphicsCommandList* list,
     ID3D12CommandSignature* pCommandSignature,
     UINT maxCommandCount,
@@ -865,6 +872,7 @@ void STDMETHODCALLTYPE HookClearUnorderedAccessViewUint(
         ocb.resourceBarrier = orig.resourceBarrier;
         ocb.dispatch = orig.dispatch;
         ocb.executeIndirect = &CallExecuteIndirect;
+        ocb.copyBufferRegion = &CallCopyBufferRegion;
         if (xefg_optical_d3d12::OnClearUnorderedAccessViewUint(
             list, ocb, gRecording->currentPso, gRecording->hostRootState,
             viewGpuHandleInCurrentHeap, viewCpuHandle, pResource, values, numRects, pRects))
@@ -1065,6 +1073,7 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
         ocb.resourceBarrier = orig.resourceBarrier;
         ocb.dispatch = orig.dispatch;
         ocb.executeIndirect = &CallExecuteIndirect;
+        ocb.copyBufferRegion = &CallCopyBufferRegion;
         const bool paddedSplatActive = (recording->splatPaddedReplacement != nullptr);
         // Pass timing on: the warp and the composition are timed whole, whichever version runs
         if (recording->abBeginPass && xefg_optical_d3d12::IsTaggedPso(recording->currentPso))
@@ -3730,7 +3739,9 @@ struct ActiveFallbackFlowState
 thread_local ActiveFallbackFlowState gActiveFallbackFlow{};
 
 void BeginDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& params,
-               float flowTime, uint32_t frameIndex, uint32_t frameCount, bool padSplat, bool opticalD3d12) noexcept
+               float flowTime, uint32_t frameIndex, uint32_t frameCount, bool padSplat, bool opticalD3d12,
+               uint32_t realPair, bool pairReset, bool runCleanerUi, bool runCleanerUiProbe,
+               bool cleanerUiLayer) noexcept
 {
     static const bool sFlowScaleDisabled = IsEnvOn(L"XEFG_DISABLE_FALLBACK_FLOW_SCALE");
     auto& st = gActiveDot4;
@@ -3746,7 +3757,7 @@ void BeginDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* list, const xe
     {
         ComPtr<ID3D12Device> dev;
         (void)list->GetDevice(IID_PPV_ARGS(&dev));
-        xefg_optical_d3d12::BeginExecute(context, dev.Get(), list, nullptr, frameIndex, 0ull, "wmma_dot4");
+        xefg_optical_d3d12::BeginExecute(context, dev.Get(), list, nullptr, frameIndex, 0ull, "wmma_dot4", realPair, pairReset, runCleanerUi, runCleanerUiProbe, cleanerUiLayer);
     }
     if (!sFlowScaleDisabled && flowTime > 0.0f && flowTime < 1.0f &&
         gFallbackFlowUpReady.load(std::memory_order_acquire) &&
@@ -3822,7 +3833,9 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
                             bool perBatch, bool padSplat,
                             bool dp4aDotPort, uint32_t dp4aDotWaveSize,
                             uint8_t dp4aPortBackend, uint8_t dp4aLinAlgShape,
-                            bool dp4aLinAlgRtx50, bool opticalD3d12) noexcept
+                            bool dp4aLinAlgRtx50, bool opticalD3d12,
+                            uint32_t realPair, bool pairReset, bool runCleanerUi, bool runCleanerUiProbe,
+                            bool cleanerUiLayer) noexcept
 {
     static const bool sDisabled = IsEnvOn(L"XEFG_DISABLE_FALLBACK_FLOW_SCALE");
     auto& st = gActiveFallbackFlow;
@@ -3849,7 +3862,7 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
     {
         ComPtr<ID3D12Device> dev;
         (void)list->GetDevice(IID_PPV_ARGS(&dev));
-        xefg_optical_d3d12::BeginExecute(context, dev.Get(), list, nullptr, frameIndex, 0ull, "d3d12_fallback");
+        xefg_optical_d3d12::BeginExecute(context, dev.Get(), list, nullptr, frameIndex, 0ull, "d3d12_fallback", realPair, pairReset, runCleanerUi, runCleanerUiProbe, cleanerUiLayer);
     }
     if (st.recording.list && dp4aDotPort && st.hooks.original)
     {

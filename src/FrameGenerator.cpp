@@ -1818,6 +1818,9 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 					false,
 					MfgKernels::ProgramsDirectory().wstring().c_str(),
 					Plugin::options.rewrittenWarpAll.load(std::memory_order_relaxed));
+				const bool wantCleanerUiInit =
+					(Plugin::options.hudTierMode.load(std::memory_order_relaxed) == static_cast<int>(HudTier::Mode::Tier4CleanerUi)) ||
+					Plugin::options.hudTier4Auto.load(std::memory_order_relaxed);
 				xefg_optical_d3d12::Configure(
 					Plugin::options.opticalComposeD3d12.load(std::memory_order_relaxed),
 					/*isVulkanRoute=*/false,
@@ -1825,7 +1828,9 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 					MfgKernels::ProgramsDirectory() / L"delta_fg",
 					MfgKernels::ProgramsDirectory(),
 					Plugin::options.columnSplatD3d12.load(std::memory_order_relaxed),
-					Plugin::options.sharpMotion.load(std::memory_order_relaxed));
+					Plugin::options.sharpMotion.load(std::memory_order_relaxed),
+					wantCleanerUiInit,
+					Plugin::options.cleanerUiLayer.load(std::memory_order_relaxed));
 				// Enable lightweight DX12 compute PSO blob cache + disk persistence on AMD/Intel/non-CUDA too
 				if (Plugin::cudaSupport != Plugin::CudaSupport::Supported)
 				{
@@ -2235,7 +2240,8 @@ bool FrameGenerator::CreateContext()
 			/*isVulkanRoute=*/false, /*isXmxPort=*/true,
 			MfgKernels::ProgramsDirectory() / L"delta_fg", MfgKernels::ProgramsDirectory(),
 			Plugin::options.columnSplatD3d12.load(std::memory_order_relaxed),
-			Plugin::options.sharpMotion.load(std::memory_order_relaxed));
+			Plugin::options.sharpMotion.load(std::memory_order_relaxed),
+			false, false);
 	// For Intel native XMX, keep libxess_fg.dll's native model selection (modelOverrideSet = 0) and default
 	// maxInterpolatedFrames = MaxFrames (5 = 6x), overridable via XEFG_INTEL_NATIVE_MAX_FRAMES (1..5).
 	uint32_t intelNativeMaxEnv = 0;
@@ -3268,6 +3274,26 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		}
 	}
 
+	const bool tier4AutoOpt = Plugin::options.hudTier4Auto.load(std::memory_order_relaxed);
+	if (!vkd3dInterop && (requestedHudMode == HudTier::Mode::Tier4CleanerUi || tier4AutoOpt))
+		xefg_optical_d3d12::EnsureCleanerUiPsosStarted();
+	const auto optStatus = (!vkd3dInterop) ? xefg_optical_d3d12::GetStatus() : xefg_optical_d3d12::Status{};
+	const bool cleanerUiFrozen = !vkd3dInterop && xefg_measure::IsMeasuringOnRoute(xefg_measure::Route::DlssgD3D12);
+	const uint64_t hudNowMs = GetTickCount64();
+	++cleanerUiRealPair;
+	if (!vkd3dInterop)
+	{
+		xefg_optical_d3d12::CleanerUiStatsSample statsSample{};
+		while (xefg_optical_d3d12::ConsumeCleanerUiStats(statsSample))
+		{
+			hudTierState.FeedCleanerUiStats(
+				statsSample.hudTiles, statsSample.dragTiles, statsSample.totalTiles,
+				statsSample.movingTiles, statsSample.layerTiles,
+				statsSample.consecutivePair, optStatus.cleanerUiUsable, cleanerUiFrozen, hudNowMs);
+		}
+		hudTierState.NotifyCleanerUiRealPair(reset, hudNowMs);
+	}
+
 	HudTier::Inputs hudInputs{};
 	hudInputs.mode = requestedHudMode;
 	hudInputs.hudlessUiEnabled = hudlessUiEnabled;
@@ -3278,6 +3304,10 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	hudInputs.gpuComputeAvailable = hudComputeReady;
 	hudInputs.toneMapMatchAvailable = hudComputeReady && HudTierPass::IsToneMapMatchSupported(backbufferFormat);
 	hudInputs.preferNativeForWmma = UseWmmaBridge(wanted.model, D3D12VulkanWmma::Active() || D3D12VulkanWmma::NeedsRecovery());
+	hudInputs.cleanerUiUsable = !vkd3dInterop && optStatus.cleanerUiUsable;
+	hudInputs.cleanerUiReason = (!vkd3dInterop && !optStatus.cleanerUiReason.empty()) ? optStatus.cleanerUiReason.c_str() : "unavailable";
+	hudInputs.tier4AutoEnabled = tier4AutoOpt;
+	hudInputs.cleanerUiFrozen = cleanerUiFrozen;
 	hudDecision = hudTierState.Evaluate(hudInputs);
 
 	if (!hasLoggedHudTier || hudDecision.activeTier != loggedHudTier)
@@ -5080,12 +5110,23 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		guardCtx.shareFlowsMode = ExecuteGuard::SelectShareFlowsMode(/*isVulkan=*/false, /*isDx12Host=*/false);
 		guardCtx.shareGeneration = context->shareFlowsGeneration;
 		guardCtx.opticalD3d12 = !vkd3dInterop && xefg_optical_d3d12::IsEnabledOrProbe();
+		guardCtx.realPair = cleanerUiRealPair;
+		guardCtx.pairReset = (params.next.resetHistory != 0u);
+		guardCtx.runCleanerUi = !vkd3dInterop && hudDecision.runCleanerUi;
+		guardCtx.runCleanerUiProbe = !vkd3dInterop && hudDecision.runCleanerUiProbe;
+		guardCtx.cleanerUiLayer = Plugin::options.cleanerUiLayer.load(std::memory_order_relaxed);
+		const uint64_t cleanerCommitsBefore = guardCtx.runCleanerUi ? xefg_optical_d3d12::GetStatus().cleanerUiFrames : 0ull;
 		guardCtx.dot4SkipReason = dot4SkipReason;
 		ExecuteGuard::CallScope guardScope(guardCtx, context->handle, execCmdList, params);
 		const auto res = XeFG::Execute(context->handle, execCmdList, params, interpolationTime);
 		if (res == XEFGD_RESULT_SUCCESS)
 			xefg_cuda::NoteDeltaWarpD3d12Execute();
 		guardScope.Finish(res);
+		if (guardCtx.runCleanerUi && !xefg_measure::IsMeasuringOnRoute(xefg_measure::Route::DlssgD3D12))
+		{
+			const bool committed = xefg_optical_d3d12::GetStatus().cleanerUiFrames > cleanerCommitsBefore;
+			hudTierState.NotifyCleanerUiCommit(committed);
+		}
 		if (settings.model == MfgKernels::Dp4aModel)
 		{
 			const bool actualFlowUp = wantDp4aFlowUp && xefg_wmma::FallbackFlowUpReady();

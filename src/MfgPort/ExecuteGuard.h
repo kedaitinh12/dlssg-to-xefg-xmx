@@ -90,6 +90,11 @@ struct CallContext
 	bool dp4aLinAlgRtx50 = false;
 	bool shareFlows = false;
 	bool opticalD3d12 = false;
+	uint32_t realPair = 0;
+	bool pairReset = false;
+	bool runCleanerUi = false;
+	bool runCleanerUiProbe = false;
+	bool cleanerUiLayer = true;
 	ShareFlowsMode shareFlowsMode = ShareFlowsMode::PerFrame;
 	uint64_t shareGeneration = 0;
 
@@ -156,14 +161,14 @@ inline void RunBefore(CallContext& ctx, xefgd_handle_t context, ID3D12GraphicsCo
 	}
 	else if (ctx.tryDot4 && params)
 	{
-		xefg_wmma::BeginDot4(context, cmdList, *params, ctx.flowTime, ctx.frameIndex, ctx.frameCount, ctx.padSplat, ctx.opticalD3d12);
+		xefg_wmma::BeginDot4(context, cmdList, *params, ctx.flowTime, ctx.frameIndex, ctx.frameCount, ctx.padSplat, ctx.opticalD3d12, ctx.realPair, ctx.pairReset, ctx.runCleanerUi, ctx.runCleanerUiProbe, ctx.cleanerUiLayer);
 	}
 	else if (ctx.flowTime > 0.0f || ctx.padSplat || ctx.dp4aDotPort || ctx.opticalD3d12)
 	{
 		xefg_wmma::BeginFallbackFlowScale(context, cmdList, ctx.flowTime, ctx.frameIndex, ctx.frameCount,
 			ctx.shareFlows, ctx.shareGeneration, ctx.shareFlowsMode == ShareFlowsMode::PerBatch, ctx.padSplat,
 			ctx.dp4aDotPort, ctx.dp4aDotWaveSize, ctx.dp4aPortBackend, ctx.dp4aLinAlgShape, ctx.dp4aLinAlgRtx50,
-			ctx.opticalD3d12);
+			ctx.opticalD3d12, ctx.realPair, ctx.pairReset, ctx.runCleanerUi, ctx.runCleanerUiProbe, ctx.cleanerUiLayer);
 	}
 }
 

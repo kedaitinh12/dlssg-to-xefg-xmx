@@ -290,6 +290,7 @@ private:
 
 	// 3-Tier Adaptive HUD Protection (persists across XeFG context recreations when tier changes)
 	HudTier::StateMachine hudTierState;
+	uint32_t cleanerUiRealPair = 0;
 	HudTierPass hudTierPass;
 	HalfPass halfPass;
 	DepthResamplePass depthResamplePass;

@@ -845,6 +845,7 @@ struct HostHudTierRuntime
 	bool rawRecheckRecorded = false;
 	bool hasLoggedTier = false;
 	HudTier::ActiveTier loggedTier = HudTier::ActiveTier::Interpolated;
+	uint32_t cleanerUiRealPair = 0;
 	bool loggedOverlay = false;
 	bool loggedOverlayBackbuffer = false;
 };
@@ -1005,6 +1006,24 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 				resIn.hlTexWidth, resIn.hlTexHeight, resIn.hlFormat);
 		}
 
+		const bool tier4AutoOpt = Plugin::options.hudTier4Auto.load(std::memory_order_relaxed);
+		if (requestedHudMode == HudTier::Mode::Tier4CleanerUi || tier4AutoOpt)
+			xefg_optical_d3d12::EnsureCleanerUiPsosStarted();
+		const auto optStatus = xefg_optical_d3d12::GetStatus();
+		const bool cleanerUiFrozen = xefg_measure::IsMeasuringOnRoute(xefg_measure::Route::Host);
+		++rt.cleanerUiRealPair;
+		{
+			xefg_optical_d3d12::CleanerUiStatsSample statsSample{};
+			while (xefg_optical_d3d12::ConsumeCleanerUiStats(statsSample))
+			{
+				rt.state.FeedCleanerUiStats(
+					statsSample.hudTiles, statsSample.dragTiles, statsSample.totalTiles,
+					statsSample.movingTiles, statsSample.layerTiles,
+					statsSample.consecutivePair, optStatus.cleanerUiUsable, cleanerUiFrozen, nowMs);
+			}
+			rt.state.NotifyCleanerUiRealPair(params->next.resetHistory != 0u, nowMs);
+		}
+
 		HudTier::Inputs hudInputs{};
 		hudInputs.mode = requestedHudMode;
 		hudInputs.hudlessUiEnabled = Plugin::options.hudlessUi.load(std::memory_order_relaxed);
@@ -1015,6 +1034,10 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 		hudInputs.gpuComputeAvailable = hudComputeReady;
 		hudInputs.toneMapMatchAvailable = hudComputeReady && HudTierPass::IsToneMapMatchSupported(bbDesc.Format);
 		hudInputs.preferNativeForWmma = false;
+		hudInputs.cleanerUiUsable = optStatus.cleanerUiUsable;
+		hudInputs.cleanerUiReason = !optStatus.cleanerUiReason.empty() ? optStatus.cleanerUiReason.c_str() : "unavailable";
+		hudInputs.tier4AutoEnabled = tier4AutoOpt;
+		hudInputs.cleanerUiFrozen = cleanerUiFrozen;
 		rt.lastDecision = rt.state.Evaluate(hudInputs);
 
 		if (!rt.hasLoggedTier || rt.lastDecision.activeTier != rt.loggedTier)
@@ -1497,6 +1520,15 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 	}
 
 	PrepareHostHudPreExecute(context, cmdList, params, outCtx);
+	{
+		auto& rt = HostHudRuntime();
+		std::lock_guard lock(rt.mutex);
+		outCtx.realPair = rt.cleanerUiRealPair;
+		outCtx.pairReset = (params->next.resetHistory != 0u);
+		outCtx.runCleanerUi = hostOpticalD3d12 && rt.lastDecision.runCleanerUi;
+		outCtx.runCleanerUiProbe = hostOpticalD3d12 && rt.lastDecision.runCleanerUiProbe;
+		outCtx.cleanerUiLayer = Plugin::options.cleanerUiLayer.load(std::memory_order_relaxed);
+	}
 	// Host calls Execute directly, bypassing FrameGenerator::Interpolate.
 	outCtx.hostPerfRequested = model == MfgKernels::Dp4aModel && !in.yielded &&
 		hostPath == Plugin::Path::Dp4aPerformance;
@@ -1543,6 +1575,9 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 		Plugin::options.path.load(std::memory_order_relaxed) == Plugin::Path::XmxPort,
 		MfgKernels::ProgramsDirectory().wstring().c_str(),
 		Plugin::options.rewrittenWarpAll.load(std::memory_order_relaxed));
+	const bool hostWantCleanerUiInit =
+		(Plugin::options.hudTierMode.load(std::memory_order_relaxed) == static_cast<int>(HudTier::Mode::Tier4CleanerUi)) ||
+		Plugin::options.hudTier4Auto.load(std::memory_order_relaxed);
 	xefg_optical_d3d12::Configure(
 		Plugin::options.opticalComposeD3d12.load(std::memory_order_relaxed),
 		/*isVulkanRoute=*/false,
@@ -1550,7 +1585,9 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 		MfgKernels::ProgramsDirectory() / L"delta_fg",
 		MfgKernels::ProgramsDirectory(),
 		Plugin::options.columnSplatD3d12.load(std::memory_order_relaxed),
-		Plugin::options.sharpMotion.load(std::memory_order_relaxed));
+		Plugin::options.sharpMotion.load(std::memory_order_relaxed),
+		hostWantCleanerUiInit,
+		Plugin::options.cleanerUiLayer.load(std::memory_order_relaxed));
 	if (!s.mfgPortInstalled)
 	{
 		xefg_cuda::InstallBlobCacheOnly(device, s.fgModule);

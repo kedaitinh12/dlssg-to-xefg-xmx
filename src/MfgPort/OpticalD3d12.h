@@ -57,6 +57,20 @@ namespace xefg_optical_d3d12
 		uint64_t sharpMotionColumns = 0;
 		uint64_t sharpMotionPlain = 0;
 		std::string sharpMotionReason = "off";
+
+		// DX-F1/F2: Tier 4 Cleaner UI (D3D12)
+		bool cleanerUiEnabled = false;
+		bool cleanerUiActive = false;
+		bool cleanerUiCompiling = false;
+		bool cleanerUiUsable = false; // independent of M1 suspend flag (Spec §7.1)
+		bool cleanerUiLayerActive = false;
+		bool cleanerUiMeasureSuspended = false;
+		uint64_t cleanerUiFrames = 0;
+		uint64_t cleanerUiLayerFrames = 0;
+		float cleanerUiLastHudPct = 0.0f;
+		float cleanerUiLastDragPct = 0.0f;
+		float cleanerUiLastLayerPct = 0.0f;
+		std::string cleanerUiReason = "off";
 	};
 
 	using LogFunction = void (*)(const char* stage, const std::string& fields) noexcept;
@@ -71,7 +85,9 @@ namespace xefg_optical_d3d12
 		const std::filesystem::path& deltaFgDir,
 		const std::filesystem::path& latchDir,
 		bool iniColumnSplat = false,
-		bool iniSharpMotion = false) noexcept;
+		bool iniSharpMotion = false,
+		bool iniCleanerUiRequested = false,
+		bool iniCleanerUiLayer = true) noexcept;
 
 	Status GetStatus() noexcept;
 	bool IsEnabledOrProbe() noexcept;
@@ -86,6 +102,24 @@ namespace xefg_optical_d3d12
 	bool IsSharpMotionMeasureSuspended() noexcept;
 	// Spec §7.1: when measuring optical_compose_d3d12 or rewritten_warp, disable SharpMotion on BOTH blocks.
 	void SetForceDisableSharpForMeasure(bool forceDisable) noexcept;
+	void SetCleanerUiMeasureSuspended(bool suspended) noexcept;
+	bool IsCleanerUiMeasureSuspended() noexcept;
+	void SetForceDisableCleanerUiForMeasure(bool forceDisable) noexcept;
+	// Trigger lazy Tier 4 PSO compile when user switches to Tier 4 or enables Allow Tier 4 in Auto at runtime.
+	void EnsureCleanerUiPsosStarted() noexcept;
+	struct CleanerUiStatsSample
+	{
+		uint32_t realPair = 0;
+		bool consecutivePair = false;
+		uint32_t hudTiles = 0;
+		uint32_t dragTiles = 0;
+		uint32_t totalTiles = 0;
+		uint32_t movingTiles = 0;
+		uint32_t layerTiles = 0;
+	};
+
+	// Pop one completed GPU tile-stats sample for HudTier::StateMachine::FeedCleanerUiStats.
+	bool ConsumeCleanerUiStats(CleanerUiStatsSample& out) noexcept;
 
 	// Clean shutdown: clears crash latch if no device-lost occurred.
 	void OnCleanShutdown(bool deviceLost = false) noexcept;
@@ -103,6 +137,7 @@ namespace xefg_optical_d3d12
 		void (STDMETHODCALLTYPE* resourceBarrier)(ID3D12GraphicsCommandList*, UINT, const D3D12_RESOURCE_BARRIER*) = nullptr;
 		void (STDMETHODCALLTYPE* dispatch)(ID3D12GraphicsCommandList*, UINT, UINT, UINT) = nullptr;
 		void (STDMETHODCALLTYPE* executeIndirect)(ID3D12GraphicsCommandList*, ID3D12CommandSignature*, UINT, ID3D12Resource*, UINT64, ID3D12Resource*, UINT64) = nullptr;
+		void (STDMETHODCALLTYPE* copyBufferRegion)(ID3D12GraphicsCommandList*, ID3D12Resource*, UINT64, ID3D12Resource*, UINT64, UINT64) = nullptr;
 	};
 
 	// Bind device once device is known: evaluates SM 6.4 / wave32 / AMD vendor, installs descriptor hooks if enabled/probe,
@@ -125,7 +160,12 @@ namespace xefg_optical_d3d12
 		ID3D12DescriptorHeap* fallbackHeap,
 		uint32_t frameIndex,
 		uint64_t completedFence,
-		const char* routeName) noexcept;
+		const char* routeName,
+		uint32_t realPair = 0u,
+		bool pairReset = false,
+		bool runCleanerUi = false,
+		bool runCleanerUiProbe = false,
+		bool cleanerUiLayer = true) noexcept;
 
 	void EndExecute(ID3D12GraphicsCommandList* list, bool succeeded, uint64_t completedFence, uint64_t signalFence) noexcept;
 	void OnSetDescriptorHeap(ID3D12GraphicsCommandList* list, ID3D12DescriptorHeap* cbvSrvUavHeap) noexcept;
