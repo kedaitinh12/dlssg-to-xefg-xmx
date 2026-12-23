@@ -2561,8 +2561,8 @@ bool RunHdr16Tests(DeviceCtx& ctx)
         ctx.UploadTex2D(back.Get(), w, h, 8, picture.data(), kRead);
         ctx.UploadTex2D(hudless.Get(), w, h, 8, picture.data(), D3D12_RESOURCE_STATE_COPY_DEST);
 
-        ComPtr<ID3D12CommandAllocator> captureAlloc;
-        ComPtr<ID3D12GraphicsCommandList> captureList;
+        ComPtr<ID3D12CommandAllocator> captureAlloc, setAlloc; // the set's stay until the GPU is through with them
+        ComPtr<ID3D12GraphicsCommandList> captureList, setList;
         CheckHr(ctx.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&captureAlloc)), "CreateCommandAllocator");
         CheckHr(ctx.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, captureAlloc.Get(), nullptr, IID_PPV_ARGS(&captureList)), "CreateCommandList");
 
@@ -2604,14 +2604,14 @@ bool RunHdr16Tests(DeviceCtx& ctx)
             {
                 // The game goes on before the set's list runs
                 CheckHr(ctx.list->Close(), "ListClose");
-                ComPtr<ID3D12CommandAllocator> alloc = ctx.alloc;
-                ComPtr<ID3D12GraphicsCommandList> list = ctx.list;
+                setAlloc = ctx.alloc;
+                setList = ctx.list;
                 CheckHr(ctx.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&ctx.alloc)), "CreateCommandAllocator");
                 CheckHr(ctx.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, ctx.alloc.Get(), nullptr, IID_PPV_ARGS(&ctx.list)), "CreateCommandList");
                 Barrier(ctx.list.Get(), back.Get(), kRead, D3D12_RESOURCE_STATE_COPY_DEST);
                 ctx.SubmitAndWait();
                 ctx.UploadTex2D(back.Get(), w, h, 8, next.data(), kRead);
-                ID3D12CommandList* lists[] = { list.Get() };
+                ID3D12CommandList* lists[] = { setList.Get() };
                 ctx.queue->ExecuteCommandLists(1, lists);
                 ctx.ResetList();
             }
