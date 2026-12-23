@@ -71,6 +71,92 @@
         "minLOD=0.0f," \
         "maxLOD=3.402823466e+38f)"
 
+#define DELTA_OPTICAL_SPLAT_ROOT_SIG \
+    "RootFlags(0)," \
+    "DescriptorTable(SRV(t0, numDescriptors=1, space=0, flags=0))," \
+    "DescriptorTable(SRV(t1, numDescriptors=1, space=0, flags=0))," \
+    "RootConstants(num32BitConstants=12, b0, space=0)," \
+    "UAV(u12, space=0, flags=DATA_VOLATILE)"
+
+#define DELTA_OPTICAL_WARP2_ROOT_SIG \
+    "RootFlags(0)," \
+    "DescriptorTable(" \
+        "SRV(t0, numDescriptors=1, space=0, flags=DATA_VOLATILE)," \
+        "SRV(t8, numDescriptors=1, space=0, flags=DATA_VOLATILE)," \
+        "UAV(u0, numDescriptors=1, space=0, flags=0))," \
+    "DescriptorTable(SRV(t2, numDescriptors=1, space=0, flags=0))," \
+    "DescriptorTable(SRV(t3, numDescriptors=1, space=0, flags=0))," \
+    "DescriptorTable(SRV(t4, numDescriptors=1, space=0, flags=0))," \
+    "DescriptorTable(SRV(t5, numDescriptors=1, space=0, flags=0))," \
+    "DescriptorTable(" \
+        "CBV(b1, numDescriptors=1, space=0, flags=0)," \
+        "CBV(b2, numDescriptors=1, space=0, flags=0)," \
+        "CBV(b3, numDescriptors=1, space=0, flags=0)," \
+        "CBV(b4, numDescriptors=1, space=0, flags=0)," \
+        "SRV(t6, numDescriptors=1, space=0, flags=0))," \
+    "CBV(b6, space=0, flags=DATA_VOLATILE)," \
+    "UAV(u10, space=0, flags=DATA_VOLATILE)," \
+    "UAV(u11, space=0, flags=DATA_VOLATILE)," \
+    "UAV(u12, space=0, flags=DATA_VOLATILE)," \
+    "UAV(u13, space=0, flags=DATA_VOLATILE)," \
+    "UAV(u14, space=0, flags=DATA_VOLATILE)," \
+    "UAV(u15, space=0, flags=DATA_VOLATILE)," \
+    "UAV(u16, space=0, flags=DATA_VOLATILE)," \
+    "UAV(u17, space=0, flags=DATA_VOLATILE)," \
+    "UAV(u18, space=0, flags=DATA_VOLATILE)," \
+    "UAV(u19, space=0, flags=DATA_VOLATILE)," \
+    "UAV(u20, space=0, flags=DATA_VOLATILE)," \
+    "UAV(u21, space=0, flags=DATA_VOLATILE)," \
+    "UAV(u22, space=0, flags=DATA_VOLATILE)," \
+    "UAV(u23, space=0, flags=DATA_VOLATILE)," \
+    "StaticSampler(s0," \
+        "filter=FILTER_MIN_MAG_MIP_LINEAR," \
+        "addressU=TEXTURE_ADDRESS_CLAMP," \
+        "addressV=TEXTURE_ADDRESS_CLAMP," \
+        "addressW=TEXTURE_ADDRESS_WRAP," \
+        "mipLODBias=0.0f," \
+        "maxAnisotropy=16," \
+        "comparisonFunc=COMPARISON_LESS_EQUAL," \
+        "borderColor=STATIC_BORDER_COLOR_OPAQUE_WHITE," \
+        "minLOD=0.0f," \
+        "maxLOD=3.402823466e+38f)"
+
+#define DELTA_OPTICAL_COMPOSE2_ROOT_SIG \
+    "RootFlags(0)," \
+    "DescriptorTable(SRV(t0, numDescriptors=5, space=0, flags=0))," \
+    "DescriptorTable(SRV(t5, numDescriptors=3, space=0, flags=0))," \
+    "DescriptorTable(UAV(u0, numDescriptors=1, space=0, flags=0))," \
+    "DescriptorTable(SRV(t8, numDescriptors=1, space=0, flags=0))," \
+    "DescriptorTable(SRV(t9, numDescriptors=1, space=0, flags=0))," \
+    "DescriptorTable(SRV(t10, numDescriptors=1, space=0, flags=0))," \
+    "DescriptorTable(SRV(t11, numDescriptors=1, space=0, flags=0))," \
+    "DescriptorTable(SRV(t12, numDescriptors=1, space=0, flags=0))," \
+    "DescriptorTable(SRV(t17, numDescriptors=1, space=0, flags=DATA_VOLATILE))," \
+    "DescriptorTable(SRV(t20, numDescriptors=1, space=0, flags=0))," \
+    "DescriptorTable(SRV(t21, numDescriptors=1, space=0, flags=0))," \
+    "DescriptorTable(SRV(t29, numDescriptors=1, space=0, flags=0))," \
+    "DescriptorTable(SRV(t31, numDescriptors=1, space=0, offset=4, flags=0))," \
+    "CBV(b0, space=0, flags=DATA_VOLATILE)," \
+    "UAV(u10, space=0, flags=DATA_VOLATILE)," \
+    "UAV(u11, space=0, flags=DATA_VOLATILE)," \
+    "UAV(u12, space=0, flags=DATA_VOLATILE)," \
+    "UAV(u13, space=0, flags=DATA_VOLATILE)," \
+    "UAV(u14, space=0, flags=DATA_VOLATILE)," \
+    "UAV(u15, space=0, flags=DATA_VOLATILE)," \
+    "UAV(u16, space=0, flags=DATA_VOLATILE)," \
+    "UAV(u17, space=0, flags=DATA_VOLATILE)," \
+    "StaticSampler(s0," \
+        "filter=FILTER_MIN_MAG_MIP_LINEAR," \
+        "addressU=TEXTURE_ADDRESS_CLAMP," \
+        "addressV=TEXTURE_ADDRESS_CLAMP," \
+        "addressW=TEXTURE_ADDRESS_WRAP," \
+        "mipLODBias=0.0f," \
+        "maxAnisotropy=16," \
+        "comparisonFunc=COMPARISON_LESS_EQUAL," \
+        "borderColor=STATIC_BORDER_COLOR_OPAQUE_WHITE," \
+        "minLOD=0.0f," \
+        "maxLOD=3.402823466e+38f)"
+
 #define BORDER 0x7FFF7FFFu
 #define HOLE 0x7FFE7FFFu
 #define CLOSER(near) (int(near) >= int(HOLE))

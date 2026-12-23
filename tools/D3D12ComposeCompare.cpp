@@ -247,6 +247,108 @@ ComPtr<ID3D12RootSignature> CreateOldWarpRootSig(ID3D12Device* device)
     return rs;
 }
 
+ComPtr<ID3D12RootSignature> CreateSplatRootSig(ID3D12Device* device)
+{
+    D3D12_DESCRIPTOR_RANGE1 r0 = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+    D3D12_DESCRIPTOR_RANGE1 r1 = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+    D3D12_ROOT_PARAMETER1 params[4]{};
+    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; params[0].DescriptorTable = { 1, &r0 };
+    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; params[1].DescriptorTable = { 1, &r1 };
+    params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;  params[2].Constants = { 0, 0, 12 };
+    params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;              params[3].Descriptor = { 12, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE };
+    D3D12_VERSIONED_ROOT_SIGNATURE_DESC rsDesc{};
+    rsDesc.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
+    rsDesc.Desc_1_1 = { 4, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE };
+    ComPtr<ID3DBlob> sigBlob, errBlob;
+    CheckHr(D3D12SerializeVersionedRootSignature(&rsDesc, &sigBlob, &errBlob), "SerializeSplatRootSig");
+    ComPtr<ID3D12RootSignature> rs;
+    CheckHr(device->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&rs)), "CreateSplatRootSig");
+    return rs;
+}
+
+ComPtr<ID3D12RootSignature> CreateWarp2RootSig(ID3D12Device* device)
+{
+    D3D12_DESCRIPTOR_RANGE1 r0[3]{};
+    r0[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+    r0[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 8, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+    r0[2] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+    D3D12_DESCRIPTOR_RANGE1 r1 = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 2, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+    D3D12_DESCRIPTOR_RANGE1 r2 = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 3, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+    D3D12_DESCRIPTOR_RANGE1 r3 = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 4, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+    D3D12_DESCRIPTOR_RANGE1 r4 = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 5, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+    D3D12_DESCRIPTOR_RANGE1 r5[5]{};
+    for (UINT i = 0; i < 4; ++i)
+        r5[i] = { D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 1 + i, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+    r5[4] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 6, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+
+    D3D12_ROOT_PARAMETER1 params[21]{};
+    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; params[0].DescriptorTable = { 3, r0 };
+    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; params[1].DescriptorTable = { 1, &r1 };
+    params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; params[2].DescriptorTable = { 1, &r2 };
+    params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; params[3].DescriptorTable = { 1, &r3 };
+    params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; params[4].DescriptorTable = { 1, &r4 };
+    params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; params[5].DescriptorTable = { 5, r5 };
+    params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; params[6].Descriptor = { 6, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE };
+    params[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; params[7].Descriptor = { 10, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE };
+    params[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; params[8].Descriptor = { 11, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE };
+    for (UINT i = 0; i < 12; ++i)
+    {
+        params[9 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+        params[9 + i].Descriptor = { 12 + i, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE };
+    }
+    D3D12_STATIC_SAMPLER_DESC smp = MakeStaticSampler();
+    D3D12_VERSIONED_ROOT_SIGNATURE_DESC rsDesc{};
+    rsDesc.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
+    rsDesc.Desc_1_1 = { 21, params, 1, &smp, D3D12_ROOT_SIGNATURE_FLAG_NONE };
+    ComPtr<ID3DBlob> sigBlob, errBlob;
+    CheckHr(D3D12SerializeVersionedRootSignature(&rsDesc, &sigBlob, &errBlob), "SerializeWarp2RootSig");
+    ComPtr<ID3D12RootSignature> rs;
+    CheckHr(device->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&rs)), "CreateWarp2RootSig");
+    return rs;
+}
+
+ComPtr<ID3D12RootSignature> CreateCompose2RootSig(ID3D12Device* device)
+{
+    D3D12_DESCRIPTOR_RANGE1 r0  = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 5, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+    D3D12_DESCRIPTOR_RANGE1 r1  = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 5, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+    D3D12_DESCRIPTOR_RANGE1 r2  = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+    D3D12_DESCRIPTOR_RANGE1 r3  = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 8, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+    D3D12_DESCRIPTOR_RANGE1 r4  = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 9, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+    D3D12_DESCRIPTOR_RANGE1 r5  = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 10, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+    D3D12_DESCRIPTOR_RANGE1 r6  = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 11, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+    D3D12_DESCRIPTOR_RANGE1 r7  = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 12, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+    D3D12_DESCRIPTOR_RANGE1 r8  = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 17, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+    D3D12_DESCRIPTOR_RANGE1 r9  = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 20, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+    D3D12_DESCRIPTOR_RANGE1 r10 = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 21, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+    D3D12_DESCRIPTOR_RANGE1 r11 = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 29, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+    D3D12_DESCRIPTOR_RANGE1 r12 = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 31, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, 4 };
+    D3D12_ROOT_PARAMETER1 params[22]{};
+    auto setTbl = [&](int idx, const D3D12_DESCRIPTOR_RANGE1* r) {
+        params[idx].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params[idx].DescriptorTable = { 1, r };
+    };
+    setTbl(0, &r0); setTbl(1, &r1); setTbl(2, &r2); setTbl(3, &r3);
+    setTbl(4, &r4); setTbl(5, &r5); setTbl(6, &r6); setTbl(7, &r7);
+    setTbl(8, &r8); setTbl(9, &r9); setTbl(10, &r10); setTbl(11, &r11); setTbl(12, &r12);
+    params[13].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; params[13].Descriptor = { 0, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE };
+    params[14].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; params[14].Descriptor = { 10, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE };
+    params[15].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; params[15].Descriptor = { 11, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE };
+    for (UINT i = 0; i < 6; ++i)
+    {
+        params[16 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+        params[16 + i].Descriptor = { 12 + i, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE };
+    }
+    D3D12_STATIC_SAMPLER_DESC smp = MakeStaticSampler();
+    D3D12_VERSIONED_ROOT_SIGNATURE_DESC rsDesc{};
+    rsDesc.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
+    rsDesc.Desc_1_1 = { 22, params, 1, &smp, D3D12_ROOT_SIGNATURE_FLAG_NONE };
+    ComPtr<ID3DBlob> sigBlob, errBlob;
+    CheckHr(D3D12SerializeVersionedRootSignature(&rsDesc, &sigBlob, &errBlob), "SerializeCompose2RootSig");
+    ComPtr<ID3D12RootSignature> rs;
+    CheckHr(device->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&rs)), "CreateCompose2RootSig");
+    return rs;
+}
+
 struct DeviceCtx
 {
     ComPtr<ID3D12Device> device;
@@ -1060,6 +1162,646 @@ bool RunScene(DeviceCtx& ctx, const W1dPsos& psos, const Reference& ref, const S
     return errors == 0;
 }
 
+struct ColSharpPsos
+{
+    ComPtr<ID3D12RootSignature> splatRs;
+    ComPtr<ID3D12RootSignature> warp2Rs;
+    ComPtr<ID3D12RootSignature> compose2Rs;
+    ComPtr<ID3D12PipelineState> splatClear;
+    ComPtr<ID3D12PipelineState> splatInverted;
+    ComPtr<ID3D12PipelineState> splatStandard;
+    ComPtr<ID3D12PipelineState> motionMapCols;
+    ComPtr<ID3D12PipelineState> sharpQuads;
+};
+
+ColSharpPsos LoadColSharpPsos(DeviceCtx& ctx, const fs::path& dir)
+{
+    ColSharpPsos p;
+    p.splatRs = CreateSplatRootSig(ctx.device.Get());
+    p.warp2Rs = CreateWarp2RootSig(ctx.device.Get());
+    p.compose2Rs = CreateCompose2RootSig(ctx.device.Get());
+    p.splatClear = CreateCheckedPso(ctx, p.splatRs.Get(), ReadFileBytes(dir / "D12SplatClear.dxil"), "D12SplatClear");
+    p.splatInverted = CreateCheckedPso(ctx, p.splatRs.Get(), ReadFileBytes(dir / "D12SplatInverted.dxil"), "D12SplatInverted");
+    p.splatStandard = CreateCheckedPso(ctx, p.splatRs.Get(), ReadFileBytes(dir / "D12SplatStandard.dxil"), "D12SplatStandard");
+    p.motionMapCols = CreateCheckedPso(ctx, p.warp2Rs.Get(), ReadFileBytes(dir / "D12MotionMapColumns.dxil"), "D12MotionMapColumns");
+    p.sharpQuads = CreateCheckedPso(ctx, p.compose2Rs.Get(), ReadFileBytes(dir / "D12SharpQuads.dxil"), "D12SharpQuads");
+    std::printf("PASS: 5 DX-A ColumnSplat/SharpMotion PSOs created cleanly (0 debug errors)\n");
+    return p;
+}
+
+static bool IsNanOrInfBits(float x)
+{
+    return (FloatBits(x) & 0x7F800000u) == 0x7F800000u;
+}
+
+static void CpuReferenceSplat(
+    uint32_t w, uint32_t h,
+    const std::vector<float>& mv,   // 2*w*h floats
+    const std::vector<float>& dep,  // w*h floats
+    float scaleX, float scaleY, bool standardDepth,
+    std::vector<uint32_t>& outStockWords)
+{
+    outStockWords.assign(size_t(w) * h * 2u, 0u);
+    const float invW = 1.0f / float(w);
+    const float invH = 1.0f / float(h);
+    const float fw = float(w);
+    const float fh = float(h);
+    for (uint32_t py = 0; py < h; ++py)
+    {
+        for (uint32_t px = 0; px < w; ++px)
+        {
+            const float mvx = mv[(size_t(py) * w + px) * 2u + 0u];
+            const float mvy = mv[(size_t(py) * w + px) * 2u + 1u];
+            const float ux = (float(px) + 0.5f) * invW;
+            const float uy = (float(py) + 0.5f) * invH;
+            const float dx = mvx * scaleX;
+            const float dy = mvy * scaleY;
+            if (IsNanOrInfBits(dx) || IsNanOrInfBits(dy)) continue;
+            const float ox = dx * 2.0f + ux;
+            const float oy = dy * 2.0f + uy;
+            if (ox < 0.0f || ox >= 1.0f || oy < 0.0f || oy >= 1.0f) continue;
+
+            const int32_t tx = int32_t(ox * fw);
+            const int32_t ty = int32_t(oy * fh);
+            const uint32_t cell = uint32_t(ty) * w + uint32_t(tx);
+
+            float z = dep[size_t(py) * w + px];
+            if (standardDepth) z = 1.0f - z;
+            const uint32_t zb = FloatBits(1.0f - z);
+            const uint32_t lo = (zb < 0x3A83126Fu) ? 0x3A83126Fu : zb;
+            const uint32_t depth15 = (std::min<uint32_t>(lo, 0x3F800000u) >> 13) & 0x7FFFu;
+            const uint32_t word = (depth15 << 16) | (uint32_t(px) << 1) | 1u;
+
+            for (int32_t ny = ty - 1; ny <= ty + 1; ++ny)
+            {
+                if (ny < 0 || ny >= int32_t(h)) continue;
+                for (int32_t nx = tx - 1; nx <= tx + 1; ++nx)
+                {
+                    if (nx < 0 || nx >= int32_t(w)) continue;
+                    const size_t dst = (size_t(ny) * w + size_t(nx)) * 2u;
+                    const uint32_t slot = (nx == tx && ny == ty) ? 0u : 1u;
+                    outStockWords[dst + slot] = std::max(outStockWords[dst + slot], word);
+                }
+            }
+            (void)cell;
+        }
+    }
+}
+
+bool RunColumnSplatTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs)
+{
+    struct SplatCase { const char* name; uint32_t w; uint32_t h; bool edgeValues; };
+    const SplatCase cases[] = {
+        { "even_64x36", 64, 36, false },
+        { "odd_33x19",  33, 19, false },
+        { "row_17x1",   17,  1, false },
+        { "edge_48x28", 48, 28, true  },
+    };
+    int errors = 0;
+    constexpr uint32_t kGuardBytes = 256u;
+    constexpr uint32_t kSentinel = 0xA5A55A5Au;
+
+    auto dummyBuf = ctx.CreateBuffer(256u, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
+    for (const auto& sc : cases)
+    {
+        for (int depthMode = 0; depthMode < 2; ++depthMode)
+        {
+            const bool standardDepth = (depthMode == 1);
+            const uint32_t W = sc.w, H = sc.h;
+            std::vector<float> mv(size_t(W) * H * 2u, 0.0f);
+            std::vector<float> dep(size_t(W) * H, 0.5f);
+            uint32_t rng = 0x12345678u ^ (W * 131u + H * 17u + depthMode * 997u);
+            auto nextF = [&]() -> float {
+                rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+                return float(rng & 0xFFFFu) / 65535.0f;
+            };
+            for (uint32_t y = 0; y < H; ++y)
+            {
+                for (uint32_t x = 0; x < W; ++x)
+                {
+                    const size_t idx = size_t(y) * W + x;
+                    float vx = (nextF() - 0.5f) * 0.25f;
+                    float vy = (nextF() - 0.5f) * 0.25f;
+                    if (sc.edgeValues)
+                    {
+                        const uint32_t m = uint32_t(idx) % 11u;
+                        if (m == 0) { vx = std::numeric_limits<float>::quiet_NaN(); vy = 0.01f; }
+                        else if (m == 1) { vx = std::numeric_limits<float>::infinity(); vy = -std::numeric_limits<float>::infinity(); }
+                        else if (m == 2) { vx = 60000.0f; vy = -60000.0f; }
+                        else if (m == 3) { vx = -60000.0f; vy = 60000.0f; }
+                    }
+                    mv[idx * 2u + 0u] = vx;
+                    mv[idx * 2u + 1u] = vy;
+                    dep[idx] = 0.05f + 0.90f * nextF();
+                }
+            }
+
+            const float scaleX = 0.5f, scaleY = 0.5f;
+            std::vector<uint32_t> refStock;
+            CpuReferenceSplat(W, H, mv, dep, scaleX, scaleY, standardDepth, refStock);
+
+            const uint64_t stockBytes = uint64_t(W) * H * 8ull;
+            const uint64_t colBytes = uint64_t(W + 1u) * H * 8ull;
+            auto mvTex = ctx.CreateTex2D(W, H, DXGI_FORMAT_R32G32_FLOAT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+            auto depTex = ctx.CreateTex2D(W, H, DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+            ctx.UploadTex2D(mvTex.Get(), W, H, 8, mv.data(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            ctx.UploadTex2D(depTex.Get(), W, H, 4, dep.data(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+            auto colsBuf = ctx.CreateBuffer(colBytes + kGuardBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
+            std::vector<uint32_t> initCols(size_t((colBytes + kGuardBytes) / 4u), kSentinel);
+            ctx.UploadBuffer(colsBuf.Get(), initCols.data(), colBytes + kGuardBytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
+            D3D12_DESCRIPTOR_HEAP_DESC hd{};
+            hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+            hd.NumDescriptors = 8;
+            hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+            ComPtr<ID3D12DescriptorHeap> heap;
+            CheckHr(ctx.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap)), "SplatHeap");
+            const UINT inc = ctx.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            auto cpuH = [&](UINT i) { D3D12_CPU_DESCRIPTOR_HANDLE h = heap->GetCPUDescriptorHandleForHeapStart(); h.ptr += SIZE_T(i) * inc; return h; };
+            auto gpuH = [&](UINT i) { D3D12_GPU_DESCRIPTOR_HANDLE h = heap->GetGPUDescriptorHandleForHeapStart(); h.ptr += UINT64(i) * inc; return h; };
+
+            D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+            sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+            sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            sd.Texture2D.MipLevels = 1;
+            sd.Format = DXGI_FORMAT_R32G32_FLOAT;
+            ctx.device->CreateShaderResourceView(mvTex.Get(), &sd, cpuH(0));
+            sd.Format = DXGI_FORMAT_R32_FLOAT;
+            ctx.device->CreateShaderResourceView(depTex.Get(), &sd, cpuH(1));
+
+            // Clear cols with D12SplatClear, then splat with D12SplatInverted/Standard
+            const uint32_t clearGroupsTotal = uint32_t((colBytes + 1023ull) / 1024ull);
+            const uint32_t clearGx = std::min<uint32_t>(clearGroupsTotal, 32768u);
+            const uint32_t clearGy = (clearGroupsTotal + clearGx - 1u) / clearGx;
+            uint32_t clearConsts[12]{};
+            clearConsts[0] = uint32_t(colBytes / 4u);
+            clearConsts[1] = clearGx;
+
+            uint32_t splatConsts[12]{};
+            splatConsts[0] = W;
+            splatConsts[1] = H;
+            splatConsts[2] = W;
+            splatConsts[3] = H;
+            splatConsts[4] = FloatBits(1.0f / float(W));
+            splatConsts[5] = FloatBits(1.0f / float(H));
+            splatConsts[6] = FloatBits(scaleX);
+            splatConsts[7] = FloatBits(scaleY);
+
+            ctx.ResetList();
+            ID3D12DescriptorHeap* heaps[] = { heap.Get() };
+            ctx.list->SetDescriptorHeaps(1, heaps);
+            ctx.list->SetComputeRootSignature(cs.splatRs.Get());
+            ctx.list->SetComputeRootDescriptorTable(0, gpuH(0));
+            ctx.list->SetComputeRootDescriptorTable(1, gpuH(1));
+            ctx.list->SetComputeRoot32BitConstants(2, 12, clearConsts, 0);
+            ctx.list->SetComputeRootUnorderedAccessView(3, colsBuf->GetGPUVirtualAddress());
+            ctx.list->SetPipelineState(cs.splatClear.Get());
+            ctx.list->Dispatch(clearGx, clearGy, 1);
+
+            D3D12_RESOURCE_BARRIER uavB{};
+            uavB.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+            uavB.UAV.pResource = colsBuf.Get();
+            ctx.list->ResourceBarrier(1, &uavB);
+
+            ctx.list->SetComputeRoot32BitConstants(2, 12, splatConsts, 0);
+            ctx.list->SetPipelineState(standardDepth ? cs.splatStandard.Get() : cs.splatInverted.Get());
+            ctx.list->Dispatch((W + 15u) / 16u, (H + 7u) / 8u, 1);
+            ctx.SubmitAndWait();
+
+            const auto colsWords = AsWords(ctx.ReadbackBuffer(colsBuf.Get(), colBytes + kGuardBytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+            bool guardOk = true;
+            for (size_t i = size_t(colBytes / 4u); i < colsWords.size(); ++i)
+                if (colsWords[i] != kSentinel) guardOk = false;
+
+            uint64_t wordDiffs = 0;
+            uint64_t nonZero = 0;
+            for (uint32_t y = 0; y < H; ++y)
+            {
+                for (uint32_t x = 0; x < W; ++x)
+                {
+                    const size_t bi0 = (size_t(y) * (W + 1u) + x) * 2u;
+                    const size_t bi1 = (size_t(y) * (W + 1u) + x + 1u) * 2u;
+                    const uint32_t w0 = std::max(colsWords[bi0 + 0u], colsWords[bi1 + 0u]);
+                    const uint32_t w1 = std::max(colsWords[bi0 + 1u], colsWords[bi1 + 1u]);
+                    const size_t ai = (size_t(y) * W + x) * 2u;
+                    if (w0 != refStock[ai + 0u]) ++wordDiffs;
+                    if (w1 != refStock[ai + 1u]) ++wordDiffs;
+                    if (refStock[ai + 0u] != 0u || refStock[ai + 1u] != 0u) ++nonZero;
+                }
+            }
+            const bool fillOk = (W != 64u) || (nonZero * 10u >= uint64_t(W) * H);
+
+            // Also test D12MotionMap vs D12MotionMapColumns bit-exactness on this splat
+            const uint32_t mapStride = OpticalD3d12Policy::OpticalMapStride(W);
+            const uint32_t mapRows = OpticalD3d12Policy::OpticalMapRows(H);
+            const uint64_t map0Bytes = uint64_t(mapStride) * mapRows * 4ull;
+            const uint64_t map1Bytes = uint64_t(mapStride) * mapRows * 8ull;
+
+            auto stockBuf = ctx.CreateBuffer(stockBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+            ctx.UploadBuffer(stockBuf.Get(), refStock.data(), stockBytes, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            auto map0A = ctx.CreateBuffer(map0Bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            auto map1A = ctx.CreateBuffer(map1Bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            auto map0B = ctx.CreateBuffer(map0Bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            auto map1B = ctx.CreateBuffer(map1Bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            auto cbvBuf = ctx.CreateBuffer(256u, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+            uint32_t cbv[64]{};
+            cbv[16] = W; cbv[17] = H;
+            cbv[60] = mapStride; cbv[61] = mapRows;
+            {
+                void* p = nullptr;
+                CheckHr(cbvBuf->Map(0, nullptr, &p), "MapMapCbv");
+                std::memcpy(p, cbv, sizeof(cbv));
+                cbvBuf->Unmap(0, nullptr);
+            }
+
+            D3D12_SHADER_RESOURCE_VIEW_DESC rawSrv{};
+            rawSrv.Format = DXGI_FORMAT_R32_TYPELESS;
+            rawSrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+            rawSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            rawSrv.Buffer.NumElements = UINT(stockBytes / 4u);
+            rawSrv.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+            // Table 0 for warp has 3 descriptors: t0, t8, u0
+            ctx.device->CreateShaderResourceView(stockBuf.Get(), &rawSrv, cpuH(2)); // t0 (unused by MotionMap)
+            ctx.device->CreateShaderResourceView(stockBuf.Get(), &rawSrv, cpuH(3)); // t8 (stock splat)
+            D3D12_UNORDERED_ACCESS_VIEW_DESC dummyUav{};
+            dummyUav.Format = DXGI_FORMAT_R32_TYPELESS;
+            dummyUav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+            dummyUav.Buffer.NumElements = 64;
+            dummyUav.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+            ctx.device->CreateUnorderedAccessView(dummyBuf.Get(), nullptr, &dummyUav, cpuH(4)); // u0
+
+            ctx.ResetList();
+            ctx.list->SetDescriptorHeaps(1, heaps);
+            ctx.list->SetComputeRootSignature(w1d.warpRs.Get());
+            ctx.list->SetComputeRootDescriptorTable(0, gpuH(2));
+            ctx.list->SetComputeRootConstantBufferView(6, cbvBuf->GetGPUVirtualAddress());
+            ctx.list->SetComputeRootUnorderedAccessView(7, map0A->GetGPUVirtualAddress());
+            ctx.list->SetComputeRootUnorderedAccessView(8, map1A->GetGPUVirtualAddress());
+            ctx.list->SetPipelineState(w1d.motionMap.Get());
+            ctx.list->Dispatch((W + 2u + 7u) / 8u, (H + 2u + 7u) / 8u, 1);
+
+            ctx.list->SetComputeRootSignature(cs.warp2Rs.Get());
+            ctx.list->SetComputeRootDescriptorTable(0, gpuH(2));
+            ctx.list->SetComputeRootConstantBufferView(6, cbvBuf->GetGPUVirtualAddress());
+            ctx.list->SetComputeRootUnorderedAccessView(7, map0B->GetGPUVirtualAddress());
+            ctx.list->SetComputeRootUnorderedAccessView(8, map1B->GetGPUVirtualAddress());
+            ctx.list->SetComputeRootUnorderedAccessView(9, colsBuf->GetGPUVirtualAddress());
+            for (UINT u = 10; u <= 20; ++u)
+                ctx.list->SetComputeRootUnorderedAccessView(u, dummyBuf->GetGPUVirtualAddress());
+            ctx.list->SetPipelineState(cs.motionMapCols.Get());
+            ctx.list->Dispatch((W + 2u + 7u) / 8u, (H + 2u + 7u) / 8u, 1);
+            ctx.SubmitAndWait();
+
+            const auto m0A = AsWords(ctx.ReadbackBuffer(map0A.Get(), map0Bytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+            const auto m0B = AsWords(ctx.ReadbackBuffer(map0B.Get(), map0Bytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+            const auto m1A = AsWords(ctx.ReadbackBuffer(map1A.Get(), map1Bytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+            const auto m1B = AsWords(ctx.ReadbackBuffer(map1B.Get(), map1Bytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+            uint64_t mapDiffs = 0;
+            for (size_t i = 0; i < m0A.size(); ++i) if (m0A[i] != m0B[i]) ++mapDiffs;
+            for (size_t i = 0; i < m1A.size(); ++i) if (m1A[i] != m1B[i]) ++mapDiffs;
+
+            const uint64_t dbgErrs = DrainDebugErrors(ctx.infoQueue.Get());
+            const bool ok = guardOk && fillOk && (wordDiffs == 0) && (mapDiffs == 0) && (dbgErrs == 0);
+            if (!ok) ++errors;
+            std::printf("splat %-10s %-8s: splatDiff=%llu mapDiff=%llu guard=%s fill=%llu/%u dbg=%llu | %s\n",
+                sc.name, standardDepth ? "standard" : "inverted",
+                static_cast<unsigned long long>(wordDiffs),
+                static_cast<unsigned long long>(mapDiffs),
+                guardOk ? "OK" : "FAIL",
+                static_cast<unsigned long long>(nonZero), W * H,
+                static_cast<unsigned long long>(dbgErrs),
+                ok ? "OK" : "FAIL");
+        }
+    }
+    return errors == 0;
+}
+
+bool RunSharpMotionTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs)
+{
+    int errors = 0;
+    const uint32_t W = 256, H = 144;
+    const uint32_t mW = W / 2, mH = H / 2;
+    const uint32_t mapStride = OpticalD3d12Policy::OpticalMapStride(mW);
+    const uint32_t mapRows = OpticalD3d12Policy::OpticalMapRows(mH);
+    const uint64_t map0Bytes = uint64_t(mapStride) * mapRows * 4ull;
+    const uint64_t map1Bytes = uint64_t(mapStride) * mapRows * 8ull;
+    const uint64_t colBytes = uint64_t(mW + 1u) * mH * 8ull;
+
+    auto dummyBuf = ctx.CreateBuffer(256u, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    auto d18 = ctx.CreateBuffer(uint64_t(W) * H * 16ull, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+    auto d19 = ctx.CreateBuffer(uint64_t(W) * H * 16ull, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+    auto d20 = ctx.CreateBuffer(uint64_t(W) * H * 16ull, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+    // Network weights favoring warped color (ch12..19) so SharpMotion path is exercised
+    std::vector<uint32_t> w18(size_t(W) * H * 4u, 0u);
+    std::vector<uint32_t> w19(size_t(W) * H * 4u, 0u);
+    std::vector<uint32_t> w20(size_t(W) * H * 4u, 0u);
+    {
+        const uint32_t pHalf0 = (uint32_t(FloatToHalf(0.5f)) << 16) | uint32_t(FloatToHalf(0.5f));
+        const uint32_t pOne = (uint32_t(FloatToHalf(0.0f)) << 16) | uint32_t(FloatToHalf(1.0f));
+        for (size_t i = 0; i < size_t(W) * H; ++i)
+        {
+            w19[i * 4u + 2u] = pHalf0; // ch12, ch13 = 0.5
+            w19[i * 4u + 3u] = pHalf0; // ch14, ch15 = 0.5
+            w20[i * 4u + 0u] = pOne;   // ch16 = 1.0, ch17 = 0.0
+        }
+    }
+    ctx.UploadBuffer(d18.Get(), w18.data(), w18.size() * 4u, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    ctx.UploadBuffer(d19.Get(), w19.data(), w19.size() * 4u, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    ctx.UploadBuffer(d20.Get(), w20.data(), w20.size() * 4u, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+    auto texZero = ctx.CreateTex2D(W, H, DXGI_FORMAT_R10G10B10A2_UNORM, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+    std::vector<uint32_t> zeroPx(size_t(W) * H, 0u);
+    ctx.UploadTex2D(texZero.Get(), W, H, 4, zeroPx.data(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+    auto texFlow = ctx.CreateTex2D(mW, mH, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+    auto texFrameA = ctx.CreateTex2D(W, H, DXGI_FORMAT_R10G10B10A2_UNORM, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+    auto texFrameB = ctx.CreateTex2D(W, H, DXGI_FORMAT_R10G10B10A2_UNORM, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+    auto texMv = ctx.CreateTex2D(mW, mH, DXGI_FORMAT_R32G32_FLOAT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+    auto texDep = ctx.CreateTex2D(mW, mH, DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+    auto outQuads = ctx.CreateTex2D(W, H, DXGI_FORMAT_R10G10B10A2_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    auto outSharp = ctx.CreateTex2D(W, H, DXGI_FORMAT_R10G10B10A2_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    auto colsBuf = ctx.CreateBuffer(colBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    auto map0Buf = ctx.CreateBuffer(map0Bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    auto map1Buf = ctx.CreateBuffer(map1Bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    auto dummyRaw = ctx.CreateBuffer(256u, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    auto cbvBuf = ctx.CreateBuffer(512u, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+
+    D3D12_DESCRIPTOR_HEAP_DESC hd{};
+    hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+    hd.NumDescriptors = 32;
+    hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    ComPtr<ID3D12DescriptorHeap> heap;
+    CheckHr(ctx.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap)), "SharpHeap");
+    const UINT inc = ctx.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    auto cpuH = [&](UINT i) { D3D12_CPU_DESCRIPTOR_HANDLE h = heap->GetCPUDescriptorHandleForHeapStart(); h.ptr += SIZE_T(i) * inc; return h; };
+    auto gpuH = [&](UINT i) { D3D12_GPU_DESCRIPTOR_HANDLE h = heap->GetGPUDescriptorHandleForHeapStart(); h.ptr += UINT64(i) * inc; return h; };
+
+    auto makeTexSrv = [&](ID3D12Resource* r, DXGI_FORMAT f, UINT slot) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+        sd.Format = f; sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; sd.Texture2D.MipLevels = 1;
+        ctx.device->CreateShaderResourceView(r, &sd, cpuH(slot));
+    };
+    auto makeStructSrv = [&](ID3D12Resource* r, UINT numElems, UINT slot) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+        sd.Format = DXGI_FORMAT_UNKNOWN; sd.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+        sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        sd.Buffer.NumElements = numElems; sd.Buffer.StructureByteStride = 16;
+        ctx.device->CreateShaderResourceView(r, &sd, cpuH(slot));
+    };
+    auto makeRawSrv = [&](ID3D12Resource* r, UINT numWords, UINT slot) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+        sd.Format = DXGI_FORMAT_R32_TYPELESS; sd.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+        sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        sd.Buffer.NumElements = numWords; sd.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+        ctx.device->CreateShaderResourceView(r, &sd, cpuH(slot));
+    };
+    auto makeTexUav = [&](ID3D12Resource* r, DXGI_FORMAT f, UINT slot) {
+        D3D12_UNORDERED_ACCESS_VIEW_DESC ud{};
+        ud.Format = f; ud.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+        ctx.device->CreateUnorderedAccessView(r, nullptr, &ud, cpuH(slot));
+    };
+
+    // Slots 0..4: t0..t4 (zero)
+    for (UINT i = 0; i < 5; ++i) makeTexSrv(texZero.Get(), DXGI_FORMAT_R10G10B10A2_UNORM, i);
+    // Slots 5..7: t5..t7 (d18, d19, d20)
+    makeStructSrv(d18.Get(), W * H, 5);
+    makeStructSrv(d19.Get(), W * H, 6);
+    makeStructSrv(d20.Get(), W * H, 7);
+    // Slot 8: outQuads, Slot 9: outSharp
+    makeTexUav(outQuads.Get(), DXGI_FORMAT_R10G10B10A2_UNORM, 8);
+    makeTexUav(outSharp.Get(), DXGI_FORMAT_R10G10B10A2_UNORM, 9);
+    // Slot 10: t8..t12 (zero)
+    makeTexSrv(texZero.Get(), DXGI_FORMAT_R10G10B10A2_UNORM, 10);
+    // Slot 11: t17 (raw), Slot 12: t20 (frameA), Slot 13: t21 (frameB), Slot 14: t29 (mv), Slots 15..19: table5 (slot 19 = t31 flow)
+    makeRawSrv(dummyRaw.Get(), 64, 11);
+    makeTexSrv(texFrameA.Get(), DXGI_FORMAT_R10G10B10A2_UNORM, 12);
+    makeTexSrv(texFrameB.Get(), DXGI_FORMAT_R10G10B10A2_UNORM, 13);
+    makeTexSrv(texMv.Get(), DXGI_FORMAT_R32G32_FLOAT, 14);
+    for (UINT i = 15; i < 19; ++i) makeRawSrv(dummyRaw.Get(), 64, i);
+    makeTexSrv(texFlow.Get(), DXGI_FORMAT_R16G16_FLOAT, 19);
+    // Slot 20: mv, Slot 21: dep (for splat)
+    makeTexSrv(texMv.Get(), DXGI_FORMAT_R32G32_FLOAT, 20);
+    makeTexSrv(texDep.Get(), DXGI_FORMAT_R32_FLOAT, 21);
+
+    auto samplePattern = [](float x, float y) -> std::array<float, 3> {
+        const float r = 0.5f + 0.45f * std::sin(x * 0.73f) * std::cos(y * 0.59f);
+        const float g = 0.5f + 0.45f * std::sin((x + y) * 0.47f);
+        const float b = 0.5f + 0.45f * std::cos((x - y * 1.3f) * 0.61f);
+        return { r, g, b };
+    };
+
+    struct SharpCase { const char* name; float shiftPx; float t; bool expectBitExact; };
+    const SharpCase sharpCases[] = {
+        { "still_0px",     0.0f, 0.50f, true  },
+        { "move_12px_t25", 12.0f, 0.25f, false },
+        { "move_36px_t50", 36.0f, 0.50f, false },
+        { "move_90px_t75", 90.0f, 0.75f, false },
+    };
+
+    for (const auto& sc : sharpCases)
+    {
+        std::vector<uint32_t> imgA(size_t(W) * H), imgB(size_t(W) * H), imgGT(size_t(W) * H);
+        for (uint32_t y = 0; y < H; ++y)
+        {
+            for (uint32_t x = 0; x < W; ++x)
+            {
+                auto cA = samplePattern(float(x), float(y));
+                auto cB = samplePattern(float(x) - sc.shiftPx, float(y));
+                auto cM = samplePattern(float(x) - sc.shiftPx * sc.t, float(y));
+                imgA[size_t(y) * W + x]  = PackRgb10A2(cA[0], cA[1], cA[2], 1.0f);
+                imgB[size_t(y) * W + x]  = PackRgb10A2(cB[0], cB[1], cB[2], 1.0f);
+                imgGT[size_t(y) * W + x] = PackRgb10A2(cM[0], cM[1], cM[2], 1.0f);
+            }
+        }
+        std::vector<float> mv(size_t(mW) * mH * 2u, 0.0f);
+        std::vector<float> dep(size_t(mW) * mH, 0.5f);
+        std::vector<uint16_t> flow(size_t(mW) * mH * 2u, 0u);
+        const float mvxNorm = -(sc.shiftPx / float(W)); // B->A motion in UV
+        const uint16_t fxH = FloatToHalf(sc.shiftPx / float(W));
+        const uint16_t fyH = FloatToHalf(0.0f);
+        for (size_t i = 0; i < size_t(mW) * mH; ++i)
+        {
+            mv[i * 2u + 0u] = mvxNorm;
+            mv[i * 2u + 1u] = 0.0f;
+            flow[i * 2u + 0u] = fxH;
+            flow[i * 2u + 1u] = fyH;
+        }
+        ctx.UploadTex2D(texFrameA.Get(), W, H, 4, imgA.data(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        ctx.UploadTex2D(texFrameB.Get(), W, H, 4, imgB.data(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        ctx.UploadTex2D(texMv.Get(), mW, mH, 8, mv.data(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        ctx.UploadTex2D(texDep.Get(), mW, mH, 4, dep.data(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        ctx.UploadTex2D(texFlow.Get(), mW, mH, 4, flow.data(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+        uint32_t mapCbv[64]{};
+        mapCbv[16] = mW; mapCbv[17] = mH;
+        mapCbv[60] = mapStride; mapCbv[61] = mapRows;
+
+        uint32_t compCbv[64]{};
+        compCbv[0] = W; compCbv[1] = H;
+        compCbv[16] = mW; compCbv[17] = mH;
+        compCbv[18] = mW + 1u; compCbv[19] = mH;
+        compCbv[20] = FloatBits(1.0f / float(W));
+        compCbv[21] = FloatBits(1.0f / float(H));
+        compCbv[22] = FloatBits(1.0f / float(mW));
+        compCbv[23] = FloatBits(1.0f / float(mH));
+        compCbv[24] = W - 1u; compCbv[25] = H - 1u;
+        compCbv[26] = mW - 1u; compCbv[27] = mH - 1u;
+        compCbv[28] = FloatBits(float(mW - 1u));
+        compCbv[29] = FloatBits(float(mH - 1u));
+        compCbv[30] = FloatBits(1.0f);
+        compCbv[31] = 0u;
+        compCbv[36] = mW; compCbv[37] = mH;
+        compCbv[38] = W; compCbv[39] = H;
+        compCbv[40] = FloatBits(float(W - 1u));
+        compCbv[41] = FloatBits(float(H - 1u));
+        compCbv[42] = FloatBits(1.0f);
+        compCbv[43] = FloatBits(sc.t);
+        compCbv[44] = mW - 1u; compCbv[45] = mH - 1u;
+        compCbv[46] = 0u; compCbv[47] = 0u;
+        compCbv[52] = FloatBits(1.0f); compCbv[53] = FloatBits(1.0f);
+        compCbv[60] = mapStride; compCbv[61] = mapRows;
+        compCbv[62] = (W + 15u) / 16u; compCbv[63] = (H + 15u) / 16u;
+
+        {
+            uint8_t* p = nullptr;
+            CheckHr(cbvBuf->Map(0, nullptr, reinterpret_cast<void**>(&p)), "MapSharpCbv");
+            std::memcpy(p, mapCbv, sizeof(mapCbv));
+            std::memcpy(p + 256, compCbv, sizeof(compCbv));
+            cbvBuf->Unmap(0, nullptr);
+        }
+
+        const uint32_t clearGroupsTotal = uint32_t((colBytes + 1023ull) / 1024ull);
+        const uint32_t clearGx = std::min<uint32_t>(clearGroupsTotal, 32768u);
+        const uint32_t clearGy = (clearGroupsTotal + clearGx - 1u) / clearGx;
+        uint32_t clearConsts[12]{ uint32_t(colBytes / 4u), clearGx };
+        uint32_t splatConsts[12]{ mW, mH, mW, mH, FloatBits(1.0f / float(mW)), FloatBits(1.0f / float(mH)), FloatBits(0.5f), FloatBits(0.5f) };
+
+        ctx.ResetList();
+        ID3D12DescriptorHeap* heaps[] = { heap.Get() };
+        ctx.list->SetDescriptorHeaps(1, heaps);
+
+        // 1. Clear + Splat cols
+        ctx.list->SetComputeRootSignature(cs.splatRs.Get());
+        ctx.list->SetComputeRootDescriptorTable(0, gpuH(20));
+        ctx.list->SetComputeRootDescriptorTable(1, gpuH(21));
+        ctx.list->SetComputeRoot32BitConstants(2, 12, clearConsts, 0);
+        ctx.list->SetComputeRootUnorderedAccessView(3, colsBuf->GetGPUVirtualAddress());
+        ctx.list->SetPipelineState(cs.splatClear.Get());
+        ctx.list->Dispatch(clearGx, clearGy, 1);
+
+        D3D12_RESOURCE_BARRIER ub{};
+        ub.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        ub.UAV.pResource = colsBuf.Get();
+        ctx.list->ResourceBarrier(1, &ub);
+
+        ctx.list->SetComputeRoot32BitConstants(2, 12, splatConsts, 0);
+        ctx.list->SetPipelineState(cs.splatInverted.Get());
+        ctx.list->Dispatch((mW + 15u) / 16u, (mH + 7u) / 8u, 1);
+        ctx.list->ResourceBarrier(1, &ub);
+
+        // 2. MotionMapColumns
+        ctx.list->SetComputeRootSignature(cs.warp2Rs.Get());
+        ctx.list->SetComputeRootDescriptorTable(0, gpuH(11));
+        ctx.list->SetComputeRootConstantBufferView(6, cbvBuf->GetGPUVirtualAddress());
+        ctx.list->SetComputeRootUnorderedAccessView(7, map0Buf->GetGPUVirtualAddress());
+        ctx.list->SetComputeRootUnorderedAccessView(8, map1Buf->GetGPUVirtualAddress());
+        ctx.list->SetComputeRootUnorderedAccessView(9, colsBuf->GetGPUVirtualAddress());
+        for (UINT u = 10; u <= 20; ++u)
+            ctx.list->SetComputeRootUnorderedAccessView(u, dummyBuf->GetGPUVirtualAddress());
+        ctx.list->SetPipelineState(cs.motionMapCols.Get());
+        ctx.list->Dispatch((mW + 2u + 7u) / 8u, (mH + 2u + 7u) / 8u, 1);
+
+        D3D12_RESOURCE_BARRIER ubs[3]{};
+        ubs[0].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; ubs[0].UAV.pResource = map0Buf.Get();
+        ubs[1].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; ubs[1].UAV.pResource = map1Buf.Get();
+        ubs[2].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; ubs[2].UAV.pResource = colsBuf.Get();
+        ctx.list->ResourceBarrier(3, ubs);
+
+        // 3. D12ComposeQuads
+        ctx.list->SetComputeRootSignature(w1d.composeRs.Get());
+        ctx.list->SetComputeRootDescriptorTable(0, gpuH(0));
+        ctx.list->SetComputeRootDescriptorTable(1, gpuH(5));
+        ctx.list->SetComputeRootDescriptorTable(2, gpuH(8));
+        for (UINT t = 3; t <= 7; ++t) ctx.list->SetComputeRootDescriptorTable(t, gpuH(10));
+        ctx.list->SetComputeRootDescriptorTable(8, gpuH(11));
+        ctx.list->SetComputeRootDescriptorTable(9, gpuH(12));
+        ctx.list->SetComputeRootDescriptorTable(10, gpuH(13));
+        ctx.list->SetComputeRootDescriptorTable(11, gpuH(14));
+        ctx.list->SetComputeRootDescriptorTable(12, gpuH(15));
+        ctx.list->SetComputeRootConstantBufferView(13, cbvBuf->GetGPUVirtualAddress() + 256);
+        ctx.list->SetComputeRootUnorderedAccessView(14, map0Buf->GetGPUVirtualAddress());
+        ctx.list->SetComputeRootUnorderedAccessView(15, map1Buf->GetGPUVirtualAddress());
+        ctx.list->SetPipelineState(w1d.composeQuads.Get());
+        ctx.list->Dispatch((W / 2u + 7u) / 8u, (H / 2u + 7u) / 8u, 1);
+
+        // 4. D12SharpQuads
+        ctx.list->SetComputeRootSignature(cs.compose2Rs.Get());
+        ctx.list->SetComputeRootDescriptorTable(0, gpuH(0));
+        ctx.list->SetComputeRootDescriptorTable(1, gpuH(5));
+        ctx.list->SetComputeRootDescriptorTable(2, gpuH(9));
+        for (UINT t = 3; t <= 7; ++t) ctx.list->SetComputeRootDescriptorTable(t, gpuH(10));
+        ctx.list->SetComputeRootDescriptorTable(8, gpuH(11));
+        ctx.list->SetComputeRootDescriptorTable(9, gpuH(12));
+        ctx.list->SetComputeRootDescriptorTable(10, gpuH(13));
+        ctx.list->SetComputeRootDescriptorTable(11, gpuH(14));
+        ctx.list->SetComputeRootDescriptorTable(12, gpuH(15));
+        ctx.list->SetComputeRootConstantBufferView(13, cbvBuf->GetGPUVirtualAddress() + 256);
+        ctx.list->SetComputeRootUnorderedAccessView(14, map0Buf->GetGPUVirtualAddress());
+        ctx.list->SetComputeRootUnorderedAccessView(15, map1Buf->GetGPUVirtualAddress());
+        ctx.list->SetComputeRootUnorderedAccessView(16, colsBuf->GetGPUVirtualAddress());
+        for (UINT u = 17; u <= 21; ++u)
+            ctx.list->SetComputeRootUnorderedAccessView(u, dummyBuf->GetGPUVirtualAddress());
+        ctx.list->SetPipelineState(cs.sharpQuads.Get());
+        ctx.list->Dispatch((W / 2u + 7u) / 8u, (H / 2u + 7u) / 8u, 1);
+
+        ctx.SubmitAndWait();
+
+        const auto pxQ = AsWords(ctx.ReadbackTex2D(outQuads.Get(), W, H, 4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+        const auto pxS = AsWords(ctx.ReadbackTex2D(outSharp.Get(), W, H, 4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+        const uint64_t dbgErrs = DrainDebugErrors(ctx.infoQueue.Get());
+
+        auto maeInterior = [&](const std::vector<uint32_t>& img) -> double {
+            double sum = 0.0;
+            uint64_t n = 0;
+            for (uint32_t y = 16; y + 16 < H; ++y)
+            {
+                for (uint32_t x = 96; x + 96 < W; ++x)
+                {
+                    const uint32_t a = img[size_t(y) * W + x];
+                    const uint32_t b = imgGT[size_t(y) * W + x];
+                    for (uint32_t sh = 0; sh < 30; sh += 10)
+                        sum += std::abs(int32_t((a >> sh) & 0x3FFu) - int32_t((b >> sh) & 0x3FFu));
+                    n += 3;
+                }
+            }
+            return sum / double(std::max<uint64_t>(1, n));
+        };
+
+        bool ok = (dbgErrs == 0);
+        if (sc.expectBitExact)
+        {
+            const Diff d = Compare(pxQ, pxS, true);
+            ok = ok && (d.different == 0);
+            std::printf("sharp %-14s: bit-exact diff=%llu max=%u dbg=%llu | %s\n",
+                sc.name, static_cast<unsigned long long>(d.different), d.maxDiff,
+                static_cast<unsigned long long>(dbgErrs), ok ? "OK" : "FAIL");
+        }
+        else
+        {
+            const double maeQ = maeInterior(pxQ);
+            const double maeS = maeInterior(pxS);
+            ok = ok && (maeS <= maeQ + 1e-6);
+            std::printf("sharp %-14s: maeQuads=%.3f maeSharp=%.3f dbg=%llu | %s\n",
+                sc.name, maeQ, maeS, static_cast<unsigned long long>(dbgErrs), ok ? "OK" : "FAIL");
+        }
+        if (!ok) ++errors;
+    }
+    return errors == 0;
+}
+
 void PrintUsage()
 {
     std::printf(
@@ -1073,7 +1815,7 @@ void PrintUsage()
 
 int main(int argc, char** argv)
 {
-    fs::path dir = "third_party/delta_fg", warpOld, refCompose, origDir;
+    fs::path dir = "third_party/delta_fg", colSharpDir, warpOld, refCompose, origDir;
     bool useWarp = true;
     for (int i = 1; i < argc; ++i)
     {
@@ -1082,6 +1824,7 @@ int main(int argc, char** argv)
         else if (arg == "--warp-old" && i + 1 < argc) warpOld = argv[++i];
         else if (arg == "--ref" && i + 1 < argc) refCompose = argv[++i];
         else if (arg == "--orig-dir" && i + 1 < argc) origDir = argv[++i];
+        else if (arg == "--colsharp-dir" && i + 1 < argc) colSharpDir = argv[++i];
         else if (arg == "--gpu") useWarp = false;
         else if (arg == "--warp") useWarp = true;
         else if (arg == "--help" || arg == "-h") { PrintUsage(); return 0; }
@@ -1099,6 +1842,12 @@ int main(int argc, char** argv)
     int failures = 0;
     for (const Scene& sc : kScenes)
         failures += RunScene(ctx, psos, ref, sc) ? 0 : 1;
+    if (!colSharpDir.empty())
+    {
+        const ColSharpPsos csPsos = LoadColSharpPsos(ctx, colSharpDir);
+        if (!RunColumnSplatTests(ctx, psos, csPsos)) ++failures;
+        if (!RunSharpMotionTests(ctx, psos, csPsos)) ++failures;
+    }
     std::printf("D3D12ComposeCompare: %zu scenes, %d failed, reference=%s, %s\n", std::size(kScenes), failures,
         ref.stock ? "XeFG's own shaders" : "DeltaWarp + stored-warp composition", ctx.adapterName.c_str());
     return failures == 0 ? 0 : 1;

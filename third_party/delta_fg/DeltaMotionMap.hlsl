@@ -2,6 +2,7 @@
 // Based on Valarck82/Delta-FG Build 64 (kernels/DeltaMotionMap.comp).
 // W1d D3D12 motion-map prepass (cs_6_4): computes nearest projected motion vector per cell
 // into root UAV RWByteAddressBuffers map0 (4 B/cell) and map1 (8 B/cell).
+// With -DCOLUMNS: reads single-column splat from root UAV u12 (stride ssz.x + 1) using WARP2 root signature.
 
 #include "DeltaMotionMap.hlsli"
 
@@ -18,7 +19,11 @@ cbuffer MotionMapParams : register(b6)
     uint2 pad2;
 };
 
+#ifdef COLUMNS
+RWByteAddressBuffer cols : register(u12);
+#else
 ByteAddressBuffer sd : register(t8);
+#endif
 Texture2D<float2> motion : register(t4);
 Texture2D<float> depth : register(t5);
 RWByteAddressBuffer map0 : register(u10);
@@ -36,12 +41,34 @@ uint nearest(uint c, uint ul, uint ur, uint dl, uint dr)
     return max(max(max(ul, ur), max(dl, dr)), c);
 }
 
+#ifdef COLUMNS
+#define SPLAT_ROW (ssz.x + 1)
+uint load1(uint i)
+{
+    return max(cols.Load(i * 4u), cols.Load((i + 1u) * 4u));
+}
+uint4 load4(uint i)
+{
+    const uint4 r = cols.Load4(i * 4u);
+    return max(r, uint4(r.yzw, cols.Load((i + 4u) * 4u)));
+}
+#else
+#define SPLAT_ROW ssz.x
+uint load1(uint i)
+{
+    return sd.Load(i * 4u);
+}
 uint4 load4(uint i)
 {
     return sd.Load4(i * 4u);
 }
+#endif
 
+#ifdef COLUMNS
+[RootSignature(DELTA_OPTICAL_WARP2_ROOT_SIG)]
+#else
 [RootSignature(DELTA_OPTICAL_WARP_ROOT_SIG)]
+#endif
 [numthreads(8, 8, 1)]
 void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 {
@@ -58,10 +85,10 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     if (all(w0 >= int2(0, 0)) && all((w0 + 3) < min(msz, ssz)))
     {
         uint4 r[4];
-        const uint b = uint(ssz.x * w0.y + w0.x);
+        const uint b = uint(SPLAT_ROW * w0.y + w0.x);
         [unroll]
         for (uint i = 0u; i < 4u; ++i)
-            r[i] = load4(b + uint(ssz.x) * i);
+            r[i] = load4(b + uint(SPLAT_ROW) * i);
         const uint4 m = min(min(r[0], r[1]), min(r[2], r[3]));
         [branch]
         if (min(min(m.x, m.y), min(m.z, m.w)) < 0x80000000u)
@@ -100,7 +127,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
             {
                 const int2 t = m + int2((0x188u >> (2u * k)) & 3u, (0x1A0u >> (2u * k)) & 3u) - 1;
                 const int2 u = clamp(t, int2(0, 0), smx);
-                const uint w = sd.Load(uint(ssz.x * u.y + u.x) * 4u);
+                const uint w = load1(uint(SPLAT_ROW * u.y + u.x));
                 const int2 dcoord = (k == 4u) ? (t + org) : clamp(t + org, org, org + msz - 1);
                 const uint v = KEY((w == 0u) ? hole(depth.Load(int3(dcoord, 0))) : (w & 0x7FFFFFFFu), k);
                 best[i] = (k == 0u) ? v : max(best[i], v);
@@ -118,9 +145,9 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     {
         const uint k = (best[i] & 7u) * 2u;
         n[i] = clamp(c0 + int2(int(i & 1u), int(i >> 1u)) - 2 + int2((0x188u >> k) & 3u, (0x1A0u >> k) & 3u), int2(0, 0), msz - 1);
-        const uint ni = uint(ssz.x * n[i].y + n[i].x);
-        wx[i] = sd.Load(ni * 4u);
-        wy[i] = sd.Load((ni + uint(ssz.y * ssz.x)) * 4u);
+        const uint ni = uint(SPLAT_ROW * n[i].y + n[i].x);
+        wx[i] = load1(ni);
+        wy[i] = load1(ni + uint(ssz.y * SPLAT_ROW));
     }
 
     uint code[4];

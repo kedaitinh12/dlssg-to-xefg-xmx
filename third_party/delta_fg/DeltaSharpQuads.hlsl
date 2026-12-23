@@ -1,0 +1,414 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Based on Valarck82/Delta-FG Build 69 (kernels/DeltaSharpQuads.comp, GPL-3.0) and
+// FakeMichau's SharpBlend.hlsl (dlssg-to-xefg build 25).
+// D3D12 "Sharper motion" 2x2 quad composition shader (cs_6_4, -DCOLUMNS) -> D12SharpQuads.dxil.
+
+cbuffer SharpQuadsParams : register(b0)
+{
+    uint4 unused0;
+    uint4 source;       // origin of the two unmoved frames in zw
+    uint4 origin;       // of the image to write
+    uint4 limit;        // its size
+    uint4 splat;        // word 18 = cols row stride (w[16] + 1), word 19 = cols rows (w[17])
+    float4 inverse;
+    float4 flowStep;
+    uint4 flowLast;     // word 31 = HUD pair stamp (0 when HUD off)
+    float4 size;
+    float4 cells;
+    float4 motionScale;
+    int4 motionOrigin;
+    uint4 pad0[3];      // never a scalar array here: each element takes 16 bytes
+    uint mapStride;     // word 60
+    uint mapRows;       // word 61
+    uint tilesX;        // word 62
+    uint tilesY;        // word 63
+};
+
+Texture2D<uint4> net : register(t0);
+StructuredBuffer<uint4> d18 : register(t5);
+StructuredBuffer<float4> d19 : register(t6);
+StructuredBuffer<float4> d20 : register(t7);
+Texture2D<float4> stillA : register(t11);
+Texture2D<float4> stillB : register(t12);
+RWTexture2D<unorm float4> image : register(u0);
+
+ByteAddressBuffer fd : register(t17);
+Texture2D<float4> warpA : register(t20);
+Texture2D<float4> warpB : register(t21);
+Texture2D<float2> motion : register(t29);
+Texture2D<float> noise : register(t31);
+RWByteAddressBuffer map0 : register(u10);
+RWByteAddressBuffer map1 : register(u11);
+RWByteAddressBuffer cols : register(u12);
+SamplerState bilinear : register(s0);
+
+#define INVERSE_SIZE size.zw
+#define CELLS motionOrigin.zw
+#define MOTION_SCALE motionScale.xy
+#define MOTION_ORIGIN motionOrigin.xy
+#define MOVE cells.zw
+#define MAP_STRIDE mapStride
+#define MAP_ROWS mapRows
+#define TIME_RATIO (flowStep.w / (1.0f - flowStep.w))
+#define FLOW_SCALE (float2(flowLast.xy) / flowStep.xy)
+#define DELTA_MOTION_MAP_READER
+#include "DeltaMotionMap.hlsli"
+
+float3 movedA(float2 here, float2 v)
+{
+    return warpA.SampleLevel(bilinear, (here + TIME_RATIO * v * MOVE) * inverse.xy, 0.0f).xyz;
+}
+
+float3 movedB(float2 here, float2 v)
+{
+    return warpB.SampleLevel(bilinear, (here - MOVE * v) * inverse.zw, 0.0f).xyz;
+}
+
+float preference(uint4 n, uint quad, uint k)
+{
+    const uint4 weights = d18[quad | (k * 4u)];
+    int s = dot4add_i8packed(n.x, weights.x, 0);
+    s = dot4add_i8packed(n.y, weights.y, s);
+    s = dot4add_i8packed(n.z, weights.z, s);
+    s = dot4add_i8packed(n.w, weights.w, s);
+    return d20[k][quad] + d19[k][quad] * float(s);
+}
+
+float weight(float preferred)
+{
+    return 1.0f / (exp2(preferred * (-1.44269502162933349609375f)) + 1.0f);
+}
+
+#define BLEND(a, b, w) (((a) - (b)) * (w) + (b))
+
+static const float Sharpness = 1.5f;
+static const float Still = 0.25f;
+static const float Used = 2.944439f;
+static const float Noise = 12.0f / 65025.0f;
+static const float Coarse = 16.0f / 255.0f;
+static const float3 Luma = float3(0.299f, 0.587f, 0.114f);
+
+#ifndef REFUSED_LO
+#define REFUSED_LO 0.05f
+#define REFUSED_HI 0.2f
+#endif
+#ifndef APART_LO
+#define APART_LO 0.15f
+#define APART_HI 0.3f
+#endif
+
+uint landed(int2 cell, uint plane)
+{
+    const uint i = splat.z * uint(cell.y) + uint(cell.x) + plane;
+#ifdef COLUMNS
+    return max(cols.Load(i * 4u), cols.Load((i + 1u) * 4u));
+#else
+    return cols.Load(i * 4u);
+#endif
+}
+
+float alikeMotion(float2 v)
+{
+    return min(0.5f + 0.08f * length(v), 1.5f);
+}
+
+float2 quadMotion(int2 corner, out bool edge)
+{
+    const float2 middle = float2(corner) + 1.0f;
+    const float2 position = middle * INVERSE_SIZE * cells.xy + motionScale.zw;
+    const int2 last = CELLS - 1;
+    const int2 cell = clamp(int2(floor(position)), int2(0, 0), last);
+    const int2 lo = max(cell - 1, int2(0, 0));
+    const int2 hi = min(cell + 1, last);
+    const uint plane = splat.z * splat.w;
+    const uint x = landed(cell, 0u);
+    const uint y = landed(cell, plane);
+    const uint4 xs = uint4(landed(lo, 0u), landed(int2(hi.x, lo.y), 0u), landed(int2(lo.x, hi.y), 0u), landed(hi, 0u));
+    const uint4 ys = uint4(landed(lo, plane), landed(int2(hi.x, lo.y), plane), landed(int2(lo.x, hi.y), plane), landed(hi, plane));
+
+    float2 v = float2(f16tof32(x), f16tof32(y));
+    const float4 hx = float4(f16tof32(xs.x), f16tof32(xs.y), f16tof32(xs.z), f16tof32(xs.w));
+    const float4 hy = float4(f16tof32(ys.x), f16tof32(ys.y), f16tof32(ys.z), f16tof32(ys.w));
+    const float4 ax = (hx - v.x) * MOVE.x;
+    const float4 ay = (hy - v.y) * MOVE.y;
+    const float near = alikeMotion(v * MOVE);
+    bool hole = (x == 0u);
+    edge = hole || any(xs == uint4(0u, 0u, 0u, 0u)) || any(ax * ax + ay * ay > float4(near * near, near * near, near * near, near * near));
+
+    const float2 landing = abs((middle - MOVE * v) * 2.0f * INVERSE_SIZE - 1.0f);
+    const float border = max(landing.x, landing.y);
+    [branch]
+    if (!hole && border > 0.9f)
+    {
+        const float2 own = abs(middle * 2.0f * INVERSE_SIZE - 1.0f);
+        const float fade = clamp((max(own.x, own.y) - 0.8f) * 5.0f + 0.25f, 0.0f, 1.0f) * 0.099f;
+        hole = (1.0f - clamp((border - 0.9f - fade) / (0.1f - fade), 0.0f, 1.0f)) < noise.Load(int3(corner & 30, 0));
+    }
+    [branch]
+    if (hole)
+        v = motion.Load(int3(MOTION_ORIGIN + cell, 0)).xy * MOTION_SCALE;
+
+    uint mvTexW = 1u, mvTexH = 1u;
+    motion.GetDimensions(mvTexW, mvTexH);
+    const float2 start = position - v - 0.5f;
+    const float2 f = frac(start);
+    const float2 at = (clamp(floor(start), float2(0.0f, 0.0f), float2(CELLS - 2)) + float2(MOTION_ORIGIN) + 1.0f) / float2(mvTexW, mvTexH);
+    const float4 x4 = motion.GatherRed(bilinear, at) * MOTION_SCALE.x;
+    const float4 y4 = motion.GatherGreen(bilinear, at) * MOTION_SCALE.y;
+    const float4 bx = (x4 - v.x) * MOVE.x;
+    const float4 by = (y4 - v.y) * MOVE.y;
+    const float limitDist = alikeMotion(v * MOVE);
+    const float4 inRange = float4((bx * bx + by * by) < (limitDist * limitDist));
+    const float4 share = float4(1.0f - f.x, f.x, f.x, 1.0f - f.x) * float4(f.y, f.y, 1.0f - f.y, 1.0f - f.y) * inRange;
+    const float total = dot(share, float4(1.0f, 1.0f, 1.0f, 1.0f));
+    edge = edge || (total < 0.999f);
+    return (total > 0.05f) ? (float2(dot(x4, share), dot(y4, share)) / total) : v;
+}
+
+#define CORNER(i, j) (((i) == 0 || (i) == 3) && ((j) == 0 || (j) == 3))
+#define AROUND(s, tex, pos, texel) { \
+    const float2 _uv = (pos) * (texel); \
+    const float4 _sx = _uv.x + float4(-1.0f, 0.0f, 1.0f, 2.0f) * (texel).x; \
+    const float4 _sy = _uv.y + float4(-1.0f, 0.0f, 1.0f, 2.0f) * (texel).y; \
+    [unroll] for (int _j = 0; _j < 4; ++_j) \
+        [unroll] for (int _i = 0; _i < 4; ++_i) \
+            if (!CORNER(_i, _j)) \
+                (s)[_j][_i] = (tex).SampleLevel(bilinear, float2(_sx[_i], _sy[_j]), 0.0f).xyz; \
+}
+
+float3 sharp(float3 s[4][4], uint i, float3 sharpen, out float3 sum)
+{
+    const uint x = (i & 1u) + 1u;
+    const uint y = (i >> 1u) + 1u;
+    const float3 c = s[y][x];
+    const float3 l = s[y][x - 1u];
+    const float3 r = s[y][x + 1u];
+    const float3 u = s[y - 1u][x];
+    const float3 d = s[y + 1u][x];
+    const float3 row = l + r;
+    const float3 column = u + d;
+    const float3 low = min(min(min(min(c, l), r), u), d);
+    const float3 high = max(max(max(max(c, l), r), u), d);
+    const float3 margin = 0.25f * (high - low);
+    sum = c + row + column;
+    return min(max(sharpen.z * c - sharpen.x * row - sharpen.y * column, low - margin), high + margin);
+}
+
+[RootSignature(DELTA_OPTICAL_COMPOSE2_ROOT_SIG)]
+[numthreads(8, 8, 1)]
+void main(uint3 dispatchThreadId : SV_DispatchThreadID)
+{
+    const uint4 q = dispatchThreadId.xyxy * 2u + uint4(0u, 0u, 1u, 1u);
+    if (q.x >= limit.x || q.y >= limit.y)
+        return;
+
+    const float4 at = float4(q);
+    const float4 here = at + 0.5f;
+
+    #define PX(i) ((i & 1u) * 2u)
+    #define PY(i) ((i >> 1u) * 2u + 1u)
+    #define PIXEL2_I(v, i) int2((v)[PX(i)], (v)[PY(i)])
+    #define PIXEL2_U(v, i) uint2((v)[PX(i)], (v)[PY(i)])
+    #define PIXEL2_F(v, i) float2((v)[PX(i)], (v)[PY(i)])
+    #define EACH [unroll] for (uint i = 0u; i < 4u; ++i)
+
+    bool edge = false;
+    const uint4 n = net.Load(int3(int2(dispatchThreadId.xy), 0));
+    const float2 move = quadMotion(int2(q.xy), edge) * MOVE;
+    const float timeSpan = 1.0f + TIME_RATIO;
+    const bool moves = !edge && (dot(move, move) * timeSpan * timeSpan > Still * Still);
+
+    float wm[4], prefersMoved[4], prefersWarps[4];
+    EACH
+    {
+        wm[i] = weight(preference(n, i, 0u));
+        prefersMoved[i] = preference(n, i, 1u);
+        prefersWarps[i] = preference(n, i, 4u);
+    }
+
+    const bool flowUsed = !moves || (min(min(prefersMoved[0], prefersMoved[1]), min(prefersMoved[2], prefersMoved[3])) < Used);
+    const bool stillUsed = !moves || (min(min(prefersWarps[0], prefersWarps[1]), min(prefersWarps[2], prefersWarps[3])) < Used);
+
+    float3 result[4];
+    float3 movedMean = float3(0.0f, 0.0f, 0.0f);
+    float movedError = 0.0f;
+    float largest = 0.0f;
+
+    [branch]
+    if (!moves)
+    {
+        const int4 cell = int4(floor(size.zwzw * here * cells.xyxy + motionScale.zwzw)) + 1;
+        uint4 near = uint4(0u, 0u, 0u, 0u);
+        EACH near[i] = LoadMap0(PIXEL2_I(cell, i));
+        float2 v[4];
+        EACH v[i] = UnpackHalf2x16(near[i]);
+        const int4 codes = int4(near);
+        [branch]
+        if (max(max(codes.x, codes.y), max(codes.z, codes.w)) >= int(HOLE))
+        {
+            uint2 more[4];
+            EACH more[i] = LoadMap1(PIXEL2_I(cell, i));
+            EACH
+            {
+                if (CLOSER(near[i]))
+                    closerVector(near[i], more[i], PIXEL2_I(cell, i), PIXEL2_U(q, i), PIXEL2_F(here, i), v[i]);
+            }
+        }
+        float3 mA[4], mB[4];
+        EACH mA[i] = movedA(PIXEL2_F(here, i), v[i]);
+        EACH mB[i] = movedB(PIXEL2_F(here, i), v[i]);
+        EACH result[i] = BLEND(mA[i], mB[i], wm[i]);
+    }
+    else
+    {
+        float3 s0[4][4], s1[4][4];
+        const float2 p0 = here.xy + move * TIME_RATIO;
+        const float2 p1 = here.xy - move;
+        AROUND(s0, warpA, p0, inverse.xy)
+        AROUND(s1, warpB, p1, inverse.zw)
+        const float2 f0 = frac(p0 - 0.5f);
+        const float2 f1 = frac(p1 - 0.5f);
+        const float2 k0 = 0.5f * Sharpness * f0 * (1.0f - f0);
+        const float2 k1 = 0.5f * Sharpness * f1 * (1.0f - f1);
+        const float3 h0 = float3(k0, 1.0f + 2.0f * (k0.x + k0.y));
+        const float3 h1 = float3(k1, 1.0f + 2.0f * (k1.x + k1.y));
+
+        float total0 = 0.0f, total1 = 0.0f, square0 = 0.0f, square1 = 0.0f, product = 0.0f;
+        [unroll]
+        for (int j = 0; j < 4; ++j)
+        {
+            [unroll]
+            for (int i = 0; i < 4; ++i)
+            {
+                if (!CORNER(i, j))
+                {
+                    const float a = dot(s0[j][i], Luma);
+                    const float b = dot(s1[j][i], Luma);
+                    total0 += a;
+                    total1 += b;
+                    square0 += a * a;
+                    square1 += b * b;
+                    product += a * b;
+                }
+            }
+        }
+
+        const float variance0 = max(square0 - total0 * total0 / 12.0f, 0.0f);
+        const float variance1 = max(square1 - total1 * total1 / 12.0f, 0.0f);
+        const float sharper = (variance0 * variance0) / (variance0 * variance0 + variance1 * variance1 + 1e-10f);
+        const float alike = smoothstep(0.4f, 0.7f, (product - total0 * total1 / 12.0f) / sqrt(variance0 * variance1 + 1e-9f));
+
+        [branch]
+        if (flowUsed || stillUsed)
+        {
+            [unroll]
+            for (int j = 0; j < 4; ++j)
+            {
+                [unroll]
+                for (int i = 0; i < 4; ++i)
+                {
+                    if (!CORNER(i, j))
+                    {
+                        const float3 apart = s0[j][i] - s1[j][i];
+                        movedError += dot(apart, apart) / 12.0f;
+                        largest = max(largest, abs(dot(apart, Luma)));
+                    }
+                }
+            }
+        }
+
+        EACH
+        {
+            float3 sum0, sum1;
+            const float3 a = sharp(s0, i, h0, sum0);
+            const float3 b = sharp(s1, i, h1, sum1);
+            const float3 apart = a - b;
+            const float undecided = clamp(4.0f * min(wm[i], 1.0f - wm[i]), 0.0f, 1.0f);
+            const float detail = alike * undecided * (sharper - wm[i]);
+            result[i] = b + (wm[i] + detail) * apart - 0.2f * detail * (sum0 - sum1);
+            movedMean += lerp(sum1, sum0, wm[i]) * 0.05f;
+        }
+    }
+
+    [branch]
+    if (flowUsed)
+    {
+        const float4 fp = FLOW_SCALE.xyxy * at;
+        float4 f = frac(fp);
+        uint4 f0 = uint4(fp);
+        if (f0.x >= flowLast.x) { f0.x = flowLast.x - 1u; f.x = 1.0f; }
+        if (f0.z >= flowLast.x) { f0.z = flowLast.x - 1u; f.z = 1.0f; }
+        const uint rowCells = flowLast.z & 0xFFFFu;
+        const uint lastRow = flowLast.y & 0xFFFFu;
+        const uint2 r0 = rowCells * min(f0.yw, uint2(lastRow, lastRow));
+        const uint2 r1 = rowCells * min(f0.yw + 1u, uint2(lastRow, lastRow));
+        uint4 ab[4], cd[4];
+        float4 op[4];
+        EACH
+        {
+            const uint ia = (r0[i >> 1u] + f0[PX(i)]) * 2u;
+            const uint ic = (r1[i >> 1u] + f0[PX(i)]) * 2u;
+            ab[i] = fd.Load4(ia * 4u);
+            cd[i] = fd.Load4(ic * 4u);
+        }
+        EACH
+        {
+            const float2 l = PIXEL2_F(f, i);
+            const float2 g = 1.0f - l;
+            const float4 flow =
+                ((float4(UnpackHalf2x16(ab[i].z), UnpackHalf2x16(ab[i].w)) * (g.y * l.x) +
+                  float4(UnpackHalf2x16(ab[i].x), UnpackHalf2x16(ab[i].y)) * (g.y * g.x)) +
+                 float4(UnpackHalf2x16(cd[i].x), UnpackHalf2x16(cd[i].y)) * (g.x * l.y)) +
+                float4(UnpackHalf2x16(cd[i].z), UnpackHalf2x16(cd[i].w)) * (l.y * l.x);
+            op[i] = inverse * (flowStep.z * flow + PIXEL2_F(here, i).xyxy);
+        }
+        float3 oA[4], oB[4], o[4];
+        EACH oA[i] = warpA.SampleLevel(bilinear, op[i].xy, 0.0f).xyz;
+        EACH oB[i] = warpB.SampleLevel(bilinear, op[i].zw, 0.0f).xyz;
+        float flowError = 0.0f;
+        float toVectors = 0.0f;
+        float3 flowMean = float3(0.0f, 0.0f, 0.0f);
+        EACH
+        {
+            const float3 apart = oA[i] - oB[i];
+            o[i] = apart * weight(preference(n, i, 2u)) + oB[i];
+            flowError += dot(apart, apart) * 0.25f;
+            flowMean += o[i] * 0.25f;
+        }
+        if (moves)
+        {
+            const float3 apart = flowMean - movedMean;
+            toVectors = (1.0f - smoothstep(APART_LO, APART_HI, largest)) *
+                        smoothstep(1.0f, 1.6f, (flowError + Noise) / (movedError + Noise)) *
+                        (1.0f - smoothstep(Coarse * Coarse, 4.0f * Coarse * Coarse, dot(apart, apart) / 3.0f));
+        }
+        EACH
+        {
+            const float w = weight(prefersMoved[i]);
+            result[i] = BLEND(result[i], o[i], lerp(w, 1.0f, toVectors * smoothstep(REFUSED_LO, REFUSED_HI, w)));
+        }
+    }
+
+    [branch]
+    if (stillUsed)
+    {
+        float3 sA[4], sB[4];
+        EACH sA[i] = stillA.Load(int3(int2(PIXEL2_U(q, i) + source.zw), 0)).xyz;
+        EACH sB[i] = stillB.Load(int3(int2(PIXEL2_U(q, i) + source.zw), 0)).xyz;
+        float stillError = 0.0f;
+        EACH
+        {
+            const float3 apart = sA[i] - sB[i];
+            stillError += dot(apart, apart) * 0.25f;
+        }
+        const float toWarps = moves ? smoothstep(1.0f, 1.6f, (stillError + Noise) / (movedError + Noise)) : 0.0f;
+        EACH
+        {
+            const float w = weight(prefersWarps[i]);
+            const float3 s = BLEND(sA[i], sB[i], weight(preference(n, i, 3u)));
+            result[i] = BLEND(result[i], s, lerp(w, 1.0f, toWarps * smoothstep(0.3f, 0.7f, w)));
+        }
+    }
+
+    EACH image[origin.xy + PIXEL2_U(q, i)] = float4(result[i], 1.0f);
+}

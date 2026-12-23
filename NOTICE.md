@@ -163,3 +163,9 @@ Fork arithmetic modifications in W1c (only two locations):
   the compiled `DeltaSplatInverted.spv`, `DeltaSplatStandard.spv`, and `DeltaMotionMapColumns.spv` shaders,
   and the Vulkan column-splat policy (`src/vulkan/ColumnSplatPolicy.h`) are derived from
   **Valarck82/Delta-FG** (Build 64, archive #290, GPL-3.0; 2-cell column splat design by Codex in that project).
+
+### D3D12 ColumnSplat and Sharper Motion (Delta-FG / FakeMichau / Codex)
+- `third_party/delta_fg/DeltaSplatClear.hlsl`, `DeltaSplat.hlsl`, the `COLUMNS` path in `DeltaMotionMap.hlsl`,
+  `DeltaSharpQuads.hlsl`, and the D3D12 column-splat policy (`src/MfgPort/D3d12ColumnPolicy.h`) are derived from
+  **Valarck82/Delta-FG** (Build 64–69, GPL-3.0), `SharpBlend` by **FakeMichau** (dlssg-to-xefg build 25, GPL-3.0),
+  and the single-column splat design by Codex.

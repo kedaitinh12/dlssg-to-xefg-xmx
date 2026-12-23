@@ -413,7 +413,7 @@ def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def verify_artifacts(delta_dir: Path, orig_path: Path | None = None, require_d3d12_optical: bool = False, require_warp_variants_dxil: bool = False) -> int:
+def verify_artifacts(delta_dir: Path, orig_path: Path | None = None, require_d3d12_optical: bool = False, require_warp_variants_dxil: bool = False, require_d3d12_column_sharp: bool = False) -> int:
     spv_path = delta_dir / "DeltaWarp7423.spv"
     dxil_path = delta_dir / DXIL_FILE
     manifest_path = delta_dir / "manifest.json"
@@ -498,6 +498,9 @@ def verify_artifacts(delta_dir: Path, orig_path: Path | None = None, require_d3d
         return 1
     if verify_d3d12_optical_artifacts(delta_dir, manifest, require_files=require_d3d12_optical) != 0:
         return 1
+    if "d3d12_column_sharp_shaders" in manifest or require_d3d12_column_sharp:
+        if verify_d3d12_column_sharp_artifacts(delta_dir, manifest, require_files=require_d3d12_column_sharp) != 0:
+            return 1
     if verify_warp_variants_artifacts(delta_dir, manifest, require_dxil=require_warp_variants_dxil) != 0:
         return 1
     return 0
@@ -828,6 +831,75 @@ EXPECTED_D12_COMPOSE_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
     15: (4, 11, 0, 2),  # UAV u11 DATA_VOLATILE
 }
 
+D3D12_COLUMN_SHARP_SHADERS: list[dict] = [
+    {
+        "name": "D12SplatClear",
+        "dxil_file": "D12SplatClear.dxil",
+        "source": "DeltaSplatClear.hlsl",
+        "defines": [],
+        "local_size": "64x1x1",
+        "numthreads": (64, 1, 1),
+        "layout": "splat",
+    },
+    {
+        "name": "D12SplatInverted",
+        "dxil_file": "D12SplatInverted.dxil",
+        "source": "DeltaSplat.hlsl",
+        "defines": [],
+        "local_size": "16x8x1",
+        "numthreads": (16, 8, 1),
+        "layout": "splat",
+    },
+    {
+        "name": "D12SplatStandard",
+        "dxil_file": "D12SplatStandard.dxil",
+        "source": "DeltaSplat.hlsl",
+        "defines": ["STANDARD_DEPTH"],
+        "local_size": "16x8x1",
+        "numthreads": (16, 8, 1),
+        "layout": "splat",
+    },
+    {
+        "name": "D12MotionMapColumns",
+        "dxil_file": "D12MotionMapColumns.dxil",
+        "source": "DeltaMotionMap.hlsl",
+        "defines": ["COLUMNS"],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "warp2",
+    },
+    {
+        "name": "D12SharpQuads",
+        "dxil_file": "D12SharpQuads.dxil",
+        "source": "DeltaSharpQuads.hlsl",
+        "defines": ["COLUMNS"],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "compose2",
+    },
+]
+
+EXPECTED_D12_SPLAT_TABLES: dict[int, list[tuple[int, int, int, int, int, int]]] = {
+    0: [(0, 1, 0, 0, 0, 0xFFFFFFFF)],  # t0 motion
+    1: [(0, 1, 1, 0, 0, 0xFFFFFFFF)],  # t1 depth
+}
+# Root constants tuple: (ptype=1, shader_reg, space, num_32bit_values)
+EXPECTED_D12_SPLAT_CONSTS: dict[int, tuple[int, int, int, int]] = {
+    2: (1, 0, 0, 12),  # b0, 12 DWORDs
+}
+EXPECTED_D12_SPLAT_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
+    3: (4, 12, 0, 2),  # UAV u12 DATA_VOLATILE
+}
+
+EXPECTED_D12_WARP2_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
+    **EXPECTED_D12_WARP_ROOT_DESCS,
+    **{9 + i: (4, 12 + i, 0, 2) for i in range(12)},  # u12..u23 DATA_VOLATILE
+}
+EXPECTED_D12_COMPOSE2_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
+    **EXPECTED_D12_COMPOSE_ROOT_DESCS,
+    **{16 + i: (4, 12 + i, 0, 2) for i in range(6)},  # u12..u17 DATA_VOLATILE
+}
+
 
 def verify_d3d12_optical_rts0(rts: bytes, layout: str) -> None:
     if len(rts) < 24:
@@ -837,19 +909,35 @@ def verify_d3d12_optical_rts0(rts: bytes, layout: str) -> None:
         raise ValueError(f"RTS0 version {rs_ver} != 2 (v1.1)")
     if rs_flags != 0:
         raise ValueError(f"RTS0 root flags 0x{rs_flags:x} != 0")
-    if num_samplers != 1:
-        raise ValueError(f"RTS0 static sampler count {num_samplers} != 1")
-
+    exp_consts: dict[int, tuple[int, int, int, int]] = {}
+    exp_samplers = 1
     if layout == "warp":
         exp_tables = EXPECTED_D12_WARP_TABLES
         exp_descs = EXPECTED_D12_WARP_ROOT_DESCS
         exp_count = 9
+    elif layout == "warp2":
+        exp_tables = EXPECTED_D12_WARP_TABLES
+        exp_descs = EXPECTED_D12_WARP2_ROOT_DESCS
+        exp_count = 21
     elif layout == "compose":
         exp_tables = EXPECTED_D12_COMPOSE_TABLES
         exp_descs = EXPECTED_D12_COMPOSE_ROOT_DESCS
         exp_count = 16
+    elif layout == "compose2":
+        exp_tables = EXPECTED_D12_COMPOSE_TABLES
+        exp_descs = EXPECTED_D12_COMPOSE2_ROOT_DESCS
+        exp_count = 22
+    elif layout == "splat":
+        exp_tables = EXPECTED_D12_SPLAT_TABLES
+        exp_consts = EXPECTED_D12_SPLAT_CONSTS
+        exp_descs = EXPECTED_D12_SPLAT_ROOT_DESCS
+        exp_count = 4
+        exp_samplers = 0
     else:
         raise ValueError(f"Unknown D3D12 optical layout {layout!r}")
+
+    if num_samplers != exp_samplers:
+        raise ValueError(f"RTS0 static sampler count {num_samplers} != {exp_samplers} for layout {layout}")
 
     if num_params != exp_count:
         raise ValueError(f"RTS0 param count {num_params} != {exp_count} for layout {layout}")
@@ -866,6 +954,15 @@ def verify_d3d12_optical_rts0(rts: bytes, layout: str) -> None:
                 actual_ranges.append((rtype, ndesc, breg, space, rflags, off_in_table))
             if actual_ranges != exp_tables[idx]:
                 raise ValueError(f"RTS0 param[{idx}] mismatch: actual={actual_ranges} expected={exp_tables[idx]}")
+        elif idx in exp_consts:
+            exp_ptype, exp_reg, exp_space, exp_num32 = exp_consts[idx]
+            if ptype != exp_ptype:
+                raise ValueError(f"RTS0 param[{idx}] type {ptype} != {exp_ptype}")
+            sreg, space, num32 = struct.unpack_from("<III", rts, poff)
+            if (sreg, space, num32) != (exp_reg, exp_space, exp_num32):
+                raise ValueError(
+                    f"RTS0 param[{idx}] consts {(sreg, space, num32)} != {(exp_reg, exp_space, exp_num32)}"
+                )
         elif idx in exp_descs:
             exp_ptype, exp_reg, exp_space, exp_flags = exp_descs[idx]
             if ptype != exp_ptype:
@@ -876,6 +973,8 @@ def verify_d3d12_optical_rts0(rts: bytes, layout: str) -> None:
                     f"RTS0 param[{idx}] desc {(sreg, space, dflags)} != {(exp_reg, exp_space, exp_flags)}"
                 )
 
+    if exp_samplers == 0:
+        return
     (flt, au, av, aw, _miplod, aniso, cmpf, border, minlod, maxlod, sreg, space, _svis) = struct.unpack_from(
         "<IIIIfIIIffIII", rts, samplers_off
     )
@@ -912,7 +1011,10 @@ def verify_psv0_threads(psv: bytes, expected_threads: tuple[int, int, int]) -> t
 # 7 = raw UAV. A wrong kind compiles and passes on some drivers, and reads garbage or nothing on others.
 D3D12_OPTICAL_BUFFER_KINDS = {
     "warp": {("t", 0): 4, ("t", 8): 4, ("u", 10): 7, ("u", 11): 7},
+    "warp2": {("t", 0): 4, ("u", 10): 7, ("u", 11): 7, ("u", 12): 7},
     "compose": {("t", 5): 5, ("t", 6): 5, ("t", 7): 5, ("t", 17): 4, ("u", 10): 7, ("u", 11): 7},
+    "compose2": {("t", 5): 5, ("t", 6): 5, ("t", 7): 5, ("t", 17): 4, ("u", 10): 7, ("u", 11): 7, ("u", 12): 7},
+    "splat": {("u", 12): 7},
 }
 
 
@@ -927,7 +1029,7 @@ def verify_d3d12_optical_kinds(psv: bytes, layout: str) -> None:
         seen.add(key)
         if rtype != expected[key]:
             raise ValueError(f"PSV0 {key[0]}{key[1]} has resource type {rtype}, expected {expected[key]}")
-    if layout == "compose" and seen != set(expected):
+    if layout in ("compose", "compose2", "splat") and seen != set(expected):
         raise ValueError(f"PSV0 is missing buffers: {sorted(set(expected) - seen)}")
 
 
@@ -1029,6 +1131,74 @@ def verify_d3d12_optical_artifacts(delta_dir: Path, manifest: dict, require_file
     if pending > 0:
         print(f"INFO: {pending}/5 W1d D3D12 optical DXIL files pending Windows DXC 1.10.2611 build")
     print(f"OK: d3d12_optical_verified={manifest['d3d12_optical_verified']}")
+    return 0
+
+
+def verify_d3d12_column_sharp_dir(dxil_dir: Path) -> int:
+    """Verify all 5 DX-A D3D12 ColumnSplat + SharpMotion DXIL files in a directory."""
+    for spec in D3D12_COLUMN_SHARP_SHADERS:
+        dxil_path = dxil_dir / spec["dxil_file"]
+        if not dxil_path.is_file():
+            print(f"ERROR: missing {dxil_path}", file=sys.stderr)
+            return 1
+        data = dxil_path.read_bytes()
+        try:
+            info = verify_d3d12_optical_dxil(data, spec)
+        except ValueError as exc:
+            print(f"ERROR: {spec['dxil_file']} validation failed: {exc}", file=sys.stderr)
+            return 1
+        print(
+            f"OK: {spec['dxil_file']} ({len(data)} B, sha256={sha256_hex(data)[:16]}..., "
+            f"digest={info['digest']}, RTS0 {info['rts0_bytes']} B, PSV0 {info['numthreads']})"
+        )
+    return 0
+
+
+def verify_d3d12_column_sharp_artifacts(delta_dir: Path, manifest: dict, require_files: bool = False) -> int:
+    if not isinstance(manifest.get("d3d12_column_sharp_verified"), bool):
+        print("ERROR: manifest d3d12_column_sharp_verified must be a JSON boolean", file=sys.stderr)
+        return 1
+    d12_map = manifest.get("d3d12_column_sharp_shaders")
+    if not isinstance(d12_map, dict):
+        print("ERROR: manifest missing d3d12_column_sharp_shaders object", file=sys.stderr)
+        return 1
+    pending = 0
+    for spec in D3D12_COLUMN_SHARP_SHADERS:
+        name = spec["name"]
+        entry = d12_map.get(name)
+        if not isinstance(entry, dict):
+            print(f"ERROR: manifest missing d3d12_column_sharp_shaders.{name}", file=sys.stderr)
+            return 1
+        if entry.get("dxil_file") != spec["dxil_file"] or entry.get("layout") != spec["layout"]:
+            print(f"ERROR: manifest d3d12_column_sharp_shaders.{name} metadata mismatch", file=sys.stderr)
+            return 1
+        dxil_path = delta_dir / spec["dxil_file"]
+        if not dxil_path.is_file():
+            if not require_files and entry.get("dxil_sha256") == "" and entry.get("bytes") == 0:
+                pending += 1
+                continue
+            print(f"ERROR: missing {dxil_path}", file=sys.stderr)
+            return 1
+        data = dxil_path.read_bytes()
+        actual_sha = sha256_hex(data)
+        try:
+            info = verify_d3d12_optical_dxil(data, spec)
+        except ValueError as exc:
+            print(f"ERROR: {spec['dxil_file']} validation failed: {exc}", file=sys.stderr)
+            return 1
+        if entry.get("dxil_sha256") != actual_sha:
+            print(f"ERROR: {name} sha256 mismatch: manifest={entry.get('dxil_sha256')} actual={actual_sha}", file=sys.stderr)
+            return 1
+        if entry.get("bytes") != len(data):
+            print(f"ERROR: {name} bytes mismatch: manifest={entry.get('bytes')} actual={len(data)}", file=sys.stderr)
+            return 1
+        print(
+            f"OK: {spec['dxil_file']} ({len(data)} B, sha256={actual_sha[:16]}..., "
+            f"digest={info['digest']}, RTS0 {info['rts0_bytes']} B, PSV0 {info['numthreads']})"
+        )
+    if pending > 0:
+        print(f"INFO: {pending}/5 DX-A D3D12 ColumnSplat/SharpMotion DXIL files pending Windows DXC 1.10.2611 build")
+    print(f"OK: d3d12_column_sharp_verified={manifest['d3d12_column_sharp_verified']}")
     return 0
 
 
@@ -1333,6 +1503,9 @@ def main() -> int:
     parser.add_argument("--build-d3d12-optical", action="store_true", help="Rebuild all 5 W1d D3D12 optical DXIL shaders using --dxc")
     parser.add_argument("--require-d3d12-optical", action="store_true", help="Require all 5 W1d D3D12 optical DXIL files during --check")
     parser.add_argument("--check-d3d12-dir", type=Path, default=None, help="Verify RTS0/PSV0/digest of all 5 W1d D3D12 optical DXIL files in a directory")
+    parser.add_argument("--check-d3d12-column-sharp-dir", type=Path, default=None, help="Verify RTS0/PSV0/digest of all 5 DX-A D3D12 ColumnSplat/SharpMotion DXIL files in a directory")
+    parser.add_argument("--build-d3d12-column-sharp", action="store_true", help="Compile all 5 DX-A D3D12 ColumnSplat/SharpMotion DXILs with --dxc")
+    parser.add_argument("--require-d3d12-column-sharp", action="store_true", help="Fail --check if DX-A D3D12 ColumnSplat/SharpMotion DXILs are missing")
     parser.add_argument("--build-warp-variants", action="store_true", help="Build the 7 W16 SPIR-V warp variants without touching 7423")
     parser.add_argument("--build-warp-variants-dxil", action="store_true", help="Build the 7 W16 DXIL warp variants using --dxc")
     parser.add_argument("--check-warp-variants-dxil-dir", type=Path, default=None, help="Verify RTS0/PSV0/digest of all 7 W16 DXIL files in a directory")
@@ -1346,6 +1519,8 @@ def main() -> int:
     orig_path = args.orig.resolve() if args.orig is not None else None
     if args.check_d3d12_dir is not None:
         return verify_d3d12_optical_dir(args.check_d3d12_dir.resolve())
+    if args.check_d3d12_column_sharp_dir is not None:
+        return verify_d3d12_column_sharp_dir(args.check_d3d12_column_sharp_dir.resolve())
     if args.check_warp_variants_dxil_dir is not None:
         return verify_warp_variants_dxil_dir(args.check_warp_variants_dxil_dir.resolve())
     if args.check:
@@ -1353,6 +1528,7 @@ def main() -> int:
             delta_dir, orig_path=orig_path,
             require_d3d12_optical=args.require_d3d12_optical,
             require_warp_variants_dxil=args.require_warp_variants_dxil,
+            require_d3d12_column_sharp=args.require_d3d12_column_sharp,
         )
 
     manifest_path = delta_dir / "manifest.json"
@@ -1461,6 +1637,32 @@ def main() -> int:
         existing_manifest["optical_shaders"] = opt_entries
         manifest_path.write_text(json.dumps(existing_manifest, indent=2) + "\n", encoding="utf-8")
         return verify_artifacts(delta_dir, orig_path=orig_path)
+
+    if args.build_d3d12_column_sharp:
+        if args.dxc is None:
+            print("ERROR: --build-d3d12-column-sharp requires --dxc <path>", file=sys.stderr)
+            return 1
+        d12_entries: dict[str, dict] = {}
+        for spec in D3D12_COLUMN_SHARP_SHADERS:
+            out_path = delta_dir / spec["dxil_file"]
+            data = compile_d3d12_optical_dxil(delta_dir, spec, args.dxc, out_path)
+            digest = sha256_hex(data)
+            d12_entries[spec["name"]] = {
+                "dxil_file": spec["dxil_file"],
+                "dxil_sha256": digest,
+                "bytes": len(data),
+                "local_size": spec["local_size"],
+                "layout": spec["layout"],
+                "source": spec["source"],
+                "source_commit": "build69",
+                "defines": spec["defines"],
+                "dxc_version": DXIL_DXC_VERSION,
+            }
+            print(f"BUILT: {spec['dxil_file']} ({len(data)} B, sha256={digest})")
+        existing_manifest["d3d12_column_sharp_verified"] = existing_manifest.get("d3d12_column_sharp_verified", False)
+        existing_manifest["d3d12_column_sharp_shaders"] = d12_entries
+        manifest_path.write_text(json.dumps(existing_manifest, indent=2) + "\n", encoding="utf-8")
+        return verify_artifacts(delta_dir, orig_path=orig_path, require_d3d12_column_sharp=True)
 
     if args.build_d3d12_optical:
         if args.dxc is None:

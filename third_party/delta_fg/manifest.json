@@ -697,5 +697,69 @@
         "HOLE_MINUS"
       ]
     }
+  },
+  "d3d12_column_sharp_verified": false,
+  "d3d12_column_sharp_shaders": {
+    "D12SplatClear": {
+      "dxil_file": "D12SplatClear.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "64x1x1",
+      "layout": "splat",
+      "source": "DeltaSplatClear.hlsl",
+      "source_commit": "build69",
+      "defines": [],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12SplatInverted": {
+      "dxil_file": "D12SplatInverted.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "16x8x1",
+      "layout": "splat",
+      "source": "DeltaSplat.hlsl",
+      "source_commit": "build69",
+      "defines": [],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12SplatStandard": {
+      "dxil_file": "D12SplatStandard.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "16x8x1",
+      "layout": "splat",
+      "source": "DeltaSplat.hlsl",
+      "source_commit": "build69",
+      "defines": [
+        "STANDARD_DEPTH"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12MotionMapColumns": {
+      "dxil_file": "D12MotionMapColumns.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "warp2",
+      "source": "DeltaMotionMap.hlsl",
+      "source_commit": "build69",
+      "defines": [
+        "COLUMNS"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12SharpQuads": {
+      "dxil_file": "D12SharpQuads.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "compose2",
+      "source": "DeltaSharpQuads.hlsl",
+      "source_commit": "build69",
+      "defines": [
+        "COLUMNS"
+      ],
+      "dxc_version": "v1.10.2611"
+    }
   }
 }
