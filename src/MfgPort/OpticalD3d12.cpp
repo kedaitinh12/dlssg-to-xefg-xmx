@@ -148,6 +148,7 @@ namespace
 		std::vector<uint8_t> splatStandard;
 		std::vector<uint8_t> motionMapColumns;
 		std::vector<uint8_t> sharpQuads;
+		std::vector<uint8_t> sharpQuadsHudless;
 		bool colSplatValid = false;
 		bool sharpValid = false;
 		bool colSharpVerified = false;
@@ -172,6 +173,7 @@ namespace
 
 		// DX-W: four of the compositions in waves of 32 (each one optional, empty if it's missing)
 		std::vector<uint8_t> sharpQuadsW32;
+		std::vector<uint8_t> sharpQuadsHudlessW32;
 		std::vector<uint8_t> sharpQuadsListW32;
 		std::vector<uint8_t> sharpQuadsHudW32;
 		std::vector<uint8_t> composeQuadsLayerW32;
@@ -227,6 +229,7 @@ namespace
 		ComPtr<ID3D12PipelineState> psoSplatStandard;
 		ComPtr<ID3D12PipelineState> psoMotionMapColumns;
 		ComPtr<ID3D12PipelineState> psoSharpQuads;
+		ComPtr<ID3D12PipelineState> psoSharpQuadsHudless; // UI interpolation off
 		std::atomic<bool> colSplatPsosReady{false};
 		std::atomic<bool> sharpPsosReady{false};
 		std::atomic<bool> colSharpCompiling{false};
@@ -263,6 +266,7 @@ namespace
 		bool composeWave32 = false;
 		std::string composeWave32Reason = "disabled";
 		ComPtr<ID3D12PipelineState> psoSharpQuadsW32;
+		ComPtr<ID3D12PipelineState> psoSharpQuadsHudlessW32;
 		ComPtr<ID3D12PipelineState> psoSharpQuadsListW32;
 		ComPtr<ID3D12PipelineState> psoSharpQuadsHudW32;
 		ComPtr<ID3D12PipelineState> psoComposeQuadsLayerW32;
@@ -606,6 +610,8 @@ namespace
 		const bool c4 = loadOne("D12SharpQuads", "D12SharpQuads.dxil", out.sharpQuads);
 		out.colSplatValid = c0 && c1 && c2 && c3;
 		out.sharpValid = out.colSplatValid && c4;
+		if (!loadOne("D12SharpQuadsHudless", "D12SharpQuadsHudless.dxil", out.sharpQuadsHudless))
+			out.sharpQuadsHudless.clear();
 
 		// Optional DX-F1/F2 Tier 4 Cleaner UI blobs: missing or pending hashes never break W1d.
 		out.tier4Verified = (mf.find(R"("d3d12_tier4_verified": true)") != std::string::npos);
@@ -633,6 +639,7 @@ namespace
 					dst.clear();
 			};
 			loadOwn("D12SharpQuadsW32", "D12SharpQuadsW32.dxil", out.sharpQuadsW32);
+			loadOwn("D12SharpQuadsHudlessW32", "D12SharpQuadsHudlessW32.dxil", out.sharpQuadsHudlessW32);
 			loadOwn("D12SharpQuadsListW32", "D12SharpQuadsListW32.dxil", out.sharpQuadsListW32);
 			loadOwn("D12SharpQuadsHudW32", "D12SharpQuadsHudW32.dxil", out.sharpQuadsHudW32);
 			loadOwn("D12ComposeQuadsLayerW32", "D12ComposeQuadsLayerW32.dxil", out.composeQuadsLayerW32);
@@ -1019,7 +1026,7 @@ namespace
 		};
 
 		ComPtr<ID3D12RootSignature> splatRs, warp2Rs, compose2Rs;
-		ComPtr<ID3D12PipelineState> pClear, pInv, pStd, pMapCols, pSharp, pSharpW32;
+		ComPtr<ID3D12PipelineState> pClear, pInv, pStd, pMapCols, pSharp, pSharpW32, pHudless, pHudlessW32;
 		bool colOk = false;
 		bool sharpOk = false;
 
@@ -1038,6 +1045,10 @@ namespace
 			          createPso(gRt.blobs.sharpQuads, pSharp);
 			if (sharpOk && gRt.composeWave32 && !gRt.blobs.sharpQuadsW32.empty())
 				createPso(gRt.blobs.sharpQuadsW32, pSharpW32); // DX-W
+			if (sharpOk && !gRt.blobs.sharpQuadsHudless.empty())
+				createPso(gRt.blobs.sharpQuadsHudless, pHudless);
+			if (pHudless && gRt.composeWave32 && !gRt.blobs.sharpQuadsHudlessW32.empty())
+				createPso(gRt.blobs.sharpQuadsHudlessW32, pHudlessW32);
 		}
 		gInternalPsoCreate = false;
 
@@ -1066,6 +1077,8 @@ namespace
 			gRt.compose2Rs = std::move(compose2Rs);
 			gRt.psoSharpQuads = std::move(pSharp);
 			gRt.psoSharpQuadsW32 = std::move(pSharpW32);
+			gRt.psoSharpQuadsHudless = std::move(pHudless);
+			gRt.psoSharpQuadsHudlessW32 = std::move(pHudlessW32);
 			gRt.sharpPsosReady.store(true, std::memory_order_release);
 			if (gRt.composeWave32)
 				LogComposeWave32Locked();
@@ -2927,6 +2940,7 @@ bool OnDispatch(
 		const bool sharpReady = sharpWant && gRt.sharpPsosReady.load(std::memory_order_acquire) &&
 		                        gRt.compose2Rs && gRt.psoSharpQuads && gRt.cols && gRt.dummyBuf;
 		const bool useSharpQuads = act.useQuads && sharpReady && gRt.colTracker.IsBound();
+		const bool useSharpHudless = act.addsInterface && sharpReady && gRt.psoSharpQuadsHudless && gRt.colTracker.IsBound();
 
 		const bool useHudCompose = gRt.armedHudActive && act.useQuads &&
 		                           gRt.hudComposeRs && gRt.psoComposeQuadsList && gRt.psoComposeQuadsHud &&
@@ -2995,7 +3009,7 @@ bool OnDispatch(
 				gRt.sharpLastReason = "ok";
 			}
 		}
-		else if (useSharpQuads)
+		else if (useSharpQuads || useSharpHudless)
 		{
 			cb.setRootSig(list, gRt.compose2Rs.Get());
 			for (UINT i = 0; i < 8; ++i) cb.setRootTable(list, i, cTbl[i]);
@@ -3010,11 +3024,11 @@ bool OnDispatch(
 			cb.setRootUav(list, 16, gRt.cols->GetGPUVirtualAddress());
 			const D3D12_GPU_VIRTUAL_ADDRESS dummyGpu = gRt.dummyBuf->GetGPUVirtualAddress();
 			for (UINT u = 17u; u <= 21u; ++u) cb.setRootUav(list, u, dummyGpu);
-			cb.setPso(list, InWaves(gRt.psoSharpQuadsW32, gRt.psoSharpQuads));
+			cb.setPso(list, useSharpHudless ? InWaves(gRt.psoSharpQuadsHudlessW32, gRt.psoSharpQuadsHudless) : InWaves(gRt.psoSharpQuadsW32, gRt.psoSharpQuads));
 
 			EmitColsUavBarrier(list, cb);
 			EmitMapUavBarrier(list, cb);
-			cb.dispatch(list, act.composeArgs.x, act.composeArgs.y, act.composeArgs.z);
+			cb.dispatch(list, act.quadArgs.x, act.quadArgs.y, act.quadArgs.z);
 			++gRt.sharpColumnsCount;
 			gRt.sharpLastReason = "ok";
 		}

@@ -3,10 +3,16 @@
 // FakeMichau's SharpBlend.hlsl (dlssg-to-xefg build 25).
 // D3D12 "Sharper motion" 2x2 quad composition shader (cs_6_4, -DCOLUMNS) -> D12SharpQuads.dxil (+ Tier 4 LIST/HUD variants).
 
+// HUDLESS: with the game's interface added afterwards (DeltaHudless.hlsli), for XeFG's composition mode 4.
+
 cbuffer SharpQuadsParams : register(b0)
 {
+#ifdef HUDLESS
+    uint4 shown;        // origin of the newer frame with its interface in xy
+#else
     uint4 unused0;
-    uint4 source;       // origin of the two unmoved frames in zw
+#endif
+    uint4 source;       // origin of the two unmoved frames in zw, with HUDLESS of the newer one without its interface in xy
     uint4 origin;       // of the image to write
     uint4 limit;        // its size
     uint4 splat;        // word 18 = cols row stride (w[16] + 1), word 19 = cols rows (w[17])
@@ -65,6 +71,9 @@ SamplerState bilinear : register(s0);
 #endif
 #ifdef HUD
 #include "DeltaHud.hlsli"
+#endif
+#ifdef HUDLESS
+#include "DeltaHudless.hlsli"
 #endif
 
 float3 movedA(float2 here, float2 v)
@@ -529,5 +538,8 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         }
     }
 
+#ifdef HUDLESS
+    EACH result[i] = withInterface(result[i], PIXEL2_U(q, i));
+#endif
     EACH image[origin.xy + PIXEL2_U(q, i)] = float4(result[i], 1.0f);
 }

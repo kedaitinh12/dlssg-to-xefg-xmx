@@ -10568,6 +10568,10 @@ int main()
 			CHECK(!OpticalComposeQuadAllowed(5u, 0u, 2560u, 1440u));
 			CHECK(!OpticalComposeQuadAllowed(0u, 1u, 2560u, 1440u));
 			CHECK(!OpticalComposeQuadAllowed(0u, 0u, 1921u, 1080u));
+			// Mode 4 isn't one for the quads, only for Sharper motion's version that adds the interface
+			CHECK(!OpticalComposeQuadAllowed(4u, 0u, 2560u, 1440u) && OpticalComposeAddsInterface(4u, 0u, 2560u, 1440u));
+			CHECK(!OpticalComposeAddsInterface(0u, 0u, 2560u, 1440u) && !OpticalComposeAddsInterface(5u, 0u, 2560u, 1440u));
+			CHECK(!OpticalComposeAddsInterface(4u, 1u, 2560u, 1440u) && !OpticalComposeAddsInterface(4u, 0u, 2560u, 1441u));
 		}
 
 		// 3. Push constant packers: 32, 40, 48 words (explicitly verifying words 24, 25, 27)

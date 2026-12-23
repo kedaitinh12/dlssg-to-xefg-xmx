@@ -1175,6 +1175,7 @@ struct ColSharpPsos
     ComPtr<ID3D12PipelineState> splatStandard;
     ComPtr<ID3D12PipelineState> motionMapCols;
     ComPtr<ID3D12PipelineState> sharpQuads;
+    ComPtr<ID3D12PipelineState> sharpHudless;
 };
 
 ColSharpPsos LoadColSharpPsos(DeviceCtx& ctx, const fs::path& dir)
@@ -1188,7 +1189,8 @@ ColSharpPsos LoadColSharpPsos(DeviceCtx& ctx, const fs::path& dir)
     p.splatStandard = CreateCheckedPso(ctx, p.splatRs.Get(), ReadFileBytes(dir / "D12SplatStandard.dxil"), "D12SplatStandard");
     p.motionMapCols = CreateCheckedPso(ctx, p.warp2Rs.Get(), ReadFileBytes(dir / "D12MotionMapColumns.dxil"), "D12MotionMapColumns");
     p.sharpQuads = CreateCheckedPso(ctx, p.compose2Rs.Get(), ReadFileBytes(dir / "D12SharpQuads.dxil"), "D12SharpQuads");
-    std::printf("OK: 5 DX-A ColumnSplat/SharpMotion PSOs created cleanly (0 debug errors)\n");
+    p.sharpHudless = CreateCheckedPso(ctx, p.compose2Rs.Get(), ReadFileBytes(dir / "D12SharpQuadsHudless.dxil"), "D12SharpQuadsHudless");
+    std::printf("OK: 6 DX-A ColumnSplat/SharpMotion PSOs created cleanly (0 debug errors)\n");
     return p;
 }
 
@@ -1472,6 +1474,15 @@ bool RunSharpMotionTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos&
                 b[i] = pattern(float(x) - sc.shift, float(y));
                 real[i] = pattern(float(x) - sc.shift * sc.t, float(y));
             }
+        // The later frame with an interface: a solid panel, and one that is hardly there, which shows in part
+        std::vector<uint32_t> full = b;
+        for (uint32_t y = 40; y < 100; ++y)
+            for (uint32_t x = 110; x < 270; ++x)
+            {
+                uint32_t& p = full[size_t(y) * W + x];
+                if (x < 190) p = PackRgb10A2(0.9f, 0.1f, 0.2f, 1.0f);
+                else if (x >= 200) p += 14u | (14u << 10) | (14u << 20); // the pattern stays far below 1
+            }
         // Vectors from the later frame to the one before it, in cells of their own grid
         std::vector<float> mv(size_t(mW) * mH * 2u), dep(size_t(mW) * mH, 0.5f), noise(32u * 32u, 0.5f);
         for (size_t i = 0; i < mv.size(); i += 2u) mv[i] = -sc.shift * float(mW) / float(W);
@@ -1479,6 +1490,7 @@ bool RunSharpMotionTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos&
         CpuSplat(mW, mH, mv, dep, 1.0f - sc.t, 1.0f - sc.t, false, stock, cols);
 
         auto tA = makeTex(W, H, DXGI_FORMAT_R10G10B10A2_UNORM, 4, a.data()), tB = makeTex(W, H, DXGI_FORMAT_R10G10B10A2_UNORM, 4, b.data());
+        auto tFull = makeTex(W, H, DXGI_FORMAT_R10G10B10A2_UNORM, 4, full.data());
         auto tMv = makeTex(mW, mH, DXGI_FORMAT_R32G32_FLOAT, 8, mv.data()), tDep = makeTex(mW, mH, DXGI_FORMAT_R32_FLOAT, 4, dep.data());
         auto tNoise = makeTex(32, 32, DXGI_FORMAT_R32_FLOAT, 4, noise.data());
         auto tNet = makeTex(nW, nH, DXGI_FORMAT_R32G32B32A32_UINT, 16, std::vector<uint32_t>(size_t(nW) * nH * 4u).data());
@@ -1491,7 +1503,7 @@ bool RunSharpMotionTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos&
         auto b18 = makeBuf(std::vector<uint32_t>(80u), false), b19 = makeBuf(std::vector<uint32_t>(20u), false), b20 = makeBuf(bias, false);
         auto map0 = makeBuf(std::vector<uint32_t>(size_t(OpticalD3d12Policy::OpticalMap0Bytes(mW, mH) / 4u)), true);
         auto map1 = makeBuf(std::vector<uint32_t>(size_t(OpticalD3d12Policy::OpticalMap1Bytes(mW, mH) / 4u)), true);
-        ComPtr<ID3D12Resource> out[2];
+        ComPtr<ID3D12Resource> out[3]; // plain, sharp, sharp with the interface added
         for (auto& t : out) t = ctx.CreateTex2D(W, H, DXGI_FORMAT_R10G10B10A2_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, kWrite);
 
         uint32_t w[51]{}, c[18]{}, cb[64]{};
@@ -1521,6 +1533,8 @@ bool RunSharpMotionTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos&
         views.Buffer(b20.Get(), 80, 16);
         const UINT vOut = views.Out(out[0].Get());
         views.Out(out[1].Get());
+        views.Out(out[2].Get());
+        const UINT vFull = views.Tex(tFull.Get());
         const UINT vA = views.Tex(tA.Get()), vB = views.Tex(tB.Get()), vMv = views.Tex(tMv.Get()), vDep = views.Tex(tDep.Get());
         const UINT vFlow = views.Buffer(bFlow.Get(), size_t(fW) * fH * 8u, 0);
         views.Buffer(bStock.Get(), stock.size() * 4u, 0); // t8 of the map
@@ -1555,10 +1569,10 @@ bool RunSharpMotionTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos&
         ub[1].UAV.pResource = map1.Get();
         list->ResourceBarrier(2, ub);
         VulkanPolicy::OpticalComposeQuadGroups((W + 7u) / 8u, (H + 7u) / 8u, gx, gy);
-        for (UINT i = 0; i < 2; ++i)
+        for (UINT i = 0; i < 3; ++i)
         {
             list->SetComputeRootSignature(i ? cs.compose2Rs.Get() : w1d.composeRs.Get());
-            const UINT at[13] = { vNet, v18, vOut + i, vA, vA, vA, vA, vB, vFlow, vA, vB, vMv, vNoise - 4u };
+            const UINT at[13] = { vNet, v18, vOut + i, vB, vA, vFull, vA, vB, vFlow, vA, vB, vMv, vNoise - 4u };
             for (UINT t = 0; t < 13; ++t) list->SetComputeRootDescriptorTable(t, views.At(at[t]));
             list->SetComputeRootConstantBufferView(13, upload->GetGPUVirtualAddress() + 256);
             list->SetComputeRootUnorderedAccessView(14, map0->GetGPUVirtualAddress());
@@ -1568,13 +1582,27 @@ bool RunSharpMotionTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos&
                 list->SetComputeRootUnorderedAccessView(16, bCols->GetGPUVirtualAddress());
                 for (UINT u = 17; u <= 21; ++u) list->SetComputeRootUnorderedAccessView(u, dummy->GetGPUVirtualAddress());
             }
-            list->SetPipelineState(i ? cs.sharpQuads.Get() : w1d.composeQuads.Get());
+            list->SetPipelineState(i == 2 ? cs.sharpHudless.Get() : i ? cs.sharpQuads.Get() : w1d.composeQuads.Get());
             list->Dispatch(gx, gy, 1);
         }
         ctx.SubmitAndWait();
 
         const auto plain = AsWords(ctx.ReadbackTex2D(out[0].Get(), W, H, 4, kWrite)), sharp = AsWords(ctx.ReadbackTex2D(out[1].Get(), W, H, 4, kWrite));
+        const auto hudless = AsWords(ctx.ReadbackTex2D(out[2].Get(), W, H, 4, kWrite));
         if (gImages) gImages->push_back(sharp);
+        if (gImages) gImages->push_back(hudless);
+        // XeFG's mode 4 of the sharp image on the CPU. That one is rounded already, so it may be a level or two off
+        std::vector<uint32_t> expected(hudless.size());
+        for (size_t i = 0; i < expected.size(); ++i)
+        {
+            auto part = [](uint32_t v, uint32_t s) { return float((v >> s) & 1023u) / 1023.0f; };
+            float apart = 0.0f, rgb[3]{};
+            for (uint32_t k = 0; k < 3u; ++k) { const float d = part(b[i], k * 10u) - part(full[i], k * 10u); apart += d * d; }
+            const float s = std::clamp(std::sqrt(apart) * 20.0f, 0.0f, 1.0f), share = 1.0f - s * s * (3.0f - 2.0f * s);
+            for (uint32_t k = 0; k < 3u; ++k) rgb[k] = share * (part(sharp[i], k * 10u) - part(b[i], k * 10u)) + part(full[i], k * 10u);
+            expected[i] = PackRgb10A2(std::clamp(rgb[0], 0.0f, 1.0f), std::clamp(rgb[1], 0.0f, 1.0f), std::clamp(rgb[2], 0.0f, 1.0f), 1.0f);
+        }
+        const Diff added = Compare(expected, hudless, true), interfaceSeen = Compare(sharp, hudless, true);
         auto away = [&](const std::vector<uint32_t>& image) {
             double sum = 0.0;
             uint64_t n = 0;
@@ -1588,10 +1616,11 @@ bool RunSharpMotionTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos&
         const Diff d = Compare(plain, sharp, true);
         const uint64_t debug = DrainDebugErrors(ctx.infoQueue.Get());
         // Both are near the real image, which they are not when a constant is in the wrong place
-        const bool ok = !debug && (sc.shift == 0.0f ? d.maxDiff <= 1u && plainAway < 2.0 : sharpAway < plainAway * 0.9 && plainAway < 120.0);
+        const bool ok = !debug && added.maxDiff <= 2u && interfaceSeen.different > 60u * 80u &&
+            (sc.shift == 0.0f ? d.maxDiff <= 1u && plainAway < 2.0 : sharpAway < plainAway * 0.9 && plainAway < 120.0);
         errors += !ok;
-        std::printf("sharp %-9s: from the real image plain=%.2f sharp=%.2f, sharp against plain max=%u, debug=%llu | %s\n", sc.name,
-            plainAway, sharpAway, d.maxDiff, static_cast<unsigned long long>(debug), ok ? "OK" : "FAIL");
+        std::printf("sharp %-9s: from the real image plain=%.2f sharp=%.2f, sharp against plain max=%u, interface added max=%u (%llu px have it), debug=%llu | %s\n", sc.name,
+            plainAway, sharpAway, d.maxDiff, added.maxDiff, static_cast<unsigned long long>(interfaceSeen.different), static_cast<unsigned long long>(debug), ok ? "OK" : "FAIL");
         std::fflush(stdout);
     }
     return errors == 0;
@@ -2379,6 +2408,7 @@ bool RunWaveTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs, co
     ColSharpPsos cs2 = cs;
     Tier4Psos t42 = t4;
     cs2.sharpQuads = CreateCheckedPso(ctx, cs.compose2Rs.Get(), ReadFileBytes(from / "D12SharpQuadsW32.dxil"), "D12SharpQuadsW32");
+    cs2.sharpHudless = CreateCheckedPso(ctx, cs.compose2Rs.Get(), ReadFileBytes(from / "D12SharpQuadsHudlessW32.dxil"), "D12SharpQuadsHudlessW32");
     t42.sharpList = CreateCheckedPso(ctx, t4.composeRs.Get(), ReadFileBytes(from / "D12SharpQuadsListW32.dxil"), "D12SharpQuadsListW32");
     t42.sharpHud = CreateCheckedPso(ctx, t4.composeRs.Get(), ReadFileBytes(from / "D12SharpQuadsHudW32.dxil"), "D12SharpQuadsHudW32");
     t42.compLayer = CreateCheckedPso(ctx, t4.composeRs.Get(), ReadFileBytes(from / "D12ComposeQuadsLayerW32.dxil"), "D12ComposeQuadsLayerW32");

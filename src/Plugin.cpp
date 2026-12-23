@@ -1776,8 +1776,8 @@ namespace
 				api->SameLine();
 				api->Text(sharpLabel.c_str());
 				HelpMarker(envLocked
-					? "Overridden by XEFG_SHARP_MOTION environment variable. Keeps moving textures sharper. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition (DX12)\"."
-					: "Keeps moving textures sharper. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition (DX12)\".");
+					? "Overridden by XEFG_SHARP_MOTION environment variable. Keeps moving textures sharper, with HUDless UI as well. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition (DX12)\"."
+					: "Keeps moving textures sharper, with HUDless UI as well. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition (DX12)\".");
 			}
 
 			bool ghostBuster = Plugin::options.ghostBuster;

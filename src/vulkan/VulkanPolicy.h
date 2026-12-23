@@ -5470,6 +5470,13 @@ namespace VulkanPolicy
 		return !hudMode && word15 == 0u && (w & 1u) == 0u && (h & 1u) == 0u;
 	}
 
+	// Mode 4: XeFG adds the interface from the game's image without it, which is what "UI interpolation" off asks for. The composition by
+	// quads can't, but Sharper motion has one that does (Delta-FG Build 75)
+	inline constexpr bool OpticalComposeAddsInterface(uint32_t word14, uint32_t word15, uint32_t w, uint32_t h) noexcept
+	{
+		return word14 == 4u && word15 == 0u && (w & 1u) == 0u && (h & 1u) == 0u;
+	}
+
 	inline constexpr void OpticalMotionMapGroups(uint32_t mW, uint32_t mH, uint32_t& gx, uint32_t& gy) noexcept
 	{
 		gx = ((mW + 2u) + 15u) / 16u;

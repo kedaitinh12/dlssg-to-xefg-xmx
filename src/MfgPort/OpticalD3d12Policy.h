@@ -638,8 +638,9 @@ namespace OpticalD3d12Policy
 	{
 		bool emitNewCompose = false;
 		bool useQuads = false;
+		bool addsInterface = false; // not by quads, but Sharper motion's version for it can take it, with quadArgs
 		uint32_t slot = 0;
-		DispatchArgs composeArgs{};
+		DispatchArgs composeArgs{}, quadArgs{};
 		const char* skipReason = "ok";
 	};
 
@@ -901,18 +902,15 @@ namespace OpticalD3d12Policy
 
 			const bool useQuads = VulkanPolicy::OpticalComposeQuadAllowed(
 				compIn.c[14], compIn.c[15], compIn.warpW, compIn.warpH);
-			DispatchArgs dArgs{compIn.x, compIn.y, compIn.z};
-			if (useQuads)
-			{
-				uint32_t qx = 0, qy = 0;
-				VulkanPolicy::OpticalComposeQuadGroups(compIn.x, compIn.y, qx, qy);
-				dArgs = {qx, qy, 1u};
-			}
+			uint32_t qx = 0, qy = 0;
+			VulkanPolicy::OpticalComposeQuadGroups(compIn.x, compIn.y, qx, qy);
 
 			act.emitNewCompose = true;
 			act.useQuads = useQuads;
+			act.addsInterface = VulkanPolicy::OpticalComposeAddsInterface(compIn.c[14], compIn.c[15], compIn.warpW, compIn.warpH);
 			act.slot = activeSlot_;
-			act.composeArgs = dArgs;
+			act.quadArgs = {qx, qy, 1u};
+			act.composeArgs = useQuads ? act.quadArgs : DispatchArgs{compIn.x, compIn.y, compIn.z};
 			act.skipReason = "ok";
 			return act;
 		}

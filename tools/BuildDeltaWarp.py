@@ -876,6 +876,15 @@ D3D12_COLUMN_SHARP_SHADERS: list[dict] = [
         "numthreads": (8, 8, 1),
         "layout": "compose2",
     },
+    {
+        "name": "D12SharpQuadsHudless",
+        "dxil_file": "D12SharpQuadsHudless.dxil",
+        "source": "DeltaSharpQuads.hlsl",
+        "defines": ["COLUMNS", "HUDLESS"],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "compose2",
+    },
 ]
 
 EXPECTED_D12_SPLAT_TABLES: dict[int, list[tuple[int, int, int, int, int, int]]] = {
@@ -1020,7 +1029,7 @@ D3D12_WAVE32_SHADERS: list[dict] = [
         "extra_defines": ["COMPOSE_WAVE=32"],
         "wave_size": 32,
     }
-    for name in ("D12SharpQuads", "D12SharpQuadsList", "D12SharpQuadsHud", "D12ComposeQuadsLayer")
+    for name in ("D12SharpQuads", "D12SharpQuadsHudless", "D12SharpQuadsList", "D12SharpQuadsHud", "D12ComposeQuadsLayer")
 ]
 
 # Delta-FG's faster kernels for DP4A Performance on RDNA 2 (its Builds 59 and 73): src/MfgPort/Dp4aFastKernels.h has the same numbers.

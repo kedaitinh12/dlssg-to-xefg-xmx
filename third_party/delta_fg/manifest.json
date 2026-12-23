@@ -760,6 +760,20 @@
         "COLUMNS"
       ],
       "dxc_version": "v1.10.2611"
+    },
+    "D12SharpQuadsHudless": {
+      "dxil_file": "D12SharpQuadsHudless.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "compose2",
+      "source": "DeltaSharpQuads.hlsl",
+      "source_commit": "build75",
+      "defines": [
+        "COLUMNS",
+        "HUDLESS"
+      ],
+      "dxc_version": "v1.10.2611"
     }
   },
   "d3d12_tier4_verified": false,
@@ -927,6 +941,22 @@
       "source_commit": "build71",
       "defines": [
         "COLUMNS"
+      ],
+      "dxc_version": "v1.10.2611",
+      "shader_model": "6_6",
+      "wave_size": 32
+    },
+    "D12SharpQuadsHudlessW32": {
+      "dxil_file": "D12SharpQuadsHudlessW32.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "compose2",
+      "source": "DeltaSharpQuads.hlsl",
+      "source_commit": "build75",
+      "defines": [
+        "COLUMNS",
+        "HUDLESS"
       ],
       "dxc_version": "v1.10.2611",
       "shader_model": "6_6",
