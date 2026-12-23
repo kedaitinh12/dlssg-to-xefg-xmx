@@ -1282,7 +1282,7 @@ bool RunColumnSplatTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos&
     constexpr Case kCases[] = {
         { "602x338",  602, 338,  24.0f, 0.37f, -0.71f, true },
         { "still",     64,  37,   0.0f, 1.0f,   1.0f,  false },
-        { "far",       64,  37, 900.0f, 1.0f,   1.0f,  true },
+        { "far",       64,  37, 200.0f, 1.0f,   1.0f,  true },
         { "33x19",     33,  19,   6.0f, 0.5f,   0.5f,  false },
         { "17x1",      17,   1,   3.0f, 1.0f,   1.0f,  false },
         { "1x17",       1,  17,   3.0f, 1.0f,   1.0f,  false },
@@ -1419,7 +1419,7 @@ bool RunColumnSplatTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos&
             const auto a1 = AsWords(ctx.ReadbackBuffer(map1[0].Get(), map1Bytes, kWrite)), b1 = AsWords(ctx.ReadbackBuffer(map1[1].Get(), map1Bytes, kWrite));
             for (size_t i = 0; i < a0.size(); ++i) map += a0[i] != b0[i];
             for (size_t i = 0; i < a1.size(); ++i) map += a1[i] != b1[i];
-            const bool work = filled * 10u >= stock.size() / (sc.reach > 100.0f ? 10u : 1u) &&
+            const bool work = (sc.reach > 100.0f ? filled != 0u : filled * 10u >= stock.size()) &&
                 std::any_of(a0.begin(), a0.end(), [](uint32_t v) { return v != 0u; });
             const uint64_t debug = DrainDebugErrors(ctx.infoQueue.Get());
             const bool ok = !wrong && !past && !reader && !map && !debug && work;

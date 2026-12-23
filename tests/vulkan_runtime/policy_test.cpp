@@ -10866,7 +10866,11 @@ int main()
 		uint32_t refComp[48]{};
 		PackD3d12ComposeMapCbv(c, w, cbComp);
 		VulkanPolicy::PackOpticalComposeMapConstants(c, w, refComp);
+		// 18 and 19 are the grid of the columns, which only the D3D12 shaders read
+		refComp[18] = w[16] + 1u;
+		refComp[19] = w[17];
 		for (uint32_t i = 0; i < 48u; ++i) CHECK(cbComp[i] == refComp[i]);
+		CHECK(cbComp[62] == (c[12] + 15u) / 16u && cbComp[63] == (c[13] + 15u) / 16u);
 		CHECK(cbComp[60] == 68u && cbComp[61] == 40u);
 
 		// 51-word root constant save/replay + partial offset
