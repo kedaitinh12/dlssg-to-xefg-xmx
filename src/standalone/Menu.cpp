@@ -241,6 +241,20 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on) noexcept
 		"motion is uneven.");
 	ImGui::Checkbox("V-Sync", &s.vsync);
 	Tip("No tearing without a variable refresh rate, for more latency.");
+	const bool canHaveScene = block.hostPid == block.gamePid && (block.api == Api::D3D11 || block.api == Api::D3D12);
+	ImGui::BeginDisabled(!canHaveScene);
+	ImGui::Checkbox("The game's own depth and motion", &s.sceneData);
+	Tip("Looks for the depth, the motion vectors and the camera that the game draws with, instead of estimating the motion from the picture alone.\n"
+		"Cleaner edges and less work for the graphics card where it finds them. Unity, Unreal and most other engines, and games that call an\n"
+		"upscaler. 64-bit Direct3D 11 and 12.\n\n"
+		"Takes effect when the game starts the next time. It hooks the game's drawing: turn it off if the game crashes or draws something wrong.");
+	ImGui::EndDisabled();
+	if (canHaveScene && block.sceneText[0] != 0)
+	{
+		char text[sizeof(block.sceneText)]{};
+		std::copy_n(block.sceneText, sizeof(text) - 1u, text); // another thread writes it
+		ImGui::TextDisabled("%s", text);
+	}
 
 	ImGui::SeparatorText("Picture");
 	ImGui::Checkbox("Upscale", &s.upscale);

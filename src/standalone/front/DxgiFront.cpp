@@ -6,6 +6,7 @@
 
 #include "Front.h"
 #include "Hooks.h"
+#include "Scene.h"
 
 #include <d3d10_1.h>
 #include <d3d11_4.h>
@@ -329,22 +330,29 @@ void OnPresent(IDXGISwapChain* chain) noexcept
 	const auto fullscreen = gGetFullscreen ? gGetFullscreen(chain, &exclusive, nullptr) : E_FAIL;
 	p.exclusive = SUCCEEDED(fullscreen) && exclusive;
 
-	std::scoped_lock lock(gMutex);
-	if (const auto it = gNoted.find(chain); it != gNoted.end() && d.BufferDesc.Format == DXGI_FORMAT_R10G10B10A2_UNORM)
-		p.colorSpace = static_cast<uint32_t>(it->second.colorSpace);
-	switch (front.Next(p, d11 ? gCopier11.Taken() : gCopier12.Taken()))
+	bool copy = false;
 	{
-	case Step::Open:
-		front.Opened(d11 ? gCopier11.Open(d11.Get(), front.Handles(), ten) : gCopier12.Open(d12.Get(), queue.Get(), front.Handles()));
-		break;
-	case Step::Copy:
-		if (d11 ? gCopier11.device == d11 && gCopier11.Copy(chain, front.Slot(), front.Number()) :
-				gCopier12.device == d12 && gCopier12.Copy(chain, front.Slot(), front.Number()))
-			front.Handed();
-		break;
-	default:
-		break;
+		std::scoped_lock lock(gMutex);
+		if (const auto it = gNoted.find(chain); it != gNoted.end() && d.BufferDesc.Format == DXGI_FORMAT_R10G10B10A2_UNORM)
+			p.colorSpace = static_cast<uint32_t>(it->second.colorSpace);
+		const Step step = front.Next(p, d11 ? gCopier11.Taken() : gCopier12.Taken());
+		if (step == Step::Open)
+			front.Opened(d11 ? gCopier11.Open(d11.Get(), front.Handles(), ten) : gCopier12.Open(d12.Get(), queue.Get(), front.Handles()));
+		copy = step == Step::Copy;
 	}
+	// Before the picture is copied: the feed goes by what the game does with its context. And without the lock: it asks the game's engine
+	if (!ten && front.Taking())
+		FollowScene({ chain, p.window, p.width, p.height, p.format, d11.Get(), d12.Get(), queue.Get() }, front.Shares(), front.Slot(), copy ? front.Number() : 0u);
+	else
+		LeaveScene();
+	if (!copy)
+		return;
+	std::scoped_lock lock(gMutex);
+	if (d11 ? gCopier11.device == d11 && gCopier11.Copy(chain, front.Slot(), front.Number()) :
+			gCopier12.device == d12 && gCopier12.Copy(chain, front.Slot(), front.Number()))
+		front.Handed();
+	else
+		SceneMissed();
 }
 
 // Every reference to the swap chain's buffers has to be gone before it is resized. The copiers keep none, their textures are of the old size
@@ -352,6 +360,7 @@ void OnResize(IDXGISwapChain* chain) noexcept
 {
 	if (!Front::Get().IsMine(chain))
 		return;
+	SceneResize(chain);
 	std::scoped_lock lock(gMutex);
 	Front::Get().Leave();
 	gCopier12.Idle();
@@ -368,7 +377,9 @@ HRESULT STDMETHODCALLTYPE HookPresent(IDXGISwapChain* chain, UINT sync, UINT fla
 	OnPresent(chain);
 	if (Front::Get().Covered() && Front::Get().IsMine(chain))
 		sync = 0u; // nobody sees this one: it needn't wait for the display
-	return gPresent(chain, sync, flags);
+	const HRESULT hr = gPresent(chain, sync, flags);
+	SceneShown(chain, hr);
+	return hr;
 }
 
 HRESULT STDMETHODCALLTYPE HookPresent1(IDXGISwapChain1* chain, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS* params)
@@ -379,7 +390,9 @@ HRESULT STDMETHODCALLTYPE HookPresent1(IDXGISwapChain1* chain, UINT sync, UINT f
 	OnPresent(chain);
 	if (Front::Get().Covered() && Front::Get().IsMine(chain))
 		sync = 0u;
-	return gPresent1(chain, sync, flags, params);
+	const HRESULT hr = gPresent1(chain, sync, flags, params);
+	SceneShown(chain, hr);
+	return hr;
 }
 
 HRESULT STDMETHODCALLTYPE HookResizeBuffers(IDXGISwapChain* chain, UINT count, UINT w, UINT h, DXGI_FORMAT f, UINT flags)

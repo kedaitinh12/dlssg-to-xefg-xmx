@@ -575,7 +575,10 @@ bool OpticalFlowDx12::Dispatch(ID3D12GraphicsCommandList* list, ID3D12Resource* 
     bool wroteAge = false; // the finest match wrote this frame's ages
     Constants finest {};   // the finest level's constants, which the backward match starts from
 
-    if (_havePrevious)
+    if (_keepOnly)
+        _globalReady = false; // what the picture did then says nothing about the next matched frame
+
+    if (_havePrevious && !_keepOnly)
     {
         for (int level = kLevels - 1; level >= 0; --level)
         {

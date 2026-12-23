@@ -25,6 +25,7 @@ struct HostSettings
 	Scaler scaler = Scaler::Fsr1;
 	int sharpness = 30;         // 0 to 100, after upscaling
 	bool vsync = false;
+	bool sceneData = false;     // the game's own depth and motion vectors. The front reads it when the game starts
 	uint32_t toggleKey = 0x23u; // End: generated frames on and off
 	uint32_t menuKey = 0x2Du;   // Insert, as OptiScaler's
 };

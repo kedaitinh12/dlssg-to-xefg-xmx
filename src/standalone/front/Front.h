@@ -73,6 +73,9 @@ public:
 
 	// The host's surface covers the window: the game's own picture isn't seen, and needn't wait for the display
 	bool Covered() const noexcept { return covered; }
+	bool Taking() const noexcept { return taking; } // after Next(): the host is there and wants pictures, if not this one
+	Block& Shares() const noexcept { return *block; }
+	bool WantsScene() const noexcept { return scene; } // Scene.h
 	bool Borderless() const noexcept { return active && borderless; } // exclusive fullscreen is made a window as large as the screen
 	void Leave() noexcept; // the device or the window goes away
 	void Stop() noexcept;
@@ -82,7 +85,7 @@ public:
 private:
 	Front() = default;
 	bool StartHost() noexcept;
-	bool LeaveOut() noexcept;
+	bool LeaveOut(bool& hadScene) noexcept;
 	void Guard(bool on) noexcept;
 	void Cover(bool on, HWND window) noexcept;
 	HRESULT Fit() noexcept;
@@ -94,7 +97,7 @@ private:
 
 	std::mutex mutex;
 	std::wstring folder, ini;
-	bool active = false, started = false, covered = false, broken = false, borderless = true;
+	bool active = false, started = false, covered = false, broken = false, borderless = true, taking = false, scene = false;
 	bool inGame = true; // 64-bit: the host is a thread here
 
 	HANDLE mapping = nullptr, wake = nullptr, hostProcess = nullptr, hostThread = nullptr;

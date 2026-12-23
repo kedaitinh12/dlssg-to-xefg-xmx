@@ -72,6 +72,10 @@ class OpticalFlowDx12
                   ID3D12Resource* depth = nullptr, DXGI_FORMAT depthFormat = DXGI_FORMAT_UNKNOWN,
                   bool depthReversed = true, Encoding encoding = Encoding::Srgb);
 
+    // While it is on a Dispatch only stores its picture, for a frame whose motion is known from somewhere else: the next one that is matched
+    // has it to match with. FlowValid() is false then.
+    void KeepOnly(bool on) { _keepOnly = on; }
+
     // Forget the previous frame (a scene cut, a resolution change): the next Dispatch only stores its picture.
     void Reset()
     {
@@ -405,6 +409,7 @@ class OpticalFlowDx12
     bool _cameraModelRan = false; // the last Dispatch fitted the camera model (the confidence view reads it)
     int _current = 0;
     bool _havePrevious = false;
+    bool _keepOnly = false;
     bool _flowValid = false;
     bool _usedDepth = false;
     bool _globalReady = false; // _globalFlow holds the last frame's whole-frame motion

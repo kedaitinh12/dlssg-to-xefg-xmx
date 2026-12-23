@@ -24,6 +24,7 @@
   <ItemGroup>
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\Take.hlsl" />
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\Motion.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\SceneMotion.hlsl" />
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\Blend.hlsl" />
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\ShowVs.hlsl">
       <ShaderType>Vertex</ShaderType>

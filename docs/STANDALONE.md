@@ -46,6 +46,11 @@ itself off.
   the desktop's resolution in the game then.
 - With `Upscale=1` a game that runs at a lower resolution than its window is scaled up, with FSR 1 or MAKO (`Scaler=1`).
 - `Multiplier=0` picks the number of frames by itself: as many as the display can show, fewer when the graphics card can't keep up.
+- `SceneData=1` (in the menu: **The game's own depth and motion**, takes effect at the next start) looks for the depth and the motion vectors
+  that the game itself draws with, in 64-bit Direct3D 11 and 12 games: in its upscaler's calls (DLSS, XeSS, FSR), in Unity's cameras, or among
+  what it draws. Where it finds them they replace the motion estimated from the picture; where it only finds the depth, the estimate gets better.
+  The menu says what it found. It is off because it hooks the game's drawing: if a game doesn't get to its first picture with it, the next
+  start goes without it.
 - Turn off other overlays for the first try (RTSS, Steam, Discord, ReShade), and add them back one at a time.
 
 If the game doesn't get to its first picture, the next start goes without the standalone. `Enabled=0` in the ini turns it off for good; removing

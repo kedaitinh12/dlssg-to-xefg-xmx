@@ -126,15 +126,15 @@ public:
 			// The vectors are in the picture's pixels, XeFG wants them in those of their own texture
 			params.Set("DLSSG.MvecScaleX", static_cast<float>(in.motionWidth) / static_cast<float>(in.width));
 			params.Set("DLSSG.MvecScaleY", static_cast<float>(in.motionHeight) / static_cast<float>(in.height));
-			params.Set("DLSSG.DepthInverted", in.depthReversed ? 1u : 0u);
+			params.Set("DLSSG.DepthInverted", 1u);
 			params.Set("DLSSG.CameraMotionIncluded", 1u);
 			params.Set("DLSSG.EnableInterp", 1u);
 			params.Set("DLSSG.Reset", in.restart ? 1u : 0u);
 			params.Set("DLSSG.MultiFrameCount", count);
 			// A camera that stands still: the motion has all of it
-			params.Set("DLSSG.CameraNear", 0.1f);
-			params.Set("DLSSG.CameraFar", 1000.0f);
-			params.Set("DLSSG.CameraFOV", 1.0f);
+			params.Set("DLSSG.CameraNear", in.nearPlane);
+			params.Set("DLSSG.CameraFar", in.farPlane);
+			params.Set("DLSSG.CameraFOV", in.verticalFov);
 			params.Set("DLSSG.CameraAspectRatio", static_cast<float>(in.width) / static_cast<float>(in.height));
 			const char* const axes[4] = { "Pos", "Up", "Right", "Fwd" };
 			const float vectors[4][3] = { { 0, 0, 0 }, { 0, 1, 0 }, { 1, 0, 0 }, { 0, 0, 1 } };

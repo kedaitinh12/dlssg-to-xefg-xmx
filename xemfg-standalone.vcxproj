@@ -40,6 +40,12 @@
     <VulkanIncludeDir Condition="'$(VulkanIncludeDir)' == '' and '$(VULKAN_SDK)' != ''">$(VULKAN_SDK)\Include</VulkanIncludeDir>
     <OutDir>$(SolutionDir)bin\$(Configuration)\</OutDir>
     <IntDir>$(SolutionDir)obj\standalone\$(Platform)\$(Configuration)\</IntDir>
+    <!-- The scene feed's shaders and its part for Unity are made by its own scripts -->
+    <SceneFeedDir>$(MSBuildProjectDirectory)\third_party\scene_feed\</SceneFeedDir>
+    <SceneFeedMade>$(MSBuildProjectDirectory)\obj\standalone\scene_feed\</SceneFeedMade>
+    <SceneFeedIncludes>src\standalone\scene\shim;third_party\scene_feed;third_party\minhook\include;$(SceneFeedMade)</SceneFeedIncludes>
+    <SceneFeedDefines>SCENEFEED_URP_PAYLOAD=1;MFG_UNLOCK_XESS=0;MFG_UNLOCK_SESSION_DIAGNOSTICS=0</SceneFeedDefines>
+    <PythonExe Condition="'$(PythonExe)' == ''">python</PythonExe>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
@@ -51,6 +57,7 @@
       <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <!-- Without the headers it is built without Vulkan. See dlssg-to-xefg.vcxproj -->
       <AdditionalIncludeDirectories Condition="'$(VulkanIncludeDir)' != ''">$(VulkanIncludeDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions Condition="'$(Platform)'=='x64'">XEMFG_SCENE_FEED;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreadedDebug</RuntimeLibrary>
       <RuntimeLibrary Condition="'$(Configuration)'=='Release'">MultiThreaded</RuntimeLibrary>
       <FunctionLevelLinking Condition="'$(Configuration)'=='Release'">true</FunctionLevelLinking>
@@ -80,6 +87,25 @@
     <ClCompile Include="third_party\minhook\src\hde\hde32.c" Condition="'$(Platform)'=='Win32'" />
     <ClCompile Include="third_party\minhook\src\hde\hde64.c" Condition="'$(Platform)'=='x64'" />
   </ItemGroup>
+  <!-- What the game draws its picture with (front\Scene.h): 64-bit only. The shim comes first, it stands in for the rest of MFG-Unlocker -->
+  <ItemGroup Condition="'$(Platform)'=='x64'">
+    <ClCompile Include="src\standalone\front\Scene.cpp;src\standalone\scene\Stubs.cpp;third_party\scene_feed\scene_feed\*.cpp">
+      <AdditionalIncludeDirectories>$(SceneFeedIncludes);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>$(SceneFeedDefines);%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <SDLCheck>false</SDLCheck>
+    </ClCompile>
+    <ClCompile Include="third_party\scene_feed\game_inputs\game_inputs.cpp">
+      <AdditionalIncludeDirectories>$(SceneFeedIncludes);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>$(SceneFeedDefines);XEMFG_READ_GAME_INPUTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <SDLCheck>false</SDLCheck>
+    </ClCompile>
+    <SceneFeedInput Include="third_party\scene_feed\scene_feed\shaders\*;third_party\scene_feed\scene_feed\unity\*" />
+  </ItemGroup>
+  <Target Name="MakeSceneFeed" BeforeTargets="ClCompile" Condition="'$(Platform)'=='x64'" Inputs="@(SceneFeedInput)"
+    Outputs="$(SceneFeedMade)scene_feed_dxbc\manifest.json;$(SceneFeedMade)scene_feed_urp\urp_payload.h">
+    <Exec Command="&quot;$(PythonExe)&quot; &quot;$(SceneFeedDir)scene_feed\shaders\build_shaders.py&quot; &quot;$(WindowsSdkVerBinPath)x64\fxc.exe&quot; &quot;$(SceneFeedMade)scene_feed_dxbc&quot;" />
+    <Exec Command="&quot;$(PythonExe)&quot; &quot;$(SceneFeedDir)scene_feed\unity\build_urp.py&quot; &quot;$(windir)\Microsoft.NET\Framework64\v4.0.30319\csc.exe&quot; &quot;$(SceneFeedMade)scene_feed_urp&quot;" />
+  </Target>
   <ItemGroup>
     <ClInclude Include="src\standalone\Host.h" />
     <ClInclude Include="src\standalone\PacerPolicy.h" />
@@ -87,6 +113,7 @@
     <ClInclude Include="src\standalone\front\Bridge11.h" />
     <ClInclude Include="src\standalone\front\Front.h" />
     <ClInclude Include="src\standalone\front\Hooks.h" />
+    <ClInclude Include="src\standalone\front\Scene.h" />
     <ClInclude Include="src\loader\EarlyLoaderCore.h" />
     <ClInclude Include="src\loader\SessionMarkerWin.h" />
   </ItemGroup>

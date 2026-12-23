@@ -4,6 +4,7 @@
 // It does nothing in DllMain but start a thread, which waits for the loader lock like everyone else.
 
 #include "Front.h"
+#include "Scene.h"
 
 #include "../../../third_party/minhook/include/MinHook.h"
 
@@ -22,7 +23,9 @@ DWORD WINAPI Begin(void*)
 		FrontLog("MinHook: %s", MH_StatusToString(s));
 		return 1u;
 	}
-	// The quick ones first. A game that uses another API than these goes on as it would
+	// Before the game makes its device, if it can be. Then the quick ones first. A game that uses another API than these goes on as it would
+	if (Front::Get().WantsScene())
+		StartScene();
 	InstallOpenGlFront();
 	InstallVulkanFront();
 	InstallD3d9Front();

@@ -19,8 +19,8 @@ struct GeneratorInputs
 	ID3D12Resource* depth = nullptr;   // R32_FLOAT, COPY_DEST, the size of motion
 	uint32_t width = 0u, height = 0u;
 	uint32_t motionWidth = 0u, motionHeight = 0u;
-	bool depthReversed = true;
 	bool restart = false; // the older picture has nothing to do with this one
+	float nearPlane = 0.1f, farPlane = 1000.0f, verticalFov = 1.0f; // of the depth, in which 1 is near
 };
 
 class Generator

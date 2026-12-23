@@ -18,7 +18,7 @@ namespace xemfg_standalone
 {
 
 inline constexpr uint32_t kMagic = 0x464D4558u; // "XEMF"
-inline constexpr uint32_t kVersion = 2u;
+inline constexpr uint32_t kVersion = 3u;
 inline constexpr uint32_t kSlots = 3u; // pictures on their way to the host
 
 enum class Api : uint32_t
@@ -77,6 +77,34 @@ struct Reply
 	uint64_t surface;           // a DirectComposition surface; 0: the host has no picture of its own to show
 };
 
+// What the game drew a picture with, for the generator: the front finds it in 64-bit Direct3D 11 and 12 games (front/Scene.h), where the host
+// is in the same process
+inline constexpr uint32_t kSceneDepth = 1u;    // there is depth for this picture
+inline constexpr uint32_t kSceneMotion = 2u;   // and the game's own motion vectors, to the picture handed over before this one
+inline constexpr uint32_t kSceneReversed = 4u; // 1 is near
+inline constexpr uint32_t kSceneCamera = 8u;   // clipToPrevClip is set
+
+struct SceneFrame
+{
+	uint32_t flags;
+	uint32_t generation;       // of the textures
+	float motionScale[2];      // to pixels of the motion texture
+	float nearPlane, farPlane; // of the depth
+	float verticalFov;         // radians
+	float clipToPrevClip[16];  // row major, for row vectors: x to the right, y up, z as in the depth texture
+	uint32_t unused;
+};
+
+// Front to host. The generation is written last
+struct SceneTextures
+{
+	std::atomic<uint32_t> generation;
+	std::atomic<uint32_t> opened; // by the host: the front closes the handles and may make others
+	uint32_t width, height;
+	uint64_t depth[kSlots], motion[kSlots]; // NT handles of D3D12 textures, R32_FLOAT and R16G16_FLOAT
+	uint64_t fence;                         // the front signals n behind the copies for picture n
+};
+
 struct Block
 {
 	uint32_t magic, version, bytes;
@@ -110,6 +138,9 @@ struct Block
 
 	// Front to host
 	std::atomic<int64_t> held; // how long the last picture was held back for minimumInterval, in ticks
+	SceneTextures sceneTextures;
+	SceneFrame scene[kSlots]; // of the picture in the slot, written before it is handed over
+	char sceneText[160];      // for the menu: what was found, or why nothing was
 };
 
 static_assert(std::atomic<uint64_t>::is_always_lock_free && std::atomic<int64_t>::is_always_lock_free && std::atomic<float>::is_always_lock_free);
@@ -120,7 +151,9 @@ static_assert(offsetof(Block, request) == 24u && offsetof(Block, reply) == 64u &
 static_assert(offsetof(Block, pictureTime) == 152u && offsetof(Block, pictureGeneration) == 176u && offsetof(Block, stop) == 188u);
 static_assert(offsetof(Block, inputs) == 200u && offsetof(Block, input) == 204u && offsetof(Block, state) == 972u);
 static_assert(offsetof(Block, minimumInterval) == 1000u && offsetof(Block, beat) == 1008u && offsetof(Block, shown) == 1016u);
-static_assert(offsetof(Block, gameMs) == 1048u && offsetof(Block, held) == 1064u && sizeof(Block) == 1072u);
+static_assert(offsetof(Block, gameMs) == 1048u && offsetof(Block, held) == 1064u);
+static_assert(sizeof(SceneFrame) == 96u && sizeof(SceneTextures) == 72u);
+static_assert(offsetof(Block, sceneTextures) == 1072u && offsetof(Block, scene) == 1144u && offsetof(Block, sceneText) == 1432u && sizeof(Block) == 1592u);
 
 // The words for hostReason
 enum class Reason : uint32_t

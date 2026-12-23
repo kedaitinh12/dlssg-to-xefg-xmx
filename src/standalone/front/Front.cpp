@@ -139,15 +139,17 @@ const wchar_t* AntiCheat(bool filesToo) noexcept
 
 // A game that stops before it has shown anything would stop at every start, and the ini is all there is to turn this off with. So a file
 // says that a start is under way until the game has drawn for a moment. Still there at the next start: that one goes without the
-// standalone. The idea is MFG Unlock's (start_guard.hpp, ImDreamt, MIT)
-bool Front::LeaveOut() noexcept
+// standalone, or only without the scene's data if it had that on. The idea is MFG Unlock's (start_guard.hpp, ImDreamt, MIT)
+bool Front::LeaveOut(bool& hadScene) noexcept
 {
 	const std::wstring file = folder + L"XeMFG-Standalone.starting";
 	std::FILE* f = nullptr;
 	if (_wfopen_s(&f, file.c_str(), L"r") != 0 || !f)
 		return false;
 	unsigned long pid = 0ul;
-	const bool read = fscanf_s(f, "%lu", &pid) == 1;
+	int withScene = 0;
+	const bool read = fscanf_s(f, "%lu %d", &pid, &withScene) >= 1;
+	hadScene = withScene != 0;
 	std::fclose(f);
 	if (read && pid != 0ul && pid != GetCurrentProcessId())
 	{
@@ -173,7 +175,7 @@ void Front::Guard(bool on) noexcept
 		DeleteFileW(file.c_str());
 	else if (_wfopen_s(&f, file.c_str(), L"w") == 0 && f)
 	{
-		std::fprintf(f, "%lu", GetCurrentProcessId());
+		std::fprintf(f, "%lu %d", GetCurrentProcessId(), scene ? 1 : 0);
 		std::fclose(f);
 	}
 }
@@ -210,10 +212,15 @@ bool Front::Start(HMODULE self) noexcept
 		FrontLog("off: anti-cheat (%ls). This isn't for games with anti-cheat", found);
 		return false;
 	}
-	if (LeaveOut())
+	scene = sizeof(void*) == 8u && GetPrivateProfileIntW(L"Standalone", L"SceneData", 0, ini.c_str()) != 0;
+	bool hadScene = false;
+	if (LeaveOut(hadScene))
 	{
-		FrontLog("off for this start: the last one ended before the game had drawn. The next start tries again; Enabled=0 in the ini turns it off");
-		return false;
+		FrontLog("%s for this start: the last one ended before the game had drawn. The next start tries again; %s in the ini turns it off",
+			hadScene ? "SceneData is off" : "off", hadScene ? "SceneData=0" : "Enabled=0");
+		if (!hadScene)
+			return false;
+		scene = false;
 	}
 	inGame = sizeof(void*) == 8u;
 	active = true;
@@ -324,6 +331,7 @@ bool Front::Mine(const void* who, Api api, HWND window, uint32_t width, uint32_t
 Step Front::Next(const Picture& picture, uint64_t taken) noexcept
 {
 	std::scoped_lock lock(mutex);
+	taking = false;
 	if (!active || broken || !picture.window || picture.width == 0u || picture.height == 0u)
 		return Step::Nothing;
 	if (!started)
@@ -385,6 +393,7 @@ Step Front::Next(const Picture& picture, uint64_t taken) noexcept
 
 	if (state == static_cast<uint32_t>(HostState::Failed) || state == static_cast<uint32_t>(HostState::Passing) || !visible || picture.exclusive)
 		return Step::Nothing;
+	taking = true;
 
 	const bool same = asked.api == picture.api && asked.window == picture.window && asked.width == picture.width && asked.height == picture.height &&
 		asked.format == picture.format && asked.colorSpace == picture.colorSpace && asked.flags == picture.flags &&

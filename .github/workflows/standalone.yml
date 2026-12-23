@@ -13,6 +13,7 @@ on:
       - 'third_party/fsr1/**'
       - 'third_party/imgui/**'
       - 'third_party/minhook/**'
+      - 'third_party/scene_feed/**'
       - 'xemfg-*.vcxproj'
       - '.github/workflows/standalone.yml'
   workflow_dispatch:

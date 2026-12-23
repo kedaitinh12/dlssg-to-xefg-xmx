@@ -37,6 +37,7 @@
 
 #include "XemfgTake.h"
 #include "XemfgMotion.h"
+#include "XemfgSceneMotion.h"
 #include "XemfgShowVs.h"
 #include "XemfgShowPs.h"
 #include "XemfgShowEasuPs.h"
@@ -127,6 +128,7 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.scaler = static_cast<Scaler>((std::max)(number(L"Scaler", 0), 0));
 	s.sharpness = number(L"Sharpness", s.sharpness);
 	s.vsync = number(L"VSync", s.vsync) != 0;
+	s.sceneData = number(L"SceneData", s.sceneData) != 0;
 	s.toggleKey = static_cast<uint32_t>((std::max)(number(L"ToggleKey", static_cast<int>(s.toggleKey)), 0));
 	s.menuKey = static_cast<uint32_t>((std::max)(number(L"MenuKey", static_cast<int>(s.menuKey)), 0));
 	return Clamped(s);
@@ -143,7 +145,8 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 		return WritePrivateProfileStringW(L"Standalone", key, text, ini) != FALSE;
 	};
 	return number(L"Multiplier", off ? 1 : static_cast<int>(s.multiplier)) && number(L"LimitToDisplay", s.limitToDisplay) &&
-		number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync);
+		number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) &&
+		number(L"SceneData", s.sceneData);
 }
 
 double RefreshRate(HWND window) noexcept
@@ -466,16 +469,16 @@ private:
 		return true;
 	}
 
-	bool RootSignature(ComPtr<ID3D12RootSignature>& out, uint32_t constants, bool graphics) noexcept
+	bool RootSignature(ComPtr<ID3D12RootSignature>& out, uint32_t constants, uint32_t srvs, uint32_t uavs) noexcept
 	{
 		D3D12_DESCRIPTOR_RANGE ranges[2]{};
-		ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, graphics ? 1u : 2u, 0, 0, 0 };
-		ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 2 };
+		ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, srvs, 0, 0, 0 };
+		ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, uavs, 0, 0, srvs };
 		D3D12_ROOT_PARAMETER params[2]{};
 		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		params[0].Constants = { 0, 0, constants };
 		params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		params[1].DescriptorTable = { graphics ? 1u : 2u, ranges };
+		params[1].DescriptorTable = { uavs != 0u ? 2u : 1u, ranges };
 		D3D12_STATIC_SAMPLER_DESC sampler{};
 		sampler.Filter = D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
 		sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
@@ -490,16 +493,17 @@ private:
 
 	bool MakePipelines() noexcept
 	{
-		if (!RootSignature(computeRoot, 4u, false) || !RootSignature(drawRoot, 24u, true))
+		if (!RootSignature(computeRoot, 4u, 2u, 1u) || !RootSignature(sceneRoot, 24u, 5u, 2u) || !RootSignature(drawRoot, 24u, 1u, 0u))
 			return false;
 		HRESULT hr = S_OK;
-		const auto compute = [&](const void* code, size_t bytes, ComPtr<ID3D12PipelineState>& out) {
+		const auto compute = [&](const void* code, size_t bytes, ComPtr<ID3D12PipelineState>& out, ID3D12RootSignature* root) {
 			D3D12_COMPUTE_PIPELINE_STATE_DESC d{};
-			d.pRootSignature = computeRoot.Get();
+			d.pRootSignature = root;
 			d.CS = { code, bytes };
 			return SUCCEEDED(hr = device->CreateComputePipelineState(&d, IID_PPV_ARGS(&out)));
 		};
-		if (!compute(g_XemfgTake, sizeof(g_XemfgTake), takePso) || !compute(g_XemfgMotion, sizeof(g_XemfgMotion), motionPso))
+		if (!compute(g_XemfgTake, sizeof(g_XemfgTake), takePso, computeRoot.Get()) || !compute(g_XemfgMotion, sizeof(g_XemfgMotion), motionPso, computeRoot.Get()) ||
+			!compute(g_XemfgSceneMotion, sizeof(g_XemfgSceneMotion), scenePso, sceneRoot.Get()))
 			return Fail(Reason::NoDevice, hr, "a compute pipeline");
 
 		D3D12_DESCRIPTOR_HEAP_DESC h{};
@@ -736,6 +740,7 @@ private:
 		workList->ClearUnorderedAccessViewFloat(WorkGpu(at), clearHeap->GetCPUDescriptorHandleForHeapStart(), depth.Get(), value, 0, nullptr);
 		const auto b = Transition(depth.Get(), kWrite, D3D12_RESOURCE_STATE_COPY_DEST);
 		workList->ResourceBarrier(1, &b);
+		depthFlat = true;
 	}
 
 	// ---- Making frames -------------------------------------------------------------------------------------------------------------
@@ -779,6 +784,113 @@ private:
 		device->CreateUnorderedAccessView(out, nullptr, nullptr, WorkCpu(at + 2u));
 		workList->SetComputeRootDescriptorTable(1, WorkGpu(at));
 		workList->Dispatch((w + 7u) / 8u, (h + 7u) / 8u, 1);
+	}
+
+	// ---- The game's own depth and motion vectors (front/Scene.h) ------------------------------------------------------------------
+
+	// Whenever the front has made others, even if this picture has none: it can't make the next ones before these are opened
+	void OpenScene() noexcept
+	{
+		SceneTextures& shared = block.sceneTextures;
+		const uint32_t made = shared.generation.load(std::memory_order_acquire);
+		if (made == sceneGeneration || start.game)
+			return;
+		WaitWork(workDone, kGpuTimeoutMs); // it may still read the last ones
+		sceneGeneration = made;
+		HRESULT hr = S_OK;
+		const auto open = [&](uint64_t handle, auto& out) {
+			out.Reset();
+			if (SUCCEEDED(hr))
+				hr = device->OpenSharedHandle(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(handle)), IID_PPV_ARGS(&out));
+		};
+		for (uint32_t i = 0; i < kSlots; ++i)
+		{
+			open(shared.depth[i], sceneDepth[i]);
+			open(shared.motion[i], sceneMotion[i]);
+		}
+		open(shared.fence, sceneFence);
+		sceneWidth = shared.width;
+		sceneHeight = shared.height;
+		if (FAILED(hr))
+			sceneFence.Reset();
+		shared.opened.store(made, std::memory_order_release);
+		Say(FAILED(hr) ? "warn" : "info", "host: the game's depth and motion vectors, %ux%u: 0x%08x", sceneWidth, sceneHeight, static_cast<unsigned>(hr));
+	}
+
+	// What there is for this picture. Its motion vectors go to the one handed over before it, which has to be the last one made here
+	SceneFrame SceneOf(uint64_t number, uint32_t slot, bool first) noexcept
+	{
+		OpenScene();
+		SceneFrame s = block.scene[slot];
+		if (s.flags != 0u && (multiplier == 1u || s.generation != sceneGeneration || !sceneFence || !Wait(sceneFence.Get(), number, slotEvent, 100u)))
+			s.flags = 0u;
+		if (first || number != last + 1u)
+			s.flags &= ~(kSceneMotion | kSceneCamera);
+		const uint32_t kind = s.flags & (kSceneDepth | kSceneMotion);
+		if (kind != sceneKind && !first)
+		{
+			sceneKind = kind;
+			if (++sceneChanges <= 20u)
+				Say("info", "host: motion is %s", (kind & kSceneMotion) ? "the game's" : kind ? "estimated from the picture and the game's depth" : "estimated from the picture");
+		}
+		return s;
+	}
+
+	// flowed: the optical flow holds this picture's motion. first: there is no picture before it
+	void ScenePass(const SceneFrame& s, uint32_t slot, bool flowed, bool first) noexcept
+	{
+		enum : uint32_t { kFlow = 1u, kDepth = 2u, kVectors = 4u, kReversed = 8u, kCamera = 16u, kBefore = 32u }; // of the shader
+		struct Constants
+		{
+			uint32_t size[2], sceneSize[2];
+			float toPicture[2];
+			uint32_t flags, unused;
+			float clipToPrevClip[16];
+		} c{ { motionWidth, motionHeight }, { sceneWidth, sceneHeight }, {}, 0u, 0u, {} };
+		static_assert(sizeof(Constants) == 96u);
+		const bool here = (s.flags & kSceneDepth) != 0u;
+		if (here)
+		{
+			c.toPicture[0] = s.motionScale[0] * static_cast<float>(width) / static_cast<float>(sceneWidth);
+			c.toPicture[1] = s.motionScale[1] * static_cast<float>(height) / static_cast<float>(sceneHeight);
+			std::memcpy(c.clipToPrevClip, s.clipToPrevClip, sizeof(c.clipToPrevClip));
+		}
+		const auto flag = [&](uint32_t scene, uint32_t shader) { return here && (s.flags & scene) != 0u ? shader : 0u; };
+		c.flags = (flowed ? kFlow : 0u) | flag(kSceneDepth, kDepth) | flag(kSceneMotion, kVectors) | flag(kSceneReversed, kReversed) | flag(kSceneCamera, kCamera) |
+			(first ? 0u : kBefore);
+
+		ID3D12DescriptorHeap* heaps[] = { workHeap.Get() };
+		workList->SetDescriptorHeaps(1, heaps);
+		workList->SetComputeRootSignature(sceneRoot.Get());
+		workList->SetPipelineState(scenePso.Get());
+		workList->SetComputeRoot32BitConstants(0, sizeof(c) / 4u, &c, 0);
+		const uint32_t at = NextWork(7u);
+		struct
+		{
+			ID3D12Resource* resource;
+			DXGI_FORMAT format;
+		} const in[5] = { { flowed ? flow.Flow() : nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT }, { here ? sceneDepth[slot].Get() : nullptr, DXGI_FORMAT_R32_FLOAT },
+			{ here ? sceneMotion[slot].Get() : nullptr, DXGI_FORMAT_R16G16_FLOAT }, { flow.LumaOfLastFrame(), DXGI_FORMAT_R32_FLOAT },
+			{ flow.LumaOfFrameBefore(), DXGI_FORMAT_R32_FLOAT } };
+		for (uint32_t i = 0; i < 5u; ++i)
+		{
+			D3D12_SHADER_RESOURCE_VIEW_DESC v{};
+			v.Format = in[i].format;
+			v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+			v.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+			v.Texture2D.MipLevels = 1;
+			device->CreateShaderResourceView(in[i].resource, &v, WorkCpu(at + i));
+		}
+		device->CreateUnorderedAccessView(motion.Get(), nullptr, nullptr, WorkCpu(at + 5u));
+		device->CreateUnorderedAccessView(depth.Get(), nullptr, nullptr, WorkCpu(at + 6u));
+		workList->SetComputeRootDescriptorTable(1, WorkGpu(at));
+		D3D12_RESOURCE_BARRIER b[2] = { Transition(motion.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kWrite), Transition(depth.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kWrite) };
+		workList->ResourceBarrier(2, b);
+		workList->Dispatch((motionWidth + 7u) / 8u, (motionHeight + 7u) / 8u, 1);
+		b[0] = Transition(motion.Get(), kWrite, D3D12_RESOURCE_STATE_COPY_DEST);
+		b[1] = Transition(depth.Get(), kWrite, D3D12_RESOURCE_STATE_COPY_DEST);
+		workList->ResourceBarrier(2, b);
+		depthFlat = !here;
 	}
 
 	uint64_t ExecuteWork() noexcept
@@ -856,6 +968,8 @@ private:
 				refreshHz, Settings().limitToDisplay);
 		g.timed = 0u;
 
+		const SceneFrame scene = SceneOf(number, slot, first);
+
 		// The picture out of its slot, which is free again when this is done
 		if (!Begin(g, 0u))
 		{
@@ -879,7 +993,7 @@ private:
 			g.done[0] = ExecuteWork();
 			workQueue->Signal(takenFence.Get(), number);
 		}
-		else if (!Make(g, number, first, alone, frames))
+		else if (!Make(g, number, scene, slot, first, alone, frames))
 			return;
 		g.frames = frames;
 		g.at = at;
@@ -897,20 +1011,42 @@ private:
 
 	// The frames from the picture before to this one, behind it in the open list. alone: the generator sees the picture, but nothing is shown
 	// between the two. frames: how many the group has, 1 when there is nothing between them. False: off for this session
-	bool Make(Group& g, uint64_t number, bool first, bool alone, uint32_t& frames) noexcept
+	bool Make(Group& g, uint64_t number, const SceneFrame& scene, uint32_t slot, bool first, bool alone, uint32_t& frames) noexcept
 	{
 		if (first)
 			flow.Reset();
+		const bool sceneHere = (scene.flags & kSceneDepth) != 0u, vectors = (scene.flags & kSceneMotion) != 0u;
+		D3D12_RESOURCE_BARRIER s[2]{};
+		if (sceneHere)
+		{
+			s[0] = Transition(sceneDepth[slot].Get(), kCommon, kRead);
+			s[1] = Transition(sceneMotion[slot].Get(), kCommon, kRead);
+			workList->ResourceBarrier(2, s);
+		}
+		flow.KeepOnly(vectors); // the game knows its motion better. The picture is kept for the one after a frame without
 		const auto encoding = workFormat == DXGI_FORMAT_R16G16B16A16_FLOAT ? OpticalFlowDx12::Encoding::ScRgb :
 			colorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 ? OpticalFlowDx12::Encoding::Pq : OpticalFlowDx12::Encoding::Srgb;
-		const bool flowed = flow.Dispatch(workList.Get(), g.picture.Get(), workFormat, nullptr, DXGI_FORMAT_UNKNOWN, true, encoding);
-		const bool valid = flowed && flow.FlowValid();
-		D3D12_RESOURCE_BARRIER b = Transition(motion.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kWrite);
-		workList->ResourceBarrier(1, &b);
-		const uint32_t move[4] = { motionWidth, motionHeight, valid ? 1u : 0u, 0u };
-		Pass(motionPso.Get(), valid ? flow.Flow() : g.picture.Get(), valid ? DXGI_FORMAT_R16G16B16A16_FLOAT : workFormat, motion.Get(), move, motionWidth, motionHeight);
-		b = Transition(motion.Get(), kWrite, D3D12_RESOURCE_STATE_COPY_DEST);
-		workList->ResourceBarrier(1, &b);
+		const bool dispatched = flow.Dispatch(workList.Get(), g.picture.Get(), workFormat, sceneHere ? sceneDepth[slot].Get() : nullptr,
+			sceneHere ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_UNKNOWN, !sceneHere || (scene.flags & kSceneReversed) != 0u, encoding);
+		const bool flowed = dispatched && flow.FlowValid(), valid = flowed || (dispatched && vectors);
+		D3D12_RESOURCE_BARRIER b{};
+		if ((sceneHere || !depthFlat) && dispatched)
+			ScenePass(scene, slot, flowed, first);
+		else
+		{
+			b = Transition(motion.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kWrite);
+			workList->ResourceBarrier(1, &b);
+			const uint32_t move[4] = { motionWidth, motionHeight, flowed ? 1u : 0u, 0u };
+			Pass(motionPso.Get(), flowed ? flow.Flow() : g.picture.Get(), flowed ? DXGI_FORMAT_R16G16B16A16_FLOAT : workFormat, motion.Get(), move, motionWidth, motionHeight);
+			b = Transition(motion.Get(), kWrite, D3D12_RESOURCE_STATE_COPY_DEST);
+			workList->ResourceBarrier(1, &b);
+		}
+		if (sceneHere)
+		{
+			for (auto& t : s)
+				std::swap(t.Transition.StateBefore, t.Transition.StateAfter);
+			workList->ResourceBarrier(2, s);
+		}
 
 		GeneratorInputs in{};
 		in.picture = g.picture.Get();
@@ -921,6 +1057,12 @@ private:
 		in.motionWidth = motionWidth;
 		in.motionHeight = motionHeight;
 		in.restart = first;
+		if (sceneHere)
+		{
+			in.nearPlane = scene.nearPlane;
+			in.farPlane = scene.farPlane;
+			in.verticalFov = scene.verticalFov;
+		}
 
 		// Each frame has a list of its own, so the first can be shown while the others are made
 		uint32_t made = 0u;
@@ -1398,8 +1540,8 @@ private:
 	uint64_t workDone = 0u, showDone = 0u;
 	ComPtr<ID3D12GraphicsCommandList> workList, showList;
 	ComPtr<ID3D12CommandAllocator> showAllocators[4];
-	ComPtr<ID3D12RootSignature> computeRoot, drawRoot;
-	ComPtr<ID3D12PipelineState> takePso, motionPso, copyPso, easuPso, rcasPso, makoPso;
+	ComPtr<ID3D12RootSignature> computeRoot, sceneRoot, drawRoot;
+	ComPtr<ID3D12PipelineState> takePso, motionPso, scenePso, copyPso, easuPso, rcasPso, makoPso;
 	ComPtr<ID3D12QueryHeap> timers;
 	ComPtr<ID3D12Resource> times;
 	uint64_t timesPerSecond = 0u;
@@ -1412,6 +1554,10 @@ private:
 	DXGI_COLOR_SPACE_TYPE colorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
 	bool bottomUp = false;
 	ComPtr<ID3D12Resource> slots[kSlots], motion, depth;
+	bool depthFlat = true; // nothing but one value in it
+	ComPtr<ID3D12Resource> sceneDepth[kSlots], sceneMotion[kSlots];
+	ComPtr<ID3D12Fence> sceneFence;
+	uint32_t sceneGeneration = 0u, sceneWidth = 0u, sceneHeight = 0u, sceneKind = 0u, sceneChanges = 0u;
 	OpticalFlowDx12 flow;
 	std::unique_ptr<Generator> generator;
 
