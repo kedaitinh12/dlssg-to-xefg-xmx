@@ -960,6 +960,12 @@ namespace
 
 	void BuildColSharpPsosWorker(ID3D12Device* device) noexcept
 	{
+		// The mark of W1d's own PSOs is gone by now, and a driver can crash on these as well
+		{
+			std::lock_guard lock(gRt.mutex);
+			if (!gRt.latchCleared)
+				ArmCrashLatchLocked();
+		}
 		gInternalPsoCreate = true;
 		auto createPso = [&](const std::vector<uint8_t>& dxil, ComPtr<ID3D12PipelineState>& out) -> bool {
 			D3D12_COMPUTE_PIPELINE_STATE_DESC d{};
@@ -990,6 +996,9 @@ namespace
 		gInternalPsoCreate = false;
 
 		std::lock_guard lock(gRt.mutex);
+		// With W1d already in use the mark is also of its first frames: it goes with those
+		if (gRt.latchArmed && !gRt.latchCleared && gRt.sm.CommittedCount() == 0u)
+			ClearCrashLatchLocked(/*markCleared=*/false, /*keepRetry=*/true);
 		if (colOk)
 		{
 			gRt.splatRs = std::move(splatRs);

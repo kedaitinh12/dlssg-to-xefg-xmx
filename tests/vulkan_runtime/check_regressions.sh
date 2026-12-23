@@ -1565,6 +1565,10 @@ for key in ("HudTier4Auto", "CleanerUiLayer"):
     assert f'"{key}"' in pl_cpp, f"DX-E/G: {key} missing from Plugin.cpp"
 assert "Allow Tier 4 in Auto (Experimental)" in pl_cpp, "DX-G: Allow Tier 4 in Auto checkbox missing from Plugin.cpp"
 
+# 12.5b The PSOs of ColumnSplat and Sharper motion are made with the crash latch of W1d armed
+colw = od_cpp[od_cpp.index("void BuildColSharpPsosWorker("):]
+assert 0 < colw.index("ArmCrashLatchLocked();") < colw.index("createPso(gRt.blobs.splatClear"), "DX-C: arm the latch before the PSOs"
+
 # 12.6 windows.h defines near and far away: no member or variable of the code can have those names
 for f in (root / "src/MfgPort").glob("OpticalD3d12*"):
     code = re.sub(r"//[^\n]*", "", f.read_text(encoding="utf-8"))
