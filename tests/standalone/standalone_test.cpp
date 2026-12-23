@@ -4,6 +4,9 @@
 // drawing, the host's test generator the frames (XEMFG_STANDALONE_TEST=1), so no GPU and no libxess_fg.dll is needed. What it proves is the
 // way there and back: hooks, shared textures, the host in the game or in its own process, the pacer, the surface over the window, the menu.
 //
+// Windows' own WARP can crash in its shader compiler on the optical flow (OptiScaler-F5's nr_flow_motion_fill_gpu.cpp saw it too), so a
+// newer one is used when there is one: warp\x64 and warp\x86 beside this, from the NuGet package Microsoft.Direct3D.WARP.
+//
 //   standalone_test64.exe <d3d11|d3d12> [seconds]      next to the standalone's files
 //
 // Each check says passed, failed or not run. The exit code is the number of failed ones.
@@ -230,9 +233,10 @@ public:
 		list->Close();
 		ID3D12CommandList* lists[] = { list.Get() };
 		queue->ExecuteCommandLists(1, lists);
-		queue->Signal(fence.Get(), ++done);
+		const HRESULT hr = chain->Present(0, 0);
+		queue->Signal(fence.Get(), ++done); // behind the present, which uses the buffer too
 		used[i] = done;
-		return SUCCEEDED(chain->Present(0, 0));
+		return SUCCEEDED(hr);
 	}
 	bool Resize(UINT w, UINT h) override
 	{
@@ -421,6 +425,7 @@ int main(int argc, char** argv)
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", L"1");
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", record.c_str());
 	std::printf("== %s, %d-bit\n", api.c_str(), static_cast<int>(sizeof(void*) * 8u));
+	std::printf("WARP: %s\n", LoadLibraryW((folder + (sizeof(void*) == 8u ? L"warp\\x64\\d3d10warp.dll" : L"warp\\x86\\d3d10warp.dll")).c_str()) ? "the package's" : "Windows' own");
 
 	// For the host in this process, before anything makes a device
 	ComPtr<ID3D12Debug> debug;

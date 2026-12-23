@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // What the standalone host takes from the rest of the mod, for a dll without it: the log, and the exports it calls. The frames come from
-// GeneratorTest.cpp here, so XeFG and Intel's dll aren't needed.
+// GeneratorTest.cpp here, so XeFG and Intel's dll aren't needed. In its own process the host gets the test's WARP from here.
 
 #include "../../src/Log.h"
 #include "../../src/NGX.h"
@@ -18,6 +18,17 @@ namespace
 std::mutex gMutex;
 const OptiPluginApi* gApi = nullptr;
 OptiPlugin* gPlugin = nullptr;
+
+std::wstring Folder()
+{
+	HMODULE self = nullptr;
+	GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&gMutex), &self);
+	wchar_t path[MAX_PATH]{};
+	GetModuleFileNameW(self, path, MAX_PATH);
+	std::wstring name(path);
+	name.resize(name.find_last_of(L'\\') + 1u);
+	return name;
+}
 
 void DrawTab(void*)
 {
@@ -36,14 +47,8 @@ void Write(std::string_view level, std::string_view message)
 {
 	std::scoped_lock lock(gMutex);
 	static std::FILE* file = [] {
-		HMODULE self = nullptr;
-		GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&gMutex), &self);
-		wchar_t path[MAX_PATH]{};
-		GetModuleFileNameW(self, path, MAX_PATH);
-		std::wstring name(path);
-		name.resize(name.find_last_of(L'\\') + 1u);
 		std::FILE* f = nullptr;
-		_wfopen_s(&f, (name + L"host.log").c_str(), L"w");
+		_wfopen_s(&f, (Folder() + L"host.log").c_str(), L"w");
 		return f;
 	}();
 	if (!file)
@@ -57,6 +62,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* api, O
 {
 	gApi = api;
 	gPlugin = plugin;
+	LoadLibraryW((Folder() + L"warp\\x64\\d3d10warp.dll").c_str()); // before the host makes its device. Not there: Windows' own
 	// What the standalone keeps out of the mod's hands
 	Log::Write("test", std::string("plugin: Overlap ") + std::to_string(api->GetInt(plugin, "Overlap", 7)) + ", VulkanHooks " +
 		std::to_string(api->GetBool(plugin, "VulkanHooks", true)) + ", missing " + std::to_string(api->GetInt(plugin, "NotThere", 42)));

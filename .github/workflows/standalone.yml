@@ -57,6 +57,21 @@ jobs:
           }
           if ($failed) { throw "A build failed" }
 
+      # Windows' own crashes in its shader compiler at the optical flow's first match
+      - name: A newer WARP
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "warp-1.0.23.zip"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg" -OutFile $zip
+          Write-Host (Get-FileHash $zip).Hash
+          $dir = Join-Path $env:RUNNER_TEMP "warp-1.0.23"
+          Expand-Archive $zip $dir -Force
+          Get-ChildItem $dir -Recurse -Filter *.dll | ForEach-Object { Write-Host $_.FullName $_.Length }
+          foreach ($arch in "x64", "x86") {
+            $dll = Get-ChildItem $dir -Recurse -Filter d3d10warp.dll | Where-Object { $_.Directory.Name -eq $arch -or ($arch -eq "x86" -and $_.Directory.Name -eq "win32") } | Select-Object -First 1
+            if ($dll) { Copy-Item $dll.FullName -Destination (New-Item -ItemType Directory -Force "tests\standalone\bin\warp\$arch").FullName }
+          }
+
       - name: Run
         shell: pwsh
         run: |
