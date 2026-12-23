@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// What the standalone host takes from the rest of the mod, for a dll without it: the log, and the exports it calls. The frames come from
+// GeneratorTest.cpp here, so XeFG and Intel's dll aren't needed.
+
+#include "../../src/Log.h"
+#include "../../src/NGX.h"
+#include "../../src/optiscaler_plugin.h"
+
+#include <Windows.h>
+
+#include <cstdio>
+#include <mutex>
+#include <string>
+
+namespace
+{
+std::mutex gMutex;
+const OptiPluginApi* gApi = nullptr;
+OptiPlugin* gPlugin = nullptr;
+
+void DrawTab(void*)
+{
+	gApi->Section("A section");
+	gApi->Text("A tab of the test's");
+	bool on = gApi->GetBool(gPlugin, "Test", true);
+	if (gApi->Checkbox("A checkbox", &on))
+		gApi->SetBool(gPlugin, "Test", on);
+	gApi->ItemTooltip("Its tooltip");
+}
+} // namespace
+
+namespace Log
+{
+void Write(std::string_view level, std::string_view message)
+{
+	std::scoped_lock lock(gMutex);
+	static std::FILE* file = [] {
+		HMODULE self = nullptr;
+		GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&gMutex), &self);
+		wchar_t path[MAX_PATH]{};
+		GetModuleFileNameW(self, path, MAX_PATH);
+		std::wstring name(path);
+		name.resize(name.find_last_of(L'\\') + 1u);
+		std::FILE* f = nullptr;
+		_wfopen_s(&f, (name + L"host.log").c_str(), L"w");
+		return f;
+	}();
+	if (!file)
+		return;
+	std::fprintf(file, "[%.*s] %.*s\n", static_cast<int>(level.size()), level.data(), static_cast<int>(message.size()), message.data());
+	std::fflush(file);
+}
+} // namespace Log
+
+extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* api, OptiPlugin* plugin)
+{
+	gApi = api;
+	gPlugin = plugin;
+	// What the standalone keeps out of the mod's hands
+	Log::Write("test", std::string("plugin: Overlap ") + std::to_string(api->GetInt(plugin, "Overlap", 7)) + ", VulkanHooks " +
+		std::to_string(api->GetBool(plugin, "VulkanHooks", true)) + ", missing " + std::to_string(api->GetInt(plugin, "NotThere", 42)));
+	return api->RegisterTab(plugin, "Test", "A tab", DrawTab, nullptr);
+}
+
+extern "C" __declspec(dllexport) NGXResult NVSDK_NGX_D3D12_CreateFeature(ID3D12GraphicsCommandList*, uint32_t, NGXParameter*, NGXHandle**) { return NGX_FAIL_FEATURE_NOT_SUPPORTED; }
+extern "C" __declspec(dllexport) NGXResult NVSDK_NGX_D3D12_ReleaseFeature(NGXHandle*) { return NGX_SUCCESS; }
+extern "C" __declspec(dllexport) NGXResult NVSDK_NGX_D3D12_EvaluateFeature(ID3D12GraphicsCommandList*, const NGXHandle*, NGXParameter*, void*) { return NGX_FAIL_FEATURE_NOT_SUPPORTED; }

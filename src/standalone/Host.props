@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The standalone host's sources, for the mod's dll (dlssg-to-xefg.vcxproj) and for the test's (tests\standalone\host.vcxproj). The shaders
+     are compiled to headers that Host.cpp and GeneratorTest.cpp include; the project has that folder among its include directories -->
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <XemfgGenerated>$(MSBuildProjectDirectory)\obj\generated\</XemfgGenerated>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <FxCompile>
+      <ShaderModel>5.0</ShaderModel>
+      <EntryPointName>main</EntryPointName>
+      <ShaderType>Compute</ShaderType>
+      <HeaderFileOutput>$(XemfgGenerated)Xemfg%(Filename).h</HeaderFileOutput>
+      <VariableName>g_Xemfg%(Filename)</VariableName>
+      <ObjectFileOutput></ObjectFileOutput>
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </FxCompile>
+    <Link>
+      <!-- The menu's Dear ImGui compiles its shaders when it's first opened: the dll isn't loaded before that -->
+      <AdditionalDependencies>delayimp.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <DelayLoadDLLs>d3dcompiler_47.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\Take.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\Motion.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\Blend.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\ShowVs.hlsl">
+      <ShaderType>Vertex</ShaderType>
+      <EntryPointName>VSMain</EntryPointName>
+    </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\ShowPs.hlsl">
+      <ShaderType>Pixel</ShaderType>
+      <EntryPointName>PSMain</EntryPointName>
+    </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\ShowEasuPs.hlsl">
+      <ShaderType>Pixel</ShaderType>
+      <EntryPointName>PSMain</EntryPointName>
+    </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\ShowRcasPs.hlsl">
+      <ShaderType>Pixel</ShaderType>
+      <EntryPointName>PSMain</EntryPointName>
+    </FxCompile>
+    <None Include="$(MSBuildThisFileDirectory)shaders\Show.hlsl" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)Host.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)HostExport.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)GeneratorXeFg.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)GeneratorTest.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)Menu.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)PluginBridge.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)..\..\third_party\optical_f5low\OpticalFlow_Dx12.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)..\..\third_party\optical_f5low\SceneCut_Dx12.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)..\..\third_party\imgui\imgui.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)..\..\third_party\imgui\imgui_draw.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)..\..\third_party\imgui\imgui_tables.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)..\..\third_party\imgui\imgui_widgets.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)..\..\third_party\imgui\imgui_impl_dx12.cpp" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)*.h" />
+  </ItemGroup>
+  <Target Name="MakeXemfgGenerated" BeforeTargets="FxCompile">
+    <MakeDir Directories="$(XemfgGenerated)" />
+  </Target>
+</Project>

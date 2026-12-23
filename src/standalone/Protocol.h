@@ -1,0 +1,156 @@
+#pragma once
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Standalone: frame generation without OptiScaler, for games that have no frame generation of their own.
+//
+// The front is a small dll in the game (32 or 64-bit). It takes the finished picture where the game shows it, whatever the API, and
+// hands it over in a shared texture. The host is 64-bit: it makes the frames between two pictures with this mod's XeFG and shows all of
+// them on a surface that the front puts over the game's window. It lives in the game's own process, or in XeMFG-Host.exe for a 32-bit game.
+//
+// This block is what the two share. Fixed sizes only, no pointers: both builds have to see the same layout. Handles are values that
+// are valid in the process that reads them.
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+
+namespace xemfg_standalone
+{
+
+inline constexpr uint32_t kMagic = 0x464D4558u; // "XEMF"
+inline constexpr uint32_t kVersion = 1u;
+inline constexpr uint32_t kSlots = 3u; // pictures on their way to the host
+
+enum class Api : uint32_t
+{
+	None = 0,
+	D3D11 = 1,
+	D3D12 = 2,
+	D3D9 = 3,
+	OpenGL = 4,
+	Vulkan = 5,
+};
+
+enum class HostState : uint32_t
+{
+	Starting = 0, // nothing to show yet: the game shows its own frames
+	Showing = 1,  // the host's surface has the picture
+	Passing = 2,  // turned off: the game shows its own frames and hands nothing over
+	Failed = 3,   // for good, see hostReason
+};
+
+inline constexpr uint32_t kRequestBottomUp = 1u; // the first row is the lowest one (OpenGL)
+
+inline constexpr uint32_t kInputs = 64u;
+
+// A window message for the menu, which the game doesn't get while the menu is open
+struct Input
+{
+	uint32_t message;
+	uint32_t wParam;
+	int32_t lParam; // the mouse: x in the lower 16 bits, y in the upper, in pixels of the window
+};
+
+// What the front has. It writes everything else, then the generation
+struct Request
+{
+	std::atomic<uint32_t> generation;
+	uint32_t width, height;
+	uint32_t format;     // DXGI_FORMAT of the picture and of the slots
+	uint32_t colorSpace; // DXGI_COLOR_SPACE_TYPE
+	uint32_t flags;
+	uint32_t luidLow;
+	int32_t luidHigh;
+	uint64_t window; // HWND
+};
+
+// What the host made for a request. The same rule
+struct Reply
+{
+	std::atomic<uint32_t> generation;
+	uint32_t ok;
+	uint64_t slot[kSlots];      // NT handles of D3D12 textures, for the front's process
+	uint64_t slotBytes[kSlots]; // the size of their memory, which OpenGL and Vulkan ask for
+	uint64_t readyFence;        // the front signals n behind the copy of picture n
+	uint64_t takenFence;        // the host signals n when picture n's slot is free again
+	uint64_t surface;           // a DirectComposition surface; 0: the host has no picture of its own to show
+};
+
+struct Block
+{
+	uint32_t magic, version, bytes;
+	Api api;
+	uint32_t gamePid, hostPid;
+
+	Request request;
+	Reply reply;
+
+	// Front to host
+	alignas(8) std::atomic<uint64_t> picture; // the last one handed over, 1 for the first; its slot is picture % kSlots
+	std::atomic<int64_t> pictureTime[kSlots]; // QueryPerformanceCounter where the game showed it
+	std::atomic<uint32_t> pictureGeneration[kSlots];
+	std::atomic<uint32_t> stop;
+	std::atomic<uint32_t> clientWidth, clientHeight; // of the game's window, 0 while it is minimized
+	std::atomic<uint32_t> inputs;                    // how many there were so far
+	Input input[kInputs];                            // the last ones, n is in n % kInputs
+
+	// Host to front
+	std::atomic<uint32_t> state; // HostState
+	std::atomic<uint32_t> reason;
+	std::atomic<uint32_t> menuOpen; // the front keeps the mouse and the keyboard from the game
+	std::atomic<uint32_t> multiplier; // frames shown per picture of the game
+	std::atomic<uint32_t> surfaceWidth, surfaceHeight;
+	alignas(8) std::atomic<int64_t> minimumInterval; // the game's shortest frame, in QueryPerformanceCounter ticks: what the display can show
+	std::atomic<uint64_t> beat;                      // goes up with every frame the host shows
+
+	// For the log and the menu
+	std::atomic<uint64_t> shown, generated, late, skipped;
+	std::atomic<float> gameMs, shownMs, gpuMs, unevenPercent;
+};
+
+static_assert(std::atomic<uint64_t>::is_always_lock_free && std::atomic<int64_t>::is_always_lock_free && std::atomic<float>::is_always_lock_free);
+static_assert(sizeof(std::atomic<uint32_t>) == 4u && sizeof(std::atomic<uint64_t>) == 8u && sizeof(std::atomic<float>) == 4u);
+static_assert(sizeof(Request) == 40u && offsetof(Request, window) == 32u);
+static_assert(sizeof(Reply) == 80u && offsetof(Reply, slot) == 8u && offsetof(Reply, surface) == 72u);
+static_assert(offsetof(Block, request) == 24u && offsetof(Block, reply) == 64u && offsetof(Block, picture) == 144u);
+static_assert(offsetof(Block, pictureTime) == 152u && offsetof(Block, pictureGeneration) == 176u && offsetof(Block, stop) == 188u);
+static_assert(offsetof(Block, inputs) == 200u && offsetof(Block, input) == 204u && offsetof(Block, state) == 972u);
+static_assert(offsetof(Block, minimumInterval) == 1000u && offsetof(Block, beat) == 1008u && offsetof(Block, shown) == 1016u);
+static_assert(offsetof(Block, gameMs) == 1048u && sizeof(Block) == 1064u);
+
+// The words for hostReason
+enum class Reason : uint32_t
+{
+	None = 0,
+	OtherHost = 1,       // OptiScaler is in the process
+	NoAdapter = 2,       // the game's GPU isn't there for D3D12
+	NoDevice = 3,        // D3D12 refused
+	NoGenerator = 4,     // XeFG didn't start (no libxess_fg.dll, or the log says why)
+	NoSurface = 5,       // DirectComposition refused
+	NoShared = 6,        // the shared textures couldn't be made or opened
+	Format = 7,          // a picture format that isn't taken
+	DeviceLost = 8,
+	Generation = 9,      // XeFG failed on a frame
+	Exclusive = 10,      // exclusive fullscreen: nothing can be put over it
+};
+
+inline constexpr const char* ReasonName(Reason r) noexcept
+{
+	switch (r)
+	{
+	case Reason::None: return "none";
+	case Reason::OtherHost: return "optiscaler_present";
+	case Reason::NoAdapter: return "no_adapter";
+	case Reason::NoDevice: return "no_d3d12_device";
+	case Reason::NoGenerator: return "xefg_not_available";
+	case Reason::NoSurface: return "no_directcomposition";
+	case Reason::NoShared: return "no_shared_textures";
+	case Reason::Format: return "picture_format";
+	case Reason::DeviceLost: return "device_lost";
+	case Reason::Generation: return "generation_failed";
+	case Reason::Exclusive: return "exclusive_fullscreen";
+	}
+	return "unknown";
+}
+
+} // namespace xemfg_standalone

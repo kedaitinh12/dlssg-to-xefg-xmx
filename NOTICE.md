@@ -182,3 +182,13 @@ Fork arithmetic modifications in W1c (only two locations):
   `DeltaHudTiles.hlsl`, and the `LIST` / `HUD` / `LAYER` paths in `DeltaCompositionQuads.hlsl`
   and `DeltaSharpQuads.hlsl` are ported from **Valarck82/Delta-FG** (Build 70–71 and what its later tree makes cheaper with the same image, GPL-3.0).
 - The compositions in waves of 32 (`COMPOSE_WAVE` in `DeltaSharpQuads.hlsl` and `DeltaCompositionQuads.hlsl`) follow **Valarck82/Delta-FG** after Build 71 (GPL-3.0).
+
+## Standalone (frame generation without OptiScaler)
+- `third_party/optical_f5low`: **Optical F5Low**, motion estimated from the picture, by **janblade** (OptiScaler-F5-DLSSNR-Multipass, GPL-3.0,
+  commit `f8d6cc3f`; whose ideas it uses is in that repository's `docs/CREDITS.md`). Changed here: no debug view, and no state that a
+  compute queue can't use.
+- `third_party/fsr1`: **AMD FidelityFX Super Resolution 1.0** (`ffx_a.h`, `ffx_fsr1.h`, MIT, Copyright (c) 2021 Advanced Micro Devices, Inc.).
+- `third_party/imgui`: **Dear ImGui** 1.93.1 (MIT, Copyright (c) 2014-2026 Omar Cornut).
+- `third_party/minhook/src/hde/hde32.*`, `table32.h`: **Hacker Disassembler Engine 32 C** (Vyacheslav Patkov, BSD-2-Clause, `third_party/minhook/LICENSE.txt`).
+- The names that the anti-cheat check looks for are from **MFG-Unlocker** (`census_policy.h`, dashdogy, MIT). The start guard follows the
+  idea of **MFG Unlock**'s `start_guard.hpp` (ImDreamt, MIT).

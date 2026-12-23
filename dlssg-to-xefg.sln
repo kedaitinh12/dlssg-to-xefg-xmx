@@ -7,6 +7,10 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "dlssg-to-xefg", "dlssg-to-x
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "dlssg-to-xefg-loader", "dlssg-to-xefg-loader.vcxproj", "{9A4C7E21-5B83-4D62-8F14-7C3E9B2A6D05}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "xemfg-standalone", "xemfg-standalone.vcxproj", "{3E0B7A52-6C1D-4B7F-9F38-2A5D8C41E7B6}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "xemfg-host", "xemfg-host.vcxproj", "{B1C6F0D4-52A9-4E3E-8D17-6F0E9A7C3D28}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
@@ -21,6 +25,14 @@ Global
 		{9A4C7E21-5B83-4D62-8F14-7C3E9B2A6D05}.Debug|x64.Build.0 = Debug|x64
 		{9A4C7E21-5B83-4D62-8F14-7C3E9B2A6D05}.Release|x64.ActiveCfg = Release|x64
 		{9A4C7E21-5B83-4D62-8F14-7C3E9B2A6D05}.Release|x64.Build.0 = Release|x64
+		{3E0B7A52-6C1D-4B7F-9F38-2A5D8C41E7B6}.Debug|x64.ActiveCfg = Debug|x64
+		{3E0B7A52-6C1D-4B7F-9F38-2A5D8C41E7B6}.Debug|x64.Build.0 = Debug|x64
+		{3E0B7A52-6C1D-4B7F-9F38-2A5D8C41E7B6}.Release|x64.ActiveCfg = Release|x64
+		{3E0B7A52-6C1D-4B7F-9F38-2A5D8C41E7B6}.Release|x64.Build.0 = Release|x64
+		{B1C6F0D4-52A9-4E3E-8D17-6F0E9A7C3D28}.Debug|x64.ActiveCfg = Debug|x64
+		{B1C6F0D4-52A9-4E3E-8D17-6F0E9A7C3D28}.Debug|x64.Build.0 = Debug|x64
+		{B1C6F0D4-52A9-4E3E-8D17-6F0E9A7C3D28}.Release|x64.ActiveCfg = Release|x64
+		{B1C6F0D4-52A9-4E3E-8D17-6F0E9A7C3D28}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

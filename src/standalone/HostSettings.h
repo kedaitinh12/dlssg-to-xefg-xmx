@@ -1,0 +1,46 @@
+#pragma once
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// XeMFG-Standalone.ini, next to the standalone dll. Every value is clamped where it is read: the file is edited by hand.
+
+#include <algorithm>
+#include <cstdint>
+
+namespace xemfg_standalone
+{
+
+inline constexpr uint32_t kMaxMultiplier = 6u;
+
+struct HostSettings
+{
+	uint32_t multiplier = 2u;   // frames shown per picture of the game, 1: off
+	bool limitToDisplay = true; // keep the game slow enough for the display to show every frame
+	bool upscale = true;        // fill the window with FSR 1 when the game draws fewer pixels than it has
+	int sharpness = 30;         // 0 to 100, after upscaling
+	bool vsync = false;
+	uint32_t toggleKey = 0x23u; // End: generated frames on and off
+	uint32_t menuKey = 0x2Du;   // Insert, as OptiScaler's
+};
+
+inline HostSettings Clamped(HostSettings s) noexcept
+{
+	s.multiplier = std::clamp(s.multiplier, 1u, kMaxMultiplier);
+	s.sharpness = std::clamp(s.sharpness, 0, 100);
+	if (s.toggleKey > 0xFEu)
+		s.toggleKey = 0u;
+	if (s.menuKey > 0xFEu)
+		s.menuKey = 0u;
+	return s;
+}
+
+// The game's shortest frame, in ticks, for the display to show every frame of a group. Slightly under the refresh rate, by the rule that
+// NVIDIA's Reflex goes by, so that a display with a variable refresh rate stays inside its range
+inline constexpr int64_t MinimumInterval(double refreshHz, uint32_t multiplier, int64_t ticksPerSecond) noexcept
+{
+	if (!(refreshHz >= 20.0 && refreshHz <= 1000.0) || multiplier == 0u)
+		return 0;
+	const double shown = refreshHz - refreshHz * refreshHz / 3600.0;
+	return shown > 10.0 ? static_cast<int64_t>(static_cast<double>(ticksPerSecond) * multiplier / shown) : 0;
+}
+
+} // namespace xemfg_standalone

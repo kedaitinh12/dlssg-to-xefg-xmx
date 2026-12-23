@@ -78,6 +78,8 @@
       <PreprocessorDefinitions>XEFG_REQUIRE_PRECOMPILED_HUD=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
   </ItemDefinitionGroup>
+  <!-- Frame generation without OptiScaler: the host's half -->
+  <Import Project="src\standalone\Host.props" />
   <ItemGroup>
     <ClCompile Include="src\AmdLinAlgUnlock.cpp" />
     <ClCompile Include="src\WarpProbe.cpp" />

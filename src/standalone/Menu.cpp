@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "Menu.h"
+
+#include "PluginBridge.h"
+#include "../../third_party/imgui/imgui.h"
+#include "../../third_party/imgui/imgui_impl_dx12.h"
+
+#include <Windows.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <iterator>
+
+namespace xemfg_standalone
+{
+namespace
+{
+constexpr uint32_t kDescriptors = 64u;
+constexpr int kFramesInFlight = 4;
+
+// Descriptors for ImGui's textures: a flag for each
+struct Views
+{
+	std::array<bool, kDescriptors> used{};
+	ID3D12DescriptorHeap* heap = nullptr;
+	UINT size = 0u;
+} gViews;
+
+void TakeView(ImGui_ImplDX12_InitInfo*, D3D12_CPU_DESCRIPTOR_HANDLE* cpu, D3D12_GPU_DESCRIPTOR_HANDLE* gpu)
+{
+	uint32_t i = 0u;
+	while (i + 1u < kDescriptors && gViews.used[i])
+		++i;
+	gViews.used[i] = true;
+	*cpu = gViews.heap->GetCPUDescriptorHandleForHeapStart();
+	*gpu = gViews.heap->GetGPUDescriptorHandleForHeapStart();
+	cpu->ptr += static_cast<SIZE_T>(i) * gViews.size;
+	gpu->ptr += static_cast<UINT64>(i) * gViews.size;
+}
+void GiveView(ImGui_ImplDX12_InitInfo*, D3D12_CPU_DESCRIPTOR_HANDLE cpu, D3D12_GPU_DESCRIPTOR_HANDLE)
+{
+	const SIZE_T i = (cpu.ptr - gViews.heap->GetCPUDescriptorHandleForHeapStart().ptr) / gViews.size;
+	if (i < kDescriptors)
+		gViews.used[i] = false;
+}
+
+ImGuiKey KeyOf(uint32_t vk) noexcept
+{
+	switch (vk)
+	{
+	case VK_TAB: return ImGuiKey_Tab;
+	case VK_LEFT: return ImGuiKey_LeftArrow;
+	case VK_RIGHT: return ImGuiKey_RightArrow;
+	case VK_UP: return ImGuiKey_UpArrow;
+	case VK_DOWN: return ImGuiKey_DownArrow;
+	case VK_PRIOR: return ImGuiKey_PageUp;
+	case VK_NEXT: return ImGuiKey_PageDown;
+	case VK_HOME: return ImGuiKey_Home;
+	case VK_END: return ImGuiKey_End;
+	case VK_DELETE: return ImGuiKey_Delete;
+	case VK_BACK: return ImGuiKey_Backspace;
+	case VK_SPACE: return ImGuiKey_Space;
+	case VK_RETURN: return ImGuiKey_Enter;
+	case VK_ESCAPE: return ImGuiKey_Escape;
+	default: break;
+	}
+	if (vk >= '0' && vk <= '9')
+		return static_cast<ImGuiKey>(ImGuiKey_0 + static_cast<int>(vk - '0'));
+	if (vk >= 'A' && vk <= 'Z')
+		return static_cast<ImGuiKey>(ImGuiKey_A + static_cast<int>(vk - 'A'));
+	return ImGuiKey_None;
+}
+
+// ImGui's colors are sRGB. On an HDR picture white is 200 nits
+ImU32 Converted(ImU32 c, MenuColors to) noexcept
+{
+	const auto one = [to](float v) {
+		const float linear = v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
+		if (to == MenuColors::ScRgb)
+			return linear; // at most 80 nits: more doesn't fit into 8 bits
+		const float y = std::pow(linear * 200.0f / 10000.0f, 0.1593017578125f);
+		return std::pow((0.8359375f + 18.8515625f * y) / (1.0f + 18.6875f * y), 78.84375f);
+	};
+	ImVec4 v = ImGui::ColorConvertU32ToFloat4(c);
+	v.x = one(v.x);
+	v.y = one(v.y);
+	v.z = one(v.z);
+	return ImGui::ColorConvertFloat4ToU32(v);
+}
+
+void Convert(ImDrawData* data, MenuColors to) noexcept
+{
+	ImU32 before = 0u, after = Converted(0u, to);
+	for (ImDrawList* list : data->CmdLists)
+		for (ImDrawVert& v : list->VtxBuffer)
+		{
+			if (v.col != before)
+			{
+				before = v.col;
+				after = Converted(before, to);
+			}
+			v.col = after;
+		}
+}
+
+void Tip(const char* text)
+{
+	if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+		ImGui::SetTooltip("%s", text);
+}
+} // namespace
+
+bool Menu::Start(ID3D12Device* device, ID3D12CommandQueue* queue, DXGI_FORMAT format) noexcept
+{
+	if (context && madeFor == format)
+		return true;
+	Stop();
+	D3D12_DESCRIPTOR_HEAP_DESC h{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kDescriptors, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 };
+	if (FAILED(device->CreateDescriptorHeap(&h, IID_PPV_ARGS(&heap))))
+		return false;
+	gViews = {};
+	gViews.heap = heap.Get();
+	gViews.size = device->GetDescriptorHandleIncrementSize(h.Type);
+
+	context = ImGui::CreateContext();
+	ImGui::SetCurrentContext(context);
+	ImGuiIO& io = ImGui::GetIO();
+	io.IniFilename = nullptr;
+	io.LogFilename = nullptr;
+	io.BackendPlatformName = "XeMFG standalone";
+	io.MouseDrawCursor = true; // the game's may be hidden
+	io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+	ImGui::StyleColorsDark();
+	ImGui::GetStyle().WindowRounding = 6.0f;
+	ImGui::GetStyle().FrameRounding = 3.0f;
+	wchar_t windows[MAX_PATH]{};
+	char font[MAX_PATH * 3]{};
+	if (GetWindowsDirectoryW(windows, MAX_PATH) != 0u &&
+		WideCharToMultiByte(CP_UTF8, 0, (std::wstring(windows) + L"\\Fonts\\segoeui.ttf").c_str(), -1, font, static_cast<int>(sizeof(font)), nullptr, nullptr) > 0 &&
+		GetFileAttributesA(font) != INVALID_FILE_ATTRIBUTES)
+		io.Fonts->AddFontFromFileTTF(font, 18.0f);
+	else
+		io.Fonts->AddFontDefault();
+
+	ImGui_ImplDX12_InitInfo info{};
+	info.Device = device;
+	info.CommandQueue = queue;
+	info.NumFramesInFlight = kFramesInFlight;
+	info.RTVFormat = format;
+	info.SrvDescriptorHeap = heap.Get();
+	info.SrvDescriptorAllocFn = TakeView;
+	info.SrvDescriptorFreeFn = GiveView;
+	if (!ImGui_ImplDX12_Init(&info))
+	{
+		ImGui::DestroyContext(context);
+		context = nullptr;
+		heap.Reset();
+		return false;
+	}
+	madeFor = format;
+	return true;
+}
+
+void Menu::Stop() noexcept
+{
+	if (context)
+	{
+		ImGui::SetCurrentContext(context);
+		ImGui_ImplDX12_Shutdown();
+		ImGui::DestroyContext(context);
+	}
+	context = nullptr;
+	heap.Reset();
+	madeFor = DXGI_FORMAT_UNKNOWN;
+}
+
+void Menu::Feed(const Block& block, uint32_t width, uint32_t height) noexcept
+{
+	ImGuiIO& io = ImGui::GetIO();
+	const uint32_t written = block.inputs.load(std::memory_order_acquire);
+	if (written - taken > kInputs)
+		taken = written - kInputs; // the older ones are gone
+	const uint32_t cw = block.clientWidth.load(std::memory_order_relaxed), ch = block.clientHeight.load(std::memory_order_relaxed);
+	const float sx = cw ? static_cast<float>(width) / static_cast<float>(cw) : 1.0f, sy = ch ? static_cast<float>(height) / static_cast<float>(ch) : 1.0f;
+	for (; taken != written; ++taken)
+	{
+		const Input e = block.input[taken % kInputs];
+		const auto at = [&] {
+			io.AddMousePosEvent(static_cast<float>(static_cast<int16_t>(e.lParam & 0xFFFF)) * sx, static_cast<float>(static_cast<int16_t>((e.lParam >> 16) & 0xFFFF)) * sy);
+		};
+		switch (e.message)
+		{
+		case WM_MOUSEMOVE: at(); break;
+		case WM_LBUTTONDOWN:
+		case WM_LBUTTONDBLCLK: at(); io.AddMouseButtonEvent(0, true); break;
+		case WM_LBUTTONUP: at(); io.AddMouseButtonEvent(0, false); break;
+		case WM_RBUTTONDOWN:
+		case WM_RBUTTONDBLCLK: at(); io.AddMouseButtonEvent(1, true); break;
+		case WM_RBUTTONUP: at(); io.AddMouseButtonEvent(1, false); break;
+		case WM_MOUSEWHEEL: io.AddMouseWheelEvent(0.0f, static_cast<float>(static_cast<int16_t>(e.wParam >> 16)) / 120.0f); break;
+		case WM_KEYDOWN:
+		case WM_SYSKEYDOWN:
+		case WM_KEYUP:
+		case WM_SYSKEYUP:
+			if (const ImGuiKey key = KeyOf(e.wParam); key != ImGuiKey_None)
+				io.AddKeyEvent(key, e.message == WM_KEYDOWN || e.message == WM_SYSKEYDOWN);
+			break;
+		case WM_CHAR:
+			if (e.wParam >= 32u && e.wParam < 0x10000u)
+				io.AddInputCharacterUTF16(static_cast<ImWchar16>(e.wParam));
+			break;
+		default: break;
+		}
+	}
+}
+
+// The standalone's own settings
+void Menu::Own(const Block& block, HostSettings& s, bool& on) noexcept
+{
+	const float game = block.gameMs.load(std::memory_order_relaxed), shown = block.shownMs.load(std::memory_order_relaxed);
+	ImGui::Text("Game %.0f FPS, shown %.0f FPS", game > 0.0f ? 1000.0f / game : 0.0f, shown > 0.0f ? 1000.0f / shown : 0.0f);
+	ImGui::Text("Picture ready after %.1f ms, unevenness %.1f %%", block.gpuMs.load(std::memory_order_relaxed), block.unevenPercent.load(std::memory_order_relaxed));
+	ImGui::TextDisabled("%llu frames shown, %llu generated, %llu of the game's skipped", static_cast<unsigned long long>(block.shown.load()),
+		static_cast<unsigned long long>(block.generated.load()), static_cast<unsigned long long>(block.skipped.load()));
+
+	ImGui::SeparatorText("Frame generation");
+	ImGui::Checkbox("Generated frames", &on);
+	int multiplier = static_cast<int>(s.multiplier);
+	if (ImGui::SliderInt("Multiplier", &multiplier, 2, static_cast<int>(kMaxMultiplier), "%dx", ImGuiSliderFlags_AlwaysClamp))
+		s.multiplier = static_cast<uint32_t>(multiplier);
+	ImGui::Checkbox("Keep to what the display can show", &s.limitToDisplay);
+	Tip("Slows the game down a little so that the display shows every frame. Without it, frames over the refresh rate are lost and the\n"
+		"motion is uneven.");
+	ImGui::Checkbox("V-Sync", &s.vsync);
+	Tip("No tearing without a variable refresh rate, for more latency.");
+
+	ImGui::SeparatorText("Picture");
+	ImGui::Checkbox("Upscale with FSR 1", &s.upscale);
+	Tip("When the game draws fewer pixels than its window has: pick a lower resolution in the game, this fills the window. Not in HDR with\n"
+		"half floats.");
+	ImGui::BeginDisabled(!s.upscale);
+	ImGui::SliderInt("Sharpness", &s.sharpness, 0, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::EndDisabled();
+}
+
+bool Menu::Draw(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12GraphicsCommandList* list, D3D12_CPU_DESCRIPTOR_HANDLE target, DXGI_FORMAT format,
+	uint32_t width, uint32_t height, MenuColors colors, const Block& block, HostSettings& settings, bool& on) noexcept
+{
+	if (failed)
+		return false;
+	try
+	{
+		const bool fresh = !context;
+		if (!Start(device, queue, format))
+		{
+			failed = true;
+			return false;
+		}
+		if (fresh)
+			taken = block.inputs.load(std::memory_order_acquire);
+		ImGui::SetCurrentContext(context);
+		ImGuiIO& io = ImGui::GetIO();
+		io.DisplaySize = ImVec2(static_cast<float>(width), static_cast<float>(height));
+		LARGE_INTEGER now{}, second{};
+		QueryPerformanceCounter(&now);
+		QueryPerformanceFrequency(&second);
+		io.DeltaTime = last ? std::clamp(static_cast<float>(static_cast<double>(now.QuadPart - last) / static_cast<double>(second.QuadPart)), 0.0001f, 0.25f) : 0.016f;
+		last = now.QuadPart;
+		ImGui::GetStyle().FontScaleMain = std::clamp(static_cast<float>(height) / 1080.0f, 0.75f, 3.0f);
+		Feed(block, width, height);
+
+		ImGui_ImplDX12_NewFrame();
+		ImGui::NewFrame();
+		const float scale = ImGui::GetStyle().FontScaleMain;
+		ImGui::SetNextWindowSize(ImVec2(720.0f * scale, 640.0f * scale), ImGuiCond_FirstUseEver);
+		ImGui::SetNextWindowPos(ImVec2(60.0f * scale, 60.0f * scale), ImGuiCond_FirstUseEver);
+		if (ImGui::Begin("XeMFG standalone", nullptr, ImGuiWindowFlags_NoCollapse) && ImGui::BeginTabBar("tabs"))
+		{
+			if (ImGui::BeginTabItem("Standalone"))
+			{
+				Own(block, settings, on);
+				ImGui::EndTabItem();
+			}
+			DrawPluginTabs();
+			ImGui::EndTabBar();
+		}
+		ImGui::End();
+		ImGui::Render();
+		if (colors != MenuColors::Srgb)
+			Convert(ImGui::GetDrawData(), colors);
+		list->OMSetRenderTargets(1, &target, FALSE, nullptr);
+		ID3D12DescriptorHeap* heaps[] = { heap.Get() };
+		list->SetDescriptorHeaps(1, heaps);
+		ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), list);
+		return true;
+	}
+	catch (...)
+	{
+		failed = true;
+		return false;
+	}
+}
+
+} // namespace xemfg_standalone

@@ -1,0 +1,566 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// A small game without frame generation, with the standalone in it: a bar moves over a dark picture, at uneven frame times. WARP does the
+// drawing, the host's test generator the frames (XEMFG_STANDALONE_TEST=1), so no GPU and no libxess_fg.dll is needed. What it proves is the
+// way there and back: hooks, shared textures, the host in the game or in its own process, the pacer, the surface over the window, the menu.
+//
+//   standalone_test64.exe <d3d11|d3d12> [seconds]      next to the standalone's files
+//
+// Each check says passed, failed or not run. The exit code is the number of failed ones.
+
+#include <Windows.h>
+#include <d3d11_1.h>
+#include <d3d12.h>
+#include <dxgi1_6.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using Microsoft::WRL::ComPtr;
+
+namespace
+{
+int gFailed = 0;
+void Check(const char* name, bool ok, const std::string& detail = {})
+{
+	std::printf("%-58s %s%s%s\n", name, ok ? "passed" : "FAILED", detail.empty() ? "" : ": ", detail.c_str());
+	std::fflush(stdout);
+	if (!ok)
+		++gFailed;
+}
+void NotRun(const char* name, const std::string& why)
+{
+	std::printf("%-58s not run: %s\n", name, why.c_str());
+	std::fflush(stdout);
+}
+
+constexpr int kBar = 48, kStep = 12; // the bar's width and its step from picture to picture
+constexpr BYTE kDark[3] = { 16, 32, 64 }, kLight[3] = { 240, 224, 192 };
+
+class Game
+{
+public:
+	virtual ~Game() = default;
+	virtual bool Start(HWND window, UINT w, UINT h) = 0;
+	virtual bool Frame(int x) = 0; // draws and shows one picture with the bar at x
+	virtual bool Resize(UINT w, UINT h) = 0;
+	UINT width = 0u, height = 0u;
+};
+
+DXGI_SWAP_CHAIN_DESC1 ChainDesc(UINT w, UINT h)
+{
+	DXGI_SWAP_CHAIN_DESC1 d{};
+	d.Width = w;
+	d.Height = h;
+	d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+	d.SampleDesc.Count = 1u;
+	d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+	d.BufferCount = 3u;
+	d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+	return d;
+}
+
+ComPtr<IDXGIAdapter> Warp(IDXGIFactory4* factory)
+{
+	ComPtr<IDXGIAdapter> a;
+	factory->EnumWarpAdapter(IID_PPV_ARGS(&a));
+	return a;
+}
+
+class Game11 final : public Game
+{
+public:
+	bool Start(HWND window, UINT w, UINT h) override
+	{
+		width = w;
+		height = h;
+		ComPtr<IDXGIFactory4> factory;
+		if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))))
+			return false;
+		const auto adapter = Warp(factory.Get());
+		const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
+		ComPtr<ID3D11DeviceContext> c;
+		if (FAILED(D3D11CreateDevice(adapter.Get(), adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_WARP, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &c)) ||
+			FAILED(c.As(&context)))
+			return false;
+		const auto d = ChainDesc(w, h);
+		return SUCCEEDED(factory->CreateSwapChainForHwnd(device.Get(), window, &d, nullptr, nullptr, &chain)) && Target();
+	}
+	bool Frame(int x) override
+	{
+		const auto color = [](const BYTE* c, float* out) { for (int i = 0; i < 3; ++i) out[i] = static_cast<float>(c[i]) / 255.0f; out[3] = 1.0f; };
+		float dark[4], light[4];
+		color(kDark, dark);
+		color(kLight, light);
+		context->ClearRenderTargetView(target.Get(), dark);
+		const D3D11_RECT bar{ x, 0, x + kBar, static_cast<LONG>(height) };
+		context->ClearView(target.Get(), light, &bar, 1u);
+		return SUCCEEDED(chain->Present(0, 0));
+	}
+	bool Resize(UINT w, UINT h) override
+	{
+		target.Reset();
+		context->ClearState();
+		context->Flush();
+		width = w;
+		height = h;
+		return SUCCEEDED(chain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0)) && Target();
+	}
+
+private:
+	bool Target()
+	{
+		ComPtr<ID3D11Texture2D> back;
+		return SUCCEEDED(chain->GetBuffer(0, IID_PPV_ARGS(&back))) && SUCCEEDED(device->CreateRenderTargetView(back.Get(), nullptr, &target));
+	}
+	ComPtr<ID3D11Device> device;
+	ComPtr<ID3D11DeviceContext1> context;
+	ComPtr<IDXGISwapChain1> chain;
+	ComPtr<ID3D11RenderTargetView> target;
+};
+
+class Game12 final : public Game
+{
+public:
+	~Game12() override { Wait(done); }
+	bool Start(HWND window, UINT w, UINT h) override
+	{
+		width = w;
+		height = h;
+		ComPtr<IDXGIFactory4> factory;
+		if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))) ||
+			FAILED(D3D12CreateDevice(Warp(factory.Get()).Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device))))
+			return false;
+		device.As(&messages);
+		D3D12_COMMAND_QUEUE_DESC q{};
+		D3D12_DESCRIPTOR_HEAP_DESC heapDesc{ D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 3, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0 };
+		if (FAILED(device->CreateCommandQueue(&q, IID_PPV_ARGS(&queue))) || FAILED(device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&heap))) ||
+			FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))))
+			return false;
+		for (auto& a : allocators)
+			if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&a))))
+				return false;
+		if (FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocators[0].Get(), nullptr, IID_PPV_ARGS(&list))))
+			return false;
+		list->Close();
+		const auto d = ChainDesc(w, h);
+		ComPtr<IDXGISwapChain1> c;
+		return SUCCEEDED(factory->CreateSwapChainForHwnd(queue.Get(), window, &d, nullptr, nullptr, &c)) && SUCCEEDED(c.As(&chain)) && Targets();
+	}
+	bool Frame(int x) override
+	{
+		const UINT i = chain->GetCurrentBackBufferIndex();
+		if (!Wait(used[i]))
+			return false;
+		allocators[i]->Reset();
+		list->Reset(allocators[i].Get(), nullptr);
+		D3D12_RESOURCE_BARRIER b{};
+		b.Transition = { buffers[i].Get(), 0, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET };
+		list->ResourceBarrier(1, &b);
+		const auto color = [](const BYTE* c, float* out) { for (int k = 0; k < 3; ++k) out[k] = static_cast<float>(c[k]) / 255.0f; out[3] = 1.0f; };
+		float dark[4], light[4];
+		color(kDark, dark);
+		color(kLight, light);
+		auto at = heap->GetCPUDescriptorHandleForHeapStart();
+		at.ptr += static_cast<SIZE_T>(i) * device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+		const D3D12_RECT bar{ x, 0, (std::min)(x + kBar, static_cast<int>(width)), static_cast<LONG>(height) };
+		list->ClearRenderTargetView(at, dark, 0, nullptr);
+		if (bar.right > bar.left)
+			list->ClearRenderTargetView(at, light, 1, &bar);
+		std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+		list->ResourceBarrier(1, &b);
+		list->Close();
+		ID3D12CommandList* lists[] = { list.Get() };
+		queue->ExecuteCommandLists(1, lists);
+		queue->Signal(fence.Get(), ++done);
+		used[i] = done;
+		return SUCCEEDED(chain->Present(0, 0));
+	}
+	bool Resize(UINT w, UINT h) override
+	{
+		if (!Wait(done))
+			return false;
+		for (auto& b : buffers)
+			b.Reset();
+		width = w;
+		height = h;
+		return SUCCEEDED(chain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0)) && Targets();
+	}
+	// The debug layer sees what the standalone does with the game's queue and buffers
+	int Errors(std::string& first)
+	{
+		if (!messages)
+			return -1;
+		int errors = 0;
+		for (UINT64 i = 0; i < messages->GetNumStoredMessages(); ++i)
+		{
+			SIZE_T bytes = 0;
+			messages->GetMessage(i, nullptr, &bytes);
+			std::vector<char> data(bytes);
+			auto* m = reinterpret_cast<D3D12_MESSAGE*>(data.data());
+			if (FAILED(messages->GetMessage(i, m, &bytes)) || m->Severity > D3D12_MESSAGE_SEVERITY_ERROR)
+				continue;
+			if (++errors == 1)
+				first.assign(m->pDescription, m->DescriptionByteLength ? m->DescriptionByteLength - 1u : 0u);
+		}
+		return errors;
+	}
+
+private:
+	bool Targets()
+	{
+		auto at = heap->GetCPUDescriptorHandleForHeapStart();
+		for (UINT i = 0; i < 3u; ++i, at.ptr += device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV))
+		{
+			if (FAILED(chain->GetBuffer(i, IID_PPV_ARGS(&buffers[i]))))
+				return false;
+			device->CreateRenderTargetView(buffers[i].Get(), nullptr, at);
+		}
+		return true;
+	}
+	bool Wait(UINT64 value)
+	{
+		if (!fence || fence->GetCompletedValue() >= value)
+			return true;
+		const HANDLE e = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+		fence->SetEventOnCompletion(value, e);
+		const bool ok = WaitForSingleObject(e, 5000) == WAIT_OBJECT_0;
+		CloseHandle(e);
+		return ok;
+	}
+	ComPtr<ID3D12Device> device;
+	ComPtr<ID3D12InfoQueue> messages;
+	ComPtr<ID3D12CommandQueue> queue;
+	ComPtr<ID3D12DescriptorHeap> heap;
+	ComPtr<ID3D12CommandAllocator> allocators[3];
+	ComPtr<ID3D12GraphicsCommandList> list;
+	ComPtr<ID3D12Fence> fence;
+	ComPtr<ID3D12Resource> buffers[3];
+	ComPtr<IDXGISwapChain3> chain;
+	UINT64 done = 0u, used[3]{};
+};
+
+double Now()
+{
+	LARGE_INTEGER t{}, f{};
+	QueryPerformanceCounter(&t);
+	QueryPerformanceFrequency(&f);
+	return static_cast<double>(t.QuadPart) * 1000.0 / static_cast<double>(f.QuadPart);
+}
+
+std::wstring Folder()
+{
+	wchar_t path[MAX_PATH]{};
+	GetModuleFileNameW(nullptr, path, MAX_PATH);
+	std::wstring f(path);
+	f.resize(f.find_last_of(L'\\') + 1u);
+	return f;
+}
+std::string Text(const std::wstring& file)
+{
+	std::ifstream in(file.c_str(), std::ios::binary);
+	std::stringstream s;
+	s << in.rdbuf();
+	return s.str();
+}
+size_t Count(const std::string& text, const char* what)
+{
+	size_t n = 0u;
+	for (size_t at = text.find(what); at != std::string::npos; at = text.find(what, at + 1u))
+		++n;
+	return n;
+}
+
+struct Shown
+{
+	int picture, frame, frames;
+	double game, ready, due, shown;
+};
+std::vector<Shown> Record(const std::wstring& file)
+{
+	std::vector<Shown> all;
+	std::istringstream in(Text(file));
+	std::string line;
+	std::getline(in, line);
+	while (std::getline(in, line))
+	{
+		Shown s{};
+		if (sscanf_s(line.c_str(), "%d,%d,%d,%lf,%lf,%lf,%lf", &s.picture, &s.frame, &s.frames, &s.game, &s.ready, &s.due, &s.shown) == 7)
+			all.push_back(s);
+	}
+	return all;
+}
+
+// A row of what the display has where the window is
+bool Row(HWND window, int y, std::vector<DWORD>& row)
+{
+	RECT client{};
+	POINT at{};
+	GetClientRect(window, &client);
+	ClientToScreen(window, &at);
+	const HDC screen = GetDC(nullptr), memory = CreateCompatibleDC(screen);
+	BITMAPINFO info{};
+	info.bmiHeader = { sizeof(BITMAPINFOHEADER), client.right, -1, 1, 32, BI_RGB };
+	void* bits = nullptr;
+	const HBITMAP bitmap = CreateDIBSection(memory, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+	const HGDIOBJ before = SelectObject(memory, bitmap);
+	const bool ok = BitBlt(memory, 0, 0, client.right, 1, screen, at.x, at.y + y, SRCCOPY) != FALSE;
+	GdiFlush();
+	if (ok)
+		row.assign(static_cast<DWORD*>(bits), static_cast<DWORD*>(bits) + client.right);
+	SelectObject(memory, before);
+	DeleteObject(bitmap);
+	DeleteDC(memory);
+	ReleaseDC(nullptr, screen);
+	return ok;
+}
+bool Near(DWORD pixel, const BYTE* rgb, int within)
+{
+	return std::abs(static_cast<int>((pixel >> 16) & 255u) - rgb[0]) <= within && std::abs(static_cast<int>((pixel >> 8) & 255u) - rgb[1]) <= within &&
+		std::abs(static_cast<int>(pixel & 255u) - rgb[2]) <= within;
+}
+
+struct Seen
+{
+	int looks = 0, pictures = 0, between = 0, black = 0, other = 0;
+};
+void Look(HWND window, int height, Seen& seen)
+{
+	std::vector<DWORD> row;
+	if (!Row(window, height * 3 / 4, row) || row.empty())
+		return;
+	++seen.looks;
+	const BYTE half[3] = { static_cast<BYTE>((kDark[0] + kLight[0]) / 2), static_cast<BYTE>((kDark[1] + kLight[1]) / 2), static_cast<BYTE>((kDark[2] + kLight[2]) / 2) };
+	int dark = 0, light = 0, mixed = 0, none = 0;
+	for (const DWORD p : row)
+	{
+		dark += Near(p, kDark, 6);
+		light += Near(p, kLight, 6);
+		mixed += Near(p, half, 8);
+		none += (p & 0xFFFFFFu) == 0u;
+	}
+	const int all = static_cast<int>(row.size());
+	if (none > all / 2)
+		++seen.black;
+	else if (mixed >= kStep && dark > all / 2)
+		++seen.between; // the blend of two pictures: only the host has such a frame
+	else if (light >= kBar - 4 && dark > all / 2)
+		++seen.pictures;
+	else
+		++seen.other;
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+	const std::string api = argc > 1 ? argv[1] : "d3d11";
+	const double seconds = argc > 2 ? std::atof(argv[2]) : 6.0;
+	const std::wstring folder = Folder(), record = folder + L"record.csv", log = folder + L"XeMFG-Standalone.log", hostLog = folder + L"host.log";
+	for (const auto& f : { record, log, hostLog })
+		DeleteFileW(f.c_str());
+	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", L"1");
+	SetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", record.c_str());
+	std::printf("== %s, %d-bit\n", api.c_str(), static_cast<int>(sizeof(void*) * 8u));
+
+	// For the host in this process, before anything makes a device
+	ComPtr<ID3D12Debug> debug;
+	if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))))
+		debug->EnableDebugLayer();
+
+	const HMODULE front = LoadLibraryW((folder + (sizeof(void*) == 8u ? L"XeMFG-Standalone64.asi" : L"XeMFG-Standalone32.asi")).c_str());
+	const auto ready = front ? reinterpret_cast<int (*)()>(GetProcAddress(front, "XeMFG_StandaloneReady")) : nullptr;
+	Check("the front loads and hooks", ready && ready() == 1, ready ? "" : "error " + std::to_string(GetLastError()));
+	if (!ready)
+		return 1;
+
+	WNDCLASSW wc{};
+	wc.lpfnWndProc = DefWindowProcW;
+	wc.hInstance = GetModuleHandleW(nullptr);
+	wc.lpszClassName = L"StandaloneTest";
+	RegisterClassW(&wc);
+	SetProcessDPIAware();
+	const HWND window = CreateWindowExW(WS_EX_TOPMOST, wc.lpszClassName, L"standalone_test", WS_POPUP | WS_VISIBLE, 40, 40, 640, 360, nullptr, nullptr, wc.hInstance, nullptr);
+	SetForegroundWindow(window);
+	std::unique_ptr<Game> game;
+	Game12* twelve = nullptr;
+	if (api == "d3d12")
+	{
+		auto g = std::make_unique<Game12>();
+		twelve = g.get();
+		game = std::move(g);
+	}
+	else if (api == "d3d11")
+		game = std::make_unique<Game11>();
+	if (!game || !window || !game->Start(window, 640u, 360u))
+	{
+		Check("the game starts", false, api);
+		return gFailed;
+	}
+
+	int n = 0, x = 0;
+	const auto play = [&](double ms, Seen* seen) {
+		const double until = Now() + ms;
+		bool ok = true;
+		double next = Now();
+		while (ok && Now() < until)
+		{
+			MSG m{};
+			while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE))
+			{
+				TranslateMessage(&m);
+				DispatchMessageW(&m);
+			}
+			x = (x + kStep) % static_cast<int>(game->width - kBar);
+			ok = game->Frame(x);
+			// About 30 pictures a second, 26 to 40 ms apart
+			next += 33.0 + static_cast<double>((n * 7919) % 15) - 7.0;
+			++n;
+			while (Now() < next)
+			{
+				if (seen)
+					Look(window, static_cast<int>(game->height), *seen);
+				Sleep(2);
+			}
+			if (Now() > next + 100.0)
+				next = Now();
+		}
+		return ok;
+	};
+
+	Seen first{};
+	Check("the game runs", play(2000.0, nullptr) && play(seconds * 1000.0, &first));
+	std::string text = Text(log), host = Text(hostLog);
+	Check("the host shows its frames", Count(text, "host: showing") >= 1u && Count(host, "host: showing") >= 1u);
+	std::vector<Shown> all = Record(record);
+	const auto generated = std::count_if(all.begin(), all.end(), [](const Shown& s) { return s.frame < s.frames; });
+	Check("every picture has a generated frame before it", generated > static_cast<int>(seconds * 20.0), std::to_string(generated) + " of " + std::to_string(all.size()) + " frames, " +
+		std::to_string(n) + " pictures");
+
+	// Pacing: the frames' distances against the game's
+	if (all.size() > 60u)
+	{
+		const auto uneven = [](const std::vector<double>& v) {
+			double mean = 0.0, off = 0.0;
+			for (double d : v)
+				mean += d;
+			mean /= static_cast<double>(v.size());
+			for (double d : v)
+				off += std::fabs(d - mean);
+			return off / static_cast<double>(v.size()) / mean * 100.0;
+		};
+		std::vector<double> shown, pictures;
+		double late = 0.0;
+		for (size_t i = 31u; i < all.size(); ++i)
+		{
+			shown.push_back(all[i].shown - all[i - 1u].shown);
+			late = (std::max)(late, all[i].shown - all[i].due);
+			if (all[i].frame == all[i].frames)
+				for (size_t k = i; k-- > 0u;)
+					if (all[k].frame == all[k].frames)
+					{
+						pictures.push_back(all[i].game - all[k].game);
+						break;
+					}
+		}
+		char detail[160];
+		std::snprintf(detail, sizeof(detail), "%.1f %% against %.1f %% of the game's, at most %.1f ms late", uneven(shown), uneven(pictures), late);
+		Check("frames are shown more evenly than the game's pictures", uneven(shown) < uneven(pictures), detail);
+	}
+	else
+		Check("frames are shown more evenly than the game's pictures", false, "too few frames");
+
+	const auto sees = [](const char* name, const Seen& s) {
+		const std::string detail = std::to_string(s.looks) + " looks: " + std::to_string(s.pictures) + " pictures, " + std::to_string(s.between) + " frames between, " +
+			std::to_string(s.black) + " black, " + std::to_string(s.other) + " else";
+		if (s.looks == 0 || s.black == s.looks)
+			NotRun(name, "the screen can't be read here (" + detail + ")");
+		else
+			Check(name, s.between * 10 > s.looks && (s.black + s.other) * 10 < s.looks, detail);
+	};
+	sees("the surface over the window has them", first);
+
+	// Another size
+	SetWindowPos(window, HWND_TOPMOST, 40, 40, 800, 450, SWP_SHOWWINDOW);
+	const bool resized = game->Resize(800u, 450u) && play(1500.0, nullptr);
+	const size_t before = Record(record).size();
+	Seen second{};
+	Check("it goes on after a new size", resized && play(2000.0, &second) && Record(record).size() > before + 60u && Count(Text(hostLog), "picture 800x450") == 1u,
+		std::to_string(Record(record).size() - before) + " frames");
+	sees("the surface has the new size", second);
+
+	// Fewer pixels than the window: FSR 1 fills it
+	const bool smaller = game->Resize(480u, 270u) && play(1500.0, nullptr);
+	Seen third{};
+	const size_t beforeUpscaled = Record(record).size();
+	Check("a smaller picture is scaled up", smaller && play(2000.0, &third) && Record(record).size() > beforeUpscaled + 60u, std::to_string(Record(record).size() - beforeUpscaled) + " frames");
+	if (third.looks && third.black < third.looks)
+		Check("the scaled picture fills the window", third.black * 10 < third.looks, std::to_string(third.black) + " of " + std::to_string(third.looks) + " looks black");
+	else
+		NotRun("the scaled picture fills the window", "the screen can't be read here");
+
+	// The keys
+	SetForegroundWindow(window);
+	play(100.0, nullptr);
+	if (GetForegroundWindow() == window)
+	{
+		const auto press = [&](WORD key) {
+			INPUT in{};
+			in.type = INPUT_KEYBOARD;
+			in.ki.wVk = key;
+			SendInput(1, &in, sizeof(in));
+			play(200.0, nullptr); // the host looks every 50 ms at the latest
+			in.ki.dwFlags = KEYEVENTF_KEYUP;
+			SendInput(1, &in, sizeof(in));
+			play(800.0, nullptr);
+		};
+		press(VK_END);
+		const size_t off = Record(record).size();
+		play(500.0, nullptr);
+		const size_t stillOff = Record(record).size();
+		press(VK_END);
+		play(500.0, nullptr);
+		Check("the key turns it off and on", off == stillOff && Record(record).size() > stillOff + 10u && Count(Text(hostLog), "turned off") == 1u);
+		press(VK_INSERT);
+		const bool opened = Count(Text(hostLog), "menu open") == 1u;
+		play(500.0, nullptr);
+		std::vector<DWORD> row;
+		int panel = 0;
+		if (Row(window, static_cast<int>(game->height) / 2, row))
+			for (const DWORD p : row)
+				panel += !Near(p, kDark, 6) && !Near(p, kLight, 6);
+		press(VK_INSERT);
+		Check("the menu opens and closes", opened && Count(Text(hostLog), "menu closed") == 1u, std::to_string(panel) + " of " + std::to_string(row.size()) + " pixels of a row aren't the game's");
+	}
+	else
+	{
+		NotRun("the key turns it off and on", "the window can't have the focus here");
+		NotRun("the menu opens and closes", "the window can't have the focus here");
+	}
+
+	if (twelve)
+	{
+		std::string message;
+		const int errors = twelve->Errors(message);
+		if (errors < 0)
+			NotRun("Direct3D 12's debug layer has nothing to say", "it isn't installed");
+		else
+			Check("Direct3D 12's debug layer has nothing to say", errors == 0, errors ? std::to_string(errors) + ", the first: " + message : "");
+	}
+	Check("nothing failed in the host", Count(Text(hostLog), "[error]") == 0u && Count(Text(log), "failed") == 0u);
+	std::printf("== %d failed\n", gFailed);
+	std::fflush(stdout);
+	game.reset();
+	DestroyWindow(window);
+	return gFailed;
+}
