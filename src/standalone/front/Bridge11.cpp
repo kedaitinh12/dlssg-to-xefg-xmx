@@ -85,6 +85,8 @@ void Bridge11::Close() noexcept
 
 void Bridge11::Give(uint64_t number) noexcept
 {
+	if (!ready)
+		return;
 	context->Signal(ready.Get(), number);
 	context->Flush();
 }

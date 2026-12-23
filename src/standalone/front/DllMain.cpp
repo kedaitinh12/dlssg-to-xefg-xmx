@@ -24,6 +24,7 @@ DWORD WINAPI Begin(void*)
 	}
 	// The quick ones first. A game that uses another API than these goes on as it would
 	InstallOpenGlFront();
+	InstallVulkanFront();
 	InstallD3d9Front();
 	InstallDxgiFront();
 	return 0u;

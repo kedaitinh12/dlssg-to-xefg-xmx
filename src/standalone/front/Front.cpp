@@ -300,17 +300,21 @@ bool Front::StartHost() noexcept
 	return true;
 }
 
-bool Front::Mine(const void* who, uint32_t width, uint32_t height) noexcept
+bool Front::Mine(const void* who, Api api, HWND window, uint32_t width, uint32_t height) noexcept
 {
 	std::scoped_lock lock(mutex);
 	const uint64_t pixels = static_cast<uint64_t>(width) * height;
 	const int64_t now = Now();
 	if (source != who)
 	{
-		if (source && pixels <= sourcePixels && now - sourceAt < TicksPerSecond() * 2) // one that shows nothing any more has left
+		// The game has made itself a new one. Of the same API: a driver can show OpenGL's and Vulkan's pictures through DXGI, which isn't one
+		const bool successor = api == sourceApi && window == sourceWindow;
+		if (source && !successor && pixels <= sourcePixels && now - sourceAt < TicksPerSecond() * 2) // one that shows nothing any more has left
 			return false;
 		LeaveLocked();
 		source = who;
+		sourceApi = api;
+		sourceWindow = window;
 	}
 	sourcePixels = pixels;
 	sourceAt = now;

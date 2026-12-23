@@ -8,6 +8,9 @@
 // the jitter through) and the lead, how long after the beat the first frame of a group is ready at worst lately. A group starts at beat +
 // lead and its frames are a period / frames apart. FSR 3's frame pacing works from a moving average and a safety margin as well, and
 // Delta-FG and MFG-Unlocker follow the game's beat; this is written from the idea.
+//
+// The gains were chosen on made-up games: jitter around a steady beat, long and short frames in turn, hitches, and frame rates that change.
+// Pictures that come now early, now late are jitter and hardly move the beat. Several on the same side are a change, which it follows faster.
 
 #include <algorithm>
 #include <array>
@@ -53,6 +56,7 @@ public:
 			period = known > 0.0 ? known : static_cast<double>(second) / 60.0;
 			beat = static_cast<double>(at);
 			lead = static_cast<double>(ready - at) + Margin();
+			side = spread = 0.0;
 			plan.restarted = true;
 			return Finish(plan, ready, frames);
 		}
@@ -67,10 +71,15 @@ public:
 		{
 			beat = static_cast<double>(at); // a hitch, or a frame rate that changed at once
 			lead = static_cast<double>(ready - at) + Margin();
+			side = spread = 0.0;
 			plan.restarted = true;
 			return Finish(plan, ready, frames);
 		}
-		beat += off * kBeatGain;
+		side += (off - side) * kSideGain;
+		spread += ((off < 0.0 ? -off : off) - spread) * kSideGain;
+		const double same = spread > 0.0 ? (std::min)((side < 0.0 ? -side : side) / spread, 1.0) : 0.0; // 0: both sides alike, 1: all on one
+		beat += off * (kBeatGain + (kBeatGainChange - kBeatGain) * same * same);
+		period += off * kPeriodGain;
 
 		// The lead goes up at once and comes down slowly: a frame that isn't ready in time is worse than one that waits
 		const double needed = static_cast<double>(ready) - beat + Margin();
@@ -86,7 +95,11 @@ public:
 private:
 	static constexpr double kPauseSeconds = 0.25;
 	static constexpr double kLost = 0.6;
-	static constexpr double kBeatGain = 0.10;
+	static constexpr double kBeatGain = 0.03;
+	static constexpr double kBeatGainChange = 0.20;
+	static constexpr double kSideGain = 0.15;
+	static constexpr double kPeriodGain = 0.01;
+	static constexpr double kMedianGain = 0.03;
 	static constexpr double kLeadUp = 0.7;
 	static constexpr double kLeadDown = 0.015;
 
@@ -122,7 +135,7 @@ private:
 			intervals = static_cast<uint32_t>(history.size());
 			return;
 		}
-		period += (median - period) * 0.2;
+		period += (median - period) * kMedianGain;
 	}
 
 	GroupPlan Finish(GroupPlan plan, int64_t ready, uint32_t frames) noexcept
@@ -144,6 +157,7 @@ private:
 	uint32_t intervals = 0u;
 	int64_t lastAt = 0, lastFrame = 0;
 	double period = 0.0, beat = 0.0, lead = 0.0;
+	double side = 0.0, spread = 0.0; // of the pictures against the beat, lately: the mean and the mean distance
 	std::array<double, 7> history{};
 };
 

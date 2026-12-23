@@ -1,0 +1,68 @@
+# XeMFG standalone
+
+Frame generation with XeFG in games that have none, without OptiScaler. It takes the finished picture where the game shows it, estimates the
+motion between two pictures, and shows the frames between them on a surface over the game's window, at even times.
+
+**State:** first version. It has run on Microsoft's software renderer with a small test program only. It has not been run on a real graphics
+card or in a real game yet. Keep a copy of your saves and don't use it online.
+
+## What it needs
+
+- Windows 10 2004 or later, a graphics card with Direct3D 12
+- `libxess_fg.dll` 1.3.1 or later from Intel's XeSS SDK 3.0.2 or later (OptiScaler's package has one, too)
+- An ASI loader, for example [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader): 64-bit for a 64-bit game, 32-bit for a
+  32-bit one
+- A game **without anti-cheat**. It stays off where it finds one
+
+| API | How the picture gets to XeFG |
+| --- | --- |
+| Direct3D 11, 12 | copied on the graphics card |
+| Direct3D 10 | copied on the graphics card |
+| Direct3D 9 | on the graphics card for Direct3D 9Ex games, through system memory for the others (costs some time per picture) |
+| OpenGL | on the graphics card with WGL_NV_DX_interop2, else through system memory |
+| Vulkan | copied on the graphics card. The driver needs VK_KHR_external_memory_win32 |
+
+Direct3D 8 and older need a wrapper to a newer API (d3d8to9, dgVoodoo 2). DXVK games count as Vulkan.
+
+## Install
+
+Everything goes next to the game's `.exe` (in Unreal games that is the one in `Binaries\Win64`):
+
+1. The ASI loader, under a name that the game loads (`dinput8.dll`, `version.dll`, `winmm.dll` ...).
+2. From this package's `standalone` folder: `XeMFG-Standalone.ini`, and
+   - 64-bit game: `XeMFG-Standalone64.asi`
+   - 32-bit game: `XeMFG-Standalone32.asi` and `XeMFG-Host.exe`
+3. This package's folder `custom` with what is in it.
+4. `libxess_fg.dll`.
+
+Do not install it beside OptiScaler for the same game: OptiScaler does the frame generation there with the same dll, and the standalone turns
+itself off.
+
+## Use
+
+- **End** turns generated frames on and off. **Insert** opens the menu: number of frames, limit to the display, upscaling, and the same settings
+  as this mod's tab in OptiScaler.
+- Play in **borderless or windowed** mode. Exclusive fullscreen of Direct3D games is turned into a borderless window (`Borderless=1`), choose
+  the desktop's resolution in the game then.
+- With `Upscale=1` a game that runs at a lower resolution than its window is scaled up with FSR 1.
+- Turn off other overlays for the first try (RTSS, Steam, Discord, ReShade), and add them back one at a time.
+
+If the game doesn't get to its first picture, the next start goes without the standalone. `Enabled=0` in the ini turns it off for good; removing
+the `.asi` removes it.
+
+## What to report
+
+Game, its API, 32 or 64-bit, graphics card and driver, base frame rate and what is shown, and these files from the game's folder:
+
+- `XeMFG-Standalone.log`
+- the mod's own log (`dlssg_to_xefg*.log`)
+
+For stutter, start the game with the environment variable `XEMFG_STANDALONE_RECORD=C:\temp\record.csv` and send that file, too: it has the times
+of every frame.
+
+## Known limits
+
+- The interface is part of the picture, so it is interpolated with it.
+- No depth and no motion vectors from the game yet: thin and fast things are where artefacts show.
+- It adds latency: about half a frame of the game and the time to make the frames.
+- Direct3D 12: the `.asi` has to be loaded before the game makes its swap chain. Vulkan: before it makes its device.

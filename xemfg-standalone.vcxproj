@@ -37,6 +37,7 @@
     <TargetName Condition="'$(Platform)'=='x64'">XeMFG-Standalone64</TargetName>
     <TargetName Condition="'$(Platform)'=='Win32'">XeMFG-Standalone32</TargetName>
     <TargetExt>.asi</TargetExt>
+    <VulkanIncludeDir Condition="'$(VulkanIncludeDir)' == '' and '$(VULKAN_SDK)' != ''">$(VULKAN_SDK)\Include</VulkanIncludeDir>
     <OutDir>$(SolutionDir)bin\$(Configuration)\</OutDir>
     <IntDir>$(SolutionDir)obj\standalone\$(Platform)\$(Configuration)\</IntDir>
   </PropertyGroup>
@@ -48,6 +49,8 @@
       <ConformanceMode>true</ConformanceMode>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <!-- Without the headers it is built without Vulkan. See dlssg-to-xefg.vcxproj -->
+      <AdditionalIncludeDirectories Condition="'$(VulkanIncludeDir)' != ''">$(VulkanIncludeDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreadedDebug</RuntimeLibrary>
       <RuntimeLibrary Condition="'$(Configuration)'=='Release'">MultiThreaded</RuntimeLibrary>
       <FunctionLevelLinking Condition="'$(Configuration)'=='Release'">true</FunctionLevelLinking>
@@ -70,6 +73,7 @@
     <ClCompile Include="src\standalone\front\Front.cpp" />
     <ClCompile Include="src\standalone\front\Input.cpp" />
     <ClCompile Include="src\standalone\front\OpenGlFront.cpp" />
+    <ClCompile Include="src\standalone\front\VulkanFront.cpp" />
     <ClCompile Include="third_party\minhook\src\buffer.c" />
     <ClCompile Include="third_party\minhook\src\hook.c" />
     <ClCompile Include="third_party\minhook\src\trampoline.c" />

@@ -676,11 +676,13 @@ int main(int argc, char** argv)
 			DispatchMessageW(&m);
 		}
 		static double next = Now();
+		static uint32_t random = 1u;
+		random = random * 1664525u + 1013904223u;
 		x = (x + kStep) % static_cast<int>(game->width - kBar);
 		if (!game->Frame(x))
 			return false;
 		// The pictures come up to a fifth of the period too early or too late
-		const double start = Now(), wait = period * (1.0 + 0.2 * (static_cast<double>((n * 7919) % 15) - 7.0) / 7.0);
+		const double start = Now(), wait = period * (1.0 + 0.2 * (static_cast<double>((random >> 16) % 15u) - 7.0) / 7.0);
 		next = (std::max)(next + wait, start);
 		if (next > start + 2.0 * period)
 			next = start + wait;

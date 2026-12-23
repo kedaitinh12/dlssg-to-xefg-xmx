@@ -74,6 +74,10 @@ jobs:
             throw "The dll was built without the Vulkan runtime, see the 'Vulkan runtime' line of the build log"
           }
 
+          # The standalone's part in a 32-bit game. The solution has the 64-bit ones
+          msbuild xemfg-standalone.vcxproj -p:Configuration=Release -p:Platform=Win32 -m "-p:VulkanIncludeDir=${{ steps.vulkan.outputs.include }}" -nologo -v:minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       # msbuild already runs the project's GenerateXeFgPrograms target. Run the generator again so a build that
       # skipped it still leaves the pinned programs and tensor-core fatbin; it is a no-op when current.
       - name: Generate XeFG MFG programs
@@ -1039,6 +1043,14 @@ jobs:
           }
           Copy-Item bin\Release\xefg_mfg_programs\* $programs -Recurse
 
+          # Frame generation without OptiScaler goes into the game's folder, so it has one of its own here
+          $alone = (New-Item -ItemType Directory -Path staging\standalone -Force).FullName
+          foreach ($file in "bin\Release\XeMFG-Standalone64.asi", "bin\Release\XeMFG-Standalone32.asi", "bin\Release\XeMFG-Host.exe",
+              "src\standalone\XeMFG-Standalone.ini", "docs\STANDALONE.md") {
+            if (-not (Test-Path $file)) { throw "The standalone is incomplete: $file" }
+            Copy-Item $file $alone
+          }
+
           if ($env:GITHUB_REF -in @('refs/heads/test/wmma-pf0-ab','refs/heads/test/o1a-overlap')) {
             . ./tools/Sha256Helper.ps1
             Copy-Item tools/dlssg_to_xefg_ab.txt.example $dlssg
@@ -1059,6 +1071,8 @@ jobs:
           Copy-Item NOTICE.md $dlssg
           Copy-Item src\vulkan\LICENSE-MFG-Unlocker.txt $dlssg
           Copy-Item third_party\minhook\LICENSE.txt (Join-Path $dlssg "LICENSE-MinHook.txt")
+          Copy-Item third_party\fsr1\LICENSE.txt (Join-Path $dlssg "LICENSE-FSR1.txt")
+          Copy-Item third_party\imgui\LICENSE.txt (Join-Path $dlssg "LICENSE-DearImGui.txt")
 
           foreach ($name in "programs.tsv", "LICENSE", "xefg_cuda_layers.fatbin") {
             if (-not (Test-Path (Join-Path $programs $name))) { throw "$name is missing from the XeFG MFG program set" }
@@ -1172,6 +1186,9 @@ jobs:
           $requiredBins = @(
             "bin\Release\dlssg_to_xefg_intel_is_better.dll",
             "bin\Release\dlssg_to_xefg_loader.asi",
+            "bin\Release\XeMFG-Standalone64.asi",
+            "bin\Release\XeMFG-Standalone32.asi",
+            "bin\Release\XeMFG-Host.exe",
             "bin\Release\xefg_extract\xefg_graph_probe.exe",
             "bin\Release\xefg_extract\xefg_layer_bench.exe",
             "bin\Release\unet_chain_verify\xefg_unet_chain_verify.exe"

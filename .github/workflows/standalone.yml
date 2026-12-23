@@ -44,6 +44,10 @@ jobs:
       - uses: actions/checkout@v5
       - uses: microsoft/setup-msbuild@v3
 
+      - name: Vulkan headers
+        id: vulkan
+        uses: ./.github/actions/vulkan-headers
+
       - name: Build
         shell: pwsh
         run: |
@@ -52,7 +56,7 @@ jobs:
               @('tests\standalone\host.vcxproj', 'x64'),
               @('tests\standalone\standalone_test.vcxproj', 'x64'), @('tests\standalone\standalone_test.vcxproj', 'Win32'))) {
             Write-Host "=== $($build[0]) $($build[1])"
-            msbuild $build[0] -p:Configuration=Release "-p:Platform=$($build[1])" -m -nologo -v:minimal '-clp:NoSummary;ForceNoAlign'
+            msbuild $build[0] -p:Configuration=Release "-p:Platform=$($build[1])" "-p:VulkanIncludeDir=${{ steps.vulkan.outputs.include }}" -m -nologo -v:minimal '-clp:NoSummary;ForceNoAlign'
             if ($LASTEXITCODE -ne 0) { $failed = $true }
           }
           if ($failed) { throw "A build failed" }

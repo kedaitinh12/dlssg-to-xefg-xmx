@@ -59,7 +59,7 @@ public:
 
 	// Whether this one's pictures are taken: a swap chain, a device or a window that shows one of this size now, only compared. The one with
 	// the most pixels is the game, so a launcher's or a tool's window stays as it is
-	bool Mine(const void* who, uint32_t width, uint32_t height) noexcept;
+	bool Mine(const void* who, Api api, HWND window, uint32_t width, uint32_t height) noexcept;
 	bool IsMine(const void* who) const noexcept { return source.load(std::memory_order_acquire) == who; }
 
 	// In the game's call that shows a picture, before it goes through. taken: the value of the fence that was opened, 0 without one.
@@ -114,6 +114,8 @@ private:
 	LONG fitted[4]{}; // the window's and the surface's size that the visual was scaled for
 
 	std::atomic<const void*> source{ nullptr };
+	Api sourceApi = Api::None;
+	HWND sourceWindow = nullptr;
 	uint64_t sourcePixels = 0u;
 	int64_t sourceAt = 0;
 
@@ -133,5 +135,6 @@ bool KeepShared(HWND window) noexcept; // true: the window has another size soon
 void InstallD3d9Front() noexcept;
 void InstallDxgiFront() noexcept; // Direct3D 10, 11 and 12
 void InstallOpenGlFront() noexcept;
+void InstallVulkanFront() noexcept;
 
 } // namespace xemfg_standalone

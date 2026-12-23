@@ -26,10 +26,9 @@ public:
 
 	bool Copy(ID3D11Texture2D* from, uint32_t slot, uint64_t number) noexcept;
 	bool Write(const void* rows, uint32_t pitch, uint32_t slot, uint64_t number) noexcept;
+	void Give(uint64_t number) noexcept; // the picture is in its slot
 
 private:
-	void Give(uint64_t number) noexcept;
-
 	LUID luid{};
 	Microsoft::WRL::ComPtr<ID3D11Device> device;
 	Microsoft::WRL::ComPtr<ID3D11DeviceContext4> context;

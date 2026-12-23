@@ -301,16 +301,16 @@ void OnPresent(IDXGISwapChain* chain) noexcept
 	if (owner != GetCurrentProcessId())
 		return;
 
-	if (!front.Mine(chain, d.BufferDesc.Width, d.BufferDesc.Height))
-		return;
-
 	ComPtr<ID3D10Device> d10;
 	ComPtr<ID3D11Device> d11;
 	ComPtr<ID3D12Device> d12;
 	ComPtr<ID3D12CommandQueue> queue;
 	LUID adapter{};
-	if (SUCCEEDED(chain->GetDevice(IID_PPV_ARGS(&d11))) || SUCCEEDED(chain->GetDevice(IID_PPV_ARGS(&d10))))
+	ComPtr<ID3D11Texture2D> eleven;
+	// Windows' Direct3D 10 device has Direct3D 11's interface as well, its buffers haven't
+	if (SUCCEEDED(chain->GetBuffer(0, IID_PPV_ARGS(&eleven))) ? SUCCEEDED(chain->GetDevice(IID_PPV_ARGS(&d11))) : SUCCEEDED(chain->GetDevice(IID_PPV_ARGS(&d10))))
 	{
+		eleven.Reset();
 		ComPtr<IDXGIDevice> dx;
 		ComPtr<IDXGIAdapter> a;
 		DXGI_ADAPTER_DESC ad{};
@@ -337,6 +337,8 @@ void OnPresent(IDXGISwapChain* chain) noexcept
 		}
 	}
 	else
+		return;
+	if (!front.Mine(chain, d10 ? Api::D3D10 : d11 ? Api::D3D11 : Api::D3D12, d.OutputWindow, d.BufferDesc.Width, d.BufferDesc.Height))
 		return;
 
 	Picture p{};

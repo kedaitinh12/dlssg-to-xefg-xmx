@@ -324,7 +324,7 @@ void OnPresent(IDirect3DDevice9* device, IDirect3DSwapChain9* chain, const RECT*
 	DWORD owner = 0;
 	GetWindowThreadProcessId(p.window, &owner);
 	if (!p.window || p.width < 320u || p.height < 200u || p.width > d.Width || p.height > d.Height || owner != GetCurrentProcessId() ||
-		!front.Mine(device, p.width, p.height))
+		!front.Mine(device, p.api, p.window, p.width, p.height))
 		return;
 
 	std::scoped_lock lock(gMutex);

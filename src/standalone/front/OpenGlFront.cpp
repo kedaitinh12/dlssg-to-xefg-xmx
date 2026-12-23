@@ -405,7 +405,7 @@ void OnSwap(HDC dc) noexcept
 	if (!window || !GetClientRect(window, &client) || client.right < 320 || client.bottom < 200)
 		return;
 	GetWindowThreadProcessId(window, &owner);
-	if (owner != GetCurrentProcessId() || !front.Mine(window, static_cast<uint32_t>(client.right), static_cast<uint32_t>(client.bottom)))
+	if (owner != GetCurrentProcessId() || !front.Mine(window, Api::OpenGL, window, static_cast<uint32_t>(client.right), static_cast<uint32_t>(client.bottom)))
 		return;
 	if (front.Borderless() && KeepShared(window))
 		return; // it has another size with the next picture
