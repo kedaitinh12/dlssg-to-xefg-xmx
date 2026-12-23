@@ -77,6 +77,7 @@ int main(int argc, char**)
 	const Case cases[] = {
 		{ 60, 0.00, 3.0, 0.0, 2 }, { 60, 0.03, 3.0, 0.3, 2 }, { 60, 0.08, 4.0, 0.5, 4 }, { 45, 0.10, 5.0, 0.8, 4 },
 		{ 30, 0.05, 6.0, 1.0, 4 }, { 120, 0.05, 2.0, 0.2, 2 }, { 40, 0.12, 6.0, 1.0, 6 }, { 90, 0.02, 3.0, 0.2, 3 },
+		{ 60, 0.18, 4.0, 0.5, 2 }, { 15, 0.20, 45.0, 1.5, 2 }, // as uneven as standalone_test's game on a busy machine
 	};
 	for (const Case& c : cases)
 		for (uint32_t seed = 1; seed <= 5; ++seed)
@@ -93,7 +94,7 @@ int main(int argc, char**)
 				CHECK(r.waitMs < 0.6);
 				continue;
 			}
-			CHECK(r.unevenPercent < r.naivePercent * 0.55);
+			CHECK(r.unevenPercent < r.naivePercent * (c.jitter < 0.15 ? 0.55 : 0.7));
 			// It has to wait for the pictures that come late, not much longer
 			CHECK(r.waitMs < 1000.0 / c.fps * (c.jitter * 2.6 + 0.02) + c.gpuSpreadMs * 2.5 + 0.6);
 		}
