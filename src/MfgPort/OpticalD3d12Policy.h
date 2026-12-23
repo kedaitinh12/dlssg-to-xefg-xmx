@@ -120,13 +120,41 @@ namespace OpticalD3d12Policy
 		out64[61] = OpticalMapRows(w[13]);
 	}
 
-	// Spec §2.3 & §4.5: 256-byte (64-word) CBV for D12ComposeMap / D12ComposeQuads.
+	// Spec §2.3 & §4.5 (and DX12 r2 §2.4): 256-byte (64-word) CBV for D12ComposeMap / D12ComposeQuads / D12SharpQuads.
+	// Words 18..19 hold cols row stride (w[16] + 1) and rows (w[17]); words 62..63 hold tilesX/tilesY.
 	inline void PackD3d12ComposeMapCbv(const uint32_t c[18], const uint32_t w[51], uint32_t out64[64]) noexcept
 	{
 		std::memset(out64, 0, 64u * sizeof(uint32_t));
 		VulkanPolicy::PackOpticalComposeMapConstants(c, w, out64);
+		out64[18] = w[16] + 1u;
+		out64[19] = w[17];
 		out64[60] = OpticalMapStride(w[12]);
 		out64[61] = OpticalMapRows(w[13]);
+		out64[62] = (c[14] + 15u) / 16u;
+		out64[63] = (c[15] + 15u) / 16u;
+	}
+
+	// DX12 r2 §4.2: 2D dispatch groups and 12-DWORD root constants for D12SplatClear (1024 B/group).
+	inline void PackD3d12SplatClearConstants(
+		uint64_t clearBytes,
+		uint32_t& outGx,
+		uint32_t& outGy,
+		uint32_t out12[12]) noexcept
+	{
+		std::memset(out12, 0, 12u * sizeof(uint32_t));
+		if (clearBytes == 0ull)
+		{
+			outGx = 0u;
+			outGy = 0u;
+			return;
+		}
+		const uint64_t totalGroups = (clearBytes + 1023ull) / 1024ull;
+		const uint32_t gx = (totalGroups > 32768ull) ? 32768u : static_cast<uint32_t>(totalGroups);
+		const uint32_t gy = static_cast<uint32_t>((totalGroups + gx - 1ull) / gx);
+		outGx = gx;
+		outGy = gy;
+		out12[0] = static_cast<uint32_t>(clearBytes / 4ull);
+		out12[1] = gx;
 	}
 
 	struct RootConstWordTracker
@@ -224,18 +252,51 @@ namespace OpticalD3d12Policy
 		bool operator!=(const DispatchArgs& o) const noexcept { return !(*this == o); }
 	};
 
+	// DX12 r2 §3.1: 11 dispatch triplets (132 bytes) per ring slot in exact order.
+	enum class SlotTriplet : uint32_t
+	{
+		ClearStock = 0,
+		ClearCols = 1,
+		SplatStock = 2,
+		SplatCols = 3,
+		Map = 4,
+		Mask = 5,
+		Grow = 6,
+		WarpNew = 7,
+		Layer = 8,
+		Tiles = 9,
+		WarpOld = 10,
+		Count = 11,
+	};
+
+	inline constexpr uint32_t kSlotTripletCount = static_cast<uint32_t>(SlotTriplet::Count);
+	inline constexpr uint32_t kSlotArgsBytes = kSlotTripletCount * 12u; // 132 bytes
+
+	inline constexpr uint32_t SlotTripletByteOffset(SlotTriplet t) noexcept
+	{
+		return static_cast<uint32_t>(t) * 12u;
+	}
+
 	struct SlotState
 	{
+		DispatchArgs clearStock{};
+		DispatchArgs clearCols{};
+		DispatchArgs splatStock{};
+		DispatchArgs splatCols{};
 		DispatchArgs map{};
+		DispatchArgs mask{};
+		DispatchArgs grow{};
 		DispatchArgs warpNew{};
+		DispatchArgs layer{};
+		DispatchArgs tiles{};
 		DispatchArgs warpOld{};
+		bool bothMode = false;
 		bool inUse = false;
 		bool pendingFence = false;
 		uint64_t retireFence = 0;
 	};
 
-	// Spec §4.2: 128-slot ring, reused oldest first. The runtime passes a counter of Execute calls as the fence, so a
-	// slot comes back 128 warps later at the earliest: over 20 real frames at 6x.
+	// Spec §4.2 & DX12 r2 §3.1: 128-slot ring, 11 triplets (132 B) per slot, reused oldest first.
 	class SlotRing
 	{
 	public:
@@ -256,12 +317,10 @@ namespace OpticalD3d12Policy
 				const bool freeNow = !s.inUse || (!s.pendingFence && s.retireFence <= completedFence);
 				if (freeNow)
 				{
+					s = {};
 					s.inUse = true;
 					s.pendingFence = true;
 					s.retireFence = 0;
-					s.map = {};
-					s.warpNew = {};
-					s.warpOld = {};
 					cursor_ = (idx + 1u) % kSlots;
 					outSlot = idx;
 					return true;
@@ -270,11 +329,54 @@ namespace OpticalD3d12Policy
 			return false;
 		}
 
+		void WriteClearInitial(uint32_t idx, DispatchArgs clearStockArgs) noexcept
+		{
+			if (idx >= kSlots) return;
+			slots_[idx].clearStock = clearStockArgs;
+			slots_[idx].clearCols = {0u, 0u, 0u};
+		}
+
+		void WriteSplatInitial(uint32_t idx, DispatchArgs splatStockArgs) noexcept
+		{
+			if (idx >= kSlots) return;
+			slots_[idx].splatStock = splatStockArgs;
+			slots_[idx].splatCols = {0u, 0u, 0u};
+		}
+
+		void CommitColumns(uint32_t idx, DispatchArgs clearColsArgs, DispatchArgs splatColsArgs) noexcept
+		{
+			if (idx >= kSlots) return;
+			slots_[idx].clearStock = {0u, 0u, 0u};
+			slots_[idx].clearCols = clearColsArgs;
+			slots_[idx].splatStock = {0u, 0u, 0u};
+			slots_[idx].splatCols = splatColsArgs;
+			slots_[idx].bothMode = false;
+		}
+
+		void SetColumnsBoth(
+			uint32_t idx,
+			DispatchArgs clearStockArgs,
+			DispatchArgs clearColsArgs,
+			DispatchArgs splatStockArgs,
+			DispatchArgs splatColsArgs) noexcept
+		{
+			if (idx >= kSlots) return;
+			slots_[idx].clearStock = clearStockArgs;
+			slots_[idx].clearCols = clearColsArgs;
+			slots_[idx].splatStock = splatStockArgs;
+			slots_[idx].splatCols = splatColsArgs;
+			slots_[idx].bothMode = true;
+		}
+
 		void WriteInitial(uint32_t idx, DispatchArgs oldArgs) noexcept
 		{
 			if (idx >= kSlots) return;
 			slots_[idx].map = {0u, 0u, 0u};
+			slots_[idx].mask = {0u, 0u, 0u};
+			slots_[idx].grow = {0u, 0u, 0u};
 			slots_[idx].warpNew = {0u, 0u, 0u};
+			slots_[idx].layer = {0u, 0u, 0u};
+			slots_[idx].tiles = {0u, 0u, 0u};
 			slots_[idx].warpOld = oldArgs;
 		}
 
@@ -300,14 +402,52 @@ namespace OpticalD3d12Policy
 
 		const SlotState& Slot(uint32_t idx) const noexcept { return slots_[idx]; }
 
-		// Invariant helper for fuzz testing: every in-use slot has either (old=real, new=0) or (old=0, new=real).
+		// DX12 r2 §3.1 invariant: for every recorded stock/new pair, exactly one side is non-zero
+		// (except when bothMode is set per §3.3), and recorded groups stay on the same side.
 		bool SlotHasValidForm(uint32_t idx) const noexcept
 		{
 			const auto& s = slots_[idx];
 			if (!s.inUse) return true;
-			const bool oldForm = !s.warpOld.IsZero() && s.map.IsZero() && s.warpNew.IsZero();
-			const bool newForm = s.warpOld.IsZero() && !s.map.IsZero() && !s.warpNew.IsZero();
-			return oldForm || newForm;
+
+			const bool hasClear = !s.clearStock.IsZero() || !s.clearCols.IsZero();
+			const bool hasSplat = !s.splatStock.IsZero() || !s.splatCols.IsZero();
+			const bool hasWarp = !s.warpOld.IsZero() || !s.map.IsZero() || !s.warpNew.IsZero();
+			if (!hasClear && !hasSplat && !hasWarp)
+				return false;
+
+			if (hasClear)
+			{
+				const bool bothClear = !s.clearStock.IsZero() && !s.clearCols.IsZero();
+				if (bothClear && !s.bothMode) return false;
+			}
+			if (hasSplat)
+			{
+				const bool bothSplat = !s.splatStock.IsZero() && !s.splatCols.IsZero();
+				if (bothSplat && !s.bothMode) return false;
+			}
+			if (hasWarp)
+			{
+				const bool oldWarp = !s.warpOld.IsZero() && s.map.IsZero() && s.warpNew.IsZero();
+				const bool newWarp = s.warpOld.IsZero() && !s.map.IsZero() && !s.warpNew.IsZero();
+				if (!oldWarp && !newWarp) return false;
+			}
+
+			if (!s.bothMode)
+			{
+				if (hasClear && hasSplat)
+				{
+					const bool clearNew = !s.clearCols.IsZero();
+					const bool splatNew = !s.splatCols.IsZero();
+					if (clearNew != splatNew) return false;
+				}
+				if (hasSplat && !s.splatCols.IsZero())
+				{
+					// Column splat committed without warp committed to new side is invalid.
+					if (!hasWarp || !s.warpOld.IsZero() || s.map.IsZero())
+						return false;
+				}
+			}
+			return true;
 		}
 
 	private:
@@ -383,7 +523,8 @@ namespace OpticalD3d12Policy
 			const VulkanPolicy::OpticalMotionMapInputs& mapIn,
 			uint64_t completedFence,
 			bool compiling,
-			bool sourceAliased) noexcept
+			bool sourceAliased,
+			uint32_t preAcquiredSlot = ~0u) noexcept
 		{
 			WarpAction act{};
 			if (!inExecute_)
@@ -449,12 +590,15 @@ namespace OpticalD3d12Policy
 				return act;
 			}
 
-			uint32_t slot = 0;
-			if (!ring_.Acquire(completedFence, slot))
+			uint32_t slot = preAcquiredSlot;
+			if (slot >= SlotRing::kSlots)
 			{
-				lastReason_ = "ring_full";
-				act.skipReason = "ring_full";
-				return act;
+				if (!ring_.Acquire(completedFence, slot))
+				{
+					lastReason_ = "ring_full";
+					act.skipReason = "ring_full";
+					return act;
+				}
 			}
 
 			uint32_t mapGx = 0, mapGy = 0;
@@ -659,6 +803,7 @@ namespace OpticalD3d12Policy
 		uint64_t HdrCount() const noexcept { return hdrCount_; }
 		const char* LastReason() const noexcept { return lastReason_; }
 		const SlotRing& Ring() const noexcept { return ring_; }
+		SlotRing& MutableRing() noexcept { return ring_; }
 
 	private:
 		bool IsSourceResource(uint64_t r) const noexcept
