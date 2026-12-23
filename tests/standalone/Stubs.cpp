@@ -8,6 +8,7 @@
 #include "../../src/optiscaler_plugin.h"
 
 #include <Windows.h>
+#include <share.h>
 
 #include <cstdio>
 #include <mutex>
@@ -47,9 +48,7 @@ void Write(std::string_view level, std::string_view message)
 {
 	std::scoped_lock lock(gMutex);
 	static std::FILE* file = [] {
-		std::FILE* f = nullptr;
-		_wfopen_s(&f, (Folder() + L"host.log").c_str(), L"w");
-		return f;
+		return _wfsopen((Folder() + L"host.log").c_str(), L"w", _SH_DENYWR); // the test reads it meanwhile
 	}();
 	if (!file)
 		return;

@@ -5,7 +5,7 @@
 // way there and back: hooks, shared textures, the host in the game or in its own process, the pacer, the surface over the window, the menu.
 //
 // Windows' own WARP can crash in its shader compiler on the optical flow (OptiScaler-F5's nr_flow_motion_fill_gpu.cpp saw it too), so a
-// newer one is used when there is one: warp\x64 and warp\x86 beside this, from the NuGet package Microsoft.Direct3D.WARP.
+// newer one is used when there is one: warp\x64 and warp\win32 beside this, from the NuGet package Microsoft.Direct3D.WARP.
 //
 //   standalone_test64.exe <d3d11|d3d12> [seconds]      next to the standalone's files
 //
@@ -425,7 +425,7 @@ int main(int argc, char** argv)
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", L"1");
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", record.c_str());
 	std::printf("== %s, %d-bit\n", api.c_str(), static_cast<int>(sizeof(void*) * 8u));
-	std::printf("WARP: %s\n", LoadLibraryW((folder + (sizeof(void*) == 8u ? L"warp\\x64\\d3d10warp.dll" : L"warp\\x86\\d3d10warp.dll")).c_str()) ? "the package's" : "Windows' own");
+	std::printf("WARP: %s\n", LoadLibraryW((folder + (sizeof(void*) == 8u ? L"warp\\x64\\d3d10warp.dll" : L"warp\\win32\\d3d10warp.dll")).c_str()) ? "the package's" : "Windows' own");
 
 	// For the host in this process, before anything makes a device
 	ComPtr<ID3D12Debug> debug;
@@ -444,7 +444,7 @@ int main(int argc, char** argv)
 	wc.lpszClassName = L"StandaloneTest";
 	RegisterClassW(&wc);
 	SetProcessDPIAware();
-	const HWND window = CreateWindowExW(WS_EX_TOPMOST, wc.lpszClassName, L"standalone_test", WS_POPUP | WS_VISIBLE, 40, 40, 640, 360, nullptr, nullptr, wc.hInstance, nullptr);
+	const HWND window = CreateWindowExW(WS_EX_TOPMOST, wc.lpszClassName, L"standalone_test", WS_POPUP | WS_VISIBLE, 40, 40, 480, 270, nullptr, nullptr, wc.hInstance, nullptr);
 	SetForegroundWindow(window);
 	std::unique_ptr<Game> game;
 	Game12* twelve = nullptr;
@@ -456,53 +456,101 @@ int main(int argc, char** argv)
 	}
 	else if (api == "d3d11")
 		game = std::make_unique<Game11>();
-	if (!game || !window || !game->Start(window, 640u, 360u))
+	if (!game || !window || !game->Start(window, 480u, 270u))
 	{
 		Check("the game starts", false, api);
 		return gFailed;
 	}
 
+	// How fast the host is on WARP depends on the machine. So the game first goes on until frames come, then as slow as the host needs it
 	int n = 0, x = 0;
-	const auto play = [&](double ms, Seen* seen) {
-		const double until = Now() + ms;
-		bool ok = true;
-		double next = Now();
-		while (ok && Now() < until)
+	double period = 33.0;
+	const auto frame = [&](Seen* seen) {
+		MSG m{};
+		while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE))
 		{
-			MSG m{};
-			while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE))
-			{
-				TranslateMessage(&m);
-				DispatchMessageW(&m);
-			}
-			x = (x + kStep) % static_cast<int>(game->width - kBar);
-			ok = game->Frame(x);
-			// About 30 pictures a second, 26 to 40 ms apart
-			next += 33.0 + static_cast<double>((n * 7919) % 15) - 7.0;
-			++n;
-			while (Now() < next)
-			{
-				if (seen)
-					Look(window, static_cast<int>(game->height), *seen);
-				Sleep(2);
-			}
-			if (Now() > next + 100.0)
-				next = Now();
+			TranslateMessage(&m);
+			DispatchMessageW(&m);
 		}
+		static double next = Now();
+		x = (x + kStep) % static_cast<int>(game->width - kBar);
+		if (!game->Frame(x))
+			return false;
+		// The pictures come up to a fifth of the period too early or too late
+		const double start = Now(), wait = period * (1.0 + 0.2 * (static_cast<double>((n * 7919) % 15) - 7.0) / 7.0);
+		next = (std::max)(next + wait, start);
+		if (next > start + 2.0 * period)
+			next = start + wait;
+		// Two looks at the display, half a period apart
+		const double look = static_cast<double>((n * 37) % 50) / 100.0;
+		++n;
+		for (int i = 0; seen && i < 2; ++i)
+		{
+			const double at = start + (look + 0.5 * i) * 0.8 * period;
+			while (Now() < at)
+				Sleep(1);
+			Look(window, static_cast<int>(game->height), *seen);
+		}
+		while (Now() < next)
+			Sleep(1);
+		return true;
+	};
+	const auto play = [&](int pictures, Seen* seen) {
+		bool ok = true;
+		for (int i = 0; ok && i < pictures; ++i)
+			ok = frame(seen);
 		return ok;
+	};
+	const auto until = [&](double ms, const auto& what) { // checked four times a second
+		const double end = Now() + ms;
+		for (double check = 0.0; Now() < end;)
+		{
+			if (!frame(nullptr))
+				return false;
+			if (Now() < check)
+				continue;
+			if (what())
+				return true;
+			check = Now() + 250.0;
+		}
+		return what();
+	};
+	const auto shownFrames = [&] { return Record(record).size(); };
+
+	const bool started = until(40000.0, [&] { return shownFrames() >= 24u; });
+	Check("the host shows its frames", started && Count(Text(log), "host: showing") >= 1u && Count(Text(hostLog), "host: showing") >= 1u, std::to_string(shownFrames()) + " frames, " +
+		std::to_string(n) + " pictures");
+	std::vector<Shown> all = Record(record);
+	std::vector<double> cost;
+	for (size_t i = all.size() / 2u; i < all.size(); ++i)
+		cost.push_back(all[i].ready - all[i].game);
+	std::sort(cost.begin(), cost.end());
+	if (!cost.empty())
+		period = (std::max)(33.0, 1.6 * cost[cost.size() / 2u]);
+	std::printf("a picture takes the host %.0f ms here, so the game shows one every %.0f ms\n", cost.empty() ? 0.0 : cost[cost.size() / 2u], period);
+
+	const auto sees = [](const char* name, const Seen& s) {
+		const std::string detail = std::to_string(s.looks) + " looks: " + std::to_string(s.pictures) + " pictures, " + std::to_string(s.between) + " frames between, " +
+			std::to_string(s.black) + " black, " + std::to_string(s.other) + " else";
+		if (s.looks == 0 || s.black == s.looks)
+			NotRun(name, "the screen can't be read here (" + detail + ")");
+		else
+			Check(name, s.between * 5 > s.looks && s.pictures * 5 > s.looks && (s.black + s.other) * 10 < s.looks, detail);
 	};
 
 	Seen first{};
-	Check("the game runs", play(2000.0, nullptr) && play(seconds * 1000.0, &first));
-	std::string text = Text(log), host = Text(hostLog);
-	Check("the host shows its frames", Count(text, "host: showing") >= 1u && Count(host, "host: showing") >= 1u);
-	std::vector<Shown> all = Record(record);
-	const auto generated = std::count_if(all.begin(), all.end(), [](const Shown& s) { return s.frame < s.frames; });
-	Check("every picture has a generated frame before it", generated > static_cast<int>(seconds * 20.0), std::to_string(generated) + " of " + std::to_string(all.size()) + " frames, " +
-		std::to_string(n) + " pictures");
+	play(8, nullptr);
+	const size_t from = shownFrames();
+	const int pictures = (std::max)(40, static_cast<int>(seconds * 1000.0 / period));
+	Check("the game runs", play(pictures, &first));
+	all = Record(record);
+	all.erase(all.begin(), all.begin() + static_cast<ptrdiff_t>((std::min)(from, all.size())));
+	const auto generated = static_cast<int>(std::count_if(all.begin(), all.end(), [](const Shown& s) { return s.frame < s.frames; }));
+	Check("nearly every picture has a generated frame before it", generated * 5 > pictures * 4, std::to_string(generated) + " of " + std::to_string(all.size()) + " frames, " +
+		std::to_string(pictures) + " pictures");
 
 	// Pacing: the frames' distances against the game's
-	if (all.size() > 60u)
+	if (all.size() > 40u)
 	{
 		const auto uneven = [](const std::vector<double>& v) {
 			double mean = 0.0, off = 0.0;
@@ -513,51 +561,39 @@ int main(int argc, char** argv)
 				off += std::fabs(d - mean);
 			return off / static_cast<double>(v.size()) / mean * 100.0;
 		};
-		std::vector<double> shown, pictures;
-		double late = 0.0;
-		for (size_t i = 31u; i < all.size(); ++i)
+		std::vector<double> shown, games;
+		double late = 0.0, before = 0.0;
+		for (size_t i = 1u; i < all.size(); ++i)
 		{
 			shown.push_back(all[i].shown - all[i - 1u].shown);
 			late = (std::max)(late, all[i].shown - all[i].due);
-			if (all[i].frame == all[i].frames)
-				for (size_t k = i; k-- > 0u;)
-					if (all[k].frame == all[k].frames)
-					{
-						pictures.push_back(all[i].game - all[k].game);
-						break;
-					}
+			if (all[i].frame != all[i].frames)
+				continue;
+			if (before != 0.0)
+				games.push_back(all[i].game - before);
+			before = all[i].game;
 		}
 		char detail[160];
-		std::snprintf(detail, sizeof(detail), "%.1f %% against %.1f %% of the game's, at most %.1f ms late", uneven(shown), uneven(pictures), late);
-		Check("frames are shown more evenly than the game's pictures", uneven(shown) < uneven(pictures), detail);
+		std::snprintf(detail, sizeof(detail), "%.1f %% against %.1f %% of the game's, at most %.1f ms late", uneven(shown), uneven(games), late);
+		Check("frames are shown more evenly than the game's pictures", uneven(shown) < uneven(games), detail);
 	}
 	else
 		Check("frames are shown more evenly than the game's pictures", false, "too few frames");
-
-	const auto sees = [](const char* name, const Seen& s) {
-		const std::string detail = std::to_string(s.looks) + " looks: " + std::to_string(s.pictures) + " pictures, " + std::to_string(s.between) + " frames between, " +
-			std::to_string(s.black) + " black, " + std::to_string(s.other) + " else";
-		if (s.looks == 0 || s.black == s.looks)
-			NotRun(name, "the screen can't be read here (" + detail + ")");
-		else
-			Check(name, s.between * 10 > s.looks && (s.black + s.other) * 10 < s.looks, detail);
-	};
 	sees("the surface over the window has them", first);
 
 	// Another size
-	SetWindowPos(window, HWND_TOPMOST, 40, 40, 800, 450, SWP_SHOWWINDOW);
-	const bool resized = game->Resize(800u, 450u) && play(1500.0, nullptr);
-	const size_t before = Record(record).size();
+	SetWindowPos(window, HWND_TOPMOST, 40, 40, 640, 360, SWP_SHOWWINDOW);
+	size_t before = shownFrames();
+	const bool resized = game->Resize(640u, 360u) && until(20000.0, [&] { return shownFrames() > before + 16u; });
 	Seen second{};
-	Check("it goes on after a new size", resized && play(2000.0, &second) && Record(record).size() > before + 60u && Count(Text(hostLog), "picture 800x450") == 1u,
-		std::to_string(Record(record).size() - before) + " frames");
+	Check("it goes on after a new size", resized && play(16, &second) && Count(Text(hostLog), "picture 640x360") == 1u, std::to_string(shownFrames() - before) + " frames");
 	sees("the surface has the new size", second);
 
 	// Fewer pixels than the window: FSR 1 fills it
-	const bool smaller = game->Resize(480u, 270u) && play(1500.0, nullptr);
+	before = shownFrames();
+	const bool smaller = game->Resize(400u, 225u) && until(20000.0, [&] { return shownFrames() > before + 16u; });
 	Seen third{};
-	const size_t beforeUpscaled = Record(record).size();
-	Check("a smaller picture is scaled up", smaller && play(2000.0, &third) && Record(record).size() > beforeUpscaled + 60u, std::to_string(Record(record).size() - beforeUpscaled) + " frames");
+	Check("a smaller picture is scaled up", smaller && play(16, &third) && Count(Text(hostLog), "picture 400x225") == 1u, std::to_string(shownFrames() - before) + " frames");
 	if (third.looks && third.black < third.looks)
 		Check("the scaled picture fills the window", third.black * 10 < third.looks, std::to_string(third.black) + " of " + std::to_string(third.looks) + " looks black");
 	else
@@ -565,7 +601,7 @@ int main(int argc, char** argv)
 
 	// The keys
 	SetForegroundWindow(window);
-	play(100.0, nullptr);
+	play(4, nullptr);
 	if (GetForegroundWindow() == window)
 	{
 		const auto press = [&](WORD key) {
@@ -573,28 +609,29 @@ int main(int argc, char** argv)
 			in.type = INPUT_KEYBOARD;
 			in.ki.wVk = key;
 			SendInput(1, &in, sizeof(in));
-			play(200.0, nullptr); // the host looks every 50 ms at the latest
+			const double held = Now() + 200.0; // the host looks every 50 ms at the latest
+			until(400.0, [&] { return Now() > held; });
 			in.ki.dwFlags = KEYEVENTF_KEYUP;
 			SendInput(1, &in, sizeof(in));
-			play(800.0, nullptr);
 		};
 		press(VK_END);
-		const size_t off = Record(record).size();
-		play(500.0, nullptr);
-		const size_t stillOff = Record(record).size();
+		const bool off = until(3000.0, [&] { return Count(Text(hostLog), "turned off") == 1u; }) && play(4 + static_cast<int>(1000.0 / period), nullptr);
+		before = shownFrames();
+		play(8, nullptr);
+		const bool still = shownFrames() == before;
 		press(VK_END);
-		play(500.0, nullptr);
-		Check("the key turns it off and on", off == stillOff && Record(record).size() > stillOff + 10u && Count(Text(hostLog), "turned off") == 1u);
+		Check("the key turns it off and on", off && still && until(10000.0, [&] { return shownFrames() > before + 8u; }));
+
 		press(VK_INSERT);
-		const bool opened = Count(Text(hostLog), "menu open") == 1u;
-		play(500.0, nullptr);
+		const bool opened = until(3000.0, [&] { return Count(Text(hostLog), "menu open") == 1u; }) && play(6, nullptr);
 		std::vector<DWORD> row;
 		int panel = 0;
-		if (Row(window, static_cast<int>(game->height) / 2, row))
+		if (Row(window, 360 / 2, row))
 			for (const DWORD p : row)
 				panel += !Near(p, kDark, 6) && !Near(p, kLight, 6);
 		press(VK_INSERT);
-		Check("the menu opens and closes", opened && Count(Text(hostLog), "menu closed") == 1u, std::to_string(panel) + " of " + std::to_string(row.size()) + " pixels of a row aren't the game's");
+		Check("the menu opens and closes", opened && until(3000.0, [&] { return Count(Text(hostLog), "menu closed") == 1u; }), std::to_string(panel) + " of " +
+			std::to_string(row.size()) + " pixels of a row aren't the game's");
 	}
 	else
 	{

@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cwchar>
 #include <iterator>
+#include <share.h>
 #include <string_view>
 
 namespace xemfg_standalone
@@ -192,8 +193,7 @@ bool Front::Start(HMODULE self) noexcept
 	borderless = GetPrivateProfileIntW(L"Standalone", L"Borderless", 1, ini.c_str()) != 0;
 	{
 		std::scoped_lock lock(gLogMutex);
-		if (_wfopen_s(&gLog, (folder + L"XeMFG-Standalone.log").c_str(), L"w") != 0)
-			gLog = nullptr;
+		gLog = _wfsopen((folder + L"XeMFG-Standalone.log").c_str(), L"w", _SH_DENYWR); // to be read while the game runs
 	}
 	wchar_t game[MAX_PATH]{};
 	GetModuleFileNameW(nullptr, game, MAX_PATH);

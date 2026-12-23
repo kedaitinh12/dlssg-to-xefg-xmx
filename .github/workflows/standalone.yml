@@ -63,13 +63,11 @@ jobs:
         run: |
           $zip = Join-Path $env:RUNNER_TEMP "warp-1.0.23.zip"
           Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg" -OutFile $zip
-          Write-Host (Get-FileHash $zip).Hash
+          if ((Get-FileHash $zip).Hash -ne "700769C2BEEEA43561F0A0E4337532FBD712BE37DB8A005AB72F17823F34F3F5") { throw "Unexpected WARP package hash" }
           $dir = Join-Path $env:RUNNER_TEMP "warp-1.0.23"
           Expand-Archive $zip $dir -Force
-          Get-ChildItem $dir -Recurse -Filter *.dll | ForEach-Object { Write-Host $_.FullName $_.Length }
-          foreach ($arch in "x64", "x86") {
-            $dll = Get-ChildItem $dir -Recurse -Filter d3d10warp.dll | Where-Object { $_.Directory.Name -eq $arch -or ($arch -eq "x86" -and $_.Directory.Name -eq "win32") } | Select-Object -First 1
-            if ($dll) { Copy-Item $dll.FullName -Destination (New-Item -ItemType Directory -Force "tests\standalone\bin\warp\$arch").FullName }
+          foreach ($arch in "x64", "win32") {
+            Copy-Item "$dir\build\native\bin\$arch\d3d10warp.dll" -Destination (New-Item -ItemType Directory -Force "tests\standalone\bin\warp\$arch").FullName
           }
 
       - name: Run
@@ -82,7 +80,7 @@ jobs:
           $total = 0
           foreach ($run in @(@(64, 'd3d11'), @(64, 'd3d12'), @(32, 'd3d11'), @(32, 'd3d12'))) {
             Remove-Item $bin\XeMFG-Standalone.starting -ErrorAction SilentlyContinue
-            & "$bin\standalone_test$($run[0]).exe" $run[1] 6
+            & "$bin\standalone_test$($run[0]).exe" $run[1] 8
             $code = $LASTEXITCODE
             $total += [math]::Abs($code)
             if ($code -ne 0) {

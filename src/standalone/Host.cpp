@@ -28,6 +28,7 @@
 #include <cstdio>
 #include <cstring>
 #include <chrono>
+#include <share.h>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -385,12 +386,18 @@ private:
 		HRESULT hr = CreateDXGIFactory2(0, IID_PPV_ARGS(&factory));
 		if (FAILED(hr))
 			return Fail(Reason::NoAdapter, hr, "CreateDXGIFactory2");
+		// By name. d3d12.lib has these two by ordinal, which isn't the same function in every d3d12.dll a game may have beside it
+		const HMODULE d3d12 = LoadLibraryExW(L"d3d12.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+		const auto createDevice = d3d12 ? reinterpret_cast<PFN_D3D12_CREATE_DEVICE>(GetProcAddress(d3d12, "D3D12CreateDevice")) : nullptr;
+		const auto debugInterface = d3d12 ? reinterpret_cast<PFN_D3D12_GET_DEBUG_INTERFACE>(GetProcAddress(d3d12, "D3D12GetDebugInterface")) : nullptr;
+		if (!createDevice)
+			return Fail(Reason::NoDevice, E_NOINTERFACE, "d3d12.dll");
 		wchar_t text[8]{};
 		const bool test = GetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", text, 8u) == 1u && text[0] == L'1';
-		if (test && start.game) // in the game's process the test's game has done it
+		if (test && start.game && debugInterface) // in the game's process the test's game has done it
 		{
 			ComPtr<ID3D12Debug> debug;
-			if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))))
+			if (SUCCEEDED(debugInterface(IID_PPV_ARGS(&debug))))
 				debug->EnableDebugLayer();
 		}
 		LUID luid{ block.request.luidLow, block.request.luidHigh };
@@ -398,7 +405,7 @@ private:
 		hr = factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter));
 		if (FAILED(hr))
 			return Fail(Reason::NoAdapter, hr, "EnumAdapterByLuid");
-		hr = D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device));
+		hr = createDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device));
 		if (FAILED(hr))
 			return Fail(Reason::NoDevice, hr, "D3D12CreateDevice");
 		DXGI_ADAPTER_DESC1 ad{};
@@ -1137,7 +1144,7 @@ private:
 			recordChecked = true;
 			wchar_t path[MAX_PATH]{};
 			const DWORD n = GetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", path, MAX_PATH);
-			if (n > 0u && n < MAX_PATH && _wfopen_s(&record, path, L"w") == 0 && record)
+			if (n > 0u && n < MAX_PATH && (record = _wfsopen(path, L"w", _SH_DENYWR)) != nullptr) // it's read while it is written
 				std::fprintf(record, "picture,frame,frames,game_ms,ready_ms,due_ms,shown_ms\n");
 		}
 		if (record)
