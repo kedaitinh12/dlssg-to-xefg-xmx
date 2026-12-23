@@ -4468,6 +4468,34 @@ namespace VulkanPolicy
 	inline constexpr size_t kDeltaWarpDxilBytes = 42068u;
 	inline constexpr uint64_t kDeltaWarpDxilFnv1a64 = 0x650b97d5a03a5927ULL;
 	inline constexpr uint32_t kDeltaWarpD3d12MinShaderModel = 0x64u; // D3D_SHADER_MODEL_6_4
+	// W16: All 8 depth-bearing warp variants (Model 18: 7423/7417/7444/7420, Model 16: 7472/7445/7440/7478).
+	inline constexpr uint32_t kDeltaWarpVendorNvidia = 0x10DEu;
+	inline constexpr const char* kDeltaWarpD3d12CrashLatchFile = "rewritten_warp_d3d12_crash_latch.txt";
+	inline constexpr uint64_t kDeltaWarpD3d12CrashLatchClearExecutes = 600u;
+
+	struct DeltaWarpVariantInfo
+	{
+		uint32_t program = 0u;
+		const char* dxilSha256 = "";
+		uint64_t dxilFnv1a64 = 0u;
+		size_t dxilBytes = 0u;
+		uint8_t model = 18u;
+		bool packed = false;
+		bool holeMinus = false;
+		const char* spvFile = "";
+		const char* dxilFile = "";
+	};
+
+	inline constexpr std::array<DeltaWarpVariantInfo, 8> kDeltaWarpVariants = {{
+		{ 7423u, "4d0dee8aaa33801a863bd9b531a6713e770d33d2168dbf9dcb7d06ef31301b26", 0x650b97d5a03a5927ULL, 42068u, 18u, false, false, "DeltaWarp7423.spv", "DeltaWarp4d0dee8a.dxil" },
+		{ 7417u, "4008095b006a59498f5b2837a27de6b0dad86c149d2092eb95e50602d57bdc9f", 0ULL,                  0u,     18u, false, true,  "DeltaWarp7417.spv", "DeltaWarp4008095b.dxil" },
+		{ 7444u, "8c72d23e11db839d7b34941e2db85118003aeaa69f26b7b5cc201b14ad4ccd96", 0ULL,                  0u,     18u, true,  false, "DeltaWarp7444.spv", "DeltaWarp8c72d23e.dxil" },
+		{ 7420u, "41fdd0aa080e72f044820d6a11579033443ba06a5263847de24ac163a4f08df6", 0ULL,                  0u,     18u, true,  true,  "DeltaWarp7420.spv", "DeltaWarp41fdd0aa.dxil" },
+		{ 7472u, "e6800a53087cd6cae5818f27645dbbac203c61ca016b2d4e928204e4fd9dd877", 0ULL,                  49580u, 16u, false, false, "DeltaWarp7472.spv", "DeltaWarpe6800a53.dxil" },
+		{ 7445u, "8cb7e938320fb1f189d62959e2d937eb24f9a7a1e0041d45d16b2243db6ea776", 0ULL,                  49580u, 16u, false, true,  "DeltaWarp7445.spv", "DeltaWarp8cb7e938.dxil" },
+		{ 7440u, "8bde7db0638cb99e399b6d250b2c0ce5174d28085e25ee8bd4b534c85f96ec9b", 0ULL,                  49372u, 16u, true,  false, "DeltaWarp7440.spv", "DeltaWarp8bde7db0.dxil" },
+		{ 7478u, "f5326c8b3443b6d62911e30012de1497e5d039f8310c0164fd56d1b456d0434a", 0ULL,                  49372u, 16u, true,  true,  "DeltaWarp7478.spv", "DeltaWarpf5326c8b.dxil" },
+	}};
 
 	struct DeltaWarpBindingPair
 	{
@@ -4684,6 +4712,157 @@ namespace VulkanPolicy
 		return { true, "ok" };
 	}
 
+	constexpr int FindDeltaWarpVariantIndexByProgram(uint32_t program) noexcept
+	{
+		for (size_t i = 0; i < kDeltaWarpVariants.size(); ++i)
+			if (kDeltaWarpVariants[i].program == program)
+				return static_cast<int>(i);
+		return -1;
+	}
+
+	constexpr const DeltaWarpVariantInfo* FindDeltaWarpVariantByProgram(uint32_t program) noexcept
+	{
+		const int idx = FindDeltaWarpVariantIndexByProgram(program);
+		return idx >= 0 ? &kDeltaWarpVariants[static_cast<size_t>(idx)] : nullptr;
+	}
+
+	constexpr int FindDeltaWarpVariantIndexBySha256(std::string_view sha256) noexcept
+	{
+		for (size_t i = 0; i < kDeltaWarpVariants.size(); ++i)
+			if (detail::DeltaWarpEqualsAsciiIgnoreCase(sha256, kDeltaWarpVariants[i].dxilSha256))
+				return static_cast<int>(i);
+		return -1;
+	}
+
+	constexpr const DeltaWarpVariantInfo* FindDeltaWarpVariantBySha256(std::string_view sha256) noexcept
+	{
+		const int idx = FindDeltaWarpVariantIndexBySha256(sha256);
+		return idx >= 0 ? &kDeltaWarpVariants[static_cast<size_t>(idx)] : nullptr;
+	}
+
+	constexpr bool IsDeltaWarpPrimary7423(uint32_t program) noexcept
+	{
+		return program == kDeltaWarpProgramId;
+	}
+
+	// W16 xvk gate for the 7 additional warp variants (controlled by RewrittenWarpAll / XEFG_DELTA_WARP_ALL).
+	struct DeltaWarpAllGateInput
+	{
+		uint32_t vendorId = 0u;
+		uint32_t driverId = 0u;
+		uint32_t apiVersion = 0u;
+		uint32_t maxPushConstantsSize = 0u;
+		bool storageImageWriteWithoutFormat = false;
+		uint32_t minSubgroupSize = 0u;
+		uint32_t maxSubgroupSize = 0u;
+		bool requiredSubgroupComputeStage = false;
+		bool dotPreferred = false;
+		bool dotAccelerated = false;
+		bool allowUntested = false;
+		bool crashLatched = false;
+		bool iniEnabled = false;           // RewrittenWarpAll (default false)
+		const char* envOverride = nullptr; // XEFG_DELTA_WARP_ALL
+	};
+
+	constexpr DeltaWarpGateDecision ResolveDeltaWarpAllGate(const DeltaWarpAllGateInput& in) noexcept
+	{
+		const int envVal = detail::ParseDeltaWarpBoolEnv(in.envOverride);
+		if (envVal == 0)
+			return { false, "env_off" };
+		if (!in.iniEnabled && envVal != 1)
+			return { false, "off_in_menu" };
+		const bool isAmd = (in.vendorId == kDeltaWarpVendorAmd);
+		const bool isNvidia = (in.vendorId == kDeltaWarpVendorNvidia);
+		if (!isAmd && !isNvidia)
+			return { false, "unsupported_vendor" };
+		if (in.apiVersion < kDeltaWarpMinApiVersion)
+			return { false, "api_below_1_3" };
+		if (in.maxPushConstantsSize < kDeltaWarpPushConstantBytes)
+			return { false, "push_constants_too_small" };
+		if (!in.storageImageWriteWithoutFormat)
+			return { false, "no_write_without_format" };
+		if (isAmd)
+		{
+			const bool tested = (in.driverId == kDeltaWarpDriverMesaRadv) && in.dotPreferred;
+			if (in.driverId != kDeltaWarpDriverMesaRadv && !in.allowUntested)
+				return { false, "not_radv" };
+			if (!tested && in.allowUntested && in.crashLatched)
+				return { false, "latched" };
+			if (!(in.minSubgroupSize <= 32u && in.maxSubgroupSize >= 32u && in.requiredSubgroupComputeStage))
+				return { false, "no_subgroup32" };
+			if (!in.dotPreferred && !(in.allowUntested && in.dotAccelerated))
+				return { false, "dot_not_preferred" };
+			return { true, tested ? "ok" : "ok_untested" };
+		}
+		// NVIDIA: fixed wave 32, shader uses no wave ops; require HW int8 dot product and respect crash latch.
+		if (in.crashLatched)
+			return { false, "latched" };
+		if (!in.dotAccelerated && !in.dotPreferred)
+			return { false, "dot_not_accelerated" };
+		return { true, "ok_untested" };
+	}
+
+	// W16 D3D12 gate for the 7 additional warp variants (AMD or NVIDIA; controlled by RewrittenWarpAll / XEFG_DELTA_WARP_ALL).
+	struct DeltaWarpD3d12AllGateInput
+	{
+		uint32_t vendorId = 0u;
+		bool shaderModelQueryOk = false;
+		uint32_t highestShaderModel = 0u; // D3D_SHADER_MODEL (0x64 = SM 6.4)
+		bool waveQueryOk = false;
+		uint32_t waveLaneCountMin = 0u;
+		uint32_t waveLaneCountMax = 0u;
+		bool isXvkDevice = false;
+		bool isXmxPort = false;
+		bool crashLatched = false;
+		bool programLoaded = false;
+		bool iniEnabled = false;           // RewrittenWarpAll (default false)
+		const char* envOverride = nullptr; // XEFG_DELTA_WARP_ALL
+	};
+
+	constexpr DeltaWarpGateDecision ResolveDeltaWarpD3d12AllGate(const DeltaWarpD3d12AllGateInput& in) noexcept
+	{
+		const int envVal = detail::ParseDeltaWarpBoolEnv(in.envOverride);
+		if (envVal == 0)
+			return { false, "env_off" };
+		if (!in.iniEnabled && envVal != 1)
+			return { false, "off_in_menu" };
+		if (in.isXvkDevice)
+			return { false, "vulkan_route" };
+		if (in.isXmxPort)
+			return { false, "xmx_port" };
+		const bool isAmd = (in.vendorId == kDeltaWarpVendorAmd);
+		const bool isNvidia = (in.vendorId == kDeltaWarpVendorNvidia);
+		if (!isAmd && !isNvidia)
+			return { false, "unsupported_vendor" };
+		if (in.crashLatched)
+			return { false, "latched" };
+		if (!in.shaderModelQueryOk || in.highestShaderModel < kDeltaWarpD3d12MinShaderModel)
+			return { false, "sm" };
+		if (isAmd && (!in.waveQueryOk || !(in.waveLaneCountMin <= 32u && in.waveLaneCountMax >= 32u)))
+			return { false, "wave" };
+		if (!in.programLoaded)
+			return { false, "no_program" };
+		return { true, "ok" };
+	}
+
+	struct DeltaWarpVariantManifestEntry
+	{
+		uint32_t program = 0u;
+		std::string dxilSha256;
+		uint8_t model = 18u;
+		bool packed = false;
+		bool holeMinus = false;
+		std::string spvFile;
+		std::string spvSha256;
+		size_t spvBytes = 0u;
+		uint32_t pushConstantBytes = 0u;
+		bool spvValid = false;
+		std::string dxilFile;
+		std::string dxilOverrideSha256;
+		size_t dxilBytes = 0u;
+		bool dxilValid = false;
+	};
+
 	struct DeltaWarpManifest
 	{
 		uint32_t program = 0u;
@@ -4699,6 +4878,8 @@ namespace VulkanPolicy
 		size_t dxilBytes = 0u;
 		bool d3d12WarpVerified = false;
 		bool dxilValid = false;
+		// W16: per-variant entries indexed in kDeltaWarpVariants order (index 0 = 7423)
+		std::array<DeltaWarpVariantManifestEntry, 8> variants{};
 	};
 
 	inline bool ParseDeltaWarpManifestJson(std::string_view json, DeltaWarpManifest& out)
@@ -4745,12 +4926,118 @@ namespace VulkanPolicy
 				out.dxilValid = true;
 			}
 		}
+
+		// Populate index 0 (7423) from validated top-level fields.
+		{
+			auto& v0 = out.variants[0];
+			v0.program = out.program;
+			v0.dxilSha256 = out.dxilSha256;
+			v0.model = 18u;
+			v0.packed = false;
+			v0.holeMinus = false;
+			v0.spvFile = out.spvFile;
+			v0.spvSha256 = out.spvSha256;
+			v0.spvBytes = out.bytes;
+			v0.pushConstantBytes = out.pushConstantBytes;
+			v0.spvValid = true;
+			if (out.dxilValid)
+			{
+				v0.dxilFile = out.dxilFile;
+				v0.dxilOverrideSha256 = out.dxilOverrideSha256;
+				v0.dxilBytes = out.dxilBytes;
+				v0.dxilValid = true;
+			}
+		}
+
+		// Optional W16 warp_variants section (indices 1..7). Each variant is parsed independently.
+		auto findSubObject = [](std::string_view hay, std::string_view key, std::string_view& objOut) -> bool {
+			const std::string needle = "\"" + std::string(key) + "\"";
+			size_t pos = hay.find(needle);
+			if (pos == std::string_view::npos) return false;
+			pos = hay.find(':', pos + needle.size());
+			if (pos == std::string_view::npos) return false;
+			++pos;
+			while (pos < hay.size() && (hay[pos] == ' ' || hay[pos] == '\t' || hay[pos] == '\r' || hay[pos] == '\n')) ++pos;
+			if (pos >= hay.size() || hay[pos] != '{') return false;
+			int depth = 0;
+			bool inStr = false;
+			for (size_t i = pos; i < hay.size(); ++i)
+			{
+				const char ch = hay[i];
+				if (ch == '"' && (i == 0 || hay[i - 1] != '\\')) inStr = !inStr;
+				if (inStr) continue;
+				if (ch == '{') ++depth;
+				else if (ch == '}' && --depth == 0)
+				{
+					objOut = hay.substr(pos, i - pos + 1u);
+					return true;
+				}
+			}
+			return false;
+		};
+		auto isSafeBasename = [](const std::string& f) noexcept -> bool {
+			return !f.empty() && f.find('/') == std::string::npos &&
+			       f.find('\\') == std::string::npos && f.find("..") == std::string::npos;
+		};
+
+		std::string_view variantsObj;
+		if (findSubObject(json, "warp_variants", variantsObj))
+		{
+			for (size_t i = 1; i < kDeltaWarpVariants.size(); ++i)
+			{
+				const auto& spec = kDeltaWarpVariants[i];
+				const std::string key = std::to_string(spec.program);
+				std::string_view entryObj;
+				if (!findSubObject(variantsObj, key, entryObj))
+					continue;
+				uint64_t vProg = 0u, vModel = 0u, vBytes = 0u, vPush = 0u;
+				bool vPacked = false, vHoleMinus = false;
+				std::string vSha, vSpvFile, vSpvSha;
+				if (!detail::ExtractJsonUintField(entryObj, "program", vProg) || vProg != spec.program) continue;
+				if (!detail::ExtractJsonStringField(entryObj, "dxil_sha256", vSha) ||
+				    !detail::DeltaWarpEqualsAsciiIgnoreCase(vSha, spec.dxilSha256)) continue;
+				if (!detail::ExtractJsonUintField(entryObj, "model", vModel) || vModel != spec.model) continue;
+				if (!detail::ExtractJsonBoolField(entryObj, "packed", vPacked) || vPacked != spec.packed) continue;
+				if (!detail::ExtractJsonBoolField(entryObj, "hole_minus", vHoleMinus) || vHoleMinus != spec.holeMinus) continue;
+				if (!detail::ExtractJsonStringField(entryObj, "spv_file", vSpvFile) || !isSafeBasename(vSpvFile)) continue;
+				if (!detail::ExtractJsonStringField(entryObj, "spv_sha256", vSpvSha) || !detail::IsLowerHex64(vSpvSha)) continue;
+				if (!detail::ExtractJsonUintField(entryObj, "bytes", vBytes) ||
+				    vBytes < 20u || vBytes > (2u * 1024u * 1024u) || (vBytes % 4u) != 0u) continue;
+				if (!detail::ExtractJsonUintField(entryObj, "push_constant_bytes", vPush) || vPush != kDeltaWarpPushConstantBytes) continue;
+
+				auto& e = out.variants[i];
+				e.program = static_cast<uint32_t>(vProg);
+				e.dxilSha256 = std::move(vSha);
+				e.model = static_cast<uint8_t>(vModel);
+				e.packed = vPacked;
+				e.holeMinus = vHoleMinus;
+				e.spvFile = std::move(vSpvFile);
+				e.spvSha256 = std::move(vSpvSha);
+				e.spvBytes = static_cast<size_t>(vBytes);
+				e.pushConstantBytes = static_cast<uint32_t>(vPush);
+				e.spvValid = true;
+
+				std::string vDxilFile, vDxilSha;
+				uint64_t vDxilBytes = 0u;
+				if (detail::ExtractJsonStringField(entryObj, "dxil_file", vDxilFile) &&
+				    detail::ExtractJsonStringField(entryObj, "dxil_override_sha256", vDxilSha) &&
+				    detail::ExtractJsonUintField(entryObj, "dxil_bytes", vDxilBytes) &&
+				    isSafeBasename(vDxilFile) && detail::IsLowerHex64(vDxilSha) &&
+				    vDxilBytes >= 32u && vDxilBytes <= (2u * 1024u * 1024u))
+				{
+					e.dxilFile = std::move(vDxilFile);
+					e.dxilOverrideSha256 = std::move(vDxilSha);
+					e.dxilBytes = static_cast<size_t>(vDxilBytes);
+					e.dxilValid = true;
+				}
+			}
+		}
 		return true;
 	}
 
 	// Validates a signed DXBC/DXIL container for W1b (magic, non-zero digest, DXIL/PSV0/RTS0 parts,
 	// RTS0 v1.1 7-param layout matching 4d0dee8a, and PSV0 numthreads 8x16x1).
-	inline bool ValidateDeltaWarpDxilContainer(const uint8_t* data, size_t size, std::string* outReason = nullptr)
+	inline bool ValidateDeltaWarpDxilContainer(const uint8_t* data, size_t size, std::string* outReason = nullptr, uint8_t model = 18u)
 	{
 		auto fail = [&](const char* r) {
 			if (outReason) *outReason = r;
@@ -4829,20 +5116,35 @@ namespace VulkanPolicy
 			}
 			return true;
 		};
-		static constexpr RangeSpec kP0[] = {
+		static constexpr RangeSpec kP0M18[] = {
 			{0u,1u,0u,0u,0u}, {0u,1u,8u,0u,0u},
+			{1u,1u,0u,0u,0u}, {1u,1u,1u,0u,0u}, {1u,1u,2u,0u,0u}, {1u,1u,3u,0u,0u}, {1u,1u,4u,0u,0u}
+		};
+		static constexpr RangeSpec kP0M16[] = {
+			{0u,1u,0u,0u,0u}, {0u,1u,8u,0u,0u}, {0u,1u,9u,0u,0u},
 			{1u,1u,0u,0u,0u}, {1u,1u,1u,0u,0u}, {1u,1u,2u,0u,0u}, {1u,1u,3u,0u,0u}, {1u,1u,4u,0u,0u}
 		};
 		static constexpr RangeSpec kP1[] = { {0u,1u,2u,0u,0u} };
 		static constexpr RangeSpec kP2[] = { {0u,1u,3u,0u,0u} };
 		static constexpr RangeSpec kP3[] = { {0u,1u,4u,0u,0u} };
-		static constexpr RangeSpec kP4[] = { {0u,1u,5u,0u,0u} };
-		static constexpr RangeSpec kP5[] = {
+		static constexpr RangeSpec kP4M18[] = { {0u,1u,5u,0u,0u} };
+		static constexpr RangeSpec kP4M16[] = { {0u,1u,6u,0u,0u} };
+		static constexpr RangeSpec kP5M18[] = {
 			{2u,1u,1u,0u,0u}, {2u,1u,2u,0u,0u}, {2u,1u,3u,0u,0u}, {2u,1u,4u,0u,0u},
 			{0u,1u,6u,0u,0u}
 		};
-		if (!checkTable(0u, kP0, 7u) || !checkTable(1u, kP1, 1u) || !checkTable(2u, kP2, 1u) ||
-		    !checkTable(3u, kP3, 1u) || !checkTable(4u, kP4, 1u) || !checkTable(5u, kP5, 5u))
+		static constexpr RangeSpec kP5M16[] = {
+			{2u,1u,1u,0u,0u}, {2u,1u,2u,0u,0u}, {2u,1u,3u,0u,0u}, {2u,1u,4u,0u,0u},
+			{0u,1u,7u,0u,0u}
+		};
+		if (model != 18u && model != 16u)
+			return fail("bad_model");
+		const bool tablesOk = (model == 16u)
+			? (checkTable(0u, kP0M16, 8u) && checkTable(1u, kP1, 1u) && checkTable(2u, kP2, 1u) &&
+			   checkTable(3u, kP3, 1u) && checkTable(4u, kP4M16, 1u) && checkTable(5u, kP5M16, 5u))
+			: (checkTable(0u, kP0M18, 7u) && checkTable(1u, kP1, 1u) && checkTable(2u, kP2, 1u) &&
+			   checkTable(3u, kP3, 1u) && checkTable(4u, kP4M18, 1u) && checkTable(5u, kP5M18, 5u));
+		if (!tablesOk)
 			return fail("bad_rts0_tables");
 
 		// Param 6: RootConstants 51 words at b6 space 0

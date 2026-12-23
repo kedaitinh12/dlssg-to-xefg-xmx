@@ -155,6 +155,8 @@ namespace Plugin
 		std::atomic_int32_t overlapDlssgOverride = -1;
 		// Not saved
 		std::atomic_bool debugLines = false;
+		// W16: Rewritten warp for all models (7 additional M16/M18 variants; default OFF, env XEFG_DELTA_WARP_ALL).
+		std::atomic_bool rewrittenWarpAll = false;
 	};
 
 	inline Options options;
