@@ -55,13 +55,13 @@ float2 unpackHalf2x16(uint u)
 float hudTouches(float2 p, int2 tileDims, uint stamp, bool useLayer)
 {
     const float2 uv = p / (HudTileSize * float2(tileDims));
+    // Both reads together, not one after the other. Without a layer waysCurr is a buffer of 256 bytes, which nothing keeps a read inside of
+    float4 w = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    [branch]
     if (useLayer)
-    {
-        const float4 w = gatherUnorm2X(waysCurr, uv, tileDims);
-        if (any(w > float4(0.5f, 0.5f, 0.5f, 0.5f)))
-            return 1.0f;
-    }
-    return gatherTileStampMatches(tileStamps, uv, tileDims, stamp) ? 0.5f : 0.0f;
+        w = gatherUnorm2X(waysCurr, uv, tileDims);
+    const bool marked = gatherTileStampMatches(tileStamps, uv, tileDims, stamp);
+    return any(w > float4(0.5f, 0.5f, 0.5f, 0.5f)) ? 1.0f : (marked ? 0.5f : 0.0f);
 }
 
 [RootSignature(DELTA_OPTICAL_HUD_WARP_ROOT_SIG)]

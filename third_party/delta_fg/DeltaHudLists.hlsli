@@ -170,10 +170,11 @@ float2 loadUnorm2(RWByteAddressBuffer buf, int2 coord, int2 dims)
     return unpackUnorm2x8(buf.Load(uint(c.y * dims.x + c.x) * 4u));
 }
 
+// pos is precise in all of these: its floor and its fraction have to be of the same number.
 // Clamped bilinear filter for a 2D UNORM8x2 buffer (matches D3D12 clamp-to-edge linear sampler).
 float2 sampleUnorm2Bilinear(RWByteAddressBuffer buf, float2 uv, int2 dims)
 {
-    const float2 pos = uv * float2(dims) - 0.5f;
+    const precise float2 pos = uv * float2(dims) - 0.5f;
     const int2 p0 = int2(floor(pos));
     const float2 f = frac(pos);
     const float2 c00 = loadUnorm2(buf, p0, dims);
@@ -186,7 +187,7 @@ float2 sampleUnorm2Bilinear(RWByteAddressBuffer buf, float2 uv, int2 dims)
 // Clamped gather of .x channel for a 2D UNORM8x2 buffer (matches textureGather(..., 0)).
 float4 gatherUnorm2X(RWByteAddressBuffer buf, float2 uv, int2 dims)
 {
-    const float2 pos = uv * float2(dims) - 0.5f;
+    const precise float2 pos = uv * float2(dims) - 0.5f;
     const int2 p0 = int2(floor(pos));
     return float4(
         loadUnorm2(buf, p0 + int2(0, 1), dims).x,
@@ -198,7 +199,7 @@ float4 gatherUnorm2X(RWByteAddressBuffer buf, float2 uv, int2 dims)
 // Clamped gather of a uint stamp buffer (4 bytes/tile) checking equality with stamp.
 bool gatherTileStampMatches(RWByteAddressBuffer buf, float2 tileUv, int2 tileDims, uint stamp)
 {
-    const float2 pos = tileUv * float2(tileDims) - 0.5f;
+    const precise float2 pos = tileUv * float2(tileDims) - 0.5f;
     const int2 p0 = int2(floor(pos));
     const int2 mx = max(tileDims - 1, int2(0, 0));
     const int2 c00 = clamp(p0 + int2(0, 0), int2(0, 0), mx);
@@ -221,7 +222,7 @@ float4 loadLayerHalf4(RWByteAddressBuffer buf, int2 coord, int2 dims)
 
 float4 sampleLayerHalf4Bilinear(RWByteAddressBuffer buf, float2 uv, int2 dims)
 {
-    const float2 pos = uv * float2(dims) - 0.5f;
+    const precise float2 pos = uv * float2(dims) - 0.5f;
     const int2 p0 = int2(floor(pos));
     const float2 f = frac(pos);
     const float4 c00 = loadLayerHalf4(buf, p0, dims);
@@ -238,7 +239,8 @@ void addTile(RWByteAddressBuffer listsWrite, uint2 limitXy, uint list, uint2 til
     listsWrite.InterlockedAdd((list * 4u + 3u) * 4u, 1u, place);
     listsWrite.Store(tileAt(limitXy, list, place) * 4u, tile.x | (tile.y << 16u));
     uint prevY = 0u;
-    listsWrite.InterlockedMax((list * 4u + 1u) * 4u, place / HudListRow + 1u, prevY);
+    if (place % HudListRow == 0u) // the first tile of a row counts it
+        listsWrite.InterlockedMax((list * 4u + 1u) * 4u, place / HudListRow + 1u, prevY);
 }
 #else
 bool takeTile(ByteAddressBuffer listsRead, uint2 limitXy, uint list, uint2 groupId, out uint2 tile)

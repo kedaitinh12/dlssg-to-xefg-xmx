@@ -174,4 +174,4 @@ Fork arithmetic modifications in W1c (only two locations):
 - `third_party/delta_fg/DeltaHudLists.hlsli`, `DeltaHud.hlsli`, `DeltaHudResetLists.hlsl`,
   `DeltaHudMask.hlsl`, `DeltaHudGrow.hlsl`, `DeltaHudNear.hlsl`, `DeltaHudLayer.hlsl`,
   `DeltaHudTiles.hlsl`, and the `LIST` / `HUD` / `LAYER` paths in `DeltaCompositionQuads.hlsl`
-  and `DeltaSharpQuads.hlsl` are ported from **Valarck82/Delta-FG** (Build 70–71, GPL-3.0).
+  and `DeltaSharpQuads.hlsl` are ported from **Valarck82/Delta-FG** (Build 70–71 and the changes for 72 that leave the same image, GPL-3.0).

@@ -1155,6 +1155,14 @@ D3D12_OPTICAL_BUFFER_KINDS = {
     "compose": {("t", 5): 5, ("t", 6): 5, ("t", 7): 5, ("t", 17): 4, ("u", 10): 7, ("u", 11): 7},
     "compose2": {("t", 5): 5, ("t", 6): 5, ("t", 7): 5, ("t", 17): 4, ("u", 10): 7, ("u", 11): 7, ("u", 12): 7},
     "splat": {("u", 12): 7},
+    "hud_reset": {("u", 12): 7, ("u", 17): 7},
+    "hud_warp": {("t", 0): 4, ("t", 32): 4, **{("u", r): 7 for r in range(10, 24)}},
+    "hud_compose": {("t", 5): 5, ("t", 6): 5, ("t", 7): 5, ("t", 17): 4, ("t", 32): 4, **{("u", r): 7 for r in range(10, 18)}},
+}
+# What every shader of a layout reads
+D3D12_OPTICAL_BUFFERS_NEEDED = {
+    **{layout: set(D3D12_OPTICAL_BUFFER_KINDS[layout]) for layout in ("compose", "compose2", "splat", "hud_reset")},
+    "hud_compose": {("t", 5), ("t", 6), ("t", 7), ("t", 17), ("t", 32), ("u", 10), ("u", 11)},
 }
 
 
@@ -1169,8 +1177,9 @@ def verify_d3d12_optical_kinds(psv: bytes, layout: str) -> None:
         seen.add(key)
         if rtype != expected[key]:
             raise ValueError(f"PSV0 {key[0]}{key[1]} has resource type {rtype}, expected {expected[key]}")
-    if layout in ("compose", "compose2", "splat") and seen != set(expected):
-        raise ValueError(f"PSV0 is missing buffers: {sorted(set(expected) - seen)}")
+    missing = D3D12_OPTICAL_BUFFERS_NEEDED.get(layout, set()) - seen
+    if missing:
+        raise ValueError(f"PSV0 is missing buffers: {sorted(missing)}")
 
 
 def verify_d3d12_optical_dxil(dxil_bytes: bytes, spec: dict) -> dict[str, object]:

@@ -147,6 +147,9 @@ float2 quadMotion(int2 corner, out bool edge)
     const float near = alikeMotion(v * MOVE);
     bool hole = (x == 0u);
     edge = hole || any(xs == uint4(0u, 0u, 0u, 0u)) || any(ax * ax + ay * ay > float4(near * near, near * near, near * near, near * near));
+    [branch]
+    if (edge)
+        return float2(0.0f, 0.0f); // its pixels go by the map's vectors then, not by this one
 
     const float2 landing = abs((middle - MOVE * v) * 2.0f * INVERSE_SIZE - 1.0f);
     const float border = max(landing.x, landing.y);
@@ -237,6 +240,9 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     #define EACH [unroll] for (uint i = 0u; i < 4u; ++i)
     #define MEAN(w) (0.25f * ((w)[0] + (w)[1] + (w)[2] + (w)[3]))
 
+#ifdef HUD
+    const float shows = hudHere(here.xy + 0.5f); // asked for along with the motion, which it doesn't depend on
+#endif
     bool edge = false;
     const uint4 n = net.Load(int3(int2(dispatchThreadId.xy), 0));
     const float2 move = quadMotion(int2(q.xy), edge) * MOVE;
@@ -263,7 +269,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
             clean = hudChecked(cleaner(middle, move * TIME_RATIO, -move), middle, move * TIME_RATIO, -move, MEAN(wm));
             EACH wm[i] = CLEANED(wm[i], clean);
         }
-        cleaning = packUnorm4x8(float4(clean, hudHere(middle)));
+        cleaning = packUnorm4x8(float4(clean, shows));
     }
     const bool flowUsed = !moves || ((cleaning & 0xFF0000u) != 0u) || (min(min(prefersMoved[0], prefersMoved[1]), min(prefersMoved[2], prefersMoved[3])) < Used);
     const bool stillUsed = !moves || ((cleaning >> 24u) != 0u) || (min(min(prefersWarps[0], prefersWarps[1]), min(prefersWarps[2], prefersWarps[3])) < Used);
