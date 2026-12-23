@@ -5,6 +5,8 @@
 // 16-real-frame timestamp ring indexing + WriteBufferImmediate stamp verification, and
 // CSV output formatters (v17r56a). Zero Win32/D3D12 dependencies so Linux CI exercises it directly.
 
+#include "CadencePolicy.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -774,8 +776,12 @@ inline constexpr double kFeatureMeasureOutlierMedianFactor = 3.0;
 inline constexpr uint32_t kFeatureMeasureDefaultDelaySec = 20u;
 inline constexpr uint32_t kFeatureMeasureMaxDelaySec = 600u;
 
-inline constexpr std::array<std::string_view, 9> kKnownMeasureFeatures = {
+inline constexpr double kFeatureMeasureMinPacePoints = 2.0; // Percentage points of uneven that a change has to pass to be called one
+inline constexpr size_t kFeatureMeasureMaxPresentsPerBlock = 512u;
+
+inline constexpr std::array<std::string_view, 10> kKnownMeasureFeatures = {
 	"overlap",
+	"overlap_pacing",
 	"optical_compose",
 	"rewritten_warp",
 	"skip_waits",
@@ -942,6 +948,19 @@ struct FeatureResult
 	std::string status; // "ok", "skipped", "became_unavailable", "aborted"
 	std::string reason;
 	std::string note;
+
+	// M1-C, how evenly the frames came out (CadencePolicy.h). outState: "ok", "metered" (the driver spaces them, the times mean
+	// nothing), "not_observed" (this route sees no Present), or empty before the end
+	std::string outState;
+	uint32_t outPairs{ 0u };
+	double unevenOff{ 0.0 };
+	double unevenOn{ 0.0 };
+	double unevenDelta{ 0.0 };
+	double unevenStderr{ 0.0 };
+	std::array<double, 3> outOffMs{}; // p50, p95, p99 of every interval of the off blocks
+	std::array<double, 3> outOnMs{};
+	std::vector<double> phaseOff;
+	std::vector<double> phaseOn;
 };
 
 struct FeatureFrameInfo
@@ -984,6 +1003,30 @@ inline const char* FeatureVerdictToken(const FeatureResult& r) noexcept
 	if (std::fabs(r.deltaMs) > 2.0 * r.stderrMs)
 		return (r.deltaMs < 0.0) ? "faster" : "slower";
 	return "no_measurable_change";
+}
+
+// Whether the frames come out more evenly: apart from faster or slower, since the FPS can go up while they get rougher. nullptr if the
+// Presents weren't seen.
+inline const char* FeaturePaceToken(const FeatureResult& r) noexcept
+{
+	if (r.status != "ok" || r.outState != "ok" || r.outPairs < 2u)
+		return nullptr;
+	if (std::fabs(r.unevenDelta) > 2.0 * r.unevenStderr && std::fabs(r.unevenDelta) > kFeatureMeasureMinPacePoints)
+		return r.unevenDelta < 0.0 ? "smoother" : "rougher";
+	return "no_measurable_change";
+}
+
+// For the menu, after the verdict. Empty when there is nothing to say.
+inline const char* FeaturePaceText(const FeatureResult& r) noexcept
+{
+	const char* pace = FeaturePaceToken(r);
+	if (!pace || std::string_view(pace) == "no_measurable_change")
+		return "";
+	const bool rougher = std::string_view(pace) == "rougher";
+	const bool faster = std::string_view(FeatureVerdict(r)) == "faster";
+	if (rougher)
+		return faster ? ", higher FPS but less even frames" : ", less even frames";
+	return ", more even frames";
 }
 
 inline std::string SanitizeMeasureToken(std::string_view s)
@@ -1038,6 +1081,31 @@ inline std::string FormatFeatureResultLine(const FeatureResult& r)
 		}
 		if (!r.note.empty())
 			out += " note=" + SanitizeMeasureToken(r.note);
+		if (!r.outState.empty())
+			out += " out=" + SanitizeMeasureToken(r.outState);
+		if (r.outState == "ok")
+		{
+			char obuf[384]{};
+			std::snprintf(obuf, sizeof(obuf),
+				" uneven_off=%.1f uneven_on=%.1f uneven_stderr=%.1f p50_off=%.3f p50_on=%.3f p95_off=%.3f p95_on=%.3f p99_off=%.3f p99_on=%.3f",
+				r.unevenOff, r.unevenOn, r.unevenStderr, r.outOffMs[0], r.outOnMs[0], r.outOffMs[1], r.outOnMs[1], r.outOffMs[2], r.outOnMs[2]);
+			out += obuf;
+			const auto phase = [&out](const char* name, const std::vector<double>& v) {
+				if (v.empty())
+					return;
+				out += name;
+				for (size_t i = 0; i < v.size(); ++i)
+				{
+					char p[32]{};
+					std::snprintf(p, sizeof(p), "%s%.2f", i == 0 ? "" : "/", v[i]);
+					out += p;
+				}
+			};
+			phase(" phase_off=", r.phaseOff);
+			phase(" phase_on=", r.phaseOn);
+			if (const char* pace = FeaturePaceToken(r))
+				out += std::string(" pace=") + pace;
+		}
 	}
 	else
 	{
@@ -1345,6 +1413,14 @@ public:
 		}
 	}
 
+	// A Present of the route that is measured, in order. It counts for the block that is open at that moment: what comes out then was
+	// made a frame or two before, which the warm-up at the start of each block covers.
+	void OnPresent(const xefg_cadence::Present& p)
+	{
+		if (running_ && currentBlock_.active && currentBlock_.presents.size() < kFeatureMeasureMaxPresentsPerBlock)
+			currentBlock_.presents.push_back(p);
+	}
+
 	void Abort(std::string_view reason)
 	{
 		if (!running_)
@@ -1372,6 +1448,7 @@ private:
 		std::vector<double> rawIntervals;
 		std::vector<double> keptIntervals;
 		std::vector<double> gpuSamples;
+		std::vector<xefg_cadence::Present> presents;
 		FeatureBlock summary{};
 		bool valid{ false };
 	};
@@ -1609,6 +1686,8 @@ private:
 			}
 		}
 
+		FinalizeCadence(r);
+
 		// FPS cap detection: median diff < 0.5% AND relative stddev < 1% in both states.
 		if (allOff.size() >= 2u && allOn.size() >= 2u)
 		{
@@ -1630,6 +1709,82 @@ private:
 		}
 
 		results_.push_back(std::move(r));
+	}
+
+	// False when the block's Presents can't be measured. They can if there is one multiplier and enough of them.
+	static bool BlockCadence(const InternalBlock& b, xefg_cadence::Cadence& out, bool& metered)
+	{
+		if (b.presents.empty())
+			return false;
+		const uint32_t mult = b.presents.front().mult;
+		for (const auto& p : b.presents)
+		{
+			metered = metered || p.metered;
+			if (p.mult != mult)
+				return false;
+		}
+		if (mult < 2u)
+			return false;
+		out = xefg_cadence::Measure(b.presents, mult);
+		return out.used > 0u;
+	}
+
+	void FinalizeCadence(FeatureResult& r) const
+	{
+		std::vector<double> off, on, delta;
+		std::vector<double> offMs, onMs;
+		std::vector<std::vector<double>> phaseOff, phaseOn;
+		bool metered = false;
+		for (const auto& p : activePairs_)
+		{
+			xefg_cadence::Cadence a{};
+			xefg_cadence::Cadence b{};
+			const bool okOff = BlockCadence(p.off, a, metered);
+			const bool okOn = BlockCadence(p.on, b, metered);
+			if (!okOff || !okOn)
+				continue;
+			off.push_back(a.unevenPct);
+			on.push_back(b.unevenPct);
+			delta.push_back(b.unevenPct - a.unevenPct);
+			offMs.insert(offMs.end(), a.ms.begin(), a.ms.end());
+			onMs.insert(onMs.end(), b.ms.begin(), b.ms.end());
+			if (!a.phase.empty())
+				phaseOff.push_back(std::move(a.phase));
+			if (!b.phase.empty())
+				phaseOn.push_back(std::move(b.phase));
+		}
+		r.outState = metered ? "metered" : (delta.empty() ? "not_observed" : "ok");
+		if (r.outState != "ok")
+			return;
+		r.outPairs = static_cast<uint32_t>(delta.size());
+		r.unevenOff = ComputeMean(off);
+		r.unevenOn = ComputeMean(on);
+		r.unevenDelta = ComputeMean(delta);
+		if (delta.size() >= 2u)
+			r.unevenStderr = ComputeSampleStdDev(delta, r.unevenDelta) / std::sqrt(static_cast<double>(delta.size()));
+		constexpr std::array<double, 3> kQuantiles{ 0.50, 0.95, 0.99 };
+		for (size_t i = 0; i < kQuantiles.size(); ++i)
+		{
+			r.outOffMs[i] = PercentileMs(offMs, kQuantiles[i]);
+			r.outOnMs[i] = PercentileMs(onMs, kQuantiles[i]);
+		}
+		const auto meanPhase = [&](const std::vector<std::vector<double>>& blocks) {
+			std::vector<double> mean;
+			if (blocks.size() != delta.size())
+				return mean;
+			for (const auto& b : blocks)
+			{
+				if (mean.empty())
+					mean.assign(b.size(), 0.0);
+				if (b.size() != mean.size())
+					return std::vector<double>{};
+				for (size_t i = 0; i < b.size(); ++i)
+					mean[i] += b[i] / static_cast<double>(blocks.size());
+			}
+			return mean;
+		};
+		r.phaseOff = meanPhase(phaseOff);
+		r.phaseOn = meanPhase(phaseOn);
 	}
 
 	void MoveToNextFeature(FeatureMeasureStep& step)

@@ -103,6 +103,14 @@ namespace OverlapPolicy
 		return frameCount - kMaxOverlappedGenFrames;
 	}
 
+	// XEFG_OVERLAP_RELEASE, only for tests: release after a later eval than the default, and never after the last one, where nothing
+	// would be left to overlap. An earlier one than the default isn't possible: that is what keeps it to kMaxOverlappedGenFrames.
+	inline constexpr uint32_t ReleaseAfterEval(uint32_t frameCount, uint32_t later) noexcept
+	{
+		const uint32_t k = ReleaseAfterEval(frameCount);
+		return (k == 0u || later <= k) ? k : std::min(later, frameCount - 1u);
+	}
+
 	struct ArmDecision
 	{
 		bool shouldArm = false;
@@ -122,7 +130,8 @@ namespace OverlapPolicy
 		const QueueProbePolicy::Summary& summary,
 		const QueueProbePolicy::ProbeEvent* events,
 		size_t count,
-		bool latchedOff = false) noexcept
+		bool latchedOff = false,
+		uint32_t releaseLater = 0u) noexcept
 	{
 		if (latchedOff)
 			return { false, "latched", 0u };
@@ -181,7 +190,7 @@ namespace OverlapPolicy
 			return { false, "b_not_on_fgq", 0u };
 
 		const uint32_t avgFrameCount = summary.fgEvalExecs / summary.frames;
-		const uint32_t k = ReleaseAfterEval(avgFrameCount);
+		const uint32_t k = ReleaseAfterEval(avgFrameCount, releaseLater);
 		if (k == 0u)
 			return { false, "2x", 0u };
 
@@ -233,6 +242,7 @@ namespace OverlapPolicy
 		bool crashLatchCleared = false;
 		uint64_t cleanEarlyReleases = 0u;
 		uint64_t statsEventsSinceFlush = 0u;
+		uint32_t releaseLater = 0u; // XEFG_OVERLAP_RELEASE, 0 = the default point
 
 		Stats stats{};
 
@@ -315,7 +325,7 @@ namespace OverlapPolicy
 			}
 			pairFrameCount = frameCount;
 
-			const uint32_t k = ReleaseAfterEval(frameCount);
+			const uint32_t k = ReleaseAfterEval(frameCount, releaseLater);
 			if (k == 0u || evalIndex != k || pairReleasedEarly)
 				return res;
 

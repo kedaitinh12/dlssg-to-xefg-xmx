@@ -29,6 +29,7 @@ namespace
 {
 
 std::atomic<bool> gOverlapSuspended{ false };
+std::atomic<bool> gOverlapPacingSuspended{ false };
 std::atomic<bool> gRouteAbActive{ false };
 std::atomic<uint8_t> gActiveRoute{ 0u };
 std::atomic<bool> gSessionRunning{ false };
@@ -80,6 +81,31 @@ bool OverlapAvailableVulkan(std::string& reason) { return OverlapAvailable(Route
 void OverlapSuspend(bool off)
 {
 	gOverlapSuspended.store(off, std::memory_order_release);
+}
+
+// Asked in the off blocks too: there only the wait is off, the signals go on and the pacing stays on
+bool OverlapPacingAvailable(Route route, std::string& reason)
+{
+	if (!OverlapAvailable(route, reason))
+		return false;
+	if (!QueueHooks::IsOverlapPacingEnabled())
+	{
+		reason = "overlap_pacing_off";
+		return false;
+	}
+	const auto st = QueueHooks::GetOverlapPacingStatus();
+	if (st.active)
+		return true;
+	reason = st.reason.empty() ? "unavailable" : st.reason;
+	return false;
+}
+
+bool OverlapPacingAvailableDlssg(std::string& reason) { return OverlapPacingAvailable(Route::DlssgD3D12, reason); }
+bool OverlapPacingAvailableHost(std::string& reason) { return OverlapPacingAvailable(Route::Host, reason); }
+
+void OverlapPacingSuspend(bool off)
+{
+	gOverlapPacingSuspended.store(off, std::memory_order_release);
 }
 
 bool OpticalComposeAvailable(std::string& reason)
@@ -254,6 +280,9 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	static const FeatureToggle kOverlapDlssg{ "overlap", &OverlapAvailableDlssg, &OverlapSuspend };
 	static const FeatureToggle kOverlapHost{ "overlap", &OverlapAvailableHost, &OverlapSuspend };
 	static const FeatureToggle kOverlapVulkan{ "overlap", &OverlapAvailableVulkan, &OverlapSuspend };
+	static const FeatureToggle kPacingDlssg{ "overlap_pacing", &OverlapPacingAvailableDlssg, &OverlapPacingSuspend };
+	static const FeatureToggle kPacingHost{ "overlap_pacing", &OverlapPacingAvailableHost, &OverlapPacingSuspend };
+	static const FeatureToggle kPacingVulkan{ "overlap_pacing", &OverlapAvailableVulkan, &OverlapPacingSuspend };
 	static const FeatureToggle kOptical{ "optical_compose", &OpticalComposeAvailable, &OpticalComposeSuspend };
 	static const FeatureToggle kOpticalD3d12{ "optical_compose", &OpticalComposeD3d12Available, &OpticalComposeD3d12Suspend };
 	static const FeatureToggle kWarp{ "rewritten_warp", &RewrittenWarpAvailable, &RewrittenWarpSuspend };
@@ -269,6 +298,12 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 		if (route == Route::Host) return &kOverlapHost;
 		if (route == Route::DlssgD3D12) return &kOverlapDlssg;
 		return &kOverlapVulkan;
+	}
+	if (name == "overlap_pacing")
+	{
+		if (route == Route::Host) return &kPacingHost;
+		if (route == Route::DlssgD3D12) return &kPacingDlssg;
+		return &kPacingVulkan;
 	}
 	if (name == "optical_compose") return (route == Route::DlssgD3D12 || route == Route::Host) ? &kOpticalD3d12 : &kOptical;
 	if (name == "rewritten_warp") return &kWarp;
@@ -344,6 +379,7 @@ void ApplyToggleSuspendLocked(CoordinatorState& st, const FeatureToggle* toggle,
 	catch (...)
 	{
 		gOverlapSuspended.store(false, std::memory_order_release);
+		gOverlapPacingSuspended.store(false, std::memory_order_release);
 		VulkanRuntime::SetOpticalComposeMeasureSuspended(false);
 		xefg_optical_d3d12::SetMeasureSuspended(false);
 		xefg_optical_d3d12::SetColumnSplatMeasureSuspended(false);
@@ -363,6 +399,7 @@ void RestoreAllTogglesLocked(CoordinatorState& st) noexcept
 {
 	ApplyToggleSuspendLocked(st, st.suspendedToggle, false);
 	OverlapSuspend(false);
+	OverlapPacingSuspend(false);
 	OpticalComposeSuspend(false);
 	OpticalComposeD3d12Suspend(false);
 	ColumnSplatD3d12Suspend(false);
@@ -613,6 +650,32 @@ bool IsMeasuringOnRoute(Route route) noexcept
 bool IsOverlapSuspended() noexcept
 {
 	return gOverlapSuspended.load(std::memory_order_acquire);
+}
+
+bool IsOverlapPacingSuspended() noexcept
+{
+	return gOverlapPacingSuspended.load(std::memory_order_acquire);
+}
+
+bool WantsPresents(Route route) noexcept
+{
+	return IsMeasuringOnRoute(route);
+}
+
+void OnPresent(Route route, const xefg_cadence::Present& present) noexcept
+{
+	if (!IsMeasuringOnRoute(route))
+		return;
+	auto& st = State();
+	std::lock_guard lock(st.mutex);
+	try
+	{
+		if (st.activeRoute == route)
+			st.engine.OnPresent(present);
+	}
+	catch (...)
+	{
+	}
 }
 
 void OnRealFrame(Route route, const xefg_ab::FeatureFrameInfo& info, const SessionMeta& meta) noexcept

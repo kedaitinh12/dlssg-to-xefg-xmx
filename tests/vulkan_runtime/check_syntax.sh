@@ -51,6 +51,7 @@ sources=(
 	src/WarpProbe.h
 	src/QueueProbePolicy.h
 	src/OverlapPolicy.h
+	src/OverlapPacerPolicy.h
 	src/QueueHooks.h
 	src/QueueHooks.cpp
 	src/StallWatchdog.h
@@ -90,6 +91,7 @@ sources=(
 	src/FrameGenerator.cpp
 	src/RealVendor.cpp
 	src/vulkan/D3D12VulkanWmma.cpp
+	src/Timing/CadencePolicy.h
 	src/Timing/AbPolicy.h
 	src/Timing/FeatureMeasure.cpp
 	src/Timing/GpuProfiler.cpp

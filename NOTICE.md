@@ -117,6 +117,7 @@ License v3, archive `dlssg-to-xefg-master (12).zip`, SHA-256
 
 ### O1a Queue Overlap (Delta-FG / dlssg-to-xefg)
 - The O1a D3D12 host queue overlap design (`src/OverlapPolicy.h`, `src/QueueHooks.cpp`) is derived from **dlssg-to-xefg** (FakeMichau, GPL-3.0) and **Delta-FG** (Valarck82/Delta-FG build 37–45, GPL-3.0).
+- O1b, its frame pacing (`src/OverlapPacerPolicy.h`): the rule, the bounds and the states are those of `framegen/overlap/FGOverlapPacer.cpp` of **OptiScaler** (commit `8dd0d6c`, FakeMichau, GPL-3.0), with the wait moved from the game's Present to its next submit.
 
 ## Delta-FG
 

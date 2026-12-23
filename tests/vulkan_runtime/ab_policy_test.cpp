@@ -8,10 +8,12 @@
 //   - 16-real-frame ring SlotIndex / StampIndex bounds & collision freedom
 //   - WriteBufferImmediate stamp verification vs ring-distance fallback
 //   - Summary & passes CSV formatting
+//   - M1-C: how evenly the frames come out (CadencePolicy.h, with the cases tools/present_cadence.py reads too)
 
 #include "Timing/AbPolicy.h"
 
 #include <cstdio>
+#include <fstream>
 #include <random>
 #include <set>
 #include <string>
@@ -28,9 +30,174 @@ static int gFailures = 0;
 	} \
 } while (0)
 
-int main()
+// The cases of cadence_cases.txt: the same numbers as tools/present_cadence.py --check
+static void TestCadenceCases(const char* path)
+{
+	std::ifstream in(path);
+	CHECK(in.is_open());
+	std::string line;
+	uint32_t cases = 0u;
+	while (std::getline(in, line))
+	{
+		line = line.substr(0, line.find('#'));
+		const size_t a = line.find('|');
+		const size_t b = line.rfind('|');
+		if (a == std::string::npos || b <= a)
+			continue;
+		const uint32_t mult = static_cast<uint32_t>(std::stoul(line.substr(0, a)));
+		std::istringstream ms(line.substr(a + 1u, b - a - 1u));
+		std::istringstream want(line.substr(b + 1u));
+		std::vector<xefg_cadence::Present> presents;
+		double at = 1000.0;
+		presents.push_back({ static_cast<uint64_t>(at * 1e6 + 0.5), -1, mult, false });
+		for (double d = 0.0; ms >> d;)
+		{
+			at += d;
+			presents.push_back({ static_cast<uint64_t>(at * 1e6 + 0.5), -1, mult, false });
+		}
+		const auto c = xefg_cadence::Measure(presents, mult);
+		double uneven = 0.0, used = 0.0, p50 = 0.0, p95 = 0.0, p99 = 0.0;
+		CHECK(static_cast<bool>(want >> uneven >> used >> p50 >> p95 >> p99));
+		// The clock counts in ns, the cases have 0.0001 ms: the times come out exact, the percentiles between two of them nearly
+		CHECK(std::fabs(c.unevenPct - uneven) <= 1e-6);
+		CHECK(static_cast<double>(c.used) == used);
+		CHECK(std::fabs(xefg_ab::PercentileMs(c.ms, 0.50) - p50) <= 1e-6);
+		CHECK(std::fabs(xefg_ab::PercentileMs(c.ms, 0.95) - p95) <= 1e-6);
+		CHECK(std::fabs(xefg_ab::PercentileMs(c.ms, 0.99) - p99) <= 1e-6);
+		CHECK(c.phase.empty());
+		++cases;
+	}
+	CHECK(cases >= 11u);
+}
+
+// A whole M1 run with the Presents that a route gives between two real frames. pattern(on, k): ms before the k-th of 4.
+template <typename Pattern, typename Tweak>
+static xefg_ab::FeatureResult RunWithPresents(Pattern pattern, Tweak tweak)
+{
+	xefg_ab::FeatureMeasure fm;
+	fm.Start({ { "overlap", false, "", "" } }, 0u, false);
+	double ms = 1000.0;
+	bool on = true;
+	for (uint32_t i = 0; i < 2000u && fm.IsRunning(); ++i)
+	{
+		xefg_ab::FeatureFrameInfo info{};
+		info.realFrameId = i + 1u;
+		info.mult = 4u;
+		info.width = 1920u;
+		info.height = 1080u;
+		tweak(i, info);
+		const auto step = fm.OnRealFrame(static_cast<uint64_t>(ms * 1e6 + 0.5), info);
+		on = !step.suspendActiveFeature;
+		for (uint32_t k = 0; k < 4u; ++k)
+		{
+			ms += pattern(on, k, i);
+			xefg_cadence::Present p{ static_cast<uint64_t>(ms * 1e6 + 0.5), static_cast<int32_t>(k), 4u, false };
+			tweak(i, k, p);
+			if (p.mult != 0u)
+				fm.OnPresent(p);
+		}
+	}
+	CHECK(!fm.IsRunning());
+	CHECK(fm.Results().size() == 1u);
+	return fm.Results().empty() ? xefg_ab::FeatureResult{} : fm.Results()[0];
+}
+
+struct NoTweak
+{
+	void operator()(uint32_t, xefg_ab::FeatureFrameInfo&) const {}
+	void operator()(uint32_t, uint32_t, xefg_cadence::Present&) const {}
+};
+
+static void TestCadenceInMeasure()
 {
 	using namespace xefg_ab;
+	// On is faster, and one frame of each four comes late with the next right behind it
+	const auto rough = [](bool on, uint32_t k, uint32_t) {
+		constexpr double kOn[4]{ 6.0, 1.0, 2.5, 2.5 };
+		return on ? kOn[k] : 3.5;
+	};
+	{
+		const auto r = RunWithPresents(rough, NoTweak{});
+		CHECK(r.status == "ok" && r.pairs == 16u);
+		CHECK(std::fabs(r.offMs - 14.0) < 0.01 && std::fabs(r.onMs - 12.0) < 0.01);
+		CHECK(r.outState == "ok" && r.outPairs == 16u);
+		CHECK(r.unevenOff < 0.01);
+		CHECK(std::fabs(r.unevenOn - 100.0 * (3.0 + 2.0 + 0.5 + 0.5) / 12.0) < 0.01);
+		CHECK(r.phaseOff.size() == 4u && std::fabs(r.phaseOff[2] - 1.0) < 1e-3);
+		CHECK(r.phaseOn.size() == 4u && std::fabs(r.phaseOn[0] - 2.0) < 1e-3 && std::fabs(r.phaseOn[1] - 1.0 / 3.0) < 1e-3);
+		CHECK(std::fabs(r.outOnMs[0] - 2.5) < 1e-6 && std::fabs(r.outOnMs[2] - 6.0) < 1e-6);
+		CHECK(std::string(FeatureVerdict(r)) == "faster");
+		CHECK(FeaturePaceToken(r) && std::string(FeaturePaceToken(r)) == "rougher");
+		CHECK(std::string(FeaturePaceText(r)) == ", higher FPS but less even frames");
+		const std::string line = FormatFeatureResultLine(r);
+		CHECK(line.find(" verdict=faster fps_cap=0 out=ok uneven_off=0.0 uneven_on=50.0 ") != std::string::npos);
+		CHECK(line.find(" phase_on=2.00/0.33/0.83/0.83 pace=rougher\n") != std::string::npos);
+	}
+	// Off is the rough one: smoother
+	{
+		const auto r = RunWithPresents([&](bool on, uint32_t k, uint32_t i) { return rough(!on, k, i); }, NoTweak{});
+		CHECK(FeaturePaceToken(r) && std::string(FeaturePaceToken(r)) == "smoother");
+	}
+	// Nobody tells about the Presents, or the driver spaces them out: every other number stays the same, and no word on the pace
+	{
+		struct Hide : NoTweak
+		{
+			using NoTweak::operator();
+			void operator()(uint32_t, uint32_t, xefg_cadence::Present& p) const { p.mult = 0u; }
+		};
+		struct Metered : NoTweak
+		{
+			using NoTweak::operator();
+			void operator()(uint32_t, uint32_t, xefg_cadence::Present& p) const { p.metered = true; }
+		};
+		const auto seen = RunWithPresents(rough, NoTweak{});
+		const auto hidden = RunWithPresents(rough, Hide{});
+		const auto metered = RunWithPresents(rough, Metered{});
+		CHECK(hidden.outState == "not_observed" && metered.outState == "metered");
+		for (const auto* r : { &hidden, &metered })
+		{
+			CHECK(r->offMs == seen.offMs && r->onMs == seen.onMs && r->deltaMs == seen.deltaMs && r->stderrMs == seen.stderrMs);
+			CHECK(!FeaturePaceToken(*r) && std::string(FeaturePaceText(*r)).empty());
+			CHECK(FormatFeatureResultLine(*r).find("pace=") == std::string::npos);
+		}
+		CHECK(FormatFeatureResultLine(hidden).find(" out=not_observed\n") != std::string::npos);
+	}
+	// A reset in a block, a Present that got lost, a stall and a change of multiplier for a moment: the rest still counts
+	{
+		struct Trouble
+		{
+			void operator()(uint32_t i, FeatureFrameInfo& info) const { info.resetHistory = i == 30u || i == 47u; }
+			void operator()(uint32_t i, uint32_t k, xefg_cadence::Present& p) const
+			{
+				if (i == 90u && k == 2u)
+					p.mult = 0u;
+				if (i >= 130u && i < 136u) // Longer than a warm-up: at least one block has two of them
+					p.mult = 3u;
+			}
+		};
+		const auto stall = [&](bool on, uint32_t k, uint32_t i) { return i == 111u && k == 1u ? 180.0 : rough(on, k, i); };
+		const auto r = RunWithPresents(stall, Trouble{});
+		CHECK(r.status == "ok" && r.pairs == 16u && r.outState == "ok");
+		CHECK(r.outPairs >= 14u && r.outPairs < 16u); // Without the pairs with two multipliers in them
+		CHECK(std::fabs(r.unevenOn - 50.0) < 2.0 && r.unevenOff < 2.0);
+		CHECK(FeaturePaceToken(r) && std::string(FeaturePaceToken(r)) == "rougher");
+	}
+	// Noise without a difference is not called one
+	{
+		std::mt19937 rng(11u);
+		std::normal_distribution<double> noise(3.5, 0.4);
+		const auto r = RunWithPresents([&](bool, uint32_t, uint32_t) { return std::max(0.5, noise(rng)); }, NoTweak{});
+		CHECK(r.outState == "ok" && r.unevenOff > 3.0);
+		CHECK(FeaturePaceToken(r) && std::string(FeaturePaceToken(r)) == "no_measurable_change");
+	}
+}
+
+int main(int argc, char** argv)
+{
+	using namespace xefg_ab;
+
+	TestCadenceCases(argc > 1 ? argv[1] : "cadence_cases.txt");
+	TestCadenceInMeasure();
 
 	// 1. Valid config with directives, comments, hot sets, and a restart-only bridge set
 	{
@@ -866,7 +1033,8 @@ int main()
 
 		const auto cAll = ParseFeatureMeasureConfig("features=all\ndelay=999\n");
 		CHECK(cAll.valid);
-		CHECK(cAll.features.size() == 9u);
+		CHECK(cAll.features.size() == kKnownMeasureFeatures.size());
+		CHECK(cAll.HasFeature("overlap_pacing"));
 		CHECK(cAll.HasFeature("overlap") && cAll.HasFeature("optical_compose") && cAll.HasFeature("rewritten_warp") &&
 		      cAll.HasFeature("skip_waits") && cAll.HasFeature("fast_networks") && cAll.HasFeature("column_splat") &&
 		      cAll.HasFeature("column_splat_d3d12") && cAll.HasFeature("sharp_motion") && cAll.HasFeature("cleaner_ui"));

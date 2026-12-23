@@ -189,6 +189,8 @@ namespace QueueProbePolicy
 		QueueType cmdListType = QueueType::Unknown;
 		uint8_t fgIndexCount = 0;
 		std::array<uint32_t, 8> fgIndices{};
+		uint32_t tid = 0;                // Exec: the submitting thread
+		std::array<char, 24> module{};   // Exec: the module that called, without its folder
 	};
 
 	struct WindowState
@@ -667,6 +669,8 @@ namespace QueueProbePolicy
 				if (pos > 0 && static_cast<size_t>(pos) < sizeof(buf))
 					pos += std::snprintf(buf + pos, sizeof(buf) - static_cast<size_t>(pos), "]");
 			}
+			if (pos > 0 && static_cast<size_t>(pos) < sizeof(buf) && e.tid != 0u)
+				pos += std::snprintf(buf + pos, sizeof(buf) - static_cast<size_t>(pos), ",\"tid\":%u,\"mod\":\"%s\"", e.tid, e.module.data());
 			if (pos > 0 && static_cast<size_t>(pos) < sizeof(buf))
 				std::snprintf(buf + pos, sizeof(buf) - static_cast<size_t>(pos), "}");
 			return std::string(buf);

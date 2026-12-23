@@ -70,6 +70,14 @@ bool IsMeasuringOnRoute(Route route) noexcept;
 // Overlap feature suspend flag read at the exact two NotifyOverlapSkipPair() sites (FrameGenerator & XeFgHost).
 bool IsOverlapSuspended() noexcept;
 
+// The O1b wait is switched off by its own measurement (QueueHooks.cpp, at each mark).
+bool IsOverlapPacingSuspended() noexcept;
+
+// M1-C: the Presents of a route that sees them, real and generated, in order (only the XeFG host route: on the DLSS-G route
+// Streamline presents on its own, and hooking DXGI for it would get in the way of OptiScaler and ReShade).
+bool WantsPresents(Route route) noexcept;
+void OnPresent(Route route, const xefg_cadence::Present& present) noexcept;
+
 // False once there is nothing to measure or to wait for: the routes then skip building OnRealFrame's arguments.
 bool WantsRealFrames() noexcept;
 

@@ -292,8 +292,8 @@ SHA-256, all 16 kernels) and that the two routes' layer tables agree, `build.yml
 
 ## Measuring features in-game (M1)
 
-To measure the real-frame time impact of each active feature (`overlap`, `optical_compose`, `rewritten_warp`) using
-paired off–on–on–off ABBA blocks:
+To measure the real-frame time impact of each active feature (`overlap`, `optical_compose`, `rewritten_warp` and the
+others of the menu) using paired off–on–on–off ABBA blocks:
 
 1. **Turn OFF V-Sync and any FPS cap** (in-game, driver, or RTSS). When the frame rate is capped, the measured delta is
    meaningless and the result file flags `fps_cap=1`.
@@ -303,6 +303,13 @@ paired off–on–on–off ABBA blocks:
 3. Load into a scene and **stand still** for about 1 minute. Results are written incrementally to
    `dlssg_to_xefg_measure_result.txt` next to the DLL (and logged); run the `.bat` a second time to print the results
    and remove `dlssg_to_xefg_measure.txt`.
+
+A higher FPS doesn't mean smoother frames. When XeFG is the game's own frame generation (or OptiScaler's), the results also
+say how even they come out: `uneven_off` and `uneven_on` (percent, 0 is perfectly even) and `pace=smoother` or
+`pace=rougher`. In games on DLSS Frame Generation Streamline presents the frames and the mod can't see it
+(`out=not_observed`): record with [PresentMon](https://github.com/GameTechDev/PresentMon) instead, about 30 seconds each
+with the setting off, on, on and off, and compare the files with
+`python tools/present_cadence.py --mult 4 off1.csv on1.csv on2.csv off2.csv`.
 
 ## Credits
 

@@ -38,6 +38,15 @@ namespace QueueHooks
 	// waitThread=false from DllMain / ~LogSession (sets stopEvent and intentionally leaks D3D12 objects).
 	void ShutdownOverlap(bool waitThread) noexcept;
 	const char* OverlapLatchHint() noexcept;
+
+	// O1b: even frames while the overlap releases the game's queue early (OverlapPacerPolicy.h). Off by default, takes effect at once.
+	struct OverlapPacingStatus
+	{
+		bool active = false;
+		std::string reason; // Empty when active
+	};
+	bool IsOverlapPacingEnabled() noexcept; // OverlapPacing, or XEFG_OVERLAP_PACING over it
+	OverlapPacingStatus GetOverlapPacingStatus() noexcept;
 	void RetryOverlapNextLaunch() noexcept;
 
 	// O0b: optional host callback invoked when the host probe window closes.

@@ -1015,6 +1015,29 @@ assert "ResampleDepthToMvSize(copyCmdList," in fg_o1a and "CaptureHalf(copyCmdLi
 assert "RecordMvEdgeFix(copyCmdList," in fg_o1a and "RecordUnjitterMotionVectors(copyCmdList," in fg_o1a, "CaptureRealFrame must record MV passes that read game mvecs on copyCmdList"
 assert "kToneMatchFrameSlots = 3u;" in htph_p0 and "frameSlot & 1u" not in htpc_p0, "HudTierPass must use 3-slot toneMatchOutput_ ring matching FrameGenerator"
 assert "void NotifyOptiScalerCaptureList()" in qh_o1a and '"optiscaler_overlap"' in qh_o1a, "QueueHooks.cpp must implement NotifyOptiScalerCaptureList yielding DLSS-G with optiscaler_overlap"
+# O1b: the wait for the game's frame before the last. The mark signals after the redirected Wait and never waits there; the wait comes
+# before a submit, with no lock held; its fence never goes through the hooks and starts after the crash latch is on disk
+qh_o1b = Path("$root/src/QueueHooks.cpp").read_text()
+wait_hook = qh_o1b[qh_o1b.index("HRESULT STDMETHODCALLTYPE HookQueueWait(\n\t\tID3D12CommandQueue* self, ID3D12Fence* pFence, UINT64 value)\n\t{"):]
+wait_hook = wait_hook[:wait_hook.index("\n\t}\n")]
+assert "WaitForSingleObject" not in wait_hook and "PacerBeforeSubmit" not in wait_hook, "O1b: HookQueueWait must not wait, Streamline may hold its present lock"
+assert wait_hook.index("orig(self, waitFence, value)") < wait_hook.index("PacerMark(self);"), "O1b: P is signalled after the redirected Wait"
+mark = qh_o1b[qh_o1b.index("void PacerMark("):qh_o1b.index("struct ThreadEvent")]
+assert "WaitFor" not in mark, "O1b: the mark must not wait"
+sig = mark.index("CallOrigQueueSignal(gameQueue")
+assert "\n\t\t}\n\t\tif (mark.signal" in mark[:sig], "O1b: P is signalled with the pacer's lock released"
+submit = qh_o1b[qh_o1b.index("void PacerBeforeSubmit("):qh_o1b.index("void PacerStop()")]
+assert "\n\t\t}\n\t\tif (submit.action == OverlapPacerPolicy::SubmitAction::Wait)\n" in submit, "O1b: the wait must hold no lock"
+exec_hook = qh_o1b[qh_o1b.index("ExecuteCommandListsFn orig = s.execHook.Resolve(self);"):]
+exec_hook = exec_hook[:exec_hook.index("\n\t}\n\n\tHRESULT STDMETHODCALLTYPE HookQueueSignal(")]
+assert exec_hook.index("PacerBeforeSubmit(") < exec_hook.index("forwardedByBridge = bridge("), "O1b: wait before the submit goes on"
+assert exec_hook.index("WriteOverlapCrashLatch(latchCopy);") < exec_hook.index("ov.earlyReleases.fetch_add("), "O1b: starts after the crash latch is on disk"
+shut = qh_o1b[qh_o1b.index("void ShutdownOverlap(bool waitThread) noexcept"):]
+assert shut.index("pc.pacer.Stop();") < shut.index("SetEvent(stopEv)") and "new ComPtr<ID3D12Fence>(std::move(pacerFence))" in shut, "O1b: stop the pacing first and keep P, a Signal of it may still be queued"
+ph_o1b = Path("$root/src/Plugin.h").read_text()
+pc_o1b = Path("$root/src/Plugin.cpp").read_text()
+assert "std::atomic_bool overlapPacing = false;" in ph_o1b and '"OverlapPacing", "RewrittenWarp"' in pc_o1b and "Plugin::options.overlapPacing = false;" in pc_o1b, "O1b: off by default, in kAllKeys and in Reset Defaults"
+assert "overlapPacing" not in Path("$root/src/PerfOptions.h").read_text(), "O1b: not a recommended setting before a test in a game"
 # P1 (cde463f): CalledFrom & 32-frame stack walk for PSO and RootSignature hooks
 ut_p1 = Path("$root/src/Util.h").read_text()
 cr_p1 = Path("$root/src/MfgPort/Cuda/cuda_route.cpp").read_text()

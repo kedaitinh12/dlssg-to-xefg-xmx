@@ -1,16 +1,25 @@
 #include "QueueHooks.h"
 #include "QueueProbePolicy.h"
 #include "OverlapPolicy.h"
+#include "OverlapPacerPolicy.h"
 #include "Plugin.h"
 #include "StallWatchdog.h"
 #include "WineCompat.h"
 #include "Log.h"
+#include "Timing/FeatureMeasure.h"
 #include "MfgPort/Cuda/OverlayNative.h"
 #include "vulkan/VulkanPolicy.h"
 
 #include <Windows.h>
 #include <dxgi1_4.h>
 #include <wrl/client.h>
+
+#ifdef _MSC_VER
+#include <intrin.h>
+#define XEFG_RETURN_ADDRESS() _ReturnAddress()
+#else
+#define XEFG_RETURN_ADDRESS() __builtin_return_address(0)
+#endif
 
 #include <algorithm>
 #include <array>
@@ -191,6 +200,33 @@ namespace
 		xefg_crash_latch::CrashLatchSession latch{};
 		std::atomic<const char*> latchHint{ nullptr };
 		OverlapPolicy::StateMachine sm{};
+
+		// Early releases whose crash latch is on disk: O1b goes by them
+		std::atomic<uint64_t> earlyReleases{ 0u };
+		// Why it isn't armed, always a string literal. For the menu and the log.
+		std::atomic<const char*> offReason{ nullptr };
+	};
+
+	// O1b, OverlapPacerPolicy.h
+	struct PacerRuntime
+	{
+		std::mutex mutex;
+		OverlapPacerPolicy::Pacer pacer;
+		ComPtr<ID3D12Fence> fence; // P, on the game queue's device. Kept until the overlap ends
+		bool fenceFailed = false;
+		uint64_t seenReleases = 0u;
+		uint32_t stateLogs = 0u;
+
+		// Copies of what is under the mutex, for a submit that has nothing to do with it
+		std::atomic<bool> on{ false };
+		std::atomic<bool> watching{ false };
+		std::atomic<uint64_t> gameQ{ 0u };
+
+		void Publish() noexcept
+		{
+			on.store(pacer.On(), std::memory_order_release);
+			watching.store(pacer.Watching(), std::memory_order_release);
+		}
 	};
 
 	struct RuntimeState
@@ -229,6 +265,7 @@ namespace
 		size_t seenFenceCount = 0;
 
 		OverlapRuntime overlap;
+		PacerRuntime pacer;
 	};
 
 	// Kept alive for process lifetime so DLL unload never destroys mutexes/tables while a vtable detour may still run.
@@ -405,16 +442,252 @@ namespace
 			fence->Signal(value);
 	}
 
-	void CallOrigQueueSignal(ID3D12CommandQueue* queue, ID3D12Fence* fence, UINT64 value) noexcept
+	HRESULT CallOrigQueueSignal(ID3D12CommandQueue* queue, ID3D12Fence* fence, UINT64 value) noexcept
 	{
 		if (!queue || !fence)
-			return;
+			return E_INVALIDARG;
 		auto& s = State();
 		ScopedInside insideGuard;
 		if (const auto orig = s.queueSignalHook.Resolve(queue))
-			orig(queue, fence, value);
-		else
-			queue->Signal(fence, value);
+			return orig(queue, fence, value);
+		return queue->Signal(fence, value);
+	}
+
+	// ---- O1b: even frames with the overlap (OverlapPacerPolicy.h has the rule) ----
+
+	std::wstring CallerModulePath(void* address) noexcept
+	{
+		HMODULE module = nullptr;
+		if (!address || !GetModuleHandleExW(
+			GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+			reinterpret_cast<LPCWSTR>(address), &module) || !module)
+			return {};
+		try
+		{
+			wchar_t path[1024]{};
+			const DWORD n = GetModuleFileNameW(module, path, static_cast<DWORD>(std::size(path)));
+			return std::wstring(path, std::min<size_t>(n, std::size(path) - 1u));
+		}
+		catch (...)
+		{
+			return {};
+		}
+	}
+
+	// Asked once per call site: GetModuleHandleEx takes the loader's lock, which isn't for every frame
+	bool IsInternalCaller(void* address) noexcept
+	{
+		constexpr uint64_t kInternal = 1ull << 63;
+		static std::array<std::atomic<uint64_t>, 64> sSites{};
+		static std::atomic<uint32_t> sNext{ 0u };
+		const uint64_t site = reinterpret_cast<uintptr_t>(address);
+		for (const auto& entry : sSites)
+		{
+			const uint64_t v = entry.load(std::memory_order_acquire);
+			if (v == 0u)
+				break;
+			if ((v & ~kInternal) == site)
+				return (v & kInternal) != 0u;
+		}
+
+		HMODULE module = nullptr;
+		HMODULE self = nullptr;
+		constexpr DWORD flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+		GetModuleHandleExW(flags, reinterpret_cast<LPCWSTR>(address), &module);
+		GetModuleHandleExW(flags, reinterpret_cast<LPCWSTR>(&PinModuleOnce), &self);
+		const bool internal = module && (module == self || OverlapPacerPolicy::IsInternalModule(CallerModulePath(address)));
+		const uint32_t at = sNext.load(std::memory_order_relaxed) < sSites.size() ? sNext.fetch_add(1u, std::memory_order_relaxed) : ~0u;
+		if (at < sSites.size())
+			sSites[at].store(site | (internal ? kInternal : 0u), std::memory_order_release);
+		return internal;
+	}
+
+	void CopyCallerModuleName(void* address, std::array<char, 24>& out) noexcept
+	{
+		const std::wstring path = CallerModulePath(address);
+		const size_t slash = path.find_last_of(L"\\/");
+		size_t n = 0u;
+		for (size_t i = slash == std::wstring::npos ? 0u : slash + 1u; i < path.size() && n + 1u < out.size(); ++i)
+		{
+			const wchar_t c = path[i];
+			out[n++] = (c >= L' ' && c < 127 && c != L'"' && c != L'\\') ? static_cast<char>(c) : '_';
+		}
+		out[n] = '\0';
+	}
+
+	void LogPacerState(const std::string& line) noexcept
+	{
+		// M1 turns the overlap on and off some thirty times
+		constexpr uint32_t kMaxStateLogs = 16u;
+		auto& pc = State().pacer;
+		{
+			std::lock_guard lock(pc.mutex);
+			if (pc.stateLogs >= kMaxStateLogs)
+				return;
+			++pc.stateLogs;
+		}
+		Log::Info("{}", line);
+	}
+
+	// Right after the game's redirected Wait, with no lock held. Signals and never waits.
+	void PacerMark(ID3D12CommandQueue* gameQueue) noexcept
+	{
+		auto& s = State();
+		auto& pc = s.pacer;
+		const bool enabled = IsOverlapPacingEnabled();
+		if (!enabled && !pc.on.load(std::memory_order_acquire))
+			return;
+
+		const uint64_t releases = s.overlap.earlyReleases.load(std::memory_order_acquire);
+		bool wantsFence = false;
+		{
+			std::lock_guard lock(pc.mutex);
+			wantsFence = !pc.fence && !pc.fenceFailed && pc.pacer.WantsFence(enabled, releases != pc.seenReleases);
+		}
+		ComPtr<ID3D12Fence> made;
+		if (wantsFence)
+		{
+			ComPtr<ID3D12Device> device;
+			{
+				std::lock_guard lock(s.overlap.mutex);
+				device = s.overlap.nativeDevice;
+			}
+			if (device && FAILED(device->CreateFence(0u, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&made))))
+				made.Reset();
+		}
+
+		ComPtr<ID3D12Fence> fence;
+		OverlapPacerPolicy::MarkResult mark{};
+		{
+			std::lock_guard lock(pc.mutex);
+			if (wantsFence && !pc.fence)
+			{
+				pc.fence = made;
+				pc.fenceFailed = !made;
+			}
+			OverlapPacerPolicy::MarkInput in{};
+			in.tid = GetCurrentThreadId();
+			in.enabled = enabled && pc.fence;
+			in.releasedEarly = releases != pc.seenReleases;
+			in.holdOff = xefg_measure::IsOverlapSuspended() || xefg_measure::IsOverlapPacingSuspended();
+			pc.seenReleases = releases;
+			mark = pc.pacer.OnMark(in);
+			pc.gameQ.store(reinterpret_cast<uintptr_t>(gameQueue), std::memory_order_relaxed);
+			pc.Publish();
+			fence = pc.fence;
+		}
+		if (mark.signal && FAILED(CallOrigQueueSignal(gameQueue, fence.Get(), mark.value)))
+		{
+			{
+				std::lock_guard lock(pc.mutex);
+				pc.pacer.Stop();
+				pc.Publish();
+			}
+			mark.turnedOn = false;
+			mark.turnedOff = "signal_failed";
+		}
+		if (mark.turnedOn)
+			LogPacerState(OverlapPacerPolicy::FormatOnJson(reinterpret_cast<uintptr_t>(gameQueue)));
+		else if (mark.turnedOff)
+			LogPacerState(OverlapPacerPolicy::FormatStateJson("off", mark.turnedOff));
+	}
+
+	struct ThreadEvent
+	{
+		HANDLE handle = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+		~ThreadEvent()
+		{
+			if (handle)
+				CloseHandle(handle);
+		}
+	};
+
+	// False when it gave up after kWaitTimeoutMs. No lock may be held.
+	bool WaitForPacerFence(ID3D12Fence* fence, uint64_t value, double& waitedMs) noexcept
+	{
+		thread_local ThreadEvent event;
+		static const double sTicksPerMs = []() noexcept {
+			LARGE_INTEGER freq{};
+			return QueryPerformanceFrequency(&freq) && freq.QuadPart > 0 ? static_cast<double>(freq.QuadPart) / 1000.0 : 1.0;
+		}();
+		const int64_t begin = NowQpc();
+		const auto elapsedMs = [&]() noexcept { return static_cast<double>(NowQpc() - begin) / sTicksPerMs; };
+		const auto setEvent = State().fenceSetEventHook.Resolve(fence);
+
+		// UINT64_MAX once the device is removed. The event resets itself: a late completion of an earlier wait only takes the loop
+		// round once more.
+		bool reached = true;
+		while (fence->GetCompletedValue() < value)
+		{
+			const double left = static_cast<double>(OverlapPacerPolicy::kWaitTimeoutMs) - elapsedMs();
+			if (left <= 0.0)
+			{
+				reached = false;
+				break;
+			}
+			if (!event.handle || FAILED(setEvent ? setEvent(fence, value, event.handle) : fence->SetEventOnCompletion(value, event.handle)))
+				break;
+			WaitForSingleObject(event.handle, static_cast<DWORD>(left) + 1u);
+		}
+		waitedMs = elapsedMs();
+		return reached;
+	}
+
+	// Before a submit on the game's queue goes on. Waits for the game's frame before the last at most, and only on the game's own thread.
+	void PacerBeforeSubmit(bool isEval, void* caller) noexcept
+	{
+		auto& pc = State().pacer;
+		const bool internalCaller = IsInternalCaller(caller);
+		ComPtr<ID3D12Fence> fence;
+		OverlapPacerPolicy::SubmitResult submit{};
+		OverlapPacerPolicy::Stats stats{};
+		bool logStats = false;
+		{
+			std::lock_guard lock(pc.mutex);
+			if (!pc.fence)
+				return;
+			submit = pc.pacer.OnSubmit(GetCurrentThreadId(), internalCaller, isEval,
+				[&]() noexcept { return pc.fence->GetCompletedValue(); });
+			if (submit.action == OverlapPacerPolicy::SubmitAction::Wait)
+				fence = pc.fence;
+			else
+				logStats = pc.pacer.TakeStats(stats);
+			pc.Publish();
+		}
+		if (submit.action == OverlapPacerPolicy::SubmitAction::Wait)
+		{
+			double ms = 0.0;
+			const bool reached = WaitForPacerFence(fence.Get(), submit.value, ms);
+			auto outcome = OverlapPacerPolicy::WaitOutcome::Counted;
+			{
+				std::lock_guard lock(pc.mutex);
+				outcome = pc.pacer.OnWaitDone(ms, reached, submit.generation);
+				logStats = pc.pacer.TakeStats(stats);
+				pc.Publish();
+			}
+			if (outcome == OverlapPacerPolicy::WaitOutcome::Paused)
+				LogPacerState(OverlapPacerPolicy::FormatStateJson("paused", "timeouts"));
+		}
+		if (logStats)
+			Log::Info("{}", OverlapPacerPolicy::FormatStatsJson(stats));
+	}
+
+	void PacerStop() noexcept
+	{
+		auto& pc = State().pacer;
+		std::lock_guard lock(pc.mutex);
+		pc.pacer.Stop();
+		pc.Publish();
+	}
+
+	uint32_t OverlapReleaseLater() noexcept
+	{
+		static const uint32_t sLater = []() noexcept -> uint32_t {
+			wchar_t buf[8]{};
+			const DWORD len = GetEnvironmentVariableW(L"XEFG_OVERLAP_RELEASE", buf, static_cast<DWORD>(std::size(buf)));
+			return len == 1u && buf[0] >= L'1' && buf[0] <= L'3' ? static_cast<uint32_t>(buf[0] - L'0') : 0u;
+		}();
+		return sLater;
 	}
 
 	void OnOverlapStallNotify() noexcept
@@ -493,6 +766,7 @@ namespace
 
 		if (!isHost && s.optiScalerCaptureListSeen.load(std::memory_order_acquire))
 		{
+			ov.offReason.store("optiscaler_overlap", std::memory_order_release);
 			if (!s.optiScalerYieldLogged.exchange(true, std::memory_order_acq_rel))
 				Log::Info("{}", OverlapPolicy::FormatOffJson("optiscaler_overlap", /*isHost=*/false));
 			return false;
@@ -543,9 +817,10 @@ namespace
 			else
 				ov.latchHint.store(nullptr, std::memory_order_release);
 		}
-		const auto dec = OverlapPolicy::DecideArm(summary, captured.data(), captured.size(), latchedOff);
+		const auto dec = OverlapPolicy::DecideArm(summary, captured.data(), captured.size(), latchedOff, OverlapReleaseLater());
 		if (!dec.shouldArm)
 		{
+			ov.offReason.store(dec.reason, std::memory_order_release);
 			auto off = OverlapPolicy::FormatOffJson(dec.reason, isHost);
 			if (latchedOff && !off.empty())
 				off.insert(off.size() - 1, fields);
@@ -554,6 +829,7 @@ namespace
 		}
 		if (!nativeDev || !rawFenceB)
 		{
+			ov.offReason.store("no_fences", std::memory_order_release);
 			Log::Info("{}", OverlapPolicy::FormatOffJson("no_fences", isHost));
 			return false;
 		}
@@ -563,6 +839,7 @@ namespace
 		const UINT64 initVal = rawFenceB->GetCompletedValue();
 		if (initVal == UINT64_MAX)
 		{
+			ov.offReason.store("device_removed", std::memory_order_release);
 			Log::Info("{}", OverlapPolicy::FormatOffJson("device_removed", isHost));
 			return false;
 		}
@@ -570,6 +847,7 @@ namespace
 		ComPtr<ID3D12Fence> fenceF;
 		if (FAILED(nativeDev->CreateFence(initVal, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fenceF))) || !fenceF)
 		{
+			ov.offReason.store("no_fences", std::memory_order_release);
 			Log::Info("{}", OverlapPolicy::FormatOffJson("no_fences", isHost));
 			return false;
 		}
@@ -580,6 +858,7 @@ namespace
 		{
 			if (fenceEv) CloseHandle(fenceEv);
 			if (stopEv) CloseHandle(stopEv);
+			ov.offReason.store("no_fences", std::memory_order_release);
 			Log::Info("{}", OverlapPolicy::FormatOffJson("no_fences", isHost));
 			return false;
 		}
@@ -598,7 +877,9 @@ namespace
 			ov.fenceEvent = fenceEv;
 			ov.stopEvent = stopEv;
 			ov.firstWaitRewrittenLogged = false;
+			ov.sm.releaseLater = OverlapReleaseLater();
 			ov.sm.Arm(initVal);
+			ov.offReason.store(nullptr, std::memory_order_release);
 			ov.mirrorActive.store(true, std::memory_order_release);
 			ov.armed.store(true, std::memory_order_release);
 			ov.mirrorThread = std::thread(
@@ -793,6 +1074,7 @@ namespace
 			return;
 		}
 		ScopedInside insideGuard;
+		void* const caller = XEFG_RETURN_ADDRESS();
 
 		const bool recording = s.probeRecording.load(std::memory_order_acquire);
 		const bool ovArmed = s.overlap.armed.load(std::memory_order_acquire);
@@ -834,8 +1116,20 @@ namespace
 				}
 			}
 			if (recording)
+			{
+				if (s.probeVerbose.load(std::memory_order_acquire)) // Not for the overlap's own learning: this takes the loader's lock
+				{
+					ev.tid = GetCurrentThreadId();
+					CopyCallerModuleName(caller, ev.module);
+				}
 				RecordEventAndEmit(self, ev);
+			}
 		}
+
+		// O1b: the game's first submit after its frame's mark waits until the GPU is done with the frame before the last
+		if (ovArmed && self && s.pacer.watching.load(std::memory_order_acquire) &&
+			s.pacer.gameQ.load(std::memory_order_relaxed) == reinterpret_cast<uintptr_t>(self))
+			PacerBeforeSubmit(matchedAnyEval, caller);
 
 		bool forwardedByBridge = false;
 		if (const auto bridge = s.bridgeHandler.load(std::memory_order_acquire))
@@ -867,6 +1161,7 @@ namespace
 						if (ov.sm.Disarm("device_removed"))
 						{
 							ov.armed.store(false, std::memory_order_release);
+							ov.offReason.store("device_removed", std::memory_order_release);
 							deviceRemoved = true;
 						}
 					}
@@ -874,7 +1169,10 @@ namespace
 					{
 						sr = ov.sm.OnEvalSubmit(matchedEvalIdx, matchedEvalCount, matchedInputsCaptured, bDone);
 						if (sr.disarmedNow)
+						{
 							ov.armed.store(false, std::memory_order_release);
+							ov.offReason.store(sr.disarmReason, std::memory_order_release);
+						}
 						if (sr.shouldSignalF)
 							fenceF = ov.fenceF;
 						if (sr.armCrashLatchNow)
@@ -899,6 +1197,8 @@ namespace
 				WriteOverlapCrashLatch(latchCopy);
 			else if (sr.clearCrashLatchNow)
 				DeleteOverlapCrashLatch();
+			if (sr.shouldSignalF && fenceF)
+				ov.earlyReleases.fetch_add(1u, std::memory_order_release); // Only now: O1b starts after the latch is on disk
 
 			if (sr.shouldLogStats)
 				Log::Info("{}", OverlapPolicy::FormatStatsJson(statsCopy, armedHostCopy));
@@ -946,7 +1246,10 @@ namespace
 				{
 					mr = ov.sm.OnBSignalObserved(qPtr, ov.fgQ, /*isCpuSignal=*/false, value);
 					if (mr.disarmedNow)
+					{
 						ov.armed.store(false, std::memory_order_release);
+						ov.offReason.store(mr.disarmReason, std::memory_order_release);
+					}
 					if (mr.shouldSignalF)
 						fenceF = ov.fenceF;
 				}
@@ -1015,7 +1318,10 @@ namespace
 		if (logFirstRewrite)
 			Log::Info("overlap {{\"state\":\"active\",\"first_wait_rewritten\":{}}}", value);
 
-		return orig(self, waitFence, value);
+		const HRESULT hr = orig(self, waitFence, value);
+		if (fenceFKeepAlive && SUCCEEDED(hr))
+			PacerMark(self);
+		return hr;
 	}
 
 	HRESULT STDMETHODCALLTYPE HookFenceSetEventOnCompletion(
@@ -1081,7 +1387,10 @@ namespace
 				{
 					mr = ov.sm.OnBSignalObserved(0u, ov.fgQ, /*isCpuSignal=*/true, value);
 					if (mr.disarmedNow)
+					{
 						ov.armed.store(false, std::memory_order_release);
+						ov.offReason.store(mr.disarmReason, std::memory_order_release);
+					}
 					if (mr.shouldSignalF)
 						fenceF = ov.fenceF;
 				}
@@ -1171,6 +1480,40 @@ bool IsOverlapRuntimeAvailable(bool isHost, std::string& reason) noexcept
 	return false;
 }
 
+bool IsOverlapPacingEnabled() noexcept
+{
+	static const int sEnv = []() noexcept {
+		wchar_t buf[16]{};
+		const DWORD len = GetEnvironmentVariableW(L"XEFG_OVERLAP_PACING", buf, static_cast<DWORD>(std::size(buf)));
+		return len > 0 && len < std::size(buf) ? OverlapPacerPolicy::ParsePacingEnv(std::wstring_view(buf, len)) : -1;
+	}();
+	return sEnv >= 0 ? sEnv != 0 : Plugin::options.overlapPacing.load(std::memory_order_relaxed);
+}
+
+OverlapPacingStatus GetOverlapPacingStatus() noexcept
+{
+	OverlapPacingStatus st{};
+	auto& s = State();
+	const char* overlapReason = nullptr;
+	if (!s.overlap.armed.load(std::memory_order_acquire))
+	{
+		if (WineCompat::IsWineOrProton())
+			overlapReason = "wine_or_proton";
+		else if (!IsOverlapEnabled(/*isHost=*/true) && !IsOverlapEnabled(/*isHost=*/false))
+			overlapReason = s.optiScalerCaptureListSeen.load(std::memory_order_acquire) ? "optiscaler_overlap" : "overlap_off";
+		else if (const char* why = s.overlap.offReason.load(std::memory_order_acquire))
+			overlapReason = why;
+		else
+			overlapReason = "overlap_not_armed";
+	}
+	std::lock_guard lock(s.pacer.mutex);
+	const char* reason = s.pacer.fenceFailed ? "no_fence"
+		: OverlapPacerPolicy::StatusReason(IsOverlapPacingEnabled(), overlapReason, s.pacer.pacer);
+	st.active = reason == nullptr;
+	st.reason = reason ? reason : "";
+	return st;
+}
+
 bool IsProbeOrOverlapActive(bool isHost) noexcept
 {
 	const auto& s = State();
@@ -1204,8 +1547,16 @@ void NotifyOverlapSkipPair() noexcept
 	auto& ov = State().overlap;
 	if (!ov.armed.load(std::memory_order_acquire))
 		return;
-	std::lock_guard lock(ov.mutex);
-	ov.sm.SkipPair();
+	{
+		std::lock_guard lock(ov.mutex);
+		ov.sm.SkipPair();
+	}
+	auto& pc = State().pacer;
+	if (!pc.on.load(std::memory_order_acquire))
+		return;
+	std::lock_guard lock(pc.mutex);
+	pc.pacer.SkipPair();
+	pc.Publish();
 }
 
 void NotifyOverlapDisarm(const char* reason) noexcept
@@ -1226,10 +1577,16 @@ void NotifyOverlapDisarm(const char* reason) noexcept
 		armedHostCopy = ov.armedHost;
 		didDisarm = ov.sm.Disarm(reason);
 		if (didDisarm)
+		{
 			ov.armed.store(false, std::memory_order_release);
+			ov.offReason.store(reason, std::memory_order_release);
+		}
 	}
 	if (didDisarm)
+	{
+		PacerStop();
 		Log::Info("{}", OverlapPolicy::FormatDisarmJson(reason, armedHostCopy));
+	}
 }
 
 void NotifyOptiScalerCaptureList() noexcept
@@ -1248,9 +1605,14 @@ void NotifyOptiScalerCaptureList() noexcept
 		{
 			didDisarmDlssg = ov.sm.Disarm("optiscaler_overlap");
 			if (didDisarmDlssg)
+			{
 				ov.armed.store(false, std::memory_order_release);
+				ov.offReason.store("optiscaler_overlap", std::memory_order_release);
+			}
 		}
 	}
+	if (didDisarmDlssg)
+		PacerStop();
 	if (didDisarmDlssg)
 	{
 		s.optiScalerYieldLogged.store(true, std::memory_order_release);
@@ -1282,6 +1644,20 @@ void ShutdownOverlap(bool waitThread) noexcept
 {
 	auto& ov = State().overlap;
 	StallWatchdog::SetStallNotifyCallback(nullptr);
+
+	// O1b first: nobody may start a wait for P now, and one that is on its way is let go below (or ends by itself in
+	// kWaitTimeoutMs). P is kept, a Signal of it may still be queued.
+	ComPtr<ID3D12Fence> pacerFence;
+	uint64_t pacerValue = 0u;
+	{
+		auto& pc = State().pacer;
+		std::lock_guard lock(pc.mutex);
+		pc.pacer.Stop();
+		pc.Publish();
+		pacerFence = std::move(pc.fence);
+		pacerValue = pc.pacer.LastValue();
+		pc.fenceFailed = false;
+	}
 
 	HANDLE stopEv = nullptr;
 	HANDLE fenceEv = nullptr;
@@ -1328,7 +1704,15 @@ void ShutdownOverlap(bool waitThread) noexcept
 			new ComPtr<ID3D12Fence>(std::move(bRef));
 		if (fRef)
 			new ComPtr<ID3D12Fence>(std::move(fRef));
+		if (pacerFence)
+			new ComPtr<ID3D12Fence>(std::move(pacerFence));
 		return;
+	}
+	if (pacerFence)
+	{
+		if (pacerFence->GetCompletedValue() < pacerValue)
+			CallOrigFenceSignal(pacerFence.Get(), pacerValue);
+		new ComPtr<ID3D12Fence>(std::move(pacerFence));
 	}
 
 	// Normal shutdown (NVSDK_NGX_D3D12_Shutdown / context destroy). The mirror stops here, so first release

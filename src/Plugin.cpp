@@ -1216,6 +1216,26 @@ namespace
 				HelpMarker(envLocked
 					? "Overridden by XEFG_OVERLAP environment variable. Applies after game restart."
 					: "Lets the game start its next frame while XeFG finishes generating the previous one (DX12). Applies after game restart.");
+
+				// 1b. Its pacing (O1b)
+				int envPace = 0;
+				const bool paceLocked = readEnvOverride(L"XEFG_OVERLAP_PACING", envPace);
+				bool paceOn = QueueHooks::IsOverlapPacingEnabled();
+				{
+					ScopedDisable dis(paceLocked || !ovOn);
+					if (api->Checkbox("Even frame pacing with FG overlap (Experimental)", &paceOn))
+					{
+						Plugin::options.overlapPacing.store(paceOn, std::memory_order_relaxed);
+						api->SetBool(self, "OverlapPacing", paceOn);
+						NotifySettingChanged(NoticeKind::LiveSaved, "Even frame pacing with FG overlap");
+					}
+				}
+				const auto paceSt = QueueHooks::GetOverlapPacingStatus();
+				api->SameLine();
+				api->Text(paceSt.active ? "on" : (paceSt.reason == "off" ? "off" : ("off: " + paceSt.reason).c_str()));
+				HelpMarker(paceLocked
+					? "Overridden by XEFG_OVERLAP_PACING environment variable. Keeps the game from queueing more than one frame while FG overlap is on. Not tested in games yet."
+					: "Keeps the game from queueing more than one frame while FG overlap is on. Smoother frame times, may cost a little FPS. Not tested in games yet.");
 			}
 
 			// 2. Rewritten warp (Vulkan, AMD)
@@ -2126,9 +2146,10 @@ namespace
 					char line[256]{};
 					if (r.status == "ok")
 					{
-						std::snprintf(line, sizeof(line), "%s: %+.3f +/- %.3f ms (%s)%s",
+						std::snprintf(line, sizeof(line), "%s: %+.3f +/- %.3f ms (%s%s)%s",
 							r.name.c_str(), r.deltaMs, r.stderrMs,
 							xefg_ab::FeatureVerdict(r),
+							xefg_ab::FeaturePaceText(r),
 							r.possibleFpsCap ? " [possible FPS cap]" : "");
 					}
 					else
@@ -2292,7 +2313,7 @@ namespace
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "ColumnSplatD3D12", "SharpMotion", "SkipWaits", "FastNetworks", "ColumnSplat"
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "ColumnSplatD3D12", "SharpMotion", "SkipWaits", "FastNetworks", "ColumnSplat"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -2319,6 +2340,7 @@ namespace
 			Plugin::options.vkAmdAntiLag = false;
 			Plugin::options.d3d12VulkanWmmaBridge = true;
 			Plugin::options.overlapMode = 2;
+			Plugin::options.overlapPacing = false;
 			Plugin::options.rewrittenWarp = true;
 			Plugin::options.vulkanWarpAnyAmd = false;
 			Plugin::options.rewrittenWarpD3d12 = false;
@@ -3155,6 +3177,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 			Plugin::options.overlapMode.store(std::clamp(ovInt, 0, 2), std::memory_order_relaxed);
 		else
 			Plugin::options.overlapMode.store(getBoolSetting("Overlap", true) ? 2 : 0, std::memory_order_relaxed);
+		Plugin::options.overlapPacing = getBoolSetting("OverlapPacing", Plugin::options.overlapPacing);
 		// The menu changes overlapMode only; frames in flight keep the mode the game started with.
 		Plugin::options.overlapModeInUse.store(Plugin::options.overlapMode.load(std::memory_order_relaxed), std::memory_order_relaxed);
 	}

@@ -1249,6 +1249,13 @@ jobs:
             -I ../../src column_splat_test.cpp -o column_splat_test
           ./column_splat_test
 
+      - name: Overlap pacer policy & fuzz test
+        working-directory: tests/vulkan_runtime
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
+            -I ../../src overlap_pacer_test.cpp -o overlap_pacer_test
+          ./overlap_pacer_test
+
       - name: MV edge fix test
         working-directory: tests/vulkan_runtime
         run: |
@@ -1318,6 +1325,7 @@ jobs:
           g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
             -I ../../src ab_policy_test.cpp -o ab_policy_test
           ./ab_policy_test
+          python3 ../../tools/present_cadence.py --check cadence_cases.txt
 
       - name: Plugin diagnostics test
         working-directory: tests/vulkan_runtime

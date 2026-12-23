@@ -5,6 +5,7 @@
 #include "HostPresentWait.h"
 #include "HostPresentWaitPolicy.h"
 #include "../QueueHooks.h"
+#include "../Timing/FeatureMeasure.h"
 #include "PacingPolicy.h"
 
 #include "../Log.h"
@@ -453,6 +454,36 @@ bool ProviderPacesLastFrame(const RuntimeState& s, void* ctx, const uint8_t* bur
 	return bytes[s.layout->limiterEnabledOffset] != 0u && limiterField == 0u;
 }
 
+// Which generated frame a Present of XeFG's pacing loop is for: index from 1 to count, the burst's generated frames. isLast: from
+// the call site of the last one.
+bool ReadBurstPlace(void* arg5, void* arg6, uint64_t arg7, bool isLast, uint64_t& index, uint64_t& count) noexcept
+{
+	const uint8_t flag = static_cast<uint8_t>(arg7);
+	if (!arg5 || flag != (isLast ? 0u : 1u))
+		return false;
+
+	auto* burst = static_cast<uint8_t*>(arg5) - 0x38;
+	std::memcpy(&count, burst + 8, sizeof(count));
+	if (count < 2u || count > 5u) // 3x..6x; 2x (count==1) lets XeFG pace natively.
+		return false;
+
+	index = count;
+	if (!isLast)
+	{
+		uint8_t* frames = nullptr;
+		std::memcpy(&frames, burst, sizeof(frames));
+		if (!frames || static_cast<uint8_t*>(arg6) < frames)
+			return false;
+		const uint64_t offset = static_cast<uint64_t>(static_cast<uint8_t*>(arg6) - frames);
+		if ((offset % 8u) != 0u)
+			return false;
+		index = offset / 8u;
+		if (index < 1u || index >= count)
+			return false;
+	}
+	return true;
+}
+
 void TryPacePresent(RuntimeState& s, void* ctx, void* arg5, void* arg6, uint64_t arg7, bool isLast,
 	uint64_t& outIndex, uint64_t& outMult, int64_t& outWaitNs, bool& outLate) noexcept
 {
@@ -461,33 +492,11 @@ void TryPacePresent(RuntimeState& s, void* ctx, void* arg5, void* arg6, uint64_t
 	outWaitNs = 0;
 	outLate = false;
 
-	if (!arg5 || !s.layout)
-		return;
-
-	const uint8_t flag = static_cast<uint8_t>(arg7);
-	if (flag != (isLast ? 0u : 1u))
-		return;
-
-	auto* burst = static_cast<uint8_t*>(arg5) - 0x38;
 	uint64_t count = 0u;
-	std::memcpy(&count, burst + 8, sizeof(count));
-	if (count < 2u || count > 5u) // 3x..6x; 2x (count==1) lets XeFG pace natively.
+	uint64_t index = 0u;
+	if (!s.layout || !ReadBurstPlace(arg5, arg6, arg7, isLast, index, count))
 		return;
-
-	uint64_t index = count;
-	if (!isLast)
-	{
-		uint8_t* frames = nullptr;
-		std::memcpy(&frames, burst, sizeof(frames));
-		if (!frames || static_cast<uint8_t*>(arg6) < frames)
-			return;
-		const uint64_t offset = static_cast<uint64_t>(static_cast<uint8_t*>(arg6) - frames);
-		if ((offset % 8u) != 0u)
-			return;
-		index = offset / 8u;
-		if (index < 1u || index >= count)
-			return;
-	}
+	auto* burst = static_cast<uint8_t*>(arg5) - 0x38;
 
 	outIndex = index;
 	outMult = count + 1u;
@@ -568,6 +577,26 @@ int64_t PresentDetour(void* ctx, uint32_t a2, uint32_t a3, uint64_t a4, void* ar
 	if (QueueHooks::IsProbeEnabled())
 		QueueHooks::OnPresent(s.presentQueueAtomic.load(std::memory_order_acquire));
 	const int64_t beforeQpc = NowQpc();
+	// M1-C sees every Present, with our pacing or without it. XeFG's third call site is the frame that opens the burst: place 0.
+	if (xefg_measure::WantsPresents(xefg_measure::Route::Host))
+	{
+		xefg_cadence::Present p{};
+		p.tNs = static_cast<uint64_t>(NsFromQpc(beforeQpc, s.qpcFreq.QuadPart));
+		p.mult = s.fgFactorAtomic.load(std::memory_order_relaxed);
+		p.metered = s.nvMeteredAtomic.load(std::memory_order_relaxed) && s.nvFlipOk.load(std::memory_order_acquire);
+		if (s.layout && s.fgBase && p.mult > 2u)
+		{
+			auto* caller = static_cast<uint8_t*>(XEFG_RETURN_ADDRESS());
+			const bool isLast = caller == s.fgBase + s.layout->lastFrameCallerRva;
+			uint64_t place = 0u;
+			uint64_t count = 0u;
+			if (!isLast && caller != s.fgBase + s.layout->pacedCallerRva)
+				p.index = 0;
+			else if (ReadBurstPlace(arg5, arg6, arg7, isLast, place, count))
+				p.index = static_cast<int32_t>(place);
+		}
+		xefg_measure::OnPresent(xefg_measure::Route::Host, p);
+	}
 	const int64_t res = s.nativePresent(ctx, a2, a3, a4, arg5, arg6, arg7);
 
 	s.totalPresents.fetch_add(1u, std::memory_order_relaxed);
