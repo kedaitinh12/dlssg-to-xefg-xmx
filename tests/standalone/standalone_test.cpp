@@ -807,6 +807,19 @@ int main(int argc, char** argv)
 		char detail[200];
 		std::snprintf(detail, sizeof(detail), "%.1f %% against %.1f %% of the game's, at most %.1f ms late, the host's own time varies by %.1f %%", uneven(shown), uneven(games),
 			late, varies);
+		// The pacer's work, to go through it again with other numbers: since the last picture / until the first frame was ready / shown, in ms
+		std::string trail;
+		double lastGame = 0.0;
+		for (size_t i = 0u; i < all.size() && trail.size() < 1800u; ++i)
+		{
+			if (all[i].frame != 1)
+				continue;
+			char step[64];
+			std::snprintf(step, sizeof(step), " %.1f/%.1f/%.1f", lastGame != 0.0 ? all[i].game - lastGame : 0.0, all[i].ready - all[i].game, all[i].shown - all[i].game);
+			lastGame = all[i].game;
+			trail += step;
+		}
+		std::printf("pacing:%s\n", trail.c_str());
 		if (uneven(shown) >= uneven(games) && varies > 0.5 * uneven(games))
 			NotRun("frames are shown more evenly than the game's pictures", detail);
 		else
