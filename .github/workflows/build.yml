@@ -389,7 +389,18 @@ jobs:
             python tools/BuildDeltaWarp.py --check --require-d3d12-optical
             if ($LASTEXITCODE -ne 0) { throw "DeltaWarp7423.spv verification failed" }
             New-Item -ItemType Directory -Path $deltaDst -Force | Out-Null
-            Copy-Item (Join-Path $deltaSrc "DeltaWarp7423.spv") $deltaDst -Force
+            foreach ($wSpv in @(
+              "DeltaWarp7423.spv",
+              "DeltaWarp7417.spv",
+              "DeltaWarp7444.spv",
+              "DeltaWarp7420.spv",
+              "DeltaWarp7472.spv",
+              "DeltaWarp7445.spv",
+              "DeltaWarp7440.spv",
+              "DeltaWarp7478.spv"
+            )) {
+              Copy-Item (Join-Path $deltaSrc $wSpv) $deltaDst -Force
+            }
             foreach ($optSpv in @(
               "DeltaWarpMotion.spv",
               "DeltaMotionMap.spv",
@@ -411,6 +422,21 @@ jobs:
             $deltaRootDst = "bin\Release\xefg_mfg_programs\delta_fg"
             New-Item -ItemType Directory -Path $deltaRootDst -Force | Out-Null
             Copy-Item (Join-Path $deltaSrc "DeltaWarp4d0dee8a.dxil") $deltaRootDst -Force
+            foreach ($wDxil in @(
+              "DeltaWarp4008095b.dxil",
+              "DeltaWarp8c72d23e.dxil",
+              "DeltaWarp41fdd0aa.dxil",
+              "DeltaWarpe6800a53.dxil",
+              "DeltaWarp8cb7e938.dxil",
+              "DeltaWarp8bde7db0.dxil",
+              "DeltaWarpf5326c8b.dxil"
+            )) {
+              $srcDxil = Join-Path $deltaSrc $wDxil
+              if (Test-Path $srcDxil) {
+                Copy-Item $srcDxil $deltaDst -Force
+                Copy-Item $srcDxil $deltaRootDst -Force
+              }
+            }
             foreach ($d12Opt in @(
               "D12MotionMap.dxil",
               "D12WarpMap.dxil",
@@ -634,6 +660,67 @@ jobs:
         with:
           name: delta-warp-windows-dxil
           path: obj/w1b_test/DeltaWarp4d0dee8a.dxil
+          retention-days: 14
+
+      - name: Verify W16 DeltaWarp variant DXILs (DXC 1.10.2611)
+        id: w16_dxil
+        shell: pwsh
+        env:
+          DXC110: ${{ steps.dxc110.outputs.exe }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not $env:DXC110 -or -not (Test-Path -LiteralPath $env:DXC110 -PathType Leaf)) {
+            throw "DXC 1.10.2611 exe missing"
+          }
+          New-Item -ItemType Directory -Path obj\w16_test -Force | Out-Null
+          $variants = @(
+            @{ Out = "DeltaWarp4008095b.dxil"; Def = @("-DHOLE_MINUS") },
+            @{ Out = "DeltaWarp8c72d23e.dxil"; Def = @("-DPACKED") },
+            @{ Out = "DeltaWarp41fdd0aa.dxil"; Def = @("-DPACKED", "-DHOLE_MINUS") },
+            @{ Out = "DeltaWarpe6800a53.dxil"; Def = @("-DMODEL16") },
+            @{ Out = "DeltaWarp8cb7e938.dxil"; Def = @("-DMODEL16", "-DHOLE_MINUS") },
+            @{ Out = "DeltaWarp8bde7db0.dxil"; Def = @("-DMODEL16", "-DPACKED") },
+            @{ Out = "DeltaWarpf5326c8b.dxil"; Def = @("-DMODEL16", "-DPACKED", "-DHOLE_MINUS") }
+          )
+          $missing = $false
+          $mismatch = $false
+          foreach ($v in $variants) {
+            $outPath = Join-Path obj\w16_test $v.Out
+            $dxcArgs = @("-T", "cs_6_4", "-E", "main", "-O3") + $v.Def + @("-Fo", $outPath, "third_party\delta_fg\DeltaWarp.hlsl")
+            & $env:DXC110 @dxcArgs
+            if ($LASTEXITCODE -ne 0) { throw "DXC failed compiling $($v.Out)" }
+            $rebuiltSha = (Get-FileHash -Algorithm SHA256 -Path $outPath).Hash.ToLowerInvariant()
+            $rebuiltLen = (Get-Item $outPath).Length
+            Write-Host "W16 rebuilt $($v.Out): $rebuiltLen B, sha256=$rebuiltSha"
+            $committed = Join-Path "third_party\delta_fg" $v.Out
+            if (-not (Test-Path -LiteralPath $committed -PathType Leaf)) {
+              $missing = $true
+            } else {
+              $committedSha = (Get-FileHash -Algorithm SHA256 -Path $committed).Hash.ToLowerInvariant()
+              if ($rebuiltSha -ne $committedSha) { $mismatch = $true }
+            }
+          }
+          python tools/BuildDeltaWarp.py --check-warp-variants-dxil-dir obj/w16_test
+          if ($LASTEXITCODE -ne 0) { throw "BuildDeltaWarp.py --check-warp-variants-dxil-dir failed" }
+          if ($missing -or $mismatch) {
+            "dxil_upload=true" >> $env:GITHUB_OUTPUT
+          } else {
+            "dxil_upload=false" >> $env:GITHUB_OUTPUT
+          }
+          if ($mismatch) {
+            Write-Host "::error::Committed W16 DeltaWarp*.dxil differs from Windows DXC 1.10.2611 build. Download artifact 'delta-warp-variants-windows-dxil' and update manifest.json."
+            exit 1
+          }
+          if ($missing) {
+            Write-Host "::warning::W16 DeltaWarp*.dxil not yet committed; download artifact 'delta-warp-variants-windows-dxil' to commit into third_party/delta_fg/."
+          }
+
+      - name: Upload Windows-built W16 DeltaWarp variant DXILs
+        if: always() && steps.w16_dxil.outputs.dxil_upload == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: delta-warp-variants-windows-dxil
+          path: obj/w16_test/DeltaWarp*.dxil
           retention-days: 14
 
       - name: Verify W1d D3D12 OpticalCompose DXIL (DXC 1.10.2611 + WARP D3D12ComposeCompare)
@@ -1170,7 +1257,12 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libvulkan-dev mesa-vulkan-drivers spirv-tools >/dev/null
           g++ -std=c++20 -O2 -Wall -Wextra -Wno-missing-field-initializers tools/VkWarpCompare.cpp -lvulkan -o /tmp/VkWarpCompare
-          /tmp/VkWarpCompare third_party/xefg_mfg_programs/vulkan/7423.spv third_party/delta_fg/DeltaWarp7423.spv
+          for p in 7423 7417 7444 7420; do
+            /tmp/VkWarpCompare "third_party/xefg_mfg_programs/vulkan/${p}.spv" "third_party/delta_fg/DeltaWarp${p}.spv" --variant "$p"
+          done
+          for p in 7472 7445 7440 7478; do
+            /tmp/VkWarpCompare "third_party/xefg_mfg_programs/vulkan/${p}.spv" "third_party/delta_fg/DeltaWarp${p}.spv" --variant "$p" --max-diff 0
+          done
           g++ -std=c++20 -O2 -Wall -Wextra -Wno-missing-field-initializers -I src tools/VkComposeCompare.cpp -lvulkan -o /tmp/VkComposeCompare
           /tmp/VkComposeCompare third_party/xefg_mfg_programs/vulkan third_party/delta_fg
           # W1b 6a: compile DeltaWarp.hlsl with linux_dxc v1.10.2611 -> SPIR-V -> spirv-val -> VkWarpCompare
@@ -1190,9 +1282,13 @@ jobs:
               tf.extractall("/tmp/linux_dxc")
           PY
           test -f /tmp/linux_dxc/lib/libdxil.so
-          LD_LIBRARY_PATH=/tmp/linux_dxc/lib /tmp/linux_dxc/bin/dxc -spirv -T cs_6_4 -E main -O3             -fspv-target-env=vulkan1.3 -fspv-use-unknown-image-format             -fvk-t-shift 0 0 -fvk-u-shift 64 0 -fvk-b-shift 128 0 -fvk-s-shift 192 0             -Fo /tmp/DeltaWarpHlsl.spv third_party/delta_fg/DeltaWarp.hlsl
-          spirv-val --target-env vulkan1.3 /tmp/DeltaWarpHlsl.spv
-          /tmp/VkWarpCompare third_party/xefg_mfg_programs/vulkan/7423.spv /tmp/DeltaWarpHlsl.spv --max-diff 1
+          for spec in             "7423:1:"             "7417:1:-DHOLE_MINUS"             "7444:1:-DPACKED"             "7420:1:-DPACKED -DHOLE_MINUS"             "7472:0:-DMODEL16"             "7445:0:-DMODEL16 -DHOLE_MINUS"             "7440:0:-DMODEL16 -DPACKED"             "7478:0:-DMODEL16 -DPACKED -DHOLE_MINUS"
+          do
+            IFS=: read -r prog mdiff defs <<< "$spec"
+            LD_LIBRARY_PATH=/tmp/linux_dxc/lib /tmp/linux_dxc/bin/dxc -spirv -T cs_6_4 -E main -O3               -fspv-target-env=vulkan1.3 -fspv-use-unknown-image-format               -fvk-t-shift 0 0 -fvk-u-shift 64 0 -fvk-b-shift 128 0 -fvk-s-shift 192 0               $defs -Fo "/tmp/DeltaWarpHlsl_${prog}.spv" third_party/delta_fg/DeltaWarp.hlsl
+            spirv-val --target-env vulkan1.3 "/tmp/DeltaWarpHlsl_${prog}.spv"
+            /tmp/VkWarpCompare "third_party/xefg_mfg_programs/vulkan/${prog}.spv" "/tmp/DeltaWarpHlsl_${prog}.spv" --variant "$prog" --max-diff "$mdiff"
+          done
 
       - name: Tools
         run: python3 -m py_compile tools/*.py tests/vulkan_runtime/check_reasons.py tests/vulkan_runtime/check_layer_tables.py tests/xefg_build/check_tool.py

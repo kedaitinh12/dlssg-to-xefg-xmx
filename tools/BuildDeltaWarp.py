@@ -410,7 +410,7 @@ def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def verify_artifacts(delta_dir: Path, orig_path: Path | None = None, require_d3d12_optical: bool = False) -> int:
+def verify_artifacts(delta_dir: Path, orig_path: Path | None = None, require_d3d12_optical: bool = False, require_warp_variants_dxil: bool = False) -> int:
     spv_path = delta_dir / "DeltaWarp7423.spv"
     dxil_path = delta_dir / DXIL_FILE
     manifest_path = delta_dir / "manifest.json"
@@ -494,6 +494,8 @@ def verify_artifacts(delta_dir: Path, orig_path: Path | None = None, require_d3d
     if verify_optical_artifacts(delta_dir, manifest) != 0:
         return 1
     if verify_d3d12_optical_artifacts(delta_dir, manifest, require_files=require_d3d12_optical) != 0:
+        return 1
+    if verify_warp_variants_artifacts(delta_dir, manifest, require_dxil=require_warp_variants_dxil) != 0:
         return 1
     return 0
 
@@ -1026,6 +1028,296 @@ def verify_d3d12_optical_artifacts(delta_dir: Path, manifest: dict, require_file
     print(f"OK: d3d12_optical_verified={manifest['d3d12_optical_verified']}")
     return 0
 
+
+# W16: 7 additional depth-enabled warp variants (model 18 + model 16)
+EXPECTED_RTS0_M16_BYTES = 628
+EXPECTED_RTS0_M16_TABLES: dict[int, list[tuple[int, int, int, int, int]]] = {
+    0: [
+        (0, 1, 0, 0, 0),
+        (0, 1, 8, 0, 0),
+        (0, 1, 9, 0, 0),
+        (1, 1, 0, 0, 0),
+        (1, 1, 1, 0, 0),
+        (1, 1, 2, 0, 0),
+        (1, 1, 3, 0, 0),
+        (1, 1, 4, 0, 0),
+    ],
+    1: [(0, 1, 2, 0, 0)],
+    2: [(0, 1, 3, 0, 0)],
+    3: [(0, 1, 4, 0, 0)],
+    4: [(0, 1, 6, 0, 0)],
+    5: [
+        (2, 1, 1, 0, 0),
+        (2, 1, 2, 0, 0),
+        (2, 1, 3, 0, 0),
+        (2, 1, 4, 0, 0),
+        (0, 1, 7, 0, 0),
+    ],
+}
+
+def _warp_binding_remap(model16: bool, packed: bool) -> dict[int, int]:
+    m = {
+        0: 0, 2: 2, 3: 3, 4: 4, 8: 8,
+        20: 64, 21: 65, 22: 66, 23: 67,
+        41: 130, 42: 131, 43: 132, 30: 192,
+    }
+    if model16:
+        m[6] = 6
+        m[7] = 7
+        m[9] = 9
+    else:
+        m[5] = 5
+        m[6] = 6
+    if not packed:
+        m[24] = 68
+    return m
+
+WARP_VARIANTS: list[dict] = [
+    {
+        "program": 7417,
+        "dxil_sha256": "4008095b006a59498f5b2837a27de6b0dad86c149d2092eb95e50602d57bdc9f",
+        "model": 18, "packed": False, "hole_minus": True,
+        "defines": ["OPTICAL", "HOLE_MINUS"],
+        "hlsl_defines": ["HOLE_MINUS"],
+        "spv_file": "DeltaWarp7417.spv",
+        "dxil_file": "DeltaWarp4008095b.dxil",
+        "binding_remap": _warp_binding_remap(False, False),
+    },
+    {
+        "program": 7444,
+        "dxil_sha256": "8c72d23e11db839d7b34941e2db85118003aeaa69f26b7b5cc201b14ad4ccd96",
+        "model": 18, "packed": True, "hole_minus": False,
+        "defines": ["OPTICAL", "PACKED"],
+        "hlsl_defines": ["PACKED"],
+        "spv_file": "DeltaWarp7444.spv",
+        "dxil_file": "DeltaWarp8c72d23e.dxil",
+        "binding_remap": _warp_binding_remap(False, True),
+    },
+    {
+        "program": 7420,
+        "dxil_sha256": "41fdd0aa080e72f044820d6a11579033443ba06a5263847de24ac163a4f08df6",
+        "model": 18, "packed": True, "hole_minus": True,
+        "defines": ["OPTICAL", "PACKED", "HOLE_MINUS"],
+        "hlsl_defines": ["PACKED", "HOLE_MINUS"],
+        "spv_file": "DeltaWarp7420.spv",
+        "dxil_file": "DeltaWarp41fdd0aa.dxil",
+        "binding_remap": _warp_binding_remap(False, True),
+    },
+    {
+        "program": 7472,
+        "dxil_sha256": "e6800a53087cd6cae5818f27645dbbac203c61ca016b2d4e928204e4fd9dd877",
+        "model": 16, "packed": False, "hole_minus": False,
+        "defines": ["OPTICAL", "MODEL16"],
+        "hlsl_defines": ["MODEL16"],
+        "spv_file": "DeltaWarp7472.spv",
+        "dxil_file": "DeltaWarpe6800a53.dxil",
+        "binding_remap": _warp_binding_remap(True, False),
+    },
+    {
+        "program": 7445,
+        "dxil_sha256": "8cb7e938320fb1f189d62959e2d937eb24f9a7a1e0041d45d16b2243db6ea776",
+        "model": 16, "packed": False, "hole_minus": True,
+        "defines": ["OPTICAL", "MODEL16", "HOLE_MINUS"],
+        "hlsl_defines": ["MODEL16", "HOLE_MINUS"],
+        "spv_file": "DeltaWarp7445.spv",
+        "dxil_file": "DeltaWarp8cb7e938.dxil",
+        "binding_remap": _warp_binding_remap(True, False),
+    },
+    {
+        "program": 7440,
+        "dxil_sha256": "8bde7db0638cb99e399b6d250b2c0ce5174d28085e25ee8bd4b534c85f96ec9b",
+        "model": 16, "packed": True, "hole_minus": False,
+        "defines": ["OPTICAL", "MODEL16", "PACKED"],
+        "hlsl_defines": ["MODEL16", "PACKED"],
+        "spv_file": "DeltaWarp7440.spv",
+        "dxil_file": "DeltaWarp8bde7db0.dxil",
+        "binding_remap": _warp_binding_remap(True, True),
+    },
+    {
+        "program": 7478,
+        "dxil_sha256": "f5326c8b3443b6d62911e30012de1497e5d039f8310c0164fd56d1b456d0434a",
+        "model": 16, "packed": True, "hole_minus": True,
+        "defines": ["OPTICAL", "MODEL16", "PACKED", "HOLE_MINUS"],
+        "hlsl_defines": ["MODEL16", "PACKED", "HOLE_MINUS"],
+        "spv_file": "DeltaWarp7478.spv",
+        "dxil_file": "DeltaWarpf5326c8b.dxil",
+        "binding_remap": _warp_binding_remap(True, True),
+    },
+]
+
+
+def verify_rts0_for_model(rts: bytes, model: int) -> None:
+    if len(rts) < 24:
+        raise ValueError(f"RTS0 too small: {len(rts)} B")
+    rs_ver, num_params, params_off, num_samplers, samplers_off, rs_flags = struct.unpack_from("<IIIIII", rts, 0)
+    if rs_ver != 2 or rs_flags != 0 or num_params != 7 or num_samplers != 1:
+        raise ValueError(f"RTS0 header mismatch: ver={rs_ver} flags={rs_flags} params={num_params} smp={num_samplers}")
+    exp_tables = EXPECTED_RTS0_M16_TABLES if model == 16 else EXPECTED_RTS0_TABLES
+    for idx in range(num_params):
+        ptype, _pvis, poff = struct.unpack_from("<III", rts, params_off + idx * 12)
+        if idx in exp_tables:
+            if ptype != 0:
+                raise ValueError(f"RTS0 param[{idx}] type {ptype} != 0")
+            nranges, roff = struct.unpack_from("<II", rts, poff)
+            actual_ranges = []
+            for j in range(nranges):
+                rtype, ndesc, breg, space, rflags, _off = struct.unpack_from("<IIIIII", rts, roff + j * 24)
+                actual_ranges.append((rtype, ndesc, breg, space, rflags))
+            if actual_ranges != exp_tables[idx]:
+                raise ValueError(f"RTS0 param[{idx}] mismatch: actual={actual_ranges} expected={exp_tables[idx]}")
+        elif idx == 6:
+            if ptype != 1:
+                raise ValueError(f"RTS0 param[6] type {ptype} != 1")
+            sreg, space, nvals = struct.unpack_from("<III", rts, poff)
+            if (sreg, space, nvals) != EXPECTED_RTS0_CONSTS:
+                raise ValueError(f"RTS0 param[6] consts {(sreg, space, nvals)} != {EXPECTED_RTS0_CONSTS}")
+    (flt, au, av, aw, _miplod, aniso, cmpf, border, minlod, maxlod, sreg, space, _svis) = struct.unpack_from(
+        "<IIIIfIIIffIII", rts, samplers_off
+    )
+    actual_smp = {
+        "filter": flt, "address_u": au, "address_v": av, "address_w": aw,
+        "max_anisotropy": aniso, "comparison_func": cmpf, "border_color": border,
+        "shader_register": sreg, "register_space": space,
+    }
+    if actual_smp != EXPECTED_RTS0_SAMPLER:
+        raise ValueError(f"RTS0 sampler[0] mismatch: actual={actual_smp} expected={EXPECTED_RTS0_SAMPLER}")
+    if minlod != 0.0 or maxlod < 1e30:
+        raise ValueError(f"RTS0 sampler[0] LOD mismatch: min={minlod} max={maxlod}")
+
+
+def verify_warp_variant_dxil(dxil_bytes: bytes, spec: dict) -> dict[str, object]:
+    digest, parts = parse_dxbc_parts(dxil_bytes)
+    if not any(digest):
+        raise ValueError("DXIL digest (bytes 4..19) is all zeros (unsigned DXIL; dxil.dll missing?)")
+    for req in ("DXIL", "PSV0", "RTS0"):
+        if req not in parts:
+            raise ValueError(f"DXIL missing required part {req}")
+    verify_rts0_for_model(parts["RTS0"], spec["model"])
+    threads = verify_psv0(parts["PSV0"])
+    return {"digest": digest.hex(), "rts0_bytes": len(parts["RTS0"]), "numthreads": threads}
+
+
+def compile_warp_variant_spv(comp_path: Path, spec: dict) -> tuple[bytes, int]:
+    bmap = spec["binding_remap"]
+    exp_bindings = sorted(bmap.values())
+    with tempfile.TemporaryDirectory() as tmp:
+        raw = Path(tmp) / "raw.spv"
+        opt = Path(tmp) / "opt.spv"
+        final = Path(tmp) / "final.spv"
+        cmd = ["glslangValidator", "--quiet", "-V", "--target-env", "vulkan1.3", "-g0"]
+        for d in spec["defines"]:
+            cmd.append(f"-D{d}")
+        cmd += ["-o", str(raw), str(comp_path)]
+        subprocess.run(cmd, check=True)
+        subprocess.run(["spirv-opt", "-O", str(raw), "-o", str(opt)], check=True)
+        words = [w for (w,) in struct.iter_unpack("<I", opt.read_bytes())]
+        words, fma_count = exact_fma(words)
+        seen = []
+        i = 5
+        while i < len(words):
+            op = words[i] & 0xFFFF
+            count = words[i] >> 16
+            if count <= 0 or i + count > len(words):
+                raise ValueError(f"Malformed SPIR-V instruction at word {i}")
+            if op == OP_DECORATE and count == 4 and words[i + 2] == DECORATION_BINDING:
+                src = words[i + 3]
+                if src not in bmap:
+                    raise ValueError(f"Unexpected unmapped DeltaWarp binding {src} for program {spec['program']}")
+                words[i + 3] = bmap[src]
+                seen.append(bmap[src])
+            i += count
+        if sorted(seen) != exp_bindings:
+            raise ValueError(f"Mapped bindings mismatch for {spec['program']}: got {sorted(seen)}, expected {exp_bindings}")
+        data = struct.pack(f"<{len(words)}I", *words)
+        final.write_bytes(data)
+        subprocess.run(["spirv-val", "--target-env", "vulkan1.3", str(final)], check=True)
+        return data, fma_count
+
+
+def compile_warp_variant_dxil(hlsl_path: Path, spec: dict, dxc_path: Path, out_dxil: Path) -> bytes:
+    if not os.environ.get("XEFG_SKIP_SIGNER_PATH_CHECK"):
+        check_dxc_signer(dxc_path)
+    cmd = [str(dxc_path), "-T", "cs_6_4", "-E", "main", "-O3"]
+    for d in spec["hlsl_defines"]:
+        cmd.append(f"-D{d}")
+    cmd += ["-Fo", str(out_dxil), str(hlsl_path)]
+    subprocess.run(cmd, check=True)
+    data = out_dxil.read_bytes()
+    verify_warp_variant_dxil(data, spec)
+    return data
+
+
+def verify_warp_variants_dxil_dir(dxil_dir: Path) -> int:
+    for spec in WARP_VARIANTS:
+        dxil_path = dxil_dir / spec["dxil_file"]
+        if not dxil_path.is_file():
+            print(f"ERROR: missing {dxil_path}", file=sys.stderr)
+            return 1
+        data = dxil_path.read_bytes()
+        try:
+            info = verify_warp_variant_dxil(data, spec)
+        except ValueError as exc:
+            print(f"ERROR: {spec['dxil_file']} validation failed: {exc}", file=sys.stderr)
+            return 1
+        print(
+            f"OK: {spec['dxil_file']} (prog {spec['program']}, M{spec['model']}, {len(data)} B, "
+            f"sha256={sha256_hex(data)[:16]}..., digest={info['digest']}, RTS0 {info['rts0_bytes']} B, PSV0 {info['numthreads']})"
+        )
+    return 0
+
+
+def verify_warp_variants_artifacts(delta_dir: Path, manifest: dict, require_dxil: bool = False) -> int:
+    wv_map = manifest.get("warp_variants")
+    if not isinstance(wv_map, dict):
+        print("ERROR: manifest missing warp_variants object", file=sys.stderr)
+        return 1
+    pending_dxil = 0
+    for spec in WARP_VARIANTS:
+        key = str(spec["program"])
+        entry = wv_map.get(key)
+        if not isinstance(entry, dict):
+            print(f"ERROR: manifest missing warp_variants.{key}", file=sys.stderr)
+            return 1
+        if entry.get("dxil_sha256") != spec["dxil_sha256"]:
+            print(f"ERROR: warp_variants.{key} dxil_sha256 mismatch", file=sys.stderr)
+            return 1
+        spv_path = delta_dir / spec["spv_file"]
+        if not spv_path.is_file():
+            print(f"ERROR: missing {spv_path}", file=sys.stderr)
+            return 1
+        spv_data = spv_path.read_bytes()
+        spv_sha = sha256_hex(spv_data)
+        actual_bindings = inspect_bindings(spv_data)
+        exp_bindings = sorted(spec["binding_remap"].values())
+        if entry.get("spv_sha256") != spv_sha or entry.get("bytes") != len(spv_data):
+            print(f"ERROR: warp_variants.{key} spv sha/bytes mismatch", file=sys.stderr)
+            return 1
+        if actual_bindings != exp_bindings:
+            print(f"ERROR: warp_variants.{key} bindings {actual_bindings} != {exp_bindings}", file=sys.stderr)
+            return 1
+        dxil_path = delta_dir / spec["dxil_file"]
+        if not dxil_path.is_file():
+            if not require_dxil and entry.get("dxil_override_sha256", "") == "" and entry.get("dxil_bytes", 0) == 0:
+                pending_dxil += 1
+            else:
+                print(f"ERROR: missing {dxil_path}", file=sys.stderr)
+                return 1
+        else:
+            dxil_data = dxil_path.read_bytes()
+            dxil_sha = sha256_hex(dxil_data)
+            try:
+                verify_warp_variant_dxil(dxil_data, spec)
+            except ValueError as exc:
+                print(f"ERROR: {spec['dxil_file']} validation failed: {exc}", file=sys.stderr)
+                return 1
+            if entry.get("dxil_override_sha256") != dxil_sha or entry.get("dxil_bytes") != len(dxil_data):
+                print(f"ERROR: warp_variants.{key} dxil sha/bytes mismatch", file=sys.stderr)
+                return 1
+        print(f"OK: {spec['spv_file']} (M{spec['model']}, {len(spv_data)} B, sha256={spv_sha[:16]}..., {len(actual_bindings)} bindings)")
+    if pending_dxil > 0:
+        print(f"INFO: {pending_dxil}/7 W16 D3D12 warp variant DXIL files pending Windows DXC 1.10.2611 build")
+    return 0
+
 def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description="Build or verify DeltaWarp7423.spv and DeltaWarp4d0dee8a.dxil")
@@ -1038,6 +1330,10 @@ def main() -> int:
     parser.add_argument("--build-d3d12-optical", action="store_true", help="Rebuild all 5 W1d D3D12 optical DXIL shaders using --dxc")
     parser.add_argument("--require-d3d12-optical", action="store_true", help="Require all 5 W1d D3D12 optical DXIL files during --check")
     parser.add_argument("--check-d3d12-dir", type=Path, default=None, help="Verify RTS0/PSV0/digest of all 5 W1d D3D12 optical DXIL files in a directory")
+    parser.add_argument("--build-warp-variants", action="store_true", help="Build the 7 W16 SPIR-V warp variants without touching 7423")
+    parser.add_argument("--build-warp-variants-dxil", action="store_true", help="Build the 7 W16 DXIL warp variants using --dxc")
+    parser.add_argument("--check-warp-variants-dxil-dir", type=Path, default=None, help="Verify RTS0/PSV0/digest of all 7 W16 DXIL files in a directory")
+    parser.add_argument("--require-warp-variants-dxil", action="store_true", help="Require all 7 W16 DXIL files during --check")
     parser.add_argument("--dxc", type=Path, default=None, help="Path to dxc executable (for --build-dxil)")
     parser.add_argument("--orig", type=Path, default=None,
                         help="Original 4d0dee8a DXBC to compare RTS0 byte-for-byte and PSV0 resource bindings")
@@ -1047,11 +1343,71 @@ def main() -> int:
     orig_path = args.orig.resolve() if args.orig is not None else None
     if args.check_d3d12_dir is not None:
         return verify_d3d12_optical_dir(args.check_d3d12_dir.resolve())
+    if args.check_warp_variants_dxil_dir is not None:
+        return verify_warp_variants_dxil_dir(args.check_warp_variants_dxil_dir.resolve())
     if args.check:
-        return verify_artifacts(delta_dir, orig_path=orig_path, require_d3d12_optical=args.require_d3d12_optical)
+        return verify_artifacts(
+            delta_dir, orig_path=orig_path,
+            require_d3d12_optical=args.require_d3d12_optical,
+            require_warp_variants_dxil=args.require_warp_variants_dxil,
+        )
 
     manifest_path = delta_dir / "manifest.json"
     existing_manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+
+    if args.build_warp_variants:
+        comp_path = delta_dir / "DeltaWarp.comp"
+        wv_entries: dict[str, dict] = dict(existing_manifest.get("warp_variants", {}))
+        for spec in WARP_VARIANTS:
+            data, fma_count = compile_warp_variant_spv(comp_path, spec)
+            digest = sha256_hex(data)
+            (delta_dir / spec["spv_file"]).write_bytes(data)
+            prev = wv_entries.get(str(spec["program"]), {})
+            wv_entries[str(spec["program"])] = {
+                "program": spec["program"],
+                "dxil_sha256": spec["dxil_sha256"],
+                "model": spec["model"],
+                "packed": spec["packed"],
+                "hole_minus": spec["hole_minus"],
+                "spv_file": spec["spv_file"],
+                "spv_sha256": digest,
+                "bytes": len(data),
+                "push_constant_bytes": PUSH_CONSTANT_BYTES,
+                "local_size": LOCAL_SIZE,
+                "defines": spec["defines"],
+                "fma_no_contraction_count": fma_count,
+                "bindings": sorted(spec["binding_remap"].values()),
+                "dxil_file": spec["dxil_file"],
+                "dxil_override_sha256": prev.get("dxil_override_sha256", ""),
+                "dxil_bytes": prev.get("dxil_bytes", 0),
+                "dxil_dxc_version": DXIL_DXC_VERSION,
+                "hlsl_defines": spec["hlsl_defines"],
+            }
+            print(f"BUILT: {spec['spv_file']} (M{spec['model']}, {len(data)} B, sha256={digest[:16]}..., exact_fma={fma_count})")
+        existing_manifest["warp_variants"] = wv_entries
+        manifest_path.write_text(json.dumps(existing_manifest, indent=2) + "\n", encoding="utf-8")
+        return verify_artifacts(delta_dir, orig_path=orig_path)
+
+    if args.build_warp_variants_dxil:
+        if args.dxc is None:
+            print("ERROR: --build-warp-variants-dxil requires --dxc <path>", file=sys.stderr)
+            return 1
+        hlsl_path = delta_dir / "DeltaWarp.hlsl"
+        wv_entries = dict(existing_manifest.get("warp_variants", {}))
+        for spec in WARP_VARIANTS:
+            out_path = delta_dir / spec["dxil_file"]
+            data = compile_warp_variant_dxil(hlsl_path, spec, args.dxc, out_path)
+            digest = sha256_hex(data)
+            entry = dict(wv_entries.get(str(spec["program"]), {}))
+            entry["dxil_file"] = spec["dxil_file"]
+            entry["dxil_override_sha256"] = digest
+            entry["dxil_bytes"] = len(data)
+            entry["dxil_dxc_version"] = DXIL_DXC_VERSION
+            wv_entries[str(spec["program"])] = entry
+            print(f"BUILT: {spec['dxil_file']} (M{spec['model']}, {len(data)} B, sha256={digest})")
+        existing_manifest["warp_variants"] = wv_entries
+        manifest_path.write_text(json.dumps(existing_manifest, indent=2) + "\n", encoding="utf-8")
+        return verify_artifacts(delta_dir, orig_path=orig_path, require_warp_variants_dxil=True)
 
     if args.build_columns:
         opt_entries: dict[str, dict] = dict(existing_manifest.get("optical_shaders", {}))

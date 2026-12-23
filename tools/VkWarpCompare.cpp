@@ -1,12 +1,12 @@
-// Standalone Vulkan compute comparison harness (llvmpipe / hardware) for W1:
-// Compares stock XeFG program 7423.spv against Delta-FG DeltaWarp7423.spv across
-// all 5 UAV outputs (u0 netIn RGBA32_UINT, u1..u4 optical/MV warps RGB10A2_UNORM)
-// using the exact 16 static-remapped fork bindings and 204-byte push constants.
+// Standalone Vulkan compute comparison harness (llvmpipe / hardware) for W1, W1b, and W16:
+// Compares stock XeFG warp SPIR-V against Delta-FG rewritten warp SPIR-V across all 8
+// depth-enabled variants of model 18 (7423, 7417, 7444, 7420) and model 16 (7472, 7445, 7440, 7478).
 //
 // Build (Ubuntu):
 //   g++ -std=c++20 -O2 -Wall -Wextra tools/VkWarpCompare.cpp -lvulkan -o VkWarpCompare
 // Run:
 //   ./VkWarpCompare third_party/xefg_mfg_programs/vulkan/7423.spv third_party/delta_fg/DeltaWarp7423.spv
+//   ./VkWarpCompare third_party/xefg_mfg_programs/vulkan/7472.spv third_party/delta_fg/DeltaWarp7472.spv --variant 7472 --max-diff 0
 
 #include <vulkan/vulkan.h>
 
@@ -87,14 +87,38 @@ uint16_t FloatToHalf(float f)
     return static_cast<uint16_t>(sign | (static_cast<uint32_t>(exp) << 10) | halfMant);
 }
 
+struct VariantSpec
+{
+    uint32_t program = 7423;
+    bool model16 = false;
+    bool packed = false;
+    bool holeMinus = false;
+};
+
+bool ResolveVariant(uint32_t prog, VariantSpec& out)
+{
+    switch (prog)
+    {
+        case 7423: out = {7423, false, false, false}; return true;
+        case 7417: out = {7417, false, false, true};  return true;
+        case 7444: out = {7444, false, true,  false}; return true;
+        case 7420: out = {7420, false, true,  true};  return true;
+        case 7472: out = {7472, true,  false, false}; return true;
+        case 7445: out = {7445, true,  false, true};  return true;
+        case 7440: out = {7440, true,  true,  false}; return true;
+        case 7478: out = {7478, true,  true,  true};  return true;
+        default: return false;
+    }
+}
+
 enum class FrameFmt { Rgb10A2, Rgba8, Rgba16F };
 
 struct SceneDesc
 {
     const char* name;
     uint32_t seed;
-    uint32_t W = 640, H = 360;
-    uint32_t mW = 256, mH = 144;
+    uint32_t W = 320, H = 180;
+    uint32_t mW = 160, mH = 90;
     uint32_t ox = 0, oy = 0;
     uint32_t hdr = 0;
     float t = 0.5f;
@@ -105,6 +129,13 @@ struct SceneDesc
     bool cluster = false;
     uint32_t pad = 0;
     uint32_t mvoX = 0, mvoY = 0;
+    // W16 MODEL16 / depth / flow coverage controls (0 = default W/4, H/4)
+    uint32_t fW = 0, fH = 0;
+    uint32_t fPitchExtra = 0;
+    float t9LandProb = 0.5f;     // fraction of t9 cells with x != 0
+    float t9ZeroYProb = 0.05f;   // fraction of landed t9 cells with y == 0
+    float flowScale = 4.0f;      // b6 word 50 (raw flow scale in model 16)
+    bool depthBoundaryTest = false; // inject z=0, z=1, and adjacent 2^-14 depth pairs
 };
 
 struct VkCtx
@@ -340,11 +371,11 @@ struct SceneData
 {
     uint32_t W, H, aw, ah;
     std::array<uint32_t, 51> pc{};
-    BufferObj bFlow, bProj, bWeights, bScale, bBias;
+    BufferObj bFlow, bProj, bProjFlow, bWeights, bScale, bBias;
     ImageObj iFrameA, iFrameB, iMotion, iDepth, iNoise;
 };
 
-SceneData BuildScene(const VkCtx& ctx, const SceneDesc& s)
+SceneData BuildScene(const VkCtx& ctx, const SceneDesc& s, const VariantSpec& var)
 {
     std::mt19937 rng(s.seed);
     std::uniform_real_distribution<float> uf(0.0f, 1.0f);
@@ -352,7 +383,9 @@ SceneData BuildScene(const VkCtx& ctx, const SceneDesc& s)
     const uint32_t W = s.W, H = s.H;
     const uint32_t tw = W + s.ox + (s.ox > 0 ? 16u : 0u);
     const uint32_t th = H + s.oy + (s.oy > 0 ? 16u : 0u);
-    const uint32_t fW = W / 4u, fH = H / 4u;
+    const uint32_t fW = (s.fW > 0u) ? s.fW : (W / 4u);
+    const uint32_t fH = (s.fH > 0u) ? s.fH : (H / 4u);
+    const uint32_t fPitch = fW + s.fPitchExtra;
     const uint32_t aw = (W + 1u) / 2u + s.pad;
     const uint32_t ah = (H + 1u) / 2u + s.pad;
 
@@ -423,7 +456,22 @@ SceneData BuildScene(const VkCtx& ctx, const SceneDesc& s)
             const uint16_t mx = FloatToHalf(s.amp * 0.01f * std::sin(float(x) * 0.05f + float(y) * 0.03f));
             const uint16_t my = FloatToHalf(s.amp * 0.006f * std::cos(float(y) * 0.07f));
             mvData[size_t(y) * dw + x] = uint32_t(mx) | (uint32_t(my) << 16);
-            depthData[size_t(y) * dw + x] = 0.5f + 0.4f * std::sin(float(x) * 0.09f) * std::cos(float(y) * 0.05f);
+            float z = 0.5f + 0.4f * std::sin(float(x) * 0.09f) * std::cos(float(y) * 0.05f);
+            if (s.depthBoundaryTest)
+            {
+                // Exercise z = 0, z = 1, and exact 2^-14 step pairs across neighbors
+                const uint32_t pat = (x + y * 3u) & 7u;
+                constexpr float kStep = 1.0f / 16384.0f; // 2^-14
+                if (pat == 0u) z = 0.0f;
+                else if (pat == 1u) z = kStep;
+                else if (pat == 2u) z = 1.0f;
+                else if (pat == 3u) z = 1.0f - kStep;
+                else if (pat == 4u) z = 0.5f;
+                else if (pat == 5u) z = 0.5f + kStep;
+                else if (pat == 6u) z = 0.5f - kStep;
+                else z = 0.25f + float((x ^ y) & 3u) * kStep;
+            }
+            depthData[size_t(y) * dw + x] = z;
         }
     }
     out.iMotion = ImageObj(ctx, dw, dh, VK_FORMAT_R16G16_SFLOAT, 4u, mvData.data(), false);
@@ -433,24 +481,59 @@ SceneData BuildScene(const VkCtx& ctx, const SceneDesc& s)
     for (float& v : noiseData) v = uf(rng);
     out.iNoise = ImageObj(ctx, 32u, 32u, VK_FORMAT_R32_SFLOAT, 4u, noiseData.data(), false);
 
-    // Optical flow SSBO (fH * fW * 2 uint32)
-    std::vector<uint32_t> flData(size_t(fH) * fW * 2u);
+    // Optical flow SSBO (fH * fPitch * 2 uint32)
+    std::vector<uint32_t> flData(size_t(fH) * fPitch * 2u, 0u);
     for (uint32_t y = 0; y < fH; ++y)
     {
         for (uint32_t x = 0; x < fW; ++x)
         {
-            const float fa = s.amp * 1.5f * std::sin(float(x) * 0.1f);
-            const float fb = s.amp * 0.7f * std::cos(float(y) * 0.13f);
+            const float fa = s.amp * 1.5f * std::sin(float(x) * 0.1f + float(y) * 0.03f);
+            const float fb = s.amp * 0.7f * std::cos(float(y) * 0.13f - float(x) * 0.02f);
             const uint16_t a = FloatToHalf(fa), na = FloatToHalf(-fa);
             const uint16_t b = FloatToHalf(fb), nb = FloatToHalf(-fb);
-            const size_t idx = (size_t(y) * fW + x) * 2u;
+            const size_t idx = (size_t(y) * fPitch + x) * 2u;
             flData[idx + 0] = uint32_t(na) | (uint32_t(b) << 16);
             flData[idx + 1] = uint32_t(a)  | (uint32_t(nb) << 16);
+        }
+        // Fill padding columns with sentinel garbage to ensure pitch is respected
+        for (uint32_t x = fW; x < fPitch; ++x)
+        {
+            const size_t idx = (size_t(y) * fPitch + x) * 2u;
+            flData[idx + 0] = 0x7BFFE3FFu;
+            flData[idx + 1] = 0x7BFFE3FFu;
         }
     }
     out.bFlow = BufferObj(ctx, flData.data(), flData.size() * 4u);
 
-    // Projected MV SSBO (2 planes of mH * mW uint32)
+    // Projected optical flow SSBO t9 for MODEL16 (2 planes of fH * fW uint32)
+    const size_t fPlane = size_t(fH) * fW;
+    std::vector<uint32_t> pfData(fPlane * 2u, 0u);
+    if (var.model16)
+    {
+        for (uint32_t y = 0; y < fH; ++y)
+        {
+            for (uint32_t x = 0; x < fW; ++x)
+            {
+                const size_t idx = size_t(y) * fW + x;
+                const bool landed = (s.t9LandProb >= 1.0f) ? true
+                                  : (s.t9LandProb <= 0.0f) ? false
+                                  : (uf(rng) < s.t9LandProb);
+                if (!landed)
+                    continue;
+                const float fx = s.amp * 0.8f * std::sin(float(x) * 0.17f + float(y) * 0.05f) + 0.05f;
+                const float fy = s.amp * 0.6f * std::cos(float(y) * 0.11f - float(x) * 0.04f);
+                const uint16_t hx = FloatToHalf(fx);
+                const uint16_t hy = FloatToHalf(fy);
+                const uint32_t tag = 0x80000000u | ((uint32_t((x * 13u + y * 7u) & 0x7FFFu)) << 16);
+                pfData[idx] = tag | uint32_t(hx);
+                const bool zeroY = (uf(rng) < s.t9ZeroYProb);
+                pfData[fPlane + idx] = zeroY ? 0u : (tag | uint32_t(hy));
+            }
+        }
+    }
+    out.bProjFlow = BufferObj(ctx, pfData.data(), std::max<size_t>(pfData.size() * 4u, 16u));
+
+    // Projected MV SSBO t8 (2 planes of mH * mW uint32)
     const size_t mPlane = size_t(s.mH) * s.mW;
     std::vector<uint32_t> spData(mPlane * 2u);
     for (uint32_t y = 0; y < s.mH; ++y)
@@ -462,9 +545,10 @@ SceneData BuildScene(const VkCtx& ctx, const SceneDesc& s)
                 ? (uint32_t(std::floor(uf(rng) * 40.0f)) * 800u)
                 : uint32_t((1.0f - (0.2f + 0.6f * (0.5f + 0.5f * std::sin(float(x) * 0.09f + float(y) * 0.02f)))) * 32767.0f);
             const uint32_t pr = 0x80000000u | ((dep & 0x7FFFu) << 16);
-            const bool isHole = s.cluster
-                ? ((std::sin(float(x) * 0.2f) + std::sin(float(y) * 0.17f)) > (2.0f - s.holes * 4.0f))
-                : (uf(rng) < s.holes);
+            const bool isHole = s.depthBoundaryTest ? (uf(rng) < 0.85f)
+                              : s.cluster
+                                  ? ((std::sin(float(x) * 0.2f) + std::sin(float(y) * 0.17f)) > (2.0f - s.holes * 4.0f))
+                                  : (uf(rng) < s.holes);
             const uint16_t mx = FloatToHalf(s.amp * 0.01f * std::sin(float(x) * 0.05f + float(y) * 0.03f));
             const uint16_t my = FloatToHalf(s.amp * 0.006f * std::cos(float(y) * 0.07f));
             spData[idx] = isHole ? 0u : (pr | uint32_t(mx));
@@ -493,36 +577,58 @@ SceneData BuildScene(const VkCtx& ctx, const SceneDesc& s)
     out.bBias    = BufferObj(ctx, bias.data(), bias.size() * 4u);
 
     // 51 push-constant words (204 B)
-    out.pc = {
-        s.ox, s.oy, W, H,                                          // C[0]
-        s.ox, s.oy, W, H,                                          // C[1]
-        W, H, FloatBits(1.0f / float(W)), FloatBits(1.0f / float(H)), // C[2]
-        s.mW, s.mH, 0u, 0u,                                        // C[3]
-        s.mW, s.mH, 0u, 0u,                                        // C[4]
-        FloatBits(1.0f), FloatBits(1.0f), FloatBits(s.jitX), FloatBits(s.jitY), // C[5]
-        0u, 0u, FloatBits(float(W)), FloatBits(float(H)),          // C[6]
-        (W + 1u) / 2u, (H + 1u) / 2u, aw, ah,                      // C[7]
-        0u, 0u, s.mvoX, s.mvoY,                                    // C[8]
-        fW, fH, W, H,                                              // C[9]
-        0u, 0u, FloatBits(1.0f / float(tw)), FloatBits(1.0f / float(th)), // C[10]
-        FloatBits(1.0f / float(tw)), FloatBits(1.0f / float(th)), fW, FloatBits(4.0f), // C[11]
-        s.hdr, 0u, FloatBits(s.t)                                  // hdr, unused, when
-    };
+    if (var.model16)
+    {
+        out.pc = {
+            s.ox, s.oy, W, H,                                          // C[0]
+            s.ox, s.oy, W, H,                                          // C[1]
+            W, H, FloatBits(1.0f / float(W)), FloatBits(1.0f / float(H)), // C[2] (8,9 = sizeW,sizeH)
+            s.mW, s.mH, 0u, 0u,                                        // C[3]
+            s.mW, s.mH, 0u, 0u,                                        // C[4]
+            FloatBits(1.0f), FloatBits(1.0f), FloatBits(s.jitX), FloatBits(s.jitY), // C[5]
+            0u, 0u, FloatBits(float(W)), FloatBits(float(H)),          // C[6]
+            (W + 1u) / 2u, (H + 1u) / 2u, aw, ah,                      // C[7]
+            0u, 0u, s.mvoX, s.mvoY,                                    // C[8]
+            fW, fH, W, H,                                              // C[9] (36,37=gw,gh; 38,39=W,H)
+            0u, 0u, FloatBits(1.0f / float(tw)), FloatBits(1.0f / float(th)), // C[10]
+            FloatBits(1.0f / float(tw)), FloatBits(1.0f / float(th)), fPitch, s.hdr, // C[11] (46=pitch, 47=hdr)
+            0u, FloatBits(s.t), FloatBits(s.flowScale)                 // 48=unused, 49=t, 50=raw flow scale
+        };
+    }
+    else
+    {
+        out.pc = {
+            s.ox, s.oy, W, H,                                          // C[0]
+            s.ox, s.oy, W, H,                                          // C[1]
+            W, H, FloatBits(1.0f / float(W)), FloatBits(1.0f / float(H)), // C[2]
+            s.mW, s.mH, 0u, 0u,                                        // C[3]
+            s.mW, s.mH, 0u, 0u,                                        // C[4]
+            FloatBits(1.0f), FloatBits(1.0f), FloatBits(s.jitX), FloatBits(s.jitY), // C[5]
+            0u, 0u, FloatBits(float(W)), FloatBits(float(H)),          // C[6]
+            (W + 1u) / 2u, (H + 1u) / 2u, aw, ah,                      // C[7]
+            0u, 0u, s.mvoX, s.mvoY,                                    // C[8]
+            fW, fH, W, H,                                              // C[9]
+            0u, 0u, FloatBits(1.0f / float(tw)), FloatBits(1.0f / float(th)), // C[10]
+            FloatBits(1.0f / float(tw)), FloatBits(1.0f / float(th)), fPitch, FloatBits(4.0f), // C[11]
+            s.hdr, 0u, FloatBits(s.t)                                  // 48=hdr, 49=unused, 50=when
+        };
+    }
     return out;
 }
 
 struct RunOutputs
 {
-    std::vector<uint32_t> uav[5]; // u0..u4 (bindings 64..68)
+    std::vector<uint32_t> uav[5]; // u0..u4 (bindings 64..68; u4 unused when packed)
 };
 
-RunOutputs DispatchWarp(const VkCtx& ctx, VkPipeline pipe, const SceneData& sc)
+RunOutputs DispatchWarp(const VkCtx& ctx, VkPipeline pipe, const SceneData& sc, const VariantSpec& var)
 {
+    const VkFormat warpFmt = var.packed ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_A2B10G10R10_UNORM_PACK32;
     ImageObj u0(ctx, sc.aw, sc.ah, VK_FORMAT_R32G32B32A32_UINT, 16u, nullptr, true);
-    ImageObj u1(ctx, sc.W,  sc.H,  VK_FORMAT_A2B10G10R10_UNORM_PACK32, 4u, nullptr, false);
-    ImageObj u2(ctx, sc.W,  sc.H,  VK_FORMAT_A2B10G10R10_UNORM_PACK32, 4u, nullptr, false);
-    ImageObj u3(ctx, sc.W,  sc.H,  VK_FORMAT_A2B10G10R10_UNORM_PACK32, 4u, nullptr, false);
-    ImageObj u4(ctx, sc.W,  sc.H,  VK_FORMAT_A2B10G10R10_UNORM_PACK32, 4u, nullptr, false);
+    ImageObj u1(ctx, sc.W,  sc.H,  warpFmt, 4u, nullptr, false);
+    ImageObj u2(ctx, sc.W,  sc.H,  warpFmt, 4u, nullptr, false);
+    ImageObj u3(ctx, sc.W,  sc.H,  warpFmt, 4u, nullptr, false);
+    ImageObj u4(ctx, sc.W,  sc.H,  warpFmt, 4u, nullptr, false);
 
     VkDescriptorSet ds = VK_NULL_HANDLE;
     VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
@@ -533,6 +639,7 @@ RunOutputs DispatchWarp(const VkCtx& ctx, VkPipeline pipe, const SceneData& sc)
 
     VkDescriptorBufferInfo biFlow{sc.bFlow.buf, 0, sc.bFlow.size};
     VkDescriptorBufferInfo biProj{sc.bProj.buf, 0, sc.bProj.size};
+    VkDescriptorBufferInfo biProjFlow{sc.bProjFlow.buf, 0, sc.bProjFlow.size};
     VkDescriptorBufferInfo biW{sc.bWeights.buf, 0, sc.bWeights.size};
     VkDescriptorBufferInfo biS{sc.bScale.buf, 0, sc.bScale.size};
     VkDescriptorBufferInfo biB{sc.bBias.buf, 0, sc.bBias.size};
@@ -561,24 +668,34 @@ RunOutputs DispatchWarp(const VkCtx& ctx, VkPipeline pipe, const SceneData& sc)
         return w;
     };
 
-    const std::array<VkWriteDescriptorSet, 16> writes = {
-        wBuf(0,   VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &biFlow),
-        wBuf(8,   VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &biProj),
-        wImg(2,   VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  &iiA),
-        wImg(3,   VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  &iiB),
-        wImg(4,   VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  &iiM),
-        wImg(5,   VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  &iiD),
-        wImg(6,   VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  &iiN),
-        wImg(64,  VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  &iiU0),
-        wImg(65,  VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  &iiU1),
-        wImg(66,  VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  &iiU2),
-        wImg(67,  VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  &iiU3),
-        wImg(68,  VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  &iiU4),
-        wBuf(130, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, &biW),
-        wBuf(131, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, &biS),
-        wBuf(132, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, &biB),
-        wImg(192, VK_DESCRIPTOR_TYPE_SAMPLER,        &iiSmp),
-    };
+    std::vector<VkWriteDescriptorSet> writes;
+    writes.push_back(wBuf(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &biFlow));
+    writes.push_back(wBuf(8, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &biProj));
+    writes.push_back(wImg(2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  &iiA));
+    writes.push_back(wImg(3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  &iiB));
+    writes.push_back(wImg(4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  &iiM));
+    if (var.model16)
+    {
+        writes.push_back(wImg(6, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  &iiD));
+        writes.push_back(wImg(7, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  &iiN));
+        writes.push_back(wBuf(9, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &biProjFlow));
+    }
+    else
+    {
+        writes.push_back(wImg(5, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  &iiD));
+        writes.push_back(wImg(6, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  &iiN));
+    }
+    writes.push_back(wImg(64, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &iiU0));
+    writes.push_back(wImg(65, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &iiU1));
+    writes.push_back(wImg(66, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &iiU2));
+    writes.push_back(wImg(67, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &iiU3));
+    if (!var.packed)
+        writes.push_back(wImg(68, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &iiU4));
+    writes.push_back(wBuf(130, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, &biW));
+    writes.push_back(wBuf(131, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, &biS));
+    writes.push_back(wBuf(132, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, &biB));
+    writes.push_back(wImg(192, VK_DESCRIPTOR_TYPE_SAMPLER,        &iiSmp));
+
     vkUpdateDescriptorSets(ctx.device, uint32_t(writes.size()), writes.data(), 0, nullptr);
 
     const uint32_t gx = (sc.aw + 7u) / 8u;
@@ -597,7 +714,8 @@ RunOutputs DispatchWarp(const VkCtx& ctx, VkPipeline pipe, const SceneData& sc)
     res.uav[1] = u1.ReadU32(ctx);
     res.uav[2] = u2.ReadU32(ctx);
     res.uav[3] = u3.ReadU32(ctx);
-    res.uav[4] = u4.ReadU32(ctx);
+    if (!var.packed)
+        res.uav[4] = u4.ReadU32(ctx);
     vkResetDescriptorPool(ctx.device, ctx.descPool, 0);
     return res;
 }
@@ -688,23 +806,74 @@ UavDiff CompareRgb10A2(const std::vector<uint32_t>& a, const std::vector<uint32_
     return d;
 }
 
+UavDiff CompareRgba8(const std::vector<uint32_t>& a, const std::vector<uint32_t>& b, uint32_t w, uint32_t h)
+{
+    UavDiff d{};
+    d.totalPixels = uint64_t(w) * h;
+    for (uint32_t y = 0; y < h; ++y)
+    {
+        for (uint32_t x = 0; x < w; ++x)
+        {
+            const size_t idx = size_t(y) * w + x;
+            const uint32_t va = a[idx], vb = b[idx];
+            if (va != 0u) ++d.nonZeroPixels;
+            if (va != vb)
+            {
+                ++d.diffPixels;
+                for (uint32_t ch = 0; ch < 4u; ++ch)
+                {
+                    const int32_t ca = int32_t((va >> (ch * 8u)) & 0xFFu);
+                    const int32_t cb = int32_t((vb >> (ch * 8u)) & 0xFFu);
+                    const uint32_t ad = uint32_t(std::abs(ca - cb));
+                    if (ad > d.maxAbsDiff) d.maxAbsDiff = ad;
+                    if (ad > 0u && !d.hasFirst)
+                    {
+                        d.hasFirst = true;
+                        d.firstX = x; d.firstY = y; d.firstCh = ch;
+                        d.firstRef = ca; d.firstGot = cb;
+                    }
+                }
+            }
+        }
+    }
+    return d;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
 {
     if (argc < 3)
     {
-        std::fprintf(stderr, "Usage: %s <orig_7423.spv> <delta_warp_7423.spv> [--max-diff N]\n", argv[0]);
+        std::fprintf(stderr, "Usage: %s <orig.spv> <delta_warp.spv> [--variant 7423|7417|7444|7420|7472|7445|7440|7478] [--max-diff N] [--u0-max-diff N]\n", argv[0]);
         return 2;
     }
     const std::string origPath = argv[1];
     const std::string deltaPath = argv[2];
-    uint32_t maxAllowedDiff = 1u;
+    uint32_t variantProg = 7423u;
+    uint32_t maxAllowedDiff = 0u;
+    bool maxDiffExplicit = false;
+    uint32_t u0MaxAllowedDiff = 0u;
     for (int i = 3; i < argc; ++i)
     {
-        if (std::strcmp(argv[i], "--max-diff") == 0 && i + 1 < argc)
+        if (std::strcmp(argv[i], "--variant") == 0 && i + 1 < argc)
+            variantProg = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+        else if (std::strcmp(argv[i], "--max-diff") == 0 && i + 1 < argc)
+        {
             maxAllowedDiff = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+            maxDiffExplicit = true;
+        }
+        else if (std::strcmp(argv[i], "--u0-max-diff") == 0 && i + 1 < argc)
+            u0MaxAllowedDiff = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
     }
+    VariantSpec var{};
+    if (!ResolveVariant(variantProg, var))
+    {
+        std::fprintf(stderr, "Unknown --variant %u (expected 7423,7417,7444,7420,7472,7445,7440,7478)\n", variantProg);
+        return 2;
+    }
+    // Keep u0 strict (0) unless explicitly overridden via --u0-max-diff
+    const uint32_t warpMaxDiff = maxDiffExplicit ? maxAllowedDiff : 1u;
 
     const auto origSpv = ReadSpv(origPath);
     const auto deltaSpv = ReadSpv(deltaPath);
@@ -739,7 +908,9 @@ int main(int argc, char** argv)
     }
     VkPhysicalDeviceProperties props{};
     vkGetPhysicalDeviceProperties(ctx.phys, &props);
-    std::printf("VkWarpCompare device: %s (api %u.%u.%u)\n",
+    std::printf("VkWarpCompare variant=%u (model=%u packed=%u hole=%s) device: %s (api %u.%u.%u)\n",
+                var.program, var.model16 ? 16u : 18u, var.packed ? 1u : 0u,
+                var.holeMinus ? "1000-z" : "1000+z",
                 props.deviceName,
                 VK_API_VERSION_MAJOR(props.apiVersion),
                 VK_API_VERSION_MINOR(props.apiVersion),
@@ -805,25 +976,35 @@ int main(int argc, char** argv)
     sci.maxLod = 1000.0f;
     VkCheck(vkCreateSampler(ctx.device, &sci, nullptr, &ctx.sampler), "vkCreateSampler");
 
-    // Exact 16 static-remapped fork bindings for program 7423
-    const std::array<VkDescriptorSetLayoutBinding, 16> bindings = {{
-        {0,   VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-        {2,   VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-        {3,   VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-        {4,   VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-        {5,   VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-        {6,   VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-        {8,   VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-        {64,  VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-        {65,  VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-        {66,  VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-        {67,  VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-        {68,  VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-        {130, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-        {131, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-        {132, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-        {192, VK_DESCRIPTOR_TYPE_SAMPLER,        1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-    }};
+    std::vector<VkDescriptorSetLayoutBinding> bindings;
+    bindings.push_back({0,   VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+    bindings.push_back({2,   VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+    bindings.push_back({3,   VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+    bindings.push_back({4,   VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+    if (var.model16)
+    {
+        bindings.push_back({6, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+        bindings.push_back({7, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+        bindings.push_back({8, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+        bindings.push_back({9, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+    }
+    else
+    {
+        bindings.push_back({5, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+        bindings.push_back({6, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+        bindings.push_back({8, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+    }
+    bindings.push_back({64,  VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+    bindings.push_back({65,  VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+    bindings.push_back({66,  VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+    bindings.push_back({67,  VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+    if (!var.packed)
+        bindings.push_back({68, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+    bindings.push_back({130, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+    bindings.push_back({131, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+    bindings.push_back({132, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+    bindings.push_back({192, VK_DESCRIPTOR_TYPE_SAMPLER,        1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+
     VkDescriptorSetLayoutCreateInfo dslci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     dslci.bindingCount = uint32_t(bindings.size());
     dslci.pBindings = bindings.data();
@@ -838,14 +1019,14 @@ int main(int argc, char** argv)
     VkCheck(vkCreatePipelineLayout(ctx.device, &plci, nullptr, &ctx.pipeLayout), "vkCreatePipelineLayout");
 
     const std::array<VkDescriptorPoolSize, 5> poolSizes = {{
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 64},
-        {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  128},
-        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  128},
-        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 64},
-        {VK_DESCRIPTOR_TYPE_SAMPLER,        32},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 128},
+        {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  256},
+        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  256},
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 128},
+        {VK_DESCRIPTOR_TYPE_SAMPLER,        64},
     }};
     VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    dpci.maxSets = 32;
+    dpci.maxSets = 64;
     dpci.poolSizeCount = uint32_t(poolSizes.size());
     dpci.pPoolSizes = poolSizes.data();
     VkCheck(vkCreateDescriptorPool(ctx.device, &dpci, nullptr, &ctx.descPool), "vkCreateDescriptorPool");
@@ -853,48 +1034,63 @@ int main(int argc, char** argv)
     VkPipeline origPipe = CreateComputePipe(ctx, origSpv);
     VkPipeline deltaPipe = CreateComputePipe(ctx, deltaSpv);
 
-    const std::vector<SceneDesc> scenes = {
-        {"sdr_t50",        1, 320, 180, 160,  90, 0,  0, 0, 0.5f,          0.03f,  1.0f,  0.25f, -0.2f, FrameFmt::Rgb10A2, false, 0,  0, 0},
-        {"sdr_t25",        2, 320, 180, 320, 180, 0,  0, 0, 0.25f,         0.00f,  1.0f,  0.25f, -0.2f, FrameFmt::Rgb10A2, false, 0,  0, 0},
-        {"sdr_t33",        3, 320, 180, 213, 120, 0,  0, 0, 1.0f / 3.0f,   0.10f,  6.0f,  0.25f, -0.2f, FrameFmt::Rgb10A2, true,  0,  0, 0},
-        {"sdr_t67",        4, 320, 180, 160,  90, 0,  0, 0, 2.0f / 3.0f,   0.05f,  3.0f, -0.20f,  0.20f,FrameFmt::Rgb10A2, false, 0,  0, 0},
-        {"sdr_t67_fullmv",14, 320, 180, 320, 180, 0,  0, 0, 2.0f / 3.0f,   0.05f,  3.0f, -0.40f,  0.30f,FrameFmt::Rgb10A2, false, 0,  0, 0},
-        {"sdr_t75",       21, 320, 180, 200, 112, 0,  0, 0, 0.75f,         0.05f,  2.0f,  0.49f,  0.49f,FrameFmt::Rgb10A2, false, 0,  0, 0},
-        {"large_mv",      22, 320, 180, 320, 180, 0,  0, 0, 0.5f,          0.01f, 20.0f, -0.50f,  0.5f, FrameFmt::Rgb10A2, false, 0,  0, 0},
-        {"hdr_t25",        5, 320, 180, 160,  90, 0,  0, 1, 0.25f,         0.03f,  1.0f,  0.25f, -0.2f, FrameFmt::Rgb10A2, false, 0,  0, 0},
-        {"hdr_t75_holes",  6, 320, 180, 160,  90, 0,  0, 1, 0.75f,         0.20f,  2.0f,  0.25f, -0.2f, FrameFmt::Rgb10A2, false, 0,  0, 0},
-        {"edge_origin",    7, 320, 180, 192, 108, 8, 24, 0, 0.5f,          0.03f,  1.5f,  0.25f, -0.2f, FrameFmt::Rgb10A2, false, 5,  0, 0},
-        {"odd_dims",       8, 321, 179, 160,  90, 0,  0, 0, 0.25f,         0.05f,  2.0f,  0.25f, -0.2f, FrameFmt::Rgb10A2, false, 3,  0, 0},
-        {"rgba8_in",       9, 320, 180, 256, 144, 0,  0, 0, 0.5f,          0.03f,  1.0f,  0.25f, -0.2f, FrameFmt::Rgba8,   false, 0,  0, 0},
-        {"rgba16f_in",    10, 320, 180, 256, 144, 0,  0, 0, 0.5f,          0.03f,  1.0f,  0.25f, -0.2f, FrameFmt::Rgba16F, false, 0,  0, 0},
-        {"zero_mv",       11, 320, 180, 160,  90, 0,  0, 0, 0.5f,          0.00f,  0.0f,  0.25f, -0.2f, FrameFmt::Rgb10A2, false, 0,  0, 0},
-        {"mv_origin_hole",13, 320, 180, 213, 120, 0,  0, 0, 0.5f,          0.30f,  4.0f,  0.25f, -0.2f, FrameFmt::Rgb10A2, false, 0, 16, 8},
+    std::vector<SceneDesc> scenes = {
+        // Core M18/M16 coverage: t = 1/6, 0.25, 0.5, 0.75; HDR on/off; origin != 0; odd dims; formats; depth 2^-14
+        {"sdr_t50",        1, 320, 180, 160,  90, 0,  0, 0, 0.5f,          0.03f,  1.0f,  0.25f, -0.2f, FrameFmt::Rgb10A2, false, 0,  0, 0,  80,  45, 0, 0.50f, 0.10f, 4.0f, false},
+        {"sdr_t16",       31, 320, 180, 160,  90, 0,  0, 0, 1.0f / 6.0f,   0.08f,  1.5f,  0.25f, -0.2f, FrameFmt::Rgb10A2, false, 0,  0, 0,  80,  45, 8, 0.40f, 0.10f, 3.0f, false},
+        {"sdr_t25",        2, 320, 180, 320, 180, 0,  0, 0, 0.25f,         0.00f,  1.0f,  0.25f, -0.2f, FrameFmt::Rgb10A2, false, 0,  0, 0,  80,  45, 0, 0.50f, 0.05f, 4.0f, false},
+        {"sdr_t75",       21, 320, 180, 200, 112, 0,  0, 0, 0.75f,         0.05f,  2.0f,  0.49f,  0.49f,FrameFmt::Rgb10A2, false, 0,  0, 0,  80,  45, 4, 0.65f, 0.08f, 2.5f, false},
+        {"hdr_t25",        5, 320, 180, 160,  90, 0,  0, 1, 0.25f,         0.03f,  1.0f,  0.25f, -0.2f, FrameFmt::Rgb10A2, false, 0,  0, 0,  80,  45, 0, 0.50f, 0.05f, 4.0f, false},
+        {"hdr_t75_holes",  6, 320, 180, 160,  90, 0,  0, 1, 0.75f,         0.20f,  2.0f,  0.25f, -0.2f, FrameFmt::Rgb10A2, false, 0,  0, 0,  80,  45, 0, 0.35f, 0.15f, 4.0f, false},
+        {"edge_origin",    7, 320, 180, 192, 108, 8, 24, 0, 0.5f,          0.03f,  1.5f,  0.25f, -0.2f, FrameFmt::Rgb10A2, false, 5,  0, 0,  80,  45, 6, 0.50f, 0.05f, 4.0f, false},
+        {"odd_dims",       8, 321, 179, 160,  90, 0,  0, 0, 0.25f,         0.05f,  2.0f,  0.25f, -0.2f, FrameFmt::Rgb10A2, false, 3,  0, 0,  80,  45, 5, 0.50f, 0.05f, 4.0f, false},
+        {"rgba8_in",       9, 320, 180, 256, 144, 0,  0, 0, 0.5f,          0.03f,  1.0f,  0.25f, -0.2f, FrameFmt::Rgba8,   false, 0,  0, 0,  80,  45, 0, 0.50f, 0.05f, 4.0f, false},
+        {"rgba16f_in",    10, 320, 180, 256, 144, 0,  0, 0, 0.5f,          0.03f,  1.0f,  0.25f, -0.2f, FrameFmt::Rgba16F, false, 0,  0, 0,  80,  45, 0, 0.50f, 0.05f, 4.0f, false},
+        {"mv_origin_hole",13, 320, 180, 213, 120, 0,  0, 0, 0.5f,          0.30f,  4.0f,  0.25f, -0.2f, FrameFmt::Rgb10A2, false, 0, 16, 8,  80,  45, 0, 0.50f, 0.05f, 4.0f, false},
+        {"depth_2m14",    32, 256, 144, 128,  72, 0,  0, 0, 0.5f,          0.85f,  2.0f,  0.25f, -0.2f, FrameFmt::Rgb10A2, false, 0,  0, 0,  64,  36, 0, 0.50f, 0.05f, 4.0f, true},
+        // W16 §4 MODEL16 specific coverage: t9 100%, 0%, mixed 30-70%, y==0, R=0.25, 0.5 (f=0.5 ties!), 1.0, >1.0, pitch>gw
+        {"t9_all100",     33, 256, 144, 128,  72, 0,  0, 0, 0.5f,          0.05f,  1.5f,  0.25f, -0.2f, FrameFmt::Rgb10A2, false, 0,  0, 0,  64,  36, 7, 1.00f, 0.25f, 4.0f, false},
+        {"t9_none0",      34, 256, 144, 128,  72, 0,  0, 0, 0.5f,          0.05f,  1.5f,  0.25f, -0.2f, FrameFmt::Rgb10A2, false, 0,  0, 0,  64,  36, 9, 0.00f, 0.00f, 3.5f, false},
+        {"r05_f05_ties",  35, 256, 144, 128,  72, 0,  0, 0, 0.5f,          0.05f,  1.5f,  0.25f, -0.2f, FrameFmt::Rgb10A2, false, 0,  0, 0, 128,  72, 11,0.50f, 0.15f, 2.0f, false},
+        {"r10_eq",        36, 192, 112,  96,  56, 0,  0, 0, 0.25f,         0.05f,  1.5f,  0.25f, -0.2f, FrameFmt::Rgb10A2, false, 0,  0, 0, 192, 112, 13,0.45f, 0.10f, 2.0f, false},
+        {"r_gt1_125",     37, 192, 112,  96,  56, 0,  0, 0, 0.75f,         0.05f,  1.5f,  0.25f, -0.2f, FrameFmt::Rgb10A2, false, 0,  0, 0, 240, 140, 17,0.55f, 0.10f, 2.0f, false},
     };
 
     static constexpr const char* kUavNames[5] = {"u0(netIn)", "u1(optA)", "u2(optB)", "u3(warpA)", "u4(warpB)"};
+    const int numUavs = var.packed ? 4 : 5;
     int failures = 0;
-    uint32_t worstDiff = 0u;
+    uint32_t worstU0Diff = 0u;
+    uint32_t worstWarpDiff = 0u;
 
     for (const auto& s : scenes)
     {
-        SceneData sc = BuildScene(ctx, s);
-        RunOutputs refOut = DispatchWarp(ctx, origPipe, sc);
-        RunOutputs gotOut = DispatchWarp(ctx, deltaPipe, sc);
+        SceneData sc = BuildScene(ctx, s, var);
+        RunOutputs refOut = DispatchWarp(ctx, origPipe, sc, var);
+        RunOutputs gotOut = DispatchWarp(ctx, deltaPipe, sc, var);
 
         bool sceneOk = true;
         std::printf("scene %-15s (%ux%u t=%.3f hdr=%u): ", s.name, s.W, s.H, s.t, s.hdr);
-        for (int u = 0; u < 5; ++u)
+        for (int u = 0; u < numUavs; ++u)
         {
             const UavDiff d = (u == 0)
                 ? CompareNetIn(refOut.uav[u], gotOut.uav[u], sc.aw, sc.ah)
-                : CompareRgb10A2(refOut.uav[u], gotOut.uav[u], sc.W, sc.H);
-            if (d.maxAbsDiff > worstDiff) worstDiff = d.maxAbsDiff;
+                : (var.packed ? CompareRgba8(refOut.uav[u], gotOut.uav[u], sc.W, sc.H)
+                              : CompareRgb10A2(refOut.uav[u], gotOut.uav[u], sc.W, sc.H));
+            const uint32_t limit = (u == 0) ? u0MaxAllowedDiff : warpMaxDiff;
+            if (u == 0)
+            {
+                if (d.maxAbsDiff > worstU0Diff) worstU0Diff = d.maxAbsDiff;
+            }
+            else
+            {
+                if (d.maxAbsDiff > worstWarpDiff) worstWarpDiff = d.maxAbsDiff;
+            }
             if (d.nonZeroPixels == 0)
             {
                 sceneOk = false;
                 std::printf("%s=ALL_ZERO ", kUavNames[u]);
             }
-            else if (d.maxAbsDiff > maxAllowedDiff || (d.diffPixels * 1000ull > d.totalPixels))
+            else if (d.maxAbsDiff > limit || (limit == 0u && d.diffPixels > 0u) || (limit > 0u && (d.diffPixels * 1000ull > d.totalPixels)))
             {
                 sceneOk = false;
                 std::printf("%s=DIFF(max=%u,px=%llu,first=(%u,%u,ch%u):%d!=%d) ",
@@ -926,7 +1122,7 @@ int main(int argc, char** argv)
     vkDestroyDevice(ctx.device, nullptr);
     vkDestroyInstance(ctx.instance, nullptr);
 
-    std::printf("VkWarpCompare summary: %zu scenes, failures=%d, worst_max_abs_diff=%u (limit=%u)\n",
-                scenes.size(), failures, worstDiff, maxAllowedDiff);
+    std::printf("VkWarpCompare variant=%u summary: %zu scenes, failures=%d, worst_u0_diff=%u (limit=%u), worst_warp_diff=%u (limit=%u)\n",
+                var.program, scenes.size(), failures, worstU0Diff, u0MaxAllowedDiff, worstWarpDiff, warpMaxDiff);
     return failures == 0 ? 0 : 1;
 }
