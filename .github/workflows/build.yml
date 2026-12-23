@@ -1295,6 +1295,21 @@ jobs:
             /tmp/VkWarpCompare "third_party/xefg_mfg_programs/vulkan/${prog}.spv" "/tmp/DeltaWarpHlsl_${prog}.spv" --variant "$prog" --max-diff "$mdiff"
           done
 
+      - name: Order of the products in the DXIL (CheckDxilOrder)
+        if: ${{ !cancelled() }}
+        run: |
+          set -e
+          cd third_party/delta_fg
+          dis() { LD_LIBRARY_PATH=/tmp/linux_dxc/lib /tmp/linux_dxc/bin/dxc -T cs_6_4 -E main -O3 -opt-disable aggressive-reassociation -I . "${@:2}" > "/tmp/$1.txt"; }
+          dis DeltaWarp DeltaWarp.hlsl
+          dis DeltaWarp16 -DMODEL16 DeltaWarp.hlsl
+          dis DeltaWarp16Packed -DMODEL16 -DPACKED DeltaWarp.hlsl
+          dis D12WarpMap DeltaWarpMap.hlsl
+          dis D12WarpMapHdr -DHDR DeltaWarpMap.hlsl
+          dis D12ComposeMap DeltaCompose.hlsl
+          dis D12ComposeQuads DeltaCompositionQuads.hlsl
+          python3 ../../tools/CheckDxilOrder.py /tmp/DeltaWarp.txt /tmp/DeltaWarp16.txt /tmp/DeltaWarp16Packed.txt /tmp/D12WarpMap.txt /tmp/D12WarpMapHdr.txt /tmp/D12ComposeMap.txt /tmp/D12ComposeQuads.txt
+
       - name: Tools
         run: python3 -m py_compile tools/*.py tests/vulkan_runtime/check_reasons.py tests/vulkan_runtime/check_layer_tables.py tests/xefg_build/check_tool.py
 
