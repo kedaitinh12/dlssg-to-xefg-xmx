@@ -662,7 +662,9 @@ void OnRealFrame(Route route, const xefg_ab::FeatureFrameInfo& info, const Sessi
 			if (st.pendingRemainingSec > 0.0)
 				return;
 			st.pendingStart = false;
-			StartSessionLocked(st, route, st.pendingFromMenu ? std::vector<std::string>{ "overlap", "optical_compose" } : st.fileCfg.features, meta);
+			// The menu's button measures every feature that runs. The others are listed with the reason
+			const auto& known = xefg_ab::kKnownMeasureFeatures;
+			StartSessionLocked(st, route, st.pendingFromMenu ? std::vector<std::string>(known.begin(), known.end()) : st.fileCfg.features, meta);
 			if (!st.engine.IsRunning())
 				return;
 		}

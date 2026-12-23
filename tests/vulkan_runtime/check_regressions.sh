@@ -1343,6 +1343,8 @@ assert len(suspend_true_hits) == 1 and suspend_true_hits[0].startswith("src/Timi
     f"M1: suspend(true) must exist in exactly one place in FeatureMeasure.cpp, found: {suspend_true_hits}"
 )
 
+assert "st.pendingFromMenu ? std::vector<std::string>(known.begin(), known.end())" in fm_cpp, "M1: the menu has to measure every known feature, not a list of its own"
+
 bat_bytes = (root / "tools/xefg_measure_test.bat").read_bytes()
 assert b"\r\n" in bat_bytes and b"\n" not in bat_bytes.replace(b"\r\n", b""), (
     "M1: tools/xefg_measure_test.bat must use CRLF line endings"
