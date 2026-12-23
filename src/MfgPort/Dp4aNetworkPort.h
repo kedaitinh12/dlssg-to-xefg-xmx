@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -95,6 +96,17 @@ bool OnDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z) noexcep
 
 // Number of parts (0..3) actively ported on recent executions.
 uint32_t PortedParts() noexcept;
+
+// Delta-FG's faster kernels on DX12 (Dp4aFastKernels.h): RDNA 2 in waves of 32, off by default. dir is the delta_fg folder; an empty
+// one keeps the folder that was given before. The switch works while the game runs.
+void ConfigureFastNetworks(bool enabled, const std::filesystem::path& dir) noexcept;
+void SetFastNetworksMeasureSuspended(bool suspended) noexcept;
+struct FastNetworksStatus
+{
+	bool usable = false; // every part has its faster kernels compiled, whether or not M1 is holding them back
+	std::string reason = "off_in_menu";
+};
+FastNetworksStatus GetFastNetworksStatus() noexcept;
 bool HasFailedVulkanFastVariant() noexcept;
 bool AreVulkanVariantsReady(const char* const* names, size_t count) noexcept;
 

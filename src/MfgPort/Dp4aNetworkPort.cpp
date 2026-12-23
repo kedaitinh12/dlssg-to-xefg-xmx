@@ -12,6 +12,8 @@
 
 #include "Dp4aNetworkPort.h"
 #include "AdapterArch.h"
+#include "DeltaFgPayload.h"
+#include "Dp4aFastKernels.h"
 #include "Dp4aPerformancePolicy.h"
 
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
@@ -238,6 +240,7 @@ struct Recording
 	const Shader* shader = nullptr;
 	std::map<UINT, Arg> args;
 	std::vector<Capture> captured;
+	const xefg_dp4a_fast::Kernels* fast = nullptr; // null: only upstream's kernels
 };
 
 struct Kernel
@@ -268,6 +271,7 @@ struct Blob
 	const uint8_t* data = nullptr;
 	size_t size = 0;
 	const char* variant = nullptr; // non-null for Vulkan raw SPIR-V dot variants
+	bool fast = false;             // one of Dp4aFastKernels.h: a part can do without it
 
 	constexpr bool IsVulkanVariant() const noexcept
 	{
@@ -327,6 +331,23 @@ std::array<std::atomic<bool>, kParts> gPartOff{ false, false, false };
 std::array<std::atomic<bool>, kParts> gPartPorted{ false, false, false };
 std::atomic<uint64_t> gGeneration{ 0u };
 Queue& gQueue = *new Queue;
+
+// The faster kernels of DX12. Never destroyed: the pipelines are created from the blobs on the worker thread
+struct FastNetworks
+{
+	std::atomic<bool> enabled{ false };
+	std::atomic<bool> suspended{ false };
+	std::atomic<bool> failed{ false };         // a pipeline of the current device failed
+	std::atomic<uint8_t> partsReady{ 0u };     // parts whose kernels are all compiled on the current device
+	std::atomic<const char*> reason{ "off_in_menu" };
+	std::mutex mutex;                          // the members below; taken before nothing else
+	std::filesystem::path dir;
+	bool read = false, valid = false;
+	std::vector<uint8_t> files[xefg_dp4a_fast::kItemCount];
+	xefg_dp4a_fast::Kernels kernels;
+};
+FastNetworks& gFast = *new FastNetworks;
+
 thread_local Recording* gRecording = nullptr;
 thread_local bool gCreatingKernel = false;
 
@@ -467,7 +488,9 @@ void Work() noexcept
 				}
 				else
 				{
-					const bool isFastDelta = job.variant.rfind("Delta", 0) == 0;
+					const bool isFastDelta = job.blob.fast || job.variant.rfind("Delta", 0) == 0;
+					if (job.blob.fast)
+						gFast.failed.store(true, std::memory_order_release); // from the next frame on upstream's run again
 					if (!job.variant.empty())
 						gPort.vkFailedVariants.insert(job.variant);
 					else
@@ -488,6 +511,17 @@ void Work() noexcept
 			}
 		}
 
+		if (!res.ok && !stale && job.blob.fast)
+		{
+			try
+			{
+				EmitLog("dp4a_fast_networks", std::string("\"api\":\"d3d12\",\"state\":\"off\",\"reason\":\"pipeline_failed\",\"stage\":\"") +
+					res.stage + "\",\"hr\":\"" + HexHr(res.hr) + "\"");
+			}
+			catch (...)
+			{
+			}
+		}
 		if (!res.ok && !stale && newlyFailedParts != 0u)
 		{
 			for (uint32_t p = 0u; p < kParts; ++p)
@@ -666,6 +700,52 @@ ReadyState Ready(ID3D12Device* device, const std::vector<Blob>& blobs, uint32_t 
 	return ReadyState::NotReady;
 }
 
+template <typename VariantT>
+Blob FastBlob(const VariantT& v) noexcept
+{
+	return { v.blob, v.size, nullptr, true };
+}
+
+// Whether a part runs its faster kernels in this recording: all of them are compiled. The ones that aren't go to the worker, behind
+// upstream's, which run until then
+bool FastReady(ID3D12Device* device, const Recording& r, uint32_t part)
+{
+	if (!r.fast)
+		return false;
+	std::vector<Blob> missing;
+	const auto want = [&](const Blob& b) {
+		if (!gPort.kernels.contains(b.data) && !gPort.failedBlobs.contains(b.data))
+			missing.push_back(b);
+		return gPort.kernels.contains(b.data);
+	};
+	bool all = true;
+	if (part == xefg_dp4a_perf::kDotPortPartCoarse)
+		all = want(FastBlob(r.fast->coarseDown));
+	else if (part == xefg_dp4a_perf::kDotPortPartRefine)
+	{
+		all = want(FastBlob(r.fast->refineDown));
+		all = want(FastBlob(r.fast->refineConv)) && all;
+	}
+	else
+	{
+		for (const auto& v : r.fast->unet)
+			if (v.LANES)
+				all = want(FastBlob(v)) && all;
+	}
+	if (!missing.empty())
+		Enqueue(device, missing, part);
+	if (all && (gFast.partsReady.fetch_or(static_cast<uint8_t>(1u << part), std::memory_order_acq_rel) | (1u << part)) == xefg_dp4a_fast::kAllParts)
+	{
+		static bool sLogged = false; // with gLock held
+		if (!sLogged)
+		{
+			sLogged = true;
+			EmitLog("dp4a_fast_networks", "\"api\":\"d3d12\",\"state\":\"on\",\"kernels\":" + std::to_string(xefg_dp4a_fast::kItemCount));
+		}
+	}
+	return all;
+}
+
 const Kernel& K(const uint8_t* blob)
 {
 	return gPort.kernels.at(blob);
@@ -727,8 +807,11 @@ constexpr uint32_t UpstreamConvRow(ConvKind kind) noexcept
 	return 0u;
 }
 
-const PortDotConv& DotConv(ConvKind kind, int sizeClass) noexcept
+// fast: one of Delta-FG's, which has none for In224
+const PortDotConv& DotConv(ConvKind kind, int sizeClass, const xefg_dp4a_fast::Kernels* fast = nullptr) noexcept
 {
+	if (fast && kind != ConvKind::In224)
+		return kind == ConvKind::Stride2In112 ? fast->coarseDown : kind == ConvKind::Stride2In32 ? fast->refineDown : fast->refineConv;
 	return PortDotDxilConvs[gPort.dotTable][UpstreamConvRow(kind)][sizeClass];
 }
 
@@ -831,20 +914,6 @@ UNetLayerTable UNetLinAlgVariants(const RunConfig& cfg) noexcept
 	}
 }
 
-template <typename VariantT>
-uint32_t UNetDotGroups(const VariantT& v, uint32_t outW, uint32_t outH) noexcept
-{
-	const auto up = [](uint32_t a, uint32_t b) noexcept { return (a + b - 1u) / b; };
-	const uint32_t threads = v.LANES * v.WAVES / (v.OSPLIT * v.BSPLIT);
-	if (v.TW)
-	{
-		const uint32_t tileW = v.patch ? v.TW * v.PX : v.TW;
-		const uint32_t tileH = v.patch ? threads / v.TW : threads * v.PX / v.TW;
-		return up(outW, tileW) * up(outH, tileH);
-	}
-	return v.patch ? up(up(outW, v.PX) * outH, threads) : up(outW * outH, threads * v.PX);
-}
-
 bool Prepare(ID3D12Device* device, uint32_t waveSize) noexcept
 {
 	if (gPort.device == device)
@@ -860,6 +929,8 @@ bool Prepare(ID3D12Device* device, uint32_t waveSize) noexcept
 	}
 	gPort.increment = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 	gPort.dotTable = (waveSize == 64u) ? 1u : 0u;
+	gFast.failed.store(false, std::memory_order_release);
+	gFast.partsReady.store(0u, std::memory_order_release);
 	if (!(gPort.magic = CreateBuffer(4096)))
 	{
 		gPort.bufferFailed = true;
@@ -993,7 +1064,7 @@ void ToRead(const Recording& r, Part& part, bool k32)
 	part.k32 = k32;
 }
 
-void RecordConv(const Recording& r, const Kernel& kernel, ConvKind kind, int sizeClass,
+void RecordConv(const Recording& r, const Kernel& kernel, ConvKind kind, int sizeClass, bool fast,
 	const Tensor& src, const Tensor& dst, ID3D12Resource* weights, ID3D12Resource* params,
 	uint32_t posScale, uint32_t shifts, uint32_t clamp) noexcept
 {
@@ -1019,14 +1090,14 @@ void RecordConv(const Recording& r, const Kernel& kernel, ConvKind kind, int siz
 	else if (r.cfg.vulkan)
 	{
 		const auto& dotCfg = r.cfg.vulkanTables->conv[gPort.dotTable][static_cast<size_t>(kind)][sizeClass];
-		const uint32_t pixels = dotCfg.LANES * dotCfg.WAVES / dotCfg.KSPLIT * dotCfg.PX;
-		r.orig.dispatch(r.list, (dst.width * dst.height + pixels - 1u) / pixels, dst.channels / dotCfg.OC, 1);
+		const auto groups = xefg_network_port::ConvDotGroups(dotCfg, dst.width, dst.height, dst.channels);
+		r.orig.dispatch(r.list, groups.x, groups.y, 1);
 	}
 	else
 	{
-		const auto& dotCfg = DotConv(kind, sizeClass);
-		const uint32_t pixels = dotCfg.LANES * dotCfg.WAVES / dotCfg.KSPLIT * dotCfg.PX;
-		r.orig.dispatch(r.list, (dst.width * dst.height + pixels - 1u) / pixels, dst.channels / dotCfg.OC, 1);
+		const auto& dotCfg = DotConv(kind, sizeClass, fast ? r.fast : nullptr);
+		const auto groups = xefg_network_port::ConvDotGroups(dotCfg, dst.width, dst.height, dst.channels);
+		r.orig.dispatch(r.list, groups.x, groups.y, 1);
 	}
 	UavBarrier(r);
 }
@@ -1089,7 +1160,7 @@ Result RecordCoarse(Recording& r)
 	const bool k32 = !r.cfg.vulkan && IsK32(r.cfg);
 	if (r.cfg.vulkan && (!r.cfg.vulkanTables || !r.cfg.vulkanTables->valid || !r.cfg.readVulkanVariant))
 		return Result::Failed;
-	const Blob convDown = r.cfg.vulkan
+	Blob convDown = r.cfg.vulkan
 		? Blob{ nullptr, 0u, r.cfg.vulkanTables->conv[gPort.dotTable][static_cast<size_t>(ConvKind::Stride2In112)][sizeClass].variant.c_str() }
 		: linAlg
 			? LinAlgConvBlob(r.cfg, ConvKind::Stride2In112, sizeClass)
@@ -1109,6 +1180,10 @@ Result RecordCoarse(Recording& r)
 		return Result::NotReady;
 	if (readyState == ReadyState::Failed)
 		return Result::Failed;
+
+	const bool fast = FastReady(device.Get(), r, xefg_dp4a_perf::kDotPortPartCoarse);
+	if (fast)
+		convDown = FastBlob(r.fast->coarseDown);
 
 	auto& part = gPort.coarse;
 	auto& t = part.tensors;
@@ -1160,7 +1235,7 @@ Result RecordCoarse(Recording& r)
 	{
 		const ConvKind kind = (i == 1u) ? ConvKind::Stride2In112 : ConvKind::In224;
 		const Blob& b = (i == 1u) ? convDown : conv;
-		RecordConv(r, K(b), kind, sizeClass, t[i - 1], t[i],
+		RecordConv(r, K(b), kind, sizeClass, fast, t[i - 1], t[i],
 			part.weights[i].Get(), part.params[i].Get(), (*k[i])[9], (*k[i])[10], c[i].shader->clamp);
 	}
 
@@ -1236,12 +1311,12 @@ Result RecordRefine(Recording& r)
 	if (r.cfg.vulkan && (!r.cfg.vulkanTables || !r.cfg.vulkanTables->valid || !r.cfg.readVulkanVariant))
 		return Result::Failed;
 	const Blob refineIn = r.cfg.vulkan ? B(PortRefineInDot) : RefineInBlob(r.cfg);
-	const Blob convDown = r.cfg.vulkan
+	Blob convDown = r.cfg.vulkan
 		? Blob{ nullptr, 0u, r.cfg.vulkanTables->conv[gPort.dotTable][static_cast<size_t>(ConvKind::Stride2In32)][sizeClass].variant.c_str() }
 		: linAlg
 			? LinAlgConvBlob(r.cfg, ConvKind::Stride2In32, sizeClass)
 			: Blob{ DotConv(ConvKind::Stride2In32, sizeClass).blob, DotConv(ConvKind::Stride2In32, sizeClass).size };
-	const Blob conv = r.cfg.vulkan
+	Blob conv = r.cfg.vulkan
 		? Blob{ nullptr, 0u, r.cfg.vulkanTables->conv[gPort.dotTable][static_cast<size_t>(ConvKind::In64)][sizeClass].variant.c_str() }
 		: linAlg
 			? LinAlgConvBlob(r.cfg, ConvKind::In64, sizeClass)
@@ -1255,6 +1330,13 @@ Result RecordRefine(Recording& r)
 		return Result::NotReady;
 	if (readyState == ReadyState::Failed)
 		return Result::Failed;
+
+	const bool fast = FastReady(device.Get(), r, xefg_dp4a_perf::kDotPortPartRefine);
+	if (fast)
+	{
+		convDown = FastBlob(r.fast->refineDown);
+		conv = FastBlob(r.fast->refineConv);
+	}
 
 	auto& part = gPort.refine;
 	auto& t = part.tensors;
@@ -1312,7 +1394,7 @@ Result RecordRefine(Recording& r)
 	{
 		const ConvKind kind = (i == 1u) ? ConvKind::Stride2In32 : ConvKind::In64;
 		const Blob& b = (i == 1u) ? convDown : conv;
-		RecordConv(r, K(b), kind, sizeClass, t[i - 1], t[i],
+		RecordConv(r, K(b), kind, sizeClass, fast, t[i - 1], t[i],
 			part.weights[i].Get(), part.params[i].Get(), (*k[i])[9], (*k[i])[10], c[i].shader->clamp);
 	}
 
@@ -1397,18 +1479,22 @@ Result RecordUNet(Recording& r)
 	const bool k32 = !r.cfg.vulkan && IsK32(r.cfg);
 	if (r.cfg.vulkan && (!r.cfg.vulkanTables || !r.cfg.vulkanTables->valid || !r.cfg.readVulkanVariant))
 		return Result::Failed;
-	const auto& dots = PortUNetDotDxilLayers[gPort.dotTable][sizeClass];
+	const auto& upstreamDots = PortUNetDotDxilLayers[gPort.dotTable][sizeClass];
+	bool fast = false; // settled once upstream's kernels are there
+	const auto dotOf = [&](uint32_t i) noexcept -> const PortUNetDotVariant& {
+		return fast && r.fast->unet[i].LANES ? r.fast->unet[i] : upstreamDots[i];
+	};
 	const auto* vkDots = r.cfg.vulkan ? &r.cfg.vulkanTables->unet[gPort.dotTable][sizeClass] : nullptr;
 	const auto& laVariants = UNetLinAlgVariants(r.cfg)[sizeClass];
 	const auto blobOf = [&](uint32_t i) noexcept -> Blob {
 		if (vkDots)
 			return Blob{ nullptr, 0u, (*vkDots)[i].variant.c_str() };
-		return linAlg ? Blob{ laVariants[i].blob, laVariants[i].size } : Blob{ dots[i].blob, dots[i].size };
+		return linAlg ? Blob{ laVariants[i].blob, laVariants[i].size } : Blob{ dotOf(i).blob, dotOf(i).size };
 	};
 	const auto isFusedLayer = [&](uint32_t i) noexcept -> bool {
 		if (vkDots)
 			return (*vkDots)[i].fused;
-		return linAlg ? laVariants[i].fused : dots[i].fused;
+		return linAlg ? laVariants[i].fused : dotOf(i).fused;
 	};
 
 	auto& part = gPort.unet;
@@ -1448,6 +1534,8 @@ Result RecordUNet(Recording& r)
 		return Result::NotReady;
 	if (readyState == ReadyState::Failed)
 		return Result::Failed;
+
+	fast = FastReady(device.Get(), r, xefg_dp4a_perf::kDotPortPartUNet);
 
 	for (uint32_t i = 0; i < kUNetLayers; ++i)
 	{
@@ -1537,13 +1625,16 @@ Result RecordUNet(Recording& r)
 			r.orig.setRootTable(r.list, slot++, output);
 		if (vkDots)
 		{
-			const auto& vd = (*vkDots)[i];
-			r.orig.dispatch(r.list, UNetDotGroups(vd, outW, outH), d.cout / (vd.OC * vd.OSPLIT), 1);
+			const auto groups = xefg_network_port::UNetDotGroups((*vkDots)[i], outW, outH, d.cout);
+			r.orig.dispatch(r.list, groups.x, groups.y, 1);
 		}
 		else if (linAlg)
 			r.orig.dispatch(r.list, (unitsX * unitsY + v.WAVES - 1u) / v.WAVES, d.cout / 16u / v.NT, 1);
 		else
-			r.orig.dispatch(r.list, UNetDotGroups(dots[i], outW, outH), d.cout / (dots[i].OC * dots[i].OSPLIT), 1);
+		{
+			const auto groups = xefg_network_port::UNetDotGroups(dotOf(i), outW, outH, d.cout);
+			r.orig.dispatch(r.list, groups.x, groups.y, 1);
+		}
 		UavBarrier(r);
 	}
 	return Result::Done;
@@ -1796,6 +1887,120 @@ void OnPipeline(ID3D12PipelineState* pso, const void* blob, size_t size) noexcep
 	}
 }
 
+namespace
+{
+// Reads the faster kernels the first time they may run. Null when a file is missing or isn't the one of the manifest
+const xefg_dp4a_fast::Kernels* ReadFastKernels() noexcept
+{
+	std::scoped_lock guard(gFast.mutex);
+	if (gFast.read)
+		return gFast.valid ? &gFast.kernels : nullptr;
+	if (gFast.dir.empty())
+		return nullptr;
+	gFast.read = true;
+	try
+	{
+		std::string manifest;
+		bool ok = delta_fg_payload::ReadManifest(gFast.dir, manifest);
+		for (uint32_t i = 0u; ok && i < xefg_dp4a_fast::kItemCount; ++i)
+		{
+			const std::string name = xefg_dp4a_fast::kItems[i].name;
+			ok = delta_fg_payload::ReadVerifiedDxil(manifest, gFast.dir, name, name + ".dxil", gFast.files[i]);
+			if (ok)
+				xefg_dp4a_fast::SetBlob(gFast.kernels, i, gFast.files[i].data(), gFast.files[i].size());
+		}
+		gFast.valid = ok;
+	}
+	catch (...)
+	{
+		gFast.valid = false;
+	}
+	return gFast.valid ? &gFast.kernels : nullptr;
+}
+
+// The faster kernels when this recording may use them. Same rules as on Vulkan
+const xefg_dp4a_fast::Kernels* FastKernels(ID3D12GraphicsCommandList* list, const RunConfig& cfg) noexcept
+{
+	if (cfg.vulkan)
+		return nullptr;
+	static const int sEnv = []() noexcept {
+		wchar_t buf[8]{};
+		const DWORD n = GetEnvironmentVariableW(L"XEFG_FAST_NETWORKS_D3D12", buf, 8u);
+		return n != 1u ? -1 : buf[0] == L'1' ? 1 : buf[0] == L'0' ? 0 : -1;
+	}();
+	VulkanDp4aPolicy::FastNetworksGateInput in{};
+	in.iniEnabled = gFast.enabled.load(std::memory_order_acquire);
+	in.envSet = sEnv >= 0;
+	in.envValue = sEnv == 1;
+	in.waveSize = cfg.backend == xefg_network_port::NetworkPortBackend::DotProduct ? cfg.dotWaveSize : 0u;
+	in.pipelineFailed = gFast.failed.load(std::memory_order_acquire);
+	const xefg_dp4a_fast::Kernels* kernels = nullptr;
+	if (!in.pipelineFailed && (in.envSet ? in.envValue : in.iniEnabled))
+	{
+		// Asked only now: they take a device and files
+		ComPtr<ID3D12Device> device;
+		in.isRdna2 = SUCCEEDED(list->GetDevice(IID_PPV_ARGS(&device))) && device &&
+			adapter_arch::ClassifyAdapter(device->GetAdapterLuid()) == VulkanPolicy::AmdArch::Rdna2;
+		if (in.isRdna2 && in.waveSize == 32u)
+			kernels = ReadFastKernels();
+		in.hasFastPayload = kernels != nullptr;
+	}
+	const auto decision = VulkanDp4aPolicy::ResolveFastNetworksGate(in);
+	if (gFast.reason.exchange(decision.reason, std::memory_order_acq_rel) != decision.reason && !decision.enabled &&
+		std::strcmp(decision.reason, "off_in_menu") != 0 && std::strcmp(decision.reason, "pipeline_failed") != 0)
+	{
+		try
+		{
+			EmitLog("dp4a_fast_networks", std::string("\"api\":\"d3d12\",\"state\":\"off\",\"reason\":\"") + decision.reason + "\"");
+		}
+		catch (...)
+		{
+		}
+	}
+	return decision.enabled && !gFast.suspended.load(std::memory_order_acquire) ? kernels : nullptr;
+}
+} // namespace
+
+void ConfigureFastNetworks(bool enabled, const std::filesystem::path& dir) noexcept
+{
+	gFast.enabled.store(enabled, std::memory_order_release);
+	try
+	{
+		std::scoped_lock guard(gFast.mutex);
+		if (!dir.empty() && !gFast.read)
+			gFast.dir = dir;
+	}
+	catch (...)
+	{
+	}
+}
+
+void SetFastNetworksMeasureSuspended(bool suspended) noexcept
+{
+	gFast.suspended.store(suspended, std::memory_order_release);
+}
+
+FastNetworksStatus GetFastNetworksStatus() noexcept
+{
+	FastNetworksStatus s{};
+	try
+	{
+		s.reason = gFast.reason.load(std::memory_order_acquire);
+		if (s.reason != "on")
+			return s;
+		if (PortedParts() != kParts)
+			s.reason = "needs_dp4a_performance";
+		else if (gFast.partsReady.load(std::memory_order_acquire) != xefg_dp4a_fast::kAllParts)
+			s.reason = "compiling";
+		else
+			s.usable = true;
+	}
+	catch (...)
+	{
+	}
+	return s;
+}
+
 void Begin(ID3D12GraphicsCommandList* list, const CmdListOrig& orig, const RunConfig& cfg) noexcept
 {
 	if (!list || cfg.backend == xefg_network_port::NetworkPortBackend::None ||
@@ -1809,6 +2014,7 @@ void Begin(ID3D12GraphicsCommandList* list, const CmdListOrig& orig, const RunCo
 		sRec.list = list;
 		sRec.orig = orig;
 		sRec.cfg = cfg;
+		sRec.fast = FastKernels(list, cfg);
 		gRecording = &sRec;
 
 		std::scoped_lock guard(gLock);

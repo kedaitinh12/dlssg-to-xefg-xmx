@@ -240,7 +240,7 @@ jobs:
           DXC110: ${{ steps.dxc110.outputs.exe }}
         run: |
           $ErrorActionPreference = "Stop"
-          foreach ($set in "--build-dxil", "--build-warp-variants-dxil", "--build-d3d12-optical", "--build-d3d12-column-sharp", "--build-d3d12-tier4", "--build-d3d12-wave32") {
+          foreach ($set in "--build-dxil", "--build-warp-variants-dxil", "--build-d3d12-optical", "--build-d3d12-column-sharp", "--build-d3d12-tier4", "--build-d3d12-wave32", "--build-d3d12-networks") {
             python tools/BuildDeltaWarp.py $set --dxc $env:DXC110
             if ($LASTEXITCODE -ne 0) { throw "BuildDeltaWarp.py $set failed" }
           }
@@ -418,7 +418,7 @@ jobs:
           $deltaSrc = "third_party\delta_fg"
           $deltaDst = Join-Path $target "delta_fg"
           if ((Test-Path (Join-Path $deltaSrc "DeltaWarp7423.spv")) -and (Test-Path (Join-Path $deltaSrc "manifest.json"))) {
-            python tools/BuildDeltaWarp.py --check --require-d3d12-optical --require-warp-variants-dxil --require-d3d12-column-sharp --require-d3d12-tier4 --require-d3d12-wave32
+            python tools/BuildDeltaWarp.py --check --require-d3d12-optical --require-warp-variants-dxil --require-d3d12-column-sharp --require-d3d12-tier4 --require-d3d12-wave32 --require-d3d12-networks
             if ($LASTEXITCODE -ne 0) { throw "The Delta-FG shaders of the package don't match their manifest" }
             New-Item -ItemType Directory -Path $deltaDst -Force | Out-Null
             foreach ($wSpv in @(
@@ -507,7 +507,14 @@ jobs:
               "D12SharpQuadsW32.dxil",
               "D12SharpQuadsListW32.dxil",
               "D12SharpQuadsHudW32.dxil",
-              "D12ComposeQuadsLayerW32.dxil"
+              "D12ComposeQuadsLayerW32.dxil",
+              "D12NetCoarseDown.dxil",
+              "D12NetRefineDown.dxil",
+              "D12NetRefineConv.dxil",
+              "D12NetUNet0.dxil",
+              "D12NetUNet7.dxil",
+              "D12NetUNet9.dxil",
+              "D12NetUNet11.dxil"
             )) {
               $d12T4Path = Join-Path $deltaSrc $d12T4
               if (Test-Path $d12T4Path) {
@@ -929,6 +936,66 @@ jobs:
 
           & obj\w1d_test\D3D12ComposeCompare.exe --warp --dir obj\w1d_test --colsharp-dir obj\dx12_colsharp_test --tier4-dir obj\dx12_tier4_test --wave-dir obj\dx12_wave32_test
           if ($LASTEXITCODE -ne 0) { throw "D3D12ComposeCompare wave checks failed" }
+
+          if ($other.Count) { throw "The package has other files than the ones tested here: $($other -join ', ')" }
+
+      - name: Verify DX12 network kernels (DXC 1.10.2611 + WARP)
+        if: ${{ !cancelled() && steps.dxc110.outputs.exe != '' }}
+        shell: pwsh
+        env:
+          DXC110: ${{ steps.dxc110.outputs.exe }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not $env:DXC110 -or -not (Test-Path -LiteralPath $env:DXC110 -PathType Leaf)) {
+            throw "DXC 1.10.2611 exe missing"
+          }
+          # Delta-FG's faster kernels against upstream's for the same layers. In waves of 32 they are the package's files. WARP has smaller
+          # waves: with more of them a group keeps its threads, and the kernels their work
+          $port = "src\MfgPort\Dp4aShaders\src"
+          $up = @("-DPOOL=0", "-DIN_TEX=0", "-DUP=1", "-DLO=0", "-DOC=16", "-DPX=2", "-DBSPLIT=1", "-DOSPLIT=1", "-DPATCH=1", "-DTW=16")
+          $kernels = @(
+            @{ Name = "D12NetCoarseDown"; Src = "$port\PortConvDot.hlsl"; Layer = @("-DCIN=112", "-DCOUT=224", "-DSTRIDE=2")
+               Waves = 6; Fast = @("-DOC=32", "-DPX=1", "-DKSPLIT=3", "-DBSPLIT=1", "-DUNROLL=1"); RefWaves = 9; Ref = @("-DOC=8", "-DPX=1", "-DKSPLIT=9") },
+            @{ Name = "D12NetRefineDown"; Src = "$port\PortConvDot.hlsl"; Layer = @("-DCIN=32", "-DCOUT=64", "-DSTRIDE=2")
+               Waves = 1; Fast = @("-DOC=32", "-DPX=1", "-DKSPLIT=1", "-DBSPLIT=1", "-DUNROLL=2"); RefWaves = 2; Ref = @("-DOC=8", "-DPX=1", "-DKSPLIT=1") },
+            @{ Name = "D12NetRefineConv"; Src = "$port\PortConvDot.hlsl"; Layer = @("-DCIN=64", "-DCOUT=64", "-DSTRIDE=1")
+               Waves = 8; Fast = @("-DOC=16", "-DPX=1", "-DKSPLIT=1", "-DBSPLIT=4", "-DUNROLL=1"); RefWaves = 3; Ref = @("-DOC=16", "-DPX=1", "-DKSPLIT=3") },
+            @{ Name = "D12NetUNet0";  Waves = 4; Layer = @("-DCIN=16", "-DCOUT=16", "-DOUT_TEX=0", "-DSKIP_TEX=0", "-DPOOL=1", "-DIN_TEX=1", "-DUP=0", "-DLO=0", "-DOC=16", "-DPX=1", "-DBSPLIT=1", "-DOSPLIT=1", "-DPATCH=1", "-DTW=0") },
+            @{ Name = "D12NetUNet7";  Waves = 4; Layer = @("-DCIN=32", "-DCOUT=32", "-DOUT_TEX=0", "-DSKIP_TEX=0") + $up },
+            @{ Name = "D12NetUNet9";  Waves = 4; Layer = @("-DCIN=16", "-DCOUT=16", "-DOUT_TEX=0", "-DSKIP_TEX=0") + $up },
+            @{ Name = "D12NetUNet11"; Waves = 4; Layer = @("-DCIN=16", "-DCOUT=16", "-DOUT_TEX=1", "-DSKIP_TEX=1") + $up }
+          )
+          $flags = @("-T", "cs_6_6", "-E", "main", "-O3", "-HV", "2021", "-enable-16bit-types", "-Qstrip_debug", "-Qstrip_reflect")
+          $other = @()
+          foreach ($lanes in 32, 8, 4) {
+            $dir = "obj\dx12_networks_test\$lanes"
+            New-Item -ItemType Directory -Path "$dir\fast", "$dir\upstream" -Force | Out-Null
+            foreach ($k in $kernels) {
+              $unet = -not $k.Src
+              $src = if ($unet) { "third_party\delta_fg\DeltaUNetConvDot.hlsl" } else { $k.Src }
+              $out = "$dir\fast\$($k.Name).dxil"
+              $dxcArgs = $flags + $k.Layer + @($k.Fast | Where-Object { $_ }) + @("-DLANES=$lanes", "-DWAVES=$($k.Waves * 32 / $lanes)", "-Fo", $out, $src)
+              & $env:DXC110 @dxcArgs
+              if ($LASTEXITCODE -ne 0) { throw "DXC failed compiling $src -> $($k.Name) in waves of $lanes" }
+              if ($lanes -eq 32) {
+                $rebuiltSha = (Get-FileHash -Algorithm SHA256 -Path $out).Hash.ToLowerInvariant()
+                Write-Host "tested $($k.Name).dxil: $((Get-Item $out).Length) B, sha256=$rebuiltSha"
+                $packaged = Join-Path "bin\Release\xefg_mfg_programs\delta_fg" "$($k.Name).dxil"
+                if (-not (Test-Path -LiteralPath $packaged -PathType Leaf) -or
+                    (Get-FileHash -Algorithm SHA256 -Path $packaged).Hash.ToLowerInvariant() -ne $rebuiltSha) { $other += $k.Name }
+              }
+              $refSrc = if ($unet) { "$port\PortUNetConvDot.hlsl" } else { $k.Src }
+              $refWaves = if ($unet) { $k.Waves } else { $k.RefWaves }
+              $refArgs = $flags + $k.Layer + @($k.Ref | Where-Object { $_ }) + @("-DLANES=$lanes", "-DWAVES=$($refWaves * 32 / $lanes)", "-Fo", "$dir\upstream\$($k.Name).dxil", $refSrc)
+              & $env:DXC110 @refArgs
+              if ($LASTEXITCODE -ne 0) { throw "DXC failed compiling $refSrc for $($k.Name) in waves of $lanes" }
+            }
+          }
+          python tools/BuildDeltaWarp.py --check-d3d12-networks-dir obj/dx12_networks_test/32/fast
+          if ($LASTEXITCODE -ne 0) { throw "BuildDeltaWarp.py --check-d3d12-networks-dir failed" }
+
+          & obj\w1d_test\D3D12ComposeCompare.exe --warp --networks-dir obj\dx12_networks_test
+          if ($LASTEXITCODE -ne 0) { throw "D3D12ComposeCompare network checks failed" }
 
           if ($other.Count) { throw "The package has other files than the ones tested here: $($other -join ', ')" }
 

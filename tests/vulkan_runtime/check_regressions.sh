@@ -1531,7 +1531,9 @@ assert "DisableOpticalCompose" not in dev_cpp[cs_dev_pos:cs_dev_end] and "MarkOp
 for line in (root / ".github/workflows/build.yml").read_text(encoding="utf-8").splitlines():
     if "cs_6_4" in line and "O3" in line and "delta_fg" in line and "-spirv" not in line:
         assert "aggressive-reassociation" in line, line.strip()
-assert (root / "tools/BuildDeltaWarp.py").read_text(encoding="utf-8").count("*DXC_ORDER") == 3
+bdw_order = (root / "tools/BuildDeltaWarp.py").read_text(encoding="utf-8")
+assert bdw_order.count("*DXC_ORDER") == 2 and bdw_order.count('*spec.get("dxc_flags", DXC_ORDER)') == 1 and bdw_order.count('"dxc_flags": ') == 1, \
+    "BuildDeltaWarp.py: only the network kernels, which are sums of integers, go without DXC_ORDER"
 
 # 11. DX-A..DX-D (D3D12 ColumnSplat + SharpMotion) regression checks (Spec §7.4)
 wmma_cpp = (root / "src/MfgPort/Wmma/wmma_route.cpp").read_text(encoding="utf-8")
@@ -1639,7 +1641,7 @@ assert re.search(r"name: dlssg-to-xefg-\$\{\{ github\.run_number \}\}\n\s+path: 
 assert 'name="dlssg-to-xefg-$number"' in release, "release.yml asks for another artifact than build.yml's package"
 
 # 12.5e DX-W: off by default, never a reason for Sharper motion or Cleaner UI to go off, and M1 gives it back
-assert "std::atomic_bool composeWave32 = false;" in (root / "src/Plugin.h").read_text(encoding="utf-8") and '"ComposeWave32", "SharpMotion"' in pl_cpp \
+assert "std::atomic_bool composeWave32 = false;" in (root / "src/Plugin.h").read_text(encoding="utf-8") and '"ComposeWave32", "FastNetworksD3D12", "SharpMotion"' in pl_cpp \
     and "Plugin::options.composeWave32 = false;" in pl_cpp and "composeWave32" not in po_h, "DX-W: off by default, in kAllKeys and Reset Defaults, not recommended"
 assert "ComposeWave32Suspend(false);" in fm_cs[fm_cs.index("void RestoreAllTogglesLocked("):][:900], "DX-W: RestoreAllTogglesLocked must give the waves of 32 back"
 for name in ("DeltaCompositionQuads.hlsl", "DeltaSharpQuads.hlsl"):
@@ -1647,6 +1649,41 @@ for name in ("DeltaCompositionQuads.hlsl", "DeltaSharpQuads.hlsl"):
     assert hlsl.count("#ifdef COMPOSE_WAVE\n[WaveSize(COMPOSE_WAVE)]\n#endif\n[numthreads(8, 8, 1)]\n") == hlsl.count("[numthreads(") == 2, f"DX-W: {name}"
 od_w = (root / "src/MfgPort/OpticalD3d12.cpp").read_text(encoding="utf-8")
 assert not re.search(r"(?:&&|\|\||=)\s*createPso\(gRt\.blobs\.\w+W32", od_w), "DX-W: a W32 pipeline that can't be made must not count against the others"
+
+# 12.5f The faster network kernels of DX12: the mod dispatches them the way they are compiled, a failure of theirs never takes a part
+# with it, and they are off by default, in every list, and given back by M1
+import sys
+sys.path.insert(0, str(root / "tools"))
+sys.dont_write_bytecode = True
+import BuildDeltaWarp as bdw_net
+fast_h = (root / "src/MfgPort/Dp4aFastKernels.h").read_text(encoding="utf-8")
+specs = {s["name"]: dict(d.split("=") for d in s["defines"]) for s in bdw_net.D3D12_NETWORK_SHADERS}
+assert re.findall(r'\{ "(D12Net\w+)", xefg_dp4a_perf::kDotPortPart(\w+), (\d+)u \}', fast_h) == [
+    ("D12NetCoarseDown", "Coarse", "0"), ("D12NetRefineDown", "Refine", "0"), ("D12NetRefineConv", "Refine", "0"),
+    *(("D12NetUNet" + n, "UNet", n) for n in ("0", "7", "9", "11"))] and len(specs) == 7, "Dp4aFastKernels.h: kItems"
+numbers = lambda row: [re.sub(r"^(\d+)u$", r"\1", x.strip()) for x in row.split(",")][2:]  # without the blob and its size
+flag = {"0": "false", "1": "true"}
+for member, name in (("coarseDown", "D12NetCoarseDown"), ("refineDown", "D12NetRefineDown"), ("refineConv", "D12NetRefineConv")):
+    spec = specs[name]  # the table's KSPLIT counts the parts, of the taps and of the input's blocks
+    assert numbers(re.search(member + r"\{([^}]*)\};", fast_h).group(1)) == [spec[k] for k in ("OC", "PX", "LANES", "WAVES")] + \
+        [str(int(spec["KSPLIT"]) * int(spec["BSPLIT"]))], f"Dp4aFastKernels.h: {member} isn't what {name} is compiled as"
+rows = re.findall(r"\{([^{}]*)\}", re.search(r"unet\[kUNetLayers\]\{(.*?)\n\t\};", fast_h, re.S).group(1))
+assert len(rows) == 12
+for layer, row in enumerate(rows):
+    spec = specs.get(f"D12NetUNet{layer}")
+    want = [spec[k] for k in ("OC", "PX", "LANES", "WAVES", "OSPLIT", "BSPLIT", "TW")] + [flag[spec["PATCH"]], flag[spec["UP"]]] if spec else []
+    assert numbers(row) == want, f"Dp4aFastKernels.h: U-Net layer {layer} isn't what its kernel is compiled as"
+np_f = (root / "src/MfgPort/Dp4aNetworkPort.cpp").read_text(encoding="utf-8")
+assert "const bool isFastDelta = job.blob.fast || " in np_f and "gFast.failed.store(true" in np_f, "a faster kernel that can't be made must not turn its part off"
+for part in ("RecordCoarse", "RecordRefine", "RecordUNet"):
+    body = np_f[np_f.index(f"Result {part}(Recording& r)"):]
+    body = body[:body.index("\n}\n")]
+    assert body.count("FastReady(device.Get(), r, ") == 1 and body.index("readyState == ReadyState::Failed") < body.index("FastReady("), f"{part}: upstream's kernels come first"
+assert "std::atomic_bool fastNetworksD3d12 = false;" in (root / "src/Plugin.h").read_text(encoding="utf-8") and "Plugin::options.fastNetworksD3d12 = false;" in pl_cpp \
+    and "fastNetworksD3d12" not in po_h, "the faster networks of DX12 are off by default, in Reset Defaults, not recommended"
+assert "FastNetworksD3d12Suspend(false);" in fm_cs[fm_cs.index("void RestoreAllTogglesLocked("):][:900], "RestoreAllTogglesLocked must give the faster networks of DX12 back"
+for host in ("src/host/XeFgHost.cpp", "src/FrameGenerator.cpp"):
+    assert "xefg_dp4a_port::ConfigureFastNetworks(" in (root / host).read_text(encoding="utf-8"), f"{host}: the faster networks' folder"
 
 # 12.6 windows.h defines near and far away: no member or variable of the code can have those names
 for f in (root / "src/MfgPort").glob("OpticalD3d12*"):

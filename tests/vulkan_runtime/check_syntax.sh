@@ -55,6 +55,8 @@ sources=(
 	src/QueueHooks.h
 	src/QueueHooks.cpp
 	src/StallWatchdog.h
+	src/MfgPort/DeltaFgPayload.h
+	src/MfgPort/Dp4aFastKernels.h
 	src/MfgPort/Dp4aNetworkPort.h
 	src/MfgPort/Dp4aNetworkPort.cpp
 	src/MfgPort/OpticalD3d12Policy.h

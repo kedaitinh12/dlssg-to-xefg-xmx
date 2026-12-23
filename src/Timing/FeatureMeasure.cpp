@@ -10,6 +10,7 @@
 #include "../Util.h"
 #include "../VulkanRuntime.h"
 #include "../MfgPort/CrashLatchPolicy.h"
+#include "../MfgPort/Dp4aNetworkPort.h"
 #include "../MfgPort/OpticalD3d12.h"
 
 #include <Windows.h>
@@ -290,6 +291,18 @@ void ComposeWave32Suspend(bool off)
 	xefg_optical_d3d12::SetComposeWave32MeasureSuspended(off);
 }
 
+bool FastNetworksD3d12Available(std::string& reason)
+{
+	const auto st = xefg_dp4a_port::GetFastNetworksStatus();
+	reason = st.reason;
+	return st.usable;
+}
+
+void FastNetworksD3d12Suspend(bool off)
+{
+	xefg_dp4a_port::SetFastNetworksMeasureSuspended(off);
+}
+
 const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 {
 	static const FeatureToggle kOverlapDlssg{ "overlap", &OverlapAvailableDlssg, &OverlapSuspend };
@@ -308,6 +321,7 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	static const FeatureToggle kSharpMotion{ "sharp_motion", &SharpMotionAvailable, &SharpMotionSuspend };
 	static const FeatureToggle kCleanerUi{ "cleaner_ui", &CleanerUiAvailable, &CleanerUiSuspend };
 	static const FeatureToggle kComposeWave32{ "compose_wave32", &ComposeWave32Available, &ComposeWave32Suspend };
+	static const FeatureToggle kFastNetworksD3d12{ "fast_networks_d3d12", &FastNetworksD3d12Available, &FastNetworksD3d12Suspend };
 
 	if (name == "overlap")
 	{
@@ -330,6 +344,7 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	if (name == "sharp_motion") return &kSharpMotion;
 	if (name == "cleaner_ui") return &kCleanerUi;
 	if (name == "compose_wave32") return &kComposeWave32;
+	if (name == "fast_networks_d3d12") return &kFastNetworksD3d12;
 	return nullptr;
 }
 
@@ -405,6 +420,7 @@ void ApplyToggleSuspendLocked(CoordinatorState& st, const FeatureToggle* toggle,
 		xefg_optical_d3d12::SetCleanerUiMeasureSuspended(false);
 		xefg_optical_d3d12::SetForceDisableCleanerUiForMeasure(false);
 		xefg_optical_d3d12::SetComposeWave32MeasureSuspended(false);
+		xefg_dp4a_port::SetFastNetworksMeasureSuspended(false);
 		VulkanRuntime::SetDeltaWarpMeasureSuspended(false);
 		VulkanRuntime::SetSkipWaitsMeasureSuspended(false);
 		VulkanRuntime::SetFastNetworksMeasureSuspended(false);
@@ -426,6 +442,7 @@ void RestoreAllTogglesLocked(CoordinatorState& st) noexcept
 	CleanerUiSuspend(false);
 	xefg_optical_d3d12::SetForceDisableCleanerUiForMeasure(false);
 	ComposeWave32Suspend(false);
+	FastNetworksD3d12Suspend(false);
 	RewrittenWarpSuspend(false);
 	st.suspendedToggle = nullptr;
 	st.suspendedFeature.clear();

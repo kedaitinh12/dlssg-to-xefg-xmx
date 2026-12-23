@@ -152,6 +152,11 @@ Fork arithmetic modifications in W1c (only two locations):
   `DeltaRefineConv`, `DeltaUNetLayer7`, `DeltaUNetLayer9`, `DeltaUNetLayer11`, plus
   `DeltaUNetQuads.glsl` and `build_networks.py`) are derived from **Delta-FG**
   (Valarck82/Delta-FG Build 62, archive #288, GPL-3.0).
+- The DX12 ones: `third_party/delta_fg/DeltaUNetConvDot.hlsl` is `PortUNetConvDot.hlsl` by **FakeMichau** (dlssg-to-xefg, GPL-3.0)
+  with the changes of **Delta-FG**'s `kernels/build_networks_dxil.py` (Builds 59 and 73, GPL-3.0). `src/MfgPort/Dp4aFastKernels.h` has
+  how Delta-FG splits the work of those kernels and of `PortConvDot.hlsl`. Both upstream shaders are unchanged in
+  `src/MfgPort/Dp4aShaders/src/`.
+
 ### W1d D3D12 OpticalCompose and Build 63 Shader Optimizations (Delta-FG)
 - The scalar `total()` / `found[]` precomputed ch12/ch19 sums and 16-bit flow index optimizations in
   `third_party/delta_fg/DeltaWarpMap.comp` and `DeltaCompositionQuads.comp`, and the HLSL ports

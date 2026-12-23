@@ -411,6 +411,36 @@ constexpr LinAlgConvConfig ResolveLinAlgConvConfig(
 	return stride2In32[sc];
 }
 
+// Thread groups of the dot product kernels, for a config of any of the tables (PortDot.h's structs, Dp4aFastKernels.h, VulkanDp4aPolicy.h).
+struct DotGroups
+{
+	uint32_t x = 0u;
+	uint32_t y = 0u;
+};
+
+// PortConvDot: pixels of the row-major image and OC output channels per group
+template <typename ConfigT>
+constexpr DotGroups ConvDotGroups(const ConfigT& c, uint32_t width, uint32_t height, uint32_t channels) noexcept
+{
+	const uint32_t pixels = c.LANES * c.WAVES / c.KSPLIT * c.PX;
+	return { (width * height + pixels - 1u) / pixels, channels / c.OC };
+}
+
+// PortUNetConvDot, for outW x outH output pixels (its header comment)
+template <typename ConfigT>
+constexpr DotGroups UNetDotGroups(const ConfigT& v, uint32_t outW, uint32_t outH, uint32_t channels) noexcept
+{
+	const auto up = [](uint32_t a, uint32_t b) noexcept { return (a + b - 1u) / b; };
+	const uint32_t threads = v.LANES * v.WAVES / (v.OSPLIT * v.BSPLIT), y = channels / (v.OC * v.OSPLIT);
+	if (v.TW)
+	{
+		const uint32_t tileW = v.patch ? v.TW * v.PX : v.TW;
+		const uint32_t tileH = v.patch ? threads / v.TW : threads * v.PX / v.TW;
+		return { up(outW, tileW) * up(outH, tileH), y };
+	}
+	return { v.patch ? up(up(outW, v.PX) * outH, threads) : up(outW * outH, threads * v.PX), y };
+}
+
 // Pure decision gate for Model 18 NetworkPort backend selection.
 // Precedence:
 //   1. Non-Dp4aPerformance path (including Fallback) -> ALWAYS None ("other_path")

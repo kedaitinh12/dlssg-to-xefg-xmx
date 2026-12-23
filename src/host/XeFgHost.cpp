@@ -1600,6 +1600,8 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 		hostWantCleanerUiInit,
 		Plugin::options.cleanerUiLayer.load(std::memory_order_relaxed),
 		Plugin::options.composeWave32.load(std::memory_order_relaxed));
+	xefg_dp4a_port::ConfigureFastNetworks(Plugin::options.fastNetworksD3d12.load(std::memory_order_relaxed),
+		MfgKernels::ProgramsDirectory() / L"delta_fg");
 	if (!s.mfgPortInstalled)
 	{
 		xefg_cuda::InstallBlobCacheOnly(device, s.fgModule);

@@ -29,6 +29,7 @@
 #include "MfgPort/Dp4aPerformancePolicy.h"
 #include "vulkan/VulkanDp4aPolicy.h"
 #include "MfgPort/NetworkPortPolicy.h"
+#include "MfgPort/Dp4aFastKernels.h"
 #include "MfgPort/HagsPolicy.h"
 #include "GameReadsDonePolicy.h"
 #include "host/HostReadsDonePolicy.h"
@@ -6635,6 +6636,44 @@ int main()
 				k32EmuRtx50.shapePref = LinAlgShapePref::K32Emu;
 				dec = ResolveNetworkPortBackend(k32EmuRtx50);
 				CHECK(dec.backend == NetworkPortBackend::LinAlg && dec.linAlgShape == LinAlgShape::K32Emu && dec.linAlgRtx50);
+
+				// The groups of the dot product kernels: enough for every pixel of any size, and no group without one
+				{
+					xefg_dp4a_fast::Kernels fast{};
+					bool conv = true, unet = true;
+					for (uint32_t w = 1u; w <= 70u; ++w)
+						for (uint32_t h = 1u; h <= 40u; ++h)
+						{
+							for (const PortDotConv& c : { fast.coarseDown, fast.refineDown, fast.refineConv })
+							{
+								const auto g = ConvDotGroups(c, w, h, 224u);
+								const uint32_t pixels = c.LANES * c.WAVES / c.KSPLIT * c.PX;
+								conv = conv && g.x * pixels >= w * h && (g.x - 1u) * pixels < w * h && g.y * c.OC == 224u;
+							}
+							for (const PortUNetDotVariant& v : fast.unet)
+							{
+								if (!v.LANES)
+									continue;
+								const auto g = UNetDotGroups(v, w, h, 32u);
+								const uint32_t threads = v.LANES * v.WAVES;
+								const uint32_t tw = v.TW ? v.TW * v.PX : 0u, th = v.TW ? threads / v.TW : 0u;
+								unet = unet && g.y * v.OC == 32u && (v.TW
+									? g.x == ((w + tw - 1u) / tw) * ((h + th - 1u) / th)
+									: g.x * threads >= w * h && (g.x - 1u) * threads < w * h); // PX is 1 there
+							}
+						}
+					CHECK(conv);
+					CHECK(unet);
+					const uint8_t blob[4]{};
+					uint32_t filled = 0u;
+					for (uint32_t i = 0u; i < xefg_dp4a_fast::kItemCount; ++i)
+						xefg_dp4a_fast::SetBlob(fast, i, blob, i + 1u);
+					xefg_dp4a_fast::SetBlob(fast, xefg_dp4a_fast::kItemCount, nullptr, 0u);
+					for (const PortUNetDotVariant& v : fast.unet)
+						filled += (v.blob != nullptr) == (v.LANES != 0u) ? 1u : 0u;
+					CHECK(filled == 12u && fast.coarseDown.size == 1u && fast.refineDown.size == 2u && fast.refineConv.size == 3u &&
+						fast.unet[0].size == 4u && fast.unet[7].size == 5u && fast.unet[9].size == 6u && fast.unet[11].size == 7u);
+				}
 
 				// ResolveLinAlgConvConfig spot checks against upstream NetworkPort.cpp:656-680
 				CHECK(IsLinAlgK32Shape(LinAlgShape::K32));

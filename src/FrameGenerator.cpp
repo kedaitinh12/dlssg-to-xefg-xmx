@@ -1832,6 +1832,8 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 					wantCleanerUiInit,
 					Plugin::options.cleanerUiLayer.load(std::memory_order_relaxed),
 					Plugin::options.composeWave32.load(std::memory_order_relaxed));
+				xefg_dp4a_port::ConfigureFastNetworks(Plugin::options.fastNetworksD3d12.load(std::memory_order_relaxed),
+					MfgKernels::ProgramsDirectory() / L"delta_fg");
 				// Enable lightweight DX12 compute PSO blob cache + disk persistence on AMD/Intel/non-CUDA too
 				if (Plugin::cudaSupport != Plugin::CudaSupport::Supported)
 				{

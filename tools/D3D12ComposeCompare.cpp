@@ -10,6 +10,8 @@
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "MfgPort/Dp4aFastKernels.h"
+#include "MfgPort/NetworkPortPolicy.h"
 #include "MfgPort/OpticalD3d12Policy.h"
 
 #include <Windows.h>
@@ -2101,6 +2103,254 @@ bool RunCleanerUiTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& c
     return failed == 0;
 }
 
+// Delta-FG's faster kernels for model 18's networks (Dp4aFastKernels.h) against upstream's, on random tensors and weights, with the root
+// signature in each DXIL, the constants of Dp4aNetworkPort.cpp and the groups that the mod dispatches. Both have to leave the same bytes,
+// and both are held against the sums themselves, done here.
+enum class NetKind : uint8_t { Conv, Pool, Up, UpTex }; // Pool: reads XeFG's texture. Up: with a skip buffer. UpTex: with XeFG's textures
+
+struct NetCase
+{
+    uint32_t item;
+    NetKind kind;
+    uint32_t cin, cout, stride;
+    PortDotConv upstream; // Conv only: the kernel it stands in for, 1440p's in waves of 32. The U-Net's is built like the faster one
+};
+
+constexpr NetCase kNetCases[] = {
+    { 0, NetKind::Conv, 112, 224, 2, { nullptr, 0, 8, 1, 32, 9, 9 } },
+    { 1, NetKind::Conv, 32, 64, 2, { nullptr, 0, 8, 1, 32, 2, 1 } },
+    { 2, NetKind::Conv, 64, 64, 1, { nullptr, 0, 16, 1, 32, 3, 3 } },
+    { 3, NetKind::Pool, 16, 16, 2, {} },
+    { 4, NetKind::Up, 32, 32, 1, {} },
+    { 5, NetKind::Up, 16, 16, 1, {} },
+    { 6, NetKind::UpTex, 16, 16, 1, {} },
+};
+static_assert(std::size(kNetCases) == xefg_dp4a_fast::kItemCount);
+
+struct NetTensor
+{
+    uint32_t width = 0, height = 0, padded = 0, rows = 0, blocks = 0;
+    std::vector<uint8_t> bytes;
+
+    // As EnsureTensor makes them, but nothing in them is zero: a read at another place than upstream's changes the sums
+    static NetTensor Random(uint32_t w, uint32_t h, uint32_t channels, uint32_t halo, std::mt19937& rng)
+    {
+        NetTensor t{ w, h, (w + 15u) / 16u * 16u + 18u, h + halo, channels / 16u, {} };
+        t.bytes.resize(size_t(t.blocks) * t.rows * t.padded * 16u + 65536u);
+        for (auto& b : t.bytes) b = static_cast<uint8_t>(rng());
+        return t;
+    }
+    // Byte c of block cb at pixel (x, y) of the image; (-1, -1) is the first one of the halo
+    int At(uint32_t cb, int x, int y, uint32_t c) const
+    {
+        return static_cast<int8_t>(bytes[((size_t(cb) * rows + size_t(y + 1)) * padded + size_t(x + 1)) * 16u + c]);
+    }
+};
+
+bool RunNetworkCase(DeviceCtx& ctx, const NetCase& nc, const fs::path& dir, uint32_t outW, uint32_t outH, uint32_t seed)
+{
+    const auto& item = xefg_dp4a_fast::kItems[nc.item];
+    const std::string file = std::string(item.name) + ".dxil";
+    const bool unet = nc.kind != NetKind::Conv, pool = nc.kind == NetKind::Pool, up = nc.kind == NetKind::Up || nc.kind == NetKind::UpTex;
+    const bool texIn = nc.kind == NetKind::Pool || nc.kind == NetKind::UpTex, texOut = nc.kind == NetKind::UpTex;
+    std::mt19937 rng(seed);
+    const uint32_t halo = unet ? 4u : 2u;
+    const uint32_t inW = up ? (outW + 1u) / 2u : outW * nc.stride, inH = up ? (outH + 1u) / 2u : outH * nc.stride;
+    // One less than twice the output, as a pooling or strided layer of an odd input: the last column and row reach into the halo
+    const uint32_t texW = up ? outW : inW - 1u, texH = up ? outH : inH - 1u;
+    const NetTensor in = NetTensor::Random(inW, inH, nc.cin, halo, rng);
+    const NetTensor skip = NetTensor::Random(outW, outH, nc.cin, halo, rng);
+    NetTensor out = NetTensor::Random(outW, outH, nc.cout, halo, rng);
+    std::vector<uint8_t> weights(size_t(nc.cout) * nc.cin * 9u), tex(size_t(texW) * texH * 16u), outTexInit(size_t(outW) * outH * 16u, 0xA5);
+    for (auto& b : weights) b = static_cast<uint8_t>(rng());
+    for (auto& b : tex) b = static_cast<uint8_t>(rng());
+    // Conv: bias and the scale of negative sums per channel. U-Net: all scales, then all biases, as floats
+    std::vector<uint32_t> params(size_t(nc.cout) * 2u);
+    const float unit = 40.0f / (5461.0f * std::sqrt(9.0f * float(nc.cin))); // the sums' spread to about 40 steps of the output
+    for (uint32_t c = 0; c < nc.cout; ++c)
+    {
+        const float r0 = float(rng() % 1000u) / 1000.0f, r1 = float(rng() % 1000u) / 1000.0f;
+        if (unet)
+        {
+            const float scale = unit * (0.5f + r0), bias = 40.0f * r1;
+            std::memcpy(&params[c], &scale, 4);
+            std::memcpy(&params[nc.cout + c], &bias, 4);
+        }
+        else
+        {
+            params[2u * c] = static_cast<uint32_t>(static_cast<int>((r0 - 0.5f) * 100000.0f));
+            params[2u * c + 1u] = static_cast<uint32_t>(static_cast<int>(r1 * 16.0f) - 4);
+        }
+    }
+    const uint32_t shiftPos = 14u, shiftNeg = 15u, posScale = static_cast<uint32_t>(unit * float(1u << shiftPos) + 0.5f) + 1u, clampV = 1u << 21;
+
+    const auto buffer = [&](const void* data, size_t bytes, D3D12_RESOURCE_STATES state) {
+        auto b = ctx.CreateBuffer(bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+        ctx.UploadBuffer(b.Get(), data, bytes, state);
+        return b;
+    };
+    const auto bIn = buffer(in.bytes.data(), in.bytes.size(), kWrite);
+    const auto bSkip = buffer(skip.bytes.data(), skip.bytes.size(), kWrite);
+    const auto bWeights = buffer(weights.data(), weights.size(), kRead);
+    const auto bParams = buffer(params.data(), params.size() * 4u, kRead);
+    ComPtr<ID3D12Resource> tIn;
+    if (texIn)
+    {
+        tIn = ctx.CreateTex2D(texW, texH, DXGI_FORMAT_R32G32B32A32_UINT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
+        ctx.UploadTex2D(tIn.Get(), texW, texH, 16u, tex.data(), kRead);
+    }
+
+    const xefg_dp4a_fast::Kernels fastKernels{};
+    std::vector<uint8_t> images[2]; // upstream's, the faster one's
+    for (int i = 0; i < 2; ++i)
+    {
+        const auto dxil = ReadFileBytes(dir / (i ? "fast" : "upstream") / file);
+        ComPtr<ID3D12RootSignature> rs;
+        CheckHr(ctx.device->CreateRootSignature(0, dxil.data(), dxil.size(), IID_PPV_ARGS(&rs)), "CreateRootSignature of a network kernel");
+        const auto pso = CreateCheckedPso(ctx, rs.Get(), dxil, item.name);
+        const auto bOut = buffer(out.bytes.data(), out.bytes.size(), kWrite);
+        ComPtr<ID3D12Resource> tOut;
+        if (texOut)
+        {
+            tOut = ctx.CreateTex2D(outW, outH, DXGI_FORMAT_R32G32B32A32_UINT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+            ctx.UploadTex2D(tOut.Get(), outW, outH, 16u, outTexInit.data(), kWrite);
+        }
+        Views views(ctx);
+        const UINT vIn = tIn ? views.Tex(tIn.Get()) : 0u, vOut = tOut ? views.Out(tOut.Get()) : 0u;
+
+        ctx.ResetList();
+        ID3D12DescriptorHeap* heaps[] = { views.heap.Get() };
+        ctx.list->SetDescriptorHeaps(1, heaps);
+        ctx.list->SetComputeRootSignature(rs.Get());
+        ctx.list->SetPipelineState(pso.Get());
+        xefg_network_port::DotGroups groups{};
+        if (!unet)
+        {
+            const uint32_t k[12] = { outW, outH, out.padded, posScale, shiftPos | shiftNeg << 8, 0u, in.height, in.padded, clampV, 0u, 0u, 0u };
+            ctx.list->SetComputeRoot32BitConstants(0, 12, k, 0);
+            ctx.list->SetComputeRootShaderResourceView(3, bParams->GetGPUVirtualAddress());
+            ctx.list->SetComputeRootUnorderedAccessView(4, bOut->GetGPUVirtualAddress());
+            const PortDotConv& fast = nc.item == 0u ? fastKernels.coarseDown : nc.item == 1u ? fastKernels.refineDown : fastKernels.refineConv;
+            groups = xefg_network_port::ConvDotGroups(i ? fast : nc.upstream, outW, outH, nc.cout);
+        }
+        else
+        {
+            const uint32_t k[12] = { pool ? 2u * outW : outW, pool ? 2u * outH : outH, texOut ? 0u : out.padded, 0u, pool ? 0u : in.rows,
+                pool ? 0u : in.padded, outW, outH, texOut ? 0u : out.rows, 0u, nc.kind == NetKind::Up ? skip.padded : 0u,
+                nc.kind == NetKind::Up ? skip.rows : 0u };
+            ctx.list->SetComputeRoot32BitConstants(0, 12, k, 0);
+            ctx.list->SetComputeRootShaderResourceView(3, bParams->GetGPUVirtualAddress());
+            ctx.list->SetComputeRootShaderResourceView(4, bParams->GetGPUVirtualAddress() + nc.cout * 4u);
+            ctx.list->SetComputeRootUnorderedAccessView(5, bOut->GetGPUVirtualAddress());
+            if (texIn) ctx.list->SetComputeRootDescriptorTable(6, views.At(vIn));
+            else ctx.list->SetComputeRootUnorderedAccessView(6, bSkip->GetGPUVirtualAddress());
+            if (texOut) ctx.list->SetComputeRootDescriptorTable(7, views.At(vOut));
+            groups = xefg_network_port::UNetDotGroups(fastKernels.unet[item.unetLayer], outW, outH, nc.cout);
+        }
+        ctx.list->SetComputeRootUnorderedAccessView(1, bIn->GetGPUVirtualAddress());
+        ctx.list->SetComputeRootShaderResourceView(2, bWeights->GetGPUVirtualAddress());
+        ctx.list->Dispatch(groups.x, groups.y, 1);
+        ctx.SubmitAndWait();
+        images[i] = texOut ? ctx.ReadbackTex2D(tOut.Get(), outW, outH, 16u, kWrite) : ctx.ReadbackBuffer(bOut.Get(), out.bytes.size(), kWrite);
+    }
+
+    // What a kernel reads at conv position (x, y) of block cb, channel c: PortConvDot.comp's and PortUNetConvDot.comp's comments
+    const auto act = [&](uint32_t cb, int x, int y, uint32_t c) -> int {
+        const auto texel = [&](int tx, int ty) -> int {
+            return tx < 0 || ty < 0 || tx >= int(texW) || ty >= int(texH) ? 0 : tex[(size_t(ty) * texW + size_t(tx)) * 16u + c];
+        };
+        if (!unet) return in.At(cb, x, y, c);
+        if (pool)
+        {
+            // + 0x80808080 on whole dwords: the carry of a byte goes into the next one
+            uint32_t w = 0u;
+            if (x >= 0 && y >= 0 && x < int(texW) && y < int(texH)) std::memcpy(&w, &tex[(size_t(y) * texW + size_t(x)) * 16u + (c & ~3u)], 4);
+            w += 0x80808080u;
+            return static_cast<int8_t>(w >> (8u * (c & 3u)));
+        }
+        if (x < 0 || y < 0 || x >= int(outW) || y >= int(outH)) return 0;
+        const int nx = x >> 1, ny = y >> 1, fx = (x & 1) ? nx + 1 : nx - 1, fy = (y & 1) ? ny + 1 : ny - 1;
+        const int sum = in.At(cb, nx, ny, c) * 9 + in.At(cb, fx, fy, c) + (in.At(cb, nx, fy, c) + in.At(cb, fx, ny, c)) * 3;
+        const int base = texIn ? static_cast<int8_t>(texel(x, y)) : skip.At(cb, x, y, c);
+        return std::clamp(base + sum / 16, 0, 127);
+    };
+    const auto conv = [&](uint32_t oc, int x, int y) -> int {
+        int sum = 0;
+        for (uint32_t tap = 0; tap < 9u; ++tap)
+            for (uint32_t cb = 0; cb < nc.cin / 16u; ++cb)
+                for (uint32_t c = 0; c < 16u; ++c)
+                    sum += act(cb, x - 1 + int(tap % 3u), y - 1 + int(tap / 3u), c) *
+                        static_cast<int8_t>(weights[((oc / 16u) * (9u * (nc.cin / 16u) * 256u) + (oc % 16u) * 16u + (tap * (nc.cin / 16u) + cb) * 256u) + c]);
+        return sum;
+    };
+    uint32_t wrong = 0, far = 0, checked = 0;
+    std::array<bool, 256> seen{};
+    for (uint32_t n = 0; n < 400u; ++n)
+    {
+        const uint32_t x = n < 8u ? (n & 1u ? outW - 1u : 0u) : rng() % outW, y = n < 8u ? (n & 2u ? outH - 1u : 0u) : rng() % outH, oc = rng() % nc.cout;
+        int v = 0;
+        if (!unet)
+        {
+            const int s = conv(oc, int(x * nc.stride), int(y * nc.stride)) + static_cast<int>(params[2u * oc]);
+            const int c = std::clamp(s, -int(clampV), int(clampV) - 1), neg = static_cast<int>(params[2u * oc + 1u]);
+            v = std::clamp(((int(posScale) * std::max(c, 0) + (1 << (shiftPos - 1u))) >> shiftPos) + ((std::min(c, 0) * neg + (1 << (shiftNeg - 1u))) >> shiftNeg), -128, 127);
+        }
+        else
+        {
+            int s = std::numeric_limits<int>::min();
+            for (uint32_t q = 0; q < (pool ? 4u : 1u); ++q)
+                s = std::max(s, conv(oc, int(pool ? 2u * x + (q & 1u) : x), int(pool ? 2u * y + (q >> 1) : y)));
+            float scale = 0.0f, bias = 0.0f;
+            std::memcpy(&scale, &params[oc], 4);
+            std::memcpy(&bias, &params[nc.cout + oc], 4);
+            v = std::clamp(int(float(s) * scale + bias), 0, 127);
+        }
+        const size_t at = texOut ? (size_t(y) * outW + x) * 16u + oc : ((size_t(oc / 16u) * out.rows + y + 1u) * out.padded + x + 1u) * 16u + oc % 16u;
+        const int got = static_cast<int8_t>(images[1][at]);
+        seen[static_cast<uint8_t>(got)] = true;
+        ++checked;
+        // The U-Net's scaling is in floats: a driver may fuse the multiply and the add
+        if (std::abs(got - v) > (unet ? 1 : 0)) ++far;
+        if (got != v) ++wrong;
+    }
+    size_t apart = 0;
+    for (size_t i = 0; i < images[0].size(); ++i) apart += images[0][i] != images[1][i] ? 1u : 0u;
+    const auto values = std::count(seen.begin(), seen.end(), true);
+    const uint32_t debug = static_cast<uint32_t>(DrainDebugErrors(ctx.infoQueue.Get()));
+    const bool ok = images[0].size() == images[1].size() && !apart && !far && wrong * 20u <= checked && values >= 32 && !debug;
+    std::printf("%-18s %3ux%-3u: %zu of %zu bytes differ from upstream's kernel, %u of %u from the sums (%u by more than rounding), %d values, debug=%u | %s\n",
+        item.name, outW, outH, apart, images[1].size(), wrong, checked, far, int(values), debug, ok ? "OK" : "FAIL");
+    return ok;
+}
+
+bool RunNetworkTests(DeviceCtx& ctx, const fs::path& dir)
+{
+    D3D12_FEATURE_DATA_D3D12_OPTIONS1 waves{};
+    CheckHr(ctx.device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &waves, sizeof(waves)), "CheckFeatureSupport(OPTIONS1)");
+    D3D12_FEATURE_DATA_SHADER_MODEL sm{ D3D_SHADER_MODEL_6_6 };
+    const bool sm66 = SUCCEEDED(ctx.device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm, sizeof(sm))) && sm.HighestShaderModel >= D3D_SHADER_MODEL_6_6;
+    uint32_t lanes = 0;
+    for (const uint32_t s : { 32u, 8u, 4u })
+        if (!lanes && waves.WaveOps && s >= waves.WaveLaneCountMin && s <= waves.WaveLaneCountMax && fs::is_directory(dir / std::to_string(s) / "upstream")) lanes = s;
+    if (!lanes || !sm66)
+    {
+        std::printf("network kernels: NOT RUN, %s has waves of %u to %u and shader model 6.6 %d\n", ctx.adapterName.c_str(), waves.WaveLaneCountMin, waves.WaveLaneCountMax, sm66 ? 1 : 0);
+        return false;
+    }
+    std::printf("network kernels in waves of %u (the mod's: 32), the same threads per group:\n", lanes);
+    bool ok = true;
+    for (const NetCase& nc : kNetCases)
+    {
+        // More than a group of the largest kernel, a width that isn't a multiple of 16, and less than one group
+        const bool wide = nc.item == 0u;
+        ok = RunNetworkCase(ctx, nc, dir / std::to_string(lanes), wide ? 41u : 83u, wide ? 23u : 45u, 11u + nc.item) && ok;
+        ok = RunNetworkCase(ctx, nc, dir / std::to_string(lanes), 17u, 9u, 31u + nc.item) && ok;
+        ok = RunNetworkCase(ctx, nc, dir / std::to_string(lanes), 1u, 1u, 51u + nc.item) && ok;
+    }
+    std::printf("network kernels: %zu kernels, 3 sizes each | %s\n", std::size(kNetCases), ok ? "OK" : "FAIL");
+    return ok;
+}
+
 // DX-W: the four compositions that have a version in waves of 32, against the ones whose wave size the driver chooses. The same tests
 // run with both and have to leave the same images. dir has a folder with the DXIL for each wave size: an adapter without waves of 32
 // (WARP) takes the largest it has, which goes the same way through shader model 6.6 but says nothing about 32.
@@ -2166,6 +2416,7 @@ void PrintUsage()
         "       D3D12ComposeCompare.exe [--dir <dxil_dir>] --orig-dir <dumped_dir>\n"
         "       [--gpu | --warp] [--colsharp-dir <dir of the ColumnSplat and SharpMotion DXIL>] [--tier4-dir <dir of Tier 4 Cleaner UI DXIL>]\n"
         "       [--wave-dir <dir with the folders 32, 16, 8 and 4 of the wave32 DXIL>]: only these, with the two dirs above\n"
+        "       [--networks-dir <dir with <lanes>/upstream and <lanes>/fast of the network kernels>]: only these\n"
         "RefCompose.dxil: dxc -T cs_6_4 -E main -O3 -opt-disable aggressive-reassociation -DSTORED -I third_party\\delta_fg -Fo RefCompose.dxil third_party\\delta_fg\\DeltaCompose.hlsl\n");
 }
 
@@ -2173,7 +2424,7 @@ void PrintUsage()
 
 int main(int argc, char** argv)
 {
-    fs::path dir = "third_party/delta_fg", colSharpDir, tier4Dir, waveDir, warpOld, refCompose, origDir;
+    fs::path dir = "third_party/delta_fg", colSharpDir, tier4Dir, waveDir, networksDir, warpOld, refCompose, origDir;
     bool useWarp = true;
     for (int i = 1; i < argc; ++i)
     {
@@ -2185,12 +2436,13 @@ int main(int argc, char** argv)
         else if (arg == "--colsharp-dir" && i + 1 < argc) colSharpDir = argv[++i];
         else if (arg == "--tier4-dir" && i + 1 < argc) tier4Dir = argv[++i];
         else if (arg == "--wave-dir" && i + 1 < argc) waveDir = argv[++i];
+        else if (arg == "--networks-dir" && i + 1 < argc) networksDir = argv[++i];
         else if (arg == "--gpu") useWarp = false;
         else if (arg == "--warp") useWarp = true;
         else if (arg == "--help" || arg == "-h") { PrintUsage(); return 0; }
         else { std::fprintf(stderr, "Unknown arg: %s\n", arg.c_str()); PrintUsage(); return 2; }
     }
-    if (origDir.empty() && refCompose.empty() && waveDir.empty()) { PrintUsage(); return 2; }
+    if (origDir.empty() && refCompose.empty() && waveDir.empty() && networksDir.empty()) { PrintUsage(); return 2; }
     if (!waveDir.empty() && (colSharpDir.empty() || tier4Dir.empty())) { PrintUsage(); return 2; }
     if (warpOld.empty()) warpOld = dir / "DeltaWarp4d0dee8a.dxil";
 
@@ -2198,6 +2450,8 @@ int main(int argc, char** argv)
     ctx.Init(useWarp);
     if (!ctx.infoQueue)
         std::printf("NOTE: no D3D12 debug layer here; its checks are skipped\n");
+    if (!networksDir.empty())
+        return RunNetworkTests(ctx, networksDir) ? 0 : 1;
     const W1dPsos psos = LoadW1dPsos(ctx, dir);
     if (!waveDir.empty())
     {

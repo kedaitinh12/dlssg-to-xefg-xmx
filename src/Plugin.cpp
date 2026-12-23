@@ -1,6 +1,7 @@
 #include "Plugin.h"
 #include "PerfOptions.h"
 #include "MfgPort/OpticalD3d12.h"
+#include "MfgPort/Dp4aNetworkPort.h"
 #include "MfgPort/SplatPaddedPolicy.h"
 #include "MfgPort/Dp4aPort.h"
 #include "PluginDiagnostics.h"
@@ -1415,6 +1416,36 @@ namespace
 					: "Same image. Only for Sharper motion and Tier 4. Faster on Vulkan in Delta-FG's tests, not measured on DX12. Applies after game restart.");
 			}
 
+			// 3e. Faster networks (DX12, RDNA 2)
+			if (isD3D12 && xefg_wmma::IsRdna2())
+			{
+				int envFn = 0;
+				const bool envLocked = readEnvOverride(L"XEFG_FAST_NETWORKS_D3D12", envFn);
+				bool fnOn = envLocked ? envFn != 0 : Plugin::options.fastNetworksD3d12.load(std::memory_order_relaxed);
+				{
+					ScopedDisable dis(envLocked);
+					if (api->Checkbox("Faster networks (DX12, RDNA 2)", &fnOn))
+					{
+						Plugin::options.fastNetworksD3d12.store(fnOn, std::memory_order_relaxed);
+						xefg_dp4a_port::ConfigureFastNetworks(fnOn, {});
+						api->SetBool(self, "FastNetworksD3D12", fnOn);
+						NotifySettingChanged(NoticeKind::LiveSaved, "Faster networks (DX12)");
+					}
+				}
+				const auto fnSt = xefg_dp4a_port::GetFastNetworksStatus();
+				std::string fnLabel = "on";
+				if (!fnSt.usable)
+				{
+					const bool notAsked = fnSt.reason == "off_in_menu"; // no DP4A Performance frame since the switch
+					fnLabel = !notAsked ? "off: " + fnSt.reason : fnOn ? "off: needs_dp4a_performance" : "off";
+				}
+				api->SameLine();
+				api->Text(fnLabel.c_str());
+				HelpMarker(envLocked
+					? "Overridden by XEFG_FAST_NETWORKS_D3D12 environment variable. Same image. Only for DP4A Performance. Faster on Vulkan in Delta-FG's tests, not measured on DX12. Applies immediately."
+					: "Same image. Only for DP4A Performance. Faster on Vulkan in Delta-FG's tests, not measured on DX12. Applies immediately.");
+			}
+
 			// 4. Warp colors in composition (Vulkan, AMD)
 			{
 				int envOpt = 0;
@@ -2336,7 +2367,7 @@ namespace
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "ColumnSplatD3D12", "ComposeWave32", "SharpMotion", "SkipWaits", "FastNetworks", "ColumnSplat"
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SkipWaits", "FastNetworks", "ColumnSplat"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -2372,6 +2403,8 @@ namespace
 			Plugin::options.opticalComposeD3d12 = false;
 			Plugin::options.columnSplatD3d12 = false;
 			Plugin::options.composeWave32 = false;
+			Plugin::options.fastNetworksD3d12 = false;
+			xefg_dp4a_port::ConfigureFastNetworks(false, {});
 			Plugin::options.sharpMotion = false;
 			Plugin::options.skipWaits = false;
 			Plugin::options.fastNetworks = false;
@@ -3108,6 +3141,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.opticalComposeD3d12 = getBoolSetting("OpticalComposeD3D12", Plugin::options.opticalComposeD3d12);
 	Plugin::options.columnSplatD3d12 = getBoolSetting("ColumnSplatD3D12", Plugin::options.columnSplatD3d12);
 	Plugin::options.composeWave32 = getBoolSetting("ComposeWave32", Plugin::options.composeWave32);
+	Plugin::options.fastNetworksD3d12 = getBoolSetting("FastNetworksD3D12", Plugin::options.fastNetworksD3d12);
 	Plugin::options.sharpMotion = getBoolSetting("SharpMotion", Plugin::options.sharpMotion);
 	Plugin::options.skipWaits = getBoolSetting("SkipWaits", Plugin::options.skipWaits);
 	Plugin::options.fastNetworks = getBoolSetting("FastNetworks", Plugin::options.fastNetworks);

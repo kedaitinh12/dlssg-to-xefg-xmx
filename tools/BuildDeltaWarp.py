@@ -1017,9 +1017,42 @@ D3D12_WAVE32_SHADERS: list[dict] = [
         **next(s for s in (*D3D12_COLUMN_SHARP_SHADERS, *D3D12_TIER4_SHADERS) if s["name"] == name),
         "name": f"{name}W32",
         "dxil_file": f"{name}W32.dxil",
+        "extra_defines": ["COMPOSE_WAVE=32"],
         "wave_size": 32,
     }
     for name in ("D12SharpQuads", "D12SharpQuadsList", "D12SharpQuadsHud", "D12ComposeQuadsLayer")
+]
+
+# Delta-FG's faster kernels for DP4A Performance on RDNA 2 (its Builds 59 and 73): src/MfgPort/Dp4aFastKernels.h has the same numbers.
+# The flow nets' are FakeMichau's shader split another way, the U-Net's are Delta-FG's version of his.
+NETWORK_DXC_FLAGS = ["-HV", "2021", "-enable-16bit-types", "-Qstrip_debug", "-Qstrip_reflect"]
+_NET_CONV = "../../src/MfgPort/Dp4aShaders/src/PortConvDot.hlsl"
+_NET_UP = "POOL=0 IN_TEX=0 UP=1 LO=0 LANES=32 OC=16 PX=2 WAVES=4 BSPLIT=1 OSPLIT=1 PATCH=1 TW=16"
+D3D12_NETWORK_SHADERS: list[dict] = [
+    {
+        "name": name,
+        "dxil_file": f"{name}.dxil",
+        "source": source,
+        "defines": defines.split(),
+        "local_size": f"{threads}x1x1",
+        "numthreads": (threads, 1, 1),
+        "layout": layout,
+        "wave_size": 32,
+        "dxc_flags": NETWORK_DXC_FLAGS,
+    }
+    for name, source, layout, threads, defines in (
+        ("D12NetCoarseDown", _NET_CONV, "net_conv", 192,
+         "CIN=112 COUT=224 STRIDE=2 LANES=32 OC=32 PX=1 WAVES=6 KSPLIT=3 BSPLIT=1 UNROLL=1"),
+        ("D12NetRefineDown", _NET_CONV, "net_conv", 32,
+         "CIN=32 COUT=64 STRIDE=2 LANES=32 OC=32 PX=1 WAVES=1 KSPLIT=1 BSPLIT=1 UNROLL=2"),
+        ("D12NetRefineConv", _NET_CONV, "net_conv", 256,
+         "CIN=64 COUT=64 STRIDE=1 LANES=32 OC=16 PX=1 WAVES=8 KSPLIT=1 BSPLIT=4 UNROLL=1"),
+        ("D12NetUNet0", "DeltaUNetConvDot.hlsl", "net_unet_in", 128,
+         "CIN=16 COUT=16 POOL=1 IN_TEX=1 OUT_TEX=0 UP=0 SKIP_TEX=0 LO=0 LANES=32 OC=16 PX=1 WAVES=4 BSPLIT=1 OSPLIT=1 PATCH=1 TW=0"),
+        ("D12NetUNet7", "DeltaUNetConvDot.hlsl", "net_unet_up", 128, f"CIN=32 COUT=32 OUT_TEX=0 SKIP_TEX=0 {_NET_UP}"),
+        ("D12NetUNet9", "DeltaUNetConvDot.hlsl", "net_unet_up", 128, f"CIN=16 COUT=16 OUT_TEX=0 SKIP_TEX=0 {_NET_UP}"),
+        ("D12NetUNet11", "DeltaUNetConvDot.hlsl", "net_unet_out", 128, f"CIN=16 COUT=16 OUT_TEX=1 SKIP_TEX=1 {_NET_UP}"),
+    )
 ]
 
 EXPECTED_D12_HUD_RESET_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
@@ -1033,6 +1066,16 @@ EXPECTED_D12_HUD_WARP_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
 EXPECTED_D12_HUD_COMPOSE_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
     **EXPECTED_D12_COMPOSE2_ROOT_DESCS,
     22: (3, 32, 0, 2),  # SRV t32 DATA_VOLATILE (listsRead)
+}
+
+
+# The network kernels: b0 and root descriptors with the default flags, which is what the port sets
+_D12_NET_UNET_DESCS = {1: (4, 1, 0, 0), 2: (3, 1, 0, 0), 3: (3, 2, 0, 0), 4: (3, 3, 0, 0), 5: (4, 0, 0, 0)}
+EXPECTED_D12_NET_LAYOUTS: dict[str, tuple[dict, dict]] = {  # tables, root descriptors
+    "net_conv": ({}, {1: (4, 1, 0, 0), 2: (3, 1, 0, 0), 3: (3, 2, 0, 0), 4: (4, 0, 0, 0)}),
+    "net_unet_in": ({6: [(0, 1, 4, 0, 0, 0xFFFFFFFF)]}, _D12_NET_UNET_DESCS),
+    "net_unet_up": ({}, {**_D12_NET_UNET_DESCS, 6: (4, 2, 0, 0)}),
+    "net_unet_out": ({6: [(0, 1, 4, 0, 0, 0xFFFFFFFF)], 7: [(1, 1, 3, 0, 0, 0xFFFFFFFF)]}, _D12_NET_UNET_DESCS),
 }
 
 
@@ -1081,6 +1124,11 @@ def verify_d3d12_optical_rts0(rts: bytes, layout: str) -> None:
         exp_tables = EXPECTED_D12_COMPOSE_TABLES
         exp_descs = EXPECTED_D12_HUD_COMPOSE_ROOT_DESCS
         exp_count = 23
+    elif layout in EXPECTED_D12_NET_LAYOUTS:
+        exp_tables, exp_descs = EXPECTED_D12_NET_LAYOUTS[layout]
+        exp_consts = {0: (1, 0, 0, 12)}
+        exp_count = 1 + len(exp_tables) + len(exp_descs)
+        exp_samplers = 0
     else:
         raise ValueError(f"Unknown D3D12 optical layout {layout!r}")
 
@@ -1166,10 +1214,15 @@ D3D12_OPTICAL_BUFFER_KINDS = {
     "hud_reset": {("u", 12): 7, ("u", 17): 7},
     "hud_warp": {("t", 0): 4, ("t", 32): 4, **{("u", r): 7 for r in range(10, 24)}},
     "hud_compose": {("t", 5): 5, ("t", 6): 5, ("t", 7): 5, ("t", 17): 4, ("t", 32): 4, **{("u", r): 7 for r in range(10, 18)}},
+    "net_conv": {("t", 1): 5, ("t", 2): 4, ("u", 0): 7, ("u", 1): 7},
+    "net_unet_in": {("t", 1): 5, ("t", 2): 4, ("t", 3): 4, ("t", 4): 3, ("u", 0): 7},
+    "net_unet_up": {("t", 1): 5, ("t", 2): 4, ("t", 3): 4, ("u", 0): 7, ("u", 1): 7, ("u", 2): 7},
+    "net_unet_out": {("t", 1): 5, ("t", 2): 4, ("t", 3): 4, ("t", 4): 3, ("u", 1): 7, ("u", 3): 6},
 }
 # What every shader of a layout reads
 D3D12_OPTICAL_BUFFERS_NEEDED = {
-    **{layout: set(D3D12_OPTICAL_BUFFER_KINDS[layout]) for layout in ("compose", "compose2", "splat", "hud_reset")},
+    **{layout: set(D3D12_OPTICAL_BUFFER_KINDS[layout])
+       for layout in ("compose", "compose2", "splat", "hud_reset", *EXPECTED_D12_NET_LAYOUTS)},
     "hud_compose": {("t", 5), ("t", 6), ("t", 7), ("t", 17), ("t", 32), ("u", 10), ("u", 11)},
 }
 
@@ -1226,8 +1279,8 @@ def compile_d3d12_optical_dxil(delta_dir: Path, spec: dict, dxc_path: Path, out_
     if not src_path.is_file():
         raise FileNotFoundError(f"Missing HLSL source {src_path}")
     wave_size = spec.get("wave_size")
-    cmd = [str(dxc_path), "-T", "cs_6_6" if wave_size else "cs_6_4", "-E", "main", "-O3", *DXC_ORDER, "-I", str(delta_dir)]
-    for d in (*spec["defines"], *((f"COMPOSE_WAVE={wave_size}",) if wave_size else ())):
+    cmd = [str(dxc_path), "-T", "cs_6_6" if wave_size else "cs_6_4", "-E", "main", "-O3", *spec.get("dxc_flags", DXC_ORDER), "-I", str(delta_dir)]
+    for d in (*spec["defines"], *spec.get("extra_defines", ())):
         cmd.append(f"-D{d}")
     cmd += ["-Fo", str(out_dxil), str(src_path)]
     subprocess.run(cmd, check=True)
@@ -1243,6 +1296,7 @@ D3D12_SETS: dict[str, dict] = {
     "column_sharp": {"specs": D3D12_COLUMN_SHARP_SHADERS, "what": "DX-A D3D12 ColumnSplat/SharpMotion", "commit": "build69"},
     "tier4": {"specs": D3D12_TIER4_SHADERS, "what": "DX-F D3D12 Tier 4 Cleaner UI", "commit": "build71"},
     "wave32": {"specs": D3D12_WAVE32_SHADERS, "what": "DX-W D3D12 wave32", "commit": "build71"},
+    "networks": {"specs": D3D12_NETWORK_SHADERS, "what": "D3D12 faster network", "commit": "build73"},
 }
 
 

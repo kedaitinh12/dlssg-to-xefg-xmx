@@ -3,7 +3,7 @@
 #include "ProviderDescriptors.h"
 #include "AdapterArch.h"
 #include "CrashLatchPolicy.h"
-#include "Sha256.h"
+#include "DeltaFgPayload.h"
 
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 #include <Windows.h>
@@ -129,22 +129,7 @@ namespace
 		return -1;
 	}
 
-	std::string Sha256Hex(const uint8_t* data, size_t len) noexcept
-	{
-		sha256_util::Digest digest{};
-		return sha256_util::Compute(data, len, digest) ? sha256_util::LowerHex(digest) : std::string{};
-	}
-
-	bool ReadBinaryFile(const std::filesystem::path& path, std::vector<uint8_t>& out) noexcept
-	{
-		std::ifstream in(path, std::ios::binary | std::ios::ate);
-		if (!in) return false;
-		const auto sz = in.tellg();
-		if (sz <= 0) return false;
-		out.resize(static_cast<size_t>(sz));
-		in.seekg(0, std::ios::beg);
-		return static_cast<bool>(in.read(reinterpret_cast<char*>(out.data()), sz));
-	}
+	using delta_fg_payload::Sha256Hex;
 
 	struct ShaderBlobs
 	{
@@ -596,28 +581,14 @@ namespace
 	bool LoadShaderBlobs(const std::filesystem::path& dir, bool wave32, ShaderBlobs& out) noexcept
 	{
 		out = {};
-		const auto mfPath = dir / "manifest.json";
-		std::ifstream mfIn(mfPath);
-		if (!mfIn) return false;
-		std::ostringstream ss;
-		ss << mfIn.rdbuf();
-		const std::string mf = ss.str();
+		std::string mf;
+		if (!delta_fg_payload::ReadManifest(dir, mf)) return false;
 
 		out.verified = (mf.find(R"("d3d12_optical_verified": true)") != std::string::npos);
 		out.colSharpVerified = (mf.find(R"("d3d12_column_sharp_verified": true)") != std::string::npos);
 
 		auto loadOne = [&](const char* key, const char* file, std::vector<uint8_t>& dst) -> bool {
-			const auto kPos = mf.find(std::string("\"") + key + "\"");
-			if (kPos == std::string::npos) return false;
-			const auto sPos = mf.find(R"("dxil_sha256": ")", kPos);
-			if (sPos == std::string::npos) return false;
-			const auto qStart = sPos + 16;
-			const auto qEnd = mf.find('"', qStart);
-			if (qEnd == std::string::npos || qEnd - qStart != 64u) return false;
-			const std::string expectedSha = mf.substr(qStart, 64u);
-			if (!ReadBinaryFile(dir / file, dst)) return false;
-			const std::string actualSha = Sha256Hex(dst.data(), dst.size());
-			return !actualSha.empty() && actualSha == expectedSha;
+			return delta_fg_payload::ReadVerifiedDxil(mf, dir, key, file, dst);
 		};
 
 		if (!loadOne("D12MotionMap", "D12MotionMap.dxil", out.motionMap)) return false;
