@@ -198,6 +198,12 @@ bool Front::Start(HMODULE self) noexcept
 	wchar_t game[MAX_PATH]{};
 	GetModuleFileNameW(nullptr, game, MAX_PATH);
 	FrontLog("XeMFG standalone, %d-bit, in %ls", static_cast<int>(sizeof(void*) * 8u), game);
+	// Before anything is hooked, and once more at the first picture: it may be loaded after this
+	if (OtherHostHere())
+	{
+		FrontLog("off: OptiScaler is in this game and does the frame generation");
+		return false;
+	}
 	if (const wchar_t* found = AntiCheat(GetPrivateProfileIntW(L"Standalone", L"BesideAntiCheat", 0, ini.c_str()) == 0))
 	{
 		FrontLog("off: anti-cheat (%ls). This isn't for games with anti-cheat", found);
@@ -302,7 +308,7 @@ Step Front::Next(const Picture& picture, uint64_t taken) noexcept
 	{
 		if (OtherHostHere())
 		{
-			FrontLog("OptiScaler is in this game: it does the frame generation, the standalone stays off");
+			FrontLog("off: OptiScaler is in this game and does the frame generation");
 			active = false;
 			return Step::Nothing;
 		}
