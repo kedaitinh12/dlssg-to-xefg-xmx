@@ -413,7 +413,8 @@ def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def verify_artifacts(delta_dir: Path, orig_path: Path | None = None, require_d3d12_optical: bool = False, require_warp_variants_dxil: bool = False, require_d3d12_column_sharp: bool = False, require_d3d12_tier4: bool = False) -> int:
+def verify_artifacts(delta_dir: Path, orig_path: Path | None = None, require_warp_variants_dxil: bool = False,
+                     required_sets: set[str] = frozenset()) -> int:
     spv_path = delta_dir / "DeltaWarp7423.spv"
     dxil_path = delta_dir / DXIL_FILE
     manifest_path = delta_dir / "manifest.json"
@@ -496,13 +497,8 @@ def verify_artifacts(delta_dir: Path, orig_path: Path | None = None, require_d3d
         )
     if verify_optical_artifacts(delta_dir, manifest) != 0:
         return 1
-    if verify_d3d12_optical_artifacts(delta_dir, manifest, require_files=require_d3d12_optical) != 0:
-        return 1
-    if "d3d12_column_sharp_shaders" in manifest or require_d3d12_column_sharp:
-        if verify_d3d12_column_sharp_artifacts(delta_dir, manifest, require_files=require_d3d12_column_sharp) != 0:
-            return 1
-    if "d3d12_tier4_shaders" in manifest or require_d3d12_tier4:
-        if verify_d3d12_tier4_artifacts(delta_dir, manifest, require_files=require_d3d12_tier4) != 0:
+    for kind in D3D12_SETS:
+        if verify_d3d12_set_artifacts(kind, delta_dir, manifest, require_files=kind in required_sets) != 0:
             return 1
     if verify_warp_variants_artifacts(delta_dir, manifest, require_dxil=require_warp_variants_dxil) != 0:
         return 1
@@ -1014,6 +1010,18 @@ D3D12_TIER4_SHADERS: list[dict] = [
     },
 ]
 
+# DX-W: the compositions of Sharper motion and Cleaner UI in waves of 32, which is what [WaveSize] of shader model 6.6 is for.
+# Same HLSL, same root signature, same image. Only for RDNA 2, whose driver may choose 64.
+D3D12_WAVE32_SHADERS: list[dict] = [
+    {
+        **next(s for s in (*D3D12_COLUMN_SHARP_SHADERS, *D3D12_TIER4_SHADERS) if s["name"] == name),
+        "name": f"{name}W32",
+        "dxil_file": f"{name}W32.dxil",
+        "wave_size": 32,
+    }
+    for name in ("D12SharpQuads", "D12SharpQuadsList", "D12SharpQuadsHud", "D12ComposeQuadsLayer")
+]
+
 EXPECTED_D12_HUD_RESET_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
     0: (4, 12, 0, 2),  # UAV u12 DATA_VOLATILE
     1: (4, 17, 0, 2),  # UAV u17 DATA_VOLATILE (the counts)
@@ -1182,6 +1190,17 @@ def verify_d3d12_optical_kinds(psv: bytes, layout: str) -> None:
         raise ValueError(f"PSV0 is missing buffers: {sorted(missing)}")
 
 
+def verify_model_and_waves(dxil: bytes, psv: bytes, wave_size: int | None) -> None:
+    """cs_6_4 with the wave size left to the driver, or cs_6_6 with one wave size"""
+    version, = struct.unpack_from("<I", dxil, 0)
+    expected = 0x50066 if wave_size else 0x50064  # kind 5: compute
+    if version != expected:
+        raise ValueError(f"DXIL program version 0x{version:x} != 0x{expected:x}")
+    waves = struct.unpack_from("<II", psv, 4 + 16)
+    if waves != ((wave_size, wave_size) if wave_size else (0, 0xFFFFFFFF)):
+        raise ValueError(f"PSV0 wave lane count {waves}, expected {wave_size or 'any'}")
+
+
 def verify_d3d12_optical_dxil(dxil_bytes: bytes, spec: dict) -> dict[str, object]:
     digest, parts = parse_dxbc_parts(dxil_bytes)
     if not any(digest):
@@ -1191,6 +1210,7 @@ def verify_d3d12_optical_dxil(dxil_bytes: bytes, spec: dict) -> dict[str, object
             raise ValueError(f"DXIL missing required part {req} (found {sorted(parts.keys())})")
     verify_d3d12_optical_rts0(parts["RTS0"], spec["layout"])
     threads = verify_psv0_threads(parts["PSV0"], spec["numthreads"])
+    verify_model_and_waves(parts["DXIL"], parts["PSV0"], spec.get("wave_size"))
     verify_d3d12_optical_kinds(parts["PSV0"], spec["layout"])
     return {
         "digest": digest.hex(),
@@ -1205,8 +1225,9 @@ def compile_d3d12_optical_dxil(delta_dir: Path, spec: dict, dxc_path: Path, out_
     src_path = delta_dir / spec["source"]
     if not src_path.is_file():
         raise FileNotFoundError(f"Missing HLSL source {src_path}")
-    cmd = [str(dxc_path), "-T", "cs_6_4", "-E", "main", "-O3", *DXC_ORDER, "-I", str(delta_dir)]
-    for d in spec["defines"]:
+    wave_size = spec.get("wave_size")
+    cmd = [str(dxc_path), "-T", "cs_6_6" if wave_size else "cs_6_4", "-E", "main", "-O3", *DXC_ORDER, "-I", str(delta_dir)]
+    for d in (*spec["defines"], *((f"COMPOSE_WAVE={wave_size}",) if wave_size else ())):
         cmd.append(f"-D{d}")
     cmd += ["-Fo", str(out_dxil), str(src_path)]
     subprocess.run(cmd, check=True)
@@ -1215,9 +1236,27 @@ def compile_d3d12_optical_dxil(delta_dir: Path, spec: dict, dxc_path: Path, out_
     return data
 
 
-def verify_d3d12_optical_dir(dxil_dir: Path) -> int:
-    """Verify all 5 W1d D3D12 optical DXIL files in a directory (RTS0, PSV0, digest)."""
-    for spec in D3D12_OPTICAL_SHADERS:
+# The sets of D3D12 shaders. The manifest has each as d3d12_<name>_shaders and d3d12_<name>_verified, and this script a
+# --build-d3d12-<name>, --check-d3d12-<name>-dir and --require-d3d12-<name>.
+D3D12_SETS: dict[str, dict] = {
+    "optical": {"specs": D3D12_OPTICAL_SHADERS, "what": "W1d D3D12 optical", "commit": "build64"},
+    "column_sharp": {"specs": D3D12_COLUMN_SHARP_SHADERS, "what": "DX-A D3D12 ColumnSplat/SharpMotion", "commit": "build69"},
+    "tier4": {"specs": D3D12_TIER4_SHADERS, "what": "DX-F D3D12 Tier 4 Cleaner UI", "commit": "build71"},
+    "wave32": {"specs": D3D12_WAVE32_SHADERS, "what": "DX-W D3D12 wave32", "commit": "build71"},
+}
+
+
+def describe_d3d12(spec: dict, data: bytes, info: dict) -> str:
+    return (
+        f"OK: {spec['dxil_file']} ({len(data)} B, sha256={sha256_hex(data)[:16]}..., "
+        f"digest={info['digest']}, RTS0 {info['rts0_bytes']} B, PSV0 {info['numthreads']}"
+        + (f", wave {spec['wave_size']}" if spec.get("wave_size") else "") + ")"
+    )
+
+
+def verify_d3d12_set_dir(kind: str, dxil_dir: Path) -> int:
+    """Verify every DXIL file of a set in a directory (RTS0, PSV0, shader model, digest)."""
+    for spec in D3D12_SETS[kind]["specs"]:
         dxil_path = dxil_dir / spec["dxil_file"]
         if not dxil_path.is_file():
             print(f"ERROR: missing {dxil_path}", file=sys.stderr)
@@ -1228,30 +1267,30 @@ def verify_d3d12_optical_dir(dxil_dir: Path) -> int:
         except ValueError as exc:
             print(f"ERROR: {spec['dxil_file']} validation failed: {exc}", file=sys.stderr)
             return 1
-        print(
-            f"OK: {spec['dxil_file']} ({len(data)} B, sha256={sha256_hex(data)[:16]}..., "
-            f"digest={info['digest']}, RTS0 {info['rts0_bytes']} B, PSV0 {info['numthreads']})"
-        )
+        print(describe_d3d12(spec, data, info))
     return 0
 
 
-def verify_d3d12_optical_artifacts(delta_dir: Path, manifest: dict, require_files: bool = False) -> int:
-    if not isinstance(manifest.get("d3d12_optical_verified"), bool):
-        print("ERROR: manifest d3d12_optical_verified must be a JSON boolean", file=sys.stderr)
+def verify_d3d12_set_artifacts(kind: str, delta_dir: Path, manifest: dict, require_files: bool = False) -> int:
+    shaders, verified = f"d3d12_{kind}_shaders", f"d3d12_{kind}_verified"
+    if not isinstance(manifest.get(verified), bool):
+        print(f"ERROR: manifest {verified} must be a JSON boolean", file=sys.stderr)
         return 1
-    d12_map = manifest.get("d3d12_optical_shaders")
+    d12_map = manifest.get(shaders)
     if not isinstance(d12_map, dict):
-        print("ERROR: manifest missing d3d12_optical_shaders object", file=sys.stderr)
+        print(f"ERROR: manifest missing {shaders} object", file=sys.stderr)
         return 1
+    specs = D3D12_SETS[kind]["specs"]
     pending = 0
-    for spec in D3D12_OPTICAL_SHADERS:
+    for spec in specs:
         name = spec["name"]
         entry = d12_map.get(name)
         if not isinstance(entry, dict):
-            print(f"ERROR: manifest missing d3d12_optical_shaders.{name}", file=sys.stderr)
+            print(f"ERROR: manifest missing {shaders}.{name}", file=sys.stderr)
             return 1
-        if entry.get("dxil_file") != spec["dxil_file"] or entry.get("layout") != spec["layout"]:
-            print(f"ERROR: manifest d3d12_optical_shaders.{name} metadata mismatch", file=sys.stderr)
+        if (entry.get("dxil_file") != spec["dxil_file"] or entry.get("layout") != spec["layout"]
+                or entry.get("wave_size") != spec.get("wave_size")):
+            print(f"ERROR: manifest {shaders}.{name} metadata mismatch", file=sys.stderr)
             return 1
         dxil_path = delta_dir / spec["dxil_file"]
         if not dxil_path.is_file():
@@ -1273,150 +1312,34 @@ def verify_d3d12_optical_artifacts(delta_dir: Path, manifest: dict, require_file
         if entry.get("bytes") != len(data):
             print(f"ERROR: {name} bytes mismatch: manifest={entry.get('bytes')} actual={len(data)}", file=sys.stderr)
             return 1
-        print(
-            f"OK: {spec['dxil_file']} ({len(data)} B, sha256={actual_sha[:16]}..., "
-            f"digest={info['digest']}, RTS0 {info['rts0_bytes']} B, PSV0 {info['numthreads']})"
-        )
+        print(describe_d3d12(spec, data, info))
     if pending > 0:
-        print(f"INFO: {pending}/5 W1d D3D12 optical DXIL files pending Windows DXC 1.10.2611 build")
-    print(f"OK: d3d12_optical_verified={manifest['d3d12_optical_verified']}")
+        print(f"INFO: {pending}/{len(specs)} {D3D12_SETS[kind]['what']} DXIL files pending Windows DXC 1.10.2611 build")
+    print(f"OK: {verified}={manifest[verified]}")
     return 0
 
 
-def verify_d3d12_column_sharp_dir(dxil_dir: Path) -> int:
-    """Verify all 5 DX-A D3D12 ColumnSplat + SharpMotion DXIL files in a directory."""
-    for spec in D3D12_COLUMN_SHARP_SHADERS:
-        dxil_path = dxil_dir / spec["dxil_file"]
-        if not dxil_path.is_file():
-            print(f"ERROR: missing {dxil_path}", file=sys.stderr)
-            return 1
-        data = dxil_path.read_bytes()
-        try:
-            info = verify_d3d12_optical_dxil(data, spec)
-        except ValueError as exc:
-            print(f"ERROR: {spec['dxil_file']} validation failed: {exc}", file=sys.stderr)
-            return 1
-        print(
-            f"OK: {spec['dxil_file']} ({len(data)} B, sha256={sha256_hex(data)[:16]}..., "
-            f"digest={info['digest']}, RTS0 {info['rts0_bytes']} B, PSV0 {info['numthreads']})"
-        )
-    return 0
-
-
-def verify_d3d12_column_sharp_artifacts(delta_dir: Path, manifest: dict, require_files: bool = False) -> int:
-    if not isinstance(manifest.get("d3d12_column_sharp_verified"), bool):
-        print("ERROR: manifest d3d12_column_sharp_verified must be a JSON boolean", file=sys.stderr)
-        return 1
-    d12_map = manifest.get("d3d12_column_sharp_shaders")
-    if not isinstance(d12_map, dict):
-        print("ERROR: manifest missing d3d12_column_sharp_shaders object", file=sys.stderr)
-        return 1
-    pending = 0
-    for spec in D3D12_COLUMN_SHARP_SHADERS:
-        name = spec["name"]
-        entry = d12_map.get(name)
-        if not isinstance(entry, dict):
-            print(f"ERROR: manifest missing d3d12_column_sharp_shaders.{name}", file=sys.stderr)
-            return 1
-        if entry.get("dxil_file") != spec["dxil_file"] or entry.get("layout") != spec["layout"]:
-            print(f"ERROR: manifest d3d12_column_sharp_shaders.{name} metadata mismatch", file=sys.stderr)
-            return 1
-        dxil_path = delta_dir / spec["dxil_file"]
-        if not dxil_path.is_file():
-            if not require_files and entry.get("dxil_sha256") == "" and entry.get("bytes") == 0:
-                pending += 1
-                continue
-            print(f"ERROR: missing {dxil_path}", file=sys.stderr)
-            return 1
-        data = dxil_path.read_bytes()
-        actual_sha = sha256_hex(data)
-        try:
-            info = verify_d3d12_optical_dxil(data, spec)
-        except ValueError as exc:
-            print(f"ERROR: {spec['dxil_file']} validation failed: {exc}", file=sys.stderr)
-            return 1
-        if entry.get("dxil_sha256") != actual_sha:
-            print(f"ERROR: {name} sha256 mismatch: manifest={entry.get('dxil_sha256')} actual={actual_sha}", file=sys.stderr)
-            return 1
-        if entry.get("bytes") != len(data):
-            print(f"ERROR: {name} bytes mismatch: manifest={entry.get('bytes')} actual={len(data)}", file=sys.stderr)
-            return 1
-        print(
-            f"OK: {spec['dxil_file']} ({len(data)} B, sha256={actual_sha[:16]}..., "
-            f"digest={info['digest']}, RTS0 {info['rts0_bytes']} B, PSV0 {info['numthreads']})"
-        )
-    if pending > 0:
-        print(f"INFO: {pending}/5 DX-A D3D12 ColumnSplat/SharpMotion DXIL files pending Windows DXC 1.10.2611 build")
-    print(f"OK: d3d12_column_sharp_verified={manifest['d3d12_column_sharp_verified']}")
-    return 0
-
-
-def verify_d3d12_tier4_dir(dxil_dir: Path) -> int:
-    """Verify all 12 DX-F D3D12 Tier 4 Cleaner UI DXIL files in a directory."""
-    for spec in D3D12_TIER4_SHADERS:
-        dxil_path = dxil_dir / spec["dxil_file"]
-        if not dxil_path.is_file():
-            print(f"ERROR: missing {dxil_path}", file=sys.stderr)
-            return 1
-        data = dxil_path.read_bytes()
-        try:
-            info = verify_d3d12_optical_dxil(data, spec)
-        except ValueError as exc:
-            print(f"ERROR: {spec['dxil_file']} validation failed: {exc}", file=sys.stderr)
-            return 1
-        print(
-            f"OK: {spec['dxil_file']} ({len(data)} B, sha256={sha256_hex(data)[:16]}..., "
-            f"digest={info['digest']}, RTS0 {info['rts0_bytes']} B, PSV0 {info['numthreads']})"
-        )
-    return 0
-
-
-def verify_d3d12_tier4_artifacts(delta_dir: Path, manifest: dict, require_files: bool = False) -> int:
-    if not isinstance(manifest.get("d3d12_tier4_verified"), bool):
-        print("ERROR: manifest d3d12_tier4_verified must be a JSON boolean", file=sys.stderr)
-        return 1
-    d12_map = manifest.get("d3d12_tier4_shaders")
-    if not isinstance(d12_map, dict):
-        print("ERROR: manifest missing d3d12_tier4_shaders object", file=sys.stderr)
-        return 1
-    pending = 0
-    for spec in D3D12_TIER4_SHADERS:
-        name = spec["name"]
-        entry = d12_map.get(name)
-        if not isinstance(entry, dict):
-            print(f"ERROR: manifest missing d3d12_tier4_shaders.{name}", file=sys.stderr)
-            return 1
-        if entry.get("dxil_file") != spec["dxil_file"] or entry.get("layout") != spec["layout"]:
-            print(f"ERROR: manifest d3d12_tier4_shaders.{name} metadata mismatch", file=sys.stderr)
-            return 1
-        dxil_path = delta_dir / spec["dxil_file"]
-        if not dxil_path.is_file():
-            if not require_files and entry.get("dxil_sha256") == "" and entry.get("bytes") == 0:
-                pending += 1
-                continue
-            print(f"ERROR: missing {dxil_path}", file=sys.stderr)
-            return 1
-        data = dxil_path.read_bytes()
-        actual_sha = sha256_hex(data)
-        try:
-            info = verify_d3d12_optical_dxil(data, spec)
-        except ValueError as exc:
-            print(f"ERROR: {spec['dxil_file']} validation failed: {exc}", file=sys.stderr)
-            return 1
-        if entry.get("dxil_sha256") != actual_sha:
-            print(f"ERROR: {name} sha256 mismatch: manifest={entry.get('dxil_sha256')} actual={actual_sha}", file=sys.stderr)
-            return 1
-        if entry.get("bytes") != len(data):
-            print(f"ERROR: {name} bytes mismatch: manifest={entry.get('bytes')} actual={len(data)}", file=sys.stderr)
-            return 1
-        print(
-            f"OK: {spec['dxil_file']} ({len(data)} B, sha256={actual_sha[:16]}..., "
-            f"digest={info['digest']}, RTS0 {info['rts0_bytes']} B, PSV0 {info['numthreads']})"
-        )
-    if pending > 0:
-        print(f"INFO: {pending}/12 DX-F D3D12 Tier 4 Cleaner UI DXIL files pending Windows DXC 1.10.2611 build")
-    print(f"OK: d3d12_tier4_verified={manifest['d3d12_tier4_verified']}")
-    return 0
+def build_d3d12_set(kind: str, delta_dir: Path, manifest: dict, dxc: Path) -> None:
+    entries: dict[str, dict] = {}
+    for spec in D3D12_SETS[kind]["specs"]:
+        data = compile_d3d12_optical_dxil(delta_dir, spec, dxc, delta_dir / spec["dxil_file"])
+        digest = sha256_hex(data)
+        entries[spec["name"]] = {
+            "dxil_file": spec["dxil_file"],
+            "dxil_sha256": digest,
+            "bytes": len(data),
+            "local_size": spec["local_size"],
+            "layout": spec["layout"],
+            "source": spec["source"],
+            "source_commit": D3D12_SETS[kind]["commit"],
+            "defines": spec["defines"],
+            "dxc_version": DXIL_DXC_VERSION,
+        }
+        if spec.get("wave_size"):
+            entries[spec["name"]] |= {"shader_model": "6_6", "wave_size": spec["wave_size"]}
+        print(f"BUILT: {spec['dxil_file']} ({len(data)} B, sha256={digest})")
+    manifest[f"d3d12_{kind}_verified"] = manifest.get(f"d3d12_{kind}_verified", False)
+    manifest[f"d3d12_{kind}_shaders"] = entries
 
 
 # W16: 7 additional depth-enabled warp variants (model 18 + model 16)
@@ -1717,15 +1640,11 @@ def main() -> int:
     parser.add_argument("--build-dxil", action="store_true", help="Rebuild DeltaWarp4d0dee8a.dxil using --dxc")
     parser.add_argument("--build-columns", action="store_true", help="Build only the 3 ColumnSplat SPIR-V shaders without rebuilding existing W1c SPVs")
     parser.add_argument("--build-optical", action="store_true", help="Rebuild all 8 W1c optical SPIR-V shaders")
-    parser.add_argument("--build-d3d12-optical", action="store_true", help="Rebuild all 5 W1d D3D12 optical DXIL shaders using --dxc")
-    parser.add_argument("--require-d3d12-optical", action="store_true", help="Require all 5 W1d D3D12 optical DXIL files during --check")
-    parser.add_argument("--check-d3d12-dir", type=Path, default=None, help="Verify RTS0/PSV0/digest of all 5 W1d D3D12 optical DXIL files in a directory")
-    parser.add_argument("--check-d3d12-column-sharp-dir", type=Path, default=None, help="Verify RTS0/PSV0/digest of all 5 DX-A D3D12 ColumnSplat/SharpMotion DXIL files in a directory")
-    parser.add_argument("--build-d3d12-column-sharp", action="store_true", help="Compile all 5 DX-A D3D12 ColumnSplat/SharpMotion DXILs with --dxc")
-    parser.add_argument("--require-d3d12-column-sharp", action="store_true", help="Fail --check if DX-A D3D12 ColumnSplat/SharpMotion DXILs are missing")
-    parser.add_argument("--check-d3d12-tier4-dir", type=Path, default=None, help="Verify RTS0/PSV0/digest of all 12 DX-F D3D12 Tier 4 Cleaner UI DXIL files in a directory")
-    parser.add_argument("--build-d3d12-tier4", action="store_true", help="Compile all 12 DX-F D3D12 Tier 4 Cleaner UI DXILs with --dxc")
-    parser.add_argument("--require-d3d12-tier4", action="store_true", help="Fail --check if DX-F D3D12 Tier 4 Cleaner UI DXILs are missing")
+    for kind, d3d12_set in D3D12_SETS.items():
+        flag, what = kind.replace("_", "-"), f"all {len(d3d12_set['specs'])} {d3d12_set['what']} DXIL files"
+        parser.add_argument(f"--build-d3d12-{flag}", action="store_true", help=f"Compile {what} using --dxc")
+        parser.add_argument(f"--require-d3d12-{flag}", action="store_true", help=f"Require {what} during --check")
+        parser.add_argument(f"--check-d3d12-{flag}-dir", type=Path, default=None, help=f"Verify RTS0/PSV0/shader model/digest of {what} in a directory")
     parser.add_argument("--build-warp-variants", action="store_true", help="Build the 7 W16 SPIR-V warp variants without touching 7423")
     parser.add_argument("--build-warp-variants-dxil", action="store_true", help="Build the 7 W16 DXIL warp variants using --dxc")
     parser.add_argument("--check-warp-variants-dxil-dir", type=Path, default=None, help="Verify RTS0/PSV0/digest of all 7 W16 DXIL files in a directory")
@@ -1737,21 +1656,16 @@ def main() -> int:
 
     delta_dir = args.dir.resolve()
     orig_path = args.orig.resolve() if args.orig is not None else None
-    if args.check_d3d12_dir is not None:
-        return verify_d3d12_optical_dir(args.check_d3d12_dir.resolve())
-    if args.check_d3d12_column_sharp_dir is not None:
-        return verify_d3d12_column_sharp_dir(args.check_d3d12_column_sharp_dir.resolve())
-    if args.check_d3d12_tier4_dir is not None:
-        return verify_d3d12_tier4_dir(args.check_d3d12_tier4_dir.resolve())
+    for kind in D3D12_SETS:
+        if (dxil_dir := getattr(args, f"check_d3d12_{kind}_dir")) is not None:
+            return verify_d3d12_set_dir(kind, dxil_dir.resolve())
     if args.check_warp_variants_dxil_dir is not None:
         return verify_warp_variants_dxil_dir(args.check_warp_variants_dxil_dir.resolve())
     if args.check:
         return verify_artifacts(
             delta_dir, orig_path=orig_path,
-            require_d3d12_optical=args.require_d3d12_optical,
             require_warp_variants_dxil=args.require_warp_variants_dxil,
-            require_d3d12_column_sharp=args.require_d3d12_column_sharp,
-            require_d3d12_tier4=args.require_d3d12_tier4,
+            required_sets={kind for kind in D3D12_SETS if getattr(args, f"require_d3d12_{kind}")},
         )
 
     manifest_path = delta_dir / "manifest.json"
@@ -1861,83 +1775,15 @@ def main() -> int:
         manifest_path.write_text(json.dumps(existing_manifest, indent=2) + "\n", encoding="utf-8")
         return verify_artifacts(delta_dir, orig_path=orig_path)
 
-    if args.build_d3d12_tier4:
+    for kind in D3D12_SETS:
+        if not getattr(args, f"build_d3d12_{kind}"):
+            continue
         if args.dxc is None:
-            print("ERROR: --build-d3d12-tier4 requires --dxc <path>", file=sys.stderr)
+            print(f"ERROR: --build-d3d12-{kind.replace('_', '-')} requires --dxc <path>", file=sys.stderr)
             return 1
-        d12_entries: dict[str, dict] = {}
-        for spec in D3D12_TIER4_SHADERS:
-            out_path = delta_dir / spec["dxil_file"]
-            data = compile_d3d12_optical_dxil(delta_dir, spec, args.dxc, out_path)
-            digest = sha256_hex(data)
-            d12_entries[spec["name"]] = {
-                "dxil_file": spec["dxil_file"],
-                "dxil_sha256": digest,
-                "bytes": len(data),
-                "local_size": spec["local_size"],
-                "layout": spec["layout"],
-                "source": spec["source"],
-                "source_commit": "build71",
-                "defines": spec["defines"],
-                "dxc_version": DXIL_DXC_VERSION,
-            }
-            print(f"BUILT: {spec['dxil_file']} ({len(data)} B, sha256={digest})")
-        existing_manifest["d3d12_tier4_verified"] = existing_manifest.get("d3d12_tier4_verified", False)
-        existing_manifest["d3d12_tier4_shaders"] = d12_entries
+        build_d3d12_set(kind, delta_dir, existing_manifest, args.dxc)
         manifest_path.write_text(json.dumps(existing_manifest, indent=2) + "\n", encoding="utf-8")
-        return verify_artifacts(delta_dir, orig_path=orig_path, require_d3d12_tier4=True)
-
-    if args.build_d3d12_column_sharp:
-        if args.dxc is None:
-            print("ERROR: --build-d3d12-column-sharp requires --dxc <path>", file=sys.stderr)
-            return 1
-        d12_entries: dict[str, dict] = {}
-        for spec in D3D12_COLUMN_SHARP_SHADERS:
-            out_path = delta_dir / spec["dxil_file"]
-            data = compile_d3d12_optical_dxil(delta_dir, spec, args.dxc, out_path)
-            digest = sha256_hex(data)
-            d12_entries[spec["name"]] = {
-                "dxil_file": spec["dxil_file"],
-                "dxil_sha256": digest,
-                "bytes": len(data),
-                "local_size": spec["local_size"],
-                "layout": spec["layout"],
-                "source": spec["source"],
-                "source_commit": "build69",
-                "defines": spec["defines"],
-                "dxc_version": DXIL_DXC_VERSION,
-            }
-            print(f"BUILT: {spec['dxil_file']} ({len(data)} B, sha256={digest})")
-        existing_manifest["d3d12_column_sharp_verified"] = existing_manifest.get("d3d12_column_sharp_verified", False)
-        existing_manifest["d3d12_column_sharp_shaders"] = d12_entries
-        manifest_path.write_text(json.dumps(existing_manifest, indent=2) + "\n", encoding="utf-8")
-        return verify_artifacts(delta_dir, orig_path=orig_path, require_d3d12_column_sharp=True)
-
-    if args.build_d3d12_optical:
-        if args.dxc is None:
-            print("ERROR: --build-d3d12-optical requires --dxc <path>", file=sys.stderr)
-            return 1
-        d12_entries: dict[str, dict] = {}
-        for spec in D3D12_OPTICAL_SHADERS:
-            out_path = delta_dir / spec["dxil_file"]
-            data = compile_d3d12_optical_dxil(delta_dir, spec, args.dxc, out_path)
-            digest = sha256_hex(data)
-            d12_entries[spec["name"]] = {
-                "dxil_file": spec["dxil_file"],
-                "dxil_sha256": digest,
-                "bytes": len(data),
-                "local_size": spec["local_size"],
-                "layout": spec["layout"],
-                "source": spec["source"],
-                "source_commit": "build64",
-                "defines": spec["defines"],
-                "dxc_version": DXIL_DXC_VERSION,
-            }
-            print(f"BUILT: {spec['dxil_file']} ({len(data)} B, sha256={digest})")
-        existing_manifest["d3d12_optical_verified"] = existing_manifest.get("d3d12_optical_verified", False)
-        existing_manifest["d3d12_optical_shaders"] = d12_entries
-        manifest_path.write_text(json.dumps(existing_manifest, indent=2) + "\n", encoding="utf-8")
-        return verify_artifacts(delta_dir, orig_path=orig_path, require_d3d12_optical=True)
+        return verify_artifacts(delta_dir, orig_path=orig_path, required_sets={kind})
 
     if args.build_dxil:
         if args.dxc is None:

@@ -662,8 +662,32 @@ namespace
 	}
 } // namespace
 
+void TestComposeWave32Gate()
+{
+	using namespace OpticalD3d12Policy;
+	ComposeWave32Inputs g{};
+	g.iniEnabled = true;
+	g.isRdna2 = true;
+	g.shaderModel = 0x66u;
+	g.waveOps = true;
+	g.waveLaneMin = 32u;
+	g.waveLaneMax = 64u;
+	g.programsValid = true;
+	const auto reason = [](const ComposeWave32Inputs& in) { return std::string_view(EvaluateComposeWave32Gate(in).reason); };
+	CHECK(EvaluateComposeWave32Gate(g).enabled && reason(g) == "ok");
+	{ auto t = g; t.iniEnabled = false; CHECK(!EvaluateComposeWave32Gate(t).enabled && reason(t) == "disabled"); t.envOverride = 1; CHECK(EvaluateComposeWave32Gate(t).enabled); }
+	{ auto t = g; t.envOverride = 0; CHECK(!EvaluateComposeWave32Gate(t).enabled && reason(t) == "disabled"); }
+	{ auto t = g; t.isRdna2 = false; CHECK(!EvaluateComposeWave32Gate(t).enabled && reason(t) == "not_rdna2"); }
+	{ auto t = g; t.shaderModel = 0x65u; CHECK(!EvaluateComposeWave32Gate(t).enabled && reason(t) == "no_sm66"); t.shaderModel = 0u; CHECK(reason(t) == "no_sm66"); t.shaderModel = 0x68u; CHECK(EvaluateComposeWave32Gate(t).enabled); }
+	{ auto t = g; t.waveOps = false; CHECK(!EvaluateComposeWave32Gate(t).enabled && reason(t) == "no_wave32"); }
+	{ auto t = g; t.waveLaneMin = 64u; CHECK(!EvaluateComposeWave32Gate(t).enabled && reason(t) == "no_wave32"); }
+	{ auto t = g; t.waveLaneMin = 4u; t.waveLaneMax = 16u; CHECK(!EvaluateComposeWave32Gate(t).enabled && reason(t) == "no_wave32"); }
+	{ auto t = g; t.programsValid = false; CHECK(!EvaluateComposeWave32Gate(t).enabled && reason(t) == "no_program"); }
+}
+
 int main()
 {
+	TestComposeWave32Gate();
 	TestGatePriorityOrder();
 	Test51WordRootConstantsAndMapSizing();
 	TestRingRetirementAndExhaustion();

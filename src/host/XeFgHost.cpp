@@ -1598,7 +1598,8 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 		Plugin::options.columnSplatD3d12.load(std::memory_order_relaxed),
 		Plugin::options.sharpMotion.load(std::memory_order_relaxed),
 		hostWantCleanerUiInit,
-		Plugin::options.cleanerUiLayer.load(std::memory_order_relaxed));
+		Plugin::options.cleanerUiLayer.load(std::memory_order_relaxed),
+		Plugin::options.composeWave32.load(std::memory_order_relaxed));
 	if (!s.mfgPortInstalled)
 	{
 		xefg_cuda::InstallBlobCacheOnly(device, s.fgModule);

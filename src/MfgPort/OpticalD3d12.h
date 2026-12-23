@@ -71,6 +71,12 @@ namespace xefg_optical_d3d12
 		float cleanerUiLastDragPct = 0.0f;
 		float cleanerUiLastLayerPct = 0.0f;
 		std::string cleanerUiReason = "off";
+
+		// DX-W: compositions in waves of 32 (RDNA 2)
+		bool composeWave32Enabled = false;
+		bool composeWave32Usable = false; // the last composition had one; independent of M1 suspend flag (Spec §7.1)
+		uint64_t composeWave32Commits = 0;
+		std::string composeWave32Reason = "disabled";
 	};
 
 	using LogFunction = void (*)(const char* stage, const std::string& fields) noexcept;
@@ -87,7 +93,8 @@ namespace xefg_optical_d3d12
 		bool iniColumnSplat = false,
 		bool iniSharpMotion = false,
 		bool iniCleanerUiRequested = false,
-		bool iniCleanerUiLayer = true) noexcept;
+		bool iniCleanerUiLayer = true,
+		bool iniComposeWave32 = false) noexcept;
 
 	Status GetStatus() noexcept;
 	bool IsEnabledOrProbe() noexcept;
@@ -105,6 +112,7 @@ namespace xefg_optical_d3d12
 	void SetCleanerUiMeasureSuspended(bool suspended) noexcept;
 	bool IsCleanerUiMeasureSuspended() noexcept;
 	void SetForceDisableCleanerUiForMeasure(bool forceDisable) noexcept;
+	void SetComposeWave32MeasureSuspended(bool suspended) noexcept;
 	// Trigger lazy Tier 4 PSO compile when user switches to Tier 4 or enables Allow Tier 4 in Auto at runtime.
 	void EnsureCleanerUiPsosStarted() noexcept;
 	struct CleanerUiStatsSample

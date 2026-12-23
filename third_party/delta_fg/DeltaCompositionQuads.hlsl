@@ -86,6 +86,9 @@ float weight(uint4 n, uint quad, uint k)
 
 #ifdef LIST
 [RootSignature(DELTA_OPTICAL_HUD_COMPOSE_ROOT_SIG)]
+#ifdef COMPOSE_WAVE
+[WaveSize(COMPOSE_WAVE)]
+#endif
 [numthreads(8, 8, 1)]
 void main(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
 {
@@ -95,6 +98,9 @@ void main(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
     const uint3 dispatchThreadId = uint3(tile * 8u + groupThreadId.xy, 0u);
 #else
 [RootSignature(DELTA_OPTICAL_COMPOSE_ROOT_SIG)]
+#ifdef COMPOSE_WAVE
+[WaveSize(COMPOSE_WAVE)]
+#endif
 [numthreads(8, 8, 1)]
 void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 {

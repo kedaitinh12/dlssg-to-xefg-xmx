@@ -336,6 +336,35 @@ namespace OpticalD3d12Policy
 		return {true, active, layerOk, active ? "ok" : "measure_suspended"};
 	}
 
+	// DX-W: the compositions of Sharper motion and Cleaner UI in waves of 32. The driver chooses the size of the others, and on RDNA 2
+	// that may be 64: in Delta-FG's tests 32 is faster there on Vulkan. Nobody has measured it on DX12 or on RDNA 3 and 4.
+	struct ComposeWave32Inputs
+	{
+		int envOverride = -1; // XEFG_COMPOSE_WAVE32
+		bool iniEnabled = false;
+		bool isRdna2 = false;
+		uint32_t shaderModel = 0; // [WaveSize] takes 6.6
+		bool waveOps = false;
+		uint32_t waveLaneMin = 0;
+		uint32_t waveLaneMax = 0;
+		bool programsValid = false; // any of the four
+	};
+
+	inline OpticalD3d12GateDecision EvaluateComposeWave32Gate(const ComposeWave32Inputs& in) noexcept
+	{
+		if (in.envOverride == 0 || (in.envOverride < 0 && !in.iniEnabled))
+			return {false, "disabled"};
+		if (!in.isRdna2)
+			return {false, "not_rdna2"};
+		if (in.shaderModel < 0x66u)
+			return {false, "no_sm66"};
+		if (!in.waveOps || in.waveLaneMin > 32u || in.waveLaneMax < 32u)
+			return {false, "no_wave32"};
+		if (!in.programsValid)
+			return {false, "no_program"};
+		return {true, "ok"};
+	}
+
 	inline OpticalD3d12GateDecision EvaluateOpticalD3d12Gate(const OpticalD3d12GateInputs& in) noexcept
 	{
 		if (in.envOverride == 0)

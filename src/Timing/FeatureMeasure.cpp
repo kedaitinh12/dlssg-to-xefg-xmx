@@ -275,6 +275,21 @@ void CleanerUiSuspend(bool off)
 	xefg_optical_d3d12::SetCleanerUiMeasureSuspended(off);
 }
 
+// The composition has to be one that has a pipeline in waves of 32, whether or not M1 is holding it back at the moment
+bool ComposeWave32Available(std::string& reason)
+{
+	const auto st = xefg_optical_d3d12::GetStatus();
+	if (st.composeWave32Usable)
+		return true;
+	reason = st.composeWave32Reason.empty() ? "unavailable" : st.composeWave32Reason;
+	return false;
+}
+
+void ComposeWave32Suspend(bool off)
+{
+	xefg_optical_d3d12::SetComposeWave32MeasureSuspended(off);
+}
+
 const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 {
 	static const FeatureToggle kOverlapDlssg{ "overlap", &OverlapAvailableDlssg, &OverlapSuspend };
@@ -292,6 +307,7 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	static const FeatureToggle kColumnSplatD3d12{ "column_splat_d3d12", &ColumnSplatD3d12Available, &ColumnSplatD3d12Suspend };
 	static const FeatureToggle kSharpMotion{ "sharp_motion", &SharpMotionAvailable, &SharpMotionSuspend };
 	static const FeatureToggle kCleanerUi{ "cleaner_ui", &CleanerUiAvailable, &CleanerUiSuspend };
+	static const FeatureToggle kComposeWave32{ "compose_wave32", &ComposeWave32Available, &ComposeWave32Suspend };
 
 	if (name == "overlap")
 	{
@@ -313,6 +329,7 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	if (name == "column_splat_d3d12") return &kColumnSplatD3d12;
 	if (name == "sharp_motion") return &kSharpMotion;
 	if (name == "cleaner_ui") return &kCleanerUi;
+	if (name == "compose_wave32") return &kComposeWave32;
 	return nullptr;
 }
 
@@ -387,6 +404,7 @@ void ApplyToggleSuspendLocked(CoordinatorState& st, const FeatureToggle* toggle,
 		xefg_optical_d3d12::SetForceDisableSharpForMeasure(false);
 		xefg_optical_d3d12::SetCleanerUiMeasureSuspended(false);
 		xefg_optical_d3d12::SetForceDisableCleanerUiForMeasure(false);
+		xefg_optical_d3d12::SetComposeWave32MeasureSuspended(false);
 		VulkanRuntime::SetDeltaWarpMeasureSuspended(false);
 		VulkanRuntime::SetSkipWaitsMeasureSuspended(false);
 		VulkanRuntime::SetFastNetworksMeasureSuspended(false);
@@ -407,6 +425,7 @@ void RestoreAllTogglesLocked(CoordinatorState& st) noexcept
 	xefg_optical_d3d12::SetForceDisableSharpForMeasure(false);
 	CleanerUiSuspend(false);
 	xefg_optical_d3d12::SetForceDisableCleanerUiForMeasure(false);
+	ComposeWave32Suspend(false);
 	RewrittenWarpSuspend(false);
 	st.suspendedToggle = nullptr;
 	st.suspendedFeature.clear();

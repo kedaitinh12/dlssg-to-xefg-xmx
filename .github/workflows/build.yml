@@ -240,7 +240,7 @@ jobs:
           DXC110: ${{ steps.dxc110.outputs.exe }}
         run: |
           $ErrorActionPreference = "Stop"
-          foreach ($set in "--build-dxil", "--build-warp-variants-dxil", "--build-d3d12-optical", "--build-d3d12-column-sharp", "--build-d3d12-tier4") {
+          foreach ($set in "--build-dxil", "--build-warp-variants-dxil", "--build-d3d12-optical", "--build-d3d12-column-sharp", "--build-d3d12-tier4", "--build-d3d12-wave32") {
             python tools/BuildDeltaWarp.py $set --dxc $env:DXC110
             if ($LASTEXITCODE -ne 0) { throw "BuildDeltaWarp.py $set failed" }
           }
@@ -418,7 +418,7 @@ jobs:
           $deltaSrc = "third_party\delta_fg"
           $deltaDst = Join-Path $target "delta_fg"
           if ((Test-Path (Join-Path $deltaSrc "DeltaWarp7423.spv")) -and (Test-Path (Join-Path $deltaSrc "manifest.json"))) {
-            python tools/BuildDeltaWarp.py --check --require-d3d12-optical --require-warp-variants-dxil --require-d3d12-column-sharp --require-d3d12-tier4
+            python tools/BuildDeltaWarp.py --check --require-d3d12-optical --require-warp-variants-dxil --require-d3d12-column-sharp --require-d3d12-tier4 --require-d3d12-wave32
             if ($LASTEXITCODE -ne 0) { throw "The Delta-FG shaders of the package don't match their manifest" }
             New-Item -ItemType Directory -Path $deltaDst -Force | Out-Null
             foreach ($wSpv in @(
@@ -503,7 +503,11 @@ jobs:
               "D12ComposeQuadsHud.dxil",
               "D12ComposeQuadsLayer.dxil",
               "D12SharpQuadsList.dxil",
-              "D12SharpQuadsHud.dxil"
+              "D12SharpQuadsHud.dxil",
+              "D12SharpQuadsW32.dxil",
+              "D12SharpQuadsListW32.dxil",
+              "D12SharpQuadsHudW32.dxil",
+              "D12ComposeQuadsLayerW32.dxil"
             )) {
               $d12T4Path = Join-Path $deltaSrc $d12T4
               if (Test-Path $d12T4Path) {
@@ -785,8 +789,8 @@ jobs:
           }
           & $env:DXC110 -T cs_6_4 -E main -O3 -opt-disable aggressive-reassociation -DSTORED -I third_party\delta_fg -Fo obj\w1d_test\RefCompose.dxil third_party\delta_fg\DeltaCompose.hlsl
           if ($LASTEXITCODE -ne 0) { throw "DXC failed compiling the reference composition" }
-          python tools/BuildDeltaWarp.py --check-d3d12-dir obj/w1d_test
-          if ($LASTEXITCODE -ne 0) { throw "BuildDeltaWarp.py --check-d3d12-dir failed" }
+          python tools/BuildDeltaWarp.py --check-d3d12-optical-dir obj/w1d_test
+          if ($LASTEXITCODE -ne 0) { throw "BuildDeltaWarp.py --check-d3d12-optical-dir failed" }
 
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -882,6 +886,49 @@ jobs:
 
           & obj\w1d_test\D3D12ComposeCompare.exe --warp --dir obj\w1d_test --colsharp-dir obj\dx12_colsharp_test --tier4-dir obj\dx12_tier4_test --warp-old obj\w1b_test\DeltaWarp4d0dee8a.dxil --ref obj\w1d_test\RefCompose.dxil
           if ($LASTEXITCODE -ne 0) { throw "D3D12ComposeCompare Tier 4 WARP checks failed" }
+
+          if ($other.Count) { throw "The package has other files than the ones tested here: $($other -join ', ')" }
+
+      # The sizes below 32 are only for the test: WARP has no waves of 32
+      - name: Verify DX12 wave32 DXIL (DXC 1.10.2611 + WARP)
+        if: ${{ !cancelled() && steps.dxc110.outputs.exe != '' }}
+        shell: pwsh
+        env:
+          DXC110: ${{ steps.dxc110.outputs.exe }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not $env:DXC110 -or -not (Test-Path -LiteralPath $env:DXC110 -PathType Leaf)) {
+            throw "DXC 1.10.2611 exe missing"
+          }
+          $shaders = @(
+            @{ Out = "D12SharpQuadsW32.dxil";        Src = "DeltaSharpQuads.hlsl";       Def = @("-DCOLUMNS") },
+            @{ Out = "D12SharpQuadsListW32.dxil";    Src = "DeltaSharpQuads.hlsl";       Def = @("-DCOLUMNS", "-DLIST=0") },
+            @{ Out = "D12SharpQuadsHudW32.dxil";     Src = "DeltaSharpQuads.hlsl";       Def = @("-DCOLUMNS", "-DHUD", "-DLIST=1") },
+            @{ Out = "D12ComposeQuadsLayerW32.dxil"; Src = "DeltaCompositionQuads.hlsl"; Def = @("-DHUD", "-DLAYER", "-DLIST=2") }
+          )
+          $other = @()
+          foreach ($size in 32, 16, 8, 4) {
+            $dir = "obj\dx12_wave32_test\$size"
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+            foreach ($s in $shaders) {
+              $outPath = Join-Path $dir $s.Out
+              $srcPath = Join-Path "third_party\delta_fg" $s.Src
+              $dxcArgs = @("-T", "cs_6_6", "-E", "main", "-O3", "-opt-disable", "aggressive-reassociation", "-I", "third_party\delta_fg") + $s.Def + @("-DCOMPOSE_WAVE=$size", "-Fo", $outPath, $srcPath)
+              & $env:DXC110 @dxcArgs
+              if ($LASTEXITCODE -ne 0) { throw "DXC failed compiling $($s.Src) -> $($s.Out) in waves of $size" }
+              if ($size -ne 32) { continue }
+              $rebuiltSha = (Get-FileHash -Algorithm SHA256 -Path $outPath).Hash.ToLowerInvariant()
+              Write-Host "DX-W tested $($s.Out): $((Get-Item $outPath).Length) B, sha256=$rebuiltSha"
+              $packaged = Join-Path "bin\Release\xefg_mfg_programs\delta_fg" $s.Out
+              if (-not (Test-Path -LiteralPath $packaged -PathType Leaf) -or
+                  (Get-FileHash -Algorithm SHA256 -Path $packaged).Hash.ToLowerInvariant() -ne $rebuiltSha) { $other += $s.Out }
+            }
+          }
+          python tools/BuildDeltaWarp.py --check-d3d12-wave32-dir obj/dx12_wave32_test/32
+          if ($LASTEXITCODE -ne 0) { throw "BuildDeltaWarp.py --check-d3d12-wave32-dir failed" }
+
+          & obj\w1d_test\D3D12ComposeCompare.exe --warp --dir obj\w1d_test --colsharp-dir obj\dx12_colsharp_test --tier4-dir obj\dx12_tier4_test --wave-dir obj\dx12_wave32_test
+          if ($LASTEXITCODE -ne 0) { throw "D3D12ComposeCompare wave checks failed" }
 
           if ($other.Count) { throw "The package has other files than the ones tested here: $($other -join ', ')" }
 
@@ -1435,7 +1482,7 @@ jobs:
         run: |
           set -e
           cd third_party/delta_fg
-          dis() { LD_LIBRARY_PATH=/tmp/linux_dxc/lib /tmp/linux_dxc/bin/dxc -T cs_6_4 -E main -O3 -opt-disable aggressive-reassociation -I . "${@:2}" > "/tmp/$1.txt"; }
+          dis() { LD_LIBRARY_PATH=/tmp/linux_dxc/lib /tmp/linux_dxc/bin/dxc -T "${MODEL:-cs_6_4}" -E main -O3 -opt-disable aggressive-reassociation -I . "${@:2}" > "/tmp/$1.txt"; }
           dis DeltaWarp DeltaWarp.hlsl
           dis DeltaWarp16 -DMODEL16 DeltaWarp.hlsl
           dis DeltaWarp16Packed -DMODEL16 -DPACKED DeltaWarp.hlsl
@@ -1456,7 +1503,12 @@ jobs:
           dis D12ComposeQuadsLayer -DHUD -DLAYER -DLIST=2 DeltaCompositionQuads.hlsl
           dis D12SharpQuadsList -DCOLUMNS -DLIST=0 DeltaSharpQuads.hlsl
           dis D12SharpQuadsHud -DCOLUMNS -DHUD -DLIST=1 DeltaSharpQuads.hlsl
-          python3 ../../tools/CheckDxilOrder.py /tmp/DeltaWarp.txt /tmp/DeltaWarp16.txt /tmp/DeltaWarp16Packed.txt /tmp/D12WarpMap.txt /tmp/D12WarpMapHdr.txt /tmp/D12ComposeMap.txt /tmp/D12ComposeQuads.txt /tmp/D12SharpQuads.txt /tmp/D12ComposeQuadsList.txt /tmp/D12ComposeQuadsHud.txt /tmp/D12ComposeQuadsLayer.txt /tmp/D12SharpQuadsList.txt /tmp/D12SharpQuadsHud.txt
+          MODEL=cs_6_6 dis D12SharpQuadsW32 -DCOLUMNS -DCOMPOSE_WAVE=32 DeltaSharpQuads.hlsl
+          MODEL=cs_6_6 dis D12SharpQuadsListW32 -DCOLUMNS -DLIST=0 -DCOMPOSE_WAVE=32 DeltaSharpQuads.hlsl
+          MODEL=cs_6_6 dis D12SharpQuadsHudW32 -DCOLUMNS -DHUD -DLIST=1 -DCOMPOSE_WAVE=32 DeltaSharpQuads.hlsl
+          MODEL=cs_6_6 dis D12ComposeQuadsLayerW32 -DHUD -DLAYER -DLIST=2 -DCOMPOSE_WAVE=32 DeltaCompositionQuads.hlsl
+          python3 ../../tools/CheckDxilOrder.py /tmp/DeltaWarp.txt /tmp/DeltaWarp16.txt /tmp/DeltaWarp16Packed.txt /tmp/D12WarpMap.txt /tmp/D12WarpMapHdr.txt /tmp/D12ComposeMap.txt /tmp/D12ComposeQuads.txt /tmp/D12SharpQuads.txt /tmp/D12ComposeQuadsList.txt /tmp/D12ComposeQuadsHud.txt /tmp/D12ComposeQuadsLayer.txt /tmp/D12SharpQuadsList.txt /tmp/D12SharpQuadsHud.txt \
+            /tmp/D12SharpQuadsW32.txt /tmp/D12SharpQuadsListW32.txt /tmp/D12SharpQuadsHudW32.txt /tmp/D12ComposeQuadsLayerW32.txt
 
       - name: Tools
         run: python3 -m py_compile tools/*.py tests/vulkan_runtime/check_reasons.py tests/vulkan_runtime/check_layer_tables.py tests/xefg_build/check_tool.py

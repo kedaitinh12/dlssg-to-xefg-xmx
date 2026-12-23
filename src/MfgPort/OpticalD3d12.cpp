@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "OpticalD3d12.h"
 #include "ProviderDescriptors.h"
+#include "AdapterArch.h"
 #include "CrashLatchPolicy.h"
 #include "Sha256.h"
 
@@ -85,6 +86,7 @@ namespace
 	std::atomic<bool> gForceDisableSharpForMeasure{false};
 	std::atomic<bool> gCleanerUiMeasureSuspended{false};
 	std::atomic<bool> gForceDisableCleanerUiForMeasure{false};
+	std::atomic<bool> gComposeWave32MeasureSuspended{false};
 	thread_local bool gInternalPsoCreate = false;
 	thread_local bool gInternalBarrier = false;
 
@@ -182,6 +184,12 @@ namespace
 		bool tier4F2Valid = false;
 		bool tier4SharpValid = false;
 		bool tier4Verified = false;
+
+		// DX-W: four of the compositions in waves of 32 (each one optional, empty if it's missing)
+		std::vector<uint8_t> sharpQuadsW32;
+		std::vector<uint8_t> sharpQuadsListW32;
+		std::vector<uint8_t> sharpQuadsHudW32;
+		std::vector<uint8_t> composeQuadsLayerW32;
 	};
 
 	struct RuntimeState
@@ -194,6 +202,7 @@ namespace
 		bool iniSharpMotion = false;
 		bool iniCleanerUiRequested = false;
 		bool iniCleanerUiLayer = true;
+		bool iniComposeWave32 = false;
 		bool isVulkanRoute = false;
 		bool isXmxPort = false;
 		bool probeActive = false;
@@ -264,6 +273,17 @@ namespace
 		std::atomic<bool> tier4SharpPsosReady{false};
 		std::atomic<bool> tier4Compiling{false};
 		std::string cleanerUiGateReason = "off";
+
+		// DX-W: next to the ones above, and made by the same workers. A missing one only means that its composition stays with the other
+		bool composeWave32 = false;
+		std::string composeWave32Reason = "disabled";
+		ComPtr<ID3D12PipelineState> psoSharpQuadsW32;
+		ComPtr<ID3D12PipelineState> psoSharpQuadsListW32;
+		ComPtr<ID3D12PipelineState> psoSharpQuadsHudW32;
+		ComPtr<ID3D12PipelineState> psoComposeQuadsLayerW32;
+		bool lastComposeHasWave32 = false;
+		uint64_t composeWave32Commits = 0;
+		bool latchedWave32Suspend = false;
 
 		ComPtr<ID3D12Resource> dummySrvBuf;
 		ComPtr<ID3D12Resource> hudLists;
@@ -445,6 +465,32 @@ namespace
 		return env >= 0 ? env == 1 : gRt.iniSharpMotion;
 	}
 
+	bool RequestedComposeWave32() noexcept
+	{
+		const int env = ReadEnvSwitch(L"XEFG_COMPOSE_WAVE32");
+		return env >= 0 ? env == 1 : gRt.iniComposeWave32;
+	}
+
+	void LogComposeWave32Locked() noexcept
+	{
+		const auto has = [](const ComPtr<ID3D12PipelineState>& pso) { return pso ? "true" : "false"; };
+		EmitLog("compose_wave32", std::string(R"({"state":"on","sharp":)") + has(gRt.psoSharpQuadsW32) +
+			R"(,"sharp_list":)" + has(gRt.psoSharpQuadsListW32) + R"(,"sharp_hud":)" + has(gRt.psoSharpQuadsHudW32) +
+			R"(,"layer":)" + has(gRt.psoComposeQuadsLayerW32) + "}");
+	}
+
+	// The same composition in waves of 32 where there is one, unless M1 is measuring without them
+	ID3D12PipelineState* InWaves(const ComPtr<ID3D12PipelineState>& wave32, const ComPtr<ID3D12PipelineState>& any) noexcept
+	{
+		if (!wave32)
+			return any.Get();
+		gRt.lastComposeHasWave32 = true;
+		if (gRt.latchedWave32Suspend)
+			return any.Get();
+		++gRt.composeWave32Commits;
+		return wave32.Get();
+	}
+
 	void ArmCrashLatchLocked() noexcept
 	{
 		if (gRt.latchArmed || gRt.latchPath.empty() || !gRt.crashLatch.record.key.Valid())
@@ -547,7 +593,7 @@ namespace
 		WriteSlotTriplet(slotBase, OpticalD3d12Policy::SlotTriplet::WarpOld, s.warpOld);
 	}
 
-	bool LoadShaderBlobs(const std::filesystem::path& dir, ShaderBlobs& out) noexcept
+	bool LoadShaderBlobs(const std::filesystem::path& dir, bool wave32, ShaderBlobs& out) noexcept
 	{
 		out = {};
 		const auto mfPath = dir / "manifest.json";
@@ -607,6 +653,19 @@ namespace
 		out.tier4F1Valid = t0 && t1 && t2 && t3 && t4 && t5;
 		out.tier4SharpValid = out.tier4F1Valid && t6 && t7;
 		out.tier4F2Valid = out.tier4F1Valid && f2a && f2b && f2c && f2d;
+
+		// DX-W, read when they are wanted
+		if (wave32)
+		{
+			const auto loadOwn = [&](const char* key, const char* file, std::vector<uint8_t>& dst) {
+				if (!loadOne(key, file, dst))
+					dst.clear();
+			};
+			loadOwn("D12SharpQuadsW32", "D12SharpQuadsW32.dxil", out.sharpQuadsW32);
+			loadOwn("D12SharpQuadsListW32", "D12SharpQuadsListW32.dxil", out.sharpQuadsListW32);
+			loadOwn("D12SharpQuadsHudW32", "D12SharpQuadsHudW32.dxil", out.sharpQuadsHudW32);
+			loadOwn("D12ComposeQuadsLayerW32", "D12ComposeQuadsLayerW32.dxil", out.composeQuadsLayerW32);
+		}
 		return true;
 	}
 
@@ -865,6 +924,7 @@ namespace
 		ComPtr<ID3D12PipelineState> pReset, pMask, pTiles, pTilesStats, pCompList, pCompHud;
 		ComPtr<ID3D12PipelineState> pSharpList, pSharpHud;
 		ComPtr<ID3D12PipelineState> pGrow, pNear, pLayer, pCompLayer;
+		ComPtr<ID3D12PipelineState> pSharpListW32, pSharpHudW32, pCompLayerW32;
 
 		bool f1Ok = false;
 		bool sharpOk = false;
@@ -894,6 +954,14 @@ namespace
 			       createPso(gRt.blobs.hudLayer, pLayer) &&
 			       createPso(gRt.blobs.composeQuadsLayer, pCompLayer);
 		}
+		// DX-W, after the ones they stand in for: one that can't be made changes nothing else
+		if (gRt.composeWave32 && sharpOk && !gRt.blobs.sharpQuadsListW32.empty() && !gRt.blobs.sharpQuadsHudW32.empty())
+		{
+			createPso(gRt.blobs.sharpQuadsListW32, pSharpListW32);
+			createPso(gRt.blobs.sharpQuadsHudW32, pSharpHudW32);
+		}
+		if (gRt.composeWave32 && f2Ok && !gRt.blobs.composeQuadsLayerW32.empty())
+			createPso(gRt.blobs.composeQuadsLayerW32, pCompLayerW32);
 		gInternalPsoCreate = false;
 
 		std::lock_guard lock(gRt.mutex);
@@ -916,6 +984,8 @@ namespace
 			{
 				gRt.psoSharpQuadsList = std::move(pSharpList);
 				gRt.psoSharpQuadsHud = std::move(pSharpHud);
+				gRt.psoSharpQuadsListW32 = std::move(pSharpListW32);
+				gRt.psoSharpQuadsHudW32 = std::move(pSharpHudW32);
 				gRt.tier4SharpPsosReady.store(true, std::memory_order_release);
 			}
 			if (f2Ok)
@@ -924,8 +994,11 @@ namespace
 				gRt.psoHudNear = std::move(pNear);
 				gRt.psoHudLayer = std::move(pLayer);
 				gRt.psoComposeQuadsLayer = std::move(pCompLayer);
+				gRt.psoComposeQuadsLayerW32 = std::move(pCompLayerW32);
 				gRt.tier4F2PsosReady.store(true, std::memory_order_release);
 			}
+			if (gRt.composeWave32)
+				LogComposeWave32Locked();
 			gRt.cleanerUiGateReason = gRt.blobs.tier4Verified ? "ok" : "on_unverified";
 		}
 		else
@@ -975,7 +1048,7 @@ namespace
 		};
 
 		ComPtr<ID3D12RootSignature> splatRs, warp2Rs, compose2Rs;
-		ComPtr<ID3D12PipelineState> pClear, pInv, pStd, pMapCols, pSharp;
+		ComPtr<ID3D12PipelineState> pClear, pInv, pStd, pMapCols, pSharp, pSharpW32;
 		bool colOk = false;
 		bool sharpOk = false;
 
@@ -992,6 +1065,8 @@ namespace
 		{
 			sharpOk = SUCCEEDED(device->CreateRootSignature(0, gRt.blobs.sharpQuads.data(), gRt.blobs.sharpQuads.size(), IID_PPV_ARGS(&compose2Rs))) &&
 			          createPso(gRt.blobs.sharpQuads, pSharp);
+			if (sharpOk && gRt.composeWave32 && !gRt.blobs.sharpQuadsW32.empty())
+				createPso(gRt.blobs.sharpQuadsW32, pSharpW32); // DX-W
 		}
 		gInternalPsoCreate = false;
 
@@ -1019,7 +1094,10 @@ namespace
 		{
 			gRt.compose2Rs = std::move(compose2Rs);
 			gRt.psoSharpQuads = std::move(pSharp);
+			gRt.psoSharpQuadsW32 = std::move(pSharpW32);
 			gRt.sharpPsosReady.store(true, std::memory_order_release);
+			if (gRt.composeWave32)
+				LogComposeWave32Locked();
 		}
 		else if (gRt.sharpMotionEnabled)
 		{
@@ -1298,7 +1376,8 @@ void Configure(
 	bool iniColumnSplat,
 	bool iniSharpMotion,
 	bool iniCleanerUiRequested,
-	bool iniCleanerUiLayer) noexcept
+	bool iniCleanerUiLayer,
+	bool iniComposeWave32) noexcept
 {
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 	std::lock_guard lock(gRt.mutex);
@@ -1308,6 +1387,7 @@ void Configure(
 	gRt.iniSharpMotion = iniSharpMotion;
 	gRt.iniCleanerUiRequested = iniCleanerUiRequested;
 	gRt.iniCleanerUiLayer = iniCleanerUiLayer;
+	gRt.iniComposeWave32 = iniComposeWave32;
 	gRt.isVulkanRoute = isVulkanRoute;
 	gRt.isXmxPort = isXmxPort;
 	gRt.deltaFgDir = deltaFgDir;
@@ -1316,7 +1396,7 @@ void Configure(
 	gRt.probeActive = xefg_provider_desc::ProbeEnvEnabled();
 #else
 	(void)iniEnabled; (void)isVulkanRoute; (void)isXmxPort; (void)deltaFgDir; (void)latchDir;
-	(void)iniColumnSplat; (void)iniSharpMotion; (void)iniCleanerUiRequested; (void)iniCleanerUiLayer;
+	(void)iniColumnSplat; (void)iniSharpMotion; (void)iniCleanerUiRequested; (void)iniCleanerUiLayer; (void)iniComposeWave32;
 #endif
 }
 
@@ -1433,6 +1513,19 @@ Status GetStatus() noexcept
 		s.cleanerUiReason = "waiting";
 	else
 		s.cleanerUiReason = cGate.reason;
+
+	// DX-W status (usable is independent of M1 suspend flag per Spec §7.1)
+	s.composeWave32Enabled = gRt.composeWave32;
+	s.composeWave32Usable = gRt.composeWave32 && s.active && gRt.lastComposeHasWave32;
+	s.composeWave32Commits = gRt.composeWave32Commits;
+	if (!gRt.composeWave32)
+		s.composeWave32Reason = gRt.composeWave32Reason;
+	else if (s.composeWave32Usable)
+		s.composeWave32Reason = "ok";
+	else if (colCompiling || t4Compiling)
+		s.composeWave32Reason = "compiling";
+	else
+		s.composeWave32Reason = "not_used"; // neither Sharper motion nor Cleaner UI is composing, or the pipeline couldn't be made
 #endif
 	return s;
 }
@@ -1505,6 +1598,11 @@ bool IsCleanerUiMeasureSuspended() noexcept
 void SetForceDisableCleanerUiForMeasure(bool forceDisable) noexcept
 {
 	gForceDisableCleanerUiForMeasure.store(forceDisable, std::memory_order_release);
+}
+
+void SetComposeWave32MeasureSuspended(bool suspended) noexcept
+{
+	gComposeWave32MeasureSuspended.store(suspended, std::memory_order_release);
 }
 
 void EnsureCleanerUiPsosStarted() noexcept
@@ -1603,7 +1701,7 @@ void InitForDevice(ID3D12Device* device, uint32_t vendorId) noexcept
 
 	// Read once and only when asked for: the worker below uses these bytes without the lock.
 	if (Requested())
-		LoadShaderBlobs(gRt.deltaFgDir, gRt.blobs);
+		LoadShaderBlobs(gRt.deltaFgDir, RequestedComposeWave32(), gRt.blobs);
 
 	OpticalD3d12Policy::OpticalD3d12GateInputs in{};
 	in.envOverride = ReadEnvSwitch(L"XEFG_OPTICAL_COMPOSE_D3D12");
@@ -1670,6 +1768,28 @@ void InitForDevice(ID3D12Device* device, uint32_t vendorId) noexcept
 			gRt.sharpMotionEnabled = true;
 			gRt.sharpMotionGateReason = gRt.blobs.colSharpVerified ? "waiting" : "on_unverified";
 		}
+	}
+
+	if (RequestedComposeWave32())
+	{
+		// Asked with 6.6 in a call of its own: a runtime that doesn't know it refuses the whole question
+		D3D12_FEATURE_DATA_SHADER_MODEL sm66{ D3D_SHADER_MODEL_6_6 };
+		OpticalD3d12Policy::ComposeWave32Inputs w{};
+		w.envOverride = ReadEnvSwitch(L"XEFG_COMPOSE_WAVE32");
+		w.iniEnabled = gRt.iniComposeWave32;
+		w.isRdna2 = adapter_arch::ClassifyAdapter(device->GetAdapterLuid()) == VulkanPolicy::AmdArch::Rdna2;
+		w.shaderModel = SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm66, sizeof(sm66)))
+			? static_cast<uint32_t>(sm66.HighestShaderModel) : 0u;
+		w.waveOps = hasOpt1 && opt1.WaveOps;
+		w.waveLaneMin = waveMin;
+		w.waveLaneMax = waveMax;
+		w.programsValid = !gRt.blobs.sharpQuadsW32.empty() || !gRt.blobs.sharpQuadsListW32.empty() ||
+			!gRt.blobs.sharpQuadsHudW32.empty() || !gRt.blobs.composeQuadsLayerW32.empty();
+		const auto wDec = OpticalD3d12Policy::EvaluateComposeWave32Gate(w);
+		gRt.composeWave32 = gRt.enabled && wDec.enabled;
+		gRt.composeWave32Reason = !wDec.enabled ? wDec.reason : (gRt.enabled ? "ok" : "no_optical");
+		if (!gRt.composeWave32)
+			EmitLog("compose_wave32", R"({"state":"off","reason":")" + gRt.composeWave32Reason + R"("})");
 	}
 
 	// Spec §3.2: install descriptor/placed hooks ONLY when W1d or probe is enabled at startup.
@@ -1898,6 +2018,7 @@ void BeginExecute(
 		gRt.latchedForceDisableSharp = gForceDisableSharpForMeasure.load(std::memory_order_acquire);
 		gRt.latchedCleanerUiSuspend = gCleanerUiMeasureSuspended.load(std::memory_order_acquire);
 		gRt.latchedForceDisableCleanerUi = gForceDisableCleanerUiForMeasure.load(std::memory_order_acquire);
+		gRt.latchedWave32Suspend = gComposeWave32MeasureSuspended.load(std::memory_order_acquire);
 	}
 
 	gRt.sm.BeginExecute(gRt.latchedSuspend, reinterpret_cast<uint64_t>(gRt.boundHeap));
@@ -2840,6 +2961,7 @@ bool OnDispatch(
 		                           gRt.hudComposeRs && gRt.psoComposeQuadsList && gRt.psoComposeQuadsHud &&
 		                           gRt.hudLists && gRt.dummyBuf;
 
+		gRt.lastComposeHasWave32 = false;
 		if (useHudCompose)
 		{
 			const bool useSharpList = useSharpQuads && gRt.tier4SharpPsosReady.load(std::memory_order_acquire) &&
@@ -2880,15 +3002,15 @@ bool OnDispatch(
 			cb.setRootSrv(list, 22u, gRt.hudLists->GetGPUVirtualAddress());
 
 			// 3 disjoint indirect dispatches (plain=0, mask=16, layer=32), no barrier needed between them
-			cb.setPso(list, useSharpList ? gRt.psoSharpQuadsList.Get() : gRt.psoComposeQuadsList.Get());
+			cb.setPso(list, useSharpList ? InWaves(gRt.psoSharpQuadsListW32, gRt.psoSharpQuadsList) : gRt.psoComposeQuadsList.Get());
 			cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.hudLists.Get(), 0u, nullptr, 0u);
 
-			cb.setPso(list, useSharpList ? gRt.psoSharpQuadsHud.Get() : gRt.psoComposeQuadsHud.Get());
+			cb.setPso(list, useSharpList ? InWaves(gRt.psoSharpQuadsHudW32, gRt.psoSharpQuadsHud) : gRt.psoComposeQuadsHud.Get());
 			cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.hudLists.Get(), 16u, nullptr, 0u);
 
 			if (gRt.armedHudUseLayer && gRt.psoComposeQuadsLayer)
 			{
-				cb.setPso(list, gRt.psoComposeQuadsLayer.Get());
+				cb.setPso(list, InWaves(gRt.psoComposeQuadsLayerW32, gRt.psoComposeQuadsLayer));
 				cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.hudLists.Get(), 32u, nullptr, 0u);
 			}
 
@@ -2917,7 +3039,7 @@ bool OnDispatch(
 			cb.setRootUav(list, 16, gRt.cols->GetGPUVirtualAddress());
 			const D3D12_GPU_VIRTUAL_ADDRESS dummyGpu = gRt.dummyBuf->GetGPUVirtualAddress();
 			for (UINT u = 17u; u <= 21u; ++u) cb.setRootUav(list, u, dummyGpu);
-			cb.setPso(list, gRt.psoSharpQuads.Get());
+			cb.setPso(list, InWaves(gRt.psoSharpQuadsW32, gRt.psoSharpQuads));
 
 			EmitColsUavBarrier(list, cb);
 			EmitMapUavBarrier(list, cb);

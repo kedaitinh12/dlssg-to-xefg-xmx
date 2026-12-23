@@ -914,5 +914,73 @@
       ],
       "dxc_version": "v1.10.2611"
     }
+  },
+  "d3d12_wave32_verified": false,
+  "d3d12_wave32_shaders": {
+    "D12SharpQuadsW32": {
+      "dxil_file": "D12SharpQuadsW32.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "compose2",
+      "source": "DeltaSharpQuads.hlsl",
+      "source_commit": "build71",
+      "defines": [
+        "COLUMNS"
+      ],
+      "dxc_version": "v1.10.2611",
+      "shader_model": "6_6",
+      "wave_size": 32
+    },
+    "D12SharpQuadsListW32": {
+      "dxil_file": "D12SharpQuadsListW32.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_compose",
+      "source": "DeltaSharpQuads.hlsl",
+      "source_commit": "build71",
+      "defines": [
+        "COLUMNS",
+        "LIST=0"
+      ],
+      "dxc_version": "v1.10.2611",
+      "shader_model": "6_6",
+      "wave_size": 32
+    },
+    "D12SharpQuadsHudW32": {
+      "dxil_file": "D12SharpQuadsHudW32.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_compose",
+      "source": "DeltaSharpQuads.hlsl",
+      "source_commit": "build71",
+      "defines": [
+        "COLUMNS",
+        "HUD",
+        "LIST=1"
+      ],
+      "dxc_version": "v1.10.2611",
+      "shader_model": "6_6",
+      "wave_size": 32
+    },
+    "D12ComposeQuadsLayerW32": {
+      "dxil_file": "D12ComposeQuadsLayerW32.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_compose",
+      "source": "DeltaCompositionQuads.hlsl",
+      "source_commit": "build71",
+      "defines": [
+        "HUD",
+        "LAYER",
+        "LIST=2"
+      ],
+      "dxc_version": "v1.10.2611",
+      "shader_model": "6_6",
+      "wave_size": 32
+    }
   }
 }

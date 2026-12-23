@@ -1605,11 +1605,11 @@ steps = (root / ".github/workflows/build.yml").read_text(encoding="utf-8").split
 at = lambda name: next(i for i, s in enumerate(steps) if s.startswith(name))
 built, packed = steps[at("Build Delta-FG's DXIL from HLSL")], steps[at("Vulkan models")]
 assert at("Download DXC 1.10") < at("Build Delta-FG's DXIL from HLSL") < at("Vulkan models"), "CI: build the DXIL before it's copied"
-for what in ("--build-dxil", "--build-warp-variants-dxil", "--build-d3d12-optical", "--build-d3d12-column-sharp", "--build-d3d12-tier4"):
+for what in ("--build-dxil", "--build-warp-variants-dxil", "--build-d3d12-optical", "--build-d3d12-column-sharp", "--build-d3d12-tier4", "--build-d3d12-wave32"):
     assert f'"{what}"' in built, f"CI: {what} is missing"
-for what in ("--require-d3d12-optical", "--require-warp-variants-dxil", "--require-d3d12-column-sharp", "--require-d3d12-tier4"):
+for what in ("--require-d3d12-optical", "--require-warp-variants-dxil", "--require-d3d12-column-sharp", "--require-d3d12-tier4", "--require-d3d12-wave32"):
     assert what in packed, f"CI: the package has to be checked with {what}"
-for name in ("Verify W1b", "Verify W16", "Verify W1d", "Verify DX12 ColumnSplat", "Verify DX12 Tier 4"):
+for name in ("Verify W1b", "Verify W16", "Verify W1d", "Verify DX12 ColumnSplat", "Verify DX12 Tier 4", "Verify DX12 wave32"):
     assert "xefg_mfg_programs\\delta_fg" in steps[at(name)] and "tested here" in steps[at(name)], f"CI: {name} has to compare with the package"
 
 # 12.5d A release is the artifact of a green Build run. It doesn't build a package of its own, which would miss what build.yml adds later
@@ -1622,6 +1622,16 @@ staged = steps[at("Stage")]
 assert "staging\\custom\\XeMFG XMX\\dlssg" in staged and '"custom/XeMFG XMX/dlssg/xefg_mfg_programs/build_id.txt"' in release, "release.yml looks for the build's stamp where Stage doesn't put it"
 assert re.search(r"name: dlssg-to-xefg-\$\{\{ github\.run_number \}\}\n\s+path: staging\n", (root / ".github/workflows/build.yml").read_text(encoding="utf-8")), "build.yml: the package's name changed, release.yml asks for dlssg-to-xefg-<run number>"
 assert 'name="dlssg-to-xefg-$number"' in release, "release.yml asks for another artifact than build.yml's package"
+
+# 12.5e DX-W: off by default, never a reason for Sharper motion or Cleaner UI to go off, and M1 gives it back
+assert "std::atomic_bool composeWave32 = false;" in (root / "src/Plugin.h").read_text(encoding="utf-8") and '"ComposeWave32", "SharpMotion"' in pl_cpp \
+    and "Plugin::options.composeWave32 = false;" in pl_cpp and "composeWave32" not in po_h, "DX-W: off by default, in kAllKeys and Reset Defaults, not recommended"
+assert "ComposeWave32Suspend(false);" in fm_cs[fm_cs.index("void RestoreAllTogglesLocked("):][:900], "DX-W: RestoreAllTogglesLocked must give the waves of 32 back"
+for name in ("DeltaCompositionQuads.hlsl", "DeltaSharpQuads.hlsl"):
+    hlsl = (root / "third_party/delta_fg" / name).read_text(encoding="utf-8")
+    assert hlsl.count("#ifdef COMPOSE_WAVE\n[WaveSize(COMPOSE_WAVE)]\n#endif\n[numthreads(8, 8, 1)]\n") == hlsl.count("[numthreads(") == 2, f"DX-W: {name}"
+od_w = (root / "src/MfgPort/OpticalD3d12.cpp").read_text(encoding="utf-8")
+assert not re.search(r"(?:&&|\|\||=)\s*createPso\(gRt\.blobs\.\w+W32", od_w), "DX-W: a W32 pipeline that can't be made must not count against the others"
 
 # 12.6 windows.h defines near and far away: no member or variable of the code can have those names
 for f in (root / "src/MfgPort").glob("OpticalD3d12*"):

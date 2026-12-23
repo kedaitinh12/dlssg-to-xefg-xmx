@@ -1433,6 +1433,9 @@ bool RunColumnSplatTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos&
     return errors == 0;
 }
 
+// The images that a run of the tests below leaves, for a second run with other pipelines to be compared with (RunWaveTests)
+std::vector<std::vector<uint32_t>>* gImages = nullptr;
+
 // A pattern that moves by a known amount: the image in between is known too. Still, the sharp composition is the plain one; moving,
 // it has to come closer to the real image.
 bool RunSharpMotionTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs)
@@ -1569,6 +1572,7 @@ bool RunSharpMotionTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos&
         ctx.SubmitAndWait();
 
         const auto plain = AsWords(ctx.ReadbackTex2D(out[0].Get(), W, H, 4, kWrite)), sharp = AsWords(ctx.ReadbackTex2D(out[1].Get(), W, H, 4, kWrite));
+        if (gImages) gImages->push_back(sharp);
         auto away = [&](const std::vector<uint32_t>& image) {
             double sum = 0.0;
             uint64_t n = 0;
@@ -2004,6 +2008,7 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
 
         const auto on = AsWords(ctx.ReadbackTex2D(kept[0].out.Get(), W, H, 4, kWrite)), every = AsWords(ctx.ReadbackTex2D(kept[1].out.Get(), W, H, 4, kWrite));
         const auto off = AsWords(ctx.ReadbackTex2D(plainOut.Get(), W, H, 4, kWrite));
+        if (gImages) { gImages->push_back(on); gImages->push_back(off); }
         const Diff d = Compare(on, every, true);
         routes.maxDiff = std::max(routes.maxDiff, d.maxDiff);
         routes.different = std::max(routes.different, d.different);
@@ -2096,12 +2101,71 @@ bool RunCleanerUiTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& c
     return failed == 0;
 }
 
+// DX-W: the four compositions that have a version in waves of 32, against the ones whose wave size the driver chooses. The same tests
+// run with both and have to leave the same images. dir has a folder with the DXIL for each wave size: an adapter without waves of 32
+// (WARP) takes the largest it has, which goes the same way through shader model 6.6 but says nothing about 32.
+bool RunWaveTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs, const Tier4Psos& t4, const fs::path& dir)
+{
+    D3D12_FEATURE_DATA_D3D12_OPTIONS1 waves{};
+    CheckHr(ctx.device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &waves, sizeof(waves)), "CheckFeatureSupport(OPTIONS1)");
+    D3D12_FEATURE_DATA_SHADER_MODEL sm{ D3D_SHADER_MODEL_6_6 };
+    const bool sm66 = SUCCEEDED(ctx.device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm, sizeof(sm))) && sm.HighestShaderModel >= D3D_SHADER_MODEL_6_6;
+    std::printf("waves: %s has %u to %u lanes, wave ops %d, shader model 6.6 %d\n", ctx.adapterName.c_str(), waves.WaveLaneCountMin,
+        waves.WaveLaneCountMax, waves.WaveOps ? 1 : 0, sm66 ? 1 : 0);
+    uint32_t size = 0;
+    for (const uint32_t s : { 32u, 16u, 8u, 4u })
+        if (!size && waves.WaveOps && s >= waves.WaveLaneCountMin && s <= waves.WaveLaneCountMax && fs::is_directory(dir / std::to_string(s))) size = s;
+    if (size != 32u || !sm66)
+        std::printf("waves of 32: NOT RUN, this adapter doesn't have them\n");
+    if (!size || !sm66)
+    {
+        std::printf("waves of another size: NOT RUN either\n");
+        return true;
+    }
+
+    const fs::path from = dir / std::to_string(size);
+    ColSharpPsos cs2 = cs;
+    Tier4Psos t42 = t4;
+    cs2.sharpQuads = CreateCheckedPso(ctx, cs.compose2Rs.Get(), ReadFileBytes(from / "D12SharpQuadsW32.dxil"), "D12SharpQuadsW32");
+    t42.sharpList = CreateCheckedPso(ctx, t4.composeRs.Get(), ReadFileBytes(from / "D12SharpQuadsListW32.dxil"), "D12SharpQuadsListW32");
+    t42.sharpHud = CreateCheckedPso(ctx, t4.composeRs.Get(), ReadFileBytes(from / "D12SharpQuadsHudW32.dxil"), "D12SharpQuadsHudW32");
+    t42.compLayer = CreateCheckedPso(ctx, t4.composeRs.Get(), ReadFileBytes(from / "D12ComposeQuadsLayerW32.dxil"), "D12ComposeQuadsLayerW32");
+
+    std::vector<uint8_t> turns(24, 1);
+    std::fill(turns.begin() + 12, turns.begin() + 16, uint8_t(0));
+    const HudCase cases[] = { { "turning", 384, 216, 192, 108, turns, false, false }, { "sharp", 384, 216, 192, 108, turns, true, false } };
+    std::vector<std::vector<uint32_t>> images[2];
+    bool ok = true;
+    for (int i = 0; i < 2; ++i)
+    {
+        std::printf("waves of %s:\n", i ? std::to_string(size).c_str() : "the driver's size");
+        gImages = &images[i];
+        ok = RunSharpMotionTests(ctx, w1d, i ? cs2 : cs) && ok;
+        for (const auto& hc : cases) ok = RunCleanerUiCase(ctx, w1d, i ? cs2 : cs, i ? t42 : t4, hc) && ok;
+    }
+    gImages = nullptr;
+    Diff worst{};
+    ok = ok && images[0].size() == images[1].size() && images[0].size() > 50u;
+    for (size_t i = 0; ok && i < images[0].size(); ++i)
+    {
+        const Diff d = Compare(images[0][i], images[1][i], true);
+        worst.maxDiff = std::max(worst.maxDiff, d.maxDiff);
+        worst.different = std::max(worst.different, d.different);
+    }
+    ok = ok && worst.different <= 20u && worst.maxDiff <= 1u;
+    std::printf("waves of %u against the driver's size: %zu images, at most %llu px and %u/1023 apart | %s\n", size, images[0].size(),
+        static_cast<unsigned long long>(worst.different), worst.maxDiff, ok ? "OK" : "FAIL");
+    std::fflush(stdout);
+    return ok;
+}
+
 void PrintUsage()
 {
     std::printf(
         "Usage: D3D12ComposeCompare.exe [--dir <dxil_dir>] [--warp-old <DeltaWarp4d0dee8a.dxil>] --ref <RefCompose.dxil>\n"
         "       D3D12ComposeCompare.exe [--dir <dxil_dir>] --orig-dir <dumped_dir>\n"
         "       [--gpu | --warp] [--colsharp-dir <dir of the ColumnSplat and SharpMotion DXIL>] [--tier4-dir <dir of Tier 4 Cleaner UI DXIL>]\n"
+        "       [--wave-dir <dir with the folders 32, 16, 8 and 4 of the wave32 DXIL>]: only these, with the two dirs above\n"
         "RefCompose.dxil: dxc -T cs_6_4 -E main -O3 -opt-disable aggressive-reassociation -DSTORED -I third_party\\delta_fg -Fo RefCompose.dxil third_party\\delta_fg\\DeltaCompose.hlsl\n");
 }
 
@@ -2109,7 +2173,7 @@ void PrintUsage()
 
 int main(int argc, char** argv)
 {
-    fs::path dir = "third_party/delta_fg", colSharpDir, tier4Dir, warpOld, refCompose, origDir;
+    fs::path dir = "third_party/delta_fg", colSharpDir, tier4Dir, waveDir, warpOld, refCompose, origDir;
     bool useWarp = true;
     for (int i = 1; i < argc; ++i)
     {
@@ -2120,12 +2184,14 @@ int main(int argc, char** argv)
         else if (arg == "--orig-dir" && i + 1 < argc) origDir = argv[++i];
         else if (arg == "--colsharp-dir" && i + 1 < argc) colSharpDir = argv[++i];
         else if (arg == "--tier4-dir" && i + 1 < argc) tier4Dir = argv[++i];
+        else if (arg == "--wave-dir" && i + 1 < argc) waveDir = argv[++i];
         else if (arg == "--gpu") useWarp = false;
         else if (arg == "--warp") useWarp = true;
         else if (arg == "--help" || arg == "-h") { PrintUsage(); return 0; }
         else { std::fprintf(stderr, "Unknown arg: %s\n", arg.c_str()); PrintUsage(); return 2; }
     }
-    if (origDir.empty() && refCompose.empty()) { PrintUsage(); return 2; }
+    if (origDir.empty() && refCompose.empty() && waveDir.empty()) { PrintUsage(); return 2; }
+    if (!waveDir.empty() && (colSharpDir.empty() || tier4Dir.empty())) { PrintUsage(); return 2; }
     if (warpOld.empty()) warpOld = dir / "DeltaWarp4d0dee8a.dxil";
 
     DeviceCtx ctx;
@@ -2133,6 +2199,12 @@ int main(int argc, char** argv)
     if (!ctx.infoQueue)
         std::printf("NOTE: no D3D12 debug layer here; its checks are skipped\n");
     const W1dPsos psos = LoadW1dPsos(ctx, dir);
+    if (!waveDir.empty())
+    {
+        const ColSharpPsos csPsos = LoadColSharpPsos(ctx, colSharpDir);
+        const bool waveOk = RunWaveTests(ctx, psos, csPsos, LoadTier4Psos(ctx, tier4Dir), waveDir);
+        return waveOk ? 0 : 1;
+    }
     const Reference ref = LoadReference(ctx, psos, warpOld, refCompose, origDir);
     int failures = 0;
     for (const Scene& sc : kScenes)

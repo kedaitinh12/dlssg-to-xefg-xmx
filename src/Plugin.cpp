@@ -1392,6 +1392,29 @@ namespace
 					: "Writes half as many motion cells. Same image. Needs \"Warp colors in composition (DX12)\" and DP4A models. New, untested. Applies after game restart.");
 			}
 
+			// 3d. Composition in waves of 32 (DX12, RDNA 2) (DX-W)
+			if (isD3D12 && xefg_wmma::IsRdna2())
+			{
+				int envWave = 0;
+				const bool envLocked = readEnvOverride(L"XEFG_COMPOSE_WAVE32", envWave);
+				bool waveOn = envLocked ? envWave != 0 : Plugin::options.composeWave32.load(std::memory_order_relaxed);
+				{
+					ScopedDisable dis(envLocked);
+					if (api->Checkbox("Composition in waves of 32 (DX12, RDNA 2)", &waveOn))
+					{
+						Plugin::options.composeWave32.store(waveOn, std::memory_order_relaxed);
+						api->SetBool(self, "ComposeWave32", waveOn);
+						NotifySettingChanged(NoticeKind::RestartGame, "Composition in waves of 32 (DX12)");
+					}
+				}
+				const auto st12 = xefg_optical_d3d12::GetStatus();
+				api->SameLine();
+				api->Text(st12.composeWave32Usable ? "on" : (st12.composeWave32Reason == "disabled" ? "off" : ("off: " + st12.composeWave32Reason).c_str()));
+				HelpMarker(envLocked
+					? "Overridden by XEFG_COMPOSE_WAVE32 environment variable. Same image. Only for Sharper motion and Tier 4. Faster on Vulkan in Delta-FG's tests, not measured on DX12. Applies after game restart."
+					: "Same image. Only for Sharper motion and Tier 4. Faster on Vulkan in Delta-FG's tests, not measured on DX12. Applies after game restart.");
+			}
+
 			// 4. Warp colors in composition (Vulkan, AMD)
 			{
 				int envOpt = 0;
@@ -2313,7 +2336,7 @@ namespace
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "ColumnSplatD3D12", "SharpMotion", "SkipWaits", "FastNetworks", "ColumnSplat"
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "ColumnSplatD3D12", "ComposeWave32", "SharpMotion", "SkipWaits", "FastNetworks", "ColumnSplat"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -2348,6 +2371,7 @@ namespace
 			Plugin::options.opticalCompose = false;
 			Plugin::options.opticalComposeD3d12 = false;
 			Plugin::options.columnSplatD3d12 = false;
+			Plugin::options.composeWave32 = false;
 			Plugin::options.sharpMotion = false;
 			Plugin::options.skipWaits = false;
 			Plugin::options.fastNetworks = false;
@@ -3083,6 +3107,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.opticalCompose = getBoolSetting("OpticalCompose", Plugin::options.opticalCompose);
 	Plugin::options.opticalComposeD3d12 = getBoolSetting("OpticalComposeD3D12", Plugin::options.opticalComposeD3d12);
 	Plugin::options.columnSplatD3d12 = getBoolSetting("ColumnSplatD3D12", Plugin::options.columnSplatD3d12);
+	Plugin::options.composeWave32 = getBoolSetting("ComposeWave32", Plugin::options.composeWave32);
 	Plugin::options.sharpMotion = getBoolSetting("SharpMotion", Plugin::options.sharpMotion);
 	Plugin::options.skipWaits = getBoolSetting("SkipWaits", Plugin::options.skipWaits);
 	Plugin::options.fastNetworks = getBoolSetting("FastNetworks", Plugin::options.fastNetworks);
