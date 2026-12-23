@@ -1,293 +1,90 @@
-# Builds the dll when triggered manually and publishes it, together with the MFG program data, as a release. The dll has the
-# Vulkan runtime built in, so this clones the Khronos Vulkan headers like build.yml does.
+# Publishes the package of the last commit of a branch as a release. Nothing is built here: the zip is the artifact of the commit's
+# green Build run, byte for byte, the one that run checked and that testers had.
+#
+# Actions > Release > Run workflow, and choose the branch. The release is public at once. Build keeps its artifacts for 30 days;
+# for an older commit, run Build again on the branch first.
+#
+# There's no choice of an older run: a workflow's token may tag a commit that changes a workflow only while a branch or a tag points
+# at it, which is so for the last commit of the branch.
 name: Release
 
 on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: write # the release and its tag
+  actions: read # the Build run and its artifact
+
+concurrency: release
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   release:
-    runs-on: windows-latest
+    name: Publish the package of the green Build run
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SHA: ${{ github.sha }}
+      BRANCH: ${{ github.ref_name }}
 
     steps:
-      - uses: actions/checkout@v5
-
-      - uses: microsoft/setup-msbuild@v3
-
-      - name: Vulkan headers
-        id: vulkan
-        uses: ./.github/actions/vulkan-headers
-
-      - name: Precompile HUD shaders
-        shell: pwsh
+      # By the branch as well as the commit: another branch can have a run of the same commit, and some put more into their package
+      - name: Find the green Build run of this commit
+        id: build
         run: |
-          python tools/BuildHudShaders.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          runs=$(gh api --method GET "repos/$GH_REPO/actions/workflows/build.yml/runs" -f branch="$BRANCH" -f head_sha="$SHA" \
+            --jq '[.workflow_runs[] | select(.event != "pull_request")]')
+          green=$(jq -r 'map(select(.conclusion == "success")) | .[0] // empty | "\(.id) \(.run_number) \(.html_url)"' <<< "$runs")
+          if [ -z "$green" ]; then
+            why=$(jq -r 'if length == 0 then "it has no run at all" else .[0] | "\(.html_url) is \(.conclusion // .status)" end' <<< "$runs")
+            echo "::error::No green Build run for ${SHA:0:7} on $BRANCH: $why"
+            exit 1
+          fi
+          read -r id number url <<< "$green"
 
-      - name: Build
-        shell: pwsh
-        run: |
-          $id = $env:GITHUB_SHA.Substring(0, 12)
-          msbuild dlssg-to-xefg.sln -p:Configuration=Release -p:Platform=x64 -m "-p:VulkanIncludeDir=${{ steps.vulkan.outputs.include }}" "-p:XefgBuildId=$id" "-p:XefgRequirePrecompiledHud=1" '-flp:logfile=msbuild.log;verbosity=minimal'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          artifact=$(gh api --method GET "repos/$GH_REPO/actions/runs/$id/artifacts" -f name="dlssg-to-xefg-$number" \
+            --jq '[.artifacts[] | select(.expired | not)] | sort_by(.created_at) | last // empty | "\(.id) \(.digest)"')
+          if [ -z "$artifact" ]; then
+            echo "::error::$url doesn't have its package any more. Run Build again on $BRANCH, then this"
+            exit 1
+          fi
+          read -r artifact digest <<< "$artifact"
 
-          # A release without the Vulkan runtime would build the same and only warn
-          if (-not (Select-String -Path msbuild.log -Pattern "Vulkan runtime: built in" -Quiet)) {
-            throw "The dll was built without the Vulkan runtime, see the 'Vulkan runtime' line of the build log"
-          }
+          echo "Build $number of ${SHA:0:7} on $BRANCH: $url"
+          printf '%s\n' "number=$number" "url=$url" "artifact=$artifact" "sha256=${digest#sha256:}" >> "$GITHUB_OUTPUT"
 
-      # msbuild already runs the project's GenerateXeFgPrograms target. Run the generator again so a build
-      # that skipped it still publishes the pinned programs and tensor-core fatbin; it is a no-op when current.
-      - name: Generate XeFG MFG programs
-        shell: pwsh
-        run: ./tools/GenerateXeFgPrograms.ps1 -Output bin\Release\xefg_mfg_programs -Cache obj\Release\packages
-
-      - name: Setup CUDA Toolkit (13.5/13.4 minimal nvcc for MSVC 14.52)
-        id: cuda_setup
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          function Test-CudaToolchain([string]$dir) {
-            return (Test-Path (Join-Path $dir "bin\nvcc.exe")) -and
-                   (Test-Path (Join-Path $dir "include\crt\host_config.h")) -and
-                   (Test-Path (Join-Path $dir "nvvm\bin\cicc.exe"))
-          }
-          $cudaDir = $null
-          foreach ($v in @("13.5", "13.4")) {
-            $d = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v$v"
-            if (Test-CudaToolchain $d) {
-              $cudaDir = $d
-              break
-            }
-          }
-          if (-not $cudaDir) {
-            $installer = $null
-            $selectedMinor = $null
-            # CUDA 13.4+ uses _x86_64 installer filenames and no longer bundles GPU drivers (since 13.1).
-            $candidates = @(
-              @{ Ver = "13.5.0"; Minor = "13.5"; Path = "network_installers/cuda_13.5.0_windows_x86_64_network.exe" },
-              @{ Ver = "13.4.3"; Minor = "13.4"; Path = "network_installers/cuda_13.4.3_windows_x86_64_network.exe" },
-              @{ Ver = "13.4.2"; Minor = "13.4"; Path = "network_installers/cuda_13.4.2_windows_x86_64_network.exe" },
-              @{ Ver = "13.5.0"; Minor = "13.5"; Path = "local_installers/cuda_13.5.0_windows_x86_64.exe" },
-              @{ Ver = "13.4.3"; Minor = "13.4"; Path = "local_installers/cuda_13.4.3_windows_x86_64.exe" }
-            )
-            foreach ($c in $candidates) {
-              $url = "https://developer.download.nvidia.com/compute/cuda/$($c.Ver)/$($c.Path)"
-              $leaf = Split-Path $c.Path -Leaf
-              $cand = Join-Path $env:RUNNER_TEMP $leaf
-              try {
-                Write-Host "Trying NVIDIA CUDA $($c.Ver): $leaf..."
-                Invoke-WebRequest -Uri $url -OutFile $cand -ErrorAction Stop
-                $installer = $cand
-                $selectedMinor = $c.Minor
-                break
-              } catch {
-                Write-Host "  Not at $leaf ($($_.Exception.Message))"
-              }
-            }
-            if ($installer) {
-              $cudaDir = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v$selectedMinor"
-              $minimalPkgs = @("nvcc_$selectedMinor", "nvvm_$selectedMinor", "cudart_$selectedMinor", "crt_$selectedMinor", "cccl_$selectedMinor")
-              Write-Host "Installing minimal CUDA $selectedMinor components ($($minimalPkgs -join ', '))..."
-              $proc = Start-Process -FilePath $installer -ArgumentList (@("-s") + $minimalPkgs) -Wait -PassThru
-              if ($proc.ExitCode -ne 0 -or -not (Test-CudaToolchain $cudaDir)) {
-                Write-Warning "Minimal CUDA $selectedMinor install exited with code $($proc.ExitCode) or missed compiler components; retrying full silent toolkit install (-s)..."
-                $proc2 = Start-Process -FilePath $installer -ArgumentList "-s" -Wait -PassThru
-                if ($proc2.ExitCode -ne 0) {
-                  Write-Warning "Full silent CUDA $selectedMinor install exited with code $($proc2.ExitCode)"
-                }
-              }
-            }
-          }
-          if ($cudaDir -and (Test-CudaToolchain $cudaDir)) {
-            "CUDA_PATH=$cudaDir" >> $env:GITHUB_OUTPUT
-            "CUDA_PATH=$cudaDir" >> $env:GITHUB_ENV
-            Write-Host "CUDA Toolkit ready at $cudaDir"
-          } else {
-            Write-Warning "CUDA toolchain incomplete at $cudaDir (expected bin\nvcc.exe, include\crt\host_config.h, nvvm\bin\cicc.exe); build will keep the extracted fatbin."
-          }
-
-      - name: Rebuild CUDA tensor-core fatbin
-        id: cuda_rebuild
-        shell: pwsh
-        run: |
-          $cudaRoot = if ($env:CUDA_PATH) { $env:CUDA_PATH } else { "${{ steps.cuda_setup.outputs.CUDA_PATH }}" }
-          if ($cudaRoot -and (Test-Path (Join-Path $cudaRoot "bin\nvcc.exe")) -and (Test-Path (Join-Path $cudaRoot "nvvm\bin\cicc.exe"))) {
-            Write-Host "CUDA Toolkit found at $cudaRoot, rebuilding xefg_cuda_layers.fatbin from xefg_cuda_layers.cu..."
-            ./tools/GenerateXeFgCuda.ps1 -Output bin\Release\xefg_mfg_programs -CudaRoot $cudaRoot -Source src\MfgPort\Cuda -AllowUnpinnedNvcc
-            "rebuilt=true" >> $env:GITHUB_OUTPUT
-          } else {
-            Write-Host "::warning::CUDA Toolkit unavailable on runner; release will ship the extracted xefg_cuda_layers.fatbin without newly compiled compute_120 PTX."
-            "rebuilt=false" >> $env:GITHUB_OUTPUT
-          }
-
-      - name: Validate CUDA tensor-core fatbin
-        shell: pwsh
-        run: |
-          if ("${{ steps.cuda_rebuild.outputs.rebuilt }}" -eq "true") {
-            python tests/vulkan_runtime/check_layer_tables.py --fatbin bin/Release/xefg_mfg_programs/xefg_cuda_layers.fatbin --no-pin
-          } else {
-            python tests/vulkan_runtime/check_layer_tables.py --fatbin bin/Release/xefg_mfg_programs/xefg_cuda_layers.fatbin
-          }
-
-      - name: Build D3D12 WMMA compute shaders (DXC cs_6_6)
-        shell: pwsh
-        run: |
-          ./tools/GenerateXeFgWmma.ps1 -Output bin/Release/xefg_mfg_programs/wmma
-          python tools/CheckXeFgWmma.py bin/Release/xefg_mfg_programs/wmma
-          if ($LASTEXITCODE -ne 0) { throw "D3D12 WMMA shader validation failed" }
-
-      - name: Download DXC 1.10 (SM 6.10) for the LinAlg payload
-        id: dxc110
-        shell: pwsh
+      - name: Download its package
         env:
-          GH_TOKEN: ${{ github.token }}
+          ZIP: dlssg-to-xefg-${{ steps.build.outputs.number }}.zip
+          ARTIFACT: ${{ steps.build.outputs.artifact }}
+          SHA256: ${{ steps.build.outputs.sha256 }}
         run: |
-          $ErrorActionPreference = "Stop"
-          $headers = @{ "User-Agent" = "dlssg-to-xefg-ci" }
-          if ($env:GH_TOKEN) { $headers["Authorization"] = "Bearer $env:GH_TOKEN" }
-          $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/microsoft/DirectXShaderCompiler/releases?per_page=15" -Headers $headers
-          $rel = $releases | Where-Object { $_.tag_name -like "v1.10.2611*" } | Select-Object -First 1
-          if (-not $rel) { throw "DXC v1.10.2611 release not found" }
-          $asset = $rel.assets | Where-Object { $_.name -match "^dxc_.*\.zip$" -and $_.name -notmatch "arm64" } | Select-Object -First 1
-          if (-not $asset) { throw "No Windows x64 dxc zip in $($rel.tag_name)" }
-          $zip = Join-Path $env:RUNNER_TEMP "dxc110.zip"
-          $dir = Join-Path $env:RUNNER_TEMP "dxc110"
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -Headers $headers
-          Expand-Archive -Path $zip -DestinationPath $dir -Force
-          $exe = Get-ChildItem $dir -Recurse -Filter dxc.exe | Where-Object { $_.FullName -match "\\x64\\" } | Select-Object -First 1 -ExpandProperty FullName
-          if (-not $exe) { throw "dxc.exe not found in $($asset.name)" }
-          Write-Host "DXC $($rel.tag_name): $exe"
-          "exe=$exe" >> $env:GITHUB_OUTPUT
+          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT/zip" > "$ZIP"
+          echo "$SHA256  $ZIP" | sha256sum --check
 
-      - name: Build D3D12 native WMMA payload (AMD ext RDNA 4 + RDNA 3, LinAlg Wave64, LinAlg 16x32x8 NVIDIA)
-        shell: pwsh
+          # Build stamps the package with the first 12 digits of its commit
+          built=$(unzip -p "$ZIP" "custom/XeMFG XMX/dlssg/xefg_mfg_programs/build_id.txt")
+          if [ "$built" != "${SHA:0:12}" ]; then
+            echo "::error::The package is of commit $built, not of ${SHA:0:12}"
+            exit 1
+          fi
+
+      - name: Publish it
         env:
-          DXC110: ${{ steps.dxc110.outputs.exe }}
+          ZIP: dlssg-to-xefg-${{ steps.build.outputs.number }}.zip
+          NUMBER: ${{ steps.build.outputs.number }}
+          URL: ${{ steps.build.outputs.url }}
+          SHA256: ${{ steps.build.outputs.sha256 }}
         run: |
-          $wmma = "bin\Release\xefg_mfg_programs\wmma"
-          $dxc = $env:DXC110
-          if (-not $dxc) {
-            $dxc = (Get-Command dxc.exe -ErrorAction SilentlyContinue).Source
-            if (-not $dxc) {
-              $dxc = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter dxc.exe -ErrorAction SilentlyContinue |
-                Where-Object { $_.FullName -match "\\x64\\dxc\.exe$" } | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
-            }
-          }
-          if (-not $dxc) { throw "dxc.exe not found" }
-          $failed = @()
-          foreach ($b in @("amd_ext_rdna4", "amd_ext_rdna3")) {
-            try { ./tools/GenerateXeFgNativeWmma17.ps1 -Output $wmma -DxcPath $dxc -Backend $b } catch { Write-Warning "$($b): $($_.Exception.Message)"; $failed += $b }
-          }
-          if ($env:DXC110) {
-            try { ./tools/GenerateXeFgNativeWmma17.ps1 -Output $wmma -DxcPath $env:DXC110 -HlslIncludeDir $PWD -Backend linalg -LinAlgWaveSize 64 }
-            catch { Write-Warning "linalg: $($_.Exception.Message)"; $failed += "linalg" }
-            try { ./tools/GenerateXeFgNativeWmma17.ps1 -Output $wmma -DxcPath $env:DXC110 -HlslIncludeDir $PWD -Backend linalg_k32 }
-            catch { Write-Warning "linalg_k32: $($_.Exception.Message)"; $failed += "linalg_k32" }
-            try { ./tools/GenerateXeFgNativeWmma17.ps1 -Output $wmma -DxcPath $env:DXC110 -HlslIncludeDir $PWD -Backend linalg_k32_rtx50 }
-            catch { Write-Warning "linalg_k32_rtx50: $($_.Exception.Message)"; $failed += "linalg_k32_rtx50" }
-          } else {
-            Write-Warning "linalg skipped: DXC 1.10.2611 unavailable"; $failed += "linalg"; $failed += "linalg_k32"; $failed += "linalg_k32_rtx50"
-          }
-          foreach ($d in @(@{ Dir = "amd_ext"; Min = 18 }, @{ Dir = "amd_ext_rdna3"; Min = 18 }, @{ Dir = "linalg"; Min = 17 }, @{ Dir = "linalg_k32"; Min = 18 }, @{ Dir = "linalg_k32_rtx50"; Min = 18 })) {
-            $path = Join-Path $wmma $d.Dir
-            $n = (Get-ChildItem (Join-Path $path "*.dxil") -ErrorAction SilentlyContinue).Count
-            Write-Host "native payload $($d.Dir): $n .dxil"
-            if ($n -lt $d.Min) { if ($n -gt 0) { Remove-Item $path -Recurse -Force }; Write-Warning "incomplete $($d.Dir) ($n < $($d.Min))"; $failed += $d.Dir }
-          }
-          if ($failed.Count) { throw "native payload incomplete: $($failed -join ', ')" }
+          gh release create "build-$NUMBER" "$ZIP" --target "$SHA" --title "Build $NUMBER (${SHA:0:7})" --notes-file - << END | tee -a "$GITHUB_STEP_SUMMARY"
+          The package of [Build run $NUMBER]($URL): commit $SHA on $BRANCH, with the checks of that run.
 
-      - name: Vulkan models (optional when present in repository)
-        shell: pwsh
-        run: |
-          $target = "bin\Release\xefg_mfg_programs\vulkan"
-          $folder = "third_party\xefg_mfg_programs\vulkan"
-          $asi = "third_party\MFGUnlocker.asi"
+          Unzip it into OptiScaler's folder, the one with OptiScaler.ini and custom. README-VI.md in the zip has the steps in Vietnamese.
 
-          if (Test-Path (Join-Path $folder "programs.tsv")) {
-            New-Item -ItemType Directory -Path $target -Force | Out-Null
-            Copy-Item (Join-Path $folder "*") $target -Recurse -Force
-          } elseif (Test-Path $asi) {
-            python tools/ExtractXeFgVulkanPrograms.py $asi --output $target
-          }
-
-      - name: Build Vulkan cooperative-matrix shaders (required)
-        id: coopmat
-        shell: pwsh
-        run: |
-          ./tools/BuildXeFgCoopMat.ps1 -Output bin/Release/xefg_mfg_programs/vulkan/coopmat
-          "built=true" >> $env:GITHUB_OUTPUT
-
-      - name: Require cooperative-matrix build success
-        if: always()
-        shell: pwsh
-        run: |
-          if ("${{ steps.coopmat.outcome }}" -ne "success" -or "${{ steps.coopmat.outputs.built }}" -ne "true") {
-            throw "Required cooperative-matrix shader build failed or was skipped"
-          }
-
-      - name: Stamp xefg_mfg_programs build ID
-        shell: pwsh
-        run: |
-          $id = $env:GITHUB_SHA.Substring(0, 12)
-          New-Item -ItemType Directory -Path "bin\Release\xefg_mfg_programs" -Force | Out-Null
-          Set-Content -Path "bin\Release\xefg_mfg_programs\build_id.txt" -Value $id -NoNewline -Encoding ascii
-
-      - name: Package
-        shell: pwsh
-        run: |
-          $zip = Join-Path $PWD "dlssg-to-xefg-${{ github.run_number }}.zip"
-          $stage = Join-Path $PWD "staging"
-          $dlssg = Join-Path $stage "XeMFG XMX\dlssg"
-          $programs = Join-Path $dlssg "xefg_mfg_programs"
-          New-Item -ItemType Directory -Path $programs -Force | Out-Null
-
-          Copy-Item bin\Release\dlssg_to_xefg_intel_is_better.dll $dlssg
-          New-Item -ItemType Directory -Path (Join-Path $stage "plugins") -Force | Out-Null
-          Copy-Item bin\Release\dlssg_to_xefg_loader.asi (Join-Path $stage "plugins\dlssg_to_xefg_loader.asi")
-          Copy-Item bin\Release\xefg_mfg_programs\* $programs -Recurse
-
-          # The licenses a binary distribution has to carry: this project's, MFG-Unlocker's (its code is in the dll), MinHook's
-          Copy-Item LICENSE (Join-Path $dlssg "LICENSE")
-          Copy-Item NOTICE.md $dlssg
-          Copy-Item src\vulkan\LICENSE-MFG-Unlocker.txt $dlssg
-          Copy-Item third_party\minhook\LICENSE.txt (Join-Path $dlssg "LICENSE-MinHook.txt")
-
-          if (-not (Test-Path (Join-Path $programs "programs.tsv"))) { throw "The XeFG MFG program set was not generated" }
-          if (-not (Test-Path (Join-Path $programs "LICENSE"))) { throw "The XeFG MFG program LICENSE is missing" }
-          if (-not (Test-Path (Join-Path $programs "xefg_cuda_layers.fatbin"))) { throw "The XeFG tensor-core fatbin was not generated" }
-
-          python tools/CheckXeFgWmma.py (Join-Path $programs "wmma")
-          if ($LASTEXITCODE -ne 0) { throw "Staged D3D12 WMMA payload is invalid" }
-          python tools/CheckXeFgCoopMat.py (Join-Path $programs "vulkan/coopmat")
-          if ($LASTEXITCODE -ne 0) { throw "Staged cooperative-matrix payload is invalid" }
-
-          Add-Type -AssemblyName System.IO.Compression
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $archive = [System.IO.Compression.ZipFile]::Open($zip, [System.IO.Compression.ZipArchiveMode]::Create)
-          try {
-            foreach ($folder in "XeMFG XMX", "plugins") {
-              Get-ChildItem -Path (Join-Path $stage $folder) -Recurse -File | ForEach-Object {
-                # Use forward slashes so the zip extracts correctly on all platforms.
-                $entryName = $_.FullName.Substring($stage.Length + 1).Replace("\", "/")
-                [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $_.FullName, $entryName) | Out-Null
-              }
-            }
-          } finally {
-            $archive.Dispose()
-          }
-          "ZIP=$zip" >> $env:GITHUB_ENV
-
-      - name: Release
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $sha = "${{ github.sha }}".Substring(0, 7)
-          gh release create "build-${{ github.run_number }}" $env:ZIP `
-            --target "${{ github.sha }}" `
-            --title "Build ${{ github.run_number }} ($sha)" `
-            --notes "Built from $sha. Vulkan runtime, CUDA sm_120 Tensor Cores, and AMD WMMA INT8 (D3D12 cs_6_6 & Vulkan VK_KHR_cooperative_matrix) built in (Khronos Vulkan headers ${{ steps.vulkan.outputs.version }})."
+          SHA-256 of the zip: $SHA256
+          END

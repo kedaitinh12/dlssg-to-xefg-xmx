@@ -1,6 +1,6 @@
 # Builds the dll on every push and pull request, checks that it exports what the sources declare, runs the tests that need no
-# Windows and keeps the result as a workflow artifact laid out like a release (custom\XeMFG XMX\dlssg\... plus plugins\...). Releases are still
-# published by hand with release.yml.
+# Windows and keeps the result as a workflow artifact (custom\XeMFG XMX\dlssg\... plus plugins\...). release.yml, started by hand,
+# publishes that artifact as it is.
 #
 # The dll has the Vulkan runtime built in (src/vulkan: MFG-Unlocker's D3D12-on-Vulkan layer and the hooks that prepare a
 # game's VkDevice for it), so the build clones the Khronos Vulkan headers (.github/actions/vulkan-headers) and fails when

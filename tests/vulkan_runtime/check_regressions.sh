@@ -193,13 +193,12 @@ wr = Path("$root/src/MfgPort/Wmma/wmma_route.cpp").read_text()
 hl = Path("$root/src/MfgPort/Wmma/xefg_linalg_layers.hlsl").read_text()
 ps = Path("$root/tools/GenerateXeFgNativeWmma17.ps1").read_text()
 by = Path("$root/.github/workflows/build.yml").read_text()
-ry = Path("$root/.github/workflows/release.yml").read_text()
 
 assert "0x2B80u" in vp and "0x2BFFu" in vp and "SelectNvidiaLinAlgProfile" in vp, "VulkanPolicy.h missing GB202 profile selector"
 assert "XEFG_NVIDIA_LINALG_PROFILE" in wr and "SelectNvidiaLinAlgProfile" in wr, "wmma_route.cpp missing profile selection"
 assert "LINALG_K32_PROFILE" in hl, "xefg_linalg_layers.hlsl missing LINALG_K32_PROFILE"
 assert "linalg_k32_rtx50" in ps and "LINALG_K32_PROFILE=50" in ps, "GenerateXeFgNativeWmma17.ps1 missing linalg_k32_rtx50"
-assert "linalg_k32_rtx50" in by and "linalg_k32_rtx50" in ry, "Workflows missing linalg_k32_rtx50 payload build"
+assert "linalg_k32_rtx50" in by, "build.yml missing linalg_k32_rtx50 payload build"
 PY
 
 # Ensure v17r92 GPU profiler is wired into Vkd3dInterop with non-blocking availability readback and api=vkd3d_interop log.
@@ -831,10 +830,9 @@ assert "src" + chr(92) + "HudShaderCache.h" in vcx_text
 assert chr(36) + "(ProjectDir)obj" + chr(92) + "generated" in vcx_text
 assert "XefgRequirePrecompiledHud" in vcx_text and "XEFG_REQUIRE_PRECOMPILED_HUD=1" in vcx_text
 assert "XEFG_REQUIRE_PRECOMPILED_HUD" in hsc_h and "#    error" in hsc_h
-for _wf in (".github/workflows/build.yml", ".github/workflows/release.yml"):
-    _wft = Path("$root/" + _wf).read_text()
-    assert "python tools/BuildHudShaders.py" in _wft, f"{_wf} missing BuildHudShaders.py step"
-    assert '"-p:XefgRequirePrecompiledHud=1"' in _wft, f"{_wf} missing XefgRequirePrecompiledHud=1"
+_wft = Path("$root/.github/workflows/build.yml").read_text()
+assert "python tools/BuildHudShaders.py" in _wft, "build.yml missing BuildHudShaders.py step"
+assert '"-p:XefgRequirePrecompiledHud=1"' in _wft, "build.yml missing XefgRequirePrecompiledHud=1"
 hud_cpp = Path("$root/src/HudTierPass.cpp").read_text()
 bs = chr(92)
 assert f'hud_shaders {{{{{bs}"precompiled{bs}":{{}},{bs}"fallback{bs}":{{}}}}}}' in hud_cpp
@@ -1586,6 +1584,17 @@ for what in ("--require-d3d12-optical", "--require-warp-variants-dxil", "--requi
     assert what in packed, f"CI: the package has to be checked with {what}"
 for name in ("Verify W1b", "Verify W16", "Verify W1d", "Verify DX12 ColumnSplat", "Verify DX12 Tier 4"):
     assert "xefg_mfg_programs\\delta_fg" in steps[at(name)] and "tested here" in steps[at(name)], f"CI: {name} has to compare with the package"
+
+# 12.5d A release is the artifact of a green Build run. It doesn't build a package of its own, which would miss what build.yml adds later
+release = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
+for word in ("msbuild", "dxc", "actions/checkout", "Copy-Item", "Compress-Archive"):
+    assert word not in release, f"release.yml: {word}: it has to publish Build's artifact, not a package of its own"
+for word in ("actions/workflows/build.yml/runs", 'branch="$BRANCH"', 'head_sha="$SHA"', '.conclusion == "success"', "sha256sum --check", '--target "$SHA"'):
+    assert word in release, f"release.yml: {word} is missing"
+staged = steps[at("Stage")]
+assert "staging\\custom\\XeMFG XMX\\dlssg" in staged and '"custom/XeMFG XMX/dlssg/xefg_mfg_programs/build_id.txt"' in release, "release.yml looks for the build's stamp where Stage doesn't put it"
+assert re.search(r"name: dlssg-to-xefg-\$\{\{ github\.run_number \}\}\n\s+path: staging\n", (root / ".github/workflows/build.yml").read_text(encoding="utf-8")), "build.yml: the package's name changed, release.yml asks for dlssg-to-xefg-<run number>"
+assert 'name="dlssg-to-xefg-$number"' in release, "release.yml asks for another artifact than build.yml's package"
 
 # 12.6 windows.h defines near and far away: no member or variable of the code can have those names
 for f in (root / "src/MfgPort").glob("OpticalD3d12*"):

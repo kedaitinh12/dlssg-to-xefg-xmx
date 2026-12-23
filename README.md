@@ -238,7 +238,8 @@ GitHub Actions builds it too. `build.yml` runs on every push and pull request: i
 (`tools/CheckExports.py`, the OptiScaler plugin entries `OptiPluginInit` and `InitializeASI` among them) and keeps
 `XeMFG XMX\dlssg\...` as a workflow artifact, with the licenses a binary has to carry. Three Linux jobs run the tests of the
 Vulkan provider, the Vulkan runtime's decisions and syntax (and those of `tools/CheckXeFgBuild.py`, `tests/xefg_build`), and the
-models reader. `release.yml` still publishes a release by hand, built the same way.
+models reader. `release.yml`, started by hand on a branch, publishes the package of the branch's last commit: the artifact of its
+green `build.yml` run as it is. It builds nothing itself.
 
 The ported XeSS MFG programs are not committed, and no MFG-Unlocker checkout or submodule is needed: the build
 downloads its pinned v1.7.0 release dll, extracts the program set and the validated tensor-core fatbin into
