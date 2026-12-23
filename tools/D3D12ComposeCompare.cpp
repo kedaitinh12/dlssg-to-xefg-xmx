@@ -1850,9 +1850,9 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
         list->SetComputeRootDescriptorTable(3, views.At(vMv + UINT(m)));
         list->SetComputeRootDescriptorTable(4, views.At(vDep));
         list->SetComputeRootConstantBufferView(6, upVa + 1024u + 256u * p);
-        const ComPtr<ID3D12Resource>* roots[14] = { &map0, &map1, &bCols[m], &k.mask[last], &k.mask[now], &k.stamps, &k.lists, &k.stats,
-            &k.wide[last], &k.wide[now], &k.ways[last], &k.ways[now], &k.layer[last], &k.layer[now] };
-        for (UINT i = 0; i < 14; ++i) list->SetComputeRootUnorderedAccessView(7 + i, va(*roots[i]));
+        ID3D12Resource* roots[14] = { map0.Get(), map1.Get(), bCols[m].Get(), k.mask[last].Get(), k.mask[now].Get(), k.stamps.Get(), k.lists.Get(), k.stats.Get(),
+            k.wide[last].Get(), k.wide[now].Get(), k.ways[last].Get(), k.ways[now].Get(), k.layer[last].Get(), k.layer[now].Get() };
+        for (UINT i = 0; i < 14; ++i) list->SetComputeRootUnorderedAccessView(7 + i, roots[i]->GetGPUVirtualAddress());
         list->SetComputeRootShaderResourceView(21, va(dummyRead));
         auto readLists = [&](D3D12_RESOURCE_STATES from) {
             to(k.lists.Get(), from, kArgs);
@@ -1906,8 +1906,8 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
         const UINT a = vFrame + p, b = a + 1u, at[13] = { vNet, v18, vOut + output, vNet, vNet, vNet, a, b, vFlow[m], a, b, vMv + UINT(m), vNoise - 4u };
         for (UINT t = 0; t < 13; ++t) list->SetComputeRootDescriptorTable(t, views.At(at[t]));
         list->SetComputeRootConstantBufferView(13, upVa + 256);
-        const ComPtr<ID3D12Resource>* roots[8] = { &map0, &map1, &bCols[m], &k.mask[now], &dummy, &k.wide[now], &k.layer[last], &k.layer[now] };
-        for (UINT i = 0; i < 8; ++i) list->SetComputeRootUnorderedAccessView(14 + i, va(*roots[i]));
+        ID3D12Resource* roots[8] = { map0.Get(), map1.Get(), bCols[m].Get(), k.mask[now].Get(), dummy.Get(), k.wide[now].Get(), k.layer[last].Get(), k.layer[now].Get() };
+        for (UINT i = 0; i < 8; ++i) list->SetComputeRootUnorderedAccessView(14 + i, roots[i]->GetGPUVirtualAddress());
         auto draw = [&](const ComPtr<ID3D12PipelineState>& pso, const ComPtr<ID3D12Resource>& lists, UINT64 header) {
             list->SetComputeRootShaderResourceView(22, va(lists));
             list->SetPipelineState(pso.Get());
@@ -2049,15 +2049,16 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
         before == AsWords(ctx.ReadbackBuffer(kept[0].layer[(pairs - 1u) & 1u].Get(), OpticalD3d12Policy::HudLayerBytes(W, H), kWrite));
 
     uint64_t past = 0;
-    auto check = [&](const ComPtr<ID3D12Resource>& r) {
-        const auto v = AsWords(ctx.ReadbackBuffer(r.Get(), r->GetDesc().Width, kWrite));
+    auto check = [&](ID3D12Resource* r) {
+        const auto v = AsWords(ctx.ReadbackBuffer(r, r->GetDesc().Width, kWrite));
         for (size_t i = v.size() - Guard; i < v.size(); ++i) past += v[i] != kGuardSentinel;
     };
-    check(map0); check(map1);
+    check(map0.Get());
+    check(map1.Get());
     for (auto& k : kept)
     {
-        for (const auto* r : { &k.lists, &k.stamps, &k.stats }) check(*r);
-        for (int i = 0; i < 2; ++i) for (const auto* r : { &k.mask[i], &k.wide[i], &k.ways[i], &k.layer[i] }) check(*r);
+        for (auto* r : { k.lists.Get(), k.stamps.Get(), k.stats.Get() }) check(r);
+        for (int i = 0; i < 2; ++i) for (auto* r : { k.mask[i].Get(), k.wide[i].Get(), k.ways[i].Get(), k.layer[i].Get() }) check(r);
     }
     debug += DrainDebugErrors(ctx.infoQueue.Get());
 
