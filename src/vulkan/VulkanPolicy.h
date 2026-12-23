@@ -5816,4 +5816,26 @@ namespace VulkanPolicy
 		return DeltaWarpUiLabel(warpActive);
 	}
 
+	// A driver that refuses a compute pipeline is asked once more without its optimizer. Intel's Windows driver answered VK_ERROR_UNKNOWN
+	// on Arc A-series GPUs for shaders that it then made that way: Longshot found it (gpu/vk/vk_draw.cpp, GPL-3.0-or-later). For the
+	// pipelines nothing else can stand in for. Out of memory and a lost device stay what they are
+	inline constexpr bool WorthWithoutOptimizer(int32_t result) noexcept
+	{
+		return result == -13 || result == -3; // VK_ERROR_UNKNOWN, VK_ERROR_INITIALIZATION_FAILED
+	}
+
+	inline constexpr uint32_t kPipelineWithoutOptimizer = 0x1u; // VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT
+
+	template <class Create, class Device, class Cache, class Info, class Pipeline>
+	auto CreateComputePipeline(Create create, Device device, Cache cache, Info info, Pipeline* pipeline)
+	{
+		const auto result = create(device, cache, 1u, &info, nullptr, pipeline);
+		if (!WorthWithoutOptimizer(static_cast<int32_t>(result)) || (info.flags & kPipelineWithoutOptimizer) != 0u)
+			return result;
+		info.flags |= kPipelineWithoutOptimizer;
+		*pipeline = Pipeline{};
+		const auto second = create(device, cache, 1u, &info, nullptr, pipeline);
+		return static_cast<int32_t>(second) == 0 ? second : result;
+	}
+
 } // namespace VulkanPolicy

@@ -421,12 +421,15 @@ Step Front::Next(const Picture& picture, uint64_t taken) noexcept
 		return Step::Open;
 	}
 
+	int64_t held = 0;
 	if (covered)
 	{
 		const int64_t at = limiter.Next(now, block->minimumInterval.load(std::memory_order_acquire));
 		if (at > now)
 			WaitUntil(at);
+		held = (std::max)(at - now, int64_t{ 0 });
 	}
+	block->held.store(held, std::memory_order_relaxed);
 
 	// The slot is written again only when the host is done with what was in it
 	const uint64_t next = block->picture.load(std::memory_order_acquire) + 1u;

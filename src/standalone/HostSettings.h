@@ -11,11 +11,18 @@ namespace xemfg_standalone
 
 inline constexpr uint32_t kMaxMultiplier = 6u;
 
+enum class Scaler : uint32_t
+{
+	Fsr1 = 0,
+	Mako = 1, // one pass instead of two, and the only one for half floats
+};
+
 struct HostSettings
 {
-	uint32_t multiplier = 2u;   // frames shown per picture of the game, 1: off
+	uint32_t multiplier = 2u;   // frames shown per picture of the game, 1: off, 0: as many as fit (AutoMultiplier)
 	bool limitToDisplay = true; // keep the game slow enough for the display to show every frame
-	bool upscale = true;        // fill the window with FSR 1 when the game draws fewer pixels than it has
+	bool upscale = true;        // fill the window when the game draws fewer pixels than it has
+	Scaler scaler = Scaler::Fsr1;
 	int sharpness = 30;         // 0 to 100, after upscaling
 	bool vsync = false;
 	uint32_t toggleKey = 0x23u; // End: generated frames on and off
@@ -24,7 +31,9 @@ struct HostSettings
 
 inline HostSettings Clamped(HostSettings s) noexcept
 {
-	s.multiplier = std::clamp(s.multiplier, 1u, kMaxMultiplier);
+	s.multiplier = (std::min)(s.multiplier, kMaxMultiplier);
+	if (s.scaler != Scaler::Mako)
+		s.scaler = Scaler::Fsr1;
 	s.sharpness = std::clamp(s.sharpness, 0, 100);
 	if (s.toggleKey > 0xFEu)
 		s.toggleKey = 0u;

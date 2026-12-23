@@ -41,6 +41,7 @@
 #include "XemfgShowPs.h"
 #include "XemfgShowEasuPs.h"
 #include "XemfgShowRcasPs.h"
+#include "XemfgShowMakoPs.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -123,6 +124,7 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.multiplier = static_cast<uint32_t>((std::max)(number(L"Multiplier", static_cast<int>(s.multiplier)), 0));
 	s.limitToDisplay = number(L"LimitToDisplay", s.limitToDisplay) != 0;
 	s.upscale = number(L"Upscale", s.upscale) != 0;
+	s.scaler = static_cast<Scaler>((std::max)(number(L"Scaler", 0), 0));
 	s.sharpness = number(L"Sharpness", s.sharpness);
 	s.vsync = number(L"VSync", s.vsync) != 0;
 	s.toggleKey = static_cast<uint32_t>((std::max)(number(L"ToggleKey", static_cast<int>(s.toggleKey)), 0));
@@ -141,7 +143,7 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 		return WritePrivateProfileStringW(L"Standalone", key, text, ini) != FALSE;
 	};
 	return number(L"Multiplier", off ? 1 : static_cast<int>(s.multiplier)) && number(L"LimitToDisplay", s.limitToDisplay) &&
-		number(L"Upscale", s.upscale) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync);
+		number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync);
 }
 
 double RefreshRate(HWND window) noexcept
@@ -215,14 +217,15 @@ public:
 	{
 		settings = ReadSettings(start.ini);
 		block.hostPid = GetCurrentProcessId();
-		on = settings.multiplier > 1u;
+		on = settings.multiplier != 1u;
 		if (!on)
 			settings.multiplier = 2u; // what the key turns on
 		saved = settings;
 		savedOn = on;
 		working = on;
-		Say("info", "host: %ux, limit to display %d, upscale %d (sharpness %d), keys 0x%02X and 0x%02X (menu)", on ? settings.multiplier : 1u,
-			settings.limitToDisplay, settings.upscale, settings.sharpness, settings.toggleKey, settings.menuKey);
+		Say("info", "host: %ux%s, limit to display %d, upscale %d (scaler %u, sharpness %d), keys 0x%02X and 0x%02X (menu)", on ? settings.multiplier : 1u,
+			settings.multiplier == 0u ? " (automatic)" : "", settings.limitToDisplay, settings.upscale, static_cast<unsigned>(settings.scaler), settings.sharpness,
+			settings.toggleKey, settings.menuKey);
 		SetState(working ? HostState::Starting : HostState::Passing);
 		Follow();
 
@@ -266,6 +269,7 @@ private:
 		ComPtr<ID3D12CommandAllocator> allocators[kMaxMultiplier];
 		uint64_t done[kMaxMultiplier]{}; // of the work fence, for each frame in the order they're shown
 		uint32_t frames = 0u;            // the picture is the last of them
+		uint32_t timed = 0u;             // the multiplier it was made with, once the graphics card's time for it can be read. 0: not timed
 		int64_t at = 0;
 		uint64_t number = 0u;
 		bool busy = false; // waiting to be shown, or being shown
@@ -356,11 +360,11 @@ private:
 	// What the keys and the menu ask for. The menu is drawn over the frames, so they're shown while it is open, generated or not
 	void Follow() noexcept
 	{
-		const uint32_t wanted = on ? Settings().multiplier : 1u;
+		const uint32_t asked = Settings().multiplier, wanted = !on ? 1u : asked == 0u ? automatic.Current() : asked;
 		if (wanted != multiplier)
 		{
 			if (multiplier != 0u)
-				Say("info", "host: %ux", wanted);
+				Say("info", "host: %ux%s", wanted, on && asked == 0u ? " (automatic)" : "");
 			multiplier = wanted;
 			block.multiplier.store(wanted, std::memory_order_release);
 			limitStale = restart = true; // the generator hasn't seen the last pictures, or makes another number of frames
@@ -448,6 +452,7 @@ private:
 		showList->Close();
 		if (!MakePipelines())
 			return false;
+		MakeTimers();
 		if (!flow.Init(device.Get()))
 		{
 			Say("error", "host: optical flow: %s", flow.Error().c_str());
@@ -516,6 +521,41 @@ private:
 		return true;
 	}
 
+	// How long the graphics card is busy with a group, for the automatic multiplier. It goes without if there is no such thing
+	void MakeTimers() noexcept
+	{
+		D3D12_QUERY_HEAP_DESC q{};
+		q.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+		q.Count = kGroups * 2u;
+		D3D12_HEAP_PROPERTIES heap{};
+		heap.Type = D3D12_HEAP_TYPE_READBACK;
+		D3D12_RESOURCE_DESC d{};
+		d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+		d.Width = kGroups * 2u * sizeof(uint64_t);
+		d.Height = d.DepthOrArraySize = d.MipLevels = 1;
+		d.SampleDesc.Count = 1;
+		d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+		if (FAILED(workQueue->GetTimestampFrequency(&timesPerSecond)) || timesPerSecond == 0u || FAILED(device->CreateQueryHeap(&q, IID_PPV_ARGS(&timers))) ||
+			FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&times))))
+			timers.Reset();
+	}
+
+	// Of a group that has been shown, so the graphics card is through with it. 0: not known
+	double WorkMs(Group& g) noexcept
+	{
+		if (!timers || g.timed == 0u)
+			return 0.0;
+		const size_t at = static_cast<size_t>(&g - groups.data()) * 2u;
+		const D3D12_RANGE range{ at * sizeof(uint64_t), (at + 2u) * sizeof(uint64_t) }, nothing{};
+		void* data = nullptr;
+		if (FAILED(times->Map(0, &range, &data)))
+			return 0.0;
+		uint64_t t[2]{};
+		std::memcpy(t, static_cast<const uint64_t*>(data) + at, sizeof(t));
+		times->Unmap(0, &nothing);
+		return t[1] > t[0] ? static_cast<double>(t[1] - t[0]) * 1000.0 / static_cast<double>(timesPerSecond) : 0.0;
+	}
+
 	bool MakeDrawPipelines(DXGI_FORMAT format) noexcept
 	{
 		if (drawFormat == format)
@@ -539,7 +579,7 @@ private:
 			return SUCCEEDED(hr = device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&out)));
 		};
 		if (!draw(g_XemfgShowPs, sizeof(g_XemfgShowPs), copyPso) || !draw(g_XemfgShowEasuPs, sizeof(g_XemfgShowEasuPs), easuPso) ||
-			!draw(g_XemfgShowRcasPs, sizeof(g_XemfgShowRcasPs), rcasPso))
+			!draw(g_XemfgShowRcasPs, sizeof(g_XemfgShowRcasPs), rcasPso) || !draw(g_XemfgShowMakoPs, sizeof(g_XemfgShowMakoPs), makoPso))
 			return Fail(Reason::NoDevice, hr, "a graphics pipeline");
 		drawFormat = format;
 		return true;
@@ -807,6 +847,14 @@ private:
 			}
 		}
 		const bool first = restart || pictures == 0u;
+		const double sinceLast = lastAt != 0 && at > lastAt ? static_cast<double>(at - lastAt) * 1000.0 / static_cast<double>(TicksPerSecond()) : 0.0;
+		const bool alone = hitch.Is(sinceLast);
+		if (alone)
+			hitches.fetch_add(1u, std::memory_order_relaxed);
+		if (g.timed == multiplier && multiplier > 1u && Settings().multiplier == 0u) // of the last time these textures were used
+			automatic.Next(sinceLast, static_cast<double>(block.held.load(std::memory_order_relaxed)) * 1000.0 / static_cast<double>(TicksPerSecond()), WorkMs(g),
+				refreshHz, Settings().limitToDisplay);
+		g.timed = 0u;
 
 		// The picture out of its slot, which is free again when this is done
 		if (!Begin(g, 0u))
@@ -814,6 +862,8 @@ private:
 			Fail(Reason::DeviceLost, device->GetDeviceRemovedReason(), "a command list");
 			return;
 		}
+		if (timers)
+			workList->EndQuery(timers.Get(), D3D12_QUERY_TYPE_TIMESTAMP, static_cast<UINT>(&g - groups.data()) * 2u);
 		D3D12_RESOURCE_BARRIER b[2] = { Transition(g.picture.Get(), kCommon, kWrite), Transition(slots[slot].Get(), kCommon, kRead) };
 		workList->ResourceBarrier(2, b);
 		const uint32_t take[4] = { width, height, bottomUp ? 1u : 0u, 0u };
@@ -829,7 +879,7 @@ private:
 			g.done[0] = ExecuteWork();
 			workQueue->Signal(takenFence.Get(), number);
 		}
-		else if (!Make(g, number, first, frames))
+		else if (!Make(g, number, first, alone, frames))
 			return;
 		g.frames = frames;
 		g.at = at;
@@ -845,9 +895,9 @@ private:
 		Measure(at);
 	}
 
-	// The frames from the picture before to this one, behind it in the open list. frames: how many the group has, 1 when there is nothing
-	// between the two. False: off for this session
-	bool Make(Group& g, uint64_t number, bool first, uint32_t& frames) noexcept
+	// The frames from the picture before to this one, behind it in the open list. alone: the generator sees the picture, but nothing is shown
+	// between the two. frames: how many the group has, 1 when there is nothing between them. False: off for this session
+	bool Make(Group& g, uint64_t number, bool first, bool alone, uint32_t& frames) noexcept
 	{
 		if (first)
 			flow.Reset();
@@ -874,7 +924,8 @@ private:
 
 		// Each frame has a list of its own, so the first can be shown while the others are made
 		uint32_t made = 0u;
-		for (uint32_t i = 1u; i < multiplier; ++i)
+		const uint32_t end = alone ? 2u : multiplier;
+		for (uint32_t i = 1u; i < end; ++i)
 		{
 			if (i > 1u && !Begin(g, i - 1u))
 			{
@@ -887,10 +938,17 @@ private:
 			const bool ok = generator->Make(workList.Get(), in, frame, i, multiplier - 1u);
 			b = Transition(frame, kWrite, kCommon);
 			workList->ResourceBarrier(1, &b);
-			if (i + 1u == multiplier || !ok)
+			if (i + 1u == end || !ok)
 			{
 				b = Transition(g.picture.Get(), kRead, kCommon);
 				workList->ResourceBarrier(1, &b);
+				if (timers)
+				{
+					const UINT at = static_cast<UINT>(&g - groups.data()) * 2u;
+					workList->EndQuery(timers.Get(), D3D12_QUERY_TYPE_TIMESTAMP, at + 1u);
+					workList->ResolveQueryData(timers.Get(), D3D12_QUERY_TYPE_TIMESTAMP, at, 2u, times.Get(), at * sizeof(uint64_t));
+					g.timed = ok && !first && !alone ? multiplier : 0u;
+				}
 			}
 			workList->Close();
 			g.done[i - 1u] = ExecuteWork();
@@ -908,7 +966,7 @@ private:
 		}
 
 		// After a cut or a pause there is nothing between the pictures: the newer one stands alone
-		if (first || !valid || made + 1u != multiplier)
+		if (first || alone || !valid || made + 1u != multiplier)
 			g.done[0] = workDone;
 		else
 		{
@@ -937,7 +995,8 @@ private:
 		if ((pictures & 63u) != 1u && !limitStale)
 			return;
 		limitStale = false;
-		block.minimumInterval.store(Settings().limitToDisplay && multiplier > 1u ? MinimumInterval(RefreshRate(Window()), multiplier, TicksPerSecond()) : 0,
+		refreshHz = RefreshRate(Window());
+		block.minimumInterval.store(Settings().limitToDisplay && multiplier > 1u ? MinimumInterval(refreshHz, multiplier, TicksPerSecond()) : 0,
 			std::memory_order_release);
 	}
 
@@ -993,11 +1052,11 @@ private:
 		return MakeTargets();
 	}
 
-	// The window's size when FSR 1 fills it, else the picture's, which the compositor stretches
+	// The window's size when it is filled here, else the picture's, which the compositor stretches
 	void WantedSurface(uint32_t& w, uint32_t& h) const noexcept
 	{
 		const uint32_t cw = block.clientWidth.load(std::memory_order_acquire), ch = block.clientHeight.load(std::memory_order_acquire);
-		const bool larger = Settings().upscale && workFormat != DXGI_FORMAT_R16G16B16A16_FLOAT && cw >= width && ch >= height && cw <= width * 4u && ch <= height * 4u;
+		const bool larger = Settings().upscale && cw >= width && ch >= height && cw <= width * 4u && ch <= height * 4u;
 		w = larger ? cw : width;
 		h = larger ? ch : height;
 	}
@@ -1184,6 +1243,16 @@ private:
 			b[1] = Transition(frame, D3D12_RESOURCE_STATE_COPY_SOURCE, kCommon);
 			showList->ResourceBarrier(2, b);
 		}
+		else if (now.scaler == Scaler::Mako || workFormat == DXGI_FORMAT_R16G16B16A16_FLOAT) // FSR 1 is made for values from 0 to 1
+		{
+			D3D12_RESOURCE_BARRIER b[2] = { Transition(frame, kCommon, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
+				Transition(back, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET) };
+			showList->ResourceBarrier(2, b);
+			DrawPass(makoPso.Get(), frame, index, turn * 2u, now.sharpness);
+			std::swap(b[0].Transition.StateBefore, b[0].Transition.StateAfter);
+			std::swap(b[1].Transition.StateBefore, b[1].Transition.StateAfter);
+			showList->ResourceBarrier(2, b);
+		}
 		else
 		{
 			D3D12_RESOURCE_BARRIER b[2] = { Transition(frame, kCommon, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
@@ -1239,7 +1308,8 @@ private:
 			float easu[16];
 			float rcas[4];
 			float toShare[2];
-			float unused[2];
+			float mako;
+			uint32_t halfFloats;
 		} c{};
 		static_assert(sizeof(Constants) == 96u);
 		const float iw = static_cast<float>(width), ih = static_cast<float>(height), ow = static_cast<float>(surfaceWidth), oh = static_cast<float>(surfaceHeight);
@@ -1250,6 +1320,8 @@ private:
 		c.rcas[0] = std::exp2f(-2.0f * (1.0f - static_cast<float>(sharpness) / 100.0f));
 		c.toShare[0] = 1.0f / ow;
 		c.toShare[1] = 1.0f / oh;
+		c.mako = static_cast<float>(sharpness) / 100.0f;
+		c.halfFloats = workFormat == DXGI_FORMAT_R16G16B16A16_FLOAT ? 1u : 0u;
 
 		D3D12_CPU_DESCRIPTOR_HANDLE rtv = targetHeap->GetCPUDescriptorHandleForHeapStart();
 		rtv.ptr += static_cast<SIZE_T>(target) * targetSize;
@@ -1291,8 +1363,8 @@ private:
 		if (record)
 			std::fclose(record);
 		record = nullptr;
-		Say("info", "host: stopped after %llu frames (%llu generated), GPU idle %d", static_cast<unsigned long long>(block.shown.load()),
-			static_cast<unsigned long long>(block.generated.load()), idle ? 1 : 0);
+		Say("info", "host: stopped after %llu frames (%llu generated, %u hitches), GPU idle %d", static_cast<unsigned long long>(block.shown.load()),
+			static_cast<unsigned long long>(block.generated.load()), hitches.load(), idle ? 1 : 0);
 		for (HANDLE* e : { &workEvent, &slotEvent, &showEvent, &frameEvent })
 		{
 			if (*e)
@@ -1327,7 +1399,10 @@ private:
 	ComPtr<ID3D12GraphicsCommandList> workList, showList;
 	ComPtr<ID3D12CommandAllocator> showAllocators[4];
 	ComPtr<ID3D12RootSignature> computeRoot, drawRoot;
-	ComPtr<ID3D12PipelineState> takePso, motionPso, copyPso, easuPso, rcasPso;
+	ComPtr<ID3D12PipelineState> takePso, motionPso, copyPso, easuPso, rcasPso, makoPso;
+	ComPtr<ID3D12QueryHeap> timers;
+	ComPtr<ID3D12Resource> times;
+	uint64_t timesPerSecond = 0u;
 	DXGI_FORMAT drawFormat = DXGI_FORMAT_UNKNOWN;
 	ComPtr<ID3D12DescriptorHeap> workHeap, showHeap, targetHeap, clearHeap;
 	uint32_t viewSize = 0u, targetSize = 0u, workCursor = 0u;
@@ -1351,6 +1426,10 @@ private:
 	std::atomic<bool> quitShowing{ false };
 	std::thread showing;
 
+	Hitch hitch;
+	AutoMultiplier automatic;
+	std::atomic<uint32_t> hitches{ 0u };
+	double refreshHz = 0.0;
 	int64_t lastAt = 0, lastShown = 0;
 	double gameMs = 0.0, shownMs = 0.0, uneven = 0.0;
 	bool recordChecked = false;

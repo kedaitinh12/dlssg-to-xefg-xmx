@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// A frame onto the surface that is shown. Three ways, by EASU and RCAS: as it is (or bilinear), scaled up with FSR 1's EASU, sharpened
-// with its RCAS. third_party/fsr1 has AMD's FSR 1 (MIT).
+// A frame onto the surface that is shown. Four ways, by EASU, RCAS and MAKO: as it is (or bilinear), scaled up with FSR 1's EASU, sharpened
+// with its RCAS, or scaled up by MAKO in one pass. third_party/fsr1 has AMD's FSR 1 (MIT).
 Texture2D<float4> Frame : register(t0);
 SamplerState Linear : register(s0);
 cbuffer Constants : register(b0)
@@ -8,7 +8,8 @@ cbuffer Constants : register(b0)
     uint4 easu0, easu1, easu2, easu3;
     uint4 rcas;
     float2 toShare; // 1 / the size of what is drawn to
-    float2 unused;
+    float sharpness; // MAKO's, 0 to 1
+    uint halfFloats;
 };
 
 struct Pixel
@@ -54,6 +55,9 @@ float4 PSMain(Pixel p) : SV_Target
     FsrRcasF(c.r, c.g, c.b, AU2(p.position.xy), rcas);
     return float4(c, 1.0);
 }
+#elif defined(MAKO)
+#include "Mako.hlsli"
+float4 PSMain(Pixel p) : SV_Target { return float4(Mako(p.position.xy), 1.0); }
 #else
 float4 PSMain(Pixel p) : SV_Target
 {

@@ -2658,7 +2658,7 @@ bool Device::CreateOpticalPipeline(const Program& prog, PipelineState::OpticalPi
     VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     info.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main"};
     info.layout = out.layout;
-    const VkResult res = vk_.vkCreateComputePipelines(device_, basePipelineCache_, 1, &info, nullptr, &out.pipeline);
+    const VkResult res = VulkanPolicy::CreateComputePipeline(vk_.vkCreateComputePipelines, device_, basePipelineCache_, info, &out.pipeline);
     vk_.vkDestroyShaderModule(device_, mod, nullptr);
     if (res != VK_SUCCESS) {
         vk_.vkDestroyPipelineLayout(device_, out.layout, nullptr);

@@ -227,9 +227,15 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on) noexcept
 
 	ImGui::SeparatorText("Frame generation");
 	ImGui::Checkbox("Generated frames", &on);
-	int multiplier = static_cast<int>(s.multiplier);
-	if (ImGui::SliderInt("Multiplier", &multiplier, 2, static_cast<int>(kMaxMultiplier), "%dx", ImGuiSliderFlags_AlwaysClamp))
+	bool automatic = s.multiplier == 0u;
+	int multiplier = static_cast<int>(automatic ? (std::max)(block.multiplier.load(std::memory_order_relaxed), 2u) : s.multiplier);
+	if (ImGui::Checkbox("Automatic multiplier", &automatic))
+		s.multiplier = automatic ? 0u : static_cast<uint32_t>(multiplier);
+	Tip("As many frames as the display can show, 2x to 4x, and fewer when the graphics card can't make them in time.");
+	ImGui::BeginDisabled(automatic);
+	if (ImGui::SliderInt("Multiplier", &multiplier, 2, static_cast<int>(kMaxMultiplier), "%dx", ImGuiSliderFlags_AlwaysClamp) && !automatic)
 		s.multiplier = static_cast<uint32_t>(multiplier);
+	ImGui::EndDisabled();
 	ImGui::Checkbox("Keep to what the display can show", &s.limitToDisplay);
 	Tip("Slows the game down a little so that the display shows every frame. Without it, frames over the refresh rate are lost and the\n"
 		"motion is uneven.");
@@ -237,10 +243,13 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on) noexcept
 	Tip("No tearing without a variable refresh rate, for more latency.");
 
 	ImGui::SeparatorText("Picture");
-	ImGui::Checkbox("Upscale with FSR 1", &s.upscale);
-	Tip("When the game draws fewer pixels than its window has: pick a lower resolution in the game, this fills the window. Not in HDR with\n"
-		"half floats.");
+	ImGui::Checkbox("Upscale", &s.upscale);
+	Tip("When the game draws fewer pixels than its window has: pick a lower resolution in the game, this fills the window.");
 	ImGui::BeginDisabled(!s.upscale);
+	int scaler = static_cast<int>(s.scaler);
+	if (ImGui::Combo("Upscaler", &scaler, "FSR 1\0MAKO\0"))
+		s.scaler = scaler == 1 ? Scaler::Mako : Scaler::Fsr1;
+	Tip("FSR 1: cleaner edges. MAKO: crisper and cheaper, one pass. In HDR with half floats it is always MAKO.");
 	ImGui::SliderInt("Sharpness", &s.sharpness, 0, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::EndDisabled();
 }

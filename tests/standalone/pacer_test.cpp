@@ -2,6 +2,7 @@
 //
 // The standalone host's pacing (src/standalone/PacerPolicy.h) on made-up games: how even the shown frames come out, how much later than
 // they could be, and what a hitch or another frame rate does. Build: g++ -std=c++20 -O2 -I ../../src pacer_test.cpp
+#include "standalone/HostSettings.h"
 #include "standalone/PacerPolicy.h"
 
 #include <algorithm>
@@ -167,6 +168,60 @@ int main(int argc, char**)
 		CHECK(limiter.Next(now, 0) == now);
 		CHECK(limiter.Next(now, 10'000) == now);
 		CHECK(limiter.Next(now - 1'000'000, 10'000) == now - 1'000'000);
+	}
+
+	// A hitch: no frames between two pictures far apart, twice at most. Slow isn't a hitch
+	{
+		Hitch hitch;
+		bool any = false;
+		for (int i = 0; i < 60; ++i) any |= hitch.Is(16.7);
+		any |= hitch.Is(45.0);
+		CHECK(!any);
+		CHECK(hitch.Is(120.0));
+		CHECK(hitch.Is(120.0));
+		CHECK(!hitch.Is(120.0));
+		for (int i = 0; i < 40; ++i) hitch.Is(120.0);
+		CHECK(!hitch.Is(150.0));
+		CHECK(!hitch.Is(0.0));
+		Hitch slow;
+		any = false;
+		for (int i = 0; i < 20; ++i) any |= slow.Is(33.3);
+		CHECK(!any && !slow.Is(60.0) && slow.Is(80.0));
+	}
+
+	// The automatic multiplier. ms: what the game needs for a picture; each frame made costs `cost` ms of the graphics card
+	{
+		const auto run = [](AutoMultiplier& a, double seconds, double ms, double cost, double hz, bool limit, int* changes = nullptr) {
+			uint32_t m = a.Current();
+			for (double t = 0.0; t < seconds * 1000.0;)
+			{
+				const double least = limit ? static_cast<double>(MinimumInterval(hz, m, 1'000'000)) / 1000.0 : 0.0;
+				const double interval = std::max(ms, least);
+				t += interval;
+				const uint32_t next = a.Next(interval, interval - ms, cost * (m - 1u), hz, limit);
+				if (next != m && changes) ++*changes;
+				m = next;
+			}
+			return m;
+		};
+		AutoMultiplier a;
+		CHECK(a.Current() == 2u);
+		CHECK(run(a, 1.0, 16.67, 1.0, 240.0, false) == 2u); // not at once
+		CHECK(run(a, 10.0, 16.67, 1.0, 240.0, false) == 4u);
+		CHECK(run(a, 5.0, 16.67, 1.0, 120.0, false) == 2u); // another display
+		AutoMultiplier b;
+		CHECK(run(b, 10.0, 16.67, 1.0, 165.0, false) == 2u);
+		CHECK(run(b, 10.0, 16.67, 1.0, 170.0, true) == 3u); // slowed a little to fit
+		CHECK(run(b, 10.0, 9.0, 1.0, 170.0, true) == 2u);   // the game got lighter: what it could do counts, not what it is held to
+		AutoMultiplier c;
+		int changes = 0;
+		CHECK(run(c, 60.0, 16.67, 4.5, 240.0, false, &changes) == 3u); // 13.5 of 16.7 ms for 4x is too much, 9 is all right
+		CHECK(changes <= 1);
+		AutoMultiplier d;
+		CHECK(run(d, 10.0, 25.0, 3.0, 240.0, false) == 4u);
+		CHECK(run(d, 3.0, 25.0, 10.0, 240.0, false) == 2u); // it can't keep up any more
+		CHECK(run(d, 20.0, 25.0, 10.0, 240.0, false) == 2u);
+		CHECK(d.Next(0.0, 0.0, 0.0, 240.0, false) == 2u && d.Next(400.0, 0.0, 0.0, 240.0, false) == 2u);
 	}
 
 	std::printf("pacer_test: %d checks, %d failed\n", gChecks, gFailed);

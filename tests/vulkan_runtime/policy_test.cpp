@@ -11182,6 +11182,33 @@ int main()
 		}
 	}
 
+	// A refused pipeline is asked for again without the driver's optimizer
+	{
+		struct Info { uint32_t flags = 0u; };
+		struct Driver
+		{
+			int first, second, calls = 0;
+			uint32_t flags[2]{};
+			int operator()(int, int, uint32_t, const Info* info, const void*, int* pipeline)
+			{
+				flags[calls] = info->flags;
+				const int result = calls++ == 0 ? first : second;
+				*pipeline = result == 0 ? 7 : 0;
+				return result;
+			}
+		};
+		const auto ask = [](Driver& driver, int& pipeline, uint32_t flags = 0u) {
+			return VulkanPolicy::CreateComputePipeline([&](auto... a) { return driver(a...); }, 1, 2, Info{ flags }, &pipeline);
+		};
+		int made = 0;
+		{ Driver d{ 0, 0 }; CHECK(ask(d, made) == 0 && made == 7 && d.calls == 1 && d.flags[0] == 0u); }
+		{ Driver d{ -13, 0 }; CHECK(ask(d, made) == 0 && made == 7 && d.calls == 2 && d.flags[0] == 0u && d.flags[1] == 1u); }
+		{ Driver d{ -3, -13 }; CHECK(ask(d, made) == -3 && made == 0 && d.calls == 2); }
+		{ Driver d{ -4, 0 }; CHECK(ask(d, made) == -4 && d.calls == 1); }
+		{ Driver d{ -2, 0 }; CHECK(ask(d, made) == -2 && d.calls == 1); }
+		{ Driver d{ -13, 0 }; CHECK(ask(d, made, 1u) == -13 && d.calls == 1); }
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

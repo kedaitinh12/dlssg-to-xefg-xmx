@@ -886,7 +886,7 @@ namespace
 				pipeInfo.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
 					VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", nullptr };
 				pipeInfo.layout = d.hudPipelineLayout;
-				const VkResult res = d.vkCreateComputePipelines(d.device, VK_NULL_HANDLE, 1, &pipeInfo, nullptr,
+				const VkResult res = VulkanPolicy::CreateComputePipeline(d.vkCreateComputePipelines, d.device, VkPipelineCache{}, pipeInfo,
 					&d.hudPipelines[m][f]);
 				d.vkDestroyShaderModule(d.device, mod, nullptr);
 				if (res != VK_SUCCESS)
@@ -937,7 +937,7 @@ namespace
 					pipeInfo.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
 						VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", nullptr };
 					pipeInfo.layout = d.hudHybridPipelineLayout;
-					const VkResult res = d.vkCreateComputePipelines(d.device, VK_NULL_HANDLE, 1, &pipeInfo, nullptr,
+					const VkResult res = VulkanPolicy::CreateComputePipeline(d.vkCreateComputePipelines, d.device, VkPipelineCache{}, pipeInfo,
 						&d.hudHybridPipelines[f]);
 					d.vkDestroyShaderModule(d.device, mod, nullptr);
 					if (res != VK_SUCCESS)
@@ -973,7 +973,7 @@ namespace
 				pipeInfo.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
 					VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", nullptr };
 				pipeInfo.layout = d.hudPipelineLayout;
-				const VkResult res = d.vkCreateComputePipelines(d.device, VK_NULL_HANDLE, 1, &pipeInfo, nullptr,
+				const VkResult res = VulkanPolicy::CreateComputePipeline(d.vkCreateComputePipelines, d.device, VkPipelineCache{}, pipeInfo,
 					&d.hudGhostClampPipelines[f]);
 				d.vkDestroyShaderModule(d.device, mod, nullptr);
 				if (res != VK_SUCCESS)
@@ -1019,7 +1019,7 @@ namespace
 			pipeInfo.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
 				VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", nullptr };
 			pipeInfo.layout = d.hudTmPipelineLayout;
-			const VkResult res = d.vkCreateComputePipelines(d.device, VK_NULL_HANDLE, 1, &pipeInfo, nullptr, &outPipe);
+			const VkResult res = VulkanPolicy::CreateComputePipeline(d.vkCreateComputePipelines, d.device, VkPipelineCache{}, pipeInfo, &outPipe);
 			d.vkDestroyShaderModule(d.device, mod, nullptr);
 			return res == VK_SUCCESS;
 		};
@@ -1163,7 +1163,7 @@ namespace
 				VK_SHADER_STAGE_COMPUTE_BIT, module, "main", nullptr };
 			pipelineInfo.layout = d.pipelineLayout;
 
-			const VkResult created = d.vkCreateComputePipelines(d.device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr,
+			const VkResult created = VulkanPolicy::CreateComputePipeline(d.vkCreateComputePipelines, d.device, VkPipelineCache{}, pipelineInfo,
 				&d.pipelines[i]);
 			d.vkDestroyShaderModule(d.device, module, nullptr);
 

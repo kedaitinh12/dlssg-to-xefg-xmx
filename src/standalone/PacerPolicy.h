@@ -177,6 +177,98 @@ private:
 	std::array<double, 7> history{};
 };
 
+// A picture that comes long after the one before it: whatever moved is too far off for frames between the two, and they'd only make a late
+// picture later. It is shown alone. Two in a row at most: after that the game is slow, and gets its frames again. The rule is Longshot's
+// (gpu/vk/framegen_auto.h, GPL-3.0-or-later)
+class Hitch
+{
+public:
+	bool Is(double intervalMs) noexcept
+	{
+		if (!(intervalMs > 0.0))
+			return false;
+		if (usual > 0.0 && intervalMs > kLeastMs && intervalMs > usual * 2.0 && inARow < kMostInARow)
+		{
+			++inARow;
+			return true;
+		}
+		inARow = 0u;
+		usual += (intervalMs - usual) * (usual > 0.0 ? 0.125 : 1.0);
+		return false;
+	}
+	void Reset() noexcept { *this = {}; }
+
+private:
+	static constexpr double kLeastMs = 50.0;
+	static constexpr uint32_t kMostInARow = 2u;
+	double usual = 0.0;
+	uint32_t inARow = 0u;
+};
+
+// The multiplier by itself: as many frames as the display can show of what the game manages, fewer when the graphics card can't make them
+// in time. A change waits until it has been the right one for a while, longer after a step up that had to be taken back. After Longshot's
+// Auto (gpu/vk/framegen_auto.h and framegen_rows.h, GPL-3.0-or-later)
+class AutoMultiplier
+{
+public:
+	static constexpr uint32_t kLeast = 2u, kMost = 4u;
+
+	uint32_t Current() const noexcept { return now; }
+	void Reset() noexcept { *this = {}; }
+
+	// intervalMs: between the last two pictures of the game. heldMs: how much of it the limiter held the game back. workMs: what the graphics
+	// card took to make the last group's frames, 0: not known. slowed: the limiter may slow the game down a little for the next multiplier
+	uint32_t Next(double intervalMs, double heldMs, double workMs, double refreshHz, bool slowed) noexcept
+	{
+		if (!(intervalMs > 0.0) || intervalMs > 250.0)
+			return now;
+		Smooth(interval, intervalMs);
+		Smooth(own, (std::max)(intervalMs - (std::max)(heldMs, 0.0), 1.0));
+		if (workMs > 0.0)
+			Smooth(cost, workMs / static_cast<double>(now - 1u));
+		if (sinceUp < kQuickMs)
+			sinceUp += intervalMs;
+		else
+			patience = 1.0;
+
+		const double refresh = refreshHz >= 20.0 && refreshHz <= 1000.0 ? refreshHz : 60.0;
+		const double fits = refresh * (slowed ? 1.1 : 1.005) * own / 1000.0;
+		const auto share = [&](uint32_t frames) { return cost * static_cast<double>(frames - 1u) / interval; };
+		uint32_t wanted = now;
+		const bool busy = share(now) > kTooMuch;
+		if (busy || fits < static_cast<double>(now))
+			wanted = (std::max)(now - 1u, kLeast);
+		else if (fits >= static_cast<double>(now + 1u) && share(now + 1u) < kEnough)
+			wanted = (std::min)(now + 1u, kMost);
+		if (wanted == now)
+		{
+			waited = 0.0;
+			return now;
+		}
+		if (wanted != next)
+			waited = 0.0;
+		next = wanted;
+		waited += intervalMs;
+		if (waited < (wanted < now ? kDownMs : kUpMs * patience))
+			return now;
+		if (wanted < now && busy && sinceUp < kQuickMs)
+			patience = (std::min)(patience * 2.0, 8.0);
+		sinceUp = wanted > now ? 0.0 : kQuickMs;
+		waited = 0.0;
+		now = wanted;
+		return now;
+	}
+
+private:
+	static constexpr double kTooMuch = 0.72, kEnough = 0.6; // of the time between two pictures
+	static constexpr double kDownMs = 500.0, kUpMs = 2000.0, kQuickMs = 4000.0;
+
+	static void Smooth(double& value, double sample) noexcept { value += (sample - value) * (value > 0.0 ? 0.125 : 1.0); }
+
+	uint32_t now = kLeast, next = kLeast;
+	double interval = 0.0, own = 0.0, cost = 0.0, waited = 0.0, sinceUp = kQuickMs, patience = 1.0;
+};
+
 // The game's side: keeps its frames at least `minimum` apart, so that the frames made from them fit the display. Returns when the frame
 // that is about to be shown may go on
 class Limiter

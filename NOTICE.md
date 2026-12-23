@@ -201,6 +201,12 @@ Fork arithmetic modifications in W1c (only two locations):
   commit `f8d6cc3f`; whose ideas it uses is in that repository's `docs/CREDITS.md`). Changed here: no debug view, and no state that a
   compute queue can't use.
 - `third_party/fsr1`: **AMD FidelityFX Super Resolution 1.0** (`ffx_a.h`, `ffx_fsr1.h`, MIT, Copyright (c) 2021 Advanced Micro Devices, Inc.).
+- `src/standalone/shaders/Mako.hlsli`: **MAKO**'s spatial scaler (`spatial_scaling.comp`, Copyright (C) 2025-2026 Eugenio Segala and
+  contributors, GPL-3.0-or-later), with **Longshot**'s limits for light past 1 (`gpu/vk/shaders/mako_scale.comp`, Copyright (C) 2026 the
+  Longshot contributors, GPL-3.0-or-later).
+- `Hitch` and `AutoMultiplier` in `src/standalone/PacerPolicy.h` follow **Longshot**'s automatic frame generation
+  (`gpu/vk/framegen_auto.h`, `framegen_rows.h`), and `CreateComputePipeline` in `src/vulkan/VulkanPolicy.h` its second try without the
+  driver's optimizer (`gpu/vk/vk_draw.cpp`). GPL-3.0-or-later.
 - `third_party/imgui`: **Dear ImGui** 1.93.1 (MIT, Copyright (c) 2014-2026 Omar Cornut).
 - `third_party/minhook/src/hde/hde32.*`, `table32.h`: **Hacker Disassembler Engine 32 C** (Vyacheslav Patkov, BSD-2-Clause, `third_party/minhook/LICENSE.txt`).
 - The names that the anti-cheat check looks for are from **MFG-Unlocker** (`census_policy.h`, dashdogy, MIT). The start guard follows the

@@ -18,7 +18,7 @@ namespace xemfg_standalone
 {
 
 inline constexpr uint32_t kMagic = 0x464D4558u; // "XEMF"
-inline constexpr uint32_t kVersion = 1u;
+inline constexpr uint32_t kVersion = 2u;
 inline constexpr uint32_t kSlots = 3u; // pictures on their way to the host
 
 enum class Api : uint32_t
@@ -107,6 +107,9 @@ struct Block
 	// For the log and the menu
 	std::atomic<uint64_t> shown, generated, late, skipped;
 	std::atomic<float> gameMs, shownMs, gpuMs, unevenPercent;
+
+	// Front to host
+	std::atomic<int64_t> held; // how long the last picture was held back for minimumInterval, in ticks
 };
 
 static_assert(std::atomic<uint64_t>::is_always_lock_free && std::atomic<int64_t>::is_always_lock_free && std::atomic<float>::is_always_lock_free);
@@ -117,7 +120,7 @@ static_assert(offsetof(Block, request) == 24u && offsetof(Block, reply) == 64u &
 static_assert(offsetof(Block, pictureTime) == 152u && offsetof(Block, pictureGeneration) == 176u && offsetof(Block, stop) == 188u);
 static_assert(offsetof(Block, inputs) == 200u && offsetof(Block, input) == 204u && offsetof(Block, state) == 972u);
 static_assert(offsetof(Block, minimumInterval) == 1000u && offsetof(Block, beat) == 1008u && offsetof(Block, shown) == 1016u);
-static_assert(offsetof(Block, gameMs) == 1048u && sizeof(Block) == 1064u);
+static_assert(offsetof(Block, gameMs) == 1048u && offsetof(Block, held) == 1064u && sizeof(Block) == 1072u);
 
 // The words for hostReason
 enum class Reason : uint32_t

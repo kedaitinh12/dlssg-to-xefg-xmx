@@ -44,7 +44,8 @@ itself off.
   as this mod's tab in OptiScaler.
 - Play in **borderless or windowed** mode. Exclusive fullscreen of Direct3D games is turned into a borderless window (`Borderless=1`), choose
   the desktop's resolution in the game then.
-- With `Upscale=1` a game that runs at a lower resolution than its window is scaled up with FSR 1.
+- With `Upscale=1` a game that runs at a lower resolution than its window is scaled up, with FSR 1 or MAKO (`Scaler=1`).
+- `Multiplier=0` picks the number of frames by itself: as many as the display can show, fewer when the graphics card can't keep up.
 - Turn off other overlays for the first try (RTSS, Steam, Discord, ReShade), and add them back one at a time.
 
 If the game doesn't get to its first picture, the next start goes without the standalone. `Enabled=0` in the ini turns it off for good; removing

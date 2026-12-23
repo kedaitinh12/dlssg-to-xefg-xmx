@@ -41,7 +41,12 @@
       <ShaderType>Pixel</ShaderType>
       <EntryPointName>PSMain</EntryPointName>
     </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\ShowMakoPs.hlsl">
+      <ShaderType>Pixel</ShaderType>
+      <EntryPointName>PSMain</EntryPointName>
+    </FxCompile>
     <None Include="$(MSBuildThisFileDirectory)shaders\Show.hlsl" />
+    <None Include="$(MSBuildThisFileDirectory)shaders\Mako.hlsli" />
     <ClCompile Include="$(MSBuildThisFileDirectory)Host.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)HostExport.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)GeneratorXeFg.cpp" />
