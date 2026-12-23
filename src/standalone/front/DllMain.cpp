@@ -22,6 +22,9 @@ DWORD WINAPI Begin(void*)
 		FrontLog("MinHook: %s", MH_StatusToString(s));
 		return 1u;
 	}
+	// The quick ones first. A game that uses another API than these goes on as it would
+	InstallOpenGlFront();
+	InstallD3d9Front();
 	InstallDxgiFront();
 	return 0u;
 }

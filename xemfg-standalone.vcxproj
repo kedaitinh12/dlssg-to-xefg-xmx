@@ -63,10 +63,13 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="src\standalone\front\Bridge11.cpp" />
+    <ClCompile Include="src\standalone\front\D3d9Front.cpp" />
     <ClCompile Include="src\standalone\front\DllMain.cpp" />
     <ClCompile Include="src\standalone\front\DxgiFront.cpp" />
     <ClCompile Include="src\standalone\front\Front.cpp" />
     <ClCompile Include="src\standalone\front\Input.cpp" />
+    <ClCompile Include="src\standalone\front\OpenGlFront.cpp" />
     <ClCompile Include="third_party\minhook\src\buffer.c" />
     <ClCompile Include="third_party\minhook\src\hook.c" />
     <ClCompile Include="third_party\minhook\src\trampoline.c" />
@@ -77,7 +80,9 @@
     <ClInclude Include="src\standalone\Host.h" />
     <ClInclude Include="src\standalone\PacerPolicy.h" />
     <ClInclude Include="src\standalone\Protocol.h" />
+    <ClInclude Include="src\standalone\front\Bridge11.h" />
     <ClInclude Include="src\standalone\front\Front.h" />
+    <ClInclude Include="src\standalone\front\Hooks.h" />
     <ClInclude Include="src\loader\EarlyLoaderCore.h" />
     <ClInclude Include="src\loader\SessionMarkerWin.h" />
   </ItemGroup>

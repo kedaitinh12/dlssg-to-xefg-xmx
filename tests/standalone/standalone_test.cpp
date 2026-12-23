@@ -7,13 +7,18 @@
 // Windows' own WARP can crash in its shader compiler on the optical flow (OptiScaler-F5's nr_flow_motion_fill_gpu.cpp saw it too), so a
 // newer one is used when there is one: warp\x64 and warp\win32 beside this, from the NuGet package Microsoft.Direct3D.WARP.
 //
-//   standalone_test64.exe <d3d11|d3d12> [seconds]      next to the standalone's files
+//   standalone_test64.exe <d3d9|d3d9ex|d3d10|d3d11|d3d12|opengl> [seconds]      next to the standalone's files
 //
-// Each check says passed, failed or not run. The exit code is the number of failed ones.
+// Each check says passed, failed or not run. The exit code is the number of failed ones. Without a GPU, Direct3D 9 is Windows' own on top of
+// Direct3D 12 and OpenGL is Windows' own of version 1.1, which has no shared textures.
 
 #include <Windows.h>
+#include <GL/gl.h>
+#include <d3d10_1.h>
 #include <d3d11_1.h>
 #include <d3d12.h>
+#include <d3d9.h>
+#include <d3d9on12.h>
 #include <dxgi1_6.h>
 #include <DbgHelp.h>
 #include <wrl/client.h>
@@ -105,6 +110,7 @@ public:
 	virtual bool Start(HWND window, UINT w, UINT h) = 0;
 	virtual bool Frame(int x) = 0; // draws and shows one picture with the bar at x
 	virtual bool Resize(UINT w, UINT h) = 0;
+	virtual bool Stretches() const { return true; } // the picture can have another size than the window
 	UINT width = 0u, height = 0u;
 };
 
@@ -302,6 +308,187 @@ private:
 	UINT64 done = 0u, used[3]{};
 };
 
+class Game10 final : public Game
+{
+public:
+	bool Start(HWND window, UINT w, UINT h) override
+	{
+		width = w;
+		height = h;
+		DXGI_SWAP_CHAIN_DESC d{};
+		d.BufferDesc = { w, h, {}, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_MODE_SCANLINE_ORDER_UNSPECIFIED, DXGI_MODE_SCALING_UNSPECIFIED };
+		d.SampleDesc.Count = 1u;
+		d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+		d.BufferCount = 1u;
+		d.OutputWindow = window;
+		d.Windowed = TRUE;
+		d.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+		return SUCCEEDED(D3D10CreateDeviceAndSwapChain1(nullptr, D3D10_DRIVER_TYPE_WARP, nullptr, D3D10_CREATE_DEVICE_BGRA_SUPPORT, D3D10_FEATURE_LEVEL_10_1,
+			D3D10_1_SDK_VERSION, &d, &chain, &device));
+	}
+	bool Frame(int x) override
+	{
+		ComPtr<ID3D10Texture2D> back;
+		if (FAILED(chain->GetBuffer(0, IID_PPV_ARGS(&back))))
+			return false;
+		pixels.resize(static_cast<size_t>(width) * height);
+		const auto color = [](const BYTE* c) { return 0xFF000000u | static_cast<DWORD>(c[2]) << 16 | static_cast<DWORD>(c[1]) << 8 | c[0]; };
+		for (UINT i = 0; i < static_cast<UINT>(pixels.size()); ++i)
+			pixels[i] = color(static_cast<int>(i % width) >= x && static_cast<int>(i % width) < x + kBar ? kLight : kDark);
+		device->UpdateSubresource(back.Get(), 0, nullptr, pixels.data(), width * 4u, 0);
+		return SUCCEEDED(chain->Present(0, 0));
+	}
+	bool Resize(UINT w, UINT h) override
+	{
+		width = w;
+		height = h;
+		return SUCCEEDED(chain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0));
+	}
+
+private:
+	ComPtr<ID3D10Device1> device;
+	ComPtr<IDXGISwapChain> chain;
+	std::vector<DWORD> pixels;
+};
+
+class Game9 final : public Game
+{
+public:
+	explicit Game9(bool e) : ex(e) {}
+	~Game9() override
+	{
+		if (!device)
+			return;
+		const ULONG left = device.Detach()->Release(); // the standalone's textures must not keep it
+		Check("the device goes when the game lets it go", left == 0u, std::to_string(left) + " references left");
+	}
+	bool Start(HWND w, UINT width9, UINT height9) override
+	{
+		width = width9;
+		height = height9;
+		window = w;
+		D3D9ON12_ARGS any{};
+		any.Enable9On12 = TRUE;
+		D3DPRESENT_PARAMETERS p = Parameters();
+		HRESULT hr = E_FAIL;
+		for (const bool on12 : { false, true })
+		{
+			parent.Reset();
+			if (ex)
+			{
+				ComPtr<IDirect3D9Ex> e;
+				hr = on12 ? Direct3DCreate9On12Ex(D3D_SDK_VERSION, &any, 1u, &e) : Direct3DCreate9Ex(D3D_SDK_VERSION, &e);
+				ComPtr<IDirect3DDevice9Ex> d;
+				if (SUCCEEDED(hr))
+					hr = e->CreateDeviceEx(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, window, D3DCREATE_SOFTWARE_VERTEXPROCESSING, &p, nullptr, &d);
+				parent = e;
+				device = d;
+			}
+			else
+			{
+				parent.Attach(on12 ? Direct3DCreate9On12(D3D_SDK_VERSION, &any, 1u) : Direct3DCreate9(D3D_SDK_VERSION));
+				hr = parent ? parent->CreateDevice(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, window, D3DCREATE_SOFTWARE_VERTEXPROCESSING, &p, &device) : E_FAIL;
+			}
+			std::printf("Direct3D 9%s%s: 0x%08lx\n", ex ? "Ex" : "", on12 ? " on Direct3D 12" : "", static_cast<unsigned long>(hr));
+			if (SUCCEEDED(hr) && device)
+				return true;
+		}
+		missing = true;
+		return false;
+	}
+	bool Frame(int x) override
+	{
+		const auto color = [](const BYTE* c) { return D3DCOLOR_XRGB(c[0], c[1], c[2]); };
+		const D3DRECT bar{ x, 0, (std::min)(x + kBar, static_cast<int>(width)), static_cast<LONG>(height) };
+		device->Clear(0, nullptr, D3DCLEAR_TARGET, color(kDark), 1.0f, 0);
+		device->Clear(1, &bar, D3DCLEAR_TARGET, color(kLight), 1.0f, 0);
+		return SUCCEEDED(device->Present(nullptr, nullptr, nullptr, nullptr));
+	}
+	bool Resize(UINT w, UINT h) override
+	{
+		width = w;
+		height = h;
+		D3DPRESENT_PARAMETERS p = Parameters();
+		const HRESULT hr = device->Reset(&p);
+		if (FAILED(hr))
+			std::printf("Direct3D 9: Reset 0x%08lx\n", static_cast<unsigned long>(hr));
+		return SUCCEEDED(hr);
+	}
+	bool missing = false; // no device of this kind here
+
+private:
+	D3DPRESENT_PARAMETERS Parameters() const
+	{
+		D3DPRESENT_PARAMETERS p{};
+		p.BackBufferWidth = width;
+		p.BackBufferHeight = height;
+		p.BackBufferFormat = D3DFMT_X8R8G8B8;
+		p.BackBufferCount = 1u;
+		p.SwapEffect = D3DSWAPEFFECT_DISCARD;
+		p.hDeviceWindow = window;
+		p.Windowed = TRUE;
+		p.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
+		return p;
+	}
+	bool ex;
+	HWND window = nullptr;
+	ComPtr<IDirect3D9> parent;
+	ComPtr<IDirect3DDevice9> device;
+};
+
+class GameGl final : public Game
+{
+public:
+	~GameGl() override
+	{
+		wglMakeCurrent(nullptr, nullptr);
+		if (context)
+			wglDeleteContext(context);
+	}
+	bool Start(HWND window, UINT w, UINT h) override
+	{
+		width = w;
+		height = h;
+		dc = GetDC(window);
+		PIXELFORMATDESCRIPTOR d{};
+		d.nSize = sizeof(d);
+		d.nVersion = 1;
+		d.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+		d.iPixelType = PFD_TYPE_RGBA;
+		d.cColorBits = 32;
+		const int format = ChoosePixelFormat(dc, &d);
+		if (!format || !SetPixelFormat(dc, format, &d) || !(context = wglCreateContext(dc)) || !wglMakeCurrent(dc, context))
+			return false;
+		std::printf("OpenGL %s, %s\n", glGetString(GL_VERSION), glGetString(GL_RENDERER));
+		return true;
+	}
+	bool Frame(int x) override
+	{
+		const auto clear = [](const BYTE* c) {
+			glClearColor(static_cast<float>(c[0]) / 255.0f, static_cast<float>(c[1]) / 255.0f, static_cast<float>(c[2]) / 255.0f, 1.0f);
+			glClear(GL_COLOR_BUFFER_BIT);
+		};
+		glDisable(GL_SCISSOR_TEST);
+		clear(kDark);
+		glEnable(GL_SCISSOR_TEST);
+		glScissor(x, 0, kBar, static_cast<GLsizei>(height));
+		clear(kLight);
+		return SwapBuffers(dc) != FALSE && glIsEnabled(GL_SCISSOR_TEST) && glGetError() == GL_NO_ERROR; // the game's state is the game's
+	}
+	bool Resize(UINT w, UINT h) override
+	{
+		width = w;
+		height = h;
+		glViewport(0, 0, static_cast<GLsizei>(w), static_cast<GLsizei>(h));
+		return true;
+	}
+	bool Stretches() const override { return false; }
+
+private:
+	HDC dc = nullptr;
+	HGLRC context = nullptr;
+};
+
 double Now()
 {
 	LARGE_INTEGER t{}, f{};
@@ -444,10 +631,11 @@ int main(int argc, char** argv)
 	wc.lpszClassName = L"StandaloneTest";
 	RegisterClassW(&wc);
 	SetProcessDPIAware();
-	const HWND window = CreateWindowExW(WS_EX_TOPMOST, wc.lpszClassName, L"standalone_test", WS_POPUP | WS_VISIBLE, 40, 40, 480, 270, nullptr, nullptr, wc.hInstance, nullptr);
+	const HWND window = CreateWindowExW(WS_EX_TOPMOST, wc.lpszClassName, L"standalone_test", WS_POPUP | WS_VISIBLE, 40, 40, 320, 200, nullptr, nullptr, wc.hInstance, nullptr);
 	SetForegroundWindow(window);
 	std::unique_ptr<Game> game;
 	Game12* twelve = nullptr;
+	Game9* nine = nullptr;
 	if (api == "d3d12")
 	{
 		auto g = std::make_unique<Game12>();
@@ -456,8 +644,23 @@ int main(int argc, char** argv)
 	}
 	else if (api == "d3d11")
 		game = std::make_unique<Game11>();
-	if (!game || !window || !game->Start(window, 480u, 270u))
+	else if (api == "d3d10")
+		game = std::make_unique<Game10>();
+	else if (api == "d3d9" || api == "d3d9ex")
 	{
+		auto g = std::make_unique<Game9>(api == "d3d9ex");
+		nine = g.get();
+		game = std::move(g);
+	}
+	else if (api == "opengl")
+		game = std::make_unique<GameGl>();
+	if (!game || !window || !game->Start(window, 320u, 200u))
+	{
+		if (nine && nine->missing)
+		{
+			NotRun("the game starts", "there is no Direct3D 9 device here");
+			return gFailed;
+		}
 		Check("the game starts", false, api);
 		return gFailed;
 	}
@@ -521,15 +724,29 @@ int main(int argc, char** argv)
 	Check("the host shows its frames", started && Count(Text(log), "host: showing") >= 1u && Count(Text(hostLog), "host: showing") >= 1u, std::to_string(shownFrames()) + " frames, " +
 		std::to_string(n) + " pictures");
 	std::vector<Shown> all = Record(record);
-	std::vector<double> cost;
+	std::vector<double> cost; // from one picture to the next, while there is always one waiting
+	double last = 0.0;
 	for (size_t i = all.size() / 2u; i < all.size(); ++i)
-		cost.push_back(all[i].ready - all[i].game);
+		if (all[i].frame == all[i].frames)
+		{
+			if (last != 0.0)
+				cost.push_back(all[i].ready - last);
+			last = all[i].ready;
+		}
 	std::sort(cost.begin(), cost.end());
-	if (!cost.empty())
-		period = (std::max)(33.0, 1.6 * cost[cost.size() / 2u]);
-	std::printf("a picture takes the host %.0f ms here, so the game shows one every %.0f ms\n", cost.empty() ? 0.0 : cost[cost.size() / 2u], period);
+	const double median = cost.empty() ? 0.0 : cost[cost.size() / 2u];
+	period = (std::max)(33.0, 1.35 * median);
+	// The pacer takes a quarter of a second for a pause, and the front puts the surface away after half a second without a frame
+	const bool fast = period < 225.0;
+	const std::string slow = "a picture takes the host " + std::to_string(static_cast<int>(median)) + " ms here";
+	std::printf("%s, so the game shows one every %.0f ms\n", slow.c_str(), period);
 
-	const auto sees = [](const char* name, const Seen& s) {
+	const auto sees = [&](const char* name, const Seen& s) {
+		if (!fast)
+		{
+			NotRun(name, slow);
+			return;
+		}
 		const std::string detail = std::to_string(s.looks) + " looks: " + std::to_string(s.pictures) + " pictures, " + std::to_string(s.between) + " frames between, " +
 			std::to_string(s.black) + " black, " + std::to_string(s.other) + " else";
 		if (s.looks == 0 || s.black == s.looks)
@@ -550,7 +767,9 @@ int main(int argc, char** argv)
 		std::to_string(pictures) + " pictures");
 
 	// Pacing: the frames' distances against the game's
-	if (all.size() > 40u)
+	if (!fast)
+		NotRun("frames are shown more evenly than the game's pictures", slow);
+	else if (all.size() > 40u)
 	{
 		const auto uneven = [](const std::vector<double>& v) {
 			double mean = 0.0, off = 0.0;
@@ -582,22 +801,25 @@ int main(int argc, char** argv)
 	sees("the surface over the window has them", first);
 
 	// Another size
-	SetWindowPos(window, HWND_TOPMOST, 40, 40, 640, 360, SWP_SHOWWINDOW);
+	SetWindowPos(window, HWND_TOPMOST, 40, 40, 400, 225, SWP_SHOWWINDOW);
 	size_t before = shownFrames();
-	const bool resized = game->Resize(640u, 360u) && until(20000.0, [&] { return shownFrames() > before + 16u; });
+	const bool resized = game->Resize(400u, 225u) && until(20000.0, [&] { return shownFrames() > before + 16u; });
 	Seen second{};
-	Check("it goes on after a new size", resized && play(16, &second) && Count(Text(hostLog), "picture 640x360") == 1u, std::to_string(shownFrames() - before) + " frames");
+	Check("it goes on after a new size", resized && play(16, &second) && Count(Text(hostLog), "picture 400x225") == 1u, std::to_string(shownFrames() - before) + " frames");
 	sees("the surface has the new size", second);
 
 	// Fewer pixels than the window: FSR 1 fills it
 	before = shownFrames();
-	const bool smaller = game->Resize(400u, 225u) && until(20000.0, [&] { return shownFrames() > before + 16u; });
-	Seen third{};
-	Check("a smaller picture is scaled up", smaller && play(16, &third) && Count(Text(hostLog), "picture 400x225") == 1u, std::to_string(shownFrames() - before) + " frames");
-	if (third.looks && third.black < third.looks)
-		Check("the scaled picture fills the window", third.black * 10 < third.looks, std::to_string(third.black) + " of " + std::to_string(third.looks) + " looks black");
-	else
-		NotRun("the scaled picture fills the window", "the screen can't be read here");
+	if (game->Stretches())
+	{
+		const bool smaller = game->Resize(320u, 200u) && until(20000.0, [&] { return shownFrames() > before + 16u; });
+		Seen third{};
+		Check("a smaller picture is scaled up", smaller && play(16, &third) && Count(Text(hostLog), "picture 320x200") == 2u, std::to_string(shownFrames() - before) + " frames");
+		if (third.looks && third.black < third.looks)
+			Check("the scaled picture fills the window", third.black * 10 < third.looks, std::to_string(third.black) + " of " + std::to_string(third.looks) + " looks black");
+		else
+			NotRun("the scaled picture fills the window", "the screen can't be read here");
+	}
 
 	// The keys
 	SetForegroundWindow(window);
@@ -626,7 +848,7 @@ int main(int argc, char** argv)
 		const bool opened = until(3000.0, [&] { return Count(Text(hostLog), "menu open") == 1u; }) && play(6, nullptr);
 		std::vector<DWORD> row;
 		int panel = 0;
-		if (Row(window, 360 / 2, row))
+		if (Row(window, 225 / 2, row))
 			for (const DWORD p : row)
 				panel += !Near(p, kDark, 6) && !Near(p, kLight, 6);
 		press(VK_INSERT);
@@ -648,10 +870,10 @@ int main(int argc, char** argv)
 		else
 			Check("Direct3D 12's debug layer has nothing to say", errors == 0, errors ? std::to_string(errors) + ", the first: " + message : "");
 	}
+	game.reset();
 	Check("nothing failed in the host", Count(Text(hostLog), "[error]") == 0u && Count(Text(log), "failed") == 0u);
 	std::printf("== %d failed\n", gFailed);
 	std::fflush(stdout);
-	game.reset();
 	DestroyWindow(window);
 	return gFailed;
 }

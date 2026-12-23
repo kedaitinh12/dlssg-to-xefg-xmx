@@ -9,6 +9,7 @@
 
 #include <Windows.h>
 
+#include <atomic>
 #include <mutex>
 #include <string>
 
@@ -56,6 +57,11 @@ public:
 	bool Start(HMODULE self) noexcept; // reads the ini, false: stay out of this game
 	bool Active() const noexcept { return active; }
 
+	// Whether this one's pictures are taken: a swap chain, a device or a window that shows one of this size now, only compared. The one with
+	// the most pixels is the game, so a launcher's or a tool's window stays as it is
+	bool Mine(const void* who, uint32_t width, uint32_t height) noexcept;
+	bool IsMine(const void* who) const noexcept { return source.load(std::memory_order_acquire) == who; }
+
 	// In the game's call that shows a picture, before it goes through. taken: the value of the fence that was opened, 0 without one.
 	// May wait: this is where the game is held back to what the display can show
 	Step Next(const Picture& picture, uint64_t taken) noexcept;
@@ -83,6 +89,7 @@ private:
 	void TakeHandles() noexcept;
 	void DropSurface() noexcept;
 	void CloseShared() noexcept;
+	void LeaveLocked() noexcept;
 	bool OtherHostHere() const noexcept;
 
 	std::mutex mutex;
@@ -106,6 +113,10 @@ private:
 	bool surfaceFailed = false, saidExclusive = false;
 	LONG fitted[4]{}; // the window's and the surface's size that the visual was scaled for
 
+	std::atomic<const void*> source{ nullptr };
+	uint64_t sourcePixels = 0u;
+	int64_t sourceAt = 0;
+
 	bool guarded = false;
 	uint32_t pictures = 0u;
 	Limiter limiter;
@@ -116,8 +127,11 @@ private:
 
 void WatchInput(HWND window, Block* block) noexcept; // Input.cpp, with every picture
 void MakeBorderless(HWND window) noexcept;
+bool KeepShared(HWND window) noexcept; // true: the window has another size soon
 
-// One file per API. Each installs its hooks when the game has loaded the API's dll
-void InstallDxgiFront() noexcept;
+// One file per API
+void InstallD3d9Front() noexcept;
+void InstallDxgiFront() noexcept; // Direct3D 10, 11 and 12
+void InstallOpenGlFront() noexcept;
 
 } // namespace xemfg_standalone

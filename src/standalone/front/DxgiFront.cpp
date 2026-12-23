@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Direct3D 11 and 12: the picture is the back buffer at Present. A Direct3D 12 swap chain is shown on the queue it was made with, which is
-// noted where the game makes it.
+// Direct3D 10, 11 and 12: the picture is the back buffer at Present. A Direct3D 12 swap chain is shown on the queue it was made with, which
+// is noted where the game makes it. Direct3D 10 opens only the older kind of shared texture, so there is one of those between it and the
+// host's (Bridge11.h), with a keyed mutex that keeps the two devices in order on the GPU.
 
-#include "Front.h"
+#include "Bridge11.h"
+#include "Hooks.h"
 
-#include "../../../third_party/minhook/include/MinHook.h"
-
+#include <d3d10_1.h>
 #include <d3d11_4.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
@@ -53,7 +54,6 @@ struct Noted
 	bool pretends = false; // the game believes in exclusive fullscreen
 };
 std::unordered_map<IDXGISwapChain*, Noted> gNoted;
-thread_local bool tInside = false; // Present1 calls Present in some versions of DXGI, and the other way round
 
 // What the slots are to the game's device
 struct Copier11
@@ -195,9 +195,82 @@ struct Copier12
 	}
 };
 
+struct Copier10
+{
+	ComPtr<ID3D10Device> device;
+	Bridge11 bridge;
+	ComPtr<ID3D10Texture2D> here;
+	ComPtr<ID3D11Texture2D> there;
+	ComPtr<IDXGIKeyedMutex> hereTurn, thereTurn; // 0: Direct3D 10's, 1: the bridge's
+
+	bool Open(ID3D10Device* d, const LUID& adapter, const Picture& p, const Shared& s)
+	{
+		Close();
+		if (!bridge.Start(&adapter) || !bridge.Open(s))
+			return false;
+		device = d;
+		D3D11_TEXTURE2D_DESC desc{};
+		desc.Width = p.width;
+		desc.Height = p.height;
+		desc.MipLevels = desc.ArraySize = 1u;
+		desc.Format = static_cast<DXGI_FORMAT>(p.format);
+		desc.SampleDesc.Count = 1u;
+		desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+		desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+		ComPtr<IDXGIResource> resource;
+		HANDLE handle = nullptr; // not one to close
+		HRESULT hr = bridge.Device()->CreateTexture2D(&desc, nullptr, &there);
+		if (SUCCEEDED(hr)) hr = there.As(&thereTurn);
+		if (SUCCEEDED(hr)) hr = there.As(&resource);
+		if (SUCCEEDED(hr)) hr = resource->GetSharedHandle(&handle);
+		if (SUCCEEDED(hr)) hr = d->OpenSharedResource(handle, IID_PPV_ARGS(&here));
+		if (SUCCEEDED(hr)) hr = here.As(&hereTurn);
+		if (FAILED(hr))
+		{
+			FrontLog("Direct3D 10: a texture for both devices: 0x%08lx", static_cast<unsigned long>(hr));
+			Close();
+			return false;
+		}
+		return true;
+	}
+	void Close()
+	{
+		device.Reset();
+		here.Reset();
+		there.Reset();
+		hereTurn.Reset();
+		thereTurn.Reset();
+		bridge.Close();
+	}
+	uint64_t Taken() const { return bridge.Taken(); }
+
+	bool Copy(IDXGISwapChain* chain, uint32_t slot, uint64_t number)
+	{
+		ComPtr<ID3D10Texture2D> back;
+		if (FAILED(chain->GetBuffer(0, IID_PPV_ARGS(&back))))
+			return false;
+		D3D10_TEXTURE2D_DESC d{}, s{};
+		back->GetDesc(&d);
+		here->GetDesc(&s);
+		if (d.Width != s.Width || d.Height != s.Height || hereTurn->AcquireSync(0u, 0u) != S_OK)
+			return false;
+		if (d.SampleDesc.Count > 1u)
+			device->ResolveSubresource(here.Get(), 0, back.Get(), 0, s.Format);
+		else
+			device->CopyResource(here.Get(), back.Get());
+		hereTurn->ReleaseSync(1u);
+		device->Flush();
+		if (thereTurn->AcquireSync(1u, 100u) != S_OK)
+			return false;
+		const bool ok = bridge.Copy(there.Get(), slot, number);
+		thereTurn->ReleaseSync(0u);
+		return ok;
+	}
+};
+
+Copier10 gCopier10;
 Copier11 gCopier11;
 Copier12 gCopier12;
-IDXGISwapChain* gChain = nullptr; // the one whose pictures are taken. Only compared
 
 bool FormatTaken(DXGI_FORMAT f) noexcept
 {
@@ -228,16 +301,20 @@ void OnPresent(IDXGISwapChain* chain) noexcept
 	if (owner != GetCurrentProcessId())
 		return;
 
+	if (!front.Mine(chain, d.BufferDesc.Width, d.BufferDesc.Height))
+		return;
+
+	ComPtr<ID3D10Device> d10;
 	ComPtr<ID3D11Device> d11;
 	ComPtr<ID3D12Device> d12;
 	ComPtr<ID3D12CommandQueue> queue;
 	LUID adapter{};
-	if (SUCCEEDED(chain->GetDevice(IID_PPV_ARGS(&d11))))
+	if (SUCCEEDED(chain->GetDevice(IID_PPV_ARGS(&d11))) || SUCCEEDED(chain->GetDevice(IID_PPV_ARGS(&d10))))
 	{
 		ComPtr<IDXGIDevice> dx;
 		ComPtr<IDXGIAdapter> a;
 		DXGI_ADAPTER_DESC ad{};
-		if (FAILED(d11.As(&dx)) || FAILED(dx->GetAdapter(&a)) || FAILED(a->GetDesc(&ad)))
+		if (FAILED(d11 ? d11.As(&dx) : d10.As(&dx)) || FAILED(dx->GetAdapter(&a)) || FAILED(a->GetDesc(&ad)))
 			return;
 		adapter = ad.AdapterLuid;
 	}
@@ -263,7 +340,7 @@ void OnPresent(IDXGISwapChain* chain) noexcept
 		return;
 
 	Picture p{};
-	p.api = d11 ? Api::D3D11 : Api::D3D12;
+	p.api = d10 ? Api::D3D10 : d11 ? Api::D3D11 : Api::D3D12;
 	p.window = d.OutputWindow;
 	p.width = d.BufferDesc.Width;
 	p.height = d.BufferDesc.Height;
@@ -277,26 +354,16 @@ void OnPresent(IDXGISwapChain* chain) noexcept
 	std::scoped_lock lock(gMutex);
 	if (const auto it = gNoted.find(chain); it != gNoted.end() && d.BufferDesc.Format == DXGI_FORMAT_R10G10B10A2_UNORM)
 		p.colorSpace = static_cast<uint32_t>(it->second.colorSpace);
-	if (gChain && gChain != chain)
-	{
-		// The window with the most pixels is the game, a launcher's or a tool's stays as it is
-		static uint64_t pixels = 0u;
-		const uint64_t here = static_cast<uint64_t>(p.width) * p.height;
-		if (here < pixels)
-			return;
-		pixels = here;
-		front.Leave();
-	}
-	gChain = chain;
-	const bool eleven = d11 != nullptr;
-	switch (front.Next(p, eleven ? gCopier11.Taken() : gCopier12.Taken()))
+	switch (front.Next(p, d10 ? gCopier10.Taken() : d11 ? gCopier11.Taken() : gCopier12.Taken()))
 	{
 	case Step::Open:
-		front.Opened(eleven ? gCopier11.Open(d11.Get(), front.Handles()) : gCopier12.Open(d12.Get(), queue.Get(), front.Handles()));
+		front.Opened(d10 ? gCopier10.Open(d10.Get(), adapter, p, front.Handles()) : d11 ? gCopier11.Open(d11.Get(), front.Handles()) :
+			gCopier12.Open(d12.Get(), queue.Get(), front.Handles()));
 		break;
 	case Step::Copy:
-		if (eleven ? gCopier11.device == d11 && gCopier11.Copy(chain, front.Slot(), front.Number())
-				   : gCopier12.device == d12 && gCopier12.Copy(chain, front.Slot(), front.Number()))
+		if (d10 ? gCopier10.device == d10 && gCopier10.Copy(chain, front.Slot(), front.Number()) :
+			d11 ? gCopier11.device == d11 && gCopier11.Copy(chain, front.Slot(), front.Number()) :
+				gCopier12.device == d12 && gCopier12.Copy(chain, front.Slot(), front.Number()))
 			front.Handed();
 		break;
 	default:
@@ -307,41 +374,37 @@ void OnPresent(IDXGISwapChain* chain) noexcept
 // Every reference to the swap chain's buffers has to be gone before it is resized. The copiers keep none, their textures are of the old size
 void OnResize(IDXGISwapChain* chain) noexcept
 {
-	std::scoped_lock lock(gMutex);
-	if (gChain != chain)
+	if (!Front::Get().IsMine(chain))
 		return;
+	std::scoped_lock lock(gMutex);
 	Front::Get().Leave();
 	gCopier12.Idle();
+	gCopier10.Close();
 	gCopier11 = {};
 	gCopier12 = {};
 }
 
+// Present1 calls Present in some versions of DXGI, and the other way round
 HRESULT STDMETHODCALLTYPE HookPresent(IDXGISwapChain* chain, UINT sync, UINT flags)
 {
-	const bool outer = !tInside;
-	if (outer && !(flags & DXGI_PRESENT_TEST))
-	{
-		tInside = true;
-		OnPresent(chain);
-		tInside = false;
-		if (Front::Get().Covered() && chain == gChain)
-			sync = 0u; // nobody sees this one: it needn't wait for the display
-	}
+	if (Inside::Now() || (flags & DXGI_PRESENT_TEST))
+		return gPresent(chain, sync, flags);
+	Inside inside;
+	OnPresent(chain);
+	if (Front::Get().Covered() && Front::Get().IsMine(chain))
+		sync = 0u; // nobody sees this one: it needn't wait for the display
 	return gPresent(chain, sync, flags);
 }
 
 HRESULT STDMETHODCALLTYPE HookPresent1(IDXGISwapChain1* chain, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS* params)
 {
-	const bool outer = !tInside;
-	if (!outer || (flags & DXGI_PRESENT_TEST))
+	if (Inside::Now() || (flags & DXGI_PRESENT_TEST))
 		return gPresent1(chain, sync, flags, params);
-	tInside = true;
+	Inside inside;
 	OnPresent(chain);
-	if (Front::Get().Covered() && chain == gChain)
+	if (Front::Get().Covered() && Front::Get().IsMine(chain))
 		sync = 0u;
-	const HRESULT hr = gPresent1(chain, sync, flags, params);
-	tInside = false;
-	return hr;
+	return gPresent1(chain, sync, flags, params);
 }
 
 HRESULT STDMETHODCALLTYPE HookResizeBuffers(IDXGISwapChain* chain, UINT count, UINT w, UINT h, DXGI_FORMAT f, UINT flags)
@@ -458,36 +521,14 @@ HRESULT STDMETHODCALLTYPE HookCreateForHwnd(IDXGIFactory2* factory, IUnknown* de
 	return hr;
 }
 
-template <class Fn>
-bool Hook(void* object, size_t index, void* hook, Fn& original, const char* name) noexcept
-{
-	void* const function = (*static_cast<void***>(object))[index];
-	const MH_STATUS s = MH_CreateHook(function, hook, reinterpret_cast<void**>(&original));
-	if (s != MH_OK || MH_EnableHook(function) != MH_OK)
-	{
-		FrontLog("%s couldn't be hooked: %s", name, MH_StatusToString(s));
-		return false;
-	}
-	return true;
-}
-
 // A small swap chain of our own shows where DXGI's functions are
 void Install() noexcept
 {
-	wchar_t system[MAX_PATH]{};
-	GetSystemDirectoryW(system, MAX_PATH);
-	const std::wstring folder = std::wstring(system) + L"\\";
-	const HMODULE dxgi = LoadLibraryW((folder + L"dxgi.dll").c_str()), d3d11 = LoadLibraryW((folder + L"d3d11.dll").c_str());
-	const auto createFactory = dxgi ? reinterpret_cast<HRESULT(WINAPI*)(UINT, REFIID, void**)>(GetProcAddress(dxgi, "CreateDXGIFactory2")) : nullptr;
-	const auto createDevice = d3d11 ? reinterpret_cast<PFN_D3D11_CREATE_DEVICE>(GetProcAddress(d3d11, "D3D11CreateDevice")) : nullptr;
+	const auto createFactory = Export<HRESULT(WINAPI*)(UINT, REFIID, void**)>(SystemDll(L"dxgi.dll"), "CreateDXGIFactory2");
+	const auto createDevice = Export<PFN_D3D11_CREATE_DEVICE>(SystemDll(L"d3d11.dll"), "D3D11CreateDevice");
 	if (!createFactory || !createDevice)
 		return;
-	WNDCLASSW wc{};
-	wc.lpfnWndProc = DefWindowProcW;
-	wc.hInstance = GetModuleHandleW(nullptr);
-	wc.lpszClassName = L"XeMFGStandaloneProbe";
-	RegisterClassW(&wc);
-	const HWND window = CreateWindowExW(0, wc.lpszClassName, L"", WS_OVERLAPPED, 0, 0, 64, 64, nullptr, nullptr, wc.hInstance, nullptr);
+	ProbeWindow window;
 	ComPtr<IDXGIFactory2> factory;
 	ComPtr<ID3D11Device> device;
 	ComPtr<IDXGISwapChain1> chain;
@@ -510,26 +551,17 @@ void Install() noexcept
 	{
 		// IDXGISwapChain: Present 8, SetFullscreenState 10, GetFullscreenState 11, ResizeBuffers 13. IDXGISwapChain1: Present1 22.
 		// IDXGISwapChain3: SetColorSpace1 38, ResizeBuffers1 39. IDXGIFactory: CreateSwapChain 10. IDXGIFactory2: CreateSwapChainForHwnd 15
-		const bool ok = Hook(chain3.Get(), 8u, reinterpret_cast<void*>(&HookPresent), gPresent, "Present") &&
-			Hook(chain3.Get(), 22u, reinterpret_cast<void*>(&HookPresent1), gPresent1, "Present1") &&
-			Hook(chain3.Get(), 13u, reinterpret_cast<void*>(&HookResizeBuffers), gResizeBuffers, "ResizeBuffers") &&
-			Hook(chain3.Get(), 39u, reinterpret_cast<void*>(&HookResizeBuffers1), gResizeBuffers1, "ResizeBuffers1") &&
-			Hook(chain3.Get(), 10u, reinterpret_cast<void*>(&HookSetFullscreen), gSetFullscreen, "SetFullscreenState") &&
-			Hook(chain3.Get(), 11u, reinterpret_cast<void*>(&HookGetFullscreen), gGetFullscreen, "GetFullscreenState") &&
-			Hook(chain3.Get(), 38u, reinterpret_cast<void*>(&HookSetColorSpace), gSetColorSpace, "SetColorSpace1") &&
-			Hook(factory.Get(), 10u, reinterpret_cast<void*>(&HookCreateChain), gCreateChain, "CreateSwapChain") &&
-			Hook(factory.Get(), 15u, reinterpret_cast<void*>(&HookCreateForHwnd), gCreateForHwnd, "CreateSwapChainForHwnd");
+		IDXGISwapChain3* const c = chain3.Get();
+		const bool ok = HookMethod(c, 8u, &HookPresent, gPresent, "Present") && HookMethod(c, 22u, &HookPresent1, gPresent1, "Present1") &&
+			HookMethod(c, 13u, &HookResizeBuffers, gResizeBuffers, "ResizeBuffers") && HookMethod(c, 39u, &HookResizeBuffers1, gResizeBuffers1, "ResizeBuffers1") &&
+			HookMethod(c, 10u, &HookSetFullscreen, gSetFullscreen, "SetFullscreenState") && HookMethod(c, 11u, &HookGetFullscreen, gGetFullscreen, "GetFullscreenState") &&
+			HookMethod(c, 38u, &HookSetColorSpace, gSetColorSpace, "SetColorSpace1") &&
+			HookMethod(factory.Get(), 10u, &HookCreateChain, gCreateChain, "CreateSwapChain") &&
+			HookMethod(factory.Get(), 15u, &HookCreateForHwnd, gCreateForHwnd, "CreateSwapChainForHwnd");
 		FrontLog("DXGI: %s", ok ? "ready" : "not all hooks are in");
 	}
 	else
 		FrontLog("DXGI: no swap chain to look at (0x%08lx)", static_cast<unsigned long>(hr));
-	chain3.Reset();
-	chain.Reset();
-	device.Reset();
-	factory.Reset();
-	if (window)
-		DestroyWindow(window);
-	UnregisterClassW(wc.lpszClassName, wc.hInstance);
 }
 } // namespace
 

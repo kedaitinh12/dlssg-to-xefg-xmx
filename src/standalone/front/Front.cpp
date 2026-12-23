@@ -42,6 +42,7 @@ const char* ApiName(Api a) noexcept
 	case Api::D3D11: return "Direct3D 11";
 	case Api::D3D12: return "Direct3D 12";
 	case Api::D3D9: return "Direct3D 9";
+	case Api::D3D10: return "Direct3D 10";
 	case Api::OpenGL: return "OpenGL";
 	case Api::Vulkan: return "Vulkan";
 	default: return "?";
@@ -296,6 +297,23 @@ bool Front::StartHost() noexcept
 	CloseHandle(game);
 	CloseHandle(pi.hThread);
 	hostProcess = pi.hProcess;
+	return true;
+}
+
+bool Front::Mine(const void* who, uint32_t width, uint32_t height) noexcept
+{
+	std::scoped_lock lock(mutex);
+	const uint64_t pixels = static_cast<uint64_t>(width) * height;
+	const int64_t now = Now();
+	if (source != who)
+	{
+		if (source && pixels <= sourcePixels && now - sourceAt < TicksPerSecond() * 2) // one that shows nothing any more has left
+			return false;
+		LeaveLocked();
+		source = who;
+	}
+	sourcePixels = pixels;
+	sourceAt = now;
 	return true;
 }
 
@@ -560,6 +578,22 @@ void MakeBorderless(HWND window) noexcept
 	FrontLog("exclusive fullscreen is a borderless window of %ldx%ld", info.rcMonitor.right - info.rcMonitor.left, info.rcMonitor.bottom - info.rcMonitor.top);
 }
 
+// A driver can give the whole display to an OpenGL window that covers it exactly, and then nothing is composed over it. A row more, above
+// the display's first one, where OpenGL has nothing of the picture, keeps the window an ordinary one
+bool KeepShared(HWND window) noexcept
+{
+	static std::atomic<int> tries{ 0 };
+	MONITORINFO info{};
+	info.cbSize = sizeof(info);
+	RECT r{};
+	if (GetAncestor(window, GA_ROOT) != window || !GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &info) || !GetWindowRect(window, &r) ||
+		!EqualRect(&r, &info.rcMonitor) || tries >= 3) // a game that insists on its size keeps it
+		return false;
+	++tries;
+	FrontLog("OpenGL: the window covers the display exactly, it gets one row more");
+	return SetWindowPos(window, nullptr, r.left, r.top - 1, r.right - r.left, r.bottom - r.top + 1, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) != FALSE;
+}
+
 void Front::DropSurface() noexcept
 {
 	if (target)
@@ -581,6 +615,11 @@ void Front::DropSurface() noexcept
 void Front::Leave() noexcept
 {
 	std::scoped_lock lock(mutex);
+	LeaveLocked();
+}
+
+void Front::LeaveLocked() noexcept
+{
 	if (!started || broken)
 		return;
 	DropSurface();

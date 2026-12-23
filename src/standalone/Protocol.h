@@ -29,6 +29,7 @@ enum class Api : uint32_t
 	D3D9 = 3,
 	OpenGL = 4,
 	Vulkan = 5,
+	D3D10 = 6,
 };
 
 enum class HostState : uint32_t
