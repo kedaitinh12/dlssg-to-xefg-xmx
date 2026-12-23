@@ -978,6 +978,8 @@ public:
     void NoteOpticalWarpSeen();
     void NoteOpticalFlush(const char* reason);
     void NoteOpticalCommit(bool usedMap, const char* composeMode, bool hdr, uint32_t w, uint32_t h, uint32_t steps);
+    bool IsDeltaWarpUntested() const noexcept { return deltaWarpUntested_.load(std::memory_order_acquire); }
+    uint64_t OpticalWarpSeenCount() const noexcept { return opticalWarpSeen_.load(std::memory_order_relaxed); }
     uint64_t OpticalComposeCommitCount() const noexcept { return opticalCommitted_.load(std::memory_order_relaxed); }
     OpticalComposeStats GetOpticalComposeStats() const;
     VulkanDp4aPolicy::SelfTestState DotSelfTestState() const noexcept;
@@ -1214,6 +1216,8 @@ private:
     bool storageImageWriteWithoutFormatEnabled_ = false;
     bool rewrittenWarpEnabled_ = true;
     std::atomic<bool> deltaWarpActive_{false};
+    std::atomic<bool> deltaWarpUntested_{false};
+    bool warpAnyAmd_ = false;
     std::atomic<bool> opticalComposeSuspended_{false};
     std::atomic<bool> deltaWarpSuspended_{false};
     std::atomic<bool> hasStockWarpFallback_{false};

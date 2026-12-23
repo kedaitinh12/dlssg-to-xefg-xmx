@@ -16,6 +16,8 @@ static void VKAPI_CALL Capture(VkCommandBuffer, VkImage source, VkImageLayout, V
 }
 
 ULONGLONG GetTickCount64() { return 0; }
+DWORD GetEnvironmentVariableW(LPCWSTR, LPWSTR, DWORD) { return 0; }
+BOOL DeleteFileW(const char*) { return FALSE; }
 bool Log::IsEnabled() noexcept { return true; }
 void Log::Write(std::string_view, std::string_view) {}
 
@@ -55,6 +57,8 @@ namespace xvk
     const char* DotSupportReason(ID3D12Device*) noexcept { return "stub"; }
     bool IsXvkDevice(ID3D12Device*) noexcept { return false; }
     bool IsDeltaWarpActive(ID3D12Device*) noexcept { return false; }
+    bool IsDeltaWarpUntested(ID3D12Device*) noexcept { return false; }
+    bool IsOpticalComposeActive(ID3D12Device*) noexcept { return false; }
     std::string DeltaWarpReason(ID3D12Device*) { return "stub"; }
     VulkanDp4aPolicy::SelfTestState DotSelfTestState(ID3D12Device*) noexcept { return VulkanDp4aPolicy::SelfTestState::NotRun; }
     uint32_t DotPortedParts() noexcept { return 0u; }

@@ -10187,6 +10187,43 @@ int main()
 		base.iniEnabled = true;
 		base.envOverride = nullptr;
 
+		// VulkanWarpAnyAmd: other AMD drivers and GPUs only when asked for, never another vendor, never after a crash there
+		{
+			auto win = base; win.driverId = 1u; // VK_DRIVER_ID_AMD_PROPRIETARY
+			const auto reason = [](const DeltaWarpGateInput& in) { return std::string_view(ResolveDeltaWarpGate(in).reason); };
+			CHECK(reason(win) == "not_radv");
+			win.envOverride = "1";
+			CHECK(reason(win) == "not_radv");
+			win.allowUntested = true;
+			CHECK(ResolveDeltaWarpGate(win).enabled && reason(win) == "ok_untested");
+			win.crashLatched = true;
+			CHECK(!ResolveDeltaWarpGate(win).enabled && reason(win) == "latched");
+			auto rdna3 = base; rdna3.dotPreferred = false; rdna3.dotAccelerated = true;
+			CHECK(reason(rdna3) == "dot_not_preferred");
+			rdna3.allowUntested = true;
+			CHECK(ResolveDeltaWarpGate(rdna3).enabled && reason(rdna3) == "ok_untested");
+			rdna3.dotAccelerated = false;
+			CHECK(reason(rdna3) == "dot_not_preferred");
+			auto tested = base; tested.allowUntested = tested.crashLatched = true; // the latch of W1c leaves the tested warp alone
+			CHECK(ResolveDeltaWarpGate(tested).enabled && reason(tested) == "ok");
+			auto nv = base; nv.vendorId = 0x10DEu; nv.allowUntested = true;
+			CHECK(!ResolveDeltaWarpGate(nv).enabled && reason(nv) == "not_amd");
+
+			OpticalGateInputs og{};
+			og.warpActive = og.extendedFormatsEnabled = og.programsValid = true;
+			og.maxPushDescriptors = 32u; og.maxPushConstantsSize = 256u; og.deviceId = 0x7550u;
+			CHECK(!EvaluateOpticalComposeGate(og).enabled);
+			og.allowUntested = true;
+			CHECK(EvaluateOpticalComposeGate(og).enabled);
+			og.crashLatched = true;
+			CHECK(!EvaluateOpticalComposeGate(og).enabled);
+
+			CHECK(!WarpLatchWanted(false, false) && WarpLatchWanted(true, false) && WarpLatchWanted(false, true));
+			CHECK(WarpLatchDone(false, false, 0u, 0u, 1u)); // the composition turned itself off
+			CHECK(!WarpLatchDone(false, true, 0u, 9u, 599u) && WarpLatchDone(false, true, 0u, 9u, 600u));
+			CHECK(!WarpLatchDone(true, true, 599u, 9u, 5000u) && WarpLatchDone(true, true, 600u, 9u, 1u));
+			CHECK(!WarpLatchDone(true, false, 0u, 0u, 599u) && WarpLatchDone(true, false, 0u, 0u, 600u)); // model 16
+		}
 		{
 			const auto d = ResolveDeltaWarpGate(base);
 			CHECK(d.enabled && std::string_view(d.reason) == "ok");
@@ -10209,7 +10246,7 @@ int main()
 		{
 			auto in = base; in.vendorId = 0x10deu;
 			const auto d = ResolveDeltaWarpGate(in);
-			CHECK(!d.enabled && std::string_view(d.reason) == "not_radv");
+			CHECK(!d.enabled && std::string_view(d.reason) == "not_amd");
 		}
 		{
 			auto in = base; in.driverId = 1u; // AMD proprietary, not RADV

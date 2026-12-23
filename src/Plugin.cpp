@@ -1212,14 +1212,14 @@ namespace
 					: "Lets the game start its next frame while XeFG finishes generating the previous one (DX12). Applies after game restart.");
 			}
 
-			// 2. Rewritten warp (Vulkan, AMD on Linux)
+			// 2. Rewritten warp (Vulkan, AMD)
 			{
 				int envW = 0;
 				const bool envLocked = readEnvOverride(L"XEFG_DELTA_WARP", envW);
 				bool wVk = envLocked ? envW != 0 : Plugin::options.rewrittenWarp.load(std::memory_order_relaxed);
 				{
 					ScopedDisable dis(envLocked);
-					if (api->Checkbox("Rewritten warp (Vulkan, AMD on Linux)", &wVk))
+					if (api->Checkbox("Rewritten warp (Vulkan, AMD)", &wVk))
 					{
 						auto next = ReadPerfOptions();
 						next.rewrittenWarp = wVk;
@@ -1233,7 +1233,27 @@ namespace
 				api->Text(wLabel.c_str());
 				HelpMarker(envLocked
 					? "Overridden by XEFG_DELTA_WARP environment variable. Applies after game restart."
-					: "Replaces XeFG warp program 7423 on Vulkan native (RDNA 2 + RADV). Applies after game restart.");
+					: "Replaces XeFG's warp in Vulkan games, DP4A models only. Measured on RDNA 2 on Linux (RADV); for Windows and\n"
+					  "other AMD GPUs also turn on the option below. Applies after game restart.");
+			}
+
+			// 2b. The Vulkan rewrites on any AMD GPU and driver
+			{
+				int envAny = 0;
+				const bool envLocked = readEnvOverride(L"XEFG_VK_WARP_ANY_AMD", envAny);
+				bool anyAmd = envLocked ? envAny != 0 : Plugin::options.vulkanWarpAnyAmd.load(std::memory_order_relaxed);
+				{
+					ScopedDisable dis(envLocked);
+					if (api->Checkbox("Vulkan warp options on any AMD GPU (Experimental)", &anyAmd))
+					{
+						Plugin::options.vulkanWarpAnyAmd.store(anyAmd, std::memory_order_relaxed);
+						api->SetBool(self, "VulkanWarpAnyAmd", anyAmd);
+						NotifySettingChanged(NoticeKind::RestartGame, "Vulkan warp options on any AMD GPU");
+					}
+				}
+				HelpMarker("Lets \"Rewritten warp\", \"Warp colors in composition\" and \"Faster motion splat\" run in Vulkan games on\n"
+					  "Windows and on AMD GPUs other than the RX 6700 series. Nobody has tested or measured them there.\n"
+					  "DP4A models only. If the game crashes, they stay off the next time. Applies after game restart.");
 			}
 
 			// 3. Rewritten warp (DX12, AMD)
@@ -1290,14 +1310,14 @@ namespace
 					: "New, untested. 10-bit (RGB10A2) output only. Most pixels match or differ by 1/1023. Up to 4/1023 was seen on a few high-contrast edges on RDNA 2. Other GPUs have not been measured. Applies after game restart.");
 			}
 
-			// 4. Warp colors in composition (Vulkan, RX 6700/6750)
+			// 4. Warp colors in composition (Vulkan, AMD)
 			{
 				int envOpt = 0;
 				const bool envLocked = readEnvOverride(L"XEFG_OPTICAL_COMPOSE", envOpt);
 				bool optOn = envLocked ? envOpt != 0 : Plugin::options.opticalCompose.load(std::memory_order_relaxed);
 				{
 					ScopedDisable dis(envLocked);
-					if (api->Checkbox("Warp colors in composition (Vulkan, RX 6700/6750)", &optOn))
+					if (api->Checkbox("Warp colors in composition (Vulkan, AMD)", &optOn))
 					{
 						auto next = ReadPerfOptions();
 						next.opticalCompose = optOn;
@@ -1311,7 +1331,8 @@ namespace
 				api->Text(oLabel.c_str());
 				HelpMarker(envLocked
 					? "Overridden by XEFG_OPTICAL_COMPOSE environment variable. (new, untested) Most pixels match or are within 1/1023; on RDNA 2 a few high-contrast edge pixels can differ by up to 4/1023. Applies after game restart."
-					: "Fuses optical warp into composition (W1c, Vulkan native, RX 6700/6750). (new, untested)\n"
+					: "Skips four warp images and samples the frames in the composition instead. RX 6700 series on Linux; elsewhere\n"
+					  "also turn on \"Vulkan warp options on any AMD GPU\". (new, untested)\n"
 					  "Most pixels match or are within 1/1023; on RDNA 2 a few high-contrast edge pixels can differ by up to 4/1023.\n"
 					  "Applies after game restart.");
 			}
@@ -2150,7 +2171,7 @@ namespace
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudAlphaComposite",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "RewrittenWarp", "RewrittenWarpD3D12", "OpticalCompose", "OpticalComposeD3D12", "SkipWaits", "FastNetworks", "ColumnSplat"
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "OpticalCompose", "OpticalComposeD3D12", "SkipWaits", "FastNetworks", "ColumnSplat"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -2177,6 +2198,7 @@ namespace
 			Plugin::options.d3d12VulkanWmmaBridge = true;
 			Plugin::options.overlapMode = 2;
 			Plugin::options.rewrittenWarp = true;
+			Plugin::options.vulkanWarpAnyAmd = false;
 			Plugin::options.rewrittenWarpD3d12 = false;
 			Plugin::options.opticalCompose = false;
 			Plugin::options.opticalComposeD3d12 = false;
@@ -2906,6 +2928,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.vkAmdAntiLag = getBoolSetting("VkAmdAntiLag", Plugin::options.vkAmdAntiLag);
 	Plugin::options.d3d12VulkanWmmaBridge = getBoolSetting("D3D12VulkanWmmaBridge", Plugin::options.d3d12VulkanWmmaBridge);
 	Plugin::options.rewrittenWarp = getBoolSetting("RewrittenWarp", Plugin::options.rewrittenWarp);
+	Plugin::options.vulkanWarpAnyAmd = getBoolSetting("VulkanWarpAnyAmd", Plugin::options.vulkanWarpAnyAmd);
 	Plugin::options.rewrittenWarpD3d12 = getBoolSetting("RewrittenWarpD3D12", Plugin::options.rewrittenWarpD3d12);
 	Plugin::options.opticalCompose = getBoolSetting("OpticalCompose", Plugin::options.opticalCompose);
 	Plugin::options.opticalComposeD3d12 = getBoolSetting("OpticalComposeD3D12", Plugin::options.opticalComposeD3d12);

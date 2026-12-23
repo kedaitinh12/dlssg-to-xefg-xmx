@@ -55,6 +55,8 @@ namespace Plugin
 		std::atomic_bool d3d12VulkanWmmaBridge = true;
 		// W1: Delta-FG rewritten warp shader (program 7423) on xvk/RADV (default on inside gate; overridden by XEFG_DELTA_WARP)
 		std::atomic_bool rewrittenWarp = true;
+		// The Vulkan warp and composition rewrites also on AMD's own drivers (Windows) and on GPUs nobody measured
+		std::atomic_bool vulkanWarpAnyAmd = false;
 		// W1b: Delta-FG rewritten warp HLSL on native D3D12 (AMD, SM 6.4, wave 32). Off by default until verified on real HW.
 		std::atomic_bool rewrittenWarpD3d12 = false;
 		// W1c: Delta-FG OpticalCompose + MotionMap + Quad Composition on xvk. Off by default until verified on real HW.

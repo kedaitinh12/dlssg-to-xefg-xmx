@@ -1165,6 +1165,11 @@ assert "RemoveOverride(" in xvk_prog
 plugin = (root / "src/Plugin.cpp").read_text(encoding="utf-8")
 assert "RewrittenWarp" in plugin
 assert "DeltaWarpUiLabel(" in plugin
+# Other AMD drivers and GPUs: opt-in, off after a reset, and latched before XeFG builds its pipelines
+assert "vulkanWarpAnyAmd = false" in (root / "src/Plugin.h").read_text(encoding="utf-8")
+assert "Plugin::options.vulkanWarpAnyAmd = false;" in plugin
+rt_latch = (root / "src/vulkan/VulkanRuntime.cpp").read_text(encoding="utf-8")
+assert rt_latch.index("ArmWarpLatch(gDevice)") < rt_latch.index('CallXeFG("CreateContext"')
 
 
 # W1b: D3D12 HLSL DeltaWarp (4d0dee8a)

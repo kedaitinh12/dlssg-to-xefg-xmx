@@ -265,6 +265,7 @@ namespace
 		xefg_crash_latch::CrashLatchSession opticalLatch{};
 		bool opticalLatchArmed = false;
 		bool opticalLatchCleared = false;
+		uint64_t opticalLatchFrames = 0;
 
 #define VULKAN_RUNTIME_FIELD(name) PFN_##name name = nullptr;
 		VULKAN_RUNTIME_FNS(VULKAN_RUNTIME_FIELD)
@@ -312,6 +313,18 @@ namespace
 	// The game owns the VkDevice and destroys it before the CRT is torn down. The layer's device is kept for the life of
 	// the process: its destructor must not call into a dead VkDevice
 	Device& gDevice = *new Device;
+
+	// Arms the crash latch of the Vulkan warp features when one of them runs. True when this call armed it
+	bool ArmWarpLatch(Device& d)
+	{
+		if (!d.d3d || d.opticalLatchArmed || d.opticalLatchCleared ||
+		    !VulkanPolicy::WarpLatchWanted(xvk::IsOpticalComposeActive(d.d3d.Get()), xvk::IsDeltaWarpUntested(d.d3d.Get())))
+			return false;
+		WriteOpticalCrashLatch(d.opticalLatch.Arm());
+		d.opticalLatchArmed = true;
+		d.opticalLatchFrames = 0;
+		return true;
+	}
 
 	// What the menu and supported() read, without waiting for an evaluation that holds gDevice.mutex
 	std::mutex gStatusMutex;
@@ -1365,6 +1378,10 @@ namespace
 		desc.storageImageWriteWithoutFormatEnabled = record.storageImageWriteWithoutFormat;
 		desc.storageImageExtendedFormatsEnabled = record.storageImageExtendedFormats;
 		desc.rewrittenWarpEnabled = Plugin::options.rewrittenWarp.load(std::memory_order_relaxed);
+		{
+			const int anyAmd = PerfEnvSwitch(L"XEFG_VK_WARP_ANY_AMD");
+			desc.warpAnyAmd = anyAmd >= 0 ? anyAmd == 1 : Plugin::options.vulkanWarpAnyAmd.load(std::memory_order_relaxed);
+		}
 		ReadOpticalCrashLatch(d.opticalLatch, dp4aDeviceId, vkDriverVersion);
 		if (d.opticalLatch.decision == xefg_crash_latch::CrashLatchDecision::LatchedOff)
 			d.opticalLatch.CountFallback(WriteOpticalCrashLatch);
@@ -1791,10 +1808,18 @@ namespace
 
 		const auto missingBefore = xvk::MissingProgramCount();
 		xefgd_handle_t context = nullptr;
+		// Before XeFG builds its pipelines: a driver that crashes compiling one of the rewritten shaders must be latched too
+		const bool latchArmedHere = ArmWarpLatch(gDevice);
+		const auto dropLatch = [&] {
+			if (!latchArmedHere) return; // no context, no crash
+			DeleteOpticalCrashLatch();
+			gDevice.opticalLatchArmed = false;
+		};
 		xefgd_result_t result = CallXeFG("CreateContext", [&] { return XeFG::CreateContext(d3d, &context); });
 
 		if (result != XEFGD_RESULT_SUCCESS || !context)
 		{
+			dropLatch();
 			f.fault = "create_context_" + std::to_string(result);
 			f.createFailed = true;
 			return false;
@@ -1834,6 +1859,7 @@ namespace
 		if (result != XEFGD_RESULT_SUCCESS)
 		{
 			CallXeFG("Destroy", [&] { return XeFG::Destroy(context); });
+			dropLatch();
 			f.fault = "init_" + std::to_string(result);
 			f.createFailed = true;
 			if (xvk::MissingProgramCount() != missingBefore)
@@ -2587,16 +2613,13 @@ namespace
 			xvk::SetCoopMatrixParitySlot(d.d3d.Get(), pSlot);
 			++f.coopParitySeq;
 		}
-		if (d.d3d && !d.opticalLatchArmed && !d.opticalLatchCleared && xvk::IsOpticalComposeActive(d.d3d.Get()))
-		{
-			WriteOpticalCrashLatch(d.opticalLatch.Arm());
-			d.opticalLatchArmed = true;
-		}
+		ArmWarpLatch(d);
 		const bool dotPortBegan = vkDotGate.active && xvk::BeginDotPort(f.list.Get(), vkDotGate.waveSize);
 		const xefgd_result_t result = CallXeFG("Execute", [&] { return XeFG::Execute(f.context, f.list.Get(), f.exec); });
-		if (d.opticalLatchArmed && !d.opticalLatchCleared && d.d3d &&
-		    (xvk::OpticalComposeCommitCount(d.d3d.Get()) >= VulkanPolicy::kOpticalCrashLatchClearCommits ||
-		     !xvk::IsOpticalComposeActive(d.d3d.Get()))) // it turned itself off (never_matched, stale_read): no crash of its own
+		if (d.opticalLatchArmed && !d.opticalLatchCleared && d.d3d && ++d.opticalLatchFrames &&
+		    // The composition can turn itself off (never_matched, stale_read): no crash of its own, but an untested warp goes on
+		    VulkanPolicy::WarpLatchDone(xvk::IsOpticalComposeActive(d.d3d.Get()), xvk::IsDeltaWarpUntested(d.d3d.Get()),
+		                                xvk::OpticalComposeCommitCount(d.d3d.Get()), xvk::DeltaWarpSeenCount(d.d3d.Get()), d.opticalLatchFrames))
 		{
 			DeleteOpticalCrashLatch();
 			d.opticalLatch.Reset();

@@ -4507,6 +4507,10 @@ namespace VulkanPolicy
 		bool dotPreferred = false;
 		bool iniEnabled = true;
 		const char* envOverride = nullptr; // XEFG_DELTA_WARP
+		// VulkanWarpAnyAmd: AMD's own drivers and GPUs nobody measured, off by default. The crash latch only covers these.
+		bool allowUntested = false;
+		bool crashLatched = false;
+		bool dotAccelerated = false; // the device runs packed signed dot products in hardware
 	};
 
 	struct DeltaWarpGateDecision
@@ -4619,8 +4623,13 @@ namespace VulkanPolicy
 			return { false, "env_off" };
 		if (!in.iniEnabled && envVal != 1)
 			return { false, "env_off" };
-		if (in.vendorId != kDeltaWarpVendorAmd || in.driverId != kDeltaWarpDriverMesaRadv)
+		if (in.vendorId != kDeltaWarpVendorAmd)
+			return { false, "not_amd" };
+		const bool tested = in.driverId == kDeltaWarpDriverMesaRadv && in.dotPreferred;
+		if (in.driverId != kDeltaWarpDriverMesaRadv && !in.allowUntested)
 			return { false, "not_radv" };
+		if (!tested && in.allowUntested && in.crashLatched)
+			return { false, "latched" };
 		if (in.apiVersion < kDeltaWarpMinApiVersion)
 			return { false, "api_below_1_3" };
 		if (in.maxPushConstantsSize < kDeltaWarpPushConstantBytes)
@@ -4629,9 +4638,9 @@ namespace VulkanPolicy
 			return { false, "no_write_without_format" };
 		if (!(in.minSubgroupSize <= 32u && in.maxSubgroupSize >= 32u && in.requiredSubgroupComputeStage))
 			return { false, "no_subgroup32" };
-		if (!in.dotPreferred)
+		if (!in.dotPreferred && !(in.allowUntested && in.dotAccelerated))
 			return { false, "dot_not_preferred" };
-		return { true, "ok" };
+		return { true, tested ? "ok" : "ok_untested" };
 	}
 
 	struct DeltaWarpD3d12GateInput
@@ -4881,6 +4890,17 @@ namespace VulkanPolicy
 	inline constexpr uint32_t kOpticalNeverMatchedLimit = 300u;
 	inline constexpr uint32_t kOpticalCrashLatchClearCommits = 600u;
 	inline constexpr uint32_t kOpticalMaxPushDescriptors = 18u;
+
+	// When the crash latch of the Vulkan warp features is armed, and when enough frames ran to remove it. warpUntested: the
+	// rewritten warp runs on a driver or GPU that only VulkanWarpAnyAmd lets through.
+	constexpr bool WarpLatchWanted(bool opticalActive, bool warpUntested) noexcept { return opticalActive || warpUntested; }
+	// XeFG's model 16 never runs that warp, so without one the evaluated frames count.
+	constexpr bool WarpLatchDone(bool opticalActive, bool warpUntested, uint64_t commits, uint64_t warps, uint64_t frames) noexcept
+	{
+		if (opticalActive && warps > 0u)
+			return commits >= kOpticalCrashLatchClearCommits;
+		return (!opticalActive && !warpUntested) || frames >= kOpticalCrashLatchClearCommits;
+	}
 	inline constexpr uint32_t kOpticalVkFormatRgb10A2 = 64u; // VK_FORMAT_A2B10G10R10_UNORM_PACK32
 	inline constexpr uint32_t kOpticalNavi22DeviceId = 0x73dfu;
 
@@ -5226,6 +5246,7 @@ namespace VulkanPolicy
 		bool programsValid = false;
 		uint32_t deviceId = 0;
 		bool gpuVerified = false;
+		bool allowUntested = false; // VulkanWarpAnyAmd
 	};
 
 	struct OpticalGateDecision
@@ -5237,7 +5258,7 @@ namespace VulkanPolicy
 
 	// W1c-B §6 exact order: env_off -> warp_off -> latched -> no_extended_formats ->
 	// push_descriptors -> no_program -> unverified_gpu.
-	// XEFG_OPTICAL_COMPOSE=1 ONLY bypasses unverified_gpu (never warp_off or latched).
+	// XEFG_OPTICAL_COMPOSE=1 and VulkanWarpAnyAmd ONLY bypass unverified_gpu (never warp_off or latched).
 	inline OpticalGateDecision EvaluateOpticalComposeGate(const OpticalGateInputs& in) noexcept
 	{
 		if (in.envOverride == 0 || (in.envOverride < 0 && !in.iniEnabled))
@@ -5256,6 +5277,8 @@ namespace VulkanPolicy
 		{
 			if (in.envOverride == 1)
 				return {true, "forced_unverified_gpu", in.gpuVerified};
+			if (in.allowUntested)
+				return {true, "ok_untested", in.gpuVerified};
 			return {false, "unverified_gpu", in.gpuVerified};
 		}
 		return {true, "ok", in.gpuVerified};

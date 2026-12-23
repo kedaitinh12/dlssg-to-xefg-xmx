@@ -217,6 +217,7 @@ HRESULT Device::Init(const DeviceDesc& desc)
     computeFullSubgroupsEnabled_ = desc.computeFullSubgroupsEnabled;
     storageImageWriteWithoutFormatEnabled_ = desc.storageImageWriteWithoutFormatEnabled;
     rewrittenWarpEnabled_ = desc.rewrittenWarpEnabled;
+    warpAnyAmd_ = desc.warpAnyAmd;
     storageImageExtendedFormatsEnabled_ = desc.storageImageExtendedFormatsEnabled;
     opticalComposeEnabled_ = desc.opticalComposeEnabled;
     opticalComposeCrashLatched_ = desc.opticalComposeCrashLatched;
@@ -1602,6 +1603,18 @@ bool IsOpticalComposeActive(ID3D12Device* device) noexcept
     return own && own->IsOpticalComposeActive();
 }
 
+bool IsDeltaWarpUntested(ID3D12Device* device) noexcept
+{
+    auto* own = Own<Device>(device);
+    return own && own->IsDeltaWarpActive() && own->IsDeltaWarpUntested();
+}
+
+uint64_t DeltaWarpSeenCount(ID3D12Device* device) noexcept
+{
+    auto* own = Own<Device>(device);
+    return own ? own->OpticalWarpSeenCount() : 0u;
+}
+
 uint64_t OpticalComposeCommitCount(ID3D12Device* device) noexcept
 {
     auto* own = Own<Device>(device);
@@ -1886,6 +1899,9 @@ void Device::InitDeltaWarpOverride()
         (subgroupSizeProps_.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0;
     gateIn.dotPreferred = (dotBaseDecision_.level == xefg_dp4a_perf::DotSupportLevel::Preferred);
     gateIn.iniEnabled = rewrittenWarpEnabled_;
+    gateIn.allowUntested = warpAnyAmd_;
+    gateIn.crashLatched = opticalComposeCrashLatched_;
+    gateIn.dotAccelerated = dot4x8SignedAccel_;
     gateIn.envOverride = envOpt ? envStorage.c_str() : nullptr;
 
     const auto decision = VulkanPolicy::ResolveDeltaWarpGate(gateIn);
@@ -1905,9 +1921,11 @@ void Device::InitDeltaWarpOverride()
         deltaWarpActive_.store(true, std::memory_order_release);
         {
             std::lock_guard lock(deltaWarpMutex_);
-            deltaWarpReason_ = "ok";
+            deltaWarpReason_ = decision.reason;
         }
-        Log("delta_warp {\"state\":\"on\",\"reason\":\"ok\",\"program\":7423}");
+        deltaWarpUntested_.store(std::strcmp(decision.reason, "ok") != 0, std::memory_order_release);
+        Log("delta_warp {\"state\":\"on\",\"reason\":\"%s\",\"program\":7423,\"driver_id\":%u,\"device\":\"0x%04x\"}",
+            decision.reason, driverId_, properties_.deviceID);
     } else {
         deltaWarpActive_.store(false, std::memory_order_release);
         {
@@ -2481,6 +2499,7 @@ void Device::InitOpticalCompose()
     in.iniEnabled = opticalComposeEnabled_;
     in.warpActive = deltaWarpActive_.load(std::memory_order_acquire);
     in.crashLatched = opticalComposeCrashLatched_;
+    in.allowUntested = warpAnyAmd_;
     in.extendedFormatsEnabled = storageImageExtendedFormatsEnabled_;
     in.maxPushDescriptors = maxPushDescriptors_;
     in.maxPushConstantsSize = properties_.limits.maxPushConstantsSize;

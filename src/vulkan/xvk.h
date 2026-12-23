@@ -71,6 +71,8 @@ struct DeviceDesc
     bool storageImageWriteWithoutFormatEnabled = false;
     // INI RewrittenWarp setting (default true; overridden by XEFG_DELTA_WARP)
     bool rewrittenWarpEnabled = true;
+    // INI VulkanWarpAnyAmd: the warp and composition rewrites also on AMD drivers and GPUs nobody measured
+    bool warpAnyAmd = false;
     // Vulkan 1.0 shaderStorageImageExtendedFormats enabled on VkDevice (required for W1c OpticalCompose)
     bool storageImageExtendedFormatsEnabled = false;
     // INI OpticalCompose setting (default true; overridden by XEFG_OPTICAL_COMPOSE)
@@ -278,6 +280,8 @@ struct OpticalComposeStats
 };
 bool IsOpticalComposeActive(ID3D12Device* device) noexcept;
 uint64_t OpticalComposeCommitCount(ID3D12Device* device) noexcept;
+bool IsDeltaWarpUntested(ID3D12Device* device) noexcept;
+uint64_t DeltaWarpSeenCount(ID3D12Device* device) noexcept;
 OpticalComposeStats GetOpticalComposeStats(ID3D12Device* device);
 void SetOpticalComposeMeasureSuspended(ID3D12Device* device, bool off) noexcept;
 void SetDeltaWarpMeasureSuspended(ID3D12Device* device, bool off) noexcept;
