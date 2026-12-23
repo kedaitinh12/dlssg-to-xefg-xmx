@@ -1378,6 +1378,7 @@ namespace
 		desc.storageImageWriteWithoutFormatEnabled = record.storageImageWriteWithoutFormat;
 		desc.storageImageExtendedFormatsEnabled = record.storageImageExtendedFormats;
 		desc.rewrittenWarpEnabled = Plugin::options.rewrittenWarp.load(std::memory_order_relaxed);
+		desc.rewrittenWarpAllEnabled = Plugin::options.rewrittenWarpAll.load(std::memory_order_relaxed);
 		{
 			const int anyAmd = PerfEnvSwitch(L"XEFG_VK_WARP_ANY_AMD");
 			desc.warpAnyAmd = anyAmd >= 0 ? anyAmd == 1 : Plugin::options.vulkanWarpAnyAmd.load(std::memory_order_relaxed);

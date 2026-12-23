@@ -3259,6 +3259,7 @@ bool InstallLocked(ID3D12Device* d3dDevice, std::string& reason) noexcept
 
 	VkPhysicalDeviceFeatures2 enableFeats{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &enable11 };
 	enableFeats.features.shaderStorageImageExtendedFormats = VK_TRUE;
+	enableFeats.features.shaderStorageImageWriteWithoutFormat = feats2.features.shaderStorageImageWriteWithoutFormat;
 	enableFeats.features.shaderInt16 = feats2.features.shaderInt16;
 
 	std::vector<const char*> enabledExts = {
@@ -3498,6 +3499,16 @@ bool InstallLocked(ID3D12Device* d3dDevice, std::string& reason) noexcept
 	xvkDesc.coopMatrixSpec = coopSpec;
 	xvkDesc.pipelineExecutableProperties = enablePipeExecProps;
 	xvkDesc.memoryPriority = enableMemPrio;
+	xvkDesc.subgroupSizeControlEnabled = (vk13.subgroupSizeControl == VK_TRUE);
+	xvkDesc.computeFullSubgroupsEnabled = (vk13.computeFullSubgroups == VK_TRUE);
+	xvkDesc.storageImageWriteWithoutFormatEnabled = (feats2.features.shaderStorageImageWriteWithoutFormat == VK_TRUE);
+	xvkDesc.rewrittenWarpAllEnabled = Plugin::options.rewrittenWarpAll.load(std::memory_order_relaxed);
+	{
+		const auto anyAmdEnv = EnvString(L"XEFG_VK_WARP_ANY_AMD");
+		xvkDesc.warpAnyAmd = VulkanPolicy::IsOffWord(anyAmdEnv) ? false
+		                   : (VulkanPolicy::IsOnWord(anyAmdEnv) ? true
+		                                                        : Plugin::options.vulkanWarpAnyAmd.load(std::memory_order_relaxed));
+	}
 
 	if (FAILED(xvk::CreateDevice(xvkDesc, IID_PPV_ARGS(&gBridge.xvkDevice))) || !gBridge.xvkDevice)
 		return fail("xvk_device_failed");

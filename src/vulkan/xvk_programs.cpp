@@ -461,9 +461,15 @@ void ProgramSet::LoadDp4aManifest()
     }
 }
 
-bool ProgramSet::InstallDeltaWarpFromDisk(std::string& outReason)
+bool ProgramSet::InstallDeltaWarpFromDisk(
+    std::string& outReason,
+    bool installPrimary7423,
+    bool installOtherVariants,
+    std::vector<DeltaWarpVariantInstallResult>* outVariantResults)
 {
     outReason = "missing_manifest";
+    if (outVariantResults)
+        outVariantResults->clear();
     try {
         const auto programsDir = MfgKernels::ProgramsDirectory();
         std::filesystem::path deltaDir = programsDir / "vulkan" / "delta_fg";
@@ -486,65 +492,98 @@ bool ProgramSet::InstallDeltaWarpFromDisk(std::string& outReason)
             return false;
         }
 
-        std::vector<uint8_t> spvBytes;
-        if (!ReadFileBytes(deltaDir / manifest.spvFile, 2u * 1024u * 1024u, spvBytes)) {
-            outReason = "missing_spv";
-            return false;
-        }
-        if (spvBytes.size() != manifest.bytes || (spvBytes.size() % 4u) != 0u) {
-            outReason = "spv_size_mismatch";
-            return false;
-        }
-        std::vector<uint32_t> words(spvBytes.size() / 4u);
-        memcpy(words.data(), spvBytes.data(), spvBytes.size());
-        if (!VulkanPolicy::IsValidSpirvBlob(spvBytes.size(), words[0])) {
-            outReason = "invalid_spv";
-            return false;
-        }
-        if (Sha256(spvBytes.data(), spvBytes.size()) != manifest.spvSha256) {
-            outReason = "sha256_mismatch";
-            return false;
-        }
+        auto installOne = [&](size_t idx, std::string& reasonOut) -> bool {
+            const auto& spec = VulkanPolicy::kDeltaWarpVariants[idx];
+            const auto& entry = manifest.variants[idx];
+            if (!entry.spvValid) {
+                reasonOut = "missing_manifest_entry";
+                return false;
+            }
+            std::vector<uint8_t> spvBytes;
+            if (!ReadFileBytes(deltaDir / entry.spvFile, 2u * 1024u * 1024u, spvBytes)) {
+                reasonOut = "missing_spv";
+                return false;
+            }
+            if (spvBytes.size() != entry.spvBytes || (spvBytes.size() % 4u) != 0u) {
+                reasonOut = "spv_size_mismatch";
+                return false;
+            }
+            std::vector<uint32_t> words(spvBytes.size() / 4u);
+            memcpy(words.data(), spvBytes.data(), spvBytes.size());
+            if (!VulkanPolicy::IsValidSpirvBlob(spvBytes.size(), words[0])) {
+                reasonOut = "invalid_spv";
+                return false;
+            }
+            if (Sha256(spvBytes.data(), spvBytes.size()) != entry.spvSha256) {
+                reasonOut = "sha256_mismatch";
+                return false;
+            }
 
-        std::lock_guard lock(mutex_);
-        const std::string key(VulkanPolicy::kDeltaWarpDxilSha256);
-        auto rowIt = index_.find(key);
-        if (rowIt == index_.end()) {
-            outReason = "missing_program_7423";
-            return false;
-        }
-        const auto& set = VulkanPrograms::Installed();
-        if (!set.Usable() || rowIt->second >= set.programs.size()) {
-            outReason = "missing_program_7423";
-            return false;
-        }
-        const auto& asset = set.programs[rowIt->second];
-        if (asset.id != VulkanPolicy::kDeltaWarpProgramId ||
-            asset.pushBytes != VulkanPolicy::kDeltaWarpPushConstantBytes) {
-            outReason = "program_7423_mismatch";
-            return false;
-        }
+            std::lock_guard lock(mutex_);
+            const std::string key(spec.dxilSha256);
+            auto rowIt = index_.find(key);
+            if (rowIt == index_.end()) {
+                reasonOut = (idx == 0u) ? "missing_program_7423" : "missing_program";
+                return false;
+            }
+            const auto& set = VulkanPrograms::Installed();
+            if (!set.Usable() || rowIt->second >= set.programs.size()) {
+                reasonOut = (idx == 0u) ? "missing_program_7423" : "missing_program";
+                return false;
+            }
+            const auto& asset = set.programs[rowIt->second];
+            if (asset.id != spec.program ||
+                asset.pushBytes != VulkanPolicy::kDeltaWarpPushConstantBytes) {
+                reasonOut = (idx == 0u) ? "program_7423_mismatch" : "program_mismatch";
+                return false;
+            }
 
-        auto prog = std::make_unique<Program>();
-        prog->sha256 = key;
-        prog->spirv = std::move(words);
-        prog->pushConstantBytes = asset.pushBytes;
-        prog->isDeltaWarp = true;
-        static constexpr VkDescriptorType types[] = {
-            VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-            VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-            VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-            VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-            VK_DESCRIPTOR_TYPE_SAMPLER,
+            auto prog = std::make_unique<Program>();
+            prog->sha256 = key;
+            prog->spirv = std::move(words);
+            prog->pushConstantBytes = asset.pushBytes;
+            prog->isDeltaWarp = true;
+            static constexpr VkDescriptorType types[] = {
+                VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                VK_DESCRIPTOR_TYPE_SAMPLER,
+            };
+            for (const auto& b : asset.bindingRows)
+                prog->bindings.push_back({b.binding, types[static_cast<size_t>(b.type)]});
+
+            if (auto prev = overridePrograms_.find(key); prev != overridePrograms_.end() && prev->second)
+                retiredOverrides_.push_back(std::move(prev->second));
+            overridePrograms_[key] = std::move(prog);
+            reasonOut = "ok";
+            return true;
         };
-        for (const auto& b : asset.bindingRows)
-            prog->bindings.push_back({b.binding, types[static_cast<size_t>(b.type)]});
 
-        if (auto prev = overridePrograms_.find(key); prev != overridePrograms_.end() && prev->second)
-            retiredOverrides_.push_back(std::move(prev->second));
-        overridePrograms_[key] = std::move(prog);
-        outReason = "ok";
-        return true;
+        bool anyInstalled = false;
+        bool primaryInstalled = false;
+        std::string primaryReason = "skipped";
+        if (installPrimary7423) {
+            primaryInstalled = installOne(0u, primaryReason);
+            anyInstalled = anyInstalled || primaryInstalled;
+            if (outVariantResults) {
+                const auto& sp = VulkanPolicy::kDeltaWarpVariants[0u];
+                outVariantResults->push_back({ sp.program, sp.model, sp.packed, primaryInstalled, primaryReason });
+            }
+        }
+        if (installOtherVariants) {
+            for (size_t i = 1u; i < VulkanPolicy::kDeltaWarpVariants.size(); ++i) {
+                std::string r;
+                const bool ok = installOne(i, r);
+                anyInstalled = anyInstalled || ok;
+                if (outVariantResults) {
+                    const auto& sp = VulkanPolicy::kDeltaWarpVariants[i];
+                    outVariantResults->push_back({ sp.program, sp.model, sp.packed, ok, std::move(r) });
+                }
+            }
+        }
+        outReason = installPrimary7423 ? primaryReason : (anyInstalled ? "ok" : "no_variants_installed");
+        return installPrimary7423 ? primaryInstalled : anyInstalled;
     } catch (...) {
         outReason = "exception";
         return false;

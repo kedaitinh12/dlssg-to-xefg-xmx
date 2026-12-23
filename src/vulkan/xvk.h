@@ -79,6 +79,8 @@ struct DeviceDesc
     bool opticalComposeEnabled = true;
     // Cross-session crash latch status for W1c OpticalCompose (read by VulkanRuntime before device creation)
     bool opticalComposeCrashLatched = false;
+    // W16: INI RewrittenWarpAll setting (default false; overridden by XEFG_DELTA_WARP_ALL)
+    bool rewrittenWarpAllEnabled = false;
 };
 
 struct TensorOptions

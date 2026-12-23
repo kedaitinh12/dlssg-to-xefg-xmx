@@ -1295,11 +1295,16 @@ for xvk_file in sorted((root / "src/vulkan").glob("xvk_*.cpp")):
 # A Resource holds a reference to its Device: a Device that owns the map images would never be destroyed
 assert "Device::EnsureOpticalMapImages" not in xvk_dev and "CommandList::EnsureOpticalMapImages" in cl_txt
 
-# 5. Other xvk routes (D3D12VulkanWmma, Vkd3dInterop) do not enable W1/W1c
+# 5. Other xvk routes (D3D12VulkanWmma, Vkd3dInterop) do not enable W1 (7423) or W1c;
+# W16 (rewrittenWarpAllEnabled) is wired into the WMMA bridge (model 16) but not Vkd3dInterop.
 for route_rel in ("src/vulkan/D3D12VulkanWmma.cpp", "src/vulkan/Vkd3dInterop.cpp"):
     rt_txt = (root / route_rel).read_text(encoding="utf-8")
     assert "rewrittenWarpEnabled" not in rt_txt, f"{route_rel} must not enable W1"
     assert "opticalComposeEnabled" not in rt_txt, f"{route_rel} must not enable W1c"
+assert "rewrittenWarpAllEnabled" in (root / "src/vulkan/D3D12VulkanWmma.cpp").read_text(encoding="utf-8"), \
+    "D3D12VulkanWmma.cpp must wire W16 rewrittenWarpAllEnabled"
+assert "rewrittenWarpAllEnabled" not in (root / "src/vulkan/Vkd3dInterop.cpp").read_text(encoding="utf-8"), \
+    "Vkd3dInterop.cpp must not enable W16"
 
 # 6. Crash latch, UI tooltip, and NOTICE accuracy wording (never "max 1/1023")
 vk_rt = (root / "src/vulkan/VulkanRuntime.cpp").read_text(encoding="utf-8")

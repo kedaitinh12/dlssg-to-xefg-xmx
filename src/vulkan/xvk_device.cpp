@@ -217,6 +217,7 @@ HRESULT Device::Init(const DeviceDesc& desc)
     computeFullSubgroupsEnabled_ = desc.computeFullSubgroupsEnabled;
     storageImageWriteWithoutFormatEnabled_ = desc.storageImageWriteWithoutFormatEnabled;
     rewrittenWarpEnabled_ = desc.rewrittenWarpEnabled;
+    rewrittenWarpAllEnabled_ = desc.rewrittenWarpAllEnabled;
     warpAnyAmd_ = desc.warpAnyAmd;
     storageImageExtendedFormatsEnabled_ = desc.storageImageExtendedFormatsEnabled;
     opticalComposeEnabled_ = desc.opticalComposeEnabled;
@@ -1017,14 +1018,24 @@ HRESULT STDMETHODCALLTYPE Device::CreateComputePipelineState(const D3D12_COMPUTE
     }
     HRESULT hr = pso->Init(rootSignature, *program);
     if (FAILED(hr) && program->isDeltaWarp) {
-        programs_.RemoveOverride(VulkanPolicy::kDeltaWarpDxilSha256);
-        const bool wasActive = deltaWarpActive_.exchange(false, std::memory_order_acq_rel);
-        {
-            std::lock_guard lock(deltaWarpMutex_);
-            deltaWarpReason_ = "pipeline_failed";
+        if (sha == VulkanPolicy::kDeltaWarpDxilSha256) {
+            programs_.RemoveOverride(VulkanPolicy::kDeltaWarpDxilSha256);
+            const bool wasActive = deltaWarpActive_.exchange(false, std::memory_order_acq_rel);
+            {
+                std::lock_guard lock(deltaWarpMutex_);
+                deltaWarpReason_ = "pipeline_failed";
+            }
+            if (wasActive) {
+                Log("delta_warp {\"state\":\"off\",\"reason\":\"pipeline_failed\",\"program\":7423}");
+                Log("delta_warp_variant {\"api\":\"xvk\",\"program\":7423,\"model\":18,\"packed\":0,\"state\":\"off\",\"reason\":\"pipeline_failed\"}");
+            }
+        } else {
+            programs_.RemoveOverride(sha);
+            if (const auto* varInfo = VulkanPolicy::FindDeltaWarpVariantBySha256(sha)) {
+                Log("delta_warp_variant {\"api\":\"xvk\",\"program\":%u,\"model\":%u,\"packed\":%u,\"state\":\"off\",\"reason\":\"pipeline_failed\"}",
+                    varInfo->program, static_cast<unsigned>(varInfo->model), varInfo->packed ? 1u : 0u);
+            }
         }
-        if (wasActive)
-            Log("delta_warp {\"state\":\"off\",\"reason\":\"pipeline_failed\",\"program\":7423}");
         if (const Program* stockProgram = programs_.FindForRoot(sha, rootSignature->layout());
             stockProgram && !stockProgram->isDeltaWarp) {
             pso->Release();
@@ -1913,27 +1924,76 @@ void Device::InitDeltaWarpOverride()
         }
         Log("delta_warp {\"state\":\"off\",\"reason\":\"%s\",\"program\":7423}",
             decision.reason ? decision.reason : "unknown");
+    } else {
+        std::string installReason;
+        if (programs_.InstallDeltaWarpFromDisk(installReason, true, false, nullptr)) {
+            deltaWarpActive_.store(true, std::memory_order_release);
+            {
+                std::lock_guard lock(deltaWarpMutex_);
+                deltaWarpReason_ = decision.reason;
+            }
+            deltaWarpUntested_.store(std::strcmp(decision.reason, "ok") != 0, std::memory_order_release);
+            Log("delta_warp {\"state\":\"on\",\"reason\":\"%s\",\"program\":7423,\"driver_id\":%u,\"device\":\"0x%04x\"}",
+                decision.reason, driverId_, properties_.deviceID);
+            Log("delta_warp_variant {\"api\":\"xvk\",\"program\":7423,\"model\":18,\"packed\":0,\"state\":\"on\",\"reason\":\"%s\"}",
+                decision.reason);
+        } else {
+            deltaWarpActive_.store(false, std::memory_order_release);
+            {
+                std::lock_guard lock(deltaWarpMutex_);
+                deltaWarpReason_ = installReason;
+            }
+            Log("delta_warp {\"state\":\"off\",\"reason\":\"%s\",\"program\":7423}",
+                installReason.c_str());
+            Log("delta_warp_variant {\"api\":\"xvk\",\"program\":7423,\"model\":18,\"packed\":0,\"state\":\"off\",\"reason\":\"%s\"}",
+                installReason.c_str());
+        }
+    }
+
+    // W16: 7 additional warp variants (Model 16 + remaining Model 18), gated by RewrittenWarpAll / XEFG_DELTA_WARP_ALL.
+    std::string envAllStorage;
+    const auto envAllOpt = ReadAsciiEnv(L"XEFG_DELTA_WARP_ALL", envAllStorage);
+    VulkanPolicy::DeltaWarpAllGateInput allIn{};
+    allIn.vendorId = properties_.vendorID;
+    allIn.driverId = driverId_;
+    allIn.apiVersion = properties_.apiVersion;
+    allIn.maxPushConstantsSize = properties_.limits.maxPushConstantsSize;
+    allIn.storageImageWriteWithoutFormat = storageImageWriteWithoutFormatEnabled_;
+    allIn.minSubgroupSize = subgroupSizeProps_.minSubgroupSize;
+    allIn.maxSubgroupSize = subgroupSizeProps_.maxSubgroupSize;
+    allIn.requiredSubgroupComputeStage =
+        (subgroupSizeProps_.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0;
+    allIn.dotPreferred = (dotBaseDecision_.level == xefg_dp4a_perf::DotSupportLevel::Preferred);
+    allIn.dotAccelerated = dot4x8SignedAccel_;
+    allIn.allowUntested = warpAnyAmd_;
+    allIn.crashLatched = opticalComposeCrashLatched_;
+    allIn.iniEnabled = rewrittenWarpAllEnabled_;
+    allIn.envOverride = envAllOpt ? envAllStorage.c_str() : nullptr;
+
+    const auto allDecision = VulkanPolicy::ResolveDeltaWarpAllGate(allIn);
+    if (!allDecision.enabled) {
+        if (rewrittenWarpAllEnabled_ || envAllOpt) {
+            Log("delta_warp_variant {\"api\":\"xvk\",\"program\":0,\"model\":0,\"packed\":0,\"state\":\"off\",\"reason\":\"%s\"}",
+                allDecision.reason ? allDecision.reason : "unknown");
+        }
         return;
     }
 
-    std::string installReason;
-    if (programs_.InstallDeltaWarpFromDisk(installReason)) {
-        deltaWarpActive_.store(true, std::memory_order_release);
-        {
-            std::lock_guard lock(deltaWarpMutex_);
-            deltaWarpReason_ = decision.reason;
-        }
-        deltaWarpUntested_.store(std::strcmp(decision.reason, "ok") != 0, std::memory_order_release);
-        Log("delta_warp {\"state\":\"on\",\"reason\":\"%s\",\"program\":7423,\"driver_id\":%u,\"device\":\"0x%04x\"}",
-            decision.reason, driverId_, properties_.deviceID);
-    } else {
-        deltaWarpActive_.store(false, std::memory_order_release);
-        {
-            std::lock_guard lock(deltaWarpMutex_);
-            deltaWarpReason_ = installReason;
-        }
-        Log("delta_warp {\"state\":\"off\",\"reason\":\"%s\",\"program\":7423}",
-            installReason.c_str());
+    std::string allReason;
+    std::vector<ProgramSet::DeltaWarpVariantInstallResult> results;
+    const bool anyInstalled = programs_.InstallDeltaWarpFromDisk(allReason, false, true, &results);
+    if (results.empty()) {
+        Log("delta_warp_variant {\"api\":\"xvk\",\"program\":0,\"model\":0,\"packed\":0,\"state\":\"off\",\"reason\":\"%s\"}",
+            allReason.c_str());
+        return;
+    }
+    if (anyInstalled && std::strcmp(allDecision.reason, "ok") != 0)
+        deltaWarpUntested_.store(true, std::memory_order_release);
+    for (const auto& r : results) {
+        Log("delta_warp_variant {\"api\":\"xvk\",\"program\":%u,\"model\":%u,\"packed\":%u,\"state\":\"%s\",\"reason\":\"%s\"}",
+            r.program, static_cast<unsigned>(r.model), r.packed ? 1u : 0u,
+            r.installed ? "on" : "off",
+            r.installed ? allDecision.reason : r.reason.c_str());
     }
 }
 

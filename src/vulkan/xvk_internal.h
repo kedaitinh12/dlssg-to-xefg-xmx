@@ -255,7 +255,18 @@ public:
     bool FindDotKernelLanes(const std::string& spvSha256, uint32_t& outLanes);
     bool ReadDotVariant(const std::string& variantName, std::vector<uint32_t>& outSpv,
                         std::vector<uint8_t>& outRs, uint32_t& outLanes);
-    bool InstallDeltaWarpFromDisk(std::string& outReason);
+    struct DeltaWarpVariantInstallResult
+    {
+        uint32_t program = 0u;
+        uint8_t model = 18u;
+        bool packed = false;
+        bool installed = false;
+        std::string reason;
+    };
+    bool InstallDeltaWarpFromDisk(std::string& outReason,
+                                  bool installPrimary7423 = true,
+                                  bool installOtherVariants = false,
+                                  std::vector<DeltaWarpVariantInstallResult>* outVariantResults = nullptr);
     bool RemoveOverride(const std::string& dxilSha);
     struct OpticalProgramSet
     {
@@ -1215,6 +1226,7 @@ private:
     uint32_t driverId_ = 0u;
     bool storageImageWriteWithoutFormatEnabled_ = false;
     bool rewrittenWarpEnabled_ = true;
+    bool rewrittenWarpAllEnabled_ = false;
     std::atomic<bool> deltaWarpActive_{false};
     std::atomic<bool> deltaWarpUntested_{false};
     bool warpAnyAmd_ = false;
