@@ -2684,6 +2684,7 @@ xefg_swapchain_result_t Impl_Destroy(const RealXeFgApi& api, xefg_swapchain_hand
 	{
 		xefg_measure::OnShutdown();
 		xefg_optical_d3d12::OnCleanShutdown(false);
+		xefg_cuda::NoteDeltaWarpAllCleanShutdown(false);
 		gHostAttached.store(false, std::memory_order_release);
 		gHostCudaEnabled.store(false, std::memory_order_release);
 		gHostWmmaEnabled.store(false, std::memory_order_release);

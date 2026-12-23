@@ -4786,7 +4786,7 @@ namespace VulkanPolicy
 			const bool tested = (in.driverId == kDeltaWarpDriverMesaRadv) && in.dotPreferred;
 			if (in.driverId != kDeltaWarpDriverMesaRadv && !in.allowUntested)
 				return { false, "not_radv" };
-			if (!tested && in.allowUntested && in.crashLatched)
+			if (in.crashLatched)
 				return { false, "latched" };
 			if (!(in.minSubgroupSize <= 32u && in.maxSubgroupSize >= 32u && in.requiredSubgroupComputeStage))
 				return { false, "no_subgroup32" };

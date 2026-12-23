@@ -248,22 +248,22 @@ void main()
         bool landed[4];
         if (m16UseWin)
         {
-            const ivec2 d0 = c0 - m16Win0;
+            const bvec2 d0 = greaterThan(c0, m16Win0);
             [[unroll]] for (int ci = 0; ci < 4; ++ci)
             {
-                const int ox = d0.x + (ci & 1);
-                const int oy = d0.y + (ci >> 1);
-                const uint idx = uint(oy * 3 + ox);
-                landed[ci] = m16CellLand[idx];
+                // Constant places of the window, and a choice between them: an index that depends on the pixel would put the
+                // window in memory
+                const uint idx = uint((ci >> 1) * 3 + (ci & 1));
+                landed[ci] = mix(mix(m16CellLand[idx], m16CellLand[idx + 1u], d0.x), mix(m16CellLand[idx + 3u], m16CellLand[idx + 4u], d0.x), d0.y);
+                const vec2 cellVal = mix(mix(m16CellVal[idx], m16CellVal[idx + 1u], bvec2(d0.x)), mix(m16CellVal[idx + 3u], m16CellVal[idx + 4u], bvec2(d0.x)), bvec2(d0.y));
                 if (landed[ci])
                 {
-                    cv[ci] = m16CellVal[idx] * wf[ci];
+                    cv[ci] = cellVal * wf[ci];
                 }
                 else
                 {
-                    const vec2 raw = m16CellVal[idx];
                     const float k = (flowScale * wf[ci]) * when;
-                    cv[ci] = vec2((raw.x * m16R.x) * k, (k * m16R.y) * raw.y);
+                    cv[ci] = vec2((cellVal.x * m16R.x) * k, (k * m16R.y) * cellVal.y);
                 }
             }
         }

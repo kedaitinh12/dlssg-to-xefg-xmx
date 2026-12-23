@@ -1299,10 +1299,21 @@ assert "Device::EnsureOpticalMapImages" not in xvk_dev and "CommandList::EnsureO
 # W16 (rewrittenWarpAllEnabled) is wired into the WMMA bridge (model 16) but not Vkd3dInterop.
 for route_rel in ("src/vulkan/D3D12VulkanWmma.cpp", "src/vulkan/Vkd3dInterop.cpp"):
     rt_txt = (root / route_rel).read_text(encoding="utf-8")
-    assert "rewrittenWarpEnabled" not in rt_txt, f"{route_rel} must not enable W1"
+    assert "rewrittenWarpEnabled" not in rt_txt.replace("rewrittenWarpEnabled = false;", ""), f"{route_rel} must not enable W1"
     assert "opticalComposeEnabled" not in rt_txt, f"{route_rel} must not enable W1c"
 assert "rewrittenWarpAllEnabled" in (root / "src/vulkan/D3D12VulkanWmma.cpp").read_text(encoding="utf-8"), \
     "D3D12VulkanWmma.cpp must wire W16 rewrittenWarpAllEnabled"
+wmma_txt = (root / "src/vulkan/D3D12VulkanWmma.cpp").read_text(encoding="utf-8")
+assert wmma_txt.index("if (xefg_cuda::DeltaWarpAllRequested())") < wmma_txt.index("xvkDesc.subgroupSizeControlEnabled"), \
+    "without W16 the WMMA bridge's device must be described as before"
+# W16 latch: gone between building a pipeline and the first evaluation, and after a clean exit
+cuda_txt = (root / "src/MfgPort/Cuda/cuda_route.cpp").read_text(encoding="utf-8")
+assert "EndDeltaWarpAllLatchBuild(latchArmedHere, SUCCEEDED(hr));" in cuda_txt
+for clean_rel in ("src/FrameGenerator.cpp", "src/host/XeFgHost.cpp"):
+    assert "NoteDeltaWarpAllCleanShutdown(" in (root / clean_rel).read_text(encoding="utf-8"), clean_rel
+# An index that depends on the pixel puts the flow window in memory
+for warp_src in ("DeltaWarp.comp", "DeltaWarp.hlsl"):
+    assert "oy * 3 + ox" not in (root / "third_party/delta_fg" / warp_src).read_text(encoding="utf-8"), warp_src
 assert "rewrittenWarpAllEnabled" not in (root / "src/vulkan/Vkd3dInterop.cpp").read_text(encoding="utf-8"), \
     "Vkd3dInterop.cpp must not enable W16"
 

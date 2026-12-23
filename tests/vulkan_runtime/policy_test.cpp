@@ -10999,6 +10999,8 @@ int main()
 			{ auto in = base; in.driverId = 1u; CHECK(!ResolveDeltaWarpAllGate(in).enabled && std::string_view(ResolveDeltaWarpAllGate(in).reason) == "not_radv"); }
 			{ auto in = base; in.driverId = 1u; in.allowUntested = true; CHECK(ResolveDeltaWarpAllGate(in).enabled && std::string_view(ResolveDeltaWarpAllGate(in).reason) == "ok_untested"); }
 			{ auto in = base; in.driverId = 1u; in.allowUntested = true; in.crashLatched = true; CHECK(!ResolveDeltaWarpAllGate(in).enabled && std::string_view(ResolveDeltaWarpAllGate(in).reason) == "latched"); }
+			// None of the seven has run on RADV either: the latch holds there too
+			{ auto in = base; in.crashLatched = true; CHECK(!ResolveDeltaWarpAllGate(in).enabled && std::string_view(ResolveDeltaWarpAllGate(in).reason) == "latched"); }
 			// NVIDIA with HW int8 dot product (no subgroup32 or RADV requirement)
 			{
 				DeltaWarpAllGateInput nv{};

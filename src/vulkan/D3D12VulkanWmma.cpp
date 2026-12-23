@@ -2192,6 +2192,8 @@ bool RecordVulkanBatchLocked(PendingBatch& batch) noexcept
 			if (gBridge.passBenchPool)
 				xvk::SetPassTimestamps(gBridge.xvkDevice.Get(), nullptr);
 			execOk = (res == XEFGD_RESULT_SUCCESS);
+			if (execOk)
+				xefg_cuda::NoteDeltaWarpD3d12Execute();
 			if (gBridge.gpuBenchPool)
 			{
 				uint32_t s4 = 0u, s5 = 0u, fb = 0u;
@@ -3499,11 +3501,15 @@ bool InstallLocked(ID3D12Device* d3dDevice, std::string& reason) noexcept
 	xvkDesc.coopMatrixSpec = coopSpec;
 	xvkDesc.pipelineExecutableProperties = enablePipeExecProps;
 	xvkDesc.memoryPriority = enableMemPrio;
-	xvkDesc.subgroupSizeControlEnabled = (vk13.subgroupSizeControl == VK_TRUE);
-	xvkDesc.computeFullSubgroupsEnabled = (vk13.computeFullSubgroups == VK_TRUE);
-	xvkDesc.storageImageWriteWithoutFormatEnabled = (feats2.features.shaderStorageImageWriteWithoutFormat == VK_TRUE);
-	xvkDesc.rewrittenWarpAllEnabled = Plugin::options.rewrittenWarpAll.load(std::memory_order_relaxed);
+	xvkDesc.rewrittenWarpEnabled = false; // the model 18 warp never runs here
+	if (xefg_cuda::DeltaWarpAllRequested())
 	{
+		// Only then: these also decide what else the layer may use, and the bridge is to stay as it was without the option
+		xvkDesc.subgroupSizeControlEnabled = (vk13.subgroupSizeControl == VK_TRUE);
+		xvkDesc.computeFullSubgroupsEnabled = (vk13.computeFullSubgroups == VK_TRUE);
+		xvkDesc.storageImageWriteWithoutFormatEnabled = (feats2.features.shaderStorageImageWriteWithoutFormat == VK_TRUE);
+		xvkDesc.rewrittenWarpAllEnabled = true;
+		xvkDesc.opticalComposeCrashLatched = xefg_cuda::BeginDeltaWarpAllLatch(d3dDevice);
 		const auto anyAmdEnv = EnvString(L"XEFG_VK_WARP_ANY_AMD");
 		xvkDesc.warpAnyAmd = VulkanPolicy::IsOffWord(anyAmdEnv) ? false
 		                   : (VulkanPolicy::IsOnWord(anyAmdEnv) ? true
@@ -3717,6 +3723,17 @@ bool EnsureContext(const ContextSettings& settings) noexcept
 		settings.width, settings.height, static_cast<uint32_t>(settings.format), settings.model);
 
 	xefgd_handle_t ctx = nullptr;
+	const bool newWarp = xvk::IsDeltaWarpUntested(gBridge.xvkDevice.Get());
+	// Until every pipeline is built, CreateContext and Init, whichever way out
+	struct WarpLatchScope
+	{
+		bool used = false, armedHere = false, built = false;
+		~WarpLatchScope()
+		{
+			if (used)
+				xefg_cuda::EndDeltaWarpAllLatchBuild(armedHere, built);
+		}
+	} warpLatch{ newWarp, newWarp && xefg_cuda::ArmDeltaWarpAllLatch() };
 	const xefgd_result_t createRes = XeFG::CreateContext(gBridge.xvkDevice.Get(), &ctx);
 	if (createRes != XEFGD_RESULT_SUCCESS || !ctx)
 	{
@@ -3751,6 +3768,7 @@ bool EnsureContext(const ContextSettings& settings) noexcept
 			static_cast<int>(initRes), elapsedMs());
 		return markFailed();
 	}
+	warpLatch.built = true;
 	xvk::EndRecording(gBridge.xvkDevice.Get());
 	const VkResult endRes = gBridge.vkEndCommandBuffer(initCmd);
 	if (endRes != VK_SUCCESS)

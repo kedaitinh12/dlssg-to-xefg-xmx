@@ -1617,7 +1617,7 @@ bool IsOpticalComposeActive(ID3D12Device* device) noexcept
 bool IsDeltaWarpUntested(ID3D12Device* device) noexcept
 {
     auto* own = Own<Device>(device);
-    return own && own->IsDeltaWarpActive() && own->IsDeltaWarpUntested();
+    return own && own->IsDeltaWarpUntested(); // 7423 or any other: without the first, NVIDIA would have no latch
 }
 
 uint64_t DeltaWarpSeenCount(ID3D12Device* device) noexcept
@@ -1987,7 +1987,7 @@ void Device::InitDeltaWarpOverride()
             allReason.c_str());
         return;
     }
-    if (anyInstalled && std::strcmp(allDecision.reason, "ok") != 0)
+    if (anyInstalled) // nobody has run them, on any driver
         deltaWarpUntested_.store(true, std::memory_order_release);
     for (const auto& r : results) {
         Log("delta_warp_variant {\"api\":\"xvk\",\"program\":%u,\"model\":%u,\"packed\":%u,\"state\":\"%s\",\"reason\":\"%s\"}",

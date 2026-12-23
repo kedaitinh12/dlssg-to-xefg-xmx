@@ -241,5 +241,11 @@ struct DeltaWarpD3d12Status
 void SetDeltaWarpD3d12Config(bool iniEnabled, bool isXmxPort, const wchar_t* programsDir, bool iniAllEnabled = false) noexcept;
 void SetDeltaWarpD3d12XmxPort(bool isXmxPort) noexcept;
 void NoteDeltaWarpD3d12Execute() noexcept;
+// Crash latch of the W16 warps (RewrittenWarpAll), shared by native D3D12 and the WMMA bridge.
+bool DeltaWarpAllRequested() noexcept;
+bool BeginDeltaWarpAllLatch(ID3D12Device* device) noexcept; // true: it crashed the last time, leave them off
+bool ArmDeltaWarpAllLatch() noexcept;                       // before a pipeline is built; true when this call armed it
+void EndDeltaWarpAllLatchBuild(bool armedHere, bool built) noexcept;
+void NoteDeltaWarpAllCleanShutdown(bool deviceLost) noexcept;
 DeltaWarpD3d12Status GetDeltaWarpD3d12Status() noexcept;
 }

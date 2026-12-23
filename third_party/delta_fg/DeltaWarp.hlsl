@@ -383,23 +383,23 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         bool landed[4];
         if (m16UseWin)
         {
-            const int2 d0 = c0 - m16Win0;
+            const bool2 d0 = c0 > m16Win0;
             [unroll]
             for (int ci = 0; ci < 4; ++ci)
             {
-                const int ox = d0.x + (ci & 1);
-                const int oy = d0.y + (ci >> 1);
-                const uint idx = uint(oy * 3 + ox);
-                landed[ci] = m16CellLand[idx];
+                // Constant places of the window, and a choice between them: an index that depends on the pixel would put the
+                // window in memory
+                const uint idx = uint((ci >> 1) * 3 + (ci & 1));
+                landed[ci] = d0.y ? (d0.x ? m16CellLand[idx + 4u] : m16CellLand[idx + 3u]) : (d0.x ? m16CellLand[idx + 1u] : m16CellLand[idx]);
+                const float2 cellVal = d0.y ? (d0.x ? m16CellVal[idx + 4u] : m16CellVal[idx + 3u]) : (d0.x ? m16CellVal[idx + 1u] : m16CellVal[idx]);
                 if (landed[ci])
                 {
-                    cv[ci] = m16CellVal[idx] * wf[ci];
+                    cv[ci] = cellVal * wf[ci];
                 }
                 else
                 {
-                    const float2 raw = m16CellVal[idx];
                     const float k = (pass_cb.flowScale * wf[ci]) * pass_cb.when;
-                    cv[ci] = float2((raw.x * m16R.x) * k, (k * m16R.y) * raw.y);
+                    cv[ci] = float2((cellVal.x * m16R.x) * k, (k * m16R.y) * cellVal.y);
                 }
             }
         }

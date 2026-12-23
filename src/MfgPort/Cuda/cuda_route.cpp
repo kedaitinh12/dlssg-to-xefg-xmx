@@ -1,5 +1,6 @@
 // Ported from MFG-Unlocker source/native/xess/cuda/cuda_route.cpp, MIT licensed, see NOTICE.md.
 #include "cuda_route.h"
+#include "../../Plugin.h"
 #include "../ProviderDescriptors.h"
 #include "../OpticalD3d12.h"
 #include "CudaPolicy.h"
@@ -2085,9 +2086,6 @@ struct DeltaWarpD3d12DeviceState
     bool waveOk = false;
     uint32_t waveMin = 0u;
     uint32_t waveMax = 0u;
-    bool latchRead = false;
-    bool crashLatched = false;
-    xefg_cuda_policy::CrashLatchKey latchKey{};
     std::array<bool, 8> variantEvaluated{};
     std::array<bool, 8> variantAllowed{};
     std::array<bool, 8> variantActive{};
@@ -2114,8 +2112,20 @@ std::wstring gDeltaWarpProgramsDir;
 DeltaWarpD3d12ProgramCache gDeltaWarpProgram;
 std::vector<std::pair<ID3D12Device*, DeltaWarpD3d12DeviceState>> gDeltaWarpDevices;
 DeltaWarpD3d12Status gDeltaWarpLastStatus{};
-std::atomic<bool> gDeltaWarpD3d12LatchArmed{false};
-std::atomic<uint64_t> gDeltaWarpD3d12Executes{0u};
+
+// Crash latch of the W16 warps, on native D3D12 and on the WMMA bridge. The file is there while XeFG builds a pipeline with one
+// of them and during its first evaluations, not in between: a player who never turns frame generation on leaves nothing behind.
+struct DeltaWarpAllLatch
+{
+    std::mutex mutex;
+    xefg_crash_latch::CrashLatchSession session{};
+    bool begun = false;
+    bool armed = false;    // the file is on disk
+    bool done = false;     // enough evaluations ran
+    uint64_t executes = 0u;
+};
+DeltaWarpAllLatch gWarpAllLatch;
+std::atomic<bool> gWarpAllReady{false}; // one of the warps is in use and the latch hasn't seen enough evaluations
 
 // {39da4e09-bd1c-4198-9fae-86bbe3be41fd} (ID3D12DXVKInteropDevice from vkd3d-proton)
 constexpr GUID kIidId3d12DxvkInteropDevice =
@@ -2158,10 +2168,8 @@ void WriteDeltaWarpD3d12CrashLatch(const xefg_cuda_policy::CrashLatchRecord& rec
     catch (...) {}
 }
 
-void ClearDeltaWarpD3d12CrashLatch() noexcept
+void DeleteWarpAllLatchFile() noexcept
 {
-    if (!gDeltaWarpD3d12LatchArmed.exchange(false, std::memory_order_acq_rel))
-        return;
     try
     {
         const auto path = DeltaWarpD3d12CrashLatchPath();
@@ -2171,14 +2179,15 @@ void ClearDeltaWarpD3d12CrashLatch() noexcept
     catch (...) {}
 }
 
-void ArmDeltaWarpD3d12CrashLatch(const xefg_cuda_policy::CrashLatchKey& key) noexcept
+// With gWarpAllLatch.mutex held. True when this call wrote the file
+bool ArmWarpAllLatchLocked() noexcept
 {
-    if (!key.Valid())
-        return;
-    if (gDeltaWarpD3d12LatchArmed.exchange(true, std::memory_order_acq_rel))
-        return;
-    gDeltaWarpD3d12Executes.store(0u, std::memory_order_release);
-    WriteDeltaWarpD3d12CrashLatch({ true, key });
+    auto& l = gWarpAllLatch;
+    if (l.armed || !l.begun || !l.session.record.key.Valid())
+        return false;
+    WriteDeltaWarpD3d12CrashLatch(l.session.Arm());
+    l.armed = true;
+    return true;
 }
 
 bool ReadFileBytesBounded(const std::filesystem::path& path, size_t maxBytes, std::vector<uint8_t>& out) noexcept
@@ -2295,11 +2304,9 @@ void LogDeltaWarpVariantD3d12(const VulkanPolicy::DeltaWarpVariantInfo& info, bo
 bool TryEvaluateDeltaWarpD3d12VariantForDevice(
     ID3D12Device* device,
     int variantIdx,
-    std::span<const uint8_t>& outBytecode,
-    xefg_cuda_policy::CrashLatchKey& outLatchKey) noexcept
+    std::span<const uint8_t>& outBytecode) noexcept
 {
     outBytecode = {};
-    outLatchKey = {};
     if (!device || variantIdx < 0 || variantIdx >= static_cast<int>(VulkanPolicy::kDeltaWarpVariants.size()))
         return false;
     const size_t idx = static_cast<size_t>(variantIdx);
@@ -2317,7 +2324,6 @@ bool TryEvaluateDeltaWarpD3d12VariantForDevice(
                     if (kv.second.variantAllowed[idx] && gDeltaWarpProgram.variants[idx].loaded)
                     {
                         outBytecode = gDeltaWarpProgram.variants[idx].bytecode;
-                        outLatchKey = kv.second.latchKey;
                         return true;
                     }
                     return false;
@@ -2338,8 +2344,6 @@ bool TryEvaluateDeltaWarpD3d12VariantForDevice(
     // Device queries run without our mutex held.
     bool isXvk = false, isVkd3d = false, smOk = false, waveOk = false;
     uint32_t vendorId = 0u, deviceId = 0u, highestSm = 0u, waveMin = 0u, waveMax = 0u;
-    xefg_cuda_policy::CrashLatchKey latchKey{};
-    bool crashLatched = false;
     if (needHwQuery)
     {
         isXvk = VulkanRuntime::IsXvkDevice(device);
@@ -2355,35 +2359,13 @@ bool TryEvaluateDeltaWarpD3d12VariantForDevice(
         waveMin = waveOk ? opt1.WaveLaneCountMin : 0u;
         waveMax = waveOk ? opt1.WaveLaneCountMax : 0u;
 
-        latchKey.deviceId = deviceId;
-        latchKey.driverVersion = QueryAdapterDriverVersion(device->GetAdapterLuid());
-        try
-        {
-            wchar_t forceBuf[32]{};
-            const DWORD fLen = GetEnvironmentVariableW(L"XEFG_DELTA_WARP_ALL_FORCE", forceBuf, 32u);
-            const bool forceOverride = (fLen > 0 && fLen < 32u) &&
-                xefg_cuda_policy::IsForceOverrideEnvValue(std::wstring_view(forceBuf, fLen));
-            xefg_cuda_policy::CrashLatchRecord stored{};
-            const auto lPath = DeltaWarpD3d12CrashLatchPath();
-            if (!lPath.empty())
-            {
-                std::ifstream lf(lPath);
-                if (lf.is_open())
-                {
-                    std::string content((std::istreambuf_iterator<char>(lf)), std::istreambuf_iterator<char>());
-                    stored = xefg_cuda_policy::ParseCrashLatchRecord(content);
-                }
-            }
-            const auto dec = xefg_cuda_policy::EvaluateCrashLatch(stored, latchKey, forceOverride);
-            crashLatched = (dec == xefg_cuda_policy::CrashLatchDecision::LatchedOff);
-        }
-        catch (...) {}
     }
 
     char envBuf[32]{};
     const char* envName = (idx == 0u) ? "XEFG_DELTA_WARP" : "XEFG_DELTA_WARP_ALL";
     const DWORD envLen = GetEnvironmentVariableA(envName, envBuf, static_cast<DWORD>(sizeof(envBuf)));
     const char* envPtr = (envLen > 0 && envLen < sizeof(envBuf)) ? envBuf : nullptr;
+    const bool crashLatched = idx != 0u && DeltaWarpAllRequested() && BeginDeltaWarpAllLatch(device);
 
     std::lock_guard lock(gDeltaWarpD3d12Mutex);
     EnsureDeltaWarpD3d12ProgramLoadedLocked();
@@ -2414,9 +2396,6 @@ bool TryEvaluateDeltaWarpD3d12VariantForDevice(
         stPtr->waveOk = waveOk;
         stPtr->waveMin = waveMin;
         stPtr->waveMax = waveMax;
-        stPtr->latchRead = true;
-        stPtr->crashLatched = crashLatched;
-        stPtr->latchKey = latchKey;
     }
 
     if (stPtr->variantEvaluated[idx])
@@ -2424,7 +2403,6 @@ bool TryEvaluateDeltaWarpD3d12VariantForDevice(
         if (stPtr->variantAllowed[idx] && gDeltaWarpProgram.variants[idx].loaded)
         {
             outBytecode = gDeltaWarpProgram.variants[idx].bytecode;
-            outLatchKey = stPtr->latchKey;
             return true;
         }
         return false;
@@ -2476,7 +2454,7 @@ bool TryEvaluateDeltaWarpD3d12VariantForDevice(
         in.waveLaneCountMax = stPtr->waveMax;
         in.isXvkDevice = stPtr->isXvk;
         in.isXmxPort = gDeltaWarpXmxPort.load(std::memory_order_acquire);
-        in.crashLatched = stPtr->crashLatched;
+        in.crashLatched = crashLatched;
         in.programLoaded = progLoaded;
         in.iniEnabled = gDeltaWarpAllIniEnabled.load(std::memory_order_acquire);
         in.envOverride = envPtr;
@@ -2490,7 +2468,6 @@ bool TryEvaluateDeltaWarpD3d12VariantForDevice(
     if (stPtr->variantAllowed[idx])
     {
         outBytecode = gDeltaWarpProgram.variants[idx].bytecode;
-        outLatchKey = stPtr->latchKey;
         return true;
     }
     return false;
@@ -2586,18 +2563,18 @@ XEFG_CUDA_NOINLINE HRESULT HandleCreateComputePipelineStateProvider(
     if (const int warpVarIdx = MatchDeltaWarpVariant(desc); warpVarIdx >= 0)
     {
         std::span<const uint8_t> overrideDxil;
-        xefg_cuda_policy::CrashLatchKey latchKey{};
-        if (TryEvaluateDeltaWarpD3d12VariantForDevice(self, warpVarIdx, overrideDxil, latchKey))
+        if (TryEvaluateDeltaWarpD3d12VariantForDevice(self, warpVarIdx, overrideDxil))
         {
             const auto& varInfo = VulkanPolicy::kDeltaWarpVariants[static_cast<size_t>(warpVarIdx)];
-            if (warpVarIdx > 0)
-                ArmDeltaWarpD3d12CrashLatch(latchKey);
+            const bool latchArmedHere = warpVarIdx > 0 && ArmDeltaWarpAllLatch();
 
             D3D12_COMPUTE_PIPELINE_STATE_DESC modified = *desc;
             modified.CS.pShaderBytecode = overrideDxil.data();
             modified.CS.BytecodeLength = overrideDxil.size();
             modified.CachedPSO = {};
             const HRESULT hr = orig(self, &modified, iid, out);
+            if (warpVarIdx > 0)
+                EndDeltaWarpAllLatchBuild(latchArmedHere, SUCCEEDED(hr));
             if (SUCCEEDED(hr) && out && *out)
             {
                 {
@@ -2635,7 +2612,6 @@ XEFG_CUDA_NOINLINE HRESULT HandleCreateComputePipelineStateProvider(
                 DumpProviderPsoIfRequested(desc);
                 return hr;
             }
-            bool anyOtherActive = false;
             {
                 std::lock_guard lock(gDeltaWarpD3d12Mutex);
                 for (auto& kv : gDeltaWarpDevices)
@@ -2651,8 +2627,6 @@ XEFG_CUDA_NOINLINE HRESULT HandleCreateComputePipelineStateProvider(
                             kv.second.reason7423 = "pipeline_failed";
                         }
                     }
-                    for (size_t k = 1u; k < kv.second.variantActive.size(); ++k)
-                        if (kv.second.variantActive[k]) anyOtherActive = true;
                 }
                 if (warpVarIdx == 0)
                 {
@@ -2661,8 +2635,6 @@ XEFG_CUDA_NOINLINE HRESULT HandleCreateComputePipelineStateProvider(
                     gDeltaWarpLastStatus.reason = "pipeline_failed";
                 }
             }
-            if (warpVarIdx > 0 && !anyOtherActive)
-                ClearDeltaWarpD3d12CrashLatch();
             LogDeltaWarpVariantD3d12(varInfo, false, "pipeline_failed");
             if (warpVarIdx == 0)
             {
@@ -3627,13 +3599,92 @@ void SetDeltaWarpD3d12Config(bool iniEnabled, bool isXmxPort, const wchar_t* pro
     }
 }
 
+bool DeltaWarpAllRequested() noexcept
+{
+    char buf[32]{};
+    const DWORD len = GetEnvironmentVariableA("XEFG_DELTA_WARP_ALL", buf, static_cast<DWORD>(sizeof(buf)));
+    const int env = VulkanPolicy::detail::ParseDeltaWarpBoolEnv(len > 0 && len < sizeof(buf) ? buf : nullptr);
+    return env >= 0 ? env == 1 : Plugin::options.rewrittenWarpAll.load(std::memory_order_relaxed);
+}
+
+bool BeginDeltaWarpAllLatch(ID3D12Device* device) noexcept
+{
+    auto& l = gWarpAllLatch;
+    std::lock_guard lock(l.mutex);
+    if (!l.begun && device)
+    {
+        try
+        {
+            uint32_t vendorId = 0u;
+            xefg_crash_latch::CrashLatchKey key{};
+            QueryAdapterVendorAndDeviceId(device, vendorId, key.deviceId);
+            key.driverVersion = QueryAdapterDriverVersion(device->GetAdapterLuid());
+            wchar_t forceBuf[32]{};
+            const DWORD fLen = GetEnvironmentVariableW(L"XEFG_DELTA_WARP_ALL_FORCE", forceBuf, 32u);
+            const bool force = fLen > 0 && fLen < 32u &&
+                xefg_crash_latch::IsForceOverrideEnvValue(std::wstring_view(forceBuf, fLen));
+            xefg_crash_latch::CrashLatchRecord stored{};
+            if (const auto path = DeltaWarpD3d12CrashLatchPath(); !path.empty())
+                if (std::ifstream in(path); in.is_open())
+                {
+                    const std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                    stored = xefg_crash_latch::ParseCrashLatchRecord(content);
+                }
+            // Counts the launches it stays off, for one more try later, as the other latches do
+            if (l.session.Begin(stored, key, force) == xefg_crash_latch::CrashLatchDecision::LatchedOff)
+                l.session.CountFallback(WriteDeltaWarpD3d12CrashLatch);
+        }
+        catch (...) {}
+        l.begun = true;
+    }
+    return l.session.decision == xefg_crash_latch::CrashLatchDecision::LatchedOff;
+}
+
+bool ArmDeltaWarpAllLatch() noexcept
+{
+    std::lock_guard lock(gWarpAllLatch.mutex);
+    return ArmWarpAllLatchLocked();
+}
+
+void EndDeltaWarpAllLatchBuild(bool armedHere, bool built) noexcept
+{
+    auto& l = gWarpAllLatch;
+    std::lock_guard lock(l.mutex);
+    if (armedHere && l.armed)
+    {
+        DeleteWarpAllLatchFile();
+        l.armed = false;
+    }
+    if (built && !l.done)
+        gWarpAllReady.store(true, std::memory_order_release);
+}
+
 void NoteDeltaWarpD3d12Execute() noexcept
 {
-    if (!gDeltaWarpD3d12LatchArmed.load(std::memory_order_acquire))
+    if (!gWarpAllReady.load(std::memory_order_acquire))
         return;
-    const uint64_t n = gDeltaWarpD3d12Executes.fetch_add(1u, std::memory_order_acq_rel) + 1u;
-    if (n >= VulkanPolicy::kDeltaWarpD3d12CrashLatchClearExecutes)
-        ClearDeltaWarpD3d12CrashLatch();
+    auto& l = gWarpAllLatch;
+    std::lock_guard lock(l.mutex);
+    if (l.done)
+        return;
+    (void)ArmWarpAllLatchLocked();
+    if (++l.executes >= VulkanPolicy::kDeltaWarpD3d12CrashLatchClearExecutes)
+    {
+        DeleteWarpAllLatchFile();
+        l.armed = false;
+        l.done = true;
+        gWarpAllReady.store(false, std::memory_order_release);
+    }
+}
+
+void NoteDeltaWarpAllCleanShutdown(bool deviceLost) noexcept
+{
+    auto& l = gWarpAllLatch;
+    std::lock_guard lock(l.mutex);
+    if (deviceLost || !l.armed)
+        return;
+    DeleteWarpAllLatchFile();
+    l.armed = false; // the next evaluation writes it again
 }
 
 void SetDeltaWarpD3d12XmxPort(bool isXmxPort) noexcept
