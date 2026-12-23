@@ -52,6 +52,7 @@ struct Noted
 	ComPtr<ID3D12CommandQueue> queue;
 	DXGI_COLOR_SPACE_TYPE colorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
 	bool pretends = false; // the game believes in exclusive fullscreen
+	enum class Ten : uint8_t { Unknown, No, Yes } ten = Ten::Unknown; // made with Direct3D 10
 };
 std::unordered_map<IDXGISwapChain*, Noted> gNoted;
 
@@ -288,6 +289,47 @@ bool FormatTaken(DXGI_FORMAT f) noexcept
 	}
 }
 
+// Windows' Direct3D 10 device has Direct3D 11's interface as well, and its buffers have too, but only the calls of the one the game made do
+// anything (ID3D11Device1::CreateDeviceContextState). So one of Direct3D 10's sets something, and it is Direct3D 10 if it can be read back
+bool SpeaksDirect3D10(ID3D10Device* d) noexcept
+{
+	D3D10_PRIMITIVE_TOPOLOGY before = D3D10_PRIMITIVE_TOPOLOGY_UNDEFINED, after = before;
+	d->IAGetPrimitiveTopology(&before);
+	const auto other = before == D3D10_PRIMITIVE_TOPOLOGY_LINELIST_ADJ ? D3D10_PRIMITIVE_TOPOLOGY_LINESTRIP_ADJ : D3D10_PRIMITIVE_TOPOLOGY_LINELIST_ADJ;
+	d->IASetPrimitiveTopology(other);
+	d->IAGetPrimitiveTopology(&after);
+	if (after != other)
+		return false;
+	d->IASetPrimitiveTopology(before);
+	return true;
+}
+
+// The device of a swap chain of Direct3D 10 or 11: one of the two is set
+bool DeviceBelow12(IDXGISwapChain* chain, ComPtr<ID3D10Device>& d10, ComPtr<ID3D11Device>& d11) noexcept
+{
+	if (FAILED(chain->GetDevice(IID_PPV_ARGS(&d11))))
+		return SUCCEEDED(chain->GetDevice(IID_PPV_ARGS(&d10)));
+	using Ten = Noted::Ten;
+	Ten ten;
+	{
+		std::scoped_lock lock(gMutex);
+		ten = gNoted[chain].ten;
+	}
+	if (ten != Ten::No && FAILED(d11.As(&d10)))
+		ten = Ten::No;
+	if (ten == Ten::Unknown)
+	{
+		ten = SpeaksDirect3D10(d10.Get()) ? Ten::Yes : Ten::No;
+		std::scoped_lock lock(gMutex);
+		gNoted[chain].ten = ten;
+	}
+	if (ten == Ten::Yes)
+		d11.Reset();
+	else
+		d10.Reset();
+	return true;
+}
+
 void OnPresent(IDXGISwapChain* chain) noexcept
 {
 	Front& front = Front::Get();
@@ -306,11 +348,8 @@ void OnPresent(IDXGISwapChain* chain) noexcept
 	ComPtr<ID3D12Device> d12;
 	ComPtr<ID3D12CommandQueue> queue;
 	LUID adapter{};
-	ComPtr<ID3D11Texture2D> eleven;
-	// Windows' Direct3D 10 device has Direct3D 11's interface as well, its buffers haven't
-	if (SUCCEEDED(chain->GetBuffer(0, IID_PPV_ARGS(&eleven))) ? SUCCEEDED(chain->GetDevice(IID_PPV_ARGS(&d11))) : SUCCEEDED(chain->GetDevice(IID_PPV_ARGS(&d10))))
+	if (DeviceBelow12(chain, d10, d11))
 	{
-		eleven.Reset();
 		ComPtr<IDXGIDevice> dx;
 		ComPtr<IDXGIAdapter> a;
 		DXGI_ADAPTER_DESC ad{};
