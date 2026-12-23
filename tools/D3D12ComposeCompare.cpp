@@ -10,6 +10,7 @@
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "Hdr16.cpp"
 #include "MfgPort/Dp4aFastKernels.h"
 #include "MfgPort/NetworkPortPolicy.h"
 #include "MfgPort/OpticalD3d12Policy.h"
@@ -33,11 +34,16 @@
 #include <limits>
 #include <random>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
 namespace fs = std::filesystem;
+
+// What src/Hdr16.cpp needs of the mod's log
+void Log::Write(std::string_view level, std::string_view message) { std::printf("[%.*s] %.*s\n", int(level.size()), level.data(), int(message.size()), message.data()); }
+bool Log::IsEnabled() noexcept { return true; }
 
 namespace
 {
@@ -670,7 +676,7 @@ uint16_t FloatToHalf(float f)
         return static_cast<uint16_t>(sign | ((mant + 0x1000u) >> 13));
     }
     if (exp >= 31) return static_cast<uint16_t>(sign | 0x7C00u);
-    return static_cast<uint16_t>(sign | (uint32_t(exp) << 10) | ((mant + 0x1000u) >> 13));
+    return static_cast<uint16_t>(sign | ((uint32_t(exp) << 10) + ((mant + 0x1000u) >> 13))); // rounding up may reach the next exponent
 }
 
 uint32_t PackRgb10A2(float r, float g, float b, float a)
@@ -2441,6 +2447,221 @@ bool RunWaveTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs, co
     return ok;
 }
 
+// 16-bit HDR (src/Hdr16.cpp, MfgPort/HdrConvert.hlsl): the generator's part of a set is a copy of the back buffer it is given
+struct HdrGame final : NGXParameter
+{
+    ID3D12Resource* backbuffer = nullptr;
+    ID3D12Resource* hudless = nullptr;
+    ID3D12Resource* output = nullptr;
+    ID3D12Resource* real = nullptr;
+    ID3D12Resource* depth = nullptr;
+    ID3D12GraphicsCommandList* captureList = nullptr;
+    uint32_t index = 1u, interpolates = 1u, captureListUsed = 0u;
+
+    void Set(const char*, unsigned long long) override {}
+    void Set(const char*, float) override {}
+    void Set(const char*, double) override {}
+    void Set(const char* name, unsigned int v) override { if (!std::strcmp(name, "OptiScaler.DLSSG.CaptureListUsed")) captureListUsed = v; }
+    void Set(const char*, int) override {}
+    void Set(const char*, ID3D11Resource*) override {}
+    void Set(const char*, ID3D12Resource*) override {}
+    void Set(const char*, void*) override {}
+    NGXResult Get(const char*, unsigned long long*) const override { return NGX_FAIL_INVALID_PARAMETER; }
+    NGXResult Get(const char*, float*) const override { return NGX_FAIL_INVALID_PARAMETER; }
+    NGXResult Get(const char*, double*) const override { return NGX_FAIL_INVALID_PARAMETER; }
+    NGXResult Get(const char* name, unsigned int* v) const override
+    {
+        if (!std::strcmp(name, "DLSSG.MultiFrameIndex")) *v = index;
+        else if (!std::strcmp(name, "DLSSG.EnableInterp")) *v = interpolates;
+        else return NGX_FAIL_INVALID_PARAMETER;
+        return NGX_SUCCESS;
+    }
+    NGXResult Get(const char*, int*) const override { return NGX_FAIL_INVALID_PARAMETER; }
+    NGXResult Get(const char*, ID3D11Resource**) const override { return NGX_FAIL_INVALID_PARAMETER; }
+    NGXResult Get(const char* name, ID3D12Resource** v) const override
+    {
+        *v = !std::strcmp(name, "DLSSG.Backbuffer") ? backbuffer : !std::strcmp(name, "DLSSG.HUDLess") ? hudless :
+            !std::strcmp(name, "DLSSG.OutputInterpolated") ? output : !std::strcmp(name, "DLSSG.OutputReal") ? real :
+            !std::strcmp(name, "DLSSG.Depth") ? depth : nullptr;
+        return *v ? NGX_SUCCESS : NGX_FAIL_INVALID_PARAMETER;
+    }
+    NGXResult Get(const char* name, void** v) const override
+    {
+        *v = !std::strcmp(name, "OptiScaler.DLSSG.CaptureList") ? captureList : nullptr;
+        return *v ? NGX_SUCCESS : NGX_FAIL_INVALID_PARAMETER;
+    }
+    void Reset() override {}
+};
+
+float FromHalf(uint16_t h)
+{
+    const int e = (h >> 10) & 31, m = h & 1023;
+    const float v = e == 31 ? (m ? std::numeric_limits<float>::quiet_NaN() : std::numeric_limits<float>::infinity()) :
+        e ? std::ldexp(1.0f + float(m) / 1024.0f, e - 15) : std::ldexp(float(m), -24);
+    return (h & 0x8000) ? -v : v;
+}
+
+// scRGB as light in BT.2020's primaries, 1 is 10000 nits
+std::array<double, 3> Light2020(const uint16_t* px)
+{
+    static const double to2020[3][3] = { { 0.627403896, 0.329283038, 0.043313066 }, { 0.069097289, 0.919540395, 0.011362316 }, { 0.016391439, 0.088013308, 0.895595253 } };
+    std::array<double, 3> light{};
+    for (int c = 0; c < 3; ++c)
+    {
+        for (int i = 0; i < 3; ++i) light[c] += to2020[c][i] * FromHalf(px[i]) / 125.0;
+        light[c] = light[c] > 0.0 ? (std::min)(light[c], 1.0) : 0.0; // not a number is 0 as well
+    }
+    return light;
+}
+
+// The most two colors are apart in HDR10's codes. A part that is next to nothing beside the others is as exact as 16-bit floats keep it
+double CodesApart(const uint16_t* a, const uint16_t* b)
+{
+    const auto code = [](double light) {
+        const double v = std::pow(light, 0.1593017578125);
+        return std::pow((0.8359375 + 18.8515625 * v) / (1.0 + 18.6875 * v), 78.84375) * 1023.0; };
+    const auto la = Light2020(a), lb = Light2020(b);
+    const double most = (std::max)({ la[0], la[1], la[2] });
+    double apart = 0.0;
+    for (int c = 0; c < 3; ++c)
+        if (std::fabs(la[c] - lb[c]) > most * 0.002)
+            apart = (std::max)(apart, std::fabs(code(la[c]) - code(lb[c])));
+    return apart;
+}
+
+bool RunHdr16Tests(DeviceCtx& ctx)
+{
+    constexpr uint32_t w = 203, h = 118;
+    constexpr auto fp16 = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    // Grays from nothing to 10000 nits, then colors: BT.709's, wider ones (negative parts), too bright ones and what isn't a number
+    std::vector<uint16_t> picture(size_t(w) * h * 4u);
+    std::mt19937 rng(16);
+    std::uniform_real_distribution<float> u01(0.0f, 1.0f);
+    for (uint32_t y = 0; y < h; ++y)
+        for (uint32_t x = 0; x < w; ++x)
+        {
+            uint16_t* px = &picture[(size_t(y) * w + x) * 4u];
+            const float light = y < 8 ? 0.0f : 125.0f * std::pow(float(x) / float(w - 1), 5.0f);
+            float c[3] = { light, light, light };
+            if (y >= 40)
+                for (float& v : c) v = light * u01(rng);
+            if (y >= 80 && y < 100)
+                c[x % 3] = -0.05f * c[(x + 1) % 3];
+            if (y >= 100 && y < 104)
+                c[1] = 700.0f;
+            for (int i = 0; i < 3; ++i) px[i] = FloatToHalf(c[i]);
+            if (y == 110) px[x % 3] = 0x7E00;
+            px[3] = 0x3C00;
+        }
+    std::vector<uint16_t> next(picture.size(), 0x3800); // what the game writes into its back buffer afterwards
+    const auto texture = [&](D3D12_RESOURCE_STATES state) { return ctx.CreateTex2D(w, h, fp16, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, state); };
+    const auto run = [&](const char* name, bool capture, bool interpolates) {
+        auto back = texture(D3D12_RESOURCE_STATE_COPY_DEST), hudless = texture(D3D12_RESOURCE_STATE_COPY_DEST), depth = texture(kRead);
+        auto output = texture(kWrite), output2 = texture(kWrite), real = texture(kWrite);
+        ctx.UploadTex2D(back.Get(), w, h, 8, picture.data(), kRead);
+        ctx.UploadTex2D(hudless.Get(), w, h, 8, picture.data(), D3D12_RESOURCE_STATE_COPY_DEST);
+
+        ComPtr<ID3D12CommandAllocator> captureAlloc;
+        ComPtr<ID3D12GraphicsCommandList> captureList;
+        CheckHr(ctx.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&captureAlloc)), "CreateCommandAllocator");
+        CheckHr(ctx.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, captureAlloc.Get(), nullptr, IID_PPV_ARGS(&captureList)), "CreateCommandList");
+
+        Hdr16 hdr;
+        HdrGame game;
+        game.backbuffer = back.Get();
+        game.hudless = hudless.Get();
+        game.depth = depth.Get();
+        game.real = real.Get();
+        game.interpolates = interpolates ? 1u : 0u;
+        game.captureList = capture ? captureList.Get() : nullptr;
+        bool ok = Hdr16::Needs(back.Get());
+        uint32_t hudlessApart = ~0u;
+        for (uint32_t index = 1; ok && index <= 2; ++index)
+        {
+            game.index = index;
+            game.output = index == 1 ? output.Get() : output2.Get();
+            ctx.ResetList();
+            const NGXParameter* given = hdr.Begin(ctx.device.Get(), ctx.list.Get(), game);
+            ok = given != nullptr;
+            ID3D12Resource* gb = ok ? given->GetOr<ID3D12Resource*>("DLSSG.Backbuffer", nullptr) : nullptr;
+            ID3D12Resource* gh = ok ? given->GetOr<ID3D12Resource*>("DLSSG.HUDLess", nullptr) : nullptr;
+            ID3D12Resource* go = ok ? given->GetOr<ID3D12Resource*>("DLSSG.OutputInterpolated", nullptr) : nullptr;
+            ok = ok && gb && go && gb != back.Get() && go != game.output && gb->GetDesc().Format == DXGI_FORMAT_R10G10B10A2_UNORM &&
+                go->GetDesc().Format == DXGI_FORMAT_R10G10B10A2_UNORM && !given->GetOr<ID3D12Resource*>("DLSSG.OutputReal", nullptr) &&
+                given->GetOr<ID3D12Resource*>("DLSSG.Depth", nullptr) == depth.Get() && (!interpolates || (gh && gh != hudless.Get()));
+            if (ok && interpolates)
+                Copy(ctx.list.Get(), go, kWrite, gb, kRead);
+            hdr.End(ctx.list.Get(), ok);
+            if (index == 1)
+            {
+                CheckHr(captureList->Close(), "CloseCaptureList");
+                ID3D12CommandList* lists[] = { captureList.Get() };
+                if (capture)
+                    ctx.queue->ExecuteCommandLists(1, lists);
+                ok = ok && game.captureListUsed == (capture && interpolates ? 1u : 0u);
+            }
+            if (capture && index == 1)
+            {
+                // The game goes on before the set's list runs
+                CheckHr(ctx.list->Close(), "ListClose");
+                ComPtr<ID3D12CommandAllocator> alloc = ctx.alloc;
+                ComPtr<ID3D12GraphicsCommandList> list = ctx.list;
+                CheckHr(ctx.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&ctx.alloc)), "CreateCommandAllocator");
+                CheckHr(ctx.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, ctx.alloc.Get(), nullptr, IID_PPV_ARGS(&ctx.list)), "CreateCommandList");
+                Barrier(ctx.list.Get(), back.Get(), kRead, D3D12_RESOURCE_STATE_COPY_DEST);
+                ctx.SubmitAndWait();
+                ctx.UploadTex2D(back.Get(), w, h, 8, next.data(), kRead);
+                ID3D12CommandList* lists[] = { list.Get() };
+                ctx.queue->ExecuteCommandLists(1, lists);
+                ctx.ResetList();
+            }
+            ctx.SubmitAndWait();
+            if (ok && interpolates && index == 1)
+            {
+                // The HUDless color is the same picture, so it has the same codes: XeFG tells the interface by where the two differ
+                const auto a = ctx.ReadbackTex2D(gb, w, h, 4, kRead), b = ctx.ReadbackTex2D(gh, w, h, 4, D3D12_RESOURCE_STATE_COPY_DEST);
+                hudlessApart = 0u;
+                for (size_t i = 0; i < a.size(); ++i) hudlessApart += a[i] != b[i];
+            }
+        }
+        double worst = 0.0;
+        uint32_t realApart = ~0u, blackApart = 0u, holes = 0u;
+        if (ok)
+        {
+            const auto r = ctx.ReadbackTex2D(real.Get(), w, h, 8, kWrite);
+            realApart = std::memcmp(r.data(), picture.data(), r.size()) ? 1u : 0u;
+            for (ID3D12Resource* out : { output.Get(), output2.Get() })
+            {
+                const auto bytes = ctx.ReadbackTex2D(out, w, h, 8, kWrite);
+                const auto* px = reinterpret_cast<const uint16_t*>(bytes.data());
+                if (!interpolates)
+                {
+                    realApart += std::memcmp(bytes.data(), picture.data(), bytes.size()) ? 1u : 0u;
+                    continue;
+                }
+                for (size_t i = 0; i < size_t(w) * h; ++i)
+                {
+                    worst = (std::max)(worst, CodesApart(&picture[i * 4], &px[i * 4]));
+                    if (i < size_t(w) * 8u && (px[i * 4] | px[i * 4 + 1] | px[i * 4 + 2])) ++blackApart;
+                    if (px[i * 4 + 3] != 0x3C00) ++holes;
+                }
+            }
+        }
+        const uint64_t debug = DrainDebugErrors(ctx.infoQueue.Get());
+        ok = ok && worst <= 1.25 && realApart == 0u && blackApart == 0u && holes == 0u && (!interpolates || hudlessApart == 0u) && debug == 0u;
+        std::printf("16-bit HDR, %-28s: at most %.2f/1023 off, real frame %s, black %s, HUDless %s, %llu debug layer errors | %s\n", name, worst,
+            realApart ? "CHANGED" : "exact", blackApart ? "CHANGED" : "exact", hudlessApart && interpolates ? "APART" : "alike",
+            static_cast<unsigned long long>(debug), ok ? "OK" : "FAIL");
+        return ok;
+    };
+    bool ok = run("on the game's list", false, true);
+    ok = run("on OptiScaler's capture list", true, true) && ok;
+    ok = run("not interpolating", false, false) && ok;
+    DeferredDestroy::Collect(true);
+    std::fflush(stdout);
+    return ok;
+}
+
 void PrintUsage()
 {
     std::printf(
@@ -2492,7 +2713,7 @@ int main(int argc, char** argv)
         return waveOk ? 0 : 1;
     }
     const Reference ref = LoadReference(ctx, psos, warpOld, refCompose, origDir);
-    int failures = 0;
+    int failures = RunHdr16Tests(ctx) ? 0 : 1;
     for (const Scene& sc : kScenes)
         failures += RunScene(ctx, psos, ref, sc) ? 0 : 1;
     if (!colSharpDir.empty())

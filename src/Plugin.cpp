@@ -263,8 +263,9 @@ namespace
 		}
 		else if (active && current.failed && current.fp16)
 		{
-			Red("16-bit HDR isn't supported");
-			api->Text("XeFG only supports SDR and HDR10, switch the game to one of them");
+			Red("16-bit HDR couldn't be converted");
+			api->Text("XeFG only takes SDR and HDR10, switch the game to one of them");
+			logTooltip();
 		}
 		else if (active && current.failed)
 		{
@@ -313,7 +314,12 @@ namespace
 				hudLine += " \xC2\xB7 Tone-Map: 1D LUT";
 			else if (current.toneMapActiveMode == 2)
 				hudLine += " \xC2\xB7 Tone-Map: 3D Bilateral";
+			const bool hdr16 = GetTickCount64() - Plugin::hdr16AtMs.load(std::memory_order_relaxed) < IdleAfterMs;
+			if (hdr16)
+				hudLine += " \xC2\xB7 16-bit HDR";
 			api->Text(hudLine.c_str());
+			if (hdr16)
+				api->ItemTooltip("XeFG gets 16-bit HDR as HDR10 and its frames are converted back.\nReal frames stay as the game made them.");
 			if (current.profilerActive)
 			{
 				api->Text(std::format("GPU: {:.2f} ms total (Interp {:.2f} ms \xC2\xB7 HUD {:.2f} ms)",

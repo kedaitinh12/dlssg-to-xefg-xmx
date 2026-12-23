@@ -18,6 +18,7 @@
 #include "Util.h"
 #include "MfgPort/WaveMatrix.h"
 #include "XmxUploads.h"
+#include "Hdr16.h"
 
 #include <dxgi1_4.h>
 #include <wrl/client.h>
@@ -40,6 +41,8 @@ public:
 
 	// Called once per generated frame, DLSSG.MultiFrameIndex 1 starts a new real frame
 	NGXResult Evaluate(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params);
+	// The same for a back buffer XeFG takes
+	NGXResult EvaluateConverted(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params);
 	std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>> ActiveGpuSignals() const;
 
 	// Probes XeFG's own XMX network and the CUDA tensor-core route once, as soon as a device is available. Fills
@@ -488,4 +491,6 @@ private:
 		void LogAndReset(const char* eventTag) noexcept;
 	};
 	CompletionStampDiag completionStamp;
+
+	Hdr16 hdr16; // 16-bit HDR as HDR10 for XeFG and back
 };

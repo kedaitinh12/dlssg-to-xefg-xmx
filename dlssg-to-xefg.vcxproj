@@ -104,6 +104,7 @@
     <ClCompile Include="src\Plugin.cpp" />
     <ClCompile Include="src\RealVendor.cpp" />
     <ClCompile Include="src\XmxUploads.cpp" />
+    <ClCompile Include="src\Hdr16.cpp" />
     <ClCompile Include="src\Timing\FeatureMeasure.cpp" />
     <ClCompile Include="src\Timing\GpuProfiler.cpp" />
     <ClCompile Include="src\VulkanPrograms.cpp" />
@@ -161,6 +162,7 @@
     <ClInclude Include="src\MvEdgeFixPolicy.h" />
     <ClInclude Include="src\VtableHooks.h" />
     <ClInclude Include="src\XmxUploads.h" />
+    <ClInclude Include="src\Hdr16.h" />
     <ClInclude Include="src\FgResetPolicy.h" />
     <ClInclude Include="src\AmdFlipMeterReg.h" />
     <ClInclude Include="src\AmdLinAlgUnlock.h" />
@@ -228,6 +230,7 @@
     <ClInclude Include="src\host\XeFgHostPolicy.h" />
     <ClInclude Include="src\host\XeFgPatchTransaction.h" />
     <ClInclude Include="src\MfgPort\HalfInputs.h" />
+    <ClInclude Include="src\MfgPort\HdrConvert.h" />
     <ClInclude Include="src\MfgPort\SplatPaddedPolicy.h" />
     <ClInclude Include="src\MfgPort\XeFGFlowUp.h" />
     <ClInclude Include="src\MfgPort\XeFGSplatPadded.h" />

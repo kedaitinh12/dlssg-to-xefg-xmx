@@ -370,7 +370,7 @@ namespace Plugin
 		int32_t hudTier = 0; // HudTier::ActiveTier (0=Interpolated, 1=Native, 2=Diff-Comp, 3=Hybrid)
 		Network network = Network::Unknown;
 		bool failed = false; // no XeFG context
-		bool fp16 = false;   // 16-bit float (scRGB) back buffer, XeFG only takes 8-bit and HDR10
+		bool fp16 = false;   // 16-bit float (scRGB) back buffer that wasn't converted, XeFG only takes 8-bit and HDR10
 		uint32_t requestedFrames = 0; // requested by game/Streamline before Adaptive VRAM guard clamp
 		bool vramGuarded = false;     // Adaptive VRAM guard actively clamping MFG multiplier to 2x
 		uint32_t vramUsageMiB = 0;    // local VRAM usage sampled by Adaptive VRAM guard
@@ -387,6 +387,7 @@ namespace Plugin
 
 	inline std::atomic_bool halfInputsUsable{ false };
 	inline std::atomic<uint64_t> hudTabDrawnAtMs{ 0 };
+	inline std::atomic<uint64_t> hdr16AtMs{ 0 }; // the last frame whose 16-bit HDR was converted for XeFG and back (Hdr16.h)
 
 	void NoteTabDrawn() noexcept;
 	// True only while the OptiScaler menu tab was drawn recently (Timing::Wanted);

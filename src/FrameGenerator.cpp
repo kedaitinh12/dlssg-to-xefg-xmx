@@ -3478,8 +3478,8 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			describe("output", wanted.format));
 
 		if (backbufferFormat == DXGI_FORMAT_R16G16B16A16_FLOAT)
-			Log::Warn("FP16 (R16G16B16A16_FLOAT) is scRGB HDR, which XeFG doesn't support. Use HDR10 "
-				"(R10G10B10A2_UNORM) or turn HDR off, otherwise frame generation can fail or show wrong colors");
+			Log::Warn("16-bit HDR (scRGB) couldn't be converted for XeFG, which doesn't take it. Use HDR10 or turn HDR off, "
+				"otherwise frame generation can fail or show wrong colors");
 		else if (hudlessFormat != DXGI_FORMAT_UNKNOWN && hudlessFormat != backbufferFormat)
 			Log::Warn("HUD-less color is {}, but the back buffer is {}, XeFG's HDR path needs every input in the same "
 				"HDR10 format", FormatName(hudlessFormat), FormatName(backbufferFormat));
@@ -5731,6 +5731,32 @@ FrameGenerator::RealSourceRef FrameGenerator::RealSourceForLaterEval(
 }
 
 NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params)
+{
+	// On vkd3d the lists are xvk's, the mod records no shaders of its own there
+	const bool convert = !vkd3dInterop && Hdr16::Needs(params.GetOr<ID3D12Resource*>("DLSSG.Backbuffer", nullptr));
+	if (!convert && !hdr16.Holds())
+		return EvaluateConverted(cmdList, params);
+
+	D3D12QueueFence::Install(device.Get());
+	DeferredDestroy::ScopedCommandList deferredScope(cmdList);
+	auto signals = ActiveGpuSignals();
+	if (deferredScope.current && std::find(signals.begin(), signals.end(), deferredScope.current) == signals.end())
+		signals.push_back(deferredScope.current);
+	DeferredDestroy::ScopedSignals signalsScope(std::move(signals));
+	if (!convert)
+	{
+		hdr16.Drop();
+		return EvaluateConverted(cmdList, params);
+	}
+
+	const NGXParameter* const converted = hdr16.Begin(device.Get(), cmdList, params);
+	const NGXResult result = EvaluateConverted(cmdList, converted ? *converted : params);
+	if (converted)
+		hdr16.End(cmdList, result == NGX_SUCCESS);
+	return result;
+}
+
+NGXResult FrameGenerator::EvaluateConverted(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params)
 {
 	StallWatchdog::ScopedEvaluate stallEvaluateScope;
 	if (!vkd3dInterop)
