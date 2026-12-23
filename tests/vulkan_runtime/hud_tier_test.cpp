@@ -1,3 +1,4 @@
+#include <cstring>
 #include "CadenceDiagnostics.h"
 #include "HudTierPolicy.h"
 
@@ -1063,6 +1064,161 @@ int main()
 		CHECK(!dExited.substituteBackbufferForHudless);
 		CHECK(dExited.runHudDiffComposite);
 		CHECK(dExited.runHudDiffGuard);
+	}
+
+	// --- DX-E: Tier 4 (Cleaner UI) mode numbering, migration, usability, arbiter (§6.4) ---
+	{
+		// 1. Migration: legacy 4 (version < 2) -> 5 (Off); version 2 keeps 4; empty/default 0 stays 0.
+		bool migrated = false;
+		CHECK(MigrateHudTierMode(4, 0, migrated) == static_cast<int32_t>(Mode::Off));
+		CHECK(migrated);
+		CHECK(MigrateHudTierMode(4, 1, migrated) == static_cast<int32_t>(Mode::Off));
+		CHECK(migrated);
+		CHECK(MigrateHudTierMode(4, 2, migrated) == static_cast<int32_t>(Mode::Tier4CleanerUi));
+		CHECK(!migrated);
+		CHECK(MigrateHudTierMode(0, 0, migrated) == 0);
+		CHECK(!migrated);
+		CHECK(MigrateHudTierMode(5, 2, migrated) == 5);
+		CHECK(!migrated);
+		CHECK(MigrateHudTierMode(99, 2, migrated) == kHudTierModeMax);
+		CHECK(MigrateHudTierMode(-3, 0, migrated) == 0);
+		CHECK(kHudTierModeMax == 5);
+		CHECK(kHudTierModeVersion == 2);
+	}
+	{
+		// 2. Forced Tier 4: usable -> Tier 4 even if HUDless is present; unusable -> Tier 3 with reason.
+		StateMachine sm;
+		Inputs in{};
+		in.mode = Mode::Tier4CleanerUi;
+		in.hasGameHudless = true;
+		in.hudlessStructurallyValid = true;
+		in.gpuComputeAvailable = true;
+		in.cleanerUiUsable = true;
+		in.cleanerUiReason = "ok";
+
+		Decision d = sm.Evaluate(in);
+		CHECK(d.activeTier == ActiveTier::Tier4CleanerUi);
+		CHECK(d.runCleanerUi);
+		CHECK(!d.runStaticHudUpdate && !d.runStaticHudComposite && !d.runToneMapMatch && !d.useXeFgNativeUi);
+
+		// Unusable falls back to Tier 3 branch with reason.
+		in.cleanerUiUsable = false;
+		in.cleanerUiReason = "vulkan_route";
+		Decision dFallback = sm.Evaluate(in);
+		CHECK(dFallback.activeTier == ActiveTier::Tier3Hybrid);
+		CHECK(!dFallback.runCleanerUi);
+		CHECK(dFallback.runStaticHudUpdate);
+		CHECK(std::strcmp(dFallback.reason, "vulkan_route") == 0);
+
+		// 3 consecutive missed commits -> cleaner_ui_missed fallback to Tier 3; commit recovers.
+		in.cleanerUiUsable = true;
+		in.cleanerUiReason = "ok";
+		sm.NotifyCleanerUiCommit(false);
+		sm.NotifyCleanerUiCommit(false);
+		CHECK(sm.Evaluate(in).activeTier == ActiveTier::Tier4CleanerUi);
+		sm.NotifyCleanerUiCommit(false);
+		Decision dMissed = sm.Evaluate(in);
+		CHECK(dMissed.activeTier == ActiveTier::Tier3Hybrid);
+		CHECK(std::strcmp(dMissed.reason, "cleaner_ui_missed") == 0);
+		sm.NotifyCleanerUiCommit(true);
+		CHECK(sm.Evaluate(in).activeTier == ActiveTier::Tier4CleanerUi);
+	}
+	{
+		// 3. Auto with tier4AutoEnabled == false is identical to pre-Tier-4 on all combinations, including WMMA.
+		StateMachine sm;
+		Inputs in{};
+		in.mode = Mode::Auto;
+		in.gpuComputeAvailable = true;
+		in.cleanerUiUsable = true;
+		in.tier4AutoEnabled = false;
+		Decision dNoHudless = sm.Evaluate(in);
+		CHECK(dNoHudless.activeTier == ActiveTier::Tier3Hybrid);
+		CHECK(!dNoHudless.runCleanerUi && !dNoHudless.runCleanerUiProbe);
+
+		in.preferNativeForWmma = true;
+		Decision dWmma = sm.Evaluate(in);
+		CHECK(dWmma.activeTier == ActiveTier::Interpolated);
+		CHECK(std::strcmp(dWmma.reason, "wmma-auto-keep-hw-route") == 0);
+		CHECK(!dWmma.runCleanerUi && !dWmma.runCleanerUiProbe);
+	}
+	{
+		// 4. Auto arbiter: promote after 3x drag >= 0.2%, stay on low drag, demote on 8x hud > 35% with 30s..300s backoff.
+		StateMachine sm;
+		Inputs in{};
+		in.mode = Mode::Auto;
+		in.gpuComputeAvailable = true;
+		in.cleanerUiUsable = true;
+		in.tier4AutoEnabled = true;
+
+		// Probe cadence: pairs 0 and 1 active (readback on pair 1), pairs 2..15 inactive.
+		sm.NotifyCleanerUiRealPair(false, 1000ull);
+		CHECK(sm.Evaluate(in).runCleanerUiProbe);
+		CHECK(!sm.IsCleanerUiProbeReadbackPair());
+		sm.NotifyCleanerUiRealPair(false, 1016ull);
+		CHECK(sm.Evaluate(in).runCleanerUiProbe);
+		CHECK(sm.IsCleanerUiProbeReadbackPair());
+		sm.NotifyCleanerUiRealPair(false, 1032ull);
+		CHECK(!sm.Evaluate(in).runCleanerUiProbe);
+
+		// 2 valid drag samples (>= 0.2%) not yet promoted; skipped samples neither increment nor reset streak.
+		sm.FeedCleanerUiStats(20u, 3u, 1000u, 50u, 0u, true, true, false, 2000ull);  // 0.3% drag (#1)
+		sm.FeedCleanerUiStats(20u, 3u, 1000u, 50u, 0u, true, true, false, 2100ull);  // 0.3% drag (#2)
+		CHECK(!sm.IsCleanerUiAutoActive());
+
+		// Skipped samples: movingTiles == 0, non-consecutive, M1 frozen, reset + 4 frames, transition grace, overlay.
+		sm.FeedCleanerUiStats(20u, 0u, 1000u, 0u, 0u, true, true, false, 2150ull);   // still screen -> skip
+		sm.FeedCleanerUiStats(20u, 0u, 1000u, 50u, 0u, false, true, false, 2160ull); // non-consecutive -> skip
+		sm.FeedCleanerUiStats(20u, 0u, 1000u, 50u, 0u, true, true, true, 2170ull);   // M1 frozen -> skip
+		sm.NotifyTransition(2200ull);
+		sm.FeedCleanerUiStats(20u, 0u, 1000u, 50u, 0u, true, true, false, 2500ull);  // within 2s grace -> skip
+		sm.NotifyCleanerUiRealPair(true, 5000ull); // arms 4-frame reset cooldown
+		sm.FeedCleanerUiStats(20u, 0u, 1000u, 50u, 0u, true, true, false, 5016ull);  // in reset cooldown -> skip
+		for (int i = 0; i < 4; ++i)
+			sm.NotifyCleanerUiRealPair(false, 5032ull + i * 16ull);
+
+		// 3rd valid drag sample promotes immediately (proving skipped samples did NOT reset streak).
+		sm.FeedCleanerUiStats(20u, 2u, 1000u, 50u, 0u, true, true, false, 6000ull);  // 0.2% drag (#3)
+		CHECK(sm.IsCleanerUiAutoActive());
+		CHECK(sm.CleanerUiUpCount() == 1u);
+		Decision dT4 = sm.Evaluate(in);
+		CHECK(dT4.activeTier == ActiveTier::Tier4CleanerUi);
+		CHECK(dT4.runCleanerUi);
+		CHECK(!dT4.runStaticHudUpdate && !dT4.runStaticHudComposite);
+
+		// Low drag does NOT demote Tier 4.
+		for (int i = 0; i < 12; ++i)
+			sm.FeedCleanerUiStats(20u, 0u, 1000u, 50u, 0u, true, true, false, 7000ull + i * 16ull);
+		CHECK(sm.IsCleanerUiAutoActive());
+
+		// 8 consecutive hud > 35% demotes and locks for 30 s.
+		for (int i = 0; i < 7; ++i)
+			sm.FeedCleanerUiStats(360u, 5u, 1000u, 50u, 0u, true, true, false, 10000ull + i * 16ull);
+		CHECK(sm.IsCleanerUiAutoActive());
+		sm.FeedCleanerUiStats(360u, 5u, 1000u, 50u, 0u, true, true, false, 10200ull);
+		CHECK(!sm.IsCleanerUiAutoActive());
+		CHECK(sm.CleanerUiDownCount() == 1u);
+		CHECK(sm.CleanerUiLockUntilMs() == 40200ull);
+
+		// During 30s lock, drag >= 0.2% cannot re-promote.
+		for (int i = 0; i < 5; ++i)
+			sm.FeedCleanerUiStats(20u, 10u, 1000u, 50u, 0u, true, true, false, 20000ull + i * 16ull);
+		CHECK(!sm.IsCleanerUiAutoActive());
+
+		// After lock expires, 3 valid drag samples re-promote; next false-pos demotion locks for 60 s.
+		for (int i = 0; i < 3; ++i)
+			sm.FeedCleanerUiStats(20u, 10u, 1000u, 50u, 0u, true, true, false, 50000ull + i * 16ull);
+		CHECK(sm.IsCleanerUiAutoActive());
+		for (int i = 0; i < 8; ++i)
+			sm.FeedCleanerUiStats(400u, 5u, 1000u, 50u, 0u, true, true, false, 60000ull + i * 16ull);
+		CHECK(!sm.IsCleanerUiAutoActive());
+		CHECK(sm.CleanerUiLockUntilMs() == 60000ull + 7 * 16ull + 60000ull);
+
+		// Immediate demotion when cleanerUiUsable becomes false.
+		for (int i = 0; i < 3; ++i)
+			sm.FeedCleanerUiStats(20u, 10u, 1000u, 50u, 0u, true, true, false, 200000ull + i * 16ull);
+		CHECK(sm.IsCleanerUiAutoActive());
+		sm.FeedCleanerUiStats(20u, 10u, 1000u, 50u, 0u, true, false, false, 200100ull);
+		CHECK(!sm.IsCleanerUiAutoActive());
 	}
 
 	std::printf("hud_tier_test: %d checks, %d failed\n", gChecks, gFailures);

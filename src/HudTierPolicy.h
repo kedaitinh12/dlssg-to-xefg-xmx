@@ -24,12 +24,32 @@ namespace HudTier
 	// User-selectable mode in OptiScaler menu / OptiScaler.ini (HudTierMode).
 	enum class Mode : int32_t
 	{
-		Auto = 0,               // Automatic 3-tier selection & escalation (default)
+		Auto = 0,               // Automatic tier selection & escalation (default)
 		Tier1NativeOnly = 1,    // Strictly Tier 1 (Native XeFG HUDless/UI) or interpolated if unavailable
 		Tier2DiffComposite = 2, // Prefer Tier 2 (Custom HUD-Diff Composite), escalate to Tier 3 if HUDless breaks/missing
 		Tier3Hybrid = 3,        // Force Tier 3 Hybrid (Tone-Map Match for dynamic/HDR HUD + Static Mask for fixed HUD)
-		Off = 4,                // Pure XeFG fast-path: disables all HudTierPass compute/readback passes for maximum FPS
+		Tier4CleanerUi = 4,     // Force Tier 4 (Cleaner UI, Experimental: motion-mask + layer separation in W1d)
+		Off = 5,                // Pure XeFG fast-path: disables all HudTierPass compute/readback passes for maximum FPS
 	};
+
+	inline constexpr int32_t kHudTierModeMax = static_cast<int32_t>(Mode::Off);
+	inline constexpr int32_t kHudTierModeVersion = 2;
+
+	// One-time INI migration: legacy HudTierMode=4 meant Off before Tier 4 was inserted at 4.
+	inline int32_t MigrateHudTierMode(int32_t rawMode, int32_t savedVersion, bool& migrated) noexcept
+	{
+		if (savedVersion < kHudTierModeVersion && rawMode == 4)
+		{
+			migrated = true;
+			return static_cast<int32_t>(Mode::Off);
+		}
+		migrated = false;
+		if (rawMode < 0)
+			return 0;
+		if (rawMode > kHudTierModeMax)
+			return kHudTierModeMax;
+		return rawMode;
+	}
 
 	// Effective HUD protection tier active on the current frame.
 	enum class ActiveTier : int32_t
@@ -38,6 +58,7 @@ namespace HudTier
 		Tier1Native = 1,        // Tier 1: Native XeFG HUDless / UI plane (with GPU Pixel-Diff Guard)
 		Tier2DiffComposite = 2, // Tier 2: Custom GPU HUD-Diff Composite (xmx_hud_composite style)
 		Tier3Hybrid = 3,        // Tier 3: Hybrid fallback (Tone-Map Match + Static HUD Mask, or Static Mask alone)
+		Tier4CleanerUi = 4,     // Tier 4: Cleaner UI (Delta-FG motion-based HUD mask & layer separation)
 	};
 
 	inline const char* ModeName(Mode mode) noexcept
@@ -48,6 +69,7 @@ namespace HudTier
 		case Mode::Tier1NativeOnly: return "Tier 1 (Native HUDless)";
 		case Mode::Tier2DiffComposite: return "Tier 2 (HUD-Diff Composite)";
 		case Mode::Tier3Hybrid: return "Tier 3 (Hybrid: Tone-Match + Static)";
+		case Mode::Tier4CleanerUi: return "Tier 4 (Cleaner UI, Experimental)";
 		case Mode::Off: return "Off (Pure XeFG / Max FPS)";
 		default: return "Auto (3-Tier)";
 		}
@@ -60,6 +82,7 @@ namespace HudTier
 		case ActiveTier::Tier1Native: return "HUD T1: Native";
 		case ActiveTier::Tier2DiffComposite: return "HUD T2: Diff-Comp";
 		case ActiveTier::Tier3Hybrid: return "HUD T3: Hybrid";
+		case ActiveTier::Tier4CleanerUi: return "HUD T4: Cleaner UI";
 		default: return "UI interpolated";
 		}
 	}
@@ -76,6 +99,10 @@ namespace HudTier
 		bool toneMapMatchAvailable = false;      // Inline DX12 256-bin Tone-Map Matcher available (false on Vulkan)
 		bool preferTier2ForNativeIssues = false; // True if XeFG native UI composition previously stalled/failed
 		bool preferNativeForWmma = false;        // True on active D3D12->Vulkan WMMA bridge: Auto keeps hardware WMMA
+		bool cleanerUiUsable = false;            // True when W1d quads + Cleaner UI shaders/latch are ready
+		const char* cleanerUiReason = "unavailable";
+		bool tier4AutoEnabled = false;           // Opt-in HudTier4Auto: allow Auto to escalate Tier 3 -> Tier 4
+		bool cleanerUiFrozen = false;            // True while M1 measurement is active (freeze arbiter)
 	};
 
 	struct Decision
@@ -90,6 +117,8 @@ namespace HudTier
 		bool runStaticHudUpdate = false;      // Tier 3 static engine: temporal stability map update on real frames
 		bool runStaticHudComposite = false;   // Tier 3 static engine: static HUD composite onto generated output
 		bool substituteBackbufferForHudless = false; // Overlay active on Tier 1 Native: feed backbuffer copy as HUDless
+		bool runCleanerUi = false;            // Tier 4 Cleaner UI active inside W1d compose
+		bool runCleanerUiProbe = false;       // Auto Tier 3: run mask-only probe (2 consecutive pairs every 16) without changing output
 		const char* reason = "interpolated";
 	};
 
@@ -183,6 +212,17 @@ namespace HudTier
 		static constexpr uint32_t kHudGuardTripFrames = 12u;
 		static constexpr float kHudGuardLimit = kCatastrophicToneMatchDiff;
 
+		// Tier 4 (Cleaner UI) arbiter constants (spec §6.2-§6.3).
+		static constexpr uint32_t kCleanerUiMissedLimit = 3u;
+		static constexpr uint32_t kCleanerUiProbePeriodPairs = 16u;
+		static constexpr float kCleanerUiDragPromoteThreshold = 0.002f; // 0.2%
+		static constexpr uint32_t kCleanerUiDragPromoteStreak = 3u;
+		static constexpr float kCleanerUiFalsePosThreshold = 0.35f;     // 35%
+		static constexpr uint32_t kCleanerUiFalsePosStreak = 8u;
+		static constexpr uint64_t kCleanerUiLockBaseMs = 30000ull;      // 30 s
+		static constexpr uint64_t kCleanerUiLockMaxMs = 300000ull;      // 5 min
+		static constexpr uint32_t kCleanerUiResetCooldownFrames = 4u;
+
 		static constexpr bool ShouldPromoteBilateralToneMatch(float residualDiff) noexcept
 		{
 			return residualDiff > kBilateralPromoteMinDiff && residualDiff <= kCatastrophicToneMatchDiff;
@@ -219,7 +259,149 @@ namespace HudTier
 			hasDiffSample_ = false;
 			lastDiffFromToneMatch_ = false;
 			hasStaticSample_ = false;
+			ResetCleanerUiArbiter();
 			ResetHudlessSourceTracking();
+		}
+
+		void ResetCleanerUiArbiter() noexcept
+		{
+			cleanerUiAutoActive_ = false;
+			cleanerUiMissedStreak_ = 0u;
+			cleanerUiMissedFallback_ = false;
+			cleanerUiPromoteStreak_ = 0u;
+			cleanerUiFalsePosStreak_ = 0u;
+			cleanerUiLockUntilMs_ = 0u;
+			cleanerUiNextLockMs_ = kCleanerUiLockBaseMs;
+			cleanerUiResetCooldown_ = 0u;
+			cleanerUiPairCounter_ = 0u;
+			cleanerUiProbePairActive_ = false;
+			cleanerUiProbeReadbackPair_ = false;
+			cleanerUiUpCount_ = 0u;
+			cleanerUiDownCount_ = 0u;
+			cleanerUiValidPairs_ = 0u;
+			cleanerUiLastHudPct_ = 0.0f;
+			cleanerUiLastDragPct_ = 0.0f;
+			cleanerUiLastLayerPct_ = 0.0f;
+		}
+
+		// Advance per-real-pair Tier 4 arbiter state (reset cooldown + 2-pair-per-16 probe cadence).
+		void NotifyCleanerUiRealPair(bool hadReset, uint64_t nowMs) noexcept
+		{
+			if (hadReset)
+			{
+				cleanerUiResetCooldown_ = kCleanerUiResetCooldownFrames;
+				cleanerUiProbePairActive_ = false;
+				cleanerUiProbeReadbackPair_ = false;
+				return;
+			}
+			if (cleanerUiResetCooldown_ > 0u)
+			{
+				--cleanerUiResetCooldown_;
+				cleanerUiProbePairActive_ = false;
+				cleanerUiProbeReadbackPair_ = false;
+				return;
+			}
+			const bool locked = (nowMs < cleanerUiLockUntilMs_);
+			if (locked || inOverlay_ || IsInTransitionGrace(nowMs))
+			{
+				cleanerUiProbePairActive_ = false;
+				cleanerUiProbeReadbackPair_ = false;
+				return;
+			}
+			const uint32_t phase = cleanerUiPairCounter_ % kCleanerUiProbePeriodPairs;
+			++cleanerUiPairCounter_;
+			cleanerUiProbePairActive_ = (phase == 0u || phase == 1u);
+			cleanerUiProbeReadbackPair_ = (phase == 1u);
+		}
+
+		// Track consecutive frames where Tier 4 was selected but W1d did not commit.
+		void NotifyCleanerUiCommit(bool committed) noexcept
+		{
+			if (committed)
+			{
+				cleanerUiMissedStreak_ = 0u;
+				cleanerUiMissedFallback_ = false;
+			}
+			else if (++cleanerUiMissedStreak_ >= kCleanerUiMissedLimit)
+			{
+				cleanerUiMissedFallback_ = true;
+			}
+		}
+
+		// Feed GPU tile stats from D12HudTilesStats:
+		// stats[0]=hudTiles, stats[1]=dragTiles, stats[2]=totalTiles, stats[3]=movingTiles, stats[4]=layerTiles.
+		// Skipped samples (reset cooldown, overlay, transition grace, still screen, non-consecutive pair, M1 frozen)
+		// neither increment nor reset any counter.
+		void FeedCleanerUiStats(uint32_t hudTiles, uint32_t dragTiles, uint32_t totalTiles,
+		                        uint32_t movingTiles, uint32_t layerTiles,
+		                        bool consecutivePair, bool usable, bool frozen, uint64_t nowMs) noexcept
+		{
+			if (!usable)
+			{
+				if (cleanerUiAutoActive_)
+				{
+					cleanerUiAutoActive_ = false;
+					++cleanerUiDownCount_;
+				}
+				cleanerUiPromoteStreak_ = 0u;
+				cleanerUiFalsePosStreak_ = 0u;
+				return;
+			}
+
+			if (frozen || !consecutivePair || totalTiles == 0u || movingTiles == 0u ||
+			    inOverlay_ || IsInTransitionGrace(nowMs) || cleanerUiResetCooldown_ > 0u)
+			{
+				return;
+			}
+
+			const float invTotal = 1.0f / static_cast<float>(totalTiles);
+			const float hudFrac = static_cast<float>(hudTiles) * invTotal;
+			const float dragFrac = static_cast<float>(dragTiles) * invTotal;
+			const float layerFrac = static_cast<float>(layerTiles) * invTotal;
+			cleanerUiLastHudPct_ = hudFrac * 100.0f;
+			cleanerUiLastDragPct_ = dragFrac * 100.0f;
+			cleanerUiLastLayerPct_ = layerFrac * 100.0f;
+			++cleanerUiValidPairs_;
+
+			if (!cleanerUiAutoActive_)
+			{
+				if (nowMs < cleanerUiLockUntilMs_)
+					return;
+				if (dragFrac >= kCleanerUiDragPromoteThreshold)
+				{
+					if (++cleanerUiPromoteStreak_ >= kCleanerUiDragPromoteStreak)
+					{
+						cleanerUiAutoActive_ = true;
+						cleanerUiPromoteStreak_ = 0u;
+						cleanerUiFalsePosStreak_ = 0u;
+						++cleanerUiUpCount_;
+					}
+				}
+				else
+				{
+					cleanerUiPromoteStreak_ = 0u;
+				}
+			}
+			else
+			{
+				if (hudFrac > kCleanerUiFalsePosThreshold)
+				{
+					if (++cleanerUiFalsePosStreak_ >= kCleanerUiFalsePosStreak)
+					{
+						cleanerUiAutoActive_ = false;
+						cleanerUiFalsePosStreak_ = 0u;
+						cleanerUiPromoteStreak_ = 0u;
+						++cleanerUiDownCount_;
+						cleanerUiLockUntilMs_ = nowMs + cleanerUiNextLockMs_;
+						const uint64_t doubled = cleanerUiNextLockMs_ * 2ull;
+						cleanerUiNextLockMs_ = (doubled > kCleanerUiLockMaxMs) ? kCleanerUiLockMaxMs : doubled;
+					}
+				}
+				else
+				{
+					cleanerUiFalsePosStreak_ = 0u;
+				}
+			}
 		}
 
 		// Tracks the game's active HUDLess resource identity (pointer/handle, extent, format).
@@ -571,6 +753,42 @@ namespace HudTier
 			const bool rawDiffUnsafe = hasDiffSample_ && !lastDiffFromToneMatch_ &&
 				lastDiffFraction_ > kUnsafeCompositeDiffFraction;
 
+			// Explicit Tier 4 (Cleaner UI, Experimental) override (spec §6.2):
+			// When usable, runs Tier 4 even if HUDless is present; otherwise falls back to exact Tier 3 branch with reason.
+			if (in.mode == Mode::Tier4CleanerUi)
+			{
+				if (in.cleanerUiUsable && !cleanerUiMissedFallback_)
+				{
+					d.activeTier = ActiveTier::Tier4CleanerUi;
+					d.runCleanerUi = true;
+					d.runStaticHudUpdate = false;
+					d.runStaticHudComposite = false;
+					d.reason = "forced-tier4-cleaner-ui";
+					return d;
+				}
+				const char* fallbackReason = cleanerUiMissedFallback_
+					? "cleaner_ui_missed"
+					: ((in.cleanerUiReason && in.cleanerUiReason[0] != '\0') ? in.cleanerUiReason : "cleaner_ui_unavailable");
+				if (!in.gpuComputeAvailable)
+				{
+					d.activeTier = ActiveTier::Interpolated;
+					d.reason = fallbackReason;
+					return d;
+				}
+				d.activeTier = ActiveTier::Tier3Hybrid;
+				d.runStaticHudUpdate = true;
+				d.runStaticHudComposite = staticCoverageUsable;
+				if (in.hudlessUiEnabled && canToneMatch)
+				{
+					d.useHudlessAsSceneSource = true;
+					d.runToneMapMatch = true;
+					d.runHudDiffGuard = true;
+					d.runHudDiffComposite = !toneMatchedDiffUnsafe;
+				}
+				d.reason = fallbackReason;
+				return d;
+			}
+
 			// Explicit Tier 3 Hybrid override: combines Tone-Map Matcher (when a compatible HUDLess exists)
 			// for dynamic/HDR UI with Static HUD Mask for fixed UI (crosshairs, static HUD bars/text).
 			if (in.mode == Mode::Tier3Hybrid)
@@ -708,6 +926,24 @@ namespace HudTier
 					return d;
 				}
 
+				// Auto Tier 3 -> Tier 4 (Cleaner UI) escalation when HudTier4Auto is enabled (spec §6.2-§6.3).
+				// When tier4AutoEnabled is false (default), Auto behavior is bit-identical to pre-Tier-4.
+				if (in.mode == Mode::Auto && in.tier4AutoEnabled && in.cleanerUiUsable && !cleanerUiMissedFallback_)
+				{
+					if (cleanerUiAutoActive_)
+					{
+						d.activeTier = ActiveTier::Tier4CleanerUi;
+						d.runCleanerUi = true;
+						d.runStaticHudUpdate = false;
+						d.runStaticHudComposite = false;
+						d.runHudDiffGuard = !hudGuardTripped_ && in.hasGameHudless && in.hudlessStructurallyValid;
+						d.reason = "auto-tier4-cleaner-ui";
+						return d;
+					}
+					if (!in.cleanerUiFrozen && cleanerUiProbePairActive_)
+						d.runCleanerUiProbe = true;
+				}
+
 				// Once HudGuard latches for the session, drop diff-guard dispatches & HUD-less copies completely.
 				d.runHudDiffGuard = !hudGuardTripped_ && in.hasGameHudless && in.hudlessStructurallyValid;
 				if (hudGuardTripped_)
@@ -754,6 +990,16 @@ namespace HudTier
 		bool IsHudGuardTripped() const noexcept { return hudGuardTripped_; }
 		float LastDiffFraction() const noexcept { return lastDiffFraction_; }
 		float LastStaticFraction() const noexcept { return lastStaticFraction_; }
+		bool IsCleanerUiAutoActive() const noexcept { return cleanerUiAutoActive_; }
+		bool IsCleanerUiMissedFallback() const noexcept { return cleanerUiMissedFallback_; }
+		bool IsCleanerUiProbeReadbackPair() const noexcept { return cleanerUiProbeReadbackPair_; }
+		uint32_t CleanerUiUpCount() const noexcept { return cleanerUiUpCount_; }
+		uint32_t CleanerUiDownCount() const noexcept { return cleanerUiDownCount_; }
+		uint32_t CleanerUiValidPairs() const noexcept { return cleanerUiValidPairs_; }
+		float CleanerUiLastHudPct() const noexcept { return cleanerUiLastHudPct_; }
+		float CleanerUiLastDragPct() const noexcept { return cleanerUiLastDragPct_; }
+		float CleanerUiLastLayerPct() const noexcept { return cleanerUiLastLayerPct_; }
+		uint64_t CleanerUiLockUntilMs() const noexcept { return cleanerUiLockUntilMs_; }
 
 	private:
 		uint32_t brokenStreak_ = 0;
@@ -785,6 +1031,25 @@ namespace HudTier
 		bool hasDiffSample_ = false;
 		bool lastDiffFromToneMatch_ = false;
 		bool hasStaticSample_ = false;
+
+		// Tier 4 Cleaner UI arbiter state
+		bool cleanerUiAutoActive_ = false;
+		uint32_t cleanerUiMissedStreak_ = 0u;
+		bool cleanerUiMissedFallback_ = false;
+		uint32_t cleanerUiPromoteStreak_ = 0u;
+		uint32_t cleanerUiFalsePosStreak_ = 0u;
+		uint64_t cleanerUiLockUntilMs_ = 0u;
+		uint64_t cleanerUiNextLockMs_ = kCleanerUiLockBaseMs;
+		uint32_t cleanerUiResetCooldown_ = 0u;
+		uint32_t cleanerUiPairCounter_ = 0u;
+		bool cleanerUiProbePairActive_ = false;
+		bool cleanerUiProbeReadbackPair_ = false;
+		uint32_t cleanerUiUpCount_ = 0u;
+		uint32_t cleanerUiDownCount_ = 0u;
+		uint32_t cleanerUiValidPairs_ = 0u;
+		float cleanerUiLastHudPct_ = 0.0f;
+		float cleanerUiLastDragPct_ = 0.0f;
+		float cleanerUiLastLayerPct_ = 0.0f;
 
 		static constexpr uint32_t kMaxTrackedHudlessRing = 8u;
 		static constexpr uint32_t kMaxSameShapePointerResets = 3u;

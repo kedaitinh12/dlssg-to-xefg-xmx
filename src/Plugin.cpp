@@ -1527,10 +1527,10 @@ namespace
 					   "Turn OFF only if FPS feels stuck or the HUD looks glitched.");
 
 			static const char* const HudTierNames[] = {
-				"Auto (3-Tier)", "Tier 1 (Native HUDless)", "Tier 2 (HUD-Diff Composite)", "Tier 3 (Hybrid: Tone-Match + Static)", "Off (Pure XeFG / Max FPS)"
+				"Auto (3-Tier)", "Tier 1 (Native HUDless)", "Tier 2 (HUD-Diff Composite)", "Tier 3 (Hybrid: Tone-Match + Static)", "Tier 4 (Cleaner UI, Experimental)", "Off (Pure XeFG / Max FPS)"
 			};
-			int32_t hudTierMode = std::clamp(Plugin::options.hudTierMode.load(), 0, 4);
-			if (api->Combo("HUD protection tier", &hudTierMode, HudTierNames, 5, nullptr))
+			int32_t hudTierMode = std::clamp(Plugin::options.hudTierMode.load(), 0, HudTier::kHudTierModeMax);
+			if (api->Combo("HUD protection tier", &hudTierMode, HudTierNames, HudTier::kHudTierModeMax + 1, nullptr))
 			{
 				Plugin::options.hudTierMode = hudTierMode;
 				api->SetInt(self, "HudTierMode", hudTierMode);
@@ -2262,7 +2262,7 @@ namespace
 			static const char* const kAllKeys[] = {
 				"NetworkPath", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag",
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
-				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudAlphaComposite",
+				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "ColumnSplatD3D12", "SharpMotion", "SkipWaits", "FastNetworks", "ColumnSplat"
 			};
@@ -2314,6 +2314,10 @@ namespace
 			Plugin::options.mvEdgeFixMode = 0;
 			Plugin::options.uiAlphaMode = 0;
 			Plugin::options.hudTierMode = 0;
+			Plugin::options.hudTier4Auto = false;
+			Plugin::options.cleanerUiLayer = true;
+			api->SetInt(self, "HudTierMode", 0);
+			api->SetInt(self, "HudTierModeVersion", HudTier::kHudTierModeVersion);
 			Plugin::options.toneMapMatchMode = 0;
 			Plugin::options.ignoreGameReset = false;
 			Plugin::options.logging = true;
@@ -3086,7 +3090,34 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.jitteredMvOverride = std::clamp(getIntSetting("JitteredMvOverride", 0), 0, 2);
 	Plugin::options.mvEdgeFixMode = std::clamp(getIntSetting("MvEdgeFixMode", 0), 0, 2);
 	Plugin::options.uiAlphaMode = std::clamp(getIntSetting("UiAlphaMode", 0), 0, 2);
-	Plugin::options.hudTierMode = std::clamp(getIntSetting("HudTierMode", 0), 0, 4);
+	{
+		const int32_t rawHudTierMode = getIntSetting("HudTierMode", 0);
+		const int32_t savedHudTierVer = getIntSetting("HudTierModeVersion", 0);
+		bool hudTierMigrated = false;
+		const int32_t effHudTierMode = HudTier::MigrateHudTierMode(rawHudTierMode, savedHudTierVer, hudTierMigrated);
+		Plugin::options.hudTierMode = effHudTierMode;
+		if (hudTierMigrated)
+		{
+			api->SetInt(self, "HudTierMode", effHudTierMode);
+			Log::Info("hud_tier_migration {{\"from\":{},\"to\":{},\"version\":{}}}",
+				rawHudTierMode, effHudTierMode, HudTier::kHudTierModeVersion);
+		}
+		if (savedHudTierVer < HudTier::kHudTierModeVersion)
+			api->SetInt(self, "HudTierModeVersion", HudTier::kHudTierModeVersion);
+	}
+	Plugin::options.hudTier4Auto = getBoolSetting("HudTier4Auto", false);
+	{
+		bool cleanerUiLayer = getBoolSetting("CleanerUiLayer", true);
+		wchar_t layerBuf[32]{};
+		const DWORD layerLen = GetEnvironmentVariableW(L"XEFG_CLEANER_UI_LAYER", layerBuf, static_cast<DWORD>(std::size(layerBuf)));
+		if (layerLen > 0u && layerLen < std::size(layerBuf))
+		{
+			const int sw = xefg_perf::ParseSwitch(std::wstring_view(layerBuf, layerLen));
+			if (sw >= 0)
+				cleanerUiLayer = (sw != 0);
+		}
+		Plugin::options.cleanerUiLayer = cleanerUiLayer;
+	}
 	Plugin::options.hudAlphaComposite = getBoolSetting("HudAlphaComposite", false);
 	Plugin::options.toneMapMatchMode = std::clamp(getIntSetting("ToneMapMatchMode", 0), 0, 2);
 	Plugin::options.ignoreGameReset = getBoolSetting("IgnoreGameReset", Plugin::options.ignoreGameReset);

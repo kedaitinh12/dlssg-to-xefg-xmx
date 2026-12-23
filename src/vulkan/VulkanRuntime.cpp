@@ -2903,7 +2903,7 @@ namespace
 		}
 		const NgxResource* rawGameUi = ImageParameter(parameters, "DLSSG.UI");
 		const auto vkHudMode = static_cast<HudTier::Mode>(
-			std::clamp(Plugin::options.hudTierMode.load(std::memory_order_relaxed), 0, 4));
+			std::clamp(Plugin::options.hudTierMode.load(std::memory_order_relaxed), 0, HudTier::kHudTierModeMax));
 		if (d.d3d)
 			ApplyLivePerfOptions(d.d3d.Get());
 		const bool hudlessUiEnabled = Plugin::options.hudlessUi.load(std::memory_order_relaxed);

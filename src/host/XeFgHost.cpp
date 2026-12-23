@@ -918,7 +918,7 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 		return;
 
 	const auto requestedHudMode = static_cast<HudTier::Mode>(
-		std::clamp(Plugin::options.hudTierMode.load(std::memory_order_relaxed), 0, 4));
+		std::clamp(Plugin::options.hudTierMode.load(std::memory_order_relaxed), 0, HudTier::kHudTierModeMax));
 	const bool splitCompare = Plugin::options.hudSplitCompare.load(std::memory_order_relaxed);
 	if (requestedHudMode == HudTier::Mode::Off && !splitCompare)
 		return;

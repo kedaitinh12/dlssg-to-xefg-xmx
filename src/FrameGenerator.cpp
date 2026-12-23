@@ -3215,7 +3215,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 
 	// 3-Tier Adaptive HUD Protection (Tier 3 Hybrid = Tone-Map Match + Static HUD Mask): poll readbacks & evaluate.
 	const auto requestedHudMode = static_cast<HudTier::Mode>(
-		std::clamp(Plugin::options.hudTierMode.load(std::memory_order_relaxed), 0, 4));
+		std::clamp(Plugin::options.hudTierMode.load(std::memory_order_relaxed), 0, HudTier::kHudTierModeMax));
 	const auto mvEdgeFixEnvMode = ReadMvEdgeFixMode();
 	const bool needHudCompute = (requestedHudMode != HudTier::Mode::Off) ||
 		Plugin::options.hudSplitCompare.load(std::memory_order_relaxed) ||
