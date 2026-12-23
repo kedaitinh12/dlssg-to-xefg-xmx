@@ -1481,5 +1481,11 @@ cs_dev_end = dev_cpp.find("if (SUCCEEDED(hr) && pso->tensorLayer()", cs_dev_pos)
 assert cs_dev_pos >= 0 and cs_dev_end > cs_dev_pos, "ColumnSplat: Splat PSO block missing in xvk_device.cpp"
 assert "DisableOpticalCompose" not in dev_cpp[cs_dev_pos:cs_dev_end] and "MarkOpticalMapFailed" not in dev_cpp[cs_dev_pos:cs_dev_end], "ColumnSplat: splat pipeline failure must not disable W1c"
 
+# dxc must keep XeFG's order of a * b * c: at exactly 1.5 times the motion vectors another one picks other vectors
+for line in (root / ".github/workflows/build.yml").read_text(encoding="utf-8").splitlines():
+    if "cs_6_4" in line and "O3" in line and "delta_fg" in line and "-spirv" not in line:
+        assert "aggressive-reassociation" in line, line.strip()
+assert (root / "tools/BuildDeltaWarp.py").read_text(encoding="utf-8").count("*DXC_ORDER") == 3
+
 print("W1 + W1b + W1c + M1 + W3 + W1d + ColumnSplat regression checks passed")
 PY

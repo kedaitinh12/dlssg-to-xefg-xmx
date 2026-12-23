@@ -12,7 +12,7 @@ Vulkan pipeline:
 
 D3D12 pipeline:
   1. Verify dxil.dll (Windows) or libdxil.so (Linux) is present beside dxc so DXIL is signed
-  2. dxc -T cs_6_4 -E main -O3 -Fo DeltaWarp4d0dee8a.dxil DeltaWarp.hlsl
+  2. dxc -T cs_6_4 -E main -O3 -opt-disable aggressive-reassociation -Fo DeltaWarp4d0dee8a.dxil DeltaWarp.hlsl
   3. Verify DXBC magic, non-zero 16-byte digest, DXIL/PSV0/RTS0 parts, RTS0 v1.1 layout,
      PSV0 numthreads (8, 16, 1), and SHA-256 against manifest.json
 """
@@ -36,7 +36,10 @@ PUSH_CONSTANT_BYTES = 204
 LOCAL_SIZE = "8x16x1"
 DXIL_FILE = "DeltaWarp4d0dee8a.dxil"
 DXIL_DXC_VERSION = "v1.10.2611"
-DXIL_DXC_CMD = "dxc -T cs_6_4 -E main -O3 -Fo DeltaWarp4d0dee8a.dxil DeltaWarp.hlsl"
+# Without that one dxc works a * b * c out as (a * c) * b. XeFG's shaders keep the order, and where the output is exactly 1.5 times the
+# motion vectors (Quality at 1080p and 4K) a pixel right between two of them takes the other one. Found by Valarck82/Delta-FG, build 70.
+DXC_ORDER = ["-opt-disable", "aggressive-reassociation"]
+DXIL_DXC_CMD = "dxc -T cs_6_4 -E main -O3 -opt-disable aggressive-reassociation -Fo DeltaWarp4d0dee8a.dxil DeltaWarp.hlsl"
 
 # Static 16-binding remap: Delta-FG binding -> fork xvk binding (row 7423 in programs.tsv)
 BINDING_REMAP: dict[int, int] = {
@@ -398,7 +401,7 @@ def compile_delta_warp_dxil(hlsl_path: Path, dxc_path: Path, out_dxil: Path) -> 
     if not os.environ.get("XEFG_SKIP_SIGNER_PATH_CHECK"):
         check_dxc_signer(dxc_path)
     subprocess.run(
-        [str(dxc_path), "-T", "cs_6_4", "-E", "main", "-O3", "-Fo", str(out_dxil), str(hlsl_path)],
+        [str(dxc_path), "-T", "cs_6_4", "-E", "main", "-O3", *DXC_ORDER, "-Fo", str(out_dxil), str(hlsl_path)],
         check=True,
     )
     data = out_dxil.read_bytes()
@@ -951,7 +954,7 @@ def compile_d3d12_optical_dxil(delta_dir: Path, spec: dict, dxc_path: Path, out_
     src_path = delta_dir / spec["source"]
     if not src_path.is_file():
         raise FileNotFoundError(f"Missing HLSL source {src_path}")
-    cmd = [str(dxc_path), "-T", "cs_6_4", "-E", "main", "-O3", "-I", str(delta_dir)]
+    cmd = [str(dxc_path), "-T", "cs_6_4", "-E", "main", "-O3", *DXC_ORDER, "-I", str(delta_dir)]
     for d in spec["defines"]:
         cmd.append(f"-D{d}")
     cmd += ["-Fo", str(out_dxil), str(src_path)]
@@ -1237,7 +1240,7 @@ def compile_warp_variant_spv(comp_path: Path, spec: dict) -> tuple[bytes, int]:
 def compile_warp_variant_dxil(hlsl_path: Path, spec: dict, dxc_path: Path, out_dxil: Path) -> bytes:
     if not os.environ.get("XEFG_SKIP_SIGNER_PATH_CHECK"):
         check_dxc_signer(dxc_path)
-    cmd = [str(dxc_path), "-T", "cs_6_4", "-E", "main", "-O3"]
+    cmd = [str(dxc_path), "-T", "cs_6_4", "-E", "main", "-O3", *DXC_ORDER]
     for d in spec["hlsl_defines"]:
         cmd.append(f"-D{d}")
     cmd += ["-Fo", str(out_dxil), str(hlsl_path)]

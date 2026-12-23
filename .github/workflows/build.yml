@@ -631,7 +631,7 @@ jobs:
           }
           New-Item -ItemType Directory -Path obj\w1b_test -Force | Out-Null
           $rebuilt = "obj\w1b_test\DeltaWarp4d0dee8a.dxil"
-          & $env:DXC110 -T cs_6_4 -E main -O3 -Fo $rebuilt "third_party\delta_fg\DeltaWarp.hlsl"
+          & $env:DXC110 -T cs_6_4 -E main -O3 -opt-disable aggressive-reassociation -Fo $rebuilt "third_party\delta_fg\DeltaWarp.hlsl"
           if ($LASTEXITCODE -ne 0) { throw "DXC failed compiling DeltaWarp.hlsl" }
           $rebuiltSha = (Get-FileHash -Algorithm SHA256 -Path $rebuilt).Hash.ToLowerInvariant()
           $committedPath = "third_party\delta_fg\DeltaWarp4d0dee8a.dxil"
@@ -664,6 +664,8 @@ jobs:
 
       - name: Verify W16 DeltaWarp variant DXILs (DXC 1.10.2611)
         id: w16_dxil
+        # Also after a mismatch above: one run gives every rebuilt file
+        if: ${{ !cancelled() && steps.dxc110.outputs.exe != '' }}
         shell: pwsh
         env:
           DXC110: ${{ steps.dxc110.outputs.exe }}
@@ -686,7 +688,7 @@ jobs:
           $mismatch = $false
           foreach ($v in $variants) {
             $outPath = Join-Path obj\w16_test $v.Out
-            $dxcArgs = @("-T", "cs_6_4", "-E", "main", "-O3") + $v.Def + @("-Fo", $outPath, "third_party\delta_fg\DeltaWarp.hlsl")
+            $dxcArgs = @("-T", "cs_6_4", "-E", "main", "-O3", "-opt-disable", "aggressive-reassociation") + $v.Def + @("-Fo", $outPath, "third_party\delta_fg\DeltaWarp.hlsl")
             & $env:DXC110 @dxcArgs
             if ($LASTEXITCODE -ne 0) { throw "DXC failed compiling $($v.Out)" }
             $rebuiltSha = (Get-FileHash -Algorithm SHA256 -Path $outPath).Hash.ToLowerInvariant()
@@ -726,6 +728,8 @@ jobs:
 
       - name: Verify W1d D3D12 OpticalCompose DXIL (DXC 1.10.2611 + WARP D3D12ComposeCompare)
         id: w1d_dxil
+        # Also after a mismatch above: one run gives every rebuilt file
+        if: ${{ !cancelled() && steps.dxc110.outputs.exe != '' }}
         shell: pwsh
         env:
           DXC110: ${{ steps.dxc110.outputs.exe }}
@@ -746,7 +750,7 @@ jobs:
           foreach ($s in $shaders) {
             $outPath = Join-Path "obj\w1d_test" $s.Out
             $srcPath = Join-Path "third_party\delta_fg" $s.Src
-            $dxcArgs = @("-T", "cs_6_4", "-E", "main", "-O3", "-I", "third_party\delta_fg") + $s.Def + @("-Fo", $outPath, $srcPath)
+            $dxcArgs = @("-T", "cs_6_4", "-E", "main", "-O3", "-opt-disable", "aggressive-reassociation", "-I", "third_party\delta_fg") + $s.Def + @("-Fo", $outPath, $srcPath)
             & $env:DXC110 @dxcArgs
             if ($LASTEXITCODE -ne 0) { throw "DXC failed compiling $($s.Src) -> $($s.Out)" }
             $rebuiltSha = (Get-FileHash -Algorithm SHA256 -Path $outPath).Hash.ToLowerInvariant()
@@ -760,7 +764,7 @@ jobs:
               if ($rebuiltSha -ne $committedSha) { $mismatch = $true }
             }
           }
-          & $env:DXC110 -T cs_6_4 -E main -O3 -DSTORED -I third_party\delta_fg -Fo obj\w1d_test\RefCompose.dxil third_party\delta_fg\DeltaCompose.hlsl
+          & $env:DXC110 -T cs_6_4 -E main -O3 -opt-disable aggressive-reassociation -DSTORED -I third_party\delta_fg -Fo obj\w1d_test\RefCompose.dxil third_party\delta_fg\DeltaCompose.hlsl
           if ($LASTEXITCODE -ne 0) { throw "DXC failed compiling the reference composition" }
           python tools/BuildDeltaWarp.py --check-d3d12-dir obj/w1d_test
           if ($LASTEXITCODE -ne 0) { throw "BuildDeltaWarp.py --check-d3d12-dir failed" }
@@ -770,7 +774,7 @@ jobs:
           $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
           cmd /c "call `"$vcvars`" && cl /nologo /std:c++20 /EHsc /O2 /W3 /I src tools\D3D12ComposeCompare.cpp /Fo:obj\w1d_test\D3D12ComposeCompare.obj /Fe:obj\w1d_test\D3D12ComposeCompare.exe /link d3d12.lib dxgi.lib"
           if ($LASTEXITCODE -ne 0) { throw "Failed building D3D12ComposeCompare.cpp" }
-          & obj\w1d_test\D3D12ComposeCompare.exe --warp --dir obj\w1d_test --warp-old third_party\delta_fg\DeltaWarp4d0dee8a.dxil --ref obj\w1d_test\RefCompose.dxil
+          & obj\w1d_test\D3D12ComposeCompare.exe --warp --dir obj\w1d_test --warp-old obj\w1b_test\DeltaWarp4d0dee8a.dxil --ref obj\w1d_test\RefCompose.dxil
           if ($LASTEXITCODE -ne 0) { throw "D3D12ComposeCompare WARP checks failed" }
 
           if ($mismatch) {

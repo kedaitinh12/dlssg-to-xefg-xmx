@@ -409,6 +409,7 @@ int RunFullCompare(WarpCtx& ctx, ID3D12RootSignature* rs,
         { "hdr_t25",   104, 320, 180, 128, 72, 1, 0.25f, 0.03f },
         { "odd_dims",  105, 321, 179, 129, 71, 0, 0.25f, 0.03f },
         { "zero_mv",   106, 320, 180, 128, 72, 0, 0.50f, 0.00f },
+        { "ratio_15",  107, 960, 540, 640, 360, 0, 0.50f, 0.03f }, // pixels right between two motion vectors
     };
 
     const uint32_t inc = ctx.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);

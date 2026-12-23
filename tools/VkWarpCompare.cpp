@@ -1053,6 +1053,8 @@ int main(int argc, char** argv)
         {"t9_none0",      34, 256, 144, 128,  72, 0,  0, 0, 0.5f,          0.05f,  1.5f,  0.25f, -0.2f, FrameFmt::Rgb10A2, false, 0,  0, 0,  64,  36, 9, 0.00f, 0.00f, 3.5f, false},
         {"r05_f05_ties",  35, 256, 144, 128,  72, 0,  0, 0, 0.5f,          0.05f,  1.5f,  0.25f, -0.2f, FrameFmt::Rgb10A2, false, 0,  0, 0, 128,  72, 11,0.50f, 0.15f, 2.0f, false},
         {"r10_eq",        36, 192, 112,  96,  56, 0,  0, 0, 0.25f,         0.05f,  1.5f,  0.25f, -0.2f, FrameFmt::Rgb10A2, false, 0,  0, 0, 192, 112, 13,0.45f, 0.10f, 2.0f, false},
+        // Exactly 1.5 times the motion vectors, without jitter: every third row is right between two of them
+        {"mv_ratio_15",   38, 960, 540, 640, 360, 0,  0, 0, 0.5f,          0.05f,  3.0f,  0.0f,   0.0f, FrameFmt::Rgb10A2, false, 0,  0, 0, 240, 135, 0, 0.50f, 0.05f, 4.0f, false},
         {"r_gt1_125",     37, 192, 112,  96,  56, 0,  0, 0, 0.75f,         0.05f,  1.5f,  0.25f, -0.2f, FrameFmt::Rgb10A2, false, 0,  0, 0, 240, 140, 17,0.55f, 0.10f, 2.0f, false},
     };
 
