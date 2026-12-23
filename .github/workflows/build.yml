@@ -231,6 +231,38 @@ jobs:
           Write-Host "DXC $($rel.tag_name): $exe"
           "exe=$exe" >> $env:GITHUB_OUTPUT
 
+      # The package gets the DXIL that this run makes of the HLSL, and the checks further down run on the same bytes: after a change
+      # of a shader nobody has to carry files into the repository first. The committed ones are for builds without DXC 1.10
+      - name: Build Delta-FG's DXIL from HLSL (DXC 1.10.2611)
+        id: delta_dxil
+        shell: pwsh
+        env:
+          DXC110: ${{ steps.dxc110.outputs.exe }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          foreach ($set in "--build-dxil", "--build-warp-variants-dxil", "--build-d3d12-optical", "--build-d3d12-column-sharp", "--build-d3d12-tier4") {
+            python tools/BuildDeltaWarp.py $set --dxc $env:DXC110
+            if ($LASTEXITCODE -ne 0) { throw "BuildDeltaWarp.py $set failed" }
+          }
+          $older = @(git status --porcelain -- third_party/delta_fg | Where-Object { $_ -match '\.dxil$' })
+          if ($LASTEXITCODE -ne 0) { throw "git status failed" }
+          if ($older.Count) {
+            "changed=true" >> $env:GITHUB_OUTPUT
+            $older | ForEach-Object { Write-Host "  $_" }
+            Write-Host "::warning::$($older.Count) DXIL files are missing from third_party/delta_fg or older than their HLSL. The package has this run's. Artifact 'delta-fg-dxil' has them with their manifest, for builds without DXC 1.10."
+          }
+
+      - name: Upload the DXIL that the repository doesn't have
+        if: steps.delta_dxil.outputs.changed == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: delta-fg-dxil
+          path: |
+            third_party/delta_fg/*.dxil
+            third_party/delta_fg/manifest.json
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Build D3D12 native WMMA test payload (AMD ext RDNA 4 + RDNA 3, LinAlg Wave64, LinAlg 16x32x8 NVIDIA)
         continue-on-error: true
         shell: pwsh
@@ -386,8 +418,8 @@ jobs:
           $deltaSrc = "third_party\delta_fg"
           $deltaDst = Join-Path $target "delta_fg"
           if ((Test-Path (Join-Path $deltaSrc "DeltaWarp7423.spv")) -and (Test-Path (Join-Path $deltaSrc "manifest.json"))) {
-            python tools/BuildDeltaWarp.py --check --require-d3d12-optical --require-warp-variants-dxil
-            if ($LASTEXITCODE -ne 0) { throw "DeltaWarp7423.spv verification failed" }
+            python tools/BuildDeltaWarp.py --check --require-d3d12-optical --require-warp-variants-dxil --require-d3d12-column-sharp --require-d3d12-tier4
+            if ($LASTEXITCODE -ne 0) { throw "The Delta-FG shaders of the package don't match their manifest" }
             New-Item -ItemType Directory -Path $deltaDst -Force | Out-Null
             foreach ($wSpv in @(
               "DeltaWarp7423.spv",
@@ -665,10 +697,9 @@ jobs:
           & $env:DXC110 -T cs_6_4 -E main -O3 -opt-disable aggressive-reassociation -Fo $rebuilt "third_party\delta_fg\DeltaWarp.hlsl"
           if ($LASTEXITCODE -ne 0) { throw "DXC failed compiling DeltaWarp.hlsl" }
           $rebuiltSha = (Get-FileHash -Algorithm SHA256 -Path $rebuilt).Hash.ToLowerInvariant()
-          $committedPath = "third_party\delta_fg\DeltaWarp4d0dee8a.dxil"
-          $committedSha = (Get-FileHash -Algorithm SHA256 -Path $committedPath).Hash.ToLowerInvariant()
-          Write-Host "W1b Windows DXC rebuilt : $((Get-Item $rebuilt).Length) B, sha256=$rebuiltSha"
-          Write-Host "W1b committed DXIL      : $((Get-Item $committedPath).Length) B, sha256=$committedSha"
+          $packagedSha = (Get-FileHash -Algorithm SHA256 -Path "bin\Release\xefg_mfg_programs\delta_fg\DeltaWarp4d0dee8a.dxil").Hash.ToLowerInvariant()
+          Write-Host "W1b tested   : $((Get-Item $rebuilt).Length) B, sha256=$rebuiltSha"
+          Write-Host "W1b packaged : sha256=$packagedSha"
 
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -678,24 +709,11 @@ jobs:
           & obj\w1b_test\D3D12WarpCompare.exe --pso-only $rebuilt
           if ($LASTEXITCODE -ne 0) { throw "WARP PSO verification failed on Windows-rebuilt DXIL" }
 
-          if ($rebuiltSha -ne $committedSha) {
-            "dxil_mismatch=true" >> $env:GITHUB_OUTPUT
-            Write-Host "::error::DeltaWarp4d0dee8a.dxil differs from Windows DXC 1.10.2611 build. Download artifact 'delta-warp-windows-dxil' and update manifest.json to dxil_override_sha256=$rebuiltSha (dxil_bytes=$((Get-Item $rebuilt).Length))."
-            exit 1
-          }
-          "dxil_mismatch=false" >> $env:GITHUB_OUTPUT
-
-      - name: Upload Windows-built DeltaWarp4d0dee8a.dxil (on byte mismatch)
-        if: always() && steps.w1b_dxil.outputs.dxil_mismatch == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: delta-warp-windows-dxil
-          path: obj/w1b_test/DeltaWarp4d0dee8a.dxil
-          retention-days: 14
+          if ($rebuiltSha -ne $packagedSha) { throw "The package's DeltaWarp4d0dee8a.dxil isn't the one tested here" }
 
       - name: Verify W16 DeltaWarp variant DXILs (DXC 1.10.2611)
         id: w16_dxil
-        # Also after a mismatch above: one run gives every rebuilt file
+        # Also after a failure above: one run shows everything that is wrong
         if: ${{ !cancelled() && steps.dxc110.outputs.exe != '' }}
         shell: pwsh
         env:
@@ -715,8 +733,7 @@ jobs:
             @{ Out = "DeltaWarp8bde7db0.dxil"; Def = @("-DMODEL16", "-DPACKED") },
             @{ Out = "DeltaWarpf5326c8b.dxil"; Def = @("-DMODEL16", "-DPACKED", "-DHOLE_MINUS") }
           )
-          $missing = $false
-          $mismatch = $false
+          $other = @()
           foreach ($v in $variants) {
             $outPath = Join-Path obj\w16_test $v.Out
             $dxcArgs = @("-T", "cs_6_4", "-E", "main", "-O3", "-opt-disable", "aggressive-reassociation") + $v.Def + @("-Fo", $outPath, "third_party\delta_fg\DeltaWarp.hlsl")
@@ -725,41 +742,17 @@ jobs:
             $rebuiltSha = (Get-FileHash -Algorithm SHA256 -Path $outPath).Hash.ToLowerInvariant()
             $rebuiltLen = (Get-Item $outPath).Length
             Write-Host "W16 rebuilt $($v.Out): $rebuiltLen B, sha256=$rebuiltSha"
-            $committed = Join-Path "third_party\delta_fg" $v.Out
-            if (-not (Test-Path -LiteralPath $committed -PathType Leaf)) {
-              $missing = $true
-            } else {
-              $committedSha = (Get-FileHash -Algorithm SHA256 -Path $committed).Hash.ToLowerInvariant()
-              if ($rebuiltSha -ne $committedSha) { $mismatch = $true }
-            }
+            $packaged = Join-Path "bin\Release\xefg_mfg_programs\delta_fg" $v.Out
+            if (-not (Test-Path -LiteralPath $packaged -PathType Leaf) -or
+                (Get-FileHash -Algorithm SHA256 -Path $packaged).Hash.ToLowerInvariant() -ne $rebuiltSha) { $other += $v.Out }
           }
           python tools/BuildDeltaWarp.py --check-warp-variants-dxil-dir obj/w16_test
           if ($LASTEXITCODE -ne 0) { throw "BuildDeltaWarp.py --check-warp-variants-dxil-dir failed" }
-          if ($missing -or $mismatch) {
-            "dxil_upload=true" >> $env:GITHUB_OUTPUT
-          } else {
-            "dxil_upload=false" >> $env:GITHUB_OUTPUT
-          }
-          if ($mismatch) {
-            Write-Host "::error::Committed W16 DeltaWarp*.dxil differs from Windows DXC 1.10.2611 build. Download artifact 'delta-warp-variants-windows-dxil' and update manifest.json."
-            exit 1
-          }
-          if ($missing) {
-            Write-Host "::error::Missing committed W16 DeltaWarp*.dxil in third_party/delta_fg/. Download artifact 'delta-warp-variants-windows-dxil' and commit with manifest.json."
-            exit 1
-          }
-
-      - name: Upload Windows-built W16 DeltaWarp variant DXILs
-        if: always() && steps.w16_dxil.outputs.dxil_upload == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: delta-warp-variants-windows-dxil
-          path: obj/w16_test/DeltaWarp*.dxil
-          retention-days: 14
+          if ($other.Count) { throw "The package has other files than the ones tested here: $($other -join ', ')" }
 
       - name: Verify W1d D3D12 OpticalCompose DXIL (DXC 1.10.2611 + WARP D3D12ComposeCompare)
         id: w1d_dxil
-        # Also after a mismatch above: one run gives every rebuilt file
+        # Also after a failure above: one run shows everything that is wrong
         if: ${{ !cancelled() && steps.dxc110.outputs.exe != '' }}
         shell: pwsh
         env:
@@ -777,7 +770,7 @@ jobs:
             @{ Out = "D12ComposeMap.dxil";   Src = "DeltaCompose.hlsl";          Def = @() },
             @{ Out = "D12ComposeQuads.dxil"; Src = "DeltaCompositionQuads.hlsl"; Def = @() }
           )
-          $mismatch = $false
+          $other = @()
           foreach ($s in $shaders) {
             $outPath = Join-Path "obj\w1d_test" $s.Out
             $srcPath = Join-Path "third_party\delta_fg" $s.Src
@@ -785,15 +778,10 @@ jobs:
             & $env:DXC110 @dxcArgs
             if ($LASTEXITCODE -ne 0) { throw "DXC failed compiling $($s.Src) -> $($s.Out)" }
             $rebuiltSha = (Get-FileHash -Algorithm SHA256 -Path $outPath).Hash.ToLowerInvariant()
-            $committed = Join-Path "third_party\delta_fg" $s.Out
-            if (-not (Test-Path -LiteralPath $committed -PathType Leaf)) {
-              Write-Host "W1d rebuilt (not yet committed): $($s.Out) ($((Get-Item $outPath).Length) B, sha256=$rebuiltSha)"
-              $mismatch = $true
-            } else {
-              $committedSha = (Get-FileHash -Algorithm SHA256 -Path $committed).Hash.ToLowerInvariant()
-              Write-Host "W1d $($s.Out): rebuilt=$rebuiltSha committed=$committedSha"
-              if ($rebuiltSha -ne $committedSha) { $mismatch = $true }
-            }
+            Write-Host "W1d tested $($s.Out): $((Get-Item $outPath).Length) B, sha256=$rebuiltSha"
+            $packaged = Join-Path "bin\Release\xefg_mfg_programs\delta_fg" $s.Out
+            if (-not (Test-Path -LiteralPath $packaged -PathType Leaf) -or
+                (Get-FileHash -Algorithm SHA256 -Path $packaged).Hash.ToLowerInvariant() -ne $rebuiltSha) { $other += $s.Out }
           }
           & $env:DXC110 -T cs_6_4 -E main -O3 -opt-disable aggressive-reassociation -DSTORED -I third_party\delta_fg -Fo obj\w1d_test\RefCompose.dxil third_party\delta_fg\DeltaCompose.hlsl
           if ($LASTEXITCODE -ne 0) { throw "DXC failed compiling the reference composition" }
@@ -808,21 +796,7 @@ jobs:
           & obj\w1d_test\D3D12ComposeCompare.exe --warp --dir obj\w1d_test --warp-old obj\w1b_test\DeltaWarp4d0dee8a.dxil --ref obj\w1d_test\RefCompose.dxil
           if ($LASTEXITCODE -ne 0) { throw "D3D12ComposeCompare WARP checks failed" }
 
-          if ($mismatch) {
-            "dxil_mismatch=true" >> $env:GITHUB_OUTPUT
-            Write-Host "::error::Committed D12*.dxil missing or differs from Windows DXC 1.10.2611 build. Commit the files of artifact 'delta-optical-d3d12-windows-dxil' and their sha256 and size in manifest.json."
-            exit 1
-          } else {
-            "dxil_mismatch=false" >> $env:GITHUB_OUTPUT
-          }
-
-      - name: Upload Windows-built W1d D3D12 OpticalCompose DXIL (on missing/mismatch)
-        if: always() && steps.w1d_dxil.outcome == 'failure'
-        uses: actions/upload-artifact@v4
-        with:
-          name: delta-optical-d3d12-windows-dxil
-          path: obj/w1d_test/D12*.dxil
-          retention-days: 14
+          if ($other.Count) { throw "The package has other files than the ones tested here: $($other -join ', ')" }
 
       - name: Verify DX12 ColumnSplat + SharpMotion DXIL (DXC 1.10.2611 + WARP)
         id: dx12_colsharp_dxil
@@ -843,8 +817,7 @@ jobs:
             @{ Out = "D12MotionMapColumns.dxil"; Src = "DeltaMotionMap.hlsl";  Def = @("-DCOLUMNS") },
             @{ Out = "D12SharpQuads.dxil";       Src = "DeltaSharpQuads.hlsl"; Def = @("-DCOLUMNS") }
           )
-          $missing = $false
-          $mismatch = $false
+          $other = @()
           foreach ($s in $shaders) {
             $outPath = Join-Path "obj\dx12_colsharp_test" $s.Out
             $srcPath = Join-Path "third_party\delta_fg" $s.Src
@@ -852,15 +825,10 @@ jobs:
             & $env:DXC110 @dxcArgs
             if ($LASTEXITCODE -ne 0) { throw "DXC failed compiling $($s.Src) -> $($s.Out)" }
             $rebuiltSha = (Get-FileHash -Algorithm SHA256 -Path $outPath).Hash.ToLowerInvariant()
-            $committed = Join-Path "third_party\delta_fg" $s.Out
-            if (-not (Test-Path -LiteralPath $committed -PathType Leaf)) {
-              Write-Host "DX-A rebuilt (not yet committed): $($s.Out) ($((Get-Item $outPath).Length) B, sha256=$rebuiltSha)"
-              $missing = $true
-            } else {
-              $committedSha = (Get-FileHash -Algorithm SHA256 -Path $committed).Hash.ToLowerInvariant()
-              Write-Host "DX-A $($s.Out): rebuilt=$rebuiltSha committed=$committedSha"
-              if ($rebuiltSha -ne $committedSha) { $mismatch = $true }
-            }
+            Write-Host "DX-A tested $($s.Out): $((Get-Item $outPath).Length) B, sha256=$rebuiltSha"
+            $packaged = Join-Path "bin\Release\xefg_mfg_programs\delta_fg" $s.Out
+            if (-not (Test-Path -LiteralPath $packaged -PathType Leaf) -or
+                (Get-FileHash -Algorithm SHA256 -Path $packaged).Hash.ToLowerInvariant() -ne $rebuiltSha) { $other += $s.Out }
           }
           python tools/BuildDeltaWarp.py --check-d3d12-column-sharp-dir obj/dx12_colsharp_test
           if ($LASTEXITCODE -ne 0) { throw "BuildDeltaWarp.py --check-d3d12-column-sharp-dir failed" }
@@ -868,26 +836,7 @@ jobs:
           & obj\w1d_test\D3D12ComposeCompare.exe --warp --dir obj\w1d_test --colsharp-dir obj\dx12_colsharp_test --warp-old obj\w1b_test\DeltaWarp4d0dee8a.dxil --ref obj\w1d_test\RefCompose.dxil
           if ($LASTEXITCODE -ne 0) { throw "D3D12ComposeCompare ColumnSplat/SharpMotion WARP checks failed" }
 
-          if ($missing -or $mismatch) {
-            "dxil_upload=true" >> $env:GITHUB_OUTPUT
-          } else {
-            "dxil_upload=false" >> $env:GITHUB_OUTPUT
-          }
-          if ($mismatch) {
-            Write-Host "::error::Committed DX-A D12*.dxil differs from Windows DXC 1.10.2611 build. Download artifact 'delta-d3d12-column-sharp-windows-dxil' and update manifest.json."
-            exit 1
-          }
-          if ($missing) {
-            Write-Host "::warning::DX-A D12*.dxil not yet committed in third_party/delta_fg/. Download artifact 'delta-d3d12-column-sharp-windows-dxil' and commit with manifest.json."
-          }
-
-      - name: Upload Windows-built DX12 ColumnSplat + SharpMotion DXIL
-        if: always() && (steps.dx12_colsharp_dxil.outcome == 'failure' || steps.dx12_colsharp_dxil.outputs.dxil_upload == 'true')
-        uses: actions/upload-artifact@v4
-        with:
-          name: delta-d3d12-column-sharp-windows-dxil
-          path: obj/dx12_colsharp_test/D12*.dxil
-          retention-days: 14
+          if ($other.Count) { throw "The package has other files than the ones tested here: $($other -join ', ')" }
 
       - name: Verify DX12 Tier 4 Cleaner UI DXIL (DXC 1.10.2611 + WARP)
         id: dx12_tier4_dxil
@@ -915,8 +864,7 @@ jobs:
             @{ Out = "D12SharpQuadsList.dxil";    Src = "DeltaSharpQuads.hlsl";       Def = @("-DCOLUMNS", "-DLIST=0") },
             @{ Out = "D12SharpQuadsHud.dxil";     Src = "DeltaSharpQuads.hlsl";       Def = @("-DCOLUMNS", "-DHUD", "-DLIST=1") }
           )
-          $missing = $false
-          $mismatch = $false
+          $other = @()
           foreach ($s in $shaders) {
             $outPath = Join-Path "obj\dx12_tier4_test" $s.Out
             $srcPath = Join-Path "third_party\delta_fg" $s.Src
@@ -924,15 +872,10 @@ jobs:
             & $env:DXC110 @dxcArgs
             if ($LASTEXITCODE -ne 0) { throw "DXC failed compiling $($s.Src) -> $($s.Out)" }
             $rebuiltSha = (Get-FileHash -Algorithm SHA256 -Path $outPath).Hash.ToLowerInvariant()
-            $committed = Join-Path "third_party\delta_fg" $s.Out
-            if (-not (Test-Path -LiteralPath $committed -PathType Leaf)) {
-              Write-Host "DX-F rebuilt (not yet committed): $($s.Out) ($((Get-Item $outPath).Length) B, sha256=$rebuiltSha)"
-              $missing = $true
-            } else {
-              $committedSha = (Get-FileHash -Algorithm SHA256 -Path $committed).Hash.ToLowerInvariant()
-              Write-Host "DX-F $($s.Out): rebuilt=$rebuiltSha committed=$committedSha"
-              if ($rebuiltSha -ne $committedSha) { $mismatch = $true }
-            }
+            Write-Host "DX-F tested $($s.Out): $((Get-Item $outPath).Length) B, sha256=$rebuiltSha"
+            $packaged = Join-Path "bin\Release\xefg_mfg_programs\delta_fg" $s.Out
+            if (-not (Test-Path -LiteralPath $packaged -PathType Leaf) -or
+                (Get-FileHash -Algorithm SHA256 -Path $packaged).Hash.ToLowerInvariant() -ne $rebuiltSha) { $other += $s.Out }
           }
           python tools/BuildDeltaWarp.py --check-d3d12-tier4-dir obj/dx12_tier4_test
           if ($LASTEXITCODE -ne 0) { throw "BuildDeltaWarp.py --check-d3d12-tier4-dir failed" }
@@ -940,26 +883,7 @@ jobs:
           & obj\w1d_test\D3D12ComposeCompare.exe --warp --dir obj\w1d_test --colsharp-dir obj\dx12_colsharp_test --tier4-dir obj\dx12_tier4_test --warp-old obj\w1b_test\DeltaWarp4d0dee8a.dxil --ref obj\w1d_test\RefCompose.dxil
           if ($LASTEXITCODE -ne 0) { throw "D3D12ComposeCompare Tier 4 WARP checks failed" }
 
-          if ($missing -or $mismatch) {
-            "dxil_upload=true" >> $env:GITHUB_OUTPUT
-          } else {
-            "dxil_upload=false" >> $env:GITHUB_OUTPUT
-          }
-          if ($mismatch) {
-            Write-Host "::error::Committed DX-F D12*.dxil differs from Windows DXC 1.10.2611 build. Download artifact 'delta-d3d12-tier4-windows-dxil' and update manifest.json."
-            exit 1
-          }
-          if ($missing) {
-            Write-Host "::warning::DX-F D12*.dxil not yet committed in third_party/delta_fg/. Download artifact 'delta-d3d12-tier4-windows-dxil' and commit with manifest.json."
-          }
-
-      - name: Upload Windows-built DX12 Tier 4 Cleaner UI DXIL
-        if: always() && (steps.dx12_tier4_dxil.outcome == 'failure' || steps.dx12_tier4_dxil.outputs.dxil_upload == 'true')
-        uses: actions/upload-artifact@v4
-        with:
-          name: delta-d3d12-tier4-windows-dxil
-          path: obj/dx12_tier4_test/D12*.dxil
-          retention-days: 14
+          if ($other.Count) { throw "The package has other files than the ones tested here: $($other -join ', ')" }
 
       - name: Resolve crash offsets
         if: hashFiles('tools/crash_offsets.txt') != ''

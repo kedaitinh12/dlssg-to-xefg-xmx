@@ -1569,6 +1569,18 @@ assert "Allow Tier 4 in Auto (Experimental)" in pl_cpp, "DX-G: Allow Tier 4 in A
 colw = od_cpp[od_cpp.index("void BuildColSharpPsosWorker("):]
 assert 0 < colw.index("ArmCrashLatchLocked();") < colw.index("createPso(gRt.blobs.splatClear"), "DX-C: arm the latch before the PSOs"
 
+# 12.5c The package has the DXIL that the run made of the HLSL, all of it, and the checks run on what the package has
+steps = (root / ".github/workflows/build.yml").read_text(encoding="utf-8").split("\n      - name: ")
+at = lambda name: next(i for i, s in enumerate(steps) if s.startswith(name))
+built, packed = steps[at("Build Delta-FG's DXIL from HLSL")], steps[at("Vulkan models")]
+assert at("Download DXC 1.10") < at("Build Delta-FG's DXIL from HLSL") < at("Vulkan models"), "CI: build the DXIL before it's copied"
+for what in ("--build-dxil", "--build-warp-variants-dxil", "--build-d3d12-optical", "--build-d3d12-column-sharp", "--build-d3d12-tier4"):
+    assert f'"{what}"' in built, f"CI: {what} is missing"
+for what in ("--require-d3d12-optical", "--require-warp-variants-dxil", "--require-d3d12-column-sharp", "--require-d3d12-tier4"):
+    assert what in packed, f"CI: the package has to be checked with {what}"
+for name in ("Verify W1b", "Verify W16", "Verify W1d", "Verify DX12 ColumnSplat", "Verify DX12 Tier 4"):
+    assert "xefg_mfg_programs\\delta_fg" in steps[at(name)] and "tested here" in steps[at(name)], f"CI: {name} has to compare with the package"
+
 # 12.6 windows.h defines near and far away: no member or variable of the code can have those names
 for f in (root / "src/MfgPort").glob("OpticalD3d12*"):
     code = re.sub(r"//[^\n]*", "", f.read_text(encoding="utf-8"))
