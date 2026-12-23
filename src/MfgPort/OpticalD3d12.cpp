@@ -237,8 +237,14 @@ namespace
 		std::unordered_set<std::string> loggedSkipReasons;
 		uint64_t lastStatsWarp = 0;
 		uint64_t lastColStatsWarp = 0;
+		uint64_t lastSharpStatsWarp = 0;
+		uint64_t sharpColumnsCount = 0;
+		uint64_t sharpPlainCount = 0;
 		bool loggedColOn = false;
 		bool loggedColOff = false;
+		bool loggedSharpNoColumns = false;
+		bool loggedSharpNotQuads = false;
+		std::string sharpLastReason = "none";
 		bool latchedSuspend = false;
 		bool latchedColSuspend = false;
 		bool latchedSharpSuspend = false;
@@ -930,10 +936,29 @@ Status GetStatus() noexcept
 	else
 		s.columnSplatReason = gRt.colTracker.LastReason();
 
-	// SharpMotion status (wired in DX-D)
+	// SharpMotion status (usable is independent of M1 suspend flag per Spec §7.1)
+	const bool sharpReady = gRt.sharpPsosReady.load(std::memory_order_acquire);
 	s.sharpMotionEnabled = gRt.sharpMotionEnabled;
+	s.sharpMotionActive = gRt.sharpMotionEnabled && s.active && sharpReady &&
+	                      !gRt.colTracker.IsSessionDisabled() &&
+	                      learnState == D3d12ColumnPolicy::LearnState::Learned;
+	s.sharpMotionUsable = gRt.sharpMotionEnabled && s.active && sharpReady &&
+	                      gRt.colTracker.IsUsableForMeasure();
 	s.sharpMotionMeasureSuspended = gSharpMotionMeasureSuspended.load(std::memory_order_acquire);
-	s.sharpMotionReason = gRt.sharpMotionGateReason;
+	s.sharpMotionColumns = gRt.sharpColumnsCount;
+	s.sharpMotionPlain = gRt.sharpPlainCount;
+	if (!gRt.sharpMotionEnabled)
+		s.sharpMotionReason = gRt.sharpMotionGateReason;
+	else if (gRt.colTracker.IsSessionDisabled())
+		s.sharpMotionReason = gRt.colTracker.SessionReason();
+	else if (colCompiling || !sharpReady)
+		s.sharpMotionReason = "compiling";
+	else if (learnState == D3d12ColumnPolicy::LearnState::Learning)
+		s.sharpMotionReason = "learning";
+	else if (learnState == D3d12ColumnPolicy::LearnState::Disabled)
+		s.sharpMotionReason = gRt.colTracker.LearnReason();
+	else
+		s.sharpMotionReason = (gRt.sharpLastReason == "none") ? "ok" : gRt.sharpLastReason;
 #endif
 	return s;
 }
@@ -1363,6 +1388,19 @@ void EndExecute(ID3D12GraphicsCommandList* /*list*/, bool /*succeeded*/, uint64_
 			static_cast<unsigned long long>(gRt.colTracker.BothCount()),
 			gRt.colTracker.LastReason());
 		EmitLog("column_splat_d3d12_stats", buf);
+	}
+
+	if (gRt.enabled && gRt.sharpMotionEnabled &&
+	    gRt.sm.WarpCount() >= gRt.lastSharpStatsWarp + OpticalD3d12Policy::kOpticalD3d12StatsInterval)
+	{
+		gRt.lastSharpStatsWarp = gRt.sm.WarpCount();
+		char buf[256]{};
+		std::snprintf(buf, sizeof(buf),
+			R"({"state":"on","columns":%llu,"plain":%llu,"reason":"%s"})",
+			static_cast<unsigned long long>(gRt.sharpColumnsCount),
+			static_cast<unsigned long long>(gRt.sharpPlainCount),
+			gRt.sharpLastReason.c_str());
+		EmitLog("sharp_motion", buf);
 	}
 }
 
@@ -1963,23 +2001,76 @@ bool OnDispatch(
 		OpticalD3d12Policy::PackD3d12ComposeMapCbv(c, gRt.armedWarpWords, cbComp);
 		std::memcpy(slotBase + kOffCbvCompose, cbComp, sizeof(cbComp));
 
-		// 2. Bind compose root sig, 13 tables, CBV, 2 root UAVs, PSO
+		// 2. Bind compose root sig, 13 tables, CBV, root UAVs, PSO (Spec §4.3 D12SharpQuads)
 		const D3D12_GPU_VIRTUAL_ADDRESS ringGpu = gRt.uploadRing->GetGPUVirtualAddress() + slotOffset;
-		cb.setRootSig(list, gRt.composeRs.Get());
-		for (UINT i = 0; i < 8; ++i) cb.setRootTable(list, i, cTbl[i]);
-		cb.setRootTable(list, 8, gRt.armedWarpTables[0]);  // t17 flow
-		cb.setRootTable(list, 9, gRt.armedWarpTables[1]);  // t20 frame A
-		cb.setRootTable(list, 10, gRt.armedWarpTables[2]); // t21 frame B
-		cb.setRootTable(list, 11, gRt.armedWarpTables[3]); // t29 motion
-		cb.setRootTable(list, 12, gRt.armedWarpTables[5]); // t31 noise (offset 4)
-		cb.setRootCbv(list, 13, ringGpu + kOffCbvCompose);
-		cb.setRootUav(list, 14, gRt.map0->GetGPUVirtualAddress());
-		cb.setRootUav(list, 15, gRt.map1->GetGPUVirtualAddress());
-		cb.setPso(list, act.useQuads ? gRt.psoComposeQuads.Get() : gRt.psoComposeMap.Get());
+		const bool sharpWant = gRt.sharpMotionEnabled && !gRt.latchedSharpSuspend && !gRt.latchedForceDisableSharp;
+		const bool sharpReady = sharpWant && gRt.sharpPsosReady.load(std::memory_order_acquire) &&
+		                        gRt.compose2Rs && gRt.psoSharpQuads && gRt.cols && gRt.dummyBuf;
+		const bool useSharpQuads = act.useQuads && sharpReady && gRt.colTracker.IsBound();
 
-		// 3. UAV barrier(map0, map1) + Dispatch new composition
-		EmitMapUavBarrier(list, cb);
-		cb.dispatch(list, act.composeArgs.x, act.composeArgs.y, act.composeArgs.z);
+		if (useSharpQuads)
+		{
+			cb.setRootSig(list, gRt.compose2Rs.Get());
+			for (UINT i = 0; i < 8; ++i) cb.setRootTable(list, i, cTbl[i]);
+			cb.setRootTable(list, 8, gRt.armedWarpTables[0]);  // t17 flow
+			cb.setRootTable(list, 9, gRt.armedWarpTables[1]);  // t20 frame A
+			cb.setRootTable(list, 10, gRt.armedWarpTables[2]); // t21 frame B
+			cb.setRootTable(list, 11, gRt.armedWarpTables[3]); // t29 motion
+			cb.setRootTable(list, 12, gRt.armedWarpTables[5]); // t31 noise (offset 4)
+			cb.setRootCbv(list, 13, ringGpu + kOffCbvCompose);
+			cb.setRootUav(list, 14, gRt.map0->GetGPUVirtualAddress());
+			cb.setRootUav(list, 15, gRt.map1->GetGPUVirtualAddress());
+			cb.setRootUav(list, 16, gRt.cols->GetGPUVirtualAddress());
+			const D3D12_GPU_VIRTUAL_ADDRESS dummyGpu = gRt.dummyBuf->GetGPUVirtualAddress();
+			for (UINT u = 17u; u <= 21u; ++u) cb.setRootUav(list, u, dummyGpu);
+			cb.setPso(list, gRt.psoSharpQuads.Get());
+
+			EmitColsUavBarrier(list, cb);
+			EmitMapUavBarrier(list, cb);
+			cb.dispatch(list, act.composeArgs.x, act.composeArgs.y, act.composeArgs.z);
+			++gRt.sharpColumnsCount;
+			gRt.sharpLastReason = "ok";
+		}
+		else
+		{
+			if (gRt.sharpMotionEnabled)
+			{
+				++gRt.sharpPlainCount;
+				if (!act.useQuads)
+				{
+					gRt.sharpLastReason = "not_quads";
+					if (!gRt.loggedSharpNotQuads)
+					{
+						gRt.loggedSharpNotQuads = true;
+						EmitLog("sharp_motion", R"({"state":"off","reason":"not_quads"})");
+					}
+				}
+				else if (sharpReady && !gRt.colTracker.IsBound())
+				{
+					gRt.sharpLastReason = "sharp_no_columns";
+					if (!gRt.loggedSharpNoColumns)
+					{
+						gRt.loggedSharpNoColumns = true;
+						EmitLog("sharp_motion", R"({"state":"off","reason":"sharp_no_columns"})");
+					}
+				}
+			}
+			cb.setRootSig(list, gRt.composeRs.Get());
+			for (UINT i = 0; i < 8; ++i) cb.setRootTable(list, i, cTbl[i]);
+			cb.setRootTable(list, 8, gRt.armedWarpTables[0]);  // t17 flow
+			cb.setRootTable(list, 9, gRt.armedWarpTables[1]);  // t20 frame A
+			cb.setRootTable(list, 10, gRt.armedWarpTables[2]); // t21 frame B
+			cb.setRootTable(list, 11, gRt.armedWarpTables[3]); // t29 motion
+			cb.setRootTable(list, 12, gRt.armedWarpTables[5]); // t31 noise (offset 4)
+			cb.setRootCbv(list, 13, ringGpu + kOffCbvCompose);
+			cb.setRootUav(list, 14, gRt.map0->GetGPUVirtualAddress());
+			cb.setRootUav(list, 15, gRt.map1->GetGPUVirtualAddress());
+			cb.setPso(list, act.useQuads ? gRt.psoComposeQuads.Get() : gRt.psoComposeMap.Get());
+
+			// 3. UAV barrier(map0, map1) + Dispatch new composition
+			EmitMapUavBarrier(list, cb);
+			cb.dispatch(list, act.composeArgs.x, act.composeArgs.y, act.composeArgs.z);
+		}
 
 		// 4. ONLY AFTER new composition dispatch: patch slot triplets (map/warpNew/warpOld + Clear/Splat)
 		gRt.sm.CommitAfterNewComposeDispatch(act.useQuads);

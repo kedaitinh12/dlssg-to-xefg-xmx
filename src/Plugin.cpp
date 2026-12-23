@@ -809,6 +809,7 @@ namespace
 		o.skipWaits = Plugin::options.skipWaits.load(std::memory_order_relaxed);
 		o.fastNetworks = Plugin::options.fastNetworks.load(std::memory_order_relaxed);
 		o.columnSplat = Plugin::options.columnSplat.load(std::memory_order_relaxed);
+		o.columnSplatD3d12 = Plugin::options.columnSplatD3d12.load(std::memory_order_relaxed);
 		return o;
 	}
 
@@ -856,6 +857,11 @@ namespace
 		{
 			Plugin::options.columnSplat.store(next.columnSplat, std::memory_order_relaxed);
 			api->SetBool(self, "ColumnSplat", next.columnSplat);
+		}
+		if (next.columnSplatD3d12 != cur.columnSplatD3d12)
+		{
+			Plugin::options.columnSplatD3d12.store(next.columnSplatD3d12, std::memory_order_relaxed);
+			api->SetBool(self, "ColumnSplatD3D12", next.columnSplatD3d12);
 		}
 	}
 
@@ -1318,15 +1324,52 @@ namespace
 				std::string o12Label;
 				if (opt12.active && opt12.committed > 0)
 					o12Label = "on (map, quads)";
+				else if (opt12.enabled && !opt12.seenOtherWarpReason.empty())
+					o12Label = "off: " + opt12.seenOtherWarpReason;
 				else if (opt12.enabled || (opt12On && opt12.reason == "off_in_menu"))
 					o12Label = "waiting";
 				else
 					o12Label = "off: " + (opt12.reason.empty() ? "not_active" : opt12.reason);
 				api->SameLine();
 				api->Text(o12Label.c_str());
-				HelpMarker(envLocked
+				std::string o12Help = envLocked
 					? "Overridden by XEFG_OPTICAL_COMPOSE_D3D12 environment variable. New, untested. 10-bit (RGB10A2) output only. Most pixels match or differ by 1/1023. Up to 4/1023 was seen on a few high-contrast edges on RDNA 2. Other GPUs have not been measured. Applies after game restart."
-					: "New, untested. 10-bit (RGB10A2) output only. Most pixels match or differ by 1/1023. Up to 4/1023 was seen on a few high-contrast edges on RDNA 2. Other GPUs have not been measured. Applies after game restart.");
+					: "New, untested. 10-bit (RGB10A2) output only. Most pixels match or differ by 1/1023. Up to 4/1023 was seen on a few high-contrast edges on RDNA 2. Other GPUs have not been measured. Applies after game restart.";
+				if (!opt12.seenOtherWarpReason.empty())
+					o12Help += "\nLast warp mismatch: " + opt12.seenOtherWarpReason + ".";
+				HelpMarker(o12Help.c_str());
+			}
+
+			// 3c. Faster motion splat (DX12, AMD) (DX-C)
+			{
+				int envCol12 = 0;
+				const bool envLocked = readEnvOverride(L"XEFG_COLUMN_SPLAT_D3D12", envCol12);
+				bool col12On = envLocked ? envCol12 != 0 : Plugin::options.columnSplatD3d12.load(std::memory_order_relaxed);
+				{
+					ScopedDisable dis(envLocked);
+					if (api->Checkbox("Faster motion splat (DX12, AMD)", &col12On))
+					{
+						auto next = ReadPerfOptions();
+						next.columnSplatD3d12 = col12On;
+						StorePerfOptions(next);
+						NotifySettingChanged(NoticeKind::RestartGame, "Faster motion splat (DX12)");
+					}
+				}
+				const auto st12 = xefg_optical_d3d12::GetStatus();
+				std::string col12Label;
+				if (st12.columnSplatActive && st12.columnSplatColumns > 0)
+					col12Label = "on";
+				else if (st12.columnSplatLearning)
+					col12Label = "learning";
+				else if (st12.columnSplatEnabled || (col12On && st12.columnSplatReason == "off"))
+					col12Label = "waiting";
+				else
+					col12Label = "off: " + (st12.columnSplatReason.empty() ? "off" : st12.columnSplatReason);
+				api->SameLine();
+				api->Text(col12Label.c_str());
+				HelpMarker(envLocked
+					? "Overridden by XEFG_COLUMN_SPLAT_D3D12 environment variable. Writes half as many motion cells. Same image. Needs \"Warp colors in composition (DX12)\" and DP4A models. New, untested. Applies after game restart."
+					: "Writes half as many motion cells. Same image. Needs \"Warp colors in composition (DX12)\" and DP4A models. New, untested. Applies after game restart.");
 			}
 
 			// 4. Warp colors in composition (Vulkan, AMD)
@@ -1603,6 +1646,37 @@ namespace
 		if (Group("quality", "Image quality", false))
 		{
 			static constexpr const char* TriStateNames[] = { "Auto (Game)", "Force Off", "Force On" };
+
+			// Sharper motion (DX12, DP4A models) (DX-D)
+			{
+				int envSharp = 0;
+				const bool envLocked = readEnvOverride(L"XEFG_SHARP_MOTION", envSharp);
+				bool sharpOn = envLocked ? envSharp != 0 : Plugin::options.sharpMotion.load(std::memory_order_relaxed);
+				{
+					ScopedDisable dis(envLocked);
+					if (api->Checkbox("Sharper motion (DX12, DP4A models)", &sharpOn))
+					{
+						Plugin::options.sharpMotion.store(sharpOn, std::memory_order_relaxed);
+						api->SetBool(self, "SharpMotion", sharpOn);
+						NotifySettingChanged(NoticeKind::RestartGame, "Sharper motion (DX12)");
+					}
+				}
+				const auto st12 = xefg_optical_d3d12::GetStatus();
+				std::string sharpLabel;
+				if (st12.sharpMotionActive && st12.sharpMotionColumns > 0)
+					sharpLabel = "on";
+				else if (st12.sharpMotionEnabled && st12.columnSplatLearning)
+					sharpLabel = "learning";
+				else if (st12.sharpMotionEnabled || (sharpOn && st12.sharpMotionReason == "off"))
+					sharpLabel = "waiting";
+				else
+					sharpLabel = "off: " + (st12.sharpMotionReason.empty() ? "off" : st12.sharpMotionReason);
+				api->SameLine();
+				api->Text(sharpLabel.c_str());
+				HelpMarker(envLocked
+					? "Overridden by XEFG_SHARP_MOTION environment variable. Keeps moving textures sharper. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition (DX12)\"."
+					: "Keeps moving textures sharper. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition (DX12)\".");
+			}
 
 			bool ghostBuster = Plugin::options.ghostBuster;
 			if (api->Checkbox("GhostBuster anti-ghosting", &ghostBuster))
@@ -2190,7 +2264,7 @@ namespace
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudAlphaComposite",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "SkipWaits", "FastNetworks", "ColumnSplat"
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "ColumnSplatD3D12", "SharpMotion", "SkipWaits", "FastNetworks", "ColumnSplat"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -2222,6 +2296,8 @@ namespace
 			Plugin::options.rewrittenWarpAll = false;
 			Plugin::options.opticalCompose = false;
 			Plugin::options.opticalComposeD3d12 = false;
+			Plugin::options.columnSplatD3d12 = false;
+			Plugin::options.sharpMotion = false;
 			Plugin::options.skipWaits = false;
 			Plugin::options.fastNetworks = false;
 			Plugin::options.columnSplat = false;
@@ -2953,6 +3029,8 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.rewrittenWarpAll = getBoolSetting("RewrittenWarpAll", Plugin::options.rewrittenWarpAll);
 	Plugin::options.opticalCompose = getBoolSetting("OpticalCompose", Plugin::options.opticalCompose);
 	Plugin::options.opticalComposeD3d12 = getBoolSetting("OpticalComposeD3D12", Plugin::options.opticalComposeD3d12);
+	Plugin::options.columnSplatD3d12 = getBoolSetting("ColumnSplatD3D12", Plugin::options.columnSplatD3d12);
+	Plugin::options.sharpMotion = getBoolSetting("SharpMotion", Plugin::options.sharpMotion);
 	Plugin::options.skipWaits = getBoolSetting("SkipWaits", Plugin::options.skipWaits);
 	Plugin::options.fastNetworks = getBoolSetting("FastNetworks", Plugin::options.fastNetworks);
 	Plugin::options.columnSplat = getBoolSetting("ColumnSplat", Plugin::options.columnSplat);

@@ -1487,5 +1487,45 @@ for line in (root / ".github/workflows/build.yml").read_text(encoding="utf-8").s
         assert "aggressive-reassociation" in line, line.strip()
 assert (root / "tools/BuildDeltaWarp.py").read_text(encoding="utf-8").count("*DXC_ORDER") == 3
 
-print("W1 + W1b + W1c + M1 + W3 + W1d + ColumnSplat regression checks passed")
+# 11. DX-A..DX-D (D3D12 ColumnSplat + SharpMotion) regression checks (Spec §7.4)
+wmma_cpp = (root / "src/MfgPort/Wmma/wmma_route.cpp").read_text(encoding="utf-8")
+col_pol_h = (root / "src/MfgPort/D3d12ColumnPolicy.h").read_text(encoding="utf-8")
+
+# 11.1 ClearUnorderedAccessViewUint hook (slot 49) gated strictly by NeedsColumnSplat()
+assert "kClearUavUintSlot = 49" in wmma_cpp, "DX-C: ClearUnorderedAccessViewUint must hook vtable slot 49"
+assert "xefg_optical_d3d12::NeedsColumnSplat()" in wmma_cpp, "DX-C: ClearUavUint hook must gate on NeedsColumnSplat()"
+
+# 11.2 DeltaSharpQuads.hlsl must have no bare flowStep.w / flowStep.xy outside TIME_RATIO/FLOW_SCALE macros
+sharp_hlsl = (root / "third_party/delta_fg/DeltaSharpQuads.hlsl").read_text(encoding="utf-8")
+sharp_no_macros = "\n".join(
+    line for line in sharp_hlsl.splitlines()
+    if not line.lstrip().startswith("#define TIME_RATIO") and not line.lstrip().startswith("#define FLOW_SCALE")
+)
+assert "flowStep.w" not in sharp_no_macros and "flowStep.xy" not in sharp_no_macros, \
+    "DX-A: DeltaSharpQuads.hlsl must use TIME_RATIO / FLOW_SCALE instead of bare flowStep.w / flowStep.xy"
+
+# 11.3 No scalar array padding in new HLSL cbuffers (uint pad[N] etc.)
+for name in ("DeltaSplatClear", "DeltaSplat", "DeltaSharpQuads"):
+    hsrc = (root / f"third_party/delta_fg/{name}.hlsl").read_text(encoding="utf-8")
+    for block in re.findall(r"cbuffer[^{]*\{([^}]*)\}", hsrc):
+        assert not re.search(r"\b(?:uint|int|float|half|bool)[23]?\s+\w+\s*\[", block), \
+            f"DX-A: {name}.hlsl has a cbuffer scalar array that misaligns fields"
+
+# 11.4 W16 crash-latch fix: cleared immediately after PSO creation finishes and re-armed on first commit
+assert "ClearCrashLatchLocked(/*markCleared=*/false);" in od_cpp, "DX-C: W1d PSO latch must clear after PSO build"
+
+# 11.5 M1 usable flag independent of suspend toggle (Spec §7.1 & §7.4 #5)
+assert "IsUsableForMeasure()" in col_pol_h and "IsUsableForMeasure()" in od_cpp, "DX-D: usable must use IsUsableForMeasure()"
+assert "st.columnSplatUsable" in fm_cs and "st.sharpMotionUsable" in fm_cs, "DX-D: FeatureMeasure must check columnSplatUsable/sharpMotionUsable"
+assert "SetForceDisableSharpForMeasure(" in fm_cs, "DX-D: FeatureMeasure must force-disable SharpMotion when measuring W1d/warp"
+
+# 11.6 INI keys, kAllKeys, Reset Defaults, and columnSplatD3d12 NOT in ApplyRecommended
+assert "columnSplatD3d12 = false" in po_h, "DX-D: columnSplatD3d12 must default to false"
+assert "columnSplatD3d12" not in po_h[apply_rec_pos:apply_rec_end], "DX-D: columnSplatD3d12 must NOT be in ApplyRecommended"
+for key in ("ColumnSplatD3D12", "SharpMotion"):
+    assert f'"{key}"' in pl_cpp, f"DX-D: {key} missing from Plugin.cpp"
+assert "Plugin::options.columnSplatD3d12 = false;" in pl_cpp and "Plugin::options.sharpMotion = false;" in pl_cpp, \
+    "DX-D: Reset Defaults must reset columnSplatD3d12 and sharpMotion"
+
+print("W1 + W1b + W1c + M1 + W3 + W1d + ColumnSplat + DX-A..DX-D regression checks passed")
 PY

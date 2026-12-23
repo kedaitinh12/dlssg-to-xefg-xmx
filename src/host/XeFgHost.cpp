@@ -1548,7 +1548,9 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 		/*isVulkanRoute=*/false,
 		Plugin::options.path.load(std::memory_order_relaxed) == Plugin::Path::XmxPort,
 		MfgKernels::ProgramsDirectory() / L"delta_fg",
-		MfgKernels::ProgramsDirectory());
+		MfgKernels::ProgramsDirectory(),
+		Plugin::options.columnSplatD3d12.load(std::memory_order_relaxed),
+		Plugin::options.sharpMotion.load(std::memory_order_relaxed));
 	if (!s.mfgPortInstalled)
 	{
 		xefg_cuda::InstallBlobCacheOnly(device, s.fgModule);

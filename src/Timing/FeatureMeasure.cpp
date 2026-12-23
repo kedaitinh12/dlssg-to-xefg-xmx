@@ -187,6 +187,49 @@ void ColumnSplatSuspend(bool off)
 	VulkanRuntime::SetColumnSplatMeasureSuspended(off);
 }
 
+bool ColumnSplatD3d12Available(std::string& reason)
+{
+	const auto st = xefg_optical_d3d12::GetStatus();
+	if (!st.active || st.committed == 0u)
+	{
+		reason = "no_optical";
+		return false;
+	}
+	if (st.sharpMotionEnabled)
+	{
+		reason = "sharp_motion_on";
+		return false;
+	}
+	if (st.columnSplatUsable)
+		return true;
+	reason = st.columnSplatReason.empty() ? "column_splat_off" : st.columnSplatReason;
+	return false;
+}
+
+void ColumnSplatD3d12Suspend(bool off)
+{
+	xefg_optical_d3d12::SetColumnSplatMeasureSuspended(off);
+}
+
+bool SharpMotionAvailable(std::string& reason)
+{
+	const auto st = xefg_optical_d3d12::GetStatus();
+	if (!st.active || st.committed == 0u)
+	{
+		reason = "no_optical";
+		return false;
+	}
+	if (st.sharpMotionUsable)
+		return true;
+	reason = st.sharpMotionReason.empty() ? "sharp_motion_off" : st.sharpMotionReason;
+	return false;
+}
+
+void SharpMotionSuspend(bool off)
+{
+	xefg_optical_d3d12::SetSharpMotionMeasureSuspended(off);
+}
+
 const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 {
 	static const FeatureToggle kOverlapDlssg{ "overlap", &OverlapAvailableDlssg, &OverlapSuspend };
@@ -198,6 +241,8 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	static const FeatureToggle kSkipWaits{ "skip_waits", &SkipWaitsAvailable, &SkipWaitsSuspend };
 	static const FeatureToggle kFastNetworks{ "fast_networks", &FastNetworksAvailable, &FastNetworksSuspend };
 	static const FeatureToggle kColumnSplat{ "column_splat", &ColumnSplatAvailable, &ColumnSplatSuspend };
+	static const FeatureToggle kColumnSplatD3d12{ "column_splat_d3d12", &ColumnSplatD3d12Available, &ColumnSplatD3d12Suspend };
+	static const FeatureToggle kSharpMotion{ "sharp_motion", &SharpMotionAvailable, &SharpMotionSuspend };
 
 	if (name == "overlap")
 	{
@@ -210,6 +255,8 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	if (name == "skip_waits") return &kSkipWaits;
 	if (name == "fast_networks") return &kFastNetworks;
 	if (name == "column_splat") return &kColumnSplat;
+	if (name == "column_splat_d3d12") return &kColumnSplatD3d12;
+	if (name == "sharp_motion") return &kSharpMotion;
 	return nullptr;
 }
 
@@ -278,6 +325,9 @@ void ApplyToggleSuspendLocked(CoordinatorState& st, const FeatureToggle* toggle,
 		gOverlapSuspended.store(false, std::memory_order_release);
 		VulkanRuntime::SetOpticalComposeMeasureSuspended(false);
 		xefg_optical_d3d12::SetMeasureSuspended(false);
+		xefg_optical_d3d12::SetColumnSplatMeasureSuspended(false);
+		xefg_optical_d3d12::SetSharpMotionMeasureSuspended(false);
+		xefg_optical_d3d12::SetForceDisableSharpForMeasure(false);
 		VulkanRuntime::SetDeltaWarpMeasureSuspended(false);
 		VulkanRuntime::SetSkipWaitsMeasureSuspended(false);
 		VulkanRuntime::SetFastNetworksMeasureSuspended(false);
@@ -291,6 +341,10 @@ void RestoreAllTogglesLocked(CoordinatorState& st) noexcept
 	ApplyToggleSuspendLocked(st, st.suspendedToggle, false);
 	OverlapSuspend(false);
 	OpticalComposeSuspend(false);
+	OpticalComposeD3d12Suspend(false);
+	ColumnSplatD3d12Suspend(false);
+	SharpMotionSuspend(false);
+	xefg_optical_d3d12::SetForceDisableSharpForMeasure(false);
 	RewrittenWarpSuspend(false);
 	st.suspendedToggle = nullptr;
 	st.suspendedFeature.clear();
@@ -636,6 +690,9 @@ void OnRealFrame(Route route, const xefg_ab::FeatureFrameInfo& info, const Sessi
 			return;
 		}
 
+		// Spec §7.1: when measuring optical_compose or rewritten_warp, force-disable SharpMotion on both blocks.
+		const bool forceDisableSharp = (step.activeFeature == "optical_compose" || step.activeFeature == "rewritten_warp");
+		xefg_optical_d3d12::SetForceDisableSharpForMeasure(forceDisableSharp);
 		const FeatureToggle* activeToggle = FindToggle(route, step.activeFeature);
 		if (activeToggle)
 		{

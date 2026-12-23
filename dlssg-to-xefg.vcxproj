@@ -187,6 +187,7 @@
     <ClInclude Include="src\MfgPort\Dp4aPort.h" />
     <ClInclude Include="src\MfgPort\Dp4aNetworkPort.h" />
     <ClInclude Include="src\MfgPort\OpticalD3d12Policy.h" />
+    <ClInclude Include="src\MfgPort\D3d12ColumnPolicy.h" />
     <ClInclude Include="src\MfgPort\OpticalD3d12.h" />
     <ClInclude Include="src\MfgPort\ProviderDescriptors.h" />
     <ClInclude Include="src\MfgPort\NetworkPortPolicy.h" />

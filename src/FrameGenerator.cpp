@@ -1823,7 +1823,9 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 					/*isVulkanRoute=*/false,
 					/*isXmxPort=*/false,
 					MfgKernels::ProgramsDirectory() / L"delta_fg",
-					MfgKernels::ProgramsDirectory());
+					MfgKernels::ProgramsDirectory(),
+					Plugin::options.columnSplatD3d12.load(std::memory_order_relaxed),
+					Plugin::options.sharpMotion.load(std::memory_order_relaxed));
 				// Enable lightweight DX12 compute PSO blob cache + disk persistence on AMD/Intel/non-CUDA too
 				if (Plugin::cudaSupport != Plugin::CudaSupport::Supported)
 				{
@@ -2231,7 +2233,9 @@ bool FrameGenerator::CreateContext()
 	if (expectedNet == Plugin::Network::XmxPort)
 		xefg_optical_d3d12::Configure(Plugin::options.opticalComposeD3d12.load(std::memory_order_relaxed),
 			/*isVulkanRoute=*/false, /*isXmxPort=*/true,
-			MfgKernels::ProgramsDirectory() / L"delta_fg", MfgKernels::ProgramsDirectory());
+			MfgKernels::ProgramsDirectory() / L"delta_fg", MfgKernels::ProgramsDirectory(),
+			Plugin::options.columnSplatD3d12.load(std::memory_order_relaxed),
+			Plugin::options.sharpMotion.load(std::memory_order_relaxed));
 	// For Intel native XMX, keep libxess_fg.dll's native model selection (modelOverrideSet = 0) and default
 	// maxInterpolatedFrames = MaxFrames (5 = 6x), overridable via XEFG_INTEL_NATIVE_MAX_FRAMES (1..5).
 	uint32_t intelNativeMaxEnv = 0;

@@ -866,9 +866,10 @@ int main()
 
 		const auto cAll = ParseFeatureMeasureConfig("features=all\ndelay=999\n");
 		CHECK(cAll.valid);
-		CHECK(cAll.features.size() == 6u);
+		CHECK(cAll.features.size() == 8u);
 		CHECK(cAll.HasFeature("overlap") && cAll.HasFeature("optical_compose") && cAll.HasFeature("rewritten_warp") &&
-		      cAll.HasFeature("skip_waits") && cAll.HasFeature("fast_networks") && cAll.HasFeature("column_splat"));
+		      cAll.HasFeature("skip_waits") && cAll.HasFeature("fast_networks") && cAll.HasFeature("column_splat") &&
+		      cAll.HasFeature("column_splat_d3d12") && cAll.HasFeature("sharp_motion"));
 		CHECK(cAll.delaySec == 600u && cAll.delayClamped);
 
 		const auto cNeg = ParseFeatureMeasureConfig("features=overlap\ndelay=-5\n");
