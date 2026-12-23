@@ -171,9 +171,19 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 
 #ifdef HUD
     uint2 cleaning = uint2(0u, 0u);
+#ifdef LAYER
+    float2 so = float2(0.0f, 0.0f); // whether each warp's scene moves as the vectors say
+#endif
     {
         const float2 middle = here.xy + 0.5f;
+#ifdef LAYER
+        const float2 older = TIME_RATIO * v[0] * MOVE;
+        const float2 newer = -MOVE * v[0];
+        so = float2(movesSo(middle, older, TIME_RATIO), movesSo(middle, newer, -1.0f));
+        cleaning.x = packUnorm4x8(float4(cleaner(middle, older, newer, so), hudHere(middle)));
+#else
         cleaning.x = packUnorm4x8(float4(cleaner(middle, TIME_RATIO * v[0] * MOVE, -MOVE * v[0]), hudHere(middle)));
+#endif
         cleaning.y = packUnorm4x8(float4(cleaner(middle, op[0].xy / inverse.xy - here.xy, op[0].zw / inverse.zw - here.xy), 0.0f));
     }
 #endif
@@ -245,23 +255,28 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         const float2 older = TIME_RATIO * v[0] * MOVE;
         const float2 newer = -MOVE * v[0];
         [branch]
-        if (dot(older - newer, older - newer) > 4.0f)
+        if (dot(older - newer, older - newer) > 4.0f && max(so.x, so.y) > 0.0f)
         {
-            const float2 so = float2(movesSo(middle, older, TIME_RATIO), movesSo(middle, newer, -1.0f));
-            const float2 regionA = hudRegion(middle + older);
-            const float2 regionB = hudRegion(middle + newer);
-            const float2 region = hudRegion(middle);
+            // The layers here first: hudApart has nothing to do where the interface isn't known or hides all the scene.
+            // What it takes besides is 56 reads of buffers for the four pixels, where Delta-FG has 14 of textures
+            float4 hereA[4], hereB[4];
+            EACH hereA[i] = loadLayerHalf4(hudLayerA, int2(PIXEL2_U(q, i)), hudLayerDims());
+            EACH hereB[i] = loadLayerHalf4(hudLayerB, int2(PIXEL2_U(q, i)), hudLayerDims());
+            const float4 k = float4(min(hereA[0].w, hereB[0].w), min(hereA[1].w, hereB[1].w), min(hereA[2].w, hereB[2].w), min(hereA[3].w, hereB[3].w));
             [branch]
-            if (max(so.x, so.y) > 0.0f)
+            if (!all(k < float4(0.02f, 0.02f, 0.02f, 0.02f)))
             {
+                const float2 regionA = hudRegion(middle + older);
+                const float2 regionB = hudRegion(middle + newer);
+                const float2 region = hudRegion(middle);
                 EACH
                 {
                     const float2 p = PIXEL2_F(here, i);
                     const float2 pA = p + TIME_RATIO * v[i] * MOVE;
                     const float2 pB = p - MOVE * v[i];
                     Layered l;
-                    l.here[0] = loadLayerHalf4(hudLayerA, int2(PIXEL2_U(q, i)), hudLayerDims());
-                    l.here[1] = loadLayerHalf4(hudLayerB, int2(PIXEL2_U(q, i)), hudLayerDims());
+                    l.here[0] = hereA[i];
+                    l.here[1] = hereB[i];
                     l.from[0] = sampleLayerHalf4Bilinear(hudLayerA, pA * INVERSE_SIZE, hudLayerDims());
                     l.from[1] = sampleLayerHalf4Bilinear(hudLayerB, pB * INVERSE_SIZE, hudLayerDims());
                     color[i] = hudApart(l, so, region, regionA, regionB, mA[i], mB[i], sA[i], sB[i], w0[i],

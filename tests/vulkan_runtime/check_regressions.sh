@@ -1402,6 +1402,10 @@ for name in ("DeltaMotionMap", "DeltaWarpMap", "DeltaCompose", "DeltaComposition
     src = (root / f"third_party/delta_fg/{name}.hlsl").read_text(encoding="utf-8")
     for block in re.findall(r"cbuffer[^{]*\{([^}]*)\}", src):
         assert not re.search(r"\b(?:uint|int|float|half|bool)[23]?\s+\w+\s*\[", block), f"W1d: {name}.hlsl has a cbuffer array that is not made of 16-byte elements"
+# The motion map: every thread of a group reaches the barrier, and the window isn't read where the splat is smaller than the vectors
+map_main = (root / "third_party/delta_fg/DeltaMotionMap.hlsl").read_text(encoding="utf-8").split("void main(")[1]
+assert map_main.index("fillWindow(") < map_main.index("GroupMemoryBarrierWithGroupSync()") < map_main.index("return;"), "W1d: DeltaMotionMap.hlsl returns before its barrier"
+assert re.search(r"if \(any\(ssz < msz\)\)\s+wx\[i\] = load1\(ni\);\s+else\s+wx\[i\] = WINDOW_AT\(", map_main), "W1d: DeltaMotionMap.hlsl reads its window for a cell past the splat"
 for name in ("DeltaCompose", "DeltaCompositionQuads"):
     src = (root / f"third_party/delta_fg/{name}.hlsl").read_text(encoding="utf-8")
     for buf in ("d18", "d19", "d20"):

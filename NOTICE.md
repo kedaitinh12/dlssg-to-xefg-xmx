@@ -156,7 +156,7 @@ Fork arithmetic modifications in W1c (only two locations):
   `third_party/delta_fg/DeltaWarpMap.comp` and `DeltaCompositionQuads.comp`, and the HLSL ports
   `third_party/delta_fg/DeltaMotionMap.hlsli`, `DeltaMotionMap.hlsl`, `DeltaWarpMap.hlsl`,
   `DeltaCompose.hlsl`, and `DeltaCompositionQuads.hlsl` (plus their compiled `D12*.dxil` shaders),
-  are derived from **Valarck82/Delta-FG** (Build 63–64, archive #290, GPL-3.0).
+  are derived from **Valarck82/Delta-FG** (Build 63–64, archive #290, GPL-3.0; the cells that a group of the motion map shares, its tree after Build 72).
 
 ### ColumnSplat (Delta-FG)
 - `third_party/delta_fg/DeltaSplat.comp`, the `COLUMNS` path in `third_party/delta_fg/DeltaMotionMap.comp`,
@@ -174,4 +174,4 @@ Fork arithmetic modifications in W1c (only two locations):
 - `third_party/delta_fg/DeltaHudLists.hlsli`, `DeltaHud.hlsli`, `DeltaHudResetLists.hlsl`,
   `DeltaHudMask.hlsl`, `DeltaHudGrow.hlsl`, `DeltaHudNear.hlsl`, `DeltaHudLayer.hlsl`,
   `DeltaHudTiles.hlsl`, and the `LIST` / `HUD` / `LAYER` paths in `DeltaCompositionQuads.hlsl`
-  and `DeltaSharpQuads.hlsl` are ported from **Valarck82/Delta-FG** (Build 70–71 and the changes for 72 that leave the same image, GPL-3.0).
+  and `DeltaSharpQuads.hlsl` are ported from **Valarck82/Delta-FG** (Build 70–71 and what its later tree makes cheaper with the same image, GPL-3.0).

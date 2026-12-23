@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Port of Valarck82/Delta-FG Build 71 (kernels/DeltaHud.glsl, GPL-3.0) to HLSL cs_6_4.
+// Port of Valarck82/Delta-FG Build 71 (kernels/DeltaHud.glsl, GPL-3.0) to HLSL cs_6_4; cleaner(), of its tree after Build 72.
 // Uses TIME_RATIO = flowStep.w / (1 - flowStep.w) per DX12 spec §2.3 and buffer-backed masks/layers per §2.6.
 #ifndef DELTA_HUD_HLSLI
 #define DELTA_HUD_HLSLI
@@ -33,13 +33,27 @@ float3 cleaner(float2 here, float2 older, float2 newer)
 {
     const float a = hudAt(here, older);
     const float b = hudAt(here, newer);
-    float3 r = float3(0.0f, 0.0f, a * b);
-    [branch] if (max(a, b) > 0.0f)
+    float3 r = float3(b * (1.0f - a), a * (1.0f - b), a * b);
+    [branch] if (max(r.x, r.y) > 0.0f)
     {
-        r.x = b * (1.0f - a) * movesSo(here, older, TIME_RATIO);
-        r.y = a * (1.0f - b) * movesSo(here, newer, -1.0f);
+        // Nearly always a single one of the two counts, so this is one look for whichever it is
+        const bool first = r.x > 0.0f;
+        const float so = movesSo(here, first ? older : newer, first ? TIME_RATIO : -1.0f);
+        [branch] if (first && r.y > 0.0f)
+            r.y *= movesSo(here, newer, -1.0f);
+        else
+            r.y *= so;
+        r.x *= so;
     }
     return r;
+}
+
+// The same with movesSo of both already known
+float3 cleaner(float2 here, float2 older, float2 newer, float2 so)
+{
+    const float a = hudAt(here, older);
+    const float b = hudAt(here, newer);
+    return float3(b * (1.0f - a) * so.x, a * (1.0f - b) * so.y, a * b);
 }
 
 #define CLEANED(w, c) lerp(lerp((w), 1.0f, (c).x), 0.0f, (c).y)

@@ -431,9 +431,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         float3 oA[4], oB[4], o[4];
         EACH oA[i] = warpA.SampleLevel(bilinear, op[i].xy, 0.0f).xyz;
         EACH oB[i] = warpB.SampleLevel(bilinear, op[i].zw, 0.0f).xyz;
-        float flowError = 0.0f;
         float toVectors = 0.0f;
-        float3 flowMean = float3(0.0f, 0.0f, 0.0f);
 #ifdef HUD
         float3 cleanFlow = float3(0.0f, 0.0f, 0.0f);
         float wo[4];
@@ -456,11 +454,18 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 #else
             o[i] = apart * weight(preference(n, i, 2u)) + oB[i];
 #endif
-            flowError += dot(apart, apart) * 0.25f;
-            flowMean += o[i] * 0.25f;
         }
+        [branch]
         if (moves)
         {
+            float flowError = 0.0f;
+            float3 flowMean = float3(0.0f, 0.0f, 0.0f);
+            EACH
+            {
+                const float3 off = oA[i] - oB[i];
+                flowError += dot(off, off) * 0.25f;
+                flowMean += o[i] * 0.25f;
+            }
             const float3 apart = flowMean - movedMean;
             toVectors = (1.0f - smoothstep(APART_LO, APART_HI, largest)) *
                         smoothstep(1.0f, 1.6f, (flowError + Noise) / (movedError + Noise)) *
@@ -484,12 +489,6 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         float3 sA[4], sB[4];
         EACH sA[i] = stillA.Load(int3(int2(PIXEL2_U(q, i) + source.zw), 0)).xyz;
         EACH sB[i] = stillB.Load(int3(int2(PIXEL2_U(q, i) + source.zw), 0)).xyz;
-        float stillError = 0.0f;
-        EACH
-        {
-            const float3 apart = sA[i] - sB[i];
-            stillError += dot(apart, apart) * 0.25f;
-        }
 #ifdef HUD
         float4 shown = float4(0.0f, 0.0f, 0.0f, 0.0f);
         [branch]
@@ -500,7 +499,18 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
             EACH shown[i] = cleanW * hudUnchanged(sA[i], sB[i]) * hudShown(behind, sA[i], sB[i], now[i]);
         }
 #endif
-        const float toWarps = moves ? smoothstep(1.0f, 1.6f, (stillError + Noise) / (movedError + Noise)) : 0.0f;
+        float toWarps = 0.0f;
+        [branch]
+        if (moves)
+        {
+            float stillError = 0.0f;
+            EACH
+            {
+                const float3 apart = sA[i] - sB[i];
+                stillError += dot(apart, apart) * 0.25f;
+            }
+            toWarps = smoothstep(1.0f, 1.6f, (stillError + Noise) / (movedError + Noise));
+        }
         EACH
         {
             const float w = weight(prefersWarps[i]);

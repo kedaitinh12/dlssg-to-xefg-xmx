@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Based on Valarck82/Delta-FG Build 64 (kernels/DeltaMotionMap.comp).
+// Based on Valarck82/Delta-FG Build 64 (kernels/DeltaMotionMap.comp); the cells shared by a group, on its tree after Build 72.
 // W1d D3D12 motion-map prepass (cs_6_4): computes nearest projected motion vector per cell
 // into root UAV RWByteAddressBuffers map0 (4 B/cell) and map1 (8 B/cell).
 // With -DCOLUMNS: reads single-column splat from root UAV u12 (stride ssz.x + 1) using WARP2 root signature.
@@ -47,10 +47,16 @@ uint load1(uint i)
 {
     return max(cols.Load(i * 4u), cols.Load((i + 1u) * 4u));
 }
-uint4 load4(uint i)
+void load6(uint i, out uint r[6])
 {
-    const uint4 r = cols.Load4(i * 4u);
-    return max(r, uint4(r.yzw, cols.Load((i + 4u) * 4u)));
+    const uint4 a = cols.Load4(i * 4u);
+    const uint3 b = cols.Load3((i + 4u) * 4u);
+    r[0] = max(a.x, a.y);
+    r[1] = max(a.y, a.z);
+    r[2] = max(a.z, a.w);
+    r[3] = max(a.w, b.x);
+    r[4] = max(b.x, b.y);
+    r[5] = max(b.y, b.z);
 }
 #else
 #define SPLAT_ROW ssz.x
@@ -58,11 +64,50 @@ uint load1(uint i)
 {
     return sd.Load(i * 4u);
 }
-uint4 load4(uint i)
+void load6(uint i, out uint r[6])
 {
-    return sd.Load4(i * 4u);
+    const uint4 a = sd.Load4(i * 4u);
+    const uint2 b = sd.Load2((i + 4u) * 4u);
+    r[0] = a.x;
+    r[1] = a.y;
+    r[2] = a.z;
+    r[3] = a.w;
+    r[4] = b.x;
+    r[5] = b.y;
 }
 #endif
+
+// The cells that the group's threads look at. Each takes 4 x 4 of them, 1024 reads of only 18 x 18 different ones, so the group reads
+// them once: as load1() gives them, and past the edge of the splat, the nearest one in it
+#define WINDOW 18
+groupshared uint window[WINDOW * WINDOW];
+#define WINDOW_AT(cell) window[(cell).y * WINDOW + (cell).x]
+
+void fillWindow(int2 first, int2 ssz, uint thread)
+{
+    if (thread >= 54u) // six in a row by each of the first 54 threads
+        return;
+    const int2 own = int2(int(thread % 3u) * 6, int(thread / 3u));
+    const int2 cell = first + own;
+    uint r[6];
+    [branch]
+    if (all(first >= int2(0, 0)) && all((first + WINDOW - 1) < ssz))
+    {
+        load6(uint(SPLAT_ROW * cell.y + cell.x), r);
+    }
+    else
+    {
+        [unroll]
+        for (int j = 0; j < 6; ++j)
+        {
+            const int2 u = clamp(cell + int2(j, 0), int2(0, 0), ssz - 1);
+            r[j] = load1(uint(SPLAT_ROW * u.y + u.x));
+        }
+    }
+    [unroll]
+    for (int j = 0; j < 6; ++j)
+        WINDOW_AT(own + int2(j, 0)) = r[j];
+}
 
 #ifdef COLUMNS
 [RootSignature(DELTA_OPTICAL_WARP2_ROOT_SIG)]
@@ -70,14 +115,17 @@ uint4 load4(uint i)
 [RootSignature(DELTA_OPTICAL_WARP_ROOT_SIG)]
 #endif
 [numthreads(8, 8, 1)]
-void main(uint3 dispatchThreadId : SV_DispatchThreadID)
+void main(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID, uint groupIndex : SV_GroupIndex)
 {
     const int2 msz = int2(asuint(C[3]).xy);
     const int2 ssz = int2(asuint(C[4]).xy);
-    const int2 smx = ssz - 1;
     const int2 org = int2(asuint(C[8]).zw);
-    const int2 c0 = int2(dispatchThreadId.xy) * 2;
-    const int2 w0 = c0 - 2;
+    const int2 first = int2(groupId.xy) * 16 - 2;
+    const int2 own = int2(groupThreadId.xy) * 2; // w0 in the window
+    const int2 w0 = first + own;
+    const int2 c0 = w0 + 2;
+    fillWindow(first, ssz, groupIndex);
+    GroupMemoryBarrierWithGroupSync(); // before any thread returns
     if (any(c0 >= msz + 2))
         return;
 
@@ -85,10 +133,13 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     if (all(w0 >= int2(0, 0)) && all((w0 + 3) < min(msz, ssz)))
     {
         uint4 r[4];
-        const uint b = uint(SPLAT_ROW * w0.y + w0.x);
         [unroll]
-        for (uint i = 0u; i < 4u; ++i)
-            r[i] = load4(b + uint(SPLAT_ROW) * i);
+        for (int i = 0; i < 4; ++i)
+        {
+            [unroll]
+            for (int j = 0; j < 4; ++j)
+                r[i][j] = WINDOW_AT(own + int2(j, i));
+        }
         const uint4 m = min(min(r[0], r[1]), min(r[2], r[3]));
         [branch]
         if (min(min(m.x, m.y), min(m.z, m.w)) < 0x80000000u)
@@ -126,8 +177,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
             for (uint k = 0u; k < 5u; ++k)
             {
                 const int2 t = m + int2((0x188u >> (2u * k)) & 3u, (0x1A0u >> (2u * k)) & 3u) - 1;
-                const int2 u = clamp(t, int2(0, 0), smx);
-                const uint w = load1(uint(SPLAT_ROW * u.y + u.x));
+                const uint w = WINDOW_AT(t - w0 + own);
                 const int2 dcoord = (k == 4u) ? (t + org) : clamp(t + org, org, org + msz - 1);
                 const uint v = KEY((w == 0u) ? hole(depth.Load(int3(dcoord, 0))) : (w & 0x7FFFFFFFu), k);
                 best[i] = (k == 0u) ? v : max(best[i], v);
@@ -146,8 +196,13 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         const uint k = (best[i] & 7u) * 2u;
         n[i] = clamp(c0 + int2(int(i & 1u), int(i >> 1u)) - 2 + int2((0x188u >> k) & 3u, (0x1A0u >> k) & 3u), int2(0, 0), msz - 1);
         const uint ni = uint(SPLAT_ROW * n[i].y + n[i].x);
-        wx[i] = load1(ni);
         wy[i] = load1(ni + uint(ssz.y * SPLAT_ROW));
+        // A splat smaller than the vectors: XeFG reads on past the end of its row, and the window doesn't
+        [branch]
+        if (any(ssz < msz))
+            wx[i] = load1(ni);
+        else
+            wx[i] = WINDOW_AT(n[i] - w0 + own);
     }
 
     uint code[4];
