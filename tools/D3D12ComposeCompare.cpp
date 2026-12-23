@@ -2315,9 +2315,11 @@ bool RunNetworkCase(DeviceCtx& ctx, const NetCase& nc, const fs::path& dir, uint
     }
     size_t apart = 0;
     for (size_t i = 0; i < images[0].size(); ++i) apart += images[0][i] != images[1][i] ? 1u : 0u;
+    // Enough different values to have tested something. One pixel has as many as the layer has channels
     const auto values = std::count(seen.begin(), seen.end(), true);
+    const auto enough = static_cast<std::ptrdiff_t>((std::min)(32u, outW * outH * nc.cout / 2u));
     const uint32_t debug = static_cast<uint32_t>(DrainDebugErrors(ctx.infoQueue.Get()));
-    const bool ok = images[0].size() == images[1].size() && !apart && !off && wrong * 20u <= checked && values >= 32 && !debug;
+    const bool ok = images[0].size() == images[1].size() && !apart && !off && wrong * 20u <= checked && values >= enough && !debug;
     std::printf("%-18s %3ux%-3u: %zu of %zu bytes differ from upstream's kernel, %u of %u from the sums (%u by more than rounding), %d values, debug=%u | %s\n",
         item.name, outW, outH, apart, images[1].size(), wrong, checked, off, int(values), debug, ok ? "OK" : "FAIL");
     return ok;
