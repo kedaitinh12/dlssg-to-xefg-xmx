@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Direct3D 10, 11 and 12: the picture is the back buffer at Present. A Direct3D 12 swap chain is shown on the queue it was made with, which
-// is noted where the game makes it. Direct3D 10 opens only the older kind of shared texture, so there is one of those between it and the
-// host's (Bridge11.h), with a keyed mutex that keeps the two devices in order on the GPU.
+// is noted where the game makes it. Windows' Direct3D 10 is Direct3D 11 underneath: its device takes Direct3D 11's calls while a context
+// state made for them is set.
 
-#include "Bridge11.h"
+#include "Front.h"
 #include "Hooks.h"
 
 #include <d3d10_1.h>
@@ -61,10 +61,11 @@ struct Copier11
 {
 	ComPtr<ID3D11Device> device;
 	ComPtr<ID3D11DeviceContext4> context;
+	ComPtr<ID3DDeviceContextState> eleven; // of a Direct3D 10 game: what its context is while it takes Direct3D 11's calls
 	ComPtr<ID3D11Texture2D> slots[kSlots];
 	ComPtr<ID3D11Fence> ready, taken;
 
-	bool Open(ID3D11Device* d, const Shared& s)
+	bool Open(ID3D11Device* d, const Shared& s, bool ten)
 	{
 		*this = {};
 		device = d;
@@ -75,6 +76,12 @@ struct Copier11
 		HRESULT hr = device.As(&d1);
 		if (SUCCEEDED(hr)) hr = device.As(&d5);
 		if (SUCCEEDED(hr)) hr = c.As(&context);
+		if (SUCCEEDED(hr) && ten)
+		{
+			const D3D_FEATURE_LEVEL level = d->GetFeatureLevel();
+			const UINT flags = (d->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) ? D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED : 0u;
+			hr = d1->CreateDeviceContextState(flags, &level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr, &eleven);
+		}
 		for (uint32_t i = 0; SUCCEEDED(hr) && i < kSlots; ++i)
 			hr = d1->OpenSharedResource1(s.slot[i], IID_PPV_ARGS(&slots[i]));
 		if (SUCCEEDED(hr)) hr = d5->OpenSharedFence(s.readyFence, IID_PPV_ARGS(&ready));
@@ -99,12 +106,17 @@ struct Copier11
 		slots[slot]->GetDesc(&s);
 		if (d.Width != s.Width || d.Height != s.Height)
 			return false;
+		ComPtr<ID3DDeviceContextState> games;
+		if (eleven)
+			context->SwapDeviceContextState(eleven.Get(), &games);
 		if (d.SampleDesc.Count > 1u)
 			context->ResolveSubresource(slots[slot].Get(), 0, back.Get(), 0, s.Format);
 		else
 			context->CopySubresourceRegion(slots[slot].Get(), 0, 0, 0, 0, back.Get(), 0, nullptr);
 		context->Signal(ready.Get(), number);
 		context->Flush();
+		if (eleven)
+			context->SwapDeviceContextState(games.Get(), nullptr);
 		return true;
 	}
 };
@@ -196,80 +208,6 @@ struct Copier12
 	}
 };
 
-struct Copier10
-{
-	ComPtr<ID3D10Device> device;
-	Bridge11 bridge;
-	ComPtr<ID3D10Texture2D> here;
-	ComPtr<ID3D11Texture2D> there;
-	ComPtr<IDXGIKeyedMutex> hereTurn, thereTurn; // 0: Direct3D 10's, 1: the bridge's
-
-	bool Open(ID3D10Device* d, const LUID& adapter, const Picture& p, const Shared& s)
-	{
-		Close();
-		if (!bridge.Start(&adapter) || !bridge.Open(s))
-			return false;
-		device = d;
-		D3D11_TEXTURE2D_DESC desc{};
-		desc.Width = p.width;
-		desc.Height = p.height;
-		desc.MipLevels = desc.ArraySize = 1u;
-		desc.Format = static_cast<DXGI_FORMAT>(p.format);
-		desc.SampleDesc.Count = 1u;
-		desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-		desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
-		ComPtr<IDXGIResource> resource;
-		HANDLE handle = nullptr; // not one to close
-		HRESULT hr = bridge.Device()->CreateTexture2D(&desc, nullptr, &there);
-		if (SUCCEEDED(hr)) hr = there.As(&thereTurn);
-		if (SUCCEEDED(hr)) hr = there.As(&resource);
-		if (SUCCEEDED(hr)) hr = resource->GetSharedHandle(&handle);
-		if (SUCCEEDED(hr)) hr = d->OpenSharedResource(handle, IID_PPV_ARGS(&here));
-		if (SUCCEEDED(hr)) hr = here.As(&hereTurn);
-		if (FAILED(hr))
-		{
-			FrontLog("Direct3D 10: a texture for both devices: 0x%08lx", static_cast<unsigned long>(hr));
-			Close();
-			return false;
-		}
-		return true;
-	}
-	void Close()
-	{
-		device.Reset();
-		here.Reset();
-		there.Reset();
-		hereTurn.Reset();
-		thereTurn.Reset();
-		bridge.Close();
-	}
-	uint64_t Taken() const { return bridge.Taken(); }
-
-	bool Copy(IDXGISwapChain* chain, uint32_t slot, uint64_t number)
-	{
-		ComPtr<ID3D10Texture2D> back;
-		if (FAILED(chain->GetBuffer(0, IID_PPV_ARGS(&back))))
-			return false;
-		D3D10_TEXTURE2D_DESC d{}, s{};
-		back->GetDesc(&d);
-		here->GetDesc(&s);
-		if (d.Width != s.Width || d.Height != s.Height || hereTurn->AcquireSync(0u, 0u) != S_OK)
-			return false;
-		if (d.SampleDesc.Count > 1u)
-			device->ResolveSubresource(here.Get(), 0, back.Get(), 0, s.Format);
-		else
-			device->CopyResource(here.Get(), back.Get());
-		hereTurn->ReleaseSync(1u);
-		device->Flush();
-		if (thereTurn->AcquireSync(1u, 100u) != S_OK)
-			return false;
-		const bool ok = bridge.Copy(there.Get(), slot, number);
-		thereTurn->ReleaseSync(0u);
-		return ok;
-	}
-};
-
-Copier10 gCopier10;
 Copier11 gCopier11;
 Copier12 gCopier12;
 
@@ -304,12 +242,13 @@ bool SpeaksDirect3D10(ID3D10Device* d) noexcept
 	return true;
 }
 
-// The device of a swap chain of Direct3D 10 or 11: one of the two is set
-bool DeviceBelow12(IDXGISwapChain* chain, ComPtr<ID3D10Device>& d10, ComPtr<ID3D11Device>& d11) noexcept
+// The device of a swap chain of Direct3D 10 or 11
+bool DeviceBelow12(IDXGISwapChain* chain, ComPtr<ID3D11Device>& d11, bool& isTen) noexcept
 {
 	if (FAILED(chain->GetDevice(IID_PPV_ARGS(&d11))))
-		return SUCCEEDED(chain->GetDevice(IID_PPV_ARGS(&d10)));
+		return false;
 	using Ten = Noted::Ten;
+	ComPtr<ID3D10Device> d10;
 	Ten ten;
 	{
 		std::scoped_lock lock(gMutex);
@@ -323,10 +262,7 @@ bool DeviceBelow12(IDXGISwapChain* chain, ComPtr<ID3D10Device>& d10, ComPtr<ID3D
 		std::scoped_lock lock(gMutex);
 		gNoted[chain].ten = ten;
 	}
-	if (ten == Ten::Yes)
-		d11.Reset();
-	else
-		d10.Reset();
+	isTen = ten == Ten::Yes;
 	return true;
 }
 
@@ -343,17 +279,17 @@ void OnPresent(IDXGISwapChain* chain) noexcept
 	if (owner != GetCurrentProcessId())
 		return;
 
-	ComPtr<ID3D10Device> d10;
+	bool ten = false;
 	ComPtr<ID3D11Device> d11;
 	ComPtr<ID3D12Device> d12;
 	ComPtr<ID3D12CommandQueue> queue;
 	LUID adapter{};
-	if (DeviceBelow12(chain, d10, d11))
+	if (DeviceBelow12(chain, d11, ten))
 	{
 		ComPtr<IDXGIDevice> dx;
 		ComPtr<IDXGIAdapter> a;
 		DXGI_ADAPTER_DESC ad{};
-		if (FAILED(d11 ? d11.As(&dx) : d10.As(&dx)) || FAILED(dx->GetAdapter(&a)) || FAILED(a->GetDesc(&ad)))
+		if (FAILED(d11.As(&dx)) || FAILED(dx->GetAdapter(&a)) || FAILED(a->GetDesc(&ad)))
 			return;
 		adapter = ad.AdapterLuid;
 	}
@@ -377,11 +313,12 @@ void OnPresent(IDXGISwapChain* chain) noexcept
 	}
 	else
 		return;
-	if (!front.Mine(chain, d10 ? Api::D3D10 : d11 ? Api::D3D11 : Api::D3D12, d.OutputWindow, d.BufferDesc.Width, d.BufferDesc.Height))
+	const Api api = ten ? Api::D3D10 : d11 ? Api::D3D11 : Api::D3D12;
+	if (!front.Mine(chain, api, d.OutputWindow, d.BufferDesc.Width, d.BufferDesc.Height))
 		return;
 
 	Picture p{};
-	p.api = d10 ? Api::D3D10 : d11 ? Api::D3D11 : Api::D3D12;
+	p.api = api;
 	p.window = d.OutputWindow;
 	p.width = d.BufferDesc.Width;
 	p.height = d.BufferDesc.Height;
@@ -395,15 +332,13 @@ void OnPresent(IDXGISwapChain* chain) noexcept
 	std::scoped_lock lock(gMutex);
 	if (const auto it = gNoted.find(chain); it != gNoted.end() && d.BufferDesc.Format == DXGI_FORMAT_R10G10B10A2_UNORM)
 		p.colorSpace = static_cast<uint32_t>(it->second.colorSpace);
-	switch (front.Next(p, d10 ? gCopier10.Taken() : d11 ? gCopier11.Taken() : gCopier12.Taken()))
+	switch (front.Next(p, d11 ? gCopier11.Taken() : gCopier12.Taken()))
 	{
 	case Step::Open:
-		front.Opened(d10 ? gCopier10.Open(d10.Get(), adapter, p, front.Handles()) : d11 ? gCopier11.Open(d11.Get(), front.Handles()) :
-			gCopier12.Open(d12.Get(), queue.Get(), front.Handles()));
+		front.Opened(d11 ? gCopier11.Open(d11.Get(), front.Handles(), ten) : gCopier12.Open(d12.Get(), queue.Get(), front.Handles()));
 		break;
 	case Step::Copy:
-		if (d10 ? gCopier10.device == d10 && gCopier10.Copy(chain, front.Slot(), front.Number()) :
-			d11 ? gCopier11.device == d11 && gCopier11.Copy(chain, front.Slot(), front.Number()) :
+		if (d11 ? gCopier11.device == d11 && gCopier11.Copy(chain, front.Slot(), front.Number()) :
 				gCopier12.device == d12 && gCopier12.Copy(chain, front.Slot(), front.Number()))
 			front.Handed();
 		break;
@@ -420,7 +355,6 @@ void OnResize(IDXGISwapChain* chain) noexcept
 	std::scoped_lock lock(gMutex);
 	Front::Get().Leave();
 	gCopier12.Idle();
-	gCopier10.Close();
 	gCopier11 = {};
 	gCopier12 = {};
 }
