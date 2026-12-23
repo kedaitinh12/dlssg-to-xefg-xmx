@@ -168,6 +168,19 @@ namespace OpticalD3d12Policy
 		return (n > 0ull) ? (n * 8ull) : 256ull;
 	}
 
+	// The stamp of the next pair, 1 to 255: 0 is what a fresh buffer has in every tile. It only goes on: starting over after a reset
+	// would take the marks of a few pairs ago for this pair's.
+	inline constexpr uint32_t NextHudStamp(uint32_t stamp) noexcept
+	{
+		return stamp % 255u + 1u;
+	}
+
+	// Whether what the pair before left can be read: it has to be of the pair just before, and with a layer of its own if this one has it.
+	inline constexpr bool HudHistoryValid(uint32_t pair, uint32_t committedPair, bool committedLayer, bool useLayer) noexcept
+	{
+		return committedPair != 0u && pair == committedPair + 1u && (committedLayer || !useLayer);
+	}
+
 	// Phụ lục r4 (Build 71 #1): 256-byte (64-word) CBV for HUD warp-time passes (Mask/Grow/Near/Layer/Tiles).
 	// Populates limit.xy (words 12..13) and tilesX/tilesY (words 62..63) from warp constants w[38], w[39],
 	// NOT from compose constants (which do not exist yet at warp time).
@@ -283,6 +296,8 @@ namespace OpticalD3d12Policy
 	{
 		bool opticalEnabled = false;
 		bool opticalActive = false;
+		bool opticalCommitting = true; // the composition of ours went in lately
+		bool quads = true;             // and it was the one by quads, the only one with Cleaner UI
 		bool crashLatched = false;
 		bool f1ProgramsValid = false;
 		bool f2ProgramsValid = false;
@@ -312,6 +327,10 @@ namespace OpticalD3d12Policy
 			return {false, false, false, "compiling"};
 		if (!in.opticalActive)
 			return {false, false, false, "optical_inactive"};
+		if (!in.opticalCommitting)
+			return {false, false, false, "no_optical_commit"};
+		if (!in.quads)
+			return {false, false, false, "not_quads"};
 		const bool layerOk = in.layerRequested && in.f2ProgramsValid;
 		const bool active = !in.measureSuspended && !in.forceDisableForMeasure;
 		return {true, active, layerOk, active ? "ok" : "measure_suspended"};
@@ -387,7 +406,7 @@ namespace OpticalD3d12Policy
 		DispatchArgs mask{};
 		DispatchArgs grow{};
 		DispatchArgs warpNew{};
-		DispatchArgs near{};
+		DispatchArgs nearTiles{}; // not "near": windows.h defines that name away
 		DispatchArgs tiles{};
 		DispatchArgs warpOld{};
 		bool bothMode = false;
@@ -475,7 +494,7 @@ namespace OpticalD3d12Policy
 			slots_[idx].mask = {0u, 0u, 0u};
 			slots_[idx].grow = {0u, 0u, 0u};
 			slots_[idx].warpNew = {0u, 0u, 0u};
-			slots_[idx].near = {0u, 0u, 0u};
+			slots_[idx].nearTiles = {0u, 0u, 0u};
 			slots_[idx].tiles = {0u, 0u, 0u};
 			slots_[idx].warpOld = oldArgs;
 		}
@@ -498,7 +517,7 @@ namespace OpticalD3d12Policy
 			if (idx >= kSlots) return;
 			slots_[idx].mask = maskArgs;
 			slots_[idx].grow = growArgs;
-			slots_[idx].near = nearArgs;
+			slots_[idx].nearTiles = nearArgs;
 			slots_[idx].tiles = tilesArgs;
 		}
 

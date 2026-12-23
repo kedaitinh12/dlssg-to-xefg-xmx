@@ -1016,6 +1016,7 @@ D3D12_TIER4_SHADERS: list[dict] = [
 
 EXPECTED_D12_HUD_RESET_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
     0: (4, 12, 0, 2),  # UAV u12 DATA_VOLATILE
+    1: (4, 17, 0, 2),  # UAV u17 DATA_VOLATILE (the counts)
 }
 EXPECTED_D12_HUD_WARP_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
     **EXPECTED_D12_WARP2_ROOT_DESCS,
@@ -1062,7 +1063,7 @@ def verify_d3d12_optical_rts0(rts: bytes, layout: str) -> None:
     elif layout == "hud_reset":
         exp_tables = {}
         exp_descs = EXPECTED_D12_HUD_RESET_ROOT_DESCS
-        exp_count = 1
+        exp_count = 2
         exp_samplers = 0
     elif layout == "hud_warp":
         exp_tables = EXPECTED_D12_WARP_TABLES

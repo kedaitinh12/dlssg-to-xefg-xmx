@@ -614,11 +614,11 @@ namespace
 		ring.WriteInitial(slot, {120, 68, 1});
 		CHECK(ring.Slot(slot).mask.IsZero());
 		CHECK(ring.Slot(slot).grow.IsZero());
-		CHECK(ring.Slot(slot).near.IsZero());
+		CHECK(ring.Slot(slot).nearTiles.IsZero());
 		CHECK(ring.Slot(slot).tiles.IsZero());
 		ring.CommitHud(slot, {120, 68, 1}, {60, 34, 1}, {15, 9, 1}, {15, 9, 1});
 		CHECK(ring.Slot(slot).mask.x == 120u && ring.Slot(slot).mask.y == 68u);
-		CHECK(ring.Slot(slot).grow.x == 60u && ring.Slot(slot).near.x == 15u && ring.Slot(slot).tiles.x == 15u);
+		CHECK(ring.Slot(slot).grow.x == 60u && ring.Slot(slot).nearTiles.x == 15u && ring.Slot(slot).tiles.x == 15u);
 
 		// 5. EvaluateCleanerUiGate: usable is independent of measureSuspended (Spec §7.1)
 		CleanerUiGateInputs g{};
@@ -634,9 +634,31 @@ namespace
 		dec = EvaluateCleanerUiGate(g);
 		CHECK(dec.usable && !dec.active);
 		g.measureSuspended = false;
+		g.quads = false;
+		CHECK(!EvaluateCleanerUiGate(g).usable && std::strcmp(EvaluateCleanerUiGate(g).reason, "not_quads") == 0);
+		g.quads = true;
+		g.opticalCommitting = false;
+		CHECK(!EvaluateCleanerUiGate(g).usable && std::strcmp(EvaluateCleanerUiGate(g).reason, "no_optical_commit") == 0);
+		g.opticalCommitting = true;
 		g.crashLatched = true;
 		dec = EvaluateCleanerUiGate(g);
 		CHECK(!dec.usable && !dec.active);
+
+		// 6. The stamp: never 0, what fresh buffers have, nor above 8 bits, and 255 pairs until it comes back
+		uint32_t stamp = 0;
+		bool stampOk = true;
+		for (uint32_t i = 1; i <= 1000u; ++i)
+		{
+			stamp = NextHudStamp(stamp);
+			stampOk = stampOk && stamp == (i - 1u) % 255u + 1u && stamp >= 1u && stamp <= 255u;
+		}
+		CHECK(stampOk);
+
+		// 7. What the pair before left: only of the pair just before, and with a layer if this one goes by it (Auto's probes have none)
+		CHECK(!HudHistoryValid(1u, 0u, true, true));
+		CHECK(HudHistoryValid(8u, 7u, true, true) && HudHistoryValid(8u, 7u, true, false) && HudHistoryValid(8u, 7u, false, false));
+		CHECK(!HudHistoryValid(8u, 7u, false, true));
+		CHECK(!HudHistoryValid(9u, 7u, true, true) && !HudHistoryValid(7u, 7u, true, true));
 	}
 } // namespace
 

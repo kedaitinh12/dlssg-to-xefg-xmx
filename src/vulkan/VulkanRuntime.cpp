@@ -3086,6 +3086,7 @@ namespace
 		}
 
 		HudTier::Inputs vkHudInputs{};
+		vkHudInputs.cleanerUiReason = "vulkan_route";
 		vkHudInputs.mode = vkHudMode;
 		vkHudInputs.hudlessUiEnabled = hudlessUiEnabled;
 		vkHudInputs.hasGameHudless = !hideHudless && rawGameHudless != nullptr;

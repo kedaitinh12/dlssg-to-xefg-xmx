@@ -95,6 +95,7 @@ struct CallContext
 	bool runCleanerUi = false;
 	bool runCleanerUiProbe = false;
 	bool cleanerUiLayer = true;
+	uint64_t cleanerUiFramesBefore = 0; // host route: whether this Execute had Cleaner UI in it
 	ShareFlowsMode shareFlowsMode = ShareFlowsMode::PerFrame;
 	uint64_t shareGeneration = 0;
 

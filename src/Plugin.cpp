@@ -1567,8 +1567,8 @@ namespace
 					badge = "waiting";
 				else
 					badge = "off: " + (optSt.cleanerUiReason.empty() ? std::string("unavailable") : optSt.cleanerUiReason);
-				api->SameLine(0.0f, 8.0f);
-				api->TextDisabled("[%s]", badge.c_str());
+				api->SameLine();
+				api->TextDisabled(("[" + badge + "]").c_str());
 			}
 			HelpMarker("Tier 4: stops the game's HUD from being dragged along with the scene. "
 					   "DX12, AMD, DP4A models, needs \"Warp colors in composition (DX12)\". "
@@ -2296,6 +2296,7 @@ namespace
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
+			api->SetInt(self, "HudTierModeVersion", HudTier::kHudTierModeVersion); // or a Tier 4 chosen next would be taken for the old Off
 
 			Plugin::ClearPathFallback();
 			Plugin::options.pathExplicit = false;

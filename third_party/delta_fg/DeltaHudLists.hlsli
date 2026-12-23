@@ -6,7 +6,8 @@
 
 #define DELTA_OPTICAL_HUD_RESET_ROOT_SIG \
     "RootFlags(0)," \
-    "UAV(u12, space=0, flags=DATA_VOLATILE)"
+    "UAV(u12, space=0, flags=DATA_VOLATILE)," \
+    "UAV(u17, space=0, flags=DATA_VOLATILE)"
 
 #define DELTA_OPTICAL_HUD_WARP_ROOT_SIG \
     "RootFlags(0)," \

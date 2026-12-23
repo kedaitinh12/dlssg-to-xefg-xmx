@@ -461,7 +461,7 @@ static void STDMETHODCALLTYPE CallCopyBufferRegion(
     list->CopyBufferRegion(dst, dstOff, src, srcOff, numBytes);
 }
 
-void STDMETHODCALLTYPE CallExecuteIndirect(
+static void STDMETHODCALLTYPE CallExecuteIndirect(
     ID3D12GraphicsCommandList* list,
     ID3D12CommandSignature* pCommandSignature,
     UINT maxCommandCount,

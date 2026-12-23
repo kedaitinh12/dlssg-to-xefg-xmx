@@ -1181,6 +1181,13 @@ void PostHostHudExecute(xefgd_handle_t /*context*/, ID3D12GraphicsCommandList* c
 		const bool active = ctx.shareFlows || ctx.padSplat || ctx.dp4aDotPort;
 		xefg_dp4a_perf::NoteExecuteOutcome(ctx.hostPerfActive, active, result != XEFGD_RESULT_SUCCESS, ctx.guardException);
 	}
+	if (ctx.runCleanerUi && !xefg_measure::IsMeasuringOnRoute(xefg_measure::Route::Host))
+	{
+		const bool committed = xefg_optical_d3d12::GetStatus().cleanerUiFrames > ctx.cleanerUiFramesBefore;
+		auto& rt = HostHudRuntime();
+		std::lock_guard lock(rt.mutex);
+		rt.state.NotifyCleanerUiCommit(committed);
+	}
 	if (!ctx.runHostHudPost)
 		return;
 	if (QueueHooks::IsProbeEnabled() && origParams)
@@ -1525,8 +1532,12 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 		std::lock_guard lock(rt.mutex);
 		outCtx.realPair = rt.cleanerUiRealPair;
 		outCtx.pairReset = (params->next.resetHistory != 0u);
-		outCtx.runCleanerUi = hostOpticalD3d12 && rt.lastDecision.runCleanerUi;
-		outCtx.runCleanerUiProbe = hostOpticalD3d12 && rt.lastDecision.runCleanerUiProbe;
+		// With the protection off the last decision is an old one
+		const bool hudOn = hostOpticalD3d12 && Plugin::options.hudTierMode.load(std::memory_order_relaxed) != static_cast<int32_t>(HudTier::Mode::Off);
+		outCtx.runCleanerUi = hudOn && rt.lastDecision.runCleanerUi;
+		outCtx.runCleanerUiProbe = hudOn && rt.lastDecision.runCleanerUiProbe;
+		if (outCtx.runCleanerUi)
+			outCtx.cleanerUiFramesBefore = xefg_optical_d3d12::GetStatus().cleanerUiFrames;
 		outCtx.cleanerUiLayer = Plugin::options.cleanerUiLayer.load(std::memory_order_relaxed);
 	}
 	// Host calls Execute directly, bypassing FrameGenerator::Interpolate.

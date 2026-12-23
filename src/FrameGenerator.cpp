@@ -3291,7 +3291,6 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 				statsSample.movingTiles, statsSample.layerTiles,
 				statsSample.consecutivePair, optStatus.cleanerUiUsable, cleanerUiFrozen, hudNowMs);
 		}
-		hudTierState.NotifyCleanerUiRealPair(reset, hudNowMs);
 	}
 
 	HudTier::Inputs hudInputs{};
@@ -4337,6 +4336,8 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	}
 
 	data.resetHistory = reset;
+	if (!vkd3dInterop)
+		hudTierState.NotifyCleanerUiRealPair(reset, nowTickMs); // for the next pair
 
 	// XeFG needs both frames to have hudless or neither
 	const bool hudlessMismatch = (frame.hudless != nullptr) != (previous.hudless != nullptr);

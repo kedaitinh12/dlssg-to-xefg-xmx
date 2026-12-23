@@ -1565,5 +1565,19 @@ for key in ("HudTier4Auto", "CleanerUiLayer"):
     assert f'"{key}"' in pl_cpp, f"DX-E/G: {key} missing from Plugin.cpp"
 assert "Allow Tier 4 in Auto (Experimental)" in pl_cpp, "DX-G: Allow Tier 4 in Auto checkbox missing from Plugin.cpp"
 
+# 12.6 windows.h defines near and far away: no member or variable of the code can have those names
+for f in (root / "src/MfgPort").glob("OpticalD3d12*"):
+    code = re.sub(r"//[^\n]*", "", f.read_text(encoding="utf-8"))
+    assert not re.search(r"(?:\.|->|\s)(?:near|far)\s*(?:\{|=|;|\)|,)", code), f"{f.name}: near and far are macros of windows.h"
+
+# 12.7 After a measurement Cleaner UI comes back; the marks of the tiles are waited for; the host says when it missed
+restore = fm_cs[fm_cs.index("void RestoreAllTogglesLocked("):]
+restore = restore[:restore.index("\n}")]
+assert "CleanerUiSuspend(false);" in restore and "SetForceDisableCleanerUiForMeasure(false);" in restore, "DX-G: RestoreAllTogglesLocked must give Cleaner UI back"
+assert "EmitSingleUavBarrier(list, cb, gRt.hudTileStamps.Get());" in od_cpp, "DX-F: barrier on the tiles' stamps after the mask"
+assert "NotifyCleanerUiCommit(" in (root / "src/host/XeFgHost.cpp").read_text(encoding="utf-8"), "DX-F: the host route must count missed frames"
+assert 'SetInt(self, "HudTierModeVersion"' in pl_cpp[pl_cpp.index("kAllKeys[]"):pl_cpp.index("kAllKeys[]") + 3000], \
+    "DX-E: Reset Defaults must write HudTierModeVersion again"
+
 print("W1 + W1b + W1c + M1 + W3 + W1d + ColumnSplat + DX-A..DX-G regression checks passed")
 PY

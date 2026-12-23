@@ -268,6 +268,7 @@ namespace HudTier
 			cleanerUiAutoActive_ = false;
 			cleanerUiMissedStreak_ = 0u;
 			cleanerUiMissedFallback_ = false;
+			cleanerUiMissedUntilMs_ = 0u;
 			cleanerUiPromoteStreak_ = 0u;
 			cleanerUiFalsePosStreak_ = 0u;
 			cleanerUiLockUntilMs_ = 0u;
@@ -287,6 +288,18 @@ namespace HudTier
 		// Advance per-real-pair Tier 4 arbiter state (reset cooldown + 2-pair-per-16 probe cadence).
 		void NotifyCleanerUiRealPair(bool hadReset, uint64_t nowMs) noexcept
 		{
+			// Missed frames can be a loading screen: another try after a while, not off until the game closes
+			if (cleanerUiMissedFallback_)
+			{
+				if (cleanerUiMissedUntilMs_ == 0u)
+					cleanerUiMissedUntilMs_ = nowMs + kCleanerUiLockBaseMs;
+				else if (nowMs >= cleanerUiMissedUntilMs_)
+				{
+					cleanerUiMissedFallback_ = false;
+					cleanerUiMissedStreak_ = 0u;
+					cleanerUiMissedUntilMs_ = 0u;
+				}
+			}
 			if (hadReset)
 			{
 				cleanerUiResetCooldown_ = kCleanerUiResetCooldownFrames;
@@ -1036,6 +1049,7 @@ namespace HudTier
 		bool cleanerUiAutoActive_ = false;
 		uint32_t cleanerUiMissedStreak_ = 0u;
 		bool cleanerUiMissedFallback_ = false;
+		uint64_t cleanerUiMissedUntilMs_ = 0u;
 		uint32_t cleanerUiPromoteStreak_ = 0u;
 		uint32_t cleanerUiFalsePosStreak_ = 0u;
 		uint64_t cleanerUiLockUntilMs_ = 0u;

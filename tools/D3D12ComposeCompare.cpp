@@ -1238,11 +1238,11 @@ struct Views
     ComPtr<ID3D12DescriptorHeap> heap;
     UINT inc = 0, used = 0;
 
-    explicit Views(DeviceCtx& c) : ctx(c)
+    explicit Views(DeviceCtx& c, UINT size = 64) : ctx(c)
     {
         D3D12_DESCRIPTOR_HEAP_DESC d{};
         d.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-        d.NumDescriptors = 64;
+        d.NumDescriptors = size;
         d.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         CheckHr(ctx.device->CreateDescriptorHeap(&d, IID_PPV_ARGS(&heap)), "CreateDescriptorHeap");
         inc = ctx.device->GetDescriptorHandleIncrementSize(d.Type);
@@ -1625,357 +1625,474 @@ Tier4Psos LoadTier4Psos(DeviceCtx& ctx, const fs::path& dir)
     return p;
 }
 
-// Tier 4 Cleaner UI r4 WARP tests:
-// 1. 3-list tile partition (each tile appears exactly once across plain/mask/layer, sum == tx*ty)
-//    across 1920x1080, 1366x768, 1912x1080, and ratio_15 (960x540 from 640x360, jitter 0).
-// 2. Abandoned window: lists headers keep y=0, hudLayer stays untouched.
-// 3. Build 71 #2 state discipline: 2 frames in 2 command lists AND 2 frames in 1 command list, 0 debug errors.
-// Uses OpticalD3d12Policy::PackD3d12HudWarpCbv and PackD3d12ComposeMapCbv directly.
-bool RunTier4CleanerUiTests(DeviceCtx& ctx, const W1dPsos& w1d, const Tier4Psos& t4)
+struct HudCase
 {
-    struct Case { const char* name; uint32_t outW, outH, mvW, mvH; };
-    constexpr Case kCases[] = {
-        { "1080p",    1920, 1080, 960, 540 },
-        { "1366x768", 1366,  768, 683, 384 },
-        { "1912x1080",1912, 1080, 956, 540 },
-        { "ratio_15",  960,  540, 640, 360 },
-    };
-    int errors = 0;
+    const char* name;
+    uint32_t W, H, mW, mH;
+    std::vector<uint8_t> moves; // of each pair
+    bool sharp, twoInOne;       // twoInOne: every other command list has two frames
+};
 
-    auto trans = [](ID3D12GraphicsCommandList* l, ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
-        D3D12_RESOURCE_BARRIER bar{};
-        bar.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        bar.Transition.pResource = r;
-        bar.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-        bar.Transition.StateBefore = a;
-        bar.Transition.StateAfter = b;
-        l->ResourceBarrier(1, &bar);
-    };
-    auto uavBar = [](ID3D12GraphicsCommandList* l, ID3D12Resource* r) {
-        D3D12_RESOURCE_BARRIER bar{};
-        bar.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-        bar.UAV.pResource = r;
-        l->ResourceBarrier(1, &bar);
-    };
+// Cleaner UI over a scene that moves by a known amount with an interface that doesn't: the image in between is known. The same passes
+// run twice, over their lists of tiles as the dll records them and over every tile, and have to leave the same.
+bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs, const Tier4Psos& t4, const HudCase& hc)
+{
+    const uint32_t W = hc.W, H = hc.H, mW = hc.mW, mH = hc.mH, tx = (W + 15u) / 16u, ty = (H + 15u) / 16u, tiles = tx * ty;
+    const uint32_t pairs = static_cast<uint32_t>(hc.moves.size());
+    constexpr float Shift = 12.0f, Time = 0.5f;
+    const auto kArgs = static_cast<D3D12_RESOURCE_STATES>(static_cast<uint32_t>(kRead) | static_cast<uint32_t>(D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT));
 
-    for (const auto& sc : kCases)
-    {
-        const uint32_t W = sc.outW, H = sc.outH;
-        const uint32_t tx = (W + 15u) / 16u, ty = (H + 15u) / 16u;
-        const uint32_t totalTiles = tx * ty;
-        const uint32_t flowW = (W + 3u) / 4u, flowH = (H + 3u) / 4u;
-        const uint64_t listsBytes = OpticalD3d12Policy::HudListsBytes(tx, ty);
-        const uint64_t maskBytes = OpticalD3d12Policy::HudMaskBytes(W, H);
-        const uint64_t wideBytes = OpticalD3d12Policy::HudWideBytes(W, H);
-        const uint64_t waysBytes = OpticalD3d12Policy::HudWaysBytes(tx, ty);
-        const uint64_t layerBytes = OpticalD3d12Policy::HudLayerBytes(W, H);
-
-        // Synthetic frames A/B with static bright HUD box in top-left + shifting background
-        std::vector<uint32_t> imgA(size_t(W) * H), imgB(size_t(W) * H);
-        for (uint32_t y = 0; y < H; ++y)
+    auto scene = [](float x, float y, float* rgb) {
+        rgb[0] = 0.45f + 0.18f * std::sin(x * 0.31f + 0.7f * std::sin(y * 0.11f)) + 0.17f * std::sin(x * 0.083f + y * 0.21f);
+        rgb[1] = 0.45f + 0.18f * std::sin(x * 0.27f + y * 0.09f) + 0.17f * std::cos(x * 0.071f - y * 0.19f);
+        rgb[2] = 0.45f + 0.18f * std::cos(x * 0.23f - y * 0.13f) + 0.17f * std::sin(x * 0.059f + y * 0.15f);
+    };
+    // The interface: a panel with lines, a translucent one, a thin translucent cross and a cyan mark. 0 where there's none
+    const int32_t cx = int32_t(W / 2u), cy = int32_t(H / 2u);
+    auto hud = [&](int32_t x, int32_t y, float* rgb) -> float {
+        if (x >= 24 && x < 88 && y >= 24 && y < 56) { rgb[0] = rgb[1] = rgb[2] = (y / 3) % 2 ? 0.95f : 0.05f; return 1.0f; }
+        if (x >= int32_t(W) - 104 && x < int32_t(W) - 40 && y >= 24 && y < 56) { rgb[0] = rgb[1] = rgb[2] = 0.1f; return 0.5f; }
+        if ((x == cx && std::abs(y - cy) <= 12) || (y == cy && std::abs(x - cx) <= 12)) { rgb[0] = rgb[1] = rgb[2] = 1.0f; return 0.6f; }
+        if (x >= 40 && x < 52 && std::abs(y - int32_t(H) + 40) < 6) { rgb[0] = 0.0f; rgb[1] = rgb[2] = 1.0f; return 1.0f; }
+        return 0.0f;
+    };
+    std::vector<uint8_t> nearHud(size_t(W) * H);
+    for (int32_t y = 0; y < int32_t(H); ++y)
+        for (int32_t x = 0; x < int32_t(W); ++x)
         {
+            float c[3];
+            if (hud(x, y, c) > 0.0f)
+                for (int32_t d = -int32_t(Shift); d <= int32_t(Shift); ++d)
+                    if (x + d >= 0 && x + d < int32_t(W)) nearHud[size_t(y) * W + size_t(x + d)] = 1u;
+        }
+    auto frame = [&](float offset) {
+        std::vector<uint32_t> image(size_t(W) * H);
+        for (uint32_t y = 0; y < H; ++y)
             for (uint32_t x = 0; x < W; ++x)
             {
-                const bool inHud = (x >= 32u && x < 160u && y >= 32u && y < 96u);
-                const uint32_t bgA = ((x * 5u + y * 3u) & 1023u);
-                const uint32_t bgB = (((x + 12u) * 5u + y * 3u) & 1023u);
-                const uint32_t vA = inHud ? 900u : bgA;
-                const uint32_t vB = inHud ? 900u : bgB;
-                imgA[size_t(y) * W + x] = vA | (vA << 10u) | (vA << 20u) | (3u << 30u);
-                imgB[size_t(y) * W + x] = vB | (vB << 10u) | (vB << 20u) | (3u << 30u);
+                float s[3], u[3];
+                scene(float(x) - offset, float(y), s);
+                const float a = hud(int32_t(x), int32_t(y), u);
+                if (a > 0.0f) for (int i = 0; i < 3; ++i) s[i] += (u[i] - s[i]) * a;
+                image[size_t(y) * W + x] = PackRgb10A2(s[0], s[1], s[2], 1.0f);
             }
+        return image;
+    };
+
+    auto makeTex = [&](uint32_t w, uint32_t h, DXGI_FORMAT f, uint32_t bpp, const void* data) {
+        auto t = ctx.CreateTex2D(w, h, f, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+        ctx.UploadTex2D(t.Get(), w, h, bpp, data, kRead);
+        return t;
+    };
+    auto makeBuf = [&](const std::vector<uint32_t>& data, bool write) {
+        auto b = ctx.CreateBuffer(data.size() * 4u, D3D12_HEAP_TYPE_DEFAULT,
+            write ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+        ctx.UploadBuffer(b.Get(), data.data(), data.size() * 4u, write ? kWrite : kRead);
+        return b;
+    };
+    constexpr size_t Guard = 64;
+    auto guarded = [&](uint64_t bytes, uint32_t dirt) {
+        std::vector<uint32_t> d(size_t(bytes / 4u) + Guard, dirt);
+        std::fill(d.end() - Guard, d.end(), kGuardSentinel);
+        return makeBuf(d, true);
+    };
+
+    // Two motions: the scene's, and none
+    std::vector<float> dep(size_t(mW) * mH, 0.5f), noise(32u * 32u, 0.5f);
+    ComPtr<ID3D12Resource> tMv[2], bStock[2], bCols[2];
+    for (int m = 0; m < 2; ++m)
+    {
+        std::vector<float> mv(size_t(mW) * mH * 2u);
+        if (m) for (size_t i = 0; i < mv.size(); i += 2u) mv[i] = -Shift * float(mW) / float(W);
+        std::vector<uint32_t> stock, cols;
+        CpuSplat(mW, mH, mv, dep, 1.0f - Time, 1.0f - Time, false, stock, cols);
+        tMv[m] = makeTex(mW, mH, DXGI_FORMAT_R32G32_FLOAT, 8, mv.data());
+        bStock[m] = makeBuf(stock, false);
+        bCols[m] = makeBuf(cols, true);
+    }
+    std::vector<ComPtr<ID3D12Resource>> tFrame;
+    std::vector<float> offsets{ 0.0f };
+    for (uint32_t p = 0; p < pairs; ++p) offsets.push_back(offsets.back() + (hc.moves[p] ? Shift : 0.0f));
+    for (uint32_t i = 0; i <= pairs; ++i)
+        tFrame.push_back(i && offsets[i] == offsets[i - 1u] ? tFrame.back() : makeTex(W, H, DXGI_FORMAT_R10G10B10A2_UNORM, 4, frame(offsets[i]).data()));
+    auto tDep = makeTex(mW, mH, DXGI_FORMAT_R32_FLOAT, 4, dep.data()), tNoise = makeTex(32, 32, DXGI_FORMAT_R32_FLOAT, 4, noise.data());
+    auto tNet = makeTex(W / 2u, H / 2u, DXGI_FORMAT_R32G32B32A32_UINT, 16, std::vector<uint32_t>(size_t(W / 2u) * (H / 2u) * 4u).data());
+    // As in RunSharpMotionTests: the warps along the motion vectors, half of each frame
+    std::vector<uint32_t> bias(20u);
+    for (uint32_t i = 0; i < 4u; ++i) bias[4u + i] = bias[16u + i] = FloatBits(10.0f);
+    const uint32_t fW = W / 8u, fH = H / 8u;
+    auto bFlow = makeBuf(std::vector<uint32_t>(size_t(fW + 1u) * (fH + 1u) * 2u + 16u), false), dummy = makeBuf(std::vector<uint32_t>(64u), true);
+    auto dummyRead = makeBuf(std::vector<uint32_t>(64u), false);
+    auto b18 = makeBuf(std::vector<uint32_t>(80u), false), b19 = makeBuf(std::vector<uint32_t>(20u), false), b20 = makeBuf(bias, false);
+    auto map0 = guarded(OpticalD3d12Policy::OpticalMap0Bytes(mW, mH), 0u), map1 = guarded(OpticalD3d12Policy::OpticalMap1Bytes(mW, mH), 0u);
+
+    // What Cleaner UI keeps: [0] by lists, [1] over every tile. New buffers of the dll are zeroes; what is only read after a first pair
+    // has written it isn't left at that
+    struct Kept { ComPtr<ID3D12Resource> lists, asMask, stamps, stats, mask[2], wide[2], ways[2], layer[2], out; } kept[2];
+    const uint64_t listsBytes = OpticalD3d12Policy::HudListsBytes(tx, ty);
+    for (auto& k : kept)
+    {
+        k.lists = guarded(listsBytes, 0u);
+        k.asMask = guarded(listsBytes, 0u);
+        k.stamps = guarded(OpticalD3d12Policy::HudWaysBytes(tx, ty), 0u);
+        k.stats = guarded(256, 0xA5A5A5A5u);
+        for (int i = 0; i < 2; ++i)
+        {
+            k.mask[i] = guarded(OpticalD3d12Policy::HudMaskBytes(W, H), 0xFFFFFFFFu);
+            k.wide[i] = guarded(OpticalD3d12Policy::HudWideBytes(W, H), 0xFFFFFFFFu);
+            k.ways[i] = guarded(OpticalD3d12Policy::HudWaysBytes(tx, ty), 0xFFFFFFFFu);
+            k.layer[i] = guarded(OpticalD3d12Policy::HudLayerBytes(W, H), 0x7E007E00u); // NaN
         }
-        auto makeTex = [&](const void* data, uint32_t tw, uint32_t th, DXGI_FORMAT fmt, uint32_t bpp) {
-            auto t = ctx.CreateTex2D(tw, th, fmt, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
-            ctx.UploadTex2D(t.Get(), tw, th, bpp, data, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            return t;
+        k.out = ctx.CreateTex2D(W, H, DXGI_FORMAT_R10G10B10A2_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, kWrite);
+    }
+    auto plainOut = ctx.CreateTex2D(W, H, DXGI_FORMAT_R10G10B10A2_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, kWrite);
+    // Every tile in the list of the layer: its header, then the tiles
+    std::vector<uint32_t> all{ 64u, (tiles + 63u) / 64u, 1u, tiles };
+    for (uint32_t i = 0; i < tiles; ++i) all.push_back(i % tx | (i / tx) << 16u);
+    auto bAll = makeBuf(all, false);
+
+    uint32_t w[51]{}, c[18]{};
+    w[2] = W; w[3] = H; w[6] = W; w[7] = H; w[8] = W; w[9] = H;
+    w[10] = FloatBits(1.0f / float(W)); w[11] = FloatBits(1.0f / float(H));
+    w[12] = w[16] = mW; w[13] = w[17] = mH;
+    w[20] = w[21] = FloatBits(1.0f - Time);
+    w[26] = FloatBits(float(W) / float(mW)); w[27] = FloatBits(float(H) / float(mH));
+    w[28] = W / 2u; w[29] = H / 2u; w[30] = W / 2u; w[31] = H / 2u;
+    w[36] = fW; w[37] = fH; w[38] = W; w[39] = H;
+    w[42] = w[44] = FloatBits(1.0f / float(W)); w[43] = w[45] = FloatBits(1.0f / float(H));
+    w[46] = fW; w[47] = FloatBits(4.0f); w[50] = FloatBits(Time);
+    c[12] = W; c[13] = H;
+    auto upload = ctx.CreateBuffer(1024u + 256u * pairs, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+    uint8_t* up = nullptr;
+    CheckHr(upload->Map(0, nullptr, reinterpret_cast<void**>(&up)), "MapUpload");
+    const D3D12_GPU_VIRTUAL_ADDRESS upVa = upload->GetGPUVirtualAddress();
+    uint32_t cb[64]{};
+    OpticalD3d12Policy::PackD3d12MotionMapCbv(w, cb);
+    std::memcpy(up, cb, 256);
+    OpticalD3d12Policy::PackD3d12ComposeMapCbv(c, w, cb);
+    std::memcpy(up + 256, cb, 256);
+    // mask, grow, near, tiles as OnDispatch counts them
+    const uint32_t wideW = (W + 3u) / 4u, wideH = (H + 3u) / 4u;
+    const D3D12_DISPATCH_ARGUMENTS args[8] = { { tx, ty, 1 }, { (wideW + 7u) / 8u, (wideH + 7u) / 8u, 1 }, { (tx + 7u) / 8u, (ty + 7u) / 8u, 1 },
+        { (tx + 7u) / 8u, (ty + 7u) / 8u, 1 }, {}, {}, {}, {} }; // and of a window that is given up
+    std::memcpy(up + 512, args, sizeof(args));
+    uint32_t stamp = 0;
+    for (uint32_t p = 0; p < pairs; ++p)
+    {
+        stamp = OpticalD3d12Policy::NextHudStamp(stamp);
+        OpticalD3d12Policy::PackD3d12HudWarpCbv(w, stamp | (OpticalD3d12Policy::HudHistoryValid(p + 1u, p, true, true) ? 256u : 0u), true, cb);
+        std::memcpy(up + 1024u + 256u * p, cb, 256);
+    }
+
+    Views views(ctx, 64u + pairs);
+    const UINT vNet = views.Tex(tNet.Get());
+    for (int i = 0; i < 4; ++i) views.Tex(tFrame[0].Get()); // t1..t4, the stored warps, not read
+    const UINT v18 = views.Buffer(b18.Get(), 320, 16);
+    views.Buffer(b19.Get(), 80, 16);
+    views.Buffer(b20.Get(), 80, 16);
+    const UINT vOut = views.Out(kept[0].out.Get());
+    views.Out(kept[1].out.Get());
+    views.Out(plainOut.Get());
+    const UINT vMv = views.Tex(tMv[0].Get());
+    views.Tex(tMv[1].Get());
+    const UINT vDep = views.Tex(tDep.Get());
+    UINT vFlow[2];
+    for (int m = 0; m < 2; ++m)
+    {
+        vFlow[m] = views.Buffer(bFlow.Get(), size_t(fW) * fH * 8u, 0);
+        views.Buffer(bStock[m].Get(), size_t(mW) * mH * 8u, 0);
+        D3D12_UNORDERED_ACCESS_VIEW_DESC ud{};
+        ud.Format = DXGI_FORMAT_R32_TYPELESS;
+        ud.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+        ud.Buffer.NumElements = 64;
+        ud.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+        ctx.device->CreateUnorderedAccessView(dummy.Get(), nullptr, &ud, views.Next());
+    }
+    const UINT vNoise = views.Tex(tNoise.Get());
+    const UINT vFrame = views.used;
+    for (auto& t : tFrame) views.Tex(t.Get());
+
+    auto* list = ctx.list.Get();
+    auto uav = [&](std::initializer_list<ID3D12Resource*> rs) {
+        std::vector<D3D12_RESOURCE_BARRIER> b(rs.size());
+        size_t n = 0;
+        for (auto* r : rs) { b[n].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; b[n++].UAV.pResource = r; }
+        list->ResourceBarrier(static_cast<UINT>(n), b.data());
+    };
+    auto to = [&](ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
+        D3D12_RESOURCE_BARRIER t{};
+        t.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        t.Transition = { r, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, a, b };
+        list->ResourceBarrier(1, &t);
+    };
+    auto va = [](const ComPtr<ID3D12Resource>& r) { return r->GetGPUVirtualAddress(); };
+    uint32_t gx = 0, gy = 0, qx = 0, qy = 0;
+    VulkanPolicy::OpticalMotionMapGroups(mW, mH, gx, gy);
+    VulkanPolicy::OpticalComposeQuadGroups((W + 7u) / 8u, (H + 7u) / 8u, qx, qy);
+
+    auto recordPasses = [&](Kept& k, uint32_t p, bool everyTile, bool givenUp) {
+        const int m = hc.moves[p] ? 1 : 0, now = int(p & 1u), last = now ^ 1;
+        const UINT64 count = 512u + (givenUp ? 48u : 0u);
+        auto pass = [&](const ComPtr<ID3D12PipelineState>& pso, UINT i) {
+            list->SetPipelineState(pso.Get());
+            list->ExecuteIndirect(ctx.dispatchSig.Get(), 1, upload.Get(), count + i * 12u, nullptr, 0);
         };
-        auto makeBuf = [&](const void* data, uint64_t bytes, bool uav, D3D12_RESOURCE_STATES afterState) {
-            auto b = ctx.CreateBuffer(bytes, D3D12_HEAP_TYPE_DEFAULT,
-                uav ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
-            ctx.UploadBuffer(b.Get(), data, bytes, afterState);
-            return b;
+        list->SetComputeRootSignature(t4.resetRs.Get());
+        list->SetComputeRootUnorderedAccessView(0, va(k.lists));
+        list->SetComputeRootUnorderedAccessView(1, va(k.stats));
+        list->SetPipelineState(t4.resetLists.Get());
+        list->Dispatch(1, 1, 1);
+        uav({ k.lists.Get(), k.stats.Get() });
+        list->SetComputeRootSignature(t4.warpRs.Get());
+        list->SetComputeRootDescriptorTable(0, views.At(vFlow[m]));
+        list->SetComputeRootDescriptorTable(1, views.At(vFrame + p));
+        list->SetComputeRootDescriptorTable(2, views.At(vFrame + p + 1u));
+        list->SetComputeRootDescriptorTable(3, views.At(vMv + UINT(m)));
+        list->SetComputeRootDescriptorTable(4, views.At(vDep));
+        list->SetComputeRootConstantBufferView(6, upVa + 1024u + 256u * p);
+        const ComPtr<ID3D12Resource>* roots[14] = { &map0, &map1, &bCols[m], &k.mask[last], &k.mask[now], &k.stamps, &k.lists, &k.stats,
+            &k.wide[last], &k.wide[now], &k.ways[last], &k.ways[now], &k.layer[last], &k.layer[now] };
+        for (UINT i = 0; i < 14; ++i) list->SetComputeRootUnorderedAccessView(7 + i, va(*roots[i]));
+        list->SetComputeRootShaderResourceView(21, va(dummyRead));
+        auto readLists = [&](D3D12_RESOURCE_STATES from) {
+            to(k.lists.Get(), from, kArgs);
+            list->SetComputeRootUnorderedAccessView(13, va(dummy));
+            list->SetComputeRootShaderResourceView(21, va(k.lists));
         };
-
-        auto texA = makeTex(imgA.data(), W, H, DXGI_FORMAT_R10G10B10A2_UNORM, 4);
-        auto texB = makeTex(imgB.data(), W, H, DXGI_FORMAT_R10G10B10A2_UNORM, 4);
-        std::vector<uint32_t> zeroNet(size_t(W) * H * 2u, 0u);
-        auto texNet = makeTex(zeroNet.data(), W, H, DXGI_FORMAT_R16G16B16A16_FLOAT, 8);
-        auto texOut = ctx.CreateTex2D(W, H, DXGI_FORMAT_R10G10B10A2_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        std::vector<float> mvData(size_t(sc.mvW) * sc.mvH * 2u, 6.0f);
-        auto texMv = makeTex(mvData.data(), sc.mvW, sc.mvH, DXGI_FORMAT_R32G32_FLOAT, 8);
-        std::vector<float> depData(size_t(sc.mvW) * sc.mvH, 0.5f);
-        auto texDep = makeTex(depData.data(), sc.mvW, sc.mvH, DXGI_FORMAT_R32_FLOAT, 4);
-        std::vector<uint32_t> noiseData(64u * 64u, 0u);
-        auto texNoise = makeTex(noiseData.data(), 64, 64, DXGI_FORMAT_R8G8B8A8_UNORM, 4);
-        std::vector<uint32_t> flowData(size_t(flowW) * flowH * 2u, 0u);
-        auto bufFlow = makeBuf(flowData.data(), flowData.size() * 4u, false, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        std::vector<uint32_t> splatData(size_t(sc.mvW) * sc.mvH * 2u, 0u);
-        auto bufSplat = makeBuf(splatData.data(), splatData.size() * 4u, false, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-
-        uint32_t mapStride = 0, mapRows = 0;
-        VulkanPolicy::OpticalMotionMapDims(sc.mvW, sc.mvH, mapStride, mapRows);
-        const uint64_t mapBytes = uint64_t(mapStride) * mapRows * 4u;
-        auto map0 = ctx.CreateBuffer(mapBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        auto map1 = ctx.CreateBuffer(mapBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        auto dummyUav = ctx.CreateBuffer(256, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        auto dummySrv = ctx.CreateBuffer(256, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-
-        // Dirty-initialize HUD buffers (r3 #5 & r4 #3)
-        std::vector<uint32_t> dirtyLists(size_t(listsBytes / 4u), 0xA5A5A5A5u);
-        auto hudLists = makeBuf(dirtyLists.data(), listsBytes, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        auto hudMask0 = ctx.CreateBuffer(maskBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        auto hudMask1 = ctx.CreateBuffer(maskBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        auto hudStamps = ctx.CreateBuffer(256, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        auto hudStats = ctx.CreateBuffer(256, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        auto hudWide0 = ctx.CreateBuffer(wideBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        auto hudWide1 = ctx.CreateBuffer(wideBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        auto hudWays0 = ctx.CreateBuffer(waysBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        auto hudWays1 = ctx.CreateBuffer(waysBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        std::vector<uint32_t> sentinelLayer(size_t(layerBytes / 4u), 0xA5A5A5A5u);
-        auto hudLayer0 = makeBuf(sentinelLayer.data(), layerBytes, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        auto hudLayer1 = makeBuf(sentinelLayer.data(), layerBytes, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        std::vector<uint32_t> zeros(64u, 0u);
-        auto zeroBuf = makeBuf(zeros.data(), 256, false, D3D12_RESOURCE_STATE_COPY_SOURCE);
-
-        uint32_t w[51]{};
-        w[4] = flowW; w[5] = flowH; w[6] = flowW;
-        w[12] = sc.mvW; w[13] = sc.mvH;
-        w[16] = sc.mvW; w[17] = sc.mvH;
-        w[20] = FloatBits(1.0f / float(W)); w[21] = FloatBits(1.0f / float(H));
-        w[22] = FloatBits(0.5f); w[23] = FloatBits(0.5f);
-        w[24] = FloatBits(float(W)); w[25] = FloatBits(float(H));
-        w[26] = FloatBits(1.0f / float(W)); w[27] = FloatBits(1.0f / float(H));
-        w[28] = FloatBits(float(sc.mvW)); w[29] = FloatBits(float(sc.mvH));
-        w[30] = FloatBits(1.0f); w[31] = FloatBits(1.0f);
-        w[32] = FloatBits(1.0f); w[33] = FloatBits(1.0f);
-        w[36] = 0u; w[37] = 0u; w[38] = W; w[39] = H;
-        w[46] = FloatBits(0.5f);
-
-        uint32_t c[18]{};
-        c[12] = W; c[13] = H; c[15] = 0u;
-
-        auto cbUpload = ctx.CreateBuffer(1024, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
-        uint8_t* cbPtr = nullptr;
-        CheckHr(cbUpload->Map(0, nullptr, reinterpret_cast<void**>(&cbPtr)), "MapCb");
-        uint32_t cbMotion[64]{}, cbHud[64]{}, cbComp[64]{};
-        OpticalD3d12Policy::PackD3d12MotionMapCbv(w, cbMotion);
-        OpticalD3d12Policy::PackD3d12HudWarpCbv(w, 1u, true, cbHud);
-        OpticalD3d12Policy::PackD3d12ComposeMapCbv(c, w, cbComp);
-        std::memcpy(cbPtr + 0, cbMotion, 256);
-        std::memcpy(cbPtr + 256, cbHud, 256);
-        std::memcpy(cbPtr + 512, cbComp, 256);
-        // Zero indirect args for abandoned-window check at offset 768
-        D3D12_DISPATCH_ARGUMENTS zeroArgs{ 0u, 0u, 0u };
-        std::memcpy(cbPtr + 768, &zeroArgs, sizeof(zeroArgs));
-
-        Views views(ctx);
-        const UINT vFlow = views.Buffer(bufFlow.Get(), flowData.size() * 4u, 0u);
-        (void)views.Buffer(bufSplat.Get(), splatData.size() * 4u, 0u);
-        for (int i = 0; i < 5; ++i) views.Out(texOut.Get());
-        const UINT vA = views.Tex(texA.Get());
-        const UINT vB = views.Tex(texB.Get());
-        const UINT vMv = views.Tex(texMv.Get());
-        const UINT vDep = views.Tex(texDep.Get());
-        for (int i = 0; i < 4; ++i) views.Tex(texNoise.Get());
-        const UINT vNoise = views.Tex(texNoise.Get());
-        const UINT vNet = views.Tex(texNet.Get());
-        for (int i = 0; i < 4; ++i) views.Tex(texA.Get());
-        const UINT vOut = views.Out(texOut.Get());
-
-        auto recordOneFrame = [&](ID3D12GraphicsCommandList* l, bool abandoned, uint32_t parity) {
-            ID3D12DescriptorHeap* heaps[] = { views.heap.Get() };
-            l->SetDescriptorHeaps(1, heaps);
-
-            // ResetLists (direct Dispatch 1,1,1)
-            l->SetComputeRootSignature(t4.resetRs.Get());
-            l->SetComputeRootUnorderedAccessView(0, hudLists->GetGPUVirtualAddress());
-            l->SetPipelineState(t4.resetLists.Get());
-            l->Dispatch(1, 1, 1);
-
-            // MotionMap
-            l->SetComputeRootSignature(w1d.warpRs.Get());
-            l->SetComputeRootDescriptorTable(0, views.At(vFlow));
-            l->SetComputeRootDescriptorTable(1, views.At(vA));
-            l->SetComputeRootDescriptorTable(2, views.At(vB));
-            l->SetComputeRootDescriptorTable(3, views.At(vMv));
-            l->SetComputeRootDescriptorTable(4, views.At(vDep));
-            l->SetComputeRootDescriptorTable(5, views.At(vNoise - 4u));
-            l->SetComputeRootConstantBufferView(6, cbUpload->GetGPUVirtualAddress() + 0);
-            l->SetComputeRootUnorderedAccessView(7, map0->GetGPUVirtualAddress());
-            l->SetComputeRootUnorderedAccessView(8, map1->GetGPUVirtualAddress());
-            l->SetPipelineState(w1d.motionMap.Get());
-            l->Dispatch((sc.mvW + 7u) / 8u, (sc.mvH + 7u) / 8u, 1);
-
-            uavBar(l, map0.Get());
-            uavBar(l, map1.Get());
-            uavBar(l, hudLists.Get());
-
-            auto* maskPrev = parity ? hudMask0.Get() : hudMask1.Get();
-            auto* maskCurr = parity ? hudMask1.Get() : hudMask0.Get();
-            auto* widePrev = parity ? hudWide0.Get() : hudWide1.Get();
-            auto* wideCurr = parity ? hudWide1.Get() : hudWide0.Get();
-            auto* waysPrev = parity ? hudWays0.Get() : hudWays1.Get();
-            auto* waysCurr = parity ? hudWays1.Get() : hudWays0.Get();
-            auto* layerPrev = parity ? hudLayer0.Get() : hudLayer1.Get();
-            auto* layerCurr = parity ? hudLayer1.Get() : hudLayer0.Get();
-
-            l->SetComputeRootSignature(t4.warpRs.Get());
-            l->SetComputeRootDescriptorTable(0, views.At(vFlow));
-            l->SetComputeRootDescriptorTable(1, views.At(vA));
-            l->SetComputeRootDescriptorTable(2, views.At(vB));
-            l->SetComputeRootDescriptorTable(3, views.At(vMv));
-            l->SetComputeRootDescriptorTable(4, views.At(vDep));
-            l->SetComputeRootDescriptorTable(5, views.At(vNoise - 4u));
-            l->SetComputeRootConstantBufferView(6, cbUpload->GetGPUVirtualAddress() + 256);
-            l->SetComputeRootUnorderedAccessView(7, map0->GetGPUVirtualAddress());
-            l->SetComputeRootUnorderedAccessView(8, map1->GetGPUVirtualAddress());
-            l->SetComputeRootUnorderedAccessView(9, dummyUav->GetGPUVirtualAddress());
-            l->SetComputeRootUnorderedAccessView(10, maskPrev->GetGPUVirtualAddress());
-            l->SetComputeRootUnorderedAccessView(11, maskCurr->GetGPUVirtualAddress());
-            l->SetComputeRootUnorderedAccessView(12, hudStamps->GetGPUVirtualAddress());
-            l->SetComputeRootUnorderedAccessView(13, hudLists->GetGPUVirtualAddress());
-            l->SetComputeRootUnorderedAccessView(14, hudStats->GetGPUVirtualAddress());
-            l->SetComputeRootUnorderedAccessView(15, widePrev->GetGPUVirtualAddress());
-            l->SetComputeRootUnorderedAccessView(16, wideCurr->GetGPUVirtualAddress());
-            l->SetComputeRootUnorderedAccessView(17, waysPrev->GetGPUVirtualAddress());
-            l->SetComputeRootUnorderedAccessView(18, waysCurr->GetGPUVirtualAddress());
-            l->SetComputeRootUnorderedAccessView(19, layerPrev->GetGPUVirtualAddress());
-            l->SetComputeRootUnorderedAccessView(20, layerCurr->GetGPUVirtualAddress());
-            l->SetComputeRootShaderResourceView(21, dummySrv->GetGPUVirtualAddress());
-
-            l->SetPipelineState(t4.mask.Get());
-            if (abandoned) l->ExecuteIndirect(ctx.dispatchSig.Get(), 1, cbUpload.Get(), 768, nullptr, 0);
-            else l->Dispatch(tx, ty, 1);
-
-            uavBar(l, maskCurr);
-            trans(l, hudLists.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
-            l->SetComputeRootUnorderedAccessView(13, dummyUav->GetGPUVirtualAddress());
-            l->SetComputeRootShaderResourceView(21, hudLists->GetGPUVirtualAddress());
-            l->SetPipelineState(t4.grow.Get());
-            const uint32_t wideW = (W + 3u) / 4u, wideH = (H + 3u) / 4u;
-            if (abandoned) l->ExecuteIndirect(ctx.dispatchSig.Get(), 1, cbUpload.Get(), 768, nullptr, 0);
-            else l->Dispatch((wideW + 7u) / 8u, (wideH + 7u) / 8u, 1);
-
-            uavBar(l, wideCurr);
-            trans(l, hudLists.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            l->SetComputeRootUnorderedAccessView(13, hudLists->GetGPUVirtualAddress());
-            l->SetComputeRootShaderResourceView(21, dummySrv->GetGPUVirtualAddress());
-            l->SetPipelineState(t4.nearPso.Get());
-            if (abandoned) l->ExecuteIndirect(ctx.dispatchSig.Get(), 1, cbUpload.Get(), 768, nullptr, 0);
-            else l->Dispatch((tx + 7u) / 8u, (ty + 7u) / 8u, 1);
-
-            uavBar(l, waysCurr);
-            trans(l, hudLists.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
-            l->SetComputeRootUnorderedAccessView(13, dummyUav->GetGPUVirtualAddress());
-            l->SetComputeRootShaderResourceView(21, hudLists->GetGPUVirtualAddress());
-            l->SetPipelineState(t4.layer.Get());
-            l->ExecuteIndirect(ctx.dispatchSig.Get(), 1, hudLists.Get(), 48, nullptr, 0);
-
-            uavBar(l, layerCurr);
-            uavBar(l, waysCurr);
-            trans(l, hudLists.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            l->SetComputeRootUnorderedAccessView(13, hudLists->GetGPUVirtualAddress());
-            l->SetComputeRootShaderResourceView(21, dummySrv->GetGPUVirtualAddress());
-
-            trans(l, hudStats.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
-            l->CopyBufferRegion(hudStats.Get(), 0, zeroBuf.Get(), 0, 20);
-            trans(l, hudStats.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-
-            l->SetPipelineState(t4.tilesStats.Get());
-            if (abandoned) l->ExecuteIndirect(ctx.dispatchSig.Get(), 1, cbUpload.Get(), 768, nullptr, 0);
-            else l->Dispatch((tx + 7u) / 8u, (ty + 7u) / 8u, 1);
-
-            if (!abandoned)
-            {
-                uavBar(l, hudLists.Get());
-                trans(l, hudLists.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
-                l->SetComputeRootSignature(t4.composeRs.Get());
-                const UINT at[13] = { vNet, vA, vOut, vA, vA, vA, vA, vB, vFlow, vA, vB, vMv, vNoise - 4u };
-                for (UINT t = 0; t < 13; ++t) l->SetComputeRootDescriptorTable(t, views.At(at[t]));
-                l->SetComputeRootConstantBufferView(13, cbUpload->GetGPUVirtualAddress() + 512);
-                l->SetComputeRootUnorderedAccessView(14, map0->GetGPUVirtualAddress());
-                l->SetComputeRootUnorderedAccessView(15, map1->GetGPUVirtualAddress());
-                l->SetComputeRootUnorderedAccessView(16, dummyUav->GetGPUVirtualAddress());
-                l->SetComputeRootUnorderedAccessView(17, maskCurr->GetGPUVirtualAddress());
-                l->SetComputeRootUnorderedAccessView(18, dummyUav->GetGPUVirtualAddress());
-                l->SetComputeRootUnorderedAccessView(19, wideCurr->GetGPUVirtualAddress());
-                l->SetComputeRootUnorderedAccessView(20, layerPrev->GetGPUVirtualAddress());
-                l->SetComputeRootUnorderedAccessView(21, layerCurr->GetGPUVirtualAddress());
-                l->SetComputeRootShaderResourceView(22, hudLists->GetGPUVirtualAddress());
-                l->SetPipelineState(t4.compList.Get());
-                l->ExecuteIndirect(ctx.dispatchSig.Get(), 1, hudLists.Get(), 0, nullptr, 0);
-                l->SetPipelineState(t4.compHud.Get());
-                l->ExecuteIndirect(ctx.dispatchSig.Get(), 1, hudLists.Get(), 16, nullptr, 0);
-                l->SetPipelineState(t4.compLayer.Get());
-                l->ExecuteIndirect(ctx.dispatchSig.Get(), 1, hudLists.Get(), 32, nullptr, 0);
-                trans(l, hudLists.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            }
+        auto writeLists = [&] {
+            to(k.lists.Get(), kArgs, kWrite);
+            list->SetComputeRootUnorderedAccessView(13, va(k.lists));
+            list->SetComputeRootShaderResourceView(21, va(dummyRead));
         };
+        pass(t4.mask, 0);
+        uav({ k.mask[now].Get(), k.stamps.Get() });
+        readLists(kWrite);
+        pass(t4.grow, 1);
+        uav({ k.wide[now].Get() });
+        writeLists();
+        pass(t4.nearPso, 2);
+        uav({ k.ways[now].Get() });
+        if (everyTile)
+        {
+            to(k.lists.Get(), kWrite, D3D12_RESOURCE_STATE_COPY_DEST);
+            list->CopyBufferRegion(k.lists.Get(), 48, bAll.Get(), 0, 16);
+            list->CopyBufferRegion(k.lists.Get(), 64u + UINT64(tiles) * 12u, bAll.Get(), 16, UINT64(tiles) * 4u);
+            readLists(D3D12_RESOURCE_STATE_COPY_DEST);
+        }
+        else
+            readLists(kWrite);
+        list->SetPipelineState(t4.layer.Get());
+        list->ExecuteIndirect(ctx.dispatchSig.Get(), 1, k.lists.Get(), 48, nullptr, 0);
+        uav({ k.layer[now].Get(), k.ways[now].Get() });
+        writeLists();
+        pass(t4.tilesStats, 3);
+    };
+    auto recordCompose = [&](Kept& k, UINT output, uint32_t p, bool everyTile) {
+        const int m = hc.moves[p] ? 1 : 0, now = int(p & 1u), last = now ^ 1;
+        uav({ k.mask[now].Get(), k.wide[now].Get(), k.layer[now].Get() });
+        if (everyTile)
+        {
+            // The tiles without interface, as a list of the ones with it
+            to(k.lists.Get(), kWrite, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            to(k.asMask.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+            list->CopyBufferRegion(k.asMask.Get(), 16, k.lists.Get(), 0, 16);
+            list->CopyBufferRegion(k.asMask.Get(), 64u + UINT64(tiles) * 4u, k.lists.Get(), 64, UINT64(tiles) * 4u);
+            to(k.asMask.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kArgs);
+            to(k.lists.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, kArgs);
+        }
+        else
+            to(k.lists.Get(), kWrite, kArgs);
+        list->SetComputeRootSignature(t4.composeRs.Get());
+        const UINT a = vFrame + p, b = a + 1u, at[13] = { vNet, v18, vOut + output, vNet, vNet, vNet, a, b, vFlow[m], a, b, vMv + UINT(m), vNoise - 4u };
+        for (UINT t = 0; t < 13; ++t) list->SetComputeRootDescriptorTable(t, views.At(at[t]));
+        list->SetComputeRootConstantBufferView(13, upVa + 256);
+        const ComPtr<ID3D12Resource>* roots[8] = { &map0, &map1, &bCols[m], &k.mask[now], &dummy, &k.wide[now], &k.layer[last], &k.layer[now] };
+        for (UINT i = 0; i < 8; ++i) list->SetComputeRootUnorderedAccessView(14 + i, va(*roots[i]));
+        auto draw = [&](const ComPtr<ID3D12PipelineState>& pso, const ComPtr<ID3D12Resource>& lists, UINT64 header) {
+            list->SetComputeRootShaderResourceView(22, va(lists));
+            list->SetPipelineState(pso.Get());
+            list->ExecuteIndirect(ctx.dispatchSig.Get(), 1, lists.Get(), header, nullptr, 0);
+        };
+        const auto& masked = hc.sharp ? t4.sharpHud : t4.compHud;
+        if (everyTile) draw(masked, k.asMask, 16);
+        else draw(hc.sharp ? t4.sharpList : t4.compList, k.lists, 0);
+        draw(masked, k.lists, 16);
+        draw(t4.compLayer, k.lists, 32);
+        to(k.lists.Get(), kArgs, kWrite);
+        if (everyTile) to(k.asMask.Get(), kArgs, D3D12_RESOURCE_STATE_COMMON);
+    };
+    auto recordMap = [&](uint32_t p) {
+        const int m = hc.moves[p] ? 1 : 0;
+        uav({ map0.Get(), map1.Get() });
+        list->SetComputeRootSignature(cs.warp2Rs.Get());
+        list->SetComputeRootDescriptorTable(0, views.At(vFlow[m]));
+        list->SetComputeRootDescriptorTable(3, views.At(vMv + UINT(m)));
+        list->SetComputeRootDescriptorTable(4, views.At(vDep));
+        list->SetComputeRootConstantBufferView(6, upVa);
+        list->SetComputeRootUnorderedAccessView(7, va(map0));
+        list->SetComputeRootUnorderedAccessView(8, va(map1));
+        list->SetComputeRootUnorderedAccessView(9, va(bCols[m]));
+        for (UINT u = 10; u <= 20; ++u) list->SetComputeRootUnorderedAccessView(u, va(dummy));
+        list->SetPipelineState(cs.motionMapCols.Get());
+        list->Dispatch(gx, gy, 1);
+        uav({ map0.Get(), map1.Get() });
+    };
+    auto recordPlain = [&](uint32_t p) {
+        const int m = hc.moves[p] ? 1 : 0;
+        const UINT a = vFrame + p, b = a + 1u, at[13] = { vNet, v18, vOut + 2u, vNet, vNet, vNet, a, b, vFlow[m], a, b, vMv + UINT(m), vNoise - 4u };
+        list->SetComputeRootSignature(cs.compose2Rs.Get());
+        for (UINT t = 0; t < 13; ++t) list->SetComputeRootDescriptorTable(t, views.At(at[t]));
+        list->SetComputeRootConstantBufferView(13, upVa + 256);
+        list->SetComputeRootUnorderedAccessView(14, va(map0));
+        list->SetComputeRootUnorderedAccessView(15, va(map1));
+        list->SetComputeRootUnorderedAccessView(16, va(bCols[m]));
+        for (UINT u = 17; u <= 21; ++u) list->SetComputeRootUnorderedAccessView(u, va(dummy));
+        if (!hc.sharp)
+        {
+            list->SetComputeRootSignature(w1d.composeRs.Get());
+            for (UINT t = 0; t < 13; ++t) list->SetComputeRootDescriptorTable(t, views.At(at[t]));
+            list->SetComputeRootConstantBufferView(13, upVa + 256);
+            list->SetComputeRootUnorderedAccessView(14, va(map0));
+            list->SetComputeRootUnorderedAccessView(15, va(map1));
+        }
+        list->SetPipelineState(hc.sharp ? cs.sharpQuads.Get() : w1d.composeQuads.Get());
+        list->Dispatch(qx, qy, 1);
+    };
 
-        // 1. Abandoned window test (only on first case to save time)
-        if (sc.outW == 1920u)
+    uint64_t debug = 0, badTiles = 0, ways = 0, lists2 = 0, better = 0, worse = 0, stillWrong = 0;
+    double most[3] = { 0.0, 0.0, 0.0 }; // tiles of a moving pair, in %: by the mask, by the layer, and of what goes through the layer's pass
+    double hudOff = 0.0, hudOn = 0.0;
+    uint64_t hudCount = 0;
+    Diff routes{};
+    bool firstAll = true;
+    for (uint32_t p = 0; p < pairs; ++p)
+    {
+        const bool open = !(hc.twoInOne && (p & 1u));
+        const bool submit = !(hc.twoInOne && !(p & 1u) && p + 1u < pairs);
+        if (open)
         {
             ctx.ResetList();
-            recordOneFrame(ctx.list.Get(), /*abandoned=*/true, 0u);
-            ctx.SubmitAndWait();
-            const auto lWords = AsWords(ctx.ReadbackBuffer(hudLists.Get(), 64u, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
-            const auto layerWords = AsWords(ctx.ReadbackBuffer(hudLayer0.Get(), 256u, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
-            bool abOk = (lWords[1] == 0u && lWords[5] == 0u && lWords[9] == 0u && lWords[13] == 0u);
-            for (uint32_t v : layerWords) if (v != 0xA5A5A5A5u) abOk = false;
-            const uint64_t dbgAb = DrainDebugErrors(ctx.infoQueue.Get());
-            abOk = abOk && (dbgAb == 0u);
-            errors += !abOk;
-            std::printf("tier4 abandoned : headers_y=(%u,%u,%u,%u) layer_untouched=%d debug=%llu | %s\n",
-                lWords[1], lWords[5], lWords[9], lWords[13], abOk ? 1 : 0, static_cast<unsigned long long>(dbgAb), abOk ? "OK" : "FAIL");
+            ID3D12DescriptorHeap* heaps[] = { views.heap.Get() };
+            list->SetDescriptorHeaps(1, heaps);
         }
-
-        // 2. Two frames in TWO command lists (Build 71 #2)
-        ctx.ResetList();
-        recordOneFrame(ctx.list.Get(), false, 0u);
-        ctx.SubmitAndWait();
-        ctx.ResetList();
-        recordOneFrame(ctx.list.Get(), false, 1u);
-        ctx.SubmitAndWait();
-        const uint64_t dbg2Lists = DrainDebugErrors(ctx.infoQueue.Get());
-
-        // 3. Two frames in ONE command list (Build 71 #2)
-        ctx.ResetList();
-        recordOneFrame(ctx.list.Get(), false, 0u);
-        recordOneFrame(ctx.list.Get(), false, 1u);
-        ctx.SubmitAndWait();
-        const uint64_t dbg1List = DrainDebugErrors(ctx.infoQueue.Get());
-
-        // 4. Verify 3-list partition: sum == tx*ty and every tile appears exactly once
-        const auto lWords = AsWords(ctx.ReadbackBuffer(hudLists.Get(), listsBytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
-        const auto sWords = AsWords(ctx.ReadbackBuffer(hudStats.Get(), 20u, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
-        const uint32_t cPlain = lWords[3], cMask = lWords[7], cLayer = lWords[11];
-        std::vector<uint8_t> seen(totalTiles, 0u);
-        uint32_t dupOrOob = 0u;
-        for (uint32_t li = 0; li < 3u; ++li)
+        recordMap(p);
+        recordPlain(p);
+        for (int e = 0; e < 2; ++e)
         {
-            const uint32_t cnt = lWords[li * 4u + 3u];
-            const uint32_t base = 16u + li * totalTiles;
-            for (uint32_t k = 0; k < cnt; ++k)
-            {
-                const uint32_t packed = lWords[base + k];
-                const uint32_t px = packed & 0xFFFFu;
-                const uint32_t py = packed >> 16u;
-                if (px >= tx || py >= ty || ++seen[py * tx + px] != 1u)
-                    ++dupOrOob;
-            }
+            recordPasses(kept[e], p, e != 0, false);
+            recordCompose(kept[e], UINT(e), p, e != 0);
         }
-        uint32_t missing = 0u;
-        for (uint8_t v : seen) if (v != 1u) ++missing;
-        const bool ok = (cPlain + cMask + cLayer == totalTiles) && (dupOrOob == 0u) && (missing == 0u) &&
-                        (sWords[2] == totalTiles) && (dbg2Lists == 0u) && (dbg1List == 0u);
-        errors += !ok;
-        std::printf("tier4 %-10s: tiles=%u (plain=%u mask=%u layer=%u) dup=%u miss=%u stats_tot=%u dbg=(%llu,%llu) | %s\n",
-            sc.name, totalTiles, cPlain, cMask, cLayer, dupOrOob, missing, sWords[2],
-            static_cast<unsigned long long>(dbg2Lists), static_cast<unsigned long long>(dbg1List), ok ? "OK" : "FAIL");
-        std::fflush(stdout);
+        if (!submit) continue;
+        ctx.SubmitAndWait();
+
+        const int now = int(p & 1u);
+        const auto L = AsWords(ctx.ReadbackBuffer(kept[0].lists.Get(), listsBytes, kWrite));
+        const auto S = AsWords(ctx.ReadbackBuffer(kept[0].stats.Get(), 32, kWrite));
+        std::vector<uint8_t> seen(tiles);
+        for (uint32_t l = 0; l < 3u; ++l)
+            for (uint32_t i = 0; i < std::min(L[l * 4u + 3u], tiles); ++i)
+            {
+                const uint32_t t = L[16u + l * tiles + i], x = t & 0xFFFFu, y = t >> 16u;
+                if (x < tx && y < ty) ++seen[size_t(y) * tx + x]; else ++badTiles;
+            }
+        for (const uint8_t n : seen) badTiles += n != 1u;
+        for (uint32_t l = 0; l < 4u; ++l) lists2 += L[l * 4u] != 64u || L[l * 4u + 1u] != (L[l * 4u + 3u] + 63u) / 64u || L[l * 4u + 2u] != 1u;
+        lists2 += S[2] != tiles || S[4] != L[11] || S[0] + S[1] != L[7] + L[11];
+        if (p == 0u) firstAll = L[15] == tiles;
+        const auto w0 = AsWords(ctx.ReadbackBuffer(kept[0].ways[now].Get(), size_t(tiles) * 4u, kWrite)), w1 = AsWords(ctx.ReadbackBuffer(kept[1].ways[now].Get(), size_t(tiles) * 4u, kWrite));
+        for (size_t i = 0; i < w0.size(); ++i) ways += w0[i] != w1[i];
+
+        const auto on = AsWords(ctx.ReadbackTex2D(kept[0].out.Get(), W, H, 4, kWrite)), every = AsWords(ctx.ReadbackTex2D(kept[1].out.Get(), W, H, 4, kWrite));
+        const auto off = AsWords(ctx.ReadbackTex2D(plainOut.Get(), W, H, 4, kWrite));
+        const Diff d = Compare(on, every, true);
+        routes.maxDiff = std::max(routes.maxDiff, d.maxDiff);
+        routes.different = std::max(routes.different, d.different);
+        if (!hc.moves[p])
+        {
+            stillWrong += Compare(on, off, true).maxDiff > 1u;
+            continue;
+        }
+        most[0] = std::max(most[0], 100.0 * L[7] / tiles);
+        most[1] = std::max(most[1], 100.0 * L[11] / tiles);
+        if (p > 1u) most[2] = std::max(most[2], 100.0 * L[15] / tiles);
+        if (p < 6u || !hc.moves[p - 4u]) continue; // it takes some pairs to find it
+        const auto real = frame(offsets[p] + Shift * Time);
+        auto away = [&](const std::vector<uint32_t>& image, size_t i) {
+            double sum = 0.0;
+            for (uint32_t s = 0; s < 30u; s += 10u) sum += std::abs(int32_t((image[i] >> s) & 1023u) - int32_t((real[i] >> s) & 1023u));
+            return sum / 3.0;
+        };
+        for (uint32_t by = 1; by + 1u < H / 8u; ++by)
+            for (uint32_t bx = 2; bx + 2u < W / 8u; ++bx)
+            {
+                double a = 0.0, b = 0.0;
+                for (uint32_t i = 0; i < 64u; ++i)
+                {
+                    const size_t at = size_t(by * 8u + i / 8u) * W + bx * 8u + i % 8u;
+                    const double x = away(off, at), y = away(on, at);
+                    a += x; b += y;
+                    if (nearHud[at]) { hudOff += x; hudOn += y; ++hudCount; }
+                }
+                if (std::abs(a - b) > 16.0 * 64.0) ++(b < a ? better : worse);
+            }
     }
-    return errors == 0;
+
+    // A window that is given up: the lists stay empty, and nothing of the layer is written
+    const auto before = AsWords(ctx.ReadbackBuffer(kept[0].layer[(pairs - 1u) & 1u].Get(), OpticalD3d12Policy::HudLayerBytes(W, H), kWrite));
+    ctx.ResetList();
+    ID3D12DescriptorHeap* heaps[] = { views.heap.Get() };
+    list->SetDescriptorHeaps(1, heaps);
+    recordPasses(kept[0], pairs - 1u, false, true);
+    ctx.SubmitAndWait();
+    const auto L = AsWords(ctx.ReadbackBuffer(kept[0].lists.Get(), 64, kWrite));
+    const bool givenUp = !L[1] && !L[3] && !L[5] && !L[7] && !L[9] && !L[11] && !L[13] && !L[15] &&
+        before == AsWords(ctx.ReadbackBuffer(kept[0].layer[(pairs - 1u) & 1u].Get(), OpticalD3d12Policy::HudLayerBytes(W, H), kWrite));
+
+    uint64_t past = 0;
+    auto check = [&](const ComPtr<ID3D12Resource>& r) {
+        const auto v = AsWords(ctx.ReadbackBuffer(r.Get(), r->GetDesc().Width, kWrite));
+        for (size_t i = v.size() - Guard; i < v.size(); ++i) past += v[i] != kGuardSentinel;
+    };
+    check(map0); check(map1);
+    for (auto& k : kept)
+    {
+        for (const auto* r : { &k.lists, &k.stamps, &k.stats }) check(*r);
+        for (int i = 0; i < 2; ++i) for (const auto* r : { &k.mask[i], &k.wide[i], &k.ways[i], &k.layer[i] }) check(*r);
+    }
+    debug += DrainDebugErrors(ctx.infoQueue.Get());
+
+    const double gain = hudOff > 0.0 ? 100.0 * (1.0 - hudOn / hudOff) : 0.0;
+    const bool same = hc.sharp ? routes.different * 1000u <= uint64_t(W) * H && routes.maxDiff <= 40u : routes.different <= 20u && routes.maxDiff <= 1u;
+    const bool ok = !debug && !badTiles && !lists2 && !ways && !past && !stillWrong && firstAll && givenUp && same && most[0] > 0.0 &&
+        (!hudCount || (gain >= 40.0 && worse * 10u <= better && most[1] > 0.0));
+    std::printf("cleaner ui %-9s: pairs=%u tiles=%u mask=%.1f%% layer=%.1f%% trial=%.1f%% | bad tiles=%llu headers=%llu ways=%llu past=%llu still=%llu first=%d given up=%d debug=%llu"
+        " | against every tile: %llu px, max %u | interface: off=%.1f on=%.1f (%.0f%% less), blocks better=%llu worse=%llu | %s\n",
+        hc.name, pairs, tiles, most[0], most[1], most[2], static_cast<unsigned long long>(badTiles), static_cast<unsigned long long>(lists2),
+        static_cast<unsigned long long>(ways), static_cast<unsigned long long>(past), static_cast<unsigned long long>(stillWrong), firstAll, givenUp,
+        static_cast<unsigned long long>(debug), static_cast<unsigned long long>(routes.different), routes.maxDiff,
+        hudCount ? hudOff / double(hudCount) : 0.0, hudCount ? hudOn / double(hudCount) : 0.0, gain,
+        static_cast<unsigned long long>(better), static_cast<unsigned long long>(worse), ok ? "OK" : "FAIL");
+    std::fflush(stdout);
+    return ok;
+}
+
+bool RunCleanerUiTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs, const Tier4Psos& t4)
+{
+    std::vector<uint8_t> turns(84, 1); // turning, still and turning again
+    std::fill(turns.begin() + 34, turns.begin() + 54, uint8_t(0));
+    const std::vector<uint8_t> few(4, 1);
+    const HudCase cases[] = {
+        { "turning", 384, 216, 192, 108, turns, false, false },
+        { "sharp", 384, 216, 192, 108, turns, true, false },
+        { "two", 384, 216, 192, 108, std::vector<uint8_t>(12, 1), false, true },
+        { "ratio_15", 960, 540, 640, 360, few, false, false },
+        { "1366x768", 1366, 768, 683, 384, few, false, false },
+        { "1912x1080", 1912, 1080, 956, 540, few, false, false },
+        { "1080p", 1920, 1080, 960, 540, few, false, true },
+    };
+    int failed = 0;
+    for (const auto& hc : cases) failed += !RunCleanerUiCase(ctx, w1d, cs, t4, hc);
+    return failed == 0;
 }
 
 void PrintUsage()
@@ -2025,10 +2142,10 @@ int main(int argc, char** argv)
         if (!RunColumnSplatTests(ctx, psos, csPsos)) ++failures;
         if (!RunSharpMotionTests(ctx, psos, csPsos)) ++failures;
     }
-    if (!tier4Dir.empty())
+    if (!tier4Dir.empty() && !colSharpDir.empty()) // it goes by the columns of the splat
     {
         const Tier4Psos t4Psos = LoadTier4Psos(ctx, tier4Dir);
-        if (!RunTier4CleanerUiTests(ctx, psos, t4Psos)) ++failures;
+        if (!RunCleanerUiTests(ctx, psos, LoadColSharpPsos(ctx, colSharpDir), t4Psos)) ++failures;
     }
     std::printf("D3D12ComposeCompare: %zu scenes, %d failed, reference=%s, %s\n", std::size(kScenes), failures,
         ref.stock ? "XeFG's own shaders" : "DeltaWarp + stored-warp composition", ctx.adapterName.c_str());

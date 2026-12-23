@@ -349,8 +349,6 @@ void ApplyToggleSuspendLocked(CoordinatorState& st, const FeatureToggle* toggle,
 		xefg_optical_d3d12::SetColumnSplatMeasureSuspended(false);
 		xefg_optical_d3d12::SetSharpMotionMeasureSuspended(false);
 		xefg_optical_d3d12::SetForceDisableSharpForMeasure(false);
-	CleanerUiSuspend(false);
-	xefg_optical_d3d12::SetForceDisableCleanerUiForMeasure(false);
 		xefg_optical_d3d12::SetCleanerUiMeasureSuspended(false);
 		xefg_optical_d3d12::SetForceDisableCleanerUiForMeasure(false);
 		VulkanRuntime::SetDeltaWarpMeasureSuspended(false);
@@ -370,6 +368,8 @@ void RestoreAllTogglesLocked(CoordinatorState& st) noexcept
 	ColumnSplatD3d12Suspend(false);
 	SharpMotionSuspend(false);
 	xefg_optical_d3d12::SetForceDisableSharpForMeasure(false);
+	CleanerUiSuspend(false);
+	xefg_optical_d3d12::SetForceDisableCleanerUiForMeasure(false);
 	RewrittenWarpSuspend(false);
 	st.suspendedToggle = nullptr;
 	st.suspendedFeature.clear();

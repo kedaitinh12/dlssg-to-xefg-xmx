@@ -1122,6 +1122,16 @@ int main()
 		CHECK(std::strcmp(dMissed.reason, "cleaner_ui_missed") == 0);
 		sm.NotifyCleanerUiCommit(true);
 		CHECK(sm.Evaluate(in).activeTier == ActiveTier::Tier4CleanerUi);
+
+		// In Tier 3 nothing commits: it tries again by itself after 30 s, and one that still misses goes back
+		for (int i = 0; i < 3; ++i) sm.NotifyCleanerUiCommit(false);
+		sm.NotifyCleanerUiRealPair(false, 1000u);
+		sm.NotifyCleanerUiRealPair(false, 1000u + StateMachine::kCleanerUiLockBaseMs - 1u);
+		CHECK(sm.Evaluate(in).activeTier == ActiveTier::Tier3Hybrid);
+		sm.NotifyCleanerUiRealPair(false, 1000u + StateMachine::kCleanerUiLockBaseMs);
+		CHECK(sm.Evaluate(in).activeTier == ActiveTier::Tier4CleanerUi);
+		for (int i = 0; i < 3; ++i) sm.NotifyCleanerUiCommit(false);
+		CHECK(sm.Evaluate(in).activeTier == ActiveTier::Tier3Hybrid);
 	}
 	{
 		// 3. Auto with tier4AutoEnabled == false is identical to pre-Tier-4 on all combinations, including WMMA.
