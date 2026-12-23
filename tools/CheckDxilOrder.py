@@ -3,6 +3,7 @@
 
 XeFG has floor((inverse size * position) * cells + jitter). dxc -O3 may turn a * b * c into (a * c) * b, and where the output is
 exactly 1.5 times the motion vectors a pixel right between two of them then takes the other one.
+The sum has to be precise as well: without it the driver may do the same (WARP does).
 
 python3 tools/CheckDxilOrder.py <listing.txt>...      (a listing: dxc ... without -Fo, or dxc -dumpbin)
 """
@@ -46,6 +47,10 @@ def main():
                 continue
             add = re.match(r"fadd(?: [a-z]+)* float ([^,]+), ([^,\s]+)", d.get(m[1], ""))
             if not add:
+                continue
+            if " fast " in d[m[1]]:
+                wrong += 1
+                print(f"{path}: floor of {m[1]}: not precise, a driver may swap its products")
                 continue
             for term in add.groups():
                 p = product(term)

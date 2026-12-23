@@ -84,7 +84,8 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     const uint lastRow = flowLast.y & 0xFFFFu;
     const uint2 r0 = rowCells * min(f0.yw, uint2(lastRow, lastRow));
     const uint2 r1 = rowCells * min(f0.yw + 1u, uint2(lastRow, lastRow));
-    const int4 cell = int4(floor(size.zwzw * here * cells.xyxy + motionScale.zwzw)) + 1;
+    const precise float4 place = size.zwzw * here * cells.xyxy + motionScale.zwzw; // in this order, as DeltaWarp.hlsl
+    const int4 cell = int4(floor(place)) + 1;
 
     #define PX(i) ((i & 1u) * 2u)
     #define PY(i) ((i >> 1u) * 2u + 1u)

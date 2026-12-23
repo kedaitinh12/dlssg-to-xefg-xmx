@@ -83,7 +83,8 @@ void motionWarps(uint2 q, out float4 A, out float4 B)
 {
     const float2 here = float2(q) + 0.5f;
     float2 v;
-    mapVector(int2(floor(size.zw * here * cells.xy + motionScale.zw)) + 1, q, here, v);
+    const precise float2 place = size.zw * here * cells.xy + motionScale.zw; // in this order, as DeltaWarp.hlsl
+    mapVector(int2(floor(place)) + 1, q, here, v);
     A = warpA.SampleLevel(bilinear, (here + (flowStep.w / (1.0f - flowStep.w)) * v * MOVE) * inverse.xy, 0.0f);
     B = warpB.SampleLevel(bilinear, (here - MOVE * v) * inverse.zw, 0.0f);
 }

@@ -287,7 +287,9 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 #endif
         pos[i] = float2(q) + 0.5f;
         at[i] = FROM(off, pos[i].xyxy);
-        mv[i] = int2(floor(pass_cb.C[2].zw * pos[i] * float2(msz) + pass_cb.C[5].zw));
+        // Precise: a driver may swap the products too, and a pixel right between two vectors would take the other one
+        const precise float2 cell = pass_cb.C[2].zw * pos[i] * float2(msz) + pass_cb.C[5].zw;
+        mv[i] = int2(floor(cell));
     }
 
     // Nearest projected motion vector around each pixel: the 4 pixels share a window of 4 x 4 except at borders

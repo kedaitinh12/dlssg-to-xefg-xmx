@@ -786,7 +786,7 @@ jobs:
           }
 
       - name: Upload Windows-built W1d D3D12 OpticalCompose DXIL (on missing/mismatch)
-        if: always() && steps.w1d_dxil.outputs.dxil_mismatch == 'true'
+        if: always() && steps.w1d_dxil.outcome == 'failure'
         uses: actions/upload-artifact@v4
         with:
           name: delta-optical-d3d12-windows-dxil
