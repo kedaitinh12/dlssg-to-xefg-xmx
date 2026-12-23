@@ -55,6 +55,15 @@ $Gencodes = @(
     'arch=compute_86,code=compute_86'
 )
 
+# Register spills ptxas reports per "<sm> <kernel>" as (stack frame, spill stores, spill loads) in bytes. A kernel that
+# isn't listed must not spill, a listed one must not grow. These are known, not yet fixed: lower or remove an entry when
+# its kernel improves, never raise one to hide growth. The numbers belong to one compiler release.
+$SpillBaselineRelease = '13.5'
+$SpillBaseline = @{
+    'sm_89 L_dcd8becf'  = @(64, 64, 68)
+    'sm_120 L_dcd8becf' = @(16, 16, 16)
+}
+
 if (-not $CudaRoot) {
     throw 'CudaRoot is not set (pass -CudaRoot or set CUDA_PATH)'
 }
@@ -111,6 +120,49 @@ if ($LASTEXITCODE -ne 0) {
 }
 if (-not (Test-Path -LiteralPath $target -PathType Leaf)) {
     throw "nvcc did not write $target"
+}
+
+# Spill gate, from the ptxas -v report above. Every kernel has to be in the report for every sm_, so a change of its
+# format fails here instead of passing with nothing checked.
+$spills = @{}
+$entry = $null
+foreach ($line in $compiled) {
+    if ("$line" -match "Compiling entry function '(\w+)' for '(sm_\d+)'") {
+        $entry = "$($Matches[2]) $($Matches[1])"
+    } elseif ($entry -and "$line" -match '(\d+) bytes stack frame, (\d+) bytes spill stores, (\d+) bytes spill loads') {
+        $spills[$entry] = @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3])
+        $entry = $null
+    }
+}
+$release = if ($version -match 'release (\d+\.\d+)') { $Matches[1] } else { 'unknown' }
+$spillErrors = @()
+$known = 0
+foreach ($gencode in $Gencodes) {
+    if ($gencode -notmatch 'code=(sm_\d+)$') { continue }
+    $arch = $Matches[1]
+    foreach ($kernel in $Kernels) {
+        $name = "$arch $kernel"
+        if (-not $spills.ContainsKey($name)) {
+            $spillErrors += "${name}: no spill numbers in the ptxas report"
+            continue
+        }
+        $now = $spills[$name]
+        $allowed = if ($SpillBaseline.ContainsKey($name)) { $SpillBaseline[$name] } else { @(0, 0, 0) }
+        if ($now[0] -gt $allowed[0] -or $now[1] -gt $allowed[1] -or $now[2] -gt $allowed[2]) {
+            $spillErrors += "${name}: stack/stores/loads $($now -join '/') bytes, allowed $($allowed -join '/')"
+        } elseif (($now | Measure-Object -Sum).Sum -gt 0) {
+            $known++
+            Write-Host "Known spill ${name}: stack/stores/loads $($now -join '/') bytes"
+        }
+    }
+}
+if ($release -ne $SpillBaselineRelease) {
+    Write-Warning "CUDA spill check: not run (the baseline is for nvcc $SpillBaselineRelease, this is $release). Differences: $($spillErrors.Count)"
+    $spillErrors | ForEach-Object { Write-Host "  $_" }
+} elseif ($spillErrors.Count) {
+    throw "CUDA spill check: failed`n  $($spillErrors -join "`n  ")"
+} else {
+    Write-Host "CUDA spill check: passed ($($spills.Count) kernel builds, $known known spills, nvcc $release)"
 }
 
 $bytes = [System.IO.File]::ReadAllBytes($target)

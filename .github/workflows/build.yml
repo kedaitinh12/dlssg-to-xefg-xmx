@@ -164,7 +164,7 @@ jobs:
           $cachedFatbin = "obj\Release\cuda_cache\xefg_cuda_layers.fatbin"
           if ("${{ steps.cuda_fatbin_cache.outputs.cache-hit }}" -eq "true" -and (Test-Path $cachedFatbin)) {
             Copy-Item $cachedFatbin "bin\Release\xefg_mfg_programs\xefg_cuda_layers.fatbin" -Force
-            Write-Host "Restored cached xefg_cuda_layers.fatbin (skipping CUDA Toolkit install and nvcc)."
+            Write-Host "Restored cached xefg_cuda_layers.fatbin (skipping CUDA Toolkit install and nvcc). CUDA spill check: skipped, this fatbin passed it when it was built."
             "rebuilt=true" >> $env:GITHUB_OUTPUT
           } else {
             $cudaRoot = if ($env:CUDA_PATH) { $env:CUDA_PATH } else { "${{ steps.cuda_setup.outputs.CUDA_PATH }}" }
@@ -175,7 +175,7 @@ jobs:
               Copy-Item "bin\Release\xefg_mfg_programs\xefg_cuda_layers.fatbin" $cachedFatbin -Force
               "rebuilt=true" >> $env:GITHUB_OUTPUT
             } else {
-              Write-Host "::warning::CUDA Toolkit unavailable on runner; build will keep the extracted xefg_cuda_layers.fatbin without newly compiled compute_120 PTX."
+              Write-Host "::warning::CUDA Toolkit unavailable on runner; build will keep the extracted xefg_cuda_layers.fatbin without newly compiled compute_120 PTX. CUDA spill check: not run."
               "rebuilt=false" >> $env:GITHUB_OUTPUT
             }
           }
@@ -1268,6 +1268,34 @@ jobs:
             echo "::warning::spirv-val unavailable, fused modules not validated"
             ./spirv_dot_fuse_test --real ../../third_party/xefg_mfg_programs/vulkan
           fi
+
+      - name: AMD flip meter test
+        working-directory: tests/vulkan_runtime
+        run: |
+          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
+            -I ../../src amd_flipmeter_test.cpp -o amd_flipmeter_test
+          ./amd_flipmeter_test
+
+      - name: Mindplace lifecycle test
+        working-directory: tests/vulkan_runtime
+        run: |
+          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
+            -I stubs -I ../../src mindplace_lifecycle_test.cpp -o mindplace_lifecycle_test
+          ./mindplace_lifecycle_test
+
+      - name: HUD tier test
+        working-directory: tests/vulkan_runtime
+        run: |
+          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
+            -I ../../src hud_tier_test.cpp -o hud_tier_test
+          ./hud_tier_test
+
+      - name: PE version test
+        working-directory: tests
+        run: |
+          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
+            -I ../src pe_version_test.cpp -o pe_version_test
+          ./pe_version_test
 
       - name: AB policy test
         working-directory: tests/vulkan_runtime
