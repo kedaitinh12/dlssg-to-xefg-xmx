@@ -3196,6 +3196,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.pacingSpinlockSleep = getBoolSetting("PacingSpinlockSleep", Plugin::options.pacingSpinlockSleep);
 	Plugin::options.depthInvertedOverride = std::clamp(getIntSetting("DepthInvertedOverride", 0), 0, 2);
 	Plugin::options.jitteredMvOverride = std::clamp(getIntSetting("JitteredMvOverride", 0), 0, 2);
+	Plugin::options.xmxUploads = std::clamp(getIntSetting("XmxUploads", 2), 0, 3);
 	Plugin::options.mvEdgeFixMode = std::clamp(getIntSetting("MvEdgeFixMode", 0), 0, 2);
 	Plugin::options.uiAlphaMode = std::clamp(getIntSetting("UiAlphaMode", 0), 0, 2);
 	{

@@ -2948,7 +2948,7 @@ int main()
 	}
 
 	// v17r49 RealVendor policy: expose AMD VendorId (0x1002) to XeFG ONLY for DP4a model 18
-	// when the real GPU is AMD, DXGI reports a spoofed non-AMD vendor, and env override is not off.
+	// when the real GPU is AMD, DXGI reports a spoofed non-AMD vendor, and env override is not off. A spoofed Intel GPU always.
 	{
 		using namespace RealVendorPolicy;
 		constexpr int32_t kModel16 = 16;
@@ -2973,10 +2973,17 @@ int main()
 		// Model 17 (Intel native XMX) / unknown model => false
 		CHECK(!ShouldShowRealVendorToXeFG(kModel17, kAmd, kNvidia, false));
 		CHECK(!ShouldShowRealVendorToXeFG(0, kAmd, kNvidia, false));
-		// Non-AMD real GPUs (NVIDIA, Intel, unknown) => always false (spoofed or not)
+		// Real Intel, spoofed => true for every model and for XeFG's own pick (0); unspoofed or turned off => false
+		for (int32_t model : { 0, kModel16, kModel17, kModel18 })
+		{
+			CHECK(ShouldShowRealVendorToXeFG(model, kIntel, kNvidia, false));
+			CHECK(!ShouldShowRealVendorToXeFG(model, kIntel, kIntel, false));
+			CHECK(!ShouldShowRealVendorToXeFG(model, kIntel, kNvidia, true));
+		}
+		// Other real GPUs (NVIDIA, unknown) => always false (spoofed or not)
 		for (int32_t model : { kModel16, kModel18 })
 		{
-			for (uint32_t realVen : { kNvidia, kIntel, 0u })
+			for (uint32_t realVen : { kNvidia, 0u })
 			{
 				for (uint32_t dxgiVen : { kAmd, kNvidia, kIntel, 0u })
 				{

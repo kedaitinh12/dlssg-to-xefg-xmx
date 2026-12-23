@@ -6,24 +6,21 @@ namespace RealVendorPolicy
 {
 	inline constexpr int32_t kDp4aModel = 18;
 	inline constexpr uint32_t kAmdVendorId = 0x1002u;
+	inline constexpr uint32_t kIntelVendorId = 0x8086u;
 
-	// Expose the real AMD VendorId (0x1002) to libxess_fg.dll during context creation/init only when:
-	//  - running the DP4a fallback model (18); model 16 (XMX Port / WMMA) never enables it
-	//  - the real physical GPU (probed outside DXGI via AdapterIdentity) is AMD (0x1002)
-	//  - DXGI is reporting a different (spoofed) VendorId; unspoofed AMD needs no hook
+	// Expose the GPU's real VendorId to libxess_fg.dll during context creation/init only when:
+	//  - AMD: running the DP4a fallback model (18); model 16 (XMX Port / WMMA) never enables it
+	//  - Intel: whatever the model, and while XeFG is asked for its own pick. XeFG only looks for Intel's driver extension, which its XMX
+	//    network needs, on an adapter that reads as Intel's (upstream dlssg-to-xefg after build 25)
+	//  - the real physical GPU (probed outside DXGI via AdapterIdentity) is one of the two
+	//  - DXGI is reporting a different (spoofed) VendorId; an unspoofed one needs no hook
 	//  - not explicitly disabled via XEFG_REAL_VENDOR=0 or DLSSG_TO_XEFG_REAL_VENDOR=0
 	constexpr bool ShouldShowRealVendorToXeFG(int32_t model, uint32_t realVendorId,
 		uint32_t dxgiVendorId, bool envOff) noexcept
 	{
-		if (envOff)
+		if (envOff || dxgiVendorId == realVendorId)
 			return false;
-		if (model != kDp4aModel)
-			return false;
-		if (realVendorId != kAmdVendorId)
-			return false;
-		if (dxgiVendorId == kAmdVendorId)
-			return false;
-		return true;
+		return realVendorId == kIntelVendorId || (realVendorId == kAmdVendorId && model == kDp4aModel);
 	}
 
 	// Determine whether to emit the AMD RTSS overlay warning based on the active adapter's

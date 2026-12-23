@@ -36,7 +36,9 @@ namespace
 	std::array<Original, 64> originals{};
 	std::atomic<size_t> originalCount{ 0 };
 	std::mutex installMutex;
-	thread_local int scopeDepth = 0;
+	// What the thread's Scope shows, VendorId << 16 | DeviceId, for the adapter with this LUID. 0: no Scope
+	thread_local uint32_t scopeIds = 0;
+	thread_local LUID scopeLuid{};
 
 	bool EnvDisablesRealVendor(const char* name) noexcept
 	{
@@ -74,12 +76,16 @@ namespace
 		return nullptr;
 	}
 
-	// libxess_fg asks on the thread that creates its context. The game's and OptiScaler's calls, on that
-	// thread or others, and XeFG contexts outside an active model-18 Scope pass through unchanged.
+	// libxess_fg asks on the thread that creates its context, and so does Intel's extension below its calls: that looks for the first
+	// adapter with Intel's VendorId. The game's and OptiScaler's calls, on that thread or others, and XeFG contexts outside an active
+	// Scope pass through unchanged.
 	bool ForXeFG(void* returnAddress) noexcept
 	{
-		if (scopeDepth <= 0)
+		if (!scopeIds)
 			return false;
+		if (scopeIds >> 16 == RealVendorPolicy::kIntelVendorId)
+			if (const HMODULE extension = GetModuleHandleW(L"igdext64.dll"); extension && CalledFrom(extension, returnAddress))
+				return true;
 
 		HMODULE xefgModule = XeFG::Module();
 		if (!xefgModule)
@@ -107,8 +113,14 @@ namespace
 	HRESULT DescribeForXeFG(Adapter* self, Desc* desc, HRESULT(STDMETHODCALLTYPE* original)(Adapter*, Desc*))
 	{
 		const HRESULT hr = original(self, desc);
-		if (SUCCEEDED(hr) && desc)
-			desc->VendorId = RealVendorPolicy::kAmdVendorId;
+		// Another GPU of the machine stays what it is
+		if (SUCCEEDED(hr) && desc && desc->AdapterLuid.LowPart == scopeLuid.LowPart && desc->AdapterLuid.HighPart == scopeLuid.HighPart)
+		{
+			desc->VendorId = scopeIds >> 16;
+			// AMD's stays as DXGI has it, XeFG only looks a driver up by it for Intel
+			if (desc->VendorId == RealVendorPolicy::kIntelVendorId && (scopeIds & 0xFFFFu))
+				desc->DeviceId = scopeIds & 0xFFFFu;
+		}
 		return hr;
 	}
 
@@ -200,24 +212,29 @@ bool RealVendor::IsDisabledByEnv() noexcept
 	return disabled;
 }
 
-RealVendor::Scope::Scope(ID3D12Device* device, bool enabled, uint32_t dxgiVendorId)
+RealVendor::Scope::Scope(ID3D12Device* device, bool enabled, uint32_t ids, uint32_t dxgiVendorId)
 {
-	if (!enabled || !device)
+	if (!enabled || !device || !(ids >> 16))
 		return;
 
 	static std::once_flag logged;
-	std::call_once(logged, [dxgiVendorId] {
-		Log::Info("XeFG is shown the real AMD adapter (VendorId 0x1002; DXGI reports 0x{:04X}) for model 18",
-			dxgiVendorId & 0xFFFFu);
+	std::call_once(logged, [ids, dxgiVendorId] {
+		Log::Info("XeFG is shown the real adapter (VendorId 0x{:04X}, DeviceId 0x{:04X}; DXGI reports VendorId 0x{:04X})",
+			ids >> 16, ids & 0xFFFFu, dxgiVendorId & 0xFFFFu);
 	});
 
 	Install(device);
-	scopeDepth++;
+	previousIds = scopeIds;
+	previousLuid = scopeLuid;
+	scopeIds = ids;
+	scopeLuid = device->GetAdapterLuid();
 	active = true;
 }
 
 RealVendor::Scope::~Scope()
 {
-	if (active)
-		scopeDepth--;
+	if (!active)
+		return;
+	scopeIds = previousIds;
+	scopeLuid = previousLuid;
 }

@@ -100,6 +100,8 @@ namespace Plugin
 		// Extended XeFG flag overrides: 0 = Auto (game), 1 = Force Off, 2 = Force On
 		std::atomic<int32_t> depthInvertedOverride = 0;
 		std::atomic<int32_t> jitteredMvOverride = 0;
+		// Not in the tab, for testers with an Intel GPU: how the XMX network's constants get to the GPU (XmxUploads::Mode)
+		std::atomic<int32_t> xmxUploads = 2;
 		// Opt-in MV edge pre-pass (v17r77): 0 = Off, 1 = Edge-only, 2 = Dilate 3x3 + Edge (D3D12)
 		std::atomic<int32_t> mvEdgeFixMode = 0;
 		// UI alpha mode for Vulkan separate UI texture: 0 = Auto, 1 = Straight, 2 = Premultiplied (RTX-Encore xefgUiAlpha)

@@ -140,6 +140,11 @@ enum D3D12_RESOURCE_STATES
 	D3D12_RESOURCE_STATE_PRESENT = 0,
 	D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE = 0x40 | 0x80,
 };
+constexpr D3D12_RESOURCE_STATES operator|(D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b)
+{
+	return static_cast<D3D12_RESOURCE_STATES>(static_cast<int>(a) | static_cast<int>(b));
+}
+
 
 enum D3D12_HEAP_TYPE
 {
@@ -843,6 +848,13 @@ struct D3D12_RESOURCE_ALLOCATION_INFO
 	UINT64 Alignment = 0;
 };
 
+struct D3D12_CONSTANT_BUFFER_VIEW_DESC
+{
+	UINT64 BufferLocation;
+	UINT SizeInBytes;
+};
+constexpr UINT D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT = 256;
+
 struct ID3D12Device : ID3D12Object
 {
 	virtual HRESULT CreateCommandQueue(const D3D12_COMMAND_QUEUE_DESC*, REFIID, void**) { return E_FAIL; }
@@ -854,6 +866,7 @@ struct ID3D12Device : ID3D12Object
 	virtual HRESULT CreateDescriptorHeap(const D3D12_DESCRIPTOR_HEAP_DESC*, REFIID, void**) { return E_FAIL; }
 	virtual UINT GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE) { return 0; }
 	virtual HRESULT CreateRootSignature(UINT, const void*, SIZE_T, REFIID, void**) { return E_FAIL; }
+	virtual void CreateConstantBufferView(const D3D12_CONSTANT_BUFFER_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) {}
 	virtual void CreateShaderResourceView(ID3D12Resource*, const D3D12_SHADER_RESOURCE_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) {}
 	virtual void CreateUnorderedAccessView(ID3D12Resource*, ID3D12Resource*, const D3D12_UNORDERED_ACCESS_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) {}
 	virtual HRESULT CreateCommittedResource(const D3D12_HEAP_PROPERTIES* heap, D3D12_HEAP_FLAGS flags,

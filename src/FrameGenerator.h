@@ -17,6 +17,7 @@
 #include "vulkan/VulkanPolicy.h"
 #include "Util.h"
 #include "MfgPort/WaveMatrix.h"
+#include "XmxUploads.h"
 
 #include <dxgi1_4.h>
 #include <wrl/client.h>
@@ -107,6 +108,9 @@ private:
 		uint32_t current = 0;
 		uint32_t PrevIndex() const noexcept { return game_reads_done::PrevFrameSlot(current); }
 		uint32_t AdvanceSlot() noexcept { current = game_reads_done::NextFrameSlot(current); return current; }
+
+		// XeFG's own XMX network only: its constants' way to the GPU
+		std::unique_ptr<XmxUploads::Context> uploads;
 
 		// The previous and the current real frame can be interpolated
 		bool pairValid = false;

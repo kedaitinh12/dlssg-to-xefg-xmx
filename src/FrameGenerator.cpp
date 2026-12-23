@@ -89,12 +89,14 @@ namespace
 	{
 		uint32_t realVendorId = 0;
 		uint32_t dxgiVendorId = 0;
+		uint32_t realDeviceId = 0;
+		uint32_t RealIds() const noexcept { return (realVendorId & 0xFFFFu) << 16 | (realDeviceId & 0xFFFFu); }
 	};
 
 	CachedAdapterVendor ResolveRealVendorIds(ID3D12Device* device) noexcept
 	{
 		const auto snap = xefg_wmma::Snapshot();
-		if (snap.vendorId != 0 && (snap.dxgiVendorId != 0 || snap.dxgiSpoofed))
+		if (snap.vendorId != 0 && snap.vendorId != RealVendorPolicy::kIntelVendorId && (snap.dxgiVendorId != 0 || snap.dxgiSpoofed))
 			return { snap.vendorId, snap.dxgiVendorId };
 
 		if (!device)
@@ -112,7 +114,7 @@ namespace
 
 		const auto probe = adapter_identity::Probe(luid);
 		cachedLuid = luid;
-		cachedValue = { probe.vendorId, probe.dxgiVendorId };
+		cachedValue = { probe.vendorId, probe.dxgiVendorId, probe.deviceId };
 		cached = true;
 		return cachedValue;
 	}
@@ -224,6 +226,7 @@ namespace IntelDirectBridge
 		uint32_t frameCount = 0;
 		uint32_t initMaxFrames = 0;
 		uint32_t outputFlags = 0;
+		XmxUploads::Context* uploads = nullptr; // the context's
 	};
 
 	struct BridgeState
@@ -345,6 +348,7 @@ namespace IntelDirectBridge
 		xefgd_result_t execRes = static_cast<xefgd_result_t>(-1);
 		{
 			Log::ScopedDredEvent dredEvent(list, L"dlssg-to-xefg: intel-direct-execute");
+			const XmxUploads::Scope uploads(job.uploads, list, job.params);
 			execRes = XeFG::Execute(job.handle, list, job.params, job.interpolationTime);
 			if (execRes == XEFGD_RESULT_SUCCESS)
 				xefg_cuda::NoteDeltaWarpD3d12Execute();
@@ -570,7 +574,7 @@ namespace IntelDirectBridge
 		const xefgd_exec_params_t& params, uint32_t outputCount, float interpolationTime,
 		ID3D12Resource* srcOutput, ID3D12Resource* dstOutput, D3D12_RESOURCE_STATES outputState,
 		bool logFirst, int32_t model, int32_t activeModel, uint32_t frameCount,
-		uint32_t initMaxFrames, uint32_t outputFlags) noexcept
+		uint32_t initMaxFrames, uint32_t outputFlags, XmxUploads::Context* uploads) noexcept
 	{
 		if (gBridge.disabledByWatchdog.load(std::memory_order_acquire))
 			return false;
@@ -582,6 +586,7 @@ namespace IntelDirectBridge
 		job.unwrappedCmdList = unwrappedCmdList;
 		job.contextKeepAlive = std::move(contextKeepAlive);
 		job.handle = handle;
+		job.uploads = uploads;
 		job.params = params;
 		job.ownsOutputArrays = (outputCount <= 1u);
 		const uint32_t copyCount = std::min(outputCount, FrameGenerator::MaxFrames);
@@ -1705,7 +1710,13 @@ static int32_t NativeModel(ID3D12Device* device)
 			if (probe.vendorId != 0)
 				Plugin::gpuVendorId.store(probe.vendorId, std::memory_order_relaxed);
 			const bool isRealIntel = (probe.vendorId == 0x8086);
-			const int32_t picked = XeFG::AutoModel(device);
+			const int32_t picked = [&]
+				{
+					const auto ids = ResolveRealVendorIds(device);
+					RealVendor::Scope realVendor(device, RealVendorPolicy::ShouldShowRealVendorToXeFG(0, ids.realVendorId, ids.dxgiVendorId,
+						RealVendor::IsDisabledByEnv()), ids.RealIds(), ids.dxgiVendorId);
+					return XeFG::AutoModel(device);
+				}();
 			const bool nativeXmxAllowed = isRealIntel && (picked == XeFGXmxModel);
 
 			Plugin::xmxSupport = nativeXmxAllowed ? Plugin::XmxSupport::Supported : Plugin::XmxSupport::Unsupported;
@@ -2398,7 +2409,7 @@ bool FrameGenerator::CreateContext()
 	const int64_t tCreateStartQpc = QpcNow();
 	int64_t tInitStartQpc = tCreateStartQpc;
 	{
-		RealVendor::Scope realVendor(device.Get(), showRealVendor, vendorIds.dxgiVendorId);
+		RealVendor::Scope realVendor(device.Get(), showRealVendor, vendorIds.RealIds(), vendorIds.dxgiVendorId);
 		if (auto result = XeFG::CreateContext(device.Get(), &newContext->handle); result != XEFGD_RESULT_SUCCESS)
 		{
 			const HRESULT removed = device ? device->GetDeviceRemovedReason() : S_OK;
@@ -2470,6 +2481,12 @@ bool FrameGenerator::CreateContext()
 
 	newContext->maxInterpolatedFrames = initMaxFrames;
 	newContext->activeModel = XeFG::ContextModel(newContext->handle);
+	if (settings.model == XeFGXmxModel)
+	{
+		const auto uploads = XmxUploads::ModeOf(Plugin::options.xmxUploads.load(std::memory_order_relaxed));
+		newContext->uploads = std::make_unique<XmxUploads::Context>(device.Get(), uploads);
+		Log::Info("XMX network's constants: {}", XmxUploads::Name(uploads));
+	}
 	newContext->shareFlowsGeneration = 1;
 	xefg_wmma::InvalidateShareFlows(newContext->handle);
 	if (settings.model == XeFGXmxModel || (newContext->activeModel != 0 && newContext->activeModel != settings.model))
@@ -4772,7 +4789,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 				device.Get(), cmdList, unwrappedCmdList.Get(), context, context->handle,
 				params, canWriteDirect ? 1u : frameCount, interpolationTime,
 				srcOut, output, OutputState, logFirst, settings.model, context->activeModel,
-				frameCount, context->maxInterpolatedFrames, static_cast<uint32_t>(rawOutputDesc.Flags)))
+				frameCount, context->maxInterpolatedFrames, static_cast<uint32_t>(rawOutputDesc.Flags), context->uploads.get()))
 		{
 			if (logFirst)
 				context->loggedFirstExecute = true;
@@ -5122,7 +5139,11 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		const uint64_t cleanerCommitsBefore = guardCtx.runCleanerUi ? xefg_optical_d3d12::GetStatus().cleanerUiFrames : 0ull;
 		guardCtx.dot4SkipReason = dot4SkipReason;
 		ExecuteGuard::CallScope guardScope(guardCtx, context->handle, execCmdList, params);
-		const auto res = XeFG::Execute(context->handle, execCmdList, params, interpolationTime);
+		const auto res = [&]
+			{
+				const XmxUploads::Scope uploads(context->uploads.get(), execCmdList, params);
+				return XeFG::Execute(context->handle, execCmdList, params, interpolationTime);
+			}();
 		if (res == XEFGD_RESULT_SUCCESS)
 			xefg_cuda::NoteDeltaWarpD3d12Execute();
 		guardScope.Finish(res);
