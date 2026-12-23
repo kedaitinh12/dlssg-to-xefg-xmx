@@ -169,3 +169,9 @@ Fork arithmetic modifications in W1c (only two locations):
   `DeltaSharpQuads.hlsl`, and the D3D12 column-splat policy (`src/MfgPort/D3d12ColumnPolicy.h`) are derived from
   **Valarck82/Delta-FG** (Build 64–69, GPL-3.0), `SharpBlend` by **FakeMichau** (dlssg-to-xefg build 25, GPL-3.0),
   and the single-column splat design by Codex.
+
+### D3D12 Tier 4 Cleaner UI (Delta-FG Build 71)
+- `third_party/delta_fg/DeltaHudLists.hlsli`, `DeltaHud.hlsli`, `DeltaHudResetLists.hlsl`,
+  `DeltaHudMask.hlsl`, `DeltaHudGrow.hlsl`, `DeltaHudNear.hlsl`, `DeltaHudLayer.hlsl`,
+  `DeltaHudTiles.hlsl`, and the `LIST` / `HUD` / `LAYER` paths in `DeltaCompositionQuads.hlsl`
+  and `DeltaSharpQuads.hlsl` are ported from **Valarck82/Delta-FG** (Build 70–71, GPL-3.0).

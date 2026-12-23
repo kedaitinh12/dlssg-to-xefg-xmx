@@ -1543,8 +1543,36 @@ namespace
 					   "- Tier 2: Separates HUD manually (helps if Tier 1 flickers).\n"
 					   "- Tier 3 (Hybrid): Combines Tone-Map Matching (fixes HDR/dynamic UI)\n"
 					   "  with Static Mask (protects fixed crosshairs & text) on DX12 & Vulkan.\n"
+					   "- Tier 4: stops the game's HUD from being dragged along with the scene.\n"
+					   "  DX12, AMD, DP4A models, needs \"Warp colors in composition (DX12)\".\n"
+					   "  Falls back to Tier 3 when it can't run.\n"
 					   "- Off (Pure XeFG / Max FPS): Disables all extra HUD compute passes\n"
 					   "  for maximum DX12/Vulkan FPS and lowest frametime overhead.");
+
+			bool hudTier4Auto = Plugin::options.hudTier4Auto.load(std::memory_order_relaxed);
+			if (api->Checkbox("Allow Tier 4 in Auto (Experimental)", &hudTier4Auto))
+			{
+				Plugin::options.hudTier4Auto.store(hudTier4Auto, std::memory_order_relaxed);
+				api->SetBool(self, "HudTier4Auto", hudTier4Auto);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Allow Tier 4 in Auto (Experimental)");
+			}
+			{
+				const auto optSt = xefg_optical_d3d12::GetStatus();
+				std::string badge;
+				if (optSt.cleanerUiActive)
+					badge = "on";
+				else if (optSt.cleanerUiCompiling)
+					badge = "waiting";
+				else if (optSt.cleanerUiEnabled && optSt.cleanerUiReason == "waiting")
+					badge = "waiting";
+				else
+					badge = "off: " + (optSt.cleanerUiReason.empty() ? std::string("unavailable") : optSt.cleanerUiReason);
+				api->SameLine(0.0f, 8.0f);
+				api->TextDisabled("[%s]", badge.c_str());
+			}
+			HelpMarker("Tier 4: stops the game's HUD from being dragged along with the scene. "
+					   "DX12, AMD, DP4A models, needs \"Warp colors in composition (DX12)\". "
+					   "Falls back to Tier 3 when it can't run.");
 
 			bool hudAlpha = Plugin::options.hudAlphaComposite;
 			const bool hudAlphaDisabled = !hudlessUi;
@@ -2316,8 +2344,6 @@ namespace
 			Plugin::options.hudTierMode = 0;
 			Plugin::options.hudTier4Auto = false;
 			Plugin::options.cleanerUiLayer = true;
-			api->SetInt(self, "HudTierMode", 0);
-			api->SetInt(self, "HudTierModeVersion", HudTier::kHudTierModeVersion);
 			Plugin::options.toneMapMatchMode = 0;
 			Plugin::options.ignoreGameReset = false;
 			Plugin::options.logging = true;

@@ -230,6 +230,25 @@ void SharpMotionSuspend(bool off)
 	xefg_optical_d3d12::SetSharpMotionMeasureSuspended(off);
 }
 
+bool CleanerUiAvailable(std::string& reason)
+{
+	const auto st = xefg_optical_d3d12::GetStatus();
+	if (!st.active || st.committed == 0u)
+	{
+		reason = "no_optical";
+		return false;
+	}
+	if (st.cleanerUiUsable && st.cleanerUiFrames > 0u)
+		return true;
+	reason = st.cleanerUiReason.empty() ? "cleaner_ui_off" : st.cleanerUiReason;
+	return false;
+}
+
+void CleanerUiSuspend(bool off)
+{
+	xefg_optical_d3d12::SetCleanerUiMeasureSuspended(off);
+}
+
 const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 {
 	static const FeatureToggle kOverlapDlssg{ "overlap", &OverlapAvailableDlssg, &OverlapSuspend };
@@ -243,6 +262,7 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	static const FeatureToggle kColumnSplat{ "column_splat", &ColumnSplatAvailable, &ColumnSplatSuspend };
 	static const FeatureToggle kColumnSplatD3d12{ "column_splat_d3d12", &ColumnSplatD3d12Available, &ColumnSplatD3d12Suspend };
 	static const FeatureToggle kSharpMotion{ "sharp_motion", &SharpMotionAvailable, &SharpMotionSuspend };
+	static const FeatureToggle kCleanerUi{ "cleaner_ui", &CleanerUiAvailable, &CleanerUiSuspend };
 
 	if (name == "overlap")
 	{
@@ -257,6 +277,7 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	if (name == "column_splat") return &kColumnSplat;
 	if (name == "column_splat_d3d12") return &kColumnSplatD3d12;
 	if (name == "sharp_motion") return &kSharpMotion;
+	if (name == "cleaner_ui") return &kCleanerUi;
 	return nullptr;
 }
 
@@ -328,6 +349,10 @@ void ApplyToggleSuspendLocked(CoordinatorState& st, const FeatureToggle* toggle,
 		xefg_optical_d3d12::SetColumnSplatMeasureSuspended(false);
 		xefg_optical_d3d12::SetSharpMotionMeasureSuspended(false);
 		xefg_optical_d3d12::SetForceDisableSharpForMeasure(false);
+	CleanerUiSuspend(false);
+	xefg_optical_d3d12::SetForceDisableCleanerUiForMeasure(false);
+		xefg_optical_d3d12::SetCleanerUiMeasureSuspended(false);
+		xefg_optical_d3d12::SetForceDisableCleanerUiForMeasure(false);
 		VulkanRuntime::SetDeltaWarpMeasureSuspended(false);
 		VulkanRuntime::SetSkipWaitsMeasureSuspended(false);
 		VulkanRuntime::SetFastNetworksMeasureSuspended(false);
@@ -693,6 +718,7 @@ void OnRealFrame(Route route, const xefg_ab::FeatureFrameInfo& info, const Sessi
 		// Spec §7.1: when measuring optical_compose or rewritten_warp, force-disable SharpMotion on both blocks.
 		const bool forceDisableSharp = (step.activeFeature == "optical_compose" || step.activeFeature == "rewritten_warp");
 		xefg_optical_d3d12::SetForceDisableSharpForMeasure(forceDisableSharp);
+		xefg_optical_d3d12::SetForceDisableCleanerUiForMeasure(forceDisableSharp);
 		const FeatureToggle* activeToggle = FindToggle(route, step.activeFeature);
 		if (activeToggle)
 		{

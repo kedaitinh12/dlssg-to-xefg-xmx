@@ -131,7 +131,7 @@ assert not menu_keys, f"Group state must stay session-only, found INI writes: {m
 k_match = re.search(r'kAllKeys\[\]\s*=\s*\{(.*?)\};', pc, re.S)
 assert k_match, "kAllKeys missing"
 all_keys = re.findall(r'"([^"]+)"', k_match.group(1))
-legacy_non_ui = {"CoopRdna3RegMode", "CoopMatTune"}
+legacy_non_ui = {"CoopRdna3RegMode", "CoopMatTune", "CleanerUiLayer", "HudTierModeVersion"}
 
 draw_start = pc.find("void DrawVulkanRuntime()")
 draw_end = pc.find("void DrawTab(void*)")
@@ -1527,5 +1527,43 @@ for key in ("ColumnSplatD3D12", "SharpMotion"):
 assert "Plugin::options.columnSplatD3d12 = false;" in pl_cpp and "Plugin::options.sharpMotion = false;" in pl_cpp, \
     "DX-D: Reset Defaults must reset columnSplatD3d12 and sharpMotion"
 
-print("W1 + W1b + W1c + M1 + W3 + W1d + ColumnSplat + DX-A..DX-D regression checks passed")
+# 12. DX-E..DX-G (D3D12 Tier 4 Cleaner UI r4) regression checks (Spec §7.4)
+hud_pol_h = (root / "src/HudTierPolicy.h").read_text(encoding="utf-8")
+od_pol_h = (root / "src/MfgPort/OpticalD3d12Policy.h").read_text(encoding="utf-8")
+
+# 12.1 New HUD HLSL has no bare flowStep.w / flowStep.xy outside TIME_RATIO/FLOW_SCALE macros
+for name in ("DeltaHudResetLists", "DeltaHudMask", "DeltaHudGrow", "DeltaHudNear", "DeltaHudLayer", "DeltaHudTiles"):
+    hsrc = (root / f"third_party/delta_fg/{name}.hlsl").read_text(encoding="utf-8")
+    no_macros = "\n".join(
+        line for line in hsrc.splitlines()
+        if not line.lstrip().startswith("#define TIME_RATIO") and not line.lstrip().startswith("#define FLOW_SCALE")
+    )
+    assert "flowStep.w" not in no_macros and "flowStep.xy" not in no_macros, \
+        f"DX-F: {name}.hlsl must use TIME_RATIO / FLOW_SCALE instead of bare flowStep.w / flowStep.xy"
+    for block in re.findall(r"cbuffer[^{]*\{([^}]*)\}", hsrc):
+        assert not re.search(r"\b(?:uint|int|float|half|bool)[23]?\s+\w+\s*\[", block), \
+            f"DX-F: {name}.hlsl has a cbuffer scalar array that misaligns fields"
+
+# 12.2 Separate Tier 4 crash latch file, armed before PSO build, cleared after, re-armed on first HUD commit
+assert "cleaner_ui_d3d12_crash_latch.txt" in od_cpp, "DX-F: Tier 4 must use a separate crash latch file"
+assert "ClearCleanerUiLatchLocked(/*markCleared=*/false, /*keepRetry=*/true);" in od_cpp, \
+    "DX-F: Tier 4 PSO latch must clear after PSO build with keepRetry=true"
+assert "ArmCleanerUiLatchLocked();" in od_cpp, "DX-F: Tier 4 latch must arm before PSO create and on first HUD commit"
+
+# 12.3 cleanerUiUsable must not depend on M1 suspend flag (Spec §7.1 & §7.4 #5)
+assert "st.cleanerUiUsable" in fm_cs, "DX-G: FeatureMeasure must check cleanerUiUsable"
+assert "SetForceDisableCleanerUiForMeasure(" in fm_cs, "DX-G: FeatureMeasure must force-disable Cleaner UI when measuring W1d/warp"
+assert "EvaluateCleanerUiGate" in od_pol_h and "EvaluateCleanerUiGate" in od_cpp, \
+    "DX-F: Cleaner UI gate must use EvaluateCleanerUiGate"
+
+# 12.4 Migration §6.1 & kHudTierModeMax clamping everywhere
+assert "kHudTierModeMax" in hud_pol_h and "MigrateHudTierMode" in hud_pol_h, "DX-E: kHudTierModeMax & MigrateHudTierMode required"
+assert "kHudTierModeMax" in pl_cpp, "DX-E: Plugin.cpp must clamp hudTierMode with kHudTierModeMax"
+
+# 12.5 INI keys, kAllKeys, Reset Defaults, and menu checkbox for Tier 4
+for key in ("HudTier4Auto", "CleanerUiLayer"):
+    assert f'"{key}"' in pl_cpp, f"DX-E/G: {key} missing from Plugin.cpp"
+assert "Allow Tier 4 in Auto (Experimental)" in pl_cpp, "DX-G: Allow Tier 4 in Auto checkbox missing from Plugin.cpp"
+
+print("W1 + W1b + W1c + M1 + W3 + W1d + ColumnSplat + DX-A..DX-G regression checks passed")
 PY

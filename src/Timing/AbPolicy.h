@@ -774,7 +774,7 @@ inline constexpr double kFeatureMeasureOutlierMedianFactor = 3.0;
 inline constexpr uint32_t kFeatureMeasureDefaultDelaySec = 20u;
 inline constexpr uint32_t kFeatureMeasureMaxDelaySec = 600u;
 
-inline constexpr std::array<std::string_view, 8> kKnownMeasureFeatures = {
+inline constexpr std::array<std::string_view, 9> kKnownMeasureFeatures = {
 	"overlap",
 	"optical_compose",
 	"rewritten_warp",
@@ -783,6 +783,7 @@ inline constexpr std::array<std::string_view, 8> kKnownMeasureFeatures = {
 	"column_splat",
 	"column_splat_d3d12",
 	"sharp_motion",
+	"cleaner_ui",
 };
 
 inline bool IsKnownMeasureFeature(std::string_view name) noexcept
