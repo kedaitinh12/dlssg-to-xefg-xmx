@@ -12,6 +12,7 @@
 #include <d3d11_1.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
+#include <DbgHelp.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -42,6 +43,53 @@ void NotRun(const char* name, const std::string& why)
 {
 	std::printf("%-58s not run: %s\n", name, why.c_str());
 	std::fflush(stdout);
+}
+
+// Where it crashed. The host is in this process in 64 bits
+LONG WINAPI Crash(EXCEPTION_POINTERS* e)
+{
+	const HANDLE process = GetCurrentProcess();
+	std::printf("CRASH: 0x%08lx at %p, %s %p, thread %lu\n", e->ExceptionRecord->ExceptionCode, e->ExceptionRecord->ExceptionAddress,
+		e->ExceptionRecord->NumberParameters >= 2 && e->ExceptionRecord->ExceptionInformation[0] ? "writing" : "reading",
+		reinterpret_cast<void*>(e->ExceptionRecord->NumberParameters >= 2 ? e->ExceptionRecord->ExceptionInformation[1] : 0u), GetCurrentThreadId());
+	SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME);
+	SymInitialize(process, nullptr, TRUE);
+	CONTEXT context = *e->ContextRecord;
+	STACKFRAME64 frame{};
+	frame.AddrPC.Mode = frame.AddrFrame.Mode = frame.AddrStack.Mode = AddrModeFlat;
+#ifdef _M_X64
+	const DWORD machine = IMAGE_FILE_MACHINE_AMD64;
+	frame.AddrPC.Offset = context.Rip;
+	frame.AddrFrame.Offset = context.Rbp;
+	frame.AddrStack.Offset = context.Rsp;
+#else
+	const DWORD machine = IMAGE_FILE_MACHINE_I386;
+	frame.AddrPC.Offset = context.Eip;
+	frame.AddrFrame.Offset = context.Ebp;
+	frame.AddrStack.Offset = context.Esp;
+#endif
+	for (int i = 0; i < 40 && StackWalk64(machine, process, GetCurrentThread(), &frame, &context, nullptr, SymFunctionTableAccess64, SymGetModuleBase64, nullptr) && frame.AddrPC.Offset; ++i)
+	{
+		HMODULE module = nullptr;
+		char name[MAX_PATH] = "?";
+		GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCSTR>(static_cast<uintptr_t>(frame.AddrPC.Offset)), &module);
+		if (module)
+			GetModuleFileNameA(module, name, MAX_PATH);
+		const char* leaf = std::strrchr(name, '\\');
+		alignas(SYMBOL_INFO) char storage[sizeof(SYMBOL_INFO) + 256]{};
+		auto* symbol = reinterpret_cast<SYMBOL_INFO*>(storage);
+		symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
+		symbol->MaxNameLen = 255;
+		DWORD64 off = 0;
+		IMAGEHLP_LINE64 line{};
+		line.SizeOfStruct = sizeof(line);
+		DWORD column = 0;
+		const bool named = SymFromAddr(process, frame.AddrPC.Offset, &off, symbol) != FALSE, lined = SymGetLineFromAddr64(process, frame.AddrPC.Offset, &column, &line) != FALSE;
+		std::printf("  %s+0x%llx %s %s:%lu\n", leaf ? leaf + 1 : name, static_cast<unsigned long long>(frame.AddrPC.Offset - reinterpret_cast<uintptr_t>(module)),
+			named ? symbol->Name : "", lined ? line.FileName : "", lined ? line.LineNumber : 0ul);
+	}
+	std::fflush(stdout);
+	return EXCEPTION_EXECUTE_HANDLER;
 }
 
 constexpr int kBar = 48, kStep = 12; // the bar's width and its step from picture to picture
@@ -364,6 +412,7 @@ void Look(HWND window, int height, Seen& seen)
 
 int main(int argc, char** argv)
 {
+	SetUnhandledExceptionFilter(&Crash);
 	const std::string api = argc > 1 ? argv[1] : "d3d11";
 	const double seconds = argc > 2 ? std::atof(argv[2]) : 6.0;
 	const std::wstring folder = Folder(), record = folder + L"record.csv", log = folder + L"XeMFG-Standalone.log", hostLog = folder + L"host.log";
