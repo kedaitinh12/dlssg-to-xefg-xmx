@@ -678,6 +678,7 @@ const Kernel& K(const Blob& blob)
 	return gPort.kernels.at(blob.data);
 }
 
+// In the order of VulkanDp4aPolicy's conv tables. Upstream's go another way: UpstreamConvRow
 enum class ConvKind : uint8_t
 {
 	Stride2In112 = 0,
@@ -712,7 +713,9 @@ constexpr bool Repacked(const Part& part, bool k32) noexcept
 	return part.repacked && part.k32 == k32;
 }
 
-constexpr uint32_t LinAlgConvKindIndex(ConvKind kind) noexcept
+// The row of a conv in the tables that come from upstream (PortDotDxil.h, and NetworkPortPolicy.h's for LinAlg):
+// [In224, Stride2In112, In64, Stride2In32]
+constexpr uint32_t UpstreamConvRow(ConvKind kind) noexcept
 {
 	switch (kind)
 	{
@@ -726,8 +729,20 @@ constexpr uint32_t LinAlgConvKindIndex(ConvKind kind) noexcept
 
 const PortDotConv& DotConv(ConvKind kind, int sizeClass) noexcept
 {
-	return PortDotDxilConvs[gPort.dotTable][static_cast<size_t>(kind)][sizeClass];
+	return PortDotDxilConvs[gPort.dotTable][UpstreamConvRow(kind)][sizeClass];
 }
+
+#ifndef XEFG_LINUX_SYNTAX_CHECK // The real tables. A kernel of another conv reads past the weights and writes a flow that means nothing
+static_assert(PortDotDxilConvs[0][UpstreamConvRow(ConvKind::In224)][0].blob == PortConvDotDxil32In224Small &&
+	PortDotDxilConvs[0][UpstreamConvRow(ConvKind::Stride2In112)][0].blob == PortConvDotDxil32Stride2In112Small &&
+	PortDotDxilConvs[0][UpstreamConvRow(ConvKind::In64)][0].blob == PortConvDotDxil32In64Small &&
+	PortDotDxilConvs[0][UpstreamConvRow(ConvKind::Stride2In32)][0].blob == PortConvDotDxil32Stride2In32Small &&
+	PortDotDxilConvs[1][UpstreamConvRow(ConvKind::In224)][0].blob == PortConvDotDxil64In224Small &&
+	PortDotDxilConvs[1][UpstreamConvRow(ConvKind::Stride2In112)][0].blob == PortConvDotDxil64Stride2In112Small &&
+	PortDotDxilConvs[1][UpstreamConvRow(ConvKind::In64)][0].blob == PortConvDotDxil64In64Small &&
+	PortDotDxilConvs[1][UpstreamConvRow(ConvKind::Stride2In32)][0].blob == PortConvDotDxil64Stride2In32Small,
+	"The order of PortDotDxil.h's convs changed");
+#endif
 
 Blob LinAlgConvBlob(const RunConfig& cfg, ConvKind kind, int sizeClass) noexcept
 {
@@ -769,7 +784,7 @@ Blob LinAlgConvBlob(const RunConfig& cfg, ConvKind kind, int sizeClass) noexcept
 	};
 #undef XEFG_PORT_CONV
 
-	const uint32_t k = LinAlgConvKindIndex(kind);
+	const uint32_t k = UpstreamConvRow(kind);
 	const int sc = (sizeClass >= 0 && sizeClass < 3) ? sizeClass : 0;
 	const int tuning = cfg.linAlgRtx50 ? 1 : 0;
 	switch (cfg.linAlgShape)
@@ -986,7 +1001,7 @@ void RecordConv(const Recording& r, const Kernel& kernel, ConvKind kind, int siz
 	const bool linAlg = IsLinAlg(r.cfg);
 	const auto laCfg = linAlg
 		? xefg_network_port::ResolveLinAlgConvConfig(
-			r.cfg.linAlgShape, r.cfg.linAlgRtx50, LinAlgConvKindIndex(kind), sizeClass)
+			r.cfg.linAlgShape, r.cfg.linAlgRtx50, UpstreamConvRow(kind), sizeClass)
 		: xefg_network_port::LinAlgConvConfig{};
 	const uint32_t unitsX = linAlg ? (((dst.width + 15u) / 16u + laCfg.MT - 1u) / laCfg.MT) : 0u;
 	const uint32_t k[12] = { dst.width, dst.height, dst.padded, posScale, shifts, unitsX,

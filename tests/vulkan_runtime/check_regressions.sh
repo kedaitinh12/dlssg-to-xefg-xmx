@@ -1015,6 +1015,16 @@ assert "ResampleDepthToMvSize(copyCmdList," in fg_o1a and "CaptureHalf(copyCmdLi
 assert "RecordMvEdgeFix(copyCmdList," in fg_o1a and "RecordUnjitterMotionVectors(copyCmdList," in fg_o1a, "CaptureRealFrame must record MV passes that read game mvecs on copyCmdList"
 assert "kToneMatchFrameSlots = 3u;" in htph_p0 and "frameSlot & 1u" not in htpc_p0, "HudTierPass must use 3-slot toneMatchOutput_ ring matching FrameGenerator"
 assert "void NotifyOptiScalerCaptureList()" in qh_o1a and '"optiscaler_overlap"' in qh_o1a, "QueueHooks.cpp must implement NotifyOptiScalerCaptureList yielding DLSS-G with optiscaler_overlap"
+# The dot product port's convs on DX12: upstream's tables have their own order of rows, and ConvKind another. Indexed with ConvKind
+# itself, both flow nets ran each other's kernels from v17r72 on
+np = Path("$root/src/MfgPort/Dp4aNetworkPort.cpp").read_text()
+rows = re.search(r"// \[subgroups of 32, of 64\]\[([\w, ]+)\]", Path("$root/src/MfgPort/Dp4aShaders/PortDotDxil.h").read_text()).group(1).split(", ")
+fn = np[np.index("constexpr uint32_t UpstreamConvRow("):]
+got = dict(re.findall(r"case ConvKind::(\w+): return (\d)u;", fn[:fn.index("\n}\n")]))
+assert {k: int(v) for k, v in got.items()} == {name: i for i, name in enumerate(rows)}, "UpstreamConvRow doesn't match PortDotDxil.h"
+assert "PortDotDxilConvs[gPort.dotTable][UpstreamConvRow(kind)][sizeClass]" in np and "PortDotDxilConvs[gPort.dotTable][static_cast" not in np
+assert np.count("static_assert(PortDotDxilConvs[0]") == 1
+
 # O1b: the wait for the game's frame before the last. The mark signals after the redirected Wait and never waits there; the wait comes
 # before a submit, with no lock held; its fence never goes through the hooks and starts after the crash latch is on disk
 qh_o1b = Path("$root/src/QueueHooks.cpp").read_text()
