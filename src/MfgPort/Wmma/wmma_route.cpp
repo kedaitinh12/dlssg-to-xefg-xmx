@@ -2875,6 +2875,25 @@ const char* LookupPassName(ID3D12PipelineState* pso) noexcept
     return nullptr;
 }
 
+void TagPassName(ID3D12PipelineState* pso, uint64_t fnv, uint32_t byteSize, const char* preferredName) noexcept
+{
+    if (!pso)
+        return;
+    try
+    {
+        uint16_t nameIdx = xefg_ab::PassNameTable::kInvalidIndex;
+        {
+            std::lock_guard lock(gPassNameMutex);
+            nameIdx = gPassNameTable.Intern(fnv, byteSize, preferredName);
+        }
+        if (nameIdx != xefg_ab::PassNameTable::kInvalidIndex)
+            (void)pso->SetPrivateData(kPassNameIndex, sizeof(nameIdx), &nameIdx);
+    }
+    catch (...)
+    {
+    }
+}
+
 void ResetRsOverrideStats() noexcept
 {
     gRsOverrideApplied.store(0, std::memory_order_relaxed);

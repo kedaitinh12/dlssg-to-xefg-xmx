@@ -346,6 +346,8 @@ namespace IntelDirectBridge
 		{
 			Log::ScopedDredEvent dredEvent(list, L"dlssg-to-xefg: intel-direct-execute");
 			execRes = XeFG::Execute(job.handle, list, job.params, job.interpolationTime);
+			if (execRes == XEFGD_RESULT_SUCCESS)
+				xefg_cuda::NoteDeltaWarpD3d12Execute();
 		}
 		if (execRes == XEFGD_RESULT_SUCCESS)
 		{
@@ -1813,7 +1815,8 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 				xefg_cuda::SetDeltaWarpD3d12Config(
 					Plugin::options.rewrittenWarpD3d12.load(std::memory_order_relaxed),
 					false,
-					MfgKernels::ProgramsDirectory().wstring().c_str());
+					MfgKernels::ProgramsDirectory().wstring().c_str(),
+					Plugin::options.rewrittenWarpAll.load(std::memory_order_relaxed));
 				xefg_optical_d3d12::Configure(
 					Plugin::options.opticalComposeD3d12.load(std::memory_order_relaxed),
 					/*isVulkanRoute=*/false,
@@ -5075,6 +5078,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		guardCtx.dot4SkipReason = dot4SkipReason;
 		ExecuteGuard::CallScope guardScope(guardCtx, context->handle, execCmdList, params);
 		const auto res = XeFG::Execute(context->handle, execCmdList, params, interpolationTime);
+		if (res == XEFGD_RESULT_SUCCESS)
+			xefg_cuda::NoteDeltaWarpD3d12Execute();
 		guardScope.Finish(res);
 		if (settings.model == MfgKernels::Dp4aModel)
 		{

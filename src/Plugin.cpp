@@ -1280,6 +1280,25 @@ namespace
 					: "Replaces XeFG warp program 4d0dee8a on native D3D12 (AMD, SM 6.4, wave32). (new, untested) Applies after game restart.");
 			}
 
+			// 3a. Rewritten warp for all models (Experimental) (W16)
+			{
+				int envWAll = 0;
+				const bool envLocked = readEnvOverride(L"XEFG_DELTA_WARP_ALL", envWAll);
+				bool wAll = envLocked ? envWAll != 0 : Plugin::options.rewrittenWarpAll.load(std::memory_order_relaxed);
+				{
+					ScopedDisable dis(envLocked);
+					if (api->Checkbox("Rewritten warp for all models (Experimental)", &wAll))
+					{
+						Plugin::options.rewrittenWarpAll.store(wAll, std::memory_order_relaxed);
+						api->SetBool(self, "RewrittenWarpAll", wAll);
+						NotifySettingChanged(NoticeKind::RestartGame, "Rewritten warp for all models");
+					}
+				}
+				HelpMarker(envLocked
+					? "Overridden by XEFG_DELTA_WARP_ALL environment variable. Applies after game restart."
+					: "Also replaces XeFG's warp in the CUDA and WMMA models, and in 8-bit or standard-depth games. Same image. New, untested: it may not be faster on every GPU. Applies after game restart.");
+			}
+
 			// 3b. Warp colors in composition (DX12, AMD) (W1d)
 			{
 				int envOpt12 = 0;
@@ -2171,7 +2190,7 @@ namespace
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudAlphaComposite",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "OpticalCompose", "OpticalComposeD3D12", "SkipWaits", "FastNetworks", "ColumnSplat"
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "SkipWaits", "FastNetworks", "ColumnSplat"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -2200,6 +2219,7 @@ namespace
 			Plugin::options.rewrittenWarp = true;
 			Plugin::options.vulkanWarpAnyAmd = false;
 			Plugin::options.rewrittenWarpD3d12 = false;
+			Plugin::options.rewrittenWarpAll = false;
 			Plugin::options.opticalCompose = false;
 			Plugin::options.opticalComposeD3d12 = false;
 			Plugin::options.skipWaits = false;
@@ -2930,6 +2950,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.rewrittenWarp = getBoolSetting("RewrittenWarp", Plugin::options.rewrittenWarp);
 	Plugin::options.vulkanWarpAnyAmd = getBoolSetting("VulkanWarpAnyAmd", Plugin::options.vulkanWarpAnyAmd);
 	Plugin::options.rewrittenWarpD3d12 = getBoolSetting("RewrittenWarpD3D12", Plugin::options.rewrittenWarpD3d12);
+	Plugin::options.rewrittenWarpAll = getBoolSetting("RewrittenWarpAll", Plugin::options.rewrittenWarpAll);
 	Plugin::options.opticalCompose = getBoolSetting("OpticalCompose", Plugin::options.opticalCompose);
 	Plugin::options.opticalComposeD3d12 = getBoolSetting("OpticalComposeD3D12", Plugin::options.opticalComposeD3d12);
 	Plugin::options.skipWaits = getBoolSetting("SkipWaits", Plugin::options.skipWaits);

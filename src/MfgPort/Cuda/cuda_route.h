@@ -238,7 +238,8 @@ struct DeltaWarpD3d12Status
     bool active = false;
     std::string reason;
 };
-void SetDeltaWarpD3d12Config(bool iniEnabled, bool isXmxPort, const wchar_t* programsDir) noexcept;
+void SetDeltaWarpD3d12Config(bool iniEnabled, bool isXmxPort, const wchar_t* programsDir, bool iniAllEnabled = false) noexcept;
 void SetDeltaWarpD3d12XmxPort(bool isXmxPort) noexcept;
+void NoteDeltaWarpD3d12Execute() noexcept;
 DeltaWarpD3d12Status GetDeltaWarpD3d12Status() noexcept;
 }

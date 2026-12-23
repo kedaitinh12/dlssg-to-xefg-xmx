@@ -1151,6 +1151,8 @@ bool IsHostReadsDoneEligible() noexcept;
 void PostHostHudExecute(xefgd_handle_t /*context*/, ID3D12GraphicsCommandList* cmdList,
 	const xefgd_exec_params_t* origParams, xefgd_result_t result, const ExecuteGuard::CallContext& ctx) noexcept
 {
+	if (result == XEFGD_RESULT_SUCCESS)
+		xefg_cuda::NoteDeltaWarpD3d12Execute();
 	if (ctx.hostPerfRequested)
 	{
 		const bool active = ctx.shareFlows || ctx.padSplat || ctx.dp4aDotPort;
@@ -1539,7 +1541,8 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 	xefg_cuda::SetDeltaWarpD3d12Config(
 		Plugin::options.rewrittenWarpD3d12.load(std::memory_order_relaxed),
 		Plugin::options.path.load(std::memory_order_relaxed) == Plugin::Path::XmxPort,
-		MfgKernels::ProgramsDirectory().wstring().c_str());
+		MfgKernels::ProgramsDirectory().wstring().c_str(),
+		Plugin::options.rewrittenWarpAll.load(std::memory_order_relaxed));
 	xefg_optical_d3d12::Configure(
 		Plugin::options.opticalComposeD3d12.load(std::memory_order_relaxed),
 		/*isVulkanRoute=*/false,

@@ -114,6 +114,7 @@ void OnCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPE
 void OnCreateProviderComputePsoForDump(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID iid, void* stockPso) noexcept;
 // v17r113 (X0-CUDA): lock-free lookup of the static pass name interned on a provider compute PSO.
 const char* LookupPassName(ID3D12PipelineState* pso) noexcept;
+void TagPassName(ID3D12PipelineState* pso, uint64_t fnv, uint32_t byteSize, const char* preferredName) noexcept;
 void OnCreateFallbackFlowPipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID iid, void* stockPso, CreateComputePsoFn origCreate) noexcept;
 void ResetFallbackFlowShaderSetLog() noexcept;
 void InitPaddedSplatPrograms(const std::filesystem::path& programsRoot) noexcept;
