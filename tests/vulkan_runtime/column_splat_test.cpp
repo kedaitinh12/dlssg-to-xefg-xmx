@@ -110,6 +110,8 @@ void TestCheckSplatReasons()
     { auto in = base; in.opticalActive = false; d = CheckSplat(in, tbl); CHECK(!d.ok); CHECK_STR(d.reason, "no_optical"); }
     { auto in = base; in.programReady = false; d = CheckSplat(in, tbl); CHECK(!d.ok); CHECK_STR(d.reason, "no_program"); }
     { auto in = base; in.undoneStreak = kMaxUndone; d = CheckSplat(in, tbl); CHECK(!d.ok); CHECK_STR(d.reason, "undone"); }
+    { auto in = base; in.mapped = false; d = CheckSplat(in, tbl); CHECK(!d.ok); CHECK_STR(d.reason, "not_mapped"); }
+    { auto in = base; in.mapped = false; in.undoneStreak = kMaxUndone; d = CheckSplat(in, tbl); CHECK_STR(d.reason, "undone"); }
     { auto in = base; in.pushWords = 9; d = CheckSplat(in, tbl); CHECK(!d.ok); CHECK_STR(d.reason, "push_size"); }
     { auto in = base; in.inW = w / 2; d = CheckSplat(in, tbl); CHECK(!d.ok); CHECK_STR(d.reason, "grid_scale"); }
     { auto in = base; in.outW = 0; d = CheckSplat(in, tbl); CHECK(!d.ok); CHECK_STR(d.reason, "grid_scale"); }
@@ -448,9 +450,69 @@ static void TestDropConsumed()
     CHECK(!t.OnClose(&dropped) && !dropped.Valid());
 }
 
+// Pairs that don't go by the motion map for a while: one splat is undone, not kMaxUndone of them, and the feature is back with the
+// first pair that does. Follows what xvk::Device keeps (NoteColumnSplatEmitted, NoteColumnSplatUndone, NoteColumnSplatMapped).
+void TestWaitsForMappedAfterUndo()
+{
+    struct Run { uint32_t undone; uint32_t splats; bool capped; };
+    const auto run = [](bool gate) {
+        KnownGridTable tbl;
+        const BufferKey k{0x1000, 0};
+        const uint32_t w = 320, h = 180;
+        tbl.Learn({k, w, h, ColumnBytes(w, h), ColumnBytes(w, h)});
+        SplatCheckInput in{};
+        in.enabled = in.opticalActive = in.programReady = true;
+        in.pushWords = 10;
+        in.inW = in.outW = w;
+        in.inH = in.outH = h;
+        in.key = k;
+        in.clearedBytes = ColumnBytes(w, h);
+        in.groupX = (w + 7) / 8;
+        in.groupY = (h + 7) / 8;
+        in.groupZ = 1;
+
+        uint32_t streak = 0;
+        bool mapped = true;
+        bool undoneSinceEmit = false;
+        Run r{};
+        for (int pair = 0; pair < 60; ++pair)
+        {
+            const bool goesByMap = pair < 5 || pair >= 40;
+            in.undoneStreak = streak;
+            in.mapped = !gate || mapped;
+            const bool splat = CheckSplat(in, tbl).ok;
+            if (splat)
+            {
+                if (!undoneSinceEmit)
+                    streak = 0;
+                undoneSinceEmit = false;
+                ++r.splats;
+            }
+            if (goesByMap)
+                mapped = true;
+            else if (splat)
+            {
+                undoneSinceEmit = true;
+                mapped = false;
+                ++streak;
+                ++r.undone;
+            }
+        }
+        r.capped = streak >= kMaxUndone;
+        return r;
+    };
+    const Run with = run(true);
+    CHECK(with.undone == 1u);
+    CHECK(!with.capped);
+    CHECK(with.splats == 5u + 1u + 19u);
+    const Run without = run(false);
+    CHECK(without.undone == kMaxUndone && without.capped);
+}
+
 int main()
 {
     TestDropConsumed();
+    TestWaitsForMappedAfterUndo();
     TestExtendClear();
     TestCheckSplatReasons();
 

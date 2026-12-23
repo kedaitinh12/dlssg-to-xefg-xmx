@@ -1022,6 +1022,7 @@ bool CommandList::TryColumnSplat(const ResolvedDispatch& rd)
     in.programReady = progReady && splatIdx >= 0 && splatRes && splatRes->IsBuffer() &&
                       rd.bindings[splatIdx].buffer.buffer != VK_NULL_HANDLE;
     in.undoneStreak = device_->ColumnSplatUndoneStreak();
+    in.mapped = device_->IsColumnSplatMapped();
     in.pushWords = rd.pushBytes / 4u;
     if (in.pushWords >= 4u) {
         in.inW = rd.push[0];
@@ -1499,6 +1500,9 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
     window_.Commit(sink, rep);
     if (useColMap) {
         colTracker_.OnColumnsConsumed();
+    }
+    if (useMap) {
+        device_->NoteColumnSplatMapped();
     }
     if (learnedGrid.key.Valid()) {
         device_->LearnColumnSplatGrid(learnedGrid);

@@ -3056,6 +3056,7 @@ void Device::NoteColumnSplatUndone(const char* reason) noexcept
 {
     const char* r = reason ? reason : "unknown";
     columnSplatUndoneSinceEmit_.store(true, std::memory_order_release);
+    columnSplatMapped_.store(false, std::memory_order_release);
     const uint32_t streak = columnSplatUndoneStreak_.fetch_add(1u, std::memory_order_acq_rel) + 1u;
     columnSplatUndoneTotal_.fetch_add(1u, std::memory_order_relaxed);
     bool logCap = false;

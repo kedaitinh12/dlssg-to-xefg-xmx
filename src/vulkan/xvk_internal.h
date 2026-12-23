@@ -970,6 +970,10 @@ public:
     bool IsColumnSplatStaleDisabled() const noexcept { return columnSplatStaleDisabled_.load(std::memory_order_acquire); }
     void SetColumnSplatMapReady() noexcept { columnSplatMapReady_.store(true, std::memory_order_release); }
     bool IsColumnSplatMapReady() const noexcept { return columnSplatMapReady_.load(std::memory_order_acquire); }
+    // Whatever undid a splat (a composition that isn't ours, pipelines still being made) is likely there in the next pair too, and
+    // each undo is a splat done twice: after one, wait for a pair that goes by the motion map up to its composition
+    bool IsColumnSplatMapped() const noexcept { return columnSplatMapped_.load(std::memory_order_acquire); }
+    void NoteColumnSplatMapped() noexcept { columnSplatMapped_.store(true, std::memory_order_release); }
     uint32_t ColumnSplatUndoneStreak() const noexcept { return columnSplatUndoneStreak_.load(std::memory_order_acquire); }
     void LearnColumnSplatGrid(const xvk_columns::KnownGrid& g) noexcept;
     uint64_t ExtendColumnSplatClear(xvk_columns::BufferKey key, uint64_t range, uint32_t value, uint64_t resourceSize) noexcept;
@@ -1280,6 +1284,7 @@ private:
     std::atomic<bool> columnSplatSuspended_{false};
     std::atomic<bool> columnSplatStaleDisabled_{false};
     std::atomic<bool> columnSplatMapReady_{false};
+    std::atomic<bool> columnSplatMapped_{true};
     std::atomic<uint32_t> columnSplatUndoneStreak_{0};
     std::atomic<bool> columnSplatUndoneSinceEmit_{false};
     std::atomic<uint64_t> columnSplatUndoneTotal_{0};

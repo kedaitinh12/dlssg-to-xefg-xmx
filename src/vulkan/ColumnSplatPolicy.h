@@ -152,6 +152,7 @@ struct SplatCheckInput
     bool opticalActive = false;
     bool programReady = false;
     uint32_t undoneStreak = 0;
+    bool mapped = true; // false from an undo until a pair goes by the motion map up to its composition again
     uint32_t pushWords = 0;
     uint32_t inW = 0;
     uint32_t inH = 0;
@@ -178,6 +179,8 @@ inline Decision CheckSplat(const SplatCheckInput& in, const KnownGridTable& know
         return {false, "no_program"};
     if (in.undoneStreak >= kMaxUndone)
         return {false, "undone"};
+    if (!in.mapped)
+        return {false, "not_mapped"};
     if (in.pushWords < kSplatPushWords)
         return {false, "push_size"};
     if (in.inW == 0 || in.inH == 0 || in.inW != in.outW || in.inH != in.outH)

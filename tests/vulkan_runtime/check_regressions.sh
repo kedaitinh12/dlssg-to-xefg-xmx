@@ -1457,6 +1457,10 @@ assert 'CheckColumnSplatConflictOnResource(resource, "clear")' in cl_txt, "Colum
 fm_cs = (root / "src/Timing/FeatureMeasure.cpp").read_text(encoding="utf-8")
 assert "if (st.usable)" in fm_cs[fm_cs.find("bool ColumnSplatAvailable("):][:700], "ColumnSplat: M1's own suspension must not end its measurement"
 
+note_undone = dev_cpp[dev_cpp.find("void Device::NoteColumnSplatUndone("):][:700]
+assert "columnSplatMapped_.store(false" in note_undone, "ColumnSplat: an undo must wait for a pair that goes by the motion map"
+assert re.search(r"if \(useMap\) \{\s*device_->NoteColumnSplatMapped\(\);", cl_txt), "ColumnSplat: only a commit with the motion map ends that wait"
+
 # 10.4 columnSplat is NOT in ApplyRecommended
 assert "columnSplat = false" in po_h, "ColumnSplat: columnSplat must default to false"
 apply_rec_pos = po_h.find("constexpr void ApplyRecommended(")
