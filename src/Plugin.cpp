@@ -1590,9 +1590,10 @@ namespace
 				api->SetBool(self, "HalfInputs", halfInputs);
 				NotifySettingChanged(NoticeKind::LiveSaved, "Half-res MVs and depth");
 			}
-			HelpMarker("For games running without an upscaler (native AA): downsamples full-res depth\n"
-					   "and motion vectors to half resolution (~10% faster). Requires padded splat on\n"
-					   "the active route; automatically stays off otherwise.");
+			HelpMarker("For games without an upscaler, or with one that renders at more than half the output's\n"
+					   "size per axis (Quality, Balanced): gives XeFG depth and motion vectors of half the output's\n"
+					   "size (~10% faster at native size). Requires padded splat on the active route;\n"
+					   "automatically stays off otherwise.");
 		}
 
 		if (Group("hud", "HUD & UI", false))

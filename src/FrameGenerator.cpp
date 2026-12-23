@@ -2823,9 +2823,10 @@ bool FrameGenerator::HalfUsable(ID3D12Resource* depth, ID3D12Resource* mvecs,
 	const xefgd_resource_t& backBufferSub, const xefgd_resource_t& depthSub, const xefgd_resource_t& mvecSub) const
 {
 	const auto size = backBufferSub.size;
+	using xefg_splat_policy::CanHalve;
 	if (halfPass.failed || !depth || !mvecs || size.x < 2 || size.y < 2 ||
-		depthSub.size.x != size.x || depthSub.size.y != size.y ||
-		mvecSub.size.x != size.x || mvecSub.size.y != size.y)
+		!CanHalve(depthSub.size.x, size.x) || !CanHalve(depthSub.size.y, size.y) ||
+		!CanHalve(mvecSub.size.x, size.x) || !CanHalve(mvecSub.size.y, size.y))
 	{
 		return false;
 	}
@@ -3020,7 +3021,7 @@ bool FrameGenerator::ResampleDepthToMvSize(ID3D12GraphicsCommandList* cmdList, I
 }
 
 bool FrameGenerator::CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* depth, ID3D12Resource* mvecs,
-	xefgd_2d_t size, xefgd_2d_t depthBase, xefgd_2d_t mvecBase, bool depthInverted, Frame& frame, xefgd_2d_t& outHalf)
+	xefgd_2d_t size, const xefgd_resource_t& depthSub, const xefgd_resource_t& mvecSub, bool depthInverted, Frame& frame, xefgd_2d_t& outHalf)
 {
 	if (vkd3dInterop)
 		return false;
@@ -3089,9 +3090,10 @@ bool FrameGenerator::CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resou
 	makeView(frame.depth.Get(), DXGI_FORMAT_R32_FLOAT, true);
 	makeView(frame.mvecs.Get(), DXGI_FORMAT_R16G16_FLOAT, true);
 
-	const uint32_t constants[7] = {
-		depthBase.x, depthBase.y, mvecBase.x, mvecBase.y,
-		size.x, size.y, depthInverted ? 1u : 0u
+	const uint32_t constants[11] = {
+		depthSub.base.x, depthSub.base.y, mvecSub.base.x, mvecSub.base.y,
+		depthSub.size.x, depthSub.size.y, mvecSub.size.x, mvecSub.size.y,
+		half.x, half.y, depthInverted ? 1u : 0u
 	};
 	ID3D12DescriptorHeap* heaps[] = { halfPass.heap.Get() };
 
@@ -3102,7 +3104,7 @@ bool FrameGenerator::CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resou
 	cmdList->SetDescriptorHeaps(1, heaps);
 	cmdList->SetComputeRootSignature(halfPass.rootSignature.Get());
 	cmdList->SetPipelineState(halfPass.pipeline.Get());
-	cmdList->SetComputeRoot32BitConstants(0, 7, constants, 0);
+	cmdList->SetComputeRoot32BitConstants(0, static_cast<UINT>(std::size(constants)), constants, 0);
 	cmdList->SetComputeRootDescriptorTable(1, gpu);
 	cmdList->Dispatch((half.x + 7u) / 8u, (half.y + 7u) / 8u, 1u);
 	HalfBarrier(cmdList, depth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, InputState);
@@ -3909,7 +3911,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	}
 	if (canCaptureHalf && captured)
 	{
-		if (CaptureHalf(copyCmdList, depth, mvecs, preBbSub.size, preDepthSub.base, preMvSub.base, depthInverted, frame, halvedSize))
+		if (CaptureHalf(copyCmdList, depth, mvecs, preBbSub.size, preDepthSub, preMvSub, depthInverted, frame, halvedSize))
 		{
 			frame.halved = true;
 			frame.padSplat = true;
@@ -4067,10 +4069,11 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	const float mvsy = params.GetOr("DLSSG.MvecScaleY", 1.0f);
 	data.motionVectorScale[0] = (std::isfinite(mvsx) && mvsx != 0.0f) ? mvsx : 1.0f;
 	data.motionVectorScale[1] = (std::isfinite(mvsy) && mvsy != 0.0f) ? mvsy : 1.0f;
-	if (frame.halved && preBbSub.size.x > 0u && preBbSub.size.y > 0u)
+	if (frame.halved && preMvSub.size.x > 0u && preMvSub.size.y > 0u)
 	{
-		data.motionVectorScale[0] *= static_cast<float>(halvedSize.x) / static_cast<float>(preBbSub.size.x);
-		data.motionVectorScale[1] *= static_cast<float>(halvedSize.y) / static_cast<float>(preBbSub.size.y);
+		// The vectors are still in pixels of their source
+		data.motionVectorScale[0] *= static_cast<float>(halvedSize.x) / static_cast<float>(preMvSub.size.x);
+		data.motionVectorScale[1] *= static_cast<float>(halvedSize.y) / static_cast<float>(preMvSub.size.y);
 		data.depth = { nullptr, {}, halvedSize };
 		data.motionVectors = { nullptr, {}, halvedSize };
 	}

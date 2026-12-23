@@ -17,7 +17,8 @@
 namespace xefg_splat_policy
 {
 	inline constexpr size_t kNativeSplatModel18Bytes = 4000u;
-	inline constexpr size_t kLogOnlySplatModel18Bytes = 4004u;
+	inline constexpr size_t kLogOnlySplatModel18Bytes = 4004u; // model 18's for inverted depth. The shader port only logs it
+	inline constexpr uint64_t kSplatModel18InvertedFnv = 0x93ba36c35641a467ull; // FNV-1a 64 of it (upstream dlssg-to-xefg)
 	inline constexpr size_t kNativeSplatStandardBytes = 4008u;
 	inline constexpr size_t kNativeSplatInvertedBytes = 4012u;
 
@@ -32,6 +33,7 @@ namespace xefg_splat_policy
 		Native4000 = 1,          // Upstream 4000-byte XeFG splat -> XeFGSplatPadded
 		MotionAwareStandard = 2, // 4008-byte native / splat_motion_aware -> splat_motion_aware_padded
 		MotionAwareInverted = 3, // 4012-byte native / splat_motion_aware_inverted -> splat_motion_aware_inverted_padded
+		Native4004 = 4,          // Model 18 with inverted depth -> XeFGSplatPaddedInverted
 	};
 
 	inline constexpr int32_t kModelPorted16 = 16;
@@ -45,7 +47,7 @@ namespace xefg_splat_policy
 	inline constexpr uint32_t SplatKindMaskForModel(int32_t model) noexcept
 	{
 		if (model == kModelDp4a18)
-			return SplatKindBit(SplatKind::Native4000);
+			return SplatKindBit(SplatKind::Native4000) | SplatKindBit(SplatKind::Native4004);
 		return SplatKindBit(SplatKind::MotionAwareStandard) | SplatKindBit(SplatKind::MotionAwareInverted);
 	}
 
@@ -102,11 +104,22 @@ namespace xefg_splat_policy
 		return SplatKind::None;
 	}
 
+	inline constexpr bool IsModel18InvertedSplat(const uint8_t* bytes, size_t size) noexcept
+	{
+		if (!bytes || size != kLogOnlySplatModel18Bytes)
+			return false;
+		uint64_t hash = 0xcbf29ce484222325ull;
+		for (size_t i = 0; i < size; ++i)
+			hash = (hash ^ bytes[i]) * 0x100000001b3ull;
+		return hash == kSplatModel18InvertedFnv;
+	}
+
 	inline constexpr const char* SplatKindName(SplatKind kind) noexcept
 	{
 		switch (kind)
 		{
 		case SplatKind::Native4000: return "native_4000";
+		case SplatKind::Native4004: return "native_4004";
 		case SplatKind::MotionAwareStandard: return "splat_motion_aware";
 		case SplatKind::MotionAwareInverted: return "splat_motion_aware_inverted";
 		default: return "none";
@@ -125,11 +138,17 @@ namespace xefg_splat_policy
 	struct HalfInputsDecision
 	{
 		bool smallInputs{ false };         // MVs already smaller than output (e.g. upscaler)
-		bool halfUsable{ false };          // Full-res depth & MVs eligible for HalfInputs pass
+		bool halfUsable{ false };          // Depth & MVs of the output's size, or up to 1.9x smaller: HalfInputs can take them
 		bool runHalfInputs{ false };       // Execute HalfInputs compute pass this frame
 		bool padSplat{ false };            // Swap splat PSO to padded variant this frame
 		bool deniedNoPaddedSplat{ false }; // User requested HalfInputs but padded splat is unavailable/disabled
 	};
+
+	// One side of an input HalfInputs.hlsl can lower to half the output's: a block of the result has one or two of its pixels
+	inline constexpr bool CanHalve(uint32_t input, uint32_t output) noexcept
+	{
+		return input <= output && static_cast<uint64_t>(output) * 10u <= static_cast<uint64_t>(input) * 19u;
+	}
 
 	inline constexpr HalfInputsDecision ResolveHalfInputsAndPadSplat(
 		uint32_t outW, uint32_t outH,
@@ -142,8 +161,8 @@ namespace xefg_splat_policy
 		HalfInputsDecision d{};
 		d.smallInputs = (mvW > 0u && mvH > 0u && mvW < outW && mvH < outH);
 		d.halfUsable = (outW >= 2u && outH >= 2u &&
-			depthW == outW && depthH == outH &&
-			mvW == outW && mvH == outH);
+			CanHalve(depthW, outW) && CanHalve(depthH, outH) &&
+			CanHalve(mvW, outW) && CanHalve(mvH, outH));
 
 		const bool padAllowed = paddedSplatReady && (padOverride != SplatPadOverride::ForceOff);
 		if (!padAllowed)

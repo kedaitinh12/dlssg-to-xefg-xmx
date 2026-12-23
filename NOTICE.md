@@ -184,6 +184,10 @@ Fork arithmetic modifications in W1c (only two locations):
 - The compositions in waves of 32 (`COMPOSE_WAVE` in `DeltaSharpQuads.hlsl` and `DeltaCompositionQuads.hlsl`) follow **Valarck82/Delta-FG** after Build 71 (GPL-3.0).
 - `third_party/delta_fg/DeltaHudless.hlsli` (Sharper motion where XeFG adds the game's interface) is ported from **Valarck82/Delta-FG** (Build 75, GPL-3.0).
 
+### Padded splat and half-size inputs (upstream dlssg-to-xefg after build 25)
+- `src/MfgPort/XeFGSplatPadded.{hlsl,h}` with the version for inverted depth (`XeFGSplatPaddedInverted.h`) and `src/MfgPort/HalfInputs.{hlsl,h}` for
+  inputs smaller than the output are those of **dlssg-to-xefg** by **FakeMichau** (commit `ba2f839`, GPL-3.0).
+
 ### 16-bit HDR (upstream dlssg-to-xefg after build 25)
 - `src/MfgPort/HdrConvert.{hlsl,h}` (scRGB to HDR10 and back) and the way `src/Hdr16.{h,cpp}` uses it are ported from **dlssg-to-xefg** by
   **FakeMichau** (commit `ba2f839`, GPL-3.0).

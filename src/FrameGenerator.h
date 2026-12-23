@@ -229,7 +229,7 @@ private:
 	bool HalfUsable(ID3D12Resource* depth, ID3D12Resource* mvecs,
 		const xefgd_resource_t& backBufferSub, const xefgd_resource_t& depthSub, const xefgd_resource_t& mvecSub) const;
 	bool CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* depth, ID3D12Resource* mvecs,
-		xefgd_2d_t size, xefgd_2d_t depthBase, xefgd_2d_t mvecBase, bool depthInverted, Frame& frame, xefgd_2d_t& outHalf);
+		xefgd_2d_t size, const xefgd_resource_t& depthSub, const xefgd_resource_t& mvecSub, bool depthInverted, Frame& frame, xefgd_2d_t& outHalf);
 	struct DepthResamplePass
 	{
 		static constexpr uint32_t Sets = 8;

@@ -19,6 +19,7 @@
 #include "../FallbackFlowScalePolicy.h"
 #include "../XeFGFlowUp.h"
 #include "../XeFGSplatPadded.h"
+#include "../XeFGSplatPaddedInverted.h"
 #include "../RuntimePayload.h"
 #include "../SplatPaddedPolicy.h"
 #include <wrl/client.h>
@@ -3259,6 +3260,8 @@ static void OnCreateSplatPipelineState(ID3D12Device* device, const D3D12_COMPUTE
             kind = xefg_splat_policy::ReplacedSplatKindForSha256(hash);
             fromReplacement = (kind != xefg_splat_policy::SplatKind::None);
         }
+        if (xefg_splat_policy::IsModel18InvertedSplat(static_cast<const uint8_t*>(desc->CS.pShaderBytecode), len))
+            kind = xefg_splat_policy::SplatKind::Native4004;
         if (kind == xefg_splat_policy::SplatKind::None && !isNativeSize)
             return;
 
@@ -3286,6 +3289,11 @@ static void OnCreateSplatPipelineState(ID3D12Device* device, const D3D12_COMPUTE
         {
             padBytes = XeFGSplatPadded;
             padSize = sizeof(XeFGSplatPadded);
+        }
+        else if (kind == xefg_splat_policy::SplatKind::Native4004)
+        {
+            padBytes = XeFGSplatPaddedInverted;
+            padSize = sizeof(XeFGSplatPaddedInverted);
         }
         else
         {
