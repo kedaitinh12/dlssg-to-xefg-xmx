@@ -2895,6 +2895,7 @@ void Device::SetColumnSplatEnabled(bool on) noexcept
     const bool prev = columnSplatEnabled_.exchange(on, std::memory_order_acq_rel);
     if (on && !prev) {
         columnSplatUndoneStreak_.store(0u, std::memory_order_release);
+        columnSplatUndoneSinceEmit_.store(false, std::memory_order_release);
         bool logEnabled = false;
         {
             std::lock_guard lock(columnSplatMutex_);
@@ -2950,6 +2951,9 @@ xvk_columns::Decision Device::CheckColumnSplat(const xvk_columns::SplatCheckInpu
 
 void Device::NoteColumnSplatEmitted(uint32_t w, uint32_t h) noexcept
 {
+    // A splat that was read and undone afterwards is still twice the work: only one that wasn't undone at all ends the streak
+    if (!columnSplatUndoneSinceEmit_.exchange(false, std::memory_order_acq_rel))
+        columnSplatUndoneStreak_.store(0u, std::memory_order_release);
     columnSplatCount_.fetch_add(1u, std::memory_order_relaxed);
     columnSplatGridW_.store(w, std::memory_order_relaxed);
     columnSplatGridH_.store(h, std::memory_order_relaxed);
@@ -2969,14 +2973,10 @@ void Device::NoteColumnSplatStock(const char* reason) noexcept
         LogOpticalSkipOnce("splat", r);
 }
 
-void Device::NoteColumnSplatConsumed() noexcept
-{
-    columnSplatUndoneStreak_.store(0u, std::memory_order_release);
-}
-
 void Device::NoteColumnSplatUndone(const char* reason) noexcept
 {
     const char* r = reason ? reason : "unknown";
+    columnSplatUndoneSinceEmit_.store(true, std::memory_order_release);
     const uint32_t streak = columnSplatUndoneStreak_.fetch_add(1u, std::memory_order_acq_rel) + 1u;
     columnSplatUndoneTotal_.fetch_add(1u, std::memory_order_relaxed);
     bool logCap = false;
@@ -3046,6 +3046,7 @@ ColumnSplatStats Device::GetColumnSplatStats() const
     const bool stale = IsColumnSplatStaleDisabled();
     const bool optOk = IsOpticalComposeActive() && IsOpticalMapEnabled();
     const bool undoneCap = ColumnSplatUndoneStreak() >= xvk_columns::kMaxUndone;
+    st.usable = enabled && !stale && IsOpticalComposeActive() && IsOpticalMapEnabled() && !undoneCap && st.splats > 0u;
     if (!enabled) {
         st.active = false;
         st.reason = "off";

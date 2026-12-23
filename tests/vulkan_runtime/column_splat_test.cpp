@@ -430,8 +430,27 @@ FuzzResult RunFuzz(int numRuns, int evalsPerRun, Mutation mut)
 
 } // namespace
 
+// Once the map has read the columns the list may forget them without XeFG's splat; before that it may not.
+static void TestDropConsumed()
+{
+    using namespace xvk_columns;
+    const BufferKey key{0x77, 0};
+    ListTracker t{};
+    BufferKey dropped{};
+    CHECK(!t.DropConsumed(&dropped));
+    t.OnColumnSplatEmitted(key, 100, 50);
+    CHECK(!t.DropConsumed(&dropped));
+    CHECK(t.state == ListState::Columnar);
+    t.OnColumnsConsumed();
+    CHECK(t.DropConsumed(&dropped));
+    CHECK(dropped == key && t.state == ListState::Idle);
+    CHECK(!t.CanReadAsColumns(key, 100, 50));
+    CHECK(!t.OnClose(&dropped) && !dropped.Valid());
+}
+
 int main()
 {
+    TestDropConsumed();
     TestExtendClear();
     TestCheckSplatReasons();
 

@@ -1427,6 +1427,11 @@ rb_pos = cl_txt.find("if (hasAliasing)")
 assert rb_pos >= 0 and "UndoColumns(\"aliasing\")" in cl_txt[rb_pos:rb_pos + 250], "ColumnSplat: aliasing barrier must undo before barrier"
 assert "colTracker_.OnClose(" in close_body and "UndoColumns(\"close\")" in close_body, "ColumnSplat: Close must check colTracker_.OnClose and UndoColumns"
 
+assert "DropConsumedColumns()" in cl_txt[rb_pos:rb_pos + 250], "ColumnSplat: memory handed over after the map read it must not be written again"
+assert 'CheckColumnSplatConflictOnResource(resource, "clear")' in cl_txt, "ColumnSplat: a clear of a resource in the splat's memory must be seen before it"
+fm_cs = (root / "src/Timing/FeatureMeasure.cpp").read_text(encoding="utf-8")
+assert "if (st.usable)" in fm_cs[fm_cs.find("bool ColumnSplatAvailable("):][:700], "ColumnSplat: M1's own suspension must not end its measurement"
+
 # 10.4 columnSplat is NOT in ApplyRecommended
 assert "columnSplat = false" in po_h, "ColumnSplat: columnSplat must default to false"
 apply_rec_pos = po_h.find("constexpr void ApplyRecommended(")

@@ -174,8 +174,9 @@ bool ColumnSplatAvailable(std::string& reason)
 		reason = "no_optical";
 		return false;
 	}
+	// Asked during the off blocks too: being held back by M1 itself must not end the measurement
 	const auto st = VulkanRuntime::GetColumnSplatStatus();
-	if (st.active)
+	if (st.usable)
 		return true;
 	reason = st.reason.empty() ? "column_splat_off" : st.reason;
 	return false;

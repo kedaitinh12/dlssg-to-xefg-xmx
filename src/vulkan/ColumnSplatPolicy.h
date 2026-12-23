@@ -292,6 +292,17 @@ struct ListTracker
             state = ListState::Consumed;
     }
 
+    // Read by the motion map and nobody else's business any more: back to Idle without XeFG's splat. False if it wasn't read.
+    bool DropConsumed(BufferKey* dropped) noexcept
+    {
+        if (state != ListState::Consumed)
+            return false;
+        if (dropped)
+            *dropped = activeKey;
+        BeginUndo();
+        return true;
+    }
+
     bool NeedsUndoForBuffer(uint64_t buffer, SplatLayout layout) const noexcept
     {
         return state != ListState::Idle && buffer != 0 && buffer == activeKey.buffer &&

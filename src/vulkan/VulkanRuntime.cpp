@@ -4506,7 +4506,7 @@ VulkanRuntime::ColumnSplatStatus VulkanRuntime::GetColumnSplatStatus()
 	}
 	if (!dev) return {};
 	const auto st = xvk::GetColumnSplatStats(dev.Get());
-	return { st.active, st.reason, st.gridW, st.gridH, st.splats, st.stock, st.undone, st.lastUndo };
+	return { st.active, st.usable, st.reason, st.gridW, st.gridH, st.splats, st.stock, st.undone, st.lastUndo };
 }
 
 void VulkanRuntime::SetColumnSplatMeasureSuspended(bool off) noexcept

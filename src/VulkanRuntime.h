@@ -143,6 +143,7 @@ namespace VulkanRuntime
 	struct ColumnSplatStatus
 	{
 		bool active = false;
+		bool usable = false; // as active, but M1 holding it back doesn't count
 		std::string reason = "off";
 		uint32_t gridW = 0;
 		uint32_t gridH = 0;

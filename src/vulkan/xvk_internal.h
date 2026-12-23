@@ -837,6 +837,7 @@ private:
     void ReleaseOpticalMapImages() noexcept;
     bool TryColumnSplat(const ResolvedDispatch& rd);
     void UndoColumns(const char* reason);
+    bool DropConsumedColumns() noexcept;
     void ReleaseSavedColumnSplat() noexcept;
     void CheckColumnSplatConflictOnDispatch(const ResolvedDispatch& rd);
     void CheckColumnSplatConflictOnResource(Resource* res, const char* reason);
@@ -964,7 +965,6 @@ public:
     xvk_columns::Decision CheckColumnSplat(const xvk_columns::SplatCheckInput& in) const noexcept;
     void NoteColumnSplatEmitted(uint32_t w, uint32_t h) noexcept;
     void NoteColumnSplatStock(const char* reason) noexcept;
-    void NoteColumnSplatConsumed() noexcept;
     void NoteColumnSplatUndone(const char* reason) noexcept;
     void MarkDeviceColumnarBuffer(VkBuffer buffer) noexcept;
     void ClearDeviceColumnarBuffer(VkBuffer buffer) noexcept;
@@ -1265,6 +1265,7 @@ private:
     std::atomic<bool> columnSplatStaleDisabled_{false};
     std::atomic<bool> columnSplatMapReady_{false};
     std::atomic<uint32_t> columnSplatUndoneStreak_{0};
+    std::atomic<bool> columnSplatUndoneSinceEmit_{false};
     std::atomic<uint64_t> columnSplatUndoneTotal_{0};
     std::atomic<uint64_t> columnSplatCount_{0};
     std::atomic<uint64_t> columnSplatStockCount_{0};

@@ -1045,7 +1045,7 @@ bool CommandList::TryColumnSplat(const ResolvedDispatch& rd)
         return false;
     }
 
-    if (colTracker_.state != xvk_columns::ListState::Idle)
+    if (colTracker_.state != xvk_columns::ListState::Idle && !DropConsumedColumns())
         UndoColumns("second_splat");
 
     ResolvedDispatch repl = rd;
@@ -1075,6 +1075,18 @@ bool CommandList::TryColumnSplat(const ResolvedDispatch& rd)
     EmitDispatch(repl, /*forceState=*/true);
     colTracker_.OnColumnSplatEmitted(in.key, in.outW, in.outH);
     device_->NoteColumnSplatEmitted(in.outW, in.outH);
+    return true;
+}
+
+// The motion map has read the columns and nothing reads XeFG's splat after it: no need to put XeFG's back when the list
+// moves on to another splat, or when the memory goes to another resource. Writing there would even destroy what the
+// new owner holds. The buffer stays marked: a reader that comes after all turns the feature off.
+bool CommandList::DropConsumedColumns() noexcept
+{
+    xvk_columns::BufferKey dropped{};
+    if (!colTracker_.DropConsumed(&dropped)) return false;
+    device_->MarkDeviceColumnarBuffer(reinterpret_cast<VkBuffer>(uintptr_t(dropped.buffer)));
+    ReleaseSavedColumnSplat();
     return true;
 }
 
@@ -1153,11 +1165,9 @@ void CommandList::CheckColumnSplatConflictOnDispatch(const ResolvedDispatch& rd)
                 device_->ClearDeviceColumnarBuffer(res->buffer());
             }
             if (colTracker_.state != xvk_columns::ListState::Idle) {
-                const bool hitsSplat =
-                    res == savedColSplat_.splatRes ||
-                    bufHandle == colTracker_.activeKey.buffer ||
-                    Overlaps(res, savedColSplat_.splatRes);
-                if (hitsSplat && rd.splatLayout != xvk_columns::SplatLayout::Columns) {
+                const bool sameBuffer =
+                    res == savedColSplat_.splatRes || bufHandle == colTracker_.activeKey.buffer;
+                if (sameBuffer && rd.splatLayout != xvk_columns::SplatLayout::Columns) {
                     UndoColumns("other_reader");
                     return;
                 }
@@ -1165,6 +1175,14 @@ void CommandList::CheckColumnSplatConflictOnDispatch(const ResolvedDispatch& rd)
             if (bv.isUav && rd.splatLayout != xvk_columns::SplatLayout::Columns) {
                 colTracker_.InvalidateClear(bufHandle);
             }
+        }
+
+        // Another resource in the same memory
+        if (colTracker_.state != xvk_columns::ListState::Idle && res != savedColSplat_.splatRes &&
+            !(res->IsBuffer() && res->buffer() == savedColSplat_.splatRes->buffer()) &&
+            Overlaps(res, savedColSplat_.splatRes)) {
+            if (!DropConsumedColumns()) UndoColumns("other_reader");
+            return;
         }
 
         if (colTracker_.state == xvk_columns::ListState::Columnar && bv.isUav) {
@@ -1185,11 +1203,10 @@ void CommandList::CheckColumnSplatConflictOnResource(Resource* res, const char* 
         device_->ClearDeviceColumnarBuffer(res->buffer());
     }
     if (colTracker_.state == xvk_columns::ListState::Idle) return;
-    const bool hitsSplat =
+    const bool sameBuffer =
         res == savedColSplat_.splatRes ||
-        (res->IsBuffer() && uint64_t(reinterpret_cast<uintptr_t>(res->buffer())) == colTracker_.activeKey.buffer) ||
-        Overlaps(res, savedColSplat_.splatRes);
-    if (hitsSplat) {
+        (res->IsBuffer() && uint64_t(reinterpret_cast<uintptr_t>(res->buffer())) == colTracker_.activeKey.buffer);
+    if (sameBuffer || (Overlaps(res, savedColSplat_.splatRes) && !DropConsumedColumns())) {
         UndoColumns(reason ? reason : "copy");
     }
 }
@@ -1482,7 +1499,6 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
     window_.Commit(sink, rep);
     if (useColMap) {
         colTracker_.OnColumnsConsumed();
-        device_->NoteColumnSplatConsumed();
     }
     if (learnedGrid.key.Valid()) {
         device_->LearnColumnSplatGrid(learnedGrid);
@@ -1663,7 +1679,7 @@ void STDMETHODCALLTYPE CommandList::ResourceBarrier(UINT count, const D3D12_RESO
     if (!needed) return;
     if (hasAliasing) {
         FlushWindow("aliasing");
-        if (colTracker_.state != xvk_columns::ListState::Idle)
+        if (colTracker_.state != xvk_columns::ListState::Idle && !DropConsumedColumns())
             UndoColumns("aliasing");
     }
     EmitOrDeferBarrier(memory, /*lockRecording=*/false);
@@ -1810,6 +1826,10 @@ void CommandList::ClearUav(Resource* resource, D3D12_CPU_DESCRIPTOR_HANDLE cpu, 
     if (d.kind == DescriptorKind::UavImage && resource && !resource->IsBuffer() && resource->image())
         device_->ClearOpticalStaleImage(resource->image());
     const auto& vk = device_->vk();
+    // Another resource in the splat's memory: before it is cleared, not at its first use, which would write over it
+    if (resource && !(resource->IsBuffer() && resource->buffer() && savedColSplat_.splatRes &&
+                      resource->buffer() == savedColSplat_.splatRes->buffer()))
+        CheckColumnSplatConflictOnResource(resource, "clear");
     if (d.kind == DescriptorKind::UavBuffer) {
         const uint64_t bufHandle = uint64_t(reinterpret_cast<uintptr_t>(d.buffer.buffer));
         const xvk_columns::BufferKey key{bufHandle, d.buffer.offset};
