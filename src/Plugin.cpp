@@ -867,6 +867,25 @@ namespace
 
 	void DrawSettings()
 	{
+		const auto readEnvOverride = [](const wchar_t* name, int& outVal) noexcept -> bool {
+			wchar_t buf[32]{};
+			const DWORD len = GetEnvironmentVariableW(name, buf, static_cast<DWORD>(std::size(buf)));
+			if (len == 0 || len >= std::size(buf))
+				return false;
+			const std::wstring_view sv(buf, len);
+			if (sv == L"0" || sv == L"off" || sv == L"OFF" || sv == L"false" || sv == L"FALSE")
+			{
+				outVal = 0;
+				return true;
+			}
+			if (sv == L"1" || sv == L"2" || sv == L"on" || sv == L"ON" || sv == L"true" || sv == L"TRUE")
+			{
+				outVal = (sv == L"2") ? 2 : 1;
+				return true;
+			}
+			return false;
+		};
+
 		api->Section("Settings");
 
 		const auto curApi = Plugin::activeApi.load(std::memory_order_acquire);
@@ -1151,25 +1170,6 @@ namespace
 		{
 			static bool sHasPerfUndo = false;
 			static xefg_perf::PerfOptions sPerfUndoSnapshot{};
-
-			const auto readEnvOverride = [](const wchar_t* name, int& outVal) noexcept -> bool {
-				wchar_t buf[32]{};
-				const DWORD len = GetEnvironmentVariableW(name, buf, static_cast<DWORD>(std::size(buf)));
-				if (len == 0 || len >= std::size(buf))
-					return false;
-				const std::wstring_view sv(buf, len);
-				if (sv == L"0" || sv == L"off" || sv == L"OFF" || sv == L"false" || sv == L"FALSE")
-				{
-					outVal = 0;
-					return true;
-				}
-				if (sv == L"1" || sv == L"2" || sv == L"on" || sv == L"ON" || sv == L"true" || sv == L"TRUE")
-				{
-					outVal = (sv == L"2") ? 2 : 1;
-					return true;
-				}
-				return false;
-			};
 
 			if (api->Button("Apply recommended settings##PerfRec"))
 			{

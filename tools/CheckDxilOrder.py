@@ -48,10 +48,6 @@ def main():
             add = re.match(r"fadd(?: [a-z]+)* float ([^,]+), ([^,\s]+)", d.get(m[1], ""))
             if not add:
                 continue
-            if " fast " in d[m[1]]:
-                wrong += 1
-                print(f"{path}: floor of {m[1]}: not precise, a driver may swap its products")
-                continue
             for term in add.groups():
                 p = product(term)
                 if not p or uniform(term):
@@ -63,7 +59,11 @@ def main():
                             wrong += 1
                             print(f"{path}: floor of {m[1]}: ({b} = {d[b]}) first")
                         elif product(a):
-                            good += 1
+                            if " fast " in d[m[1]]:
+                                wrong += 1
+                                print(f"{path}: floor of {m[1]}: not precise, a driver may swap its products")
+                            else:
+                                good += 1
         print(f"{path}: {good} in XeFG's order, {wrong} not")
         if wrong or not good:
             bad += 1

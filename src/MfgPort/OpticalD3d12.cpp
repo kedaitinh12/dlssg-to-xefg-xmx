@@ -346,15 +346,17 @@ namespace
 		gRt.latchArmed = true;
 	}
 
-	void ClearCrashLatchLocked(bool markCleared) noexcept
+	void ClearCrashLatchLocked(bool markCleared, bool keepRetry = false) noexcept
 	{
 		if (!gRt.latchPath.empty())
 		{
 			std::error_code ec;
 			std::filesystem::remove(gRt.latchPath, ec);
 		}
-		gRt.crashLatch.Reset();
 		gRt.latchArmed = false;
+		if (keepRetry)
+			return; // the pipelines are built, the frames are still to prove themselves: a retry stays one
+		gRt.crashLatch.Reset();
 		if (markCleared)
 			gRt.latchCleared = true;
 	}
@@ -627,7 +629,7 @@ namespace
 			// W16 lesson: clear PSO-creation crash latch immediately after PSO build completes;
 			// it will be re-armed on the first Execute commit.
 			if (gRt.latchArmed && !gRt.latchCleared)
-				ClearCrashLatchLocked(/*markCleared=*/false);
+				ClearCrashLatchLocked(/*markCleared=*/false, /*keepRetry=*/true);
 
 			if (ok)
 			{

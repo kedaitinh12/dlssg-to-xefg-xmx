@@ -127,7 +127,7 @@ namespace
 		// PackD3d12ComposeMapCbv words 18..19 and 62..63
 		uint32_t c[18]{};
 		uint32_t w[51]{};
-		c[14] = 1920u; c[15] = 1080u;
+		c[12] = 1920u; c[13] = 1080u; c[14] = 3u; c[15] = 1u; // size, HUD mode, debug
 		w[12] = 960u; w[13] = 540u;
 		w[16] = 960u; w[17] = 540u;
 		uint32_t out64[64]{};
@@ -145,7 +145,7 @@ namespace
 		EXPECT(gx == 32768u);
 		EXPECT(gy == 2u);
 		EXPECT(uint64_t(gx) * gy * 1024ull >= 3840ull * 2160ull * 8ull);
-		EXPECT(c12[0] == (3840u * 2160u * 2u));
+		EXPECT(c12[0] == (3840u * 2160u * 8u)); // bytes, as DeltaSplatClear.hlsl reads it
 		EXPECT(c12[1] == 32768u);
 
 		// SlotRing 11-triplet invariants

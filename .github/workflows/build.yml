@@ -807,6 +807,7 @@ jobs:
 
       - name: Verify DX12 ColumnSplat + SharpMotion DXIL (DXC 1.10.2611 + WARP)
         id: dx12_colsharp_dxil
+        if: ${{ !cancelled() && steps.dxc110.outputs.exe != '' }}
         shell: pwsh
         env:
           DXC110: ${{ steps.dxc110.outputs.exe }}
@@ -828,7 +829,7 @@ jobs:
           foreach ($s in $shaders) {
             $outPath = Join-Path "obj\dx12_colsharp_test" $s.Out
             $srcPath = Join-Path "third_party\delta_fg" $s.Src
-            $dxcArgs = @("-T", "cs_6_4", "-E", "main", "-O3", "-I", "third_party\delta_fg") + $s.Def + @("-Fo", $outPath, $srcPath)
+            $dxcArgs = @("-T", "cs_6_4", "-E", "main", "-O3", "-opt-disable", "aggressive-reassociation", "-I", "third_party\delta_fg") + $s.Def + @("-Fo", $outPath, $srcPath)
             & $env:DXC110 @dxcArgs
             if ($LASTEXITCODE -ne 0) { throw "DXC failed compiling $($s.Src) -> $($s.Out)" }
             $rebuiltSha = (Get-FileHash -Algorithm SHA256 -Path $outPath).Hash.ToLowerInvariant()
@@ -845,7 +846,7 @@ jobs:
           python tools/BuildDeltaWarp.py --check-d3d12-column-sharp-dir obj/dx12_colsharp_test
           if ($LASTEXITCODE -ne 0) { throw "BuildDeltaWarp.py --check-d3d12-column-sharp-dir failed" }
 
-          & obj\w1d_test\D3D12ComposeCompare.exe --warp --dir obj\w1d_test --colsharp-dir obj\dx12_colsharp_test --warp-old third_party\delta_fg\DeltaWarp4d0dee8a.dxil --ref obj\w1d_test\RefCompose.dxil
+          & obj\w1d_test\D3D12ComposeCompare.exe --warp --dir obj\w1d_test --colsharp-dir obj\dx12_colsharp_test --warp-old obj\w1b_test\DeltaWarp4d0dee8a.dxil --ref obj\w1d_test\RefCompose.dxil
           if ($LASTEXITCODE -ne 0) { throw "D3D12ComposeCompare ColumnSplat/SharpMotion WARP checks failed" }
 
           if ($missing -or $mismatch) {
@@ -862,7 +863,7 @@ jobs:
           }
 
       - name: Upload Windows-built DX12 ColumnSplat + SharpMotion DXIL
-        if: always() && steps.dx12_colsharp_dxil.outputs.dxil_upload == 'true'
+        if: always() && (steps.dx12_colsharp_dxil.outcome == 'failure' || steps.dx12_colsharp_dxil.outputs.dxil_upload == 'true')
         uses: actions/upload-artifact@v4
         with:
           name: delta-d3d12-column-sharp-windows-dxil
@@ -1391,7 +1392,8 @@ jobs:
           dis D12WarpMapHdr -DHDR DeltaWarpMap.hlsl
           dis D12ComposeMap DeltaCompose.hlsl
           dis D12ComposeQuads DeltaCompositionQuads.hlsl
-          python3 ../../tools/CheckDxilOrder.py /tmp/DeltaWarp.txt /tmp/DeltaWarp16.txt /tmp/DeltaWarp16Packed.txt /tmp/D12WarpMap.txt /tmp/D12WarpMapHdr.txt /tmp/D12ComposeMap.txt /tmp/D12ComposeQuads.txt
+          dis D12SharpQuads -DCOLUMNS DeltaSharpQuads.hlsl
+          python3 ../../tools/CheckDxilOrder.py /tmp/DeltaWarp.txt /tmp/DeltaWarp16.txt /tmp/DeltaWarp16Packed.txt /tmp/D12WarpMap.txt /tmp/D12WarpMapHdr.txt /tmp/D12ComposeMap.txt /tmp/D12ComposeQuads.txt /tmp/D12SharpQuads.txt
 
       - name: Tools
         run: python3 -m py_compile tools/*.py tests/vulkan_runtime/check_reasons.py tests/vulkan_runtime/check_layer_tables.py tests/xefg_build/check_tool.py

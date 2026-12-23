@@ -115,7 +115,7 @@ float alikeMotion(float2 v)
 float2 quadMotion(int2 corner, out bool edge)
 {
     const float2 middle = float2(corner) + 1.0f;
-    const float2 position = middle * INVERSE_SIZE * cells.xy + motionScale.zw;
+    const precise float2 position = middle * INVERSE_SIZE * cells.xy + motionScale.zw;
     const int2 last = CELLS - 1;
     const int2 cell = clamp(int2(floor(position)), int2(0, 0), last);
     const int2 lo = max(cell - 1, int2(0, 0));
@@ -237,7 +237,8 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     [branch]
     if (!moves)
     {
-        const int4 cell = int4(floor(size.zwzw * here * cells.xyxy + motionScale.zwzw)) + 1;
+        const precise float4 place = size.zwzw * here * cells.xyxy + motionScale.zwzw; // in this order, as DeltaWarp.hlsl
+        const int4 cell = int4(floor(place)) + 1;
         uint4 near = uint4(0u, 0u, 0u, 0u);
         EACH near[i] = LoadMap0(PIXEL2_I(cell, i));
         float2 v[4];

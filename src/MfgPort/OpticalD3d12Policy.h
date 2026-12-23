@@ -131,8 +131,8 @@ namespace OpticalD3d12Policy
 		out64[19] = w[17];
 		out64[60] = OpticalMapStride(w[12]);
 		out64[61] = OpticalMapRows(w[13]);
-		out64[62] = (c[14] + 15u) / 16u;
-		out64[63] = (c[15] + 15u) / 16u;
+		out64[62] = (c[12] + 15u) / 16u;
+		out64[63] = (c[13] + 15u) / 16u;
 	}
 
 	// DX12 r2 §4.2: 2D dispatch groups and 12-DWORD root constants for D12SplatClear (1024 B/group).
@@ -154,7 +154,7 @@ namespace OpticalD3d12Policy
 		const uint32_t gy = static_cast<uint32_t>((totalGroups + gx - 1ull) / gx);
 		outGx = gx;
 		outGy = gy;
-		out12[0] = static_cast<uint32_t>(clearBytes / 4ull);
+		out12[0] = static_cast<uint32_t>(clearBytes);
 		out12[1] = gx;
 	}
 

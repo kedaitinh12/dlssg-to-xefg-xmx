@@ -2605,8 +2605,8 @@ XEFG_CUDA_NOINLINE HRESULT HandleCreateComputePipelineStateProvider(
                     xefg_wmma::TagPassName(
                         warpPso.Get(), fnv, static_cast<uint32_t>(overrideDxil.size()),
                         varInfo.model == 16u ? "warp16_rewritten" : "warp18_rewritten");
-                    if (warpVarIdx == 0)
-                        xefg_optical_d3d12::TagProviderComputePso(warpPso.Get(), desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
+                    // By XeFG's program, so that OpticalCompose names a warp that it can't use even when it is rewritten
+                    xefg_optical_d3d12::TagProviderComputePso(warpPso.Get(), desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
                 }
                 LogProviderPsoRoleOnce(desc);
                 DumpProviderPsoIfRequested(desc);
