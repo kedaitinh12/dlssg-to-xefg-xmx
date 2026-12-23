@@ -1686,8 +1686,9 @@ for host in ("src/host/XeFgHost.cpp", "src/FrameGenerator.cpp"):
     assert "xefg_dp4a_port::ConfigureFastNetworks(" in (root / host).read_text(encoding="utf-8"), f"{host}: the faster networks' folder"
 
 # 12.6 windows.h defines near and far away: no member or variable of the code can have those names
-for f in (root / "src/MfgPort").glob("OpticalD3d12*"):
-    code = re.sub(r"//[^\n]*", "", f.read_text(encoding="utf-8"))
+for f in (*(root / "src/MfgPort").glob("OpticalD3d12*"), *(root / "src/standalone").rglob("*.cpp"), *(root / "src/standalone").rglob("*.h"),
+          *(root / "tests/standalone").glob("*.cpp"), root / "tools/D3D12ComposeCompare.cpp"):
+    code = re.sub(r"//[^\n]*|\"(?:[^\"\\\n]|\\.)*\"", "", f.read_text(encoding="utf-8"))
     assert not re.search(r"(?:\.|->|\s)(?:near|far)\s*(?:\{|=|;|\)|,)", code), f"{f.name}: near and far are macros of windows.h"
 
 # 12.7 After a measurement Cleaner UI comes back; the marks of the tiles are waited for; the host says when it missed

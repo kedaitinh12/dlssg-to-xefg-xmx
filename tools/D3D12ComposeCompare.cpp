@@ -2283,7 +2283,7 @@ bool RunNetworkCase(DeviceCtx& ctx, const NetCase& nc, const fs::path& dir, uint
                         static_cast<int8_t>(weights[((oc / 16u) * (9u * (nc.cin / 16u) * 256u) + (oc % 16u) * 16u + (tap * (nc.cin / 16u) + cb) * 256u) + c]);
         return sum;
     };
-    uint32_t wrong = 0, far = 0, checked = 0;
+    uint32_t wrong = 0, off = 0, checked = 0;
     std::array<bool, 256> seen{};
     for (uint32_t n = 0; n < 400u; ++n)
     {
@@ -2310,16 +2310,16 @@ bool RunNetworkCase(DeviceCtx& ctx, const NetCase& nc, const fs::path& dir, uint
         seen[static_cast<uint8_t>(got)] = true;
         ++checked;
         // The U-Net's scaling is in floats: a driver may fuse the multiply and the add
-        if (std::abs(got - v) > (unet ? 1 : 0)) ++far;
+        if (std::abs(got - v) > (unet ? 1 : 0)) ++off;
         if (got != v) ++wrong;
     }
     size_t apart = 0;
     for (size_t i = 0; i < images[0].size(); ++i) apart += images[0][i] != images[1][i] ? 1u : 0u;
     const auto values = std::count(seen.begin(), seen.end(), true);
     const uint32_t debug = static_cast<uint32_t>(DrainDebugErrors(ctx.infoQueue.Get()));
-    const bool ok = images[0].size() == images[1].size() && !apart && !far && wrong * 20u <= checked && values >= 32 && !debug;
+    const bool ok = images[0].size() == images[1].size() && !apart && !off && wrong * 20u <= checked && values >= 32 && !debug;
     std::printf("%-18s %3ux%-3u: %zu of %zu bytes differ from upstream's kernel, %u of %u from the sums (%u by more than rounding), %d values, debug=%u | %s\n",
-        item.name, outW, outH, apart, images[1].size(), wrong, checked, far, int(values), debug, ok ? "OK" : "FAIL");
+        item.name, outW, outH, apart, images[1].size(), wrong, checked, off, int(values), debug, ok ? "OK" : "FAIL");
     return ok;
 }
 
