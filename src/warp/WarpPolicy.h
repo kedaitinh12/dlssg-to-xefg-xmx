@@ -249,9 +249,21 @@ public:
 			FitAge(mouse);
 		Follow(static_cast<double>(at - before) / second, turn);
 
-		// Turns against counts, over spans that are long against the steps that the counts come in
+		// Turns against counts, over spans that are long against the steps that the counts come in. A picture that the game was late with has an
+		// older mouse than the others, by as much as nobody can tell: no span begins or ends there
+		const bool wasLate = late;
+		late = Late(at - before);
+		if (late)
+		{
+			spanFrom = 0;
+			return;
+		}
 		if (spanFrom == 0)
-			BeginSpan(before);
+		{
+			BeginSpan(wasLate ? at : before);
+			if (wasLate)
+				return;
+		}
 		spanRight += turn.right;
 		spanDown += turn.down;
 		++spanPictures;
@@ -282,6 +294,7 @@ public:
 	{
 		count = 0u;
 		spanFrom = 0;
+		late = false;
 	}
 
 	double AgeSeconds() const noexcept { return ageKnown ? age : 0.0; }
@@ -322,6 +335,7 @@ private:
 	static constexpr double kExplained = 0.8;   // of what the view turned, by the mouse
 	static constexpr double kUneven = 0.006;    // seconds that the mouse in a picture may be older or younger than usual
 	static constexpr double kOffKept = 0.8;     // of what a picture was off, in the next one
+	static constexpr double kLate = 3.0, kLateLeast = 0.08; // times how far the last pictures are from the middle one, and of what that one took
 	static constexpr double kUnevenMost = 0.015; // and that it's taken to be, by how well one age fits all pictures
 
 	struct Seen
@@ -331,6 +345,25 @@ private:
 	};
 
 	int64_t Ticks(double seconds) const noexcept { return static_cast<int64_t>(seconds * second); }
+
+	// Against the last pictures, this one among them: far over the middle one by how far they are from it otherwise
+	bool Late(int64_t took) const noexcept
+	{
+		std::array<int64_t, 9> last{};
+		if (count < last.size())
+			return false;
+		for (size_t i = 0u; i < last.size(); ++i)
+		{
+			const Seen& s = seen[(count - 1u - i) % kSeen];
+			last[i] = s.at - s.before;
+		}
+		std::sort(last.begin(), last.end());
+		const int64_t usual = last[4];
+		for (int64_t& t : last)
+			t = t > usual ? t - usual : usual - t;
+		std::sort(last.begin(), last.end());
+		return static_cast<double>(took - usual) > (std::max)(static_cast<double>(last[4]) * kLate, static_cast<double>(usual) * kLateLeast);
+	}
 
 	void BeginSpan(int64_t from) noexcept
 	{
@@ -425,6 +458,7 @@ private:
 	int64_t spanFrom = 0;
 	double spanRight = 0.0, spanDown = 0.0;
 	int spanPictures = 0;
+	bool late = false; // the last picture was
 	Counts hadBefore, hadNow; // the mouse in the last two pictures
 	Counts offBefore, offNow; // and how far the views were off that, in radians
 	warp_probe::AxisCalibrator right, down;

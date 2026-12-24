@@ -75,6 +75,7 @@ struct Game
 	int frames = 2;
 	bool driven = true;                           // by the mouse at all
 	double late = 0.0;                            // seconds that some of the pictures come later than their mouse has them, on average. 30 ms at most
+	double stutter = 0.0;                         // the share of the pictures that the game shows 30 to 70 ms late, long after it had their mouse
 	int unread = 0;                               // frames that are shown before the graphics card has the turn of their picture
 	double takenAt = 1e9;                         // seconds after which the view goes its own way, with the hand still on the mouse
 };
@@ -131,8 +132,12 @@ Outcome Play(const Game& g, double seconds, uint32_t seed)
 	while (at < seconds)
 	{
 		const double period = 1.0 / g.fps;
+		double stuck = 0.0;
+		if (std::uniform_real_distribution<double> one(0.0, 1.0); g.stutter > 0.0 && one(rng) < g.stutter)
+			stuck = 0.03 + 0.04 * one(rng);
+		at += stuck;
 		const double next = at + period * (1.0 + std::clamp(noise(rng), -2.5, 2.5) * g.jitter);
-		double has = at - g.age - noise(rng) * g.ageJitter; // the moment of the mouse in this picture
+		double has = at - stuck - g.age - noise(rng) * g.ageJitter; // the moment of the mouse in this picture
 		if (g.late > 0.0)
 			has -= (std::min)(-g.late * std::log(1.0 - std::uniform_real_distribution<double>(0.0, 1.0)(rng)), 0.03);
 		handOver(at + 0.004);
@@ -315,6 +320,29 @@ int main(int argc, char**)
 			CHECK(o.steps < 0.5); // a frame that is ahead lacks what its picture's mouse is off
 			CHECK(o.still < 0.0005);
 		}
+
+	// A game that stutters: a picture that comes late has an older mouse than the others, which says nothing against what is known
+	Game stutters, stuttersSlowly;
+	stutters.stutter = 0.05;
+	stuttersSlowly = slow;
+	stuttersSlowly.stutter = 0.08;
+	{
+		int lost = 0;
+		double known = 0.0;
+		for (const Case& c : { Case{ "60 fps with stutters", stutters }, Case{ "30 fps with stutters", stuttersSlowly } })
+			for (uint32_t seed = 1u; seed <= 8u; ++seed)
+			{
+				const Outcome o = Play(c.game, 40.0, seed);
+				if (print && seed == 1u)
+					Print(c.name, o);
+				CHECK(o.ready && o.after < o.before * 0.35);
+				lost += o.lost;
+				known += o.known / 16.0;
+			}
+		if (print)
+			std::printf("with stutters: lost %d times in 16 games, known in %.1f %% of the pictures\n", lost, known * 100.0);
+		CHECK(lost <= 2 && known > 0.98);
+	}
 
 	// The game's camera, as OptiScaler hands it on: the axes in the columns
 	{
