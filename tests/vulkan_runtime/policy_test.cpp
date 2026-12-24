@@ -4264,6 +4264,60 @@ int main()
 			CHECK(f2.active && f2.meteredSkip && f2.waitNs == 0);
 		}
 
+		// HoldBack: a made-up XeFG that makes the next frames only after the last one before was shown. own: ms the game needs for a picture,
+		// first: for the first frame. Even pacing alone slows the game down to first x multiplier
+		{
+			const auto run = [](double own, double first, uint32_t multiplier, bool yields, double& worstGap) {
+				HoldBack hold;
+				double opens = 0.0, share = 1.0, sum = 0.0;
+				std::array<double, 15> last{};
+				last.fill(own);
+				worstGap = 0.0;
+				for (int i = 0; i < 3000; ++i)
+				{
+					auto sorted = last;
+					std::sort(sorted.begin(), sorted.end());
+					const double step = sorted[7] / multiplier * share, shown = opens + first + step * (multiplier - 1u), ready = opens + own;
+					if (yields)
+					{
+						hold.Next(ready <= shown);
+						share = hold.Share();
+					}
+					const double next = std::max(ready, shown), period = next - opens;
+					last[static_cast<size_t>(i) % last.size()] = period;
+					if (i >= 2000)
+					{
+						sum += period / 1000.0;
+						worstGap = std::max(worstGap, next + first - shown);
+					}
+					opens = next;
+				}
+				return sum;
+			};
+			double gap = 0.0;
+			const double slow = run(16.7, 6.0, 4u, false, gap), free = run(16.7, 6.0, 4u, true, gap);
+			CHECK(slow > 23.9 && slow < 24.1);                 // 60 pictures a second became 42
+			CHECK(free < 16.7 * 1.02 && gap < 6.5);
+			CHECK(run(16.7, 3.0, 4u, true, gap) < 16.71 && gap < 4.5); // room enough: it stays even
+			CHECK(run(16.7, 6.0, 6u, false, gap) > 35.9 && run(16.7, 6.0, 6u, true, gap) < 16.7 * 1.03);
+			HoldBack h;
+			for (int i = 0; i < 100; ++i) h.Next(true);
+			CHECK(h.Share() == 0.5);
+			for (int i = 0; i < 300; ++i) h.Next(false);
+			CHECK(h.Share() == 1.0);
+			// The scheduler's steps with a share, where nothing else changes
+			HostWaitScheduler sched;
+			sched.SetShare(0.8);
+			sched.PlanWait(1, 2, 100000000LL, false);
+			const auto f = sched.PlanWait(1, 2, 115000000LL, false);
+			CHECK(f.active && f.periodNs == 15000000LL && f.stepNs == 4000000LL && f.waitNs == 4000000LL);
+			HostWaitScheduler stamps;
+			stamps.SetShare(0.8);
+			// XeFG's own deadline has the even step in it: 5 ms for the first frame of 15 ms at 3x
+			CHECK(stamps.ComputeTimestampDeadline(5000000LL, 15000000LL, 0.0f, 1u, 3u) == 4000000LL);
+			CHECK(stamps.ComputeTimestampDeadline(10000000LL, 15000000LL, 0.0f, 2u, 3u) == 8000000LL);
+		}
+
 		// ComputeTimestampDeadline: 3x..6x restores median step when native ring clamp is smaller; 2x unchanged
 		{
 			HostWaitScheduler sched;
