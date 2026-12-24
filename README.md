@@ -244,6 +244,14 @@ needs longer for the first frame than one of these steps makes the whole game sl
 under *Pacing & latency* (`HostPacingYields=1`) makes the steps a little shorter while that happens: the game keeps more of its rate, and one gap
 in each group is a little longer than the others. It is off until you turn it on. Compare the game's own frame rate with and without it.
 
+### Ray queries 32 lanes wide on Vulkan
+
+For AMD cards in Vulkan games that trace rays in compute shaders: **Game's ray queries 32 lanes wide (Vulkan, AMD, Experimental)** under *Performance
+(same image)* (`VkRayQueryWave32=1`, or the environment variable `XEFG_VK_RT_WAVE32=1`) asks the driver for 32 lanes for those shaders, where it picks
+32 or 64 by itself. It is off until you turn it on and counts from the next start of the game. Shaders whose result can depend on the width, and cards
+that only know one, are left alone, and so is any shader that the driver doesn't take that way. Nobody has measured yet whether it helps: compare the
+frame rate with and without it.
+
 ## Build
 
 Visual Studio 2026 (v145 toolset), open `dlssg-to-xefg.sln` and build Release x64. The output lands in `bin\Release`.

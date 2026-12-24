@@ -50,6 +50,9 @@ namespace Plugin
 		std::atomic_bool vkSourcePacing = false;
 		// Opt-in (OFF by default): enables VK_AMD_anti_lag on AMD GPUs in Vulkan games (skip if game already enables it)
 		std::atomic_bool vkAmdAntiLag = false;
+		// Opt-in: the game's compute shaders with ray queries run 32 lanes wide on AMD's cards that can do 32 and 64 (src/vulkan/RayQueryWave32.h;
+		// overridden by XEFG_VK_RT_WAVE32)
+		std::atomic_bool vkRayQueryWave32 = false;
 		// Experimental D3D12->Vulkan VK_KHR_cooperative_matrix bridge (default on; disable in OptiScaler menu or via
 		// XEFG_D3D12_VULKAN_WMMA=0 to fall back to D3D12 cs_6_6 WMMA overrides if a game freezes or conflicts with hooks)
 		std::atomic_bool d3d12VulkanWmmaBridge = true;

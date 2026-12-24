@@ -1290,6 +1290,25 @@ namespace
 					  "DP4A models only. If the game crashes, they stay off the next time. Applies after game restart.");
 			}
 
+			// 2c. The game's own ray queries, not the frames
+			if (uiVis.showVulkanAmdAntiLag)
+			{
+				int envRays = 0;
+				const bool envLocked = readEnvOverride(L"XEFG_VK_RT_WAVE32", envRays);
+				bool rays = envLocked ? envRays != 0 : Plugin::options.vkRayQueryWave32.load(std::memory_order_relaxed);
+				{
+					ScopedDisable dis(envLocked);
+					if (api->Checkbox("Game's ray queries 32 lanes wide (Vulkan, AMD, Experimental)", &rays))
+					{
+						Plugin::options.vkRayQueryWave32.store(rays, std::memory_order_relaxed);
+						api->SetBool(self, "VkRayQueryWave32", rays);
+						NotifySettingChanged(NoticeKind::RestartGame, "Ray queries 32 lanes wide");
+					}
+				}
+				HelpMarker("For Vulkan games with ray tracing in compute shaders, on RX 5000 and newer. The picture is the same; whether it is faster depends on\n"
+						   "the game, and nobody has measured it yet: compare the frame rate with and without it. Applies after game restart.");
+			}
+
 			// 3. Rewritten warp (DX12, AMD)
 			{
 				int envW12 = 0;
@@ -2405,7 +2424,7 @@ namespace
 		if (api->Button("Reset Defaults"))
 		{
 			static const char* const kAllKeys[] = {
-				"NetworkPath", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag",
+				"NetworkPath", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag", "VkRayQueryWave32",
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
@@ -2434,6 +2453,7 @@ namespace
 			Plugin::options.autoVrrPacing = false;
 			Plugin::options.vkSourcePacing = false;
 			Plugin::options.vkAmdAntiLag = false;
+			Plugin::options.vkRayQueryWave32 = false;
 			Plugin::options.d3d12VulkanWmmaBridge = true;
 			Plugin::options.overlapMode = 2;
 			Plugin::options.overlapPacing = false;
@@ -3176,6 +3196,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.autoVrrPacing = getBoolSetting("AutoVrrPacing", Plugin::options.autoVrrPacing);
 	Plugin::options.vkSourcePacing = getBoolSetting("VulkanSourcePacing", Plugin::options.vkSourcePacing);
 	Plugin::options.vkAmdAntiLag = getBoolSetting("VkAmdAntiLag", Plugin::options.vkAmdAntiLag);
+	Plugin::options.vkRayQueryWave32 = getBoolSetting("VkRayQueryWave32", Plugin::options.vkRayQueryWave32);
 	Plugin::options.d3d12VulkanWmmaBridge = getBoolSetting("D3D12VulkanWmmaBridge", Plugin::options.d3d12VulkanWmmaBridge);
 	Plugin::options.rewrittenWarp = getBoolSetting("RewrittenWarp", Plugin::options.rewrittenWarp);
 	Plugin::options.vulkanWarpAnyAmd = getBoolSetting("VulkanWarpAnyAmd", Plugin::options.vulkanWarpAnyAmd);

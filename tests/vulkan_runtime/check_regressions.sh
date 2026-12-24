@@ -15,6 +15,8 @@ g++ "${common[@]}" "$here/deferred_window_test.cpp" -o "$build/deferred-window"
 "$build/deferred-window"
 g++ "${common[@]}" "$here/spirv_dot_fuse_test.cpp" -o "$build/spirv-dot-fuse"
 "$build/spirv-dot-fuse" --real "$root/third_party/xefg_mfg_programs/vulkan"
+g++ "${common[@]}" "$here/rt_wave32_test.cpp" -o "$build/rt-wave32"
+"$build/rt-wave32" "$root/third_party/xefg_mfg_programs/vulkan"
 # ASan retains unused global provider tables and their Windows dependencies.
 # The copy harness uses UBSan; the feature-chain test above uses both sanitizers.
 g++ "${common[@]}" -fno-sanitize=address -I "$build" -ffunction-sections -fdata-sections -Wl,--gc-sections \
