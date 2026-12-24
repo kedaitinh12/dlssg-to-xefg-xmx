@@ -987,7 +987,7 @@ static int RunColumnSplatHarness(VkCtx& ctx, const std::string& stockDir, const 
     return failures;
 }
 
-// Sharper motion and Cleaner UI (Delta-FG build 78's own shaders), with the constants, the lists and the order that the mod gives them.
+// Sharper motion and Cleaner UI (Delta-FG build 80's own shaders), with the constants, the lists and the order that the mod gives them.
 // Their bindings and types come out of the SPIR-V, as they do in the mod.
 struct Shader
 {
@@ -1358,6 +1358,7 @@ struct HudCase
     uint32_t frames;            // generated between a pair
     uint32_t reset = ~0u;       // a pair after which nothing is remembered
     bool packed = false;        // an 8-bit output
+    bool map = false;           // with a map in the interface, which scrolls: between two frames neither has it as it is
 };
 
 // Cleaner UI over a scene that moves by a known amount with an interface that doesn't: the image in between is known
@@ -1382,9 +1383,17 @@ static bool RunCleanerUiCase(const VkCtx& ctx, const SharpHudShaders& sh, const 
         rgb[1] = 0.45f + 0.18f * std::sin(x * 0.27f + y * 0.09f) + 0.17f * std::cos(x * 0.071f - y * 0.19f);
         rgb[2] = 0.45f + 0.18f * std::cos(x * 0.23f - y * 0.13f) + 0.17f * std::sin(x * 0.059f + y * 0.15f);
     };
-    // The interface: a panel with lines, a translucent one, a thin translucent cross and a cyan mark. 0 where there's none
+    // The interface: a panel with lines, a translucent one, a thin translucent cross and a cyan mark. 0 where there's none. And with map
+    // one that scrolls the other way, a quarter as fast
     const int32_t cx = int32_t(W / 2u), cy = int32_t(H / 2u);
-    const auto hud = [&](int32_t x, int32_t y, float* rgb) -> float {
+    const auto hud = [&](int32_t x, int32_t y, float* rgb, float offset) -> float {
+        if (hc.map && x >= int32_t(W) - 104 && x < int32_t(W) - 40 && y >= int32_t(H) - 72 && y < int32_t(H) - 24)
+        {
+            const int32_t at = x + int32_t(offset / 4.0f);
+            const float street = at % 13 < 2 || (y + at / 26) % 11 < 2 ? 0.85f : (at / 13 + y / 11) % 2 ? 0.3f : 0.18f;
+            rgb[0] = street; rgb[1] = street * 0.9f; rgb[2] = street * 0.7f;
+            return 1.0f;
+        }
         if (x >= 24 && x < 88 && y >= 24 && y < 56) { rgb[0] = rgb[1] = rgb[2] = (y / 3) % 2 ? 0.95f : 0.05f; return 1.0f; }
         if (x >= int32_t(W) - 104 && x < int32_t(W) - 40 && y >= 24 && y < 56) { rgb[0] = rgb[1] = rgb[2] = 0.1f; return 0.5f; }
         if ((x == cx && std::abs(y - cy) <= 12) || (y == cy && std::abs(x - cx) <= 12)) { rgb[0] = rgb[1] = rgb[2] = 1.0f; return 0.6f; }
@@ -1396,7 +1405,7 @@ static bool RunCleanerUiCase(const VkCtx& ctx, const SharpHudShaders& sh, const 
         for (int32_t x = 0; x < int32_t(W); ++x)
         {
             float c[3];
-            if (hud(x, y, c) > 0.0f)
+            if (hud(x, y, c, 0.0f) > 0.0f)
                 for (int32_t d = -int32_t(Shift); d <= int32_t(Shift); ++d)
                     if (x + d >= 0 && x + d < int32_t(W)) nearHud[size_t(y) * W + size_t(x + d)] = 1u;
         }
@@ -1407,7 +1416,7 @@ static bool RunCleanerUiCase(const VkCtx& ctx, const SharpHudShaders& sh, const 
             {
                 float s[3], u[3];
                 scene(float(x) - offset, float(y), s);
-                const float a = hud(int32_t(x), int32_t(y), u);
+                const float a = hud(int32_t(x), int32_t(y), u, offset);
                 if (a > 0.0f) for (int i = 0; i < 3; ++i) s[i] += (u[i] - s[i]) * a;
                 image[size_t(y) * W + x] = PackRgb10A2(s[0], s[1], s[2], 1.0f);
             }
@@ -1461,7 +1470,7 @@ static bool RunCleanerUiCase(const VkCtx& ctx, const SharpHudShaders& sh, const 
     uint32_t qx = 0, qy = 0;
     OpticalComposeQuadGroups((W + 7u) / 8u, (H + 7u) / 8u, qx, qy);
 
-    uint64_t badTiles = 0, headers = 0, stillWrong = 0, better = 0, worse = 0, hudCount = 0, past = 0;
+    uint64_t lit = 0, shifting = 0, byLayer = 0, badTiles = 0, headers = 0, stillWrong = 0, better = 0, worse = 0, hudCount = 0, past = 0;
     double most[3]{}, hudOff = 0.0, hudOn = 0.0; // tiles of a moving pair, in %: by the mask, by the layer, and of the layer's pass
     bool firstAll = true, forgot = true;
     uint32_t pair = 0, committed = 0, current = 0;
@@ -1545,8 +1554,10 @@ static bool RunCleanerUiCase(const VkCtx& ctx, const SharpHudShaders& sh, const 
         for (uint32_t l = 0; l < 3u; ++l)
             for (uint32_t i = 0; i < std::min(L[l * 4u + 3u], tiles); ++i)
             {
-                const uint32_t t = L[16u + l * tiles + i], x = t & 0xFFFFu, y = t >> 16u;
-                if (x < tx && y < ty) ++seen[size_t(y) * tx + x]; else ++badTiles;
+                // The bits that aren't the tile's are for the ones by the layer: over a light, and with interface that moves
+                const uint32_t t = L[16u + l * tiles + i], x = t & 0x7FFFu, y = t >> 16u & 0x7FFFu;
+                if (x < tx && y < ty && (l == 2u || !(t & 0x80008000u))) ++seen[size_t(y) * tx + x]; else ++badTiles;
+                lit += t >> 31u; shifting += t >> 15u & 1u; byLayer += l == 2u;
             }
         for (const uint8_t n : seen) badTiles += n != 1u;
         for (uint32_t l = 0; l < 4u; ++l) headers += L[l * 4u] != 64u || L[l * 4u + 1u] != (L[l * 4u + 3u] + 63u) / 64u || L[l * 4u + 2u] != 1u;
@@ -1598,10 +1609,11 @@ static bool RunCleanerUiCase(const VkCtx& ctx, const SharpHudShaders& sh, const 
 
     const double gain = hudOff > 0.0 ? 100.0 * (1.0 - hudOn / hudOff) : 0.0;
     const bool ok = !badTiles && !headers && !past && !stillWrong && firstAll && forgot && most[0] > 0.0 &&
-        (!hudCount || (gain >= 40.0 && worse * 10u <= better && most[1] > 0.0));
-    std::printf("cleaner ui %-10s: pairs=%u frames=%u tiles=%u mask=%.1f%% layer=%.1f%% trial=%.1f%% | bad tiles=%llu headers=%llu past=%llu still=%llu first=%d forgot=%d"
+        (!hudCount || (gain >= (hc.map ? 25.0 : 40.0) && worse * (hc.map ? 5u : 10u) <= better && most[1] > 0.0)) && hc.map == (shifting != 0u);
+    std::printf("cleaner ui %-10s: pairs=%u frames=%u tiles=%u mask=%.1f%% layer=%.1f%% (%.0f%% over a light, %.0f%% moving) trial=%.1f%% | bad tiles=%llu headers=%llu past=%llu still=%llu first=%d forgot=%d"
         " | interface: off=%.1f on=%.1f (%.0f%% less), blocks better=%llu worse=%llu %s\n",
-        hc.name, pairs, hc.frames, tiles, most[0], most[1], most[2], static_cast<unsigned long long>(badTiles), static_cast<unsigned long long>(headers),
+        hc.name, pairs, hc.frames, tiles, most[0], most[1], 100.0 * double(lit) / double(std::max<uint64_t>(byLayer, 1u)), 100.0 * double(shifting) / double(std::max<uint64_t>(byLayer, 1u)),
+        most[2], static_cast<unsigned long long>(badTiles), static_cast<unsigned long long>(headers),
         static_cast<unsigned long long>(past), static_cast<unsigned long long>(stillWrong), firstAll, forgot, hudCount ? hudOff / double(hudCount) : 0.0,
         hudCount ? hudOn / double(hudCount) : 0.0, gain, static_cast<unsigned long long>(better), static_cast<unsigned long long>(worse), ok ? "OK" : "FAIL");
     std::fflush(stdout);
@@ -1650,6 +1662,8 @@ static int RunSharpHudHarness(const VkCtx& ctx, const std::string& stockDir, con
         {"3x", 384, 216, 192, 108, twelve, false, true, 2u},
         {"3x_sharp", 384, 216, 192, 108, twelve, true, true, 2u},
         {"cut", 384, 216, 192, 108, std::vector<uint8_t>(18, 1), false, false, 1u, 9u},
+        {"map", 384, 216, 192, 108, turns, false, false, 1u, ~0u, false, true},
+        {"map_sharp", 384, 216, 192, 108, turns, true, true, 1u, ~0u, false, true},
         {"1080p", 1920, 1080, 960, 540, few, false, false, 1u},
         {"1440p", 2560, 1440, 1280, 720, few, true, true, 1u},
         {"8bit", 384, 216, 192, 108, twelve, false, false, 1u, ~0u, true},

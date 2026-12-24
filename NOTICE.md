@@ -184,17 +184,17 @@ Fork arithmetic modifications in W1c (only two locations):
   `DeltaHudMask.hlsl`, `DeltaHudGrow.hlsl`, `DeltaHudNear.hlsl`, `DeltaHudLayer.hlsl`,
   `DeltaHudTiles.hlsl`, and the `LIST` / `HUD` / `LAYER` paths in `DeltaCompositionQuads.hlsl`
   and `DeltaSharpQuads.hlsl` are ported from **Valarck82/Delta-FG** (Build 70–71, and as they are
-  after Build 78: the picture that the interface is told apart from, the runs of eight pairs, the tiles that are left alone, and from the commit
-  `9e4e343` after it a light that goes with the camera, which isn't interface, GPL-3.0), as are the numbers of the
+  in Build 80, commit `c1f97c2`: the picture that the interface is told apart from, the runs of eight pairs, the tiles that are left alone, a light
+  that goes with the camera, which isn't interface, a mark over it, a map that scrolls and a menu that has been closed, GPL-3.0), as are the numbers of the
   pairs in `src/MfgPort/OpticalD3d12Policy.h`.
 - `src/MfgPort/KernelCreate.h` (a kernel that the driver refuses is tried a second time, and the module that took the call goes to the log) is written after
   `xefg/src/NetworkPort.cpp` of **Valarck82/Delta-FG** (Build 78, GPL-3.0).
 - The compositions in waves of 32 (`COMPOSE_WAVE` in `DeltaSharpQuads.hlsl` and `DeltaCompositionQuads.hlsl`) follow **Valarck82/Delta-FG** after Build 71 (GPL-3.0).
 - `third_party/delta_fg/DeltaHudless.hlsli` (Sharper motion where XeFG adds the game's interface) is ported from **Valarck82/Delta-FG** (Build 75, GPL-3.0).
 
-### Vulkan Sharper motion, Cleaner UI and warp colors for every output (Delta-FG Build 78)
-- `third_party/delta_fg/build78/` and what is compiled of it (`DeltaSharp*.spv`, `DeltaQuads*.spv`, `DeltaHud*.spv` and `DeltaMotionMapOthers.spv`, taken from its headers
-  by `tools/BuildDeltaWarp.py` with the bindings that this route has) are **Valarck82/Delta-FG**'s (Build 78, commit `396e8fd`, GPL-3.0), with `SharpBlend` by
+### Vulkan Sharper motion, Cleaner UI and warp colors for every output (Delta-FG Build 80)
+- `third_party/delta_fg/build80/` and what is compiled of it (`DeltaSharp*.spv`, `DeltaQuads*.spv`, `DeltaHud*.spv` and `DeltaMotionMapOthers.spv`, taken from its headers
+  by `tools/BuildDeltaWarp.py` with the bindings that this route has) are **Valarck82/Delta-FG**'s (Build 80, commit `c1f97c2`, GPL-3.0), with `SharpBlend` by
   **FakeMichau** (dlssg-to-xefg build 25, GPL-3.0). The order of the passes, their images and constants in `src/vulkan/xvk_commandlist.cpp`,
   `src/vulkan/DeferredWindow.h` and `src/vulkan/VulkanPolicy.h` follow its `OpticalDispatch` (`DeltaOptical.inl`, `DeltaMap.h`).
 - That warp colors in the composition take 8-bit outputs, depth that isn't inverted, motion vectors of the output's size and every output size on

@@ -7,7 +7,9 @@
 const uint PlainTiles = 0u, MaskTiles = 1u, LayerTiles = 2u, TrialTiles = 3u;
 const uint Row = 64u, Header = 16u;
 const uint Seen = 512u, Held = 256u; // with a tile's stamp: interface over what moves, and remembered over what doesn't
-const uint Hold = 0x80000000u;
+// With a tile. Hold: in TrialTiles, that nothing of it changes, and in LayerTiles, that a light goes over it. Moves: that the interface
+// itself moves there, as a map that scrolls
+const uint Hold = 0x80000000u, Moves = 0x8000u;
 uvec2 tilesOf() { return (pc.limit.xy + 15u) / 16u; }
 uint tileAt(uint list, uint place) { const uvec2 all = tilesOf(); return Header + all.x * all.y * list + place; }
 uint stampAt(ivec2 tile) { return uint(int(tileAt(4u, 0u)) + tile.y * int(tilesOf().x) + tile.x); }
@@ -21,15 +23,16 @@ void addTile(uint list, uvec2 tile, uint flags)
 void addTile(uint list, uvec2 tile) { addTile(list, tile, 0u); }
 #else
 // The tile of this group, false if it has none
-bool takeTile(uint list, out uvec2 tile, out bool hold)
+bool takeTile(uint list, out uvec2 tile, out bool hold, out bool moves)
 {
-    hold = false;
+    hold = false; moves = false;
     const uint place = gl_WorkGroupID.y * Row + gl_WorkGroupID.x;
     tile = uvec2(0u);
     if (place >= lists[list * 4u + 3u]) return false;
     const uint both = lists[tileAt(list, place)];
-    tile = uvec2(both & 0xFFFFu, both >> 16u & 0x7FFFu); hold = (both & Hold) != 0u;
+    tile = uvec2(both, both >> 16u) & 0x7FFFu; hold = (both & Hold) != 0u; moves = (both & Moves) != 0u;
     return true;
 }
+bool takeTile(uint list, out uvec2 tile, out bool hold) { bool moves; return takeTile(list, tile, hold, moves); }
 bool takeTile(uint list, out uvec2 tile) { bool hold; return takeTile(list, tile, hold); }
 #endif

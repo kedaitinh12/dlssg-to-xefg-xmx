@@ -643,16 +643,16 @@ OPTICAL_SHADERS: list[dict] = [
 
 COLUMN_SPLAT_NAMES = {"DeltaSplatInverted", "DeltaSplatStandard", "DeltaMotionMapColumns"}
 
-# Sharper motion and Cleaner UI on Vulkan: Delta-FG build 78's compositions by quads and Cleaner UI's passes, from its own sources in
-# build78/. Only their binding numbers change: its images to write to and its sampler go where XeFG's programs have theirs.
-SHARP_HUD_SOURCE_COMMIT = "396e8fd"
+# Sharper motion and Cleaner UI on Vulkan: Delta-FG build 80's compositions by quads and Cleaner UI's passes, from its own sources in
+# build80/. Only their binding numbers change: its images to write to and its sampler go where XeFG's programs have theirs.
+SHARP_HUD_SOURCE_COMMIT = "c1f97c2"
 
 
 def _sharp_hud(name: str, source: str, array: str, bindings: list[int], defines: list[str] = [], local_size: str = "8x8x1") -> dict:
     return {
         "name": name,
         "spv_file": f"{name}.spv",
-        "source": f"build78/{source}.comp",
+        "source": f"build80/{source}.comp",
         "source_commit": SHARP_HUD_SOURCE_COMMIT,
         "defines": defines,
         "push_constant_bytes": 192,
@@ -683,7 +683,7 @@ SHARP_HUD_SHADERS: list[dict] = [
     _sharp_hud("DeltaHudLayer", "DeltaHudLayer", "HudLayer", [8, 11, 13, 14, 15, 16, 19, 20, 21, 29, 32, 33], local_size="16x16x1"),
     _sharp_hud("DeltaHudTiles", "DeltaHudTiles", "HudTiles", [11, 15, 17, 19, 27, 32]),
 ]
-# For XeFG's other warps, build 78's as well: the motion map for depth that isn't reversed and for motion vectors of the output's size, and
+# For XeFG's other warps, build 80's as well: the motion map for depth that isn't reversed and for motion vectors of the output's size, and
 # Sharper motion's compositions for the latter. What the mod asks of them goes in their specialization constants, from 0 on: the map's
 # NORMAL, FULL and COLUMNS, and the compositions' COLUMNS
 SHARP_HUD_SHADERS += [
@@ -1449,7 +1449,7 @@ def compile_d3d12_optical_dxil(delta_dir: Path, spec: dict, dxc_path: Path, out_
 D3D12_SETS: dict[str, dict] = {
     "optical": {"specs": D3D12_OPTICAL_SHADERS, "what": "W1d D3D12 optical", "commit": "build64"},
     "column_sharp": {"specs": D3D12_COLUMN_SHARP_SHADERS, "what": "DX-A D3D12 ColumnSplat/SharpMotion", "commit": "build69"},
-    "tier4": {"specs": D3D12_TIER4_SHADERS, "what": "DX-F D3D12 Tier 4 Cleaner UI", "commit": "build78"},
+    "tier4": {"specs": D3D12_TIER4_SHADERS, "what": "DX-F D3D12 Tier 4 Cleaner UI", "commit": "build80"},
     "wave32": {"specs": D3D12_WAVE32_SHADERS, "what": "DX-W D3D12 wave32", "commit": "build71"},
     "networks": {"specs": D3D12_NETWORK_SHADERS, "what": "D3D12 faster network", "commit": "build73"},
 }

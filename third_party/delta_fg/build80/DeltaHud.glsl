@@ -126,8 +126,9 @@ float hudAlike(vec4 a, vec4 b, vec3 sA, vec3 sB)
 }
 // The pixel with the interface apart from the scene, instead of color, which is made with the mask alone: also only where all this says
 // that it's right. so: whether each warp's scene moves as the vectors say; region: hudRegion here and where they come from; flowed and w1:
-// the optical flow's color, and the vectors' share against it. DeltaCompositionQuads.comp only does it where it changes something
-vec3 hudApart(Layered l, vec2 so, float region, float regionA, float regionB, vec3 mA, vec3 mB, vec3 sA, vec3 sB, float w0, vec3 flowed, float w1, vec3 color)
+// the optical flow's color, and the vectors' share against it; shade: how much brighter mA's scene is than mB's under a light that goes
+// with the camera. DeltaCompositionQuads.comp only does it where it changes something
+vec3 hudApart(Layered l, vec3 shade, bool moves, vec2 so, float region, float regionA, float regionB, vec3 mA, vec3 mB, vec3 sA, vec3 sB, float w0, vec3 flowed, float w1, vec3 color)
 {
     // The interface here: what is known of it by each frame has to be alike, and opaque it's as well with the mask
     const float t = pc.flowStep.w / (1.0 + pc.flowStep.w), k = min(l.here[0].w, l.here[1].w);
@@ -150,16 +151,17 @@ vec3 hudApart(Layered l, vec2 so, float region, float regionA, float regionB, ve
     const float both = min(cleanA, cleanB), agree = max(LINEAR(0.3, 0.15, k * most(abs(a - b))), 0.25);
     const float onlyA = cleanA * (1.0 - cleanB), onlyB = cleanB * (1.0 - cleanA);
     trust *= max(both * agree, max(onlyA * so.x * hudFree(aA, regionA), onlyB * so.y * hudFree(aB, regionB)));
-    vec3 by = mix(b, a, clamp(mix(mix(w0, 1.0, onlyA), 0.0, onlyB), 0.0, 1.0)) * k + over;
+    const float w = clamp(mix(mix(w0, 1.0, onlyA), 0.0, onlyB), 0.0, 1.0);
+    vec3 by = (mix(b, a, w) + (w0 - w) * shade) * k + over;
     // Without interface here, XeFG's own share of the optical flow, unless the two of them say the same; and nothing if there's no copy
     if (bare)
     {
         by = mix(by, flowed, (1.0 - w1) * (1.0 - both * agree));
         trust *= LINEAR(0.03, 0.08, most(abs(mA - mB)));
     }
-    // Something that neither frame has here, nor the color by the mask
-    trust *= mix(1.0, hudStray(by, color, sA, sB, bare ? vec2(0.15, 0.0495) : vec2(0.1, 0.03)),
-        bare ? 1.0 : max(LINEAR(0.06, 0.03, most(abs(sA - sB))), LINEAR(0.85, 0.95, region)));
+    // Something that neither frame has here, nor the color by the mask. An interface that moves is taken for the scene in parts: nearly nothing
+    trust *= mix(1.0, hudStray(by, color, sA, sB, moves ? vec2(0.04, 0.0132) : bare ? vec2(0.15, 0.0495) : vec2(0.1, 0.03)),
+        bare || moves ? 1.0 : max(LINEAR(0.06, 0.03, most(abs(sA - sB))), LINEAR(0.85, 0.95, region)));
     // Nor for a difference that isn't seen, nor without interface
     const float some = max(max(1.0 - k, most(over)), max(aA > 0.0 ? 1.0 - aA : 1.0, aB > 0.0 ? 1.0 - aB : 1.0));
     return mix(color, by, trust * LINEAR(0.025, 0.05, most(abs(by - color))) * LINEAR(0.02, 0.06, some));

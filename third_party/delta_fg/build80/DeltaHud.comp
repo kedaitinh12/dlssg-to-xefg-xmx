@@ -49,6 +49,7 @@ const float Drop = 0.7, Fine = 6.0;
 const int Halvings = 4;
 // Left in y by what was a light instead, for DeltaHudLayer.comp: next to interface it would take it for more
 const float Light = 2.0 / 255.0;
+const float Gone = 0.06; // color that interface doesn't change by, whatever there is behind
 
 bool inside(vec2 q) { return all(greaterThanEqual(q, vec2(0.0))) && all(lessThan(q * pc.size.zw, vec2(1.0))); }
 
@@ -85,14 +86,22 @@ vec2 found(out bool held)
     held = false;
     const ivec2 id = ivec2(gl_GlobalInvocationID.xy);
     const vec2 p = vec2(id * 2) + 1.0;
+    if (!inside(p)) return vec2(0.0); // the output ends inside of this tile
     const ivec2 cell = clamp(ivec2(p * pc.size.zw * pc.cells.xy), ivec2(0), pc.motionOrigin.zw - 1);
     // From the newer frame to the older one, in pixels
     const vec2 move = texelFetch(motion, pc.motionOrigin.xy + cell, 0).xy * pc.motionScale.xy * pc.cells.zw * (1.0 + pc.flowStep.w);
     const bool known = pc.flowLast.w > 255u, older = inside(p + move), newer = inside(p - move);
     if (dot(move, move) <= 4.0 || !(older || newer))
     {
-        // Nothing to tell it by, nor anything to clean: what was known stays for when it moves again
-        const float kept = known ? texelFetch(previous, id, 0).y : 0.0;
+        // Nothing to tell it by, nor anything to clean: what was known stays for when it moves again. Unless it's of another color than its
+        // layer can have, as where a menu has been closed
+        float kept = known ? texelFetch(previous, id, 0).y : 0.0;
+        [[branch]] if (kept > Found)
+        {
+            const vec4 own = textureLod(sampler2D(layer, bilinear), p * pc.size.zw, 0.0);
+            const vec3 seen = textureLod(sampler2D(frameB, bilinear), p * pc.inverse.zw, 0.0).xyz;
+            if (own.w >= 0.0 && own.w < 0.97 && any(greaterThan(max(own.xyz - seen, seen - own.xyz - own.w), vec3(Gone)))) kept = 0.0;
+        }
         held = kept > Found;
         return vec2(0.0, kept);
     }

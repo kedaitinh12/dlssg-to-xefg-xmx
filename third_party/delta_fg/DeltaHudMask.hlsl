@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Port of Valarck82/Delta-FG after Build 78 (kernels/DeltaHud.comp, 9e4e343, GPL-3.0, SMALL variant) to HLSL cs_6_4.
+// Port of Valarck82/Delta-FG Build 80 (kernels/DeltaHud.comp, GPL-3.0, SMALL variant) to HLSL cs_6_4.
 // Uses groupshared halves[2] + InterlockedAdd (wave-size independent) and TIME_RATIO per DX12 spec r3/r4.
 // D3D12 cs_6_4 -> D12HudMask.dxil (layout: hud_warp).
 
@@ -51,6 +51,7 @@ static const float HudAgain = 0.3f;
 static const float HudDenied = 0.3f;
 static const float HudChanged = 0.08f;
 static const float HudIdle = 0.04f;
+static const float HudGone = 0.06f; // color that interface doesn't change by, whatever there is behind
 // Interface that covers a flat area ends at an edge: from one pixel to the next, more than HudDrop of it goes. It's looked for by halving the
 // way to where the vectors lead, until what is left is HudFine pixels or after so many halvings
 static const float HudDrop = 0.7f;
@@ -122,8 +123,16 @@ float2 hudFind(int2 id, int2 maskDims, out bool held)
     const bool newer = hudInside(p - move);
     if (dot(move, move) <= 4.0f || !(older || newer))
     {
-        // Nothing to tell it by, nor anything to clean: what was known stays for when it moves again
-        const float kept = known ? loadUnorm2(maskPrev, id, maskDims).y : 0.0f;
+        // Nothing to tell it by, nor anything to clean: what was known stays for when it moves again. Unless it's of another color than its
+        // layer can have, as where a menu has been closed
+        float kept = known ? loadUnorm2(maskPrev, id, maskDims).y : 0.0f;
+        [branch] if (kept > HudFound && origin.z != 0u)
+        {
+            const float4 own = sampleLayerHalf4Bilinear(layerPrev, p * size.zw, int2(limit.xy));
+            const float3 seen = frameB.SampleLevel(bilinear, p * inverse.zw, 0.0f).xyz;
+            if (own.w >= 0.0f && own.w < 0.97f && any(max(own.xyz - seen, seen - own.xyz - own.w) > float3(HudGone, HudGone, HudGone)))
+                kept = 0.0f;
+        }
         held = kept > HudFound;
         return float2(0.0f, kept);
     }

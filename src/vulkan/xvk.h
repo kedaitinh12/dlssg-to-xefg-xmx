@@ -290,7 +290,7 @@ void SetDeltaWarpMeasureSuspended(ID3D12Device* device, bool off) noexcept;
 bool HasStockWarpFallback(ID3D12Device* device) noexcept;
 void SetSkipWaitsEnabled(ID3D12Device* device, bool on) noexcept;
 void SetSkipWaitsMeasureSuspended(ID3D12Device* device, bool off) noexcept;
-// Sharper motion and Cleaner UI (Delta-FG build 78) in OpticalCompose's composition by quads, for XeFG's model 18
+// Sharper motion and Cleaner UI (Delta-FG build 80) in OpticalCompose's composition by quads, for XeFG's model 18
 struct SharpHudStats
 {
     bool sharpReady = false; // its pipelines are there

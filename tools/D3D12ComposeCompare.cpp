@@ -1771,6 +1771,7 @@ struct HudCase
     uint32_t W, H, mW, mH;
     std::vector<uint8_t> moves; // of each pair
     bool sharp, twoInOne;       // twoInOne: every other command list has two frames
+    bool map = false;           // with a map in the interface, which scrolls: between two frames neither has it as it is
 };
 
 // Cleaner UI over a scene that moves by a known amount with an interface that doesn't: the image in between is known. The same passes
@@ -1787,9 +1788,17 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
         rgb[1] = 0.45f + 0.18f * std::sin(x * 0.27f + y * 0.09f) + 0.17f * std::cos(x * 0.071f - y * 0.19f);
         rgb[2] = 0.45f + 0.18f * std::cos(x * 0.23f - y * 0.13f) + 0.17f * std::sin(x * 0.059f + y * 0.15f);
     };
-    // The interface: a panel with lines, a translucent one, a thin translucent cross and a cyan mark. 0 where there's none
+    // The interface: a panel with lines, a translucent one, a thin translucent cross and a cyan mark. 0 where there's none. And with map
+    // one that scrolls the other way, a quarter as fast
     const int32_t cx = int32_t(W / 2u), cy = int32_t(H / 2u);
-    auto hud = [&](int32_t x, int32_t y, float* rgb) -> float {
+    auto hud = [&](int32_t x, int32_t y, float* rgb, float offset) -> float {
+        if (hc.map && x >= int32_t(W) - 104 && x < int32_t(W) - 40 && y >= int32_t(H) - 72 && y < int32_t(H) - 24)
+        {
+            const int32_t at = x + int32_t(offset / 4.0f);
+            const float street = at % 13 < 2 || (y + at / 26) % 11 < 2 ? 0.85f : (at / 13 + y / 11) % 2 ? 0.3f : 0.18f;
+            rgb[0] = street; rgb[1] = street * 0.9f; rgb[2] = street * 0.7f;
+            return 1.0f;
+        }
         if (x >= 24 && x < 88 && y >= 24 && y < 56) { rgb[0] = rgb[1] = rgb[2] = (y / 3) % 2 ? 0.95f : 0.05f; return 1.0f; }
         if (x >= int32_t(W) - 104 && x < int32_t(W) - 40 && y >= 24 && y < 56) { rgb[0] = rgb[1] = rgb[2] = 0.1f; return 0.5f; }
         if ((x == cx && std::abs(y - cy) <= 12) || (y == cy && std::abs(x - cx) <= 12)) { rgb[0] = rgb[1] = rgb[2] = 1.0f; return 0.6f; }
@@ -1801,7 +1810,7 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
         for (int32_t x = 0; x < int32_t(W); ++x)
         {
             float c[3];
-            if (hud(x, y, c) > 0.0f)
+            if (hud(x, y, c, 0.0f) > 0.0f)
                 for (int32_t d = -int32_t(Shift); d <= int32_t(Shift); ++d)
                     if (x + d >= 0 && x + d < int32_t(W)) nearHud[size_t(y) * W + size_t(x + d)] = 1u;
         }
@@ -1812,7 +1821,7 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
             {
                 float s[3], u[3];
                 scene(float(x) - offset, float(y), s);
-                const float a = hud(int32_t(x), int32_t(y), u);
+                const float a = hud(int32_t(x), int32_t(y), u, offset);
                 if (a > 0.0f) for (int i = 0; i < 3; ++i) s[i] += (u[i] - s[i]) * a;
                 image[size_t(y) * W + x] = PackRgb10A2(s[0], s[1], s[2], 1.0f);
             }
@@ -2128,7 +2137,7 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
         list->Dispatch(qx, qy, 1);
     };
 
-    uint64_t debug = 0, badTiles = 0, ways = 0, lists2 = 0, better = 0, worse = 0, stillWrong = 0;
+    uint64_t lit = 0, shifting = 0, byLayer = 0, debug = 0, badTiles = 0, ways = 0, lists2 = 0, better = 0, worse = 0, stillWrong = 0;
     double most[3] = { 0.0, 0.0, 0.0 }; // tiles of a moving pair, in %: by the mask, by the layer, and of what goes through the layer's pass
     double hudOff = 0.0, hudOn = 0.0;
     uint64_t hudCount = 0;
@@ -2161,8 +2170,10 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
         for (uint32_t l = 0; l < 3u; ++l)
             for (uint32_t i = 0; i < std::min(L[l * 4u + 3u], tiles); ++i)
             {
-                const uint32_t t = L[16u + l * tiles + i], x = t & 0xFFFFu, y = t >> 16u;
-                if (x < tx && y < ty) ++seen[size_t(y) * tx + x]; else ++badTiles;
+                // The bits that aren't the tile's are for the ones by the layer: over a light, and with interface that moves
+                const uint32_t t = L[16u + l * tiles + i], x = t & 0x7FFFu, y = t >> 16u & 0x7FFFu;
+                if (x < tx && y < ty && (l == 2u || !(t & 0x80008000u))) ++seen[size_t(y) * tx + x]; else ++badTiles;
+                lit += t >> 31u; shifting += t >> 15u & 1u; byLayer += l == 2u;
             }
         for (const uint8_t n : seen) badTiles += n != 1u;
         for (uint32_t l = 0; l < 4u; ++l) lists2 += L[l * 4u] != 64u || L[l * 4u + 1u] != (L[l * 4u + 3u] + 63u) / 64u || L[l * 4u + 2u] != 1u;
@@ -2235,11 +2246,12 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
     const double gain = hudOff > 0.0 ? 100.0 * (1.0 - hudOn / hudOff) : 0.0;
     const bool same = hc.sharp ? routes.different * 1000u <= uint64_t(W) * H && routes.maxDiff <= 40u : routes.different <= 20u && routes.maxDiff <= 1u;
     const bool ok = !debug && !badTiles && !lists2 && !ways && !past && !stillWrong && firstAll && givenUp && same && most[0] > 0.0 &&
-        (!hudCount || (gain >= 40.0 && worse * 10u <= better && most[1] > 0.0)) &&
+        (!hudCount || (gain >= (hc.map ? 25.0 : 40.0) && worse * (hc.map ? 5u : 10u) <= better && most[1] > 0.0)) && hc.map == (shifting != 0u) &&
         (!kept0 || held > 0u); // with pairs in which nothing moves
-    std::printf("cleaner ui %-9s: pairs=%u tiles=%u mask=%.1f%% layer=%.1f%% trial=%.1f%% | bad tiles=%llu headers=%llu ways=%llu past=%llu still=%llu first=%d given up=%d debug=%llu"
+    std::printf("cleaner ui %-9s: pairs=%u tiles=%u mask=%.1f%% layer=%.1f%% (%.0f%% over a light, %.0f%% moving) trial=%.1f%% | bad tiles=%llu headers=%llu ways=%llu past=%llu still=%llu first=%d given up=%d debug=%llu"
         " | against every tile: %llu px, max %u | interface: off=%.1f on=%.1f (%.0f%% less), blocks better=%llu worse=%llu | left as they are=%llu | %s\n",
-        hc.name, pairs, tiles, most[0], most[1], most[2], static_cast<unsigned long long>(badTiles), static_cast<unsigned long long>(lists2),
+        hc.name, pairs, tiles, most[0], most[1], 100.0 * double(lit) / double(std::max<uint64_t>(byLayer, 1u)), 100.0 * double(shifting) / double(std::max<uint64_t>(byLayer, 1u)),
+        most[2], static_cast<unsigned long long>(badTiles), static_cast<unsigned long long>(lists2),
         static_cast<unsigned long long>(ways), static_cast<unsigned long long>(past), static_cast<unsigned long long>(stillWrong), firstAll, givenUp,
         static_cast<unsigned long long>(debug), static_cast<unsigned long long>(routes.different), routes.maxDiff,
         hudCount ? hudOff / double(hudCount) : 0.0, hudCount ? hudOn / double(hudCount) : 0.0, gain,
@@ -2288,10 +2300,13 @@ bool RunCleanerUiTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& c
 {
     std::vector<uint8_t> turns(84, 1); // turning, still and turning again
     std::fill(turns.begin() + 34, turns.begin() + 54, uint8_t(0));
+    std::vector<uint8_t> mapTurns(48, 1); // those of VkComposeCompare's: what it finds has to be the same there
+    std::fill(mapTurns.begin() + 20, mapTurns.begin() + 32, uint8_t(0));
     const std::vector<uint8_t> few(4, 1);
     const HudCase cases[] = {
         { "turning", 384, 216, 192, 108, turns, false, false },
         { "sharp", 384, 216, 192, 108, turns, true, false },
+        { "map", 384, 216, 192, 108, mapTurns, false, false, true },
         { "two", 384, 216, 192, 108, std::vector<uint8_t>(12, 1), false, true },
         { "ratio_15", 960, 540, 640, 360, few, false, false },
         { "1366x768", 1366, 768, 683, 384, few, false, false },

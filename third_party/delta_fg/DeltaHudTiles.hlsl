@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Port of Valarck82/Delta-FG Build 78 (kernels/DeltaHudTiles.comp, GPL-3.0) to HLSL cs_6_4.
+// Port of Valarck82/Delta-FG Build 80 (kernels/DeltaHudTiles.comp, GPL-3.0) to HLSL cs_6_4.
 // Optional -DSTATS accumulates tile counters into u17 for the Tier 4 Auto arbiter.
 // D3D12 cs_6_4 -> D12HudTiles.dxil / D12HudTilesStats.dxil (layout: hud_warp).
 
@@ -115,17 +115,26 @@ void main(uint3 tid : SV_DispatchThreadID)
         marked[i < 2 ? 0 : 1] = marked[i < 2 ? 0 : 1] || some;
     }
     bool told[2] = { false, false };
+    // One over a light that goes with the camera, 0.85 or 0.92, or whose interface moves, 0.8 or 0.97 (DeltaHudLayer.hlsl)
+    float light = 1.0f;
+    float moved = 1.0f;
     [branch] if (moves && origin.z != 0u)
     {
         [unroll] for (int i = 0; i < 22; ++i)
         {
-            const bool some = any(gatherUnorm2X(waysCurr, to[i] / whole, iTileDims) > float4(0.5f, 0.5f, 0.5f, 0.5f));
+            const float4 had = gatherUnorm2X(waysCurr, to[i] / whole, iTileDims);
+            const bool some = any(had > float4(0.5f, 0.5f, 0.5f, 0.5f));
             told[i < 2 ? 0 : 1] = told[i < 2 ? 0 : 1] || some;
+            const float4 toLight = abs(had - 0.885f);
+            const float4 toMoved = abs(toLight - 0.085f);
+            light = min(light, min(min(toLight.x, toLight.y), min(toLight.z, toLight.w)));
+            moved = min(moved, min(min(toMoved.x, toMoved.y), min(toMoved.z, toMoved.w)));
         }
     }
     const bool byLayer = told[0] || told[1];
     const bool byMask = !byLayer && (marked[0] || marked[1]);
-    addTile(listsWrite, limit.xy, byLayer ? LayerTiles : (byMask ? MaskTiles : PlainTiles), tid.xy);
+    addTile(listsWrite, limit.xy, byLayer ? LayerTiles : (byMask ? MaskTiles : PlainTiles), tid.xy,
+        byLayer ? (light < 0.05f ? HudHold : 0u) | (moved < 0.02f ? HudMoves : 0u) : 0u);
 
 #ifdef STATS
     const bool own = told[0] || marked[0];

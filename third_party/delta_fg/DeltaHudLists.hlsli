@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Port of Valarck82/Delta-FG Build 78 (kernels/DeltaHudLists.glsl, GPL-3.0) to HLSL cs_6_4
+// Port of Valarck82/Delta-FG Build 80 (kernels/DeltaHudLists.glsl, GPL-3.0) to HLSL cs_6_4
 // with buffer-backed R8G8_UNORM / RGBA16F helpers (no descriptor heap changes on D3D12).
 #ifndef DELTA_HUD_LISTS_HLSLI
 #define DELTA_HUD_LISTS_HLSLI
@@ -101,7 +101,10 @@ static const uint HudListHeader = 16u;
 // With a tile's stamp: interface over what moves, and remembered over what doesn't
 static const uint HudSeen = 512u;
 static const uint HudHeld = 256u;
-static const uint HudHold = 0x80000000u; // with a tile in TrialTiles: it only has to be copied
+// With a tile. HudHold: in TrialTiles, that nothing of it changes, and in LayerTiles, that a light goes over it. HudMoves: that the
+// interface itself moves there, as a map that scrolls
+static const uint HudHold = 0x80000000u;
+static const uint HudMoves = 0x8000u;
 // Left in the mask's y by what was a light instead, for DeltaHudLayer.hlsl: next to interface it would take it for more
 static const float HudLight = 2.0f / 255.0f;
 
@@ -270,17 +273,25 @@ void addTile(RWByteAddressBuffer listsWrite, uint2 limitXy, uint list, uint2 til
     addTile(listsWrite, limitXy, list, tile, 0u);
 }
 #else
-bool takeTile(ByteAddressBuffer listsRead, uint2 limitXy, uint list, uint2 groupId, out uint2 tile, out bool hold)
+bool takeTile(ByteAddressBuffer listsRead, uint2 limitXy, uint list, uint2 groupId, out uint2 tile, out bool hold, out bool moves)
 {
     hold = false;
+    moves = false;
     const uint place = groupId.y * HudListRow + groupId.x;
     tile = uint2(0u, 0u);
     if (place >= listsRead.Load((list * 4u + 3u) * 4u))
         return false;
     const uint both = listsRead.Load(tileAt(limitXy, list, place) * 4u);
-    tile = uint2(both & 0xFFFFu, (both >> 16u) & 0x7FFFu);
+    tile = uint2(both, both >> 16u) & 0x7FFFu;
     hold = (both & HudHold) != 0u;
+    moves = (both & HudMoves) != 0u;
     return true;
+}
+
+bool takeTile(ByteAddressBuffer listsRead, uint2 limitXy, uint list, uint2 groupId, out uint2 tile, out bool hold)
+{
+    bool moves;
+    return takeTile(listsRead, limitXy, list, groupId, tile, hold, moves);
 }
 
 bool takeTile(ByteAddressBuffer listsRead, uint2 limitXy, uint list, uint2 groupId, out uint2 tile)

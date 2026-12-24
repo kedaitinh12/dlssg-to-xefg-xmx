@@ -5651,7 +5651,7 @@ namespace VulkanPolicy
 		for (uint32_t i = 0; i < 28u; ++i) out[20u + i] = mapWarp[4u + i];
 	}
 
-	// Sharper motion's and Cleaner UI's compositions and passes on Vulkan are Delta-FG build 78's own, as it compiled them. Its constants are
+	// Sharper motion's and Cleaner UI's compositions and passes on Vulkan are Delta-FG build 80's own, as it compiled them. Its constants are
 	// the ones above but for three divisions that it does on the CPU (DeltaMap.h, CompositionNumbers): the step from one pixel to the next in
 	// cells of the flow, and what the older frame's way is of the newer one's
 	inline void PackDeltaCompositionConstants(const uint32_t c[18], const uint32_t w[51], uint32_t out[48]) noexcept
@@ -5695,7 +5695,7 @@ namespace VulkanPolicy
 		return pair % 255u + 1u + (remembered ? 256u : 0u);
 	}
 
-	// Cleaner UI's lists of tiles of 16 x 16 pixels (build78/DeltaHudLists.glsl): the compositions' without interface, by the mask and by the
+	// Cleaner UI's lists of tiles of 16 x 16 pixels (build80/DeltaHudLists.glsl): the compositions' without interface, by the mask and by the
 	// layer, and DeltaHudLayer's. The buffer has what an indirect dispatch takes for each, with the count after it, the tiles, and a stamp for
 	// every tile
 	enum DeltaHudList : uint32_t { kHudListPlain, kHudListMask, kHudListLayer, kHudListTrial, kHudLists };

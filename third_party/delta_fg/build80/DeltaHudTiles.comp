@@ -68,13 +68,19 @@ void main()
     const float stamp = float(pc.flowLast.w & 255u) / 255.0;
     float off = 1.0;
     [[unroll]] for (int i = 0; i < 22; i++) { const vec4 far = abs(found[i] - stamp); off = min(off, min(min(far.x, far.y), min(far.z, far.w))); }
-    float told = 0.0;
+    float told = 0.0, light = 1.0, moved = 1.0;
     [[branch]] if (moves)
     {
         [[unroll]] for (int i = 0; i < 22; i++) found[i] = textureGather(sampler2D(ways, bilinear), to[i] / whole, 0);
         [[unroll]] for (int i = 0; i < 22; i++) told = max(told, max(max(found[i].x, found[i].y), max(found[i].z, found[i].w)));
+        // One over a light that goes with the camera, 0.85 or 0.92, or whose interface moves, 0.8 or 0.97 (DeltaHudLayer.comp)
+        [[unroll]] for (int i = 0; i < 22; i++)
+        {
+            const vec4 far = abs(found[i] - 0.885), other = abs(far - 0.085);
+            light = min(light, min(min(far.x, far.y), min(far.z, far.w))); moved = min(moved, min(min(other.x, other.y), min(other.z, other.w)));
+        }
     }
-    if (told > 0.5) addTile(LayerTiles, gl_GlobalInvocationID.xy);
+    if (told > 0.5) addTile(LayerTiles, gl_GlobalInvocationID.xy, (light < 0.05 ? Hold : 0u) | (moved < 0.02 ? Moves : 0u));
     else if (off < 0.001) addTile(MaskTiles, gl_GlobalInvocationID.xy);
     else addTile(PlainTiles, gl_GlobalInvocationID.xy);
 }
