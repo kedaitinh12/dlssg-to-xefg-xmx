@@ -481,8 +481,19 @@ int main(int argc, char**)
 
 	// What is drawn stays within what can be
 	{
+		// As it is up to 0.072, then less and less of it, without a corner anywhere and never as much as 0.12
 		const Turn t = Limited({ 0.3, 0.4, true }, WarpLimits{});
-		CHECK(std::fabs(std::hypot(t.right, t.down) - 0.12) < 1e-9 && std::fabs(t.down / t.right - 4.0 / 3.0) < 1e-9);
+		CHECK(std::hypot(t.right, t.down) < 0.12 && std::hypot(t.right, t.down) > 0.1199 && std::fabs(t.down / t.right - 4.0 / 3.0) < 1e-9);
+		double before = 0.0, slope = 1.0;
+		for (int i = 1; i <= 300; ++i)
+		{
+			const double asked = i * 0.001, is = Limited({ asked, 0.0, true }, WarpLimits{}).right, now = (is - before) / 0.001;
+			CHECK(is <= 0.12 && is >= before && now <= slope + 1e-9 && now > slope - 0.03);
+			CHECK(i > 72 || std::fabs(is - asked) < 1e-12);
+			before = is;
+			slope = now;
+		}
+		CHECK(Limited({ 0.1, 0.0, true }, WarpLimits{ 0.0, 1.0 }).right == 0.0);
 		CHECK(!Limited({ NAN, 0.0, true }, WarpLimits{}).known);
 		Fade f;
 		double share = 0.0;

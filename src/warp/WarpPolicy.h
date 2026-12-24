@@ -444,11 +444,14 @@ inline Turn Limited(Turn t, const WarpLimits& limits) noexcept
 		return {};
 	t.right *= limits.strength;
 	t.down *= limits.strength;
-	const double all = std::hypot(t.right, t.down);
-	if (all > limits.most)
+	// Gently: past six tenths of the most it follows less and less, and never gets there. Stopping at once is seen, as a view that sticks and
+	// then jumps on
+	const double all = std::hypot(t.right, t.down), gentle = limits.most * 0.6;
+	if (all > gentle)
 	{
-		t.right *= limits.most / all;
-		t.down *= limits.most / all;
+		const double by = gentle > 0.0 ? (gentle + (limits.most - gentle) * std::tanh((all - gentle) / (limits.most - gentle))) / all : 0.0;
+		t.right *= by;
+		t.down *= by;
 	}
 	return t;
 }
