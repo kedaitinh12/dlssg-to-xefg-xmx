@@ -1088,7 +1088,8 @@ HRESULT STDMETHODCALLTYPE Device::CreateComputePipelineState(const D3D12_COMPUTE
 
         if (opticalMode && IsOpticalComposeActive() && programs_.opticalPrograms().loaded) {
             if (!VulkanPolicy::OpticalModeExpected(*opticalMode, opticalOutputBits_.load(std::memory_order_acquire),
-                                                   opticalDepthInverted_.load(std::memory_order_acquire))) {
+                                                   opticalDepthInverted_.load(std::memory_order_acquire),
+                                                   opticalModel_.load(std::memory_order_acquire))) {
                 // Another context's
             } else if (opticalMode->composition) {
                 CreateOpticalComposition(*pso, *opticalMode);
@@ -2631,7 +2632,7 @@ bool Device::CreateOpticalPipeline(const Program& prog, PipelineState::OpticalPi
 }
 
 // What goes in place of one of XeFG's warps. Every mode has the motion map, the same warp by it and the splat by columns; only the first
-// one also goes without the map
+// one also goes without the map. Model 16's have a warp of their own, which goes by a map of the optical flow as well, and no columns
 void Device::CreateOpticalWarp(PipelineState& pso, const RootSignature& rootSignature, const VulkanPolicy::OpticalMode& mode)
 {
     const auto& optSet = programs_.opticalPrograms();
@@ -2648,8 +2649,11 @@ void Device::CreateOpticalWarp(PipelineState& pso, const RootSignature& rootSign
                                                                        {mode.normal ? 1u : 0u, mode.full ? 1u : 0u, columns ? 1u : 0u});
         return columns ? optSet.columnsLoaded && CreateOpticalPipeline(optSet.columnShaders[2], out) : CreateOpticalPipeline(optSet.shaders[1], out);
     };
-    bool mapOk = map(false, variants->motionMap) && CreateOpticalPipeline(optSet.shaders[2], variants->mapWarp) &&
-        CreateOpticalPipeline(optSet.shaders[3], variants->mapWarpHdr);
+    const Program* const warps = mode.model16 ? &optSet.model16Shaders[VulkanPolicy::kM16Warp] : &optSet.shaders[2]; // and the one for HDR after it
+    const bool there = (!mode.model16 || optSet.model16Loaded) && (!others || optSet.modesLoaded);
+    bool mapOk = there && map(false, variants->motionMap) && CreateOpticalPipeline(warps[0], variants->mapWarp) &&
+        CreateOpticalPipeline(warps[1], variants->mapWarpHdr) &&
+        (!mode.model16 || CreateOpticalPipeline(optSet.model16Shaders[VulkanPolicy::kM16FlowMap], variants->flowMap));
     // W1c-B §0.2: copy s0 static sampler desc and clamp all 3 axes for map shaders.
     VkSamplerCreateInfo clampInfo = SamplerInfo(
         D3D12_FILTER_MIN_MAG_MIP_LINEAR,
@@ -2678,23 +2682,35 @@ void Device::CreateOpticalWarp(PipelineState& pso, const RootSignature& rootSign
     mapOk = mapOk && variants->mapClampSampler;
     if (!mapOk && !mode.Base()) {
         // XeFG's own passes stay for this mode, and the others are as they were
-        Log("optical_mode {\"program\":%u,\"state\":\"off\",\"reason\":\"%s\"}", mode.program, others && !optSet.modesLoaded ? "no_program" : "pipeline_failed");
+        Log("optical_mode {\"program\":%u,\"state\":\"off\",\"reason\":\"%s\"}", mode.program, there ? "pipeline_failed" : "no_program");
         return;
     }
     if (!mapOk) MarkOpticalMapFailed();
     // Optional ColumnSplat motionMapColumns variant; failure only disables ColumnSplat, never W1c.
-    if (map(true, variants->motionMapColumns)) SetColumnSplatMapReady();
+    if (!mode.model16 && map(true, variants->motionMapColumns)) SetColumnSplatMapReady();
     if (!mode.Base()) Log("optical_mode {\"program\":%u,\"state\":\"ready\"}", mode.program);
     pso.SetOpticalVariants(std::move(variants));
 }
 
-// And in place of XeFG's composition, of which there's one for 10-bit outputs and one for 8-bit ones
-void Device::CreateOpticalComposition(PipelineState& pso, const VulkanPolicy::OpticalMode& mode)
+// And in place of XeFG's composition, of which there's one for 10-bit outputs and one for 8-bit ones, for either of its models
+void Device::CreateOpticalComposition(PipelineState& pso, const VulkanPolicy::OpticalMode& ofOutput)
 {
     const auto& optSet = programs_.opticalPrograms();
     auto variants = std::make_unique<PipelineState::OpticalVariants>();
+    VulkanPolicy::OpticalMode mode = ofOutput;
+    mode.model16 = opticalModel_.load(std::memory_order_acquire) == 16;
     variants->owner = this;
     variants->mode = mode;
+    if (mode.model16) {
+        const bool ready = optSet.model16Loaded &&
+            CreateOpticalPipeline(optSet.model16Shaders[VulkanPolicy::kM16Compose], variants->composeMap, {}, mode.packed) &&
+            CreateOpticalPipeline(optSet.model16Shaders[VulkanPolicy::kM16Quads], variants->composeQuads, {}, mode.packed);
+        Log("optical_mode {\"program\":%u,\"model\":16,\"state\":\"%s\"}", mode.program, ready ? "ready" : optSet.model16Loaded ? "pipeline_failed" : "no_program");
+        if (!ready) return;
+        CreateSharpHudPipelines(*variants);
+        pso.SetOpticalVariants(std::move(variants));
+        return;
+    }
     if (mode.Base() && !CreateOpticalPipeline(optSet.shaders[4], variants->compose)) {
         DisableOpticalCompose("pipeline_failed");
         return;
@@ -2728,10 +2744,13 @@ void Device::CreateSharpHudPipelines(PipelineState::OpticalVariants& variants)
     size_t most = 0;
     for (const auto& prog : optSet.sharpHudShaders) most = std::max(most, prog.bindings.size());
     if (maxPushDescriptors_ < most) return off("push_descriptors");
+    const bool model16 = variants.mode.model16;
     for (uint32_t i = 0; i < VulkanPolicy::kSharpHudShaders; ++i) {
+        if (!VulkanPolicy::NeedsSharpHudShader(i, wantSharp, wantHud) || (model16 && VulkanPolicy::ReadsColumns(i))) continue;
+        const uint32_t own = model16 ? VulkanPolicy::Model16ShaderFor(i) : VulkanPolicy::kModel16Shaders;
+        const Program& program = own < VulkanPolicy::kModel16Shaders ? optSet.model16Shaders[own] : optSet.sharpHudShaders[i];
         // Cleaner UI's passes write images of their own, which aren't of 10 bits: for them it's the same shader
-        if (VulkanPolicy::NeedsSharpHudShader(i, wantSharp, wantHud) &&
-            !CreateOpticalPipeline(optSet.sharpHudShaders[i], variants.sharpHud[i], {}, variants.mode.packed && i <= VulkanPolicy::kQuadsLayer)) {
+        if (!CreateOpticalPipeline(program, variants.sharpHud[i], {}, variants.mode.packed && i <= VulkanPolicy::kQuadsLayer)) {
             Log("sharp_hud: the driver refused %s", VulkanPolicy::kSharpHudShaderNames[i]);
             // With one of them missing none is used
             sharpReady_.store(false, std::memory_order_release);
@@ -2741,13 +2760,13 @@ void Device::CreateSharpHudPipelines(PipelineState::OpticalVariants& variants)
     }
     // Sharper motion's for motion vectors of the output's size. Which ones a game gives shows with its first warp, so they are there with
     // the others. Without them only that mode goes without the option
-    bool full = wantSharp && optSet.modesLoaded;
+    bool full = wantSharp && !model16 && optSet.modesLoaded;
     for (uint32_t i = 0; full && i < VulkanPolicy::kModeShaders; ++i)
         for (uint32_t columns = 0; full && columns < 2u; ++columns)
             if (VulkanPolicy::NeedsModeShader(i, wantSharp, wantHud))
                 full = maxPushDescriptors_ >= optSet.modeShaders[i].bindings.size() &&
                     CreateOpticalPipeline(optSet.modeShaders[i], variants.sharpFull[i][columns], {columns}, variants.mode.packed);
-    if (wantSharp && !full) Log("sharp_hud: none for motion vectors of the output's size");
+    if (wantSharp && !full && !model16) Log("sharp_hud: none for motion vectors of the output's size");
     variants.sharpFullReady = full;
     variants.sharpReady = wantSharp;
     variants.cleanerUiReady = wantHud;
@@ -2975,10 +2994,10 @@ void SetSharpHudCrashLatched(ID3D12Device* device, bool latched) noexcept
         own->SetSharpHudCrashLatched(latched);
 }
 
-void SetOpticalOutput(ID3D12Device* device, uint32_t bits, int32_t depthInverted) noexcept
+void SetOpticalOutput(ID3D12Device* device, uint32_t bits, int32_t depthInverted, int32_t model) noexcept
 {
     if (auto* own = Own<Device>(device))
-        own->SetOpticalOutput(bits, depthInverted);
+        own->SetOpticalOutput(bits, depthInverted, model);
 }
 
 void SetSharperMotionMeasureSuspended(ID3D12Device* device, bool off) noexcept

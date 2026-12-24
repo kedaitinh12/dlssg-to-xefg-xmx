@@ -1289,10 +1289,10 @@ allowed_bar = emit_barrier_body.count("vkCmdPipelineBarrier2(") + begin_body.cou
 assert total_bar == allowed_bar and total_bar >= 2, \
     f"vkCmdPipelineBarrier2 must appear only in EmitBarrier and Begin (total={total_bar}, allowed={allowed_bar})"
 
-# 3. Every function containing vkCmdCopy*, vkCmdFill*, vkCmdClear*, vkCmdWriteTimestamp2, vkCmdResetQueryPool, or TryLaunch
-#    must have FlushWindow( before it (sole exception: PassStampScope).
+# 3. Every function containing vkCmdCopy*, vkCmdFill*, vkCmdClear*, vkCmdWriteTimestamp2 or vkCmdResetQueryPool
+#    must have FlushWindow( before it (sole exception: PassStampScope). TryLaunch is in Launch alone, which goes with
+#    the window like any other dispatch (see 8).
 cmd_funcs = [
-    ("CommandList::DispatchRaw", "void CommandList::DispatchRaw(", ["TryLaunch("]),
     ("CommandList::CopyBufferRegion", "void STDMETHODCALLTYPE CommandList::CopyBufferRegion(", ["vkCmdCopyBuffer("]),
     ("CommandList::CopyResource", "void STDMETHODCALLTYPE CommandList::CopyResource(", ["vkCmdCopyBuffer(", "vkCmdCopyImage("]),
     ("CommandList::CopyTextureRegion", "void STDMETHODCALLTYPE CommandList::CopyTextureRegion(", ["vkCmdCopyBufferToImage(", "vkCmdCopyImageToBuffer(", "vkCmdCopyImage("]),
@@ -1312,7 +1312,8 @@ for fname, sig, tokens in cmd_funcs:
 # Verify no unexpected vkCmdCopy/Fill/Clear/ResetQueryPool/WriteTimestamp2/TryLaunch outside checked functions + PassStampScope
 pass_stamp_body = extract_func_body(cl_txt, "class PassStampScope")
 undo_col_body = extract_func_body(cl_txt, "void CommandList::UndoColumns(")
-checked_bodies = [pass_stamp_body, undo_col_body] + [extract_func_body(cl_txt, sig) for _, sig, _ in cmd_funcs]
+launch_body = extract_func_body(cl_txt, "bool CommandList::Launch(")
+checked_bodies = [pass_stamp_body, undo_col_body, launch_body] + [extract_func_body(cl_txt, sig) for _, sig, _ in cmd_funcs]
 for tok in ("vkCmdCopy", "vkCmdFill", "vkCmdClear", "vkCmdWriteTimestamp2", "vkCmdResetQueryPool", "TryLaunch("):
     total_tok = cl_txt.count(tok)
     covered_tok = sum(b.count(tok) for b in checked_bodies)
@@ -1393,10 +1394,14 @@ assert "M1 In-Game Feature Measurement" in notice_txt, "M1 Delta-FG credit missi
 assert "SettleSkipper(" in close_body, "CommandList::Close must call SettleSkipper("
 assert "SettleSkipper(" in fail_body, "CommandList::Fail must call SettleSkipper("
 assert "SettleSkipper(" in dev_init_body, "Device::InitializeResource must call SettleSkipper("
-for tag in ('FlushWindow("copy");', 'FlushWindow("clear");', 'FlushWindow("query");', 'FlushWindow("tensor");'):
+for tag in ('FlushWindow("copy");', 'FlushWindow("clear");', 'FlushWindow("query");'):
     pos = cl_txt.find(tag)
     assert pos >= 0, f"missing {tag} in xvk_commandlist.cpp"
     assert "SettleSkipper(" in cl_txt[pos:pos + 160], f"missing SettleSkipper( after {tag}"
+# The network's layers on CUDA and as cooperative matrices: put off with the window, and launched behind what is waited for
+assert 0 <= launch_body.find("SettleSkipper(") < launch_body.find("MarkSkipperUnknown(") < launch_body.find("TryLaunch("), "Launch must settle the skipper first"
+raw_body = extract_func_body(cl_txt, "void CommandList::DispatchRaw(")
+assert "TryLaunch(" not in raw_body and "if (launches && !window_.IsOpen())" in raw_body, "DispatchRaw must not launch a layer ahead of an open window"
 
 assert "ClearRecordingList(this)" in close_body, "Close must clear only its own recording list"
 assert "xvk_waits::kWidenAccessShaderStorageWrite == VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT" in cl_txt, "the widened mask bits must be checked against the Vulkan headers"
@@ -1485,7 +1490,8 @@ for fn_sig in (
     assert "CheckColumnSplatConflictOnResource(" in cl_txt[fp:fp + 700], f"ColumnSplat: {fn_sig} missing conflict check"
 dr_pos = cl_txt.find("void CommandList::DispatchRaw(")
 dr_body = cl_txt[dr_pos:dr_pos + 1600]
-assert dr_body.count("CheckColumnSplatConflictOnPsoTables(") >= 2, "ColumnSplat: tensor and coopmat branches must call CheckColumnSplatConflictOnPsoTables"
+assert 0 <= dr_body.find("CheckColumnSplatConflictOnPsoTables(") < dr_body.find("if (Launch("), "ColumnSplat: a layer that is launched at once must call CheckColumnSplatConflictOnPsoTables first"
+assert 0 <= emit_dispatch_body.find("CheckColumnSplatConflictOnDispatch(") < emit_dispatch_body.find("Launch("), "ColumnSplat: and one out of a window CheckColumnSplatConflictOnDispatch"
 rb_pos = cl_txt.find("if (hasAliasing)")
 assert rb_pos >= 0 and "UndoColumns(\"aliasing\")" in cl_txt[rb_pos:rb_pos + 250], "ColumnSplat: aliasing barrier must undo before barrier"
 assert "colTracker_.OnClose(" in close_body and "UndoColumns(\"close\")" in close_body, "ColumnSplat: Close must check colTracker_.OnClose and UndoColumns"

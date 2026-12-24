@@ -93,58 +93,25 @@ namespace OpticalD3d12Policy
 	// order. And the jitter is that warp's own business, one with vectors of the output's size doesn't use it either.
 	inline void NormalizeWarpWords(const WarpKind& kind, const uint32_t w[51], uint32_t out[51]) noexcept
 	{
-		std::memcpy(out, w, 51u * sizeof(uint32_t));
-		if (kind.model16)
-		{
-			out[47] = w[50]; // the flow's scale
-			out[48] = w[47]; // HDR
-			out[49] = 0u;
-			out[50] = w[49]; // the time
-		}
-		if (kind.fullMotion)
-			out[22] = out[23] = 0u;
+		VulkanPolicy::OpticalWarpWords(w, kind.fullMotion, out, kind.model16);
 	}
 
-	// Model 16: the optical flow of its frame, one cell per cell, by D12FlowMap: two floats in each. XeFG's that was moved has two words in
-	// a cell as well.
-	inline constexpr uint64_t FlowMapBytes(uint32_t flowW, uint32_t flowH) noexcept
-	{
-		return static_cast<uint64_t>(flowW) * static_cast<uint64_t>(flowH) * 8ull;
-	}
-
-	// Interpolating between two cells takes two of them, and the shaders' last column or row counts from the one before it.
-	inline constexpr bool FlowMapGridAllowed(uint32_t flowW, uint32_t flowH) noexcept
-	{
-		return flowW >= 2u && flowH >= 2u;
-	}
-
-	inline constexpr void FlowMapGroups(uint32_t flowW, uint32_t flowH, uint32_t& gx, uint32_t& gy) noexcept
-	{
-		gx = (flowW + 7u) / 8u;
-		gy = (flowH + 7u) / 8u;
-	}
+	using VulkanPolicy::FlowMapBytes;
+	using VulkanPolicy::FlowMapGridAllowed;
+	using VulkanPolicy::FlowMapGroups;
 
 	// 256-byte (64-word) CBV for D12FlowMap, of the words of NormalizeWarpWords.
 	inline void PackD3d12FlowMapCbv(const uint32_t w[51], uint32_t out64[64]) noexcept
 	{
 		std::memset(out64, 0, 64u * sizeof(uint32_t));
-		const float t = VulkanPolicy::OpticalUintBitsToFloat(w[50]);
-		const float move = VulkanPolicy::OpticalUintBitsToFloat(w[47]) * t;
-		out64[0] = w[36];
-		out64[1] = w[37];
-		out64[2] = w[46];
-		out64[4] = VulkanPolicy::OpticalFloatToUintBits(float(w[36]) / float(w[38]) * move);
-		out64[5] = VulkanPolicy::OpticalFloatToUintBits(float(w[37]) / float(w[39]) * move);
+		VulkanPolicy::PackFlowMapConstants(w, out64);
 	}
 
-	// What the passes that read the flow take when it's D12FlowMap's: by the frame's size and not by its last pixel, since model 16 has the
-	// cells' middles where model 18 has their first pixels, and without padding in the rows. flowFrame, the output's size, tells the
-	// compositions and Cleaner UI's passes that it is (DeltaFlow.hlsli); the warp has a shader of its own.
+	// As VulkanPolicy's. flowFrame, the output's size, tells the compositions and Cleaner UI's passes that the flow is D12FlowMap's
+	// (DeltaFlow.hlsli); the warp has a shader of its own.
 	inline void PackFlowMapReader(const uint32_t w[51], uint32_t flowStep[4], uint32_t flowLast[4], uint32_t* flowFrame = nullptr) noexcept
 	{
-		flowStep[0] = VulkanPolicy::OpticalFloatToUintBits(float(w[38]));
-		flowStep[1] = VulkanPolicy::OpticalFloatToUintBits(float(w[39]));
-		flowLast[2] = w[36];
+		VulkanPolicy::PackFlowMapReader(w, flowStep, flowLast);
 		if (flowFrame)
 		{
 			flowFrame[0] = VulkanPolicy::OpticalFloatToUintBits(float(w[8]));

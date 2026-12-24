@@ -22,6 +22,15 @@ layout(set = 0, binding = 32) buffer Lists { uint lists[]; };
 #include "DeltaHudLists.glsl"
 #define HOLE 0x7FFE7FFFu // as DeltaMotionMap.comp's
 #define BORDER 0x7FFF7FFFu
+#ifdef MODEL16 // a change of this mod: XeFG's model 16, whose flow is DeltaFlowMap.comp's (DeltaFlow.glsl)
+#define FLOW_CELL (vec2(pc.flowLast.xy + 1u) / pc.flowStep.xy)
+#define FLOW_OLDER(f) (uintBitsToFloat(f) / -FLOW_CELL)
+#define FLOW_NEWER(f) (uintBitsToFloat(f) / (FLOW_CELL * pc.flowStep.w))
+#else
+#define FLOW_CELL pc.flowStep.xy
+#define FLOW_OLDER(f) pc.flowStep.z * unpackHalf2x16((f).x)
+#define FLOW_NEWER(f) pc.flowStep.z * unpackHalf2x16((f).y)
+#endif
 
 const float Tile = 16.0;
 const vec2 Around[5] = vec2[](vec2(0.0), vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0), vec2(1.0, 1.0));
@@ -36,7 +45,7 @@ void main()
     {
         const vec2 q = p + Around[i] * Tile;
         near[i] = texelFetch(map0, clamp(ivec2(q * pc.size.zw * pc.cells.xy), ivec2(0), pc.motionOrigin.zw - 1) + 1, 0).x;
-        const uvec2 at = min(uvec2(max(q, vec2(0.0)) * pc.flowStep.xy), pc.flowLast.xy);
+        const uvec2 at = min(uvec2(max(q, vec2(0.0)) * FLOW_CELL), pc.flowLast.xy);
         const uint from = (pc.flowLast.z * at.y + at.x) * 2u;
         flows[i] = uvec2(flow[from], flow[from + 1u]);
     }
@@ -59,7 +68,7 @@ void main()
     [[unroll]] for (int i = 0; i < 5; i++)
     {
         to[4 * i + 2] = p + move[i] * pc.flowStep.w; to[4 * i + 3] = p - move[i];
-        to[4 * i + 4] = p + pc.flowStep.z * unpackHalf2x16(flows[i].x); to[4 * i + 5] = p + pc.flowStep.z * unpackHalf2x16(flows[i].y);
+        to[4 * i + 4] = p + FLOW_OLDER(flows[i]); to[4 * i + 5] = p + FLOW_NEWER(flows[i]);
     }
     // Whether any of the four tiles that this one touches when it's moved there has interface, and it's told apart from the scene
     const vec2 whole = Tile * vec2(textureSize(tiles, 0)); // of both images

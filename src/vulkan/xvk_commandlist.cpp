@@ -188,6 +188,7 @@ void STDMETHODCALLTYPE CommandList::ClearState(ID3D12PipelineState* pso)
     constantMasks_.fill(0);
     constantsDirty_ = 0xFFFFu;
     skippedDispatches_.clear();
+    if (!window_.IsOpen()) launches_.clear();
     if (dotPortActive_ && !inDotPortCallback_) xefg_dp4a_port::OnResetOrClear();
     if (pso) SetPipelineState(pso);
 }
@@ -507,6 +508,13 @@ bool CommandList::ResolveDispatch(UINT x, UINT y, UINT z, ResolvedDispatch& out)
 void CommandList::EmitDispatch(const ResolvedDispatch& rd, bool forceState)
 {
     CheckColumnSplatConflictOnDispatch(rd);
+    if (rd.launch != 0u && rd.launch <= launches_.size()) {
+        const SkippedDispatch& s = launches_[rd.launch - 1u];
+        if (Launch(*s.pso, s.tables, s.constants, s.constantMasks, s.x, s.y, s.z)) {
+            CheckAndUpdateStaleOnDispatch(rd);
+            return;
+        }
+    }
     std::vector<xvk_waits::Memory> touched;
     bool markUnknown = false;
     if (skipper_.on) {
@@ -573,7 +581,26 @@ void CommandList::EmitDispatch(const ResolvedDispatch& rd, bool forceState)
         if (markUnknown) MarkSkipperUnknown();
         else skipper_.Add(touched);
     }
+    // It was resolved when it was asked for. Out of the window it is written only now, and a launch before it may have copied the old one since
+    if (forceState)
+        for (uint32_t i = 0; i < rd.bindingCount; ++i)
+            if (rd.bindings[i].isUav && !rd.bindings[i].isImage && rd.resources[i]) rd.resources[i]->NoteWrite();
     CheckAndUpdateStaleOnDispatch(rd);
+}
+
+// A layer of the network by CUDA or by cooperative matrices, where that is on. False: its own shader has to run it
+bool CommandList::Launch(PipelineState& pso, const std::array<const Descriptor*, 64>& tables, const std::array<std::array<uint32_t, 64>, 16>& constants,
+                         const std::array<uint32_t, 16>& constantMasks, UINT x, UINT y, UINT z)
+{
+    SettleSkipper();
+    MarkSkipperUnknown();
+    const uint8_t layer = pso.tensorLayer();
+    if (!device_->tensor().TryLaunch(*device_, buffer_, layer, tables[0], tables[1], constants[2].data(), constantMasks[2], x, y, z) &&
+        !device_->coopmat().TryLaunch(*device_, buffer_, layer, pso, tables, constants, constantMasks, x, y, z))
+        return false;
+    MarkSkipperUnknown();
+    boundPipeline_ = VK_NULL_HANDLE;
+    return true;
 }
 
 // BarrierSkipper.h is Vulkan-free so it can be tested alone; its bits must be the real ones.
@@ -681,6 +708,10 @@ VulkanPolicy::OpticalResourceDesc MakeOpticalResourceDesc(const Resource* res,
     return d;
 }
 
+// Where XeFG's warp has the depth and the pattern that it dithers by: with model 16, one further
+constexpr uint32_t OpticalDepthBinding(const VulkanPolicy::OpticalMode& mode) noexcept { return mode.model16 ? 6u : 5u; }
+constexpr uint32_t OpticalNoiseBinding(const VulkanPolicy::OpticalMode& mode) noexcept { return mode.model16 ? 7u : 6u; }
+
 template <class Rd>
 int FindBindingIndex(const Rd& rd, uint32_t binding) noexcept
 {
@@ -762,6 +793,7 @@ void CommandList::CheckAndUpdateStaleOnDispatch(const ResolvedDispatch& rd)
 
 void CommandList::ReleaseOpticalMapImages() noexcept
 {
+    if (flowMap_) { flowMap_->Release(); flowMap_ = nullptr; }
     if (opticalMap0_) { opticalMap0_->Release(); opticalMap0_ = nullptr; }
     if (opticalMap1_) { opticalMap1_->Release(); opticalMap1_ = nullptr; }
     opticalMapW_ = opticalMapH_ = 0;
@@ -787,6 +819,39 @@ Resource* CommandList::MakeStorageImage(uint32_t w, uint32_t h, DXGI_FORMAT form
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&raw))) || !raw)
         return nullptr;
     return Own<Resource>(raw);
+}
+
+Resource* CommandList::MakeStorageBuffer(uint64_t bytes, bool indirect)
+{
+    D3D12_HEAP_PROPERTIES hp{};
+    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    hp.CreationNodeMask = hp.VisibleNodeMask = 1;
+    D3D12_RESOURCE_DESC d{};
+    d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    d.Width = bytes;
+    d.Height = 1;
+    d.DepthOrArraySize = 1;
+    d.MipLevels = 1;
+    d.Format = DXGI_FORMAT_UNKNOWN;
+    d.SampleDesc = {1, 0};
+    d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    auto* buffer = new Resource(device_, d, hp, D3D12_HEAP_FLAG_NONE);
+    if (indirect) buffer->AllowIndirect();
+    if (SUCCEEDED(buffer->Init(nullptr, 0))) return buffer;
+    buffer->Release();
+    return nullptr;
+}
+
+// Model 16's flow, for DeltaFlowMap to write. Before a window opens, as the map's images: making one flushes it
+bool CommandList::EnsureFlowMap(uint64_t bytes)
+{
+    if (flowMap_ && flowMap_->size() >= bytes) return true;
+    Resource* made = MakeStorageBuffer(bytes);
+    if (!made) return false;
+    if (flowMap_) flowMap_->Release();
+    flowMap_ = made;
+    return true;
 }
 
 void CommandList::ReleaseHudImages() noexcept
@@ -821,24 +886,8 @@ bool CommandList::EnsureHudImages(uint32_t w, uint32_t h)
              make(hud_.ways[i], 16u, DXGI_FORMAT_R8G8_UNORM) && make(hud_.layers[i], 1u, DXGI_FORMAT_R16G16B16A16_FLOAT);
     ok = ok && make(hud_.scenes, 1u, DXGI_FORMAT_R32_UINT) && make(hud_.tiles, 16u, DXGI_FORMAT_R8_UNORM);
     if (ok) {
-        D3D12_HEAP_PROPERTIES hp{};
-        hp.Type = D3D12_HEAP_TYPE_DEFAULT;
-        hp.CreationNodeMask = hp.VisibleNodeMask = 1;
-        D3D12_RESOURCE_DESC d{};
-        d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        d.Width = VulkanPolicy::DeltaHudListsBytes(w, h);
-        d.Height = 1;
-        d.DepthOrArraySize = 1;
-        d.MipLevels = 1;
-        d.Format = DXGI_FORMAT_UNKNOWN;
-        d.SampleDesc = {1, 0};
-        d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-        auto* lists = new Resource(device_, d, hp, D3D12_HEAP_FLAG_NONE);
-        lists->AllowIndirect();
-        ok = SUCCEEDED(lists->Init(nullptr, 0));
-        if (ok) hud_.lists = lists;
-        else lists->Release();
+        hud_.lists = MakeStorageBuffer(VulkanPolicy::DeltaHudListsBytes(w, h), /*indirect=*/true);
+        ok = hud_.lists != nullptr;
     }
     if (!ok) {
         Log("sharp_hud: no memory for Cleaner UI's images (%ux%u)", w, h);
@@ -907,8 +956,8 @@ bool CommandList::TryOpenOpticalWindow(const ResolvedDispatch& rd)
     const int iFrameA = FindBindingIndex(rd, 2);
     const int iFrameB = FindBindingIndex(rd, 3);
     const int iMv = FindBindingIndex(rd, 4);
-    const int iDepth = FindBindingIndex(rd, 5);
-    const int iNoise = FindBindingIndex(rd, 6);
+    const int iDepth = FindBindingIndex(rd, OpticalDepthBinding(mode));
+    const int iNoise = FindBindingIndex(rd, OpticalNoiseBinding(mode));
     const int iProj = FindBindingIndex(rd, 8);
     const int iU0 = FindBindingIndex(rd, 64);
     const int iU[4] = {
@@ -960,7 +1009,7 @@ bool CommandList::TryOpenOpticalWindow(const ResolvedDispatch& rd)
 
     VulkanPolicy::OpticalMotionMapInputs minp{};
     uint32_t warpWords[51];
-    VulkanPolicy::OpticalWarpWords(rd.push.data(), mode.full, warpWords);
+    VulkanPolicy::OpticalWarpWords(rd.push.data(), mode.full, warpWords, mode.model16);
     minp.w = warpWords;
     minp.pushWords = rd.pushBytes / 4u;
     minp.pipelinesReady = mapPipelinesReady;
@@ -994,6 +1043,18 @@ bool CommandList::TryOpenOpticalWindow(const ResolvedDispatch& rd)
     } else {
         device_->LogOpticalSkipOnce("map", mapPreCheck.reason);
     }
+    if (useMap && mode.model16) {
+        // Its flow is worked out in a pass of its own, from two buffers
+        const int iMoved = FindBindingIndex(rd, 9);
+        const uint64_t bytes = VulkanPolicy::FlowMapBytes(warpWords[36], warpWords[37]);
+        const char* const reason = iMoved < 0 || rd.bindings[iMoved].isImage || !rd.resources[iMoved] ? "missing_binding" :
+            !VulkanPolicy::FlowMapGridAllowed(warpWords[36], warpWords[37]) || rd.bindings[iMoved].buffer.range < bytes ? "flow_size" :
+            !EnsureFlowMap(bytes) ? "no_memory" : nullptr;
+        if (reason) {
+            device_->LogOpticalSkipOnce("flow", reason);
+            return false;
+        }
+    }
     if (!useMap && !mode.Base()) return false; // XeFG's own passes, which store what the composition needs
 
     // Cleaner UI's images as well: without them the composition goes without it
@@ -1002,6 +1063,7 @@ bool CommandList::TryOpenOpticalWindow(const ResolvedDispatch& rd)
 
     if (!window_.Open(rd)) return false;
 
+    launches_.clear();
     optWin_.warpPso = pso_;
     optWin_.warpPso->AddRef();
     optWin_.hasMap = useMap;
@@ -1066,7 +1128,8 @@ bool CommandList::CheckWindowDispatchConflict(const ResolvedDispatch& rd)
         }
         // UAV writes to flow, frameA, frameB
         if (bv.isUav) {
-            if (Overlaps(res, optWin_.flow) || Overlaps(res, optWin_.frameA) || Overlaps(res, optWin_.frameB)) {
+            // Of model 16's flow the composition reads what DeltaFlowMap made of it, which is before all of this
+            if ((!optWin_.mode.model16 && Overlaps(res, optWin_.flow)) || Overlaps(res, optWin_.frameA) || Overlaps(res, optWin_.frameB)) {
                 FlushWindow("conflict_source");
                 return true;
             }
@@ -1487,8 +1550,8 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         device_->LogOpticalSkipOnce("composition", "no_pipeline");
         return false;
     }
-    if (compVar->mode.packed != mode.packed) {
-        device_->LogOpticalSkipOnce("composition", "other_output");
+    if (compVar->mode.packed != mode.packed || compVar->mode.model16 != mode.model16) {
+        device_->LogOpticalSkipOnce("composition", compVar->mode.packed != mode.packed ? "other_output" : "other_model");
         return false;
     }
 
@@ -1540,7 +1603,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
     }
     cinp.t0WrittenInWindow = t0Written;
     cinp.outU0 = descOf(iOut);
-    cinp.flow = optWin_.flowDesc;
+    if (!mode.model16) cinp.flow = optWin_.flowDesc; // of that one it has a copy
     cinp.frameA = optWin_.frameADesc;
     cinp.frameB = optWin_.frameBDesc;
     cinp.motion = optWin_.motionDesc;
@@ -1567,7 +1630,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
 
     const ResolvedDispatch& origWarp = window_.WarpDispatch();
     uint32_t warpWords[51];
-    VulkanPolicy::OpticalWarpWords(origWarp.push.data(), mode.full, warpWords);
+    VulkanPolicy::OpticalWarpWords(origWarp.push.data(), mode.full, warpWords, mode.model16);
     auto copyFrom = [](ResolvedDispatch& dst, const ResolvedDispatch& src, uint32_t srcBind, uint32_t dstBind) -> bool {
         const int idx = FindBindingIndex(src, srcBind);
         if (idx < 0 || dst.bindingCount >= dst.bindings.size()) return false;
@@ -1590,10 +1653,23 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         dst.resources[dst.bindingCount] = res;
         ++dst.bindingCount;
     };
+    // The optical flow, for a pass that reads it: XeFG's own, or what DeltaFlowMap made of model 16's
+    auto addFlow = [&](ResolvedDispatch& dst, uint32_t bind, bool write = false) -> bool {
+        if (!mode.model16) return copyFrom(dst, origWarp, 0, bind);
+        if (!flowMap_ || dst.bindingCount >= dst.bindings.size()) return false;
+        auto& bv = dst.bindings[dst.bindingCount];
+        bv = {};
+        bv.binding = bind;
+        bv.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        bv.isUav = write;
+        bv.buffer = {flowMap_->buffer(), 0, flowMap_->size()};
+        dst.resources[dst.bindingCount++] = flowMap_;
+        return true;
+    };
 
     DeferredWindow<ResolvedDispatch, DeferredBarrier>::Replacement rep{};
     rep.hasMap = useMap;
-    const bool hdr = (origWarp.push[48] == 1u);
+    const bool hdr = (warpWords[48] == 1u);
     const char* composeMode = "pixels";
     bool useColMap = false;
     bool sharp = false, cleanerUi = false, firstOfPair = false, byQuads = false;
@@ -1624,7 +1700,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         memcpy(rep.motionMap.push.data(), warpWords, 204u);
         // With motion vectors of the output's size XeFG's warp has no depth, and the map doesn't read what stands in for it
         if (!copyFrom(rep.motionMap, origWarp, 4, 4) ||
-            !copyFrom(rep.motionMap, origWarp, mode.full ? 4 : 5, 5) ||
+            !copyFrom(rep.motionMap, origWarp, mode.full ? 4 : OpticalDepthBinding(mode), 5) ||
             !copyFrom(rep.motionMap, origWarp, 8, 8)) {
             return false;
         }
@@ -1649,6 +1725,22 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         addImg(rep.motionMap, 95, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, true, optWin_.map0Uav, optWin_.map0);
         addImg(rep.motionMap, 96, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, true, optWin_.map1Uav, optWin_.map1);
 
+        if (mode.model16) {
+            // DeltaFlowMap, next to it
+            rep.hasFlowMap = true;
+            rep.flowMap.pipeline = warpVar->flowMap.pipeline;
+            rep.flowMap.layout = warpVar->flowMap.layout;
+            rep.flowMap.programKey = 0x44464D4150303031ull;
+            rep.flowMap.stampKind = 0u;
+            VulkanPolicy::FlowMapGroups(warpWords[36], warpWords[37], rep.flowMap.x, rep.flowMap.y);
+            rep.flowMap.z = 1u;
+            rep.flowMap.pushBytes = warpVar->flowMap.pushConstantBytes;
+            rep.flowMap.constantsParameter = -1;
+            VulkanPolicy::PackFlowMapConstants(warpWords, rep.flowMap.push.data());
+            if (!copyFrom(rep.flowMap, origWarp, 0, 0) || !copyFrom(rep.flowMap, origWarp, 9, 9) || !addFlow(rep.flowMap, 80, /*write=*/true))
+                return false;
+        }
+
         // 2) DeltaWarpMap / DeltaWarpMapHdr
         const auto& mwPipe = hdr ? warpVar->mapWarpHdr : warpVar->mapWarp;
         rep.warp.pipeline = mwPipe.pipeline;
@@ -1659,9 +1751,11 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         rep.warp.pushBytes = 128u;
         rep.warp.constantsParameter = -1;
         VulkanPolicy::PackMapWarpConstants(warpWords, rep.warp.push.data());
-        for (uint32_t b : {0u, 2u, 3u, 4u, 6u, 64u, 130u, 131u, 132u}) {
+        if (mode.model16) VulkanPolicy::PackFlowMapReader(warpWords, rep.warp.push.data() + 8, rep.warp.push.data() + 12);
+        for (uint32_t b : {2u, 3u, 4u, 64u, 130u, 131u, 132u}) {
             if (!copyFrom(rep.warp, origWarp, b, b)) return false;
         }
+        if (!addFlow(rep.warp, 0) || !copyFrom(rep.warp, origWarp, OpticalNoiseBinding(mode), 6)) return false;
         addImg(rep.warp, 27, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, false, optWin_.map0Srv, optWin_.map0);
         addImg(rep.warp, 28, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, false, optWin_.map1Srv, optWin_.map1);
         addImg(rep.warp, 192, VK_DESCRIPTOR_TYPE_SAMPLER, false, {warpVar->mapClampSampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED}, nullptr);
@@ -1678,6 +1772,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         const int iSplat = FindBindingIndex(origWarp, 8);
         sharpReason = !device_->IsSharperMotionOn() ? "off" : !compVar->sharpReady ? "restart_needed" :
             mode.full && !compVar->sharpFullReady ? "no_program" : !quadOk && !hudless ? "not_quads" :
+            mode.model16 && (warpWords[16] != warpWords[12] || warpWords[17] != warpWords[13]) ? "splat" :
             !optWin_.splatIntact || iSplat < 0 || origWarp.bindings[iSplat].isImage ||
             origWarp.bindings[iSplat].buffer.range < VulkanPolicy::SharpSplatBytes(origWarp.push.data(), false) ? "splat" : "ok";
         sharp = std::string_view(sharpReason) == "ok";
@@ -1705,7 +1800,13 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         rep.compose.x = cx; rep.compose.y = cy; rep.compose.z = 1u;
         rep.compose.pushBytes = 192u;
         rep.compose.constantsParameter = -1;
-        VulkanPolicy::PackOpticalComposeMapConstants(rd.push.data(), warpWords, rep.compose.push.data());
+        // own: Delta-FG's own compositions, as Sharper motion's and Cleaner UI's. Model 16's by quads is one of them
+        const auto packComposition = [&](bool own, uint32_t* to) {
+            if (own) VulkanPolicy::PackDeltaCompositionConstants(rd.push.data(), warpWords, to);
+            else VulkanPolicy::PackOpticalComposeMapConstants(rd.push.data(), warpWords, to);
+            if (mode.model16) VulkanPolicy::PackFlowMapReader(warpWords, to + 24, to + 28);
+        };
+        packComposition(isQuads && mode.model16, rep.compose.push.data());
         for (uint32_t b : {0u, 5u, 6u, 7u, 11u, 12u, 64u}) {
             if (!copyFrom(rep.compose, rd, b, b)) return false;
         }
@@ -1714,11 +1815,11 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
                 if (!copyFrom(rep.compose, rd, b, b)) return false;
             }
         }
-        if (!copyFrom(rep.compose, origWarp, 0, 17) ||
+        if (!addFlow(rep.compose, 17) ||
             !copyFrom(rep.compose, origWarp, 2, 20) ||
             !copyFrom(rep.compose, origWarp, 3, 21) ||
             !copyFrom(rep.compose, origWarp, 4, 29) ||
-            !copyFrom(rep.compose, origWarp, 6, 31)) {
+            !copyFrom(rep.compose, origWarp, OpticalNoiseBinding(mode), 31)) {
             return false;
         }
         addImg(rep.compose, 27, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, false, optWin_.map0Srv, optWin_.map0);
@@ -1732,7 +1833,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
                 pool.bindings[pool.bindingCount - 1u].buffer.range = VulkanPolicy::SharpSplatBytes(origWarp.push.data(), true);
             ResolvedDispatch own = rep.compose;
             VulkanPolicy::OpticalComposeQuadGroups(rd.x, rd.y, own.x, own.y);
-            VulkanPolicy::PackDeltaCompositionConstants(rd.push.data(), warpWords, own.push.data());
+            packComposition(true, own.push.data());
             if (sharp) VulkanPolicy::SetSharpSplat(origWarp.push.data(), useColMap, own.push.data());
             if (sharp && mode.full) VulkanPolicy::SetSharpJitter(origWarp.push.data(), own.push.data());
             own.splatLayout = sharp && useColMap ? xvk_columns::SplatLayout::Columns : xvk_columns::SplatLayout::Stock;
@@ -1850,27 +1951,17 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
 
 void CommandList::DispatchRaw(UINT x, UINT y, UINT z)
 {
-    if (device_->tensor().active() && xefg_cuda::LayerEnabled(pso_->tensorLayer())) {
-        if (window_.IsOpen()) FlushWindow("tensor");
-        CheckColumnSplatConflictOnPsoTables("tensor");
-        SettleSkipper();
-        MarkSkipperUnknown();
-    }
-    if (device_->tensor().TryLaunch(*device_, buffer_, pso_->tensorLayer(), tables_[0], tables_[1], constants_[2].data(), constantMasks_[2], x, y, z))
-    { MarkSkipperUnknown(); boundPipeline_ = VK_NULL_HANDLE; return; }
-    if (device_->coopmat().active() && xefg_cuda::CoopMatrixLayerEnabled(pso_->tensorLayer())) {
-        if (window_.IsOpen()) FlushWindow("tensor");
-        CheckColumnSplatConflictOnPsoTables("coopmat");
-        SettleSkipper();
-        MarkSkipperUnknown();
-    }
-    if (device_->coopmat().TryLaunch(*device_, buffer_, pso_->tensorLayer(), *pso_, tables_, constants_, constantMasks_, x, y, z))
-    {
-        boundPipeline_ = VK_NULL_HANDLE;
-        for (const auto& range : pso_->ranges())
-            if (const auto* table = tables_[range.parameter]; table && table[range.offset].kind == DescriptorKind::UavBuffer && table[range.offset].resource)
-                table[range.offset].resource->NoteWrite();
-        return;
+    const uint8_t layer = pso_->tensorLayer();
+    const bool cuda = device_->tensor().active() && xefg_cuda::LayerEnabled(layer);
+    const bool launches = cuda || (device_->coopmat().active() && xefg_cuda::CoopMatrixLayerEnabled(layer));
+    if (launches && !window_.IsOpen()) {
+        CheckColumnSplatConflictOnPsoTables(cuda ? "tensor" : "coopmat");
+        if (Launch(*pso_, tables_, constants_, constantMasks_, x, y, z)) {
+            for (const auto& range : pso_->ranges())
+                if (const auto* table = tables_[range.parameter]; table && table[range.offset].kind == DescriptorKind::UavBuffer && table[range.offset].resource)
+                    table[range.offset].resource->NoteWrite();
+            return;
+        }
     }
     ResolvedDispatch rd;
     if (!ResolveDispatch(x, y, z, rd)) return;
@@ -1899,6 +1990,11 @@ void CommandList::DispatchRaw(UINT x, UINT y, UINT z)
             FlushWindow("no_match");
             EmitDispatch(rd, /*forceState=*/false);
             return;
+        }
+        if (launches) {
+            // Put off like the rest of the window, and launched where its shader would be recorded
+            launches_.push_back({pso_, tables_, rootVa_, constants_, constantMasks_, x, y, z});
+            rd.launch = static_cast<uint32_t>(launches_.size());
         }
         if (CheckWindowDispatchConflict(rd)) {
             EmitDispatch(rd, /*forceState=*/false);

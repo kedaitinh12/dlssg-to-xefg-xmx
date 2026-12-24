@@ -195,9 +195,9 @@ Fork arithmetic modifications in W1c (only two locations):
 
 ### Vulkan Sharper motion, Cleaner UI and warp colors for every output (Delta-FG Build 80 to 82)
 - `third_party/delta_fg/build80/` and what is compiled of it (`DeltaSharp*.spv`, `DeltaQuads*.spv`, `DeltaHud*.spv` and `DeltaMotionMapOthers.spv`, taken from its headers
-  by `tools/BuildDeltaWarp.py` with the bindings that this route has) are **Valarck82/Delta-FG**'s (Build 80, and `DeltaHud.glsl` and
-  `DeltaHudLayer.comp` as in Build 82, commit `6a0342d`, GPL-3.0), with `SharpBlend` by
-  **FakeMichau** (dlssg-to-xefg build 25, GPL-3.0). The order of the passes, their images and constants in `src/vulkan/xvk_commandlist.cpp`,
+  by `tools/BuildDeltaWarp.py` with the bindings that this route has) are **Valarck82/Delta-FG**'s (Build 80, and `DeltaHud.glsl` and `DeltaHudLayer.comp` as in
+  Build 82, commit `6a0342d`, GPL-3.0), with `SharpBlend` by **FakeMichau** (dlssg-to-xefg build 25, GPL-3.0). What `MODEL16` adds to them, to
+  `DeltaWarpMap.comp` and to `DeltaOptical.comp`, and `DeltaFlowMap.comp` with `DeltaFlow.glsl` (the optical flow of XeFG's model 16), are this mod's. The order of the passes, their images and constants in `src/vulkan/xvk_commandlist.cpp`,
   `src/vulkan/DeferredWindow.h` and `src/vulkan/VulkanPolicy.h` follow its `OpticalDispatch` (`DeltaOptical.inl`, `DeltaMap.h`).
 - That warp colors in the composition take 8-bit outputs, depth that isn't inverted, motion vectors of the output's size and every output size on
   Vulkan (`kOpticalModes`, `OpticalAnyFormat`) follows its Build 70 (`DeltaOptical.inl`, `DeltaWarp.inl`).

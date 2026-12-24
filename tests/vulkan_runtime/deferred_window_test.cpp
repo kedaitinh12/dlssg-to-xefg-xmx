@@ -110,7 +110,7 @@ void TestFlushAtEveryPosition()
 // Suite 2: Commit with map and without map preserves exact §5.3 order and middle steps.
 void TestCommitWithAndWithoutMap()
 {
-    auto runCommit = [](bool hasMap) {
+    auto runCommit = [](bool hasMap, bool hasFlowMap) {
         Window win;
         FakeSink sink;
         CHECK(win.Open(FakeDispatch{1u, 7423u}));
@@ -123,6 +123,8 @@ void TestCommitWithAndWithoutMap()
         rep.hasMap = hasMap;
         rep.preMapBarrier = FakeBarrier{900u, 0x11u};
         rep.motionMap = FakeDispatch{901u, 9001u};
+        rep.hasFlowMap = hasFlowMap;
+        rep.flowMap = FakeDispatch{905u, 9002u};
         rep.postMapBarrier = FakeBarrier{902u, 0x22u};
         rep.warp = FakeDispatch{903u, 7423u};
         rep.compose = FakeDispatch{904u, 7475u};
@@ -135,6 +137,7 @@ void TestCommitWithAndWithoutMap()
         if (hasMap) {
             expected.push_back({true, {}, rep.preMapBarrier});
             expected.push_back({false, rep.motionMap, {}});
+            if (hasFlowMap) expected.push_back({false, rep.flowMap, {}}); // next to it, before the same barrier
             expected.push_back({true, {}, rep.postMapBarrier});
         }
         expected.push_back({false, rep.warp, {}});
@@ -145,8 +148,10 @@ void TestCommitWithAndWithoutMap()
         expected.push_back({false, rep.compose, {}});
         CHECK(sink.log == expected);
     };
-    runCommit(false);
-    runCommit(true);
+    runCommit(false, false);
+    runCommit(true, false);
+    runCommit(true, true);
+    runCommit(false, true);
 }
 
 // Cleaner UI's passes: in order, each behind a barrier that comes after the one before it, the window's own steps as they were, and the
@@ -307,7 +312,7 @@ void TestCapacitySecondWarpAndReasons()
 
     // Exercise every §3 flush reason through a minimal driver wrapper.
     const char* kReasons[] = {
-        "fail", "close", "stale_begin", "copy", "clear", "query", "tensor",
+        "fail", "close", "stale_begin", "copy", "clear", "query",
         "aliasing", "second_warp", "too_long", "conflict_warp_image",
         "conflict_source", "conflict_unknown", "no_match", "resource_init",
     };

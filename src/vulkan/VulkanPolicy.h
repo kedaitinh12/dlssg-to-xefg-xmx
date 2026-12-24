@@ -4864,6 +4864,9 @@ namespace VulkanPolicy
 		bool dxilValid = false;
 	};
 
+	// delta_fg's manifest.json, whoever reads it: nothing above that is one
+	inline constexpr size_t kDeltaManifestMaxBytes = 256u * 1024u;
+
 	struct DeltaWarpManifest
 	{
 		uint32_t program = 0u;
@@ -5266,10 +5269,11 @@ namespace VulkanPolicy
 		       (read && (vkFormat == kOpticalVkFormatRgba8Srgb || vkFormat == kOpticalVkFormatBgra8Srgb));
 	}
 
-	// XeFG's warps and compositions of model 18 that OpticalCompose goes in place of on Vulkan, as Delta-FG has them since Build 70.
+	// XeFG's warps and compositions that OpticalCompose goes in place of on Vulkan. Delta-FG has those of model 18 since Build 70.
 	// packed: for 8-bit outputs, where XeFG keeps the fourth warped image in the alphas of the other three. normal: depth that isn't
 	// reversed. full: motion vectors of the output's size, where a pixel's own vector is the one to take, whatever the jitter, and the
-	// depth isn't read. The composition is the same for all the warps of its output
+	// depth isn't read. model16: XeFG's multi-frame network, whose warps take the optical flow from two buffers and tell the network where
+	// from. The composition is the same for all the warps of its output, and what goes in its place is for the context's model
 	struct OpticalMode
 	{
 		uint32_t program = 0u;
@@ -5278,17 +5282,22 @@ namespace VulkanPolicy
 		bool packed = false;
 		bool normal = false;
 		bool full = false;
+		bool model16 = false;
 		// The one that OpticalCompose began with, which also goes without the motion map
-		constexpr bool Base() const noexcept { return !packed && !normal && !full; }
+		constexpr bool Base() const noexcept { return !packed && !normal && !full && !model16; }
 	};
 
-	inline constexpr std::array<OpticalMode, 8> kOpticalModes = {{
+	inline constexpr std::array<OpticalMode, 12> kOpticalModes = {{
 		{ 7423u, "4d0dee8aaa33801a863bd9b531a6713e770d33d2168dbf9dcb7d06ef31301b26", false, false, false, false },
 		{ 7417u, "4008095b006a59498f5b2837a27de6b0dad86c149d2092eb95e50602d57bdc9f", false, false, true,  false },
 		{ 7430u, "64e48214fca0299e14d3c63facdb06f0f119984ba2135b7cfb5e7a96dda70e2c", false, false, false, true  },
 		{ 7444u, "8c72d23e11db839d7b34941e2db85118003aeaa69f26b7b5cc201b14ad4ccd96", false, true,  false, false },
 		{ 7420u, "41fdd0aa080e72f044820d6a11579033443ba06a5263847de24ac163a4f08df6", false, true,  true,  false },
 		{ 7421u, "43c0c713f937666f0057f2e94c8907909cf00a3627101e1c8f5905e94df29e08", false, true,  false, true  },
+		{ 7472u, "e6800a53087cd6cae5818f27645dbbac203c61ca016b2d4e928204e4fd9dd877", false, false, false, false, true },
+		{ 7445u, "8cb7e938320fb1f189d62959e2d937eb24f9a7a1e0041d45d16b2243db6ea776", false, false, true,  false, true },
+		{ 7440u, "8bde7db0638cb99e399b6d250b2c0ce5174d28085e25ee8bd4b534c85f96ec9b", false, true,  false, false, true },
+		{ 7478u, "f5326c8b3443b6d62911e30012de1497e5d039f8310c0164fd56d1b456d0434a", false, true,  true,  false, true },
 		{ 7475u, "efc1536e7b04f1ea3a4a5deacabad372464e198b0a1ff6e1891b02ef6332cd54", true,  false, false, false },
 		{ 7468u, "cd506291d980f99decc55b3d1595b021b805cd499991ea6750b44e0fe6222249", true,  true,  false, false },
 	}};
@@ -5302,10 +5311,12 @@ namespace VulkanPolicy
 	}
 
 	// XeFG makes the pipelines of every mode, and a context only uses the ones of its output and its depth: what the mod knows of the
-	// context, so that it doesn't compile the others'. outputBits 0 and depthInverted -1: not known
-	constexpr bool OpticalModeExpected(const OpticalMode& m, uint32_t outputBits, int32_t depthInverted) noexcept
+	// context, so that it doesn't compile the others'. outputBits 0, depthInverted -1 and model 0: not known
+	constexpr bool OpticalModeExpected(const OpticalMode& m, uint32_t outputBits, int32_t depthInverted, int32_t model = 0) noexcept
 	{
 		if (outputBits != 0u && m.packed != (outputBits == 8u))
+			return false;
+		if (!m.composition && model != 0 && m.model16 != (model == 16))
 			return false;
 		return m.composition || m.full || depthInverted < 0 || m.normal == (depthInverted == 0);
 	}
@@ -5652,9 +5663,9 @@ namespace VulkanPolicy
 		for (uint32_t i = 0; i < 28u; ++i) out[20u + i] = mapWarp[4u + i];
 	}
 
-	// Sharper motion's and Cleaner UI's compositions and passes on Vulkan are Delta-FG build 80's own, as it compiled them. Its constants are
-	// the ones above but for three divisions that it does on the CPU (DeltaMap.h, CompositionNumbers): the step from one pixel to the next in
-	// cells of the flow, and what the older frame's way is of the newer one's
+	// Sharper motion's and Cleaner UI's compositions and passes on Vulkan are Delta-FG's own, as it compiled them, and for XeFG's model 16 its
+	// sources with that model's flow. Its constants are the ones above but for three divisions that it does on the CPU (DeltaMap.h,
+	// CompositionNumbers): the step from one pixel to the next in cells of the flow, and what the older frame's way is of the newer one's
 	inline void PackDeltaCompositionConstants(const uint32_t c[18], const uint32_t w[51], uint32_t out[48]) noexcept
 	{
 		PackOpticalComposeMapConstants(c, w, out);
@@ -5671,12 +5682,61 @@ namespace VulkanPolicy
 		out[19] = w[17];
 	}
 
-	// With motion vectors of the output's size XeFG's warp leaves the jitter out, and so do the kernels: what they take of w has none.
-	// Only Sharper motion's compositions for them (DeltaSharpFull) want to know it, in a place of its own
-	inline void OpticalWarpWords(const uint32_t w[51], bool full, uint32_t out[51]) noexcept
+	// The warp's 51 root constants as model 18's has them, whose the kernels take: model 16's has its last four in another order. With motion
+	// vectors of the output's size XeFG's warp leaves the jitter out, and so do the kernels: what they take of w has none. Only Sharper motion's
+	// compositions for them (DeltaSharpFull) want to know it, in a place of its own
+	inline void OpticalWarpWords(const uint32_t w[51], bool full, uint32_t out[51], bool model16 = false) noexcept
 	{
 		std::memcpy(out, w, sizeof(uint32_t) * 51u);
+		if (model16)
+		{
+			out[47] = w[50]; // the flow's scale
+			out[48] = w[47]; // HDR
+			out[49] = 0u;
+			out[50] = w[49]; // the time
+		}
 		if (full) out[22] = out[23] = 0u;
+	}
+
+	// Model 16: the optical flow of its frame, one cell per cell, by DeltaFlowMap: two floats in each. XeFG's that was moved has two words in a
+	// cell as well
+	inline constexpr uint64_t FlowMapBytes(uint32_t flowW, uint32_t flowH) noexcept
+	{
+		return static_cast<uint64_t>(flowW) * static_cast<uint64_t>(flowH) * 8ull;
+	}
+
+	// Interpolating between two cells takes two of them, and the shaders' last column or row counts from the one before it
+	inline constexpr bool FlowMapGridAllowed(uint32_t flowW, uint32_t flowH) noexcept
+	{
+		return flowW >= 2u && flowH >= 2u;
+	}
+
+	inline constexpr void FlowMapGroups(uint32_t flowW, uint32_t flowH, uint32_t& gx, uint32_t& gy) noexcept
+	{
+		gx = (flowW + 7u) / 8u;
+		gy = (flowH + 7u) / 8u;
+	}
+
+	// DeltaFlowMap's constants: the cells, how many of them are in a row of XeFG's flow, and from that to cells at the time of the frame
+	inline constexpr uint32_t kFlowMapWords = 6u;
+	inline void PackFlowMapConstants(const uint32_t w[51], uint32_t out[kFlowMapWords]) noexcept
+	{
+		const float move = OpticalUintBitsToFloat(w[47]) * OpticalUintBitsToFloat(w[50]);
+		out[0] = w[36];
+		out[1] = w[37];
+		out[2] = w[46];
+		out[3] = 0u;
+		out[4] = OpticalFloatToUintBits(float(w[36]) / float(w[38]) * move);
+		out[5] = OpticalFloatToUintBits(float(w[37]) / float(w[39]) * move);
+	}
+
+	// What the passes that read the flow take when it's DeltaFlowMap's: by the frame's size and not by its last pixel, since model 16 has the
+	// cells' middles where model 18 has their first pixels, and without padding in the rows
+	inline void PackFlowMapReader(const uint32_t w[51], uint32_t flowStep[4], uint32_t flowLast[4]) noexcept
+	{
+		flowStep[0] = OpticalFloatToUintBits(float(w[38]));
+		flowStep[1] = OpticalFloatToUintBits(float(w[39]));
+		flowLast[2] = w[36];
 	}
 
 	inline constexpr void SetSharpJitter(const uint32_t w[51], uint32_t out[48]) noexcept
@@ -5844,6 +5904,8 @@ namespace VulkanPolicy
 		bool hasSharpHudShaders = false;
 		OpticalShaderManifestEntry modeShaders[5]{};
 		bool hasModeShaders = false;
+		OpticalShaderManifestEntry model16Shaders[13]{};
+		bool hasModel16Shaders = false;
 	};
 
 	inline constexpr const char* kOpticalShaderNames[8] = {
@@ -5886,6 +5948,44 @@ namespace VulkanPolicy
 	inline constexpr const char* kModeShaderNames[kModeShaders] = {
 		"DeltaMotionMapOthers", "DeltaSharpFull", "DeltaSharpFullHudless", "DeltaSharpFullList", "DeltaSharpFullHud",
 	};
+
+	// For XeFG's model 16: its flow worked out once in a frame, the warp by the motion map, and the compositions that read that flow
+	enum Model16Shader : uint32_t
+	{
+		kM16FlowMap, kM16Warp, kM16WarpHdr, kM16Compose, kM16Quads,
+		kM16SharpQuads, kM16SharpQuadsHudless, kM16SharpQuadsList, kM16SharpQuadsHud,
+		kM16QuadsList, kM16QuadsHud, kM16QuadsLayer, kM16HudTiles,
+		kModel16Shaders
+	};
+	inline constexpr const char* kModel16ShaderNames[kModel16Shaders] = {
+		"DeltaFlowMap", "DeltaWarpMap16", "DeltaWarpMap16Hdr", "DeltaComposeMap16", "DeltaQuads16",
+		"DeltaSharpQuads16", "DeltaSharpQuads16Hudless", "DeltaSharpQuads16List", "DeltaSharpQuads16Hud",
+		"DeltaQuads16List", "DeltaQuads16Hud", "DeltaQuads16Layer", "DeltaHudTiles16",
+	};
+
+	// Which of model 16's goes in place of one of Sharper motion's or Cleaner UI's, kModel16Shaders: none, it's the same one or isn't used
+	inline constexpr uint32_t Model16ShaderFor(uint32_t sharpHudShader) noexcept
+	{
+		switch (sharpHudShader)
+		{
+		case kSharpQuads: return kM16SharpQuads;
+		case kSharpQuadsHudless: return kM16SharpQuadsHudless;
+		case kSharpQuadsList: return kM16SharpQuadsList;
+		case kSharpQuadsHud: return kM16SharpQuadsHud;
+		case kQuadsList: return kM16QuadsList;
+		case kQuadsHud: return kM16QuadsHud;
+		case kQuadsLayer: return kM16QuadsLayer;
+		case kHudTiles: return kM16HudTiles;
+		default: return kModel16Shaders;
+		}
+	}
+
+	// ColumnSplat only knows model 18's splat
+	inline constexpr bool ReadsColumns(uint32_t sharpHudShader) noexcept
+	{
+		return sharpHudShader == kSharpColumns || sharpHudShader == kSharpColumnsHudless || sharpHudShader == kSharpColumnsList ||
+			sharpHudShader == kSharpColumnsHud;
+	}
 
 	// Which of Sharper motion's a setting needs with motion vectors of the output's size
 	inline constexpr bool NeedsModeShader(uint32_t shader, bool sharp, bool cleanerUi) noexcept
@@ -6004,7 +6104,7 @@ namespace VulkanPolicy
 				return false;
 			if (!parseUintArrayAt(findKeyPos(json, sPos, sEnd, "bindings"), sEnd, e.bindings)) return false;
 		}
-		// Optional shaders: missing or invalid leaves hasColumnShaders, hasSharpHudShaders or hasModeShaders false without breaking W1c.
+		// Optional shaders: missing or invalid leaves its has... below false without breaking W1c.
 		const auto optional = [&](const char* const* names, uint32_t count, OpticalShaderManifestEntry* entries) {
 			for (uint32_t i = 0; i < count; ++i)
 			{
@@ -6027,6 +6127,7 @@ namespace VulkanPolicy
 		out.hasColumnShaders = optional(kColumnSplatShaderNames, 3u, out.columnShaders);
 		out.hasSharpHudShaders = optional(kSharpHudShaderNames, kSharpHudShaders, out.sharpHudShaders);
 		out.hasModeShaders = optional(kModeShaderNames, kModeShaders, out.modeShaders);
+		out.hasModel16Shaders = optional(kModel16ShaderNames, kModel16Shaders, out.model16Shaders);
 		return true;
 	}
 

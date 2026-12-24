@@ -39,6 +39,9 @@ layout(set = 0, binding = 31) uniform texture2D noise;
 #define MOTION_ORIGIN pc.motionOrigin.xy
 #define MOVE pc.cells.zw
 #include "DeltaMotionMap.glsl"
+#ifdef MODEL16 // a change of this mod: XeFG's model 16
+#include "../DeltaFlow.glsl"
+#endif
 #ifdef LIST
 layout(set = 0, binding = 32) readonly buffer Lists { uint lists[]; };
 #include "DeltaHudLists.glsl"
@@ -73,7 +76,11 @@ void main()
     const uvec4 q = THREAD.xyxy * 2u + uvec4(0u, 0u, 1u, 1u);
     if (q.x >= pc.limit.x || q.y >= pc.limit.y) return;
     const vec4 at = vec4(q), here = at + 0.5;
+#ifdef MODEL16
+    const vec4 fp = flowCells(here);
+#else
     const vec4 fp = pc.flowStep.xyxy * at;
+#endif
     vec4 f = fract(fp); uvec4 f0 = uvec4(fp);
     if (f0.x >= pc.flowLast.x) { f0.x = pc.flowLast.x - 1u; f.x = 1.0; }
     if (f0.z >= pc.flowLast.x) { f0.z = pc.flowLast.x - 1u; f.z = 1.0; }
@@ -95,6 +102,9 @@ void main()
     }
     EACH sA[i] = texelFetch(stillA, ivec2(uvec2(PIXEL(q, i)) + pc.source.zw), 0).xyz;
     EACH sB[i] = texelFetch(stillB, ivec2(uvec2(PIXEL(q, i)) + pc.source.zw), 0).xyz;
+#ifdef MODEL16
+    EACH op[i] = flowMoved(ab[i], cd[i], vec2(PIXEL(f, i)), vec2(PIXEL(here, i)), 1.0 / pc.flowStep.w);
+#else
     EACH
     {
         const vec2 l = vec2(PIXEL(f, i)), g = 1.0 - l;
@@ -102,6 +112,7 @@ void main()
             + vec4(unpackHalf2x16(cd[i].x), unpackHalf2x16(cd[i].y)) * (g.x * l.y)) + vec4(unpackHalf2x16(cd[i].z), unpackHalf2x16(cd[i].w)) * (l.y * l.x);
         op[i] = pc.inverse * (pc.flowStep.z * flow + vec2(PIXEL(here, i)).xyxy);
     }
+#endif
     vec2 v[4];
     EACH v[i] = unpackHalf2x16(near[i]);
     const ivec4 codes = ivec4(near);

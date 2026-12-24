@@ -279,6 +279,8 @@ public:
         bool sharpHudLoaded = false;
         Program modeShaders[VulkanPolicy::kModeShaders]{};
         bool modesLoaded = false;
+        Program model16Shaders[VulkanPolicy::kModel16Shaders]{};
+        bool model16Loaded = false;
     };
     bool LoadOpticalFromDisk(std::string& outReason);
     const OpticalProgramSet& opticalPrograms() const noexcept { return opticalPrograms_; }
@@ -529,12 +531,13 @@ public:
     struct OpticalVariants
     {
         Device* owner = nullptr;
-        VulkanPolicy::OpticalMode mode{}; // of XeFG's outputs, depths and motion vectors. All but the first one need the motion map
+        VulkanPolicy::OpticalMode mode{}; // of XeFG's outputs, depths, motion vectors and models. All but the first one need the motion map
         // 7423 warp variants
         OpticalPipeline motionWarp{};
         OpticalPipeline motionMap{};
         OpticalPipeline mapWarp{};
         OpticalPipeline mapWarpHdr{};
+        OpticalPipeline flowMap{}; // only for model 16's
         VkSampler mapClampSampler = VK_NULL_HANDLE; // cached by device
         // 7475 compose variants
         OpticalPipeline compose{};
@@ -824,6 +827,7 @@ private:
         uint64_t programKey = 0;
         uint8_t stampKind = 0;
         xvk_columns::SplatLayout splatLayout = xvk_columns::SplatLayout::Stock;
+        uint32_t launch = 0; // a layer that CUDA or cooperative matrices run: its place in launches_, from 1 on
     };
     struct DeferredBarrier
     {
@@ -834,6 +838,8 @@ private:
     void DispatchRaw(UINT x, UINT y, UINT z);
     bool ResolveDispatch(UINT x, UINT y, UINT z, ResolvedDispatch& out);
     void EmitDispatch(const ResolvedDispatch& rd, bool forceState = false);
+    bool Launch(PipelineState& pso, const std::array<const Descriptor*, 64>& tables, const std::array<std::array<uint32_t, 64>, 16>& constants,
+                const std::array<uint32_t, 16>& constantMasks, UINT x, UINT y, UINT z);
     void EmitBarrier(const VkMemoryBarrier2& memory, bool lockRecording = false, bool settle = false);
     void EmitOrDeferBarrier(const VkMemoryBarrier2& memory, bool lockRecording = false);
     void Fail(const char* what);
@@ -853,6 +859,7 @@ private:
     uint16_t constantsDirty_ = 0xFFFFu;
     FlowShareRecording* flowShare_ = nullptr;
     std::vector<SkippedDispatch> skippedDispatches_;
+    std::vector<SkippedDispatch> launches_; // the window's, as they were asked for
     bool dotPortActive_ = false;
     bool inDotPortCallback_ = false;
     void DiscardWindow(const char* reason);
@@ -863,7 +870,9 @@ private:
     void CheckAndUpdateStaleOnDispatch(const ResolvedDispatch& rd);
     bool EnsureOpticalMapImages(uint32_t mW, uint32_t mH, Resource*& outMap0, Resource*& outMap1);
     void ReleaseOpticalMapImages() noexcept;
+    bool EnsureFlowMap(uint64_t bytes);
     Resource* MakeStorageImage(uint32_t w, uint32_t h, DXGI_FORMAT format);
+    Resource* MakeStorageBuffer(uint64_t bytes, bool indirect = false);
     bool EnsureHudImages(uint32_t w, uint32_t h);
     void ReleaseHudImages() noexcept;
     static bool FillFrom(ResolvedDispatch& dst, const PipelineState::OpticalPipeline& pipe, const ResolvedDispatch& pool);
@@ -895,6 +904,7 @@ private:
     Resource* opticalMap1_ = nullptr;
     uint32_t opticalMapW_ = 0;
     uint32_t opticalMapH_ = 0;
+    Resource* flowMap_ = nullptr; // and model 16's flow, a buffer
 
     using OpticalWindow = DeferredWindow<ResolvedDispatch, DeferredBarrier>;
 
@@ -987,10 +997,11 @@ public:
                                std::initializer_list<uint32_t> constants = {}, bool anyFormat = false);
     void CreateOpticalWarp(PipelineState& pso, const RootSignature& rootSignature, const VulkanPolicy::OpticalMode& mode);
     void CreateOpticalComposition(PipelineState& pso, const VulkanPolicy::OpticalMode& mode);
-    void SetOpticalOutput(uint32_t bits, int32_t depthInverted) noexcept
+    void SetOpticalOutput(uint32_t bits, int32_t depthInverted, int32_t model) noexcept
     {
         opticalOutputBits_.store(bits, std::memory_order_release);
         opticalDepthInverted_.store(depthInverted, std::memory_order_release);
+        opticalModel_.store(model, std::memory_order_release);
     }
     void SetActiveWindowList(CommandList* list) noexcept;
     void SetRecordingList(CommandList* list) noexcept;
@@ -1330,6 +1341,7 @@ private:
     std::atomic<bool> opticalMapFailed_{false};
     std::atomic<uint32_t> opticalOutputBits_{0};      // 0 and -1: not told
     std::atomic<int32_t> opticalDepthInverted_{-1};
+    std::atomic<int32_t> opticalModel_{0};
     mutable std::mutex opticalMutex_;
     std::string opticalReason_ = "not_initialized";
     std::string opticalPath_;

@@ -469,7 +469,20 @@ jobs:
               "DeltaSharpFull.spv",
               "DeltaSharpFullHudless.spv",
               "DeltaSharpFullList.spv",
-              "DeltaSharpFullHud.spv"
+              "DeltaSharpFullHud.spv",
+              "DeltaFlowMap.spv",
+              "DeltaWarpMap16.spv",
+              "DeltaWarpMap16Hdr.spv",
+              "DeltaComposeMap16.spv",
+              "DeltaQuads16.spv",
+              "DeltaSharpQuads16.spv",
+              "DeltaSharpQuads16Hudless.spv",
+              "DeltaSharpQuads16List.spv",
+              "DeltaSharpQuads16Hud.spv",
+              "DeltaQuads16List.spv",
+              "DeltaQuads16Hud.spv",
+              "DeltaQuads16Layer.spv",
+              "DeltaHudTiles16.spv"
             )) {
               Copy-Item (Join-Path $deltaSrc $optSpv) $deltaDst -Force
             }

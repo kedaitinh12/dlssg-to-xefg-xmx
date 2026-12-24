@@ -2250,10 +2250,10 @@ void EnsureDeltaWarpD3d12ProgramLoadedLocked() noexcept
             return;
         std::filesystem::path deltaDir = baseDir / L"delta_fg";
         std::vector<uint8_t> manifestBytes;
-        if (!ReadFileBytesBounded(deltaDir / L"manifest.json", 64u * 1024u, manifestBytes))
+        if (!ReadFileBytesBounded(deltaDir / L"manifest.json", VulkanPolicy::kDeltaManifestMaxBytes, manifestBytes))
         {
             deltaDir = baseDir / L"vulkan" / L"delta_fg";
-            if (!ReadFileBytesBounded(deltaDir / L"manifest.json", 64u * 1024u, manifestBytes))
+            if (!ReadFileBytesBounded(deltaDir / L"manifest.json", VulkanPolicy::kDeltaManifestMaxBytes, manifestBytes))
                 return;
         }
         VulkanPolicy::DeltaWarpManifest manifest{};
