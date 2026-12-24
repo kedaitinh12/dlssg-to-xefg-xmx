@@ -1494,6 +1494,7 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 		case XeFgHost::HostExecuteKind::AdoptCuda:
 			outCtx.adoptCuda = true;
 			outCtx.padSplat = effectivePadSplat;
+			outCtx.opticalD3d12 = hostOpticalD3d12;
 			gHostExecRouteKind.store(1u, std::memory_order_relaxed);
 			hasRouteWork = true;
 			break;

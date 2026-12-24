@@ -3844,7 +3844,7 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
                             uint8_t dp4aPortBackend, uint8_t dp4aLinAlgShape,
                             bool dp4aLinAlgRtx50, bool opticalD3d12,
                             uint32_t realPair, bool pairReset, bool runCleanerUi, bool runCleanerUiProbe,
-                            bool cleanerUiLayer) noexcept
+                            bool cleanerUiLayer, const char* route) noexcept
 {
     static const bool sDisabled = IsEnvOn(L"XEFG_DISABLE_FALLBACK_FLOW_SCALE");
     auto& st = gActiveFallbackFlow;
@@ -3871,7 +3871,7 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
     {
         ComPtr<ID3D12Device> dev;
         (void)list->GetDevice(IID_PPV_ARGS(&dev));
-        xefg_optical_d3d12::BeginExecute(context, dev.Get(), list, nullptr, frameIndex, 0ull, "d3d12_fallback", realPair, pairReset, runCleanerUi, runCleanerUiProbe, cleanerUiLayer);
+        xefg_optical_d3d12::BeginExecute(context, dev.Get(), list, nullptr, frameIndex, 0ull, route, realPair, pairReset, runCleanerUi, runCleanerUiProbe, cleanerUiLayer);
     }
     if (st.recording.list && dp4aDotPort && st.hooks.original)
     {
@@ -3920,6 +3920,17 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
     gRecording = &st.recording;
     st.vptrSwap.emplace(st.recording.list, st.hooks.shadow);
     st.active = true;
+}
+
+void BeginOverCuda(xefgd_handle_t context, ID3D12GraphicsCommandList* list, uint32_t frameIndex, uint32_t frameCount,
+                   uint32_t realPair, bool pairReset, bool runCleanerUi, bool runCleanerUiProbe, bool cleanerUiLayer) noexcept
+{
+    BeginFallbackFlowScale(context, list, /*flowTime=*/0.0f, frameIndex, frameCount, /*shareFlows=*/false, 0ull, /*perBatch=*/false,
+                           /*padSplat=*/false, /*dp4aDotPort=*/false, 32u, 1u, 0u, false, /*opticalD3d12=*/true,
+                           realPair, pairReset, runCleanerUi, runCleanerUiProbe, cleanerUiLayer, "cuda");
+    auto& recording = gActiveFallbackFlow.recording;
+    if (recording.list)
+        xefg_cuda::HandOverPassTiming(recording.abPassUser, recording.abBeginPass, recording.abEndPass);
 }
 
 void EndFallbackFlowScale(xefgd_result_t result) noexcept

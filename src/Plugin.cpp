@@ -1360,7 +1360,7 @@ namespace
 				api->SameLine();
 				api->Text(o12Label.c_str());
 				std::string o12Help = envLocked ? "Overridden by XEFG_OPTICAL_COMPOSE_D3D12 environment variable. " : "";
-				o12Help += "Moves the colors of the game's two frames in the last pass, instead of storing them for it. For all DX12 models but CUDA's, "
+				o12Help += "Moves the colors of the game's two frames in the last pass, instead of storing them for it. For all DX12 models, "
 					"8-bit and 10-bit output, any GPU. New, untested. Most pixels match or differ by 1/1023. Up to 4/1023 was seen on a few "
 					"high-contrast edges on RDNA 2. Other GPUs have not been measured. Applies after game restart.";
 				if (opt12.warpProgram != 0u)

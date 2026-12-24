@@ -159,6 +159,8 @@ inline void RunBefore(CallContext& ctx, xefgd_handle_t context, ID3D12GraphicsCo
 	{
 		xefg_cuda::Adopt(cmdList);
 		xefg_cuda::BeginEval(cmdList, ctx.padSplat);
+		if (ctx.opticalD3d12)
+			xefg_wmma::BeginOverCuda(context, cmdList, ctx.frameIndex, ctx.frameCount, ctx.realPair, ctx.pairReset, ctx.runCleanerUi, ctx.runCleanerUiProbe, ctx.cleanerUiLayer);
 	}
 	else if (ctx.tryDot4 && params)
 	{
@@ -176,7 +178,11 @@ inline void RunBefore(CallContext& ctx, xefgd_handle_t context, ID3D12GraphicsCo
 inline void RunAfter(CallContext& ctx, xefgd_result_t result) noexcept
 {
 	if (ctx.adoptCuda)
+	{
+		if (ctx.opticalD3d12)
+			xefg_wmma::EndFallbackFlowScale(result);
 		xefg_cuda::EndEval();
+	}
 	else if (ctx.tryDot4)
 		xefg_wmma::EndDot4(result, ctx.usedDot4, ctx.dot4SkipReason);
 	else if (ctx.flowTime > 0.0f || ctx.padSplat || ctx.dp4aDotPort || ctx.opticalD3d12)

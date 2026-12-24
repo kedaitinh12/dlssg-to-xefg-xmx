@@ -920,9 +920,29 @@ struct Recording
 thread_local Recording tRecording;
 thread_local PersistentHeapCache tHeapCache;
 
+// The list of this thread's Execute and the table it has. The passes of OpticalD3d12.cpp put one of their own over that, which forwards
+// to this route's hooks (ExecuteGuard.h): everything here goes by the one below.
+thread_local void* tEvalList = nullptr;
+thread_local void** tEvalTable = nullptr;
+void** TableOf(void* list) noexcept { return list == tEvalList ? tEvalTable : *static_cast<void***>(list); }
+
+// NVAPI gets the list as it is without that other table
+struct ScopedOwnTable
+{
+    void*** at;
+    void** over;
+    explicit ScopedOwnTable(void* list) noexcept : at(static_cast<void***>(list)), over(*at)
+    {
+        if (void** own = TableOf(list); own != over) *at = own;
+    }
+    ~ScopedOwnTable() { if (*at != over) *at = over; }
+    ScopedOwnTable(const ScopedOwnTable&) = delete;
+    ScopedOwnTable& operator=(const ScopedOwnTable&) = delete;
+};
+
 void InitRecording(Recording& r, void* list) noexcept
 {
-    void** table = *static_cast<void***>(list);
+    void** table = TableOf(list);
     const ListTable* rec = FindTable(table);
     r = Recording{list, table, rec, rec ? false : HookedTable(table)};
 }
@@ -930,7 +950,7 @@ void InitRecording(Recording& r, void* list) noexcept
 Recording& Track(void* list) noexcept
 {
     auto& r = tRecording;
-    void** table = *static_cast<void***>(list);
+    void** table = TableOf(list);
     if (r.list != list || r.table != table) InitRecording(r, list);
     return r;
 }
@@ -939,7 +959,7 @@ template <class F> F ListOriginal(void* self, int slot) noexcept
 {
     const auto& r = tRecording;
     if (r.list == self && r.tableRecord) return reinterpret_cast<F>(r.tableRecord->original[slot]);
-    if (const ListTable* table = FindTable(*static_cast<void***>(self))) return reinterpret_cast<F>(table->original[slot]);
+    if (const ListTable* table = FindTable(TableOf(self))) return reinterpret_cast<F>(table->original[slot]);
     const size_t type = TypeIndex(static_cast<ID3D12GraphicsCommandList*>(self)->GetType());
     void* original = gSharedOriginal[type][slot].load(std::memory_order_acquire);
     if (!original) original = gSharedOriginal[1 - type][slot].load(std::memory_order_acquire);
@@ -1165,6 +1185,7 @@ bool Launch(ID3D12GraphicsCommandList* list, Recording& r, UINT x, UINT y, UINT 
     if ((r.tableMask & 3u) != 3u || !r.heap) { Fallback(kBindings, "bindings_incomplete", layer); return false; }
     if ((r.constantMask & layer.constants) != layer.constants) { Fallback(kConstants, "constants_incomplete", layer); return false; }
     if (!r.heapNumDescriptors) { Fallback(kHeap, "heap_type", layer); return false; }
+    const ScopedOwnTable ownTable(list);
     // Keep the raw (possibly wrapped) heap only when the native heap is unchanged; otherwise clear it so the
     // SetDescriptorHeaps fast path cannot pair a stale wrapper pointer with a different native heap.
     tHeapCache.BindHeap(r.heap == tHeapCache.heap ? tHeapCache.rawHeap : nullptr,
@@ -1246,7 +1267,7 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* self, UINT x, UIN
     }
     bool launched = false;
     const bool allowCuda = !tEvalAbActive || tEvalLaunchCuda;
-    if (allowCuda && r.list == self && r.layer && r.table == *reinterpret_cast<void***>(self) && gActive.load(std::memory_order_acquire))
+    if (allowCuda && r.list == self && r.layer && r.table == TableOf(self) && gActive.load(std::memory_order_acquire))
     {
         if ((r.tableRecord && r.tableRecord->complete.load(std::memory_order_acquire)) || (!r.tableRecord && r.tableHooked))
             launched = Launch(self, r, x, y, z);
@@ -3328,7 +3349,8 @@ void SetAbPairState(bool active, bool launchCuda, void* passUser, AbPassBeginFn 
 
 void BeginEval(ID3D12GraphicsCommandList* list, bool padSplat) noexcept
 {
-    (void)list;
+    tEvalList = list;
+    tEvalTable = list ? *reinterpret_cast<void***>(list) : nullptr;
     tEvalEpoch = gEvalEpoch.fetch_add(1, std::memory_order_relaxed) + 1u;
     tEvalPadSplat = padSplat && xefg_wmma::PaddedSplatReadyFor(xefg_splat_policy::kModelPorted16);
     const bool abOn = gAbPairActive.load(std::memory_order_acquire);
@@ -3339,8 +3361,17 @@ void BeginEval(ID3D12GraphicsCommandList* list, bool padSplat) noexcept
     tEvalEndPass = abOn ? gAbEndPass.load(std::memory_order_acquire) : nullptr;
 }
 
+void HandOverPassTiming(void*& user, AbPassBeginFn& beginPass, AbPassEndFn& endPass) noexcept
+{
+    user = tEvalPassUser;
+    beginPass = std::exchange(tEvalBeginPass, nullptr);
+    endPass = std::exchange(tEvalEndPass, nullptr);
+}
+
 void EndEval() noexcept
 {
+    tEvalList = nullptr;
+    tEvalTable = nullptr;
     tEvalPadSplat = false;
     tEvalEpoch = 0;
     tEvalAbActive = false;
