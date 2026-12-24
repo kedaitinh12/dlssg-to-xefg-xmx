@@ -251,23 +251,30 @@ public:
 
 		// Turns against counts, over spans that are long against the steps that the counts come in
 		if (spanFrom == 0)
-		{
-			spanFrom = before;
-			spanRight = spanDown = 0.0;
-		}
+			BeginSpan(before);
 		spanRight += turn.right;
 		spanDown += turn.down;
-		if (!ageKnown || static_cast<double>(at - spanFrom) < second * kSpan)
+		++spanPictures;
+		const double lasts = static_cast<double>(at - spanFrom) / second;
+		if (!ageKnown || lasts < kSpan)
 			return;
 		const Counts moved = mouse.At(at - Ticks(age)) - mouse.At(spanFrom - Ticks(age));
+		// And against how unevenly old the mouse in the game's pictures is: the counts at the two ends can be this span's or the next one's. Where
+		// that is much of them, a longer one tells more
+		const auto either = [&](int64_t end) {
+			const Counts c = mouse.At(end - Ticks(age - uneven)) - mouse.At(end - Ticks(age + uneven));
+			return std::hypot(c.x, c.y) * 0.5;
+		};
+		if ((lasts < kSpanMost || spanPictures < kSpanPictures) && std::hypot(either(at), either(spanFrom)) > kUnsure * std::hypot(moved.x, moved.y))
+			return;
 		const auto ms = static_cast<uint64_t>(static_cast<double>(at) * 1000.0 / second);
 		// Counts next to the span's ends say whether the view can still be following the mouse
 		const Counts around = mouse.At(at) - mouse.At(spanFrom - Ticks(2.0 * age + 0.05));
 		const bool quiet = std::fabs(around.x) + std::fabs(around.y) < 1.0;
 		right.Measure(std::fabs(moved.x) < 0.5 ? 0.0 : moved.x, spanRight, quiet, ms);
 		down.Measure(std::fabs(moved.y) < 0.5 ? 0.0 : moved.y, spanDown, quiet, ms);
-		spanFrom = at;
-		spanRight = spanDown = 0.0;
+		BeginSpan(at);
+		ready = right.IsTrusted() || (ready && right.Trust() >= kLetGo);
 	}
 
 	// The game's next picture doesn't follow from its last: a cut, a pause
@@ -278,7 +285,7 @@ public:
 	}
 
 	double AgeSeconds() const noexcept { return ageKnown ? age : 0.0; }
-	bool Ready() const noexcept { return ageKnown && right.IsTrusted(); }
+	bool Ready() const noexcept { return ageKnown && ready; }
 	double PerCount() const noexcept { return right.PerUnit(); }
 	int Trust() const noexcept { return right.Trust(); }
 
@@ -295,10 +302,14 @@ public:
 private:
 	static constexpr size_t kSeen = 48u;
 	static constexpr double kCut = 0.6;         // radians in one picture: a cut, a map
-	static constexpr double kSpan = 0.04;       // seconds
+	static constexpr double kSpan = 0.04, kSpanMost = 0.2; // seconds
+	static constexpr int kSpanPictures = 3;     // or as many, where the game shows few
+	static constexpr double kUnsure = 0.12;     // of a span's counts
+	static constexpr int kLetGo = 4;            // of the calibration's trust, which begins at 10 and loses 3 with a span that doesn't fit
 	static constexpr double kAgeStep = 0.002, kAgeMost = 0.16;
 	static constexpr double kExplained = 0.8;   // of what the view turned, by the mouse
 	static constexpr double kUneven = 0.006;    // seconds that the mouse in a picture may be older or younger than usual
+	static constexpr double kUnevenMost = 0.015; // and that it's taken to be, by how well one age fits all pictures
 
 	struct Seen
 	{
@@ -307,6 +318,13 @@ private:
 	};
 
 	int64_t Ticks(double seconds) const noexcept { return static_cast<int64_t>(seconds * second); }
+
+	void BeginSpan(int64_t from) noexcept
+	{
+		spanFrom = from;
+		spanRight = spanDown = 0.0;
+		spanPictures = 0;
+	}
 
 	// The mouse in a picture isn't always equally old. A few milliseconds are pixels in a quick turn, and would be seen as a shiver: how far the
 	// view did turn says where it is against where it would be. Only as far as that explains it, though: a recoil isn't to be taken back
@@ -362,6 +380,9 @@ private:
 				best = i;
 		}
 		const double least = cost[static_cast<size_t>(best)];
+		// What is left of the turns at the best age is a hand's speed times how far a picture's mouse is off that age, at both of its ends
+		const double period = static_cast<double>(seen[(count - 1u) % kSeen].at - seen[(count - n) % kSeen].before) / second / static_cast<double>(n);
+		uneven = (std::min)(std::sqrt(least * 0.5) * period, kUnevenMost);
 		if (least > 1.0 - kExplained || best == 0 || best == kSteps - 1)
 			return;
 		// An even movement fits every age alike: a wrong one has to be clearly worse
@@ -386,9 +407,11 @@ private:
 	size_t count = 0u, fits = 0u;
 	std::array<double, 7> ages{};
 	double age = 0.0;
-	bool ageKnown = false;
+	double uneven = 0.0; // seconds
+	bool ageKnown = false, ready = false;
 	int64_t spanFrom = 0;
 	double spanRight = 0.0, spanDown = 0.0;
+	int spanPictures = 0;
 	Counts hadBefore, hadNow; // the mouse in the last two pictures
 	Counts offBefore, offNow; // and how far the views were off that, in radians
 	warp_probe::AxisCalibrator right, down;

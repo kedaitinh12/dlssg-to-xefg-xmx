@@ -73,6 +73,8 @@ struct Game
 	std::function<double(double)> scale;          // of perCount, over time: aiming down the sights
 	int frames = 2;
 	bool driven = true;                           // by the mouse at all
+	double late = 0.0;                            // seconds that some of the pictures come later than their mouse has them, on average. 30 ms at most
+	double takenAt = 1e9;                         // seconds after which the view goes its own way, with the hand still on the mouse
 };
 
 struct Outcome
@@ -85,6 +87,9 @@ struct Outcome
 	double steps = 0.0;               // of the shown view from frame to frame against the hand's own, on average, as a share
 	double still = 0.0;               // the most that a frame was turned by while the hand lay still
 	int trust = 0;
+	int lost = 0;                     // how often it didn't know any more
+	double known = 0.0;               // the share of the pictures that it knew in, once it did
+	double wrong = 0.0;               // seconds that it went on for after the view was taken from the mouse
 };
 
 Outcome Play(const Game& g, double seconds, uint32_t seed)
@@ -102,8 +107,8 @@ Outcome Play(const Game& g, double seconds, uint32_t seed)
 	{
 		const double t = static_cast<double>(i) / 1000.0;
 		const Counts d = hand.At(static_cast<int64_t>(i)) - hand.At(static_cast<int64_t>(i) - 1);
-		yaw[i] = yaw[i - 1u] + (g.driven ? d.x * scale(t) : 0.0) + g.drift * 0.001;
-		pitch[i] = pitch[i - 1u] + (g.driven ? d.y * scale(t) * g.ratio : 0.0);
+		yaw[i] = yaw[i - 1u] + (g.driven && t < g.takenAt ? d.x * scale(t) : 0.0) + (t < g.takenAt ? g.drift : 0.4 * std::sin(t * 1.7)) * 0.001;
+		pitch[i] = pitch[i - 1u] + (g.driven && t < g.takenAt ? d.y * scale(t) * g.ratio : 0.0);
 	}
 	const auto kicked = [&](double t) { return -g.recoil * (std::max)(0.0, 1.0 - std::fmod(t, 0.5) * 5.0); };
 	const auto view = [&](const std::vector<double>& v, double t) { return v[static_cast<size_t>(std::clamp(t * 1000.0, 0.0, static_cast<double>(v.size() - 1u)))]; };
@@ -111,7 +116,7 @@ Outcome Play(const Game& g, double seconds, uint32_t seed)
 	double at = 0.2, before = 0.0, hasBefore = 0.0;
 	int64_t handed = 0;
 	bool any = false;
-	size_t n = 0u;
+	size_t n = 0u, seenSince = 0u;
 	double lastShown = 0.0, lastHand = 0.0, stepOff = 0.0, stepAll = 0.0;
 	const auto handOver = [&](double now) {
 		for (; static_cast<double>(handed + g.handedOver) <= now * 1000.0; handed += g.handedOver)
@@ -125,12 +130,20 @@ Outcome Play(const Game& g, double seconds, uint32_t seed)
 	{
 		const double period = 1.0 / g.fps;
 		const double next = at + period * (1.0 + std::clamp(noise(rng), -2.5, 2.5) * g.jitter);
-		const double has = at - g.age - noise(rng) * g.ageJitter; // the moment of the mouse in this picture
+		double has = at - g.age - noise(rng) * g.ageJitter; // the moment of the mouse in this picture
+		if (g.late > 0.0)
+			has -= (std::min)(-g.late * std::log(1.0 - std::uniform_real_distribution<double>(0.0, 1.0)(rng)), 0.03);
 		handOver(at + 0.004);
 		if (any)
 		{
 			Turn t{ view(yaw, has) - view(yaw, hasBefore) + noise(rng) * g.noise, view(pitch, has) + kicked(at) - view(pitch, hasBefore) - kicked(before) + noise(rng) * g.noise, true };
+			const bool knew = look.Ready();
 			look.Observe(*mouse, Ticks(before), Ticks(at), t);
+			o.lost += knew && !look.Ready();
+			o.known += look.Ready();
+			seenSince += knew || look.Ready() || o.ready;
+			if (at > g.takenAt && look.Ready())
+				o.wrong = at - g.takenAt;
 			// The frames of this group, from the picture before to this one, each shown a part of a period later
 			for (int i = 1; i <= g.frames; ++i)
 			{
@@ -179,6 +192,7 @@ Outcome Play(const Game& g, double seconds, uint32_t seed)
 		o.turned /= static_cast<double>(n);
 	}
 	o.steps = stepAll > 0.0 ? stepOff / stepAll : 0.0;
+	o.known = seenSince != 0u ? o.known / static_cast<double>(seenSince) : 0.0;
 	o.age = look.AgeSeconds();
 	o.perCount = look.PerCount();
 	o.trust = look.Trust();
@@ -187,8 +201,8 @@ Outcome Play(const Game& g, double seconds, uint32_t seed)
 
 void Print(const char* name, const Outcome& o)
 {
-	std::printf("%-34s ready %d after %4.1f s, age %5.1f ms, per count %8.6f, off %.4f -> %.4f rad, turned %.4f, steps off %.0f %%, still %.4f, trust %d\n", name, o.ready, o.readyAfter,
-		o.age * 1000.0, o.perCount, o.before, o.after, o.turned, o.steps * 100.0, o.still, o.trust);
+	std::printf("%-34s ready %d after %4.1f s, age %5.1f ms, per count %8.6f, off %.4f -> %.4f rad, turned %.4f, steps off %.0f %%, still %.4f, trust %d, known %.0f %%, lost %d times\n", name, o.ready, o.readyAfter,
+		o.age * 1000.0, o.perCount, o.before, o.after, o.turned, o.steps * 100.0, o.still, o.trust, o.known * 100.0, o.lost);
 }
 } // namespace
 
@@ -272,6 +286,39 @@ int main(int argc, char**)
 			CHECK(o.steps < 0.35);
 			CHECK(o.still < 0.0005);
 		}
+
+	// A game that is behind now and then, so that the mouse in its pictures isn't equally old: it knows how the view follows all the same
+	for (const double fps : { 60.0, 40.0, 17.0 })
+	{
+		Game g;
+		g.fps = fps;
+		g.jitter = 0.2;
+		g.late = 0.008;
+		int lost = 0;
+		double known = 0.0;
+		for (uint32_t seed = 1u; seed <= 8u; ++seed)
+		{
+			const Outcome o = Play(g, 40.0, seed);
+			if (print && seed == 1u)
+				Print(fps == 60.0 ? "60 fps, 0 to 30 ms late" : fps == 40.0 ? "40 fps, 0 to 30 ms late" : "17 fps, 0 to 30 ms late", o);
+			CHECK(o.ready && o.after < o.before * 0.3);
+			lost += o.lost;
+			known += o.known / 8.0;
+		}
+		CHECK(lost <= 4 && known > 0.97);
+	}
+
+	// A vehicle, a cut scene: the hand is still on the mouse, and the view doesn't follow any more
+	for (uint32_t seed = 1u; seed <= 8u; ++seed)
+	{
+		Game g;
+		g.takenAt = 20.0;
+		g.late = seed % 2u == 0u ? 0.008 : 0.0;
+		const Outcome o = Play(g, 40.0, seed);
+		if (print && seed <= 2u)
+			std::printf("the view is taken from the mouse: goes on for %.2f s\n", o.wrong);
+		CHECK(o.ready && o.wrong < 2.0);
+	}
 
 	// Aiming down the sights halves it, every three seconds
 	{
