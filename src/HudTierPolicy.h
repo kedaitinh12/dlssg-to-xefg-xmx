@@ -15,6 +15,9 @@
 //     Handles fixed UI elements (crosshairs, static health/ammo bars, minimap borders, fixed HUD text) —
 //     reinforcing static elements alongside Tone-Map Matcher, and taking over completely when a game has NO
 //     HUDLess buffer, a duplicate/broken HUDLess, or when Tone-Map Matcher itself fails (>38% diff for 6 frames).
+//
+// Tier 4 (Cleaner UI): inside XeFG's composition, tells what stays on the screen where the motion vectors say that something moves from
+//   the scene behind it. Auto has it instead of the Static HUD Mask alone (HudTier4Auto, on by default), wherever it can run.
 #pragma once
 
 #include <cstdint>
@@ -49,6 +52,13 @@ namespace HudTier
 		if (rawMode > kHudTierModeMax)
 			return kHudTierModeMax;
 		return rawMode;
+	}
+
+	// Whether Tier 4 may run with these settings: chosen itself, or by Auto, which has it (HudTier4Auto) where the game gives no usable
+	// picture without its interface
+	inline constexpr bool CleanerUiMayRun(int32_t mode, bool hudlessUi, bool tier4Auto) noexcept
+	{
+		return mode == static_cast<int32_t>(Mode::Tier4CleanerUi) || (mode == static_cast<int32_t>(Mode::Auto) && hudlessUi && tier4Auto);
 	}
 
 	// Effective HUD protection tier active on the current frame.
@@ -101,7 +111,8 @@ namespace HudTier
 		bool preferNativeForWmma = false;        // True on active D3D12->Vulkan WMMA bridge: Auto keeps hardware WMMA
 		bool cleanerUiUsable = false;            // True when W1d quads + Cleaner UI shaders/latch are ready
 		const char* cleanerUiReason = "unavailable";
-		bool tier4AutoEnabled = false;           // Opt-in HudTier4Auto: allow Auto to escalate Tier 3 -> Tier 4
+		bool tier4AutoEnabled = false;           // HudTier4Auto: allow Auto to escalate Tier 3 -> Tier 4
+		bool cleanerUiFirst = false;             // And at once, not only when the probes have seen the interface being dragged
 		bool cleanerUiFrozen = false;            // True while M1 measurement is active (freeze arbiter)
 	};
 
@@ -119,6 +130,7 @@ namespace HudTier
 		bool substituteBackbufferForHudless = false; // Overlay active on Tier 1 Native: feed backbuffer copy as HUDless
 		bool runCleanerUi = false;            // Tier 4 Cleaner UI active inside W1d compose
 		bool runCleanerUiProbe = false;       // Auto Tier 3: run mask-only probe (2 consecutive pairs every 16) without changing output
+		bool wantsCleanerUi = false;          // Tier 4 is this frame's as soon as it can run: its pipelines and the composition that it goes in are needed
 		const char* reason = "interpolated";
 	};
 
@@ -266,9 +278,11 @@ namespace HudTier
 		void ResetCleanerUiArbiter() noexcept
 		{
 			cleanerUiAutoActive_ = false;
+			cleanerUiDemoted_ = false;
 			cleanerUiMissedStreak_ = 0u;
 			cleanerUiMissedFallback_ = false;
 			cleanerUiMissedUntilMs_ = 0u;
+			cleanerUiNextMissedMs_ = kCleanerUiLockBaseMs;
 			cleanerUiPromoteStreak_ = 0u;
 			cleanerUiFalsePosStreak_ = 0u;
 			cleanerUiLockUntilMs_ = 0u;
@@ -288,11 +302,15 @@ namespace HudTier
 		// Advance per-real-pair Tier 4 arbiter state (reset cooldown + 2-pair-per-16 probe cadence).
 		void NotifyCleanerUiRealPair(bool hadReset, uint64_t nowMs) noexcept
 		{
-			// Missed frames can be a loading screen: another try after a while, not off until the game closes
+			// Missed frames can be a loading screen: another try after a while, not off until the game closes. Where it never gets in,
+			// the tries are further and further apart
 			if (cleanerUiMissedFallback_)
 			{
 				if (cleanerUiMissedUntilMs_ == 0u)
-					cleanerUiMissedUntilMs_ = nowMs + kCleanerUiLockBaseMs;
+				{
+					cleanerUiMissedUntilMs_ = nowMs + cleanerUiNextMissedMs_;
+					cleanerUiNextMissedMs_ = cleanerUiNextMissedMs_ * 2ull > kCleanerUiLockMaxMs ? kCleanerUiLockMaxMs : cleanerUiNextMissedMs_ * 2ull;
+				}
 				else if (nowMs >= cleanerUiMissedUntilMs_)
 				{
 					cleanerUiMissedFallback_ = false;
@@ -334,6 +352,7 @@ namespace HudTier
 			{
 				cleanerUiMissedStreak_ = 0u;
 				cleanerUiMissedFallback_ = false;
+				cleanerUiNextMissedMs_ = kCleanerUiLockBaseMs;
 			}
 			else if (++cleanerUiMissedStreak_ >= kCleanerUiMissedLimit)
 			{
@@ -345,9 +364,10 @@ namespace HudTier
 		// stats[0]=hudTiles, stats[1]=dragTiles, stats[2]=totalTiles, stats[3]=movingTiles, stats[4]=layerTiles.
 		// Skipped samples (reset cooldown, overlay, transition grace, still screen, non-consecutive pair, M1 frozen)
 		// neither increment nor reset any counter.
+		// first: Inputs::cleanerUiFirst. There's no waiting for the first promotion then, only after a demotion.
 		void FeedCleanerUiStats(uint32_t hudTiles, uint32_t dragTiles, uint32_t totalTiles,
 		                        uint32_t movingTiles, uint32_t layerTiles,
-		                        bool consecutivePair, bool usable, bool frozen, uint64_t nowMs) noexcept
+		                        bool consecutivePair, bool usable, bool frozen, uint64_t nowMs, bool first = false) noexcept
 		{
 			if (!usable)
 			{
@@ -375,6 +395,8 @@ namespace HudTier
 			cleanerUiLastDragPct_ = dragFrac * 100.0f;
 			cleanerUiLastLayerPct_ = layerFrac * 100.0f;
 			++cleanerUiValidPairs_;
+			if (first && !cleanerUiDemoted_)
+				cleanerUiAutoActive_ = true;
 
 			if (!cleanerUiAutoActive_)
 			{
@@ -385,6 +407,7 @@ namespace HudTier
 					if (++cleanerUiPromoteStreak_ >= kCleanerUiDragPromoteStreak)
 					{
 						cleanerUiAutoActive_ = true;
+						cleanerUiDemoted_ = false;
 						cleanerUiPromoteStreak_ = 0u;
 						cleanerUiFalsePosStreak_ = 0u;
 						++cleanerUiUpCount_;
@@ -402,6 +425,7 @@ namespace HudTier
 					if (++cleanerUiFalsePosStreak_ >= kCleanerUiFalsePosStreak)
 					{
 						cleanerUiAutoActive_ = false;
+						cleanerUiDemoted_ = true;
 						cleanerUiFalsePosStreak_ = 0u;
 						cleanerUiPromoteStreak_ = 0u;
 						++cleanerUiDownCount_;
@@ -770,6 +794,7 @@ namespace HudTier
 			// When usable, runs Tier 4 even if HUDless is present; otherwise falls back to exact Tier 3 branch with reason.
 			if (in.mode == Mode::Tier4CleanerUi)
 			{
+				d.wantsCleanerUi = !cleanerUiMissedFallback_;
 				if (in.cleanerUiUsable && !cleanerUiMissedFallback_)
 				{
 					d.activeTier = ActiveTier::Tier4CleanerUi;
@@ -940,10 +965,11 @@ namespace HudTier
 				}
 
 				// Auto Tier 3 -> Tier 4 (Cleaner UI) escalation when HudTier4Auto is enabled (spec §6.2-§6.3).
-				// When tier4AutoEnabled is false (default), Auto behavior is bit-identical to pre-Tier-4.
-				if (in.mode == Mode::Auto && in.tier4AutoEnabled && in.cleanerUiUsable && !cleanerUiMissedFallback_)
+				// When tier4AutoEnabled is false, Auto behavior is bit-identical to pre-Tier-4.
+				d.wantsCleanerUi = in.mode == Mode::Auto && in.tier4AutoEnabled && !cleanerUiMissedFallback_;
+				if (d.wantsCleanerUi && in.cleanerUiUsable)
 				{
-					if (cleanerUiAutoActive_)
+					if (cleanerUiAutoActive_ || (in.cleanerUiFirst && !cleanerUiDemoted_))
 					{
 						d.activeTier = ActiveTier::Tier4CleanerUi;
 						d.runCleanerUi = true;
@@ -1047,9 +1073,11 @@ namespace HudTier
 
 		// Tier 4 Cleaner UI arbiter state
 		bool cleanerUiAutoActive_ = false;
+		bool cleanerUiDemoted_ = false; // it took too much of the picture for interface, and hasn't been promoted since
 		uint32_t cleanerUiMissedStreak_ = 0u;
 		bool cleanerUiMissedFallback_ = false;
 		uint64_t cleanerUiMissedUntilMs_ = 0u;
+		uint64_t cleanerUiNextMissedMs_ = kCleanerUiLockBaseMs;
 		uint32_t cleanerUiPromoteStreak_ = 0u;
 		uint32_t cleanerUiFalsePosStreak_ = 0u;
 		uint64_t cleanerUiLockUntilMs_ = 0u;

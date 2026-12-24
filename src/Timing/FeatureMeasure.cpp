@@ -126,6 +126,11 @@ void OpticalComposeSuspend(bool off)
 bool OpticalComposeD3d12Available(std::string& reason)
 {
 	const auto st = xefg_optical_d3d12::GetStatus();
+	if (st.heldBack)
+	{
+		reason = "only_for_cleaner_ui";
+		return false;
+	}
 	if (st.active && st.committed > 0)
 		return true;
 	reason = !st.stockWarpReason.empty() ? st.stockWarpReason : st.reason.empty() ? "unavailable" : st.reason;
@@ -263,6 +268,11 @@ bool CleanerUiAvailable(std::string& reason)
 	if (!st.active || st.committed == 0u)
 	{
 		reason = "no_optical";
+		return false;
+	}
+	if (st.heldBack)
+	{
+		reason = "not_needed";
 		return false;
 	}
 	if (st.cleanerUiUsable && st.cleanerUiFrames > 0u)

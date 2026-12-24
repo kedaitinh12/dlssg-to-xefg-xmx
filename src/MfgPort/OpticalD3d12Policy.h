@@ -435,6 +435,14 @@ namespace OpticalD3d12Policy
 		const char* reason = "unknown";
 	};
 
+	// Whether the crash latch of something that has been in frames, and isn't any more, can go until it is again: a driver that one of them
+	// had hung takes no more frames. It would stay armed for the rest of the session in a game that has it in its menus alone
+	inline constexpr uint64_t kOpticalD3d12LatchIdleExecutes = 120u;
+	inline constexpr bool CrashLatchIdle(bool armed, bool cleared, bool compiling, uint64_t commits, uint64_t execute, uint64_t lastCommit) noexcept
+	{
+		return armed && !cleared && !compiling && commits != 0u && execute > lastCommit + kOpticalD3d12LatchIdleExecutes;
+	}
+
 	struct CleanerUiGateInputs
 	{
 		bool opticalEnabled = false;

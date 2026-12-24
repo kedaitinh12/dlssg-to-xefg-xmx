@@ -1041,7 +1041,7 @@ public:
     void SetSharpHudForcedOff(bool off) noexcept { sharpHudForcedOff_.store(off, std::memory_order_release); }
     void SetSharpHudCrashLatched(bool latched) noexcept { sharpHudCrashLatched_.store(latched, std::memory_order_release); }
     void CreateSharpHudPipelines(PipelineState::OpticalVariants& variants);
-    void NoteSharpHud(bool sharp, bool cleanerUi, bool remembered, const char* sharpReason, const char* cleanerUiReason) noexcept;
+    void NoteSharpHud(bool sharp, bool cleanerUi, bool remembered, bool quads, const char* sharpReason, const char* cleanerUiReason) noexcept;
     SharpHudStats GetSharpHudStats() const;
     void SetColumnSplatEnabled(bool on) noexcept;
     bool IsColumnSplatEnabled() const noexcept { return columnSplatEnabled_.load(std::memory_order_acquire); }
@@ -1343,6 +1343,7 @@ private:
     std::atomic<bool> sharpHudCrashLatched_{false};
     std::atomic<bool> sharpReady_{false};
     std::atomic<bool> cleanerUiReady_{false};
+    std::atomic<bool> lastByQuads_{true}; // the last composition, or none yet: Cleaner UI goes in no other kind
     std::atomic<bool> sharpActive_{false};
     std::atomic<bool> cleanerUiActive_{false};
     std::atomic<uint64_t> sharpCommitted_{0u};

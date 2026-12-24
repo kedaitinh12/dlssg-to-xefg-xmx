@@ -1231,6 +1231,105 @@ int main()
 		CHECK(!sm.IsCleanerUiAutoActive());
 	}
 
+	{
+		// 5. Cleaner UI by default: Auto has it from the first frame on where it would have the static mask alone, and nowhere else.
+		CHECK(CleanerUiMayRun(static_cast<int32_t>(Mode::Tier4CleanerUi), false, false));
+		CHECK(CleanerUiMayRun(static_cast<int32_t>(Mode::Auto), true, true));
+		CHECK(!CleanerUiMayRun(static_cast<int32_t>(Mode::Auto), false, true) && !CleanerUiMayRun(static_cast<int32_t>(Mode::Auto), true, false));
+		for (const Mode m : { Mode::Tier1NativeOnly, Mode::Tier2DiffComposite, Mode::Tier3Hybrid, Mode::Off })
+			CHECK(!CleanerUiMayRun(static_cast<int32_t>(m), true, true));
+
+		StateMachine sm;
+		Inputs in{};
+		in.mode = Mode::Auto;
+		in.gpuComputeAvailable = true;
+		in.toneMapMatchAvailable = true;
+		in.cleanerUiUsable = true;
+		in.cleanerUiReason = "ok";
+		in.tier4AutoEnabled = in.cleanerUiFirst = true;
+		Decision d = sm.Evaluate(in);
+		CHECK(d.activeTier == ActiveTier::Tier4CleanerUi && d.runCleanerUi && d.wantsCleanerUi && !d.runCleanerUiProbe);
+		CHECK(!d.runStaticHudUpdate && !d.runStaticHudComposite && !d.useXeFgNativeUi);
+
+		// Until it can run it's Tier 3, which has to ask for it: the composition isn't on for anything else
+		in.cleanerUiUsable = false;
+		in.cleanerUiReason = "compiling";
+		d = sm.Evaluate(in);
+		CHECK(d.activeTier == ActiveTier::Tier3Hybrid && !d.runCleanerUi && !d.runCleanerUiProbe && d.runStaticHudUpdate && d.wantsCleanerUi);
+		in.cleanerUiUsable = true;
+
+		// The game's own picture without the interface comes first, and nothing of Cleaner UI's is asked for then
+		in.hasGameHudless = in.hudlessStructurallyValid = true;
+		d = sm.Evaluate(in);
+		CHECK(d.activeTier == ActiveTier::Tier1Native && d.useXeFgNativeUi && !d.runCleanerUi && !d.wantsCleanerUi);
+		in.hudlessStructurallyValid = false;
+		in.hudlessFormatMismatch = true;
+		d = sm.Evaluate(in);
+		CHECK(d.activeTier == ActiveTier::Tier3Hybrid && d.runToneMapMatch && !d.runCleanerUi && !d.wantsCleanerUi);
+		in.hasGameHudless = in.hudlessFormatMismatch = false;
+		in.hasSeparateUiPlane = true;
+		d = sm.Evaluate(in);
+		CHECK(d.activeTier == ActiveTier::Tier1Native && !d.wantsCleanerUi);
+		in.hasSeparateUiPlane = false;
+
+		// Nor with the master switch off, in the other modes, or on the bridge that keeps its networks
+		in.hudlessUiEnabled = false;
+		CHECK(sm.Evaluate(in).activeTier == ActiveTier::Interpolated && !sm.Evaluate(in).wantsCleanerUi);
+		in.hudlessUiEnabled = true;
+		in.preferNativeForWmma = true;
+		CHECK(sm.Evaluate(in).activeTier == ActiveTier::Interpolated && !sm.Evaluate(in).wantsCleanerUi);
+		in.preferNativeForWmma = false;
+		for (const Mode m : { Mode::Tier1NativeOnly, Mode::Tier2DiffComposite, Mode::Tier3Hybrid, Mode::Off })
+		{
+			in.mode = m;
+			CHECK(!sm.Evaluate(in).runCleanerUi && !sm.Evaluate(in).wantsCleanerUi);
+		}
+		in.mode = Mode::Auto;
+		in.tier4AutoEnabled = in.cleanerUiFirst = false;
+		CHECK(sm.Evaluate(in).activeTier == ActiveTier::Tier3Hybrid && !sm.Evaluate(in).wantsCleanerUi);
+		in.tier4AutoEnabled = in.cleanerUiFirst = true;
+
+		// Too much of the picture taken for interface, 8 pairs in a row: Tier 3 for 30 s, and then until the probes see it being dragged
+		for (int i = 0; i < 7; ++i)
+			sm.FeedCleanerUiStats(360u, 5u, 1000u, 50u, 0u, true, true, false, 10000ull + i * 16ull, true);
+		CHECK(sm.Evaluate(in).activeTier == ActiveTier::Tier4CleanerUi && sm.CleanerUiDownCount() == 0u);
+		sm.FeedCleanerUiStats(360u, 5u, 1000u, 50u, 0u, true, true, false, 10200ull, true);
+		d = sm.Evaluate(in);
+		CHECK(d.activeTier == ActiveTier::Tier3Hybrid && d.wantsCleanerUi && sm.CleanerUiDownCount() == 1u);
+		sm.FeedCleanerUiStats(20u, 0u, 1000u, 50u, 0u, true, false, false, 11000ull, true); // not usable for a while: it isn't forgotten
+		CHECK(sm.Evaluate(in).activeTier == ActiveTier::Tier3Hybrid);
+		for (int i = 0; i < 9; ++i)
+			sm.FeedCleanerUiStats(20u, i % 3 == 2 ? 0u : 10u, 1000u, 50u, 0u, true, true, false, (i < 5 ? 20000ull : 50000ull) + i * 16ull, true);
+		CHECK(sm.Evaluate(in).activeTier == ActiveTier::Tier3Hybrid); // locked, and later never three times in a row
+		sm.NotifyCleanerUiRealPair(false, 50200ull);
+		CHECK(sm.Evaluate(in).runCleanerUiProbe);
+		for (int i = 0; i < 3; ++i)
+			sm.FeedCleanerUiStats(20u, 10u, 1000u, 50u, 0u, true, true, false, 50300ull + i * 16ull, true);
+		CHECK(sm.Evaluate(in).activeTier == ActiveTier::Tier4CleanerUi);
+
+		// One that goes away and comes back needs no probes
+		sm.FeedCleanerUiStats(20u, 0u, 1000u, 50u, 0u, true, false, false, 51000ull, true);
+		CHECK(sm.Evaluate(in).activeTier == ActiveTier::Tier4CleanerUi);
+
+		// Where it never gets in, it asks for nothing between the tries, and they are 30 s, 60 s and at most 5 minutes apart
+		uint64_t now = 100000ull;
+		for (const uint64_t wait : { 30000ull, 60000ull, 120000ull, 240000ull, 300000ull, 300000ull })
+		{
+			for (int i = 0; i < 3; ++i) sm.NotifyCleanerUiCommit(false);
+			CHECK(sm.Evaluate(in).activeTier == ActiveTier::Tier3Hybrid && !sm.Evaluate(in).wantsCleanerUi);
+			sm.NotifyCleanerUiRealPair(false, now);
+			sm.NotifyCleanerUiRealPair(false, now + wait - 1u);
+			CHECK(sm.Evaluate(in).activeTier == ActiveTier::Tier3Hybrid);
+			sm.NotifyCleanerUiRealPair(false, now += wait);
+			CHECK(sm.Evaluate(in).activeTier == ActiveTier::Tier4CleanerUi);
+		}
+		sm.NotifyCleanerUiCommit(true);
+		for (int i = 0; i < 3; ++i) sm.NotifyCleanerUiCommit(false);
+		sm.NotifyCleanerUiRealPair(false, now);
+		sm.NotifyCleanerUiRealPair(false, now + StateMachine::kCleanerUiLockBaseMs);
+		CHECK(sm.Evaluate(in).activeTier == ActiveTier::Tier4CleanerUi);
+	}
+
 	std::printf("hud_tier_test: %d checks, %d failed\n", gChecks, gFailures);
 	return gFailures == 0 ? 0 : 1;
 }

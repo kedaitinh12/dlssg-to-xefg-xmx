@@ -77,8 +77,7 @@ namespace
 	{
 		static const int sharpEnv = PerfEnvSwitch(L"XEFG_SHARP_MOTION");
 		const bool sharp = sharpEnv >= 0 ? sharpEnv == 1 : Plugin::options.sharpMotion.load(std::memory_order_relaxed);
-		const bool cleaner = Plugin::options.hudTierMode.load(std::memory_order_relaxed) == static_cast<int32_t>(HudTier::Mode::Tier4CleanerUi);
-		return (sharp ? kWantsSharpMotion : 0u) | (cleaner ? kWantsCleanerUi : 0u);
+		return (sharp ? kWantsSharpMotion : 0u) | (Plugin::CleanerUiMayRun() ? kWantsCleanerUi : 0u);
 	}
 
 	// Options that apply without a restart; called for every evaluation.
@@ -294,6 +293,7 @@ namespace
 		xefg_crash_latch::CrashLatchSession sharpUiLatch{};
 		bool sharpUiLatchArmed = false;
 		uint32_t sharpUiProven = 0; // which of them (WantedSharpUi) have run for long enough
+		uint32_t sharpUiIdle = 0;   // evaluations in a row without one that hasn't
 
 #define VULKAN_RUNTIME_FIELD(name) PFN_##name name = nullptr;
 		VULKAN_RUNTIME_FNS(VULKAN_RUNTIME_FIELD)
@@ -354,15 +354,30 @@ namespace
 		return true;
 	}
 
-	// The same for Sharper motion and Cleaner UI, which may be turned on long after the composition has shown that it doesn't crash
-	bool ArmSharpUiLatch(Device& d)
+	// The same for Sharper motion and Cleaner UI, which may be turned on long after the composition has shown that it doesn't crash.
+	// which: of WantedSharpUi, the ones whose pipelines are made or that are in the frame
+	bool ArmSharpUiLatch(Device& d, uint32_t which)
 	{
-		if (!d.d3d || d.sharpUiLatchArmed || !(WantedSharpUi() & ~d.sharpUiProven) || !xvk::IsOpticalComposeActive(d.d3d.Get()) ||
+		if (!d.d3d || d.sharpUiLatchArmed || !(which & ~d.sharpUiProven) || !xvk::IsOpticalComposeActive(d.d3d.Get()) ||
 		    d.sharpUiLatch.decision == xefg_crash_latch::CrashLatchDecision::LatchedOff)
 			return false;
 		WriteCrashLatch(kSharpUiLatchFile, d.sharpUiLatch.Arm());
 		d.sharpUiLatchArmed = true;
+		d.sharpUiIdle = 0;
 		return true;
+	}
+
+	// Cleaner UI may never be in a frame, or in a game's menus alone. Its latch goes after a while without it, or whatever ends the game
+	// later would be put down to it. The next frame with it arms the latch again, and a retry stays one
+	void IdleSharpUiLatch(Device& d, uint32_t which)
+	{
+		if (!d.sharpUiLatchArmed)
+			return;
+		d.sharpUiIdle = which & ~d.sharpUiProven ? 0u : d.sharpUiIdle + 1u;
+		if (d.sharpUiIdle < VulkanPolicy::kSharpUiLatchIdleFrames)
+			return;
+		DeleteCrashLatch(kSharpUiLatchFile);
+		d.sharpUiLatchArmed = false;
 	}
 
 	void ClearSharpUiLatch(Device& d, uint32_t proven)
@@ -1445,7 +1460,7 @@ namespace
 			d.sharpUiLatch.CountFallback([](const auto& record) { WriteCrashLatch(kSharpUiLatchFile, record); });
 		d.sharpUiLatchArmed = false;
 		d.sharpUiProven = 0u;
-		desc.opticalComposeEnabled = Plugin::options.opticalCompose.load(std::memory_order_relaxed);
+		desc.opticalComposeEnabled = Plugin::options.opticalCompose.load(std::memory_order_relaxed) || Plugin::CleanerUiMayRun();
 		desc.opticalComposeCrashLatched = (d.opticalLatch.decision == xefg_crash_latch::CrashLatchDecision::LatchedOff);
 
 		if (FAILED(xvk::CreateDevice(desc, IID_PPV_ARGS(&d.d3d))) || !d.d3d)
@@ -1908,7 +1923,7 @@ namespace
 		xefgd_handle_t context = nullptr;
 		// Before XeFG builds its pipelines: a driver that crashes compiling one of the rewritten shaders must be latched too
 		const bool latchArmedHere = ArmWarpLatch(gDevice);
-		const bool sharpUiArmedHere = ArmSharpUiLatch(gDevice);
+		const bool sharpUiArmedHere = ArmSharpUiLatch(gDevice, WantedSharpUi());
 		const auto dropLatch = [&] {
 			if (sharpUiArmedHere)
 			{
@@ -2721,9 +2736,11 @@ namespace
 			++f.coopParitySeq;
 		}
 		ArmWarpLatch(d);
-		ArmSharpUiLatch(d);
 		// The game's pair of real frames, for all that is generated between them
 		const bool cleanerUi = f.hudDecision.runCleanerUi && d.d3d;
+		const uint32_t sharpUi = (WantedSharpUi() & kWantsSharpMotion) | (cleanerUi ? kWantsCleanerUi : 0u);
+		ArmSharpUiLatch(d, sharpUi);
+		IdleSharpUiLatch(d, sharpUi);
 		uint64_t cleanerUiFrames = 0u;
 		if (d.d3d)
 		{
@@ -2746,11 +2763,10 @@ namespace
 			const auto now = xvk::GetSharpHudStats(d.d3d.Get());
 			if (cleanerUi && !xefg_measure::IsMeasuringOnRoute(xefg_measure::Route::Vulkan))
 				f.hudTierState.NotifyCleanerUiCommit(now.cleanerUiFrames > cleanerUiFrames);
-			// Enough frames of each that is on
-			const uint32_t wanted = WantedSharpUi();
-			if ((!(wanted & kWantsSharpMotion) || now.sharpFrames >= VulkanPolicy::kOpticalCrashLatchClearCommits) &&
-			    (!(wanted & kWantsCleanerUi) || now.cleanerUiFrames >= VulkanPolicy::kOpticalCrashLatchClearCommits))
-				ClearSharpUiLatch(d, wanted);
+			// Enough frames of each that is in them
+			if (sharpUi && (!(sharpUi & kWantsSharpMotion) || now.sharpFrames >= VulkanPolicy::kOpticalCrashLatchClearCommits) &&
+			    (!(sharpUi & kWantsCleanerUi) || now.cleanerUiFrames >= VulkanPolicy::kOpticalCrashLatchClearCommits))
+				ClearSharpUiLatch(d, sharpUi);
 		}
 		uint32_t dotPartsNow = 0u;
 		if (dotPortBegan)
@@ -3215,6 +3231,8 @@ namespace
 		const auto sharpUiStats = d.d3d ? xvk::GetSharpHudStats(d.d3d.Get()) : xvk::SharpHudStats{};
 		vkHudInputs.cleanerUiUsable = sharpUiStats.cleanerUiReady;
 		vkHudInputs.cleanerUiReason = sharpUiStats.cleanerUiReason.c_str();
+		// Nothing is counted on this route, so there it isn't given up for taking too much for interface
+		vkHudInputs.tier4AutoEnabled = vkHudInputs.cleanerUiFirst = Plugin::options.hudTier4Auto.load(std::memory_order_relaxed);
 		vkHudInputs.mode = vkHudMode;
 		vkHudInputs.hudlessUiEnabled = hudlessUiEnabled;
 		vkHudInputs.hasGameHudless = !hideHudless && rawGameHudless != nullptr;

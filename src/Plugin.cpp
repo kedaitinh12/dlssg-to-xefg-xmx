@@ -1349,10 +1349,12 @@ namespace
 				}
 				const auto opt12 = xefg_optical_d3d12::GetStatus();
 				std::string o12Label;
-				if (opt12.enabled && !opt12.stockWarpReason.empty())
+				if (opt12.heldBack)
+					o12Label = "off: only on where Cleaner UI needs it";
+				else if (opt12.enabled && !opt12.stockWarpReason.empty())
 					o12Label = "off: " + opt12.stockWarpReason;
 				else if (opt12.active && opt12.committed > 0)
-					o12Label = "on (map, quads)";
+					o12Label = opt12.onlyForCleanerUi ? "on for Cleaner UI (map, quads)" : "on (map, quads)";
 				else if (opt12.enabled || (opt12On && opt12.reason == "off_in_menu"))
 					o12Label = "waiting";
 				else
@@ -1360,7 +1362,8 @@ namespace
 				api->SameLine();
 				api->Text(o12Label.c_str());
 				std::string o12Help = envLocked ? "Overridden by XEFG_OPTICAL_COMPOSE_D3D12 environment variable. " : "";
-				o12Help += "Moves the colors of the game's two frames in the last pass, instead of storing them for it. For all DX12 models, "
+				o12Help += "Moves the colors of the game's two frames in the last pass, instead of storing them for it. Cleaner UI (Tier 4) turns it on "
+					"for itself, where it runs, even if this is off. For all DX12 models, "
 					"8-bit and 10-bit output, any GPU. New, untested. Most pixels match or differ by 1/1023. Up to 4/1023 was seen on a few "
 					"high-contrast edges on RDNA 2. Other GPUs have not been measured. Applies after game restart.";
 				if (opt12.warpProgram != 0u)
@@ -1475,6 +1478,7 @@ namespace
 				HelpMarker(envLocked
 					? "Overridden by XEFG_OPTICAL_COMPOSE environment variable. (new, untested) Most pixels match or are within 1/1023; on RDNA 2 a few high-contrast edge pixels can differ by up to 4/1023. Applies after game restart."
 					: "Skips four warp images and samples the frames in the composition instead. DP4A models, 8-bit and 10-bit output.\n"
+					  "Cleaner UI (Tier 4) goes in it: it's on for that one even if this is off.\n"
 					  "RX 6700 series on Linux; elsewhere also turn on \"Vulkan warp options on any GPU\". (new, untested)\n"
 					  "Most pixels match or are within 1/1023; on RDNA 2 a few high-contrast edge pixels can differ by up to 4/1023.\n"
 					  "Applies after game restart.");
@@ -1489,7 +1493,7 @@ namespace
 				int envOpt = 0;
 				const bool optEnvLocked = readEnvOverride(L"XEFG_OPTICAL_COMPOSE", envOpt);
 				const bool optMenuOn = optEnvLocked ? envOpt != 0 : Plugin::options.opticalCompose.load(std::memory_order_relaxed);
-				const bool w1cOff = !optMenuOn || (!opt.active && opt.reason != "no_device" && !opt.reason.empty());
+				const bool w1cOff = !(optMenuOn || opt.active) || (!opt.active && opt.reason != "no_device" && !opt.reason.empty());
 				{
 					ScopedDisable dis(envLocked || w1cOff);
 					if (api->Checkbox("Faster motion splat (Vulkan)", &colOn))
@@ -1619,15 +1623,18 @@ namespace
 				NotifySettingChanged(NoticeKind::LiveSaved, "HUD protection tier");
 			}
 			HelpMarker("Controls how the mod keeps your crosshair and game HUD clean:\n"
-					   "- Auto (3-Tier): Recommended. Uses fast Tier 1 on normal games (zero\n"
-					   "  extra cost) and auto-switches to Tier 3 only if HUD data breaks.\n"
+					   "- Auto (3-Tier): Recommended. Uses fast Tier 1 where the game gives a\n"
+					   "  picture without its HUD (zero extra cost), and Tier 4 where it doesn't.\n"
+					   "  Tier 3 if Tier 4 can't run, or is turned off for Auto below.\n"
 					   "- Tier 1: Uses only the game's built-in HUD data.\n"
 					   "- Tier 2: Separates HUD manually (helps if Tier 1 flickers).\n"
 					   "- Tier 3 (Hybrid): Combines Tone-Map Matching (fixes HDR/dynamic UI)\n"
 					   "  with Static Mask (protects fixed crosshairs & text) on DX12 & Vulkan.\n"
-					   "- Tier 4: stops the game's HUD from being dragged along with the scene.\n"
-					   "  AMD, DP4A models. Needs \"Warp colors in composition (DX12)\", or on\n"
-					   "  Vulkan \"Optical compose\". Falls back to Tier 3 when it can't run.\n"
+					   "- Tier 4 (Cleaner UI): stops the game's HUD from being dragged along with\n"
+					   "  the scene. It turns on \"Warp colors in composition\" for itself. All DX12\n"
+					   "  models; on Vulkan the DP4A models, on the RX 6700 series on Linux, and\n"
+					   "  elsewhere with \"Vulkan warp options on any GPU\". Falls back to Tier 3\n"
+					   "  when it can't run.\n"
 					   "- Off (Pure XeFG / Max FPS): Disables all extra HUD compute passes\n"
 					   "  for maximum DX12/Vulkan FPS and lowest frametime overhead.");
 
@@ -1641,10 +1648,21 @@ namespace
 			{
 				const auto optSt = xefg_optical_d3d12::GetStatus();
 				const auto vkSt = isVulkan ? VulkanRuntime::GetSharpUiStatus() : VulkanRuntime::SharpUiStatus{};
+				int32_t tierNow = 0;
+				{
+					std::scoped_lock lock(mutex);
+					tierNow = status.hudTier;
+				}
 				std::string badge;
-				if (isVulkan)
+				if (tierNow == static_cast<int32_t>(HudTier::ActiveTier::Tier1Native) && hudTierMode == static_cast<int32_t>(HudTier::Mode::Auto) && hudTier4Auto)
+					badge = "not needed: the game gives a picture without its HUD";
+				else if (!Plugin::CleanerUiMayRun())
+					badge = "off";
+				else if (isVulkan)
 					badge = vkSt.cleanerUiActive ? "on" : vkSt.cleanerUiUsable && vkSt.cleanerUiFrames == 0u ? "waiting" :
 						"off: " + (vkSt.cleanerUiReason.empty() ? std::string("unavailable") : vkSt.cleanerUiReason);
+				else if (!optSt.enabled && optSt.reason == "off_in_menu")
+					badge = "off: restart the game"; // it was started without it, so the composition is XeFG's
 				else if (optSt.cleanerUiActive)
 					badge = "on";
 				else if (optSt.cleanerUiCompiling)
@@ -1656,9 +1674,11 @@ namespace
 				api->SameLine();
 				api->TextDisabled(("[" + badge + "]").c_str());
 			}
-			HelpMarker("Tier 4: stops the game's HUD from being dragged along with the scene. "
-					   "AMD, DP4A models, needs \"Warp colors in composition (DX12)\", or on Vulkan \"Optical compose\". "
-					   "Falls back to Tier 3 when it can't run. Auto uses it on DX12 only: on Vulkan, choose Tier 4 itself.");
+			HelpMarker("On by default: where the game gives no picture without its HUD, Auto uses Tier 4 (Cleaner UI) instead of\n"
+					   "Tier 3. It stops the HUD from being dragged along with the scene, and turns on \"Warp colors in composition\"\n"
+					   "for itself. It takes GPU time: up to 0.9 ms per real frame at 1440p on an RX 6700M in Delta-FG's tests, not\n"
+					   "measured in this mod. If the game crashes while it's in use, it stays off the next time. Turned on after the\n"
+					   "game was started without it, it needs a game restart.");
 
 			bool hudAlpha = Plugin::options.hudAlphaComposite;
 			const bool hudAlphaDisabled = !hudlessUi;
@@ -2438,7 +2458,7 @@ namespace
 			Plugin::options.mvEdgeFixMode = 0;
 			Plugin::options.uiAlphaMode = 0;
 			Plugin::options.hudTierMode = 0;
-			Plugin::options.hudTier4Auto = false;
+			Plugin::options.hudTier4Auto = true;
 			Plugin::options.cleanerUiLayer = true;
 			Plugin::options.toneMapMatchMode = 0;
 			Plugin::options.ignoreGameReset = false;
@@ -3230,7 +3250,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 		if (savedHudTierVer < HudTier::kHudTierModeVersion)
 			api->SetInt(self, "HudTierModeVersion", HudTier::kHudTierModeVersion);
 	}
-	Plugin::options.hudTier4Auto = getBoolSetting("HudTier4Auto", false);
+	Plugin::options.hudTier4Auto = getBoolSetting("HudTier4Auto", Plugin::options.hudTier4Auto);
 	{
 		bool cleanerUiLayer = getBoolSetting("CleanerUiLayer", true);
 		wchar_t layerBuf[32]{};

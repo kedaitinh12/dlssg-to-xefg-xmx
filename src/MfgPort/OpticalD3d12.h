@@ -35,6 +35,8 @@ namespace xefg_optical_d3d12
 
 		uint32_t warpProgram = 0;    // XeFG's warp, by its number in the Vulkan model set
 		std::string stockWarpReason; // why that one runs, empty if this mod's do
+		bool onlyForCleanerUi = false; // its own option is off
+		bool heldBack = false;         // and Cleaner UI has nothing to do: XeFG's own passes run
 
 		// DX-C: ColumnSplat (D3D12)
 		bool columnSplatEnabled = false;
@@ -83,6 +85,7 @@ namespace xefg_optical_d3d12
 
 	// Initialize at startup/device discovery with delta_fg directory, crash latch directory, and menu settings.
 	// Evaluates the 8-step device gate, loads/verifies D12*.dxil, and conditionally installs descriptor hooks.
+	// iniCleanerUiRequested: Cleaner UI may run, so the composition that it goes in is on even without iniEnabled.
 	void Configure(
 		bool iniEnabled,
 		bool isVulkanRoute,
@@ -111,8 +114,11 @@ namespace xefg_optical_d3d12
 	bool IsCleanerUiMeasureSuspended() noexcept;
 	void SetForceDisableCleanerUiForMeasure(bool forceDisable) noexcept;
 	void SetComposeWave32MeasureSuspended(bool suspended) noexcept;
-	// Trigger lazy Tier 4 PSO compile when user switches to Tier 4 or enables Allow Tier 4 in Auto at runtime.
+	// Trigger lazy Tier 4 PSO compile where HudTier::Decision::wantsCleanerUi says that it's needed
 	void EnsureCleanerUiPsosStarted() noexcept;
+	// Whether it is so for the frames that come next (latched at BeginExecute on real-frame boundaries only). A composition that is on
+	// for Cleaner UI alone leaves XeFG's passes as they are where it isn't
+	void SetCleanerUiNeedsComposition(bool needs) noexcept;
 	struct CleanerUiStatsSample
 	{
 		uint32_t realPair = 0;

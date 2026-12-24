@@ -1829,9 +1829,7 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 					false,
 					MfgKernels::ProgramsDirectory().wstring().c_str(),
 					Plugin::options.rewrittenWarpAll.load(std::memory_order_relaxed));
-				const bool wantCleanerUiInit =
-					(Plugin::options.hudTierMode.load(std::memory_order_relaxed) == static_cast<int>(HudTier::Mode::Tier4CleanerUi)) ||
-					Plugin::options.hudTier4Auto.load(std::memory_order_relaxed);
+				const bool wantCleanerUiInit = Plugin::CleanerUiMayRun();
 				xefg_optical_d3d12::Configure(
 					Plugin::options.opticalComposeD3d12.load(std::memory_order_relaxed),
 					/*isVulkanRoute=*/false,
@@ -3297,7 +3295,8 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	}
 
 	const bool tier4AutoOpt = Plugin::options.hudTier4Auto.load(std::memory_order_relaxed);
-	if (!vkd3dInterop && (requestedHudMode == HudTier::Mode::Tier4CleanerUi || tier4AutoOpt))
+	// By the frame before: a game that gives its picture without the interface has no use for them
+	if (!vkd3dInterop && hudDecision.wantsCleanerUi)
 		xefg_optical_d3d12::EnsureCleanerUiPsosStarted();
 	const auto optStatus = (!vkd3dInterop) ? xefg_optical_d3d12::GetStatus() : xefg_optical_d3d12::Status{};
 	const bool cleanerUiFrozen = !vkd3dInterop && xefg_measure::IsMeasuringOnRoute(xefg_measure::Route::DlssgD3D12);
@@ -3311,7 +3310,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			hudTierState.FeedCleanerUiStats(
 				statsSample.hudTiles, statsSample.dragTiles, statsSample.totalTiles,
 				statsSample.movingTiles, statsSample.layerTiles,
-				statsSample.consecutivePair, optStatus.cleanerUiUsable, cleanerUiFrozen, hudNowMs);
+				statsSample.consecutivePair, optStatus.cleanerUiUsable, cleanerUiFrozen, hudNowMs, tier4AutoOpt);
 		}
 	}
 
@@ -3328,8 +3327,11 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	hudInputs.cleanerUiUsable = !vkd3dInterop && optStatus.cleanerUiUsable;
 	hudInputs.cleanerUiReason = (!vkd3dInterop && !optStatus.cleanerUiReason.empty()) ? optStatus.cleanerUiReason.c_str() : "unavailable";
 	hudInputs.tier4AutoEnabled = tier4AutoOpt;
+	hudInputs.cleanerUiFirst = tier4AutoOpt;
 	hudInputs.cleanerUiFrozen = cleanerUiFrozen;
 	hudDecision = hudTierState.Evaluate(hudInputs);
+	if (!vkd3dInterop)
+		xefg_optical_d3d12::SetCleanerUiNeedsComposition(hudDecision.wantsCleanerUi);
 
 	if (!hasLoggedHudTier || hudDecision.activeTier != loggedHudTier)
 	{
@@ -3492,7 +3494,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 
 	auto teardownContextForReplacement = [&](bool wasUsingWmmaBridge) {
 		if (!context)
-			return false;
+			return;
 		if (wasUsingWmmaBridge)
 		{
 			// Proactively evict shared texture imports from the WMMA bridge before ResetContext()

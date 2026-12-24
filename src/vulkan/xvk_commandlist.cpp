@@ -1596,7 +1596,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
     const bool hdr = (origWarp.push[48] == 1u);
     const char* composeMode = "pixels";
     bool useColMap = false;
-    bool sharp = false, cleanerUi = false, firstOfPair = false;
+    bool sharp = false, cleanerUi = false, firstOfPair = false, byQuads = false;
     const uint32_t uiPair = device_->CleanerUiPair();
     const char* sharpReason = "no_map";
     const char* cleanerUiReason = "no_map";
@@ -1671,6 +1671,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         const bool quadOk = !forceRounded &&
             VulkanPolicy::OpticalComposeQuadAllowed(rd.push[14], rd.push[15], optWin_.warpW, optWin_.warpH, true) &&
             compVar->composeQuads.valid();
+        byQuads = quadOk;
         // Sharper motion also has one by quads that adds the game's interface
         const bool hudless = !forceRounded &&
             VulkanPolicy::OpticalComposeAddsInterface(rd.push[14], rd.push[15], optWin_.warpW, optWin_.warpH, true);
@@ -1828,7 +1829,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         hud_.current ^= 1u;
         hud_.pair = uiPair;
     }
-    device_->NoteSharpHud(sharp, cleanerUi, hud_.remembered, sharpReason, cleanerUiReason);
+    device_->NoteSharpHud(sharp, cleanerUi, hud_.remembered, byQuads, sharpReason, cleanerUiReason);
     if (useColMap) {
         colTracker_.OnColumnsConsumed();
     }

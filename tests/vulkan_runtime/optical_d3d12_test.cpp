@@ -778,6 +778,12 @@ namespace
 		dec = EvaluateCleanerUiGate(g);
 		CHECK(!dec.usable && !dec.active);
 
+		// 5b. A latch goes when what armed it hasn't been in a frame for a while, but never one that is there for making pipelines
+		CHECK(!CrashLatchIdle(true, false, false, 5u, 1000u + kOpticalD3d12LatchIdleExecutes, 1000u));
+		CHECK(CrashLatchIdle(true, false, false, 5u, 1001u + kOpticalD3d12LatchIdleExecutes, 1000u));
+		CHECK(!CrashLatchIdle(true, false, true, 5u, 5000u, 1000u) && !CrashLatchIdle(true, false, false, 0u, 5000u, 0u));
+		CHECK(!CrashLatchIdle(false, false, false, 5u, 5000u, 1000u) && !CrashLatchIdle(true, true, false, 5u, 5000u, 1000u));
+
 		// 6. The stamp: never 0, what fresh buffers have, nor above 8 bits, and 255 pairs until it comes back
 		uint32_t stamp = 0;
 		bool stampOk = true;

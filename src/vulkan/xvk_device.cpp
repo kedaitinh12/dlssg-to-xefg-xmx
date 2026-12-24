@@ -2758,8 +2758,9 @@ void Device::CreateSharpHudPipelines(PipelineState::OpticalVariants& variants)
     Log("sharp_hud {\"state\":\"ready\",\"sharper_motion\":%d,\"cleaner_ui\":%d}", wantSharp ? 1 : 0, wantHud ? 1 : 0);
 }
 
-void Device::NoteSharpHud(bool sharp, bool cleanerUi, bool remembered, const char* sharpReason, const char* cleanerUiReason) noexcept
+void Device::NoteSharpHud(bool sharp, bool cleanerUi, bool remembered, bool quads, const char* sharpReason, const char* cleanerUiReason) noexcept
 {
+    lastByQuads_.store(quads, std::memory_order_release);
     sharpActive_.store(sharp, std::memory_order_release);
     cleanerUiActive_.store(cleanerUi && remembered, std::memory_order_release);
     if (sharp) sharpCommitted_.fetch_add(1, std::memory_order_relaxed);
@@ -2774,7 +2775,8 @@ SharpHudStats Device::GetSharpHudStats() const
     const bool optical = IsOpticalComposeActive() && IsOpticalMapEnabled();
     const bool wantSharp = sharperMotion_.load(std::memory_order_acquire), wantHud = cleanerUiWanted_.load(std::memory_order_acquire);
     st.sharpReady = optical && sharpReady_.load(std::memory_order_acquire);
-    st.cleanerUiReady = optical && cleanerUiReady_.load(std::memory_order_acquire);
+    const bool hudReady = optical && cleanerUiReady_.load(std::memory_order_acquire), quads = lastByQuads_.load(std::memory_order_acquire);
+    st.cleanerUiReady = hudReady && quads;
     st.sharpActive = st.sharpReady && wantSharp && sharpActive_.load(std::memory_order_acquire);
     st.cleanerUiActive = st.cleanerUiReady && wantHud && cleanerUiActive_.load(std::memory_order_acquire);
     st.sharpFrames = sharpCommitted_.load(std::memory_order_relaxed);
@@ -2787,7 +2789,7 @@ SharpHudStats Device::GetSharpHudStats() const
         return !ready && std::string_view(r) == "off" ? "restart_needed" : r;
     };
     st.sharpReason = why(wantSharp, st.sharpReady, sharpReason_);
-    st.cleanerUiReason = why(wantHud, st.cleanerUiReady, cleanerUiReason_);
+    st.cleanerUiReason = wantHud && hudReady && !quads ? "not_quads" : why(wantHud, st.cleanerUiReady, cleanerUiReason_);
     return st;
 }
 

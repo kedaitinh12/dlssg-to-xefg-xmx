@@ -5192,6 +5192,7 @@ namespace VulkanPolicy
 	inline constexpr uint32_t kOpticalWindowMaxSteps = 128u;
 	inline constexpr uint32_t kOpticalNeverMatchedLimit = 300u;
 	inline constexpr uint32_t kOpticalCrashLatchClearCommits = 600u;
+	inline constexpr uint32_t kSharpUiLatchIdleFrames = 120u; // evaluations: a driver that has hung takes no more of them
 	inline constexpr uint32_t kOpticalMaxPushDescriptors = 18u;
 
 	// When the crash latch of the Vulkan warp features is armed, and when enough frames ran to remove it. warpUntested: the

@@ -1007,7 +1007,8 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 		}
 
 		const bool tier4AutoOpt = Plugin::options.hudTier4Auto.load(std::memory_order_relaxed);
-		if (requestedHudMode == HudTier::Mode::Tier4CleanerUi || tier4AutoOpt)
+		// By the frame before: a game that gives its picture without the interface has no use for them
+		if (rt.lastDecision.wantsCleanerUi)
 			xefg_optical_d3d12::EnsureCleanerUiPsosStarted();
 		const auto optStatus = xefg_optical_d3d12::GetStatus();
 		const bool cleanerUiFrozen = xefg_measure::IsMeasuringOnRoute(xefg_measure::Route::Host);
@@ -1019,7 +1020,7 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 				rt.state.FeedCleanerUiStats(
 					statsSample.hudTiles, statsSample.dragTiles, statsSample.totalTiles,
 					statsSample.movingTiles, statsSample.layerTiles,
-					statsSample.consecutivePair, optStatus.cleanerUiUsable, cleanerUiFrozen, nowMs);
+					statsSample.consecutivePair, optStatus.cleanerUiUsable, cleanerUiFrozen, nowMs, tier4AutoOpt);
 			}
 			rt.state.NotifyCleanerUiRealPair(params->next.resetHistory != 0u, nowMs);
 		}
@@ -1037,6 +1038,7 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 		hudInputs.cleanerUiUsable = optStatus.cleanerUiUsable;
 		hudInputs.cleanerUiReason = !optStatus.cleanerUiReason.empty() ? optStatus.cleanerUiReason.c_str() : "unavailable";
 		hudInputs.tier4AutoEnabled = tier4AutoOpt;
+		hudInputs.cleanerUiFirst = tier4AutoOpt;
 		hudInputs.cleanerUiFrozen = cleanerUiFrozen;
 		rt.lastDecision = rt.state.Evaluate(hudInputs);
 
@@ -1539,6 +1541,7 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 			rt.cleanerUiRealPair = OpticalD3d12Policy::NextHudPair(rt.cleanerUiRealPair, true);
 		outCtx.runCleanerUi = hudOn && rt.lastDecision.runCleanerUi;
 		outCtx.runCleanerUiProbe = hudOn && rt.lastDecision.runCleanerUiProbe;
+		xefg_optical_d3d12::SetCleanerUiNeedsComposition(hudOn && rt.lastDecision.wantsCleanerUi);
 		if (outCtx.runCleanerUi)
 			outCtx.cleanerUiFramesBefore = xefg_optical_d3d12::GetStatus().cleanerUiFrames;
 		outCtx.cleanerUiLayer = Plugin::options.cleanerUiLayer.load(std::memory_order_relaxed);
@@ -1589,9 +1592,7 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 		Plugin::options.path.load(std::memory_order_relaxed) == Plugin::Path::XmxPort,
 		MfgKernels::ProgramsDirectory().wstring().c_str(),
 		Plugin::options.rewrittenWarpAll.load(std::memory_order_relaxed));
-	const bool hostWantCleanerUiInit =
-		(Plugin::options.hudTierMode.load(std::memory_order_relaxed) == static_cast<int>(HudTier::Mode::Tier4CleanerUi)) ||
-		Plugin::options.hudTier4Auto.load(std::memory_order_relaxed);
+	const bool hostWantCleanerUiInit = Plugin::CleanerUiMayRun();
 	xefg_optical_d3d12::Configure(
 		Plugin::options.opticalComposeD3d12.load(std::memory_order_relaxed),
 		/*isVulkanRoute=*/false,

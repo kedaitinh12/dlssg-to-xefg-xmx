@@ -2,6 +2,8 @@
 // is in OptiScaler's custom\<name>\dlssg, without OptiScaler the defaults are used
 #pragma once
 
+#include "HudTierPolicy.h"
+
 #include <atomic>
 #include <cstdint>
 
@@ -108,8 +110,8 @@ namespace Plugin
 		std::atomic<int32_t> uiAlphaMode = 0;
 		// Adaptive HUD Protection mode: 0 = Auto, 1 = Tier 1 Native, 2 = Tier 2 Diff, 3 = Tier 3 Hybrid, 4 = Tier 4 Cleaner UI (Experimental), 5 = Off
 		std::atomic<int32_t> hudTierMode = 0;
-		// Allow Auto mode to escalate from Tier 3 to Tier 4 Cleaner UI (HudTier4Auto, default false)
-		std::atomic_bool hudTier4Auto = false;
+		// Auto has Tier 4 Cleaner UI where it would have Tier 3 without a picture without the interface (HudTier4Auto, default true)
+		std::atomic_bool hudTier4Auto = true;
 		// Cleaner UI F2 layer separation toggle (CleanerUiLayer, default true; env XEFG_CLEANER_UI_LAYER)
 		std::atomic_bool cleanerUiLayer = true;
 		// Tier 4 Tone-Map Matcher mode: 0 = Auto (1D LUT -> 3D Bilateral Grid), 1 = 1D LUT only, 2 = 3D Bilateral Grid
@@ -171,6 +173,14 @@ namespace Plugin
 	};
 
 	inline Options options;
+
+	// Cleaner UI may run with what is chosen now. It goes in the composition with the warp's colors, which is then on for it, whatever
+	// that one's own option says
+	inline bool CleanerUiMayRun() noexcept
+	{
+		return HudTier::CleanerUiMayRun(options.hudTierMode.load(std::memory_order_relaxed), options.hudlessUi.load(std::memory_order_relaxed),
+			options.hudTier4Auto.load(std::memory_order_relaxed));
+	}
 
 	enum class ActiveApi : int32_t
 	{

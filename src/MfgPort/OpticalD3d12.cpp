@@ -83,6 +83,7 @@ namespace
 	std::atomic<bool> gForceDisableSharpForMeasure{false};
 	std::atomic<bool> gCleanerUiMeasureSuspended{false};
 	std::atomic<bool> gForceDisableCleanerUiForMeasure{false};
+	std::atomic<bool> gCleanerUiNeedsIt{false};
 	std::atomic<bool> gComposeWave32MeasureSuspended{false};
 	thread_local bool gInternalPsoCreate = false;
 	thread_local bool gInternalBarrier = false;
@@ -174,7 +175,9 @@ namespace
 		bool iniEnabled = false;
 		bool iniColumnSplat = false;
 		bool iniSharpMotion = false;
-		bool iniCleanerUiRequested = false;
+		bool iniCleanerUiRequested = false; // it may run: the composition is on for it if it isn't by its own option
+		bool cleanerUiAsked = false;        // it's wanted now: its pipelines are needed
+		bool onlyForCleanerUi = false;      // the composition isn't on for anything else
 		bool iniCleanerUiLayer = true;
 		bool iniComposeWave32 = false;
 		bool isVulkanRoute = false;
@@ -326,6 +329,7 @@ namespace
 		bool lastComposeKnown = false;
 		bool lastComposeUseQuads = true;
 		uint64_t lastOpticalCommitExec = 0;
+		uint64_t lastCleanerUiCommitExec = 0;
 
 		ComPtr<ID3D12Resource> uploadRing;
 		uint8_t* uploadPtr = nullptr;
@@ -360,6 +364,7 @@ namespace
 		bool loggedSharpNotQuads = false;
 		std::string sharpLastReason = "none";
 		bool latchedSuspend = false;
+		bool latchedNotNeeded = false; // and why: onlyForCleanerUi, and it isn't
 		bool latchedColSuspend = false;
 		bool latchedSharpSuspend = false;
 		bool latchedForceDisableSharp = false;
@@ -437,7 +442,12 @@ namespace
 	bool Requested() noexcept
 	{
 		const int env = ReadEnvSwitch(L"XEFG_OPTICAL_COMPOSE_D3D12");
-		return env >= 0 ? env == 1 : gRt.iniEnabled;
+		return env >= 0 ? env == 1 : gRt.iniEnabled || gRt.iniCleanerUiRequested;
+	}
+
+	bool RequestedByOption() noexcept
+	{
+		return ReadEnvSwitch(L"XEFG_OPTICAL_COMPOSE_D3D12") == 1 || gRt.iniEnabled;
 	}
 
 	bool RequestedColumnSplat() noexcept
@@ -1213,7 +1223,7 @@ namespace
 			gRt.psosCompiling.store(false, std::memory_order_release);
 			if (launchColSharpWorker)
 				gRt.colSharpCompiling.store(true, std::memory_order_release);
-			if (ok && gRt.iniCleanerUiRequested)
+			if (ok && gRt.cleanerUiAsked)
 				StartTier4PsosLocked();
 		}
 
@@ -1518,6 +1528,8 @@ Status GetStatus() noexcept
 
 	s.warpProgram = gRt.seenWarpProgram;
 	s.stockWarpReason = gRt.seenWarpReason;
+	s.onlyForCleanerUi = gRt.enabled && gRt.onlyForCleanerUi;
+	s.heldBack = s.onlyForCleanerUi && gRt.latchedNotNeeded;
 
 	// ColumnSplat status (usable is independent of M1 suspend flag per Spec §7.1)
 	const bool colReady = gRt.colSplatPsosReady.load(std::memory_order_acquire);
@@ -1591,7 +1603,7 @@ Status GetStatus() noexcept
 	cIn.crashLatched = gRt.cleanerUiLatchedOff;
 	cIn.f1ProgramsValid = gRt.blobs.tier4F1Valid && !t4Failed && (t4F1Ready || t4Compiling || !gRt.cleanerUiPsoLaunchRequested);
 	cIn.f2ProgramsValid = gRt.blobs.tier4F2Valid && t4F2Ready;
-	cIn.compiling = t4Compiling || (gRt.enabled && !t4F1Ready && !t4Failed && gRt.blobs.tier4F1Valid && gRt.iniCleanerUiRequested);
+	cIn.compiling = t4Compiling || (gRt.enabled && !t4F1Ready && !t4Failed && gRt.blobs.tier4F1Valid && gRt.cleanerUiAsked);
 	cIn.measureSuspended = gCleanerUiMeasureSuspended.load(std::memory_order_acquire);
 	cIn.forceDisableForMeasure = gForceDisableCleanerUiForMeasure.load(std::memory_order_acquire);
 	cIn.layerRequested = gRt.iniCleanerUiLayer;
@@ -1700,6 +1712,11 @@ void SetForceDisableCleanerUiForMeasure(bool forceDisable) noexcept
 	gForceDisableCleanerUiForMeasure.store(forceDisable, std::memory_order_release);
 }
 
+void SetCleanerUiNeedsComposition(bool needs) noexcept
+{
+	gCleanerUiNeedsIt.store(needs, std::memory_order_release);
+}
+
 void SetComposeWave32MeasureSuspended(bool suspended) noexcept
 {
 	gComposeWave32MeasureSuspended.store(suspended, std::memory_order_release);
@@ -1709,7 +1726,7 @@ void EnsureCleanerUiPsosStarted() noexcept
 {
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 	std::lock_guard lock(gRt.mutex);
-	gRt.iniCleanerUiRequested = true;
+	gRt.cleanerUiAsked = true;
 	if (gRt.enabled && gRt.psosReady.load(std::memory_order_acquire))
 		StartTier4PsosLocked();
 #endif
@@ -1805,7 +1822,7 @@ void InitForDevice(ID3D12Device* device) noexcept
 
 	OpticalD3d12Policy::OpticalD3d12GateInputs in{};
 	in.envOverride = ReadEnvSwitch(L"XEFG_OPTICAL_COMPOSE_D3D12");
-	in.iniEnabled = gRt.iniEnabled;
+	in.iniEnabled = gRt.iniEnabled || gRt.iniCleanerUiRequested;
 	in.isVulkanRoute = gRt.isVulkanRoute;
 	in.shaderModel = highestSm;
 	in.waveLaneMin = waveMin;
@@ -1867,6 +1884,7 @@ void InitForDevice(ID3D12Device* device) noexcept
 			gRt.sharpMotionGateReason = gRt.blobs.colSharpVerified ? "waiting" : "on_unverified";
 		}
 	}
+	gRt.onlyForCleanerUi = gRt.enabled && !RequestedByOption() && !gRt.columnSplatEnabled && !gRt.sharpMotionEnabled;
 
 	if (RequestedComposeWave32())
 	{
@@ -2086,7 +2104,9 @@ void BeginExecute(
 	// Spec §7.1: M1 suspend flags are read at Begin on real-frame boundaries only.
 	if (frameIndex <= 1u)
 	{
-		gRt.latchedSuspend = gMeasureSuspended.load(std::memory_order_acquire);
+		// On for Cleaner UI alone, XeFG's own passes stay as they are where that one has nothing to do
+		gRt.latchedNotNeeded = gRt.onlyForCleanerUi && !gCleanerUiNeedsIt.load(std::memory_order_acquire);
+		gRt.latchedSuspend = gMeasureSuspended.load(std::memory_order_acquire) || gRt.latchedNotNeeded;
 		gRt.latchedColSuspend = gColumnSplatMeasureSuspended.load(std::memory_order_acquire);
 		gRt.latchedSharpSuspend = gSharpMotionMeasureSuspended.load(std::memory_order_acquire);
 		gRt.latchedForceDisableSharp = gForceDisableSharpForMeasure.load(std::memory_order_acquire);
@@ -2160,6 +2180,17 @@ void EndExecute(ID3D12GraphicsCommandList* /*list*/, bool /*succeeded*/, uint64_
 	    gRt.cleanerUiCommits >= OpticalD3d12Policy::kOpticalD3d12CrashLatchClearCommits)
 	{
 		ClearCleanerUiLatchLocked(/*markCleared=*/true);
+	}
+	if (OpticalD3d12Policy::CrashLatchIdle(gRt.latchArmed, gRt.latchCleared,
+	    gRt.psosCompiling.load(std::memory_order_acquire) || gRt.colSharpCompiling.load(std::memory_order_acquire),
+	    gRt.sm.CommittedCount(), gRt.execSeq, gRt.lastOpticalCommitExec))
+	{
+		ClearCrashLatchLocked(/*markCleared=*/false, /*keepRetry=*/true);
+	}
+	if (OpticalD3d12Policy::CrashLatchIdle(gRt.cleanerUiLatchArmed, gRt.cleanerUiLatchCleared, gRt.tier4Compiling.load(std::memory_order_acquire),
+	    gRt.cleanerUiCommits, gRt.execSeq, gRt.lastCleanerUiCommitExec))
+	{
+		ClearCleanerUiLatchLocked(/*markCleared=*/false, /*keepRetry=*/true);
 	}
 
 	if (gRt.enabled && gRt.sm.WarpCount() >= gRt.lastStatsWarp + OpticalD3d12Policy::kOpticalD3d12StatsInterval)
@@ -3245,6 +3276,7 @@ bool OnDispatch(
 				gRt.armedHudRbCommitted = true;
 			if (useHudCompose)
 			{
+				gRt.lastCleanerUiCommitExec = gRt.execSeq;
 				if (gRt.cleanerUiCommits++ == 0u)
 					EmitLog("cleaner_ui", std::string(R"({"state":"active","reason":"first_commit","layer":)") + (gRt.armedHudUseLayer ? "true})" : "false})"));
 				if (gRt.armedHudUseLayer)
