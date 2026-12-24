@@ -56,6 +56,7 @@
     <None Include="$(MSBuildThisFileDirectory)shaders\Show.hlsl" />
     <None Include="$(MSBuildThisFileDirectory)shaders\Mako.hlsli" />
     <None Include="$(MSBuildThisFileDirectory)shaders\WarpTurn.hlsli" />
+    <None Include="$(MSBuildThisFileDirectory)shaders\WarpPicture.hlsli" />
     <ClCompile Include="$(MSBuildThisFileDirectory)Host.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)HostExport.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)Warp.cpp" />

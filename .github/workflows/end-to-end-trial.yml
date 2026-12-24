@@ -88,11 +88,17 @@ jobs:
             Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
             Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 100
           }
-          foreach ($n in 1, 3) {
-            Write-Host "=== XeFG's swap chain, $n generated"
-            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -swapchain -trace -frames $n
-            Write-Host ("exit code 0x{0:x8}" -f $LASTEXITCODE)
-            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 60
+          New-Item -ItemType Directory -Force e2e\standalone | Out-Null
+          Copy-Item (Get-ChildItem package -Recurse -Filter XeMFG-Host.exe | Select-Object -First 1).FullName e2e\standalone
+          $small = "-look", "-size", "384x216"
+          foreach ($r in @("off", @()), @("on", @("-set", "HostFrameWarp=1")), @("on, without the interface", @("-set", "HostFrameWarp=1", "-hudless")), @("on, with the camera", @("-set", "HostFrameWarp=1", "-camera", "-bits", "8"))) {
+            Write-Host "=== Frame Warp $($r[0])"
             Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            $arguments = $small + $r[1]
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -debug @arguments
+            if ($LASTEXITCODE -ne 0) { $failed += $r[0] }
+            Write-Host ("exit code 0x{0:x8}, {1} s" -f $LASTEXITCODE, [int]$clock.Elapsed.TotalSeconds)
+            Get-Content e2e\*.log | Where-Object { $_ -match "frame_warp|xefg_host|host_pacing|error|warn" } | Select-Object -Last 40
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
