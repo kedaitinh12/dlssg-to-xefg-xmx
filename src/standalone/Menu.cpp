@@ -257,6 +257,10 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 	}
 	if (s.targetFps != 0u && news.evenSteps)
 		ImGui::TextDisabled("Not possible here: %s. The multiplier is picked by itself instead", news.evenSteps);
+	int least = static_cast<int>(s.leastFps);
+	if (ImGui::SliderInt("No frames under", &least, 0, 30, least == 0 ? "never" : "%d pictures a second", ImGuiSliderFlags_AlwaysClamp))
+		s.leastFps = static_cast<uint32_t>(least);
+	Tip("A game that shows so few pictures moves too far from one to the next for a frame between them. It is shown as it is then.");
 	ImGui::Checkbox("Leave out repeated pictures", &s.skipRepeats);
 	Tip("Some games show every picture twice, for example when they are held to 30. Frames between two pictures that are the same stand still, and the\n"
 		"next ones jump. This finds such pictures and makes the frames between those that differ.");

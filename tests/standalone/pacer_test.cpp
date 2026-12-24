@@ -327,6 +327,9 @@ int main(int argc, char**)
 		CHECK(changes == 0);
 		CHECK(c.Is(80.0) && c.Is(80.0) && c.Is(80.0) && !c.Is(80.0) && !c.Is(80.0));
 		CHECK(!c.Is(0.0));
+		// Another limit, and none
+		Crawl d;
+		CHECK(d.Is(35.0, 30u) && d.Is(35.0, 30u) && d.Is(32.0, 30u) && !d.Is(35.0, 0u) && !d.Is(500.0, 0u));
 	}
 
 	// Pictures that take short and long in turn. own: ms the game needs for them. shared: what the short one is held back is taken off the long

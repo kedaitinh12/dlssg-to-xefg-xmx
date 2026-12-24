@@ -70,6 +70,8 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   are shown at, so they stay even while the game's rate goes up and down. Up to five are made for a picture. Compared with a multiple it costs
   a little more delay, and fewer of the frames are the game's own. An older `libxess_fg.dll` can't do it; the number of frames is
   automatic then, and the menu says so.
+- `LeastFps=10` (in the menu: **No frames under**) is the number of pictures a second under which the game is shown without frames between its
+  pictures, because too much has moved from one to the next. `0` makes them always.
 - `SkipRepeats=1` leaves out pictures that the game shows more than once, as many do that are held to 30: the frames go between those that
   differ. Every picture is compared with the one before it until it's clear that the game has none.
 - `MendEdges=1` (in the menu: **Fill in the frames' edges**) is for the strips along the edges of the picture. What comes into the view there while
@@ -148,7 +150,7 @@ of every frame.
 
 ## Known limits
 
-- Under ten pictures a second nothing is made between them: too much has moved by then. The game's own pictures are shown as they come.
+- Under ten pictures a second (`LeastFps`) nothing is made between them: too much has moved by then. The game's own pictures are shown as they come.
 - The interface is part of the picture, so it is interpolated with it.
 - Without the game's own depth and motion vectors (`SceneData`), thin and fast things are where artefacts show.
 - It adds latency: about half a frame of the game and the time to make the frames, at a rate of its own (`TargetFps`) up to a whole frame of

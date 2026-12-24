@@ -1266,7 +1266,7 @@ int main(int argc, char** argv)
 	const std::string api = argc > 1 ? argv[1] : "d3d11";
 	const double seconds = argc > 2 ? std::atof(argv[2]) : 6.0;
 	if (api == "d3d11" && sizeof(void*) == 8u)
-		gFailed += Another(L"d3d11twice", seconds) + Another(L"d3d11steady", seconds) + Another(L"outside", seconds);
+		gFailed += Another(L"d3d11twice", seconds) + Another(L"d3d11steady", seconds) + Another(L"d3d11slow", seconds) + Another(L"outside", seconds);
 	if (api == "d3d11scene" && sizeof(void*) == 8u)
 		gFailed += Another(L"d3d11taa", seconds);
 	if (api == "d3d12" && sizeof(void*) == 8u)
@@ -1288,7 +1288,7 @@ int main(int argc, char** argv)
 			Sleep(100);
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", L"1");
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", record.c_str());
-	const bool taa = api == "d3d11taa", scene = api == "d3d11scene" || api == "d3d12scene", looking = api == "d3d11look", twice = api == "d3d11twice", steady = api == "d3d11steady",
+	const bool taa = api == "d3d11taa", scene = api == "d3d11scene" || api == "d3d12scene", looking = api == "d3d11look", twice = api == "d3d11twice", steady = api == "d3d11steady", slowly = api == "d3d11slow",
 		waits = api == "d3d12ahead";
 	// The scene feed only believes motion vectors after comparing 2000 places of a picture, one in 8 x 8 pixels
 	const UINT startWidth = scene ? 800u : taa ? 576u : 320u, startHeight = scene ? 450u : taa ? 324u : 200u;
@@ -1297,6 +1297,8 @@ int main(int argc, char** argv)
 	set(L"SceneData", scene || taa ? L"1" : L"0");
 	set(L"FrameWarp", looking ? L"1" : L"0");
 	set(L"TargetFps", std::to_wstring(steady ? kSteadyFps : 0));
+	// This game is slow itself on a software renderer, under ten pictures a second, and has its frames all the same but where that is what is tested
+	set(L"LeastFps", slowly ? L"60" : L"0");
 	set(L"SuperResolution", taa ? L"1" : L"0");
 	setFeed(L"GameTaa", taa ? L"0" : L"1");
 	setFeed(L"DlssMode", taa ? L"dlaa" : L"quality");
@@ -1383,7 +1385,7 @@ int main(int argc, char** argv)
 		twelve = g.get();
 		game = std::move(g);
 	}
-	else if (api == "d3d11" || twice || steady || outside)
+	else if (api == "d3d11" || twice || steady || slowly || outside)
 		game = std::make_unique<Game11>();
 	else if (api == "d3d11scene")
 		game = std::make_unique<SceneGame11>();
@@ -1673,7 +1675,13 @@ int main(int argc, char** argv)
 	}
 	else if (steady)
 		SteadyChecks(all);
-	if (twice || steady)
+	if (slowly)
+	{
+		const auto between = std::count_if(all.begin(), all.end(), [](const Shown& s) { return s.frame < s.frames; });
+		Check("a slow game is shown without frames between its pictures", between == 0 && static_cast<int>(all.size()) * 10 > pictures * 8, std::to_string(between) + " frames, " +
+			std::to_string(all.size()) + " of " + std::to_string(pictures) + " pictures");
+	}
+	if (twice || steady || slowly)
 		return finish();
 	const auto generated = static_cast<int>(std::count_if(all.begin(), all.end(), [](const Shown& s) { return s.frame < s.frames; }));
 	Check("nearly every picture has a generated frame before it", generated * 5 > pictures * 4, std::to_string(generated) + " of " + std::to_string(all.size()) + " frames, " +

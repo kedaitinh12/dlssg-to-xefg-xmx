@@ -133,6 +133,7 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	};
 	s.multiplier = static_cast<uint32_t>((std::max)(number(L"Multiplier", static_cast<int>(s.multiplier)), 0));
 	s.targetFps = static_cast<uint32_t>((std::max)(number(L"TargetFps", static_cast<int>(s.targetFps)), 0));
+	s.leastFps = static_cast<uint32_t>((std::max)(number(L"LeastFps", static_cast<int>(s.leastFps)), 0));
 	s.skipRepeats = number(L"SkipRepeats", s.skipRepeats) != 0;
 	s.notices = number(L"Notices", s.notices) != 0;
 	s.limitToDisplay = number(L"LimitToDisplay", s.limitToDisplay) != 0;
@@ -174,7 +175,7 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 		_itow_s(value, text, 10);
 		return WritePrivateProfileStringW(L"Standalone", key, text, ini) != FALSE;
 	};
-	return number(L"Measurements", s.measure) && number(L"Multiplier", off ? 1 : static_cast<int>(s.multiplier)) && number(L"TargetFps", static_cast<int>(s.targetFps)) &&
+	return number(L"Measurements", s.measure) && number(L"Multiplier", off ? 1 : static_cast<int>(s.multiplier)) && number(L"TargetFps", static_cast<int>(s.targetFps)) && number(L"LeastFps", static_cast<int>(s.leastFps)) &&
 		number(L"SkipRepeats", s.skipRepeats) && number(L"Notices", s.notices) && number(L"LimitToDisplay", s.limitToDisplay) &&
 		number(L"EvenPictures", s.evenPictures) && number(L"MendEdges", s.mendEdges) &&
 		number(L"LowLatency", s.lowLatency) && number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) &&
@@ -1133,7 +1134,7 @@ private:
 				Remember(g);
 		}
 
-		const bool late = !still && hitch.Is(sinceLast), slow = !still && crawl.Is(sinceLast), alone = still || late || slow;
+		const bool late = !still && hitch.Is(sinceLast), slow = !still && crawl.Is(sinceLast, now.leastFps), alone = still || late || slow;
 		if (late)
 			hitches.fetch_add(1u, std::memory_order_relaxed);
 		const double usual = !still && skipped <= repeats.Times() ? sinceLast : 0.0; // not one in which the game stood still

@@ -367,23 +367,24 @@ private:
 	uint32_t inARow = 0u;
 };
 
-// Under ten pictures a second nothing is made between them. What moved is somewhere else entirely by then, and a frame would show it for longer
+// Under so many pictures a second, ten if nothing else is asked for, nothing is made between them. What moved is somewhere else entirely by then, and a frame would show it for longer
 // than the eye needs to see that it's wrong. A single long picture is no slow game: the next ones have their frames again at once
 class Crawl
 {
 public:
-	// True: nothing between this picture and the one before it
-	bool Is(double intervalMs) noexcept
+	// True: nothing between this picture and the one before it. least: pictures a second, 0 for never
+	bool Is(double intervalMs, uint32_t least = 10u) noexcept
 	{
-		if (!(intervalMs > 0.0))
+		if (!(intervalMs > 0.0) || least == 0u)
 			return false;
-		if (intervalMs > kSlowMs)
+		const double most = 1000.0 / least;
+		if (intervalMs > most)
 		{
 			slow += slow < kSlowInARow ? 1u : 0u;
 			quick = 0u;
 			return true;
 		}
-		quick = intervalMs < kQuickMs ? quick + 1u : 0u; // about ten a second isn't to and fro
+		quick = intervalMs < 0.9 * most ? quick + 1u : 0u; // about as many as that isn't to and fro
 		if (slow >= kSlowInARow && quick < kQuickInARow)
 			return true;
 		slow = 0u;
@@ -392,7 +393,6 @@ public:
 	void Reset() noexcept { *this = {}; }
 
 private:
-	static constexpr double kSlowMs = 100.0, kQuickMs = 90.0;
 	static constexpr uint32_t kSlowInARow = 2u, kQuickInARow = 4u;
 	uint32_t slow = 0u, quick = 0u;
 };
