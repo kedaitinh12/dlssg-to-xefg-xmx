@@ -423,7 +423,8 @@ int main(int argc, char** argv)
 	bool full = false, eight = false, normal = false, hudless = false, listen = false, gpuBased = false, menu = false;
 	uint32_t frames = 1u, settle = 12u;
 	double atMostLevels = -1.0, atMostPercent = 0.0, better = -1.0;
-	gPlugin.settings = { { "overlap", "0" }, { "vulkanhooks", "false" }, { "xefghostmode", "1" } }; // as the standalone: there's no swap chain here
+	// As the standalone: there's no swap chain here. The version says that HudTierMode has the meaning of today's menu
+	gPlugin.settings = { { "overlap", "0" }, { "vulkanhooks", "false" }, { "xefghostmode", "1" }, { "hudtiermodeversion", "2" } };
 	for (int i = 1; i < argc; ++i)
 	{
 		const std::string a = argv[i];
@@ -566,6 +567,9 @@ int main(int argc, char** argv)
 	constexpr uint32_t kBefore = 6u, kPairs = 8u;
 	std::vector<uint32_t> all;
 	double away[3]{}, count[3]{}; // everywhere, near the interface, around the disc
+	// How far the frame is from the scene's other moments, by some of its pixels: the nearest one says which moment it shows
+	constexpr int kMoments = 25;
+	std::vector<std::array<double, kMoments>> moments(frames);
 	for (uint32_t k = 0; k <= kBefore + kPairs; ++k)
 	{
 		show(k, k == 0u);
@@ -576,6 +580,16 @@ int main(int argc, char** argv)
 			const auto got = gpu.Read(outputs[i].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			const auto real = Picture(scene, t, eight, true);
 			all.insert(all.end(), got.begin(), got.end());
+			for (int m = 0; m < kMoments; ++m)
+				for (int y = 3; y < scene.H; y += 11)
+					for (int x = 5; x < scene.W; x += 13)
+					{
+						float c[3], ignored[3];
+						if (scene.Interface(x, y, ignored) > 0.0f) continue;
+						scene.Color(x + 0.5, y + 0.5, t + (m - kMoments / 2) / 8.0, c);
+						const uint32_t there = Pack(c, eight);
+						for (int j = 0; j < 3; ++j) moments[i][m] += std::abs(Level(got[size_t(y) * W + x], j, eight) - Level(there, j, eight));
+					}
 			for (int y = 0; y < scene.H; ++y)
 				for (int x = 0; x < scene.W; ++x)
 				{
@@ -595,6 +609,14 @@ int main(int argc, char** argv)
 	for (int i = 0; i < 3; ++i) away[i] /= (std::max)(count[i], 1.0);
 	bool ok = failures == 0u;
 	std::printf("from the real picture: %.2f of 1023 everywhere, %.2f near the interface, %.2f around the disc (%u game frames to settle)\n", away[0], away[1], away[2], shown);
+
+	for (uint32_t i = 0; i < frames; ++i)
+	{
+		const int nearest = static_cast<int>(std::min_element(moments[i].begin(), moments[i].end()) - moments[i].begin()) - kMoments / 2;
+		if (nearest == 0) continue;
+		std::printf("FAIL: frame %u of %u shows the scene %+.3f of a game frame from its time\n", i + 1u, frames, nearest / 8.0);
+		ok = false;
+	}
 
 	if (!save.empty())
 	{
