@@ -23,6 +23,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -641,6 +642,63 @@ OPTICAL_SHADERS: list[dict] = [
 ]
 
 COLUMN_SPLAT_NAMES = {"DeltaSplatInverted", "DeltaSplatStandard", "DeltaMotionMapColumns"}
+
+# Sharper motion and Cleaner UI on Vulkan: Delta-FG build 78's compositions by quads and Cleaner UI's passes, from its own sources in
+# build78/. Only their binding numbers change: its images to write to and its sampler go where XeFG's programs have theirs.
+SHARP_HUD_SOURCE_COMMIT = "396e8fd"
+
+
+def _sharp_hud(name: str, source: str, array: str, bindings: list[int], defines: list[str] = [], local_size: str = "8x8x1") -> dict:
+    return {
+        "name": name,
+        "spv_file": f"{name}.spv",
+        "source": f"build78/{source}.comp",
+        "source_commit": SHARP_HUD_SOURCE_COMMIT,
+        "defines": defines,
+        "push_constant_bytes": 192,
+        "local_size": local_size,
+        "binding_remap": {b: {14: 64, 16: 80, 33: 97, 19: 192}.get(b, b) for b in bindings},
+        "header": f"{source}Spv.h",  # where Delta-FG has it compiled, and the array's name
+        "array": array,
+    }
+
+
+_QUADS = [0, 5, 6, 7, 11, 12, 14, 17, 19, 20, 21, 27, 28, 29, 31]
+_SHARP = _QUADS + [18]
+SHARP_HUD_SHADERS: list[dict] = [
+    _sharp_hud("DeltaSharpQuads", "DeltaSharpQuads", "SharpComposition", _SHARP),
+    _sharp_hud("DeltaSharpColumns", "DeltaSharpQuads", "SharpColumns", _SHARP, ["COLUMNS"]),
+    _sharp_hud("DeltaSharpQuadsHudless", "DeltaSharpQuads", "SharpHudless", _SHARP + [8, 10], ["HUDLESS"]),
+    _sharp_hud("DeltaSharpColumnsHudless", "DeltaSharpQuads", "SharpColumnsHudless", _SHARP + [8, 10], ["COLUMNS", "HUDLESS"]),
+    _sharp_hud("DeltaSharpQuadsList", "DeltaSharpQuads", "SharpCompositionList", _SHARP + [32], ["LIST=PlainTiles"]),
+    _sharp_hud("DeltaSharpColumnsList", "DeltaSharpQuads", "SharpColumnsList", _SHARP + [32], ["COLUMNS", "LIST=PlainTiles"]),
+    _sharp_hud("DeltaSharpQuadsHud", "DeltaSharpQuads", "SharpCompositionHud", _SHARP + [13, 32], ["HUD", "LIST=MaskTiles"]),
+    _sharp_hud("DeltaSharpColumnsHud", "DeltaSharpQuads", "SharpColumnsHud", _SHARP + [13, 32], ["COLUMNS", "HUD", "LIST=MaskTiles"]),
+    _sharp_hud("DeltaQuadsList", "DeltaCompositionQuads", "QuadCompositionList", _QUADS + [32], ["LIST=PlainTiles"]),
+    _sharp_hud("DeltaQuadsHud", "DeltaCompositionQuads", "QuadCompositionHud", _QUADS + [13, 32], ["HUD", "LIST=MaskTiles"]),
+    _sharp_hud("DeltaQuadsLayer", "DeltaCompositionQuads", "QuadCompositionLayer", _QUADS + [2, 3, 4, 13, 32], ["HUD", "LAYER", "LIST=LayerTiles"]),
+    _sharp_hud("DeltaHudMask", "DeltaHud", "HudMaskSmall", [8, 13, 14, 16, 19, 20, 21, 29, 32], ["SMALL"]),
+    _sharp_hud("DeltaHudGrow", "DeltaHudGrow", "HudGrow", [8, 11, 13, 14, 15, 19, 32]),
+    _sharp_hud("DeltaHudNear", "DeltaHudNear", "HudNear", [11, 13, 16, 32]),
+    _sharp_hud("DeltaHudLayer", "DeltaHudLayer", "HudLayer", [8, 11, 13, 14, 15, 16, 19, 20, 21, 29, 32, 33], local_size="16x16x1"),
+    _sharp_hud("DeltaHudTiles", "DeltaHudTiles", "HudTiles", [11, 15, 17, 19, 27, 32]),
+]
+OPTICAL_SHADERS += SHARP_HUD_SHADERS
+
+
+def sharp_hud_from_header(src_dir: Path, spec: dict) -> tuple[bytes, int]:
+    """A shader as Delta-FG's own headers (xefg/src) have it compiled, by the same commands as compile_optical_spv."""
+    text = (src_dir / spec["header"]).read_text(encoding="ascii")
+    match = re.search(rf"uint32_t {spec['array']}\[\] = \{{(.*?)\}};", text, re.S)
+    if not match:
+        raise ValueError(f"{spec['header']} has no {spec['array']}")
+    words = [int(word, 16) for word in re.findall(r"0x[0-9a-f]+", match[1])]
+    fma_count, i = 0, 5
+    while i < len(words):
+        fma_count += words[i] & 0xFFFF == OP_EXT_INST and words[i + 4] == GLSL_STD_450_FMA
+        i += words[i] >> 16
+    words = remap_bindings_table(words, spec["binding_remap"])
+    return struct.pack(f"<{len(words)}I", *words), fma_count
 
 
 def remap_bindings_table(words: list[int], table: dict[int, int]) -> list[int]:
@@ -1703,7 +1761,9 @@ def main() -> int:
     parser.add_argument("--check", action="store_true", help="Verify existing artifacts against manifest.json")
     parser.add_argument("--build-dxil", action="store_true", help="Rebuild DeltaWarp4d0dee8a.dxil using --dxc")
     parser.add_argument("--build-columns", action="store_true", help="Build only the 3 ColumnSplat SPIR-V shaders without rebuilding existing W1c SPVs")
-    parser.add_argument("--build-optical", action="store_true", help="Rebuild all 8 W1c optical SPIR-V shaders")
+    parser.add_argument("--build-optical", action="store_true", help="Rebuild all optical SPIR-V shaders")
+    parser.add_argument("--sharp-hud-from", type=Path, default=None, metavar="XEFG_SRC",
+                        help="Take Sharper motion's and Cleaner UI's SPIR-V shaders from the headers of a Delta-FG checkout (its xefg/src)")
     for kind, d3d12_set in D3D12_SETS.items():
         flag, what = kind.replace("_", "-"), f"all {len(d3d12_set['specs'])} {d3d12_set['what']} DXIL files"
         parser.add_argument(f"--build-d3d12-{flag}", action="store_true", help=f"Compile {what} using --dxc")
@@ -1815,10 +1875,10 @@ def main() -> int:
         manifest_path.write_text(json.dumps(existing_manifest, indent=2) + "\n", encoding="utf-8")
         return verify_artifacts(delta_dir, orig_path=orig_path)
 
-    if args.build_optical:
-        opt_entries: dict[str, dict] = {}
-        for spec in OPTICAL_SHADERS:
-            data, fma_count = compile_optical_spv(delta_dir, spec)
+    if args.build_optical or args.sharp_hud_from is not None:
+        opt_entries: dict[str, dict] = {} if args.build_optical else dict(existing_manifest.get("optical_shaders", {}))
+        for spec in OPTICAL_SHADERS if args.build_optical else SHARP_HUD_SHADERS:
+            data, fma_count = compile_optical_spv(delta_dir, spec) if args.build_optical else sharp_hud_from_header(args.sharp_hud_from, spec)
             digest = sha256_hex(data)
             (delta_dir / spec["spv_file"]).write_bytes(data)
             opt_entries[spec["name"]] = {
@@ -1828,7 +1888,7 @@ def main() -> int:
                 "push_constant_bytes": spec["push_constant_bytes"],
                 "local_size": spec["local_size"],
                 "source": spec["source"],
-                "source_commit": OPTICAL_SOURCE_COMMIT,
+                "source_commit": spec.get("source_commit", OPTICAL_SOURCE_COMMIT),
                 "defines": spec["defines"],
                 "fma_no_contraction_count": fma_count,
                 "bindings": sorted(spec["binding_remap"].values()),

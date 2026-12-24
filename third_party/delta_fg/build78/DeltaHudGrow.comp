@@ -1,0 +1,68 @@
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+
+// "Cleaner UI": where there can be interface, for the layer (DeltaHudLayer.comp) and the composition that goes by it: what the mask has
+// and its surroundings, since the mask misses the faint borders. A thread per 4 x 4 pixels, once per pair of real frames
+layout(push_constant) uniform Params
+{
+    uvec4 unused[3], limit, unused2;
+    vec4 inverse, flowStep; uvec4 flowLast; vec4 size, cells, motionScale; ivec4 motionOrigin; // as DeltaHud.comp's
+} pc;
+layout(set = 0, binding = 8) uniform texture2D before; // the last pair's
+layout(set = 0, binding = 13) uniform texture2D mask;
+layout(set = 0, binding = 14, rg8) uniform writeonly image2D wide;
+layout(set = 0, binding = 15) uniform texture2D tiles;
+layout(set = 0, binding = 11) uniform texture2D ways; // DeltaHudLayer.comp's for the pair before
+layout(set = 0, binding = 19) uniform sampler bilinear;
+layout(set = 0, binding = 32) readonly buffer Lists { uint lists[]; };
+#include "DeltaHudLists.glsl"
+float most(vec4 v) { return max(max(v.x, v.y), max(v.z, v.w)); }
+float at(vec2 p) { return most(textureGather(sampler2D(mask, bilinear), p * pc.size.zw, 0)); }
+bool tile(vec2 t) { return any(lessThan(abs(textureGather(sampler2D(tiles, bilinear), t / vec2(textureSize(tiles, 0)), 0) - float(pc.flowLast.w & 255u) / 255.0), vec4(0.001))); }
+void main()
+{
+    const vec2 p = vec2(gl_GlobalInvocationID.xy) * 4.0 + 2.0;      // 4 x 4 pixels, 2 x 2 texels of the mask
+    float found = 0.0;
+    // Only where the mask has anything in the four tiles of this group or next to them. In the first and last ones of a row those are of
+    // the row before or after, which only costs time
+    uint any = 0u;
+    for (int i = 0; i < 16; i++)
+    {
+        const uint had = lists[stampAt(ivec2(gl_WorkGroupID.xy) * 2 + ivec2(i & 3, i >> 2) - 1)];
+        if ((had & 255u) == (pc.flowLast.w & 255u)) any |= had;
+    }
+    const uint own = lists[stampAt(ivec2(p) / 16)];
+    const bool some = (any & Seen) != 0u;
+    // What is known of the interface stays while what is behind doesn't move
+    const bool holds = !some && (any & Held) != 0u || (own & 255u) == (pc.flowLast.w & 255u) && (own & Held) != 0u;
+    [[branch]] if (some)
+    {
+        float near = 0.0, far = 0.0;
+        for (int i = 0; i < 4; i++)
+        {
+            const vec2 d = vec2((i & 1) * 2 - 1, (i & 2) - 1), side = i < 2 ? vec2(d.x * 7.0, 0.0) : vec2(0.0, d.x * 7.0);
+            near = max(near, at(p + d * 2.0)); far = max(far, max(at(p + d * 6.0), at(p + side)));
+        }
+        found = max(max(at(p) * 0.8, near * 0.7), far * 0.5);
+    }
+    // A large piece of interface, also where it can't be told: with more of it to at least three corners, 2 or 3 tiles away, and all sides
+    const vec2 t = p / 16.0;
+    int corners = 0;
+    for (int i = 0; i < 4; i++) corners += int(tile(t + vec2((i & 1) * 2 - 1, (i & 2) - 1) * 2.5));
+    [[branch]] if (corners >= 3)
+    {
+        const bool l = tile(t - vec2(1.5, 0.0)) || tile(t - vec2(3.5, 0.0)), r = tile(t + vec2(1.5, 0.0)) || tile(t + vec2(3.5, 0.0));
+        const bool u = tile(t - vec2(0.0, 1.5)) || tile(t - vec2(0.0, 3.5)), b = tile(t + vec2(0.0, 1.5)) || tile(t + vec2(0.0, 3.5));
+        if (l && r && u && b) found = 1.0;
+    }
+    // Little by little: something of the scene that looks still for a pair or two never gets to count
+    const vec2 was = pc.flowLast.w > 255u ? texelFetch(before, ivec2(gl_GlobalInvocationID.xy), 0).xy : vec2(0.0);
+    // y: around it, where a piece of it can appear or move to
+    float around = 0.0;
+    if (pc.flowLast.w > 255u) for (int i = 0; i < 4; i++) around = max(around, most(textureGather(sampler2D(ways, bilinear), (t + vec2((i & 1) * 2 - 1, (i & 2) - 1)) / vec2(textureSize(ways, 0)), 0)) > 0.5 ? 1.0 : 0.0);
+    const vec2 now = min(vec2(found, around), was + 0.2);
+    imageStore(wide, ivec2(gl_GlobalInvocationID.xy), vec4(holds ? max(now, was) : now, 0.0, 0.0));
+}

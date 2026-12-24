@@ -1,0 +1,213 @@
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_GOOGLE_include_directive : require
+
+// "Cleaner UI": the interface apart from the scene, for the newer real frame of a pair. A pixel is a times the scene behind it, plus rgb.
+// The mask (DeltaHud.comp) only tells where the interface is. That's enough for an opaque one, but a thin or translucent one keeps the
+// scene of a real frame in it, and leaves its copy where the generated frame reads through it. The scene behind is known: the motion
+// vectors tell where the other frame shows it clean.
+//
+// So each pair of frames gives a pixel one more scene and what is seen with it, and a and rgb are the line through all of them: a least
+// squares that goes on pair after pair, with the mean of the scenes and how much they vary. From the first one alone, as much of the
+// scene as there can be: with less, the generated frame would keep more of a real frame's than there is. A pixel that isn't told by what
+// was known of it is lost, by another interface or by vectors that are wrong, and isn't used until it's told again.
+//
+// A tile of 16 x 16 pixels, a group of the compositions, with enough pixels told, or a few of a small mark, is made by
+// DeltaCompositionQuads.comp with LAYER. A thread per pixel, once per pair of real frames, of the tiles that DeltaHudNear.comp lists
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(push_constant) uniform Params
+{
+    uvec4 unused[3], limit, unused2;
+    vec4 inverse, flowStep; uvec4 flowLast; vec4 size, cells, motionScale; ivec4 motionOrigin; // as DeltaHud.comp's
+} pc;
+layout(set = 0, binding = 8) uniform texture2D before;     // the layer of the older frame, from the last pair
+layout(set = 0, binding = 11) uniform texture2D ways;      // and its tiles, as way
+layout(set = 0, binding = 13) uniform texture2D wide;      // DeltaHudGrow.comp's
+layout(set = 0, binding = 14, rgba16f) uniform writeonly image2D layer;
+layout(set = 0, binding = 15) uniform texture2D mask;      // DeltaHud.comp's
+layout(set = 0, binding = 16, rg8) uniform writeonly image2D way; // x: whether the tile is used, y: above 0 if the layer has something in it
+layout(set = 0, binding = 19) uniform sampler bilinear;
+layout(set = 0, binding = 20) uniform texture2D frameA;
+layout(set = 0, binding = 21) uniform texture2D frameB;
+layout(set = 0, binding = 29) uniform texture2D motion;
+layout(set = 0, binding = 32) readonly buffer Lists { uint lists[]; };
+// Of the scenes that there have been behind each pixel, the mean, and the logarithm of their variance in the last byte. Only this one's
+layout(set = 0, binding = 33, r32ui) uniform uimage2D scenes;
+#include "DeltaHudLists.glsl"
+
+// Pixels told apart for a tile to be used, and for it to go on being: with a single number it comes and goes from pair to pair
+const uint Enough = 128u, Stays = 64u;
+// The same for the ones that hide the scene, for a tile that isn't by a large interface: an aiming mark has only those
+const uint Few = 12u, FewStay = 6u, Large = 3u; // Large: tiles with Enough around it
+// Of the layer's a. Under 0, but for Opaque, it's what is known of a pixel that isn't to be used
+const float Unknown = 0.98828125;           // may have interface. 1 is known not to, DeltaHud.glsl
+const float Opaque = -1.0 / 256.0;          // taken for it without knowing: the compositions go by the mask
+const float Free = 0.97;                    // over it, just the scene
+const float Glow = 0.95;                    // the most of the scene in a pixel that isn't
+// How many times the pixel has told the frames goes in the last bits of its a: it's less than what is seen
+const uint Most = 7u, Used = 3u, Less = 3u; // at most, from which on it's used, and what it loses when it's lost
+const float Slowest = 0.125;                // the least that a new scene counts, for an interface that changes
+const vec2 Light = vec2(1.0, 5.0) / 255.0;  // DeltaHud.comp's, as it's read between texels
+const float Noise = 2.5e-4;                 // variance of the scenes that doesn't tell anything
+float packed(float a, uint times) { return (floor(a * 256.0 + 0.5) * 8.0 + float(times)) / 2048.0; }
+
+shared uint some, good;                     // pixels: near any interface, and told apart, those that hide the scene also in the high half
+shared uint pieces[16];                     // of each 4 x 4: 1 for each pixel that is told apart, and 32 for each that is lost
+
+float most(vec3 v) { return max(max(v.x, v.y), v.z); }
+float least(vec3 v) { return min(min(v.x, v.y), v.z); }
+bool inside(vec2 p) { return all(greaterThan(p, vec2(0.5))) && all(lessThan(p * pc.size.zw, vec2(1.0) - 0.5 * pc.size.zw)); }
+// The scene of a frame there, without the interface, and how well it can be told
+vec4 scene(texture2D image, vec2 texel, vec2 p)
+{
+    if (!inside(p)) return vec4(0.0);
+    const vec4 over = textureLod(sampler2D(before, bilinear), p * pc.size.zw, 0.0);
+    // Not where there is interface that isn't known yet
+    if (over.w > Free && textureLod(sampler2D(mask, bilinear), p * pc.size.zw, 0.0).x > 0.3) return vec4(0.0);
+    return vec4(clamp((textureLod(sampler2D(image, bilinear), p * texel, 0.0).xyz - over.xyz) / max(over.w, 0.5), 0.0, 1.0), smoothstep(0.8, 0.97, over.w));
+}
+// From a pixel of the newer frame to where the older one has the same, in pixels
+vec2 moveAt(vec2 p)
+{
+    const ivec2 cell = clamp(ivec2(p * pc.size.zw * pc.cells.xy), ivec2(0), pc.motionOrigin.zw - 1);
+    return texelFetch(motion, pc.motionOrigin.xy + cell, 0).xy * pc.motionScale.xy * pc.cells.zw * (1.0 + pc.flowStep.w);
+}
+// The scene behind a pixel in one of the two frames, by where the other one shows it, and in w how well it can be told. shown: that frame's
+// pixel, a or b
+vec4 sceneBehind(vec2 p, vec3 a, vec3 b, out vec3 shown)
+{
+    shown = b;
+    const vec2 move = moveAt(p);
+    const float far = dot(move, move);
+    if (far <= 4.0) return vec4(0.0);
+    const vec4 newer = scene(frameA, pc.inverse.xy, p + move);
+    if (newer.w >= 0.5) return newer;
+    // Where the newer frame has what is behind it in the older one: the vectors of that place, not of this one, have to lead here
+    vec2 to = p - move;
+    for (int i = 0; i < 3; i++) to = p - moveAt(to);
+    const vec2 off = to + moveAt(to) - p;
+    if (dot(off, off) >= 4.0 * max(far * 1.0e-4, 1.0)) return vec4(0.0);
+    shown = a;
+    return scene(frameB, pc.inverse.zw, to);
+}
+// The most of the scene that there can be in a pixel
+float bound(vec3 seen, vec3 behind)
+{
+    const float slack = 0.01;
+    return clamp(least(min((seen + slack) / (behind + 0.001), (1.0 - seen + slack) / (1.001 - behind))), 0.0, 1.0);
+}
+// As the mask alone takes it
+vec4 asMasked(vec3 seen, float masked) { const float is = smoothstep(0.05, 0.4, masked); return vec4(seen * is, is > 0.98 ? Opaque : packed(min(1.0 - is, Unknown), 0u)); }
+
+// The layer of a pixel. near: whether there's any interface around
+vec4 told(ivec2 id, vec2 p, out bool near)
+{
+    const vec2 region = textureLod(sampler2D(wide, bilinear), p * pc.size.zw, 0.0).xy;
+    const vec2 found = textureLod(sampler2D(mask, bilinear), p * pc.size.zw, 0.0).xy;
+    const float sure = region.x, masked = found.x;
+    near = max(region.x, region.y) >= 0.02;
+    if (!near) return vec4(0.0, 0.0, 0.0, 1.0);
+    if (pc.flowLast.w <= 255u) return vec4(0.0, 0.0, 0.0, Unknown);
+
+    // What was known
+    const vec3 a = texelFetch(frameA, id, 0).xyz, b = texelFetch(frameB, id, 0).xyz;
+    const vec4 was = texelFetch(before, id, 0);
+    // A light that goes with the camera, around a mark: just the scene, if it isn't a pixel that is already told
+    if (masked < 0.05 && found.y > Light.x && found.y < Light.y && !(was.w > 0.0 && was.w < Free)) return vec4(0.0, 0.0, 0.0, 1.0);
+    const uint bits = uint(abs(was.w) * 2048.0 + 0.5);
+    uint times = bits & Most;
+    float k = float(bits >> 3) / 256.0;
+    vec3 adds = was.xyz;
+    bool lost = false;
+
+    vec3 shown;
+    const vec4 behind = sceneBehind(p, a, b, shown);
+    if (behind.w >= 0.5)
+    {
+        const vec3 error = shown - k * behind.xyz - adds;
+        if (times > 0u && most(abs(error)) > 0.03 + 0.05 * k)
+        {
+            lost = true;
+            times = k < 0.05 ? 0u : times - min(times, Less);
+        }
+        vec3 mean; float varied;
+        if (times == 0u)
+        {
+            // There's little to be wrong about in one that is nearly all scene
+            k = bound(shown, behind.xyz); adds = shown - k * behind.xyz;
+            mean = behind.xyz; varied = 0.0; times = k > 0.9 ? 5u : 1u;
+        }
+        else
+        {
+            const uint had = imageLoad(scenes, id).x;
+            mean = unpackUnorm4x8(had).xyz; varied = had >> 24u > 0u ? exp2(float(had >> 24u) / 12.0 - 20.0) : 0.0;
+            if (!lost)
+            {
+                const float gain = max(1.0 / float(times + 1u), Slowest);
+                const vec3 change = behind.xyz - mean;
+                varied = (1.0 - gain) * (varied + gain * dot(change, change));
+                const vec3 middle = k * mean + adds + gain * (shown - k * mean - adds);
+                k = clamp(k + gain * (1.0 - gain) * dot(change, error) / (varied + Noise), 0.0, 1.0);
+                mean += gain * change;
+                adds = middle - k * mean;
+                times = min(times + 1u, Most);
+            }
+        }
+        const vec3 glow = adds + (k - Glow) * mean;
+        adds = clamp(adds, vec3(0.0), vec3(1.0 - k));
+        imageStore(scenes, id, uvec4((packUnorm4x8(vec4(mean, 0.0)) & 0xFFFFFFu) | uint(clamp((log2(varied + 1.0e-7) + 20.0) * 12.0, 0.0, 255.0) + 0.5) << 24u));
+        // None, if what is seen is the scene. But not a glow, which adds more than it hides
+        if (most(abs((1.0 - k) * mean - adds)) < 0.005 && (1.0 - k) * (1.0 - k) * varied < 1.0e-4) { k = 1.0; adds = vec3(0.0); }
+        else if (k >= Glow) { k = Glow; adds = clamp(glow, vec3(0.0), vec3(1.0 - Glow)); }
+    }
+    // Interface that isn't told apart: as the mask alone takes it
+    if (times == 0u) return sure > 0.7 || masked > 0.05 ? asMasked(b, masked) : vec4(0.0, 0.0, 0.0, Unknown);
+    // From 1 up, a half doesn't have the last one of those bits
+    if (k > Free) return vec4(0.0, 0.0, 0.0, packed(1.0, min(times + 1u, 6u) & 6u));
+    if (sure < 0.4) return vec4(0.0, 0.0, 0.0, Unknown);
+    return vec4(adds, times >= Used && !lost ? packed(k, times) : -packed(k, times));
+}
+
+void main()
+{
+    uvec2 tile;
+    bool hold;
+    if (!takeTile(TrialTiles, tile, hold)) return;
+    const ivec2 id = ivec2(tile * 16u + gl_LocalInvocationID.xy);
+    if (hold)
+    {
+        // As it was, in the other image too
+        imageStore(layer, id, texelFetch(before, id, 0));
+        if (gl_LocalInvocationIndex == 0u) imageStore(way, ivec2(tile), vec4(texelFetch(ways, ivec2(tile), 0).x, 0.9, 0.0, 0.0));
+        return;
+    }
+    if (gl_LocalInvocationIndex == 0u) { some = 0u; good = 0u; }
+    if (gl_LocalInvocationIndex < 16u) pieces[gl_LocalInvocationIndex] = 0u;
+    barrier();
+    bool near;
+    vec4 next = told(id, vec2(id) + 0.5, near);
+    if (near) atomicOr(some, 1u);
+    const uint piece = gl_LocalInvocationID.y / 4u * 4u + gl_LocalInvocationID.x / 4u;
+    const bool apart = next.w >= 0.0 && next.w < Free;
+    if (apart) { atomicAdd(good, next.w < 0.5 ? 65537u : 1u); atomicAdd(pieces[piece], 1u); }
+    else if (next.w < 0.0 && next.w != Opaque) atomicAdd(pieces[piece], 32u);
+    barrier();
+    // Without a pair before, all of both images has to be written: they have what was in them the last time
+    const float last = pc.flowLast.w > 255u ? texelFetch(ways, ivec2(tile), 0).y : 1.0;
+    if (gl_LocalInvocationIndex == 0u)
+    {
+        // What the tiles were in the last pair: 1 with Enough, and less with a few, for these not to count as a large interface
+        const ivec2 end = textureSize(ways, 0) - 1;
+        const float was = texelFetch(ways, ivec2(tile), 0).x;
+        uint large = 0u;
+        [[unroll]] for (int i = 0; i < 9; i++) if (i != 4) large += uint(texelFetch(ways, clamp(ivec2(tile) + ivec2(i % 3, i / 3) - 1, ivec2(0), end), 0).x > 0.9);
+        const bool enough = (good & 0xFFFFu) >= (was > 0.9 ? Stays : Enough), few = large < Large && good >> 16u >= (was > 0.5 ? FewStay : Few);
+        imageStore(way, ivec2(tile), vec4(enough ? 1.0 : few ? 0.75 : 0.0, some != 0u ? 1.0 : max(last - 0.4, 0.0), 0.0, 0.0));
+    }
+    // Nothing to write, nor left from the last pairs in either of the two images
+    if (some == 0u && last < 0.1) return;
+    // Not a loose dot among others that are lost
+    if (apart && pieces[piece] >> 5u > (pieces[piece] & 31u)) next.w = -next.w;
+    imageStore(layer, id, next);
+}
