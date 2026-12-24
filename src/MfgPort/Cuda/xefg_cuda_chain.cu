@@ -20,6 +20,7 @@
 // A warp makes units of XT B tiles (8 conv columns each; POOL: of two conv rows, 2x2 max of the sums) x ND blocks of
 // output channels, units one after another. Grid: x = units / (warps of a block * units a warp makes), y = blocks / ND.
 #include "xefg_cuda_device.h"
+#include "xefg_cuda_flow.h"
 
 namespace
 {

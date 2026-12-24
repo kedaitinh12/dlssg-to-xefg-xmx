@@ -306,181 +306,6 @@ void Picture(const EmuKernels& kernels, uint32_t sm, const Size& s, uint32_t see
 }
 }
 
-// ---- When it runs: CudaChain.h with a graphics card that launches at once, but whose copies arrive an Execute later --
-struct Card
-{
-    struct Buffer
-    {
-        std::shared_ptr<Block> memory;
-        explicit operator bool() const { return memory != nullptr; }
-    };
-    explicit Card(const EmuKernels& k) : kernels(k) {}
-    bool Create(uint64_t bytes, bool, Buffer& out)
-    {
-        if (bytes > most) return false;
-        out.memory = std::shared_ptr<Block>(new Block(bytes), [this](Block* b) { --alive; delete b; });
-        ++alive;
-        return true;
-    }
-    uint64_t Address(const Buffer& b) { return b.memory->Address(); }
-    const uint32_t* Words(const Buffer& b) { return b.memory->Words(); }
-    void Copy(Buffer& to, Buffer& from, uint64_t bytes) { copies.push_back({to, from, bytes}); }
-    void Barrier() { open = false; }
-    void* Kernel(const char* name, uint32_t threads)
-    {
-        ++madeNow;
-        const auto k = kernels.find(name);
-        if (k == kernels.end() || name == missing) { why = "it isn't there"; return nullptr; }
-        made.push_back(std::make_unique<Made>(Made{name, threads, &k->second}));
-        return made.back().get();
-    }
-    bool Launch(void* kernel, uint32_t x, uint32_t y, uint32_t z, const void* args, uint32_t bytes)
-    {
-        const Made& m = *static_cast<Made*>(kernel);
-        // Each launch reads what the one before it wrote
-        unordered = unordered || open || bytes != m.kernel->arguments * 8;
-        open = true;
-        if (m.name == refused) return false;
-        ++launches;
-        if (m.name == broken) return true;   // does nothing
-        cuda_emu::Run(m.threads, {x, y, z}, [&] { m.kernel->thread(static_cast<const uint64_t*>(args)); });
-        return true;
-    }
-    void Retire(Buffer&& b) { b.memory.reset(); }
-    void Log(const std::string& fields) { log += fields + "\n"; }
-    const std::string& Why() const { return why; }
-    void NextExecute()
-    {
-        for (auto& c : copies) std::memcpy(c.to.memory->Words(), c.from.memory->Words(), c.bytes);
-        copies.clear();
-        mostMade = std::max(mostMade, madeNow);
-        madeNow = 0;
-    }
-    struct Made { std::string name; uint32_t threads; const EmuKernel* kernel; };
-    struct Pending { Buffer to, from; uint64_t bytes; };
-    const EmuKernels& kernels;
-    std::vector<std::unique_ptr<Made>> made;
-    std::vector<Pending> copies;
-    std::string missing, refused, broken, why, log;
-    uint64_t most = ~0ull;
-    int alive = 0;
-    uint32_t launches = 0, madeNow = 0, mostMade = 0;
-    bool open = false, unordered = false;
-};
-
-// XeFG's side: a context of one size, whose Executes the layers' own kernels or the chain do
-struct Game
-{
-    Game(const EmuKernels& k, const Size& s, uint32_t seed) : size(s), kernels(k), net(RandomNet(seed)), input(RandomInput(int(s.w), int(s.h), seed + 1))
-    {
-        xefg_unet_chain::ComputeUNetDims(s.w, s.h, s.lastW, s.lastH, outW, outH);
-        right = Textures(s, outW, outH);
-        Layers(kernels, net, input, right, outW, outH);
-        textures = Textures(s, outW, outH);
-    }
-    // skipStep, twice: XeFG leaves a step out, or does one again. True: the picture is right
-    bool Execute(Chain<Card>& chain, Card& card, uintptr_t context, bool asked = true, int skipStep = -1, int stopAt = -1)
-    {
-        for (auto& v : textures.back().data) v = 0xDEADBEEF;
-        Pass pass;
-        chain.Begin(pass, context, asked);
-        for (uint32_t i = 0; i < kUNetSteps; ++i)
-        {
-            if (int(i) == skipStep) continue;
-            if (int(i) == stopAt) break;
-            const auto& d = kUNetDefs[i];
-            Step step{d.layerIdx, 0, 0, 0, 0};
-            GroupsOf(i, outW, outH, step.groupsX, step.groupsY);
-            const bool pool = d.kind == UNetKind::Pool;
-            step.w = pool ? (i ? outW[i - 1] : size.w) : outW[i];
-            step.h = pool ? (i ? outH[i - 1] : size.h) : outH[i];
-            const auto resolve = [&](Bound what, uint64_t& handle)
-            {
-                handle = what == Bound::Input ? (i ? textures[i - 1] : input).Handle() :
-                    what == Bound::Skip ? (d.skip < 0 ? input : textures[d.skip]).Handle() :
-                    what == Bound::Output ? textures[i].Handle() :
-                    what == Bound::Weights ? net.weights[i].Handle() : what == Bound::Scale ? net.scale[i].Handle() : net.bias[i].Handle();
-                return true;
-            };
-            if (chain.Before(pass, step, resolve)) continue;
-            textures[i] = right[i];   // what the layer's own kernel makes
-            chain.After(pass, resolve);
-        }
-        chain.End(pass);
-        card.NextExecute();
-        return Different(textures.back(), right.back()) == 0;
-    }
-    Size size;
-    const EmuKernels& kernels;
-    Net net;
-    Texture input;
-    uint32_t outW[kUNetSteps], outH[kUNetSteps];
-    std::vector<Texture> right, textures;
-};
-bool Starts(const std::string& text, const char* with) { return text.rfind(with, 0) == 0; }
-
-void Runtime(const EmuKernels& kernels)
-{
-    const Size one{64, 32, 60, 32, 60, 32}, two{32, 32, 32, 30, 32, 30};
-    Game a(kernels, one, 11), b(kernels, two, 12);
-    {
-        Card card(kernels);
-        Chain<Card> chain(card);
-        int executes = 0;
-        bool right = true;
-        for (; executes < 80 && !Starts(chain.Status(), "on"); ++executes) right = a.Execute(chain, card, 1) && right;
-        Check(chain.Status() == "on (sm_120)" && right && chain.Pictures() == 1, "it starts: " + std::to_string(executes) + " Executes, the last of them already on the chain, every picture right");
-        Check(card.mostMade <= 2, "at most " + std::to_string(card.mostMade) + " kernels are made in one Execute");
-        const uint32_t before = card.launches;
-        for (int i = 0; i < 3; ++i) right = a.Execute(chain, card, 1) && right;
-        Check(right && chain.Pictures() == 4 && card.launches == before + 3 * 18, "then every picture is the chain's, in 18 launches, and right");
-        Check(!card.unordered, "a barrier is between every two launches");
-        // A second context, and another size in the first one
-        for (int i = 0; i < 12; ++i) right = b.Execute(chain, card, 2) && a.Execute(chain, card, 1) && right;
-        Check(right && chain.Pictures() > 3 + 12, "another context has weights and a check of its own: " + std::to_string(chain.Pictures()) + " pictures");
-        uint64_t pictures = chain.Pictures();
-        Game c(kernels, two, 11);
-        for (int i = 0; i < 12; ++i) right = c.Execute(chain, card, 1) && right;
-        Check(right && chain.Pictures() > pictures, "another size is checked again before the chain has it");
-        chain.Forget();
-        Check(card.alive == 0, "with XeFG's contexts its memory goes");
-        for (int i = 0; i < 12; ++i) right = a.Execute(chain, card, 1) && right;
-        pictures = chain.Pictures();
-        right = a.Execute(chain, card, 1, false) && right;
-        Check(right && chain.Pictures() == pictures && card.alive == 0, "switched off, the layers do it again and its memory goes");
-        // An Execute that isn't the one it was checked for
-        for (int i = 0; i < 12; ++i) right = a.Execute(chain, card, 1) && right;
-        Check(right && Starts(chain.Status(), "on"), "and on again");
-        a.Execute(chain, card, 1, true, -1, 7);
-        Check(chain.Status() == "off: an Execute ended inside the U-Net" && a.Execute(chain, card, 1) && card.alive == 0, "an Execute that ends in the middle turns it off");
-    }
-    const struct { const char* what; const char* expected; std::function<void(Card&)> set; int skipStep; } cases[] = {
-        {"a self-test that does nothing", "off: the self-test never answered", [](Card& c) { c.broken = "chain_selftest"; }, -1},
-        {"a self-test with other numbers", "off: the self-test's answer is wrong", [](Card& c) { c.broken = "chain_selftest_fill"; }, -1},
-        {"a kernel that does nothing", "off: its picture isn't the layers'", [](Card& c) { c.broken = "chain_up_texture"; }, -1},
-        {"a kernel that isn't there", "off: conv_u64c64_d1x2: it isn't there", [](Card& c) { c.missing = "conv_u64c64_d1x2"; }, -1},
-        {"a launch the driver refuses", "off: the driver refused a launch", [](Card& c) { c.refused = "chain_repack_p"; }, -1},
-        {"no memory", "off: no memory for the chain", [](Card& c) { c.most = 200000; }, -1},
-        {"an XeFG with other layers", "starting", [](Card&) {}, 6},
-    };
-    for (const auto& c : cases)
-    {
-        Card card(kernels);
-        Chain<Card> chain(card);
-        c.set(card);
-        bool right = true;
-        // The one that never answers is given up late, so its Executes hold nothing else
-        const int executes = std::string(c.expected).find("never") != std::string::npos ? 1000 : 50;
-        for (int i = 0; i < executes && !Starts(chain.Status(), "off"); ++i)
-        {
-            const bool same = a.Execute(chain, card, 1, true, c.skipStep);
-            right = right && (c.skipStep >= 0 || same);
-        }
-        Check(Starts(chain.Status(), c.expected) && right && chain.Pictures() == 0 && (Starts(chain.Status(), "off") ? card.alive == 0 : true),
-            std::string(c.what) + ": " + chain.Status());
-    }
-}
-
 // ---- The flow nets' convolutions -------------------------------------------------------------------------------------
 // Written out from what XeFG's programs do: slices of 8 channels (words x, y) or 16, a border row on top of every
 // texture, and for a stride of 2 the two offsets in constants 6 and 7
@@ -581,6 +406,235 @@ void Flows(const EmuKernels& kernels, uint32_t sm)
         RunFlow(kernels, n, l);
         const uint32_t texels = n.constants[4] * n.constants[5] * uint32_t(n.slices);
         Check(answer[0] == texels && answer[1] == 0 && again[0] == texels && again[1] == 1, what + ": its check finds one wrong bit in " + std::to_string(texels) + " texels");
+    }
+}
+
+// ---- When it runs: CudaChain.h with a graphics card that launches at once, but whose copies arrive an Execute later --
+struct Card
+{
+    struct Buffer
+    {
+        std::shared_ptr<Block> memory;
+        explicit operator bool() const { return memory != nullptr; }
+    };
+    explicit Card(const EmuKernels& k) : kernels(k) {}
+    bool Create(uint64_t bytes, bool, Buffer& out)
+    {
+        if (bytes > most) return false;
+        out.memory = std::shared_ptr<Block>(new Block(bytes), [this](Block* b) { --alive; delete b; });
+        ++alive;
+        return true;
+    }
+    uint64_t Address(const Buffer& b) { return b.memory->Address(); }
+    const uint32_t* Words(const Buffer& b) { return b.memory->Words(); }
+    void Copy(Buffer& to, Buffer& from, uint64_t bytes) { copies.push_back({to, from, bytes}); }
+    void Barrier() { open = false; }
+    void* Kernel(const char* name, uint32_t threads)
+    {
+        ++madeNow;
+        const auto k = kernels.find(name);
+        if (k == kernels.end() || name == missing) { why = "it isn't there"; return nullptr; }
+        made.push_back(std::make_unique<Made>(Made{name, threads, &k->second}));
+        return made.back().get();
+    }
+    bool Launch(void* kernel, uint32_t x, uint32_t y, uint32_t z, const void* args, uint32_t bytes)
+    {
+        const Made& m = *static_cast<Made*>(kernel);
+        // Each launch reads what the one before it wrote
+        unordered = unordered || open || bytes != m.kernel->arguments * 8;
+        open = true;
+        if (m.name == refused) return false;
+        ++launches;
+        if (m.name == broken) return true;   // does nothing
+        cuda_emu::Run(m.threads, {x, y, z}, [&] { m.kernel->thread(static_cast<const uint64_t*>(args)); });
+        return true;
+    }
+    void Retire(Buffer&& b) { b.memory.reset(); }
+    void Log(const std::string& fields) { log += fields + "\n"; }
+    const std::string& Why() const { return why; }
+    void NextExecute()
+    {
+        for (auto& c : copies) std::memcpy(c.to.memory->Words(), c.from.memory->Words(), c.bytes);
+        copies.clear();
+        mostMade = std::max(mostMade, madeNow);
+        madeNow = 0;
+    }
+    struct Made { std::string name; uint32_t threads; const EmuKernel* kernel; };
+    struct Pending { Buffer to, from; uint64_t bytes; };
+    const EmuKernels& kernels;
+    std::vector<std::unique_ptr<Made>> made;
+    std::vector<Pending> copies;
+    std::string missing, refused, broken, why, log;
+    uint64_t most = ~0ull;
+    int alive = 0;
+    uint32_t launches = 0, madeNow = 0, mostMade = 0;
+    bool open = false, unordered = false;
+};
+
+// XeFG's side: a context of one size, whose Executes the layers' own kernels or the chain do
+struct Game
+{
+    Game(const EmuKernels& k, const Size& s, uint32_t seed) : size(s), kernels(k), net(RandomNet(seed)), input(RandomInput(int(s.w), int(s.h), seed + 1))
+    {
+        xefg_unet_chain::ComputeUNetDims(s.w, s.h, s.lastW, s.lastH, outW, outH);
+        right = Textures(s, outW, outH);
+        Layers(kernels, net, input, right, outW, outH);
+        textures = Textures(s, outW, outH);
+    }
+    // skipStep, twice: XeFG leaves a step out, or does one again. True: the picture is right
+    bool Execute(Chain<Card>& chain, Card& card, uintptr_t context, bool asked = true, int skipStep = -1, int stopAt = -1)
+    {
+        for (auto& v : textures.back().data) v = 0xDEADBEEF;
+        Pass pass;
+        chain.Begin(pass, context, asked);
+        for (size_t i = 0; i < nets.size(); ++i)
+        {
+            FlowNet& n = nets[i];
+            const FirstLayer& layer = kFirstLayers[i * 2];
+            for (auto& v : n.output.data) v = 0;
+            const FirstLaunch launch = FlowLaunch(n);
+            card.Barrier();   // XeFG's own, between two Dispatches
+            if (chain.BeforeFirst(pass, layer, launch)) ++firsts[i];
+            else
+            {
+                n.output = rightFlow[i];
+                chain.AfterFirst(pass, layer, launch);
+            }
+            flowsRight = flowsRight && Different(n.output, rightFlow[i]) == 0;
+        }
+        card.Barrier();
+        for (uint32_t i = 0; i < kUNetSteps; ++i)
+        {
+            if (int(i) == skipStep) continue;
+            if (int(i) == stopAt) break;
+            const auto& d = kUNetDefs[i];
+            Step step{d.layerIdx, 0, 0, 0, 0};
+            GroupsOf(i, outW, outH, step.groupsX, step.groupsY);
+            const bool pool = d.kind == UNetKind::Pool;
+            step.w = pool ? (i ? outW[i - 1] : size.w) : outW[i];
+            step.h = pool ? (i ? outH[i - 1] : size.h) : outH[i];
+            const auto resolve = [&](Bound what, uint64_t& handle)
+            {
+                handle = what == Bound::Input ? (i ? textures[i - 1] : input).Handle() :
+                    what == Bound::Skip ? (d.skip < 0 ? input : textures[d.skip]).Handle() :
+                    what == Bound::Output ? textures[i].Handle() :
+                    what == Bound::Weights ? net.weights[i].Handle() : what == Bound::Scale ? net.scale[i].Handle() : net.bias[i].Handle();
+                return true;
+            };
+            if (chain.Before(pass, step, resolve)) continue;
+            textures[i] = right[i];   // what the layer's own kernel makes
+            chain.After(pass, resolve);
+        }
+        chain.End(pass);
+        card.NextExecute();
+        return Different(textures.back(), right.back()) == 0;
+    }
+    Size size;
+    const EmuKernels& kernels;
+    Net net;
+    Texture input;
+    uint32_t outW[kUNetSteps], outH[kUNetSteps];
+    std::vector<Texture> right, textures;
+    // The two flow nets' first layers, when there are any
+    void AddFlows(int w, int h, uint32_t seed)
+    {
+        nets = {RandomFlow("chain_down112", 112, 224, 2, 16, true, w, h, seed), RandomFlow("chain_down32", 32, 64, 2, 17, false, w + 5, h + 1, seed + 1)};
+        rightFlow = {PlainFlow(nets[0]), PlainFlow(nets[1])};
+    }
+    std::vector<FlowNet> nets;
+    std::vector<Texture> rightFlow;
+    int firsts[kFlowNets]{};
+    bool flowsRight = true;
+};
+bool Starts(const std::string& text, const char* with) { return text.rfind(with, 0) == 0; }
+
+void Runtime(const EmuKernels& kernels)
+{
+    const Size one{64, 32, 60, 32, 60, 32}, two{32, 32, 32, 30, 32, 30};
+    Game a(kernels, one, 11), b(kernels, two, 12);
+    {
+        Card card(kernels);
+        Chain<Card> chain(card);
+        int executes = 0;
+        bool right = true;
+        for (; executes < 80 && !Starts(chain.Status(), "on"); ++executes) right = a.Execute(chain, card, 1) && right;
+        Check(chain.Status() == "on (sm_120)" && right && chain.Pictures() == 1, "it starts: " + std::to_string(executes) + " Executes, the last of them already on the chain, every picture right");
+        Check(card.mostMade <= 2, "at most " + std::to_string(card.mostMade) + " kernels are made in one Execute");
+        const uint32_t before = card.launches;
+        for (int i = 0; i < 3; ++i) right = a.Execute(chain, card, 1) && right;
+        Check(right && chain.Pictures() == 4 && card.launches == before + 3 * 18, "then every picture is the chain's, in 18 launches, and right");
+        Check(!card.unordered, "a barrier is between every two launches");
+        // A second context, and another size in the first one
+        for (int i = 0; i < 12; ++i) right = b.Execute(chain, card, 2) && a.Execute(chain, card, 1) && right;
+        Check(right && chain.Pictures() > 3 + 12, "another context has weights and a check of its own: " + std::to_string(chain.Pictures()) + " pictures");
+        uint64_t pictures = chain.Pictures();
+        Game c(kernels, two, 11);
+        for (int i = 0; i < 12; ++i) right = c.Execute(chain, card, 1) && right;
+        Check(right && chain.Pictures() > pictures, "another size is checked again before the chain has it");
+        chain.Forget();
+        Check(card.alive == 0, "with XeFG's contexts its memory goes");
+        for (int i = 0; i < 12; ++i) right = a.Execute(chain, card, 1) && right;
+        pictures = chain.Pictures();
+        right = a.Execute(chain, card, 1, false) && right;
+        Check(right && chain.Pictures() == pictures && card.alive == 0, "switched off, the layers do it again and its memory goes");
+        // An Execute that isn't the one it was checked for
+        for (int i = 0; i < 12; ++i) right = a.Execute(chain, card, 1) && right;
+        Check(right && Starts(chain.Status(), "on"), "and on again");
+        a.Execute(chain, card, 1, true, -1, 7);
+        Check(chain.Status() == "off: an Execute ended inside the U-Net" && a.Execute(chain, card, 1) && card.alive == 0, "an Execute that ends in the middle turns it off");
+    }
+    {
+        // The flow nets' first layers beside it
+        Card card(kernels);
+        Chain<Card> chain(card);
+        Game d(kernels, two, 13), e(kernels, two, 13);   // one context, so the same U-Net
+        d.AddFlows(16, 8, 21);
+        e.AddFlows(24, 8, 23);
+        bool right = true;
+        int executes = 0;
+        for (; executes < 80 && !(d.firsts[0] && d.firsts[1] && Starts(chain.Status(), "on")); ++executes) right = d.Execute(chain, card, 1) && right;
+        Check(right && d.flowsRight && executes < 80, "the flow nets' first layers start after their check: " + std::to_string(executes) + " Executes");
+        const int before = d.firsts[0] + d.firsts[1];
+        for (int i = 0; i < 3; ++i) right = d.Execute(chain, card, 1) && right;
+        Check(right && d.flowsRight && d.firsts[0] + d.firsts[1] == before + 6 && !card.unordered, "then their kernels make them, and right");
+        for (int i = 0; i < 12; ++i) right = e.Execute(chain, card, 1) && right;
+        Check(right && e.flowsRight && e.firsts[0] > 0 && e.firsts[0] < 12, "another size is checked again first");
+        e.Execute(chain, card, 1, false);
+        Check(card.alive == 0, "switched off, their memory goes too");
+        // XeFG's program makes something else in one of them
+        Card other(kernels);
+        Chain<Card> second(other);
+        d.firsts[0] = d.firsts[1] = 0;
+        d.rightFlow[1].At(3, 4, 2)[1] ^= 1;
+        for (int i = 0; i < 60; ++i) right = d.Execute(second, other, 1) && right;
+        Check(right && d.flowsRight && d.firsts[0] > 0 && d.firsts[1] == 0 && Starts(second.Status(), "on") &&
+            other.log.find("\"kernel\":\"chain_down32\",\"reason\":\"its layer isn't XeFG's, 1 of ") != std::string::npos,
+            "one that isn't XeFG's stays with XeFG, the rest goes on");
+    }
+    const struct { const char* what; const char* expected; std::function<void(Card&)> set; int skipStep; } cases[] = {
+        {"a self-test that does nothing", "off: the self-test never answered", [](Card& c) { c.broken = "chain_selftest"; }, -1},
+        {"a self-test with other numbers", "off: the self-test's answer is wrong", [](Card& c) { c.broken = "chain_selftest_fill"; }, -1},
+        {"a kernel that does nothing", "off: its picture isn't the layers'", [](Card& c) { c.broken = "chain_up_texture"; }, -1},
+        {"a kernel that isn't there", "off: conv_u64c64_d1x2: it isn't there", [](Card& c) { c.missing = "conv_u64c64_d1x2"; }, -1},
+        {"a launch the driver refuses", "off: the driver refused a launch", [](Card& c) { c.refused = "chain_repack_p"; }, -1},
+        {"no memory", "off: no memory for the chain", [](Card& c) { c.most = 200000; }, -1},
+        {"an XeFG with other layers", "starting", [](Card&) {}, 6},
+    };
+    for (const auto& c : cases)
+    {
+        Card card(kernels);
+        Chain<Card> chain(card);
+        c.set(card);
+        bool right = true;
+        // The one that never answers is given up late, so its Executes hold nothing else
+        const int executes = std::string(c.expected).find("never") != std::string::npos ? 1000 : 50;
+        for (int i = 0; i < executes && !Starts(chain.Status(), "off"); ++i)
+        {
+            const bool same = a.Execute(chain, card, 1, true, c.skipStep);
+            right = right && (c.skipStep >= 0 || same);
+        }
+        Check(Starts(chain.Status(), c.expected) && right && chain.Pictures() == 0 && (Starts(chain.Status(), "off") ? card.alive == 0 : true),
+            std::string(c.what) + ": " + chain.Status());
     }
 }
 
