@@ -1141,6 +1141,7 @@ HRESULT STDMETHODCALLTYPE Device::CreateComputePipelineState(const D3D12_COMPUTE
                         CreateOpticalPipeline(optSet.shaders[6], variants->composeQuads) &&
                         CreateOpticalPipeline(optSet.shaders[7], variants->composeMapRounded);
                     if (!mapOk) MarkOpticalMapFailed();
+                    else CreateSharpHudPipelines(*variants);
                     pso->SetOpticalVariants(std::move(variants));
                 }
             }
@@ -2667,8 +2668,75 @@ bool Device::CreateOpticalPipeline(const Program& prog, PipelineState::OpticalPi
         return false;
     }
     out.pushConstantBytes = prog.pushConstantBytes;
+    out.program = &prog;
     MarkBasePipelineCacheDirty();
     return true;
+}
+
+void Device::CreateSharpHudPipelines(PipelineState::OpticalVariants& variants)
+{
+    const auto& optSet = programs_.opticalPrograms();
+    const bool wantSharp = sharperMotion_.load(std::memory_order_acquire), wantHud = cleanerUiWanted_.load(std::memory_order_acquire);
+    if (!wantSharp && !wantHud) return;
+    const auto off = [&](const char* reason) {
+        Log("sharp_hud {\"state\":\"off\",\"reason\":\"%s\",\"sharper_motion\":%d,\"cleaner_ui\":%d}", reason, wantSharp ? 1 : 0, wantHud ? 1 : 0);
+        if (wantSharp) sharpReason_.store(reason, std::memory_order_release);
+        if (wantHud) cleanerUiReason_.store(reason, std::memory_order_release);
+    };
+    if (sharpHudCrashLatched_.load(std::memory_order_acquire)) return off("latched");
+    if (!optSet.sharpHudLoaded) return off("no_program");
+    size_t most = 0;
+    for (const auto& prog : optSet.sharpHudShaders) most = std::max(most, prog.bindings.size());
+    if (maxPushDescriptors_ < most) return off("push_descriptors");
+    for (uint32_t i = 0; i < VulkanPolicy::kSharpHudShaders; ++i) {
+        if (VulkanPolicy::NeedsSharpHudShader(i, wantSharp, wantHud) && !CreateOpticalPipeline(optSet.sharpHudShaders[i], variants.sharpHud[i])) {
+            Log("sharp_hud: the driver refused %s", VulkanPolicy::kSharpHudShaderNames[i]);
+            // With one of them missing none is used
+            sharpReady_.store(false, std::memory_order_release);
+            cleanerUiReady_.store(false, std::memory_order_release);
+            return off("pipeline_failed");
+        }
+    }
+    variants.sharpReady = wantSharp;
+    variants.cleanerUiReady = wantHud;
+    sharpReady_.store(wantSharp, std::memory_order_release);
+    cleanerUiReady_.store(wantHud, std::memory_order_release);
+    if (wantSharp) sharpReason_.store("waiting", std::memory_order_release);
+    if (wantHud) cleanerUiReason_.store("waiting", std::memory_order_release);
+    Log("sharp_hud {\"state\":\"ready\",\"sharper_motion\":%d,\"cleaner_ui\":%d}", wantSharp ? 1 : 0, wantHud ? 1 : 0);
+}
+
+void Device::NoteSharpHud(bool sharp, bool cleanerUi, bool remembered, const char* sharpReason, const char* cleanerUiReason) noexcept
+{
+    sharpActive_.store(sharp, std::memory_order_release);
+    cleanerUiActive_.store(cleanerUi && remembered, std::memory_order_release);
+    if (sharp) sharpCommitted_.fetch_add(1, std::memory_order_relaxed);
+    if (cleanerUi) cleanerUiCommitted_.fetch_add(1, std::memory_order_relaxed);
+    sharpReason_.store(sharpReason, std::memory_order_release);
+    cleanerUiReason_.store(cleanerUiReason, std::memory_order_release);
+}
+
+SharpHudStats Device::GetSharpHudStats() const
+{
+    SharpHudStats st{};
+    const bool optical = IsOpticalComposeActive() && IsOpticalMapEnabled();
+    const bool wantSharp = sharperMotion_.load(std::memory_order_acquire), wantHud = cleanerUiWanted_.load(std::memory_order_acquire);
+    st.sharpReady = optical && sharpReady_.load(std::memory_order_acquire);
+    st.cleanerUiReady = optical && cleanerUiReady_.load(std::memory_order_acquire);
+    st.sharpActive = st.sharpReady && wantSharp && sharpActive_.load(std::memory_order_acquire);
+    st.cleanerUiActive = st.cleanerUiReady && wantHud && cleanerUiActive_.load(std::memory_order_acquire);
+    st.sharpFrames = sharpCommitted_.load(std::memory_order_relaxed);
+    st.cleanerUiFrames = cleanerUiCommitted_.load(std::memory_order_relaxed);
+    // Turned on after XeFG's pipelines were made: there are none for it yet
+    const auto why = [&](bool wanted, bool ready, const std::atomic<const char*>& reason) -> const char* {
+        if (!wanted) return "off";
+        if (!optical) return "optical_off";
+        const char* r = reason.load(std::memory_order_acquire);
+        return !ready && std::string_view(r) == "off" ? "restart_needed" : r;
+    };
+    st.sharpReason = why(wantSharp, st.sharpReady, sharpReason_);
+    st.cleanerUiReason = why(wantHud, st.cleanerUiReady, cleanerUiReason_);
+    return st;
 }
 
 void Device::SetActiveWindowList(CommandList* list) noexcept
@@ -2827,6 +2895,54 @@ void SetOpticalComposeMeasureSuspended(ID3D12Device* device, bool off) noexcept
 {
     if (auto* own = Own<Device>(device))
         own->SetOpticalComposeSuspended(off);
+}
+
+void SetSharperMotionEnabled(ID3D12Device* device, bool on) noexcept
+{
+    if (auto* own = Own<Device>(device))
+        own->SetSharperMotionEnabled(on);
+}
+
+void SetCleanerUiWanted(ID3D12Device* device, bool on) noexcept
+{
+    if (auto* own = Own<Device>(device))
+        own->SetCleanerUiWanted(on);
+}
+
+void SetCleanerUiPair(ID3D12Device* device, uint32_t pair) noexcept
+{
+    if (auto* own = Own<Device>(device))
+        own->SetCleanerUiPair(pair);
+}
+
+void SetSharpHudCrashLatched(ID3D12Device* device, bool latched) noexcept
+{
+    if (auto* own = Own<Device>(device))
+        own->SetSharpHudCrashLatched(latched);
+}
+
+void SetSharperMotionMeasureSuspended(ID3D12Device* device, bool off) noexcept
+{
+    if (auto* own = Own<Device>(device))
+        own->SetSharperMotionSuspended(off);
+}
+
+void SetCleanerUiMeasureSuspended(ID3D12Device* device, bool off) noexcept
+{
+    if (auto* own = Own<Device>(device))
+        own->SetCleanerUiSuspended(off);
+}
+
+void SetSharpHudForcedOff(ID3D12Device* device, bool off) noexcept
+{
+    if (auto* own = Own<Device>(device))
+        own->SetSharpHudForcedOff(off);
+}
+
+SharpHudStats GetSharpHudStats(ID3D12Device* device)
+{
+    auto* own = Own<Device>(device);
+    return own ? own->GetSharpHudStats() : SharpHudStats{};
 }
 
 void SetDeltaWarpMeasureSuspended(ID3D12Device* device, bool off) noexcept

@@ -290,6 +290,27 @@ void SetDeltaWarpMeasureSuspended(ID3D12Device* device, bool off) noexcept;
 bool HasStockWarpFallback(ID3D12Device* device) noexcept;
 void SetSkipWaitsEnabled(ID3D12Device* device, bool on) noexcept;
 void SetSkipWaitsMeasureSuspended(ID3D12Device* device, bool off) noexcept;
+// Sharper motion and Cleaner UI (Delta-FG build 78) in OpticalCompose's composition by quads, for XeFG's model 18
+struct SharpHudStats
+{
+    bool sharpReady = false; // its pipelines are there
+    bool sharpActive = false; // in the last composition
+    std::string sharpReason = "off";
+    uint64_t sharpFrames = 0;
+    bool cleanerUiReady = false;
+    bool cleanerUiActive = false;
+    std::string cleanerUiReason = "off";
+    uint64_t cleanerUiFrames = 0;
+};
+void SetSharperMotionEnabled(ID3D12Device* device, bool on) noexcept;
+void SetCleanerUiWanted(ID3D12Device* device, bool on) noexcept;
+// The pair of real frames that the next recordings are for, as OpticalD3d12Policy::NextHudPair counts them. 0: no Cleaner UI
+void SetCleanerUiPair(ID3D12Device* device, uint32_t pair) noexcept;
+void SetSharpHudCrashLatched(ID3D12Device* device, bool latched) noexcept;
+void SetSharperMotionMeasureSuspended(ID3D12Device* device, bool off) noexcept;
+void SetCleanerUiMeasureSuspended(ID3D12Device* device, bool off) noexcept;
+void SetSharpHudForcedOff(ID3D12Device* device, bool off) noexcept; // both, while M1 measures what they go in
+SharpHudStats GetSharpHudStats(ID3D12Device* device);
 struct SkipWaitsStats
 {
     bool active = false;

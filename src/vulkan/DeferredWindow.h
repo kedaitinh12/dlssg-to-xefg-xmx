@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <utility>
@@ -32,9 +33,24 @@ public:
         BarrierT barrier{};
     };
 
+    // Cleaner UI's passes and compositions, which only go with the motion map. The mask needs no more than the map does and runs next to it.
+    // Each of the other passes needs the one before, and runs next to a dispatch of the window. The compositions take the place of
+    // Replacement::compose: each has tiles of its own, so they run next to each other.
+    struct HudPasses
+    {
+        bool hasMask = false;
+        DispatchT mask{};
+        uint32_t passCount = 0;
+        std::array<DispatchT, 4> passes{};
+        uint32_t composeCount = 0;
+        std::array<DispatchT, 3> compositions{};
+        BarrierT between{}; // before each pass after the first, and before the compositions
+    };
+
     struct Replacement
     {
         bool hasMap = false;
+        const HudPasses* hud = nullptr;
         BarrierT preMapBarrier{};
         DispatchT motionMap{};
         BarrierT postMapBarrier{};
@@ -109,19 +125,40 @@ public:
         state_ = State::Closed;
         emitBuf_.clear();
         emitBuf_.swap(steps_);
+        const HudPasses* const hud = rep.hasMap ? rep.hud : nullptr;
         if (rep.hasMap) {
             sink.EmitBarrier(rep.preMapBarrier);
+            if (hud) sink.EmitHudStart();
             sink.EmitDispatch(rep.motionMap);
+            if (hud && hud->hasMask) sink.EmitDispatch(hud->mask);
             sink.EmitBarrier(rep.postMapBarrier);
         }
+        uint32_t passes = 0;
+        bool waited = true; // a barrier of the window's since the last pass: the next one waits for what is waited for anyway
+        const auto pass = [&] {
+            if (passes) sink.EmitBarrier(hud->between);
+            sink.EmitDispatch(hud->passes[passes++]);
+            waited = false;
+        };
+        const auto left = [&] { return hud && passes < hud->passCount; };
+        if (left()) pass();
         sink.EmitDispatch(rep.warp);
         for (size_t i = 1; i < emitBuf_.size(); ++i) {
-            if (emitBuf_[i].kind == StepKind::Dispatch)
+            if (emitBuf_[i].kind == StepKind::Dispatch) {
+                if (waited && left()) pass();
                 sink.EmitDispatch(emitBuf_[i].dispatch);
-            else
+            } else {
                 sink.EmitBarrier(emitBuf_[i].barrier);
+                waited = true;
+            }
         }
-        sink.EmitDispatch(rep.compose);
+        while (left()) pass();
+        if (hud) {
+            sink.EmitBarrier(hud->between);
+            for (uint32_t i = 0; i < hud->composeCount; ++i) sink.EmitDispatch(hud->compositions[i]);
+        } else {
+            sink.EmitDispatch(rep.compose);
+        }
         emitBuf_.clear();
     }
 

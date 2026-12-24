@@ -10794,7 +10794,85 @@ int main()
 				CHECK(mi.shaders[2].name == "DeltaWarpMap" && mi.shaders[2].pushConstantBytes == 128u);
 				CHECK(mi.shaders[4].name == "DeltaCompose" && mi.shaders[4].pushConstantBytes == 160u);
 				CHECK(mi.shaders[6].name == "DeltaComposeQuads" && mi.shaders[6].pushConstantBytes == 192u);
+
+				// Sharper motion's and Cleaner UI's: the files are the manifest's, and take what it says
+				CHECK(mi.hasColumnShaders && mi.hasSharpHudShaders);
+				for (uint32_t i = 0; i < kSharpHudShaders; ++i)
+				{
+					const auto& e = mi.sharpHudShaders[i];
+					CHECK(e.name == kSharpHudShaderNames[i] && e.spvFile == e.name + ".spv" && e.pushConstantBytes == 192u);
+					std::ifstream sf("../../third_party/delta_fg/" + e.spvFile, std::ios::binary);
+					CHECK(static_cast<bool>(sf));
+					const std::string bytes((std::istreambuf_iterator<char>(sf)), std::istreambuf_iterator<char>());
+					CHECK(bytes.size() == e.bytes && bytes.size() % 4u == 0u);
+					std::vector<uint32_t> words(bytes.size() / 4u);
+					std::memcpy(words.data(), bytes.data(), words.size() * 4u);
+					const auto iface = VulkanDp4aPolicy::InspectSpirvInterface(words.data(), words.size());
+					CHECK(iface.valid && iface.hasPushConstant && iface.bindings.size() == e.bindings.size());
+					for (size_t b = 0; b < std::min(iface.bindings.size(), e.bindings.size()); ++b)
+						CHECK(iface.bindings[b].binding == e.bindings[b]);
+					const auto has = [&](uint32_t binding, VulkanDp4aPolicy::DescriptorType type) {
+						return std::any_of(iface.bindings.begin(), iface.bindings.end(),
+							[&](const auto& b) { return b.binding == binding && b.type == type; });
+					};
+					// The splat is a buffer that only Sharper motion's read; the output is an image; the lists are a buffer
+					CHECK(has(18u, VulkanDp4aPolicy::DescriptorType::StorageBuffer) == (i <= kSharpColumnsHud));
+					if (i <= kQuadsLayer)
+						CHECK(has(64u, VulkanDp4aPolicy::DescriptorType::StorageImage) && has(192u, VulkanDp4aPolicy::DescriptorType::Sampler));
+					CHECK(has(32u, VulkanDp4aPolicy::DescriptorType::StorageBuffer) == (i >= kSharpQuadsList));
+				}
+
+				// One of them missing: neither, but the rest stays
+				std::string without = text;
+				const size_t at = without.find("\"DeltaHudGrow\"");
+				CHECK(at != std::string::npos);
+				without.replace(at, 14u, "\"DeltaHudGone\"");
+				CHECK(ParseOpticalManifestJson(without, mi));
+				CHECK(mi.hasColumnShaders && !mi.hasSharpHudShaders);
 			}
+		}
+
+		// 9b. What Sharper motion and Cleaner UI are given
+		{
+			CHECK(NeedsSharpHudShader(kSharpQuads, true, false) && NeedsSharpHudShader(kSharpColumnsHudless, true, false));
+			CHECK(!NeedsSharpHudShader(kSharpQuadsList, true, false) && !NeedsSharpHudShader(kQuadsList, true, false) && !NeedsSharpHudShader(kHudTiles, true, false));
+			CHECK(!NeedsSharpHudShader(kSharpQuads, false, true) && !NeedsSharpHudShader(kSharpColumnsHud, false, true));
+			CHECK(NeedsSharpHudShader(kQuadsList, false, true) && NeedsSharpHudShader(kHudMask, false, true) && NeedsSharpHudShader(kHudTiles, false, true));
+			for (uint32_t i = 0; i < kSharpHudShaders; ++i)
+				CHECK(NeedsSharpHudShader(i, true, true) && !NeedsSharpHudShader(i, false, false));
+
+			uint32_t c[18]{}, w[51]{}, map[48]{}, delta[48]{};
+			for (uint32_t i = 0; i < 18u; ++i) c[i] = 100u + i;
+			for (uint32_t i = 0; i < 51u; ++i) w[i] = 9000u + i;
+			w[16] = 960u; w[17] = 540u;
+			w[36] = 640u; w[37] = 360u; w[38] = 2560u; w[39] = 1440u;
+			w[47] = OpticalFloatToUintBits(4.0f); w[50] = OpticalFloatToUintBits(0.25f);
+			PackOpticalComposeMapConstants(c, w, map);
+			PackDeltaCompositionConstants(c, w, delta);
+			// The composition's own but for the divisions: DeltaMap.h's step is (flow - 1) / (size - 1), and t's way to the other frame
+			for (uint32_t i = 0; i < 48u; ++i)
+				if (i != 24u && i != 25u && i != 27u) CHECK(delta[i] == map[i]);
+			CHECK(OpticalUintBitsToFloat(delta[24]) == 639.0f / 2559.0f && OpticalUintBitsToFloat(delta[25]) == 359.0f / 1439.0f);
+			CHECK(OpticalUintBitsToFloat(delta[27]) == 0.25f / 0.75f);
+			SetSharpSplat(w, false, delta);
+			CHECK(delta[18] == 960u && delta[19] == 540u && SharpSplatBytes(w, false) == 960u * 540u * 8u);
+			SetSharpSplat(w, true, delta);
+			CHECK(delta[18] == 961u && delta[19] == 540u && SharpSplatBytes(w, true) == 961u * 540u * 8u);
+
+			// A stamp is never 0, which is what the images are cleared to, and says in bit 8 whether there is a pair before
+			for (uint32_t pair = 0; pair < 600u; ++pair)
+			{
+				const uint32_t stamp = DeltaHudStamp(pair, false);
+				CHECK(stamp >= 1u && stamp <= 255u && DeltaHudStamp(pair, true) == stamp + 256u);
+				CHECK(stamp != DeltaHudStamp(pair + 1u, false));
+			}
+
+			// The lists: four starts of 16 bytes, four lists of a tile each, a stamp for each tile
+			CHECK(DeltaHudListAt(kHudListPlain) == 0u && DeltaHudListAt(kHudListTrial) == 48u);
+			CHECK(kHudListStart[0] == 64u && kHudListStart[1] == 0u && kHudListStart[2] == 1u && kHudListStart[3] == 0u);
+			CHECK(DeltaHudGroups(2560u, 16u) == 160u && DeltaHudGroups(1080u, 16u) == 68u);
+			CHECK(DeltaHudListsBytes(2560u, 1440u) >= 64u + (160u * 90u * 4u + 160u * 90u) * 4u);
+			CHECK(DeltaHudListsBytes(1920u, 1080u) % 4u == 0u && DeltaHudListsBytes(1920u, 1080u) < 1u << 20u);
 		}
 
 		// 10. UI label

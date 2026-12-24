@@ -5543,6 +5543,58 @@ namespace VulkanPolicy
 		for (uint32_t i = 0; i < 28u; ++i) out[20u + i] = mapWarp[4u + i];
 	}
 
+	// Sharper motion's and Cleaner UI's compositions and passes on Vulkan are Delta-FG build 78's own, as it compiled them. Its constants are
+	// the ones above but for three divisions that it does on the CPU (DeltaMap.h, CompositionNumbers): the step from one pixel to the next in
+	// cells of the flow, and what the older frame's way is of the newer one's
+	inline void PackDeltaCompositionConstants(const uint32_t c[18], const uint32_t w[51], uint32_t out[48]) noexcept
+	{
+		PackOpticalComposeMapConstants(c, w, out);
+		out[24] = OpticalFloatToUintBits(float(w[36] - 1u) / float(w[38] - 1u));
+		out[25] = OpticalFloatToUintBits(float(w[37] - 1u) / float(w[39] - 1u));
+		const float t = OpticalUintBitsToFloat(w[50]);
+		out[27] = OpticalFloatToUintBits(t / (1.0f - t));
+	}
+
+	// The projected motion vectors, for Sharper motion: a row's cells, one more where ColumnSplat wrote them, and how many rows
+	inline constexpr void SetSharpSplat(const uint32_t w[51], bool columns, uint32_t out[48]) noexcept
+	{
+		out[18] = w[16] + (columns ? 1u : 0u);
+		out[19] = w[17];
+	}
+
+	inline constexpr uint64_t SharpSplatBytes(const uint32_t w[51], bool columns) noexcept
+	{
+		return (uint64_t(w[16]) + (columns ? 1u : 0u)) * w[17] * 8u;
+	}
+
+	// The pair's stamp, 1 to 255, and 256 more if what the pair before left can be read
+	inline constexpr uint32_t DeltaHudStamp(uint32_t pair, bool remembered) noexcept
+	{
+		return pair % 255u + 1u + (remembered ? 256u : 0u);
+	}
+
+	// Cleaner UI's lists of tiles of 16 x 16 pixels (build78/DeltaHudLists.glsl): the compositions' without interface, by the mask and by the
+	// layer, and DeltaHudLayer's. The buffer has what an indirect dispatch takes for each, with the count after it, the tiles, and a stamp for
+	// every tile
+	enum DeltaHudList : uint32_t { kHudListPlain, kHudListMask, kHudListLayer, kHudListTrial, kHudLists };
+	inline constexpr uint32_t kHudListStart[4] = { 64u, 0u, 1u, 0u };
+
+	inline constexpr uint32_t DeltaHudGroups(uint32_t n, uint32_t size) noexcept
+	{
+		return (n + size - 1u) / size;
+	}
+
+	inline constexpr uint64_t DeltaHudListAt(uint32_t list) noexcept
+	{
+		return uint64_t(list) * sizeof(kHudListStart);
+	}
+
+	inline constexpr uint64_t DeltaHudListsBytes(uint32_t width, uint32_t height) noexcept
+	{
+		const uint64_t x = DeltaHudGroups(width, 16u), y = DeltaHudGroups(height, 16u);
+		return kHudLists * sizeof(kHudListStart) + (x * y * (kHudLists + 1u) + x * 2u + 4u) * 4u;
+	}
+
 	struct OpticalGateInputs
 	{
 		int envOverride = -1; // -1 unset, 0 off, 1 force unverified_gpu
@@ -5665,6 +5717,8 @@ namespace VulkanPolicy
 		OpticalShaderManifestEntry shaders[8]{};
 		OpticalShaderManifestEntry columnShaders[3]{};
 		bool hasColumnShaders = false;
+		OpticalShaderManifestEntry sharpHudShaders[16]{};
+		bool hasSharpHudShaders = false;
 	};
 
 	inline constexpr const char* kOpticalShaderNames[8] = {
@@ -5683,6 +5737,33 @@ namespace VulkanPolicy
 		"DeltaSplatStandard",
 		"DeltaMotionMapColumns",
 	};
+
+	// Sharper motion's compositions by quads, Cleaner UI's and its passes. The ones with columns read the splat as ColumnSplat writes it
+	enum SharpHudShader : uint32_t
+	{
+		kSharpQuads, kSharpColumns, kSharpQuadsHudless, kSharpColumnsHudless,
+		kSharpQuadsList, kSharpColumnsList, kSharpQuadsHud, kSharpColumnsHud,
+		kQuadsList, kQuadsHud, kQuadsLayer,
+		kHudMask, kHudGrow, kHudNear, kHudLayer, kHudTiles,
+		kSharpHudShaders
+	};
+
+	inline constexpr const char* kSharpHudShaderNames[kSharpHudShaders] = {
+		"DeltaSharpQuads", "DeltaSharpColumns", "DeltaSharpQuadsHudless", "DeltaSharpColumnsHudless",
+		"DeltaSharpQuadsList", "DeltaSharpColumnsList", "DeltaSharpQuadsHud", "DeltaSharpColumnsHud",
+		"DeltaQuadsList", "DeltaQuadsHud", "DeltaQuadsLayer",
+		"DeltaHudMask", "DeltaHudGrow", "DeltaHudNear", "DeltaHudLayer", "DeltaHudTiles",
+	};
+
+	// Which of them a setting needs
+	inline constexpr bool NeedsSharpHudShader(uint32_t shader, bool sharp, bool cleanerUi) noexcept
+	{
+		if (shader <= kSharpColumnsHudless)
+			return sharp;
+		if (shader <= kSharpColumnsHud)
+			return sharp && cleanerUi;
+		return cleanerUi;
+	}
 
 	inline bool ParseOpticalManifestJson(const std::string& json, OpticalManifestInfo& out)
 	{
@@ -5785,28 +5866,28 @@ namespace VulkanPolicy
 				return false;
 			if (!parseUintArrayAt(findKeyPos(json, sPos, sEnd, "bindings"), sEnd, e.bindings)) return false;
 		}
-		// Optional ColumnSplat shaders: missing or invalid leaves hasColumnShaders=false without breaking W1c.
-		bool colsOk = true;
-		for (int i = 0; i < 3; ++i)
-		{
-			const size_t sPos = findKeyPos(json, optPos, optEnd, kColumnSplatShaderNames[i]);
-			const size_t sEnd = findObjectEnd(sPos);
-			if (sEnd == std::string::npos) { colsOk = false; break; }
-			auto& e = out.columnShaders[i];
-			e.name = kColumnSplatShaderNames[i];
-			if (!parseStrAt(findKeyPos(json, sPos, sEnd, "spv_file"), sEnd, e.spvFile) ||
-			    !parseStrAt(findKeyPos(json, sPos, sEnd, "spv_sha256"), sEnd, e.spvSha256) ||
-			    e.spvSha256.size() != 64u ||
-			    !parseUintAt(findKeyPos(json, sPos, sEnd, "bytes"), sEnd, e.bytes) || e.bytes == 0u ||
-			    !parseUintAt(findKeyPos(json, sPos, sEnd, "push_constant_bytes"), sEnd, e.pushConstantBytes) ||
-			    e.pushConstantBytes == 0u ||
-			    !parseUintArrayAt(findKeyPos(json, sPos, sEnd, "bindings"), sEnd, e.bindings))
+		// Optional shaders: missing or invalid leaves hasColumnShaders or hasSharpHudShaders false without breaking W1c.
+		const auto optional = [&](const char* const* names, uint32_t count, OpticalShaderManifestEntry* entries) {
+			for (uint32_t i = 0; i < count; ++i)
 			{
-				colsOk = false;
-				break;
+				const size_t sPos = findKeyPos(json, optPos, optEnd, names[i]);
+				const size_t sEnd = findObjectEnd(sPos);
+				if (sEnd == std::string::npos) return false;
+				auto& e = entries[i];
+				e.name = names[i];
+				if (!parseStrAt(findKeyPos(json, sPos, sEnd, "spv_file"), sEnd, e.spvFile) ||
+				    !parseStrAt(findKeyPos(json, sPos, sEnd, "spv_sha256"), sEnd, e.spvSha256) ||
+				    e.spvSha256.size() != 64u ||
+				    !parseUintAt(findKeyPos(json, sPos, sEnd, "bytes"), sEnd, e.bytes) || e.bytes == 0u ||
+				    !parseUintAt(findKeyPos(json, sPos, sEnd, "push_constant_bytes"), sEnd, e.pushConstantBytes) ||
+				    e.pushConstantBytes == 0u ||
+				    !parseUintArrayAt(findKeyPos(json, sPos, sEnd, "bindings"), sEnd, e.bindings))
+					return false;
 			}
-		}
-		out.hasColumnShaders = colsOk;
+			return true;
+		};
+		out.hasColumnShaders = optional(kColumnSplatShaderNames, 3u, out.columnShaders);
+		out.hasSharpHudShaders = optional(kSharpHudShaderNames, kSharpHudShaders, out.sharpHudShaders);
 		return true;
 	}
 
