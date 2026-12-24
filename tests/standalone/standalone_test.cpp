@@ -1239,7 +1239,8 @@ int main(int argc, char** argv)
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", record.c_str());
 	const bool taa = api == "d3d11taa", scene = api == "d3d11scene" || api == "d3d12scene", looking = api == "d3d11look", twice = api == "d3d11twice", steady = api == "d3d11steady",
 		waits = api == "d3d12ahead";
-	const UINT startWidth = scene ? 800u : taa ? 480u : 320u, startHeight = scene ? 450u : taa ? 270u : 200u;
+	// The scene feed only believes motion vectors after comparing 2000 places of a picture, one in 8 x 8 pixels
+	const UINT startWidth = scene ? 800u : taa ? 576u : 320u, startHeight = scene ? 450u : taa ? 324u : 200u;
 	const auto set = [&](const wchar_t* key, const std::wstring& value) { WritePrivateProfileStringW(L"Standalone", key, value.c_str(), (folder + L"XeMFG-Standalone.ini").c_str()); };
 	const auto setFeed = [&](const wchar_t* key, const wchar_t* value) { WritePrivateProfileStringW(L"SceneFeed", key, value, (folder + L"XeMFG-Standalone.ini").c_str()); };
 	set(L"SceneData", scene || taa ? L"1" : L"0");
