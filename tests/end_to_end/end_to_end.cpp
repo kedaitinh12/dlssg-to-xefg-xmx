@@ -4,12 +4,12 @@
 // known at every moment, so what a generated frame should have been is known, too.
 //
 //   end_to_end <the mod's dll> [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-frames 1]
-//              [-hudless] [-settle 12] [-save file] [-against file] [-atmost levels percent] [-better error] [-status text] [-menu] [-debug] [-gbv]
+//              [-hudless] [-settle 12] [-save file] [-against file] [-atmost levels percent] [-better error] [-status text] [-menu] [-parts] [-debug] [-gbv]
 //
 // -set: a setting by its name in OptiScaler.ini. -save: the frames, for another run's -against, which says how far they are apart and with
 // -atmost fails when it is more. -better: fails unless they are nearer to the real ones than this. -status: fails unless the mod's menu says
 // this. -debug: Direct3D's debug layer listens, and fails for its errors; -gbv: with its checks on the GPU, too. The dll reads its settings once:
-// a run each.
+// a run each. -parts: how far each part of the interface and what is beside it are from the real picture, and from what else could be there.
 
 #include "../../src/NGX.h"
 #include "../../src/optiscaler_plugin.h"
@@ -30,6 +30,7 @@
 #include <map>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
@@ -242,13 +243,23 @@ struct Scene
 		rgb[1] = static_cast<float>(base + 0.16 * std::sin(u * 0.23 + v * 0.17) + 0.14 * std::cos(u * 0.061 - v * 0.09) + (own ? 0.12 : 0.0));
 		rgb[2] = static_cast<float>(base + 0.16 * std::cos(u * 0.19 - v * 0.27) + 0.14 * std::sin(u * 0.071 + v * 0.053) - (own ? 0.12 : 0.0));
 	}
-	// How much of the interface there is, and its colour: a panel with lines, a translucent one, a cross
+	// A panel with lines 1, a translucent one 2, a cross 3, nothing 0
+	int Part(int x, int y) const
+	{
+		if (x >= 24 && x < 24 + W / 5 && y >= 24 && y < 64) return 1;
+		if (x >= W - 24 - W / 5 && x < W - 24 && y >= H - 72 && y < H - 24) return 2;
+		return (x == W / 2 && std::abs(y - H / 2) < 12) || (y == H / 2 && std::abs(x - W / 2) < 12) ? 3 : 0;
+	}
+	// How much of the interface there is, and its colour
 	float Interface(int x, int y, float* rgb) const
 	{
-		if (x >= 24 && x < 24 + W / 5 && y >= 24 && y < 64) { rgb[0] = rgb[1] = rgb[2] = y / 3 % 2 && x / 5 % 3 ? 0.95f : 0.05f; return 1.0f; }
-		if (x >= W - 24 - W / 5 && x < W - 24 && y >= H - 72 && y < H - 24) { rgb[0] = 0.1f; rgb[1] = 0.15f; rgb[2] = 0.2f; return 0.6f; }
-		if ((x == W / 2 && std::abs(y - H / 2) < 12) || (y == H / 2 && std::abs(x - W / 2) < 12)) { rgb[0] = rgb[1] = rgb[2] = 1.0f; return 0.9f; }
-		return 0.0f;
+		switch (Part(x, y))
+		{
+		case 1: rgb[0] = rgb[1] = rgb[2] = y / 3 % 2 && x / 5 % 3 ? 0.95f : 0.05f; return 1.0f;
+		case 2: rgb[0] = 0.1f; rgb[1] = 0.15f; rgb[2] = 0.2f; return 0.6f;
+		case 3: rgb[0] = rgb[1] = rgb[2] = 1.0f; return 0.9f;
+		default: return 0.0f;
+		}
 	}
 };
 
@@ -472,7 +483,7 @@ int main(int argc, char** argv)
 	std::string dll, save, against;
 	std::vector<std::string> statuses;
 	Scene scene;
-	bool full = false, eight = false, normal = false, hudless = false, listen = false, gpuBased = false, menu = false;
+	bool full = false, eight = false, normal = false, hudless = false, listen = false, gpuBased = false, menu = false, parts = false;
 	uint32_t frames = 1u, settle = 12u;
 	double atMostLevels = -1.0, atMostPercent = 0.0, better = -1.0;
 	// As the standalone: there's no swap chain here. The version says that HudTierMode has the meaning of today's menu
@@ -501,6 +512,7 @@ int main(int argc, char** argv)
 		else if (a == "-better") better = std::atof(next());
 		else if (a == "-status") statuses.push_back(next());
 		else if (a == "-menu") menu = true;
+		else if (a == "-parts") parts = true;
 		else if (a == "-debug") listen = true;
 		else if (a == "-gbv") gpuBased = true;
 		else if (a[0] == '-') { std::printf("FAIL: %s?\n", a.c_str()); return 2; }
@@ -622,6 +634,7 @@ int main(int argc, char** argv)
 	constexpr uint32_t kBefore = 10u, kPairs = 8u;
 	std::vector<uint32_t> all;
 	double away[3]{}, count[3]{}; // everywhere, near the interface, around the disc
+	double part[4][2][5]{};       // [a part of the interface][in it, beside it][the count, from the real picture, from the others below]
 	// How far the frame is from the scene's other moments, by some of its pixels: the nearest one says which moment it shows
 	constexpr int kMoments = 25;
 	std::vector<std::array<double, kMoments>> moments(frames);
@@ -634,6 +647,13 @@ int main(int argc, char** argv)
 			const double t = k - 1.0 + (i + 1.0) / (frames + 1.0);
 			const auto got = gpu.Read(outputs[i].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			const auto real = Picture(scene, t, eight, true);
+			std::vector<uint32_t> bare, next, bareNext;
+			if (parts)
+			{
+				bare = Picture(scene, t, eight, false);
+				next = Picture(scene, k, eight, true);
+				bareNext = Picture(scene, k, eight, false);
+			}
 			all.insert(all.end(), got.begin(), got.end());
 			for (int m = 0; m < kMoments; ++m)
 				for (int y = 3; y < scene.H; y += 11)
@@ -658,12 +678,41 @@ int main(int argc, char** argv)
 					away[0] += d; count[0] += 1.0;
 					if (nearUi) { away[1] += d; count[1] += 1.0; }
 					if (around && !nearUi) { away[2] += d; count[2] += 1.0; }
+					if (!parts) continue;
+					int of = scene.Part(x, y);
+					const bool beside = of == 0;
+					for (int o = 1; o <= 16 && of == 0; ++o)
+						for (const auto& [ox, oy] : { std::pair{ o, 0 }, { -o, 0 }, { 0, o }, { 0, -o } })
+							if (of == 0) of = scene.Part(x + ox, y + oy);
+					if (of == 0) continue;
+					double from[3]{}; // the scene without the interface; the next real frame; the scene and what the interface adds to the next one
+					for (int c = 0; c < 3; ++c)
+					{
+						const double v = Level(got[p], c, eight), n = Level(next[p], c, eight), b = Level(bare[p], c, eight);
+						from[0] += std::abs(v - b) / 3.0;
+						from[1] += std::abs(v - n) / 3.0;
+						from[2] += std::abs(v - (b + n - Level(bareNext[p], c, eight))) / 3.0;
+					}
+					double* to = part[of][beside];
+					to[0] += 1.0;
+					to[1] += d;
+					for (int i2 = 0; i2 < 3; ++i2) to[2 + i2] += from[i2];
 				}
 		}
 	}
 	for (int i = 0; i < 3; ++i) away[i] /= (std::max)(count[i], 1.0);
 	bool ok = failures == 0u;
 	std::printf("from the real picture: %.2f of 1023 everywhere, %.2f near the interface, %.2f around the disc (%u game frames to settle)\n", away[0], away[1], away[2], shown);
+
+	if (parts)
+		for (int of = 1; of < 4; ++of)
+			for (int beside = 0; beside < 2; ++beside)
+			{
+				const double* v = part[of][beside];
+				const double n = (std::max)(v[0], 1.0);
+				std::printf("  %s %-17s: %6.2f from the real picture, %6.2f from the scene without it, %6.2f from the next real frame, %6.2f from the scene and what the next frame's adds\n",
+					beside ? "beside" : "in    ", of == 1 ? "the panel" : of == 2 ? "the translucent one" : "the cross", v[1] / n, v[2] / n, v[3] / n, v[4] / n);
+			}
 
 	for (uint32_t i = 0; i < frames; ++i)
 	{

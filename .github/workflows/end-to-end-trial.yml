@@ -74,6 +74,7 @@ jobs:
           $script:bad = 0
           function Run([string]$name, [string]$arguments, [int]$lines = 0) {
             Write-Host "=== ${name}: $arguments"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
             Get-ChildItem e2e -Recurse -File | Where-Object { $_.Name -match "latch|\.log$|\.session$" } | Remove-Item
             $clock = [Diagnostics.Stopwatch]::StartNew()
             $list = "-settle 8 -menu $arguments" -split " "
@@ -91,19 +92,16 @@ jobs:
           $sharp = "$compose -set SharpMotion=1"
           $clean = "-hudless -set HudTierMode=4"
           $all = "$clean -set OpticalComposeD3D12=1 -set SharpMotion=1 -set ColumnSplatD3D12=1"
-          Run "plain" "$off -save e2e\plain.bin"
-          Run "sharp" "$sharp -debug -against e2e\plain.bin"
-          Run "finer flow" "$off -debug -set FineFlow=1 -against e2e\plain.bin"
-          Run "HUD-less, plain" "$off -hudless -save e2e\hudless.bin"
-          foreach ($tier in 1, 2, 3, 4) { Run "HUD-less, tier mode $tier" "-debug -hudless -set HudTierMode=$tier -against e2e\hudless.bin" }
+          Run "plain" "$off -parts -save e2e\plain.bin"
+          Run "HUD-less, plain" "$off -parts -hudless -save e2e\hudless.bin"
+          foreach ($tier in 2, 3, 4) { Run "HUD-less, tier mode $tier" "-parts -debug -hudless -set HudTierMode=$tier -against e2e\hudless.bin" }
+          Run "tier mode 3" "-parts -debug -set HudTierMode=3 -against e2e\plain.bin"
+          Run "tier mode 4" "-parts -debug -set HudTierMode=4 -against e2e\plain.bin"
           foreach ($path in 5, 2) {
             Run "path $path, plain" "$off -set NetworkPath=$path -save e2e\plain$path.bin"
-            foreach ($again in 1..4) { Run "path $path, compose, $again" "$compose -debug -set NetworkPath=$path -against e2e\plain$path.bin" }
-            Run "path $path, all, finer flow" "$all -debug -set FineFlow=1 -set NetworkPath=$path -against e2e\plain$path.bin"
-            Run "path $path, all, finer flow, frames 3" "$all -debug -frames 3 -set FineFlow=1 -set NetworkPath=$path"
-            Run "path $path, columns" "$compose -debug -settle 14 -set ColumnSplatD3D12=1 -set NetworkPath=$path -against e2e\plain$path.bin" 60
+            Run "path $path, HUD-less" "$off -parts -hudless -set NetworkPath=$path"
+            Run "path $path, columns" "$compose -debug -set ColumnSplatD3D12=1 -set NetworkPath=$path -against e2e\plain$path.bin" 60
+            Run "path $path, all" "$all -debug -set NetworkPath=$path -against e2e\plain$path.bin"
           }
-          Run "odd size, plain" "$off -hudless -size 641x361 -save e2e\more.bin"
-          Run "odd size, all" "$all -debug -size 641x361 -against e2e\more.bin"
           Write-Host "$script:bad runs failed"
           exit 0

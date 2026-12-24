@@ -1393,6 +1393,8 @@ namespace
 					col12Label = "on";
 				else if (st12.columnSplatLearning)
 					col12Label = "learning";
+				else if (st12.columnSplatActive && st12.columnSplatStock > 0 && st12.columnSplatReason != "ok" && st12.columnSplatReason != "none")
+					col12Label = "off: " + st12.columnSplatReason; // it could, but XeFG's splat isn't one that it goes in place of
 				else if (st12.columnSplatEnabled || (col12On && st12.columnSplatReason == "off"))
 					col12Label = "waiting";
 				else
