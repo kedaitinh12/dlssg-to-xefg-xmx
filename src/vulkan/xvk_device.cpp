@@ -6,6 +6,8 @@
 #include <fstream>
 #include "../MfgPort/Cuda/cuda_layers.h"
 #include "../MfgPort/Dp4aNetworkPort.h"
+#include <dxgi1_4.h>
+#include <wrl/client.h>
 
 namespace xvk {
 
@@ -223,8 +225,16 @@ HRESULT Device::Init(const DeviceDesc& desc)
     opticalComposeEnabled_ = desc.opticalComposeEnabled;
     opticalComposeCrashLatched_ = desc.opticalComposeCrashLatched;
     maxPushDescriptors_ = pushDescProps.maxPushDescriptors;
-    if (!id.deviceLUIDValid) { Log("physical device has no LUID"); return E_FAIL; }
-    memcpy(&luid_, id.deviceLUID, sizeof(LUID));
+    if (id.deviceLUIDValid) memcpy(&luid_, id.deviceLUID, sizeof(LUID));
+    else {
+        // A software renderer has none. XeFG looks an adapter up by it, and gets the first one
+        Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+        Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+        DXGI_ADAPTER_DESC1 first{};
+        if (properties_.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU || FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) ||
+            FAILED(factory->EnumAdapters1(0, &adapter)) || FAILED(adapter->GetDesc1(&first))) { Log("physical device has no LUID"); return E_FAIL; }
+        luid_ = first.AdapterLuid;
+    }
     vk_.vkGetPhysicalDeviceMemoryProperties(physical_, &memory_);
 
     if (recorded_) {
