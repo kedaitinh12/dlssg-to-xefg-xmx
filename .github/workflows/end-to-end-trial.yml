@@ -90,7 +90,7 @@ jobs:
           }
           New-Item -ItemType Directory -Force e2e\standalone | Out-Null
           Copy-Item (Get-ChildItem package -Recurse -Filter XeMFG-Host.exe | Select-Object -First 1).FullName e2e\standalone
-          foreach ($r in @("off, 4x", @("-size", "256x144", "-frames", "3", "-set", "HostPacingMode=1")), @("on, 4x", @("-size", "256x144", "-frames", "3", "-set", "HostPacingMode=1", "-set", "HostFrameWarp=1", "-debug")), @("on, 3x, hudless", @("-size", "258x146", "-frames", "2", "-hudless", "-set", "HostPacingMode=1", "-set", "HostFrameWarp=1")), @("on, 3x, the mod's pacing", @("-size", "256x144", "-frames", "2", "-set", "HostFrameWarp=1"))) {
+          foreach ($r in @("off, 4x", @("-size", "256x180", "-frames", "3", "-set", "HostPacingMode=1")), @("on, 4x", @("-size", "256x180", "-frames", "3", "-set", "HostPacingMode=1", "-set", "HostFrameWarp=1", "-debug")), @("on, 3x, hudless", @("-size", "258x182", "-frames", "2", "-hudless", "-set", "HostPacingMode=1", "-set", "HostFrameWarp=1")), @("on, 3x, the mod's pacing", @("-size", "256x180", "-frames", "2", "-set", "HostFrameWarp=1"))) {
             Write-Host "=== Frame Warp $($r[0])"
             Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
             $clock = [Diagnostics.Stopwatch]::StartNew()
