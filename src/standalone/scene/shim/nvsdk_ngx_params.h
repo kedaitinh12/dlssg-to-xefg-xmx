@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "nvsdk_ngx_defs.h"
+#include <initializer_list> // game_inputs/dlss11.h has it from NVIDIA's header
 
 #define NVSDK_NGX_Parameter_Color "Color"
 #define NVSDK_NGX_Parameter_Output "Output"
