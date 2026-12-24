@@ -334,7 +334,7 @@ public:
 
     bool Install(ID3D12Device* device, const std::filesystem::path& wmmaDir,
                  UNetArch gpuArch, bool isNativeAmdExt, UNetArch amdExtLayout,
-                 UNetChainEnvMode envMode, bool envVerify,
+                 UNetChainEnvMode envMode, bool envVerify, int envQuadUps,
                  const RuntimeCallbacks& cbs,
                  uint32_t preferredWidth = 0, uint32_t preferredHeight = 0) noexcept
     {
@@ -418,8 +418,10 @@ public:
             {
                 job.items.push_back({ CompileItemKind::HelperRepackW, chainRoot / L"PortRepackUNet.dxil", {} });
                 job.items.push_back({ CompileItemKind::HelperRepackP, chainRoot / L"PortRepackUNetParams.dxil", {} });
-                job.items.push_back({ CompileItemKind::HelperUp, chainRoot / L"PortUNetUp.dxil", {} });
-                job.items.push_back({ CompileItemKind::HelperUpTex, chainRoot / L"PortUNetUpTex.dxil", {} });
+                const auto quadUp = chainRoot / L"PortUNetUpQuad.dxil", quadUpTex = chainRoot / L"PortUNetUpTexQuad.dxil";
+                quadUps_ = UseQuadUps(gpuArch, envQuadUps) && std::filesystem::exists(quadUp, ec) && std::filesystem::exists(quadUpTex, ec);
+                job.items.push_back({ CompileItemKind::HelperUp, quadUps_ ? quadUp : chainRoot / L"PortUNetUp.dxil", {} });
+                job.items.push_back({ CompileItemKind::HelperUpTex, quadUps_ ? quadUpTex : chainRoot / L"PortUNetUpTex.dxil", {} });
                 if (verifyRequested_)
                 {
                     job.items.push_back({ CompileItemKind::VerifySnap, chainRoot / L"PortVerifySnapUNet.dxil", {} });
@@ -454,7 +456,7 @@ public:
             if (!optInProbeOnly_)
             {
                 LogMsg(std::string("\"state\":\"compiling\",\"arch\":\"") + archTag +
-                       "\",\"done\":0,\"total\":" + std::to_string(total));
+                       "\",\"done\":0,\"total\":" + std::to_string(total) + ",\"quad_ups\":" + (quadUps_ ? "1" : "0"));
             }
             shouldEnqueue = true;
         }
@@ -1494,7 +1496,7 @@ private:
                 cb_.setRootUav(list, 3, up.buf->GetGPUVirtualAddress());
                 if (!skip)
                     cb_.setRootTable(list, 4, skipTexH);
-                cb_.dispatch(list, (up.w * up.h + 63u) / 64u, uint32_t(d.cin) / 16u, 1u);
+                cb_.dispatch(list, UpPassGroups(up.w, up.h, quadUps_), uint32_t(d.cin) / 16u, 1u);
                 UavBarrier(list);
                 in = &up;
             }
@@ -1779,7 +1781,8 @@ private:
     Kernel kSelfTest_{};
     Kernel kRepackW_{};
     Kernel kRepackP_{};
-    Kernel kUp_{};
+    bool quadUps_ = false;
+    Kernel kUp_{}; // the QUAD ones of these two with quadUps_
     Kernel kUpTex_{};
     Kernel kVerifySnap_{};
     Kernel kVerifyCmp_{};

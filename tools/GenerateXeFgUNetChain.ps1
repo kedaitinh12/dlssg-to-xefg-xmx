@@ -4,7 +4,8 @@
 # (src\MfgPort\Wmma\unet_chain\{PortUNetConv,PortUNetUp,PortCoarse,WaveMatrixSelfTest}.hlsl)
 # using dxc.exe into <Output>\unet_chain\:
 #   - Shared helpers: PortRepackUNet.dxil, PortRepackUNetParams.dxil, PortUNetUp.dxil,
-#                     PortUNetUpTex.dxil, WaveMatrixSelfTest_rdna4.dxil, WaveMatrixSelfTest_rdna3.dxil
+#                     PortUNetUpTex.dxil, the QUAD ones of these two (RDNA 4),
+#                     WaveMatrixSelfTest_rdna4.dxil, WaveMatrixSelfTest_rdna3.dxil
 #   - Per-backend U-Net conv kernels (3 size classes x 12 layers, deduplicated) + unet_chain.tsv:
 #       amd_ext         (RDNA 4, cs_6_6)
 #       amd_ext_rdna3   (RDNA 3, cs_6_6 -DRDNA3=1)
@@ -56,8 +57,10 @@ function Invoke-Dxc {
 $helpers = @(
     @{ Name="PortRepackUNet.dxil";           Src=$coarseSrc; Args=@("-DKIND=16") },
     @{ Name="PortRepackUNetParams.dxil";     Src=$coarseSrc; Args=@("-DKIND=17") },
-    @{ Name="PortUNetUp.dxil";               Src=$upSrc;     Args=@("-DSKIP_TEX=0") },
-    @{ Name="PortUNetUpTex.dxil";            Src=$upSrc;     Args=@("-DSKIP_TEX=1") },
+    @{ Name="PortUNetUp.dxil";               Src=$upSrc;     Args=@("-DSKIP_TEX=0", "-DQUAD=0") },
+    @{ Name="PortUNetUpTex.dxil";            Src=$upSrc;     Args=@("-DSKIP_TEX=1", "-DQUAD=0") },
+    @{ Name="PortUNetUpQuad.dxil";           Src=$upSrc;     Args=@("-DSKIP_TEX=0", "-DQUAD=1") },
+    @{ Name="PortUNetUpTexQuad.dxil";        Src=$upSrc;     Args=@("-DSKIP_TEX=1", "-DQUAD=1") },
     @{ Name="WaveMatrixSelfTest_rdna4.dxil"; Src=$selfSrc;   Args=@() },
     @{ Name="WaveMatrixSelfTest_rdna3.dxil"; Src=$selfSrc;   Args=@("-DRDNA3=1") },
     @{ Name="PortVerifySnapUNet.dxil";       Src=$coarseSrc; Args=@("-DKIND=18") },

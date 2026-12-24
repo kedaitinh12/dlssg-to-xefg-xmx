@@ -2931,6 +2931,13 @@ int main()
 		CHECK(!ShouldEnableUNetChain(UNetArch::None, true, UNetArch::None, 256, UNetChainEnvMode::ForceOn, true));
 		CHECK(!ShouldEnableUNetChain(UNetArch::None, true, UNetArch::Rdna4, 256, UNetChainEnvMode::ForceOn, true));
 
+		// The up passes: QUAD ones on RDNA 4 only, a setting decides for any GPU
+		CHECK(UseQuadUps(UNetArch::Rdna4, -1) && !UseQuadUps(UNetArch::Rdna3, -1) && !UseQuadUps(UNetArch::None, -1));
+		CHECK(!UseQuadUps(UNetArch::Rdna4, 0) && UseQuadUps(UNetArch::Rdna3, 1));
+		CHECK(UpPassGroups(960u, 540u, false) == 8100u && UpPassGroups(960u, 540u, true) == 2025u);
+		CHECK(UpPassGroups(121u, 69u, false) == 131u && UpPassGroups(121u, 69u, true) == 34u); // 61 x 35 threads
+		CHECK(UpPassGroups(1u, 1u, true) == 1u);
+
 		// Weight-table churn guard (<= 3 repacks allowed; > 3 disables chain)
 		CHECK(!IsWeightRepackExcessive(0u));
 		CHECK(!IsWeightRepackExcessive(1u));

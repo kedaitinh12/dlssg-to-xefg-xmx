@@ -351,6 +351,20 @@ inline constexpr bool ShouldEnableUNetChain(UNetArch gpuArch,
     return false;
 }
 
+// PortUNetUp.hlsl's QUAD passes make four output pixels per thread, with the same bytes. Upstream measured them a third
+// faster on RDNA 4 (RX 9070 XT) and 40 % slower on RDNA 2, nobody has on RDNA 3. env: XEFG_UNET_QUAD_UPS, -1 when it isn't set
+inline constexpr bool UseQuadUps(UNetArch gpuArch, int env) noexcept
+{
+    return env >= 0 ? env != 0 : gpuArch == UNetArch::Rdna4;
+}
+
+// Groups along x of an up pass (64 threads each), for an output of w x h
+inline constexpr uint32_t UpPassGroups(uint32_t w, uint32_t h, bool quad) noexcept
+{
+    const uint32_t threads = quad ? ((w + 1u) / 2u) * ((h + 1u) / 2u) : w * h;
+    return (threads + 63u) / 64u;
+}
+
 // Guard against unstable/rotating XeFG descriptor tables: if weights have to be repacked
 // more than 3 times for the same context, disable the chain and fall back to per-layer.
 inline constexpr uint32_t kMaxRepacksPerContext = 3u;

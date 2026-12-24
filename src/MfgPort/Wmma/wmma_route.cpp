@@ -2376,7 +2376,8 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
                                 : IsEnvOn(L"XEFG_NATIVE_CHAIN")  ? xefg_unet_chain::UNetChainEnvMode::ForceOn
                                                                  : xefg_unet_chain::UNetChainEnvMode::Default;
             (void)gUNetChain.Install(device, wmmaDir, chainGpuArch, isNativeAmdExt, chainLayout,
-                                     chainEnv, IsEnvOn(L"XEFG_NATIVE_CHAIN_VERIFY"), chainCb);
+                                     chainEnv, IsEnvOn(L"XEFG_NATIVE_CHAIN_VERIFY"),
+                                     IsEnvOff(L"XEFG_UNET_QUAD_UPS") ? 0 : IsEnvOn(L"XEFG_UNET_QUAD_UPS") ? 1 : -1, chainCb);
         }
         const char* dumpArchTag = arch == Arch::Rdna4 ? "rdna4"
                                 : arch == Arch::Rdna3 ? "rdna3"
