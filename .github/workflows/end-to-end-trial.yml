@@ -71,24 +71,48 @@ jobs:
       - name: Run
         shell: pwsh
         run: |
-          $off = "-set HudTierMode=5"
-          foreach ($run in @(
-              @("plain", "$off -menu -save e2e\plain.bin"),
-              @("warp", "$off -menu -set RewrittenWarpD3D12=1 -against e2e\plain.bin"),
-              @("compose", "$off -menu -set OpticalComposeD3D12=1 -against e2e\plain.bin"),
-              @("sharp", "$off -menu -set OpticalComposeD3D12=1 -set SharpMotion=1 -against e2e\plain.bin"),
-              @("default", "-menu -against e2e\plain.bin"),
-              @("sharp, debug layer", "$off -debug -set OpticalComposeD3D12=1 -set SharpMotion=1 -against e2e\plain.bin"))) {
-            Write-Host "=== $($run[0]): $($run[1])"
-            Remove-Item e2e\*.log -ErrorAction SilentlyContinue
+          $script:bad = 0
+          function Run([string]$name, [string]$arguments, [int]$lines = 0) {
+            Write-Host "=== ${name}: $arguments"
+            Remove-Item e2e\*.log, e2e\*latch*, e2e\*session* -ErrorAction SilentlyContinue
             $clock = [Diagnostics.Stopwatch]::StartNew()
-            $list = $run[1] -split " "
-            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll @list
+            $list = "$arguments -settle 8 -menu" -split " "
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll @list | Where-Object {
+              $_ -notmatch "^  menu: " -or $_ -match "Generating|^  menu: \d+x\d+|HUD protection|Path:|Warp colors in composition \(DX12\)|splat \(DX12|Sharper motion|Tier 4|Finer|Notice" }
+            if ($LASTEXITCODE -ne 0) { $script:bad++; $lines = [Math]::Max($lines, 60) }
             Write-Host "exit code 0x$('{0:x8}' -f $LASTEXITCODE), $([int]$clock.Elapsed.TotalSeconds) s"
             foreach ($log in Get-ChildItem e2e\*.log) {
-              $lines = @(Get-Content $log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot" })
-              Write-Host "--- $($log.Name): $($lines.Count) lines"
-              $lines | Select-Object -First 200
+              Get-Content $log | Where-Object { $_ -match "optical|splat_d3d12|sharp|cleaner|tier|\[error\]|\[warn\]|removed" -and $_ -notmatch "MfgPort shader_|Previous session" } | Select-Object -First 40
+              if ($lines) { Get-Content $log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last $lines }
             }
           }
+          $off = "-set HudTierMode=5"
+          $compose = "$off -set OpticalComposeD3D12=1"
+          $sharp = "$compose -set SharpMotion=1"
+          $clean = "-hudless -set HudTierMode=4"
+          $all = "$clean -set OpticalComposeD3D12=1 -set SharpMotion=1 -set ColumnSplatD3D12=1"
+          Run "plain" "$off -save e2e\plain.bin"
+          Run "compose" "$compose -debug -against e2e\plain.bin" 40
+          Run "compose, no debug layer" "$compose -against e2e\plain.bin"
+          Run "sharp" "$sharp -debug -against e2e\plain.bin"
+          Run "sharp, no debug layer" "$sharp -against e2e\plain.bin"
+          Run "finer flow" "$off -debug -set FineFlow=1 -against e2e\plain.bin"
+          Run "auto" "-debug -against e2e\plain.bin"
+          Run "HUD-less, plain" "$off -hudless -save e2e\hudless.bin"
+          foreach ($tier in 1, 2, 3, 4) { Run "HUD-less, tier mode $tier" "-debug -hudless -set HudTierMode=$tier -against e2e\hudless.bin" }
+          Run "HUD-less, auto" "-debug -hudless -against e2e\hudless.bin"
+          Run "all" "$all -debug -against e2e\hudless.bin"
+          foreach ($path in 5, 2) {
+            Run "path $path, plain" "$off -set NetworkPath=$path -save e2e\plain$path.bin"
+            Run "path $path, compose" "$compose -debug -set NetworkPath=$path -against e2e\plain$path.bin"
+            Run "path $path, columns" "$compose -debug -set ColumnSplatD3D12=1 -set NetworkPath=$path -against e2e\plain$path.bin"
+            Run "path $path, sharp" "$sharp -debug -set NetworkPath=$path -against e2e\plain$path.bin"
+            Run "path $path, all" "$all -debug -set NetworkPath=$path -against e2e\plain$path.bin"
+          }
+          foreach ($more in "-bits 8", "-motion full", "-depth normal", "-size 641x361", "-frames 3") {
+            Run "$more, plain" "$off -hudless $more -save e2e\more.bin"
+            Run "$more, all" "$all -debug $more -against e2e\more.bin"
+          }
+          Get-ChildItem e2e -File | Where-Object { $_.Extension -notin ".dll", ".exe", ".bin" } | Format-Table Name, Length
+          Write-Host "$script:bad runs failed"
           exit 0
