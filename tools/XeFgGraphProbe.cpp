@@ -11,7 +11,7 @@
 // Usage:
 //   xefg_graph_probe.exe [--out <dir>] [--payload <dir>] [--xefg-dll <path>]
 //                        [--res all|1080p|1440p|4k|WxH] [--frames all|1|3]
-//                        [--warmup <N>] [--adapter <idx>]
+//                        [--warmup <N>] [--adapter <idx>] [--warp] [--model <id>] [--scales <N>]
 //
 // Build (Windows MSVC x64):
 //   cl /nologo /O2 /EHsc /std:c++20 /W3 /I src tools\XeFgGraphProbe.cpp src\XeFG.cpp
@@ -1097,6 +1097,9 @@ int main(int argc, char** argv)
 	uint32_t warmupPairs = 60;
 	uint32_t measurePairs = 20;
 	int adapterOverride = -1;
+	bool useWarp = false;
+	int32_t modelArg = 0;       // XeFG's own model without this mod's kernels, 0 for model 16 with them
+	uint32_t networkScales = 0; // xefgd_exec_params_t::networkScales
 	bool stablePowerState = false;
 	float mvScaleArg = 1.0f;
 	xefg_splat_policy::SplatPadOverride splatPadOverride = xefg_splat_policy::SplatPadOverride::Auto;
@@ -1129,6 +1132,9 @@ int main(int argc, char** argv)
 		else if (a == "--warmup") warmupPairs = static_cast<uint32_t>(std::strtoul(needVal("--warmup"), nullptr, 10));
 		else if (a == "--measure") measurePairs = std::max<uint32_t>(1u, static_cast<uint32_t>(std::strtoul(needVal("--measure"), nullptr, 10)));
 		else if (a == "--adapter") adapterOverride = std::atoi(needVal("--adapter"));
+		else if (a == "--warp") useWarp = true;
+		else if (a == "--model") modelArg = std::atoi(needVal("--model"));
+		else if (a == "--scales") networkScales = static_cast<uint32_t>(std::strtoul(needVal("--scales"), nullptr, 0));
 		else if (a == "--stable") stablePowerState = true;
 		else if (a == "--mv-scale") mvScaleArg = std::clamp(std::strtof(needVal("--mv-scale"), nullptr), 0.25f, 1.0f);
 		else if (a == "--splat-pad") splatPadOverride = xefg_splat_policy::ParseSplatPadOverride(needVal("--splat-pad"));
@@ -1141,6 +1147,7 @@ int main(int argc, char** argv)
 				"                            [--res all|1080p|1440p|4k|WxH] [--width <W> --height <H>]\n"
 				"                            [--frames all|1|2|3|...] [--dump-programs <dir>]\n"
 				"                            [--warmup <N=60>] [--measure <M=20>] [--adapter <idx>]\n"
+				"                            [--warp] [--model <id>] [--scales <N>]\n"
 				"                            [--mv-scale <0.25..1.0>] [--splat-pad 0|1] [--half-inputs]\n"
 				"                            [--dump-output <dir>]\n");
 			return 0;
@@ -1228,7 +1235,9 @@ int main(int argc, char** argv)
 	ComPtr<IDXGIAdapter1> chosenAdapter;
 	DXGI_ADAPTER_DESC1 chosenDesc{};
 	uint64_t bestVram = 0;
-	for (UINT idx = 0; ; ++idx)
+	if (useWarp && SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&chosenAdapter))))
+		chosenAdapter->GetDesc1(&chosenDesc);
+	for (UINT idx = 0; !useWarp; ++idx)
 	{
 		ComPtr<IDXGIAdapter1> cand;
 		if (factory->EnumAdapters1(idx, &cand) == DXGI_ERROR_NOT_FOUND)
@@ -1279,19 +1288,21 @@ int main(int argc, char** argv)
 	InstallDeviceHooks(device.Get());
 
 	// 3. Install Model 16 payload & force Model 16
+	const int32_t model = modelArg ? modelArg : MfgKernels::MfgModel;
 	const auto progDir = MfgKernels::ProgramsDirectory();
 	std::printf("Payload directory: %s\n", Log::PathToUtf8(progDir).c_str());
-	if (!MfgKernels::Install(XeFG::Module()))
+	if (!modelArg && !MfgKernels::Install(XeFG::Module()))
 	{
 		std::printf("ERROR: MfgKernels::Install failed (check xefg_mfg_programs next to exe or --payload)\n");
 		return 1;
 	}
+	if (!modelArg)
 	{
 		const auto progRoot = payloadDir.empty() ? MfgKernels::ProgramsDirectory() : payloadDir;
 		gProbe.paddedSplatStdDxil = xess_payload::LoadPaddedSplatDxil(progRoot, /*inverted=*/false);
 		gProbe.paddedSplatInvDxil = xess_payload::LoadPaddedSplatDxil(progRoot, /*inverted=*/true);
 	}
-	XeFG::OverrideModel(MfgKernels::MfgModel);
+	XeFG::OverrideModel(model);
 
 	// 4. Create command queue, allocator, command list, fence, and timestamp query resources
 	D3D12_COMMAND_QUEUE_DESC qd{};
@@ -1419,9 +1430,9 @@ int main(int argc, char** argv)
 
 		for (const uint32_t maxFrames : frameCounts)
 		{
-			std::printf("\n=== Probing %ux%u f%u ===\n", res.w, res.h, maxFrames);
+			std::printf("\n=== Probing %ux%u f%u scales=%u ===\n", res.w, res.h, maxFrames, networkScales);
 			XeFG::SetMaxInterpolatedFrames(maxFrames);
-			XeFG::OverrideModel(MfgKernels::MfgModel);
+			XeFG::OverrideModel(model);
 
 			xefgd_handle_t ctx = nullptr;
 			const xefgd_result_t cr = XeFG::CreateContext(device.Get(), &ctx);
@@ -1440,7 +1451,7 @@ int main(int argc, char** argv)
 			initP.uiMode = XEFGD_UI_MODE_BACKBUFFER_HUDLESS;
 			const xefgd_result_t ir = XeFG::Init(ctx, initP);
 			const int32_t activeModel = XeFG::ContextModel(ctx);
-			std::printf("XeFG::Init=%d, ContextModel=%d (expected %d)\n", ir, activeModel, MfgKernels::MfgModel);
+			std::printf("XeFG::Init=%d, ContextModel=%d (expected %d)\n", ir, activeModel, model);
 			if (ir != XEFGD_RESULT_SUCCESS)
 			{
 				std::printf("ERROR: XeFG::Init failed (%d)\n", ir);
@@ -1553,6 +1564,7 @@ int main(int argc, char** argv)
 				ep.ppOutputs = outPtrs.data();
 				ep.pOutputBases = outBases.data();
 				ep.numInterpolatedFrames = static_cast<uint8_t>(maxFrames);
+				ep.networkScales = networkScales;
 				ep.uiCompositionEnabled = 1u;
 				ep.firstFrameIndex = firstFrameIdx;
 				ep.frameCount = 1u;

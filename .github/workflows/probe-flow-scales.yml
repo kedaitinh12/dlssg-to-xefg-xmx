@@ -1,0 +1,57 @@
+# Temporary, not a test: what networkScales of XeFG's Execute does to the sizes that its networks work at. The probe only records the
+# dispatches that XeFG asks of Direct3D. It goes away once that is known.
+name: Flow scales probe
+
+on:
+  push:
+    paths:
+      - '.github/workflows/probe-flow-scales.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: XeFG on WARP
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          New-Item -ItemType Directory -Force probe | Out-Null
+          cmd /c "call `"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D WIN32_LEAN_AND_MEAN /D UNICODE /D _UNICODE /I src tools\XeFgGraphProbe.cpp src\XeFG.cpp src\MfgKernels.cpp src\MfgPort\RuntimePayload.cpp d3d12.lib dxgi.lib bcrypt.lib /Fo:probe\ /Fe:probe\xefg_graph_probe.exe"
+          if ($LASTEXITCODE -ne 0) { throw "The probe doesn't build" }
+
+      - name: WARP and XeFG
+        shell: pwsh
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          $zip = Join-Path $env:RUNNER_TEMP "warp-1.0.23.zip"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne "700769C2BEEEA43561F0A0E4337532FBD712BE37DB8A005AB72F17823F34F3F5") { throw "Unexpected WARP package hash" }
+          $dir = Join-Path $env:RUNNER_TEMP "warp-1.0.23"
+          Expand-Archive $zip $dir -Force
+          Copy-Item "$dir\build\native\bin\x64\d3d10warp.dll" probe
+          Invoke-WebRequest "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxess_fg.dll" -OutFile probe\libxess_fg.dll
+          Get-FileHash probe\libxess_fg.dll | Format-List
+          Get-Item probe\libxess_fg.dll | ForEach-Object { $_.VersionInfo | Format-List FileVersion, ProductVersion; $_.Length }
+
+      - name: Run
+        shell: pwsh
+        run: |
+          foreach ($run in @(0, "640x360"), @(1, "640x360"), @(2, "640x360"), @(3, "640x360"), @(4, "640x360"), @(0, "1920x1080"), @(1, "1920x1080"), @(3, "1920x1080")) {
+            Write-Host "##### scales $($run[0]) at $($run[1])"
+            $out = "probe\out_$($run[0])_$($run[1])"
+            & probe\xefg_graph_probe.exe --warp --model 18 --scales $run[0] --res $run[1] --frames 2 --warmup 1 --measure 1 --out $out
+            Write-Host "exit code $LASTEXITCODE"
+            foreach ($file in Get-ChildItem "$out\*.tsv" -ErrorAction SilentlyContinue) {
+              Write-Host "--- $($file.Name)"
+              Get-Content $file | Where-Object { $_ -match "^\d" } | ForEach-Object { $c = $_ -split "`t"; "$($c[0]) $($c[1]) $($c[4])x$($c[5])x$($c[6]) $($c[9])us $($c[11])" }
+            }
+          }
+          exit 0
