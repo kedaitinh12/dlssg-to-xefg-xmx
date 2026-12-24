@@ -448,7 +448,28 @@ jobs:
               "DeltaComposeMapRounded.spv",
               "DeltaSplatInverted.spv",
               "DeltaSplatStandard.spv",
-              "DeltaMotionMapColumns.spv"
+              "DeltaMotionMapColumns.spv",
+              "DeltaSharpQuads.spv",
+              "DeltaSharpColumns.spv",
+              "DeltaSharpQuadsHudless.spv",
+              "DeltaSharpColumnsHudless.spv",
+              "DeltaSharpQuadsList.spv",
+              "DeltaSharpColumnsList.spv",
+              "DeltaSharpQuadsHud.spv",
+              "DeltaSharpColumnsHud.spv",
+              "DeltaQuadsList.spv",
+              "DeltaQuadsHud.spv",
+              "DeltaQuadsLayer.spv",
+              "DeltaHudMask.spv",
+              "DeltaHudGrow.spv",
+              "DeltaHudNear.spv",
+              "DeltaHudLayer.spv",
+              "DeltaHudTiles.spv",
+              "DeltaMotionMapOthers.spv",
+              "DeltaSharpFull.spv",
+              "DeltaSharpFullHudless.spv",
+              "DeltaSharpFullList.spv",
+              "DeltaSharpFullHud.spv"
             )) {
               Copy-Item (Join-Path $deltaSrc $optSpv) $deltaDst -Force
             }
