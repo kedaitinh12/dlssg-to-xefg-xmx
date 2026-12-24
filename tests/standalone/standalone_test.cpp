@@ -537,6 +537,7 @@ struct Shown
 	int picture, frame, frames;
 	double game, ready, due, shown;
 	double right, down; // that Frame Warp turned it by
+	double viewRight, viewDown; // that the game's view turned by to this picture, as Frame Warp saw it
 };
 std::vector<Shown> Record(const std::wstring& file)
 {
@@ -547,7 +548,8 @@ std::vector<Shown> Record(const std::wstring& file)
 	while (std::getline(in, line))
 	{
 		Shown s{};
-		if (sscanf_s(line.c_str(), "%d,%d,%d,%lf,%lf,%lf,%lf,%lf,%lf", &s.picture, &s.frame, &s.frames, &s.game, &s.ready, &s.due, &s.shown, &s.right, &s.down) == 9)
+		if (sscanf_s(line.c_str(), "%d,%d,%d,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf", &s.picture, &s.frame, &s.frames, &s.game, &s.ready, &s.due, &s.shown, &s.right, &s.down, &s.viewRight,
+				&s.viewDown) == 11)
 			all.push_back(s);
 	}
 	return all;
@@ -667,10 +669,36 @@ void LookChecks(HWND window, LookGame11& game, const std::wstring& hostLog, cons
 	const std::string mark = "a picture has the mouse of ";
 	const bool found = until(90000.0, [&] { return Count(Text(hostLog), mark.c_str()) >= 1u; });
 	const std::string said = Text(hostLog);
+	const auto yawAt = [&](double ms) { // of the last picture that the game had shown
+		double yaw = 0.0;
+		for (const auto& p : game.shown)
+			if (p.at <= ms + 0.5)
+				yaw = p.yaw;
+		return yaw;
+	};
+	// Before anything can be told about the mouse: the turn from one picture to the next, out of the motion between them
+	double turned = 0.0, wrong = 0.0, before = 0.0;
+	int turns = 0;
+	for (const Shown& s : Record(record))
+	{
+		if (s.frame != s.frames)
+			continue;
+		if (before != 0.0 && s.frames > 1)
+		{
+			const double turn = yawAt(s.game) - yawAt(before);
+			turned += std::fabs(turn);
+			wrong += std::fabs(s.viewRight - turn);
+			++turns;
+		}
+		before = s.game;
+	}
+	char detail[240];
+	std::snprintf(detail, sizeof(detail), "%.4f radians on average, off by %.4f, %d pictures", turns ? turned / turns : 0.0, turns ? wrong / turns : 0.0, turns);
+	Check("the view's turns are seen", turns > 12 && turned > 0.0 && wrong < turned * 0.1, detail);
+
 	double age = 0.0, perCount = 0.0;
 	if (const size_t at = said.find(mark); at != std::string::npos)
 		sscanf_s(said.c_str() + at + mark.size(), "%lf ms before in it, a count turns the view by %lf", &age, &perCount);
-	char detail[240];
 	std::snprintf(detail, sizeof(detail), "%.0f ms old and %.6f a count. It is %.0f and %.6f", age, perCount, kLookAge, kLookPerCount);
 	Check("how the view follows the mouse is found out", found && std::fabs(age - kLookAge) < 15.0 && std::fabs(perCount / kLookPerCount - 1.0) < 0.12, detail);
 	if (!found)
@@ -708,13 +736,6 @@ void LookChecks(HWND window, LookGame11& game, const std::wstring& hostLog, cons
 	// By the host's own list
 	std::vector<Shown> all = Record(record);
 	all.erase(all.begin(), all.begin() + static_cast<ptrdiff_t>((std::min)(from, all.size())));
-	const auto yawAt = [&](double ms) { // of the last picture that the game had shown
-		double yaw = 0.0;
-		for (const auto& p : game.shown)
-			if (p.at <= ms + 0.5)
-				yaw = p.yaw;
-		return yaw;
-	};
 	double off = 0.0, left = 0.0, yaw = 0.0, yawBefore = 0.0;
 	int n = 0, picture = 0;
 	for (const Shown& s : all)
@@ -886,6 +907,7 @@ int main(int argc, char** argv)
 	// How fast the host is on WARP depends on the machine. So the game first goes on until frames come, then as slow as the host needs it
 	int n = 0, x = 0;
 	double period = scene ? 250.0 : 33.0; // both of a scene's sides are at work on the same processor
+	double unsteady = 0.2;                // the pictures come up to this share of the period too early or too late
 	const auto frame = [&](Seen* seen) {
 		MSG m{};
 		while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE))
@@ -899,8 +921,7 @@ int main(int argc, char** argv)
 		x = (x + kStep) % static_cast<int>(game->width - kBar);
 		if (!game->Frame(x))
 			return false;
-		// The pictures come up to a fifth of the period too early or too late
-		const double start = Now(), wait = period * (1.0 + 0.2 * (static_cast<double>((random >> 16) % 15u) - 7.0) / 7.0);
+		const double start = Now(), wait = period * (1.0 + unsteady * (static_cast<double>((random >> 16) % 15u) - 7.0) / 7.0);
 		next = (std::max)(next + wait, start);
 		if (next > start + 2.0 * period)
 			next = start + wait;
@@ -975,11 +996,24 @@ int main(int argc, char** argv)
 		Check("they are found again after a new size", resized && play(8, nullptr) && shownFrames() > before + 8u);
 		return finish();
 	}
+	// The pacer and Frame Warp take a quarter of a second for a pause, and the front puts the surface away after half a second without a frame.
+	// So where the host is slow the pictures come less unevenly: none that late, and still none before the host is through with the last
+	const double soonest = 1.08 * median, latest = 240.0;
 	period = (std::max)(33.0, 1.35 * median);
-	// The pacer takes a quarter of a second for a pause, and the front puts the surface away after half a second without a frame
-	const bool fast = period < 225.0;
+	const bool fast = soonest * 11.0 <= latest * 9.0; // a tenth of the period at least
+	if (fast && period * (1.0 + unsteady) > latest)
+	{
+		period = (soonest + latest) * 0.5;
+		unsteady = (latest - soonest) / (latest + soonest);
+	}
 	const std::string slow = "a picture takes the host " + std::to_string(static_cast<int>(median)) + " ms here";
-	std::printf("%s, so the game shows one every %.0f ms\n", slow.c_str(), period);
+	std::printf("%s, so the game shows one every %.0f ms, %.0f %% more or less\n", slow.c_str(), period, unsteady * 100.0);
+	if (look && !fast)
+	{
+		NotRun("how the view follows the mouse is found out", slow);
+		look = nullptr;
+		return finish();
+	}
 	if (look)
 	{
 		// The game has the mouse for itself, as they do: the cursor can't leave the window and isn't seen
@@ -991,7 +1025,7 @@ int main(int argc, char** argv)
 		while (ShowCursor(FALSE) >= 0) {}
 		SetCursor(nullptr);
 		// As quick as it can be for a frame to be turned all the way
-		look->hand = std::make_unique<Hand>((std::min)(1.0, 0.1 / (1.8 * (kLookAge + median + period) / 1000.0)));
+		look->hand = std::make_unique<Hand>((std::min)(1.8, 0.1 / kLookPerCount / (kLookAge + median + period)));
 		LookChecks(window, *look, hostLog, record, until, [&](int pictures) { return play(pictures, nullptr); });
 		ClipCursor(nullptr);
 		look = nullptr;

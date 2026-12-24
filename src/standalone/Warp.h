@@ -48,6 +48,7 @@ public:
 	void Stop() noexcept;
 
 	const xemfg_warp::Turn& Last() const noexcept { return last; } // what the last frame was turned by
+	const xemfg_warp::Turn& Seen() const noexcept { return seen; } // how the game's view turned to the picture that is shown now
 	const char* State() const noexcept { return state; }            // for the menu
 	const char* News() noexcept;                                      // for the log, once: null if there are none
 

@@ -1318,12 +1318,13 @@ private:
 			wchar_t path[MAX_PATH]{};
 			const DWORD n = GetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", path, MAX_PATH);
 			if (n > 0u && n < MAX_PATH && (record = _wfsopen(path, L"w", _SH_DENYWR)) != nullptr) // it's read while it is written
-				std::fprintf(record, "picture,frame,frames,game_ms,ready_ms,due_ms,shown_ms,turned_right,turned_down\n");
+				std::fprintf(record, "picture,frame,frames,game_ms,ready_ms,due_ms,shown_ms,turned_right,turned_down,view_right,view_down\n");
 		}
 		if (record)
 		{
-			std::fprintf(record, "%llu,%u,%u,%.4f,%.4f,%.4f,%.4f,%.6f,%.6f\n", static_cast<unsigned long long>(g.number), index + 1u, g.frames,
-				static_cast<double>(g.at) * toMs, static_cast<double>(ready) * toMs, static_cast<double>(due) * toMs, static_cast<double>(now) * toMs, warp.Last().right, warp.Last().down);
+			std::fprintf(record, "%llu,%u,%u,%.4f,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f\n", static_cast<unsigned long long>(g.number), index + 1u, g.frames,
+				static_cast<double>(g.at) * toMs, static_cast<double>(ready) * toMs, static_cast<double>(due) * toMs, static_cast<double>(now) * toMs, warp.Last().right, warp.Last().down,
+				warp.Seen().right, warp.Seen().down);
 			std::fflush(record);
 		}
 	}

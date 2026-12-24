@@ -49,11 +49,13 @@ inline float LookWall(double x, double y, double w, double h, double yaw)
 	return LookPattern((std::atan(px / f) + yaw + 40.0) * f / 8.0, (py / std::hypot(px, f) + 8.0) * f / 8.0);
 }
 
-// The hand: looks left and right for as long as it lives
+// The hand: looks around for as long as it lives, and stops and turns back all the time, as hands do. The mouse in a picture can only be told
+// to be 45 ms old by such changes: an even movement looks the same at every age, and Frame Warp doesn't guess then (MouseLook::FitAge). At
+// WARP's few pictures a second even a quick swing back and forth is that even from one to the next
 class Hand
 {
 public:
-	explicit Hand(double speed) : speed(speed), began(Now()), thread([this] { Move(); }) {}
+	explicit Hand(double fastest) : fastest(fastest), thread([this] { Move(); }) {} // counts a millisecond
 	~Hand()
 	{
 		quit = true;
@@ -76,12 +78,27 @@ private:
 	void Move()
 	{
 		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+		uint32_t random = 1u;
+		const auto any = [&] {
+			random = random * 1664525u + 1013904223u;
+			return static_cast<double>((random >> 16) & 1023u) / 1023.0;
+		};
 		int sum = 0;
+		double at = 0.0, speed = 0.0, wanted = 0.0, last = Now(), change = last;
 		while (!quit)
 		{
 			Sleep(1);
-			const double t = (Now() - began) / 1000.0 * speed;
-			const int want = static_cast<int>(std::lround((0.5 * std::sin(1.9 * t) + 0.12 * std::sin(6.9 * t)) / kLookPerCount));
+			const double now = Now();
+			if (now >= change)
+			{
+				change = now + 40.0 + 80.0 * any();
+				const bool left = any() < 0.5 + std::clamp(at * kLookPerCount, -0.4, 0.4); // it doesn't get away from where it began
+				wanted = (left ? -1.0 : 1.0) * fastest * (0.4 + 0.6 * any());
+			}
+			speed += (wanted - speed) * (1.0 - std::exp((last - now) / 25.0));
+			at += speed * (now - last);
+			last = now;
+			const int want = static_cast<int>(std::lround(at));
 			if (want == sum)
 				continue;
 			INPUT i{};
@@ -95,7 +112,7 @@ private:
 			moves.push_back({ Now(), sum });
 		}
 	}
-	double speed, began;
+	double fastest;
 	mutable std::mutex mutex;
 	std::vector<Step> moves;
 	std::atomic<bool> quit{ false };
