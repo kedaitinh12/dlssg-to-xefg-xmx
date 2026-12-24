@@ -1304,7 +1304,9 @@ private:
 			}
 			else
 				Say("warn", "host: picture %llu took the GPU over %u ms", static_cast<unsigned long long>(g->number), kGpuTimeoutMs);
-			Idle(); // its textures are written again after this
+			// Its textures are written again after this. Two seconds aren't always enough: the display may be asleep
+			while (!Idle() && !quitShowing && SUCCEEDED(device->GetDeviceRemovedReason()))
+				Say("warn", "host: the display is over %u ms behind", kGpuTimeoutMs);
 			{
 				std::scoped_lock guard(groupMutex);
 				g->busy = false;
@@ -1369,7 +1371,7 @@ private:
 		}
 		const uint32_t turn = static_cast<uint32_t>(showDone % std::size(showAllocators));
 		if (showDone >= std::size(showAllocators) && !Wait(showFence.Get(), showDone - std::size(showAllocators) + 1u, showEvent, kGpuTimeoutMs))
-			return Fail(Reason::DeviceLost, device->GetDeviceRemovedReason(), "showing");
+			return SUCCEEDED(device->GetDeviceRemovedReason()) ? false : Fail(Reason::DeviceLost, device->GetDeviceRemovedReason(), "showing");
 		if (FAILED(showAllocators[turn]->Reset()) || FAILED(showList->Reset(showAllocators[turn].Get(), nullptr)))
 			return Fail(Reason::DeviceLost, device->GetDeviceRemovedReason(), "showing");
 

@@ -187,13 +187,14 @@ public:
 	{
 		if (!(intervalMs > 0.0))
 			return false;
-		if (usual > 0.0 && intervalMs > kLeastMs && intervalMs > usual * 2.0 && inARow < kMostInARow)
+		const bool late = usual > 0.0 && intervalMs > kLeastMs && intervalMs > usual * 2.0;
+		if (late && inARow < kMostInARow)
 		{
 			++inARow;
 			return true;
 		}
 		inARow = 0u;
-		usual += (intervalMs - usual) * (usual > 0.0 ? 0.125 : 1.0);
+		usual += (intervalMs - usual) * (usual > 0.0 && !late ? 0.125 : 1.0); // slow now, not in a while: the next ones aren't late again
 		return false;
 	}
 	void Reset() noexcept { *this = {}; }

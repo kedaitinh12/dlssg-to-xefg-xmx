@@ -92,7 +92,12 @@ jobs:
             if ($code -ne 0) {
               Write-Host "exit code $code (0x$('{0:x8}' -f $code))"
               foreach ($log in "XeMFG-Standalone.log", "host.log") {
-                if (Test-Path "$bin\$log") { Write-Host "--- $log"; Get-Content "$bin\$log" -Tail 40 }
+                if (Test-Path "$bin\$log") {
+                  Write-Host "--- $log"
+                  $lines = @(Get-Content "$bin\$log")
+                  $lines -notmatch 'SCENEFEED_LIVE status' | Select-Object -Last 60
+                  $lines -match 'SCENEFEED_LIVE status' | Select-Object -Last 12
+                }
               }
             }
             New-Item -ItemType Directory -Force "logs\$($run[0])_$($run[1])" | Out-Null

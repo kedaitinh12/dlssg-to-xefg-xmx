@@ -654,6 +654,22 @@ void SceneChecks(const std::wstring& motion, const Find& find, const Play& play)
 	std::printf("the bar: %s\n", share(barRight, bar).c_str());
 }
 
+// What the host needs from one picture to the next, while there is always one waiting
+double HostsTime(const std::vector<Shown>& all)
+{
+	std::vector<double> cost;
+	double last = 0.0;
+	for (size_t i = all.size() / 2u; i < all.size(); ++i)
+		if (all[i].frame == all[i].frames)
+		{
+			if (last != 0.0)
+				cost.push_back(all[i].ready - last);
+			last = all[i].ready;
+		}
+	std::sort(cost.begin(), cost.end());
+	return cost.empty() ? 0.0 : cost[cost.size() / 2u];
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -802,18 +818,23 @@ int main(int argc, char** argv)
 				Check("Direct3D 12's debug layer has nothing to say", errors == 0, errors ? std::to_string(errors) + ", the first: " + message : "");
 		}
 		game.reset();
-		Check("nothing failed in the host", Count(Text(hostLog), "[error]") == 0u && Count(Text(log), "failed") == 0u);
+		const std::string said = Text(log); // the scene feed counts what failed
+		Check("nothing failed in the host", Count(Text(hostLog), "[error]") == 0u && Count(said, "failed") == Count(said, "failed=0 "));
 		std::printf("== %d failed\n", gFailed);
 		std::fflush(stdout);
 		DestroyWindow(window);
 		return gFailed;
 	};
 
-	const bool started = until(scene ? 120000.0 : 40000.0, [&] { return shownFrames() >= (scene ? 6u : 24u); });
+	const bool started = until(scene ? 120000.0 : 40000.0, [&] { return shownFrames() >= (scene ? 12u : 24u); });
 	Check("the host shows its frames", started && Count(Text(log), "host: showing") >= 1u && Count(Text(hostLog), "host: showing") >= 1u, std::to_string(shownFrames()) + " frames, " +
 		std::to_string(n) + " pictures");
+	const double median = HostsTime(Record(record));
 	if (scene)
 	{
+		// The game's vectors are from one picture to the next, so the host has to get them all
+		period = std::clamp(1.35 * median, 33.0, 2000.0);
+		std::printf("a picture takes the host %.0f ms here, so the game shows one every %.0f ms\n", median, period);
 		SceneChecks(motion, [&] { return until(120000.0, [&] { return Count(Text(hostLog), "motion is the game's") >= 1u; }); }, [&](int pictures) { return play(pictures, nullptr); });
 		// Another size: what crosses over is made again
 		size_t before = shownFrames();
@@ -822,18 +843,6 @@ int main(int argc, char** argv)
 		Check("they are found again after a new size", resized && play(8, nullptr) && shownFrames() > before + 8u);
 		return finish();
 	}
-	std::vector<Shown> all = Record(record);
-	std::vector<double> cost; // from one picture to the next, while there is always one waiting
-	double last = 0.0;
-	for (size_t i = all.size() / 2u; i < all.size(); ++i)
-		if (all[i].frame == all[i].frames)
-		{
-			if (last != 0.0)
-				cost.push_back(all[i].ready - last);
-			last = all[i].ready;
-		}
-	std::sort(cost.begin(), cost.end());
-	const double median = cost.empty() ? 0.0 : cost[cost.size() / 2u];
 	period = (std::max)(33.0, 1.35 * median);
 	// The pacer takes a quarter of a second for a pause, and the front puts the surface away after half a second without a frame
 	const bool fast = period < 225.0;
@@ -859,7 +868,7 @@ int main(int argc, char** argv)
 	const size_t from = shownFrames();
 	const int pictures = (std::max)(40, static_cast<int>(seconds * 1000.0 / period));
 	Check("the game runs", play(pictures, &first));
-	all = Record(record);
+	std::vector<Shown> all = Record(record);
 	all.erase(all.begin(), all.begin() + static_cast<ptrdiff_t>((std::min)(from, all.size())));
 	const auto generated = static_cast<int>(std::count_if(all.begin(), all.end(), [](const Shown& s) { return s.frame < s.frames; }));
 	Check("nearly every picture has a generated frame before it", generated * 5 > pictures * 4, std::to_string(generated) + " of " + std::to_string(all.size()) + " frames, " +

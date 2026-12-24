@@ -180,7 +180,9 @@ int main(int argc, char**)
 		CHECK(hitch.Is(120.0));
 		CHECK(hitch.Is(120.0));
 		CHECK(!hitch.Is(120.0));
-		for (int i = 0; i < 40; ++i) hitch.Is(120.0);
+		any = false;
+		for (int i = 0; i < 40; ++i) any |= hitch.Is(120.0);
+		CHECK(!any);
 		CHECK(!hitch.Is(150.0));
 		CHECK(!hitch.Is(0.0));
 		Hitch slow;
