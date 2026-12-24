@@ -4,11 +4,19 @@
 #include "scene_feed/live_policy.h"
 #include <Windows.h>
 #include <cstddef>
+#include <cstdint>
 using VkSwapchainKHR = struct VkSwapchainKHR_T*;
+struct VkSwapchainCreateInfoKHR // what is read of it
+{
+	uint32_t minImageCount;
+	int imageFormat;
+	struct { uint32_t width, height; } imageExtent;
+};
 namespace scene_feed::vulkan_front
 {
 struct Request
 {
+	const VkSwapchainCreateInfoKHR* info = nullptr;
 	HWND window = nullptr;
 	bool nativeOnWindow = false;
 	live_policy::Seat seat = live_policy::Seat::eNone;
