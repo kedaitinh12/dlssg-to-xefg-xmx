@@ -1554,9 +1554,25 @@ int main(int argc, char** argv)
 		setFeed(L"DlssMode", L"dlaa");
 		set(L"SuperResolution", L"1");
 		const bool found = until(120000.0, [&] { return Count(Text(log), "super resolution: DittoSR, 720x405 to 720x405") == 1u; });
+		// A picture takes longer with it, on the same processor. So that is measured again, with one always waiting, and the game gives it that
+		// time: one that comes too early is left out
+		const double without = period;
+		period = 33.0;
 		before = shownFrames();
-		const bool goesOn = found && play(12, nullptr) && shownFrames() > before + 12u;
-		Check("super resolution gets the game's picture, depth and motion", goesOn, std::to_string(shownFrames() - before) + " frames");
+		bool goesOn = found && play(16, nullptr);
+		std::vector<Shown> with = Record(record);
+		with.erase(with.begin(), with.begin() + static_cast<ptrdiff_t>((std::min)(before, with.size())));
+		period = std::clamp(1.35 * HostsTime(with), without, 2000.0);
+		const bool quick = period * (1.0 + unsteady) < 240.0; // what comes a quarter of a second after the last is a pause, and has no frames before it
+		goesOn &= play(4, nullptr);
+		before = shownFrames();
+		goesOn = goesOn && play(12, nullptr);
+		const size_t shown = shownFrames() - before;
+		char detail[160];
+		std::snprintf(detail, sizeof(detail), "%zu frames for 12 pictures, one every %.0f ms, before it %.0f ms", shown, period, without);
+		Check("super resolution gets the game's picture, depth and motion", goesOn && shown >= (quick ? 18u : 10u), detail);
+		if (!quick)
+			NotRun("with frames between them", "a picture takes the host too long here");
 		set(L"SuperResolution", L"0");
 		return finish();
 	}
