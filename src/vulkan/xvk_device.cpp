@@ -1068,11 +1068,10 @@ HRESULT STDMETHODCALLTYPE Device::CreateComputePipelineState(const D3D12_COMPUTE
     }
     if (SUCCEEDED(hr)) {
         const bool isWarp7423 = (sha == VulkanPolicy::kDeltaWarpDxilSha256);
-        const bool isCompose7475 = (sha == VulkanPolicy::kOpticalComposeDxilSha256);
+        const auto* opticalMode = VulkanPolicy::FindOpticalMode(sha);
         const bool isSplat4004 = (sha == VulkanPolicy::kColumnSplat4004DxilSha256);
         const bool isSplat4000 = (sha == VulkanPolicy::kColumnSplat4000DxilSha256);
-        if (isWarp7423) pso->SetOpticalRole(PipelineState::OpticalRole::Warp7423);
-        else if (isCompose7475) pso->SetOpticalRole(PipelineState::OpticalRole::Compose7475);
+        if (opticalMode) pso->SetOpticalRole(opticalMode->composition ? PipelineState::OpticalRole::Compose7475 : PipelineState::OpticalRole::Warp7423);
         else if (isSplat4004) pso->SetOpticalRole(PipelineState::OpticalRole::Splat4004);
         else if (isSplat4000) pso->SetOpticalRole(PipelineState::OpticalRole::Splat4000);
 
@@ -1087,63 +1086,14 @@ HRESULT STDMETHODCALLTYPE Device::CreateComputePipelineState(const D3D12_COMPUTE
             }
         }
 
-        if ((isWarp7423 || isCompose7475) && IsOpticalComposeActive() && programs_.opticalPrograms().loaded) {
-            const auto& optSet = programs_.opticalPrograms();
-            auto variants = std::make_unique<PipelineState::OpticalVariants>();
-            variants->owner = this;
-            if (isWarp7423) {
-                if (!CreateOpticalPipeline(optSet.shaders[0], variants->motionWarp)) {
-                    DisableOpticalCompose("pipeline_failed");
-                } else {
-                    const bool mapOk =
-                        CreateOpticalPipeline(optSet.shaders[1], variants->motionMap) &&
-                        CreateOpticalPipeline(optSet.shaders[2], variants->mapWarp) &&
-                        CreateOpticalPipeline(optSet.shaders[3], variants->mapWarpHdr);
-                    if (!mapOk) MarkOpticalMapFailed();
-                    // W1c-B §0.2: copy s0 static sampler desc and clamp all 3 axes for map shaders.
-                    VkSamplerCreateInfo clampInfo = SamplerInfo(
-                        D3D12_FILTER_MIN_MAG_MIP_LINEAR,
-                        D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-                        D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-                        D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-                        0.0f, 1u, D3D12_COMPARISON_FUNC_NEVER,
-                        VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK, 0.0f, 1000.0f);
-                    for (const auto& st : rootSignature->layout().samplers) {
-                        if (st.desc.ShaderRegister == 0 && st.desc.RegisterSpace == 0) {
-                            const VkBorderColor border =
-                                (st.desc.BorderColor == D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE) ? VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE :
-                                (st.desc.BorderColor == D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK) ? VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK :
-                                VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
-                            clampInfo = SamplerInfo(
-                                st.desc.Filter,
-                                D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-                                D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-                                D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-                                st.desc.MipLODBias, st.desc.MaxAnisotropy,
-                                st.desc.ComparisonFunc, border, st.desc.MinLOD, st.desc.MaxLOD);
-                            break;
-                        }
-                    }
-                    variants->mapClampSampler = Sampler(clampInfo);
-                    if (!variants->mapClampSampler) MarkOpticalMapFailed();
-                    // Optional ColumnSplat motionMapColumns variant; failure only disables ColumnSplat, never W1c.
-                    if (optSet.columnsLoaded && CreateOpticalPipeline(optSet.columnShaders[2], variants->motionMapColumns)) {
-                        SetColumnSplatMapReady();
-                    }
-                    pso->SetOpticalVariants(std::move(variants));
-                }
+        if (opticalMode && IsOpticalComposeActive() && programs_.opticalPrograms().loaded) {
+            if (!VulkanPolicy::OpticalModeExpected(*opticalMode, opticalOutputBits_.load(std::memory_order_acquire),
+                                                   opticalDepthInverted_.load(std::memory_order_acquire))) {
+                // Another context's
+            } else if (opticalMode->composition) {
+                CreateOpticalComposition(*pso, *opticalMode);
             } else {
-                if (!CreateOpticalPipeline(optSet.shaders[4], variants->compose)) {
-                    DisableOpticalCompose("pipeline_failed");
-                } else {
-                    const bool mapOk =
-                        CreateOpticalPipeline(optSet.shaders[5], variants->composeMap) &&
-                        CreateOpticalPipeline(optSet.shaders[6], variants->composeQuads) &&
-                        CreateOpticalPipeline(optSet.shaders[7], variants->composeMapRounded);
-                    if (!mapOk) MarkOpticalMapFailed();
-                    else CreateSharpHudPipelines(*variants);
-                    pso->SetOpticalVariants(std::move(variants));
-                }
+                CreateOpticalWarp(*pso, *rootSignature, *opticalMode);
             }
         } else if ((isSplat4004 || isSplat4000) && IsOpticalComposeActive() &&
                    programs_.opticalPrograms().loaded && programs_.opticalPrograms().columnsLoaded) {
@@ -2617,7 +2567,8 @@ void Device::DisableOpticalCompose(const char* reason, uint64_t programKey)
     }
 }
 
-bool Device::CreateOpticalPipeline(const Program& prog, PipelineState::OpticalPipeline& out)
+bool Device::CreateOpticalPipeline(const Program& prog, PipelineState::OpticalPipeline& out,
+                                   std::initializer_list<uint32_t> constants, bool anyFormat)
 {
     out = {};
     if (prog.spirv.empty() || prog.bindings.empty()) return false;
@@ -2645,9 +2596,11 @@ bool Device::CreateOpticalPipeline(const Program& prog, PipelineState::OpticalPi
         return false;
     }
 
+    const std::vector<uint32_t> rewritten = anyFormat ? VulkanPolicy::OpticalAnyFormat(prog.spirv) : std::vector<uint32_t>{};
+    const std::vector<uint32_t>& code = anyFormat ? rewritten : prog.spirv;
     VkShaderModuleCreateInfo moduleInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    moduleInfo.codeSize = prog.spirv.size() * sizeof(uint32_t);
-    moduleInfo.pCode = prog.spirv.data();
+    moduleInfo.codeSize = code.size() * sizeof(uint32_t);
+    moduleInfo.pCode = code.data();
     VkShaderModule mod = VK_NULL_HANDLE;
     if (vk_.vkCreateShaderModule(device_, &moduleInfo, nullptr, &mod) != VK_SUCCESS) {
         vk_.vkDestroyPipelineLayout(device_, out.layout, nullptr);
@@ -2659,6 +2612,10 @@ bool Device::CreateOpticalPipeline(const Program& prog, PipelineState::OpticalPi
     VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     info.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main"};
     info.layout = out.layout;
+    std::vector<VkSpecializationMapEntry> entries;
+    for (uint32_t i = 0; i < constants.size(); ++i) entries.push_back({i, i * 4u, 4u});
+    const VkSpecializationInfo specialization{uint32_t(entries.size()), entries.data(), entries.size() * 4u, constants.begin()};
+    if (!entries.empty()) info.stage.pSpecializationInfo = &specialization;
     const VkResult res = VulkanPolicy::CreateComputePipeline(vk_.vkCreateComputePipelines, device_, basePipelineCache_, info, &out.pipeline);
     vk_.vkDestroyShaderModule(device_, mod, nullptr);
     if (res != VK_SUCCESS) {
@@ -2671,6 +2628,89 @@ bool Device::CreateOpticalPipeline(const Program& prog, PipelineState::OpticalPi
     out.program = &prog;
     MarkBasePipelineCacheDirty();
     return true;
+}
+
+// What goes in place of one of XeFG's warps. Every mode has the motion map, the same warp by it and the splat by columns; only the first
+// one also goes without the map
+void Device::CreateOpticalWarp(PipelineState& pso, const RootSignature& rootSignature, const VulkanPolicy::OpticalMode& mode)
+{
+    const auto& optSet = programs_.opticalPrograms();
+    auto variants = std::make_unique<PipelineState::OpticalVariants>();
+    variants->owner = this;
+    variants->mode = mode;
+    if (mode.Base() && !CreateOpticalPipeline(optSet.shaders[0], variants->motionWarp)) {
+        DisableOpticalCompose("pipeline_failed");
+        return;
+    }
+    const bool others = mode.normal || mode.full; // of the map: an 8-bit output changes nothing in it
+    const auto map = [&](bool columns, PipelineState::OpticalPipeline& out) {
+        if (others) return optSet.modesLoaded && CreateOpticalPipeline(optSet.modeShaders[VulkanPolicy::kModeMotionMap], out,
+                                                                       {mode.normal ? 1u : 0u, mode.full ? 1u : 0u, columns ? 1u : 0u});
+        return columns ? optSet.columnsLoaded && CreateOpticalPipeline(optSet.columnShaders[2], out) : CreateOpticalPipeline(optSet.shaders[1], out);
+    };
+    bool mapOk = map(false, variants->motionMap) && CreateOpticalPipeline(optSet.shaders[2], variants->mapWarp) &&
+        CreateOpticalPipeline(optSet.shaders[3], variants->mapWarpHdr);
+    // W1c-B §0.2: copy s0 static sampler desc and clamp all 3 axes for map shaders.
+    VkSamplerCreateInfo clampInfo = SamplerInfo(
+        D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+        D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+        D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+        D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+        0.0f, 1u, D3D12_COMPARISON_FUNC_NEVER,
+        VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK, 0.0f, 1000.0f);
+    for (const auto& st : rootSignature.layout().samplers) {
+        if (st.desc.ShaderRegister == 0 && st.desc.RegisterSpace == 0) {
+            const VkBorderColor border =
+                (st.desc.BorderColor == D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE) ? VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE :
+                (st.desc.BorderColor == D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK) ? VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK :
+                VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+            clampInfo = SamplerInfo(
+                st.desc.Filter,
+                D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+                D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+                D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+                st.desc.MipLODBias, st.desc.MaxAnisotropy,
+                st.desc.ComparisonFunc, border, st.desc.MinLOD, st.desc.MaxLOD);
+            break;
+        }
+    }
+    variants->mapClampSampler = Sampler(clampInfo);
+    mapOk = mapOk && variants->mapClampSampler;
+    if (!mapOk && !mode.Base()) {
+        // XeFG's own passes stay for this mode, and the others are as they were
+        Log("optical_mode {\"program\":%u,\"state\":\"off\",\"reason\":\"%s\"}", mode.program, others && !optSet.modesLoaded ? "no_program" : "pipeline_failed");
+        return;
+    }
+    if (!mapOk) MarkOpticalMapFailed();
+    // Optional ColumnSplat motionMapColumns variant; failure only disables ColumnSplat, never W1c.
+    if (map(true, variants->motionMapColumns)) SetColumnSplatMapReady();
+    if (!mode.Base()) Log("optical_mode {\"program\":%u,\"state\":\"ready\"}", mode.program);
+    pso.SetOpticalVariants(std::move(variants));
+}
+
+// And in place of XeFG's composition, of which there's one for 10-bit outputs and one for 8-bit ones
+void Device::CreateOpticalComposition(PipelineState& pso, const VulkanPolicy::OpticalMode& mode)
+{
+    const auto& optSet = programs_.opticalPrograms();
+    auto variants = std::make_unique<PipelineState::OpticalVariants>();
+    variants->owner = this;
+    variants->mode = mode;
+    if (mode.Base() && !CreateOpticalPipeline(optSet.shaders[4], variants->compose)) {
+        DisableOpticalCompose("pipeline_failed");
+        return;
+    }
+    // The rounded one gives XeFG's own rounding of the warps it stores, in 10 bits
+    const bool mapOk = CreateOpticalPipeline(optSet.shaders[5], variants->composeMap, {}, mode.packed) &&
+        CreateOpticalPipeline(optSet.shaders[6], variants->composeQuads, {}, mode.packed) &&
+        (mode.packed || CreateOpticalPipeline(optSet.shaders[7], variants->composeMapRounded));
+    if (!mapOk && !mode.Base()) {
+        Log("optical_mode {\"program\":%u,\"state\":\"off\",\"reason\":\"pipeline_failed\"}", mode.program);
+        return;
+    }
+    if (!mapOk) MarkOpticalMapFailed();
+    else CreateSharpHudPipelines(*variants);
+    if (!mode.Base()) Log("optical_mode {\"program\":%u,\"state\":\"ready\"}", mode.program);
+    pso.SetOpticalVariants(std::move(variants));
 }
 
 void Device::CreateSharpHudPipelines(PipelineState::OpticalVariants& variants)
@@ -2689,7 +2729,9 @@ void Device::CreateSharpHudPipelines(PipelineState::OpticalVariants& variants)
     for (const auto& prog : optSet.sharpHudShaders) most = std::max(most, prog.bindings.size());
     if (maxPushDescriptors_ < most) return off("push_descriptors");
     for (uint32_t i = 0; i < VulkanPolicy::kSharpHudShaders; ++i) {
-        if (VulkanPolicy::NeedsSharpHudShader(i, wantSharp, wantHud) && !CreateOpticalPipeline(optSet.sharpHudShaders[i], variants.sharpHud[i])) {
+        // Cleaner UI's passes write images of their own, which aren't of 10 bits: for them it's the same shader
+        if (VulkanPolicy::NeedsSharpHudShader(i, wantSharp, wantHud) &&
+            !CreateOpticalPipeline(optSet.sharpHudShaders[i], variants.sharpHud[i], {}, variants.mode.packed && i <= VulkanPolicy::kQuadsLayer)) {
             Log("sharp_hud: the driver refused %s", VulkanPolicy::kSharpHudShaderNames[i]);
             // With one of them missing none is used
             sharpReady_.store(false, std::memory_order_release);
@@ -2697,6 +2739,16 @@ void Device::CreateSharpHudPipelines(PipelineState::OpticalVariants& variants)
             return off("pipeline_failed");
         }
     }
+    // Sharper motion's for motion vectors of the output's size. Which ones a game gives shows with its first warp, so they are there with
+    // the others. Without them only that mode goes without the option
+    bool full = wantSharp && optSet.modesLoaded;
+    for (uint32_t i = 0; full && i < VulkanPolicy::kModeShaders; ++i)
+        for (uint32_t columns = 0; full && columns < 2u; ++columns)
+            if (VulkanPolicy::NeedsModeShader(i, wantSharp, wantHud))
+                full = maxPushDescriptors_ >= optSet.modeShaders[i].bindings.size() &&
+                    CreateOpticalPipeline(optSet.modeShaders[i], variants.sharpFull[i][columns], {columns}, variants.mode.packed);
+    if (wantSharp && !full) Log("sharp_hud: none for motion vectors of the output's size");
+    variants.sharpFullReady = full;
     variants.sharpReady = wantSharp;
     variants.cleanerUiReady = wantHud;
     sharpReady_.store(wantSharp, std::memory_order_release);
@@ -2844,7 +2896,7 @@ void Device::NoteOpticalFlush(const char* reason)
     opticalLastFlush_ = reason ? reason : "unknown";
 }
 
-void Device::NoteOpticalCommit(bool usedMap, const char* composeMode, bool hdr, uint32_t w, uint32_t h, uint32_t steps)
+void Device::NoteOpticalCommit(bool usedMap, const char* composeMode, bool hdr, uint32_t w, uint32_t h, uint32_t steps, uint32_t warpProgram)
 {
     opticalCommitted_.fetch_add(1, std::memory_order_relaxed);
     if (usedMap) opticalMapCommitted_.fetch_add(1, std::memory_order_relaxed);
@@ -2861,8 +2913,8 @@ void Device::NoteOpticalCommit(bool usedMap, const char* composeMode, bool hdr, 
         opticalComposeMode_ = compStr;
     }
     if (shouldLog) {
-        Log("optical_compose_path {\"path\":\"%s\",\"compose\":\"%s\",\"hdr\":%d,\"w\":%u,\"h\":%u,\"steps\":%u}",
-            pathStr, compStr, hdr ? 1 : 0, w, h, steps);
+        Log("optical_compose_path {\"path\":\"%s\",\"compose\":\"%s\",\"hdr\":%d,\"w\":%u,\"h\":%u,\"steps\":%u,\"warp\":%u}",
+            pathStr, compStr, hdr ? 1 : 0, w, h, steps, warpProgram);
     }
 }
 
@@ -2919,6 +2971,12 @@ void SetSharpHudCrashLatched(ID3D12Device* device, bool latched) noexcept
 {
     if (auto* own = Own<Device>(device))
         own->SetSharpHudCrashLatched(latched);
+}
+
+void SetOpticalOutput(ID3D12Device* device, uint32_t bits, int32_t depthInverted) noexcept
+{
+    if (auto* own = Own<Device>(device))
+        own->SetOpticalOutput(bits, depthInverted);
 }
 
 void SetSharperMotionMeasureSuspended(ID3D12Device* device, bool off) noexcept

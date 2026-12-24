@@ -5204,6 +5204,10 @@ namespace VulkanPolicy
 		return (!opticalActive && !warpUntested) || frames >= kOpticalCrashLatchClearCommits;
 	}
 	inline constexpr uint32_t kOpticalVkFormatRgb10A2 = 64u; // VK_FORMAT_A2B10G10R10_UNORM_PACK32
+	inline constexpr uint32_t kOpticalVkFormatRgba8 = 37u;     // VK_FORMAT_R8G8B8A8_UNORM
+	inline constexpr uint32_t kOpticalVkFormatRgba8Srgb = 43u; // VK_FORMAT_R8G8B8A8_SRGB
+	inline constexpr uint32_t kOpticalVkFormatBgra8 = 44u;     // VK_FORMAT_B8G8R8A8_UNORM
+	inline constexpr uint32_t kOpticalVkFormatBgra8Srgb = 50u; // VK_FORMAT_B8G8R8A8_SRGB
 	inline constexpr uint32_t kOpticalNavi22DeviceId = 0x73dfu;
 
 	inline float OpticalUintBitsToFloat(uint32_t u) noexcept
@@ -5250,6 +5254,96 @@ namespace VulkanPolicy
 		return false;
 	}
 
+	// XeFG has a warp and a composition of its own for outputs with 8 bits of alpha (packed): their colours are the same, but the fourth warp
+	// goes in the alphas of the other three. read: a frame may be read as sRGB, nothing is written so.
+	inline constexpr bool OpticalColorFormat(uint32_t vkFormat, bool packed, bool read = false) noexcept
+	{
+		if (!packed)
+			return vkFormat == kOpticalVkFormatRgb10A2;
+		return vkFormat == kOpticalVkFormatRgba8 || vkFormat == kOpticalVkFormatBgra8 ||
+		       (read && (vkFormat == kOpticalVkFormatRgba8Srgb || vkFormat == kOpticalVkFormatBgra8Srgb));
+	}
+
+	// XeFG's warps and compositions of model 18 that OpticalCompose goes in place of on Vulkan, as Delta-FG has them since Build 70.
+	// packed: for 8-bit outputs, where XeFG keeps the fourth warped image in the alphas of the other three. normal: depth that isn't
+	// reversed. full: motion vectors of the output's size, where a pixel's own vector is the one to take, whatever the jitter, and the
+	// depth isn't read. The composition is the same for all the warps of its output
+	struct OpticalMode
+	{
+		uint32_t program = 0u;
+		const char* dxilSha256 = "";
+		bool composition = false;
+		bool packed = false;
+		bool normal = false;
+		bool full = false;
+		// The one that OpticalCompose began with, which also goes without the motion map
+		constexpr bool Base() const noexcept { return !packed && !normal && !full; }
+	};
+
+	inline constexpr std::array<OpticalMode, 8> kOpticalModes = {{
+		{ 7423u, "4d0dee8aaa33801a863bd9b531a6713e770d33d2168dbf9dcb7d06ef31301b26", false, false, false, false },
+		{ 7417u, "4008095b006a59498f5b2837a27de6b0dad86c149d2092eb95e50602d57bdc9f", false, false, true,  false },
+		{ 7430u, "64e48214fca0299e14d3c63facdb06f0f119984ba2135b7cfb5e7a96dda70e2c", false, false, false, true  },
+		{ 7444u, "8c72d23e11db839d7b34941e2db85118003aeaa69f26b7b5cc201b14ad4ccd96", false, true,  false, false },
+		{ 7420u, "41fdd0aa080e72f044820d6a11579033443ba06a5263847de24ac163a4f08df6", false, true,  true,  false },
+		{ 7421u, "43c0c713f937666f0057f2e94c8907909cf00a3627101e1c8f5905e94df29e08", false, true,  false, true  },
+		{ 7475u, "efc1536e7b04f1ea3a4a5deacabad372464e198b0a1ff6e1891b02ef6332cd54", true,  false, false, false },
+		{ 7468u, "cd506291d980f99decc55b3d1595b021b805cd499991ea6750b44e0fe6222249", true,  true,  false, false },
+	}};
+
+	constexpr const OpticalMode* FindOpticalMode(std::string_view dxilSha256) noexcept
+	{
+		for (const auto& m : kOpticalModes)
+			if (detail::DeltaWarpEqualsAsciiIgnoreCase(dxilSha256, m.dxilSha256))
+				return &m;
+		return nullptr;
+	}
+
+	// XeFG makes the pipelines of every mode, and a context only uses the ones of its output and its depth: what the mod knows of the
+	// context, so that it doesn't compile the others'. outputBits 0 and depthInverted -1: not known
+	constexpr bool OpticalModeExpected(const OpticalMode& m, uint32_t outputBits, int32_t depthInverted) noexcept
+	{
+		if (outputBits != 0u && m.packed != (outputBits == 8u))
+			return false;
+		return m.composition || m.full || depthInverted < 0 || m.normal == (depthInverted == 0);
+	}
+
+	// Of a context's back buffer: 0 for the ones that OpticalCompose has nothing for
+	constexpr uint32_t OpticalOutputBits(uint32_t dxgiFormat) noexcept
+	{
+		const auto format = ClassifyDxgiColorFormat(dxgiFormat);
+		return format == ColorFormatClass::Sdr8 ? 8u : format == ColorFormatClass::Sdr10 || format == ColorFormatClass::Hdr10 ? 10u : 0u;
+	}
+
+	// How many images XeFG's warp leaves for its composition
+	constexpr int OpticalWarpImages(bool packed) noexcept { return packed ? 3 : 4; }
+
+	// A kernel that writes an image of 10 bits for one of any format: the same but for the format it declares. As Delta-FG does it
+	// (DeltaOptical.inl, AnyFormat)
+	inline std::vector<uint32_t> OpticalAnyFormat(const std::vector<uint32_t>& code)
+	{
+		constexpr uint32_t kCapability = 17u, kWriteWithoutFormat = 56u, kTypeImage = 25u, kRgb10A2 = 11u;
+		if (code.size() < 5u)
+			return code;
+		std::vector<uint32_t> out(code.begin(), code.begin() + 5);
+		out.push_back(2u << 16u | kCapability);
+		out.push_back(kWriteWithoutFormat);
+		for (size_t i = 5u; i < code.size();)
+		{
+			const uint32_t words = code[i] >> 16u;
+			if (words == 0u || words > code.size() - i)
+				return code;
+			if (code[i] != (2u << 16u | kCapability) || code[i + 1u] != kWriteWithoutFormat)
+			{
+				out.insert(out.end(), code.begin() + static_cast<ptrdiff_t>(i), code.begin() + static_cast<ptrdiff_t>(i + words));
+				if ((code[i] & 0xffffu) == kTypeImage && words > 8u && code[i + 8u] == kRgb10A2)
+					out[out.size() - words + 8u] = 0u;
+			}
+			i += words;
+		}
+		return out;
+	}
+
 	inline constexpr bool OpticalOutputSizeAllowed(uint32_t w, uint32_t h) noexcept
 	{
 		return (w == 1920u && h == 1080u) ||
@@ -5275,6 +5369,10 @@ namespace VulkanPolicy
 		OpticalResourceDesc u0{};
 		OpticalResourceDesc u[4]{}; // u1..u4
 		bool allowAnyResolution = false; // for small synthetic harness tests
+		// The rest of XeFG's warps (Delta-FG Build 70)
+		bool packed = false;  // an output with 8 bits of alpha: u4 isn't written
+		bool anySize = false; // any size of the output, an odd one too
+		bool flowCopied = false; // the composition doesn't read the flow itself, so what becomes of it after the warp doesn't matter
 	};
 
 	inline OpticalCheckResult CheckOpticalWarp(const OpticalWarpInputs& in) noexcept
@@ -5285,11 +5383,11 @@ namespace VulkanPolicy
 			return {false, "group_z"};
 		const uint32_t W = in.w[38];
 		const uint32_t H = in.w[39];
-		if (W == 0u || H == 0u || (W & 1u) != 0u || (H & 1u) != 0u)
+		if (W == 0u || H == 0u || (!in.anySize && ((W & 1u) != 0u || (H & 1u) != 0u)))
 			return {false, "odd_size"};
-		if (!in.allowAnyResolution && !OpticalOutputSizeAllowed(W, H))
+		if (!in.allowAnyResolution && !in.anySize && !OpticalOutputSizeAllowed(W, H))
 			return {false, "unsupported_size"};
-		if (in.w[28] != W / 2u || in.w[29] != H / 2u)
+		if (in.w[28] != (W + 1u) / 2u || in.w[29] != (H + 1u) / 2u)
 			return {false, "half_size"};
 		if (in.w[30] < in.w[28] || in.w[31] < in.w[29])
 			return {false, "aligned_size"};
@@ -5298,9 +5396,10 @@ namespace VulkanPolicy
 		if (in.w[36] == 0u || in.w[37] == 0u || in.w[36] > in.w[46] || in.w[46] > W || in.w[37] > H)
 			return {false, "flow_dims"};
 
+		const int images = in.packed ? 3 : 4;
 		auto checkColorImg = [&](const OpticalResourceDesc& r, bool forbidExternal) -> bool {
 			if (r.handle == 0 || r.isBuffer) return false;
-			if (r.vkFormat != kOpticalVkFormatRgb10A2) return false;
+			if (!OpticalColorFormat(r.vkFormat, in.packed, !forbidExternal)) return false;
 			if (!r.viewType2d || r.baseMip != 0u || r.baseLayer != 0u || !r.defaultSwizzle) return false;
 			if (r.width != W || r.height != H) return false;
 			if (forbidExternal && r.external) return false;
@@ -5309,15 +5408,15 @@ namespace VulkanPolicy
 
 		if (!checkColorImg(in.frameA, false) || !checkColorImg(in.frameB, false))
 			return {false, "frame_format"};
-		for (int i = 0; i < 4; ++i)
+		for (int i = 0; i < images; ++i)
 		{
 			if (!checkColorImg(in.u[i], true))
 				return {false, "warp_uav_format"};
 		}
 		// u1..u4 pairwise distinct (and non-overlapping)
-		for (int i = 0; i < 4; ++i)
+		for (int i = 0; i < images; ++i)
 		{
-			for (int j = i + 1; j < 4; ++j)
+			for (int j = i + 1; j < images; ++j)
 			{
 				if (OpticalResourceOverlaps(in.u[i], in.u[j]))
 					return {false, "warp_uav_alias"};
@@ -5352,6 +5451,7 @@ namespace VulkanPolicy
 		OpticalResourceDesc depth{};
 		OpticalResourceDesc noise{};
 		OpticalResourceDesc proj{};
+		bool fullMotion = false; // XeFG's warp for motion vectors of the output's size: it has no depth, and w[22..23] (jitter) is 0
 	};
 
 	inline OpticalCheckResult CheckMotionMap(const OpticalMotionMapInputs& in) noexcept
@@ -5362,7 +5462,7 @@ namespace VulkanPolicy
 			return {false, "no_map_pipeline"};
 		if (!in.mapImagesReady)
 			return {false, "no_map_images"};
-		if (in.motion.handle == 0 || in.depth.handle == 0 || in.noise.handle == 0 || in.proj.handle == 0)
+		if (in.motion.handle == 0 || (in.depth.handle == 0 && !in.fullMotion) || in.noise.handle == 0 || in.proj.handle == 0)
 			return {false, "missing_map_binding"};
 
 		const uint32_t W = in.w[38];
@@ -5373,6 +5473,11 @@ namespace VulkanPolicy
 			return {false, "depth_dims"};
 		if (in.w[8] != W || in.w[9] != H)
 			return {false, "output_dims"};
+		// There a pixel's cell has to be itself, also where XeFG reads the game's vector for it (w[49]: it says so)
+		if (in.fullMotion && (in.w[12] != W || in.w[13] != H || in.w[16] != W || in.w[17] != H ||
+		    (in.w[49] == 0u && (!(std::fabs(OpticalUintBitsToFloat(in.w[18]) * float(W) - 1.0f) < 0.0001f) ||
+		                        !(std::fabs(OpticalUintBitsToFloat(in.w[19]) * float(H) - 1.0f) < 0.0001f)))))
+			return {false, "mv_full_dims"};
 
 		const float jitX = OpticalUintBitsToFloat(in.w[22]);
 		const float jitY = OpticalUintBitsToFloat(in.w[23]);
@@ -5422,6 +5527,7 @@ namespace VulkanPolicy
 		OpticalResourceDesc map1{};
 		bool useMap = false;
 		bool otherBindingsValid = true;
+		bool packed = false; // as OpticalWarpInputs::packed: t4 isn't read
 	};
 
 	inline OpticalCheckResult CheckOpticalComposition(const OpticalComposeInputs& in) noexcept
@@ -5432,7 +5538,7 @@ namespace VulkanPolicy
 			return {false, "compose_rect"};
 		if (in.z != 1u || in.x != (in.warpW + 7u) / 8u || in.y != (in.warpH + 7u) / 8u)
 			return {false, "compose_groups"};
-		for (int i = 0; i < 4; ++i)
+		for (int i = 0; i < (in.packed ? 3 : 4); ++i)
 		{
 			if (in.compT[i].handle == 0 || in.compT[i].handle != in.warpU[i].handle ||
 			    in.compT[i].vkFormat != in.warpU[i].vkFormat ||
@@ -5444,7 +5550,7 @@ namespace VulkanPolicy
 		if (!in.t0WrittenInWindow)
 			return {false, "t0_not_written"};
 		if (in.outU0.handle == 0 || in.outU0.isBuffer ||
-		    in.outU0.vkFormat != kOpticalVkFormatRgb10A2 ||
+		    !OpticalColorFormat(in.outU0.vkFormat, in.packed) ||
 		    in.outU0.width != in.warpW || in.outU0.height != in.warpH)
 			return {false, "output_format"};
 		if (OpticalResourceOverlaps(in.outU0, in.flow) ||
@@ -5464,17 +5570,18 @@ namespace VulkanPolicy
 		return {true, "ok"};
 	}
 
-	inline constexpr bool OpticalComposeQuadAllowed(uint32_t word14, uint32_t word15, uint32_t w, uint32_t h) noexcept
+	// anySize: with an odd one the quads write a row or a column more, which is outside of the image: nowhere (Delta-FG Build 70)
+	inline constexpr bool OpticalComposeQuadAllowed(uint32_t word14, uint32_t word15, uint32_t w, uint32_t h, bool anySize = false) noexcept
 	{
 		const bool hudMode = (word14 >= 2u && word14 <= 5u);
-		return !hudMode && word15 == 0u && (w & 1u) == 0u && (h & 1u) == 0u;
+		return !hudMode && word15 == 0u && (anySize || ((w & 1u) == 0u && (h & 1u) == 0u));
 	}
 
 	// Mode 4: XeFG adds the interface from the game's image without it, which is what "UI interpolation" off asks for. The composition by
 	// quads can't, but Sharper motion has one that does (Delta-FG Build 75)
-	inline constexpr bool OpticalComposeAddsInterface(uint32_t word14, uint32_t word15, uint32_t w, uint32_t h) noexcept
+	inline constexpr bool OpticalComposeAddsInterface(uint32_t word14, uint32_t word15, uint32_t w, uint32_t h, bool anySize = false) noexcept
 	{
-		return word14 == 4u && word15 == 0u && (w & 1u) == 0u && (h & 1u) == 0u;
+		return word14 == 4u && word15 == 0u && (anySize || ((w & 1u) == 0u && (h & 1u) == 0u));
 	}
 
 	inline constexpr void OpticalMotionMapGroups(uint32_t mW, uint32_t mH, uint32_t& gx, uint32_t& gy) noexcept
@@ -5560,6 +5667,20 @@ namespace VulkanPolicy
 	{
 		out[18] = w[16] + (columns ? 1u : 0u);
 		out[19] = w[17];
+	}
+
+	// With motion vectors of the output's size XeFG's warp leaves the jitter out, and so do the kernels: what they take of w has none.
+	// Only Sharper motion's compositions for them (DeltaSharpFull) want to know it, in a place of its own
+	inline void OpticalWarpWords(const uint32_t w[51], bool full, uint32_t out[51]) noexcept
+	{
+		std::memcpy(out, w, sizeof(uint32_t) * 51u);
+		if (full) out[22] = out[23] = 0u;
+	}
+
+	inline constexpr void SetSharpJitter(const uint32_t w[51], uint32_t out[48]) noexcept
+	{
+		out[16] = w[22];
+		out[17] = w[23];
 	}
 
 	inline constexpr uint64_t SharpSplatBytes(const uint32_t w[51], bool columns) noexcept
@@ -5719,6 +5840,8 @@ namespace VulkanPolicy
 		bool hasColumnShaders = false;
 		OpticalShaderManifestEntry sharpHudShaders[16]{};
 		bool hasSharpHudShaders = false;
+		OpticalShaderManifestEntry modeShaders[5]{};
+		bool hasModeShaders = false;
 	};
 
 	inline constexpr const char* kOpticalShaderNames[8] = {
@@ -5754,6 +5877,19 @@ namespace VulkanPolicy
 		"DeltaQuadsList", "DeltaQuadsHud", "DeltaQuadsLayer",
 		"DeltaHudMask", "DeltaHudGrow", "DeltaHudNear", "DeltaHudLayer", "DeltaHudTiles",
 	};
+
+	// The motion map for depth that isn't reversed and for motion vectors of the output's size, and Sharper motion's compositions for the
+	// latter. What their specialization constants say: the map's normal, full and columns, and the compositions' columns
+	enum ModeShader : uint32_t { kModeMotionMap, kModeSharpFull, kModeSharpFullHudless, kModeSharpFullList, kModeSharpFullHud, kModeShaders };
+	inline constexpr const char* kModeShaderNames[kModeShaders] = {
+		"DeltaMotionMapOthers", "DeltaSharpFull", "DeltaSharpFullHudless", "DeltaSharpFullList", "DeltaSharpFullHud",
+	};
+
+	// Which of Sharper motion's a setting needs with motion vectors of the output's size
+	inline constexpr bool NeedsModeShader(uint32_t shader, bool sharp, bool cleanerUi) noexcept
+	{
+		return shader != kModeMotionMap && sharp && (cleanerUi || shader <= kModeSharpFullHudless);
+	}
 
 	// Which of them a setting needs
 	inline constexpr bool NeedsSharpHudShader(uint32_t shader, bool sharp, bool cleanerUi) noexcept
@@ -5866,7 +6002,7 @@ namespace VulkanPolicy
 				return false;
 			if (!parseUintArrayAt(findKeyPos(json, sPos, sEnd, "bindings"), sEnd, e.bindings)) return false;
 		}
-		// Optional shaders: missing or invalid leaves hasColumnShaders or hasSharpHudShaders false without breaking W1c.
+		// Optional shaders: missing or invalid leaves hasColumnShaders, hasSharpHudShaders or hasModeShaders false without breaking W1c.
 		const auto optional = [&](const char* const* names, uint32_t count, OpticalShaderManifestEntry* entries) {
 			for (uint32_t i = 0; i < count; ++i)
 			{
@@ -5888,6 +6024,7 @@ namespace VulkanPolicy
 		};
 		out.hasColumnShaders = optional(kColumnSplatShaderNames, 3u, out.columnShaders);
 		out.hasSharpHudShaders = optional(kSharpHudShaderNames, kSharpHudShaders, out.sharpHudShaders);
+		out.hasModeShaders = optional(kModeShaderNames, kModeShaders, out.modeShaders);
 		return true;
 	}
 

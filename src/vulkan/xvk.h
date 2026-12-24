@@ -307,6 +307,9 @@ void SetCleanerUiWanted(ID3D12Device* device, bool on) noexcept;
 // The pair of real frames that the next recordings are for, as OpticalD3d12Policy::NextHudPair counts them. 0: no Cleaner UI
 void SetCleanerUiPair(ID3D12Device* device, uint32_t pair) noexcept;
 void SetSharpHudCrashLatched(ID3D12Device* device, bool latched) noexcept;
+// Before XeFG makes a context's pipelines: the bits of its output's colours, and 1 if its depth is reversed, 0 if not. OpticalCompose then
+// only makes its own for that. 0 and -1: not known, all of them
+void SetOpticalOutput(ID3D12Device* device, uint32_t bits, int32_t depthInverted) noexcept;
 void SetSharperMotionMeasureSuspended(ID3D12Device* device, bool off) noexcept;
 void SetCleanerUiMeasureSuspended(ID3D12Device* device, bool off) noexcept;
 void SetSharpHudForcedOff(ID3D12Device* device, bool off) noexcept; // both, while M1 measures what they go in

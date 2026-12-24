@@ -899,7 +899,9 @@ bool CommandList::TryOpenOpticalWindow(const ResolvedDispatch& rd)
     if (device_->IsOpticalComposeSuspended() || device_->IsDeltaWarpSuspended())
         return false;
     auto* variants = pso_->opticalVariants();
-    if (!variants || !variants->motionWarp.valid()) return false;
+    if (!variants || !(variants->mode.Base() ? variants->motionWarp.valid() : variants->mapWarp.valid())) return false;
+    const auto& mode = variants->mode;
+    const int images = VulkanPolicy::OpticalWarpImages(mode.packed);
 
     const int iFlow = FindBindingIndex(rd, 0);
     const int iFrameA = FindBindingIndex(rd, 2);
@@ -913,11 +915,11 @@ bool CommandList::TryOpenOpticalWindow(const ResolvedDispatch& rd)
         FindBindingIndex(rd, 65),
         FindBindingIndex(rd, 66),
         FindBindingIndex(rd, 67),
-        FindBindingIndex(rd, 68),
+        images > 3 ? FindBindingIndex(rd, 68) : -1,
     };
     const int iS0 = FindBindingIndex(rd, 192);
     if (iFlow < 0 || iFrameA < 0 || iFrameB < 0 || iU0 < 0 || iS0 < 0 ||
-        iU[0] < 0 || iU[1] < 0 || iU[2] < 0 || iU[3] < 0) {
+        iU[0] < 0 || iU[1] < 0 || iU[2] < 0 || (iU[3] < 0 && images > 3)) {
         device_->LogOpticalSkipOnce("warp", "missing_binding");
         return false;
     }
@@ -938,6 +940,8 @@ bool CommandList::TryOpenOpticalWindow(const ResolvedDispatch& rd)
     win.frameB = descOf(iFrameB);
     win.u0 = descOf(iU0);
     for (int i = 0; i < 4; ++i) win.u[i] = descOf(iU[i]);
+    win.anySize = true;
+    win.packed = mode.packed;
 
     const auto warpCheck = VulkanPolicy::CheckOpticalWarp(win);
     if (!warpCheck.ok) {
@@ -955,7 +959,9 @@ bool CommandList::TryOpenOpticalWindow(const ResolvedDispatch& rd)
         variants->mapWarpHdr.valid() && variants->mapClampSampler != VK_NULL_HANDLE;
 
     VulkanPolicy::OpticalMotionMapInputs minp{};
-    minp.w = rd.push.data();
+    uint32_t warpWords[51];
+    VulkanPolicy::OpticalWarpWords(rd.push.data(), mode.full, warpWords);
+    minp.w = warpWords;
     minp.pushWords = rd.pushBytes / 4u;
     minp.pipelinesReady = mapPipelinesReady;
     minp.mapImagesReady = true; // checked after EnsureOpticalMapImages
@@ -963,6 +969,7 @@ bool CommandList::TryOpenOpticalWindow(const ResolvedDispatch& rd)
     minp.depth = descOf(iDepth);
     minp.noise = descOf(iNoise);
     minp.proj = descOf(iProj);
+    minp.fullMotion = mode.full;
 
     const auto mapPreCheck = VulkanPolicy::CheckMotionMap(minp);
     if (mapPreCheck.ok) {
@@ -987,6 +994,7 @@ bool CommandList::TryOpenOpticalWindow(const ResolvedDispatch& rd)
     } else {
         device_->LogOpticalSkipOnce("map", mapPreCheck.reason);
     }
+    if (!useMap && !mode.Base()) return false; // XeFG's own passes, which store what the composition needs
 
     // Cleaner UI's images as well: without them the composition goes without it
     if (useMap && device_->CleanerUiPair() != 0u && device_->IsCleanerUiReady())
@@ -997,6 +1005,7 @@ bool CommandList::TryOpenOpticalWindow(const ResolvedDispatch& rd)
     optWin_.warpPso = pso_;
     optWin_.warpPso->AddRef();
     optWin_.hasMap = useMap;
+    optWin_.mode = mode;
     optWin_.warpW = rd.push[38];
     optWin_.warpH = rd.push[39];
     optWin_.flow = rd.resources[iFlow]; optWin_.flow->AddRef();
@@ -1005,7 +1014,7 @@ bool CommandList::TryOpenOpticalWindow(const ResolvedDispatch& rd)
     optWin_.flowDesc = win.flow;
     optWin_.frameADesc = win.frameA;
     optWin_.frameBDesc = win.frameB;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < images; ++i) {
         optWin_.u[i] = rd.resources[iU[i]];
         optWin_.u[i]->AddRef();
         optWin_.uDesc[i] = win.u[i];
@@ -1340,8 +1349,8 @@ bool CommandList::FillFrom(ResolvedDispatch& dst, const PipelineState::OpticalPi
 
 // Cleaner UI's passes and compositions for this frame (Delta-FG's OpticalDispatch, DeltaOptical.inl), into hud_.passes. pool: what the
 // compositions read, which gets Cleaner UI's own. composition: the one by quads that this frame would have without, for its constants
-bool CommandList::PrepareCleanerUi(ResolvedDispatch& pool, const PipelineState::OpticalVariants& variants, uint32_t plain, uint32_t masked,
-                                   const ResolvedDispatch& composition, bool firstOfPair)
+bool CommandList::PrepareCleanerUi(ResolvedDispatch& pool, const PipelineState::OpticalVariants& variants, const PipelineState::OpticalPipeline& plain,
+                                   const PipelineState::OpticalPipeline& masked, const ResolvedDispatch& composition, bool firstOfPair)
 {
     using namespace VulkanPolicy;
     const uint32_t w = optWin_.warpW, h = optWin_.warpH;
@@ -1444,10 +1453,10 @@ bool CommandList::PrepareCleanerUi(ResolvedDispatch& pool, const PipelineState::
     if (!addImage(pool, 2, hud_.wides[now], kTwo, false) || !addImage(pool, 3, hud_.layers[before], kLayer, false) ||
         !addImage(pool, 4, hud_.layers[now], kLayer, false) || !addImage(pool, 13, hud_.masks[now], kTwo, false) || !addLists(pool, false))
         return false;
-    for (const auto [shader, list] : {std::pair{plain, uint32_t(kHudListPlain)}, std::pair{masked, uint32_t(kHudListMask)},
-                                      std::pair{uint32_t(kQuadsLayer), uint32_t(kHudListLayer)}}) {
+    for (const auto [pipe, list] : {std::pair{&plain, uint32_t(kHudListPlain)}, std::pair{&masked, uint32_t(kHudListMask)},
+                                    std::pair{&variants.sharpHud[kQuadsLayer], uint32_t(kHudListLayer)}}) {
         auto& c = passes.compositions[passes.composeCount++];
-        if (!FillFrom(c, variants.sharpHud[shader], pool)) return false;
+        if (!FillFrom(c, *pipe, pool)) return false;
         memcpy(c.push.data(), composition.push.data(), c.pushBytes);
         c.x = c.y = c.z = 0u;
         c.indirect = hud_.lists->buffer();
@@ -1472,8 +1481,14 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
 {
     auto* compVar = pso_->opticalVariants();
     auto* warpVar = optWin_.warpPso ? optWin_.warpPso->opticalVariants() : nullptr;
-    if (!compVar || !warpVar || !compVar->compose.valid() || !warpVar->motionWarp.valid()) {
+    const auto& mode = optWin_.mode;
+    const bool base = mode.Base(); // the only one that goes without the motion map
+    if (!compVar || !warpVar || !(base ? compVar->compose.valid() && warpVar->motionWarp.valid() : compVar->composeMap.valid())) {
         device_->LogOpticalSkipOnce("composition", "no_pipeline");
+        return false;
+    }
+    if (compVar->mode.packed != mode.packed) {
+        device_->LogOpticalSkipOnce("composition", "other_output");
         return false;
     }
 
@@ -1482,10 +1497,10 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         FindBindingIndex(rd, 1),
         FindBindingIndex(rd, 2),
         FindBindingIndex(rd, 3),
-        FindBindingIndex(rd, 4),
+        mode.packed ? -1 : FindBindingIndex(rd, 4),
     };
     const int iOut = FindBindingIndex(rd, 64);
-    if (iT0 < 0 || iOut < 0 || iT[0] < 0 || iT[1] < 0 || iT[2] < 0 || iT[3] < 0) {
+    if (iT0 < 0 || iOut < 0 || iT[0] < 0 || iT[1] < 0 || iT[2] < 0 || (iT[3] < 0 && !mode.packed)) {
         device_->LogOpticalSkipOnce("composition", "missing_binding");
         return false;
     }
@@ -1508,6 +1523,10 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
     bool useMap = optWin_.hasMap && compVar->composeMap.valid();
     if (useMap && device_->opticalForceRounded() && !compVar->composeMapRounded.valid())
         useMap = false;
+    if (!useMap && !base) {
+        device_->LogOpticalSkipOnce("composition", "no_map");
+        return false;
+    }
 
     VulkanPolicy::OpticalComposeInputs cinp{};
     cinp.x = rd.x; cinp.y = rd.y; cinp.z = rd.z;
@@ -1529,6 +1548,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
     cinp.map0 = optWin_.map0Desc;
     cinp.map1 = optWin_.map1Desc;
     cinp.useMap = useMap;
+    cinp.packed = mode.packed;
 
     // Verify all required composition bindings exist in rd.
     const uint32_t reqComp[] = {0, 5, 6, 7, 8, 9, 10, 11, 12, 64};
@@ -1546,6 +1566,8 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
     }
 
     const ResolvedDispatch& origWarp = window_.WarpDispatch();
+    uint32_t warpWords[51];
+    VulkanPolicy::OpticalWarpWords(origWarp.push.data(), mode.full, warpWords);
     auto copyFrom = [](ResolvedDispatch& dst, const ResolvedDispatch& src, uint32_t srcBind, uint32_t dstBind) -> bool {
         const int idx = FindBindingIndex(src, srcBind);
         if (idx < 0 || dst.bindingCount >= dst.bindings.size()) return false;
@@ -1599,9 +1621,10 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         rep.motionMap.z = 1u;
         rep.motionMap.pushBytes = 204u;
         rep.motionMap.constantsParameter = -1;
-        memcpy(rep.motionMap.push.data(), origWarp.push.data(), 204u);
+        memcpy(rep.motionMap.push.data(), warpWords, 204u);
+        // With motion vectors of the output's size XeFG's warp has no depth, and the map doesn't read what stands in for it
         if (!copyFrom(rep.motionMap, origWarp, 4, 4) ||
-            !copyFrom(rep.motionMap, origWarp, 5, 5) ||
+            !copyFrom(rep.motionMap, origWarp, mode.full ? 4 : 5, 5) ||
             !copyFrom(rep.motionMap, origWarp, 8, 8)) {
             return false;
         }
@@ -1635,7 +1658,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         rep.warp.x = origWarp.x; rep.warp.y = origWarp.y; rep.warp.z = origWarp.z;
         rep.warp.pushBytes = 128u;
         rep.warp.constantsParameter = -1;
-        VulkanPolicy::PackMapWarpConstants(origWarp.push.data(), rep.warp.push.data());
+        VulkanPolicy::PackMapWarpConstants(warpWords, rep.warp.push.data());
         for (uint32_t b : {0u, 2u, 3u, 4u, 6u, 64u, 130u, 131u, 132u}) {
             if (!copyFrom(rep.warp, origWarp, b, b)) return false;
         }
@@ -1646,13 +1669,14 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         // 3) DeltaComposeMap / DeltaComposeQuads / DeltaComposeMapRounded
         const bool forceRounded = device_->opticalForceRounded();
         const bool quadOk = !forceRounded &&
-            VulkanPolicy::OpticalComposeQuadAllowed(rd.push[14], rd.push[15], optWin_.warpW, optWin_.warpH) &&
+            VulkanPolicy::OpticalComposeQuadAllowed(rd.push[14], rd.push[15], optWin_.warpW, optWin_.warpH, true) &&
             compVar->composeQuads.valid();
         // Sharper motion also has one by quads that adds the game's interface
         const bool hudless = !forceRounded &&
-            VulkanPolicy::OpticalComposeAddsInterface(rd.push[14], rd.push[15], optWin_.warpW, optWin_.warpH);
+            VulkanPolicy::OpticalComposeAddsInterface(rd.push[14], rd.push[15], optWin_.warpW, optWin_.warpH, true);
         const int iSplat = FindBindingIndex(origWarp, 8);
-        sharpReason = !device_->IsSharperMotionOn() ? "off" : !compVar->sharpReady ? "restart_needed" : !quadOk && !hudless ? "not_quads" :
+        sharpReason = !device_->IsSharperMotionOn() ? "off" : !compVar->sharpReady ? "restart_needed" :
+            mode.full && !compVar->sharpFullReady ? "no_program" : !quadOk && !hudless ? "not_quads" :
             !optWin_.splatIntact || iSplat < 0 || origWarp.bindings[iSplat].isImage ||
             origWarp.bindings[iSplat].buffer.range < VulkanPolicy::SharpSplatBytes(origWarp.push.data(), false) ? "splat" : "ok";
         sharp = std::string_view(sharpReason) == "ok";
@@ -1680,7 +1704,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         rep.compose.x = cx; rep.compose.y = cy; rep.compose.z = 1u;
         rep.compose.pushBytes = 192u;
         rep.compose.constantsParameter = -1;
-        VulkanPolicy::PackOpticalComposeMapConstants(rd.push.data(), origWarp.push.data(), rep.compose.push.data());
+        VulkanPolicy::PackOpticalComposeMapConstants(rd.push.data(), warpWords, rep.compose.push.data());
         for (uint32_t b : {0u, 5u, 6u, 7u, 11u, 12u, 64u}) {
             if (!copyFrom(rep.compose, rd, b, b)) return false;
         }
@@ -1707,13 +1731,19 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
                 pool.bindings[pool.bindingCount - 1u].buffer.range = VulkanPolicy::SharpSplatBytes(origWarp.push.data(), true);
             ResolvedDispatch own = rep.compose;
             VulkanPolicy::OpticalComposeQuadGroups(rd.x, rd.y, own.x, own.y);
-            VulkanPolicy::PackDeltaCompositionConstants(rd.push.data(), origWarp.push.data(), own.push.data());
+            VulkanPolicy::PackDeltaCompositionConstants(rd.push.data(), warpWords, own.push.data());
             if (sharp) VulkanPolicy::SetSharpSplat(origWarp.push.data(), useColMap, own.push.data());
+            if (sharp && mode.full) VulkanPolicy::SetSharpJitter(origWarp.push.data(), own.push.data());
             own.splatLayout = sharp && useColMap ? xvk_columns::SplatLayout::Columns : xvk_columns::SplatLayout::Stock;
             const uint32_t columns = useColMap ? 1u : 0u;
+            const auto sharper = [&](uint32_t plain, uint32_t full) -> const PipelineState::OpticalPipeline& {
+                return mode.full ? compVar->sharpFull[full][columns] : compVar->sharpHud[plain + columns];
+            };
             firstOfPair = hud_.pair != uiPair;
-            if (cleanerUi && !PrepareCleanerUi(pool, *compVar, sharp ? VulkanPolicy::kSharpQuadsList + columns : uint32_t(VulkanPolicy::kQuadsList),
-                                               sharp ? VulkanPolicy::kSharpQuadsHud + columns : uint32_t(VulkanPolicy::kQuadsHud), own, firstOfPair)) {
+            if (cleanerUi && !PrepareCleanerUi(pool, *compVar,
+                                               sharp ? sharper(VulkanPolicy::kSharpQuadsList, VulkanPolicy::kModeSharpFullList) : compVar->sharpHud[VulkanPolicy::kQuadsList],
+                                               sharp ? sharper(VulkanPolicy::kSharpQuadsHud, VulkanPolicy::kModeSharpFullHud) : compVar->sharpHud[VulkanPolicy::kQuadsHud],
+                                               own, firstOfPair)) {
                 cleanerUi = false;
                 cleanerUiReason = hud_.failed ? "no_memory" : "waiting";
             }
@@ -1721,7 +1751,8 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
                 rep.hud = hud_.passes.get();
                 composeMode = sharp ? "sharp_ui" : "ui";
             } else if (sharp) {
-                sharp = FillFrom(own, compVar->sharpHud[(hudless ? VulkanPolicy::kSharpQuadsHudless : VulkanPolicy::kSharpQuads) + columns], pool);
+                sharp = FillFrom(own, hudless ? sharper(VulkanPolicy::kSharpQuadsHudless, VulkanPolicy::kModeSharpFullHudless)
+                                              : sharper(VulkanPolicy::kSharpQuads, VulkanPolicy::kModeSharpFull), pool);
                 if (sharp) {
                     rep.compose = own;
                     composeMode = hudless ? "sharp_hudless" : "sharp";
@@ -1776,6 +1807,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
     const uint32_t stepCount = static_cast<uint32_t>(window_.Size());
     const uint32_t commitW = optWin_.warpW;
     const uint32_t commitH = optWin_.warpH;
+    const uint32_t commitProgram = mode.program;
     VkImage staleImages[4]{
         optWin_.u[0] ? optWin_.u[0]->image() : VK_NULL_HANDLE,
         optWin_.u[1] ? optWin_.u[1]->image() : VK_NULL_HANDLE,
@@ -1811,7 +1843,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
     boundPipeline_ = VK_NULL_HANDLE;
     constantsDirty_ = 0xFFFFu;
     device_->MarkOpticalStaleImages(staleImages);
-    device_->NoteOpticalCommit(useMap, composeMode, hdr, commitW, commitH, stepCount);
+    device_->NoteOpticalCommit(useMap, composeMode, hdr, commitW, commitH, stepCount, commitProgram);
     return true;
 }
 

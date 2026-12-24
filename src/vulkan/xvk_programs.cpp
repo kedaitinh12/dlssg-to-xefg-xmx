@@ -691,6 +691,8 @@ bool ProgramSet::LoadOpticalFromDisk(std::string& outReason)
             loadedSet.columnsLoaded = optional(manifest.columnShaders, 3u, loadedSet.columnShaders);
         if (manifest.hasSharpHudShaders)
             loadedSet.sharpHudLoaded = optional(manifest.sharpHudShaders, VulkanPolicy::kSharpHudShaders, loadedSet.sharpHudShaders);
+        if (manifest.hasModeShaders)
+            loadedSet.modesLoaded = optional(manifest.modeShaders, VulkanPolicy::kModeShaders, loadedSet.modeShaders);
 
         loadedSet.loaded = true;
         {

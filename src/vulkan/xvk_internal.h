@@ -277,6 +277,8 @@ public:
         bool columnsLoaded = false;
         Program sharpHudShaders[VulkanPolicy::kSharpHudShaders]{};
         bool sharpHudLoaded = false;
+        Program modeShaders[VulkanPolicy::kModeShaders]{};
+        bool modesLoaded = false;
     };
     bool LoadOpticalFromDisk(std::string& outReason);
     const OpticalProgramSet& opticalPrograms() const noexcept { return opticalPrograms_; }
@@ -527,6 +529,7 @@ public:
     struct OpticalVariants
     {
         Device* owner = nullptr;
+        VulkanPolicy::OpticalMode mode{}; // of XeFG's outputs, depths and motion vectors. All but the first one need the motion map
         // 7423 warp variants
         OpticalPipeline motionWarp{};
         OpticalPipeline motionMap{};
@@ -543,6 +546,9 @@ public:
         OpticalPipeline motionMapColumns{};
         // Sharper motion's and Cleaner UI's, of 7475: only the ones that the settings asked for
         std::array<OpticalPipeline, VulkanPolicy::kSharpHudShaders> sharpHud{};
+        // With motion vectors of the output's size, by VulkanPolicy::ModeShader and by whether ColumnSplat wrote them
+        std::array<std::array<OpticalPipeline, 2>, VulkanPolicy::kModeShaders> sharpFull{};
+        bool sharpFullReady = false;
         bool sharpReady = false;     // all of Sharper motion's are there
         bool cleanerUiReady = false; // and of Cleaner UI's; with both, the ones that do both too
         ~OpticalVariants();
@@ -861,8 +867,8 @@ private:
     bool EnsureHudImages(uint32_t w, uint32_t h);
     void ReleaseHudImages() noexcept;
     static bool FillFrom(ResolvedDispatch& dst, const PipelineState::OpticalPipeline& pipe, const ResolvedDispatch& pool);
-    bool PrepareCleanerUi(ResolvedDispatch& pool, const PipelineState::OpticalVariants& variants, uint32_t plain, uint32_t masked,
-                          const ResolvedDispatch& composition, bool firstOfPair);
+    bool PrepareCleanerUi(ResolvedDispatch& pool, const PipelineState::OpticalVariants& variants, const PipelineState::OpticalPipeline& plain,
+                          const PipelineState::OpticalPipeline& masked, const ResolvedDispatch& composition, bool firstOfPair);
     void ResetHudLists();
     bool TryColumnSplat(const ResolvedDispatch& rd);
     void UndoColumns(const char* reason);
@@ -942,6 +948,7 @@ private:
         VkDescriptorImageInfo map0Uav{};
         VkDescriptorImageInfo map1Uav{};
         uint32_t warpW = 0, warpH = 0;
+        VulkanPolicy::OpticalMode mode{};
         std::vector<VkImage> writtenImages;
     } optWin_;
 };
@@ -975,7 +982,16 @@ public:
     bool IsOpticalMapEnabled() const noexcept { return !opticalMapFailed_.load(std::memory_order_acquire); }
     void MarkOpticalMapFailed() noexcept { opticalMapFailed_.store(true, std::memory_order_release); }
     void DisableOpticalCompose(const char* reason, uint64_t programKey = 0);
-    bool CreateOpticalPipeline(const Program& prog, PipelineState::OpticalPipeline& out);
+    // constants: the shader's specialization constants, from 0 on. anyFormat: for outputs that aren't of 10 bits
+    bool CreateOpticalPipeline(const Program& prog, PipelineState::OpticalPipeline& out,
+                               std::initializer_list<uint32_t> constants = {}, bool anyFormat = false);
+    void CreateOpticalWarp(PipelineState& pso, const RootSignature& rootSignature, const VulkanPolicy::OpticalMode& mode);
+    void CreateOpticalComposition(PipelineState& pso, const VulkanPolicy::OpticalMode& mode);
+    void SetOpticalOutput(uint32_t bits, int32_t depthInverted) noexcept
+    {
+        opticalOutputBits_.store(bits, std::memory_order_release);
+        opticalDepthInverted_.store(depthInverted, std::memory_order_release);
+    }
     void SetActiveWindowList(CommandList* list) noexcept;
     void SetRecordingList(CommandList* list) noexcept;
     void ClearRecordingList(CommandList* list) noexcept;
@@ -1056,7 +1072,7 @@ public:
     void LogOpticalSkipOnce(const char* stage, const char* reason);
     void NoteOpticalWarpSeen();
     void NoteOpticalFlush(const char* reason);
-    void NoteOpticalCommit(bool usedMap, const char* composeMode, bool hdr, uint32_t w, uint32_t h, uint32_t steps);
+    void NoteOpticalCommit(bool usedMap, const char* composeMode, bool hdr, uint32_t w, uint32_t h, uint32_t steps, uint32_t warpProgram);
     bool IsDeltaWarpUntested() const noexcept { return deltaWarpUntested_.load(std::memory_order_acquire); }
     uint64_t OpticalWarpSeenCount() const noexcept { return opticalWarpSeen_.load(std::memory_order_relaxed); }
     uint64_t OpticalComposeCommitCount() const noexcept { return opticalCommitted_.load(std::memory_order_relaxed); }
@@ -1312,6 +1328,8 @@ private:
     uint32_t maxPushDescriptors_ = 0u;
     std::atomic<bool> opticalComposeActive_{false};
     std::atomic<bool> opticalMapFailed_{false};
+    std::atomic<uint32_t> opticalOutputBits_{0};      // 0 and -1: not told
+    std::atomic<int32_t> opticalDepthInverted_{-1};
     mutable std::mutex opticalMutex_;
     std::string opticalReason_ = "not_initialized";
     std::string opticalPath_;

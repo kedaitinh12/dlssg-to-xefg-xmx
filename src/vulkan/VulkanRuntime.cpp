@@ -1919,6 +1919,7 @@ namespace
 			DeleteCrashLatch(kOpticalLatchFile);
 			gDevice.opticalLatchArmed = false;
 		};
+		xvk::SetOpticalOutput(d3d, VulkanPolicy::OpticalOutputBits(static_cast<uint32_t>(format)), inverted ? 1 : 0);
 		xefgd_result_t result = CallXeFG("CreateContext", [&] { return XeFG::CreateContext(d3d, &context); });
 
 		if (result != XEFGD_RESULT_SUCCESS || !context)

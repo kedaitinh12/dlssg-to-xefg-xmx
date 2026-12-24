@@ -58,6 +58,7 @@ namespace xvk
     bool IsXvkDevice(ID3D12Device*) noexcept { return false; }
     bool IsDeltaWarpActive(ID3D12Device*) noexcept { return false; }
     bool IsDeltaWarpUntested(ID3D12Device*) noexcept { return false; }
+    void SetOpticalOutput(ID3D12Device*, uint32_t, int32_t) noexcept {}
     bool IsOpticalComposeActive(ID3D12Device*) noexcept { return false; }
     std::string DeltaWarpReason(ID3D12Device*) { return "stub"; }
     VulkanDp4aPolicy::SelfTestState DotSelfTestState(ID3D12Device*) noexcept { return VulkanDp4aPolicy::SelfTestState::NotRun; }
