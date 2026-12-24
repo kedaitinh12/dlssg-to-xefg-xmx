@@ -56,6 +56,10 @@ namespace xefg_provider_desc
 		uint64_t gpuVa = 0; // buffer SRVs
 		uint32_t width = 0;
 		uint32_t height = 0;
+		// Where one that the provider has placed lies, 0 for any other
+		uint64_t heap = 0;
+		uint64_t heapOffset = 0;
+		uint64_t placedSize = 0;
 	};
 
 	struct PlacedRecord
