@@ -222,6 +222,20 @@ Loaded by OptiScaler from `custom\<name>\dlssg`, the dll adds a **dlssg-to-xefg*
 and its settings, kept in `[Plugin.<name>]` of `OptiScaler.ini`. Its **Vulkan** block shows the runtime's state (idle, ready, active
 or unavailable and why), the hooks, and the Vulkan models found next to the dll.
 
+### Frame Warp with XeFG's output
+
+With **FG Output** set to XeFG, **Turn the frames with the mouse (Frame Warp, experimental)** under *Pacing & latency* (`HostFrameWarp=1`)
+turns every frame that XeFG shows, the generated ones and the game's own, to where the mouse points right before it is shown. Looking around
+has next to none of the game's and of frame generation's delay then. It is off until you turn it on.
+
+- It works from the game's next start on, as XeFG's swap chain has to be seen while it is made. After that the box turns it off and on at once.
+- `XeMFG-Host.exe` from the package's `standalone` folder follows the mouse. It has to be beside the dll, in a folder `standalone` beside it, or in
+  up to three folders above it.
+- It needs a few seconds of looking around in the game to find out how the view follows the mouse. The tab says when it knows.
+- The interface stays in place where the game gives XeFG a picture without it, or the interface by itself. Without those, what stands still on
+  the screen while the view turns is taken for it.
+- It pauses while there is a cursor, and does nothing for gamepads. In a quick turn the edges of the picture are stretched.
+
 ## Build
 
 Visual Studio 2026 (v145 toolset), open `dlssg-to-xefg.sln` and build Release x64. The output lands in `bin\Release`.

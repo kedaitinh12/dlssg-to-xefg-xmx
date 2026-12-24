@@ -480,7 +480,9 @@ inline int Look(Gpu& gpu, const std::string& folder, uint32_t W, uint32_t H, uin
 	game.Play(6);
 	gpu.Wait();
 	Shown::keep = true;
+	const double from = LookNow();
 	game.Play(60);
+	std::printf("%.0f ms from picture to picture now\n", (LookNow() - from) / 60.0);
 	Shown::keep = false;
 	game.Play(4);
 	gpu.Wait();
