@@ -41,7 +41,7 @@ const EmuKernels& JOIN(Kernels, EMU_SM)()
 #define LAYER(name) {#name, OfLayer(&name)},
         LAYER(L_aa016078) LAYER(L_198d6bf8) LAYER(L_dcd8becf) LAYER(L_efbe3788) LAYER(L_50f0c205) LAYER(L_a3c3caa1)
         LAYER(L_9481d452) LAYER(L_06e97933) LAYER(L_3ed03daf) LAYER(L_748b0baf) LAYER(L_cb391582)
-        LAYER(L_fc1b8a04) LAYER(L_3459485) LAYER(L_3452733) LAYER(L_flow16_acc17) LAYER(L_3453044)
+        LAYER(chain_down112) LAYER(chain_down32) LAYER(L_fc1b8a04) LAYER(L_3459485) LAYER(L_3452733) LAYER(L_flow16_acc17) LAYER(L_3453044)
 #undef LAYER
 #define HELPER(name) {#name, Of(&name)},
         HELPER(chain_up) HELPER(chain_up_texture) HELPER(chain_in) HELPER(chain_out) HELPER(chain_check)

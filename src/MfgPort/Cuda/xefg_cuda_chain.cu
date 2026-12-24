@@ -367,6 +367,10 @@ DEVI uint32_t TestWord(uint32_t lane, uint32_t i) { return (lane * 0x9E3779B9u +
 #include "xefg_cuda_chain_variants.inc"
 #undef VARIANT
 
+// ---- The first layer of the two flow nets, which the kernels a layer at a time leave out ----
+XEFG_CUDA_KERNEL void __launch_bounds__(128, 2) chain_down112(const XefgCudaParams p) { Flow<7, 8, 16, 8, 4, 2>(p); }
+XEFG_CUDA_KERNEL void __launch_bounds__(128, 2) chain_down32(const XefgCudaParams p) { Flow<2, 16, 17, 8, 4, 2>(p); }
+
 // ---- The kernels around them. A thread makes 4 bytes unless said otherwise; grids are x over a row's or a buffer's
 // threads in blocks of any size, y the rows where there are any ----
 

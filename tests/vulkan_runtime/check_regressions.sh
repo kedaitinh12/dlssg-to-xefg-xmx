@@ -25,6 +25,25 @@ g++ "${common[@]}" -fno-sanitize=address -I "$build" -ffunction-sections -fdata-
 g++ "${common[@]}" -I "$build" -DNOMINMAX -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN \
     "$here/runtime_layout_test.cpp" -o "$build/runtime-layout"
 "$build/runtime-layout"
+
+# The U-Net chain of the CUDA path on the CPU, byte for byte against the kernels of a layer each, as the cards of the
+# three architectures would run them
+chain=(-std=c++20 -O2 -Wno-unknown-pragmas -I "$root/src" -I "$root/tests/cuda_chain" -I "$here/stubs")
+waits=()
+for arch in 750:75 860:86 1200:120; do
+    g++ "${chain[@]}" "-D__CUDA_ARCH__=${arch%:*}" "-DEMU_SM=${arch#*:}" -c "$root/tests/cuda_chain/emu_kernels.cpp" -o "$build/emu${arch#*:}.o" & waits+=($!)
+done
+g++ "${chain[@]}" -c "$root/tests/cuda_chain/chain_test.cpp" -o "$build/chain_test.o" & waits+=($!)
+for w in "${waits[@]}"; do wait "$w"; done
+g++ "$build"/emu*.o "$build/chain_test.o" -o "$build/chain-test"
+waits=()
+for part in 75 86 120 runtime; do
+    "$build/chain-test" "$part" > "$build/chain-$part.txt" & waits+=($!)
+done
+chain_ok=1
+for w in "${waits[@]}"; do wait "$w" || chain_ok=0; done
+grep -hE "FAILED|^==" "$build"/chain-*.txt
+[[ $chain_ok == 1 ]]
 else
     echo "skip: C++ harnesses (XEFG_REGRESS_PY_ONLY=1)"
 fi
@@ -1685,6 +1704,18 @@ assert "std::atomic_bool fastNetworksD3d12 = false;" in (root / "src/Plugin.h").
 assert "FastNetworksD3d12Suspend(false);" in fm_cs[fm_cs.index("void RestoreAllTogglesLocked("):][:900], "RestoreAllTogglesLocked must give the faster networks of DX12 back"
 for host in ("src/host/XeFgHost.cpp", "src/FrameGenerator.cpp"):
     assert "xefg_dp4a_port::ConfigureFastNetworks(" in (root / host).read_text(encoding="utf-8"), f"{host}: the faster networks' folder"
+
+# 12.5g The U-Net's chain on the CUDA path: off by default, in every list, given back by M1, and its fatbin has every kernel
+cuda_dir = root / "src/MfgPort/Cuda"
+assert "std::atomic_bool cudaChain = false;" in (root / "src/Plugin.h").read_text(encoding="utf-8") and "Plugin::options.cudaChain = false;" in pl_cpp \
+    and '"ColumnSplat", "CudaChain"\n' in pl_cpp and 'getBoolSetting("CudaChain"' in pl_cpp and "cudaChain" not in po_h, "CudaChain: off by default, in kAllKeys and Reset Defaults, not recommended"
+assert "CudaChainSuspend(false);" in fm_cs[fm_cs.index("void RestoreAllTogglesLocked("):][:900], "RestoreAllTogglesLocked must give the CUDA chain back"
+chain_plan = (cuda_dir / "CudaChainPlan.h").read_text(encoding="utf-8")
+chain_ps1 = (root / "tools/GenerateXeFgCuda.ps1").read_text(encoding="utf-8")
+helpers = set(re.findall(r'"(chain_\w+)"', chain_plan))
+assert helpers and helpers == set(re.findall(r"'(chain_\w+)'", chain_ps1)) == set(re.findall(r"XEFG_CUDA_KERNEL void (?:__launch_bounds__\([^)]*\) )?(chain_\w+)\(", (cuda_dir / "xefg_cuda_chain.cu").read_text(encoding="utf-8"))), \
+    "the chain's kernels: CudaChainPlan.h, xefg_cuda_chain.cu and GenerateXeFgCuda.ps1 have to name the same"
+assert "Build-Fatbin 'xefg_cuda_chain'" in chain_ps1, "GenerateXeFgCuda.ps1 has to build the chain's fatbin"
 
 # 12.6 windows.h defines near and far away: no member or variable of the code can have those names
 for f in (*(root / "src/MfgPort").glob("OpticalD3d12*"), *(root / "src/standalone").rglob("*.cpp"), *(root / "src/standalone").rglob("*.h"),

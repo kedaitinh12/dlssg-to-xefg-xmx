@@ -80,6 +80,8 @@ void EndEval() noexcept;
 // The U-Net as one chain of kernels in buffers of its own (CudaChain.h), OptiScaler.ini CudaChain: "off", "starting",
 // "checking", "on (sm_120)" or "off: " and the reason
 std::string ChainStatus();
+// The layers' own kernels for a while, with the chain kept ready (the menu's measurement)
+void SetChainMeasureSuspended(bool off) noexcept;
 
 // P2 (7b98268): process-wide counter for this mod's own XeFG Init / BuildPipelines windows.
 // PSO recognition runs only while the counter is > 0 so a second libxess_fg.dll or external caller

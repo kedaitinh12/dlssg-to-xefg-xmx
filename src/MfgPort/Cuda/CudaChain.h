@@ -11,6 +11,9 @@
 //     which is compared with the texture the layers made. A texel that differs turns the chain off for the session.
 //  4. From then on the first eleven Dispatches of an Execute are left out and the twelfth is the chain.
 // Another size, or another XeFG context, goes through 3 again. Every reason to stay off is in the log.
+//
+// The first layer of the two flow nets (kFirstLayers), which no kernel did so far, is done the same way beside it: its
+// kernel first compares what it makes with what XeFG's own program made, then takes its place.
 #include "CudaChainPlan.h"
 
 #include <algorithm>
@@ -36,7 +39,9 @@ enum class Bound : uint8_t { Input, Skip, Output, Weights, Scale, Bias };
 struct Pass
 {
     enum class Mode : uint8_t { None, Watching, Replacing };
+    bool wanted = false;               // for all of the Execute
     bool asked = false;                // this Execute may still use the chain
+    uint32_t judged = 0;               // the flow nets whose check was looked at
     Mode mode = Mode::None;
     uint32_t next = 0;                 // step
     uintptr_t context = 0;
@@ -48,7 +53,7 @@ struct Pass
 // Gpu: Buffer (movable, false when empty); bool Create(uint64_t bytes, bool readback, Buffer&); uint64_t Address(const
 // Buffer&); const uint32_t* Words(const Buffer&) of a readback one; void Copy(Buffer& readback, Buffer& from, uint64_t
 // bytes); void Barrier(); void* Kernel(const char* name, uint32_t threads); bool Launch(void* kernel, uint32_t gridX,
-// uint32_t gridY, const void* args, uint32_t bytes); void Retire(Buffer&&), once the GPU is through with it;
+// uint32_t gridY, uint32_t gridZ, const void* args, uint32_t bytes); void Retire(Buffer&&), once the GPU is through with it;
 // void Log(const std::string& fields); const std::string& Why() a kernel couldn't be made
 template <class Gpu>
 class Chain
@@ -60,8 +65,8 @@ public:
     {
         pass = {};
         pass.context = context;
-        pass.asked = asked && context && stage_ != Stage::Off;
-        if (!asked && !contexts_.empty()) Forget();
+        pass.wanted = pass.asked = asked && context && stage_ != Stage::Off;
+        if (!asked && (!contexts_.empty() || !firsts_.empty())) Forget();
     }
 
     // Before a U-Net layer's Dispatch. True: leave it out, the chain has it. resolve: bool(Bound, uint64_t& handle)
@@ -133,6 +138,41 @@ public:
             std::to_string((c.plan.bytes + at.bytes) >> 20));
     }
 
+    // Before the Dispatch of a flow net's first layer. True: leave it out, its kernel has it
+    bool BeforeFirst(Pass& pass, const FirstLayer& layer, const FirstLaunch& launch)
+    {
+        First* first = FirstOf(pass, layer);
+        if (!first || first->state == First::State::New) return false;
+        if (first->state == First::State::Checking && !(pass.judged >> layer.net & 1u))
+        {
+            pass.judged |= 1u << layer.net;
+            Judge(*first, layer);
+        }
+        if (first->state != First::State::Ready || !launch.SameSize(first->checked)) return false;
+        if (gpu_.Launch(KernelOf(layer.kernel, kFirstWarps), launch.gridX, launch.gridY, layer.gridZ, &launch.params, sizeof(launch.params))) return true;
+        FirstOff(layer, "the driver refused a launch");
+        return false;
+    }
+    // After one that wasn't left out
+    void AfterFirst(Pass& pass, const FirstLayer& layer, const FirstLaunch& launch)
+    {
+        First* first = FirstOf(pass, layer);
+        if (!first || first->state == First::State::Checking || (first->state == First::State::Ready && launch.SameSize(first->checked))) return;
+        bool made = false;
+        if (!Make(kCheckStart, 1, made) || made || !Make(layer.kernel, kFirstWarps, made) || made) return;
+        if (!first->answer.Make(gpu_, kCheckWords)) { FirstOff(layer, "no memory for its check"); return; }
+        first->state = First::State::Checking;
+        first->checked = launch;
+        FirstLaunch check = launch;
+        check.params.skip = gpu_.Address(first->answer.on);
+        gpu_.Barrier();
+        if (!Run(CheckStartLaunch(check.params.skip)) ||
+            !gpu_.Launch(KernelOf(layer.kernel, kFirstWarps), check.gridX, check.gridY, layer.gridZ, &check.params, sizeof(check.params)))
+        { FirstOff(layer, "the driver refused a launch"); return; }
+        gpu_.Barrier();
+        first->answer.Asked();
+    }
+
     void End(Pass& pass)
     {
         // The Dispatches left out so far weren't made up for
@@ -150,6 +190,8 @@ public:
             c.answer.Retire(gpu_);
         }
         contexts_.clear();
+        for (auto& [of, first] : firsts_) first.answer.Retire(gpu_);
+        firsts_.clear();
     }
 
     // For the menu
@@ -223,6 +265,35 @@ private:
         Answer answer;
     };
 
+    struct First                       // a flow net's first layer, in one of XeFG's contexts
+    {
+        enum class State : uint8_t { New, Checking, Ready };
+        State state = State::New;
+        FirstLaunch checked;
+        Answer answer;
+    };
+    First* FirstOf(const Pass& pass, const FirstLayer& layer)
+    {
+        return pass.wanted && stage_ == Stage::Tested && !firstOff_[layer.net] ? &firsts_[{pass.context, layer.net}] : nullptr;
+    }
+    void FirstOff(const FirstLayer& layer, const std::string& why)
+    {
+        firstOff_[layer.net] = true;
+        gpu_.Log("\"state\":\"off\",\"kernel\":\"" + std::string(layer.kernel) + "\",\"reason\":\"" + why + "\"");
+        for (auto& [of, first] : firsts_)
+            if (of.second == layer.net) first.answer.Retire(gpu_);
+    }
+    void Judge(First& first, const FirstLayer& layer)
+    {
+        const uint32_t texels = FirstTexels(layer, first.checked);
+        const uint32_t* answer = first.answer.Poll(gpu_, kCheckWords, [texels](const uint32_t* w) { return w[0] == texels; });
+        if (!answer) { if (first.answer.Lost()) FirstOff(layer, "its check never answered"); return; }
+        if (answer[1]) { FirstOff(layer, "its layer isn't XeFG's, " + std::to_string(answer[1]) + " of " + std::to_string(texels) + " texels"); return; }
+        first.state = First::State::Ready;
+        first.answer.Retire(gpu_);
+        gpu_.Log("\"state\":\"active\",\"kernel\":\"" + std::string(layer.kernel) + "\",\"texels_compared\":" + std::to_string(texels));
+    }
+
     static std::string SizeOf(const Plan& p)
     {
         return std::to_string(p.w) + "x" + std::to_string(p.h) + " to " + std::to_string(p.lastW) + "x" + std::to_string(p.lastH);
@@ -264,7 +335,7 @@ private:
     bool Run(const Launch& launch)
     {
         void* kernel = KernelOf(launch.kernel, launch.warps);
-        if (!kernel || !gpu_.Launch(kernel, launch.gridX, launch.gridY, launch.args, launch.count * 8)) return false;
+        if (!kernel || !gpu_.Launch(kernel, launch.gridX, launch.gridY, 1, launch.args, launch.count * 8)) return false;
         gpu_.Barrier();
         return true;
     }
@@ -398,6 +469,8 @@ private:
     uint64_t pictures_ = 0;
     std::map<std::pair<std::string, uint32_t>, void*> kernels_;
     std::map<uintptr_t, Context> contexts_;
+    std::map<std::pair<uintptr_t, uint8_t>, First> firsts_;
+    bool firstOff_[kFlowNets]{};
     typename Gpu::Buffer testData_;
     Answer test_;
 };

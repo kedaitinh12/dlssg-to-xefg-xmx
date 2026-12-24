@@ -98,3 +98,17 @@ jobs:
       - name: Build
         shell: pwsh
         run: ./tools/GenerateXeFgCuda.ps1 -Output out -CudaRoot $env:CUDA_PATH -Source src\MfgPort\Cuda -AllowUnpinnedNvcc
+
+      # The flow kernels moved to a header and got a stride: the PTX of the 16 kernels has to be what it was
+      - name: PTX of the layers, before and now
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          foreach ($arch in 75, 86, 89, 120) {
+            foreach ($d in "before", "src\MfgPort\Cuda") {
+              $o = if ($d -eq "before") { "a$arch.ptx" } else { "b$arch.ptx" }
+              cmd /c "call `"$vcvars`" >nul 2>nul && `"$env:CUDA_PATH\bin\nvcc.exe`" -ptx -O3 -allow-unsupported-compiler -arch=compute_$arch -I $d -o $o $d\xefg_cuda_layers.cu" 2>&1 | Out-Null
+            }
+            python ptxsame.py "a$arch.ptx" "b$arch.ptx"
+          }

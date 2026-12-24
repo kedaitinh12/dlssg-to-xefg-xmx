@@ -5,7 +5,9 @@
 // the launch arguments are those of src/shaders/PortCudaLayout.h of dlssg-to-xefg by FakeMichau (GPL-3.0, commit
 // ba2f839c). tests/cuda_chain runs these launches on the kernels themselves, compiled for the CPU.
 #include "../Wmma/MfgUNetChainPolicy.h"
+#include "xefg_cuda_params.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <iterator>
 #include <string_view>
@@ -203,6 +205,51 @@ struct Launch
 constexpr uint64_t Pair(uint32_t low, uint32_t high) { return uint64_t(low) | uint64_t(high) << 32; }
 // A grid whose threads make a thing each
 constexpr uint32_t Grid(uint32_t things, uint32_t warps) { return (things + warps * 32 - 1) / (warps * 32); }
+
+// ---- The first layer of the two flow nets ----
+// The kernels a layer at a time leave these two to XeFG's own programs. SHA-256 of the DXIL XeFG creates them from, two
+// builds of each; 28 and 4 slices of 8 and 16 channels, a slice a group of the Dispatch's z.
+struct FirstLayer
+{
+    const char* sha256;
+    const char* kernel;
+    uint8_t net;                       // 0 coarse, 1 refinement
+    uint32_t groupsZ, gridZ;
+};
+inline constexpr uint32_t kFlowNets = 2, kFirstWarps = 4;
+inline constexpr FirstLayer kFirstLayers[] = {
+    {"2f338a641e65601e8a1b528ee001ba455db64f7e370972bcb8051657c2565e4c", "chain_down112", 0, 28, 7},
+    {"397171dd727f55ab174c574f4c3a87f197c6910ca2087cef66ae7f2e5e698c73", "chain_down112", 0, 28, 7},
+    {"338f19578972fb48fdba84ef5f4759f8033cee115827d1a3bb71caae84492259", "chain_down32", 1, 4, 2},
+    {"66904dae2011c224a06a90f7b3b643769b27de1fb4beaa145e9c72921b87a47d", "chain_down32", 1, 4, 2},
+};
+inline constexpr uint32_t kFirstConstants = (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 6) | (1u << 7) | (1u << 9) | (1u << 10);
+struct FirstLaunch
+{
+    XefgCudaParams params{};           // the handles are for the caller to fill in
+    uint32_t gridX = 0, gridY = 0;
+    // Same picture size: the constants that aren't are the quantization's, which the check says nothing about
+    bool SameSize(const FirstLaunch& o) const
+    {
+        return params.limitW == o.params.limitW && params.limitH == o.params.limitH &&
+            std::equal(params.constants + 2, params.constants + 8, o.params.constants + 2);
+    }
+};
+inline FirstLaunch FirstLaunchOf(uint32_t groupsX, uint32_t groupsY, const uint32_t (&constants)[12])
+{
+    FirstLaunch l;
+    l.params.limitW = groupsX * 8;     // a group makes 8 x 8 positions, the kernel's 16 x 8
+    l.params.limitH = groupsY * 8;
+    std::copy(std::begin(constants), std::end(constants), l.params.constants);
+    l.gridX = (l.params.limitW + 15) / 16;
+    l.gridY = groupsY;
+    return l;
+}
+// What its check counts when every texel was compared
+inline uint32_t FirstTexels(const FirstLayer& layer, const FirstLaunch& l)
+{
+    return std::min(l.params.limitW, l.params.constants[4]) * std::min(l.params.limitH, l.params.constants[5]) * layer.groupsZ;
+}
 
 inline constexpr const char* kUp = "chain_up";
 inline constexpr const char* kUpTexture = "chain_up_texture";

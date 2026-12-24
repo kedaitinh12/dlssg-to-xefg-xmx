@@ -334,7 +334,7 @@ struct Card
         made.push_back(std::make_unique<Made>(Made{name, threads, &k->second}));
         return made.back().get();
     }
-    bool Launch(void* kernel, uint32_t x, uint32_t y, const void* args, uint32_t bytes)
+    bool Launch(void* kernel, uint32_t x, uint32_t y, uint32_t z, const void* args, uint32_t bytes)
     {
         const Made& m = *static_cast<Made*>(kernel);
         // Each launch reads what the one before it wrote
@@ -343,7 +343,7 @@ struct Card
         if (m.name == refused) return false;
         ++launches;
         if (m.name == broken) return true;   // does nothing
-        cuda_emu::Run(m.threads, {x, y, 1}, [&] { m.kernel->thread(static_cast<const uint64_t*>(args)); });
+        cuda_emu::Run(m.threads, {x, y, z}, [&] { m.kernel->thread(static_cast<const uint64_t*>(args)); });
         return true;
     }
     void Retire(Buffer&& b) { b.memory.reset(); }
@@ -481,6 +481,109 @@ void Runtime(const EmuKernels& kernels)
     }
 }
 
+// ---- The flow nets' convolutions -------------------------------------------------------------------------------------
+// Written out from what XeFG's programs do: slices of 8 channels (words x, y) or 16, a border row on top of every
+// texture, and for a stride of 2 the two offsets in constants 6 and 7
+struct FlowNet
+{
+    const char* kernel;
+    int cin, cout, stride, accBits;
+    bool eight;
+    Texture input, weights, bias, negative, output;
+    uint32_t constants[12]{};
+    int groupsX = 0, groupsY = 0, slices = 0;
+};
+FlowNet RandomFlow(const char* kernel, int cin, int cout, int stride, int accBits, bool eight, int outW, int outH, uint32_t seed)
+{
+    std::mt19937 random(seed);
+    FlowNet n{kernel, cin, cout, stride, accBits, eight, {}, {}, {}, {}, {}, {}};
+    const int per = eight ? 8 : 16, inW = stride * outW - int(seed % 2) * (stride - 1), inH = stride * outH - int(seed / 2 % 2) * (stride - 1);
+    n.groupsX = (outW + 7) / 8;
+    n.groupsY = (outH + 7) / 8;
+    n.slices = cout / per;
+    n.input = Texture(inW, inH + 1, cin / per);
+    n.output = Texture(outW + 5, outH + 2, n.slices);
+    for (size_t i = 0; i < n.input.data.size(); ++i) n.input.data[i] = eight && i % 4 > 1 ? 0 : uint32_t(random());
+    n.weights = Texture(cout / 16 * (cin / 16) * 144, 1, 1);
+    for (auto& v : n.weights.data) v = random();
+    n.bias = n.negative = Texture(cout / 4, 1, 1);
+    for (auto& v : n.bias.data) v = uint32_t(int32_t(random() % 60001) - 30000);
+    for (auto& v : n.negative.data) v = uint32_t(-int32_t(random() % 900));
+    // What XeFG pads an even input with isn't what it pads an odd one with
+    const uint32_t constants[12] = {uint32_t(inW), uint32_t(inH), uint32_t(inW), uint32_t(inH), uint32_t(outW), uint32_t(outH),
+        stride == 2 && inW % 2 == 0 ? ~0u : 0, stride == 2 && inH % 2 == 0 ? ~0u : 0, 0, 700, 17 | 18 << 8, 0};
+    std::copy(std::begin(constants), std::end(constants), n.constants);
+    return n;
+}
+Texture PlainFlow(FlowNet& n)
+{
+    Texture out(n.output.w, n.output.h, n.output.layers);
+    const int per = n.eight ? 8 : 16, inputs = n.cin / 16, lim = 1 << n.accBits;
+    const uint32_t* k = n.constants;
+    for (int y = 0; y < std::min(int(k[5]), n.groupsY * 8); ++y)
+        for (int x = 0; x < std::min(int(k[4]), n.groupsX * 8); ++x)
+            for (int c = 0; c < n.cout; ++c)
+            {
+                int sum = int(n.bias.data[c]);
+                for (int ic = 0; ic < n.cin; ++ic)
+                    for (int tap = 0; tap < 9; ++tap)
+                    {
+                        const int px = n.stride * x + tap % 3 - 1 - int(k[6]), py = n.stride * y + tap / 3 - 1 - int(k[7]);
+                        if (px < 0 || py < 0 || px >= int(k[2]) || py >= int(k[3])) continue;
+                        const int v = int8_t(n.input.At(px, py + 1, ic / per)[ic % per / 4] >> (8 * (ic % 4)));
+                        const int element = (c / per * inputs + ic / 16) * 36 * (per / 4) + c % per / 4 * 36 + tap * 4 + ic % 16 / 4;
+                        sum += v * int8_t(n.weights.data[size_t(element) * 4 + c % 4] >> (8 * (ic % 4)));
+                    }
+                sum = std::min(std::max(sum, -lim), lim - 1);
+                const uint32_t shift = sum >= 0 ? k[10] & 31 : k[10] >> 8 & 31;
+                const int v = int(uint32_t(sum) * (sum >= 0 ? k[9] : n.negative.data[c]) + (1u << (shift - 1))) >> shift;
+                uint32_t* texel = out.At(x, y + 1, c / per);
+                texel[c % per / 4] |= uint32_t(std::min(std::max(v, -128), 127) & 255) << (8 * (c % 4));
+                if (n.eight) { texel[2] = texel[0]; texel[3] = texel[0]; }   // what a texture of two components drops
+            }
+    return out;
+}
+FirstLaunch FlowLaunch(FlowNet& n)
+{
+    FirstLaunch l = FirstLaunchOf(uint32_t(n.groupsX), uint32_t(n.groupsY), n.constants);
+    l.params.input = n.input.Handle();
+    l.params.weights = n.weights.Handle();
+    l.params.scale = n.bias.Handle();
+    l.params.bias = n.negative.Handle();
+    l.params.output = n.output.Handle();
+    return l;
+}
+void RunFlow(const EmuKernels& kernels, const FlowNet& n, const FirstLaunch& l)
+{
+    cuda_emu::Run(128, {l.gridX, l.gridY, uint32_t(n.cout / 32)}, [&] { kernels.at(n.kernel).thread(reinterpret_cast<const uint64_t*>(&l.params)); });
+}
+void Flows(const EmuKernels& kernels, uint32_t sm)
+{
+    FlowNet nets[] = {
+        RandomFlow("chain_down112", 112, 224, 2, 16, true, 19, 11, 1), RandomFlow("chain_down112", 112, 224, 2, 16, true, 16, 8, 2),
+        RandomFlow("chain_down32", 32, 64, 2, 17, false, 33, 18, 3), RandomFlow("chain_down32", 32, 64, 2, 17, false, 21, 9, 4),
+        RandomFlow("L_fc1b8a04", 224, 224, 1, 16, true, 17, 9, 5), RandomFlow("L_flow16_acc17", 64, 64, 1, 17, false, 18, 10, 6),
+    };
+    for (FlowNet& n : nets)
+    {
+        Texture right = PlainFlow(n);
+        FirstLaunch l = FlowLaunch(n);
+        RunFlow(kernels, n, l);
+        const std::string what = "sm_" + std::to_string(sm) + ": " + n.kernel + " to " + std::to_string(n.constants[4]) + "x" + std::to_string(n.constants[5]);
+        Check(Different(n.output, right) == 0, what + " is the convolution written out");
+        if (n.stride == 1) continue;
+        // Its check of a right layer, and of one with a wrong bit
+        uint32_t answer[4]{}, again[4]{};
+        l.params.skip = reinterpret_cast<uint64_t>(answer);
+        RunFlow(kernels, n, l);
+        n.output.At(int(n.constants[4]) - 1, int(n.constants[5]), n.slices - 1)[1] ^= 1u << 30;
+        l.params.skip = reinterpret_cast<uint64_t>(again);
+        RunFlow(kernels, n, l);
+        const uint32_t texels = n.constants[4] * n.constants[5] * uint32_t(n.slices);
+        Check(answer[0] == texels && answer[1] == 0 && again[0] == texels && again[1] == 1, what + ": its check finds one wrong bit in " + std::to_string(texels) + " texels");
+    }
+}
+
 // chain_test [75 | 86 | 120 | runtime]: the kernels of one architecture, when the chain runs, or all of it
 int main(int argc, char** argv)
 {
@@ -489,6 +592,7 @@ int main(int argc, char** argv)
     {
         if (argc > 1 && argv[1] != std::to_string(card.sm)) continue;
         SelfTest(card.kernels, card.sm);
+        Flows(card.kernels, card.sm);
         launched.clear();
         // XeFG's own sizes are padded to 256 x 32: an image that fills that, one that doesn't, and odd ones
         Picture(card.kernels, card.sm, {64, 32, 64, 32, 64, 32}, 1, true);

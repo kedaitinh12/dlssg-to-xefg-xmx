@@ -63,6 +63,19 @@ DEVI uint4 LoadTexel(uint64_t surface, int x, int y, int layer)
 #endif
 }
 
+// Of a view of two components
+DEVI uint4 LoadTexel2(uint64_t surface, int x, int y, int layer)
+{
+#ifdef XEFG_CUDA_EMU
+    return cuda_emu::LoadTexel(surface, x, y, layer);
+#else
+    uint32_t a, b;
+    asm volatile("suld.b.a2d.v2.b32.zero {%0,%1}, [%2, {%3, %4, %5, %5}];"
+        : "=r"(a), "=r"(b) : "l"(surface), "r"(layer), "r"(x*8), "r"(y));
+    return make_uint4(a, b, 0, 0);
+#endif
+}
+
 #if (defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800) || defined(XEFG_CUDA_MMA_M8N8K16)
 // Turing (sm_75) has only the m8n8k16 int8 shape. Its fragments are exact parts of the sm_80 shapes': A/C rows
 // g and g + 8 (a0, a2 / a1, a3; c0 c1 / c2 c3) are the two m8 halves, k 0..15 and 16..31 (a0 a1 + b0 /

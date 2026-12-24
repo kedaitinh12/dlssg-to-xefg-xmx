@@ -64,7 +64,7 @@ foreach ($line in Get-Content -LiteralPath (Join-Path $Source 'xefg_cuda_chain_v
     elseif ($line -match '^VARIANT\((\w+),') { $ChainKernels[$family] += $Matches[1] }
 }
 $chainCommon = @('chain_up', 'chain_up_texture', 'chain_in', 'chain_out', 'chain_check', 'chain_check_start',
-    'chain_repack_w', 'chain_repack_p', 'chain_selftest_fill', 'chain_selftest')
+    'chain_repack_w', 'chain_repack_p', 'chain_selftest_fill', 'chain_selftest', 'chain_down112', 'chain_down32')
 
 # Register spills ptxas reports per "<sm> <kernel>" as (stack frame, spill stores, spill loads) in bytes. A kernel that
 # isn't listed must not spill, a listed one must not grow. These are known, not yet fixed: lower or remove an entry when
