@@ -1308,14 +1308,17 @@ static int RunSharpMotion(const VkCtx& ctx, const SharpHudShaders& sh10, const S
             got[i] = ctx.ReadbackImgU32(out[i], size_t(W) * H);
             if (sc.packed) got[i] = FromRgba8(got[i]);
         }
-        // XeFG's mode 4 of the sharp image on the CPU. That one is rounded already, so it may be a level or two off
+        // XeFG's mode 4 of the sharp image on the CPU. That one is rounded already, so it may be a level or two off. From an 8-bit image it is
+        // worked out with the levels that the shader reads, not with those rounded to 10 bits: how much of the interface there is goes by
+        // twenty times the distance between two images, and made five levels of that rounding
+        const auto level = [&](uint32_t v, uint32_t k) { return sc.packed ? std::round(Part(v, k * 10u) * 255.0f) / 255.0f : Part(v, k * 10u); };
         std::vector<uint32_t> expected(a.size());
         for (size_t i = 0; i < expected.size(); ++i)
         {
             float apart = 0.0f, rgb[3]{};
-            for (uint32_t k = 0; k < 3u; ++k) { const float d = Part(b[i], k * 10u) - Part(full[i], k * 10u); apart += d * d; }
+            for (uint32_t k = 0; k < 3u; ++k) { const float d = level(b[i], k) - level(full[i], k); apart += d * d; }
             const float far = std::clamp(std::sqrt(apart) * 20.0f, 0.0f, 1.0f), share = 1.0f - far * far * (3.0f - 2.0f * far);
-            for (uint32_t k = 0; k < 3u; ++k) rgb[k] = share * (Part(got[1][i], k * 10u) - Part(b[i], k * 10u)) + Part(full[i], k * 10u);
+            for (uint32_t k = 0; k < 3u; ++k) rgb[k] = share * (level(got[1][i], k) - level(b[i], k)) + level(full[i], k);
             expected[i] = PackRgb10A2(rgb[0], rgb[1], rgb[2], 1.0f);
         }
         const auto away = [&](const std::vector<uint32_t>& image) {
@@ -2216,7 +2219,21 @@ int main(int argc, char** argv)
                 vkCmdDispatch(cmd, gxComp, gyComp, 1);
             }
         });
-        const NetDiff u0MapDiff = CompareU32Bytes(refNet, ctx.ReadbackImgU32(netInTest, netU32));
+        // In an odd size the last texels of the network's input also have pixels past the picture's edge. There the kernel leaves what it moved
+        // black, as XeFG's other warps do. XeFG's for motion vectors of the output's size has something else there. Neither is a part of the
+        // picture, so these words are only counted
+        auto net = ctx.ReadbackImgU32(netInTest, netU32);
+        uint64_t past = 0;
+        if (mode.full && ((W | H) & 1u))
+            for (uint32_t y = 0; y < nH; ++y)
+                for (uint32_t x = 0; x < nW; ++x)
+                    for (uint32_t k = 0; k < 4u; ++k)
+                        if (const size_t i = (size_t(y) * nW + x) * 4u + k; (x * 2u + 1u >= W || y * 2u + 1u >= H) && net[i] != refNet[i])
+                        {
+                            net[i] = refNet[i];
+                            ++past;
+                        }
+        const NetDiff u0MapDiff = CompareU32Bytes(refNet, net);
         const ImgDiff imgRndDiff = compare(refImg, ctx.ReadbackImgU32(outTest, size_t(W) * H));
         worstRounded = std::max(worstRounded, imgRndDiff.maxDiff);
 
@@ -2255,13 +2272,14 @@ int main(int argc, char** argv)
         if (!pass) ++failures;
 
         const double mapPct = 100.0 * double(imgMapDiff.diffPixels) / double(std::max<uint64_t>(1, imgMapDiff.totalPixels));
-        std::printf("scene %-14s (%u %4ux%-4u t=%.2f hdr=%u hud=%u dbg=%u%s): motion(u0=%llu img=%u px=%llu) rnd(u0max=%u %.2f%% img=%u) map(img=%u %.2f%% ge2=%llu) quads(%s) %s\n",
+        std::printf("scene %-14s (%u %4ux%-4u t=%.2f hdr=%u hud=%u dbg=%u%s): motion(u0=%llu img=%u px=%llu) rnd(u0max=%u %.2f%% img=%u) map(img=%u %.2f%% ge2=%llu) quads(%s)%s %s\n",
                     sc.name, sc.warp, W, H, sc.t, sc.hdr, sc.hudMode, sc.debugMark, twoFramesSharedMap ? " 2f-cb" : "",
                     static_cast<unsigned long long>(u0MotionDiff), imgMotionDiff.maxDiff,
                     static_cast<unsigned long long>(imgMotionDiff.diffPixels),
                     u0MapDiff.maxByteDiff, u0MapPct, imgRndDiff.maxDiff,
                     imgMapDiff.maxDiff, mapPct, static_cast<unsigned long long>(imgMapDiff.ge2Pixels),
                     quadOk ? (imgQuadDiff.maxDiff == 0 ? "exact" : "DIFF") : "skip",
+                    past ? (" past the edge: " + std::to_string(past) + " words of the network's input").c_str() : "",
                     pass ? "OK" : "FAIL");
 
         vkResetDescriptorPool(ctx.device, ctx.descPool, 0);
