@@ -1,0 +1,404 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+// When the U-Net of model 16 runs as one chain (xefg_cuda_chain.cu) instead of a kernel a layer, without an OS or a
+// GPU: cuda_route.cpp gives it XeFG's Dispatches as it records them, and a Gpu that makes buffers and launches kernels.
+//
+// Nothing of it runs before it has shown what it does on this card:
+//  1. The self-test: a kernel with a known answer. A wrong one, or none, turns the chain off for the session.
+//  2. The kernels of the card's family and the picture's size are made, one an Execute, so that no frame waits for all.
+//  3. An Execute is watched while the layers run as they do without the chain. If its twelve U-Net Dispatches are the
+//     ones the chain is made for, the weights are repacked and the chain runs beside them, up to a buffer of its own,
+//     which is compared with the texture the layers made. A texel that differs turns the chain off for the session.
+//  4. From then on the first eleven Dispatches of an Execute are left out and the twelfth is the chain.
+// Another size, or another XeFG context, goes through 3 again. Every reason to stay off is in the log.
+#include "CudaChainPlan.h"
+
+#include <algorithm>
+#include <iterator>
+#include <map>
+#include <string>
+#include <utility>
+
+namespace xefg_cuda_chain
+{
+// A Dispatch of one of the U-Net's layers
+struct Step
+{
+    uint8_t layer = 0;                 // its place in the layer table, from 1
+    uint32_t groupsX = 0, groupsY = 0;
+    uint32_t w = 0, h = 0;             // XeFG's root constants 0 and 1, 0: not set
+    bool operator==(const Step&) const = default;
+};
+// What XeFG's descriptors for it name
+enum class Bound : uint8_t { Input, Skip, Output, Weights, Scale, Bias };
+
+// One Execute's way through the U-Net, on the thread that records it
+struct Pass
+{
+    enum class Mode : uint8_t { None, Watching, Replacing };
+    bool asked = false;                // this Execute may still use the chain
+    Mode mode = Mode::None;
+    uint32_t next = 0;                 // step
+    uintptr_t context = 0;
+    uint64_t input = 0;
+    Step steps[kUNetSteps];
+    uint64_t weights[kUNetSteps]{}, scale[kUNetSteps]{}, bias[kUNetSteps]{};
+};
+
+// Gpu: Buffer (movable, false when empty); bool Create(uint64_t bytes, bool readback, Buffer&); uint64_t Address(const
+// Buffer&); const uint32_t* Words(const Buffer&) of a readback one; void Copy(Buffer& readback, Buffer& from, uint64_t
+// bytes); void Barrier(); void* Kernel(const char* name, uint32_t threads); bool Launch(void* kernel, uint32_t gridX,
+// uint32_t gridY, const void* args, uint32_t bytes); void Retire(Buffer&&), once the GPU is through with it;
+// void Log(const std::string& fields); const std::string& Why() a kernel couldn't be made
+template <class Gpu>
+class Chain
+{
+public:
+    explicit Chain(Gpu& gpu) : gpu_(gpu) {}
+
+    void Begin(Pass& pass, uintptr_t context, bool asked)
+    {
+        pass = {};
+        pass.context = context;
+        pass.asked = asked && context && stage_ != Stage::Off;
+        if (!asked && !contexts_.empty()) Forget();
+    }
+
+    // Before a U-Net layer's Dispatch. True: leave it out, the chain has it. resolve: bool(Bound, uint64_t& handle)
+    template <class Resolve>
+    bool Before(Pass& pass, const Step& step, Resolve&& resolve)
+    {
+        if (!pass.asked || stage_ == Stage::Off) return false;
+        if (pass.mode == Pass::Mode::None)
+        {
+            if (step.layer != kUNetDefs[0].layerIdx) return false;
+            if (!Prepared(step)) { pass.asked = false; return false; }
+            Context& c = contexts_[pass.context];
+            if (c.state == Context::State::Checking) Judge(c);
+            if (stage_ == Stage::Off) return false;
+            const bool same = c.state != Context::State::New && step == c.steps[0];
+            if (same && c.state == Context::State::Checking) { pass.asked = false; return false; }
+            if (same && resolve(Bound::Input, pass.input))
+            {
+                pass.mode = Pass::Mode::Replacing;
+                pass.next = 1;
+                return true;
+            }
+            pass.mode = Pass::Mode::Watching;
+        }
+        return pass.mode == Pass::Mode::Watching ? Watch(pass, step, resolve) : Replace(pass, step, resolve);
+    }
+
+    // After a U-Net layer's Dispatch that wasn't left out: the twelfth of a watched Execute has the chain checked
+    template <class Resolve>
+    void After(Pass& pass, Resolve&& resolve)
+    {
+        if (pass.mode != Pass::Mode::Watching || pass.next != kUNetSteps) return;
+        pass.mode = Pass::Mode::None;
+        pass.asked = false;
+        uint64_t skip = 0, output = 0;
+        if (!resolve(Bound::Skip, skip) || !resolve(Bound::Output, output)) { Note(kNoteObject, "a descriptor of the last step can't be reached"); return; }
+        uint32_t outW[kUNetSteps], outH[kUNetSteps];
+        uint8_t layers[kUNetSteps];
+        uint32_t w[kUNetSteps], h[kUNetSteps];
+        for (uint32_t i = 0; i < kUNetSteps; ++i) { layers[i] = pass.steps[i].layer; w[i] = pass.steps[i].w; h[i] = pass.steps[i].h; }
+        const auto valid = xefg_unet_chain::ValidateUNetChainDetailed(layers, w, h, outW, outH);
+        if (!valid.ok)
+        {
+            Note(kNoteShape, std::string(xefg_unet_chain::UNetValidateReasonName(valid.reason)) + " at step " + std::to_string(valid.step) + ": " +
+                std::to_string(valid.gotW) + "x" + std::to_string(valid.gotH) + ", expected " + std::to_string(valid.wantW) + "x" + std::to_string(valid.wantH));
+            return;
+        }
+        Context& c = contexts_[pass.context];
+        const Step& last = pass.steps[kUNetSteps - 1];
+        const Plan plan = PlanOf(w[0], h[0], outW, outH, last.groupsX * kLastGroupW, last.groupsY * kLastGroupH);
+        if (!Room(c, plan)) { Off("no memory for the chain, " + std::to_string((plan.bytes + WeightsOf(sm_).bytes) >> 20) + " MB"); return; }
+        std::copy(std::begin(pass.steps), std::end(pass.steps), std::begin(c.steps));
+
+        const Weights at = WeightsOf(sm_);
+        const uint64_t tensors = gpu_.Address(c.tensors), weights = gpu_.Address(c.weights), answer = gpu_.Address(c.answer.on);
+        const auto run = [this](const Launch& launch) { return Run(launch); };
+        gpu_.Barrier();
+        bool ok = true;
+        for (uint32_t i = 0; ok && !c.packed && i < kUNetSteps; ++i)
+            ok = Run(RepackWeightsLaunch(i, sm_, at, weights, pass.weights[i])) &&
+                Run(RepackParamsLaunch(i, at, weights, pass.scale[i], pass.bias[i]));
+        c.packed = ok;
+        ok = ok && RunChain(c.plan, sm_, at, tensors, weights, pass.input, skip, run) &&
+            Run(CheckStartLaunch(answer)) && Run(CheckLaunch(c.plan, tensors, output, answer));
+        if (!ok) { Off("the driver refused a launch"); return; }
+        c.answer.Asked();
+        c.state = Context::State::Checking;
+        gpu_.Log("\"state\":\"checking\",\"size\":\"" + SizeOf(c.plan) + "\",\"size_class\":" + std::to_string(c.plan.sizeClass) + ",\"mb\":" +
+            std::to_string((c.plan.bytes + at.bytes) >> 20));
+    }
+
+    void End(Pass& pass)
+    {
+        // The Dispatches left out so far weren't made up for
+        if (pass.mode == Pass::Mode::Replacing && pass.next < kUNetSteps) Off("an Execute ended inside the U-Net");
+        pass = {};
+    }
+
+    // XeFG's contexts are gone, or the chain isn't wanted any more: its memory goes, what is known of the card stays
+    void Forget()
+    {
+        for (auto& [context, c] : contexts_)
+        {
+            gpu_.Retire(std::move(c.tensors));
+            gpu_.Retire(std::move(c.weights));
+            c.answer.Retire(gpu_);
+        }
+        contexts_.clear();
+    }
+
+    // For the menu
+    std::string Status() const
+    {
+        if (stage_ == Stage::Off) return "off: " + why_;
+        if (stage_ != Stage::Tested) return "starting";
+        bool checking = false;
+        for (const auto& [context, c] : contexts_)
+        {
+            if (c.state == Context::State::Ready) return "on (sm_" + std::to_string(sm_) + ")";
+            checking = checking || c.state == Context::State::Checking;
+        }
+        return checking ? "checking" : "starting";
+    }
+    uint64_t Pictures() const { return pictures_; }
+
+private:
+    enum class Stage : uint8_t { New, Testing, Tested, Off };
+    // A group of the last step's program (3ed03daf) makes that many positions
+    static constexpr uint32_t kLastGroupW = 16, kLastGroupH = 32;
+    // Executes between a launch and the copy of its answer, so that neither hangs on how the two are ordered in one
+    // command list, and until an answer that never comes is given up
+    static constexpr uint32_t kApart = 3, kGiveUp = 900;
+    static constexpr uint32_t kNoteObject = 1, kNoteShape = 2, kNoteOrder = 4;
+
+    struct Answer
+    {
+        typename Gpu::Buffer on, back;
+        uint32_t age = 0, seen = 0;
+        bool asked = false, copied = false;
+
+        bool Make(Gpu& gpu, uint32_t words)
+        {
+            Retire(gpu);
+            return gpu.Create(words * 4ull, false, on) && gpu.Create(words * 4ull, true, back);
+        }
+        void Asked() { asked = true; copied = false; age = seen = 0; }
+        void Retire(Gpu& gpu)
+        {
+            gpu.Retire(std::move(on));
+            gpu.Retire(std::move(back));
+            on = {};
+            back = {};
+            asked = copied = false;
+            age = seen = 0;
+        }
+        // Once an Execute: the answer when it is there and has been for one Execute, so that all of it is
+        template <class There>
+        const uint32_t* Poll(Gpu& gpu, uint32_t words, const There& there)
+        {
+            ++age;
+            if (!copied)
+            {
+                if (age >= kApart) { gpu.Copy(back, on, words * 4ull); copied = true; }
+                return nullptr;
+            }
+            const uint32_t* w = gpu.Words(back);
+            return w && there(w) && ++seen >= 2 ? w : nullptr;
+        }
+        bool Lost() const { return age > kGiveUp; }
+    };
+    struct Context
+    {
+        enum class State : uint8_t { New, Checking, Ready };
+        State state = State::New;
+        Plan plan;
+        Step steps[kUNetSteps];        // the Dispatches it was checked for
+        typename Gpu::Buffer tensors, weights;
+        bool packed = false;
+        Answer answer;
+    };
+
+    static std::string SizeOf(const Plan& p)
+    {
+        return std::to_string(p.w) + "x" + std::to_string(p.h) + " to " + std::to_string(p.lastW) + "x" + std::to_string(p.lastH);
+    }
+    void Off(const std::string& why)
+    {
+        if (stage_ == Stage::Off) return;
+        stage_ = Stage::Off;
+        why_ = why;
+        gpu_.Log("\"state\":\"off\",\"reason\":\"" + why + "\"");
+        test_.Retire(gpu_);
+        gpu_.Retire(std::move(testData_));
+        Forget();
+    }
+    // Something that keeps this Execute with the layers' own kernels, once each
+    void Note(uint32_t what, const std::string& text)
+    {
+        if (noted_ & what) return;
+        noted_ |= what;
+        gpu_.Log("\"state\":\"waiting\",\"reason\":\"" + text + "\"");
+    }
+
+    void* KernelOf(const char* name, uint32_t warps)
+    {
+        const auto found = kernels_.find({name, warps});
+        return found == kernels_.end() ? nullptr : found->second;
+    }
+    // Makes one that isn't there. False: it can't be made
+    bool Make(const char* name, uint32_t warps, bool& made)
+    {
+        if (KernelOf(name, warps)) return true;
+        void* kernel = gpu_.Kernel(name, warps * 32);
+        if (!kernel) { Off(std::string(name) + ": " + gpu_.Why()); return false; }
+        kernels_[{name, warps}] = kernel;
+        made = true;
+        return true;
+    }
+    // Nothing after it in the list starts before it has written
+    bool Run(const Launch& launch)
+    {
+        void* kernel = KernelOf(launch.kernel, launch.warps);
+        if (!kernel || !gpu_.Launch(kernel, launch.gridX, launch.gridY, launch.args, launch.count * 8)) return false;
+        gpu_.Barrier();
+        return true;
+    }
+
+    // Steps 1 and 2 at the top. True: the kernels for a picture of this size are there
+    bool Prepared(const Step& step)
+    {
+        bool made = false;
+        if (stage_ == Stage::New)
+        {
+            if (!Make(kSelfTestFill, 1, made) || !Make(kSelfTest, 1, made)) return false;
+            if (!gpu_.Create(kSelfTestDataBytes, false, testData_) || !test_.Make(gpu_, kSelfTestWords)) { Off("no memory for the self-test"); return false; }
+            const uint64_t data = gpu_.Address(testData_);
+            gpu_.Barrier();
+            if (!Run({kSelfTestFill, 1, 1, 1, 1, {data}}) || !Run({kSelfTest, 1, 1, 1, 2, {data, gpu_.Address(test_.on)}})) { Off("the driver refused the self-test"); return false; }
+            test_.Asked();
+            stage_ = Stage::Testing;
+            return false;
+        }
+        if (stage_ == Stage::Testing)
+        {
+            const uint32_t* answer = test_.Poll(gpu_, kSelfTestWords, [](const uint32_t* w) { return SelfTestAnswered(w); });
+            if (!answer) { if (test_.Lost()) Off("the self-test never answered"); return false; }
+            if (!SelfTestPasses(answer, sm_)) { Off("the self-test's answer is wrong (sm_" + std::to_string(answer[128] & 0xFFFF) + ")"); return false; }
+            stage_ = Stage::Tested;
+            test_.Retire(gpu_);
+            gpu_.Retire(std::move(testData_));
+            gpu_.Log("\"state\":\"tested\",\"kernels\":\"sm_" + std::to_string(sm_) + "\"");
+        }
+        static constexpr std::pair<const char*, uint32_t> kHelpers[] = {{kIn, kHelperWarps}, {kUp, kHelperWarps}, {kUpTexture, kHelperWarps},
+            {kOut, kHelperWarps}, {kCheck, kHelperWarps}, {kCheckStart, 1}, {kRepackW, kHelperWarps}, {kRepackP, 1}};
+        for (const auto& [name, warps] : kHelpers)
+            if (!Make(name, warps, made) || made) return false;
+        const int sizeClass = xefg_unet_chain::UNetSizeClass(step.w, step.h);
+        for (uint32_t i = 0; i < kUNetSteps; ++i)
+        {
+            const Pick pick = PickOf(FamilyOf(sm_), i, sizeClass);
+            if (!Make(kVariants[pick.variant].kernel, pick.warps, made) || made) return false;
+        }
+        return true;
+    }
+
+    // Tensors for the plan and, the first time, the weights
+    bool Room(Context& c, const Plan& plan)
+    {
+        // The halos have to be 0, so another layout starts in new memory
+        gpu_.Retire(std::move(c.tensors));
+        c.tensors = {};
+        c.plan = plan;
+        c.state = Context::State::New;
+        if (!gpu_.Create(plan.bytes, false, c.tensors)) return false;
+        if (!c.packed)
+        {
+            gpu_.Retire(std::move(c.weights));
+            c.weights = {};
+            if (!gpu_.Create(WeightsOf(sm_).bytes, false, c.weights)) return false;
+        }
+        return c.answer.Make(gpu_, kCheckWords);
+    }
+
+    void Judge(Context& c)
+    {
+        const uint32_t texels = c.plan.storeW * c.plan.storeH;
+        const uint32_t* answer = c.answer.Poll(gpu_, kCheckWords, [texels](const uint32_t* w) { return w[0] == texels; });
+        if (!answer) { if (c.answer.Lost()) Off("the check never answered"); return; }
+        if (answer[1])
+        {
+            Off("its picture isn't the layers', " + std::to_string(answer[1]) + " of " + std::to_string(texels) + " texels, the first at " +
+                std::to_string(answer[2] & 0xFFFF) + "," + std::to_string(answer[2] >> 16) + ", " + SizeOf(c.plan));
+            return;
+        }
+        c.state = Context::State::Ready;
+        c.answer.Retire(gpu_);
+        gpu_.Log("\"state\":\"active\",\"size\":\"" + SizeOf(c.plan) + "\",\"texels_compared\":" + std::to_string(texels));
+    }
+
+    template <class Resolve>
+    bool Watch(Pass& pass, const Step& step, Resolve&& resolve)
+    {
+        const uint32_t i = pass.next;
+        const char* why = nullptr;
+        if (i >= kUNetSteps || step.layer != kUNetDefs[i].layerIdx) why = "is another layer";
+        else if (!step.w || !step.h) why = "has no size";
+        else if (!resolve(Bound::Weights, pass.weights[i]) || !resolve(Bound::Scale, pass.scale[i]) || !resolve(Bound::Bias, pass.bias[i]) ||
+            (i == 0 && !resolve(Bound::Input, pass.input)))
+            why = "has a descriptor that can't be reached";
+        if (why)
+        {
+            Note(kNoteOrder, "step " + std::to_string(i) + " " + why);
+            pass.mode = Pass::Mode::None;
+            pass.asked = false;
+            return false;
+        }
+        pass.steps[i] = step;
+        ++pass.next;
+        return false;
+    }
+
+    template <class Resolve>
+    bool Replace(Pass& pass, const Step& step, Resolve&& resolve)
+    {
+        const uint32_t i = pass.next;
+        const auto found = contexts_.find(pass.context);
+        if (found == contexts_.end() || i >= kUNetSteps || !(step == found->second.steps[i]))
+        {
+            // The steps before it are missing in this one picture
+            pass = {};
+            Off("step " + std::to_string(i) + " isn't what it was");
+            return false;
+        }
+        ++pass.next;
+        if (pass.next < kUNetSteps) return true;
+        const Context& c = found->second;
+        uint64_t skip = 0, output = 0;
+        const uint64_t tensors = gpu_.Address(c.tensors);
+        gpu_.Barrier();
+        const bool ok = resolve(Bound::Skip, skip) && resolve(Bound::Output, output) &&
+            RunChain(c.plan, sm_, WeightsOf(sm_), tensors, gpu_.Address(c.weights), pass.input, skip, [this](const Launch& launch) { return Run(launch); }) &&
+            Run(OutLaunch(c.plan, tensors, output));
+        pass = {};
+        if (!ok) { Off("a launch or a descriptor failed"); return false; }
+        ++pictures_;
+        return true;
+    }
+
+    Gpu& gpu_;
+    Stage stage_ = Stage::New;
+    std::string why_;
+    uint32_t sm_ = 0;
+    uint32_t noted_ = 0;
+    uint64_t pictures_ = 0;
+    std::map<std::pair<std::string, uint32_t>, void*> kernels_;
+    std::map<uintptr_t, Context> contexts_;
+    typename Gpu::Buffer testData_;
+    Answer test_;
+};
+}

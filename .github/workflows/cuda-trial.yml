@@ -1,0 +1,100 @@
+# Temporary: nvcc on the U-Net chain's kernels and MSVC on what launches them
+name: CUDA chain, a trial
+on:
+  push:
+    branches: [trial/cuda]
+permissions:
+  contents: read
+jobs:
+  dll:
+    name: MSVC
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Vulkan headers
+        id: vulkan
+        uses: ./.github/actions/vulkan-headers
+      - name: Compile
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          New-Item -ItemType Directory -Force obj\trial | Out-Null
+          $flags = "/nologo /c /MP /O2 /EHsc /std:c++20 /permissive- /W3 /sdl /MT /utf-8 /D WIN32_LEAN_AND_MEAN /D NOMINMAX /D XEFG_BUILD_ID=trial /D UNICODE /D _UNICODE /I obj\generated /I third_party\minhook\include /I `"${{ steps.vulkan.outputs.include }}`""
+          cmd /c "call `"$vcvars`" >nul && cl $flags src\MfgPort\Cuda\cuda_route.cpp src\Plugin.cpp /Fo:obj\trial\"
+          exit $LASTEXITCODE
+  nvcc:
+    name: nvcc
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - name: Setup CUDA Toolkit (13.5/13.4 minimal nvcc for MSVC 14.52)
+        id: cuda_setup
+        shell: pwsh
+        run: |
+          function Test-CudaToolchain([string]$dir) {
+            return (Test-Path (Join-Path $dir "bin\nvcc.exe")) -and
+                   (Test-Path (Join-Path $dir "include\crt\host_config.h")) -and
+                   (Test-Path (Join-Path $dir "nvvm\bin\cicc.exe"))
+          }
+          $cudaDir = $null
+          foreach ($v in @("13.5", "13.4")) {
+            $d = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v$v"
+            if (Test-CudaToolchain $d) {
+              $cudaDir = $d
+              break
+            }
+          }
+          if (-not $cudaDir) {
+            $installer = $null
+            $selectedMinor = $null
+            # CUDA 13.4+ uses _x86_64 installer filenames and no longer bundles GPU drivers (since 13.1).
+            $candidates = @(
+              @{ Ver = "13.5.0"; Minor = "13.5"; Path = "network_installers/cuda_13.5.0_windows_x86_64_network.exe" },
+              @{ Ver = "13.4.3"; Minor = "13.4"; Path = "network_installers/cuda_13.4.3_windows_x86_64_network.exe" },
+              @{ Ver = "13.4.2"; Minor = "13.4"; Path = "network_installers/cuda_13.4.2_windows_x86_64_network.exe" },
+              @{ Ver = "13.5.0"; Minor = "13.5"; Path = "local_installers/cuda_13.5.0_windows_x86_64.exe" },
+              @{ Ver = "13.4.3"; Minor = "13.4"; Path = "local_installers/cuda_13.4.3_windows_x86_64.exe" }
+            )
+            foreach ($c in $candidates) {
+              $url = "https://developer.download.nvidia.com/compute/cuda/$($c.Ver)/$($c.Path)"
+              $leaf = Split-Path $c.Path -Leaf
+              $cand = Join-Path $env:RUNNER_TEMP $leaf
+              try {
+                Write-Host "Trying NVIDIA CUDA $($c.Ver): $leaf..."
+                Invoke-WebRequest -Uri $url -OutFile $cand -ErrorAction Stop
+                $installer = $cand
+                $selectedMinor = $c.Minor
+                break
+              } catch {
+                Write-Host "  Not at $leaf ($($_.Exception.Message))"
+              }
+            }
+            if ($installer) {
+              $cudaDir = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v$selectedMinor"
+              $minimalPkgs = @("nvcc_$selectedMinor", "nvvm_$selectedMinor", "cudart_$selectedMinor", "crt_$selectedMinor", "cccl_$selectedMinor")
+              Write-Host "Installing minimal CUDA $selectedMinor components ($($minimalPkgs -join ', '))..."
+              $proc = Start-Process -FilePath $installer -ArgumentList (@("-s") + $minimalPkgs) -Wait -PassThru
+              if ($proc.ExitCode -ne 0 -or -not (Test-CudaToolchain $cudaDir)) {
+                Write-Warning "Minimal CUDA $selectedMinor install exited with code $($proc.ExitCode) or missed compiler components; retrying full silent toolkit install (-s)..."
+                $proc2 = Start-Process -FilePath $installer -ArgumentList "-s" -Wait -PassThru
+                if ($proc2.ExitCode -ne 0) {
+                  Write-Warning "Full silent CUDA $selectedMinor install exited with code $($proc2.ExitCode)"
+                }
+              }
+            }
+          }
+          if ($cudaDir -and (Test-CudaToolchain $cudaDir)) {
+            "CUDA_PATH=$cudaDir" >> $env:GITHUB_OUTPUT
+            "CUDA_PATH=$cudaDir" >> $env:GITHUB_ENV
+            Write-Host "CUDA Toolkit ready at $cudaDir"
+          } else {
+            Write-Warning "CUDA toolchain incomplete at $cudaDir (expected bin\nvcc.exe, include\crt\host_config.h, nvvm\bin\cicc.exe); build will keep the extracted fatbin."
+          }
+
+
+      - name: Build
+        shell: pwsh
+        run: ./tools/GenerateXeFgCuda.ps1 -Output out -CudaRoot $env:CUDA_PATH -Source src\MfgPort\Cuda -AllowUnpinnedNvcc

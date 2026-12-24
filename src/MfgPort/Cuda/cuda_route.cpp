@@ -7,7 +7,10 @@
 #include "../Wmma/wmma_route.h"
 #include "../Dp4aNetworkPort.h"
 #include "xefg_cuda_params.h"
+#include "CudaChain.h"
 #include "pipeline_blob_cache.h"
+#include "../../MfgKernels.h"
+#include "../../Util.h"
 #include "../AdapterIdentity.h"
 #include "AdapterDiscovery.h"
 #include "../Sha256.h"
@@ -153,9 +156,10 @@ int Faulted(unsigned long code) noexcept
     gFaultCode.store(code, std::memory_order_relaxed);
     return EXCEPTION_EXECUTE_HANDLER;
 }
-int GuardedCreate(NvCreate create, ID3D12Device* device, const void* data, uint32_t size, const char* name, void** handle) noexcept
+int GuardedCreate(NvCreate create, ID3D12Device* device, const void* data, uint32_t size, const char* name, void** handle,
+                  uint32_t threads = 128) noexcept
 {
-    __try { return create(device, data, size, 128, 1, 1, name, handle); }
+    __try { return create(device, data, size, threads, 1, 1, name, handle); }
     __except (Faulted(GetExceptionCode())) { return kNvFault; }
 }
 int GuardedLaunch(NvLaunch launch, ID3D12GraphicsCommandList* list, void* kernel, uint32_t x, uint32_t y, uint32_t z,
@@ -1155,6 +1159,30 @@ void RuntimeFault(const char* where) noexcept
     catch (...) {}
 }
 
+// The CUDA handle of descriptor `offset` of a table in the heap the list has bound (tHeapCache.BindHeap before it)
+bool DescriptorHandle(const Recording& r, D3D12_GPU_DESCRIPTOR_HANDLE table, uint32_t offset, int type, uint64_t& handle) noexcept
+{
+    const auto gpuStart = r.heapGpuStart;
+    const auto cpuStart = r.heapCpuStart;
+    if (table.ptr < gpuStart.ptr || (table.ptr - gpuStart.ptr) % gIncrement) return false;
+    const uint64_t index = (table.ptr - gpuStart.ptr)/gIncrement + offset;
+    if (index >= r.heapNumDescriptors) return false;
+    const uint64_t cacheKey = ((index + 1ull) << 1) | uint64_t(type & 1);
+    auto& slot = tHeapCache.descCache[size_t((cacheKey * 0x9E3779B97F4A7C15ull) >> 58) & (kDescCacheSlots - 1)];
+    if (slot.key == cacheKey && slot.handle)
+    {
+        handle = slot.handle;
+        return true;
+    }
+    DescriptorObject request{sizeof(DescriptorObject), 0, gDevice, type, {SIZE_T(cpuStart.ptr + index*gIncrement)}, 0};
+    const int result = GuardedObject(gNvapi.object, &request);
+    if (result == kNvFault) RuntimeFault("descriptor_object");
+    if (result != 0 || !request.handle) return false;
+    slot = {cacheKey, request.handle};
+    handle = request.handle;
+    return true;
+}
+
 // The layer's Dispatch as a CUDA launch on the same descriptors. False keeps the Dispatch.
 bool Launch(ID3D12GraphicsCommandList* list, Recording& r, UINT x, UINT y, UINT z) noexcept
 {
@@ -1182,26 +1210,8 @@ bool Launch(ID3D12GraphicsCommandList* list, Recording& r, UINT x, UINT y, UINT 
         NoteLaunchForCrashLatch(gLaunches.fetch_add(1, std::memory_order_relaxed) + 1);
         return true;
     }
-    const auto gpuStart = r.heapGpuStart;
-    const auto cpuStart = r.heapCpuStart;
-    auto object = [&](D3D12_GPU_DESCRIPTOR_HANDLE table, uint32_t offset, int type, uint64_t& handle) {
-        if (table.ptr < gpuStart.ptr || (table.ptr - gpuStart.ptr) % gIncrement) return false;
-        const uint64_t index = (table.ptr - gpuStart.ptr)/gIncrement + offset;
-        if (index >= r.heapNumDescriptors) return false;
-        const uint64_t cacheKey = ((index + 1ull) << 1) | uint64_t(type & 1);
-        auto& slot = tHeapCache.descCache[size_t((cacheKey * 0x9E3779B97F4A7C15ull) >> 58) & (kDescCacheSlots - 1)];
-        if (slot.key == cacheKey && slot.handle)
-        {
-            handle = slot.handle;
-            return true;
-        }
-        DescriptorObject request{sizeof(DescriptorObject), 0, gDevice, type, {SIZE_T(cpuStart.ptr + index*gIncrement)}, 0};
-        const int result = GuardedObject(gNvapi.object, &request);
-        if (result == kNvFault) RuntimeFault("descriptor_object");
-        if (result != 0 || !request.handle) return false;
-        slot = {cacheKey, request.handle};
-        handle = request.handle;
-        return true;
+    const auto object = [&r](D3D12_GPU_DESCRIPTOR_HANDLE table, uint32_t offset, int type, uint64_t& handle) {
+        return DescriptorHandle(r, table, offset, type, handle);
     };
     XefgCudaParams params{};
     const bool flow = layer.family == Family::Flow;
@@ -1222,6 +1232,143 @@ bool Launch(ID3D12GraphicsCommandList* list, Recording& r, UINT x, UINT y, UINT 
     if (launched != 0) { Fallback(kLaunch, "launch", layer); return false; }
     NoteLaunchForCrashLatch(gLaunches.fetch_add(1, std::memory_order_relaxed) + 1);
     return true;
+}
+
+// ---- The U-Net as one chain (CudaChain.h) ---------------------------------------------------------------
+// XEFG_CUDA_CHAIN (1 or 0) over OptiScaler.ini [XeFG] CudaChain. Off unless asked for: no card has compared it yet.
+bool ChainAsked() noexcept
+{
+    static const int env = [] {
+        wchar_t v[8]{};
+        const DWORD n = GetEnvironmentVariableW(L"XEFG_CUDA_CHAIN", v, static_cast<DWORD>(std::size(v)));
+        return n == 1 && (v[0] == L'0' || v[0] == L'1') ? int(v[0] - L'0') : -1;
+    }();
+    return env >= 0 ? env == 1 : Plugin::options.cudaChain.load(std::memory_order_relaxed);
+}
+
+// The list the recording thread is at, its buffers and NVAPI's launches in it, under gChainMutex
+struct ChainGpu
+{
+    struct Buffer
+    {
+        ComPtr<ID3D12Resource> resource;
+        const uint32_t* words{};   // of a readback one, mapped as long as it lives
+        explicit operator bool() const noexcept { return resource != nullptr; }
+    };
+    ID3D12GraphicsCommandList* list{};
+    std::vector<unsigned char> fatbin;
+    std::string why;
+
+    bool Create(uint64_t bytes, bool readback, Buffer& out)
+    {
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = readback ? D3D12_HEAP_TYPE_READBACK : D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC desc{};
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        desc.Width = bytes;
+        desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
+        desc.SampleDesc.Count = 1;
+        desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        desc.Flags = readback ? D3D12_RESOURCE_FLAG_NONE : D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        // New memory is zero, which the tensors' borders count on
+        if (FAILED(gDevice->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+                readback ? D3D12_RESOURCE_STATE_COPY_DEST : D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&out.resource))))
+            return false;
+        out.resource->SetName(L"XeMFG U-Net chain");
+        void* mapped{};
+        if (readback && FAILED(out.resource->Map(0, nullptr, &mapped))) { out.resource.Reset(); return false; }
+        out.words = static_cast<const uint32_t*>(mapped);
+        return true;
+    }
+    uint64_t Address(const Buffer& buffer) const { return buffer.resource->GetGPUVirtualAddress(); }
+    const uint32_t* Words(const Buffer& buffer) const { return buffer.words; }
+    void Copy(Buffer& to, Buffer& from, uint64_t bytes) { list->CopyBufferRegion(to.resource.Get(), 0, from.resource.Get(), 0, bytes); }
+    void Barrier()
+    {
+        D3D12_RESOURCE_BARRIER barrier{};
+        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        list->ResourceBarrier(1, &barrier);
+    }
+    // From xefg_cuda_chain.fatbin beside the layers' own kernels
+    void* Kernel(const char* name, uint32_t threads)
+    {
+        if (fatbin.empty())
+        {
+            std::ifstream file(MfgKernels::ProgramsDirectory() / L"xefg_cuda_chain.fatbin", std::ios::binary);
+            fatbin.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+            if (fatbin.empty()) { why = "xefg_cuda_chain.fatbin isn't in xefg_mfg_programs, or can't be read"; return nullptr; }
+        }
+        if (std::string_view(reinterpret_cast<const char*>(fatbin.data()), fatbin.size()).find(name) == std::string_view::npos)
+        { why = "xefg_cuda_chain.fatbin doesn't have it"; return nullptr; }
+        void* kernel{};
+        const int created = GuardedCreate(gNvapi.create, gDevice, fatbin.data(), uint32_t(fatbin.size()), name, &kernel, threads);
+        if (created == kNvFault) RuntimeFault("chain_create");
+        if (created == 0 && kernel) return kernel;
+        why = "the driver doesn't make it (" + std::to_string(created) + ")";
+        return nullptr;
+    }
+    bool Launch(void* kernel, uint32_t x, uint32_t y, const void* args, uint32_t bytes)
+    {
+        const int launched = GuardedLaunch(gNvapi.launch, list, kernel, x, y, 1, args, bytes);
+        if (launched == kNvFault) RuntimeFault("chain_launch");
+        if (launched != 0) return false;
+        NoteLaunchForCrashLatch(gLaunches.fetch_add(1, std::memory_order_relaxed) + 1);
+        return true;
+    }
+    void Retire(Buffer&& buffer)
+    {
+        if (buffer.words) buffer.resource->Unmap(0, nullptr);
+        buffer.words = nullptr;
+        if (buffer.resource) DeferredDestroy::Add(std::make_shared<ComPtr<ID3D12Resource>>(std::move(buffer.resource)));
+    }
+    void Log(const std::string& fields) const { xefg_cuda::Log("cuda_chain", fields); }
+    const std::string& Why() const { return why; }
+};
+std::mutex gChainMutex;
+// Never destroyed: the process may end with the device already gone
+ChainGpu& gChainGpu = *new ChainGpu;
+xefg_cuda_chain::Chain<ChainGpu>& gChain = *new xefg_cuda_chain::Chain<ChainGpu>(gChainGpu);
+thread_local xefg_cuda_chain::Pass tChainPass;
+
+// Whether the Dispatch is a U-Net layer's inside an Execute that may use the chain, with all it needs bound
+bool ChainStep(const Recording& r, UINT x, UINT y, UINT z, xefg_cuda_chain::Step& step) noexcept
+{
+    if (!tEvalEpoch || !tChainPass.asked) return false;
+    const Layer& layer = kLayers[r.layer - 1];
+    if (layer.family == Family::Flow || z != layer.groupsZ || !x || !y || (r.tableMask & 3u) != 3u || !r.heap || !r.heapNumDescriptors)
+        return false;
+    step = {r.layer, x, y, (r.constantMask & 1u) ? r.constants[0] : 0, (r.constantMask & 2u) ? r.constants[1] : 0};
+    return true;
+}
+template <class F> auto WithChain(ID3D12GraphicsCommandList* list, const Recording& r, F&& f) noexcept
+{
+    using xefg_cuda_chain::Bound;
+    const auto resolve = [&r](Bound what, uint64_t& handle) {
+        switch (what)
+        {
+        case Bound::Input: return DescriptorHandle(r, r.tables[0], 0, kTextureObject, handle);
+        case Bound::Skip: return DescriptorHandle(r, r.tables[0], 1, kTextureObject, handle);
+        case Bound::Output: return DescriptorHandle(r, r.tables[0], 2, kSurfaceObject, handle);
+        case Bound::Weights: return DescriptorHandle(r, r.tables[1], 0, kTextureObject, handle);
+        case Bound::Scale: return DescriptorHandle(r, r.tables[1], 1, kTextureObject, handle);
+        case Bound::Bias: return DescriptorHandle(r, r.tables[1], 2, kTextureObject, handle);
+        }
+        return false;
+    };
+    try
+    {
+        std::lock_guard lock(gChainMutex);
+        gChainGpu.list = list;
+        tHeapCache.BindHeap(r.heap == tHeapCache.heap ? tHeapCache.rawHeap : nullptr,
+            r.heap, r.heapGpuStart.ptr, r.heapCpuStart.ptr, r.heapNumDescriptors);
+        return f(resolve);
+    }
+    catch (...)
+    {
+        // Out of memory: the layers' own kernels do this Execute, and one left half done turns the chain off at its end
+        if (tChainPass.mode != xefg_cuda_chain::Pass::Mode::Replacing) tChainPass = {};
+        return false;
+    }
 }
 
 // Only through a table that carries every hook: a recognized pipeline state seen by our SetPipelineState
@@ -1246,13 +1393,22 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* self, UINT x, UIN
     }
     bool launched = false;
     const bool allowCuda = !tEvalAbActive || tEvalLaunchCuda;
+    xefg_cuda_chain::Step step;
+    bool chainStep = false;   // a U-Net layer's Dispatch the chain watches
     if (allowCuda && r.list == self && r.layer && r.table == *reinterpret_cast<void***>(self) && gActive.load(std::memory_order_acquire))
     {
         if ((r.tableRecord && r.tableRecord->complete.load(std::memory_order_acquire)) || (!r.tableRecord && r.tableHooked))
-            launched = Launch(self, r, x, y, z);
+        {
+            chainStep = ChainStep(r, x, y, z, step);
+            launched = chainStep && WithChain(self, r, [&](const auto& resolve) { return gChain.Before(tChainPass, step, resolve); });
+            if (launched) chainStep = false;
+            else launched = Launch(self, r, x, y, z);
+        }
     }
     if (!launched)
         ListOriginal<DispatchFn>(self, kDispatch)(self, x, y, z);
+    if (chainStep)
+        WithChain(self, r, [&](const auto& resolve) { gChain.After(tChainPass, resolve); return true; });
     if (recordPass)
         tEvalEndPass(tEvalPassUser, self);
 }
@@ -3326,9 +3482,19 @@ void SetAbPairState(bool active, bool launchCuda, void* passUser, AbPassBeginFn 
     gAbEndPass.store(active ? endPass : nullptr, std::memory_order_release);
 }
 
-void BeginEval(ID3D12GraphicsCommandList* list, bool padSplat) noexcept
+void BeginEval(ID3D12GraphicsCommandList* list, bool padSplat, const void* context) noexcept
 {
     (void)list;
+    tChainPass = {};
+    // Every layer has to be on: XEFG_CUDA_LAYER_OFF compares single ones
+    if (gActive.load(std::memory_order_acquire))
+        try
+        {
+            std::lock_guard lock(gChainMutex);
+            gChain.Begin(tChainPass, reinterpret_cast<uintptr_t>(context),
+                ChainAsked() && !gCudaLayerOffMask.load(std::memory_order_relaxed));
+        }
+        catch (...) { tChainPass = {}; }
     tEvalEpoch = gEvalEpoch.fetch_add(1, std::memory_order_relaxed) + 1u;
     tEvalPadSplat = padSplat && xefg_wmma::PaddedSplatReadyFor(xefg_splat_policy::kModelPorted16);
     const bool abOn = gAbPairActive.load(std::memory_order_acquire);
@@ -3341,6 +3507,14 @@ void BeginEval(ID3D12GraphicsCommandList* list, bool padSplat) noexcept
 
 void EndEval() noexcept
 {
+    if (tChainPass.mode != xefg_cuda_chain::Pass::Mode::None)
+        try
+        {
+            std::lock_guard lock(gChainMutex);
+            gChain.End(tChainPass);
+        }
+        catch (...) {}
+    tChainPass = {};
     tEvalPadSplat = false;
     tEvalEpoch = 0;
     tEvalAbActive = false;
@@ -3358,6 +3532,15 @@ void NotifySecondXeFgModule() noexcept
 bool SecondXeFgModuleDetected() noexcept
 {
     return gSecondXeFgModule.load(std::memory_order_acquire);
+}
+
+std::string ChainStatus()
+{
+    if (!Enabled()) return "off: needs_cuda";
+    if (gCudaLayerOffMask.load(std::memory_order_relaxed)) return "off: XEFG_CUDA_LAYER_OFF";
+    if (!ChainAsked()) return "off";
+    std::lock_guard lock(gChainMutex);
+    return gChain.Status();
 }
 
 bool Enabled() noexcept
@@ -3417,6 +3600,12 @@ void ContextRetired() noexcept
 {
     gBlobCache.ContextRetired();
     if (gState.load(std::memory_order_acquire) != State::Active) return;
+    try
+    {
+        std::lock_guard lock(gChainMutex);
+        gChain.Forget();
+    }
+    catch (...) {}
     std::lock_guard lock(gMutex);
     Prune();
     RetireDropped();
