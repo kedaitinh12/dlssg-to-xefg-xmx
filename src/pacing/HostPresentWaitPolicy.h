@@ -178,7 +178,7 @@ struct OutputIntervalStats
 class HoldBack
 {
 public:
-	// The last frame before a picture is shown. held: the next picture was ready already
+	// The first frame that leads to a picture is shown. held: the picture had been waiting for the last frame before it
 	void Next(bool held) noexcept { share = held ? std::max(share * kQuicker, kLeast) : std::min(share + kSlower, 1.0); }
 	double Share() const noexcept { return share; } // of the even step from one frame to the next
 

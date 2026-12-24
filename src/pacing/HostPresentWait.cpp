@@ -143,8 +143,9 @@ struct RuntimeState
 	std::mutex pictureMutex;
 	Microsoft::WRL::ComPtr<ID3D12Fence> pictureFence;
 	ID3D12CommandQueue* pictureQueue = nullptr; // that it belongs to
-	uint64_t pictures = 0u, picturesOpened = 0u; // so far; the one whose frames are being shown
+	uint64_t pictures = 0u; // so far
 	HoldBack holdBack;
+	std::atomic<int64_t> lastShownQpc{ 0 }; // when the last frame before a picture had been handed over
 	std::atomic<double> stepShare{ 1.0 };
 
 	uint32_t vendorId = 0u;
@@ -375,9 +376,9 @@ void MaybeLogPeriodicStats(RuntimeState& s, int64_t nowQpc) noexcept
 	const bool metered = s.nvMeteredAtomic.load(std::memory_order_relaxed);
 
 	Log::Info(
-		"host_pacing \"mode\":\"{}\",\"rate_ms\":{:.2f},\"late\":{},\"metered\":{},\"p50_ms\":{:.2f},\"p95_ms\":{:.2f},\"p99_ms\":{:.2f}",
+		"host_pacing \"mode\":\"{}\",\"rate_ms\":{:.2f},\"late\":{},\"metered\":{},\"p50_ms\":{:.2f},\"p95_ms\":{:.2f},\"p99_ms\":{:.2f},\"step_share\":{:.2f}",
 		PacingModeName(s.activeMode), rateMs, late, metered ? "true" : "false",
-		stats.p50Ms, stats.p95Ms, stats.p99Ms);
+		stats.p50Ms, stats.p95Ms, stats.p99Ms, s.stepShare.load(std::memory_order_relaxed));
 }
 
 void MaybeCheckHostFgStuck(RuntimeState& s, int64_t nowQpc) noexcept
@@ -433,20 +434,18 @@ bool WantsNoHoldBack(const RuntimeState& s) noexcept
 		!(s.nvMeteredAtomic.load(std::memory_order_relaxed) && s.nvFlipOk.load(std::memory_order_acquire)); // then it's the driver that spaces them
 }
 
-// The first frame that leads to a picture, or a picture alone, is shown from inside the game's own call, the last one by XeFG's thread
-void FollowPictures(RuntimeState& s, bool first, bool last) noexcept
+// The first frame that leads to a picture is shown from inside the game's own call, and that call waits for the last frame before. If it goes on
+// right after that one and the graphics card has nothing left to do for the picture, the game was held back
+void FollowPicture(RuntimeState& s) noexcept
 {
-	if (!first && !last)
-		return;
 	const std::lock_guard lock(s.pictureMutex);
 	if (!WantsNoHoldBack(s))
 		s.holdBack = {};
-	else if (first)
-		s.picturesOpened = s.pictures;
 	else if (s.pictureFence)
 	{
+		const int64_t shown = s.lastShownQpc.load(std::memory_order_acquire), since = NowQpc() - shown;
 		const uint64_t done = s.pictureFence->GetCompletedValue();
-		s.holdBack.Next(s.pictures > s.picturesOpened && done >= s.pictures && done != UINT64_MAX);
+		s.holdBack.Next(shown != 0 && since * 1000 < s.qpcFreq.QuadPart * 3 / 2 && done >= s.pictures && done != UINT64_MAX);
 	}
 	s.stepShare.store(s.holdBack.Share(), std::memory_order_relaxed);
 }
@@ -607,8 +606,8 @@ int64_t PresentDetour(void* ctx, uint32_t a2, uint32_t a3, uint64_t a4, void* ar
 			TryPacePresent(s, ctx, arg5, arg6, arg7, false, index, mult, waitNs, late);
 		else if (caller == s.fgBase + s.layout->lastFrameCallerRva)
 			TryPacePresent(s, ctx, arg5, arg6, arg7, true, index, mult, waitNs, late);
-		FollowPictures(s, caller != s.fgBase + s.layout->pacedCallerRva && caller != s.fgBase + s.layout->lastFrameCallerRva,
-			caller == s.fgBase + s.layout->lastFrameCallerRva);
+		else
+			FollowPicture(s);
 	}
 
 	if (QueueHooks::IsProbeEnabled())
@@ -647,6 +646,8 @@ int64_t PresentDetour(void* ctx, uint32_t a2, uint32_t a3, uint64_t a4, void* ar
 		xefg_measure::OnPresent(xefg_measure::Route::Host, p);
 	}
 	const int64_t res = s.nativePresent(ctx, a2, a3, a4, arg5, arg6, arg7);
+	if (enabled && s.fgBase && static_cast<uint8_t*>(XEFG_RETURN_ADDRESS()) == s.fgBase + s.layout->lastFrameCallerRva)
+		s.lastShownQpc.store(NowQpc(), std::memory_order_release);
 
 	s.totalPresents.fetch_add(1u, std::memory_order_relaxed);
 	MaybeCheckHostFgStuck(s, beforeQpc);

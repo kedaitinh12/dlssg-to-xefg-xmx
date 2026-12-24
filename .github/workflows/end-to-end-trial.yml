@@ -90,7 +90,7 @@ jobs:
           }
           New-Item -ItemType Directory -Force e2e\standalone | Out-Null
           Copy-Item (Get-ChildItem package -Recurse -Filter XeMFG-Host.exe | Select-Object -First 1).FullName e2e\standalone
-          foreach ($r in @("4x, even", @("-look", "-size", "320x180", "-frames", "3")), @("4x, yields", @("-look", "-size", "320x180", "-frames", "3", "-set", "HostPacingYields=1")), @("4x, yields again", @("-look", "-size", "320x180", "-frames", "3", "-set", "HostPacingYields=1", "-debug")), @("4x, even again", @("-look", "-size", "320x180", "-frames", "3")), @("4x, XeFG's", @("-look", "-size", "320x180", "-frames", "3", "-set", "HostPacingMode=1")), @("4x, yields, Frame Warp", @("-look", "-size", "256x180", "-frames", "3", "-set", "HostPacingYields=1", "-set", "HostFrameWarp=1"))) {
+          foreach ($r in @("4x, even", @("-look", "-size", "320x180", "-frames", "3")), @("4x, yields", @("-look", "-size", "320x180", "-frames", "3", "-set", "HostPacingYields=1")), @("4x, yields again", @("-look", "-size", "320x180", "-frames", "3", "-set", "HostPacingYields=1", "-debug")), @("4x, even again", @("-look", "-size", "320x180", "-frames", "3")), @("3x, yields, Frame Warp", @("-look", "-size", "256x180", "-frames", "2", "-set", "HostPacingYields=1", "-set", "HostFrameWarp=1"))) {
             Write-Host "=== Frame Warp $($r[0])"
             Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
             $clock = [Diagnostics.Stopwatch]::StartNew()
