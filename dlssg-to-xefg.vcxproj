@@ -114,6 +114,8 @@
     <ClCompile Include="src\XeFGLoader.cpp" />
     <ClCompile Include="src\host\XeFgHost.cpp" />
     <ClCompile Include="src\pacing\HostPresentWait.cpp" />
+    <ClCompile Include="src\ngx\dlss_sr.cpp" />
+    <ClCompile Include="src\ngx\nv_dlss.cpp" />
   </ItemGroup>
   <ItemGroup>
     <MASM Include="src\host\XeFgHostTailJump.asm" />
@@ -170,6 +172,9 @@
     <ClInclude Include="src\AmdLinAlgUnlockPolicy.h" />
     <ClInclude Include="src\WarpProbe.h" />
     <ClInclude Include="src\warp\HostWarp.h" />
+    <ClInclude Include="src\ngx\dlss_sr.h" />
+    <ClInclude Include="src\ngx\dlss_sr_policy.h" />
+    <ClInclude Include="src\ngx\nv_dlss.h" />
     <ClInclude Include="src\warp\HostWarpPolicy.h" />
     <ClInclude Include="src\GameReadsDonePolicy.h" />
     <ClInclude Include="src\InterpolationTimePolicy.h" />

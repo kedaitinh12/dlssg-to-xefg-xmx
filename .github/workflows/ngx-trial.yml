@@ -1,0 +1,45 @@
+# Temporary: the test of src/ngx with fake dlls
+name: DLSS dll, a trial
+on:
+  push:
+    branches: [trial/ngx]
+permissions:
+  contents: read
+jobs:
+  ngx:
+    name: Fake NGX
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          New-Item -ItemType Directory -Force ngx_test\driver, ngx_test\game, ngx_test\mod, ngx_test\obj | Out-Null
+          $flags = "/nologo /O2 /EHsc /std:c++20 /W3 /MT /D NOMINMAX /D WIN32_LEAN_AND_MEAN /D UNICODE /D _UNICODE /D _CRT_SECURE_NO_WARNINGS /I third_party\minhook\include"
+          $steps = @("call `"$vcvars`" >nul",
+            "cl $flags /LD /D FAKE_RUNTIME tests\ngx\fake_ngx.cpp /Fo:ngx_test\obj\runtime.obj /Fe:ngx_test\driver\_nvngx.dll /link /OPT:NOICF")
+          foreach ($d in @("game\nvngx_dlss 310,1,0,0", "game\nvngx_dlssd 310,5,0,0", "mod\nvngx_dlss 310,6,0,0", "mod\nvngx_dlssd 310,2,0,0")) {
+            $file, $version = $d -split " "
+            $steps += "rc /nologo /d FAKE_VERSION=$version /fo ngx_test\obj\fake.res tests\ngx\fake_ngx.rc"
+            $steps += "cl $flags /LD tests\ngx\fake_ngx.cpp /Fo:ngx_test\obj\snippet.obj /Fe:ngx_test\$file.dll /link ngx_test\obj\fake.res"
+          }
+          $steps += "cl $flags tests\ngx\nv_dlss_test.cpp src\ngx\nv_dlss.cpp src\ngx\dlss_sr.cpp third_party\minhook\src\buffer.c third_party\minhook\src\hook.c third_party\minhook\src\trampoline.c third_party\minhook\src\hde\hde64.c /Fo:ngx_test\obj\ /Fe:ngx_test\nv_dlss_test.exe"
+          $steps += "cl $flags /Zi tests\ngx\dlss_sr_test.cpp /Fo:ngx_test\obj\ /Fd:ngx_test\obj\ /Fe:ngx_test\dlss_sr_test.exe"
+          foreach ($s in $steps[1..($steps.Count - 1)]) {
+            cmd /c "$($steps[0]) && $s"
+            if ($LASTEXITCODE -ne 0) { throw "Failed: $s" }
+          }
+      - name: Run
+        shell: pwsh
+        run: |
+          $failed = $false
+          foreach ($t in "dlss_sr_test", "nv_dlss_test") {
+            & "ngx_test\$t.exe" | Tee-Object -FilePath "$t.txt" | Where-Object { $_ -notmatch "^PASS" }
+            Write-Host ("$t : exit code 0x{0:x8}, {1} PASS" -f $LASTEXITCODE, (Select-String "^PASS" "$t.txt").Count)
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+          }
+          Get-Content nv_dlss_test.txt
+          if ($failed) { throw "A test failed" }
