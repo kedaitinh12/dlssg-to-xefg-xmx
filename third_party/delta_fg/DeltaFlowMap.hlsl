@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // XeFG's model 16 looks for the optical flow in two places, four times in every pixel of its warp: what landed on a cell when the flow was
-// moved to the time of the generated frame and, where nothing did, the flow itself times that. Here it's worked out once per cell: for the
-// warp (DeltaWarpMap.hlsl with -DMODEL16), and in the layout of model 18's flow for the compositions, which then serve both models.
+// moved to the time of the generated frame and, where nothing did, the flow itself times that. Here it's worked out once per cell, for the
+// warp (DeltaWarpMap.hlsl with -DMODEL16) and for the compositions (DeltaFlow.hlsli), which then serve both models.
 // D3D12 cs_6_4 -> D12FlowMap.dxil.
 
 #define DELTA_OPTICAL_FLOW_ROOT_SIG \
@@ -15,21 +15,16 @@
 
 cbuffer FlowMapParams : register(b6)
 {
-    uint2 grid;      // cells
-    uint pitch;      // cells in a row of XeFG's flow
-    float when;      // the time of the generated frame
-    float2 cellSize; // pixels of the output in a cell
-    float2 toCells;  // from XeFG's flow to cells at that time
+    uint2 grid;     // cells
+    uint pitch;     // cells in a row of XeFG's flow
+    uint pad0;
+    float2 toCells; // from XeFG's flow to cells at the time of the generated frame
+    float2 pad1;
 };
 
 ByteAddressBuffer flow : register(t0);      // four halves in a cell, of which these two count
 ByteAddressBuffer projected : register(t9); // moved to that time: x of all cells and then y, below a key. 0 where nothing landed
-RWByteAddressBuffer cells : register(u12);  // for the warp two floats in a cell, the first one's last bit: it landed. Then the four halves
-
-uint halves(float2 v)
-{
-    return f32tof16(v.x) | (f32tof16(v.y) << 16u);
-}
+RWByteAddressBuffer cells : register(u12);  // two floats in a cell, how many cells it has moved until then. The first one's last bit: it landed
 
 [RootSignature(DELTA_OPTICAL_FLOW_ROOT_SIG)]
 [numthreads(8, 8, 1)]
@@ -55,6 +50,4 @@ void main(uint3 id : SV_DispatchThreadID)
     }
     const uint2 exact = asuint(v);
     cells.Store2(i * 8u, uint2(landed ? (exact.x | 1u) : (exact.x & 0xFFFFFFFEu), exact.y));
-    // As model 18's: pixels to where the older frame has it, and to where the newer one does
-    cells.Store2((all + i) * 8u, uint2(halves(-cellSize * v), halves(cellSize * v * ((1.0f - when) / when))));
 }

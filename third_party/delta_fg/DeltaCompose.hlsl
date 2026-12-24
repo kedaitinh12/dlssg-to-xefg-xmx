@@ -12,7 +12,7 @@ cbuffer ComposeMapParams : register(b0)
     float4 cells;
     float4 motionScale;
     int4 motionOrigin;
-    float4 flowAt; // cell of the flow at the first pixel, 0 for model 18
+    float4 flowFrame; // DeltaFlow.hlsli
     uint4 pad0[2]; // never a scalar array here: each element takes 16 bytes
     uint mapStride; // word 60
     uint mapRows;   // word 61
@@ -55,27 +55,28 @@ SamplerState bilinear : register(s0);
 #define MAP_ROWS mapRows
 #define DELTA_MOTION_MAP_READER
 #include "DeltaMotionMap.hlsli"
+#include "DeltaFlow.hlsli"
 
 void optical(uint2 q, out float4 A, out float4 B)
 {
     const uint2 fmx = flowLast.xy;
     const uint pitch = flowLast.z & 0xFFFFu;
     const uint lastRow = flowLast.y & 0xFFFFu;
-    const float2 fp = max((float2(fmx) / flowStep.xy) * float2(q) + flowAt.xy, float2(0.0f, 0.0f));
+    const float2 fp = flowCells(float2(q).xyxy).xy;
     float2 f = frac(fp);
     uint2 f0 = uint2(fp);
     if (f0.x >= fmx.x) { f0.x = fmx.x - 1u; f.x = 1.0f; }
-    const float2 g = 1.0f - f;
     const uint ia = (pitch * min(f0.y, lastRow) + f0.x) * 2u;
     const uint ic = (pitch * min(f0.y + 1u, lastRow) + f0.x) * 2u;
     const uint4 ab = fd.Load4(ia * 4u);
     const uint4 cd = fd.Load4(ic * 4u);
-    const float4 flow =
-        ((float4(UnpackHalf2x16(ab.z), UnpackHalf2x16(ab.w)) * (g.y * f.x) +
-          float4(UnpackHalf2x16(ab.x), UnpackHalf2x16(ab.y)) * (g.y * g.x)) +
-         float4(UnpackHalf2x16(cd.x), UnpackHalf2x16(cd.y)) * (g.x * f.y)) +
-        float4(UnpackHalf2x16(cd.z), UnpackHalf2x16(cd.w)) * (f.y * f.x);
-    const float4 op = inverse * (flowStep.z * flow + (float2(q) + 0.5f).xyxy);
+    const float2 here = float2(q) + 0.5f;
+    float4 op;
+    [branch]
+    if (FLOW_MOVED)
+        op = flowMoved(ab, cd, f, here);
+    else
+        op = flowOwn(ab, cd, f, here);
     A = warpA.SampleLevel(bilinear, op.xy, 0.0f);
     B = warpB.SampleLevel(bilinear, op.zw, 0.0f);
 }

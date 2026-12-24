@@ -11,13 +11,14 @@ cbuffer HudWarpParams : register(b6)
     uint4 limit;        // words 12..13 = output width, height
     uint4 splat;
     float4 inverse;
-    float4 flowStep;    // .xy = w38-1, w39-1; .w = t
+    float4 flowStep;    // .xy = w38-1, w39-1 (DeltaFlowMap.hlsl's: w38, w39); .w = t
     uint4 flowLast;     // .xy = flowLast; .z = flowStride; .w = stamp
     float4 size;
     float4 cells;
     float4 motionScale;
     int4 motionOrigin;
-    uint4 pad0[3];
+    float4 flowFrame;   // .xy: the size of the output, if the flow is DeltaFlowMap.hlsl's (DeltaFlow.hlsli). 0: it's XeFG's own
+    uint4 pad0[2];
     uint mapStride;     // word 60
     uint mapRows;       // word 61
     uint tilesX;        // word 62
@@ -34,7 +35,8 @@ RWByteAddressBuffer statsBuf   : register(u17);
 RWByteAddressBuffer waysCurr   : register(u21);
 
 #define TIME_RATIO (flowStep.w / (1.0f - flowStep.w))
-#define FLOW_SCALE (float2(flowLast.xy) / flowStep.xy)
+#define FLOW_MOVED (flowFrame.x != 0.0f)
+#define FLOW_SCALE (float2(FLOW_MOVED ? flowLast.xy + 1u : flowLast.xy) / flowStep.xy)
 #define DELTA_HUD_LISTS_WRITES
 #include "DeltaHudLists.hlsli"
 
@@ -99,8 +101,9 @@ void main(uint3 tid : SV_DispatchThreadID)
     {
         to[4 * i + 2] = p + move[i] * TIME_RATIO;
         to[4 * i + 3] = p - move[i];
-        to[4 * i + 4] = p + flowStep.z * unpackHalf2x16(flows[i].x);
-        to[4 * i + 5] = p + flowStep.z * unpackHalf2x16(flows[i].y);
+        const float2 v = asfloat(flows[i]) * (flowFrame.xy / float2(flowLast.xy + 1u));
+        to[4 * i + 4] = p + (FLOW_MOVED ? -v : flowStep.z * unpackHalf2x16(flows[i].x));
+        to[4 * i + 5] = p + (FLOW_MOVED ? v / TIME_RATIO : flowStep.z * unpackHalf2x16(flows[i].y));
     }
     // Whether any of the four tiles that this one touches when it's moved there has interface, and it's told apart from the scene. Without a
     // layer waysCurr is a buffer of 256 bytes, which nothing keeps a read inside of

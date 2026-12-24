@@ -105,16 +105,11 @@ namespace OpticalD3d12Policy
 			out[22] = out[23] = 0u;
 	}
 
-	// Model 16: the optical flow of its frame, one cell per cell, by D12FlowMap: two floats in each for the warp, and then four halves in
-	// each, as model 18's own flow, for everything after it.
-	inline constexpr uint64_t FlowMapPlaneBytes(uint32_t flowW, uint32_t flowH) noexcept
-	{
-		return static_cast<uint64_t>(flowW) * static_cast<uint64_t>(flowH) * 8ull;
-	}
-
+	// Model 16: the optical flow of its frame, one cell per cell, by D12FlowMap: two floats in each. XeFG's that was moved has two words in
+	// a cell as well.
 	inline constexpr uint64_t FlowMapBytes(uint32_t flowW, uint32_t flowH) noexcept
 	{
-		return FlowMapPlaneBytes(flowW, flowH) * 2ull;
+		return static_cast<uint64_t>(flowW) * static_cast<uint64_t>(flowH) * 8ull;
 	}
 
 	// Interpolating between two cells takes two of them, and the shaders' last column or row counts from the one before it.
@@ -138,25 +133,23 @@ namespace OpticalD3d12Policy
 		out64[0] = w[36];
 		out64[1] = w[37];
 		out64[2] = w[46];
-		out64[3] = w[50];
-		out64[4] = VulkanPolicy::OpticalFloatToUintBits(float(w[8]) / float(w[36]));
-		out64[5] = VulkanPolicy::OpticalFloatToUintBits(float(w[9]) / float(w[37]));
-		out64[6] = VulkanPolicy::OpticalFloatToUintBits(float(w[36]) / float(w[38]) * move);
-		out64[7] = VulkanPolicy::OpticalFloatToUintBits(float(w[37]) / float(w[39]) * move);
+		out64[4] = VulkanPolicy::OpticalFloatToUintBits(float(w[36]) / float(w[38]) * move);
+		out64[5] = VulkanPolicy::OpticalFloatToUintBits(float(w[37]) / float(w[39]) * move);
 	}
 
-	// What the compositions (and Cleaner UI's passes) take of the flow when it's D12FlowMap's: where its cells are, at their middles and
-	// not at their corners as model 18's, and that it's in pixels already. flowStep, flowLast: the four words of each in their constants.
-	inline void PackFlowMapReader(const uint32_t w[51], uint32_t flowStep[4], uint32_t flowLast[4], uint32_t flowAt[2]) noexcept
+	// What the passes that read the flow take when it's D12FlowMap's: by the frame's size and not by its last pixel, since model 16 has the
+	// cells' middles where model 18 has their first pixels, and without padding in the rows. flowFrame, the output's size, tells the
+	// compositions and Cleaner UI's passes that it is (DeltaFlow.hlsli); the warp has a shader of its own.
+	inline void PackFlowMapReader(const uint32_t w[51], uint32_t flowStep[4], uint32_t flowLast[4], uint32_t* flowFrame = nullptr) noexcept
 	{
-		const float gw = float(w[36]), gh = float(w[37]), W = float(w[38]), H = float(w[39]);
-		// They divide the last cell by the first two of flowStep, for the cells in a pixel
-		flowStep[0] = VulkanPolicy::OpticalFloatToUintBits((gw - 1.0f) * W / gw);
-		flowStep[1] = VulkanPolicy::OpticalFloatToUintBits((gh - 1.0f) * H / gh);
-		flowStep[2] = VulkanPolicy::OpticalFloatToUintBits(1.0f);
+		flowStep[0] = VulkanPolicy::OpticalFloatToUintBits(float(w[38]));
+		flowStep[1] = VulkanPolicy::OpticalFloatToUintBits(float(w[39]));
 		flowLast[2] = w[36];
-		flowAt[0] = VulkanPolicy::OpticalFloatToUintBits(0.5f * gw / W - 0.5f);
-		flowAt[1] = VulkanPolicy::OpticalFloatToUintBits(0.5f * gh / H - 0.5f);
+		if (flowFrame)
+		{
+			flowFrame[0] = VulkanPolicy::OpticalFloatToUintBits(float(w[8]));
+			flowFrame[1] = VulkanPolicy::OpticalFloatToUintBits(float(w[9]));
+		}
 	}
 
 	// Spec §2.3: root UAV has no bounds check, and MotionMap writes 2x2 cells.
@@ -246,11 +239,7 @@ namespace OpticalD3d12Policy
 		std::memset(out64, 0, 64u * sizeof(uint32_t));
 		VulkanPolicy::PackMapWarpConstants(w, out64);
 		if (model16)
-		{
-			out64[8] = VulkanPolicy::OpticalFloatToUintBits(float(w[38])); // the frame's size, not its last pixel
-			out64[9] = VulkanPolicy::OpticalFloatToUintBits(float(w[39]));
-			out64[14] = w[36]; // D12FlowMap's rows have no padding
-		}
+			PackFlowMapReader(w, out64 + 8, out64 + 12);
 		out64[60] = OpticalMapStride(w[12]);
 		out64[61] = OpticalMapRows(w[13]);
 	}

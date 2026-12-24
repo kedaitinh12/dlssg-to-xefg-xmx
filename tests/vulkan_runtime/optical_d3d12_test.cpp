@@ -373,7 +373,7 @@ namespace
 		CHECK(!VulkanPolicy::CheckMotionMap(full.mapIn).ok);
 
 		// Model 16's flow map
-		CHECK(FlowMapBytes(480u, 270u) == 480ull * 270ull * 16ull);
+		CHECK(FlowMapBytes(480u, 270u) == 480ull * 270ull * 8ull);
 		CHECK(!FlowMapGridAllowed(1u, 270u) && !FlowMapGridAllowed(480u, 1u) && FlowMapGridAllowed(2u, 2u));
 		uint32_t gx = 0, gy = 0;
 		FlowMapGroups(481u, 270u, gx, gy);
@@ -387,22 +387,27 @@ namespace
 		auto word = [](uint32_t v) { return VulkanPolicy::OpticalUintBitsToFloat(v); };
 		uint32_t cb[64]{};
 		PackD3d12FlowMapCbv(m16.wWords.data(), cb);
-		CHECK(cb[0] == 480u && cb[1] == 270u && cb[2] == 512u && word(cb[3]) == 0.5f);
-		CHECK(word(cb[4]) == 4.0f && word(cb[5]) == 4.0f && word(cb[6]) == 0.5f && word(cb[7]) == 0.5f); // 0.25 cells in a pixel, times 4, at half the time
+		CHECK(cb[0] == 480u && cb[1] == 270u && cb[2] == 512u);
+		CHECK(word(cb[4]) == 0.5f && word(cb[5]) == 0.5f); // 0.25 cells in a pixel, times 4, at half the time
 		PackD3d12WarpMapCbv(m16.wWords.data(), cb, true);
 		CHECK(word(cb[8]) == 1920.0f && word(cb[9]) == 1080.0f && cb[12] == 479u && cb[14] == 480u);
 		PackD3d12WarpMapCbv(m16.wWords.data(), cb);
 		CHECK(word(cb[8]) == 1919.0f && cb[14] == 512u);
-		// The compositions: cells of the flow at the first pixel and per pixel
+		// The compositions and Cleaner UI's passes read the same map, and know by the output's size behind their constants that it is one
+		const auto readsMap = [&](const uint32_t* step, const uint32_t* last, const uint32_t* frame) {
+			return word(step[0]) == 1920.0f && word(step[1]) == 1080.0f && word(step[3]) == 0.5f && last[0] == 479u && last[1] == 269u && last[2] == 480u &&
+				word(frame[0]) == 1920.0f && word(frame[1]) == 1080.0f;
+		};
 		uint32_t c[18]{};
 		PackD3d12ComposeMapCbv(c, m16.wWords.data(), cb, true);
-		CHECK(word(cb[48]) == 0.5f * 0.25f - 0.5f && word(cb[49]) == 0.5f * 0.25f - 0.5f && cb[30] == 480u && word(cb[26]) == 1.0f);
-		CHECK(std::fabs(float(cb[28]) / word(cb[24]) - 0.25f) < 1e-6f && std::fabs(float(cb[29]) / word(cb[25]) - 0.25f) < 1e-6f);
+		CHECK(readsMap(cb + 24, cb + 28, cb + 48));
 		PackD3d12ComposeMapCbv(c, m16.wWords.data(), cb);
-		CHECK(cb[48] == 0u && cb[49] == 0u && cb[30] == 512u && word(cb[26]) == 4.0f);
+		CHECK(cb[48] == 0u && cb[49] == 0u && word(cb[24]) == 1919.0f && cb[30] == 512u && word(cb[26]) == 4.0f);
 		uint32_t hud[64]{};
 		PackD3d12HudWarpCbv(m16.wWords.data(), 0x105u, true, hud, true);
-		CHECK(hud[30] == 480u && hud[31] == 0x105u && word(hud[26]) == 1.0f && word(hud[27]) == 0.5f);
+		CHECK(readsMap(hud + 24, hud + 28, hud + 48) && hud[31] == 0x105u);
+		PackD3d12HudWarpCbv(m16.wWords.data(), 0x105u, true, hud);
+		CHECK(hud[48] == 0u && word(hud[24]) == 1919.0f && hud[30] == 512u);
 
 		// XeFG may use the memory of model 16's flow again before the composition, which reads the map of it
 		for (const bool copied : { false, true })

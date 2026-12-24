@@ -23,7 +23,7 @@ cbuffer SharpQuadsParams : register(b0)
     float4 cells;
     float4 motionScale;
     int4 motionOrigin;
-    float4 flowAt;      // cell of the flow at the first pixel, 0 for model 18
+    float4 flowFrame;   // DeltaFlow.hlsli
     uint4 pad0[2];      // never a scalar array here: each element takes 16 bytes
     uint mapStride;     // word 60
     uint mapRows;       // word 61
@@ -63,9 +63,9 @@ SamplerState bilinear : register(s0);
 #define MAP_STRIDE mapStride
 #define MAP_ROWS mapRows
 #define TIME_RATIO (flowStep.w / (1.0f - flowStep.w))
-#define FLOW_SCALE (float2(flowLast.xy) / flowStep.xy)
 #define DELTA_MOTION_MAP_READER
 #include "DeltaMotionMap.hlsli"
+#include "DeltaFlow.hlsli"
 
 #ifdef LIST
 #include "DeltaHudLists.hlsli"
@@ -415,7 +415,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     [branch]
     if (flowUsed)
     {
-        const float4 fp = max(FLOW_SCALE.xyxy * at + flowAt.xyxy, float4(0.0f, 0.0f, 0.0f, 0.0f));
+        const float4 fp = flowCells(at);
         float4 f = frac(fp);
         uint4 f0 = uint4(fp);
         if (f0.x >= flowLast.x) { f0.x = flowLast.x - 1u; f.x = 1.0f; }
@@ -433,16 +433,14 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
             ab[i] = fd.Load4(ia * 4u);
             cd[i] = fd.Load4(ic * 4u);
         }
-        EACH
+        [branch]
+        if (FLOW_MOVED)
         {
-            const float2 l = PIXEL2_F(f, i);
-            const float2 g = 1.0f - l;
-            const float4 flow =
-                ((float4(UnpackHalf2x16(ab[i].z), UnpackHalf2x16(ab[i].w)) * (g.y * l.x) +
-                  float4(UnpackHalf2x16(ab[i].x), UnpackHalf2x16(ab[i].y)) * (g.y * g.x)) +
-                 float4(UnpackHalf2x16(cd[i].x), UnpackHalf2x16(cd[i].y)) * (g.x * l.y)) +
-                float4(UnpackHalf2x16(cd[i].z), UnpackHalf2x16(cd[i].w)) * (l.y * l.x);
-            op[i] = inverse * (flowStep.z * flow + PIXEL2_F(here, i).xyxy);
+            EACH op[i] = flowMoved(ab[i], cd[i], PIXEL2_F(f, i), PIXEL2_F(here, i));
+        }
+        else
+        {
+            EACH op[i] = flowOwn(ab[i], cd[i], PIXEL2_F(f, i), PIXEL2_F(here, i));
         }
         float3 oA[4], oB[4], o[4];
         EACH oA[i] = warpA.SampleLevel(bilinear, op[i].xy, 0.0f).xyz;

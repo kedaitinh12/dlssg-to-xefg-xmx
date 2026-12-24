@@ -2566,7 +2566,7 @@ bool OnDispatch(
 
 		// Past the checks below there's room for all that these numbers ask for: they are the size of XeFG's own buffers
 		const bool sane = w[12] <= w[38] && w[13] <= w[39] && w[38] <= 16384u && w[39] <= 16384u && w[36] <= w[38] && w[37] <= w[39];
-		const uint64_t flowBytes = OpticalD3d12Policy::FlowMapPlaneBytes(w[36], w[37]); // the moved one has two words in a cell too
+		const uint64_t flowBytes = OpticalD3d12Policy::FlowMapBytes(w[36], w[37]); // the moved one has two words in a cell too
 		const bool flowReady = !kind.model16 || (sane && OpticalD3d12Policy::FlowMapGridAllowed(w[36], w[37]) && dMoved.isBuffer &&
 			dMoved.firstElement == 0u && dMoved.bytes >= flowBytes && (!gRt.enabled || EnsureFlowMapBuffer(gRt.device, w[36], w[37])));
 		const bool mapReady = sane && (gRt.enabled ? EnsureMapBuffers(gRt.device, w[12], w[13]) : true);
@@ -2693,7 +2693,6 @@ bool OnDispatch(
 		                        gRt.warp2Rs && MotionMapFor(kind, /*columns=*/true) && gRt.cols && gRt.dummyBuf;
 
 		// Model 16: its flow, for everything from here on. Not taken back when XeFG's own warp runs after all, as nobody else reads it
-		D3D12_GPU_VIRTUAL_ADDRESS warpFlowVa = dFlow.gpuVa; // though the warp of model 18 has it by XeFG's descriptor
 		gRt.armedFlowVa = dFlow.gpuVa;
 		if (kind.model16)
 		{
@@ -2705,9 +2704,8 @@ bool OnDispatch(
 			cb.setRootSig(list, gRt.flowRs.Get());
 			cb.setRootTable(list, 0u, tbl[0]);
 			cb.setRootCbv(list, 1u, ringGpu + kOffCbvFlowMap);
-			warpFlowVa = gRt.flowMap->GetGPUVirtualAddress(); // exactly, and what the compositions read behind it
-			gRt.armedFlowVa = warpFlowVa + OpticalD3d12Policy::FlowMapPlaneBytes(w[36], w[37]);
-			cb.setRootUav(list, 2u, warpFlowVa);
+			gRt.armedFlowVa = gRt.flowMap->GetGPUVirtualAddress();
+			cb.setRootUav(list, 2u, gRt.armedFlowVa);
 			cb.setPso(list, gRt.psoFlowMap.Get());
 			cb.dispatch(list, gx, gy, 1u);
 			EmitResourceTransition(list, cb, gRt.flowMap.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -2721,7 +2719,7 @@ bool OnDispatch(
 			cb.setRootUav(list, 7, map0Gpu);
 			cb.setRootUav(list, 8, map1Gpu);
 			cb.setRootTable(list, 9, u0Table);
-			cb.setRootSrv(list, 10, warpFlowVa);
+			cb.setRootSrv(list, 10, gRt.armedFlowVa); // of model 16. Model 18's warp has it by XeFG's descriptor
 		};
 
 		// DX-F1/F2 (r3 #8 & r4): check quads compatibility & Tier 4 readiness BEFORE recording mask.

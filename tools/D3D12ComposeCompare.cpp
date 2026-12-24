@@ -943,7 +943,7 @@ bool RunScene(DeviceCtx& ctx, const W1dPsos& psos, const Reference& ref, const S
     const std::vector<uint32_t> mark(static_cast<size_t>((map1Bytes + kGuardBytes) / 4u), kGuardSentinel);
     auto map0 = makeBuf(mark.data(), static_cast<size_t>(map0Bytes + kGuardBytes), true);
     auto map1 = makeBuf(mark.data(), static_cast<size_t>(map1Bytes + kGuardBytes), true);
-    const uint64_t flowPlane = OpticalD3d12Policy::FlowMapPlaneBytes(fW, fH), flowMapBytes = OpticalD3d12Policy::FlowMapBytes(fW, fH);
+    const uint64_t flowMapBytes = OpticalD3d12Policy::FlowMapBytes(fW, fH);
     const std::vector<uint32_t> flowMark(static_cast<size_t>((flowMapBytes + kGuardBytes) / 4u), kGuardSentinel);
     auto flowMap = makeBuf(flowMark.data(), flowMark.size() * 4u, true);
 
@@ -1087,7 +1087,7 @@ bool RunScene(DeviceCtx& ctx, const W1dPsos& psos, const Reference& ref, const S
         b.Transition = { flowMap.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, from, to };
         list->ResourceBarrier(1, &b);
     };
-    const D3D12_GPU_VIRTUAL_ADDRESS flowVa = (kind.model16 ? flowMap : bFlow)->GetGPUVirtualAddress(); // the warp's
+    const D3D12_GPU_VIRTUAL_ADDRESS flowVa = (kind.model16 ? flowMap : bFlow)->GetGPUVirtualAddress();
     auto recordWarps = [&](UINT s) {
         auto tables = [&] {
             list->SetComputeRootDescriptorTable(0, gpu(s, 0));
@@ -1137,7 +1137,7 @@ bool RunScene(DeviceCtx& ctx, const W1dPsos& psos, const Reference& ref, const S
     auto newComposeRoot = [&](UINT s, UINT output) {
         list->SetComputeRootSignature(psos.composeRs.Get());
         composeTables(s, output);
-        list->SetComputeRootShaderResourceView(8, flowVa + (kind.model16 ? flowPlane : 0u));
+        list->SetComputeRootShaderResourceView(8, flowVa);
         const UINT at[4] = { 7, 8, 9, 11 };
         for (UINT i = 0; i < 4; ++i) list->SetComputeRootDescriptorTable(9 + i, gpu(s, at[i]));
         list->SetComputeRootConstantBufferView(13, upVa + 2304);

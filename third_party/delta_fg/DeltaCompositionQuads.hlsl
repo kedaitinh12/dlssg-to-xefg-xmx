@@ -16,7 +16,7 @@ cbuffer ComposeQuadsParams : register(b0)
     float4 cells;
     float4 motionScale;
     int4 motionOrigin;
-    float4 flowAt; // cell of the flow at the first pixel, 0 for model 18
+    float4 flowFrame; // DeltaFlow.hlsli
     uint4 pad0[2]; // never a scalar array here: each element takes 16 bytes
     uint mapStride;    // word 60
     uint mapRows;      // word 61
@@ -61,6 +61,7 @@ SamplerState bilinear : register(s0);
 #define MAP_ROWS mapRows
 #define DELTA_MOTION_MAP_READER
 #include "DeltaMotionMap.hlsli"
+#include "DeltaFlow.hlsli"
 
 #ifdef LIST
 #include "DeltaHudLists.hlsli"
@@ -112,7 +113,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 
     const float4 at = float4(q);
     const float4 here = at + 0.5f;
-    const float4 fp = max((float2(flowLast.xy) / flowStep.xy).xyxy * at + flowAt.xyxy, float4(0.0f, 0.0f, 0.0f, 0.0f));
+    const float4 fp = flowCells(at);
     float4 f = frac(fp);
     uint4 f0 = uint4(fp);
     if (f0.x >= flowLast.x) { f0.x = flowLast.x - 1u; f.x = 1.0f; }
@@ -149,16 +150,14 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     }
     EACH sA[i] = stillA.Load(int3(int2(PIXEL2_U(q, i) + source.zw), 0)).xyz;
     EACH sB[i] = stillB.Load(int3(int2(PIXEL2_U(q, i) + source.zw), 0)).xyz;
-    EACH
+    [branch]
+    if (FLOW_MOVED)
     {
-        const float2 l = PIXEL2_F(f, i);
-        const float2 g = 1.0f - l;
-        const float4 flow =
-            ((float4(UnpackHalf2x16(ab[i].z), UnpackHalf2x16(ab[i].w)) * (g.y * l.x) +
-              float4(UnpackHalf2x16(ab[i].x), UnpackHalf2x16(ab[i].y)) * (g.y * g.x)) +
-             float4(UnpackHalf2x16(cd[i].x), UnpackHalf2x16(cd[i].y)) * (g.x * l.y)) +
-            float4(UnpackHalf2x16(cd[i].z), UnpackHalf2x16(cd[i].w)) * (l.y * l.x);
-        op[i] = inverse * (flowStep.z * flow + PIXEL2_F(here, i).xyxy);
+        EACH op[i] = flowMoved(ab[i], cd[i], PIXEL2_F(f, i), PIXEL2_F(here, i));
+    }
+    else
+    {
+        EACH op[i] = flowOwn(ab[i], cd[i], PIXEL2_F(f, i), PIXEL2_F(here, i));
     }
 
     float2 v[4];
