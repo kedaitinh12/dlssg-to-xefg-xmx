@@ -4,12 +4,16 @@
 // known at every moment, so what a generated frame should have been is known, too.
 //
 //   end_to_end <the mod's dll> [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-frames 1]
-//              [-hudless] [-settle 12] [-save file] [-against file] [-atmost levels percent] [-better error] [-status text] [-menu] [-parts] [-debug] [-gbv]
+//              [-hudless] [-status text]... [-settle 60] [-save file] [-against file] [-atmost levels percent] [-better 4.5,12,30] [-menu] [-parts]
+//              [-debug] [-gbv]
 //
-// -set: a setting by its name in OptiScaler.ini. -save: the frames, for another run's -against, which says how far they are apart and with
-// -atmost fails when it is more. -better: fails unless they are nearer to the real ones than this. -status: fails unless the mod's menu says
-// this. -debug: Direct3D's debug layer listens, and fails for its errors; -gbv: with its checks on the GPU, too. The dll reads its settings once:
-// a run each. -parts: how far each part of the interface and what is beside it are from the real picture, and from what else could be there.
+// -set       a setting by its name in OptiScaler.ini. The dll reads them once, so a run each
+// -status    fails unless the mod's menu says this. It gets as many seconds for that as -settle says: the mod makes and learns things on the side
+// -save      the frames, for another run's -against, which says how far they are apart, and with -atmost fails when it is more
+// -better    fails unless they are nearer to the real ones than this: everywhere, near the interface, around the disc
+// -menu      all that the menu says
+// -parts     how far each part of the interface and what is beside it are from the real picture, and from what else could be there
+// -debug     Direct3D's debug layer listens, and fails for its errors. -gbv: with its checks on the GPU as well
 
 #include "../../src/NGX.h"
 #include "../../src/optiscaler_plugin.h"
@@ -475,6 +479,15 @@ struct Inputs
 {
 	ComPtr<ID3D12Resource> picture, hudless, motion, depth;
 };
+
+// Whether the mod's menu has it now
+bool MenuSays(const std::string& text)
+{
+	gPlugin.shown.clear();
+	gPlugin.beside = false;
+	if (gPlugin.draw) gPlugin.draw(gPlugin.user);
+	return std::any_of(gPlugin.shown.begin(), gPlugin.shown.end(), [&](const std::string& line) { return line.find(text) != std::string::npos; });
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -484,8 +497,8 @@ int main(int argc, char** argv)
 	std::vector<std::string> statuses;
 	Scene scene;
 	bool full = false, eight = false, normal = false, hudless = false, listen = false, gpuBased = false, menu = false, parts = false;
-	uint32_t frames = 1u, settle = 12u;
-	double atMostLevels = -1.0, atMostPercent = 0.0, better = -1.0;
+	uint32_t frames = 1u, settle = 60u;
+	double atMostLevels = -1.0, atMostPercent = 0.0, better[3] = { -1.0, -1.0, -1.0 };
 	// As the standalone: there's no swap chain here. The version says that HudTierMode has the meaning of today's menu
 	gPlugin.settings = { { "overlap", "0" }, { "vulkanhooks", "false" }, { "xefghostmode", "1" }, { "hudtiermodeversion", "2" } };
 	for (int i = 1; i < argc; ++i)
@@ -509,7 +522,7 @@ int main(int argc, char** argv)
 		else if (a == "-save") save = next();
 		else if (a == "-against") against = next();
 		else if (a == "-atmost") { atMostLevels = std::atof(next()); atMostPercent = std::atof(next()); }
-		else if (a == "-better") better = std::atof(next());
+		else if (a == "-better") std::sscanf(next(), "%lf,%lf,%lf", &better[0], &better[1], &better[2]);
 		else if (a == "-status") statuses.push_back(next());
 		else if (a == "-menu") menu = true;
 		else if (a == "-parts") parts = true;
@@ -623,11 +636,12 @@ int main(int argc, char** argv)
 		gpu.Wait();
 	};
 
-	// Until the mod's pipelines are there and it has seen enough of the game: it makes and learns things on the side
+	// Until the menu says what it should, and it has seen something of the game
 	constexpr double kRound = 16.0;
 	const ULONGLONG began = GetTickCount64();
 	uint32_t shown = 0u;
-	for (; GetTickCount64() - began < settle * 1000u || shown < 6u; ++shown)
+	const auto settled = [&] { return std::all_of(statuses.begin(), statuses.end(), MenuSays); };
+	for (; shown < 12u || (GetTickCount64() - began < settle * 1000u && !settled()); ++shown)
 		show(std::fmod(shown, kRound), shown % static_cast<uint32_t>(kRound) == 0u);
 
 	// The part that is looked at
@@ -759,13 +773,17 @@ int main(int argc, char** argv)
 		}
 		if (f) std::fclose(f);
 	}
-	if (better >= 0.0 && away[0] > better) ok = false;
+	for (int i = 0; i < 3; ++i)
+		if (better[i] >= 0.0 && away[i] > better[i])
+		{
+			std::printf("FAIL: %.2f away %s, more than %.2f\n", away[i], i == 0 ? "everywhere" : i == 1 ? "near the interface" : "around the disc", better[i]);
+			ok = false;
+		}
 
-	gPlugin.shown.clear();
-	if (gPlugin.draw) gPlugin.draw(gPlugin.user);
+	(void)MenuSays("");
 	for (const std::string& s : statuses)
 	{
-		const bool there = std::any_of(gPlugin.shown.begin(), gPlugin.shown.end(), [&](const std::string& line) { return line.find(s) != std::string::npos; });
+		const bool there = MenuSays(s);
 		std::printf("the menu %s \"%s\"\n", there ? "says" : "doesn't say", s.c_str());
 		ok = ok && there;
 	}

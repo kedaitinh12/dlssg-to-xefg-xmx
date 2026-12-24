@@ -68,40 +68,37 @@ jobs:
           if ((Get-FileHash e2e\libxess_fg.dll).Hash -ne "EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27") { throw "Unexpected hash of libxess_fg.dll" }
           Get-ChildItem e2e | Format-Table Name, Length
 
-      - name: Run
+      # The limits are a little above what each run has: how far the generated frames may be from the scene's own, in levels of 1023, everywhere,
+      # near the interface and around the disc, which moves by itself
+      - name: Generated frames
         shell: pwsh
         run: |
-          $script:bad = 0
-          function Run([string]$name, [string]$arguments, [int]$lines = 0) {
-            Write-Host "=== ${name}: $arguments"
+          $failed = @()
+          function Run([string]$name, [string[]]$arguments) {
+            Write-Host "=== $name"
             Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
-            Get-ChildItem e2e -Recurse -File | Where-Object { $_.Name -match "latch|\.log$|\.session$" } | Remove-Item
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
             $clock = [Diagnostics.Stopwatch]::StartNew()
-            $list = "-settle 8 -menu $arguments" -split " "
-            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll @list | Where-Object {
-              $_ -notmatch "^  menu: " -or $_ -match "Generating|^  menu: \d+x\d+|HUD protection|Path:|Warp colors in composition \(DX12\)|splat \(DX12|Sharper motion|Tier 4|Finer|Notice" }
-            if ($LASTEXITCODE -ne 0) { $script:bad++; $lines = [Math]::Max($lines, 60) }
-            Write-Host "exit code 0x$('{0:x8}' -f $LASTEXITCODE), $([int]$clock.Elapsed.TotalSeconds) s"
-            foreach ($log in Get-ChildItem e2e\*.log) {
-              Get-Content $log | Where-Object { $_ -match "optical|splat_d3d12|sharp|cleaner|HUD protection|dp4a_|Dp4a|DP4A|share_flows|\[error\]|\[warn\]|removed|recreat|Creating XeFG" -and $_ -notmatch "MfgPort shader_|Previous session|d3d12_linalg|pso_role|WMMA route|DRED" } | Select-Object -First 40
-              if ($lines) { Get-Content $log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last $lines }
-            }
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -debug @arguments
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            if ($code -eq 0) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 100
           }
-          $off = "-set HudTierMode=5"
-          $compose = "$off -set OpticalComposeD3D12=1"
-          $sharp = "$compose -set SharpMotion=1"
-          $clean = "-hudless -set HudTierMode=4"
-          $all = "$clean -set OpticalComposeD3D12=1 -set SharpMotion=1 -set ColumnSplatD3D12=1"
-          foreach ($bits in 10, 8) {
-            Run "$bits bits, HUD-less" "$off -parts -hudless -bits $bits -save e2e\bits.bin"
-            Run "$bits bits, tier 2" "-parts -debug -hudless -bits $bits -set HudTierMode=2"
-            Run "$bits bits, tier 2, alpha" "-parts -debug -hudless -bits $bits -set HudTierMode=2 -set HudAlphaComposite=1 -against e2e\bits.bin" 30
-          }
-          Run "auto, alpha" "-parts -debug -hudless -set HudAlphaComposite=1"
-          Run "auto, alpha, sharp, 4x" "-parts -debug -hudless -frames 3 -set HudAlphaComposite=1 -set OpticalComposeD3D12=1 -set SharpMotion=1"
-          Run "auto, alpha, odd size" "-parts -debug -hudless -size 641x361 -set HudAlphaComposite=1"
-          Run "auto, alpha, DP4A Performance, finer" "-parts -debug -hudless -set HudAlphaComposite=1 -set NetworkPath=5 -set FineFlow=1 -set OpticalComposeD3D12=1 -set SharpMotion=1"
-          Run "auto, no HUD-less" "-parts -debug -set HudAlphaComposite=1"
-          Run "everything, one GPU check" "$all -gbv -settle 20 -set NetworkPath=2"
-          Write-Host "$script:bad runs failed"
-          exit 0
+          $quads = "-set", "OpticalComposeD3D12=1", "-status", "Warp colors in composition (DX12) | on"
+          $sharp = $quads + ("-set", "SharpMotion=1", "-status", "Sharper motion | on")
+          $alpha = "-hudless", "-set", "HudAlphaComposite=1", "-status", "HUD alpha blending (DX12, experimental) | on"
+          $cleaner = "-set", "HudTierMode=4", "-status", "HUD T4: Cleaner UI"
+          Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "5.0,13.4,29.7")
+          Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "64", "0.3"))
+          Run "As it comes" ("-status", "HUD T4: Cleaner UI", "-better", "4.9,11.5,29.7")
+          Run "As it comes, with a picture without the interface" ("-hudless", "-status", "HUD T1: Native", "-better", "5.1,25.6,28.1")
+          Run "Everything, 4x" ($sharp + $alpha + ("-frames", "3", "-better", "2.0,0.6,21.8"))
+          Run "8 bits, large motion vectors, normal depth" ($alpha + ("-bits", "8", "-motion", "full", "-depth", "normal", "-better", "3.6,1.2,28.2"))
+          Run "An odd size" ($alpha + ("-size", "641x361", "-better", "4.2,1.2,26.4"))
+          Run "DP4A, everything" ($sharp + $cleaner + ("-set", "NetworkPath=2", "-set", "ColumnSplatD3D12=1", "-set", "FineFlow=1", "-status", "Faster motion splat (DX12, DP4A models) | on",
+            "-status", "Finer optical flow (DP4A models) | on", "-better", "3.7,9.0,34.4"))
+          Run "DP4A Performance, everything" ($sharp + $alpha + ("-set", "NetworkPath=5", "-set", "FineFlow=1", "-better", "2.4,0.6,28.5"))
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
