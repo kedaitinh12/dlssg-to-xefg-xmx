@@ -390,7 +390,14 @@ private:
 	void Follow() noexcept
 	{
 		const HostSettings s = Settings();
-		const bool rate = on && s.targetFps != 0u && (!generator || takesShare); // a libxess_fg.dll without it gets the automatic multiplier
+		if (generation != 0u) // made, and its route can change while the game runs
+		{
+			const char* const why = generator->OnlyEvenSteps();
+			if (why && s.targetFps != 0u && (why != evenSteps || target == 0u))
+				Say("warn", "host: %s, so the multiplier is automatic instead of a steady rate", why);
+			evenSteps = why;
+		}
+		const bool rate = on && s.targetFps != 0u && !evenSteps;
 		const uint32_t asked = s.targetFps != 0u ? 0u : s.multiplier, wanted = !on ? 1u : rate ? 2u : asked == 0u ? automatic.Current() : asked;
 		block.oneAhead.store(s.lowLatency ? 1u : 0u, std::memory_order_relaxed);
 		if (s.targetFps != target)
@@ -718,9 +725,6 @@ private:
 			Say("error", "host: %s: %s", generator->Name(), error.c_str());
 			return Fail(Reason::NoGenerator, E_FAIL, generator->Name());
 		}
-		takesShare = generator->TakesShare();
-		if (Settings().targetFps != 0u && !takesShare)
-			Say("warn", "host: this libxess_fg.dll only makes frames in even steps, so the multiplier is automatic instead of a steady rate");
 		flow.Reset();
 		restart = true;
 		pictures = 0u;
@@ -1773,7 +1777,7 @@ private:
 		news.open = menuOpen;
 		news.warp = warp.State();
 		news.tooMuch = tooMuch;
-		news.takesShare = takesShare;
+		news.evenSteps = evenSteps;
 		news.repeated = repeated.load(std::memory_order_relaxed);
 		news.notice = Now() < noticeUntil ? "XeMFG: the graphics card can't make the frames in time. Fewer frames, lower settings or a limit to the game's frame rate help" : nullptr;
 		news.table = table;
@@ -1944,7 +1948,7 @@ private:
 	// Frames at a steady rate
 	SteadyPacer steadyPacer{ TicksPerSecond() };
 	bool steady = false;
-	std::atomic<bool> takesShare{ false };
+	std::atomic<const char*> evenSteps{ nullptr }; // why the generator can't make a frame for any share
 	uint32_t target = 0u;
 	double step = 0.0, ownMs = 0.0; // ownMs: what the game needs for a picture when nothing holds it back
 	std::atomic<int64_t> firstReady{ 0 }; // how long after the game's picture the first frame of a group is there

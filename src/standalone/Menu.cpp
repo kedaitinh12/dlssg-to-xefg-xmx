@@ -255,8 +255,8 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		if (ImGui::SliderInt("Frames a second", &rate, 30, 480, "%d", ImGuiSliderFlags_AlwaysClamp))
 			s.targetFps = static_cast<uint32_t>(rate);
 	}
-	if (s.targetFps != 0u && !news.takesShare)
-		ImGui::TextDisabled("This libxess_fg.dll only makes frames in even steps: the multiplier is picked by itself instead");
+	if (s.targetFps != 0u && news.evenSteps)
+		ImGui::TextDisabled("Not possible here: %s. The multiplier is picked by itself instead", news.evenSteps);
 	ImGui::Checkbox("Leave out repeated pictures", &s.skipRepeats);
 	Tip("Some games show every picture twice, for example when they are held to 30. Frames between two pictures that are the same stand still, and the\n"
 		"next ones jump. This finds such pictures and makes the frames between those that differ.");

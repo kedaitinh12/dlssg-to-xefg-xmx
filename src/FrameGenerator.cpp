@@ -2190,6 +2190,13 @@ static bool UseWmmaBridge(int32_t model, bool bridgeAvailable)
 	return ActiveWmmaBackend(model, bridgeAvailable) == VulkanPolicy::WmmaD3D12Backend::VulkanBridge;
 }
 
+bool FrameGenerator::OnWmmaBridge() noexcept
+{
+	int32_t path = 0, model = 0;
+	QueryCurrentD3D12PathAndModel(path, model);
+	return UseWmmaBridge(model, D3D12VulkanWmma::WantsSharedTextures());
+}
+
 static bool UseWmmaD3D12Override(int32_t model)
 {
 	const auto backend = ActiveWmmaBackend(model, D3D12VulkanWmma::Active() || D3D12VulkanWmma::WantsSharedTextures());
