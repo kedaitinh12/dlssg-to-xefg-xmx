@@ -15,6 +15,7 @@
 #include "MfgPort/Wmma/wmma_route.h"
 #include "MfgPort/Cuda/cuda_route.h"
 #include "MfgPort/Wmma/MfgUNetChainPolicy.h"
+#include "HudTierPass.h"
 #include "HudTierPolicy.h"
 #include "MvEdgeFixPolicy.h"
 #include "AmdFlipMeterReg.h"
@@ -1695,6 +1696,14 @@ namespace
 					api->SetBool(self, "HudAlphaComposite", hudAlpha);
 					NotifySettingChanged(NoticeKind::LiveSaved, "HUD alpha blending");
 				}
+			}
+			if (hudAlpha && !hudAlphaDisabled)
+			{
+				const char* const why = HudTierPass::alphaOffReason.load(std::memory_order_relaxed);
+				const bool asked = GetTickCount64() - HudTierPass::alphaAskedAtMs.load(std::memory_order_relaxed) < 2000u;
+				api->SameLine();
+				api->TextDisabled(isVulkan ? "off: DX12 only" : !asked ? "not used: needs Tier 2, and the game's picture without its HUD" :
+					why ? (std::string("off: ") + why).c_str() : "on");
 			}
 			HelpMarker("For games that give a picture without their HUD. What is behind a translucent panel, a vignette or a glow of\n"
 					   "the HUD stands still in the generated frames otherwise, and only moves with the game's own ones: with this\n"

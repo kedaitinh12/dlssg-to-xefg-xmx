@@ -29,6 +29,10 @@ public:
 	// True once compute pipelines and buffers are ready.
 	bool Available() const noexcept { return pipelinesReady_ && resourcesReady_; }
 
+	// HUD alpha blending in the last frame that it was asked for, for the menu: when, and why it wasn't used (null: it was)
+	static inline std::atomic<uint64_t> alphaAskedAtMs{ 0u };
+	static inline std::atomic<const char*> alphaOffReason{ nullptr };
+
 	// Returns whether a resource's format can be bound directly as a D3D12 RWTexture2D<float4> UAV.
 	static bool IsUavCompatibleFormat(DXGI_FORMAT format) noexcept;
 

@@ -914,6 +914,17 @@ void RestoreXeFgDescriptorHeap(ID3D12GraphicsCommandList* cmdList, ID3D12Descrip
 	}
 }
 
+// The whole of a texture of this size and format
+bool IsWholePicture(const xefgd_resource_t& picture, uint32_t width, uint32_t height, DXGI_FORMAT format) noexcept
+{
+	if (!picture.pResource)
+		return false;
+	const auto desc = picture.pResource->GetDesc();
+	return desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.SampleDesc.Count == 1u &&
+		desc.Width == width && desc.Height == height && desc.Format == format &&
+		picture.base.x == 0u && picture.base.y == 0u && picture.size.x == width && picture.size.y == height;
+}
+
 void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdList,
 	const xefgd_exec_params_t* params, ExecuteGuard::CallContext& outCtx) noexcept
 {
@@ -971,6 +982,9 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 	Microsoft::WRL::ComPtr<ID3D12Device> dev;
 	if (FAILED(cmdList->GetDevice(IID_PPV_ARGS(&dev))) || !dev)
 		return;
+
+	const bool prevHudlessValid = assessed.hudlessStructurallyValid && params->prev.hudlessColor.pResource != prevBbRes &&
+		IsWholePicture(params->prev.hudlessColor, resIn.bbTexWidth, resIn.bbTexHeight, bbDesc.Format);
 
 	const uint64_t nowMs = GetTickCount64();
 	auto& rt = HostHudRuntime();
@@ -1036,6 +1050,8 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 		hudInputs.hasSeparateUiPlane = !hideHudless && params->next.uiTexture.pResource != nullptr;
 		hudInputs.gpuComputeAvailable = hudComputeReady;
 		hudInputs.toneMapMatchAvailable = hudComputeReady && HudTierPass::IsToneMapMatchSupported(bbDesc.Format);
+		hudInputs.hudAlpha = hudComputeReady && prevHudlessValid && Plugin::options.hudAlphaComposite.load(std::memory_order_relaxed) &&
+			IsWholePicture(params->prev.backBuffer, resIn.bbTexWidth, resIn.bbTexHeight, bbDesc.Format) && rt.pass.CanBlendAlpha(bbDesc.Format);
 		hudInputs.preferNativeForWmma = false;
 		hudInputs.cleanerUiUsable = optStatus.cleanerUiUsable;
 		hudInputs.cleanerUiReason = !optStatus.cleanerUiReason.empty() ? optStatus.cleanerUiReason.c_str() : "unavailable";
@@ -1074,20 +1090,6 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 		rt.rawRecheckRecorded = false;
 		if (hudComputeReady && requestedHudMode != HudTier::Mode::Off)
 			rt.pass.BeginRealFrame();
-	}
-
-	bool prevHudlessValid = false;
-	if (assessed.hudlessStructurallyValid && params->prev.hudlessColor.pResource &&
-		params->prev.hudlessColor.pResource != prevBbRes)
-	{
-		const auto phDesc = params->prev.hudlessColor.pResource->GetDesc();
-		prevHudlessValid = (phDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D) &&
-			(phDesc.SampleDesc.Count == 1u) &&
-			(static_cast<uint32_t>(phDesc.Width) == resIn.bbTexWidth) &&
-			(phDesc.Height == resIn.bbTexHeight) &&
-			(phDesc.Format == bbDesc.Format) &&
-			(params->prev.hudlessColor.base.x == 0u && params->prev.hudlessColor.base.y == 0u) &&
-			(params->prev.hudlessColor.size.x == resIn.bbTexWidth && params->prev.hudlessColor.size.y == resIn.bbTexHeight);
 	}
 
 	XeFgHost::HostHudPlanInput planIn{};
@@ -1220,6 +1222,9 @@ void PostHostHudExecute(xefgd_handle_t /*context*/, ID3D12GraphicsCommandList* c
 		: rawHudless;
 	const bool fromToneMatched = rt.lastDecision.runToneMapMatch && (rt.matchedHudless != nullptr);
 	const bool debugMagenta = Plugin::options.hudDebugMagenta.load(std::memory_order_relaxed);
+	// The frame before, for HUD alpha blending: only when the generated ones are of the scene without the interface
+	const bool withBefore = plan.patchUseHudlessAsScene &&
+		IsWholePicture(origParams->prev.backBuffer, rt.width, rt.height, bbRes->GetDesc().Format);
 	const float splitPos = Plugin::options.hudSplitPos.load(std::memory_order_relaxed);
 
 	constexpr D3D12_RESOURCE_STATES kInputState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
@@ -1257,7 +1262,8 @@ void PostHostHudExecute(xefgd_handle_t /*context*/, ID3D12GraphicsCommandList* c
 				rt.pass.RecordHudDiffComposite(cmdList, bbRes, kInputState,
 					compositeHudless, kInputState, outTex, kOutputState,
 					updateDiffCounter, debugMagenta, fromToneMatched,
-					useHudAlpha, debugAlphaGray);
+					useHudAlpha, debugAlphaGray, withBefore ? origParams->prev.backBuffer.pResource : nullptr,
+					withBefore ? origParams->prev.hudlessColor.pResource : nullptr);
 				didDispatch = true;
 			}
 			if (plan.runStaticHudComposite)
