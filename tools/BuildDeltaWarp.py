@@ -683,6 +683,17 @@ SHARP_HUD_SHADERS: list[dict] = [
     _sharp_hud("DeltaHudLayer", "DeltaHudLayer", "HudLayer", [8, 11, 13, 14, 15, 16, 19, 20, 21, 29, 32, 33], local_size="16x16x1"),
     _sharp_hud("DeltaHudTiles", "DeltaHudTiles", "HudTiles", [11, 15, 17, 19, 27, 32]),
 ]
+# For XeFG's other warps, build 78's as well: the motion map for depth that isn't reversed and for motion vectors of the output's size, and
+# Sharper motion's compositions for the latter. What the mod asks of them goes in their specialization constants, from 0 on: the map's
+# NORMAL, FULL and COLUMNS, and the compositions' COLUMNS
+SHARP_HUD_SHADERS += [
+    _sharp_hud("DeltaMotionMapOthers", "DeltaMotionMap", "MotionMapOthers", [4, 5, 8, 31, 32], ["OTHERS"])
+    | {"push_constant_bytes": 204, "binding_remap": {4: 4, 5: 5, 8: 8, 31: 95, 32: 96}},
+    _sharp_hud("DeltaSharpFull", "DeltaSharpQuads", "SharpFull", _SHARP, ["FULL"]),
+    _sharp_hud("DeltaSharpFullHudless", "DeltaSharpQuads", "SharpFullHudless", _SHARP + [8, 10], ["FULL", "HUDLESS"]),
+    _sharp_hud("DeltaSharpFullList", "DeltaSharpQuads", "SharpFullList", _SHARP + [32], ["FULL", "LIST=PlainTiles"]),
+    _sharp_hud("DeltaSharpFullHud", "DeltaSharpQuads", "SharpFullHud", _SHARP + [13, 32], ["FULL", "HUD", "LIST=MaskTiles"]),
+]
 OPTICAL_SHADERS += SHARP_HUD_SHADERS
 
 
