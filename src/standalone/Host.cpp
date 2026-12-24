@@ -10,6 +10,7 @@
 #include "Host.h"
 
 #include "Dx12.h"
+#include "Edges.h"
 #include "Generator.h"
 #include "HostSettings.h"
 #include "Measure.h"
@@ -135,6 +136,8 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.skipRepeats = number(L"SkipRepeats", s.skipRepeats) != 0;
 	s.notices = number(L"Notices", s.notices) != 0;
 	s.limitToDisplay = number(L"LimitToDisplay", s.limitToDisplay) != 0;
+	s.evenPictures = number(L"EvenPictures", s.evenPictures) != 0;
+	s.mendEdges = number(L"MendEdges", s.mendEdges) != 0;
 	s.lowLatency = number(L"LowLatency", s.lowLatency) != 0;
 	s.upscale = number(L"Upscale", s.upscale) != 0;
 	s.scaler = static_cast<Scaler>((std::max)(number(L"Scaler", 0), 0));
@@ -173,6 +176,7 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 	};
 	return number(L"Measurements", s.measure) && number(L"Multiplier", off ? 1 : static_cast<int>(s.multiplier)) && number(L"TargetFps", static_cast<int>(s.targetFps)) &&
 		number(L"SkipRepeats", s.skipRepeats) && number(L"Notices", s.notices) && number(L"LimitToDisplay", s.limitToDisplay) &&
+		number(L"EvenPictures", s.evenPictures) && number(L"MendEdges", s.mendEdges) &&
 		number(L"LowLatency", s.lowLatency) && number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) &&
 		number(L"SceneData", s.sceneData) && number(L"SuperResolution", static_cast<int>(s.superResolution)) && number(L"DlssPreset", static_cast<int>(s.dlssPreset)) &&
 		WritePrivateProfileStringW(L"SceneFeed", L"DlssMode", kSuperModes[s.superMode], ini) != FALSE &&
@@ -410,6 +414,7 @@ private:
 		const bool rate = on && s.targetFps != 0u && !evenSteps;
 		const uint32_t asked = s.targetFps != 0u ? 0u : s.multiplier, wanted = !on ? 1u : rate ? 2u : asked == 0u ? automatic.Current() : asked;
 		block.oneAhead.store(s.lowLatency ? 1u : 0u, std::memory_order_relaxed);
+		block.even.store(s.evenPictures && on ? 1u : 0u, std::memory_order_relaxed);
 		if (s.targetFps != target)
 		{
 			target = s.targetFps;
@@ -1128,7 +1133,7 @@ private:
 				Remember(g);
 		}
 
-		const bool late = !still && hitch.Is(sinceLast), alone = still || late;
+		const bool late = !still && hitch.Is(sinceLast), slow = !still && crawl.Is(sinceLast), alone = still || late || slow;
 		if (late)
 			hitches.fetch_add(1u, std::memory_order_relaxed);
 		const double usual = !still && skipped <= repeats.Times() ? sinceLast : 0.0; // not one in which the game stood still
@@ -1281,6 +1286,15 @@ private:
 			}
 		}
 
+		if (Settings().mendEdges && !edgesFailed && !(edgesOn = edges.Prepare(device.Get(), width, height, motionWidth, motionHeight, workFormat)))
+		{
+			edgesFailed = true;
+			Say("warn", "host: the frames' edges stay as they are, what filling them in needs couldn't be made: 0x%08x", static_cast<unsigned>(edges.Failed()));
+		}
+		edgesOn &= Settings().mendEdges;
+		if (!edgesOn || first)
+			edges.Forget();
+
 		GeneratorInputs in{};
 		in.picture = g.picture.Get();
 		in.motion = motion.Get();
@@ -1308,7 +1322,12 @@ private:
 			ID3D12Resource* frame = g.made[i - 1u].Get();
 			b = Transition(frame, kCommon, kWrite);
 			workList->ResourceBarrier(1, &b);
-			const bool ok = generator->Make(workList.Get(), in, frame, i, steady ? count : multiplier - 1u, wanted[i - 1u]);
+			const uint32_t steps = steady ? count : multiplier - 1u;
+			const bool ok = generator->Make(workList.Get(), in, frame, i, steps, wanted[i - 1u]);
+			if (ok && valid && !first && !alone)
+				Mend(g, i, wanted[i - 1u] > 0.0f ? wanted[i - 1u] : static_cast<float>(i) / static_cast<float>(steps + 1u), !vectors);
+			if (edgesOn && (i == count || !ok))
+				edges.Keep(workList.Get(), g.picture.Get());
 			b = Transition(frame, kWrite, kCommon);
 			workList->ResourceBarrier(1, &b);
 			if (i == count || !ok)
@@ -1343,6 +1362,14 @@ private:
 		if (!valid)
 			made = 0u;
 		return true;
+	}
+
+	// Edges.h, behind a frame that was made. Without the switch and where there is nothing between the two pictures the frame stays as it is
+	void Mend(const Group& g, uint32_t i, float share, bool estimated) noexcept
+	{
+		static_assert(kGroups * (kMaxMultiplier - 1u) <= Edges::kSlots);
+		if (edgesOn)
+			edges.Mend(workList.Get(), static_cast<uint32_t>(&g - groups.data()) * (kMaxMultiplier - 1u) + i - 1u, g.picture.Get(), motion.Get(), g.made[i - 1u].Get(), share, estimated);
 	}
 
 	bool Begin(Group& g, uint32_t list) noexcept
@@ -1965,8 +1992,11 @@ private:
 	std::thread showing;
 
 	Warp warp;
+	Edges edges;
+	bool edgesOn = false, edgesFailed = false;
 	bool warpFailed = false;
 	Hitch hitch;
+	Crawl crawl;
 	AutoMultiplier automatic;
 	Overload overload;
 	FrameBudget budget;

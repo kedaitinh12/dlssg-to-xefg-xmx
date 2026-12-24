@@ -1102,6 +1102,11 @@ void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 				column[i] = columns;
 	int own = 0, generated = 0, bad = 0, timed = 0, displayed = 0;
 	double apart = 0.0, error = 0.0;
+	std::string which; // of the first ones that are wrong
+	const auto wrong = [&](bool is, const char* what, double a, double b) {
+		if (is && bad++ < 4)
+			which += std::string(which.empty() ? ": " : ", ") + what + " " + std::to_string(a) + " and " + std::to_string(b);
+	};
 	struct Line
 	{
 		bool own;
@@ -1117,7 +1122,7 @@ void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 			v.push_back(one);
 		if (v.size() != columns)
 		{
-			bad += !in.eof(); // the last one may be on its way
+			wrong(!in.eof(), "columns", static_cast<double>(v.size()), static_cast<double>(columns)); // the last one may be on its way
 			continue;
 		}
 		const auto value = [&](size_t i) { return v[column[i]] == "NA" ? 0.0 : std::atof(v[column[i]].c_str()); };
@@ -1129,7 +1134,7 @@ void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 		{
 			++timed;
 			times.push_back(value(1));
-			bad += std::fabs(value(1) - value(2) - value(3)) > 0.001 || value(2) < 0.0 || value(3) < 0.0;
+			wrong(std::fabs(value(1) - value(2) - value(3)) > 0.001 || value(2) < 0.0 || value(3) < 0.0, "a picture's parts", value(1), value(2) + value(3));
 		}
 		displayed += v[column[4]] != "NA";
 		error += std::fabs(value(5));
@@ -1168,16 +1173,17 @@ void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 	for (size_t i = 0u; i + 1u < starts.size(); ++i)
 	{
 		const size_t one = is[i], next = is[i + 1u];
-		bad += next <= one;
+		wrong(next <= one, "the order", static_cast<double>(one), static_cast<double>(next));
 		if (starts[i].frame < 0.0)
 		{
 			++without;
 			unexplained += next == one + 1u;
 			continue;
 		}
-		bad += one + 1u >= gPlayed.size() || std::fabs(starts[i].frame - (gPlayed[one + 1u].back - gPlayed[one].back)) > 2.0 * furthest + 0.01;
+		const double took = one + 1u < gPlayed.size() ? gPlayed[one + 1u].back - gPlayed[one].back : -1.0;
+		wrong(took < 0.0 || std::fabs(starts[i].frame - took) > 2.0 * furthest + 0.01, next == one + 1u ? "a picture's time" : "the time of a picture before one that isn't shown", starts[i].frame, took);
 		if (next == one + 1u)
-			bad += std::fabs(starts[i].start + starts[i].frame - starts[i + 1u].start) > 0.001;
+			wrong(std::fabs(starts[i].start + starts[i].frame - starts[i + 1u].start) > 0.001, "the next start", starts[i].start + starts[i].frame, starts[i + 1u].start);
 		else // is[] counts by the call before, so the picture that is missing is one further
 			unexplained += one + 2u >= gPlayed.size() || gPlayed[one + 2u].x != gPlayed[one + 1u].x;
 	}
@@ -1190,7 +1196,7 @@ void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 		if (i != 0u)
 			shown += all[i].shown - all[i - 1u].shown;
 		const bool picture = all[i].frame == all[i].frames;
-		bad += picture != file[i].own;
+		wrong(picture != file[i].own, "the kind of frame", static_cast<double>(i), picture ? 1.0 : 0.0);
 		if (!picture || file[i].start < 0.0)
 			continue;
 		last[0] = file[i].start;
@@ -1200,9 +1206,9 @@ void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 		any = true;
 	}
 	const double inFile = last[0] - first[0], inRecord = last[1] - first[1];
-	char detail[500];
-	std::snprintf(detail, sizeof(detail), "%d of the game's and %d generated, %d wrong. The game's take %.2f ms, %.3f ms from its own clock, %.3f at most. %d aren't known, %d lack without a reason. "
-		"All of them %.0f ms by the file and %.0f by the record, all frames %.0f and %.0f ms", own, generated, bad, usual, off, furthest, without, unexplained, inFile, inRecord, apart, shown);
+	char detail[1000];
+	std::snprintf(detail, sizeof(detail), "%d of the game's and %d generated, %d wrong%s. The game's take %.2f ms, %.3f ms from its own clock, %.3f at most. %d aren't known, %d lack without a reason. "
+		"All of them %.0f ms by the file and %.0f by the record, all frames %.0f and %.0f ms", own, generated, bad, which.c_str(), usual, off, furthest, without, unexplained, inFile, inRecord, apart, shown);
 	Check("the file with the measurements agrees with the record", columns == 24u && own > 20 && generated > 20 && bad == 0 && timed > 10 && unexplained == 0 && off < 1.0 &&
 		std::fabs(inFile - inRecord) < 2.0 * usual + 0.01 * inRecord && std::fabs(apart - shown) < 0.02 * shown, detail);
 	if (displayed == 0)
@@ -1251,6 +1257,7 @@ int Another(const wchar_t* api, double seconds)
 
 #ifdef _M_X64
 #include "upscale_checks.h"
+#include "edge_checks.h"
 #endif
 
 int main(int argc, char** argv)
@@ -1334,7 +1341,10 @@ int main(int argc, char** argv)
 		return gFailed;
 	}
 	if (api == "d3d12")
+	{
 		upscale_checks::Run(); // before the standalone's hooks are there
+		edge_checks::Run();
+	}
 #endif
 
 	if (!outside)

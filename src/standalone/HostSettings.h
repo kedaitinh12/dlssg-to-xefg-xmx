@@ -42,6 +42,8 @@ struct HostSettings
 	bool skipRepeats = true;    // a picture that the game shows more than once counts once (RepeatWatch)
 	bool notices = true;        // a line on the screen when the graphics card can't keep up
 	bool limitToDisplay = true; // keep the game slow enough for the display to show every frame
+	bool mendEdges = false;     // the frames' edges, from the one picture that has what is there (Edges)
+	bool evenPictures = false;  // a game whose pictures take short and long in turn is held back a little after the short ones (Evener)
 	bool lowLatency = false;    // the game doesn't work ahead of the graphics card by more than a picture
 	bool measure = false;       // a table on the screen (Measure.h)
 	bool measureFile = false;   // and a file. The menu doesn't keep it, or every start would leave one

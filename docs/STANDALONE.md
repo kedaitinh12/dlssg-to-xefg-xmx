@@ -53,7 +53,7 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
 - There is more delay than with the dll in the game: the picture comes when Windows has composed it.
 - The game can't be slowed down from there. Limit it in the game to half the display's rate for 2x, a third for 3x. When it shows much more than the
   display has room for, only every second or third picture is taken.
-- `SceneData`, `SuperResolution` and `LowLatency` need the dll in the game. HDR works when it is on in Windows.
+- `SceneData`, `SuperResolution`, `LowLatency` and `EvenPictures` need the dll in the game. HDR works when it is on in Windows.
 - It works for 32 and 64-bit games of any API. A game that runs as administrator needs `XeMFG-Host.exe` started as administrator, too.
 - Whether an online game's anti-cheat minds a window over it is up to that game. Nobody has asked them: don't use it there.
 
@@ -72,8 +72,16 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   automatic then, and the menu says so.
 - `SkipRepeats=1` leaves out pictures that the game shows more than once, as many do that are held to 30: the frames go between those that
   differ. Every picture is compared with the one before it until it's clear that the game has none.
+- `MendEdges=1` (in the menu: **Fill in the frames' edges**) is for the strips along the edges of the picture. What comes into the view there while
+  it turns is only in the newer of two pictures, and what leaves it only in the older one. The frames between them get it from the picture that has
+  it, along the motion. What stands still, as an interface does, and places where the motion isn't clear stay as they were made. It does the most
+  with the game's own motion vectors (`SceneData`); the optical flow has nothing to compare at the very edge, so the motion a little further in is
+  taken there.
 - `Notices=1` puts a line on the screen for ten seconds, once, when the graphics card can't make the frames in time. The menu shows it as long
   as it's so.
+- `EvenPictures=1` (in the menu: **Even out the game's pictures**) is for games that need short and long for a picture in turn, as with a shadow
+  that is drawn in every second one. They move unevenly although the frames come evenly. The short pictures are held back a little, by 4 % of the
+  time between two pictures and 2.5 ms at most. Games that don't do that aren't touched. Not from outside the game.
 - `LowLatency=1` (in the menu: **Keep the game from working ahead**) lets the game go on to its next picture only when the graphics card is
   through with the one before the last. Where the graphics card is what holds the game up, the pictures don't queue then: less delay, for a few
   frames a second. Games with Reflex, Anti-Lag 2 or XeLL do better with those.
@@ -140,6 +148,7 @@ of every frame.
 
 ## Known limits
 
+- Under ten pictures a second nothing is made between them: too much has moved by then. The game's own pictures are shown as they come.
 - The interface is part of the picture, so it is interpolated with it.
 - Without the game's own depth and motion vectors (`SceneData`), thin and fast things are where artefacts show.
 - It adds latency: about half a frame of the game and the time to make the frames, at a rate of its own (`TargetFps`) up to a whole frame of

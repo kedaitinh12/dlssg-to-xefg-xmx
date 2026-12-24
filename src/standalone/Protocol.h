@@ -140,14 +140,14 @@ struct Block
 	std::atomic<float> gameMs, shownMs, gpuMs, unevenPercent;
 
 	// Front to host
-	std::atomic<int64_t> held; // how long the last picture was held back for minimumInterval, in ticks
+	std::atomic<int64_t> held; // how long the last picture was held back for minimumInterval and `even`, in ticks
 	SceneTextures sceneTextures;
 	SceneFrame scene[kSlots]; // of the picture in the slot, written before it is handed over
 	char sceneText[160];      // for the menu: what was found, or why nothing was
 
 	// Host to front
 	std::atomic<uint32_t> oneAhead; // not 0: the game waits until the graphics card is through with its last picture before it goes on from this one
-	uint32_t unused;
+	std::atomic<uint32_t> even; // not 0: a game whose pictures take short and long in turn is held back a little after the short ones (Evener)
 
 	// Front to host, for the measurements: of the picture in the slot, written before it is handed over
 	int64_t pictureBegan[kSlots];   // where the game's call before this one came back, 0 when that isn't known

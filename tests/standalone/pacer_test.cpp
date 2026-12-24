@@ -312,6 +312,73 @@ int main(int argc, char**)
 		CHECK(!any && !slow.Is(60.0) && slow.Is(80.0));
 	}
 
+	// Under ten pictures a second nothing is made between them, and it isn't to and fro around that. One long picture is no slow game
+	{
+		Crawl c;
+		bool any = false;
+		for (int i = 0; i < 60; ++i) any |= c.Is(i % 2 ? 99.0 : 60.0);
+		CHECK(!any);
+		CHECK(c.Is(300.0) && !c.Is(16.7) && !c.Is(16.7)); // one hitch
+		bool all = true;
+		for (int i = 0; i < 20; ++i) all &= c.Is(i % 2 ? 125.0 : 111.0);
+		CHECK(all);
+		int changes = 0;
+		for (int i = 0; i < 200; ++i) changes += !c.Is(i % 2 ? 95.0 : 105.0);
+		CHECK(changes == 0);
+		CHECK(c.Is(80.0) && c.Is(80.0) && c.Is(80.0) && !c.Is(80.0) && !c.Is(80.0));
+		CHECK(!c.Is(0.0));
+	}
+
+	// Pictures that take short and long in turn. own: ms the game needs for them. shared: what the short one is held back is taken off the long
+	// one, as where that one waits for the graphics card, or it isn't
+	{
+		const auto run = [](double odd, double even, double jitter, bool shared, double& uneven, double& mostHeld) {
+			std::mt19937 rng(7);
+			std::normal_distribution<double> noise(0.0, 1.0);
+			Evener e(kSecond);
+			double at = 1e9, held = 0.0, sum = 0.0, before = 0.0;
+			uneven = mostHeld = 0.0;
+			int n = 0;
+			for (int i = 0; i < 2000; ++i)
+			{
+				double own = (i % 2 ? odd : even) * (1.0 + std::clamp(noise(rng), -2.5, 2.5) * jitter);
+				if (shared && held > 0.0) own -= held;
+				const double ready = at + own * kSecond / 1000.0;
+				const auto next = static_cast<double>(e.Next(static_cast<int64_t>(ready)));
+				held = (next - ready) * 1000.0 / kSecond;
+				const double took = (next - at) * 1000.0 / kSecond;
+				at = next;
+				if (i < 100) { before = took; continue; }
+				mostHeld = std::max(mostHeld, held);
+				uneven += std::fabs(took - before);
+				before = took;
+				sum += took;
+				++n;
+			}
+			uneven /= n;
+			return sum / n;
+		};
+		double uneven = 0.0, held = 0.0;
+		const double costs = run(14.0, 19.0, 0.0, false, uneven, held);
+		CHECK(costs > 16.7 && costs < 16.5 * 1.021 && uneven < 4.5 && held < 0.7);
+		CHECK(run(14.0, 19.0, 0.0, true, uneven, held) < 16.51 && uneven < 3.8);
+		CHECK(run(50.0, 80.0, 0.0, false, uneven, held) < 65.0 * 1.021 && held <= 2.51);
+		CHECK(run(16.7, 16.7, 0.02, false, uneven, held) < 16.75 && held == 0.0); // steady, and nearly so
+		run(16.0, 17.0, 0.0, false, uneven, held);
+		CHECK(held == 0.0);
+		CHECK(run(16.7, 16.7, 0.1, false, uneven, held) < 16.8); // uneven without a pattern: hardly ever
+		// A pause, a hitch and another frame rate
+		Evener e(kSecond);
+		int64_t at = 1'000'000'000;
+		const auto next = [&](double ms) { at += static_cast<int64_t>(ms * kSecond / 1000.0); const int64_t on = e.Next(at); const double by = static_cast<double>(on - at) * 1000.0 / kSecond; at = on; return by; };
+		double last = 0.0;
+		for (int i = 0; i < 40; ++i) last = next(i % 2 ? 14.0 : 19.0);
+		CHECK(last > 0.5);
+		CHECK(next(400.0) == 0.0 && next(14.0) == 0.0 && next(60.0) == 0.0 && next(14.0) == 0.0);
+		for (int i = 0; i < 80; ++i) last = next(i % 2 ? 40.0 : 55.0);
+		CHECK(last > 1.5);
+	}
+
 	// The automatic multiplier. ms: what the game needs for a picture; each frame made costs `cost` ms of the graphics card
 	{
 		const auto run = [](AutoMultiplier& a, double seconds, double ms, double cost, double hz, bool limit, int* changes = nullptr) {

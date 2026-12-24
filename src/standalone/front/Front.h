@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <mutex>
+#include <optional>
 #include <string>
 
 struct IDCompositionDevice;
@@ -149,6 +150,7 @@ private:
 	bool guarded = false;
 	uint32_t pictures = 0u;
 	Limiter limiter;
+	std::optional<Evener> evener; // with the first picture that is to be evened out
 	Thinner thinner;
 	uint64_t lastBeat = 0u;
 	int64_t lastBeatAt = 0;

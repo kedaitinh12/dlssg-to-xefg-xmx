@@ -458,7 +458,15 @@ Step Front::Next(const Picture& picture, uint64_t taken, void (*drawn)(uint64_t 
 	int64_t held = 0;
 	if (covered && !outside)
 	{
-		const int64_t at = limiter.Next(Now(), block->minimumInterval.load(std::memory_order_acquire));
+		int64_t at = limiter.Next(Now(), block->minimumInterval.load(std::memory_order_acquire));
+		if (block->even.load(std::memory_order_relaxed) != 0u)
+		{
+			if (!evener)
+				evener.emplace(TicksPerSecond());
+			at = evener->Next(at);
+		}
+		else
+			evener.reset();
 		held = (std::max)(at - Now(), int64_t{ 0 });
 		if (held > 0)
 			WaitUntil(at);

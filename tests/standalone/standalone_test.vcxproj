@@ -65,5 +65,11 @@
     <ClCompile Include="standalone_test.cpp" />
   </ItemGroup>
   <Import Project="..\..\src\standalone\front\Upscaler.props" Condition="'$(Platform)'=='x64'" />
+  <ItemGroup Condition="'$(Platform)'=='x64'">
+    <FxCompile Include="..\..\src\standalone\shaders\Edge.hlsl" />
+    <ClCompile Include="..\..\src\standalone\Edges.cpp">
+      <AdditionalIncludeDirectories>$(XemfgSrGenerated);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>
