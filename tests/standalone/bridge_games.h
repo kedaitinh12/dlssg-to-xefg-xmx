@@ -53,7 +53,7 @@ public:
 		call->Set("Jitter.Offset.Y", jitter.second);
 		call->Set("MV.Scale.X", static_cast<float>(rw)); // the vectors are shares of the picture
 		call->Set("MV.Scale.Y", static_cast<float>(rh));
-		call->Set("Reset", calls == 0u ? 1 : 0);
+		call->Set("Reset", calls == 0u || afresh ? 1 : 0);
 		call->Set("Sharpness", 0.0f);
 		call->Set("DLSS.Pre.Exposure", 1.0f);
 		call->Set("FrameTimeDeltaInMsec", 33.0f);
@@ -73,6 +73,7 @@ public:
 	}
 	NGXParameter* call = nullptr;
 	uint32_t calls = 0u, refused = 0u;
+	bool afresh = false; // the next call has no pictures before it
 
 private:
 	NGXResult (*create)(void*, uint32_t, NGXParameter*, NGXHandle**) = nullptr;
@@ -86,7 +87,9 @@ class BridgeGame : public Game
 public:
 	Bridge bridge;
 	uint32_t broken = 0u;                // calls behind which the game's own state wasn't what it was
-	double upscaled = 0.0, plain = 0.0;  // decibels against the scene drawn at the picture's size, and of the small picture stretched
+	// Decibels against the scene drawn at the picture's size: of what came out, of a call without the pictures before it, of the small picture
+	// stretched, and of what came out at the best of the places a pixel beside its own
+	double upscaled = 0.0, alone = 0.0, plain = 0.0, beside = 0.0;
 	virtual bool Compare() { return false; }
 
 protected:
@@ -197,7 +200,12 @@ public:
 		std::vector<uint8_t> want, got, drawn;
 		if (!Pixels(wanted, width, height, want) || !Pixels(output, width, height, got) || !Pixels(scene, rw, rh, drawn))
 			return false;
-		double off = 0.0, offPlain = 0.0;
+		bridge.afresh = true;
+		std::vector<uint8_t> fresh;
+		if (!bridge.Evaluate(context.Get(), rw, rh, last.second, false, true, 0u) || !Pixels(output, width, height, fresh))
+			return false;
+		bridge.afresh = false;
+		double off = 0.0, offPlain = 0.0, offAlone = 0.0, offBeside[9]{};
 		size_t count = 0u;
 		const double kx = static_cast<double>(width) / rw, ky = static_cast<double>(height) / rh;
 		for (UINT y = 12u; y < height * 7u / 10u - 12u; ++y)
@@ -210,11 +218,21 @@ public:
 				const double stretched = (at(x0, y0) * (1.0 - fx) + at(x0 + 1u, y0) * fx) * (1.0 - fy) + (at(x0, y0 + 1u) * (1.0 - fx) + at(x0 + 1u, y0 + 1u) * fx) * fy;
 				const size_t i = (static_cast<size_t>(y) * width + x) * 4u;
 				off += (want[i] - got[i]) * (want[i] - got[i]);
+				offAlone += (want[i] - fresh[i]) * (want[i] - fresh[i]);
+				for (int s = 0; s < 9; ++s)
+				{
+					const int other = got[((static_cast<size_t>(y) + s / 3 - 1u) * width + x + s % 3 - 1u) * 4u];
+					offBeside[s] += (want[i] - other) * (want[i] - other);
+				}
 				offPlain += (want[i] - stretched) * (want[i] - stretched);
 				++count;
 			}
-		upscaled = 10.0 * std::log10(65025.0 * static_cast<double>(count) / (std::max)(off, 1e-3));
-		plain = 10.0 * std::log10(65025.0 * static_cast<double>(count) / (std::max)(offPlain, 1e-3));
+		const auto decibels = [&](double wrong) { return 10.0 * std::log10(65025.0 * static_cast<double>(count) / (std::max)(wrong, 1e-3)); };
+		offBeside[4] = 1e30;
+		upscaled = decibels(off);
+		plain = decibels(offPlain);
+		alone = decibels(offAlone);
+		beside = decibels(*std::min_element(offBeside, offBeside + 9));
 		return true;
 	}
 
@@ -591,8 +609,8 @@ void BridgeChecks(BridgeGame& game, const std::wstring& motion, const Find& find
 		" broken of " + std::to_string(game.bridge.calls));
 	if (game.Compare())
 	{
-		char text[120];
-		std::snprintf(text, sizeof(text), "%.1f dB, and %.1f dB when it is only stretched", game.upscaled, game.plain);
+		char text[200];
+		std::snprintf(text, sizeof(text), "%.2f dB, %.2f dB from one picture alone, %.2f dB when it is only stretched, %.2f dB a pixel beside", game.upscaled, game.alone, game.plain, game.beside);
 		Check("super resolution makes the picture better", game.upscaled > game.plain + 1.0, text);
 	}
 }
