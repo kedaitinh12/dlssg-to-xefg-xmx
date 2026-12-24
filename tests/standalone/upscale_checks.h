@@ -18,6 +18,7 @@
 namespace xemfg_standalone
 {
 std::string gInstead; // why DittoSR does it although another one was asked for
+int gMade = 0;        // upscalers
 void FrontLog(const char* format, ...) noexcept // the standalone's own is in its dll
 {
 	va_list list;
@@ -28,6 +29,8 @@ void FrontLog(const char* format, ...) noexcept // the standalone's own is in it
 	std::printf("log: %s\n", text);
 	if (std::strstr(text, "instead"))
 		gInstead = text;
+	if (std::strstr(text, " to "))
+		++gMade;
 }
 } // namespace xemfg_standalone
 
@@ -102,6 +105,7 @@ struct Result
 {
 	double upscaled = 0.0, plain = 0.0; // decibels against the picture at the output's size. plain: the last frame, stretched
 	bool ran = false;
+	int made = 0; // upscalers, for all of the frames
 	std::string name;
 };
 
@@ -111,11 +115,13 @@ struct Which
 	std::wstring folder;
 };
 
-// frames of the scene, which moves by `speed` of the output's pixels a frame. sign: of the jitter that the upscaler is told
-Result Upscaled(Bench& bench, UINT rw, UINT rh, UINT ow, UINT oh, int frames, double speed, double sign, const Which& which = {})
+// frames of the scene, which moves by `speed` of the output's pixels a frame. sign: of the jitter that the upscaler is told. changing: every
+// eight frames it is drawn with fewer pixels, or with all of them again, into the same textures, as games do it that keep to a frame rate
+Result Upscaled(Bench& bench, UINT fullW, UINT fullH, UINT ow, UINT oh, int frames, double speed, double sign, const Which& which = {}, bool changing = false)
 {
 	Result result;
-	const double ratio = static_cast<double>(ow) / rw;
+	UINT rw = fullW, rh = fullH;
+	double ratio = static_cast<double>(ow) / rw;
 	constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 	const auto color = bench.Make(D3D12_HEAP_TYPE_DEFAULT, rw, rh, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
 	const auto depth = bench.Make(D3D12_HEAP_TYPE_DEFAULT, rw, rh, DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -126,6 +132,8 @@ Result Upscaled(Bench& bench, UINT rw, UINT rh, UINT ow, UINT oh, int frames, do
 	const auto back = bench.Make(D3D12_HEAP_TYPE_READBACK, 0, 0, DXGI_FORMAT_UNKNOWN, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, UINT64{ out } * oh);
 	if (!color || !depth || !motion || !output || !up || !back)
 		return result;
+	const UINT full = rh;
+	const int before = xemfg_standalone::gMade;
 	xemfg_standalone::Upscaler upscaler;
 	upscaler.Open(bench.device.Get(), which.folder, which.sr);
 
@@ -141,6 +149,12 @@ Result Upscaled(Bench& bench, UINT rw, UINT rh, UINT ow, UINT oh, int frames, do
 	{
 		const double jx = halton(n % 32 + 1, 2), jy = halton(n % 32 + 1, 3);
 		at = speed * n;
+		if (changing)
+		{
+			rw = n / 8 % 2 ? fullW * 5u / 6u : fullW;
+			rh = n / 8 % 2 ? fullH * 5u / 6u : fullH;
+			ratio = static_cast<double>(ow) / rw;
+		}
 		BYTE* bytes = nullptr;
 		if (FAILED(up->Map(0, nullptr, reinterpret_cast<void**>(&bytes))))
 			return result;
@@ -153,8 +167,8 @@ Result Upscaled(Bench& bench, UINT rw, UINT rh, UINT ow, UINT oh, int frames, do
 				BYTE* const c = bytes + static_cast<size_t>(y) * pitch + x * 4u;
 				c[0] = c[1] = c[2] = static_cast<BYTE>(std::lround(v * 255.0));
 				c[3] = 255;
-				reinterpret_cast<float*>(bytes + static_cast<size_t>(rh + y) * pitch)[x] = 0.5f;
-				float* const m = reinterpret_cast<float*>(bytes + static_cast<size_t>(2u * rh + y) * pitch) + x * 2u;
+				reinterpret_cast<float*>(bytes + static_cast<size_t>(full + y) * pitch)[x] = 0.5f;
+				float* const m = reinterpret_cast<float*>(bytes + static_cast<size_t>(2u * full + y) * pitch) + x * 2u;
 				m[0] = static_cast<float>(-speed / ratio); // from here to where it was
 				m[1] = 0.0f;
 			}
@@ -169,8 +183,8 @@ Result Upscaled(Bench& bench, UINT rw, UINT rh, UINT ow, UINT oh, int frames, do
 			to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
 			from.pResource = up.Get();
 			from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-			from.PlacedFootprint.Offset = UINT64{ i } * pitch * rh;
-			from.PlacedFootprint.Footprint = { formats[i], rw, rh, 1u, pitch };
+			from.PlacedFootprint.Offset = UINT64{ i } * pitch * full;
+			from.PlacedFootprint.Footprint = { formats[i], fullW, fullH, 1u, pitch };
 			bench.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
 			b[i] = Transition(inputs[i], D3D12_RESOURCE_STATE_COPY_DEST, i == 0u ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE : kRead);
 		}
@@ -180,9 +194,9 @@ Result Upscaled(Bench& bench, UINT rw, UINT rh, UINT ow, UINT oh, int frames, do
 		u.size = sizeof(u);
 		u.flags = OptiUpscale_AutoExposure | (n == 0 ? OptiUpscale_Reset : 0u);
 		u.commandList = bench.list.Get();
-		u.color = { color.Get(), static_cast<uint32_t>(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE), rw, rh };
-		u.depth = { depth.Get(), static_cast<uint32_t>(kRead), rw, rh };
-		u.motion = { motion.Get(), static_cast<uint32_t>(kRead), rw, rh };
+		u.color = { color.Get(), static_cast<uint32_t>(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE), fullW, fullH };
+		u.depth = { depth.Get(), static_cast<uint32_t>(kRead), fullW, fullH };
+		u.motion = { motion.Get(), static_cast<uint32_t>(kRead), fullW, fullH };
 		u.output = { output.Get(), static_cast<uint32_t>(D3D12_RESOURCE_STATE_UNORDERED_ACCESS), ow, oh };
 		u.renderWidth = rw;
 		u.renderHeight = rh;
@@ -198,6 +212,7 @@ Result Upscaled(Bench& bench, UINT rw, UINT rh, UINT ow, UINT oh, int frames, do
 		info.size = sizeof(info);
 		result.ran = upscaler.Upscale(&upscaler, &u, &info) == OptiUpscaleResult_Evaluated;
 		result.name = info.upscaler;
+		result.made = xemfg_standalone::gMade - before;
 		if (!result.ran)
 			std::printf("the upscaler says: %s\n", info.why);
 		for (auto& t : b)
@@ -480,6 +495,8 @@ void Run()
 	Check("DittoSR: three times the size", third.ran && third.upscaled > third.plain + 3.0, Say(third));
 	const Result native = Upscaled(bench, 384u, 216u, 384u, 216u, 32, 0.0, 1.0);
 	Check("DittoSR: the same size, as anti-aliasing", native.ran && native.upscaled > native.plain + 2.0, Say(native));
+	const Result changing = Upscaled(bench, 192u, 108u, 384u, 216u, 40, 0.0, 1.0, {}, true); // made again each time, so the picture has eight frames
+	Check("DittoSR: the size changes while it runs", changing.ran && changing.upscaled > changing.plain, Say(changing));
 	Dlss(bench);
 	Messages(bench);
 }
@@ -517,6 +534,9 @@ void Other(const std::string& name, const wchar_t* folder, xemfg_standalone::Sr 
 	const Result moving = Upscaled(bench, 192u, 108u, 384u, 216u, 40, 1.7, 1.0, which), astray = Upscaled(bench, 192u, 108u, 384u, 216u, 40, -1.7, 1.0, which);
 	Check((name + ": twice the size, moving").c_str(), moving.ran && astray.ran && moving.upscaled > moving.plain && astray.upscaled > astray.plain,
 		Say(moving) + ". The other way " + Say(astray));
+	const Result changing = Upscaled(bench, 192u, 108u, 384u, 216u, 40, 0.0, 1.0, which, true);
+	Check((name + ": the size changes while it runs, without making it again").c_str(), changing.ran && changing.upscaled > changing.plain + 1.0 && changing.made <= 2,
+		Say(changing) + ", made " + std::to_string(changing.made) + " times");
 	Messages(bench);
 }
 } // namespace upscale_checks

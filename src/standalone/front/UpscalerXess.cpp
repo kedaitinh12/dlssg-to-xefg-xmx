@@ -72,6 +72,7 @@ struct Api
 	int32_t (*destroy)(Handle) = nullptr;
 	int32_t (*motionScale)(Handle, float, float) = nullptr;
 	int32_t (*inputSize)(Handle, const Size*, int32_t, Size*) = nullptr;
+	int32_t (*inputSizes)(Handle, const Size*, int32_t, Size*, Size*, Size*) = nullptr; // the best, the least and the most. From XeSS 1.2 on
 
 	bool Load(const std::wstring& file) noexcept
 	{
@@ -81,6 +82,7 @@ struct Api
 			f = dll ? reinterpret_cast<std::remove_reference_t<decltype(f)>>(GetProcAddress(dll, name)) : nullptr;
 			return f != nullptr;
 		};
+		get(inputSizes, "xessGetOptimalInputResolution");
 		return get(version, "xessGetVersion") && get(create, "xessD3D12CreateContext") && get(init, "xessD3D12Init") && get(execute, "xessD3D12Execute") &&
 			get(destroy, "xessDestroyContext") && get(motionScale, "xessSetVelocityScale") && get(inputSize, "xessGetInputResolution");
 	}
@@ -97,7 +99,9 @@ public:
 	const char* Name() const noexcept override { return name; }
 	bool Fits(const OptiUpscale& u) const noexcept override
 	{
-		return u.output.width == made.output.x && u.output.height == made.output.y && u.renderWidth == render.x && u.renderHeight == render.y && Flags(u) == made.flags;
+		const bool same = u.renderWidth == render.x && u.renderHeight == render.y;
+		const bool within = u.renderWidth >= least.x && u.renderHeight >= least.y && u.renderWidth <= most.x && u.renderHeight <= most.y;
+		return u.output.width == made.output.x && u.output.height == made.output.y && (same || within) && Flags(u) == made.flags;
 	}
 
 	bool Open(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, std::string& why)
@@ -120,13 +124,17 @@ public:
 		made.quality = AntiAliasing;
 		for (const int32_t quality : { UltraPerformance, Performance, Balanced, QualityMode, UltraQuality, UltraQualityPlus })
 		{
-			Size most{};
-			if (api.inputSize(context, &made.output, quality, &most) >= 0 && most.x >= render.x && most.y >= render.y)
+			Size size{};
+			if (api.inputSize(context, &made.output, quality, &size) >= 0 && size.x >= render.x && size.y >= render.y)
 			{
 				made.quality = quality;
 				break;
 			}
 		}
+		// A game may change how much it draws from one picture to the next. Within these it stays the same one
+		Size best{};
+		if (!api.inputSizes || api.inputSizes(context, &made.output, made.quality, &best, &least, &most) < 0)
+			least = most = render;
 		r = api.init(context, &made);
 		return r >= 0 || Failed("xessD3D12Init", r, why);
 	}
@@ -173,7 +181,7 @@ private:
 	Api api;
 	Handle context = nullptr;
 	InitParams made{};
-	Size render{};
+	Size render{}, least{}, most{};
 	char name[32] = "XeSS";
 };
 } // namespace

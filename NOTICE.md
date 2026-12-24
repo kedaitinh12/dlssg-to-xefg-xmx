@@ -218,7 +218,7 @@ Fork arithmetic modifications in W1c (only two locations):
   Snapdragon Game Super Resolution 2 (Qualcomm, BSD-3-Clause, `third_party/dittosr/LICENSE-snapdragon-gsr.txt`). `src/standalone/front/UpscalerDitto.cpp`
   runs it, in the order of DittoSR's `src/dittosr_dx11.cpp`.
 - `third_party/ffx_api`: the headers of the **AMD FidelityFX API** (FidelityFX SDK, commit `7539ae8`, MIT, Copyright (C) 2026 Advanced Micro Devices,
-  Inc.). FSR's and XeSS's dlls aren't part of this.
+  Inc.). FSR's, XeSS's and DLSS's dlls aren't part of this.
 - `third_party/presentmon_provider`: **PresentMon**'s provider (`Provider`, commit `02aa098`, MIT, Copyright (C) 2017-2024 Intel Corporation), by which
   PresentMon learns which frames are generated. The columns of the file that `src/standalone/MeasurePolicy.h` writes have its names and its meaning.
 - `LatencyTest` in `src/standalone/MeasurePolicy.h` follows the idea of AMD's **Frame Latency Meter** (MIT, Copyright (C) 2024 Advanced Micro Devices,

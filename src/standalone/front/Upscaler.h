@@ -51,7 +51,8 @@ public:
 // For pictures like this one. nullptr, and why: not here
 std::unique_ptr<SrBackend> MakeDittoSr(ID3D12Device* device, const OptiUpscale& first, std::string& why);
 std::unique_ptr<SrBackend> MakeXess(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, std::string& why);
-std::unique_ptr<SrBackend> MakeFsr(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, std::string& why);
+// sizesChange: the game draws more or fewer pixels from one picture to the next
+std::unique_ptr<SrBackend> MakeFsr(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, bool sizesChange, std::string& why);
 // preset: of the network, as NVIDIA counts them (A is 1). 0: its own choice
 std::unique_ptr<SrBackend> MakeDlss(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, uint32_t preset, std::string& why);
 
@@ -111,6 +112,8 @@ private:
 	static inline thread_local bool running = false;
 	Sr made = Sr::Off;
 	uint32_t madePreset = 0u;
+	uint32_t before[4]{}; // the sizes of the last call
+	bool sizesChange = false;
 	std::unique_ptr<SrBackend> backend;
 	std::string instead; // why DittoSR runs although another one was asked for
 	std::vector<std::pair<std::unique_ptr<SrBackend>, uint64_t>> retired;

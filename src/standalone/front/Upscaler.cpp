@@ -24,6 +24,8 @@ void Upscaler::Close() noexcept
 	retired.clear();
 	made = Sr::Off;
 	instead.clear();
+	sizesChange = false;
+	std::fill(std::begin(before), std::end(before), 0u);
 }
 
 void Upscaler::Retire() noexcept
@@ -49,6 +51,10 @@ uint32_t Upscaler::Run(const OptiUpscale& u, std::string& why)
 		why = "it is off";
 		return OptiUpscaleResult_Failed;
 	}
+	const uint32_t sizes[4] = { u.output.width, u.output.height, u.renderWidth, u.renderHeight };
+	if (std::equal(sizes, sizes + 2, before) && !std::equal(sizes + 2, sizes + 4, before + 2))
+		sizesChange = true;
+	std::copy(sizes, sizes + 4, before);
 	const uint32_t dlssPreset = wanted == Sr::Dlss ? preset.load(std::memory_order_relaxed) : 0u;
 	if (backend && (made != wanted || madePreset != dlssPreset || !backend->Fits(u)))
 		Retire();
@@ -58,7 +64,7 @@ uint32_t Upscaler::Run(const OptiUpscale& u, std::string& why)
 		if (wanted == Sr::Xess)
 			backend = MakeXess(device, u, folder, reason);
 		else if (wanted == Sr::Fsr)
-			backend = MakeFsr(device, u, folder, reason);
+			backend = MakeFsr(device, u, folder, sizesChange, reason);
 		else if (wanted == Sr::Dlss)
 			backend = MakeDlss(device, u, folder, dlssPreset, reason);
 		if (reason != instead && !reason.empty())

@@ -54,11 +54,13 @@ public:
 	const char* Name() const noexcept override { return name; }
 	bool Fits(const OptiUpscale& u) const noexcept override
 	{
-		return u.output.width == made.maxUpscaleSize.width && u.output.height == made.maxUpscaleSize.height && u.renderWidth == made.maxRenderSize.width &&
-			u.renderHeight == made.maxRenderSize.height && Flags(u) == made.flags;
+		const bool same = u.renderWidth == made.maxRenderSize.width && u.renderHeight == made.maxRenderSize.height;
+		const bool within = u.renderWidth <= made.maxRenderSize.width && u.renderHeight <= made.maxRenderSize.height;
+		return u.output.width == made.maxUpscaleSize.width && u.output.height == made.maxUpscaleSize.height &&
+			((made.flags & FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION) ? within : same) && Flags(u) == (made.flags & ~uint32_t{ FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION });
 	}
 
-	bool Open(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, std::string& why)
+	bool Open(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, bool sizesChange, std::string& why)
 	{
 		if (!api.Load(folder))
 		{
@@ -70,9 +72,9 @@ public:
 		backend.device = device;
 		made.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
 		made.header.pNext = &backend.header;
-		made.flags = Flags(first);
-		made.maxRenderSize = { first.renderWidth, first.renderHeight };
+		made.flags = Flags(first) | (sizesChange ? uint32_t{ FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION } : 0u);
 		made.maxUpscaleSize = { first.output.width, first.output.height };
+		made.maxRenderSize = sizesChange ? made.maxUpscaleSize : FfxApiDimensions2D{ first.renderWidth, first.renderHeight };
 		const ffxReturnCode_t r = api.create(&context, &made.header, nullptr);
 		made.header.pNext = nullptr;
 		if (r != FFX_API_RETURN_OK)
@@ -100,7 +102,7 @@ public:
 		d.output = Texture(u.output);
 		d.jitterOffset = { u.jitterX, u.jitterY };
 		d.motionVectorScale = { u.motionScaleX, u.motionScaleY };
-		d.renderSize = made.maxRenderSize;
+		d.renderSize = { u.renderWidth, u.renderHeight };
 		d.upscaleSize = made.maxUpscaleSize;
 		d.frameTimeDelta = u.frameTimeMs > 0.0f ? u.frameTimeMs : 16.7f;
 		d.preExposure = u.preExposure > 0.0f ? u.preExposure : 1.0f;
@@ -165,10 +167,10 @@ private:
 };
 } // namespace
 
-std::unique_ptr<SrBackend> MakeFsr(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, std::string& why)
+std::unique_ptr<SrBackend> MakeFsr(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, bool sizesChange, std::string& why)
 {
 	auto made = std::make_unique<Fsr>();
-	return made->Open(device, first, folder, why) ? std::move(made) : nullptr;
+	return made->Open(device, first, folder, sizesChange, why) ? std::move(made) : nullptr;
 }
 
 } // namespace xemfg_standalone
