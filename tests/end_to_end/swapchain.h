@@ -366,7 +366,7 @@ private:
 		c.motionScale[0] = static_cast<float>(mW) / static_cast<float>(W);
 		c.motionScale[1] = static_cast<float>(mH) / static_cast<float>(H);
 		c.reset = restart ? 1u : 0u;
-		c.ms = static_cast<float>(period);
+		c.ms = static_cast<float>(lastAt > 0.0 ? at - lastAt : period);
 		Call(api.Constants(fg, id, &c), "xefgSwapChainTagFrameConstants");
 		const FrameResource given[3] = { { 1u, 0u, {}, { mW, mH }, f.depth.Get(), D3D12_RESOURCE_STATE_COPY_DEST }, { 2u, 0u, {}, { mW, mH }, f.motion.Get(), D3D12_RESOURCE_STATE_COPY_DEST },
 			{ 0u, 0u, {}, { W, H }, f.hudless.Get(), D3D12_RESOURCE_STATE_COPY_DEST } };
@@ -514,6 +514,16 @@ inline int Look(Gpu& gpu, const std::string& folder, uint32_t W, uint32_t H, uin
 	char detail[320];
 	std::snprintf(detail, sizeof(detail), "%d pictures shown, %.0f not like the wall. They are %.4f radians behind the mouse as they were made, %.4f as they are shown", static_cast<int>(Shown::all.size()), unlike, off / n, left / n);
 	std::printf("missing/turned, in thousandths of a radian:%s\n", trail.c_str());
+	std::string gaps;
+	for (uint32_t k = 0; k <= frames; ++k) // k = 0: from the game's picture before to the first frame of the pair
+	{
+		double sum = 0.0;
+		int count = 0;
+		for (size_t i = 1; i < Shown::all.size(); ++i)
+			if (Shown::all[i].number > 0u && (Shown::all[i].number - 1u) % (frames + 1u) == k) sum += Shown::all[i].at - Shown::all[i - 1].at, ++count;
+		gaps += " " + std::to_string(static_cast<int>(sum / (std::max)(count, 1) + 0.5));
+	}
+	std::printf("ms from one shown frame to the next, the pair's first one first:%s\n", gaps.c_str());
 	expect("what is shown can be read", n > static_cast<int>(frames + 1u) * 40, detail);
 	if (warp) expect("frames are turned to where the mouse points", works && left < off * 0.45, detail);
 	else
