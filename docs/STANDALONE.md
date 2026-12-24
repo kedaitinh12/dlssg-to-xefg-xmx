@@ -108,7 +108,10 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   vectors, so it is there once `SceneData` has found them, and turns that on. **The game draws** (`DlssMode` in the ini's section
   `[SceneFeed]`) is how many pixels are left to the game: Unity, Unreal, FromSoftware's and some other engines are asked for the smaller size
   by themselves; with the others it only smooths the edges. The menu's line says what runs and from which size to which. It stays out of games that
-  call an upscaler themselves.
+  call an upscaler themselves. When no picture came for half a second (a menu, a loading screen), it starts anew, so nothing of the last scene is left
+  in the next one.
+  - `SrSharpness` (in the menu: **Sharpen what it makes**), 0 to 100, sharpens its picture with FSR 1's RCAS before the game goes on with it. It is 0, so
+    off. `Sharpness` is another one: for a picture that is scaled up to the window (`Scaler`).
   - **In place of the game's own anti-aliasing (TAA)** (`GameTaa=0` in the ini's section `[SceneFeed]`) puts it where the game's temporal anti-aliasing
     is, before the interface is drawn, and leaves the game's out. Leave the game's on in its settings: its pass is what is looked for, and until it is
     found with the camera's offset the game's stays. That works by what a pass reads and writes, so in Unity, Unreal and other engines with a plain
@@ -120,10 +123,21 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
     its unit (`pixels`, `half_pixels`, `uv` or `clip`); and 1 or -1 for each axis, so that it is how the picture moves, right and down.
   - XeSS: `libxess.dll` from Intel's XeSS SDK in a folder `XeMFG-SR` beside the standalone.
   - FSR: `amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` from AMD's FidelityFX SDK 2, or `amd_fidelityfx_dx12.dll` of
-    SDK 1, in the same folder.
+    SDK 1, in the same folder. That upscaler has FSR 4 for the RX 9000 and FSR 3.1 for the others.
+  - FSR 4 on an RX 6000 or RX 7000: `amd_fidelityfx_upscaler_dx12.dll` from the folder `exact` of
+    [fsr4-shader-performance-overrides](https://github.com/zgauthier2000/fsr4-shader-performance-overrides) (the archive for your graphics card) in place of
+    AMD's, with AMD's `amd_fidelityfx_loader_dx12.dll` beside it. It makes AMD's own picture of FSR 4.1.2 with quicker shaders. The menu's line then says
+    `FSR 4.1.2-exact`. Tested with the archive for graphics built into the processor (2026-11-22), on Windows' software renderer: it is loaded, and its
+    picture was 31.2 dB from the scene drawn at the full size, FSR 3.1's 25.1. The two archives for the RX 6000 and RX 7000 are untried here. Its author says:
+    only in single-player games, anti-cheat software can take a changed dll for tampering.
   - DLSS on an RTX graphics card: `nvngx_dlss.dll` in the same folder, from NVIDIA's DLSS SDK or from a game. NVIDIA's driver has the rest.
     `DlssPreset` (in the menu: **DLSS preset**) picks the network.
-  - DLSS on a Radeon: a replacement of NVIDIA's NGX, such as [d4r](https://github.com/countervolts/d4r)'s `nvngx.dll`, with `nvngx_dlss.dll` and
+  - DLSS on a Radeon RX 9000: [OpenSR](https://github.com/OpenNeuralRendering/OpenSR), which has kernels of its own for DLSS's networks K, L and M. Put its
+    `OpenSrRuntime.dll` and its folder `opensr` in `XeMFG-SR`, with an `nvngx_dlss.dll` 310.5.3 or newer beside them, and pick `SuperResolution=4`.
+    `DlssPreset` 11, 12 and 13 are K, L and M; every other number is K, the quickest. The first start makes the networks ready for your graphics card, which
+    can take a while: DittoSR does it until then. RX 7000 (with the folder `opensr-gfx11`) and RX 6000 (`opensr-gfx103`, only K) are experimental in OpenSR.
+    Untried so far: only the calls to it are tested.
+  - DLSS on a Radeon with a replacement of NVIDIA's NGX, such as [d4r](https://github.com/countervolts/d4r)'s `nvngx.dll`, with `nvngx_dlss.dll` and
     what else it needs beside it, in `XeMFG-SR` or in `XeMFG-SR\d4r`. Untried: such replacements are made for OptiScaler.
   - In a Unity game (64-bit, Direct3D 11 or 12), [UnityUpscalerBridge](https://github.com/cdozdil/UnityUpscalerBridge) can say where it goes: put its
     `UnityUpscalerBridge.asi` and `UnityUpscalerBridge.ini` beside the standalone's `.asi`, where the same ASI loader finds them, set `SuperResolution` to

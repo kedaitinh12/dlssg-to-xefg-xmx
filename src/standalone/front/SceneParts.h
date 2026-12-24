@@ -69,4 +69,9 @@ inline uint32_t WantedPreset() noexcept
 	return ClampedPreset(GetPrivateProfileIntW(L"Standalone", L"DlssPreset", 0, (Front::Get().Folder() + L"XeMFG-Standalone.ini").c_str()));
 }
 
+inline uint32_t WantedSharpness() noexcept
+{
+	return (std::min)(GetPrivateProfileIntW(L"Standalone", L"SrSharpness", 0, (Front::Get().Folder() + L"XeMFG-Standalone.ini").c_str()), 100u);
+}
+
 } // namespace xemfg_standalone
