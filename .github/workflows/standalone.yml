@@ -8,6 +8,8 @@ on:
     branches: ["**"]
     paths:
       - 'src/standalone/**'
+      - 'src/warp/**'
+      - 'src/WarpProbePolicy.h'
       - 'tests/standalone/**'
       - 'third_party/optical_f5low/**'
       - 'third_party/fsr1/**'
