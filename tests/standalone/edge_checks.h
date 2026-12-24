@@ -9,7 +9,7 @@
 namespace edge_checks
 {
 using upscale_checks::Bench;
-constexpr int kWidth = 320, kHeight = 180, kDoor[4] = { 0, 60, 24, 120 }; // the interface: it stands still at the left edge
+constexpr int kWidth = 320, kHeight = 180, kDoor[4] = { 0, 60, 24, 120 }, kSign[4] = { 8, 130, 48, 160 }; // the interface: it stands still. The motion knows of the door alone
 constexpr double kPan[2] = { 12.0, -6.0 };                                // from one picture to the next. A third of it is a whole number of pixels, too
 
 struct Way
@@ -21,14 +21,16 @@ struct Way
 struct Found
 {
 	bool ran = false;
-	int lost = 0, mended = 0, touched = 0, door = 0; // places with the wrong color, those that are right now; right ones that are changed; those under the interface
-	std::string Say() const { return std::to_string(mended) + " of " + std::to_string(lost) + " are right now, " + std::to_string(touched) + " others changed, " + std::to_string(door) + " of the interface"; }
+	int lost = 0, mended = 0, worse = 0, touched = 0, door = 0; // places with the wrong color, those that are right now and those with another wrong one; right ones that are
+	                                                              // changed; those under the interface
+	std::string Say() const { return std::to_string(mended) + " of " + std::to_string(lost) + " are right now, " + std::to_string(worse) + " differently wrong, " + std::to_string(touched) + " others changed, " + std::to_string(door) + " of the interface"; }
 };
 
-inline bool InDoor(int x, int y) { return x >= kDoor[0] && x < kDoor[2] && y >= kDoor[1] && y < kDoor[3]; }
+inline bool In(const int* r, int x, int y) { return x >= r[0] && x < r[2] && y >= r[1] && y < r[3]; }
+inline bool Interface(int x, int y) { return In(kDoor, x, y) || In(kSign, x, y); }
 inline BYTE Color(int x, int y, double t)
 {
-	if (InDoor(x, y))
+	if (Interface(x, y))
 		return static_cast<BYTE>(x / 3 % 2 ? 250 : 5);
 	return static_cast<BYTE>(std::lround(255.0 * upscale_checks::Scene(x + 0.5 - kPan[0] * t + 40.0, y + 0.5 - kPan[1] * t + 20.0)));
 }
@@ -50,7 +52,7 @@ inline Found Mended(Bench& bench, double share, const Way& way = {})
 	// Whether only one of the two pictures has what the frame shows here
 	const auto lost = [&](int x, int y) {
 		const auto in = [&](double by) { const double px = x + 0.5 + by * kPan[0], py = y + 0.5 + by * kPan[1]; return px >= 0.0 && px <= w && py >= 0.0 && py <= h; };
-		return !InDoor(x, y) && in(1.0 - share) != in(-share);
+		return !Interface(x, y) && in(1.0 - share) != in(-share);
 	};
 	const auto half = [](float v) { // of a number that isn't 0 and not small
 		uint32_t b;
@@ -70,7 +72,7 @@ inline Found Mended(Bench& bench, double share, const Way& way = {})
 	for (int y = 0; y < static_cast<int>(mh); ++y)
 		for (int x = 0; x < static_cast<int>(mw); ++x)
 		{
-			const bool rim = way.rim && (x < 7 || y < 5 || x >= static_cast<int>(mw) - 7 || y >= static_cast<int>(mh) - 5), stands = rim || InDoor(x * 2, y * 2);
+			const bool rim = way.rim && (x < 7 || y < 5 || x >= static_cast<int>(mw) - 7 || y >= static_cast<int>(mh) - 5), stands = rim || In(kDoor, x * 2, y * 2);
 			uint16_t* const m = reinterpret_cast<uint16_t*>(bytes + (3u * h + static_cast<size_t>(y)) * pitch) + static_cast<size_t>(x) * 2u;
 			m[0] = stands ? uint16_t{ 0 } : half(static_cast<float>(-kPan[0]));
 			m[1] = stands ? uint16_t{ 0 } : half(static_cast<float>(-kPan[1]));
@@ -124,8 +126,9 @@ inline Found Mended(Bench& bench, double share, const Way& way = {})
 				for (size_t c = 0u; c < 3u; ++c)
 					right &= std::abs(bytes[at + c] - Color(x, y, share)) <= 2;
 				found.mended += right;
+				found.worse += changed && !right;
 			}
-			else if (InDoor(x, y))
+			else if (Interface(x, y))
 				found.door += changed;
 			else
 				found.touched += changed;
@@ -145,10 +148,10 @@ inline void Run()
 	}
 	const Found middle = Mended(bench, 0.5), third = Mended(bench, 1.0 / 3.0), rim = Mended(bench, 0.5, { false, true }), untold = Mended(bench, 0.5, { false, true, true }),
 		cut = Mended(bench, 0.5, { true });
-	// Some stay: where a flat place looks as if it stood still, and beside the interface, whose motion is near
-	const auto good = [](const Found& f, int percent) { return f.ran && f.lost > 1000 && f.mended * 100 >= f.lost * percent && f.touched == 0 && f.door == 0; };
-	Check("the frames' edges come from the picture that has them", good(middle, 85) && good(third, 85), middle.Say() + "; at a third " + third.Say());
-	Check("the frames' edges: the motion is taken further in with an optical flow", good(rim, 85) && untold.ran && untold.mended < rim.mended / 2, rim.Say() + "; without that " + untold.Say());
+	// Some stay: where a flat place looks as if it stood still, and where the place that they would come from is under the interface
+	const auto good = [](const Found& f, int percent) { return f.ran && f.lost > 1000 && f.mended * 100 >= f.lost * percent && f.worse == 0 && f.touched == 0 && f.door == 0; };
+	Check("the frames' edges come from the picture that has them", good(middle, 75) && good(third, 75), middle.Say() + "; at a third " + third.Say());
+	Check("the frames' edges: the motion is taken further in with an optical flow", good(rim, 75) && untold.ran && untold.mended < rim.mended / 2, rim.Say() + "; without that " + untold.Say());
 	Check("the frames' edges stay after a cut", cut.ran && cut.mended < cut.lost / 20 && cut.touched == 0 && cut.door == 0, cut.Say());
 	upscale_checks::Messages(bench);
 }
