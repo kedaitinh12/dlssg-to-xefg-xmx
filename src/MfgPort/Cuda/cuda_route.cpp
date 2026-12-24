@@ -1335,7 +1335,7 @@ bool RuntimeDevice(ID3D12Device* device, std::string& owner) noexcept
         const wchar_t* leaf{};
         bool system{};
         if (!ImageOf(address, path, leaf, system)) { owner = "not_an_image"; return false; }
-        if (!_wcsicmp(leaf, L"D3D12Core.dll") || (system && !_wcsicmp(leaf, L"d3d12.dll"))) continue;
+        if (!_wcsicmp(leaf, L"D3D12Core.dll") || (system && !_wcsicmp(leaf, L"d3d12.dll")) || single_overlay::native::TakesDebugLayer(leaf)) continue;
         owner.clear();
         for (; *leaf && owner.size() < 64; ++leaf) owner += *leaf >= 0x20 && *leaf < 0x7F && *leaf != L'"' && *leaf != L'\\' ? char(*leaf) : '?';
         return false;

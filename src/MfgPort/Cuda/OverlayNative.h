@@ -42,4 +42,12 @@ template<class T> bool Unwrap(IUnknown* input, Microsoft::WRL::ComPtr<T>& output
     }
     return false;
 }
+
+// This project's: Direct3D's debug layer is a wrapper, too, and shows nothing of what is behind it. tests/end_to_end asks for its device to be
+// taken like the runtime's own one (XEFG_DEBUG_LAYER=1), so that the layer listens to what the mod's passes do.
+inline bool TakesDebugLayer(const wchar_t* image) noexcept
+{
+    wchar_t value[4]{};
+    return !_wcsicmp(image, L"D3D12SDKLayers.dll") && GetEnvironmentVariableW(L"XEFG_DEBUG_LAYER", value, 4) == 1 && value[0] == L'1';
+}
 } // namespace single_overlay::native

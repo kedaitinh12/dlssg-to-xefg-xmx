@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // This mod's dll with Intel's libxess_fg.dll, called as Streamline calls it, on Windows' software renderer. The game is a made-up scene that is
-// known at every moment, so what a generated frame should have been is known, too. Direct3D's debug layer listens all the time.
+// known at every moment, so what a generated frame should have been is known, too.
 //
 //   end_to_end <the mod's dll> [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-frames 1]
-//              [-hudless] [-settle 12] [-save file] [-against file] [-atmost levels percent] [-better name=error] [-status text] [-gbv]
+//              [-hudless] [-settle 12] [-save file] [-against file] [-atmost levels percent] [-better error] [-status text] [-menu] [-debug] [-gbv]
 //
 // -set: a setting by its name in OptiScaler.ini. -save: the frames, for another run's -against, which says how far they are apart and with
-// -atmost fails when it is more. -status: fails unless the mod's menu says this. The dll reads its settings once: a run each.
+// -atmost fails when it is more. -better: fails unless they are nearer to the real ones than this. -status: fails unless the mod's menu says
+// this. -debug: Direct3D's debug layer listens, and fails for its errors; -gbv: with its checks on the GPU, too. The dll reads its settings once:
+// a run each.
 
 #include "../../src/NGX.h"
 #include "../../src/optiscaler_plugin.h"
@@ -247,13 +249,17 @@ struct Gpu
 	uint32_t used = 0u;
 	std::vector<ComPtr<ID3D12Resource>> kept; // until the queue is empty
 
-	void Start(bool gpuBased)
+	void Start(bool listen, bool gpuBased)
 	{
-		ComPtr<ID3D12Debug> debug;
-		Check(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)), "the debug layer isn't there");
-		debug->EnableDebugLayer();
-		ComPtr<ID3D12Debug1> debug1;
-		if (gpuBased && SUCCEEDED(debug.As(&debug1))) debug1->SetEnableGPUBasedValidation(TRUE);
+		if (listen || gpuBased)
+		{
+			SetEnvironmentVariableA("XEFG_DEBUG_LAYER", "1"); // its device isn't the runtime's, and the mod leaves such ones alone otherwise
+			ComPtr<ID3D12Debug> debug;
+			Check(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)), "the debug layer isn't there");
+			debug->EnableDebugLayer();
+			ComPtr<ID3D12Debug1> debug1;
+			if (gpuBased && SUCCEEDED(debug.As(&debug1))) debug1->SetEnableGPUBasedValidation(TRUE);
+		}
 		ComPtr<IDXGIFactory4> factory;
 		Check(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)), "CreateDXGIFactory2");
 		ComPtr<IDXGIAdapter> warp;
@@ -414,7 +420,7 @@ int main(int argc, char** argv)
 	std::string dll, save, against;
 	std::vector<std::string> statuses;
 	Scene scene;
-	bool full = false, eight = false, normal = false, hudless = false, gpuBased = false;
+	bool full = false, eight = false, normal = false, hudless = false, listen = false, gpuBased = false, menu = false;
 	uint32_t frames = 1u, settle = 12u;
 	double atMostLevels = -1.0, atMostPercent = 0.0, better = -1.0;
 	gPlugin.settings = { { "overlap", "0" }, { "vulkanhooks", "false" }, { "xefghostmode", "1" } }; // as the standalone: there's no swap chain here
@@ -441,13 +447,15 @@ int main(int argc, char** argv)
 		else if (a == "-atmost") { atMostLevels = std::atof(next()); atMostPercent = std::atof(next()); }
 		else if (a == "-better") better = std::atof(next());
 		else if (a == "-status") statuses.push_back(next());
+		else if (a == "-menu") menu = true;
+		else if (a == "-debug") listen = true;
 		else if (a == "-gbv") gpuBased = true;
 		else if (a[0] == '-') { std::printf("FAIL: %s?\n", a.c_str()); return 2; }
 		else dll = a;
 	}
 
 	Gpu gpu;
-	gpu.Start(gpuBased);
+	gpu.Start(listen, gpuBased);
 	const HMODULE mod = LoadLibraryExA(dll.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
 	if (!mod) { std::printf("FAIL: %s: error %lu\n", dll.c_str(), GetLastError()); return 3; }
 	const auto init = reinterpret_cast<PFN_OptiPluginInit>(GetProcAddress(mod, OPTI_PLUGIN_INIT_NAME));
@@ -637,8 +645,8 @@ int main(int argc, char** argv)
 	}
 	const uint64_t complaints = gpu.Complaints();
 	ok = ok && complaints == 0u;
-	std::printf("debug layer errors: %llu\n", static_cast<unsigned long long>(complaints));
-	if (!ok)
+	if (listen || gpuBased) std::printf("debug layer errors: %llu\n", static_cast<unsigned long long>(complaints));
+	if (!ok || menu)
 		for (const std::string& line : gPlugin.shown) std::printf("  menu: %s\n", line.c_str());
 
 	release(feature);
