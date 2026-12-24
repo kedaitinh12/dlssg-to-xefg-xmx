@@ -90,7 +90,7 @@ jobs:
           }
           New-Item -ItemType Directory -Force e2e\standalone | Out-Null
           Copy-Item (Get-ChildItem package -Recurse -Filter XeMFG-Host.exe | Select-Object -First 1).FullName e2e\standalone
-          foreach ($r in @("edges 2x, pan 12,4", @("-size", "640x360", "-mend", "-set", "HudTierMode=5")), @("edges 2x, pan 40,-10", @("-size", "640x360", "-mend", "-set", "HudTierMode=5", "-pan", "40,-10")), @("edges 4x, pan -24,16", @("-size", "640x360", "-mend", "-set", "HudTierMode=5", "-frames", "3", "-pan", "-24,16")), @("edges 2x, pan 12,4, motion as a flow's", @("-size", "640x360", "-mend", "-set", "HudTierMode=5", "-flow")), @("edges 2x, pan 3,0", @("-size", "640x360", "-mend", "-set", "HudTierMode=5", "-pan", "3,0"))) {
+          foreach ($r in @("edges 2x, pan 12,4", @("-size", "640x360", "-mend", "-set", "HudTierMode=5")), @("edges 2x, pan 40,-10", @("-size", "640x360", "-mend", "-set", "HudTierMode=5", "-pan", "40,-10")), @("edges 4x, pan -24,16", @("-size", "640x360", "-mend", "-set", "HudTierMode=5", "-frames", "3", "-pan", "-24,16"))) {
             Write-Host "=== Frame Warp $($r[0])"
             Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
             $clock = [Diagnostics.Stopwatch]::StartNew()

@@ -26,18 +26,22 @@ float2 Moved(float2 at, float2 rim)
 
 bool In(float2 at) { return all(at >= 0.0) && all(at <= float2(size)); }
 
-// Whether the two pictures are the same here, as under an interface: not only by chance at one place
+// Whether the two pictures are the same here, as under an interface: at this place, and at two of those around it, or it is by chance. Not at
+// all of them: at the border of the interface some are beside it
 bool Still(float2 at)
 {
     static const int2 around[5] = { int2(0, 0), int2(-2, 0), int2(2, 0), int2(0, -2), int2(0, 2) };
-    bool same = true;
+    int same = 0;
+    bool here = false;
     [unroll] for (int i = 0; i < 5; ++i)
     {
         const int3 p = int3(clamp(int2(at) + around[i], 0, size - 1), 0);
         const float3 a = Now.Load(p).rgb, b = Before.Load(p).rgb;
-        same = same && all(abs(a - b) <= 0.006 * max(1.0, max(abs(a), abs(b))));
+        const bool is = all(abs(a - b) <= 0.006 * max(1.0, max(abs(a), abs(b))));
+        same += is ? 1 : 0;
+        here = i == 0 ? is : here;
     }
-    return same;
+    return here && same >= 3;
 }
 
 [numthreads(8, 8, 1)]
