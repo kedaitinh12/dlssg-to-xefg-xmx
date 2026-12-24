@@ -190,7 +190,7 @@ struct
 	std::unique_ptr<Beside> beside;
 	std::unordered_map<const NGXHandle*, std::unique_ptr<Feature>> features;
 	Sr sr = Sr::Off;
-	uint32_t preset = 0u;
+	uint32_t preset = 0u, sharpness = 0u;
 	double askedAt = 0.0;
 	std::string says;
 }& gState = *new std::remove_reference_t<decltype(gState)>; // the process may end in a call
@@ -208,8 +208,9 @@ void AskSettings() noexcept
 	if (const Sr wanted = WantedSr(); wanted != Sr::Off)
 		gState.sr = wanted;
 	gState.preset = WantedPreset();
+	gState.sharpness = WantedSharpness();
 	for (auto& [handle, f] : gState.features)
-		f->upscaler.Select(gState.sr, gState.preset);
+		f->upscaler.Select(gState.sr, gState.preset, gState.sharpness);
 }
 
 Call ReadCall(const NGXParameter& p) noexcept
@@ -538,7 +539,7 @@ NGXResult Create(uint32_t feature, NGXParameter* p, NGXHandle** out) noexcept
 		if (f->width == 0u || f->height == 0u)
 			return NGX_FAIL_INVALID_PARAMETER;
 		AskSettings();
-		f->upscaler.Open(device, Front::Get().Folder() + L"XeMFG-SR\\", gState.sr, gState.preset);
+		f->upscaler.Open(device, Front::Get().Folder() + L"XeMFG-SR\\", gState.sr, gState.preset, gState.sharpness);
 		*out = &f->handle;
 		FrontLog("Unity bridge: a camera, %ux%u to %ux%u, flags 0x%x", p->GetOr("Width", 0u), p->GetOr("Height", 0u), f->width, f->height, static_cast<unsigned>(f->flags));
 		gState.features.emplace(*out, std::move(f));

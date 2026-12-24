@@ -298,7 +298,7 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		"the ones before. It needs the game's own depth and motion vectors, and is there once they are found. Unity, Unreal, FromSoftware's and some\n"
 		"other engines take another size by themselves; in the others it only smooths the edges.\n\n"
 		"DittoSR is part of this. XeSS, FSR and DLSS need their dlls in the folder XeMFG-SR beside the standalone (see docs/STANDALONE.md). DLSS is\n"
-		"for RTX graphics cards, others need a replacement of NVIDIA's NGX there, too.\n\n"
+		"for RTX graphics cards; on a Radeon RX 9000 OpenSR runs it from there, and others need a replacement of NVIDIA's NGX.\n\n"
 		"A change counts when this menu is closed. If neither this nor the depth and motion above was on when the game started, it takes the next\n"
 		"start.");
 	if (s.superResolution != 0u)
@@ -313,6 +313,9 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		Tip("Leave the game's temporal anti-aliasing on in its settings. Its pass is looked for and left out, and super resolution does its work at that\n"
 			"point of the picture: sharper, less smearing, and the interface isn't touched. Until the pass is found, or where it isn't, the game's stays.\n"
 			"Unity and Unreal, and a few games that are known by their shaders (docs/STANDALONE.md). Turn it off if things in motion shake.");
+		ImGui::SliderInt("Sharpen what it makes", &s.srSharpness, 0, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
+		Tip("FSR 1's sharpening (RCAS) over the picture that super resolution makes. 0: none. XeSS and FSR 2 to 4 are a little soft, DLSS seldom needs it.\n"
+			"The other slider, Sharpness, is for a picture that is scaled up to the window.");
 	}
 	if (s.superResolution == 4u)
 	{
