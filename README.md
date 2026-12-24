@@ -244,6 +244,21 @@ needs longer for the first frame than one of these steps makes the whole game sl
 under *Pacing & latency* (`HostPacingYields=1`) makes the steps a little shorter while that happens: the game keeps more of its rate, and one gap
 in each group is a little longer than the others. It is off until you turn it on. Compare the game's own frame rate with and without it.
 
+### NVIDIA DLSS: dll and presets
+
+On NVIDIA cards, in games that have DLSS Super Resolution or Ray Reconstruction, **Change the game's DLSS (experimental)** under *NVIDIA DLSS: dll
+and presets* (`NvDlss=1`) does two things. It is off until you turn it on, and needs one restart of the game then.
+
+- **A newer dll.** Put `nvngx_dlss.dll` (Super Resolution) or `nvngx_dlssd.dll` (Ray Reconstruction) beside this mod's dll. It is loaded instead of the
+  game's if it is newer and signed by NVIDIA; the game's files stay as they are. The mod brings none of NVIDIA's files. `NvDlssDlls=0` turns this
+  part off.
+- **The preset**, which is the network that NVIDIA's dll runs: J, K, L or M for Super Resolution (`NvDlssPreset=10` to `13`), D, E or F for Ray
+  Reconstruction (`NvDlssdPreset=4` to `6`), `0` for the game's. Another one counts at once in most games. Where the NVIDIA app sets a preset, that one
+  stays until the next start of the game if none was picked here before.
+
+The menu shows which version runs, whose it is and with which preset, and why the dll in the mod's folder isn't used if it isn't. Games with an online
+anti-cheat may not allow a changed dll.
+
 ## Build
 
 Visual Studio 2026 (v145 toolset), open `dlssg-to-xefg.sln` and build Release x64. The output lands in `bin\Release`.

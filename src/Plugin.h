@@ -159,6 +159,9 @@ namespace Plugin
 		std::atomic_bool hostPacingYields = false;
 		// Frame Warp on the host route (src/warp/HostWarp.h): each frame is turned to where the mouse points right before XeFG shows it
 		std::atomic_bool hostFrameWarp = false;
+		// NVIDIA's DLSS in the game (src/ngx/nv_dlss.h): a newer dll beside this one, and the presets. 0: the game's
+		std::atomic_bool nvDlss = false, nvDlssDlls = true;
+		std::atomic_int32_t nvDlssPreset = 0, nvDlssdPreset = 0;
 		// Ignores game-supplied DLSSG.Reset (fixes games that spam Reset=1 every frame; internal safety resets still apply)
 		std::atomic_bool ignoreGameReset = false;
 		// O1a D3D12 queue overlap: 0 = Off (Overlap=0 / XEFG_OVERLAP=0), 1 = Host only (Overlap=1 / XEFG_OVERLAP=1),

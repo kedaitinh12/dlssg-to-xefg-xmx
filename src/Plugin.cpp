@@ -28,6 +28,7 @@
 #include "Timing/FeatureMeasure.h"
 #include "XeFG.h"
 #include "host/XeFgHost.h"
+#include "ngx/nv_dlss.h"
 #include "pacing/HostPresentWait.h"
 #include "loader/EarlyLoaderCore.h"
 #include "loader/SessionMarkerWin.h"
@@ -210,6 +211,53 @@ namespace
 	NoticeKind lastNoticeKind = NoticeKind::None;
 	std::string lastNoticeFeature;
 	bool unsavedSettings = false;
+
+	// NVIDIA's DLSS by the settings. The first time it's on, loading libraries and NVIDIA's runtime are hooked
+	void ApplyNvDlss()
+	{
+		NvDlss::Choice c;
+		c.on = Plugin::options.nvDlss.load(std::memory_order_relaxed);
+		c.ownDlls = Plugin::options.nvDlssDlls.load(std::memory_order_relaxed);
+		c.sr = static_cast<uint32_t>(Plugin::options.nvDlssPreset.load(std::memory_order_relaxed));
+		c.rr = static_cast<uint32_t>(Plugin::options.nvDlssdPreset.load(std::memory_order_relaxed));
+		static std::atomic<bool> started{ false };
+		if (c.on && !started.exchange(true))
+		{
+			NvDlss::Start(ThisModulePath().parent_path(), [](bool warning, const std::string& text) {
+				if (warning)
+					Log::Warn("nv_dlss: {}", text);
+				else
+					Log::Info("nv_dlss: {}", text);
+			});
+			std::string why;
+			if (!AmdLinAlgUnlock::RegisterLoadLibraryObserver([](LPCWSTR name, HMODULE module) { NvDlss::Loaded(name, module); }, why) ||
+				!AmdLinAlgUnlock::SetLoadLibraryRedirect([](LPCWSTR name) { return NvDlss::Instead(name); }, why))
+				Log::Warn("nv_dlss: {}", why);
+		}
+		NvDlss::Choose(c);
+	}
+
+	std::string NvDlssLine(int kind, const NvDlss::State& state)
+	{
+		const NvDlss::Dll& dll = state.dll[kind];
+		const auto& feature = kind == 0 ? state.features.primary : state.features.rrPrimary;
+		const char* const name = kind == 0 ? "Super Resolution" : "Ray Reconstruction";
+		if (dll.running.empty())
+			return std::format("{}: the game hasn't started it", name);
+		std::string line = std::format("{}: {}, {}", name, dll.running, dll.ours ? "from the mod's folder" : "the game's or the driver's");
+		if (!feature.valid)
+			return line;
+		const auto letter = [](uint32_t preset) { return preset != 0u && preset < 26u ? std::string(1u, static_cast<char>('A' + preset - 1u)) : std::string("NVIDIA's choice"); };
+		line += feature.activePreset != 0u ? std::format(", preset {}", letter(feature.activePreset)) : std::format(", the game's preset ({})", letter(feature.gameHint));
+		switch (feature.unavailable)
+		{
+		case dlss_sr::Unavailable::eParameters: return line + ". The new one comes with the next change of resolution or the next start of the game";
+		case dlss_sr::Unavailable::eCreateFailed: return line + ". NVIDIA's dll refused the new one";
+		case dlss_sr::Unavailable::eDriverOverride: return line + ". The NVIDIA app sets one, so the new one comes with the next start of the game";
+		case dlss_sr::Unavailable::eCapacity: return line + ". Too many changes at once, pick it again";
+		default: return line;
+		}
+	}
 
 	void NotifySettingChanged(NoticeKind kind, const char* featureName)
 	{
@@ -2168,6 +2216,68 @@ namespace
 			}
 		}
 
+		if (constexpr uint32_t kNvidia = 0x10DEu, kUnknown = 0u; (Plugin::gpuVendorId.load(std::memory_order_relaxed) == kNvidia ||
+			Plugin::gpuVendorId.load(std::memory_order_relaxed) == kUnknown) && Group("nvdlss", "NVIDIA DLSS: dll and presets", false))
+		{
+			bool on = Plugin::options.nvDlss.load(std::memory_order_relaxed);
+			if (api->Checkbox("Change the game's DLSS (experimental)", &on))
+			{
+				Plugin::options.nvDlss.store(on, std::memory_order_relaxed);
+				api->SetBool(self, "NvDlss", on);
+				ApplyNvDlss();
+				NotifySettingChanged(NoticeKind::RestartGame, "NVIDIA DLSS");
+			}
+			HelpMarker("For NVIDIA cards, in games that have DLSS Super Resolution or Ray Reconstruction. If it was off when the game started, restart the game\n"
+					   "once. Games with an online anti-cheat may not allow a changed dll.");
+			ScopedDisable off(!on);
+			bool own = Plugin::options.nvDlssDlls.load(std::memory_order_relaxed);
+			if (api->Checkbox("Use the newer dll from the mod's folder", &own))
+			{
+				Plugin::options.nvDlssDlls.store(own, std::memory_order_relaxed);
+				api->SetBool(self, "NvDlssDlls", own);
+				ApplyNvDlss();
+				NotifySettingChanged(NoticeKind::RestartGame, "NVIDIA DLSS dll");
+			}
+			HelpMarker("Put nvngx_dlss.dll (Super Resolution) or nvngx_dlssd.dll (Ray Reconstruction) beside dlssg_to_xefg_intel_is_better.dll. Each is used when it\n"
+					   "is newer than the game's and signed by NVIDIA. This mod brings none. It counts from the next start of the game.");
+			const auto preset = [&](const char* label, const char* const* names, const int32_t* values, int32_t count, std::atomic_int32_t& option) {
+				const int32_t now = option.load(std::memory_order_relaxed);
+				int32_t at = 0;
+				for (int32_t i = 0; i < count; ++i)
+					if (values[i] == now)
+						at = i;
+				if (!api->Combo(label, &at, names, count, nullptr))
+					return false;
+				option.store(values[std::clamp(at, 0, count - 1)], std::memory_order_relaxed);
+				ApplyNvDlss();
+				NotifySettingChanged(NoticeKind::LiveSaved, label);
+				return true;
+			};
+			static const char* const SrNames[] = { "The game's", "J", "K", "L", "M" };
+			static const char* const RrNames[] = { "The game's", "D", "E", "F" };
+			static constexpr int32_t SrValues[] = { 0, 10, 11, 12, 13 }, RrValues[] = { 0, 4, 5, 6 };
+			if (preset("Super Resolution preset", SrNames, SrValues, 5, Plugin::options.nvDlssPreset))
+				api->SetInt(self, "NvDlssPreset", Plugin::options.nvDlssPreset.load(std::memory_order_relaxed));
+			if (preset("Ray Reconstruction preset", RrNames, RrValues, 4, Plugin::options.nvDlssdPreset))
+				api->SetInt(self, "NvDlssdPreset", Plugin::options.nvDlssdPreset.load(std::memory_order_relaxed));
+			HelpMarker("The networks of NVIDIA's dll. Which ones it has depends on its version: one that is missing leaves the game's. A change counts at once in\n"
+					   "most games.");
+			if (on)
+			{
+				const NvDlss::State state = NvDlss::Read();
+				if (!state.problem.empty())
+					Yellow(state.problem.c_str());
+				else if (!state.runtime)
+					api->TextDisabled("NVIDIA's DLSS runtime isn't there yet: the game starts it with DLSS");
+				for (int kind = 0; kind < 2; ++kind)
+				{
+					api->TextDisabled(NvDlssLine(kind, state).c_str());
+					if (own && !state.dll[kind].why.empty())
+						api->TextDisabled(std::format("  The one in the mod's folder ({}) isn't used: {}", state.dll[kind].own.empty() ? "?" : state.dll[kind].own, state.dll[kind].why).c_str());
+				}
+			}
+		}
+
 		if (Group("diag", "Diagnostics", false))
 		{
 			bool debugLines = Plugin::options.debugLines;
@@ -2409,7 +2519,7 @@ namespace
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostFrameWarp", "HostPacingYields", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SkipWaits", "FastNetworks", "ColumnSplat"
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostFrameWarp", "HostPacingYields", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SkipWaits", "FastNetworks", "ColumnSplat"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -2445,6 +2555,11 @@ namespace
 			Plugin::options.opticalComposeD3d12 = false;
 			Plugin::options.hostFrameWarp = false;
 			Plugin::options.hostPacingYields = false;
+			Plugin::options.nvDlss = false;
+			Plugin::options.nvDlssDlls = true;
+			Plugin::options.nvDlssPreset = 0;
+			Plugin::options.nvDlssdPreset = 0;
+			ApplyNvDlss();
 			Plugin::options.columnSplatD3d12 = false;
 			Plugin::options.composeWave32 = false;
 			Plugin::options.fastNetworksD3d12 = false;
@@ -3227,6 +3342,12 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.nvFlipMeteringMode.store(std::clamp(getIntSetting("HostFlipMetering", 0), 0, 2), std::memory_order_relaxed);
 	Plugin::options.hostFrameWarp = getBoolSetting("HostFrameWarp", false);
 	Plugin::options.hostPacingYields = getBoolSetting("HostPacingYields", false);
+	Plugin::options.nvDlss = getBoolSetting("NvDlss", false);
+	Plugin::options.nvDlssDlls = getBoolSetting("NvDlssDlls", true);
+	Plugin::options.nvDlssPreset = getIntSetting("NvDlssPreset", 0);
+	Plugin::options.nvDlssdPreset = getIntSetting("NvDlssdPreset", 0);
+	if (Plugin::options.nvDlss)
+		ApplyNvDlss();
 	{
 		bool sfExplicit = false;
 		const bool sfVal = getBoolSetting("ShareFlows", Plugin::options.shareFlows, &sfExplicit);
