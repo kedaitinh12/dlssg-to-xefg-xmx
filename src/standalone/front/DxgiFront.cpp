@@ -97,6 +97,22 @@ struct Copier11
 	}
 	uint64_t Taken() const { return taken ? taken->GetCompletedValue() : 0u; }
 
+	// Until the graphics card is through with that picture
+	void Drawn(uint64_t number, uint32_t ms)
+	{
+		if (!ready || ready->GetCompletedValue() >= number)
+			return;
+		// What the game has drawn for this picture may still be with its driver. Left there, the graphics card would have nothing to do when
+		// it is through with the picture before
+		ComPtr<ID3DDeviceContextState> games;
+		if (eleven)
+			context->SwapDeviceContextState(eleven.Get(), &games);
+		context->Flush();
+		if (eleven)
+			context->SwapDeviceContextState(games.Get(), nullptr);
+		WaitForFence(ready.Get(), number, ms);
+	}
+
 	bool Copy(IDXGISwapChain* chain, uint32_t slot, uint64_t number)
 	{
 		ComPtr<ID3D11Texture2D> back;
@@ -335,7 +351,7 @@ void OnPresent(IDXGISwapChain* chain) noexcept
 		std::scoped_lock lock(gMutex);
 		if (const auto it = gNoted.find(chain); it != gNoted.end() && d.BufferDesc.Format == DXGI_FORMAT_R10G10B10A2_UNORM)
 			p.colorSpace = static_cast<uint32_t>(it->second.colorSpace);
-		const Step step = d11 ? front.Next(p, gCopier11.Taken(), [](uint64_t number, uint32_t ms) { WaitForFence(gCopier11.ready.Get(), number, ms); }) :
+		const Step step = d11 ? front.Next(p, gCopier11.Taken(), [](uint64_t number, uint32_t ms) { gCopier11.Drawn(number, ms); }) :
 			front.Next(p, gCopier12.Taken(), [](uint64_t number, uint32_t ms) { WaitForFence(gCopier12.ready.Get(), number, ms); });
 		if (step == Step::Open)
 			front.Opened(d11 ? gCopier11.Open(d11.Get(), front.Handles(), ten) : gCopier12.Open(d12.Get(), queue.Get(), front.Handles()));

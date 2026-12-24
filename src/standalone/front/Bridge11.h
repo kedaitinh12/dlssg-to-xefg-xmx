@@ -24,6 +24,7 @@ public:
 	LUID Adapter() const noexcept { return luid; }
 	uint64_t Taken() const noexcept { return taken ? taken->GetCompletedValue() : 0u; }
 
+	bool Given(uint64_t number) const noexcept { return !ready || ready->GetCompletedValue() >= number; } // copied, and the copy is done
 	void Drawn(uint64_t number, uint32_t ms) const noexcept;
 
 	bool Copy(ID3D11Texture2D* from, uint32_t slot, uint64_t number) noexcept;
