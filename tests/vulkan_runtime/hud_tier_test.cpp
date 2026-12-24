@@ -1344,6 +1344,17 @@ int main()
 		CHECK(sm.Evaluate(in).activeTier == ActiveTier::Tier4CleanerUi);
 	}
 
+	// An input that has gone missing is back after 8 frames in a row
+	{
+		SteadyInput input;
+		CHECK(input.Use(true) && input.Use(true) && !input.Use(false));
+		for (int i = 0; i < 7; ++i) CHECK(!input.Use(true));
+		CHECK(input.Use(true) && input.Use(true));
+		for (int i = 0; i < 100; ++i) CHECK(!input.Use(i % 8 != 0)); // now and then
+		SteadyInput late;
+		for (int i = 0; i < 9; ++i) CHECK(late.Use(i != 0) == (i == 8));
+	}
+
 	std::printf("hud_tier_test: %d checks, %d failed\n", gChecks, gFailures);
 	return gFailures == 0 ? 0 : 1;
 }

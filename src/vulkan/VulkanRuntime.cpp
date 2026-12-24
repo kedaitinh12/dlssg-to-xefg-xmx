@@ -460,6 +460,7 @@ namespace
 
 		// 3-Tier Adaptive HUD Protection (zero-PCL-overhead inline compute + 4-slot non-blocking readback)
 		HudTier::StateMachine hudTierState;
+		HudTier::SteadyInput hudlessSteady, uiSteady;
 		HudTier::Decision hudDecision{};
 		uint32_t cleanerUiRealPair = 0;
 		HudTier::ActiveTier loggedHudTier = HudTier::ActiveTier::Interpolated;
@@ -3084,7 +3085,11 @@ namespace
 					Log::Info("Vulkan UnityUpscalerBridge: using Opti.Hudless as HUD-less source (SDR)");
 			}
 		}
+		if (!f.hudlessSteady.Use(rawGameHudless != nullptr))
+			rawGameHudless = nullptr;
 		const NgxResource* rawGameUi = ImageParameter(parameters, "DLSSG.UI");
+		if (!f.uiSteady.Use(rawGameUi != nullptr))
+			rawGameUi = nullptr;
 		const auto vkHudMode = static_cast<HudTier::Mode>(
 			std::clamp(Plugin::options.hudTierMode.load(std::memory_order_relaxed), 0, HudTier::kHudTierModeMax));
 		if (d.d3d)

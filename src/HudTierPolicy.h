@@ -178,6 +178,23 @@ namespace HudTier
 			bbFormat != 0u && bbFormat == hlFormat;
 	}
 
+	// The picture without the interface, or the interface's own. Each time that it comes or goes, two frames don't go together and XeFG starts again.
+	// So once it has been missing, it's used when it has been there for 8 frames in a row, and a game that has it now and then is one that has none
+	// (after Fidelity on Hustler, which has ray reconstruction's inputs so)
+	class SteadyInput
+	{
+	public:
+		bool Use(bool there) noexcept
+		{
+			frames_ = !there ? 0u : frames_ < kFrames ? frames_ + 1u : kFrames;
+			return frames_ == kFrames;
+		}
+
+	private:
+		static constexpr uint32_t kFrames = 8u;
+		uint32_t frames_ = kFrames;
+	};
+
 	class StateMachine
 	{
 	public:
