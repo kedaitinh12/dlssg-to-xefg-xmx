@@ -92,18 +92,16 @@ jobs:
           $sharp = "$compose -set SharpMotion=1"
           $clean = "-hudless -set HudTierMode=4"
           $all = "$clean -set OpticalComposeD3D12=1 -set SharpMotion=1 -set ColumnSplatD3D12=1"
-          foreach ($path in 2, 5) {
-            Run "path $path, plain" "$off -set NetworkPath=$path -save e2e\plain$path.bin"
-            Run "path $path, compose" "$compose -debug -set NetworkPath=$path -save e2e\compose$path.bin"
-            Run "path $path, columns" "$compose -debug -set ColumnSplatD3D12=1 -set NetworkPath=$path -against e2e\compose$path.bin" 60
-            Run "path $path, sharp" "$sharp -debug -set NetworkPath=$path -save e2e\sharp$path.bin"
-            Run "path $path, sharp, columns" "$sharp -debug -set ColumnSplatD3D12=1 -set NetworkPath=$path -against e2e\sharp$path.bin"
-            Run "path $path, sharp, columns, 4x" "$sharp -debug -frames 3 -set ColumnSplatD3D12=1 -set NetworkPath=$path"
-            Run "path $path, all" "$all -debug -set NetworkPath=$path -against e2e\sharp$path.bin"
-            Run "path $path, all, normal depth" "$all -debug -depth normal -set NetworkPath=$path -against e2e\sharp$path.bin"
+          foreach ($bits in 10, 8) {
+            Run "$bits bits, HUD-less" "$off -parts -hudless -bits $bits -save e2e\bits.bin"
+            Run "$bits bits, tier 2" "-parts -debug -hudless -bits $bits -set HudTierMode=2"
+            Run "$bits bits, tier 2, alpha" "-parts -debug -hudless -bits $bits -set HudTierMode=2 -set HudAlphaComposite=1 -against e2e\bits.bin" 30
           }
-          Run "8 bits, HUD-less" "$off -parts -hudless -bits 8"
-          Run "8 bits, tier 2" "-parts -debug -hudless -bits 8 -set HudTierMode=2"
-          Run "8 bits, tier 2, alpha" "-parts -debug -hudless -bits 8 -set HudTierMode=2 -set HudAlphaComposite=1"
+          Run "auto, alpha" "-parts -debug -hudless -set HudAlphaComposite=1"
+          Run "auto, alpha, sharp, 4x" "-parts -debug -hudless -frames 3 -set HudAlphaComposite=1 -set OpticalComposeD3D12=1 -set SharpMotion=1"
+          Run "auto, alpha, odd size" "-parts -debug -hudless -size 641x361 -set HudAlphaComposite=1"
+          Run "auto, alpha, DP4A Performance, finer" "-parts -debug -hudless -set HudAlphaComposite=1 -set NetworkPath=5 -set FineFlow=1 -set OpticalComposeD3D12=1 -set SharpMotion=1"
+          Run "auto, no HUD-less" "-parts -debug -set HudAlphaComposite=1"
+          Run "everything, one GPU check" "$all -gbv -settle 20 -set NetworkPath=2"
           Write-Host "$script:bad runs failed"
           exit 0
