@@ -5,7 +5,13 @@
 
 #include "Generator.h"
 
+#include <Windows.h>
 #include <wrl/client.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
 
 #include "XemfgBlend.h"
 
@@ -59,7 +65,11 @@ public:
 		size = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 		return true;
 	}
-	void Destroy() noexcept override { before.Reset(); }
+	void Destroy() noexcept override
+	{
+		before.Reset();
+		copied.Reset();
+	}
 
 	bool Make(ID3D12GraphicsCommandList* list, const GeneratorInputs& in, ID3D12Resource* frame, uint32_t index, uint32_t count) override
 	{
@@ -71,6 +81,8 @@ public:
 				return false;
 			Keep(list, in.picture);
 		}
+		if (index == 1u)
+			Probe(list, in);
 		D3D12_CPU_DESCRIPTOR_HANDLE cpu = heap->GetCPUDescriptorHandleForHeapStart();
 		D3D12_GPU_DESCRIPTOR_HANDLE gpu = heap->GetGPUDescriptorHandleForHeapStart();
 		cpu.ptr += static_cast<SIZE_T>(turn) * 3u * size;
@@ -95,6 +107,66 @@ public:
 	}
 
 private:
+	// XEMFG_STANDALONE_MOTION: the motion and the depth that a generator gets, at 16 x 9 places of every eighth picture, for a test that knows
+	// what they have to be
+	void Probe(ID3D12GraphicsCommandList* list, const GeneratorInputs& in) noexcept
+	{
+		wchar_t path[MAX_PATH]{};
+		const uint32_t turnNow = probes++ % 8u;
+		if (GetEnvironmentVariableW(L"XEMFG_STANDALONE_MOTION", path, MAX_PATH) == 0u)
+			return;
+		const D3D12_RESOURCE_DESC d[2] = { in.motion->GetDesc(), in.depth->GetDesc() };
+		void* mapped = nullptr;
+		if (turnNow == 4u && copied && SUCCEEDED(copied->Map(0, nullptr, &mapped))) // the graphics card is through with it: two pictures are on their way at most
+		{
+			const auto* const data = static_cast<const uint8_t*>(mapped);
+			std::FILE* f = nullptr;
+			if (_wfopen_s(&f, path, L"w") == 0 && f)
+				for (uint32_t i = 0; i < 16u * 9u; ++i)
+				{
+					const uint32_t x = (2u * (i % 16u) + 1u) * in.motionWidth / 32u, y = (2u * (i / 16u) + 1u) * in.motionHeight / 18u;
+					uint16_t m[2]{};
+					float depth = 0.0f;
+					std::memcpy(m, data + places[0].Offset + static_cast<size_t>(y) * places[0].Footprint.RowPitch + x * 4u, 4u);
+					std::memcpy(&depth, data + places[1].Offset + static_cast<size_t>(y) * places[1].Footprint.RowPitch + x * 4u, 4u);
+					std::fprintf(f, "%u,%u,%.3f,%.3f,%.4f\n", x * 2u, y * 2u, Half(m[0]), Half(m[1]), depth);
+				}
+			if (f)
+				std::fclose(f);
+			copied->Unmap(0, nullptr);
+			copied.Reset();
+		}
+		if (turnNow != 0u)
+			return;
+		UINT64 bytes[2]{};
+		device->GetCopyableFootprints(&d[0], 0, 1, 0, &places[0], nullptr, nullptr, &bytes[0]);
+		device->GetCopyableFootprints(&d[1], 0, 1, (bytes[0] + 511u) & ~511ull, &places[1], nullptr, nullptr, &bytes[1]);
+		D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_READBACK };
+		D3D12_RESOURCE_DESC b{ D3D12_RESOURCE_DIMENSION_BUFFER, 0, places[1].Offset + bytes[1], 1, 1, 1, DXGI_FORMAT_UNKNOWN, { 1, 0 }, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_NONE };
+		if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &b, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(copied.ReleaseAndGetAddressOf()))))
+			return;
+		ID3D12Resource* const from[2] = { in.motion, in.depth };
+		for (int i = 0; i < 2; ++i)
+		{
+			auto t = Barrier(from[i], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+			list->ResourceBarrier(1, &t);
+			D3D12_TEXTURE_COPY_LOCATION to{}, source{};
+			to.pResource = copied.Get();
+			to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+			to.PlacedFootprint = places[i];
+			source.pResource = from[i];
+			list->CopyTextureRegion(&to, 0, 0, 0, &source, nullptr);
+			t = Barrier(from[i], D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+			list->ResourceBarrier(1, &t);
+		}
+	}
+	static float Half(uint16_t h) noexcept
+	{
+		const int e = (h >> 10) & 31, m = h & 1023;
+		const float v = e == 0 ? std::ldexp(static_cast<float>(m), -24) : std::ldexp(static_cast<float>(m + 1024), e - 25);
+		return (h & 0x8000) ? -v : v;
+	}
+
 	void Keep(ID3D12GraphicsCommandList* list, ID3D12Resource* picture) noexcept
 	{
 		D3D12_RESOURCE_BARRIER b[2] = { Barrier(before.Get(), kRead, D3D12_RESOURCE_STATE_COPY_DEST), Barrier(picture, kRead, D3D12_RESOURCE_STATE_COPY_SOURCE) };
@@ -109,8 +181,9 @@ private:
 	ComPtr<ID3D12RootSignature> root;
 	ComPtr<ID3D12PipelineState> pso;
 	ComPtr<ID3D12DescriptorHeap> heap;
-	ComPtr<ID3D12Resource> before;
-	uint32_t size = 0u, turn = 0u;
+	ComPtr<ID3D12Resource> before, copied;
+	D3D12_PLACED_SUBRESOURCE_FOOTPRINT places[2]{};
+	uint32_t size = 0u, turn = 0u, probes = 0u;
 };
 } // namespace
 

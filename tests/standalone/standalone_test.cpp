@@ -8,6 +8,7 @@
 // newer one is used when there is one: warp\x64 and warp\win32 beside this, from the NuGet package Microsoft.Direct3D.WARP.
 //
 //   standalone_test64.exe <d3d9|d3d9ex|d3d10|d3d11|d3d12|opengl> [seconds]      next to the standalone's files
+//   standalone_test64.exe <d3d11scene|d3d12scene>                               the search for a game's depth and motion vectors
 //
 // Each check says passed, failed or not run. The exit code is the number of failed ones. Without a GPU, Direct3D 9 is Windows' own on top of
 // Direct3D 12 and OpenGL is Windows' own of version 1.1, which has no shared textures.
@@ -186,7 +187,31 @@ private:
 	ComPtr<ID3D11RenderTargetView> target;
 };
 
-class Game12 final : public Game
+// The debug layer sees what the standalone does with the game's queue and buffers
+struct DebugMessages
+{
+	ComPtr<ID3D12InfoQueue> messages;
+	int Errors(std::string& first)
+	{
+		if (!messages)
+			return -1;
+		int errors = 0;
+		for (UINT64 i = 0; i < messages->GetNumStoredMessages(); ++i)
+		{
+			SIZE_T bytes = 0;
+			messages->GetMessage(i, nullptr, &bytes);
+			std::vector<char> data(bytes);
+			auto* m = reinterpret_cast<D3D12_MESSAGE*>(data.data());
+			if (FAILED(messages->GetMessage(i, m, &bytes)) || m->Severity > D3D12_MESSAGE_SEVERITY_ERROR)
+				continue;
+			if (++errors == 1)
+				first.assign(m->pDescription, m->DescriptionByteLength ? m->DescriptionByteLength - 1u : 0u);
+		}
+		return errors;
+	}
+};
+
+class Game12 final : public Game, public DebugMessages
 {
 public:
 	~Game12() override { Wait(done); }
@@ -254,25 +279,6 @@ public:
 		height = h;
 		return SUCCEEDED(chain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0)) && Targets();
 	}
-	// The debug layer sees what the standalone does with the game's queue and buffers
-	int Errors(std::string& first)
-	{
-		if (!messages)
-			return -1;
-		int errors = 0;
-		for (UINT64 i = 0; i < messages->GetNumStoredMessages(); ++i)
-		{
-			SIZE_T bytes = 0;
-			messages->GetMessage(i, nullptr, &bytes);
-			std::vector<char> data(bytes);
-			auto* m = reinterpret_cast<D3D12_MESSAGE*>(data.data());
-			if (FAILED(messages->GetMessage(i, m, &bytes)) || m->Severity > D3D12_MESSAGE_SEVERITY_ERROR)
-				continue;
-			if (++errors == 1)
-				first.assign(m->pDescription, m->DescriptionByteLength ? m->DescriptionByteLength - 1u : 0u);
-		}
-		return errors;
-	}
 
 private:
 	bool Targets()
@@ -297,7 +303,6 @@ private:
 		return ok;
 	}
 	ComPtr<ID3D12Device> device;
-	ComPtr<ID3D12InfoQueue> messages;
 	ComPtr<ID3D12CommandQueue> queue;
 	ComPtr<ID3D12DescriptorHeap> heap;
 	ComPtr<ID3D12CommandAllocator> allocators[3];
@@ -489,6 +494,8 @@ private:
 	HGLRC context = nullptr;
 };
 
+#include "scene_games.h"
+
 double Now()
 {
 	LARGE_INTEGER t{}, f{};
@@ -599,6 +606,54 @@ void Look(HWND window, int height, Seen& seen)
 		++seen.other;
 }
 
+// What the generator gets, against what the game drew (scene_games.h)
+template <class Find, class Play>
+void SceneChecks(const std::wstring& motion, const Find& find, const Play& play)
+{
+	const bool found = find();
+	Check("the game's depth and motion vectors are found", found);
+	if (!found || !play(24))
+		return;
+	int wall = 0, wallRight = 0, bar = 0, barRight = 0, panel = 0, panelRight = 0;
+	std::string wrong;
+	std::istringstream in(Text(motion));
+	std::string line;
+	while (std::getline(in, line))
+	{
+		float x = 0.0f, y = 0.0f, mx = 0.0f, my = 0.0f, depth = 0.0f;
+		if (sscanf_s(line.c_str(), "%f,%f,%f,%f,%f", &x, &y, &mx, &my, &depth) != 5)
+			continue;
+		const auto within = [&](float by) { return x > kPanel[0] - by && x < kPanel[2] + by && y > kPanel[1] - by && y < kPanel[3] + by; };
+		bool right = true;
+		if (within(-8.0f))
+		{
+			++panel;
+			right = std::fabs(mx) < 0.1f && std::fabs(my) < 0.1f && depth > 0.99f;
+			panelRight += right;
+		}
+		else if (within(8.0f) || y > 200.0f) // the edge of the panel, and where the wall has no pattern
+			continue;
+		else if (std::fabs(depth - (1.0f - kBarDepth)) < 0.02f)
+		{
+			++bar;
+			right = std::fabs(my) < 0.3f && std::fabs(mx + static_cast<float>(kStep)) < 0.5f; // but for the picture where it starts again on the left
+			barRight += right;
+		}
+		else
+		{
+			++wall;
+			right = std::fabs(mx + static_cast<float>(kPan)) < 0.3f && std::fabs(my) < 0.3f && std::fabs(depth - (1.0f - kWallDepth)) < 0.02f;
+			wallRight += right;
+		}
+		if (!right && wrong.size() < 200u)
+			wrong += " " + line;
+	}
+	const auto share = [](int right, int all) { return std::to_string(right) + " of " + std::to_string(all); };
+	Check("the wall has its motion and its depth", wall >= 30 && wallRight * 20 >= wall * 19, share(wallRight, wall) + wrong);
+	Check("the panel stands still in front", panel >= 2 && panelRight == panel, share(panelRight, panel));
+	std::printf("the bar: %s\n", share(barRight, bar).c_str());
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -611,6 +666,12 @@ int main(int argc, char** argv)
 		DeleteFileW(f.c_str());
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", L"1");
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", record.c_str());
+	const bool scene = api == "d3d11scene" || api == "d3d12scene";
+	const UINT startWidth = scene ? 480u : 320u, startHeight = scene ? 300u : 200u;
+	WritePrivateProfileStringW(L"Standalone", L"SceneData", scene ? L"1" : L"0", (folder + L"XeMFG-Standalone.ini").c_str());
+	const std::wstring motion = folder + L"motion.csv";
+	DeleteFileW(motion.c_str());
+	SetEnvironmentVariableW(L"XEMFG_STANDALONE_MOTION", scene ? motion.c_str() : nullptr);
 	std::printf("== %s, %d-bit\n", api.c_str(), static_cast<int>(sizeof(void*) * 8u));
 	std::printf("WARP: %s\n", LoadLibraryW((folder + (sizeof(void*) == 8u ? L"warp\\x64\\d3d10warp.dll" : L"warp\\win32\\d3d10warp.dll")).c_str()) ? "the package's" : "Windows' own");
 
@@ -631,10 +692,11 @@ int main(int argc, char** argv)
 	wc.lpszClassName = L"StandaloneTest";
 	RegisterClassW(&wc);
 	SetProcessDPIAware();
-	const HWND window = CreateWindowExW(WS_EX_TOPMOST, wc.lpszClassName, L"standalone_test", WS_POPUP | WS_VISIBLE, 40, 40, 320, 200, nullptr, nullptr, wc.hInstance, nullptr);
+	const HWND window = CreateWindowExW(WS_EX_TOPMOST, wc.lpszClassName, L"standalone_test", WS_POPUP | WS_VISIBLE, 40, 40, static_cast<int>(startWidth), static_cast<int>(startHeight),
+		nullptr, nullptr, wc.hInstance, nullptr);
 	SetForegroundWindow(window);
 	std::unique_ptr<Game> game;
-	Game12* twelve = nullptr;
+	DebugMessages* twelve = nullptr;
 	Game9* nine = nullptr;
 	if (api == "d3d12")
 	{
@@ -642,8 +704,16 @@ int main(int argc, char** argv)
 		twelve = g.get();
 		game = std::move(g);
 	}
+	else if (api == "d3d12scene")
+	{
+		auto g = std::make_unique<SceneGame12>();
+		twelve = g.get();
+		game = std::move(g);
+	}
 	else if (api == "d3d11")
 		game = std::make_unique<Game11>();
+	else if (api == "d3d11scene")
+		game = std::make_unique<SceneGame11>();
 	else if (api == "d3d10")
 		game = std::make_unique<Game10>();
 	else if (api == "d3d9" || api == "d3d9ex")
@@ -654,7 +724,7 @@ int main(int argc, char** argv)
 	}
 	else if (api == "opengl")
 		game = std::make_unique<GameGl>();
-	if (!game || !window || !game->Start(window, 320u, 200u))
+	if (!game || !window || !game->Start(window, startWidth, startHeight))
 	{
 		if (nine && nine->missing)
 		{
@@ -721,10 +791,37 @@ int main(int argc, char** argv)
 		return what();
 	};
 	const auto shownFrames = [&] { return Record(record).size(); };
+	const auto finish = [&] {
+		if (twelve)
+		{
+			std::string message;
+			const int errors = twelve->Errors(message);
+			if (errors < 0)
+				NotRun("Direct3D 12's debug layer has nothing to say", "it isn't installed");
+			else
+				Check("Direct3D 12's debug layer has nothing to say", errors == 0, errors ? std::to_string(errors) + ", the first: " + message : "");
+		}
+		game.reset();
+		Check("nothing failed in the host", Count(Text(hostLog), "[error]") == 0u && Count(Text(log), "failed") == 0u);
+		std::printf("== %d failed\n", gFailed);
+		std::fflush(stdout);
+		DestroyWindow(window);
+		return gFailed;
+	};
 
 	const bool started = until(40000.0, [&] { return shownFrames() >= 24u; });
 	Check("the host shows its frames", started && Count(Text(log), "host: showing") >= 1u && Count(Text(hostLog), "host: showing") >= 1u, std::to_string(shownFrames()) + " frames, " +
 		std::to_string(n) + " pictures");
+	if (scene)
+	{
+		SceneChecks(motion, [&] { return until(60000.0, [&] { return Count(Text(hostLog), "motion is the game's") >= 1u; }); }, [&](int pictures) { return play(pictures, nullptr); });
+		// Twice another size: what crosses over is made again
+		size_t before = shownFrames();
+		SetWindowPos(window, HWND_TOPMOST, 40, 40, 400, 250, SWP_SHOWWINDOW);
+		const bool resized = game->Resize(400u, 250u) && until(40000.0, [&] { return Count(Text(hostLog), "the game's depth and motion vectors, 400x250") == 1u; });
+		Check("they are found again after a new size", resized && play(8, nullptr) && shownFrames() > before + 8u);
+		return finish();
+	}
 	std::vector<Shown> all = Record(record);
 	std::vector<double> cost; // from one picture to the next, while there is always one waiting
 	double last = 0.0;
@@ -890,19 +987,5 @@ int main(int argc, char** argv)
 		NotRun("the menu opens and closes", "the window can't have the focus here");
 	}
 
-	if (twelve)
-	{
-		std::string message;
-		const int errors = twelve->Errors(message);
-		if (errors < 0)
-			NotRun("Direct3D 12's debug layer has nothing to say", "it isn't installed");
-		else
-			Check("Direct3D 12's debug layer has nothing to say", errors == 0, errors ? std::to_string(errors) + ", the first: " + message : "");
-	}
-	game.reset();
-	Check("nothing failed in the host", Count(Text(hostLog), "[error]") == 0u && Count(Text(log), "failed") == 0u);
-	std::printf("== %d failed\n", gFailed);
-	std::fflush(stdout);
-	DestroyWindow(window);
-	return gFailed;
+	return finish();
 }

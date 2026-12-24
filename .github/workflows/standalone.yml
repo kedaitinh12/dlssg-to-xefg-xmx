@@ -83,7 +83,8 @@ jobs:
           # The runner's display is no measure
           (Get-Content $bin\XeMFG-Standalone.ini) -replace '^LimitToDisplay=1', 'LimitToDisplay=0' | Set-Content $bin\XeMFG-Standalone.ini
           $total = 0
-          foreach ($run in @(@(64, 'd3d11'), @(64, 'd3d12'), @(32, 'd3d11'), @(32, 'd3d12'), @(64, 'd3d10'), @(32, 'd3d9'), @(64, 'd3d9ex'), @(32, 'opengl'))) {
+          foreach ($run in @(@(64, 'd3d11'), @(64, 'd3d12'), @(32, 'd3d11'), @(32, 'd3d12'), @(64, 'd3d10'), @(32, 'd3d9'), @(64, 'd3d9ex'), @(32, 'opengl'),
+              @(64, 'd3d11scene'), @(64, 'd3d12scene'))) {
             Remove-Item $bin\XeMFG-Standalone.starting -ErrorAction SilentlyContinue
             & "$bin\standalone_test$($run[0]).exe" $run[1] 8
             $code = $LASTEXITCODE
