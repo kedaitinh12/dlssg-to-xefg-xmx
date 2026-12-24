@@ -3826,14 +3826,16 @@ inline GameJitterFind RefindGameJitter(const float* rows, uint32_t frames, uint3
     } else if (!std::strcmp(known.unit, "clip")) {
         unitX = float(sceneWidth) * 0.5f;
         unitY = float(sceneHeight) * 0.5f;
+    } else if (!std::strcmp(known.unit, "half_pixels")) {   // XeMFG: only a known game's (src/standalone/scene/KnownTaa.h)
+        unitX = unitY = 0.5f;
     } else if (std::strcmp(known.unit, "pixels") != 0) return out;
     const float reachX = (std::max)(std::fabs(lowX), std::fabs(highX)), reachY = (std::max)(std::fabs(lowY), std::fabs(highY));
     if (!(reachX * unitX <= 0.6f && reachY * unitY <= 0.6f && (highX - lowX) * unitX >= 0.1f && (highY - lowY) * unitY >= 0.1f))
         return out;
     out = known;
     out.found = true;
-    out.scaleX = unitX;
-    out.scaleY = unitY;
+    out.scaleX = known.scaleX < 0.0f ? -unitX : unitX;   // XeMFG: a known game's offset may be stored the other way round
+    out.scaleY = known.scaleY < 0.0f ? -unitY : unitY;
     out.candidates = 1;
     out.notNumbers = out.steady = out.unrepeated = out.outOfPixel = 0;
     out.nearIndex = -1;

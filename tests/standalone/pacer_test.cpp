@@ -5,10 +5,14 @@
 #include "standalone/HostSettings.h"
 #include "standalone/MeasurePolicy.h"
 #include "standalone/PacerPolicy.h"
+#include "standalone/outside/OutsidePolicy.h"
+#include "standalone/scene/KnownTaa.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <iterator>
 #include <random>
 #include <sstream>
 #include <string>
@@ -234,6 +238,57 @@ int main(int argc, char**)
 		CHECK(limiter.Next(now, 0) == now);
 		CHECK(limiter.Next(now, 10'000) == now);
 		CHECK(limiter.Next(now - 1'000'000, 10'000) == now - 1'000'000);
+	}
+
+	// The thinner: every picture as long as the display has room for its frames or nearly so, else one out of two, three, ..., evenly, and not to and
+	// fro when it could be either. A pause or another limit starts it over
+	{
+		const auto taken = [](double period, int64_t minimum, double jitter, int pictures, int& longest) {
+			Thinner thinner;
+			std::mt19937 rng(5);
+			int took = 0, since = 0;
+			longest = 0;
+			for (int i = 0; i < pictures; ++i)
+			{
+				const double late = jitter * period * (static_cast<double>(rng() % 1000u) / 1000.0 - 0.5);
+				const bool take = thinner.Take(1'000'000 + static_cast<int64_t>(period * i + late), minimum);
+				if (i < 64) continue; // it has seen how quick the game is
+				took += take;
+				since = take ? 0 : since + 1;
+				longest = (std::max)(longest, since);
+			}
+			return took;
+		};
+		int longest = 0;
+		CHECK(taken(166'667, 0, 0.3, 1064, longest) == 1000); // no limit
+		CHECK(taken(166'667, 138'889, 0.3, 1064, longest) == 1000); // 60 on 144 Hz with 2x
+		CHECK(taken(133'000, 138'889, 0.3, 1064, longest) == 1000); // a little too quick
+		CHECK(taken(83'333, 138'889, 0.3, 1064, longest) == 500 && longest == 1); // 120
+		CHECK(taken(69'444, 138'889, 0.3, 1064, longest) == 500 && longest == 1); // 144
+		CHECK(std::abs(taken(33'333, 138'889, 0.3, 1064, longest) - 250) <= 1 && longest == 3); // 300
+		const int either = taken(92'593, 138'889, 0.5, 1064, longest); // one and a half
+		CHECK(either == 1000 || (either == 500 && longest == 1));
+		Thinner thinner;
+		int64_t at = 1'000'000;
+		for (int i = 0; i < 200; ++i) thinner.Take(at += 83'333, 138'889);
+		CHECK(thinner.OneOf() == 2u);
+		CHECK(thinner.Take(at += 5'000'000, 138'889)); // the first after a pause
+		CHECK(thinner.Take(at += 83'333, 0) && thinner.OneOf() == 1u && thinner.Take(at += 83'333, 0)); // the limit is off
+		CHECK(thinner.Take(at - 500'000, 0)); // a clock that jumps back
+	}
+
+	// The game's part of its window's picture
+	{
+		const Box part = GamesPart(816, 639, { 100, 100, 916, 739 }, { 108, 131, 908, 731 });
+		CHECK((part == Box{ 8, 31, 808, 631 })); // a title bar and edges
+		CHECK((GamesPart(1920, 1080, { 0, 0, 1920, 1080 }, { 0, 0, 1920, 1080 }) == Box{ 0, 0, 1920, 1080 })); // borderless
+		CHECK((GamesPart(1366, 768, { -1366, 0, 0, 768 }, { -1366, 0, 0, 768 }) == Box{ 0, 0, 1366, 768 })); // a display to the left
+		CHECK((GamesPart(800, 640, { 0, 0, 1200, 960 }, { 12, 48, 1188, 948 }) == Box{ 8, 32, 792, 632 })); // a window that Windows scales up
+		CHECK((GamesPart(1000, 1000, { 10, 10, 1010, 1010 }, { 0, 0, 1020, 1020 }) == Box{ 0, 0, 1000, 1000 })); // never past the picture
+		CHECK(GamesPart(0, 0, { 0, 0, 10, 10 }, { 0, 0, 10, 10 }).Width() == 0 && GamesPart(10, 10, {}, { 0, 0, 10, 10 }).Width() == 0 &&
+			GamesPart(10, 10, { 0, 0, 10, 10 }, { 50, 50, 60, 60 }).Width() == 0);
+		constexpr HotKey key = ReadHotKey(1607u);
+		static_assert(key.key == 'G' && key.control && key.alt && !key.shift && ReadHotKey(0x178u).shift && ReadHotKey(0x178u).key == 0x78u);
 	}
 
 	// A hitch: no frames between two pictures far apart, twice at most. Slow isn't a hitch
@@ -594,6 +649,50 @@ int main(int argc, char**)
 		LatencyTest wild(kSecond);
 		play(16.7, 20.0, 30.0, 0.01, 0.0006, 1.0, wild); // the view never stands still
 		CHECK(wild.Now() == LatencyTest::State::Failed);
+	}
+
+	// Games whose anti-aliasing is known by its shader
+	{
+		using namespace known_taa;
+		CHECK(Crc32("123456789", 9) == 0xCBF43926u && Crc32("", 0) == 0u);
+		for (size_t i = 0; i < std::size(kPasses); ++i)
+		{
+			const Pass& p = kPasses[i];
+			CHECK(p.shader != 0u && p.picture < kPictures && p.output < kOutputs && p.buffer >= -1 && p.buffer < static_cast<int>(kBuffers) && p.at + 1u < kFloats);
+			CHECK((p.signX == 1 || p.signX == -1) && (p.signY == 1 || p.signY == -1));
+			CHECK(Find(p.shader, p.compute) == &p && Find(p.shader, !p.compute) == nullptr); // each once
+		}
+		CHECK(Find(0u, false) == nullptr && Find(0x12345678u, false) == nullptr);
+		Pass read{};
+		CHECK(Read("ps,61cc29e6,0,1,2,4,uv,1,-1", read));
+		CHECK(read.shader == 0x61CC29E6u && !read.compute && read.picture == 0u && read.output == 1u && read.buffer == 2 && read.at == 4u && !std::strcmp(read.unit, "uv") &&
+			read.signX == 1 && read.signY == -1);
+		CHECK(Read("cs,84EF14ED,1,0,-1,0,clip,-1,1", read) && read.compute && read.buffer == -1 && !std::strcmp(read.unit, "clip"));
+		for (const char* wrong : { "", "ps", "vs,61cc29e6,0,1,2,4,uv,1,-1", "ps,0,0,1,2,4,uv,1,-1", "ps,161cc29e6,0,1,2,4,uv,1,-1", "ps,61cc29e6,16,1,2,4,uv,1,-1", "ps,61cc29e6,0,8,2,4,uv,1,-1",
+				 "ps,61cc29e6,0,1,4,4,uv,1,-1", "ps,61cc29e6,0,1,2,1023,uv,1,-1", "ps,61cc29e6,0,1,2,4,ndc,1,-1", "ps,61cc29e6,0,1,2,4,uv,0,-1", "ps,61cc29e6,0,1,2,4,uv,1",
+				 "ps,61cc29e6,0,1,2,4,uv,1,-1,", "ps,61cc29e6,0,1,2,4,uv,1,-1 ", "ps,,0,1,2,4,uv,1,-1", "ps,61cc29e6,0,1,2,4,much_too_long_a_word,1,-1" })
+			CHECK(!Read(wrong, read));
+		CHECK(!Read(nullptr, read));
+		Add("cs,1234abcd,3,1,0,8,pixels,1,1");
+		CHECK(Find(0x1234ABCDu, true) == &gAdded && Find(0x1234ABCDu, false) == nullptr && Find(0x61CC29E6u, false) != nullptr);
+		Add("");
+		CHECK(Find(0x1234ABCDu, true) == nullptr);
+
+		struct Texture
+		{
+			uintptr_t id;
+			uint32_t width, height;
+			bool vectors;
+		};
+		const Texture reads[] = { { 10u, 1280u, 720u, false }, { 11u, 1280u, 720u, true }, { 12u, 640u, 360u, false } };
+		const Texture writes[] = { { 20u, 1280u, 720u, false }, { 21u, 1920u, 1080u, false }, { 10u, 1280u, 720u, false } };
+		int from = 0, to = 0;
+		CHECK(Fits(10u, 20u, reads, 3u, writes, 3u, 1280u, 720u, from, to) && from == 0 && to == 0);
+		CHECK(Fits(10u, 21u, reads, 3u, writes, 3u, 1280u, 720u, from, to) && to == 1); // it makes a larger picture itself
+		CHECK(!Fits(11u, 20u, reads, 3u, writes, 3u, 1280u, 720u, from, to));           // the motion vectors aren't a picture
+		CHECK(!Fits(12u, 20u, reads, 3u, writes, 3u, 1280u, 720u, from, to));           // of another size than the scene
+		CHECK(!Fits(10u, 10u, reads, 3u, writes, 3u, 1280u, 720u, from, to) && !Fits(0u, 20u, reads, 3u, writes, 3u, 1280u, 720u, from, to));
+		CHECK(!Fits(10u, 20u, reads, 3u, writes, 3u, 1920u, 1080u, from, to) && !Fits(10u, 0u, reads, 3u, writes, 3u, 1280u, 720u, from, to));
 	}
 
 	std::printf("pacer_test: %d checks, %d failed\n", gChecks, gFailed);

@@ -255,17 +255,22 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		if (ImGui::SliderInt("Frames a second", &rate, 30, 480, "%d", ImGuiSliderFlags_AlwaysClamp))
 			s.targetFps = static_cast<uint32_t>(rate);
 	}
-	if (s.targetFps != 0u && !news.takesShare)
-		ImGui::TextDisabled("This libxess_fg.dll only makes frames in even steps: the multiplier is picked by itself instead");
+	if (s.targetFps != 0u && news.evenSteps)
+		ImGui::TextDisabled("Not possible here: %s. The multiplier is picked by itself instead", news.evenSteps);
 	ImGui::Checkbox("Leave out repeated pictures", &s.skipRepeats);
 	Tip("Some games show every picture twice, for example when they are held to 30. Frames between two pictures that are the same stand still, and the\n"
 		"next ones jump. This finds such pictures and makes the frames between those that differ.");
 	ImGui::Checkbox("Keep to what the display can show", &s.limitToDisplay);
-	Tip("Slows the game down a little so that the display shows every frame. Without it, frames over the refresh rate are lost and the\n"
+	const bool outside = (block.request.flags & kRequestOutside) != 0u;
+	Tip(outside ? "The game can't be slowed down from outside. When it shows much more than the display has room for, only every second or third picture is\n"
+		"taken. A limit in the game to half the display's rate, for 2x, is better." :
+		"Slows the game down a little so that the display shows every frame. Without it, frames over the refresh rate are lost and the\n"
 		"motion is uneven.");
+	ImGui::BeginDisabled(outside);
 	ImGui::Checkbox("Keep the game from working ahead", &s.lowLatency);
 	Tip("The game goes on to its next picture only when the graphics card is through with the one before the last. Less delay where the graphics card is\n"
-		"what holds the game up, for a few frames a second. Games with Reflex, Anti-Lag 2 or XeLL do better with those.");
+		"what holds the game up, for a few frames a second. Games with Reflex, Anti-Lag 2 or XeLL do better with those. Not from outside the game.");
+	ImGui::EndDisabled();
 	ImGui::Checkbox("V-Sync", &s.vsync);
 	Tip("No tearing without a variable refresh rate, for more latency.");
 	const bool canHaveScene = block.hostPid == block.gamePid && (block.api == Api::D3D11 || block.api == Api::D3D12);
@@ -276,12 +281,13 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		"upscaler. 64-bit Direct3D 11 and 12.\n\n"
 		"Takes effect when the game starts the next time. It hooks the game's drawing: turn it off if the game crashes or draws something wrong.");
 	int super = static_cast<int>(s.superResolution);
-	if (ImGui::Combo("Super resolution", &super, "Off\0DittoSR\0XeSS\0FSR\0"))
+	if (ImGui::Combo("Super resolution", &super, "Off\0DittoSR\0XeSS\0FSR\0DLSS\0"))
 		s.superResolution = static_cast<uint32_t>(super);
 	Tip("For games that have none: the game draws fewer pixels, or as many with the smoother edges, and this makes the whole picture out of them and of\n"
 		"the ones before. It needs the game's own depth and motion vectors, and is there once they are found. Unity, Unreal, FromSoftware's and some\n"
 		"other engines take another size by themselves; in the others it only smooths the edges.\n\n"
-		"DittoSR is part of this. XeSS and FSR need their dlls in the folder XeMFG-SR beside the standalone (see docs/STANDALONE.md).\n\n"
+		"DittoSR is part of this. XeSS, FSR and DLSS need their dlls in the folder XeMFG-SR beside the standalone (see docs/STANDALONE.md). DLSS is\n"
+		"for RTX graphics cards, others need a replacement of NVIDIA's NGX there, too.\n\n"
 		"A change counts when this menu is closed. If neither this nor the depth and motion above was on when the game started, it takes the next\n"
 		"start.");
 	if (s.superResolution != 0u)
@@ -290,6 +296,24 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		if (ImGui::Combo("The game draws", &superMode, "All pixels (anti-aliasing)\0Two thirds each way (quality)\0A little over half each way (balanced)\0Half each way (performance)\0"
 			"A third each way (ultra performance)\0"))
 			s.superMode = static_cast<uint32_t>(superMode);
+		bool instead = !s.gameTaa;
+		if (ImGui::Checkbox("In place of the game's own anti-aliasing (TAA)", &instead))
+			s.gameTaa = !instead;
+		Tip("Leave the game's temporal anti-aliasing on in its settings. Its pass is looked for and left out, and super resolution does its work at that\n"
+			"point of the picture: sharper, less smearing, and the interface isn't touched. Until the pass is found, or where it isn't, the game's stays.\n"
+			"Unity and Unreal, and a few games that are known by their shaders (docs/STANDALONE.md). Turn it off if things in motion shake.");
+	}
+	if (s.superResolution == 4u)
+	{
+		int preset = 0;
+		for (int i = 0; i < static_cast<int>(std::size(kDlssPresets)); ++i)
+			if (kDlssPresets[i].number == s.dlssPreset)
+				preset = i;
+		const auto name = [](void*, int i) { return kDlssPresets[i].name; };
+		if (ImGui::Combo("DLSS preset", &preset, name, nullptr, static_cast<int>(std::size(kDlssPresets))))
+			s.dlssPreset = kDlssPresets[preset].number;
+		Tip("Which of the networks in nvngx_dlss.dll. E is the older and quicker one. J, K, L and M are transformers: steadier and sharper, and slower.\n"
+			"L and M came with DLSS 4.5 and are quick on the RTX 40 and 50 only. A dll that doesn't have one takes its own choice.");
 	}
 	ImGui::EndDisabled();
 	if (canHaveScene && block.sceneText[0] != 0)

@@ -140,7 +140,8 @@ HRESULT Resource::Init(Heap* placedHeap, UINT64 placedOffset)
     VkMemoryRequirements requirements{};
     FormatInfo format;
     if (IsBuffer()) {
-        const VkBufferCreateInfo info = BufferCreateInfo(desc_);
+        VkBufferCreateInfo info = BufferCreateInfo(desc_);
+        if (indirect_) info.usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
         if (vk.vkCreateBuffer(device, &info, nullptr, &buffer_) != VK_SUCCESS) return E_OUTOFMEMORY;
         vk.vkGetBufferMemoryRequirements(device, buffer_, &requirements);
         if (placedHeap) {

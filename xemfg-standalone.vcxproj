@@ -43,8 +43,8 @@
     <!-- The scene feed's shaders and its part for Unity are made by its own scripts -->
     <SceneFeedDir>$(MSBuildProjectDirectory)\third_party\scene_feed\</SceneFeedDir>
     <SceneFeedMade>$(MSBuildProjectDirectory)\obj\standalone\scene_feed\</SceneFeedMade>
-    <SceneFeedIncludes>src\standalone\scene\shim;third_party\scene_feed;third_party\minhook\include;$(SceneFeedMade)</SceneFeedIncludes>
-    <SceneFeedDefines>SCENEFEED_URP_PAYLOAD=1;MFG_UNLOCK_XESS=0;MFG_UNLOCK_SESSION_DIAGNOSTICS=0</SceneFeedDefines>
+    <SceneFeedIncludes>src\standalone\scene\shim;src\standalone\scene;third_party\scene_feed;third_party\minhook\include;$(SceneFeedMade)</SceneFeedIncludes>
+    <SceneFeedDefines>SCENEFEED_URP_PAYLOAD=1;MFG_UNLOCK_XESS=0;MFG_UNLOCK_SESSION_DIAGNOSTICS=0;XEMFG_KNOWN_TAA</SceneFeedDefines>
     <PythonExe Condition="'$(PythonExe)' == ''">python</PythonExe>
   </PropertyGroup>
   <ItemDefinitionGroup>

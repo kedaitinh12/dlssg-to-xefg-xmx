@@ -50,6 +50,9 @@ public:
 	// context. Called from NGX's Init and, as a fallback, from CreateContext.
 	static void ProbeSupport(ID3D12Device* device);
 	static void QueryCurrentD3D12PathAndModel(int32_t& outEffectivePath, int32_t& outModel) noexcept;
+	// Whether the frames come, or will come again, from the WMMA bridge to Vulkan. It makes a picture's frames in one batch of even steps, a
+	// frame with DLSSG.InterpolationTime goes past it
+	static bool OnWmmaBridge() noexcept;
 	static void EnsureLegacyWmmaBridgeFallback(ID3D12Device* d3dDevice) noexcept;
 	bool IsVkd3dInterop() const noexcept { return vkd3dInterop; }
 	// ParkedContextEntry (FrameGenerator.cpp) holds a retired generator's Context for reuse

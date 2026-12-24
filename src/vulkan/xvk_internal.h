@@ -71,9 +71,9 @@ void Unimplemented(const char* what);          // logged once per name
     X(vkAllocateCommandBuffers) X(vkFreeCommandBuffers)      \
     X(vkBeginCommandBuffer) X(vkEndCommandBuffer)            \
     X(vkCmdBindPipeline) X(vkCmdPushDescriptorSetKHR) X(vkCmdPushConstants) \
-    X(vkCmdDispatch) X(vkCmdPipelineBarrier2)                \
+    X(vkCmdDispatch) X(vkCmdDispatchIndirect) X(vkCmdPipelineBarrier2) \
     X(vkCmdCopyBuffer) X(vkCmdCopyImage) X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer) \
-    X(vkCmdFillBuffer) X(vkCmdClearColorImage) X(vkCmdClearDepthStencilImage) \
+    X(vkCmdFillBuffer) X(vkCmdUpdateBuffer) X(vkCmdClearColorImage) X(vkCmdClearDepthStencilImage) \
     X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp2) X(vkCmdCopyQueryPoolResults) \
     X(vkCreateQueryPool) X(vkDestroyQueryPool) X(vkGetQueryPoolResults)               \
     X(vkQueueSubmit2) X(vkQueueWaitIdle) X(vkDeviceWaitIdle) \
@@ -275,6 +275,10 @@ public:
         Program shaders[8]{};
         Program columnShaders[3]{};
         bool columnsLoaded = false;
+        Program sharpHudShaders[VulkanPolicy::kSharpHudShaders]{};
+        bool sharpHudLoaded = false;
+        Program modeShaders[VulkanPolicy::kModeShaders]{};
+        bool modesLoaded = false;
     };
     bool LoadOpticalFromDisk(std::string& outReason);
     const OpticalProgramSet& opticalPrograms() const noexcept { return opticalPrograms_; }
@@ -373,6 +377,7 @@ public:
     uint64_t memorySize() const noexcept { return memorySize_; }
     bool isExternalImage() const noexcept { return !ownsImage_; }
     void NoteWrite() noexcept { writeGeneration_.fetch_add(1, std::memory_order_relaxed); }
+    void AllowIndirect() noexcept { indirect_ = true; } // before Init: a buffer that dispatches take their groups from
     uint64_t CudaHandle(VkImageView view, bool storage, TensorRoute& route);
     uint64_t TensorShadow(VkCommandBuffer, uint64_t offset, uint64_t range, TensorRoute&, std::string& reason);
 
@@ -391,6 +396,7 @@ private:
     bool ownsImage_ = true;
     VkFormat imageFormat_ = VK_FORMAT_UNDEFINED;
     uint64_t size_ = 0;
+    bool indirect_ = false;
     D3D12_GPU_VIRTUAL_ADDRESS va_ = 0;
     uint8_t* mapped_ = nullptr;
     std::mutex viewMutex_;
@@ -517,11 +523,13 @@ public:
         VkPipelineLayout layout = VK_NULL_HANDLE;
         VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
         uint32_t pushConstantBytes = 0;
+        const Program* program = nullptr; // whose bindings the set has; the device's optical programs stay where they are
         bool valid() const noexcept { return pipeline != VK_NULL_HANDLE && layout != VK_NULL_HANDLE; }
     };
     struct OpticalVariants
     {
         Device* owner = nullptr;
+        VulkanPolicy::OpticalMode mode{}; // of XeFG's outputs, depths and motion vectors. All but the first one need the motion map
         // 7423 warp variants
         OpticalPipeline motionWarp{};
         OpticalPipeline motionMap{};
@@ -536,6 +544,13 @@ public:
         // ColumnSplat variants
         OpticalPipeline columnSplat{};
         OpticalPipeline motionMapColumns{};
+        // Sharper motion's and Cleaner UI's, of 7475: only the ones that the settings asked for
+        std::array<OpticalPipeline, VulkanPolicy::kSharpHudShaders> sharpHud{};
+        // With motion vectors of the output's size, by VulkanPolicy::ModeShader and by whether ColumnSplat wrote them
+        std::array<std::array<OpticalPipeline, 2>, VulkanPolicy::kModeShaders> sharpFull{};
+        bool sharpFullReady = false;
+        bool sharpReady = false;     // all of Sharper motion's are there
+        bool cleanerUiReady = false; // and of Cleaner UI's; with both, the ones that do both too
         ~OpticalVariants();
     };
     void SetOpticalRole(OpticalRole role) noexcept { opticalRole_ = role; }
@@ -804,6 +819,8 @@ private:
         int constantsParameter = -1;
         std::array<uint32_t, 64> push{};
         uint32_t x = 0, y = 0, z = 0;
+        VkBuffer indirect = VK_NULL_HANDLE; // where the groups come from instead of x, y and z
+        VkDeviceSize indirectOffset = 0;
         uint64_t programKey = 0;
         uint8_t stampKind = 0;
         xvk_columns::SplatLayout splatLayout = xvk_columns::SplatLayout::Stock;
@@ -846,6 +863,13 @@ private:
     void CheckAndUpdateStaleOnDispatch(const ResolvedDispatch& rd);
     bool EnsureOpticalMapImages(uint32_t mW, uint32_t mH, Resource*& outMap0, Resource*& outMap1);
     void ReleaseOpticalMapImages() noexcept;
+    Resource* MakeStorageImage(uint32_t w, uint32_t h, DXGI_FORMAT format);
+    bool EnsureHudImages(uint32_t w, uint32_t h);
+    void ReleaseHudImages() noexcept;
+    static bool FillFrom(ResolvedDispatch& dst, const PipelineState::OpticalPipeline& pipe, const ResolvedDispatch& pool);
+    bool PrepareCleanerUi(ResolvedDispatch& pool, const PipelineState::OpticalVariants& variants, const PipelineState::OpticalPipeline& plain,
+                          const PipelineState::OpticalPipeline& masked, const ResolvedDispatch& composition, bool firstOfPair);
+    void ResetHudLists();
     bool TryColumnSplat(const ResolvedDispatch& rd);
     void UndoColumns(const char* reason);
     bool DropConsumedColumns() noexcept;
@@ -872,7 +896,28 @@ private:
     uint32_t opticalMapW_ = 0;
     uint32_t opticalMapH_ = 0;
 
-    DeferredWindow<ResolvedDispatch, DeferredBarrier> window_;
+    using OpticalWindow = DeferredWindow<ResolvedDispatch, DeferredBarrier>;
+
+    // Cleaner UI's images, which last from one pair of real frames to the next, so they are the list's like the map's. Of two of a kind, one
+    // is this pair's and the other what the pair before left
+    struct HudState
+    {
+        Resource* masks[2]{};  // a texel for every 2 x 2 pixels
+        Resource* wides[2]{};  // 4 x 4
+        Resource* ways[2]{};   // 16 x 16
+        Resource* layers[2]{}; // a texel for each pixel
+        Resource* scenes = nullptr;
+        Resource* tiles = nullptr;
+        Resource* lists = nullptr; // VulkanPolicy::DeltaHudList
+        uint32_t w = 0, h = 0;
+        uint32_t current = 0;
+        uint32_t pair = 0;     // the last one with a mask, 0 for none
+        bool remembered = false; // it went on from what one before had left
+        bool failed = false;
+        std::unique_ptr<OpticalWindow::HudPasses> passes; // some 60 KB, only with Cleaner UI
+    } hud_;
+
+    OpticalWindow window_;
     xvk_waits::BarrierSkipper skipper_;
     VkMemoryBarrier2 pendingBarrier_{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
     bool hasPendingBarrier_ = false;
@@ -885,6 +930,8 @@ private:
         Resource* frameB = nullptr;       // AddRef'd
         Resource* motion = nullptr;       // AddRef'd (optional)
         Resource* noise = nullptr;        // AddRef'd (optional)
+        Resource* splat = nullptr;        // AddRef'd (optional), and whether nothing wrote it since the warp
+        bool splatIntact = false;
         Resource* u[4]{};                 // AddRef'd u1..u4
         Resource* map0 = nullptr;         // AddRef'd
         Resource* map1 = nullptr;         // AddRef'd
@@ -901,6 +948,7 @@ private:
         VkDescriptorImageInfo map0Uav{};
         VkDescriptorImageInfo map1Uav{};
         uint32_t warpW = 0, warpH = 0;
+        VulkanPolicy::OpticalMode mode{};
         std::vector<VkImage> writtenImages;
     } optWin_;
 };
@@ -934,7 +982,16 @@ public:
     bool IsOpticalMapEnabled() const noexcept { return !opticalMapFailed_.load(std::memory_order_acquire); }
     void MarkOpticalMapFailed() noexcept { opticalMapFailed_.store(true, std::memory_order_release); }
     void DisableOpticalCompose(const char* reason, uint64_t programKey = 0);
-    bool CreateOpticalPipeline(const Program& prog, PipelineState::OpticalPipeline& out);
+    // constants: the shader's specialization constants, from 0 on. anyFormat: for outputs that aren't of 10 bits
+    bool CreateOpticalPipeline(const Program& prog, PipelineState::OpticalPipeline& out,
+                               std::initializer_list<uint32_t> constants = {}, bool anyFormat = false);
+    void CreateOpticalWarp(PipelineState& pso, const RootSignature& rootSignature, const VulkanPolicy::OpticalMode& mode);
+    void CreateOpticalComposition(PipelineState& pso, const VulkanPolicy::OpticalMode& mode);
+    void SetOpticalOutput(uint32_t bits, int32_t depthInverted) noexcept
+    {
+        opticalOutputBits_.store(bits, std::memory_order_release);
+        opticalDepthInverted_.store(depthInverted, std::memory_order_release);
+    }
     void SetActiveWindowList(CommandList* list) noexcept;
     void SetRecordingList(CommandList* list) noexcept;
     void ClearRecordingList(CommandList* list) noexcept;
@@ -963,6 +1020,29 @@ public:
     void FlushActiveWindowOnCurrentThread(const char* reason);
     void OnImageDestroyed(VkImage image) noexcept;
     void OnBufferDestroyed(VkBuffer buffer) noexcept;
+    // Sharper motion and Cleaner UI. Their pipelines are only made with what is on when XeFG's are, so turning one on takes a new context
+    void SetSharperMotionEnabled(bool on) noexcept { sharperMotion_.store(on, std::memory_order_release); }
+    bool IsSharperMotionOn() const noexcept
+    {
+        return sharperMotion_.load(std::memory_order_acquire) && !sharpSuspended_.load(std::memory_order_acquire) &&
+            !sharpHudForcedOff_.load(std::memory_order_acquire);
+    }
+    void SetCleanerUiWanted(bool on) noexcept { cleanerUiWanted_.store(on, std::memory_order_release); }
+    void SetCleanerUiPair(uint32_t pair) noexcept { cleanerUiPair_.store(pair, std::memory_order_release); }
+    bool IsCleanerUiReady() const noexcept { return cleanerUiReady_.load(std::memory_order_acquire); }
+    uint32_t CleanerUiPair() const noexcept
+    {
+        return cleanerUiSuspended_.load(std::memory_order_acquire) || sharpHudForcedOff_.load(std::memory_order_acquire) ? 0u :
+            cleanerUiPair_.load(std::memory_order_acquire);
+    }
+    // For M1: one of them held back, or both while something else is measured
+    void SetSharperMotionSuspended(bool off) noexcept { sharpSuspended_.store(off, std::memory_order_release); }
+    void SetCleanerUiSuspended(bool off) noexcept { cleanerUiSuspended_.store(off, std::memory_order_release); }
+    void SetSharpHudForcedOff(bool off) noexcept { sharpHudForcedOff_.store(off, std::memory_order_release); }
+    void SetSharpHudCrashLatched(bool latched) noexcept { sharpHudCrashLatched_.store(latched, std::memory_order_release); }
+    void CreateSharpHudPipelines(PipelineState::OpticalVariants& variants);
+    void NoteSharpHud(bool sharp, bool cleanerUi, bool remembered, const char* sharpReason, const char* cleanerUiReason) noexcept;
+    SharpHudStats GetSharpHudStats() const;
     void SetColumnSplatEnabled(bool on) noexcept;
     bool IsColumnSplatEnabled() const noexcept { return columnSplatEnabled_.load(std::memory_order_acquire); }
     void SetColumnSplatSuspended(bool off) noexcept { columnSplatSuspended_.store(off, std::memory_order_release); }
@@ -992,7 +1072,7 @@ public:
     void LogOpticalSkipOnce(const char* stage, const char* reason);
     void NoteOpticalWarpSeen();
     void NoteOpticalFlush(const char* reason);
-    void NoteOpticalCommit(bool usedMap, const char* composeMode, bool hdr, uint32_t w, uint32_t h, uint32_t steps);
+    void NoteOpticalCommit(bool usedMap, const char* composeMode, bool hdr, uint32_t w, uint32_t h, uint32_t steps, uint32_t warpProgram);
     bool IsDeltaWarpUntested() const noexcept { return deltaWarpUntested_.load(std::memory_order_acquire); }
     uint64_t OpticalWarpSeenCount() const noexcept { return opticalWarpSeen_.load(std::memory_order_relaxed); }
     uint64_t OpticalComposeCommitCount() const noexcept { return opticalCommitted_.load(std::memory_order_relaxed); }
@@ -1248,10 +1328,27 @@ private:
     uint32_t maxPushDescriptors_ = 0u;
     std::atomic<bool> opticalComposeActive_{false};
     std::atomic<bool> opticalMapFailed_{false};
+    std::atomic<uint32_t> opticalOutputBits_{0};      // 0 and -1: not told
+    std::atomic<int32_t> opticalDepthInverted_{-1};
     mutable std::mutex opticalMutex_;
     std::string opticalReason_ = "not_initialized";
     std::string opticalPath_;
     std::string opticalComposeMode_;
+    std::atomic<bool> sharperMotion_{false};
+    std::atomic<bool> cleanerUiWanted_{false};
+    std::atomic<uint32_t> cleanerUiPair_{0u};
+    std::atomic<bool> sharpSuspended_{false};
+    std::atomic<bool> cleanerUiSuspended_{false};
+    std::atomic<bool> sharpHudForcedOff_{false};
+    std::atomic<bool> sharpHudCrashLatched_{false};
+    std::atomic<bool> sharpReady_{false};
+    std::atomic<bool> cleanerUiReady_{false};
+    std::atomic<bool> sharpActive_{false};
+    std::atomic<bool> cleanerUiActive_{false};
+    std::atomic<uint64_t> sharpCommitted_{0u};
+    std::atomic<uint64_t> cleanerUiCommitted_{0u};
+    std::atomic<const char*> sharpReason_{"off"};
+    std::atomic<const char*> cleanerUiReason_{"off"};
     std::string opticalLastFlush_;
     uint32_t opticalPathLogCount_ = 0;
     std::set<std::string> opticalSkipLogged_;

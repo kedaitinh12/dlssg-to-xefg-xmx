@@ -1,0 +1,163 @@
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 8, local_size_y = 8) in;
+
+// The search XeFG's warp (42068B) does for every pixel, which projected motion vector around it is the nearest one to the camera, done
+// once for each cell of the game's motion vectors. The warp and the composition read the answer (DeltaMotionMap.glsl), so the warp doesn't
+// have to store its two images by motion vectors for the composition: it samples them again from the real frames.
+// A thread does 2 x 2 cells, which share a window of 4 x 4. A cell of border on each side: jitter takes pixels there.
+// OTHERS: for XeFG's other warps. NORMAL, depth that isn't inverted (42068B and 41888B's twins). FULL, motion vectors of the output's size
+// (38888B, 38704B), where there's nothing to search for: a pixel takes the vector that landed on it, whatever its jitter.
+layout(push_constant, std430) uniform U0 { vec4 C[12]; uint hdr, unused; float when; }; // The warp's b6, 51 words
+layout(set = 0, binding = 8) readonly buffer Sb { uint sd[]; };
+layout(set = 0, binding = 5) uniform texture2D depth;
+layout(set = 0, binding = 4) uniform texture2D motion;
+layout(set = 0, binding = 31) uniform writeonly uimage2D map0;
+layout(set = 0, binding = 32) uniform writeonly uimage2D map1;
+#define BORDER 0x7FFF7FFFu
+#define HOLE 0x7FFE7FFFu
+// A projected motion vector's depth above its place in the pattern, so one maximum picks what XeFG's comparisons do: nearer first, then the
+// centre, below, right. Holes come before all, by the frame's depth: 1000 + z keeps 14 bits of it.
+#define KEY(w, code) bitfieldInsert(w, code, 0, 16)
+#ifdef OTHERS
+layout(constant_id = 0) const bool NORMAL = false;
+layout(constant_id = 1) const bool FULL = false;
+layout(constant_id = 2) const bool COLUMNS = false;
+#define JITTER (FULL ? vec2(0.0) : C[5].zw)
+uint hole(float z) { return 0x80000000u | uint(clamp(NORMAL ? floatBitsToInt(1000.0 - z) - 0x4479C000 : floatBitsToInt(1000.0 + z) - 0x447A0000, 0, 0x7FFF)) << 16; }
+#else
+const bool FULL = false;
+#define JITTER C[5].zw
+uint hole(float z) { return 0x80000000u | min(floatBitsToUint(1000.0 + z) - 0x447A0000u, 0x7FFFu) << 16; }
+#endif
+uint nearest(uint c, uint ul, uint ur, uint dl, uint dr) { return max(max(max(ul, ur), max(dl, dr)), c); }
+#ifdef OTHERS
+#define ROW (ssz.x + int(COLUMNS))
+uint load(uint i) { return COLUMNS ? max(sd[i], sd[i + 1u]) : sd[i]; }
+#elif defined(COLUMNS) // as DeltaSplat.comp leaves them: a cell more in a row, and what's in a cell is the maximum of it and the next
+#define ROW (ssz.x + 1)
+uint load(uint i) { return max(sd[i], sd[i + 1u]); }
+#else
+#define ROW ssz.x
+uint load(uint i) { return sd[i]; }
+#endif
+// DIRECT: each thread reads what it looks at, as until build 72, for a driver that can't create the other one (NVIDIA's on D3D12)
+#ifdef DIRECT
+uvec4 load4(uint i) { const uvec4 r = uvec4(sd[i], sd[i + 1u], sd[i + 2u], sd[i + 3u]); return COLUMNS ? max(r, uvec4(r.yzw, sd[i + 4u])) : r; }
+#else
+// The cells that the group's threads look at. Each takes 4 x 4, 1024 reads of only 18 x 18 different ones, so the group reads them once.
+// As load() gives them, and past the edge of the splat, the nearest one in it
+const int Side = 18;
+shared uint window[Side * Side];
+#define AT(cell) window[(cell).y * Side + (cell).x]
+void fill(ivec2 ssz)
+{
+    // Six in a row by each of the first 54 threads
+    const int thread = int(gl_LocalInvocationIndex);
+    if (thread >= 54) return;
+    const ivec2 own = ivec2(thread % 3 * 6, thread / 3), first = ivec2(gl_WorkGroupID.xy) * 16 - 2, cell = first + own;
+    uint r[6];
+    [[branch]] if (all(greaterThanEqual(first, ivec2(0))) && all(lessThan(first + Side - 1, ssz)))
+    {
+        const uint i = uint(ROW * cell.y + cell.x);
+        [[unroll]] for (uint j = 0u; j < 6u; j++) r[j] = load(i + j);
+    }
+    else [[unroll]] for (int j = 0; j < 6; j++)
+    {
+        const ivec2 u = clamp(cell + ivec2(j, 0), ivec2(0), ssz - 1);
+        r[j] = load(ROW * u.y + u.x);
+    }
+    [[unroll]] for (int j = 0; j < 6; j++) AT(own + ivec2(j, 0)) = r[j];
+}
+#endif
+void main()
+{
+#ifdef DIRECT
+    const ivec2 msz = ivec2(floatBitsToUint(C[3]).xy), ssz = ivec2(floatBitsToUint(C[4]).xy), smx = ssz - 1, org = ivec2(floatBitsToUint(C[8]).zw);
+    const ivec2 c0 = ivec2(gl_GlobalInvocationID.xy) * 2, w0 = c0 - 2;
+#else
+    const ivec2 msz = ivec2(floatBitsToUint(C[3]).xy), ssz = ivec2(floatBitsToUint(C[4]).xy), org = ivec2(floatBitsToUint(C[8]).zw);
+    const ivec2 c0 = ivec2(gl_GlobalInvocationID.xy) * 2, w0 = c0 - 2, own = ivec2(gl_LocalInvocationID.xy) * 2; // own: w0 in the window
+    if (!FULL)
+    {
+        fill(ssz);
+        barrier();
+    }
+#endif
+    if (any(greaterThanEqual(c0, msz + 2))) return;
+    uint best[4];
+#ifdef OTHERS
+    if (FULL) best = uint[](4u, 4u, 4u, 4u);
+    else
+#endif
+    if (all(greaterThanEqual(w0, ivec2(0))) && all(lessThan(w0 + 3, min(msz, ssz))))
+    {
+        uvec4 r[4];
+#ifdef DIRECT
+        const uint b = uint(ROW * w0.y + w0.x);
+        [[unroll]] for (uint i = 0u; i < 4u; i++) r[i] = load4(b + ROW * i);
+#else
+        [[unroll]] for (int i = 0; i < 4; i++) [[unroll]] for (int j = 0; j < 4; j++) r[i][j] = AT(own + ivec2(j, i));
+#endif
+        const uvec4 m = min(min(r[0], r[1]), min(r[2], r[3]));
+        [[branch]] if (min(min(m.x, m.y), min(m.z, m.w)) < 0x80000000u)
+        {
+            // The 16 depths at once, though only the holes need theirs: one wait instead of one per hole
+            vec4 z[4];
+            [[unroll]] for (int i = 0; i < 4; i++) [[unroll]] for (int j = 0; j < 4; j++) z[i][j] = texelFetch(depth, w0 + org + ivec2(j, i), 0).x;
+            [[unroll]] for (int i = 0; i < 4; i++) [[unroll]] for (int j = 0; j < 4; j++) r[i][j] = r[i][j] == 0u ? hole(z[i][j]) : r[i][j] & 0x7FFFFFFFu;
+        }
+        #define PICK(i, j) nearest(KEY(r[i][j], 4u), KEY(r[i - 1][j - 1], 0u), KEY(r[i - 1][j + 1], 1u), KEY(r[i + 1][j - 1], 2u), KEY(r[i + 1][j + 1], 3u))
+        best[0] = PICK(1, 1); best[1] = PICK(1, 2); best[2] = PICK(2, 1); best[3] = PICK(2, 2);
+    }
+    else [[unroll]] for (uint i = 0u; i < 4u; i++)
+    {
+        const ivec2 m = c0 - 1 + ivec2(i & 1u, i >> 1u);
+        [[unroll]] for (uint k = 0u; k < 5u; k++)
+        {
+            const ivec2 t = m + (ivec2(0x188 >> (2u * k), 0x1A0 >> (2u * k)) & 3) - 1;
+#ifdef DIRECT
+            const ivec2 u = clamp(t, ivec2(0), smx);
+            const uint w = load(ROW * u.y + u.x);
+#else
+            const uint w = AT(t - w0 + own);
+#endif
+            const uint v = KEY(w == 0u ? hole(texelFetch(depth, k == 4u ? t + org : clamp(t + org, org, org + msz - 1), 0).x) : w & 0x7FFFFFFFu, k);
+            best[i] = k == 0u ? v : max(best[i], v);
+        }
+    }
+    const vec2 cs = 1.0 / vec2(msz), flow = 2.0 * C[2].zw * C[6].zw;
+    ivec2 n[4]; uint wx[4], wy[4];
+    [[unroll]] for (uint i = 0u; i < 4u; i++)
+    {
+        const int k = int(best[i] & 7u) * 2;
+        n[i] = clamp(c0 + ivec2(i & 1u, i >> 1u) - 2 + ivec2(bitfieldExtract(0x188u, k, 2), bitfieldExtract(0x1A0u, k, 2)), ivec2(0), msz - 1);
+        const uint ni = uint(ROW * n[i].y + n[i].x);
+#ifdef DIRECT
+        wx[i] = load(ni); wy[i] = load(ni + uint(ssz.y * ROW));
+#else
+        wy[i] = load(ni + uint(ssz.y * ROW));
+        [[branch]] if (FULL || any(lessThan(ssz, msz))) wx[i] = load(ni);
+        else wx[i] = AT(n[i] - w0 + own);
+#endif
+    }
+    uint code[4], both[4];
+    [[unroll]] for (uint i = 0u; i < 4u; i++)
+    {
+        const ivec2 cell = c0 + ivec2(i & 1u, i >> 1u);
+        both[i] = bitfieldInsert(wx[i], wy[i], 16, 16);
+        // Where XeFG can drop the vector, by the threshold texture: it points near the border, and nearer than the pixel is. By the
+        // cell's farthest pixel, against its nearest one, and with some to spare
+        const vec2 at = 2.0 * cs * (vec2(cell) - 0.5 - JITTER) - 1.0;
+        const vec2 e = abs(at - flow * unpackHalf2x16(both[i])) + cs, own = abs(at) - cs;
+        const float spare = clamp((max(own.x, own.y) - 0.8) * 5.0 + 0.25, 0.0, 1.0) * 0.099;
+        code[i] = wx[i] == 0u ? HOLE : max(e.x, e.y) <= 0.898 + spare ? both[i] : BORDER;
+        imageStore(map0, cell, uvec4(code[i]));
+    }
+    [[branch]] if (max(max(int(code[0]), int(code[1])), max(int(code[2]), int(code[3]))) < int(HOLE)) return;
+    vec2 game[4];
+    [[unroll]] for (uint i = 0u; i < 4u; i++) game[i] = C[5].xy * texelFetch(motion, ivec2(floatBitsToUint(C[8]).xy) + n[i], 0).xy;
+    [[unroll]] for (uint i = 0u; i < 4u; i++)
+        imageStore(map1, c0 + ivec2(i & 1u, i >> 1u), uvec4(code[i] == HOLE ? floatBitsToUint(game[i]) : uvec2(both[i], best[i] & 7u), 0u, 0u));
+}

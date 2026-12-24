@@ -66,6 +66,10 @@ struct FakeSink
     {
         log.push_back(RecordedCmd{true, {}, b});
     }
+    // Where Cleaner UI's lists are emptied
+    void EmitHudStart() { hudStarts.push_back(log.size()); }
+
+    std::vector<size_t> hudStarts;
 };
 
 using Window = xvk::DeferredWindow<FakeDispatch, FakeBarrier>;
@@ -143,6 +147,125 @@ void TestCommitWithAndWithoutMap()
     };
     runCommit(false);
     runCommit(true);
+}
+
+// Cleaner UI's passes: in order, each behind a barrier that comes after the one before it, the window's own steps as they were, and the
+// compositions last
+void TestCommitWithCleanerUi()
+{
+    const FakeBarrier between{950u, 0x33u};
+    const auto run = [&](std::vector<int> middle, uint32_t passCount, uint32_t composeCount, bool hasMask) {
+        Window win;
+        FakeSink sink;
+        CHECK(win.Open(FakeDispatch{1u, 7423u}));
+        std::vector<RecordedCmd> steps;
+        for (size_t i = 0; i < middle.size(); ++i) {
+            const uint32_t id = 10u + uint32_t(i);
+            if (middle[i]) {
+                CHECK(win.Push(FakeBarrier{id, 1u}));
+                steps.push_back({true, {}, FakeBarrier{id, 1u}});
+            } else {
+                CHECK(win.Push(FakeDispatch{id, 5000u}));
+                steps.push_back({false, FakeDispatch{id, 5000u}, {}});
+            }
+        }
+        Window::HudPasses hud{};
+        hud.hasMask = hasMask;
+        hud.mask = FakeDispatch{910u, 1u};
+        hud.passCount = passCount;
+        for (uint32_t i = 0; i < passCount; ++i) hud.passes[i] = FakeDispatch{920u + i, 1u};
+        hud.composeCount = composeCount;
+        for (uint32_t i = 0; i < composeCount; ++i) hud.compositions[i] = FakeDispatch{940u + i, 1u};
+        hud.between = between;
+        Window::Replacement rep{};
+        rep.hasMap = true;
+        rep.hud = &hud;
+        rep.preMapBarrier = FakeBarrier{900u, 0x11u};
+        rep.motionMap = FakeDispatch{901u, 9001u};
+        rep.postMapBarrier = FakeBarrier{902u, 0x22u};
+        rep.warp = FakeDispatch{903u, 7423u};
+        rep.compose = FakeDispatch{904u, 7475u};
+        win.Commit(sink, rep);
+        CHECK(!win.IsOpen() && win.Empty());
+
+        const auto at = [&](const RecordedCmd& cmd) -> size_t {
+            for (size_t i = 0; i < sink.log.size(); ++i)
+                if (sink.log[i] == cmd) return i;
+            return SIZE_MAX;
+        };
+        // The lists are emptied after the first barrier, before anything counts tiles into them
+        CHECK(sink.hudStarts == std::vector<size_t>{1u});
+        CHECK(at({true, {}, rep.preMapBarrier}) == 0u && at({false, rep.motionMap, {}}) == 1u);
+        CHECK((at({false, hud.mask, {}}) != SIZE_MAX) == hasMask);
+        const size_t ready = at({true, {}, rep.postMapBarrier});
+        CHECK(!hasMask || at({false, hud.mask, {}}) < ready);
+        CHECK(at({false, rep.warp, {}}) > ready);
+        // XeFG's own composition isn't in it
+        CHECK(at({false, rep.compose, {}}) == SIZE_MAX);
+        // Every pass once, behind a barrier that is after the one before
+        size_t last = ready;
+        for (uint32_t i = 0; i < passCount; ++i) {
+            const size_t pos = at({false, hud.passes[i], {}});
+            CHECK(pos != SIZE_MAX && pos > last);
+            if (pos == SIZE_MAX) return;
+            if (i) CHECK(sink.log[pos - 1] == (RecordedCmd{true, {}, between}));
+            last = pos;
+        }
+        // The compositions are the end of it, next to each other, behind one of their own
+        const size_t end = sink.log.size();
+        CHECK(end > composeCount && sink.log[end - composeCount - 1] == (RecordedCmd{true, {}, between}));
+        CHECK(end - composeCount - 1 > last);
+        for (uint32_t i = 0; i < composeCount; ++i)
+            CHECK(sink.log[end - composeCount + i] == (RecordedCmd{false, hud.compositions[i], {}}));
+        // Without what Cleaner UI put in, it's the window as it was
+        std::vector<RecordedCmd> left;
+        for (size_t i = ready + 1; i < end; ++i) {
+            const auto& cmd = sink.log[i];
+            if (cmd == RecordedCmd{true, {}, between} || (!cmd.isBarrier && cmd.d.id >= 910u)) continue;
+            left.push_back(cmd);
+        }
+        steps.insert(steps.begin(), RecordedCmd{false, rep.warp, {}});
+        CHECK(left == steps);
+    };
+    for (uint32_t passes = 0; passes <= 4; ++passes)
+        for (uint32_t compositions = 1; compositions <= 3; ++compositions)
+            for (const bool mask : {false, true}) {
+                run({}, passes, compositions, mask);
+                run({1, 0, 1, 0, 1, 0, 1, 0, 1, 0}, passes, compositions, mask);
+                run({0, 0, 1, 0, 0, 0, 1, 1, 0}, passes, compositions, mask);
+                run({1, 1}, passes, compositions, mask);
+            }
+
+    // Next to the network's dispatches, not in a row of their own after them
+    Window win;
+    FakeSink sink;
+    CHECK(win.Open(FakeDispatch{1u, 7423u}));
+    CHECK(win.Push(FakeBarrier{10u, 1u}));
+    CHECK(win.Push(FakeDispatch{11u, 5000u}));
+    CHECK(win.Push(FakeDispatch{12u, 5000u})); // no barrier before it: nothing waits here, and neither does a pass
+    Window::HudPasses hud{};
+    hud.passCount = 3;
+    for (uint32_t i = 0; i < 3; ++i) hud.passes[i] = FakeDispatch{920u + i, 1u};
+    hud.composeCount = 1;
+    hud.compositions[0] = FakeDispatch{940u, 1u};
+    hud.between = between;
+    Window::Replacement rep{};
+    rep.hasMap = true;
+    rep.hud = &hud;
+    rep.warp = FakeDispatch{903u, 7423u};
+    win.Commit(sink, rep);
+    std::vector<uint32_t> ids;
+    for (const auto& cmd : sink.log) ids.push_back(cmd.isBarrier ? cmd.b.id : cmd.d.id);
+    CHECK((ids == std::vector<uint32_t>{0u, 0u, 0u, 920u, 903u, 10u, 950u, 921u, 11u, 12u, 950u, 922u, 950u, 940u}));
+
+    // Not without the motion map, which they read
+    CHECK(win.Open(FakeDispatch{1u, 7423u}));
+    sink.log.clear();
+    sink.hudStarts.clear();
+    rep.hasMap = false;
+    rep.compose = FakeDispatch{904u, 7475u};
+    win.Commit(sink, rep);
+    CHECK(sink.hudStarts.empty() && sink.log.size() == 2u && sink.log[1].d == rep.compose);
 }
 
 // Suite 3: Step 129 overflow, second warp while open, and every §3 flush reason.
@@ -384,6 +507,7 @@ int main()
 {
     TestFlushAtEveryPosition();
     TestCommitWithAndWithoutMap();
+    TestCommitWithCleanerUi();
     TestCapacitySecondWarpAndReasons();
     TestFailedDoubleFlushAndReentrancy();
     TestFuzz10000Sequences();

@@ -39,6 +39,7 @@ struct Functions
 	decltype(&glEnable) enable = nullptr;
 	decltype(&glDisable) disable = nullptr;
 	decltype(&glGetError) getError = nullptr;
+	decltype(&glFlush) flush = nullptr;
 	decltype(&glReadBuffer) readBuffer = nullptr;
 	decltype(&glReadPixels) readPixels = nullptr;
 	decltype(&glPixelStorei) pixelStorei = nullptr;
@@ -92,7 +93,17 @@ class Copier
 {
 public:
 	uint64_t Taken() const noexcept { return bridge.Taken(); }
-	void Drawn(uint64_t number, uint32_t ms) const noexcept { bridge.Drawn(number, ms); }
+	void Drawn(uint64_t number, uint32_t ms) noexcept
+	{
+		if (bridge.Given(number))
+			return;
+		// What the game has drawn for this picture may still be with its driver. Left there, the graphics card would have nothing to do when
+		// it is through with the picture before
+		gl.flush();
+		if (buffers[0])
+			HandOn(number, ms * 1'000'000ull);
+		bridge.Drawn(number, ms);
+	}
 	LUID Adapter() const noexcept { return bridge.Adapter(); }
 
 	// What there is once per context
@@ -304,6 +315,32 @@ private:
 			gl.pixelStorei(kPack[i], before[i]);
 	}
 
+	// The pictures up to this one from their buffers to their slots, oldest first, as far as the GPU is done with them within the time
+	void HandOn(uint64_t upTo, uint64_t nanoseconds) noexcept
+	{
+		const Bound pack(kPixelPackBufferBinding);
+		for (uint32_t n = 0; n < kSlots; ++n)
+		{
+			const uint32_t i = (turn + n) % kSlots;
+			if (!fences[i])
+				continue;
+			if (waiting[i].number > upTo)
+				break;
+			const GLenum state = gl.clientWaitSync(fences[i], kSyncFlush, nanoseconds);
+			if (state != kAlreadySignaled && state != kConditionSatisfied)
+				break;
+			gl.deleteSync(fences[i]);
+			fences[i] = nullptr;
+			gl.bindBuffer(kPixelPackBuffer, buffers[i]);
+			if (const void* data = gl.mapBuffer(kPixelPackBuffer, kReadOnly))
+			{
+				bridge.Write(data, static_cast<uint32_t>(width) * 4u, waiting[i].slot, waiting[i].number);
+				gl.unmapBuffer(kPixelPackBuffer);
+			}
+		}
+		gl.bindBuffer(kPixelPackBuffer, pack.name);
+	}
+
 	bool Read(uint32_t slot, uint64_t number) noexcept
 	{
 		const uint32_t pitch = static_cast<uint32_t>(width) * 4u;
@@ -312,25 +349,8 @@ private:
 			ReadBack(rows.data());
 			return bridge.Write(rows.data(), pitch, slot, number);
 		}
+		HandOn(number, 0u);
 		const Bound pack(kPixelPackBufferBinding);
-		// The ones before, as far as the GPU is done with them, oldest first
-		for (uint32_t n = 0; n < kSlots; ++n)
-		{
-			const uint32_t i = (turn + n) % kSlots;
-			if (!fences[i])
-				continue;
-			const GLenum state = gl.clientWaitSync(fences[i], kSyncFlush, 0u);
-			if (state != kAlreadySignaled && state != kConditionSatisfied)
-				break;
-			gl.deleteSync(fences[i]);
-			fences[i] = nullptr;
-			gl.bindBuffer(kPixelPackBuffer, buffers[i]);
-			if (const void* data = gl.mapBuffer(kPixelPackBuffer, kReadOnly))
-			{
-				bridge.Write(data, pitch, waiting[i].slot, waiting[i].number);
-				gl.unmapBuffer(kPixelPackBuffer);
-			}
-		}
 		const uint32_t i = turn % kSlots;
 		const bool room = !fences[i]; // if not, the GPU is that far behind: leave this picture out
 		if (room)
@@ -475,7 +495,7 @@ void InstallOpenGlFront() noexcept
 		return function != nullptr;
 	};
 	const bool all = gCurrentContext && gCurrentDc && gGetProcAddress && get(gl.getIntegerv, "glGetIntegerv") && get(gl.isEnabled, "glIsEnabled") && get(gl.enable, "glEnable") &&
-		get(gl.disable, "glDisable") && get(gl.getError, "glGetError") && get(gl.readBuffer, "glReadBuffer") && get(gl.readPixels, "glReadPixels") &&
+		get(gl.disable, "glDisable") && get(gl.getError, "glGetError") && get(gl.flush, "glFlush") && get(gl.readBuffer, "glReadBuffer") && get(gl.readPixels, "glReadPixels") &&
 		get(gl.pixelStorei, "glPixelStorei") && get(gl.genTextures, "glGenTextures") && get(gl.deleteTextures, "glDeleteTextures");
 	if (!all)
 	{

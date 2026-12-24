@@ -12,18 +12,19 @@ struct SceneConstants
 	uint32_t what; // 0 the wall, 1 the bar, 2 the panel
 	float z;
 	float box[4];
+	float jitter[4]; // how far the picture is moved, in pixels: the first two
 };
-static_assert(sizeof(SceneConstants) == 48u);
+static_assert(sizeof(SceneConstants) == 64u);
 
 constexpr int kPan = 5; // pixels to the right with every picture
 constexpr float kWallDepth = 0.9f, kBarDepth = 0.3f; // 0 is near
 constexpr float kPanel[4] = { 24.0f, 24.0f, 160.0f, 136.0f };
 
 inline constexpr char kSceneShader[] = R"(
-cbuffer C : register(b0) { float2 size; float pan; float unused; float2 move; uint what; float z; float4 box; };
+cbuffer C : register(b0) { float2 size; float pan; float unused; float2 move; uint what; float z; float4 box; float4 jitter; };
 float4 Vs(uint id : SV_VertexID) : SV_Position
 {
-	const float2 p = lerp(box.xy, box.zw, float2(id & 1, id >> 1));
+	const float2 p = lerp(box.xy, box.zw, float2(id & 1, id >> 1)) + jitter.xy;
 	return float4(p.x / size.x * 2 - 1, 1 - p.y / size.y * 2, z, 1);
 }
 float Hash(uint2 p) { uint h = p.x * 374761393u + p.y * 668265263u; h = (h ^ (h >> 13)) * 1274126177u; return float((h ^ (h >> 16)) & 255u) / 255.0; }
@@ -41,7 +42,7 @@ float3 Color(float2 at)
 }
 void Ps(float4 at : SV_Position, out float4 color : SV_Target0, out float2 velocity : SV_Target1)
 {
-	color = float4(Color(at.xy), 1.0);
+	color = float4(Color(at.xy - jitter.xy), 1.0);
 	velocity = -move / size; // where it was, in shares of the picture
 }
 float4 PanelPs(float4 at : SV_Position) : SV_Target0 { return float4(Color(at.xy), 1.0); }
@@ -69,6 +70,41 @@ inline std::vector<SceneConstants> SceneDraws(UINT w, UINT h, int pan, int x, in
 	all.push_back({ fw, fh, static_cast<float>(pan), 0.0f, static_cast<float>(moved), 0.0f, 1u, kBarDepth, { static_cast<float>(x), 0.0f, static_cast<float>(x + kBar), fh } });
 	return all;
 }
+// Temporal anti-aliasing as some games have it: it writes what it keeps for the next picture beside the one that is shown, and its camera's offset
+// is somewhere in its constants, +y up. Where it ran, the picture it shows has a violet square in the corner
+inline constexpr char kTaaShader[] = R"(
+Texture2D now : register(t0); Texture2D before : register(t1); Texture2D<float2> vectors : register(t2); Texture2D<float> depth : register(t3);
+cbuffer Own : register(b2) { float4 size; float4 offset; };
+float4 FullVs(uint id : SV_VertexID) : SV_Position { return float4(id == 2 ? 3 : -1, id == 1 ? 3 : -1, 0, 1); }
+void TaaPs(float4 at : SV_Position, out float4 keep : SV_Target0, out float4 shown : SV_Target1)
+{
+	const int2 p = int2(at.xy);
+	const int2 was = p + int2(round(vectors.Load(int3(p, 0)) * size.xy));
+	const bool inside = all(was >= 0) && all(was < int2(size.xy)) && depth.Load(int3(p, 0)) < 1.0;
+	keep = lerp(now.Load(int3(p, 0)), before.Load(int3(was, 0)), inside ? 0.875 + 0.0 * offset.x : 0.0);
+	shown = all(p >= int2(size.xy) - 8) ? float4(1, 0, 1, 1) : keep;
+}
+float4 CopyPs(float4 at : SV_Position) : SV_Target0 { return now.Load(int3(at.xy, 0)); }
+)";
+inline ComPtr<ID3DBlob> TaaCode(const char* entry, const char* profile) { return ShaderCode(kTaaShader, sizeof(kTaaShader) - 1u, entry, profile); }
+
+struct TaaConstants
+{
+	float size[4], offset[4];
+};
+
+// How the camera is moved for the picture with this number, in its pixels: Halton's points 2 and 3, eight of them
+inline std::pair<float, float> SceneJitter(uint32_t number)
+{
+	const auto halton = [](uint32_t i, uint32_t base) {
+		float f = 1.0f, r = 0.0f;
+		for (; i != 0u; i /= base)
+			r += (f /= static_cast<float>(base)) * static_cast<float>(i % base);
+		return r - 0.5f;
+	};
+	return { halton(number % 8u + 1u, 2u), halton(number % 8u + 1u, 3u) };
+}
+
 inline SceneConstants ScenePanel(UINT w, UINT h)
 {
 	return { static_cast<float>(w), static_cast<float>(h), 0.0f, 0.0f, 0.0f, 0.0f, 2u, 0.0f, { kPanel[0], kPanel[1], kPanel[2], kPanel[3] } };
@@ -77,6 +113,11 @@ inline SceneConstants ScenePanel(UINT w, UINT h)
 class SceneGame11 final : public Game
 {
 public:
+	// taa: it has temporal anti-aliasing of its own
+	explicit SceneGame11(bool taa = false) : smooths(taa) {}
+	std::vector<std::pair<float, float>> replaced; // the camera's offsets of the pictures whose anti-aliasing something else did
+	size_t pictures = 0;
+	uint32_t taaShader = 0; // the CRC-32 of its anti-aliasing's bytecode
 	bool Start(HWND window, UINT w, UINT h) override
 	{
 		ComPtr<IDXGIFactory4> factory;
@@ -93,13 +134,27 @@ public:
 			FAILED(device->CreatePixelShader(panel->GetBufferPointer(), panel->GetBufferSize(), nullptr, &panelPixel)) || FAILED(device->CreateBuffer(&b, nullptr, &constants)))
 			return false;
 		const auto d = ChainDesc(w, h);
-		return SUCCEEDED(factory->CreateSwapChainForHwnd(device.Get(), window, &d, nullptr, nullptr, &chain)) && Targets(w, h);
+		if (FAILED(factory->CreateSwapChainForHwnd(device.Get(), window, &d, nullptr, nullptr, &chain)) || !Targets(w, h))
+			return false;
+		if (!smooths)
+			return true;
+		// Made after the swap chain, as most games make their shaders
+		const auto full = TaaCode("FullVs", "vs_5_0"), taa = TaaCode("TaaPs", "ps_5_0"), copy = TaaCode("CopyPs", "ps_5_0");
+		b.ByteWidth = sizeof(TaaConstants);
+		if (!full || !taa || !copy)
+			return false;
+		taaShader = known_taa::Crc32(taa->GetBufferPointer(), taa->GetBufferSize());
+		return SUCCEEDED(device->CreateVertexShader(full->GetBufferPointer(), full->GetBufferSize(), nullptr, &fullVertex)) &&
+			SUCCEEDED(device->CreatePixelShader(taa->GetBufferPointer(), taa->GetBufferSize(), nullptr, &taaPixel)) &&
+			SUCCEEDED(device->CreatePixelShader(copy->GetBufferPointer(), copy->GetBufferSize(), nullptr, &copyPixel)) && SUCCEEDED(device->CreateBuffer(&b, nullptr, &taaConstants));
 	}
 	bool Frame(int x) override
 	{
 		pan += kPan;
 		const float none[4]{};
-		ID3D11RenderTargetView* targets[2] = { picture.Get(), velocity.Get() };
+		const auto [right, down] = smooths ? SceneJitter(static_cast<uint32_t>(pictures)) : std::pair{ 0.0f, 0.0f };
+		++pictures;
+		ID3D11RenderTargetView* targets[2] = { smooths ? scene.Get() : picture.Get(), velocity.Get() };
 		context->OMSetRenderTargets(2, targets, depth.Get());
 		context->ClearRenderTargetView(velocity.Get(), none);
 		context->ClearDepthStencilView(depth.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
@@ -110,9 +165,16 @@ public:
 		context->PSSetShader(pixel.Get(), nullptr, 0);
 		context->VSSetConstantBuffers(0, 1, constants.GetAddressOf());
 		context->PSSetConstantBuffers(0, 1, constants.GetAddressOf());
-		for (const auto& c : SceneDraws(width, height, pan, x, x - before))
+		for (auto& c : SceneDraws(width, height, pan, x, x - before))
+		{
+			c.jitter[0] = right;
+			c.jitter[1] = down;
 			Draw(c);
+		}
 		before = x;
+		if (smooths && !Smooth(right, down))
+			return false;
+		targets[0] = picture.Get();
 		context->OMSetRenderTargets(1, targets, nullptr);
 		context->PSSetShader(panelPixel.Get(), nullptr, 0);
 		Draw(ScenePanel(width, height));
@@ -127,6 +189,47 @@ public:
 	}
 
 private:
+	// The game's own anti-aliasing, and its picture on the back buffer. Which of the two did it is looked up in the picture
+	bool Smooth(float right, float down)
+	{
+		const TaaConstants c{ { static_cast<float>(width), static_cast<float>(height), 0.0f, 0.0f }, { right / static_cast<float>(width), -down / static_cast<float>(height), 0.0f, 0.0f } };
+		D3D11_MAPPED_SUBRESOURCE m{};
+		if (FAILED(context->Map(taaConstants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m)))
+			return false;
+		std::memcpy(m.pData, &c, sizeof(c));
+		context->Unmap(taaConstants.Get(), 0);
+		const size_t now = pictures % 2u;
+		ID3D11RenderTargetView* targets[2] = { kept[now].Get(), shown.Get() };
+		ID3D11ShaderResourceView* const reads[4] = { sceneRead.Get(), keptRead[1u - now].Get(), velocityRead.Get(), depthRead.Get() };
+		ID3D11ShaderResourceView* const nothing[4]{};
+		context->OMSetRenderTargets(2, targets, nullptr);
+		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		context->VSSetShader(fullVertex.Get(), nullptr, 0);
+		context->PSSetShader(taaPixel.Get(), nullptr, 0);
+		context->PSSetShaderResources(0, 4, reads);
+		context->PSSetConstantBuffers(2, 1, taaConstants.GetAddressOf());
+		context->Draw(3, 0);
+		context->OMSetRenderTargets(1, picture.GetAddressOf(), nullptr);
+		context->PSSetShaderResources(0, 4, nothing);
+		context->PSSetShaderResources(0, 1, shownRead.GetAddressOf());
+		context->PSSetShader(copyPixel.Get(), nullptr, 0);
+		context->Draw(3, 0);
+		context->PSSetShaderResources(0, 1, nothing);
+		context->VSSetShader(vertex.Get(), nullptr, 0);
+		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+		const D3D11_BOX corner{ width - 4u, height - 4u, 0u, width - 3u, height - 3u, 1u };
+		ComPtr<ID3D11Resource> from;
+		shown->GetResource(&from);
+		context->CopySubresourceRegion(look.Get(), 0, 0, 0, 0, from.Get(), 0, &corner);
+		if (FAILED(context->Map(look.Get(), 0, D3D11_MAP_READ, 0, &m)))
+			return false;
+		const auto* const pixel = static_cast<const uint8_t*>(m.pData);
+		const bool own = pixel[0] > 200u && pixel[1] < 50u && pixel[2] > 200u;
+		context->Unmap(look.Get(), 0);
+		if (!own)
+			replaced.emplace_back(right, down);
+		return true;
+	}
 	void Draw(const SceneConstants& c)
 	{
 		D3D11_MAPPED_SUBRESOURCE m{};
@@ -146,11 +249,29 @@ private:
 		if (FAILED(chain->GetBuffer(0, IID_PPV_ARGS(&back))) || FAILED(device->CreateRenderTargetView(back.Get(), nullptr, picture.ReleaseAndGetAddressOf())) ||
 			FAILED(device->CreateTexture2D(&d, nullptr, &v)) || FAILED(device->CreateRenderTargetView(v.Get(), nullptr, velocity.ReleaseAndGetAddressOf())))
 			return false;
+		const auto color = [&](ComPtr<ID3D11RenderTargetView>& target, ComPtr<ID3D11ShaderResourceView>& read) {
+			ComPtr<ID3D11Texture2D> t;
+			return SUCCEEDED(device->CreateTexture2D(&d, nullptr, &t)) && SUCCEEDED(device->CreateRenderTargetView(t.Get(), nullptr, target.ReleaseAndGetAddressOf())) &&
+				SUCCEEDED(device->CreateShaderResourceView(t.Get(), nullptr, read.ReleaseAndGetAddressOf()));
+		};
+		d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+		if (smooths && (!color(scene, sceneRead) || !color(shown, shownRead) || !color(kept[0], keptRead[0]) || !color(kept[1], keptRead[1]) ||
+				FAILED(device->CreateShaderResourceView(v.Get(), nullptr, velocityRead.ReleaseAndGetAddressOf()))))
+			return false;
+		const D3D11_TEXTURE2D_DESC one{ 1, 1, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, { 1, 0 }, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0 };
+		if (smooths && FAILED(device->CreateTexture2D(&one, nullptr, look.ReleaseAndGetAddressOf())))
+			return false;
 		d.Format = DXGI_FORMAT_R32_TYPELESS;
 		d.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
 		D3D11_DEPTH_STENCIL_VIEW_DESC view{ DXGI_FORMAT_D32_FLOAT, D3D11_DSV_DIMENSION_TEXTURE2D };
-		return SUCCEEDED(device->CreateTexture2D(&d, nullptr, &z)) && SUCCEEDED(device->CreateDepthStencilView(z.Get(), &view, depth.ReleaseAndGetAddressOf()));
+		D3D11_SHADER_RESOURCE_VIEW_DESC readable{};
+		readable.Format = DXGI_FORMAT_R32_FLOAT;
+		readable.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+		readable.Texture2D.MipLevels = 1;
+		return SUCCEEDED(device->CreateTexture2D(&d, nullptr, &z)) && SUCCEEDED(device->CreateDepthStencilView(z.Get(), &view, depth.ReleaseAndGetAddressOf())) &&
+			(!smooths || SUCCEEDED(device->CreateShaderResourceView(z.Get(), &readable, depthRead.ReleaseAndGetAddressOf())));
 	}
+	const bool smooths;
 	ComPtr<ID3D11Device> device;
 	ComPtr<ID3D11DeviceContext> context;
 	ComPtr<IDXGISwapChain1> chain;
@@ -159,6 +280,13 @@ private:
 	ComPtr<ID3D11VertexShader> vertex;
 	ComPtr<ID3D11PixelShader> pixel, panelPixel;
 	ComPtr<ID3D11Buffer> constants;
+	// With anti-aliasing: the picture before it, what it shows and what it keeps
+	ComPtr<ID3D11RenderTargetView> scene, shown, kept[2];
+	ComPtr<ID3D11ShaderResourceView> sceneRead, shownRead, keptRead[2], velocityRead, depthRead;
+	ComPtr<ID3D11VertexShader> fullVertex;
+	ComPtr<ID3D11PixelShader> taaPixel, copyPixel;
+	ComPtr<ID3D11Buffer> taaConstants;
+	ComPtr<ID3D11Texture2D> look;
 	int pan = 0, before = 0;
 };
 

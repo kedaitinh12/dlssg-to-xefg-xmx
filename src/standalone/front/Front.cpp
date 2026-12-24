@@ -182,8 +182,9 @@ void Front::Guard(bool on) noexcept
 	}
 }
 
-bool Front::Start(HMODULE self) noexcept
+bool Front::Start(HMODULE self, bool fromOutside) noexcept
 {
+	outside = fromOutside;
 	wchar_t path[MAX_PATH]{};
 	const DWORD n = GetModuleFileNameW(self, path, MAX_PATH);
 	if (n == 0u || n >= MAX_PATH)
@@ -191,14 +192,20 @@ bool Front::Start(HMODULE self) noexcept
 	folder.assign(path, n);
 	folder.resize(folder.find_last_of(L"\\/") + 1u);
 	ini = folder + L"XeMFG-Standalone.ini";
-	if (EarlyLoader::IsCurrentProcessHelper())
+	if (!outside && EarlyLoader::IsCurrentProcessHelper())
 		return false; // a crash reporter or a web helper beside the game
-	if (GetPrivateProfileIntW(L"Standalone", L"Enabled", 1, ini.c_str()) == 0)
+	if (!outside && GetPrivateProfileIntW(L"Standalone", L"Enabled", 1, ini.c_str()) == 0)
 		return false;
 	borderless = GetPrivateProfileIntW(L"Standalone", L"Borderless", 1, ini.c_str()) != 0;
 	{
 		std::scoped_lock lock(gLogMutex);
-		gLog = _wfsopen((folder + L"XeMFG-Standalone.log").c_str(), L"w", _SH_DENYWR); // to be read while the game runs
+		gLog = _wfsopen((folder + (outside ? L"XeMFG-Outside.log" : L"XeMFG-Standalone.log")).c_str(), L"w", _SH_DENYWR); // to be read while the game runs
+	}
+	if (outside) // nothing is hooked here, and none of what follows is about this process
+	{
+		FrontLog("XeMFG standalone from outside the game");
+		active = true;
+		return true;
 	}
 	wchar_t game[MAX_PATH]{};
 	GetModuleFileNameW(nullptr, game, MAX_PATH);
@@ -336,8 +343,8 @@ Step Front::Next(const Picture& picture, uint64_t taken, void (*drawn)(uint64_t 
 {
 	std::scoped_lock lock(mutex);
 	taking = false;
-	began = cameBack.load(std::memory_order_relaxed);
-	called = Now();
+	began = outside ? 0 : cameBack.load(std::memory_order_relaxed);
+	called = picture.at != 0 ? picture.at : Now();
 	++calls;
 	gShowing = true;
 	if (!active || broken || !picture.window || picture.width == 0u || picture.height == 0u)
@@ -350,8 +357,9 @@ Step Front::Next(const Picture& picture, uint64_t taken, void (*drawn)(uint64_t 
 			active = false;
 			return Step::Nothing;
 		}
-		FrontLog("%s, %ux%u, format %u", ApiName(picture.api), picture.width, picture.height, picture.format);
-		Guard(true);
+		FrontLog("%s, %ux%u, format %u", outside ? "the window's picture" : ApiName(picture.api), picture.width, picture.height, picture.format);
+		if (!outside)
+			Guard(true);
 		if (!StartHost())
 		{
 			broken = true;
@@ -369,7 +377,7 @@ Step Front::Next(const Picture& picture, uint64_t taken, void (*drawn)(uint64_t 
 	}
 
 	RECT client{};
-	const bool visible = GetClientRect(picture.window, &client) && !IsIconic(picture.window);
+	const bool visible = GetClientRect(picture.window, &client) && !IsIconic(picture.window) && (!outside || IsWindowVisible(picture.window));
 	block->clientWidth.store(visible ? static_cast<uint32_t>(client.right - client.left) : 0u, std::memory_order_release);
 	block->clientHeight.store(visible ? static_cast<uint32_t>(client.bottom - client.top) : 0u, std::memory_order_release);
 
@@ -416,6 +424,8 @@ Step Front::Next(const Picture& picture, uint64_t taken, void (*drawn)(uint64_t 
 		asked = picture;
 		Request& r = block->request;
 		block->api = picture.api;
+		if (picture.process != 0u)
+			block->gamePid = picture.process;
 		r.width = picture.width;
 		r.height = picture.height;
 		r.format = picture.format;
@@ -439,11 +449,14 @@ Step Front::Next(const Picture& picture, uint64_t taken, void (*drawn)(uint64_t 
 	}
 
 	const uint64_t last = block->picture.load(std::memory_order_acquire);
-	if (block->oneAhead.load(std::memory_order_relaxed) != 0u && last >= firstOfGeneration)
+	// The game can't be held back from outside: what comes sooner than the display can show is left out
+	if (outside && !thinner.Take(called, covered ? block->minimumInterval.load(std::memory_order_acquire) : 0))
+		return Step::Nothing;
+	if (!outside && block->oneAhead.load(std::memory_order_relaxed) != 0u && last >= firstOfGeneration)
 		drawn(last, 100u);
 
 	int64_t held = 0;
-	if (covered)
+	if (covered && !outside)
 	{
 		const int64_t at = limiter.Next(Now(), block->minimumInterval.load(std::memory_order_acquire));
 		held = (std::max)(at - Now(), int64_t{ 0 });
@@ -505,7 +518,7 @@ void Front::Handed() noexcept
 	block->pictureBegan[slot] = began;
 	block->pictureCalled[slot] = called;
 	block->pictureCalls[slot] = calls;
-	block->pictureTime[slot].store(Now(), std::memory_order_relaxed);
+	block->pictureTime[slot].store(outside ? called : Now(), std::memory_order_relaxed);
 	block->pictureGeneration[slot].store(opened, std::memory_order_relaxed);
 	block->picture.store(number, std::memory_order_release);
 	SetEvent(wake);
@@ -651,6 +664,13 @@ void Front::DropSurface() noexcept
 	coveredWindow = nullptr;
 }
 
+void Front::Hide() noexcept
+{
+	std::scoped_lock lock(mutex);
+	if (covered)
+		Cover(false, coveredWindow);
+}
+
 void Front::Leave() noexcept
 {
 	std::scoped_lock lock(mutex);
@@ -676,6 +696,13 @@ void Front::Stop() noexcept
 		block->stop.store(1u, std::memory_order_release);
 		SetEvent(wake);
 	}
+}
+
+void Front::End(uint32_t ms) noexcept
+{
+	Stop();
+	if (hostThread)
+		WaitForSingleObject(hostThread, ms);
 }
 
 } // namespace xemfg_standalone

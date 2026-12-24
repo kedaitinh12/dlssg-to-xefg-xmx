@@ -24,6 +24,8 @@
 #include <DbgHelp.h>
 #include <wrl/client.h>
 
+#include "../../src/standalone/scene/KnownTaa.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -127,6 +129,35 @@ Result Came(Result result, int x)
 {
 	gPlayed.push_back({ Now(), x });
 	return result;
+}
+
+// Until a time of Now(). Sleep() is up to 16 ms late here, which made the game's pictures come more unevenly than they are meant to
+void WaitTill(double when)
+{
+	static const HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+	for (double left = when - Now(); left > 0.0; left = when - Now())
+	{
+		LARGE_INTEGER due{};
+		due.QuadPart = -static_cast<LONGLONG>(left * 1e4) - 1;
+		if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
+			WaitForSingleObject(timer, 1000u);
+		else
+			Sleep(1);
+	}
+}
+
+// Who has the keyboard, for what goes wrong where the window has to have it: something else on the machine can come to the front
+std::string InFront(HWND window)
+{
+	const HWND front = GetForegroundWindow();
+	if (front == window)
+		return "the window is in front";
+	char title[80]{}, name[80]{};
+	DWORD process = 0u;
+	GetWindowThreadProcessId(front, &process);
+	GetClassNameA(front, name, static_cast<int>(std::size(name)));
+	GetWindowTextA(front, title, static_cast<int>(std::size(title)));
+	return front ? "in front is '" + std::string(title) + "', a " + name + " of process " + std::to_string(process) : "no window is in front";
 }
 
 class Game
@@ -694,6 +725,55 @@ void SceneChecks(const std::wstring& motion, const Find& find, const Play& play)
 	std::printf("the bar: %s\n", share(barRight, bar).c_str());
 }
 
+// Super resolution in the place of a game's own anti-aliasing, which is known by its shader. The game's pass writes two pictures and the scene feed
+// can't tell by itself which is shown, nor which way round the offset is
+template <class Until, class Play>
+void TaaChecks(SceneGame11& game, const std::wstring& log, const std::wstring& told, const Until& until, const Play& play)
+{
+	const bool known = until(120000.0, [&] { return Count(Text(log), "known by its shader") >= 1u; });
+	Check("the game's anti-aliasing is known by its shader", known);
+	char want[120];
+	std::snprintf(want, sizeof(want), "repeats every 8 frames, stored in uv (x -%u.0, y %u.0 pixels per unit)", game.width, game.height);
+	const bool found = known && until(180000.0, [&] { return Count(Text(log), "game camera offset of a known game") >= 1u; });
+	Check("its camera's offset is found where it is known to be", found && Count(Text(log), want) >= 1u, want);
+	const bool took = found && until(120000.0, [&] { return game.replaced.size() >= 8u; });
+	const size_t replaced = game.replaced.size(), pictures = game.pictures;
+	const bool goesOn = took && play(24);
+	const size_t since = game.replaced.size() - replaced;
+	Check("super resolution takes the pass's place", goesOn && since >= 23u, std::to_string(since) + " of " + std::to_string(game.pictures - pictures) + " pictures");
+	if (!goesOn || since < 23u)
+	{
+		std::istringstream lines(Text(log));
+		int printed = 0;
+		for (std::string line; std::getline(lines, line) && printed < 60;)
+			for (const char* about : { "temporal_aa", "camera offset", " dlss ", "TAA", " trace ", "scene:", "super resolution", "audit PROVEN" })
+				if (line.find(about) != std::string::npos && line.find(" status ") == std::string::npos)
+				{
+					std::printf("%s\n", line.substr(0u, 420u).c_str());
+					++printed;
+					break;
+				}
+		return;
+	}
+	// What the upscaler was told is how the picture was moved: to the right and down
+	std::vector<std::pair<float, float>> said;
+	std::istringstream in(Text(told));
+	for (std::string line; std::getline(in, line);)
+		if (float x = 0.0f, y = 0.0f; sscanf_s(line.c_str(), "%f,%f", &x, &y) == 2)
+			said.emplace_back(x, y);
+	int right = 0;
+	std::string wrong;
+	for (size_t i = 1; i <= 16u && i <= said.size(); ++i)
+	{
+		const auto &s = said[said.size() - i], &is = game.replaced[game.replaced.size() - i];
+		const bool same = std::fabs(s.first - is.first) < 0.01f && std::fabs(s.second - is.second) < 0.01f;
+		right += same;
+		if (!same && wrong.size() < 200u)
+			wrong += " " + std::to_string(s.first) + "," + std::to_string(s.second) + " for " + std::to_string(is.first) + "," + std::to_string(is.second);
+	}
+	Check("it is told how the picture was moved", right == 16, std::to_string(right) + " of 16" + wrong);
+}
+
 // Frame Warp, against what the hand on the mouse did (look_game.h)
 template <class Until, class Play>
 void LookChecks(HWND window, LookGame11& game, const std::wstring& hostLog, const std::wstring& record, const Until& until, const Play& play)
@@ -802,7 +882,10 @@ void LookChecks(HWND window, LookGame11& game, const std::wstring& hostLog, cons
 	}
 	std::printf("the mouse in a picture is %.0f to %.0f ms old. missing/turned:%s\n", youngest, oldest, trail.c_str());
 	std::snprintf(detail, sizeof(detail), "%.4f radians off on average instead of %.4f, %d frames", n ? left / n : 0.0, n ? off / n : 0.0, n);
-	Check("frames are turned to where the mouse points", n > 60 && left < off * 0.45, detail);
+	CURSORINFO cursor{ sizeof(cursor) };
+	GetCursorInfo(&cursor); // Frame Warp pauses while there is one
+	Check("frames are turned to where the mouse points", n > 60 && left < off * 0.45,
+		detail + std::string(n > 60 && left < off * 0.45 ? "" : ", " + InFront(window) + ", the cursor's flags are " + std::to_string(cursor.flags)));
 
 	// By what is on the display. Only a frame that isn't a blend of two has one direction to be found
 	const auto value = [](DWORD p) { return (static_cast<float>((p >> 16) & 255u) - 16.0f) / 224.0f; };
@@ -1156,7 +1239,7 @@ int Another(const wchar_t* api, double seconds)
 		CloseHandle(pi.hProcess);
 	}
 	if (code != 0u)
-		for (const wchar_t* log : { L"XeMFG-Standalone.log", L"host.log" })
+		for (const wchar_t* log : { L"XeMFG-Standalone.log", L"host.log", L"outside\\XeMFG-Outside.log", L"outside\\host.log" })
 		{
 			const std::string text = Text(Folder() + log);
 			std::printf("exit code %lu, the end of %ls:\n%s\n", code, log, text.substr(text.size() > 6000u ? text.find('\n', text.size() - 6000u) + 1u : 0u).c_str());
@@ -1176,24 +1259,47 @@ int main(int argc, char** argv)
 	const std::string api = argc > 1 ? argv[1] : "d3d11";
 	const double seconds = argc > 2 ? std::atof(argv[2]) : 6.0;
 	if (api == "d3d11" && sizeof(void*) == 8u)
-		gFailed += Another(L"d3d11twice", seconds) + Another(L"d3d11steady", seconds);
+		gFailed += Another(L"d3d11twice", seconds) + Another(L"d3d11steady", seconds) + Another(L"outside", seconds);
+	if (api == "d3d11scene" && sizeof(void*) == 8u)
+		gFailed += Another(L"d3d11taa", seconds);
 	if (api == "d3d12" && sizeof(void*) == 8u)
 		for (const wchar_t* const other : { L"d3d12ahead", L"sr_xess", L"sr_fsr3", L"sr_fsr4", L"sr_fsr4shaders" })
 			gFailed += Another(other, seconds);
-	const std::wstring folder = Folder(), record = folder + L"record.csv", log = folder + L"XeMFG-Standalone.log", hostLog = folder + L"host.log";
+	// From outside: this process is only the game, and XeMFG-Host.exe has a folder of its own, with WARP beside it
+	const bool outside = api == "outside";
+	const std::wstring tests = Folder(), folder = outside ? tests + L"outside\\" : tests, record = folder + L"record.csv",
+		log = folder + (outside ? L"XeMFG-Outside.log" : L"XeMFG-Standalone.log"), hostLog = folder + L"host.log";
+	if (outside)
+	{
+		CreateDirectoryW(folder.c_str(), nullptr);
+		for (const auto& [from, to] : { std::pair{ L"XeMFG-Host.exe", L"XeMFG-Host.exe" }, std::pair{ L"dlssg_to_xefg_intel_is_better.dll", L"dlssg_to_xefg_intel_is_better.dll" },
+				 std::pair{ L"XeMFG-Standalone.ini", L"XeMFG-Standalone.ini" }, std::pair{ L"warp\\x64\\d3d10warp.dll", L"d3d10warp.dll" } })
+			CopyFileW((tests + from).c_str(), (folder + to).c_str(), FALSE);
+	}
 	for (const auto& f : { record, log, hostLog }) // the host of the game before this one may still be at its last lines
 		for (int i = 0; i < 100 && !DeleteFileW(f.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND; ++i)
 			Sleep(100);
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", L"1");
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", record.c_str());
-	const bool scene = api == "d3d11scene" || api == "d3d12scene", looking = api == "d3d11look", twice = api == "d3d11twice", steady = api == "d3d11steady",
+	const bool taa = api == "d3d11taa", scene = api == "d3d11scene" || api == "d3d12scene", looking = api == "d3d11look", twice = api == "d3d11twice", steady = api == "d3d11steady",
 		waits = api == "d3d12ahead";
-	const UINT startWidth = scene ? 800u : 320u, startHeight = scene ? 450u : 200u;
+	// The scene feed only believes motion vectors after comparing 2000 places of a picture, one in 8 x 8 pixels
+	const UINT startWidth = scene ? 800u : taa ? 576u : 320u, startHeight = scene ? 450u : taa ? 324u : 200u;
 	const auto set = [&](const wchar_t* key, const std::wstring& value) { WritePrivateProfileStringW(L"Standalone", key, value.c_str(), (folder + L"XeMFG-Standalone.ini").c_str()); };
-	set(L"SceneData", scene ? L"1" : L"0");
+	const auto setFeed = [&](const wchar_t* key, const wchar_t* value) { WritePrivateProfileStringW(L"SceneFeed", key, value, (folder + L"XeMFG-Standalone.ini").c_str()); };
+	set(L"SceneData", scene || taa ? L"1" : L"0");
 	set(L"FrameWarp", looking ? L"1" : L"0");
 	set(L"TargetFps", std::to_wstring(steady ? kSteadyFps : 0));
-	set(L"SuperResolution", L"0");
+	set(L"SuperResolution", taa ? L"1" : L"0");
+	setFeed(L"GameTaa", taa ? L"0" : L"1");
+	setFeed(L"DlssMode", taa ? L"dlaa" : L"quality");
+	wchar_t knownTaa[64]{};
+	if (const auto code = taa ? TaaCode("TaaPs", "ps_5_0") : nullptr)
+		std::swprintf(knownTaa, std::size(knownTaa), L"ps,%08x,0,1,2,4,uv,1,-1", known_taa::Crc32(code->GetBufferPointer(), code->GetBufferSize()));
+	setFeed(L"KnownTaa", knownTaa);
+	const std::wstring told = folder + L"jitter.csv";
+	DeleteFileW(told.c_str());
+	SetEnvironmentVariableW(L"XEMFG_STANDALONE_JITTER", taa ? told.c_str() : nullptr);
 	set(L"LowLatency", waits ? L"1" : L"0");
 	set(L"LatencyKey", std::to_wstring(looking ? kLatencyKey : 0));
 	set(L"MeasurementsFile", L"1");
@@ -1210,7 +1316,7 @@ int main(int argc, char** argv)
 	DeleteFileW(motion.c_str());
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_MOTION", scene ? motion.c_str() : nullptr);
 	std::printf("== %s, %d-bit\n", api.c_str(), static_cast<int>(sizeof(void*) * 8u));
-	std::printf("WARP: %s\n", LoadLibraryW((folder + (sizeof(void*) == 8u ? L"warp\\x64\\d3d10warp.dll" : L"warp\\win32\\d3d10warp.dll")).c_str()) ? "the package's" : "Windows' own");
+	std::printf("WARP: %s\n", LoadLibraryW((tests + (sizeof(void*) == 8u ? L"warp\\x64\\d3d10warp.dll" : L"warp\\win32\\d3d10warp.dll")).c_str()) ? "the package's" : "Windows' own");
 
 	// For the host in this process, before anything makes a device
 	ComPtr<ID3D12Debug> debug;
@@ -1231,11 +1337,14 @@ int main(int argc, char** argv)
 		upscale_checks::Run(); // before the standalone's hooks are there
 #endif
 
-	const HMODULE front = LoadLibraryW((folder + (sizeof(void*) == 8u ? L"XeMFG-Standalone64.asi" : L"XeMFG-Standalone32.asi")).c_str());
-	const auto ready = front ? reinterpret_cast<int (*)()>(GetProcAddress(front, "XeMFG_StandaloneReady")) : nullptr;
-	Check("the front loads and hooks", ready && ready() == 1, ready ? "" : "error " + std::to_string(GetLastError()));
-	if (!ready)
-		return 1;
+	if (!outside)
+	{
+		const HMODULE front = LoadLibraryW((folder + (sizeof(void*) == 8u ? L"XeMFG-Standalone64.asi" : L"XeMFG-Standalone32.asi")).c_str());
+		const auto ready = front ? reinterpret_cast<int (*)()>(GetProcAddress(front, "XeMFG_StandaloneReady")) : nullptr;
+		Check("the front loads and hooks", ready && ready() == 1, ready ? "" : "error " + std::to_string(GetLastError()));
+		if (!ready)
+			return 1;
+	}
 
 	WNDCLASSW wc{};
 	wc.lpfnWndProc = DefWindowProcW;
@@ -1251,6 +1360,7 @@ int main(int argc, char** argv)
 	Game12* plain = nullptr;
 	Game9* nine = nullptr;
 	LookGame11* look = nullptr;
+	SceneGame11* smoothed = nullptr;
 	if (api == "d3d12" || waits)
 	{
 		auto g = std::make_unique<Game12>();
@@ -1263,10 +1373,16 @@ int main(int argc, char** argv)
 		twelve = g.get();
 		game = std::move(g);
 	}
-	else if (api == "d3d11" || twice || steady)
+	else if (api == "d3d11" || twice || steady || outside)
 		game = std::make_unique<Game11>();
 	else if (api == "d3d11scene")
 		game = std::make_unique<SceneGame11>();
+	else if (taa)
+	{
+		auto g = std::make_unique<SceneGame11>(true);
+		smoothed = g.get();
+		game = std::move(g);
+	}
 	else if (looking)
 	{
 		auto g = std::make_unique<LookGame11>();
@@ -1296,7 +1412,7 @@ int main(int argc, char** argv)
 
 	// How fast the host is on WARP depends on the machine. So the game first goes on until frames come, then as slow as the host needs it
 	int n = 0, x = 0;
-	double period = scene ? 250.0 : 33.0; // both of a scene's sides are at work on the same processor
+	double period = scene || taa ? 250.0 : 33.0; // both of a scene's sides are at work on the same processor
 	double unsteady = 0.2;                // the pictures come up to this share of the period too early or too late
 	const auto frame = [&](Seen* seen) {
 		MSG m{};
@@ -1324,12 +1440,10 @@ int main(int argc, char** argv)
 		for (int i = 0; seen && i < 2; ++i)
 		{
 			const double at = start + (look + 0.5 * i) * 0.8 * period;
-			while (Now() < at)
-				Sleep(1);
+			WaitTill(at);
 			Look(window, static_cast<int>(game->height), *seen);
 		}
-		while (Now() < next)
-			Sleep(1);
+		WaitTill(next);
 		return true;
 	};
 	const auto play = [&](int pictures, Seen* seen) {
@@ -1353,6 +1467,7 @@ int main(int argc, char** argv)
 		return what();
 	};
 	const auto shownFrames = [&] { return Record(record).size(); };
+	PROCESS_INFORMATION other{}; // XeMFG-Host.exe, from outside
 	const auto finish = [&] {
 		if (twelve)
 		{
@@ -1364,6 +1479,16 @@ int main(int argc, char** argv)
 				Check("Direct3D 12's debug layer has nothing to say", errors == 0, errors ? std::to_string(errors) + ", the first: " + message : "");
 		}
 		game.reset();
+		if (other.hProcess)
+		{
+			DestroyWindow(window);
+			const bool ended = WaitForSingleObject(other.hProcess, 20000u) == WAIT_OBJECT_0;
+			DWORD code = 1u;
+			GetExitCodeProcess(other.hProcess, &code);
+			Check("it ends with the game's window", ended && code == 0u, ended ? "exit code " + std::to_string(code) : "it goes on");
+			if (!ended)
+				TerminateProcess(other.hProcess, 1u);
+		}
 		const std::string said = Text(log); // the scene feed counts what failed
 		Check("nothing failed in the host", Count(Text(hostLog), "[error]") == 0u && Count(said, "failed") == Count(said, "failed=0 "));
 		std::printf("== %d failed\n", gFailed);
@@ -1372,7 +1497,33 @@ int main(int argc, char** argv)
 		return gFailed;
 	};
 
-	const bool started = until(scene ? 120000.0 : 40000.0, [&] { return shownFrames() >= (scene ? 12u : 24u); });
+	if (outside)
+	{
+		play(3, nullptr);
+		SetForegroundWindow(window);
+		if (GetForegroundWindow() != window)
+		{
+			NotRun("the frames come from outside the game", "the window can't have the focus here");
+			return finish();
+		}
+		std::wstring line = L"\"" + folder + L"XeMFG-Host.exe\" --window " + std::to_wstring(HandleToULong(window));
+		STARTUPINFOW si{};
+		si.cb = sizeof(si);
+		if (!CreateProcessW((folder + L"XeMFG-Host.exe").c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, folder.c_str(), &si, &other))
+		{
+			Check("XeMFG-Host.exe starts by itself", false, "error " + std::to_string(GetLastError()));
+			return finish();
+		}
+		until(20000.0, [&] { return Count(Text(log), "the window's picture") + Count(Text(log), "Windows doesn't give") != 0u || WaitForSingleObject(other.hProcess, 0u) == WAIT_OBJECT_0; });
+		if (Count(Text(log), "0x80070032") != 0u) // ERROR_NOT_SUPPORTED
+		{
+			NotRun("the frames come from outside the game", "this Windows has no Windows.Graphics.Capture");
+			TerminateProcess(other.hProcess, 0u);
+			return finish();
+		}
+		Check("Windows gives the window's picture", Count(Text(log), "the window's picture") == 1u);
+	}
+	const bool started = until(scene || taa ? 120000.0 : 40000.0, [&] { return shownFrames() >= (scene || taa ? 12u : 24u); });
 	Check("the host shows its frames", started && Count(Text(log), "host: showing") >= 1u && Count(Text(hostLog), "host: showing") >= 1u, std::to_string(shownFrames()) + " frames, " +
 		std::to_string(n) + " pictures");
 	const double median = HostsTime(Record(record));
@@ -1388,13 +1539,24 @@ int main(int argc, char** argv)
 		const bool resized = game->Resize(720u, 405u) && until(90000.0, [&] { return Count(Text(hostLog), "the game's depth and motion vectors, 720x405") == 1u; });
 		Check("they are found again after a new size", resized && play(8, nullptr) && shownFrames() > before + 8u);
 		// The game has no engine that would draw another size, so its picture is only gone over: DittoSR at the picture's own size
-		WritePrivateProfileStringW(L"SceneFeed", L"DlssMode", L"dlaa", (folder + L"XeMFG-Standalone.ini").c_str());
+		setFeed(L"DlssMode", L"dlaa");
 		set(L"SuperResolution", L"1");
 		const bool found = until(120000.0, [&] { return Count(Text(log), "super resolution: DittoSR, 720x405 to 720x405") == 1u; });
 		before = shownFrames();
 		const bool goesOn = found && play(12, nullptr) && shownFrames() > before + 12u;
 		Check("super resolution gets the game's picture, depth and motion", goesOn, std::to_string(shownFrames() - before) + " frames");
 		set(L"SuperResolution", L"0");
+		return finish();
+	}
+	if (taa)
+	{
+		TaaChecks(*smoothed, log, told, until, [&](int pictures) { return play(pictures, nullptr); });
+		const size_t before = shownFrames();
+		const bool goesOn = play(24, nullptr) && shownFrames() > before + 12u;
+		Check("the frames go on", goesOn, std::to_string(shownFrames() - before) + " frames");
+		set(L"SuperResolution", L"0");
+		setFeed(L"GameTaa", L"1");
+		setFeed(L"KnownTaa", L"");
 		return finish();
 	}
 	// The pacer and Frame Warp take a quarter of a second for a pause, and the front puts the surface away after half a second without a frame.
@@ -1405,11 +1567,12 @@ int main(int argc, char** argv)
 	bool fast = soonest * 11.0 <= latest * 9.0; // a tenth of the period at least
 	if (look && 2.0 * period > 250.0)
 	{
-		// Frame Warp learns from sixteen pictures in a row, and one that is left out would be a pause here. So the host gets half as much time again as
-		// it needs, and hardly one is
-		period = 230.0;
+		// Frame Warp learns from sixteen pictures in a row, and one that comes a quarter of a second after the last, or is left out, is a pause. So the
+		// host gets half as much time again as it needs, and hardly one is left out, but no more: at a picture every 230 ms this machine's delays
+		// made every sixth one a pause, and it never saw sixteen in a row
 		unsteady = 0.06;
-		fast = 1.5 * median <= period * (1.0 - unsteady);
+		period = (std::max)(150.0, 1.5 * median / (1.0 - unsteady));
+		fast = period <= 175.0;
 	}
 	else if (steady) // between two whole numbers of the frames that are shown
 	{
@@ -1560,24 +1723,34 @@ int main(int argc, char** argv)
 	if (plain)
 		ahead();
 	until(1500.0, [] { return false; }); // the file is written once a second
-	MeasureChecks(folder, Record(record));
+	if (!outside) // the game's own calls aren't seen from there
+		MeasureChecks(folder, Record(record));
+	const auto at = [&] { // the window that the mouse would click on
+		RECT area{};
+		GetWindowRect(window, &area);
+		return WindowFromPoint({ (area.left + area.right) / 2, (area.top + area.bottom) / 2 });
+	};
+	if (outside)
+		Check("the mouse goes through to the game", at() == window);
 
 	// Another size, of about as many pixels: the host needs as long for it, and the game goes on as quickly
 	SetWindowPos(window, HWND_TOPMOST, 40, 40, 336, 200, SWP_SHOWWINDOW);
 	size_t before = shownFrames();
 	const bool resized = game->Resize(336u, 200u) && until(20000.0, [&] { return shownFrames() > before + 16u; });
 	Seen second{};
-	Check("it goes on after a new size", resized && play(16, &second) && Count(Text(hostLog), "picture 336x200") == 1u, std::to_string(shownFrames() - before) + " frames");
+	const bool goesOn = resized && play(16, &second) && Count(Text(hostLog), "picture 336x200") == 1u;
+	Check("it goes on after a new size", goesOn, std::to_string(shownFrames() - before) + " frames");
 	sees("the surface has the new size", second);
 
 	// Fewer pixels than the window: FSR 1 fills it
 	before = shownFrames();
-	if (game->Stretches())
+	if (game->Stretches() && !outside) // the window's picture is as large as the window
 	{
 		SetWindowPos(window, HWND_TOPMOST, 40, 40, 400, 225, SWP_SHOWWINDOW);
 		const bool smaller = game->Resize(320u, 200u) && until(20000.0, [&] { return shownFrames() > before + 16u; });
 		Seen third{};
-		Check("a smaller picture is scaled up", smaller && play(16, &third) && Count(Text(hostLog), "picture 320x200") == 2u, std::to_string(shownFrames() - before) + " frames");
+		const bool scaled = smaller && play(16, &third) && Count(Text(hostLog), "picture 320x200") == 2u;
+		Check("a smaller picture is scaled up", scaled, std::to_string(shownFrames() - before) + " frames");
 		if (third.looks && third.black < third.looks)
 			Check("the scaled picture fills the window", third.black * 10 < third.looks, std::to_string(third.black) + " of " + std::to_string(third.looks) + " looks black");
 		else
@@ -1605,10 +1778,13 @@ int main(int argc, char** argv)
 		play(8, nullptr);
 		const bool still = shownFrames() == before;
 		press(VK_END);
-		Check("the key turns it off and on", off && still && until(10000.0, [&] { return shownFrames() > before + 8u; }));
+		const bool on = off && still && until(10000.0, [&] { return shownFrames() > before + 8u; });
+		Check("the key turns it off and on", on, on ? "" : InFront(window));
 
 		press(VK_INSERT);
 		const bool opened = until(3000.0, [&] { return Count(Text(hostLog), "menu open") == 1u; }) && play(6, nullptr);
+		if (outside)
+			Check("the menu has the mouse while it is open", at() != window);
 		std::vector<DWORD> row;
 		int panel = 0;
 		if (Row(window, 200 / 2, row))
@@ -1616,7 +1792,9 @@ int main(int argc, char** argv)
 				panel += !Near(p, kDark, 6) && !Near(p, kLight, 6);
 		press(VK_INSERT);
 		Check("the menu opens and closes", opened && until(3000.0, [&] { return Count(Text(hostLog), "menu closed") == 1u; }), std::to_string(panel) + " of " +
-			std::to_string(row.size()) + " pixels of a row aren't the game's");
+			std::to_string(row.size()) + " pixels of a row aren't the game's, " + InFront(window));
+		if (outside)
+			Check("the game has the mouse and the keyboard back", until(3000.0, [&] { return at() == window && GetForegroundWindow() == window; }));
 	}
 	else
 	{

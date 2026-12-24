@@ -5,6 +5,7 @@
 
 #include "Generator.h"
 
+#include "../FrameGenerator.h"
 #include "../NGX.h"
 #include "../XeFG.h"
 
@@ -114,7 +115,14 @@ public:
 		feature = nullptr;
 	}
 
-	bool TakesShare() noexcept override { return feature && XeFG::SupportsInterpolationTime(); }
+	const char* OnlyEvenSteps() noexcept override
+	{
+		if (!feature || !XeFG::SupportsInterpolationTime())
+			return "this libxess_fg.dll only makes frames in even steps";
+		// The bridge makes a picture's frames in one go, in even steps. With a share the frame generator goes past it, to XeFG's own shaders,
+		// which take longer on these cards than the bridge does
+		return FrameGenerator::OnWmmaBridge() ? "the WMMA route through Vulkan only makes frames in even steps" : nullptr;
+	}
 
 	bool Make(ID3D12GraphicsCommandList* list, const GeneratorInputs& in, ID3D12Resource* frame, uint32_t index, uint32_t count, float share) override
 	{

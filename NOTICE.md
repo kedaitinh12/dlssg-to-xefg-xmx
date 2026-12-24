@@ -192,6 +192,14 @@ Fork arithmetic modifications in W1c (only two locations):
 - The compositions in waves of 32 (`COMPOSE_WAVE` in `DeltaSharpQuads.hlsl` and `DeltaCompositionQuads.hlsl`) follow **Valarck82/Delta-FG** after Build 71 (GPL-3.0).
 - `third_party/delta_fg/DeltaHudless.hlsli` (Sharper motion where XeFG adds the game's interface) is ported from **Valarck82/Delta-FG** (Build 75, GPL-3.0).
 
+### Vulkan Sharper motion, Cleaner UI and warp colors for every output (Delta-FG Build 78)
+- `third_party/delta_fg/build78/` and what is compiled of it (`DeltaSharp*.spv`, `DeltaQuads*.spv`, `DeltaHud*.spv` and `DeltaMotionMapOthers.spv`, taken from its headers
+  by `tools/BuildDeltaWarp.py` with the bindings that this route has) are **Valarck82/Delta-FG**'s (Build 78, commit `396e8fd`, GPL-3.0), with `SharpBlend` by
+  **FakeMichau** (dlssg-to-xefg build 25, GPL-3.0). The order of the passes, their images and constants in `src/vulkan/xvk_commandlist.cpp`,
+  `src/vulkan/DeferredWindow.h` and `src/vulkan/VulkanPolicy.h` follow its `OpticalDispatch` (`DeltaOptical.inl`, `DeltaMap.h`).
+- That warp colors in the composition take 8-bit outputs, depth that isn't inverted, motion vectors of the output's size and every output size on
+  Vulkan (`kOpticalModes`, `OpticalAnyFormat`) follows its Build 70 (`DeltaOptical.inl`, `DeltaWarp.inl`).
+
 ### Padded splat and half-size inputs (upstream dlssg-to-xefg after build 25)
 - `src/MfgPort/XeFGSplatPadded.{hlsl,h}` with the version for inverted depth (`XeFGSplatPaddedInverted.h`) and `src/MfgPort/HalfInputs.{hlsl,h}` for
   inputs smaller than the output are those of **dlssg-to-xefg** by **FakeMichau** (commit `ba2f839`, GPL-3.0).
@@ -223,7 +231,7 @@ Fork arithmetic modifications in W1c (only two locations):
   Snapdragon Game Super Resolution 2 (Qualcomm, BSD-3-Clause, `third_party/dittosr/LICENSE-snapdragon-gsr.txt`). `src/standalone/front/UpscalerDitto.cpp`
   runs it, in the order of DittoSR's `src/dittosr_dx11.cpp`.
 - `third_party/ffx_api`: the headers of the **AMD FidelityFX API** (FidelityFX SDK, commit `7539ae8`, MIT, Copyright (C) 2026 Advanced Micro Devices,
-  Inc.). FSR's and XeSS's dlls aren't part of this.
+  Inc.). FSR's, XeSS's and DLSS's dlls aren't part of this.
 - `third_party/presentmon_provider`: **PresentMon**'s provider (`Provider`, commit `02aa098`, MIT, Copyright (C) 2017-2024 Intel Corporation), by which
   PresentMon learns which frames are generated. The columns of the file that `src/standalone/MeasurePolicy.h` writes have its names and its meaning.
 - `LatencyTest` in `src/standalone/MeasurePolicy.h` follows the idea of AMD's **Frame Latency Meter** (MIT, Copyright (C) 2024 Advanced Micro Devices,

@@ -5,8 +5,6 @@
 
 #include "Upscaler.h"
 
-#include "../Dx12.h"
-
 #include <cstddef>
 #include <cstdio>
 #include <initializer_list>
@@ -74,6 +72,7 @@ struct Api
 	int32_t (*destroy)(Handle) = nullptr;
 	int32_t (*motionScale)(Handle, float, float) = nullptr;
 	int32_t (*inputSize)(Handle, const Size*, int32_t, Size*) = nullptr;
+	int32_t (*inputSizes)(Handle, const Size*, int32_t, Size*, Size*, Size*) = nullptr; // the best, the least and the most. From XeSS 1.2 on
 
 	bool Load(const std::wstring& file) noexcept
 	{
@@ -83,6 +82,7 @@ struct Api
 			f = dll ? reinterpret_cast<std::remove_reference_t<decltype(f)>>(GetProcAddress(dll, name)) : nullptr;
 			return f != nullptr;
 		};
+		get(inputSizes, "xessGetOptimalInputResolution");
 		return get(version, "xessGetVersion") && get(create, "xessD3D12CreateContext") && get(init, "xessD3D12Init") && get(execute, "xessD3D12Execute") &&
 			get(destroy, "xessDestroyContext") && get(motionScale, "xessSetVelocityScale") && get(inputSize, "xessGetInputResolution");
 	}
@@ -99,7 +99,9 @@ public:
 	const char* Name() const noexcept override { return name; }
 	bool Fits(const OptiUpscale& u) const noexcept override
 	{
-		return u.output.width == made.output.x && u.output.height == made.output.y && u.renderWidth == render.x && u.renderHeight == render.y && Flags(u) == made.flags;
+		const bool same = u.renderWidth == render.x && u.renderHeight == render.y;
+		const bool within = u.renderWidth >= least.x && u.renderHeight >= least.y && u.renderWidth <= most.x && u.renderHeight <= most.y;
+		return u.output.width == made.output.x && u.output.height == made.output.y && (same || within) && Flags(u) == made.flags;
 	}
 
 	bool Open(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, std::string& why)
@@ -122,13 +124,17 @@ public:
 		made.quality = AntiAliasing;
 		for (const int32_t quality : { UltraPerformance, Performance, Balanced, QualityMode, UltraQuality, UltraQualityPlus })
 		{
-			Size most{};
-			if (api.inputSize(context, &made.output, quality, &most) >= 0 && most.x >= render.x && most.y >= render.y)
+			Size size{};
+			if (api.inputSize(context, &made.output, quality, &size) >= 0 && size.x >= render.x && size.y >= render.y)
 			{
 				made.quality = quality;
 				break;
 			}
 		}
+		// A game may change how much it draws from one picture to the next. Within these it stays the same one
+		Size best{};
+		if (!api.inputSizes || api.inputSizes(context, &made.output, made.quality, &best, &least, &most) < 0)
+			least = most = render;
 		r = api.init(context, &made);
 		return r >= 0 || Failed("xessD3D12Init", r, why);
 	}
@@ -136,21 +142,14 @@ public:
 	uint32_t Record(const OptiUpscale& u, std::string& why) override
 	{
 		auto* const list = static_cast<ID3D12GraphicsCommandList*>(u.commandList);
-		D3D12_RESOURCE_BARRIER b[5]{};
-		UINT count = 0u;
-		const auto borrow = [&](const OptiFgTexture& t, D3D12_RESOURCE_STATES state) {
-			const auto now = static_cast<D3D12_RESOURCE_STATES>(t.state);
-			if (t.resource && (now & state) != state)
-				b[count++] = Transition(static_cast<ID3D12Resource*>(t.resource), now, state);
-			return static_cast<ID3D12Resource*>(t.resource);
-		};
+		Borrowed borrowed;
 		constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 		ExecuteParams p{};
-		p.color = borrow(u.color, kRead);
-		p.depth = borrow(u.depth, kRead);
-		p.motion = borrow(u.motion, kRead);
-		p.exposure = (made.flags & ExposureTexture) != 0u ? borrow(u.exposure, kRead) : nullptr;
-		p.output = borrow(u.output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		p.color = borrowed.Take(u.color, kRead);
+		p.depth = borrowed.Take(u.depth, kRead);
+		p.motion = borrowed.Take(u.motion, kRead);
+		p.exposure = (made.flags & ExposureTexture) != 0u ? borrowed.Take(u.exposure, kRead) : nullptr;
+		p.output = borrowed.Take(u.output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		p.jitterX = u.jitterX;
 		p.jitterY = u.jitterY;
 		p.exposureScale = 1.0f;
@@ -158,13 +157,9 @@ public:
 		p.width = u.renderWidth;
 		p.height = u.renderHeight;
 		api.motionScale(context, u.motionScaleX, u.motionScaleY);
-		if (count != 0u)
-			list->ResourceBarrier(count, b);
+		borrowed.Begin(list);
 		const int32_t r = api.execute(context, list, &p);
-		for (UINT i = 0u; i < count; ++i)
-			std::swap(b[i].Transition.StateBefore, b[i].Transition.StateAfter);
-		if (count != 0u)
-			list->ResourceBarrier(count, b);
+		borrowed.End(list);
 		return r >= 0 ? OptiUpscaleResult_Evaluated : (Failed("xessD3D12Execute", r, why), OptiUpscaleResult_Failed);
 	}
 
@@ -186,7 +181,7 @@ private:
 	Api api;
 	Handle context = nullptr;
 	InitParams made{};
-	Size render{};
+	Size render{}, least{}, most{};
 	char name[32] = "XeSS";
 };
 } // namespace

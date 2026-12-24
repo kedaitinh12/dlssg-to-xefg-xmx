@@ -658,44 +658,41 @@ bool ProgramSet::LoadOpticalFromDisk(std::string& outReason)
             }
         }
 
-        if (manifest.hasColumnShaders) {
-            bool colsOk = true;
-            for (int i = 0; i < 3; ++i) {
-                const auto& entry = manifest.columnShaders[i];
+        // Optional: without them only what needs them stays off
+        const auto optional = [&](const VulkanPolicy::OpticalShaderManifestEntry* entries, uint32_t count, Program* programs) {
+            for (uint32_t i = 0; i < count; ++i) {
+                const auto& entry = entries[i];
                 std::vector<uint8_t> spvBytes;
                 if (!ReadFileBytes(deltaDir / entry.spvFile, 2u * 1024u * 1024u, spvBytes) ||
-                    spvBytes.size() != entry.bytes || (spvBytes.size() % 4u) != 0u) {
-                    colsOk = false;
-                    break;
-                }
+                    spvBytes.size() != entry.bytes || (spvBytes.size() % 4u) != 0u)
+                    return false;
                 std::vector<uint32_t> words(spvBytes.size() / 4u);
                 memcpy(words.data(), spvBytes.data(), spvBytes.size());
                 if (!VulkanPolicy::IsValidSpirvBlob(spvBytes.size(), words[0]) ||
-                    Sha256(spvBytes.data(), spvBytes.size()) != entry.spvSha256) {
-                    colsOk = false;
-                    break;
-                }
+                    Sha256(spvBytes.data(), spvBytes.size()) != entry.spvSha256)
+                    return false;
                 const auto iface = VulkanDp4aPolicy::InspectSpirvInterface(words.data(), words.size());
-                if (!iface.valid || iface.bindings.size() != entry.bindings.size()) {
-                    colsOk = false;
-                    break;
-                }
-                Program& prog = loadedSet.columnShaders[i];
+                if (!iface.valid || iface.bindings.size() != entry.bindings.size())
+                    return false;
+                Program& prog = programs[i];
                 prog.sha256 = entry.spvSha256;
                 prog.spirv = std::move(words);
                 prog.pushConstantBytes = entry.pushConstantBytes;
                 for (const auto& b : iface.bindings) {
                     const VkDescriptorType vkType = ToVkDescriptorType(b.type);
-                    if (vkType == VK_DESCRIPTOR_TYPE_MAX_ENUM) {
-                        colsOk = false;
-                        break;
-                    }
+                    if (vkType == VK_DESCRIPTOR_TYPE_MAX_ENUM)
+                        return false;
                     prog.bindings.push_back({b.binding, vkType});
                 }
-                if (!colsOk) break;
             }
-            loadedSet.columnsLoaded = colsOk;
-        }
+            return true;
+        };
+        if (manifest.hasColumnShaders)
+            loadedSet.columnsLoaded = optional(manifest.columnShaders, 3u, loadedSet.columnShaders);
+        if (manifest.hasSharpHudShaders)
+            loadedSet.sharpHudLoaded = optional(manifest.sharpHudShaders, VulkanPolicy::kSharpHudShaders, loadedSet.sharpHudShaders);
+        if (manifest.hasModeShaders)
+            loadedSet.modesLoaded = optional(manifest.modeShaders, VulkanPolicy::kModeShaders, loadedSet.modeShaders);
 
         loadedSet.loaded = true;
         {

@@ -80,7 +80,25 @@ public:
 	IDirect3DDevice9* Device() const noexcept { return device.load(std::memory_order_acquire); }
 	ULONG Refs() const noexcept { return refs.load(std::memory_order_acquire); }
 	uint64_t Taken() const noexcept { return bridge.Taken(); }
-	void Drawn(uint64_t number, uint32_t ms) const noexcept { bridge.Drawn(number, ms); }
+	void Drawn(uint64_t number, uint32_t ms) noexcept
+	{
+		if (bridge.Given(number))
+			return;
+		// What the game has drawn for this picture may still be with its driver. Left there, the graphics card would have nothing to do when
+		// it is through with the picture before
+		if (SUCCEEDED(flush->Issue(D3DISSUE_END)))
+			flush->GetData(nullptr, 0u, D3DGETDATA_FLUSH);
+		// Without the thread nobody else takes the picture on from here
+		const int64_t until = Now() + TicksPerSecond() * ms / 1000;
+		while (!threaded && !jobs.empty() && jobs.front().number <= number && Now() < until)
+		{
+			if (Finish(jobs.front(), 0u))
+				jobs.pop_front();
+			else
+				SwitchToThread();
+		}
+		bridge.Drawn(number, ms);
+	}
 	LUID Adapter() const noexcept { return bridge.Adapter(); }
 
 	// Where the host's device has to be for this one. Asked once per device
@@ -137,6 +155,8 @@ public:
 			if (SUCCEEDED(hr))
 				hr = d->CreateQuery(D3DQUERYTYPE_EVENT, &queries[i]);
 		}
+		if (SUCCEEDED(hr))
+			hr = d->CreateQuery(D3DQUERYTYPE_EVENT, &flush);
 		refs = Count(d) - before;
 		threaded = threads;
 		device.store(d, std::memory_order_release);
@@ -201,6 +221,7 @@ public:
 			there[i].Reset();
 			textures[i].Reset();
 		}
+		flush.Reset();
 		bridge.Close();
 		refs = 0u;
 		std::scoped_lock lock(jobMutex);
@@ -284,7 +305,7 @@ private:
 	uint32_t turn = 0u;
 	ComPtr<IDirect3DTexture9> textures[kSlots];
 	ComPtr<IDirect3DSurface9> targets[kSlots], reads[kSlots];
-	ComPtr<IDirect3DQuery9> queries[kSlots];
+	ComPtr<IDirect3DQuery9> queries[kSlots], flush; // flush: only there to send on what the game has drawn
 	ComPtr<ID3D11Texture2D> there[kSlots];
 	Bridge11 bridge;
 

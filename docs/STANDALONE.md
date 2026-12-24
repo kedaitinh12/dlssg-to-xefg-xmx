@@ -38,6 +38,25 @@ Everything goes next to the game's `.exe` (in Unreal games that is the one in `B
 Do not install it beside OptiScaler for the same game: OptiScaler does the frame generation there with the same dll, and the standalone turns
 itself off.
 
+## From outside the game
+
+For games that a dll can't be put beside, or that don't take one. Nothing is loaded into the game and nothing in it is hooked: Windows gives the
+picture of its window, and the frames are shown on a window of XeMFG's own that lies over the game's.
+
+1. Put `XeMFG-Host.exe`, `XeMFG-Standalone.ini`, the folder `custom` and `libxess_fg.dll` into any folder, not the game's.
+2. Start `XeMFG-Host.exe`. Its icon is beside the clock, with **Quit**.
+3. Start the game, **borderless or windowed**, and press **Ctrl+Alt+G** in it (`OutsideKey`). The same key turns it off for this window.
+
+**End** and **Insert** are the same as in the game. While the menu is open the game doesn't have the keyboard, and many pause.
+
+- It needs Windows 10 2004 or later. Windows 10 draws a yellow edge around the window, Windows 11 doesn't.
+- There is more delay than with the dll in the game: the picture comes when Windows has composed it.
+- The game can't be slowed down from there. Limit it in the game to half the display's rate for 2x, a third for 3x. When it shows much more than the
+  display has room for, only every second or third picture is taken.
+- `SceneData`, `SuperResolution` and `LowLatency` need the dll in the game. HDR works when it is on in Windows.
+- It works for 32 and 64-bit games of any API. A game that runs as administrator needs `XeMFG-Host.exe` started as administrator, too.
+- Whether an online game's anti-cheat minds a window over it is up to that game. Nobody has asked them: don't use it there.
+
 ## Use
 
 - **End** turns generated frames on and off. **Insert** opens the menu: how many frames, limit to the display, upscaling, and the same settings
@@ -75,14 +94,27 @@ itself off.
   The menu says what it found. It is off because it hooks the game's drawing: if a game doesn't get to its first picture with it, the next
   start goes without it.
 - `SuperResolution` (in the menu under the depth and motion) makes a larger or smoother picture out of the game's and the ones before, for games
-  that have no upscaler of their own: 1 is DittoSR, which is part of this, 2 is XeSS, 3 is FSR. It works with the game's own depth and motion
+  that have no upscaler of their own: 1 is DittoSR, which is part of this, 2 is XeSS, 3 is FSR, 4 is DLSS. It works with the game's own depth and motion
   vectors, so it is there once `SceneData` has found them, and turns that on. **The game draws** (`DlssMode` in the ini's section
   `[SceneFeed]`) is how many pixels are left to the game: Unity, Unreal, FromSoftware's and some other engines are asked for the smaller size
   by themselves; with the others it only smooths the edges. The menu's line says what runs and from which size to which. It stays out of games that
   call an upscaler themselves.
+  - **In place of the game's own anti-aliasing (TAA)** (`GameTaa=0` in the ini's section `[SceneFeed]`) puts it where the game's temporal anti-aliasing
+    is, before the interface is drawn, and leaves the game's out. Leave the game's on in its settings: its pass is what is looked for, and until it is
+    found with the camera's offset the game's stays. That works by what a pass reads and writes, so in Unity, Unreal and other engines with a plain
+    one. Direct3D 11 games known by the shader of that pass: Fallout 4, Middle-earth: Shadow of War, Deus Ex: Mankind Divided and Mortal Kombat 11,
+    untried so far. Another version of the game may have another shader, and then it isn't recognized.
+  - One more game can be tried without a new build: `KnownTaa=ps,61cc29e6,0,1,2,4,uv,1,-1` in the same section is Fallout 4's entry. It is the kind of
+    shader and its number, which `XeMFG-Standalone.log` has in its lines `game effect trace` and `game compute trace`; the slot of the picture and the
+    number of the target with the result; the constant buffer with the camera's offset (-1: not among the pass's) and the offset's first float in it;
+    its unit (`pixels`, `half_pixels`, `uv` or `clip`); and 1 or -1 for each axis, so that it is how the picture moves, right and down.
   - XeSS: `libxess.dll` from Intel's XeSS SDK in a folder `XeMFG-SR` beside the standalone.
   - FSR: `amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` from AMD's FidelityFX SDK 2, or `amd_fidelityfx_dx12.dll` of
     SDK 1, in the same folder.
+  - DLSS on an RTX graphics card: `nvngx_dlss.dll` in the same folder, from NVIDIA's DLSS SDK or from a game. NVIDIA's driver has the rest.
+    `DlssPreset` (in the menu: **DLSS preset**) picks the network.
+  - DLSS on a Radeon: a replacement of NVIDIA's NGX, such as [d4r](https://github.com/countervolts/d4r)'s `nvngx.dll`, with `nvngx_dlss.dll` and
+    what else it needs beside it, in `XeMFG-SR` or in `XeMFG-SR\d4r`. Untried: such replacements are made for OptiScaler.
   - They have to be in that folder: beside the game's `.exe` they'd be taken for the game's own. Where one is missing or refuses the graphics card,
     DittoSR does it, and `XeMFG-Standalone.log` says why.
 - `FrameWarp=1` (in the menu: **Turn the frames with the mouse**) turns every frame, the game's own and the generated ones, to where the mouse
@@ -100,7 +132,7 @@ the `.asi` removes it.
 
 Game, its API, 32 or 64-bit, graphics card and driver, base frame rate and what is shown, and these files from the game's folder:
 
-- `XeMFG-Standalone.log`
+- `XeMFG-Standalone.log`, or from outside the game `XeMFG-Outside.log` beside `XeMFG-Host.exe`
 - the mod's own log (`dlssg_to_xefg*.log`)
 
 For stutter, start the game with the environment variable `XEMFG_STANDALONE_RECORD=C:\temp\record.csv` and send that file, too: it has the times

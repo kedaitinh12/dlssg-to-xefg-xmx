@@ -10312,7 +10312,8 @@ int main()
 		base.iniEnabled = true;
 		base.envOverride = nullptr;
 
-		// VulkanWarpAnyAmd: other AMD drivers and GPUs only when asked for, never another vendor, never after a crash there
+		// VulkanWarpAnyAmd: other drivers and GPUs only when asked for, other vendors' as well (Delta-FG has no such condition since
+		// Build 70), never after a crash there
 		{
 			auto win = base; win.driverId = 1u; // VK_DRIVER_ID_AMD_PROPRIETARY
 			const auto reason = [](const DeltaWarpGateInput& in) { return std::string_view(ResolveDeltaWarpGate(in).reason); };
@@ -10331,8 +10332,21 @@ int main()
 			CHECK(reason(rdna3) == "dot_not_preferred");
 			auto tested = base; tested.allowUntested = tested.crashLatched = true; // the latch of W1c leaves the tested warp alone
 			CHECK(ResolveDeltaWarpGate(tested).enabled && reason(tested) == "ok");
-			auto nv = base; nv.vendorId = 0x10DEu; nv.allowUntested = true;
-			CHECK(!ResolveDeltaWarpGate(nv).enabled && reason(nv) == "not_amd");
+			for (const uint32_t vendor : {0x10DEu, 0x8086u})
+			{
+				auto other = base; other.vendorId = vendor; other.driverId = 4u; other.dotPreferred = false; other.dotAccelerated = true;
+				CHECK(reason(other) == "not_amd");
+				other.allowUntested = true;
+				CHECK(ResolveDeltaWarpGate(other).enabled && reason(other) == "ok_untested");
+				other.driverId = kDeltaWarpDriverMesaRadv; other.dotPreferred = true; // no vendor but AMD counts as tested
+				CHECK(reason(other) == "ok_untested");
+				other.minSubgroupSize = 8u; other.maxSubgroupSize = 16u;
+				CHECK(reason(other) == "no_subgroup32");
+				other = base; other.vendorId = vendor; other.allowUntested = other.crashLatched = true;
+				CHECK(!ResolveDeltaWarpGate(other).enabled && reason(other) == "latched");
+				other.iniEnabled = false; // the option for the warp itself stays the one that turns it on
+				CHECK(!ResolveDeltaWarpGate(other).enabled);
+			}
 
 			OpticalGateInputs og{};
 			og.warpActive = og.extendedFormatsEnabled = og.programsValid = true;
@@ -10754,6 +10768,109 @@ int main()
 			{ auto t = ci; t.otherBindingsValid = false; CHECK(!CheckOpticalComposition(t).ok); }
 		}
 
+		// 6b. The rest of XeFG's warps, on Vulkan: 8-bit outputs, depth that isn't reversed, motion vectors of the output's size, any size
+		{
+			uint32_t w[51]{}; OpticalWarpInputs wi{};
+			makeWarpCase(1366u, 769u, w, wi);
+			w[28] = 683u; w[29] = 385u; w[30] = 683u; w[31] = 385u;
+			wi.x = 86u; wi.y = 25u;
+			CHECK(std::string_view(CheckOpticalWarp(wi).reason) == "odd_size");
+			wi.anySize = true;
+			CHECK(CheckOpticalWarp(wi).ok);
+			{ uint32_t w2[51]; std::memcpy(w2, w, sizeof(w2)); w2[29] = 384u; auto t = wi; t.w = w2; CHECK(std::string_view(CheckOpticalWarp(t).reason) == "half_size"); }
+			{ auto t = wi; t.packed = true; CHECK(std::string_view(CheckOpticalWarp(t).reason) == "frame_format"); }
+			for (const uint32_t format : {kOpticalVkFormatRgba8, kOpticalVkFormatBgra8})
+			{
+				auto t = wi;
+				t.packed = true;
+				t.frameA.vkFormat = t.frameB.vkFormat = format;
+				for (auto& u : t.u) u.vkFormat = format;
+				t.u[3] = {}; // XeFG's warp for these has three
+				CHECK(CheckOpticalWarp(t).ok);
+				{ auto b = t; b.packed = false; CHECK(!CheckOpticalWarp(b).ok); }
+				{ auto b = t; b.u[2] = {}; CHECK(!CheckOpticalWarp(b).ok); }
+				OpticalComposeInputs c{};
+				uint32_t cw[18]{}; cw[12] = 1366u; cw[13] = 769u;
+				c.x = 171u; c.y = 97u; c.z = 1u; c.c = cw; c.pushWords = 18u; c.warpW = 1366u; c.warpH = 769u;
+				for (int i = 0; i < 3; ++i) c.warpU[i] = c.compT[i] = t.u[i];
+				c.t0WrittenInWindow = true;
+				c.outU0 = makeRes(30, 1366, 769);
+				c.outU0.vkFormat = format;
+				CHECK(!CheckOpticalComposition(c).ok);
+				c.packed = true;
+				CHECK(CheckOpticalComposition(c).ok);
+			}
+			CHECK(OpticalComposeQuadAllowed(0u, 0u, 1366u, 769u, true) && !OpticalComposeQuadAllowed(4u, 0u, 1366u, 769u, true));
+			CHECK(OpticalComposeAddsInterface(4u, 0u, 1366u, 769u, true) && !OpticalComposeAddsInterface(4u, 1u, 1366u, 769u, true));
+
+			// Motion vectors of the output's size: a cell is a pixel, there's no depth, and whatever the jitter is, it isn't asked
+			OpticalMotionMapInputs mi{};
+			uint32_t full[51], words[51];
+			std::memcpy(full, w, sizeof(full));
+			full[12] = full[16] = 1366u; full[13] = full[17] = 769u;
+			full[18] = OpticalFloatToUintBits(1.0f / 1366.0f); full[19] = OpticalFloatToUintBits(1.0f / 769.0f);
+			full[22] = OpticalFloatToUintBits(1.5f); full[23] = OpticalFloatToUintBits(-0.25f);
+			OpticalWarpWords(full, true, words);
+			CHECK(words[22] == 0u && words[23] == 0u && std::memcmp(words, full, 22u * 4u) == 0 && std::memcmp(words + 24, full + 24, 27u * 4u) == 0);
+			mi.w = words; mi.pushWords = 51u; mi.pipelinesReady = true; mi.mapImagesReady = true;
+			mi.motion = makeRes(20, 1366, 769);
+			mi.noise = makeRes(22, 32, 32);
+			mi.proj = makeRes(23, 1366, 769, true);
+			CHECK(std::string_view(CheckMotionMap(mi).reason) == "missing_map_binding");
+			mi.fullMotion = true;
+			CHECK(CheckMotionMap(mi).ok);
+			{ uint32_t w2[51]; std::memcpy(w2, words, sizeof(w2)); w2[18] = 0u; auto t = mi; t.w = w2; CHECK(!CheckMotionMap(t).ok); w2[49] = 1u; CHECK(CheckMotionMap(t).ok); }
+			{ uint32_t w2[51]; std::memcpy(w2, words, sizeof(w2)); w2[17] = 768u; auto t = mi; t.w = w2; CHECK(!CheckMotionMap(t).ok); }
+			OpticalWarpWords(full, false, words);
+			CHECK(std::memcmp(words, full, sizeof(words)) == 0);
+			uint32_t push[48]{};
+			SetSharpSplat(full, true, push);
+			SetSharpJitter(full, push);
+			CHECK(push[16] == full[22] && push[17] == full[23] && push[18] == 1367u && push[19] == 769u);
+		}
+
+		// 6c. Which of XeFG's programs each mode is, and which of them a context asks for
+		{
+			uint32_t warps = 0u, compositions = 0u, base = 0u;
+			for (const auto& m : kOpticalModes)
+			{
+				CHECK(FindOpticalMode(m.dxilSha256) == &m);
+				(m.composition ? compositions : warps) += 1u;
+				base += m.Base() ? 1u : 0u;
+				CHECK(!m.composition || (!m.normal && !m.full));
+				// The rewritten warps of model 18 say the same of theirs
+				if (const auto* v = FindDeltaWarpVariantBySha256(m.dxilSha256))
+					CHECK(v->program == m.program && v->model == 18u && v->packed == m.packed && v->holeMinus == m.normal);
+				CHECK(OpticalModeExpected(m, 0u, -1));
+				CHECK(OpticalModeExpected(m, 8u, -1) == m.packed && OpticalModeExpected(m, 10u, -1) == !m.packed);
+			}
+			CHECK(warps == 6u && compositions == 2u && base == 2u);
+			CHECK(FindOpticalMode(kDeltaWarpDxilSha256)->Base() && FindOpticalMode(kOpticalComposeDxilSha256)->Base() && FindOpticalMode("00") == nullptr);
+			// An 8-bit output and depth that isn't reversed: its own warp, the one for motion vectors of the output's size, and the composition
+			for (const uint32_t bits : {8u, 10u})
+				for (const int32_t inverted : {0, 1})
+				{
+					uint32_t asked = 0u;
+					for (const auto& m : kOpticalModes) asked += OpticalModeExpected(m, bits, inverted) ? 1u : 0u;
+					CHECK(asked == 3u);
+				}
+			CHECK(OpticalOutputBits(24u) == 10u && OpticalOutputBits(28u) == 8u && OpticalOutputBits(87u) == 8u && OpticalOutputBits(10u) == 0u);
+		}
+
+		// 6d. The same kernel for an output of any format
+		{
+			// A capability, the images of the output, of 10 bits, and of another format, and an instruction to keep
+			const std::vector<uint32_t> code = {0x07230203u, 0x00010600u, 0u, 90u, 0u, 2u << 16u | 17u, 1u,
+				9u << 16u | 25u, 10u, 6u, 1u, 0u, 0u, 0u, 2u, 11u, 9u << 16u | 25u, 12u, 6u, 1u, 0u, 0u, 0u, 2u, 30u, 1u << 16u | 253u};
+			const auto any = OpticalAnyFormat(code);
+			CHECK(any.size() == code.size() + 2u && any[5] == (2u << 16u | 17u) && any[6] == 56u && any[17] == 0u && any[26] == 30u);
+			CHECK(std::equal(code.begin(), code.begin() + 5, any.begin()) && any.back() == code.back());
+			CHECK(OpticalAnyFormat(any) == any); // it has the capability once
+			auto cut = code;
+			cut.back() = 3u << 16u | 253u; // longer than what's left
+			CHECK(OpticalAnyFormat(cut) == cut);
+		}
+
 		// 7. Gate truth table (W1c-B §6): exact order; env=1 ONLY bypasses unverified_gpu
 		{
 			OpticalGateInputs base{};
@@ -10811,7 +10928,127 @@ int main()
 				CHECK(mi.shaders[2].name == "DeltaWarpMap" && mi.shaders[2].pushConstantBytes == 128u);
 				CHECK(mi.shaders[4].name == "DeltaCompose" && mi.shaders[4].pushConstantBytes == 160u);
 				CHECK(mi.shaders[6].name == "DeltaComposeQuads" && mi.shaders[6].pushConstantBytes == 192u);
+
+				// Sharper motion's and Cleaner UI's: the files are the manifest's, and take what it says
+				CHECK(mi.hasColumnShaders && mi.hasSharpHudShaders);
+				for (uint32_t i = 0; i < kSharpHudShaders; ++i)
+				{
+					const auto& e = mi.sharpHudShaders[i];
+					CHECK(e.name == kSharpHudShaderNames[i] && e.spvFile == e.name + ".spv" && e.pushConstantBytes == 192u);
+					std::ifstream sf("../../third_party/delta_fg/" + e.spvFile, std::ios::binary);
+					CHECK(static_cast<bool>(sf));
+					const std::string bytes((std::istreambuf_iterator<char>(sf)), std::istreambuf_iterator<char>());
+					CHECK(bytes.size() == e.bytes && bytes.size() % 4u == 0u);
+					std::vector<uint32_t> words(bytes.size() / 4u);
+					std::memcpy(words.data(), bytes.data(), words.size() * 4u);
+					const auto iface = VulkanDp4aPolicy::InspectSpirvInterface(words.data(), words.size());
+					CHECK(iface.valid && iface.hasPushConstant && iface.bindings.size() == e.bindings.size());
+					for (size_t b = 0; b < std::min(iface.bindings.size(), e.bindings.size()); ++b)
+						CHECK(iface.bindings[b].binding == e.bindings[b]);
+					const auto has = [&](uint32_t binding, VulkanDp4aPolicy::DescriptorType type) {
+						return std::any_of(iface.bindings.begin(), iface.bindings.end(),
+							[&](const auto& b) { return b.binding == binding && b.type == type; });
+					};
+					// The splat is a buffer that only Sharper motion's read; the output is an image; the lists are a buffer
+					CHECK(has(18u, VulkanDp4aPolicy::DescriptorType::StorageBuffer) == (i <= kSharpColumnsHud));
+					if (i <= kQuadsLayer)
+						CHECK(has(64u, VulkanDp4aPolicy::DescriptorType::StorageImage) && has(192u, VulkanDp4aPolicy::DescriptorType::Sampler));
+					CHECK(has(32u, VulkanDp4aPolicy::DescriptorType::StorageBuffer) == (i >= kSharpQuadsList));
+				}
+
+				// The ones for XeFG's other warps: with the specialization constants that the mod sets, and the splat for Sharper motion's
+				CHECK(mi.hasModeShaders);
+				for (uint32_t i = 0; i < kModeShaders; ++i)
+				{
+					const auto& e = mi.modeShaders[i];
+					CHECK(e.name == kModeShaderNames[i] && e.spvFile == e.name + ".spv" && e.pushConstantBytes == (i == kModeMotionMap ? 204u : 192u));
+					std::ifstream sf("../../third_party/delta_fg/" + e.spvFile, std::ios::binary);
+					const std::string bytes((std::istreambuf_iterator<char>(sf)), std::istreambuf_iterator<char>());
+					CHECK(bytes.size() == e.bytes && bytes.size() % 4u == 0u && !bytes.empty());
+					std::vector<uint32_t> words(bytes.size() / 4u);
+					std::memcpy(words.data(), bytes.data(), words.size() * 4u);
+					const auto iface = VulkanDp4aPolicy::InspectSpirvInterface(words.data(), words.size());
+					CHECK(iface.valid && iface.hasPushConstant && iface.bindings.size() == e.bindings.size());
+					for (size_t b = 0; b < std::min(iface.bindings.size(), e.bindings.size()); ++b)
+						CHECK(iface.bindings[b].binding == e.bindings[b]);
+					CHECK(std::count(e.bindings.begin(), e.bindings.end(), i == kModeMotionMap ? 8u : 18u) == 1);
+					// OpDecorate SpecId and OpTypeImage's format
+					const auto count = [](const std::vector<uint32_t>& code, uint32_t op, size_t at, uint32_t value) {
+						uint32_t found = 0u;
+						for (size_t k = 5u; k < code.size() && (code[k] >> 16u) != 0u; k += code[k] >> 16u)
+							found += (code[k] & 0xffffu) == op && (code[k] >> 16u) > at && code[k + at] == value ? 1u : 0u;
+						return found;
+					};
+					CHECK(count(words, 71u, 2u, 1u) == (i == kModeMotionMap ? 3u : 1u));
+					if (i != kModeMotionMap)
+						CHECK(count(words, 25u, 8u, 11u) == 1u && count(OpticalAnyFormat(words), 25u, 8u, 11u) == 0u);
+				}
+				CHECK(!NeedsModeShader(kModeMotionMap, true, true));
+				for (uint32_t i = kModeSharpFull; i < kModeShaders; ++i)
+				{
+					CHECK(NeedsModeShader(i, true, true) && !NeedsModeShader(i, false, true) && !NeedsModeShader(i, false, false));
+					CHECK(NeedsModeShader(i, true, false) == (i == kModeSharpFull || i == kModeSharpFullHudless));
+				}
+				{
+					std::string gone = text;
+					const size_t at = gone.find("\"DeltaSharpFullList\"");
+					CHECK(at != std::string::npos);
+					gone.replace(at, 20u, "\"DeltaSharpFullGone\"");
+					OpticalManifestInfo other{};
+					CHECK(ParseOpticalManifestJson(gone, other) && other.hasSharpHudShaders && !other.hasModeShaders);
+				}
+
+				// One of them missing: neither, but the rest stays
+				std::string without = text;
+				const size_t at = without.find("\"DeltaHudGrow\"");
+				CHECK(at != std::string::npos);
+				without.replace(at, 14u, "\"DeltaHudGone\"");
+				CHECK(ParseOpticalManifestJson(without, mi));
+				CHECK(mi.hasColumnShaders && !mi.hasSharpHudShaders);
 			}
+		}
+
+		// 9b. What Sharper motion and Cleaner UI are given
+		{
+			CHECK(NeedsSharpHudShader(kSharpQuads, true, false) && NeedsSharpHudShader(kSharpColumnsHudless, true, false));
+			CHECK(!NeedsSharpHudShader(kSharpQuadsList, true, false) && !NeedsSharpHudShader(kQuadsList, true, false) && !NeedsSharpHudShader(kHudTiles, true, false));
+			CHECK(!NeedsSharpHudShader(kSharpQuads, false, true) && !NeedsSharpHudShader(kSharpColumnsHud, false, true));
+			CHECK(NeedsSharpHudShader(kQuadsList, false, true) && NeedsSharpHudShader(kHudMask, false, true) && NeedsSharpHudShader(kHudTiles, false, true));
+			for (uint32_t i = 0; i < kSharpHudShaders; ++i)
+				CHECK(NeedsSharpHudShader(i, true, true) && !NeedsSharpHudShader(i, false, false));
+
+			uint32_t c[18]{}, w[51]{}, map[48]{}, delta[48]{};
+			for (uint32_t i = 0; i < 18u; ++i) c[i] = 100u + i;
+			for (uint32_t i = 0; i < 51u; ++i) w[i] = 9000u + i;
+			w[16] = 960u; w[17] = 540u;
+			w[36] = 640u; w[37] = 360u; w[38] = 2560u; w[39] = 1440u;
+			w[47] = OpticalFloatToUintBits(4.0f); w[50] = OpticalFloatToUintBits(0.25f);
+			PackOpticalComposeMapConstants(c, w, map);
+			PackDeltaCompositionConstants(c, w, delta);
+			// The composition's own but for the divisions: DeltaMap.h's step is (flow - 1) / (size - 1), and t's way to the other frame
+			for (uint32_t i = 0; i < 48u; ++i)
+				if (i != 24u && i != 25u && i != 27u) CHECK(delta[i] == map[i]);
+			CHECK(OpticalUintBitsToFloat(delta[24]) == 639.0f / 2559.0f && OpticalUintBitsToFloat(delta[25]) == 359.0f / 1439.0f);
+			CHECK(OpticalUintBitsToFloat(delta[27]) == 0.25f / 0.75f);
+			SetSharpSplat(w, false, delta);
+			CHECK(delta[18] == 960u && delta[19] == 540u && SharpSplatBytes(w, false) == 960u * 540u * 8u);
+			SetSharpSplat(w, true, delta);
+			CHECK(delta[18] == 961u && delta[19] == 540u && SharpSplatBytes(w, true) == 961u * 540u * 8u);
+
+			// A stamp is never 0, which is what the images are cleared to, and says in bit 8 whether there is a pair before
+			for (uint32_t pair = 0; pair < 600u; ++pair)
+			{
+				const uint32_t stamp = DeltaHudStamp(pair, false);
+				CHECK(stamp >= 1u && stamp <= 255u && DeltaHudStamp(pair, true) == stamp + 256u);
+				CHECK(stamp != DeltaHudStamp(pair + 1u, false));
+			}
+
+			// The lists: four starts of 16 bytes, four lists of a tile each, a stamp for each tile
+			CHECK(DeltaHudListAt(kHudListPlain) == 0u && DeltaHudListAt(kHudListTrial) == 48u);
+			CHECK(kHudListStart[0] == 64u && kHudListStart[1] == 0u && kHudListStart[2] == 1u && kHudListStart[3] == 0u);
+			CHECK(DeltaHudGroups(2560u, 16u) == 160u && DeltaHudGroups(1080u, 16u) == 68u);
+			CHECK(DeltaHudListsBytes(2560u, 1440u) >= 64u + (160u * 90u * 4u + 160u * 90u) * 4u);
+			CHECK(DeltaHudListsBytes(1920u, 1080u) % 4u == 0u && DeltaHudListsBytes(1920u, 1080u) < 1u << 20u);
 		}
 
 		// 10. UI label
@@ -11150,8 +11387,17 @@ int main()
 				nv.dotAccelerated = false;
 				CHECK(!ResolveDeltaWarpAllGate(nv).enabled && std::string_view(ResolveDeltaWarpAllGate(nv).reason) == "dot_not_accelerated");
 			}
-			// Intel rejected even with env=1
+			// Intel rejected even with env=1, and only let through with the option for untested GPUs, with what AMD's need
 			{ auto in = base; in.vendorId = 0x8086u; in.envOverride = "1"; CHECK(!ResolveDeltaWarpAllGate(in).enabled && std::string_view(ResolveDeltaWarpAllGate(in).reason) == "unsupported_vendor"); }
+			{
+				auto in = base; in.vendorId = 0x8086u; in.driverId = 5u; in.iniEnabled = in.allowUntested = in.dotAccelerated = true; in.dotPreferred = false;
+				in.minSubgroupSize = 8u; in.maxSubgroupSize = 32u;
+				CHECK(ResolveDeltaWarpAllGate(in).enabled && std::string_view(ResolveDeltaWarpAllGate(in).reason) == "ok_untested");
+				in.maxSubgroupSize = 16u;
+				CHECK(std::string_view(ResolveDeltaWarpAllGate(in).reason) == "no_subgroup32");
+				in.maxSubgroupSize = 32u; in.crashLatched = true;
+				CHECK(std::string_view(ResolveDeltaWarpAllGate(in).reason) == "latched");
+			}
 		}
 
 		// D3D12 W16 gate truth table

@@ -47,7 +47,7 @@
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>user32.lib;shell32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>user32.lib;shell32.lib;d3d11.lib;dxgi.lib;dwmapi.lib;runtimeobject.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <EnableCOMDATFolding Condition="'$(Configuration)'=='Release'">true</EnableCOMDATFolding>
       <OptimizeReferences Condition="'$(Configuration)'=='Release'">true</OptimizeReferences>
     </Link>
@@ -55,10 +55,19 @@
   <ItemGroup>
     <ClCompile Include="src\standalone\HostMain.cpp" />
     <ClCompile Include="src\standalone\Mouse.cpp" />
+    <ClCompile Include="src\standalone\front\Bridge11.cpp" />
+    <ClCompile Include="src\standalone\front\Front.cpp" />
+    <ClCompile Include="src\standalone\outside\Outside.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\standalone\Host.h" />
+    <ClInclude Include="src\standalone\PacerPolicy.h" />
     <ClInclude Include="src\standalone\Protocol.h" />
+    <ClInclude Include="src\standalone\front\Bridge11.h" />
+    <ClInclude Include="src\standalone\front\Front.h" />
+    <ClInclude Include="src\standalone\front\Hooks.h" />
+    <ClInclude Include="src\standalone\outside\Outside.h" />
+    <ClInclude Include="src\standalone\outside\OutsidePolicy.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

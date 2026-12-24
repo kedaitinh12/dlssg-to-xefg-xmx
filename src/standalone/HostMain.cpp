@@ -4,9 +4,13 @@
 //   XeMFG-Host.exe <block> <wake> <game> <ini> <the mod's dll>
 // For the host in a 64-bit game it only listens to the mouse (Mouse.h):
 //   XeMFG-Host.exe --mouse <ring> <game> <quit>
+// Started by itself, it is the standalone from outside the game (outside/Outside.h), for the window with this handle or for the one that is
+// in front when its key is pressed:
+//   XeMFG-Host.exe [--window <handle>]
 
 #include "Host.h"
 #include "Mouse.h"
+#include "outside/Outside.h"
 
 #include <Windows.h>
 #include <shellapi.h>
@@ -27,6 +31,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 		const HANDLE quit[2] = { handle(3), handle(4) };
 		ListenToMouse(*ring, quit, 2u);
 		return 0;
+	}
+	if (args && (count == 1 || (count == 3 && std::wcscmp(args[1], L"--window") == 0)))
+	{
+		const int result = RunOutside(count == 3 ? static_cast<HWND>(handle(2)) : nullptr);
+		ExitProcess(static_cast<UINT>(result)); // the dll's threads don't outlive this one
 	}
 	if (!args || count < 6)
 		return 2;

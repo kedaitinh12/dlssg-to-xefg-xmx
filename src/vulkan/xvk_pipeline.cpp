@@ -86,7 +86,7 @@ PipelineState::OpticalVariants::~OpticalVariants()
 {
     if (!owner) return;
     struct Handles { VkPipeline p; VkPipelineLayout l; VkDescriptorSetLayout s; };
-    std::array<Handles, 10> h{{
+    std::array<Handles, 10 + VulkanPolicy::kSharpHudShaders + 2 * VulkanPolicy::kModeShaders> h{{
         {motionWarp.pipeline, motionWarp.layout, motionWarp.setLayout},
         {motionMap.pipeline, motionMap.layout, motionMap.setLayout},
         {mapWarp.pipeline, mapWarp.layout, mapWarp.setLayout},
@@ -98,6 +98,12 @@ PipelineState::OpticalVariants::~OpticalVariants()
         {columnSplat.pipeline, columnSplat.layout, columnSplat.setLayout},
         {motionMapColumns.pipeline, motionMapColumns.layout, motionMapColumns.setLayout},
     }};
+    for (size_t i = 0; i < sharpHud.size(); ++i)
+        h[10 + i] = {sharpHud[i].pipeline, sharpHud[i].layout, sharpHud[i].setLayout};
+    for (size_t i = 0; i < 2u * sharpFull.size(); ++i) {
+        const auto& p = sharpFull[i / 2u][i % 2u];
+        h[10 + sharpHud.size() + i] = {p.pipeline, p.layout, p.setLayout};
+    }
     Device* dev = owner;
     dev->DeferDestroy([dev, h] {
         const auto& vk = dev->vk();

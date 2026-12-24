@@ -71,7 +71,7 @@ public:
 		copied.Reset();
 	}
 
-	bool TakesShare() noexcept override { return true; }
+	const char* OnlyEvenSteps() noexcept override { return nullptr; }
 
 	bool Make(ID3D12GraphicsCommandList* list, const GeneratorInputs& in, ID3D12Resource* frame, uint32_t index, uint32_t count, float share) override
 	{

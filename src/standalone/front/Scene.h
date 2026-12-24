@@ -32,6 +32,7 @@ struct ScenePlace
 
 #ifdef XEMFG_SCENE_FEED
 void StartScene() noexcept; // before the game makes its device
+void WatchScene(ID3D11Device* any) noexcept; // and before it makes its shaders. Any device shows where Direct3D 11's functions are
 // In each of the game's Presents while the host takes pictures. number: the picture that is put into the slot after this. 0: none is
 void FollowScene(const ScenePlace& place, Block& block, uint32_t slot, uint64_t number) noexcept;
 void SceneMissed() noexcept;                                    // the picture didn't get into its slot after all
@@ -40,6 +41,7 @@ void SceneResize(IDXGISwapChain* chain) noexcept;               // before the bu
 void LeaveScene() noexcept;                                     // the host takes no pictures
 #else
 inline void StartScene() noexcept {}
+inline void WatchScene(ID3D11Device*) noexcept {}
 inline void FollowScene(const ScenePlace&, Block&, uint32_t, uint64_t) noexcept {}
 inline void SceneMissed() noexcept {}
 inline void SceneShown(IDXGISwapChain*, HRESULT) noexcept {}

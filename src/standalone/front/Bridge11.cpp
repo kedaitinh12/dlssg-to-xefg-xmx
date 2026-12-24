@@ -93,11 +93,14 @@ void Bridge11::Give(uint64_t number) noexcept
 	context->Flush();
 }
 
-bool Bridge11::Copy(ID3D11Texture2D* from, uint32_t slot, uint64_t number) noexcept
+bool Bridge11::Copy(ID3D11Texture2D* from, uint32_t slot, uint64_t number, const D3D11_BOX* part) noexcept
 {
 	if (!ready || !from || FAILED(device->GetDeviceRemovedReason()))
 		return false;
-	context->CopyResource(slots[slot].Get(), from);
+	if (part)
+		context->CopySubresourceRegion(slots[slot].Get(), 0u, 0u, 0u, 0u, from, 0u, part);
+	else
+		context->CopyResource(slots[slot].Get(), from);
 	Give(number);
 	return true;
 }

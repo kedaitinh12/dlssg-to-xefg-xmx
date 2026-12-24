@@ -7,6 +7,8 @@
 // hands it over in a shared texture. The host is 64-bit: it makes the frames between two pictures with this mod's XeFG and shows all of
 // them on a surface that the front puts over the game's window. It lives in the game's own process, or in XeMFG-Host.exe for a 32-bit game.
 //
+// From outside (outside/Outside.h) there is nothing in the game at all: XeMFG-Host.exe, started by itself, is the front and has the host too.
+//
 // This block is what the two share. Fixed sizes only, no pointers: both builds have to see the same layout. Handles are values that
 // are valid in the process that reads them.
 
@@ -18,7 +20,7 @@ namespace xemfg_standalone
 {
 
 inline constexpr uint32_t kMagic = 0x464D4558u; // "XEMF"
-inline constexpr uint32_t kVersion = 5u;
+inline constexpr uint32_t kVersion = 6u;
 inline constexpr uint32_t kSlots = 3u; // pictures on their way to the host
 
 enum class Api : uint32_t
@@ -41,6 +43,7 @@ enum class HostState : uint32_t
 };
 
 inline constexpr uint32_t kRequestBottomUp = 1u; // the first row is the lowest one (OpenGL)
+inline constexpr uint32_t kRequestOutside = 2u;  // the front isn't in the game: Request::window is one of its own, there while the game has the keyboard
 
 inline constexpr uint32_t kInputs = 64u;
 
@@ -150,7 +153,7 @@ struct Block
 	int64_t pictureBegan[kSlots];   // where the game's call before this one came back, 0 when that isn't known
 	int64_t pictureCalled[kSlots];  // where it called to show this one
 	uint32_t pictureCalls[kSlots];  // how many such calls there were so far
-	uint32_t unused2;
+	std::atomic<uint32_t> menuAsked; // how often the menu's key came another way than by the keyboard's state: Windows gives it to the front from outside
 };
 
 static_assert(std::atomic<uint64_t>::is_always_lock_free && std::atomic<int64_t>::is_always_lock_free && std::atomic<float>::is_always_lock_free);

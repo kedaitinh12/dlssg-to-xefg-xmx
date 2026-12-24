@@ -586,4 +586,36 @@ private:
 	int64_t due = 0;
 };
 
+// The same from outside the game, which can't be held back there. When its pictures come much sooner than `minimum` apart, only every second,
+// third, ... one is taken, so that those which are stay as even as the game's
+class Thinner
+{
+public:
+	// at: when the picture was there. False: it is left out
+	bool Take(int64_t at, int64_t minimum) noexcept
+	{
+		const int64_t since = at - last;
+		const bool goesOn = last != 0 && since > 0 && (apart == 0.0 || static_cast<double>(since) < 4.0 * apart); // else a pause
+		last = at;
+		if (goesOn)
+			apart = apart == 0.0 ? static_cast<double>(since) : apart + (static_cast<double>(since) - apart) / 16.0;
+		else
+			count = 0u;
+		const double fits = minimum > 0 && apart > 0.0 ? static_cast<double>(minimum) / apart : 1.0;
+		// A little too quick is the display's to drop. Half as quick again and it is one out of two. Not to and fro between two of them
+		if (std::fabs(fits - each) > 0.6)
+		{
+			each = static_cast<uint32_t>((std::clamp)(fits + 0.5, 1.0, 16.0));
+			count = 0u;
+		}
+		return count++ % each == 0u;
+	}
+	uint32_t OneOf() const noexcept { return each; }
+
+private:
+	int64_t last = 0;
+	double apart = 0.0;
+	uint32_t each = 1u, count = 0u;
+};
+
 } // namespace xemfg_standalone

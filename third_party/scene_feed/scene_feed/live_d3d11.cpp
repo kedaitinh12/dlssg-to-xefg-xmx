@@ -82,6 +82,9 @@
 #if !defined(MFG_SCENEFEED_TESTING)
 #include "overlay_native.h"
 #endif
+#ifdef XEMFG_KNOWN_TAA
+#include "KnownTaa.h"   // src/standalone/scene
+#endif
 
 namespace scene_feed::live11
 {
@@ -1011,6 +1014,22 @@ struct State
         const live_policy::EffectWrite* writes, uint32_t writeCount, const ComPtr<ID3D11Resource>* writeTextures,
         const bool* writeWhole, RunPass run, void* call, uint32_t groupsX, uint32_t groupsY, TaaPending* pending,
         shader_threads::Group threads = {}, int direct = -1) noexcept;
+#ifdef XEMFG_KNOWN_TAA
+    // The pass being judged: its shader's CRC-32, and where the shader is a known game's anti-aliasing (KnownTaa.h) and
+    // draws the scene, which of the textures it writes is the result.
+    struct KnownPass
+    {
+        uint32_t shader = 0;
+        const known_taa::Pass* pass = nullptr;
+        uintptr_t picture = 0, output = 0;
+        int write = -1;
+    };
+    KnownPass known_;
+    bool knownLogged_ = false;
+    template <class Reads, class Writes> void NoteKnownPass(bool compute, Reads* const* reads, Writes* const* writes) noexcept;
+    void JudgeKnownPass(live_policy::EffectVerdict& verdict, const live_policy::EffectRead* reads, uint32_t readCount,
+        const live_policy::EffectWrite* writes, uint32_t writeCount, uint32_t width, uint32_t height) noexcept;
+#endif
     // Per GameEffect, the outcomes already logged (kEffectLogged*): each one once, with what the pass reads.
     uint32_t effectLogged_[3]{};
     // TakeConstants: the game's temporal anti-aliasing pass's constants, every frame it runs. Copies in flight (frame 0:
@@ -1043,6 +1062,9 @@ struct State
         live_policy::GameJitterFind remembered;
         uint64_t lostAt = 0;
         uint32_t misses = 0, losses = 0, refinds = 0;
+#ifdef XEMFG_KNOWN_TAA
+        const known_taa::Pass* known = nullptr;   // the pass that the constants are of, where its shader is known
+#endif
     };
     TaaConstants constants_;
     float jitterRows_[kJitterFrames * kConstantFloats]{};   // FindGameJitter's rows, oldest first
@@ -1266,6 +1288,9 @@ struct State
     void ReadConstants() noexcept;
     bool ConstantsInRow(uint64_t last, uint32_t frames) const noexcept;
     void CheckGameJitter(const TaaConstants::Entry& entry) noexcept;
+#ifdef XEMFG_KNOWN_TAA
+    bool CheckKnownJitter(const TaaConstants::Entry& entry) noexcept;
+#endif
     bool PredictGameJitter(float& x, float& y) const noexcept;
     void LogConstants(uint64_t last) const noexcept;
     void Release() noexcept;
@@ -4147,6 +4172,9 @@ void State::TraceEffect(const live_policy::EffectRead* reads, uint32_t readCount
     add(" | writes");
     for (uint32_t index = 0; index < writeCount; ++index)
         add(" %ux%u/%u", writes[index].width, writes[index].height, unsigned(writes[index].format));
+#ifdef XEMFG_KNOWN_TAA
+    add(" | shader %s,%08x", compute ? "cs" : "ps", known_.shader);   // as the ini's KnownTaa takes it
+#endif
     LogLine(L"game %ls trace %u frame=%llu scene=%ux%u: %hs | judged %hs pictures=%u histories=%u makes=%d plain=%d",
         compute ? L"compute" : L"effect", traces, static_cast<unsigned long long>(frame_), sceneWidth, sceneHeight, line,
         live_policy::GameEffectName(verdict.effect), verdict.pictures, verdict.histories, verdict.makesFromVectors, plain);
@@ -4206,6 +4234,59 @@ shader_threads::Group CurrentThreads(ID3D11DeviceContext* context) noexcept
     if (!shader || FAILED(shader->GetPrivateData(kThreadsGuid,&size,&group)) || size != sizeof(group)) return {};
     return group.Valid() ? group : shader_threads::kInvalid;
 }
+
+#ifdef XEMFG_KNOWN_TAA
+// The CRC-32 of a shader's bytecode, which lives as long as the shader (ObserveCompute, ObservePixel)
+constexpr GUID kShaderCrc{0x6d5b1f0e,0x4c0a,0x4b57,{0x9e,0x21,0x3a,0x77,0xc4,0x18,0x5d,0xb2}};
+uint32_t CurrentShader(ID3D11DeviceContext* context, bool compute) noexcept
+{
+    ComPtr<ID3D11ComputeShader> ofCompute;
+    ComPtr<ID3D11PixelShader> ofPixels;
+    if (compute) context->CSGetShader(&ofCompute, nullptr, nullptr);
+    else context->PSGetShader(&ofPixels, nullptr, nullptr);
+    ID3D11DeviceChild* const shader = compute ? static_cast<ID3D11DeviceChild*>(ofCompute.Get()) : ofPixels.Get();
+    uint32_t crc = 0;
+    UINT size = sizeof(crc);
+    return shader && SUCCEEDED(shader->GetPrivateData(kShaderCrc, &size, &crc)) && size == sizeof(crc) ? crc : 0;
+}
+
+// Before CollectReads lets go of the views: which textures a known pass has at its picture's slot and its result's
+template <class Reads, class Writes>
+void State::NoteKnownPass(bool compute, Reads* const* reads, Writes* const* writes) noexcept
+{
+    const auto bound = [](ID3D11View* view) {
+        ComPtr<ID3D11Resource> resource;
+        if (view) view->GetResource(&resource);
+        return reinterpret_cast<uintptr_t>(resource.Get());   // compared, never used
+    };
+    known_ = {};
+    known_.shader = CurrentShader(immediate_.Get(), compute);
+    known_.pass = known_taa::Find(known_.shader, compute);
+    if (!known_.pass) return;
+    known_.picture = bound(reads[known_.pass->picture]);
+    known_.output = bound(writes[known_.pass->output]);
+}
+
+// A known pass that draws the scene is the game's anti-aliasing, whatever else it reads and writes
+void State::JudgeKnownPass(live_policy::EffectVerdict& verdict, const live_policy::EffectRead* reads, uint32_t readCount,
+    const live_policy::EffectWrite* writes, uint32_t writeCount, uint32_t width, uint32_t height) noexcept
+{
+    int read = -1;
+    if (!known_.pass) return;
+    if (!known_taa::Fits(known_.picture, known_.output, reads, readCount, writes, writeCount, width, height, read, known_.write)) {
+        known_.write = -1;
+        return;
+    }
+    verdict.effect = live_policy::GameEffect::eTemporalAa;
+    verdict.picture = read;
+    verdict.pictures = 1;
+    verdict.makesFromVectors = false;
+    if (knownLogged_) return;
+    knownLogged_ = true;
+    LogLine(L"game temporal_aa known by its shader %08x (%hs): the picture at slot %u, the result at output %u of %u",
+        known_.shader, known_.pass->game, known_.pass->picture, known_.pass->output, writeCount);
+}
+#endif
 
 // A fullscreen pixel pass with any extra writes must retain the game's original draw.
 // A replacement cannot be allowed to skip side effects in higher UAV slots,
@@ -4350,6 +4431,9 @@ bool State::GameEffectDraw(uint32_t asked, TaaPending* pending) noexcept
     immediate_->PSGetShaderResources(0, kEffectReads, views);
     ID3D11RenderTargetView* targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
     immediate_->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, targets, nullptr);
+#ifdef XEMFG_KNOWN_TAA
+    NoteKnownPass(false, views, targets);
+#endif
 
     // What it reads, each texture once (CollectReads lets go of the views).
     live_policy::EffectRead reads[kEffectReads];
@@ -4403,6 +4487,15 @@ bool State::GameEffectDraw(uint32_t asked, TaaPending* pending) noexcept
             direct = at;
         }
     }
+    bool sure = verified && writeCount == 1;
+    uint32_t shown = 0;   // the target that is judged
+#ifdef XEMFG_KNOWN_TAA
+    if (direct < 0) JudgeKnownPass(verdict, reads, readCount, writes, writeCount, vectors.width, vectors.height);
+    if (known_.write >= 0) {
+        sure = true;
+        shown = uint32_t(known_.write);
+    }
+#endif
     ++fullscreenJudged_;
     bool touchesVectors = false;
     for (uint32_t index = 0; index < readCount; ++index) touchesVectors = touchesVectors || reads[index].vectors || reads[index].made;
@@ -4428,7 +4521,7 @@ bool State::GameEffectDraw(uint32_t asked, TaaPending* pending) noexcept
             return false;
         }
     } else if (verdict.effect == live_policy::GameEffect::eTemporalAa && traced) {
-        if (!verified || writeCount != 1 || !PlainPixelTarget(immediate_.Get(), writes[0].width, writes[0].height)) {
+        if (!sure || !PlainPixelTarget(immediate_.Get(), writes[shown].width, writes[shown].height)) {
             taaSeenFrame_ = frame_;
             return false;
         }
@@ -4496,6 +4589,9 @@ bool State::GameEffectDispatch(uint32_t asked, RunPass run, void* call, uint32_t
         const Target& vectors = t.velocity[t.mainVelocity];
         ID3D11ShaderResourceView* views[kEffectReads]{};
         immediate_->CSGetShaderResources(0, kEffectReads, views);
+#ifdef XEMFG_KNOWN_TAA
+        NoteKnownPass(true, views, outputs);
+#endif
         live_policy::EffectRead reads[kEffectReads];
         ComPtr<ID3D11Resource> readTextures[kEffectReads];
         bool readWhole[kEffectReads]{};
@@ -4504,6 +4600,15 @@ bool State::GameEffectDispatch(uint32_t asked, RunPass run, void* call, uint32_t
         if (!t.frameOpen) return false;
         live_policy::EffectVerdict verdict =
             live_policy::JudgeComputeEffect(reads, readCount, writes, writeCount, vectors.width, vectors.height);
+        bool sure = verified && verdict.pictures == 1 && writeCount == 1;
+        uint32_t shown = 0;   // the output that is judged
+#ifdef XEMFG_KNOWN_TAA
+        JudgeKnownPass(verdict, reads, readCount, writes, writeCount, vectors.width, vectors.height);
+        if (known_.write >= 0) {
+            sure = true;
+            shown = uint32_t(known_.write);
+        }
+#endif
         const auto threads = verdict.effect == live_policy::GameEffect::eTemporalAa
             ? CurrentThreads(immediate_.Get()) : shader_threads::Group{};
         // One anti-aliasing pass a frame, the first (alpha.26): Unreal leaves the pass's inputs bound, so compute passes
@@ -4511,8 +4616,8 @@ bool State::GameEffectDispatch(uint32_t asked, RunPass run, void* call, uint32_t
         if (verdict.effect == live_policy::GameEffect::eTemporalAa)
         {
             if (gRequireTrace.load(std::memory_order_acquire)
-            && (!verified || verdict.pictures != 1 || writeCount != 1 || !plain
-                || !live_policy::CoversImage(groupsX, groupsY, writes[0].width, writes[0].height, threads)
+            && (!sure || !plain
+                || !live_policy::CoversImage(groupsX, groupsY, writes[shown].width, writes[shown].height, threads)
                 || !PlainDispatch(immediate_.Get(), true))) {
                 taaSeenFrame_ = frame_;
                 verdict.effect = live_policy::GameEffect::eNone;
@@ -4560,6 +4665,15 @@ bool State::ApplyEffect(live_policy::EffectVerdict verdict, uint32_t asked, cons
     ++effectSeen_[kind];
     const bool blur = verdict.effect == live_policy::GameEffect::eMotionBlur;
     if (!blur) taaSeenFrame_ = frame_;
+    // Which of the textures that the pass writes is its result, where its shader says so
+    int result = -1;
+#ifdef XEMFG_KNOWN_TAA
+    if (!blur && direct < 0) {
+        result = known_.write;
+        constants_.known = result >= 0 ? known_.pass : nullptr;
+    }
+#endif
+    const uint32_t first = uint32_t((std::max)(result, 0));
     // A generic draw or dispatch is offered only after repeated, unambiguous links to the displayed image.
     const bool eventAsked = !blur && pending && gTaaEvent.load(std::memory_order_acquire)
         && gTaaHandler.load(std::memory_order_acquire) != nullptr;
@@ -4617,15 +4731,16 @@ bool State::ApplyEffect(live_policy::EffectVerdict verdict, uint32_t asked, cons
     const live_policy::SceneRegion region = FrameRegion(picture.width, picture.height);
     bool anyTakes = false;
     for (uint32_t index = 0; index < writeCount; ++index) anyTakes = anyTakes || takes(index);
-    const bool copies = direct < 0 && !region.part && readWhole[verdict.picture] && (compute ? anyTakes : takes(0));
+    const bool copies = direct < 0 && !region.part && readWhole[verdict.picture] && (compute && result < 0 ? anyTakes : takes(first));
     // taatone.1: a float output of an 8-bit picture takes DLSS's image once what the pass writes there is known. Any
     // engine whose pass is tied to the image shown (Unreal's own route has its formats).
-    const bool toned = direct < 0 && eventAsked && gRequireTrace.load(std::memory_order_acquire) && writeCount == 1 && writeWhole[0]
-        && readWhole[verdict.picture] && !region.part && live_policy::ToneOutput(picture.format, writes[0].format)
-        && writes[0].width == picture.width && writes[0].height == picture.height
+    const bool only = writeCount == 1 || result >= 0;
+    const bool toned = direct < 0 && eventAsked && gRequireTrace.load(std::memory_order_acquire) && only && writeWhole[first]
+        && readWhole[verdict.picture] && !region.part && live_policy::ToneOutput(picture.format, writes[first].format)
+        && writes[first].width == picture.width && writes[first].height == picture.height
         && picture.width >= kToneColumns * kToneEdge && picture.height >= kToneRows * kToneEdge;
     const live_policy::PassTone tone = toned
-        ? WatchTone(verdict.picture, reads, readCount, readTextures, readWhole, writes[0]) : live_policy::PassTone::eUnknown;
+        ? WatchTone(verdict.picture, reads, readCount, readTextures, readWhole, writes[first]) : live_policy::PassTone::eUnknown;
     const bool toneKnown = tone == live_policy::PassTone::ePlain || tone == live_policy::PassTone::eDecoded;
     // DLSS at the pass: an output the pass writes whole in the picture's family, of the picture's size, or larger and of
     // the scene's shape (alpha.31: Unreal below 100 % renders into targets of the scene's size and upsamples into the
@@ -4635,6 +4750,7 @@ bool State::ApplyEffect(live_policy::EffectVerdict verdict, uint32_t asked, cons
     if (direct < 0 && eventAsked && readWhole[verdict.picture])
         for (uint32_t index = 0; index < writeCount && eventOutput < 0; ++index)
         {
+            if (result >= 0 && index != first) continue;
             const bool same = takes(index) && !region.part;
             // indiefix.2: Unreal Engine 5.4 on DirectX 11 upsamples a packed picture into a float image (MISERY).
             const bool larger = writeWhole[index] && (CopyFamily(picture.format, writes[index].format)
@@ -4647,7 +4763,7 @@ bool State::ApplyEffect(live_policy::EffectVerdict verdict, uint32_t asked, cons
             // An upscaler can write FP16 from packed HDR without a cross-format
             // copy. Do not offer this for an auxiliary output, partial draw,
             // unknown dispatch coverage or a handler without separate textures.
-            const bool separate = writeCount == 1 && writeWhole[index] && !region.part
+            const bool separate = only && writeWhole[index] && !region.part
                 && (toneKnown || gSeparateTaaOutput.load(std::memory_order_acquire))
                 && (SeparateTaaOutput(picture.format, writes[index].format) || toneKnown)
                 && writes[index].width == picture.width && writes[index].height == picture.height
@@ -4689,7 +4805,7 @@ bool State::ApplyEffect(live_policy::EffectVerdict verdict, uint32_t asked, cons
             pass.direct = direct >= 0;
             // The history beside it is not drawn while the pass is replaced. It is still what the next frame's pass reads as
             // one, which is how that pass is known.
-            if (direct >= 0)
+            if (direct >= 0 || result >= 0)
                 for (uint32_t index = 0; index < writeCount; ++index)
                     TouchTexture(effects_.drawn, effects_.drawnCount, kEffectTextures, writeTextures[index].Get());
             pass.decodedOutput = tone == live_policy::PassTone::eDecoded;
@@ -5108,6 +5224,9 @@ void State::CheckGameJitter(const TaaConstants::Entry& entry) noexcept
             }
         }
     }
+#ifdef XEMFG_KNOWN_TAA
+    if (CheckKnownJitter(entry)) return;
+#endif
     if (entry.frame % 8 || !ConstantsInRow(entry.frame, kJitterFrames)) return;
     const uint64_t first = entry.frame + 1 - kJitterFrames;
     for (uint32_t row = 0; row < kJitterFrames; ++row)
@@ -5116,8 +5235,15 @@ void State::CheckGameJitter(const TaaConstants::Entry& entry) noexcept
     const Tracking& t = tracking_;
     if (t.mainVelocity < 0) return;
     const Target& vectors = t.velocity[t.mainVelocity];
-    const live_policy::GameJitterFind find = live_policy::FindGameJitter(jitterRows_, kJitterFrames, kConstantFloats, kDumpFloats,
+    live_policy::GameJitterFind find = live_policy::FindGameJitter(jitterRows_, kJitterFrames, kConstantFloats, kDumpFloats,
         vectors.width, vectors.height);
+#ifdef XEMFG_KNOWN_TAA
+    // A known game whose offset isn't one of the pass's own constants: what turned up is one of a camera's among them
+    if (c.known && c.known->buffer < 0 && find.found && !std::strcmp(find.unit, c.known->unit)) {
+        find.scaleX *= -float(c.known->signX);
+        find.scaleY *= -float(c.known->signY);
+    }
+#endif
     if (!find.found) {
         const ULONGLONG now = GetTickCount64();
         if (!c.searchLogged || now - c.searchLoggedAt >= 60000) {
@@ -5144,6 +5270,44 @@ void State::CheckGameJitter(const TaaConstants::Entry& entry) noexcept
         L"on, and the game's temporal_aa is left out while DLSS runs", slot, at, at + 1, at * 4, find.period, find.unit,
         double(find.scaleX), double(find.scaleY), find.candidates);
 }
+
+#ifdef XEMFG_KNOWN_TAA
+// A known game's camera offset (KnownTaa.h): only how often it repeats is looked for, at the place where it is, so half
+// as many frames do. The feed takes a generic engine's offset the other way round (FrameJitterLocked), so its scale
+// has the table's signs turned. True: found.
+bool State::CheckKnownJitter(const TaaConstants::Entry& entry) noexcept
+{
+    TaaConstants& c = constants_;
+    constexpr uint32_t kFrames = kJitterFrames / 2;
+    if (!c.known || c.known->buffer < 0 || c.jitter.found || entry.frame % 8 || tracking_.mainVelocity < 0
+        || !ConstantsInRow(entry.frame, kFrames))
+        return false;
+    const uint64_t from = entry.frame + 1 - kFrames;
+    for (uint32_t row = 0; row < kFrames; ++row)
+        std::memcpy(jitterRows_ + size_t(row) * kConstantFloats, c.history[(from + row) % kConstantsHistory].values,
+            sizeof(float) * kConstantFloats);
+    const Target& vectors = tracking_.velocity[tracking_.mainVelocity];
+    live_policy::GameJitterFind place;
+    place.found = true;
+    place.index = uint32_t(c.known->buffer) * kDumpFloats + c.known->at;
+    place.unit = c.known->unit;
+    place.scaleX = -float(c.known->signX);
+    place.scaleY = -float(c.known->signY);
+    for (place.period = live_policy::kMinGameJitterPeriod; place.period <= kFrames / 2; ++place.period)
+    {
+        const live_policy::GameJitterFind find = live_policy::RefindGameJitter(jitterRows_, kFrames, kConstantFloats, place,
+            vectors.width, vectors.height);
+        if (!find.found) continue;
+        c.jitter = c.remembered = find;
+        c.misses = 0;
+        LogLine(L"game camera offset of a known game (%hs): constant buffer slot %d floats %u-%u, repeats every %u frames, stored in "
+            L"%hs (x %.1f, y %.1f pixels per unit)", c.known->game, int(c.known->buffer), uint32_t(c.known->at), uint32_t(c.known->at) + 1u,
+            find.period, find.unit, double(find.scaleX), double(find.scaleY));
+        return true;
+    }
+    return false;
+}
+#endif
 
 // This frame's camera offset in pixels of the scene, as the game stores it: the one a whole number of periods earlier
 // (the nearest the history holds; a copy that could not be taken leaves a gap). False: none known.
@@ -7396,6 +7560,16 @@ template<int Body> struct HookUnmap
     }
 };
 
+// Whose shaders are looked at. XeMFG: any device's (WatchShaders), because a game makes them before Attach knows its device
+bool ShaderDevice([[maybe_unused]] ID3D11Device* device) noexcept
+{
+#ifdef XEMFG_KNOWN_TAA
+    return true;
+#else
+    return gAttached.load(std::memory_order_acquire) && device == gDevice.load(std::memory_order_acquire);
+#endif
+}
+
 // ID3D11Device::CreateComputeShader. Observe declarations only after the
 // runtime accepts a real shader on the attached device. Never retain the blob.
 using CreateComputeFn = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*,const void*,SIZE_T,ID3D11ClassLinkage*,ID3D11ComputeShader**);
@@ -7404,12 +7578,15 @@ HRESULT STDMETHODCALLTYPE ObserveCompute(ID3D11Device* device, const void* code,
     ID3D11ClassLinkage* linkage, ID3D11ComputeShader** result)
 {
     const HRESULT status = reinterpret_cast<CreateComputeFn>(gCreateCompute)(device,code,size,linkage,result);
-    if (SUCCEEDED(status) && result && *result && !tInside && gAttached.load(std::memory_order_acquire)
-        && device == gDevice.load(std::memory_order_acquire)) {
+    if (SUCCEEDED(status) && result && *result && !tInside && ShaderDevice(device)) {
         const DWORD saved = GetLastError();
         Inside inside;
         const auto group = shader_threads::Read(code,size);
         if (!group.Missing()) (*result)->SetPrivateData(kThreadsGuid,sizeof(group),&group);
+#ifdef XEMFG_KNOWN_TAA
+        const uint32_t crc = known_taa::Crc32(code, size);
+        (*result)->SetPrivateData(kShaderCrc, sizeof(crc), &crc);
+#endif
         SetLastError(saved);
     }
     return status;
@@ -7421,11 +7598,16 @@ HRESULT STDMETHODCALLTYPE ObservePixel(ID3D11Device* device, const void* code, S
     ID3D11ClassLinkage* linkage, ID3D11PixelShader** result)
 {
     const HRESULT status = reinterpret_cast<CreatePixelFn>(gCreatePixel)(device,code,size,linkage,result);
-    if (SUCCEEDED(status) && result && *result && !tInside && gAttached.load(std::memory_order_acquire)
-        && device == gDevice.load(std::memory_order_acquire)) {
+    if (SUCCEEDED(status) && result && *result && !tInside && ShaderDevice(device)) {
         const DWORD saved = GetLastError();
         Inside inside;
         PixelSlots slots;
+#ifdef XEMFG_KNOWN_TAA
+        const uint32_t crc = known_taa::Crc32(code, size);
+        (*result)->SetPrivateData(kShaderCrc, sizeof(crc), &crc);
+        static const bool unity = GetModuleHandleW(L"UnityPlayer.dll") != nullptr;   // what the hook is there for otherwise
+        if (unity)
+#endif
         if (slots.Read(code, size)) (*result)->SetPrivateData(kPixelSlots, sizeof(slots), &slots);
         SetLastError(saved);
     }
@@ -7819,6 +8001,29 @@ bool SameModule(const void* one, const void* other) noexcept
         && GetModuleHandleExW(kFlags, static_cast<LPCWSTR>(other), &second) && first && first == second;
 }
 
+#ifdef XEMFG_KNOWN_TAA
+// ID3D11Device's CreateComputeShader and CreatePixelShader, in d3d11.dll itself and once in a process: every device's
+void HookShaders(ID3D11Device* device) noexcept
+{
+    static std::mutex mutex;
+    const std::lock_guard lock(mutex);
+    const HMODULE runtime = GetModuleHandleW(L"d3d11.dll");
+    const void* const known = runtime ? reinterpret_cast<const void*>(GetProcAddress(runtime, "D3D11CreateDevice")) : nullptr;
+    const MH_STATUS initialized = MH_Initialize();
+    if (!device || (initialized != MH_OK && initialized != MH_ERROR_ALREADY_INITIALIZED)) return;
+    void** const table = *reinterpret_cast<void***>(device);
+    const auto hook = [&](void* function, void* detour, void*& original) {
+        if (original || !SameModule(function, known) || MH_CreateHook(function, detour, &original) != MH_OK) return;
+        if (MH_EnableHook(function) != MH_OK) {
+            MH_RemoveHook(function);
+            original = nullptr;
+        }
+    };
+    hook(table[18], reinterpret_cast<void*>(&ObserveCompute), gCreateCompute);
+    hook(table[15], reinterpret_cast<void*>(&ObservePixel), gCreatePixel);
+}
+#endif
+
 // gLock held. Hooks the bodies the context's table shows that no hook is on yet. Looked at where the output merger's
 // targets change and at both ends of a frame's capture, on the thread the context is used from, and once from Attach.
 // `deferred`: the context is a deferred one (d3d11list.1), looked at once from Attach (ours), when a hook first sees
@@ -8058,6 +8263,9 @@ bool PlaceHooks(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Device
             LogLine(L"mip bias: the pixel shader's sampler binds could not be hooked; the game's textures keep their bias");
         }
     }
+#ifdef XEMFG_KNOWN_TAA
+    HookShaders(device);   // where the front's own device didn't show these functions
+#else
     // Optional observation on the native implementation only. A pre-existing
     // owner or an unsupported method leaves the other observers intact.
     void* const createCompute = (*reinterpret_cast<void***>(device))[18];
@@ -8081,6 +8289,7 @@ bool PlaceHooks(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Device
             gCreatePixel = nullptr;
         }
     }
+#endif
     LogLine(L"hooks placed: %u functions, discards %ls", unsigned(placed.count), context1 ? L"observed" : L"not available");
     return true;
 }
@@ -8268,6 +8477,10 @@ catch (...)
 {
     return false;
 }
+
+#ifdef XEMFG_KNOWN_TAA
+void WatchShaders(ID3D11Device* device) noexcept { HookShaders(device); }
+#endif
 
 void Detach() noexcept
 try
