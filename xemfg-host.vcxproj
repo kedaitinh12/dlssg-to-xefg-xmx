@@ -54,6 +54,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="src\standalone\HostMain.cpp" />
+    <ClCompile Include="src\standalone\Mouse.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\standalone\Host.h" />

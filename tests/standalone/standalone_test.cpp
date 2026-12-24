@@ -25,6 +25,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -32,8 +33,10 @@
 #include <cstring>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
@@ -504,6 +507,8 @@ double Now()
 	return static_cast<double>(t.QuadPart) * 1000.0 / static_cast<double>(f.QuadPart);
 }
 
+#include "look_game.h"
+
 std::wstring Folder()
 {
 	wchar_t path[MAX_PATH]{};
@@ -531,6 +536,7 @@ struct Shown
 {
 	int picture, frame, frames;
 	double game, ready, due, shown;
+	double right, down; // that Frame Warp turned it by
 };
 std::vector<Shown> Record(const std::wstring& file)
 {
@@ -541,7 +547,7 @@ std::vector<Shown> Record(const std::wstring& file)
 	while (std::getline(in, line))
 	{
 		Shown s{};
-		if (sscanf_s(line.c_str(), "%d,%d,%d,%lf,%lf,%lf,%lf", &s.picture, &s.frame, &s.frames, &s.game, &s.ready, &s.due, &s.shown) == 7)
+		if (sscanf_s(line.c_str(), "%d,%d,%d,%lf,%lf,%lf,%lf,%lf,%lf", &s.picture, &s.frame, &s.frames, &s.game, &s.ready, &s.due, &s.shown, &s.right, &s.down) == 9)
 			all.push_back(s);
 	}
 	return all;
@@ -654,6 +660,123 @@ void SceneChecks(const std::wstring& motion, const Find& find, const Play& play)
 	std::printf("the bar: %s\n", share(barRight, bar).c_str());
 }
 
+// Frame Warp, against what the hand on the mouse did (look_game.h)
+template <class Until, class Play>
+void LookChecks(HWND window, LookGame11& game, const std::wstring& hostLog, const std::wstring& record, const Until& until, const Play& play)
+{
+	const std::string mark = "a picture has the mouse of ";
+	const bool found = until(90000.0, [&] { return Count(Text(hostLog), mark.c_str()) >= 1u; });
+	const std::string said = Text(hostLog);
+	double age = 0.0, perCount = 0.0;
+	if (const size_t at = said.find(mark); at != std::string::npos)
+		sscanf_s(said.c_str() + at + mark.size(), "%lf ms before in it, a count turns the view by %lf", &age, &perCount);
+	char detail[240];
+	std::snprintf(detail, sizeof(detail), "%.0f ms old and %.6f a count. It is %.0f and %.6f", age, perCount, kLookAge, kLookPerCount);
+	Check("how the view follows the mouse is found out", found && std::fabs(age - kLookAge) < 15.0 && std::fabs(perCount / kLookPerCount - 1.0) < 0.12, detail);
+	if (!found)
+	{
+		CURSORINFO c{ sizeof(c) };
+		GetCursorInfo(&c);
+		std::printf("the cursor: flags %lu, handle %p\n", c.flags, static_cast<void*>(c.hCursor));
+		return;
+	}
+	play(12);
+
+	// The display is read all the while: a row of the wall and one through the panel
+	struct Look
+	{
+		double at;
+		std::vector<DWORD> wall, panel;
+	};
+	std::vector<Look> looks;
+	std::atomic<bool> stop{ false };
+	const int wallRow = static_cast<int>(game.height) * 3 / 10, panelRow = static_cast<int>(kLookPanel[1] + kLookPanel[3]) / 2;
+	std::thread reader([&] {
+		while (!stop)
+		{
+			Look l{ Now(), {}, {} };
+			if (Row(window, wallRow, l.wall) && Row(window, panelRow, l.panel))
+				looks.push_back(std::move(l));
+			Sleep(19);
+		}
+	});
+	const size_t from = Record(record).size();
+	play(60);
+	stop = true;
+	reader.join();
+
+	// By the host's own list
+	std::vector<Shown> all = Record(record);
+	all.erase(all.begin(), all.begin() + static_cast<ptrdiff_t>((std::min)(from, all.size())));
+	const auto yawAt = [&](double ms) { // of the last picture that the game had shown
+		double yaw = 0.0;
+		for (const auto& p : game.shown)
+			if (p.at <= ms + 0.5)
+				yaw = p.yaw;
+		return yaw;
+	};
+	double off = 0.0, left = 0.0, yaw = 0.0, yawBefore = 0.0;
+	int n = 0, picture = 0;
+	for (const Shown& s : all)
+	{
+		if (s.picture != picture)
+		{
+			yawBefore = picture ? yaw : yawAt(s.game);
+			yaw = yawAt(s.game);
+			picture = s.picture;
+		}
+		const double drawn = yawBefore + (yaw - yawBefore) * s.frame / s.frames, want = game.hand->At(s.shown) * kLookPerCount;
+		off += std::fabs(want - drawn);
+		left += std::fabs(want - drawn - s.right);
+		++n;
+	}
+	std::snprintf(detail, sizeof(detail), "%.4f radians off on average instead of %.4f, %d frames", n ? left / n : 0.0, n ? off / n : 0.0, n);
+	Check("frames are turned to where the mouse points", n > 60 && left < off * 0.45, detail);
+
+	// By what is on the display. Only a frame that isn't a blend of two has one direction to be found
+	const auto value = [](DWORD p) { return (static_cast<float>((p >> 16) & 255u) - 16.0f) / 224.0f; };
+	const int w = static_cast<int>(game.width);
+	double seen = 0.0, best = 0.0;
+	int sharp = 0, panels = 0, still = 0;
+	for (const Look& l : looks)
+	{
+		const double want = game.hand->At(l.at) * kLookPerCount;
+		double least = 1e9, at = 0.0;
+		for (double y = want - 0.3; static_cast<int>(l.wall.size()) == w && y < want + 0.3; y += 0.004)
+		{
+			double sum = 0.0;
+			for (int x = w / 4; x < w * 3 / 4; ++x)
+				sum += std::fabs(value(l.wall[static_cast<size_t>(x)]) - LookWall(x, wallRow, game.width, game.height, y));
+			if (sum < least)
+			{
+				least = sum;
+				at = y;
+			}
+		}
+		if (least < 0.06 * w / 2)
+		{
+			++sharp;
+			seen += std::fabs(at - want);
+			best += std::fabs(yawAt(l.at) - want);
+		}
+		if (static_cast<int>(l.panel.size()) != w)
+			continue;
+		double change = 0.0;
+		int count = 0;
+		for (int x = static_cast<int>(kLookPanel[0]) + 6; x < static_cast<int>(kLookPanel[2]) - 6; ++x, ++count)
+			change += std::fabs(value(l.panel[static_cast<size_t>(x)]) - LookPattern((x + 0.5) / 5.0, (panelRow + 0.5) / 5.0));
+		++panels;
+		still += change < 0.1 * count;
+	}
+	std::snprintf(detail, sizeof(detail), "%d of %d looks at a single picture: %.4f radians behind the mouse on average, the game's newest picture is %.4f", sharp,
+		static_cast<int>(looks.size()), sharp ? seen / sharp : 0.0, sharp ? best / sharp : 0.0);
+	if (sharp < 12)
+		NotRun("the display shows where the mouse points", detail);
+	else
+		Check("the display shows where the mouse points", seen < best * 0.6, detail);
+	Check("the interface stands still", panels > 0 && still * 10 > panels * 8, std::to_string(still) + " of " + std::to_string(panels) + " looks");
+}
+
 // What the host needs from one picture to the next, while there is always one waiting
 double HostsTime(const std::vector<Shown>& all)
 {
@@ -678,13 +801,15 @@ int main(int argc, char** argv)
 	const std::string api = argc > 1 ? argv[1] : "d3d11";
 	const double seconds = argc > 2 ? std::atof(argv[2]) : 6.0;
 	const std::wstring folder = Folder(), record = folder + L"record.csv", log = folder + L"XeMFG-Standalone.log", hostLog = folder + L"host.log";
-	for (const auto& f : { record, log, hostLog })
-		DeleteFileW(f.c_str());
+	for (const auto& f : { record, log, hostLog }) // the host of the game before this one may still be at its last lines
+		for (int i = 0; i < 100 && !DeleteFileW(f.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND; ++i)
+			Sleep(100);
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", L"1");
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", record.c_str());
-	const bool scene = api == "d3d11scene" || api == "d3d12scene";
+	const bool scene = api == "d3d11scene" || api == "d3d12scene", looking = api == "d3d11look";
 	const UINT startWidth = scene ? 800u : 320u, startHeight = scene ? 450u : 200u;
 	WritePrivateProfileStringW(L"Standalone", L"SceneData", scene ? L"1" : L"0", (folder + L"XeMFG-Standalone.ini").c_str());
+	WritePrivateProfileStringW(L"Standalone", L"FrameWarp", looking ? L"1" : L"0", (folder + L"XeMFG-Standalone.ini").c_str());
 	const std::wstring motion = folder + L"motion.csv";
 	DeleteFileW(motion.c_str());
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_MOTION", scene ? motion.c_str() : nullptr);
@@ -714,6 +839,7 @@ int main(int argc, char** argv)
 	std::unique_ptr<Game> game;
 	DebugMessages* twelve = nullptr;
 	Game9* nine = nullptr;
+	LookGame11* look = nullptr;
 	if (api == "d3d12")
 	{
 		auto g = std::make_unique<Game12>();
@@ -730,6 +856,12 @@ int main(int argc, char** argv)
 		game = std::make_unique<Game11>();
 	else if (api == "d3d11scene")
 		game = std::make_unique<SceneGame11>();
+	else if (looking)
+	{
+		auto g = std::make_unique<LookGame11>();
+		look = g.get();
+		game = std::move(g);
+	}
 	else if (api == "d3d10")
 		game = std::make_unique<Game10>();
 	else if (api == "d3d9" || api == "d3d9ex")
@@ -753,7 +885,7 @@ int main(int argc, char** argv)
 
 	// How fast the host is on WARP depends on the machine. So the game first goes on until frames come, then as slow as the host needs it
 	int n = 0, x = 0;
-	double period = 33.0;
+	double period = scene ? 250.0 : 33.0; // both of a scene's sides are at work on the same processor
 	const auto frame = [&](Seen* seen) {
 		MSG m{};
 		while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE))
@@ -848,6 +980,23 @@ int main(int argc, char** argv)
 	const bool fast = period < 225.0;
 	const std::string slow = "a picture takes the host " + std::to_string(static_cast<int>(median)) + " ms here";
 	std::printf("%s, so the game shows one every %.0f ms\n", slow.c_str(), period);
+	if (look)
+	{
+		// The game has the mouse for itself, as they do: the cursor can't leave the window and isn't seen
+		RECT area{};
+		GetWindowRect(window, &area);
+		SetForegroundWindow(window);
+		ClipCursor(&area);
+		SetCursorPos((area.left + area.right) / 2, (area.top + area.bottom) / 2);
+		while (ShowCursor(FALSE) >= 0) {}
+		SetCursor(nullptr);
+		// As quick as it can be for a frame to be turned all the way
+		look->hand = std::make_unique<Hand>((std::min)(1.0, 0.1 / (1.8 * (kLookAge + median + period) / 1000.0)));
+		LookChecks(window, *look, hostLog, record, until, [&](int pictures) { return play(pictures, nullptr); });
+		ClipCursor(nullptr);
+		look = nullptr;
+		return finish();
+	}
 
 	const auto sees = [&](const char* name, const Seen& s) {
 		if (!fast)

@@ -47,15 +47,16 @@ void Ps(float4 at : SV_Position, out float4 color : SV_Target0, out float2 veloc
 float4 PanelPs(float4 at : SV_Position) : SV_Target0 { return float4(Color(at.xy), 1.0); }
 )";
 
-inline ComPtr<ID3DBlob> SceneCode(const char* entry, const char* profile)
+inline ComPtr<ID3DBlob> ShaderCode(const char* source, size_t bytes, const char* entry, const char* profile)
 {
 	using Compile = HRESULT(WINAPI*)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*, LPCSTR, LPCSTR, UINT, UINT, ID3DBlob**, ID3DBlob**);
 	static const auto compile = reinterpret_cast<Compile>(GetProcAddress(LoadLibraryW(L"d3dcompiler_47.dll"), "D3DCompile"));
 	ComPtr<ID3DBlob> code, errors;
-	if (!compile || FAILED(compile(kSceneShader, sizeof(kSceneShader) - 1u, nullptr, nullptr, nullptr, entry, profile, 0, 0, &code, &errors)))
-		std::printf("the scene's shader: %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "no compiler");
+	if (!compile || FAILED(compile(source, bytes, nullptr, nullptr, nullptr, entry, profile, 0, 0, &code, &errors)))
+		std::printf("the game's shader: %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "no compiler");
 	return code;
 }
+inline ComPtr<ID3DBlob> SceneCode(const char* entry, const char* profile) { return ShaderCode(kSceneShader, sizeof(kSceneShader) - 1u, entry, profile); }
 
 // What there is to draw: the wall in 20 pieces, as a game has many draws, and the bar
 inline std::vector<SceneConstants> SceneDraws(UINT w, UINT h, int pan, int x, int moved)

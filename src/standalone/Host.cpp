@@ -9,11 +9,13 @@
 
 #include "Host.h"
 
+#include "Dx12.h"
 #include "Generator.h"
 #include "HostSettings.h"
 #include "Menu.h"
 #include "PacerPolicy.h"
 #include "PluginBridge.h"
+#include "Warp.h"
 #include "../../third_party/optical_f5low/OpticalFlow_Dx12.h"
 
 #include <d3d12.h>
@@ -33,6 +35,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #include "XemfgTake.h"
@@ -129,6 +132,8 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.sharpness = number(L"Sharpness", s.sharpness);
 	s.vsync = number(L"VSync", s.vsync) != 0;
 	s.sceneData = number(L"SceneData", s.sceneData) != 0;
+	s.warp = number(L"FrameWarp", s.warp) != 0;
+	s.warpStrength = number(L"WarpStrength", s.warpStrength);
 	s.toggleKey = static_cast<uint32_t>((std::max)(number(L"ToggleKey", static_cast<int>(s.toggleKey)), 0));
 	s.menuKey = static_cast<uint32_t>((std::max)(number(L"MenuKey", static_cast<int>(s.menuKey)), 0));
 	return Clamped(s);
@@ -146,7 +151,7 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 	};
 	return number(L"Multiplier", off ? 1 : static_cast<int>(s.multiplier)) && number(L"LimitToDisplay", s.limitToDisplay) &&
 		number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) &&
-		number(L"SceneData", s.sceneData);
+		number(L"SceneData", s.sceneData) && number(L"FrameWarp", s.warp) && number(L"WarpStrength", s.warpStrength);
 }
 
 double RefreshRate(HWND window) noexcept
@@ -198,17 +203,6 @@ private:
 	HANDLE timer = nullptr;
 	bool coarse = false;
 };
-
-D3D12_RESOURCE_BARRIER Transition(ID3D12Resource* r, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to) noexcept
-{
-	D3D12_RESOURCE_BARRIER b{};
-	b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-	b.Transition.pResource = r;
-	b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-	b.Transition.StateBefore = from;
-	b.Transition.StateAfter = to;
-	return b;
-}
 
 class Host
 {
@@ -273,7 +267,7 @@ private:
 		uint64_t done[kMaxMultiplier]{}; // of the work fence, for each frame in the order they're shown
 		uint32_t frames = 0u;            // the picture is the last of them
 		uint32_t timed = 0u;             // the multiplier it was made with, once the graphics card's time for it can be read. 0: not timed
-		int64_t at = 0;
+		int64_t at = 0, before = 0; // when the game showed the picture and the one that its motion goes to. before is 0 when there is none
 		uint64_t number = 0u;
 		bool busy = false; // waiting to be shown, or being shown
 	};
@@ -471,23 +465,7 @@ private:
 
 	bool RootSignature(ComPtr<ID3D12RootSignature>& out, uint32_t constants, uint32_t srvs, uint32_t uavs) noexcept
 	{
-		D3D12_DESCRIPTOR_RANGE ranges[2]{};
-		ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, srvs, 0, 0, 0 };
-		ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, uavs, 0, 0, srvs };
-		D3D12_ROOT_PARAMETER params[2]{};
-		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-		params[0].Constants = { 0, 0, constants };
-		params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		params[1].DescriptorTable = { uavs != 0u ? 2u : 1u, ranges };
-		D3D12_STATIC_SAMPLER_DESC sampler{};
-		sampler.Filter = D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
-		sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-		sampler.MaxLOD = D3D12_FLOAT32_MAX;
-		D3D12_ROOT_SIGNATURE_DESC desc{ 2, params, 1, &sampler, D3D12_ROOT_SIGNATURE_FLAG_NONE };
-		ComPtr<ID3DBlob> blob, error;
-		HRESULT hr = D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error);
-		if (SUCCEEDED(hr))
-			hr = device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&out));
+		const HRESULT hr = MakeRootSignature(device.Get(), constants, srvs, uavs, out);
 		return SUCCEEDED(hr) || Fail(Reason::NoDevice, hr, "a root signature");
 	}
 
@@ -566,21 +544,7 @@ private:
 			return true;
 		HRESULT hr = S_OK;
 		const auto draw = [&](const void* code, size_t bytes, ComPtr<ID3D12PipelineState>& out) {
-			D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
-			d.pRootSignature = drawRoot.Get();
-			d.VS = { g_XemfgShowVs, sizeof(g_XemfgShowVs) };
-			d.PS = { code, bytes };
-			d.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-			d.SampleMask = UINT_MAX;
-			d.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-			d.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-			d.RasterizerState.DepthClipEnable = TRUE;
-			d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-			d.NumRenderTargets = 1;
-			d.RTVFormats[0] = format;
-			d.SampleDesc.Count = 1;
-			out.Reset();
-			return SUCCEEDED(hr = device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&out)));
+			return SUCCEEDED(hr = MakeDrawPipeline(device.Get(), drawRoot.Get(), { g_XemfgShowVs, sizeof(g_XemfgShowVs) }, { code, bytes }, format, out));
 		};
 		if (!draw(g_XemfgShowPs, sizeof(g_XemfgShowPs), copyPso) || !draw(g_XemfgShowEasuPs, sizeof(g_XemfgShowEasuPs), easuPso) ||
 			!draw(g_XemfgShowRcasPs, sizeof(g_XemfgShowRcasPs), rcasPso) || !draw(g_XemfgShowMakoPs, sizeof(g_XemfgShowMakoPs), makoPso))
@@ -594,21 +558,11 @@ private:
 	ComPtr<ID3D12Resource> Texture(uint32_t w, uint32_t h, DXGI_FORMAT f, D3D12_RESOURCE_FLAGS flags, D3D12_HEAP_FLAGS heapFlags,
 		D3D12_RESOURCE_STATES state, HRESULT& hr, uint64_t* bytes = nullptr) noexcept
 	{
-		D3D12_HEAP_PROPERTIES heap{};
-		heap.Type = D3D12_HEAP_TYPE_DEFAULT;
-		D3D12_RESOURCE_DESC d{};
-		d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-		d.Width = w;
-		d.Height = h;
-		d.DepthOrArraySize = 1;
-		d.MipLevels = 1;
-		d.Format = f;
-		d.SampleDesc.Count = 1;
-		d.Flags = flags;
+		const D3D12_RESOURCE_DESC d = TextureDesc(w, h, f, flags);
 		if (bytes)
 			*bytes = device->GetResourceAllocationInfo(0, 1, &d).SizeInBytes;
 		ComPtr<ID3D12Resource> r;
-		hr = device->CreateCommittedResource(&heap, heapFlags, &d, state, nullptr, IID_PPV_ARGS(&r));
+		hr = MakeResource(device.Get(), d, D3D12_HEAP_TYPE_DEFAULT, heapFlags, state, r);
 		return r;
 	}
 
@@ -696,6 +650,7 @@ private:
 			return false;
 
 		generator->Destroy();
+		warp.Reset();
 		Group& g = groups[0];
 		g.allocators[0]->Reset();
 		workList->Reset(g.allocators[0].Get(), nullptr);
@@ -997,6 +952,7 @@ private:
 			return;
 		g.frames = frames;
 		g.at = at;
+		g.before = first ? 0 : lastAt;
 		g.number = number;
 		restart = false;
 		++pictures;
@@ -1046,6 +1002,19 @@ private:
 			for (auto& t : s)
 				std::swap(t.Transition.StateBefore, t.Transition.StateAfter);
 			workList->ResourceBarrier(2, s);
+		}
+
+		const auto index = static_cast<uint32_t>(&g - groups.data());
+		warp.Forget(index);
+		if (Settings().warp && valid && !first && !warpFailed)
+		{
+			if (warp.Prepare(device.Get(), start.ini, start.game != nullptr, width, height, motionWidth, motionHeight, workFormat))
+				warp.Keep(workList.Get(), index, motion.Get(), sceneHere ? scene.verticalFov : 0.0f);
+			else
+			{
+				warpFailed = true;
+				Say("warn", "host: Frame Warp is off, what it needs couldn't be made: 0x%08x", static_cast<unsigned>(warp.Failed()));
+			}
 		}
 
 		GeneratorInputs in{};
@@ -1285,6 +1254,7 @@ private:
 			if (Wait(workFence.Get(), g->done[0], frameEvent, kGpuTimeoutMs))
 			{
 				const int64_t ready = Now();
+				warp.Next(static_cast<uint32_t>(g - groups.data()), g->before, g->at);
 				if (g->frames == 1u)
 					pacer.Reset();
 				const GroupPlan plan = pacer.Plan(g->at, ready, g->frames);
@@ -1295,7 +1265,7 @@ private:
 						break;
 					clock.Until(due);
 					ID3D12Resource* frame = i + 1u == g->frames ? g->picture.Get() : g->made[i].Get();
-					if (!Draw(frame))
+					if (!Draw(frame, static_cast<double>(i + 1u) / g->frames))
 						break;
 					Record(*g, i, due, ready);
 					shownAny = true;
@@ -1348,17 +1318,18 @@ private:
 			wchar_t path[MAX_PATH]{};
 			const DWORD n = GetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", path, MAX_PATH);
 			if (n > 0u && n < MAX_PATH && (record = _wfsopen(path, L"w", _SH_DENYWR)) != nullptr) // it's read while it is written
-				std::fprintf(record, "picture,frame,frames,game_ms,ready_ms,due_ms,shown_ms\n");
+				std::fprintf(record, "picture,frame,frames,game_ms,ready_ms,due_ms,shown_ms,turned_right,turned_down\n");
 		}
 		if (record)
 		{
-			std::fprintf(record, "%llu,%u,%u,%.4f,%.4f,%.4f,%.4f\n", static_cast<unsigned long long>(g.number), index + 1u, g.frames,
-				static_cast<double>(g.at) * toMs, static_cast<double>(ready) * toMs, static_cast<double>(due) * toMs, static_cast<double>(now) * toMs);
+			std::fprintf(record, "%llu,%u,%u,%.4f,%.4f,%.4f,%.4f,%.6f,%.6f\n", static_cast<unsigned long long>(g.number), index + 1u, g.frames,
+				static_cast<double>(g.at) * toMs, static_cast<double>(ready) * toMs, static_cast<double>(due) * toMs, static_cast<double>(now) * toMs, warp.Last().right, warp.Last().down);
 			std::fflush(record);
 		}
 	}
 
-	bool Draw(ID3D12Resource* frame) noexcept
+	// share: of the way from the picture before to the newer one, where the frame is
+	bool Draw(ID3D12Resource* frame, double share) noexcept
 	{
 		const HostSettings now = Settings();
 		// The window may have another size by now
@@ -1377,6 +1348,10 @@ private:
 
 		const UINT index = surface->GetCurrentBackBufferIndex();
 		ID3D12Resource* back = backBuffers[index].Get();
+		static_assert(std::extent_v<decltype(showAllocators)> == Warp::kSlots && kGroups == Warp::kGroups);
+		frame = warp.Draw(showList.Get(), turn, frame, share, Window(), now.warp && on && !menuOpen, now.warpStrength);
+		if (const char* news = warp.News())
+			Say("info", "host: %s", news);
 		if (!scaled)
 		{
 			D3D12_RESOURCE_BARRIER b[2] = { Transition(back, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST),
@@ -1434,7 +1409,7 @@ private:
 		HostSettings s = Settings();
 		bool generated = on;
 		const bool before = generated;
-		menu.Draw(device.Get(), showQueue.Get(), showList.Get(), rtv, workFormat, surfaceWidth, surfaceHeight, colors, block, s, generated);
+		menu.Draw(device.Get(), showQueue.Get(), showList.Get(), rtv, workFormat, surfaceWidth, surfaceHeight, colors, block, s, generated, warp.State());
 		if (generated != before)
 			on = generated;
 		{
@@ -1503,6 +1478,7 @@ private:
 		const bool idle = WaitWork(workDone, kGpuTimeoutMs) && Idle();
 		if (generator)
 			generator->Destroy();
+		warp.Stop();
 		menu.Stop();
 		if (record)
 			std::fclose(record);
@@ -1574,6 +1550,8 @@ private:
 	std::atomic<bool> quitShowing{ false };
 	std::thread showing;
 
+	Warp warp;
+	bool warpFailed = false;
 	Hitch hitch;
 	AutoMultiplier automatic;
 	std::atomic<uint32_t> hitches{ 0u };

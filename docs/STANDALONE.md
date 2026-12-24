@@ -30,7 +30,7 @@ Everything goes next to the game's `.exe` (in Unreal games that is the one in `B
 
 1. The ASI loader, under a name that the game loads (`dinput8.dll`, `version.dll`, `winmm.dll` ...).
 2. From this package's `standalone` folder: `XeMFG-Standalone.ini`, and
-   - 64-bit game: `XeMFG-Standalone64.asi`
+   - 64-bit game: `XeMFG-Standalone64.asi`, and `XeMFG-Host.exe` for Frame Warp
    - 32-bit game: `XeMFG-Standalone32.asi` and `XeMFG-Host.exe`
 3. This package's folder `custom` with what is in it.
 4. `libxess_fg.dll`.
@@ -51,6 +51,12 @@ itself off.
   what it draws. Where it finds them they replace the motion estimated from the picture; where it only finds the depth, the estimate gets better.
   The menu says what it found. It is off because it hooks the game's drawing: if a game doesn't get to its first picture with it, the next
   start goes without it.
+- `FrameWarp=1` (in the menu: **Turn the frames with the mouse**) turns every frame, the game's own and the generated ones, to where the mouse
+  points right before it is shown. Looking around has next to none of the game's and of frame generation's delay then. Only turning gets
+  quicker, not walking or shooting. It needs a few seconds of looking around in the game to find out how the view follows the mouse, and the
+  menu says when it knows. What stands still on the screen (the interface, a weapon, the inside of a car) stays in place once it has been
+  seen standing still while the view turned. In a quick turn the edges of the picture are stretched. It pauses while there is a cursor. It
+  isn't for gamepads, and it is off until you turn it on.
 - Turn off other overlays for the first try (RTSS, Steam, Discord, ReShade), and add them back one at a time.
 
 If the game doesn't get to its first picture, the next start goes without the standalone. `Enabled=0` in the ini turns it off for good; removing
@@ -69,6 +75,6 @@ of every frame.
 ## Known limits
 
 - The interface is part of the picture, so it is interpolated with it.
-- No depth and no motion vectors from the game yet: thin and fast things are where artefacts show.
-- It adds latency: about half a frame of the game and the time to make the frames.
+- Without the game's own depth and motion vectors (`SceneData`), thin and fast things are where artefacts show.
+- It adds latency: about half a frame of the game and the time to make the frames. Frame Warp hides it for looking around with the mouse.
 - Direct3D 12: the `.asi` has to be loaded before the game makes its swap chain. Vulkan: before it makes its device.

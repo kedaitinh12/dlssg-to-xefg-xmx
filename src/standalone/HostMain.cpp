@@ -2,8 +2,11 @@
 //
 // XeMFG-Host.exe: the standalone host for 32-bit games. The front starts it with the handles it inherits:
 //   XeMFG-Host.exe <block> <wake> <game> <ini> <the mod's dll>
+// For the host in a 64-bit game it only listens to the mouse (Mouse.h):
+//   XeMFG-Host.exe --mouse <ring> <game> <quit>
 
 #include "Host.h"
+#include "Mouse.h"
 
 #include <Windows.h>
 #include <shellapi.h>
@@ -15,9 +18,18 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 	using namespace xemfg_standalone;
 	int count = 0;
 	wchar_t** args = CommandLineToArgvW(GetCommandLineW(), &count);
+	const auto handle = [&](int i) { return ULongToHandle(static_cast<unsigned long>(std::wcstoul(args[i], nullptr, 10))); };
+	if (args && count == 5 && std::wcscmp(args[1], L"--mouse") == 0)
+	{
+		auto* ring = static_cast<MouseRing*>(MapViewOfFile(handle(2), FILE_MAP_ALL_ACCESS, 0, 0, sizeof(MouseRing)));
+		if (!ring)
+			return 3;
+		const HANDLE quit[2] = { handle(3), handle(4) };
+		ListenToMouse(*ring, quit, 2u);
+		return 0;
+	}
 	if (!args || count < 6)
 		return 2;
-	const auto handle = [&](int i) { return ULongToHandle(static_cast<unsigned long>(std::wcstoul(args[i], nullptr, 10))); };
 	const HANDLE mapping = handle(1), wake = handle(2), game = handle(3);
 	auto* block = static_cast<Block*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Block)));
 	if (!block || block->magic != kMagic || block->version != kVersion || block->bytes != sizeof(Block))

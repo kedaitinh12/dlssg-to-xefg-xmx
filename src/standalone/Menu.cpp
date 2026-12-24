@@ -217,7 +217,7 @@ void Menu::Feed(const Block& block, uint32_t width, uint32_t height) noexcept
 }
 
 // The standalone's own settings
-void Menu::Own(const Block& block, HostSettings& s, bool& on) noexcept
+void Menu::Own(const Block& block, HostSettings& s, bool& on, const char* warp) noexcept
 {
 	const float game = block.gameMs.load(std::memory_order_relaxed), shown = block.shownMs.load(std::memory_order_relaxed);
 	ImGui::Text("Game %.0f FPS, shown %.0f FPS", game > 0.0f ? 1000.0f / game : 0.0f, shown > 0.0f ? 1000.0f / shown : 0.0f);
@@ -256,6 +256,19 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on) noexcept
 		ImGui::TextDisabled("%s", text);
 	}
 
+	ImGui::SeparatorText("Frame Warp");
+	ImGui::Checkbox("Turn the frames with the mouse", &s.warp);
+	Tip("Every frame, the game's own and the generated ones, is turned to where the mouse points right before it is shown. Looking around then has\n"
+		"next to none of the delay of the game and of frame generation. Only turning: walking, aiming assistance and hits stay the game's.\n\n"
+		"It finds out by itself how the view follows the mouse, in a few seconds of looking around. The interface and the weapon stay in place, the\n"
+		"edges of the picture are stretched a little in a quick turn. Not for a gamepad.");
+	ImGui::BeginDisabled(!s.warp);
+	ImGui::SliderInt("Strength", &s.warpStrength, 10, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
+	Tip("Less leaves more of the delay and has less to stretch at the edges.");
+	ImGui::EndDisabled();
+	if (s.warp && warp && *warp)
+		ImGui::TextDisabled("%s", warp);
+
 	ImGui::SeparatorText("Picture");
 	ImGui::Checkbox("Upscale", &s.upscale);
 	Tip("When the game draws fewer pixels than its window has: pick a lower resolution in the game, this fills the window.");
@@ -269,7 +282,7 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on) noexcept
 }
 
 bool Menu::Draw(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12GraphicsCommandList* list, D3D12_CPU_DESCRIPTOR_HANDLE target, DXGI_FORMAT format,
-	uint32_t width, uint32_t height, MenuColors colors, const Block& block, HostSettings& settings, bool& on) noexcept
+	uint32_t width, uint32_t height, MenuColors colors, const Block& block, HostSettings& settings, bool& on, const char* warp) noexcept
 {
 	if (failed)
 		return false;
@@ -303,7 +316,7 @@ bool Menu::Draw(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12GraphicsC
 		{
 			if (ImGui::BeginTabItem("Standalone"))
 			{
-				Own(block, settings, on);
+				Own(block, settings, on, warp);
 				ImGui::EndTabItem();
 			}
 			DrawPluginTabs();

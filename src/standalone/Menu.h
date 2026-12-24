@@ -30,13 +30,13 @@ public:
 	~Menu() { Stop(); }
 	// On the thread that shows the frames, all of it
 	bool Draw(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12GraphicsCommandList* list, D3D12_CPU_DESCRIPTOR_HANDLE target, DXGI_FORMAT format,
-		uint32_t width, uint32_t height, MenuColors colors, const Block& block, HostSettings& settings, bool& on) noexcept;
+		uint32_t width, uint32_t height, MenuColors colors, const Block& block, HostSettings& settings, bool& on, const char* warp) noexcept;
 	void Stop() noexcept; // the GPU is done with it
 
 private:
 	bool Start(ID3D12Device* device, ID3D12CommandQueue* queue, DXGI_FORMAT format) noexcept;
 	void Feed(const Block& block, uint32_t width, uint32_t height) noexcept;
-	void Own(const Block& block, HostSettings& settings, bool& on) noexcept;
+	void Own(const Block& block, HostSettings& settings, bool& on, const char* warp) noexcept;
 
 	ImGuiContext* context = nullptr;
 	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap;

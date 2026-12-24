@@ -1,0 +1,436 @@
+#pragma once
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Frame Warp: every frame, the game's own and the generated ones, is turned just before it is shown to where the mouse points by then. This
+// is the arithmetic of it, without Windows or Direct3D (tests/standalone/warp_test.cpp).
+//
+// Nothing of a game is known beforehand. What is seen is when it showed its pictures, how the view turned from one to the next (from the
+// motion between them) and what the mouse did. From that come two things: how far a count of the mouse turns the view, and how old the
+// mouse is that a picture shows, which is all of the game's own delay. A frame then lacks what the mouse moved since that moment, and that
+// is what it is turned by.
+//
+// Angles are in radians, to the right and down, which is where a mouse's counts go too. How counts are measured against turns follows
+// chasmlol's reflex2-framewarp-reshade (MIT) by way of WarpProbePolicy.h. Taking the delay from the same data in time instead of whole frames,
+// and all else here, is this mod's own.
+
+#include "../WarpProbePolicy.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+
+namespace xemfg_warp
+{
+
+struct Counts
+{
+	double x = 0.0, y = 0.0;
+};
+inline Counts operator-(Counts a, Counts b) noexcept { return { a.x - b.x, a.y - b.y }; }
+inline Counts operator+(Counts a, Counts b) noexcept { return { a.x + b.x, a.y + b.y }; }
+inline Counts operator*(Counts a, double s) noexcept { return { a.x * s, a.y * s }; }
+
+// Where the mouse was, as the sum of its counts, for the last second or so. Windows 11 hands them to a program in the background in steps
+// of some 8 ms, so between two steps it is taken to have moved evenly
+class MouseTrack
+{
+public:
+	explicit MouseTrack(int64_t ticksPerSecond) noexcept : step(ticksPerSecond / 80), second(ticksPerSecond) {}
+
+	void Add(int64_t at, double dx, double dy) noexcept
+	{
+		if (count != 0u && at < Last().at)
+			at = Last().at;
+		if (count != 0u && at - Last().at <= step)
+			apart += (static_cast<double>(at - Last().at) - apart) * 0.05;
+		const Counts sum = count != 0u ? Last().sum + Counts{ dx, dy } : Counts{ dx, dy };
+		if (count == 0u)
+			events[count++ % kKept] = { at - step, {} };
+		events[count++ % kKept] = { at, sum };
+	}
+
+	Counts At(int64_t at) const noexcept
+	{
+		if (count == 0u)
+			return {};
+		const size_t kept = (std::min)(count, kKept);
+		size_t low = count - kept, high = count; // the first event after `at` is in [low, high]
+		while (low < high)
+		{
+			const size_t middle = (low + high) / 2u;
+			if (events[middle % kKept].at <= at)
+				low = middle + 1u;
+			else
+				high = middle;
+		}
+		if (low == count)
+			return Last().sum;
+		const Event& after = events[low % kKept];
+		if (low == count - kept)
+			return after.sum;
+		const Event& before = events[(low - 1u) % kKept];
+		const int64_t from = (std::max)(before.at, after.at - step);
+		if (at <= from)
+			return before.sum;
+		return before.sum + (after.sum - before.sum) * (static_cast<double>(at - from) / static_cast<double>(after.at - from));
+	}
+
+	bool Empty() const noexcept { return count == 0u; }
+
+	// Where the mouse is by now. The last counts that came are up to a step old, and going by them would be a step forward and none in turn. So
+	// it is read where everything has come, a little more than a step ago, and moved on from there by a part of what it did in the step before
+	Counts Now(int64_t now) const noexcept
+	{
+		const auto behind = static_cast<int64_t>(apart * 1.2 + static_cast<double>(second) * 0.0005);
+		const Counts known = At(now - behind), before = At(now - 2 * behind);
+		return known + (known - before) * kAhead;
+	}
+
+private:
+	static constexpr size_t kKept = 2048u;
+	static constexpr double kAhead = 0.5; // more of it is quicker, and overshoots where the hand stops
+	struct Event
+	{
+		int64_t at;
+		Counts sum;
+	};
+	const Event& Last() const noexcept { return events[(count - 1u) % kKept]; }
+	std::array<Event, kKept> events{};
+	size_t count = 0u;
+	int64_t step, second;
+	double apart = 0.0; // two steps, while it moves
+};
+
+// ---- How the view turned from one picture to the next --------------------------------------------------------------------------------------
+
+struct Turn
+{
+	double right = 0.0, down = 0.0;
+	bool known = false;
+};
+
+// Where the place p of a picture, from its middle, is for a view that is turned by t. focal: the distance of the picture's plane, in the
+// same unit. This is what a frame is turned with as well (WarpPs in shaders/Warp.hlsl)
+struct Place
+{
+	double x, y;
+};
+inline Place Turned(Place p, double right, double down, double focal) noexcept
+{
+	const double cr = std::cos(right), sr = std::sin(right), cd = std::cos(down), sd = std::sin(down);
+	const double z = cd * focal - sd * p.y, y = sd * focal + cd * p.y; // down first, about the axis across
+	const double x = cr * p.x + sr * z, ahead = cr * z - sr * p.x;     // then right, about the upright one
+	return ahead > focal * 0.05 ? Place{ x * focal / ahead, y * focal / ahead } : p;
+}
+
+// The motion at a place of the picture: both from its middle, in pixels. The motion is to where it was in the picture before
+struct MotionSample
+{
+	float x, y, vx, vy;
+};
+
+// Most of a picture turns with the view, some of it stands still on the screen (the interface, a weapon, the car around the driver, the hero
+// seen from behind) and some goes its own way. So it is what the largest part that moves agrees on
+template <size_t N>
+Turn TurnOf(const std::array<MotionSample, N>& samples, size_t count, double focal) noexcept
+{
+	count = (std::min)(count, N);
+	size_t n = 0u, resting = 0u;
+	std::array<uint16_t, N> moving{};
+	static_assert(N < 65536u);
+	for (size_t i = 0u; i < count; ++i)
+	{
+		const MotionSample& s = samples[i];
+		if (!std::isfinite(s.vx) || !std::isfinite(s.vy))
+			continue;
+		if (std::fabs(s.vx) + std::fabs(s.vy) < 0.5f)
+			++resting;
+		else
+			moving[n++] = static_cast<uint16_t>(i);
+	}
+	if (n + resting < 24u)
+		return {};
+	const auto off = [&](const MotionSample& s, double right, double down) {
+		const Place at = Turned({ s.x, s.y }, right, down, focal);
+		return Place{ s.x + static_cast<double>(s.vx) - at.x, s.y + static_cast<double>(s.vy) - at.y };
+	};
+	const auto agrees = [&](const MotionSample& s, double right, double down, double within) {
+		const Place d = off(s, right, down);
+		return d.x * d.x + d.y * d.y <= within * within;
+	};
+	const auto within = [&](double right, double down) { return (std::max)(1.0, 0.06 * focal * std::hypot(right, down)); };
+
+	// What one place says, tried on the others
+	double right = 0.0, down = 0.0;
+	size_t most = 0u;
+	const size_t step = (std::max)(n / 48u, size_t{ 1u }), check = (std::max)(n / 192u, size_t{ 1u });
+	for (size_t c = 0u; c < n; c += step)
+	{
+		const MotionSample& s = samples[moving[c]];
+		const double r = std::atan2(static_cast<double>(s.x) + s.vx, focal) - std::atan2(static_cast<double>(s.x), focal);
+		const double d = std::atan2(static_cast<double>(s.y) + s.vy, focal) - std::atan2(static_cast<double>(s.y), focal);
+		size_t agree = 0u;
+		for (size_t i = 0u; i < n; i += check)
+			agree += agrees(samples[moving[i]], r, d, within(r, d) * 1.5);
+		if (agree > most)
+		{
+			most = agree;
+			right = r;
+			down = d;
+		}
+	}
+	// Then all that agree together, twice
+	size_t agree = 0u;
+	for (int round = 0; most != 0u && round < 3; ++round)
+	{
+		double xx = 0.0, xy = 0.0, yy = 0.0, x = 0.0, y = 0.0;
+		const double near = within(right, down) * (round == 0 ? 1.5 : 1.0);
+		agree = 0u;
+		for (size_t i = 0u; i < n; ++i)
+		{
+			const MotionSample& s = samples[moving[i]];
+			if (!agrees(s, right, down, near))
+				continue;
+			++agree;
+			const Place d = off(s, right, down);
+			const double ax = focal + s.x * static_cast<double>(s.x) / focal, both = s.x * static_cast<double>(s.y) / focal,
+				ay = focal + s.y * static_cast<double>(s.y) / focal;
+			xx += ax * ax + both * both;
+			xy += ax * both + both * ay;
+			yy += both * both + ay * ay;
+			x += ax * d.x + both * d.y;
+			y += both * d.x + ay * d.y;
+		}
+		const double det = xx * yy - xy * xy;
+		if (agree < 8u || !(det > 0.0))
+			break;
+		right += (x * yy - y * xy) / det;
+		down += (y * xx - x * xy) / det;
+	}
+	if (agree >= 8u && agree * 10u >= (n + resting) * 3u)
+		return { right, down, true };
+	return { 0.0, 0.0, resting * 2u > n + resting }; // nothing agrees: known only if that is because everything stands still
+}
+
+inline double Focal(double height, double verticalFov) noexcept
+{
+	return height * 0.5 / std::tan(std::clamp(verticalFov, 0.2, 2.6) * 0.5);
+}
+
+// ---- What the mouse does to the view -------------------------------------------------------------------------------------------------------
+
+class MouseLook
+{
+public:
+	explicit MouseLook(int64_t ticksPerSecond) noexcept : second(static_cast<double>(ticksPerSecond)) {}
+
+	// The game showed a picture at `at` and the one before it at `before`, and the view turned by `turn` between them
+	void Observe(const MouseTrack& mouse, int64_t before, int64_t at, const Turn& turn) noexcept
+	{
+		hadBefore = hadNow;
+		hadNow = mouse.At(at - Ticks(age));
+		offBefore = offNow;
+		if (!turn.known || at <= before || static_cast<double>(at - before) > second * 0.25 || std::hypot(turn.right, turn.down) > kCut)
+		{
+			Break();
+			return;
+		}
+		if (count == 0u || seen[(count - 1u) % kSeen].at != before)
+		{
+			spanFrom = 0;
+			hadBefore = mouse.At(before - Ticks(age));
+			offBefore = {};
+		}
+		seen[count % kSeen] = { before, at, turn.right, turn.down };
+		++count;
+		if (count % (ageKnown ? 12u : 4u) == 0u)
+			FitAge(mouse);
+		Follow(static_cast<double>(at - before) / second, turn);
+
+		// Turns against counts, over spans that are long against the steps that the counts come in
+		if (spanFrom == 0)
+		{
+			spanFrom = before;
+			spanRight = spanDown = 0.0;
+		}
+		spanRight += turn.right;
+		spanDown += turn.down;
+		if (!ageKnown || static_cast<double>(at - spanFrom) < second * kSpan)
+			return;
+		const Counts moved = mouse.At(at - Ticks(age)) - mouse.At(spanFrom - Ticks(age));
+		const auto ms = static_cast<uint64_t>(static_cast<double>(at) * 1000.0 / second);
+		// Counts next to the span's ends say whether the view can still be following the mouse
+		const Counts around = mouse.At(at) - mouse.At(spanFrom - Ticks(2.0 * age + 0.05));
+		const bool quiet = std::fabs(around.x) + std::fabs(around.y) < 1.0;
+		right.Measure(std::fabs(moved.x) < 0.5 ? 0.0 : moved.x, spanRight, quiet, ms);
+		down.Measure(std::fabs(moved.y) < 0.5 ? 0.0 : moved.y, spanDown, quiet, ms);
+		spanFrom = at;
+		spanRight = spanDown = 0.0;
+	}
+
+	// The game's next picture doesn't follow from its last: a cut, a pause
+	void Break() noexcept
+	{
+		count = 0u;
+		spanFrom = 0;
+	}
+
+	double AgeSeconds() const noexcept { return ageKnown ? age : 0.0; }
+	bool Ready() const noexcept { return ageKnown && right.IsTrusted(); }
+	double PerCount() const noexcept { return right.PerUnit(); }
+	int Trust() const noexcept { return right.Trust(); }
+
+	// What a frame between the last two pictures has to turn by for the mouse to be where it is now. share: 1 is the newer picture
+	Turn Missing(double share, Counts now) const noexcept
+	{
+		if (!ageKnown)
+			return {};
+		const Counts moved = now - (hadBefore + (hadNow - hadBefore) * share);
+		const Counts off = offBefore + (offNow - offBefore) * share;
+		return { moved.x * right.WeightedScale() - off.x, moved.y * down.WeightedScale() - off.y, true };
+	}
+
+private:
+	static constexpr size_t kSeen = 48u;
+	static constexpr double kCut = 0.6;         // radians in one picture: a cut, a map
+	static constexpr double kSpan = 0.04;       // seconds
+	static constexpr double kAgeStep = 0.002, kAgeMost = 0.16;
+	static constexpr double kExplained = 0.8;   // of what the view turned, by the mouse
+	static constexpr double kUneven = 0.006;    // seconds that the mouse in a picture may be older or younger than usual
+
+	struct Seen
+	{
+		int64_t before, at;
+		double right, down;
+	};
+
+	int64_t Ticks(double seconds) const noexcept { return static_cast<int64_t>(seconds * second); }
+
+	// The mouse in a picture isn't always equally old. A few milliseconds are pixels in a quick turn, and would be seen as a shiver: how far the
+	// view did turn says where it is against where it would be. Only as far as that explains it, though: a recoil isn't to be taken back
+	void Follow(double seconds, const Turn& turn) noexcept
+	{
+		const Counts moved = hadNow - hadBefore;
+		const auto one = [&](double off, double turned, double counts, const warp_probe::AxisCalibrator& axis) {
+			const double told = counts * axis.PerUnit(), most = std::fabs(told) / seconds * kUneven;
+			return axis.IsTrusted() ? std::clamp(off * 0.8 + turned - told, -most, most) : 0.0;
+		};
+		offNow = { one(offBefore.x, turn.right, moved.x, right), one(offBefore.y, turn.down, moved.y, down) };
+	}
+
+	// The share of the turns that the mouse doesn't explain when it is `candidate` seconds old in every picture
+	double Unexplained(const MouseTrack& mouse, double candidate, size_t n) const noexcept
+	{
+		const int64_t old = Ticks(candidate);
+		double xx = 0.0, xr = 0.0, rr = 0.0, yy = 0.0, yd = 0.0, dd = 0.0;
+		for (size_t i = count - n; i < count; ++i)
+		{
+			const Seen& s = seen[i % kSeen];
+			const Counts moved = mouse.At(s.at - old) - mouse.At(s.before - old);
+			xx += moved.x * moved.x;
+			xr += moved.x * s.right;
+			rr += s.right * s.right;
+			yy += moved.y * moved.y;
+			yd += moved.y * s.down;
+			dd += s.down * s.down;
+		}
+		if (xx < 400.0 || rr + dd <= 0.0)
+			return 1.0;
+		const double left = (rr - xr * xr / xx) + (yy > 100.0 ? dd - yd * yd / yy : dd);
+		return (std::max)(left, 0.0) / (rr + dd);
+	}
+
+	void FitAge(const MouseTrack& mouse) noexcept
+	{
+		const size_t n = (std::min)(count, kSeen);
+		if (n < 16u || mouse.Empty())
+			return;
+		double turned = 0.0;
+		for (size_t i = count - n; i < count; ++i)
+			turned += std::hypot(seen[i % kSeen].right, seen[i % kSeen].down);
+		if (turned < 0.05)
+			return; // three degrees: nothing to go by
+		constexpr int kSteps = static_cast<int>(kAgeMost / kAgeStep) + 1;
+		std::array<double, kSteps> cost{};
+		int best = 0;
+		for (int i = 0; i < kSteps; ++i)
+		{
+			cost[static_cast<size_t>(i)] = Unexplained(mouse, i * kAgeStep, n);
+			if (cost[static_cast<size_t>(i)] < cost[static_cast<size_t>(best)])
+				best = i;
+		}
+		const double least = cost[static_cast<size_t>(best)];
+		if (least > 1.0 - kExplained || best == 0 || best == kSteps - 1)
+			return;
+		// An even movement fits every age alike: a wrong one has to be clearly worse
+		const auto beside = [&](int off) { return cost[static_cast<size_t>(std::clamp(best + off, 0, kSteps - 1))]; };
+		if ((std::min)(beside(-10), beside(10)) < least + 0.03)
+			return;
+		const double bend = beside(-1) - 2.0 * least + beside(1);
+		const double fine = bend > 1e-12 ? std::clamp(0.5 * (beside(-1) - beside(1)) / bend, -0.5, 0.5) : 0.0;
+		ages[fits++ % ages.size()] = (best + fine) * kAgeStep;
+		if (fits < 3u)
+			return;
+		std::array<double, 7> sorted = ages;
+		const size_t kept = (std::min)(fits, ages.size());
+		std::sort(sorted.begin(), sorted.begin() + static_cast<ptrdiff_t>(kept));
+		const double middle = sorted[kept / 2u];
+		age = !ageKnown || std::fabs(middle - age) > 0.02 ? middle : age + (middle - age) * 0.2;
+		ageKnown = true;
+	}
+
+	double second;
+	std::array<Seen, kSeen> seen{};
+	size_t count = 0u, fits = 0u;
+	std::array<double, 7> ages{};
+	double age = 0.0;
+	bool ageKnown = false;
+	int64_t spanFrom = 0;
+	double spanRight = 0.0, spanDown = 0.0;
+	Counts hadBefore, hadNow; // the mouse in the last two pictures
+	Counts offBefore, offNow; // and how far the views were off that, in radians
+	warp_probe::AxisCalibrator right, down;
+};
+
+// ---- What a frame is drawn with ------------------------------------------------------------------------------------------------------------
+
+struct WarpLimits
+{
+	double most = 0.12; // radians. More than that hasn't been drawn by anyone
+	double strength = 1.0;
+};
+
+inline Turn Limited(Turn t, const WarpLimits& limits) noexcept
+{
+	if (!t.known || !std::isfinite(t.right) || !std::isfinite(t.down))
+		return {};
+	t.right *= limits.strength;
+	t.down *= limits.strength;
+	const double all = std::hypot(t.right, t.down);
+	if (all > limits.most)
+	{
+		t.right *= limits.most / all;
+		t.down *= limits.most / all;
+	}
+	return t;
+}
+
+// Lets the warp in and out over some frames, so that a menu or a lost calibration isn't seen as a jump
+class Fade
+{
+public:
+	double Next(bool on, double ms) noexcept
+	{
+		const double rate = std::clamp(ms / (on ? 250.0 : 80.0), 0.0, 1.0);
+		share = on ? (std::min)(share + rate, 1.0) : (std::max)(share - rate, 0.0);
+		return share * share * (3.0 - 2.0 * share);
+	}
+	void Reset() noexcept { share = 0.0; }
+
+private:
+	double share = 0.0;
+};
+
+} // namespace xemfg_warp

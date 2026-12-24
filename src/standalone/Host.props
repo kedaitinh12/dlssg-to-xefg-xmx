@@ -26,6 +26,12 @@
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\Motion.hlsl" />
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\SceneMotion.hlsl" />
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\Blend.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\WarpGrid.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\WarpHold.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\WarpPs.hlsl">
+      <ShaderType>Pixel</ShaderType>
+      <EntryPointName>PSMain</EntryPointName>
+    </FxCompile>
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\ShowVs.hlsl">
       <ShaderType>Vertex</ShaderType>
       <EntryPointName>VSMain</EntryPointName>
@@ -48,8 +54,11 @@
     </FxCompile>
     <None Include="$(MSBuildThisFileDirectory)shaders\Show.hlsl" />
     <None Include="$(MSBuildThisFileDirectory)shaders\Mako.hlsli" />
+    <None Include="$(MSBuildThisFileDirectory)shaders\WarpTurn.hlsli" />
     <ClCompile Include="$(MSBuildThisFileDirectory)Host.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)HostExport.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)Warp.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)Mouse.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)GeneratorXeFg.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)GeneratorTest.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)Menu.cpp" />
@@ -62,6 +71,7 @@
     <ClCompile Include="$(MSBuildThisFileDirectory)..\..\third_party\imgui\imgui_widgets.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)..\..\third_party\imgui\imgui_impl_dx12.cpp" />
     <ClInclude Include="$(MSBuildThisFileDirectory)*.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)..\warp\WarpPolicy.h" />
   </ItemGroup>
   <Target Name="MakeXemfgGenerated" BeforeTargets="FxCompile">
     <MakeDir Directories="$(XemfgGenerated)" />

@@ -26,6 +26,8 @@ struct HostSettings
 	int sharpness = 30;         // 0 to 100, after upscaling
 	bool vsync = false;
 	bool sceneData = false;     // the game's own depth and motion vectors. The front reads it when the game starts
+	bool warp = false;          // frames are turned to where the mouse points by the time they are shown
+	int warpStrength = 100;     // of the way there, 10 to 100
 	uint32_t toggleKey = 0x23u; // End: generated frames on and off
 	uint32_t menuKey = 0x2Du;   // Insert, as OptiScaler's
 };
@@ -36,6 +38,7 @@ inline HostSettings Clamped(HostSettings s) noexcept
 	if (s.scaler != Scaler::Mako)
 		s.scaler = Scaler::Fsr1;
 	s.sharpness = std::clamp(s.sharpness, 0, 100);
+	s.warpStrength = std::clamp(s.warpStrength, 10, 100);
 	if (s.toggleKey > 0xFEu)
 		s.toggleKey = 0u;
 	if (s.menuKey > 0xFEu)

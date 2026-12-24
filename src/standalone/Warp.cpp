@@ -1,0 +1,342 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "Warp.h"
+
+#include "Dx12.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+#include "XemfgShowVs.h"
+#include "XemfgWarpGrid.h"
+#include "XemfgWarpHold.h"
+#include "XemfgWarpPs.h"
+
+using Microsoft::WRL::ComPtr;
+
+namespace xemfg_standalone
+{
+namespace
+{
+constexpr auto kCommon = D3D12_RESOURCE_STATE_COMMON;
+constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+constexpr auto kSample = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+constexpr auto kWrite = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+constexpr double kUsualFov = 1.03; // radians from top to bottom, 59 degrees: 90 from left to right at 16:9
+
+int64_t Now() noexcept
+{
+	LARGE_INTEGER t{};
+	QueryPerformanceCounter(&t);
+	return t.QuadPart;
+}
+
+int64_t TicksPerSecond() noexcept
+{
+	static const int64_t f = [] { LARGE_INTEGER v{}; QueryPerformanceFrequency(&v); return v.QuadPart; }();
+	return f;
+}
+
+// The mouse turns the view while the game has it for itself: not with a cursor on the screen, nor from another window
+bool Looks(HWND window) noexcept
+{
+	CURSORINFO c{ sizeof(c) };
+	if (GetCursorInfo(&c) && (c.flags & CURSOR_SHOWING) != 0u && c.hCursor != nullptr)
+		return false;
+	const HWND front = GetForegroundWindow();
+	return front != nullptr && GetAncestor(front, GA_ROOT) == GetAncestor(window, GA_ROOT);
+}
+
+void Turning(const xemfg_warp::Turn& t, float out[4]) noexcept
+{
+	out[0] = static_cast<float>(std::sin(t.right));
+	out[1] = static_cast<float>(std::cos(t.right));
+	out[2] = static_cast<float>(std::sin(t.down));
+	out[3] = static_cast<float>(std::cos(t.down));
+}
+} // namespace
+
+Warp::Warp() noexcept : track(TicksPerSecond()), look(TicksPerSecond()) {}
+
+D3D12_CPU_DESCRIPTOR_HANDLE Warp::Cpu(uint32_t view) const noexcept
+{
+	D3D12_CPU_DESCRIPTOR_HANDLE h = heap->GetCPUDescriptorHandleForHeapStart();
+	h.ptr += static_cast<SIZE_T>(view) * viewSize;
+	return h;
+}
+
+D3D12_GPU_DESCRIPTOR_HANDLE Warp::Gpu(uint32_t view) const noexcept
+{
+	D3D12_GPU_DESCRIPTOR_HANDLE h = heap->GetGPUDescriptorHandleForHeapStart();
+	h.ptr += static_cast<UINT64>(view) * viewSize;
+	return h;
+}
+
+bool Warp::Pipelines(ID3D12Device* d) noexcept
+{
+	device = d;
+	const auto compute = [&](const void* code, size_t bytes, ID3D12RootSignature* root, ComPtr<ID3D12PipelineState>& out) {
+		D3D12_COMPUTE_PIPELINE_STATE_DESC p{};
+		p.pRootSignature = root;
+		p.CS = { code, bytes };
+		return device->CreateComputePipelineState(&p, IID_PPV_ARGS(&out));
+	};
+	HRESULT hr = MakeRootSignature(d, 4u, 1u, 1u, gridRoot);
+	if (SUCCEEDED(hr)) hr = MakeRootSignature(d, 12u, 2u, 2u, holdRoot);
+	if (SUCCEEDED(hr)) hr = MakeRootSignature(d, 12u, 2u, 0u, drawRoot);
+	if (SUCCEEDED(hr)) hr = compute(g_XemfgWarpGrid, sizeof(g_XemfgWarpGrid), gridRoot.Get(), gridPso);
+	if (SUCCEEDED(hr)) hr = compute(g_XemfgWarpHold, sizeof(g_XemfgWarpHold), holdRoot.Get(), holdPso);
+	D3D12_DESCRIPTOR_HEAP_DESC h{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kViews, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 };
+	if (SUCCEEDED(hr)) hr = device->CreateDescriptorHeap(&h, IID_PPV_ARGS(&heap));
+	h = { D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1u, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0 };
+	if (SUCCEEDED(hr)) hr = device->CreateDescriptorHeap(&h, IID_PPV_ARGS(&targetHeap));
+	constexpr uint64_t bytes = kPlaces * 2u * sizeof(float);
+	if (SUCCEEDED(hr)) hr = MakeResource(d, BufferDesc(bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS), D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_FLAG_NONE, kCommon, grid);
+	for (Kept& k : kept)
+		if (SUCCEEDED(hr)) hr = MakeResource(d, BufferDesc(bytes, D3D12_RESOURCE_FLAG_NONE), D3D12_HEAP_TYPE_READBACK, D3D12_HEAP_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, k.places);
+	viewSize = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+	failed = hr;
+	return SUCCEEDED(hr);
+}
+
+bool Warp::Prepare(ID3D12Device* d, const wchar_t* ini, bool ownProcess, uint32_t w, uint32_t h, uint32_t mw, uint32_t mh, DXGI_FORMAT f) noexcept
+{
+	if (ready.load(std::memory_order_relaxed))
+		return true;
+	if (FAILED(failed))
+		return false;
+	if (!device && !Pipelines(d))
+		return false;
+	if (!mouseAsked)
+	{
+		mouseAsked = true;
+		mouse.Start(ini, ownProcess);
+	}
+	HRESULT hr = S_OK;
+	const auto texture = [&](uint32_t tw, uint32_t th, DXGI_FORMAT tf, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES at, ComPtr<ID3D12Resource>& out) {
+		if (SUCCEEDED(hr))
+			hr = MakeResource(d, TextureDesc(tw, th, tf, flags), D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_FLAG_NONE, at, out);
+	};
+	for (Kept& k : kept)
+	{
+		texture(mw, mh, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_NONE, kCommon, k.motion);
+		k.there = false;
+	}
+	for (auto& t : held)
+		texture(mw, mh, DXGI_FORMAT_R8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, kRead, t);
+	texture(mw, mh, DXGI_FORMAT_R8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, kSample, wide);
+	target.Reset();
+	texture(w, h, f, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, kCommon, target);
+	if (SUCCEEDED(hr) && (format != f || !drawPso))
+		hr = MakeDrawPipeline(d, drawRoot.Get(), { g_XemfgShowVs, sizeof(g_XemfgShowVs) }, { g_XemfgWarpPs, sizeof(g_XemfgWarpPs) }, f, drawPso);
+	failed = hr;
+	if (FAILED(hr))
+		return false;
+	device->CreateRenderTargetView(target.Get(), nullptr, targetHeap->GetCPUDescriptorHandleForHeapStart());
+	width = w;
+	height = h;
+	motionWidth = mw;
+	motionHeight = mh;
+	format = f;
+	fresh = true;
+	learn = false;
+	look.Break();
+	ready.store(true, std::memory_order_release);
+	return true;
+}
+
+void Warp::Keep(ID3D12GraphicsCommandList* list, uint32_t g, ID3D12Resource* motion, float verticalFov) noexcept
+{
+	Kept& k = kept[g];
+	k.there = true;
+	k.fov = verticalFov > 0.1f && verticalFov < 2.8f ? verticalFov : kUsualFov;
+	constexpr auto both = D3D12_RESOURCE_STATE_COPY_SOURCE | kRead;
+	D3D12_RESOURCE_BARRIER b[3] = { Transition(motion, D3D12_RESOURCE_STATE_COPY_DEST, both), Transition(k.motion.Get(), kCommon, D3D12_RESOURCE_STATE_COPY_DEST),
+		Transition(grid.Get(), kCommon, kWrite) };
+	list->ResourceBarrier(3, b);
+	list->CopyResource(k.motion.Get(), motion);
+
+	device->CreateShaderResourceView(motion, nullptr, Cpu(g * 2u));
+	D3D12_UNORDERED_ACCESS_VIEW_DESC u{};
+	u.Format = DXGI_FORMAT_R32G32_FLOAT;
+	u.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+	u.Buffer.NumElements = kPlaces;
+	device->CreateUnorderedAccessView(grid.Get(), nullptr, &u, Cpu(g * 2u + 1u));
+	const uint32_t c[4] = { motionWidth, motionHeight, kGridX, kGridY };
+	ID3D12DescriptorHeap* heaps[] = { heap.Get() };
+	list->SetDescriptorHeaps(1, heaps);
+	list->SetComputeRootSignature(gridRoot.Get());
+	list->SetPipelineState(gridPso.Get());
+	list->SetComputeRoot32BitConstants(0, 4, c, 0);
+	list->SetComputeRootDescriptorTable(1, Gpu(g * 2u));
+	list->Dispatch((kGridX + 7u) / 8u, (kGridY + 7u) / 8u, 1);
+
+	b[0] = Transition(motion, both, D3D12_RESOURCE_STATE_COPY_DEST);
+	b[1] = Transition(k.motion.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kCommon);
+	b[2] = Transition(grid.Get(), kWrite, D3D12_RESOURCE_STATE_COPY_SOURCE);
+	list->ResourceBarrier(3, b);
+	list->CopyBufferRegion(k.places.Get(), 0, grid.Get(), 0, kPlaces * 2u * sizeof(float));
+	b[0] = Transition(grid.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, kCommon);
+	list->ResourceBarrier(1, b);
+}
+
+void Warp::Next(uint32_t g, int64_t before, int64_t at) noexcept
+{
+	if (!ready.load(std::memory_order_acquire))
+		return;
+	group = g;
+	learn = false;
+	seen = {};
+	Kept& k = kept[g];
+	if (!k.there || before == 0 || before >= at)
+	{
+		look.Break();
+		k.there = false;
+		return;
+	}
+	mouse.Read(track);
+	focal = xemfg_warp::Focal(height, k.fov);
+	std::array<xemfg_warp::MotionSample, kPlaces> samples{};
+	const float* data = nullptr;
+	const D3D12_RANGE all{ 0, kPlaces * 2u * sizeof(float) }, nothing{};
+	if (FAILED(k.places->Map(0, &all, reinterpret_cast<void**>(const_cast<float**>(&data)))))
+		return;
+	for (uint32_t i = 0; i < kPlaces; ++i)
+	{
+		// The texel that WarpGrid.hlsl took
+		const uint32_t x = ((i % kGridX) * 2u + 1u) * motionWidth / (kGridX * 2u), y = ((i / kGridX) * 2u + 1u) * motionHeight / (kGridY * 2u);
+		samples[i] = { (static_cast<float>(x) + 0.5f) / static_cast<float>(motionWidth) * static_cast<float>(width) - static_cast<float>(width) * 0.5f,
+			(static_cast<float>(y) + 0.5f) / static_cast<float>(motionHeight) * static_cast<float>(height) - static_cast<float>(height) * 0.5f, data[i * 2u], data[i * 2u + 1u] };
+	}
+	k.places->Unmap(0, &nothing);
+	seen = xemfg_warp::TurnOf(samples, kPlaces, focal);
+	look.Observe(track, before, at, seen);
+	learn = seen.known;
+}
+
+// What stands still on the screen, from the picture that is shown now
+void Warp::Learn(ID3D12GraphicsCommandList* list, uint32_t slot) noexcept
+{
+	struct Constants
+	{
+		uint32_t size[2];
+		float picture[2];
+		float turn[4];
+		float focal;
+		uint32_t learn, fresh, unused;
+	} c{ { motionWidth, motionHeight }, { static_cast<float>(width), static_cast<float>(height) }, {}, static_cast<float>(focal), learn ? 1u : 0u, fresh ? 1u : 0u, 0u };
+	static_assert(sizeof(Constants) == 48u);
+	Turning(seen, c.turn);
+	ID3D12Resource* const before = held[turns % 2u].Get();
+	ID3D12Resource* const now = held[++turns % 2u].Get();
+	Kept& k = kept[group];
+	const uint32_t at = kGroups * 2u + slot * 6u;
+	device->CreateShaderResourceView(k.motion.Get(), nullptr, Cpu(at));
+	device->CreateShaderResourceView(before, nullptr, Cpu(at + 1u));
+	device->CreateUnorderedAccessView(now, nullptr, nullptr, Cpu(at + 2u));
+	device->CreateUnorderedAccessView(wide.Get(), nullptr, nullptr, Cpu(at + 3u));
+	D3D12_RESOURCE_BARRIER b[3] = { Transition(k.motion.Get(), kCommon, kRead), Transition(now, kRead, kWrite), Transition(wide.Get(), kSample, kWrite) };
+	list->ResourceBarrier(3, b);
+	list->SetComputeRootSignature(holdRoot.Get());
+	list->SetPipelineState(holdPso.Get());
+	list->SetComputeRoot32BitConstants(0, sizeof(c) / 4u, &c, 0);
+	list->SetComputeRootDescriptorTable(1, Gpu(at));
+	list->Dispatch((motionWidth + 7u) / 8u, (motionHeight + 7u) / 8u, 1);
+	for (auto& x : b)
+		std::swap(x.Transition.StateBefore, x.Transition.StateAfter);
+	list->ResourceBarrier(3, b);
+	learn = fresh = false;
+}
+
+ID3D12Resource* Warp::Draw(ID3D12GraphicsCommandList* list, uint32_t slot, ID3D12Resource* frame, double share, HWND window, bool wanted, int strength) noexcept
+{
+	last = {};
+	if (!ready.load(std::memory_order_acquire))
+	{
+		std::snprintf(state, sizeof(state), "%s", wanted ? "Starting" : "");
+		return frame;
+	}
+	const int64_t now = Now();
+	const double ms = drawnAt != 0 ? static_cast<double>(now - drawnAt) * 1000.0 / static_cast<double>(TicksPerSecond()) : 0.0;
+	drawnAt = now;
+	const bool looks = Looks(window), known = look.Ready();
+	const double part = fade.Next(wanted && looks && known, ms);
+
+	ID3D12DescriptorHeap* heaps[] = { heap.Get() };
+	list->SetDescriptorHeaps(1, heaps);
+	if (learn || fresh)
+		Learn(list, slot);
+	if (part > 0.0)
+	{
+		mouse.Read(track);
+		xemfg_warp::WarpLimits limits;
+		limits.strength = part * strength / 100.0;
+		limits.most = (std::min)(limits.most, std::atan(0.16 * width / (std::max)(focal, 1.0)));
+		last = xemfg_warp::Limited(look.Missing(share, track.Now(now)), limits);
+	}
+	std::snprintf(state, sizeof(state), "%s", !mouse.Listening() ? (mouse.Error() ? "The mouse can't be followed: XeMFG-Host.exe has to be beside the standalone" : "Starting") :
+		!known ? "Move the mouse in the game: it is being found out how the view follows it" : !looks ? "Paused while there is a cursor" : "");
+	if (state[0] == 0)
+		std::snprintf(state, sizeof(state), "The view shows the mouse of %.0f ms ago, frames are turned by the rest", look.AgeSeconds() * 1000.0);
+	if (!last.known || std::hypot(last.right, last.down) * focal < 0.02)
+		return frame;
+
+	struct Constants
+	{
+		float size[2], unused[2];
+		float turn[4];
+		float focal, unused2[3];
+	} c{ { static_cast<float>(width), static_cast<float>(height) }, {}, {}, static_cast<float>(focal), {} };
+	static_assert(sizeof(Constants) == 48u);
+	Turning(last, c.turn);
+	const uint32_t at = kGroups * 2u + slot * 6u + 4u;
+	device->CreateShaderResourceView(frame, nullptr, Cpu(at));
+	device->CreateShaderResourceView(wide.Get(), nullptr, Cpu(at + 1u));
+	D3D12_RESOURCE_BARRIER b[2] = { Transition(frame, kCommon, kSample), Transition(target.Get(), kCommon, D3D12_RESOURCE_STATE_RENDER_TARGET) };
+	list->ResourceBarrier(2, b);
+	const D3D12_CPU_DESCRIPTOR_HANDLE rtv = targetHeap->GetCPUDescriptorHandleForHeapStart();
+	const D3D12_VIEWPORT viewport{ 0.0f, 0.0f, c.size[0], c.size[1], 0.0f, 1.0f };
+	const D3D12_RECT rect{ 0, 0, static_cast<LONG>(width), static_cast<LONG>(height) };
+	list->SetGraphicsRootSignature(drawRoot.Get());
+	list->SetPipelineState(drawPso.Get());
+	list->SetGraphicsRoot32BitConstants(0, sizeof(c) / 4u, &c, 0);
+	list->SetGraphicsRootDescriptorTable(1, Gpu(at));
+	list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+	list->RSSetViewports(1, &viewport);
+	list->RSSetScissorRects(1, &rect);
+	list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	list->DrawInstanced(3, 1, 0, 0);
+	for (auto& x : b)
+		std::swap(x.Transition.StateBefore, x.Transition.StateAfter);
+	list->ResourceBarrier(2, b);
+	return target.Get();
+}
+
+const char* Warp::News() noexcept
+{
+	if (!ready.load(std::memory_order_acquire))
+		return nullptr;
+	if (mouse.Error() != 0u && !toldError)
+	{
+		toldError = true;
+		std::snprintf(news, sizeof(news), "Frame Warp is off, the mouse can't be followed (%u). XeMFG-Host.exe has to be beside the standalone", mouse.Error());
+		return news;
+	}
+	if (look.Ready() && !told)
+	{
+		told = true;
+		std::snprintf(news, sizeof(news), "Frame Warp: a picture has the mouse of %.0f ms before in it, a count turns the view by %.6f", look.AgeSeconds() * 1000.0, look.PerCount());
+		return news;
+	}
+	return nullptr;
+}
+
+void Warp::Stop() noexcept
+{
+	mouse.Stop();
+	mouseAsked = false;
+}
+
+} // namespace xemfg_standalone
