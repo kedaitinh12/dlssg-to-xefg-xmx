@@ -53,6 +53,8 @@ public:
         const HudPasses* hud = nullptr;
         BarrierT preMapBarrier{};
         DispatchT motionMap{};
+        bool hasFlowMap = false; // next to it: neither needs the other
+        DispatchT flowMap{};
         BarrierT postMapBarrier{};
         DispatchT warp{};
         DispatchT compose{};
@@ -130,6 +132,7 @@ public:
             sink.EmitBarrier(rep.preMapBarrier);
             if (hud) sink.EmitHudStart();
             sink.EmitDispatch(rep.motionMap);
+            if (rep.hasFlowMap) sink.EmitDispatch(rep.flowMap);
             if (hud && hud->hasMask) sink.EmitDispatch(hud->mask);
             sink.EmitBarrier(rep.postMapBarrier);
         }

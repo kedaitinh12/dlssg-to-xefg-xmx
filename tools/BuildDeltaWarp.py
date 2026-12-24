@@ -643,9 +643,9 @@ OPTICAL_SHADERS: list[dict] = [
 
 COLUMN_SPLAT_NAMES = {"DeltaSplatInverted", "DeltaSplatStandard", "DeltaMotionMapColumns"}
 
-# Sharper motion and Cleaner UI on Vulkan: Delta-FG build 80's compositions by quads and Cleaner UI's passes, from its own sources in
-# build80/. Only their binding numbers change: its images to write to and its sampler go where XeFG's programs have theirs.
-SHARP_HUD_SOURCE_COMMIT = "c1f97c2"
+# Sharper motion and Cleaner UI on Vulkan: Delta-FG build 80's compositions by quads and Cleaner UI's passes, as they are in its build 82, from
+# its own sources in build80/. Only their binding numbers change: its images to write to and its sampler go where XeFG's programs have theirs.
+SHARP_HUD_SOURCE_COMMIT = "6a0342d"
 
 
 def _sharp_hud(name: str, source: str, array: str, bindings: list[int], defines: list[str] = [], local_size: str = "8x8x1") -> dict:
@@ -695,6 +695,39 @@ SHARP_HUD_SHADERS += [
     _sharp_hud("DeltaSharpFullHud", "DeltaSharpQuads", "SharpFullHud", _SHARP + [13, 32], ["FULL", "HUD", "LIST=MaskTiles"]),
 ]
 OPTICAL_SHADERS += SHARP_HUD_SHADERS
+
+# For XeFG's model 16, as D12FlowMap and the MODEL16 variants on D3D12: its optical flow worked out once per cell, and the same shaders reading
+# that. Delta-FG has none of them: they're compiled from the sources here
+MODEL16_VARIANTS: dict[str, str] = {
+    "DeltaWarpMap16": "DeltaWarpMap",
+    "DeltaWarpMap16Hdr": "DeltaWarpMapHdr",
+    "DeltaComposeMap16": "DeltaComposeMap",
+    "DeltaSharpQuads16": "DeltaSharpQuads",
+    "DeltaSharpQuads16Hudless": "DeltaSharpQuadsHudless",
+    "DeltaSharpQuads16List": "DeltaSharpQuadsList",
+    "DeltaSharpQuads16Hud": "DeltaSharpQuadsHud",
+    "DeltaQuads16List": "DeltaQuadsList",
+    "DeltaQuads16Hud": "DeltaQuadsHud",
+    "DeltaQuads16Layer": "DeltaQuadsLayer",
+    "DeltaHudTiles16": "DeltaHudTiles",
+}
+_model18 = {spec["name"]: spec for spec in OPTICAL_SHADERS}
+MODEL16_SHADERS: list[dict] = [
+    {
+        "name": "DeltaFlowMap",
+        "spv_file": "DeltaFlowMap.spv",
+        "source": "DeltaFlowMap.comp",
+        "defines": [],
+        "push_constant_bytes": 24,
+        "local_size": "8x8x1",
+        "binding_remap": {0: 0, 9: 9, 16: 80},
+    },
+    _sharp_hud("DeltaQuads16", "DeltaCompositionQuads", "", _QUADS, ["MODEL16"]),
+] + [
+    _model18[of] | {"name": name, "spv_file": f"{name}.spv", "defines": ["MODEL16"] + _model18[of]["defines"]}
+    for name, of in MODEL16_VARIANTS.items()
+]
+OPTICAL_SHADERS += MODEL16_SHADERS
 
 
 def sharp_hud_from_header(src_dir: Path, spec: dict) -> tuple[bytes, int]:
@@ -1935,6 +1968,7 @@ def main() -> int:
     parser.add_argument("--build-dxil", action="store_true", help="Rebuild DeltaWarp4d0dee8a.dxil using --dxc")
     parser.add_argument("--build-columns", action="store_true", help="Build only the 3 ColumnSplat SPIR-V shaders without rebuilding existing W1c SPVs")
     parser.add_argument("--build-optical", action="store_true", help="Rebuild all optical SPIR-V shaders")
+    parser.add_argument("--build-model16", action="store_true", help="Build only the SPIR-V shaders for XeFG's model 16")
     parser.add_argument("--sharp-hud-from", type=Path, default=None, metavar="XEFG_SRC",
                         help="Take Sharper motion's and Cleaner UI's SPIR-V shaders from the headers of a Delta-FG checkout (its xefg/src)")
     for kind, d3d12_set in D3D12_SETS.items():
@@ -2048,10 +2082,11 @@ def main() -> int:
         manifest_path.write_text(json.dumps(existing_manifest, indent=2) + "\n", encoding="utf-8")
         return verify_artifacts(delta_dir, orig_path=orig_path)
 
-    if args.build_optical or args.sharp_hud_from is not None:
+    if args.build_optical or args.build_model16 or args.sharp_hud_from is not None:
         opt_entries: dict[str, dict] = {} if args.build_optical else dict(existing_manifest.get("optical_shaders", {}))
-        for spec in OPTICAL_SHADERS if args.build_optical else SHARP_HUD_SHADERS:
-            data, fma_count = compile_optical_spv(delta_dir, spec) if args.build_optical else sharp_hud_from_header(args.sharp_hud_from, spec)
+        compiled = OPTICAL_SHADERS if args.build_optical else MODEL16_SHADERS if args.build_model16 else None
+        for spec in SHARP_HUD_SHADERS if compiled is None else compiled:
+            data, fma_count = sharp_hud_from_header(args.sharp_hud_from, spec) if compiled is None else compile_optical_spv(delta_dir, spec)
             digest = sha256_hex(data)
             (delta_dir / spec["spv_file"]).write_bytes(data)
             opt_entries[spec["name"]] = {

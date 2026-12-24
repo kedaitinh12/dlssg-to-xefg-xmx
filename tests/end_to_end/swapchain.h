@@ -275,7 +275,6 @@ private:
 	}
 	void Frame()
 	{
-		const double t0 = LookNow();
 		++id;
 		const uint32_t mW = (W + 1u) / 2u, mH = (H + 1u) / 2u;
 		const DXGI_FORMAT format = eight ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R10G10B10A2_UNORM;
@@ -292,10 +291,8 @@ private:
 			api.LatencyMarker(latency, id, mark);
 		}
 		// It comes to be shown a period after the one before it, and has the mouse of a while earlier in it
-		const double t1 = LookNow();
 		const double at = (std::max)(lastAt + period, LookNow() + 25.0);
 		while (LookNow() < at - 25.0) { Messages(); Sleep(1); }
-		const double t2 = LookNow();
 		const double yaw = hand ? hand->At(at - kLookAge) * kLookPerCount : 0.0;
 
 		std::vector<uint32_t> scene(size_t(W) * H), all;
@@ -345,10 +342,7 @@ private:
 		const UINT buffer = chain->GetCurrentBackBufferIndex();
 		ComPtr<ID3D12Resource> back;
 		Check(chain->GetBuffer(buffer, IID_PPV_ARGS(&back)), "the game's buffer");
-		const double t3 = LookNow();
-		if (id % 3u == 0u) gpu.Wait();
-		const double t4 = LookNow();
-		// // XeFG lets the game get only so far ahead
+		if (id % 3u == 0u) gpu.Wait(); // XeFG lets the game get only so far ahead
 		auto* list = gpu.List();
 		auto b = Gpu::To(back.Get(), D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
 		list->ResourceBarrier(1u, &b);
@@ -382,12 +376,9 @@ private:
 		back.Reset();
 		while (LookNow() < at) YieldProcessor();
 		pictures.push_back({ LookNow(), yaw });
-		const double t5 = LookNow();
 		api.LatencyMarker(latency, id, 4);
 		Check(chain->Present(0, 0), "the game's Present");
 		api.LatencyMarker(latency, id, 5);
-		const double t6 = LookNow();
-		if (id >= 8u && id < 24u) std::printf("  picture %u: XeLL %.0f, until its time %.0f, drawing %.0f, for the GPU %.0f, handing in %.0f, Present %.0f\n", id, t1 - t0, t2 - t1, t3 - t2, t4 - t3, t5 - t4, t6 - t5);
 		lastAt = at;
 		lastYaw = yaw;
 		Messages();

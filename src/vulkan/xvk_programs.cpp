@@ -475,10 +475,10 @@ bool ProgramSet::InstallDeltaWarpFromDisk(
         std::filesystem::path deltaDir = programsDir / "vulkan" / "delta_fg";
         std::filesystem::path manifestPath = deltaDir / "manifest.json";
         std::vector<uint8_t> manifestBytes;
-        if (!ReadFileBytes(manifestPath, 64u * 1024u, manifestBytes)) {
+        if (!ReadFileBytes(manifestPath, VulkanPolicy::kDeltaManifestMaxBytes, manifestBytes)) {
             deltaDir = programsDir / "delta_fg";
             manifestPath = deltaDir / "manifest.json";
-            if (!ReadFileBytes(manifestPath, 64u * 1024u, manifestBytes)) {
+            if (!ReadFileBytes(manifestPath, VulkanPolicy::kDeltaManifestMaxBytes, manifestBytes)) {
                 outReason = "missing_manifest";
                 return false;
             }
@@ -598,10 +598,10 @@ bool ProgramSet::LoadOpticalFromDisk(std::string& outReason)
         auto deltaDir = programsDir / "vulkan" / "delta_fg";
         auto manifestPath = deltaDir / "manifest.json";
         std::vector<uint8_t> manifestBytes;
-        if (!ReadFileBytes(manifestPath, 64u * 1024u, manifestBytes)) {
+        if (!ReadFileBytes(manifestPath, VulkanPolicy::kDeltaManifestMaxBytes, manifestBytes)) {
             deltaDir = programsDir / "delta_fg";
             manifestPath = deltaDir / "manifest.json";
-            if (!ReadFileBytes(manifestPath, 64u * 1024u, manifestBytes)) {
+            if (!ReadFileBytes(manifestPath, VulkanPolicy::kDeltaManifestMaxBytes, manifestBytes)) {
                 outReason = "missing_manifest";
                 return false;
             }
@@ -693,6 +693,8 @@ bool ProgramSet::LoadOpticalFromDisk(std::string& outReason)
             loadedSet.sharpHudLoaded = optional(manifest.sharpHudShaders, VulkanPolicy::kSharpHudShaders, loadedSet.sharpHudShaders);
         if (manifest.hasModeShaders)
             loadedSet.modesLoaded = optional(manifest.modeShaders, VulkanPolicy::kModeShaders, loadedSet.modeShaders);
+        if (manifest.hasModel16Shaders)
+            loadedSet.model16Loaded = optional(manifest.model16Shaders, VulkanPolicy::kModel16Shaders, loadedSet.model16Shaders);
 
         loadedSet.loaded = true;
         {

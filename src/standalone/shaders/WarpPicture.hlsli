@@ -44,11 +44,16 @@ float4 Picture(float2 at)
 
     // What is held stays, and isn't taken for what is behind it either
     s *= 1.0 - Held(at);
+    float4 color;
     if (dot(s, s) < 1e-4)
-        return Frame.Load(int3(at, 0));
-    float share = 1.0;
-    [unroll] for (int i = 0; i < 4; ++i)
-        if (Held(at + s * share) > 0.5)
-            share -= 0.25;
-    return float4(Sharp(at + s * share), 1.0);
+        color = Frame.Load(int3(at, 0));
+    else
+    {
+        float share = 1.0;
+        [unroll] for (int i = 0; i < 4; ++i)
+            if (Held(at + s * share) > 0.5)
+                share -= 0.25;
+        color = float4(Sharp(at + s * share), 1.0);
+    }
+    return color;
 }

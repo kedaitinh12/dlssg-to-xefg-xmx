@@ -1481,7 +1481,7 @@ namespace
 				api->Text(oLabel.c_str());
 				HelpMarker(envLocked
 					? "Overridden by XEFG_OPTICAL_COMPOSE environment variable. (new, untested) Most pixels match or are within 1/1023; on RDNA 2 a few high-contrast edge pixels can differ by up to 4/1023. Applies after game restart."
-					: "Skips four warp images and samples the frames in the composition instead. DP4A models, 8-bit and 10-bit output.\n"
+					: "Skips the warp's images and samples the frames in the composition instead. All models, 8-bit and 10-bit output.\n"
 					  "Cleaner UI (Tier 4) goes in it: it's on for that one even if this is off.\n"
 					  "RX 6700 series on Linux; elsewhere also turn on \"Vulkan warp options on any GPU\". (new, untested)\n"
 					  "Most pixels match or are within 1/1023; on RDNA 2 a few high-contrast edge pixels can differ by up to 4/1023.\n"
@@ -1517,8 +1517,8 @@ namespace
 						api->Text(std::format("off: {}", cs.reason.empty() ? "off" : cs.reason).c_str());
 				}
 				HelpMarker(envLocked
-					? "Overridden by XEFG_COLUMN_SPLAT environment variable. Moves the game's motion vectors with half the writes. Same image. Helps most when the camera moves. Needs \"Rewritten warp\" and \"Optical compose\"."
-					: "Moves the game's motion vectors with half the writes. Same image. Helps most when the camera moves. Needs \"Rewritten warp\" and \"Optical compose\".");
+					? "Overridden by XEFG_COLUMN_SPLAT environment variable. Moves the game's motion vectors with half the writes. Same image. Helps most when the camera moves. DP4A models. Needs \"Rewritten warp\" and \"Warp colors in composition\"."
+					: "Moves the game's motion vectors with half the writes. Same image. Helps most when the camera moves. DP4A models. Needs \"Rewritten warp\" and \"Warp colors in composition\".");
 			}
 
 			// 5. Skip unneeded waits (Vulkan)
@@ -1635,10 +1635,10 @@ namespace
 					   "- Tier 3 (Hybrid): Combines Tone-Map Matching (fixes HDR/dynamic UI)\n"
 					   "  with Static Mask (protects fixed crosshairs & text) on DX12 & Vulkan.\n"
 					   "- Tier 4 (Cleaner UI): stops the game's HUD from being dragged along with\n"
-					   "  the scene. It turns on \"Warp colors in composition\" for itself. All DX12\n"
-					   "  models; on Vulkan the DP4A models, on the RX 6700 series on Linux, and\n"
-					   "  elsewhere with \"Vulkan warp options on any GPU\". Falls back to Tier 3\n"
-					   "  when it can't run.\n"
+					   "  the scene. It turns on \"Warp colors in composition\" for itself. All\n"
+					   "  models. In Vulkan games on the RX 6700 series on Linux, and elsewhere\n"
+					   "  with \"Vulkan warp options on any GPU\". Falls back to Tier 3 when it\n"
+					   "  can't run.\n"
 					   "- Off (Pure XeFG / Max FPS): Disables all extra HUD compute passes\n"
 					   "  for maximum DX12/Vulkan FPS and lowest frametime overhead.");
 
@@ -1801,7 +1801,7 @@ namespace
 				bool sharpOn = envLocked ? envSharp != 0 : Plugin::options.sharpMotion.load(std::memory_order_relaxed);
 				{
 					ScopedDisable dis(envLocked);
-					if (api->Checkbox(isVulkan ? "Sharper motion (DP4A models)" : "Sharper motion", &sharpOn))
+					if (api->Checkbox("Sharper motion", &sharpOn))
 					{
 						Plugin::options.sharpMotion.store(sharpOn, std::memory_order_relaxed);
 						api->SetBool(self, "SharpMotion", sharpOn);
@@ -1825,8 +1825,8 @@ namespace
 				api->SameLine();
 				api->Text(sharpLabel.c_str());
 				HelpMarker(envLocked
-					? "Overridden by XEFG_SHARP_MOTION environment variable. Keeps moving textures sharper, with HUDless UI as well. DX12: all models. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition\"."
-					: "Keeps moving textures sharper, with HUDless UI as well. DX12: all models. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition\".");
+					? "Overridden by XEFG_SHARP_MOTION environment variable. Keeps moving textures sharper, with HUDless UI as well. All models. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition\"."
+					: "Keeps moving textures sharper, with HUDless UI as well. All models. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition\".");
 			}
 
 			bool fineFlow = Plugin::options.fineFlow;

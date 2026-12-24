@@ -1803,6 +1803,7 @@ struct HudCase
     bool sharp, twoInOne;       // twoInOne: every other command list has two frames
     bool map = false;           // with a map in the interface, which scrolls: between two frames neither has it as it is
     bool xefgSplat = false;     // Sharper motion by XeFG's splat. With motion vectors of the output's size there's no other
+    bool dot = false;           // no interface but an aiming dot in the middle, where tiles meet, over a bright scene
 };
 
 // Cleaner UI over a scene that moves by a known amount with an interface that doesn't: the image in between is known. The same passes
@@ -1824,6 +1825,11 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
     // one that scrolls the other way, a quarter as fast
     const int32_t cx = int32_t(W / 2u), cy = int32_t(H / 2u);
     auto hud = [&](int32_t x, int32_t y, float* rgb, float offset) -> float {
+        if (hc.dot)
+        {
+            rgb[0] = rgb[1] = rgb[2] = 1.0f;
+            return x >= cx - 2 && x < cx + 2 && y >= cy - 2 && y < cy + 2 ? 1.0f : 0.0f;
+        }
         if (hc.map && x >= int32_t(W) - 104 && x < int32_t(W) - 40 && y >= int32_t(H) - 72 && y < int32_t(H) - 24)
         {
             const int32_t at = x + int32_t(offset / 4.0f);
@@ -1853,6 +1859,7 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
             {
                 float s[3], u[3];
                 scene(float(x) - offset, float(y), s);
+                if (hc.dot) for (float& c : s) c = 0.7f + 0.55f * (c - 0.45f);
                 const float a = hud(int32_t(x), int32_t(y), u, offset);
                 if (a > 0.0f) for (int i = 0; i < 3; ++i) s[i] += (u[i] - s[i]) * a;
                 image[size_t(y) * W + x] = PackRgb10A2(s[0], s[1], s[2], 1.0f);
@@ -2353,6 +2360,8 @@ bool RunCleanerUiTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& c
         { "turning", 384, 216, 192, 108, turns, false, false },
         { "sharp", 384, 216, 192, 108, turns, true, false },
         { "map", 384, 216, 192, 108, mapTurns, false, false, true },
+        { "dot", 384, 216, 192, 108, mapTurns, false, false, false, false, true },
+        { "dot_corner", 384, 224, 192, 112, mapTurns, true, false, false, false, true },
         { "sharp_xefg", 384, 216, 192, 108, std::vector<uint8_t>(12, 1), true, false, false, true },
         { "full", 384, 216, 384, 216, std::vector<uint8_t>(12, 1), false, false },
         { "full_sharp", 384, 216, 384, 216, std::vector<uint8_t>(12, 1), true, false },

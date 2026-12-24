@@ -10865,6 +10865,59 @@ int main()
 			CHECK(push[16] == full[22] && push[17] == full[23] && push[18] == 1367u && push[19] == 769u);
 		}
 
+		// 6b2. XeFG's model 16: the last constants of its warp are in another order, and its flow is worked out once, in cells
+		{
+			const auto word = [](uint32_t v) { return OpticalUintBitsToFloat(v); };
+			uint32_t w[51]{}, own[51]; OpticalWarpInputs wi{};
+			makeWarpCase(1920u, 1080u, w, wi);
+			std::memcpy(own, w, sizeof(own));
+			own[46] = 512u;
+			own[47] = 1u;                                  // HDR
+			own[48] = 0u;
+			own[49] = OpticalFloatToUintBits(0.25f);       // the time
+			own[50] = OpticalFloatToUintBits(4.0f);        // the flow's scale
+			OpticalWarpWords(own, false, w, true);
+			CHECK(std::memcmp(w, own, 47u * 4u) == 0 && word(w[47]) == 4.0f && w[48] == 1u && w[49] == 0u && word(w[50]) == 0.25f);
+			wi.w = w;
+			CHECK(CheckOpticalWarp(wi).ok);
+			uint32_t flow[kFlowMapWords]{};
+			PackFlowMapConstants(w, flow);
+			CHECK(flow[0] == 480u && flow[1] == 270u && flow[2] == 512u && flow[3] == 0u);
+			CHECK(word(flow[4]) == 0.25f && word(flow[5]) == 0.25f); // a quarter of a cell in a pixel, times 4, at a quarter of the time
+			uint32_t gx = 0u, gy = 0u;
+			FlowMapGroups(481u, 270u, gx, gy);
+			CHECK(gx == 61u && gy == 34u && FlowMapBytes(480u, 270u) == 480ull * 270ull * 8ull);
+			CHECK(!FlowMapGridAllowed(1u, 270u) && !FlowMapGridAllowed(480u, 1u) && FlowMapGridAllowed(2u, 2u));
+			// Whoever reads that flow: the frame's size, the last cell, no padding, and the time where the others have it
+			const auto reads = [&](const uint32_t* step, const uint32_t* last) {
+				return word(step[0]) == 1920.0f && word(step[1]) == 1080.0f && last[0] == 479u && last[1] == 269u && last[2] == 480u;
+			};
+			uint32_t push[48]{}, c[18]{};
+			PackMapWarpConstants(w, push);
+			CHECK(word(push[8]) == 1919.0f && push[14] == 512u);
+			PackFlowMapReader(w, push + 8, push + 12);
+			CHECK(reads(push + 8, push + 12) && word(push[11]) == 0.25f);
+			PackOpticalComposeMapConstants(c, w, push);
+			PackFlowMapReader(w, push + 24, push + 28);
+			CHECK(reads(push + 24, push + 28) && word(push[27]) == 0.25f);
+			PackDeltaCompositionConstants(c, w, push);
+			PackFlowMapReader(w, push + 24, push + 28);
+			CHECK(reads(push + 24, push + 28) && word(push[27]) == 0.25f / 0.75f);
+			// What Sharper motion and Cleaner UI have of their own for it, and what they don't
+			uint32_t ofModel16 = 0u;
+			for (uint32_t i = 0u; i < kSharpHudShaders; ++i)
+			{
+				const uint32_t s = Model16ShaderFor(i);
+				CHECK(s == kModel16Shaders || !ReadsColumns(i));
+				if (s == kModel16Shaders) continue;
+				++ofModel16;
+				std::string name = kModel16ShaderNames[s];
+				name.erase(name.find("16"), 2u);
+				CHECK(name == kSharpHudShaderNames[i]);
+			}
+			CHECK(ofModel16 == 8u);
+		}
+
 		// 6c. Which of XeFG's programs each mode is, and which of them a context asks for
 		{
 			uint32_t warps = 0u, compositions = 0u, base = 0u;
@@ -10874,21 +10927,29 @@ int main()
 				(m.composition ? compositions : warps) += 1u;
 				base += m.Base() ? 1u : 0u;
 				CHECK(!m.composition || (!m.normal && !m.full));
-				// The rewritten warps of model 18 say the same of theirs
+				// The rewritten warps say the same of theirs
 				if (const auto* v = FindDeltaWarpVariantBySha256(m.dxilSha256))
-					CHECK(v->program == m.program && v->model == 18u && v->packed == m.packed && v->holeMinus == m.normal);
+					CHECK(v->program == m.program && v->model == (m.model16 ? 16u : 18u) && v->packed == m.packed && v->holeMinus == m.normal);
+				CHECK(!m.model16 || (!m.composition && !m.full));
 				CHECK(OpticalModeExpected(m, 0u, -1));
+				CHECK(OpticalModeExpected(m, 0u, -1, 16) == (m.composition || m.model16) && OpticalModeExpected(m, 0u, -1, 18) == !m.model16);
 				CHECK(OpticalModeExpected(m, 8u, -1) == m.packed && OpticalModeExpected(m, 10u, -1) == !m.packed);
 			}
-			CHECK(warps == 6u && compositions == 2u && base == 2u);
+			CHECK(warps == 10u && compositions == 2u && base == 2u);
 			CHECK(FindOpticalMode(kDeltaWarpDxilSha256)->Base() && FindOpticalMode(kOpticalComposeDxilSha256)->Base() && FindOpticalMode("00") == nullptr);
-			// An 8-bit output and depth that isn't reversed: its own warp, the one for motion vectors of the output's size, and the composition
+			// An 8-bit output and depth that isn't reversed: its own warp, the one for motion vectors of the output's size, and the composition.
+			// Model 16's has no warp for motion vectors of the output's size
 			for (const uint32_t bits : {8u, 10u})
 				for (const int32_t inverted : {0, 1})
 				{
-					uint32_t asked = 0u;
-					for (const auto& m : kOpticalModes) asked += OpticalModeExpected(m, bits, inverted) ? 1u : 0u;
-					CHECK(asked == 3u);
+					uint32_t asked = 0u, model18 = 0u, model16 = 0u;
+					for (const auto& m : kOpticalModes)
+					{
+						asked += OpticalModeExpected(m, bits, inverted) ? 1u : 0u;
+						model18 += OpticalModeExpected(m, bits, inverted, 18) ? 1u : 0u;
+						model16 += OpticalModeExpected(m, bits, inverted, 16) ? 1u : 0u;
+					}
+					CHECK(asked == 4u && model18 == 3u && model16 == 2u);
 				}
 			CHECK(OpticalOutputBits(24u) == 10u && OpticalOutputBits(28u) == 8u && OpticalOutputBits(87u) == 8u && OpticalOutputBits(10u) == 0u);
 		}

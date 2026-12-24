@@ -3737,7 +3737,7 @@ bool EnsureContext(const ContextSettings& settings) noexcept
 		}
 	} warpLatch{ newWarp, newWarp && xefg_cuda::ArmDeltaWarpAllLatch() };
 	xvk::SetOpticalOutput(gBridge.xvkDevice.Get(), VulkanPolicy::OpticalOutputBits(static_cast<uint32_t>(settings.format)),
-		(settings.initFlags & XEFGD_INIT_FLAG_INVERTED_DEPTH) != 0 ? 1 : 0);
+		(settings.initFlags & XEFGD_INIT_FLAG_INVERTED_DEPTH) != 0 ? 1 : 0, settings.model);
 	const xefgd_result_t createRes = XeFG::CreateContext(gBridge.xvkDevice.Get(), &ctx);
 	if (createRes != XEFGD_RESULT_SUCCESS || !ctx)
 	{
