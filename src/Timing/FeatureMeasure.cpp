@@ -276,6 +276,35 @@ void CleanerUiSuspend(bool off)
 	xefg_optical_d3d12::SetCleanerUiMeasureSuspended(off);
 }
 
+// The same two on the Vulkan route, which has to have shown a frame with the one that is measured
+bool SharpMotionAvailableVulkan(std::string& reason)
+{
+	const auto st = VulkanRuntime::GetSharpUiStatus();
+	if (st.sharpUsable && st.sharpFrames > 0u)
+		return true;
+	reason = st.sharpReason.empty() ? "sharp_motion_off" : st.sharpReason;
+	return false;
+}
+
+void SharpMotionSuspendVulkan(bool off)
+{
+	VulkanRuntime::SetSharpMotionMeasureSuspended(off);
+}
+
+bool CleanerUiAvailableVulkan(std::string& reason)
+{
+	const auto st = VulkanRuntime::GetSharpUiStatus();
+	if (st.cleanerUiUsable && st.cleanerUiFrames > 0u)
+		return true;
+	reason = st.cleanerUiReason.empty() ? "cleaner_ui_off" : st.cleanerUiReason;
+	return false;
+}
+
+void CleanerUiSuspendVulkan(bool off)
+{
+	VulkanRuntime::SetCleanerUiMeasureSuspended(off);
+}
+
 // The composition has to be one that has a pipeline in waves of 32, whether or not M1 is holding it back at the moment
 bool ComposeWave32Available(std::string& reason)
 {
@@ -319,7 +348,9 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	static const FeatureToggle kColumnSplat{ "column_splat", &ColumnSplatAvailable, &ColumnSplatSuspend };
 	static const FeatureToggle kColumnSplatD3d12{ "column_splat_d3d12", &ColumnSplatD3d12Available, &ColumnSplatD3d12Suspend };
 	static const FeatureToggle kSharpMotion{ "sharp_motion", &SharpMotionAvailable, &SharpMotionSuspend };
+	static const FeatureToggle kSharpMotionVulkan{ "sharp_motion", &SharpMotionAvailableVulkan, &SharpMotionSuspendVulkan };
 	static const FeatureToggle kCleanerUi{ "cleaner_ui", &CleanerUiAvailable, &CleanerUiSuspend };
+	static const FeatureToggle kCleanerUiVulkan{ "cleaner_ui", &CleanerUiAvailableVulkan, &CleanerUiSuspendVulkan };
 	static const FeatureToggle kComposeWave32{ "compose_wave32", &ComposeWave32Available, &ComposeWave32Suspend };
 	static const FeatureToggle kFastNetworksD3d12{ "fast_networks_d3d12", &FastNetworksD3d12Available, &FastNetworksD3d12Suspend };
 
@@ -341,8 +372,8 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	if (name == "fast_networks") return &kFastNetworks;
 	if (name == "column_splat") return &kColumnSplat;
 	if (name == "column_splat_d3d12") return &kColumnSplatD3d12;
-	if (name == "sharp_motion") return &kSharpMotion;
-	if (name == "cleaner_ui") return &kCleanerUi;
+	if (name == "sharp_motion") return route == Route::Vulkan ? &kSharpMotionVulkan : &kSharpMotion;
+	if (name == "cleaner_ui") return route == Route::Vulkan ? &kCleanerUiVulkan : &kCleanerUi;
 	if (name == "compose_wave32") return &kComposeWave32;
 	if (name == "fast_networks_d3d12") return &kFastNetworksD3d12;
 	return nullptr;
@@ -424,6 +455,9 @@ void ApplyToggleSuspendLocked(CoordinatorState& st, const FeatureToggle* toggle,
 		VulkanRuntime::SetDeltaWarpMeasureSuspended(false);
 		VulkanRuntime::SetSkipWaitsMeasureSuspended(false);
 		VulkanRuntime::SetFastNetworksMeasureSuspended(false);
+		VulkanRuntime::SetSharpMotionMeasureSuspended(false);
+		VulkanRuntime::SetCleanerUiMeasureSuspended(false);
+		VulkanRuntime::SetSharpUiForcedOffForMeasure(false);
 		st.suspendedToggle = nullptr;
 		st.suspendedFeature.clear();
 	}
@@ -444,6 +478,9 @@ void RestoreAllTogglesLocked(CoordinatorState& st) noexcept
 	ComposeWave32Suspend(false);
 	FastNetworksD3d12Suspend(false);
 	RewrittenWarpSuspend(false);
+	SharpMotionSuspendVulkan(false);
+	CleanerUiSuspendVulkan(false);
+	VulkanRuntime::SetSharpUiForcedOffForMeasure(false);
 	st.suspendedToggle = nullptr;
 	st.suspendedFeature.clear();
 }
@@ -820,6 +857,7 @@ void OnRealFrame(Route route, const xefg_ab::FeatureFrameInfo& info, const Sessi
 		const bool forceDisableSharp = (step.activeFeature == "optical_compose" || step.activeFeature == "rewritten_warp");
 		xefg_optical_d3d12::SetForceDisableSharpForMeasure(forceDisableSharp);
 		xefg_optical_d3d12::SetForceDisableCleanerUiForMeasure(forceDisableSharp);
+		VulkanRuntime::SetSharpUiForcedOffForMeasure(forceDisableSharp);
 		const FeatureToggle* activeToggle = FindToggle(route, step.activeFeature);
 		if (activeToggle)
 		{

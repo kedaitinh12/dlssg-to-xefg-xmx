@@ -23,6 +23,7 @@
 #include "../MfgPort/Dp4aPerformancePolicy.h"
 #include "../MfgPort/CrashLatchPolicy.h"
 #include "../MfgPort/ExecuteGuard.h"
+#include "../MfgPort/OpticalD3d12Policy.h"
 #include "../NGX.h"
 #include "../Plugin.h"
 #include "../XeFgEnabler.h"
@@ -69,6 +70,17 @@ namespace
 		return len > 0u && len < std::size(buf) ? xefg_perf::ParseSwitch(std::wstring_view(buf, len)) : -1;
 	}
 
+	// Sharper motion and Cleaner UI, as the menu, the ini or the environment have them. XeFG's context is made again for one that it was
+	// made without: their pipelines come with its composition's
+	constexpr uint32_t kWantsSharpMotion = 1u, kWantsCleanerUi = 2u;
+	uint32_t WantedSharpUi() noexcept
+	{
+		static const int sharpEnv = PerfEnvSwitch(L"XEFG_SHARP_MOTION");
+		const bool sharp = sharpEnv >= 0 ? sharpEnv == 1 : Plugin::options.sharpMotion.load(std::memory_order_relaxed);
+		const bool cleaner = Plugin::options.hudTierMode.load(std::memory_order_relaxed) == static_cast<int32_t>(HudTier::Mode::Tier4CleanerUi);
+		return (sharp ? kWantsSharpMotion : 0u) | (cleaner ? kWantsCleanerUi : 0u);
+	}
+
 	// Options that apply without a restart; called for every evaluation.
 	void ApplyLivePerfOptions(ID3D12Device* device) noexcept
 	{
@@ -77,6 +89,9 @@ namespace
 		xvk::SetFastNetworksEnabled(device, Plugin::options.fastNetworks.load(std::memory_order_relaxed));
 		static const int colEnv = PerfEnvSwitch(L"XEFG_COLUMN_SPLAT");
 		xvk::SetColumnSplatEnabled(device, colEnv >= 0 ? colEnv == 1 : Plugin::options.columnSplat.load(std::memory_order_relaxed));
+		const uint32_t sharpUi = WantedSharpUi();
+		xvk::SetSharperMotionEnabled(device, (sharpUi & kWantsSharpMotion) != 0u);
+		xvk::SetCleanerUiWanted(device, (sharpUi & kWantsCleanerUi) != 0u);
 	}
 
 	using Microsoft::WRL::ComPtr;
@@ -140,7 +155,16 @@ namespace
 	X(vkDestroyDescriptorSetLayout) X(vkCreatePipelineLayout) X(vkDestroyPipelineLayout) X(vkCreateShaderModule)      \
 	X(vkDestroyShaderModule) X(vkCreateComputePipelines) X(vkDestroyPipeline) X(vkCmdCopyBuffer) X(vkCmdFillBuffer)
 
-	std::filesystem::path OpticalCrashLatchPath() noexcept
+	// A crash latch of this route: its file, and what gets past it
+	struct LatchFile
+	{
+		const wchar_t* file;
+		const wchar_t* force;
+	};
+	constexpr LatchFile kOpticalLatchFile{ L"optical_compose_crash_latch.txt", L"XEFG_OPTICAL_COMPOSE_FORCE" };
+	constexpr LatchFile kSharpUiLatchFile{ L"vulkan_sharp_ui_crash_latch.txt", L"XEFG_VULKAN_SHARP_UI_FORCE" };
+
+	std::filesystem::path CrashLatchPath(const LatchFile& latch) noexcept
 	{
 		try
 		{
@@ -151,7 +175,7 @@ namespace
 			std::filesystem::path dir = std::filesystem::path(localAppData) / L"dlssg-to-xefg";
 			std::error_code ec;
 			std::filesystem::create_directories(dir, ec);
-			return dir / L"optical_compose_crash_latch.txt";
+			return dir / latch.file;
 		}
 		catch (...)
 		{
@@ -159,7 +183,7 @@ namespace
 		}
 	}
 
-	void ReadOpticalCrashLatch(xefg_crash_latch::CrashLatchSession& session, uint32_t deviceId, uint32_t driverVersion) noexcept
+	void ReadCrashLatch(const LatchFile& latch, xefg_crash_latch::CrashLatchSession& session, uint32_t deviceId, uint32_t driverVersion) noexcept
 	{
 		try
 		{
@@ -170,12 +194,12 @@ namespace
 
 			wchar_t forceBuf[32]{};
 			const DWORD forceLen = GetEnvironmentVariableW(
-				L"XEFG_OPTICAL_COMPOSE_FORCE", forceBuf, static_cast<DWORD>(std::size(forceBuf)));
+				latch.force, forceBuf, static_cast<DWORD>(std::size(forceBuf)));
 			const bool forceOverride = (forceLen > 0 && forceLen < std::size(forceBuf)) &&
 				xefg_crash_latch::IsForceOverrideEnvValue(std::wstring_view(forceBuf, forceLen));
 
 			xefg_crash_latch::CrashLatchRecord stored{};
-			const auto path = OpticalCrashLatchPath();
+			const auto path = CrashLatchPath(latch);
 			if (!path.empty())
 			{
 				std::ifstream in(path);
@@ -193,13 +217,13 @@ namespace
 		}
 	}
 
-	void WriteOpticalCrashLatch(const xefg_crash_latch::CrashLatchRecord& record) noexcept
+	void WriteCrashLatch(const LatchFile& latch, const xefg_crash_latch::CrashLatchRecord& record) noexcept
 	{
 		if (!record.key.Valid())
 			return;
 		try
 		{
-			const auto path = OpticalCrashLatchPath();
+			const auto path = CrashLatchPath(latch);
 			if (path.empty())
 				return;
 			std::ofstream out(path, std::ios::trunc);
@@ -215,11 +239,11 @@ namespace
 		}
 	}
 
-	void DeleteOpticalCrashLatch() noexcept
+	void DeleteCrashLatch(const LatchFile& latch) noexcept
 	{
 		try
 		{
-			const auto path = OpticalCrashLatchPath();
+			const auto path = CrashLatchPath(latch);
 			if (!path.empty())
 				DeleteFileW(path.c_str());
 		}
@@ -266,6 +290,10 @@ namespace
 		bool opticalLatchArmed = false;
 		bool opticalLatchCleared = false;
 		uint64_t opticalLatchFrames = 0;
+		// And of Sharper motion and Cleaner UI, which go in it (file: vulkan_sharp_ui_crash_latch.txt)
+		xefg_crash_latch::CrashLatchSession sharpUiLatch{};
+		bool sharpUiLatchArmed = false;
+		uint32_t sharpUiProven = 0; // which of them (WantedSharpUi) have run for long enough
 
 #define VULKAN_RUNTIME_FIELD(name) PFN_##name name = nullptr;
 		VULKAN_RUNTIME_FNS(VULKAN_RUNTIME_FIELD)
@@ -320,10 +348,31 @@ namespace
 		if (!d.d3d || d.opticalLatchArmed || d.opticalLatchCleared ||
 		    !VulkanPolicy::WarpLatchWanted(xvk::IsOpticalComposeActive(d.d3d.Get()), xvk::IsDeltaWarpUntested(d.d3d.Get())))
 			return false;
-		WriteOpticalCrashLatch(d.opticalLatch.Arm());
+		WriteCrashLatch(kOpticalLatchFile, d.opticalLatch.Arm());
 		d.opticalLatchArmed = true;
 		d.opticalLatchFrames = 0;
 		return true;
+	}
+
+	// The same for Sharper motion and Cleaner UI, which may be turned on long after the composition has shown that it doesn't crash
+	bool ArmSharpUiLatch(Device& d)
+	{
+		if (!d.d3d || d.sharpUiLatchArmed || !(WantedSharpUi() & ~d.sharpUiProven) || !xvk::IsOpticalComposeActive(d.d3d.Get()) ||
+		    d.sharpUiLatch.decision == xefg_crash_latch::CrashLatchDecision::LatchedOff)
+			return false;
+		WriteCrashLatch(kSharpUiLatchFile, d.sharpUiLatch.Arm());
+		d.sharpUiLatchArmed = true;
+		return true;
+	}
+
+	void ClearSharpUiLatch(Device& d, uint32_t proven)
+	{
+		if (!d.sharpUiLatchArmed)
+			return;
+		DeleteCrashLatch(kSharpUiLatchFile);
+		d.sharpUiLatch.Reset();
+		d.sharpUiLatchArmed = false;
+		d.sharpUiProven |= proven;
 	}
 
 	// What the menu and supported() read, without waiting for an evaluation that holds gDevice.mutex
@@ -380,6 +429,7 @@ namespace
 		bool jittered = false;
 		int32_t model = 0;
 		int32_t loggedPath = -1;
+		uint32_t sharpUi = 0; // WantedSharpUi, when it was made
 		bool createFailed = false; // retried when settings or network path (including WMMA) change
 
 		std::array<Slot, 2> slots;
@@ -391,6 +441,7 @@ namespace
 		// 3-Tier Adaptive HUD Protection (zero-PCL-overhead inline compute + 4-slot non-blocking readback)
 		HudTier::StateMachine hudTierState;
 		HudTier::Decision hudDecision{};
+		uint32_t cleanerUiRealPair = 0;
 		HudTier::ActiveTier loggedHudTier = HudTier::ActiveTier::Interpolated;
 		bool hasLoggedHudTier = false;
 		bool loggedHudOverlay = false;
@@ -1384,11 +1435,16 @@ namespace
 			const int anyAmd = PerfEnvSwitch(L"XEFG_VK_WARP_ANY_AMD");
 			desc.warpAnyAmd = anyAmd >= 0 ? anyAmd == 1 : Plugin::options.vulkanWarpAnyAmd.load(std::memory_order_relaxed);
 		}
-		ReadOpticalCrashLatch(d.opticalLatch, dp4aDeviceId, vkDriverVersion);
+		ReadCrashLatch(kOpticalLatchFile, d.opticalLatch, dp4aDeviceId, vkDriverVersion);
 		if (d.opticalLatch.decision == xefg_crash_latch::CrashLatchDecision::LatchedOff)
-			d.opticalLatch.CountFallback(WriteOpticalCrashLatch);
+			d.opticalLatch.CountFallback([](const auto& record) { WriteCrashLatch(kOpticalLatchFile, record); });
 		d.opticalLatchArmed = false;
 		d.opticalLatchCleared = false;
+		ReadCrashLatch(kSharpUiLatchFile, d.sharpUiLatch, dp4aDeviceId, vkDriverVersion);
+		if (d.sharpUiLatch.decision == xefg_crash_latch::CrashLatchDecision::LatchedOff)
+			d.sharpUiLatch.CountFallback([](const auto& record) { WriteCrashLatch(kSharpUiLatchFile, record); });
+		d.sharpUiLatchArmed = false;
+		d.sharpUiProven = 0u;
 		desc.opticalComposeEnabled = Plugin::options.opticalCompose.load(std::memory_order_relaxed);
 		desc.opticalComposeCrashLatched = (d.opticalLatch.decision == xefg_crash_latch::CrashLatchDecision::LatchedOff);
 
@@ -1399,6 +1455,7 @@ namespace
 			return false;
 		}
 		ApplyLivePerfOptions(d.d3d.Get());
+		xvk::SetSharpHudCrashLatched(d.d3d.Get(), d.sharpUiLatch.decision == xefg_crash_latch::CrashLatchDecision::LatchedOff);
 		{
 			const int fn = PerfEnvSwitch(L"XEFG_FAST_NETWORKS");
 			xvk::SetFastNetworksEnvOverride(d.d3d.Get(), fn >= 0, fn == 1);
@@ -1655,6 +1712,8 @@ namespace
 				wantedUiMode = XEFGD_UI_MODE_UI_TEXTURE_PREMULTIPLIED;
 		}
 		const int32_t model = WantedModel(d);
+		const uint32_t sharpUi = d.d3d && xvk::IsOpticalComposeActive(d.d3d.Get()) &&
+			d.sharpUiLatch.decision != xefg_crash_latch::CrashLatchDecision::LatchedOff ? WantedSharpUi() : 0u;
 
 		ApplyTensorGate(d, model);
 
@@ -1668,7 +1727,8 @@ namespace
 
 		const bool sameSettings = f.width == bb.width && f.height == bb.height && f.format == format &&
 			f.depthWidth == depth.width && f.depthHeight == depth.height && f.motionFormat == motionFormat &&
-			f.uiMode == wantedUiMode && f.inverted == inverted && f.jittered == jittered && f.model == model;
+			f.uiMode == wantedUiMode && f.inverted == inverted && f.jittered == jittered && f.model == model &&
+			!(sharpUi & ~f.sharpUi);
 
 		if (sameSettings)
 		{
@@ -1719,6 +1779,7 @@ namespace
 		f.inverted = inverted;
 		f.jittered = jittered;
 		f.model = model;
+		f.sharpUi = sharpUi;
 
 		ID3D12Device* d3d = d.d3d.Get();
 		const VkFormat motionView = motionFormat == DXGI_FORMAT_R32G32_FLOAT ? VK_FORMAT_R32G32_SFLOAT
@@ -1847,9 +1908,15 @@ namespace
 		xefgd_handle_t context = nullptr;
 		// Before XeFG builds its pipelines: a driver that crashes compiling one of the rewritten shaders must be latched too
 		const bool latchArmedHere = ArmWarpLatch(gDevice);
+		const bool sharpUiArmedHere = ArmSharpUiLatch(gDevice);
 		const auto dropLatch = [&] {
+			if (sharpUiArmedHere)
+			{
+				DeleteCrashLatch(kSharpUiLatchFile);
+				gDevice.sharpUiLatchArmed = false;
+			}
 			if (!latchArmedHere) return; // no context, no crash
-			DeleteOpticalCrashLatch();
+			DeleteCrashLatch(kOpticalLatchFile);
 			gDevice.opticalLatchArmed = false;
 		};
 		xefgd_result_t result = CallXeFG("CreateContext", [&] { return XeFG::CreateContext(d3d, &context); });
@@ -2653,6 +2720,15 @@ namespace
 			++f.coopParitySeq;
 		}
 		ArmWarpLatch(d);
+		ArmSharpUiLatch(d);
+		// The game's pair of real frames, for all that is generated between them
+		const bool cleanerUi = f.hudDecision.runCleanerUi && d.d3d;
+		uint64_t cleanerUiFrames = 0u;
+		if (d.d3d)
+		{
+			xvk::SetCleanerUiPair(d.d3d.Get(), cleanerUi ? f.cleanerUiRealPair : 0u);
+			cleanerUiFrames = cleanerUi ? xvk::GetSharpHudStats(d.d3d.Get()).cleanerUiFrames : 0u;
+		}
 		const bool dotPortBegan = vkDotGate.active && xvk::BeginDotPort(f.list.Get(), vkDotGate.waveSize);
 		const xefgd_result_t result = CallXeFG("Execute", [&] { return XeFG::Execute(f.context, f.list.Get(), f.exec); });
 		if (d.opticalLatchArmed && !d.opticalLatchCleared && d.d3d && ++d.opticalLatchFrames &&
@@ -2660,9 +2736,20 @@ namespace
 		    VulkanPolicy::WarpLatchDone(xvk::IsOpticalComposeActive(d.d3d.Get()), xvk::IsDeltaWarpUntested(d.d3d.Get()),
 		                                xvk::OpticalComposeCommitCount(d.d3d.Get()), xvk::DeltaWarpSeenCount(d.d3d.Get()), d.opticalLatchFrames))
 		{
-			DeleteOpticalCrashLatch();
+			DeleteCrashLatch(kOpticalLatchFile);
 			d.opticalLatch.Reset();
 			d.opticalLatchCleared = true;
+		}
+		if (d.d3d && (cleanerUi || d.sharpUiLatchArmed))
+		{
+			const auto now = xvk::GetSharpHudStats(d.d3d.Get());
+			if (cleanerUi && !xefg_measure::IsMeasuringOnRoute(xefg_measure::Route::Vulkan))
+				f.hudTierState.NotifyCleanerUiCommit(now.cleanerUiFrames > cleanerUiFrames);
+			// Enough frames of each that is on
+			const uint32_t wanted = WantedSharpUi();
+			if ((!(wanted & kWantsSharpMotion) || now.sharpFrames >= VulkanPolicy::kOpticalCrashLatchClearCommits) &&
+			    (!(wanted & kWantsCleanerUi) || now.cleanerUiFrames >= VulkanPolicy::kOpticalCrashLatchClearCommits))
+				ClearSharpUiLatch(d, wanted);
 		}
 		uint32_t dotPartsNow = 0u;
 		if (dotPortBegan)
@@ -3124,7 +3211,9 @@ namespace
 		}
 
 		HudTier::Inputs vkHudInputs{};
-		vkHudInputs.cleanerUiReason = "vulkan_route";
+		const auto sharpUiStats = d.d3d ? xvk::GetSharpHudStats(d.d3d.Get()) : xvk::SharpHudStats{};
+		vkHudInputs.cleanerUiUsable = sharpUiStats.cleanerUiReady;
+		vkHudInputs.cleanerUiReason = sharpUiStats.cleanerUiReason.c_str();
 		vkHudInputs.mode = vkHudMode;
 		vkHudInputs.hudlessUiEnabled = hudlessUiEnabled;
 		vkHudInputs.hasGameHudless = !hideHudless && rawGameHudless != nullptr;
@@ -3500,6 +3589,8 @@ namespace
 		slot.jitterX = sanitizeFinite(parameters.GetOr<float>("DLSSG.JitterOffsetX", 0.0f), 0.0f);
 		slot.jitterY = sanitizeFinite(parameters.GetOr<float>("DLSSG.JitterOffsetY", 0.0f), 0.0f);
 		slot.reset = reset;
+		f.cleanerUiRealPair = OpticalD3d12Policy::NextHudPair(f.cleanerUiRealPair, reset);
+		f.hudTierState.NotifyCleanerUiRealPair(reset, GetTickCount64()); // for the next pair
 
 		BuildViewMatrix(parameters, slot.view);
 		ReadClampedSubrect(parameters, "DLSSG.BackbufferSubrectBaseX", "DLSSG.BackbufferSubrectBaseY",
@@ -4203,10 +4294,11 @@ namespace
 			xefg_dp4a_perf::NotifyCleanExit();
 			if (gDevice.opticalLatchArmed && !gDevice.opticalLatchCleared)
 			{
-				DeleteOpticalCrashLatch();
+				DeleteCrashLatch(kOpticalLatchFile);
 				gDevice.opticalLatch.Reset();
 				gDevice.opticalLatchCleared = true;
 			}
+			ClearSharpUiLatch(gDevice, 0u);
 			if (!gDevice.retiredFeatures.empty())
 				Log::Warn("Vulkan Shutdown: exit retire left fences_pending={}", gDevice.retiredFeatures.size());
 
@@ -4581,6 +4673,59 @@ void VulkanRuntime::SetColumnSplatMeasureSuspended(bool off) noexcept
 	}
 	if (dev)
 		xvk::SetColumnSplatMeasureSuspended(dev.Get(), off);
+}
+
+VulkanRuntime::SharpUiStatus VulkanRuntime::GetSharpUiStatus()
+{
+	Microsoft::WRL::ComPtr<ID3D12Device> dev;
+	{
+		std::scoped_lock lock(gStatusMutex);
+		dev = gStatusXvkDevice;
+	}
+	if (!dev) return {};
+	const auto st = xvk::GetSharpHudStats(dev.Get());
+	const uint32_t wanted = WantedSharpUi();
+	SharpUiStatus out{};
+	out.evaluated = true;
+	out.sharpUsable = st.sharpReady && (wanted & kWantsSharpMotion) != 0u;
+	out.sharpActive = st.sharpActive;
+	out.sharpReason = st.sharpReason;
+	out.sharpFrames = st.sharpFrames;
+	out.cleanerUiUsable = st.cleanerUiReady && (wanted & kWantsCleanerUi) != 0u;
+	out.cleanerUiActive = st.cleanerUiActive;
+	out.cleanerUiReason = st.cleanerUiReason;
+	out.cleanerUiFrames = st.cleanerUiFrames;
+	return out;
+}
+
+void VulkanRuntime::SetSharpMotionMeasureSuspended(bool off) noexcept
+{
+	Microsoft::WRL::ComPtr<ID3D12Device> dev;
+	{
+		std::scoped_lock lock(gStatusMutex);
+		dev = gStatusXvkDevice;
+	}
+	if (dev) xvk::SetSharperMotionMeasureSuspended(dev.Get(), off);
+}
+
+void VulkanRuntime::SetCleanerUiMeasureSuspended(bool off) noexcept
+{
+	Microsoft::WRL::ComPtr<ID3D12Device> dev;
+	{
+		std::scoped_lock lock(gStatusMutex);
+		dev = gStatusXvkDevice;
+	}
+	if (dev) xvk::SetCleanerUiMeasureSuspended(dev.Get(), off);
+}
+
+void VulkanRuntime::SetSharpUiForcedOffForMeasure(bool off) noexcept
+{
+	Microsoft::WRL::ComPtr<ID3D12Device> dev;
+	{
+		std::scoped_lock lock(gStatusMutex);
+		dev = gStatusXvkDevice;
+	}
+	if (dev) xvk::SetSharpHudForcedOff(dev.Get(), off);
 }
 
 bool VulkanRuntime::HasStockWarpFallback() noexcept

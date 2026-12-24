@@ -154,6 +154,23 @@ namespace VulkanRuntime
 	};
 	ColumnSplatStatus GetColumnSplatStatus();
 	void SetColumnSplatMeasureSuspended(bool off) noexcept;
+	// Sharper motion and Cleaner UI in OpticalCompose. usable is as active, but M1 holding it back doesn't count
+	struct SharpUiStatus
+	{
+		bool evaluated = false;
+		bool sharpUsable = false;
+		bool sharpActive = false;
+		std::string sharpReason;
+		uint64_t sharpFrames = 0;
+		bool cleanerUiUsable = false;
+		bool cleanerUiActive = false;
+		std::string cleanerUiReason;
+		uint64_t cleanerUiFrames = 0;
+	};
+	SharpUiStatus GetSharpUiStatus();
+	void SetSharpMotionMeasureSuspended(bool off) noexcept;
+	void SetCleanerUiMeasureSuspended(bool off) noexcept;
+	void SetSharpUiForcedOffForMeasure(bool off) noexcept; // both, while M1 measures what they go in
 	bool HasStockWarpFallback() noexcept;
 	bool IsXvkDevice(ID3D12Device* device) noexcept;
 } // namespace VulkanRuntime
