@@ -1535,7 +1535,7 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 	{
 		auto& rt = HostHudRuntime();
 		std::lock_guard lock(rt.mutex);
-		if (const uint32_t scales = rt.flowSize.For(params->firstFrameIndex, Plugin::options.fineFlow.load(std::memory_order_relaxed)); scales != 0u && params->networkScales == 0u)
+		if (const uint32_t scales = rt.flowSize.For(params->firstFrameIndex, Plugin::options.fineFlow.load(std::memory_order_relaxed), model); scales != 0u && params->networkScales == 0u)
 		{
 			if (!outCtx.hasPatchedExecParams)
 				outCtx.patchedExecParams = *params;

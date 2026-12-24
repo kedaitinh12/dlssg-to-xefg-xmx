@@ -809,6 +809,9 @@ namespace
 		g.quads = false;
 		CHECK(!EvaluateCleanerUiGate(g).usable && std::strcmp(EvaluateCleanerUiGate(g).reason, "not_quads") == 0);
 		g.quads = true;
+		g.oddSize = true;
+		CHECK(!EvaluateCleanerUiGate(g).usable && std::strcmp(EvaluateCleanerUiGate(g).reason, "odd_size") == 0);
+		g.oddSize = false;
 		g.opticalCommitting = false;
 		CHECK(!EvaluateCleanerUiGate(g).usable && std::strcmp(EvaluateCleanerUiGate(g).reason, "no_optical_commit") == 0);
 		g.opticalCommitting = true;

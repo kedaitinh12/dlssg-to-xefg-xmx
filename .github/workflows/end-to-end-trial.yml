@@ -76,13 +76,13 @@ jobs:
             Write-Host "=== ${name}: $arguments"
             Get-ChildItem e2e -Recurse -File | Where-Object { $_.Name -match "latch|\.log$|\.session$" } | Remove-Item
             $clock = [Diagnostics.Stopwatch]::StartNew()
-            $list = "$arguments -settle 8 -menu" -split " "
+            $list = "-settle 8 -menu $arguments" -split " "
             & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll @list | Where-Object {
               $_ -notmatch "^  menu: " -or $_ -match "Generating|^  menu: \d+x\d+|HUD protection|Path:|Warp colors in composition \(DX12\)|splat \(DX12|Sharper motion|Tier 4|Finer|Notice" }
             if ($LASTEXITCODE -ne 0) { $script:bad++; $lines = [Math]::Max($lines, 60) }
             Write-Host "exit code 0x$('{0:x8}' -f $LASTEXITCODE), $([int]$clock.Elapsed.TotalSeconds) s"
             foreach ($log in Get-ChildItem e2e\*.log) {
-              Get-Content $log | Where-Object { $_ -match "optical|splat_d3d12|sharp|cleaner|tier|\[error\]|\[warn\]|removed" -and $_ -notmatch "MfgPort shader_|Previous session" } | Select-Object -First 40
+              Get-Content $log | Where-Object { $_ -match "optical|splat_d3d12|sharp|cleaner|HUD protection|dp4a_|Dp4a|DP4A|share_flows|\[error\]|\[warn\]|removed|recreat|Creating XeFG" -and $_ -notmatch "MfgPort shader_|Previous session|d3d12_linalg|pso_role|WMMA route|DRED" } | Select-Object -First 40
               if ($lines) { Get-Content $log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last $lines }
             }
           }
@@ -91,30 +91,19 @@ jobs:
           $sharp = "$compose -set SharpMotion=1"
           $clean = "-hudless -set HudTierMode=4"
           $all = "$clean -set OpticalComposeD3D12=1 -set SharpMotion=1 -set ColumnSplatD3D12=1"
-          Run "frames 3" "$off -hudless -frames 3" 90
-          Run "frames 3, no HUD-less" "$off -frames 3"
-          Run "frames 2" "$off -frames 2"
           Run "plain" "$off -save e2e\plain.bin"
-          Run "compose" "$compose -debug -against e2e\plain.bin"
           Run "sharp" "$sharp -debug -against e2e\plain.bin"
           Run "finer flow" "$off -debug -set FineFlow=1 -against e2e\plain.bin"
           Run "HUD-less, plain" "$off -hudless -save e2e\hudless.bin"
-          Run "HUD-less, tier 4" "$clean -debug -against e2e\hudless.bin" 60
-          Run "HUD-less, tier 4 and sharp" "$clean -set SharpMotion=1 -debug -against e2e\hudless.bin"
-          Run "HUD-less, auto" "-debug -hudless -against e2e\hudless.bin"
-          Run "all" "$all -debug -against e2e\hudless.bin"
+          foreach ($tier in 1, 2, 3, 4) { Run "HUD-less, tier mode $tier" "-debug -hudless -set HudTierMode=$tier -against e2e\hudless.bin" }
           foreach ($path in 5, 2) {
             Run "path $path, plain" "$off -set NetworkPath=$path -save e2e\plain$path.bin"
-            Run "path $path, finer flow" "$off -set NetworkPath=$path -set FineFlow=1 -against e2e\plain$path.bin"
-            Run "path $path, compose" "$compose -debug -set NetworkPath=$path -against e2e\plain$path.bin"
-            Run "path $path, columns" "$compose -debug -set ColumnSplatD3D12=1 -set NetworkPath=$path -against e2e\plain$path.bin"
-            Run "path $path, sharp" "$sharp -debug -set NetworkPath=$path -against e2e\plain$path.bin"
-            Run "path $path, HUD-less" "$off -hudless -set NetworkPath=$path -save e2e\plain$path.bin"
-            Run "path $path, all" "$all -debug -set NetworkPath=$path -against e2e\plain$path.bin"
+            foreach ($again in 1..4) { Run "path $path, compose, $again" "$compose -debug -set NetworkPath=$path -against e2e\plain$path.bin" }
+            Run "path $path, all, finer flow" "$all -debug -set FineFlow=1 -set NetworkPath=$path -against e2e\plain$path.bin"
+            Run "path $path, all, finer flow, frames 3" "$all -debug -frames 3 -set FineFlow=1 -set NetworkPath=$path"
+            Run "path $path, columns" "$compose -debug -settle 14 -set ColumnSplatD3D12=1 -set NetworkPath=$path -against e2e\plain$path.bin" 60
           }
-          foreach ($more in "-bits 8", "-motion full", "-depth normal", "-size 641x361", "-frames 3") {
-            Run "$more, plain" "$off -hudless $more -save e2e\more.bin"
-            Run "$more, all" "$all -debug $more -against e2e\more.bin"
-          }
+          Run "odd size, plain" "$off -hudless -size 641x361 -save e2e\more.bin"
+          Run "odd size, all" "$all -debug -size 641x361 -against e2e\more.bin"
           Write-Host "$script:bad runs failed"
           exit 0

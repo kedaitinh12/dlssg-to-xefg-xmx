@@ -1,4 +1,5 @@
 #include "Plugin.h"
+#include "FineFlow.h"
 #include "PerfOptions.h"
 #include "MfgPort/OpticalD3d12.h"
 #include "MfgPort/Dp4aNetworkPort.h"
@@ -1817,15 +1818,22 @@ namespace
 			}
 
 			bool fineFlow = Plugin::options.fineFlow;
-			if (api->Checkbox("Finer optical flow", &fineFlow))
+			if (api->Checkbox("Finer optical flow (DP4A models)", &fineFlow))
 			{
 				Plugin::options.fineFlow = fineFlow;
 				api->SetBool(self, "FineFlow", fineFlow);
 				NotifySettingChanged(NoticeKind::LiveSaved, "Finer optical flow");
 			}
-			HelpMarker("XeFG looks for motion at half of the picture's size instead of a quarter. That is for small and thin things\n"
-					   "that move by themselves, which the game's motion vectors miss. Costs a good deal of GPU time: with it those\n"
-					   "networks have four times as much to do. \"Measure in game\" says how much it is here. All models and APIs.");
+			if (const int32_t model = FineFlow::gModel.load(std::memory_order_relaxed); fineFlow && model != 0)
+			{
+				api->SameLine();
+				api->TextDisabled(model == FineFlow::kModel ? "on" : "off: other_model");
+			}
+			HelpMarker("XeFG looks for motion at half of the picture's size instead of a quarter: for small and thin things that move\n"
+					   "by themselves, which the game's motion vectors miss. Only with the network paths \"Fallback (DP4a)\" and\n"
+					   "\"DP4A Performance\", on all APIs: the model of the other paths doesn't have the choice. In a test scene the\n"
+					   "generated frames got about a fifth closer to the real ones, for half as much more work on the networks.\n"
+					   "\"Measure in game\" says what it costs here.");
 
 			bool ghostBuster = Plugin::options.ghostBuster;
 			if (api->Checkbox("GhostBuster anti-ghosting", &ghostBuster))

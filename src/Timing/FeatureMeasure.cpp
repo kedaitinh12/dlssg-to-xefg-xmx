@@ -351,8 +351,9 @@ bool FineFlowAvailable(std::string& reason)
 		reason = "off_in_menu";
 		return false;
 	}
-	reason = "not_seen";
-	return FineFlow::gPairs.load(std::memory_order_relaxed) != 0u;
+	const int32_t model = FineFlow::gModel.load(std::memory_order_relaxed);
+	reason = model != 0 && model != FineFlow::kModel ? "other_model" : "not_seen";
+	return model == FineFlow::kModel && FineFlow::gPairs.load(std::memory_order_relaxed) != 0u;
 }
 
 void FineFlowSuspend(bool off)

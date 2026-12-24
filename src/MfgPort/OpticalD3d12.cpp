@@ -331,6 +331,7 @@ namespace
 		int32_t armedHudRbSlot = -1;
 		bool armedHudRbCommitted = false;
 		bool lastComposeKnown = false;
+		bool lastOutputOdd = false; // its width or its height
 		bool lastComposeUseQuads = true;
 		bool lastComposeSharp = false; // it had what Sharper motion needs, whether or not M1 held that back
 		uint64_t lastOpticalCommitExec = 0;
@@ -1657,6 +1658,7 @@ Status GetStatus() noexcept
 	// 60 real frames at the most of 6x. Held back for a measurement isn't gone
 	cIn.opticalCommitting = s.committed != 0u && (gRt.latchedSuspend || gRt.execSeq - gRt.lastOpticalCommitExec <= 300u);
 	cIn.quads = !gRt.lastComposeKnown || gRt.lastComposeUseQuads;
+	cIn.oddSize = gRt.lastOutputOdd;
 	cIn.crashLatched = gRt.cleanerUiLatchedOff;
 	cIn.f1ProgramsValid = gRt.blobs.tier4F1Valid && !t4Failed && (t4F1Ready || t4Compiling || !gRt.cleanerUiPsoLaunchRequested);
 	cIn.f2ProgramsValid = gRt.blobs.tier4F2Valid && t4F2Ready;
@@ -2101,6 +2103,7 @@ void BeginExecute(
 		gRt.loggedColOff = false;
 		gRt.hudCommittedPair = 0;
 		gRt.lastComposeKnown = false;
+		gRt.lastOutputOdd = false;
 		gRt.lastComposeUseQuads = true;
 		gRt.pendingStatsSamples.clear();
 		for (auto& rb : gRt.statsRb)
@@ -2829,8 +2832,8 @@ bool OnDispatch(
 		const bool wantCleanerUiProbe = !wantCleanerUiActive && gRt.execRunCleanerUiProbe &&
 		                                !gRt.latchedSuspend && !gRt.latchedCleanerUiSuspend &&
 		                                !gRt.latchedForceDisableCleanerUi;
-		// The mask of an output of an odd size would end before it
-		const bool quadsCompatible = (!gRt.lastComposeKnown || gRt.lastComposeUseQuads) && (w[38] & 1u) == 0u && (w[39] & 1u) == 0u;
+		gRt.lastOutputOdd = ((w[38] | w[39]) & 1u) != 0u;
+		const bool quadsCompatible = (!gRt.lastComposeKnown || gRt.lastComposeUseQuads) && !gRt.lastOutputOdd;
 		const bool tier4PsosOk = gRt.tier4F1PsosReady.load(std::memory_order_acquire) &&
 		                         gRt.hudResetRs && gRt.hudWarpRs && gRt.hudComposeRs &&
 		                         gRt.psoHudResetLists && gRt.psoHudMask && gRt.psoHudTiles &&

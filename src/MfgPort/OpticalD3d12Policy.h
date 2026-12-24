@@ -470,6 +470,7 @@ namespace OpticalD3d12Policy
 		bool opticalActive = false;
 		bool opticalCommitting = true; // the composition of ours went in lately
 		bool quads = true;             // and it was the one by quads, the only one with Cleaner UI
+		bool oddSize = false;          // of the output: the mask would end before it
 		bool crashLatched = false;
 		bool f1ProgramsValid = false;
 		bool f2ProgramsValid = false;
@@ -501,6 +502,8 @@ namespace OpticalD3d12Policy
 			return {false, false, false, "optical_inactive"};
 		if (!in.opticalCommitting)
 			return {false, false, false, "no_optical_commit"};
+		if (in.oddSize)
+			return {false, false, false, "odd_size"};
 		if (!in.quads)
 			return {false, false, false, "not_quads"};
 		const bool layerOk = in.layerRequested && in.f2ProgramsValid;
