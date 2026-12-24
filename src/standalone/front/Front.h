@@ -44,6 +44,9 @@ struct Picture
 	uint32_t flags = 0u;      // kRequestBottomUp
 	LUID adapter{};
 	bool exclusive = false; // the display is the game's alone: nothing can be put over it
+	// From outside the game (kRequestOutside)
+	uint32_t process = 0u; // the game's
+	int64_t at = 0;        // when Windows had the picture, in QueryPerformanceCounter ticks
 };
 
 // What an API's file opens from the host's answer. The handles in it are the front's to close after that
@@ -66,7 +69,7 @@ class Front
 public:
 	static Front& Get() noexcept;
 
-	bool Start(HMODULE self) noexcept; // reads the ini, false: stay out of this game
+	bool Start(HMODULE self, bool fromOutside = false) noexcept; // reads the ini, false: stay out of this game
 	bool Active() const noexcept { return active; }
 
 	// Whether this one's pictures are taken: a swap chain, a device or a window that shows one of this size now, only compared. The one with
@@ -92,7 +95,10 @@ public:
 	bool WantsScene() const noexcept { return scene; } // Scene.h
 	bool Borderless() const noexcept { return active && borderless; } // exclusive fullscreen is made a window as large as the screen
 	void Leave() noexcept; // the device or the window goes away
+	void Hide() noexcept;  // takes the surface off the window until the next picture
+	bool Broken() const noexcept { return broken; } // for good
 	void Stop() noexcept;
+	void End(uint32_t ms) noexcept; // from outside: waits for the host, not longer than that
 
 	const std::wstring& Folder() const noexcept { return folder; }
 
@@ -113,6 +119,7 @@ private:
 	std::wstring folder, ini;
 	bool active = false, started = false, covered = false, broken = false, borderless = true, taking = false, scene = false;
 	bool inGame = true; // 64-bit: the host is a thread here
+	bool outside = false;
 
 	HANDLE mapping = nullptr, wake = nullptr, hostProcess = nullptr, hostThread = nullptr;
 	Block* block = nullptr;
@@ -142,6 +149,7 @@ private:
 	bool guarded = false;
 	uint32_t pictures = 0u;
 	Limiter limiter;
+	Thinner thinner;
 	uint64_t lastBeat = 0u;
 	int64_t lastBeatAt = 0;
 	uint32_t lastState = 0xFFFFFFFFu;

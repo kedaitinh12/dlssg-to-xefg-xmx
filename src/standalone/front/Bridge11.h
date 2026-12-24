@@ -27,7 +27,7 @@ public:
 	bool Given(uint64_t number) const noexcept { return !ready || ready->GetCompletedValue() >= number; } // copied, and the copy is done
 	void Drawn(uint64_t number, uint32_t ms) const noexcept;
 
-	bool Copy(ID3D11Texture2D* from, uint32_t slot, uint64_t number) noexcept;
+	bool Copy(ID3D11Texture2D* from, uint32_t slot, uint64_t number, const D3D11_BOX* part = nullptr) noexcept; // of the slot's size
 	bool Write(const void* rows, uint32_t pitch, uint32_t slot, uint64_t number) noexcept;
 	void Give(uint64_t number) noexcept; // the picture is in its slot
 

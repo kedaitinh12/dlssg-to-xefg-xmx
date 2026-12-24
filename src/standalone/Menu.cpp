@@ -261,11 +261,16 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 	Tip("Some games show every picture twice, for example when they are held to 30. Frames between two pictures that are the same stand still, and the\n"
 		"next ones jump. This finds such pictures and makes the frames between those that differ.");
 	ImGui::Checkbox("Keep to what the display can show", &s.limitToDisplay);
-	Tip("Slows the game down a little so that the display shows every frame. Without it, frames over the refresh rate are lost and the\n"
+	const bool outside = (block.request.flags & kRequestOutside) != 0u;
+	Tip(outside ? "The game can't be slowed down from outside. When it shows much more than the display has room for, only every second or third picture is\n"
+		"taken. A limit in the game to half the display's rate, for 2x, is better." :
+		"Slows the game down a little so that the display shows every frame. Without it, frames over the refresh rate are lost and the\n"
 		"motion is uneven.");
+	ImGui::BeginDisabled(outside);
 	ImGui::Checkbox("Keep the game from working ahead", &s.lowLatency);
 	Tip("The game goes on to its next picture only when the graphics card is through with the one before the last. Less delay where the graphics card is\n"
-		"what holds the game up, for a few frames a second. Games with Reflex, Anti-Lag 2 or XeLL do better with those.");
+		"what holds the game up, for a few frames a second. Games with Reflex, Anti-Lag 2 or XeLL do better with those. Not from outside the game.");
+	ImGui::EndDisabled();
 	ImGui::Checkbox("V-Sync", &s.vsync);
 	Tip("No tearing without a variable refresh rate, for more latency.");
 	const bool canHaveScene = block.hostPid == block.gamePid && (block.api == Api::D3D11 || block.api == Api::D3D12);

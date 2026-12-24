@@ -5,6 +5,7 @@
 #include "standalone/HostSettings.h"
 #include "standalone/MeasurePolicy.h"
 #include "standalone/PacerPolicy.h"
+#include "standalone/outside/OutsidePolicy.h"
 
 #include <algorithm>
 #include <cmath>
@@ -234,6 +235,57 @@ int main(int argc, char**)
 		CHECK(limiter.Next(now, 0) == now);
 		CHECK(limiter.Next(now, 10'000) == now);
 		CHECK(limiter.Next(now - 1'000'000, 10'000) == now - 1'000'000);
+	}
+
+	// The thinner: every picture as long as the display has room for its frames or nearly so, else one out of two, three, ..., evenly, and not to and
+	// fro when it could be either. A pause or another limit starts it over
+	{
+		const auto taken = [](double period, int64_t minimum, double jitter, int pictures, int& longest) {
+			Thinner thinner;
+			std::mt19937 rng(5);
+			int took = 0, since = 0;
+			longest = 0;
+			for (int i = 0; i < pictures; ++i)
+			{
+				const double late = jitter * period * (static_cast<double>(rng() % 1000u) / 1000.0 - 0.5);
+				const bool take = thinner.Take(1'000'000 + static_cast<int64_t>(period * i + late), minimum);
+				if (i < 64) continue; // it has seen how quick the game is
+				took += take;
+				since = take ? 0 : since + 1;
+				longest = (std::max)(longest, since);
+			}
+			return took;
+		};
+		int longest = 0;
+		CHECK(taken(166'667, 0, 0.3, 1064, longest) == 1000); // no limit
+		CHECK(taken(166'667, 138'889, 0.3, 1064, longest) == 1000); // 60 on 144 Hz with 2x
+		CHECK(taken(133'000, 138'889, 0.3, 1064, longest) == 1000); // a little too quick
+		CHECK(taken(83'333, 138'889, 0.3, 1064, longest) == 500 && longest == 1); // 120
+		CHECK(taken(69'444, 138'889, 0.3, 1064, longest) == 500 && longest == 1); // 144
+		CHECK(std::abs(taken(33'333, 138'889, 0.3, 1064, longest) - 250) <= 1 && longest == 3); // 300
+		const int either = taken(92'593, 138'889, 0.5, 1064, longest); // one and a half
+		CHECK(either == 1000 || (either == 500 && longest == 1));
+		Thinner thinner;
+		int64_t at = 1'000'000;
+		for (int i = 0; i < 200; ++i) thinner.Take(at += 83'333, 138'889);
+		CHECK(thinner.OneOf() == 2u);
+		CHECK(thinner.Take(at += 5'000'000, 138'889)); // the first after a pause
+		CHECK(thinner.Take(at += 83'333, 0) && thinner.OneOf() == 1u && thinner.Take(at += 83'333, 0)); // the limit is off
+		CHECK(thinner.Take(at - 500'000, 0)); // a clock that jumps back
+	}
+
+	// The game's part of its window's picture
+	{
+		const Box part = GamesPart(816, 639, { 100, 100, 916, 739 }, { 108, 131, 908, 731 });
+		CHECK((part == Box{ 8, 31, 808, 631 })); // a title bar and edges
+		CHECK((GamesPart(1920, 1080, { 0, 0, 1920, 1080 }, { 0, 0, 1920, 1080 }) == Box{ 0, 0, 1920, 1080 })); // borderless
+		CHECK((GamesPart(1366, 768, { -1366, 0, 0, 768 }, { -1366, 0, 0, 768 }) == Box{ 0, 0, 1366, 768 })); // a display to the left
+		CHECK((GamesPart(800, 640, { 0, 0, 1200, 960 }, { 12, 48, 1188, 948 }) == Box{ 8, 32, 792, 632 })); // a window that Windows scales up
+		CHECK((GamesPart(1000, 1000, { 10, 10, 1010, 1010 }, { 0, 0, 1020, 1020 }) == Box{ 0, 0, 1000, 1000 })); // never past the picture
+		CHECK(GamesPart(0, 0, { 0, 0, 10, 10 }, { 0, 0, 10, 10 }).Width() == 0 && GamesPart(10, 10, {}, { 0, 0, 10, 10 }).Width() == 0 &&
+			GamesPart(10, 10, { 0, 0, 10, 10 }, { 50, 50, 60, 60 }).Width() == 0);
+		constexpr HotKey key = ReadHotKey(1607u);
+		static_assert(key.key == 'G' && key.control && key.alt && !key.shift && ReadHotKey(0x178u).shift && ReadHotKey(0x178u).key == 0x78u);
 	}
 
 	// A hitch: no frames between two pictures far apart, twice at most. Slow isn't a hitch

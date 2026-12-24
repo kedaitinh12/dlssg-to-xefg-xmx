@@ -362,7 +362,7 @@ private:
 		if (!pressed)
 			return false;
 		const HWND front = GetForegroundWindow(); // not what is typed into another window
-		return front == nullptr || GetAncestor(front, GA_ROOT) == GetAncestor(Window(), GA_ROOT);
+		return front == nullptr || GetAncestor(front, GA_ROOT) == GetAncestor(GamesWindow(), GA_ROOT);
 	}
 
 	void Keys() noexcept
@@ -372,7 +372,10 @@ private:
 			on = !on;
 		if (Pressed(s.latencyKey, latencyDown))
 			TestLatency();
-		if (!Pressed(s.menuKey, menuDown))
+		const uint32_t times = block.menuAsked.load(std::memory_order_acquire);
+		const bool asked = times != menuAsked;
+		menuAsked = times;
+		if (!(Outside() ? asked : Pressed(s.menuKey, menuDown)))
 			return;
 		const bool open = !menuOpen;
 		menuOpen = open;
@@ -431,6 +434,10 @@ private:
 	}
 
 	HWND Window() const noexcept { return reinterpret_cast<HWND>(static_cast<uintptr_t>(block.request.window)); }
+	bool Outside() const noexcept { return (block.request.flags & kRequestOutside) != 0u; } // in a process with the front, and with no game in it
+	bool OwnProcess() const noexcept { return start.game != nullptr || Outside(); }
+	// The one that the game gets the keyboard and the mouse with. From outside it is whatever has them while the front's window is there
+	HWND GamesWindow() const noexcept { return !Outside() ? Window() : IsWindowVisible(Window()) ? GetForegroundWindow() : nullptr; }
 
 	// ---- What lives as long as the host ------------------------------------------------------------------------------------------
 
@@ -450,7 +457,7 @@ private:
 			return Fail(Reason::NoDevice, E_NOINTERFACE, "d3d12.dll");
 		wchar_t text[8]{};
 		const bool test = GetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", text, 8u) == 1u && text[0] == L'1';
-		if (test && start.game && debugInterface) // in the game's process the test's game has done it
+		if (test && OwnProcess() && debugInterface) // in the game's process the test's game has done it
 		{
 			ComPtr<ID3D12Debug> debug;
 			if (SUCCEEDED(debugInterface(IID_PPV_ARGS(&debug))))
@@ -514,7 +521,7 @@ private:
 		generator = test ? MakeTestGenerator(device.Get()) : MakeXeFgGenerator();
 		if (!generator)
 			return Fail(Reason::NoGenerator, E_FAIL, "the generator");
-		Say("info", "host: on %ls (0x%04x:0x%04x), %s, %s process", ad.Description, ad.VendorId, ad.DeviceId, generator->Name(), start.game ? "own" : "the game's");
+		Say("info", "host: on %ls (0x%04x:0x%04x), %s, %s process", ad.Description, ad.VendorId, ad.DeviceId, generator->Name(), OwnProcess() ? "own" : "the game's");
 		return true;
 	}
 
@@ -1049,7 +1056,7 @@ private:
 		measure.Arrived(game);
 		if (measure.On())
 		{
-			warp.Listen(start.ini, start.game != nullptr);
+			warp.Listen(start.ini, OwnProcess());
 			measure.Look(LUID{ block.request.luidLow, block.request.luidHigh });
 		}
 
@@ -1261,7 +1268,7 @@ private:
 		warp.Forget(index);
 		if ((Settings().warp || latencyOn.load(std::memory_order_relaxed)) && valid && !first && !warpFailed)
 		{
-			if (warp.Prepare(device.Get(), start.ini, start.game != nullptr, width, height, motionWidth, motionHeight, workFormat))
+			if (warp.Prepare(device.Get(), start.ini, OwnProcess(), width, height, motionWidth, motionHeight, workFormat))
 				warp.Keep(workList.Get(), index, motion.Get(), sceneHere ? scene.verticalFov : 0.0f);
 			else
 			{
@@ -1724,7 +1731,7 @@ private:
 		const UINT index = surface->GetCurrentBackBufferIndex();
 		ID3D12Resource* back = backBuffers[index].Get();
 		static_assert(std::extent_v<decltype(showAllocators)> == Warp::kSlots && kGroups == Warp::kGroups);
-		frame = warp.Draw(showList.Get(), turn, frame, share, Window(), now.warp && on && !menuOpen, now.warpStrength);
+		frame = warp.Draw(showList.Get(), turn, frame, share, GamesWindow(), now.warp && on && !menuOpen, now.warpStrength);
 		if (const char* news = warp.News())
 			Say("info", "host: %s", news);
 		if (!scaled)
@@ -1905,6 +1912,7 @@ private:
 	HostSettings settings{}, saved{}; // the menu changes the first one, on the thread that shows
 	std::atomic<bool> on{ false }, menuOpen{ false }, failed{ false };
 	bool working = false, savedOn = false, limitStale = true, restart = true, toggleDown = false, menuDown = false, stopped = false;
+	uint32_t menuAsked = 0u; // of the block's, answered
 	uint32_t multiplier = 0u; // of the next picture. 1: nothing is generated. 2 at a steady rate, where the number changes
 	uint32_t generation = 0u, failures = 0u;
 	Menu menu;

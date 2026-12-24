@@ -38,6 +38,25 @@ Everything goes next to the game's `.exe` (in Unreal games that is the one in `B
 Do not install it beside OptiScaler for the same game: OptiScaler does the frame generation there with the same dll, and the standalone turns
 itself off.
 
+## From outside the game
+
+For games that a dll can't be put beside, or that don't take one. Nothing is loaded into the game and nothing in it is hooked: Windows gives the
+picture of its window, and the frames are shown on a window of XeMFG's own that lies over the game's.
+
+1. Put `XeMFG-Host.exe`, `XeMFG-Standalone.ini`, the folder `custom` and `libxess_fg.dll` into any folder, not the game's.
+2. Start `XeMFG-Host.exe`. Its icon is beside the clock, with **Quit**.
+3. Start the game, **borderless or windowed**, and press **Ctrl+Alt+G** in it (`OutsideKey`). The same key turns it off for this window.
+
+**End** and **Insert** are the same as in the game. While the menu is open the game doesn't have the keyboard, and many pause.
+
+- It needs Windows 10 2004 or later. Windows 10 draws a yellow edge around the window, Windows 11 doesn't.
+- There is more delay than with the dll in the game: the picture comes when Windows has composed it.
+- The game can't be slowed down from there. Limit it in the game to half the display's rate for 2x, a third for 3x. When it shows much more than the
+  display has room for, only every second or third picture is taken.
+- `SceneData`, `SuperResolution` and `LowLatency` need the dll in the game. HDR works when it is on in Windows.
+- It works for 32 and 64-bit games of any API. A game that runs as administrator needs `XeMFG-Host.exe` started as administrator, too.
+- Whether an online game's anti-cheat minds a window over it is up to that game. Nobody has asked them: don't use it there.
+
 ## Use
 
 - **End** turns generated frames on and off. **Insert** opens the menu: how many frames, limit to the display, upscaling, and the same settings
@@ -104,7 +123,7 @@ the `.asi` removes it.
 
 Game, its API, 32 or 64-bit, graphics card and driver, base frame rate and what is shown, and these files from the game's folder:
 
-- `XeMFG-Standalone.log`
+- `XeMFG-Standalone.log`, or from outside the game `XeMFG-Outside.log` beside `XeMFG-Host.exe`
 - the mod's own log (`dlssg_to_xefg*.log`)
 
 For stutter, start the game with the environment variable `XEMFG_STANDALONE_RECORD=C:\temp\record.csv` and send that file, too: it has the times

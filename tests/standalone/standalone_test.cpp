@@ -1156,7 +1156,7 @@ int Another(const wchar_t* api, double seconds)
 		CloseHandle(pi.hProcess);
 	}
 	if (code != 0u)
-		for (const wchar_t* log : { L"XeMFG-Standalone.log", L"host.log" })
+		for (const wchar_t* log : { L"XeMFG-Standalone.log", L"host.log", L"outside\\XeMFG-Outside.log", L"outside\\host.log" })
 		{
 			const std::string text = Text(Folder() + log);
 			std::printf("exit code %lu, the end of %ls:\n%s\n", code, log, text.substr(text.size() > 6000u ? text.find('\n', text.size() - 6000u) + 1u : 0u).c_str());
@@ -1176,11 +1176,21 @@ int main(int argc, char** argv)
 	const std::string api = argc > 1 ? argv[1] : "d3d11";
 	const double seconds = argc > 2 ? std::atof(argv[2]) : 6.0;
 	if (api == "d3d11" && sizeof(void*) == 8u)
-		gFailed += Another(L"d3d11twice", seconds) + Another(L"d3d11steady", seconds);
+		gFailed += Another(L"d3d11twice", seconds) + Another(L"d3d11steady", seconds) + Another(L"outside", seconds);
 	if (api == "d3d12" && sizeof(void*) == 8u)
 		for (const wchar_t* const other : { L"d3d12ahead", L"sr_xess", L"sr_fsr3", L"sr_fsr4", L"sr_fsr4shaders" })
 			gFailed += Another(other, seconds);
-	const std::wstring folder = Folder(), record = folder + L"record.csv", log = folder + L"XeMFG-Standalone.log", hostLog = folder + L"host.log";
+	// From outside: this process is only the game, and XeMFG-Host.exe has a folder of its own, with WARP beside it
+	const bool outside = api == "outside";
+	const std::wstring tests = Folder(), folder = outside ? tests + L"outside\\" : tests, record = folder + L"record.csv",
+		log = folder + (outside ? L"XeMFG-Outside.log" : L"XeMFG-Standalone.log"), hostLog = folder + L"host.log";
+	if (outside)
+	{
+		CreateDirectoryW(folder.c_str(), nullptr);
+		for (const auto& [from, to] : { std::pair{ L"XeMFG-Host.exe", L"XeMFG-Host.exe" }, std::pair{ L"dlssg_to_xefg_intel_is_better.dll", L"dlssg_to_xefg_intel_is_better.dll" },
+				 std::pair{ L"XeMFG-Standalone.ini", L"XeMFG-Standalone.ini" }, std::pair{ L"warp\\x64\\d3d10warp.dll", L"d3d10warp.dll" } })
+			CopyFileW((tests + from).c_str(), (folder + to).c_str(), FALSE);
+	}
 	for (const auto& f : { record, log, hostLog }) // the host of the game before this one may still be at its last lines
 		for (int i = 0; i < 100 && !DeleteFileW(f.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND; ++i)
 			Sleep(100);
@@ -1210,7 +1220,7 @@ int main(int argc, char** argv)
 	DeleteFileW(motion.c_str());
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_MOTION", scene ? motion.c_str() : nullptr);
 	std::printf("== %s, %d-bit\n", api.c_str(), static_cast<int>(sizeof(void*) * 8u));
-	std::printf("WARP: %s\n", LoadLibraryW((folder + (sizeof(void*) == 8u ? L"warp\\x64\\d3d10warp.dll" : L"warp\\win32\\d3d10warp.dll")).c_str()) ? "the package's" : "Windows' own");
+	std::printf("WARP: %s\n", LoadLibraryW((tests + (sizeof(void*) == 8u ? L"warp\\x64\\d3d10warp.dll" : L"warp\\win32\\d3d10warp.dll")).c_str()) ? "the package's" : "Windows' own");
 
 	// For the host in this process, before anything makes a device
 	ComPtr<ID3D12Debug> debug;
@@ -1231,11 +1241,14 @@ int main(int argc, char** argv)
 		upscale_checks::Run(); // before the standalone's hooks are there
 #endif
 
-	const HMODULE front = LoadLibraryW((folder + (sizeof(void*) == 8u ? L"XeMFG-Standalone64.asi" : L"XeMFG-Standalone32.asi")).c_str());
-	const auto ready = front ? reinterpret_cast<int (*)()>(GetProcAddress(front, "XeMFG_StandaloneReady")) : nullptr;
-	Check("the front loads and hooks", ready && ready() == 1, ready ? "" : "error " + std::to_string(GetLastError()));
-	if (!ready)
-		return 1;
+	if (!outside)
+	{
+		const HMODULE front = LoadLibraryW((folder + (sizeof(void*) == 8u ? L"XeMFG-Standalone64.asi" : L"XeMFG-Standalone32.asi")).c_str());
+		const auto ready = front ? reinterpret_cast<int (*)()>(GetProcAddress(front, "XeMFG_StandaloneReady")) : nullptr;
+		Check("the front loads and hooks", ready && ready() == 1, ready ? "" : "error " + std::to_string(GetLastError()));
+		if (!ready)
+			return 1;
+	}
 
 	WNDCLASSW wc{};
 	wc.lpfnWndProc = DefWindowProcW;
@@ -1263,7 +1276,7 @@ int main(int argc, char** argv)
 		twelve = g.get();
 		game = std::move(g);
 	}
-	else if (api == "d3d11" || twice || steady)
+	else if (api == "d3d11" || twice || steady || outside)
 		game = std::make_unique<Game11>();
 	else if (api == "d3d11scene")
 		game = std::make_unique<SceneGame11>();
@@ -1353,6 +1366,7 @@ int main(int argc, char** argv)
 		return what();
 	};
 	const auto shownFrames = [&] { return Record(record).size(); };
+	PROCESS_INFORMATION other{}; // XeMFG-Host.exe, from outside
 	const auto finish = [&] {
 		if (twelve)
 		{
@@ -1364,6 +1378,16 @@ int main(int argc, char** argv)
 				Check("Direct3D 12's debug layer has nothing to say", errors == 0, errors ? std::to_string(errors) + ", the first: " + message : "");
 		}
 		game.reset();
+		if (other.hProcess)
+		{
+			DestroyWindow(window);
+			const bool ended = WaitForSingleObject(other.hProcess, 20000u) == WAIT_OBJECT_0;
+			DWORD code = 1u;
+			GetExitCodeProcess(other.hProcess, &code);
+			Check("it ends with the game's window", ended && code == 0u, ended ? "exit code " + std::to_string(code) : "it goes on");
+			if (!ended)
+				TerminateProcess(other.hProcess, 1u);
+		}
 		const std::string said = Text(log); // the scene feed counts what failed
 		Check("nothing failed in the host", Count(Text(hostLog), "[error]") == 0u && Count(said, "failed") == Count(said, "failed=0 "));
 		std::printf("== %d failed\n", gFailed);
@@ -1372,6 +1396,32 @@ int main(int argc, char** argv)
 		return gFailed;
 	};
 
+	if (outside)
+	{
+		play(3, nullptr);
+		SetForegroundWindow(window);
+		if (GetForegroundWindow() != window)
+		{
+			NotRun("the frames come from outside the game", "the window can't have the focus here");
+			return finish();
+		}
+		std::wstring line = L"\"" + folder + L"XeMFG-Host.exe\" --window " + std::to_wstring(HandleToULong(window));
+		STARTUPINFOW si{};
+		si.cb = sizeof(si);
+		if (!CreateProcessW((folder + L"XeMFG-Host.exe").c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, folder.c_str(), &si, &other))
+		{
+			Check("XeMFG-Host.exe starts by itself", false, "error " + std::to_string(GetLastError()));
+			return finish();
+		}
+		until(20000.0, [&] { return Count(Text(log), "the window's picture") + Count(Text(log), "Windows doesn't give") != 0u || WaitForSingleObject(other.hProcess, 0u) == WAIT_OBJECT_0; });
+		if (Count(Text(log), "0x80070032") != 0u) // ERROR_NOT_SUPPORTED
+		{
+			NotRun("the frames come from outside the game", "this Windows has no Windows.Graphics.Capture");
+			TerminateProcess(other.hProcess, 0u);
+			return finish();
+		}
+		Check("Windows gives the window's picture", Count(Text(log), "the window's picture") == 1u);
+	}
 	const bool started = until(scene ? 120000.0 : 40000.0, [&] { return shownFrames() >= (scene ? 12u : 24u); });
 	Check("the host shows its frames", started && Count(Text(log), "host: showing") >= 1u && Count(Text(hostLog), "host: showing") >= 1u, std::to_string(shownFrames()) + " frames, " +
 		std::to_string(n) + " pictures");
@@ -1561,7 +1611,15 @@ int main(int argc, char** argv)
 	if (plain)
 		ahead();
 	until(1500.0, [] { return false; }); // the file is written once a second
-	MeasureChecks(folder, Record(record));
+	if (!outside) // the game's own calls aren't seen from there
+		MeasureChecks(folder, Record(record));
+	const auto at = [&] { // the window that the mouse would click on
+		RECT area{};
+		GetWindowRect(window, &area);
+		return WindowFromPoint({ (area.left + area.right) / 2, (area.top + area.bottom) / 2 });
+	};
+	if (outside)
+		Check("the mouse goes through to the game", at() == window);
 
 	// Another size, of about as many pixels: the host needs as long for it, and the game goes on as quickly
 	SetWindowPos(window, HWND_TOPMOST, 40, 40, 336, 200, SWP_SHOWWINDOW);
@@ -1573,7 +1631,7 @@ int main(int argc, char** argv)
 
 	// Fewer pixels than the window: FSR 1 fills it
 	before = shownFrames();
-	if (game->Stretches())
+	if (game->Stretches() && !outside) // the window's picture is as large as the window
 	{
 		SetWindowPos(window, HWND_TOPMOST, 40, 40, 400, 225, SWP_SHOWWINDOW);
 		const bool smaller = game->Resize(320u, 200u) && until(20000.0, [&] { return shownFrames() > before + 16u; });
@@ -1610,6 +1668,8 @@ int main(int argc, char** argv)
 
 		press(VK_INSERT);
 		const bool opened = until(3000.0, [&] { return Count(Text(hostLog), "menu open") == 1u; }) && play(6, nullptr);
+		if (outside)
+			Check("the menu has the mouse while it is open", at() != window);
 		std::vector<DWORD> row;
 		int panel = 0;
 		if (Row(window, 200 / 2, row))
@@ -1618,6 +1678,8 @@ int main(int argc, char** argv)
 		press(VK_INSERT);
 		Check("the menu opens and closes", opened && until(3000.0, [&] { return Count(Text(hostLog), "menu closed") == 1u; }), std::to_string(panel) + " of " +
 			std::to_string(row.size()) + " pixels of a row aren't the game's");
+		if (outside)
+			Check("the game has the mouse and the keyboard back", until(3000.0, [&] { return at() == window && GetForegroundWindow() == window; }));
 	}
 	else
 	{
