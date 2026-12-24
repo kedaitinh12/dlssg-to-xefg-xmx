@@ -101,6 +101,9 @@ sources=(
 	src/Timing/AbPolicy.h
 	src/Timing/FeatureMeasure.cpp
 	src/Timing/GpuProfiler.cpp
+	src/warp/WarpPolicy.h
+	src/warp/HostWarpPolicy.h
+	src/warp/HostWarp.h
 	src/pacing/PacingPolicy.h
 	src/pacing/HostPresentWaitPolicy.h
 	src/pacing/HostPresentWait.cpp

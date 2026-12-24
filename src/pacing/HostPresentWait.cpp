@@ -11,6 +11,7 @@
 #include "../Log.h"
 #include "../host/XeFgHost.h"
 #include "../Plugin.h"
+#include "../warp/HostWarp.h"
 #ifndef _WIN32
 #ifndef XEFG_LINUX_SYNTAX_CHECK
 #define XEFG_LINUX_SYNTAX_CHECK 1
@@ -576,6 +577,18 @@ int64_t PresentDetour(void* ctx, uint32_t a2, uint32_t a3, uint64_t a4, void* ar
 
 	if (QueueHooks::IsProbeEnabled())
 		QueueHooks::OnPresent(s.presentQueueAtomic.load(std::memory_order_acquire));
+	if (xemfg_warp::host::Active() && s.layout && s.fgBase)
+	{
+		auto* caller = static_cast<uint8_t*>(XEFG_RETURN_ADDRESS());
+		uint64_t place = 0u;
+		uint64_t count = 0u;
+		if (caller == s.fgBase + s.layout->lastFrameCallerRva)
+			xemfg_warp::host::BeforePresent(xemfg_warp::From::Last, 0u);
+		else if (caller != s.fgBase + s.layout->pacedCallerRva)
+			xemfg_warp::host::BeforePresent(xemfg_warp::From::Opens, 0u);
+		else if (ReadBurstPlace(arg5, arg6, arg7, false, place, count))
+			xemfg_warp::host::BeforePresent(xemfg_warp::From::Paced, place);
+	}
 	const int64_t beforeQpc = NowQpc();
 	// M1-C sees every Present, with our pacing or without it. XeFG's third call site is the frame that opens the burst: place 0.
 	if (xefg_measure::WantsPresents(xefg_measure::Route::Host))

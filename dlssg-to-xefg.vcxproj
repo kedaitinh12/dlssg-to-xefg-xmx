@@ -83,6 +83,7 @@
   <ItemGroup>
     <ClCompile Include="src\AmdLinAlgUnlock.cpp" />
     <ClCompile Include="src\WarpProbe.cpp" />
+    <ClCompile Include="src\warp\HostWarp.cpp" />
     <ClCompile Include="src\QueueHooks.cpp" />
     <ClCompile Include="src\Exports.cpp" />
     <ClCompile Include="src\ExportsVulkan.cpp" />
@@ -168,6 +169,8 @@
     <ClInclude Include="src\AmdLinAlgUnlock.h" />
     <ClInclude Include="src\AmdLinAlgUnlockPolicy.h" />
     <ClInclude Include="src\WarpProbe.h" />
+    <ClInclude Include="src\warp\HostWarp.h" />
+    <ClInclude Include="src\warp\HostWarpPolicy.h" />
     <ClInclude Include="src\GameReadsDonePolicy.h" />
     <ClInclude Include="src\InterpolationTimePolicy.h" />
     <ClInclude Include="src\InitTimingPolicy.h" />
@@ -281,6 +284,11 @@
     <ClInclude Include="src\vulkan\xvk_internal.h" />
     <ClInclude Include="src\vulkan\xvk_output_frame.h" />
     <ClInclude Include="src\vulkan\xvk_tensor.h" />
+  </ItemGroup>
+  <!-- To headers, as the shaders of src\standalone\Host.props -->
+  <ItemGroup>
+    <FxCompile Include="src\warp\shaders\HostWarpTake.hlsl" />
+    <FxCompile Include="src\warp\shaders\HostWarpDraw.hlsl" />
   </ItemGroup>
   <ItemGroup>
     <None Include="src\MfgPort\Cuda\xefg_cuda_layers.cu" />

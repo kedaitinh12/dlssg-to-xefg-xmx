@@ -112,7 +112,7 @@ struct Turn
 };
 
 // Where the place p of a picture, from its middle, is for a view that is turned by t. focal: the distance of the picture's plane, in the
-// same unit. This is what a frame is turned with as well (WarpPs in shaders/Warp.hlsl)
+// same unit. This is what a frame is turned with as well (src/standalone/shaders/WarpTurn.hlsli)
 struct Place
 {
 	double x, y;
@@ -299,6 +299,18 @@ public:
 		return { moved.x * right.WeightedScale() - off.x, moved.y * down.WeightedScale() - off.y, true };
 	}
 
+	// The same for the pictures after those, which the game showed at `before` and `at`. The graphics card is still at the motion between them, so
+	// how far the view did turn isn't known yet, and it is taken to have followed the mouse. before = 0: the newer one doesn't follow from the other
+	Turn Ahead(const MouseTrack& mouse, int64_t before, int64_t at, double share, Counts now) const noexcept
+	{
+		if (!ageKnown)
+			return {};
+		const Counts has = mouse.At(at - Ticks(age)), had = before != 0 ? mouse.At(before - Ticks(age)) : has;
+		const Counts moved = now - (had + (has - had) * share);
+		const Counts off = before != 0 ? offNow * (1.0 - share * (1.0 - kOffKept)) : Counts{};
+		return { moved.x * right.WeightedScale() - off.x, moved.y * down.WeightedScale() - off.y, true };
+	}
+
 private:
 	static constexpr size_t kSeen = 48u;
 	static constexpr double kCut = 0.6;         // radians in one picture: a cut, a map
@@ -309,6 +321,7 @@ private:
 	static constexpr double kAgeStep = 0.002, kAgeMost = 0.16;
 	static constexpr double kExplained = 0.8;   // of what the view turned, by the mouse
 	static constexpr double kUneven = 0.006;    // seconds that the mouse in a picture may be older or younger than usual
+	static constexpr double kOffKept = 0.8;     // of what a picture was off, in the next one
 	static constexpr double kUnevenMost = 0.015; // and that it's taken to be, by how well one age fits all pictures
 
 	struct Seen
@@ -333,7 +346,7 @@ private:
 		const Counts moved = hadNow - hadBefore;
 		const auto one = [&](double off, double turned, double counts, const warp_probe::AxisCalibrator& axis) {
 			const double told = counts * axis.PerUnit(), most = std::fabs(told) / seconds * kUneven;
-			return axis.IsTrusted() ? std::clamp(off * 0.8 + turned - told, -most, most) : 0.0;
+			return axis.IsTrusted() ? std::clamp(off * kOffKept + turned - told, -most, most) : 0.0;
 		};
 		offNow = { one(offBefore.x, turn.right, moved.x, right), one(offBefore.y, turn.down, moved.y, down) };
 	}

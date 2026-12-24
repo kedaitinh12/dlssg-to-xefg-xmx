@@ -102,7 +102,8 @@ python3 - <<PY
 from pathlib import Path
 host = Path("$root/src/host/XeFgHost.cpp").read_text()
 assert "thread_local SwapChainCaptureScopeState* t_scCapture" in host, "Missing thread-local swapchain capture flag"
-assert host.count("ScopedSwapChainCapture scCapture(probe);") >= 2, "ScopedSwapChainCapture must wrap both D3D12InitFromSwapChainDesc and D3D12InitFromSwapChain"
+assert host.count("ScopedSwapChainCapture scCapture(probe || warp);") >= 2, "ScopedSwapChainCapture must wrap both D3D12InitFromSwapChainDesc and D3D12InitFromSwapChain"
+assert host.count("const bool warp = hostAttached && xemfg_warp::host::Wanted();") >= 2, "apart from the probe, the swap chain is only captured for Frame Warp"
 assert "ShouldProbeSwapChain(hSwapChain)" in host and "XEFG_SC_PROBE" in host, "probe hooks only on AMD or with XEFG_SC_PROBE"
 snap = host.find("SnapshotSwapChain(pInitParams->pApplicationSwapChain)")
 init = host.find("api.D3D12InitFromSwapChain(", snap)

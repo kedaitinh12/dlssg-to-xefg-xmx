@@ -33,6 +33,7 @@
 #include "loader/SessionMarkerWin.h"
 #include "optiscaler_plugin.h"
 #include "vulkan/VulkanPolicy.h"
+#include "warp/HostWarp.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -1967,6 +1968,22 @@ namespace
 						   "Overridden by XEFG_FLIP_METERING=auto|on|off.");
 
 				const auto ps = Pacing::HostPresentWait::GetStatusSnapshot();
+				bool hostWarp = Plugin::options.hostFrameWarp.load(std::memory_order_relaxed);
+				if (api->Checkbox("Turn the frames with the mouse (Frame Warp, experimental)", &hostWarp))
+				{
+					Plugin::options.hostFrameWarp.store(hostWarp, std::memory_order_relaxed);
+					api->SetBool(self, "HostFrameWarp", hostWarp);
+					NotifySettingChanged(NoticeKind::LiveSaved, "Frame Warp");
+				}
+				HelpMarker("Every frame, the game's own and the generated ones, is turned to where the mouse points right before XeFG shows it, so looking around\n"
+						   "feels like the higher frame rate. Moving and shooting get no quicker. It needs OptiScaler's FGOutput = XeFG and XeMFG-Host.exe (in the\n"
+						   "package's folder \"standalone\"), and finds out by itself how the view follows the mouse. If it was off when the game started, restart the game.");
+				if (hostWarp && hs.attached)
+				{
+					const char* const says = xemfg_warp::host::State();
+					api->TextDisabled(std::format("Frame Warp: {}", says ? says : ps.installed ? "waits for generated frames" : "this version of XeFG isn't known").c_str());
+				}
+
 				if (ps.active)
 				{
 					const std::string pLine = std::format("Host pacing: {} ({}x, rate {:.2f} ms, p50/p95 {:.2f}/{:.2f} ms, late {})",
@@ -2382,7 +2399,7 @@ namespace
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SkipWaits", "FastNetworks", "ColumnSplat"
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostFrameWarp", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SkipWaits", "FastNetworks", "ColumnSplat"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -2416,6 +2433,7 @@ namespace
 			Plugin::options.rewrittenWarpAll = false;
 			Plugin::options.opticalCompose = false;
 			Plugin::options.opticalComposeD3d12 = false;
+			Plugin::options.hostFrameWarp = false;
 			Plugin::options.columnSplatD3d12 = false;
 			Plugin::options.composeWave32 = false;
 			Plugin::options.fastNetworksD3d12 = false;
@@ -3196,6 +3214,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	}
 	Plugin::options.hostPacingMode.store(std::clamp(getIntSetting("HostPacingMode", 0), 0, 1), std::memory_order_relaxed);
 	Plugin::options.nvFlipMeteringMode.store(std::clamp(getIntSetting("HostFlipMetering", 0), 0, 2), std::memory_order_relaxed);
+	Plugin::options.hostFrameWarp = getBoolSetting("HostFrameWarp", false);
 	{
 		bool sfExplicit = false;
 		const bool sfVal = getBoolSetting("ShareFlows", Plugin::options.shareFlows, &sfExplicit);
