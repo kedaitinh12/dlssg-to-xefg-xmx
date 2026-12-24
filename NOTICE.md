@@ -209,6 +209,11 @@ Fork arithmetic modifications in W1c (only two locations):
 - `Hitch` and `AutoMultiplier` in `src/standalone/PacerPolicy.h` follow **Longshot**'s automatic frame generation
   (`gpu/vk/framegen_auto.h`, `framegen_rows.h`), and `CreateComputePipeline` in `src/vulkan/VulkanPolicy.h` its second try without the
   driver's optimizer (`gpu/vk/vk_draw.cpp`). GPL-3.0-or-later.
+- `third_party/dittosr`: **DittoSR**'s upscaler (Vancete, commit `fa2b9ed`, MIT, Copyright (c) 2026 Vancete), whose convert pass comes from
+  Snapdragon Game Super Resolution 2 (Qualcomm, BSD-3-Clause, `third_party/dittosr/LICENSE-snapdragon-gsr.txt`). `src/standalone/front/UpscalerDitto.cpp`
+  runs it, in the order of DittoSR's `src/dittosr_dx11.cpp`.
+- `third_party/ffx_api`: the headers of the **AMD FidelityFX API** (FidelityFX SDK, commit `7539ae8`, MIT, Copyright (C) 2026 Advanced Micro Devices,
+  Inc.). FSR's and XeSS's dlls aren't part of this.
 - `src/standalone/shaders/Same.hlsl` and `RepeatWatch` in `src/standalone/PacerPolicy.h` (pictures that a game shows more than once, and when
   it is worth looking for them) follow **Magpie**'s detection of duplicate frames (`DuplicateFrameCS.hlsl`, `FrameSourceBase.cpp`, commit
   `f17f240`, Blinue and contributors, GPL-3.0).
