@@ -63,6 +63,9 @@ static const uint LayerStays  = 64u;
 static const uint LayerFew     = 12u;
 static const uint LayerFewStay = 6u;
 static const uint LayerLarge   = 3u; // tiles with LayerEnough around it
+// How many of those is one that has told as many frames as there can be: a dot in the middle of the screen is where two tiles meet, or four,
+// and leaves eight pixels in each, or only four
+static const uint LayerTold    = 3u;
 // Next to such a mark there's only the scene, and a light that goes with the camera makes it look like interface: it differs from what the
 // vectors say, but as much as a bit farther, out of the region, or as where the mask knows that it's a light. In a tile with so many
 // pixels of those, that differ by more than LayerLit
@@ -366,7 +369,8 @@ void main(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID, uint gidx : SV_
         apart = next.w >= 0.0f && next.w < LayerFree;
         if (apart)
         {
-            InterlockedAdd(gGood, (next.w < 0.5f) ? 65537u : 1u, before);
+            const bool told = (uint(next.w * 2048.0f + 0.5f) & LayerMost) == LayerMost;
+            InterlockedAdd(gGood, 1u + (next.w >= 0.5f ? 0u : told ? LayerTold << 16u : 65536u), before);
             InterlockedAdd(gPieces[piece], 1u, before);
         }
         else if (next.w < 0.0f && next.w != LayerOpaque)

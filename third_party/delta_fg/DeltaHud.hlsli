@@ -227,9 +227,12 @@ float3 hudApart(Layered l, float3 shade, bool moves, float2 so, float region, fl
         trust *= HUD_LINEAR(0.03f, 0.08f, hudMost(abs(mA - mB)));
     }
     // Something that neither frame has here, nor the color by the mask. An interface that moves is taken for the scene in parts: nearly
-    // nothing
-    trust *= lerp(1.0f, hudStray(by, color, sA, sB, moves ? float2(0.04f, 0.0132f) : bare ? float2(0.15f, 0.0495f) : float2(0.1f, 0.03f)),
-        (bare || moves) ? 1.0f : max(HUD_LINEAR(0.06f, 0.03f, hudMost(abs(sA - sB))), HUD_LINEAR(0.85f, 0.95f, region)));
+    // nothing. But where one of them surely has a small mark and the other only the scene, it's a copy: what goes by between the two may be
+    // in neither
+    const bool copy = bare && !moves && max(aA, aB) > HudLayerNone && min(aA, aB) >= 0.0f && min(aA, aB) < 0.35f && max(regionA, regionB) < 0.9f;
+    [branch] if (!copy)
+        trust *= lerp(1.0f, hudStray(by, color, sA, sB, moves ? float2(0.04f, 0.0132f) : bare ? float2(0.15f, 0.0495f) : float2(0.1f, 0.03f)),
+            (bare || moves) ? 1.0f : max(HUD_LINEAR(0.06f, 0.03f, hudMost(abs(sA - sB))), HUD_LINEAR(0.85f, 0.95f, region)));
     // Nor for a difference that isn't seen, nor without interface
     const float some = max(max(1.0f - k, hudMost(over)), max(aA > 0.0f ? 1.0f - aA : 1.0f, aB > 0.0f ? 1.0f - aB : 1.0f));
     return lerp(color, by, trust * HUD_LINEAR(0.025f, 0.05f, hudMost(abs(by - color))) * HUD_LINEAR(0.02f, 0.06f, some));

@@ -643,9 +643,9 @@ OPTICAL_SHADERS: list[dict] = [
 
 COLUMN_SPLAT_NAMES = {"DeltaSplatInverted", "DeltaSplatStandard", "DeltaMotionMapColumns"}
 
-# Sharper motion and Cleaner UI on Vulkan: Delta-FG build 80's compositions by quads and Cleaner UI's passes, from its own sources in
-# build80/. Only their binding numbers change: its images to write to and its sampler go where XeFG's programs have theirs.
-SHARP_HUD_SOURCE_COMMIT = "c1f97c2"
+# Sharper motion and Cleaner UI on Vulkan: Delta-FG build 80's compositions by quads and Cleaner UI's passes, as they are in its build 82, from
+# its own sources in build80/. Only their binding numbers change: its images to write to and its sampler go where XeFG's programs have theirs.
+SHARP_HUD_SOURCE_COMMIT = "6a0342d"
 
 
 def _sharp_hud(name: str, source: str, array: str, bindings: list[int], defines: list[str] = [], local_size: str = "8x8x1") -> dict:

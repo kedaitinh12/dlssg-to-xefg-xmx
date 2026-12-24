@@ -160,7 +160,9 @@ vec3 hudApart(Layered l, vec3 shade, bool moves, vec2 so, float region, float re
         trust *= LINEAR(0.03, 0.08, most(abs(mA - mB)));
     }
     // Something that neither frame has here, nor the color by the mask. An interface that moves is taken for the scene in parts: nearly nothing
-    trust *= mix(1.0, hudStray(by, color, sA, sB, moves ? vec2(0.04, 0.0132) : bare ? vec2(0.15, 0.0495) : vec2(0.1, 0.03)),
+    // But where one of them surely has a small mark and the other only the scene, it's a copy: what goes by between the two may be in neither
+    const bool copy = bare && !moves && max(aA, aB) > None && min(aA, aB) >= 0.0 && min(aA, aB) < 0.35 && max(regionA, regionB) < 0.9;
+    [[branch]] if (!copy) trust *= mix(1.0, hudStray(by, color, sA, sB, moves ? vec2(0.04, 0.0132) : bare ? vec2(0.15, 0.0495) : vec2(0.1, 0.03)),
         bare || moves ? 1.0 : max(LINEAR(0.06, 0.03, most(abs(sA - sB))), LINEAR(0.85, 0.95, region)));
     // Nor for a difference that isn't seen, nor without interface
     const float some = max(max(1.0 - k, most(over)), max(aA > 0.0 ? 1.0 - aA : 1.0, aB > 0.0 ? 1.0 - aB : 1.0));

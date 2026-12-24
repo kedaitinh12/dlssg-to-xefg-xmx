@@ -40,6 +40,9 @@ layout(set = 0, binding = 33, r32ui) uniform uimage2D scenes;
 const uint Enough = 128u, Stays = 64u;
 // The same for the ones that hide the scene, for a tile that isn't by a large interface: an aiming mark has only those
 const uint Few = 12u, FewStay = 6u, Large = 3u; // Large: tiles with Enough around it
+// How many of those is one that has told as many frames as there can be: a dot in the middle of the screen is where two tiles meet, or four,
+// and leaves eight pixels in each, or only four
+const uint Known = 3u;
 // Next to such a mark there's only the scene, and a light that goes with the camera makes it look like interface: it differs from what the
 // vectors say, but as much as a bit farther, out of the region, or as where the mask knows that it's a light. In a tile with so many
 // pixels of those, that differ by more than Lit
@@ -240,7 +243,11 @@ void main()
     }
     const uint piece = gl_LocalInvocationID.y / 4u * 4u + gl_LocalInvocationID.x / 4u;
     const bool apart = next.w >= 0.0 && next.w < Free;
-    if (apart) { atomicAdd(good, next.w < 0.5 ? 65537u : 1u); atomicAdd(pieces[piece], 1u); }
+    if (apart)
+    {
+        atomicAdd(good, 1u + (next.w >= 0.5 ? 0u : (uint(next.w * 2048.0 + 0.5) & Most) == Most ? Known << 16u : 65536u));
+        atomicAdd(pieces[piece], 1u);
+    }
     else if (next.w < 0.0 && next.w != Opaque) atomicAdd(pieces[piece], 32u);
     barrier();
     // Without a pair before, all of both images has to be written: they have what was in them the last time

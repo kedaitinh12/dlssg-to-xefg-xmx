@@ -338,7 +338,7 @@
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaSharpQuads.comp",
-      "source_commit": "c1f97c2",
+      "source_commit": "6a0342d",
       "defines": [],
       "fma_no_contraction_count": 0,
       "bindings": [
@@ -367,7 +367,7 @@
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaSharpQuads.comp",
-      "source_commit": "c1f97c2",
+      "source_commit": "6a0342d",
       "defines": [
         "COLUMNS"
       ],
@@ -398,7 +398,7 @@
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaSharpQuads.comp",
-      "source_commit": "c1f97c2",
+      "source_commit": "6a0342d",
       "defines": [
         "HUDLESS"
       ],
@@ -431,7 +431,7 @@
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaSharpQuads.comp",
-      "source_commit": "c1f97c2",
+      "source_commit": "6a0342d",
       "defines": [
         "COLUMNS",
         "HUDLESS"
@@ -465,7 +465,7 @@
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaSharpQuads.comp",
-      "source_commit": "c1f97c2",
+      "source_commit": "6a0342d",
       "defines": [
         "LIST=PlainTiles"
       ],
@@ -497,7 +497,7 @@
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaSharpQuads.comp",
-      "source_commit": "c1f97c2",
+      "source_commit": "6a0342d",
       "defines": [
         "COLUMNS",
         "LIST=PlainTiles"
@@ -530,7 +530,7 @@
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaSharpQuads.comp",
-      "source_commit": "c1f97c2",
+      "source_commit": "6a0342d",
       "defines": [
         "HUD",
         "LIST=MaskTiles"
@@ -564,7 +564,7 @@
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaSharpQuads.comp",
-      "source_commit": "c1f97c2",
+      "source_commit": "6a0342d",
       "defines": [
         "COLUMNS",
         "HUD",
@@ -599,7 +599,7 @@
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaCompositionQuads.comp",
-      "source_commit": "c1f97c2",
+      "source_commit": "6a0342d",
       "defines": [
         "LIST=PlainTiles"
       ],
@@ -630,7 +630,7 @@
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaCompositionQuads.comp",
-      "source_commit": "c1f97c2",
+      "source_commit": "6a0342d",
       "defines": [
         "HUD",
         "LIST=MaskTiles"
@@ -658,12 +658,12 @@
     },
     "DeltaQuadsLayer": {
       "spv_file": "DeltaQuadsLayer.spv",
-      "spv_sha256": "5f1d751578e2a726d442c41581bb368fc451ab3ae690574498f132867ce678aa",
-      "bytes": 107104,
+      "spv_sha256": "9e42e20d0714788caef0bd93fd6f123d5523d1b95964ce9c367b5c1904b6d005",
+      "bytes": 109696,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaCompositionQuads.comp",
-      "source_commit": "c1f97c2",
+      "source_commit": "6a0342d",
       "defines": [
         "HUD",
         "LAYER",
@@ -700,7 +700,7 @@
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaHud.comp",
-      "source_commit": "c1f97c2",
+      "source_commit": "6a0342d",
       "defines": [
         "SMALL"
       ],
@@ -724,7 +724,7 @@
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaHudGrow.comp",
-      "source_commit": "c1f97c2",
+      "source_commit": "6a0342d",
       "defines": [],
       "fma_no_contraction_count": 0,
       "bindings": [
@@ -744,7 +744,7 @@
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaHudNear.comp",
-      "source_commit": "c1f97c2",
+      "source_commit": "6a0342d",
       "defines": [],
       "fma_no_contraction_count": 0,
       "bindings": [
@@ -756,12 +756,12 @@
     },
     "DeltaHudLayer": {
       "spv_file": "DeltaHudLayer.spv",
-      "spv_sha256": "44ce25f312e7e66451d0f852688f259b34a1aceabda85c91e9b16b02904737dc",
-      "bytes": 26204,
+      "spv_sha256": "8a21201a704c0078c45ae2a65bafdda3a46bece0498702ee5ffaa9f5de6e549e",
+      "bytes": 26448,
       "push_constant_bytes": 192,
       "local_size": "16x16x1",
       "source": "build80/DeltaHudLayer.comp",
-      "source_commit": "c1f97c2",
+      "source_commit": "6a0342d",
       "defines": [],
       "fma_no_contraction_count": 0,
       "bindings": [
@@ -786,7 +786,7 @@
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaHudTiles.comp",
-      "source_commit": "c1f97c2",
+      "source_commit": "6a0342d",
       "defines": [],
       "fma_no_contraction_count": 0,
       "bindings": [
@@ -805,7 +805,7 @@
       "push_constant_bytes": 204,
       "local_size": "8x8x1",
       "source": "build80/DeltaMotionMap.comp",
-      "source_commit": "c1f97c2",
+      "source_commit": "6a0342d",
       "defines": [
         "OTHERS"
       ],
@@ -825,7 +825,7 @@
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaSharpQuads.comp",
-      "source_commit": "c1f97c2",
+      "source_commit": "6a0342d",
       "defines": [
         "FULL"
       ],
@@ -856,7 +856,7 @@
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaSharpQuads.comp",
-      "source_commit": "c1f97c2",
+      "source_commit": "6a0342d",
       "defines": [
         "FULL",
         "HUDLESS"
@@ -890,7 +890,7 @@
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaSharpQuads.comp",
-      "source_commit": "c1f97c2",
+      "source_commit": "6a0342d",
       "defines": [
         "FULL",
         "LIST=PlainTiles"
@@ -923,7 +923,7 @@
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaSharpQuads.comp",
-      "source_commit": "c1f97c2",
+      "source_commit": "6a0342d",
       "defines": [
         "FULL",
         "HUD",
