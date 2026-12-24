@@ -17,6 +17,7 @@ struct GeneratorInputs
 	ID3D12Resource* picture = nullptr; // the newer picture, NON_PIXEL_SHADER_RESOURCE
 	ID3D12Resource* motion = nullptr;  // R16G16_FLOAT, COPY_DEST: to the older picture, in the newer one's pixels
 	ID3D12Resource* depth = nullptr;   // R32_FLOAT, COPY_DEST, the size of motion
+	ID3D12Resource* hudless = nullptr; // the newer picture before the game drew its interface, COPY_DEST, like picture otherwise. Null: not known
 	uint32_t width = 0u, height = 0u;
 	uint32_t motionWidth = 0u, motionHeight = 0u;
 	bool restart = false; // the older picture has nothing to do with this one

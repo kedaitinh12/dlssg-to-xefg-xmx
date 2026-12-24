@@ -125,7 +125,14 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
     `DlssPreset` (in the menu: **DLSS preset**) picks the network.
   - DLSS on a Radeon: a replacement of NVIDIA's NGX, such as [d4r](https://github.com/countervolts/d4r)'s `nvngx.dll`, with `nvngx_dlss.dll` and
     what else it needs beside it, in `XeMFG-SR` or in `XeMFG-SR\d4r`. Untried: such replacements are made for OptiScaler.
-  - They have to be in that folder: beside the game's `.exe` they'd be taken for the game's own. Where one is missing or refuses the graphics card,
+  - In a Unity game (64-bit, Direct3D 11 or 12), [UnityUpscalerBridge](https://github.com/cdozdil/UnityUpscalerBridge) can say where it goes: put its
+    `UnityUpscalerBridge.asi` and `UnityUpscalerBridge.ini` beside the standalone's `.asi`, where the same ASI loader finds them, set `SuperResolution` to
+    1, 2, 3 or 4 before the game starts, and pick TAA in the game's settings. The bridge takes the place of the game's anti-aliasing and calls DLSS, and
+    the standalone answers these calls with the upscaler you picked, on every graphics card, before the interface is drawn. `UrpRenderScale` in the
+    bridge's ini is how much smaller a game with URP draws, `ForceTaa=true` is for games without TAA. The depth and the motion vectors of these calls are
+    what the frames are made with, and with `Hudless=true` in the bridge's ini they are made without the interface, which then stands still over them.
+    `DlssMode` and `GameTaa` mean nothing there. DLSS that the game calls itself stays as it is. Untried in games so far.
+  - The dlls have to be in that folder: beside the game's `.exe` they'd be taken for the game's own. Where one is missing or refuses the graphics card,
     DittoSR does it, and `XeMFG-Standalone.log` says why.
 - `FrameWarp=1` (in the menu: **Turn the frames with the mouse**) turns every frame, the game's own and the generated ones, to where the mouse
   points right before it is shown. Looking around has next to none of the game's and of frame generation's delay then. Only turning gets
