@@ -284,6 +284,7 @@ bool Front::StartHost() noexcept
 	std::string storage(bytes, '\0');
 	STARTUPINFOEXW si{};
 	si.StartupInfo.cb = sizeof(si);
+	si.StartupInfo.dwFlags = STARTF_FORCEOFFFEEDBACK; // no busy cursor over the game
 	si.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
 	PROCESS_INFORMATION pi{};
 	bool ok = game && InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &bytes) &&

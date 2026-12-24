@@ -1013,7 +1013,8 @@ int main(int argc, char** argv)
 	// So where the host is slow the pictures come less unevenly: none that late, and still none before the host is through with the last
 	const double soonest = 1.08 * median, latest = 240.0;
 	period = (std::max)(33.0, 1.35 * median);
-	const bool fast = soonest * 11.0 <= latest * 9.0; // a tenth of the period at least
+	// A tenth of the period at least. Frame Warp learns from sixteen pictures in a row, so there one that is left out must not be a pause, either
+	const bool fast = look ? 2.0 * period <= 250.0 : soonest * 11.0 <= latest * 9.0;
 	if (fast && period * (1.0 + unsteady) > latest)
 	{
 		period = (soonest + latest) * 0.5;
@@ -1131,21 +1132,22 @@ int main(int argc, char** argv)
 		Check("frames are shown more evenly than the game's pictures", false, "too few frames");
 	sees("the surface over the window has them", first);
 
-	// Another size, of as many pixels: the host needs as long for it, and the game goes on as quickly
-	SetWindowPos(window, HWND_TOPMOST, 40, 40, 360, 180, SWP_SHOWWINDOW);
+	// Another size, of about as many pixels: the host needs as long for it, and the game goes on as quickly
+	SetWindowPos(window, HWND_TOPMOST, 40, 40, 336, 200, SWP_SHOWWINDOW);
 	size_t before = shownFrames();
-	const bool resized = game->Resize(360u, 180u) && until(20000.0, [&] { return shownFrames() > before + 16u; });
+	const bool resized = game->Resize(336u, 200u) && until(20000.0, [&] { return shownFrames() > before + 16u; });
 	Seen second{};
-	Check("it goes on after a new size", resized && play(16, &second) && Count(Text(hostLog), "picture 360x180") == 1u, std::to_string(shownFrames() - before) + " frames");
+	Check("it goes on after a new size", resized && play(16, &second) && Count(Text(hostLog), "picture 336x200") == 1u, std::to_string(shownFrames() - before) + " frames");
 	sees("the surface has the new size", second);
 
 	// Fewer pixels than the window: FSR 1 fills it
 	before = shownFrames();
 	if (game->Stretches())
 	{
-		const bool smaller = game->Resize(320u, 160u) && until(20000.0, [&] { return shownFrames() > before + 16u; });
+		SetWindowPos(window, HWND_TOPMOST, 40, 40, 400, 225, SWP_SHOWWINDOW);
+		const bool smaller = game->Resize(320u, 200u) && until(20000.0, [&] { return shownFrames() > before + 16u; });
 		Seen third{};
-		Check("a smaller picture is scaled up", smaller && play(16, &third) && Count(Text(hostLog), "picture 320x160") == 1u, std::to_string(shownFrames() - before) + " frames");
+		Check("a smaller picture is scaled up", smaller && play(16, &third) && Count(Text(hostLog), "picture 320x200") == 2u, std::to_string(shownFrames() - before) + " frames");
 		if (third.looks && third.black < third.looks)
 			Check("the scaled picture fills the window", third.black * 10 < third.looks, std::to_string(third.black) + " of " + std::to_string(third.looks) + " looks black");
 		else
@@ -1179,7 +1181,7 @@ int main(int argc, char** argv)
 		const bool opened = until(3000.0, [&] { return Count(Text(hostLog), "menu open") == 1u; }) && play(6, nullptr);
 		std::vector<DWORD> row;
 		int panel = 0;
-		if (Row(window, 180 / 2, row))
+		if (Row(window, 200 / 2, row))
 			for (const DWORD p : row)
 				panel += !Near(p, kDark, 6) && !Near(p, kLight, 6);
 		press(VK_INSERT);
