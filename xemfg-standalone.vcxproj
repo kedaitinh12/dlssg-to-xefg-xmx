@@ -92,7 +92,7 @@
   </ItemGroup>
   <!-- What the game draws its picture with (front\Scene.h): 64-bit only. The shim comes first, it stands in for the rest of MFG-Unlocker -->
   <ItemGroup Condition="'$(Platform)'=='x64'">
-    <ClCompile Include="src\standalone\front\Scene.cpp;src\standalone\front\UnityBridge.cpp;src\standalone\scene\Stubs.cpp;third_party\scene_feed\scene_feed\*.cpp">
+    <ClCompile Include="src\standalone\front\Scene.cpp;src\standalone\scene\Stubs.cpp;third_party\scene_feed\scene_feed\*.cpp">
       <AdditionalIncludeDirectories>$(SceneFeedIncludes);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>$(SceneFeedDefines);%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <SDLCheck>false</SDLCheck>
@@ -107,6 +107,11 @@
   <Import Project="src\standalone\front\Upscaler.props" Condition="'$(Platform)'=='x64'" />
   <ItemGroup Condition="'$(Platform)'=='x64'">
     <FxCompile Include="src\standalone\shaders\UnityTake.hlsl" />
+    <ClCompile Include="src\standalone\front\UnityBridge.cpp">
+      <AdditionalIncludeDirectories>$(XemfgSrGenerated);$(SceneFeedIncludes);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>$(SceneFeedDefines);%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <SDLCheck>false</SDLCheck>
+    </ClCompile>
   </ItemGroup>
   <Target Name="MakeSceneFeed" BeforeTargets="ClCompile" Condition="'$(Platform)'=='x64'" Inputs="@(SceneFeedInput)"
     Outputs="$(SceneFeedMade)scene_feed_dxbc\manifest.json;$(SceneFeedMade)scene_feed_urp\urp_payload.h">

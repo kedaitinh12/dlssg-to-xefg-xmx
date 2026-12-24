@@ -91,7 +91,7 @@ public:
 
 protected:
 	UINT rw = 0u, rh = 0u;
-	std::vector<SceneConstants> Draws(int x, std::pair<float, float> jitter, bool small, bool reversed) const
+	std::vector<SceneConstants> Draws(int x, std::pair<float, float> jitter, bool drawn, bool reversed) const
 	{
 		const float kx = static_cast<float>(width) / static_cast<float>(rw), ky = static_cast<float>(height) / static_cast<float>(rh);
 		auto all = SceneDraws(width, height, pan, x, x - before);
@@ -99,8 +99,8 @@ protected:
 		{
 			c.jitter[0] = jitter.first * kx;
 			c.jitter[1] = jitter.second * ky;
-			c.jitter[2] = small ? kx : 1.0f;
-			c.jitter[3] = small ? ky : 1.0f;
+			c.jitter[2] = drawn ? kx : 1.0f;
+			c.jitter[3] = drawn ? ky : 1.0f;
 			if (reversed)
 				c.z = 1.0f - c.z;
 		}
@@ -194,8 +194,8 @@ public:
 		const int was = before;
 		Scene(Draws(last.first, {}, false, false), width, height);
 		before = was;
-		std::vector<uint8_t> want, got, small;
-		if (!Pixels(wanted, width, height, want) || !Pixels(output, width, height, got) || !Pixels(scene, rw, rh, small))
+		std::vector<uint8_t> want, got, drawn;
+		if (!Pixels(wanted, width, height, want) || !Pixels(output, width, height, got) || !Pixels(scene, rw, rh, drawn))
 			return false;
 		double off = 0.0, offPlain = 0.0;
 		size_t count = 0u;
@@ -206,7 +206,7 @@ public:
 				const double u = std::clamp((x + 0.5) / kx - 0.5 + last.second.first, 0.0, rw - 1.001), v = std::clamp((y + 0.5) / ky - 0.5 + last.second.second, 0.0, rh - 1.001);
 				const auto x0 = static_cast<size_t>(u), y0 = static_cast<size_t>(v);
 				const double fx = u - static_cast<double>(x0), fy = v - static_cast<double>(y0);
-				const auto at = [&](size_t px, size_t py) { return static_cast<double>(small[(py * rw + px) * 4u]); };
+				const auto at = [&](size_t px, size_t py) { return static_cast<double>(drawn[(py * rw + px) * 4u]); };
 				const double stretched = (at(x0, y0) * (1.0 - fx) + at(x0 + 1u, y0) * fx) * (1.0 - fy) + (at(x0, y0 + 1u) * (1.0 - fx) + at(x0 + 1u, y0 + 1u) * fx) * fy;
 				const size_t i = (static_cast<size_t>(y) * width + x) * 4u;
 				off += (want[i] - got[i]) * (want[i] - got[i]);
