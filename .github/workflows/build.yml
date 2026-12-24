@@ -1352,6 +1352,81 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # The Windows job's package with Intel's public libxess_fg.dll on WARP, Windows' software renderer. A scene that is known at every moment goes in
+  # as Streamline would give it, and the generated frames are compared with it: tests/end_to_end.
+  end-to-end:
+    name: Generated frames on WARP
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: dlssg-to-xefg-${{ github.run_number }}
+          path: package
+
+      - name: Build the test
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          New-Item -ItemType Directory -Force e2e | Out-Null
+          cmd /c "call `"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS tests\end_to_end\end_to_end.cpp d3d12.lib dxgi.lib user32.lib /Fo:e2e\ /Fe:e2e\end_to_end.exe"
+          if ($LASTEXITCODE -ne 0) { throw "end_to_end.cpp doesn't build" }
+
+      - name: WARP and XeFG
+        shell: pwsh
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          $zip = Join-Path $env:RUNNER_TEMP "warp-1.0.23.zip"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne "700769C2BEEEA43561F0A0E4337532FBD712BE37DB8A005AB72F17823F34F3F5") { throw "Unexpected WARP package hash" }
+          $dir = Join-Path $env:RUNNER_TEMP "warp-1.0.23"
+          Expand-Archive $zip $dir -Force
+          Copy-Item "$dir\build\native\bin\x64\d3d10warp.dll" e2e
+          $dll = Get-ChildItem package -Recurse -Filter dlssg_to_xefg_intel_is_better.dll | Select-Object -First 1
+          Copy-Item "$($dll.DirectoryName)\*" e2e -Recurse -Force
+          Invoke-WebRequest "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxess_fg.dll" -OutFile e2e\libxess_fg.dll
+          if ((Get-FileHash e2e\libxess_fg.dll).Hash -ne "EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27") { throw "Unexpected hash of libxess_fg.dll" }
+
+      # The limits are a little above what each run has: how far the generated frames may be from the scene's own, in levels of 1023, everywhere,
+      # near the interface and around the disc, which moves by itself
+      - name: Generated frames
+        shell: pwsh
+        run: |
+          $failed = @()
+          function Run([string]$name, [string[]]$arguments) {
+            Write-Host "=== $name"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -debug @arguments
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            if ($code -eq 0) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 100
+          }
+          $quads = "-set", "OpticalComposeD3D12=1", "-status", "Warp colors in composition (DX12) | on"
+          $sharp = $quads + ("-set", "SharpMotion=1", "-status", "Sharper motion | on")
+          $alpha = "-hudless", "-set", "HudAlphaComposite=1", "-status", "HUD alpha blending (DX12, experimental) | on"
+          $cleaner = "-set", "HudTierMode=4", "-status", "HUD T4: Cleaner UI"
+          Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "5.0,13.4,29.7")
+          Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "64", "0.3"))
+          Run "As it comes" ("-status", "HUD T4: Cleaner UI", "-better", "4.9,11.5,29.7")
+          Run "As it comes, with a picture without the interface" ("-hudless", "-status", "HUD T1: Native", "-better", "5.1,25.6,28.1")
+          Run "Everything, 4x" ($sharp + $alpha + ("-frames", "3", "-better", "2.0,0.6,21.8"))
+          Run "8 bits, large motion vectors, normal depth" ($alpha + ("-bits", "8", "-motion", "full", "-depth", "normal", "-better", "3.6,1.2,28.2"))
+          Run "An odd size" ($alpha + ("-size", "641x361", "-better", "4.2,1.2,26.4"))
+          Run "DP4A, everything" ($sharp + $cleaner + ("-set", "NetworkPath=2", "-set", "ColumnSplatD3D12=1", "-set", "FineFlow=1", "-status", "Faster motion splat (DX12, DP4A models) | on",
+            "-status", "Finer optical flow (DP4A models) | on", "-better", "3.7,9.0,34.4"))
+          Run "DP4A Performance, everything" ($sharp + $alpha + ("-set", "NetworkPath=5", "-set", "FineFlow=1", "-better", "2.4,0.6,28.5"))
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
   # The two ways the Vulkan exports find their provider, on Linux against fakes: the runtime built into the dll (what this
   # build has), and a build without the Vulkan headers that goes through a MFGUnlocker.asi in the process.
   vulkan-provider:
