@@ -107,6 +107,28 @@ LONG WINAPI Crash(EXCEPTION_POINTERS* e)
 constexpr int kBar = 48, kStep = 12; // the bar's width and its step from picture to picture
 constexpr BYTE kDark[3] = { 16, 32, 64 }, kLight[3] = { 240, 224, 192 };
 
+double Now()
+{
+	LARGE_INTEGER t{}, f{};
+	QueryPerformanceCounter(&t);
+	QueryPerformanceFrequency(&f);
+	return static_cast<double>(t.QuadPart) * 1000.0 / static_cast<double>(f.QuadPart);
+}
+
+// What the game knows of its pictures by itself, for MeasureChecks: when each call that shows one came back, and what the picture was
+struct Played
+{
+	double back;
+	int x;
+};
+std::vector<Played> gPlayed;
+template <class Result>
+Result Came(Result result, int x)
+{
+	gPlayed.push_back({ Now(), x });
+	return result;
+}
+
 class Game
 {
 public:
@@ -166,7 +188,7 @@ public:
 		context->ClearRenderTargetView(target.Get(), dark);
 		const D3D11_RECT bar{ x, 0, x + kBar, static_cast<LONG>(height) };
 		context->ClearView(target.Get(), light, &bar, 1u);
-		return SUCCEEDED(chain->Present(0, 0));
+		return SUCCEEDED(Came(chain->Present(0, 0), x));
 	}
 	bool Resize(UINT w, UINT h) override
 	{
@@ -267,7 +289,7 @@ public:
 		list->Close();
 		ID3D12CommandList* lists[] = { list.Get() };
 		queue->ExecuteCommandLists(1, lists);
-		const HRESULT hr = chain->Present(0, 0);
+		const HRESULT hr = Came(chain->Present(0, 0), x);
 		queue->Signal(fence.Get(), ++done); // behind the present, which uses the buffer too
 		used[i] = done;
 		return SUCCEEDED(hr);
@@ -357,7 +379,7 @@ public:
 		for (UINT i = 0; i < static_cast<UINT>(pixels.size()); ++i)
 			pixels[i] = color(static_cast<int>(i % width) >= x && static_cast<int>(i % width) < x + kBar ? kLight : kDark);
 		device->UpdateSubresource(back.Get(), 0, nullptr, pixels.data(), width * 4u, 0);
-		return SUCCEEDED(chain->Present(0, 0));
+		return SUCCEEDED(Came(chain->Present(0, 0), x));
 	}
 	bool Resize(UINT w, UINT h) override
 	{
@@ -423,7 +445,7 @@ public:
 		const D3DRECT bar{ x, 0, (std::min)(x + kBar, static_cast<int>(width)), static_cast<LONG>(height) };
 		device->Clear(0, nullptr, D3DCLEAR_TARGET, color(kDark), 1.0f, 0);
 		device->Clear(1, &bar, D3DCLEAR_TARGET, color(kLight), 1.0f, 0);
-		return SUCCEEDED(device->Present(nullptr, nullptr, nullptr, nullptr));
+		return SUCCEEDED(Came(device->Present(nullptr, nullptr, nullptr, nullptr), x));
 	}
 	bool Resize(UINT w, UINT h) override
 	{
@@ -494,7 +516,7 @@ public:
 		glEnable(GL_SCISSOR_TEST);
 		glScissor(x, 0, kBar, static_cast<GLsizei>(height));
 		clear(kLight);
-		return SwapBuffers(dc) != FALSE && glIsEnabled(GL_SCISSOR_TEST) && glGetError() == GL_NO_ERROR; // the game's state is the game's
+		return Came(SwapBuffers(dc), x) != FALSE && glIsEnabled(GL_SCISSOR_TEST) && glGetError() == GL_NO_ERROR; // the game's state is the game's
 	}
 	bool Resize(UINT w, UINT h) override
 	{
@@ -512,13 +534,6 @@ private:
 
 #include "scene_games.h"
 
-double Now()
-{
-	LARGE_INTEGER t{}, f{};
-	QueryPerformanceCounter(&t);
-	QueryPerformanceFrequency(&f);
-	return static_cast<double>(t.QuadPart) * 1000.0 / static_cast<double>(f.QuadPart);
-}
 
 #include "look_game.h"
 
@@ -1038,22 +1053,50 @@ void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 	}
 	std::sort(times.begin(), times.end());
 	const double usual = times.empty() ? 0.0 : times[times.size() / 2u];
-	// A picture's time is until the next one starts. It isn't known where the next one never got to the host, which leaves some out when it is
-	// slow: then there is more than one picture's time until the next line of the game's. How often that is says how quick this computer is
-	int without = 0, unexplained = 0;
-	const Line* before = nullptr;
+	// Which of the game's pictures each line is. A picture starts where the call for the one before came back, which the game has written down
+	// too: the pictures come irregularly, so there is only one place where all the starts of the file fit in
+	std::vector<Line> starts;
 	for (const Line& l : file)
+		if (l.own && l.start >= 0.0)
+			starts.push_back(l);
+	std::vector<size_t> is(starts.size(), 0u);
+	double off = 1.0e9, furthest = 0.0;
+	for (size_t from = 0u; from < gPlayed.size() && !starts.empty(); ++from)
 	{
-		if (!l.own || l.start < 0.0)
-			continue;
-		if (before && before->frame >= 0.0)
-			bad += std::fabs(before->start + before->frame - l.start) > 0.001;
-		else if (before)
+		std::vector<size_t> at(starts.size(), from);
+		double sum = 0.0, most = 0.0;
+		for (size_t i = 0u, k = from; i < starts.size() && sum < off; ++i)
+		{
+			const double t = gPlayed[from].back + starts[i].start - starts[0].start;
+			while (k + 1u < gPlayed.size() && std::fabs(gPlayed[k + 1u].back - t) <= std::fabs(gPlayed[k].back - t))
+				++k;
+			at[i] = k;
+			const double d = std::fabs(gPlayed[k].back - t);
+			sum += d;
+			most = (std::max)(most, d);
+		}
+		if (sum < off)
+			off = sum, furthest = most, is = at;
+	}
+	off /= static_cast<double>((std::max)(starts.size(), size_t{ 1u }));
+	// So a picture's time has to be known, and right, if the next one of the game's got to the host. If that one isn't in the file although it
+	// did, it was the same picture again, which isn't shown. If the time isn't known, the next one didn't get there: the host was still busy
+	int without = 0, unexplained = 0;
+	for (size_t i = 0u; i + 1u < starts.size(); ++i)
+	{
+		const size_t one = is[i], next = is[i + 1u];
+		bad += next <= one;
+		if (starts[i].frame < 0.0)
 		{
 			++without;
-			unexplained += l.start - before->start < 1.4 * usual;
+			unexplained += next == one + 1u;
+			continue;
 		}
-		before = &l;
+		bad += one + 1u >= gPlayed.size() || std::fabs(starts[i].frame - (gPlayed[one + 1u].back - gPlayed[one].back)) > 2.0 * furthest + 0.01;
+		if (next == one + 1u)
+			bad += std::fabs(starts[i].start + starts[i].frame - starts[i + 1u].start) > 0.001;
+		else // is[] counts by the call before, so the picture that is missing is one further
+			unexplained += one + 2u >= gPlayed.size() || gPlayed[one + 2u].x != gPlayed[one + 1u].x;
 	}
 	// And both from the first line to the last one there is in both: the same kinds of frames, over the same time
 	double shown = 0.0, first[2]{}, last[2]{};
@@ -1074,10 +1117,10 @@ void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 		any = true;
 	}
 	const double inFile = last[0] - first[0], inRecord = last[1] - first[1];
-	char detail[400];
-	std::snprintf(detail, sizeof(detail), "%d of the game's and %d generated, %d wrong. The game's take %.2f ms, %d aren't known, %d of them without a reason. All of them %.0f ms by the file and %.0f by the record, "
-		"all frames %.0f and %.0f ms", own, generated, bad, usual, without, unexplained, inFile, inRecord, apart, shown);
-	Check("the file with the measurements agrees with the record", columns == 24u && own > 20 && generated > 20 && bad == 0 && timed > 10 && unexplained * 20 <= own &&
+	char detail[500];
+	std::snprintf(detail, sizeof(detail), "%d of the game's and %d generated, %d wrong. The game's take %.2f ms, %.3f ms from its own clock, %.3f at most. %d aren't known, %d lack without a reason. "
+		"All of them %.0f ms by the file and %.0f by the record, all frames %.0f and %.0f ms", own, generated, bad, usual, off, furthest, without, unexplained, inFile, inRecord, apart, shown);
+	Check("the file with the measurements agrees with the record", columns == 24u && own > 20 && generated > 20 && bad == 0 && timed > 10 && unexplained == 0 && off < 1.0 &&
 		std::fabs(inFile - inRecord) < 2.0 * usual + 0.01 * inRecord && std::fabs(apart - shown) < 0.02 * shown, detail);
 	if (displayed == 0)
 		NotRun("the display's times are known", "DXGI tells none here");
