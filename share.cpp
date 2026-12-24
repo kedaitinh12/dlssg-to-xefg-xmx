@@ -5,6 +5,7 @@
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 #include <cstdio>
+#include <initializer_list>
 using Microsoft::WRL::ComPtr;
 int main() {
   ComPtr<IDXGIFactory4> f; CreateDXGIFactory2(0, IID_PPV_ARGS(&f)); ComPtr<IDXGIAdapter> a; f->EnumWarpAdapter(IID_PPV_ARGS(&a));
@@ -23,11 +24,11 @@ int main() {
       printf(" %02x:%s", flags, SUCCEEDED(hr) ? "ok" : FAILED(made) ? "not made" : hr == E_INVALIDARG ? "INVALID" : "error");
     }
     printf("\n           11 to 12:");
-    for (UINT bind : {UINT(D3D11_BIND_SHADER_RESOURCE), UINT(D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET), UINT(D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS)}) for (UINT misc : {UINT(D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE), UINT(D3D11_RESOURCE_MISC_SHARED)}) {
-      D3D11_TEXTURE2D_DESC d{360, 202, 1, 1, x, {1, 0}, D3D11_USAGE_DEFAULT, bind, 0, misc}; ComPtr<ID3D11Texture2D> t; HRESULT hr = d11->CreateTexture2D(&d, nullptr, &t); const HRESULT made = hr; HANDLE n{}; ComPtr<IDXGIResource1> res; ComPtr<ID3D12Resource> r;
+    for (UINT binds : {UINT(D3D11_BIND_SHADER_RESOURCE), UINT(D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET), UINT(D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS)}) for (UINT misc : {UINT(D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE), UINT(D3D11_RESOURCE_MISC_SHARED)}) {
+      D3D11_TEXTURE2D_DESC d{360, 202, 1, 1, x, {1, 0}, D3D11_USAGE_DEFAULT, binds, 0, misc}; ComPtr<ID3D11Texture2D> t; HRESULT hr = d11->CreateTexture2D(&d, nullptr, &t); const HRESULT made = hr; HANDLE n{}; ComPtr<IDXGIResource1> res; ComPtr<ID3D12Resource> r;
       if (SUCCEEDED(hr)) hr = t.As(&res); if (SUCCEEDED(hr)) hr = (misc & D3D11_RESOURCE_MISC_SHARED_NTHANDLE) ? res->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &n) : res->GetSharedHandle(&n);
       if (SUCCEEDED(hr)) hr = d12->OpenSharedHandle(n, IID_PPV_ARGS(&r)); if (n && (misc & D3D11_RESOURCE_MISC_SHARED_NTHANDLE)) CloseHandle(n);
-      printf(" bind %02x misc %03x:%s", bind, misc, SUCCEEDED(hr) ? "ok" : FAILED(made) ? "not made" : "error"); if (r) { const auto q = r->GetDesc(); printf("(flags %x)", q.Flags); }
+      printf(" bind %02x misc %03x:%s", binds, misc, SUCCEEDED(hr) ? "ok" : FAILED(made) ? "not made" : "error"); if (r) { const auto q = r->GetDesc(); printf("(flags %x)", q.Flags); }
     }
     printf("\n");
   }
