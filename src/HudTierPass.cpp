@@ -2444,10 +2444,7 @@ void HudTierPass::RecordHudDiffComposite(ID3D12GraphicsCommandList* cmdList,
 
 	logHudAlphaOnce(alphaPlan);
 	if (useAlpha)
-	{
-		alphaOffReason.store(alphaPlan.useAlpha ? nullptr : alphaPlan.reason, std::memory_order_relaxed);
-		alphaAskedAtMs.store(GetTickCount64(), std::memory_order_relaxed);
-	}
+		HudTier::NoteHudAlpha(GetTickCount64(), alphaPlan);
 
 	if (alphaPlan.useAlpha)
 	{

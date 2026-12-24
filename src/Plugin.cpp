@@ -15,7 +15,6 @@
 #include "MfgPort/Wmma/wmma_route.h"
 #include "MfgPort/Cuda/cuda_route.h"
 #include "MfgPort/Wmma/MfgUNetChainPolicy.h"
-#include "HudTierPass.h"
 #include "HudTierPolicy.h"
 #include "MvEdgeFixPolicy.h"
 #include "AmdFlipMeterReg.h"
@@ -1689,8 +1688,8 @@ namespace
 			{
 				ScopedDisable dis(hudAlphaDisabled);
 				if (api->Checkbox(hudAlphaDisabled
-					? "HUD alpha blending (DX12, experimental) (needs HUDless UI)"
-					: "HUD alpha blending (DX12, experimental)", &hudAlpha))
+					? "HUD alpha blending (experimental) (needs HUDless UI)"
+					: "HUD alpha blending (experimental)", &hudAlpha))
 				{
 					Plugin::options.hudAlphaComposite = hudAlpha;
 					api->SetBool(self, "HudAlphaComposite", hudAlpha);
@@ -1699,10 +1698,10 @@ namespace
 			}
 			if (hudAlpha && !hudAlphaDisabled)
 			{
-				const char* const why = HudTierPass::alphaOffReason.load(std::memory_order_relaxed);
-				const bool asked = GetTickCount64() - HudTierPass::alphaAskedAtMs.load(std::memory_order_relaxed) < 2000u;
+				const char* const why = HudTier::gHudAlphaOffReason.load(std::memory_order_relaxed);
+				const bool asked = GetTickCount64() - HudTier::gHudAlphaAskedAtMs.load(std::memory_order_relaxed) < 2000u;
 				api->SameLine();
-				api->TextDisabled(isVulkan ? "off: DX12 only" : !asked ? "not used: needs Tier 2, and the game's picture without its HUD" :
+				api->TextDisabled(!asked ? "not used: needs Tier 2, and the game's picture without its HUD" :
 					why ? (std::string("off: ") + why).c_str() : "on");
 			}
 			HelpMarker("For games that give a picture without their HUD. What is behind a translucent panel, a vignette or a glow of\n"

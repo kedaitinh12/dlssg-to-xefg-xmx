@@ -21,6 +21,7 @@
 //   the scene behind it. Auto has it instead of the Static HUD Mask alone (HudTier4Auto, on by default), wherever it can run.
 #pragma once
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 
@@ -1313,6 +1314,15 @@ namespace HudTier
 		const char* state = "off";
 		const char* reason = "disabled";
 	};
+
+	// The plan for the last frame that HUD alpha blending was asked for, on either API, for the menu: when, and why it wasn't used (null: it was)
+	inline std::atomic<uint64_t> gHudAlphaAskedAtMs{ 0u };
+	inline std::atomic<const char*> gHudAlphaOffReason{ nullptr };
+	inline void NoteHudAlpha(uint64_t nowMs, const HudAlphaPlan& plan) noexcept
+	{
+		gHudAlphaOffReason.store(plan.useAlpha ? nullptr : plan.reason, std::memory_order_relaxed);
+		gHudAlphaAskedAtMs.store(nowMs, std::memory_order_relaxed);
+	}
 
 	inline HudAlphaPlan EvaluateHudAlphaPlan(bool enabled, bool fromToneMatched,
 	                                         bool hasBothFrames, // the earlier real frame as well, with and without the interface

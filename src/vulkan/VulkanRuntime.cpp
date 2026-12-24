@@ -316,6 +316,10 @@ namespace
 		bool hudHybridReady = false;
 		VkPipeline hudGhostClampPipelines[2] = {};
 		bool hudGhostClampReady = false;
+		VkDescriptorSetLayout hudAlphaSetLayout = VK_NULL_HANDLE;
+		VkPipelineLayout hudAlphaPipelineLayout = VK_NULL_HANDLE;
+		VkPipeline hudAlphaPipelines[2] = {};
+		bool hudAlphaReady = false;
 
 		// Tier 3 Hybrid Tone-Map Matcher pipelines (clear, accumulate, median, fill, apply[rgba8/rgb10a2])
 		VkDescriptorSetLayout hudTmSetLayout = VK_NULL_HANDLE;
@@ -874,6 +878,30 @@ namespace
 		d.vkCmdDispatch(command, (width + 7u) / 8u, (height + 7u) / 8u, 1u);
 	}
 
+	// Tier 2 with what is behind a translucent interface: all as big as the picture, the last two are of the frame before
+	void RecordHudAlphaDispatch(const Device& d, VkCommandBuffer command, VkPipeline pipeline, VkBuffer counterBuf,
+		const std::array<VkImageView, 5>& views, uint32_t width, uint32_t height, uint32_t flags) noexcept
+	{
+		std::array<VkDescriptorImageInfo, 5> images{};
+		const VkDescriptorBufferInfo counter{ counterBuf, 0, 16 };
+		std::array<VkWriteDescriptorSet, 6> writes{};
+		for (uint32_t i = 0; i < 5u; ++i)
+		{
+			images[i] = { VK_NULL_HANDLE, views[i], VK_IMAGE_LAYOUT_GENERAL };
+			writes[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, i < 3u ? i : i + 1u, 0, 1,
+				VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &images[i], nullptr, nullptr };
+		}
+		writes[5] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 3, 0, 1,
+			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &counter, nullptr };
+
+		d.vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+		d.vkCmdPushDescriptorSetKHR(command, VK_PIPELINE_BIND_POINT_COMPUTE, d.hudAlphaPipelineLayout, 0,
+			static_cast<uint32_t>(writes.size()), writes.data());
+		const VkHudPushConstants pc{ width, height, 0.02f, flags };
+		d.vkCmdPushConstants(command, d.hudAlphaPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+		d.vkCmdDispatch(command, (width + 7u) / 8u, (height + 7u) / 8u, 1u);
+	}
+
 	bool LoadSpirvFileBytes(const std::filesystem::path& path, std::vector<uint32_t>& outWords) noexcept
 	{
 		try
@@ -893,6 +921,33 @@ namespace
 		{
 			return false;
 		}
+	}
+
+	// One of the shaders that only some options need, for 8 and for 10 bits
+	bool CreateHudPipelinePair(Device& d, const std::filesystem::path& hudDir, const char* const (&names)[2],
+		VkPipelineLayout layout, VkPipeline (&pipelines)[2]) noexcept
+	{
+		std::vector<uint32_t> words;
+		for (int f = 0; f < 2; ++f)
+		{
+			if (!LoadSpirvFileBytes(hudDir / names[f], words))
+				return false;
+			VkShaderModuleCreateInfo modInfo{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0,
+				words.size() * sizeof(uint32_t), words.data() };
+			VkShaderModule mod = VK_NULL_HANDLE;
+			if (d.vkCreateShaderModule(d.device, &modInfo, nullptr, &mod) != VK_SUCCESS)
+				return false;
+			VkComputePipelineCreateInfo pipeInfo{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+			pipeInfo.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+				VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", nullptr };
+			pipeInfo.layout = layout;
+			const VkResult res = VulkanPolicy::CreateComputePipeline(d.vkCreateComputePipelines, d.device, VkPipelineCache{}, pipeInfo,
+				&pipelines[f]);
+			d.vkDestroyShaderModule(d.device, mod, nullptr);
+			if (res != VK_SUCCESS)
+				return false;
+		}
+		return true;
 	}
 
 	void CreateHudPipelines(Device& d) noexcept
@@ -984,33 +1039,7 @@ namespace
 				static constexpr const char* kHybridNames[2] = {
 					"hud_hybrid_composite_rgba8.spv", "hud_hybrid_composite_rgb10a2.spv"
 				};
-				bool hybridOk = true;
-				for (int f = 0; f < 2 && hybridOk; ++f)
-				{
-					if (!LoadSpirvFileBytes(hudDir / kHybridNames[f], words))
-					{
-						hybridOk = false;
-						break;
-					}
-					VkShaderModuleCreateInfo modInfo{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0,
-						words.size() * sizeof(uint32_t), words.data() };
-					VkShaderModule mod = VK_NULL_HANDLE;
-					if (d.vkCreateShaderModule(d.device, &modInfo, nullptr, &mod) != VK_SUCCESS)
-					{
-						hybridOk = false;
-						break;
-					}
-					VkComputePipelineCreateInfo pipeInfo{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
-					pipeInfo.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
-						VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", nullptr };
-					pipeInfo.layout = d.hudHybridPipelineLayout;
-					const VkResult res = VulkanPolicy::CreateComputePipeline(d.vkCreateComputePipelines, d.device, VkPipelineCache{}, pipeInfo,
-						&d.hudHybridPipelines[f]);
-					d.vkDestroyShaderModule(d.device, mod, nullptr);
-					if (res != VK_SUCCESS)
-						hybridOk = false;
-				}
-				d.hudHybridReady = hybridOk;
+				d.hudHybridReady = CreateHudPipelinePair(d, hudDir, kHybridNames, d.hudHybridPipelineLayout, d.hudHybridPipelines);
 			}
 		}
 
@@ -1020,35 +1049,28 @@ namespace
 			static constexpr const char* kGhostClampNames[2] = {
 				"hud_ghost_clamp_rgba8.spv", "hud_ghost_clamp_rgb10a2.spv"
 			};
-			bool gcOk = true;
-			for (int f = 0; f < 2 && gcOk; ++f)
-			{
-				if (!LoadSpirvFileBytes(hudDir / kGhostClampNames[f], words))
-				{
-					gcOk = false;
-					break;
-				}
-				VkShaderModuleCreateInfo modInfo{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0,
-					words.size() * sizeof(uint32_t), words.data() };
-				VkShaderModule mod = VK_NULL_HANDLE;
-				if (d.vkCreateShaderModule(d.device, &modInfo, nullptr, &mod) != VK_SUCCESS)
-				{
-					gcOk = false;
-					break;
-				}
-				VkComputePipelineCreateInfo pipeInfo{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
-				pipeInfo.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
-					VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", nullptr };
-				pipeInfo.layout = d.hudPipelineLayout;
-				const VkResult res = VulkanPolicy::CreateComputePipeline(d.vkCreateComputePipelines, d.device, VkPipelineCache{}, pipeInfo,
-					&d.hudGhostClampPipelines[f]);
-				d.vkDestroyShaderModule(d.device, mod, nullptr);
-				if (res != VK_SUCCESS)
-					gcOk = false;
-			}
-			d.hudGhostClampReady = gcOk;
-			if (gcOk)
+			d.hudGhostClampReady = CreateHudPipelinePair(d, hudDir, kGhostClampNames, d.hudPipelineLayout, d.hudGhostClampPipelines);
+			if (d.hudGhostClampReady)
 				Log::Info("Vulkan 3D Ghost Clamp compute pipelines ready (2/2 SPIR-V)");
+		}
+
+		// Optional opt-in HUD alpha blending: as Tier 2, with the real frame before in two more images
+		d.hudAlphaReady = false;
+		VkDescriptorSetLayoutBinding alphaBindings[6]{};
+		for (uint32_t i = 0; i < 6u; ++i)
+			alphaBindings[i] = { i, i == 3u ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
+				VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
+		const VkDescriptorSetLayoutCreateInfo alphaSetInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr,
+			VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, 6, alphaBindings };
+		if (d.vkCreateDescriptorSetLayout(d.device, &alphaSetInfo, nullptr, &d.hudAlphaSetLayout) == VK_SUCCESS)
+		{
+			const VkPipelineLayoutCreateInfo alphaLayoutInfo{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1,
+				&d.hudAlphaSetLayout, 1, &push };
+			static constexpr const char* kAlphaNames[2] = {
+				"hud_alpha_composite_rgba8.spv", "hud_alpha_composite_rgb10a2.spv"
+			};
+			d.hudAlphaReady = d.vkCreatePipelineLayout(d.device, &alphaLayoutInfo, nullptr, &d.hudAlphaPipelineLayout) == VK_SUCCESS &&
+				CreateHudPipelinePair(d, hudDir, kAlphaNames, d.hudAlphaPipelineLayout, d.hudAlphaPipelines);
 		}
 
 		// Optional Tier 3 Hybrid Tone-Map Matcher pipelines (6 SPIR-V files in the same hud/ directory).
@@ -2935,9 +2957,27 @@ namespace
 								VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
 						}
 						const uint32_t flags = (updateCounter ? 1u : 0u) | (debugMagenta ? 2u : 0u);
-						RecordHudDispatch(d, command, d.hudPipelines[1][fmtIdx],
-							curSlot.bbView, compositeHudlessView, f.outputViews[outIdx], f.hudCounterGpuBuf,
-							f.width, f.height, 0.02f, flags);
+						bool blended = false;
+						if (Plugin::options.hudAlphaComposite.load(std::memory_order_relaxed))
+						{
+							// Both real frames with and without the interface, and the generated one is of the scene without it
+							const Slot& before = f.slots[f.activeBatchSlot ^ 1u];
+							const bool both = f.havePrevious && f.hudDecision.useHudlessAsSceneSource && curSlot.hasHudless &&
+								before.hasHudless && before.bbView && before.hudlessView;
+							const auto plan = HudTier::EvaluateHudAlphaPlan(true, useMatched, both,
+								fmtIdx ? HudTier::HudAlphaFormatKind::Hdr10Pq : HudTier::HudAlphaFormatKind::SdrUnorm, true, d.hudAlphaReady, false);
+							HudTier::NoteHudAlpha(GetTickCount64(), plan);
+							blended = plan.useAlpha;
+							if (blended)
+								RecordHudAlphaDispatch(d, command, d.hudAlphaPipelines[fmtIdx], f.hudCounterGpuBuf,
+									{ curSlot.bbView, curSlot.hudlessView, f.outputViews[outIdx], before.bbView, before.hudlessView },
+									f.width, f.height,
+									flags | (Plugin::options.hudDebugAlphaGray.load(std::memory_order_relaxed) ? HudTier::kHudFlagDebugAlphaGray : 0u));
+						}
+						if (!blended)
+							RecordHudDispatch(d, command, d.hudPipelines[1][fmtIdx],
+								curSlot.bbView, compositeHudlessView, f.outputViews[outIdx], f.hudCounterGpuBuf,
+								f.width, f.height, 0.02f, flags);
 						dispatched = true;
 						if (updateCounter)
 						{
@@ -3243,6 +3283,7 @@ namespace
 		vkHudInputs.gpuComputeAvailable = d.hudPipelinesReady;
 		vkHudInputs.toneMapMatchAvailable = d.hudToneMatchReady && IsVkToneMapSupported(bbFormat) &&
 			toneMatchHudless != nullptr && toneMatchHudless->imageView != VK_NULL_HANDLE && in.backbuffer->imageView != VK_NULL_HANDLE;
+		vkHudInputs.hudAlpha = d.hudPipelinesReady && d.hudAlphaReady && Plugin::options.hudAlphaComposite.load(std::memory_order_relaxed);
 		f.hudDecision = f.hudTierState.Evaluate(vkHudInputs);
 
 		if (!f.hasLoggedHudTier || f.hudDecision.activeTier != f.loggedHudTier)

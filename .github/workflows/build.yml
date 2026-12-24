@@ -1413,7 +1413,7 @@ jobs:
           }
           $quads = "-set", "OpticalComposeD3D12=1", "-status", "Warp colors in composition (DX12) | on"
           $sharp = $quads + ("-set", "SharpMotion=1", "-status", "Sharper motion | on")
-          $alpha = "-hudless", "-set", "HudAlphaComposite=1", "-status", "HUD alpha blending (DX12, experimental) | on"
+          $alpha = "-hudless", "-set", "HudAlphaComposite=1", "-status", "HUD alpha blending (experimental) | on"
           $cleaner = "-set", "HudTierMode=4", "-status", "HUD T4: Cleaner UI"
           Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "5.0,13.4,29.7")
           Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "64", "0.3"))
@@ -1704,6 +1704,19 @@ jobs:
             spirv-val --target-env vulkan1.3 "/tmp/DeltaWarpHlsl_${prog}.spv"
             /tmp/VkWarpCompare "third_party/xefg_mfg_programs/vulkan/${prog}.spv" "/tmp/DeltaWarpHlsl_${prog}.spv" --variant "$prog" --max-diff "$mdiff"
           done
+
+      - name: HUD alpha blending on llvmpipe
+        if: ${{ !cancelled() }}
+        working-directory: tests/vulkan_runtime
+        run: |
+          set -e
+          sudo apt-get install -y --no-install-recommends libvulkan-dev mesa-vulkan-drivers spirv-tools glslang-tools >/dev/null
+          for format in rgba8 rgb10_a2; do
+            glslangValidator -V --target-env vulkan1.3 -DHUD_MODE=6 "-DCOLOR_FMT=$format" -o "/tmp/hud_alpha_$format.spv" ../../src/vulkan/shaders/xefg_hud_tier.comp
+            spirv-val --target-env vulkan1.3 "/tmp/hud_alpha_$format.spv"
+          done
+          g++ -std=c++20 -O2 -Wall -Wextra -Wno-missing-field-initializers -I ../../src hud_alpha_gpu_test.cpp -lvulkan -o /tmp/hud_alpha_gpu_test
+          /tmp/hud_alpha_gpu_test /tmp/hud_alpha_rgba8.spv /tmp/hud_alpha_rgb10_a2.spv
 
       - name: Order of the products in the DXIL (CheckDxilOrder)
         if: ${{ !cancelled() }}

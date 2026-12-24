@@ -89,7 +89,7 @@ jobs:
           }
           $quads = "-set", "OpticalComposeD3D12=1", "-status", "Warp colors in composition (DX12) | on"
           $sharp = $quads + ("-set", "SharpMotion=1", "-status", "Sharper motion | on")
-          $alpha = "-hudless", "-set", "HudAlphaComposite=1", "-status", "HUD alpha blending (DX12, experimental) | on"
+          $alpha = "-hudless", "-set", "HudAlphaComposite=1", "-status", "HUD alpha blending (experimental) | on"
           $cleaner = "-set", "HudTierMode=4", "-status", "HUD T4: Cleaner UI"
           Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "5.0,13.4,29.7")
           Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "64", "0.3"))
