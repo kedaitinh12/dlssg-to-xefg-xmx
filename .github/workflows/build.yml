@@ -1568,12 +1568,16 @@ jobs:
           clang++ --version || true
           bash tests/vulkan_runtime/check_syntax.sh
 
-      - name: DeltaWarp manifest & llvmpipe compare (VkWarpCompare W1 + W1b 6a)
+      - name: DeltaWarp manifest
+        run: python3 tools/BuildDeltaWarp.py --check --require-d3d12-optical --require-warp-variants-dxil
+
+      # On its own, so that a file that is still missing above doesn't hide what the comparisons find
+      - name: DeltaWarp llvmpipe compare (VkWarpCompare W1 + W1b 6a)
+        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -e
-          python3 tools/BuildDeltaWarp.py --check --require-d3d12-optical --require-warp-variants-dxil
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libvulkan-dev mesa-vulkan-drivers spirv-tools >/dev/null
           g++ -std=c++20 -O2 -Wall -Wextra -Wno-missing-field-initializers tools/VkWarpCompare.cpp -lvulkan -o /tmp/VkWarpCompare
