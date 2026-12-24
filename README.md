@@ -297,6 +297,22 @@ overwrites the extracted fatbin in the build output. The same fatbin serves the 
 [Tensor cores (NVIDIA)](#tensor-cores-nvidia); `tests/vulkan_runtime/check_layer_tables.py --fatbin <file>` checks it (the pinned
 SHA-256, all 16 kernels) and that the two routes' layer tables agree, `build.yml` runs it on the build's output.
 
+### The network in one chain (experimental)
+
+**Network in one chain (DX12, RTX, Experimental)** in the menu (`CudaChain` in OptiScaler.ini, or the environment variable
+`XEFG_CUDA_CHAIN`, `1` or `0`) runs the U-Net of the ported model as 18 kernels in memory of their own, which hand their results on
+without XeFG's textures in between, and the first layer of the two flow nets on tensor cores as well. Which kernels run depends on
+the card (RTX 50, RTX 30 and 40, RTX 20) and on the resolution. It is off by default: nobody has measured it on a card.
+
+The image stays the same. The card first runs a test kernel with a known answer, then the chain runs beside the layers it is to
+replace and every texel is compared. Only then does it take over. When anything differs, or the driver refuses something, it stays
+off until the next start and the menu and the log (`cuda_chain`) say why. It takes more memory: 42 MB at 1080p, 71 MB at 1440p,
+158 MB at 4K. The kernels are in `xefg_mfg_programs\xefg_cuda_chain.fatbin`; without that file it says so and stays off. If the game
+crashes during its first launches, the whole CUDA path is off at the next start, as after a crash in the layers' own kernels.
+
+To compare, stand still in one scene, wait until the menu says `on`, then note the FPS with the option on, off, off and on again.
+**Measure features** in the menu does this by itself and lists it as `cuda_chain`, see [Measuring features in-game (M1)](#measuring-features-in-game-m1).
+
 ### Trying the tensor-core path
 
 1. Build Release normally; the pinned fatbin is extracted automatically. Only set `CudaRoot` if you changed the kernels.

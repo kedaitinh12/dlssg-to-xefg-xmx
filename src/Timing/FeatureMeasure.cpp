@@ -10,6 +10,7 @@
 #include "../Util.h"
 #include "../VulkanRuntime.h"
 #include "../MfgPort/CrashLatchPolicy.h"
+#include "../MfgPort/Cuda/cuda_route.h"
 #include "../MfgPort/Dp4aNetworkPort.h"
 #include "../MfgPort/OpticalD3d12.h"
 
@@ -332,6 +333,20 @@ void FastNetworksD3d12Suspend(bool off)
 	xefg_dp4a_port::SetFastNetworksMeasureSuspended(off);
 }
 
+bool CudaChainAvailable(std::string& reason)
+{
+	const std::string st = xefg_cuda::ChainStatus();
+	if (st.starts_with("on"))
+		return true;
+	reason = st;
+	return false;
+}
+
+void CudaChainSuspend(bool off)
+{
+	xefg_cuda::SetChainMeasureSuspended(off);
+}
+
 const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 {
 	static const FeatureToggle kOverlapDlssg{ "overlap", &OverlapAvailableDlssg, &OverlapSuspend };
@@ -353,6 +368,7 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	static const FeatureToggle kCleanerUiVulkan{ "cleaner_ui", &CleanerUiAvailableVulkan, &CleanerUiSuspendVulkan };
 	static const FeatureToggle kComposeWave32{ "compose_wave32", &ComposeWave32Available, &ComposeWave32Suspend };
 	static const FeatureToggle kFastNetworksD3d12{ "fast_networks_d3d12", &FastNetworksD3d12Available, &FastNetworksD3d12Suspend };
+	static const FeatureToggle kCudaChain{ "cuda_chain", &CudaChainAvailable, &CudaChainSuspend };
 
 	if (name == "overlap")
 	{
@@ -376,6 +392,7 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	if (name == "cleaner_ui") return route == Route::Vulkan ? &kCleanerUiVulkan : &kCleanerUi;
 	if (name == "compose_wave32") return &kComposeWave32;
 	if (name == "fast_networks_d3d12") return &kFastNetworksD3d12;
+	if (name == "cuda_chain") return &kCudaChain;
 	return nullptr;
 }
 
@@ -452,6 +469,7 @@ void ApplyToggleSuspendLocked(CoordinatorState& st, const FeatureToggle* toggle,
 		xefg_optical_d3d12::SetForceDisableCleanerUiForMeasure(false);
 		xefg_optical_d3d12::SetComposeWave32MeasureSuspended(false);
 		xefg_dp4a_port::SetFastNetworksMeasureSuspended(false);
+		xefg_cuda::SetChainMeasureSuspended(false);
 		VulkanRuntime::SetDeltaWarpMeasureSuspended(false);
 		VulkanRuntime::SetSkipWaitsMeasureSuspended(false);
 		VulkanRuntime::SetFastNetworksMeasureSuspended(false);
@@ -477,6 +495,7 @@ void RestoreAllTogglesLocked(CoordinatorState& st) noexcept
 	xefg_optical_d3d12::SetForceDisableCleanerUiForMeasure(false);
 	ComposeWave32Suspend(false);
 	FastNetworksD3d12Suspend(false);
+	CudaChainSuspend(false);
 	RewrittenWarpSuspend(false);
 	SharpMotionSuspendVulkan(false);
 	CleanerUiSuspendVulkan(false);
