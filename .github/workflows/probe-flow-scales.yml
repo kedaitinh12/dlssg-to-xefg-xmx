@@ -44,11 +44,9 @@ jobs:
       - name: Run
         shell: pwsh
         run: |
-          function Bits([float]$f) { [BitConverter]::ToUInt32([BitConverter]::GetBytes($f), 0) }
-          $values = @(0, 5, 8, 16, 32, 64, 128, 255, 0x100, 0x101, 0x200, 0x300, 0x400, 0x800, 0x1000, 0x10000, 0x10001, 0x20000, 0x30000, 0x40000, 0x100000, 0x1000000, 0x2000000, 0x4000000,
-            0x10000000, 0x20000000, 0x40000000, 0x80000000, 0xFFFFFFFF) + @(0.0625, 0.125, 0.2, 0.25, 0.3, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 16, -1 | ForEach-Object { Bits $_ })
+          $values = @("0", "1", "65535", "2147483647", "2147483648", "3212836864", "3221225472", "4294901760", "4294967040", "4294967292", "4294967293", "4294967294", "4294967295")
           foreach ($value in $values) {
-            $value = [uint32]$value
+            $value = [uint32]::Parse($value)
             $out = "probe\out_$value"
             $said = & probe\xefg_graph_probe.exe --warp --model 18 --scales $value --res 640x360 --frames 2 --warmup 1 --measure 1 --out $out
             $code = $LASTEXITCODE
