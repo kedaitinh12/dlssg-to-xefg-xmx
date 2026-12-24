@@ -1405,11 +1405,12 @@ int main(int argc, char** argv)
 	bool fast = soonest * 11.0 <= latest * 9.0; // a tenth of the period at least
 	if (look && 2.0 * period > 250.0)
 	{
-		// Frame Warp learns from sixteen pictures in a row, and one that is left out would be a pause here. So the host gets half as much time again as
-		// it needs, and hardly one is
-		period = 230.0;
+		// Frame Warp learns from sixteen pictures in a row, and one that comes a quarter of a second after the last, or is left out, is a pause. So the
+		// host gets half as much time again as it needs, and hardly one is left out, but no more: at a picture every 230 ms this machine's delays
+		// made every sixth one a pause, and it never saw sixteen in a row
 		unsteady = 0.06;
-		fast = 1.5 * median <= period * (1.0 - unsteady);
+		period = (std::max)(150.0, 1.5 * median / (1.0 - unsteady));
+		fast = period <= 175.0;
 	}
 	else if (steady) // between two whole numbers of the frames that are shown
 	{
