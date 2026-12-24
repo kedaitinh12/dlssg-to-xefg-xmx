@@ -64,5 +64,6 @@
   <ItemGroup>
     <ClCompile Include="standalone_test.cpp" />
   </ItemGroup>
+  <Import Project="..\..\src\standalone\front\Upscaler.props" Condition="'$(Platform)'=='x64'" />
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

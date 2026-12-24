@@ -11,6 +11,9 @@ namespace xemfg_standalone
 
 inline constexpr uint32_t kMaxMultiplier = 6u;
 
+// DlssMode in the ini's section [SceneFeed], where the scene feed looks for it
+inline constexpr const wchar_t* kSuperModes[] = { L"dlaa", L"quality", L"balanced", L"performance", L"ultra_performance" };
+
 enum class Scaler : uint32_t
 {
 	Fsr1 = 0,
@@ -30,6 +33,8 @@ struct HostSettings
 	int sharpness = 30;         // 0 to 100, after upscaling
 	bool vsync = false;
 	bool sceneData = false;     // the game's own depth and motion vectors. The front reads it when the game starts
+	uint32_t superResolution = 0u; // 0: off, 1: DittoSR, 2: XeSS, 3: FSR (front/Upscaler.h). The front reads this and the next one
+	uint32_t superMode = 1u;       // kSuperModes: how much smaller the game draws
 	bool warp = false;          // frames are turned to where the mouse points by the time they are shown
 	int warpStrength = 100;     // of the way there, 10 to 100
 	uint32_t toggleKey = 0x23u; // End: generated frames on and off
@@ -44,6 +49,8 @@ inline HostSettings Clamped(HostSettings s) noexcept
 	if (s.scaler != Scaler::Mako)
 		s.scaler = Scaler::Fsr1;
 	s.sharpness = std::clamp(s.sharpness, 0, 100);
+	s.superResolution = (std::min)(s.superResolution, 3u);
+	s.superMode = (std::min)(s.superMode, 4u);
 	s.warpStrength = std::clamp(s.warpStrength, 10, 100);
 	if (s.toggleKey > 0xFEu)
 		s.toggleKey = 0u;

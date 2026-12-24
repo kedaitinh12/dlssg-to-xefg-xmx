@@ -3,6 +3,7 @@
 
 #include "Front.h"
 #include "Hooks.h"
+#include "Upscaler.h"
 #include "../../NGX.h"
 
 #include "optiscaler_plugin.h"
@@ -467,19 +468,44 @@ struct Following
 	bool refused = false, presenting = false;
 	bool handedLast = false; // the picture of the Present before this one went to the host
 	uint64_t presents = 0u;
-	double last = 0.0, saidAt = 0.0, lookedAt = 0.0;
+	double last = 0.0, saidAt = 0.0, lookedAt = 0.0, askedAt = 0.0;
 	Side side;
 	Out out;
+	Sr sr = Sr::Off; // what the feed has an upscaler for
+	Upscaler upscaler;
+	ComPtr<ID3D12Device> srDevice; // the ones it works with
+	ComPtr<ID3D12CommandQueue> srQueue;
 };
+
+Sr WantedSr() noexcept
+{
+	const std::wstring ini = Front::Get().Folder() + L"XeMFG-Standalone.ini";
+	return static_cast<Sr>((std::min)(GetPrivateProfileIntW(L"Standalone", L"SuperResolution", 0, ini.c_str()), kSrs - 1u));
+}
 
 std::mutex gMutex;
 Following& gFollowing = *new Following; // the process may end in a Present
+
+// The graphics card may still be at the last pictures it upscaled
+void CloseSr(Following& f) noexcept
+{
+	if (f.srQueue)
+	{
+		ComPtr<ID3D12Fence> through;
+		if (SUCCEEDED(f.srDevice->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&through))) && SUCCEEDED(f.srQueue->Signal(through.Get(), 1u)))
+			WaitFor(through.Get(), 1u, 2000u);
+	}
+	f.upscaler.Close();
+	f.srQueue.Reset();
+	f.srDevice.Reset();
+}
 
 void Detach(Following& f, uint32_t reason) noexcept
 {
 	if (f.chain && !f.refused)
 	{
 		live::opti::Detach(reason);
+		CloseSr(f);
 		f.out.Close();
 		f.side.Close();
 	}
@@ -522,8 +548,19 @@ bool Attach(Following& f, const ScenePlace& p) noexcept
 	a.height = p.height;
 	a.format = p.format;
 	a.output = 3u; // XeFG
+	f.sr = WantedSr();
+	if (f.sr != Sr::Off)
+	{
+		f.srDevice = static_cast<ID3D12Device*>(a.d3d12Device);
+		f.srQueue = static_cast<ID3D12CommandQueue*>(a.d3d12Queue);
+		f.upscaler.Open(f.srDevice.Get(), Front::Get().Folder() + L"XeMFG-SR\\", f.sr);
+		a.upscaleContext = &f.upscaler; // the ratio isn't given: the render size is DlssMode's, in the ini's section [SceneFeed]
+		a.upscale = &Upscaler::Upscale;
+		a.upscaleRelease = &Upscaler::Release;
+	}
 	if (!f.out.Open(static_cast<ID3D12CommandQueue*>(a.d3d12Queue)) || !live::opti::Attach(a))
 	{
+		CloseSr(f);
 		f.out.Close();
 		f.side.Close();
 		return false;
@@ -531,9 +568,10 @@ bool Attach(Following& f, const ScenePlace& p) noexcept
 	return true;
 }
 
-// One line for the menu
-void Tell(Block& block, const live::Status& s, bool given) noexcept
+// For the menu: a line about the depth and the motion, and one about super resolution
+void Tell(Block& block, const live::Status& s, bool given, bool sr) noexcept
 {
+	using scene_feed::live_policy::DlssState;
 	using scene_feed::live_policy::FeedState;
 	using scene_feed::live_policy::MotionSource;
 	char text[sizeof(block.sceneText)]{};
@@ -545,6 +583,18 @@ void Tell(Block& block, const live::Status& s, bool given) noexcept
 			s.state == FeedState::eLearning ? "are being checked against the picture" : "weren't found: motion is estimated from the picture");
 	else
 		std::snprintf(text, sizeof(text), "%s", s.depthEmpty ? "The game has no depth, it seems to be a 2D one" : "Looking for the game's depth");
+	if (sr)
+	{
+		const size_t at = std::strlen(text);
+		char* const more = text + at;
+		const size_t room = sizeof(text) - at;
+		if (s.dlss == DlssState::eRunning)
+			std::snprintf(more, room, "\n%s: %ux%u to %ux%u", scene_feed::live_opti::UpscalerName(), s.dlssRenderWidth, s.dlssRenderHeight, s.dlssOutputWidth, s.dlssOutputHeight);
+		else
+			std::snprintf(more, room, "\nSuper resolution: %s", s.dlss == DlssState::eWaitingDepth ? "waits for the game's depth" :
+				s.dlss == DlssState::eWaitingMotion ? "waits for the game's motion vectors" : s.dlss == DlssState::eWarming ? "starting" :
+				s.dlssWhy && *s.dlssWhy ? s.dlssWhy : "not in this game");
+	}
 	std::memcpy(block.sceneText, text, sizeof(text));
 }
 
@@ -582,6 +632,20 @@ void FollowScene(const ScenePlace& p, Block& block, uint32_t slot, uint64_t numb
 		return;
 	std::scoped_lock lock(gMutex);
 	Following& f = gFollowing;
+	const double now = Milliseconds();
+	if (now - f.askedAt > 1000.0) // the menu writes it to the ini
+	{
+		f.askedAt = now;
+		if (const Sr wanted = WantedSr(); f.chain && !f.refused && wanted != f.sr)
+		{
+			FrontLog("super resolution: %s", wanted == Sr::Off ? "off" : wanted == Sr::Ditto ? "DittoSR" : wanted == Sr::Xess ? "XeSS" : "FSR");
+			if (wanted == Sr::Off || f.sr == Sr::Off)
+				Detach(f, OptiFgDetach_SwapchainReleased); // the feed asks for an upscaler when it is attached, which it is below
+			else
+				f.upscaler.Select(wanted);
+			f.sr = wanted;
+		}
+	}
 	const void* const device = p.device11 ? static_cast<const void*>(p.device11) : p.device12;
 	if (f.chain != p.chain || f.device != device || f.queue != p.queue12)
 	{
@@ -595,7 +659,6 @@ void FollowScene(const ScenePlace& p, Block& block, uint32_t slot, uint64_t numb
 	}
 	if (f.refused)
 		return;
-	const double now = Milliseconds();
 	if (p.device12 && now - f.lookedAt > 1000.0)
 	{
 		f.lookedAt = now;
@@ -655,7 +718,7 @@ void FollowScene(const ScenePlace& p, Block& block, uint32_t slot, uint64_t numb
 	if (now - f.saidAt > 500.0)
 	{
 		f.saidAt = now;
-		Tell(block, status, given);
+		Tell(block, status, given, f.sr != Sr::Off);
 	}
 }
 

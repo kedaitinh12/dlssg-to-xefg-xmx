@@ -63,6 +63,17 @@ itself off.
   what it draws. Where it finds them they replace the motion estimated from the picture; where it only finds the depth, the estimate gets better.
   The menu says what it found. It is off because it hooks the game's drawing: if a game doesn't get to its first picture with it, the next
   start goes without it.
+- `SuperResolution` (in the menu under the depth and motion) makes a larger or smoother picture out of the game's and the ones before, for games
+  that have no upscaler of their own: 1 is DittoSR, which is part of this, 2 is XeSS, 3 is FSR. It works with the game's own depth and motion
+  vectors, so it is there once `SceneData` has found them, and turns that on. **The game draws** (`DlssMode` in the ini's section
+  `[SceneFeed]`) is how many pixels are left to the game: Unity, Unreal, FromSoftware's and some other engines are asked for the smaller size
+  by themselves; with the others it only smooths the edges. The menu's line says what runs and from which size to which. It stays out of games that
+  call an upscaler themselves.
+  - XeSS: `libxess.dll` from Intel's XeSS SDK in a folder `XeMFG-SR` beside the standalone.
+  - FSR: `amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` from AMD's FidelityFX SDK 2, or `amd_fidelityfx_dx12.dll` of
+    SDK 1, in the same folder.
+  - They have to be in that folder: beside the game's `.exe` they'd be taken for the game's own. Where one is missing or refuses the graphics card,
+    DittoSR does it, and `XeMFG-Standalone.log` says why.
 - `FrameWarp=1` (in the menu: **Turn the frames with the mouse**) turns every frame, the game's own and the generated ones, to where the mouse
   points right before it is shown. Looking around has next to none of the game's and of frame generation's delay then. Only turning gets
   quicker, not walking or shooting. It needs a few seconds of looking around in the game to find out how the view follows the mouse, and the

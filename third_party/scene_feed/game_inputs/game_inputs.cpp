@@ -87,6 +87,9 @@ bool OwnFolder(HMODULE module) noexcept
         const DWORD length = GetModuleFileNameW(module, path, DWORD(std::size(path)));
         if (!length || length >= std::size(path)) return true;
         const std::wstring lower = Lower(std::wstring(path, length));
+#ifdef XEMFG_READ_GAME_INPUTS // the standalone's own upscalers (src/standalone/front/Upscaler.h)
+        if (lower.find(L"\\xemfg-sr\\") != std::wstring::npos) return true;
+#endif
         return lower.find(L"\\rtxmfg-") != std::wstring::npos || lower.find(L"\\xessmfg\\") != std::wstring::npos
             || lower.find(L"\\optiscaler\\") != std::wstring::npos;
     } catch (...) { return true; }

@@ -139,6 +139,12 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.sharpness = number(L"Sharpness", s.sharpness);
 	s.vsync = number(L"VSync", s.vsync) != 0;
 	s.sceneData = number(L"SceneData", s.sceneData) != 0;
+	s.superResolution = static_cast<uint32_t>((std::max)(number(L"SuperResolution", static_cast<int>(s.superResolution)), 0));
+	wchar_t mode[24]{};
+	GetPrivateProfileStringW(L"SceneFeed", L"DlssMode", L"", mode, static_cast<DWORD>(std::size(mode)), ini);
+	for (uint32_t i = 0u; i < std::size(kSuperModes); ++i)
+		if (_wcsicmp(mode, kSuperModes[i]) == 0)
+			s.superMode = i;
 	s.warp = number(L"FrameWarp", s.warp) != 0;
 	s.warpStrength = number(L"WarpStrength", s.warpStrength);
 	s.toggleKey = static_cast<uint32_t>((std::max)(number(L"ToggleKey", static_cast<int>(s.toggleKey)), 0));
@@ -159,7 +165,8 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 	return number(L"Multiplier", off ? 1 : static_cast<int>(s.multiplier)) && number(L"TargetFps", static_cast<int>(s.targetFps)) &&
 		number(L"SkipRepeats", s.skipRepeats) && number(L"Notices", s.notices) && number(L"LimitToDisplay", s.limitToDisplay) &&
 		number(L"LowLatency", s.lowLatency) && number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) &&
-		number(L"SceneData", s.sceneData) && number(L"FrameWarp", s.warp) && number(L"WarpStrength", s.warpStrength);
+		number(L"SceneData", s.sceneData) && number(L"SuperResolution", static_cast<int>(s.superResolution)) &&
+		WritePrivateProfileStringW(L"SceneFeed", L"DlssMode", kSuperModes[s.superMode], ini) != FALSE && number(L"FrameWarp", s.warp) && number(L"WarpStrength", s.warpStrength);
 }
 
 double RefreshRate(HWND window) noexcept

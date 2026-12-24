@@ -275,6 +275,22 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		"Cleaner edges and less work for the graphics card where it finds them. Unity, Unreal and most other engines, and games that call an\n"
 		"upscaler. 64-bit Direct3D 11 and 12.\n\n"
 		"Takes effect when the game starts the next time. It hooks the game's drawing: turn it off if the game crashes or draws something wrong.");
+	int super = static_cast<int>(s.superResolution);
+	if (ImGui::Combo("Super resolution", &super, "Off\0DittoSR\0XeSS\0FSR\0"))
+		s.superResolution = static_cast<uint32_t>(super);
+	Tip("For games that have none: the game draws fewer pixels, or as many with the smoother edges, and this makes the whole picture out of them and of\n"
+		"the ones before. It needs the game's own depth and motion vectors, and is there once they are found. Unity, Unreal, FromSoftware's and some\n"
+		"other engines take another size by themselves; in the others it only smooths the edges.\n\n"
+		"DittoSR is part of this. XeSS and FSR need their dlls in the folder XeMFG-SR beside the standalone (see docs/STANDALONE.md).\n\n"
+		"A change counts when this menu is closed. If neither this nor the depth and motion above was on when the game started, it takes the next\n"
+		"start.");
+	if (s.superResolution != 0u)
+	{
+		int superMode = static_cast<int>(s.superMode);
+		if (ImGui::Combo("The game draws", &superMode, "All pixels (anti-aliasing)\0Two thirds each way (quality)\0A little over half each way (balanced)\0Half each way (performance)\0"
+			"A third each way (ultra performance)\0"))
+			s.superMode = static_cast<uint32_t>(superMode);
+	}
 	ImGui::EndDisabled();
 	if (canHaveScene && block.sceneText[0] != 0)
 	{

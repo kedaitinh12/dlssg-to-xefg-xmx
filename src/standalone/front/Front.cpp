@@ -212,12 +212,13 @@ bool Front::Start(HMODULE self) noexcept
 		FrontLog("off: anti-cheat (%ls). This isn't for games with anti-cheat", found);
 		return false;
 	}
-	scene = sizeof(void*) == 8u && GetPrivateProfileIntW(L"Standalone", L"SceneData", 0, ini.c_str()) != 0;
+	scene = sizeof(void*) == 8u && (GetPrivateProfileIntW(L"Standalone", L"SceneData", 0, ini.c_str()) != 0 ||
+		GetPrivateProfileIntW(L"Standalone", L"SuperResolution", 0, ini.c_str()) != 0);
 	bool hadScene = false;
 	if (LeaveOut(hadScene))
 	{
 		FrontLog("%s for this start: the last one ended before the game had drawn. The next start tries again; %s in the ini turns it off",
-			hadScene ? "SceneData is off" : "off", hadScene ? "SceneData=0" : "Enabled=0");
+			hadScene ? "SceneData is off" : "off", hadScene ? "SceneData=0 and SuperResolution=0" : "Enabled=0");
 		if (!hadScene)
 			return false;
 		scene = false;

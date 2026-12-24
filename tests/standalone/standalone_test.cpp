@@ -960,6 +960,10 @@ int Another(const wchar_t* api, double seconds)
 
 } // namespace
 
+#ifdef _M_X64
+#include "upscale_checks.h"
+#endif
+
 int main(int argc, char** argv)
 {
 	SetUnhandledExceptionFilter(&Crash);
@@ -967,6 +971,8 @@ int main(int argc, char** argv)
 	const double seconds = argc > 2 ? std::atof(argv[2]) : 6.0;
 	if (api == "d3d11" && sizeof(void*) == 8u)
 		gFailed += Another(L"d3d11twice", seconds) + Another(L"d3d11steady", seconds);
+	if (api == "d3d12" && sizeof(void*) == 8u)
+		gFailed += Another(L"d3d12ahead", seconds);
 	const std::wstring folder = Folder(), record = folder + L"record.csv", log = folder + L"XeMFG-Standalone.log", hostLog = folder + L"host.log";
 	for (const auto& f : { record, log, hostLog }) // the host of the game before this one may still be at its last lines
 		for (int i = 0; i < 100 && !DeleteFileW(f.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND; ++i)
@@ -980,6 +986,7 @@ int main(int argc, char** argv)
 	set(L"SceneData", scene ? L"1" : L"0");
 	set(L"FrameWarp", looking ? L"1" : L"0");
 	set(L"TargetFps", std::to_wstring(steady ? kSteadyFps : 0));
+	set(L"SuperResolution", L"0");
 	set(L"LowLatency", waits ? L"1" : L"0");
 	set(L"Notices", L"0"); // the pictures are looked at
 	const std::wstring motion = folder + L"motion.csv";
@@ -992,6 +999,10 @@ int main(int argc, char** argv)
 	ComPtr<ID3D12Debug> debug;
 	if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))))
 		debug->EnableDebugLayer();
+#ifdef _M_X64
+	if (api == "d3d12")
+		upscale_checks::Run(); // before the standalone's hooks are there
+#endif
 
 	const HMODULE front = LoadLibraryW((folder + (sizeof(void*) == 8u ? L"XeMFG-Standalone64.asi" : L"XeMFG-Standalone32.asi")).c_str());
 	const auto ready = front ? reinterpret_cast<int (*)()>(GetProcAddress(front, "XeMFG_StandaloneReady")) : nullptr;
@@ -1147,6 +1158,13 @@ int main(int argc, char** argv)
 		SetWindowPos(window, HWND_TOPMOST, 40, 40, 720, 405, SWP_SHOWWINDOW);
 		const bool resized = game->Resize(720u, 405u) && until(90000.0, [&] { return Count(Text(hostLog), "the game's depth and motion vectors, 720x405") == 1u; });
 		Check("they are found again after a new size", resized && play(8, nullptr) && shownFrames() > before + 8u);
+		// The game has no engine that would draw another size, so its picture is only gone over: DittoSR at the picture's own size
+		WritePrivateProfileStringW(L"SceneFeed", L"DlssMode", L"dlaa", (folder + L"XeMFG-Standalone.ini").c_str());
+		set(L"SuperResolution", L"1");
+		const bool found = until(120000.0, [&] { return Count(Text(log), "super resolution: DittoSR, 720x405 to 720x405") == 1u; });
+		before = shownFrames();
+		Check("super resolution gets the game's picture, depth and motion", found && play(12, nullptr) && shownFrames() > before + 12u, std::to_string(shownFrames() - before) + " frames");
+		set(L"SuperResolution", L"0");
 		return finish();
 	}
 	// The pacer and Frame Warp take a quarter of a second for a pause, and the front puts the surface away after half a second without a frame.
