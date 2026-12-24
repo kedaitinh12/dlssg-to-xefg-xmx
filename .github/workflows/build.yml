@@ -478,7 +478,12 @@ jobs:
               "D12WarpMap.dxil",
               "D12WarpMapHdr.dxil",
               "D12ComposeMap.dxil",
-              "D12ComposeQuads.dxil"
+              "D12ComposeQuads.dxil",
+              "D12MotionMapNormal.dxil",
+              "D12MotionMapFull.dxil",
+              "D12FlowMap.dxil",
+              "D12WarpMap16.dxil",
+              "D12WarpMap16Hdr.dxil"
             )) {
               $d12Path = Join-Path $deltaSrc $d12Opt
               Copy-Item $d12Path $deltaRootDst -Force
@@ -488,6 +493,7 @@ jobs:
               "D12SplatInverted.dxil",
               "D12SplatStandard.dxil",
               "D12MotionMapColumns.dxil",
+              "D12MotionMapColumnsNormal.dxil",
               "D12SharpQuads.dxil",
               "D12SharpQuadsHudless.dxil"
             )) {
@@ -785,7 +791,12 @@ jobs:
             @{ Out = "D12WarpMap.dxil";      Src = "DeltaWarpMap.hlsl";          Def = @() },
             @{ Out = "D12WarpMapHdr.dxil";   Src = "DeltaWarpMap.hlsl";          Def = @("-DHDR") },
             @{ Out = "D12ComposeMap.dxil";   Src = "DeltaCompose.hlsl";          Def = @() },
-            @{ Out = "D12ComposeQuads.dxil"; Src = "DeltaCompositionQuads.hlsl"; Def = @() }
+            @{ Out = "D12ComposeQuads.dxil"; Src = "DeltaCompositionQuads.hlsl"; Def = @() },
+            @{ Out = "D12MotionMapNormal.dxil"; Src = "DeltaMotionMap.hlsl"; Def = @("-DNORMAL_DEPTH") },
+            @{ Out = "D12MotionMapFull.dxil";   Src = "DeltaMotionMap.hlsl"; Def = @("-DFULL_MOTION") },
+            @{ Out = "D12FlowMap.dxil";         Src = "DeltaFlowMap.hlsl";   Def = @() },
+            @{ Out = "D12WarpMap16.dxil";       Src = "DeltaWarpMap.hlsl";   Def = @("-DMODEL16") },
+            @{ Out = "D12WarpMap16Hdr.dxil";    Src = "DeltaWarpMap.hlsl";   Def = @("-DMODEL16", "-DHDR") }
           )
           $other = @()
           foreach ($s in $shaders) {
@@ -802,6 +813,18 @@ jobs:
           }
           & $env:DXC110 -T cs_6_4 -E main -O3 -opt-disable aggressive-reassociation -DSTORED -I third_party\delta_fg -Fo obj\w1d_test\RefCompose.dxil third_party\delta_fg\DeltaCompose.hlsl
           if ($LASTEXITCODE -ne 0) { throw "DXC failed compiling the reference composition" }
+          # Only for the test: the composition of 8-bit outputs, and the warps for motion vectors of the output's size. W16 has the other seven
+          New-Item -ItemType Directory -Path obj\w16_test -Force | Out-Null
+          $references = @(
+            @{ Out = "w1d_test\RefComposePacked.dxil";     Src = "DeltaCompose.hlsl"; Def = @("-DSTORED", "-DPACKED") },
+            @{ Out = "w16_test\DeltaWarp64e48214.dxil";    Src = "DeltaWarp.hlsl";    Def = @("-DFULL_MOTION") },
+            @{ Out = "w16_test\DeltaWarp43c0c713.dxil";    Src = "DeltaWarp.hlsl";    Def = @("-DFULL_MOTION", "-DPACKED") }
+          )
+          foreach ($r in $references) {
+            $dxcArgs = @("-T", "cs_6_4", "-E", "main", "-O3", "-opt-disable", "aggressive-reassociation", "-I", "third_party\delta_fg") + $r.Def + @("-Fo", "obj\$($r.Out)", "third_party\delta_fg\$($r.Src)")
+            & $env:DXC110 @dxcArgs
+            if ($LASTEXITCODE -ne 0) { throw "DXC failed compiling the reference $($r.Out)" }
+          }
           python tools/BuildDeltaWarp.py --check-d3d12-optical-dir obj/w1d_test
           if ($LASTEXITCODE -ne 0) { throw "BuildDeltaWarp.py --check-d3d12-optical-dir failed" }
 
@@ -810,7 +833,7 @@ jobs:
           $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
           cmd /c "call `"$vcvars`" && cl /nologo /std:c++20 /EHsc /O2 /W3 /I src tools\D3D12ComposeCompare.cpp /Fo:obj\w1d_test\D3D12ComposeCompare.obj /Fe:obj\w1d_test\D3D12ComposeCompare.exe /link d3d12.lib dxgi.lib"
           if ($LASTEXITCODE -ne 0) { throw "Failed building D3D12ComposeCompare.cpp" }
-          & obj\w1d_test\D3D12ComposeCompare.exe --warp --dir obj\w1d_test --warp-old obj\w1b_test\DeltaWarp4d0dee8a.dxil --ref obj\w1d_test\RefCompose.dxil
+          & obj\w1d_test\D3D12ComposeCompare.exe --warp --dir obj\w1d_test --warp-old obj\w1b_test\DeltaWarp4d0dee8a.dxil --ref obj\w1d_test\RefCompose.dxil --warps-dir obj\w16_test --ref-packed obj\w1d_test\RefComposePacked.dxil
           if ($LASTEXITCODE -ne 0) { throw "D3D12ComposeCompare WARP checks failed" }
 
           if ($other.Count) { throw "The package has other files than the ones tested here: $($other -join ', ')" }
@@ -832,6 +855,7 @@ jobs:
             @{ Out = "D12SplatInverted.dxil";    Src = "DeltaSplat.hlsl";      Def = @() },
             @{ Out = "D12SplatStandard.dxil";    Src = "DeltaSplat.hlsl";      Def = @("-DSTANDARD_DEPTH") },
             @{ Out = "D12MotionMapColumns.dxil"; Src = "DeltaMotionMap.hlsl";  Def = @("-DCOLUMNS") },
+            @{ Out = "D12MotionMapColumnsNormal.dxil"; Src = "DeltaMotionMap.hlsl"; Def = @("-DCOLUMNS", "-DNORMAL_DEPTH") },
             @{ Out = "D12SharpQuads.dxil";       Src = "DeltaSharpQuads.hlsl"; Def = @("-DCOLUMNS") },
             @{ Out = "D12SharpQuadsHudless.dxil"; Src = "DeltaSharpQuads.hlsl"; Def = @("-DCOLUMNS", "-DHUDLESS") }
           )
@@ -1557,7 +1581,7 @@ jobs:
               tf.extractall("/tmp/linux_dxc")
           PY
           test -f /tmp/linux_dxc/lib/libdxil.so
-          for spec in             "7423:1:"             "7417:1:-DHOLE_MINUS"             "7444:1:-DPACKED"             "7420:1:-DPACKED -DHOLE_MINUS"             "7472:0:-DMODEL16"             "7445:0:-DMODEL16 -DHOLE_MINUS"             "7440:0:-DMODEL16 -DPACKED"             "7478:0:-DMODEL16 -DPACKED -DHOLE_MINUS"
+          for spec in             "7423:1:"             "7417:1:-DHOLE_MINUS"             "7444:1:-DPACKED"             "7420:1:-DPACKED -DHOLE_MINUS"             "7472:0:-DMODEL16"             "7445:0:-DMODEL16 -DHOLE_MINUS"             "7440:0:-DMODEL16 -DPACKED"             "7478:0:-DMODEL16 -DPACKED -DHOLE_MINUS"             "7430:1:-DFULL_MOTION"             "7421:1:-DFULL_MOTION -DPACKED"
           do
             IFS=: read -r prog mdiff defs <<< "$spec"
             LD_LIBRARY_PATH=/tmp/linux_dxc/lib /tmp/linux_dxc/bin/dxc -spirv -T cs_6_4 -E main -O3               -fspv-target-env=vulkan1.3 -fspv-use-unknown-image-format               -fvk-t-shift 0 0 -fvk-u-shift 64 0 -fvk-b-shift 128 0 -fvk-s-shift 192 0               $defs -Fo "/tmp/DeltaWarpHlsl_${prog}.spv" third_party/delta_fg/DeltaWarp.hlsl
@@ -1576,6 +1600,8 @@ jobs:
           dis DeltaWarp16Packed -DMODEL16 -DPACKED DeltaWarp.hlsl
           dis D12WarpMap DeltaWarpMap.hlsl
           dis D12WarpMapHdr -DHDR DeltaWarpMap.hlsl
+          dis D12WarpMap16 -DMODEL16 DeltaWarpMap.hlsl
+          dis D12WarpMap16Hdr -DMODEL16 -DHDR DeltaWarpMap.hlsl
           dis D12ComposeMap DeltaCompose.hlsl
           dis D12ComposeQuads DeltaCompositionQuads.hlsl
           dis D12SharpQuads -DCOLUMNS DeltaSharpQuads.hlsl
@@ -1597,7 +1623,7 @@ jobs:
           MODEL=cs_6_6 dis D12SharpQuadsListW32 -DCOLUMNS -DLIST=0 -DCOMPOSE_WAVE=32 DeltaSharpQuads.hlsl
           MODEL=cs_6_6 dis D12SharpQuadsHudW32 -DCOLUMNS -DHUD -DLIST=1 -DCOMPOSE_WAVE=32 DeltaSharpQuads.hlsl
           MODEL=cs_6_6 dis D12ComposeQuadsLayerW32 -DHUD -DLAYER -DLIST=2 -DCOMPOSE_WAVE=32 DeltaCompositionQuads.hlsl
-          python3 ../../tools/CheckDxilOrder.py /tmp/DeltaWarp.txt /tmp/DeltaWarp16.txt /tmp/DeltaWarp16Packed.txt /tmp/D12WarpMap.txt /tmp/D12WarpMapHdr.txt /tmp/D12ComposeMap.txt /tmp/D12ComposeQuads.txt /tmp/D12SharpQuads.txt /tmp/D12ComposeQuadsList.txt /tmp/D12ComposeQuadsHud.txt /tmp/D12ComposeQuadsLayer.txt /tmp/D12SharpQuadsList.txt /tmp/D12SharpQuadsHud.txt \
+          python3 ../../tools/CheckDxilOrder.py /tmp/DeltaWarp.txt /tmp/DeltaWarp16.txt /tmp/DeltaWarp16Packed.txt /tmp/D12WarpMap.txt /tmp/D12WarpMapHdr.txt /tmp/D12WarpMap16.txt /tmp/D12WarpMap16Hdr.txt /tmp/D12ComposeMap.txt /tmp/D12ComposeQuads.txt /tmp/D12SharpQuads.txt /tmp/D12ComposeQuadsList.txt /tmp/D12ComposeQuadsHud.txt /tmp/D12ComposeQuadsLayer.txt /tmp/D12SharpQuadsList.txt /tmp/D12SharpQuadsHud.txt \
             /tmp/D12SharpQuadsHudless.txt /tmp/D12SharpQuadsHudlessW32.txt /tmp/D12SharpQuadsW32.txt /tmp/D12SharpQuadsListW32.txt /tmp/D12SharpQuadsHudW32.txt /tmp/D12ComposeQuadsLayerW32.txt
 
       - name: Tools

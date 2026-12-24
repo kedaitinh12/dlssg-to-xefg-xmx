@@ -9,6 +9,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <string_view>
 
 namespace OpticalD3d12Policy
 {
@@ -18,18 +19,144 @@ namespace OpticalD3d12Policy
 	inline constexpr uint32_t kOpticalD3d12StatsInterval = 600u;
 	inline constexpr uint32_t kOpticalD3d12CrashLatchClearCommits = 600u;
 	inline constexpr uint32_t kOpticalD3d12ProbeMaxLinesPerContext = 8u;
-	inline constexpr uint32_t kOpticalD3d12VendorAmd = 0x1002u;
 	inline constexpr uint32_t kOpticalD3d12MinShaderModel = 0x64u; // D3D_SHADER_MODEL_6_4
 
 	// D3D12_RESOURCE_STATES bit constants (matching d3d12.h)
 	inline constexpr uint32_t kStateUnorderedAccess = 0x8u;
 	inline constexpr uint32_t kStateNonPixelShaderResource = 0x40u;
 
-	// Map DXGI format to shared VulkanPolicy OpticalResourceDesc::vkFormat.
-	// Spec §3.3: only DXGI_FORMAT_R10G10B10A2_UNORM (24) maps to kOpticalVkFormatRgb10A2; all others -> 0.
+	// Map DXGI format to shared VulkanPolicy OpticalResourceDesc::vkFormat. The formats that XeFG takes; all others -> 0.
 	inline constexpr uint32_t DxgiToOpticalVkFormat(uint32_t dxgiFormat) noexcept
 	{
-		return (dxgiFormat == kDxgiFormatR10G10B10A2Unorm) ? VulkanPolicy::kOpticalVkFormatRgb10A2 : 0u;
+		switch (dxgiFormat)
+		{
+		case kDxgiFormatR10G10B10A2Unorm: return VulkanPolicy::kOpticalVkFormatRgb10A2;
+		case 28u: return VulkanPolicy::kOpticalVkFormatRgba8;     // DXGI_FORMAT_R8G8B8A8_UNORM
+		case 29u: return VulkanPolicy::kOpticalVkFormatRgba8Srgb; // DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+		case 87u: return VulkanPolicy::kOpticalVkFormatBgra8;     // DXGI_FORMAT_B8G8R8A8_UNORM
+		case 91u: return VulkanPolicy::kOpticalVkFormatBgra8Srgb; // DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
+		default: return 0u;
+		}
+	}
+
+	// XeFG's warps, and what the passes that take their place have to do differently for each. Delta-FG has the six of model 18 since
+	// Build 70. The four of model 16 (its multi-frame network) take the optical flow from two buffers and tell the network where from.
+	struct WarpKind
+	{
+		uint32_t program = 0;        // its number in the Vulkan model set. 0: not one of them
+		uint32_t bytes = 0;          // of its DXIL
+		const char* sha256 = "";     // and how the hash of that starts
+		bool model16 = false;
+		bool packed = false;         // an output with 8 bits of alpha: three images, the fourth one's colour in their alphas
+		bool normalDepth = false;    // depth that isn't inverted
+		bool fullMotion = false;     // motion vectors of the output's size: no depth, and nothing to search for
+	};
+
+	inline constexpr std::array<WarpKind, 10> kWarpKinds = {{
+		{ 7423u, 42068u, "4d0dee8a" },
+		{ 7417u, 42068u, "4008095b", false, false, true },
+		{ 7444u, 41888u, "8c72d23e", false, true },
+		{ 7420u, 41888u, "41fdd0aa", false, true, true },
+		{ 7430u, 38888u, "64e48214", false, false, false, true },
+		{ 7421u, 38704u, "43c0c713", false, true, false, true },
+		{ 7472u, 49580u, "e6800a53", true },
+		{ 7445u, 49580u, "8cb7e938", true, false, true },
+		{ 7440u, 49372u, "8bde7db0", true, true },
+		{ 7478u, 49372u, "f5326c8b", true, true, true },
+	}};
+
+	inline constexpr bool IsWarpSize(uint64_t bytes) noexcept
+	{
+		for (const auto& k : kWarpKinds)
+			if (k.bytes == bytes)
+				return true;
+		return false;
+	}
+
+	inline constexpr WarpKind FindWarpKind(uint64_t bytes, std::string_view sha256) noexcept
+	{
+		for (const auto& k : kWarpKinds)
+			if (k.bytes == bytes && sha256.substr(0, 8) == k.sha256)
+				return k;
+		return {};
+	}
+
+	inline constexpr WarpKind FindWarpKind(uint32_t program) noexcept
+	{
+		for (const auto& k : kWarpKinds)
+			if (k.program == program)
+				return k;
+		return {};
+	}
+
+	// The warp's 51 root constants as model 18's has them, whose the passes of this mod take: model 16's has its last four in another
+	// order. And the jitter is that warp's own business, one with vectors of the output's size doesn't use it either.
+	inline void NormalizeWarpWords(const WarpKind& kind, const uint32_t w[51], uint32_t out[51]) noexcept
+	{
+		std::memcpy(out, w, 51u * sizeof(uint32_t));
+		if (kind.model16)
+		{
+			out[47] = w[50]; // the flow's scale
+			out[48] = w[47]; // HDR
+			out[49] = 0u;
+			out[50] = w[49]; // the time
+		}
+		if (kind.fullMotion)
+			out[22] = out[23] = 0u;
+	}
+
+	// Model 16: the optical flow of its frame, one cell per cell, by D12FlowMap: two floats in each for the warp, and then four halves in
+	// each, as model 18's own flow, for everything after it.
+	inline constexpr uint64_t FlowMapPlaneBytes(uint32_t flowW, uint32_t flowH) noexcept
+	{
+		return static_cast<uint64_t>(flowW) * static_cast<uint64_t>(flowH) * 8ull;
+	}
+
+	inline constexpr uint64_t FlowMapBytes(uint32_t flowW, uint32_t flowH) noexcept
+	{
+		return FlowMapPlaneBytes(flowW, flowH) * 2ull;
+	}
+
+	// Interpolating between two cells takes two of them, and the shaders' last column or row counts from the one before it.
+	inline constexpr bool FlowMapGridAllowed(uint32_t flowW, uint32_t flowH) noexcept
+	{
+		return flowW >= 2u && flowH >= 2u;
+	}
+
+	inline constexpr void FlowMapGroups(uint32_t flowW, uint32_t flowH, uint32_t& gx, uint32_t& gy) noexcept
+	{
+		gx = (flowW + 7u) / 8u;
+		gy = (flowH + 7u) / 8u;
+	}
+
+	// 256-byte (64-word) CBV for D12FlowMap, of the words of NormalizeWarpWords.
+	inline void PackD3d12FlowMapCbv(const uint32_t w[51], uint32_t out64[64]) noexcept
+	{
+		std::memset(out64, 0, 64u * sizeof(uint32_t));
+		const float t = VulkanPolicy::OpticalUintBitsToFloat(w[50]);
+		const float move = VulkanPolicy::OpticalUintBitsToFloat(w[47]) * t;
+		out64[0] = w[36];
+		out64[1] = w[37];
+		out64[2] = w[46];
+		out64[3] = w[50];
+		out64[4] = VulkanPolicy::OpticalFloatToUintBits(float(w[8]) / float(w[36]));
+		out64[5] = VulkanPolicy::OpticalFloatToUintBits(float(w[9]) / float(w[37]));
+		out64[6] = VulkanPolicy::OpticalFloatToUintBits(float(w[36]) / float(w[38]) * move);
+		out64[7] = VulkanPolicy::OpticalFloatToUintBits(float(w[37]) / float(w[39]) * move);
+	}
+
+	// What the compositions (and Cleaner UI's passes) take of the flow when it's D12FlowMap's: where its cells are, at their middles and
+	// not at their corners as model 18's, and that it's in pixels already. flowStep, flowLast: the four words of each in their constants.
+	inline void PackFlowMapReader(const uint32_t w[51], uint32_t flowStep[4], uint32_t flowLast[4], uint32_t flowAt[2]) noexcept
+	{
+		const float gw = float(w[36]), gh = float(w[37]), W = float(w[38]), H = float(w[39]);
+		// They divide the last cell by the first two of flowStep, for the cells in a pixel
+		flowStep[0] = VulkanPolicy::OpticalFloatToUintBits((gw - 1.0f) * W / gw);
+		flowStep[1] = VulkanPolicy::OpticalFloatToUintBits((gh - 1.0f) * H / gh);
+		flowStep[2] = VulkanPolicy::OpticalFloatToUintBits(1.0f);
+		flowLast[2] = w[36];
+		flowAt[0] = VulkanPolicy::OpticalFloatToUintBits(0.5f * gw / W - 0.5f);
+		flowAt[1] = VulkanPolicy::OpticalFloatToUintBits(0.5f * gh / H - 0.5f);
 	}
 
 	// Spec §2.3: root UAV has no bounds check, and MotionMap writes 2x2 cells.
@@ -67,6 +194,7 @@ namespace OpticalD3d12Policy
 		uint64_t firstElement = 0;
 		uint64_t byteOffset = 0;
 		uint64_t bytes = 0;
+		uint64_t gpuVa = 0;         // buffer SRVs: where the view starts
 		uint32_t width = 0;
 		uint32_t height = 0;
 		// Placed resource metadata (0 if committed or external)
@@ -112,21 +240,29 @@ namespace OpticalD3d12Policy
 		out64[61] = OpticalMapRows(w[13]);
 	}
 
-	// Spec §2.3 & §4.3: 256-byte (64-word) CBV for D12WarpMap / D12WarpMapHdr.
-	inline void PackD3d12WarpMapCbv(const uint32_t w[51], uint32_t out64[64]) noexcept
+	// Spec §2.3 & §4.3: 256-byte (64-word) CBV for D12WarpMap / D12WarpMapHdr, and with model16 for D12WarpMap16 / D12WarpMap16Hdr.
+	inline void PackD3d12WarpMapCbv(const uint32_t w[51], uint32_t out64[64], bool model16 = false) noexcept
 	{
 		std::memset(out64, 0, 64u * sizeof(uint32_t));
 		VulkanPolicy::PackMapWarpConstants(w, out64);
+		if (model16)
+		{
+			out64[8] = VulkanPolicy::OpticalFloatToUintBits(float(w[38])); // the frame's size, not its last pixel
+			out64[9] = VulkanPolicy::OpticalFloatToUintBits(float(w[39]));
+			out64[14] = w[36]; // D12FlowMap's rows have no padding
+		}
 		out64[60] = OpticalMapStride(w[12]);
 		out64[61] = OpticalMapRows(w[13]);
 	}
 
 	// Spec §2.3 & §4.5 (and DX12 r2 §2.4): 256-byte (64-word) CBV for D12ComposeMap / D12ComposeQuads / D12SharpQuads.
 	// Words 18..19 hold cols row stride (w[16] + 1) and rows (w[17]); words 62..63 hold tilesX/tilesY.
-	inline void PackD3d12ComposeMapCbv(const uint32_t c[18], const uint32_t w[51], uint32_t out64[64]) noexcept
+	inline void PackD3d12ComposeMapCbv(const uint32_t c[18], const uint32_t w[51], uint32_t out64[64], bool model16 = false) noexcept
 	{
 		std::memset(out64, 0, 64u * sizeof(uint32_t));
 		VulkanPolicy::PackOpticalComposeMapConstants(c, w, out64);
+		if (model16)
+			PackFlowMapReader(w, out64 + 24, out64 + 28, out64 + 48);
 		out64[18] = w[16] + 1u;
 		out64[19] = w[17];
 		out64[60] = OpticalMapStride(w[12]);
@@ -207,7 +343,8 @@ namespace OpticalD3d12Policy
 		const uint32_t w[51],
 		uint32_t pairStamp,
 		bool useLayer,
-		uint32_t out64[64]) noexcept
+		uint32_t out64[64],
+		bool model16 = false) noexcept
 	{
 		std::memset(out64, 0, 64u * sizeof(uint32_t));
 		out64[10] = useLayer ? 1u : 0u;
@@ -219,6 +356,8 @@ namespace OpticalD3d12Policy
 		VulkanPolicy::PackMapWarpConstants(w, mapWarp);
 		for (uint32_t i = 0; i < 28u; ++i)
 			out64[20u + i] = mapWarp[4u + i];
+		if (model16)
+			PackFlowMapReader(w, out64 + 24, out64 + 28, out64 + 48);
 		out64[31] = pairStamp;
 		out64[60] = OpticalMapStride(w[12]);
 		out64[61] = OpticalMapRows(w[13]);
@@ -292,8 +431,6 @@ namespace OpticalD3d12Policy
 		int envOverride = -1; // -1 unset, 0 off, 1 on (overrides ini only, never bypasses checks)
 		bool iniEnabled = false;
 		bool isVulkanRoute = false;
-		bool isXmxPort = false;
-		uint32_t vendorId = 0;
 		uint32_t shaderModel = 0; // e.g. 0x64 for SM 6.4
 		uint32_t waveLaneMin = 0;
 		uint32_t waveLaneMax = 0;
@@ -390,10 +527,6 @@ namespace OpticalD3d12Policy
 			return {false, "off_in_menu"};
 		if (in.isVulkanRoute)
 			return {false, "vulkan_route"};
-		if (in.isXmxPort)
-			return {false, "xmx_port"};
-		if (in.vendorId != kOpticalD3d12VendorAmd)
-			return {false, "not_amd"};
 		if (in.shaderModel < kOpticalD3d12MinShaderModel)
 			return {false, "sm"};
 		if (!(in.waveLaneMin <= 32u && 32u <= in.waveLaneMax))
@@ -797,7 +930,7 @@ namespace OpticalD3d12Policy
 			armedHdr_ = (warpIn.w[48] == 1u);
 			heapAtWarp_ = boundHeap_;
 			writtenCount_ = 0;
-			flowRes_ = warpIn.flow.handle;
+			flowRes_ = warpIn.flowCopied ? 0u : warpIn.flow.handle;
 			frameARes_ = warpIn.frameA.handle;
 			frameBRes_ = warpIn.frameB.handle;
 			motionRes_ = mapIn.motion.handle;
@@ -918,13 +1051,13 @@ namespace OpticalD3d12Policy
 			}
 
 			const bool useQuads = VulkanPolicy::OpticalComposeQuadAllowed(
-				compIn.c[14], compIn.c[15], compIn.warpW, compIn.warpH);
+				compIn.c[14], compIn.c[15], compIn.warpW, compIn.warpH, /*anySize=*/true);
 			uint32_t qx = 0, qy = 0;
 			VulkanPolicy::OpticalComposeQuadGroups(compIn.x, compIn.y, qx, qy);
 
 			act.emitNewCompose = true;
 			act.useQuads = useQuads;
-			act.addsInterface = VulkanPolicy::OpticalComposeAddsInterface(compIn.c[14], compIn.c[15], compIn.warpW, compIn.warpH);
+			act.addsInterface = VulkanPolicy::OpticalComposeAddsInterface(compIn.c[14], compIn.c[15], compIn.warpW, compIn.warpH, /*anySize=*/true);
 			act.slot = activeSlot_;
 			act.quadArgs = {qx, qy, 1u};
 			act.composeArgs = useQuads ? act.quadArgs : DispatchArgs{compIn.x, compIn.y, compIn.z};

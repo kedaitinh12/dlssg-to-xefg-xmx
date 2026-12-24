@@ -10910,7 +10910,7 @@ int main()
 
 		// DXGI format mapping
 		CHECK(DxgiToOpticalVkFormat(24u) == VulkanPolicy::kOpticalVkFormatRgb10A2);
-		CHECK(DxgiToOpticalVkFormat(28u) == 0u); // R8G8B8A8_UNORM -> unsupported (0)
+		CHECK(DxgiToOpticalVkFormat(28u) == VulkanPolicy::kOpticalVkFormatRgba8);
 		CHECK(DxgiToOpticalVkFormat(10u) == 0u); // R16G16B16A16_FLOAT -> 0
 
 		// Map stride & rows (even and odd MV sizes)

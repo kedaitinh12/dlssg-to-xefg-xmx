@@ -163,6 +163,9 @@ Fork arithmetic modifications in W1c (only two locations):
   `third_party/delta_fg/DeltaMotionMap.hlsli`, `DeltaMotionMap.hlsl`, `DeltaWarpMap.hlsl`,
   `DeltaCompose.hlsl`, and `DeltaCompositionQuads.hlsl` (plus their compiled `D12*.dxil` shaders),
   are derived from **Valarck82/Delta-FG** (Build 63–64, archive #290, GPL-3.0; the cells that a group of the motion map shares, its tree after Build 72).
+- That they take every output size, 8-bit outputs, depth that isn't inverted (`NORMAL_DEPTH`) and motion vectors of the output's size (`FULL_MOTION`)
+  follows **Valarck82/Delta-FG** Build 70 (GPL-3.0). `third_party/delta_fg/DeltaFlowMap.hlsl` and the `MODEL16` path of `DeltaWarpMap.hlsl`, which
+  do the same for XeFG's model 16, are this mod's own.
 
 ### ColumnSplat (Delta-FG)
 - `third_party/delta_fg/DeltaSplat.comp`, the `COLUMNS` path in `third_party/delta_fg/DeltaMotionMap.comp`,

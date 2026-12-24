@@ -12,7 +12,8 @@ cbuffer ComposeMapParams : register(b0)
     float4 cells;
     float4 motionScale;
     int4 motionOrigin;
-    uint4 pad0[3]; // never a scalar array here: each element takes 16 bytes
+    float4 flowAt; // cell of the flow at the first pixel, 0 for model 18
+    uint4 pad0[2]; // never a scalar array here: each element takes 16 bytes
     uint mapStride; // word 60
     uint mapRows;   // word 61
     uint2 pad1;
@@ -23,7 +24,7 @@ Texture2D<uint4> net : register(t0);
 StructuredBuffer<uint4> d18 : register(t5);
 StructuredBuffer<float4> d19 : register(t6);
 StructuredBuffer<float4> d20 : register(t7);
-#ifdef STORED // tools/D3D12ComposeCompare only: read what the warp stored, as XeFG's own pass does
+#ifdef STORED // tools/D3D12ComposeCompare only: read what the warp stored, as XeFG's own pass does (PACKED: as the one of 8-bit outputs)
 Texture2D<float4> storedOpticalA : register(t1);
 Texture2D<float4> storedOpticalB : register(t2);
 Texture2D<float4> storedMotionA : register(t3);
@@ -60,7 +61,7 @@ void optical(uint2 q, out float4 A, out float4 B)
     const uint2 fmx = flowLast.xy;
     const uint pitch = flowLast.z & 0xFFFFu;
     const uint lastRow = flowLast.y & 0xFFFFu;
-    const float2 fp = (float2(fmx) / flowStep.xy) * float2(q);
+    const float2 fp = max((float2(fmx) / flowStep.xy) * float2(q) + flowAt.xy, float2(0.0f, 0.0f));
     float2 f = frac(fp);
     uint2 f0 = uint2(fp);
     if (f0.x >= fmx.x) { f0.x = fmx.x - 1u; f.x = 1.0f; }
@@ -132,7 +133,11 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     _612 = storedOpticalA.Load(at);
     _617 = storedOpticalB.Load(at);
     _602 = storedMotionA.Load(at);
+#ifdef PACKED
+    _607 = float4(_612.w, _617.w, _602.w, 0.0f);
+#else
     _607 = storedMotionB.Load(at);
+#endif
 #else
     motionWarps(q, _602, _607);
     optical(q, _612, _617);

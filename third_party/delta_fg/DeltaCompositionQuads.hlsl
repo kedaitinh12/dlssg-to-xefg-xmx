@@ -16,7 +16,8 @@ cbuffer ComposeQuadsParams : register(b0)
     float4 cells;
     float4 motionScale;
     int4 motionOrigin;
-    uint4 pad0[3]; // never a scalar array here: each element takes 16 bytes
+    float4 flowAt; // cell of the flow at the first pixel, 0 for model 18
+    uint4 pad0[2]; // never a scalar array here: each element takes 16 bytes
     uint mapStride;    // word 60
     uint mapRows;      // word 61
     uint2 pad1;
@@ -111,7 +112,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 
     const float4 at = float4(q);
     const float4 here = at + 0.5f;
-    const float4 fp = (float2(flowLast.xy) / flowStep.xy).xyxy * at;
+    const float4 fp = max((float2(flowLast.xy) / flowStep.xy).xyxy * at + flowAt.xyxy, float4(0.0f, 0.0f, 0.0f, 0.0f));
     float4 f = frac(fp);
     uint4 f0 = uint4(fp);
     if (f0.x >= flowLast.x) { f0.x = flowLast.x - 1u; f.x = 1.0f; }

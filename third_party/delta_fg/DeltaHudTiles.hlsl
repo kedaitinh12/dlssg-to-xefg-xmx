@@ -24,7 +24,7 @@ cbuffer HudWarpParams : register(b6)
     uint tilesY;        // word 63
 };
 
-ByteAddressBuffer flow : register(t0);
+ByteAddressBuffer flow : register(t17);
 RWByteAddressBuffer map0       : register(u10);
 RWByteAddressBuffer tileStamps : register(u15);
 RWByteAddressBuffer listsWrite : register(u16);

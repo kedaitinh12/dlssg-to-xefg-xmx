@@ -1,9 +1,10 @@
 // Standalone D3D12 check of W1d (D3D12 OpticalCompose). Every scene runs both routes, recorded as the mod records them:
 //   old: the warp stores u1..u4, a composition reads them back;
-//   new: motion map, warp without u1..u4, composition that samples the frames itself.
-// Compared: u0 (what the network reads), the final RGB10A2 image, quads against per-pixel, what each route must
-// not write, a guard zone behind the motion map, and the debug layer's errors.
-// Reference: the committed W1b warp and DeltaCompose.hlsl built with -DSTORED (CI), or XeFG's own shaders (--orig-dir).
+//   new: motion map, warp without u1..u4, composition that samples the frames itself. For model 16 a map of the optical flow before that.
+// Compared: u0 (what the network reads), the final image, quads against per-pixel, what each route must
+// not write, a guard zone behind the maps, and the debug layer's errors.
+// Reference: the committed W1b warp and DeltaCompose.hlsl built with -DSTORED (CI), or XeFG's own shaders (--orig-dir). With --warps-dir also
+// for the rest of XeFG's ten warps, each against DeltaWarp.hlsl built for it, which tools/VkWarpCompare.cpp holds against XeFG's.
 //
 // Build (MSVC x64):
 //   cl /nologo /std:c++20 /EHsc /O2 /W3 /I src tools\D3D12ComposeCompare.cpp /link d3d12.lib dxgi.lib /out:D3D12ComposeCompare.exe
@@ -142,10 +143,10 @@ D3D12_STATIC_SAMPLER_DESC MakeStaticSampler()
 
 ComPtr<ID3D12RootSignature> CreateWarpRootSig(ID3D12Device* device)
 {
-    D3D12_DESCRIPTOR_RANGE1 r0[3]{};
+    D3D12_DESCRIPTOR_RANGE1 r0[2]{};
     r0[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
     r0[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 8, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
-    r0[2] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+    D3D12_DESCRIPTOR_RANGE1 r9 = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
 
     D3D12_DESCRIPTOR_RANGE1 r1 = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 2, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
     D3D12_DESCRIPTOR_RANGE1 r2 = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 3, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
@@ -159,8 +160,8 @@ ComPtr<ID3D12RootSignature> CreateWarpRootSig(ID3D12Device* device)
     r5[3] = { D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 4, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
     r5[4] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 6, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
 
-    D3D12_ROOT_PARAMETER1 params[9]{};
-    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; params[0].DescriptorTable = { 3, r0 };
+    D3D12_ROOT_PARAMETER1 params[11]{};
+    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; params[0].DescriptorTable = { 2, r0 };
     params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; params[1].DescriptorTable = { 1, &r1 };
     params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; params[2].DescriptorTable = { 1, &r2 };
     params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; params[3].DescriptorTable = { 1, &r3 };
@@ -169,11 +170,13 @@ ComPtr<ID3D12RootSignature> CreateWarpRootSig(ID3D12Device* device)
     params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; params[6].Descriptor = { 6, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE };
     params[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; params[7].Descriptor = { 10, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE };
     params[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; params[8].Descriptor = { 11, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE };
+    params[9].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; params[9].DescriptorTable = { 1, &r9 };
+    params[10].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; params[10].Descriptor = { 17, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE };
 
     D3D12_STATIC_SAMPLER_DESC smp = MakeStaticSampler();
     D3D12_VERSIONED_ROOT_SIGNATURE_DESC rsDesc{};
     rsDesc.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
-    rsDesc.Desc_1_1 = { 9, params, 1, &smp, D3D12_ROOT_SIGNATURE_FLAG_NONE };
+    rsDesc.Desc_1_1 = { 11, params, 1, &smp, D3D12_ROOT_SIGNATURE_FLAG_NONE };
 
     ComPtr<ID3DBlob> sigBlob, errBlob;
     CheckHr(D3D12SerializeVersionedRootSignature(&rsDesc, &sigBlob, &errBlob), "SerializeWarpRootSig");
@@ -192,7 +195,6 @@ ComPtr<ID3D12RootSignature> CreateComposeRootSig(ID3D12Device* device)
     D3D12_DESCRIPTOR_RANGE1 r5  = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 10, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
     D3D12_DESCRIPTOR_RANGE1 r6  = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 11, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
     D3D12_DESCRIPTOR_RANGE1 r7  = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 12, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
-    D3D12_DESCRIPTOR_RANGE1 r8  = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 17, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
     D3D12_DESCRIPTOR_RANGE1 r9  = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 20, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
     D3D12_DESCRIPTOR_RANGE1 r10 = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 21, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
     D3D12_DESCRIPTOR_RANGE1 r11 = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 29, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
@@ -205,7 +207,8 @@ ComPtr<ID3D12RootSignature> CreateComposeRootSig(ID3D12Device* device)
     };
     setTbl(0, &r0); setTbl(1, &r1); setTbl(2, &r2); setTbl(3, &r3);
     setTbl(4, &r4); setTbl(5, &r5); setTbl(6, &r6); setTbl(7, &r7);
-    setTbl(8, &r8); setTbl(9, &r9); setTbl(10, &r10); setTbl(11, &r11); setTbl(12, &r12);
+    setTbl(9, &r9); setTbl(10, &r10); setTbl(11, &r11); setTbl(12, &r12);
+    params[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; params[8].Descriptor = { 17, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE };
     params[13].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; params[13].Descriptor = { 0, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE };
     params[14].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; params[14].Descriptor = { 10, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE };
     params[15].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; params[15].Descriptor = { 11, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE };
@@ -219,43 +222,6 @@ ComPtr<ID3D12RootSignature> CreateComposeRootSig(ID3D12Device* device)
     CheckHr(D3D12SerializeVersionedRootSignature(&rsDesc, &sigBlob, &errBlob), "SerializeComposeRootSig");
     ComPtr<ID3D12RootSignature> rs;
     CheckHr(device->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&rs)), "CreateComposeRootSig");
-    return rs;
-}
-
-ComPtr<ID3D12RootSignature> CreateOldWarpRootSig(ID3D12Device* device)
-{
-    D3D12_DESCRIPTOR_RANGE1 r0[7]{};
-    r0[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
-    r0[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 8, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
-    for (UINT i = 0; i < 5; ++i)
-        r0[2 + i] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, i, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
-    D3D12_DESCRIPTOR_RANGE1 r1 = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 2, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
-    D3D12_DESCRIPTOR_RANGE1 r2 = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 3, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
-    D3D12_DESCRIPTOR_RANGE1 r3 = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 4, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
-    D3D12_DESCRIPTOR_RANGE1 r4 = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 5, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
-    D3D12_DESCRIPTOR_RANGE1 r5[5]{};
-    for (UINT i = 0; i < 4; ++i)
-        r5[i] = { D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 1 + i, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
-    r5[4] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 6, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
-
-    D3D12_ROOT_PARAMETER1 params[7]{};
-    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; params[0].DescriptorTable = { 7, r0 };
-    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; params[1].DescriptorTable = { 1, &r1 };
-    params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; params[2].DescriptorTable = { 1, &r2 };
-    params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; params[3].DescriptorTable = { 1, &r3 };
-    params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; params[4].DescriptorTable = { 1, &r4 };
-    params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; params[5].DescriptorTable = { 5, r5 };
-    params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS; params[6].Constants = { 6, 0, 51 };
-
-    D3D12_STATIC_SAMPLER_DESC smp = MakeStaticSampler();
-    D3D12_VERSIONED_ROOT_SIGNATURE_DESC rsDesc{};
-    rsDesc.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
-    rsDesc.Desc_1_1 = { 7, params, 1, &smp, D3D12_ROOT_SIGNATURE_FLAG_NONE };
-
-    ComPtr<ID3DBlob> sigBlob, errBlob;
-    CheckHr(D3D12SerializeVersionedRootSignature(&rsDesc, &sigBlob, &errBlob), "SerializeOldWarpRootSig");
-    ComPtr<ID3D12RootSignature> rs;
-    CheckHr(device->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&rs)), "CreateOldWarpRootSig");
     return rs;
 }
 
@@ -280,10 +246,9 @@ ComPtr<ID3D12RootSignature> CreateSplatRootSig(ID3D12Device* device)
 
 ComPtr<ID3D12RootSignature> CreateWarp2RootSig(ID3D12Device* device)
 {
-    D3D12_DESCRIPTOR_RANGE1 r0[3]{};
+    D3D12_DESCRIPTOR_RANGE1 r0[2]{};
     r0[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
     r0[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 8, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
-    r0[2] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
     D3D12_DESCRIPTOR_RANGE1 r1 = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 2, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
     D3D12_DESCRIPTOR_RANGE1 r2 = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 3, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
     D3D12_DESCRIPTOR_RANGE1 r3 = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 4, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
@@ -294,7 +259,7 @@ ComPtr<ID3D12RootSignature> CreateWarp2RootSig(ID3D12Device* device)
     r5[4] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 6, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
 
     D3D12_ROOT_PARAMETER1 params[21]{};
-    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; params[0].DescriptorTable = { 3, r0 };
+    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; params[0].DescriptorTable = { 2, r0 };
     params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; params[1].DescriptorTable = { 1, &r1 };
     params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; params[2].DescriptorTable = { 1, &r2 };
     params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; params[3].DescriptorTable = { 1, &r3 };
@@ -329,7 +294,6 @@ ComPtr<ID3D12RootSignature> CreateCompose2RootSig(ID3D12Device* device)
     D3D12_DESCRIPTOR_RANGE1 r5  = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 10, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
     D3D12_DESCRIPTOR_RANGE1 r6  = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 11, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
     D3D12_DESCRIPTOR_RANGE1 r7  = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 12, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
-    D3D12_DESCRIPTOR_RANGE1 r8  = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 17, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
     D3D12_DESCRIPTOR_RANGE1 r9  = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 20, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
     D3D12_DESCRIPTOR_RANGE1 r10 = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 21, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
     D3D12_DESCRIPTOR_RANGE1 r11 = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 29, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
@@ -341,7 +305,8 @@ ComPtr<ID3D12RootSignature> CreateCompose2RootSig(ID3D12Device* device)
     };
     setTbl(0, &r0); setTbl(1, &r1); setTbl(2, &r2); setTbl(3, &r3);
     setTbl(4, &r4); setTbl(5, &r5); setTbl(6, &r6); setTbl(7, &r7);
-    setTbl(8, &r8); setTbl(9, &r9); setTbl(10, &r10); setTbl(11, &r11); setTbl(12, &r12);
+    setTbl(9, &r9); setTbl(10, &r10); setTbl(11, &r11); setTbl(12, &r12);
+    params[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; params[8].Descriptor = { 17, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE };
     params[13].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; params[13].Descriptor = { 0, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE };
     params[14].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; params[14].Descriptor = { 10, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE };
     params[15].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; params[15].Descriptor = { 11, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE };
@@ -619,11 +584,27 @@ struct W1dPsos
 {
     ComPtr<ID3D12RootSignature> warpRs;
     ComPtr<ID3D12RootSignature> composeRs;
+    ComPtr<ID3D12RootSignature> flowRs;
     ComPtr<ID3D12PipelineState> motionMap;
+    ComPtr<ID3D12PipelineState> motionMapNormal;
+    ComPtr<ID3D12PipelineState> motionMapFull;
+    ComPtr<ID3D12PipelineState> flowMap;
     ComPtr<ID3D12PipelineState> warpMap;
     ComPtr<ID3D12PipelineState> warpMapHdr;
+    ComPtr<ID3D12PipelineState> warpMap16;
+    ComPtr<ID3D12PipelineState> warpMap16Hdr;
     ComPtr<ID3D12PipelineState> composeMap;
     ComPtr<ID3D12PipelineState> composeQuads;
+
+    // As src/MfgPort/OpticalD3d12.cpp chooses them
+    ID3D12PipelineState* MapFor(const OpticalD3d12Policy::WarpKind& kind) const
+    {
+        return (kind.fullMotion ? motionMapFull : kind.normalDepth ? motionMapNormal : motionMap).Get();
+    }
+    ID3D12PipelineState* WarpFor(const OpticalD3d12Policy::WarpKind& kind, bool hdr) const
+    {
+        return kind.model16 ? (hdr ? warpMap16Hdr : warpMap16).Get() : (hdr ? warpMapHdr : warpMap).Get();
+    }
 };
 
 ComPtr<ID3D12PipelineState> CreateCheckedPso(DeviceCtx& ctx, ID3D12RootSignature* rs, const std::vector<uint8_t>& dxil, const char* name)
@@ -655,12 +636,22 @@ W1dPsos LoadW1dPsos(DeviceCtx& ctx, const fs::path& dir)
     W1dPsos p;
     p.warpRs = CreateWarpRootSig(ctx.device.Get());
     p.composeRs = CreateComposeRootSig(ctx.device.Get());
-    p.motionMap = CreateCheckedPso(ctx, p.warpRs.Get(), ReadFileBytes(dir / "D12MotionMap.dxil"), "D12MotionMap");
-    p.warpMap = CreateCheckedPso(ctx, p.warpRs.Get(), ReadFileBytes(dir / "D12WarpMap.dxil"), "D12WarpMap");
-    p.warpMapHdr = CreateCheckedPso(ctx, p.warpRs.Get(), ReadFileBytes(dir / "D12WarpMapHdr.dxil"), "D12WarpMapHdr");
-    p.composeMap = CreateCheckedPso(ctx, p.composeRs.Get(), ReadFileBytes(dir / "D12ComposeMap.dxil"), "D12ComposeMap");
-    p.composeQuads = CreateCheckedPso(ctx, p.composeRs.Get(), ReadFileBytes(dir / "D12ComposeQuads.dxil"), "D12ComposeQuads");
-    std::printf("PASS: 5 W1d PSOs created cleanly (0 debug errors)\n");
+    const auto flowDxil = ReadFileBytes(dir / "D12FlowMap.dxil");
+    CheckHr(ctx.device->CreateRootSignature(0, flowDxil.data(), flowDxil.size(), IID_PPV_ARGS(&p.flowRs)), "CreateFlowMapRootSig");
+    p.flowMap = CreateCheckedPso(ctx, p.flowRs.Get(), flowDxil, "D12FlowMap");
+    const auto load = [&](ComPtr<ID3D12PipelineState>& pso, const ComPtr<ID3D12RootSignature>& rs, const std::string& name) {
+        pso = CreateCheckedPso(ctx, rs.Get(), ReadFileBytes(dir / (name + ".dxil")), name.c_str());
+    };
+    load(p.motionMap, p.warpRs, "D12MotionMap");
+    load(p.motionMapNormal, p.warpRs, "D12MotionMapNormal");
+    load(p.motionMapFull, p.warpRs, "D12MotionMapFull");
+    load(p.warpMap, p.warpRs, "D12WarpMap");
+    load(p.warpMapHdr, p.warpRs, "D12WarpMapHdr");
+    load(p.warpMap16, p.warpRs, "D12WarpMap16");
+    load(p.warpMap16Hdr, p.warpRs, "D12WarpMap16Hdr");
+    load(p.composeMap, p.composeRs, "D12ComposeMap");
+    load(p.composeQuads, p.composeRs, "D12ComposeQuads");
+    std::printf("PASS: 10 W1d PSOs created cleanly (0 debug errors)\n");
     return p;
 }
 
@@ -680,11 +671,14 @@ uint16_t FloatToHalf(float f)
     return static_cast<uint16_t>(sign | ((uint32_t(exp) << 10) + ((mant + 0x1000u) >> 13))); // rounding up may reach the next exponent
 }
 
-uint32_t PackRgb10A2(float r, float g, float b, float a)
+uint32_t PackColor(float r, float g, float b, float a, bool rgb10)
 {
     auto q = [](float v, float top) { return static_cast<uint32_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * top)); };
+    if (!rgb10) return q(r, 255.0f) | (q(g, 255.0f) << 8) | (q(b, 255.0f) << 16) | (q(a, 255.0f) << 24);
     return q(r, 1023.0f) | (q(g, 1023.0f) << 10) | (q(b, 1023.0f) << 20) | (q(a, 3.0f) << 30);
 }
+
+uint32_t PackRgb10A2(float r, float g, float b, float a) { return PackColor(r, g, b, a, true); }
 
 struct Diff
 {
@@ -747,14 +741,30 @@ constexpr Scene kScenes[] = {
     {"debug_mark",    114, 320, 180, 160, 90, 0, 0.5f,        0.03f, 1.0f,  0.10f, -0.10f, 0, 1},
     {"odd_mv",        115, 322, 182, 65,  37, 0, 0.5f,        0.03f, 1.0f,  0.10f, -0.10f, 0, 0},
     {"odd_mv_hdr",    116, 326, 186, 163, 93, 1, 0.5f,        0.03f, 1.0f,  0.10f, -0.10f, 0, 0},
+    {"odd_size",      117, 321, 181, 107, 61, 0, 0.5f,        0.03f, 1.0f,  0.10f, -0.10f, 0, 0},
+    {"odd_size_hdr",  118, 1367, 769, 683, 385, 1, 0.25f,     0.03f, 2.0f,  0.10f, -0.10f, 0, 0},
     {"ratio_15",      203, 960, 540, 640, 360, 0, 0.5f,       0.03f, 3.0f,  0.0f,   0.0f,  0, 0}, // pixels right between two motion vectors
     {"res_1080p",     201, 1920, 1080, 480, 270, 0, 0.5f,     0.03f, 1.0f,  0.10f, -0.10f, 0, 0},
     {"res_1080p_mv",  202, 1920, 1080, 1920, 1080, 1, 0.75f,  0.03f, 1.0f, -0.10f,  0.10f, 0, 0},
 };
 
+// For each of XeFG's other warps. The ones for motion vectors of the output's size leave the size of the vectors and the jitter out, and
+// the ones for 8-bit outputs HDR
+constexpr Scene kKindScenes[] = {
+    {"still",         301, 320, 180, 160, 90, 0, 0.5f,        0.00f, 0.0f,  0.0f,   0.0f,  0, 0},
+    {"sdr_t25",       302, 320, 180, 160, 90, 0, 0.25f,       0.03f, 1.0f,  0.10f,  0.15f, 0, 0},
+    {"sdr_t67_hud1",  303, 326, 186, 163, 93, 0, 2.0f / 3.0f, 0.04f, 1.2f,  0.20f, -0.20f, 1, 0},
+    {"large_mv",      304, 320, 180, 160, 90, 0, 0.5f,        0.05f, 6.0f,  0.0f,   0.0f,  0, 0},
+    {"hdr_t75_holes", 305, 320, 180, 160, 90, 1, 0.75f,       0.15f, 2.0f, -0.20f,  0.20f, 0, 0},
+    {"hud_mode4",     306, 320, 180, 160, 90, 0, 0.5f,        0.03f, 1.0f,  0.10f, -0.10f, 4, 0},
+    {"odd_size",      307, 321, 181, 107, 61, 0, 0.5f,        0.03f, 1.0f,  0.10f, -0.10f, 0, 0},
+    {"ratio_15",      308, 960, 540, 640, 360, 0, 1.0f / 6.0f, 0.03f, 3.0f,  0.0f,  0.0f,  0, 0},
+};
+
 // What the new route is compared with.
 struct Reference
 {
+    OpticalD3d12Policy::WarpKind kind{};
     ComPtr<ID3D12RootSignature> warpRs, composeRs;
     ComPtr<ID3D12PipelineState> warp, compose;
     bool stock = false; // XeFG's own shaders (--orig-dir): the composition takes 18 root constants
@@ -773,7 +783,11 @@ ComPtr<ID3D12PipelineState> CreatePso(DeviceCtx& ctx, ID3D12RootSignature* rs, c
 Reference LoadReference(DeviceCtx& ctx, const W1dPsos& psos, const fs::path& warpOld, const fs::path& refCompose, const fs::path& origDir)
 {
     Reference r;
-    r.warpRs = CreateOldWarpRootSig(ctx.device.Get());
+    r.kind = OpticalD3d12Policy::FindWarpKind(7423u);
+    const auto takeWarp = [&](const std::vector<uint8_t>& dxil, const char* name) {
+        CheckHr(ctx.device->CreateRootSignature(0, dxil.data(), dxil.size(), IID_PPV_ARGS(&r.warpRs)), "WarpRootSig");
+        r.warp = CreatePso(ctx, r.warpRs.Get(), dxil, name);
+    };
     if (!origDir.empty())
     {
         std::vector<uint8_t> warp, compose;
@@ -789,14 +803,26 @@ Reference LoadReference(DeviceCtx& ctx, const W1dPsos& psos, const fs::path& war
             std::exit(2);
         }
         CheckHr(ctx.device->CreateRootSignature(0, compose.data(), compose.size(), IID_PPV_ARGS(&r.composeRs)), "StockComposeRootSig");
-        r.warp = CreatePso(ctx, r.warpRs.Get(), warp, "stock warp");
+        takeWarp(warp, "stock warp");
         r.compose = CreatePso(ctx, r.composeRs.Get(), compose, "stock composition");
         r.stock = true;
         return r;
     }
-    r.warp = CreatePso(ctx, r.warpRs.Get(), ReadFileBytes(warpOld), "DeltaWarp4d0dee8a");
+    takeWarp(ReadFileBytes(warpOld), "DeltaWarp4d0dee8a");
     r.composeRs = psos.composeRs;
     r.compose = CreatePso(ctx, r.composeRs.Get(), ReadFileBytes(refCompose), "RefCompose");
+    return r;
+}
+
+Reference LoadKindReference(DeviceCtx& ctx, const W1dPsos& psos, const OpticalD3d12Policy::WarpKind& kind, const fs::path& warpsDir, const fs::path& refCompose)
+{
+    Reference r;
+    r.kind = kind;
+    const auto dxil = ReadFileBytes(warpsDir / (std::string("DeltaWarp") + kind.sha256 + ".dxil"));
+    CheckHr(ctx.device->CreateRootSignature(0, dxil.data(), dxil.size(), IID_PPV_ARGS(&r.warpRs)), "WarpRootSig");
+    r.warp = CreatePso(ctx, r.warpRs.Get(), dxil, kind.sha256);
+    r.composeRs = psos.composeRs;
+    r.compose = CreatePso(ctx, r.composeRs.Get(), ReadFileBytes(refCompose), "the composition of stored warps");
     return r;
 }
 
@@ -813,9 +839,14 @@ bool RunScene(DeviceCtx& ctx, const W1dPsos& psos, const Reference& ref, const S
 {
     std::mt19937 rng(sc.seed);
     std::uniform_real_distribution<float> u01(0.0f, 1.0f), u11(-1.0f, 1.0f);
-    const uint32_t W = sc.W, H = sc.H, mW = sc.mW, mH = sc.mH;
+    const auto& kind = ref.kind;
+    const uint32_t W = sc.W, H = sc.H, mW = kind.fullMotion ? W : sc.mW, mH = kind.fullMotion ? H : sc.mH;
     const uint32_t fW = std::max(4u, W / 4u), fH = std::max(4u, H / 4u);
-    const uint32_t nW = W / 2u, nH = H / 2u;
+    const uint32_t nW = (W + 1u) / 2u, nH = (H + 1u) / 2u;
+    const uint32_t hdr = kind.packed ? 0u : sc.hdr;
+    const int images = kind.packed ? 3 : 4; // that the warp stores
+    const bool rgb10 = !kind.packed;
+    const DXGI_FORMAT color = rgb10 ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
 
     // Inputs
     std::vector<uint32_t> flow(size_t(fW) * fH * 2u);
@@ -826,6 +857,17 @@ bool RunScene(DeviceCtx& ctx, const W1dPsos& psos, const Reference& ref, const S
             const size_t i = (size_t(y) * fW + x) * 2u;
             flow[i] = uint32_t(FloatToHalf(-fa)) | (uint32_t(FloatToHalf(fb)) << 16);
             flow[i + 1] = uint32_t(FloatToHalf(fa)) | (uint32_t(FloatToHalf(-fb)) << 16);
+        }
+    // Model 16: the flow moved to the time of the frame, in cells. On some of them nothing lands
+    std::vector<uint32_t> moved(kind.model16 ? size_t(fW) * fH * 2u : 0u);
+    if (kind.model16)
+        for (uint32_t i = 0; i < fW * fH; ++i)
+        {
+            const float x = float(i % fW), y = float(i / fW);
+            if (u01(rng) < 0.4f) continue;
+            const uint32_t key = 0x80000000u | (uint32_t(u01(rng) * 32767.0f) << 16);
+            moved[i] = key | FloatToHalf(sc.amp * 0.6f * std::sin(x * 0.1f + y * 0.05f));
+            moved[size_t(fW) * fH + i] = u01(rng) < 0.02f ? 0u : (key | FloatToHalf(sc.amp * 0.3f * std::cos(y * 0.13f)));
         }
     const size_t plane = size_t(mW) * mH;
     std::vector<uint32_t> proj(plane * 2u);
@@ -857,10 +899,10 @@ bool RunScene(DeviceCtx& ctx, const W1dPsos& psos, const Reference& ref, const S
     for (size_t i = 0; i < frameA.size(); ++i)
     {
         const float r0 = u01(rng), g0 = u01(rng), b0 = u01(rng), r1 = u01(rng), g1 = u01(rng), b1 = u01(rng);
-        frameA[i] = PackRgb10A2(r0, g0, b0, 1.0f);
-        frameB[i] = PackRgb10A2(r1, g1, b1, 1.0f);
+        frameA[i] = PackColor(r0, g0, b0, 1.0f, rgb10);
+        frameB[i] = PackColor(r1, g1, b1, 1.0f, rgb10);
         const float r2 = u01(rng), g2 = u01(rng), b2 = u01(rng), a2 = u01(rng);
-        ui[i] = PackRgb10A2(r2, g2, b2, a2);
+        ui[i] = PackColor(r2, g2, b2, a2, rgb10);
     }
     std::vector<uint16_t> mv(plane * 2u);
     for (auto& v : mv) v = FloatToHalf(u11(rng) * 0.02f * sc.amp);
@@ -880,15 +922,17 @@ bool RunScene(DeviceCtx& ctx, const W1dPsos& psos, const Reference& ref, const S
         ctx.UploadBuffer(b.Get(), data, bytes, uav ? kWrite : kRead);
         return b;
     };
-    auto tA = makeTex(W, H, DXGI_FORMAT_R10G10B10A2_UNORM, 4, frameA.data());
-    auto tB = makeTex(W, H, DXGI_FORMAT_R10G10B10A2_UNORM, 4, frameB.data());
-    auto tUi = makeTex(W, H, DXGI_FORMAT_R10G10B10A2_UNORM, 4, ui.data());
+    auto tA = makeTex(W, H, color, 4, frameA.data());
+    auto tB = makeTex(W, H, color, 4, frameB.data());
+    auto tUi = makeTex(W, H, color, 4, ui.data());
     auto tMv = makeTex(mW, mH, DXGI_FORMAT_R16G16_FLOAT, 4, mv.data());
     auto tDepth = makeTex(mW, mH, DXGI_FORMAT_R32_FLOAT, 4, depth.data());
     auto tNoise = makeTex(32, 32, DXGI_FORMAT_R32_FLOAT, 4, noise.data());
     auto tNet = makeTex(nW, nH, DXGI_FORMAT_R32G32B32A32_UINT, 16, net.data());
     auto bFlow = makeBuf(flow.data(), flow.size() * 4u, false);
     auto bProj = makeBuf(proj.data(), proj.size() * 4u, false);
+    ComPtr<ID3D12Resource> bMoved;
+    if (kind.model16) bMoved = makeBuf(moved.data(), moved.size() * 4u, false);
     auto b18 = makeBuf(d18.data(), 320u, false);
     auto b19 = makeBuf(d19.data(), 80u, false);
     auto b20 = makeBuf(d20.data(), 80u, false);
@@ -899,6 +943,9 @@ bool RunScene(DeviceCtx& ctx, const W1dPsos& psos, const Reference& ref, const S
     const std::vector<uint32_t> mark(static_cast<size_t>((map1Bytes + kGuardBytes) / 4u), kGuardSentinel);
     auto map0 = makeBuf(mark.data(), static_cast<size_t>(map0Bytes + kGuardBytes), true);
     auto map1 = makeBuf(mark.data(), static_cast<size_t>(map1Bytes + kGuardBytes), true);
+    const uint64_t flowPlane = OpticalD3d12Policy::FlowMapPlaneBytes(fW, fH), flowMapBytes = OpticalD3d12Policy::FlowMapBytes(fW, fH);
+    const std::vector<uint32_t> flowMark(static_cast<size_t>((flowMapBytes + kGuardBytes) / 4u), kGuardSentinel);
+    auto flowMap = makeBuf(flowMark.data(), flowMark.size() * 4u, true);
 
     // Outputs: one set for the old route, one for the new
     const std::vector<uint32_t> pixMark(size_t(W) * H, kUavSentinel);
@@ -908,28 +955,33 @@ bool RunScene(DeviceCtx& ctx, const W1dPsos& psos, const Reference& ref, const S
         u0[s] = ctx.CreateTex2D(nW, nH, DXGI_FORMAT_R32G32B32A32_UINT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, kWrite);
         for (auto& t : u14[s])
         {
-            t = ctx.CreateTex2D(W, H, DXGI_FORMAT_R10G10B10A2_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
+            t = ctx.CreateTex2D(W, H, color, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
             ctx.UploadTex2D(t.Get(), W, H, 4, pixMark.data(), kWrite);
         }
     }
     for (auto& t : out)
-        t = ctx.CreateTex2D(W, H, DXGI_FORMAT_R10G10B10A2_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, kWrite);
+        t = ctx.CreateTex2D(W, H, color, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, kWrite);
 
     uint32_t w[51]{};
     w[2] = W; w[3] = H; w[6] = W; w[7] = H; w[8] = W; w[9] = H;
     w[10] = FloatBits(1.0f / float(W)); w[11] = FloatBits(1.0f / float(H));
     w[12] = mW; w[13] = mH; w[16] = mW; w[17] = mH;
+    w[18] = FloatBits(1.0f / float(mW)); w[19] = FloatBits(1.0f / float(mH));
     w[20] = FloatBits(1.0f); w[21] = FloatBits(1.0f);
     w[22] = FloatBits(sc.jitX); w[23] = FloatBits(sc.jitY);
     w[26] = FloatBits(float(W)); w[27] = FloatBits(float(H));
-    w[28] = (W + 1u) / 2u; w[29] = (H + 1u) / 2u; w[30] = nW; w[31] = nH;
+    w[28] = nW; w[29] = nH; w[30] = nW; w[31] = nH;
     w[36] = fW; w[37] = fH; w[38] = W; w[39] = H;
     w[42] = w[44] = FloatBits(1.0f / float(W)); w[43] = w[45] = FloatBits(1.0f / float(H));
-    w[46] = fW; w[47] = FloatBits(4.0f); w[48] = sc.hdr; w[50] = FloatBits(sc.t);
+    w[46] = fW;
+    if (kind.model16) { w[47] = hdr; w[49] = FloatBits(sc.t); w[50] = FloatBits(4.0f); }
+    else { w[47] = FloatBits(4.0f); w[48] = hdr; w[49] = kind.fullMotion ? sc.seed & 1u : 0u; w[50] = FloatBits(sc.t); }
+    uint32_t n[51]; // as the passes of the mod take them
+    OpticalD3d12Policy::NormalizeWarpWords(kind, w, n);
     uint32_t c[18]{};
     c[12] = W; c[13] = H; c[14] = sc.hudMode; c[15] = sc.debugMark;
 
-    // Upload: 0 weights, 1280 scale, 1536 bias, 1792 map CBV, 2048 warp CBV, 2304 composition CBV, 2560 group counts
+    // Upload: 0 weights, 1280 scale, 1536 bias, 1792 map CBV, 2048 warp CBV, 2304 composition CBV, 2560 group counts, 2816 flow map CBV
     auto upload = ctx.CreateBuffer(4096, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
     uint8_t* up = nullptr;
     CheckHr(upload->Map(0, nullptr, reinterpret_cast<void**>(&up)), "MapUpload");
@@ -938,19 +990,23 @@ bool RunScene(DeviceCtx& ctx, const W1dPsos& psos, const Reference& ref, const S
     std::memcpy(up + 1280, scale.data(), 64);
     std::memcpy(up + 1536, bias.data(), 64);
     uint32_t cb[64]{};
-    OpticalD3d12Policy::PackD3d12MotionMapCbv(w, cb);
+    OpticalD3d12Policy::PackD3d12MotionMapCbv(n, cb);
     std::memcpy(up + 1792, cb, 256);
-    OpticalD3d12Policy::PackD3d12WarpMapCbv(w, cb);
+    OpticalD3d12Policy::PackD3d12WarpMapCbv(n, cb, kind.model16);
     std::memcpy(up + 2048, cb, 256);
-    OpticalD3d12Policy::PackD3d12ComposeMapCbv(c, w, cb);
+    OpticalD3d12Policy::PackD3d12ComposeMapCbv(c, n, cb, kind.model16);
     std::memcpy(up + 2304, cb, 256);
+    OpticalD3d12Policy::PackD3d12FlowMapCbv(n, cb);
+    std::memcpy(up + 2816, cb, 256);
     const D3D12_GPU_VIRTUAL_ADDRESS upVa = upload->GetGPUVirtualAddress();
 
-    // Descriptors, 32 per set: 0 t0, 1 t8, 2 u0, 3-6 u1..u4, 7-10 t2..t5, 11-14 b1..b4, 15 t6 | composition: 16 net,
-    // 17-20 stored warps, 21-23 t5..t7, 24-26 outputs, 27-31 t8..t12
+    // Descriptors of a set: 0 t0, 1 t8, 2 u0, 3-6 u1..u4, 7-10 t2..t5, 11-14 b1..b4, 15 t6 | composition: 16 net,
+    // 17-20 stored warps, 21-23 t5..t7, 24-26 outputs, 27-31 t8..t12. Of model 16 there's t9 after t8, and the rest is one further
+    constexpr UINT kSet = 40;
+    const auto place = [&](UINT s, UINT i) { return s * kSet + i + (kind.model16 && i >= 2u ? 1u : 0u); };
     D3D12_DESCRIPTOR_HEAP_DESC hd{};
     hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-    hd.NumDescriptors = 64;
+    hd.NumDescriptors = 2u * kSet;
     hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     ComPtr<ID3D12DescriptorHeap> heap;
     CheckHr(ctx.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap)), "CreateDescriptorHeap");
@@ -969,10 +1025,16 @@ bool RunScene(DeviceCtx& ctx, const W1dPsos& psos, const Reference& ref, const S
     };
     for (UINT s = 0; s < 2; ++s)
     {
-        auto at = [&](UINT i) { D3D12_CPU_DESCRIPTOR_HANDLE h = cpu0; h.ptr += SIZE_T(s * 32u + i) * inc; return h; };
+        auto at = [&](UINT i) { D3D12_CPU_DESCRIPTOR_HANDLE h = cpu0; h.ptr += SIZE_T(place(s, i)) * inc; return h; };
         auto srv = [&](ID3D12Resource* r, UINT i) { ctx.device->CreateShaderResourceView(r, nullptr, at(i)); };
         bufferView(bFlow.Get(), flow.size() * 4u, 0, at(0));
         bufferView(bProj.Get(), proj.size() * 4u, 0, at(1));
+        if (kind.model16)
+        {
+            D3D12_CPU_DESCRIPTOR_HANDLE t9 = at(1);
+            t9.ptr += inc;
+            bufferView(bMoved.Get(), moved.size() * 4u, 0, t9);
+        }
         D3D12_UNORDERED_ACCESS_VIEW_DESC ud{};
         ud.Format = DXGI_FORMAT_R32G32B32A32_UINT;
         ud.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
@@ -1003,10 +1065,10 @@ bool RunScene(DeviceCtx& ctx, const W1dPsos& psos, const Reference& ref, const S
     VulkanPolicy::OpticalMotionMapGroups(mW, mH, gxMap, gyMap);
     VulkanPolicy::OpticalComposeQuadGroups(gxComp, gyComp, gxQuad, gyQuad);
     const D3D12_DISPATCH_ARGUMENTS mapArgs{ gxMap, gyMap, 1 }, warpArgs{ (w[28] + 7u) / 8u, (w[29] + 15u) / 16u, 1 }, none{ 0, 0, 0 };
-    const bool quads = VulkanPolicy::OpticalComposeQuadAllowed(c[14], c[15], W, H);
+    const bool quads = VulkanPolicy::OpticalComposeQuadAllowed(c[14], c[15], W, H, /*anySize=*/true);
 
     auto* list = ctx.list.Get();
-    auto gpu = [&](UINT s, UINT i) { D3D12_GPU_DESCRIPTOR_HANDLE h = gpu0; h.ptr += UINT64(s * 32u + i) * inc; return h; };
+    auto gpu = [&](UINT s, UINT i) { D3D12_GPU_DESCRIPTOR_HANDLE h = gpu0; h.ptr += UINT64(place(s, i)) * inc; return h; };
     auto uavBarrier = [&](std::initializer_list<ID3D12Resource*> rs) {
         std::vector<D3D12_RESOURCE_BARRIER> b(rs.size());
         size_t n = 0;
@@ -1018,6 +1080,14 @@ bool RunScene(DeviceCtx& ctx, const W1dPsos& psos, const Reference& ref, const S
         ID3D12DescriptorHeap* heaps[] = { heap.Get() };
         list->SetDescriptorHeaps(1, heaps);
     };
+    auto flowMapTo = [&](D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to) {
+        if (!kind.model16) return;
+        D3D12_RESOURCE_BARRIER b{};
+        b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b.Transition = { flowMap.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, from, to };
+        list->ResourceBarrier(1, &b);
+    };
+    const D3D12_GPU_VIRTUAL_ADDRESS flowVa = (kind.model16 ? flowMap : bFlow)->GetGPUVirtualAddress(); // the warp's
     auto recordWarps = [&](UINT s) {
         auto tables = [&] {
             list->SetComputeRootDescriptorTable(0, gpu(s, 0));
@@ -1025,18 +1095,33 @@ bool RunScene(DeviceCtx& ctx, const W1dPsos& psos, const Reference& ref, const S
             list->SetComputeRootDescriptorTable(5, gpu(s, 11));
         };
         auto indirect = [&](UINT i) { list->ExecuteIndirect(ctx.dispatchSig.Get(), 1, upload.Get(), 2560u + i * 12u, nullptr, 0); };
+        if (kind.model16)
+        {
+            uint32_t gx = 0, gy = 0;
+            OpticalD3d12Policy::FlowMapGroups(fW, fH, gx, gy);
+            list->SetComputeRootSignature(psos.flowRs.Get());
+            list->SetComputeRootDescriptorTable(0, gpu(s, 0));
+            list->SetComputeRootConstantBufferView(1, upVa + 2816);
+            list->SetComputeRootUnorderedAccessView(2, flowMap->GetGPUVirtualAddress());
+            list->SetPipelineState(psos.flowMap.Get());
+            list->Dispatch(gx, gy, 1);
+            flowMapTo(kWrite, kRead);
+        }
         uavBarrier({ map0.Get(), map1.Get() });
         list->SetComputeRootSignature(psos.warpRs.Get());
         tables();
+        list->SetComputeRootDescriptorTable(9, gpu(s, 2));
+        list->SetComputeRootShaderResourceView(10, flowVa);
         list->SetComputeRootConstantBufferView(6, upVa + 1792);
         list->SetComputeRootUnorderedAccessView(7, map0->GetGPUVirtualAddress());
         list->SetComputeRootUnorderedAccessView(8, map1->GetGPUVirtualAddress());
-        list->SetPipelineState(psos.motionMap.Get());
+        list->SetPipelineState(psos.MapFor(kind));
         indirect(0);
         uavBarrier({ map0.Get(), map1.Get() });
         list->SetComputeRootConstantBufferView(6, upVa + 2048);
-        list->SetPipelineState(sc.hdr ? psos.warpMapHdr.Get() : psos.warpMap.Get());
+        list->SetPipelineState(psos.WarpFor(kind, hdr != 0u));
         indirect(1);
+        flowMapTo(kRead, kWrite);
         list->SetComputeRootSignature(ref.warpRs.Get());
         tables();
         list->SetComputeRoot32BitConstants(6, 51, w, 0);
@@ -1052,8 +1137,9 @@ bool RunScene(DeviceCtx& ctx, const W1dPsos& psos, const Reference& ref, const S
     auto newComposeRoot = [&](UINT s, UINT output) {
         list->SetComputeRootSignature(psos.composeRs.Get());
         composeTables(s, output);
-        const UINT at[5] = { 0, 7, 8, 9, 11 };
-        for (UINT i = 0; i < 5; ++i) list->SetComputeRootDescriptorTable(8 + i, gpu(s, at[i]));
+        list->SetComputeRootShaderResourceView(8, flowVa + (kind.model16 ? flowPlane : 0u));
+        const UINT at[4] = { 7, 8, 9, 11 };
+        for (UINT i = 0; i < 4; ++i) list->SetComputeRootDescriptorTable(9 + i, gpu(s, at[i]));
         list->SetComputeRootConstantBufferView(13, upVa + 2304);
         list->SetComputeRootUnorderedAccessView(14, map0->GetGPUVirtualAddress());
         list->SetComputeRootUnorderedAccessView(15, map1->GetGPUVirtualAddress());
@@ -1074,7 +1160,7 @@ bool RunScene(DeviceCtx& ctx, const W1dPsos& psos, const Reference& ref, const S
     };
     int errors = 0;
     auto expect = [&](bool ok, const char* what) {
-        if (!ok) { std::fprintf(stderr, "ERROR: scene %s: %s\n", sc.name, what); ++errors; }
+        if (!ok) { std::fprintf(stderr, "ERROR: warp %u, scene %s: %s\n", kind.program, sc.name, what); ++errors; }
     };
     auto readWords = [&](ID3D12Resource* t, uint32_t tw, uint32_t th, uint32_t bpp, D3D12_RESOURCE_STATES st) {
         return AsWords(ctx.ReadbackTex2D(t, tw, th, bpp, st));
@@ -1088,6 +1174,7 @@ bool RunScene(DeviceCtx& ctx, const W1dPsos& psos, const Reference& ref, const S
     begin();
     recordWarps(0);
     storedToRead(0);
+    flowMapTo(kWrite, kRead);
     if (ref.stock)
     {
         list->SetComputeRootSignature(ref.composeRs.Get());
@@ -1098,6 +1185,7 @@ bool RunScene(DeviceCtx& ctx, const W1dPsos& psos, const Reference& ref, const S
         newComposeRoot(0, 0);
     list->SetPipelineState(ref.compose.Get());
     list->Dispatch(gxComp, gyComp, 1);
+    flowMapTo(kRead, kWrite);
     ctx.SubmitAndWait();
     const auto oldU0 = readWords(u0[0].Get(), nW, nH, 16, kWrite);
     const auto refImg = readWords(out[0].Get(), W, H, 4, kWrite);
@@ -1108,13 +1196,15 @@ bool RunScene(DeviceCtx& ctx, const W1dPsos& psos, const Reference& ref, const S
     {
         const auto v = readWords(u14[0][i].Get(), W, H, 4, kRead);
         const auto left = std::count(v.begin(), v.end(), kUavSentinel);
-        expect(uint64_t(left) * 100u < v.size(), "the old route did not write u1..u4");
+        if (i < images) expect(uint64_t(left) * 100u < v.size(), "the old route did not write the stored warps");
+        else expect(uint64_t(left) == v.size(), "the old route wrote u4 of an 8-bit output");
     }
 
     // New route: recorded with the old counts, changed after the composition is recorded and before the list is submitted
     begin();
     recordWarps(1);
     storedToRead(1);
+    flowMapTo(kWrite, kRead);
     uavBarrier({ map0.Get(), map1.Get() });
     newComposeRoot(1, 1);
     list->SetPipelineState(psos.composeMap.Get());
@@ -1125,6 +1215,7 @@ bool RunScene(DeviceCtx& ctx, const W1dPsos& psos, const Reference& ref, const S
         list->SetPipelineState(psos.composeQuads.Get());
         list->Dispatch(gxQuad, gyQuad, 1);
     }
+    flowMapTo(kRead, kWrite);
     writeArgs(mapArgs, warpArgs, none);
     ctx.SubmitAndWait();
     const auto newU0 = readWords(u0[1].Get(), nW, nH, 16, kWrite);
@@ -1143,6 +1234,13 @@ bool RunScene(DeviceCtx& ctx, const W1dPsos& psos, const Reference& ref, const S
             unwritten += m0[i] == kGuardSentinel || (closer && m1[i * 2u] == kGuardSentinel && m1[i * 2u + 1u] == kGuardSentinel);
         }
     expect(unwritten == 0, "motion map cells were not written");
+    if (kind.model16)
+    {
+        const auto f = AsWords(ctx.ReadbackBuffer(flowMap.Get(), flowMapBytes + kGuardBytes, kWrite));
+        const size_t cells = static_cast<size_t>(flowMapBytes / 4u);
+        expect(std::none_of(f.begin(), f.begin() + static_cast<ptrdiff_t>(cells), [](uint32_t x) { return x == kGuardSentinel; }), "flow map cells were not written");
+        expect(allMark(f, cells, kGuardSentinel), "a write past the end of the flow map");
+    }
     for (int i = 0; i < 4; ++i)
         expect(allMark(readWords(u14[1][i].Get(), W, H, 4, kRead), 0, kUavSentinel), "the new route wrote u1..u4");
 
@@ -1151,20 +1249,22 @@ bool RunScene(DeviceCtx& ctx, const W1dPsos& psos, const Reference& ref, const S
         return uint64_t(std::count_if(v.begin(), v.end(), [mask](uint32_t x) { return (x & mask) != 0u; })) * 10u > uint64_t(v.size()) * 9u;
     };
     expect(filled(oldU0, ~0u) && filled(newU0, ~0u), "u0 is mostly empty");
-    expect(filled(refImg, 0x3FFFFFFFu) && filled(mapImg, 0x3FFFFFFFu), "the image is mostly black");
+    const uint32_t rgb = rgb10 ? 0x3FFFFFFFu : 0xFFFFFFu;
+    expect(filled(refImg, rgb) && filled(mapImg, rgb), "the image is mostly black");
 
     const Diff dU0 = Compare(oldU0, newU0, false);
-    const Diff dImg = Compare(refImg, mapImg, true);
+    const Diff dImg = Compare(refImg, mapImg, rgb10);
     Diff dQuads{};
-    if (quads) dQuads = Compare(mapImg, readWords(out[2].Get(), W, H, 4, kWrite), true);
-    expect(dU0.maxDiff <= 1u && dU0.Percent(dU0.different) <= 0.5, "u0 differs too much");
+    if (quads) dQuads = Compare(mapImg, readWords(out[2].Get(), W, H, 4, kWrite), rgb10);
+    // With 8 bits a frame's colors are more often right between two steps of what the network reads
+    expect(dU0.maxDiff <= (rgb10 ? 1u : 2u) && dU0.Percent(dU0.different) <= 0.5, "u0 differs too much");
     expect(dImg.maxDiff <= 4u && dImg.Percent(dImg.atLeast2) <= 0.1, "the image differs too much");
     // The same formulas compiled in another shape may round a sampling position the other way: one step of the filter,
     // 1/256 of a texel, is worth up to 4 levels between two neighbours of these noise frames. Only stray pixels.
     expect(dQuads.maxDiff <= 4u && dQuads.Percent(dQuads.different) <= 0.05, "quads and per-pixel compositions differ");
     expect(DrainDebugErrors(ctx.infoQueue.Get()) == 0, "D3D12 debug layer errors");
-    std::printf("scene %-14s (%4ux%-4u mv=%4ux%-4u hdr=%u hud=%u): u0 max=%u %.3f%% | image max=%u %.2f%%, >=2: %.4f%% | quads %s max=%u (%llu px) | %s\n",
-        sc.name, W, H, mW, mH, sc.hdr, sc.hudMode, dU0.maxDiff, dU0.Percent(dU0.different), dImg.maxDiff,
+    std::printf("warp %u, scene %-14s (%4ux%-4u mv=%4ux%-4u hdr=%u hud=%u): u0 max=%u %.3f%% | image max=%u %.2f%%, >=2: %.4f%% | quads %s max=%u (%llu px) | %s\n",
+        kind.program, sc.name, W, H, mW, mH, hdr, sc.hudMode, dU0.maxDiff, dU0.Percent(dU0.different), dImg.maxDiff,
         dImg.Percent(dImg.different), dImg.Percent(dImg.atLeast2), quads ? "on" : "skip",
         dQuads.maxDiff, static_cast<unsigned long long>(dQuads.different),
         errors ? "FAIL" : "OK");
@@ -1181,6 +1281,7 @@ struct ColSharpPsos
     ComPtr<ID3D12PipelineState> splatInverted;
     ComPtr<ID3D12PipelineState> splatStandard;
     ComPtr<ID3D12PipelineState> motionMapCols;
+    ComPtr<ID3D12PipelineState> motionMapColsNormal;
     ComPtr<ID3D12PipelineState> sharpQuads;
     ComPtr<ID3D12PipelineState> sharpHudless;
 };
@@ -1195,9 +1296,10 @@ ColSharpPsos LoadColSharpPsos(DeviceCtx& ctx, const fs::path& dir)
     p.splatInverted = CreateCheckedPso(ctx, p.splatRs.Get(), ReadFileBytes(dir / "D12SplatInverted.dxil"), "D12SplatInverted");
     p.splatStandard = CreateCheckedPso(ctx, p.splatRs.Get(), ReadFileBytes(dir / "D12SplatStandard.dxil"), "D12SplatStandard");
     p.motionMapCols = CreateCheckedPso(ctx, p.warp2Rs.Get(), ReadFileBytes(dir / "D12MotionMapColumns.dxil"), "D12MotionMapColumns");
+    p.motionMapColsNormal = CreateCheckedPso(ctx, p.warp2Rs.Get(), ReadFileBytes(dir / "D12MotionMapColumnsNormal.dxil"), "D12MotionMapColumnsNormal");
     p.sharpQuads = CreateCheckedPso(ctx, p.compose2Rs.Get(), ReadFileBytes(dir / "D12SharpQuads.dxil"), "D12SharpQuads");
     p.sharpHudless = CreateCheckedPso(ctx, p.compose2Rs.Get(), ReadFileBytes(dir / "D12SharpQuadsHudless.dxil"), "D12SharpQuadsHudless");
-    std::printf("OK: 6 DX-A ColumnSplat/SharpMotion PSOs created cleanly (0 debug errors)\n");
+    std::printf("OK: 7 DX-A ColumnSplat/SharpMotion PSOs created cleanly (0 debug errors)\n");
     return p;
 }
 
@@ -1286,6 +1388,13 @@ struct Views
     }
 };
 
+// XeFG's eight tables of the composition and the four of its warp, with the flow in between, which goes by address
+void SetComposeRoot(ID3D12GraphicsCommandList* list, const Views& views, const UINT (&at)[12], D3D12_GPU_VIRTUAL_ADDRESS flow)
+{
+    for (UINT i = 0; i < 12; ++i) list->SetComputeRootDescriptorTable(i < 8u ? i : i + 1u, views.At(at[i]));
+    list->SetComputeRootShaderResourceView(8, flow);
+}
+
 // Clear and splat into a dirty buffer against the CPU, and the motion map of the columns against the one of XeFG's splat.
 bool RunColumnSplatTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs)
 {
@@ -1362,12 +1471,6 @@ bool RunColumnSplatTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos&
             Views views(ctx);
             const UINT first = views.Buffer(bStock.Get(), stock.size() * 4u, 0); // t0, not read
             views.Buffer(bStock.Get(), stock.size() * 4u, 0);                    // t8
-            D3D12_UNORDERED_ACCESS_VIEW_DESC ud{};
-            ud.Format = DXGI_FORMAT_R32_TYPELESS;
-            ud.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-            ud.Buffer.NumElements = 64;
-            ud.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-            ctx.device->CreateUnorderedAccessView(dummy.Get(), nullptr, &ud, views.Next()); // u0, not written
             const UINT vMv = views.Tex(tMv.Get()), vDep = views.Tex(tDep.Get());
 
             uint32_t clear[12]{}, gx = 0, gy = 0, mx = 0, my = 0;
@@ -1408,7 +1511,9 @@ bool RunColumnSplatTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos&
                     list->SetComputeRootUnorderedAccessView(9, bCols->GetGPUVirtualAddress());
                     for (UINT u = 10; u <= 20; ++u) list->SetComputeRootUnorderedAccessView(u, dummy->GetGPUVirtualAddress());
                 }
-                list->SetPipelineState(i ? cs.motionMapCols.Get() : w1d.motionMap.Get());
+                else
+                    list->SetComputeRootShaderResourceView(10, bStock->GetGPUVirtualAddress()); // t17, not read
+                list->SetPipelineState((standard ? (i ? cs.motionMapColsNormal : w1d.motionMapNormal) : (i ? cs.motionMapCols : w1d.motionMap)).Get());
                 list->Dispatch(mx, my, 1);
             }
             ctx.SubmitAndWait();
@@ -1545,12 +1650,6 @@ bool RunSharpMotionTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos&
         const UINT vA = views.Tex(tA.Get()), vB = views.Tex(tB.Get()), vMv = views.Tex(tMv.Get()), vDep = views.Tex(tDep.Get());
         const UINT vFlow = views.Buffer(bFlow.Get(), size_t(fW) * fH * 8u, 0);
         views.Buffer(bStock.Get(), stock.size() * 4u, 0); // t8 of the map
-        D3D12_UNORDERED_ACCESS_VIEW_DESC ud{};
-        ud.Format = DXGI_FORMAT_R32_TYPELESS;
-        ud.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-        ud.Buffer.NumElements = 64;
-        ud.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-        ctx.device->CreateUnorderedAccessView(dummy.Get(), nullptr, &ud, views.Next()); // u0 of the map, not written
         const UINT vNoise = views.Tex(tNoise.Get());
 
         uint32_t gx = 0, gy = 0;
@@ -1579,8 +1678,7 @@ bool RunSharpMotionTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos&
         for (UINT i = 0; i < 3; ++i)
         {
             list->SetComputeRootSignature(i ? cs.compose2Rs.Get() : w1d.composeRs.Get());
-            const UINT at[13] = { vNet, v18, vOut + i, vB, vA, vFull, vA, vB, vFlow, vA, vB, vMv, vNoise - 4u };
-            for (UINT t = 0; t < 13; ++t) list->SetComputeRootDescriptorTable(t, views.At(at[t]));
+            SetComposeRoot(list, views, { vNet, v18, vOut + i, vB, vA, vFull, vA, vB, vA, vB, vMv, vNoise - 4u }, bFlow->GetGPUVirtualAddress());
             list->SetComputeRootConstantBufferView(13, upload->GetGPUVirtualAddress() + 256);
             list->SetComputeRootUnorderedAccessView(14, map0->GetGPUVirtualAddress());
             list->SetComputeRootUnorderedAccessView(15, map1->GetGPUVirtualAddress());
@@ -1850,12 +1948,6 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
     {
         vFlow[m] = views.Buffer(bFlow.Get(), size_t(fW) * fH * 8u, 0);
         views.Buffer(bStock[m].Get(), size_t(mW) * mH * 8u, 0);
-        D3D12_UNORDERED_ACCESS_VIEW_DESC ud{};
-        ud.Format = DXGI_FORMAT_R32_TYPELESS;
-        ud.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-        ud.Buffer.NumElements = 64;
-        ud.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-        ctx.device->CreateUnorderedAccessView(dummy.Get(), nullptr, &ud, views.Next());
     }
     const UINT vNoise = views.Tex(tNoise.Get());
     const UINT vFrame = views.used;
@@ -1905,6 +1997,7 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
             for (UINT i = 0; i < 14; ++i) list->SetComputeRootUnorderedAccessView(7 + i, roots[i]->GetGPUVirtualAddress());
             list->SetComputeRootShaderResourceView(21, va(dummyRead));
             list->SetComputeRootUnorderedAccessView(22, va(k.scenes));
+            list->SetComputeRootShaderResourceView(23, va(bFlow));
         };
         bind();
         auto readLists = [&](D3D12_RESOURCE_STATES from) {
@@ -1984,8 +2077,8 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
         else
             to(k.lists.Get(), kWrite, kArgs);
         list->SetComputeRootSignature(t4.composeRs.Get());
-        const UINT a = vFrame + p, b = a + 1u, at[13] = { vNet, v18, vOut + output, vNet, vNet, vNet, a, b, vFlow[m], a, b, vMv + UINT(m), vNoise - 4u };
-        for (UINT t = 0; t < 13; ++t) list->SetComputeRootDescriptorTable(t, views.At(at[t]));
+        const UINT a = vFrame + p, b = a + 1u;
+        SetComposeRoot(list, views, { vNet, v18, vOut + output, vNet, vNet, vNet, a, b, a, b, vMv + UINT(m), vNoise - 4u }, va(bFlow));
         list->SetComputeRootConstantBufferView(13, upVa + 256);
         ID3D12Resource* roots[8] = { map0.Get(), map1.Get(), bCols[m].Get(), k.mask[now].Get(), dummy.Get(), k.wide[now].Get(), k.layer[last].Get(), k.layer[now].Get() };
         for (UINT i = 0; i < 8; ++i) list->SetComputeRootUnorderedAccessView(14 + i, roots[i]->GetGPUVirtualAddress());
@@ -2020,21 +2113,16 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
     };
     auto recordPlain = [&](uint32_t p) {
         const int m = hc.moves[p] ? 1 : 0;
-        const UINT a = vFrame + p, b = a + 1u, at[13] = { vNet, v18, vOut + 2u, vNet, vNet, vNet, a, b, vFlow[m], a, b, vMv + UINT(m), vNoise - 4u };
-        list->SetComputeRootSignature(cs.compose2Rs.Get());
-        for (UINT t = 0; t < 13; ++t) list->SetComputeRootDescriptorTable(t, views.At(at[t]));
+        const UINT a = vFrame + p, b = a + 1u;
+        list->SetComputeRootSignature(hc.sharp ? cs.compose2Rs.Get() : w1d.composeRs.Get());
+        SetComposeRoot(list, views, { vNet, v18, vOut + 2u, vNet, vNet, vNet, a, b, a, b, vMv + UINT(m), vNoise - 4u }, va(bFlow));
         list->SetComputeRootConstantBufferView(13, upVa + 256);
         list->SetComputeRootUnorderedAccessView(14, va(map0));
         list->SetComputeRootUnorderedAccessView(15, va(map1));
-        list->SetComputeRootUnorderedAccessView(16, va(bCols[m]));
-        for (UINT u = 17; u <= 21; ++u) list->SetComputeRootUnorderedAccessView(u, va(dummy));
-        if (!hc.sharp)
+        if (hc.sharp)
         {
-            list->SetComputeRootSignature(w1d.composeRs.Get());
-            for (UINT t = 0; t < 13; ++t) list->SetComputeRootDescriptorTable(t, views.At(at[t]));
-            list->SetComputeRootConstantBufferView(13, upVa + 256);
-            list->SetComputeRootUnorderedAccessView(14, va(map0));
-            list->SetComputeRootUnorderedAccessView(15, va(map1));
+            list->SetComputeRootUnorderedAccessView(16, va(bCols[m]));
+            for (UINT u = 17; u <= 21; ++u) list->SetComputeRootUnorderedAccessView(u, va(dummy));
         }
         list->SetPipelineState(hc.sharp ? cs.sharpQuads.Get() : w1d.composeQuads.Get());
         list->Dispatch(qx, qy, 1);
@@ -2743,18 +2831,20 @@ void PrintUsage()
 {
     std::printf(
         "Usage: D3D12ComposeCompare.exe [--dir <dxil_dir>] [--warp-old <DeltaWarp4d0dee8a.dxil>] --ref <RefCompose.dxil>\n"
+        "       with [--warps-dir <dir of DeltaWarp<hash>.dxil of XeFG's other nine warps> --ref-packed <RefComposePacked.dxil>]\n"
         "       D3D12ComposeCompare.exe [--dir <dxil_dir>] --orig-dir <dumped_dir>\n"
         "       [--gpu | --warp] [--colsharp-dir <dir of the ColumnSplat and SharpMotion DXIL>] [--tier4-dir <dir of Tier 4 Cleaner UI DXIL>]\n"
         "       [--wave-dir <dir with the folders 32, 16, 8 and 4 of the wave32 DXIL>]: only these, with the two dirs above\n"
         "       [--networks-dir <dir with <lanes>/upstream and <lanes>/fast of the network kernels>]: only these\n"
-        "RefCompose.dxil: dxc -T cs_6_4 -E main -O3 -opt-disable aggressive-reassociation -DSTORED -I third_party\\delta_fg -Fo RefCompose.dxil third_party\\delta_fg\\DeltaCompose.hlsl\n");
+        "RefCompose.dxil: dxc -T cs_6_4 -E main -O3 -opt-disable aggressive-reassociation -DSTORED -I third_party\\delta_fg -Fo RefCompose.dxil third_party\\delta_fg\\DeltaCompose.hlsl\n"
+        "RefComposePacked.dxil: the same with -DPACKED\n");
 }
 
 } // namespace
 
 int main(int argc, char** argv)
 {
-    fs::path dir = "third_party/delta_fg", colSharpDir, tier4Dir, waveDir, networksDir, warpOld, refCompose, origDir;
+    fs::path dir = "third_party/delta_fg", colSharpDir, tier4Dir, waveDir, networksDir, warpOld, refCompose, warpsDir, refPacked, origDir;
     bool useWarp = true;
     for (int i = 1; i < argc; ++i)
     {
@@ -2762,6 +2852,8 @@ int main(int argc, char** argv)
         if (arg == "--dir" && i + 1 < argc) dir = argv[++i];
         else if (arg == "--warp-old" && i + 1 < argc) warpOld = argv[++i];
         else if (arg == "--ref" && i + 1 < argc) refCompose = argv[++i];
+        else if (arg == "--warps-dir" && i + 1 < argc) warpsDir = argv[++i];
+        else if (arg == "--ref-packed" && i + 1 < argc) refPacked = argv[++i];
         else if (arg == "--orig-dir" && i + 1 < argc) origDir = argv[++i];
         else if (arg == "--colsharp-dir" && i + 1 < argc) colSharpDir = argv[++i];
         else if (arg == "--tier4-dir" && i + 1 < argc) tier4Dir = argv[++i];
@@ -2774,6 +2866,7 @@ int main(int argc, char** argv)
     }
     if (origDir.empty() && refCompose.empty() && waveDir.empty() && networksDir.empty()) { PrintUsage(); return 2; }
     if (!waveDir.empty() && (colSharpDir.empty() || tier4Dir.empty())) { PrintUsage(); return 2; }
+    if (!warpsDir.empty() && (refCompose.empty() || refPacked.empty())) { PrintUsage(); return 2; }
     if (warpOld.empty()) warpOld = dir / "DeltaWarp4d0dee8a.dxil";
 
     DeviceCtx ctx;
@@ -2791,8 +2884,19 @@ int main(int argc, char** argv)
     }
     const Reference ref = LoadReference(ctx, psos, warpOld, refCompose, origDir);
     int failures = RunHdr16Tests(ctx) ? 0 : 1;
+    size_t scenes = std::size(kScenes);
     for (const Scene& sc : kScenes)
         failures += RunScene(ctx, psos, ref, sc) ? 0 : 1;
+    if (warpsDir.empty())
+        std::printf("XeFG's other nine warps: NOT RUN, no --warps-dir\n");
+    else
+        for (const auto& kind : OpticalD3d12Policy::kWarpKinds)
+        {
+            if (kind.program == ref.kind.program) continue;
+            const Reference other = LoadKindReference(ctx, psos, kind, warpsDir, kind.packed ? refPacked : refCompose);
+            for (const Scene& sc : kKindScenes) failures += RunScene(ctx, psos, other, sc) ? 0 : 1;
+            scenes += std::size(kKindScenes);
+        }
     if (!colSharpDir.empty())
     {
         const ColSharpPsos csPsos = LoadColSharpPsos(ctx, colSharpDir);
@@ -2805,7 +2909,7 @@ int main(int argc, char** argv)
         if (!RunCleanerUiTests(ctx, psos, LoadColSharpPsos(ctx, colSharpDir), t4Psos)) ++failures;
         if (!RunKernelCreateTest(ctx, t4Psos.warpRs.Get(), ReadFileBytes(tier4Dir / "D12HudMask.dxil"))) ++failures;
     }
-    std::printf("D3D12ComposeCompare: %zu scenes, %d failed, reference=%s, %s\n", std::size(kScenes), failures,
+    std::printf("D3D12ComposeCompare: %zu scenes, %d failed, reference=%s, %s\n", scenes, failures,
         ref.stock ? "XeFG's own shaders" : "DeltaWarp + stored-warp composition", ctx.adapterName.c_str());
     return failures == 0 ? 0 : 1;
 }

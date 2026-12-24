@@ -53,6 +53,7 @@ namespace xefg_provider_desc
 		uint64_t firstElement = 0;
 		uint64_t byteOffset = 0;
 		uint64_t bytes = 0;
+		uint64_t gpuVa = 0; // buffer SRVs
 		uint32_t width = 0;
 		uint32_t height = 0;
 	};

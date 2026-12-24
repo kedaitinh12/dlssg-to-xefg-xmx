@@ -33,9 +33,8 @@ namespace xefg_optical_d3d12
 		std::string reason = "off_in_menu";
 		std::string lastReason = "none";
 
-		// Build 70 warp mismatch diagnostic (non-7423 warp seen on this context)
-		uint32_t seenOtherWarpProgram = 0;
-		std::string seenOtherWarpReason;
+		uint32_t warpProgram = 0;    // XeFG's warp, by its number in the Vulkan model set
+		std::string stockWarpReason; // why that one runs, empty if this mod's do
 
 		// DX-C: ColumnSplat (D3D12)
 		bool columnSplatEnabled = false;
@@ -87,7 +86,6 @@ namespace xefg_optical_d3d12
 	void Configure(
 		bool iniEnabled,
 		bool isVulkanRoute,
-		bool isXmxPort,
 		const std::filesystem::path& deltaFgDir,
 		const std::filesystem::path& latchDir,
 		bool iniColumnSplat = false,
@@ -150,7 +148,7 @@ namespace xefg_optical_d3d12
 
 	// Bind device once device is known: evaluates SM 6.4 / wave32 / AMD vendor, installs descriptor hooks if enabled/probe,
 	// creates CommandSignature, and starts async worker PSO build.
-	void InitForDevice(ID3D12Device* device, uint32_t vendorId) noexcept;
+	void InitForDevice(ID3D12Device* device) noexcept;
 
 	// Tag provider compute PSOs on create (even if W1b replaced 4d0dee8a).
 	void TagProviderComputePso(ID3D12PipelineState* pso, const void* bytecode, SIZE_T bytecodeBytes) noexcept;

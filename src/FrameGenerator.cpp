@@ -1835,7 +1835,6 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 				xefg_optical_d3d12::Configure(
 					Plugin::options.opticalComposeD3d12.load(std::memory_order_relaxed),
 					/*isVulkanRoute=*/false,
-					/*isXmxPort=*/false,
 					MfgKernels::ProgramsDirectory() / L"delta_fg",
 					MfgKernels::ProgramsDirectory(),
 					Plugin::options.columnSplatD3d12.load(std::memory_order_relaxed),
@@ -1851,7 +1850,7 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 					if (xefg_cuda::InstallBlobCacheOnly(device, XeFG::Module()))
 						Log::Info("D3D12 compute PSO blob cache active (disk-backed)");
 				}
-				xefg_optical_d3d12::InitForDevice(device, ResolveRealVendorIds(device).realVendorId);
+				xefg_optical_d3d12::InitForDevice(device);
 				const int64_t tCuda1 = QpcNow();
 				if (tCuda1 > tCuda0)
 					gInitCudaInstallTicks.fetch_add(tCuda1 - tCuda0, std::memory_order_relaxed);
@@ -2249,13 +2248,6 @@ bool FrameGenerator::CreateContext()
 		return Plugin::Network::XmxPort;
 	}();
 	xefg_cuda::SetDeltaWarpD3d12XmxPort(expectedNet == Plugin::Network::XmxPort);
-	if (expectedNet == Plugin::Network::XmxPort)
-		xefg_optical_d3d12::Configure(Plugin::options.opticalComposeD3d12.load(std::memory_order_relaxed),
-			/*isVulkanRoute=*/false, /*isXmxPort=*/true,
-			MfgKernels::ProgramsDirectory() / L"delta_fg", MfgKernels::ProgramsDirectory(),
-			Plugin::options.columnSplatD3d12.load(std::memory_order_relaxed),
-			Plugin::options.sharpMotion.load(std::memory_order_relaxed),
-			false, false);
 	// For Intel native XMX, keep libxess_fg.dll's native model selection (modelOverrideSet = 0) and default
 	// maxInterpolatedFrames = MaxFrames (5 = 6x), overridable via XEFG_INTEL_NATIVE_MAX_FRAMES (1..5).
 	uint32_t intelNativeMaxEnv = 0;

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -182,8 +183,6 @@ namespace
 		g.envOverride = -1;
 		g.iniEnabled = true;
 		g.isVulkanRoute = false;
-		g.isXmxPort = false;
-		g.vendorId = kOpticalD3d12VendorAmd;
 		g.shaderModel = kOpticalD3d12MinShaderModel;
 		g.waveLaneMin = 32;
 		g.waveLaneMax = 64;
@@ -210,18 +209,12 @@ namespace
 			t.envOverride = 1;
 			const auto d = EvaluateOpticalD3d12Gate(t);
 			CHECK(d.enabled);
-			t.vendorId = 0x10DEu;
-			const auto d2 = EvaluateOpticalD3d12Gate(t);
-			CHECK(!d2.enabled);
-			CHECK(std::string_view(d2.reason) == "not_amd");
 		}
 		{
 			OpticalD3d12GateInputs allBad{};
 			allBad.envOverride = 0;
 			allBad.iniEnabled = false;
 			allBad.isVulkanRoute = true;
-			allBad.isXmxPort = true;
-			allBad.vendorId = 0x8086u;
 			allBad.shaderModel = 0x62u;
 			allBad.waveLaneMin = 64u;
 			allBad.waveLaneMax = 64u;
@@ -235,10 +228,6 @@ namespace
 			allBad.iniEnabled = true;
 			CHECK(std::string_view(EvaluateOpticalD3d12Gate(allBad).reason) == "vulkan_route");
 			allBad.isVulkanRoute = false;
-			CHECK(std::string_view(EvaluateOpticalD3d12Gate(allBad).reason) == "xmx_port");
-			allBad.isXmxPort = false;
-			CHECK(std::string_view(EvaluateOpticalD3d12Gate(allBad).reason) == "not_amd");
-			allBad.vendorId = kOpticalD3d12VendorAmd;
 			CHECK(std::string_view(EvaluateOpticalD3d12Gate(allBad).reason) == "sm");
 			allBad.shaderModel = kOpticalD3d12MinShaderModel;
 			CHECK(std::string_view(EvaluateOpticalD3d12Gate(allBad).reason) == "wave");
@@ -285,10 +274,149 @@ namespace
 		CHECK(OpticalMapStride(1920u / 2u) == 962u);
 		CHECK(OpticalMapRows(1080u / 2u) == 542u);
 
-		// Only DXGI_FORMAT_R10G10B10A2_UNORM (24) maps to kOpticalVkFormatRgb10A2
+		// XeFG's formats, and nothing else
 		CHECK(DxgiToOpticalVkFormat(24u) == VulkanPolicy::kOpticalVkFormatRgb10A2);
-		CHECK(DxgiToOpticalVkFormat(28u) == 0u);
+		CHECK(DxgiToOpticalVkFormat(28u) == VulkanPolicy::kOpticalVkFormatRgba8);
+		CHECK(DxgiToOpticalVkFormat(29u) == VulkanPolicy::kOpticalVkFormatRgba8Srgb);
+		CHECK(DxgiToOpticalVkFormat(87u) == VulkanPolicy::kOpticalVkFormatBgra8);
+		CHECK(DxgiToOpticalVkFormat(91u) == VulkanPolicy::kOpticalVkFormatBgra8Srgb);
 		CHECK(DxgiToOpticalVkFormat(10u) == 0u);
+		CHECK(DxgiToOpticalVkFormat(27u) == 0u);
+	}
+
+	// XeFG's ten warps: which is which, and what the checks and the constants make of each
+	void TestWarpKinds()
+	{
+		using namespace OpticalD3d12Policy;
+		for (const auto& k : kWarpKinds)
+		{
+			const std::string_view sha = k.sha256;
+			CHECK(sha.size() == 8u);
+			CHECK(IsWarpSize(k.bytes));
+			CHECK(FindWarpKind(k.program).bytes == k.bytes);
+			CHECK(FindWarpKind(k.bytes, sha).program == k.program);
+			CHECK(FindWarpKind(k.bytes + 4u, sha).program == 0u);
+			CHECK(!(k.model16 && k.fullMotion) && !(k.normalDepth && k.fullMotion));
+		}
+		CHECK(!IsWarpSize(6108u) && !IsWarpSize(6032u));
+		CHECK(FindWarpKind(42068u, "00000000").program == 0u);
+		CHECK(FindWarpKind(0u).program == 0u);
+		CHECK(FindWarpKind(7478u).model16 && FindWarpKind(7478u).packed && FindWarpKind(7478u).normalDepth);
+
+		uint32_t w[51]{}, n[51]{};
+		for (uint32_t i = 0; i < 51u; ++i) w[i] = 100u + i;
+		NormalizeWarpWords(FindWarpKind(7423u), w, n);
+		CHECK(std::memcmp(w, n, sizeof(w)) == 0);
+		NormalizeWarpWords(FindWarpKind(7472u), w, n);
+		CHECK(std::memcmp(w, n, 47u * 4u) == 0);
+		CHECK(n[47] == w[50] && n[48] == w[47] && n[50] == w[49]); // scale, HDR, time
+		NormalizeWarpWords(FindWarpKind(7430u), w, n);
+		CHECK(n[22] == 0u && n[23] == 0u && n[21] == w[21] && n[50] == w[50]);
+
+		// An 8-bit output: three images, whose frames may be read as sRGB. And one of an odd size
+		ValidFixture fx;
+		fx.Init(1366, 768, 683, 384, 0);
+		CHECK(std::string_view(VulkanPolicy::CheckOpticalWarp(fx.warpIn).reason) == "unsupported_size"); // Vulkan has four sizes
+		fx.warpIn.anySize = true;
+		CHECK(VulkanPolicy::CheckOpticalWarp(fx.warpIn).ok);
+		fx.warpIn.packed = fx.compIn.packed = true;
+		CHECK(std::string_view(VulkanPolicy::CheckOpticalWarp(fx.warpIn).reason) == "frame_format");
+		fx.warpIn.frameA = MakeTex(0x1002, 1366, 768, 29u, true);
+		fx.warpIn.frameB = MakeTex(0x1003, 1366, 768, 91u, true);
+		CHECK(std::string_view(VulkanPolicy::CheckOpticalWarp(fx.warpIn).reason) == "warp_uav_format");
+		for (int i = 0; i < 3; ++i) fx.compIn.warpU[i] = fx.compIn.compT[i] = fx.warpIn.u[i] = MakeTex(0x2001 + i, 1366, 768, 28u);
+		fx.compIn.warpU[3] = fx.compIn.compT[3] = fx.warpIn.u[3] = {};
+		CHECK(VulkanPolicy::CheckOpticalWarp(fx.warpIn).ok);
+		fx.compIn.t0WrittenInWindow = true;
+		CHECK(std::string_view(VulkanPolicy::CheckOpticalComposition(fx.compIn).reason) == "output_format");
+		fx.compIn.outU0 = MakeTex(0x4001, 1366, 768, 29u, true);
+		CHECK(std::string_view(VulkanPolicy::CheckOpticalComposition(fx.compIn).reason) == "output_format"); // written as what it is
+		fx.compIn.outU0 = MakeTex(0x4001, 1366, 768, 87u, true);
+		CHECK(VulkanPolicy::CheckOpticalComposition(fx.compIn).ok);
+		fx.warpIn.packed = false;
+		CHECK(!VulkanPolicy::CheckOpticalWarp(fx.warpIn).ok);
+
+		ValidFixture odd;
+		odd.Init(1367, 769, 683, 385, 0);
+		odd.warpIn.anySize = true;
+		CHECK(std::string_view(VulkanPolicy::CheckOpticalWarp(odd.warpIn).reason) == "half_size");
+		odd.wWords[28] = odd.wWords[30] = 684u;
+		odd.wWords[29] = odd.wWords[31] = 385u;
+		odd.warpIn.x = 86u;
+		odd.warpIn.y = 25u;
+		CHECK(VulkanPolicy::CheckOpticalWarp(odd.warpIn).ok);
+		CHECK(VulkanPolicy::OpticalComposeQuadAllowed(0u, 0u, 1367u, 769u, true));
+		CHECK(!VulkanPolicy::OpticalComposeQuadAllowed(0u, 0u, 1367u, 769u));
+		CHECK(!VulkanPolicy::OpticalComposeQuadAllowed(3u, 0u, 1367u, 769u, true));
+		{
+			auto sm = std::make_unique<OpticalD3d12StateMachine>();
+			sm->BeginExecute(false, 0x5000);
+			CHECK(sm->OnWarp(odd.warpIn, odd.mapIn, 0, false, false).emitIndirect);
+			sm->OnBarrierTransition(0x7070, kStateUnorderedAccess, kStateNonPixelShaderResource, false);
+			const auto c = sm->OnCompose(odd.compIn, 0x7070);
+			CHECK(c.emitNewCompose && c.useQuads && c.quadArgs.x == 86u && c.quadArgs.y == 49u);
+		}
+
+		// Motion vectors of the output's size: each pixel has its own, and there's no depth
+		ValidFixture full;
+		full.Init(1920, 1080, 1920, 1080, 0);
+		full.mapIn.fullMotion = true;
+		full.mapIn.depth = {};
+		CHECK(std::string_view(VulkanPolicy::CheckMotionMap(full.mapIn).reason) == "mv_full_dims"); // w[18..19] aren't set
+		full.wWords[49] = 1u;
+		CHECK(VulkanPolicy::CheckMotionMap(full.mapIn).ok);
+		full.wWords[49] = 0u;
+		full.wWords[18] = VulkanPolicy::OpticalFloatToUintBits(1.0f / 1920.0f);
+		full.wWords[19] = VulkanPolicy::OpticalFloatToUintBits(1.0f / 1080.0f);
+		CHECK(VulkanPolicy::CheckMotionMap(full.mapIn).ok);
+		full.wWords[16] = 960u;
+		CHECK(!VulkanPolicy::CheckMotionMap(full.mapIn).ok);
+
+		// Model 16's flow map
+		CHECK(FlowMapBytes(480u, 270u) == 480ull * 270ull * 16ull);
+		CHECK(!FlowMapGridAllowed(1u, 270u) && !FlowMapGridAllowed(480u, 1u) && FlowMapGridAllowed(2u, 2u));
+		uint32_t gx = 0, gy = 0;
+		FlowMapGroups(481u, 270u, gx, gy);
+		CHECK(gx == 61u && gy == 34u);
+		ValidFixture m16;
+		m16.Init(1920, 1080, 960, 540, 0);
+		m16.wWords[36] = 480u;
+		m16.wWords[37] = 270u;
+		m16.wWords[46] = 512u;
+		m16.wWords[47] = VulkanPolicy::OpticalFloatToUintBits(4.0f);
+		auto word = [](uint32_t v) { return VulkanPolicy::OpticalUintBitsToFloat(v); };
+		uint32_t cb[64]{};
+		PackD3d12FlowMapCbv(m16.wWords.data(), cb);
+		CHECK(cb[0] == 480u && cb[1] == 270u && cb[2] == 512u && word(cb[3]) == 0.5f);
+		CHECK(word(cb[4]) == 4.0f && word(cb[5]) == 4.0f && word(cb[6]) == 0.5f && word(cb[7]) == 0.5f); // 0.25 cells in a pixel, times 4, at half the time
+		PackD3d12WarpMapCbv(m16.wWords.data(), cb, true);
+		CHECK(word(cb[8]) == 1920.0f && word(cb[9]) == 1080.0f && cb[12] == 479u && cb[14] == 480u);
+		PackD3d12WarpMapCbv(m16.wWords.data(), cb);
+		CHECK(word(cb[8]) == 1919.0f && cb[14] == 512u);
+		// The compositions: cells of the flow at the first pixel and per pixel
+		uint32_t c[18]{};
+		PackD3d12ComposeMapCbv(c, m16.wWords.data(), cb, true);
+		CHECK(word(cb[48]) == 0.5f * 0.25f - 0.5f && word(cb[49]) == 0.5f * 0.25f - 0.5f && cb[30] == 480u && word(cb[26]) == 1.0f);
+		CHECK(std::fabs(float(cb[28]) / word(cb[24]) - 0.25f) < 1e-6f && std::fabs(float(cb[29]) / word(cb[25]) - 0.25f) < 1e-6f);
+		PackD3d12ComposeMapCbv(c, m16.wWords.data(), cb);
+		CHECK(cb[48] == 0u && cb[49] == 0u && cb[30] == 512u && word(cb[26]) == 4.0f);
+		uint32_t hud[64]{};
+		PackD3d12HudWarpCbv(m16.wWords.data(), 0x105u, true, hud, true);
+		CHECK(hud[30] == 480u && hud[31] == 0x105u && word(hud[26]) == 1.0f && word(hud[27]) == 0.5f);
+
+		// XeFG may use the memory of model 16's flow again before the composition, which reads the map of it
+		for (const bool copied : { false, true })
+		{
+			ValidFixture t;
+			t.Init(1920, 1080, 960, 540, 0);
+			t.warpIn.flowCopied = copied;
+			auto sm = std::make_unique<OpticalD3d12StateMachine>();
+			sm->BeginExecute(false, 0x5000);
+			CHECK(sm->OnWarp(t.warpIn, t.mapIn, 0, false, false).emitIndirect);
+			sm->OnBarrierTransition(t.warpIn.flow.handle, kStateNonPixelShaderResource, kStateUnorderedAccess, false);
+			sm->OnBarrierTransition(0x7070, kStateUnorderedAccess, kStateNonPixelShaderResource, false);
+			CHECK(sm->OnCompose(t.compIn, 0x7070).emitNewCompose == copied);
+		}
 	}
 
 	void TestRingRetirementAndExhaustion()
@@ -696,6 +824,7 @@ int main()
 	TestComposeWave32Gate();
 	TestGatePriorityOrder();
 	Test51WordRootConstantsAndMapSizing();
+	TestWarpKinds();
 	TestRingRetirementAndExhaustion();
 	TestStateMachine100kFuzz();
 	TestT0AndBarriers();

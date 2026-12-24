@@ -35,27 +35,19 @@ namespace
 	// PrivateData GUID attached to provider compute PSOs storing parsed RTS0 table layout (only when NeedsColumnSplat()).
 	constexpr GUID kOpticalPsoRts0Guid = {0x4b71a8c2, 0x2f19, 0x4e63, {0x95, 0x0a, 0x3d, 0x82, 0x71, 0xc4, 0x55, 0xe8}};
 
+	// What a pipeline of XeFG's is, in the first byte, and above it which one: the number of the warp's program (OpticalD3d12Policy::WarpKind)
 	constexpr uint32_t kPsoTagWarp = 1u;
-	constexpr uint32_t kPsoTagCompose = 2u;
+	constexpr uint32_t kPsoTagCompose = 2u;       // reads four stored warps
 	constexpr uint32_t kPsoTagSplatInverted = 3u;
 	constexpr uint32_t kPsoTagSplatStandard = 4u;
-	// Build 70 warp mismatch diagnostic tags (Spec §7.3)
-	constexpr uint32_t kPsoTagOtherWarp7417 = 10u;
-	constexpr uint32_t kPsoTagOtherWarp7444 = 11u;
-	constexpr uint32_t kPsoTagOtherWarp7420 = 12u;
-	constexpr uint32_t kPsoTagOtherWarp7430 = 13u;
-	constexpr uint32_t kPsoTagOtherWarp7421 = 14u;
-	constexpr uint32_t kPsoTagOtherWarp7472 = 15u;
-	constexpr uint32_t kPsoTagOtherWarp7445 = 16u;
-	constexpr uint32_t kPsoTagOtherWarp7440 = 17u;
-	constexpr uint32_t kPsoTagOtherWarp7478 = 18u;
+	constexpr uint32_t kPsoTagComposePacked = 5u; // three, for outputs with 8 bits of alpha
+	constexpr uint32_t PsoRole(uint32_t tag) noexcept { return tag & 0xFFu; }
+	constexpr uint32_t PsoProgram(uint32_t tag) noexcept { return tag >> 8; }
 
-	constexpr SIZE_T kWarpBytecodeSize = 42068u;
 	constexpr SIZE_T kComposeBytecodeSize = 6108u;
+	constexpr SIZE_T kComposePackedBytecodeSize = 6032u;
 	constexpr SIZE_T kSplatInvertedBytecodeSize = 4004u;
 	constexpr SIZE_T kSplatStandardBytecodeSize = 4000u;
-	constexpr SIZE_T kWarp7430BytecodeSize = 38888u;
-	constexpr SIZE_T kWarp7421BytecodeSize = 38704u;
 
 	constexpr const char* kSplatInvertedSha256 = "aae5e2f67110fc0d7496517208027dd27c79d37088746958803af245cc49f1f7";
 	constexpr const char* kSplatStandardSha256 = "c0481f4f9956f35774f0ae529ef1e84ed7e1eef6eb0fb2e2c64891d649de9f2e";
@@ -67,6 +59,7 @@ namespace
 	//   768..1023: warp map CBV (256 B)
 	//   1024..1279: clear CBV slot (256 B)
 	//   1280..1535: HUD CBV slot (256 B)
+	//   1536..1791: flow map CBV (256 B)
 	constexpr uint32_t kSlotStrideBytes = 2048u;
 	constexpr uint32_t kOffArgsBase = 0u;
 	constexpr uint32_t kOffCbvWarp = 256u;
@@ -74,9 +67,11 @@ namespace
 	constexpr uint32_t kOffCbvWarpMap = 768u;
 	constexpr uint32_t kOffCbvClear = 1024u;
 	constexpr uint32_t kOffCbvHud = 1280u;
+	constexpr uint32_t kOffCbvFlowMap = 1536u;
 	static_assert(kOffArgsBase + OpticalD3d12Policy::kSlotArgsBytes <= kOffCbvWarp);
 	static_assert(kOffCbvClear + 256u <= kOffCbvHud);
-	static_assert(kOffCbvHud + 256u <= kSlotStrideBytes);
+	static_assert(kOffCbvHud + 256u <= kOffCbvFlowMap);
+	static_assert(kOffCbvFlowMap + 256u <= kSlotStrideBytes);
 
 	constexpr uint64_t kRetiredMapExecutes = 256u; // keep a replaced buffer this many Execute calls
 	constexpr uint64_t kDummyBufferBytes = 256u;
@@ -96,23 +91,6 @@ namespace
 	{
 		if (const auto fn = gLog.load(std::memory_order_acquire))
 			fn(stage, fields);
-	}
-
-	bool LookupOtherWarpInfo(uint32_t tag, uint32_t& outProgram, const char*& outReason) noexcept
-	{
-		switch (tag)
-		{
-		case kPsoTagOtherWarp7417: outProgram = 7417u; outReason = "needs_inverted_depth"; return true;
-		case kPsoTagOtherWarp7444: outProgram = 7444u; outReason = "needs_10bit_output"; return true;
-		case kPsoTagOtherWarp7420: outProgram = 7420u; outReason = "needs_10bit_output"; return true;
-		case kPsoTagOtherWarp7430: outProgram = 7430u; outReason = "mv_same_size_as_output"; return true;
-		case kPsoTagOtherWarp7421: outProgram = 7421u; outReason = "mv_same_size_as_output"; return true;
-		case kPsoTagOtherWarp7472: outProgram = 7472u; outReason = "model16"; return true;
-		case kPsoTagOtherWarp7445: outProgram = 7445u; outReason = "model16"; return true;
-		case kPsoTagOtherWarp7440: outProgram = 7440u; outReason = "model16"; return true;
-		case kPsoTagOtherWarp7478: outProgram = 7478u; outReason = "model16"; return true;
-		default: return false;
-		}
 	}
 
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
@@ -141,6 +119,12 @@ namespace
 		std::vector<uint8_t> warpMapHdr;
 		std::vector<uint8_t> composeMap;
 		std::vector<uint8_t> composeQuads;
+		// For XeFG's other warps (each one optional): without it that warp stays XeFG's
+		std::vector<uint8_t> motionMapNormal;
+		std::vector<uint8_t> motionMapFull;
+		std::vector<uint8_t> flowMap;
+		std::vector<uint8_t> warpMap16;
+		std::vector<uint8_t> warpMap16Hdr;
 		bool valid = false;
 		bool verified = false;
 
@@ -149,6 +133,7 @@ namespace
 		std::vector<uint8_t> splatInverted;
 		std::vector<uint8_t> splatStandard;
 		std::vector<uint8_t> motionMapColumns;
+		std::vector<uint8_t> motionMapColumnsNormal; // may be missing
 		std::vector<uint8_t> sharpQuads;
 		std::vector<uint8_t> sharpQuadsHudless;
 		bool colSplatValid = false;
@@ -193,7 +178,6 @@ namespace
 		bool iniCleanerUiLayer = true;
 		bool iniComposeWave32 = false;
 		bool isVulkanRoute = false;
-		bool isXmxPort = false;
 		bool probeActive = false;
 		bool enabled = false;
 		std::string gateReason = "off_in_menu";
@@ -219,6 +203,12 @@ namespace
 		ComPtr<ID3D12PipelineState> psoWarpMapHdr;
 		ComPtr<ID3D12PipelineState> psoComposeMap;
 		ComPtr<ID3D12PipelineState> psoComposeQuads;
+		ComPtr<ID3D12PipelineState> psoMotionMapNormal; // these, null if they couldn't be made
+		ComPtr<ID3D12PipelineState> psoMotionMapFull;
+		ComPtr<ID3D12RootSignature> flowRs;
+		ComPtr<ID3D12PipelineState> psoFlowMap;
+		ComPtr<ID3D12PipelineState> psoWarpMap16;
+		ComPtr<ID3D12PipelineState> psoWarpMap16Hdr;
 		std::atomic<bool> psosReady{false};
 		std::atomic<bool> psosCompiling{false};
 
@@ -230,6 +220,7 @@ namespace
 		ComPtr<ID3D12PipelineState> psoSplatInverted;
 		ComPtr<ID3D12PipelineState> psoSplatStandard;
 		ComPtr<ID3D12PipelineState> psoMotionMapColumns;
+		ComPtr<ID3D12PipelineState> psoMotionMapColumnsNormal;
 		ComPtr<ID3D12PipelineState> psoSharpQuads;
 		ComPtr<ID3D12PipelineState> psoSharpQuadsHudless; // UI interpolation off
 		std::atomic<bool> colSplatPsosReady{false};
@@ -342,6 +333,8 @@ namespace
 		ComPtr<ID3D12Resource> map1;
 		uint64_t map0Bytes = 0;
 		uint64_t map1Bytes = 0;
+		ComPtr<ID3D12Resource> flowMap; // model 16's, D12FlowMap writes it
+		uint64_t flowMapBytes = 0;
 		ComPtr<ID3D12Resource> cols;
 		uint64_t colsBytes = 0;
 		ComPtr<ID3D12Resource> dummyBuf;
@@ -371,10 +364,9 @@ namespace
 		bool latchedSharpSuspend = false;
 		bool latchedForceDisableSharp = false;
 
-		// Build 70 warp mismatch diagnostic (once per context)
-		std::unordered_set<void*> loggedOtherWarpContexts;
-		uint32_t seenOtherWarpProgram = 0;
-		std::string seenOtherWarpReason;
+		// Which warp of XeFG's was the last one, and why it ran itself if it did
+		uint32_t seenWarpProgram = 0;
+		std::string seenWarpReason;
 
 		// Per-execute scratch (single active Execute per recording thread)
 		void* execContextKey = nullptr;
@@ -383,8 +375,11 @@ namespace
 		ID3D12DescriptorHeap* boundHeap = nullptr;
 		ID3D12DescriptorHeap* fallbackHeap = nullptr;
 		std::string routeName;
-		uint32_t armedWarpWords[51]{};
+		OpticalD3d12Policy::WarpKind lastKind{}; // of the last warp whose kernels are there
+		OpticalD3d12Policy::WarpKind armedKind{};
+		uint32_t armedWarpWords[51]{}; // as model 18's (NormalizeWarpWords)
 		D3D12_GPU_DESCRIPTOR_HANDLE armedWarpTables[6]{};
+		D3D12_GPU_VIRTUAL_ADDRESS armedFlowVa = 0; // the flow as the compositions read it: XeFG's, or model 16's flow map
 		OpticalD3d12Policy::D3d12DescriptorInfo armedWarpU[4]{};
 		OpticalD3d12Policy::D3d12DescriptorInfo armedFlow{};
 		OpticalD3d12Policy::D3d12DescriptorInfo armedFrameA{};
@@ -605,6 +600,16 @@ namespace
 		if (!loadOne("D12ComposeQuads", "D12ComposeQuads.dxil", out.composeQuads)) return false;
 		out.valid = true;
 
+		const auto loadIfThere = [&](const char* key, const char* file, std::vector<uint8_t>& dst) {
+			if (!loadOne(key, file, dst))
+				dst.clear();
+		};
+		loadIfThere("D12MotionMapNormal", "D12MotionMapNormal.dxil", out.motionMapNormal);
+		loadIfThere("D12MotionMapFull", "D12MotionMapFull.dxil", out.motionMapFull);
+		loadIfThere("D12FlowMap", "D12FlowMap.dxil", out.flowMap);
+		loadIfThere("D12WarpMap16", "D12WarpMap16.dxil", out.warpMap16);
+		loadIfThere("D12WarpMap16Hdr", "D12WarpMap16Hdr.dxil", out.warpMap16Hdr);
+
 		// Optional DX-A blobs: missing or pending hashes never break W1d.
 		const bool c0 = loadOne("D12SplatClear", "D12SplatClear.dxil", out.splatClear);
 		const bool c1 = loadOne("D12SplatInverted", "D12SplatInverted.dxil", out.splatInverted);
@@ -613,8 +618,8 @@ namespace
 		const bool c4 = loadOne("D12SharpQuads", "D12SharpQuads.dxil", out.sharpQuads);
 		out.colSplatValid = c0 && c1 && c2 && c3;
 		out.sharpValid = out.colSplatValid && c4;
-		if (!loadOne("D12SharpQuadsHudless", "D12SharpQuadsHudless.dxil", out.sharpQuadsHudless))
-			out.sharpQuadsHudless.clear();
+		loadIfThere("D12SharpQuadsHudless", "D12SharpQuadsHudless.dxil", out.sharpQuadsHudless);
+		loadIfThere("D12MotionMapColumnsNormal", "D12MotionMapColumnsNormal.dxil", out.motionMapColumnsNormal);
 
 		// Optional DX-F1/F2 Tier 4 Cleaner UI blobs: missing or pending hashes never break W1d.
 		out.tier4Verified = (mf.find(R"("d3d12_tier4_verified": true)") != std::string::npos);
@@ -637,15 +642,11 @@ namespace
 		// DX-W, read when they are wanted
 		if (wave32)
 		{
-			const auto loadOwn = [&](const char* key, const char* file, std::vector<uint8_t>& dst) {
-				if (!loadOne(key, file, dst))
-					dst.clear();
-			};
-			loadOwn("D12SharpQuadsW32", "D12SharpQuadsW32.dxil", out.sharpQuadsW32);
-			loadOwn("D12SharpQuadsHudlessW32", "D12SharpQuadsHudlessW32.dxil", out.sharpQuadsHudlessW32);
-			loadOwn("D12SharpQuadsListW32", "D12SharpQuadsListW32.dxil", out.sharpQuadsListW32);
-			loadOwn("D12SharpQuadsHudW32", "D12SharpQuadsHudW32.dxil", out.sharpQuadsHudW32);
-			loadOwn("D12ComposeQuadsLayerW32", "D12ComposeQuadsLayerW32.dxil", out.composeQuadsLayerW32);
+			loadIfThere("D12SharpQuadsW32", "D12SharpQuadsW32.dxil", out.sharpQuadsW32);
+			loadIfThere("D12SharpQuadsHudlessW32", "D12SharpQuadsHudlessW32.dxil", out.sharpQuadsHudlessW32);
+			loadIfThere("D12SharpQuadsListW32", "D12SharpQuadsListW32.dxil", out.sharpQuadsListW32);
+			loadIfThere("D12SharpQuadsHudW32", "D12SharpQuadsHudW32.dxil", out.sharpQuadsHudW32);
+			loadIfThere("D12ComposeQuadsLayerW32", "D12ComposeQuadsLayerW32.dxil", out.composeQuadsLayerW32);
 		}
 		return true;
 	}
@@ -712,6 +713,21 @@ namespace
 		gRt.map1 = std::move(n1);
 		gRt.map0Bytes = need0;
 		gRt.map1Bytes = need1;
+		return true;
+	}
+
+	bool EnsureFlowMapBuffer(ID3D12Device* device, uint32_t flowW, uint32_t flowH) noexcept
+	{
+		const uint64_t need = OpticalD3d12Policy::FlowMapBytes(flowW, flowH);
+		if (gRt.flowMap && gRt.flowMapBytes >= need)
+			return true;
+		ComPtr<ID3D12Resource> made;
+		if (!MakeDefaultUavBuffer(device, need, made))
+			return false;
+		if (gRt.flowMap)
+			gRt.retiredMaps.push_back({ std::move(gRt.flowMap), gRt.execSeq });
+		gRt.flowMap = std::move(made);
+		gRt.flowMapBytes = need;
 		return true;
 	}
 
@@ -1056,7 +1072,7 @@ namespace
 		};
 
 		ComPtr<ID3D12RootSignature> splatRs, warp2Rs, compose2Rs;
-		ComPtr<ID3D12PipelineState> pClear, pInv, pStd, pMapCols, pSharp, pSharpW32, pHudless, pHudlessW32;
+		ComPtr<ID3D12PipelineState> pClear, pInv, pStd, pMapCols, pMapColsNormal, pSharp, pSharpW32, pHudless, pHudlessW32;
 		bool colOk = false;
 		bool sharpOk = false;
 
@@ -1068,6 +1084,8 @@ namespace
 			        createPso("D12SplatInverted", gRt.blobs.splatInverted, pInv) &&
 			        createPso("D12SplatStandard", gRt.blobs.splatStandard, pStd) &&
 			        createPso("D12MotionMapColumns", gRt.blobs.motionMapColumns, pMapCols);
+			if (colOk && !gRt.blobs.motionMapColumnsNormal.empty())
+				createPso("D12MotionMapColumnsNormal", gRt.blobs.motionMapColumnsNormal, pMapColsNormal);
 		}
 		if (colOk && gRt.blobs.sharpValid)
 		{
@@ -1094,6 +1112,7 @@ namespace
 			gRt.psoSplatInverted = std::move(pInv);
 			gRt.psoSplatStandard = std::move(pStd);
 			gRt.psoMotionMapColumns = std::move(pMapCols);
+			gRt.psoMotionMapColumnsNormal = std::move(pMapColsNormal);
 			gRt.colSplatPsosReady.store(true, std::memory_order_release);
 		}
 		else if (gRt.columnSplatEnabled)
@@ -1132,8 +1151,8 @@ namespace
 			return CreateKernelPipeline(device, name, dxil, out);
 		};
 
-		ComPtr<ID3D12RootSignature> warpRs, composeRs;
-		ComPtr<ID3D12PipelineState> p0, p1, p2, p3, p4;
+		ComPtr<ID3D12RootSignature> warpRs, composeRs, flowRs;
+		ComPtr<ID3D12PipelineState> p0, p1, p2, p3, p4, pNormal, pFull, pFlow, p16, p16Hdr;
 		bool ok = createRs("D12MotionMap", gRt.blobs.motionMap, warpRs) &&
 		          createRs("D12ComposeMap", gRt.blobs.composeMap, composeRs) &&
 		          createPso("D12MotionMap", gRt.blobs.motionMap, p0) &&
@@ -1141,6 +1160,20 @@ namespace
 		          createPso("D12WarpMapHdr", gRt.blobs.warpMapHdr, p2) &&
 		          createPso("D12ComposeMap", gRt.blobs.composeMap, p3) &&
 		          createPso("D12ComposeQuads", gRt.blobs.composeQuads, p4);
+		if (ok)
+		{
+			// One that isn't there or can't be made: the warps that need it stay XeFG's
+			const auto createIfThere = [&](const char* name, const std::vector<uint8_t>& dxil, ComPtr<ID3D12PipelineState>& out) {
+				return !dxil.empty() && createPso(name, dxil, out);
+			};
+			createIfThere("D12MotionMapNormal", gRt.blobs.motionMapNormal, pNormal);
+			createIfThere("D12MotionMapFull", gRt.blobs.motionMapFull, pFull);
+			if (!gRt.blobs.flowMap.empty() && createRs("D12FlowMap", gRt.blobs.flowMap, flowRs) && createPso("D12FlowMap", gRt.blobs.flowMap, pFlow))
+			{
+				createIfThere("D12WarpMap16", gRt.blobs.warpMap16, p16);
+				createIfThere("D12WarpMap16Hdr", gRt.blobs.warpMap16Hdr, p16Hdr);
+			}
+		}
 		gInternalPsoCreate = false;
 
 		bool launchColSharpWorker = false;
@@ -1160,6 +1193,12 @@ namespace
 				gRt.psoWarpMapHdr = std::move(p2);
 				gRt.psoComposeMap = std::move(p3);
 				gRt.psoComposeQuads = std::move(p4);
+				gRt.psoMotionMapNormal = std::move(pNormal);
+				gRt.psoMotionMapFull = std::move(pFull);
+				gRt.flowRs = std::move(flowRs);
+				gRt.psoFlowMap = std::move(pFlow);
+				gRt.psoWarpMap16 = std::move(p16);
+				gRt.psoWarpMap16Hdr = std::move(p16Hdr);
 				gRt.psosReady.store(true, std::memory_order_release);
 				launchColSharpWorker = (gRt.columnSplatEnabled || gRt.sharpMotionEnabled);
 			}
@@ -1283,6 +1322,52 @@ namespace
 		gInternalBarrier = false;
 	}
 
+	// The motion map of a kind of warp, from XeFG's splat or from the one by columns. Null: there is none
+	ID3D12PipelineState* MotionMapFor(const OpticalD3d12Policy::WarpKind& kind, bool columns) noexcept
+	{
+		if (kind.fullMotion)
+			return columns ? nullptr : gRt.psoMotionMapFull.Get(); // nothing is looked for there, so nothing to save
+		if (columns)
+			return (kind.normalDepth ? gRt.psoMotionMapColumnsNormal : gRt.psoMotionMapColumns).Get();
+		return (kind.normalDepth ? gRt.psoMotionMapNormal : gRt.psoMotionMap).Get();
+	}
+
+	ID3D12PipelineState* WarpFor(const OpticalD3d12Policy::WarpKind& kind, bool hdr) noexcept
+	{
+		if (kind.model16)
+			return (hdr ? gRt.psoWarpMap16Hdr : gRt.psoWarpMap16).Get();
+		return (hdr ? gRt.psoWarpMapHdr : gRt.psoWarpMap).Get();
+	}
+
+	// Why the splat by columns isn't for the last warp, null if it is. Model 16 has another splat of its own
+	const char* NoColumnsReason() noexcept
+	{
+		if (gRt.lastKind.model16)
+			return "model16";
+		if (gRt.lastKind.fullMotion)
+			return "mv_same_size_as_output";
+		if (gRt.lastKind.normalDepth && gRt.colSplatPsosReady.load(std::memory_order_acquire) && !gRt.psoMotionMapColumnsNormal)
+			return "needs_inverted_depth";
+		return nullptr;
+	}
+
+	bool HasKernelsFor(const OpticalD3d12Policy::WarpKind& kind) noexcept
+	{
+		return MotionMapFor(kind, false) && WarpFor(kind, false) && WarpFor(kind, true) && (!kind.model16 || (gRt.flowRs && gRt.psoFlowMap));
+	}
+
+	// XeFG's own warp runs, and why: for the menu, and once for each in the log
+	void NoteStockWarp(uint32_t program, const char* reason) noexcept
+	{
+		static constexpr const char* passing[] = { "compiling", "measure_suspended", "second_warp", "ring_full" };
+		if (std::any_of(std::begin(passing), std::end(passing), [&](const char* r) { return std::strcmp(r, reason) == 0; }))
+			return;
+		gRt.seenWarpProgram = program;
+		gRt.seenWarpReason = reason;
+		if (gRt.loggedSkipReasons.insert(std::to_string(program) + reason).second)
+			EmitLog("optical_compose_d3d12_warp", R"({"program":)" + std::to_string(program) + R"(,"reason":")" + reason + R"("})");
+	}
+
 	bool NeedsColumnSplatLocked() noexcept
 	{
 		if (gRt.deviceInitialized)
@@ -1384,7 +1469,6 @@ void SetLog(LogFunction log) noexcept
 void Configure(
 	bool iniEnabled,
 	bool isVulkanRoute,
-	bool isXmxPort,
 	const std::filesystem::path& deltaFgDir,
 	const std::filesystem::path& latchDir,
 	bool iniColumnSplat,
@@ -1403,13 +1487,12 @@ void Configure(
 	gRt.iniCleanerUiLayer = iniCleanerUiLayer;
 	gRt.iniComposeWave32 = iniComposeWave32;
 	gRt.isVulkanRoute = isVulkanRoute;
-	gRt.isXmxPort = isXmxPort;
 	gRt.deltaFgDir = deltaFgDir;
 	gRt.latchPath = latchDir / "optical_compose_d3d12_crash_latch.txt";
 	gRt.cleanerUiLatchPath = latchDir / "cleaner_ui_d3d12_crash_latch.txt";
 	gRt.probeActive = xefg_provider_desc::ProbeEnvEnabled();
 #else
-	(void)iniEnabled; (void)isVulkanRoute; (void)isXmxPort; (void)deltaFgDir; (void)latchDir;
+	(void)iniEnabled; (void)isVulkanRoute; (void)deltaFgDir; (void)latchDir;
 	(void)iniColumnSplat; (void)iniSharpMotion; (void)iniCleanerUiRequested; (void)iniCleanerUiLayer; (void)iniComposeWave32;
 #endif
 }
@@ -1421,7 +1504,7 @@ Status GetStatus() noexcept
 	std::lock_guard lock(gRt.mutex);
 	s.enabled = gRt.enabled;
 	s.active = gRt.enabled && gRt.psosReady.load(std::memory_order_acquire) &&
-	           !gRt.sm.IsSessionDisabled() && !gRt.sm.IsNeverMatched();
+	           !gRt.sm.IsSessionDisabled() && !gRt.sm.IsNeverMatched() && gRt.seenWarpReason.empty();
 	s.compiling = gRt.psosCompiling.load(std::memory_order_acquire);
 	s.probeActive = gRt.probeActive;
 	s.measureSuspended = gMeasureSuspended.load(std::memory_order_acquire);
@@ -1430,25 +1513,25 @@ Status GetStatus() noexcept
 	s.abandoned = gRt.sm.AbandonedCount();
 	s.quads = gRt.sm.QuadsCount();
 	s.hdr = gRt.sm.HdrCount();
-	s.reason = (gRt.enabled && gRt.isXmxPort) ? "xmx_port" : gRt.gateReason;
+	s.reason = gRt.gateReason;
 	s.lastReason = gRt.sm.LastReason();
 
-	s.seenOtherWarpProgram = gRt.seenOtherWarpProgram;
-	s.seenOtherWarpReason = gRt.seenOtherWarpReason;
+	s.warpProgram = gRt.seenWarpProgram;
+	s.stockWarpReason = gRt.seenWarpReason;
 
 	// ColumnSplat status (usable is independent of M1 suspend flag per Spec §7.1)
 	const bool colReady = gRt.colSplatPsosReady.load(std::memory_order_acquire);
 	const bool colCompiling = gRt.colSharpCompiling.load(std::memory_order_acquire);
 	const auto learnState = gRt.colTracker.GetLearnState();
+	const char* const noColumns = NoColumnsReason();
+	const bool columnsCan = colReady && !noColumns && !gRt.colTracker.IsSessionDisabled();
 	s.columnSplatEnabled = gRt.columnSplatEnabled;
 	s.columnSplatCompiling = gRt.columnSplatEnabled && colCompiling;
-	s.columnSplatLearning = gRt.columnSplatEnabled && colReady &&
-	                        !gRt.colTracker.IsSessionDisabled() &&
+	s.columnSplatLearning = gRt.columnSplatEnabled && columnsCan &&
 	                        learnState == D3d12ColumnPolicy::LearnState::Learning;
-	s.columnSplatActive = gRt.columnSplatEnabled && s.active && colReady &&
-	                      !gRt.colTracker.IsSessionDisabled() &&
+	s.columnSplatActive = gRt.columnSplatEnabled && s.active && columnsCan &&
 	                      learnState == D3d12ColumnPolicy::LearnState::Learned;
-	s.columnSplatUsable = gRt.columnSplatEnabled && s.active && colReady &&
+	s.columnSplatUsable = gRt.columnSplatEnabled && s.active && columnsCan &&
 	                      gRt.colTracker.IsUsableForMeasure();
 	s.columnSplatMeasureSuspended = gColumnSplatMeasureSuspended.load(std::memory_order_acquire);
 	s.columnSplatColumns = gRt.colTracker.ColumnsCount();
@@ -1460,6 +1543,8 @@ Status GetStatus() noexcept
 		s.columnSplatReason = gRt.colTracker.SessionReason();
 	else if (colCompiling || !colReady)
 		s.columnSplatReason = "compiling";
+	else if (noColumns)
+		s.columnSplatReason = noColumns;
 	else if (learnState == D3d12ColumnPolicy::LearnState::Learning)
 		s.columnSplatReason = "learning";
 	else if (learnState == D3d12ColumnPolicy::LearnState::Disabled)
@@ -1470,10 +1555,9 @@ Status GetStatus() noexcept
 	// SharpMotion status (usable is independent of M1 suspend flag per Spec §7.1)
 	const bool sharpReady = gRt.sharpPsosReady.load(std::memory_order_acquire);
 	s.sharpMotionEnabled = gRt.sharpMotionEnabled;
-	s.sharpMotionActive = gRt.sharpMotionEnabled && s.active && sharpReady &&
-	                      !gRt.colTracker.IsSessionDisabled() &&
+	s.sharpMotionActive = gRt.sharpMotionEnabled && s.active && sharpReady && columnsCan &&
 	                      learnState == D3d12ColumnPolicy::LearnState::Learned;
-	s.sharpMotionUsable = gRt.sharpMotionEnabled && s.active && sharpReady &&
+	s.sharpMotionUsable = gRt.sharpMotionEnabled && s.active && sharpReady && columnsCan &&
 	                      gRt.colTracker.IsUsableForMeasure();
 	s.sharpMotionMeasureSuspended = gSharpMotionMeasureSuspended.load(std::memory_order_acquire);
 	s.sharpMotionColumns = gRt.sharpColumnsCount;
@@ -1484,6 +1568,8 @@ Status GetStatus() noexcept
 		s.sharpMotionReason = gRt.colTracker.SessionReason();
 	else if (colCompiling || !sharpReady)
 		s.sharpMotionReason = "compiling";
+	else if (noColumns)
+		s.sharpMotionReason = noColumns;
 	else if (learnState == D3d12ColumnPolicy::LearnState::Learning)
 		s.sharpMotionReason = "learning";
 	else if (learnState == D3d12ColumnPolicy::LearnState::Disabled)
@@ -1548,7 +1634,7 @@ bool IsEnabledOrProbe() noexcept
 {
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 	std::lock_guard lock(gRt.mutex);
-	return (gRt.enabled || gRt.probeActive) && !gRt.isXmxPort;
+	return gRt.enabled || gRt.probeActive;
 #else
 	return false;
 #endif
@@ -1664,7 +1750,7 @@ bool IsInternalPsoCreation() noexcept
 	return gInternalPsoCreate;
 }
 
-void InitForDevice(ID3D12Device* device, uint32_t vendorId) noexcept
+void InitForDevice(ID3D12Device* device) noexcept
 {
 	if (!device) return;
 	std::lock_guard lock(gRt.mutex);
@@ -1721,8 +1807,6 @@ void InitForDevice(ID3D12Device* device, uint32_t vendorId) noexcept
 	in.envOverride = ReadEnvSwitch(L"XEFG_OPTICAL_COMPOSE_D3D12");
 	in.iniEnabled = gRt.iniEnabled;
 	in.isVulkanRoute = gRt.isVulkanRoute;
-	in.isXmxPort = gRt.isXmxPort;
-	in.vendorId = vendorId;
 	in.shaderModel = highestSm;
 	in.waveLaneMin = waveMin;
 	in.waveLaneMax = waveMax;
@@ -1879,43 +1963,20 @@ void TagProviderComputePso(ID3D12PipelineState* pso, const void* bytecode, SIZE_
 	}
 
 	uint32_t tag = 0u;
-	if (bytecodeBytes == kWarp7430BytecodeSize)
-	{
-		tag = kPsoTagOtherWarp7430;
-	}
-	else if (bytecodeBytes == kWarp7421BytecodeSize)
-	{
-		tag = kPsoTagOtherWarp7421;
-	}
-	else if (bytecodeBytes == kWarpBytecodeSize ||
-	         bytecodeBytes == kComposeBytecodeSize ||
-	         bytecodeBytes == kSplatInvertedBytecodeSize ||
-	         bytecodeBytes == kSplatStandardBytecodeSize ||
-	         (bytecodeBytes >= 35000u && bytecodeBytes <= 55000u))
+	if (OpticalD3d12Policy::IsWarpSize(bytecodeBytes) || bytecodeBytes == kComposeBytecodeSize || bytecodeBytes == kComposePackedBytecodeSize ||
+	    bytecodeBytes == kSplatInvertedBytecodeSize || bytecodeBytes == kSplatStandardBytecodeSize)
 	{
 		const std::string sha = Sha256Hex(static_cast<const uint8_t*>(bytecode), bytecodeBytes);
-		if (bytecodeBytes == kWarpBytecodeSize && sha.rfind("4d0dee8a", 0) == 0)
-			tag = kPsoTagWarp;
+		if (const auto kind = OpticalD3d12Policy::FindWarpKind(bytecodeBytes, sha); kind.program != 0u)
+			tag = kPsoTagWarp | (kind.program << 8);
 		else if (bytecodeBytes == kComposeBytecodeSize && sha.rfind("efc1536e", 0) == 0)
 			tag = kPsoTagCompose;
+		else if (bytecodeBytes == kComposePackedBytecodeSize && sha.rfind("cd506291", 0) == 0)
+			tag = kPsoTagComposePacked;
 		else if (bytecodeBytes == kSplatInvertedBytecodeSize && sha == kSplatInvertedSha256)
 			tag = kPsoTagSplatInverted;
 		else if (bytecodeBytes == kSplatStandardBytecodeSize && sha == kSplatStandardSha256)
 			tag = kPsoTagSplatStandard;
-		else if (sha.rfind("4008095b", 0) == 0)
-			tag = kPsoTagOtherWarp7417;
-		else if (sha.rfind("8c72d23e", 0) == 0)
-			tag = kPsoTagOtherWarp7444;
-		else if (sha.rfind("41fdd0aa", 0) == 0)
-			tag = kPsoTagOtherWarp7420;
-		else if (sha.rfind("e6800a53", 0) == 0)
-			tag = kPsoTagOtherWarp7472;
-		else if (sha.rfind("8cb7e938", 0) == 0)
-			tag = kPsoTagOtherWarp7445;
-		else if (sha.rfind("8bde7db0", 0) == 0)
-			tag = kPsoTagOtherWarp7440;
-		else if (sha.rfind("f5326c8b", 0) == 0)
-			tag = kPsoTagOtherWarp7478;
 	}
 
 	if (tag != 0u)
@@ -1924,8 +1985,7 @@ void TagProviderComputePso(ID3D12PipelineState* pso, const void* bytecode, SIZE_
 
 bool IsTaggedPso(ID3D12PipelineState* pso) noexcept
 {
-	const uint32_t tag = QueryPsoTag(pso);
-	return tag >= kPsoTagWarp && tag <= kPsoTagSplatStandard;
+	return QueryPsoTag(pso) != 0u;
 }
 
 void BeginExecute(
@@ -2255,7 +2315,7 @@ bool OnClearUnorderedAccessViewUint(
 	const bool allZero = values && values[0] == 0u && values[1] == 0u && values[2] == 0u && values[3] == 0u;
 	const bool opticalActive = gRt.enabled && gRt.psosReady.load(std::memory_order_acquire) &&
 	                           !gRt.sm.IsSessionDisabled() && !gRt.sm.IsNeverMatched();
-	const bool programsReady = gRt.colSplatPsosReady.load(std::memory_order_acquire) &&
+	const bool programsReady = gRt.colSplatPsosReady.load(std::memory_order_acquire) && !NoColumnsReason() &&
 	                           gRt.splatRs && gRt.psoSplatClear && gRt.dummyBuf;
 
 	const auto act = gRt.colTracker.OnClearUavUint(
@@ -2331,23 +2391,6 @@ bool OnDispatch(
 	const uint32_t tag = QueryPsoTag(currentPso);
 	ID3D12DescriptorHeap* heap = gRt.boundHeap ? gRt.boundHeap : gRt.fallbackHeap;
 
-	// Build 70 warp mismatch diagnostic (once per context, Spec §7.3)
-	uint32_t otherProg = 0u;
-	const char* otherReason = nullptr;
-	if (LookupOtherWarpInfo(tag, otherProg, otherReason))
-	{
-		if (gRt.loggedOtherWarpContexts.insert(gRt.execContextKey).second)
-		{
-			gRt.seenOtherWarpProgram = otherProg;
-			gRt.seenOtherWarpReason = otherReason;
-			char buf[160]{};
-			std::snprintf(buf, sizeof(buf), R"({"program":%u,"reason":"%s"})", otherProg, otherReason);
-			EmitLog("optical_compose_d3d12_warp", buf);
-		}
-		CheckOtherReaderDispatchLocked(currentPso, heap, hostRootState);
-		return false;
-	}
-
 	if (tag == 0u)
 	{
 		if (gRt.probeArmed) ++gRt.probeBetween;
@@ -2411,7 +2454,7 @@ bool OnDispatch(
 		sIn.suspended = gRt.latchedSuspend || (gRt.latchedColSuspend && !gRt.sharpMotionEnabled);
 		sIn.opticalActive = gRt.enabled && gRt.psosReady.load(std::memory_order_acquire) &&
 		                    !gRt.sm.IsSessionDisabled() && !gRt.sm.IsNeverMatched();
-		sIn.programsReady = gRt.colSplatPsosReady.load(std::memory_order_acquire) &&
+		sIn.programsReady = gRt.colSplatPsosReady.load(std::memory_order_acquire) && !NoColumnsReason() &&
 		                    gRt.splatRs && gRt.psoSplatInverted && gRt.psoSplatStandard &&
 		                    gRt.warp2Rs && gRt.psoMotionMapColumns && gRt.cols && gRt.dummyBuf;
 		sIn.paddedSplatActive = paddedSplatActive;
@@ -2461,8 +2504,9 @@ bool OnDispatch(
 		return true;
 	}
 
-	if (tag == kPsoTagWarp)
+	if (PsoRole(tag) == kPsoTagWarp)
 	{
+		const auto kind = OpticalD3d12Policy::FindWarpKind(PsoProgram(tag));
 		// Extract 51 root constants from param 6
 		const auto& cParam = hostRootState.params[6];
 		if (cParam.kind != xefg_unet_chain::ComputeRootState::Kind::Constants)
@@ -2472,23 +2516,32 @@ bool OnDispatch(
 			return false;
 
 		uint32_t w[51]{};
-		std::memcpy(w, cParam.words.data(), sizeof(w));
+		OpticalD3d12Policy::NormalizeWarpWords(kind, cParam.words.data(), w);
 
 		// Resolve descriptor tables 0..5
 		D3D12_GPU_DESCRIPTOR_HANDLE tbl[6]{};
 		for (UINT i = 0; i < 6; ++i)
 		{
 			if (hostRootState.params[i].kind != xefg_unet_chain::ComputeRootState::Kind::Table)
-				return false;
+			{
+				if (i != 4u || !kind.fullMotion)
+					return false;
+				tbl[i] = tbl[3]; // that warp has no depth, and its motion map doesn't look at any
+				continue;
+			}
 			tbl[i] = hostRootState.params[i].table;
 		}
 
-		OpticalD3d12Policy::D3d12DescriptorInfo dFlow{}, dT8{}, dU0{}, dU[4]{}, dFrameA{}, dFrameB{}, dMotion{}, dDepth{}, dNoise{};
+		// Of model 16 there's t9 in between, the flow moved to the time of the frame
+		const uint32_t u0At = kind.model16 ? 3u : 2u;
+		OpticalD3d12Policy::D3d12DescriptorInfo dFlow{}, dT8{}, dMoved{}, dU0{}, dU[4]{}, dFrameA{}, dFrameB{}, dMotion{}, dDepth{}, dNoise{};
 		xefg_provider_desc::ResolveGpuHandle(gRt.device, heap, tbl[0], 0u, dFlow);
 		xefg_provider_desc::ResolveGpuHandle(gRt.device, heap, tbl[0], 1u, dT8);
-		xefg_provider_desc::ResolveGpuHandle(gRt.device, heap, tbl[0], 2u, dU0);
-		for (uint32_t i = 0; i < 4u; ++i)
-			xefg_provider_desc::ResolveGpuHandle(gRt.device, heap, tbl[0], 3u + i, dU[i]);
+		if (kind.model16)
+			xefg_provider_desc::ResolveGpuHandle(gRt.device, heap, tbl[0], 2u, dMoved);
+		xefg_provider_desc::ResolveGpuHandle(gRt.device, heap, tbl[0], u0At, dU0);
+		for (uint32_t i = 0; i < (kind.packed ? 3u : 4u); ++i)
+			xefg_provider_desc::ResolveGpuHandle(gRt.device, heap, tbl[0], u0At + 1u + i, dU[i]);
 		xefg_provider_desc::ResolveGpuHandle(gRt.device, heap, tbl[1], 0u, dFrameA);
 		xefg_provider_desc::ResolveGpuHandle(gRt.device, heap, tbl[2], 0u, dFrameB);
 		xefg_provider_desc::ResolveGpuHandle(gRt.device, heap, tbl[3], 0u, dMotion);
@@ -2502,13 +2555,21 @@ bool OnDispatch(
 		wIn.frameA = OpticalD3d12Policy::ToOpticalResourceDesc(dFrameA);
 		wIn.frameB = OpticalD3d12Policy::ToOpticalResourceDesc(dFrameB);
 		wIn.u0 = OpticalD3d12Policy::ToOpticalResourceDesc(dU0);
+		wIn.packed = kind.packed;
+		wIn.anySize = true;
+		wIn.flowCopied = kind.model16;
 		for (int i = 0; i < 4; ++i) {
 			wIn.u[i] = OpticalD3d12Policy::ToOpticalResourceDesc(dU[i]);
 			// XeFG's own images even when it did not place them in a heap (committed)
 			wIn.u[i].external = dU[i].resource == dFrameA.resource || dU[i].resource == dFrameB.resource;
 		}
 
-		const bool mapReady = gRt.enabled ? EnsureMapBuffers(gRt.device, w[12], w[13]) : true;
+		// Past the checks below there's room for all that these numbers ask for: they are the size of XeFG's own buffers
+		const bool sane = w[12] <= w[38] && w[13] <= w[39] && w[38] <= 16384u && w[39] <= 16384u && w[36] <= w[38] && w[37] <= w[39];
+		const uint64_t flowBytes = OpticalD3d12Policy::FlowMapPlaneBytes(w[36], w[37]); // the moved one has two words in a cell too
+		const bool flowReady = !kind.model16 || (sane && OpticalD3d12Policy::FlowMapGridAllowed(w[36], w[37]) && dMoved.isBuffer &&
+			dMoved.firstElement == 0u && dMoved.bytes >= flowBytes && (!gRt.enabled || EnsureFlowMapBuffer(gRt.device, w[36], w[37])));
+		const bool mapReady = sane && (gRt.enabled ? EnsureMapBuffers(gRt.device, w[12], w[13]) : true);
 		VulkanPolicy::OpticalMotionMapInputs mIn{};
 		mIn.w = w; mIn.pushWords = 51u;
 		mIn.pipelinesReady = gRt.enabled ? gRt.psosReady.load(std::memory_order_acquire) : true;
@@ -2517,10 +2578,20 @@ bool OnDispatch(
 		mIn.depth = OpticalD3d12Policy::ToOpticalResourceDesc(dDepth);
 		mIn.noise = OpticalD3d12Policy::ToOpticalResourceDesc(dNoise);
 		mIn.proj = OpticalD3d12Policy::ToOpticalResourceDesc(dT8);
+		mIn.fullMotion = kind.fullMotion;
 
-		const bool srcAliased = xefg_provider_desc::HasPlacedOverlap(dFlow.resource) ||
+		// What the composition reads again later. Model 16's flow it takes from the flow map
+		const bool srcAliased = (!kind.model16 && xefg_provider_desc::HasPlacedOverlap(dFlow.resource)) ||
 		                        xefg_provider_desc::HasPlacedOverlap(dNoise.resource) ||
 		                        xefg_provider_desc::HasPlacedOverlap(dT8.resource);
+
+		const auto keepForComposition = [&] {
+			gRt.armedKind = kind;
+			gRt.armedFlow = kind.model16 ? OpticalD3d12Policy::D3d12DescriptorInfo{} : dFlow;
+			gRt.armedFrameA = dFrameA; gRt.armedFrameB = dFrameB;
+			gRt.armedMotion = dMotion; gRt.armedNoise = dNoise;
+			for (int i = 0; i < 4; ++i) gRt.armedWarpU[i] = dU[i];
+		};
 
 		// Probe-only path (Spec §3.5)
 		if (gRt.probeActive && !gRt.enabled)
@@ -2538,18 +2609,32 @@ bool OnDispatch(
 			gRt.probeAliasing = 0;
 			gRt.probeHeapChanged = false;
 			gRt.probeArmed = true;
-			gRt.armedFlow = dFlow; gRt.armedFrameA = dFrameA; gRt.armedFrameB = dFrameB;
-			gRt.armedMotion = dMotion; gRt.armedNoise = dNoise;
-			for (int i = 0; i < 4; ++i) gRt.armedWarpU[i] = dU[i];
+			keepForComposition();
 			return false;
 		}
 
 		if (!gRt.enabled)
 			return false;
 
+		const bool compiling = gRt.psosCompiling.load(std::memory_order_acquire) || !gRt.psosReady.load(std::memory_order_acquire);
+		const char* missing = nullptr;
+		if (!compiling && !HasKernelsFor(kind))
+			missing = "no_kernel";
+		else if (kind.model16 && !flowReady)
+			missing = "flow_buffers";
+		else if (!kind.model16 && dFlow.gpuVa == 0u)
+			missing = "flow_address";
+		if (missing)
+		{
+			if (NeedsColumnSplatLocked())
+				gRt.colTracker.OnOpticalAbandon();
+			NoteStockWarp(kind.program, missing);
+			return false;
+		}
+
 		// DX-C: notify ColumnSplatTracker before W1d OnWarp so preAcquiredSlot is reused.
 		D3d12ColumnPolicy::WarpSplatAction colWarpAct{};
-		if (NeedsColumnSplatLocked())
+		if (NeedsColumnSplatLocked() && !kind.model16)
 		{
 			const D3d12ColumnPolicy::SplatBufferKey t8Key{ dT8.resource, dT8.byteOffset };
 			colWarpAct = gRt.colTracker.OnWarp(t8Key, w[16], w[17]);
@@ -2564,18 +2649,25 @@ bool OnDispatch(
 				EmitLog("column_splat_d3d12",
 					std::string(R"({"state":"off","reason":")") + gRt.colTracker.LearnReason() + R"("})");
 			}
+			if (colWarpAct.useColumnsMotionMap && !compiling && !MotionMapFor(kind, /*columns=*/true))
+			{
+				gRt.colTracker.OnOpticalAbandon(); // XeFG's own splat stays, for its warp and for a motion map from it
+				colWarpAct = {};
+			}
 		}
+		gRt.lastKind = kind;
 
-		const bool compiling = gRt.psosCompiling.load(std::memory_order_acquire) || !gRt.psosReady.load(std::memory_order_acquire);
 		const uint32_t preSlot = colWarpAct.useColumnsMotionMap ? colWarpAct.slot : ~0u;
 		const auto act = gRt.sm.OnWarp(wIn, mIn, gRt.execCompletedFence, compiling, srcAliased, preSlot);
 		if (!act.emitIndirect)
 		{
 			if (NeedsColumnSplatLocked())
 				gRt.colTracker.OnOpticalAbandon();
-			LogSkipOnce(act.skipReason);
+			NoteStockWarp(kind.program, act.skipReason);
 			return false;
 		}
+		gRt.seenWarpProgram = kind.program;
+		gRt.seenWarpReason.clear();
 
 		// Sync all 11 slot triplets (preserves Clear/Splat triplets if preAcquiredSlot was used).
 		const uint64_t slotOffset = uint64_t(act.slot) * kSlotStrideBytes;
@@ -2585,22 +2677,52 @@ bool OnDispatch(
 		uint32_t cbMotion[64]{};
 		uint32_t cbWarp[64]{};
 		OpticalD3d12Policy::PackD3d12MotionMapCbv(w, cbMotion);
-		OpticalD3d12Policy::PackD3d12WarpMapCbv(w, cbWarp);
+		OpticalD3d12Policy::PackD3d12WarpMapCbv(w, cbWarp, kind.model16);
 		std::memcpy(slotBase + kOffCbvWarp, cbMotion, sizeof(cbMotion));
 		std::memcpy(slotBase + kOffCbvWarpMap, cbWarp, sizeof(cbWarp));
 
+		keepForComposition();
 		std::memcpy(gRt.armedWarpWords, w, sizeof(w));
 		for (UINT i = 0; i < 6; ++i) gRt.armedWarpTables[i] = tbl[i];
-		for (int i = 0; i < 4; ++i) gRt.armedWarpU[i] = dU[i];
-		gRt.armedFlow = dFlow; gRt.armedFrameA = dFrameA; gRt.armedFrameB = dFrameB;
-		gRt.armedMotion = dMotion; gRt.armedNoise = dNoise;
 
 		const D3D12_GPU_VIRTUAL_ADDRESS ringGpu = gRt.uploadRing->GetGPUVirtualAddress() + slotOffset;
 		const D3D12_GPU_VIRTUAL_ADDRESS map0Gpu = gRt.map0->GetGPUVirtualAddress();
 		const D3D12_GPU_VIRTUAL_ADDRESS map1Gpu = gRt.map1->GetGPUVirtualAddress();
 
 		const bool useColsMap = colWarpAct.useColumnsMotionMap &&
-		                        gRt.warp2Rs && gRt.psoMotionMapColumns && gRt.cols && gRt.dummyBuf;
+		                        gRt.warp2Rs && MotionMapFor(kind, /*columns=*/true) && gRt.cols && gRt.dummyBuf;
+
+		// Model 16: its flow, for everything from here on. Not taken back when XeFG's own warp runs after all, as nobody else reads it
+		D3D12_GPU_VIRTUAL_ADDRESS warpFlowVa = dFlow.gpuVa; // though the warp of model 18 has it by XeFG's descriptor
+		gRt.armedFlowVa = dFlow.gpuVa;
+		if (kind.model16)
+		{
+			uint32_t cbFlow[64]{};
+			OpticalD3d12Policy::PackD3d12FlowMapCbv(w, cbFlow);
+			std::memcpy(slotBase + kOffCbvFlowMap, cbFlow, sizeof(cbFlow));
+			uint32_t gx = 0, gy = 0;
+			OpticalD3d12Policy::FlowMapGroups(w[36], w[37], gx, gy);
+			cb.setRootSig(list, gRt.flowRs.Get());
+			cb.setRootTable(list, 0u, tbl[0]);
+			cb.setRootCbv(list, 1u, ringGpu + kOffCbvFlowMap);
+			warpFlowVa = gRt.flowMap->GetGPUVirtualAddress(); // exactly, and what the compositions read behind it
+			gRt.armedFlowVa = warpFlowVa + OpticalD3d12Policy::FlowMapPlaneBytes(w[36], w[37]);
+			cb.setRootUav(list, 2u, warpFlowVa);
+			cb.setPso(list, gRt.psoFlowMap.Get());
+			cb.dispatch(list, gx, gy, 1u);
+			EmitResourceTransition(list, cb, gRt.flowMap.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		}
+
+		const auto setWarpRoot = [&] {
+			D3D12_GPU_DESCRIPTOR_HANDLE u0Table = tbl[0];
+			u0Table.ptr += UINT64(u0At) * gRt.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+			cb.setRootSig(list, gRt.warpRs.Get());
+			for (UINT i = 0; i < 6; ++i) cb.setRootTable(list, i, tbl[i]);
+			cb.setRootUav(list, 7, map0Gpu);
+			cb.setRootUav(list, 8, map1Gpu);
+			cb.setRootTable(list, 9, u0Table);
+			cb.setRootSrv(list, 10, warpFlowVa);
+		};
 
 		// DX-F1/F2 (r3 #8 & r4): check quads compatibility & Tier 4 readiness BEFORE recording mask.
 		gRt.armedHudActive = false;
@@ -2616,7 +2738,8 @@ bool OnDispatch(
 		const bool wantCleanerUiProbe = !wantCleanerUiActive && gRt.execRunCleanerUiProbe &&
 		                                !gRt.latchedSuspend && !gRt.latchedCleanerUiSuspend &&
 		                                !gRt.latchedForceDisableCleanerUi;
-		const bool quadsCompatible = !gRt.lastComposeKnown || gRt.lastComposeUseQuads;
+		// The mask of an output of an odd size would end before it
+		const bool quadsCompatible = (!gRt.lastComposeKnown || gRt.lastComposeUseQuads) && (w[38] & 1u) == 0u && (w[39] & 1u) == 0u;
 		const bool tier4PsosOk = gRt.tier4F1PsosReady.load(std::memory_order_acquire) &&
 		                         gRt.hudResetRs && gRt.hudWarpRs && gRt.hudComposeRs &&
 		                         gRt.psoHudResetLists && gRt.psoHudMask && gRt.psoHudTiles &&
@@ -2649,7 +2772,7 @@ bool OnDispatch(
 				hudCurrParity = candParity;
 
 				uint32_t cbHud[64]{};
-				OpticalD3d12Policy::PackD3d12HudWarpCbv(w, pairStamp, hudUseLayer, cbHud);
+				OpticalD3d12Policy::PackD3d12HudWarpCbv(w, pairStamp, hudUseLayer, cbHud, kind.model16);
 				std::memcpy(slotBase + kOffCbvHud, cbHud, sizeof(cbHud));
 
 				const uint32_t tx = (w[38] + 15u) / 16u;
@@ -2716,21 +2839,17 @@ bool OnDispatch(
 			cb.setRootUav(list, 9, gRt.cols->GetGPUVirtualAddress());
 			const D3D12_GPU_VIRTUAL_ADDRESS dummyGpu = gRt.dummyBuf->GetGPUVirtualAddress();
 			for (UINT u = 10u; u <= 20u; ++u) cb.setRootUav(list, u, dummyGpu);
-			cb.setPso(list, gRt.psoMotionMapColumns.Get());
+			cb.setPso(list, MotionMapFor(kind, /*columns=*/true));
 			cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.uploadRing.Get(),
 				slotOffset + kOffArgsBase + OpticalD3d12Policy::SlotTripletByteOffset(OpticalD3d12Policy::SlotTriplet::Map),
 				nullptr, 0u);
 		}
 		else
 		{
-			// Exact W1d 86eb7b4 emission order
 			EmitMapUavBarrier(list, cb);
-			cb.setRootSig(list, gRt.warpRs.Get());
-			for (UINT i = 0; i < 6; ++i) cb.setRootTable(list, i, tbl[i]);
+			setWarpRoot();
 			cb.setRootCbv(list, 6, ringGpu + kOffCbvWarp);
-			cb.setRootUav(list, 7, map0Gpu);
-			cb.setRootUav(list, 8, map1Gpu);
-			cb.setPso(list, gRt.psoMotionMap.Get());
+			cb.setPso(list, MotionMapFor(kind, /*columns=*/false));
 			cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.uploadRing.Get(),
 				slotOffset + kOffArgsBase + OpticalD3d12Policy::SlotTripletByteOffset(OpticalD3d12Policy::SlotTriplet::Map),
 				nullptr, 0u);
@@ -2766,6 +2885,7 @@ bool OnDispatch(
 			cb.setRootUav(list, 20u, hudUseLayer ? gRt.hudLayer[hudCurrParity]->GetGPUVirtualAddress() : dummyGpu);
 			cb.setRootSrv(list, 21u, dummySrvGpu);
 			cb.setRootUav(list, 22u, hudUseLayer ? gRt.hudScenes->GetGPUVirtualAddress() : dummyGpu);
+			cb.setRootSrv(list, 23u, gRt.armedFlowVa);
 
 			if (gRt.armedHudFirstOfPair)
 			{
@@ -2845,22 +2965,15 @@ bool OnDispatch(
 
 		// warpNew keeps stock warpRs
 		EmitMapUavBarrier(list, cb);
-		const bool otherRoot = useColsMap || runHudPasses; // else it's still bound from the map
-		if (otherRoot)
-		{
-			cb.setRootSig(list, gRt.warpRs.Get());
-			for (UINT i = 0; i < 6; ++i) cb.setRootTable(list, i, tbl[i]);
-		}
+		if (useColsMap || runHudPasses) // else it's still bound from the map
+			setWarpRoot();
 		cb.setRootCbv(list, 6, ringGpu + kOffCbvWarpMap);
-		if (otherRoot)
-		{
-			cb.setRootUav(list, 7, map0Gpu);
-			cb.setRootUav(list, 8, map1Gpu);
-		}
-		cb.setPso(list, act.hdr ? gRt.psoWarpMapHdr.Get() : gRt.psoWarpMap.Get());
+		cb.setPso(list, WarpFor(kind, act.hdr));
 		cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.uploadRing.Get(),
 			slotOffset + kOffArgsBase + OpticalD3d12Policy::SlotTripletByteOffset(OpticalD3d12Policy::SlotTriplet::WarpNew),
 			nullptr, 0u);
+		if (kind.model16)
+			EmitResourceTransition(list, cb, gRt.flowMap.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
 		// Restore host root state (all 51 words!) + stock/W1b warp PSO and emit warpOld via ExecuteIndirect
 		ReplayRootState(list, cb, hostRootState);
@@ -2871,7 +2984,7 @@ bool OnDispatch(
 		return true;
 	}
 
-	if (tag == kPsoTagCompose)
+	if (tag == kPsoTagCompose || tag == kPsoTagComposePacked)
 	{
 		// Composition has 8 descriptor tables (0..7) and 18 root constants at param 8
 		const auto& cParam = hostRootState.params[8];
@@ -2891,9 +3004,10 @@ bool OnDispatch(
 			cTbl[i] = hostRootState.params[i].table;
 		}
 
+		const bool packed = tag == kPsoTagComposePacked;
 		OpticalD3d12Policy::D3d12DescriptorInfo dCompT[4]{}, dOutU0{}, dT0{};
 		xefg_provider_desc::ResolveGpuHandle(gRt.device, heap, cTbl[0], 0u, dT0);
-		for (uint32_t i = 0; i < 4u; ++i)
+		for (uint32_t i = 0; i < (packed ? 3u : 4u); ++i)
 			xefg_provider_desc::ResolveGpuHandle(gRt.device, heap, cTbl[0], 1u + i, dCompT[i]);
 		xefg_provider_desc::ResolveGpuHandle(gRt.device, heap, cTbl[2], 0u, dOutU0);
 
@@ -2914,7 +3028,8 @@ bool OnDispatch(
 		cIn.motion = OpticalD3d12Policy::ToOpticalResourceDesc(gRt.armedMotion);
 		cIn.noise = OpticalD3d12Policy::ToOpticalResourceDesc(gRt.armedNoise);
 		cIn.useMap = true;
-		cIn.otherBindingsValid = true;
+		cIn.packed = packed;
+		cIn.otherBindingsValid = packed == gRt.armedKind.packed; // the composition that goes with the warp
 
 		// Probe-only output (Spec §3.5: max 8 lines per context)
 		if (gRt.probeActive && !gRt.enabled)
@@ -2960,11 +3075,14 @@ bool OnDispatch(
 		const uint64_t slotOffset = uint64_t(act.slot) * kSlotStrideBytes;
 		uint8_t* slotBase = gRt.uploadPtr + slotOffset;
 		uint32_t cbComp[64]{};
-		OpticalD3d12Policy::PackD3d12ComposeMapCbv(c, gRt.armedWarpWords, cbComp);
+		const bool model16 = gRt.armedKind.model16;
+		OpticalD3d12Policy::PackD3d12ComposeMapCbv(c, gRt.armedWarpWords, cbComp, model16);
 		std::memcpy(slotBase + kOffCbvCompose, cbComp, sizeof(cbComp));
 
 		gRt.lastComposeKnown = true;
 		gRt.lastComposeUseQuads = act.useQuads;
+		if (model16)
+			EmitResourceTransition(list, cb, gRt.flowMap.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
 		// 2. Bind compose root sig, 13 tables, CBV, root UAVs, PSO (Spec §4.3 & r4)
 		const D3D12_GPU_VIRTUAL_ADDRESS ringGpu = gRt.uploadRing->GetGPUVirtualAddress() + slotOffset;
@@ -3002,7 +3120,7 @@ bool OnDispatch(
 
 			cb.setRootSig(list, gRt.hudComposeRs.Get());
 			for (UINT i = 0; i < 8; ++i) cb.setRootTable(list, i, cTbl[i]);
-			cb.setRootTable(list, 8u, gRt.armedWarpTables[0]);
+			cb.setRootSrv(list, 8u, gRt.armedFlowVa);
 			cb.setRootTable(list, 9u, gRt.armedWarpTables[1]);
 			cb.setRootTable(list, 10u, gRt.armedWarpTables[2]);
 			cb.setRootTable(list, 11u, gRt.armedWarpTables[3]);
@@ -3045,7 +3163,7 @@ bool OnDispatch(
 		{
 			cb.setRootSig(list, gRt.compose2Rs.Get());
 			for (UINT i = 0; i < 8; ++i) cb.setRootTable(list, i, cTbl[i]);
-			cb.setRootTable(list, 8, gRt.armedWarpTables[0]);  // t17 flow
+			cb.setRootSrv(list, 8, gRt.armedFlowVa);           // t17 flow
 			cb.setRootTable(list, 9, gRt.armedWarpTables[1]);  // t20 frame A
 			cb.setRootTable(list, 10, gRt.armedWarpTables[2]); // t21 frame B
 			cb.setRootTable(list, 11, gRt.armedWarpTables[3]); // t29 motion
@@ -3090,7 +3208,7 @@ bool OnDispatch(
 			}
 			cb.setRootSig(list, gRt.composeRs.Get());
 			for (UINT i = 0; i < 8; ++i) cb.setRootTable(list, i, cTbl[i]);
-			cb.setRootTable(list, 8, gRt.armedWarpTables[0]);  // t17 flow
+			cb.setRootSrv(list, 8, gRt.armedFlowVa);           // t17 flow
 			cb.setRootTable(list, 9, gRt.armedWarpTables[1]);  // t20 frame A
 			cb.setRootTable(list, 10, gRt.armedWarpTables[2]); // t21 frame B
 			cb.setRootTable(list, 11, gRt.armedWarpTables[3]); // t29 motion
@@ -3104,6 +3222,9 @@ bool OnDispatch(
 			EmitMapUavBarrier(list, cb);
 			cb.dispatch(list, act.composeArgs.x, act.composeArgs.y, act.composeArgs.z);
 		}
+
+		if (model16)
+			EmitResourceTransition(list, cb, gRt.flowMap.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
 		// 4. ONLY AFTER new composition dispatch: patch slot triplets (map/warpNew/warpOld + Clear/Splat + HUD)
 		gRt.lastOpticalCommitExec = gRt.execSeq;

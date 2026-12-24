@@ -779,6 +779,52 @@ D3D12_OPTICAL_SHADERS: list[dict] = [
         "numthreads": (8, 8, 1),
         "layout": "compose",
     },
+    # For the rest of XeFG's warps: depth that isn't inverted, motion vectors of the output's size, and model 16
+    {
+        "name": "D12MotionMapNormal",
+        "dxil_file": "D12MotionMapNormal.dxil",
+        "source": "DeltaMotionMap.hlsl",
+        "defines": ["NORMAL_DEPTH"],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "warp",
+    },
+    {
+        "name": "D12MotionMapFull",
+        "dxil_file": "D12MotionMapFull.dxil",
+        "source": "DeltaMotionMap.hlsl",
+        "defines": ["FULL_MOTION"],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "warp",
+    },
+    {
+        "name": "D12FlowMap",
+        "dxil_file": "D12FlowMap.dxil",
+        "source": "DeltaFlowMap.hlsl",
+        "defines": [],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "flow",
+    },
+    {
+        "name": "D12WarpMap16",
+        "dxil_file": "D12WarpMap16.dxil",
+        "source": "DeltaWarpMap.hlsl",
+        "defines": ["MODEL16"],
+        "local_size": "8x16x1",
+        "numthreads": (8, 16, 1),
+        "layout": "warp",
+    },
+    {
+        "name": "D12WarpMap16Hdr",
+        "dxil_file": "D12WarpMap16Hdr.dxil",
+        "source": "DeltaWarpMap.hlsl",
+        "defines": ["MODEL16", "HDR"],
+        "local_size": "8x16x1",
+        "numthreads": (8, 16, 1),
+        "layout": "warp",
+    },
 ]
 
 # Expected RTS0 v1.1 layouts for W1d D3D12 OpticalCompose shaders
@@ -788,7 +834,6 @@ EXPECTED_D12_WARP_TABLES: dict[int, list[tuple[int, int, int, int, int, int]]] =
     0: [
         (0, 1, 0, 0, 2, 0xFFFFFFFF),  # t0 DATA_VOLATILE
         (0, 1, 8, 0, 2, 0xFFFFFFFF),  # t8 DATA_VOLATILE
-        (1, 1, 0, 0, 0, 0xFFFFFFFF),  # u0 (NO u1..u4)
     ],
     1: [(0, 1, 2, 0, 0, 0xFFFFFFFF)],
     2: [(0, 1, 3, 0, 0, 0xFFFFFFFF)],
@@ -802,11 +847,26 @@ EXPECTED_D12_WARP_TABLES: dict[int, list[tuple[int, int, int, int, int, int]]] =
         (0, 1, 6, 0, 0, 0xFFFFFFFF),
     ],
 }
-# Root descriptor tuple: (ptype, shader_reg, space, flags)  ptype: 2=CBV, 4=UAV
-EXPECTED_D12_WARP_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
+EXPECTED_D12_WARP1_TABLES: dict[int, list[tuple[int, int, int, int, int, int]]] = {
+    **EXPECTED_D12_WARP_TABLES,
+    9: [(1, 1, 0, 0, 0, 0xFFFFFFFF)],  # u0 (NO u1..u4), of its own: model 16 has t9 before it
+}
+# Root descriptor tuple: (ptype, shader_reg, space, flags)  ptype: 2=CBV, 3=SRV, 4=UAV
+_D12_WARP_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
     6: (2, 6, 0, 2),   # CBV b6 DATA_VOLATILE
     7: (4, 10, 0, 2),  # UAV u10 DATA_VOLATILE
     8: (4, 11, 0, 2),  # UAV u11 DATA_VOLATILE
+}
+EXPECTED_D12_WARP1_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
+    **_D12_WARP_ROOT_DESCS,
+    10: (3, 17, 0, 2),  # SRV t17 DATA_VOLATILE (D12FlowMap's flow)
+}
+EXPECTED_D12_FLOW_TABLES: dict[int, list[tuple[int, int, int, int, int, int]]] = {
+    0: [(0, 1, reg, 0, 2, 0xFFFFFFFF) for reg in (0, 8, 9)],  # t0, t8, t9 DATA_VOLATILE
+}
+EXPECTED_D12_FLOW_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
+    1: (2, 6, 0, 2),   # CBV b6 DATA_VOLATILE
+    2: (4, 12, 0, 2),  # UAV u12 DATA_VOLATILE
 }
 
 EXPECTED_D12_COMPOSE_TABLES: dict[int, list[tuple[int, int, int, int, int, int]]] = {
@@ -818,13 +878,13 @@ EXPECTED_D12_COMPOSE_TABLES: dict[int, list[tuple[int, int, int, int, int, int]]
     5: [(0, 1, 10, 0, 0, 0xFFFFFFFF)],  # t10
     6: [(0, 1, 11, 0, 0, 0xFFFFFFFF)],  # t11
     7: [(0, 1, 12, 0, 0, 0xFFFFFFFF)],  # t12
-    8: [(0, 1, 17, 0, 2, 0xFFFFFFFF)],  # t17 DATA_VOLATILE (warp table 0)
     9: [(0, 1, 20, 0, 0, 0xFFFFFFFF)],  # t20 (warp table 1)
     10: [(0, 1, 21, 0, 0, 0xFFFFFFFF)], # t21 (warp table 2)
     11: [(0, 1, 29, 0, 0, 0xFFFFFFFF)], # t29 (warp table 3)
     12: [(0, 1, 31, 0, 0, 4)],          # t31 offset=4 (warp table 5)
 }
 EXPECTED_D12_COMPOSE_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
+    8: (3, 17, 0, 2),   # SRV t17 DATA_VOLATILE (the flow)
     13: (2, 0, 0, 2),   # CBV b0 DATA_VOLATILE
     14: (4, 10, 0, 2),  # UAV u10 DATA_VOLATILE
     15: (4, 11, 0, 2),  # UAV u11 DATA_VOLATILE
@@ -868,6 +928,15 @@ D3D12_COLUMN_SHARP_SHADERS: list[dict] = [
         "layout": "warp2",
     },
     {
+        "name": "D12MotionMapColumnsNormal",
+        "dxil_file": "D12MotionMapColumnsNormal.dxil",
+        "source": "DeltaMotionMap.hlsl",
+        "defines": ["COLUMNS", "NORMAL_DEPTH"],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "warp2",
+    },
+    {
         "name": "D12SharpQuads",
         "dxil_file": "D12SharpQuads.dxil",
         "source": "DeltaSharpQuads.hlsl",
@@ -900,7 +969,7 @@ EXPECTED_D12_SPLAT_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
 }
 
 EXPECTED_D12_WARP2_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
-    **EXPECTED_D12_WARP_ROOT_DESCS,
+    **_D12_WARP_ROOT_DESCS,
     **{9 + i: (4, 12 + i, 0, 2) for i in range(12)},  # u12..u23 DATA_VOLATILE
 }
 EXPECTED_D12_COMPOSE2_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
@@ -1072,6 +1141,7 @@ EXPECTED_D12_HUD_WARP_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
     **EXPECTED_D12_WARP2_ROOT_DESCS,
     21: (3, 32, 0, 2),  # SRV t32 DATA_VOLATILE (listsRead)
     22: (4, 24, 0, 2),  # UAV u24 DATA_VOLATILE (scenes)
+    23: (3, 17, 0, 2),  # SRV t17 DATA_VOLATILE (the flow)
 }
 EXPECTED_D12_HUD_COMPOSE_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
     **EXPECTED_D12_COMPOSE2_ROOT_DESCS,
@@ -1100,9 +1170,14 @@ def verify_d3d12_optical_rts0(rts: bytes, layout: str) -> None:
     exp_consts: dict[int, tuple[int, int, int, int]] = {}
     exp_samplers = 1
     if layout == "warp":
-        exp_tables = EXPECTED_D12_WARP_TABLES
-        exp_descs = EXPECTED_D12_WARP_ROOT_DESCS
-        exp_count = 9
+        exp_tables = EXPECTED_D12_WARP1_TABLES
+        exp_descs = EXPECTED_D12_WARP1_ROOT_DESCS
+        exp_count = 11
+    elif layout == "flow":
+        exp_tables = EXPECTED_D12_FLOW_TABLES
+        exp_descs = EXPECTED_D12_FLOW_ROOT_DESCS
+        exp_count = 3
+        exp_samplers = 0
     elif layout == "warp2":
         exp_tables = EXPECTED_D12_WARP_TABLES
         exp_descs = EXPECTED_D12_WARP2_ROOT_DESCS
@@ -1129,7 +1204,7 @@ def verify_d3d12_optical_rts0(rts: bytes, layout: str) -> None:
     elif layout == "hud_warp":
         exp_tables = EXPECTED_D12_WARP_TABLES
         exp_descs = EXPECTED_D12_HUD_WARP_ROOT_DESCS
-        exp_count = 23
+        exp_count = 24
     elif layout == "hud_compose":
         exp_tables = EXPECTED_D12_COMPOSE_TABLES
         exp_descs = EXPECTED_D12_HUD_COMPOSE_ROOT_DESCS
@@ -1216,13 +1291,14 @@ def verify_psv0_threads(psv: bytes, expected_threads: tuple[int, int, int]) -> t
 # How the shader reads each buffer must match the views XeFG makes: PSVResourceType 4 = raw SRV, 5 = structured SRV,
 # 7 = raw UAV. A wrong kind compiles and passes on some drivers, and reads garbage or nothing on others.
 D3D12_OPTICAL_BUFFER_KINDS = {
-    "warp": {("t", 0): 4, ("t", 8): 4, ("u", 10): 7, ("u", 11): 7},
+    "warp": {("t", 0): 4, ("t", 8): 4, ("t", 17): 4, ("u", 10): 7, ("u", 11): 7},
+    "flow": {("t", 0): 4, ("t", 9): 4, ("u", 12): 7},
     "warp2": {("t", 0): 4, ("u", 10): 7, ("u", 11): 7, ("u", 12): 7},
     "compose": {("t", 5): 5, ("t", 6): 5, ("t", 7): 5, ("t", 17): 4, ("u", 10): 7, ("u", 11): 7},
     "compose2": {("t", 5): 5, ("t", 6): 5, ("t", 7): 5, ("t", 17): 4, ("u", 10): 7, ("u", 11): 7, ("u", 12): 7},
     "splat": {("u", 12): 7},
     "hud_reset": {("u", 12): 7, ("u", 17): 7},
-    "hud_warp": {("t", 0): 4, ("t", 32): 4, **{("u", r): 7 for r in range(10, 25)}},
+    "hud_warp": {("t", 17): 4, ("t", 32): 4, **{("u", r): 7 for r in range(10, 25)}},
     "hud_compose": {("t", 5): 5, ("t", 6): 5, ("t", 7): 5, ("t", 17): 4, ("t", 32): 4, **{("u", r): 7 for r in range(10, 18)}},
     "net_conv": {("t", 1): 5, ("t", 2): 4, ("u", 0): 7, ("u", 1): 7},
     "net_unet_in": {("t", 1): 5, ("t", 2): 4, ("t", 3): 4, ("t", 4): 3, ("u", 0): 7},
@@ -1232,7 +1308,7 @@ D3D12_OPTICAL_BUFFER_KINDS = {
 # What every shader of a layout reads
 D3D12_OPTICAL_BUFFERS_NEEDED = {
     **{layout: set(D3D12_OPTICAL_BUFFER_KINDS[layout])
-       for layout in ("compose", "compose2", "splat", "hud_reset", *EXPECTED_D12_NET_LAYOUTS)},
+       for layout in ("compose", "compose2", "flow", "splat", "hud_reset", *EXPECTED_D12_NET_LAYOUTS)},
     "hud_compose": {("t", 5), ("t", 6), ("t", 7), ("t", 17), ("t", 32), ("u", 10), ("u", 11)},
 }
 

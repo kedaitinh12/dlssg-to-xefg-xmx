@@ -216,6 +216,8 @@ void OnCreateShaderResourceView(ID3D12Device* /*device*/, ID3D12Resource* resour
 			break;
 		}
 	}
+	if (resource && rec.isBuffer)
+		rec.gpuVa = resource->GetGPUVirtualAddress() + rec.byteOffset;
 
 	std::lock_guard lock(gMutex);
 	gDescriptors[static_cast<uint64_t>(dest.ptr)] = rec;
@@ -409,6 +411,7 @@ bool ResolveGpuHandle(ID3D12Device* device, ID3D12DescriptorHeap* heap,
 	out.firstElement = r.firstElement;
 	out.byteOffset = r.byteOffset;
 	out.bytes = r.bytes;
+	out.gpuVa = r.gpuVa;
 	out.width = r.width;
 	out.height = r.height;
 
@@ -445,6 +448,7 @@ bool ResolveCpuHandle(D3D12_CPU_DESCRIPTOR_HANDLE cpuHandle,
 	out.firstElement = r.firstElement;
 	out.byteOffset = r.byteOffset;
 	out.bytes = r.bytes;
+	out.gpuVa = r.gpuVa;
 	out.width = r.width;
 	out.height = r.height;
 	const auto pit = gPlaced.find(r.resource);

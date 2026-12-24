@@ -10,12 +10,15 @@
 #ifndef DELTA_MOTION_MAP_HLSLI
 #define DELTA_MOTION_MAP_HLSLI
 
+// The tables are XeFG's own descriptors, in its warp's and its composition's order. Its warps of model 16 have one more in the first table,
+// so what comes after t8 there (u0) has a table of its own. t17: the optical flow as XeFG's model 18 has it, 4 halves in a cell. Of model 16
+// it's DeltaFlowMap.hlsl's, which no descriptor of XeFG's is of: both by address
+
 #define DELTA_OPTICAL_WARP_ROOT_SIG \
     "RootFlags(0)," \
     "DescriptorTable(" \
         "SRV(t0, numDescriptors=1, space=0, flags=DATA_VOLATILE)," \
-        "SRV(t8, numDescriptors=1, space=0, flags=DATA_VOLATILE)," \
-        "UAV(u0, numDescriptors=1, space=0, flags=0))," \
+        "SRV(t8, numDescriptors=1, space=0, flags=DATA_VOLATILE))," \
     "DescriptorTable(SRV(t2, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t3, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t4, numDescriptors=1, space=0, flags=0))," \
@@ -29,6 +32,8 @@
     "CBV(b6, space=0, flags=DATA_VOLATILE)," \
     "UAV(u10, space=0, flags=DATA_VOLATILE)," \
     "UAV(u11, space=0, flags=DATA_VOLATILE)," \
+    "DescriptorTable(UAV(u0, numDescriptors=1, space=0, flags=0))," \
+    "SRV(t17, space=0, flags=DATA_VOLATILE)," \
     "StaticSampler(s0," \
         "filter=FILTER_MIN_MAG_MIP_LINEAR," \
         "addressU=TEXTURE_ADDRESS_CLAMP," \
@@ -51,7 +56,7 @@
     "DescriptorTable(SRV(t10, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t11, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t12, numDescriptors=1, space=0, flags=0))," \
-    "DescriptorTable(SRV(t17, numDescriptors=1, space=0, flags=DATA_VOLATILE))," \
+    "SRV(t17, space=0, flags=DATA_VOLATILE)," \
     "DescriptorTable(SRV(t20, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t21, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t29, numDescriptors=1, space=0, flags=0))," \
@@ -82,8 +87,7 @@
     "RootFlags(0)," \
     "DescriptorTable(" \
         "SRV(t0, numDescriptors=1, space=0, flags=DATA_VOLATILE)," \
-        "SRV(t8, numDescriptors=1, space=0, flags=DATA_VOLATILE)," \
-        "UAV(u0, numDescriptors=1, space=0, flags=0))," \
+        "SRV(t8, numDescriptors=1, space=0, flags=DATA_VOLATILE))," \
     "DescriptorTable(SRV(t2, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t3, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t4, numDescriptors=1, space=0, flags=0))," \
@@ -131,7 +135,7 @@
     "DescriptorTable(SRV(t10, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t11, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t12, numDescriptors=1, space=0, flags=0))," \
-    "DescriptorTable(SRV(t17, numDescriptors=1, space=0, flags=DATA_VOLATILE))," \
+    "SRV(t17, space=0, flags=DATA_VOLATILE)," \
     "DescriptorTable(SRV(t20, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t21, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t29, numDescriptors=1, space=0, flags=0))," \

@@ -13,8 +13,7 @@
     "RootFlags(0)," \
     "DescriptorTable(" \
         "SRV(t0, numDescriptors=1, space=0, flags=DATA_VOLATILE)," \
-        "SRV(t8, numDescriptors=1, space=0, flags=DATA_VOLATILE)," \
-        "UAV(u0, numDescriptors=1, space=0, flags=0))," \
+        "SRV(t8, numDescriptors=1, space=0, flags=DATA_VOLATILE))," \
     "DescriptorTable(SRV(t2, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t3, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t4, numDescriptors=1, space=0, flags=0))," \
@@ -42,6 +41,7 @@
     "UAV(u23, space=0, flags=DATA_VOLATILE)," \
     "SRV(t32, space=0, flags=DATA_VOLATILE)," \
     "UAV(u24, space=0, flags=DATA_VOLATILE)," \
+    "SRV(t17, space=0, flags=DATA_VOLATILE)," \
     "StaticSampler(s0," \
         "filter=FILTER_MIN_MAG_MIP_LINEAR," \
         "addressU=TEXTURE_ADDRESS_CLAMP," \
@@ -64,7 +64,7 @@
     "DescriptorTable(SRV(t10, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t11, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t12, numDescriptors=1, space=0, flags=0))," \
-    "DescriptorTable(SRV(t17, numDescriptors=1, space=0, flags=DATA_VOLATILE))," \
+    "SRV(t17, space=0, flags=DATA_VOLATILE)," \
     "DescriptorTable(SRV(t20, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t21, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t29, numDescriptors=1, space=0, flags=0))," \

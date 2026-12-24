@@ -128,7 +128,7 @@ bool OpticalComposeD3d12Available(std::string& reason)
 	const auto st = xefg_optical_d3d12::GetStatus();
 	if (st.active && st.committed > 0)
 		return true;
-	reason = st.reason.empty() ? "unavailable" : st.reason;
+	reason = !st.stockWarpReason.empty() ? st.stockWarpReason : st.reason.empty() ? "unavailable" : st.reason;
 	return false;
 }
 

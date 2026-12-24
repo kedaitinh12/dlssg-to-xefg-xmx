@@ -1332,14 +1332,14 @@ namespace
 					: "Also replaces XeFG's warp in the CUDA and WMMA models, and in 8-bit or standard-depth games. Same image. New, untested: it may not be faster on every GPU. Applies after game restart.");
 			}
 
-			// 3b. Warp colors in composition (DX12, AMD) (W1d)
+			// 3b. Warp colors in composition (DX12) (W1d)
 			{
 				int envOpt12 = 0;
 				const bool envLocked = readEnvOverride(L"XEFG_OPTICAL_COMPOSE_D3D12", envOpt12);
 				bool opt12On = envLocked ? envOpt12 != 0 : Plugin::options.opticalComposeD3d12.load(std::memory_order_relaxed);
 				{
 					ScopedDisable dis(envLocked);
-					if (api->Checkbox("Warp colors in composition (DX12, AMD)", &opt12On))
+					if (api->Checkbox("Warp colors in composition (DX12)", &opt12On))
 					{
 						auto next = ReadPerfOptions();
 						next.opticalComposeD3d12 = opt12On;
@@ -1349,32 +1349,33 @@ namespace
 				}
 				const auto opt12 = xefg_optical_d3d12::GetStatus();
 				std::string o12Label;
-				if (opt12.active && opt12.committed > 0)
+				if (opt12.enabled && !opt12.stockWarpReason.empty())
+					o12Label = "off: " + opt12.stockWarpReason;
+				else if (opt12.active && opt12.committed > 0)
 					o12Label = "on (map, quads)";
-				else if (opt12.enabled && !opt12.seenOtherWarpReason.empty())
-					o12Label = "off: " + opt12.seenOtherWarpReason;
 				else if (opt12.enabled || (opt12On && opt12.reason == "off_in_menu"))
 					o12Label = "waiting";
 				else
 					o12Label = "off: " + (opt12.reason.empty() ? "not_active" : opt12.reason);
 				api->SameLine();
 				api->Text(o12Label.c_str());
-				std::string o12Help = envLocked
-					? "Overridden by XEFG_OPTICAL_COMPOSE_D3D12 environment variable. New, untested. 10-bit (RGB10A2) output only. Most pixels match or differ by 1/1023. Up to 4/1023 was seen on a few high-contrast edges on RDNA 2. Other GPUs have not been measured. Applies after game restart."
-					: "New, untested. 10-bit (RGB10A2) output only. Most pixels match or differ by 1/1023. Up to 4/1023 was seen on a few high-contrast edges on RDNA 2. Other GPUs have not been measured. Applies after game restart.";
-				if (!opt12.seenOtherWarpReason.empty())
-					o12Help += "\nLast warp mismatch: " + opt12.seenOtherWarpReason + ".";
+				std::string o12Help = envLocked ? "Overridden by XEFG_OPTICAL_COMPOSE_D3D12 environment variable. " : "";
+				o12Help += "Moves the colors of the game's two frames in the last pass, instead of storing them for it. For all DX12 models but CUDA's, "
+					"8-bit and 10-bit output, any GPU. New, untested. Most pixels match or differ by 1/1023. Up to 4/1023 was seen on a few "
+					"high-contrast edges on RDNA 2. Other GPUs have not been measured. Applies after game restart.";
+				if (opt12.warpProgram != 0u)
+					o12Help += "\nXeFG's warp: " + std::to_string(opt12.warpProgram) + ".";
 				HelpMarker(o12Help.c_str());
 			}
 
-			// 3c. Faster motion splat (DX12, AMD) (DX-C)
+			// 3c. Faster motion splat (DX12, DP4A models) (DX-C)
 			{
 				int envCol12 = 0;
 				const bool envLocked = readEnvOverride(L"XEFG_COLUMN_SPLAT_D3D12", envCol12);
 				bool col12On = envLocked ? envCol12 != 0 : Plugin::options.columnSplatD3d12.load(std::memory_order_relaxed);
 				{
 					ScopedDisable dis(envLocked);
-					if (api->Checkbox("Faster motion splat (DX12, AMD)", &col12On))
+					if (api->Checkbox("Faster motion splat (DX12, DP4A models)", &col12On))
 					{
 						auto next = ReadPerfOptions();
 						next.columnSplatD3d12 = col12On;
@@ -1625,7 +1626,7 @@ namespace
 					   "- Tier 3 (Hybrid): Combines Tone-Map Matching (fixes HDR/dynamic UI)\n"
 					   "  with Static Mask (protects fixed crosshairs & text) on DX12 & Vulkan.\n"
 					   "- Tier 4: stops the game's HUD from being dragged along with the scene.\n"
-					   "  DX12, AMD, DP4A models, needs \"Warp colors in composition (DX12)\".\n"
+					   "  DX12, needs \"Warp colors in composition (DX12)\".\n"
 					   "  Falls back to Tier 3 when it can't run.\n"
 					   "- Off (Pure XeFG / Max FPS): Disables all extra HUD compute passes\n"
 					   "  for maximum DX12/Vulkan FPS and lowest frametime overhead.");
@@ -1652,7 +1653,7 @@ namespace
 				api->TextDisabled(("[" + badge + "]").c_str());
 			}
 			HelpMarker("Tier 4: stops the game's HUD from being dragged along with the scene. "
-					   "DX12, AMD, DP4A models, needs \"Warp colors in composition (DX12)\". "
+					   "DX12, needs \"Warp colors in composition (DX12)\". "
 					   "Falls back to Tier 3 when it can't run.");
 
 			bool hudAlpha = Plugin::options.hudAlphaComposite;

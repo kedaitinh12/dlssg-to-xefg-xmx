@@ -1594,7 +1594,6 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 	xefg_optical_d3d12::Configure(
 		Plugin::options.opticalComposeD3d12.load(std::memory_order_relaxed),
 		/*isVulkanRoute=*/false,
-		Plugin::options.path.load(std::memory_order_relaxed) == Plugin::Path::XmxPort,
 		MfgKernels::ProgramsDirectory() / L"delta_fg",
 		MfgKernels::ProgramsDirectory(),
 		Plugin::options.columnSplatD3d12.load(std::memory_order_relaxed),
@@ -1607,7 +1606,7 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 	if (!s.mfgPortInstalled)
 	{
 		xefg_cuda::InstallBlobCacheOnly(device, s.fgModule);
-		xefg_optical_d3d12::InitForDevice(device, vendorId);
+		xefg_optical_d3d12::InitForDevice(device);
 		const auto wmProbe = xefg_wave_matrix::Probe(device, vendorId, MfgKernels::ProgramsDirectory());
 		StoreHostWaveMatrixProbe(wmProbe);
 		return;
@@ -1642,7 +1641,7 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 		if (xefg_cuda::InstallBlobCacheOnly(device, s.fgModule))
 			Log::Info("Host D3D12 compute PSO blob cache active (disk-backed)");
 	}
-	xefg_optical_d3d12::InitForDevice(device, vendorId);
+	xefg_optical_d3d12::InitForDevice(device);
 
 	std::string wmmaReason;
 	if (xefg_wmma::Install(device, s.fgModule, MfgKernels::ProgramsDirectory() / L"wmma", wmmaReason,
