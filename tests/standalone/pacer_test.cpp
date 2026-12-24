@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <random>
+#include <utility>
 #include <vector>
 
 using namespace xemfg_standalone;
@@ -67,6 +68,68 @@ Result Run(double fps, double jitter, double gpuMs, double gpuSpreadMs, uint32_t
 	r.unevenPercent = spread(shown);
 	r.naivePercent = spread(naive);
 	r.waitMs = waits / groups;
+	return r;
+}
+
+struct Steady
+{
+	double fps = 0.0;          // that are shown
+	double unevenPercent = 0.0;
+	double latePercent = 0.0;  // of the frames weren't ready when they were due
+	double strayMs = 0.0;      // how far a frame is from where it belongs in the game's time, on average
+	double latencyMs = 0.0;
+	double ownPercent = 0.0;   // are the game's own pictures
+	uint32_t backwards = 0u, most = 0u;
+};
+
+// Frames at a rate of their own. wander: how much the game's rate goes up and down, as a share. vblank: the display takes a frame every step
+Steady RunSteady(double fps, double jitter, double wander, double workMs, double spreadMs, double target, uint32_t most, bool vblank, uint32_t seed)
+{
+	std::mt19937 rng(seed);
+	std::normal_distribution<double> noise(0.0, 1.0);
+	SteadyPacer pacer(kSecond);
+	const double step = kSecond / target, flash = 123'456.0;
+	double at = 1e9, before = 0.0, work = 0.0, last = 0.0, lastContent = 0.0;
+	std::vector<double> shown, content;
+	Steady r{};
+	uint32_t late = 0u, own = 0u;
+	while (at < 1e9 + 40.0 * kSecond)
+	{
+		before = at;
+		at += kSecond / (fps * (1.0 + wander * std::sin(at / kSecond * 0.7))) * (1.0 + std::clamp(noise(rng), -2.5, 2.5) * jitter);
+		const auto plan = pacer.Next(static_cast<int64_t>(at), static_cast<int64_t>(work), step, most, vblank ? static_cast<int64_t>(flash) : 0, false);
+		work = (workMs + std::abs(noise(rng)) * spreadMs) * kSecond / 1000.0;
+		r.most = std::max(r.most, plan.count);
+		for (uint32_t i = 0; i < plan.count; ++i)
+		{
+			const double due = static_cast<double>(plan.frames[i].due), ready = at + work, on = std::max(due, ready);
+			const double shows = before + (at - before) * plan.frames[i].share;
+			if (due <= last || shows <= lastContent) ++r.backwards;
+			last = due;
+			lastContent = shows;
+			if (at < 1e9 + 10.0 * kSecond) continue;
+			late += ready > due;
+			own += plan.frames[i].share == 1.0;
+			shown.push_back(vblank ? flash + std::ceil((on - flash) / step) * step : on);
+			content.push_back(shows);
+		}
+	}
+	const double n = static_cast<double>(shown.size()), mean = (shown.back() - shown.front()) / (n - 1.0);
+	r.fps = kSecond / mean;
+	for (size_t i = 0; i < shown.size(); ++i)
+	{
+		r.latencyMs += (shown[i] - content[i]) * 1000.0 / kSecond / n;
+		if (i) r.unevenPercent += std::fabs(shown[i] - shown[i - 1u] - mean) / mean * 100.0 / n;
+	}
+	for (size_t i = 15; i + 15 < shown.size(); ++i)
+	{
+		double usual = 0.0; // of the frames around it: a slow change isn't seen
+		for (size_t k = i - 15; k <= i + 15; ++k)
+			usual += (shown[k] - content[k]) / 31.0;
+		r.strayMs += std::fabs(shown[i] - content[i] - usual) * 1000.0 / kSecond / n;
+	}
+	r.latePercent = 100.0 * late / n;
+	r.ownPercent = 100.0 * own / n;
 	return r;
 }
 } // namespace
@@ -224,6 +287,141 @@ int main(int argc, char**)
 		CHECK(run(d, 3.0, 25.0, 10.0, 240.0, false) == 2u); // it can't keep up any more
 		CHECK(run(d, 20.0, 25.0, 10.0, 240.0, false) == 2u);
 		CHECK(d.Next(0.0, 0.0, 0.0, 240.0, false) == 2u && d.Next(400.0, 0.0, 0.0, 240.0, false) == 2u);
+	}
+
+	// Frames at a steady rate, whatever the game does
+	{
+		struct Wanted { double fps, jitter, wander, workMs, spreadMs, target; uint32_t most; bool vblank; double shown, own; };
+		const Wanted wanted[] = {
+			{ 60, 0.03, 0.0, 3.0, 0.3, 144, 5, true, 144, 0 }, { 60, 0.03, 0.0, 3.0, 0.3, 144, 5, false, 144, 0 },
+			{ 50, 0.08, 0.1, 4.0, 0.5, 144, 5, true, 144, 0 }, { 90, 0.03, 0.0, 2.0, 0.2, 120, 5, true, 120, 0 },
+			{ 45, 0.12, 0.0, 5.0, 0.8, 60, 5, true, 60, 0 }, { 140, 0.03, 0.0, 1.5, 0.2, 120, 5, true, 120, 0 },
+			// The game's rate goes into it: its own pictures are shown
+			{ 60, 0.02, 0.0, 3.0, 0.3, 120, 5, true, 120, 40 }, { 72, 0.02, 0.0, 3.0, 0.3, 144, 5, false, 144, 40 },
+			{ 120, 0.02, 0.0, 2.0, 0.2, 120, 5, true, 120, 85 }, { 30, 0.03, 0.0, 6.0, 0.5, 120, 5, true, 120, 18 },
+			// More than there may be for a picture: as many as there may be
+			{ 30, 0.03, 0.0, 6.0, 1.0, 240, 5, true, 150, 10 }, { 30, 0.03, 0.0, 6.0, 1.0, 144, 3, false, 90, 20 },
+		};
+		for (const Wanted& w : wanted)
+			for (uint32_t seed = 1; seed <= 5; ++seed)
+			{
+				const Steady r = RunSteady(w.fps, w.jitter, w.wander, w.workMs, w.spreadMs, w.target, w.most, w.vblank && w.shown == w.target, seed);
+				if (print && seed == 1)
+					std::printf("%3.0f fps jitter %4.1f%% wander %3.0f%% to %3.0f, %u at most%s: %5.1f shown, uneven %4.1f%%, late %4.1f%%, off by %.2f ms, latency %4.1f ms, own %2.0f%%\n", w.fps,
+						w.jitter * 100, w.wander * 100, w.target, w.most, w.vblank ? ", v-sync" : "", r.fps, r.unevenPercent, r.latePercent, r.strayMs, r.latencyMs, r.ownPercent);
+				CHECK(std::fabs(r.fps / w.shown - 1.0) < 0.005);
+				CHECK(r.unevenPercent < (w.shown == w.target ? 1.0 : 6.0));
+				CHECK(r.latePercent < 4.0);
+				CHECK(r.backwards == 0u);
+				CHECK(r.most <= w.most);
+				CHECK(r.ownPercent >= w.own);
+				// A frame is as far from where it belongs as the game's pictures are uneven
+				CHECK(r.strayMs < 1000.0 / w.fps * (w.jitter * 1.5 + w.wander * 0.6 + 0.03) + w.spreadMs);
+				CHECK(r.latencyMs < 1000.0 / w.fps * (1.12 + w.jitter * 2.0 + w.wander) + 1000.0 / w.shown * (w.vblank ? 1.0 : 0.3) + w.workMs + w.spreadMs * 3.0 + 1.0);
+			}
+
+		// A cut, a pause and a start: the picture alone, as soon as it is there
+		SteadyPacer pacer(kSecond);
+		auto p = pacer.Next(kSecond, 30'000, 83'333.0, 5, 0, false);
+		CHECK(p.restarted && p.count == 1u && p.frames[0].share == 1.0 && p.frames[0].due >= kSecond + 30'000);
+		p = pacer.Next(kSecond + 166'667, 30'000, 83'333.0, 5, 0, false);
+		CHECK(!p.restarted && p.count >= 1u);
+		p = pacer.Next(kSecond + 333'333, 30'000, 83'333.0, 5, 0, true);
+		CHECK(p.restarted && p.count == 1u);
+		p = pacer.Next(kSecond * 9, 30'000, 83'333.0, 5, 0, false);
+		CHECK(p.restarted && p.count == 1u && p.frames[0].due < kSecond * 9 + 50'000);
+
+		// Held back a little for a whole number of frames, or to the rate itself, but not slowed down
+		CHECK(SteadyInterval(100.0, 60.0) == 100.0);
+		CHECK(SteadyInterval(100.0, 197.0) == 200.0 && SteadyInterval(100.0, 200.0) == 200.0 && SteadyInterval(100.0, 200.05) == 200.0);
+		CHECK(SteadyInterval(100.0, 185.0) == 100.0 && SteadyInterval(100.0, 210.0) == 100.0 && SteadyInterval(100.0, 390.0) == 400.0);
+	}
+
+	// Pictures that are shown twice: found at once, and hardly looked for in a game that has none
+	{
+		RepeatWatch watch;
+		const auto play = [&](int n, int times, int& looks, int& missed) {
+			for (int i = 0; i < n; ++i)
+			{
+				const bool same = i % times != 0;
+				looks += watch.Looks();
+				missed += same && !watch.Looks();
+				watch.Next(same && watch.Looks());
+			}
+		};
+		int looks = 0, missed = 0;
+		play(600, 2, looks, missed);
+		CHECK(missed == 0 && watch.Times() == 2u);
+		looks = missed = 0;
+		play(3000, 1, looks, missed);
+		CHECK(looks < 600 && watch.Times() == 1u);
+		looks = 0;
+		play(1000, 1, looks, missed);
+		CHECK(looks < 130); // one in nine or so
+		looks = missed = 0;
+		play(600, 3, looks, missed);
+		CHECK(missed < 20 && watch.Times() == 3u); // found within a third of a second
+		// 24 pictures in 60: two, three, two ...
+		for (int i = 0; i < 40; ++i)
+		{
+			watch.Next(false);
+			for (int k = 0; k < 1 + i % 2; ++k)
+				watch.Next(true);
+		}
+		CHECK(watch.Times() == 2u);
+		for (int i = 0; i < 6; ++i)
+			watch.Next(true); // it stands still
+		watch.Next(false);
+		watch.Next(false);
+		CHECK(watch.Times() == 1u);
+	}
+
+	// Too much for the graphics card: said after a few seconds of it, once, and taken back when there is room
+	{
+		Overload over;
+		const auto play = [&](double seconds, double ms, double work) {
+			int news = 0;
+			for (double t = 0.0; t < seconds * 1000.0; t += ms) news += over.Next(ms, work);
+			return news;
+		};
+		CHECK(play(20.0, 16.7, 12.0) == 0 && !over.Is());
+		CHECK(play(1.5, 16.7, 25.0) == 0 && play(5.0, 16.7, 12.0) == 0 && !over.Is()); // a heavy scene
+		CHECK(play(10.0, 16.7, 16.5) == 1 && over.Is());
+		CHECK(play(10.0, 16.7, 14.0) == 0 && over.Is()); // hardly better
+		CHECK(play(10.0, 16.7, 9.0) == 0 && !over.Is());
+		CHECK(!over.Next(0.0, 5.0) && !over.Next(400.0, 900.0) && !over.Is());
+	}
+
+	// How many frames fit between two pictures: found out by making them, and given up when they don't fit any more
+	{
+		FrameBudget budget;
+		CHECK(budget.Most() == 2u);
+		// first: what a group costs with one frame, each: what every other one adds. Returns the most and the least that were made
+		const auto play = [&](int n, double ms, double first, double each) {
+			uint32_t most = 0u, least = 9u;
+			for (int i = 0; i < n; ++i)
+			{
+				const uint32_t frames = budget.Most();
+				if (i >= n / 2)
+				{
+					most = (std::max)(most, frames);
+					least = (std::min)(least, frames);
+				}
+				budget.Next(ms, (first + each * (frames - 1u)) * (1.0 + 0.04 * std::sin(i * 1.7)), frames);
+			}
+			return std::pair{ least, most };
+		};
+		CHECK((play(200, 33.3, 6.0, 2.0) == std::pair{ 5u, 5u }));   // 14 ms of 33
+		CHECK((play(200, 33.3, 8.0, 7.0) == std::pair{ 3u, 3u }));   // 22, 29 with one more
+		CHECK((play(200, 16.7, 8.0, 7.0) == std::pair{ 2u, 2u }));   // never less than two, whatever they cost
+		CHECK((play(400, 33.3, 6.0, 2.0) == std::pair{ 5u, 5u }));   // and back again
+		const uint32_t before = budget.Most();
+		budget.Next(0.0, 9.0, 2u);
+		budget.Next(900.0, 9.0, 2u);
+		budget.Next(16.7, 0.0, 2u);
+		budget.Next(16.7, 9.0, 0u);
+		budget.Next(16.7, 9.0, 6u);
+		CHECK(budget.Most() == before);
 	}
 
 	std::printf("pacer_test: %d checks, %d failed\n", gChecks, gFailed);

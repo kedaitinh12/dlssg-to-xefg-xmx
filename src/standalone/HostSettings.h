@@ -20,6 +20,9 @@ enum class Scaler : uint32_t
 struct HostSettings
 {
 	uint32_t multiplier = 2u;   // frames shown per picture of the game, 1: off, 0: as many as fit (AutoMultiplier)
+	uint32_t targetFps = 0u;    // frames shown a second instead, whatever the game manages (SteadyPacer). 0: no, 1: the display's rate
+	bool skipRepeats = true;    // a picture that the game shows more than once counts once (RepeatWatch)
+	bool notices = true;        // a line on the screen when the graphics card can't keep up
 	bool limitToDisplay = true; // keep the game slow enough for the display to show every frame
 	bool upscale = true;        // fill the window when the game draws fewer pixels than it has
 	Scaler scaler = Scaler::Fsr1;
@@ -35,6 +38,8 @@ struct HostSettings
 inline HostSettings Clamped(HostSettings s) noexcept
 {
 	s.multiplier = (std::min)(s.multiplier, kMaxMultiplier);
+	if (s.targetFps > 1u)
+		s.targetFps = std::clamp(s.targetFps, 5u, 1000u);
 	if (s.scaler != Scaler::Mako)
 		s.scaler = Scaler::Fsr1;
 	s.sharpness = std::clamp(s.sharpness, 0, 100);

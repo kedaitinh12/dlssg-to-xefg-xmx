@@ -15,52 +15,40 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 
 namespace xemfg_standalone
 {
 
-struct GroupPlan
-{
-	int64_t first = 0; // when the first frame is due
-	int64_t step = 0;  // from one frame to the next
-	bool restarted = false; // the beat was lost (a pause, a hitch): nothing before this group counts
-};
-
-class Pacer
+// The game's beat: its period and when the next picture is due, by the pictures that came
+class Beat
 {
 public:
-	explicit Pacer(int64_t ticksPerSecond) noexcept : second(ticksPerSecond > 0 ? ticksPerSecond : 1) {}
+	explicit Beat(int64_t ticksPerSecond) noexcept : second(ticksPerSecond > 0 ? ticksPerSecond : 1) {}
 
 	void Reset() noexcept
 	{
 		valid = false;
 		intervals = 0u;
-		lead = 0.0;
 	}
 
-	// The game showed the newer picture of a group at `at`, the group's first frame can be shown from `ready` on
-	GroupPlan Plan(int64_t at, int64_t ready, uint32_t frames) noexcept
+	// The game showed a picture at `at`. False: the beat was lost (the first one, a pause, a hitch, another frame rate), nothing before counts
+	bool Follow(int64_t at) noexcept
 	{
-		frames = frames ? frames : 1u;
-		ready = (std::max)(ready, at);
-		GroupPlan plan{};
 		const double interval = static_cast<double>(at - lastAt);
 		const bool pause = valid && (interval <= 0.0 || interval > static_cast<double>(second) * kPauseSeconds);
 		if (!valid || pause)
 		{
-			// One period to go by is all there is, or none: show it as soon as it's there
+			// One period to go by is all there is, or none
 			const double known = pause || intervals == 0u ? 0.0 : period;
 			valid = true;
 			lastAt = at;
 			intervals = 0u;
 			period = known > 0.0 ? known : static_cast<double>(second) / 60.0;
 			beat = static_cast<double>(at);
-			lead = static_cast<double>(ready - at) + Margin();
-			plan.restarted = true;
-			return Finish(plan, ready, frames, 0.0);
+			return false;
 		}
-
 		const bool changed = Measure(interval);
 		last = interval;
 		lastAt = at;
@@ -71,26 +59,25 @@ public:
 		if (changed || off > period * kLost || off < -period * kLost)
 		{
 			beat = static_cast<double>(at); // another frame rate at once, or a hitch
-			lead = static_cast<double>(ready - at) + Margin();
-			plan.restarted = true;
-			return Finish(plan, ready, frames, 0.0);
+			return false;
 		}
 		beat += off * Gain(off);
 		period += off * kPeriodGain;
-
-		// The lead goes up at once and comes down slowly: a frame that isn't ready in time is worse than one that waits
-		const double needed = static_cast<double>(ready) - beat + Margin();
-		if (needed > lead)
-			lead += (needed - lead) * kLeadUp;
-		else
-			lead += (needed - lead) * kLeadDown;
-
-		// What the beat will give in by next time is shared out over this group's frames instead of falling between two groups
-		const double left = static_cast<double>(at) - beat;
-		return Finish(plan, ready, frames, left * Gain(left));
+		return true;
 	}
 
-	double PeriodTicks() const noexcept { return valid ? period : 0.0; }
+	double At() const noexcept { return beat; }       // when the last picture was due
+	double Period() const noexcept { return period; }
+	double Interval() const noexcept { return last; } // between the last two pictures
+	bool Known() const noexcept { return valid; }
+	int64_t Second() const noexcept { return second; }
+
+	// How much of its distance to a picture the beat gives in
+	double Gain(double off) const noexcept
+	{
+		const double share = off / period;
+		return (std::min)(kBeatGain + kBeatGainFar * share * share, kBeatGainMost);
+	}
 
 private:
 	static constexpr double kPauseSeconds = 0.25;
@@ -101,19 +88,6 @@ private:
 	static constexpr double kPeriodGain = 0.10;
 	static constexpr double kMedianGain = 0.07;
 	static constexpr double kAgree = 0.05;
-	static constexpr double kLeadUp = 0.2;
-	static constexpr double kLeadDown = 0.005;
-	static constexpr double kWaitMost = 0.8; // of a period, or of one and a half of the last interval
-	static constexpr double kStepMost = 1.5; // of the time between the two pictures
-
-	double Margin() const noexcept { return static_cast<double>(second) * 0.0004; } // to copy it and hand it to the display
-
-	// How much of its distance to a picture the beat gives in
-	double Gain(double off) const noexcept
-	{
-		const double share = off / period;
-		return (std::min)(kBeatGain + kBeatGainFar * share * share, kBeatGainMost);
-	}
 
 	// The period is the median of the last intervals, so one long frame doesn't move it, smoothed. Two in a row that agree on another
 	// frame rate are believed: true
@@ -149,9 +123,78 @@ private:
 		return false;
 	}
 
+	int64_t second;
+	bool valid = false;
+	uint32_t intervals = 0u;
+	int64_t lastAt = 0;
+	double period = 0.0, beat = 0.0, last = 0.0;
+	std::array<double, 7> history{};
+};
+
+// How long after the beat what is shown can be ready. It goes up at once and comes down slowly: a frame that isn't ready in time is worse than
+// one that waits
+class Lead
+{
+public:
+	void Set(double needed) noexcept { lead = needed; }
+	void Follow(double needed) noexcept { lead += (needed - lead) * (needed > lead ? kUp : kDown); }
+	double Get() const noexcept { return lead; }
+	// To copy a frame and hand it to the display
+	static double Margin(int64_t ticksPerSecond) noexcept { return static_cast<double>(ticksPerSecond) * 0.0004; }
+
+private:
+	static constexpr double kUp = 0.2, kDown = 0.005;
+	double lead = 0.0;
+};
+
+struct GroupPlan
+{
+	int64_t first = 0; // when the first frame is due
+	int64_t step = 0;  // from one frame to the next
+	bool restarted = false; // the beat was lost (a pause, a hitch): nothing before this group counts
+};
+
+class Pacer
+{
+public:
+	explicit Pacer(int64_t ticksPerSecond) noexcept : beat(ticksPerSecond) {}
+
+	void Reset() noexcept
+	{
+		beat.Reset();
+		lead.Set(0.0);
+	}
+
+	// The game showed the newer picture of a group at `at`, the group's first frame can be shown from `ready` on
+	GroupPlan Plan(int64_t at, int64_t ready, uint32_t frames) noexcept
+	{
+		frames = frames ? frames : 1u;
+		ready = (std::max)(ready, at);
+		GroupPlan plan{};
+		const double margin = Lead::Margin(beat.Second());
+		if (!beat.Follow(at))
+		{
+			lead.Set(static_cast<double>(ready - at) + margin); // show it as soon as it's there
+			plan.restarted = true;
+			return Finish(plan, ready, frames, 0.0);
+		}
+		lead.Follow(static_cast<double>(ready) - beat.At() + margin);
+
+		// What the beat will give in by next time is shared out over this group's frames instead of falling between two groups
+		const double left = static_cast<double>(at) - beat.At();
+		return Finish(plan, ready, frames, left * beat.Gain(left));
+	}
+
+	double PeriodTicks() const noexcept { return beat.Known() ? beat.Period() : 0.0; }
+
+private:
+	static constexpr double kWaitMost = 0.8; // of a period, or of one and a half of the last interval
+	static constexpr double kStepMost = 1.5; // of the time between the two pictures
+
 	GroupPlan Finish(GroupPlan plan, int64_t ready, uint32_t frames, double more) noexcept
 	{
-		double span = period + more, first = beat + lead;
+		const double period = beat.Period(), last = beat.Interval();
+		double span = period + more, first = beat.At() + lead.Get();
 		if (!plan.restarted)
 		{
 			// Whatever the beat says: a group doesn't wait for long, and isn't drawn out over much more time than its pictures are apart
@@ -169,12 +212,131 @@ private:
 		return plan;
 	}
 
-	int64_t second;
-	bool valid = false;
-	uint32_t intervals = 0u;
-	int64_t lastAt = 0, lastFrame = 0;
-	double period = 0.0, beat = 0.0, lead = 0.0, last = 0.0;
-	std::array<double, 7> history{};
+	Beat beat;
+	Lead lead;
+	int64_t lastFrame = 0;
+};
+
+// Frames at a rate of their own instead of a number for each picture: one every `step`, whatever the game manages, each made for the moment
+// that it is shown at. Lossless Scaling's adaptive mode is known for that; this is written from the idea.
+//
+// A picture is due a period after the one before it, so every moment between the two has a frame. That costs up to a step more latency than a
+// fixed number of frames, where the first one is never needed at once. While the game's rate goes into the wanted one a whole number of times,
+// pictures and moments are brought together: then the game's own pictures are shown again, and the step isn't needed
+class SteadyPacer
+{
+public:
+	static constexpr uint32_t kMost = 6u;
+	struct Frame
+	{
+		double share = 1.0; // of the way from the picture before to this one. 1: this one itself
+		int64_t due = 0;
+	};
+	struct Plan
+	{
+		std::array<Frame, kMost> frames{};
+		uint32_t count = 0u; // 0: the game is quicker than the frames are wanted, this picture falls between two of them
+		bool restarted = false;
+	};
+
+	explicit SteadyPacer(int64_t ticksPerSecond) noexcept : beat(ticksPerSecond) {}
+
+	void Reset() noexcept
+	{
+		beat.Reset();
+		shownTo = next = usual = 0.0;
+		together = false;
+	}
+
+	// The game showed a picture at `at`. work: how long the last ones took until their first frame was ready. step: from one frame to the next.
+	// most: frames for one picture. flash: a moment at which the display takes a new frame, 0 when it isn't known or the step isn't the
+	// display's. alone: nothing is to be made between this picture and the one before it
+	Plan Next(int64_t at, int64_t work, double step, uint32_t most, int64_t flash, bool alone) noexcept
+	{
+		most = (std::max)(1u, (std::min)(most, kMost));
+		Plan plan{};
+		const double margin = Lead::Margin(beat.Second()), ready = static_cast<double>(at + work) + margin;
+		if (!beat.Follow(at) || alone || shownTo == 0.0)
+		{
+			lead.Set(static_cast<double>(work) + margin);
+			offset = usual = 0.0;
+			together = false;
+			plan.restarted = true;
+			plan.count = 1u;
+			next = (std::max)(ready, next);
+			plan.frames[0] = { 1.0, static_cast<int64_t>(next) };
+			shownTo = next;
+			next += step;
+			return plan;
+		}
+		const double period = beat.Period();
+		lead.Follow(ready - beat.At());
+		const bool all = step * static_cast<double>(most) < period; // as many as there may be, which goes with the beat
+		if (all)
+		{
+			step = period / static_cast<double>(most);
+			flash = 0;
+		}
+		if (flash != 0) // between two of the display's moments, so that a frame that is a little early or late still falls on the same one
+			next -= Nearest(next - static_cast<double>(flash) - step * 0.5, step) * kGain;
+
+		const double ratio = period / step;
+		usual += (ratio - usual) * (usual > 0.0 ? 0.03 : 1.0);
+		const double whole = std::floor(usual + 0.5);
+		together = whole >= 1.0 && std::fabs(usual - whole) < whole * (together ? 0.015 : 0.007);
+		const double from = shownTo, due = beat.At() + lead.Get() + period;
+		double to = due + offset;
+		if (together)
+		{
+			const double off = Nearest(to - next, step); // of the picture to the nearest moment
+			if (flash == 0)
+			{
+				next += off * (all ? 0.3 : kGain);
+				offset += (-0.9 * step - offset) * kGain;
+			}
+			else
+			{
+				// The moments are the display's, so it is the picture that moves: to one of them within a step before it would be due
+				double wanted = offset - off;
+				if (wanted > 0.1 * step)
+					wanted -= step;
+				else if (wanted < -step)
+					wanted += step;
+				offset += (wanted - offset) * kGain;
+			}
+			if (std::fabs(off) < 0.35 * step)
+				to = next + step * std::floor((to - next) / step + 0.5);
+		}
+		else
+			offset -= offset * 0.1;
+		to = (std::max)(to, from + period * 0.25);
+
+		next = (std::max)(next, from + step * 0.05);
+		for (; next <= to + step * 0.001 && plan.count < most; next += step)
+		{
+			const double share = (next - from) / (to - from);
+			plan.frames[plan.count++] = { share > 1.0 - kOwn ? 1.0 : share, static_cast<int64_t>(next) };
+		}
+		if (next <= to)
+			next += step * (std::floor((to - next) / step) + 1.0);
+		shownTo = to;
+		return plan;
+	}
+
+private:
+	static constexpr double kGain = 0.05;
+	static constexpr double kOwn = 0.04; // of the way: nearer than that the game's own picture is as good
+
+	// How far something is from the nearest of the steps
+	static double Nearest(double off, double step) noexcept { return off - step * std::floor(off / step + 0.5); }
+
+	Beat beat;
+	Lead lead;
+	double shownTo = 0.0; // when the last picture is, or would be, on the display
+	double next = 0.0;    // when the next frame is due
+	double offset = 0.0;  // of the pictures, while they are together with the moments: down to a step sooner
+	double usual = 0.0;   // frames for a picture, slowly
+	bool together = false;
 };
 
 // A picture that comes long after the one before it: whatever moved is too far off for frames between the two, and they'd only make a late
@@ -268,6 +430,132 @@ private:
 
 	uint32_t now = kLeast, next = kLeast;
 	double interval = 0.0, own = 0.0, cost = 0.0, waited = 0.0, sinceUp = kQuickMs, patience = 1.0;
+};
+
+// The game's shortest frame, in ticks, while frames are wanted `step` apart: no more pictures than frames, and a picture that is nearly a whole
+// number of steps long is made one, so that the game's own pictures are shown. own: what the game needs for a picture when nothing holds it
+inline double SteadyInterval(double step, double own) noexcept
+{
+	const double whole = std::ceil(own / step - 0.0005);
+	return whole > 1.0 && whole * step <= own * 1.04 ? whole * step : step;
+}
+
+// Which pictures are compared with the one before. A game that is held to 30 pictures a second often shows each of them twice, and frames
+// between two that are the same stand still, then the next ones jump. Looking at every picture costs a wait for the graphics card, so it is only
+// done all the time while there are such pictures: 16 in a row without one, and it looks for a few now and then. The rule is Magpie's dynamic
+// detection (src/Magpie.Core/FrameSourceBase.cpp, GPL-3.0)
+class RepeatWatch
+{
+public:
+	bool Looks() const noexcept { return looking; } // whether the next picture is to be compared with this one
+
+	// After every picture. same: it was compared, and is the one before
+	void Next(bool same) noexcept
+	{
+		if (same)
+		{
+			looking = true;
+			left = kLooks;
+			skips = 1u;
+			++times;
+			return;
+		}
+		each[pictures++ % each.size()] = times;
+		times = 1u;
+		if (--left != 0u)
+			return;
+		looking = !looking;
+		if (looking)
+			left = (78u - 4u * skips) / 7u; // 10 at first, 2 in the end
+		else
+		{
+			left = skips;
+			skips = (std::min)(skips + 1u, kSkips);
+		}
+	}
+
+	// How often the game shows a picture, at least. A scene that stands still for a while isn't such a game
+	uint32_t Times() const noexcept
+	{
+		return *std::min_element(each.begin(), each.end());
+	}
+
+	void Reset() noexcept { *this = {}; }
+
+private:
+	static constexpr uint32_t kLooks = 16u, kSkips = 16u;
+	bool looking = true;
+	uint32_t left = kLooks, skips = 1u, times = 1u, pictures = 0u;
+	std::array<uint32_t, 4> each{ 1u, 1u, 1u, 1u };
+};
+
+// Whether the graphics card has room for the frames beside the game. One slow scene isn't worth a word
+class Overload
+{
+public:
+	// intervalMs: between two pictures. workMs: how long the graphics card was at the frames between them. True: it is too much from now on
+	bool Next(double intervalMs, double workMs) noexcept
+	{
+		if (!(intervalMs > 0.0) || intervalMs > 250.0)
+			return false;
+		share += (workMs / intervalMs - share) * (std::min)(intervalMs / 500.0, 1.0);
+		const bool other = over ? share < kRoom : share > kFull;
+		waited = other ? waited + intervalMs : 0.0;
+		if (waited < kWaitMs)
+			return false;
+		waited = 0.0;
+		over = !over;
+		return over;
+	}
+	bool Is() const noexcept { return over; }
+	double Share() const noexcept { return share; } // of the time between two pictures
+	void Reset() noexcept { *this = {}; }
+
+private:
+	static constexpr double kFull = 0.9, kRoom = 0.75, kWaitMs = 3000.0;
+	double share = 0.0, waited = 0.0;
+	bool over = false;
+};
+
+// How many frames may be made between two pictures, by what the last groups cost. The first frame of a group costs more than the others: groups of
+// different numbers show how much, and until there are some every frame is taken to cost the same
+class FrameBudget
+{
+public:
+	static constexpr uint32_t kLeast = 2u, kMost = 5u;
+
+	void Next(double intervalMs, double workMs, uint32_t frames) noexcept
+	{
+		if (!(intervalMs > 0.0) || intervalMs > 250.0 || !(workMs > 0.0) || frames == 0u || frames > kMost)
+			return;
+		interval += (intervalMs - interval) * (interval > 0.0 ? 0.1 : 1.0);
+		double& c = cost[frames];
+		c += (workMs - c) * (c > 0.0 ? (workMs > c ? 0.3 : 0.1) : 1.0); // too many are worse than too few
+		last = frames;
+	}
+	uint32_t Most() const noexcept
+	{
+		if (last == 0u)
+			return kLeast;
+		uint32_t low = last, high = last;
+		for (uint32_t i = 1u; i <= kMost; ++i)
+			if (cost[i] > 0.0)
+			{
+				low = (std::min)(low, i);
+				high = (std::max)(high, i);
+			}
+		const double even = cost[last] / static_cast<double>(last);
+		const double each = high > low ? (std::max)((cost[high] - cost[low]) / static_cast<double>(high - low), even * 0.2) : even;
+		const double more = std::floor((interval * kRoom - cost[last]) / each);
+		return static_cast<uint32_t>(std::clamp(static_cast<double>(last) + more, static_cast<double>(kLeast), static_cast<double>(kMost)));
+	}
+	void Reset() noexcept { *this = {}; }
+
+private:
+	static constexpr double kRoom = 0.85; // of the time between two pictures
+	std::array<double, kMost + 1u> cost{};
+	double interval = 0.0;
+	uint32_t last = 0u;
 };
 
 // The game's side: keeps its frames at least `minimum` apart, so that the frames made from them fit the display. Returns when the frame
