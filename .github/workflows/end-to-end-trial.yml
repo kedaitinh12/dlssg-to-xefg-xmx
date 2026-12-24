@@ -90,11 +90,11 @@ jobs:
           }
           New-Item -ItemType Directory -Force e2e\standalone | Out-Null
           Copy-Item (Get-ChildItem package -Recurse -Filter XeMFG-Host.exe | Select-Object -First 1).FullName e2e\standalone
-          foreach ($r in @("off, 4x", @("-size", "256x180", "-frames", "3", "-set", "HostPacingMode=1")), @("on, 4x", @("-size", "256x180", "-frames", "3", "-set", "HostPacingMode=1", "-set", "HostFrameWarp=1", "-debug")), @("on, 3x, hudless", @("-size", "258x182", "-frames", "2", "-hudless", "-set", "HostPacingMode=1", "-set", "HostFrameWarp=1")), @("on, 3x, the mod's pacing", @("-size", "256x180", "-frames", "2", "-set", "HostFrameWarp=1"))) {
+          foreach ($r in @("alone, 2x", @("-parts", "-set", "HudTierMode=5")), @("alone, 4x", @("-parts", "-set", "HudTierMode=5", "-frames", "3")), @("DP4A, 2x", @("-parts", "-set", "HudTierMode=5", "-set", "NetworkPath=2")), @("edge fix 1", @("-parts", "-set", "HudTierMode=5", "-set", "MvEdgeFixMode=1")), @("off, look", @("-look", "-size", "320x180"))) {
             Write-Host "=== Frame Warp $($r[0])"
             Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
             $clock = [Diagnostics.Stopwatch]::StartNew()
-            $arguments = @("-look") + $r[1]
+            $arguments = $r[1]
             & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll @arguments
             if ($LASTEXITCODE -ne 0) { $failed += $r[0] }
             Write-Host ("exit code 0x{0:x8}, {1} s" -f $LASTEXITCODE, [int]$clock.Elapsed.TotalSeconds)

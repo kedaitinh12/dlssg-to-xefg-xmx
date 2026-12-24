@@ -657,6 +657,7 @@ int main(int argc, char** argv)
 	constexpr uint32_t kBefore = 10u, kPairs = 8u;
 	std::vector<uint32_t> all;
 	double away[3]{}, count[3]{}; // everywhere, near the interface, around the disc
+	double edge[4][4][2]{};       // [left, right, top, bottom][how far from it: 0, 4, 8, 16 to 32 pixels][the sum, the count]
 	double part[4][2][5]{};       // [a part of the interface][in it, beside it][the count, from the real picture, from the others below]
 	// How far the frame is from the scene's other moments, by some of its pixels: the nearest one says which moment it shows
 	constexpr int kMoments = 25;
@@ -702,6 +703,12 @@ int main(int argc, char** argv)
 					if (nearUi) { away[1] += d; count[1] += 1.0; }
 					if (around && !nearUi) { away[2] += d; count[2] += 1.0; }
 					if (!parts) continue;
+					if (!nearUi && !around)
+					{
+						const int to[4] = { x, scene.W - 1 - x, y, scene.H - 1 - y };
+						for (int e = 0; e < 4; ++e)
+							if (to[e] < 32) { double* v = edge[e][to[e] < 4 ? 0 : to[e] < 8 ? 1 : to[e] < 16 ? 2 : 3]; v[0] += d; v[1] += 1.0; }
+					}
 					int of = scene.Part(x, y);
 					const bool beside = of == 0;
 					for (int o = 1; o <= 16 && of == 0; ++o)
@@ -727,6 +734,12 @@ int main(int argc, char** argv)
 	bool ok = failures == 0u;
 	std::printf("from the real picture: %.2f of 1023 everywhere, %.2f near the interface, %.2f around the disc (%u game frames to settle)\n", away[0], away[1], away[2], shown);
 
+	for (int e = 0; parts && e < 4; ++e)
+	{
+		static const char* const names[] = { "left", "right", "top", "bottom" };
+		std::printf("  at the %s edge, 0, 4, 8 and 16 to 32 pixels from it: %.1f %.1f %.1f %.1f\n", names[e], edge[e][0][0] / edge[e][0][1], edge[e][1][0] / edge[e][1][1],
+			edge[e][2][0] / edge[e][2][1], edge[e][3][0] / edge[e][3][1]);
+	}
 	if (parts)
 		for (int of = 1; of < 4; ++of)
 			for (int beside = 0; beside < 2; ++beside)
