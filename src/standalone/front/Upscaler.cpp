@@ -10,12 +10,12 @@
 namespace xemfg_standalone
 {
 
-void Upscaler::Open(ID3D12Device* d, std::wstring dlls, Sr wanted) noexcept
+void Upscaler::Open(ID3D12Device* d, std::wstring dlls, Sr wanted, uint32_t dlssPreset) noexcept
 {
 	Close();
 	device = d;
 	folder = std::move(dlls);
-	Select(wanted);
+	Select(wanted, dlssPreset);
 }
 
 void Upscaler::Close() noexcept
@@ -49,7 +49,8 @@ uint32_t Upscaler::Run(const OptiUpscale& u, std::string& why)
 		why = "it is off";
 		return OptiUpscaleResult_Failed;
 	}
-	if (backend && (made != wanted || !backend->Fits(u)))
+	const uint32_t dlssPreset = wanted == Sr::Dlss ? preset.load(std::memory_order_relaxed) : 0u;
+	if (backend && (made != wanted || madePreset != dlssPreset || !backend->Fits(u)))
 		Retire();
 	if (!backend)
 	{
@@ -58,12 +59,15 @@ uint32_t Upscaler::Run(const OptiUpscale& u, std::string& why)
 			backend = MakeXess(device, u, folder, reason);
 		else if (wanted == Sr::Fsr)
 			backend = MakeFsr(device, u, folder, reason);
+		else if (wanted == Sr::Dlss)
+			backend = MakeDlss(device, u, folder, dlssPreset, reason);
 		if (reason != instead && !reason.empty())
-			FrontLog("super resolution: %s: %s. DittoSR does it instead", wanted == Sr::Xess ? "XeSS" : "FSR", reason.c_str());
+			FrontLog("super resolution: %s: %s. DittoSR does it instead", NameOf(wanted), reason.c_str());
 		instead = reason;
 		if (!backend)
 			backend = MakeDittoSr(device, u, reason);
 		made = wanted;
+		madePreset = dlssPreset;
 		if (!backend)
 		{
 			why = reason;
@@ -80,6 +84,7 @@ uint32_t Upscaler::Upscale(void* context, const OptiUpscale* upscale, OptiUpscal
 	auto& self = *static_cast<Upscaler*>(context);
 	std::string why;
 	uint32_t result = OptiUpscaleResult_Failed;
+	running = true;
 	try
 	{
 		if (upscale && upscale->size >= sizeof(OptiUpscale))
@@ -89,6 +94,7 @@ uint32_t Upscaler::Upscale(void* context, const OptiUpscale* upscale, OptiUpscal
 	{
 		why = "out of memory";
 	}
+	running = false;
 	if (info && info->size >= sizeof(OptiUpscaleInfo))
 	{
 		std::snprintf(info->upscaler, sizeof(info->upscaler), "%s", self.backend ? self.backend->Name() : "");
@@ -97,6 +103,11 @@ uint32_t Upscaler::Upscale(void* context, const OptiUpscale* upscale, OptiUpscal
 	return result;
 }
 
-void Upscaler::Release(void* context) { static_cast<Upscaler*>(context)->Close(); }
+void Upscaler::Release(void* context)
+{
+	running = true;
+	static_cast<Upscaler*>(context)->Close();
+	running = false;
+}
 
 } // namespace xemfg_standalone

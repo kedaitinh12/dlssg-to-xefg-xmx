@@ -14,6 +14,21 @@ inline constexpr uint32_t kMaxMultiplier = 6u;
 // DlssMode in the ini's section [SceneFeed], where the scene feed looks for it
 inline constexpr const wchar_t* kSuperModes[] = { L"dlaa", L"quality", L"balanced", L"performance", L"ultra_performance" };
 
+// DlssPreset: which of DLSS's networks, as NVIDIA counts them
+struct DlssPreset
+{
+	uint32_t number;
+	const char* name;
+};
+inline constexpr DlssPreset kDlssPresets[] = { { 0u, "NVIDIA's choice" }, { 5u, "E" }, { 10u, "J" }, { 11u, "K" }, { 12u, "L" }, { 13u, "M" } };
+inline uint32_t ClampedPreset(uint32_t number) noexcept
+{
+	for (const DlssPreset& p : kDlssPresets)
+		if (p.number == number)
+			return number;
+	return 0u;
+}
+
 enum class Scaler : uint32_t
 {
 	Fsr1 = 0,
@@ -35,7 +50,8 @@ struct HostSettings
 	int sharpness = 30;         // 0 to 100, after upscaling
 	bool vsync = false;
 	bool sceneData = false;     // the game's own depth and motion vectors. The front reads it when the game starts
-	uint32_t superResolution = 0u; // 0: off, 1: DittoSR, 2: XeSS, 3: FSR (front/Upscaler.h). The front reads this and the next one
+	uint32_t superResolution = 0u; // 0: off, 1: DittoSR, 2: XeSS, 3: FSR, 4: DLSS (front/Upscaler.h). The front reads this and the next two
+	uint32_t dlssPreset = 0u;      // kDlssPresets
 	uint32_t superMode = 1u;       // kSuperModes: how much smaller the game draws
 	bool warp = false;          // frames are turned to where the mouse points by the time they are shown
 	int warpStrength = 100;     // of the way there, 10 to 100
@@ -52,7 +68,8 @@ inline HostSettings Clamped(HostSettings s) noexcept
 	if (s.scaler != Scaler::Mako)
 		s.scaler = Scaler::Fsr1;
 	s.sharpness = std::clamp(s.sharpness, 0, 100);
-	s.superResolution = (std::min)(s.superResolution, 3u);
+	s.superResolution = (std::min)(s.superResolution, 4u);
+	s.dlssPreset = ClampedPreset(s.dlssPreset);
 	s.superMode = (std::min)(s.superMode, 4u);
 	s.warpStrength = std::clamp(s.warpStrength, 10, 100);
 	if (s.toggleKey > 0xFEu)

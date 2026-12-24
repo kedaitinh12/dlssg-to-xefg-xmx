@@ -5,8 +5,6 @@
 
 #include "Upscaler.h"
 
-#include "../Dx12.h"
-
 #include <cstddef>
 #include <cstdio>
 #include <initializer_list>
@@ -136,21 +134,14 @@ public:
 	uint32_t Record(const OptiUpscale& u, std::string& why) override
 	{
 		auto* const list = static_cast<ID3D12GraphicsCommandList*>(u.commandList);
-		D3D12_RESOURCE_BARRIER b[5]{};
-		UINT count = 0u;
-		const auto borrow = [&](const OptiFgTexture& t, D3D12_RESOURCE_STATES state) {
-			const auto now = static_cast<D3D12_RESOURCE_STATES>(t.state);
-			if (t.resource && (now & state) != state)
-				b[count++] = Transition(static_cast<ID3D12Resource*>(t.resource), now, state);
-			return static_cast<ID3D12Resource*>(t.resource);
-		};
+		Borrowed borrowed;
 		constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 		ExecuteParams p{};
-		p.color = borrow(u.color, kRead);
-		p.depth = borrow(u.depth, kRead);
-		p.motion = borrow(u.motion, kRead);
-		p.exposure = (made.flags & ExposureTexture) != 0u ? borrow(u.exposure, kRead) : nullptr;
-		p.output = borrow(u.output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		p.color = borrowed.Take(u.color, kRead);
+		p.depth = borrowed.Take(u.depth, kRead);
+		p.motion = borrowed.Take(u.motion, kRead);
+		p.exposure = (made.flags & ExposureTexture) != 0u ? borrowed.Take(u.exposure, kRead) : nullptr;
+		p.output = borrowed.Take(u.output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		p.jitterX = u.jitterX;
 		p.jitterY = u.jitterY;
 		p.exposureScale = 1.0f;
@@ -158,13 +149,9 @@ public:
 		p.width = u.renderWidth;
 		p.height = u.renderHeight;
 		api.motionScale(context, u.motionScaleX, u.motionScaleY);
-		if (count != 0u)
-			list->ResourceBarrier(count, b);
+		borrowed.Begin(list);
 		const int32_t r = api.execute(context, list, &p);
-		for (UINT i = 0u; i < count; ++i)
-			std::swap(b[i].Transition.StateBefore, b[i].Transition.StateAfter);
-		if (count != 0u)
-			list->ResourceBarrier(count, b);
+		borrowed.End(list);
 		return r >= 0 ? OptiUpscaleResult_Evaluated : (Failed("xessD3D12Execute", r, why), OptiUpscaleResult_Failed);
 	}
 

@@ -276,12 +276,13 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		"upscaler. 64-bit Direct3D 11 and 12.\n\n"
 		"Takes effect when the game starts the next time. It hooks the game's drawing: turn it off if the game crashes or draws something wrong.");
 	int super = static_cast<int>(s.superResolution);
-	if (ImGui::Combo("Super resolution", &super, "Off\0DittoSR\0XeSS\0FSR\0"))
+	if (ImGui::Combo("Super resolution", &super, "Off\0DittoSR\0XeSS\0FSR\0DLSS\0"))
 		s.superResolution = static_cast<uint32_t>(super);
 	Tip("For games that have none: the game draws fewer pixels, or as many with the smoother edges, and this makes the whole picture out of them and of\n"
 		"the ones before. It needs the game's own depth and motion vectors, and is there once they are found. Unity, Unreal, FromSoftware's and some\n"
 		"other engines take another size by themselves; in the others it only smooths the edges.\n\n"
-		"DittoSR is part of this. XeSS and FSR need their dlls in the folder XeMFG-SR beside the standalone (see docs/STANDALONE.md).\n\n"
+		"DittoSR is part of this. XeSS, FSR and DLSS need their dlls in the folder XeMFG-SR beside the standalone (see docs/STANDALONE.md). DLSS is\n"
+		"for RTX graphics cards, others need a replacement of NVIDIA's NGX there, too.\n\n"
 		"A change counts when this menu is closed. If neither this nor the depth and motion above was on when the game started, it takes the next\n"
 		"start.");
 	if (s.superResolution != 0u)
@@ -290,6 +291,18 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		if (ImGui::Combo("The game draws", &superMode, "All pixels (anti-aliasing)\0Two thirds each way (quality)\0A little over half each way (balanced)\0Half each way (performance)\0"
 			"A third each way (ultra performance)\0"))
 			s.superMode = static_cast<uint32_t>(superMode);
+	}
+	if (s.superResolution == 4u)
+	{
+		int preset = 0;
+		for (int i = 0; i < static_cast<int>(std::size(kDlssPresets)); ++i)
+			if (kDlssPresets[i].number == s.dlssPreset)
+				preset = i;
+		const auto name = [](void*, int i) { return kDlssPresets[i].name; };
+		if (ImGui::Combo("DLSS preset", &preset, name, nullptr, static_cast<int>(std::size(kDlssPresets))))
+			s.dlssPreset = kDlssPresets[preset].number;
+		Tip("Which of the networks in nvngx_dlss.dll. E is the older and quicker one. J, K, L and M are transformers: steadier and sharper, and slower.\n"
+			"L and M came with DLSS 4.5 and are quick on the RTX 40 and 50 only. A dll that doesn't have one takes its own choice.");
 	}
 	ImGui::EndDisabled();
 	if (canHaveScene && block.sceneText[0] != 0)

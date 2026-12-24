@@ -75,7 +75,7 @@ itself off.
   The menu says what it found. It is off because it hooks the game's drawing: if a game doesn't get to its first picture with it, the next
   start goes without it.
 - `SuperResolution` (in the menu under the depth and motion) makes a larger or smoother picture out of the game's and the ones before, for games
-  that have no upscaler of their own: 1 is DittoSR, which is part of this, 2 is XeSS, 3 is FSR. It works with the game's own depth and motion
+  that have no upscaler of their own: 1 is DittoSR, which is part of this, 2 is XeSS, 3 is FSR, 4 is DLSS. It works with the game's own depth and motion
   vectors, so it is there once `SceneData` has found them, and turns that on. **The game draws** (`DlssMode` in the ini's section
   `[SceneFeed]`) is how many pixels are left to the game: Unity, Unreal, FromSoftware's and some other engines are asked for the smaller size
   by themselves; with the others it only smooths the edges. The menu's line says what runs and from which size to which. It stays out of games that
@@ -83,6 +83,10 @@ itself off.
   - XeSS: `libxess.dll` from Intel's XeSS SDK in a folder `XeMFG-SR` beside the standalone.
   - FSR: `amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` from AMD's FidelityFX SDK 2, or `amd_fidelityfx_dx12.dll` of
     SDK 1, in the same folder.
+  - DLSS on an RTX graphics card: `nvngx_dlss.dll` in the same folder, from NVIDIA's DLSS SDK or from a game. NVIDIA's driver has the rest.
+    `DlssPreset` (in the menu: **DLSS preset**) picks the network.
+  - DLSS on a Radeon: a replacement of NVIDIA's NGX, such as [d4r](https://github.com/countervolts/d4r)'s `nvngx.dll`, with `nvngx_dlss.dll` and
+    what else it needs beside it, in `XeMFG-SR` or in `XeMFG-SR\d4r`. Untried: such replacements are made for OptiScaler.
   - They have to be in that folder: beside the game's `.exe` they'd be taken for the game's own. Where one is missing or refuses the graphics card,
     DittoSR does it, and `XeMFG-Standalone.log` says why.
 - `FrameWarp=1` (in the menu: **Turn the frames with the mouse**) turns every frame, the game's own and the generated ones, to where the mouse

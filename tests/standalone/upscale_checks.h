@@ -9,10 +9,11 @@
 // sr\fsr4shaders: amd_fidelityfx_loader_dx12.dll and amd_fidelityfx_upscaler_dx12.dll, the second one with replaced shaders
 
 #include "../../src/standalone/Dx12.h"
-#include "../../src/standalone/front/Upscaler.h"
+#include "../../src/standalone/front/UpscalerDlss.h"
 
 #include <cstdarg>
 #include <cstring>
+#include <map>
 
 namespace xemfg_standalone
 {
@@ -278,6 +279,190 @@ std::string Say(const Result& r)
 	return text;
 }
 
+// DLSS itself runs on NVIDIA's cards alone. What it is called with can be looked at everywhere: this NGX only writes it down
+namespace ngx
+{
+class Parameters final : public NGXParameter
+{
+public:
+	void Set(const char* name, unsigned long long v) override { numbers[name] = static_cast<double>(v); }
+	void Set(const char* name, float v) override { numbers[name] = v; }
+	void Set(const char* name, double v) override { numbers[name] = v; }
+	void Set(const char* name, unsigned int v) override { numbers[name] = v; }
+	void Set(const char* name, int v) override { numbers[name] = v; }
+	void Set(const char* name, ID3D11Resource* v) override { objects[name] = v; }
+	void Set(const char* name, ID3D12Resource* v) override { objects[name] = v; }
+	void Set(const char* name, void* v) override { objects[name] = v; }
+	NGXResult Get(const char* name, unsigned long long* v) const override { return Number(name, v); }
+	NGXResult Get(const char* name, float* v) const override { return Number(name, v); }
+	NGXResult Get(const char* name, double* v) const override { return Number(name, v); }
+	NGXResult Get(const char* name, unsigned int* v) const override { return Number(name, v); }
+	NGXResult Get(const char* name, int* v) const override { return Number(name, v); }
+	NGXResult Get(const char* name, ID3D11Resource** v) const override { return Object(name, v); }
+	NGXResult Get(const char* name, ID3D12Resource** v) const override { return Object(name, v); }
+	NGXResult Get(const char* name, void** v) const override { return Object(name, v); }
+	void Reset() override { numbers.clear(); objects.clear(); }
+
+	std::map<std::string, double> numbers;
+	std::map<std::string, void*> objects;
+
+private:
+	template <class T> NGXResult Number(const char* name, T* v) const
+	{
+		const auto it = numbers.find(name);
+		return it == numbers.end() ? NGX_FAIL_INVALID_PARAMETER : (*v = static_cast<T>(it->second), NGX_SUCCESS);
+	}
+	template <class T> NGXResult Object(const char* name, T** v) const
+	{
+		const auto it = objects.find(name);
+		return it == objects.end() ? NGX_FAIL_INVALID_PARAMETER : (*v = static_cast<T*>(it->second), NGX_SUCCESS);
+	}
+};
+
+struct State
+{
+	int started = 0, ended = 0, given = 0, taken = 0, made = 0, released = 0, evaluated = 0;
+	NGXResult start = NGX_SUCCESS, make = NGX_SUCCESS;
+	bool available = true, oldDriver = false;
+	std::wstring folder;
+	std::map<std::string, double> madeWith, ranWith;
+	std::string wrong; // states that a texture wasn't in
+} state;
+
+NGXResult Init(const char*, int32_t, const char*, const wchar_t*, ID3D12Device*, uint32_t, const xemfg_standalone::NgxFeatureInfo* info)
+{
+	++state.started;
+	state.folder = info->dlls.count == 1u ? info->dlls.paths[0] : L"";
+	return state.start;
+}
+NGXResult Shutdown(ID3D12Device*) { return ++state.ended, NGX_SUCCESS; }
+// By what NVIDIA's guide says: two thirds of the output are the best for quality, and half to all of it can be drawn
+NGXResult Sizes(NGXParameter* p)
+{
+	const uint32_t w = p->GetOr("Width", 0u), h = p->GetOr("Height", 0u);
+	p->Set("DLSS.Get.Dynamic.Min.Render.Width", w / 2u);
+	p->Set("DLSS.Get.Dynamic.Min.Render.Height", h / 2u);
+	p->Set("DLSS.Get.Dynamic.Max.Render.Width", w);
+	p->Set("DLSS.Get.Dynamic.Max.Render.Height", h);
+	return NGX_SUCCESS;
+}
+NGXResult Capabilities(NGXParameter** out)
+{
+	auto* const p = new Parameters;
+	p->Set("SuperSampling.Available", state.available ? 1 : 0);
+	p->Set("SuperSampling.NeedsUpdatedDriver", state.oldDriver ? 1 : 0);
+	p->Set("DLSSOptimalSettingsCallback", reinterpret_cast<void*>(&Sizes));
+	++state.given;
+	*out = p;
+	return NGX_SUCCESS;
+}
+NGXResult Destroy(NGXParameter* p) { return ++state.taken, delete static_cast<Parameters*>(p), NGX_SUCCESS; }
+NGXResult Create(ID3D12GraphicsCommandList* list, uint32_t feature, NGXParameter* p, void** handle)
+{
+	if (state.make != NGX_SUCCESS)
+		return state.make;
+	++state.made;
+	state.madeWith = static_cast<Parameters*>(p)->numbers;
+	*handle = &state;
+	return list && feature == 1u ? NGX_SUCCESS : NGX_FAIL_INVALID_PARAMETER;
+}
+NGXResult Evaluate(ID3D12GraphicsCommandList* list, const void*, const NGXParameter* parameters, void*)
+{
+	const auto& p = *static_cast<const Parameters*>(parameters);
+	++state.evaluated;
+	state.ranWith = p.numbers;
+	ComPtr<ID3D12DebugCommandList> look;
+	list->QueryInterface(IID_PPV_ARGS(&look));
+	for (const char* const name : { "Color", "Depth", "MotionVectors", "Output" })
+	{
+		ID3D12Resource* r = nullptr;
+		p.Get(name, &r);
+		const bool output = std::strcmp(name, "Output") == 0;
+		if (!r || (look && !look->AssertResourceState(r, 0u, static_cast<UINT>(output ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE))))
+			state.wrong += std::string(name) + " ";
+	}
+	return NGX_SUCCESS;
+}
+NGXResult Release(void*) { return ++state.released, NGX_SUCCESS; }
+} // namespace ngx
+
+void Dlss(Bench& bench)
+{
+	using namespace xemfg_standalone;
+	const NgxCalls calls{ &ngx::Init, &ngx::Shutdown, &ngx::Capabilities, &ngx::Destroy, &ngx::Create, &ngx::Evaluate, &ngx::Release };
+	constexpr auto kPixel = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+	const auto texture = [&](UINT w, UINT h, DXGI_FORMAT f, D3D12_RESOURCE_STATES s) {
+		return bench.Make(D3D12_HEAP_TYPE_DEFAULT, w, h, f, s == kPixel ? D3D12_RESOURCE_FLAG_NONE : D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, s);
+	};
+	const auto color = texture(192u, 108u, DXGI_FORMAT_R8G8B8A8_UNORM, kPixel), depth = texture(192u, 108u, DXGI_FORMAT_R32_FLOAT, kPixel),
+		motion = texture(192u, 108u, DXGI_FORMAT_R16G16_FLOAT, kPixel), output = texture(288u, 162u, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_STATE_COPY_SOURCE);
+	OptiUpscale u{};
+	u.size = sizeof(u);
+	u.flags = OptiUpscale_InvertedDepth | OptiUpscale_Reset;
+	u.commandList = bench.list.Get();
+	u.color = { color.Get(), static_cast<uint32_t>(kPixel), 192u, 108u };
+	u.depth = { depth.Get(), static_cast<uint32_t>(kPixel), 192u, 108u };
+	u.motion = { motion.Get(), static_cast<uint32_t>(kPixel), 192u, 108u };
+	u.output = { output.Get(), static_cast<uint32_t>(D3D12_RESOURCE_STATE_COPY_SOURCE), 288u, 162u };
+	u.renderWidth = 192u;
+	u.renderHeight = 108u;
+	u.motionScaleX = 192.0f;
+	u.motionScaleY = -108.0f;
+	u.jitterX = 0.25f;
+	u.jitterY = -0.125f;
+	u.frameTimeMs = 8.0f;
+	const auto is = [](const std::map<std::string, double>& in, const char* name, double value) {
+		const auto it = in.find(name);
+		return it != in.end() && it->second == value;
+	};
+
+	std::string why;
+	{
+		const auto one = MakeDlss(bench.device.Get(), u, calls, L"C:\\there\\", 11u, why);
+		const auto& m = ngx::state.madeWith;
+		Check("DLSS: made for the picture's sizes, depth, colours and preset", one && is(m, "Width", 192.0) && is(m, "Height", 108.0) && is(m, "OutWidth", 288.0) && is(m, "OutHeight", 162.0) &&
+			is(m, "PerfQualityValue", 2.0) && is(m, "DLSS.Feature.Create.Flags", 2.0 + 8.0) && is(m, "DLSS.Hint.Render.Preset.Quality", 11.0) && ngx::state.folder == L"C:\\there\\", why);
+		const bool ran = one && one->Record(u, why) == OptiUpscaleResult_Evaluated;
+		const auto& r = ngx::state.ranWith;
+		Check("DLSS: a picture goes to it with its jitter, motion and size", ran && is(r, "Jitter.Offset.X", 0.25) && is(r, "Jitter.Offset.Y", -0.125) && is(r, "MV.Scale.X", 192.0) &&
+			is(r, "MV.Scale.Y", -108.0) && is(r, "Reset", 1.0) && is(r, "DLSS.Render.Subrect.Dimensions.Width", 192.0) && is(r, "DLSS.Render.Subrect.Dimensions.Height", 108.0) &&
+			is(r, "FrameTimeDeltaInMsec", 8.0) && is(r, "DLSS.Pre.Exposure", 1.0), why);
+		Check("DLSS: the textures are in the states it reads and writes them in", ran && ngx::state.wrong.empty(), "not " + ngx::state.wrong);
+		OptiUpscale other = u;
+		other.renderWidth = 160u;
+		other.renderHeight = 90u;
+		const bool fewer = one && one->Fits(other) && one->Record(other, why) == OptiUpscaleResult_Evaluated && is(ngx::state.ranWith, "DLSS.Render.Subrect.Dimensions.Width", 160.0);
+		other.renderWidth = 96u;
+		other.renderHeight = 54u;
+		const bool beyond = one && !one->Fits(other);
+		other = u;
+		other.flags = OptiUpscale_Hdr;
+		Check("DLSS: another size within what it takes keeps it, and others and HDR don't", fewer && beyond && one && !one->Fits(other));
+		const auto two = MakeDlss(bench.device.Get(), other, calls, L"C:\\there\\", 0u, why);
+		Check("DLSS: HDR without an exposure picture brings its own", two && is(ngx::state.madeWith, "DLSS.Feature.Create.Flags", 1.0 + 2.0 + 64.0) &&
+			is(ngx::state.madeWith, "DLSS.Hint.Render.Preset.Quality", 0.0), why);
+		Check("DLSS: NGX is started once for two of them", ngx::state.started == 1 && ngx::state.ended == 0, std::to_string(ngx::state.started) + " times");
+	}
+	const auto fails = [&](const char* expected) {
+		why.clear();
+		return !MakeDlss(bench.device.Get(), u, calls, L"", 0u, why) && why.find(expected) != std::string::npos;
+	};
+	ngx::state.available = false;
+	bool said = fails("doesn't run on this graphics card");
+	ngx::state.oldDriver = true;
+	said = said && fails("driver is too old");
+	ngx::state.available = true;
+	ngx::state.make = NGX_FAIL_FEATURE_NOT_SUPPORTED;
+	said = said && fails("0xBAD00001, it doesn't run on this graphics card");
+	ngx::state.start = NGX_FAIL_PLATFORM_ERROR;
+	said = said && fails("NGX's start gave 0xBAD00002");
+	Check("DLSS: it says why it can't be used", said, why);
+	const auto& s = ngx::state;
+	Check("DLSS: everything that it got is given back", s.given == s.taken && s.made == s.released && s.ended == s.started - 1, std::to_string(s.given) + " and " + std::to_string(s.taken) + ", " +
+		std::to_string(s.made) + " and " + std::to_string(s.released) + ", " + std::to_string(s.started) + " and " + std::to_string(s.ended));
+	bench.Run(); // the debug layer sees whether the textures were left in the states that they came in
+}
+
 void Run()
 {
 	Bench bench;
@@ -295,6 +480,7 @@ void Run()
 	Check("DittoSR: three times the size", third.ran && third.upscaled > third.plain + 3.0, Say(third));
 	const Result native = Upscaled(bench, 384u, 216u, 384u, 216u, 32, 0.0, 1.0);
 	Check("DittoSR: the same size, as anti-aliasing", native.ran && native.upscaled > native.plain + 2.0, Say(native));
+	Dlss(bench);
 	Messages(bench);
 }
 

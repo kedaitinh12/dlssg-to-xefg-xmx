@@ -4,6 +4,7 @@
 #include "Front.h"
 #include "Hooks.h"
 #include "Upscaler.h"
+#include "../HostSettings.h"
 #include "../../NGX.h"
 
 #include "optiscaler_plugin.h"
@@ -87,7 +88,7 @@ std::unordered_map<const NGXHandle*, uint32_t> gNgxFeatures;
 NGXResult HookNgxCreate(ID3D12GraphicsCommandList* list, uint32_t feature, NGXParameter* parameters, NGXHandle** handle)
 {
 	const NGXResult r = gNgxCreate(list, feature, parameters, handle);
-	if (r == NGX_SUCCESS && handle && *handle)
+	if (r == NGX_SUCCESS && handle && *handle && !Upscaler::Running())
 	{
 		std::scoped_lock lock(gNgxMutex);
 		gNgxFeatures[*handle] = feature;
@@ -112,7 +113,7 @@ bool Upscales(const NGXHandle* handle, const NGXParameter& parameters)
 
 NGXResult HookNgxEvaluate(ID3D12GraphicsCommandList* list, const NGXHandle* handle, const NGXParameter* parameters, void* progress)
 {
-	if (handle && parameters && Upscales(handle, *parameters))
+	if (handle && parameters && !Upscaler::Running() && Upscales(handle, *parameters))
 		game_inputs::OnDlssEvaluate(list, static_cast<const NVSDK_NGX_Parameter*>(parameters));
 	return gNgxEvaluate(list, handle, parameters, progress);
 }
@@ -482,6 +483,10 @@ Sr WantedSr() noexcept
 	const std::wstring ini = Front::Get().Folder() + L"XeMFG-Standalone.ini";
 	return static_cast<Sr>((std::min)(GetPrivateProfileIntW(L"Standalone", L"SuperResolution", 0, ini.c_str()), kSrs - 1u));
 }
+uint32_t WantedPreset() noexcept
+{
+	return ClampedPreset(GetPrivateProfileIntW(L"Standalone", L"DlssPreset", 0, (Front::Get().Folder() + L"XeMFG-Standalone.ini").c_str()));
+}
 
 std::mutex gMutex;
 Following& gFollowing = *new Following; // the process may end in a Present
@@ -553,7 +558,7 @@ bool Attach(Following& f, const ScenePlace& p) noexcept
 	{
 		f.srDevice = static_cast<ID3D12Device*>(a.d3d12Device);
 		f.srQueue = static_cast<ID3D12CommandQueue*>(a.d3d12Queue);
-		f.upscaler.Open(f.srDevice.Get(), Front::Get().Folder() + L"XeMFG-SR\\", f.sr);
+		f.upscaler.Open(f.srDevice.Get(), Front::Get().Folder() + L"XeMFG-SR\\", f.sr, WantedPreset());
 		a.upscaleContext = &f.upscaler; // the ratio isn't given: the render size is DlssMode's, in the ini's section [SceneFeed]
 		a.upscale = &Upscaler::Upscale;
 		a.upscaleRelease = &Upscaler::Release;
@@ -636,14 +641,16 @@ void FollowScene(const ScenePlace& p, Block& block, uint32_t slot, uint64_t numb
 	if (now - f.askedAt > 1000.0) // the menu writes it to the ini
 	{
 		f.askedAt = now;
-		if (const Sr wanted = WantedSr(); f.chain && !f.refused && wanted != f.sr)
+		if (const Sr wanted = WantedSr(); f.chain && !f.refused)
 		{
-			FrontLog("super resolution: %s", wanted == Sr::Off ? "off" : wanted == Sr::Ditto ? "DittoSR" : wanted == Sr::Xess ? "XeSS" : "FSR");
-			if (wanted == Sr::Off || f.sr == Sr::Off)
-				Detach(f, OptiFgDetach_SwapchainReleased); // the feed asks for an upscaler when it is attached, which it is below
-			else
-				f.upscaler.Select(wanted);
-			f.sr = wanted;
+			if (wanted != f.sr)
+			{
+				FrontLog("super resolution: %s", NameOf(wanted));
+				if (wanted == Sr::Off || f.sr == Sr::Off)
+					Detach(f, OptiFgDetach_SwapchainReleased); // the feed asks for an upscaler when it is attached, which it is below
+				f.sr = wanted;
+			}
+			f.upscaler.Select(wanted, WantedPreset());
 		}
 	}
 	const void* const device = p.device11 ? static_cast<const void*>(p.device11) : p.device12;
