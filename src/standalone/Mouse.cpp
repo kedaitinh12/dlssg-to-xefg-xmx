@@ -42,12 +42,17 @@ void ListenToMouse(MouseRing& ring, const HANDLE* quit, uint32_t quits) noexcept
 			UINT bytes = sizeof(raw);
 			if (m.message == WM_INPUT &&
 				GetRawInputData(reinterpret_cast<HRAWINPUT>(m.lParam), RID_INPUT, &raw, &bytes, sizeof(RAWINPUTHEADER)) != static_cast<UINT>(-1) &&
-				raw.header.dwType == RIM_TYPEMOUSE && (raw.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0 && (raw.data.mouse.lLastX != 0 || raw.data.mouse.lLastY != 0))
+				raw.header.dwType == RIM_TYPEMOUSE)
 			{
 				LARGE_INTEGER now{};
 				QueryPerformanceCounter(&now);
-				ring.events[count % MouseRing::kEvents] = { now.QuadPart, raw.data.mouse.lLastX, raw.data.mouse.lLastY };
-				ring.count.store(++count, std::memory_order_release);
+				if ((raw.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0 && (raw.data.mouse.lLastX != 0 || raw.data.mouse.lLastY != 0))
+				{
+					ring.events[count % MouseRing::kEvents] = { now.QuadPart, raw.data.mouse.lLastX, raw.data.mouse.lLastY };
+					ring.count.store(++count, std::memory_order_release);
+				}
+				if (raw.data.mouse.usButtonFlags & (RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN | RI_MOUSE_MIDDLE_BUTTON_DOWN))
+					ring.click.store(now.QuadPart, std::memory_order_release);
 			}
 			DispatchMessageW(&m);
 		}
@@ -135,6 +140,12 @@ void Mouse::Read(xemfg_warp::MouseTrack& track) noexcept
 	}
 }
 
+int64_t Mouse::Clicked() noexcept
+{
+	const int64_t at = ring ? ring->click.load(std::memory_order_acquire) : 0;
+	return at != lastClick ? lastClick = at : 0;
+}
+
 void Mouse::Stop() noexcept
 {
 	if (quit)
@@ -154,6 +165,7 @@ void Mouse::Stop() noexcept
 		CloseHandle(mapping);
 	mapping = nullptr;
 	read = 0u;
+	lastClick = 0;
 	failed = 0u;
 }
 

@@ -80,8 +80,10 @@ public:
 	Inside() noexcept : outer(!Flag()) { Flag() = true; }
 	~Inside()
 	{
-		if (outer)
-			Flag() = false;
+		if (!outer)
+			return;
+		Flag() = false;
+		Front::CallIsOver();
 	}
 	Inside(const Inside&) = delete;
 	Inside& operator=(const Inside&) = delete;

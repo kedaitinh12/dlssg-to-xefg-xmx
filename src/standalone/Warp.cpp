@@ -101,6 +101,14 @@ bool Warp::Pipelines(ID3D12Device* d) noexcept
 	return SUCCEEDED(hr);
 }
 
+void Warp::Listen(const wchar_t* ini, bool ownProcess) noexcept
+{
+	if (mouseAsked)
+		return;
+	mouseAsked = true;
+	listens.store(mouse.Start(ini, ownProcess), std::memory_order_release);
+}
+
 bool Warp::Prepare(ID3D12Device* d, const wchar_t* ini, bool ownProcess, uint32_t w, uint32_t h, uint32_t mw, uint32_t mh, DXGI_FORMAT f) noexcept
 {
 	if (ready.load(std::memory_order_relaxed))
@@ -109,11 +117,7 @@ bool Warp::Prepare(ID3D12Device* d, const wchar_t* ini, bool ownProcess, uint32_
 		return false;
 	if (!device && !Pipelines(d))
 		return false;
-	if (!mouseAsked)
-	{
-		mouseAsked = true;
-		mouse.Start(ini, ownProcess);
-	}
+	Listen(ini, ownProcess);
 	HRESULT hr = S_OK;
 	const auto texture = [&](uint32_t tw, uint32_t th, DXGI_FORMAT tf, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES at, ComPtr<ID3D12Resource>& out) {
 		if (SUCCEEDED(hr))
@@ -344,6 +348,7 @@ const char* Warp::News() noexcept
 
 void Warp::Stop() noexcept
 {
+	listens.store(false, std::memory_order_release);
 	mouse.Stop();
 	mouseAsked = false;
 }

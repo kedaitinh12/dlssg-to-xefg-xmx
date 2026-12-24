@@ -83,6 +83,7 @@ public:
 	uint32_t Slot() const noexcept { return static_cast<uint32_t>(number % kSlots); }
 	uint64_t Number() const noexcept { return number; }
 	void Handed() noexcept;
+	static void CallIsOver() noexcept; // on every thread, behind each hooked call: the game goes on
 
 	// The host's surface covers the window: the game's own picture isn't seen, and needn't wait for the display
 	bool Covered() const noexcept { return covered; }
@@ -119,6 +120,9 @@ private:
 	uint32_t opened = 0u;  // the generation whose handles are open
 	uint32_t handled = 0u; // the last one whose handles were taken over
 	uint64_t number = 0u, firstOfGeneration = 1u;
+	std::atomic<int64_t> cameBack{ 0 }; // the game's last call that showed a picture
+	int64_t began = 0, called = 0;
+	uint32_t calls = 0u;
 	Shared shared{};
 
 	HWND coveredWindow = nullptr;

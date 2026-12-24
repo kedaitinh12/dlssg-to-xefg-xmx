@@ -545,6 +545,9 @@ size_t Count(const std::string& text, const char* what)
 	return n;
 }
 
+constexpr WORD kLatencyKey = VK_F9;
+constexpr wchar_t kMeasured[] = L"XeMFG-Measurements-*.csv";
+
 struct Shown
 {
 	int picture, frame, frames;
@@ -713,8 +716,13 @@ void LookChecks(HWND window, LookGame11& game, const std::wstring& hostLog, cons
 	double age = 0.0, perCount = 0.0;
 	if (const size_t at = said.find(mark); at != std::string::npos)
 		sscanf_s(said.c_str() + at + mark.size(), "%lf ms before in it, a count turns the view by %lf", &age, &perCount);
-	std::snprintf(detail, sizeof(detail), "%.0f ms old and %.6f a count. It is %.0f and %.6f", age, perCount, kLookAge, kLookPerCount);
-	Check("how the view follows the mouse is found out", found && std::fabs(age - kLookAge) < 15.0 && std::fabs(perCount / kLookPerCount - 1.0) < 0.12, detail);
+	// The mouse is as old as the game made it and what the machine took to get the picture to the front
+	double is = 0.0;
+	const size_t pictures = (std::min)(game.shown.size(), size_t{ 60u });
+	for (size_t i = game.shown.size() - pictures; i < game.shown.size(); ++i)
+		is += (game.shown[i].at - game.shown[i].began + kLookAge) / static_cast<double>(pictures);
+	std::snprintf(detail, sizeof(detail), "%.0f ms old and %.6f a count. It is %.0f and %.6f", age, perCount, is, kLookPerCount);
+	Check("how the view follows the mouse is found out", found && std::fabs(age - is) < 15.0 && std::fabs(perCount / kLookPerCount - 1.0) < 0.12, detail);
 	if (!found)
 	{
 		CURSORINFO c{ sizeof(c) };
@@ -926,6 +934,132 @@ void SteadyChecks(const std::vector<Shown>& all)
 	Check("a frame shows the moment it is shown for", off < 0.12 * period, detail);
 }
 
+// The latency test, against when the mouse's moves got to this game and when the host showed the first frame with them
+template <class Until>
+void LatencyChecks(HWND window, LookGame11& game, const std::wstring& hostLog, const std::wstring& record, const Until& until)
+{
+	const char* const name = "the latency from the mouse is measured";
+	game.Follow(window);
+	SetForegroundWindow(window);
+	until(1000.0, [] { return false; });
+	if (GetForegroundWindow() != window)
+	{
+		NotRun(name, "the window can't have the focus here");
+		return;
+	}
+	game.moved.clear();
+	INPUT in{};
+	in.type = INPUT_KEYBOARD;
+	in.ki.wVk = kLatencyKey;
+	SendInput(1, &in, sizeof(in));
+	const double held = Now() + 300.0;
+	until(600.0, [&] { return Now() > held; });
+	in.ki.dwFlags = KEYEVENTF_KEYUP;
+	SendInput(1, &in, sizeof(in));
+	const std::string mark = "host: latency ";
+	const bool done = until(120000.0, [&] { return Count(Text(hostLog), mark.c_str()) == 1u || Count(Text(hostLog), "latency couldn't be tested") == 1u; });
+	until(1500.0, [] { return false; }); // its last frames get into the record
+	const std::string said = Text(hostLog);
+	double mean = 0.0, least = 0.0, most = 0.0, pictures = 0.0;
+	int moves = 0;
+	if (const size_t at = said.find(mark); at != std::string::npos)
+		sscanf_s(said.c_str() + at + mark.size(), "%lf ms from the mouse to our call for the first frame with it, %lf to %lf, %d moves. %lf ms", &mean, &least, &most, &moves, &pictures);
+	const std::vector<Shown> all = Record(record);
+	double is = 0.0, isPictures = 0.0;
+	int n = 0;
+	for (const auto& [mouse, picture] : game.moved)
+	{
+		const auto first = std::find_if(all.begin(), all.end(), [at = picture](const Shown& s) { return s.game >= at - 0.5; });
+		if (first == all.end())
+			continue;
+		is += first->shown - mouse;
+		isPictures += picture - mouse;
+		++n;
+	}
+	is /= (std::max)(n, 1);
+	isPictures /= (std::max)(n, 1);
+	char detail[240];
+	std::snprintf(detail, sizeof(detail), "%.0f ms, %.0f to %.0f in %d moves, %.0f of them until the game shows its picture. It is %.0f and %.0f in %d", mean, least, most, moves, pictures, is,
+		isPictures, n);
+	Check(name, done && moves == 20 && n >= 20 && std::fabs(mean - is) < 0.08 * is + 4.0 && std::fabs(pictures - isPictures) < 0.08 * isPictures + 4.0, detail);
+}
+
+// The file with the measurements, against the record of the same frames and the game's own clock
+void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
+{
+	WIN32_FIND_DATAW found{};
+	const HANDLE find = FindFirstFileW((folder + kMeasured).c_str(), &found);
+	if (find != INVALID_HANDLE_VALUE)
+		FindClose(find);
+	std::istringstream in(find != INVALID_HANDLE_VALUE ? Text(folder + found.cFileName) : std::string{});
+	std::string line;
+	std::getline(in, line);
+	const std::vector<std::string> want{ "FrameType", "FrameTime", "CPUBusy", "CPUWait", "DisplayedTime", "AnimationError", "MsBetweenPresents" };
+	std::vector<size_t> column(want.size(), 0u);
+	size_t columns = 0u;
+	std::istringstream head(line);
+	for (std::string one; std::getline(head, one, ','); ++columns)
+		for (size_t i = 0u; i < want.size(); ++i)
+			if (one == want[i])
+				column[i] = columns;
+	int own = 0, generated = 0, bad = 0, timed = 0, displayed = 0;
+	double frame = 0.0, apart = 0.0, error = 0.0;
+	while (std::getline(in, line))
+	{
+		std::vector<std::string> v;
+		std::istringstream row(line);
+		for (std::string one; std::getline(row, one, ',');)
+			v.push_back(one);
+		if (v.size() != columns)
+		{
+			bad += !in.eof(); // the last one may be on its way
+			continue;
+		}
+		const auto value = [&](size_t i) { return v[column[i]] == "NA" ? 0.0 : std::atof(v[column[i]].c_str()); };
+		(v[column[0]] == "Application" ? own : generated)++;
+		apart += value(6);
+		if (v[column[1]] != "NA")
+		{
+			++timed;
+			frame += value(1);
+			bad += std::fabs(value(1) - value(2) - value(3)) > 0.001 || value(2) < 0.0 || value(3) < 0.0;
+		}
+		displayed += v[column[4]] != "NA";
+		error += std::fabs(value(5));
+	}
+	// Both from the first line to the last one there is in both
+	double games = 0.0, shown = 0.0, last = 0.0;
+	int pictures = 0;
+	const auto lines = (std::min)(all.size(), static_cast<size_t>(own + generated));
+	for (size_t i = 0u; i < lines; ++i)
+	{
+		if (i != 0u)
+			shown += all[i].shown - all[i - 1u].shown;
+		if (all[i].frame != all[i].frames)
+			continue;
+		if (last != 0.0)
+		{
+			games += all[i].game - last;
+			++pictures;
+		}
+		last = all[i].game;
+	}
+	games /= (std::max)(pictures, 1);
+	frame /= (std::max)(timed, 1);
+	char detail[320];
+	std::snprintf(detail, sizeof(detail), "%d of the game's and %d generated, %d wrong. A picture takes %.2f ms by the file and %.2f by the record, all frames %.0f and %.0f ms", own, generated,
+		bad, frame, games, apart, shown);
+	Check("the file with the measurements agrees with the record", columns == 24u && own > 20 && generated > 20 && bad == 0 && timed * 10 > own * 9 && std::fabs(frame - games) < 0.03 * games &&
+		std::fabs(apart - shown) < 0.02 * shown, detail);
+	if (displayed == 0)
+		NotRun("the display's times are known", "DXGI tells none here");
+	else
+	{
+		std::snprintf(detail, sizeof(detail), "of %d of %d frames, motion off by %.2f ms on average", displayed, own + generated, error / displayed);
+		Check("the display's times are known", displayed * 2 > own + generated, detail);
+	}
+}
+
 // The same program with another game. There is one host to a process, so this has its own
 int Another(const wchar_t* api, double seconds)
 {
@@ -989,6 +1123,16 @@ int main(int argc, char** argv)
 	set(L"TargetFps", std::to_wstring(steady ? kSteadyFps : 0));
 	set(L"SuperResolution", L"0");
 	set(L"LowLatency", waits ? L"1" : L"0");
+	set(L"LatencyKey", std::to_wstring(looking ? kLatencyKey : 0));
+	set(L"MeasurementsFile", L"1");
+	{
+		WIN32_FIND_DATAW found{};
+		const HANDLE find = FindFirstFileW((folder + kMeasured).c_str(), &found);
+		for (BOOL more = find != INVALID_HANDLE_VALUE; more; more = FindNextFileW(find, &found))
+			DeleteFileW((folder + found.cFileName).c_str());
+		if (find != INVALID_HANDLE_VALUE)
+			FindClose(find);
+	}
 	set(L"Notices", L"0"); // the pictures are looked at
 	const std::wstring motion = folder + L"motion.csv";
 	DeleteFileW(motion.c_str());
@@ -1076,6 +1220,8 @@ int main(int argc, char** argv)
 		MSG m{};
 		while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE))
 		{
+			if (look && m.message == WM_INPUT)
+				look->Input(m.lParam);
 			TranslateMessage(&m);
 			DispatchMessageW(&m);
 		}
@@ -1164,7 +1310,8 @@ int main(int argc, char** argv)
 		set(L"SuperResolution", L"1");
 		const bool found = until(120000.0, [&] { return Count(Text(log), "super resolution: DittoSR, 720x405 to 720x405") == 1u; });
 		before = shownFrames();
-		Check("super resolution gets the game's picture, depth and motion", found && play(12, nullptr) && shownFrames() > before + 12u, std::to_string(shownFrames() - before) + " frames");
+		const bool goesOn = found && play(12, nullptr) && shownFrames() > before + 12u;
+		Check("super resolution gets the game's picture, depth and motion", goesOn, std::to_string(shownFrames() - before) + " frames");
 		set(L"SuperResolution", L"0");
 		return finish();
 	}
@@ -1215,6 +1362,7 @@ int main(int argc, char** argv)
 		// As quick as it can be for a frame to be turned all the way
 		look->hand = std::make_unique<Hand>((std::min)(1.8, 0.1 / kLookPerCount / (kLookAge + median + period)));
 		LookChecks(window, *look, hostLog, record, until, [&](int pictures) { return play(pictures, nullptr); });
+		LatencyChecks(window, *look, hostLog, record, until);
 		ClipCursor(nullptr);
 		look = nullptr;
 		return finish();
@@ -1329,6 +1477,8 @@ int main(int argc, char** argv)
 	sees("the surface over the window has them", first);
 	if (plain)
 		ahead();
+	until(1500.0, [] { return false; }); // the file is written once a second
+	MeasureChecks(folder, Record(record));
 
 	// Another size, of about as many pixels: the host needs as long for it, and the game goes on as quickly
 	SetWindowPos(window, HWND_TOPMOST, 40, 40, 336, 200, SWP_SHOWWINDOW);

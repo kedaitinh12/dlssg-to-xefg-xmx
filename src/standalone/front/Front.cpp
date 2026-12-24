@@ -23,6 +23,8 @@ namespace
 std::mutex gLogMutex;
 std::FILE* gLog = nullptr;
 
+thread_local bool gShowing = false; // in a call that shows a picture
+
 int64_t Now() noexcept
 {
 	LARGE_INTEGER t{};
@@ -334,6 +336,10 @@ Step Front::Next(const Picture& picture, uint64_t taken, void (*drawn)(uint64_t 
 {
 	std::scoped_lock lock(mutex);
 	taking = false;
+	began = cameBack.load(std::memory_order_relaxed);
+	called = Now();
+	++calls;
+	gShowing = true;
 	if (!active || broken || !picture.window || picture.width == 0u || picture.height == 0u)
 		return Step::Nothing;
 	if (!started)
@@ -485,9 +491,20 @@ void Front::Opened(bool ok) noexcept
 	}
 }
 
+void Front::CallIsOver() noexcept
+{
+	if (!gShowing)
+		return;
+	gShowing = false;
+	Get().cameBack.store(Now(), std::memory_order_relaxed);
+}
+
 void Front::Handed() noexcept
 {
 	const uint32_t slot = Slot();
+	block->pictureBegan[slot] = began;
+	block->pictureCalled[slot] = called;
+	block->pictureCalls[slot] = calls;
 	block->pictureTime[slot].store(Now(), std::memory_order_relaxed);
 	block->pictureGeneration[slot].store(opened, std::memory_order_relaxed);
 	block->picture.store(number, std::memory_order_release);

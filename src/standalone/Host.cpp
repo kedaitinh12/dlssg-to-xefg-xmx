@@ -12,6 +12,7 @@
 #include "Dx12.h"
 #include "Generator.h"
 #include "HostSettings.h"
+#include "Measure.h"
 #include "Menu.h"
 #include "PacerPolicy.h"
 #include "PluginBridge.h"
@@ -147,6 +148,9 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 			s.superMode = i;
 	s.warp = number(L"FrameWarp", s.warp) != 0;
 	s.warpStrength = number(L"WarpStrength", s.warpStrength);
+	s.measure = number(L"Measurements", s.measure) != 0;
+	s.measureFile = number(L"MeasurementsFile", s.measureFile) != 0;
+	s.latencyKey = static_cast<uint32_t>((std::max)(number(L"LatencyKey", static_cast<int>(s.latencyKey)), 0));
 	s.toggleKey = static_cast<uint32_t>((std::max)(number(L"ToggleKey", static_cast<int>(s.toggleKey)), 0));
 	s.menuKey = static_cast<uint32_t>((std::max)(number(L"MenuKey", static_cast<int>(s.menuKey)), 0));
 	return Clamped(s);
@@ -162,7 +166,7 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 		_itow_s(value, text, 10);
 		return WritePrivateProfileStringW(L"Standalone", key, text, ini) != FALSE;
 	};
-	return number(L"Multiplier", off ? 1 : static_cast<int>(s.multiplier)) && number(L"TargetFps", static_cast<int>(s.targetFps)) &&
+	return number(L"Measurements", s.measure) && number(L"Multiplier", off ? 1 : static_cast<int>(s.multiplier)) && number(L"TargetFps", static_cast<int>(s.targetFps)) &&
 		number(L"SkipRepeats", s.skipRepeats) && number(L"Notices", s.notices) && number(L"LimitToDisplay", s.limitToDisplay) &&
 		number(L"LowLatency", s.lowLatency) && number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) &&
 		number(L"SceneData", s.sceneData) && number(L"SuperResolution", static_cast<int>(s.superResolution)) &&
@@ -291,6 +295,8 @@ private:
 		uint64_t first = 0u;        // of the work fence: the first list, with everything that is needed to go on
 		bool steady = false;        // the frames have their times
 		uint32_t timed = 0u;        // how many frames were made, once the graphics card's time for them can be read. 0: not timed
+		GamePicture game;                 // for the measurements
+		int64_t moment = 0, momentBefore = 0; // of the game's own time: this picture's, and the one's that the frames before it come from
 		int64_t at = 0, before = 0; // when the game showed the picture and the one that its motion goes to. before is 0 when there is none
 		uint64_t number = 0u;
 		bool busy = false; // waiting to be shown, or being shown
@@ -361,6 +367,8 @@ private:
 		const HostSettings s = Settings();
 		if (Pressed(s.toggleKey, toggleDown))
 			on = !on;
+		if (Pressed(s.latencyKey, latencyDown))
+			TestLatency();
 		if (!Pressed(s.menuKey, menuDown))
 			return;
 		const bool open = !menuOpen;
@@ -1003,6 +1011,7 @@ private:
 			return;
 		const int64_t at = block.pictureTime[slot].load(std::memory_order_acquire);
 		// The game's queue is behind its copy when this passes. Not waited for on the GPU: a game that never gets there must not hold it
+		const bool drawing = readyFence->GetCompletedValue() < number;
 		if (!Wait(readyFence.Get(), number, slotEvent, 250u))
 		{
 			block.late.fetch_add(1u, std::memory_order_relaxed);
@@ -1014,6 +1023,16 @@ private:
 		{
 			Fail(Reason::DeviceLost, device->GetDeviceRemovedReason(), "the game's picture");
 			return;
+		}
+
+		GamePicture game{ number, block.pictureCalls[slot], block.pictureBegan[slot], block.pictureCalled[slot], 0, block.held.load(std::memory_order_relaxed) };
+		if (const int64_t t = Now(); drawing || t - at < TicksPerSecond() / 1000) // else it was so before anybody looked
+			game.drawn = t;
+		measure.Arrived(game);
+		if (measure.On())
+		{
+			warp.Listen(start.ini, start.game != nullptr);
+			measure.Look(LUID{ block.request.luidLow, block.request.luidHigh });
 		}
 
 		Group* group = nullptr;
@@ -1058,7 +1077,7 @@ private:
 			if (repeats.Looks() && keptAt == pictures && !Compare(g, number, same))
 				return;
 			// Frame Warp turns a view that stands still, too: only what the game shows more often than once all the time is left out with it
-			const bool turned = now.warp && skipped + 1u >= repeats.Times();
+			const bool turned = (now.warp || latencyOn.load(std::memory_order_relaxed)) && skipped + 1u >= repeats.Times();
 			// Something has to be shown now and then while nothing moves, or the front takes the surface away, and always while the menu is open
 			const bool skip = same && !turned && sinceLast < kStillMs && !menuOpen && block.state.load(std::memory_order_acquire) == static_cast<uint32_t>(HostState::Showing);
 			repeats.Next(same);
@@ -1087,6 +1106,8 @@ private:
 		if (g.timed != 0u && multiplier > 1u) // of the last time these textures were used
 		{
 			const double work = WorkMs(g);
+			makeMs.store(static_cast<float>(work), std::memory_order_relaxed);
+			makeFrames.store(g.timed, std::memory_order_relaxed);
 			budget.Next(usual, work, g.timed);
 			if (!steady && g.timed + 1u == multiplier && (now.multiplier == 0u || now.targetFps != 0u))
 				automatic.Next(usual, HeldMs(), work, refreshHz, now.limitToDisplay);
@@ -1159,6 +1180,10 @@ private:
 			g.list[g.frames++] = { g.picture.Get(), 1.0, steady ? plan.frames[plan.count - 1u].due : 0, workDone };
 		g.at = at;
 		g.before = first ? 0 : lastAt;
+		g.game = game;
+		g.moment = game.began != 0 ? game.began : at;
+		g.momentBefore = first ? 0 : lastMoment;
+		lastMoment = g.moment;
 		g.number = number;
 		restart = false;
 		++pictures;
@@ -1214,7 +1239,7 @@ private:
 
 		const auto index = static_cast<uint32_t>(&g - groups.data());
 		warp.Forget(index);
-		if (Settings().warp && valid && !first && !warpFailed)
+		if ((Settings().warp || latencyOn.load(std::memory_order_relaxed)) && valid && !first && !warpFailed)
 		{
 			if (warp.Prepare(device.Get(), start.ini, start.game != nullptr, width, height, motionWidth, motionHeight, workFormat))
 				warp.Keep(workList.Get(), index, motion.Get(), sceneHere ? scene.verticalFov : 0.0f);
@@ -1325,6 +1350,7 @@ private:
 		if (surface)
 		{
 			ReleaseBackBuffers();
+			measure.Broke();
 			hr = surface->ResizeBuffers(kBackBuffers, surfaceWidth, surfaceHeight, workFormat, 0);
 			if (FAILED(hr))
 				return Fail(Reason::NoSurface, hr, "ResizeBuffers");
@@ -1456,6 +1482,10 @@ private:
 				waiting.erase(waiting.begin());
 			}
 			bool shownAny = false;
+			const HostSettings now = Settings();
+			measure.Want(now.measure, now.measureFile, latencyOn.load(std::memory_order_relaxed), start.ini, block.gamePid);
+			if (const int64_t click = measure.On() ? warp.Clicked() : 0; click != 0)
+				measure.Click(click);
 			const bool early = workFence->GetCompletedValue() < g->first; // this thread is here before the graphics card
 			if (Wait(workFence.Get(), g->steady || g->frames == 0u ? g->first : g->list[0].done, frameEvent, kGpuTimeoutMs))
 			{
@@ -1463,6 +1493,11 @@ private:
 				if (early || took < firstReady.load(std::memory_order_relaxed))
 					firstReady.store(took, std::memory_order_relaxed);
 				warp.Next(static_cast<uint32_t>(g - groups.data()), g->before, g->at);
+				if (g->frames == 0u && warp.Seen().known) // the next picture that something is shown of has this turn as well
+				{
+					unshown[0] += warp.Seen().right;
+					unshown[1] += warp.Seen().down;
+				}
 				if (g->frames == 1u || g->steady)
 					pacer.Reset();
 				const GroupPlan plan = g->steady ? GroupPlan{} : pacer.Plan(g->at, ready, g->frames);
@@ -1473,9 +1508,16 @@ private:
 					if (!Wait(workFence.Get(), f.done, frameEvent, kGpuTimeoutMs))
 						break;
 					clock.Until(due);
+					measure.Tell(g->number, f.share < 1.0);
 					if (!Draw(f.what, f.share))
 						break;
+					const int64_t shown = Now();
 					Record(*g, i, due, ready);
+					const int64_t moment = f.share >= 1.0 || g->momentBefore == 0 ? g->moment :
+						g->momentBefore + static_cast<int64_t>(static_cast<double>(g->moment - g->momentBefore) * f.share);
+					measure.Frame({ g->number, f.share < 1.0, i + 1u == g->frames, moment, shown, 0u, 0 }, surface.Get(), now.vsync);
+					if (i == 0u && latencyOn.load(std::memory_order_relaxed))
+						WatchLatency(g->game.called != 0 ? g->game.called : g->at, shown);
 					shownAny = true;
 				}
 				block.gpuMs.store(static_cast<float>(static_cast<double>(ready - g->at) * 1000.0 / static_cast<double>(TicksPerSecond())), std::memory_order_relaxed);
@@ -1499,6 +1541,105 @@ private:
 				else
 					Say("info", "host: showing, %u frames for a picture", g->frames);
 			}
+		}
+	}
+
+	// ---- From the mouse to the display (LatencyTest) --------------------------------------------------------------------------------
+	void TestLatency() noexcept
+	{
+		if (latencyOn.exchange(true)) // again: that ends it
+		{
+			latencyQuit = true;
+			return;
+		}
+		if (latencyThread.joinable())
+			latencyThread.join();
+		latencyQuit = false;
+		try
+		{
+			latencyThread = std::thread([this] { MoveTheMouse(); });
+		}
+		catch (...)
+		{
+			latencyOn = false;
+		}
+	}
+
+	// On a thread of its own: what the thread that shows the frames does goes by the game's pictures, and the moves mustn't
+	void MoveTheMouse() noexcept
+	{
+		{
+			std::scoped_lock guard(latencyMutex);
+			std::snprintf(latencyText, sizeof(latencyText), "The latency is tested once the menu is closed");
+		}
+		while (menuOpen && !latencyQuit && !Stopping()) // it has the mouse
+			Sleep(100);
+		{
+			std::scoped_lock guard(latencyMutex);
+			latency.Start(Now());
+			toDisplay = 0.0;
+			displays = 0;
+		}
+		Say("info", "host: the latency is being tested");
+		while (!latencyQuit && !Stopping() && !failed)
+		{
+			Sleep(1);
+			std::scoped_lock guard(latencyMutex);
+			if (const int counts = latency.Move(Now()); counts != 0)
+			{
+				INPUT i{};
+				i.type = INPUT_MOUSE;
+				i.mi.dwFlags = MOUSEEVENTF_MOVE;
+				i.mi.dx = counts;
+				const int64_t at = Now();
+				if (SendInput(1, &i, sizeof(i)) == 1u)
+					latency.Sent(at);
+			}
+			const int samples = latency.Get().samples;
+			std::snprintf(latencyText, sizeof(latencyText), "Testing the latency, leave the mouse alone: %d of %d", samples, LatencyTest::kSamples);
+			if (!latency.Running())
+				break;
+		}
+		std::scoped_lock guard(latencyMutex);
+		const auto r = latency.Get();
+		if (latency.Now() == LatencyTest::State::Done)
+		{
+			const double on = displays > 0 ? toDisplay / displays : 0.0;
+			std::snprintf(latencyText, sizeof(latencyText), "Latency %.0f ms from the mouse to the %s, %.0f to %.0f in %d moves. The game shows the picture after %.0f ms%s", r.mean + on,
+				displays > 0 ? "display" : "call that shows it", r.least + on, r.most + on, r.samples, r.game, Settings().warp ? ". Without what Frame Warp takes off" : "");
+			Say("info", "host: latency %.1f ms from the mouse to our call for the first frame with it, %.1f to %.1f, %d moves. %.1f ms to the game's call, %.1f ms from ours to the display",
+				r.mean, r.least, r.most, r.samples, r.game, on);
+		}
+		else if (latency.Now() == LatencyTest::State::Failed)
+		{
+			std::snprintf(latencyText, sizeof(latencyText), "The latency can't be tested here: %s", r.samples == 0 ? "the view has to stand still and to follow the mouse" : "the view stopped following the mouse");
+			Say("warn", "host: the latency couldn't be tested, %d moves were seen", r.samples);
+		}
+		else
+			latencyText[0] = 0;
+		latency.Stop();
+		latencyUntil = Now() + TicksPerSecond() * 20;
+		latencyOn = false;
+	}
+
+	void WatchLatency(int64_t called, int64_t shown) noexcept
+	{
+		const xemfg_warp::Turn& turn = warp.Seen();
+		const double right = turn.right + unshown[0], down = turn.down + unshown[1];
+		unshown[0] = unshown[1] = 0.0;
+		const double wait = measure.ToDisplayMs();
+		std::scoped_lock guard(latencyMutex);
+		if (wait > 0.0)
+		{
+			toDisplay += wait;
+			++displays;
+		}
+		try
+		{
+			latency.Frame(std::hypot(right, down), turn.known, called, shown);
+		}
+		catch (...)
+		{
 		}
 	}
 
@@ -1602,8 +1743,9 @@ private:
 		}
 		if (noticeAsked.exchange(false) && noticeUntil == 0) // once a session
 			noticeUntil = Now() + TicksPerSecond() * 10;
-		if (menuOpen || Now() < noticeUntil)
-			DrawMenu(back, index);
+		const char* const table = measure.Text(makeMs.load(std::memory_order_relaxed), makeFrames.load(std::memory_order_relaxed));
+		if (menuOpen || Now() < noticeUntil || table || LatencyNews())
+			DrawMenu(back, index, table);
 		showList->Close();
 		ID3D12CommandList* lists[] = { showList.Get() };
 		showQueue->ExecuteCommandLists(1, lists);
@@ -1614,7 +1756,9 @@ private:
 		return true;
 	}
 
-	void DrawMenu(ID3D12Resource* back, uint32_t index) noexcept
+	bool LatencyNews() const noexcept { return latencyOn || Now() < latencyUntil; }
+
+	void DrawMenu(ID3D12Resource* back, uint32_t index, const char* table) noexcept
 	{
 		D3D12_CPU_DESCRIPTOR_HANDLE rtv = targetHeap->GetCPUDescriptorHandleForHeapStart();
 		rtv.ptr += static_cast<SIZE_T>(index) * targetSize;
@@ -1632,9 +1776,20 @@ private:
 		news.takesShare = takesShare;
 		news.repeated = repeated.load(std::memory_order_relaxed);
 		news.notice = Now() < noticeUntil ? "XeMFG: the graphics card can't make the frames in time. Fewer frames, lower settings or a limit to the game's frame rate help" : nullptr;
+		news.table = table;
+		news.file = measure.File();
+		if (LatencyNews())
+		{
+			std::scoped_lock guard(latencyMutex);
+			std::memcpy(latencySays, latencyText, sizeof(latencySays));
+			news.latency = latencySays[0] ? latencySays : nullptr;
+		}
+		news.testing = latencyOn;
 		menu.Draw(device.Get(), showQueue.Get(), showList.Get(), rtv, workFormat, surfaceWidth, surfaceHeight, colors, block, s, generated, news);
 		if (generated != before)
 			on = generated;
+		if (menu.WantsLatency())
+			TestLatency();
 		{
 			std::scoped_lock guard(settingsMutex);
 			settings = Clamped(s);
@@ -1697,11 +1852,15 @@ private:
 		if (stopped)
 			return;
 		stopped = true;
+		latencyQuit = true;
 		StopShowing();
+		if (latencyThread.joinable())
+			latencyThread.join();
 		const bool idle = WaitWork(workDone, kGpuTimeoutMs) && Idle();
 		if (generator)
 			generator->Destroy();
 		warp.Stop();
+		measure.Stop();
 		menu.Stop();
 		if (record)
 			std::fclose(record);
@@ -1801,6 +1960,20 @@ private:
 	double refreshHz = 0.0;
 	int64_t lastAt = 0, lastShown = 0;
 	double gameMs = 0.0, shownMs = 0.0, uneven = 0.0;
+	Meter measure;
+	std::atomic<float> makeMs{ 0.0f };
+	std::atomic<uint32_t> makeFrames{ 0u };
+	int64_t lastMoment = 0;
+	double unshown[2]{};
+	bool latencyDown = false;
+	std::atomic<bool> latencyOn{ false }, latencyQuit{ false };
+	std::atomic<int64_t> latencyUntil{ 0 };
+	std::thread latencyThread;
+	std::mutex latencyMutex; // the next ones, but for latencySays
+	LatencyTest latency{ TicksPerSecond() };
+	double toDisplay = 0.0;
+	int displays = 0;
+	char latencyText[240]{}, latencySays[240]{};
 	bool recordChecked = false;
 	std::FILE* record = nullptr;
 };

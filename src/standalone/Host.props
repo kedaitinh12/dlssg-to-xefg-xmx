@@ -60,6 +60,8 @@
     <ClCompile Include="$(MSBuildThisFileDirectory)HostExport.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)Warp.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)Mouse.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)Measure.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)..\..\third_party\presentmon_provider\PresentMonProvider.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)GeneratorXeFg.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)GeneratorTest.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)Menu.cpp" />

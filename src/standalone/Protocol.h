@@ -18,7 +18,7 @@ namespace xemfg_standalone
 {
 
 inline constexpr uint32_t kMagic = 0x464D4558u; // "XEMF"
-inline constexpr uint32_t kVersion = 4u;
+inline constexpr uint32_t kVersion = 5u;
 inline constexpr uint32_t kSlots = 3u; // pictures on their way to the host
 
 enum class Api : uint32_t
@@ -145,6 +145,12 @@ struct Block
 	// Host to front
 	std::atomic<uint32_t> oneAhead; // not 0: the game waits until the graphics card is through with its last picture before it goes on from this one
 	uint32_t unused;
+
+	// Front to host, for the measurements: of the picture in the slot, written before it is handed over
+	int64_t pictureBegan[kSlots];   // where the game's call before this one came back, 0 when that isn't known
+	int64_t pictureCalled[kSlots];  // where it called to show this one
+	uint32_t pictureCalls[kSlots];  // how many such calls there were so far
+	uint32_t unused2;
 };
 
 static_assert(std::atomic<uint64_t>::is_always_lock_free && std::atomic<int64_t>::is_always_lock_free && std::atomic<float>::is_always_lock_free);
@@ -157,7 +163,8 @@ static_assert(offsetof(Block, inputs) == 200u && offsetof(Block, input) == 204u 
 static_assert(offsetof(Block, minimumInterval) == 1000u && offsetof(Block, beat) == 1008u && offsetof(Block, shown) == 1016u);
 static_assert(offsetof(Block, gameMs) == 1048u && offsetof(Block, held) == 1064u);
 static_assert(sizeof(SceneFrame) == 96u && sizeof(SceneTextures) == 72u);
-static_assert(offsetof(Block, sceneTextures) == 1072u && offsetof(Block, scene) == 1144u && offsetof(Block, sceneText) == 1432u && offsetof(Block, oneAhead) == 1592u && sizeof(Block) == 1600u);
+static_assert(offsetof(Block, sceneTextures) == 1072u && offsetof(Block, scene) == 1144u && offsetof(Block, sceneText) == 1432u && offsetof(Block, oneAhead) == 1592u);
+static_assert(offsetof(Block, pictureBegan) == 1600u && offsetof(Block, pictureCalls) == 1648u && sizeof(Block) == 1664u);
 
 // The words for hostReason
 enum class Reason : uint32_t

@@ -27,9 +27,11 @@ struct MouseRing
 	std::atomic<uint64_t> count; // so far, event n is in n % kEvents
 	std::atomic<uint32_t> state;
 	uint32_t error;
+	std::atomic<int64_t> click; // when a button went down last
+	int64_t unused;
 	Event events[kEvents];
 };
-static_assert(sizeof(MouseRing::Event) == 16u && sizeof(MouseRing) == 16u + 16u * MouseRing::kEvents);
+static_assert(sizeof(MouseRing::Event) == 16u && sizeof(MouseRing) == 32u + 16u * MouseRing::kEvents);
 
 // Until one of the handles is signalled. In a process of the mod's own only
 void ListenToMouse(MouseRing& ring, const HANDLE* quit, uint32_t quits) noexcept;
@@ -41,6 +43,7 @@ public:
 	// own: this is the mod's own process, not the game's. ini: the full path of XeMFG-Standalone.ini, the exe is beside it
 	bool Start(const wchar_t* ini, bool own) noexcept;
 	void Read(xemfg_warp::MouseTrack& track) noexcept; // what is new
+	int64_t Clicked() noexcept; // when a button went down, once for each. 0: none did since the last time
 	void Stop() noexcept;
 	bool Listening() const noexcept { return ring && ring->state.load(std::memory_order_acquire) == MouseRing::kListening; }
 	uint32_t Error() const noexcept { return failed ? failed : ring && ring->state.load(std::memory_order_acquire) == MouseRing::kFailed ? ring->error : 0u; }
@@ -50,6 +53,7 @@ private:
 	HANDLE mapping = nullptr, quit = nullptr, process = nullptr;
 	std::thread thread;
 	uint64_t read = 0u;
+	int64_t lastClick = 0;
 	uint32_t failed = 0u;
 };
 

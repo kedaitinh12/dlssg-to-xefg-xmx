@@ -141,7 +141,7 @@ public:
 	}
 	bool Frame(int) override
 	{
-		const double began = Now(), yaw = hand ? hand->At(began - kLookAge) * kLookPerCount : 0.0;
+		const double began = Now(), yaw = hand ? hand->At(began - kLookAge) * kLookPerCount : own;
 		D3D11_MAPPED_SUBRESOURCE m{};
 		if (SUCCEEDED(context->Map(constants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m)))
 		{
@@ -159,6 +159,9 @@ public:
 		context->PSSetConstantBuffers(0, 1, constants.GetAddressOf());
 		context->Draw(3, 0);
 		shown.push_back({ Now(), yaw, began });
+		if (mouseAt != 0.0)
+			moved.push_back({ mouseAt, shown.back().at });
+		mouseAt = 0.0;
 		return SUCCEEDED(chain->Present(0, 0));
 	}
 	bool Resize(UINT w, UINT h) override
@@ -169,11 +172,33 @@ public:
 		return SUCCEEDED(chain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0)) && Target(w, h);
 	}
 
+	// From here on it goes by what the mouse really does, as games do: the messages up to a picture are in it
+	void Follow(HWND window)
+	{
+		own = hand->At(Now()) * kLookPerCount;
+		hand.reset();
+		const RAWINPUTDEVICE mouse{ 1, 2, 0, window };
+		RegisterRawInputDevices(&mouse, 1, sizeof(mouse));
+	}
+	void Input(LPARAM l)
+	{
+		RAWINPUT raw{};
+		UINT bytes = sizeof(raw);
+		if (hand || GetRawInputData(reinterpret_cast<HRAWINPUT>(l), RID_INPUT, &raw, &bytes, sizeof(RAWINPUTHEADER)) == static_cast<UINT>(-1) || raw.header.dwType != RIM_TYPEMOUSE ||
+			raw.data.mouse.lLastX == 0)
+			return;
+		own += raw.data.mouse.lLastX * kLookPerCount;
+		if (mouseAt == 0.0) // when it moved, not when it was asked for
+			mouseAt = Now() - static_cast<double>(static_cast<int32_t>(GetTickCount() - static_cast<DWORD>(GetMessageTime())));
+	}
+
 	struct Picture
 	{
 		double at, yaw, began;
 	};
 	std::vector<Picture> shown;
+	std::vector<std::pair<double, double>> moved; // when the mouse moved, and when the first picture with it was shown
+	double own = 0.0, mouseAt = 0.0;
 	std::unique_ptr<Hand> hand;
 
 private:

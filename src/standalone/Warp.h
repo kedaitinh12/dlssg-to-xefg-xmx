@@ -35,6 +35,7 @@ public:
 	// Into the list that makes the frames of a group: the motion is kept for Next(). It is in COPY_DEST before and after
 	void Keep(ID3D12GraphicsCommandList* list, uint32_t group, ID3D12Resource* motion, float verticalFov) noexcept;
 	void Forget(uint32_t group) noexcept { kept[group].there = false; }
+	void Listen(const wchar_t* ini, bool ownProcess) noexcept; // to the mouse, which Prepare() does as well
 	HRESULT Failed() const noexcept { return failed; } // why Prepare() did
 
 	// ---- On the thread that shows them
@@ -49,6 +50,7 @@ public:
 
 	const xemfg_warp::Turn& Last() const noexcept { return last; } // what the last frame was turned by
 	const xemfg_warp::Turn& Seen() const noexcept { return seen; } // how the game's view turned to the picture that is shown now
+	int64_t Clicked() noexcept { return listens.load(std::memory_order_acquire) ? mouse.Clicked() : 0; } // Mouse.h
 	const char* State() const noexcept { return state; }            // for the menu
 	const char* News() noexcept;                                      // for the log: null if there are none
 
@@ -84,7 +86,7 @@ private:
 	xemfg_warp::Turn seen, last; // seen: how the view turned to the picture that is shown now
 	double focal = 0.0;
 	uint32_t group = 0u, turns = 0u;
-	std::atomic<bool> ready{ false };
+	std::atomic<bool> ready{ false }, listens{ false };
 	bool fresh = true, learn = false, mouseAsked = false, told = false, toldError = false;
 	const char *does = nullptr, *toldDoes = nullptr; // whether frames are turned, and why not
 	uint32_t changes = 0u;

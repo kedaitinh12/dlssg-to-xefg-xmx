@@ -28,6 +28,8 @@ struct HostSettings
 	bool notices = true;        // a line on the screen when the graphics card can't keep up
 	bool limitToDisplay = true; // keep the game slow enough for the display to show every frame
 	bool lowLatency = false;    // the game doesn't work ahead of the graphics card by more than a picture
+	bool measure = false;       // a table on the screen (Measure.h)
+	bool measureFile = false;   // and a file. The menu doesn't keep it, or every start would leave one
 	bool upscale = true;        // fill the window when the game draws fewer pixels than it has
 	Scaler scaler = Scaler::Fsr1;
 	int sharpness = 30;         // 0 to 100, after upscaling
@@ -39,6 +41,7 @@ struct HostSettings
 	int warpStrength = 100;     // of the way there, 10 to 100
 	uint32_t toggleKey = 0x23u; // End: generated frames on and off
 	uint32_t menuKey = 0x2Du;   // Insert, as OptiScaler's
+	uint32_t latencyKey = 0u;   // starts the latency test, as the button in the menu does
 };
 
 inline HostSettings Clamped(HostSettings s) noexcept
@@ -56,6 +59,8 @@ inline HostSettings Clamped(HostSettings s) noexcept
 		s.toggleKey = 0u;
 	if (s.menuKey > 0xFEu)
 		s.menuKey = 0u;
+	if (s.latencyKey > 0xFEu)
+		s.latencyKey = 0u;
 	return s;
 }
 

@@ -312,6 +312,24 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 	if (s.warp && news.warp && *news.warp)
 		ImGui::TextDisabled("%s", news.warp);
 
+	ImGui::SeparatorText("Measurements");
+	ImGui::Checkbox("On the screen", &s.measure);
+	Tip("How long the processor and the call that shows a picture take, when the graphics card is through with it, how evenly the frames come, and how long it\n"
+		"takes from the game's start of a picture, or from a mouse click, to the display.");
+	ImGui::SameLine();
+	ImGui::Checkbox("Into a file", &s.measureFile);
+	Tip("Every frame with PresentMon's columns, beside XeMFG-Standalone.ini. What only Windows knows says NA there. A PresentMon that runs at the same time\n"
+		"(--track_frame_type) is told which frames are generated.");
+	if (news.file && *news.file)
+	{
+		ImGui::SameLine();
+		ImGui::TextDisabled("%s", news.file);
+	}
+	if (ImGui::Button(news.testing ? "Stop the latency test" : "Test the latency"))
+		wantsLatency = true;
+	Tip("Moves the mouse to and fro a few times after this menu is closed, and measures how long it takes until the view turns. In a game that is looked\n"
+		"around in with the mouse, at a place where nothing happens. Let go of the mouse meanwhile.");
+
 	ImGui::SeparatorText("Picture");
 	ImGui::Checkbox("Upscale", &s.upscale);
 	Tip("When the game draws fewer pixels than its window has: pick a lower resolution in the game, this fills the window.");
@@ -363,6 +381,25 @@ bool Menu::Draw(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12GraphicsC
 			{
 				ImGui::PushTextWrapPos((std::min)(static_cast<float>(width) * 0.8f, 900.0f * scale));
 				ImGui::TextUnformatted(news.notice);
+				ImGui::PopTextWrapPos();
+			}
+			ImGui::End();
+		}
+		// In the corner that games leave free most
+		if (news.table || news.latency)
+		{
+			ImGui::SetNextWindowPos(ImVec2(static_cast<float>(width) - 16.0f * scale, 16.0f * scale), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
+			ImGui::SetNextWindowBgAlpha(0.6f);
+			if (ImGui::Begin("measurements", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing |
+					ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
+			{
+				ImGui::PushTextWrapPos((std::min)(static_cast<float>(width) * 0.8f, 620.0f * scale));
+				if (news.table)
+					ImGui::TextUnformatted(news.table);
+				if (news.table && news.latency)
+					ImGui::Separator();
+				if (news.latency)
+					ImGui::TextUnformatted(news.latency);
 				ImGui::PopTextWrapPos();
 			}
 			ImGui::End();

@@ -214,6 +214,10 @@ Fork arithmetic modifications in W1c (only two locations):
   runs it, in the order of DittoSR's `src/dittosr_dx11.cpp`.
 - `third_party/ffx_api`: the headers of the **AMD FidelityFX API** (FidelityFX SDK, commit `7539ae8`, MIT, Copyright (C) 2026 Advanced Micro Devices,
   Inc.). FSR's and XeSS's dlls aren't part of this.
+- `third_party/presentmon_provider`: **PresentMon**'s provider (`Provider`, commit `02aa098`, MIT, Copyright (C) 2017-2024 Intel Corporation), by which
+  PresentMon learns which frames are generated. The columns of the file that `src/standalone/MeasurePolicy.h` writes have its names and its meaning.
+- `LatencyTest` in `src/standalone/MeasurePolicy.h` follows the idea of AMD's **Frame Latency Meter** (MIT, Copyright (C) 2024 Advanced Micro Devices,
+  Inc.): move the mouse, and look when the picture changes. No code of it is used.
 - `src/standalone/shaders/Same.hlsl` and `RepeatWatch` in `src/standalone/PacerPolicy.h` (pictures that a game shows more than once, and when
   it is worth looking for them) follow **Magpie**'s detection of duplicate frames (`DuplicateFrameCS.hlsl`, `FrameSourceBase.cpp`, commit
   `f17f240`, Blinue and contributors, GPL-3.0).

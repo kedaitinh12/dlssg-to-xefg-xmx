@@ -58,6 +58,17 @@ itself off.
 - `LowLatency=1` (in the menu: **Keep the game from working ahead**) lets the game go on to its next picture only when the graphics card is
   through with the one before the last. Where the graphics card is what holds the game up, the pictures don't queue then: less delay, for a few
   frames a second. Games with Reflex, Anti-Lag 2 or XeLL do better with those.
+- **Measurements** in the menu (`Measurements=1`) puts a table on the screen: how long the processor is at a picture and how long the game is held
+  in the call that shows it, when the graphics card is through with it, what holds the game up, how evenly the frames come, how far the motion is
+  from where it should be, and the time from the game's start of a picture, or from a mouse click, to the display. No administrator's rights are
+  needed. **Into a file** writes every frame to `XeMFG-Measurements-<date>.csv` beside the ini, with the columns that PresentMon has
+  (`--v2_metrics`), so what reads PresentMon's files reads it, `tools/present_cadence.py` as well. What only Windows knows says `NA`: when the
+  graphics card began with a picture and how long it worked at it. The display's times are DXGI's; where it has none, the table goes by the
+  calls and says so.
+  - PresentMon itself: started with `--track_frame_type`, it is told which frames are the game's and which are generated.
+- **Test the latency** in the menu (or `LatencyKey`) moves the mouse to and fro twenty times and measures how long it takes until the view turns:
+  the whole way from the mouse through the game and the frame generation. It needs a game that is looked around in with the mouse, at a place where
+  nothing happens. The part of the display and of the mouse itself isn't in it.
 - `SceneData=1` (in the menu: **The game's own depth and motion**, takes effect at the next start) looks for the depth and the motion vectors
   that the game itself draws with, in 64-bit Direct3D 11 and 12 games: in its upscaler's calls (DLSS, XeSS, FSR), in Unity's cameras, or among
   what it draws. Where it finds them they replace the motion estimated from the picture; where it only finds the depth, the estimate gets better.
