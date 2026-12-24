@@ -211,6 +211,9 @@ inline bool SeparateTaaOutput(uint32_t source, uint32_t target) noexcept
 {
     return source == DXGI_FORMAT_R11G11B10_FLOAT && target == DXGI_FORMAT_R16G16B16A16_FLOAT;
 }
+// XeMFG, with XEMFG_KNOWN_TAA: from now on it is noted which shader is which, on every device that d3d11.dll makes. For a
+// game that makes its shaders before it shows a picture, which is when Attach comes. `device`: any, to find the functions.
+void WatchShaders(ID3D11Device* device) noexcept;
 using TaaHandler = bool (*)(const TaaPass& pass) noexcept;
 void SetTaaHandler(TaaHandler handler) noexcept;
 // globalfix.1: why the handler is not taking this pass (a short code such as "dlss_not_run" or "taa_output_size", a

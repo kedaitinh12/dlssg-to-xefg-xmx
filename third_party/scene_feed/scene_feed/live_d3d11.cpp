@@ -7560,6 +7560,16 @@ template<int Body> struct HookUnmap
     }
 };
 
+// Whose shaders are looked at. XeMFG: any device's (WatchShaders), because a game makes them before Attach knows its device
+bool ShaderDevice([[maybe_unused]] ID3D11Device* device) noexcept
+{
+#ifdef XEMFG_KNOWN_TAA
+    return true;
+#else
+    return gAttached.load(std::memory_order_acquire) && device == gDevice.load(std::memory_order_acquire);
+#endif
+}
+
 // ID3D11Device::CreateComputeShader. Observe declarations only after the
 // runtime accepts a real shader on the attached device. Never retain the blob.
 using CreateComputeFn = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*,const void*,SIZE_T,ID3D11ClassLinkage*,ID3D11ComputeShader**);
@@ -7568,8 +7578,7 @@ HRESULT STDMETHODCALLTYPE ObserveCompute(ID3D11Device* device, const void* code,
     ID3D11ClassLinkage* linkage, ID3D11ComputeShader** result)
 {
     const HRESULT status = reinterpret_cast<CreateComputeFn>(gCreateCompute)(device,code,size,linkage,result);
-    if (SUCCEEDED(status) && result && *result && !tInside && gAttached.load(std::memory_order_acquire)
-        && device == gDevice.load(std::memory_order_acquire)) {
+    if (SUCCEEDED(status) && result && *result && !tInside && ShaderDevice(device)) {
         const DWORD saved = GetLastError();
         Inside inside;
         const auto group = shader_threads::Read(code,size);
@@ -7589,8 +7598,7 @@ HRESULT STDMETHODCALLTYPE ObservePixel(ID3D11Device* device, const void* code, S
     ID3D11ClassLinkage* linkage, ID3D11PixelShader** result)
 {
     const HRESULT status = reinterpret_cast<CreatePixelFn>(gCreatePixel)(device,code,size,linkage,result);
-    if (SUCCEEDED(status) && result && *result && !tInside && gAttached.load(std::memory_order_acquire)
-        && device == gDevice.load(std::memory_order_acquire)) {
+    if (SUCCEEDED(status) && result && *result && !tInside && ShaderDevice(device)) {
         const DWORD saved = GetLastError();
         Inside inside;
         PixelSlots slots;
@@ -7993,6 +8001,29 @@ bool SameModule(const void* one, const void* other) noexcept
         && GetModuleHandleExW(kFlags, static_cast<LPCWSTR>(other), &second) && first && first == second;
 }
 
+#ifdef XEMFG_KNOWN_TAA
+// ID3D11Device's CreateComputeShader and CreatePixelShader, in d3d11.dll itself and once in a process: every device's
+void HookShaders(ID3D11Device* device) noexcept
+{
+    static std::mutex mutex;
+    const std::lock_guard lock(mutex);
+    const HMODULE runtime = GetModuleHandleW(L"d3d11.dll");
+    const void* const known = runtime ? reinterpret_cast<const void*>(GetProcAddress(runtime, "D3D11CreateDevice")) : nullptr;
+    const MH_STATUS initialized = MH_Initialize();
+    if (!device || (initialized != MH_OK && initialized != MH_ERROR_ALREADY_INITIALIZED)) return;
+    void** const table = *reinterpret_cast<void***>(device);
+    const auto hook = [&](void* function, void* detour, void*& original) {
+        if (original || !SameModule(function, known) || MH_CreateHook(function, detour, &original) != MH_OK) return;
+        if (MH_EnableHook(function) != MH_OK) {
+            MH_RemoveHook(function);
+            original = nullptr;
+        }
+    };
+    hook(table[18], reinterpret_cast<void*>(&ObserveCompute), gCreateCompute);
+    hook(table[15], reinterpret_cast<void*>(&ObservePixel), gCreatePixel);
+}
+#endif
+
 // gLock held. Hooks the bodies the context's table shows that no hook is on yet. Looked at where the output merger's
 // targets change and at both ends of a frame's capture, on the thread the context is used from, and once from Attach.
 // `deferred`: the context is a deferred one (d3d11list.1), looked at once from Attach (ours), when a hook first sees
@@ -8232,6 +8263,9 @@ bool PlaceHooks(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Device
             LogLine(L"mip bias: the pixel shader's sampler binds could not be hooked; the game's textures keep their bias");
         }
     }
+#ifdef XEMFG_KNOWN_TAA
+    HookShaders(device);   // where the front's own device didn't show these functions
+#else
     // Optional observation on the native implementation only. A pre-existing
     // owner or an unsupported method leaves the other observers intact.
     void* const createCompute = (*reinterpret_cast<void***>(device))[18];
@@ -8243,7 +8277,7 @@ bool PlaceHooks(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Device
     }
     // Texture declarations are only used by Unity. The WARP fixture
     // supplies the same rendering sequence without loading the engine.
-#if !defined(MFG_SCENEFEED_TESTING) && !defined(XEMFG_KNOWN_TAA)
+#if !defined(MFG_SCENEFEED_TESTING)
     if (GetModuleHandleW(L"UnityPlayer.dll"))
 #endif
     {
@@ -8255,6 +8289,7 @@ bool PlaceHooks(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Device
             gCreatePixel = nullptr;
         }
     }
+#endif
     LogLine(L"hooks placed: %u functions, discards %ls", unsigned(placed.count), context1 ? L"observed" : L"not available");
     return true;
 }
@@ -8442,6 +8477,10 @@ catch (...)
 {
     return false;
 }
+
+#ifdef XEMFG_KNOWN_TAA
+void WatchShaders(ID3D11Device* device) noexcept { HookShaders(device); }
+#endif
 
 void Detach() noexcept
 try

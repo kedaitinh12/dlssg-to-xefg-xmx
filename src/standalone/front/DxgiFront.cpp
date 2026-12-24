@@ -548,6 +548,8 @@ void Install() noexcept
 	if (SUCCEEDED(hr))
 		hr = createDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, nullptr);
 	if (SUCCEEDED(hr))
+		WatchScene(device.Get());
+	if (SUCCEEDED(hr))
 		hr = factory->CreateSwapChainForHwnd(device.Get(), window, &d, nullptr, nullptr, &chain);
 	ComPtr<IDXGISwapChain3> chain3;
 	if (SUCCEEDED(hr))

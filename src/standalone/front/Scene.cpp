@@ -11,6 +11,7 @@
 #include "optiscaler_plugin.h"
 #include "game_inputs/game_inputs.h"
 #include "scene_feed/live.h"
+#include "scene_feed/live_d3d11.h"
 #include "scene_feed/live_opti.h"
 #include "nvsdk_ngx_params.h"
 
@@ -637,6 +638,12 @@ void StartScene() noexcept
 	}
 	gOn = true;
 	FrontLog("scene: the game's depth and motion vectors are looked for");
+}
+
+void WatchScene(ID3D11Device* any) noexcept
+{
+	if (gOn)
+		scene_feed::live11::WatchShaders(any);
 }
 
 void FollowScene(const ScenePlace& p, Block& block, uint32_t slot, uint64_t number) noexcept

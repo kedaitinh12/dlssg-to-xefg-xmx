@@ -131,6 +131,20 @@ Result Came(Result result, int x)
 	return result;
 }
 
+// Who has the keyboard, for what goes wrong where the window has to have it: something else on the machine can come to the front
+std::string InFront(HWND window)
+{
+	const HWND front = GetForegroundWindow();
+	if (front == window)
+		return "the window is in front";
+	char title[80]{}, name[80]{};
+	DWORD process = 0u;
+	GetWindowThreadProcessId(front, &process);
+	GetClassNameA(front, name, static_cast<int>(std::size(name)));
+	GetWindowTextA(front, title, static_cast<int>(std::size(title)));
+	return front ? "in front is '" + std::string(title) + "', a " + name + " of process " + std::to_string(process) : "no window is in front";
+}
+
 class Game
 {
 public:
@@ -713,7 +727,19 @@ void TaaChecks(SceneGame11& game, const std::wstring& log, const std::wstring& t
 	const size_t since = game.replaced.size() - replaced;
 	Check("super resolution takes the pass's place", goesOn && since >= 23u, std::to_string(since) + " of " + std::to_string(game.pictures - pictures) + " pictures");
 	if (!goesOn || since < 23u)
+	{
+		std::istringstream lines(Text(log));
+		int printed = 0;
+		for (std::string line; std::getline(lines, line) && printed < 60;)
+			for (const char* about : { "temporal_aa", "camera offset", " dlss ", "TAA", " trace ", "scene:", "super resolution", "audit PROVEN" })
+				if (line.find(about) != std::string::npos && line.find(" status ") == std::string::npos)
+				{
+					std::printf("%s\n", line.substr(0u, 420u).c_str());
+					++printed;
+					break;
+				}
 		return;
+	}
 	// What the upscaler was told is how the picture was moved: to the right and down
 	std::vector<std::pair<float, float>> said;
 	std::istringstream in(Text(told));
@@ -841,7 +867,10 @@ void LookChecks(HWND window, LookGame11& game, const std::wstring& hostLog, cons
 	}
 	std::printf("the mouse in a picture is %.0f to %.0f ms old. missing/turned:%s\n", youngest, oldest, trail.c_str());
 	std::snprintf(detail, sizeof(detail), "%.4f radians off on average instead of %.4f, %d frames", n ? left / n : 0.0, n ? off / n : 0.0, n);
-	Check("frames are turned to where the mouse points", n > 60 && left < off * 0.45, detail);
+	CURSORINFO cursor{ sizeof(cursor) };
+	GetCursorInfo(&cursor); // Frame Warp pauses while there is one
+	Check("frames are turned to where the mouse points", n > 60 && left < off * 0.45,
+		detail + std::string(n > 60 && left < off * 0.45 ? "" : ", " + InFront(window) + ", the cursor's flags are " + std::to_string(cursor.flags)));
 
 	// By what is on the display. Only a frame that isn't a blend of two has one direction to be found
 	const auto value = [](DWORD p) { return (static_cast<float>((p >> 16) & 255u) - 16.0f) / 224.0f; };
@@ -1733,7 +1762,8 @@ int main(int argc, char** argv)
 		play(8, nullptr);
 		const bool still = shownFrames() == before;
 		press(VK_END);
-		Check("the key turns it off and on", off && still && until(10000.0, [&] { return shownFrames() > before + 8u; }));
+		const bool on = off && still && until(10000.0, [&] { return shownFrames() > before + 8u; });
+		Check("the key turns it off and on", on, on ? "" : InFront(window));
 
 		press(VK_INSERT);
 		const bool opened = until(3000.0, [&] { return Count(Text(hostLog), "menu open") == 1u; }) && play(6, nullptr);
@@ -1746,7 +1776,7 @@ int main(int argc, char** argv)
 				panel += !Near(p, kDark, 6) && !Near(p, kLight, 6);
 		press(VK_INSERT);
 		Check("the menu opens and closes", opened && until(3000.0, [&] { return Count(Text(hostLog), "menu closed") == 1u; }), std::to_string(panel) + " of " +
-			std::to_string(row.size()) + " pixels of a row aren't the game's");
+			std::to_string(row.size()) + " pixels of a row aren't the game's, " + InFront(window));
 		if (outside)
 			Check("the game has the mouse and the keyboard back", until(3000.0, [&] { return at() == window && GetForegroundWindow() == window; }));
 	}
