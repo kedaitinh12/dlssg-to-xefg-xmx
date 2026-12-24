@@ -81,6 +81,35 @@ jobs:
             Copy-Item "$dir\build\native\bin\$arch\d3d10warp.dll" -Destination (New-Item -ItemType Directory -Force "tests\standalone\bin\warp\$arch").FullName
           }
 
+      # XeSS and FSR for the checks of super resolution, from their makers and from the mod with the faster shaders. They are only for
+      # these checks: none is in the repository or in a release
+      - name: XeSS and FSR
+        shell: pwsh
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          $amd = "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK"
+          $sdk2 = "$amd/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin"
+          $sr = (New-Item -ItemType Directory -Force "tests\standalone\bin\sr").FullName
+          foreach ($file in @(
+              @("xess\libxess.dll", "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxess.dll",
+                "251659DD84A3E84DE67C886A4186E01F3ECA49B00641906FE38BB6B807E5D5B7"),
+              @("fsr3\amd_fidelityfx_dx12.dll", "$amd/c6efa6bf7f2027b3ec94f28578bb5965eabb9e55/PrebuiltSignedDLL/amd_fidelityfx_dx12.dll",
+                "12A5081257EC95B0B53AD51B4A87FB3C03F97FE0BBB59F9496968F8D50EF93A6"),
+              @("fsr4\amd_fidelityfx_loader_dx12.dll", "$sdk2/amd_fidelityfx_loader_dx12.dll",
+                "E2191D3C0828BE45EB8AFFD4E3EC0378F2293ADC345B772A7170EDCF3B021ECB"),
+              @("fsr4\amd_fidelityfx_upscaler_dx12.dll", "$sdk2/amd_fidelityfx_upscaler_dx12.dll",
+                "AAD4FCCCCB29084A655F9A4F9F613BD22C8C03FB4A0F8840148CC6543B4CCACE"),
+              @("fsr4shaders.zip", "https://github.com/zgauthier2000/fsr4-shader-performance-overrides/releases/download/dll-2026-11-22/fsr4.1.2-igpu-cyboman-rdna3-2026-11-22.zip",
+                "D56A5C473B33AD7197BEB52A09EE6A664ABE6D84C29044068564C27962912E7D"))) {
+            $to = Join-Path $sr $file[0]
+            New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
+            Invoke-WebRequest $file[1] -OutFile $to
+            if ((Get-FileHash $to).Hash -ne $file[2]) { throw "Unexpected hash of $($file[0])" }
+          }
+          Expand-Archive "$sr\fsr4shaders.zip" "$sr\unpacked" -Force
+          New-Item -ItemType Directory -Force "$sr\fsr4shaders" | Out-Null
+          Copy-Item "$sr\fsr4\amd_fidelityfx_loader_dx12.dll", "$sr\unpacked\exact\amd_fidelityfx_upscaler_dx12.dll" "$sr\fsr4shaders"
+
       - name: Run
         shell: pwsh
         run: |
