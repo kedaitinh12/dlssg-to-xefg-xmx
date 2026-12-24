@@ -243,7 +243,7 @@ int Case(const std::string& which, const std::filesystem::path& here)
 			Presets(api);
 	}
 	else if (which == "presets")
-		Check(Folder(0) == "game" && Folder(1) == "game" && one->preset == 11u && two->preset == 5u, "the presets without the mod's dlls", said);
+		Check(Folder(0) == "game" && Folder(1) == "game" && one->preset == 11u && two->preset == 5u && state.dll[0].why == "this was off when the game started DLSS", "the presets without the mod's dlls", said);
 	else if (which == "unsigned")
 		Check(Folder(0) == "game" && state.dll[0].why == "it isn't signed by NVIDIA" && one->preset == 11u, "a dll that NVIDIA hasn't signed isn't taken", said);
 	else if (which == "off")
@@ -254,7 +254,7 @@ int Case(const std::string& which, const std::filesystem::path& here)
 	}
 	else // late
 	{
-		Check(Folder(0) == "game" && !state.dll[0].ours && state.dll[0].running == "310.1.0.0" && state.dll[0].why == "the game had started DLSS before", "turned on while the game runs: its dll stays, and the menu says why", said);
+		Check(Folder(0) == "game" && !state.dll[0].ours && state.dll[0].running == "310.1.0.0" && state.dll[0].why == "the game had started DLSS before" && state.dll[1].why == "the game's is 310.5.0.0, not older", "turned on while the game runs: its dll stays, and the menu says why", said);
 		FakeHandle* const next = Create(kApis[0], 1u, sr);
 		Check(one->preset == 10u && next && next->preset == 11u && Evaluate(kApis[0], next, sr) == 11u && Evaluate(kApis[0], one, sr) == 10u, "and the preset comes with the next feature");
 	}

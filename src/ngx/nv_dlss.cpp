@@ -398,10 +398,13 @@ void NvDlss::Loaded(const wchar_t* path, HMODULE module) noexcept
 		std::scoped_lock lock(gMutex);
 		const Own& own = LookLocked(kind);
 		std::error_code error;
-		gDlls[kind].running = PeVersion::QueryModuleFileVersionString(module);
+		PeVersion::FileVersion version;
+		PeVersion::QueryModuleFileVersion(module, version);
+		gDlls[kind].running = PeVersion::Format(version);
 		gDlls[kind].ours = !own.path.empty() && std::filesystem::equivalent(own.path, file, error);
 		if (!gDlls[kind].ours && own.usable && gDlls[kind].why.empty())
-			gDlls[kind].why = "the game had started DLSS before";
+			gDlls[kind].why = !Newer(own.version, version) ? "the game's is " + gDlls[kind].running + ", not older" :
+				gChoice.ownDlls ? "the game had started DLSS before" : "this was off when the game started DLSS";
 	}
 	catch (...)
 	{
