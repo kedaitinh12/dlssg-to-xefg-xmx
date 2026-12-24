@@ -3,6 +3,7 @@
 // What the standalone host takes from the rest of the mod, for a dll without it: the log, and the exports it calls. The frames come from
 // GeneratorTest.cpp here, so XeFG and Intel's dll aren't needed. In its own process the host gets the test's WARP from here.
 
+#include "../../src/FrameGenerator.h"
 #include "../../src/Log.h"
 #include "../../src/NGX.h"
 #include "../../src/XeFG.h"
@@ -59,6 +60,7 @@ void Write(std::string_view level, std::string_view message)
 } // namespace Log
 
 bool XeFG::SupportsInterpolationTime() { return false; }
+bool FrameGenerator::OnWmmaBridge() noexcept { return false; }
 
 extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* api, OptiPlugin* plugin)
 {
