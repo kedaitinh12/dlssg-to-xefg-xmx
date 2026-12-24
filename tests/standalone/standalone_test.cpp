@@ -994,7 +994,7 @@ void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 	std::istringstream in(find != INVALID_HANDLE_VALUE ? Text(folder + found.cFileName) : std::string{});
 	std::string line;
 	std::getline(in, line);
-	const std::vector<std::string> want{ "FrameType", "FrameTime", "CPUBusy", "CPUWait", "DisplayedTime", "AnimationError", "MsBetweenPresents" };
+	const std::vector<std::string> want{ "FrameType", "FrameTime", "CPUBusy", "CPUWait", "DisplayedTime", "AnimationError", "MsBetweenPresents", "CPUStartTime" };
 	std::vector<size_t> column(want.size(), 0u);
 	size_t columns = 0u;
 	std::istringstream head(line);
@@ -1007,9 +1007,10 @@ void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 	struct Line
 	{
 		bool own;
-		double frame; // 0: not known
+		double start, frame; // below 0: not known
 	};
 	std::vector<Line> file;
+	std::vector<double> times;
 	while (std::getline(in, line))
 	{
 		std::vector<std::string> v;
@@ -1022,48 +1023,62 @@ void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 			continue;
 		}
 		const auto value = [&](size_t i) { return v[column[i]] == "NA" ? 0.0 : std::atof(v[column[i]].c_str()); };
+		const auto known = [&](size_t i) { return v[column[i]] == "NA" ? -1.0 : std::atof(v[column[i]].c_str()); };
 		(v[column[0]] == "Application" ? own : generated)++;
-		file.push_back({ v[column[0]] == "Application", value(1) });
+		file.push_back({ v[column[0]] == "Application", known(7), known(1) });
 		apart += value(6);
 		if (v[column[1]] != "NA")
 		{
 			++timed;
+			times.push_back(value(1));
 			bad += std::fabs(value(1) - value(2) - value(3)) > 0.001 || value(2) < 0.0 || value(3) < 0.0;
 		}
 		displayed += v[column[4]] != "NA";
 		error += std::fabs(value(5));
 	}
-	// Both from the first line to the last one there is in both. In the record, a picture's time is since the one before, which is two
-	// pictures' where the host had to leave one out. The file says NA for the one before then, so those aren't compared
-	double frame = 0.0, games = 0.0, shown = 0.0;
-	int pictures = 0;
-	const auto lines = (std::min)(all.size(), file.size());
+	std::sort(times.begin(), times.end());
+	const double usual = times.empty() ? 0.0 : times[times.size() / 2u];
+	// A picture's time is until the next one starts. It isn't known where the next one never got to the host, which leaves some out when it is
+	// slow: then there is more than one picture's time until the next line of the game's. How often that is says how quick this computer is
+	int without = 0, unexplained = 0;
 	const Line* before = nullptr;
-	double beforeAt = 0.0;
+	for (const Line& l : file)
+	{
+		if (!l.own || l.start < 0.0)
+			continue;
+		if (before && before->frame >= 0.0)
+			bad += std::fabs(before->start + before->frame - l.start) > 0.001;
+		else if (before)
+		{
+			++without;
+			unexplained += l.start - before->start < 1.4 * usual;
+		}
+		before = &l;
+	}
+	// And both from the first line to the last one there is in both: the same kinds of frames, over the same time
+	double shown = 0.0, first[2]{}, last[2]{};
+	const auto lines = (std::min)(all.size(), file.size());
+	bool any = false;
 	for (size_t i = 0u; i < lines; ++i)
 	{
 		if (i != 0u)
 			shown += all[i].shown - all[i - 1u].shown;
 		const bool picture = all[i].frame == all[i].frames;
 		bad += picture != file[i].own;
-		if (!picture)
+		if (!picture || file[i].start < 0.0)
 			continue;
-		if (before && before->frame > 0.0 && file[i].frame > 0.0)
-		{
-			frame += file[i].frame;
-			games += all[i].game - beforeAt;
-			++pictures;
-		}
-		before = &file[i];
-		beforeAt = all[i].game;
+		last[0] = file[i].start;
+		last[1] = all[i].game;
+		if (!any)
+			first[0] = last[0], first[1] = last[1];
+		any = true;
 	}
-	games /= (std::max)(pictures, 1);
-	frame /= (std::max)(pictures, 1);
-	char detail[320];
-	std::snprintf(detail, sizeof(detail), "%d of the game's and %d generated, %d wrong. A picture takes %.2f ms by the file and %.2f by the record, all frames %.0f and %.0f ms", own, generated,
-		bad, frame, games, apart, shown);
-	Check("the file with the measurements agrees with the record", columns == 24u && own > 20 && generated > 20 && bad == 0 && timed * 10 > own * 9 && std::fabs(frame - games) < 0.03 * games &&
-		std::fabs(apart - shown) < 0.02 * shown, detail);
+	const double inFile = last[0] - first[0], inRecord = last[1] - first[1];
+	char detail[400];
+	std::snprintf(detail, sizeof(detail), "%d of the game's and %d generated, %d wrong. The game's take %.2f ms, %d aren't known, %d of them without a reason. All of them %.0f ms by the file and %.0f by the record, "
+		"all frames %.0f and %.0f ms", own, generated, bad, usual, without, unexplained, inFile, inRecord, apart, shown);
+	Check("the file with the measurements agrees with the record", columns == 24u && own > 20 && generated > 20 && bad == 0 && timed > 10 && unexplained * 20 <= own &&
+		std::fabs(inFile - inRecord) < 2.0 * usual + 0.01 * inRecord && std::fabs(apart - shown) < 0.02 * shown, detail);
 	if (displayed == 0)
 		NotRun("the display's times are known", "DXGI tells none here");
 	else
