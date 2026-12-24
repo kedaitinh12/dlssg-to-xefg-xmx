@@ -1688,17 +1688,18 @@ namespace
 			{
 				ScopedDisable dis(hudAlphaDisabled);
 				if (api->Checkbox(hudAlphaDisabled
-					? "HUD alpha blending (Tier 2, experimental) (needs HUDless UI)"
-					: "HUD alpha blending (Tier 2, experimental)", &hudAlpha))
+					? "HUD alpha blending (DX12, experimental) (needs HUDless UI)"
+					: "HUD alpha blending (DX12, experimental)", &hudAlpha))
 				{
 					Plugin::options.hudAlphaComposite = hudAlpha;
 					api->SetBool(self, "HudAlphaComposite", hudAlpha);
 					NotifySettingChanged(NoticeKind::LiveSaved, "HUD alpha blending");
 				}
 			}
-			HelpMarker("Opt-in (OFF by default; XEFG_HUD_ALPHA=1): blends translucent Tier 2 HUD\n"
-					   "edges smoothly using continuous alpha coverage on SDR UNORM and scRGB FP16.\n"
-					   "HDR10 PQ stays on the binary path.");
+			HelpMarker("For games that give a picture without their HUD. What is behind a translucent panel, a vignette or a glow of\n"
+					   "the HUD stands still in the generated frames otherwise, and only moves with the game's own ones: with this\n"
+					   "it moves in all of them. Auto uses Tier 2 for it then, and there's no fringe of old picture around the HUD.\n"
+					   "Off by default (XEFG_HUD_ALPHA=1). New, not tried in a game yet.");
 
 			bool hudDebug = Plugin::options.hudDebugMagenta;
 			const bool hudDebugDisabled = !hudlessUi;
@@ -1731,8 +1732,8 @@ namespace
 					NotifySettingChanged(NoticeKind::LiveTemp, "HUD alpha debug");
 				}
 			}
-			HelpMarker("Test mode: displays Tier 2 continuous HUD alpha coverage as grayscale\n"
-					   "(black = 0 background, gray = translucent edge, white = 1 opaque HUD).");
+			HelpMarker("Test mode: shows how opaque the HUD is taken for with HUD alpha blending\n"
+					   "(black = no HUD, gray = translucent, white = opaque).");
 
 			bool uiCooldown = Plugin::options.uiTransitionCooldown;
 			if (api->Checkbox("UI / HUDless transition guard (10 frames)", &uiCooldown))

@@ -4,7 +4,8 @@
 //   continuously monitored by a lightweight 1/16-pixel GPU Pixel-Diff Guard (zero GPU stall).
 //
 // Tier 2 (HudDiffComposite): XeFG interpolates clean HUD-less scene in UI_MODE_AUTO and a lightweight 3x3
-//   dilated compute shader (|Real - Hudless| > tolerance) composites HUD pixels on top.
+//   dilated compute shader (|Real - Hudless| > tolerance) composites HUD pixels on top. With "HUD alpha blending" a translucent
+//   interface keeps the generated scene behind it, and Auto takes this tier instead of Tier 1.
 //
 // Tier 3 (Hybrid: Tone-Map Matcher + Static HUD Mask):
 //   Combines two complementary protection engines, each handling the UI elements it is best suited for:
@@ -20,6 +21,7 @@
 //   the scene behind it. Auto has it instead of the Static HUD Mask alone (HudTier4Auto, on by default), wherever it can run.
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 
 namespace HudTier
@@ -109,6 +111,7 @@ namespace HudTier
 		bool toneMapMatchAvailable = false;      // Inline DX12 256-bin Tone-Map Matcher available (false on Vulkan)
 		bool preferTier2ForNativeIssues = false; // True if XeFG native UI composition previously stalled/failed
 		bool preferNativeForWmma = false;        // True on active D3D12->Vulkan WMMA bridge: Auto keeps hardware WMMA
+		bool hudAlpha = false;                   // "HUD alpha blending" is on and can run: Auto takes Tier 2 for it instead of Tier 1
 		bool cleanerUiUsable = false;            // True when W1d quads + Cleaner UI shaders/latch are ready
 		const char* cleanerUiReason = "unavailable";
 		bool tier4AutoEnabled = false;           // HudTier4Auto: allow Auto to escalate Tier 3 -> Tier 4
@@ -871,8 +874,9 @@ namespace HudTier
 
 			if (hudlessUsable)
 			{
+				const bool forAlpha = in.hudAlpha && !in.preferNativeForWmma;
 				if (in.mode == Mode::Tier2DiffComposite ||
-					(in.mode == Mode::Auto && in.preferTier2ForNativeIssues && in.gpuComputeAvailable))
+					(in.mode == Mode::Auto && (in.preferTier2ForNativeIssues || forAlpha) && in.gpuComputeAvailable))
 				{
 					if (in.gpuComputeAvailable)
 					{
@@ -886,9 +890,8 @@ namespace HudTier
 						d.useHudlessAsSceneSource = !suppressHudless;
 						d.runHudDiffGuard = true;
 						d.runHudDiffComposite = !suppressHudless;
-						d.reason = (in.mode == Mode::Tier2DiffComposite)
-							? "tier2-diff-composite"
-							: "tier1-issue -> tier2-diff-composite";
+						d.reason = (in.mode == Mode::Tier2DiffComposite) ? "tier2-diff-composite"
+							: in.preferTier2ForNativeIssues ? "tier1-issue -> tier2-diff-composite" : "hud-alpha -> tier2-diff-composite";
 						return d;
 					}
 				}
@@ -1199,17 +1202,8 @@ namespace HudTier
 		return (dY <= tolY) && (dChroma <= tolC);
 	}
 
-	// Continuous HUD coverage & alpha-blended composite policy (v17r108 H0/H1).
-	// Coverage estimator and blend formula adapted from larp-more-better v0.6.3
-	// (crates/larp-gpu/src/framewarp.hlsl, GPL-3.0-or-later).
-	inline float SanitizeScRgbChannel(float v) noexcept
-	{
-		return (v == v && v > -1e30f && v < 1e30f) ? v : 0.0f;
-	}
-
-	inline float HudAbsF(float v) noexcept { return v < 0.0f ? -v : v; }
-	inline float HudMax2(float a, float b) noexcept { return a > b ? a : b; }
-	inline float HudMax3(float a, float b, float c) noexcept { return HudMax2(HudMax2(a, b), c); }
+	// Tier 2 with a translucent interface, as HudTierPass.cpp's kHudAlphaHlsl has it: a pixel of the picture is what the interface adds plus some part
+	// of the scene behind it. That part is how much of the scene's change between the two real frames shows in the picture.
 	inline float HudSaturate(float v) noexcept { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
 
 	inline float HudSmoothstep(float edge0, float edge1, float x) noexcept
@@ -1220,53 +1214,70 @@ namespace HudTier
 		return t * t * (3.0f - 2.0f * t);
 	}
 
-	// Estimates continuous HUD alpha coverage in [0, 1] from real backbuffer (b) and HUDless (h).
-	// Handles both brightening and darkening HUD (drop shadows via -d) and negative/HDR scRGB values without NaN.
-	inline float ComputeHudCoverage(float bR, float bG, float bB,
-	                                float hR, float hG, float hB,
-	                                bool fp16ScRgb = false) noexcept
+	inline float HudCode(float v, bool scRgb) noexcept // scRGB goes by its square root
 	{
-		const float sbR = fp16ScRgb ? SanitizeScRgbChannel(bR) : SanitizeChannel(bR);
-		const float sbG = fp16ScRgb ? SanitizeScRgbChannel(bG) : SanitizeChannel(bG);
-		const float sbB = fp16ScRgb ? SanitizeScRgbChannel(bB) : SanitizeChannel(bB);
-		const float shR = fp16ScRgb ? SanitizeScRgbChannel(hR) : SanitizeChannel(hR);
-		const float shG = fp16ScRgb ? SanitizeScRgbChannel(hG) : SanitizeChannel(hG);
-		const float shB = fp16ScRgb ? SanitizeScRgbChannel(hB) : SanitizeChannel(hB);
+		if (!(v - v == 0.0f)) // neither a number nor finite
+			return 0.0f;
+		return scRgb ? (v < 0.0f ? -std::sqrt(-v) : std::sqrt(v)) : HudSaturate(v);
+	}
+	inline float HudDecode(float v, bool scRgb) noexcept { return scRgb ? v * (v < 0.0f ? -v : v) : (v > 0.0f ? v : 0.0f); }
 
-		const float dR = sbR - shR;
-		const float dG = sbG - shG;
-		const float dB = sbB - shB;
+	struct HudAlphaTexel // of the later real frame and of the one before, with and without the interface
+	{
+		float real[3], hudless[3], realBefore[3], hudlessBefore[3];
+	};
 
-		const float peak = fp16ScRgb
-			? HudMax3(1.0f, HudMax3(HudAbsF(shR), HudAbsF(shG), HudAbsF(shB)),
-			          HudMax3(HudAbsF(sbR), HudAbsF(sbG), HudAbsF(sbB)))
-			: 1.0f;
+	struct HudAlphaSums
+	{
+		float scene = 0.0f, both = 0.0f, picture = 0.0f; // the scene's change squared, that times the picture's, the picture's squared
+		float sure = 0.0f;                               // that there's interface at all
+	};
 
-		const float lowerR = fp16ScRgb ? HudMax3(0.5f, -shR, -sbR) : 0.0f;
-		const float lowerG = fp16ScRgb ? HudMax3(0.5f, -shG, -sbG) : 0.0f;
-		const float lowerB = fp16ScRgb ? HudMax3(0.5f, -shB, -sbB) : 0.0f;
-
-		const float aR = HudMax2(dR / HudMax2(peak - shR, 1e-3f), -dR / HudMax2(shR + lowerR, 1e-3f));
-		const float aG = HudMax2(dG / HudMax2(peak - shG, 1e-3f), -dG / HudMax2(shG + lowerG, 1e-3f));
-		const float aB = HudMax2(dB / HudMax2(peak - shB, 1e-3f), -dB / HudMax2(shB + lowerB, 1e-3f));
-
-		const float rawAlpha = HudSaturate(HudMax3(aR, aG, aB));
-		const float maxAbsD = HudMax3(HudAbsF(dR), HudAbsF(dG), HudAbsF(dB));
-		const float gate = HudSmoothstep(1.5f / 255.0f, 4.0f / 255.0f, maxAbsD / peak);
-		return rawAlpha * gate;
+	inline HudAlphaSums SumHudAlpha(const HudAlphaTexel& t, bool scRgb = false) noexcept
+	{
+		HudAlphaSums s{};
+		float most = 0.0f;
+		for (int i = 0; i < 3; ++i)
+		{
+			const float apart = HudCode(t.real[i], scRgb) - HudCode(t.hudless[i], scRgb);
+			most = apart > most ? apart : (-apart > most ? -apart : most);
+		}
+		s.sure = HudSmoothstep(1.5f / 255.0f, 4.0f / 255.0f, most);
+		if (s.sure > 0.0f)
+			for (int i = 0; i < 3; ++i)
+			{
+				const float scene = HudCode(t.hudless[i], scRgb) - HudCode(t.hudlessBefore[i], scRgb);
+				const float picture = HudCode(t.real[i], scRgb) - HudCode(t.realBefore[i], scRgb);
+				s.scene += scene * scene;
+				s.both += picture * scene;
+				s.picture += picture * picture;
+			}
+		return s;
 	}
 
-	// Blends generated scene pixel (gen) with real HUD pixel (b) and real HUDless (h): out = b + (1 - a) * (gen - h).
-	inline float CompositeHudAlphaChannel(float b, float h, float gen, float alpha, bool fp16ScRgb = false) noexcept
+	// Of the middle one of 3x3 pixels: 0 opaque, 1 nothing there but what the interface adds
+	inline float HudThrough(const HudAlphaSums (&s)[9]) noexcept
 	{
-		const float a = HudSaturate(alpha);
-		if (a >= 1.0f)
-			return fp16ScRgb ? SanitizeScRgbChannel(b) : SanitizeChannel(b);
-		const float sb = fp16ScRgb ? SanitizeScRgbChannel(b) : SanitizeChannel(b);
-		const float sh = fp16ScRgb ? SanitizeScRgbChannel(h) : SanitizeChannel(h);
-		const float sg = fp16ScRgb ? SanitizeScRgbChannel(gen) : SanitizeChannel(gen);
-		const float out = sb + (1.0f - a) * (sg - sh);
-		return fp16ScRgb ? out : HudMax2(0.0f, out);
+		const HudAlphaSums& own = s[4];
+		const float share = 0.0022145f / (0.0022145f + 4.0f * own.scene);
+		float scene = own.scene, both = own.both;
+		for (int i = 0; i < 9; ++i)
+			if (i != 4)
+			{
+				scene += share * s[i].scene;
+				both += share * s[i].both;
+			}
+		const float through = HudSaturate(both / (scene + 0.0001038f));
+		const float left = own.picture - 2.0f * through * own.both + through * through * own.scene;
+		const float unexplained = left > 0.0f ? left : 0.0f;
+		return through * (1.0f - HudSmoothstep(1.0f, 4.0f, unexplained / (0.0004152f + 0.02f * own.scene)));
+	}
+
+	inline float BlendHudAlpha(float real, float hudless, float generated, float through, float sure, bool scRgb = false) noexcept
+	{
+		const float scene = HudCode(generated, scRgb);
+		const float shown = HudCode(real, scRgb) + through * (scene - HudCode(hudless, scRgb));
+		return HudDecode(scene + (shown - scene) * sure, scRgb);
 	}
 
 	enum class HudAlphaFormatKind : uint8_t
@@ -1304,6 +1315,7 @@ namespace HudTier
 	};
 
 	inline HudAlphaPlan EvaluateHudAlphaPlan(bool enabled, bool fromToneMatched,
+	                                         bool hasBothFrames, // the earlier real frame as well, with and without the interface
 	                                         HudAlphaFormatKind formatKind,
 	                                         bool typedUavLoadSupported,
 	                                         bool uavPsoReady,
@@ -1319,10 +1331,10 @@ namespace HudTier
 			plan.reason = "tone_matched_t3";
 			return plan;
 		}
-		if (formatKind == HudAlphaFormatKind::Hdr10Pq)
+		if (!hasBothFrames)
 		{
 			plan.state = "fallback_binary";
-			plan.reason = "hdr10_pq";
+			plan.reason = "one_frame";
 			return plan;
 		}
 		if (formatKind == HudAlphaFormatKind::Unsupported)

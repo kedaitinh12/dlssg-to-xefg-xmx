@@ -3323,6 +3323,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	hudInputs.hasSeparateUiPlane = false;
 	hudInputs.gpuComputeAvailable = hudComputeReady;
 	hudInputs.toneMapMatchAvailable = hudComputeReady && HudTierPass::IsToneMapMatchSupported(backbufferFormat);
+	hudInputs.hudAlpha = hudComputeReady && Plugin::options.hudAlphaComposite.load(std::memory_order_relaxed) && hudTierPass.CanBlendAlpha(backbufferFormat);
 	hudInputs.preferNativeForWmma = UseWmmaBridge(wanted.model, D3D12VulkanWmma::Active() || D3D12VulkanWmma::NeedsRecovery());
 	hudInputs.cleanerUiUsable = !vkd3dInterop && optStatus.cleanerUiUsable;
 	hudInputs.cleanerUiReason = (!vkd3dInterop && !optStatus.cleanerUiReason.empty()) ? optStatus.cleanerUiReason.c_str() : "unavailable";
@@ -6749,10 +6750,12 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 						{
 							const bool useHudAlpha = Plugin::options.hudAlphaComposite.load(std::memory_order_relaxed);
 							const bool debugAlphaGray = Plugin::options.hudDebugAlphaGray.load(std::memory_order_relaxed);
+							const Frame& prevFrame = context->frames[context->PrevIndex()];
 							hudTierPass.RecordHudDiffComposite(cmdList, curFrame.backbuffer.Get(), XeFGInputState,
 								compositeHudless, XeFGInputState, compositeTarget, OutputState,
 								updateDiffCounter, debugMagenta, hudDecision.runToneMapMatch && curFrame.matchedHudless != nullptr,
-								useHudAlpha, debugAlphaGray);
+								useHudAlpha, debugAlphaGray,
+								prevFrame.valid ? prevFrame.backbuffer.Get() : nullptr, prevFrame.valid ? prevFrame.hudless.Get() : nullptr);
 						}
 						// In Tier 3 Hybrid, Static HUD Mask runs alongside Tone-Map Match to lock fixed UI (crosshairs/text)
 						// sharp, and takes over completely when HUDLess is missing or Tone-Map Match is unavailable.

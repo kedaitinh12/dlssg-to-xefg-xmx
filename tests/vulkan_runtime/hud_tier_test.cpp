@@ -47,6 +47,20 @@ int main()
 		CHECK(!d.runHudDiffComposite);
 		CHECK(!d.runStaticHudUpdate);
 		CHECK(!d.runStaticHudComposite);
+
+		// HUD alpha blending is Tier 2's: Auto takes that one for it, but not for the price of the hardware WMMA route
+		in.hudAlpha = true;
+		const auto a = sm.Evaluate(in);
+		CHECK(a.activeTier == ActiveTier::Tier2DiffComposite && a.useHudlessAsSceneSource && a.runHudDiffComposite && !a.useXeFgNativeUi);
+		CHECK(std::string_view(a.reason) == "hud-alpha -> tier2-diff-composite");
+		in.preferNativeForWmma = true;
+		CHECK(sm.Evaluate(in).activeTier == ActiveTier::Tier1Native);
+		in.preferNativeForWmma = false;
+		in.mode = Mode::Tier1NativeOnly;
+		CHECK(sm.Evaluate(in).activeTier == ActiveTier::Tier1Native);
+		in.mode = Mode::Auto;
+		in.gpuComputeAvailable = false;
+		CHECK(sm.Evaluate(in).activeTier == ActiveTier::Tier1Native);
 	}
 
 	// 2. Color/tonemap-mismatched HUDless (>38% diff for 6 frames, e.g. RenoDX HDR) ->

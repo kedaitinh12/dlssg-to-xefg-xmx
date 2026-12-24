@@ -7673,69 +7673,105 @@ int main()
 		}
 	}
 
-	// v17r108 H0/H1: Continuous HUD coverage (larp-more-better GPL-3.0) & Tier 2 alpha plan
+	// Tier 2 with a translucent interface: how much of the scene shows through it, by both real frames
 	{
 		using namespace HudTier;
-		// H0-1: Opaque HUD -> 1.0
+		// 3x3 pixels of a scene that changes, under an interface that lets part of it through
+		const auto texels = [](float through, const std::array<float, 3>& adds, float flicker, float scale, bool changes) {
+			std::array<HudAlphaTexel, 9> t{};
+			for (int i = 0; i < 9; ++i)
+				for (int c = 0; c < 3; ++c)
+				{
+					const float before = scale * (0.2f + 0.05f * static_cast<float>((i * 5 + c * 3) % 7));
+					const float now = changes ? scale * (0.45f - 0.04f * static_cast<float>((i * 3 + c) % 5)) : before;
+					t[i].hudless[c] = now;
+					t[i].hudlessBefore[c] = before;
+					t[i].real[c] = adds[c] + through * now + flicker;
+					t[i].realBefore[c] = adds[c] + through * before;
+				}
+			return t;
+		};
+		const auto throughOf = [](const std::array<HudAlphaTexel, 9>& t, bool scRgb, float* sure = nullptr) {
+			HudAlphaSums s[9];
+			for (int i = 0; i < 9; ++i) s[i] = SumHudAlpha(t[i], scRgb);
+			if (sure) *sure = s[4].sure;
+			return HudThrough(s);
+		};
+		// Opaque, a panel, a vignette and a glow, whatever color they have
+		for (const float through : { 0.0f, 0.4f, 0.75f, 1.0f })
 		{
-			const float a = ComputeHudCoverage(1.0f, 1.0f, 1.0f, 0.2f, 0.2f, 0.2f, false);
-			CHECK(a > 0.999f && a <= 1.0f);
+			float sure = 0.0f;
+			const float found = throughOf(texels(through, { 0.1f, 0.15f, 0.12f }, 0.0f, 1.0f, true), false, &sure);
+			CHECK(std::fabs(found - through) < 0.02f && sure > 0.99f);
 		}
-		// H0-2: 50% white over 0.4 gray (b = 0.5*1.0 + 0.5*0.4 = 0.7) -> ~0.5
+		// The generated frame has the scene that it should have behind it
 		{
-			const float a = ComputeHudCoverage(0.7f, 0.7f, 0.7f, 0.4f, 0.4f, 0.4f, false);
-			CHECK(a > 0.49f && a < 0.51f);
+			const auto t = texels(0.4f, { 0.1f, 0.15f, 0.12f }, 0.0f, 1.0f, true);
+			const float found = throughOf(t, false);
+			CHECK(std::fabs(BlendHudAlpha(t[4].real[0], t[4].hudless[0], 0.5f, found, 1.0f) - (0.1f + 0.4f * 0.5f)) < 0.005f);
+			CHECK(std::fabs(BlendHudAlpha(0.8f, 0.2f, 0.5f, 0.0f, 1.0f) - 0.8f) < 1e-5f); // opaque: the picture's own
+			CHECK(std::fabs(BlendHudAlpha(0.8f, 0.2f, 0.5f, 0.0f, 0.0f) - 0.5f) < 1e-5f); // no interface: the generated scene
 		}
-		// H0-3: Noise below 1.5/255 -> 0.0
+		// Nothing shows through one that changed by itself in the meantime, and nothing is known where the scene stands still
+		CHECK(throughOf(texels(0.4f, { 0.1f, 0.15f, 0.12f }, 0.3f, 1.0f, true), false) == 0.0f);
+		CHECK(throughOf(texels(0.4f, { 0.1f, 0.15f, 0.12f }, 0.0f, 1.0f, false), false) == 0.0f);
+		// No interface: under 1.5/255
 		{
-			const float eps = 1.0f / 255.0f;
-			CHECK(ComputeHudCoverage(0.5f + eps, 0.5f, 0.5f - eps, 0.5f, 0.5f, 0.5f, false) == 0.0f);
+			HudAlphaTexel t{ { 0.5f + 1.0f / 255.0f, 0.5f, 0.5f - 1.0f / 255.0f }, { 0.5f, 0.5f, 0.5f }, { 0.1f, 0.1f, 0.1f }, { 0.9f, 0.9f, 0.9f } };
+			const auto s = SumHudAlpha(t);
+			CHECK(s.sure == 0.0f && s.scene == 0.0f && s.both == 0.0f && s.picture == 0.0f);
 		}
-		// H0-4: Darkening HUD (drop shadow via -d branch) -> > 0
+		// scRGB in linear light, dark and bright: by its square root what shows through isn't the same share, but near it
+		for (const float scale : { 0.05f, 1.0f, 8.0f })
 		{
-			const float a = ComputeHudCoverage(0.3f, 0.3f, 0.3f, 0.6f, 0.6f, 0.6f, false);
-			CHECK(a > 0.49f && a < 0.51f);
+			CHECK(throughOf(texels(0.0f, { 0.1f * scale, 0.1f * scale, 0.1f * scale }, 0.0f, scale, true), true) == 0.0f);
+			const auto t = texels(0.5f, { 0.02f * scale, 0.02f * scale, 0.02f * scale }, 0.0f, scale, true);
+			const float found = throughOf(t, true);
+			const float generated = 0.5f * (t[4].hudless[1] + t[4].hudlessBefore[1]);
+			const float want = 0.02f * scale + 0.5f * generated;
+			CHECK(std::fabs(BlendHudAlpha(t[4].real[1], t[4].hudless[1], generated, found, 1.0f, true) - want) < 0.03f * want);
 		}
-		// H0-5: scRGB negative and > 1.0 values + NaN/Inf -> finite in [0, 1], no NaN
+		// Negative, not finite: still a number between 0 and 1
 		{
-			const float aNeg = ComputeHudCoverage(-0.1f, 0.5f, 3.0f, -0.2f, 0.1f, 2.5f, true);
-			CHECK(aNeg == aNeg && aNeg >= 0.0f && aNeg <= 1.0f);
-			const float nanV = std::numeric_limits<float>::quiet_NaN();
-			const float infV = std::numeric_limits<float>::infinity();
-			const float aNan = ComputeHudCoverage(nanV, infV, -infV, 0.5f, nanV, 2.0f, true);
-			CHECK(aNan == aNan && aNan >= 0.0f && aNan <= 1.0f);
-		}
-		// Blend formula: a == 1 -> b, a == 0 -> gen, 0 < a < 1 -> b + (1-a)*(gen - h)
-		{
-			CHECK(std::fabs(CompositeHudAlphaChannel(0.8f, 0.2f, 0.5f, 1.0f, false) - 0.8f) < 1e-5f);
-			CHECK(std::fabs(CompositeHudAlphaChannel(0.2f, 0.2f, 0.6f, 0.0f, false) - 0.6f) < 1e-5f);
-			CHECK(std::fabs(CompositeHudAlphaChannel(0.7f, 0.4f, 0.6f, 0.5f, false) - 0.8f) < 1e-5f);
+			const float nanV = std::numeric_limits<float>::quiet_NaN(), infV = std::numeric_limits<float>::infinity();
+			std::array<HudAlphaTexel, 9> t{};
+			for (auto& x : t) x = { { nanV, infV, -infV }, { 0.5f, nanV, 2.0f }, { -0.1f, 0.5f, 3.0f }, { -0.2f, 0.1f, 2.5f } };
+			for (const bool scRgb : { false, true })
+			{
+				const float found = throughOf(t, scRgb);
+				CHECK(found >= 0.0f && found <= 1.0f);
+				CHECK(std::isfinite(BlendHudAlpha(nanV, -infV, infV, found, 1.0f, scRgb)));
+			}
+			CHECK(BlendHudAlpha(-0.1f, -0.1f, -0.1f, 1.0f, 1.0f, true) < 0.0f && BlendHudAlpha(-0.1f, 0.0f, 0.0f, 1.0f, 1.0f) == 0.0f);
 		}
 		// H1 read-path and format gating
 		{
-			const auto off = EvaluateHudAlphaPlan(false, false, HudAlphaFormatKind::SdrUnorm, true, true, true);
+			const auto off = EvaluateHudAlphaPlan(false, false, true, HudAlphaFormatKind::SdrUnorm, true, true, true);
 			CHECK(!off.useAlpha && off.readMode == HudAlphaReadMode::Off && std::string(off.state) == "off");
 
-			const auto sdrUav = EvaluateHudAlphaPlan(true, false, HudAlphaFormatKind::SdrUnorm, true, true, true);
+			const auto sdrUav = EvaluateHudAlphaPlan(true, false, true, HudAlphaFormatKind::SdrUnorm, true, true, true);
 			CHECK(sdrUav.useAlpha && !sdrUav.fp16ScRgb && sdrUav.readMode == HudAlphaReadMode::Uav &&
 				std::string(HudAlphaReadModeName(sdrUav.readMode)) == "uav");
 
-			const auto sdrCopy = EvaluateHudAlphaPlan(true, false, HudAlphaFormatKind::SdrUnorm, false, false, true);
+			const auto sdrCopy = EvaluateHudAlphaPlan(true, false, true, HudAlphaFormatKind::SdrUnorm, false, false, true);
 			CHECK(sdrCopy.useAlpha && sdrCopy.readMode == HudAlphaReadMode::Copy &&
 				std::string(HudAlphaReadModeName(sdrCopy.readMode)) == "copy" &&
 				std::string(sdrCopy.reason) == "no_typed_uav_load");
 
-			const auto scRgbUav = EvaluateHudAlphaPlan(true, false, HudAlphaFormatKind::Fp16ScRgb, true, true, true);
+			const auto scRgbUav = EvaluateHudAlphaPlan(true, false, true, HudAlphaFormatKind::Fp16ScRgb, true, true, true);
 			CHECK(scRgbUav.useAlpha && scRgbUav.fp16ScRgb && scRgbUav.readMode == HudAlphaReadMode::Uav);
 
-			const auto hdr10Pq = EvaluateHudAlphaPlan(true, false, HudAlphaFormatKind::Hdr10Pq, true, true, true);
-			CHECK(!hdr10Pq.useAlpha && hdr10Pq.readMode == HudAlphaReadMode::Off &&
-				std::string(hdr10Pq.state) == "fallback_binary" && std::string(hdr10Pq.reason) == "hdr10_pq");
+			const auto hdr10Pq = EvaluateHudAlphaPlan(true, false, true, HudAlphaFormatKind::Hdr10Pq, true, true, true);
+			CHECK(hdr10Pq.useAlpha && !hdr10Pq.fp16ScRgb && hdr10Pq.readMode == HudAlphaReadMode::Uav);
 
-			const auto t3Matched = EvaluateHudAlphaPlan(true, true, HudAlphaFormatKind::SdrUnorm, true, true, true);
+			const auto oneFrame = EvaluateHudAlphaPlan(true, false, false, HudAlphaFormatKind::SdrUnorm, true, true, true);
+			CHECK(!oneFrame.useAlpha && oneFrame.readMode == HudAlphaReadMode::Off &&
+				std::string(oneFrame.state) == "fallback_binary" && std::string(oneFrame.reason) == "one_frame");
+
+			const auto t3Matched = EvaluateHudAlphaPlan(true, true, true, HudAlphaFormatKind::SdrUnorm, true, true, true);
 			CHECK(!t3Matched.useAlpha && std::string(t3Matched.reason) == "tone_matched_t3");
 
-			const auto noRead = EvaluateHudAlphaPlan(true, false, HudAlphaFormatKind::SdrUnorm, false, false, false);
+			const auto noRead = EvaluateHudAlphaPlan(true, false, true, HudAlphaFormatKind::SdrUnorm, false, false, false);
 			CHECK(!noRead.useAlpha && noRead.readMode == HudAlphaReadMode::Off &&
 				std::string(noRead.reason) == "no_read_path");
 		}
