@@ -186,12 +186,12 @@ Turn TurnOf(const std::array<MotionSample, N>& samples, size_t count, double foc
 	for (int round = 0; most != 0u && round < 3; ++round)
 	{
 		double xx = 0.0, xy = 0.0, yy = 0.0, x = 0.0, y = 0.0;
-		const double near = within(right, down) * (round == 0 ? 1.5 : 1.0);
+		const double reach = within(right, down) * (round == 0 ? 1.5 : 1.0);
 		agree = 0u;
 		for (size_t i = 0u; i < n; ++i)
 		{
 			const MotionSample& s = samples[moving[i]];
-			if (!agrees(s, right, down, near))
+			if (!agrees(s, right, down, reach))
 				continue;
 			++agree;
 			const Place d = off(s, right, down);
