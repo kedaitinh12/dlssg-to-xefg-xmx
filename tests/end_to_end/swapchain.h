@@ -114,6 +114,7 @@ public:
 	struct Picture
 	{
 		double at;
+		uint32_t number; // of all that were shown
 		ComPtr<ID3D12Resource> pixels;
 		D3D12_PLACED_SUBRESOURCE_FOOTPRINT rows;
 	};
@@ -142,7 +143,7 @@ private:
 	}
 	static HRESULT STDMETHODCALLTYPE OnPresent(IDXGISwapChain4* chain, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS* p)
 	{
-		++count;
+		const uint32_t number = count++;
 		if (keep)
 		{
 			ComPtr<ID3D12Resource> buffer;
@@ -150,7 +151,7 @@ private:
 			Check(chain->GetBuffer(chain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&buffer)), "XeFG's buffer");
 			Check(queue->GetDevice(IID_PPV_ARGS(&device)), "XeFG's device");
 			const D3D12_RESOURCE_DESC d = buffer->GetDesc();
-			Picture picture{ LookNow(), {}, {} };
+			Picture picture{ LookNow(), number, {}, {} };
 			uint64_t bytes = 0u;
 			device->GetCopyableFootprints(&d, 0u, 1u, 0u, &picture.rows, nullptr, nullptr, &bytes);
 			const D3D12_HEAP_PROPERTIES heap{ D3D12_HEAP_TYPE_READBACK };
@@ -274,6 +275,7 @@ private:
 	}
 	void Frame()
 	{
+		const double t0 = LookNow();
 		++id;
 		const uint32_t mW = (W + 1u) / 2u, mH = (H + 1u) / 2u;
 		const DXGI_FORMAT format = eight ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R10G10B10A2_UNORM;
@@ -290,8 +292,10 @@ private:
 			api.LatencyMarker(latency, id, mark);
 		}
 		// It comes to be shown a period after the one before it, and has the mouse of a while earlier in it
+		const double t1 = LookNow();
 		const double at = (std::max)(lastAt + period, LookNow() + 25.0);
 		while (LookNow() < at - 25.0) { Messages(); Sleep(1); }
+		const double t2 = LookNow();
 		const double yaw = hand ? hand->At(at - kLookAge) * kLookPerCount : 0.0;
 
 		std::vector<uint32_t> scene(size_t(W) * H), all;
@@ -341,7 +345,10 @@ private:
 		const UINT buffer = chain->GetCurrentBackBufferIndex();
 		ComPtr<ID3D12Resource> back;
 		Check(chain->GetBuffer(buffer, IID_PPV_ARGS(&back)), "the game's buffer");
-		if (id % 3u == 0u) gpu.Wait(); // XeFG lets the game get only so far ahead
+		const double t3 = LookNow();
+		if (id % 3u == 0u) gpu.Wait();
+		const double t4 = LookNow();
+		// // XeFG lets the game get only so far ahead
 		auto* list = gpu.List();
 		auto b = Gpu::To(back.Get(), D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
 		list->ResourceBarrier(1u, &b);
@@ -375,9 +382,12 @@ private:
 		back.Reset();
 		while (LookNow() < at) YieldProcessor();
 		pictures.push_back({ LookNow(), yaw });
+		const double t5 = LookNow();
 		api.LatencyMarker(latency, id, 4);
 		Check(chain->Present(0, 0), "the game's Present");
 		api.LatencyMarker(latency, id, 5);
+		const double t6 = LookNow();
+		if (id >= 8u && id < 24u) std::printf("  picture %u: XeLL %.0f, until its time %.0f, drawing %.0f, for the GPU %.0f, handing in %.0f, Present %.0f\n", id, t1 - t0, t2 - t1, t3 - t2, t4 - t3, t5 - t4, t6 - t5);
 		lastAt = at;
 		lastYaw = yaw;
 		Messages();
@@ -413,7 +423,7 @@ inline double LooksTo(const Shown::Picture& p, bool eight, double nearby, double
 		double sum = 0.0;
 		int n = 0;
 		for (const int y : { h / 5, h * 2 / 5, h * 9 / 10 })
-			for (int x = w * 3 / 10; x < w * 7 / 10; x += 2, ++n) sum += std::fabs(value(x, y) - LookWall(x, y, w, h, yaw));
+			for (int x = w * 4 / 10; x < w * 8 / 10; x += 2, ++n) sum += std::fabs(value(x, y) - LookWall(x, y, w, h, yaw));
 		return sum / n;
 	};
 	double best = nearby;
@@ -479,30 +489,21 @@ inline int Look(Gpu& gpu, const std::string& folder, uint32_t W, uint32_t H, uin
 	game.Play(6);
 	gpu.Wait();
 	Shown::keep = true;
-	const size_t first = game.pictures.size(), shownBefore = Shown::count;
 	game.Play(60);
 	Shown::keep = false;
 	game.Play(4);
 	gpu.Wait();
 	Sleep(300);
-	(void)shownBefore;
 
-	// Which of the game's pictures each is: the newest that was shown to XeFG by then is the one that the first of its frames lead to
+	// The game's first picture is shown alone, and every other one after the frames that lead to it
 	double off = 0.0, left = 0.0, unlike = 0.0, panels = 0.0, wrong = 0.0;
 	int n = 0;
 	std::string trail;
-	size_t place = 0u;
-	uint32_t in = 0u;
-	(void)first;
-	for (size_t i = 0u; i < Shown::all.size(); ++i)
+	for (const Shown::Picture& p : Shown::all)
 	{
-		const Shown::Picture& p = Shown::all[i];
-		// A frame that opens a burst comes from inside the game's own Present: right after one of the times of the game's list
-		size_t newest = 0u;
-		while (newest + 1u < game.pictures.size() && game.pictures[newest + 1u].at <= p.at) ++newest;
-		if (newest != place && (in == 0u || in > frames)) { place = newest; in = 1u; }
-		if (place == 0u || in == 0u || in > frames + 1u) continue;
-		const double share = static_cast<double>(in++) / (frames + 1.0);
+		const size_t place = 1u + (p.number - 1u) / (frames + 1u);
+		if (p.number == 0u || place >= game.pictures.size()) continue;
+		const double share = ((p.number - 1u) % (frames + 1u) + 1u) / (frames + 1.0);
 		const double drawn = game.pictures[place - 1u].yaw + (game.pictures[place].yaw - game.pictures[place - 1u].yaw) * share, want = game.hand->At(p.at) * kLookPerCount;
 		double rest = 0.0, panel = 0.0;
 		const double is = LooksTo(p, eight, (drawn + want) * 0.5, rest, panel);
