@@ -10295,7 +10295,8 @@ int main()
 		base.iniEnabled = true;
 		base.envOverride = nullptr;
 
-		// VulkanWarpAnyAmd: other AMD drivers and GPUs only when asked for, never another vendor, never after a crash there
+		// VulkanWarpAnyAmd: other drivers and GPUs only when asked for, other vendors' as well (Delta-FG has no such condition since
+		// Build 70), never after a crash there
 		{
 			auto win = base; win.driverId = 1u; // VK_DRIVER_ID_AMD_PROPRIETARY
 			const auto reason = [](const DeltaWarpGateInput& in) { return std::string_view(ResolveDeltaWarpGate(in).reason); };
@@ -10314,8 +10315,21 @@ int main()
 			CHECK(reason(rdna3) == "dot_not_preferred");
 			auto tested = base; tested.allowUntested = tested.crashLatched = true; // the latch of W1c leaves the tested warp alone
 			CHECK(ResolveDeltaWarpGate(tested).enabled && reason(tested) == "ok");
-			auto nv = base; nv.vendorId = 0x10DEu; nv.allowUntested = true;
-			CHECK(!ResolveDeltaWarpGate(nv).enabled && reason(nv) == "not_amd");
+			for (const uint32_t vendor : {0x10DEu, 0x8086u})
+			{
+				auto other = base; other.vendorId = vendor; other.driverId = 4u; other.dotPreferred = false; other.dotAccelerated = true;
+				CHECK(reason(other) == "not_amd");
+				other.allowUntested = true;
+				CHECK(ResolveDeltaWarpGate(other).enabled && reason(other) == "ok_untested");
+				other.driverId = kDeltaWarpDriverMesaRadv; other.dotPreferred = true; // no vendor but AMD counts as tested
+				CHECK(reason(other) == "ok_untested");
+				other.minSubgroupSize = 8u; other.maxSubgroupSize = 16u;
+				CHECK(reason(other) == "no_subgroup32");
+				other = base; other.vendorId = vendor; other.allowUntested = other.crashLatched = true;
+				CHECK(!ResolveDeltaWarpGate(other).enabled && reason(other) == "latched");
+				other.iniEnabled = false; // the option for the warp itself stays the one that turns it on
+				CHECK(!ResolveDeltaWarpGate(other).enabled);
+			}
 
 			OpticalGateInputs og{};
 			og.warpActive = og.extendedFormatsEnabled = og.programsValid = true;
@@ -11356,8 +11370,17 @@ int main()
 				nv.dotAccelerated = false;
 				CHECK(!ResolveDeltaWarpAllGate(nv).enabled && std::string_view(ResolveDeltaWarpAllGate(nv).reason) == "dot_not_accelerated");
 			}
-			// Intel rejected even with env=1
+			// Intel rejected even with env=1, and only let through with the option for untested GPUs, with what AMD's need
 			{ auto in = base; in.vendorId = 0x8086u; in.envOverride = "1"; CHECK(!ResolveDeltaWarpAllGate(in).enabled && std::string_view(ResolveDeltaWarpAllGate(in).reason) == "unsupported_vendor"); }
+			{
+				auto in = base; in.vendorId = 0x8086u; in.driverId = 5u; in.iniEnabled = in.allowUntested = in.dotAccelerated = true; in.dotPreferred = false;
+				in.minSubgroupSize = 8u; in.maxSubgroupSize = 32u;
+				CHECK(ResolveDeltaWarpAllGate(in).enabled && std::string_view(ResolveDeltaWarpAllGate(in).reason) == "ok_untested");
+				in.maxSubgroupSize = 16u;
+				CHECK(std::string_view(ResolveDeltaWarpAllGate(in).reason) == "no_subgroup32");
+				in.maxSubgroupSize = 32u; in.crashLatched = true;
+				CHECK(std::string_view(ResolveDeltaWarpAllGate(in).reason) == "latched");
+			}
 		}
 
 		// D3D12 W16 gate truth table

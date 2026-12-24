@@ -1245,14 +1245,14 @@ namespace
 					: "Keeps the game from queueing more than one frame while FG overlap is on. Smoother frame times, may cost a little FPS. Not tested in games yet.");
 			}
 
-			// 2. Rewritten warp (Vulkan, AMD)
+			// 2. Rewritten warp (Vulkan)
 			{
 				int envW = 0;
 				const bool envLocked = readEnvOverride(L"XEFG_DELTA_WARP", envW);
 				bool wVk = envLocked ? envW != 0 : Plugin::options.rewrittenWarp.load(std::memory_order_relaxed);
 				{
 					ScopedDisable dis(envLocked);
-					if (api->Checkbox("Rewritten warp (Vulkan, AMD)", &wVk))
+					if (api->Checkbox("Rewritten warp (Vulkan)", &wVk))
 					{
 						auto next = ReadPerfOptions();
 						next.rewrittenWarp = wVk;
@@ -1267,25 +1267,25 @@ namespace
 				HelpMarker(envLocked
 					? "Overridden by XEFG_DELTA_WARP environment variable. Applies after game restart."
 					: "Replaces XeFG's warp in Vulkan games, DP4A models only. Measured on RDNA 2 on Linux (RADV); for Windows and\n"
-					  "other AMD GPUs also turn on the option below. Applies after game restart.");
+					  "other GPUs also turn on the option below. Applies after game restart.");
 			}
 
-			// 2b. The Vulkan rewrites on any AMD GPU and driver
+			// 2b. The Vulkan rewrites on any GPU and driver. The key and the variable are from when it was for AMD's only
 			{
 				int envAny = 0;
 				const bool envLocked = readEnvOverride(L"XEFG_VK_WARP_ANY_AMD", envAny);
 				bool anyAmd = envLocked ? envAny != 0 : Plugin::options.vulkanWarpAnyAmd.load(std::memory_order_relaxed);
 				{
 					ScopedDisable dis(envLocked);
-					if (api->Checkbox("Vulkan warp options on any AMD GPU (Experimental)", &anyAmd))
+					if (api->Checkbox("Vulkan warp options on any GPU (Experimental)", &anyAmd))
 					{
 						Plugin::options.vulkanWarpAnyAmd.store(anyAmd, std::memory_order_relaxed);
 						api->SetBool(self, "VulkanWarpAnyAmd", anyAmd);
-						NotifySettingChanged(NoticeKind::RestartGame, "Vulkan warp options on any AMD GPU");
+						NotifySettingChanged(NoticeKind::RestartGame, "Vulkan warp options on any GPU");
 					}
 				}
 				HelpMarker("Lets \"Rewritten warp\", \"Warp colors in composition\" and \"Faster motion splat\" run in Vulkan games on\n"
-					  "Windows and on AMD GPUs other than the RX 6700 series. Nobody has tested or measured them there.\n"
+					  "Windows and on GPUs other than the RX 6700 series, NVIDIA's and Intel's too. Nobody has tested or measured them there.\n"
 					  "DP4A models only. If the game crashes, they stay off the next time. Applies after game restart.");
 			}
 
@@ -1452,14 +1452,14 @@ namespace
 					: "Same image. Only for DP4A Performance. Faster on Vulkan in Delta-FG's tests, not measured on DX12. Applies immediately.");
 			}
 
-			// 4. Warp colors in composition (Vulkan, AMD)
+			// 4. Warp colors in composition (Vulkan)
 			{
 				int envOpt = 0;
 				const bool envLocked = readEnvOverride(L"XEFG_OPTICAL_COMPOSE", envOpt);
 				bool optOn = envLocked ? envOpt != 0 : Plugin::options.opticalCompose.load(std::memory_order_relaxed);
 				{
 					ScopedDisable dis(envLocked);
-					if (api->Checkbox("Warp colors in composition (Vulkan, AMD)", &optOn))
+					if (api->Checkbox("Warp colors in composition (Vulkan)", &optOn))
 					{
 						auto next = ReadPerfOptions();
 						next.opticalCompose = optOn;
@@ -1473,8 +1473,8 @@ namespace
 				api->Text(oLabel.c_str());
 				HelpMarker(envLocked
 					? "Overridden by XEFG_OPTICAL_COMPOSE environment variable. (new, untested) Most pixels match or are within 1/1023; on RDNA 2 a few high-contrast edge pixels can differ by up to 4/1023. Applies after game restart."
-					: "Skips four warp images and samples the frames in the composition instead. RX 6700 series on Linux; elsewhere\n"
-					  "also turn on \"Vulkan warp options on any AMD GPU\". (new, untested)\n"
+					: "Skips four warp images and samples the frames in the composition instead. DP4A models, 8-bit and 10-bit output.\n"
+					  "RX 6700 series on Linux; elsewhere also turn on \"Vulkan warp options on any GPU\". (new, untested)\n"
 					  "Most pixels match or are within 1/1023; on RDNA 2 a few high-contrast edge pixels can differ by up to 4/1023.\n"
 					  "Applies after game restart.");
 			}

@@ -4651,9 +4651,10 @@ namespace VulkanPolicy
 			return { false, "env_off" };
 		if (!in.iniEnabled && envVal != 1)
 			return { false, "env_off" };
-		if (in.vendorId != kDeltaWarpVendorAmd)
+		const bool amd = in.vendorId == kDeltaWarpVendorAmd; // the only one it was measured on. Any other needs allowUntested (Delta-FG Build 70)
+		if (!amd && !in.allowUntested)
 			return { false, "not_amd" };
-		const bool tested = in.driverId == kDeltaWarpDriverMesaRadv && in.dotPreferred;
+		const bool tested = amd && in.driverId == kDeltaWarpDriverMesaRadv && in.dotPreferred;
 		if (in.driverId != kDeltaWarpDriverMesaRadv && !in.allowUntested)
 			return { false, "not_radv" };
 		if (!tested && in.allowUntested && in.crashLatched)
@@ -4773,7 +4774,7 @@ namespace VulkanPolicy
 			return { false, "off_in_menu" };
 		const bool isAmd = (in.vendorId == kDeltaWarpVendorAmd);
 		const bool isNvidia = (in.vendorId == kDeltaWarpVendorNvidia);
-		if (!isAmd && !isNvidia)
+		if (!isAmd && !isNvidia && !in.allowUntested)
 			return { false, "unsupported_vendor" };
 		if (in.apiVersion < kDeltaWarpMinApiVersion)
 			return { false, "api_below_1_3" };
@@ -4781,9 +4782,9 @@ namespace VulkanPolicy
 			return { false, "push_constants_too_small" };
 		if (!in.storageImageWriteWithoutFormat)
 			return { false, "no_write_without_format" };
-		if (isAmd)
+		if (!isNvidia) // Intel's waves vary in size as AMD's do
 		{
-			const bool tested = (in.driverId == kDeltaWarpDriverMesaRadv) && in.dotPreferred;
+			const bool tested = isAmd && (in.driverId == kDeltaWarpDriverMesaRadv) && in.dotPreferred;
 			if (in.driverId != kDeltaWarpDriverMesaRadv && !in.allowUntested)
 				return { false, "not_radv" };
 			if (in.crashLatched)
