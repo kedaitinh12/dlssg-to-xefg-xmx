@@ -51,8 +51,8 @@ public:
 	{
 		call->Set("Jitter.Offset.X", jitter.first);
 		call->Set("Jitter.Offset.Y", jitter.second);
-		call->Set("MV.Scale.X", static_cast<float>(rw)); // the vectors are shares of the picture
-		call->Set("MV.Scale.Y", static_cast<float>(rh));
+		call->Set("MV.Scale.X", static_cast<float>(rw) * vectors); // the vectors are shares of the picture
+		call->Set("MV.Scale.Y", static_cast<float>(rh) * vectors);
 		call->Set("Reset", calls == 0u || afresh ? 1 : 0);
 		call->Set("Sharpness", 0.0f);
 		call->Set("DLSS.Pre.Exposure", 1.0f);
@@ -74,6 +74,7 @@ public:
 	NGXParameter* call = nullptr;
 	uint32_t calls = 0u, refused = 0u;
 	bool afresh = false; // the next call has no pictures before it
+	float vectors = 1.0f;
 
 private:
 	NGXResult (*create)(void*, uint32_t, NGXParameter*, NGXHandle**) = nullptr;
@@ -104,12 +105,14 @@ protected:
 			c.jitter[1] = jitter.second * ky;
 			c.jitter[2] = drawn ? kx : 1.0f;
 			c.jitter[3] = drawn ? ky : 1.0f;
+			if (c.what == 0u)
+				c.moveX = static_cast<float>(step);
 			if (reversed)
 				c.z = 1.0f - c.z;
 		}
 		return all;
 	}
-	int pan = 0, before = 0;
+	int pan = 0, before = 0, step = kPan;
 };
 
 // The picture without the interface is upside down, as some of Unity's are with Direct3D 11
@@ -187,9 +190,75 @@ public:
 		context->Flush();
 		return SUCCEEDED(chain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0)) && Targets(w, h);
 	}
+	// Sixteen pictures from a cut on: decibels of the last eight, a whole round of the offsets, of what came out and of the small picture stretched
+	bool Series(const char* name, int moves, float offsets, float vectors, bool alone)
+	{
+		double off = 0.0, offPlain = 0.0;
+		size_t count = 0u;
+		const int x = last.first;
+		before = x;
+		step = moves;
+		bridge.vectors = vectors;
+		Texture wanted;
+		if (!Make(wanted, width, height, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, 0))
+			return false;
+		for (uint32_t n = 0u; n < 16u; ++n)
+		{
+			pan += step;
+			const auto jitter = SceneJitter(n);
+			const float none[4]{};
+			ID3D11RenderTargetView* targets[2] = { scene.target.Get(), velocity.target.Get() };
+			context->OMSetRenderTargets(2, targets, depth.Get());
+			context->ClearRenderTargetView(velocity.target.Get(), none);
+			context->ClearDepthStencilView(depth.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
+			Scene(Draws(x, jitter, true, false), rw, rh);
+			context->OMSetRenderTargets(0, nullptr, nullptr);
+			bridge.afresh = n == 0u || alone;
+			if (!bridge.Evaluate(context.Get(), rw, rh, { jitter.first * offsets, jitter.second * offsets }, false, true, 0u))
+				return false;
+			if (n < 8u)
+				continue;
+			context->OMSetRenderTargets(1, wanted.target.GetAddressOf(), nullptr);
+			Scene(Draws(x, {}, false, false), width, height);
+			std::vector<uint8_t> want, got, drawn;
+			if (!Pixels(wanted, width, height, want) || !Pixels(output, width, height, got) || !Pixels(scene, rw, rh, drawn))
+				return false;
+			const double kx = static_cast<double>(width) / rw, ky = static_cast<double>(height) / rh;
+			for (UINT y = 12u; y < height * 7u / 10u - 12u; ++y)
+				for (UINT px = 12u; px + 12u < width; ++px)
+				{
+					const double u = std::clamp((px + 0.5) / kx - 0.5 + jitter.first, 0.0, rw - 1.001), v = std::clamp((y + 0.5) / ky - 0.5 + jitter.second, 0.0, rh - 1.001);
+					const auto x0 = static_cast<size_t>(u), y0 = static_cast<size_t>(v);
+					const double fx = u - static_cast<double>(x0), fy = v - static_cast<double>(y0);
+					const auto at = [&](size_t qx, size_t qy) { return static_cast<double>(drawn[(qy * rw + qx) * 4u]); };
+					const double stretched = (at(x0, y0) * (1.0 - fx) + at(x0 + 1u, y0) * fx) * (1.0 - fy) + (at(x0, y0 + 1u) * (1.0 - fx) + at(x0 + 1u, y0 + 1u) * fx) * fy;
+					const size_t i = (static_cast<size_t>(y) * width + px) * 4u;
+					off += (want[i] - got[i]) * (want[i] - got[i]);
+					offPlain += (want[i] - stretched) * (want[i] - stretched);
+					++count;
+				}
+		}
+		bridge.afresh = false;
+		bridge.vectors = 1.0f;
+		step = kPan;
+		const auto decibels = [&](double wrong) { return 10.0 * std::log10(65025.0 * static_cast<double>(count) / (std::max)(wrong, 1e-3)); };
+		std::printf("SERIES %-40s %.2f dB, stretched %.2f dB\n", name, decibels(off), decibels(offPlain));
+		return true;
+	}
 	// The last picture's
 	bool Compare() override
 	{
+		Series("still", 0, 1.0f, 1.0f, false);
+		Series("still, each alone", 0, 1.0f, 1.0f, true);
+		Series("still, the offsets the other way", 0, -1.0f, 1.0f, false);
+		Series("still, no offsets", 0, 0.0f, 1.0f, false);
+		Series("moving 5", 5, 1.0f, 1.0f, false);
+		Series("moving 5, each alone", 5, 1.0f, 1.0f, true);
+		Series("moving 5, the vectors the other way", 5, 1.0f, -1.0f, false);
+		Series("moving 5, no vectors", 5, 1.0f, 0.0f, false);
+		Series("moving 5, the offsets the other way", 5, -1.0f, 1.0f, false);
+		Series("moving 1", 1, 1.0f, 1.0f, false);
+		Series("moving 1, each alone", 1, 1.0f, 1.0f, true);
 		Texture wanted;
 		if (!Make(wanted, width, height, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, 0))
 			return false;
