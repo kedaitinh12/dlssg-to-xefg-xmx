@@ -3817,21 +3817,11 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		if (!capFeat.allowPaddedSplat)
 			splatPadOverride = xefg_splat_policy::SplatPadOverride::ForceOff;
 	}
-	// Keep HalfInputs disabled on CUDA route (v17r74: padded splat enabled on CUDA independently).
-	const bool halfInputsUser = Plugin::options.halfInputs.load(std::memory_order_relaxed);
-	const bool halfInputsReq = !isCudaRoute && halfInputsUser;
-	if (isCudaRoute && halfInputsUser)
-	{
-		// The user's choice is kept; this route just runs full-size inputs. Logged once.
-		static std::atomic<bool> loggedHalfCuda{false};
-		if (!loggedHalfCuda.exchange(true, std::memory_order_relaxed))
-			Log::Info("half_inputs \"cuda_route\"");
-	}
 	const auto halfDecision = xefg_splat_policy::ResolveHalfInputsAndPadSplat(
 		preBbSub.size.x, preBbSub.size.y,
 		preDepthSub.size.x, preDepthSub.size.y,
 		preMvSub.size.x, preMvSub.size.y,
-		halfInputsReq, paddedSplatOnRoute, splatPadOverride);
+		Plugin::options.halfInputs.load(std::memory_order_relaxed), paddedSplatOnRoute, splatPadOverride);
 	if (halfDecision.deniedNoPaddedSplat)
 	{
 		// Keep the user's choice: the padded splat PSO can become ready a few frames after the first capture
@@ -3841,9 +3831,9 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			Log::Info("half_inputs \"no_padded_splat\"");
 	}
 	const bool needMvecsUav = settings.softwareUnjitterMvecs || settings.mvEdgeFixActive;
-	const bool canCaptureHalf = !isCudaRoute && halfDecision.runHalfInputs && !wantShared && !needMvecsUav &&
+	const bool canCaptureHalf = halfDecision.runHalfInputs && !wantShared && !needMvecsUav &&
 		HalfUsable(depth, mvecs, preBbSub, preDepthSub, preMvSub);
-	Plugin::halfInputsUsable.store(!isCudaRoute && halfDecision.halfUsable && paddedSplatOnRoute && !wantShared && !needMvecsUav,
+	Plugin::halfInputsUsable.store(halfDecision.halfUsable && paddedSplatOnRoute && !wantShared && !needMvecsUav,
 		std::memory_order_relaxed);
 
 	// Depth and motion vectors of different sizes, as an upscaler's depth with motion vectors of the output's size, which XeFG turns down:
