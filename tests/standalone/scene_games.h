@@ -17,7 +17,7 @@ static_assert(sizeof(SceneConstants) == 48u);
 
 constexpr int kPan = 5; // pixels to the right with every picture
 constexpr float kWallDepth = 0.9f, kBarDepth = 0.3f; // 0 is near
-constexpr float kPanel[4] = { 24.0f, 24.0f, 136.0f, 72.0f };
+constexpr float kPanel[4] = { 24.0f, 24.0f, 160.0f, 136.0f };
 
 inline constexpr char kSceneShader[] = R"(
 cbuffer C : register(b0) { float2 size; float pan; float unused; float2 move; uint what; float z; float4 box; };
