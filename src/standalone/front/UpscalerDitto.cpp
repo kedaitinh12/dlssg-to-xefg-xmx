@@ -16,6 +16,7 @@
 #include <wrl/client.h>
 
 #include <cstdio>
+#include <cstring>
 #include <initializer_list>
 
 using Microsoft::WRL::ComPtr;
@@ -25,7 +26,9 @@ namespace xemfg_standalone
 namespace
 {
 constexpr UINT kSrvs = 11u, kUavs = 5u, kTable = kSrvs + kUavs, kPasses = 3u, kRing = 16u; // kRing: calls until a table is written again
-constexpr UINT kConstants = sizeof(DittoConstants) / 4u;
+// A buffer has them, not the root signature: ReShade's add-ons put their own constants into every root signature of the game's, and a long one
+// then goes over the limit of 64 values
+constexpr UINT kConstants = (sizeof(DittoConstants) + 255u) & ~255u;
 constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 constexpr auto kWrite = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 
@@ -111,6 +114,19 @@ public:
 		if (FAILED(hr))
 			return Failed("a descriptor heap", hr, why);
 		step = device->GetDescriptorHandleIncrementSize(h.Type);
+		D3D12_HEAP_PROPERTIES where{};
+		where.Type = D3D12_HEAP_TYPE_UPLOAD;
+		D3D12_RESOURCE_DESC b{};
+		b.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+		b.Width = kConstants * kRing;
+		b.Height = b.DepthOrArraySize = b.MipLevels = 1;
+		b.SampleDesc.Count = 1;
+		b.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+		const D3D12_RANGE none{};
+		hr = device->CreateCommittedResource(&where, D3D12_HEAP_FLAG_NONE, &b, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&constants));
+		if (SUCCEEDED(hr)) hr = constants->Map(0, &none, reinterpret_cast<void**>(&written));
+		if (FAILED(hr))
+			return Failed("a buffer", hr, why);
 		return true;
 	}
 
@@ -162,7 +178,9 @@ public:
 		ID3D12DescriptorHeap* heaps[] = { heap.Get() };
 		list->SetDescriptorHeaps(1, heaps);
 		list->SetComputeRootSignature(root.Get());
-		list->SetComputeRoot32BitConstants(0, kConstants, &k, 0);
+		const UINT at = static_cast<UINT>(frames % kRing) * kConstants;
+		std::memcpy(written + at, &k, sizeof(k));
+		list->SetComputeRootConstantBufferView(0, constants->GetGPUVirtualAddress() + at);
 
 		const uint32_t now = static_cast<uint32_t>(frames & 1u), last = now ^ 1u;
 		ID3D12Resource* const lightNow = measures ? exposure[now].r.Get() : given ? static_cast<ID3D12Resource*>(u.exposure.resource) : nullptr;
@@ -217,8 +235,7 @@ private:
 			return E_NOINTERFACE;
 		D3D12_DESCRIPTOR_RANGE ranges[2]{ { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kSrvs, 0, 0, 0 }, { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kUavs, 0, 0, kSrvs } };
 		D3D12_ROOT_PARAMETER params[2]{};
-		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-		params[0].Constants = { 0, 0, kConstants };
+		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
 		params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
 		params[1].DescriptorTable = { 2u, ranges };
 		D3D12_STATIC_SAMPLER_DESC sampler{};
@@ -312,6 +329,8 @@ private:
 	ComPtr<ID3D12RootSignature> root;
 	ComPtr<ID3D12PipelineState> convert, check, upscale, upscaleNative;
 	ComPtr<ID3D12DescriptorHeap> heap;
+	ComPtr<ID3D12Resource> constants;
+	uint8_t* written = nullptr; // constants, for the CPU
 	UINT step = 0u;
 	DittoSettings settings;
 	// Of this frame and the last one: motion and nearness, the motion pass's checks, what is shown, how settled it is, its brightness
