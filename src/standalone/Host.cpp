@@ -1048,10 +1048,12 @@ private:
 			bool same = false;
 			if (repeats.Looks() && keptAt == pictures && !Compare(g, number, same))
 				return;
+			// Frame Warp turns a view that stands still, too: only what the game shows more often than once all the time is left out with it
+			const bool turned = now.warp && skipped + 1u >= repeats.Times();
 			// Something has to be shown now and then while nothing moves, or the front takes the surface away, and always while the menu is open
-			const bool skip = same && sinceLast < kStillMs && !menuOpen && block.state.load(std::memory_order_acquire) == static_cast<uint32_t>(HostState::Showing);
+			const bool skip = same && !turned && sinceLast < kStillMs && !menuOpen && block.state.load(std::memory_order_acquire) == static_cast<uint32_t>(HostState::Showing);
 			repeats.Next(same);
-			still = same && !skip;
+			still = same && !skip && !turned;
 			if (skip)
 			{
 				++skipped;
