@@ -44,14 +44,22 @@ jobs:
       - name: Run
         shell: pwsh
         run: |
-          foreach ($run in @(0, "640x360"), @(1, "640x360"), @(2, "640x360"), @(3, "640x360"), @(4, "640x360"), @(0, "1920x1080"), @(1, "1920x1080"), @(3, "1920x1080")) {
-            Write-Host "##### scales $($run[0]) at $($run[1])"
-            $out = "probe\out_$($run[0])_$($run[1])"
-            & probe\xefg_graph_probe.exe --warp --model 18 --scales $run[0] --res $run[1] --frames 2 --warmup 1 --measure 1 --out $out
-            Write-Host "exit code $LASTEXITCODE"
+          function Bits([float]$f) { [BitConverter]::ToUInt32([BitConverter]::GetBytes($f), 0) }
+          $values = @(0, 5, 8, 16, 32, 64, 128, 255, 0x100, 0x101, 0x200, 0x300, 0x400, 0x800, 0x1000, 0x10000, 0x10001, 0x20000, 0x30000, 0x40000, 0x100000, 0x1000000, 0x2000000, 0x4000000,
+            0x10000000, 0x20000000, 0x40000000, 0x80000000, 0xFFFFFFFF) + @(0.0625, 0.125, 0.2, 0.25, 0.3, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 16, -1 | ForEach-Object { Bits $_ })
+          foreach ($value in $values) {
+            $value = [uint32]$value
+            $out = "probe\out_$value"
+            $said = & probe\xefg_graph_probe.exe --warp --model 18 --scales $value --res 640x360 --frames 2 --warmup 1 --measure 1 --out $out
+            $code = $LASTEXITCODE
+            $line = "0x{0:x8} exit {1}" -f $value, $code
             foreach ($file in Get-ChildItem "$out\*.tsv" -ErrorAction SilentlyContinue) {
-              Write-Host "--- $($file.Name)"
-              Get-Content $file | Where-Object { $_ -match "^\d" } | ForEach-Object { $c = $_ -split "`t"; "$($c[0]) $($c[1]) $($c[4])x$($c[5])x$($c[6]) $($c[9])us $($c[11])" }
+              $rows = @(Get-Content $file | Where-Object { $_ -match "^\d+\t\S+\t[a-z]" } | ForEach-Object { , ($_ -split "`t") })
+              $groups = ($rows | ForEach-Object { [int]$_[4] * [int]$_[5] * [int]$_[6] } | Measure-Object -Sum).Sum
+              $shape = ($rows | ForEach-Object { "$($_[4])x$($_[5])x$($_[6])" }) -join " "
+              $line += " | $($rows.Count) dispatches, $groups groups: $shape"
             }
+            if ($code -ne 0) { $line += " | " + (($said | Where-Object { $_ -match "ERROR" }) -join "; ") }
+            Write-Host "@@ $line"
           }
           exit 0
