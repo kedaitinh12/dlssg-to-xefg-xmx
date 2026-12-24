@@ -111,6 +111,58 @@ OptiPluginApi MakeApi()
 	return a;
 }
 
+// ---- The mod's clock --------------------------------------------------------------------------------------------------------------------------
+
+// Half a second without a frame is a pause in the game to the mod, and a software renderer can need that long for one. So it gets the game's time:
+// 300 ms for each frame, which gets it over the two seconds that it waits here and there, and a little of what really passes, for whoever waits.
+class GameTime
+{
+public:
+	static void For(HMODULE mod)
+	{
+		auto* image = reinterpret_cast<uint8_t*>(mod);
+		const auto* headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(image + reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew);
+		const auto& imports = headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+		time = began = GetTickCount64();
+		for (auto* from = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(image + imports.VirtualAddress); from->Name; ++from)
+		{
+			const auto* name = reinterpret_cast<const IMAGE_THUNK_DATA*>(image + from->OriginalFirstThunk);
+			auto* place = reinterpret_cast<IMAGE_THUNK_DATA*>(image + from->FirstThunk);
+			for (; from->OriginalFirstThunk && name->u1.AddressOfData; ++name, ++place)
+			{
+				if (IMAGE_SNAP_BY_ORDINAL(name->u1.Ordinal) ||
+				    std::strcmp(reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(image + name->u1.AddressOfData)->Name, "GetTickCount64") != 0)
+					continue;
+				DWORD before = 0u;
+				VirtualProtect(place, sizeof(*place), PAGE_READWRITE, &before);
+				place->u1.Function = reinterpret_cast<ULONGLONG>(&Now);
+				VirtualProtect(place, sizeof(*place), before, &before);
+				++places;
+			}
+		}
+	}
+	static void Frame()
+	{
+		AcquireSRWLockExclusive(&lock);
+		const ULONGLONG real = GetTickCount64();
+		time += 300u + (real - began) / 16u;
+		began = real;
+		ReleaseSRWLockExclusive(&lock);
+	}
+	static inline int places = 0;
+
+private:
+	static ULONGLONG WINAPI Now()
+	{
+		AcquireSRWLockShared(&lock);
+		const ULONGLONG now = time + (GetTickCount64() - began) / 16u;
+		ReleaseSRWLockShared(&lock);
+		return now;
+	}
+	static inline SRWLOCK lock = SRWLOCK_INIT;
+	static inline ULONGLONG time = 0u, began = 0u;
+};
+
 // ---- DLSS-G's parameters, as the standalone's (GeneratorXeFg.cpp) ---------------------------------------------------------------------------
 
 class Parameters final : public NGXParameter
@@ -464,6 +516,8 @@ int main(int argc, char** argv)
 	const auto evaluate = reinterpret_cast<NGXResult (*)(ID3D12GraphicsCommandList*, const NGXHandle*, NGXParameter*, void*)>(GetProcAddress(mod, "NVSDK_NGX_D3D12_EvaluateFeature"));
 	const auto release = reinterpret_cast<NGXResult (*)(NGXHandle*)>(GetProcAddress(mod, "NVSDK_NGX_D3D12_ReleaseFeature"));
 	if (!init || !create || !evaluate || !release) { std::printf("FAIL: the dll's exports\n"); return 3; }
+	GameTime::For(mod);
+	if (!GameTime::places) { std::printf("FAIL: the dll has no GetTickCount64\n"); return 3; }
 	const OptiPluginApi api = MakeApi();
 	if (!init(&api, &gPlugin)) { std::printf("FAIL: OptiPluginInit\n"); return 3; }
 
@@ -501,6 +555,7 @@ int main(int argc, char** argv)
 	// One of the game's frames at t, and the generated ones to the one before
 	uint32_t ring = 0u, failures = 0u;
 	const auto show = [&](double t, bool restart) {
+		GameTime::Frame();
 		Inputs& f = in[ring++ % 3u];
 		auto* list = gpu.List();
 		auto b = Gpu::To(f.picture.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -564,7 +619,7 @@ int main(int argc, char** argv)
 		show(std::fmod(shown, kRound), shown % static_cast<uint32_t>(kRound) == 0u);
 
 	// The part that is looked at
-	constexpr uint32_t kBefore = 6u, kPairs = 8u;
+	constexpr uint32_t kBefore = 10u, kPairs = 8u;
 	std::vector<uint32_t> all;
 	double away[3]{}, count[3]{}; // everywhere, near the interface, around the disc
 	// How far the frame is from the scene's other moments, by some of its pixels: the nearest one says which moment it shows

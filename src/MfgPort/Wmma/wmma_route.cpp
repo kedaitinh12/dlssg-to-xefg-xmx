@@ -833,17 +833,13 @@ void STDMETHODCALLTYPE HookSetDescriptorHeaps(ID3D12GraphicsCommandList* list, U
     {
         if (gDispatchDump.IsCapturing())
             gDispatchDump.OnSetDescriptorHeaps(numHeaps, ppHeaps);
-        if (gRecording->opticalD3d12 && ppHeaps)
-        {
-            for (UINT h = 0; h < numHeaps; ++h)
-            {
-                if (ppHeaps[h] && ppHeaps[h]->GetDesc().Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
-                {
-                    xefg_optical_d3d12::OnSetDescriptorHeap(list, ppHeaps[h]);
-                    break;
-                }
-            }
-        }
+        ID3D12DescriptorHeap* views = nullptr;
+        for (UINT h = 0; ppHeaps && h < numHeaps && !views; ++h)
+            if (ppHeaps[h] && ppHeaps[h]->GetDesc().Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
+                views = ppHeaps[h];
+        gRecording->hostRootState.OnSetHeap(views);
+        if (gRecording->opticalD3d12)
+            xefg_optical_d3d12::OnSetDescriptorHeap(list, views); // nothing for null
     }
     gLists.entries[I].original.setDescriptorHeaps(list, numHeaps, ppHeaps);
 }

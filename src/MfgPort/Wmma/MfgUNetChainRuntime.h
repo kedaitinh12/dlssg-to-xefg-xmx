@@ -73,11 +73,13 @@ struct ComputeRootState
     };
 
     ID3D12RootSignature* rootSig = nullptr;
+    ID3D12DescriptorHeap* heap = nullptr; // the one that the tables are in
     std::array<Param, kMaxParams> params{};
 
     void ClearAll() noexcept
     {
         rootSig = nullptr;
+        heap = nullptr;
         ClearParams();
     }
 
@@ -96,6 +98,19 @@ struct ComputeRootState
     {
         rootSig = rs;
         ClearParams();
+    }
+
+    // A table is a place in the heap that is set. With another one the tables from before are gone, and mustn't be set again
+    void OnSetHeap(ID3D12DescriptorHeap* h) noexcept
+    {
+        if (h == heap) return;
+        heap = h;
+        for (auto& p : params)
+            if (p.kind == Kind::Table)
+            {
+                p.kind = Kind::Empty;
+                p.table.ptr = 0;
+            }
     }
 
     void OnSetTable(UINT idx, D3D12_GPU_DESCRIPTOR_HANDLE h) noexcept
