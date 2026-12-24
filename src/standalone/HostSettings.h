@@ -50,9 +50,10 @@ struct HostSettings
 	int sharpness = 30;         // 0 to 100, after upscaling
 	bool vsync = false;
 	bool sceneData = false;     // the game's own depth and motion vectors. The front reads it when the game starts
-	uint32_t superResolution = 0u; // 0: off, 1: DittoSR, 2: XeSS, 3: FSR, 4: DLSS (front/Upscaler.h). The front reads this and the next two
+	uint32_t superResolution = 0u; // 0: off, 1: DittoSR, 2: XeSS, 3: FSR, 4: DLSS (front/Upscaler.h). The front reads this and the next three
 	uint32_t dlssPreset = 0u;      // kDlssPresets
 	uint32_t superMode = 1u;       // kSuperModes: how much smaller the game draws
+	bool gameTaa = true;           // the game's temporal anti-aliasing stays. false: super resolution takes its place. GameTaa in [SceneFeed]
 	bool warp = false;          // frames are turned to where the mouse points by the time they are shown
 	int warpStrength = 100;     // of the way there, 10 to 100
 	uint32_t toggleKey = 0x23u; // End: generated frames on and off

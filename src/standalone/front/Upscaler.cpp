@@ -82,6 +82,14 @@ uint32_t Upscaler::Run(const OptiUpscale& u, std::string& why)
 		FrontLog("super resolution: %s, %ux%u to %ux%u%s", backend->Name(), u.renderWidth, u.renderHeight, u.output.width, u.output.height,
 			(u.flags & OptiUpscale_Hdr) ? ", HDR" : "");
 	}
+	// XEMFG_STANDALONE_JITTER: the camera's offset that the upscaler is told, for a test that knows what it has to be
+	wchar_t path[MAX_PATH]{};
+	std::FILE* f = nullptr;
+	if (GetEnvironmentVariableW(L"XEMFG_STANDALONE_JITTER", path, MAX_PATH) != 0u && _wfopen_s(&f, path, L"a") == 0 && f)
+	{
+		std::fprintf(f, "%.4f,%.4f\n", u.jitterX, u.jitterY);
+		std::fclose(f);
+	}
 	return backend->Record(u, why);
 }
 

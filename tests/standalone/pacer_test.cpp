@@ -6,10 +6,13 @@
 #include "standalone/MeasurePolicy.h"
 #include "standalone/PacerPolicy.h"
 #include "standalone/outside/OutsidePolicy.h"
+#include "standalone/scene/KnownTaa.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <iterator>
 #include <random>
 #include <sstream>
 #include <string>
@@ -646,6 +649,50 @@ int main(int argc, char**)
 		LatencyTest wild(kSecond);
 		play(16.7, 20.0, 30.0, 0.01, 0.0006, 1.0, wild); // the view never stands still
 		CHECK(wild.Now() == LatencyTest::State::Failed);
+	}
+
+	// Games whose anti-aliasing is known by its shader
+	{
+		using namespace known_taa;
+		CHECK(Crc32("123456789", 9) == 0xCBF43926u && Crc32("", 0) == 0u);
+		for (size_t i = 0; i < std::size(kPasses); ++i)
+		{
+			const Pass& p = kPasses[i];
+			CHECK(p.shader != 0u && p.picture < kPictures && p.output < kOutputs && p.buffer >= -1 && p.buffer < static_cast<int>(kBuffers) && p.at + 1u < kFloats);
+			CHECK((p.signX == 1 || p.signX == -1) && (p.signY == 1 || p.signY == -1));
+			CHECK(Find(p.shader, p.compute) == &p && Find(p.shader, !p.compute) == nullptr); // each once
+		}
+		CHECK(Find(0u, false) == nullptr && Find(0x12345678u, false) == nullptr);
+		Pass read{};
+		CHECK(Read("ps,61cc29e6,0,1,2,4,uv,1,-1", read));
+		CHECK(read.shader == 0x61CC29E6u && !read.compute && read.picture == 0u && read.output == 1u && read.buffer == 2 && read.at == 4u && !std::strcmp(read.unit, "uv") &&
+			read.signX == 1 && read.signY == -1);
+		CHECK(Read("cs,84EF14ED,1,0,-1,0,clip,-1,1", read) && read.compute && read.buffer == -1 && !std::strcmp(read.unit, "clip"));
+		for (const char* wrong : { "", "ps", "vs,61cc29e6,0,1,2,4,uv,1,-1", "ps,0,0,1,2,4,uv,1,-1", "ps,161cc29e6,0,1,2,4,uv,1,-1", "ps,61cc29e6,16,1,2,4,uv,1,-1", "ps,61cc29e6,0,8,2,4,uv,1,-1",
+				 "ps,61cc29e6,0,1,4,4,uv,1,-1", "ps,61cc29e6,0,1,2,1023,uv,1,-1", "ps,61cc29e6,0,1,2,4,ndc,1,-1", "ps,61cc29e6,0,1,2,4,uv,0,-1", "ps,61cc29e6,0,1,2,4,uv,1",
+				 "ps,61cc29e6,0,1,2,4,uv,1,-1,", "ps,61cc29e6,0,1,2,4,uv,1,-1 ", "ps,,0,1,2,4,uv,1,-1", "ps,61cc29e6,0,1,2,4,much_too_long_a_word,1,-1" })
+			CHECK(!Read(wrong, read));
+		CHECK(!Read(nullptr, read));
+		Add("cs,1234abcd,3,1,0,8,pixels,1,1");
+		CHECK(Find(0x1234ABCDu, true) == &gAdded && Find(0x1234ABCDu, false) == nullptr && Find(0x61CC29E6u, false) != nullptr);
+		Add("");
+		CHECK(Find(0x1234ABCDu, true) == nullptr);
+
+		struct Texture
+		{
+			uintptr_t id;
+			uint32_t width, height;
+			bool vectors;
+		};
+		const Texture reads[] = { { 10u, 1280u, 720u, false }, { 11u, 1280u, 720u, true }, { 12u, 640u, 360u, false } };
+		const Texture writes[] = { { 20u, 1280u, 720u, false }, { 21u, 1920u, 1080u, false }, { 10u, 1280u, 720u, false } };
+		int from = 0, to = 0;
+		CHECK(Fits(10u, 20u, reads, 3u, writes, 3u, 1280u, 720u, from, to) && from == 0 && to == 0);
+		CHECK(Fits(10u, 21u, reads, 3u, writes, 3u, 1280u, 720u, from, to) && to == 1); // it makes a larger picture itself
+		CHECK(!Fits(11u, 20u, reads, 3u, writes, 3u, 1280u, 720u, from, to));           // the motion vectors aren't a picture
+		CHECK(!Fits(12u, 20u, reads, 3u, writes, 3u, 1280u, 720u, from, to));           // of another size than the scene
+		CHECK(!Fits(10u, 10u, reads, 3u, writes, 3u, 1280u, 720u, from, to) && !Fits(0u, 20u, reads, 3u, writes, 3u, 1280u, 720u, from, to));
+		CHECK(!Fits(10u, 20u, reads, 3u, writes, 3u, 1920u, 1080u, from, to) && !Fits(10u, 0u, reads, 3u, writes, 3u, 1280u, 720u, from, to));
 	}
 
 	std::printf("pacer_test: %d checks, %d failed\n", gChecks, gFailed);

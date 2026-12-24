@@ -4,6 +4,7 @@
 #include "Front.h"
 #include "Hooks.h"
 #include "Upscaler.h"
+#include "../scene/KnownTaa.h"
 #include "../HostSettings.h"
 #include "../../NGX.h"
 
@@ -624,6 +625,15 @@ void StartScene() noexcept
 	{
 		FrontLog("scene: off (%s)", live::Refusal());
 		return;
+	}
+	{
+		wchar_t read[80]{};
+		char known[std::size(read)]{};
+		GetPrivateProfileStringW(L"SceneFeed", L"KnownTaa", L"", read, static_cast<DWORD>(std::size(read)), (Front::Get().Folder() + L"XeMFG-Standalone.ini").c_str());
+		std::transform(std::begin(read), std::end(read), std::begin(known), [](wchar_t c) { return c < 128 ? static_cast<char>(c) : '?'; });
+		known_taa::Add(known);
+		if (known[0] != 0)
+			FrontLog("scene: KnownTaa=%s %s", known, known_taa::gAdded.shader != 0u ? "is looked for" : "can't be read");
 	}
 	gOn = true;
 	FrontLog("scene: the game's depth and motion vectors are looked for");

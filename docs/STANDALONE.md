@@ -99,6 +99,15 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   `[SceneFeed]`) is how many pixels are left to the game: Unity, Unreal, FromSoftware's and some other engines are asked for the smaller size
   by themselves; with the others it only smooths the edges. The menu's line says what runs and from which size to which. It stays out of games that
   call an upscaler themselves.
+  - **In place of the game's own anti-aliasing (TAA)** (`GameTaa=0` in the ini's section `[SceneFeed]`) puts it where the game's temporal anti-aliasing
+    is, before the interface is drawn, and leaves the game's out. Leave the game's on in its settings: its pass is what is looked for, and until it is
+    found with the camera's offset the game's stays. That works by what a pass reads and writes, so in Unity, Unreal and other engines with a plain
+    one. Direct3D 11 games known by the shader of that pass: Fallout 4, Middle-earth: Shadow of War, Deus Ex: Mankind Divided and Mortal Kombat 11,
+    untried so far. Another version of the game may have another shader, and then it isn't recognized.
+  - One more game can be tried without a new build: `KnownTaa=ps,61cc29e6,0,1,2,4,uv,1,-1` in the same section is Fallout 4's entry. It is the kind of
+    shader and its number, which `XeMFG-Standalone.log` has in its lines `game effect trace` and `game compute trace`; the slot of the picture and the
+    number of the target with the result; the constant buffer with the camera's offset (-1: not among the pass's) and the offset's first float in it;
+    its unit (`pixels`, `half_pixels`, `uv` or `clip`); and 1 or -1 for each axis, so that it is how the picture moves, right and down.
   - XeSS: `libxess.dll` from Intel's XeSS SDK in a folder `XeMFG-SR` beside the standalone.
   - FSR: `amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` from AMD's FidelityFX SDK 2, or `amd_fidelityfx_dx12.dll` of
     SDK 1, in the same folder.

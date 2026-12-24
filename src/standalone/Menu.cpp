@@ -296,6 +296,12 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		if (ImGui::Combo("The game draws", &superMode, "All pixels (anti-aliasing)\0Two thirds each way (quality)\0A little over half each way (balanced)\0Half each way (performance)\0"
 			"A third each way (ultra performance)\0"))
 			s.superMode = static_cast<uint32_t>(superMode);
+		bool instead = !s.gameTaa;
+		if (ImGui::Checkbox("In place of the game's own anti-aliasing (TAA)", &instead))
+			s.gameTaa = !instead;
+		Tip("Leave the game's temporal anti-aliasing on in its settings. Its pass is looked for and left out, and super resolution does its work at that\n"
+			"point of the picture: sharper, less smearing, and the interface isn't touched. Until the pass is found, or where it isn't, the game's stays.\n"
+			"Unity and Unreal, and a few games that are known by their shaders (docs/STANDALONE.md). Turn it off if things in motion shake.");
 	}
 	if (s.superResolution == 4u)
 	{

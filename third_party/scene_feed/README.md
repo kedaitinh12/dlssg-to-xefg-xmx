@@ -7,4 +7,8 @@ use. The standalone hands them to the generator (`src/standalone/front/Scene.h`)
 Two changes, both in `game_inputs/game_inputs.cpp` with `XEMFG_READ_GAME_INPUTS`: a game's DLSS that runs through Streamline is read, too (in
 MFG-Unlocker that Streamline is its own), and the dlls in the folder `XeMFG-SR` are the standalone's, not the game's.
 
+One in `scene_feed/live_d3d11.cpp` with `XEMFG_KNOWN_TAA`, and in `RefindGameJitter` of `scene_feed/live_policy.h`: the temporal anti-aliasing of
+a game in `src/standalone/scene/KnownTaa.h` is recognized by its shader, with the camera's offset at the place and the way round that the table
+says.
+
 Not here: its presentation chain, its Streamline, NGX, and the Vulkan side. What the code asks of them is answered in `src/standalone/scene`.

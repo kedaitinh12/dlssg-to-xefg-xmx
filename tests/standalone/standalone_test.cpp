@@ -24,6 +24,8 @@
 #include <DbgHelp.h>
 #include <wrl/client.h>
 
+#include "../../src/standalone/scene/KnownTaa.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -694,6 +696,43 @@ void SceneChecks(const std::wstring& motion, const Find& find, const Play& play)
 	std::printf("the bar: %s\n", share(barRight, bar).c_str());
 }
 
+// Super resolution in the place of a game's own anti-aliasing, which is known by its shader. The game's pass writes two pictures and the scene feed
+// can't tell by itself which is shown, nor which way round the offset is
+template <class Until, class Play>
+void TaaChecks(SceneGame11& game, const std::wstring& log, const std::wstring& told, const Until& until, const Play& play)
+{
+	const bool known = until(120000.0, [&] { return Count(Text(log), "known by its shader") >= 1u; });
+	Check("the game's anti-aliasing is known by its shader", known);
+	char want[120];
+	std::snprintf(want, sizeof(want), "repeats every 8 frames, stored in uv (x -%u.0, y %u.0 pixels per unit)", game.width, game.height);
+	const bool found = known && until(180000.0, [&] { return Count(Text(log), "game camera offset of a known game") >= 1u; });
+	Check("its camera's offset is found where it is known to be", found && Count(Text(log), want) >= 1u, want);
+	const bool took = found && until(120000.0, [&] { return game.replaced.size() >= 8u; });
+	const size_t replaced = game.replaced.size(), pictures = game.pictures;
+	const bool goesOn = took && play(24);
+	const size_t since = game.replaced.size() - replaced;
+	Check("super resolution takes the pass's place", goesOn && since >= 23u, std::to_string(since) + " of " + std::to_string(game.pictures - pictures) + " pictures");
+	if (!goesOn || since < 23u)
+		return;
+	// What the upscaler was told is how the picture was moved: to the right and down
+	std::vector<std::pair<float, float>> said;
+	std::istringstream in(Text(told));
+	for (std::string line; std::getline(in, line);)
+		if (float x = 0.0f, y = 0.0f; sscanf_s(line.c_str(), "%f,%f", &x, &y) == 2)
+			said.emplace_back(x, y);
+	int right = 0;
+	std::string wrong;
+	for (size_t i = 1; i <= 16u && i <= said.size(); ++i)
+	{
+		const auto &s = said[said.size() - i], &is = game.replaced[game.replaced.size() - i];
+		const bool same = std::fabs(s.first - is.first) < 0.01f && std::fabs(s.second - is.second) < 0.01f;
+		right += same;
+		if (!same && wrong.size() < 200u)
+			wrong += " " + std::to_string(s.first) + "," + std::to_string(s.second) + " for " + std::to_string(is.first) + "," + std::to_string(is.second);
+	}
+	Check("it is told how the picture was moved", right == 16, std::to_string(right) + " of 16" + wrong);
+}
+
 // Frame Warp, against what the hand on the mouse did (look_game.h)
 template <class Until, class Play>
 void LookChecks(HWND window, LookGame11& game, const std::wstring& hostLog, const std::wstring& record, const Until& until, const Play& play)
@@ -1177,6 +1216,8 @@ int main(int argc, char** argv)
 	const double seconds = argc > 2 ? std::atof(argv[2]) : 6.0;
 	if (api == "d3d11" && sizeof(void*) == 8u)
 		gFailed += Another(L"d3d11twice", seconds) + Another(L"d3d11steady", seconds) + Another(L"outside", seconds);
+	if (api == "d3d11scene" && sizeof(void*) == 8u)
+		gFailed += Another(L"d3d11taa", seconds);
 	if (api == "d3d12" && sizeof(void*) == 8u)
 		for (const wchar_t* const other : { L"d3d12ahead", L"sr_xess", L"sr_fsr3", L"sr_fsr4", L"sr_fsr4shaders" })
 			gFailed += Another(other, seconds);
@@ -1196,14 +1237,24 @@ int main(int argc, char** argv)
 			Sleep(100);
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", L"1");
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", record.c_str());
-	const bool scene = api == "d3d11scene" || api == "d3d12scene", looking = api == "d3d11look", twice = api == "d3d11twice", steady = api == "d3d11steady",
+	const bool taa = api == "d3d11taa", scene = api == "d3d11scene" || api == "d3d12scene", looking = api == "d3d11look", twice = api == "d3d11twice", steady = api == "d3d11steady",
 		waits = api == "d3d12ahead";
-	const UINT startWidth = scene ? 800u : 320u, startHeight = scene ? 450u : 200u;
+	const UINT startWidth = scene ? 800u : taa ? 480u : 320u, startHeight = scene ? 450u : taa ? 270u : 200u;
 	const auto set = [&](const wchar_t* key, const std::wstring& value) { WritePrivateProfileStringW(L"Standalone", key, value.c_str(), (folder + L"XeMFG-Standalone.ini").c_str()); };
-	set(L"SceneData", scene ? L"1" : L"0");
+	const auto setFeed = [&](const wchar_t* key, const wchar_t* value) { WritePrivateProfileStringW(L"SceneFeed", key, value, (folder + L"XeMFG-Standalone.ini").c_str()); };
+	set(L"SceneData", scene || taa ? L"1" : L"0");
 	set(L"FrameWarp", looking ? L"1" : L"0");
 	set(L"TargetFps", std::to_wstring(steady ? kSteadyFps : 0));
-	set(L"SuperResolution", L"0");
+	set(L"SuperResolution", taa ? L"1" : L"0");
+	setFeed(L"GameTaa", taa ? L"0" : L"1");
+	setFeed(L"DlssMode", taa ? L"dlaa" : L"quality");
+	wchar_t knownTaa[64]{};
+	if (const auto code = taa ? TaaCode("TaaPs", "ps_5_0") : nullptr)
+		std::swprintf(knownTaa, std::size(knownTaa), L"ps,%08x,0,1,2,4,uv,1,-1", known_taa::Crc32(code->GetBufferPointer(), code->GetBufferSize()));
+	setFeed(L"KnownTaa", knownTaa);
+	const std::wstring told = folder + L"jitter.csv";
+	DeleteFileW(told.c_str());
+	SetEnvironmentVariableW(L"XEMFG_STANDALONE_JITTER", taa ? told.c_str() : nullptr);
 	set(L"LowLatency", waits ? L"1" : L"0");
 	set(L"LatencyKey", std::to_wstring(looking ? kLatencyKey : 0));
 	set(L"MeasurementsFile", L"1");
@@ -1264,6 +1315,7 @@ int main(int argc, char** argv)
 	Game12* plain = nullptr;
 	Game9* nine = nullptr;
 	LookGame11* look = nullptr;
+	SceneGame11* smoothed = nullptr;
 	if (api == "d3d12" || waits)
 	{
 		auto g = std::make_unique<Game12>();
@@ -1280,6 +1332,12 @@ int main(int argc, char** argv)
 		game = std::make_unique<Game11>();
 	else if (api == "d3d11scene")
 		game = std::make_unique<SceneGame11>();
+	else if (taa)
+	{
+		auto g = std::make_unique<SceneGame11>(true);
+		smoothed = g.get();
+		game = std::move(g);
+	}
 	else if (looking)
 	{
 		auto g = std::make_unique<LookGame11>();
@@ -1309,7 +1367,7 @@ int main(int argc, char** argv)
 
 	// How fast the host is on WARP depends on the machine. So the game first goes on until frames come, then as slow as the host needs it
 	int n = 0, x = 0;
-	double period = scene ? 250.0 : 33.0; // both of a scene's sides are at work on the same processor
+	double period = scene || taa ? 250.0 : 33.0; // both of a scene's sides are at work on the same processor
 	double unsteady = 0.2;                // the pictures come up to this share of the period too early or too late
 	const auto frame = [&](Seen* seen) {
 		MSG m{};
@@ -1422,7 +1480,7 @@ int main(int argc, char** argv)
 		}
 		Check("Windows gives the window's picture", Count(Text(log), "the window's picture") == 1u);
 	}
-	const bool started = until(scene ? 120000.0 : 40000.0, [&] { return shownFrames() >= (scene ? 12u : 24u); });
+	const bool started = until(scene || taa ? 120000.0 : 40000.0, [&] { return shownFrames() >= (scene || taa ? 12u : 24u); });
 	Check("the host shows its frames", started && Count(Text(log), "host: showing") >= 1u && Count(Text(hostLog), "host: showing") >= 1u, std::to_string(shownFrames()) + " frames, " +
 		std::to_string(n) + " pictures");
 	const double median = HostsTime(Record(record));
@@ -1438,13 +1496,23 @@ int main(int argc, char** argv)
 		const bool resized = game->Resize(720u, 405u) && until(90000.0, [&] { return Count(Text(hostLog), "the game's depth and motion vectors, 720x405") == 1u; });
 		Check("they are found again after a new size", resized && play(8, nullptr) && shownFrames() > before + 8u);
 		// The game has no engine that would draw another size, so its picture is only gone over: DittoSR at the picture's own size
-		WritePrivateProfileStringW(L"SceneFeed", L"DlssMode", L"dlaa", (folder + L"XeMFG-Standalone.ini").c_str());
+		setFeed(L"DlssMode", L"dlaa");
 		set(L"SuperResolution", L"1");
 		const bool found = until(120000.0, [&] { return Count(Text(log), "super resolution: DittoSR, 720x405 to 720x405") == 1u; });
 		before = shownFrames();
 		const bool goesOn = found && play(12, nullptr) && shownFrames() > before + 12u;
 		Check("super resolution gets the game's picture, depth and motion", goesOn, std::to_string(shownFrames() - before) + " frames");
 		set(L"SuperResolution", L"0");
+		return finish();
+	}
+	if (taa)
+	{
+		TaaChecks(*smoothed, log, told, until, [&](int pictures) { return play(pictures, nullptr); });
+		const size_t before = shownFrames();
+		Check("the frames go on", play(24, nullptr) && shownFrames() > before + 12u, std::to_string(shownFrames() - before) + " frames");
+		set(L"SuperResolution", L"0");
+		setFeed(L"GameTaa", L"1");
+		setFeed(L"KnownTaa", L"");
 		return finish();
 	}
 	// The pacer and Frame Warp take a quarter of a second for a pause, and the front puts the surface away after half a second without a frame.

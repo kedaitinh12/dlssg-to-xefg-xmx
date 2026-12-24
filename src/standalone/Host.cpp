@@ -148,6 +148,9 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	for (uint32_t i = 0u; i < std::size(kSuperModes); ++i)
 		if (_wcsicmp(mode, kSuperModes[i]) == 0)
 			s.superMode = i;
+	GetPrivateProfileStringW(L"SceneFeed", L"GameTaa", L"", mode, static_cast<DWORD>(std::size(mode)), ini);
+	for (const wchar_t* const off : { L"0", L"false", L"off" }) // as the scene feed reads it (scene/shim/ui_host.h)
+		s.gameTaa = s.gameTaa && _wcsicmp(mode, off) != 0;
 	s.warp = number(L"FrameWarp", s.warp) != 0;
 	s.warpStrength = number(L"WarpStrength", s.warpStrength);
 	s.measure = number(L"Measurements", s.measure) != 0;
@@ -172,7 +175,8 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 		number(L"SkipRepeats", s.skipRepeats) && number(L"Notices", s.notices) && number(L"LimitToDisplay", s.limitToDisplay) &&
 		number(L"LowLatency", s.lowLatency) && number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) &&
 		number(L"SceneData", s.sceneData) && number(L"SuperResolution", static_cast<int>(s.superResolution)) && number(L"DlssPreset", static_cast<int>(s.dlssPreset)) &&
-		WritePrivateProfileStringW(L"SceneFeed", L"DlssMode", kSuperModes[s.superMode], ini) != FALSE && number(L"FrameWarp", s.warp) && number(L"WarpStrength", s.warpStrength);
+		WritePrivateProfileStringW(L"SceneFeed", L"DlssMode", kSuperModes[s.superMode], ini) != FALSE &&
+		WritePrivateProfileStringW(L"SceneFeed", L"GameTaa", s.gameTaa ? L"1" : L"0", ini) != FALSE && number(L"FrameWarp", s.warp) && number(L"WarpStrength", s.warpStrength);
 }
 
 double RefreshRate(HWND window) noexcept
