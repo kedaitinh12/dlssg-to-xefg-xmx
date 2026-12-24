@@ -57,6 +57,7 @@ namespace xemfg_standalone
 namespace
 {
 constexpr uint32_t kGroups = 2u;      // one is shown while the next is made
+constexpr uint32_t kTimes = 4u;       // of a group's work: from 0 to 1, less the wait from 2 to 3 for the comparison of two pictures
 constexpr uint32_t kBackBuffers = 3u;
 constexpr DWORD kGpuTimeoutMs = 2000u;
 constexpr double kStillMs = 200.0; // a picture is shown at least so often while nothing moves
@@ -294,6 +295,7 @@ private:
 		uint32_t frames = 0u;       // of them. 0: this picture falls between two frames
 		uint64_t first = 0u;        // of the work fence: the first list, with everything that is needed to go on
 		bool steady = false;        // the frames have their times
+		bool compared = false;      // with the picture before, so all four times are there
 		uint32_t timed = 0u;        // how many frames were made, once the graphics card's time for them can be read. 0: not timed
 		GamePicture game;                 // for the measurements
 		int64_t moment = 0, momentBefore = 0; // of the game's own time: this picture's, and the one's that the frames before it come from
@@ -566,12 +568,12 @@ private:
 	{
 		D3D12_QUERY_HEAP_DESC q{};
 		q.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
-		q.Count = kGroups * 2u;
+		q.Count = kGroups * kTimes;
 		D3D12_HEAP_PROPERTIES heap{};
 		heap.Type = D3D12_HEAP_TYPE_READBACK;
 		D3D12_RESOURCE_DESC d{};
 		d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-		d.Width = kGroups * 2u * sizeof(uint64_t);
+		d.Width = kGroups * kTimes * sizeof(uint64_t);
 		d.Height = d.DepthOrArraySize = d.MipLevels = 1;
 		d.SampleDesc.Count = 1;
 		d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -580,20 +582,27 @@ private:
 			timers.Reset();
 	}
 
+	void Stamp(const Group& g, uint32_t which) noexcept
+	{
+		if (timers)
+			workList->EndQuery(timers.Get(), D3D12_QUERY_TYPE_TIMESTAMP, static_cast<UINT>(&g - groups.data()) * kTimes + which);
+	}
+
 	// Of a group that has been shown, so the graphics card is through with it. 0: not known
 	double WorkMs(Group& g) noexcept
 	{
 		if (!timers || g.timed == 0u)
 			return 0.0;
-		const size_t at = static_cast<size_t>(&g - groups.data()) * 2u;
-		const D3D12_RANGE range{ at * sizeof(uint64_t), (at + 2u) * sizeof(uint64_t) }, nothing{};
+		const size_t at = static_cast<size_t>(&g - groups.data()) * kTimes;
+		const D3D12_RANGE range{ at * sizeof(uint64_t), (at + kTimes) * sizeof(uint64_t) }, nothing{};
 		void* data = nullptr;
 		if (FAILED(times->Map(0, &range, &data)))
 			return 0.0;
-		uint64_t t[2]{};
-		std::memcpy(t, static_cast<const uint64_t*>(data) + at, sizeof(t));
+		uint64_t t[kTimes]{};
+		std::memcpy(t, static_cast<const uint64_t*>(data) + at, (g.compared ? kTimes : 2u) * sizeof(t[0]));
 		times->Unmap(0, &nothing);
-		return t[1] > t[0] ? static_cast<double>(t[1] - t[0]) * 1000.0 / static_cast<double>(timesPerSecond) : 0.0;
+		const uint64_t all = t[1] - t[0], idle = t[3] - t[2];
+		return t[1] > t[0] && idle < all ? static_cast<double>(all - idle) * 1000.0 / static_cast<double>(timesPerSecond) : 0.0;
 	}
 
 	bool MakeDrawPipelines(DXGI_FORMAT format) noexcept
@@ -947,6 +956,7 @@ private:
 		workList->CopyBufferRegion(otherRead.Get(), 0, other.Get(), 0, sizeof(uint32_t));
 		b = Transition(other.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, kCommon);
 		workList->ResourceBarrier(1, &b);
+		Stamp(g, 2u);
 		workList->Close();
 		const uint64_t done = ExecuteWork();
 		workQueue->Signal(takenFence.Get(), number);
@@ -958,7 +968,10 @@ private:
 		std::memcpy(&found, data, sizeof(found));
 		otherRead->Unmap(0, &nothing);
 		same = found != mark;
-		return Begin(g, 0u) || Fail(Reason::DeviceLost, device->GetDeviceRemovedReason(), "a command list");
+		if (!Begin(g, 0u))
+			return Fail(Reason::DeviceLost, device->GetDeviceRemovedReason(), "a command list");
+		Stamp(g, 3u);
+		return true;
 	}
 
 	// The next picture is compared with this one
@@ -1064,8 +1077,7 @@ private:
 			Fail(Reason::DeviceLost, device->GetDeviceRemovedReason(), "a command list");
 			return;
 		}
-		if (timers)
-			workList->EndQuery(timers.Get(), D3D12_QUERY_TYPE_TIMESTAMP, static_cast<UINT>(&g - groups.data()) * 2u);
+		Stamp(g, 0u);
 		D3D12_RESOURCE_BARRIER b[2] = { Transition(g.picture.Get(), kCommon, kWrite), Transition(slots[slot].Get(), kCommon, kRead) };
 		workList->ResourceBarrier(2, b);
 		const uint32_t take[4] = { width, height, bottomUp ? 1u : 0u, 0u };
@@ -1075,10 +1087,12 @@ private:
 		workList->ResourceBarrier(2, b);
 
 		bool still = false; // the same picture again, shown because it's time
+		bool compared = false;
 		if (now.skipRepeats && multiplier > 1u && !first)
 		{
 			bool same = false;
-			if (repeats.Looks() && keptAt == pictures && !Compare(g, number, same))
+			compared = repeats.Looks() && keptAt == pictures;
+			if (compared && !Compare(g, number, same))
 				return;
 			// Frame Warp turns a view that stands still, too: only what the game shows more often than once all the time is left out with it
 			const bool turned = (now.warp || latencyOn.load(std::memory_order_relaxed)) && skipped + 1u >= repeats.Times();
@@ -1124,6 +1138,7 @@ private:
 			tooMuch = overload.Is();
 		}
 		g.timed = 0u;
+		g.compared = compared;
 
 		// What is to be made: shares of the way from the last picture to this one. 0: even steps
 		SteadyPacer::Plan plan{};
@@ -1288,11 +1303,11 @@ private:
 			{
 				b = Transition(g.picture.Get(), kRead, kCommon);
 				workList->ResourceBarrier(1, &b);
+				Stamp(g, 1u);
 				if (timers)
 				{
-					const UINT at = static_cast<UINT>(&g - groups.data()) * 2u;
-					workList->EndQuery(timers.Get(), D3D12_QUERY_TYPE_TIMESTAMP, at + 1u);
-					workList->ResolveQueryData(timers.Get(), D3D12_QUERY_TYPE_TIMESTAMP, at, 2u, times.Get(), at * sizeof(uint64_t));
+					const UINT at = static_cast<UINT>(&g - groups.data()) * kTimes;
+					workList->ResolveQueryData(timers.Get(), D3D12_QUERY_TYPE_TIMESTAMP, at, g.compared ? kTimes : 2u, times.Get(), at * sizeof(uint64_t));
 					g.timed = ok && !first && !alone ? count : 0u;
 				}
 			}
