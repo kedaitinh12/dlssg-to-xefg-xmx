@@ -1552,7 +1552,8 @@ int main(int argc, char** argv)
 	{
 		TaaChecks(*smoothed, log, told, until, [&](int pictures) { return play(pictures, nullptr); });
 		const size_t before = shownFrames();
-		Check("the frames go on", play(24, nullptr) && shownFrames() > before + 12u, std::to_string(shownFrames() - before) + " frames");
+		const bool goesOn = play(24, nullptr) && shownFrames() > before + 12u;
+		Check("the frames go on", goesOn, std::to_string(shownFrames() - before) + " frames");
 		set(L"SuperResolution", L"0");
 		setFeed(L"GameTaa", L"1");
 		setFeed(L"KnownTaa", L"");
@@ -1737,7 +1738,8 @@ int main(int argc, char** argv)
 	size_t before = shownFrames();
 	const bool resized = game->Resize(336u, 200u) && until(20000.0, [&] { return shownFrames() > before + 16u; });
 	Seen second{};
-	Check("it goes on after a new size", resized && play(16, &second) && Count(Text(hostLog), "picture 336x200") == 1u, std::to_string(shownFrames() - before) + " frames");
+	const bool goesOn = resized && play(16, &second) && Count(Text(hostLog), "picture 336x200") == 1u;
+	Check("it goes on after a new size", goesOn, std::to_string(shownFrames() - before) + " frames");
 	sees("the surface has the new size", second);
 
 	// Fewer pixels than the window: FSR 1 fills it
@@ -1747,7 +1749,8 @@ int main(int argc, char** argv)
 		SetWindowPos(window, HWND_TOPMOST, 40, 40, 400, 225, SWP_SHOWWINDOW);
 		const bool smaller = game->Resize(320u, 200u) && until(20000.0, [&] { return shownFrames() > before + 16u; });
 		Seen third{};
-		Check("a smaller picture is scaled up", smaller && play(16, &third) && Count(Text(hostLog), "picture 320x200") == 2u, std::to_string(shownFrames() - before) + " frames");
+		const bool scaled = smaller && play(16, &third) && Count(Text(hostLog), "picture 320x200") == 2u;
+		Check("a smaller picture is scaled up", scaled, std::to_string(shownFrames() - before) + " frames");
 		if (third.looks && third.black < third.looks)
 			Check("the scaled picture fills the window", third.black * 10 < third.looks, std::to_string(third.black) + " of " + std::to_string(third.looks) + " looks black");
 		else
