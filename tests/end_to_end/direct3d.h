@@ -1,0 +1,232 @@
+#pragma once
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Direct3D 12 on Windows' software renderer for end_to_end.cpp
+
+#include "gpu.h"
+
+#include <d3d12.h>
+#include <d3d12sdklayers.h>
+#include <dxgi1_6.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <cstring>
+#include <map>
+#include <utility>
+
+class Direct3D final : public Gpu
+{
+	template <class T> using Ptr = Microsoft::WRL::ComPtr<T>;
+
+public:
+	Direct3D(bool listening, bool gpuBasedChecks) : listen(listening || gpuBasedChecks), gpuBased(gpuBasedChecks) {}
+
+	HMODULE Start(const char* dll, const std::function<bool(HMODULE)>& init) override
+	{
+		if (listen)
+		{
+			SetEnvironmentVariableA("XEFG_DEBUG_LAYER", "1"); // its device isn't the runtime's, and the mod leaves such ones alone otherwise
+			Ptr<ID3D12Debug> debug;
+			Check(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)), "the debug layer isn't there");
+			debug->EnableDebugLayer();
+			Ptr<ID3D12Debug1> debug1;
+			if (gpuBased && SUCCEEDED(debug.As(&debug1))) debug1->SetEnableGPUBasedValidation(TRUE);
+		}
+		Ptr<IDXGIFactory4> factory;
+		Check(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)), "CreateDXGIFactory2");
+		Ptr<IDXGIAdapter> warp;
+		Check(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp)), "EnumWarpAdapter");
+		Check(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)), "D3D12CreateDevice");
+		if (SUCCEEDED(device.As(&messages)))
+			messages->SetMessageCountLimit(~0ull);
+		D3D12_COMMAND_QUEUE_DESC q{ D3D12_COMMAND_LIST_TYPE_DIRECT };
+		Check(device->CreateCommandQueue(&q, IID_PPV_ARGS(&queue)), "CreateCommandQueue");
+		Check(device->CreateFence(0u, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)), "CreateFence");
+
+		const HMODULE mod = Load(dll);
+		create = Export<decltype(create)>(mod, "NVSDK_NGX_D3D12_CreateFeature");
+		evaluate = Export<decltype(evaluate)>(mod, "NVSDK_NGX_D3D12_EvaluateFeature");
+		release = Export<decltype(release)>(mod, "NVSDK_NGX_D3D12_ReleaseFeature");
+		return init(mod) ? mod : nullptr;
+	}
+
+	uint32_t Texture(uint32_t w, uint32_t h, Kind kind, bool eight) override
+	{
+		D3D12_HEAP_PROPERTIES heap{ D3D12_HEAP_TYPE_DEFAULT };
+		D3D12_RESOURCE_DESC d{};
+		d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+		d.Width = w;
+		d.Height = h;
+		d.DepthOrArraySize = d.MipLevels = 1u;
+		d.Format = kind == Kind::Motion ? DXGI_FORMAT_R16G16_FLOAT : kind == Kind::Depth ? DXGI_FORMAT_R32_FLOAT :
+			eight ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R10G10B10A2_UNORM;
+		d.SampleDesc.Count = 1u;
+		d.Flags = kind == Kind::Picture || kind == Kind::Hudless ? D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET :
+			kind == Kind::Output ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE;
+		// What state DLSS-G has them in
+		textures.push_back({ nullptr, kind == Kind::Output ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS :
+			kind == Kind::Picture ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COPY_DEST });
+		Check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, textures.back().state, nullptr, IID_PPV_ARGS(&textures.back().resource)), "a texture");
+		return static_cast<uint32_t>(textures.size() - 1u);
+	}
+
+	void Begin() override
+	{
+		if (used == lists.size())
+		{
+			allocators.emplace_back();
+			lists.emplace_back();
+			Check(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocators.back())), "CreateCommandAllocator");
+			Check(device->CreateCommandList(0u, D3D12_COMMAND_LIST_TYPE_DIRECT, allocators.back().Get(), nullptr, IID_PPV_ARGS(&lists.back())), "CreateCommandList");
+			lists.back()->Close();
+		}
+		Check(allocators[used]->Reset(), "the allocator's Reset");
+		Check(lists[used]->Reset(allocators[used].Get(), nullptr), "the list's Reset");
+		list = lists[used++].Get();
+	}
+
+	void Upload(uint32_t texture, const void* data) override
+	{
+		const auto& t = textures[texture];
+		D3D12_PLACED_SUBRESOURCE_FOOTPRINT at{};
+		auto from = Room(t.resource.Get(), D3D12_HEAP_TYPE_UPLOAD, at);
+		uint8_t* p = nullptr;
+		Check(from->Map(0u, nullptr, reinterpret_cast<void**>(&p)), "Map");
+		for (uint32_t y = 0; y < at.Footprint.Height; ++y)
+			std::memcpy(p + size_t(y) * at.Footprint.RowPitch, static_cast<const uint8_t*>(data) + size_t(y) * at.Footprint.Width * 4u, size_t(at.Footprint.Width) * 4u);
+		from->Unmap(0u, nullptr);
+		D3D12_TEXTURE_COPY_LOCATION to{ t.resource.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX }, source{ from.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT };
+		source.PlacedFootprint = at;
+		Go(t, t.state, D3D12_RESOURCE_STATE_COPY_DEST);
+		list->CopyTextureRegion(&to, 0u, 0u, 0u, &source, nullptr);
+		Go(t, D3D12_RESOURCE_STATE_COPY_DEST, t.state);
+		kept.push_back(std::move(from));
+	}
+
+	void Run() override
+	{
+		Check(list->Close(), "the list's Close");
+		ID3D12CommandList* one[] = { list };
+		queue->ExecuteCommandLists(1u, one);
+	}
+
+	void Wait() override
+	{
+		Check(queue->Signal(fence.Get(), ++value), "Signal");
+		if (fence->GetCompletedValue() < value)
+		{
+			fence->SetEventOnCompletion(value, event);
+			if (WaitForSingleObject(event, 120000u) != WAIT_OBJECT_0) Stop("the queue doesn't get done", 0);
+		}
+		Check(device->GetDeviceRemovedReason(), "the device is gone");
+		used = 0u;
+		kept.clear();
+	}
+
+	void Give(NGXParameter& parameters, const char* name, uint32_t texture) override { parameters.Set(name, textures[texture].resource.Get()); }
+	NGXResult Create(NGXParameter& parameters) override
+	{
+		Begin();
+		const NGXResult r = create(list, NGX_FEATURE_FRAME_GENERATION, &parameters, &feature);
+		Run();
+		Wait();
+		return r == NGX_SUCCESS && !feature ? NGX_FAIL : r;
+	}
+	NGXResult Evaluate(NGXParameter& parameters) override { return evaluate(list, feature, &parameters, nullptr); }
+	void Release() override { release(feature); }
+
+	std::vector<uint32_t> Read(uint32_t texture) override
+	{
+		const auto& t = textures[texture];
+		D3D12_PLACED_SUBRESOURCE_FOOTPRINT at{};
+		auto back = Room(t.resource.Get(), D3D12_HEAP_TYPE_READBACK, at);
+		Begin();
+		Go(t, t.state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		D3D12_TEXTURE_COPY_LOCATION from{ t.resource.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX }, to{ back.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT };
+		to.PlacedFootprint = at;
+		list->CopyTextureRegion(&to, 0u, 0u, 0u, &from, nullptr);
+		Go(t, D3D12_RESOURCE_STATE_COPY_SOURCE, t.state);
+		Run();
+		Wait();
+		const uint32_t w = at.Footprint.Width, h = at.Footprint.Height;
+		std::vector<uint32_t> out(size_t(w) * h);
+		uint8_t* p = nullptr;
+		Check(back->Map(0u, nullptr, reinterpret_cast<void**>(&p)), "Map");
+		for (uint32_t y = 0; y < h; ++y)
+			std::memcpy(&out[size_t(y) * w], p + size_t(y) * at.Footprint.RowPitch, size_t(w) * 4u);
+		back->Unmap(0u, nullptr);
+		return out;
+	}
+
+	uint64_t Complaints() override
+	{
+		uint64_t errors = 0u;
+		std::map<int, uint32_t> seen;
+		for (uint64_t i = 0; messages && i < messages->GetNumStoredMessages(); ++i)
+		{
+			size_t bytes = 0u;
+			messages->GetMessage(i, nullptr, &bytes);
+			std::vector<uint8_t> room(bytes);
+			auto* m = reinterpret_cast<D3D12_MESSAGE*>(room.data());
+			if (FAILED(messages->GetMessage(i, m, &bytes)) || m->Severity > D3D12_MESSAGE_SEVERITY_ERROR) continue;
+			++errors;
+			if (seen[m->ID]++ == 0u && seen.size() <= 12u)
+				std::printf("  debug layer %d: %.*s\n", static_cast<int>(m->ID), static_cast<int>((std::min)(m->DescriptionByteLength, size_t(600))), m->pDescription);
+		}
+		for (const auto& [id, n] : seen)
+			if (n > 1u) std::printf("  debug layer %d: %u times\n", id, n);
+		if (messages) messages->ClearStoredMessages();
+		return errors;
+	}
+
+private:
+	struct Tex
+	{
+		Ptr<ID3D12Resource> resource;
+		D3D12_RESOURCE_STATES state; // between the lists
+	};
+
+	static void Check(HRESULT hr, const char* what) { if (FAILED(hr)) Stop(what, hr); }
+	void Go(const Tex& t, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to)
+	{
+		if (from == to) return;
+		D3D12_RESOURCE_BARRIER b{};
+		b.Transition = { t.resource.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, from, to };
+		list->ResourceBarrier(1u, &b);
+	}
+	Ptr<ID3D12Resource> Room(ID3D12Resource* of, D3D12_HEAP_TYPE type, D3D12_PLACED_SUBRESOURCE_FOOTPRINT& at)
+	{
+		const D3D12_RESOURCE_DESC t = of->GetDesc();
+		D3D12_HEAP_PROPERTIES heap{ type };
+		D3D12_RESOURCE_DESC d{};
+		device->GetCopyableFootprints(&t, 0u, 1u, 0u, &at, nullptr, nullptr, &d.Width);
+		d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+		d.Height = d.DepthOrArraySize = d.MipLevels = 1u;
+		d.SampleDesc.Count = 1u;
+		d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+		Ptr<ID3D12Resource> r;
+		Check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, type == D3D12_HEAP_TYPE_UPLOAD ? D3D12_RESOURCE_STATE_GENERIC_READ : D3D12_RESOURCE_STATE_COPY_DEST,
+			nullptr, IID_PPV_ARGS(&r)), "a buffer");
+		return r;
+	}
+
+	bool listen, gpuBased;
+	Ptr<ID3D12Device> device;
+	Ptr<ID3D12CommandQueue> queue;
+	Ptr<ID3D12InfoQueue> messages;
+	Ptr<ID3D12Fence> fence;
+	uint64_t value = 0u;
+	HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+	std::vector<Ptr<ID3D12CommandAllocator>> allocators;
+	std::vector<Ptr<ID3D12GraphicsCommandList>> lists;
+	uint32_t used = 0u;
+	ID3D12GraphicsCommandList* list = nullptr;
+	std::vector<Ptr<ID3D12Resource>> kept; // until the queue is empty
+	std::vector<Tex> textures;
+
+	NGXResult (*create)(ID3D12GraphicsCommandList*, uint32_t, NGXParameter*, NGXHandle**) = nullptr;
+	NGXResult (*evaluate)(ID3D12GraphicsCommandList*, const NGXHandle*, NGXParameter*, void*) = nullptr;
+	NGXResult (*release)(NGXHandle*) = nullptr;
+	NGXHandle* feature = nullptr;
+};

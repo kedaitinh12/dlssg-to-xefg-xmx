@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// This mod's dll with Intel's libxess_fg.dll, called as Streamline calls it, on Windows' software renderer. The game is a made-up scene that is
-// known at every moment, so what a generated frame should have been is known, too.
+// This mod's dll with Intel's libxess_fg.dll, called as Streamline calls it, on a software renderer: Windows' for D3D12, Mesa's for Vulkan. The game
+// is a made-up scene that is known at every moment, so what a generated frame should have been is known, too.
 //
-//   end_to_end <the mod's dll> [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-frames 1]
+//   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-frames 1]
 //              [-hudless] [-status text]... [-settle 60] [-save file] [-against file] [-atmost levels percent] [-better 4.5,12,30] [-menu] [-parts]
 //              [-debug] [-gbv]
 //
@@ -13,16 +13,13 @@
 // -better    fails unless they are nearer to the real ones than this: everywhere, near the interface, around the disc
 // -menu      all that the menu says
 // -parts     how far each part of the interface and what is beside it are from the real picture, and from what else could be there
-// -debug     Direct3D's debug layer listens, and fails for its errors. -gbv: with its checks on the GPU as well
+// -debug     Direct3D's debug layer or Vulkan's validation listens, and fails for its errors. -gbv: with Direct3D's checks on the GPU as well
 
-#include "../../src/NGX.h"
+#include "direct3d.h"
+#ifdef END_TO_END_VULKAN
+#include "vulkan.h"
+#endif
 #include "../../src/optiscaler_plugin.h"
-
-#include <d3d12.h>
-#include <d3d12sdklayers.h>
-#include <dxgi1_6.h>
-#include <windows.h>
-#include <wrl/client.h>
 
 #include <algorithm>
 #include <array>
@@ -32,12 +29,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
-
-using Microsoft::WRL::ComPtr;
 
 // ---- The settings and the menu, which OptiScaler has in a game ------------------------------------------------------------------------------
 
@@ -123,24 +119,30 @@ OptiPluginApi MakeApi()
 class GameTime
 {
 public:
-	static void For(HMODULE mod)
+	// chrono: the clock of std::chrono as well
+	static void For(HMODULE mod, bool chrono)
 	{
+		QueryPerformanceFrequency(&second);
+		QueryPerformanceCounter(&began);
+		time = began.QuadPart;
+		start = time - static_cast<LONGLONG>(GetTickCount64()) * second.QuadPart / 1000;
 		auto* image = reinterpret_cast<uint8_t*>(mod);
 		const auto* headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(image + reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew);
 		const auto& imports = headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-		time = began = GetTickCount64();
 		for (auto* from = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(image + imports.VirtualAddress); from->Name; ++from)
 		{
 			const auto* name = reinterpret_cast<const IMAGE_THUNK_DATA*>(image + from->OriginalFirstThunk);
 			auto* place = reinterpret_cast<IMAGE_THUNK_DATA*>(image + from->FirstThunk);
 			for (; from->OriginalFirstThunk && name->u1.AddressOfData; ++name, ++place)
 			{
-				if (IMAGE_SNAP_BY_ORDINAL(name->u1.Ordinal) ||
-				    std::strcmp(reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(image + name->u1.AddressOfData)->Name, "GetTickCount64") != 0)
-					continue;
+				if (IMAGE_SNAP_BY_ORDINAL(name->u1.Ordinal)) continue;
+				const char* is = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(image + name->u1.AddressOfData)->Name;
+				const auto ours = std::strcmp(is, "GetTickCount64") == 0 ? reinterpret_cast<ULONGLONG>(&Ticks) :
+					chrono && std::strcmp(is, "QueryPerformanceCounter") == 0 ? reinterpret_cast<ULONGLONG>(&Counter) : 0u;
+				if (!ours) continue;
 				DWORD before = 0u;
 				VirtualProtect(place, sizeof(*place), PAGE_READWRITE, &before);
-				place->u1.Function = reinterpret_cast<ULONGLONG>(&Now);
+				place->u1.Function = ours;
 				VirtualProtect(place, sizeof(*place), before, &before);
 				++places;
 			}
@@ -149,23 +151,35 @@ public:
 	static void Frame()
 	{
 		AcquireSRWLockExclusive(&lock);
-		const ULONGLONG real = GetTickCount64();
-		time += 300u + (real - began) / 16u;
-		began = real;
+		time = Now() + second.QuadPart * 3 / 10;
+		QueryPerformanceCounter(&began);
 		ReleaseSRWLockExclusive(&lock);
 	}
 	static inline int places = 0;
 
 private:
-	static ULONGLONG WINAPI Now()
+	static LONGLONG Now()
+	{
+		LARGE_INTEGER real;
+		QueryPerformanceCounter(&real);
+		return time + (real.QuadPart - began.QuadPart) / 16;
+	}
+	static BOOL WINAPI Counter(LARGE_INTEGER* to)
 	{
 		AcquireSRWLockShared(&lock);
-		const ULONGLONG now = time + (GetTickCount64() - began) / 16u;
+		to->QuadPart = Now();
 		ReleaseSRWLockShared(&lock);
-		return now;
+		return TRUE;
+	}
+	static ULONGLONG WINAPI Ticks()
+	{
+		LARGE_INTEGER now;
+		Counter(&now);
+		return static_cast<ULONGLONG>((now.QuadPart - start) / (second.QuadPart / 1000));
 	}
 	static inline SRWLOCK lock = SRWLOCK_INIT;
-	static inline ULONGLONG time = 0u, began = 0u;
+	static inline LARGE_INTEGER second{}, began{};
+	static inline LONGLONG time = 0, start = 0;
 };
 
 // ---- DLSS-G's parameters, as the standalone's (GeneratorXeFg.cpp) ---------------------------------------------------------------------------
@@ -294,190 +308,9 @@ std::vector<uint32_t> Picture(const Scene& s, double t, bool eight, bool withInt
 	return out;
 }
 
-void Check(HRESULT hr, const char* what)
-{
-	if (SUCCEEDED(hr)) return;
-	std::printf("FAIL: %s 0x%08x\n", what, static_cast<unsigned>(hr));
-	std::exit(3);
-}
-
-// ---- Direct3D -------------------------------------------------------------------------------------------------------------------------------
-
-struct Gpu
-{
-	ComPtr<ID3D12Device> device;
-	ComPtr<ID3D12CommandQueue> queue;
-	ComPtr<ID3D12InfoQueue> messages;
-	ComPtr<ID3D12Fence> fence;
-	uint64_t value = 0u;
-	HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-	std::vector<ComPtr<ID3D12CommandAllocator>> allocators;
-	std::vector<ComPtr<ID3D12GraphicsCommandList>> lists;
-	uint32_t used = 0u;
-	std::vector<ComPtr<ID3D12Resource>> kept; // until the queue is empty
-
-	void Start(bool listen, bool gpuBased)
-	{
-		if (listen || gpuBased)
-		{
-			SetEnvironmentVariableA("XEFG_DEBUG_LAYER", "1"); // its device isn't the runtime's, and the mod leaves such ones alone otherwise
-			ComPtr<ID3D12Debug> debug;
-			Check(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)), "the debug layer isn't there");
-			debug->EnableDebugLayer();
-			ComPtr<ID3D12Debug1> debug1;
-			if (gpuBased && SUCCEEDED(debug.As(&debug1))) debug1->SetEnableGPUBasedValidation(TRUE);
-		}
-		ComPtr<IDXGIFactory4> factory;
-		Check(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)), "CreateDXGIFactory2");
-		ComPtr<IDXGIAdapter> warp;
-		Check(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp)), "EnumWarpAdapter");
-		Check(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)), "D3D12CreateDevice");
-		if (SUCCEEDED(device.As(&messages)))
-			messages->SetMessageCountLimit(~0ull);
-		D3D12_COMMAND_QUEUE_DESC q{ D3D12_COMMAND_LIST_TYPE_DIRECT };
-		Check(device->CreateCommandQueue(&q, IID_PPV_ARGS(&queue)), "CreateCommandQueue");
-		Check(device->CreateFence(0u, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)), "CreateFence");
-	}
-	ID3D12GraphicsCommandList* List()
-	{
-		if (used == lists.size())
-		{
-			allocators.emplace_back();
-			lists.emplace_back();
-			Check(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocators.back())), "CreateCommandAllocator");
-			Check(device->CreateCommandList(0u, D3D12_COMMAND_LIST_TYPE_DIRECT, allocators.back().Get(), nullptr, IID_PPV_ARGS(&lists.back())), "CreateCommandList");
-			lists.back()->Close();
-		}
-		Check(allocators[used]->Reset(), "the allocator's Reset");
-		Check(lists[used]->Reset(allocators[used].Get(), nullptr), "the list's Reset");
-		return lists[used++].Get();
-	}
-	void Run(ID3D12GraphicsCommandList* list)
-	{
-		Check(list->Close(), "the list's Close");
-		ID3D12CommandList* one[] = { list };
-		queue->ExecuteCommandLists(1u, one);
-	}
-	void Wait()
-	{
-		Check(queue->Signal(fence.Get(), ++value), "Signal");
-		if (fence->GetCompletedValue() < value)
-		{
-			fence->SetEventOnCompletion(value, event);
-			if (WaitForSingleObject(event, 120000u) != WAIT_OBJECT_0)
-			{
-				std::printf("FAIL: the queue doesn't get done\n");
-				std::exit(4);
-			}
-		}
-		Check(device->GetDeviceRemovedReason(), "the device is gone");
-		used = 0u;
-		kept.clear();
-	}
-	ComPtr<ID3D12Resource> Texture(uint32_t w, uint32_t h, DXGI_FORMAT f, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES at)
-	{
-		D3D12_HEAP_PROPERTIES heap{ D3D12_HEAP_TYPE_DEFAULT };
-		D3D12_RESOURCE_DESC d{};
-		d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-		d.Width = w;
-		d.Height = h;
-		d.DepthOrArraySize = d.MipLevels = 1u;
-		d.Format = f;
-		d.SampleDesc.Count = 1u;
-		d.Flags = flags;
-		ComPtr<ID3D12Resource> r;
-		Check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, at, nullptr, IID_PPV_ARGS(&r)), "a texture");
-		return r;
-	}
-	ComPtr<ID3D12Resource> Buffer(uint64_t bytes, D3D12_HEAP_TYPE type)
-	{
-		D3D12_HEAP_PROPERTIES heap{ type };
-		D3D12_RESOURCE_DESC d{};
-		d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-		d.Width = bytes;
-		d.Height = d.DepthOrArraySize = d.MipLevels = 1u;
-		d.SampleDesc.Count = 1u;
-		d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-		ComPtr<ID3D12Resource> r;
-		Check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, type == D3D12_HEAP_TYPE_UPLOAD ? D3D12_RESOURCE_STATE_GENERIC_READ : D3D12_RESOURCE_STATE_COPY_DEST,
-			nullptr, IID_PPV_ARGS(&r)), "a buffer");
-		return r;
-	}
-	static D3D12_RESOURCE_BARRIER To(ID3D12Resource* r, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to)
-	{
-		D3D12_RESOURCE_BARRIER b{};
-		b.Transition = { r, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, from, to };
-		return b;
-	}
-	// into: in COPY_DEST
-	void Upload(ID3D12GraphicsCommandList* list, ID3D12Resource* into, const void* data, uint32_t pixel)
-	{
-		const D3D12_RESOURCE_DESC d = into->GetDesc();
-		D3D12_PLACED_SUBRESOURCE_FOOTPRINT at{};
-		uint64_t bytes = 0u;
-		device->GetCopyableFootprints(&d, 0u, 1u, 0u, &at, nullptr, nullptr, &bytes);
-		auto from = Buffer(bytes, D3D12_HEAP_TYPE_UPLOAD);
-		uint8_t* p = nullptr;
-		Check(from->Map(0u, nullptr, reinterpret_cast<void**>(&p)), "Map");
-		for (uint32_t y = 0; y < d.Height; ++y)
-			std::memcpy(p + size_t(y) * at.Footprint.RowPitch, static_cast<const uint8_t*>(data) + size_t(y) * d.Width * pixel, size_t(d.Width) * pixel);
-		from->Unmap(0u, nullptr);
-		D3D12_TEXTURE_COPY_LOCATION to{ into, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX }, source{ from.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT };
-		source.PlacedFootprint = at;
-		list->CopyTextureRegion(&to, 0u, 0u, 0u, &source, nullptr);
-		kept.push_back(std::move(from));
-	}
-	std::vector<uint32_t> Read(ID3D12Resource* r, D3D12_RESOURCE_STATES state)
-	{
-		const D3D12_RESOURCE_DESC d = r->GetDesc();
-		D3D12_PLACED_SUBRESOURCE_FOOTPRINT at{};
-		uint64_t bytes = 0u;
-		device->GetCopyableFootprints(&d, 0u, 1u, 0u, &at, nullptr, nullptr, &bytes);
-		auto back = Buffer(bytes, D3D12_HEAP_TYPE_READBACK);
-		auto* list = List();
-		auto b = To(r, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
-		list->ResourceBarrier(1u, &b);
-		D3D12_TEXTURE_COPY_LOCATION from{ r, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX }, to{ back.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT };
-		to.PlacedFootprint = at;
-		list->CopyTextureRegion(&to, 0u, 0u, 0u, &from, nullptr);
-		std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
-		list->ResourceBarrier(1u, &b);
-		Run(list);
-		Wait();
-		std::vector<uint32_t> out(size_t(d.Width) * d.Height);
-		uint8_t* p = nullptr;
-		Check(back->Map(0u, nullptr, reinterpret_cast<void**>(&p)), "Map");
-		for (uint32_t y = 0; y < d.Height; ++y)
-			std::memcpy(&out[size_t(y) * d.Width], p + size_t(y) * at.Footprint.RowPitch, size_t(d.Width) * 4u);
-		back->Unmap(0u, nullptr);
-		return out;
-	}
-	// How many errors and warnings of the debug layer there are, and the first of each kind
-	uint64_t Complaints()
-	{
-		uint64_t errors = 0u;
-		std::map<int, uint32_t> seen;
-		for (uint64_t i = 0; messages && i < messages->GetNumStoredMessages(); ++i)
-		{
-			size_t bytes = 0u;
-			messages->GetMessage(i, nullptr, &bytes);
-			std::vector<uint8_t> room(bytes);
-			auto* m = reinterpret_cast<D3D12_MESSAGE*>(room.data());
-			if (FAILED(messages->GetMessage(i, m, &bytes)) || m->Severity > D3D12_MESSAGE_SEVERITY_ERROR) continue;
-			++errors;
-			if (seen[m->ID]++ == 0u && seen.size() <= 12u)
-				std::printf("  debug layer %d: %.*s\n", static_cast<int>(m->ID), static_cast<int>((std::min)(m->DescriptionByteLength, size_t(600))), m->pDescription);
-		}
-		for (const auto& [id, n] : seen)
-			if (n > 1u) std::printf("  debug layer %d: %u times\n", id, n);
-		if (messages) messages->ClearStoredMessages();
-		return errors;
-	}
-};
-
 struct Inputs
 {
-	ComPtr<ID3D12Resource> picture, hudless, motion, depth;
+	uint32_t picture = 0u, hudless = 0u, motion = 0u, depth = 0u; // Gpu::Texture's
 };
 
 // Whether the mod's menu has it now
@@ -496,11 +329,11 @@ int main(int argc, char** argv)
 	std::string dll, save, against;
 	std::vector<std::string> statuses;
 	Scene scene;
-	bool full = false, eight = false, normal = false, hudless = false, listen = false, gpuBased = false, menu = false, parts = false;
+	bool full = false, eight = false, normal = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false;
 	uint32_t frames = 1u, settle = 60u;
 	double atMostLevels = -1.0, atMostPercent = 0.0, better[3] = { -1.0, -1.0, -1.0 };
 	// As the standalone: there's no swap chain here. The version says that HudTierMode has the meaning of today's menu
-	gPlugin.settings = { { "overlap", "0" }, { "vulkanhooks", "false" }, { "xefghostmode", "1" }, { "hudtiermodeversion", "2" } };
+	gPlugin.settings = { { "overlap", "0" }, { "xefghostmode", "1" }, { "hudtiermodeversion", "2" } };
 	for (int i = 1; i < argc; ++i)
 	{
 		const std::string a = argv[i];
@@ -512,6 +345,7 @@ int main(int argc, char** argv)
 			if (at == std::string::npos) { std::printf("FAIL: -set %s\n", s.c_str()); return 2; }
 			gPlugin.settings[Lower(s.substr(0, at))] = s.substr(at + 1);
 		}
+		else if (a == "-vulkan") vulkan = true;
 		else if (a == "-size") { if (std::sscanf(next(), "%dx%d", &scene.W, &scene.H) != 2) return 2; }
 		else if (a == "-motion") full = std::string(next()) == "full";
 		else if (a == "-bits") eight = std::string(next()) == "8";
@@ -532,44 +366,38 @@ int main(int argc, char** argv)
 		else dll = a;
 	}
 
-	Gpu gpu;
-	gpu.Start(listen, gpuBased);
-	const HMODULE mod = LoadLibraryExA(dll.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-	if (!mod) { std::printf("FAIL: %s: error %lu\n", dll.c_str(), GetLastError()); return 3; }
-	const auto init = reinterpret_cast<PFN_OptiPluginInit>(GetProcAddress(mod, OPTI_PLUGIN_INIT_NAME));
-	const auto create = reinterpret_cast<NGXResult (*)(ID3D12GraphicsCommandList*, uint32_t, NGXParameter*, NGXHandle**)>(GetProcAddress(mod, "NVSDK_NGX_D3D12_CreateFeature"));
-	const auto evaluate = reinterpret_cast<NGXResult (*)(ID3D12GraphicsCommandList*, const NGXHandle*, NGXParameter*, void*)>(GetProcAddress(mod, "NVSDK_NGX_D3D12_EvaluateFeature"));
-	const auto release = reinterpret_cast<NGXResult (*)(NGXHandle*)>(GetProcAddress(mod, "NVSDK_NGX_D3D12_ReleaseFeature"));
-	if (!init || !create || !evaluate || !release) { std::printf("FAIL: the dll's exports\n"); return 3; }
-	GameTime::For(mod);
-	if (!GameTime::places) { std::printf("FAIL: the dll has no GetTickCount64\n"); return 3; }
+	gPlugin.settings["vulkanhooks"] = vulkan ? "true" : "false";
 	const OptiPluginApi api = MakeApi();
-	if (!init(&api, &gPlugin)) { std::printf("FAIL: OptiPluginInit\n"); return 3; }
+	std::unique_ptr<Gpu> made;
+#ifdef END_TO_END_VULKAN
+	if (vulkan) made = std::make_unique<Vulkan>(listen);
+#endif
+	if (!vulkan) made = std::make_unique<Direct3D>(listen, gpuBased);
+	if (!made) { std::printf("FAIL: built without Vulkan\n"); return 2; }
+	Gpu& gpu = *made;
+	const HMODULE mod = gpu.Start(dll.c_str(), [&](HMODULE module) {
+		GameTime::For(module, vulkan);
+		const auto init = reinterpret_cast<PFN_OptiPluginInit>(reinterpret_cast<void*>(GetProcAddress(module, OPTI_PLUGIN_INIT_NAME)));
+		return GameTime::places && init && init(&api, &gPlugin);
+	});
+	if (!mod) { std::printf("FAIL: OptiPluginInit, or the dll has no GetTickCount64\n"); return 3; }
 
 	const uint32_t W = static_cast<uint32_t>(scene.W), H = static_cast<uint32_t>(scene.H), mW = full ? W : (W + 1u) / 2u, mH = full ? H : (H + 1u) / 2u;
-	const DXGI_FORMAT format = eight ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R10G10B10A2_UNORM;
 	Parameters params;
 	params.Set("Width", W);
 	params.Set("Height", H);
-	NGXHandle* feature = nullptr;
-	{
-		auto* list = gpu.List();
-		const NGXResult r = create(list, NGX_FEATURE_FRAME_GENERATION, &params, &feature);
-		gpu.Run(list);
-		gpu.Wait();
-		if (r != NGX_SUCCESS || !feature) { std::printf("FAIL: CreateFeature 0x%08x\n", r); return 3; }
-	}
+	if (const NGXResult r = gpu.Create(params); r != NGX_SUCCESS) { std::printf("FAIL: CreateFeature 0x%08x\n", r); return 3; }
 
 	Inputs in[3];
 	for (Inputs& f : in)
 	{
-		f.picture = gpu.Texture(W, H, format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-		f.hudless = gpu.Texture(W, H, format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_DEST);
-		f.motion = gpu.Texture(mW, mH, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
-		f.depth = gpu.Texture(mW, mH, DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+		f.picture = gpu.Texture(W, H, Kind::Picture, eight);
+		f.hudless = gpu.Texture(W, H, Kind::Hudless, eight);
+		f.motion = gpu.Texture(mW, mH, Kind::Motion, eight);
+		f.depth = gpu.Texture(mW, mH, Kind::Depth, eight);
 	}
-	std::vector<ComPtr<ID3D12Resource>> outputs(frames);
-	for (auto& o : outputs) o = gpu.Texture(W, H, format, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	std::vector<uint32_t> outputs(frames);
+	for (uint32_t& o : outputs) o = gpu.Texture(W, H, Kind::Output, eight);
 
 	const auto half = [](float f) { // -2048 .. 2048 in steps that a pixel's motion has
 		uint32_t b;
@@ -581,12 +409,10 @@ int main(int argc, char** argv)
 	uint32_t ring = 0u, failures = 0u;
 	const auto show = [&](double t, bool restart) {
 		GameTime::Frame();
-		Inputs& f = in[ring++ % 3u];
-		auto* list = gpu.List();
-		auto b = Gpu::To(f.picture.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
-		list->ResourceBarrier(1u, &b);
-		gpu.Upload(list, f.picture.Get(), Picture(scene, t, eight, true).data(), 4u);
-		if (hudless) gpu.Upload(list, f.hudless.Get(), Picture(scene, t, eight, false).data(), 4u);
+		const Inputs& f = in[ring++ % 3u];
+		gpu.Begin();
+		gpu.Upload(f.picture, Picture(scene, t, eight, true).data());
+		if (hudless) gpu.Upload(f.hudless, Picture(scene, t, eight, false).data());
 		std::vector<uint16_t> motion(size_t(mW) * mH * 2u);
 		std::vector<float> depth(size_t(mW) * mH);
 		for (uint32_t y = 0; y < mH; ++y)
@@ -597,17 +423,15 @@ int main(int argc, char** argv)
 				for (int k = 0; k < 2; ++k) motion[i * 2u + k] = half(static_cast<float>(-(own ? scene.disc : scene.pan)[k]));
 				depth[i] = own != normal ? 0.6f : 0.2f;
 			}
-		gpu.Upload(list, f.motion.Get(), motion.data(), 4u);
-		gpu.Upload(list, f.depth.Get(), depth.data(), 4u);
-		std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
-		list->ResourceBarrier(1u, &b);
-		gpu.Run(list);
+		gpu.Upload(f.motion, motion.data());
+		gpu.Upload(f.depth, depth.data());
+		gpu.Run();
 
 		params.Reset();
-		params.Set("DLSSG.Backbuffer", f.picture.Get());
-		params.Set("DLSSG.MVecs", f.motion.Get());
-		params.Set("DLSSG.Depth", f.depth.Get());
-		if (hudless) params.Set("DLSSG.HUDLess", f.hudless.Get());
+		gpu.Give(params, "DLSSG.Backbuffer", f.picture);
+		gpu.Give(params, "DLSSG.MVecs", f.motion);
+		gpu.Give(params, "DLSSG.Depth", f.depth);
+		if (hudless) gpu.Give(params, "DLSSG.HUDLess", f.hudless);
 		params.Set("DLSSG.MvecScaleX", static_cast<float>(mW) / static_cast<float>(W));
 		params.Set("DLSSG.MvecScaleY", static_cast<float>(mH) / static_cast<float>(H));
 		params.Set("DLSSG.DepthInverted", normal ? 0u : 1u);
@@ -627,11 +451,11 @@ int main(int argc, char** argv)
 		for (uint32_t i = 1u; i <= frames; ++i)
 		{
 			params.Set("DLSSG.MultiFrameIndex", i);
-			params.Set("DLSSG.OutputInterpolated", outputs[i - 1u].Get());
-			list = gpu.List();
-			const NGXResult r = evaluate(list, feature, &params, nullptr);
+			gpu.Give(params, "DLSSG.OutputInterpolated", outputs[i - 1u]);
+			gpu.Begin();
+			const NGXResult r = gpu.Evaluate(params);
 			if (r != NGX_SUCCESS && failures++ < 4u) std::printf("  EvaluateFeature 0x%08x\n", r);
-			gpu.Run(list);
+			gpu.Run();
 		}
 		gpu.Wait();
 	};
@@ -659,7 +483,7 @@ int main(int argc, char** argv)
 		for (uint32_t i = 0; i < frames; ++i)
 		{
 			const double t = k - 1.0 + (i + 1.0) / (frames + 1.0);
-			const auto got = gpu.Read(outputs[i].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			const auto got = gpu.Read(outputs[i]);
 			const auto real = Picture(scene, t, eight, true);
 			std::vector<uint32_t> bare, next, bareNext;
 			if (parts)
@@ -789,11 +613,11 @@ int main(int argc, char** argv)
 	}
 	const uint64_t complaints = gpu.Complaints();
 	ok = ok && complaints == 0u;
-	if (listen || gpuBased) std::printf("debug layer errors: %llu\n", static_cast<unsigned long long>(complaints));
+	if (listen || gpuBased) std::printf("%s errors: %llu\n", vulkan ? "validation" : "debug layer", static_cast<unsigned long long>(complaints));
 	if (!ok || menu)
 		for (const std::string& line : gPlugin.shown) std::printf("  menu: %s\n", line.c_str());
 
-	release(feature);
+	gpu.Release();
 	gpu.Wait();
 	std::printf("%s\n", ok ? "OK" : "FAIL");
 	std::fflush(stdout);
