@@ -143,8 +143,9 @@ struct Crossing // a texture of both
 		beside.Finish(); // the graphics card may still be at the last one
 		*this = {};
 		HRESULT hr = S_OK;
-		// Direct3D 11 opens none that is neither (0x80070057)
-		twelve = SharedTexture(beside.device.Get(), w, h, f, written ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, hr);
+		// Direct3D 11 opens only a render target, a texture that shaders write without being one is E_INVALIDARG
+		twelve = SharedTexture(beside.device.Get(), w, h, f,
+			D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | (written ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE), hr);
 		HANDLE handle = nullptr;
 		if (SUCCEEDED(hr)) hr = beside.device->CreateSharedHandle(twelve.Get(), nullptr, GENERIC_ALL, nullptr, &handle);
 		if (SUCCEEDED(hr)) hr = beside.device11->OpenSharedResource1(handle, IID_PPV_ARGS(&eleven));
