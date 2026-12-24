@@ -131,6 +131,21 @@ Result Came(Result result, int x)
 	return result;
 }
 
+// Until a time of Now(). Sleep() is up to 16 ms late here, which made the game's pictures come more unevenly than they are meant to
+void WaitTill(double when)
+{
+	static const HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+	for (double left = when - Now(); left > 0.0; left = when - Now())
+	{
+		LARGE_INTEGER due{};
+		due.QuadPart = -static_cast<LONGLONG>(left * 1e4) - 1;
+		if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
+			WaitForSingleObject(timer, 1000u);
+		else
+			Sleep(1);
+	}
+}
+
 // Who has the keyboard, for what goes wrong where the window has to have it: something else on the machine can come to the front
 std::string InFront(HWND window)
 {
@@ -1425,12 +1440,10 @@ int main(int argc, char** argv)
 		for (int i = 0; seen && i < 2; ++i)
 		{
 			const double at = start + (look + 0.5 * i) * 0.8 * period;
-			while (Now() < at)
-				Sleep(1);
+			WaitTill(at);
 			Look(window, static_cast<int>(game->height), *seen);
 		}
-		while (Now() < next)
-			Sleep(1);
+		WaitTill(next);
 		return true;
 	};
 	const auto play = [&](int pictures, Seen* seen) {
