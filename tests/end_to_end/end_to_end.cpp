@@ -490,13 +490,15 @@ bool MenuSays(const std::string& text)
 }
 } // namespace
 
+#include "swapchain.h"
+
 int main(int argc, char** argv)
 {
 	setvbuf(stdout, nullptr, _IONBF, 0);
 	std::string dll, save, against;
 	std::vector<std::string> statuses;
 	Scene scene;
-	bool full = false, eight = false, normal = false, hudless = false, listen = false, gpuBased = false, menu = false, parts = false;
+	bool full = false, eight = false, normal = false, hudless = false, listen = false, gpuBased = false, menu = false, parts = false, chain = false, trace = false;
 	uint32_t frames = 1u, settle = 60u;
 	double atMostLevels = -1.0, atMostPercent = 0.0, better[3] = { -1.0, -1.0, -1.0 };
 	// As the standalone: there's no swap chain here. The version says that HudTierMode has the meaning of today's menu
@@ -528,6 +530,8 @@ int main(int argc, char** argv)
 		else if (a == "-parts") parts = true;
 		else if (a == "-debug") listen = true;
 		else if (a == "-gbv") gpuBased = true;
+		else if (a == "-swapchain") { chain = true; gPlugin.settings["xefghostmode"] = "0"; }
+		else if (a == "-trace") trace = true;
 		else if (a[0] == '-') { std::printf("FAIL: %s?\n", a.c_str()); return 2; }
 		else dll = a;
 	}
@@ -541,10 +545,11 @@ int main(int argc, char** argv)
 	const auto evaluate = reinterpret_cast<NGXResult (*)(ID3D12GraphicsCommandList*, const NGXHandle*, NGXParameter*, void*)>(GetProcAddress(mod, "NVSDK_NGX_D3D12_EvaluateFeature"));
 	const auto release = reinterpret_cast<NGXResult (*)(NGXHandle*)>(GetProcAddress(mod, "NVSDK_NGX_D3D12_ReleaseFeature"));
 	if (!init || !create || !evaluate || !release) { std::printf("FAIL: the dll's exports\n"); return 3; }
-	GameTime::For(mod);
-	if (!GameTime::places) { std::printf("FAIL: the dll has no GetTickCount64\n"); return 3; }
+	if (!chain) GameTime::For(mod);
+	if (!chain && !GameTime::places) { std::printf("FAIL: the dll has no GetTickCount64\n"); return 3; }
 	const OptiPluginApi api = MakeApi();
 	if (!init(&api, &gPlugin)) { std::printf("FAIL: OptiPluginInit\n"); return 3; }
+	if (chain) return swapchain::Run(gpu, scene, dll.substr(0u, dll.find_last_of("\\/") + 1u), frames, eight, trace);
 
 	const uint32_t W = static_cast<uint32_t>(scene.W), H = static_cast<uint32_t>(scene.H), mW = full ? W : (W + 1u) / 2u, mH = full ? H : (H + 1u) / 2u;
 	const DXGI_FORMAT format = eight ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R10G10B10A2_UNORM;

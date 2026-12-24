@@ -1292,6 +1292,15 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 		return false;
 
 	gHostExecuteCount.fetch_add(1u, std::memory_order_relaxed);
+	static const auto trace = reinterpret_cast<void (*)(const char*)>(GetProcAddress(GetModuleHandleW(nullptr), "XemfgTrace"));
+	if (trace)
+	{
+		char line[256];
+		std::snprintf(line, sizeof(line), "Execute on list %p of type %d: frame %u, %u of them, %u in all, motion %ux%u at %u,%u scale %g,%g, out %gx%g, projection %g %g %g %g", static_cast<void*>(cmdList), static_cast<int>(cmdList->GetType()),
+			params->firstFrameIndex, params->frameCount, params->numInterpolatedFrames, params->next.motionVectors.size.x, params->next.motionVectors.size.y, params->next.motionVectors.base.x, params->next.motionVectors.base.y,
+			params->next.motionVectorScale[0], params->next.motionVectorScale[1], params->next.outputResolution[0], params->next.outputResolution[1], params->next.projectionMatrix[0], params->next.projectionMatrix[5], params->next.projectionMatrix[11], params->next.projectionMatrix[14]);
+		trace(line);
+	}
 
 	{
 		const uint32_t mTotal = std::max<uint32_t>(1u, params->numInterpolatedFrames);

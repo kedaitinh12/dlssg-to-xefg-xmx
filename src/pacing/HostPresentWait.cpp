@@ -556,6 +556,18 @@ void TryPacePresent(RuntimeState& s, void* ctx, void* arg5, void* arg6, uint64_t
 int64_t PresentDetour(void* ctx, uint32_t a2, uint32_t a3, uint64_t a4, void* arg5, void* arg6, uint64_t arg7) noexcept
 {
 	auto& s = State();
+	// Temporary: what comes here, for the trial
+	static const auto trace = reinterpret_cast<void (*)(const char*)>(GetProcAddress(GetModuleHandleW(nullptr), "XemfgTrace"));
+	if (trace && s.fgBase && s.layout)
+	{
+		auto* from = static_cast<uint8_t*>(XEFG_RETURN_ADDRESS());
+		char line[256];
+		uint64_t n = 0u;
+		if (arg5 && (from == s.fgBase + s.layout->pacedCallerRva || from == s.fgBase + s.layout->lastFrameCallerRva)) std::memcpy(&n, static_cast<uint8_t*>(arg5) - 0x38 + 8, 8);
+		std::snprintf(line, sizeof(line), "PresentDetour from %s: ctx %p, %u, %u, %llx, %p, %p, %llx, burst of %llu", from == s.fgBase + s.layout->pacedCallerRva ? "the paced loop" :
+			from == s.fgBase + s.layout->lastFrameCallerRva ? "the last frame" : "elsewhere", ctx, a2, a3, static_cast<unsigned long long>(a4), arg5, arg6, static_cast<unsigned long long>(arg7), static_cast<unsigned long long>(n));
+		trace(line);
+	}
 	CallbackScope cb(s.activeCallbacks);
 
 	const bool enabled = s.pacingEnabled.load(std::memory_order_acquire);
@@ -597,7 +609,9 @@ int64_t PresentDetour(void* ctx, uint32_t a2, uint32_t a3, uint64_t a4, void* ar
 		}
 		xefg_measure::OnPresent(xefg_measure::Route::Host, p);
 	}
+	if (trace) trace("XeFG's own Present begins");
 	const int64_t res = s.nativePresent(ctx, a2, a3, a4, arg5, arg6, arg7);
+	if (trace) trace("XeFG's own Present is back");
 
 	s.totalPresents.fetch_add(1u, std::memory_order_relaxed);
 	MaybeCheckHostFgStuck(s, beforeQpc);
