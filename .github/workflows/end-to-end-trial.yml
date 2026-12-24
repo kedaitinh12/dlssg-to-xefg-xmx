@@ -48,7 +48,7 @@ jobs:
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
           New-Item -ItemType Directory -Force e2e | Out-Null
-          cmd /c "call `"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS tests\end_to_end\end_to_end.cpp d3d12.lib dxgi.lib user32.lib /Fo:e2e\ /Fe:e2e\end_to_end.exe"
+          cmd /c "call `"$vcvars`" && fxc /nologo /T cs_5_0 /E main /Vn g_XemfgEdge /Fh e2e\XemfgEdge.h src\standalone\shaders\Edge.hlsl && cl /nologo /O2 /EHsc /I e2e /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS tests\end_to_end\end_to_end.cpp src\standalone\Edges.cpp d3d12.lib dxgi.lib user32.lib /Fo:e2e\ /Fe:e2e\end_to_end.exe"
           if ($LASTEXITCODE -ne 0) { throw "end_to_end.cpp doesn't build" }
 
       - name: WARP and XeFG
@@ -90,7 +90,7 @@ jobs:
           }
           New-Item -ItemType Directory -Force e2e\standalone | Out-Null
           Copy-Item (Get-ChildItem package -Recurse -Filter XeMFG-Host.exe | Select-Object -First 1).FullName e2e\standalone
-          foreach ($r in @("4x, even", @("-look", "-size", "320x180", "-frames", "3")), @("4x, yields", @("-look", "-size", "320x180", "-frames", "3", "-set", "HostPacingYields=1")), @("4x, yields again", @("-look", "-size", "320x180", "-frames", "3", "-set", "HostPacingYields=1", "-debug")), @("4x, even again", @("-look", "-size", "320x180", "-frames", "3")), @("3x, yields, Frame Warp", @("-look", "-size", "256x180", "-frames", "2", "-set", "HostPacingYields=1", "-set", "HostFrameWarp=1"))) {
+          foreach ($r in @("edges 2x, pan 12,4", @("-size", "640x360", "-mend", "-set", "HudTierMode=5")), @("edges 2x, pan 40,-10", @("-size", "640x360", "-mend", "-set", "HudTierMode=5", "-pan", "40,-10")), @("edges 4x, pan -24,16", @("-size", "640x360", "-mend", "-set", "HudTierMode=5", "-frames", "3", "-pan", "-24,16")), @("edges 2x, pan 12,4, motion as a flow's", @("-size", "640x360", "-mend", "-set", "HudTierMode=5", "-flow")), @("edges 2x, pan 3,0", @("-size", "640x360", "-mend", "-set", "HudTierMode=5", "-pan", "3,0"))) {
             Write-Host "=== Frame Warp $($r[0])"
             Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
             $clock = [Diagnostics.Stopwatch]::StartNew()

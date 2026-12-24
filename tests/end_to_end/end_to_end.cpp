@@ -19,6 +19,7 @@
 
 #include "../../src/NGX.h"
 #include "../../src/optiscaler_plugin.h"
+#include "../../src/standalone/Edges.h"
 
 #include <d3d12.h>
 #include <d3d12sdklayers.h>
@@ -500,7 +501,7 @@ int main(int argc, char** argv)
 	std::string dll, save, against;
 	std::vector<std::string> statuses;
 	Scene scene;
-	bool full = false, eight = false, normal = false, hudless = false, listen = false, gpuBased = false, menu = false, parts = false, look = false, camera = false;
+	bool full = false, eight = false, normal = false, hudless = false, listen = false, gpuBased = false, menu = false, parts = false, mend = false, flowLike = false, look = false, camera = false;
 	uint32_t frames = 1u, settle = 60u;
 	double atMostLevels = -1.0, atMostPercent = 0.0, better[3] = { -1.0, -1.0, -1.0 };
 	// As the standalone: there's no swap chain here. The version says that HudTierMode has the meaning of today's menu
@@ -530,6 +531,9 @@ int main(int argc, char** argv)
 		else if (a == "-status") statuses.push_back(next());
 		else if (a == "-menu") menu = true;
 		else if (a == "-parts") parts = true;
+		else if (a == "-mend") parts = mend = true;
+		else if (a == "-flow") flowLike = true;
+		else if (a == "-pan") std::sscanf(next(), "%lf,%lf", &scene.pan[0], &scene.pan[1]);
 		else if (a == "-debug") listen = true;
 		else if (a == "-gbv") gpuBased = true;
 		else if (a == "-look") { look = true; gPlugin.settings["xefghostmode"] = "0"; }
@@ -657,6 +661,9 @@ int main(int argc, char** argv)
 	constexpr uint32_t kBefore = 10u, kPairs = 8u;
 	std::vector<uint32_t> all;
 	double away[3]{}, count[3]{}; // everywhere, near the interface, around the disc
+	xemfg_standalone::Edges edges;
+	if (mend && !edges.Prepare(gpu.device.Get(), W, H, mW, mH, format)) { std::printf("FAIL: the edge pass 0x%08x\n", static_cast<unsigned>(edges.Failed())); return 3; }
+	double mended[4][4]{};
 	double edge[4][4][2]{};       // [left, right, top, bottom][how far from it: 0, 4, 8, 16 to 32 pixels][the sum, the count]
 	double part[4][2][5]{};       // [a part of the interface][in it, beside it][the count, from the real picture, from the others below]
 	// How far the frame is from the scene's other moments, by some of its pixels: the nearest one says which moment it shows
@@ -665,12 +672,23 @@ int main(int argc, char** argv)
 	for (uint32_t k = 0; k <= kBefore + kPairs; ++k)
 	{
 		show(k, k == 0u);
-		if (k <= kBefore) continue;
+		Inputs& newest = in[(ring - 1u) % 3u];
+		const auto keep = [&] { if (!mend) return; auto* list = gpu.List(); edges.Keep(list, newest.picture.Get()); gpu.Run(list); gpu.Wait(); };
+		if (k <= kBefore) { keep(); continue; }
 		for (uint32_t i = 0; i < frames; ++i)
 		{
 			const double t = k - 1.0 + (i + 1.0) / (frames + 1.0);
 			const auto got = gpu.Read(outputs[i].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			const auto real = Picture(scene, t, eight, true);
+			std::vector<uint32_t> better2;
+			if (mend)
+			{
+				auto* list = gpu.List();
+				edges.Mend(list, i, newest.picture.Get(), newest.motion.Get(), outputs[i].Get(), (i + 1.0f) / (frames + 1.0f), flowLike);
+				gpu.Run(list);
+				gpu.Wait();
+				better2 = gpu.Read(outputs[i].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			}
 			std::vector<uint32_t> bare, next, bareNext;
 			if (parts)
 			{
@@ -693,7 +711,8 @@ int main(int argc, char** argv)
 				for (int x = 0; x < scene.W; ++x)
 				{
 					const size_t p = size_t(y) * W + x;
-					double d = 0.0;
+					double d = 0.0, after = 0.0;
+					for (int c = 0; mend && c < 3; ++c) after += std::abs(Level(better2[p], c, eight) - Level(real[p], c, eight)) / 3.0;
 					for (int c = 0; c < 3; ++c) d += std::abs(Level(got[p], c, eight) - Level(real[p], c, eight)) / 3.0;
 					bool nearUi = false;
 					float ignored[3];
@@ -707,7 +726,7 @@ int main(int argc, char** argv)
 					{
 						const int to[4] = { x, scene.W - 1 - x, y, scene.H - 1 - y };
 						for (int e = 0; e < 4; ++e)
-							if (to[e] < 32) { double* v = edge[e][to[e] < 4 ? 0 : to[e] < 8 ? 1 : to[e] < 16 ? 2 : 3]; v[0] += d; v[1] += 1.0; }
+							if (to[e] < 32) { const int b = to[e] < 4 ? 0 : to[e] < 8 ? 1 : to[e] < 16 ? 2 : 3; double* v = edge[e][b]; v[0] += d; v[1] += 1.0; mended[e][b] += after; }
 					}
 					int of = scene.Part(x, y);
 					const bool beside = of == 0;
@@ -729,6 +748,7 @@ int main(int argc, char** argv)
 					for (int i2 = 0; i2 < 3; ++i2) to[2 + i2] += from[i2];
 				}
 		}
+		keep();
 	}
 	for (int i = 0; i < 3; ++i) away[i] /= (std::max)(count[i], 1.0);
 	bool ok = failures == 0u;
@@ -739,6 +759,7 @@ int main(int argc, char** argv)
 		static const char* const names[] = { "left", "right", "top", "bottom" };
 		std::printf("  at the %s edge, 0, 4, 8 and 16 to 32 pixels from it: %.1f %.1f %.1f %.1f\n", names[e], edge[e][0][0] / edge[e][0][1], edge[e][1][0] / edge[e][1][1],
 			edge[e][2][0] / edge[e][2][1], edge[e][3][0] / edge[e][3][1]);
+		if (mend) std::printf("  %*s with the edge pass: %.1f %.1f %.1f %.1f\n", 39, "", mended[e][0] / edge[e][0][1], mended[e][1] / edge[e][1][1], mended[e][2] / edge[e][2][1], mended[e][3] / edge[e][3][1]);
 	}
 	if (parts)
 		for (int of = 1; of < 4; ++of)
