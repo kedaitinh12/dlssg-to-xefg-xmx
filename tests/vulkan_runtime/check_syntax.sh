@@ -46,6 +46,7 @@ sources=(
 	src/MfgPort/Dp4aPort.cpp
 	src/MfgPort/AdapterArch.h
 	src/MfgPort/HagsPolicy.h
+	src/MfgPort/KernelCreate.h
 	src/GameReadsDonePolicy.h
 	src/WarpProbePolicy.h
 	src/WarpProbe.h

@@ -165,6 +165,8 @@ struct PsoHookStats
     uint64_t outsideInit{};
 };
 void ResetPsoHookStats() noexcept;
+// A method of the device as it is without this dll's hooks
+const void* DeviceMethodBefore(ID3D12Device* device, int slot) noexcept;
 PsoHookStats GetPsoHookStats() noexcept;
 
 // v17r106: ID3D12Device1::SetResidencyPriority telemetry and XEFG_RESIDENCY_PRIORITY control (keep|normal|skip).

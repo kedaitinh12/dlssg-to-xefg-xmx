@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "OpticalD3d12.h"
+#include "Cuda/cuda_route.h"
 #include "ProviderDescriptors.h"
 #include "AdapterArch.h"
 #include "CrashLatchPolicy.h"
 #include "DeltaFgPayload.h"
+#include "KernelCreate.h"
 
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 #include <Windows.h>
@@ -282,6 +284,7 @@ namespace
 		ComPtr<ID3D12Resource> hudWide[2];
 		ComPtr<ID3D12Resource> hudWays[2];
 		ComPtr<ID3D12Resource> hudLayer[2];
+		ComPtr<ID3D12Resource> hudScenes; // how sure each pixel of the layer is, read and written by each pair
 		uint32_t hudBufW = 0;
 		uint32_t hudBufH = 0;
 		bool hudF2Allocated = false;
@@ -830,13 +833,14 @@ namespace
 
 		if (needAllocF2)
 		{
-			ComPtr<ID3D12Resource> nWide0, nWide1, nWays0, nWays1, nLayer0, nLayer1;
+			ComPtr<ID3D12Resource> nWide0, nWide1, nWays0, nWays1, nLayer0, nLayer1, nScenes;
 			if (!MakeDefaultUavBuffer(device, OpticalD3d12Policy::HudWideBytes(outW, outH), nWide0) ||
 			    !MakeDefaultUavBuffer(device, OpticalD3d12Policy::HudWideBytes(outW, outH), nWide1) ||
 			    !MakeDefaultUavBuffer(device, OpticalD3d12Policy::HudWaysBytes(tx, ty), nWays0) ||
 			    !MakeDefaultUavBuffer(device, OpticalD3d12Policy::HudWaysBytes(tx, ty), nWays1) ||
 			    !MakeDefaultUavBuffer(device, OpticalD3d12Policy::HudLayerBytes(outW, outH), nLayer0) ||
-			    !MakeDefaultUavBuffer(device, OpticalD3d12Policy::HudLayerBytes(outW, outH), nLayer1))
+			    !MakeDefaultUavBuffer(device, OpticalD3d12Policy::HudLayerBytes(outW, outH), nLayer1) ||
+			    !MakeDefaultUavBuffer(device, OpticalD3d12Policy::HudScenesBytes(outW, outH), nScenes))
 				return false;
 			for (int i = 0; i < 2; ++i)
 			{
@@ -844,6 +848,8 @@ namespace
 				if (gRt.hudWays[i]) gRt.retiredMaps.push_back({ std::move(gRt.hudWays[i]), gRt.execSeq });
 				if (gRt.hudLayer[i]) gRt.retiredMaps.push_back({ std::move(gRt.hudLayer[i]), gRt.execSeq });
 			}
+			if (gRt.hudScenes) gRt.retiredMaps.push_back({ std::move(gRt.hudScenes), gRt.execSeq });
+			gRt.hudScenes = std::move(nScenes);
 			gRt.hudWide[0] = std::move(nWide0);
 			gRt.hudWide[1] = std::move(nWide1);
 			gRt.hudWays[0] = std::move(nWays0);
@@ -888,14 +894,37 @@ namespace
 		gInternalBarrier = false;
 	}
 
+	xefg_kernel_create::Methods KernelMethods(ID3D12Device* device) noexcept
+	{
+		return { xefg_cuda::DeviceMethodBefore(device, static_cast<int>(xefg_kernel_create::PipelineSlot)),
+			xefg_cuda::DeviceMethodBefore(device, static_cast<int>(xefg_kernel_create::RootSignatureSlot)) };
+	}
+
+	// The kernels have their root signature in them
+	bool CreateKernelRootSignature(ID3D12Device* device, const char* name, const std::vector<uint8_t>& dxil, ComPtr<ID3D12RootSignature>& out)
+	{
+		return SUCCEEDED(xefg_kernel_create::Twice(device, KernelMethods(device), name, /*pipeline=*/false,
+			[&] { return device->CreateRootSignature(0, dxil.data(), dxil.size(), IID_PPV_ARGS(&out)); },
+			[](const std::string& fields) { EmitLog("kernel_create", "{" + fields + "}"); }));
+	}
+
+	bool CreateKernelPipeline(ID3D12Device* device, const char* name, const std::vector<uint8_t>& dxil, ComPtr<ID3D12PipelineState>& out)
+	{
+		D3D12_COMPUTE_PIPELINE_STATE_DESC d{};
+		d.CS = { dxil.data(), dxil.size() };
+		return SUCCEEDED(xefg_kernel_create::Twice(device, KernelMethods(device), name, /*pipeline=*/true,
+			[&] { return device->CreateComputePipelineState(&d, IID_PPV_ARGS(&out)); },
+			[](const std::string& fields) { EmitLog("kernel_create", "{" + fields + "}"); }));
+	}
+
 	void BuildTier4PsosWorker(ID3D12Device* device) noexcept
 	{
 		gInternalPsoCreate = true;
-		auto createPso = [&](const std::vector<uint8_t>& dxil, ComPtr<ID3D12PipelineState>& out) -> bool {
-			D3D12_COMPUTE_PIPELINE_STATE_DESC d{};
-			d.pRootSignature = nullptr;
-			d.CS = { dxil.data(), dxil.size() };
-			return SUCCEEDED(device->CreateComputePipelineState(&d, IID_PPV_ARGS(&out)));
+		const auto createRs = [&](const char* name, const std::vector<uint8_t>& dxil, ComPtr<ID3D12RootSignature>& out) {
+			return CreateKernelRootSignature(device, name, dxil, out);
+		};
+		const auto createPso = [&](const char* name, const std::vector<uint8_t>& dxil, ComPtr<ID3D12PipelineState>& out) {
+			return CreateKernelPipeline(device, name, dxil, out);
 		};
 
 		ComPtr<ID3D12RootSignature> resetRs, warpRs, composeRs;
@@ -910,36 +939,37 @@ namespace
 
 		if (gRt.blobs.tier4F1Valid)
 		{
-			f1Ok = SUCCEEDED(device->CreateRootSignature(0, gRt.blobs.hudResetLists.data(), gRt.blobs.hudResetLists.size(), IID_PPV_ARGS(&resetRs))) &&
-			       SUCCEEDED(device->CreateRootSignature(0, gRt.blobs.hudMask.data(), gRt.blobs.hudMask.size(), IID_PPV_ARGS(&warpRs))) &&
-			       SUCCEEDED(device->CreateRootSignature(0, gRt.blobs.composeQuadsList.data(), gRt.blobs.composeQuadsList.size(), IID_PPV_ARGS(&composeRs))) &&
-			       createPso(gRt.blobs.hudResetLists, pReset) &&
-			       createPso(gRt.blobs.hudMask, pMask) &&
-			       createPso(gRt.blobs.hudTiles, pTiles) &&
-			       createPso(gRt.blobs.hudTilesStats, pTilesStats) &&
-			       createPso(gRt.blobs.composeQuadsList, pCompList) &&
-			       createPso(gRt.blobs.composeQuadsHud, pCompHud);
+			f1Ok = createRs("D12HudResetLists", gRt.blobs.hudResetLists, resetRs) &&
+			       createRs("D12HudMask", gRt.blobs.hudMask, warpRs) &&
+			       createRs("D12ComposeQuadsList", gRt.blobs.composeQuadsList, composeRs) &&
+			       createPso("D12HudResetLists", gRt.blobs.hudResetLists, pReset) &&
+			       createPso("D12HudMask", gRt.blobs.hudMask, pMask) &&
+			       createPso("D12HudTiles", gRt.blobs.hudTiles, pTiles) &&
+			       createPso("D12ComposeQuadsList", gRt.blobs.composeQuadsList, pCompList) &&
+			       createPso("D12ComposeQuadsHud", gRt.blobs.composeQuadsHud, pCompHud);
+			if (f1Ok)
+				createPso("D12HudTilesStats", gRt.blobs.hudTilesStats, pTilesStats); // without it there are no numbers for the menu and Auto
 		}
 		if (f1Ok && gRt.blobs.tier4SharpValid)
 		{
-			sharpOk = createPso(gRt.blobs.sharpQuadsList, pSharpList) &&
-			          createPso(gRt.blobs.sharpQuadsHud, pSharpHud);
+			sharpOk = createPso("D12SharpQuadsList", gRt.blobs.sharpQuadsList, pSharpList) &&
+			          createPso("D12SharpQuadsHud", gRt.blobs.sharpQuadsHud, pSharpHud);
 		}
 		if (f1Ok && gRt.blobs.tier4F2Valid)
 		{
-			f2Ok = createPso(gRt.blobs.hudGrow, pGrow) &&
-			       createPso(gRt.blobs.hudNear, pNear) &&
-			       createPso(gRt.blobs.hudLayer, pLayer) &&
-			       createPso(gRt.blobs.composeQuadsLayer, pCompLayer);
+			f2Ok = createPso("D12HudGrow", gRt.blobs.hudGrow, pGrow) &&
+			       createPso("D12HudNear", gRt.blobs.hudNear, pNear) &&
+			       createPso("D12HudLayer", gRt.blobs.hudLayer, pLayer) &&
+			       createPso("D12ComposeQuadsLayer", gRt.blobs.composeQuadsLayer, pCompLayer);
 		}
 		// DX-W, after the ones they stand in for: one that can't be made changes nothing else
 		if (gRt.composeWave32 && sharpOk && !gRt.blobs.sharpQuadsListW32.empty() && !gRt.blobs.sharpQuadsHudW32.empty())
 		{
-			createPso(gRt.blobs.sharpQuadsListW32, pSharpListW32);
-			createPso(gRt.blobs.sharpQuadsHudW32, pSharpHudW32);
+			createPso("D12SharpQuadsListW32", gRt.blobs.sharpQuadsListW32, pSharpListW32);
+			createPso("D12SharpQuadsHudW32", gRt.blobs.sharpQuadsHudW32, pSharpHudW32);
 		}
 		if (gRt.composeWave32 && f2Ok && !gRt.blobs.composeQuadsLayerW32.empty())
-			createPso(gRt.blobs.composeQuadsLayerW32, pCompLayerW32);
+			createPso("D12ComposeQuadsLayerW32", gRt.blobs.composeQuadsLayerW32, pCompLayerW32);
 		gInternalPsoCreate = false;
 
 		std::lock_guard lock(gRt.mutex);
@@ -1018,11 +1048,11 @@ namespace
 				ArmCrashLatchLocked();
 		}
 		gInternalPsoCreate = true;
-		auto createPso = [&](const std::vector<uint8_t>& dxil, ComPtr<ID3D12PipelineState>& out) -> bool {
-			D3D12_COMPUTE_PIPELINE_STATE_DESC d{};
-			d.pRootSignature = nullptr; // embedded RTS0 v1.1
-			d.CS = { dxil.data(), dxil.size() };
-			return SUCCEEDED(device->CreateComputePipelineState(&d, IID_PPV_ARGS(&out)));
+		const auto createRs = [&](const char* name, const std::vector<uint8_t>& dxil, ComPtr<ID3D12RootSignature>& out) {
+			return CreateKernelRootSignature(device, name, dxil, out);
+		};
+		const auto createPso = [&](const char* name, const std::vector<uint8_t>& dxil, ComPtr<ID3D12PipelineState>& out) {
+			return CreateKernelPipeline(device, name, dxil, out);
 		};
 
 		ComPtr<ID3D12RootSignature> splatRs, warp2Rs, compose2Rs;
@@ -1032,23 +1062,23 @@ namespace
 
 		if (gRt.blobs.colSplatValid)
 		{
-			colOk = SUCCEEDED(device->CreateRootSignature(0, gRt.blobs.splatClear.data(), gRt.blobs.splatClear.size(), IID_PPV_ARGS(&splatRs))) &&
-			        SUCCEEDED(device->CreateRootSignature(0, gRt.blobs.motionMapColumns.data(), gRt.blobs.motionMapColumns.size(), IID_PPV_ARGS(&warp2Rs))) &&
-			        createPso(gRt.blobs.splatClear, pClear) &&
-			        createPso(gRt.blobs.splatInverted, pInv) &&
-			        createPso(gRt.blobs.splatStandard, pStd) &&
-			        createPso(gRt.blobs.motionMapColumns, pMapCols);
+			colOk = createRs("D12SplatClear", gRt.blobs.splatClear, splatRs) &&
+			        createRs("D12MotionMapColumns", gRt.blobs.motionMapColumns, warp2Rs) &&
+			        createPso("D12SplatClear", gRt.blobs.splatClear, pClear) &&
+			        createPso("D12SplatInverted", gRt.blobs.splatInverted, pInv) &&
+			        createPso("D12SplatStandard", gRt.blobs.splatStandard, pStd) &&
+			        createPso("D12MotionMapColumns", gRt.blobs.motionMapColumns, pMapCols);
 		}
 		if (colOk && gRt.blobs.sharpValid)
 		{
-			sharpOk = SUCCEEDED(device->CreateRootSignature(0, gRt.blobs.sharpQuads.data(), gRt.blobs.sharpQuads.size(), IID_PPV_ARGS(&compose2Rs))) &&
-			          createPso(gRt.blobs.sharpQuads, pSharp);
+			sharpOk = createRs("D12SharpQuads", gRt.blobs.sharpQuads, compose2Rs) &&
+			          createPso("D12SharpQuads", gRt.blobs.sharpQuads, pSharp);
 			if (sharpOk && gRt.composeWave32 && !gRt.blobs.sharpQuadsW32.empty())
-				createPso(gRt.blobs.sharpQuadsW32, pSharpW32); // DX-W
+				createPso("D12SharpQuadsW32", gRt.blobs.sharpQuadsW32, pSharpW32); // DX-W
 			if (sharpOk && !gRt.blobs.sharpQuadsHudless.empty())
-				createPso(gRt.blobs.sharpQuadsHudless, pHudless);
+				createPso("D12SharpQuadsHudless", gRt.blobs.sharpQuadsHudless, pHudless);
 			if (pHudless && gRt.composeWave32 && !gRt.blobs.sharpQuadsHudlessW32.empty())
-				createPso(gRt.blobs.sharpQuadsHudlessW32, pHudlessW32);
+				createPso("D12SharpQuadsHudlessW32", gRt.blobs.sharpQuadsHudlessW32, pHudlessW32);
 		}
 		gInternalPsoCreate = false;
 
@@ -1095,22 +1125,22 @@ namespace
 	void BuildPsosWorker(ID3D12Device* device) noexcept
 	{
 		gInternalPsoCreate = true;
-		auto createPso = [&](const std::vector<uint8_t>& dxil, ComPtr<ID3D12PipelineState>& out) -> bool {
-			D3D12_COMPUTE_PIPELINE_STATE_DESC d{};
-			d.pRootSignature = nullptr; // embedded RTS0 v1.1
-			d.CS = { dxil.data(), dxil.size() };
-			return SUCCEEDED(device->CreateComputePipelineState(&d, IID_PPV_ARGS(&out)));
+		const auto createRs = [&](const char* name, const std::vector<uint8_t>& dxil, ComPtr<ID3D12RootSignature>& out) {
+			return CreateKernelRootSignature(device, name, dxil, out);
+		};
+		const auto createPso = [&](const char* name, const std::vector<uint8_t>& dxil, ComPtr<ID3D12PipelineState>& out) {
+			return CreateKernelPipeline(device, name, dxil, out);
 		};
 
 		ComPtr<ID3D12RootSignature> warpRs, composeRs;
 		ComPtr<ID3D12PipelineState> p0, p1, p2, p3, p4;
-		bool ok = SUCCEEDED(device->CreateRootSignature(0, gRt.blobs.motionMap.data(), gRt.blobs.motionMap.size(), IID_PPV_ARGS(&warpRs))) &&
-		          SUCCEEDED(device->CreateRootSignature(0, gRt.blobs.composeMap.data(), gRt.blobs.composeMap.size(), IID_PPV_ARGS(&composeRs))) &&
-		          createPso(gRt.blobs.motionMap, p0) &&
-		          createPso(gRt.blobs.warpMap, p1) &&
-		          createPso(gRt.blobs.warpMapHdr, p2) &&
-		          createPso(gRt.blobs.composeMap, p3) &&
-		          createPso(gRt.blobs.composeQuads, p4);
+		bool ok = createRs("D12MotionMap", gRt.blobs.motionMap, warpRs) &&
+		          createRs("D12ComposeMap", gRt.blobs.composeMap, composeRs) &&
+		          createPso("D12MotionMap", gRt.blobs.motionMap, p0) &&
+		          createPso("D12WarpMap", gRt.blobs.warpMap, p1) &&
+		          createPso("D12WarpMapHdr", gRt.blobs.warpMapHdr, p2) &&
+		          createPso("D12ComposeMap", gRt.blobs.composeMap, p3) &&
+		          createPso("D12ComposeQuads", gRt.blobs.composeQuads, p4);
 		gInternalPsoCreate = false;
 
 		bool launchColSharpWorker = false;
@@ -2735,6 +2765,7 @@ bool OnDispatch(
 			cb.setRootUav(list, 19u, hudUseLayer ? gRt.hudLayer[hudPrevParity]->GetGPUVirtualAddress() : dummyGpu);
 			cb.setRootUav(list, 20u, hudUseLayer ? gRt.hudLayer[hudCurrParity]->GetGPUVirtualAddress() : dummyGpu);
 			cb.setRootSrv(list, 21u, dummySrvGpu);
+			cb.setRootUav(list, 22u, hudUseLayer ? gRt.hudScenes->GetGPUVirtualAddress() : dummyGpu);
 
 			if (gRt.armedHudFirstOfPair)
 			{
@@ -2782,6 +2813,7 @@ bool OnDispatch(
 
 					EmitSingleUavBarrier(list, cb, gRt.hudLayer[hudCurrParity].Get());
 					EmitSingleUavBarrier(list, cb, gRt.hudWays[hudCurrParity].Get());
+					EmitSingleUavBarrier(list, cb, gRt.hudScenes.Get()); // for the next pair, which goes on in it
 					EmitResourceTransition(list, cb, gRt.hudLists.Get(),
 						kHudListsRead,
 						D3D12_RESOURCE_STATE_UNORDERED_ACCESS);

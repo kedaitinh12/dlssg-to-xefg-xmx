@@ -176,11 +176,16 @@ Fork arithmetic modifications in W1c (only two locations):
   **Valarck82/Delta-FG** (Build 64–69, GPL-3.0), `SharpBlend` by **FakeMichau** (dlssg-to-xefg build 25, GPL-3.0),
   and the single-column splat design by Codex.
 
-### D3D12 Tier 4 Cleaner UI (Delta-FG Build 71)
+### D3D12 Tier 4 Cleaner UI (Delta-FG Build 71 to 78)
 - `third_party/delta_fg/DeltaHudLists.hlsli`, `DeltaHud.hlsli`, `DeltaHudResetLists.hlsl`,
   `DeltaHudMask.hlsl`, `DeltaHudGrow.hlsl`, `DeltaHudNear.hlsl`, `DeltaHudLayer.hlsl`,
   `DeltaHudTiles.hlsl`, and the `LIST` / `HUD` / `LAYER` paths in `DeltaCompositionQuads.hlsl`
-  and `DeltaSharpQuads.hlsl` are ported from **Valarck82/Delta-FG** (Build 70–71 and what its later tree makes cheaper with the same image, GPL-3.0).
+  and `DeltaSharpQuads.hlsl` are ported from **Valarck82/Delta-FG** (Build 70–71, and as they are
+  after Build 78: the picture that the interface is told apart from, the runs of eight pairs, the tiles that are left alone, and from the commit
+  `9e4e343` after it a light that goes with the camera, which isn't interface, GPL-3.0), as are the numbers of the
+  pairs in `src/MfgPort/OpticalD3d12Policy.h`.
+- `src/MfgPort/KernelCreate.h` (a kernel that the driver refuses is tried a second time, and the module that took the call goes to the log) is written after
+  `xefg/src/NetworkPort.cpp` of **Valarck82/Delta-FG** (Build 78, GPL-3.0).
 - The compositions in waves of 32 (`COMPOSE_WAVE` in `DeltaSharpQuads.hlsl` and `DeltaCompositionQuads.hlsl`) follow **Valarck82/Delta-FG** after Build 71 (GPL-3.0).
 - `third_party/delta_fg/DeltaHudless.hlsli` (Sharper motion where XeFG adds the game's interface) is ported from **Valarck82/Delta-FG** (Build 75, GPL-3.0).
 

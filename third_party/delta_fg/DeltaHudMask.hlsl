@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Port of Valarck82/Delta-FG Build 71 (kernels/DeltaHud.comp, GPL-3.0, SMALL variant) to HLSL cs_6_4.
+// Port of Valarck82/Delta-FG after Build 78 (kernels/DeltaHud.comp, 9e4e343, GPL-3.0, SMALL variant) to HLSL cs_6_4.
 // Uses groupshared halves[2] + InterlockedAdd (wave-size independent) and TIME_RATIO per DX12 spec r3/r4.
 // D3D12 cs_6_4 -> D12HudMask.dxil (layout: hud_warp).
 
@@ -7,7 +7,7 @@ cbuffer HudWarpParams : register(b6)
 {
     uint4 unused0;
     uint4 source;
-    uint4 origin;
+    uint4 origin;       // .z: whether there is a layer
     uint4 limit;        // words 12..13 = output width, height (populated from w[38], w[39])
     uint4 splat;
     float4 inverse;
@@ -33,6 +33,7 @@ RWByteAddressBuffer maskPrev   : register(u13);
 RWByteAddressBuffer maskCurr   : register(u14);
 RWByteAddressBuffer tileStamps : register(u15);
 RWByteAddressBuffer listsWrite : register(u16);
+RWByteAddressBuffer layerPrev  : register(u22); // DeltaHudLayer.hlsl's, of the pair before. Only with origin.z
 
 #define TIME_RATIO (flowStep.w / (1.0f - flowStep.w))
 #define DELTA_HUD_LISTS_WRITES
@@ -47,9 +48,14 @@ static const float HudNoise = float(HudN) * 1.0e-4f;
 static const float HudOnce = 0.4f;
 static const float HudFound = 0.5f;
 static const float HudAgain = 0.3f;
-static const float HudDenied = 0.1f;
+static const float HudDenied = 0.3f;
 static const float HudChanged = 0.08f;
-static const float HudIdle = 0.02f;
+static const float HudIdle = 0.04f;
+// Interface that covers a flat area ends at an edge: from one pixel to the next, more than HudDrop of it goes. It's looked for by halving the
+// way to where the vectors lead, until what is left is HudFine pixels or after so many halvings
+static const float HudDrop = 0.7f;
+static const float HudFine = 6.0f;
+static const int HudHalvings = 4;
 
 bool hudInside(float2 q)
 {
@@ -61,14 +67,53 @@ float2 hudRemembered(float sum)
     return float2(saturate((sum - HudFound) * 8.0f), sum);
 }
 
+// Whether what is here and isn't the scene ends at an edge, instead of little by little, as a light that goes with the camera does: a
+// flashlight, a glow. own: how it differs from what the vectors say, by its square. The scene takes no part, being the same in both frames
+bool hudEnds(float2 p, float2 move, float2 own)
+{
+    bool edge = false;
+    float2 to = move;
+    [loop] for (int side = 0; side < 2 && !edge; ++side)
+    {
+        // Where there's still most of it and where there isn't, as shares of the way, and how much there is at each
+        float2 way = float2(0.0f, 1.0f);
+        float2 left = float2(1.0f, 0.0f);
+        float at = 1.0f;
+        [loop] for (int i = 0; i <= HudHalvings; ++i)
+        {
+            const float2 q = p + at * to;
+            const float2 differs = frameB.SampleLevel(bilinear, q * inverse.zw, 0.0f).xy - frameA.SampleLevel(bilinear, (q + move) * inverse.xy, 0.0f).xy;
+            const float some = dot(differs, own);
+            if (some > 0.5f)
+            {
+                way.x = at;
+                left.x = some;
+            }
+            else
+            {
+                way.y = at;
+                left.y = some;
+            }
+            at = 0.5f * (way.x + way.y);
+            if (way.x == 1.0f || (way.y - way.x) * length(to) <= HudFine)
+                break;
+        }
+        edge = way.x < 1.0f && left.x - left.y > HudDrop;
+        to = -to;
+    }
+    return edge;
+}
+
 float4 hudTake(Texture2D<float4> img, float2 at, float2 texel, int idx)
 {
     const float2 uv = at * texel;
     return (idx == 0) ? img.GatherRed(bilinear, uv) : img.GatherGreen(bilinear, uv);
 }
 
-float2 hudFind(int2 id, int2 maskDims)
+// held: interface that is remembered, over what doesn't move
+float2 hudFind(int2 id, int2 maskDims, out bool held)
 {
+    held = false;
     const float2 p = float2(id * 2) + 1.0f;
     const int2 cell = clamp(int2(p * size.zw * cells.xy), int2(0, 0), motionOrigin.zw - 1);
     const float2 move = motion.Load(int3(motionOrigin.xy + cell, 0)).xy * motionScale.xy * cells.zw * (1.0f + TIME_RATIO);
@@ -77,7 +122,10 @@ float2 hudFind(int2 id, int2 maskDims)
     const bool newer = hudInside(p - move);
     if (dot(move, move) <= 4.0f || !(older || newer))
     {
-        return float2(0.0f, known ? loadUnorm2(maskPrev, id, maskDims).y : 0.0f);
+        // Nothing to tell it by, nor anything to clean: what was known stays for when it moves again
+        const float kept = known ? loadUnorm2(maskPrev, id, maskDims).y : 0.0f;
+        held = kept > HudFound;
+        return float2(0.0f, kept);
     }
 
     float4 a[2], b[2], c[2], d[2];
@@ -160,10 +208,60 @@ float2 hudFind(int2 id, int2 maskDims)
     }
 
     const float shape = smoothstep(0.55f, 0.8f, alike.x) * smoothstep(0.15f, 0.4f, alike.x - max(alike.y, alike.z));
-    const float level = smoothstep(4.0f, 9.0f, min(olderError, newerError) / (stillError + HudNoise));
+    float level = smoothstep(4.0f, 9.0f, min(olderError, newerError) / (stillError + HudNoise));
+    [branch] if (level > 0.0f && stillError > 3.0e-4f)
+    {
+        // Nor that alone: where the vectors are wrong the scene also looks more alike in place. What's opaque hardly changes, and through
+        // what's translucent the change is a share of the one that the vectors say there is behind
+        float changes = stillError;
+        [branch] if (older && newer)
+        {
+            float along = 0.0f;
+            float whole = 0.0f;
+            [unroll] for (int i = 0; i < HudG; ++i)
+            {
+                const float4 here = a[i] - b[i];
+                const float4 behind = d[i] - c[i];
+                along += dot(here, behind);
+                whole += dot(behind, behind);
+            }
+            const float through = along / (whole + 1.0e-6f);
+            if (through > 0.2f && through < 0.9f)
+                changes -= through * along;
+        }
+        // And around a thin mark there's the scene: in one of the blocks some pixels are the same, and not what the vectors say, and the
+        // others something else than them in both frames
+        bool thin = false;
+        [unroll] for (int i = 0; i < HudG; ++i)
+        {
+            const float4 same = step(abs(a[i] - b[i]), float4(0.006f, 0.006f, 0.006f, 0.006f));
+            const float count = dot(same, One);
+            const float mark = dot(same, a[i]) / max(count, 1.0f);
+            const float4 other = lerp(mark * One, d[i], same);
+            const float4 another = lerp(mark * One, c[i], same);
+            thin = thin || (count > 1.5f && all(min(abs(a[i] - other), abs(b[i] - another)) > 0.1f + 0.05f * same));
+        }
+        if (!thin)
+            level *= 1.0f - smoothstep(3.0e-4f, 1.2e-3f, changes);
+    }
+    bool light = false;
+    [branch] if (level > shape && older && newer)
+    {
+        // Nor a light, which is also still and flat. Four pixels in each block's sum
+        const float2 own = float2(sum[0].y - sum[0].z, sum[1].y - sum[1].z);
+        light = !hudEnds(p, move, 4.0f * own / (dot(own, own) + 1.0e-6f));
+        if (light)
+            level = 0.0f;
+    }
     const float now = max(shape, level);
     if (was > HudFound)
     {
+        // The layer already knows that there's only scene here
+        [branch] if (origin.z != 0u)
+        {
+            if (all(gatherLayerW(layerPrev, p * size.zw, int2(limit.xy)) > float4(1.0012f, 1.0012f, 1.0012f, 1.0012f)))
+                return float2(0.0f, 0.0f);
+        }
         const float moved = smoothstep(2.0f, 5.0f, (stillError + HudNoise) / (min(olderError, newerError) + HudNoise));
         const float sumVal = min(was + HudAgain * now - HudDenied * moved * (1.0f - now) - HudIdle, 1.0f);
         if (sumVal > HudFound)
@@ -183,7 +281,7 @@ float2 hudFind(int2 id, int2 maskDims)
         if (both > 0.5f)
             return hudRemembered(HudFound + 0.4f * both);
     }
-    return float2(0.0f, HudOnce * now);
+    return float2(0.0f, max(HudOnce * now, light ? HudLight : 0.0f));
 }
 
 groupshared uint halves[2];
@@ -195,9 +293,10 @@ void main(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gidx : S
     const int2 maskDims = int2(limit.xy / 2u);
     const bool inBounds = (int(tid.x) < maskDims.x) && (int(tid.y) < maskDims.y);
     float2 texel = float2(0.0f, 0.0f);
+    bool held = false;
     if (inBounds)
     {
-        texel = hudFind(int2(tid.xy), maskDims);
+        texel = hudFind(int2(tid.xy), maskDims, held);
         maskCurr.Store(uint(int(tid.y) * maskDims.x + int(tid.x)) * 4u, packUnorm2x8(texel));
     }
 
@@ -205,7 +304,7 @@ void main(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gidx : S
         halves[gidx] = 0u;
     GroupMemoryBarrierWithGroupSync();
     uint prevHalf = 0u;
-    InterlockedAdd(halves[gidx / 32u], uint(texel.x * 65535.0f), prevHalf);
+    InterlockedAdd(halves[gidx / 32u], uint(texel.x * 65535.0f) + (held ? (1u << 24u) : 0u), prevHalf);
     GroupMemoryBarrierWithGroupSync();
     if (gidx != 0u)
         return;
@@ -214,9 +313,12 @@ void main(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gidx : S
     if (gid.x >= tileDims.x || gid.y >= tileDims.y)
         return;
     const uint stamp = flowLast.w & 255u;
-    const float sum = float(max(halves[0], halves[1])) / 65535.0f;
-    if (sum > 0.0f)
-        listsWrite.Store(stampAt(limit.xy, int2(gid.xy)) * 4u, stamp);
+    const uint first = halves[0] & 0xFFFFFFu;
+    const uint second = halves[1] & 0xFFFFFFu;
+    const float sum = float(max(first, second)) / 65535.0f;
+    const bool holds = (halves[0] | halves[1]) >= (1u << 24u);
+    if (sum > 0.0f || holds)
+        listsWrite.Store(stampAt(limit.xy, int2(gid.xy)) * 4u, stamp | (sum > 0.0f ? HudSeen : 0u) | (holds ? HudHeld : 0u));
     if (sum >= 1.0f)
         tileStamps.Store((gid.y * tileDims.x + gid.x) * 4u, stamp);
 }

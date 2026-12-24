@@ -12,9 +12,11 @@
 
 #include "Dp4aNetworkPort.h"
 #include "AdapterArch.h"
+#include "Cuda/cuda_route.h"
 #include "DeltaFgPayload.h"
 #include "Dp4aFastKernels.h"
 #include "Dp4aPerformancePolicy.h"
+#include "KernelCreate.h"
 
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 #include "Dp4aShaders/PortDot.h"
@@ -401,6 +403,39 @@ struct KernelCreateResult
 	HRESULT hr = S_OK;
 };
 
+xefg_kernel_create::Methods KernelMethods(ID3D12Device* device) noexcept
+{
+	return { xefg_cuda::DeviceMethodBefore(device, static_cast<int>(xefg_kernel_create::PipelineSlot)),
+		xefg_cuda::DeviceMethodBefore(device, static_cast<int>(xefg_kernel_create::RootSignatureSlot)) };
+}
+
+// Each is tried twice (KernelCreate.h). The marker keeps the mod's own hook from taking the pipeline for XeFG's
+HRESULT CreateRootSignature(const Job& job, const void* data, size_t size, Kernel& kernel)
+{
+	char name[64];
+	std::snprintf(name, sizeof(name), "parts_%02x_%zu", static_cast<unsigned>(job.partMask), job.blob.size);
+	return xefg_kernel_create::Twice(job.device.Get(), KernelMethods(job.device.Get()), job.variant.empty() ? name : job.variant.c_str(), /*pipeline=*/false,
+		[&] { return job.device->CreateRootSignature(0, data, size, IID_PPV_ARGS(&kernel.rootSignature)); },
+		[](const std::string& fields) { EmitLog("kernel_create", fields); });
+}
+
+HRESULT CreatePipeline(const Job& job, const void* data, size_t size, Kernel& kernel)
+{
+	char name[64];
+	std::snprintf(name, sizeof(name), "parts_%02x_%zu", static_cast<unsigned>(job.partMask), job.blob.size);
+	D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+	desc.pRootSignature = kernel.rootSignature.Get();
+	desc.CS = { data, size };
+	return xefg_kernel_create::Twice(job.device.Get(), KernelMethods(job.device.Get()), job.variant.empty() ? name : job.variant.c_str(), /*pipeline=*/true,
+		[&] {
+			gCreatingKernel = true;
+			const HRESULT hr = job.device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&kernel.pso));
+			gCreatingKernel = false;
+			return hr;
+		},
+		[](const std::string& fields) { EmitLog("kernel_create", fields); });
+}
+
 KernelCreateResult CreateKernel(const Job& job, Kernel& kernel) noexcept
 {
 	if (!job.variant.empty())
@@ -414,16 +449,11 @@ KernelCreateResult CreateKernel(const Job& job, Kernel& kernel) noexcept
 		    spv.empty() || rs.empty())
 			return { false, "vulkan_variant_read", E_FAIL };
 
-		HRESULT hr = job.device->CreateRootSignature(0, rs.data(), rs.size(), IID_PPV_ARGS(&kernel.rootSignature));
+		HRESULT hr = CreateRootSignature(job, rs.data(), rs.size(), kernel);
 		if (FAILED(hr) || !kernel.rootSignature)
 			return { false, "root_signature", hr };
 
-		D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
-		desc.pRootSignature = kernel.rootSignature.Get();
-		desc.CS = { spv.data(), spv.size() * sizeof(uint32_t) };
-		gCreatingKernel = true;
-		hr = job.device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&kernel.pso));
-		gCreatingKernel = false;
+		hr = CreatePipeline(job, spv.data(), spv.size() * sizeof(uint32_t), kernel);
 		if (FAILED(hr) || !kernel.pso)
 			return { false, "pso", hr };
 		return { true, "", S_OK };
@@ -431,16 +461,11 @@ KernelCreateResult CreateKernel(const Job& job, Kernel& kernel) noexcept
 
 	const void* data = job.blob.data;
 	const size_t size = job.blob.size;
-	HRESULT hr = job.device->CreateRootSignature(0, data, size, IID_PPV_ARGS(&kernel.rootSignature));
+	HRESULT hr = CreateRootSignature(job, data, size, kernel);
 	if (FAILED(hr) || !kernel.rootSignature)
 		return { false, "root_signature", hr };
 
-	D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
-	desc.pRootSignature = kernel.rootSignature.Get();
-	desc.CS = { data, size };
-	gCreatingKernel = true;
-	hr = job.device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&kernel.pso));
-	gCreatingKernel = false;
+	hr = CreatePipeline(job, data, size, kernel);
 	if (FAILED(hr) || !kernel.pso)
 		return { false, "pso", hr };
 	return { true, "", S_OK };

@@ -1011,7 +1011,7 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 			xefg_optical_d3d12::EnsureCleanerUiPsosStarted();
 		const auto optStatus = xefg_optical_d3d12::GetStatus();
 		const bool cleanerUiFrozen = xefg_measure::IsMeasuringOnRoute(xefg_measure::Route::Host);
-		++rt.cleanerUiRealPair;
+		rt.cleanerUiRealPair = OpticalD3d12Policy::NextHudPair(rt.cleanerUiRealPair, params->next.resetHistory != 0u);
 		{
 			xefg_optical_d3d12::CleanerUiStatsSample statsSample{};
 			while (xefg_optical_d3d12::ConsumeCleanerUiStats(statsSample))
@@ -1534,6 +1534,8 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 		outCtx.pairReset = (params->next.resetHistory != 0u);
 		// With the protection off the last decision is an old one
 		const bool hudOn = hostOpticalD3d12 && Plugin::options.hudTierMode.load(std::memory_order_relaxed) != static_cast<int32_t>(HudTier::Mode::Off);
+		if (!hudOn) // nothing is counted then: what is known when it's turned on again would be of long ago
+			rt.cleanerUiRealPair = OpticalD3d12Policy::NextHudPair(rt.cleanerUiRealPair, true);
 		outCtx.runCleanerUi = hudOn && rt.lastDecision.runCleanerUi;
 		outCtx.runCleanerUiProbe = hudOn && rt.lastDecision.runCleanerUiProbe;
 		if (outCtx.runCleanerUi)

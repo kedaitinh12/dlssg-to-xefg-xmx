@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Port of Valarck82/Delta-FG Build 71 (kernels/DeltaHudNear.comp, GPL-3.0) to HLSL cs_6_4.
-// Writes TrialTiles list via root UAV u16 and advances trial score for skipped tiles identically to DeltaHudLayer.
+// Port of Valarck82/Delta-FG Build 78 (kernels/DeltaHudNear.comp, GPL-3.0) to HLSL cs_6_4.
+// Writes TrialTiles list via root UAV u16. In the tiles that it leaves out the layer isn't used.
 // D3D12 cs_6_4 -> D12HudNear.dxil (layout: hud_warp).
 
 cbuffer HudWarpParams : register(b6)
@@ -57,23 +57,28 @@ void main(uint3 tid : SV_DispatchThreadID)
     const int2 iTileDims = int2(tileDims);
     // First pair (flowLast.w <= 255): last.y = 1.0 puts EVERY tile into TrialTiles to clear freshly allocated layer buffers.
     const float2 last = (flowLast.w > 255u) ? loadUnorm2(waysPrev, int2(tile), iTileDims) : float2(0.0f, 1.0f);
+    uint anyMark = 0u;
+    for (int i = 0; i < 9; ++i)
+    {
+        const int2 at = clamp(int2(tile) + int2(i % 3, i / 3) - 1, int2(0, 0), iTileDims - 1);
+        const uint had = listsWrite.Load(stampAt(limit.xy, at) * 4u);
+        if ((had & 255u) == (flowLast.w & 255u))
+            anyMark |= had;
+    }
+    const uint place = (tile.y * tileDims.x + tile.x) * 4u;
+    // Nothing moves behind the interface here: all that is known of it stays. In both buffers, so that then there's nothing to do
+    if ((anyMark & (HudSeen | HudHeld)) == HudHeld && flowLast.w > 255u)
+    {
+        if (last.y > 0.95f)
+            addTile(listsWrite, limit.xy, TrialTiles, tile, HudHold);
+        else
+            waysCurr.Store(place, packUnorm2x8(last));
+        return;
+    }
     if (max(nearVal.x, nearVal.y) >= 0.02f || last.y >= 0.1f)
     {
         addTile(listsWrite, limit.xy, TrialTiles, tile);
         return;
     }
-
-    float now = last.x;
-    if (now >= 0.3f)
-    {
-        now -= (now > 0.5f) ? 0.01f : 0.02f;
-        if (now < 0.3f)
-            now = 0.01f;
-    }
-    else if (now > 0.0f)
-    {
-        now = (now > 0.2f) ? 0.0f : (now + 0.01f);
-    }
-
-    waysCurr.Store((tile.y * tileDims.x + tile.x) * 4u, packUnorm2x8(float2(now, 0.0f)));
+    waysCurr.Store(place, 0u);
 }

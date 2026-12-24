@@ -643,6 +643,15 @@ F DeviceOriginal(void* self, int slot) noexcept
     return nullptr;
 }
 
+const void* DeviceMethod(ID3D12Device* device, int slot) noexcept
+{
+    void** const vtable = *reinterpret_cast<void***>(device);
+    const uint32_t n = gDevicePatchCount.load(std::memory_order_acquire);
+    for (uint32_t i = 0; i < n; ++i)
+        if (gDevicePatches[i].vtable == vtable && gDevicePatches[i].original[slot]) return gDevicePatches[i].original[slot];
+    return vtable[slot];
+}
+
 // Publishes the originals before the exchange, so a hook running on another thread finds them.
 bool ApplyDevice(void** vtable, std::span<const Hook> hooks) noexcept
 {
@@ -3422,6 +3431,11 @@ PipelineCacheCounters PipelineCacheStats() noexcept
 {
     const auto s = gBlobCache.SnapshotStats();
     return { s.hits, s.misses };
+}
+
+const void* DeviceMethodBefore(ID3D12Device* device, int slot) noexcept
+{
+    return device ? DeviceMethod(device, slot) : nullptr;
 }
 
 void ResetPsoHookStats() noexcept

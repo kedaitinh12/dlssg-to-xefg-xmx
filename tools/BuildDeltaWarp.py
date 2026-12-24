@@ -1071,6 +1071,7 @@ EXPECTED_D12_HUD_RESET_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
 EXPECTED_D12_HUD_WARP_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
     **EXPECTED_D12_WARP2_ROOT_DESCS,
     21: (3, 32, 0, 2),  # SRV t32 DATA_VOLATILE (listsRead)
+    22: (4, 24, 0, 2),  # UAV u24 DATA_VOLATILE (scenes)
 }
 EXPECTED_D12_HUD_COMPOSE_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
     **EXPECTED_D12_COMPOSE2_ROOT_DESCS,
@@ -1128,7 +1129,7 @@ def verify_d3d12_optical_rts0(rts: bytes, layout: str) -> None:
     elif layout == "hud_warp":
         exp_tables = EXPECTED_D12_WARP_TABLES
         exp_descs = EXPECTED_D12_HUD_WARP_ROOT_DESCS
-        exp_count = 22
+        exp_count = 23
     elif layout == "hud_compose":
         exp_tables = EXPECTED_D12_COMPOSE_TABLES
         exp_descs = EXPECTED_D12_HUD_COMPOSE_ROOT_DESCS
@@ -1221,7 +1222,7 @@ D3D12_OPTICAL_BUFFER_KINDS = {
     "compose2": {("t", 5): 5, ("t", 6): 5, ("t", 7): 5, ("t", 17): 4, ("u", 10): 7, ("u", 11): 7, ("u", 12): 7},
     "splat": {("u", 12): 7},
     "hud_reset": {("u", 12): 7, ("u", 17): 7},
-    "hud_warp": {("t", 0): 4, ("t", 32): 4, **{("u", r): 7 for r in range(10, 24)}},
+    "hud_warp": {("t", 0): 4, ("t", 32): 4, **{("u", r): 7 for r in range(10, 25)}},
     "hud_compose": {("t", 5): 5, ("t", 6): 5, ("t", 7): 5, ("t", 17): 4, ("t", 32): 4, **{("u", r): 7 for r in range(10, 18)}},
     "net_conv": {("t", 1): 5, ("t", 2): 4, ("u", 0): 7, ("u", 1): 7},
     "net_unet_in": {("t", 1): 5, ("t", 2): 4, ("t", 3): 4, ("t", 4): 3, ("u", 0): 7},
@@ -1303,7 +1304,7 @@ def compile_d3d12_optical_dxil(delta_dir: Path, spec: dict, dxc_path: Path, out_
 D3D12_SETS: dict[str, dict] = {
     "optical": {"specs": D3D12_OPTICAL_SHADERS, "what": "W1d D3D12 optical", "commit": "build64"},
     "column_sharp": {"specs": D3D12_COLUMN_SHARP_SHADERS, "what": "DX-A D3D12 ColumnSplat/SharpMotion", "commit": "build69"},
-    "tier4": {"specs": D3D12_TIER4_SHADERS, "what": "DX-F D3D12 Tier 4 Cleaner UI", "commit": "build71"},
+    "tier4": {"specs": D3D12_TIER4_SHADERS, "what": "DX-F D3D12 Tier 4 Cleaner UI", "commit": "build78"},
     "wave32": {"specs": D3D12_WAVE32_SHADERS, "what": "DX-W D3D12 wave32", "commit": "build71"},
     "networks": {"specs": D3D12_NETWORK_SHADERS, "what": "D3D12 faster network", "commit": "build73"},
 }

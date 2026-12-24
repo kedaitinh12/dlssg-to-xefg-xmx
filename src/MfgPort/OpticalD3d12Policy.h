@@ -168,6 +168,13 @@ namespace OpticalD3d12Policy
 		return (n > 0ull) ? (n * 8ull) : 256ull;
 	}
 
+	// What the layer's pass knows of each pixel's scenes
+	inline constexpr uint64_t HudScenesBytes(uint32_t outW, uint32_t outH) noexcept
+	{
+		const uint64_t n = static_cast<uint64_t>(outW) * static_cast<uint64_t>(outH);
+		return (n > 0ull) ? (n * 4ull) : 256ull;
+	}
+
 	// The stamp of the next pair, 1 to 255: 0 is what a fresh buffer has in every tile. It only goes on: starting over after a reset
 	// would take the marks of a few pairs ago for this pair's.
 	inline constexpr uint32_t NextHudStamp(uint32_t stamp) noexcept
@@ -175,10 +182,20 @@ namespace OpticalD3d12Policy
 		return stamp % 255u + 1u;
 	}
 
-	// Whether what the pair before left can be read: it has to be of the pair just before, and with a layer of its own if this one has it.
+	// How many pairs of real frames what Cleaner UI has learnt outlives, if the ones in between weren't interpolated or not by its kernels:
+	// it goes by the pixel of the screen (Delta-FG Build 78, DeltaMap::Remembered).
+	inline constexpr uint32_t kHudPairsKept = 8u;
+
+	// The number of the next pair. After a reset, such as a cut, nothing of before is known: one further than what is kept.
+	inline constexpr uint32_t NextHudPair(uint32_t pair, bool reset) noexcept
+	{
+		return pair + (reset ? kHudPairsKept + 1u : 1u);
+	}
+
+	// Whether what an earlier pair left can be read: it has to be one of the last few, and with a layer of its own if this one has it.
 	inline constexpr bool HudHistoryValid(uint32_t pair, uint32_t committedPair, bool committedLayer, bool useLayer) noexcept
 	{
-		return committedPair != 0u && pair == committedPair + 1u && (committedLayer || !useLayer);
+		return committedPair != 0u && pair > committedPair && pair - committedPair <= kHudPairsKept && (committedLayer || !useLayer);
 	}
 
 	// Phụ lục r4 (Build 71 #1): 256-byte (64-word) CBV for HUD warp-time passes (Mask/Grow/Near/Layer/Tiles).

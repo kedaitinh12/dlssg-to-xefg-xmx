@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Port of Valarck82/Delta-FG Build 71 (kernels/DeltaHudLists.glsl, GPL-3.0) to HLSL cs_6_4
+// Port of Valarck82/Delta-FG Build 78 (kernels/DeltaHudLists.glsl, GPL-3.0) to HLSL cs_6_4
 // with buffer-backed R8G8_UNORM / RGBA16F helpers (no descriptor heap changes on D3D12).
 #ifndef DELTA_HUD_LISTS_HLSLI
 #define DELTA_HUD_LISTS_HLSLI
@@ -41,6 +41,7 @@
     "UAV(u22, space=0, flags=DATA_VOLATILE)," \
     "UAV(u23, space=0, flags=DATA_VOLATILE)," \
     "SRV(t32, space=0, flags=DATA_VOLATILE)," \
+    "UAV(u24, space=0, flags=DATA_VOLATILE)," \
     "StaticSampler(s0," \
         "filter=FILTER_MIN_MAG_MIP_LINEAR," \
         "addressU=TEXTURE_ADDRESS_CLAMP," \
@@ -97,6 +98,12 @@ static const uint LayerTiles = 2u;
 static const uint TrialTiles = 3u;
 static const uint HudListRow    = 64u;
 static const uint HudListHeader = 16u;
+// With a tile's stamp: interface over what moves, and remembered over what doesn't
+static const uint HudSeen = 512u;
+static const uint HudHeld = 256u;
+static const uint HudHold = 0x80000000u; // with a tile in TrialTiles: it only has to be copied
+// Left in the mask's y by what was a light instead, for DeltaHudLayer.hlsl: next to interface it would take it for more
+static const float HudLight = 2.0f / 255.0f;
 
 uint2 tilesOf(uint2 limitXy)
 {
@@ -220,6 +227,21 @@ float4 loadLayerHalf4(RWByteAddressBuffer buf, int2 coord, int2 dims)
     return unpackHalf4x16(buf.Load2(uint(c.y * dims.x + c.x) * 8u));
 }
 
+// Clamped gather of the layer's .w (matches textureGather(..., 3)).
+float4 gatherLayerW(RWByteAddressBuffer buf, float2 uv, int2 dims)
+{
+    const precise float2 pos = uv * float2(dims) - 0.5f;
+    const int2 p0 = int2(floor(pos));
+    const int2 mx = max(dims - 1, int2(0, 0));
+    const int2 lo = clamp(p0, int2(0, 0), mx);
+    const int2 hi = clamp(p0 + 1, int2(0, 0), mx);
+    return float4(
+        f16tof32(buf.Load(uint(hi.y * dims.x + lo.x) * 8u + 4u) >> 16u),
+        f16tof32(buf.Load(uint(hi.y * dims.x + hi.x) * 8u + 4u) >> 16u),
+        f16tof32(buf.Load(uint(lo.y * dims.x + hi.x) * 8u + 4u) >> 16u),
+        f16tof32(buf.Load(uint(lo.y * dims.x + lo.x) * 8u + 4u) >> 16u));
+}
+
 float4 sampleLayerHalf4Bilinear(RWByteAddressBuffer buf, float2 uv, int2 dims)
 {
     const precise float2 pos = uv * float2(dims) - 0.5f;
@@ -233,25 +255,38 @@ float4 sampleLayerHalf4Bilinear(RWByteAddressBuffer buf, float2 uv, int2 dims)
 }
 
 #ifdef DELTA_HUD_LISTS_WRITES
-void addTile(RWByteAddressBuffer listsWrite, uint2 limitXy, uint list, uint2 tile)
+void addTile(RWByteAddressBuffer listsWrite, uint2 limitXy, uint list, uint2 tile, uint flags)
 {
     uint place = 0u;
     listsWrite.InterlockedAdd((list * 4u + 3u) * 4u, 1u, place);
-    listsWrite.Store(tileAt(limitXy, list, place) * 4u, tile.x | (tile.y << 16u));
+    listsWrite.Store(tileAt(limitXy, list, place) * 4u, tile.x | (tile.y << 16u) | flags);
     uint prevY = 0u;
     if (place % HudListRow == 0u) // the first tile of a row counts it
         listsWrite.InterlockedMax((list * 4u + 1u) * 4u, place / HudListRow + 1u, prevY);
 }
-#else
-bool takeTile(ByteAddressBuffer listsRead, uint2 limitXy, uint list, uint2 groupId, out uint2 tile)
+
+void addTile(RWByteAddressBuffer listsWrite, uint2 limitXy, uint list, uint2 tile)
 {
+    addTile(listsWrite, limitXy, list, tile, 0u);
+}
+#else
+bool takeTile(ByteAddressBuffer listsRead, uint2 limitXy, uint list, uint2 groupId, out uint2 tile, out bool hold)
+{
+    hold = false;
     const uint place = groupId.y * HudListRow + groupId.x;
     tile = uint2(0u, 0u);
     if (place >= listsRead.Load((list * 4u + 3u) * 4u))
         return false;
     const uint both = listsRead.Load(tileAt(limitXy, list, place) * 4u);
-    tile = uint2(both & 0xFFFFu, both >> 16u);
+    tile = uint2(both & 0xFFFFu, (both >> 16u) & 0x7FFFu);
+    hold = (both & HudHold) != 0u;
     return true;
+}
+
+bool takeTile(ByteAddressBuffer listsRead, uint2 limitXy, uint list, uint2 groupId, out uint2 tile)
+{
+    bool hold;
+    return takeTile(listsRead, limitXy, list, groupId, tile, hold);
 }
 #endif
 

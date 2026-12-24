@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Based on Valarck82/Delta-FG Build 63/64/71 (kernels/DeltaCompositionQuads.comp) + W1c r3 GPU divisions.
+// Based on Valarck82/Delta-FG Build 63/64/78 (kernels/DeltaCompositionQuads.comp) + W1c r3 GPU divisions.
 // W1d D3D12 2x2 quad composition shader (cs_6_4) -> D12ComposeQuads.dxil (+ Tier 4 LIST/HUD/LAYER variants).
 
 cbuffer ComposeQuadsParams : register(b0)
@@ -176,6 +176,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     }
 
 #ifdef HUD
+    // For the vectors' colors, with the interface here in w, and for the flow's, which the layer makes up for
     uint2 cleaning = uint2(0u, 0u);
 #ifdef LAYER
     float2 so = float2(0.0f, 0.0f); // whether each warp's scene moves as the vectors say
@@ -190,7 +191,9 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 #else
         cleaning.x = packUnorm4x8(float4(cleaner(middle, TIME_RATIO * v[0] * MOVE, -MOVE * v[0]), hudHere(middle)));
 #endif
+#ifndef LAYER
         cleaning.y = packUnorm4x8(float4(cleaner(middle, op[0].xy / inverse.xy - here.xy, op[0].zw / inverse.zw - here.xy), 0.0f));
+#endif
     }
 #endif
 
@@ -263,32 +266,79 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         [branch]
         if (dot(older - newer, older - newer) > 4.0f && max(so.x, so.y) > 0.0f)
         {
-            // The layers here first: hudApart has nothing to do where the interface isn't known or hides all the scene.
-            // What it takes besides is 56 reads of buffers for the four pixels, where Delta-FG has 14 of textures
+            // The layers here first: hudApart has nothing to do where the interface isn't known or hides all the scene
             float4 hereA[4], hereB[4];
             EACH hereA[i] = loadLayerHalf4(hudLayerA, int2(PIXEL2_U(q, i)), hudLayerDims());
             EACH hereB[i] = loadLayerHalf4(hudLayerB, int2(PIXEL2_U(q, i)), hudLayerDims());
             const float4 k = float4(min(hereA[0].w, hereB[0].w), min(hereA[1].w, hereB[1].w), min(hereA[2].w, hereB[2].w), min(hereA[3].w, hereB[3].w));
-            [branch]
-            if (!all(k < float4(0.02f, 0.02f, 0.02f, 0.02f)))
+            // Opaque by both frames: as it's seen here, which the mask has only in part if it's thin
+            EACH
             {
-                const float2 regionA = hudRegion(middle + older);
-                const float2 regionB = hudRegion(middle + newer);
-                const float2 region = hudRegion(middle);
+                if (k[i] > 0.0f && k[i] < 0.02f)
+                    color[i] = lerp(color[i], lerp(sA[i], sB[i], flowStep.w), HUD_LINEAR(0.2f, 0.1f, hudMost(abs(sA[i] - sB[i]))));
+            }
+            [branch]
+            if (any(k >= float4(0.02f, 0.02f, 0.02f, 0.02f)))
+            {
+                // What it takes besides is 44 reads of buffers for the four pixels, where Delta-FG has 11 of textures
+                const float regionA = hudRegion(middle + older);
+                const float regionB = hudRegion(middle + newer);
+                const float region = hudRegion(middle);
+                float4 fromA[4], fromB[4];
+                float2 hidden = float2(1.0f, 1.0f);
                 EACH
                 {
                     const float2 p = PIXEL2_F(here, i);
-                    const float2 pA = p + TIME_RATIO * v[i] * MOVE;
-                    const float2 pB = p - MOVE * v[i];
-                    Layered l;
-                    l.here[0] = hereA[i];
-                    l.here[1] = hereB[i];
-                    l.from[0] = sampleLayerHalf4Bilinear(hudLayerA, pA * INVERSE_SIZE, hudLayerDims());
-                    l.from[1] = sampleLayerHalf4Bilinear(hudLayerB, pB * INVERSE_SIZE, hudLayerDims());
-                    color[i] = hudApart(l, so, region, regionA, regionB, mA[i], mB[i], sA[i], sB[i], w0[i],
-                        BLEND(oA[i], oB[i], w[2][i]),
-                        lerp(1.0f, w1[i], HUD_LINEAR(0.2f, 0.1f, hudMost(abs(oA[i] - oB[i])))),
-                        color[i]);
+                    fromA[i] = sampleLayerHalf4Bilinear(hudLayerA, (p + TIME_RATIO * v[i] * MOVE) * INVERSE_SIZE, hudLayerDims());
+                    fromB[i] = sampleLayerHalf4Bilinear(hudLayerB, (p - MOVE * v[i]) * INVERSE_SIZE, hudLayerDims());
+                    hidden = min(hidden, float2(fromA[i].w, fromB[i].w));
+                }
+                // Where the interface hides one of them and the other is out of the screen, or doesn't move so, neither has the scene. Only
+                // from near interface that is sure: a loose pixel of the scene that was lost isn't a copy
+                const float2 none = HUD_LINEAR(0.6f, 0.35f, hidden) * (1.0f - so.yx) * HUD_LINEAR(0.7f, 0.8f, float2(regionA, regionB));
+                const bool left = max(none.x, none.y) > 0.0f;
+                // Many of the quads around the interface have nothing to do: there's none in any of these, or without it here both show the
+                // same
+                bool busy = left;
+                EACH
+                {
+                    const float some = max(max(1.0f - k[i], hudMost(max(hereA[i].xyz, hereB[i].xyz))),
+                        max(fromA[i].w > 0.0f ? 1.0f - fromA[i].w : 1.0f, fromB[i].w > 0.0f ? 1.0f - fromB[i].w : 1.0f));
+                    busy = busy || (k[i] >= 0.02f && some > 0.02f && (k[i] <= HudLayerKnown || hudMost(abs(mA[i] - mB[i])) > 0.03f));
+                }
+                [branch]
+                if (busy)
+                {
+                    // Instead of a copy of the interface, what the two frames show here, from one to the other little by little. Not where
+                    // their interface isn't alike
+                    [branch]
+                    if (left)
+                    {
+                        EACH
+                        {
+                            if (k[i] >= 0.02f)
+                            {
+                                const float3 still = lerp(sA[i], sB[i], flowStep.w);
+                                const float2 gone = none * hudAlike(hereA[i], hereB[i], sA[i], sB[i]);
+                                const float3 used = w[4][i] * float3(w[1][i] * float2(w[0][i], 1.0f - w[0][i]), 1.0f - w[1][i]) *
+                                    float3(gone, max(gone.x, gone.y));
+                                color[i] = saturate(color[i] + used.x * (still - mA[i]) + used.y * (still - mB[i]) +
+                                    used.z * (still - BLEND(oA[i], oB[i], w[2][i])));
+                            }
+                        }
+                    }
+                    EACH
+                    {
+                        Layered l;
+                        l.here[0] = hereA[i];
+                        l.here[1] = hereB[i];
+                        l.from[0] = fromA[i];
+                        l.from[1] = fromB[i];
+                        color[i] = hudApart(l, so, region, regionA, regionB, mA[i], mB[i], sA[i], sB[i], w0[i],
+                            BLEND(oA[i], oB[i], w[2][i]),
+                            lerp(1.0f, w1[i], HUD_LINEAR(0.2f, 0.1f, hudMost(abs(oA[i] - oB[i])))),
+                            color[i]);
+                    }
                 }
             }
         }

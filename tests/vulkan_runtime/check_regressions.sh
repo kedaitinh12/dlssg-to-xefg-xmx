@@ -1615,7 +1615,7 @@ assert "Allow Tier 4 in Auto (Experimental)" in pl_cpp, "DX-G: Allow Tier 4 in A
 
 # 12.5b The PSOs of ColumnSplat and Sharper motion are made with the crash latch of W1d armed
 colw = od_cpp[od_cpp.index("void BuildColSharpPsosWorker("):]
-assert 0 < colw.index("ArmCrashLatchLocked();") < colw.index("createPso(gRt.blobs.splatClear"), "DX-C: arm the latch before the PSOs"
+assert 0 < colw.index("ArmCrashLatchLocked();") < colw.index('createPso("D12SplatClear", gRt.blobs.splatClear'), "DX-C: arm the latch before the PSOs"
 
 # 12.5c The package has the DXIL that the run made of the HLSL, all of it, and the checks run on what the package has
 steps = (root / ".github/workflows/build.yml").read_text(encoding="utf-8").split("\n      - name: ")
@@ -1648,7 +1648,7 @@ for name in ("DeltaCompositionQuads.hlsl", "DeltaSharpQuads.hlsl"):
     hlsl = (root / "third_party/delta_fg" / name).read_text(encoding="utf-8")
     assert hlsl.count("#ifdef COMPOSE_WAVE\n[WaveSize(COMPOSE_WAVE)]\n#endif\n[numthreads(8, 8, 1)]\n") == hlsl.count("[numthreads(") == 2, f"DX-W: {name}"
 od_w = (root / "src/MfgPort/OpticalD3d12.cpp").read_text(encoding="utf-8")
-assert not re.search(r"(?:&&|\|\||=)\s*createPso\(gRt\.blobs\.\w+W32", od_w), "DX-W: a W32 pipeline that can't be made must not count against the others"
+assert not re.search(r'(?:&&|\|\||=)\s*createPso\("\w+", gRt\.blobs\.\w+W32', od_w), "DX-W: a W32 pipeline that can't be made must not count against the others"
 
 # 12.5f The faster network kernels of DX12: the mod dispatches them the way they are compiled, a failure of theirs never takes a part
 # with it, and they are off by default, in every list, and given back by M1

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Port of Valarck82/Delta-FG Build 71 (kernels/DeltaHudGrow.comp, GPL-3.0) to HLSL cs_6_4.
+// Port of Valarck82/Delta-FG Build 78 (kernels/DeltaHudGrow.comp, GPL-3.0) to HLSL cs_6_4.
 // Reads `lists` via root SRV t32 (NON_PIXEL_SHADER_RESOURCE | INDIRECT_ARGUMENT).
 // D3D12 cs_6_4 -> D12HudGrow.dxil (layout: hud_warp).
 
@@ -59,13 +59,18 @@ void main(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupID)
     const float2 p = float2(tid.xy) * 4.0f + 2.0f;
     float found = 0.0f;
 
-    bool some = false;
+    uint anyMark = 0u;
     for (int i = 0; i < 16; ++i)
     {
         const int2 tCoord = int2(gid.xy) * 2 + int2(i & 3, i >> 2) - 1;
-        if (listsRead.Load(stampAt(limit.xy, tCoord) * 4u) == stamp)
-            some = true;
+        const uint had = listsRead.Load(stampAt(limit.xy, tCoord) * 4u);
+        if ((had & 255u) == stamp)
+            anyMark |= had;
     }
+    const uint own = listsRead.Load(stampAt(limit.xy, int2(p) / 16) * 4u);
+    const bool some = (anyMark & HudSeen) != 0u;
+    // What is known of the interface stays while what is behind doesn't move
+    const bool holds = (!some && (anyMark & HudHeld) != 0u) || ((own & 255u) == stamp && (own & HudHeld) != 0u);
 
     [branch] if (some)
     {
@@ -111,5 +116,7 @@ void main(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupID)
         }
     }
 
-    wideCurr.Store(uint(int(tid.y) * wideDims.x + int(tid.x)) * 4u, packUnorm2x8(min(float2(found, around), was + 0.2f)));
+    // Little by little: something of the scene that looks still for a pair or two never gets to count
+    const float2 now = min(float2(found, around), was + 0.2f);
+    wideCurr.Store(uint(int(tid.y) * wideDims.x + int(tid.x)) * 4u, packUnorm2x8(holds ? max(now, was) : now));
 }

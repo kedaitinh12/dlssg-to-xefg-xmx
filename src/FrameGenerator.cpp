@@ -3302,7 +3302,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	const auto optStatus = (!vkd3dInterop) ? xefg_optical_d3d12::GetStatus() : xefg_optical_d3d12::Status{};
 	const bool cleanerUiFrozen = !vkd3dInterop && xefg_measure::IsMeasuringOnRoute(xefg_measure::Route::DlssgD3D12);
 	const uint64_t hudNowMs = GetTickCount64();
-	++cleanerUiRealPair;
+	cleanerUiRealPair = OpticalD3d12Policy::NextHudPair(cleanerUiRealPair, false);
 	if (!vkd3dInterop)
 	{
 		xefg_optical_d3d12::CleanerUiStatsSample statsSample{};
@@ -4359,6 +4359,8 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	}
 
 	data.resetHistory = reset;
+	if (reset)
+		cleanerUiRealPair = OpticalD3d12Policy::NextHudPair(cleanerUiRealPair, true);
 	if (!vkd3dInterop)
 		hudTierState.NotifyCleanerUiRealPair(reset, nowTickMs); // for the next pair
 

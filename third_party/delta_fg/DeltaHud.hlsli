@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Port of Valarck82/Delta-FG Build 71 (kernels/DeltaHud.glsl, GPL-3.0) to HLSL cs_6_4; cleaner(), of its tree after Build 72.
+// Port of Valarck82/Delta-FG Build 78 (kernels/DeltaHud.glsl, GPL-3.0) to HLSL cs_6_4.
 // Uses TIME_RATIO = flowStep.w / (1 - flowStep.w) per DX12 spec §2.3 and buffer-backed masks/layers per §2.6.
 #ifndef DELTA_HUD_HLSLI
 #define DELTA_HUD_HLSLI
@@ -68,12 +68,19 @@ float4 hudStays(float2 here, float2 older, float2 newer, float3 seenA, float3 se
     return float4(stays, stays.x * stays.y, 1.0f);
 }
 
-float hudStray(float3 cleaned, float3 own, float3 a, float3 b)
+// How much of the cleaned color to take instead of XeFG's own: not something that neither frame has here, unless its own is that too.
+// slack: how far from what they have none of it is taken, and all
+float hudStray(float3 cleaned, float3 own, float3 a, float3 b, float2 slack)
 {
     const float3 lo = min(a, b);
     const float3 hi = max(a, b);
-    return HUD_LINEAR(0.15f, 0.0495f,
+    return HUD_LINEAR(slack.x, slack.y,
         hudMost(max(lo - cleaned, cleaned - hi)) - max(hudMost(max(lo - own, own - hi)), 0.0f));
+}
+
+float hudStray(float3 cleaned, float3 own, float3 a, float3 b)
+{
+    return hudStray(cleaned, own, a, b, float2(0.15f, 0.0495f));
 }
 
 float3 hudChecked(float3 clean, float2 here, float2 older, float2 newer, float w)
@@ -137,36 +144,47 @@ float hudShown(Behind behind, float3 a, float3 b, float3 now)
 }
 
 #ifdef LAYER
+// By the layer (DeltaHudLayer.hlsl) of each real frame: a pixel is a times the scene behind it, plus rgb. Of those not to be used a is
+// under 0. 1 is that there's surely no interface, and just under it, that it isn't known
 static const float HudLayerKnown = 0.97f;
 static const float HudLayerNone  = 0.9985f;
 
 struct Layered
 {
-    float4 here[2];
-    float4 from[2];
+    float4 here[2]; // the layers of the older frame and the newer one: at the pixel,
+    float4 from[2]; // and where its warps come from
 };
 
-float2 hudRegion(float2 p)
+// Near the interface
+float hudRegion(float2 p)
 {
-    return float2(
-        sampleUnorm2Bilinear(hudWide, p * INVERSE_SIZE, hudWideDims()).x,
-        sampleUnorm2Bilinear(hudMask, p * INVERSE_SIZE, hudMaskDims()).y);
+    return sampleUnorm2Bilinear(hudWide, p * INVERSE_SIZE, hudWideDims()).x;
 }
 
-float hudFree(float a, float2 region, float noneVal, float unknownVal)
+// Whether there's no interface in a pixel, by its a and by what is around it
+float hudFree(float a, float region)
 {
-    return a < HudLayerKnown
-        ? 0.0f
-        : (a > HudLayerNone
-            ? HUD_LINEAR(noneVal + 0.1f, noneVal, region.x)
-            : HUD_LINEAR(unknownVal + 0.1f, unknownVal, region.x) * HUD_LINEAR(0.05f, 0.02f, region.y));
+    return a < HudLayerKnown ? 0.0f : (a > HudLayerNone ? HUD_LINEAR(0.5f, 0.4f, region) : HUD_LINEAR(0.55f, 0.45f, region));
 }
 
-float3 hudApart(Layered l, float2 so, float2 region, float2 regionA, float2 regionB,
+// How alike the interface of a pixel is by each frame: its layers a and b, and what is seen in them
+float hudAlike(float4 a, float4 b, float3 sA, float3 sB)
+{
+    const float k = min(a.w, b.w);
+    const float4 change = abs(a - b);
+    const float3 ownA = sA - (k / a.w) * (sA - a.xyz);
+    const float3 ownB = sB - (k / b.w) * (sB - b.xyz);
+    return HUD_LINEAR(0.2f, 0.1f, hudMost(abs(ownA - ownB))) * HUD_LINEAR(0.3f, 0.15f, max(hudMost(change.xyz), change.w));
+}
+
+// The pixel with the interface apart from the scene, instead of color, which is made with the mask alone: also only where all this says
+// that it's right. so: whether each warp's scene moves as the vectors say; region: hudRegion here and where they come from; flowed and w1:
+// the optical flow's color, and the vectors' share against it. DeltaCompositionQuads.hlsl only does it where it changes something
+float3 hudApart(Layered l, float2 so, float region, float regionA, float regionB,
                 float3 mA, float3 mB, float3 sA, float3 sB, float w0, float3 flowed, float w1, float3 color)
 {
-    const float r = TIME_RATIO;
-    const float t = r / (1.0f + r);
+    // The interface here: what is known of it by each frame has to be alike, and opaque it's as well with the mask
+    const float t = flowStep.w;
     const float k = min(l.here[0].w, l.here[1].w);
     if (k < 0.02f)
         return color;
@@ -175,30 +193,41 @@ float3 hudApart(Layered l, float2 so, float2 region, float2 regionA, float2 regi
     const float3 ownB = sB - (k / l.here[1].w) * (sB - l.here[1].xyz);
     const float3 over = lerp(ownA, ownB, t);
     const bool bare = k > HudLayerKnown;
-    float trust = HUD_LINEAR(0.08f, 0.03f, hudMost(abs(ownA - ownB)))
-                * HUD_LINEAR(0.1f, 0.03f, max(hudMost(change.xyz), change.w));
-    if (bare)
-        trust *= hudFree(max(l.here[0].w, l.here[1].w), region, 0.75f, 0.6f);
-
+    float trust = HUD_LINEAR(0.2f, 0.1f, hudMost(abs(ownA - ownB))) * HUD_LINEAR(0.3f, 0.15f, max(hudMost(change.xyz), change.w));
+    // The scene, by each frame: how much of it is left there. A large piece of interface goes with the scene in the middle, as if there were
+    // none
     const float aA = l.from[0].w;
     const float aB = l.from[1].w;
     const float3 a = saturate((mA - l.from[0].xyz) / max(aA, 0.35f));
     const float3 b = saturate((mB - l.from[1].xyz) / max(aB, 0.35f));
-    const float leftA = so.x * HUD_LINEAR(0.35f, 0.6f, aA) * (aA > HudLayerKnown ? HUD_LINEAR(0.82f, 0.72f, regionA.x) : 1.0f);
-    const float leftB = so.y * HUD_LINEAR(0.35f, 0.6f, aB) * (aB > HudLayerKnown ? HUD_LINEAR(0.82f, 0.72f, regionB.x) : 1.0f);
-    const float both = min(leftA, leftB);
-    const float agree = HUD_LINEAR(0.07f, 0.03f, k * hudMost(abs(a - b)));
-    trust *= lerp(
-        max(leftA * hudFree(aA, regionA, 0.4f, 0.45f), leftB * hudFree(aB, regionB, 0.4f, 0.45f)),
-        agree, both);
-    float3 by = lerp(b, a, saturate(lerp(lerp(w0, 1.0f, leftA * (1.0f - leftB)), 0.0f, leftB * (1.0f - leftA)))) * k + over;
+    // What is clean of it is used as XeFG would without interface. Where only one is, that one, if its scene does move as the vectors say
+    float cleanA = HUD_LINEAR(0.35f, 0.6f, aA) * (aA > HudLayerKnown ? HUD_LINEAR(0.82f, 0.72f, regionA) : 1.0f);
+    float cleanB = HUD_LINEAR(0.35f, 0.6f, aB) * (aB > HudLayerKnown ? HUD_LINEAR(0.82f, 0.72f, regionB) : 1.0f);
+    // Where they don't agree, and it isn't known whether there's interface in one of them, the other one
+    const float unlike = HUD_LINEAR(0.04f, 0.12f, hudMost(abs(a - b)));
+    const float unsureA = (aA > HudLayerKnown && aA < HudLayerNone) ? 1.0f : 0.0f;
+    const float unsureB = (aB > HudLayerKnown && aB < HudLayerNone) ? 1.0f : 0.0f;
+    const float lessA = unlike * unsureA * (1.0f - unsureB) * cleanB;
+    const float lessB = unlike * unsureB * (1.0f - unsureA) * cleanA;
+    cleanA *= 1.0f - lessA;
+    cleanB *= 1.0f - lessB;
+    // If both are, and still don't agree, that's mostly the vectors' fault, and XeFG's own color has it as well
+    const float both = min(cleanA, cleanB);
+    const float agree = max(HUD_LINEAR(0.3f, 0.15f, k * hudMost(abs(a - b))), 0.25f);
+    const float onlyA = cleanA * (1.0f - cleanB);
+    const float onlyB = cleanB * (1.0f - cleanA);
+    trust *= max(both * agree, max(onlyA * so.x * hudFree(aA, regionA), onlyB * so.y * hudFree(aB, regionB)));
+    float3 by = lerp(b, a, saturate(lerp(lerp(w0, 1.0f, onlyA), 0.0f, onlyB))) * k + over;
+    // Without interface here, XeFG's own share of the optical flow, unless the two of them say the same; and nothing if there's no copy
     if (bare)
     {
         by = lerp(by, flowed, (1.0f - w1) * (1.0f - both * agree));
         trust *= HUD_LINEAR(0.03f, 0.08f, hudMost(abs(mA - mB)));
     }
-    trust *= lerp(1.0f, hudStray(by, color, sA, sB),
-        bare ? 1.0f : max(HUD_LINEAR(0.06f, 0.03f, hudMost(abs(sA - sB))), HUD_LINEAR(0.85f, 0.95f, region.x)));
+    // Something that neither frame has here, nor the color by the mask
+    trust *= lerp(1.0f, hudStray(by, color, sA, sB, bare ? float2(0.15f, 0.0495f) : float2(0.1f, 0.03f)),
+        bare ? 1.0f : max(HUD_LINEAR(0.06f, 0.03f, hudMost(abs(sA - sB))), HUD_LINEAR(0.85f, 0.95f, region)));
+    // Nor for a difference that isn't seen, nor without interface
     const float some = max(max(1.0f - k, hudMost(over)), max(aA > 0.0f ? 1.0f - aA : 1.0f, aB > 0.0f ? 1.0f - aB : 1.0f));
     return lerp(color, by, trust * HUD_LINEAR(0.025f, 0.05f, hudMost(abs(by - color))) * HUD_LINEAR(0.02f, 0.06f, some));
 }

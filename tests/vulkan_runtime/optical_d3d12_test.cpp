@@ -590,6 +590,7 @@ namespace
 		CHECK(HudWideBytes(1920u, 1080u) == uint64_t(480u) * 270u * 4ull);
 		CHECK(HudWaysBytes(tx, ty) == uint64_t(tx) * ty * 4ull);
 		CHECK(HudLayerBytes(1920u, 1080u) == uint64_t(1920u) * 1080u * 8ull);
+		CHECK(HudScenesBytes(1920u, 1080u) == uint64_t(1920u) * 1080u * 4ull);
 
 		// 3. PackD3d12HudWarpCbv: words 12..13 from w[38], w[39] (Build 71 #1), word 31 = pairStamp, word 10 = useLayer
 		uint32_t w[51]{};
@@ -654,11 +655,16 @@ namespace
 		}
 		CHECK(stampOk);
 
-		// 7. What the pair before left: only of the pair just before, and with a layer if this one goes by it (Auto's probes have none)
+		// 7. What an earlier pair left: of one of the last 8, and with a layer if this one goes by it (Auto's probes have none)
 		CHECK(!HudHistoryValid(1u, 0u, true, true));
 		CHECK(HudHistoryValid(8u, 7u, true, true) && HudHistoryValid(8u, 7u, true, false) && HudHistoryValid(8u, 7u, false, false));
 		CHECK(!HudHistoryValid(8u, 7u, false, true));
-		CHECK(!HudHistoryValid(9u, 7u, true, true) && !HudHistoryValid(7u, 7u, true, true));
+		CHECK(HudHistoryValid(9u, 7u, true, true) && HudHistoryValid(15u, 7u, true, true) && !HudHistoryValid(16u, 7u, true, true));
+		CHECK(!HudHistoryValid(7u, 7u, true, true) && !HudHistoryValid(6u, 7u, true, true));
+		// Not over a reset, whether its own pair was committed (9 on) or not (and the next one is 10 on)
+		CHECK(NextHudPair(7u, false) == 8u && !HudHistoryValid(NextHudPair(7u, true), 7u, true, true));
+		CHECK(!HudHistoryValid(NextHudPair(NextHudPair(7u, true), false), 7u, true, true));
+		CHECK(HudHistoryValid(NextHudPair(NextHudPair(7u, true), false), NextHudPair(7u, true), true, true));
 	}
 } // namespace
 

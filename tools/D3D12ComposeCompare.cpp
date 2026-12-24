@@ -12,6 +12,7 @@
 #define NOMINMAX
 #include "Hdr16.cpp"
 #include "MfgPort/Dp4aFastKernels.h"
+#include "MfgPort/KernelCreate.h"
 #include "MfgPort/NetworkPortPolicy.h"
 #include "MfgPort/OpticalD3d12Policy.h"
 
@@ -1769,7 +1770,7 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
 
     // What Cleaner UI keeps: [0] by lists, [1] over every tile. New buffers of the dll are zeroes; what is only read after a first pair
     // has written it isn't left at that
-    struct Kept { ComPtr<ID3D12Resource> lists, asMask, stamps, stats, mask[2], wide[2], ways[2], layer[2], out; } kept[2];
+    struct Kept { ComPtr<ID3D12Resource> lists, asMask, stamps, stats, mask[2], wide[2], ways[2], layer[2], scenes, out; } kept[2];
     const uint64_t listsBytes = OpticalD3d12Policy::HudListsBytes(tx, ty);
     for (auto& k : kept)
     {
@@ -1777,6 +1778,7 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
         k.asMask = guarded(listsBytes, 0u);
         k.stamps = guarded(OpticalD3d12Policy::HudWaysBytes(tx, ty), 0u);
         k.stats = guarded(256, 0xA5A5A5A5u);
+        k.scenes = guarded(OpticalD3d12Policy::HudScenesBytes(W, H), 0xFFFFFFFFu);
         for (int i = 0; i < 2; ++i)
         {
             k.mask[i] = guarded(OpticalD3d12Policy::HudMaskBytes(W, H), 0xFFFFFFFFu);
@@ -1791,6 +1793,12 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
     std::vector<uint32_t> all{ 64u, (tiles + 63u) / 64u, 1u, tiles };
     for (uint32_t i = 0; i < tiles; ++i) all.push_back(i % tx | (i / tx) << 16u);
     auto bAll = makeBuf(all, false);
+    // And for a pair in which nothing moves: DeltaHudNear.hlsl leaves the tiles as they are that only have interface from before, or has
+    // them copied. That isn't worked out again, so the list of every tile goes without them, or with that mark
+    auto stillList = ctx.CreateBuffer(all.size() * 4u, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+    uint32_t* still = nullptr;
+    CheckHr(stillList->Map(0, nullptr, reinterpret_cast<void**>(&still)), "MapStill");
+    uint64_t kept0 = 0, held = 0;
 
     uint32_t w[51]{}, c[18]{};
     w[2] = W; w[3] = H; w[6] = W; w[7] = H; w[8] = W; w[9] = H;
@@ -1884,17 +1892,21 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
         list->SetPipelineState(t4.resetLists.Get());
         list->Dispatch(1, 1, 1);
         uav({ k.lists.Get(), k.stats.Get() });
-        list->SetComputeRootSignature(t4.warpRs.Get());
-        list->SetComputeRootDescriptorTable(0, views.At(vFlow[m]));
-        list->SetComputeRootDescriptorTable(1, views.At(vFrame + p));
-        list->SetComputeRootDescriptorTable(2, views.At(vFrame + p + 1u));
-        list->SetComputeRootDescriptorTable(3, views.At(vMv + UINT(m)));
-        list->SetComputeRootDescriptorTable(4, views.At(vDep));
-        list->SetComputeRootConstantBufferView(6, upVa + 1024u + 256u * p);
-        ID3D12Resource* roots[14] = { map0.Get(), map1.Get(), bCols[m].Get(), k.mask[last].Get(), k.mask[now].Get(), k.stamps.Get(), k.lists.Get(), k.stats.Get(),
-            k.wide[last].Get(), k.wide[now].Get(), k.ways[last].Get(), k.ways[now].Get(), k.layer[last].Get(), k.layer[now].Get() };
-        for (UINT i = 0; i < 14; ++i) list->SetComputeRootUnorderedAccessView(7 + i, roots[i]->GetGPUVirtualAddress());
-        list->SetComputeRootShaderResourceView(21, va(dummyRead));
+        auto bind = [&] {
+            list->SetComputeRootSignature(t4.warpRs.Get());
+            list->SetComputeRootDescriptorTable(0, views.At(vFlow[m]));
+            list->SetComputeRootDescriptorTable(1, views.At(vFrame + p));
+            list->SetComputeRootDescriptorTable(2, views.At(vFrame + p + 1u));
+            list->SetComputeRootDescriptorTable(3, views.At(vMv + UINT(m)));
+            list->SetComputeRootDescriptorTable(4, views.At(vDep));
+            list->SetComputeRootConstantBufferView(6, upVa + 1024u + 256u * p);
+            ID3D12Resource* roots[14] = { map0.Get(), map1.Get(), bCols[m].Get(), k.mask[last].Get(), k.mask[now].Get(), k.stamps.Get(), k.lists.Get(), k.stats.Get(),
+                k.wide[last].Get(), k.wide[now].Get(), k.ways[last].Get(), k.ways[now].Get(), k.layer[last].Get(), k.layer[now].Get() };
+            for (UINT i = 0; i < 14; ++i) list->SetComputeRootUnorderedAccessView(7 + i, roots[i]->GetGPUVirtualAddress());
+            list->SetComputeRootShaderResourceView(21, va(dummyRead));
+            list->SetComputeRootUnorderedAccessView(22, va(k.scenes));
+        };
+        bind();
         auto readLists = [&](D3D12_RESOURCE_STATES from) {
             to(k.lists.Get(), from, kArgs);
             list->SetComputeRootUnorderedAccessView(13, va(dummy));
@@ -1915,16 +1927,44 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
         uav({ k.ways[now].Get() });
         if (everyTile)
         {
+            ID3D12Resource* every = bAll.Get();
+            if (!hc.moves[p] && !hc.twoInOne)
+            {
+                ctx.SubmitAndWait();
+                const auto l = AsWords(ctx.ReadbackBuffer(k.lists.Get(), listsBytes, kWrite));
+                const auto w0 = AsWords(ctx.ReadbackBuffer(k.ways[last].Get(), size_t(tiles) * 4u, kWrite));
+                uint32_t cbHud[64], count = 0u;
+                std::memcpy(cbHud, up + 1024u + 256u * p, 256);
+                for (uint32_t i = 0; i < tiles; ++i)
+                {
+                    uint32_t marks = 0u;
+                    for (int32_t n = 0; n < 9; ++n)
+                    {
+                        const int32_t x = std::clamp(int32_t(i % tx) + n % 3 - 1, 0, int32_t(tx) - 1), y = std::clamp(int32_t(i / tx) + n / 3 - 1, 0, int32_t(ty) - 1);
+                        const uint32_t had = l[16u + 4u * tiles + uint32_t(y) * tx + uint32_t(x)];
+                        if ((had & 255u) == (cbHud[31] & 255u)) marks |= had;
+                    }
+                    const bool rests = (marks & 768u) == 256u && cbHud[31] > 255u, twice = (w0[i] >> 8u & 255u) > 242u; // HudHeld without HudSeen, 0.95
+                    ++(rests ? held : kept0);
+                    if (!rests || twice) still[4u + count++] = i % tx | (i / tx) << 16u | (rests ? 0x80000000u : 0u);
+                }
+                still[0] = 64u; still[1] = (count + 63u) / 64u; still[2] = 1u; still[3] = count;
+                every = stillList.Get();
+                ctx.ResetList();
+                ID3D12DescriptorHeap* heaps[] = { views.heap.Get() };
+                list->SetDescriptorHeaps(1, heaps);
+                bind();
+            }
             to(k.lists.Get(), kWrite, D3D12_RESOURCE_STATE_COPY_DEST);
-            list->CopyBufferRegion(k.lists.Get(), 48, bAll.Get(), 0, 16);
-            list->CopyBufferRegion(k.lists.Get(), 64u + UINT64(tiles) * 12u, bAll.Get(), 16, UINT64(tiles) * 4u);
+            list->CopyBufferRegion(k.lists.Get(), 48, every, 0, 16);
+            list->CopyBufferRegion(k.lists.Get(), 64u + UINT64(tiles) * 12u, every, 16, UINT64(tiles) * 4u);
             readLists(D3D12_RESOURCE_STATE_COPY_DEST);
         }
         else
             readLists(kWrite);
         list->SetPipelineState(t4.layer.Get());
         list->ExecuteIndirect(ctx.dispatchSig.Get(), 1, k.lists.Get(), 48, nullptr, 0);
-        uav({ k.layer[now].Get(), k.ways[now].Get() });
+        uav({ k.layer[now].Get(), k.ways[now].Get(), k.scenes.Get() });
         writeLists();
         pass(t4.tilesStats, 3);
     };
@@ -2099,7 +2139,7 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
     check(map1.Get());
     for (auto& k : kept)
     {
-        for (auto* r : { k.lists.Get(), k.stamps.Get(), k.stats.Get() }) check(r);
+        for (auto* r : { k.lists.Get(), k.stamps.Get(), k.stats.Get(), k.scenes.Get() }) check(r);
         for (int i = 0; i < 2; ++i) for (auto* r : { k.mask[i].Get(), k.wide[i].Get(), k.ways[i].Get(), k.layer[i].Get() }) check(r);
     }
     debug += DrainDebugErrors(ctx.infoQueue.Get());
@@ -2107,15 +2147,52 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
     const double gain = hudOff > 0.0 ? 100.0 * (1.0 - hudOn / hudOff) : 0.0;
     const bool same = hc.sharp ? routes.different * 1000u <= uint64_t(W) * H && routes.maxDiff <= 40u : routes.different <= 20u && routes.maxDiff <= 1u;
     const bool ok = !debug && !badTiles && !lists2 && !ways && !past && !stillWrong && firstAll && givenUp && same && most[0] > 0.0 &&
-        (!hudCount || (gain >= 40.0 && worse * 10u <= better && most[1] > 0.0));
+        (!hudCount || (gain >= 40.0 && worse * 10u <= better && most[1] > 0.0)) &&
+        (!kept0 || held > 0u); // with pairs in which nothing moves
     std::printf("cleaner ui %-9s: pairs=%u tiles=%u mask=%.1f%% layer=%.1f%% trial=%.1f%% | bad tiles=%llu headers=%llu ways=%llu past=%llu still=%llu first=%d given up=%d debug=%llu"
-        " | against every tile: %llu px, max %u | interface: off=%.1f on=%.1f (%.0f%% less), blocks better=%llu worse=%llu | %s\n",
+        " | against every tile: %llu px, max %u | interface: off=%.1f on=%.1f (%.0f%% less), blocks better=%llu worse=%llu | left as they are=%llu | %s\n",
         hc.name, pairs, tiles, most[0], most[1], most[2], static_cast<unsigned long long>(badTiles), static_cast<unsigned long long>(lists2),
         static_cast<unsigned long long>(ways), static_cast<unsigned long long>(past), static_cast<unsigned long long>(stillWrong), firstAll, givenUp,
         static_cast<unsigned long long>(debug), static_cast<unsigned long long>(routes.different), routes.maxDiff,
         hudCount ? hudOff / double(hudCount) : 0.0, hudCount ? hudOn / double(hudCount) : 0.0, gain,
-        static_cast<unsigned long long>(better), static_cast<unsigned long long>(worse), ok ? "OK" : "FAIL");
+        static_cast<unsigned long long>(better), static_cast<unsigned long long>(worse), static_cast<unsigned long long>(held), ok ? "OK" : "FAIL");
     std::fflush(stdout);
+    return ok;
+}
+
+// KernelCreate.h: a kernel that the device refuses, one that it takes the second time, and the module in the log. The debug layer has something
+// to say about the refused one, which isn't an error here
+bool RunKernelCreateTest(DeviceCtx& ctx, ID3D12RootSignature* rs, const std::vector<uint8_t>& dxil)
+{
+    auto* const device = ctx.device.Get();
+    void** const vtable = *reinterpret_cast<void***>(device);
+    const xefg_kernel_create::Methods methods{ vtable[xefg_kernel_create::PipelineSlot], vtable[xefg_kernel_create::RootSignatureSlot] };
+    std::vector<std::string> lines;
+    const auto log = [&](const std::string& l) { lines.push_back(l); };
+    int calls = 0;
+    auto make = [&](size_t bytes) {
+        D3D12_COMPUTE_PIPELINE_STATE_DESC d{};
+        d.pRootSignature = rs;
+        d.CS = { dxil.data(), bytes };
+        ComPtr<ID3D12PipelineState> pso;
+        ++calls;
+        return device->CreateComputePipelineState(&d, IID_PPV_ARGS(&pso));
+    };
+    const auto has = [&](size_t i, const char* text) { return i < lines.size() && lines[i].find(text) != std::string::npos; };
+    const HRESULT refused = xefg_kernel_create::Twice(device, methods, "cut", true, [&] { return make(dxil.size() / 2u); }, log);
+    const bool cut = FAILED(refused) && calls == 2 && lines.size() == 2u && has(0, "\"trying_again\"") && has(1, "\"failed\"") && has(1, "\"call_of\":\"") &&
+        !has(1, "\"call_of\":\"none\"") && !has(1, "\"call_of\":\"unknown\"");
+    const std::string told = lines.empty() ? std::string{} : lines.back();
+    lines.clear();
+    calls = 0;
+    const HRESULT second = xefg_kernel_create::Twice(device, methods, "second", true, [&] { return calls++ ? make(dxil.size()) : E_FAIL; }, log);
+    const bool later = SUCCEEDED(second) && lines.size() == 2u && has(1, "\"created_the_second_time\"");
+    lines.clear();
+    calls = 0;
+    const bool once = SUCCEEDED(xefg_kernel_create::Twice(device, methods, "once", true, [&] { return make(dxil.size()); }, log)) && calls == 1 && lines.empty();
+    DrainDebugErrors(ctx.infoQueue.Get());
+    const bool ok = cut && later && once;
+    std::printf("kernel create: refused twice=%d, the second time=%d, at once=%d | {%s} | %s\n", cut, later, once, told.c_str(), ok ? "OK" : "FAIL");
     return ok;
 }
 
@@ -2726,6 +2803,7 @@ int main(int argc, char** argv)
     {
         const Tier4Psos t4Psos = LoadTier4Psos(ctx, tier4Dir);
         if (!RunCleanerUiTests(ctx, psos, LoadColSharpPsos(ctx, colSharpDir), t4Psos)) ++failures;
+        if (!RunKernelCreateTest(ctx, t4Psos.warpRs.Get(), ReadFileBytes(tier4Dir / "D12HudMask.dxil"))) ++failures;
     }
     std::printf("D3D12ComposeCompare: %zu scenes, %d failed, reference=%s, %s\n", std::size(kScenes), failures,
         ref.stock ? "XeFG's own shaders" : "DeltaWarp + stored-warp composition", ctx.adapterName.c_str());

@@ -1,8 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Port of Valarck82/Delta-FG Build 71 (kernels/DeltaHudLayer.comp, GPL-3.0) to HLSL cs_6_4.
+// Port of Valarck82/Delta-FG after Build 78 (kernels/DeltaHudLayer.comp, 9e4e343, GPL-3.0) to HLSL cs_6_4.
 // Dispatched indirectly from TrialTiles (list 3) via root SRV t32.
 // Bounds-checked buffer writes (root UAVs do not clip out-of-bounds writes at non-multiple-of-16 resolutions like 1080p).
 // D3D12 cs_6_4 -> D12HudLayer.dxil (layout: hud_warp).
+//
+// The interface apart from the scene, for the newer real frame of a pair. A pixel is a times the scene behind it, plus rgb. The mask only
+// tells where the interface is. That's enough for an opaque one, but a thin or translucent one keeps the scene of a real frame in it, and
+// leaves its copy where the generated frame reads through it. The scene behind is known: the motion vectors tell where the other frame
+// shows it clean.
+//
+// So each pair of frames gives a pixel one more scene and what is seen with it, and a and rgb are the line through all of them: a least
+// squares that goes on pair after pair, with the mean of the scenes and how much they vary. From the first one alone, as much of the scene
+// as there can be: with less, the generated frame would keep more of a real frame's than there is. A pixel that isn't told by what was
+// known of it is lost, by another interface or by vectors that are wrong, and isn't used until it's told again.
+//
+// A tile of 16 x 16 pixels, a group of the compositions, with enough pixels told, or a few of a small mark, is made by
+// DeltaCompositionQuads.hlsl with LAYER.
 
 cbuffer HudWarpParams : register(b6)
 {
@@ -33,28 +46,44 @@ SamplerState bilinear : register(s0);
 RWByteAddressBuffer maskCurr  : register(u14);
 RWByteAddressBuffer wideCurr  : register(u19);
 RWByteAddressBuffer waysPrev  : register(u20);
-RWByteAddressBuffer waysCurr  : register(u21);
+RWByteAddressBuffer waysCurr  : register(u21); // x: whether the tile is used, y: above 0 if the layer has something in it
 RWByteAddressBuffer layerPrev : register(u22);
 RWByteAddressBuffer layerCurr : register(u23);
+// Of the scenes that there have been behind each pixel, the mean, and the logarithm of their variance in the last byte. Only this one's
+RWByteAddressBuffer scenes    : register(u24);
 ByteAddressBuffer   listsRead : register(t32);
 
 #define TIME_RATIO (flowStep.w / (1.0f - flowStep.w))
 #include "DeltaHudLists.hlsli"
 
-static const float HudTrying = 0.4f;
-static const float HudBetter = 0.45f;
-static const float HudWorse  = 0.9f;
-static const float HudBlind  = 0.2f;
-static const float HudTells  = 0.1f;
-static const uint  HudBlock  = 4u;
-static const uint  HudBlocks = 16u / HudBlock;
-static const float HudSeed   = 0.99f;
-static const float HudSame   = 0.1f;
+// Pixels told apart for a tile to be used, and for it to go on being: with a single number it comes and goes from pair to pair
+static const uint LayerEnough = 128u;
+static const uint LayerStays  = 64u;
+// The same for the ones that hide the scene, for a tile that isn't by a large interface: an aiming mark has only those
+static const uint LayerFew     = 12u;
+static const uint LayerFewStay = 6u;
+static const uint LayerLarge   = 3u; // tiles with LayerEnough around it
+// Of the layer's a. Under 0, but for LayerOpaque, it's what is known of a pixel that isn't to be used
+static const float LayerUnknown = 0.98828125f;     // may have interface. 1 is known not to, DeltaHud.hlsli
+static const float LayerOpaque  = -1.0f / 256.0f;  // taken for it without knowing: the compositions go by the mask
+static const float LayerFree    = 0.97f;           // over it, just the scene
+static const float LayerGlow    = 0.95f;           // the most of the scene in a pixel that isn't
+// How many times the pixel has told the frames goes in the last bits of its a: it's less than what is seen
+static const uint LayerMost = 7u; // at most
+static const uint LayerUsed = 3u; // from which on it's used
+static const uint LayerLess = 3u; // what it loses when it's lost
+static const float LayerSlowest = 0.125f; // the least that a new scene counts, for an interface that changes
+static const float2 LayerLight = float2(0.5f, 2.5f) * HudLight; // as it's read between texels
+static const float LayerNoise   = 2.5e-4f; // variance of the scenes that doesn't tell anything
 
-groupshared uint gSome, gCores, gApart, gBlind;
-groupshared uint gTried, gByLayer, gByMask;
-groupshared uint gRight[16];
-groupshared uint gWrong[16];
+groupshared uint gSome;       // whether any pixel is near any interface
+groupshared uint gGood;       // pixels told apart, and those that hide the scene also in the high half
+groupshared uint gPieces[16]; // of each 4 x 4: 1 for each pixel that is told apart, and 32 for each that is lost
+
+float layerPacked(float a, uint times)
+{
+    return (floor(a * 256.0f + 0.5f) * 8.0f + float(times)) / 2048.0f;
+}
 
 float layerMost(float3 v) { return max(max(v.x, v.y), v.z); }
 float layerLeast(float3 v) { return min(min(v.x, v.y), v.z); }
@@ -64,149 +93,154 @@ bool layerInside(float2 p)
     return all(p > float2(0.5f, 0.5f)) && all(p * size.zw < float2(1.0f, 1.0f) - 0.5f * size.zw);
 }
 
-float4 layerScene(Texture2D<float4> image, float2 texel, float2 p, int2 layerDims, int2 maskDims)
+// The scene of a frame there, without the interface, and how well it can be told
+float4 layerScene(Texture2D<float4> image, float2 texel, float2 p)
 {
     if (!layerInside(p))
         return float4(0.0f, 0.0f, 0.0f, 0.0f);
-    const float4 over = sampleLayerHalf4Bilinear(layerPrev, p * size.zw, layerDims);
-    if (over.w > 0.97f && sampleUnorm2Bilinear(maskCurr, p * size.zw, maskDims).x > 0.3f)
+    const float4 over = sampleLayerHalf4Bilinear(layerPrev, p * size.zw, int2(limit.xy));
+    // Not where there is interface that isn't known yet
+    if (over.w > LayerFree && sampleUnorm2Bilinear(maskCurr, p * size.zw, int2(limit.xy / 2u)).x > 0.3f)
         return float4(0.0f, 0.0f, 0.0f, 0.0f);
     return float4(saturate((image.SampleLevel(bilinear, p * texel, 0.0f).xyz - over.xyz) / max(over.w, 0.5f)),
                   smoothstep(0.8f, 0.97f, over.w));
 }
 
-float layerBound(float3 seen, float3 behind, float slack)
+// From a pixel of the newer frame to where the older one has the same, in pixels
+float2 layerMoveAt(float2 p)
 {
+    const int2 cell = clamp(int2(p * size.zw * cells.xy), int2(0, 0), motionOrigin.zw - 1);
+    return motion.Load(int3(motionOrigin.xy + cell, 0)).xy * motionScale.xy * cells.zw * (1.0f + TIME_RATIO);
+}
+
+// The scene behind a pixel in one of the two frames, by where the other one shows it, and in w how well it can be told. shown: that frame's
+// pixel, a or b
+float4 layerBehind(float2 p, float3 a, float3 b, out float3 shown)
+{
+    shown = b;
+    const float2 move = layerMoveAt(p);
+    const float far = dot(move, move);
+    if (far <= 4.0f)
+        return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    const float4 newer = layerScene(frameA, inverse.xy, p + move);
+    if (newer.w >= 0.5f)
+        return newer;
+    // Where the newer frame has what is behind it in the older one: the vectors of that place, not of this one, have to lead here
+    float2 to = p - move;
+    for (int i = 0; i < 3; ++i)
+        to = p - layerMoveAt(to);
+    const float2 off = to + layerMoveAt(to) - p;
+    if (dot(off, off) >= 4.0f * max(far * 1.0e-4f, 1.0f))
+        return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    shown = a;
+    return layerScene(frameB, inverse.zw, to);
+}
+
+// The most of the scene that there can be in a pixel
+float layerBound(float3 seen, float3 behind)
+{
+    const float slack = 0.01f;
     return saturate(layerLeast(min((seen + slack) / (behind + 0.001f), (1.0f - seen + slack) / (1.001f - behind))));
 }
 
+// As the mask alone takes it
 float4 layerAsMasked(float3 seen, float masked)
 {
     const float isHud = smoothstep(0.05f, 0.4f, masked);
-    return float4(seen * isHud, min(1.0f - isHud, HudSeed));
+    return float4(seen * isHud, isHud > 0.98f ? LayerOpaque : layerPacked(min(1.0f - isHud, LayerUnknown), 0u));
 }
 
-uint layerBlockOf(uint2 ltid)
+// The layer of a pixel. near: whether there's any interface around
+float4 layerTold(int2 id, float2 p, out bool near)
 {
-    return (ltid.y / HudBlock) * HudBlocks + (ltid.x / HudBlock);
-}
-
-float4 layerTold(int2 id, float2 p, uint2 ltid, float lastWay, int2 layerDims, int2 maskDims, int2 wideDims,
-                 out float3 newer, out float masked, out float around)
-{
-    newer = float3(0.0f, 0.0f, 0.0f);
-    masked = 0.0f;
-    const float2 region = sampleUnorm2Bilinear(wideCurr, p * size.zw, wideDims);
+    const float2 region = sampleUnorm2Bilinear(wideCurr, p * size.zw, int2((limit.xy + 3u) / 4u));
     const float sure = region.x;
-    around = region.y;
-    if (max(region.x, region.y) < 0.02f)
+    const float2 found = sampleUnorm2Bilinear(maskCurr, p * size.zw, int2(limit.xy / 2u));
+    const float masked = found.x;
+    near = max(region.x, region.y) >= 0.02f;
+    if (!near)
         return float4(0.0f, 0.0f, 0.0f, 1.0f);
+    if (flowLast.w <= 255u)
+        return float4(0.0f, 0.0f, 0.0f, LayerUnknown);
 
-    const int2 clampedId = clamp(id, int2(0, 0), max(layerDims - 1, int2(0, 0)));
-    const float3 a = frameA.Load(int3(clampedId, 0)).xyz;
-    const float3 b = frameB.Load(int3(clampedId, 0)).xyz;
-    newer = b;
-    masked = sampleUnorm2Bilinear(maskCurr, p * size.zw, maskDims).x;
+    // What was known
+    const float3 a = frameA.Load(int3(id, 0)).xyz;
+    const float3 b = frameB.Load(int3(id, 0)).xyz;
+    const float4 was = loadLayerHalf4(layerPrev, id, int2(limit.xy));
+    // A light that goes with the camera, around a mark: just the scene, if it isn't a pixel that is already told
+    if (masked < 0.05f && found.y > LayerLight.x && found.y < LayerLight.y && !(was.w > 0.0f && was.w < LayerFree))
+        return float4(0.0f, 0.0f, 0.0f, 1.0f);
+    const uint bits = uint(abs(was.w) * 2048.0f + 0.5f);
+    uint times = bits & LayerMost;
+    float k = float(bits >> 3u) / 256.0f;
+    float3 adds = was.xyz;
+    bool lost = false;
 
-    uint dummy = 0u;
-    if (masked > 0.5f)
+    float3 shown;
+    const float4 behind = layerBehind(p, a, b, shown);
+    if (behind.w >= 0.5f)
     {
-        InterlockedAdd(gCores, 1u, dummy);
-        if (layerMost(abs(a - b)) > 0.1f)
-            InterlockedAdd(gApart, 1u, dummy);
-    }
-    if (lastWay < HudTrying - 0.1f)
-        return layerAsMasked(b, masked);
-
-    float4 was = loadLayerHalf4(layerPrev, clampedId, layerDims);
-    was.w = (was.w < -1.0f) ? (-1.0f - was.w) : abs(was.w);
-    const float4 raw = was;
-
-    const int2 cell = clamp(int2(p * size.zw * cells.xy), int2(0, 0), motionOrigin.zw - 1);
-    const float2 move = motion.Load(int3(motionOrigin.xy + cell, 0)).xy * motionScale.xy * cells.zw * (1.0f + TIME_RATIO);
-
-    if (any(a < was.xyz - 0.03f) || any(a > was.xyz + was.w + 0.03f))
-        was = float4(0.0f, 0.0f, 0.0f, HudSeed);
-
-    float4 behindA = float4(0.0f, 0.0f, 0.0f, 0.0f);
-    float4 behindB = float4(0.0f, 0.0f, 0.0f, 0.0f);
-    if (dot(move, move) > 4.0f)
-    {
-        behindB = layerScene(frameA, inverse.xy, p + move, layerDims, maskDims);
-        behindA = layerScene(frameB, inverse.zw, p - move, layerDims, maskDims);
-    }
-
-    if (masked > 0.5f && behindB.w <= 0.5f && dot(move, move) > 4.0f)
-        InterlockedAdd(gBlind, 1u, dummy);
-
-    if (behindB.w > 0.5f && (masked > 0.5f || raw.w < 0.97f))
-    {
-        const float byIt = layerMost(abs(b - raw.w * behindB.xyz - raw.xyz));
-        const float byStill = layerMost(abs(b - (masked > 0.5f ? a : behindB.xyz)));
-        InterlockedAdd(gTried, 1u, dummy);
-        InterlockedAdd(gByLayer, uint(255.0f * byIt), dummy);
-        InterlockedAdd(gByMask, uint(255.0f * byStill), dummy);
-        if (raw.w < 0.97f)
+        const uint place = uint(id.y * int(limit.x) + id.x) * 4u;
+        const float3 error = shown - k * behind.xyz - adds;
+        if (times > 0u && layerMost(abs(error)) > 0.03f + 0.05f * k)
         {
-            const uint block = layerBlockOf(ltid);
-            if (byIt < HudTells)
-                InterlockedAdd(gRight[block], 1u, dummy);
-            else
-                InterlockedAdd(gWrong[block], 1u, dummy);
+            lost = true;
+            times = (k < 0.05f) ? 0u : (times - min(times, LayerLess));
+        }
+        float3 mean;
+        float varied;
+        if (times == 0u)
+        {
+            // There's little to be wrong about in one that is nearly all scene
+            k = layerBound(shown, behind.xyz);
+            adds = shown - k * behind.xyz;
+            mean = behind.xyz;
+            varied = 0.0f;
+            times = (k > 0.9f) ? 5u : 1u;
+        }
+        else
+        {
+            const uint had = scenes.Load(place);
+            mean = unpackUnorm4x8(had).xyz;
+            varied = ((had >> 24u) > 0u) ? exp2(float(had >> 24u) / 12.0f - 20.0f) : 0.0f;
+            if (!lost)
+            {
+                const float gain = max(1.0f / float(times + 1u), LayerSlowest);
+                const float3 change = behind.xyz - mean;
+                varied = (1.0f - gain) * (varied + gain * dot(change, change));
+                const float3 middle = k * mean + adds + gain * (shown - k * mean - adds);
+                k = saturate(k + gain * (1.0f - gain) * dot(change, error) / (varied + LayerNoise));
+                mean += gain * change;
+                adds = middle - k * mean;
+                times = min(times + 1u, LayerMost);
+            }
+        }
+        const float3 glow = adds + (k - LayerGlow) * mean;
+        adds = clamp(adds, float3(0.0f, 0.0f, 0.0f), float3(1.0f - k, 1.0f - k, 1.0f - k));
+        scenes.Store(place, (packUnorm4x8(float4(mean, 0.0f)) & 0xFFFFFFu) |
+            (uint(clamp((log2(varied + 1.0e-7f) + 20.0f) * 12.0f, 0.0f, 255.0f) + 0.5f) << 24u));
+        // None, if what is seen is the scene. But not a glow, which adds more than it hides
+        if (layerMost(abs((1.0f - k) * mean - adds)) < 0.005f && (1.0f - k) * (1.0f - k) * varied < 1.0e-4f)
+        {
+            k = 1.0f;
+            adds = float3(0.0f, 0.0f, 0.0f);
+        }
+        else if (k >= LayerGlow)
+        {
+            k = LayerGlow;
+            const float most = 1.0f - LayerGlow;
+            adds = clamp(glow, float3(0.0f, 0.0f, 0.0f), float3(most, most, most));
         }
     }
-
-    const bool known = (was.w < 0.97f && was.w > 0.02f);
-    float k = lerp(known ? was.w : 1.0f, 1.0f, (sure < 0.7f) ? 0.1f : 0.02f);
-    const float both = (min(behindA.w, behindB.w) > 0.5f) ? 1.0f : 0.0f;
-    if (both > 0.0f)
-    {
-        const float3 changes = a - b;
-        const float3 moves = behindA.xyz - behindB.xyz;
-        const float sq = dot(moves, moves);
-        const float nowK = saturate((dot(changes, moves) + 0.003f * k) / (sq + 0.003f));
-        const float off = layerMost(abs(changes - nowK * moves));
-        k = lerp(k, nowK, (known ? 0.6f : 1.0f) * both * sq / (sq + 0.02f) * (1.0f - smoothstep(0.06f, 0.2f, off)));
-    }
-
-    float4 next;
-    const float4 opaque = (layerMost(abs(a - b)) < HudSame) ? float4(b, 0.0f) : float4(0.0f, 0.0f, 0.0f, HudSeed);
-    if (behindB.w > 0.5f)
-    {
-        const float slack = 0.025f + 0.15f * both * layerMost(abs(behindA.xyz - behindB.xyz));
-        float lim = layerBound(b, behindB.xyz, slack);
-        lim = max(lim, (both > 0.0f)
-            ? layerBound(a, behindA.xyz, slack)
-            : ((sure > 0.7f && layerMost(abs(a - b)) < HudSame) ? 0.0f : 1.0f));
-        k = min(k, lim);
-        next = float4(clamp(b - k * behindB.xyz, float3(0.0f, 0.0f, 0.0f), float3(1.0f - k, 1.0f - k, 1.0f - k)), k);
-        const bool misses = (both > 0.0f) && (layerMost(abs(a - b - k * (behindA.xyz - behindB.xyz))) > 0.15f);
-        if (k > 0.97f || misses)
-            next = float4(0.0f, 0.0f, 0.0f, (both > 0.0f && !misses) ? 1.0f : HudSeed);
-    }
-    else if (sure > 0.72f && was.w > 0.97f && (dot(move, move) > 4.0f && !layerInside(p + move)))
-    {
-        next = opaque;
-    }
-    else if (sure > 0.85f && (dot(move, move) <= 4.0f || sampleUnorm2Bilinear(wideCurr, (p + move) * size.zw, wideDims).x > 0.85f))
-    {
-        next = opaque;
-    }
-    else if ((was.w < 0.97f || (was.w > 0.9985f && masked < 0.05f)) &&
-             all(b > was.xyz - 0.02f) && all(b < was.xyz + was.w + 0.02f))
-    {
-        next = was;
-    }
-    else
-    {
-        next = (sure > 0.7f) ? opaque : float4(0.0f, 0.0f, 0.0f, HudSeed);
-    }
-
-    if (sure < 0.4f && next.w < 0.97f && !(known && layerMost(abs(a - b)) < 0.1f))
-        next = float4(0.0f, 0.0f, 0.0f, HudSeed);
-    if (next.w > 0.97f && (next.w < 0.9985f || (sure > 0.85f && masked > 0.5f)))
-        next = layerAsMasked(b, masked);
-    return next;
+    // Interface that isn't told apart: as the mask alone takes it
+    if (times == 0u)
+        return (sure > 0.7f || masked > 0.05f) ? layerAsMasked(b, masked) : float4(0.0f, 0.0f, 0.0f, LayerUnknown);
+    // From 1 up, a half doesn't have the last one of those bits
+    if (k > LayerFree)
+        return float4(0.0f, 0.0f, 0.0f, layerPacked(1.0f, min(times + 1u, 6u) & 6u));
+    if (sure < 0.4f)
+        return float4(0.0f, 0.0f, 0.0f, LayerUnknown);
+    return float4(adds, (times >= LayerUsed && !lost) ? layerPacked(k, times) : -layerPacked(k, times));
 }
 
 [RootSignature(DELTA_OPTICAL_HUD_WARP_ROOT_SIG)]
@@ -214,94 +248,81 @@ float4 layerTold(int2 id, float2 p, uint2 ltid, float lastWay, int2 layerDims, i
 void main(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID, uint gidx : SV_GroupIndex)
 {
     uint2 tile;
-    if (!takeTile(listsRead, limit.xy, TrialTiles, gid.xy, tile))
+    bool hold;
+    if (!takeTile(listsRead, limit.xy, TrialTiles, gid.xy, tile, hold))
         return;
+
+    const int2 id = int2(tile * 16u + ltid.xy);
+    const bool inBounds = (id.x < int(limit.x) && id.y < int(limit.y));
+    const uint place = uint(id.y * int(limit.x) + id.x) * 8u;
+    const uint2 tileDims = tilesOf(limit.xy);
+    const uint tilePlace = (tile.y * tileDims.x + tile.x) * 4u;
+    const bool inTiles = tile.x < tileDims.x && tile.y < tileDims.y;
+    if (hold)
+    {
+        // As it was, in the other buffer too
+        if (inBounds)
+            layerCurr.Store2(place, layerPrev.Load2(place));
+        if (gidx == 0u && inTiles)
+            waysCurr.Store(tilePlace, packUnorm2x8(float2(unpackUnorm2x8(waysPrev.Load(tilePlace)).x, 0.9f)));
+        return;
+    }
 
     if (gidx == 0u)
     {
-        gSome = 0u; gCores = 0u; gApart = 0u; gTried = 0u; gByLayer = 0u; gByMask = 0u; gBlind = 0u;
+        gSome = 0u;
+        gGood = 0u;
     }
-    if (gidx < (HudBlocks * HudBlocks))
-    {
-        gRight[gidx] = 0u;
-        gWrong[gidx] = 0u;
-    }
+    if (gidx < 16u)
+        gPieces[gidx] = 0u;
     GroupMemoryBarrierWithGroupSync();
 
-    const int2 layerDims = int2(limit.xy);
-    const int2 maskDims = int2(limit.xy / 2u);
-    const int2 wideDims = int2((limit.xy + 3u) / 4u);
-    const uint2 tileDims = tilesOf(limit.xy);
-    const int2 iTileDims = int2(tileDims);
-
-    const int2 id = int2(tile * 16u + ltid.xy);
-    const bool inBounds = (id.x < layerDims.x && id.y < layerDims.y);
-    const float2 p = float2(id) + 0.5f;
-    const float2 last = (flowLast.w > 255u) ? loadUnorm2(waysPrev, int2(tile), iTileDims) : float2(0.0f, 1.0f);
-    const float lastWay = last.x;
-
-    float3 newer = float3(0.0f, 0.0f, 0.0f);
-    float masked = 0.0f;
-    float around = 0.0f;
+    const uint piece = (ltid.y / 4u) * 4u + ltid.x / 4u;
     float4 next = float4(0.0f, 0.0f, 0.0f, 1.0f);
+    bool apart = false;
+    uint before = 0u;
     if (inBounds)
     {
-        next = layerTold(id, p, ltid.xy, lastWay, layerDims, maskDims, wideDims, newer, masked, around);
-        if (masked > 0.05f || around > 0.02f)
+        bool near;
+        next = layerTold(id, float2(id) + 0.5f, near);
+        if (near)
+            InterlockedOr(gSome, 1u, before);
+        apart = next.w >= 0.0f && next.w < LayerFree;
+        if (apart)
         {
-            uint prevSome = 0u;
-            InterlockedOr(gSome, 1u, prevSome);
+            InterlockedAdd(gGood, (next.w < 0.5f) ? 65537u : 1u, before);
+            InterlockedAdd(gPieces[piece], 1u, before);
         }
+        else if (next.w < 0.0f && next.w != LayerOpaque)
+            InterlockedAdd(gPieces[piece], 32u, before);
     }
     GroupMemoryBarrierWithGroupSync();
 
-    float now = lastWay;
-    const float layerError = float(gByLayer);
-    const float maskError = float(gByMask);
-    const bool enough = (gTried >= 8u) && (maskError > float(gTried) * 255.0f * 0.02f);
-    if (now < HudTrying - 0.1f)
+    // Without a pair before, all of both buffers has to be written: they have what was in them the last time
+    const bool known = flowLast.w > 255u;
+    const float last = known ? loadUnorm2(waysPrev, int2(tile), int2(tileDims)).y : 1.0f;
+    if (gidx == 0u && inTiles)
     {
-        if (now > 0.0f)
-            now = (now > 0.2f) ? 0.0f : (now + 0.01f);
-        else if (gCores >= 8u && float(gApart) > 0.06f * float(gCores))
-            now = HudTrying;
+        // What the tiles were in the last pair: 1 with LayerEnough, and less with a few, for these not to count as a large interface
+        const float was = known ? loadUnorm2(waysPrev, int2(tile), int2(tileDims)).x : 0.0f;
+        uint large = 0u;
+        if (known)
+        {
+            [unroll] for (int i = 0; i < 9; ++i)
+            {
+                if (i != 4 && loadUnorm2(waysPrev, int2(tile) + int2(i % 3, i / 3) - 1, int2(tileDims)).x > 0.9f)
+                    ++large;
+            }
+        }
+        const bool enough = (gGood & 0xFFFFu) >= ((was > 0.9f) ? LayerStays : LayerEnough);
+        const bool few = large < LayerLarge && (gGood >> 16u) >= ((was > 0.5f) ? LayerFewStay : LayerFew);
+        waysCurr.Store(tilePlace, packUnorm2x8(float2(enough ? 1.0f : (few ? 0.75f : 0.0f), (gSome != 0u) ? 1.0f : max(last - 0.4f, 0.0f))));
     }
-    else if (enough && layerError < HudBetter * maskError && float(gBlind) < HudBlind * float(gTried))
-    {
-        now = 1.0f;
-    }
-    else if (enough && (layerError > HudWorse * maskError || float(gBlind) > 2.0f * HudBlind * float(gTried)))
-    {
-        now -= (now > 0.5f) ? 0.2f : 0.02f;
-    }
-    else if (!enough)
-    {
-        now -= (now > 0.5f) ? 0.01f : 0.02f;
-    }
-    if (lastWay >= HudTrying - 0.1f && now < HudTrying - 0.1f)
-        now = 0.01f;
-
-    if (gidx == 0u && tile.x < tileDims.x && tile.y < tileDims.y)
-    {
-        waysCurr.Store((tile.y * tileDims.x + tile.x) * 4u,
-            packUnorm2x8(float2(now, (gSome != 0u) ? 1.0f : max(last.y - 0.4f, 0.0f))));
-    }
-
-    if (gSome == 0u && last.y < 0.1f)
+    // Nothing to write, nor left from the last pairs in either of the two buffers
+    if ((gSome == 0u && last < 0.1f) || !inBounds)
         return;
-
-    if (!inBounds)
-        return;
-
-    if (next.w < 0.97f && next.w > 0.02f)
-    {
-        const uint block = layerBlockOf(ltid.xy);
-        const uint yes = gRight[block];
-        const uint no = gWrong[block];
-        if (now < 0.5f || ((yes + no > 0u) ? (no * 4u > yes) : true))
-            next.w = (masked > 0.2f) ? -next.w : (-1.0f - next.w);
-    }
-
-    const float4 outVal = (now > HudTrying - 0.1f && lastWay > HudTrying - 0.1f) ? next : layerAsMasked(newer, masked);
-    layerCurr.Store2(uint(id.y * layerDims.x + id.x) * 8u, packHalf4x16(outVal));
+    // Not a loose dot among others that are lost
+    if (apart && (gPieces[piece] >> 5u) > (gPieces[piece] & 31u))
+        next.w = -next.w;
+    layerCurr.Store2(place, packHalf4x16(next));
 }
