@@ -504,12 +504,12 @@ int main(int argc, char**)
 			CHECK(v.size() == columns && lines[i].back() == '\n');
 			if (v.size() != columns)
 				break;
-			const auto near = [&](size_t c, bool known, double want) { return known ? v[c] != "NA" && std::fabs(std::stod(v[c]) - want) < 0.0025 : v[c] == "NA"; };
+			const auto matches = [&](size_t c, bool known, double want) { return known ? v[c] != "NA" && std::fabs(std::stod(v[c]) - want) < 0.0025 : v[c] == "NA"; };
 			const Is& w = is[i];
 			const bool own = !w.generated;
-			wrong += !(v[0] == "game.exe" && v[1] == "7" && v[2] == "0xABC" && v[8] == (own ? "Application" : "Intel XeSS-FG") && near(9u, own, w.began) && near(10u, own, w.busy + w.wait) &&
-				near(11u, own, w.busy) && near(12u, own, w.wait) && v[13] == "NA" && v[16] == "NA" && near(17u, own, w.latency) && near(18u, true, w.shownFor) &&
-				near(19u, i != 0u, w.error) && near(20u, i != 0u, w.moment - is[0].moment) && near(21u, w.click != 0.0, w.click) && near(23u, own, w.drawn));
+			wrong += !(v[0] == "game.exe" && v[1] == "7" && v[2] == "0xABC" && v[8] == (own ? "Application" : "Intel XeSS-FG") && matches(9u, own, w.began) && matches(10u, own, w.busy + w.wait) &&
+				matches(11u, own, w.busy) && matches(12u, own, w.wait) && v[13] == "NA" && v[16] == "NA" && matches(17u, own, w.latency) && matches(18u, true, w.shownFor) &&
+				matches(19u, i != 0u, w.error) && matches(20u, i != 0u, w.moment - is[0].moment) && matches(21u, w.click != 0.0, w.click) && matches(23u, own, w.drawn));
 			clicks += v[21] != "NA";
 		}
 		CHECK(wrong == 0 && clicks >= 3);

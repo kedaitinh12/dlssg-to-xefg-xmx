@@ -1003,7 +1003,13 @@ void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 			if (one == want[i])
 				column[i] = columns;
 	int own = 0, generated = 0, bad = 0, timed = 0, displayed = 0;
-	double frame = 0.0, apart = 0.0, error = 0.0;
+	double apart = 0.0, error = 0.0;
+	struct Line
+	{
+		bool own;
+		double frame; // 0: not known
+	};
+	std::vector<Line> file;
 	while (std::getline(in, line))
 	{
 		std::vector<std::string> v;
@@ -1017,35 +1023,42 @@ void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 		}
 		const auto value = [&](size_t i) { return v[column[i]] == "NA" ? 0.0 : std::atof(v[column[i]].c_str()); };
 		(v[column[0]] == "Application" ? own : generated)++;
+		file.push_back({ v[column[0]] == "Application", value(1) });
 		apart += value(6);
 		if (v[column[1]] != "NA")
 		{
 			++timed;
-			frame += value(1);
 			bad += std::fabs(value(1) - value(2) - value(3)) > 0.001 || value(2) < 0.0 || value(3) < 0.0;
 		}
 		displayed += v[column[4]] != "NA";
 		error += std::fabs(value(5));
 	}
-	// Both from the first line to the last one there is in both
-	double games = 0.0, shown = 0.0, last = 0.0;
+	// Both from the first line to the last one there is in both. In the record, a picture's time is since the one before, which is two
+	// pictures' where the host had to leave one out. The file says NA for the one before then, so those aren't compared
+	double frame = 0.0, games = 0.0, shown = 0.0;
 	int pictures = 0;
-	const auto lines = (std::min)(all.size(), static_cast<size_t>(own + generated));
+	const auto lines = (std::min)(all.size(), file.size());
+	const Line* before = nullptr;
+	double beforeAt = 0.0;
 	for (size_t i = 0u; i < lines; ++i)
 	{
 		if (i != 0u)
 			shown += all[i].shown - all[i - 1u].shown;
-		if (all[i].frame != all[i].frames)
+		const bool picture = all[i].frame == all[i].frames;
+		bad += picture != file[i].own;
+		if (!picture)
 			continue;
-		if (last != 0.0)
+		if (before && before->frame > 0.0 && file[i].frame > 0.0)
 		{
-			games += all[i].game - last;
+			frame += file[i].frame;
+			games += all[i].game - beforeAt;
 			++pictures;
 		}
-		last = all[i].game;
+		before = &file[i];
+		beforeAt = all[i].game;
 	}
 	games /= (std::max)(pictures, 1);
-	frame /= (std::max)(timed, 1);
+	frame /= (std::max)(pictures, 1);
 	char detail[320];
 	std::snprintf(detail, sizeof(detail), "%d of the game's and %d generated, %d wrong. A picture takes %.2f ms by the file and %.2f by the record, all frames %.0f and %.0f ms", own, generated,
 		bad, frame, games, apart, shown);
@@ -1107,7 +1120,8 @@ int main(int argc, char** argv)
 	if (api == "d3d11" && sizeof(void*) == 8u)
 		gFailed += Another(L"d3d11twice", seconds) + Another(L"d3d11steady", seconds);
 	if (api == "d3d12" && sizeof(void*) == 8u)
-		gFailed += Another(L"d3d12ahead", seconds);
+		for (const wchar_t* const other : { L"d3d12ahead", L"sr_xess", L"sr_fsr3", L"sr_fsr4", L"sr_fsr4shaders" })
+			gFailed += Another(other, seconds);
 	const std::wstring folder = Folder(), record = folder + L"record.csv", log = folder + L"XeMFG-Standalone.log", hostLog = folder + L"host.log";
 	for (const auto& f : { record, log, hostLog }) // the host of the game before this one may still be at its last lines
 		for (int i = 0; i < 100 && !DeleteFileW(f.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND; ++i)
@@ -1145,6 +1159,16 @@ int main(int argc, char** argv)
 	if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))))
 		debug->EnableDebugLayer();
 #ifdef _M_X64
+	if (api.rfind("sr_", 0) == 0)
+	{
+		if (api == "sr_xess")
+			upscale_checks::Other("XeSS", L"xess", xemfg_standalone::Sr::Xess);
+		else
+			upscale_checks::Other(api == "sr_fsr3" ? "FSR 3" : api == "sr_fsr4" ? "FSR 4" : "FSR 4 with replaced shaders",
+				api == "sr_fsr3" ? L"fsr3" : api == "sr_fsr4" ? L"fsr4" : L"fsr4shaders", xemfg_standalone::Sr::Fsr);
+		std::printf("== %d failed\n", gFailed);
+		return gFailed;
+	}
 	if (api == "d3d12")
 		upscale_checks::Run(); // before the standalone's hooks are there
 #endif

@@ -3,22 +3,30 @@
 // Super resolution by itself (src/standalone/front/Upscaler.h), the way the scene feed calls it: a picture that is known at every point is drawn
 // at the render size with the jitter of each frame, and what comes out is compared with the same picture drawn at the output's size. Included
 // by standalone_test.cpp.
+//
+// XeSS and FSR go through the same if their dlls are there. They are Intel's and AMD's, so this repository has none, and each set is loaded in
+// a process of its own (standalone_test sr_xess ...): sr\xess beside the test: libxess.dll; sr\fsr3: amd_fidelityfx_dx12.dll; sr\fsr4 and
+// sr\fsr4shaders: amd_fidelityfx_loader_dx12.dll and amd_fidelityfx_upscaler_dx12.dll, the second one with replaced shaders
 
 #include "../../src/standalone/Dx12.h"
 #include "../../src/standalone/front/Upscaler.h"
 
 #include <cstdarg>
+#include <cstring>
 
 namespace xemfg_standalone
 {
+std::string gInstead; // why DittoSR does it although another one was asked for
 void FrontLog(const char* format, ...) noexcept // the standalone's own is in its dll
 {
 	va_list list;
 	va_start(list, format);
-	std::printf("log: ");
-	std::vprintf(format, list);
-	std::printf("\n");
+	char text[512];
+	std::vsnprintf(text, sizeof(text), format, list);
 	va_end(list);
+	std::printf("log: %s\n", text);
+	if (std::strstr(text, "instead"))
+		gInstead = text;
 }
 } // namespace xemfg_standalone
 
@@ -96,8 +104,14 @@ struct Result
 	std::string name;
 };
 
+struct Which
+{
+	xemfg_standalone::Sr sr = xemfg_standalone::Sr::Ditto;
+	std::wstring folder;
+};
+
 // frames of the scene, which moves by `speed` of the output's pixels a frame. sign: of the jitter that the upscaler is told
-Result Upscaled(Bench& bench, UINT rw, UINT rh, UINT ow, UINT oh, int frames, double speed, double sign)
+Result Upscaled(Bench& bench, UINT rw, UINT rh, UINT ow, UINT oh, int frames, double speed, double sign, const Which& which = {})
 {
 	Result result;
 	const double ratio = static_cast<double>(ow) / rw;
@@ -112,7 +126,7 @@ Result Upscaled(Bench& bench, UINT rw, UINT rh, UINT ow, UINT oh, int frames, do
 	if (!color || !depth || !motion || !output || !up || !back)
 		return result;
 	xemfg_standalone::Upscaler upscaler;
-	upscaler.Open(bench.device.Get(), Folder() + L"XeMFG-SR\\", xemfg_standalone::Sr::Ditto);
+	upscaler.Open(bench.device.Get(), which.folder, which.sr);
 
 	const auto halton = [](int i, int base) {
 		double f = 1.0, r = 0.0;
@@ -235,28 +249,8 @@ Result Upscaled(Bench& bench, UINT rw, UINT rh, UINT ow, UINT oh, int frames, do
 	return result;
 }
 
-void Run()
+void Messages(Bench& bench)
 {
-	Bench bench;
-	if (!bench.Open())
-	{
-		Check("super resolution: the bench opens", false);
-		return;
-	}
-	const auto say = [](const Result& r) {
-		char text[120];
-		std::snprintf(text, sizeof(text), "%.1f dB, the last frame stretched has %.1f%s", r.upscaled, r.plain, r.ran ? "" : ", it didn't run");
-		return std::string(text);
-	};
-	const Result still = Upscaled(bench, 192u, 108u, 384u, 216u, 48, 0.0, 1.0), wrong = Upscaled(bench, 192u, 108u, 384u, 216u, 48, 0.0, -1.0);
-	Check("DittoSR: twice the size, standing still", still.ran && still.upscaled > still.plain + 3.0, still.name + ", " + say(still));
-	Check("DittoSR: the jitter is taken the right way round", still.ran && wrong.ran && still.upscaled > wrong.upscaled + 2.0, say(wrong) + " the other way");
-	const Result moving = Upscaled(bench, 192u, 108u, 384u, 216u, 48, 1.7, 1.0), astray = Upscaled(bench, 192u, 108u, 384u, 216u, 48, -1.7, 1.0);
-	Check("DittoSR: twice the size, moving", moving.ran && moving.upscaled > moving.plain + 1.0 && astray.upscaled > astray.plain + 1.0, say(moving) + ". The other way " + say(astray));
-	const Result third = Upscaled(bench, 128u, 72u, 384u, 216u, 64, 0.0, 1.0);
-	Check("DittoSR: three times the size", third.ran && third.upscaled > third.plain + 3.0, say(third));
-	const Result native = Upscaled(bench, 384u, 216u, 384u, 216u, 32, 0.0, 1.0);
-	Check("DittoSR: the same size, as anti-aliasing", native.ran && native.upscaled > native.plain + 2.0, say(native));
 	if (!bench.messages)
 	{
 		NotRun("super resolution: Direct3D 12 has nothing to say", "the debug layer isn't there");
@@ -276,5 +270,67 @@ void Run()
 			first = m->pDescription;
 	}
 	Check("super resolution: Direct3D 12 has nothing to say", errors == 0, errors ? std::to_string(errors) + ", the first: " + first : "");
+}
+std::string Say(const Result& r)
+{
+	char text[120];
+	std::snprintf(text, sizeof(text), "%.1f dB, the last frame stretched has %.1f%s", r.upscaled, r.plain, r.ran ? "" : ", it didn't run");
+	return text;
+}
+
+void Run()
+{
+	Bench bench;
+	if (!bench.Open())
+	{
+		Check("super resolution: the bench opens", false);
+		return;
+	}
+	const Result still = Upscaled(bench, 192u, 108u, 384u, 216u, 48, 0.0, 1.0), wrong = Upscaled(bench, 192u, 108u, 384u, 216u, 48, 0.0, -1.0);
+	Check("DittoSR: twice the size, standing still", still.ran && still.upscaled > still.plain + 3.0, still.name + ", " + Say(still));
+	Check("DittoSR: the jitter is taken the right way round", still.ran && wrong.ran && still.upscaled > wrong.upscaled + 2.0, Say(wrong) + " the other way");
+	const Result moving = Upscaled(bench, 192u, 108u, 384u, 216u, 48, 1.7, 1.0), astray = Upscaled(bench, 192u, 108u, 384u, 216u, 48, -1.7, 1.0);
+	Check("DittoSR: twice the size, moving", moving.ran && moving.upscaled > moving.plain + 1.0 && astray.upscaled > astray.plain + 1.0, Say(moving) + ". The other way " + Say(astray));
+	const Result third = Upscaled(bench, 128u, 72u, 384u, 216u, 64, 0.0, 1.0);
+	Check("DittoSR: three times the size", third.ran && third.upscaled > third.plain + 3.0, Say(third));
+	const Result native = Upscaled(bench, 384u, 216u, 384u, 216u, 32, 0.0, 1.0);
+	Check("DittoSR: the same size, as anti-aliasing", native.ran && native.upscaled > native.plain + 2.0, Say(native));
+	Messages(bench);
+}
+
+// XeSS or FSR, by the dlls in that folder
+void Other(const std::string& name, const wchar_t* folder, xemfg_standalone::Sr sr)
+{
+	const Which which{ sr, Folder() + L"sr\\" + folder + L"\\" };
+	const bool xess = sr == xemfg_standalone::Sr::Xess;
+	if (GetFileAttributesW((which.folder + (xess ? L"libxess.dll" : L"amd_fidelityfx_dx12.dll")).c_str()) == INVALID_FILE_ATTRIBUTES &&
+		GetFileAttributesW((which.folder + (xess ? L"libxess.dll" : L"amd_fidelityfx_loader_dx12.dll")).c_str()) == INVALID_FILE_ATTRIBUTES)
+	{
+		NotRun(name.c_str(), "its dlls aren't here");
+		return;
+	}
+	Bench bench;
+	if (!bench.Open())
+	{
+		Check((name + ": the bench opens").c_str(), false);
+		return;
+	}
+	const Result still = Upscaled(bench, 192u, 108u, 384u, 216u, 40, 0.0, 1.0, which);
+	if (still.name.rfind(xess ? "XeSS" : "FSR", 0) != 0) // DittoSR did it instead
+	{
+		const std::string& why = xemfg_standalone::gInstead;
+		if (why.find("doesn't run on this graphics card") != std::string::npos)
+			NotRun(name.c_str(), why);
+		else
+			Check((name + ": it runs").c_str(), false, why);
+		return;
+	}
+	const Result wrong = Upscaled(bench, 192u, 108u, 384u, 216u, 40, 0.0, -1.0, which);
+	Check((name + ": twice the size, standing still").c_str(), still.ran && still.upscaled > still.plain + 1.0, still.name + ", " + Say(still));
+	Check((name + ": the jitter is taken the right way round").c_str(), still.ran && wrong.ran && still.upscaled > wrong.upscaled + 1.0, Say(wrong) + " the other way");
+	const Result moving = Upscaled(bench, 192u, 108u, 384u, 216u, 40, 1.7, 1.0, which), astray = Upscaled(bench, 192u, 108u, 384u, 216u, 40, -1.7, 1.0, which);
+	Check((name + ": twice the size, moving").c_str(), moving.ran && astray.ran && moving.upscaled > moving.plain && astray.upscaled > astray.plain,
+		Say(moving) + ". The other way " + Say(astray));
+	Messages(bench);
 }
 } // namespace upscale_checks
