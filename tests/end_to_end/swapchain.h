@@ -240,8 +240,13 @@ public:
 		p.mostFrames = frames;
 		Call(api.Init(fg, window, &d, &full, gpu.queue.Get(), factory.Get(), &p), "xefgSwapChainD3D12InitFromSwapChainDesc");
 		Call(api.SwapChain(fg, IID_PPV_ARGS(&chain)), "xefgSwapChainD3D12GetSwapChainPtr");
-		Call(api.Frames(fg, frames), "xefgSwapChainSetNumInterpolatedFrames");
+		Make(making);
 		Call(api.Enabled(fg, 1u), "xefgSwapChainSetEnabled");
+	}
+	void Make(uint32_t n) // frames between two pictures, from the next one on
+	{
+		making = n;
+		Call(api.Frames(fg, n), "xefgSwapChainSetNumInterpolatedFrames");
 	}
 	void Stop()
 	{
@@ -391,7 +396,7 @@ private:
 	void* latency = nullptr;
 	ComPtr<IDXGIFactory2> factory;
 	ComPtr<IDXGISwapChain4> chain;
-	uint32_t id = 0u;
+	uint32_t id = 0u, making = 1u;
 	double lastAt = 0.0, lastYaw = 1e9;
 	std::vector<double> across, up;
 
@@ -477,8 +482,12 @@ inline int Look(Gpu& gpu, const std::string& folder, uint32_t W, uint32_t H, uin
 		if (line.find("Frame Warp") != std::string::npos) says += (says.empty() ? "" : " | ") + line;
 	if (warp) expect("Frame Warp finds out how the view follows the mouse", works, says + ", after " + std::to_string(game.pictures.size()) + " pictures");
 
+	// How the view follows the mouse is learned with one frame between two pictures: with more of them a software renderer is too slow for it
+	game.Make(frames);
 	game.Play(6);
 	gpu.Wait();
+	Sleep(500);
+	const uint32_t shownFrom = Shown::count, picturesFrom = static_cast<uint32_t>(game.pictures.size());
 	Shown::keep = true;
 	const double from = LookNow();
 	game.Play(60);
@@ -488,15 +497,16 @@ inline int Look(Gpu& gpu, const std::string& folder, uint32_t W, uint32_t H, uin
 	gpu.Wait();
 	Sleep(300);
 
-	// The game's first picture is shown alone, and every other one after the frames that lead to it
+	// Each picture is shown after the frames that lead to it
 	double off = 0.0, left = 0.0, unlike = 0.0, panels = 0.0, wrong = 0.0;
 	int n = 0;
 	std::string trail;
 	for (const Shown::Picture& p : Shown::all)
 	{
-		const size_t place = 1u + (p.number - 1u) / (frames + 1u);
-		if (p.number == 0u || place >= game.pictures.size()) continue;
-		const double share = ((p.number - 1u) % (frames + 1u) + 1u) / (frames + 1.0);
+		const uint32_t number = p.number - shownFrom;
+		const size_t place = picturesFrom + number / (frames + 1u);
+		if (place >= game.pictures.size()) continue;
+		const double share = (number % (frames + 1u) + 1u) / (frames + 1.0);
 		const double drawn = game.pictures[place - 1u].yaw + (game.pictures[place].yaw - game.pictures[place - 1u].yaw) * share, want = game.hand->At(p.at) * kLookPerCount;
 		double rest = 0.0, panel = 0.0;
 		const double is = LooksTo(p, eight, (drawn + want) * 0.5, rest, panel);
@@ -520,7 +530,7 @@ inline int Look(Gpu& gpu, const std::string& folder, uint32_t W, uint32_t H, uin
 		double sum = 0.0;
 		int count = 0;
 		for (size_t i = 1; i < Shown::all.size(); ++i)
-			if (Shown::all[i].number > 0u && (Shown::all[i].number - 1u) % (frames + 1u) == k) sum += Shown::all[i].at - Shown::all[i - 1].at, ++count;
+			if ((Shown::all[i].number - shownFrom) % (frames + 1u) == k) sum += Shown::all[i].at - Shown::all[i - 1].at, ++count;
 		gaps += " " + std::to_string(static_cast<int>(sum / (std::max)(count, 1) + 0.5));
 	}
 	std::printf("ms from one shown frame to the next, the pair's first one first:%s\n", gaps.c_str());
