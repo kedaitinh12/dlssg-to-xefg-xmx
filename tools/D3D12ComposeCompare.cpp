@@ -1284,6 +1284,8 @@ struct ColSharpPsos
     ComPtr<ID3D12PipelineState> motionMapColsNormal;
     ComPtr<ID3D12PipelineState> sharpQuads;
     ComPtr<ID3D12PipelineState> sharpHudless;
+    ComPtr<ID3D12RootSignature> compose2XefgRs;
+    ComPtr<ID3D12PipelineState> xefgQuads[2], xefgHudless[2]; // by XeFG's splat. [1]: of motion vectors of the output's size
 };
 
 ColSharpPsos LoadColSharpPsos(DeviceCtx& ctx, const fs::path& dir)
@@ -1299,7 +1301,13 @@ ColSharpPsos LoadColSharpPsos(DeviceCtx& ctx, const fs::path& dir)
     p.motionMapColsNormal = CreateCheckedPso(ctx, p.warp2Rs.Get(), ReadFileBytes(dir / "D12MotionMapColumnsNormal.dxil"), "D12MotionMapColumnsNormal");
     p.sharpQuads = CreateCheckedPso(ctx, p.compose2Rs.Get(), ReadFileBytes(dir / "D12SharpQuads.dxil"), "D12SharpQuads");
     p.sharpHudless = CreateCheckedPso(ctx, p.compose2Rs.Get(), ReadFileBytes(dir / "D12SharpQuadsHudless.dxil"), "D12SharpQuadsHudless");
-    std::printf("OK: 7 DX-A ColumnSplat/SharpMotion PSOs created cleanly (0 debug errors)\n");
+    const auto xefg = ReadFileBytes(dir / "D12SharpXefg.dxil");
+    CheckHr(ctx.device->CreateRootSignature(0, xefg.data(), xefg.size(), IID_PPV_ARGS(&p.compose2XefgRs)), "CreateCompose2XefgRootSig");
+    p.xefgQuads[0] = CreateCheckedPso(ctx, p.compose2XefgRs.Get(), xefg, "D12SharpXefg");
+    p.xefgHudless[0] = CreateCheckedPso(ctx, p.compose2XefgRs.Get(), ReadFileBytes(dir / "D12SharpXefgHudless.dxil"), "D12SharpXefgHudless");
+    p.xefgQuads[1] = CreateCheckedPso(ctx, p.compose2XefgRs.Get(), ReadFileBytes(dir / "D12SharpFull.dxil"), "D12SharpFull");
+    p.xefgHudless[1] = CreateCheckedPso(ctx, p.compose2XefgRs.Get(), ReadFileBytes(dir / "D12SharpFullHudless.dxil"), "D12SharpFullHudless");
+    std::printf("OK: 11 DX-A ColumnSplat/SharpMotion PSOs created cleanly (0 debug errors)\n");
     return p;
 }
 
@@ -1556,9 +1564,10 @@ std::vector<std::vector<uint32_t>>* gImages = nullptr;
 // it has to come closer to the real image.
 bool RunSharpMotionTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs)
 {
-    constexpr uint32_t W = 384, H = 216, mW = W / 2u, mH = H / 2u, nW = W / 2u, nH = H / 2u;
-    struct Case { const char* name; float shift, t; };
-    constexpr Case kCases[] = { { "still", 0.0f, 0.5f }, { "13px_t25", 13.0f, 0.25f }, { "37px_t50", 37.0f, 0.5f }, { "91px_t75", 91.0f, 0.75f } };
+    constexpr uint32_t W = 384, H = 216, nW = W / 2u, nH = H / 2u;
+    struct Case { const char* name; float shift, t; bool full; }; // full: motion vectors of the output's size
+    constexpr Case kCases[] = { { "still", 0.0f, 0.5f, false }, { "13px_t25", 13.0f, 0.25f, false }, { "37px_t50", 37.0f, 0.5f, false }, { "91px_t75", 91.0f, 0.75f, false },
+        { "full_still", 0.0f, 0.5f, true }, { "full_t25", 13.0f, 0.25f, true }, { "full_t50", 37.0f, 0.5f, true } };
     int errors = 0;
     auto makeTex = [&](uint32_t w, uint32_t h, DXGI_FORMAT f, uint32_t bpp, const void* data) {
         auto t = ctx.CreateTex2D(w, h, f, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -1577,6 +1586,7 @@ bool RunSharpMotionTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos&
     };
     for (const auto& sc : kCases)
     {
+        const uint32_t mW = sc.full ? W : W / 2u, mH = sc.full ? H : H / 2u;
         std::vector<uint32_t> a(size_t(W) * H), b(a.size()), real(a.size());
         for (uint32_t y = 0; y < H; ++y)
             for (uint32_t x = 0; x < W; ++x)
@@ -1615,7 +1625,8 @@ bool RunSharpMotionTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos&
         auto b18 = makeBuf(std::vector<uint32_t>(80u), false), b19 = makeBuf(std::vector<uint32_t>(20u), false), b20 = makeBuf(bias, false);
         auto map0 = makeBuf(std::vector<uint32_t>(size_t(OpticalD3d12Policy::OpticalMap0Bytes(mW, mH) / 4u)), true);
         auto map1 = makeBuf(std::vector<uint32_t>(size_t(OpticalD3d12Policy::OpticalMap1Bytes(mW, mH) / 4u)), true);
-        ComPtr<ID3D12Resource> out[3]; // plain, sharp, sharp with the interface added
+        // plain; sharp, and sharp with the interface added, by the columns; the same two by XeFG's splat, which full only has
+        ComPtr<ID3D12Resource> out[5];
         for (auto& t : out) t = ctx.CreateTex2D(W, H, DXGI_FORMAT_R10G10B10A2_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, kWrite);
 
         uint32_t w[51]{}, c[18]{}, cb[64]{};
@@ -1629,13 +1640,16 @@ bool RunSharpMotionTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos&
         w[42] = w[44] = FloatBits(1.0f / float(W)); w[43] = w[45] = FloatBits(1.0f / float(H));
         w[46] = fW; w[47] = FloatBits(4.0f); w[50] = FloatBits(sc.t);
         c[12] = W; c[13] = H;
-        auto upload = ctx.CreateBuffer(512, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+        auto upload = ctx.CreateBuffer(768, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
         uint8_t* up = nullptr;
         CheckHr(upload->Map(0, nullptr, reinterpret_cast<void**>(&up)), "MapUpload");
         OpticalD3d12Policy::PackD3d12MotionMapCbv(w, cb);
         std::memcpy(up, cb, 256);
         OpticalD3d12Policy::PackD3d12ComposeMapCbv(c, w, cb);
         std::memcpy(up + 256, cb, 256);
+        const uint32_t jitter[2]{};
+        OpticalD3d12Policy::SetXefgSplat(w, jitter, cb);
+        std::memcpy(up + 512, cb, 256);
 
         Views views(ctx);
         const UINT vNet = views.Tex(tNet.Get());
@@ -1644,8 +1658,7 @@ bool RunSharpMotionTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos&
         views.Buffer(b19.Get(), 80, 16);
         views.Buffer(b20.Get(), 80, 16);
         const UINT vOut = views.Out(out[0].Get());
-        views.Out(out[1].Get());
-        views.Out(out[2].Get());
+        for (int i = 1; i < 5; ++i) views.Out(out[i].Get());
         const UINT vFull = views.Tex(tFull.Get());
         const UINT vA = views.Tex(tA.Get()), vB = views.Tex(tB.Get()), vMv = views.Tex(tMv.Get()), vDep = views.Tex(tDep.Get());
         const UINT vFlow = views.Buffer(bFlow.Get(), size_t(fW) * fH * 8u, 0);
@@ -1658,16 +1671,19 @@ bool RunSharpMotionTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos&
         auto* list = ctx.list.Get();
         ID3D12DescriptorHeap* heaps[] = { views.heap.Get() };
         list->SetDescriptorHeaps(1, heaps);
-        list->SetComputeRootSignature(cs.warp2Rs.Get());
+        list->SetComputeRootSignature(sc.full ? w1d.warpRs.Get() : cs.warp2Rs.Get());
         list->SetComputeRootDescriptorTable(0, views.At(vFlow));
         list->SetComputeRootDescriptorTable(3, views.At(vMv));
         list->SetComputeRootDescriptorTable(4, views.At(vDep));
         list->SetComputeRootConstantBufferView(6, upload->GetGPUVirtualAddress());
         list->SetComputeRootUnorderedAccessView(7, map0->GetGPUVirtualAddress());
         list->SetComputeRootUnorderedAccessView(8, map1->GetGPUVirtualAddress());
-        list->SetComputeRootUnorderedAccessView(9, bCols->GetGPUVirtualAddress());
-        for (UINT u = 10; u <= 20; ++u) list->SetComputeRootUnorderedAccessView(u, dummy->GetGPUVirtualAddress());
-        list->SetPipelineState(cs.motionMapCols.Get());
+        if (!sc.full)
+        {
+            list->SetComputeRootUnorderedAccessView(9, bCols->GetGPUVirtualAddress());
+            for (UINT u = 10; u <= 20; ++u) list->SetComputeRootUnorderedAccessView(u, dummy->GetGPUVirtualAddress());
+        }
+        list->SetPipelineState(sc.full ? w1d.motionMapFull.Get() : cs.motionMapCols.Get());
         list->Dispatch(gx, gy, 1);
         D3D12_RESOURCE_BARRIER ub[2]{};
         ub[0].Type = ub[1].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
@@ -1675,25 +1691,31 @@ bool RunSharpMotionTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos&
         ub[1].UAV.pResource = map1.Get();
         list->ResourceBarrier(2, ub);
         VulkanPolicy::OpticalComposeQuadGroups((W + 7u) / 8u, (H + 7u) / 8u, gx, gy);
-        for (UINT i = 0; i < 3; ++i)
+        for (UINT i = 0; i < 5; ++i)
         {
-            list->SetComputeRootSignature(i ? cs.compose2Rs.Get() : w1d.composeRs.Get());
+            const bool xefg = i > 2u;
+            if (sc.full && i && !xefg) continue;
+            list->SetComputeRootSignature(xefg ? cs.compose2XefgRs.Get() : i ? cs.compose2Rs.Get() : w1d.composeRs.Get());
             SetComposeRoot(list, views, { vNet, v18, vOut + i, vB, vA, vFull, vA, vB, vA, vB, vMv, vNoise - 4u }, bFlow->GetGPUVirtualAddress());
-            list->SetComputeRootConstantBufferView(13, upload->GetGPUVirtualAddress() + 256);
+            list->SetComputeRootConstantBufferView(13, upload->GetGPUVirtualAddress() + (xefg ? 512u : 256u));
             list->SetComputeRootUnorderedAccessView(14, map0->GetGPUVirtualAddress());
             list->SetComputeRootUnorderedAccessView(15, map1->GetGPUVirtualAddress());
             if (i)
             {
-                list->SetComputeRootUnorderedAccessView(16, bCols->GetGPUVirtualAddress());
+                if (xefg) list->SetComputeRootShaderResourceView(16, bStock->GetGPUVirtualAddress());
+                else list->SetComputeRootUnorderedAccessView(16, bCols->GetGPUVirtualAddress());
                 for (UINT u = 17; u <= 21; ++u) list->SetComputeRootUnorderedAccessView(u, dummy->GetGPUVirtualAddress());
             }
-            list->SetPipelineState(i == 2 ? cs.sharpHudless.Get() : i ? cs.sharpQuads.Get() : w1d.composeQuads.Get());
+            list->SetPipelineState(xefg ? (i == 4u ? cs.xefgHudless : cs.xefgQuads)[sc.full ? 1 : 0].Get() :
+                i == 2 ? cs.sharpHudless.Get() : i ? cs.sharpQuads.Get() : w1d.composeQuads.Get());
             list->Dispatch(gx, gy, 1);
         }
         ctx.SubmitAndWait();
 
-        const auto plain = AsWords(ctx.ReadbackTex2D(out[0].Get(), W, H, 4, kWrite)), sharp = AsWords(ctx.ReadbackTex2D(out[1].Get(), W, H, 4, kWrite));
-        const auto hudless = AsWords(ctx.ReadbackTex2D(out[2].Get(), W, H, 4, kWrite));
+        const auto image = [&](int i) { return AsWords(ctx.ReadbackTex2D(out[i].Get(), W, H, 4, kWrite)); };
+        const auto plain = image(0), sharp = image(sc.full ? 3 : 1), hudless = image(sc.full ? 4 : 2);
+        // The cells of the columns are the ones of XeFG's splat, so the images are the same
+        const uint64_t bySplat = sc.full ? 0u : Compare(sharp, image(3), true).different + Compare(hudless, image(4), true).different;
         if (gImages) gImages->push_back(sharp);
         if (gImages) gImages->push_back(hudless);
         // XeFG's mode 4 of the sharp image on the CPU. That one is rounded already, so it may be a level or two off
@@ -1721,11 +1743,11 @@ bool RunSharpMotionTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos&
         const Diff d = Compare(plain, sharp, true);
         const uint64_t debug = DrainDebugErrors(ctx.infoQueue.Get());
         // Both are near the real image, which they are not when a constant is in the wrong place
-        const bool ok = !debug && added.maxDiff <= 2u && interfaceSeen.different > 60u * 80u &&
+        const bool ok = !debug && !bySplat && added.maxDiff <= 2u && interfaceSeen.different > 60u * 80u &&
             (sc.shift == 0.0f ? d.maxDiff <= 1u && plainAway < 2.0 : sharpAway < plainAway * 0.9 && plainAway < 120.0);
         errors += !ok;
-        std::printf("sharp %-9s: from the real image plain=%.2f sharp=%.2f, sharp against plain max=%u, interface added max=%u (%llu px have it), debug=%llu | %s\n", sc.name,
-            plainAway, sharpAway, d.maxDiff, added.maxDiff, static_cast<unsigned long long>(interfaceSeen.different), static_cast<unsigned long long>(debug), ok ? "OK" : "FAIL");
+        std::printf("sharp %-10s: from the real image plain=%.2f sharp=%.2f, sharp against plain max=%u, by XeFG's splat %llu px apart, interface added max=%u (%llu px have it), debug=%llu | %s\n", sc.name,
+            plainAway, sharpAway, d.maxDiff, static_cast<unsigned long long>(bySplat), added.maxDiff, static_cast<unsigned long long>(interfaceSeen.different), static_cast<unsigned long long>(debug), ok ? "OK" : "FAIL");
         std::fflush(stdout);
     }
     return errors == 0;
@@ -1737,6 +1759,8 @@ struct Tier4Psos
     ComPtr<ID3D12RootSignature> resetRs, warpRs, composeRs;
     ComPtr<ID3D12PipelineState> resetLists, mask, grow, nearPso, layer, tiles, tilesStats;
     ComPtr<ID3D12PipelineState> compList, compHud, compLayer, sharpList, sharpHud;
+    ComPtr<ID3D12RootSignature> composeXefgRs;
+    ComPtr<ID3D12PipelineState> xefgList[2], xefgHud[2]; // by XeFG's splat. [1]: of motion vectors of the output's size
 };
 
 Tier4Psos LoadTier4Psos(DeviceCtx& ctx, const fs::path& dir)
@@ -1761,7 +1785,13 @@ Tier4Psos LoadTier4Psos(DeviceCtx& ctx, const fs::path& dir)
     p.compLayer = CreateCheckedPso(ctx, p.composeRs.Get(), ReadFileBytes(dir / "D12ComposeQuadsLayer.dxil"), "D12ComposeQuadsLayer");
     p.sharpList = CreateCheckedPso(ctx, p.composeRs.Get(), ReadFileBytes(dir / "D12SharpQuadsList.dxil"), "D12SharpQuadsList");
     p.sharpHud = CreateCheckedPso(ctx, p.composeRs.Get(), ReadFileBytes(dir / "D12SharpQuadsHud.dxil"), "D12SharpQuadsHud");
-    std::printf("OK: 12 DX-F Tier 4 Cleaner UI PSOs created cleanly (0 debug errors)\n");
+    const auto xefg = ReadFileBytes(dir / "D12SharpXefgList.dxil");
+    CheckHr(ctx.device->CreateRootSignature(0, xefg.data(), xefg.size(), IID_PPV_ARGS(&p.composeXefgRs)), "CreateHudComposeXefgRs");
+    p.xefgList[0] = CreateCheckedPso(ctx, p.composeXefgRs.Get(), xefg, "D12SharpXefgList");
+    p.xefgHud[0] = CreateCheckedPso(ctx, p.composeXefgRs.Get(), ReadFileBytes(dir / "D12SharpXefgHud.dxil"), "D12SharpXefgHud");
+    p.xefgList[1] = CreateCheckedPso(ctx, p.composeXefgRs.Get(), ReadFileBytes(dir / "D12SharpFullList.dxil"), "D12SharpFullList");
+    p.xefgHud[1] = CreateCheckedPso(ctx, p.composeXefgRs.Get(), ReadFileBytes(dir / "D12SharpFullHud.dxil"), "D12SharpFullHud");
+    std::printf("OK: 16 DX-F Tier 4 Cleaner UI PSOs created cleanly (0 debug errors)\n");
     return p;
 }
 
@@ -1772,6 +1802,7 @@ struct HudCase
     std::vector<uint8_t> moves; // of each pair
     bool sharp, twoInOne;       // twoInOne: every other command list has two frames
     bool map = false;           // with a map in the interface, which scrolls: between two frames neither has it as it is
+    bool xefgSplat = false;     // Sharper motion by XeFG's splat. With motion vectors of the output's size there's no other
 };
 
 // Cleaner UI over a scene that moves by a known amount with an interface that doesn't: the image in between is known. The same passes
@@ -1779,6 +1810,7 @@ struct HudCase
 bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs, const Tier4Psos& t4, const HudCase& hc)
 {
     const uint32_t W = hc.W, H = hc.H, mW = hc.mW, mH = hc.mH, tx = (W + 15u) / 16u, ty = (H + 15u) / 16u, tiles = tx * ty;
+    const bool fullMotion = mW == W && mH == H, xefgSplat = hc.sharp && (hc.xefgSplat || fullMotion);
     const uint32_t pairs = static_cast<uint32_t>(hc.moves.size());
     constexpr float Shift = 12.0f, Time = 0.5f;
     const auto kArgs = static_cast<D3D12_RESOURCE_STATES>(static_cast<uint32_t>(kRead) | static_cast<uint32_t>(D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT));
@@ -1918,7 +1950,7 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
     w[42] = w[44] = FloatBits(1.0f / float(W)); w[43] = w[45] = FloatBits(1.0f / float(H));
     w[46] = fW; w[47] = FloatBits(4.0f); w[50] = FloatBits(Time);
     c[12] = W; c[13] = H;
-    auto upload = ctx.CreateBuffer(1024u + 256u * pairs, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+    auto upload = ctx.CreateBuffer(1280u + 256u * pairs, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
     uint8_t* up = nullptr;
     CheckHr(upload->Map(0, nullptr, reinterpret_cast<void**>(&up)), "MapUpload");
     const D3D12_GPU_VIRTUAL_ADDRESS upVa = upload->GetGPUVirtualAddress();
@@ -1927,6 +1959,10 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
     std::memcpy(up, cb, 256);
     OpticalD3d12Policy::PackD3d12ComposeMapCbv(c, w, cb);
     std::memcpy(up + 256, cb, 256);
+    const uint32_t jitter[2]{};
+    OpticalD3d12Policy::SetXefgSplat(w, jitter, cb);
+    std::memcpy(up + 1024u + 256u * pairs, cb, 256);
+    const D3D12_GPU_VIRTUAL_ADDRESS composeVa = upVa + (xefgSplat ? 1024u + 256u * pairs : 256u);
     // mask, grow, near, tiles as OnDispatch counts them
     const uint32_t wideW = (W + 3u) / 4u, wideH = (H + 3u) / 4u;
     const D3D12_DISPATCH_ARGUMENTS args[8] = { { tx, ty, 1 }, { (wideW + 7u) / 8u, (wideH + 7u) / 8u, 1 }, { (tx + 7u) / 8u, (ty + 7u) / 8u, 1 },
@@ -2085,21 +2121,27 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
         }
         else
             to(k.lists.Get(), kWrite, kArgs);
-        list->SetComputeRootSignature(t4.composeRs.Get());
         const UINT a = vFrame + p, b = a + 1u;
-        SetComposeRoot(list, views, { vNet, v18, vOut + output, vNet, vNet, vNet, a, b, a, b, vMv + UINT(m), vNoise - 4u }, va(bFlow));
-        list->SetComputeRootConstantBufferView(13, upVa + 256);
-        ID3D12Resource* roots[8] = { map0.Get(), map1.Get(), bCols[m].Get(), k.mask[now].Get(), dummy.Get(), k.wide[now].Get(), k.layer[last].Get(), k.layer[now].Get() };
-        for (UINT i = 0; i < 8; ++i) list->SetComputeRootUnorderedAccessView(14 + i, roots[i]->GetGPUVirtualAddress());
+        const auto bind = [&](bool xefg) {
+            list->SetComputeRootSignature(xefg ? t4.composeXefgRs.Get() : t4.composeRs.Get());
+            SetComposeRoot(list, views, { vNet, v18, vOut + output, vNet, vNet, vNet, a, b, a, b, vMv + UINT(m), vNoise - 4u }, va(bFlow));
+            list->SetComputeRootConstantBufferView(13, composeVa);
+            ID3D12Resource* roots[8] = { map0.Get(), map1.Get(), bCols[m].Get(), k.mask[now].Get(), dummy.Get(), k.wide[now].Get(), k.layer[last].Get(), k.layer[now].Get() };
+            for (UINT i = 0; i < 8; ++i)
+                if (xefg && i == 2u) list->SetComputeRootShaderResourceView(16, va(bStock[m]));
+                else list->SetComputeRootUnorderedAccessView(14 + i, roots[i]->GetGPUVirtualAddress());
+        };
+        bind(xefgSplat);
         auto draw = [&](const ComPtr<ID3D12PipelineState>& pso, const ComPtr<ID3D12Resource>& lists, UINT64 header) {
             list->SetComputeRootShaderResourceView(22, va(lists));
             list->SetPipelineState(pso.Get());
             list->ExecuteIndirect(ctx.dispatchSig.Get(), 1, lists.Get(), header, nullptr, 0);
         };
-        const auto& masked = hc.sharp ? t4.sharpHud : t4.compHud;
+        const auto& masked = xefgSplat ? t4.xefgHud[fullMotion ? 1 : 0] : hc.sharp ? t4.sharpHud : t4.compHud;
         if (everyTile) draw(masked, k.asMask, 16);
-        else draw(hc.sharp ? t4.sharpList : t4.compList, k.lists, 0);
+        else draw(xefgSplat ? t4.xefgList[fullMotion ? 1 : 0] : hc.sharp ? t4.sharpList : t4.compList, k.lists, 0);
         draw(masked, k.lists, 16);
+        if (xefgSplat) bind(false);
         draw(t4.compLayer, k.lists, 32);
         to(k.lists.Get(), kArgs, kWrite);
         if (everyTile) to(k.asMask.Get(), kArgs, D3D12_RESOURCE_STATE_COMMON);
@@ -2107,33 +2149,37 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
     auto recordMap = [&](uint32_t p) {
         const int m = hc.moves[p] ? 1 : 0;
         uav({ map0.Get(), map1.Get() });
-        list->SetComputeRootSignature(cs.warp2Rs.Get());
+        list->SetComputeRootSignature(fullMotion ? w1d.warpRs.Get() : cs.warp2Rs.Get());
         list->SetComputeRootDescriptorTable(0, views.At(vFlow[m]));
         list->SetComputeRootDescriptorTable(3, views.At(vMv + UINT(m)));
         list->SetComputeRootDescriptorTable(4, views.At(vDep));
         list->SetComputeRootConstantBufferView(6, upVa);
         list->SetComputeRootUnorderedAccessView(7, va(map0));
         list->SetComputeRootUnorderedAccessView(8, va(map1));
-        list->SetComputeRootUnorderedAccessView(9, va(bCols[m]));
-        for (UINT u = 10; u <= 20; ++u) list->SetComputeRootUnorderedAccessView(u, va(dummy));
-        list->SetPipelineState(cs.motionMapCols.Get());
+        if (!fullMotion)
+        {
+            list->SetComputeRootUnorderedAccessView(9, va(bCols[m]));
+            for (UINT u = 10; u <= 20; ++u) list->SetComputeRootUnorderedAccessView(u, va(dummy));
+        }
+        list->SetPipelineState(fullMotion ? w1d.motionMapFull.Get() : cs.motionMapCols.Get());
         list->Dispatch(gx, gy, 1);
         uav({ map0.Get(), map1.Get() });
     };
     auto recordPlain = [&](uint32_t p) {
         const int m = hc.moves[p] ? 1 : 0;
         const UINT a = vFrame + p, b = a + 1u;
-        list->SetComputeRootSignature(hc.sharp ? cs.compose2Rs.Get() : w1d.composeRs.Get());
+        list->SetComputeRootSignature(xefgSplat ? cs.compose2XefgRs.Get() : hc.sharp ? cs.compose2Rs.Get() : w1d.composeRs.Get());
         SetComposeRoot(list, views, { vNet, v18, vOut + 2u, vNet, vNet, vNet, a, b, a, b, vMv + UINT(m), vNoise - 4u }, va(bFlow));
-        list->SetComputeRootConstantBufferView(13, upVa + 256);
+        list->SetComputeRootConstantBufferView(13, composeVa);
         list->SetComputeRootUnorderedAccessView(14, va(map0));
         list->SetComputeRootUnorderedAccessView(15, va(map1));
         if (hc.sharp)
         {
-            list->SetComputeRootUnorderedAccessView(16, va(bCols[m]));
+            if (xefgSplat) list->SetComputeRootShaderResourceView(16, va(bStock[m]));
+            else list->SetComputeRootUnorderedAccessView(16, va(bCols[m]));
             for (UINT u = 17; u <= 21; ++u) list->SetComputeRootUnorderedAccessView(u, va(dummy));
         }
-        list->SetPipelineState(hc.sharp ? cs.sharpQuads.Get() : w1d.composeQuads.Get());
+        list->SetPipelineState(xefgSplat ? cs.xefgQuads[fullMotion ? 1 : 0].Get() : hc.sharp ? cs.sharpQuads.Get() : w1d.composeQuads.Get());
         list->Dispatch(qx, qy, 1);
     };
 
@@ -2307,6 +2353,9 @@ bool RunCleanerUiTests(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& c
         { "turning", 384, 216, 192, 108, turns, false, false },
         { "sharp", 384, 216, 192, 108, turns, true, false },
         { "map", 384, 216, 192, 108, mapTurns, false, false, true },
+        { "sharp_xefg", 384, 216, 192, 108, std::vector<uint8_t>(12, 1), true, false, false, true },
+        { "full", 384, 216, 384, 216, std::vector<uint8_t>(12, 1), false, false },
+        { "full_sharp", 384, 216, 384, 216, std::vector<uint8_t>(12, 1), true, false },
         { "two", 384, 216, 192, 108, std::vector<uint8_t>(12, 1), false, true },
         { "ratio_15", 960, 540, 640, 360, few, false, false },
         { "1366x768", 1366, 768, 683, 384, few, false, false },

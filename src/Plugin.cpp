@@ -1781,14 +1781,14 @@ namespace
 		{
 			static constexpr const char* TriStateNames[] = { "Auto (Game)", "Force Off", "Force On" };
 
-			// Sharper motion (DP4A models) (DX-D), in the compositions of both APIs
+			// Sharper motion (DX-D), in the compositions of both APIs
 			{
 				int envSharp = 0;
 				const bool envLocked = readEnvOverride(L"XEFG_SHARP_MOTION", envSharp);
 				bool sharpOn = envLocked ? envSharp != 0 : Plugin::options.sharpMotion.load(std::memory_order_relaxed);
 				{
 					ScopedDisable dis(envLocked);
-					if (api->Checkbox("Sharper motion (DP4A models)", &sharpOn))
+					if (api->Checkbox(isVulkan ? "Sharper motion (DP4A models)" : "Sharper motion", &sharpOn))
 					{
 						Plugin::options.sharpMotion.store(sharpOn, std::memory_order_relaxed);
 						api->SetBool(self, "SharpMotion", sharpOn);
@@ -1803,8 +1803,8 @@ namespace
 						"off: " + (stVk.sharpReason.empty() ? std::string("off") : stVk.sharpReason);
 				else if (st12.sharpMotionActive && st12.sharpMotionColumns > 0)
 					sharpLabel = "on";
-				else if (st12.sharpMotionEnabled && st12.columnSplatLearning)
-					sharpLabel = "learning";
+				else if (st12.sharpMotionEnabled && st12.sharpMotionReason != "waiting" && st12.sharpMotionReason != "compiling" && st12.sharpMotionReason != "ok")
+					sharpLabel = "off: " + st12.sharpMotionReason;
 				else if (st12.sharpMotionEnabled || (sharpOn && st12.sharpMotionReason == "off"))
 					sharpLabel = "waiting";
 				else
@@ -1812,8 +1812,8 @@ namespace
 				api->SameLine();
 				api->Text(sharpLabel.c_str());
 				HelpMarker(envLocked
-					? "Overridden by XEFG_SHARP_MOTION environment variable. Keeps moving textures sharper, with HUDless UI as well. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition (DX12)\", or on Vulkan \"Optical compose\"."
-					: "Keeps moving textures sharper, with HUDless UI as well. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition (DX12)\", or on Vulkan \"Optical compose\".");
+					? "Overridden by XEFG_SHARP_MOTION environment variable. Keeps moving textures sharper, with HUDless UI as well. DX12: all models. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition\"."
+					: "Keeps moving textures sharper, with HUDless UI as well. DX12: all models. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition\".");
 			}
 
 			bool ghostBuster = Plugin::options.ghostBuster;

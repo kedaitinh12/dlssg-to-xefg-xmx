@@ -260,6 +260,27 @@ namespace OpticalD3d12Policy
 		out64[63] = (c[13] + 15u) / 16u;
 	}
 
+	// Sharper motion from the splat that XeFG's warp has read, as nobody has touched it since: XeFG's own, the padded one, or model 16's.
+	// All of them have a cell for each motion vector, x in the first plane and y in the second one. splat: the view that the warp had
+	inline const char* CheckXefgSplat(const uint32_t w[51], const D3d12DescriptorInfo& splat, bool untouched) noexcept
+	{
+		if (!splat.isBuffer || splat.gpuVa == 0u || (splat.gpuVa & 3u) != 0u)
+			return "splat_view";
+		if (!untouched)
+			return "splat_touched";
+		if (w[16] == 0u || w[17] == 0u || w[16] != w[12] || w[17] != w[13])
+			return "grid_scale";
+		return splat.bytes >= static_cast<uint64_t>(w[16]) * w[17] * 8ull ? "ok" : "splat_size";
+	}
+
+	// Its rows aren't a cell longer. And with vectors of the output's size the shader wants the jitter, which is taken out of w for the rest
+	inline void SetXefgSplat(const uint32_t w[51], const uint32_t jitter[2], uint32_t out64[64]) noexcept
+	{
+		out64[16] = jitter[0];
+		out64[17] = jitter[1];
+		out64[18] = w[16];
+	}
+
 	// Phụ lục r4: Tier 4 Cleaner UI buffer sizing helpers.
 	inline constexpr uint64_t HudListsBytes(uint32_t tilesX, uint32_t tilesY) noexcept
 	{

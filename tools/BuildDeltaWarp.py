@@ -1023,6 +1023,43 @@ D3D12_COLUMN_SHARP_SHADERS: list[dict] = [
         "numthreads": (8, 8, 1),
         "layout": "compose2",
     },
+    # Without a splat of this mod's: from the one that XeFG's warp reads. The last two for motion vectors of the output's size
+    {
+        "name": "D12SharpXefg",
+        "dxil_file": "D12SharpXefg.dxil",
+        "source": "DeltaSharpQuads.hlsl",
+        "defines": [],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "compose2_xefg",
+    },
+    {
+        "name": "D12SharpXefgHudless",
+        "dxil_file": "D12SharpXefgHudless.dxil",
+        "source": "DeltaSharpQuads.hlsl",
+        "defines": ["HUDLESS"],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "compose2_xefg",
+    },
+    {
+        "name": "D12SharpFull",
+        "dxil_file": "D12SharpFull.dxil",
+        "source": "DeltaSharpQuads.hlsl",
+        "defines": ["FULL"],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "compose2_xefg",
+    },
+    {
+        "name": "D12SharpFullHudless",
+        "dxil_file": "D12SharpFullHudless.dxil",
+        "source": "DeltaSharpQuads.hlsl",
+        "defines": ["FULL", "HUDLESS"],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "compose2_xefg",
+    },
 ]
 
 EXPECTED_D12_SPLAT_TABLES: dict[int, list[tuple[int, int, int, int, int, int]]] = {
@@ -1155,6 +1192,42 @@ D3D12_TIER4_SHADERS: list[dict] = [
         "numthreads": (8, 8, 1),
         "layout": "hud_compose",
     },
+    {
+        "name": "D12SharpXefgList",
+        "dxil_file": "D12SharpXefgList.dxil",
+        "source": "DeltaSharpQuads.hlsl",
+        "defines": ["LIST=0"],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "hud_compose_xefg",
+    },
+    {
+        "name": "D12SharpXefgHud",
+        "dxil_file": "D12SharpXefgHud.dxil",
+        "source": "DeltaSharpQuads.hlsl",
+        "defines": ["HUD", "LIST=1"],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "hud_compose_xefg",
+    },
+    {
+        "name": "D12SharpFullList",
+        "dxil_file": "D12SharpFullList.dxil",
+        "source": "DeltaSharpQuads.hlsl",
+        "defines": ["FULL", "LIST=0"],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "hud_compose_xefg",
+    },
+    {
+        "name": "D12SharpFullHud",
+        "dxil_file": "D12SharpFullHud.dxil",
+        "source": "DeltaSharpQuads.hlsl",
+        "defines": ["FULL", "HUD", "LIST=1"],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "hud_compose_xefg",
+    },
 ]
 
 # DX-W: the compositions of Sharper motion and Cleaner UI in waves of 32, which is what [WaveSize] of shader model 6.6 is for.
@@ -1216,6 +1289,7 @@ EXPECTED_D12_HUD_COMPOSE_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
     **EXPECTED_D12_COMPOSE2_ROOT_DESCS,
     22: (3, 32, 0, 2),  # SRV t32 DATA_VOLATILE (listsRead)
 }
+_D12_XEFG_SPLAT = {16: (3, 33, 0, 2)}  # SRV t33 DATA_VOLATILE (XeFG's splat) in place of u12
 
 
 # The network kernels: b0 and root descriptors with the default flags, which is what the port sets
@@ -1259,6 +1333,10 @@ def verify_d3d12_optical_rts0(rts: bytes, layout: str) -> None:
         exp_tables = EXPECTED_D12_COMPOSE_TABLES
         exp_descs = EXPECTED_D12_COMPOSE2_ROOT_DESCS
         exp_count = 22
+    elif layout == "compose2_xefg":
+        exp_tables = EXPECTED_D12_COMPOSE_TABLES
+        exp_descs = {**EXPECTED_D12_COMPOSE2_ROOT_DESCS, **_D12_XEFG_SPLAT}
+        exp_count = 22
     elif layout == "splat":
         exp_tables = EXPECTED_D12_SPLAT_TABLES
         exp_consts = EXPECTED_D12_SPLAT_CONSTS
@@ -1277,6 +1355,10 @@ def verify_d3d12_optical_rts0(rts: bytes, layout: str) -> None:
     elif layout == "hud_compose":
         exp_tables = EXPECTED_D12_COMPOSE_TABLES
         exp_descs = EXPECTED_D12_HUD_COMPOSE_ROOT_DESCS
+        exp_count = 23
+    elif layout == "hud_compose_xefg":
+        exp_tables = EXPECTED_D12_COMPOSE_TABLES
+        exp_descs = {**EXPECTED_D12_HUD_COMPOSE_ROOT_DESCS, **_D12_XEFG_SPLAT}
         exp_count = 23
     elif layout in EXPECTED_D12_NET_LAYOUTS:
         exp_tables, exp_descs = EXPECTED_D12_NET_LAYOUTS[layout]
@@ -1369,6 +1451,9 @@ D3D12_OPTICAL_BUFFER_KINDS = {
     "hud_reset": {("u", 12): 7, ("u", 17): 7},
     "hud_warp": {("t", 17): 4, ("t", 32): 4, **{("u", r): 7 for r in range(10, 25)}},
     "hud_compose": {("t", 5): 5, ("t", 6): 5, ("t", 7): 5, ("t", 17): 4, ("t", 32): 4, **{("u", r): 7 for r in range(10, 18)}},
+    "compose2_xefg": {("t", 5): 5, ("t", 6): 5, ("t", 7): 5, ("t", 17): 4, ("t", 33): 4, ("u", 10): 7, ("u", 11): 7},
+    "hud_compose_xefg": {("t", 5): 5, ("t", 6): 5, ("t", 7): 5, ("t", 17): 4, ("t", 32): 4, ("t", 33): 4,
+                         **{("u", r): 7 for r in (10, 11, *range(13, 18))}},
     "net_conv": {("t", 1): 5, ("t", 2): 4, ("u", 0): 7, ("u", 1): 7},
     "net_unet_in": {("t", 1): 5, ("t", 2): 4, ("t", 3): 4, ("t", 4): 3, ("u", 0): 7},
     "net_unet_up": {("t", 1): 5, ("t", 2): 4, ("t", 3): 4, ("u", 0): 7, ("u", 1): 7, ("u", 2): 7},
@@ -1377,8 +1462,9 @@ D3D12_OPTICAL_BUFFER_KINDS = {
 # What every shader of a layout reads
 D3D12_OPTICAL_BUFFERS_NEEDED = {
     **{layout: set(D3D12_OPTICAL_BUFFER_KINDS[layout])
-       for layout in ("compose", "compose2", "flow", "splat", "hud_reset", *EXPECTED_D12_NET_LAYOUTS)},
+       for layout in ("compose", "compose2", "compose2_xefg", "flow", "splat", "hud_reset", *EXPECTED_D12_NET_LAYOUTS)},
     "hud_compose": {("t", 5), ("t", 6), ("t", 7), ("t", 17), ("t", 32), ("u", 10), ("u", 11)},
+    "hud_compose_xefg": {("t", 5), ("t", 6), ("t", 7), ("t", 17), ("t", 32), ("t", 33), ("u", 10), ("u", 11)},
 }
 
 

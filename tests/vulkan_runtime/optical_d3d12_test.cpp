@@ -409,6 +409,44 @@ namespace
 		PackD3d12HudWarpCbv(m16.wWords.data(), 0x105u, true, hud);
 		CHECK(hud[48] == 0u && word(hud[24]) == 1919.0f && hud[30] == 512u);
 
+		// Sharper motion from the splat of XeFG's warp: only one that has a cell for each vector, whole, and as the warp has read it
+		{
+			const uint32_t* w = m16.wWords.data();
+			D3d12DescriptorInfo splat{};
+			splat.resource = 0x6060;
+			splat.isBuffer = true;
+			splat.gpuVa = 0x40000u;
+			splat.bytes = 960ull * 540ull * 8ull;
+			const auto says = [&](const D3d12DescriptorInfo& d, bool untouched, const char* what) { return std::strcmp(CheckXefgSplat(w, d, untouched), what) == 0; };
+			CHECK(says(splat, true, "ok") && says(splat, false, "splat_touched"));
+			auto other = splat;
+			other.bytes -= 4u;
+			CHECK(says(other, true, "splat_size"));
+			other = splat;
+			other.gpuVa = 0u;
+			CHECK(says(other, true, "splat_view"));
+			other = splat;
+			other.isBuffer = false;
+			CHECK(says(other, true, "splat_view"));
+			CHECK(says({}, true, "splat_view"));
+			auto scaled = m16.wWords;
+			scaled[16] = 480u;
+			CHECK(std::strcmp(CheckXefgSplat(scaled.data(), splat, true), "grid_scale") == 0);
+			scaled = m16.wWords;
+			scaled[16] = scaled[17] = scaled[12] = scaled[13] = 0u;
+			CHECK(std::strcmp(CheckXefgSplat(scaled.data(), splat, true), "grid_scale") == 0);
+
+			// The rows of this mod's columns are a cell longer. Nothing else of the constants changes, bar the jitter
+			uint32_t columns[64]{}, xefg[64]{};
+			const uint32_t jitter[2] = { VulkanPolicy::OpticalFloatToUintBits(0.25f), VulkanPolicy::OpticalFloatToUintBits(-0.125f) };
+			PackD3d12ComposeMapCbv(c, w, columns, true);
+			std::copy(std::begin(columns), std::end(columns), xefg);
+			SetXefgSplat(w, jitter, xefg);
+			CHECK(columns[18] == 961u && xefg[18] == 960u && columns[19] == 540u && word(xefg[16]) == 0.25f && word(xefg[17]) == -0.125f);
+			for (int i = 0; i < 64; ++i)
+				CHECK(i == 16 || i == 17 || i == 18 || columns[i] == xefg[i]);
+		}
+
 		// XeFG may use the memory of model 16's flow again before the composition, which reads the map of it
 		for (const bool copied : { false, true })
 		{

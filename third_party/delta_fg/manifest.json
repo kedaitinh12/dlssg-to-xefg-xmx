@@ -1472,6 +1472,57 @@
         "HUDLESS"
       ],
       "dxc_version": "v1.10.2611"
+    },
+    "D12SharpXefg": {
+      "dxil_file": "D12SharpXefg.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "compose2_xefg",
+      "source": "DeltaSharpQuads.hlsl",
+      "source_commit": "build80",
+      "defines": [],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12SharpXefgHudless": {
+      "dxil_file": "D12SharpXefgHudless.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "compose2_xefg",
+      "source": "DeltaSharpQuads.hlsl",
+      "source_commit": "build80",
+      "defines": [
+        "HUDLESS"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12SharpFull": {
+      "dxil_file": "D12SharpFull.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "compose2_xefg",
+      "source": "DeltaSharpQuads.hlsl",
+      "source_commit": "build80",
+      "defines": [
+        "FULL"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12SharpFullHudless": {
+      "dxil_file": "D12SharpFullHudless.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "compose2_xefg",
+      "source": "DeltaSharpQuads.hlsl",
+      "source_commit": "build80",
+      "defines": [
+        "FULL",
+        "HUDLESS"
+      ],
+      "dxc_version": "v1.10.2611"
     }
   },
   "d3d12_tier4_verified": false,
@@ -1621,6 +1672,62 @@
       "source_commit": "build71",
       "defines": [
         "COLUMNS",
+        "HUD",
+        "LIST=1"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12SharpXefgList": {
+      "dxil_file": "D12SharpXefgList.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_compose_xefg",
+      "source": "DeltaSharpQuads.hlsl",
+      "source_commit": "build80",
+      "defines": [
+        "LIST=0"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12SharpXefgHud": {
+      "dxil_file": "D12SharpXefgHud.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_compose_xefg",
+      "source": "DeltaSharpQuads.hlsl",
+      "source_commit": "build80",
+      "defines": [
+        "HUD",
+        "LIST=1"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12SharpFullList": {
+      "dxil_file": "D12SharpFullList.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_compose_xefg",
+      "source": "DeltaSharpQuads.hlsl",
+      "source_commit": "build80",
+      "defines": [
+        "FULL",
+        "LIST=0"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12SharpFullHud": {
+      "dxil_file": "D12SharpFullHud.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_compose_xefg",
+      "source": "DeltaSharpQuads.hlsl",
+      "source_commit": "build80",
+      "defines": [
+        "FULL",
         "HUD",
         "LIST=1"
       ],

@@ -4,6 +4,8 @@
 // D3D12 "Sharper motion" 2x2 quad composition shader (cs_6_4, -DCOLUMNS) -> D12SharpQuads.dxil (+ Tier 4 LIST/HUD variants).
 
 // HUDLESS: with the game's interface added afterwards (DeltaHudless.hlsli), for XeFG's composition mode 4.
+// Without COLUMNS it goes by the splat that XeFG's warp has read, whichever wrote it: XeFG's own, the padded one, model 16's.
+// FULL, only without COLUMNS: for motion vectors of the output's size, whose splat has a cell for every pixel.
 
 cbuffer SharpQuadsParams : register(b0)
 {
@@ -15,7 +17,7 @@ cbuffer SharpQuadsParams : register(b0)
     uint4 source;       // origin of the two unmoved frames in zw, with HUDLESS of the newer one without its interface in xy
     uint4 origin;       // of the image to write
     uint4 limit;        // its size
-    uint4 splat;        // word 18 = cols row stride (w[16] + 1), word 19 = cols rows (w[17])
+    uint4 splat;        // word 18 = cols row stride (w[16] + 1, without COLUMNS w[16]), word 19 = cols rows (w[17]); with FULL, the jitter in xy
     float4 inverse;
     float4 flowStep;
     uint4 flowLast;     // word 31 = HUD pair stamp (0 when HUD off)
@@ -46,7 +48,13 @@ Texture2D<float2> motion : register(t29);
 Texture2D<float> noise : register(t31);
 RWByteAddressBuffer map0 : register(u10);
 RWByteAddressBuffer map1 : register(u11);
+#ifdef COLUMNS
+#define SPLAT_BINDING DELTA_SPLAT_COLUMNS
 RWByteAddressBuffer cols : register(u12);
+#else
+#define SPLAT_BINDING DELTA_SPLAT_XEFG
+ByteAddressBuffer cols : register(t33);
+#endif
 #ifdef LIST
 ByteAddressBuffer listsRead : register(t32);
 #endif
@@ -138,14 +146,25 @@ float alikeMotion(float2 v)
 float2 quadMotion(int2 corner, out bool edge)
 {
     const float2 middle = float2(corner) + 1.0f;
+#ifdef FULL
+    const precise float2 position = middle * INVERSE_SIZE * cells.xy + asfloat(splat.xy);
+#else
     const precise float2 position = middle * INVERSE_SIZE * cells.xy + motionScale.zw;
+#endif
     const int2 last = CELLS - 1;
     const int2 cell = clamp(int2(floor(position)), int2(0, 0), last);
+    const uint plane = splat.z * splat.w;
+#ifdef FULL // the quad's own four, against its first
+    const int2 lo = corner;
+    const int2 hi = corner + 1;
+    const uint x = landed(lo, 0u);
+    const uint y = landed(lo, plane);
+#else
     const int2 lo = max(cell - 1, int2(0, 0));
     const int2 hi = min(cell + 1, last);
-    const uint plane = splat.z * splat.w;
     const uint x = landed(cell, 0u);
     const uint y = landed(cell, plane);
+#endif
     const uint4 xs = uint4(landed(lo, 0u), landed(int2(hi.x, lo.y), 0u), landed(int2(lo.x, hi.y), 0u), landed(hi, 0u));
     const uint4 ys = uint4(landed(lo, plane), landed(int2(hi.x, lo.y), plane), landed(int2(lo.x, hi.y), plane), landed(hi, plane));
 
@@ -221,7 +240,7 @@ float3 sharp(float3 s[4][4], uint i, float3 sharpen, out float3 sum)
 }
 
 #ifdef LIST
-[RootSignature(DELTA_OPTICAL_HUD_COMPOSE_ROOT_SIG)]
+[RootSignature(DELTA_OPTICAL_HUD_COMPOSE_ROOT_SIG_WITH(SPLAT_BINDING))]
 #ifdef COMPOSE_WAVE
 [WaveSize(COMPOSE_WAVE)]
 #endif
@@ -233,7 +252,7 @@ void main(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
         return;
     const uint3 dispatchThreadId = uint3(tile * 8u + groupThreadId.xy, 0u);
 #else
-[RootSignature(DELTA_OPTICAL_COMPOSE2_ROOT_SIG)]
+[RootSignature(DELTA_OPTICAL_COMPOSE2_ROOT_SIG_WITH(SPLAT_BINDING))]
 #ifdef COMPOSE_WAVE
 [WaveSize(COMPOSE_WAVE)]
 #endif

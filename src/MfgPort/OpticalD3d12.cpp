@@ -137,6 +137,8 @@ namespace
 		std::vector<uint8_t> motionMapColumnsNormal; // may be missing
 		std::vector<uint8_t> sharpQuads;
 		std::vector<uint8_t> sharpQuadsHudless;
+		// By the splat that XeFG's warp reads, where there's none of this mod's (each one optional). [1]: motion vectors of the output's size
+		struct SharpXefg { std::vector<uint8_t> quads, hudless, list, hud; } sharpXefg[2];
 		bool colSplatValid = false;
 		bool sharpValid = false;
 		bool colSharpVerified = false;
@@ -226,6 +228,8 @@ namespace
 		ComPtr<ID3D12PipelineState> psoMotionMapColumnsNormal;
 		ComPtr<ID3D12PipelineState> psoSharpQuads;
 		ComPtr<ID3D12PipelineState> psoSharpQuadsHudless; // UI interpolation off
+		struct SharpXefg { ComPtr<ID3D12PipelineState> quads, hudless, list, hud; } psoSharpXefg[2]; // as ShaderBlobs has them
+		ComPtr<ID3D12RootSignature> compose2XefgRs, hudComposeXefgRs;
 		std::atomic<bool> colSplatPsosReady{false};
 		std::atomic<bool> sharpPsosReady{false};
 		std::atomic<bool> colSharpCompiling{false};
@@ -328,6 +332,7 @@ namespace
 		bool armedHudRbCommitted = false;
 		bool lastComposeKnown = false;
 		bool lastComposeUseQuads = true;
+		bool lastComposeSharp = false; // it had what Sharper motion needs, whether or not M1 held that back
 		uint64_t lastOpticalCommitExec = 0;
 		uint64_t lastCleanerUiCommitExec = 0;
 
@@ -360,8 +365,9 @@ namespace
 		uint64_t sharpPlainCount = 0;
 		bool loggedColOn = false;
 		bool loggedColOff = false;
-		bool loggedSharpNoColumns = false;
+		bool loggedSharpNoSplat = false;
 		bool loggedSharpNotQuads = false;
+		uint32_t loggedSharpBy = 0; // 1: with columns, 2: by the splat of XeFG's warp
 		std::string sharpLastReason = "none";
 		bool latchedSuspend = false;
 		bool latchedNotNeeded = false; // and why: onlyForCleanerUi, and it isn't
@@ -391,6 +397,9 @@ namespace
 		OpticalD3d12Policy::D3d12DescriptorInfo armedFrameB{};
 		OpticalD3d12Policy::D3d12DescriptorInfo armedMotion{};
 		OpticalD3d12Policy::D3d12DescriptorInfo armedNoise{};
+		OpticalD3d12Policy::D3d12DescriptorInfo armedSplat{}; // as the warp has it, for Sharper motion
+		bool armedSplatUntouched = false;                     // still readable, and what it was then
+		uint32_t armedJitter[2]{};
 		bool execSplatStaleTrippedLogged = false;
 		uint64_t execLastSplatResource = 0;
 
@@ -565,6 +574,17 @@ namespace
 		}
 	}
 
+	void NoteSharpLocked(bool byColumns) noexcept
+	{
+		++gRt.sharpColumnsCount;
+		gRt.sharpLastReason = "ok";
+		if (const uint32_t by = byColumns ? 1u : 2u; !(gRt.loggedSharpBy & by))
+		{
+			gRt.loggedSharpBy |= by;
+			EmitLog("sharp_motion", byColumns ? R"({"state":"on","splat":"columns"})" : R"({"state":"on","splat":"xefg"})");
+		}
+	}
+
 	void WriteSlotTriplet(uint8_t* slotBase, OpticalD3d12Policy::SlotTriplet which, OpticalD3d12Policy::DispatchArgs a) noexcept
 	{
 		const D3D12_DISPATCH_ARGUMENTS d{ a.x, a.y, a.z };
@@ -630,6 +650,14 @@ namespace
 		out.sharpValid = out.colSplatValid && c4;
 		loadIfThere("D12SharpQuadsHudless", "D12SharpQuadsHudless.dxil", out.sharpQuadsHudless);
 		loadIfThere("D12MotionMapColumnsNormal", "D12MotionMapColumnsNormal.dxil", out.motionMapColumnsNormal);
+		loadIfThere("D12SharpXefg", "D12SharpXefg.dxil", out.sharpXefg[0].quads);
+		loadIfThere("D12SharpXefgHudless", "D12SharpXefgHudless.dxil", out.sharpXefg[0].hudless);
+		loadIfThere("D12SharpXefgList", "D12SharpXefgList.dxil", out.sharpXefg[0].list);
+		loadIfThere("D12SharpXefgHud", "D12SharpXefgHud.dxil", out.sharpXefg[0].hud);
+		loadIfThere("D12SharpFull", "D12SharpFull.dxil", out.sharpXefg[1].quads);
+		loadIfThere("D12SharpFullHudless", "D12SharpFullHudless.dxil", out.sharpXefg[1].hudless);
+		loadIfThere("D12SharpFullList", "D12SharpFullList.dxil", out.sharpXefg[1].list);
+		loadIfThere("D12SharpFullHud", "D12SharpFullHud.dxil", out.sharpXefg[1].hud);
 
 		// Optional DX-F1/F2 Tier 4 Cleaner UI blobs: missing or pending hashes never break W1d.
 		out.tier4Verified = (mf.find(R"("d3d12_tier4_verified": true)") != std::string::npos);
@@ -958,6 +986,13 @@ namespace
 		ComPtr<ID3D12PipelineState> pSharpList, pSharpHud;
 		ComPtr<ID3D12PipelineState> pGrow, pNear, pLayer, pCompLayer;
 		ComPtr<ID3D12PipelineState> pSharpListW32, pSharpHudW32, pCompLayerW32;
+		ComPtr<ID3D12RootSignature> composeXefgRs;
+		RuntimeState::SharpXefg pSharpXefg[2];
+		bool wantSharp = false;
+		{
+			std::lock_guard lock(gRt.mutex);
+			wantSharp = gRt.sharpMotionEnabled;
+		}
 
 		bool f1Ok = false;
 		bool sharpOk = false;
@@ -976,10 +1011,19 @@ namespace
 			if (f1Ok)
 				createPso("D12HudTilesStats", gRt.blobs.hudTilesStats, pTilesStats); // without it there are no numbers for the menu and Auto
 		}
-		if (f1Ok && gRt.blobs.tier4SharpValid)
+		if (f1Ok && wantSharp && gRt.blobs.tier4SharpValid)
 		{
 			sharpOk = createPso("D12SharpQuadsList", gRt.blobs.sharpQuadsList, pSharpList) &&
 			          createPso("D12SharpQuadsHud", gRt.blobs.sharpQuadsHud, pSharpHud);
+			// Those by XeFG's splat change nothing else if they aren't there or can't be made
+			if (const auto& own = gRt.blobs.sharpXefg[0]; sharpOk && !own.list.empty() && createRs("D12SharpXefgList", own.list, composeXefgRs))
+				for (int full = 0; full < 2; ++full)
+				{
+					const auto& from = gRt.blobs.sharpXefg[full];
+					if (!from.list.empty() && !from.hud.empty() &&
+					    createPso(full ? "D12SharpFullList" : "D12SharpXefgList", from.list, pSharpXefg[full].list))
+						createPso(full ? "D12SharpFullHud" : "D12SharpXefgHud", from.hud, pSharpXefg[full].hud);
+				}
 		}
 		if (f1Ok && gRt.blobs.tier4F2Valid)
 		{
@@ -1020,6 +1064,12 @@ namespace
 				gRt.psoSharpQuadsHud = std::move(pSharpHud);
 				gRt.psoSharpQuadsListW32 = std::move(pSharpListW32);
 				gRt.psoSharpQuadsHudW32 = std::move(pSharpHudW32);
+				gRt.hudComposeXefgRs = std::move(composeXefgRs);
+				for (int full = 0; full < 2; ++full)
+				{
+					gRt.psoSharpXefg[full].list = std::move(pSharpXefg[full].list);
+					gRt.psoSharpXefg[full].hud = std::move(pSharpXefg[full].hud);
+				}
 				gRt.tier4SharpPsosReady.store(true, std::memory_order_release);
 			}
 			if (f2Ok)
@@ -1083,6 +1133,8 @@ namespace
 
 		ComPtr<ID3D12RootSignature> splatRs, warp2Rs, compose2Rs;
 		ComPtr<ID3D12PipelineState> pClear, pInv, pStd, pMapCols, pMapColsNormal, pSharp, pSharpW32, pHudless, pHudlessW32;
+		ComPtr<ID3D12RootSignature> compose2XefgRs;
+		RuntimeState::SharpXefg pSharpXefg[2];
 		bool colOk = false;
 		bool sharpOk = false;
 
@@ -1107,6 +1159,15 @@ namespace
 				createPso("D12SharpQuadsHudless", gRt.blobs.sharpQuadsHudless, pHudless);
 			if (pHudless && gRt.composeWave32 && !gRt.blobs.sharpQuadsHudlessW32.empty())
 				createPso("D12SharpQuadsHudlessW32", gRt.blobs.sharpQuadsHudlessW32, pHudlessW32);
+			if (const auto& own = gRt.blobs.sharpXefg[0]; sharpOk && !own.quads.empty() && createRs("D12SharpXefg", own.quads, compose2XefgRs))
+				for (int full = 0; full < 2; ++full)
+				{
+					const auto& from = gRt.blobs.sharpXefg[full];
+					if (!from.quads.empty())
+						createPso(full ? "D12SharpFull" : "D12SharpXefg", from.quads, pSharpXefg[full].quads);
+					if (!from.hudless.empty())
+						createPso(full ? "D12SharpFullHudless" : "D12SharpXefgHudless", from.hudless, pSharpXefg[full].hudless);
+				}
 		}
 		gInternalPsoCreate = false;
 
@@ -1138,6 +1199,12 @@ namespace
 			gRt.psoSharpQuadsW32 = std::move(pSharpW32);
 			gRt.psoSharpQuadsHudless = std::move(pHudless);
 			gRt.psoSharpQuadsHudlessW32 = std::move(pHudlessW32);
+			gRt.compose2XefgRs = std::move(compose2XefgRs);
+			for (int full = 0; full < 2; ++full)
+			{
+				gRt.psoSharpXefg[full].quads = std::move(pSharpXefg[full].quads);
+				gRt.psoSharpXefg[full].hudless = std::move(pSharpXefg[full].hudless);
+			}
 			gRt.sharpPsosReady.store(true, std::memory_order_release);
 			if (gRt.composeWave32)
 				LogComposeWave32Locked();
@@ -1564,30 +1631,20 @@ Status GetStatus() noexcept
 	else
 		s.columnSplatReason = gRt.colTracker.LastReason();
 
-	// SharpMotion status (usable is independent of M1 suspend flag per Spec §7.1)
+	// SharpMotion status (usable is independent of M1 suspend flag per Spec §7.1). It goes by the columns, or by the splat of XeFG's warp
 	const bool sharpReady = gRt.sharpPsosReady.load(std::memory_order_acquire);
 	s.sharpMotionEnabled = gRt.sharpMotionEnabled;
-	s.sharpMotionActive = gRt.sharpMotionEnabled && s.active && sharpReady && columnsCan &&
-	                      learnState == D3d12ColumnPolicy::LearnState::Learned;
-	s.sharpMotionUsable = gRt.sharpMotionEnabled && s.active && sharpReady && columnsCan &&
-	                      gRt.colTracker.IsUsableForMeasure();
+	s.sharpMotionUsable = gRt.sharpMotionEnabled && s.active && sharpReady && gRt.lastComposeSharp;
+	s.sharpMotionActive = s.sharpMotionUsable;
 	s.sharpMotionMeasureSuspended = gSharpMotionMeasureSuspended.load(std::memory_order_acquire);
 	s.sharpMotionColumns = gRt.sharpColumnsCount;
 	s.sharpMotionPlain = gRt.sharpPlainCount;
 	if (!gRt.sharpMotionEnabled)
 		s.sharpMotionReason = gRt.sharpMotionGateReason;
-	else if (gRt.colTracker.IsSessionDisabled())
-		s.sharpMotionReason = gRt.colTracker.SessionReason();
 	else if (colCompiling || !sharpReady)
 		s.sharpMotionReason = "compiling";
-	else if (noColumns)
-		s.sharpMotionReason = noColumns;
-	else if (learnState == D3d12ColumnPolicy::LearnState::Learning)
-		s.sharpMotionReason = "learning";
-	else if (learnState == D3d12ColumnPolicy::LearnState::Disabled)
-		s.sharpMotionReason = gRt.colTracker.LearnReason();
 	else
-		s.sharpMotionReason = (gRt.sharpLastReason == "none") ? "ok" : gRt.sharpLastReason;
+		s.sharpMotionReason = (gRt.sharpLastReason == "none") ? "waiting" : gRt.sharpLastReason;
 
 	// Tier 4 Cleaner UI status (usable is independent of M1 suspend flag per Spec §7.1)
 	const bool t4F1Ready = gRt.tier4F1PsosReady.load(std::memory_order_acquire);
@@ -2283,6 +2340,8 @@ void OnResourceBarrier(ID3D12GraphicsCommandList* /*list*/, UINT numBarriers, co
 				++gRt.probeSrcTrans;
 			}
 			gRt.sm.OnBarrierTransition(r, before, after, false);
+			if (r == gRt.armedSplat.resource && (after & OpticalD3d12Policy::kStateNonPixelShaderResource) == 0u)
+				gRt.armedSplatUntouched = false;
 			if (trackCol)
 			{
 				const bool toUav = (after & static_cast<uint32_t>(D3D12_RESOURCE_STATE_UNORDERED_ACCESS)) != 0u;
@@ -2621,6 +2680,9 @@ bool OnDispatch(
 			gRt.armedFlow = kind.model16 ? OpticalD3d12Policy::D3d12DescriptorInfo{} : dFlow;
 			gRt.armedFrameA = dFrameA; gRt.armedFrameB = dFrameB;
 			gRt.armedMotion = dMotion; gRt.armedNoise = dNoise;
+			gRt.armedSplat = dT8;
+			gRt.armedSplatUntouched = true;
+			std::copy_n(cParam.words.data() + 22, 2, gRt.armedJitter);
 			for (int i = 0; i < 4; ++i) gRt.armedWarpU[i] = dU[i];
 		};
 
@@ -3106,6 +3168,18 @@ bool OnDispatch(
 		uint32_t cbComp[64]{};
 		const bool model16 = gRt.armedKind.model16;
 		OpticalD3d12Policy::PackD3d12ComposeMapCbv(c, gRt.armedWarpWords, cbComp, model16);
+
+		// Sharper motion goes by the columns of this mod's splat, or by the one that XeFG's warp has read: with the padded splat, model 16 or
+		// motion vectors of the output's size there are no columns
+		const bool sharpKernels = gRt.sharpMotionEnabled && gRt.sharpPsosReady.load(std::memory_order_acquire) &&
+		                          gRt.compose2Rs && gRt.psoSharpQuads && gRt.dummyBuf;
+		const bool byColumns = sharpKernels && gRt.cols && gRt.colTracker.IsBound();
+		const auto& sharpXefg = gRt.psoSharpXefg[gRt.armedKind.fullMotion ? 1 : 0];
+		const char* splatReason = !sharpKernels || byColumns ? "ok" : !gRt.compose2XefgRs || !sharpXefg.quads ? "no_kernel" :
+			OpticalD3d12Policy::CheckXefgSplat(gRt.armedWarpWords, gRt.armedSplat, gRt.armedSplatUntouched);
+		const bool byXefg = sharpKernels && !byColumns && std::strcmp(splatReason, "ok") == 0;
+		if (byXefg)
+			OpticalD3d12Policy::SetXefgSplat(gRt.armedWarpWords, gRt.armedJitter, cbComp);
 		std::memcpy(slotBase + kOffCbvCompose, cbComp, sizeof(cbComp));
 
 		gRt.lastComposeKnown = true;
@@ -3115,11 +3189,12 @@ bool OnDispatch(
 
 		// 2. Bind compose root sig, 13 tables, CBV, root UAVs, PSO (Spec §4.3 & r4)
 		const D3D12_GPU_VIRTUAL_ADDRESS ringGpu = gRt.uploadRing->GetGPUVirtualAddress() + slotOffset;
-		const bool sharpWant = gRt.sharpMotionEnabled && !gRt.latchedSharpSuspend && !gRt.latchedForceDisableSharp;
-		const bool sharpReady = sharpWant && gRt.sharpPsosReady.load(std::memory_order_acquire) &&
-		                        gRt.compose2Rs && gRt.psoSharpQuads && gRt.cols && gRt.dummyBuf;
-		const bool useSharpQuads = act.useQuads && sharpReady && gRt.colTracker.IsBound();
-		const bool useSharpHudless = act.addsInterface && sharpReady && gRt.psoSharpQuadsHudless && gRt.colTracker.IsBound();
+		const bool sharpNow = !gRt.latchedSharpSuspend && !gRt.latchedForceDisableSharp;
+		const bool canSharpQuads = act.useQuads && (byColumns || byXefg);
+		const bool canSharpHudless = act.addsInterface && (byColumns ? gRt.psoSharpQuadsHudless.Get() : byXefg ? sharpXefg.hudless.Get() : nullptr);
+		gRt.lastComposeSharp = canSharpQuads || canSharpHudless;
+		const bool useSharpQuads = canSharpQuads && sharpNow;
+		const bool useSharpHudless = canSharpHudless && sharpNow;
 
 		const bool useHudCompose = gRt.armedHudActive && act.useQuads &&
 		                           gRt.hudComposeRs && gRt.psoComposeQuadsList && gRt.psoComposeQuadsHud &&
@@ -3129,12 +3204,12 @@ bool OnDispatch(
 		if (useHudCompose)
 		{
 			const bool useSharpList = useSharpQuads && gRt.tier4SharpPsosReady.load(std::memory_order_acquire) &&
-			                          gRt.psoSharpQuadsList && gRt.psoSharpQuadsHud;
+			                          (byXefg ? gRt.hudComposeXefgRs && sharpXefg.list && sharpXefg.hud : gRt.psoSharpQuadsList && gRt.psoSharpQuadsHud);
 			const uint32_t currParity = gRt.armedHudCandParity;
 			const uint32_t prevParity = currParity ^ 1u;
 			const D3D12_GPU_VIRTUAL_ADDRESS dummyGpu = gRt.dummyBuf->GetGPUVirtualAddress();
 
-			if (useSharpList)
+			if (useSharpList && byColumns)
 				EmitColsUavBarrier(list, cb);
 			EmitMapUavBarrier(list, cb);
 			EmitSingleUavBarrier(list, cb, gRt.hudMask[currParity].Get());
@@ -3147,33 +3222,40 @@ bool OnDispatch(
 				D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
 				kHudListsRead);
 
-			cb.setRootSig(list, gRt.hudComposeRs.Get());
-			for (UINT i = 0; i < 8; ++i) cb.setRootTable(list, i, cTbl[i]);
-			cb.setRootSrv(list, 8u, gRt.armedFlowVa);
-			cb.setRootTable(list, 9u, gRt.armedWarpTables[1]);
-			cb.setRootTable(list, 10u, gRt.armedWarpTables[2]);
-			cb.setRootTable(list, 11u, gRt.armedWarpTables[3]);
-			cb.setRootTable(list, 12u, gRt.armedWarpTables[5]);
-			cb.setRootCbv(list, 13u, ringGpu + kOffCbvCompose);
-			cb.setRootUav(list, 14u, gRt.map0->GetGPUVirtualAddress());
-			cb.setRootUav(list, 15u, gRt.map1->GetGPUVirtualAddress());
-			cb.setRootUav(list, 16u, useSharpList ? gRt.cols->GetGPUVirtualAddress() : dummyGpu);
-			cb.setRootUav(list, 17u, gRt.hudMask[currParity]->GetGPUVirtualAddress());
-			cb.setRootUav(list, 18u, dummyGpu);
-			cb.setRootUav(list, 19u, gRt.armedHudUseLayer ? gRt.hudWide[currParity]->GetGPUVirtualAddress() : dummyGpu);
-			cb.setRootUav(list, 20u, gRt.armedHudUseLayer ? gRt.hudLayer[prevParity]->GetGPUVirtualAddress() : dummyGpu);
-			cb.setRootUav(list, 21u, gRt.armedHudUseLayer ? gRt.hudLayer[currParity]->GetGPUVirtualAddress() : dummyGpu);
-			cb.setRootSrv(list, 22u, gRt.hudLists->GetGPUVirtualAddress());
+			const auto bind = [&](bool xefgSplat) {
+				cb.setRootSig(list, xefgSplat ? gRt.hudComposeXefgRs.Get() : gRt.hudComposeRs.Get());
+				for (UINT i = 0; i < 8; ++i) cb.setRootTable(list, i, cTbl[i]);
+				cb.setRootSrv(list, 8u, gRt.armedFlowVa);
+				cb.setRootTable(list, 9u, gRt.armedWarpTables[1]);
+				cb.setRootTable(list, 10u, gRt.armedWarpTables[2]);
+				cb.setRootTable(list, 11u, gRt.armedWarpTables[3]);
+				cb.setRootTable(list, 12u, gRt.armedWarpTables[5]);
+				cb.setRootCbv(list, 13u, ringGpu + kOffCbvCompose);
+				cb.setRootUav(list, 14u, gRt.map0->GetGPUVirtualAddress());
+				cb.setRootUav(list, 15u, gRt.map1->GetGPUVirtualAddress());
+				if (xefgSplat) cb.setRootSrv(list, 16u, gRt.armedSplat.gpuVa);
+				else cb.setRootUav(list, 16u, useSharpList && byColumns ? gRt.cols->GetGPUVirtualAddress() : dummyGpu);
+				cb.setRootUav(list, 17u, gRt.hudMask[currParity]->GetGPUVirtualAddress());
+				cb.setRootUav(list, 18u, dummyGpu);
+				cb.setRootUav(list, 19u, gRt.armedHudUseLayer ? gRt.hudWide[currParity]->GetGPUVirtualAddress() : dummyGpu);
+				cb.setRootUav(list, 20u, gRt.armedHudUseLayer ? gRt.hudLayer[prevParity]->GetGPUVirtualAddress() : dummyGpu);
+				cb.setRootUav(list, 21u, gRt.armedHudUseLayer ? gRt.hudLayer[currParity]->GetGPUVirtualAddress() : dummyGpu);
+				cb.setRootSrv(list, 22u, gRt.hudLists->GetGPUVirtualAddress());
+			};
+			const bool listByXefg = useSharpList && byXefg;
+			bind(listByXefg);
 
 			// 3 disjoint indirect dispatches (plain=0, mask=16, layer=32), no barrier needed between them
-			cb.setPso(list, useSharpList ? InWaves(gRt.psoSharpQuadsListW32, gRt.psoSharpQuadsList) : gRt.psoComposeQuadsList.Get());
+			cb.setPso(list, listByXefg ? sharpXefg.list.Get() : useSharpList ? InWaves(gRt.psoSharpQuadsListW32, gRt.psoSharpQuadsList) : gRt.psoComposeQuadsList.Get());
 			cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.hudLists.Get(), 0u, nullptr, 0u);
 
-			cb.setPso(list, useSharpList ? InWaves(gRt.psoSharpQuadsHudW32, gRt.psoSharpQuadsHud) : gRt.psoComposeQuadsHud.Get());
+			cb.setPso(list, listByXefg ? sharpXefg.hud.Get() : useSharpList ? InWaves(gRt.psoSharpQuadsHudW32, gRt.psoSharpQuadsHud) : gRt.psoComposeQuadsHud.Get());
 			cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.hudLists.Get(), 16u, nullptr, 0u);
 
 			if (gRt.armedHudUseLayer && gRt.psoComposeQuadsLayer)
 			{
+				if (listByXefg)
+					bind(false); // the one by the layer reads no splat, and has the other root signature
 				cb.setPso(list, InWaves(gRt.psoComposeQuadsLayerW32, gRt.psoComposeQuadsLayer));
 				cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.hudLists.Get(), 32u, nullptr, 0u);
 			}
@@ -3183,14 +3265,11 @@ bool OnDispatch(
 				D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
 			if (useSharpList)
-			{
-				++gRt.sharpColumnsCount;
-				gRt.sharpLastReason = "ok";
-			}
+				NoteSharpLocked(byColumns);
 		}
 		else if (useSharpQuads || useSharpHudless)
 		{
-			cb.setRootSig(list, gRt.compose2Rs.Get());
+			cb.setRootSig(list, byXefg ? gRt.compose2XefgRs.Get() : gRt.compose2Rs.Get());
 			for (UINT i = 0; i < 8; ++i) cb.setRootTable(list, i, cTbl[i]);
 			cb.setRootSrv(list, 8, gRt.armedFlowVa);           // t17 flow
 			cb.setRootTable(list, 9, gRt.armedWarpTables[1]);  // t20 frame A
@@ -3200,23 +3279,25 @@ bool OnDispatch(
 			cb.setRootCbv(list, 13, ringGpu + kOffCbvCompose);
 			cb.setRootUav(list, 14, gRt.map0->GetGPUVirtualAddress());
 			cb.setRootUav(list, 15, gRt.map1->GetGPUVirtualAddress());
-			cb.setRootUav(list, 16, gRt.cols->GetGPUVirtualAddress());
+			if (byXefg) cb.setRootSrv(list, 16, gRt.armedSplat.gpuVa);
+			else cb.setRootUav(list, 16, gRt.cols->GetGPUVirtualAddress());
 			const D3D12_GPU_VIRTUAL_ADDRESS dummyGpu = gRt.dummyBuf->GetGPUVirtualAddress();
 			for (UINT u = 17u; u <= 21u; ++u) cb.setRootUav(list, u, dummyGpu);
-			cb.setPso(list, useSharpHudless ? InWaves(gRt.psoSharpQuadsHudlessW32, gRt.psoSharpQuadsHudless) : InWaves(gRt.psoSharpQuadsW32, gRt.psoSharpQuads));
+			if (byXefg) cb.setPso(list, useSharpHudless ? sharpXefg.hudless.Get() : sharpXefg.quads.Get());
+			else cb.setPso(list, useSharpHudless ? InWaves(gRt.psoSharpQuadsHudlessW32, gRt.psoSharpQuadsHudless) : InWaves(gRt.psoSharpQuadsW32, gRt.psoSharpQuads));
 
-			EmitColsUavBarrier(list, cb);
+			if (byColumns)
+				EmitColsUavBarrier(list, cb);
 			EmitMapUavBarrier(list, cb);
 			cb.dispatch(list, act.quadArgs.x, act.quadArgs.y, act.quadArgs.z);
-			++gRt.sharpColumnsCount;
-			gRt.sharpLastReason = "ok";
+			NoteSharpLocked(byColumns);
 		}
 		else
 		{
 			if (gRt.sharpMotionEnabled)
 			{
 				++gRt.sharpPlainCount;
-				if (!act.useQuads)
+				if (!act.useQuads && !act.addsInterface)
 				{
 					gRt.sharpLastReason = "not_quads";
 					if (!gRt.loggedSharpNotQuads)
@@ -3225,13 +3306,13 @@ bool OnDispatch(
 						EmitLog("sharp_motion", R"({"state":"off","reason":"not_quads"})");
 					}
 				}
-				else if (sharpReady && !gRt.colTracker.IsBound())
+				else if (sharpKernels && !gRt.lastComposeSharp)
 				{
-					gRt.sharpLastReason = "sharp_no_columns";
-					if (!gRt.loggedSharpNoColumns)
+					gRt.sharpLastReason = byColumns || byXefg ? "no_kernel" : splatReason; // the first: with the interface added
+					if (!gRt.loggedSharpNoSplat)
 					{
-						gRt.loggedSharpNoColumns = true;
-						EmitLog("sharp_motion", R"({"state":"off","reason":"sharp_no_columns"})");
+						gRt.loggedSharpNoSplat = true;
+						EmitLog("sharp_motion", R"({"state":"off","reason":")" + gRt.sharpLastReason + R"("})");
 					}
 				}
 			}

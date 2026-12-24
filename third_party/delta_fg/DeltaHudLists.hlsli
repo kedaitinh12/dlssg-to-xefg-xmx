@@ -54,7 +54,7 @@
         "minLOD=0.0f," \
         "maxLOD=3.402823466e+38f)"
 
-#define DELTA_OPTICAL_HUD_COMPOSE_ROOT_SIG \
+#define DELTA_OPTICAL_HUD_COMPOSE_ROOT_SIG_WITH(SPLAT) \
     "RootFlags(0)," \
     "DescriptorTable(SRV(t0, numDescriptors=5, space=0, flags=0))," \
     "DescriptorTable(SRV(t5, numDescriptors=3, space=0, flags=0))," \
@@ -72,7 +72,7 @@
     "CBV(b0, space=0, flags=DATA_VOLATILE)," \
     "UAV(u10, space=0, flags=DATA_VOLATILE)," \
     "UAV(u11, space=0, flags=DATA_VOLATILE)," \
-    "UAV(u12, space=0, flags=DATA_VOLATILE)," \
+    SPLAT \
     "UAV(u13, space=0, flags=DATA_VOLATILE)," \
     "UAV(u14, space=0, flags=DATA_VOLATILE)," \
     "UAV(u15, space=0, flags=DATA_VOLATILE)," \
@@ -90,6 +90,7 @@
         "borderColor=STATIC_BORDER_COLOR_OPAQUE_WHITE," \
         "minLOD=0.0f," \
         "maxLOD=3.402823466e+38f)"
+#define DELTA_OPTICAL_HUD_COMPOSE_ROOT_SIG DELTA_OPTICAL_HUD_COMPOSE_ROOT_SIG_WITH(DELTA_SPLAT_COLUMNS)
 
 
 static const uint PlainTiles = 0u;
