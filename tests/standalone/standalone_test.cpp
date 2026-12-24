@@ -874,8 +874,9 @@ void TwiceChecks(const std::vector<Shown>& all, int pictures)
 	Check("there is a frame between those that differ", generated * 10 > pictures * 4 && generated * 10 < pictures * 6, detail);
 }
 
-// A rate of its own, which the game's isn't a part of
-constexpr int kSteadyFps = 12;
+// A rate of its own, which the game's isn't a part of. As low as this, there are two frames at most for a picture of a game that is still quick enough
+// for the pacer: that many are made on every machine, more only where the host has the time (FrameBudget)
+constexpr int kSteadyFps = 7;
 void SteadyChecks(const std::vector<Shown>& all)
 {
 	constexpr double kApart = 1000.0 / kSteadyFps;
@@ -1172,13 +1173,20 @@ int main(int argc, char** argv)
 	const double each = twice ? 2.0 : 1.0; // of the game's for a picture that differs
 	const double soonest = 1.08 * median / each, latest = 240.0 / each;
 	period = (std::max)(33.0, 1.35 * median / each);
-	// A tenth of the period at least. Frame Warp learns from sixteen pictures in a row, so there one that is left out must not be a pause, either
-	bool fast = look ? 2.0 * period <= 250.0 : soonest * 11.0 <= latest * 9.0;
-	if (steady) // between two whole numbers of the frames that are shown
+	bool fast = soonest * 11.0 <= latest * 9.0; // a tenth of the period at least
+	if (look && 2.0 * period > 250.0)
+	{
+		// Frame Warp learns from sixteen pictures in a row, and one that is left out would be a pause here. So the host gets half as much time again as
+		// it needs, and hardly one is
+		period = 230.0;
+		unsteady = 0.06;
+		fast = 1.5 * median <= period * (1.0 - unsteady);
+	}
+	else if (steady) // between two whole numbers of the frames that are shown
 	{
 		const double step = 1000.0 / kSteadyFps;
-		fast = period <= 2.4 * step;
-		period = step * (period <= 1.4 * step ? 1.4 : 2.4);
+		fast = period <= 1.4 * step;
+		period = 1.4 * step;
 		unsteady = 0.06;
 	}
 	else if (fast && period * (1.0 + unsteady) > latest)
