@@ -1968,6 +1968,16 @@ namespace
 						   "Overridden by XEFG_FLIP_METERING=auto|on|off.");
 
 				const auto ps = Pacing::HostPresentWait::GetStatusSnapshot();
+				bool hostYields = Plugin::options.hostPacingYields.load(std::memory_order_relaxed);
+				if (api->Checkbox("Don't hold the game back (3x and more, experimental)", &hostYields))
+				{
+					Plugin::options.hostPacingYields.store(hostYields, std::memory_order_relaxed);
+					api->SetBool(self, "HostPacingYields", hostYields);
+					NotifySettingChanged(NoticeKind::LiveSaved, "Host pacing");
+				}
+				HelpMarker("XeFG makes a picture's frames only after the last frame before it was shown. Where the graphics card needs longer for the first one\n"
+						   "than one frame's share, even spacing slows the game itself down. With this the frames follow each other a little quicker then:\n"
+						   "the game keeps its rate, and one gap in each group is a little longer. Not with NVIDIA's flip metering.");
 				bool hostWarp = Plugin::options.hostFrameWarp.load(std::memory_order_relaxed);
 				if (api->Checkbox("Turn the frames with the mouse (Frame Warp, experimental)", &hostWarp))
 				{
@@ -1986,8 +1996,8 @@ namespace
 
 				if (ps.active)
 				{
-					const std::string pLine = std::format("Host pacing: {} ({}x, rate {:.2f} ms, p50/p95 {:.2f}/{:.2f} ms, late {})",
-						ps.state, ps.fgFactor, ps.rateMs, ps.p50Ms, ps.p95Ms, ps.lateFrames);
+					const std::string pLine = std::format("Host pacing: {} ({}x, rate {:.2f} ms, p50/p95 {:.2f}/{:.2f} ms, late {}{})",
+						ps.state, ps.fgFactor, ps.rateMs, ps.p50Ms, ps.p95Ms, ps.lateFrames, hostYields ? std::format(", step {:.0f} %", ps.stepShare * 100.0) : "");
 					Green(pLine.c_str());
 				}
 				else if (ps.poisoned)
@@ -2399,7 +2409,7 @@ namespace
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostFrameWarp", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SkipWaits", "FastNetworks", "ColumnSplat"
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostFrameWarp", "HostPacingYields", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SkipWaits", "FastNetworks", "ColumnSplat"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -2434,6 +2444,7 @@ namespace
 			Plugin::options.opticalCompose = false;
 			Plugin::options.opticalComposeD3d12 = false;
 			Plugin::options.hostFrameWarp = false;
+			Plugin::options.hostPacingYields = false;
 			Plugin::options.columnSplatD3d12 = false;
 			Plugin::options.composeWave32 = false;
 			Plugin::options.fastNetworksD3d12 = false;
@@ -3215,6 +3226,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.hostPacingMode.store(std::clamp(getIntSetting("HostPacingMode", 0), 0, 1), std::memory_order_relaxed);
 	Plugin::options.nvFlipMeteringMode.store(std::clamp(getIntSetting("HostFlipMetering", 0), 0, 2), std::memory_order_relaxed);
 	Plugin::options.hostFrameWarp = getBoolSetting("HostFrameWarp", false);
+	Plugin::options.hostPacingYields = getBoolSetting("HostPacingYields", false);
 	{
 		bool sfExplicit = false;
 		const bool sfVal = getBoolSetting("ShareFlows", Plugin::options.shareFlows, &sfExplicit);

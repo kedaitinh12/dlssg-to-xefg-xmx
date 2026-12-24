@@ -21,6 +21,7 @@
 #include <span>
 
 #include <d3d12.h>
+#include <wrl/client.h>
 
 #ifdef _MSC_VER
 #include <intrin.h>
@@ -137,6 +138,15 @@ struct RuntimeState
 	// left to the driver once a call has succeeded, and a refusal stops further calls for the session.
 	std::atomic<bool> nvFlipOk{ false };
 	std::atomic<bool> nvFlipFailed{ false };
+
+	// HoldBack. The fence passes n when the graphics card is through with everything that the game gave it for its nth picture
+	std::mutex pictureMutex;
+	Microsoft::WRL::ComPtr<ID3D12Fence> pictureFence;
+	ID3D12CommandQueue* pictureQueue = nullptr; // that it belongs to
+	uint64_t pictures = 0u; // so far
+	HoldBack holdBack;
+	std::atomic<int64_t> lastShownQpc{ 0 }; // when the last frame before a picture had been handed over
+	std::atomic<double> stepShare{ 1.0 };
 
 	uint32_t vendorId = 0u;
 	uint32_t fgFactor = 2u;
@@ -366,9 +376,9 @@ void MaybeLogPeriodicStats(RuntimeState& s, int64_t nowQpc) noexcept
 	const bool metered = s.nvMeteredAtomic.load(std::memory_order_relaxed);
 
 	Log::Info(
-		"host_pacing \"mode\":\"{}\",\"rate_ms\":{:.2f},\"late\":{},\"metered\":{},\"p50_ms\":{:.2f},\"p95_ms\":{:.2f},\"p99_ms\":{:.2f}",
+		"host_pacing \"mode\":\"{}\",\"rate_ms\":{:.2f},\"late\":{},\"metered\":{},\"p50_ms\":{:.2f},\"p95_ms\":{:.2f},\"p99_ms\":{:.2f},\"step_share\":{:.2f}",
 		PacingModeName(s.activeMode), rateMs, late, metered ? "true" : "false",
-		stats.p50Ms, stats.p95Ms, stats.p99Ms);
+		stats.p50Ms, stats.p95Ms, stats.p99Ms, s.stepShare.load(std::memory_order_relaxed));
 }
 
 void MaybeCheckHostFgStuck(RuntimeState& s, int64_t nowQpc) noexcept
@@ -418,6 +428,28 @@ void MaybeCheckHostFgStuck(RuntimeState& s, int64_t nowQpc) noexcept
 	}
 }
 
+bool WantsNoHoldBack(const RuntimeState& s) noexcept
+{
+	return Plugin::options.hostPacingYields.load(std::memory_order_relaxed) && s.pacingEnabled.load(std::memory_order_acquire) &&
+		!(s.nvMeteredAtomic.load(std::memory_order_relaxed) && s.nvFlipOk.load(std::memory_order_acquire)); // then it's the driver that spaces them
+}
+
+// The first frame that leads to a picture is shown from inside the game's own call, and that call waits for the last frame before. If it goes on
+// right after that one and the graphics card has nothing left to do for the picture, the game was held back
+void FollowPicture(RuntimeState& s) noexcept
+{
+	const std::lock_guard lock(s.pictureMutex);
+	if (!WantsNoHoldBack(s))
+		s.holdBack = {};
+	else if (s.pictureFence)
+	{
+		const int64_t shown = s.lastShownQpc.load(std::memory_order_acquire), since = NowQpc() - shown;
+		const uint64_t done = s.pictureFence->GetCompletedValue();
+		s.holdBack.Next(shown != 0 && since * 1000 < s.qpcFreq.QuadPart * 3 / 2 && done >= s.pictures && done != UINT64_MAX);
+	}
+	s.stepShare.store(s.holdBack.Share(), std::memory_order_relaxed);
+}
+
 // Per-presenter-thread scheduler state.
 thread_local HostWaitScheduler t_scheduler;
 thread_local uint64_t t_epoch = 0;
@@ -433,6 +465,7 @@ void EnterWorkerContext(RuntimeState& s, void* ctx) noexcept
 		t_epoch = epoch;
 		t_ctx = ctx;
 	}
+	t_scheduler.SetShare(s.stepShare.load(std::memory_order_relaxed));
 	if (s.layout && ctx)
 		t_ring = static_cast<uint8_t*>(ctx) + s.layout->ringOffset;
 }
@@ -573,6 +606,8 @@ int64_t PresentDetour(void* ctx, uint32_t a2, uint32_t a3, uint64_t a4, void* ar
 			TryPacePresent(s, ctx, arg5, arg6, arg7, false, index, mult, waitNs, late);
 		else if (caller == s.fgBase + s.layout->lastFrameCallerRva)
 			TryPacePresent(s, ctx, arg5, arg6, arg7, true, index, mult, waitNs, late);
+		else
+			FollowPicture(s);
 	}
 
 	if (QueueHooks::IsProbeEnabled())
@@ -611,6 +646,8 @@ int64_t PresentDetour(void* ctx, uint32_t a2, uint32_t a3, uint64_t a4, void* ar
 		xefg_measure::OnPresent(xefg_measure::Route::Host, p);
 	}
 	const int64_t res = s.nativePresent(ctx, a2, a3, a4, arg5, arg6, arg7);
+	if (enabled && s.fgBase && static_cast<uint8_t*>(XEFG_RETURN_ADDRESS()) == s.fgBase + s.layout->lastFrameCallerRva)
+		s.lastShownQpc.store(NowQpc(), std::memory_order_release);
 
 	s.totalPresents.fetch_add(1u, std::memory_order_relaxed);
 	MaybeCheckHostFgStuck(s, beforeQpc);
@@ -649,6 +686,7 @@ void* TimestampDetour(void* a1, int64_t* out, void* lookup, void* timing, uint32
 	if (t_ring)
 		std::memcpy(&ringMeasuredMs, t_ring + s.layout->ringMeasuredOffset, sizeof(ringMeasuredMs));
 
+	t_scheduler.SetShare(s.stepShare.load(std::memory_order_relaxed));
 	*out = t_scheduler.ComputeTimestampDeadline(*out, median, ringMeasuredMs, index, countPlus1);
 	return result;
 }
@@ -768,6 +806,14 @@ bool Attach(
 
 	s.presentQueue = presentQueue;
 	s.presentQueueAtomic.store(presentQueue, std::memory_order_release);
+	{
+		// Another swap chain: the queue may be another one at the same address
+		const std::lock_guard pictureLock(s.pictureMutex);
+		s.pictureFence.Reset();
+		s.pictureQueue = nullptr;
+		s.holdBack = {};
+		s.stepShare.store(1.0, std::memory_order_relaxed);
+	}
 	s.vendorId = vendorId;
 	s.fgFactor = std::max(2u, fgFactor);
 	s.vsync = vsync;
@@ -912,6 +958,27 @@ bool Attach(
 	return true;
 }
 
+void OnGamePicture() noexcept
+{
+	auto& s = State();
+	if (!WantsNoHoldBack(s))
+		return;
+	ID3D12CommandQueue* const queue = s.presentQueueAtomic.load(std::memory_order_acquire);
+	if (!queue)
+		return;
+	const std::lock_guard lock(s.pictureMutex);
+	if (s.pictureQueue != queue || !s.pictureFence)
+	{
+		Microsoft::WRL::ComPtr<ID3D12Device> device;
+		s.pictureFence.Reset();
+		if (FAILED(queue->GetDevice(IID_PPV_ARGS(&device))) || FAILED(device->CreateFence(s.pictures, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&s.pictureFence))))
+			return;
+		s.pictureQueue = queue;
+	}
+	if (SUCCEEDED(queue->Signal(s.pictureFence.Get(), s.pictures + 1u)))
+		++s.pictures;
+}
+
 void SetFgFactor(uint32_t fgFactor) noexcept
 {
 	auto& s = State();
@@ -1003,6 +1070,7 @@ StatusSnapshot GetStatusSnapshot() noexcept
 	snap.mode = s.activeMode;
 	snap.fgFactor = s.fgFactor;
 	snap.lateFrames = s.lateFrames.load(std::memory_order_relaxed);
+	snap.stepShare = s.stepShare.load(std::memory_order_relaxed);
 	snap.rateMs = static_cast<double>(s.lastPeriodNs.load(std::memory_order_relaxed)) / 1e6;
 	snap.state = s.state;
 

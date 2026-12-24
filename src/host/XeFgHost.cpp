@@ -1283,6 +1283,8 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 		return false;
 
 	gHostExecuteCount.fetch_add(1u, std::memory_order_relaxed);
+	if (params->firstFrameIndex == 0u)
+		Pacing::HostPresentWait::OnGamePicture();
 	if (params->firstFrameIndex == 0u && xemfg_warp::host::Take(cmdList, *params))
 		RestoreXeFgDescriptorHeap(cmdList, params->pDescriptorHeap);
 

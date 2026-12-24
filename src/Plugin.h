@@ -155,6 +155,8 @@ namespace Plugin
 		std::atomic_int32_t hostPacingMode = 0;
 		// NVIDIA flip metering on host route: 0 = Auto, 1 = On, 2 = Off (overridden by XEFG_FLIP_METERING)
 		std::atomic_int32_t nvFlipMeteringMode = 0;
+		// 3x and more on the host route: the pace of the frames gives in where it would hold the game back (Pacing::HoldBack)
+		std::atomic_bool hostPacingYields = false;
 		// Frame Warp on the host route (src/warp/HostWarp.h): each frame is turned to where the mouse points right before XeFG shows it
 		std::atomic_bool hostFrameWarp = false;
 		// Ignores game-supplied DLSSG.Reset (fixes games that spam Reset=1 every frame; internal safety resets still apply)

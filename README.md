@@ -234,7 +234,15 @@ has next to none of the game's and of frame generation's delay then. It is off u
 - It needs a few seconds of looking around in the game to find out how the view follows the mouse. The tab says when it knows.
 - The interface stays in place where the game gives XeFG a picture without it, or the interface by itself. Without those, what stands still on
   the screen while the view turns is taken for it.
-- It pauses while there is a cursor, and does nothing for gamepads. In a quick turn the edges of the picture are stretched.
+- It pauses while there is a cursor, and does nothing for gamepads. In a quick turn the edges of the picture are stretched, and what is missing of
+  the turn beyond that is made up for less and less instead of stopping at once.
+
+### Even frames that hold the game back
+
+XeFG makes a picture's frames only after the last frame before it was shown. From 3x on the mod shows them in even steps, so a graphics card that
+needs longer for the first frame than one of these steps makes the whole game slower. **Don't hold the game back (3x and more, experimental)**
+under *Pacing & latency* (`HostPacingYields=1`) makes the steps a little shorter while that happens: the game keeps more of its rate, and one gap
+in each group is a little longer than the others. It is off until you turn it on. Compare the game's own frame rate with and without it.
 
 ## Build
 
