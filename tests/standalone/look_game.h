@@ -141,7 +141,7 @@ public:
 	}
 	bool Frame(int) override
 	{
-		const double yaw = hand ? hand->At(Now() - kLookAge) * kLookPerCount : 0.0;
+		const double began = Now(), yaw = hand ? hand->At(began - kLookAge) * kLookPerCount : 0.0;
 		D3D11_MAPPED_SUBRESOURCE m{};
 		if (SUCCEEDED(context->Map(constants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m)))
 		{
@@ -158,7 +158,7 @@ public:
 		context->PSSetShader(pixel.Get(), nullptr, 0);
 		context->PSSetConstantBuffers(0, 1, constants.GetAddressOf());
 		context->Draw(3, 0);
-		shown.push_back({ Now(), yaw });
+		shown.push_back({ Now(), yaw, began });
 		return SUCCEEDED(chain->Present(0, 0));
 	}
 	bool Resize(UINT w, UINT h) override
@@ -171,7 +171,7 @@ public:
 
 	struct Picture
 	{
-		double at, yaw;
+		double at, yaw, began;
 	};
 	std::vector<Picture> shown;
 	std::unique_ptr<Hand> hand;

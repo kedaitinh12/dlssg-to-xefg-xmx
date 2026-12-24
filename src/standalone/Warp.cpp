@@ -39,14 +39,14 @@ int64_t TicksPerSecond() noexcept
 	return f;
 }
 
-// The mouse turns the view while the game has it for itself: not with a cursor on the screen, nor from another window
-bool Looks(HWND window) noexcept
+// The mouse turns the view while the game has it for itself: not with a cursor on the screen, nor from another window. Null then
+const char* Pause(HWND window) noexcept
 {
 	CURSORINFO c{ sizeof(c) };
 	if (GetCursorInfo(&c) && (c.flags & CURSOR_SHOWING) != 0u && c.hCursor != nullptr)
-		return false;
+		return "pauses, there is a cursor";
 	const HWND front = GetForegroundWindow();
-	return front != nullptr && GetAncestor(front, GA_ROOT) == GetAncestor(window, GA_ROOT);
+	return front != nullptr && GetAncestor(front, GA_ROOT) == GetAncestor(window, GA_ROOT) ? nullptr : "pauses, another window has the mouse";
 }
 
 void Turning(const xemfg_warp::Turn& t, float out[4]) noexcept
@@ -261,7 +261,9 @@ ID3D12Resource* Warp::Draw(ID3D12GraphicsCommandList* list, uint32_t slot, ID3D1
 	const int64_t now = Now();
 	const double ms = drawnAt != 0 ? static_cast<double>(now - drawnAt) * 1000.0 / static_cast<double>(TicksPerSecond()) : 0.0;
 	drawnAt = now;
-	const bool looks = Looks(window), known = look.Ready();
+	const char* const pause = Pause(window);
+	const bool looks = pause == nullptr, known = look.Ready();
+	does = !known ? "doesn't know how the view follows the mouse any more" : pause ? pause : "turns the frames";
 	const double part = fade.Next(wanted && looks && known, ms);
 
 	ID3D12DescriptorHeap* heaps[] = { heap.Get() };
@@ -328,6 +330,13 @@ const char* Warp::News() noexcept
 	{
 		told = true;
 		std::snprintf(news, sizeof(news), "Frame Warp: a picture has the mouse of %.0f ms before in it, a count turns the view by %.6f", look.AgeSeconds() * 1000.0, look.PerCount());
+		return news;
+	}
+	if (told && does != toldDoes && changes < 20u)
+	{
+		++changes;
+		toldDoes = does;
+		std::snprintf(news, sizeof(news), "Frame Warp %s", does);
 		return news;
 	}
 	return nullptr;

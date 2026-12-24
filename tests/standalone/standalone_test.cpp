@@ -738,6 +738,7 @@ void LookChecks(HWND window, LookGame11& game, const std::wstring& hostLog, cons
 	all.erase(all.begin(), all.begin() + static_cast<ptrdiff_t>((std::min)(from, all.size())));
 	double off = 0.0, left = 0.0, yaw = 0.0, yawBefore = 0.0;
 	int n = 0, picture = 0;
+	std::string trail; // to go through it again: what is missing in a frame / what it was turned by, in thousandths of a radian
 	for (const Shown& s : all)
 	{
 		if (s.picture != picture)
@@ -750,7 +751,19 @@ void LookChecks(HWND window, LookGame11& game, const std::wstring& hostLog, cons
 		off += std::fabs(want - drawn);
 		left += std::fabs(want - drawn - s.right);
 		++n;
+		char step[40];
+		std::snprintf(step, sizeof(step), " %.0f/%.0f", (want - drawn) * 1000.0, s.right * 1000.0);
+		if (trail.size() < 1200u)
+			trail += step;
 	}
+	// The mouse in a picture is as old as it was made to be and what the machine took to get the picture to the front
+	double youngest = 1e9, oldest = 0.0;
+	for (size_t i = game.shown.size() - (std::min)(game.shown.size(), size_t{ 60u }); i < game.shown.size(); ++i)
+	{
+		youngest = (std::min)(youngest, game.shown[i].at - game.shown[i].began + kLookAge);
+		oldest = (std::max)(oldest, game.shown[i].at - game.shown[i].began + kLookAge);
+	}
+	std::printf("the mouse in a picture is %.0f to %.0f ms old. missing/turned:%s\n", youngest, oldest, trail.c_str());
 	std::snprintf(detail, sizeof(detail), "%.4f radians off on average instead of %.4f, %d frames", n ? left / n : 0.0, n ? off / n : 0.0, n);
 	Check("frames are turned to where the mouse points", n > 60 && left < off * 0.45, detail);
 
@@ -1118,21 +1131,21 @@ int main(int argc, char** argv)
 		Check("frames are shown more evenly than the game's pictures", false, "too few frames");
 	sees("the surface over the window has them", first);
 
-	// Another size
-	SetWindowPos(window, HWND_TOPMOST, 40, 40, 400, 225, SWP_SHOWWINDOW);
+	// Another size, of as many pixels: the host needs as long for it, and the game goes on as quickly
+	SetWindowPos(window, HWND_TOPMOST, 40, 40, 360, 180, SWP_SHOWWINDOW);
 	size_t before = shownFrames();
-	const bool resized = game->Resize(400u, 225u) && until(20000.0, [&] { return shownFrames() > before + 16u; });
+	const bool resized = game->Resize(360u, 180u) && until(20000.0, [&] { return shownFrames() > before + 16u; });
 	Seen second{};
-	Check("it goes on after a new size", resized && play(16, &second) && Count(Text(hostLog), "picture 400x225") == 1u, std::to_string(shownFrames() - before) + " frames");
+	Check("it goes on after a new size", resized && play(16, &second) && Count(Text(hostLog), "picture 360x180") == 1u, std::to_string(shownFrames() - before) + " frames");
 	sees("the surface has the new size", second);
 
 	// Fewer pixels than the window: FSR 1 fills it
 	before = shownFrames();
 	if (game->Stretches())
 	{
-		const bool smaller = game->Resize(320u, 200u) && until(20000.0, [&] { return shownFrames() > before + 16u; });
+		const bool smaller = game->Resize(320u, 160u) && until(20000.0, [&] { return shownFrames() > before + 16u; });
 		Seen third{};
-		Check("a smaller picture is scaled up", smaller && play(16, &third) && Count(Text(hostLog), "picture 320x200") == 2u, std::to_string(shownFrames() - before) + " frames");
+		Check("a smaller picture is scaled up", smaller && play(16, &third) && Count(Text(hostLog), "picture 320x160") == 1u, std::to_string(shownFrames() - before) + " frames");
 		if (third.looks && third.black < third.looks)
 			Check("the scaled picture fills the window", third.black * 10 < third.looks, std::to_string(third.black) + " of " + std::to_string(third.looks) + " looks black");
 		else
@@ -1166,7 +1179,7 @@ int main(int argc, char** argv)
 		const bool opened = until(3000.0, [&] { return Count(Text(hostLog), "menu open") == 1u; }) && play(6, nullptr);
 		std::vector<DWORD> row;
 		int panel = 0;
-		if (Row(window, 225 / 2, row))
+		if (Row(window, 180 / 2, row))
 			for (const DWORD p : row)
 				panel += !Near(p, kDark, 6) && !Near(p, kLight, 6);
 		press(VK_INSERT);

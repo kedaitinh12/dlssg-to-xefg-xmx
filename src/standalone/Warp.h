@@ -50,7 +50,7 @@ public:
 	const xemfg_warp::Turn& Last() const noexcept { return last; } // what the last frame was turned by
 	const xemfg_warp::Turn& Seen() const noexcept { return seen; } // how the game's view turned to the picture that is shown now
 	const char* State() const noexcept { return state; }            // for the menu
-	const char* News() noexcept;                                      // for the log, once: null if there are none
+	const char* News() noexcept;                                      // for the log: null if there are none
 
 private:
 	static constexpr uint32_t kGridX = 32u, kGridY = 18u, kPlaces = kGridX * kGridY;
@@ -86,6 +86,8 @@ private:
 	uint32_t group = 0u, turns = 0u;
 	std::atomic<bool> ready{ false };
 	bool fresh = true, learn = false, mouseAsked = false, told = false, toldError = false;
+	const char *does = nullptr, *toldDoes = nullptr; // whether frames are turned, and why not
+	uint32_t changes = 0u;
 	int64_t drawnAt = 0;
 	char state[160]{}, news[200]{};
 };
