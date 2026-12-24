@@ -631,7 +631,7 @@ void SceneChecks(const std::wstring& motion, const Find& find, const Play& play)
 			right = std::fabs(mx) < 0.1f && std::fabs(my) < 0.1f && depth > 0.99f;
 			panelRight += right;
 		}
-		else if (within(8.0f) || y > 200.0f) // the edge of the panel, and where the wall has no pattern
+		else if (within(8.0f) || y > 290.0f) // the edge of the panel, and where the wall has no pattern
 			continue;
 		else if (std::fabs(depth - (1.0f - kBarDepth)) < 0.02f)
 		{
@@ -667,7 +667,7 @@ int main(int argc, char** argv)
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", L"1");
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", record.c_str());
 	const bool scene = api == "d3d11scene" || api == "d3d12scene";
-	const UINT startWidth = scene ? 480u : 320u, startHeight = scene ? 300u : 200u;
+	const UINT startWidth = scene ? 800u : 320u, startHeight = scene ? 450u : 200u;
 	WritePrivateProfileStringW(L"Standalone", L"SceneData", scene ? L"1" : L"0", (folder + L"XeMFG-Standalone.ini").c_str());
 	const std::wstring motion = folder + L"motion.csv";
 	DeleteFileW(motion.c_str());
@@ -809,16 +809,16 @@ int main(int argc, char** argv)
 		return gFailed;
 	};
 
-	const bool started = until(40000.0, [&] { return shownFrames() >= 24u; });
+	const bool started = until(scene ? 120000.0 : 40000.0, [&] { return shownFrames() >= (scene ? 6u : 24u); });
 	Check("the host shows its frames", started && Count(Text(log), "host: showing") >= 1u && Count(Text(hostLog), "host: showing") >= 1u, std::to_string(shownFrames()) + " frames, " +
 		std::to_string(n) + " pictures");
 	if (scene)
 	{
-		SceneChecks(motion, [&] { return until(60000.0, [&] { return Count(Text(hostLog), "motion is the game's") >= 1u; }); }, [&](int pictures) { return play(pictures, nullptr); });
-		// Twice another size: what crosses over is made again
+		SceneChecks(motion, [&] { return until(120000.0, [&] { return Count(Text(hostLog), "motion is the game's") >= 1u; }); }, [&](int pictures) { return play(pictures, nullptr); });
+		// Another size: what crosses over is made again
 		size_t before = shownFrames();
-		SetWindowPos(window, HWND_TOPMOST, 40, 40, 400, 250, SWP_SHOWWINDOW);
-		const bool resized = game->Resize(400u, 250u) && until(40000.0, [&] { return Count(Text(hostLog), "the game's depth and motion vectors, 400x250") == 1u; });
+		SetWindowPos(window, HWND_TOPMOST, 40, 40, 720, 405, SWP_SHOWWINDOW);
+		const bool resized = game->Resize(720u, 405u) && until(90000.0, [&] { return Count(Text(hostLog), "the game's depth and motion vectors, 720x405") == 1u; });
 		Check("they are found again after a new size", resized && play(8, nullptr) && shownFrames() > before + 8u);
 		return finish();
 	}

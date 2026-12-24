@@ -21,9 +21,12 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <iterator>
 #include <mutex>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 using Microsoft::WRL::ComPtr;
 
@@ -147,17 +150,42 @@ void WatchUpscalers() noexcept
 
 // ---- Direct3D 11 -------------------------------------------------------------------------------------------------------------------
 
-bool Reached(ID3D12Fence* fence, uint64_t value) noexcept { return value == 0u || fence->GetCompletedValue() >= value; }
+bool Reached(ID3D12Fence* fence, uint64_t value) noexcept { return !fence || value == 0u || fence->GetCompletedValue() >= value; }
 
-void WaitFor(ID3D12Fence* fence, uint64_t value) noexcept
+// Never for long: the game waits with it
+bool WaitFor(ID3D12Fence* fence, uint64_t value, DWORD ms) noexcept
 {
-	if (!fence || Reached(fence, value))
-		return;
+	if (Reached(fence, value))
+		return true;
 	const HANDLE e = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 	if (e && SUCCEEDED(fence->SetEventOnCompletion(value, e)))
-		WaitForSingleObject(e, 1000);
+		WaitForSingleObject(e, ms);
 	if (e)
 		CloseHandle(e);
+	return Reached(fence, value);
+}
+// What the graphics card may still be at when it isn't wanted any more: freed once it isn't
+struct Parked
+{
+	ComPtr<ID3D12Fence> fence;
+	uint64_t value;
+	std::vector<ComPtr<IUnknown>> objects;
+};
+std::vector<Parked> gParked; // under gMutex
+
+template <class... Objects>
+void Park(const ComPtr<ID3D12Fence>& fence, uint64_t value, const Objects&... objects)
+{
+	std::erase_if(gParked, [](const Parked& p) { return Reached(p.fence.Get(), p.value); });
+	if (Reached(fence.Get(), value))
+		return;
+	Parked p{ fence, value, {} };
+	const auto keep = [&](const auto& set) {
+		for (const auto& o : set)
+			p.objects.emplace_back(o);
+	};
+	(keep(objects), ...);
+	gParked.push_back(std::move(p));
 }
 
 ComPtr<ID3D12Resource> SharedTexture(ID3D12Device* device, uint32_t width, uint32_t height, DXGI_FORMAT format, D3D12_RESOURCE_FLAGS flags, HRESULT& hr) noexcept
@@ -195,8 +223,7 @@ struct Side
 
 	bool Open(ID3D11Device* d) noexcept
 	{
-		Idle();
-		*this = {};
+		Close();
 		ComPtr<IDXGIDevice> dx;
 		ComPtr<IDXGIAdapter> adapter;
 		ComPtr<ID3D11Device5> d5;
@@ -229,13 +256,17 @@ struct Side
 		return true;
 	}
 
-	void Idle() const noexcept { WaitFor(read.Get(), count); }
+	void Close() noexcept
+	{
+		Park(read, count, picture, std::initializer_list<ComPtr<ID3D12CommandQueue>>{ queue });
+		*this = {};
+	}
 
 	bool Fit(const D3D11_TEXTURE2D_DESC& d) noexcept
 	{
 		if (picture[0] && made.Width == d.Width && made.Height == d.Height && made.Format == d.Format)
 			return true;
-		Idle();
+		Park(read, count, picture);
 		const DXGI_FORMAT format = d.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ? DXGI_FORMAT_R8G8B8A8_UNORM :
 			d.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ? DXGI_FORMAT_B8G8R8A8_UNORM : d.Format;
 		ComPtr<ID3D11Device1> d1;
@@ -270,7 +301,7 @@ struct Side
 		D3D11_TEXTURE2D_DESC d{};
 		back->GetDesc(&d);
 		const uint32_t turn = static_cast<uint32_t>(count % kTurns);
-		if (!Fit(d) || !Reached(read.Get(), used[turn]))
+		if (!Fit(d) || !WaitFor(read.Get(), used[turn], 100u)) // four pictures behind: only a very slow graphics card is
 			return nullptr;
 		if (d.SampleDesc.Count > 1u)
 			context->ResolveSubresource(picture11[turn].Get(), 0, back.Get(), 0, d.Format);
@@ -346,7 +377,7 @@ struct Out
 			return true;
 		if (!opened)
 			return false; // its handles may be in use right now
-		WaitFor(own.Get(), count);
+		Park(own, count, depth, motion);
 		HRESULT hr = S_OK;
 		for (uint32_t i = 0; SUCCEEDED(hr) && i < kSlots; ++i)
 		{
@@ -415,7 +446,7 @@ struct Out
 
 	void Close() noexcept
 	{
-		WaitFor(own.Get(), count);
+		Park(own, count, depth, motion, allocators, std::initializer_list<ComPtr<ID3D12GraphicsCommandList>>{ list });
 		// The handles stay for the host if it hasn't opened them: closing them now could close another one's of the same value there
 		HANDLE kept[std::size(handles)]{};
 		std::copy(std::begin(handles), std::end(handles), kept);
@@ -450,8 +481,7 @@ void Detach(Following& f, uint32_t reason) noexcept
 	{
 		live::opti::Detach(reason);
 		f.out.Close();
-		f.side.Idle();
-		f.side = {};
+		f.side.Close();
 	}
 	f.chain = nullptr;
 	f.device = f.queue = nullptr;
@@ -495,7 +525,7 @@ bool Attach(Following& f, const ScenePlace& p) noexcept
 	if (!f.out.Open(static_cast<ID3D12CommandQueue*>(a.d3d12Queue)) || !live::opti::Attach(a))
 	{
 		f.out.Close();
-		f.side = {};
+		f.side.Close();
 		return false;
 	}
 	return true;
