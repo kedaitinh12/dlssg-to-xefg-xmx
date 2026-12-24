@@ -24,6 +24,7 @@
 #include "../MfgPort/Wmma/wmma_route.h"
 #include "../vulkan/VulkanPolicy.h"
 #include "../PeVersion.h"
+#include "../FineFlow.h"
 #include "../Plugin.h"
 #include "../Util.h"
 #include "../WarpProbe.h"
@@ -846,6 +847,7 @@ struct HostHudTierRuntime
 	bool hasLoggedTier = false;
 	HudTier::ActiveTier loggedTier = HudTier::ActiveTier::Interpolated;
 	uint32_t cleanerUiRealPair = 0;
+	FineFlow::OfPair flowSize;
 	bool loggedOverlay = false;
 	bool loggedOverlayBackbuffer = false;
 };
@@ -1533,6 +1535,13 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 	{
 		auto& rt = HostHudRuntime();
 		std::lock_guard lock(rt.mutex);
+		if (const uint32_t scales = rt.flowSize.For(params->firstFrameIndex, Plugin::options.fineFlow.load(std::memory_order_relaxed)); scales != 0u && params->networkScales == 0u)
+		{
+			if (!outCtx.hasPatchedExecParams)
+				outCtx.patchedExecParams = *params;
+			outCtx.hasPatchedExecParams = true;
+			outCtx.patchedExecParams.networkScales = scales;
+		}
 		outCtx.realPair = rt.cleanerUiRealPair;
 		outCtx.pairReset = (params->next.resetHistory != 0u);
 		// With the protection off the last decision is an old one

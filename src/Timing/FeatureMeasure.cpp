@@ -5,7 +5,9 @@
 
 #include "FeatureMeasure.h"
 
+#include "../FineFlow.h"
 #include "../Log.h"
+#include "../Plugin.h"
 #include "../QueueHooks.h"
 #include "../Util.h"
 #include "../VulkanRuntime.h"
@@ -342,6 +344,22 @@ void FastNetworksD3d12Suspend(bool off)
 	xefg_dp4a_port::SetFastNetworksMeasureSuspended(off);
 }
 
+bool FineFlowAvailable(std::string& reason)
+{
+	if (!Plugin::options.fineFlow.load(std::memory_order_relaxed))
+	{
+		reason = "off_in_menu";
+		return false;
+	}
+	reason = "not_seen";
+	return FineFlow::gPairs.load(std::memory_order_relaxed) != 0u;
+}
+
+void FineFlowSuspend(bool off)
+{
+	FineFlow::gSuspended.store(off, std::memory_order_relaxed);
+}
+
 const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 {
 	static const FeatureToggle kOverlapDlssg{ "overlap", &OverlapAvailableDlssg, &OverlapSuspend };
@@ -363,6 +381,7 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	static const FeatureToggle kCleanerUiVulkan{ "cleaner_ui", &CleanerUiAvailableVulkan, &CleanerUiSuspendVulkan };
 	static const FeatureToggle kComposeWave32{ "compose_wave32", &ComposeWave32Available, &ComposeWave32Suspend };
 	static const FeatureToggle kFastNetworksD3d12{ "fast_networks_d3d12", &FastNetworksD3d12Available, &FastNetworksD3d12Suspend };
+	static const FeatureToggle kFineFlow{ "fine_flow", &FineFlowAvailable, &FineFlowSuspend };
 
 	if (name == "overlap")
 	{
@@ -386,6 +405,7 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	if (name == "cleaner_ui") return route == Route::Vulkan ? &kCleanerUiVulkan : &kCleanerUi;
 	if (name == "compose_wave32") return &kComposeWave32;
 	if (name == "fast_networks_d3d12") return &kFastNetworksD3d12;
+	if (name == "fine_flow") return &kFineFlow;
 	return nullptr;
 }
 
@@ -487,6 +507,7 @@ void RestoreAllTogglesLocked(CoordinatorState& st) noexcept
 	xefg_optical_d3d12::SetForceDisableCleanerUiForMeasure(false);
 	ComposeWave32Suspend(false);
 	FastNetworksD3d12Suspend(false);
+	FineFlowSuspend(false);
 	RewrittenWarpSuspend(false);
 	SharpMotionSuspendVulkan(false);
 	CleanerUiSuspendVulkan(false);

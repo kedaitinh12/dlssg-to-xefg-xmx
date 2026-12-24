@@ -68,6 +68,7 @@ namespace Plugin
 		std::atomic_bool composeWave32 = false; // DX-W, RDNA 2
 		std::atomic_bool fastNetworksD3d12 = false; // Delta-FG's faster kernels for DP4A Performance, RDNA 2
 		std::atomic_bool sharpMotion = false;
+		std::atomic_bool fineFlow = false; // FineFlow.h (FineFlow, env XEFG_FINE_FLOW)
 		// W3: Skip unneeded barriers inside xvk CommandList (Vulkan native). Off by default.
 		std::atomic_bool skipWaits = false;
 		// W2: Fast RDNA 2 1440p DP4A Vulkan network kernels (6 kernels, Medium size). Off by default.

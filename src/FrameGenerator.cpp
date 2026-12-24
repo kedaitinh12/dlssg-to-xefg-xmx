@@ -4594,6 +4594,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	// Streamline/V-Sync/XeLL presents and the game's next real frame, avoiding front-loaded batch stalls.
 	params.firstFrameIndex = frameIndex - 1;
 	params.frameCount = 1;
+	params.networkScales = context->flowSize.For(params.firstFrameIndex, Plugin::options.fineFlow.load(std::memory_order_relaxed));
 
 	// When WMMA is selected and the D3D12->Vulkan VK_KHR_cooperative_matrix bridge is active, run the full XeFG
 	// batch on Vulkan hardware WMMA (16x16x16 SINT8->SINT32) with 1 fence bounce instead of D3D12 cs_6_6 DP4a.

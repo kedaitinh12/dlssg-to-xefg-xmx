@@ -9,6 +9,7 @@
 #include "../FrameGenerator.h"
 #include "../Log.h"
 #include "../ShutdownAdmission.h"
+#include "../FineFlow.h"
 #include "../Plugin.h"
 #include "../MfgPort/Cuda/cuda_layers.h"
 #include "../MfgPort/Cuda/cuda_route.h"
@@ -2135,6 +2136,7 @@ bool RecordVulkanBatchLocked(PendingBatch& batch) noexcept
 		vkParams.ppOutputs = xvkOutPtrs;
 		vkParams.pOutputBases = batch.outputBases;
 		vkParams.numInterpolatedFrames = static_cast<uint8_t>(batch.frameCount);
+		vkParams.networkScales = FineFlow::Scales(Plugin::options.fineFlow.load(std::memory_order_relaxed));
 		vkParams.firstFrameIndex = 0;
 		vkParams.frameCount = static_cast<uint8_t>(batch.frameCount);
 		vkParams.uiCompositionEnabled = batch.settings.uiMode != XEFGD_UI_MODE_AUTO;

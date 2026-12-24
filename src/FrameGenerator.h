@@ -8,6 +8,7 @@
 #include "HudTierPolicy.h"
 #include "EvalDiagnosticsPolicy.h"
 #include "FgResetPolicy.h"
+#include "FineFlow.h"
 #include "ContextLifecycle.h"
 #include "Timing/GpuProfiler.h"
 #include "GameReadsDonePolicy.h"
@@ -107,6 +108,7 @@ private:
 		xefgd_handle_t handle = nullptr;
 		ComPtr<ID3D12Resource> outputs[MaxFrames];
 		xefgd_2d_t outputBases[MaxFrames]{};
+		FineFlow::OfPair flowSize;
 
 		// 3-slot ring so CaptureList can capture frame N+1 while pair (N-1, N) is still executing on the FG queue
 		static constexpr uint32_t kFrameSlots = game_reads_done::kFrameSlotCount;

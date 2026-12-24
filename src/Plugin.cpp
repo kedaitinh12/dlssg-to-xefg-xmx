@@ -1816,6 +1816,17 @@ namespace
 					: "Keeps moving textures sharper, with HUDless UI as well. DX12: all models. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition\".");
 			}
 
+			bool fineFlow = Plugin::options.fineFlow;
+			if (api->Checkbox("Finer optical flow", &fineFlow))
+			{
+				Plugin::options.fineFlow = fineFlow;
+				api->SetBool(self, "FineFlow", fineFlow);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Finer optical flow");
+			}
+			HelpMarker("XeFG looks for motion at half of the picture's size instead of a quarter. That is for small and thin things\n"
+					   "that move by themselves, which the game's motion vectors miss. Costs a good deal of GPU time: with it those\n"
+					   "networks have four times as much to do. \"Measure in game\" says how much it is here. All models and APIs.");
+
 			bool ghostBuster = Plugin::options.ghostBuster;
 			if (api->Checkbox("GhostBuster anti-ghosting", &ghostBuster))
 			{
@@ -2403,7 +2414,7 @@ namespace
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SkipWaits", "FastNetworks", "ColumnSplat"
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "SkipWaits", "FastNetworks", "ColumnSplat"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -2442,6 +2453,7 @@ namespace
 			Plugin::options.fastNetworksD3d12 = false;
 			xefg_dp4a_port::ConfigureFastNetworks(false, {});
 			Plugin::options.sharpMotion = false;
+			Plugin::options.fineFlow = false;
 			Plugin::options.skipWaits = false;
 			Plugin::options.fastNetworks = false;
 			Plugin::options.columnSplat = false;
@@ -3179,6 +3191,9 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.composeWave32 = getBoolSetting("ComposeWave32", Plugin::options.composeWave32);
 	Plugin::options.fastNetworksD3d12 = getBoolSetting("FastNetworksD3D12", Plugin::options.fastNetworksD3d12);
 	Plugin::options.sharpMotion = getBoolSetting("SharpMotion", Plugin::options.sharpMotion);
+	Plugin::options.fineFlow = getBoolSetting("FineFlow", Plugin::options.fineFlow);
+	if (wchar_t flowEnv[8]{}; GetEnvironmentVariableW(L"XEFG_FINE_FLOW", flowEnv, 8) == 1 && (flowEnv[0] == L'0' || flowEnv[0] == L'1'))
+		Plugin::options.fineFlow = flowEnv[0] == L'1';
 	Plugin::options.skipWaits = getBoolSetting("SkipWaits", Plugin::options.skipWaits);
 	Plugin::options.fastNetworks = getBoolSetting("FastNetworks", Plugin::options.fastNetworks);
 	Plugin::options.columnSplat = getBoolSetting("ColumnSplat", Plugin::options.columnSplat);

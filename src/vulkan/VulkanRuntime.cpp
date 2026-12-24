@@ -17,6 +17,7 @@
 
 #include "../FrameGenerator.h"
 #include "../FgResetPolicy.h"
+#include "../FineFlow.h"
 #include "../Log.h"
 #include "../MfgKernels.h"
 #include "../MfgPort/Cuda/cuda_route.h"
@@ -3680,6 +3681,7 @@ namespace
 		f.exec.ppOutputs = f.execOutputs.data();
 		f.exec.pOutputBases = f.execBases.data();
 		f.exec.numInterpolatedFrames = static_cast<uint8_t>(count);
+		f.exec.networkScales = FineFlow::Scales(Plugin::options.fineFlow.load(std::memory_order_relaxed));
 		f.exec.uiCompositionEnabled = (f.hudDecision.useXeFgNativeUi && (slot.hasHudless || slot.hasUi)) ? 1u : 0u;
 
 		if (!RecordOutputs(d, f, command, range))
