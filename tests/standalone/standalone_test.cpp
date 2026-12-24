@@ -538,6 +538,7 @@ struct Shown
 	double game, ready, due, shown;
 	double right, down; // that Frame Warp turned it by
 	double viewRight, viewDown; // that the game's view turned by to this picture, as Frame Warp saw it
+	double share;               // of the way from the picture before
 };
 std::vector<Shown> Record(const std::wstring& file)
 {
@@ -548,8 +549,8 @@ std::vector<Shown> Record(const std::wstring& file)
 	while (std::getline(in, line))
 	{
 		Shown s{};
-		if (sscanf_s(line.c_str(), "%d,%d,%d,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf", &s.picture, &s.frame, &s.frames, &s.game, &s.ready, &s.due, &s.shown, &s.right, &s.down, &s.viewRight,
-				&s.viewDown) == 11)
+		if (sscanf_s(line.c_str(), "%d,%d,%d,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf", &s.picture, &s.frame, &s.frames, &s.game, &s.ready, &s.due, &s.shown, &s.right, &s.down,
+				&s.viewRight, &s.viewDown, &s.share) == 12)
 			all.push_back(s);
 	}
 	return all;
@@ -827,6 +828,123 @@ double HostsTime(const std::vector<Shown>& all)
 	return cost.empty() ? 0.0 : cost[cost.size() / 2u];
 }
 
+// How far they are from their mean, in per cent of it
+double Uneven(const std::vector<double>& v)
+{
+	double mean = 0.0, off = 0.0;
+	for (double d : v)
+		mean += d / static_cast<double>(v.size());
+	for (double d : v)
+		off += std::fabs(d - mean) / static_cast<double>(v.size());
+	return v.empty() ? 0.0 : off / mean * 100.0;
+}
+
+// The game shows every picture twice, as one that is held to 30 on a display with 60 does: the frames go between those that differ
+void TwiceChecks(const std::vector<Shown>& all, int pictures)
+{
+	int groups = 0, whole = 0, generated = 0, last = 0;
+	for (const Shown& s : all)
+	{
+		generated += s.frame < s.frames;
+		if (s.frame != 1)
+			continue;
+		if (last != 0)
+		{
+			++groups;
+			whole += s.picture - last == 2;
+		}
+		last = s.picture;
+	}
+	const std::string detail = std::to_string(whole) + " of " + std::to_string(groups) + " are two after the last, " + std::to_string(generated) + " generated frames, " +
+		std::to_string(pictures) + " pictures of the game";
+	Check("a picture that is shown twice counts once", groups * 5 > pictures * 2 && whole * 10 > groups * 8, detail);
+	Check("there is a frame between those that differ", generated * 10 > pictures * 4 && generated * 10 < pictures * 6, detail);
+}
+
+// A rate of its own, which the game's isn't a part of
+constexpr int kSteadyFps = 12;
+void SteadyChecks(const std::vector<Shown>& all)
+{
+	constexpr double kApart = 1000.0 / kSteadyFps;
+	std::vector<double> apart, games, behind;
+	double game = 0.0, before = 0.0;
+	int picture = 0, last = 0, own = 0;
+	for (size_t i = 0u; i < all.size(); ++i)
+	{
+		const Shown& s = all[i];
+		if (i != 0u)
+			apart.push_back(s.shown - all[i - 1u].shown);
+		if (s.picture != picture)
+		{
+			last = picture;
+			before = game;
+			picture = s.picture;
+			game = s.game;
+			if (last + 1 == picture)
+				games.push_back(game - before);
+		}
+		if (last + 1 != picture)
+			continue; // of the picture before nothing was shown, so there is no line about it
+		behind.push_back(s.shown - (before + s.share * (game - before)));
+		own += s.share >= 1.0;
+	}
+	if (apart.size() < 30u || behind.size() < 15u)
+	{
+		Check("frames come at a steady rate", false, "too few: " + std::to_string(all.size()));
+		return;
+	}
+	double mean = 0.0, delay = 0.0, off = 0.0, period = 0.0;
+	for (double a : apart)
+		mean += a / static_cast<double>(apart.size());
+	for (double g : games)
+		period += g / static_cast<double>(games.size());
+	for (double b : behind)
+		delay += b / static_cast<double>(behind.size());
+	for (double b : behind)
+		off += std::fabs(b - delay) / static_cast<double>(behind.size());
+	char detail[200];
+	std::snprintf(detail, sizeof(detail), "%.2f ms apart instead of %.2f, uneven by %.1f %%, the game's by %.1f %%", mean, kApart, Uneven(apart), Uneven(games));
+	Check("frames come at a steady rate", std::fabs(mean / kApart - 1.0) < 0.015 && Uneven(apart) < 6.0, detail);
+	// The game's pictures come up to 0.06 of their distance too early or too late, and the pacer goes by their beat: that's about 0.07 of it on
+	// average. Frames that are made for other moments than theirs would be 0.25 off
+	std::snprintf(detail, sizeof(detail), "%.0f ms behind the game, %.1f ms more or less at %.0f ms from picture to picture, %d of %d are the game's own", delay, off, period, own,
+		static_cast<int>(behind.size()));
+	Check("a frame shows the moment it is shown for", off < 0.12 * period, detail);
+}
+
+// The same program with another game. There is one host to a process, so this has its own
+int Another(const wchar_t* api, double seconds)
+{
+	wchar_t path[MAX_PATH]{}, line[MAX_PATH + 64]{};
+	GetModuleFileNameW(nullptr, path, MAX_PATH);
+	std::swprintf(line, std::size(line), L"\"%ls\" %ls %.0f", path, api, seconds);
+	STARTUPINFOW si{};
+	si.cb = sizeof(si);
+	si.dwFlags = STARTF_USESTDHANDLES;
+	si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+	si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+	si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+	PROCESS_INFORMATION pi{};
+	DWORD code = 1u;
+	std::fflush(stdout);
+	if (CreateProcessW(path, line, nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi))
+	{
+		if (WaitForSingleObject(pi.hProcess, 240000u) != WAIT_OBJECT_0)
+			TerminateProcess(pi.hProcess, 1u);
+		WaitForSingleObject(pi.hProcess, INFINITE);
+		GetExitCodeProcess(pi.hProcess, &code);
+		CloseHandle(pi.hThread);
+		CloseHandle(pi.hProcess);
+	}
+	if (code != 0u)
+		for (const wchar_t* log : { L"XeMFG-Standalone.log", L"host.log" })
+		{
+			const std::string text = Text(Folder() + log);
+			std::printf("exit code %lu, the end of %ls:\n%s\n", code, log, text.substr(text.size() > 6000u ? text.find('\n', text.size() - 6000u) + 1u : 0u).c_str());
+		}
+	return code > 100u ? 1 : static_cast<int>(code);
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -834,16 +952,21 @@ int main(int argc, char** argv)
 	SetUnhandledExceptionFilter(&Crash);
 	const std::string api = argc > 1 ? argv[1] : "d3d11";
 	const double seconds = argc > 2 ? std::atof(argv[2]) : 6.0;
+	if (api == "d3d11" && sizeof(void*) == 8u)
+		gFailed += Another(L"d3d11twice", seconds) + Another(L"d3d11steady", seconds);
 	const std::wstring folder = Folder(), record = folder + L"record.csv", log = folder + L"XeMFG-Standalone.log", hostLog = folder + L"host.log";
 	for (const auto& f : { record, log, hostLog }) // the host of the game before this one may still be at its last lines
 		for (int i = 0; i < 100 && !DeleteFileW(f.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND; ++i)
 			Sleep(100);
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", L"1");
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", record.c_str());
-	const bool scene = api == "d3d11scene" || api == "d3d12scene", looking = api == "d3d11look";
+	const bool scene = api == "d3d11scene" || api == "d3d12scene", looking = api == "d3d11look", twice = api == "d3d11twice", steady = api == "d3d11steady";
 	const UINT startWidth = scene ? 800u : 320u, startHeight = scene ? 450u : 200u;
-	WritePrivateProfileStringW(L"Standalone", L"SceneData", scene ? L"1" : L"0", (folder + L"XeMFG-Standalone.ini").c_str());
-	WritePrivateProfileStringW(L"Standalone", L"FrameWarp", looking ? L"1" : L"0", (folder + L"XeMFG-Standalone.ini").c_str());
+	const auto set = [&](const wchar_t* key, const std::wstring& value) { WritePrivateProfileStringW(L"Standalone", key, value.c_str(), (folder + L"XeMFG-Standalone.ini").c_str()); };
+	set(L"SceneData", scene ? L"1" : L"0");
+	set(L"FrameWarp", looking ? L"1" : L"0");
+	set(L"TargetFps", std::to_wstring(steady ? kSteadyFps : 0));
+	set(L"Notices", L"0"); // the pictures are looked at
 	const std::wstring motion = folder + L"motion.csv";
 	DeleteFileW(motion.c_str());
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_MOTION", scene ? motion.c_str() : nullptr);
@@ -886,7 +1009,7 @@ int main(int argc, char** argv)
 		twelve = g.get();
 		game = std::move(g);
 	}
-	else if (api == "d3d11")
+	else if (api == "d3d11" || twice || steady)
 		game = std::make_unique<Game11>();
 	else if (api == "d3d11scene")
 		game = std::make_unique<SceneGame11>();
@@ -931,7 +1054,8 @@ int main(int argc, char** argv)
 		static double next = Now();
 		static uint32_t random = 1u;
 		random = random * 1664525u + 1013904223u;
-		x = (x + kStep) % static_cast<int>(game->width - kBar);
+		if (!twice || n % 2 == 0)
+			x = (x + kStep) % static_cast<int>(game->width - kBar);
 		if (!game->Frame(x))
 			return false;
 		const double start = Now(), wait = period * (1.0 + unsteady * (static_cast<double>((random >> 16) % 15u) - 7.0) / 7.0);
@@ -1011,20 +1135,28 @@ int main(int argc, char** argv)
 	}
 	// The pacer and Frame Warp take a quarter of a second for a pause, and the front puts the surface away after half a second without a frame.
 	// So where the host is slow the pictures come less unevenly: none that late, and still none before the host is through with the last
-	const double soonest = 1.08 * median, latest = 240.0;
-	period = (std::max)(33.0, 1.35 * median);
+	const double each = twice ? 2.0 : 1.0; // of the game's for a picture that differs
+	const double soonest = 1.08 * median / each, latest = 240.0 / each;
+	period = (std::max)(33.0, 1.35 * median / each);
 	// A tenth of the period at least. Frame Warp learns from sixteen pictures in a row, so there one that is left out must not be a pause, either
-	const bool fast = look ? 2.0 * period <= 250.0 : soonest * 11.0 <= latest * 9.0;
-	if (fast && period * (1.0 + unsteady) > latest)
+	bool fast = look ? 2.0 * period <= 250.0 : soonest * 11.0 <= latest * 9.0;
+	if (steady) // between two whole numbers of the frames that are shown
+	{
+		const double step = 1000.0 / kSteadyFps;
+		fast = period <= 2.4 * step;
+		period = step * (period <= 1.4 * step ? 1.4 : 2.4);
+		unsteady = 0.06;
+	}
+	else if (fast && period * (1.0 + unsteady) > latest)
 	{
 		period = (soonest + latest) * 0.5;
 		unsteady = (latest - soonest) / (latest + soonest);
 	}
 	const std::string slow = "a picture takes the host " + std::to_string(static_cast<int>(median)) + " ms here";
 	std::printf("%s, so the game shows one every %.0f ms, %.0f %% more or less\n", slow.c_str(), period, unsteady * 100.0);
-	if (look && !fast)
+	if ((look || twice || steady) && !fast)
 	{
-		NotRun("how the view follows the mouse is found out", slow);
+		NotRun(look ? "how the view follows the mouse is found out" : twice ? "a picture that is shown twice counts once" : "frames come at a steady rate", slow);
 		look = nullptr;
 		return finish();
 	}
@@ -1067,6 +1199,15 @@ int main(int argc, char** argv)
 	Check("the game runs", play(pictures, &first));
 	std::vector<Shown> all = Record(record);
 	all.erase(all.begin(), all.begin() + static_cast<ptrdiff_t>((std::min)(from, all.size())));
+	if (twice)
+	{
+		TwiceChecks(all, pictures);
+		sees("the surface over the window has them", first);
+	}
+	else if (steady)
+		SteadyChecks(all);
+	if (twice || steady)
+		return finish();
 	const auto generated = static_cast<int>(std::count_if(all.begin(), all.end(), [](const Shown& s) { return s.frame < s.frames; }));
 	Check("nearly every picture has a generated frame before it", generated * 5 > pictures * 4, std::to_string(generated) + " of " + std::to_string(all.size()) + " frames, " +
 		std::to_string(pictures) + " pictures");
@@ -1076,15 +1217,6 @@ int main(int argc, char** argv)
 		NotRun("frames are shown more evenly than the game's pictures", slow);
 	else if (all.size() > 40u)
 	{
-		const auto uneven = [](const std::vector<double>& v) {
-			double mean = 0.0, off = 0.0;
-			for (double d : v)
-				mean += d;
-			mean /= static_cast<double>(v.size());
-			for (double d : v)
-				off += std::fabs(d - mean);
-			return off / static_cast<double>(v.size()) / mean * 100.0;
-		};
 		std::vector<double> shown, games, took;
 		double late = 0.0, before = 0.0;
 		for (size_t i = 1u; i < all.size(); ++i)
@@ -1108,7 +1240,7 @@ int main(int argc, char** argv)
 			apart += g / static_cast<double>(games.size());
 		varies = varies / apart * 100.0;
 		char detail[200];
-		std::snprintf(detail, sizeof(detail), "%.1f %% against %.1f %% of the game's, at most %.1f ms late, the host's own time varies by %.1f %%", uneven(shown), uneven(games),
+		std::snprintf(detail, sizeof(detail), "%.1f %% against %.1f %% of the game's, at most %.1f ms late, the host's own time varies by %.1f %%", Uneven(shown), Uneven(games),
 			late, varies);
 		// The pacer's work, to go through it again with other numbers: since the last picture / until the first frame was ready / shown, in ms
 		std::string trail;
@@ -1123,10 +1255,10 @@ int main(int argc, char** argv)
 			trail += step;
 		}
 		std::printf("pacing:%s\n", trail.c_str());
-		if (uneven(shown) >= uneven(games) && varies > 0.5 * uneven(games))
+		if (Uneven(shown) >= Uneven(games) && varies > 0.5 * Uneven(games))
 			NotRun("frames are shown more evenly than the game's pictures", detail);
 		else
-			Check("frames are shown more evenly than the game's pictures", uneven(shown) < uneven(games), detail);
+			Check("frames are shown more evenly than the game's pictures", Uneven(shown) < Uneven(games), detail);
 	}
 	else
 		Check("frames are shown more evenly than the game's pictures", false, "too few frames");

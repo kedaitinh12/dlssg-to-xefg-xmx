@@ -20,6 +20,7 @@
 
 #include <d3d12.h>
 #include <dcomp.h>
+#include <dwmapi.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 
@@ -39,6 +40,7 @@
 #include <vector>
 
 #include "XemfgTake.h"
+#include "XemfgSame.h"
 #include "XemfgMotion.h"
 #include "XemfgSceneMotion.h"
 #include "XemfgShowVs.h"
@@ -56,6 +58,7 @@ namespace
 constexpr uint32_t kGroups = 2u;      // one is shown while the next is made
 constexpr uint32_t kBackBuffers = 3u;
 constexpr DWORD kGpuTimeoutMs = 2000u;
+constexpr double kStillMs = 200.0; // a picture is shown at least so often while nothing moves
 constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 constexpr auto kWrite = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 constexpr auto kCommon = D3D12_RESOURCE_STATE_COMMON;
@@ -126,6 +129,9 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 		return static_cast<int>(GetPrivateProfileIntW(L"Standalone", key, fallback, ini));
 	};
 	s.multiplier = static_cast<uint32_t>((std::max)(number(L"Multiplier", static_cast<int>(s.multiplier)), 0));
+	s.targetFps = static_cast<uint32_t>((std::max)(number(L"TargetFps", static_cast<int>(s.targetFps)), 0));
+	s.skipRepeats = number(L"SkipRepeats", s.skipRepeats) != 0;
+	s.notices = number(L"Notices", s.notices) != 0;
 	s.limitToDisplay = number(L"LimitToDisplay", s.limitToDisplay) != 0;
 	s.upscale = number(L"Upscale", s.upscale) != 0;
 	s.scaler = static_cast<Scaler>((std::max)(number(L"Scaler", 0), 0));
@@ -149,7 +155,8 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 		_itow_s(value, text, 10);
 		return WritePrivateProfileStringW(L"Standalone", key, text, ini) != FALSE;
 	};
-	return number(L"Multiplier", off ? 1 : static_cast<int>(s.multiplier)) && number(L"LimitToDisplay", s.limitToDisplay) &&
+	return number(L"Multiplier", off ? 1 : static_cast<int>(s.multiplier)) && number(L"TargetFps", static_cast<int>(s.targetFps)) &&
+		number(L"SkipRepeats", s.skipRepeats) && number(L"Notices", s.notices) && number(L"LimitToDisplay", s.limitToDisplay) &&
 		number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) &&
 		number(L"SceneData", s.sceneData) && number(L"FrameWarp", s.warp) && number(L"WarpStrength", s.warpStrength);
 }
@@ -259,14 +266,23 @@ public:
 	}
 
 private:
+	struct Frame
+	{
+		ID3D12Resource* what = nullptr;
+		double share = 1.0; // of the way from the picture before to this group's
+		int64_t due = 0;    // 0: the pacer says when
+		uint64_t done = 0u; // of the work fence
+	};
 	struct Group
 	{
 		ComPtr<ID3D12Resource> picture;
 		ComPtr<ID3D12Resource> made[kMaxMultiplier - 1u];
 		ComPtr<ID3D12CommandAllocator> allocators[kMaxMultiplier];
-		uint64_t done[kMaxMultiplier]{}; // of the work fence, for each frame in the order they're shown
-		uint32_t frames = 0u;            // the picture is the last of them
-		uint32_t timed = 0u;             // the multiplier it was made with, once the graphics card's time for it can be read. 0: not timed
+		Frame list[kMaxMultiplier]; // in the order they're shown. The picture itself can only be the last
+		uint32_t frames = 0u;       // of them. 0: this picture falls between two frames
+		uint64_t first = 0u;        // of the work fence: the first list, with everything that is needed to go on
+		bool steady = false;        // the frames have their times
+		uint32_t timed = 0u;        // how many frames were made, once the graphics card's time for them can be read. 0: not timed
 		int64_t at = 0, before = 0; // when the game showed the picture and the one that its motion goes to. before is 0 when there is none
 		uint64_t number = 0u;
 		bool busy = false; // waiting to be shown, or being shown
@@ -357,11 +373,23 @@ private:
 	// What the keys and the menu ask for. The menu is drawn over the frames, so they're shown while it is open, generated or not
 	void Follow() noexcept
 	{
-		const uint32_t asked = Settings().multiplier, wanted = !on ? 1u : asked == 0u ? automatic.Current() : asked;
-		if (wanted != multiplier)
+		const HostSettings s = Settings();
+		const bool rate = on && s.targetFps != 0u && (!generator || takesShare); // a libxess_fg.dll without it gets the automatic multiplier
+		const uint32_t asked = s.targetFps != 0u ? 0u : s.multiplier, wanted = !on ? 1u : rate ? 2u : asked == 0u ? automatic.Current() : asked;
+		if (s.targetFps != target)
 		{
-			if (multiplier != 0u)
+			target = s.targetFps;
+			limitStale = true;
+		}
+		if (wanted != multiplier || rate != steady)
+		{
+			if (multiplier != 0u && rate)
+				Say("info", s.targetFps == 1u ? "host: as many frames a second as the display shows" : "host: %u frames a second", s.targetFps);
+			else if (multiplier != 0u)
 				Say("info", "host: %ux%s", wanted, on && asked == 0u ? " (automatic)" : "");
+			steady = rate;
+			steadyPacer.Reset();
+			overload.Reset();
 			multiplier = wanted;
 			block.multiplier.store(wanted, std::memory_order_release);
 			limitStale = restart = true; // the generator hasn't seen the last pictures, or makes another number of frames
@@ -480,9 +508,15 @@ private:
 			d.CS = { code, bytes };
 			return SUCCEEDED(hr = device->CreateComputePipelineState(&d, IID_PPV_ARGS(&out)));
 		};
-		if (!compute(g_XemfgTake, sizeof(g_XemfgTake), takePso, computeRoot.Get()) || !compute(g_XemfgMotion, sizeof(g_XemfgMotion), motionPso, computeRoot.Get()) ||
-			!compute(g_XemfgSceneMotion, sizeof(g_XemfgSceneMotion), scenePso, sceneRoot.Get()))
+		if (!compute(g_XemfgTake, sizeof(g_XemfgTake), takePso, computeRoot.Get()) || !compute(g_XemfgSame, sizeof(g_XemfgSame), samePso, computeRoot.Get()) ||
+			!compute(g_XemfgMotion, sizeof(g_XemfgMotion), motionPso, computeRoot.Get()) || !compute(g_XemfgSceneMotion, sizeof(g_XemfgSceneMotion), scenePso, sceneRoot.Get()))
 			return Fail(Reason::NoDevice, hr, "a compute pipeline");
+
+		if (FAILED(hr = MakeResource(device.Get(), BufferDesc(sizeof(uint32_t), D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS), D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_FLAG_NONE,
+				kCommon, other)) ||
+			FAILED(hr = MakeResource(device.Get(), BufferDesc(sizeof(uint32_t), D3D12_RESOURCE_FLAG_NONE), D3D12_HEAP_TYPE_READBACK, D3D12_HEAP_FLAG_NONE,
+				D3D12_RESOURCE_STATE_COPY_DEST, otherRead)))
+			return Fail(Reason::NoDevice, hr, "a buffer");
 
 		D3D12_DESCRIPTOR_HEAP_DESC h{};
 		h.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
@@ -639,6 +673,9 @@ private:
 				return Fail(Reason::DeviceLost, hr, "the frames' textures");
 			g.busy = false;
 		}
+		kept.Reset();
+		keptAt = 0u;
+		repeats.Reset();
 		motion = Texture(motionWidth, motionHeight, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_HEAP_FLAG_NONE,
 			D3D12_RESOURCE_STATE_COPY_DEST, hr);
 		if (SUCCEEDED(hr))
@@ -664,6 +701,9 @@ private:
 			Say("error", "host: %s: %s", generator->Name(), error.c_str());
 			return Fail(Reason::NoGenerator, E_FAIL, generator->Name());
 		}
+		takesShare = generator->TakesShare();
+		if (Settings().targetFps != 0u && !takesShare)
+			Say("warn", "host: this libxess_fg.dll only makes frames in even steps, so the multiplier is automatic instead of a steady rate");
 		flow.Reset();
 		restart = true;
 		pictures = 0u;
@@ -721,7 +761,8 @@ private:
 		return h;
 	}
 
-	void Pass(ID3D12PipelineState* pso, ID3D12Resource* in, DXGI_FORMAT inFormat, ID3D12Resource* out, const uint32_t (&constants)[4], uint32_t w, uint32_t h) noexcept
+	void Pass(ID3D12PipelineState* pso, ID3D12Resource* in, DXGI_FORMAT inFormat, ID3D12Resource* out, const uint32_t (&constants)[4], uint32_t w, uint32_t h,
+		ID3D12Resource* second = nullptr, const D3D12_UNORDERED_ACCESS_VIEW_DESC* view = nullptr) noexcept
 	{
 		ID3D12DescriptorHeap* heaps[] = { workHeap.Get() };
 		workList->SetDescriptorHeaps(1, heaps);
@@ -735,8 +776,8 @@ private:
 		s.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 		s.Texture2D.MipLevels = 1;
 		device->CreateShaderResourceView(in, &s, WorkCpu(at));
-		device->CreateShaderResourceView(nullptr, &s, WorkCpu(at + 1u));
-		device->CreateUnorderedAccessView(out, nullptr, nullptr, WorkCpu(at + 2u));
+		device->CreateShaderResourceView(second, &s, WorkCpu(at + 1u));
+		device->CreateUnorderedAccessView(out, nullptr, view, WorkCpu(at + 2u));
 		workList->SetComputeRootDescriptorTable(1, WorkGpu(at));
 		workList->Dispatch((w + 7u) / 8u, (h + 7u) / 8u, 1);
 	}
@@ -868,6 +909,84 @@ private:
 	}
 	bool WaitWork(uint64_t value, DWORD ms) noexcept { return !workFence || Wait(workFence.Get(), value, workEvent, ms); }
 
+	// Whether the picture that was just taken is the one before it once more. The answer has to be there before anything is made of it, so this
+	// closes the list, waits, and opens another. False: off for this session
+	bool Compare(Group& g, uint64_t number, bool& same) noexcept
+	{
+		const uint32_t c[4] = { width, height, ++mark, 0u };
+		D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
+		view.Format = DXGI_FORMAT_R32_UINT;
+		view.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+		view.Buffer.NumElements = 1u;
+		auto b = Transition(other.Get(), kCommon, kWrite);
+		workList->ResourceBarrier(1, &b);
+		Pass(samePso.Get(), g.picture.Get(), workFormat, other.Get(), c, (width + 1u) / 2u, (height + 1u) / 2u, kept.Get(), &view);
+		b = Transition(other.Get(), kWrite, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		workList->ResourceBarrier(1, &b);
+		workList->CopyBufferRegion(otherRead.Get(), 0, other.Get(), 0, sizeof(uint32_t));
+		b = Transition(other.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, kCommon);
+		workList->ResourceBarrier(1, &b);
+		workList->Close();
+		const uint64_t done = ExecuteWork();
+		workQueue->Signal(takenFence.Get(), number);
+		const D3D12_RANGE all{ 0, sizeof(uint32_t) }, nothing{};
+		void* data = nullptr;
+		uint32_t found = mark;
+		if (!WaitWork(done, kGpuTimeoutMs) || FAILED(otherRead->Map(0, &all, &data)))
+			return Fail(Reason::DeviceLost, device->GetDeviceRemovedReason(), "comparing two pictures");
+		std::memcpy(&found, data, sizeof(found));
+		otherRead->Unmap(0, &nothing);
+		same = found != mark;
+		return Begin(g, 0u) || Fail(Reason::DeviceLost, device->GetDeviceRemovedReason(), "a command list");
+	}
+
+	// The next picture is compared with this one
+	void Remember(const Group& g) noexcept
+	{
+		HRESULT hr = S_OK;
+		if (!kept)
+			kept = Texture(width, height, workFormat, D3D12_RESOURCE_FLAG_NONE, D3D12_HEAP_FLAG_NONE, kRead, hr);
+		if (FAILED(hr))
+			return;
+		D3D12_RESOURCE_BARRIER b[2] = { Transition(g.picture.Get(), kRead, D3D12_RESOURCE_STATE_COPY_SOURCE), Transition(kept.Get(), kRead, D3D12_RESOURCE_STATE_COPY_DEST) };
+		workList->ResourceBarrier(2, b);
+		workList->CopyResource(kept.Get(), g.picture.Get());
+		for (auto& t : b)
+			std::swap(t.Transition.StateBefore, t.Transition.StateAfter);
+		workList->ResourceBarrier(2, b);
+		keptAt = pictures + 1u;
+	}
+
+	// How much of the time between two pictures the front held the game back
+	double HeldMs() const noexcept
+	{
+		return static_cast<double>(block.held.load(std::memory_order_relaxed)) * repeats.Times() * 1000.0 / static_cast<double>(TicksPerSecond());
+	}
+
+	// From one frame to the next for a steady rate, in ticks. flash: a moment at which the display takes one, when it is the display's rate
+	double Step(const HostSettings& s, int64_t& flash) const noexcept
+	{
+		const double second = static_cast<double>(TicksPerSecond());
+		const bool known = refreshHz >= 20.0 && refreshHz <= 1000.0;
+		const double wanted = s.targetFps > 1u ? second / static_cast<double>(s.targetFps) : 0.0;
+		double display = second / (known ? refreshHz : 60.0);
+		if (wanted != 0.0 && (!s.limitToDisplay || !known || wanted >= display))
+			return wanted;
+		// The compositor has the display's own clock, which is only nearly a whole number of hertz
+		static const auto timing = [] {
+			const HMODULE dwm = LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+			return dwm ? reinterpret_cast<decltype(&DwmGetCompositionTimingInfo)>(GetProcAddress(dwm, "DwmGetCompositionTimingInfo")) : nullptr;
+		}();
+		DWM_TIMING_INFO t{};
+		t.cbSize = sizeof(t);
+		if (known && timing && SUCCEEDED(timing(nullptr, &t)) && t.qpcRefreshPeriod != 0u && std::fabs(static_cast<double>(t.qpcRefreshPeriod) / display - 1.0) < 0.02)
+		{
+			display = static_cast<double>(t.qpcRefreshPeriod);
+			flash = static_cast<int64_t>(t.qpcVBlank);
+		}
+		return display;
+	}
+
 	void Take(uint64_t number) noexcept
 	{
 		const uint32_t slot = static_cast<uint32_t>(number % kSlots);
@@ -902,27 +1021,9 @@ private:
 			group = &next;
 		}
 		Group& g = *group;
-		for (uint32_t i = 0u; i + 1u < multiplier; ++i)
-		{
-			HRESULT hr = S_OK;
-			if (!g.made[i])
-				g.made[i] = Texture(width, height, workFormat, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_HEAP_FLAG_NONE, kCommon, hr);
-			if (FAILED(hr))
-			{
-				Fail(Reason::DeviceLost, hr, "the frames' textures");
-				return;
-			}
-		}
+		const HostSettings now = Settings();
 		const bool first = restart || pictures == 0u;
 		const double sinceLast = lastAt != 0 && at > lastAt ? static_cast<double>(at - lastAt) * 1000.0 / static_cast<double>(TicksPerSecond()) : 0.0;
-		const bool alone = hitch.Is(sinceLast);
-		if (alone)
-			hitches.fetch_add(1u, std::memory_order_relaxed);
-		if (g.timed == multiplier && multiplier > 1u && Settings().multiplier == 0u) // of the last time these textures were used
-			automatic.Next(sinceLast, static_cast<double>(block.held.load(std::memory_order_relaxed)) * 1000.0 / static_cast<double>(TicksPerSecond()), WorkMs(g),
-				refreshHz, Settings().limitToDisplay);
-		g.timed = 0u;
-
 		const SceneFrame scene = SceneOf(number, slot, first);
 
 		// The picture out of its slot, which is free again when this is done
@@ -937,20 +1038,114 @@ private:
 		workList->ResourceBarrier(2, b);
 		const uint32_t take[4] = { width, height, bottomUp ? 1u : 0u, 0u };
 		Pass(takePso.Get(), slots[slot].Get(), readFormat, g.picture.Get(), take, width, height);
-		b[0] = Transition(g.picture.Get(), kWrite, multiplier > 1u ? kRead : kCommon);
+		b[0] = Transition(g.picture.Get(), kWrite, kRead);
 		b[1] = Transition(slots[slot].Get(), kRead, kCommon);
 		workList->ResourceBarrier(2, b);
 
-		uint32_t frames = 1u;
+		bool still = false; // the same picture again, shown because it's time
+		if (now.skipRepeats && multiplier > 1u && !first)
+		{
+			bool same = false;
+			if (repeats.Looks() && keptAt == pictures && !Compare(g, number, same))
+				return;
+			// Something has to be shown now and then while nothing moves, or the front takes the surface away, and always while the menu is open
+			const bool skip = same && sinceLast < kStillMs && !menuOpen && block.state.load(std::memory_order_acquire) == static_cast<uint32_t>(HostState::Showing);
+			repeats.Next(same);
+			still = same && !skip;
+			if (skip)
+			{
+				++skipped;
+				repeated.fetch_add(1u, std::memory_order_relaxed);
+				b[0] = Transition(g.picture.Get(), kRead, kCommon);
+				workList->ResourceBarrier(1, b);
+				workList->Close();
+				if (!WaitWork(ExecuteWork(), kGpuTimeoutMs)) // the next picture uses the same list
+					Fail(Reason::DeviceLost, device->GetDeviceRemovedReason(), "a picture that is the one before");
+				workQueue->Signal(takenFence.Get(), number);
+				return;
+			}
+			if (repeats.Looks())
+				Remember(g);
+		}
+
+		const bool late = !still && hitch.Is(sinceLast), alone = still || late;
+		if (late)
+			hitches.fetch_add(1u, std::memory_order_relaxed);
+		const double usual = !still && skipped <= repeats.Times() ? sinceLast : 0.0; // not one in which the game stood still
+		skipped = 0u;
+		if (g.timed != 0u && multiplier > 1u) // of the last time these textures were used
+		{
+			const double work = WorkMs(g);
+			budget.Next(usual, work, g.timed);
+			if (!steady && g.timed + 1u == multiplier && (now.multiplier == 0u || now.targetFps != 0u))
+				automatic.Next(usual, HeldMs(), work, refreshHz, now.limitToDisplay);
+			if (overload.Next(usual, work))
+			{
+				Say("warn", "host: the graphics card is at the frames for %.0f %% of the time between two pictures. Fewer frames, lower settings or a limit to the game's "
+					"rate make room", overload.Share() * 100.0);
+				noticeAsked = now.notices;
+			}
+			tooMuch = overload.Is();
+		}
+		g.timed = 0u;
+
+		// What is to be made: shares of the way from the last picture to this one. 0: even steps
+		SteadyPacer::Plan plan{};
+		float wanted[kMaxMultiplier - 1u]{};
+		uint32_t count = multiplier - 1u;
+		if (steady)
+		{
+			int64_t flash = 0;
+			step = Step(now, flash);
+			plan = steadyPacer.Next(at, firstReady.load(std::memory_order_relaxed), step, budget.Most(), flash, first || alone);
+			count = 0u;
+			for (uint32_t i = 0u; i < plan.count; ++i)
+				if (plan.frames[i].share < 1.0)
+					wanted[count++] = static_cast<float>(plan.frames[i].share);
+		}
+		if (alone || (count == 0u && multiplier > 1u))
+			count = 1u; // the generator has to see every picture, also where nothing of it is shown
+		for (uint32_t i = 0u; i < count; ++i)
+		{
+			HRESULT hr = S_OK;
+			if (!g.made[i])
+				g.made[i] = Texture(width, height, workFormat, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_HEAP_FLAG_NONE, kCommon, hr);
+			if (FAILED(hr))
+			{
+				workList->Close();
+				Fail(Reason::DeviceLost, hr, "the frames' textures");
+				return;
+			}
+		}
+
+		uint32_t made = 0u;
 		if (multiplier == 1u)
 		{
+			b[0] = Transition(g.picture.Get(), kRead, kCommon);
+			workList->ResourceBarrier(1, b);
 			workList->Close();
-			g.done[0] = ExecuteWork();
+			g.first = ExecuteWork();
 			workQueue->Signal(takenFence.Get(), number);
 		}
-		else if (!Make(g, number, scene, slot, first, alone, frames))
+		else if (!Make(g, number, scene, slot, first, alone, wanted, count, made))
 			return;
-		g.frames = frames;
+
+		// After a cut or a pause there is nothing between the pictures: the newer one stands alone
+		const bool between = made == count && !first && !alone;
+		g.steady = steady;
+		g.frames = 0u;
+		if (!steady)
+			for (uint32_t i = 0u; between && i < made; ++i)
+				g.list[g.frames++] = { g.made[i].Get(), static_cast<double>(i + 1u) / static_cast<double>(multiplier), 0, g.first + i };
+		else
+			for (uint32_t i = 0u; between && i < plan.count; ++i)
+				if (plan.frames[i].share < 1.0)
+				{
+					g.list[g.frames] = { g.made[g.frames].Get(), plan.frames[i].share, plan.frames[i].due, g.first + g.frames };
+					++g.frames;
+				}
+		if (!steady || (plan.count != 0u && (!between || plan.frames[plan.count - 1u].share >= 1.0)))
+			g.list[g.frames++] = { g.picture.Get(), 1.0, steady ? plan.frames[plan.count - 1u].due : 0, workDone };
 		g.at = at;
 		g.before = first ? 0 : lastAt;
 		g.number = number;
@@ -962,12 +1157,14 @@ private:
 			waiting.push_back(&g);
 		}
 		groupReady.notify_one();
-		Measure(at);
+		Measure(usual);
+		lastAt = at;
 	}
 
 	// The frames from the picture before to this one, behind it in the open list. alone: the generator sees the picture, but nothing is shown
-	// between the two. frames: how many the group has, 1 when there is nothing between them. False: off for this session
-	bool Make(Group& g, uint64_t number, const SceneFrame& scene, uint32_t slot, bool first, bool alone, uint32_t& frames) noexcept
+	// between the two. wanted: count shares, 0 for even steps. made: how many of them there are, 0 when nothing is known about the motion.
+	// False: off for this session
+	bool Make(Group& g, uint64_t number, const SceneFrame& scene, uint32_t slot, bool first, bool alone, const float* wanted, uint32_t count, uint32_t& made) noexcept
 	{
 		if (first)
 			flow.Reset();
@@ -1034,9 +1231,7 @@ private:
 		}
 
 		// Each frame has a list of its own, so the first can be shown while the others are made
-		uint32_t made = 0u;
-		const uint32_t end = alone ? 2u : multiplier;
-		for (uint32_t i = 1u; i < end; ++i)
+		for (uint32_t i = 1u; i <= count; ++i)
 		{
 			if (i > 1u && !Begin(g, i - 1u))
 			{
@@ -1046,10 +1241,10 @@ private:
 			ID3D12Resource* frame = g.made[i - 1u].Get();
 			b = Transition(frame, kCommon, kWrite);
 			workList->ResourceBarrier(1, &b);
-			const bool ok = generator->Make(workList.Get(), in, frame, i, multiplier - 1u);
+			const bool ok = generator->Make(workList.Get(), in, frame, i, steady ? count : multiplier - 1u, wanted[i - 1u]);
 			b = Transition(frame, kWrite, kCommon);
 			workList->ResourceBarrier(1, &b);
-			if (i + 1u == end || !ok)
+			if (i == count || !ok)
 			{
 				b = Transition(g.picture.Get(), kRead, kCommon);
 				workList->ResourceBarrier(1, &b);
@@ -1058,13 +1253,16 @@ private:
 					const UINT at = static_cast<UINT>(&g - groups.data()) * 2u;
 					workList->EndQuery(timers.Get(), D3D12_QUERY_TYPE_TIMESTAMP, at + 1u);
 					workList->ResolveQueryData(timers.Get(), D3D12_QUERY_TYPE_TIMESTAMP, at, 2u, times.Get(), at * sizeof(uint64_t));
-					g.timed = ok && !first && !alone ? multiplier : 0u;
+					g.timed = ok && !first && !alone ? count : 0u;
 				}
 			}
 			workList->Close();
-			g.done[i - 1u] = ExecuteWork();
+			const uint64_t done = ExecuteWork();
 			if (i == 1u)
+			{
+				g.first = done;
 				workQueue->Signal(takenFence.Get(), number);
+			}
 			if (!ok)
 			{
 				if (++failures < 8u)
@@ -1075,15 +1273,8 @@ private:
 			failures = 0u;
 			made = i;
 		}
-
-		// After a cut or a pause there is nothing between the pictures: the newer one stands alone
-		if (first || alone || !valid || made + 1u != multiplier)
-			g.done[0] = workDone;
-		else
-		{
-			g.done[multiplier - 1u] = workDone;
-			frames = multiplier;
-		}
+		if (!valid)
+			made = 0u;
 		return true;
 	}
 
@@ -1092,23 +1283,26 @@ private:
 		return SUCCEEDED(g.allocators[list]->Reset()) && SUCCEEDED(workList->Reset(g.allocators[list].Get(), nullptr));
 	}
 
-	void Measure(int64_t at) noexcept
+	void Measure(double ms) noexcept
 	{
-		const double toMs = 1000.0 / static_cast<double>(TicksPerSecond());
-		if (lastAt != 0 && at > lastAt)
+		if (ms > 0.0 && ms < 250.0)
 		{
-			const double ms = static_cast<double>(at - lastAt) * toMs;
-			if (ms < 250.0)
-				gameMs = gameMs == 0.0 ? ms : gameMs + (ms - gameMs) * 0.05;
+			gameMs = gameMs == 0.0 ? ms : gameMs + (ms - gameMs) * 0.05;
+			const double own = (std::max)(ms - HeldMs(), 1.0);
+			ownMs = ownMs == 0.0 ? own : ownMs + (own - ownMs) * 0.05;
 		}
-		lastAt = at;
 		block.gameMs.store(static_cast<float>(gameMs), std::memory_order_relaxed);
-		if ((pictures & 63u) != 1u && !limitStale)
+		if ((pictures & 63u) == 1u || limitStale)
+			refreshHz = RefreshRate(Window());
+		else if (!steady && repeats.Times() == repeatTimes)
 			return;
 		limitStale = false;
-		refreshHz = RefreshRate(Window());
-		block.minimumInterval.store(Settings().limitToDisplay && multiplier > 1u ? MinimumInterval(refreshHz, multiplier, TicksPerSecond()) : 0,
-			std::memory_order_release);
+		repeatTimes = repeats.Times();
+		int64_t least = 0;
+		if (Settings().limitToDisplay && multiplier > 1u)
+			least = !steady ? MinimumInterval(refreshHz, multiplier, TicksPerSecond()) :
+				step > 0.0 ? static_cast<int64_t>(SteadyInterval(step, ownMs * static_cast<double>(TicksPerSecond()) / 1000.0)) : 0;
+		block.minimumInterval.store(least / static_cast<int64_t>(repeatTimes), std::memory_order_release);
 	}
 
 	// ---- Showing them --------------------------------------------------------------------------------------------------------------
@@ -1251,21 +1445,24 @@ private:
 				waiting.erase(waiting.begin());
 			}
 			bool shownAny = false;
-			if (Wait(workFence.Get(), g->done[0], frameEvent, kGpuTimeoutMs))
+			const bool early = workFence->GetCompletedValue() < g->first; // this thread is here before the graphics card
+			if (Wait(workFence.Get(), g->steady || g->frames == 0u ? g->first : g->list[0].done, frameEvent, kGpuTimeoutMs))
 			{
-				const int64_t ready = Now();
+				const int64_t ready = Now(), took = ready - g->at;
+				if (early || took < firstReady.load(std::memory_order_relaxed))
+					firstReady.store(took, std::memory_order_relaxed);
 				warp.Next(static_cast<uint32_t>(g - groups.data()), g->before, g->at);
-				if (g->frames == 1u)
+				if (g->frames == 1u || g->steady)
 					pacer.Reset();
-				const GroupPlan plan = pacer.Plan(g->at, ready, g->frames);
+				const GroupPlan plan = g->steady ? GroupPlan{} : pacer.Plan(g->at, ready, g->frames);
 				for (uint32_t i = 0; i < g->frames && !quitShowing; ++i)
 				{
-					const int64_t due = plan.first + plan.step * static_cast<int64_t>(i);
-					if (!Wait(workFence.Get(), g->done[i], frameEvent, kGpuTimeoutMs))
+					const Frame& f = g->list[i];
+					const int64_t due = g->steady ? f.due : plan.first + plan.step * static_cast<int64_t>(i);
+					if (!Wait(workFence.Get(), f.done, frameEvent, kGpuTimeoutMs))
 						break;
 					clock.Until(due);
-					ID3D12Resource* frame = i + 1u == g->frames ? g->picture.Get() : g->made[i].Get();
-					if (!Draw(frame, static_cast<double>(i + 1u) / g->frames))
+					if (!Draw(f.what, f.share))
 						break;
 					Record(*g, i, due, ready);
 					shownAny = true;
@@ -1285,7 +1482,12 @@ private:
 			// Unless it was turned off meanwhile
 			uint32_t starting = static_cast<uint32_t>(HostState::Starting);
 			if (shownAny && !failed && block.state.compare_exchange_strong(starting, static_cast<uint32_t>(HostState::Showing), std::memory_order_acq_rel))
-				Say("info", "host: showing, %u frames for a picture", g->frames);
+			{
+				if (g->steady)
+					Say("info", "host: showing at a steady rate");
+				else
+					Say("info", "host: showing, %u frames for a picture", g->frames);
+			}
 		}
 	}
 
@@ -1294,7 +1496,7 @@ private:
 		const int64_t now = Now();
 		block.beat.fetch_add(1u, std::memory_order_acq_rel);
 		block.shown.fetch_add(1u, std::memory_order_relaxed);
-		if (index + 1u != g.frames)
+		if (g.list[index].share < 1.0)
 			block.generated.fetch_add(1u, std::memory_order_relaxed);
 		const double toMs = 1000.0 / static_cast<double>(TicksPerSecond());
 		if (lastShown != 0)
@@ -1318,13 +1520,13 @@ private:
 			wchar_t path[MAX_PATH]{};
 			const DWORD n = GetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", path, MAX_PATH);
 			if (n > 0u && n < MAX_PATH && (record = _wfsopen(path, L"w", _SH_DENYWR)) != nullptr) // it's read while it is written
-				std::fprintf(record, "picture,frame,frames,game_ms,ready_ms,due_ms,shown_ms,turned_right,turned_down,view_right,view_down\n");
+				std::fprintf(record, "picture,frame,frames,game_ms,ready_ms,due_ms,shown_ms,turned_right,turned_down,view_right,view_down,share\n");
 		}
 		if (record)
 		{
-			std::fprintf(record, "%llu,%u,%u,%.4f,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f\n", static_cast<unsigned long long>(g.number), index + 1u, g.frames,
+			std::fprintf(record, "%llu,%u,%u,%.4f,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%.4f\n", static_cast<unsigned long long>(g.number), index + 1u, g.frames,
 				static_cast<double>(g.at) * toMs, static_cast<double>(ready) * toMs, static_cast<double>(due) * toMs, static_cast<double>(now) * toMs, warp.Last().right, warp.Last().down,
-				warp.Seen().right, warp.Seen().down);
+				warp.Seen().right, warp.Seen().down, g.list[index].share);
 			std::fflush(record);
 		}
 	}
@@ -1387,7 +1589,9 @@ private:
 			b[1] = Transition(frame, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, kCommon);
 			showList->ResourceBarrier(2, b);
 		}
-		if (menuOpen)
+		if (noticeAsked.exchange(false) && noticeUntil == 0) // once a session
+			noticeUntil = Now() + TicksPerSecond() * 10;
+		if (menuOpen || Now() < noticeUntil)
 			DrawMenu(back, index);
 		showList->Close();
 		ID3D12CommandList* lists[] = { showList.Get() };
@@ -1410,7 +1614,14 @@ private:
 		HostSettings s = Settings();
 		bool generated = on;
 		const bool before = generated;
-		menu.Draw(device.Get(), showQueue.Get(), showList.Get(), rtv, workFormat, surfaceWidth, surfaceHeight, colors, block, s, generated, warp.State());
+		MenuNews news{};
+		news.open = menuOpen;
+		news.warp = warp.State();
+		news.tooMuch = tooMuch;
+		news.takesShare = takesShare;
+		news.repeated = repeated.load(std::memory_order_relaxed);
+		news.notice = Now() < noticeUntil ? "XeMFG: the graphics card can't make the frames in time. Fewer frames, lower settings or a limit to the game's frame rate help" : nullptr;
+		menu.Draw(device.Get(), showQueue.Get(), showList.Get(), rtv, workFormat, surfaceWidth, surfaceHeight, colors, block, s, generated, news);
 		if (generated != before)
 			on = generated;
 		{
@@ -1484,8 +1695,8 @@ private:
 		if (record)
 			std::fclose(record);
 		record = nullptr;
-		Say("info", "host: stopped after %llu frames (%llu generated, %u hitches), GPU idle %d", static_cast<unsigned long long>(block.shown.load()),
-			static_cast<unsigned long long>(block.generated.load()), hitches.load(), idle ? 1 : 0);
+		Say("info", "host: stopped after %llu frames (%llu generated, %u hitches, %llu repeated pictures), GPU idle %d", static_cast<unsigned long long>(block.shown.load()),
+			static_cast<unsigned long long>(block.generated.load()), hitches.load(), static_cast<unsigned long long>(repeated.load()), idle ? 1 : 0);
 		for (HANDLE* e : { &workEvent, &slotEvent, &showEvent, &frameEvent })
 		{
 			if (*e)
@@ -1504,7 +1715,7 @@ private:
 	HostSettings settings{}, saved{}; // the menu changes the first one, on the thread that shows
 	std::atomic<bool> on{ false }, menuOpen{ false }, failed{ false };
 	bool working = false, savedOn = false, limitStale = true, restart = true, toggleDown = false, menuDown = false, stopped = false;
-	uint32_t multiplier = 0u; // of the next picture. 1: nothing is generated
+	uint32_t multiplier = 0u; // of the next picture. 1: nothing is generated. 2 at a steady rate, where the number changes
 	uint32_t generation = 0u, failures = 0u;
 	Menu menu;
 	uint64_t last = 0u, pictures = 0u;
@@ -1555,6 +1766,26 @@ private:
 	bool warpFailed = false;
 	Hitch hitch;
 	AutoMultiplier automatic;
+	Overload overload;
+	FrameBudget budget;
+	std::atomic<bool> tooMuch{ false }, noticeAsked{ false };
+	int64_t noticeUntil = 0;
+
+	// Frames at a steady rate
+	SteadyPacer steadyPacer{ TicksPerSecond() };
+	bool steady = false;
+	std::atomic<bool> takesShare{ false };
+	uint32_t target = 0u;
+	double step = 0.0, ownMs = 0.0; // ownMs: what the game needs for a picture when nothing holds it back
+	std::atomic<int64_t> firstReady{ 0 }; // how long after the game's picture the first frame of a group is there
+
+	// Pictures that the game shows more than once
+	RepeatWatch repeats;
+	ComPtr<ID3D12PipelineState> samePso;
+	ComPtr<ID3D12Resource> kept, other, otherRead; // other: a number, the mark when two pictures aren't the same
+	uint64_t keptAt = 0u; // pictures, when what is kept is the last one
+	uint32_t mark = 0u, repeatTimes = 1u, skipped = 0u; // skipped: since the last one that was shown
+	std::atomic<uint64_t> repeated{ 0u };
 	std::atomic<uint32_t> hitches{ 0u };
 	double refreshHz = 0.0;
 	int64_t lastAt = 0, lastShown = 0;

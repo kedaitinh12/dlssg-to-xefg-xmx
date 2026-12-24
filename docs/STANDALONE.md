@@ -40,12 +40,21 @@ itself off.
 
 ## Use
 
-- **End** turns generated frames on and off. **Insert** opens the menu: number of frames, limit to the display, upscaling, and the same settings
+- **End** turns generated frames on and off. **Insert** opens the menu: how many frames, limit to the display, upscaling, and the same settings
   as this mod's tab in OptiScaler.
 - Play in **borderless or windowed** mode. Exclusive fullscreen of Direct3D games is turned into a borderless window (`Borderless=1`), choose
   the desktop's resolution in the game then.
 - With `Upscale=1` a game that runs at a lower resolution than its window is scaled up, with FSR 1 or MAKO (`Scaler=1`).
 - `Multiplier=0` picks the number of frames by itself: as many as the display can show, fewer when the graphics card can't keep up.
+- `TargetFps` (in the menu: **How many**) shows frames at a rate of its own instead of a multiple of the game's: 1 is the display's rate, any
+  other number is taken as it is, for example 144 from a game that runs between 50 and 70. The frames are made for exactly the moments they
+  are shown at, so they stay even while the game's rate goes up and down. Up to five are made for a picture. Compared with a multiple it costs
+  a little more delay, and fewer of the frames are the game's own. An older `libxess_fg.dll` can't do it; the number of frames is
+  automatic then, and the menu says so.
+- `SkipRepeats=1` leaves out pictures that the game shows more than once, as many do that are held to 30: the frames go between those that
+  differ. Every picture is compared with the one before it until it's clear that the game has none.
+- `Notices=1` puts a line on the screen for ten seconds, once, when the graphics card can't make the frames in time. The menu shows it as long
+  as it's so.
 - `SceneData=1` (in the menu: **The game's own depth and motion**, takes effect at the next start) looks for the depth and the motion vectors
   that the game itself draws with, in 64-bit Direct3D 11 and 12 games: in its upscaler's calls (DLSS, XeSS, FSR), in Unity's cameras, or among
   what it draws. Where it finds them they replace the motion estimated from the picture; where it only finds the depth, the estimate gets better.
@@ -76,5 +85,7 @@ of every frame.
 
 - The interface is part of the picture, so it is interpolated with it.
 - Without the game's own depth and motion vectors (`SceneData`), thin and fast things are where artefacts show.
-- It adds latency: about half a frame of the game and the time to make the frames. Frame Warp hides it for looking around with the mouse.
+- It adds latency: about half a frame of the game and the time to make the frames, at a rate of its own (`TargetFps`) up to a whole frame of
+  the game. Frame Warp hides it for looking around with the mouse.
+- A game that draws anything new into every picture, like film grain or a clock, has no pictures that are the same.
 - Direct3D 12: the `.asi` has to be loaded before the game makes its swap chain. Vulkan: before it makes its device.

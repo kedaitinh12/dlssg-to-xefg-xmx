@@ -24,19 +24,30 @@ enum class MenuColors
 	ScRgb, // half floats, 1.0 is 80 nits
 };
 
+// What the host has to say
+struct MenuNews
+{
+	bool open = false;            // the menu itself. Without it only the notice is drawn
+	const char* notice = nullptr; // a line on the screen
+	const char* warp = nullptr;   // Frame Warp's state
+	bool tooMuch = false;         // the graphics card can't keep up
+	bool takesShare = true;       // a steady rate is possible
+	uint64_t repeated = 0u;       // pictures that were left out
+};
+
 class Menu
 {
 public:
 	~Menu() { Stop(); }
 	// On the thread that shows the frames, all of it
 	bool Draw(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12GraphicsCommandList* list, D3D12_CPU_DESCRIPTOR_HANDLE target, DXGI_FORMAT format,
-		uint32_t width, uint32_t height, MenuColors colors, const Block& block, HostSettings& settings, bool& on, const char* warp) noexcept;
+		uint32_t width, uint32_t height, MenuColors colors, const Block& block, HostSettings& settings, bool& on, const MenuNews& news) noexcept;
 	void Stop() noexcept; // the GPU is done with it
 
 private:
 	bool Start(ID3D12Device* device, ID3D12CommandQueue* queue, DXGI_FORMAT format) noexcept;
 	void Feed(const Block& block, uint32_t width, uint32_t height) noexcept;
-	void Own(const Block& block, HostSettings& settings, bool& on, const char* warp) noexcept;
+	void Own(const Block& block, HostSettings& settings, bool& on, const MenuNews& news) noexcept;
 
 	ImGuiContext* context = nullptr;
 	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap;

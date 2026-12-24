@@ -71,7 +71,9 @@ public:
 		copied.Reset();
 	}
 
-	bool Make(ID3D12GraphicsCommandList* list, const GeneratorInputs& in, ID3D12Resource* frame, uint32_t index, uint32_t count) override
+	bool TakesShare() noexcept override { return true; }
+
+	bool Make(ID3D12GraphicsCommandList* list, const GeneratorInputs& in, ID3D12Resource* frame, uint32_t index, uint32_t count, float share) override
 	{
 		if (!before)
 		{
@@ -93,7 +95,7 @@ public:
 		device->CreateShaderResourceView(in.picture, nullptr, cpu);
 		cpu.ptr += size;
 		device->CreateUnorderedAccessView(frame, nullptr, nullptr, cpu);
-		struct { uint32_t w, h; float share; uint32_t unused; } k{ in.width, in.height, static_cast<float>(index) / static_cast<float>(count + 1u), 0u };
+		struct { uint32_t w, h; float share; uint32_t unused; } k{ in.width, in.height, share > 0.0f ? share : static_cast<float>(index) / static_cast<float>(count + 1u), 0u };
 		ID3D12DescriptorHeap* heaps[] = { heap.Get() };
 		list->SetDescriptorHeaps(1, heaps);
 		list->SetComputeRootSignature(root.Get());

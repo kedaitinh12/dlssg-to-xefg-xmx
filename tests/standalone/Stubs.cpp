@@ -5,6 +5,7 @@
 
 #include "../../src/Log.h"
 #include "../../src/NGX.h"
+#include "../../src/XeFG.h"
 #include "../../src/optiscaler_plugin.h"
 
 #include <Windows.h>
@@ -56,6 +57,8 @@ void Write(std::string_view level, std::string_view message)
 	std::fflush(file);
 }
 } // namespace Log
+
+bool XeFG::SupportsInterpolationTime() { return false; }
 
 extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* api, OptiPlugin* plugin)
 {

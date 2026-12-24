@@ -209,6 +209,9 @@ Fork arithmetic modifications in W1c (only two locations):
 - `Hitch` and `AutoMultiplier` in `src/standalone/PacerPolicy.h` follow **Longshot**'s automatic frame generation
   (`gpu/vk/framegen_auto.h`, `framegen_rows.h`), and `CreateComputePipeline` in `src/vulkan/VulkanPolicy.h` its second try without the
   driver's optimizer (`gpu/vk/vk_draw.cpp`). GPL-3.0-or-later.
+- `src/standalone/shaders/Same.hlsl` and `RepeatWatch` in `src/standalone/PacerPolicy.h` (pictures that a game shows more than once, and when
+  it is worth looking for them) follow **Magpie**'s detection of duplicate frames (`DuplicateFrameCS.hlsl`, `FrameSourceBase.cpp`, commit
+  `f17f240`, Blinue and contributors, GPL-3.0).
 - `third_party/imgui`: **Dear ImGui** 1.93.1 (MIT, Copyright (c) 2014-2026 Omar Cornut).
 - `third_party/minhook/src/hde/hde32.*`, `table32.h`: **Hacker Disassembler Engine 32 C** (Vyacheslav Patkov, BSD-2-Clause, `third_party/minhook/LICENSE.txt`).
 - Frame Warp: `AxisCalibrator` in `src/WarpProbePolicy.h`, how the mouse's counts are measured against the turns of the view, is ported from

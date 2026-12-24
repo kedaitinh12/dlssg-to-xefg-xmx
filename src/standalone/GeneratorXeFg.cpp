@@ -6,6 +6,7 @@
 #include "Generator.h"
 
 #include "../NGX.h"
+#include "../XeFG.h"
 
 #include <cstdio>
 #include <string>
@@ -113,7 +114,9 @@ public:
 		feature = nullptr;
 	}
 
-	bool Make(ID3D12GraphicsCommandList* list, const GeneratorInputs& in, ID3D12Resource* frame, uint32_t index, uint32_t count) override
+	bool TakesShare() noexcept override { return feature && XeFG::SupportsInterpolationTime(); }
+
+	bool Make(ID3D12GraphicsCommandList* list, const GeneratorInputs& in, ID3D12Resource* frame, uint32_t index, uint32_t count, float share) override
 	{
 		if (!feature)
 			return false;
@@ -142,6 +145,8 @@ public:
 				for (int c = 0; c < 3; ++c)
 					params.Set((std::string("DLSSG.Camera") + axes[a] + "XYZ"[c]).c_str(), vectors[a][c]);
 		}
+		if (share > 0.0f)
+			params.Set("DLSSG.InterpolationTime", share);
 		params.Set("DLSSG.MultiFrameIndex", index);
 		params.Set("DLSSG.OutputInterpolated", frame);
 		return NVSDK_NGX_D3D12_EvaluateFeature(list, feature, &params, nullptr) == NGX_SUCCESS;

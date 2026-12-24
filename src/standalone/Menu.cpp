@@ -130,7 +130,6 @@ bool Menu::Start(ID3D12Device* device, ID3D12CommandQueue* queue, DXGI_FORMAT fo
 	io.IniFilename = nullptr;
 	io.LogFilename = nullptr;
 	io.BackendPlatformName = "XeMFG standalone";
-	io.MouseDrawCursor = true; // the game's may be hidden
 	io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 	ImGui::StyleColorsDark();
 	ImGui::GetStyle().WindowRounding = 6.0f;
@@ -217,25 +216,50 @@ void Menu::Feed(const Block& block, uint32_t width, uint32_t height) noexcept
 }
 
 // The standalone's own settings
-void Menu::Own(const Block& block, HostSettings& s, bool& on, const char* warp) noexcept
+void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& news) noexcept
 {
 	const float game = block.gameMs.load(std::memory_order_relaxed), shown = block.shownMs.load(std::memory_order_relaxed);
 	ImGui::Text("Game %.0f FPS, shown %.0f FPS", game > 0.0f ? 1000.0f / game : 0.0f, shown > 0.0f ? 1000.0f / shown : 0.0f);
 	ImGui::Text("Picture ready after %.1f ms, unevenness %.1f %%", block.gpuMs.load(std::memory_order_relaxed), block.unevenPercent.load(std::memory_order_relaxed));
 	ImGui::TextDisabled("%llu frames shown, %llu generated, %llu of the game's skipped", static_cast<unsigned long long>(block.shown.load()),
 		static_cast<unsigned long long>(block.generated.load()), static_cast<unsigned long long>(block.skipped.load()));
+	if (news.repeated != 0u)
+		ImGui::TextDisabled("%llu pictures were the one before once more and left out", static_cast<unsigned long long>(news.repeated));
+	if (news.tooMuch)
+		ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.2f, 1.0f), "The graphics card can't make the frames in time. Fewer frames, lower settings or a limit\nto the game's frame rate make room");
 
 	ImGui::SeparatorText("Frame generation");
 	ImGui::Checkbox("Generated frames", &on);
-	bool automatic = s.multiplier == 0u;
-	int multiplier = static_cast<int>(automatic ? (std::max)(block.multiplier.load(std::memory_order_relaxed), 2u) : s.multiplier);
-	if (ImGui::Checkbox("Automatic multiplier", &automatic))
-		s.multiplier = automatic ? 0u : static_cast<uint32_t>(multiplier);
-	Tip("As many frames as the display can show, 2x to 4x, and fewer when the graphics card can't make them in time.");
-	ImGui::BeginDisabled(automatic);
-	if (ImGui::SliderInt("Multiplier", &multiplier, 2, static_cast<int>(kMaxMultiplier), "%dx", ImGuiSliderFlags_AlwaysClamp) && !automatic)
-		s.multiplier = static_cast<uint32_t>(multiplier);
-	ImGui::EndDisabled();
+	enum { Multiple, Automatic, Display, Rate };
+	int mode = s.targetFps == 1u ? Display : s.targetFps != 0u ? Rate : s.multiplier == 0u ? Automatic : Multiple;
+	const int multiplier = static_cast<int>(s.multiplier == 0u ? (std::max)(block.multiplier.load(std::memory_order_relaxed), 2u) : s.multiplier);
+	if (ImGui::Combo("How many", &mode, "A multiple of the game's\0A multiple, picked by itself\0As many as the display shows\0A number a second\0"))
+	{
+		s.targetFps = mode == Display ? 1u : mode == Rate ? 120u : 0u;
+		if (mode == Automatic || mode == Multiple)
+			s.multiplier = mode == Automatic ? 0u : static_cast<uint32_t>(multiplier);
+	}
+	Tip("A multiple: so many frames for each picture of the game. Every second to sixth frame is the game's own.\n"
+		"Picked by itself: 2x to 4x, as many as the display can show, and fewer when the graphics card can't make them in time.\n"
+		"As many as the display shows, or a number: evenly at that rate, whatever the game manages, for example 144 from a game between 50 and 70. Up\n"
+		"to five for a picture. It costs a little more latency, and most frames are generated ones unless the rate is a multiple of the game's.");
+	if (mode == Multiple)
+	{
+		int own = multiplier;
+		if (ImGui::SliderInt("Multiplier", &own, 2, static_cast<int>(kMaxMultiplier), "%dx", ImGuiSliderFlags_AlwaysClamp))
+			s.multiplier = static_cast<uint32_t>(own);
+	}
+	else if (mode == Rate)
+	{
+		int rate = static_cast<int>(s.targetFps);
+		if (ImGui::SliderInt("Frames a second", &rate, 30, 480, "%d", ImGuiSliderFlags_AlwaysClamp))
+			s.targetFps = static_cast<uint32_t>(rate);
+	}
+	if (s.targetFps != 0u && !news.takesShare)
+		ImGui::TextDisabled("This libxess_fg.dll only makes frames in even steps: the multiplier is picked by itself instead");
+	ImGui::Checkbox("Leave out repeated pictures", &s.skipRepeats);
+	Tip("Some games show every picture twice, for example when they are held to 30. Frames between two pictures that are the same stand still, and the\n"
+		"next ones jump. This finds such pictures and makes the frames between those that differ.");
 	ImGui::Checkbox("Keep to what the display can show", &s.limitToDisplay);
 	Tip("Slows the game down a little so that the display shows every frame. Without it, frames over the refresh rate are lost and the\n"
 		"motion is uneven.");
@@ -266,8 +290,8 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const char* warp) 
 	ImGui::SliderInt("Strength", &s.warpStrength, 10, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
 	Tip("Less leaves more of the delay and has less to stretch at the edges.");
 	ImGui::EndDisabled();
-	if (s.warp && warp && *warp)
-		ImGui::TextDisabled("%s", warp);
+	if (s.warp && news.warp && *news.warp)
+		ImGui::TextDisabled("%s", news.warp);
 
 	ImGui::SeparatorText("Picture");
 	ImGui::Checkbox("Upscale", &s.upscale);
@@ -282,7 +306,7 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const char* warp) 
 }
 
 bool Menu::Draw(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12GraphicsCommandList* list, D3D12_CPU_DESCRIPTOR_HANDLE target, DXGI_FORMAT format,
-	uint32_t width, uint32_t height, MenuColors colors, const Block& block, HostSettings& settings, bool& on, const char* warp) noexcept
+	uint32_t width, uint32_t height, MenuColors colors, const Block& block, HostSettings& settings, bool& on, const MenuNews& news) noexcept
 {
 	if (failed)
 		return false;
@@ -310,19 +334,36 @@ bool Menu::Draw(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12GraphicsC
 		ImGui_ImplDX12_NewFrame();
 		ImGui::NewFrame();
 		const float scale = ImGui::GetStyle().FontScaleMain;
-		ImGui::SetNextWindowSize(ImVec2(720.0f * scale, 640.0f * scale), ImGuiCond_FirstUseEver);
-		ImGui::SetNextWindowPos(ImVec2(60.0f * scale, 60.0f * scale), ImGuiCond_FirstUseEver);
-		if (ImGui::Begin("XeMFG standalone", nullptr, ImGuiWindowFlags_NoCollapse) && ImGui::BeginTabBar("tabs"))
+		io.MouseDrawCursor = news.open; // the game's may be hidden
+		if (news.notice)
 		{
-			if (ImGui::BeginTabItem("Standalone"))
+			ImGui::SetNextWindowPos(ImVec2(static_cast<float>(width) * 0.5f, 24.0f * scale), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+			ImGui::SetNextWindowBgAlpha(0.75f);
+			if (ImGui::Begin("notice", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing |
+					ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
 			{
-				Own(block, settings, on, warp);
-				ImGui::EndTabItem();
+				ImGui::PushTextWrapPos((std::min)(static_cast<float>(width) * 0.8f, 900.0f * scale));
+				ImGui::TextUnformatted(news.notice);
+				ImGui::PopTextWrapPos();
 			}
-			DrawPluginTabs();
-			ImGui::EndTabBar();
+			ImGui::End();
 		}
-		ImGui::End();
+		if (news.open)
+		{
+			ImGui::SetNextWindowSize(ImVec2(720.0f * scale, 640.0f * scale), ImGuiCond_FirstUseEver);
+			ImGui::SetNextWindowPos(ImVec2(60.0f * scale, 60.0f * scale), ImGuiCond_FirstUseEver);
+			if (ImGui::Begin("XeMFG standalone", nullptr, ImGuiWindowFlags_NoCollapse) && ImGui::BeginTabBar("tabs"))
+			{
+				if (ImGui::BeginTabItem("Standalone"))
+				{
+					Own(block, settings, on, news);
+					ImGui::EndTabItem();
+				}
+				DrawPluginTabs();
+				ImGui::EndTabBar();
+			}
+			ImGui::End();
+		}
 		ImGui::Render();
 		if (colors != MenuColors::Srgb)
 			Convert(ImGui::GetDrawData(), colors);
