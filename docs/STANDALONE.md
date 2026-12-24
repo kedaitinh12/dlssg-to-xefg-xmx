@@ -55,6 +55,9 @@ itself off.
   differ. Every picture is compared with the one before it until it's clear that the game has none.
 - `Notices=1` puts a line on the screen for ten seconds, once, when the graphics card can't make the frames in time. The menu shows it as long
   as it's so.
+- `LowLatency=1` (in the menu: **Keep the game from working ahead**) lets the game go on to its next picture only when the graphics card is
+  through with the one before the last. Where the graphics card is what holds the game up, the pictures don't queue then: less delay, for a few
+  frames a second. Games with Reflex, Anti-Lag 2 or XeLL do better with those.
 - `SceneData=1` (in the menu: **The game's own depth and motion**, takes effect at the next start) looks for the depth and the motion vectors
   that the game itself draws with, in 64-bit Direct3D 11 and 12 games: in its upscaler's calls (DLSS, XeSS, FSR), in Unity's cameras, or among
   what it draws. Where it finds them they replace the motion estimated from the picture; where it only finds the depth, the estimate gets better.

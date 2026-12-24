@@ -133,6 +133,7 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.skipRepeats = number(L"SkipRepeats", s.skipRepeats) != 0;
 	s.notices = number(L"Notices", s.notices) != 0;
 	s.limitToDisplay = number(L"LimitToDisplay", s.limitToDisplay) != 0;
+	s.lowLatency = number(L"LowLatency", s.lowLatency) != 0;
 	s.upscale = number(L"Upscale", s.upscale) != 0;
 	s.scaler = static_cast<Scaler>((std::max)(number(L"Scaler", 0), 0));
 	s.sharpness = number(L"Sharpness", s.sharpness);
@@ -157,7 +158,7 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 	};
 	return number(L"Multiplier", off ? 1 : static_cast<int>(s.multiplier)) && number(L"TargetFps", static_cast<int>(s.targetFps)) &&
 		number(L"SkipRepeats", s.skipRepeats) && number(L"Notices", s.notices) && number(L"LimitToDisplay", s.limitToDisplay) &&
-		number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) &&
+		number(L"LowLatency", s.lowLatency) && number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) &&
 		number(L"SceneData", s.sceneData) && number(L"FrameWarp", s.warp) && number(L"WarpStrength", s.warpStrength);
 }
 
@@ -376,6 +377,7 @@ private:
 		const HostSettings s = Settings();
 		const bool rate = on && s.targetFps != 0u && (!generator || takesShare); // a libxess_fg.dll without it gets the automatic multiplier
 		const uint32_t asked = s.targetFps != 0u ? 0u : s.multiplier, wanted = !on ? 1u : rate ? 2u : asked == 0u ? automatic.Current() : asked;
+		block.oneAhead.store(s.lowLatency ? 1u : 0u, std::memory_order_relaxed);
 		if (s.targetFps != target)
 		{
 			target = s.targetFps;

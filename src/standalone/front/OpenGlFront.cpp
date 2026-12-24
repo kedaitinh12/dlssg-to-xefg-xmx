@@ -92,6 +92,7 @@ class Copier
 {
 public:
 	uint64_t Taken() const noexcept { return bridge.Taken(); }
+	void Drawn(uint64_t number, uint32_t ms) const noexcept { bridge.Drawn(number, ms); }
 	LUID Adapter() const noexcept { return bridge.Adapter(); }
 
 	// What there is once per context
@@ -422,7 +423,7 @@ void OnSwap(HDC dc) noexcept
 	p.colorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
 	p.flags = kRequestBottomUp;
 	p.adapter = gCopier.Adapter();
-	switch (front.Next(p, gCopier.Taken()))
+	switch (front.Next(p, gCopier.Taken(), [](uint64_t number, uint32_t ms) { gCopier.Drawn(number, ms); }))
 	{
 	case Step::Open:
 		front.Opened(gCopier.Open(p.width, p.height, front.Handles()));

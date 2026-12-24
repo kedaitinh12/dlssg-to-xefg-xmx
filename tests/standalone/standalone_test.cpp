@@ -282,6 +282,19 @@ public:
 		height = h;
 		return SUCCEEDED(chain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0)) && Targets();
 	}
+	// Two pictures, and the graphics card stands still for so long with the first: 1 if the game was through with the second before that was over, 0 if
+	// not, below 0 on a failure
+	int Ahead(int x, DWORD ms)
+	{
+		if (!Wait(done) || (!gate && FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gate)))) || FAILED(queue->Wait(gate.Get(), ++shut)))
+			return -1;
+		const bool first = Frame(x);
+		std::thread opens([&] { Sleep(ms); gate->Signal(shut); });
+		const bool second = Frame(x + kStep);
+		const int ahead = gate->GetCompletedValue() < shut ? 1 : 0;
+		opens.join();
+		return first && second ? ahead : -1;
+	}
 
 private:
 	bool Targets()
@@ -310,10 +323,10 @@ private:
 	ComPtr<ID3D12DescriptorHeap> heap;
 	ComPtr<ID3D12CommandAllocator> allocators[3];
 	ComPtr<ID3D12GraphicsCommandList> list;
-	ComPtr<ID3D12Fence> fence;
+	ComPtr<ID3D12Fence> fence, gate;
 	ComPtr<ID3D12Resource> buffers[3];
 	ComPtr<IDXGISwapChain3> chain;
-	UINT64 done = 0u, used[3]{};
+	UINT64 done = 0u, used[3]{}, shut = 0u;
 };
 
 class Game10 final : public Game
@@ -960,12 +973,14 @@ int main(int argc, char** argv)
 			Sleep(100);
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", L"1");
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", record.c_str());
-	const bool scene = api == "d3d11scene" || api == "d3d12scene", looking = api == "d3d11look", twice = api == "d3d11twice", steady = api == "d3d11steady";
+	const bool scene = api == "d3d11scene" || api == "d3d12scene", looking = api == "d3d11look", twice = api == "d3d11twice", steady = api == "d3d11steady",
+		waits = api == "d3d12ahead";
 	const UINT startWidth = scene ? 800u : 320u, startHeight = scene ? 450u : 200u;
 	const auto set = [&](const wchar_t* key, const std::wstring& value) { WritePrivateProfileStringW(L"Standalone", key, value.c_str(), (folder + L"XeMFG-Standalone.ini").c_str()); };
 	set(L"SceneData", scene ? L"1" : L"0");
 	set(L"FrameWarp", looking ? L"1" : L"0");
 	set(L"TargetFps", std::to_wstring(steady ? kSteadyFps : 0));
+	set(L"LowLatency", waits ? L"1" : L"0");
 	set(L"Notices", L"0"); // the pictures are looked at
 	const std::wstring motion = folder + L"motion.csv";
 	DeleteFileW(motion.c_str());
@@ -995,12 +1010,13 @@ int main(int argc, char** argv)
 	SetForegroundWindow(window);
 	std::unique_ptr<Game> game;
 	DebugMessages* twelve = nullptr;
+	Game12* plain = nullptr;
 	Game9* nine = nullptr;
 	LookGame11* look = nullptr;
-	if (api == "d3d12")
+	if (api == "d3d12" || waits)
 	{
 		auto g = std::make_unique<Game12>();
-		twelve = g.get();
+		twelve = plain = g.get();
 		game = std::move(g);
 	}
 	else if (api == "d3d12scene")
@@ -1192,6 +1208,28 @@ int main(int argc, char** argv)
 			Check(name, s.between * 5 > s.looks && s.pictures * 5 > s.looks && (s.black + s.other) * 10 < s.looks, detail);
 	};
 
+	// How far the game gets while the graphics card is still at its last picture: only without LowLatency is it through with the next one
+	const auto ahead = [&] {
+		int went = 0, times = 0;
+		for (; times < 12; ++times)
+		{
+			const int one = play(6, nullptr) ? plain->Ahead(x, 80u) : -1;
+			if (one < 0)
+				break;
+			went += one;
+		}
+		const std::string detail = std::to_string(went) + " of " + std::to_string(times) + " times it was ahead";
+		if (waits)
+			Check("the game doesn't work ahead of the graphics card", times == 12 && went <= 1, detail);
+		else
+			Check("the game works ahead of the graphics card as long as it isn't to be kept from it", times == 12 && went >= 9, detail);
+	};
+	if (waits)
+	{
+		ahead();
+		return finish();
+	}
+
 	Seen first{};
 	play(8, nullptr);
 	const size_t from = shownFrames();
@@ -1263,6 +1301,8 @@ int main(int argc, char** argv)
 	else
 		Check("frames are shown more evenly than the game's pictures", false, "too few frames");
 	sees("the surface over the window has them", first);
+	if (plain)
+		ahead();
 
 	// Another size, of about as many pixels: the host needs as long for it, and the game goes on as quickly
 	SetWindowPos(window, HWND_TOPMOST, 40, 40, 336, 200, SWP_SHOWWINDOW);

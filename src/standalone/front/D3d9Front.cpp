@@ -80,6 +80,7 @@ public:
 	IDirect3DDevice9* Device() const noexcept { return device.load(std::memory_order_acquire); }
 	ULONG Refs() const noexcept { return refs.load(std::memory_order_acquire); }
 	uint64_t Taken() const noexcept { return bridge.Taken(); }
+	void Drawn(uint64_t number, uint32_t ms) const noexcept { bridge.Drawn(number, ms); }
 	LUID Adapter() const noexcept { return bridge.Adapter(); }
 
 	// Where the host's device has to be for this one. Asked once per device
@@ -335,7 +336,7 @@ void OnPresent(IDirect3DDevice9* device, IDirect3DSwapChain9* chain, const RECT*
 	p.colorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
 	p.adapter = gCopier.Adapter();
 	p.exclusive = !pp.Windowed;
-	switch (front.Next(p, gCopier.Taken()))
+	switch (front.Next(p, gCopier.Taken(), [](uint64_t number, uint32_t ms) { gCopier.Drawn(number, ms); }))
 	{
 	case Step::Open:
 		front.Opened(gCopier.Open(device, p.width, p.height, (c.BehaviorFlags & D3DCREATE_MULTITHREADED) != 0u, front.Handles()));

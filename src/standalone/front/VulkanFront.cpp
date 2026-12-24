@@ -179,6 +179,7 @@ class Copier
 {
 public:
 	uint64_t Taken() const noexcept { return bridge.Taken(); }
+	void Drawn(uint64_t number, uint32_t ms) const noexcept { bridge.Drawn(number, ms); }
 	const Device* On() const noexcept { return device; }
 
 	bool Open(Device* d, uint32_t queueFamily, const Chain& chain, const Shared& s) noexcept
@@ -756,7 +757,7 @@ void OnPresent(VkQueue queue, const Queue& q, VkPresentInfoKHR& present) noexcep
 	p.format = static_cast<uint32_t>(chain->format);
 	p.colorSpace = static_cast<uint32_t>(chain->colorSpace);
 	p.adapter = q.device->luid;
-	switch (front.Next(p, gCopier.Taken()))
+	switch (front.Next(p, gCopier.Taken(), [](uint64_t number, uint32_t ms) { gCopier.Drawn(number, ms); }))
 	{
 	case Step::Open:
 		front.Opened(gCopier.Open(q.device, q.family, *chain, front.Handles()));

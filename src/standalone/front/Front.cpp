@@ -329,7 +329,7 @@ bool Front::Mine(const void* who, Api api, HWND window, uint32_t width, uint32_t
 	return true;
 }
 
-Step Front::Next(const Picture& picture, uint64_t taken) noexcept
+Step Front::Next(const Picture& picture, uint64_t taken, void (*drawn)(uint64_t number, uint32_t ms)) noexcept
 {
 	std::scoped_lock lock(mutex);
 	taking = false;
@@ -431,18 +431,22 @@ Step Front::Next(const Picture& picture, uint64_t taken) noexcept
 		return Step::Open;
 	}
 
+	const uint64_t last = block->picture.load(std::memory_order_acquire);
+	if (block->oneAhead.load(std::memory_order_relaxed) != 0u && last >= firstOfGeneration)
+		drawn(last, 100u);
+
 	int64_t held = 0;
 	if (covered)
 	{
-		const int64_t at = limiter.Next(now, block->minimumInterval.load(std::memory_order_acquire));
-		if (at > now)
+		const int64_t at = limiter.Next(Now(), block->minimumInterval.load(std::memory_order_acquire));
+		held = (std::max)(at - Now(), int64_t{ 0 });
+		if (held > 0)
 			WaitUntil(at);
-		held = (std::max)(at - now, int64_t{ 0 });
 	}
 	block->held.store(held, std::memory_order_relaxed);
 
 	// The slot is written again only when the host is done with what was in it
-	const uint64_t next = block->picture.load(std::memory_order_acquire) + 1u;
+	const uint64_t next = last + 1u;
 	if (next >= firstOfGeneration + kSlots && taken < next - kSlots)
 		return Step::Nothing;
 	number = next;

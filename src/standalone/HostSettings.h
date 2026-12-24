@@ -24,6 +24,7 @@ struct HostSettings
 	bool skipRepeats = true;    // a picture that the game shows more than once counts once (RepeatWatch)
 	bool notices = true;        // a line on the screen when the graphics card can't keep up
 	bool limitToDisplay = true; // keep the game slow enough for the display to show every frame
+	bool lowLatency = false;    // the game doesn't work ahead of the graphics card by more than a picture
 	bool upscale = true;        // fill the window when the game draws fewer pixels than it has
 	Scaler scaler = Scaler::Fsr1;
 	int sharpness = 30;         // 0 to 100, after upscaling

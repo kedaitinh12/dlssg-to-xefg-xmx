@@ -22,6 +22,18 @@ namespace xemfg_standalone
 
 void FrontLog(const char* format, ...) noexcept; // XeMFG-Standalone.log, next to the dll
 
+// A fence of Direct3D 11 or 12 reaches a value, or the time is over
+template <class Fence>
+void WaitForFence(Fence* fence, uint64_t value, uint32_t ms) noexcept
+{
+	if (!fence || fence->GetCompletedValue() >= value)
+		return;
+	static thread_local const HANDLE e = CreateEventW(nullptr, FALSE, FALSE, nullptr); // for as long as the game's thread lives
+	ResetEvent(e);
+	if (e && SUCCEEDED(fence->SetEventOnCompletion(value, e)))
+		WaitForSingleObject(e, ms);
+}
+
 struct Picture
 {
 	Api api = Api::None;
@@ -63,8 +75,9 @@ public:
 	bool IsMine(const void* who) const noexcept { return source.load(std::memory_order_acquire) == who; }
 
 	// In the game's call that shows a picture, before it goes through. taken: the value of the fence that was opened, 0 without one.
-	// May wait: this is where the game is held back to what the display can show
-	Step Next(const Picture& picture, uint64_t taken) noexcept;
+	// drawn: waits, not longer than that, until the graphics card is through with that picture and its copy.
+	// May wait: this is where the game is held back to what the display can show, and from working ahead of the graphics card
+	Step Next(const Picture& picture, uint64_t taken, void (*drawn)(uint64_t number, uint32_t ms)) noexcept;
 	const Shared& Handles() const noexcept { return shared; }
 	void Opened(bool ok) noexcept;
 	uint32_t Slot() const noexcept { return static_cast<uint32_t>(number % kSlots); }

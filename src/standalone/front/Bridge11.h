@@ -24,6 +24,8 @@ public:
 	LUID Adapter() const noexcept { return luid; }
 	uint64_t Taken() const noexcept { return taken ? taken->GetCompletedValue() : 0u; }
 
+	void Drawn(uint64_t number, uint32_t ms) const noexcept;
+
 	bool Copy(ID3D11Texture2D* from, uint32_t slot, uint64_t number) noexcept;
 	bool Write(const void* rows, uint32_t pitch, uint32_t slot, uint64_t number) noexcept;
 	void Give(uint64_t number) noexcept; // the picture is in its slot

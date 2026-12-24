@@ -83,6 +83,8 @@ void Bridge11::Close() noexcept
 	taken.Reset();
 }
 
+void Bridge11::Drawn(uint64_t number, uint32_t ms) const noexcept { WaitForFence(ready.Get(), number, ms); }
+
 void Bridge11::Give(uint64_t number) noexcept
 {
 	if (!ready)

@@ -335,7 +335,8 @@ void OnPresent(IDXGISwapChain* chain) noexcept
 		std::scoped_lock lock(gMutex);
 		if (const auto it = gNoted.find(chain); it != gNoted.end() && d.BufferDesc.Format == DXGI_FORMAT_R10G10B10A2_UNORM)
 			p.colorSpace = static_cast<uint32_t>(it->second.colorSpace);
-		const Step step = front.Next(p, d11 ? gCopier11.Taken() : gCopier12.Taken());
+		const Step step = d11 ? front.Next(p, gCopier11.Taken(), [](uint64_t number, uint32_t ms) { WaitForFence(gCopier11.ready.Get(), number, ms); }) :
+			front.Next(p, gCopier12.Taken(), [](uint64_t number, uint32_t ms) { WaitForFence(gCopier12.ready.Get(), number, ms); });
 		if (step == Step::Open)
 			front.Opened(d11 ? gCopier11.Open(d11.Get(), front.Handles(), ten) : gCopier12.Open(d12.Get(), queue.Get(), front.Handles()));
 		copy = step == Step::Copy;
