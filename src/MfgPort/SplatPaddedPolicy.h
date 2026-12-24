@@ -150,6 +150,14 @@ namespace xefg_splat_policy
 		return input <= output && static_cast<uint64_t>(output) * 10u <= static_cast<uint64_t>(input) * 19u;
 	}
 
+	// One side of what depth and motion vectors of different sizes are given both, since XeFG turns those down: the smaller one, but at least
+	// half of the depth's, which is as far as HalfInputs.hlsl goes (Delta-FG Build 79)
+	inline constexpr uint32_t SharedInputSide(uint32_t depth, uint32_t vectors) noexcept
+	{
+		const uint32_t smaller = depth < vectors ? depth : vectors, half = depth / 2u + depth % 2u;
+		return smaller > half ? smaller : half;
+	}
+
 	inline constexpr HalfInputsDecision ResolveHalfInputsAndPadSplat(
 		uint32_t outW, uint32_t outH,
 		uint32_t depthW, uint32_t depthH,

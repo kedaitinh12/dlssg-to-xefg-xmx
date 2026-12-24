@@ -4781,6 +4781,16 @@ int main()
 		const auto dForceOn = ResolveHalfInputsAndPadSplat(1920u, 1080u, 1920u, 1080u, 1920u, 1080u, false, true, SplatPadOverride::ForceOn);
 		CHECK(!dForceOn.runHalfInputs && dForceOn.padSplat);
 
+		// Depth and motion vectors of different sizes: an upscaler's depth with vectors of the output's size, and the other way round
+		CHECK(SharedInputSide(1280u, 1920u) == 1280u && SharedInputSide(1920u, 1280u) == 1280u && SharedInputSide(1920u, 640u) == 960u);
+		CHECK(SharedInputSide(1081u, 200u) == 541u && SharedInputSide(7u, 7u) == 7u && SharedInputSide(1u, 9u) == 1u && SharedInputSide(0xFFFFFFFFu, 1u) == 0x80000000u);
+		for (uint32_t depth = 1; depth < 200u; ++depth)
+			for (uint32_t vectors = 1; vectors < 200u; ++vectors)
+			{
+				const uint32_t side = SharedInputSide(depth, vectors);
+				CHECK(side <= depth && side * 2u >= depth && side >= (depth < vectors ? depth : vectors)); // HalfInputs.hlsl's blocks: one or two pixels
+			}
+
 		CHECK(!HudTimingWanted(1000ull, 0ull));
 		CHECK(HudTimingWanted(1000ull, 1000ull));
 		CHECK(HudTimingWanted(2999ull, 1000ull));

@@ -2761,16 +2761,19 @@ static void HalfBarrier(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* reso
 }
 
 static bool EnsureHalfTexture(ID3D12Device* dev, ComPtr<ID3D12Resource>& target,
-	uint32_t w, uint32_t h, DXGI_FORMAT fmt, const wchar_t* name) noexcept
+	uint32_t w, uint32_t h, DXGI_FORMAT fmt, bool shared, const wchar_t* name) noexcept
 {
 	if (target)
 	{
 		const auto d = target->GetDesc();
+		D3D12_HEAP_FLAGS flags = D3D12_HEAP_FLAG_NONE;
 		if (d.Width == w && d.Height == h && d.Format == fmt &&
-			(d.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0)
+			(d.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0 &&
+			(!shared || (SUCCEEDED(target->GetHeapProperties(nullptr, &flags)) && (flags & D3D12_HEAP_FLAG_SHARED) != 0)))
 		{
 			return true;
 		}
+		D3D12VulkanWmma::ForgetResource(target.Get());
 		DeferredDestroy::Add(std::make_shared<ComPtr<ID3D12Resource>>(std::move(target)));
 	}
 	D3D12_HEAP_PROPERTIES hp{};
@@ -2785,7 +2788,7 @@ static bool EnsureHalfTexture(ID3D12Device* dev, ComPtr<ID3D12Resource>& target,
 	rd.SampleDesc.Count = 1;
 	rd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
 	rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-	if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, XeFGInputState, nullptr, IID_PPV_ARGS(&target))) || !target)
+	if (FAILED(dev->CreateCommittedResource(&hp, shared ? D3D12_HEAP_FLAG_SHARED : D3D12_HEAP_FLAG_NONE, &rd, XeFGInputState, nullptr, IID_PPV_ARGS(&target))) || !target)
 		return false;
 	target->SetName(name);
 	return true;
@@ -2811,17 +2814,9 @@ static MvEdgeFixPolicy::Mode ReadMvEdgeFixMode() noexcept
 		std::clamp(Plugin::options.mvEdgeFixMode.load(std::memory_order_relaxed), 0, 2));
 }
 
-bool FrameGenerator::HalfUsable(ID3D12Resource* depth, ID3D12Resource* mvecs,
-	const xefgd_resource_t& backBufferSub, const xefgd_resource_t& depthSub, const xefgd_resource_t& mvecSub) const
+// Whether HalfInputs.hlsl can read them: plain 2D textures of formats with a view
+static bool HalfReadable(ID3D12Resource* depth, ID3D12Resource* mvecs) noexcept
 {
-	const auto size = backBufferSub.size;
-	using xefg_splat_policy::CanHalve;
-	if (halfPass.failed || !depth || !mvecs || size.x < 2 || size.y < 2 ||
-		!CanHalve(depthSub.size.x, size.x) || !CanHalve(depthSub.size.y, size.y) ||
-		!CanHalve(mvecSub.size.x, size.x) || !CanHalve(mvecSub.size.y, size.y))
-	{
-		return false;
-	}
 	const auto depthDesc = depth->GetDesc();
 	const auto vectorDesc = mvecs->GetDesc();
 	const auto readable = [](const D3D12_RESOURCE_DESC& desc) {
@@ -2833,6 +2828,15 @@ bool FrameGenerator::HalfUsable(ID3D12Resource* depth, ID3D12Resource* mvecs,
 		HalfVectorViewFormat(vectorDesc.Format) != DXGI_FORMAT_UNKNOWN;
 }
 
+bool FrameGenerator::HalfUsable(ID3D12Resource* depth, ID3D12Resource* mvecs,
+	const xefgd_resource_t& backBufferSub, const xefgd_resource_t& depthSub, const xefgd_resource_t& mvecSub) const
+{
+	const auto size = backBufferSub.size;
+	using xefg_splat_policy::CanHalve;
+	return !halfPass.failed && depth && mvecs && size.x >= 2 && size.y >= 2 &&
+		CanHalve(depthSub.size.x, size.x) && CanHalve(depthSub.size.y, size.y) &&
+		CanHalve(mvecSub.size.x, size.x) && CanHalve(mvecSub.size.y, size.y) && HalfReadable(depth, mvecs);
+}
 
 bool FrameGenerator::ResampleDepthToMvSize(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* depth,
 	const xefgd_resource_t& depthSub, const xefgd_resource_t& mvSub,
@@ -3013,7 +3017,7 @@ bool FrameGenerator::ResampleDepthToMvSize(ID3D12GraphicsCommandList* cmdList, I
 }
 
 bool FrameGenerator::CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* depth, ID3D12Resource* mvecs,
-	xefgd_2d_t size, const xefgd_resource_t& depthSub, const xefgd_resource_t& mvecSub, bool depthInverted, Frame& frame, xefgd_2d_t& outHalf)
+	xefgd_2d_t result, const xefgd_resource_t& depthSub, const xefgd_resource_t& mvecSub, bool depthInverted, bool shared, Frame& frame)
 {
 	if (vkd3dInterop)
 		return false;
@@ -3037,15 +3041,14 @@ bool FrameGenerator::CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resou
 			hr = device->CreateComputePipelineState(&pipelineDesc, IID_PPV_ARGS(&halfPass.pipeline));
 		if (FAILED(hr))
 		{
-			Log::Warn("Half-size depth and motion vectors: pass creation failed ({:X}), copying full-res", static_cast<uint32_t>(hr));
+			Log::Warn("Smaller depth and motion vectors: pass creation failed ({:X}), copying them as they are", static_cast<uint32_t>(hr));
 			halfPass.failed = true;
 			return false;
 		}
 	}
 
-	const xefgd_2d_t half{ (size.x + 1u) / 2u, (size.y + 1u) / 2u };
-	if (!EnsureHalfTexture(device.Get(), frame.depth, half.x, half.y, DXGI_FORMAT_R32_FLOAT, L"HalfDepth") ||
-		!EnsureHalfTexture(device.Get(), frame.mvecs, half.x, half.y, DXGI_FORMAT_R16G16_FLOAT, L"HalfMVecs"))
+	if (!EnsureHalfTexture(device.Get(), frame.depth, result.x, result.y, DXGI_FORMAT_R32_FLOAT, shared, L"HalfDepth") ||
+		!EnsureHalfTexture(device.Get(), frame.mvecs, result.x, result.y, DXGI_FORMAT_R16G16_FLOAT, shared, L"HalfMVecs"))
 	{
 		return false;
 	}
@@ -3085,7 +3088,7 @@ bool FrameGenerator::CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resou
 	const uint32_t constants[11] = {
 		depthSub.base.x, depthSub.base.y, mvecSub.base.x, mvecSub.base.y,
 		depthSub.size.x, depthSub.size.y, mvecSub.size.x, mvecSub.size.y,
-		half.x, half.y, depthInverted ? 1u : 0u
+		result.x, result.y, depthInverted ? 1u : 0u
 	};
 	ID3D12DescriptorHeap* heaps[] = { halfPass.heap.Get() };
 
@@ -3098,13 +3101,11 @@ bool FrameGenerator::CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resou
 	cmdList->SetPipelineState(halfPass.pipeline.Get());
 	cmdList->SetComputeRoot32BitConstants(0, static_cast<UINT>(std::size(constants)), constants, 0);
 	cmdList->SetComputeRootDescriptorTable(1, gpu);
-	cmdList->Dispatch((half.x + 7u) / 8u, (half.y + 7u) / 8u, 1u);
+	cmdList->Dispatch((result.x + 7u) / 8u, (result.y + 7u) / 8u, 1u);
 	HalfBarrier(cmdList, depth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, InputState);
 	HalfBarrier(cmdList, mvecs, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, InputState);
 	HalfBarrier(cmdList, frame.depth.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, XeFGInputState);
 	HalfBarrier(cmdList, frame.mvecs.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, XeFGInputState);
-
-	outHalf = half;
 	return true;
 }
 
@@ -3835,6 +3836,10 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	Plugin::halfInputsUsable.store(!isCudaRoute && halfDecision.halfUsable && paddedSplatOnRoute && !wantShared && !needMvecsUav,
 		std::memory_order_relaxed);
 
+	// Depth and motion vectors of different sizes, as an upscaler's depth with motion vectors of the output's size, which XeFG turns down:
+	// both at the smaller one of the two. Where that isn't possible a smaller depth is made as large as the vectors
+	xefgd_2d_t reduced = { (preBbSub.size.x + 1u) / 2u, (preBbSub.size.y + 1u) / 2u };
+	bool captureReduced = canCaptureHalf;
 	bool resampledDepthToMv = false;
 	bool wantResampleDepthToMv = false;
 	if (!canCaptureHalf && !GetUpstreamParityFlags().noInputClamp && depth && mvecs)
@@ -3842,16 +3847,22 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		uint32_t tmpDw = preDepthSub.size.x, tmpDh = preDepthSub.size.y;
 		uint32_t tmpMw = preMvSub.size.x, tmpMh = preMvSub.size.y;
 		const auto preClampRes = XeFgEnabler::ClampSharedDepthMotionSize(tmpDw, tmpDh, tmpMw, tmpMh);
-		wantResampleDepthToMv = XeFgEnabler::ShouldResampleDepthToMv(
-			preDepthSub.size.x, preDepthSub.size.y, preMvSub.size.x, preMvSub.size.y, preClampRes);
+		if (preClampRes == XeFgEnabler::DepthMotionClampResult::LargeMismatch && !vkd3dInterop && !needMvecsUav && !halfPass.failed &&
+			HalfReadable(depth, mvecs))
+		{
+			captureReduced = true;
+			reduced = { xefg_splat_policy::SharedInputSide(tmpDw, tmpMw), xefg_splat_policy::SharedInputSide(tmpDh, tmpMh) };
+		}
+		else
+			wantResampleDepthToMv = XeFgEnabler::ShouldResampleDepthToMv(
+				preDepthSub.size.x, preDepthSub.size.y, preMvSub.size.x, preMvSub.size.y, preClampRes);
 	}
 	PendingCaptureCopy pendingCopies[5]{};
 	UINT pendingCopyCount = 0;
 	bool captured = PrepareCapture(device.Get(), copyCmdList, backbuffer, BackbufferState, frame.backbuffer, "Backbuffer", pendingCopies, pendingCopyCount, wantShared);
 	frame.halved = false;
 	frame.padSplat = halfDecision.padSplat;
-	xefgd_2d_t halvedSize{};
-	if (!canCaptureHalf)
+	if (!captureReduced)
 	{
 		if (!wantResampleDepthToMv)
 			captured &= PrepareCapture(device.Get(), copyCmdList, depth, InputState, frame.depth, "Depth copy", pendingCopies, pendingCopyCount, wantShared, true, &frame.depthScratch, &frame.spareDepth);
@@ -3901,12 +3912,17 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			FlushCaptureCopies(copyCmdList, depthFallback, depthFallbackCount);
 		}
 	}
-	if (canCaptureHalf && captured)
+	if (captureReduced && captured)
 	{
-		if (CaptureHalf(copyCmdList, depth, mvecs, preBbSub.size, preDepthSub, preMvSub, depthInverted, frame, halvedSize))
+		if (CaptureHalf(copyCmdList, depth, mvecs, reduced, preDepthSub, preMvSub, depthInverted, wantShared, frame))
 		{
 			frame.halved = true;
-			frame.padSplat = true;
+			frame.padSplat = canCaptureHalf || xefg_splat_policy::ResolveHalfInputsAndPadSplat(preBbSub.size.x, preBbSub.size.y,
+				reduced.x, reduced.y, reduced.x, reduced.y, false, paddedSplatOnRoute, splatPadOverride).padSplat;
+			static bool loggedShared = false;
+			if (!canCaptureHalf && !std::exchange(loggedShared, true))
+				Log::Info("Depth {}x{} and motion vectors {}x{} -> {}x{} both", preDepthSub.size.x, preDepthSub.size.y,
+					preMvSub.size.x, preMvSub.size.y, reduced.x, reduced.y);
 		}
 		else
 		{
@@ -4000,7 +4016,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			data.depth.base = data.motionVectors.base;
 			data.depth.size = data.motionVectors.size;
 		}
-		else if (!GetUpstreamParityFlags().noInputClamp)
+		else if (!frame.halved && !GetUpstreamParityFlags().noInputClamp)
 		{
 			const uint32_t rawDepthW = data.depth.size.x, rawDepthH = data.depth.size.y;
 			const uint32_t rawMvW = data.motionVectors.size.x, rawMvH = data.motionVectors.size.y;
@@ -4064,10 +4080,10 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	if (frame.halved && preMvSub.size.x > 0u && preMvSub.size.y > 0u)
 	{
 		// The vectors are still in pixels of their source
-		data.motionVectorScale[0] *= static_cast<float>(halvedSize.x) / static_cast<float>(preMvSub.size.x);
-		data.motionVectorScale[1] *= static_cast<float>(halvedSize.y) / static_cast<float>(preMvSub.size.y);
-		data.depth = { nullptr, {}, halvedSize };
-		data.motionVectors = { nullptr, {}, halvedSize };
+		data.motionVectorScale[0] *= static_cast<float>(reduced.x) / static_cast<float>(preMvSub.size.x);
+		data.motionVectorScale[1] *= static_cast<float>(reduced.y) / static_cast<float>(preMvSub.size.y);
+		data.depth = { nullptr, {}, reduced };
+		data.motionVectors = { nullptr, {}, reduced };
 	}
 
 	bool reset = gameReset;
@@ -5830,8 +5846,20 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 			gameReadsDoneTracker.RecordSet(dec);
 	};
 
+	// A real frame that isn't captured: the next one's motion vectors go back to it, so there's no pair of that one and the last that was
+	const auto missedRealFrame = [&]() {
+		if (!context || params.GetOr<uint32_t>("DLSSG.MultiFrameIndex", 1u) > 1u)
+			return;
+		for (auto& f : context->frames)
+			f.valid = false;
+		context->pairValid = false;
+		context->ClearMfgDirectPair();
+		context->resumeReset = true;
+	};
+
 	if (!backbuffer || (!output && interpolationTime == 0.0f))
 	{
+		missedRealFrame();
 		Log::Error("Missing backbuffer or output");
 		return NGX_FAIL_INVALID_PARAMETER;
 	}
@@ -6136,6 +6164,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		grdMiss.interpEnabled = true;
 		grdMiss.hasAllInputs = false;
 		recordGameReadsDone(game_reads_done::Decide(grdMiss), earlyIndex == 1u);
+		missedRealFrame();
 		Log::Error("Missing depth or motion vectors");
 		return NGX_FAIL_INVALID_PARAMETER;
 	}
