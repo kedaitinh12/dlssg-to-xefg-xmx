@@ -18,6 +18,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <FxCompile Include="$(MSBuildThisFileDirectory)..\shaders\Ditto*.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)..\shaders\SrSharpen.hlsl" />
     <ClCompile Include="$(MSBuildThisFileDirectory)Upscaler*.cpp">
       <AdditionalIncludeDirectories>$(XemfgSrGenerated);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
