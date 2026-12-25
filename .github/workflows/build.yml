@@ -1386,9 +1386,10 @@ jobs:
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
-          New-Item -ItemType Directory -Force e2e | Out-Null
-          cmd /c "call `"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS tests\end_to_end\end_to_end.cpp d3d12.lib dxgi.lib user32.lib /Fo:e2e\ /Fe:e2e\end_to_end.exe"
-          if ($LASTEXITCODE -ne 0) { throw "end_to_end.cpp doesn't build" }
+          New-Item -ItemType Directory -Force e2e\rr | Out-Null
+          $cl = "cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /Fo:e2e\"
+          cmd /c "call `"$vcvars`" && $cl tests\end_to_end\end_to_end.cpp /Fe:e2e\end_to_end.exe d3d12.lib dxgi.lib user32.lib && $cl tests\end_to_end\ray_reconstruction.cpp /Fe:e2e\ray_reconstruction.exe d3d12.lib dxgi.lib user32.lib && $cl /LD tests\end_to_end\amd.cpp /Fe:e2e\rr\amd_fidelityfx_denoiser_dx12.dll"
+          if ($LASTEXITCODE -ne 0) { throw "tests\end_to_end doesn't build" }
 
       - name: WARP and XeFG
         shell: pwsh
@@ -1439,6 +1440,23 @@ jobs:
             "-status", "Finer optical flow (DP4A models) | on", "-better", "3.7,9.0,34.4"))
           Run "DP4A Performance, everything" ($sharp + $alpha + ("-set", "NetworkPath=5", "-set", "FineFlow=1", "-better", "2.4,0.6,28.5"))
           if ($failed) { throw "Failed: $($failed -join '; ')" }
+
+      # AMD's denoiser only runs on an RX 9000. Two dlls of the test's own stand in for AMD's: what they are given is looked at, and the picture has to
+      # come out as it went in
+      - name: Ray reconstruction for Radeon
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          Copy-Item e2e\dlssg_to_xefg_intel_is_better.dll e2e\rr
+          Copy-Item e2e\rr\amd_fidelityfx_denoiser_dx12.dll e2e\rr\amd_fidelityfx_upscaler_dx12.dll
+          foreach ($set in @(), @("set")) {
+            & e2e\ray_reconstruction.exe e2e\rr\dlssg_to_xefg_intel_is_better.dll @set
+            $code = $LASTEXITCODE
+            if ($code -ne 0) {
+              Get-Content e2e\rr\*.log | Select-Object -Last 100
+              throw ("Ray reconstruction: exit code 0x{0:x8}" -f $code)
+            }
+          }
 
   # The two ways the Vulkan exports find their provider, on Linux against fakes: the runtime built into the dll (what this
   # build has), and a build without the Vulkan headers that goes through a MFGUnlocker.asi in the process.

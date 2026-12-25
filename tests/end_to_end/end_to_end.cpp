@@ -16,10 +16,10 @@
 // -debug     Direct3D's debug layer or Vulkan's validation listens, and fails for its errors. -gbv: with Direct3D's checks on the GPU as well
 
 #include "direct3d.h"
+#include "host.h"
 #ifdef END_TO_END_VULKAN
 #include "vulkan.h"
 #endif
-#include "../../src/optiscaler_plugin.h"
 
 #include <algorithm>
 #include <array>
@@ -35,83 +35,8 @@
 #include <utility>
 #include <vector>
 
-// ---- The settings and the menu, which OptiScaler has in a game ------------------------------------------------------------------------------
-
-struct OptiPlugin
-{
-	std::map<std::string, std::string> settings;
-	OptiDrawTabFn draw = nullptr;
-	void* user = nullptr;
-	std::vector<std::string> shown; // what the tab says, a line for each widget. What is beside another one is on its line
-	bool beside = false;
-};
-
 namespace
 {
-OptiPlugin gPlugin;
-
-std::string Lower(std::string s)
-{
-	for (char& c : s) c = c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c;
-	return s;
-}
-const std::string* Setting(const char* key)
-{
-	const auto it = gPlugin.settings.find(Lower(key ? key : ""));
-	return it == gPlugin.settings.end() ? nullptr : &it->second;
-}
-void Show(const char* text)
-{
-	if (gPlugin.beside && !gPlugin.shown.empty()) gPlugin.shown.back() += std::string(" | ") + (text ? text : "");
-	else gPlugin.shown.push_back(text ? text : "");
-	gPlugin.beside = false;
-}
-
-OptiPluginApi MakeApi()
-{
-	OptiPluginApi a{};
-	a.size = sizeof(a);
-	a.version = OPTI_PLUGIN_API_VERSION;
-	a.RegisterTab = [](OptiPlugin* p, const char*, const char*, OptiDrawTabFn draw, void* user) { if (!p->draw) { p->draw = draw; p->user = user; } return true; };
-	a.Section = [](const char* t) { Show(t); };
-	a.Separator = [] {};
-	a.SameLine = [] { gPlugin.beside = true; };
-	a.Spacing = [] {};
-	a.Disabled = [](bool) {};
-	a.ItemTooltip = [](const char*) {};
-	a.ItemDeactivatedAfterEdit = [] { return false; };
-	a.Text = [](const char* t) { Show(t); };
-	a.TextDisabled = [](const char* t) { Show(t); };
-	a.TextColored = [](float, float, float, float, const char* t) { Show(t); };
-	a.Button = [](const char* t) { return t && t[0] == '>' && std::strstr(t, "##grp_") != nullptr; }; // opens what is folded up
-	a.Checkbox = [](const char* t, bool* v) { Show(((*v ? "[x] " : "[ ] ") + std::string(t)).c_str()); return false; };
-	a.SliderFloat = [](const char*, float*, float, float, const char*) { return false; };
-	a.SliderInt = [](const char*, int32_t*, int32_t, int32_t, const char*) { return false; };
-	a.Combo = [](const char* t, int32_t* v, const char* const* items, int32_t n, const bool*) {
-		Show((std::string(t) + ": " + (*v >= 0 && *v < n ? items[*v] : "?")).c_str());
-		return false;
-	};
-	a.InputText = [](const char*, char*, size_t) { return false; };
-	a.ColorEdit = [](const char*, float*, bool) { return false; };
-	a.IsMenuOpen = [] { return true; };
-	a.GetBool = [](OptiPlugin*, const char* key, bool fallback) { const auto* v = Setting(key); return v ? *v == "1" || *v == "true" : fallback; };
-	a.GetInt = [](OptiPlugin*, const char* key, int32_t fallback) { const auto* v = Setting(key); return v ? static_cast<int32_t>(std::atoi(v->c_str())) : fallback; };
-	a.GetFloat = [](OptiPlugin*, const char* key, float fallback) { const auto* v = Setting(key); return v ? static_cast<float>(std::atof(v->c_str())) : fallback; };
-	a.GetString = [](OptiPlugin*, const char* key, char* out, size_t bytes, const char* fallback) {
-		const auto* v = Setting(key);
-		if (out && bytes) std::snprintf(out, bytes, "%s", v ? v->c_str() : fallback ? fallback : "");
-		return v != nullptr;
-	};
-	a.SetBool = [](OptiPlugin*, const char* key, bool v) { gPlugin.settings[Lower(key)] = v ? "true" : "false"; };
-	a.SetInt = [](OptiPlugin*, const char* key, int32_t v) { gPlugin.settings[Lower(key)] = std::to_string(v); };
-	a.SetFloat = [](OptiPlugin*, const char* key, float v) { gPlugin.settings[Lower(key)] = std::to_string(v); };
-	a.SetString = [](OptiPlugin*, const char* key, const char* v) { gPlugin.settings[Lower(key)] = v ? v : ""; };
-	a.ResetValue = [](OptiPlugin*, const char* key) { gPlugin.settings.erase(Lower(key)); };
-	a.SaveSettings = [](OptiPlugin*) { return true; };
-	a.Log = [](OptiPlugin*, OptiLogLevel, const char*) {};
-	return a;
-}
-
 // ---- The mod's clock --------------------------------------------------------------------------------------------------------------------------
 
 // Half a second without a frame is a pause in the game to the mod, and a software renderer can need that long for one. So it gets the game's time:
@@ -180,63 +105,6 @@ private:
 	static inline SRWLOCK lock = SRWLOCK_INIT;
 	static inline LARGE_INTEGER second{}, began{};
 	static inline LONGLONG time = 0, start = 0;
-};
-
-// ---- DLSS-G's parameters, as the standalone's (GeneratorXeFg.cpp) ---------------------------------------------------------------------------
-
-class Parameters final : public NGXParameter
-{
-public:
-	void Set(const char* n, unsigned long long v) override { Number(n, static_cast<double>(v), v); }
-	void Set(const char* n, float v) override { Number(n, v, static_cast<unsigned long long>(static_cast<long long>(v))); }
-	void Set(const char* n, double v) override { Number(n, v, static_cast<unsigned long long>(static_cast<long long>(v))); }
-	void Set(const char* n, unsigned int v) override { Number(n, v, v); }
-	void Set(const char* n, int v) override { Number(n, v, static_cast<unsigned long long>(static_cast<long long>(v))); }
-	void Set(const char* n, ID3D11Resource* v) override { values[n] = { 0.0, 0u, v, true }; }
-	void Set(const char* n, ID3D12Resource* v) override { values[n] = { 0.0, 0u, v, true }; }
-	void Set(const char* n, void* v) override { values[n] = { 0.0, 0u, v, true }; }
-	NGXResult Get(const char* n, unsigned long long* v) const override { return Whole(n, v); }
-	NGXResult Get(const char* n, float* v) const override { return Real(n, v); }
-	NGXResult Get(const char* n, double* v) const override { return Real(n, v); }
-	NGXResult Get(const char* n, unsigned int* v) const override { return Whole(n, v); }
-	NGXResult Get(const char* n, int* v) const override { return Whole(n, v); }
-	NGXResult Get(const char* n, ID3D11Resource** v) const override { return Object(n, v); }
-	NGXResult Get(const char* n, ID3D12Resource** v) const override { return Object(n, v); }
-	NGXResult Get(const char* n, void** v) const override { return Object(n, v); }
-	void Reset() override { values.clear(); }
-
-private:
-	struct Value
-	{
-		double real = 0.0;
-		unsigned long long whole = 0u;
-		void* object = nullptr;
-		bool isObject = false;
-	};
-	void Number(const char* n, double real, unsigned long long whole) { values[n] = { real, whole, nullptr, false }; }
-	const Value* Find(const char* n) const { const auto it = values.find(n); return it == values.end() ? nullptr : &it->second; }
-	template <class T> NGXResult Whole(const char* n, T* v) const
-	{
-		const Value* x = Find(n);
-		if (!x || x->isObject) return NGX_FAIL_INVALID_PARAMETER;
-		*v = static_cast<T>(x->whole);
-		return NGX_SUCCESS;
-	}
-	template <class T> NGXResult Real(const char* n, T* v) const
-	{
-		const Value* x = Find(n);
-		if (!x || x->isObject) return NGX_FAIL_INVALID_PARAMETER;
-		*v = static_cast<T>(x->real);
-		return NGX_SUCCESS;
-	}
-	template <class T> NGXResult Object(const char* n, T** v) const
-	{
-		const Value* x = Find(n);
-		if (!x || !x->isObject) return NGX_FAIL_INVALID_PARAMETER;
-		*v = static_cast<T*>(x->object);
-		return NGX_SUCCESS;
-	}
-	std::unordered_map<std::string, Value> values;
 };
 
 // ---- The scene: everything moves by a whole number of pixels a frame, a disc its own way, under an interface that stands still --------------

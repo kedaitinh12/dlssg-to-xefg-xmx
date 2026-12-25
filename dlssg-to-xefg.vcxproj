@@ -103,6 +103,8 @@
     <ClCompile Include="src\MfgPort\Wmma\wmma_route.cpp" />
     <ClCompile Include="src\Plugin.cpp" />
     <ClCompile Include="src\RealVendor.cpp" />
+    <ClCompile Include="src\rr\RayReconstruction.cpp" />
+    <ClCompile Include="src\standalone\front\UpscalerFsr.cpp" />
     <ClCompile Include="src\XmxUploads.cpp" />
     <ClCompile Include="src\Hdr16.cpp" />
     <ClCompile Include="src\Timing\FeatureMeasure.cpp" />
@@ -157,6 +159,9 @@
     <ClInclude Include="src\FrameGenerator.h" />
     <ClInclude Include="src\D3DCompilerLoader.h" />
     <ClInclude Include="src\HudTierPass.h" />
+    <ClInclude Include="src\rr\RayReconstruction.h" />
+    <ClInclude Include="src\rr\RrMath.h" />
+    <ClInclude Include="src\rr\RrShaders.h" />
     <ClInclude Include="src\CadenceDiagnostics.h" />
     <ClInclude Include="src\HudTierPolicy.h" />
     <ClInclude Include="src\MvEdgeFixPolicy.h" />

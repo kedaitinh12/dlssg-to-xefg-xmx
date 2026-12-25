@@ -222,6 +222,22 @@ Loaded by OptiScaler from `custom\<name>\dlssg`, the dll adds a **dlssg-to-xefg*
 and its settings, kept in `[Plugin.<name>]` of `OptiScaler.ini`. Its **Vulkan** block shows the runtime's state (idle, ready, active
 or unavailable and why), the hooks, and the Vulkan models found next to the dll.
 
+### Ray reconstruction for Radeon
+
+In DX12 games with DLSS Ray Reconstruction, **FSR Ray Regeneration (Experimental, DX12, RX 9000)** under *Ray reconstruction*
+(`RayReconstruction=true`) lets AMD's denoiser take the noise out of the ray tracing, and FSR upscales the picture then. It is off until you turn it on.
+It has only been run on Windows' software renderer with stand-ins for AMD's dlls, never on a Radeon.
+
+- It needs an RX 9000, a driver that has FSR Ray Regeneration, and an OptiScaler that takes ray reconstruction from plugins (plugin API 3). The tab says
+  what is missing.
+- `amd_fidelityfx_denoiser_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` are AMD's and not in the package. Take them from the
+  [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) and put them beside this mod's dll or beside OptiScaler's. The mod copies
+  the second one to `amd_fidelityfx_upscaler_dx12_rr.dll`, as OptiScaler would take the first name for its own.
+- Restart the game, pick **FSR Ray Regeneration** among OptiScaler's upscalers for ray reconstruction, and turn ray reconstruction on in the game.
+- *The denoiser's stability* (`RayReconstructionStability`, 0 to 100, `-1` for AMD's own): lower keeps reflections sharper, higher flickers less.
+  *Detail that isn't denoised* (`RayReconstructionDetail`, 0 to 50) keeps hair, foliage and ripples, and some of the noise. Both count at once.
+- A game that doesn't give its camera, normals or albedos gets an upscaled picture without a denoiser, and the tab says so.
+
 ## Build
 
 Visual Studio 2026 (v145 toolset), open `dlssg-to-xefg.sln` and build Release x64. The output lands in `bin\Release`.

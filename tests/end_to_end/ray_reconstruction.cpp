@@ -1,0 +1,426 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Ray reconstruction (src/rr) in this mod's dll, asked for as OptiScaler does, on Windows' software renderer. AMD's denoiser only runs on an RX 9000:
+// amd.cpp stands in for AMD's dlls and gives the light back as it is. So the picture has to come out as it went in, and what the denoiser and the
+// upscaler are given is worked out here once more.
+//
+//   ray_reconstruction <the mod's dll> [set], with amd_fidelityfx_denoiser_dx12.dll and amd_fidelityfx_upscaler_dx12.dll beside it, both built from
+//   amd.cpp. set: with the two sliders of the menu moved
+
+#include "amd.h"
+#include "direct3d.h"
+#include "host.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+namespace
+{
+constexpr uint32_t kW = 96u, kH = 54u;
+using Matrix = std::array<float, 16>; // v * M, rows one after the other
+
+uint16_t Half(float f)
+{
+	uint32_t b;
+	std::memcpy(&b, &f, 4u);
+	const uint32_t sign = b >> 16 & 0x8000u;
+	const int e = static_cast<int>(b >> 23 & 255u) - 112;
+	if (e >= 31) return static_cast<uint16_t>(sign | 0x7BFFu);
+	const uint32_t m = (b & 0x7FFFFFu) | 0x800000u;
+	if (e <= 0) return static_cast<uint16_t>(e < -10 ? sign : sign | (m >> (14 - e)));
+	return static_cast<uint16_t>(sign | static_cast<uint32_t>(e) << 10 | (m >> 13 & 1023u));
+}
+float Real(uint16_t h)
+{
+	const int e = h >> 10 & 31;
+	const float m = static_cast<float>(h & 1023u);
+	const float v = e == 0 ? std::ldexp(m, -24) : std::ldexp(m + 1024.0f, e - 25);
+	return h & 0x8000u ? -v : v;
+}
+
+struct Case
+{
+	const char* name;
+	uint32_t outW = kW, outH = kH;
+	bool inverted = true, linearDepth = false, rightHanded = true;
+	bool packedRoughness = false, unormNormals = false;
+	bool wideMotion = false, jittered = false; // vectors of the output's size, with the jitter in them
+	uint32_t shift = 0u;                       // where the inputs' part of their textures begins
+	int hits = 0;                              // 1: distances, 2: in the w of the rays' directions
+	bool particles = false, noCamera = false;
+};
+double gDetail = 0.0; // of the light that goes round the denoiser
+float gStability = -1.0f; // that the denoiser is told
+
+// Any numbers that are the same each time
+struct Dice
+{
+	uint32_t s = 1u;
+	float operator()(float from, float to) { s = s * 1664525u + 1013904223u; return from + (to - from) * static_cast<float>(s >> 8) / 16777216.0f; }
+};
+
+Matrix View(double turn, double x, double y, double z)
+{
+	const float c = static_cast<float>(std::cos(turn)), s = static_cast<float>(std::sin(turn));
+	Matrix m{ c, 0, s, 0, 0, 1, 0, 0, -s, 0, c, 0, 0, 0, 0, 1 };
+	// The camera's place goes to 0
+	m[12] = static_cast<float>(-(x * c - z * s));
+	m[13] = static_cast<float>(-y);
+	m[14] = static_cast<float>(-(x * s + z * c));
+	return m;
+}
+
+int failures = 0;
+void Expect(bool ok, const char* what)
+{
+	if (ok) return;
+	std::printf("  FAIL: %s\n", what);
+	++failures;
+}
+// The most that two are apart, by what they are
+struct Apart
+{
+	double most = 0.0;
+	uint32_t x = 0u, y = 0u;
+	double got = 0.0, wanted = 0.0;
+	void operator()(double g, double w, double by, uint32_t atX, uint32_t atY)
+	{
+		const double d = std::abs(g - w) / by;
+		if (d <= most) return;
+		most = d;
+		x = atX;
+		y = atY;
+		got = g;
+		wanted = w;
+	}
+	void Within(double limit, const char* what) const
+	{
+		if (most <= limit) return;
+		std::printf("  FAIL: %s: %g apart at %u,%u: %g, should be %g\n", what, most, x, y, got, wanted);
+		++failures;
+	}
+};
+
+using Create = NGXResult (*)(ID3D12GraphicsCommandList*, uint32_t, NGXParameter*, NGXHandle**);
+using Evaluate = NGXResult (*)(ID3D12GraphicsCommandList*, const NGXHandle*, NGXParameter*, void*);
+using Release = NGXResult (*)(NGXHandle*);
+
+void Run(Direct3D& gpu, const Case& c, Create create, Evaluate evaluate, Release release)
+{
+	std::printf("%s\n", c.name);
+	const int before = failures;
+	const float side = c.rightHanded ? -1.0f : 1.0f; // of z that the camera looks to
+	const float nearPlane = 0.1f, farPlane = 500.0f, tall = 1.0f / std::tan(0.5f);
+	const float a = c.inverted ? nearPlane / (nearPlane - farPlane) : farPlane / (farPlane - nearPlane), b = c.inverted ? -a * farPlane : -a * nearPlane;
+	const Matrix clip{ tall * kH / kW, 0, 0, 0, 0, tall, 0, 0, 0, 0, a * side, side, 0, 0, b, 0 }; // depth = a + b / distance
+
+	Parameters p;
+	p.Set("Width", kW);
+	p.Set("Height", kH);
+	p.Set("OutWidth", c.outW);
+	p.Set("OutHeight", c.outH);
+	p.Set("DLSS.Feature.Create.Flags", 1 | (c.wideMotion ? 0 : 2) | (c.jittered ? 4 : 0) | (c.inverted ? 8 : 0) | 64);
+	p.Set("DLSS.Use.HW.Depth", c.linearDepth ? 0 : 1);
+	p.Set("DLSS.Roughness.Mode", c.packedRoughness ? 1 : 0);
+	NGXHandle* feature = nullptr;
+	gpu.Begin();
+	const NGXResult made = create(gpu.List(), 13u, &p, &feature);
+	gpu.Run();
+	gpu.Wait();
+	if (made != NGX_SUCCESS || !feature)
+	{
+		std::printf("  FAIL: CreateFeature 0x%08x\n", made);
+		++failures;
+		return;
+	}
+
+	const uint32_t mW = c.wideMotion ? c.outW : kW, mH = c.wideMotion ? c.outH : kH, s = c.shift, w = kW + s, h = kH + s;
+	constexpr auto kNone = D3D12_RESOURCE_FLAG_NONE;
+	constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	const DXGI_FORMAT half4 = DXGI_FORMAT_R16G16B16A16_FLOAT;
+	const uint32_t color = gpu.Texture(w, h, half4, kNone, kRead), depth = gpu.Texture(w, h, DXGI_FORMAT_R32_FLOAT, kNone, kRead);
+	const uint32_t motion = gpu.Texture(mW + s, mH + s, DXGI_FORMAT_R16G16_FLOAT, kNone, kRead);
+	const uint32_t normals = gpu.Texture(w, h, c.unormNormals ? DXGI_FORMAT_R16G16B16A16_UNORM : half4, kNone, kRead), roughness = gpu.Texture(w, h, DXGI_FORMAT_R16_FLOAT, kNone, kRead);
+	const uint32_t diffuse = gpu.Texture(w, h, half4, kNone, kRead), specular = gpu.Texture(w, h, half4, kNone, kRead);
+	const uint32_t specularHit = gpu.Texture(w, h, half4, kNone, kRead), diffuseHit = gpu.Texture(w, h, half4, kNone, kRead), clean = gpu.Texture(w, h, half4, kNone, kRead);
+	const uint32_t output = gpu.Texture(c.outW, c.outH, half4, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
+	auto* const denoiser = reinterpret_cast<Seen* (*)()>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("amd_fidelityfx_denoiser_dx12.dll"), "WhatWasAsked")))();
+	Seen* upscaler = nullptr;
+	const uint32_t denoisedBefore = denoiser->denoised;
+	Dice dice;
+	const Matrix views[2] = { View(0.3, 4.0, 1.5, -7.0), View(0.34, 4.25, 1.4, -6.5) };
+	float jitters[2][2] = { { 0.25f, -0.125f }, { -0.375f, 0.3125f } };
+	for (int frame = 0; frame < 2; ++frame)
+	{
+		const size_t n = size_t(w) * h;
+		std::vector<uint16_t> col(n * 4), nor(n * 4), dif(n * 4), spe(n * 4), sHit(n * 4), dHit(n * 4), cle(n * 4), rou(n), mot(size_t(mW + s) * (mH + s) * 2);
+		std::vector<float> dep(n), distance(n), normal(n * 3);
+		for (auto& v : mot) v = Half(dice(-6.0f, 6.0f));
+		for (size_t i = 0; i < n; ++i)
+		{
+			// Nothing behind some of them
+			const bool sky = dice(0.0f, 1.0f) < 0.1f;
+			distance[i] = sky ? 0.0f : std::exp(dice(-1.0f, 5.0f));
+			dep[i] = c.linearDepth ? distance[i] : sky ? (c.inverted ? 0.0f : 1.0f) : a + b / distance[i];
+			float v[3], length = 0.0f;
+			for (float& x : v) { x = dice(-1.0f, 1.0f); length += x * x; }
+			length = std::sqrt((std::max)(length, 1e-3f));
+			const float rough = dice(0.0f, 1.0f);
+			for (int k = 0; k < 3; ++k)
+			{
+				col[i * 4 + k] = Half(std::exp(dice(-4.0f, 4.0f)));
+				cle[i * 4 + k] = Half(Real(col[i * 4 + k]) * dice(0.5f, 1.5f)); // smoke and sparks
+				dif[i * 4 + k] = Half(dice(0.0f, 0.8f));
+				spe[i * 4 + k] = Half(dice(0.0f, 0.5f));
+				normal[i * 3 + k] = v[k] / length;
+				nor[i * 4 + k] = c.unormNormals ? static_cast<uint16_t>(std::lround((v[k] / length * 0.5f + 0.5f) * 65535.0f)) : Half(v[k] / length);
+			}
+			nor[i * 4 + 3] = c.unormNormals ? static_cast<uint16_t>(std::lround(rough * 65535.0f)) : Half(rough);
+			rou[i] = Half(rough);
+			const float hit[2] = { dice(0.0f, 50.0f), dice(0.0f, 50.0f) };
+			for (int k = 0; k < 4; ++k)
+			{
+				sHit[i * 4 + k] = Half(k == (c.hits == 2 ? 3 : 0) ? hit[0] : -1.0f);
+				dHit[i * 4 + k] = Half(k == (c.hits == 2 ? 3 : 0) ? hit[1] : -1.0f);
+			}
+		}
+		gpu.Begin();
+		gpu.Upload(color, col.data());
+		gpu.Upload(depth, dep.data());
+		gpu.Upload(motion, mot.data());
+		gpu.Upload(normals, nor.data());
+		gpu.Upload(roughness, rou.data());
+		gpu.Upload(diffuse, dif.data());
+		gpu.Upload(specular, spe.data());
+		gpu.Upload(specularHit, sHit.data());
+		gpu.Upload(diffuseHit, dHit.data());
+		gpu.Upload(clean, cle.data());
+		gpu.Run();
+
+		gpu.Give(p, "Color", color);
+		gpu.Give(p, "Depth", depth);
+		gpu.Give(p, "MotionVectors", motion);
+		gpu.Give(p, "GBuffer.Normals", normals);
+		if (!c.packedRoughness) gpu.Give(p, "GBuffer.Roughness", roughness);
+		gpu.Give(p, "DLSS.Input.DiffuseAlbedo", diffuse);
+		gpu.Give(p, "DLSS.Input.SpecularAlbedo", specular);
+		if (c.hits)
+		{
+			gpu.Give(p, c.hits == 2 ? "DLSSD.SpecularRayDirectionHitDistance" : "DLSSD.SpecularHitDistance", specularHit);
+			gpu.Give(p, c.hits == 2 ? "DLSSD.DiffuseRayDirectionHitDistance" : "DLSSD.DiffuseHitDistance", diffuseHit);
+		}
+		if (c.particles) gpu.Give(p, "DLSSD.ColorBeforeParticles", clean);
+		gpu.Give(p, "Output", output);
+		for (const char* const name : { "DLSS.Input.Color", "DLSS.Input.Depth", "DLSS.Input.MV", "DLSS.Input.Normals", "DLSS.Input.Roughness", "DLSS.Input.DiffuseAlbedo", "DLSS.Input.SpecularAlbedo",
+			     "DLSSD.SpecularHitDistance", "DLSSD.DiffuseHitDistance", "DLSSD.SpecularRayDirectionHitDistance", "DLSSD.DiffuseRayDirectionHitDistance", "DLSSD.ColorBeforeParticles" })
+			for (const char* const xy : { ".Subrect.Base.X", ".Subrect.Base.Y" })
+				p.Set((std::string(name) + xy).c_str(), s);
+		if (!c.noCamera)
+		{
+			p.Set("WorldToViewMatrix", const_cast<void*>(static_cast<const void*>(views[frame].data())));
+			p.Set("ViewToClipMatrix", const_cast<void*>(static_cast<const void*>(clip.data())));
+		}
+		p.Set("Reset", frame == 0 ? 1 : 0);
+		p.Set("Jitter.Offset.X", jitters[frame][0]);
+		p.Set("Jitter.Offset.Y", jitters[frame][1]);
+		p.Set("MV.Scale.X", 2.0f);
+		p.Set("MV.Scale.Y", -1.5f);
+		p.Set("FrameTimeDeltaInMsec", 12.5f);
+		gpu.Begin();
+		const NGXResult r = evaluate(gpu.List(), feature, &p, nullptr);
+		gpu.Run();
+		gpu.Wait();
+		if (r != NGX_SUCCESS)
+		{
+			std::printf("  FAIL: EvaluateFeature 0x%08x\n", r);
+			++failures;
+			break;
+		}
+		if (!upscaler) upscaler = reinterpret_cast<Seen* (*)()>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("amd_fidelityfx_upscaler_dx12_rr.dll"), "WhatWasAsked")))();
+
+		// The picture: as it was, for this denoiser. In half floats a sum of three has an error of its own
+		const auto shown = gpu.Read<uint16_t>(static_cast<ID3D12Resource*>(upscaler->upscale.output.resource), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		Apart picture;
+		for (uint32_t y = 0; y < kH; ++y)
+			for (uint32_t x = 0; x < kW; ++x)
+				for (int k = 0; k < 3; ++k)
+				{
+					const float is = Real(col[(size_t(y + s) * w + x + s) * 4 + k]);
+					picture(Real(shown[(size_t(y) * c.outW + x) * 4 + k]), is, is + (c.particles ? Real(cle[(size_t(y + s) * w + x + s) * 4 + k]) : 0.0f), x, y);
+				}
+		picture.Within(0.004, "the picture");
+
+		// What the upscaler got
+		const auto& u = upscaler->upscale;
+		Expect(u.renderSize.width == kW && u.renderSize.height == kH && u.upscaleSize.width == c.outW && u.upscaleSize.height == c.outH, "the upscaler's sizes");
+		Expect(u.motionVectorScale.x == float(kW) && u.motionVectorScale.y == float(kH), "the upscaler's scale of motion vectors");
+		Expect(u.jitterOffset.x == jitters[frame][0] && u.jitterOffset.y == jitters[frame][1], "the upscaler's jitter");
+		Expect(u.reset == (frame == 0) && u.frameTimeDelta == 12.5f, "the upscaler's reset or time");
+		if (!c.noCamera)
+			Expect(std::abs(u.cameraFovAngleVertical - 1.0f) < 1e-4f && std::abs((std::min)(u.cameraNear, u.cameraFar) - nearPlane) < 1e-3f && std::abs((std::max)(u.cameraNear, u.cameraFar) - farPlane) < 2.0f,
+				"the upscaler's camera");
+		Expect(((upscaler->upscaler.flags & FFX_UPSCALE_ENABLE_DEPTH_INVERTED) != 0u) == c.inverted, "the upscaler's depth");
+		const auto hard = gpu.Read<float>(static_cast<ID3D12Resource*>(u.depth.resource), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		const auto moved = gpu.Read<uint16_t>(static_cast<ID3D12Resource*>(u.motionVectors.resource), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		Apart hardware, vectors, nearer;
+		for (uint32_t y = 0; y < kH; ++y)
+			for (uint32_t x = 0; x < kW; ++x)
+			{
+				const size_t i = size_t(y + s) * w + x + s, o = size_t(y) * kW + x;
+				if (!(c.noCamera && c.linearDepth)) hardware(hard[o], distance[i] > 0.0f ? a + b / distance[i] : c.inverted ? 0.0 : 1.0, 1.0, x, y);
+				const uint32_t mx = uint32_t((x + 0.5) * mW / kW), my = uint32_t((y + 0.5) * mH / kH);
+				const size_t m = (size_t(my + s) * (mW + s) + mx + s) * 2;
+				const double scale[2] = { 2.0 / mW, -1.5 / mH }, size[2] = { kW, kH };
+				for (int k = 0; k < 2; ++k)
+					vectors(Real(moved[o * 4 + k]), Real(mot[m + k]) * scale[k] + (c.jittered && frame ? (jitters[1][k] - jitters[0][k]) / size[k] : 0.0), 1.0, x, y);
+			}
+		hardware.Within(2e-4, "the upscaler's depth");
+		vectors.Within(1.5e-4, "the motion vectors");
+
+		if (c.noCamera)
+		{
+			Expect(denoiser->denoised == denoisedBefore, "it denoised without a camera");
+			continue;
+		}
+
+		// What the denoiser got
+		const auto& d = denoiser->denoise;
+		Expect(denoiser->denoised == denoisedBefore + uint32_t(frame) + 1u, "it didn't denoise");
+		const uint64_t types[2] = { uint64_t(c.hits ? FFX_API_DISPATCH_DESC_TYPE_DENOISER_INDIRECT_DIFFUSE : FFX_API_DISPATCH_DESC_TYPE_DENOISER_DIRECT_DIFFUSE),
+			uint64_t(c.hits ? FFX_API_DISPATCH_DESC_TYPE_DENOISER_INDIRECT_SPECULAR : FFX_API_DISPATCH_DESC_TYPE_DENOISER_DIRECT_SPECULAR) };
+		Expect(denoiser->signalType[0] == types[0] && denoiser->signalType[1] == types[1], "the denoiser's signals");
+		Expect(d.renderSize.width == kW && d.renderSize.height == kH && denoiser->denoiser.maxRenderSize.width == kW, "the denoiser's sizes");
+		Expect(((d.flags & FFX_DENOISER_DISPATCH_RESET) != 0u) == (frame == 0), "the denoiser's reset");
+		Expect(denoiser->stability == gStability, "the denoiser's stability");
+		const double from[3] = { 4.0, 1.5, -7.0 }, to[3] = { 4.25, 1.4, -6.5 };
+		const float went[3] = { d.cameraPositionDelta.x, d.cameraPositionDelta.y, d.cameraPositionDelta.z };
+		for (int k = 0; k < 3; ++k) Expect(std::abs(went[k] - (frame ? from[k] - to[k] : 0.0)) < 1e-4, "how far the camera went");
+
+		const auto state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+		const auto linear = gpu.Read<float>(static_cast<ID3D12Resource*>(d.linearDepth.resource), state);
+		const auto shape = gpu.Read<uint16_t>(static_cast<ID3D12Resource*>(d.normals.resource), state);
+		const auto whiteD = gpu.Read<uint16_t>(static_cast<ID3D12Resource*>(d.diffuseAlbedo.resource), state), whiteS = gpu.Read<uint16_t>(static_cast<ID3D12Resource*>(d.specularAlbedo.resource), state);
+		const auto lightD = gpu.Read<uint16_t>(static_cast<ID3D12Resource*>(denoiser->light[0].input.resource), state), lightS = gpu.Read<uint16_t>(static_cast<ID3D12Resource*>(denoiser->light[1].input.resource), state);
+		Apart depths, turned, rough, albedos, light, hitsAt;
+		for (uint32_t y = 0; y < kH; ++y)
+			for (uint32_t x = 0; x < kW; ++x)
+			{
+				const size_t i = size_t(y + s) * w + x + s, o = size_t(y) * kW + x;
+				if (distance[i] <= 0.0f)
+				{
+					Expect(linear[o] * side >= 1.0e6f, "the sky is as near as the rest");
+					continue;
+				}
+				const double z = distance[i] * side;
+				depths(linear[o], z, distance[i], x, y);
+				// Where this was in the frame before, by the camera
+				const double vx = (x + 0.5) / kW * 2.0 - 1.0, vy = 1.0 - (y + 0.5) / kH * 2.0;
+				const double at[3] = { vx * distance[i] / clip[0], vy * distance[i] / clip[5], z };
+				const Matrix &now = views[frame], &then = views[frame ? 0 : 1 - 1];
+				double world[3]{}, was = then[14];
+				for (int k = 0; k < 3; ++k)
+					for (int j = 0; j < 3; ++j) world[k] += (at[j] - now[12 + j]) * now[k * 4 + j]; // a turn's inverse is the turn the other way round
+				for (int k = 0; k < 3; ++k) was += world[k] * then[k * 4 + 2];
+				nearer(Real(moved[o * 4 + 2]), was - z, (std::max)(1.0, std::abs(z)), x, y);
+
+				double e[2] = { Real(shape[o * 4]) * 2.0 - 1.0, Real(shape[o * 4 + 1]) * 2.0 - 1.0 }, nz = 1.0 - std::abs(e[0]) - std::abs(e[1]);
+				if (nz < 0.0)
+				{
+					const double ex = (1.0 - std::abs(e[1])) * (e[0] >= 0.0 ? 1.0 : -1.0), ey = (1.0 - std::abs(e[0])) * (e[1] >= 0.0 ? 1.0 : -1.0);
+					e[0] = ex;
+					e[1] = ey;
+				}
+				const double length = std::sqrt(e[0] * e[0] + e[1] * e[1] + nz * nz);
+				turned((e[0] * normal[i * 3] + e[1] * normal[i * 3 + 1] + nz * normal[i * 3 + 2]) / length, 1.0, 1.0, x, y);
+				rough(Real(shape[o * 4 + 2]), Real(rou[i]), 1.0, x, y);
+				for (int k = 0; k < 3; ++k)
+				{
+					const double sp = Real(spe[i * 4 + k]), di = (std::max)(Real(dif[i * 4 + k]) - (std::max)(Real(dif[i * 4 + k]) + sp - 1.0, 0.0), 0.0);
+					albedos(Real(whiteD[o * 4 + k]), di, 1.0, x, y);
+					albedos(Real(whiteS[o * 4 + k]), sp, 1.0, x, y);
+					const double all = Real((c.particles ? cle : col)[i * 4 + k]), through = 1.0 - gDetail;
+					const double bright = all * sp / (std::max)(di + sp, 1e-4);
+					light(Real(lightD[o * 4 + k]), (std::min)((all - bright) / (std::max)(di, 0.1), 65000.0) * through, 0.01 + all * 10.0, x, y);
+					light(Real(lightS[o * 4 + k]), (std::min)(bright / (std::max)(sp, 0.1), 65000.0) * through, 0.01 + all * 10.0, x, y);
+				}
+				const int wide = c.hits == 2 ? 3 : 0;
+				if (c.hits)
+				{
+					hitsAt(Real(lightS[o * 4 + 3]), Real(sHit[i * 4 + wide]), 50.0, x, y);
+					hitsAt(Real(lightD[o * 4 + 3]), Real(dHit[i * 4 + wide]), 50.0, x, y);
+				}
+			}
+		depths.Within(2e-3, "the denoiser's depth"); // what a float's hardware depth has at 150 of 500
+		nearer.Within(3e-3, "how much nearer or farther it was");
+		turned.Within(2e-3, "the normals");
+		rough.Within(1e-3, "the roughness");
+		albedos.Within(1e-3, "the albedos");
+		light.Within(2e-3, "the light in its two parts");
+		hitsAt.Within(1e-3, "the rays' lengths");
+	}
+	Expect(!denoiser->wrong, denoiser->wrong ? denoiser->wrong : "");
+	Expect(!upscaler || !upscaler->wrong, upscaler && upscaler->wrong ? upscaler->wrong : "");
+	Expect(release(feature) == NGX_SUCCESS, "ReleaseFeature");
+	std::printf("  %s\n", failures == before ? "OK" : "FAIL");
+}
+} // namespace
+
+int main(int argc, char** argv)
+{
+	setvbuf(stdout, nullptr, _IONBF, 0);
+	if (argc != 2 && argc != 3) return 2;
+	gPlugin.settings = { { "rayreconstruction", "true" }, { "overlap", "0" }, { "xefghostmode", "1" }, { "vulkanhooks", "false" } };
+	if (argc == 3)
+	{
+		gPlugin.settings["rayreconstructionstability"] = "75";
+		gPlugin.settings["rayreconstructiondetail"] = "20";
+		gStability = 0.75f;
+		gDetail = 0.2;
+	}
+	const OptiPluginApi api = MakeApi();
+	Direct3D gpu(true, false);
+	const HMODULE mod = gpu.Start(argv[1], [&](HMODULE module) {
+		const auto init = reinterpret_cast<PFN_OptiPluginInit>(reinterpret_cast<void*>(GetProcAddress(module, OPTI_PLUGIN_INIT_NAME)));
+		return init && init(&api, &gPlugin);
+	});
+	const OptiGetProcFn get = gPlugin.provider[OptiProvider_Dlssd];
+	if (!mod || !get) { std::printf("FAIL: the mod doesn't offer ray reconstruction\n"); return 3; }
+	const auto start = reinterpret_cast<NGXResult (*)(unsigned long long, const wchar_t*, ID3D12Device*, uint32_t, const void*)>(get(nullptr, "NVSDK_NGX_D3D12_Init_Ext"));
+	const auto create = reinterpret_cast<Create>(get(nullptr, "NVSDK_NGX_D3D12_CreateFeature"));
+	const auto evaluate = reinterpret_cast<Evaluate>(get(nullptr, "NVSDK_NGX_D3D12_EvaluateFeature"));
+	const auto release = reinterpret_cast<Release>(get(nullptr, "NVSDK_NGX_D3D12_ReleaseFeature"));
+	const auto stop = reinterpret_cast<NGXResult (*)()>(get(nullptr, "NVSDK_NGX_D3D12_Shutdown"));
+	if (!start || !create || !evaluate || !release || !stop) { std::printf("FAIL: a function is missing\n"); return 3; }
+	if (const NGXResult r = start(0u, L".", gpu.Device(), 0x15u, nullptr); r != NGX_SUCCESS) { std::printf("FAIL: Init 0x%08x\n", r); return 3; }
+
+	Case c{ "As most games have it" };
+	Run(gpu, c, create, evaluate, release);
+	c = { "Upscaled, with motion vectors of the output's size that have the jitter in them" };
+	c.outW = kW * 2u; c.outH = kH * 2u; c.wideMotion = c.jittered = true;
+	Run(gpu, c, create, evaluate, release);
+	c = { "Linear depth, a left-handed camera, roughness beside the normals, 0 .. 1 for -1 .. 1" };
+	c.linearDepth = c.packedRoughness = c.unormNormals = true; c.rightHanded = c.inverted = false;
+	Run(gpu, c, create, evaluate, release);
+	c = { "Parts of larger textures, the rays' lengths, particles" };
+	c.shift = 9u; c.hits = 1; c.particles = true; c.inverted = false;
+	Run(gpu, c, create, evaluate, release);
+	c = { "The rays' lengths beside their directions" };
+	c.hits = 2;
+	Run(gpu, c, create, evaluate, release);
+	c = { "Without a camera: only upscaled" };
+	c.noCamera = true; c.outW = 144u; c.outH = 81u;
+	Run(gpu, c, create, evaluate, release);
+
+	stop();
+	const uint64_t errors = gpu.Complaints();
+	std::printf("debug layer errors: %llu\n%s\n", static_cast<unsigned long long>(errors), errors == 0u && failures == 0 ? "OK" : "FAIL");
+	std::fflush(stdout);
+	TerminateProcess(GetCurrentProcess(), errors == 0u && failures == 0 ? 0u : 1u);
+	return 1;
+}

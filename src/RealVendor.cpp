@@ -86,6 +86,11 @@ namespace
 		if (scopeIds >> 16 == RealVendorPolicy::kIntelVendorId)
 			if (const HMODULE extension = GetModuleHandleW(L"igdext64.dll"); extension && CalledFrom(extension, returnAddress))
 				return true;
+		// AMD's own, for ray reconstruction (rr/RayReconstruction.cpp)
+		if (scopeIds >> 16 == RealVendorPolicy::kAmdVendorId)
+			for (const wchar_t* const name : { L"amd_fidelityfx_denoiser_dx12.dll", L"amd_fidelityfx_upscaler_dx12_rr.dll", L"amdxcffx64.dll" })
+				if (const HMODULE amd = GetModuleHandleW(name); amd && CalledFrom(amd, returnAddress))
+					return true;
 
 		HMODULE xefgModule = XeFG::Module();
 		if (!xefgModule)

@@ -53,20 +53,24 @@ public:
 
 	uint32_t Texture(uint32_t w, uint32_t h, Kind kind, bool eight) override
 	{
+		// In the states that DLSS-G has them in
+		return Texture(w, h,
+			kind == Kind::Motion ? DXGI_FORMAT_R16G16_FLOAT : kind == Kind::Depth ? DXGI_FORMAT_R32_FLOAT : eight ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R10G10B10A2_UNORM,
+			kind == Kind::Picture || kind == Kind::Hudless ? D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET : kind == Kind::Output ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE,
+			kind == Kind::Output ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : kind == Kind::Picture ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COPY_DEST);
+	}
+	uint32_t Texture(uint32_t w, uint32_t h, DXGI_FORMAT format, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state)
+	{
 		D3D12_HEAP_PROPERTIES heap{ D3D12_HEAP_TYPE_DEFAULT };
 		D3D12_RESOURCE_DESC d{};
 		d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
 		d.Width = w;
 		d.Height = h;
 		d.DepthOrArraySize = d.MipLevels = 1u;
-		d.Format = kind == Kind::Motion ? DXGI_FORMAT_R16G16_FLOAT : kind == Kind::Depth ? DXGI_FORMAT_R32_FLOAT :
-			eight ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R10G10B10A2_UNORM;
+		d.Format = format;
 		d.SampleDesc.Count = 1u;
-		d.Flags = kind == Kind::Picture || kind == Kind::Hudless ? D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET :
-			kind == Kind::Output ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE;
-		// What state DLSS-G has them in
-		textures.push_back({ nullptr, kind == Kind::Output ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS :
-			kind == Kind::Picture ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COPY_DEST });
+		d.Flags = flags;
+		textures.push_back({ nullptr, state });
 		Check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, textures.back().state, nullptr, IID_PPV_ARGS(&textures.back().resource)), "a texture");
 		return static_cast<uint32_t>(textures.size() - 1u);
 	}
@@ -90,11 +94,12 @@ public:
 	{
 		const auto& t = textures[texture];
 		D3D12_PLACED_SUBRESOURCE_FOOTPRINT at{};
-		auto from = Room(t.resource.Get(), D3D12_HEAP_TYPE_UPLOAD, at);
+		uint64_t row = 0u;
+		auto from = Room(t.resource.Get(), D3D12_HEAP_TYPE_UPLOAD, at, row);
 		uint8_t* p = nullptr;
 		Check(from->Map(0u, nullptr, reinterpret_cast<void**>(&p)), "Map");
 		for (uint32_t y = 0; y < at.Footprint.Height; ++y)
-			std::memcpy(p + size_t(y) * at.Footprint.RowPitch, static_cast<const uint8_t*>(data) + size_t(y) * at.Footprint.Width * 4u, size_t(at.Footprint.Width) * 4u);
+			std::memcpy(p + size_t(y) * at.Footprint.RowPitch, static_cast<const uint8_t*>(data) + size_t(y) * size_t(row), size_t(row));
 		from->Unmap(0u, nullptr);
 		D3D12_TEXTURE_COPY_LOCATION to{ t.resource.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX }, source{ from.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT };
 		source.PlacedFootprint = at;
@@ -136,28 +141,32 @@ public:
 	NGXResult Evaluate(NGXParameter& parameters) override { return evaluate(list, feature, &parameters, nullptr); }
 	void Release() override { release(feature); }
 
-	std::vector<uint32_t> Read(uint32_t texture) override
+	std::vector<uint32_t> Read(uint32_t texture) override { return Read<uint32_t>(textures[texture].resource.Get(), textures[texture].state); }
+	template <class T> std::vector<T> Read(ID3D12Resource* texture, D3D12_RESOURCE_STATES state)
 	{
-		const auto& t = textures[texture];
+		const Tex t{ texture, state };
 		D3D12_PLACED_SUBRESOURCE_FOOTPRINT at{};
-		auto back = Room(t.resource.Get(), D3D12_HEAP_TYPE_READBACK, at);
+		uint64_t row = 0u;
+		auto back = Room(texture, D3D12_HEAP_TYPE_READBACK, at, row);
 		Begin();
-		Go(t, t.state, D3D12_RESOURCE_STATE_COPY_SOURCE);
-		D3D12_TEXTURE_COPY_LOCATION from{ t.resource.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX }, to{ back.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT };
+		Go(t, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		D3D12_TEXTURE_COPY_LOCATION from{ texture, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX }, to{ back.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT };
 		to.PlacedFootprint = at;
 		list->CopyTextureRegion(&to, 0u, 0u, 0u, &from, nullptr);
-		Go(t, D3D12_RESOURCE_STATE_COPY_SOURCE, t.state);
+		Go(t, D3D12_RESOURCE_STATE_COPY_SOURCE, state);
 		Run();
 		Wait();
-		const uint32_t w = at.Footprint.Width, h = at.Footprint.Height;
-		std::vector<uint32_t> out(size_t(w) * h);
+		std::vector<T> out(size_t(row) * at.Footprint.Height / sizeof(T));
 		uint8_t* p = nullptr;
 		Check(back->Map(0u, nullptr, reinterpret_cast<void**>(&p)), "Map");
-		for (uint32_t y = 0; y < h; ++y)
-			std::memcpy(&out[size_t(y) * w], p + size_t(y) * at.Footprint.RowPitch, size_t(w) * 4u);
+		for (uint32_t y = 0; y < at.Footprint.Height; ++y)
+			std::memcpy(reinterpret_cast<uint8_t*>(out.data()) + size_t(y) * size_t(row), p + size_t(y) * at.Footprint.RowPitch, size_t(row));
 		back->Unmap(0u, nullptr);
 		return out;
 	}
+
+	ID3D12Device* Device() const { return device.Get(); }
+	ID3D12GraphicsCommandList* List() const { return list; }
 
 	uint64_t Complaints() override
 	{
@@ -195,12 +204,13 @@ private:
 		b.Transition = { t.resource.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, from, to };
 		list->ResourceBarrier(1u, &b);
 	}
-	Ptr<ID3D12Resource> Room(ID3D12Resource* of, D3D12_HEAP_TYPE type, D3D12_PLACED_SUBRESOURCE_FOOTPRINT& at)
+	// row: how many bytes of one there are without what fills it up
+	Ptr<ID3D12Resource> Room(ID3D12Resource* of, D3D12_HEAP_TYPE type, D3D12_PLACED_SUBRESOURCE_FOOTPRINT& at, uint64_t& row)
 	{
 		const D3D12_RESOURCE_DESC t = of->GetDesc();
 		D3D12_HEAP_PROPERTIES heap{ type };
 		D3D12_RESOURCE_DESC d{};
-		device->GetCopyableFootprints(&t, 0u, 1u, 0u, &at, nullptr, nullptr, &d.Width);
+		device->GetCopyableFootprints(&t, 0u, 1u, 0u, &at, nullptr, &row, &d.Width);
 		d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
 		d.Height = d.DepthOrArraySize = d.MipLevels = 1u;
 		d.SampleDesc.Count = 1u;

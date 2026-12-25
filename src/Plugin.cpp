@@ -33,6 +33,7 @@
 #include "loader/EarlyLoaderCore.h"
 #include "loader/SessionMarkerWin.h"
 #include "optiscaler_plugin.h"
+#include "rr/RayReconstruction.h"
 #include "vulkan/VulkanPolicy.h"
 
 #include <algorithm>
@@ -210,6 +211,7 @@ namespace
 	NoticeKind lastNoticeKind = NoticeKind::None;
 	std::string lastNoticeFeature;
 	bool unsavedSettings = false;
+	bool rayReconstructionOffered = false; // to this OptiScaler, since the game's start
 
 	void NotifySettingChanged(NoticeKind kind, const char* featureName)
 	{
@@ -1932,6 +1934,54 @@ namespace
 					   "every frame because the game keeps sending false reset signals.");
 		}
 
+		if ((rayReconstructionOffered || Plugin::gpuVendorId.load(std::memory_order_relaxed) == 0x1002u) && Group("rr", "Ray reconstruction", false))
+		{
+			bool on = api->GetBool(self, "RayReconstruction", false);
+			if (api->Checkbox("FSR Ray Regeneration (Experimental, DX12, RX 9000)", &on))
+			{
+				api->SetBool(self, "RayReconstruction", on);
+				NotifySettingChanged(NoticeKind::RestartGame, "FSR Ray Regeneration");
+			}
+			HelpMarker("For games with DLSS Ray Reconstruction: AMD's FSR Ray Regeneration takes the noise out, then FSR upscales.\n"
+					   "Needs amd_fidelityfx_denoiser_dx12.dll and amd_fidelityfx_upscaler_dx12.dll from AMD's FidelityFX SDK, beside\n"
+					   "this mod or OptiScaler. They aren't in the package. AMD offers the denoiser for the RX 9000 series only.\n"
+					   "Turn ray reconstruction on in the game as well. (new, never run on such a card)");
+			if (rayReconstructionOffered)
+			{
+				const auto now = rr::GetStatus();
+				if (now.width == 0u)
+					api->Text(now.why.empty() ? "Waiting for a game with ray reconstruction" : ("Off: " + now.why).c_str());
+				else
+				{
+					api->Text(std::format("{}x{} to {}x{}: {}, {}", now.width, now.height, now.outWidth, now.outHeight, now.denoiser.empty() ? "not denoised" : now.denoiser,
+						now.upscaler.empty() ? "not upscaled" : now.upscaler).c_str());
+					if (!now.why.empty())
+						Yellow(("Only upscaled: " + now.why).c_str());
+				}
+				int32_t stability = rr::options.stability.load(std::memory_order_relaxed);
+				if (api->SliderInt("The denoiser's stability", &stability, -1, 100, stability < 0 ? "AMD's own" : "%d %%"))
+					rr::options.stability = std::clamp(stability, -1, 100);
+				if (api->ItemDeactivatedAfterEdit())
+				{
+					api->SetInt(self, "RayReconstructionStability", rr::options.stability.load(std::memory_order_relaxed));
+					NotifySettingChanged(NoticeKind::LiveSaved, "Ray reconstruction's stability");
+				}
+				HelpMarker("How much the denoiser holds on to what was there before. All the way left: AMD's own choice, 100 %.\n"
+						   "Lower keeps reflections and fine detail sharper, higher flickers less.");
+				int32_t detail = rr::options.detail.load(std::memory_order_relaxed);
+				if (api->SliderInt("Detail that isn't denoised", &detail, 0, 50, "%d %%"))
+					rr::options.detail = std::clamp(detail, 0, 50);
+				if (api->ItemDeactivatedAfterEdit())
+				{
+					api->SetInt(self, "RayReconstructionDetail", rr::options.detail.load(std::memory_order_relaxed));
+					NotifySettingChanged(NoticeKind::LiveSaved, "Ray reconstruction's detail");
+				}
+				HelpMarker("A share of the light goes round the denoiser: hair, foliage and ripples stay, and so does some noise.");
+			}
+			else if (on)
+				api->Text(OPTI_API_HAS(api, RegisterProvider) ? "Off: restart the game" : "Off: this OptiScaler doesn't take ray reconstruction from a plugin, it needs a newer one");
+		}
+
 		if (Group("pacing", "Pacing & latency", false))
 		{
 			// Stored values: 0 = Auto, 1 = Off (as before v17r75), 2 = On.
@@ -2433,7 +2483,8 @@ namespace
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "SkipWaits", "FastNetworks", "ColumnSplat"
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "SkipWaits", "FastNetworks", "ColumnSplat",
+				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -2510,6 +2561,8 @@ namespace
 			Plugin::options.coopMatTune = false;
 			Plugin::options.coopRdna3RegMode.store(0, std::memory_order_relaxed);
 			Plugin::options.debugLines = false;
+			rr::options.stability = -1;
+			rr::options.detail = 0;
 			api->SaveSettings(self);
 			unsavedSettings = false;
 			lastNoticeKind = NoticeKind::None;
@@ -3322,6 +3375,15 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	if (Plugin::options.forceDred)
 		Log::EnableDred();
 	RefreshAmdFlipMeterState(true);
+
+	// Now, so that it's there when the game asks what there is
+	if (getBoolSetting("RayReconstruction", false))
+	{
+		rr::options.stability = std::clamp(api->GetInt(self, "RayReconstructionStability", -1), -1, 100);
+		rr::options.detail = std::clamp(api->GetInt(self, "RayReconstructionDetail", 0), 0, 50);
+		rayReconstructionOffered = OPTI_API_HAS(api, RegisterProvider) && api->RegisterProvider(self, rr::kName, OptiProvider_Dlssd, &rr::GetProc, nullptr);
+		Log::Info("Ray reconstruction: {}", rayReconstructionOffered ? "offered to OptiScaler" : "this OptiScaler doesn't take it from a plugin");
+	}
 
 	// Off in OptiScaler.ini, the Vulkan hooks aren't installed. Said before they are, and a copy started by
 	// InitializeASI that has installed them already only passes the game's calls on from here
