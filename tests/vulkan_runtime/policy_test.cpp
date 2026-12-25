@@ -7,6 +7,7 @@
 #include "MfgPort/OpticalD3d12Policy.h"
 #include <fstream>
 #include "HudTierPolicy.h"
+#include "CurvedFrames.h"
 #include "InterpolationTimePolicy.h"
 #include <string_view>
 #include <limits>
@@ -90,6 +91,51 @@ static bool Near(float a, float b, float tolerance = 1e-5f)
 }
 
 using VulkanPolicy::OutputRange;
+
+// DeltaTurn.glsl and DeltaTurn.hlsli as they are, with what they take of their languages
+namespace turn_shaders
+{
+	struct vec2
+	{
+		double x = 0.0, y = 0.0;
+		vec2(double a, double b) : x(a), y(b) {}
+	};
+	struct vec3
+	{
+		double x = 0.0, y = 0.0, z = 0.0;
+		vec3(double a, double b, double c) : x(a), y(b), z(c) {}
+	};
+	inline vec2 operator-(vec2 a, vec2 b) { return { a.x - b.x, a.y - b.y }; }
+	inline vec2 operator*(double a, vec2 b) { return { a * b.x, a * b.y }; }
+	inline vec2 operator/(vec2 a, double b) { return { a.x / b, a.y / b }; }
+	inline vec2 operator/(double a, vec2 b) { return { a / b.x, a / b.y }; }
+	inline vec3 operator*(vec3 a, double b) { return { a.x * b, a.y * b, a.z * b }; }
+	inline double dot(vec2 a, vec2 b) { return a.x * b.x + a.y * b.y; }
+	inline double max(double a, double b) { return a > b ? a : b; }
+	inline double clamp(double v, double lo, double hi) { return v < lo ? lo : v > hi ? hi : v; }
+	inline double exp2(double v) { return std::exp2(v); }
+	inline int bitfieldExtract(int v, int at, int bits) { return static_cast<int>(static_cast<unsigned>(v) << (32 - at - bits)) >> (32 - bits); }
+	using uint = unsigned;
+	using float2 = vec2;
+	using float3 = vec3;
+	uint given = 0u;
+	double ratio = 1.0;
+	vec2 inverseSize{ 1.0, 1.0 };
+#define TURN given
+#define TURN_TIME ratio
+#define INVERSE_SIZE inverseSize
+	namespace glsl
+	{
+#include "../../third_party/delta_fg/DeltaTurn.glsl"
+	}
+	namespace hlsl
+	{
+#include "../../third_party/delta_fg/DeltaTurn.hlsli"
+	}
+#undef TURN
+#undef TURN_TIME
+#undef INVERSE_SIZE
+}
 
 int main()
 {
@@ -11625,6 +11671,168 @@ int main()
 			CHECK(!ValidateDeltaWarpDxilContainer(bytes.data(), bytes.size(), &reason, 16u) && reason == "bad_rts0_tables");
 			CHECK(!ValidateDeltaWarpDxilContainer(bytes.data(), bytes.size(), &reason, 17u) && reason == "bad_model");
 		}
+	}
+
+	// Generated frames along the camera's turn: a word for the shaders, and what they make of it
+	{
+		using Matrix = std::array<float, 16>;
+		// The camera's axes to the right, up and ahead in a world whose y goes up, after a turn around the ones to the right, down and ahead of it as
+		// it was, and then the matrix that FrameGenerator.cpp and VulkanRuntime.cpp give XeFG
+		const auto view = [](double right, double down, double ahead) {
+			const double angle = std::sqrt(right * right + down * down + ahead * ahead), k = angle > 0.0 ? 1.0 / angle : 0.0;
+			const double a = right * k, b = down * k, c = ahead * k, s = std::sin(angle), co = std::cos(angle), q = 1.0 - co;
+			const double m[3][3] = { { co + a * a * q, a * b * q - c * s, a * c * q + b * s }, { a * b * q + c * s, co + b * b * q, b * c * q - a * s },
+				{ a * c * q - b * s, b * c * q + a * s, co + c * c * q } };
+			// Rows: where the world's point goes. Its columns are the first camera's axes
+			Matrix out{};
+			for (int axis = 0; axis < 3; ++axis)
+				for (int i = 0; i < 3; ++i)
+					out[i * 4 + axis] = static_cast<float>(m[axis][i] * ((axis == 1) == (i == 1) ? 1.0 : -1.0));
+			out[15] = 1.0f;
+			return out;
+		};
+		const auto projection = [](double fov) { // from the top to the bottom
+			Matrix out{};
+			VulkanPolicy::Projection(16.0f / 9.0f, 0.1f, 1000.0f, static_cast<float>(fov), true, out.data());
+			return out;
+		};
+		constexpr double kDegree = 3.14159265358979323846 / 180.0;
+		const Matrix straight = view(0.0, 0.0, 0.0), usual = projection(1.0);
+		const auto word = [&](const Matrix& before, const Matrix& now, const Matrix& how) { return CurvedFrames::TurnWord(CurvedFrames::TurnOf(before.data(), now.data()), how.data()); };
+
+		const auto turn = CurvedFrames::TurnOf(view(0.1, 0.0, 0.0).data(), view(0.1, 0.0, 0.0).data());
+		CHECK(turn.known && turn.right == 0.0 && std::fabs(turn.down) < 1e-6 && std::fabs(turn.ahead) < 1e-6);
+		for (const auto& w : { std::array{ 0.06, 0.0, 0.0 }, std::array{ 0.0, -0.1, 0.0 }, std::array{ 0.02, 0.09, -0.03 }, std::array{ 0.0, 0.0, 0.2 } })
+		{
+			const auto t = CurvedFrames::TurnOf(straight.data(), view(w[0], w[1], w[2]).data());
+			CHECK(t.known && std::fabs(t.right - w[0]) < 1e-5 && std::fabs(t.down - w[1]) < 1e-5 && std::fabs(t.ahead - w[2]) < 1e-5);
+		}
+		// What isn't a camera or isn't a turn: no word, and the frames stay as they are
+		const Matrix none{};
+		Matrix bent = view(0.0, 0.05, 0.0), flat = usual;
+		bent[0] *= 1.1f;
+		flat[15] = 1.0f;
+		CHECK(!CurvedFrames::TurnOf(none.data(), straight.data()).known && !CurvedFrames::TurnOf(straight.data(), none.data()).known && !CurvedFrames::TurnOf(straight.data(), bent.data()).known);
+		CHECK(word(none, none, usual) == 0u && word(straight, straight, usual) == 0u && word(straight, view(0.0, 0.05 * kDegree, 0.0), usual) == 0u);
+		CHECK(word(straight, view(0.0, 25.0 * kDegree, 0.0), usual) == 0u && word(straight, view(0.0, 0.05, 0.0), flat) == 0u && word(straight, view(0.0, 0.05, 0.0), none) == 0u);
+		CHECK(word(straight, view(0.0, 0.05, 0.0), usual) != 0u);
+		Matrix nan = straight;
+		nan[5] = std::numeric_limits<float>::quiet_NaN();
+		CHECK(!CurvedFrames::TurnOf(nan.data(), straight.data()).known && !CurvedFrames::TurnOf(straight.data(), nan.data()).known);
+
+		// Off, held back by the measurement, after a cut, or once XeFG is through: nothing
+		CurvedFrames::Begin(straight.data(), view(0.0, 0.05, 0.0).data(), usual.data(), false);
+		CHECK(CurvedFrames::Word() == 0u && CurvedFrames::gCamera == CurvedFrames::Camera::Unknown);
+		CurvedFrames::gOn = true;
+		CurvedFrames::Begin(straight.data(), view(0.0, 0.05, 0.0).data(), usual.data(), true);
+		CHECK(CurvedFrames::Word() == 0u);
+		CurvedFrames::Begin(straight.data(), view(0.0, 0.05, 0.0).data(), usual.data(), false);
+		CHECK(CurvedFrames::Word() == word(straight, view(0.0, 0.05, 0.0), usual) && CurvedFrames::gCamera == CurvedFrames::Camera::Known);
+		CurvedFrames::Count();
+		CurvedFrames::End();
+		CurvedFrames::Count();
+		CHECK(CurvedFrames::Word() == 0u && CurvedFrames::gFrames == 1u);
+		CurvedFrames::gSuspended = true;
+		CurvedFrames::Begin(straight.data(), view(0.0, 0.05, 0.0).data(), usual.data(), false);
+		CHECK(CurvedFrames::Word() == 0u);
+		CurvedFrames::gSuspended = false;
+		CurvedFrames::Begin(none.data(), none.data(), usual.data(), false);
+		CHECK(CurvedFrames::Word() == 0u && CurvedFrames::gCamera == CurvedFrames::Camera::None);
+		CurvedFrames::End();
+		CurvedFrames::gOn = false;
+
+		// Points of a scene, near and far: how far the straight line has them from where they are in between, and how far the shaders do
+		constexpr double W = 1920.0, H = 1080.0;
+		turn_shaders::inverseSize = { 1.0 / W, 1.0 / H };
+		uint32_t seed = 7u;
+		const auto random = [&](double lo, double hi) { seed = seed * 1664525u + 1013904223u; return lo + (hi - lo) * (seed >> 8) / 16777216.0; };
+		struct Off { double line = 0.0, curve = 0.0, most = 0.0; };
+		// mirrored: the game's camera has its axis to the right the other way round
+		const auto off = [&](std::array<double, 3> degrees, double fov, double t, std::array<double, 3> walk, bool mirrored = false) {
+			const std::array<double, 3> w{ degrees[0] * kDegree, degrees[1] * kDegree, degrees[2] * kDegree };
+			const double f = H * 0.5 / std::tan(fov * 0.5);
+			Matrix now = view(w[0], w[1], w[2]), before = straight;
+			if (mirrored)
+				for (int i = 0; i < 3; ++i) now[i * 4] = -now[i * 4], before[i * 4] = -before[i * 4];
+			turn_shaders::given = word(before, now, projection(fov));
+			turn_shaders::ratio = t / (1.0 - t);
+			Off out;
+			int count = 0;
+			for (int n = 0; n < 4000; ++n)
+			{
+				// Where it is at the time in between, and so in the world
+				const double x = random(0.0, W), y = random(0.0, H), z = random(1.5, 60.0);
+				const double p[3] = { (x - W * 0.5) / f * z, (y - H * 0.5) / f * z, z };
+				const auto camera = [&](double at) { // rows: the axes to the right, down and ahead
+					const Matrix v = view(w[0] * at, w[1] * at, w[2] * at);
+					std::array<std::array<double, 3>, 3> m{};
+					for (int a = 0; a < 3; ++a)
+						for (int i = 0; i < 3; ++i) m[a][i] = v[i * 4 + a] * ((a == 1) == (i == 1) ? 1.0 : -1.0);
+					return m;
+				};
+				const auto middle = camera(t);
+				double world[3];
+				for (int i = 0; i < 3; ++i) world[i] = middle[0][i] * p[0] + middle[1][i] * p[1] + middle[2][i] * p[2] + walk[i] * t;
+				const auto seen = [&](double at, double* to) {
+					const auto m = camera(at);
+					double q[3];
+					for (int a = 0; a < 3; ++a) q[a] = m[a][0] * (world[0] - walk[0] * at) + m[a][1] * (world[1] - walk[1] * at) + m[a][2] * (world[2] - walk[2] * at);
+					to[0] = q[0] / q[2] * f + W * 0.5;
+					to[1] = q[1] / q[2] * f + H * 0.5;
+					return q[2] > 0.1 && to[0] > 0.0 && to[0] < W && to[1] > 0.0 && to[1] < H;
+				};
+				double a[2], b[2];
+				if (!seen(0.0, a) || !seen(1.0, b))
+					continue;
+				const turn_shaders::vec2 here{ x, y }, by{ b[0] - a[0], b[1] - a[1] };
+				const auto g = turn_shaders::glsl::turnedBy(here, by), h = turn_shaders::hlsl::turnedBy(here, by);
+				if (turn_shaders::given != 0u)
+					CHECK(std::fabs(g.x - h.x) < 1e-6 && std::fabs(g.y - h.y) < 1e-6);
+				// What the older frame has at the place that is looked at should be this point
+				const double line[2] = { x - t * by.x - a[0], y - t * by.y - a[1] };
+				const auto shift = turn_shaders::given != 0u ? g : turn_shaders::vec2{ 0.0, 0.0 };
+				const double curve = std::hypot(line[0] + shift.x, line[1] + shift.y);
+				out.line += std::hypot(line[0], line[1]);
+				out.curve += curve;
+				out.most = std::max(out.most, curve);
+				++count;
+			}
+			out.line /= std::max(count, 1);
+			out.curve /= std::max(count, 1);
+			return out;
+		};
+		const double wide = 58.7155 * kDegree; // 90 degrees from the left to the right
+		const Off side = off({ 0.0, 6.0, 0.0 }, wide, 0.5, {});
+		CHECK(side.line > 1.5 && side.curve < 0.06 && side.most < 0.25);
+		const Off first = off({ 0.0, -6.0, 0.0 }, wide, 0.25, {}), last = off({ 0.0, -6.0, 0.0 }, wide, 0.75, {});
+		CHECK(first.line > 1.0 && first.curve < 0.1 && last.line > 1.0 && last.curve < 0.1);
+		const Off both = off({ 3.0, 4.0, 0.0 }, wide, 0.5, {});
+		CHECK(both.line > 0.8 && both.curve < 0.06);
+		const Off roll = off({ 0.0, 0.0, 5.0 }, wide, 0.5, {});
+		CHECK(roll.line > 0.4 && roll.curve < 0.15 * roll.line);
+		const Off fast = off({ 0.0, 10.0, 0.0 }, 80.0 * kDegree, 0.5, {});
+		CHECK(fast.line > 4.0 && fast.curve < 0.05 * fast.line);
+		const Off walking = off({ 0.0, 6.0, 0.0 }, wide, 0.5, { 0.1, 0.0, 0.1 });
+		CHECK(walking.line > 1.0 && walking.curve < 0.35 * walking.line);
+		// A camera that says the turn goes the other way changes nothing
+		const Off other = off({ 0.0, 6.0, 0.0 }, wide, 0.5, {}, true);
+		CHECK(std::fabs(other.curve - other.line) < 1e-9);
+		// What doesn't move on the screen stays: a weapon, the interface
+		turn_shaders::given = word(straight, view(0.0, 0.1, 0.0), usual);
+		const auto still = turn_shaders::glsl::turnedBy({ 1500.0, 200.0 }, { 0.0, 0.0 });
+		CHECK(turn_shaders::given != 0u && still.x == 0.0 && still.y == 0.0);
+
+		// Each of those shaders has one that it goes in place of, and no other
+		for (const char* turned : VulkanPolicy::kTurnShaderNames)
+		{
+			int of = 0;
+			for (const char* name : VulkanPolicy::kOpticalShaderNames) of += VulkanPolicy::TurnsFor(turned, name);
+			for (const char* name : VulkanPolicy::kSharpHudShaderNames) of += VulkanPolicy::TurnsFor(turned, name);
+			for (const char* name : VulkanPolicy::kModeShaderNames) of += VulkanPolicy::TurnsFor(turned, name);
+			for (const char* name : VulkanPolicy::kModel16ShaderNames) of += VulkanPolicy::TurnsFor(turned, name);
+			CHECK(of == 1);
+		}
+		CHECK(!VulkanPolicy::TurnsFor("DeltaWarpMapHdrTurn", "DeltaWarpMap") && !VulkanPolicy::TurnsFor("DeltaWarpMap", "DeltaWarpMap"));
 	}
 
 	// A refused pipeline is asked for again without the driver's optimizer

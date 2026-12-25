@@ -46,6 +46,14 @@ uint sdot(uint a, uint b, spirv_literal uint packedFormat);
 #ifdef MODEL16
 #include "DeltaFlow.glsl"
 #endif
+#ifdef TURNS // a change of this mod: the frames go along the camera's turn, as it says in the word that is 0 in the ones without this
+#define TURN pc.flowLast.w
+#define TURN_TIME (pc.flowStep.w / (1.0 - pc.flowStep.w))
+#include "DeltaTurn.glsl"
+#define HERE(i) turned[i]
+#else
+#define HERE(i) vec2(PIXEL(here, i))
+#endif
 
 #ifdef HDR
 vec3 network(vec3 c)
@@ -166,6 +174,15 @@ void main()
         [[unroll]] for (uint i = 0u; i < 4u; i++)
             if (CLOSER(near[i]) && closerVector(near[i], more[i], ivec2(PIXEL(cell, i)), uvec2(PIXEL(q, i)), vec2(PIXEL(here, i)), v[i]) == 0.0) mask &= ~(255u << (8u * i));
     }
+#ifdef TURNS
+    vec2 turned[4]; // the pixels, each one where the straight line would have it
+    [[unroll]] for (uint i = 0u; i < 4u; i++) turned[i] = vec2(PIXEL(here, i));
+    [[branch]] if (TURN != 0u) [[unroll]] for (uint i = 0u; i < 4u; i++)
+    {
+        turned[i] += turnedBy(turned[i], -(1.0 + TURN_TIME) * MOVE * v[i]);
+        op[i] += pc.inverse * turnedBy(vec2(PIXEL(here, i)), op[i].zw / pc.inverse.zw - op[i].xy / pc.inverse.xy).xyxy;
+    }
+#endif
     vec3 stillA[4], stillB[4], mA[4], mB[4], oA[4], oB[4];
     // The colors come in two times, so that they aren't all in registers at once
     [[unroll]] for (uint i = 0u; i < 4u; i++) stillA[i] = texelFetch(frameA, ivec2(PIXEL(q, i)), 0).xyz;
@@ -176,8 +193,8 @@ void main()
 #ifndef MODEL16
     addColor(6u, oA); addColor(9u, oB);
 #endif
-    [[unroll]] for (uint i = 0u; i < 4u; i++) mA[i] = movedA(vec2(PIXEL(here, i)), v[i]);
-    [[unroll]] for (uint i = 0u; i < 4u; i++) mB[i] = movedB(vec2(PIXEL(here, i)), v[i]);
+    [[unroll]] for (uint i = 0u; i < 4u; i++) mA[i] = movedA(HERE(i), v[i]);
+    [[unroll]] for (uint i = 0u; i < 4u; i++) mB[i] = movedB(HERE(i), v[i]);
     // XeFG leaves these two black past an odd size, and with model 16 the other two as well
     const uvec2 size = floatBitsToUint(pc.size.xy);
 #ifdef MODEL16

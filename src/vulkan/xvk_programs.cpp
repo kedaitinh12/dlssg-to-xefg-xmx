@@ -695,6 +695,21 @@ bool ProgramSet::LoadOpticalFromDisk(std::string& outReason)
             loadedSet.modesLoaded = optional(manifest.modeShaders, VulkanPolicy::kModeShaders, loadedSet.modeShaders);
         if (manifest.hasModel16Shaders)
             loadedSet.model16Loaded = optional(manifest.model16Shaders, VulkanPolicy::kModel16Shaders, loadedSet.model16Shaders);
+        std::array<Program, VulkanPolicy::kTurnShaders> turned{};
+        if (manifest.hasTurnShaders && optional(manifest.turnShaders, VulkanPolicy::kTurnShaders, turned.data())) {
+            // Each one with the program that it goes in place of
+            const auto give = [&](Program* programs, const char* const* names, uint32_t count) {
+                for (uint32_t i = 0; i < count; ++i)
+                    for (uint32_t k = 0; k < VulkanPolicy::kTurnShaders; ++k)
+                        if (VulkanPolicy::TurnsFor(VulkanPolicy::kTurnShaderNames[k], names[i]))
+                            programs[i].turned = std::make_shared<const Program>(turned[k]);
+            };
+            give(loadedSet.shaders, VulkanPolicy::kOpticalShaderNames, 8u);
+            give(loadedSet.sharpHudShaders, VulkanPolicy::kSharpHudShaderNames, VulkanPolicy::kSharpHudShaders);
+            give(loadedSet.modeShaders, VulkanPolicy::kModeShaderNames, VulkanPolicy::kModeShaders);
+            give(loadedSet.model16Shaders, VulkanPolicy::kModel16ShaderNames, VulkanPolicy::kModel16Shaders);
+            loadedSet.turnsLoaded = true;
+        }
 
         loadedSet.loaded = true;
         {
