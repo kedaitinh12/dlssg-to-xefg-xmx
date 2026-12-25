@@ -1251,7 +1251,7 @@ int Another(const wchar_t* api, double seconds, const wchar_t* name = nullptr)
 	std::fflush(stdout);
 	if (CreateProcessW(path, line, nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi))
 	{
-		if (WaitForSingleObject(pi.hProcess, 300000u) != WAIT_OBJECT_0)
+		if (WaitForSingleObject(pi.hProcess, 240000u) != WAIT_OBJECT_0)
 			TerminateProcess(pi.hProcess, 1u);
 		WaitForSingleObject(pi.hProcess, INFINITE);
 		GetExitCodeProcess(pi.hProcess, &code);

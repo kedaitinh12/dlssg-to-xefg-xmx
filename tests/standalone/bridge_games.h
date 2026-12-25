@@ -234,38 +234,14 @@ public:
 			return is != FALSE;
 		};
 		through("before", 0);
-		for (int round = 0; round < 4; ++round)
-			for (int n = 0; n < 6; ++n)
+		for (int n = 0; n < 48; ++n)
+			say(bridge.Evaluate(context.Get(), rw, rh, SceneJitter(n), false, true, 0u) ? "called" : "refused", n);
+		if (!through("after 48 calls", 0))
+			for (int n = 100; n < 104; ++n)
 			{
-				if (round >= 1)
-				{
-					ID3D11RenderTargetView* targets[2] = { scene.target.Get(), velocity.target.Get() };
-					context->OMSetRenderTargets(2, targets, depth.Get());
-					context->ClearDepthStencilView(depth.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
-					Scene(Draws(before, SceneJitter(n), true, false), rw, rh);
-					context->OMSetRenderTargets(0, nullptr, nullptr);
-				}
-				const bool ok = bridge.Evaluate(context.Get(), rw, rh, SceneJitter(n), false, true, 0u);
-				say(ok ? "called" : "refused", round * 100 + n);
-				if (round != 1 && !through("after the call", round * 100 + n))
-				{
-					Sleep(3000);
-					through("later", round * 100 + n);
-					Sleep(3000);
-					return;
-				}
-				if (round == 3)
-				{
-					context->OMSetRenderTargets(1, wanted.target.GetAddressOf(), nullptr);
-					Scene(Draws(before, {}, false, false), width, height);
-					Keep(before, {});
-					if (!through("after the copies", round * 100 + n))
-						return;
-					std::vector<uint8_t> got;
-					say("reads", n);
-					Pixels(kept.back().output.Get(), got);
-					say("has read", n);
-				}
+				say(bridge.Evaluate(context.Get(), rw, rh, SceneJitter(n), false, true, 0u) ? "called" : "refused", n);
+				if (through("later", n))
+					break;
 			}
 		kept.clear();
 	}

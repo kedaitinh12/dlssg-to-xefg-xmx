@@ -417,6 +417,14 @@ NGXResult Evaluate11(ID3D11DeviceContext* context, Feature& f, const NGXParamete
 	const uint32_t turn = static_cast<uint32_t>(b.count % kTurns);
 	if (FAILED(hr))
 		return Refuse("the depth or the motion vectors can't be read");
+	{
+		ComPtr<ID3D12Device> made;
+		b.queue->GetDevice(IID_PPV_ARGS(&made));
+		std::printf("BRIDGE call %llu value %llu done %llu wants %llu removed 0x%08lx 0x%08lx\n", static_cast<unsigned long long>(b.count), static_cast<unsigned long long>(b.value),
+			static_cast<unsigned long long>(b.fence->GetCompletedValue()), static_cast<unsigned long long>(b.used[turn]), static_cast<unsigned long>(made->GetDeviceRemovedReason()),
+			static_cast<unsigned long>(b.device11->GetDeviceRemovedReason()));
+		std::fflush(stdout);
+	}
 	if (!WaitFor(b.fence.Get(), b.used[turn], 2000u) || FAILED(b.allocators[turn]->Reset()) || FAILED(b.list->Reset(b.allocators[turn].Get(), nullptr)))
 		return Refuse("the graphics card didn't get through with the last pictures");
 
