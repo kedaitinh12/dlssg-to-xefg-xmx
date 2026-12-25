@@ -284,7 +284,7 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 	ImGui::EndDisabled();
 	ImGui::Checkbox("V-Sync", &s.vsync);
 	Tip("No tearing without a variable refresh rate, for more latency.");
-	const bool canHaveScene = block.hostPid == block.gamePid && (block.api == Api::D3D11 || block.api == Api::D3D12);
+	const bool canHaveScene = !outside && (block.api == Api::D3D11 || block.api == Api::D3D12);
 	ImGui::BeginDisabled(!canHaveScene);
 	ImGui::Checkbox("The game's own depth and motion", &s.sceneData);
 	Tip("Looks for the depth, the motion vectors and the camera that the game draws with, instead of estimating the motion from the picture alone.\n"

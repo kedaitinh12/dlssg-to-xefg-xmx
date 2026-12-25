@@ -11,6 +11,12 @@
 #include <cstddef>
 #include <cstdint>
 
+#ifdef _WIN64 // XeMFG: none of these libraries has a 32-bit build
+#define XEMFG_LAYOUT(...) static_assert(__VA_ARGS__)
+#else
+#define XEMFG_LAYOUT(...) static_assert(true)
+#endif
+
 namespace game_inputs::abi
 {
 // ---------------------------------------------------------------- FidelityFX API (FSR 3.1, FSR 4)
@@ -22,9 +28,7 @@ struct Resource { void* resource; ResourceDescription description; uint32_t stat
 struct Dimensions { uint32_t width, height; };
 struct Float2 { float x, y; };
 struct Rect { int32_t left, top, width, height; };
-#ifdef _WIN64   // XeMFG: none of these libraries has a 32-bit build
-static_assert(sizeof(Resource) == 48 && offsetof(Resource, state) == 40);
-#endif
+XEMFG_LAYOUT(sizeof(Resource) == 48 && offsetof(Resource, state) == 40);
 
 constexpr uint32_t kOk = 0, kError = 1, kUnknownDescType = 2, kRuntimeError = 3, kNoProvider = 4, kParameter = 6;
 
@@ -71,7 +75,7 @@ struct DispatchUpscale
     float cameraNear, cameraFar, cameraFovAngleVertical, viewSpaceToMetersFactor;
     uint32_t flags;
 };
-static_assert(offsetof(DispatchUpscale, color) == 24 && offsetof(DispatchUpscale, output) == 24 + 6 * 48
+XEMFG_LAYOUT(offsetof(DispatchUpscale, color) == 24 && offsetof(DispatchUpscale, output) == 24 + 6 * 48
     && offsetof(DispatchUpscale, jitterOffset) == 360 && offsetof(DispatchUpscale, renderSize) == 376);
 
 struct CreateFrameGeneration { Header header; uint32_t flags; Dimensions displaySize, maxRenderSize; uint32_t backBufferFormat; };
@@ -94,7 +98,7 @@ struct ConfigureFrameGeneration
     Rect generationRect;
     uint64_t frameId;
 };
-static_assert(offsetof(ConfigureFrameGeneration, frameGenerationEnabled) == 56 && offsetof(ConfigureFrameGeneration, hudlessColor) == 64
+XEMFG_LAYOUT(offsetof(ConfigureFrameGeneration, frameGenerationEnabled) == 56 && offsetof(ConfigureFrameGeneration, hudlessColor) == 64
     && offsetof(ConfigureFrameGeneration, flags) == 112 && offsetof(ConfigureFrameGeneration, frameId) == 136);
 struct DispatchFrameGenerationPrepare
 {
@@ -109,7 +113,7 @@ struct DispatchFrameGenerationPrepare
     float cameraNear, cameraFar, cameraFovAngleVertical, viewSpaceToMetersFactor;
     Resource depth, motionVectors;
 };
-static_assert(offsetof(DispatchFrameGenerationPrepare, commandList) == 32 && offsetof(DispatchFrameGenerationPrepare, depth) == 88);
+XEMFG_LAYOUT(offsetof(DispatchFrameGenerationPrepare, commandList) == 32 && offsetof(DispatchFrameGenerationPrepare, depth) == 88);
 struct DispatchFrameGenerationPrepareCamera
 {
     Header header;
@@ -124,7 +128,7 @@ struct CallbackFrameGenerationPresent
     bool isGeneratedFrame;
     uint64_t frameId;
 };
-static_assert(offsetof(CallbackFrameGenerationPresent, currentBackBuffer) == 32 && offsetof(CallbackFrameGenerationPresent, frameId) == 184);
+XEMFG_LAYOUT(offsetof(CallbackFrameGenerationPresent, currentBackBuffer) == 32 && offsetof(CallbackFrameGenerationPresent, frameId) == 184);
 struct CreateSwapChainWrapDx12 { Header header; void** swapChain; void* gameQueue; };
 struct CreateSwapChainNewDx12 { Header header; void** swapChain; void* desc; void* dxgiFactory; void* gameQueue; };
 struct CreateSwapChainForHwndDx12
@@ -163,7 +167,7 @@ struct Resource
     bool isDepth;
     uint64_t descriptorData;
 };
-static_assert(offsetof(Resource, description) == 136 && offsetof(Resource, state) == 164 && sizeof(Resource) == 184);
+XEMFG_LAYOUT(offsetof(Resource, description) == 136 && offsetof(Resource, state) == 164 && sizeof(Resource) == 184);
 struct Dimensions { uint32_t width, height; };
 struct Float2 { float x, y; };
 struct DispatchDescription
@@ -177,7 +181,7 @@ struct DispatchDescription
     bool reset;
     float cameraNear, cameraFar, cameraFovAngleVertical;
 };
-static_assert(offsetof(DispatchDescription, jitterOffset) == 8 + 7 * 184);
+XEMFG_LAYOUT(offsetof(DispatchDescription, jitterOffset) == 8 + 7 * 184);
 // FfxFsr2ContextDescription begins with its flags, then the maximum render size and the display size.
 struct ContextDescriptionHead { uint32_t flags; Dimensions maxRenderSize, displaySize; };
 // FfxResourceStates of FSR 2.
@@ -198,7 +202,7 @@ struct Resource
     uint32_t state;
     wchar_t name[64];
 };
-static_assert(offsetof(Resource, state) == 40 && sizeof(Resource) == 176);
+XEMFG_LAYOUT(offsetof(Resource, state) == 40 && sizeof(Resource) == 176);
 struct Dimensions { uint32_t width, height; };
 struct Float2 { float x, y; };
 struct DispatchUpscaleDescription
@@ -212,7 +216,7 @@ struct DispatchUpscaleDescription
     bool reset;
     float cameraNear, cameraFar, cameraFovAngleVertical;
 };
-static_assert(offsetof(DispatchUpscaleDescription, jitterOffset) == 8 + 7 * 176);
+XEMFG_LAYOUT(offsetof(DispatchUpscaleDescription, jitterOffset) == 8 + 7 * 176);
 // FfxFsr3ContextDescription begins with its flags, then the maximum render size, the upscale output size and the
 // display size.
 struct ContextDescriptionHead { uint32_t flags; Dimensions maxRenderSize, upscaleOutputSize, displaySize; };
@@ -239,7 +243,7 @@ struct ExecuteParams   // xess_d3d12_execute_params_t and xess_d3d11_execute_par
     uint32_t inputWidth, inputHeight;
     Coord inputColorBase, inputMotionVectorBase, inputDepthBase, inputResponsiveMaskBase, reserved0, outputColorBase;
 };
-static_assert(offsetof(ExecuteParams, inputColorBase) == 72 && offsetof(ExecuteParams, outputColorBase) == 112);
+XEMFG_LAYOUT(offsetof(ExecuteParams, inputColorBase) == 72 && offsetof(ExecuteParams, outputColorBase) == 112);
 // xess_vk_image_view_info and xess_vk_execute_params_t (xess_vk.h, XeSS 2.0 and later; packed to 8).
 struct VkView
 {
@@ -248,9 +252,7 @@ struct VkView
     int32_t format;
     uint32_t width, height;
 };
-#ifdef _WIN64
-static_assert(sizeof(VkView) == 48 && offsetof(VkView, format) == 36);
-#endif
+XEMFG_LAYOUT(sizeof(VkView) == 48 && offsetof(VkView, format) == 36);
 struct VkExecuteParams
 {
     VkView color, velocity, depth, exposureScale, responsiveMask, output;
@@ -260,7 +262,7 @@ struct VkExecuteParams
     uint32_t inputWidth, inputHeight;
     Coord inputColorBase, inputMotionVectorBase, inputDepthBase, inputResponsiveMaskBase, reserved0, outputColorBase;
 };
-static_assert(offsetof(VkExecuteParams, jitterOffsetX) == 288 && offsetof(VkExecuteParams, inputWidth) == 304
+XEMFG_LAYOUT(offsetof(VkExecuteParams, jitterOffsetX) == 288 && offsetof(VkExecuteParams, inputWidth) == 304
     && offsetof(VkExecuteParams, outputColorBase) == 352);
 // The start of xess_d3d12_init_params_t, xess_d3d11_init_params_t and xess_vk_init_params_t alike.
 struct InitParams { Coord outputResolution; int32_t qualitySetting; uint32_t initFlags; };

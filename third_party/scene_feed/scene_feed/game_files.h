@@ -126,7 +126,7 @@ inline bool DataHolds(HMODULE image, const char* text) noexcept
             || (section->Characteristics & (IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_DISCARDABLE))
             || !memcmp(section->Name, ".rsrc", 6) || section->VirtualAddress >= imageSize) continue;
         const uint8_t* at = base + section->VirtualAddress;
-        const uint8_t* const end = at + (std::min)(size_t(section->Misc.VirtualSize), imageSize - section->VirtualAddress);
+        const uint8_t* const end = at + (std::min)(size_t(section->Misc.VirtualSize), size_t(imageSize - section->VirtualAddress));
         while (at < end) {
             MEMORY_BASIC_INFORMATION memory{};
             if (VirtualQuery(at, &memory, sizeof(memory)) != sizeof(memory) || !memory.RegionSize) return false;
