@@ -20,7 +20,6 @@ PROGRAMS = {
     "depth": [
         ("DepthCS", "main", "cs_5_0", ("/O3", "/D", "READ_MS=0")),
         ("DepthMSCS", "main", "cs_5_0", ("/O3", "/D", "READ_MS=1")),
-        ("ColorsCS", "main", "cs_5_0", ("/O3", "/D", "COLORS=1")),
     ],
     "layers": [
         ("CompareCS", "Compare", "cs_5_0", ()),

@@ -745,7 +745,6 @@ struct Feed
     uint32_t gameRuntime = 0;
     uint64_t gameCalls = 0, gameReplaced = 0, gameFgFrames = 0;
     const char* gameRefused = "";
-    uint64_t builtFrame = 0;   // MFG Unlock: the last frame FSR 2 built into the engine was read (the passes stay watched)
     uint64_t gameDlss11Frame = 0;   // dlss11input.1: the frame whose inputs the game's DirectX 11 DLSS call brought
     uint32_t gameDlss11Refusals = 0;   // and how often a refusal was logged
     // Calls this frame and the frame before (a game that upscales two views a frame), the taken one's identity, and how
@@ -979,7 +978,7 @@ void DetachLocked(Feed& feed, const char* why) noexcept
     feed.uiFormat = DXGI_FORMAT_UNKNOWN;
     feed.uiFailed = false;
     feed.uiLogged = "";
-    feed.gameFrame = feed.gameDlss11Frame = feed.builtFrame = 0;
+    feed.gameFrame = feed.gameDlss11Frame = 0;
     feed.gameRefused = "";
     feed.gameFgSeen = feed.gameFgOn = false;
     compose::Destroy();
@@ -1013,7 +1012,6 @@ bool OnSceneColour(const SceneColor& scene, ID3D12Resource* target) noexcept;
 void OnUnitySceneEvent();
 // A DirectX 12 game's anti-aliasing pass, DLSS's place (d3d12taa.1, defined with the frame's work below).
 live12::TaaAnswer OnTaaPass12(const live12::TaaPass& pass) noexcept;
-game_inputs::Answer OnBuiltUpscale12(const game_inputs::Call& call) noexcept;
 // optigaps.1: Unreal's DirectX 11 anti-aliasing pass on OptiScaler's route (defined with the frame's work below).
 bool OnTaaPass11(const live11::TaaPass& pass) noexcept;
 bool OnScaleDraw11(const live11::ColourPass& pass, ID3D11ShaderResourceView** read) noexcept;
@@ -1145,11 +1143,7 @@ bool AttachLocked(Feed& feed, IDXGISwapChain* chain, IUnknown* queue, Seat seat,
         unity_screen::SetSceneDone(&OnUnitySceneEvent);
         // optigaps.1: Unreal's anti-aliasing pass, DLSS's place as behind the bridge (alpha.29).
         live11::SetTaaHandler(&OnTaaPass11);
-    } else {
-        live12::SetTaaHandler(&OnTaaPass12);   // d3d12taa.1; on OptiScaler's route with its upscaler (optiupscale.1)
-        // MFG Unlock: FSR 2 built into the engine. Theirs leaves OptiScaler's route out; here that is the standalone's.
-        live12::SetUpscalerHandler(&OnBuiltUpscale12);
-    }
+    } else live12::SetTaaHandler(&OnTaaPass12);   // d3d12taa.1; on OptiScaler's route with its upscaler (optiupscale.1)
     // optiupscale.1: OptiScaler's upscale entry points, if its attach brought them (optigaps.1: and its features).
     if (opti) live_opti::NoteUpscaler(*opti);
     if (independent) {
@@ -1950,7 +1944,6 @@ bool EnsureDlssOutputLocked(Feed& feed, DXGI_FORMAT format, uint32_t width, uint
     // Lists that read the texture this one replaces have to be through with it.
     if (feed.dlssOutput && !DrainLocked(feed)) return false;
     feed.dlssOutput.Reset();
-    feed.showView = nullptr;   // MFG Unlock: the next texture can get this one's address, and its descriptor would stay the old one's
     feed.dlssOutputWidth = feed.dlssOutputHeight = 0;
     D3D12_HEAP_PROPERTIES heap{};
     heap.Type = D3D12_HEAP_TYPE_DEFAULT;
@@ -3844,8 +3837,7 @@ void RunFrameLocked(Feed& feed, OptiIo* opti = nullptr) noexcept
     // out as the DirectX 11 one is, and DLSS takes its place on the game's list while a DLSS mode is picked (any
     // engine: the pass is found by how it is wired). Not on OptiScaler's D3D11 route, which has no D3D12 observer.
     if (!Observes11(feed)) {
-        const bool built = feed.builtFrame && feed.frame < feed.builtFrame + kGameRecentFrames;
-        live12::SetGameEffects(dlssAsked || !gameRecent || built, takeTaa);
+        live12::SetGameEffects(dlssAsked || !gameRecent, takeTaa);
         const bool event12 = !feed.ngx && dlssAsked && !feed.switches.gameTaa && ModeLocked(feed) != live_policy::DlssMode::eGame;
         live12::SetTaaEvent(event12);
         // V1.8.1: the picked mode's size, as on DirectX 11 below, but set only while DLSS is seen to take the pass and only
@@ -4449,8 +4441,8 @@ bool GameUpsideDownLocked(const Feed& feed) noexcept
 // A DirectX 12 upscaler call of the game's (game_inputs::Call), on the game's thread with its list open: the frame's
 // composition made from the call's own depth, vectors and picture, on that list, as at the anti-aliasing pass
 // (d3d12taa.1), and DLSS written into the call's output in the upscaler's place where it can run. The present then
-// takes the frame made here. built: FSR 2 in the engine (OnBuiltUpscale12), whose place OptiScaler's upscaler takes too.
-game_inputs::Answer GameCallLocked(Feed& feed, const game_inputs::Call& call, bool built = false) noexcept
+// takes the frame made here.
+game_inputs::Answer GameCallLocked(Feed& feed, const game_inputs::Call& call) noexcept
 {
     using game_inputs::Answer;
     const char* const runtime = game_inputs::RuntimeName(call.runtime);
@@ -4543,8 +4535,7 @@ game_inputs::Answer GameCallLocked(Feed& feed, const game_inputs::Call& call, bo
     ID3D12Resource* target = nullptr;
     D3D12_RESOURCE_STATES targetState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     DXGI_FORMAT targetView = DXGI_FORMAT_UNKNOWN;
-    if (game_inputs::Replaceable(call.runtime) && feed.switches.gameDlss
-        && (feed.seat == Seat::eDlssg || (built && OptiUpscales(feed) && !feed.ngx)) && call.output.resource
+    if (game_inputs::Replaceable(call.runtime) && feed.switches.gameDlss && feed.seat == Seat::eDlssg && call.output.resource
         && !call.output.x && !call.output.y) {
         const D3D12_RESOURCE_DESC outputDesc = call.output.resource->GetDesc();
         if (outputDesc.Width == call.output.width && outputDesc.Height == call.output.height) {
@@ -4584,14 +4575,14 @@ game_inputs::Answer GameCallLocked(Feed& feed, const game_inputs::Call& call, bo
             call.color.width, call.color.height, unsigned(colorDesc.Format), picture.upsideDown ? " upside down" : "",
             call.output.width, call.output.height,
             target ? "asked" : !game_inputs::Replaceable(call.runtime) ? "never (the game's own DLSS)" : !feed.switches.gameDlss
-                ? "switched off" : feed.seat != Seat::eDlssg && !(built && OptiUpscales(feed)) ? "no DLSS-G seat" : "output not a whole texture");
+                ? "switched off" : feed.seat != Seat::eDlssg ? "no DLSS-G seat" : "output not a whole texture");
     if (prepared.dlss.evaluated && feed.gameReplaced++ == 0)
         Log(L"DLSS took the place of the game's %hs upscaler: %ux%u -> %ux%u, on the game's list, with its jitter (%.3f, %.3f)", runtime,
             call.color.width, call.color.height, call.output.width, call.output.height, double(call.jitterX), double(call.jitterY));
     return prepared.dlss.evaluated ? Answer::eReplaced : Answer::eTaken;
 }
 
-game_inputs::Answer OnGameCall12(const game_inputs::Call& call, bool built) noexcept
+game_inputs::Answer OnGameCall(const game_inputs::Call& call) noexcept
 {
     // A call that arrives while this thread is already in one (anything the feed itself sets off) is never taken.
     static thread_local int depth = 0;
@@ -4601,14 +4592,9 @@ game_inputs::Answer OnGameCall12(const game_inputs::Call& call, bool built) noex
         if (!Config().gameInputs || game_inputs::FrameGeneration(call.runtime)) return game_inputs::Answer::eNotTaken;
         Feed& feed = gFeed;
         std::lock_guard lock(feed.mutex);
-        const game_inputs::Answer answer = GameCallLocked(feed, call, built);
-        if (built && answer != game_inputs::Answer::eNotTaken) feed.builtFrame = feed.frame + 1;
-        return answer;
+        return GameCallLocked(feed, call);
     } catch (...) { return game_inputs::Answer::eNotTaken; }
 }
-game_inputs::Answer OnGameCall(const game_inputs::Call& call) noexcept { return OnGameCall12(call, false); }
-// MFG Unlock: FSR 2 built into the engine, read off its passes (live_d3d12.h, SetUpscalerHandler): the same call.
-game_inputs::Answer OnBuiltUpscale12(const game_inputs::Call& call) noexcept { return OnGameCall12(call, true); }
 
 // XeSS on DirectX 11 (game_inputs::Call11), on the game's render thread: the observer copies the call's depth and
 // vectors as this frame's capture, and the bridge's anti-aliasing event (as Unreal's pass has it, alpha.29) composes
