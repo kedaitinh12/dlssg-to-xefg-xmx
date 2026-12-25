@@ -193,6 +193,7 @@ public:
 	// Sixteen pictures from a cut on: decibels of the last eight, a whole round of the offsets, of what came out and of the small picture stretched
 	bool Series(const char* name, int moves, float offsets, float vectors, bool alone)
 	{
+		const ULONGLONG began = GetTickCount64();
 		double off = 0.0, offPlain = 0.0;
 		size_t count = 0u;
 		const int x = last.first;
@@ -242,7 +243,8 @@ public:
 		bridge.vectors = 1.0f;
 		step = kPan;
 		const auto decibels = [&](double wrong) { return 10.0 * std::log10(65025.0 * static_cast<double>(count) / (std::max)(wrong, 1e-3)); };
-		std::printf("SERIES %-40s %.2f dB, stretched %.2f dB\n", name, decibels(off), decibels(offPlain));
+		std::printf("SERIES %-40s %.2f dB, stretched %.2f dB, %.1f s\n", name, decibels(off), decibels(offPlain), (GetTickCount64() - began) / 1000.0);
+		std::fflush(stdout);
 		return true;
 	}
 	// The last picture's
