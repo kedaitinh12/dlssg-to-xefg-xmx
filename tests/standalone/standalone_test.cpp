@@ -1595,10 +1595,15 @@ int main(int argc, char** argv)
 		const double without = period;
 		period = 33.0;
 		before = shownFrames();
+		const double began = Now();
 		bool goesOn = found && play(16, nullptr);
+		const double games = (Now() - began) / 16.0;
 		std::vector<Shown> with = Record(record);
 		with.erase(with.begin(), with.begin() + static_cast<ptrdiff_t>((std::min)(before, with.size())));
-		period = std::clamp(1.35 * HostsTime(with), without, 2000.0);
+		// The host leaves out what the graphics card isn't through with a quarter of a second after the game showed it, and here that can be all of them.
+		// Nothing is measured then, and the time from before super resolution was too short: the game's own time and the host's have to do
+		const bool measured = std::count_if(with.begin(), with.end(), [](const Shown& w) { return w.frame == w.frames; }) >= 8;
+		period = std::clamp(1.35 * (measured ? HostsTime(with) : median + games), without, 2000.0);
 		const bool quick = period * (1.0 + unsteady) < 240.0; // what comes a quarter of a second after the last is a pause, and has no frames before it
 		goesOn &= play(4, nullptr);
 		before = shownFrames();

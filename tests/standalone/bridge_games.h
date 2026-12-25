@@ -218,27 +218,49 @@ public:
 	}
 	void Trace() override
 	{
-		const auto say = [](const char* what, int n) { std::printf("TRACE %llu %s %d\n", GetTickCount64(), what, n), std::fflush(stdout); };
-		for (int round = 0; round < 3; ++round)
-			for (int n = 0; n < 16; ++n)
+		const auto say = [](const char* what, int n, double ms = 0.0) { std::printf("TRACE %llu %s %d %.0f ms\n", GetTickCount64(), what, n, ms), std::fflush(stdout); };
+		// whether the graphics card gets here, without waiting in the driver
+		const auto through = [&](const char* what, int n) {
+			ComPtr<ID3D11Query> q;
+			const D3D11_QUERY_DESC d{ D3D11_QUERY_EVENT, 0 };
+			device->CreateQuery(&d, &q);
+			context->End(q.Get());
+			context->Flush();
+			const double began = Now();
+			BOOL is = FALSE;
+			while (context->GetData(q.Get(), &is, sizeof(is), 0) != S_OK && Now() - began < 8000.0)
+				Sleep(5);
+			say(is ? what : (std::string("STUCK ") + what).c_str(), n, Now() - began);
+			return is != FALSE;
+		};
+		through("before", 0);
+		for (int round = 0; round < 4; ++round)
+			for (int n = 0; n < 6; ++n)
 			{
 				if (round >= 1)
 				{
-					say("draws", n);
 					ID3D11RenderTargetView* targets[2] = { scene.target.Get(), velocity.target.Get() };
 					context->OMSetRenderTargets(2, targets, depth.Get());
 					context->ClearDepthStencilView(depth.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
 					Scene(Draws(before, SceneJitter(n), true, false), rw, rh);
 					context->OMSetRenderTargets(0, nullptr, nullptr);
 				}
-				say("calls", n);
 				const bool ok = bridge.Evaluate(context.Get(), rw, rh, SceneJitter(n), false, true, 0u);
-				say(ok ? "called" : "refused", n);
-				if (round == 2)
+				say(ok ? "called" : "refused", round * 100 + n);
+				if (round != 1 && !through("after the call", round * 100 + n))
+				{
+					Sleep(3000);
+					through("later", round * 100 + n);
+					Sleep(3000);
+					return;
+				}
+				if (round == 3)
 				{
 					context->OMSetRenderTargets(1, wanted.target.GetAddressOf(), nullptr);
 					Scene(Draws(before, {}, false, false), width, height);
 					Keep(before, {});
+					if (!through("after the copies", round * 100 + n))
+						return;
 					std::vector<uint8_t> got;
 					say("reads", n);
 					Pixels(kept.back().output.Get(), got);
@@ -634,38 +656,47 @@ void BridgeChecks(BridgeGame& game, const std::wstring& motion, const Find& find
 		return;
 	int wall = 0, wallRight = 0, under = 0, underRight = 0, flat = 0, flatRight = 0, beside = 0, same = 0, covered = 0, differ = 0;
 	std::string wrong;
-	std::istringstream in(Text(motion));
-	std::string line;
-	while (std::getline(in, line))
-	{
-		float x = 0.0f, y = 0.0f, mx = 0.0f, my = 0.0f, depth = 0.0f;
-		int c[6]{};
-		const int read = sscanf_s(line.c_str(), "%f,%f,%f,%f,%f,%d,%d,%d,%d,%d,%d", &x, &y, &mx, &my, &depth, &c[0], &c[1], &c[2], &c[3], &c[4], &c[5]);
-		if (read < 5)
-			continue;
-		const auto within = [&](float by) { return x > kPanel[0] - by && x < kPanel[2] + by && y > kPanel[1] - by && y < kPanel[3] + by; };
-		const int most = (std::max)({ std::abs(c[0] - c[3]), std::abs(c[1] - c[4]), std::abs(c[2] - c[5]) });
-		const bool isWall = std::fabs(depth - (1.0f - kWallDepth)) < 0.02f, moves = std::fabs(mx + static_cast<float>(kPan)) < 0.3f && std::fabs(my) < 0.3f;
-		const bool panel = within(-8.0f), edge = !panel && within(8.0f);
-		if (read == 11 && panel)
-			++covered, differ += most > 8;
-		else if (read == 11 && !edge)
-			++beside, same += most <= 1;
-		const bool isBar = std::fabs(depth - (1.0f - kBarDepth)) < 0.02f;
-		if (isBar || edge)
-			continue;
-		if (panel) // behind it the scene moves on
-			++under, underRight += isWall && moves;
-		else
+	const auto look = [&] {
+		wall = wallRight = under = underRight = flat = flatRight = beside = same = covered = differ = 0;
+		wrong.clear();
+		std::istringstream in(Text(motion));
+		std::string line;
+		while (std::getline(in, line))
 		{
-			++wall;
-			wallRight += isWall && moves;
-			if (!(isWall && moves) && wrong.size() < 200u)
-				wrong += " " + line;
+			float x = 0.0f, y = 0.0f, mx = 0.0f, my = 0.0f, depth = 0.0f;
+			int c[6]{};
+			const int read = sscanf_s(line.c_str(), "%f,%f,%f,%f,%f,%d,%d,%d,%d,%d,%d", &x, &y, &mx, &my, &depth, &c[0], &c[1], &c[2], &c[3], &c[4], &c[5]);
+			if (read < 5)
+				continue;
+			const auto within = [&](float by) { return x > kPanel[0] - by && x < kPanel[2] + by && y > kPanel[1] - by && y < kPanel[3] + by; };
+			const int most = (std::max)({ std::abs(c[0] - c[3]), std::abs(c[1] - c[4]), std::abs(c[2] - c[5]) });
+			const bool isWall = std::fabs(depth - (1.0f - kWallDepth)) < 0.02f, moves = std::fabs(mx + static_cast<float>(kPan)) < 0.3f && std::fabs(my) < 0.3f;
+			const bool panel = within(-8.0f), edge = !panel && within(8.0f);
+			if (read == 11 && panel)
+				++covered, differ += most > 8;
+			else if (read == 11 && !edge)
+				++beside, same += most <= 1;
+			const bool isBar = std::fabs(depth - (1.0f - kBarDepth)) < 0.02f;
+			if (isBar || edge)
+				continue;
+			if (panel) // behind it the scene moves on
+				++under, underRight += isWall && moves;
+			else
+			{
+				++wall;
+				wallRight += isWall && moves;
+				if (!(isWall && moves) && wrong.size() < 200u)
+					wrong += " " + line;
+			}
+			if (read == 11 && y > static_cast<float>(game.height) * 0.7f + 8.0f)
+				++flat, flatRight += std::abs(c[0] - 16) < 10 && std::abs(c[1] - 32) < 10 && std::abs(c[2] - 64) < 10;
 		}
-		if (read == 11 && y > static_cast<float>(game.height) * 0.7f + 8.0f)
-			++flat, flatRight += std::abs(c[0] - 16) < 10 && std::abs(c[1] - 32) < 10 && std::abs(c[2] - 64) < 10;
-	}
+	};
+	look();
+	// Behind the panel are four places. The scene's color is nearly the panel's at one in nine, by chance, which made this fail with every seventeenth
+	// picture. So where the two differ at some and not at enough, another picture is looked at. With the panel in it they would differ at none
+	for (int again = 0; again < 2 && differ > 0 && differ * 4 < covered * 3 && play(8); ++again)
+		look();
 	const auto share = [](int right, int all) { return std::to_string(right) + " of " + std::to_string(all); };
 	Check("the wall has the motion and the depth of the calls", wall >= 60 && wallRight * 20 >= wall * 19, share(wallRight, wall) + wrong);
 	Check("the generator has the picture without the interface", covered >= 4 && differ * 4 >= covered * 3 && underRight * 4 >= under * 3, share(differ, covered) + " places of the panel, motion " +
