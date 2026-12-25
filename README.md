@@ -234,7 +234,7 @@ It has only been run on Windows' software renderer with stand-ins for AMD's dlls
   [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) and put them beside this mod's dll or beside OptiScaler's. The mod copies
   the second one to `amd_fidelityfx_upscaler_dx12_rr.dll`, as OptiScaler would take the first name for its own.
 - Restart the game, pick **FSR Ray Regeneration** among OptiScaler's upscalers for ray reconstruction, and turn ray reconstruction on in the game.
-- *The denoiser's stability* (`RayReconstructionStability`, 0 to 100, `-1` for AMD's own): lower keeps reflections sharper, higher flickers less.
+- *The denoiser's stability* (`RayReconstructionStability`, 0 to 100, 50 by default, `-1` for AMD's own, which is 100): lower keeps reflections sharper and follows changing light faster, higher flickers less.
   *Detail that isn't denoised* (`RayReconstructionDetail`, 0 to 50) keeps hair, foliage and ripples, and some of the noise. Both count at once.
 - A game that doesn't give its camera, normals or albedos gets an upscaled picture without a denoiser, and the tab says so.
 

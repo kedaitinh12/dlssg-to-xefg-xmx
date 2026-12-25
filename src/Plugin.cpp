@@ -2750,7 +2750,7 @@ namespace
 			Plugin::options.coopMatTune = false;
 			Plugin::options.coopRdna3RegMode.store(0, std::memory_order_relaxed);
 			Plugin::options.debugLines = false;
-			rr::options.stability = -1;
+			rr::options.stability = rr::Options::kStability;
 			rr::options.detail = 0;
 			api->SaveSettings(self);
 			unsavedSettings = false;
@@ -3578,7 +3578,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	// Now, so that it's there when the game asks what there is
 	if (getBoolSetting("RayReconstruction", false))
 	{
-		rr::options.stability = std::clamp(api->GetInt(self, "RayReconstructionStability", -1), -1, 100);
+		rr::options.stability = std::clamp(api->GetInt(self, "RayReconstructionStability", rr::Options::kStability), -1, 100);
 		rr::options.detail = std::clamp(api->GetInt(self, "RayReconstructionDetail", 0), 0, 50);
 		rayReconstructionOffered = OPTI_API_HAS(api, RegisterProvider) && api->RegisterProvider(self, rr::kName, OptiProvider_Dlssd, &rr::GetProc, nullptr);
 		Log::Info("Ray reconstruction: {}", rayReconstructionOffered ? "offered to OptiScaler" : "this OptiScaler doesn't take it from a plugin");

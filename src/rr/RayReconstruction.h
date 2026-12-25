@@ -24,7 +24,8 @@ inline constexpr char kName[] = "FSR Ray Regeneration"; // in OptiScaler's list
 
 struct Options
 {
-	std::atomic<int> stability{ -1 }; // 0 .. 100 %: how much the denoiser holds on to what was there before. Less than 0: AMD's own
+	static constexpr int kStability = 50;     // with AMD's own, which is 100, signs that move and light that changes lag behind
+	std::atomic<int> stability{ kStability }; // 0 .. 100 %: how much the denoiser holds on to what was there before. Less than 0: AMD's own
 	std::atomic<int> detail{ 0 };     // 0 .. 50 %: how much of the light goes round the denoiser
 };
 inline Options options;

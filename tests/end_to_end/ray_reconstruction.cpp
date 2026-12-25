@@ -55,7 +55,7 @@ struct Case
 	bool particles = false, noCamera = false;
 };
 double gDetail = 0.0; // of the light that goes round the denoiser
-float gStability = -1.0f; // that the denoiser is told
+float gStability = 0.5f; // that the denoiser is told
 
 // Any numbers that are the same each time
 struct Dice
