@@ -37,6 +37,7 @@ inline constexpr Pass kPasses[] = {
 	{ 0x84EF14EDu, true, 1u, 0u, -1, 0u, "clip", -1, 1, "Deus Ex: Mankind Divided" },
 	{ 0xF529F5BEu, true, 1u, 1u, -1, 0u, "clip", -1, 1, "Mortal Kombat 11" },
 	{ 0xA5BFCBC9u, true, 1u, 1u, -1, 0u, "clip", -1, 1, "Mortal Kombat 11" },
+	{ 0xE4371F05u, false, 0u, 0u, -1, 0u, "clip", -1, 1, "GreedFall" },
 };
 
 // Slots that the feed looks at (kDumpSlots, kDumpFloats, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT)

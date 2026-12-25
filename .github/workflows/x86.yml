@@ -1,0 +1,17 @@
+name: Trial of the 32-bit scene feed
+on:
+  push:
+    branches: ["trial/x86"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: microsoft/setup-msbuild@v3
+      - shell: pwsh
+        run: |
+          msbuild xemfg-standalone.vcxproj -p:Configuration=Release -p:Platform=Win32 -m -nologo -v:minimal '-clp:NoSummary;ForceNoAlign' 2>&1 | Tee-Object b.txt
+          exit $LASTEXITCODE

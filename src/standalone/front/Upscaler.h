@@ -4,7 +4,8 @@
 // Super resolution for games that have none: what upscales the picture that the scene feed takes out of the game (Scene.cpp), with the depth,
 // the motion vectors and the jitter that go with it. The feed asks an OptiScaler for that, through OptiFgAttach. 64-bit only.
 //
-// DittoSR is in the standalone. XeSS, FSR and DLSS come from their makers' dlls, if they are in the folder XeMFG-SR beside it.
+// DittoSR is in the standalone. XeSS, FSR and DLSS come from their makers' dlls, if they are in the folder XeMFG-SR beside it, and DLSS on Radeon
+// from OpenSR's.
 
 #include "../Dx12.h"
 
@@ -56,6 +57,14 @@ std::unique_ptr<SrBackend> MakeFsr(ID3D12Device* device, const OptiUpscale& firs
 // preset: of the network, as NVIDIA counts them (A is 1). 0: its own choice
 std::unique_ptr<SrBackend> MakeDlss(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, uint32_t preset, std::string& why);
 
+// Behind any of them, for outputs like this one
+class SrSharpener : public SrBackend
+{
+public:
+	virtual void Strength(float share) noexcept = 0; // 0 to 1
+};
+std::unique_ptr<SrSharpener> MakeSharpener(ID3D12Device* device, const OptiUpscale& first, std::string& why);
+
 // The textures of a call in the states that an upscaler wants them in, and back
 class Borrowed
 {
@@ -88,10 +97,11 @@ private:
 class Upscaler
 {
 public:
-	void Open(ID3D12Device* d, std::wstring dlls, Sr wanted, uint32_t dlssPreset = 0u) noexcept;
+	void Open(ID3D12Device* d, std::wstring dlls, Sr wanted, uint32_t dlssPreset = 0u, uint32_t sharpness = 0u) noexcept;
 	void Close() noexcept; // the graphics card is through with it
-	void Select(Sr wanted, uint32_t dlssPreset) noexcept
+	void Select(Sr wanted, uint32_t dlssPreset, uint32_t sharpness) noexcept // 0 to 100
 	{
+		sharp.store(sharpness, std::memory_order_relaxed);
 		preset.store(dlssPreset, std::memory_order_relaxed);
 		asked.store(static_cast<uint32_t>(wanted), std::memory_order_relaxed);
 	}
@@ -103,18 +113,23 @@ public:
 
 private:
 	uint32_t Run(const OptiUpscale& u, std::string& why);
-	void Retire() noexcept;
+	void Retire(std::unique_ptr<SrBackend> old) noexcept;
+	void Sharpen(const OptiUpscale& u);
 
 	static constexpr uint32_t kFramesInFlight = 16u; // calls until the graphics card can't be at something any more
 	ID3D12Device* device = nullptr; // the feed's, which outlives this
 	std::wstring folder;
-	std::atomic<uint32_t> asked{ 0u }, preset{ 0u };
+	static constexpr uint64_t kPauseMs = 500u; // behind that much time without a picture the ones before have nothing to do with it
+	std::atomic<uint32_t> asked{ 0u }, preset{ 0u }, sharp{ 0u };
 	static inline thread_local bool running = false;
 	Sr made = Sr::Off;
 	uint32_t madePreset = 0u;
 	uint32_t before[4]{}; // the sizes of the last call
 	bool sizesChange = false;
 	std::unique_ptr<SrBackend> backend;
+	std::unique_ptr<SrSharpener> sharpener;
+	bool dull = false;    // no sharpener here
+	uint64_t last = 0u;   // GetTickCount64() of the last call
 	std::string instead; // why DittoSR runs although another one was asked for
 	std::vector<std::pair<std::unique_ptr<SrBackend>, uint64_t>> retired;
 	uint64_t calls = 0u;
