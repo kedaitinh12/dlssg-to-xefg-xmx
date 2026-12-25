@@ -170,6 +170,24 @@ struct OutputIntervalStats
 	double stdDevMs = 0.0;
 };
 
+// XeFG makes the frames after a picture only once the last frame before it was shown. Where making the first of them takes longer than one
+// frame's share of the time, an even pace therefore holds the game back: its picture waits for that last frame, comes later, and the pace, which
+// goes by the time between the pictures, gets slower with it, down to that time for every single frame. (On a software renderer 4x went from 290
+// ms a picture to 760.) So the frames follow each other a little quicker as long as the game's next picture is ready before the last of them was
+// shown. That leaves a longer gap before the next picture's first frame, which is there anyway.
+class HoldBack
+{
+public:
+	// The first frame that leads to a picture is shown. held: the picture had been waiting for the last frame before it
+	void Next(bool held) noexcept { share = held ? std::max(share * kQuicker, kLeast) : std::min(share + kSlower, 1.0); }
+	double Share() const noexcept { return share; } // of the even step from one frame to the next
+
+private:
+	static constexpr double kQuicker = 0.97, kSlower = 0.002; // held back now and then, for one picture in fifteen
+	static constexpr double kLeast = 0.5;
+	double share = 1.0;
+};
+
 // Pure, thread-owned scheduler core for HostPresentWait (unit-testable without Win32).
 class HostWaitScheduler
 {
@@ -258,8 +276,11 @@ public:
 		m_lastBurstNs = nowNs;
 
 		if (m_periodNs > 0 && count > 0)
-			m_stepNs = m_periodNs / static_cast<int64_t>(count + 1);
+			m_stepNs = Shared(m_periodNs / static_cast<int64_t>(count + 1));
 	}
+
+	// HoldBack's share of the even step
+	void SetShare(double share) noexcept { m_share = share; }
 
 	// Computes the wait plan for frame `index` (1..count) of a burst with `count` generated frames
 	// (multiplier = count + 1).
@@ -333,7 +354,7 @@ public:
 		if (index == 0u || countPlus1 < 3u || countPlus1 > 6u || index >= countPlus1)
 			return nativeOutNs;
 
-		const int64_t unit = medianNs / static_cast<int64_t>(countPlus1);
+		const int64_t even = medianNs / static_cast<int64_t>(countPlus1), unit = Shared(even);
 		if (unit <= 0)
 			return nativeOutNs;
 
@@ -345,7 +366,7 @@ public:
 
 		if (fresh)
 		{
-			int64_t nativeUnit = unit;
+			int64_t nativeUnit = even;
 			if (ringMeasuredMs > 0.0f)
 			{
 				float clampedMs = ringMeasuredMs;
@@ -374,6 +395,9 @@ public:
 	uint32_t BurstCatchupCount() const noexcept { return m_burstCatchupCount; }
 
 private:
+	int64_t Shared(int64_t step) const noexcept { return m_share >= 1.0 ? step : static_cast<int64_t>(static_cast<double>(step) * m_share); }
+
+	double m_share = 1.0;
 	int64_t m_lastBurstNs = 0;
 	int64_t m_periodNs = 0;
 	int64_t m_stepNs = 0;

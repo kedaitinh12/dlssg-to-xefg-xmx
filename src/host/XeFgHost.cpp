@@ -32,6 +32,7 @@
 #include "../pacing/HostPresentWait.h"
 #include "../QueueHooks.h"
 #include "../Timing/FeatureMeasure.h"
+#include "../warp/HostWarp.h"
 
 #include <Windows.h>
 #include <TlHelp32.h>
@@ -1292,6 +1293,10 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 		return false;
 
 	gHostExecuteCount.fetch_add(1u, std::memory_order_relaxed);
+	if (params->firstFrameIndex == 0u)
+		Pacing::HostPresentWait::OnGamePicture();
+	if (params->firstFrameIndex == 0u && xemfg_warp::host::Take(cmdList, *params))
+		RestoreXeFgDescriptorHeap(cmdList, params->pDescriptorHeap);
 
 	{
 		const uint32_t mTotal = std::max<uint32_t>(1u, params->numInterpolatedFrames);
@@ -2107,6 +2112,7 @@ using DxgiCreateSwapChainFn = HRESULT(STDMETHODCALLTYPE*)(
 struct SwapChainCaptureScopeState
 {
 	Microsoft::WRL::ComPtr<IDXGISwapChain> captured;
+	Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue; // that it was made for: XeFG has one of its own
 	XeFgHost::SwapChainCaptureVia via = XeFgHost::SwapChainCaptureVia::None;
 	uint32_t captureCount = 0u;
 };
@@ -2138,6 +2144,8 @@ HRESULT STDMETHODCALLTYPE Detour_DxgiCreateSwapChainForHwnd(
 		if (!t_scCapture->captured)
 		{
 			t_scCapture->captured = *ppSwapChain;
+			if (pDevice)
+				(void)pDevice->QueryInterface(IID_PPV_ARGS(&t_scCapture->queue));
 			t_scCapture->via = XeFgHost::SwapChainCaptureVia::Hwnd;
 		}
 	}
@@ -2160,6 +2168,8 @@ HRESULT STDMETHODCALLTYPE Detour_DxgiCreateSwapChain(
 		if (!t_scCapture->captured)
 		{
 			t_scCapture->captured = *ppSwapChain;
+			if (pDevice)
+				(void)pDevice->QueryInterface(IID_PPV_ARGS(&t_scCapture->queue));
 			t_scCapture->via = XeFgHost::SwapChainCaptureVia::Legacy;
 		}
 	}
@@ -2448,12 +2458,15 @@ xefg_swapchain_result_t Impl_D3D12InitFromSwapChainDesc(
 	{
 		xefg_cuda::ScopedXeFgInit initScope(hostAttached);
 		const bool probe = ShouldProbeSwapChain(hSwapChain);
-		ScopedSwapChainCapture scCapture(probe);
+		const bool warp = hostAttached && xemfg_warp::host::Wanted();
+		ScopedSwapChainCapture scCapture(probe || warp);
 		res = api.D3D12InitFromSwapChainDesc(
 			hSwapChain, hWnd, pDesc, pFullscreenDesc, pApplicationSwapChainCommandQueue, pDxgiFactory, pInitParams);
 		scCapture.Disarm();
 		if (probe && res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
 			LogRealSwapChainProbe(api, hSwapChain, "desc", scCapture.hookStatus, scCapture.state, SwapChainSnapshot{});
+		if (warp && res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
+			xemfg_warp::host::Attach(hSwapChain, scCapture.state.captured.Get(), scCapture.state.queue.Get());
 	}
 	ClearHostAsyncPipelineBuild(hSwapChain);
 	if (res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
@@ -2492,12 +2505,15 @@ xefg_swapchain_result_t Impl_D3D12InitFromSwapChain(
 		// Read before Init: XeFG may release the application swapchain inside it
 		const SwapChainSnapshot appInput = probe && pInitParams
 			? SnapshotSwapChain(pInitParams->pApplicationSwapChain) : SwapChainSnapshot{};
-		ScopedSwapChainCapture scCapture(probe);
+		const bool warp = hostAttached && xemfg_warp::host::Wanted();
+		ScopedSwapChainCapture scCapture(probe || warp);
 		res = api.D3D12InitFromSwapChain(
 			hSwapChain, pApplicationSwapChainCommandQueue, pInitParams);
 		scCapture.Disarm();
 		if (probe && res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
 			LogRealSwapChainProbe(api, hSwapChain, "swapchain", scCapture.hookStatus, scCapture.state, appInput);
+		if (warp && res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
+			xemfg_warp::host::Attach(hSwapChain, scCapture.state.captured.Get(), scCapture.state.queue.Get());
 	}
 	ClearHostAsyncPipelineBuild(hSwapChain);
 	if (res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
@@ -2715,6 +2731,7 @@ xefg_swapchain_result_t Impl_Destroy(const RealXeFgApi& api, xefg_swapchain_hand
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 
 	const xefg_swapchain_result_t res = api.Destroy(hSwapChain);
+	xemfg_warp::host::Detach(hSwapChain);
 	bool noMoreContexts = false;
 	ID3D12Device* destroyedDevice = nullptr;
 	bool deviceStillInUse = false;
@@ -3935,7 +3952,10 @@ extern "C" void* XeFgHost_PreSetEnabled(
 			it->second.enabled = (enable != 0u);
 	}
 	if (enable == 0u)
+	{
 		gHostShareGeneration.fetch_add(1u, std::memory_order_acq_rel);
+		xemfg_warp::host::Pause();
+	}
 	Pacing::HostPresentWait::SetFgEnabled(enable != 0u);
 	OnHostFgEnabledChanged(enable != 0u);
 	return reinterpret_cast<void*>(api.SetEnabled);

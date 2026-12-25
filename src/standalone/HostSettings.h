@@ -42,6 +42,9 @@ struct HostSettings
 	bool skipRepeats = true;    // a picture that the game shows more than once counts once (RepeatWatch)
 	bool notices = true;        // a line on the screen when the graphics card can't keep up
 	bool limitToDisplay = true; // keep the game slow enough for the display to show every frame
+	uint32_t leastFps = 10u;    // no frames where the game shows fewer pictures a second than this (Crawl). 0: always
+	bool mendEdges = false;     // the frames' edges, from the one picture that has what is there (Edges)
+	bool evenPictures = false;  // a game whose pictures take short and long in turn is held back a little after the short ones (Evener)
 	bool lowLatency = false;    // the game doesn't work ahead of the graphics card by more than a picture
 	bool measure = false;       // a table on the screen (Measure.h)
 	bool measureFile = false;   // and a file. The menu doesn't keep it, or every start would leave one
@@ -66,6 +69,7 @@ inline HostSettings Clamped(HostSettings s) noexcept
 	s.multiplier = (std::min)(s.multiplier, kMaxMultiplier);
 	if (s.targetFps > 1u)
 		s.targetFps = std::clamp(s.targetFps, 5u, 1000u);
+	s.leastFps = (std::min)(s.leastFps, 60u);
 	if (s.scaler != Scaler::Mako)
 		s.scaler = Scaler::Fsr1;
 	s.sharpness = std::clamp(s.sharpness, 0, 100);

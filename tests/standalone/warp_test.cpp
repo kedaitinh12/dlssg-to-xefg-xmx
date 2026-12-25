@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Frame Warp's arithmetic (src/warp/WarpPolicy.h) on made-up players and games: whether it finds out how far the mouse turns the view and how
+// Frame Warp's arithmetic (src/warp/WarpPolicy.h, HostWarpPolicy.h) on made-up players and games: whether it finds out how far the mouse turns the view and how
 // old the mouse in a picture is, how far a frame is still off after it was turned, and that it stays away from what isn't mouse look.
 // Build: g++ -std=c++20 -O2 -I ../../src warp_test.cpp
+#include "warp/HostWarpPolicy.h"
 #include "warp/WarpPolicy.h"
 
 #include <algorithm>
@@ -74,6 +75,8 @@ struct Game
 	int frames = 2;
 	bool driven = true;                           // by the mouse at all
 	double late = 0.0;                            // seconds that some of the pictures come later than their mouse has them, on average. 30 ms at most
+	double stutter = 0.0;                         // the share of the pictures that the game shows 30 to 70 ms late, long after it had their mouse
+	int unread = 0;                               // frames that are shown before the graphics card has the turn of their picture
 	double takenAt = 1e9;                         // seconds after which the view goes its own way, with the hand still on the mouse
 };
 
@@ -129,28 +132,39 @@ Outcome Play(const Game& g, double seconds, uint32_t seed)
 	while (at < seconds)
 	{
 		const double period = 1.0 / g.fps;
+		double stuck = 0.0;
+		if (std::uniform_real_distribution<double> one(0.0, 1.0); g.stutter > 0.0 && one(rng) < g.stutter)
+			stuck = 0.03 + 0.04 * one(rng);
+		at += stuck;
 		const double next = at + period * (1.0 + std::clamp(noise(rng), -2.5, 2.5) * g.jitter);
-		double has = at - g.age - noise(rng) * g.ageJitter; // the moment of the mouse in this picture
+		double has = at - stuck - g.age - noise(rng) * g.ageJitter; // the moment of the mouse in this picture
 		if (g.late > 0.0)
 			has -= (std::min)(-g.late * std::log(1.0 - std::uniform_real_distribution<double>(0.0, 1.0)(rng)), 0.03);
 		handOver(at + 0.004);
 		if (any)
 		{
 			Turn t{ view(yaw, has) - view(yaw, hasBefore) + noise(rng) * g.noise, view(pitch, has) + kicked(at) - view(pitch, hasBefore) - kicked(before) + noise(rng) * g.noise, true };
-			const bool knew = look.Ready();
-			look.Observe(*mouse, Ticks(before), Ticks(at), t);
-			o.lost += knew && !look.Ready();
-			o.known += look.Ready();
-			seenSince += knew || look.Ready() || o.ready;
-			if (at > g.takenAt && look.Ready())
-				o.wrong = at - g.takenAt;
+			const auto observe = [&] {
+				const bool knew = look.Ready();
+				look.Observe(*mouse, Ticks(before), Ticks(at), t);
+				o.lost += knew && !look.Ready();
+				o.known += look.Ready();
+				seenSince += knew || look.Ready() || o.ready;
+				if (at > g.takenAt && look.Ready())
+					o.wrong = at - g.takenAt;
+			};
+			if (g.unread == 0)
+				observe();
 			// The frames of this group, from the picture before to this one, each shown a part of a period later
 			for (int i = 1; i <= g.frames; ++i)
 			{
 				const double share = static_cast<double>(i) / g.frames;
 				const double shown = at + 0.004 + period * (i - 1) / g.frames;
 				handOver(shown);
-				const Turn w = Limited(look.Missing(share, mouse->Now(Ticks(shown))), WarpLimits{});
+				if (g.unread != 0 && i == g.unread + 1)
+					observe();
+				const Counts now = mouse->Now(Ticks(shown));
+				const Turn w = Limited(i <= g.unread ? look.Ahead(*mouse, Ticks(before), Ticks(at), share, now) : look.Missing(share, now), WarpLimits{});
 				if (hand.Still(shown - 0.25, shown))
 					o.still = (std::max)(o.still, std::hypot(w.right, w.down));
 				const double drawn = view(yaw, hasBefore) + (view(yaw, has) - view(yaw, hasBefore)) * share;
@@ -287,6 +301,152 @@ int main(int argc, char**)
 			CHECK(o.still < 0.0005);
 		}
 
+	// Behind OptiScaler's XeFG output the first frames are on their way before the graphics card has the motion between their pictures
+	Game first2x, first4x, firstLate;
+	first2x.unread = 1;
+	first4x = fast;
+	first4x.unread = 1;
+	firstLate.unread = 1;
+	firstLate.ageJitter = 0.004;
+	for (const Case& c : { Case{ "2x, the first frame ahead", first2x }, Case{ "4x at 120 fps, the first ahead", first4x }, Case{ "2x, ahead, unevenly old", firstLate } })
+		for (uint32_t seed = 1u; seed <= 4u; ++seed)
+		{
+			const Outcome o = Play(c.game, 24.0, seed);
+			if (print && seed == 1u)
+				Print(c.name, o);
+			CHECK(o.ready && o.readyAfter < 8.0);
+			CHECK(std::fabs(o.age - c.game.age) < 0.006);
+			CHECK(o.after < o.before * 0.25);
+			CHECK(o.steps < 0.5); // a frame that is ahead lacks what its picture's mouse is off
+			CHECK(o.still < 0.0005);
+		}
+
+	// A game that stutters: a picture that comes late has an older mouse than the others, which says nothing against what is known
+	Game stutters, stuttersSlowly;
+	stutters.stutter = 0.05;
+	stuttersSlowly = slow;
+	stuttersSlowly.stutter = 0.08;
+	{
+		int lost = 0;
+		double known = 0.0;
+		for (const Case& c : { Case{ "60 fps with stutters", stutters }, Case{ "30 fps with stutters", stuttersSlowly } })
+			for (uint32_t seed = 1u; seed <= 8u; ++seed)
+			{
+				const Outcome o = Play(c.game, 40.0, seed);
+				if (print && seed == 1u)
+					Print(c.name, o);
+				CHECK(o.ready && o.after < o.before * 0.35);
+				lost += o.lost;
+				known += o.known / 16.0;
+			}
+		if (print)
+			std::printf("with stutters: lost %d times in 16 games, known in %.1f %% of the pictures\n", lost, known * 100.0);
+		CHECK(lost <= 2 && known > 0.98);
+	}
+
+	// The game's camera, as OptiScaler hands it on: the axes in the columns
+	{
+		const auto camera = [](double yaw, double pitch, float out[16]) { // to the right and up
+			const double c = std::cos(yaw), s = std::sin(yaw), cp = std::cos(pitch), sp = std::sin(pitch);
+			const double right[3] = { c, 0.0, -s }, up[3] = { -s * sp, cp, -c * sp }, ahead[3] = { s * cp, sp, c * cp };
+			for (int i = 0; i < 3; ++i)
+			{
+				out[i * 4] = static_cast<float>(right[i]);
+				out[i * 4 + 1] = static_cast<float>(up[i]);
+				out[i * 4 + 2] = static_cast<float>(ahead[i]);
+				out[i * 4 + 3] = 0.0f;
+			}
+			out[12] = 500.0f;
+			out[13] = out[14] = 7.0f;
+			out[15] = 1.0f;
+		};
+		float a[16], b[16];
+		for (const double yaw : { -2.0, 0.0, 0.7, 3.1 })
+			for (const double by : { 0.0, 0.004, -0.09 })
+			{
+				camera(yaw, 0.1, a);
+				camera(yaw + by, 0.1 - by * 0.5, b);
+				const Turn t = TurnOf(a, b);
+				// Where the camera before saw what the one now has in its middle: that place of its picture is what a frame's middle is taken from
+				const double ahead[3] = { b[2], b[6], b[10] };
+				const auto along = [&](int axis) { return ahead[0] * a[axis] + ahead[1] * a[4 + axis] + ahead[2] * a[8 + axis]; };
+				const Place from = Turned({ 0.0, 0.0 }, t.right, t.down, 900.0);
+				CHECK(t.known && std::fabs(from.x - along(0) / along(2) * 900.0) < 0.01 && std::fabs(from.y + along(1) / along(2) * 900.0) < 0.01);
+				CHECK(std::fabs(t.right - by) < 0.002 && std::fabs(t.down - by * 0.5) < 0.002);
+			}
+		const float nothing[16]{};
+		CHECK(!TurnOf(nothing, b).known && !TurnOf(a, nothing).known);
+		CameraTrust trust;
+		for (int i = 0; i < 7; ++i)
+			trust.Compare({ 0.0201, 0.0, true }, { 0.02, 0.0, true });
+		CHECK(!trust.Trusted());
+		for (int i = 0; i < 50; ++i)
+			trust.Compare({ 0.0, 0.0, true }, { 0.0001, 0.0, true }); // nobody turns: that says nothing
+		CHECK(!trust.Trusted());
+		trust.Compare({ -0.0201, 0.004, true }, { -0.02, 0.0041, true });
+		CHECK(trust.Trusted());
+		trust.Compare({ 0.0, 0.0, true }, { 0.05, 0.0, true }); // a camera that stands while the picture turns
+		trust.Compare({ 0.0, 0.0, true }, { 0.05, 0.0, true });
+		CHECK(!trust.Trusted());
+		for (int i = 0; i < 100; ++i)
+			trust.Compare({ -0.02, 0.0, true }, { 0.02, 0.0, true }); // or that has left and right the other way round
+		CHECK(!trust.Trusted());
+	}
+
+	// Which pictures a frame of XeFG's lies between. The order is the one that was seen from outside, with one made frame and with three
+	{
+		Pairs p;
+		CHECK(!p.Show(From::Opens, 0u, 100).pair); // the first picture has nothing before it
+		Pair* one = p.Begin(200, 1u, false, 0u);
+		CHECK(one && one->before == 100 && one->at == 200 && !p.Readable(0u));
+		Pairs::Frame f = p.Show(From::Opens, 0u, 201);
+		CHECK(f.pair == one && f.share == 0.5);
+		p.Signalled(1u);
+		CHECK(!p.Readable(0u) && p.Readable(1u) == one);
+		Pair* two = p.Begin(300, 1u, false, 0u); // the next Present is on before the picture itself was shown
+		CHECK(two && two != one && two->before == 200);
+		f = p.Show(From::Last, 0u, 301);
+		CHECK(f.pair == one && f.share == 1.0);
+		p.Signalled(2u);
+		CHECK(one->through == 1u && two->through == 0u);
+		one->read = true;
+		CHECK(!p.Readable(2u));
+		f = p.Show(From::Opens, 0u, 302);
+		CHECK(f.pair == two && f.share == 0.5);
+		p.Signalled(3u);
+		CHECK(p.Show(From::Last, 0u, 350).pair == two);
+
+		Pair* three = p.Begin(400, 3u, false, 0u);
+		CHECK(three && p.Show(From::Opens, 0u, 401).share == 0.25);
+		p.Signalled(4u);
+		CHECK(!p.Begin(500, 3u, false, 0u)); // the graphics card isn't even done with the first pair
+		CHECK(p.Show(From::Paced, 1u, 402).share == 0.5 && p.Show(From::Paced, 2u, 403).share == 0.75 && p.Show(From::Last, 0u, 404).share == 1.0);
+		CHECK(!p.Show(From::Paced, 0u, 405).pair && !p.Show(From::Paced, 3u, 405).pair);
+		CHECK(!p.Show(From::Opens, 0u, 501).pair && !p.Show(From::Paced, 1u, 502).pair); // so nothing is known about its frames
+		p.Signalled(5u);
+		Pair* five = p.Begin(600, 1u, false, 5u);
+		CHECK(five && five->before == 500 && !five->read && p.Slot(*five) == p.Slot(*two) && five == two);
+		CHECK(p.Readable(4u) == three);
+
+		// A cut, and a picture without frames
+		CHECK(p.Show(From::Opens, 0u, 601).pair == five);
+		p.Signalled(6u);
+		Pair* cut = p.Begin(700, 1u, true, 6u);
+		CHECK(cut && cut->before == 0 && p.Show(From::Opens, 0u, 701).pair == cut);
+		p.Signalled(7u);
+		CHECK(!p.Show(From::Opens, 0u, 800).pair && !p.Show(From::Last, 0u, 801).pair);
+		Pair* after = p.Begin(900, 1u, false, 7u);
+		CHECK(after && after->before == 800);
+		p.Break();
+		CHECK((after = p.Begin(1000, 1u, false, 7u)) != nullptr && after->before == 0); // made and never shown: the next one that is takes both along
+		CHECK(p.Show(From::Opens, 0u, 1001).pair == after);
+		p.Signalled(8u);
+		CHECK(p.Begin(1100, 1u, false, 8u) && p.Begin(1200, 1u, false, 8u) && p.Begin(1300, 1u, false, 8u) && !p.Begin(1400, 1u, false, 8u));
+		CHECK(!p.Show(From::Opens, 0u, 1401).pair);
+		p.Signalled(9u);
+		CHECK(!p.Begin(1500, 1u, false, 8u) && p.Begin(1600, 1u, false, 9u));
+	}
+
 	// A game that is behind now and then, so that the mouse in its pictures isn't equally old: it knows how the view follows all the same
 	for (const double fps : { 60.0, 40.0, 17.0 })
 	{
@@ -349,8 +509,19 @@ int main(int argc, char**)
 
 	// What is drawn stays within what can be
 	{
+		// As it is up to 0.072, then less and less of it, without a corner anywhere and never as much as 0.12
 		const Turn t = Limited({ 0.3, 0.4, true }, WarpLimits{});
-		CHECK(std::fabs(std::hypot(t.right, t.down) - 0.12) < 1e-9 && std::fabs(t.down / t.right - 4.0 / 3.0) < 1e-9);
+		CHECK(std::hypot(t.right, t.down) < 0.12 && std::hypot(t.right, t.down) > 0.1199 && std::fabs(t.down / t.right - 4.0 / 3.0) < 1e-9);
+		double before = 0.0, slope = 1.0;
+		for (int i = 1; i <= 300; ++i)
+		{
+			const double asked = i * 0.001, is = Limited({ asked, 0.0, true }, WarpLimits{}).right, now = (is - before) / 0.001;
+			CHECK(is <= 0.12 && is >= before && now <= slope + 1e-9 && now > slope - 0.03);
+			CHECK(i > 72 || std::fabs(is - asked) < 1e-12);
+			before = is;
+			slope = now;
+		}
+		CHECK(Limited({ 0.1, 0.0, true }, WarpLimits{ 0.0, 1.0 }).right == 0.0);
 		CHECK(!Limited({ NAN, 0.0, true }, WarpLimits{}).known);
 		Fade f;
 		double share = 0.0;

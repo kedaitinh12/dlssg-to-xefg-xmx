@@ -19,6 +19,7 @@ struct StatusSnapshot
 	PacingMode mode = PacingMode::XefgNative;
 	uint32_t fgFactor = 2u;
 	uint64_t lateFrames = 0u;
+	double stepShare = 1.0; // HoldBack: of the even step
 	double rateMs = 0.0;
 	double p50Ms = 0.0;
 	double p95Ms = 0.0;
@@ -34,6 +35,10 @@ bool Attach(
 	uint32_t vendorId,
 	uint32_t fgFactor,
 	bool vsync) noexcept;
+
+// The game shows a picture, on its own thread and before XeFG makes the frames that lead to it. For HoldBack: tells when the graphics card is
+// through with it.
+void OnGamePicture() noexcept;
 
 // Updates active FG multiplier (numInterpolatedFrames + 1) without resetting cadence history (N2 rule).
 void SetFgFactor(uint32_t fgFactor) noexcept;

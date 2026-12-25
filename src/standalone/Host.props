@@ -27,6 +27,7 @@
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\Motion.hlsl" />
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\SceneMotion.hlsl" />
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\Blend.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\Edge.hlsl" />
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\WarpGrid.hlsl" />
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\WarpHold.hlsl" />
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\WarpPs.hlsl">
@@ -56,9 +57,11 @@
     <None Include="$(MSBuildThisFileDirectory)shaders\Show.hlsl" />
     <None Include="$(MSBuildThisFileDirectory)shaders\Mako.hlsli" />
     <None Include="$(MSBuildThisFileDirectory)shaders\WarpTurn.hlsli" />
+    <None Include="$(MSBuildThisFileDirectory)shaders\WarpPicture.hlsli" />
     <ClCompile Include="$(MSBuildThisFileDirectory)Host.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)HostExport.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)Warp.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)Edges.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)Mouse.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)Measure.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)..\..\third_party\presentmon_provider\PresentMonProvider.cpp" />

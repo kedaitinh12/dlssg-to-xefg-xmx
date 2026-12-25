@@ -6,8 +6,7 @@
 // offset. For a game in this table both are certain, so super resolution can take the pass's place (GameTaa=0 in the ini). A game with another
 // version of the shader isn't recognized, and goes the usual way.
 //
-// The numbers are facts about the games. They can be looked up in the source of Luma Framework (github.com/Filoppi/Luma-Framework), which does the same
-// for these games; none of its code is here. Games are left out where the pass doesn't get the motion vectors that the game draws, but
+// The numbers are facts about the games. Games are left out where the pass doesn't get the motion vectors that the game draws, but
 // encoded ones or none (Kingdom Come, Far Cry 5, Final Fantasy XV, Mafia III), runs from a deferred context (Dishonored 2) or has no camera offset
 // (Monster Hunter World). None of them has been tried in its game with this.
 #include <cstddef>

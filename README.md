@@ -238,6 +238,28 @@ It has only been run on Windows' software renderer with stand-ins for AMD's dlls
   *Detail that isn't denoised* (`RayReconstructionDetail`, 0 to 50) keeps hair, foliage and ripples, and some of the noise. Both count at once.
 - A game that doesn't give its camera, normals or albedos gets an upscaled picture without a denoiser, and the tab says so.
 
+### Frame Warp with XeFG's output
+
+With **FG Output** set to XeFG, **Turn the frames with the mouse (Frame Warp, experimental)** under *Pacing & latency* (`HostFrameWarp=1`)
+turns every frame that XeFG shows, the generated ones and the game's own, to where the mouse points right before it is shown. Looking around
+has next to none of the game's and of frame generation's delay then. It is off until you turn it on.
+
+- It works from the game's next start on, as XeFG's swap chain has to be seen while it is made. After that the box turns it off and on at once.
+- `XeMFG-Host.exe` from the package's `standalone` folder follows the mouse. It has to be beside the dll, in a folder `standalone` beside it, or in
+  up to three folders above it.
+- It needs a few seconds of looking around in the game to find out how the view follows the mouse. The tab says when it knows.
+- The interface stays in place where the game gives XeFG a picture without it, or the interface by itself. Without those, what stands still on
+  the screen while the view turns is taken for it.
+- It pauses while there is a cursor, and does nothing for gamepads. In a quick turn the edges of the picture are stretched, and what is missing of
+  the turn beyond that is made up for less and less instead of stopping at once.
+
+### Even frames that hold the game back
+
+XeFG makes a picture's frames only after the last frame before it was shown. From 3x on the mod shows them in even steps, so a graphics card that
+needs longer for the first frame than one of these steps makes the whole game slower. **Don't hold the game back (3x and more, experimental)**
+under *Pacing & latency* (`HostPacingYields=1`) makes the steps a little shorter while that happens: the game keeps more of its rate, and one gap
+in each group is a little longer than the others. It is off until you turn it on. Compare the game's own frame rate with and without it.
+
 ## Build
 
 Visual Studio 2026 (v145 toolset), open `dlssg-to-xefg.sln` and build Release x64. The output lands in `bin\Release`.

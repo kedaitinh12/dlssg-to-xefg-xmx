@@ -1102,6 +1102,11 @@ void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 				column[i] = columns;
 	int own = 0, generated = 0, bad = 0, timed = 0, displayed = 0;
 	double apart = 0.0, error = 0.0;
+	std::string which; // of the first ones that are wrong
+	const auto wrong = [&](bool is, const char* what, double a, double b) {
+		if (is && bad++ < 4)
+			which += std::string(which.empty() ? ": " : ", ") + what + " " + std::to_string(a) + " and " + std::to_string(b);
+	};
 	struct Line
 	{
 		bool own;
@@ -1117,7 +1122,7 @@ void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 			v.push_back(one);
 		if (v.size() != columns)
 		{
-			bad += !in.eof(); // the last one may be on its way
+			wrong(!in.eof(), "columns", static_cast<double>(v.size()), static_cast<double>(columns)); // the last one may be on its way
 			continue;
 		}
 		const auto value = [&](size_t i) { return v[column[i]] == "NA" ? 0.0 : std::atof(v[column[i]].c_str()); };
@@ -1129,7 +1134,7 @@ void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 		{
 			++timed;
 			times.push_back(value(1));
-			bad += std::fabs(value(1) - value(2) - value(3)) > 0.001 || value(2) < 0.0 || value(3) < 0.0;
+			wrong(std::fabs(value(1) - value(2) - value(3)) > 0.001 || value(2) < 0.0 || value(3) < 0.0, "a picture's parts", value(1), value(2) + value(3));
 		}
 		displayed += v[column[4]] != "NA";
 		error += std::fabs(value(5));
@@ -1168,16 +1173,17 @@ void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 	for (size_t i = 0u; i + 1u < starts.size(); ++i)
 	{
 		const size_t one = is[i], next = is[i + 1u];
-		bad += next <= one;
+		wrong(next <= one, "the order", static_cast<double>(one), static_cast<double>(next));
 		if (starts[i].frame < 0.0)
 		{
 			++without;
 			unexplained += next == one + 1u;
 			continue;
 		}
-		bad += one + 1u >= gPlayed.size() || std::fabs(starts[i].frame - (gPlayed[one + 1u].back - gPlayed[one].back)) > 2.0 * furthest + 0.01;
+		const double took = one + 1u < gPlayed.size() ? gPlayed[one + 1u].back - gPlayed[one].back : -1.0;
+		wrong(took < 0.0 || std::fabs(starts[i].frame - took) > 2.0 * furthest + 0.01, next == one + 1u ? "a picture's time" : "the time of a picture before one that isn't shown", starts[i].frame, took);
 		if (next == one + 1u)
-			bad += std::fabs(starts[i].start + starts[i].frame - starts[i + 1u].start) > 0.001;
+			wrong(std::fabs(starts[i].start + starts[i].frame - starts[i + 1u].start) > 0.001, "the next start", starts[i].start + starts[i].frame, starts[i + 1u].start);
 		else // is[] counts by the call before, so the picture that is missing is one further
 			unexplained += one + 2u >= gPlayed.size() || gPlayed[one + 2u].x != gPlayed[one + 1u].x;
 	}
@@ -1190,7 +1196,7 @@ void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 		if (i != 0u)
 			shown += all[i].shown - all[i - 1u].shown;
 		const bool picture = all[i].frame == all[i].frames;
-		bad += picture != file[i].own;
+		wrong(picture != file[i].own, "the kind of frame", static_cast<double>(i), picture ? 1.0 : 0.0);
 		if (!picture || file[i].start < 0.0)
 			continue;
 		last[0] = file[i].start;
@@ -1200,9 +1206,9 @@ void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 		any = true;
 	}
 	const double inFile = last[0] - first[0], inRecord = last[1] - first[1];
-	char detail[500];
-	std::snprintf(detail, sizeof(detail), "%d of the game's and %d generated, %d wrong. The game's take %.2f ms, %.3f ms from its own clock, %.3f at most. %d aren't known, %d lack without a reason. "
-		"All of them %.0f ms by the file and %.0f by the record, all frames %.0f and %.0f ms", own, generated, bad, usual, off, furthest, without, unexplained, inFile, inRecord, apart, shown);
+	char detail[1000];
+	std::snprintf(detail, sizeof(detail), "%d of the game's and %d generated, %d wrong%s. The game's take %.2f ms, %.3f ms from its own clock, %.3f at most. %d aren't known, %d lack without a reason. "
+		"All of them %.0f ms by the file and %.0f by the record, all frames %.0f and %.0f ms", own, generated, bad, which.c_str(), usual, off, furthest, without, unexplained, inFile, inRecord, apart, shown);
 	Check("the file with the measurements agrees with the record", columns == 24u && own > 20 && generated > 20 && bad == 0 && timed > 10 && unexplained == 0 && off < 1.0 &&
 		std::fabs(inFile - inRecord) < 2.0 * usual + 0.01 * inRecord && std::fabs(apart - shown) < 0.02 * shown, detail);
 	if (displayed == 0)
@@ -1251,6 +1257,7 @@ int Another(const wchar_t* api, double seconds)
 
 #ifdef _M_X64
 #include "upscale_checks.h"
+#include "edge_checks.h"
 #endif
 
 int main(int argc, char** argv)
@@ -1259,7 +1266,7 @@ int main(int argc, char** argv)
 	const std::string api = argc > 1 ? argv[1] : "d3d11";
 	const double seconds = argc > 2 ? std::atof(argv[2]) : 6.0;
 	if (api == "d3d11" && sizeof(void*) == 8u)
-		gFailed += Another(L"d3d11twice", seconds) + Another(L"d3d11steady", seconds) + Another(L"outside", seconds);
+		gFailed += Another(L"d3d11twice", seconds) + Another(L"d3d11steady", seconds) + Another(L"d3d11slow", seconds) + Another(L"outside", seconds);
 	if (api == "d3d11scene" && sizeof(void*) == 8u)
 		gFailed += Another(L"d3d11taa", seconds);
 	if (api == "d3d12" && sizeof(void*) == 8u)
@@ -1281,7 +1288,7 @@ int main(int argc, char** argv)
 			Sleep(100);
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", L"1");
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", record.c_str());
-	const bool taa = api == "d3d11taa", scene = api == "d3d11scene" || api == "d3d12scene", looking = api == "d3d11look", twice = api == "d3d11twice", steady = api == "d3d11steady",
+	const bool taa = api == "d3d11taa", scene = api == "d3d11scene" || api == "d3d12scene", looking = api == "d3d11look", twice = api == "d3d11twice", steady = api == "d3d11steady", slowly = api == "d3d11slow",
 		waits = api == "d3d12ahead";
 	// The scene feed only believes motion vectors after comparing 2000 places of a picture, one in 8 x 8 pixels
 	const UINT startWidth = scene ? 800u : taa ? 576u : 320u, startHeight = scene ? 450u : taa ? 324u : 200u;
@@ -1290,6 +1297,8 @@ int main(int argc, char** argv)
 	set(L"SceneData", scene || taa ? L"1" : L"0");
 	set(L"FrameWarp", looking ? L"1" : L"0");
 	set(L"TargetFps", std::to_wstring(steady ? kSteadyFps : 0));
+	// This game is slow itself on a software renderer, under ten pictures a second, and has its frames all the same but where that is what is tested
+	set(L"LeastFps", slowly ? L"60" : L"0");
 	set(L"SuperResolution", taa ? L"1" : L"0");
 	setFeed(L"GameTaa", taa ? L"0" : L"1");
 	setFeed(L"DlssMode", taa ? L"dlaa" : L"quality");
@@ -1334,7 +1343,10 @@ int main(int argc, char** argv)
 		return gFailed;
 	}
 	if (api == "d3d12")
+	{
 		upscale_checks::Run(); // before the standalone's hooks are there
+		edge_checks::Run();
+	}
 #endif
 
 	if (!outside)
@@ -1373,7 +1385,7 @@ int main(int argc, char** argv)
 		twelve = g.get();
 		game = std::move(g);
 	}
-	else if (api == "d3d11" || twice || steady || outside)
+	else if (api == "d3d11" || twice || steady || slowly || outside)
 		game = std::make_unique<Game11>();
 	else if (api == "d3d11scene")
 		game = std::make_unique<SceneGame11>();
@@ -1542,9 +1554,25 @@ int main(int argc, char** argv)
 		setFeed(L"DlssMode", L"dlaa");
 		set(L"SuperResolution", L"1");
 		const bool found = until(120000.0, [&] { return Count(Text(log), "super resolution: DittoSR, 720x405 to 720x405") == 1u; });
+		// A picture takes longer with it, on the same processor. So that is measured again, with one always waiting, and the game gives it that
+		// time: one that comes too early is left out
+		const double without = period;
+		period = 33.0;
 		before = shownFrames();
-		const bool goesOn = found && play(12, nullptr) && shownFrames() > before + 12u;
-		Check("super resolution gets the game's picture, depth and motion", goesOn, std::to_string(shownFrames() - before) + " frames");
+		bool goesOn = found && play(16, nullptr);
+		std::vector<Shown> with = Record(record);
+		with.erase(with.begin(), with.begin() + static_cast<ptrdiff_t>((std::min)(before, with.size())));
+		period = std::clamp(1.35 * HostsTime(with), without, 2000.0);
+		const bool quick = period * (1.0 + unsteady) < 240.0; // what comes a quarter of a second after the last is a pause, and has no frames before it
+		goesOn &= play(4, nullptr);
+		before = shownFrames();
+		goesOn = goesOn && play(12, nullptr);
+		const size_t shown = shownFrames() - before;
+		char detail[160];
+		std::snprintf(detail, sizeof(detail), "%zu frames for 12 pictures, one every %.0f ms, before it %.0f ms", shown, period, without);
+		Check("super resolution gets the game's picture, depth and motion", goesOn && shown >= (quick ? 18u : 10u), detail);
+		if (!quick)
+			NotRun("with frames between them", "a picture takes the host too long here");
 		set(L"SuperResolution", L"0");
 		return finish();
 	}
@@ -1663,7 +1691,13 @@ int main(int argc, char** argv)
 	}
 	else if (steady)
 		SteadyChecks(all);
-	if (twice || steady)
+	if (slowly)
+	{
+		const auto between = std::count_if(all.begin(), all.end(), [](const Shown& s) { return s.frame < s.frames; });
+		Check("a slow game is shown without frames between its pictures", between == 0 && static_cast<int>(all.size()) * 10 > pictures * 8, std::to_string(between) + " frames, " +
+			std::to_string(all.size()) + " of " + std::to_string(pictures) + " pictures");
+	}
+	if (twice || steady || slowly)
 		return finish();
 	const auto generated = static_cast<int>(std::count_if(all.begin(), all.end(), [](const Shown& s) { return s.frame < s.frames; }));
 	Check("nearly every picture has a generated frame before it", generated * 5 > pictures * 4, std::to_string(generated) + " of " + std::to_string(all.size()) + " frames, " +

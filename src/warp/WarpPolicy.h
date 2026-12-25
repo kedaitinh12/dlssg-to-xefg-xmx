@@ -112,7 +112,7 @@ struct Turn
 };
 
 // Where the place p of a picture, from its middle, is for a view that is turned by t. focal: the distance of the picture's plane, in the
-// same unit. This is what a frame is turned with as well (WarpPs in shaders/Warp.hlsl)
+// same unit. This is what a frame is turned with as well (src/standalone/shaders/WarpTurn.hlsli)
 struct Place
 {
 	double x, y;
@@ -249,9 +249,21 @@ public:
 			FitAge(mouse);
 		Follow(static_cast<double>(at - before) / second, turn);
 
-		// Turns against counts, over spans that are long against the steps that the counts come in
+		// Turns against counts, over spans that are long against the steps that the counts come in. A picture that the game was late with has an
+		// older mouse than the others, by as much as nobody can tell: no span begins or ends there
+		const bool wasLate = late;
+		late = Late(at - before);
+		if (late)
+		{
+			spanFrom = 0;
+			return;
+		}
 		if (spanFrom == 0)
-			BeginSpan(before);
+		{
+			BeginSpan(wasLate ? at : before);
+			if (wasLate)
+				return;
+		}
 		spanRight += turn.right;
 		spanDown += turn.down;
 		++spanPictures;
@@ -282,6 +294,7 @@ public:
 	{
 		count = 0u;
 		spanFrom = 0;
+		late = false;
 	}
 
 	double AgeSeconds() const noexcept { return ageKnown ? age : 0.0; }
@@ -299,6 +312,18 @@ public:
 		return { moved.x * right.WeightedScale() - off.x, moved.y * down.WeightedScale() - off.y, true };
 	}
 
+	// The same for the pictures after those, which the game showed at `before` and `at`. The graphics card is still at the motion between them, so
+	// how far the view did turn isn't known yet, and it is taken to have followed the mouse. before = 0: the newer one doesn't follow from the other
+	Turn Ahead(const MouseTrack& mouse, int64_t before, int64_t at, double share, Counts now) const noexcept
+	{
+		if (!ageKnown)
+			return {};
+		const Counts has = mouse.At(at - Ticks(age)), had = before != 0 ? mouse.At(before - Ticks(age)) : has;
+		const Counts moved = now - (had + (has - had) * share);
+		const Counts off = before != 0 ? offNow * (1.0 - share * (1.0 - kOffKept)) : Counts{};
+		return { moved.x * right.WeightedScale() - off.x, moved.y * down.WeightedScale() - off.y, true };
+	}
+
 private:
 	static constexpr size_t kSeen = 48u;
 	static constexpr double kCut = 0.6;         // radians in one picture: a cut, a map
@@ -309,6 +334,8 @@ private:
 	static constexpr double kAgeStep = 0.002, kAgeMost = 0.16;
 	static constexpr double kExplained = 0.8;   // of what the view turned, by the mouse
 	static constexpr double kUneven = 0.006;    // seconds that the mouse in a picture may be older or younger than usual
+	static constexpr double kOffKept = 0.8;     // of what a picture was off, in the next one
+	static constexpr double kLate = 3.0, kLateLeast = 0.08; // times how far the last pictures are from the middle one, and of what that one took
 	static constexpr double kUnevenMost = 0.015; // and that it's taken to be, by how well one age fits all pictures
 
 	struct Seen
@@ -318,6 +345,25 @@ private:
 	};
 
 	int64_t Ticks(double seconds) const noexcept { return static_cast<int64_t>(seconds * second); }
+
+	// Against the last pictures, this one among them: far over the middle one by how far they are from it otherwise
+	bool Late(int64_t took) const noexcept
+	{
+		std::array<int64_t, 9> last{};
+		if (count < last.size())
+			return false;
+		for (size_t i = 0u; i < last.size(); ++i)
+		{
+			const Seen& s = seen[(count - 1u - i) % kSeen];
+			last[i] = s.at - s.before;
+		}
+		std::sort(last.begin(), last.end());
+		const int64_t usual = last[4];
+		for (int64_t& t : last)
+			t = t > usual ? t - usual : usual - t;
+		std::sort(last.begin(), last.end());
+		return static_cast<double>(took - usual) > (std::max)(static_cast<double>(last[4]) * kLate, static_cast<double>(usual) * kLateLeast);
+	}
 
 	void BeginSpan(int64_t from) noexcept
 	{
@@ -333,7 +379,7 @@ private:
 		const Counts moved = hadNow - hadBefore;
 		const auto one = [&](double off, double turned, double counts, const warp_probe::AxisCalibrator& axis) {
 			const double told = counts * axis.PerUnit(), most = std::fabs(told) / seconds * kUneven;
-			return axis.IsTrusted() ? std::clamp(off * 0.8 + turned - told, -most, most) : 0.0;
+			return axis.IsTrusted() ? std::clamp(off * kOffKept + turned - told, -most, most) : 0.0;
 		};
 		offNow = { one(offBefore.x, turn.right, moved.x, right), one(offBefore.y, turn.down, moved.y, down) };
 	}
@@ -412,6 +458,7 @@ private:
 	int64_t spanFrom = 0;
 	double spanRight = 0.0, spanDown = 0.0;
 	int spanPictures = 0;
+	bool late = false; // the last picture was
 	Counts hadBefore, hadNow; // the mouse in the last two pictures
 	Counts offBefore, offNow; // and how far the views were off that, in radians
 	warp_probe::AxisCalibrator right, down;
@@ -431,11 +478,14 @@ inline Turn Limited(Turn t, const WarpLimits& limits) noexcept
 		return {};
 	t.right *= limits.strength;
 	t.down *= limits.strength;
-	const double all = std::hypot(t.right, t.down);
-	if (all > limits.most)
+	// Gently: past six tenths of the most it follows less and less, and never gets there. Stopping at once is seen, as a view that sticks and
+	// then jumps on
+	const double all = std::hypot(t.right, t.down), gentle = limits.most * 0.6;
+	if (all > gentle)
 	{
-		t.right *= limits.most / all;
-		t.down *= limits.most / all;
+		const double by = gentle > 0.0 ? (gentle + (limits.most - gentle) * std::tanh((all - gentle) / (limits.most - gentle))) / all : 0.0;
+		t.right *= by;
+		t.down *= by;
 	}
 	return t;
 }

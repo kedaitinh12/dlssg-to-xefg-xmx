@@ -6,8 +6,7 @@
 // A game's pictures come unevenly, and the frames made between two of them are ready some time after the second. Shown as they come, they
 // would stutter. So the pacer keeps two slow numbers: the beat of the game (its period and phase, followed by a filter that lets little of
 // the jitter through) and the lead, how long after the beat the first frame of a group is ready at worst lately. A group starts at beat +
-// lead and its frames are a period / frames apart. FSR 3's frame pacing works from a moving average and a safety margin as well, and
-// Delta-FG and MFG-Unlocker follow the game's beat; this is written from the idea.
+// lead and its frames are a period / frames apart.
 //
 // The gains were searched for on made-up games: jitter around a steady beat, frame times that vary on their own (the beat then wanders), long
 // and short frames in turn, hitches, and frame rates that drift or change at once. A picture close to the beat hardly moves it, one that is
@@ -218,7 +217,7 @@ private:
 };
 
 // Frames at a rate of their own instead of a number for each picture: one every `step`, whatever the game manages, each made for the moment
-// that it is shown at. Lossless Scaling's adaptive mode is known for that; this is written from the idea.
+// that it is shown at.
 //
 // A picture is due a period after the one before it, so every moment between the two has a frame. That costs up to a step more latency than a
 // fixed number of frames, where the first one is never needed at once. While the game's rate goes into the wanted one a whole number of times,
@@ -366,6 +365,36 @@ private:
 	static constexpr uint32_t kMostInARow = 2u;
 	double usual = 0.0;
 	uint32_t inARow = 0u;
+};
+
+// Under so many pictures a second, ten if nothing else is asked for, nothing is made between them. What moved is somewhere else entirely by then, and a frame would show it for longer
+// than the eye needs to see that it's wrong. A single long picture is no slow game: the next ones have their frames again at once
+class Crawl
+{
+public:
+	// True: nothing between this picture and the one before it. least: pictures a second, 0 for never
+	bool Is(double intervalMs, uint32_t least = 10u) noexcept
+	{
+		if (!(intervalMs > 0.0) || least == 0u)
+			return false;
+		const double most = 1000.0 / least;
+		if (intervalMs > most)
+		{
+			slow += slow < kSlowInARow ? 1u : 0u;
+			quick = 0u;
+			return true;
+		}
+		quick = intervalMs < 0.9 * most ? quick + 1u : 0u; // about as many as that isn't to and fro
+		if (slow >= kSlowInARow && quick < kQuickInARow)
+			return true;
+		slow = 0u;
+		return false;
+	}
+	void Reset() noexcept { *this = {}; }
+
+private:
+	static constexpr uint32_t kSlowInARow = 2u, kQuickInARow = 4u;
+	uint32_t slow = 0u, quick = 0u;
 };
 
 // The multiplier by itself: as many frames as the display can show of what the game manages, fewer when the graphics card can't make them
@@ -584,6 +613,52 @@ public:
 
 private:
 	int64_t due = 0;
+};
+
+// The game's side as well: a game whose pictures take short and long in turn, as with a shadow map in every second one, is shown evenly but moves
+// unevenly, as far in the short time as in the long one. Its short pictures are held back a little then: by a part of what they are short of, so
+// that it costs two in a hundred pictures at most. Other games aren't touched. As the source pacing for Vulkan (src/vulkan/VulkanPolicy.h)
+class Evener
+{
+public:
+	explicit Evener(int64_t ticksPerSecond) noexcept : second(static_cast<double>(ticksPerSecond > 0 ? ticksPerSecond : 1)) {}
+
+	// The game shows a picture and could go on at `now`. When it may
+	int64_t Next(int64_t now) noexcept
+	{
+		const double took = static_cast<double>(now - last);
+		const bool pause = last == 0 || took <= 0.0 || took > second * kPause;
+		if (pause || (usual > 0.0 && took > usual * kHitch))
+		{
+			usual = pause ? 0.0 : usual * (1.0 + kGain * kHitch); // or the game is that slow from now on
+			turns = 0u;
+			side = 0;
+			last = now;
+			return now;
+		}
+		if (usual == 0.0)
+			usual = took;
+		const int here = took < usual * (1.0 - kSwing) ? -1 : took > usual * (1.0 + kSwing) ? 1 : 0;
+		turns = here != 0 && here == -side ? turns + 1u : 0u;
+		side = here;
+		double hold = 0.0;
+		if (turns >= kTurns && here < 0)
+			hold = (std::min)({ usual - took, usual * kMost, second * kMostSeconds });
+		last = now + static_cast<int64_t>(hold);
+		usual += (took + hold - usual) * kGain;
+		return last;
+	}
+
+private:
+	static constexpr double kPause = 0.25, kHitch = 2.0;
+	static constexpr double kSwing = 0.075;         // of the usual time: short or long
+	static constexpr double kMost = 0.04, kMostSeconds = 0.0025;
+	static constexpr double kGain = 0.06;
+	static constexpr uint32_t kTurns = 4u;
+	double second, usual = 0.0;
+	int64_t last = 0;
+	int side = 0;
+	uint32_t turns = 0u;
 };
 
 // The same from outside the game, which can't be held back there. When its pictures come much sooner than `minimum` apart, only every second,
