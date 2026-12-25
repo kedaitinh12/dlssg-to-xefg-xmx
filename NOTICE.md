@@ -220,6 +220,13 @@ Fork arithmetic modifications in W1c (only two locations):
 - `src/XmxUploads.{h,cpp}` (the XMX networks' constants read from the upload buffer), `src/VtableHooks.h` and the Intel side of
   `src/RealVendor.cpp` are ported from **dlssg-to-xefg** by **FakeMichau** (commit `ba2f839`, GPL-3.0).
 
+### The U-Net in one chain on tensor cores (upstream dlssg-to-xefg after build 25)
+- `src/MfgPort/Cuda/xefg_cuda_chain.cu` (the kernels, how weights and tensors lie in memory), `xefg_cuda_chain_variants.inc` and
+  `xefg_cuda_chain_picks.inc` (which kernel at which resolution on which cards) are ported from `src/shaders/PortCuda.cu`,
+  `PortCudaLayout.h`, `PortCudaVariants.inc` and `PortCudaTuning.inc` of **dlssg-to-xefg** by **FakeMichau** (commit `ba2f839`,
+  GPL-3.0), whose kernels run model 18. Its compiled kernels aren't used: the build compiles these.
+- `src/MfgPort/Cuda/xefg_cuda_device.h` and `xefg_cuda_flow.h` are parts of MFG-Unlocker's `xefg_cuda_layers.cu` (MIT, above).
+
 ## Ray reconstruction for Radeon
 - `src/rr`: how the inputs of DLSS Ray Reconstruction become those of AMD's denoiser, and what it is asked, is after **d4r** (`tools/windows/fsr_rr_backend.cpp`,
   `rr_ngx_snapshot.h`, `fsr_rr_prepare.hlsl`, `fsr_rr_compose.hlsl`, Copyright 2026 countervolts and the d4r contributors, GPL-3.0-only). The split of the

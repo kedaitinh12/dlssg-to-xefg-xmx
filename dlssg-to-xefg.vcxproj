@@ -258,6 +258,8 @@
     <ClInclude Include="src\MfgPort\Sha256.h" />
     <ClInclude Include="src\MfgPort\ShaderPort.h" />
     <ClInclude Include="src\MfgPort\Cuda\AdapterDiscovery.h" />
+    <ClInclude Include="src\MfgPort\Cuda\CudaChain.h" />
+    <ClInclude Include="src\MfgPort\Cuda\CudaChainPlan.h" />
     <ClInclude Include="src\MfgPort\Cuda\cuda_layers.h" />
     <ClInclude Include="src\MfgPort\Cuda\cuda_route.h" />
     <ClInclude Include="src\MfgPort\Cuda\pipeline_blob_cache.h" />
@@ -303,6 +305,11 @@
     <FxCompile Include="src\warp\shaders\HostWarpDraw.hlsl" />
   </ItemGroup>
   <ItemGroup>
+    <None Include="src\MfgPort\Cuda\xefg_cuda_chain.cu" />
+    <None Include="src\MfgPort\Cuda\xefg_cuda_chain_picks.inc" />
+    <None Include="src\MfgPort\Cuda\xefg_cuda_chain_variants.inc" />
+    <None Include="src\MfgPort\Cuda\xefg_cuda_device.h" />
+    <None Include="src\MfgPort\Cuda\xefg_cuda_flow.h" />
     <None Include="src\MfgPort\Cuda\xefg_cuda_layers.cu" />
     <None Include="src\MfgPort\Wmma\xefg_wmma_layers.hlsl" />
     <None Include="src\MfgPort\XeFGFlowUp.hlsl" />

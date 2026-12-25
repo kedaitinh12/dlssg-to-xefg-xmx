@@ -158,7 +158,7 @@ inline void RunBefore(CallContext& ctx, xefgd_handle_t context, ID3D12GraphicsCo
 	if (ctx.adoptCuda)
 	{
 		xefg_cuda::Adopt(cmdList);
-		xefg_cuda::BeginEval(cmdList, ctx.padSplat);
+		xefg_cuda::BeginEval(cmdList, ctx.padSplat, context);
 		if (ctx.opticalD3d12)
 			xefg_wmma::BeginOverCuda(context, cmdList, ctx.frameIndex, ctx.frameCount, ctx.realPair, ctx.pairReset, ctx.runCleanerUi, ctx.runCleanerUiProbe, ctx.cleanerUiLayer);
 	}

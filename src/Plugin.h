@@ -70,6 +70,7 @@ namespace Plugin
 		std::atomic_bool columnSplatD3d12 = false;
 		std::atomic_bool composeWave32 = false; // DX-W, RDNA 2
 		std::atomic_bool fastNetworksD3d12 = false; // Delta-FG's faster kernels for DP4A Performance, RDNA 2
+		std::atomic_bool cudaChain = false; // the U-Net of model 16 as one chain of tensor-core kernels (MfgPort/Cuda/CudaChain.h), DX12, RTX. Off until a card has compared it
 		std::atomic_bool sharpMotion = false;
 		std::atomic_bool fineFlow = false; // FineFlow.h (FineFlow, env XEFG_FINE_FLOW)
 		// W3: Skip unneeded barriers inside xvk CommandList (Vulkan native). Off by default.

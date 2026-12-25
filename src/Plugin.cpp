@@ -1499,6 +1499,30 @@ namespace
 					: "Same image. Only for Sharper motion and Tier 4. Faster on Vulkan in Delta-FG's tests, not measured on DX12. Applies after game restart.");
 			}
 
+			// 3f. The U-Net of model 16 as one chain on tensor cores (DX12, RTX)
+			if (isD3D12 && Plugin::cudaSupport.load(std::memory_order_relaxed) == Plugin::CudaSupport::Supported)
+			{
+				int envChain = 0;
+				const bool envLocked = readEnvOverride(L"XEFG_CUDA_CHAIN", envChain);
+				bool chainOn = envLocked ? envChain != 0 : Plugin::options.cudaChain.load(std::memory_order_relaxed);
+				{
+					ScopedDisable dis(envLocked);
+					if (api->Checkbox("Network in one chain (DX12, RTX, Experimental)", &chainOn))
+					{
+						Plugin::options.cudaChain.store(chainOn, std::memory_order_relaxed);
+						api->SetBool(self, "CudaChain", chainOn);
+						NotifySettingChanged(NoticeKind::LiveSaved, "Network in one chain (DX12)");
+					}
+				}
+				api->SameLine();
+				api->Text(xefg_cuda::ChainStatus().c_str());
+				HelpMarker(envLocked
+					? "Overridden by XEFG_CUDA_CHAIN environment variable."
+					: "For the CUDA path. The largest part of the network goes from layer to layer in memory of its own instead of XeFG's\n"
+					  "textures. Same image: your card's result is compared first, and if one pixel differs it stays off. Needs more\n"
+					  "memory: 42 MB at 1080p, 71 at 1440p, 158 at 4K. Not measured on any card yet: compare FPS with it on and off. Applies at once.");
+			}
+
 			// 3e. Faster networks (DX12, RDNA 2)
 			if (isD3D12 && xefg_wmma::IsRdna2())
 			{
@@ -2641,7 +2665,8 @@ namespace
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostFrameWarp", "HostPacingYields", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "SkipWaits", "FastNetworks", "ColumnSplat",
 				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail",
-				"NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset"
+				"NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
+				"CudaChain"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -2687,6 +2712,7 @@ namespace
 			Plugin::options.composeWave32 = false;
 			Plugin::options.fastNetworksD3d12 = false;
 			xefg_dp4a_port::ConfigureFastNetworks(false, {});
+			Plugin::options.cudaChain = false;
 			Plugin::options.sharpMotion = false;
 			Plugin::options.fineFlow = false;
 			Plugin::options.skipWaits = false;
@@ -3428,6 +3454,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.columnSplatD3d12 = getBoolSetting("ColumnSplatD3D12", Plugin::options.columnSplatD3d12);
 	Plugin::options.composeWave32 = getBoolSetting("ComposeWave32", Plugin::options.composeWave32);
 	Plugin::options.fastNetworksD3d12 = getBoolSetting("FastNetworksD3D12", Plugin::options.fastNetworksD3d12);
+	Plugin::options.cudaChain = getBoolSetting("CudaChain", Plugin::options.cudaChain);
 	Plugin::options.sharpMotion = getBoolSetting("SharpMotion", Plugin::options.sharpMotion);
 	Plugin::options.fineFlow = getBoolSetting("FineFlow", Plugin::options.fineFlow);
 	if (wchar_t flowEnv[8]{}; GetEnvironmentVariableW(L"XEFG_FINE_FLOW", flowEnv, 8) == 1 && (flowEnv[0] == L'0' || flowEnv[0] == L'1'))
