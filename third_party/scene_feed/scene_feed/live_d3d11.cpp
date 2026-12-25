@@ -204,6 +204,7 @@ constexpr uint32_t kEffectLoggedLeft = 1u << 0, kEffectLoggedRefused = 1u << 1, 
     kEffectLoggedKept = 1u << 3, kEffectLoggedNoPlace = 1u << 4;
 std::atomic<uint32_t> gEffects{0};
 std::atomic<bool> gOutputBound{false};
+std::atomic<bool> gSeekApart{false};   // SeekApart
 // SetTaaHandler, SetTaaEvent (alpha.29): where Unreal's anti-aliasing pass goes for DLSS to take its place.
 std::atomic<TaaHandler> gTaaHandler{nullptr};
 std::atomic<bool> gTaaEvent{false};
@@ -1740,7 +1741,7 @@ bool State::BeforeUiFits(const D3D11_TEXTURE2D_DESC& desc) noexcept
 void State::ApartBind(ID3D11RenderTargetView* only) noexcept
 {
     boundApart_ = nullptr;
-    if (only && !boundOutput_ && gEffects.load(std::memory_order_relaxed)) {
+    if (only && !boundOutput_ && gSeekApart.load(std::memory_order_relaxed) && gEffects.load(std::memory_order_relaxed)) {
         ComPtr<ID3D11Resource> resource;
         only->GetResource(&resource);
         boundApart_ = aparts_.Find(reinterpret_cast<uintptr_t>(resource.Get()),frame_);
@@ -1750,7 +1751,7 @@ void State::ApartBind(ID3D11RenderTargetView* only) noexcept
 
 void State::ApartCleared(ID3D11RenderTargetView* view, ID3D11Resource* resource, const FLOAT* colour) noexcept
 {
-    if (!displayed_[0] || !outputWidth_ || !colour || replaying_ || KnownOutput(resource)) return;
+    if (!gSeekApart.load(std::memory_order_relaxed) || !displayed_[0] || !outputWidth_ || !colour || replaying_ || KnownOutput(resource)) return;
     ComPtr<ID3D11Texture2D> texture;
     if (!resource || FAILED(resource->QueryInterface(IID_PPV_ARGS(&texture)))) return;
     D3D11_TEXTURE2D_DESC desc{};
@@ -1887,7 +1888,7 @@ void State::OutputDraw(uint32_t count, uint32_t instances, DrawAgain draw, void*
     const layers::Step step = overlay_.Observe(boundOutput_,kind,count,instances);
     if (step == layers::Step::Cancel) {
         splitWhy_ = overlay_.scene ? "no_interface_drawn" : "other_draws";
-        if (!overlay_.scene || !draw) return;
+        if (!overlay_.scene || !draw || !gSeekApart.load(std::memory_order_relaxed)) return;
         if (const auto texture = OutputTexture()) overlay_.saved = overlay_.composed = ComposeWithout(texture.Get(),draw,call);
         return;
     }
@@ -8860,6 +8861,8 @@ uint64_t PassLayout() noexcept
     if (State* state = Live()) return state->graph_.Layout();
     return 0;
 }
+
+void SeekApart(bool seek) noexcept { gSeekApart.store(seek, std::memory_order_relaxed); }
 
 void SetGameEffects(bool leaveOutBlur, bool leaveOutTaa) noexcept
 {

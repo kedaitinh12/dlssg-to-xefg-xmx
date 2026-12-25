@@ -106,8 +106,8 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
 - `FindInterface=1` (in the menu: **Leave the game's interface out of the frames**) looks for the picture as it is before the game's interface goes
   over it, and hands it to the generator beside the finished one. The interface then stands still in the frames between the game's, instead of
   being moved with what is behind it. It works with `SceneData` or `SuperResolution`. Two ways of drawing an interface are known: with transparency
-  over the finished picture, and, in Direct3D 11, into a texture of its own that the game's last pass lays over the scene. For that one the pass is
-  drawn once more, with an empty texture in the interface's place. The two pictures are compared all the time: only when they differ in less than
+  over the finished picture, and into a texture of its own that the game's last pass lays over the scene. For that one the pass is drawn once more,
+  with an empty texture in the interface's place. In Direct3D 12 the texture has to be drawn and laid over in the same command list. The two pictures are compared all the time: only when they differ in less than
   a quarter of the screen, at places that stay where they are, is it used. It is off by default, no game has been tried with it.
 - `SuperResolution` (in the menu under the depth and motion) makes a larger or smoother picture out of the game's and the ones before, for games
   that have no upscaler of their own: 1 is DittoSR, which is part of this, 2 is XeSS, 3 is FSR, 4 is DLSS. It works with the game's own depth and motion
@@ -127,7 +127,9 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
     shader and its number, which `XeMFG-Standalone.log` has in its lines `game effect trace` and `game compute trace`; the slot of the picture and the
     number of the target with the result; the constant buffer with the camera's offset (-1: not among the pass's) and the offset's first float in it;
     its unit (`pixels`, `half_pixels`, `uv` or `clip`); and 1 or -1 for each axis, so that it is how the picture moves, right and down.
-  - XeSS: `libxess.dll` from Intel's XeSS SDK in a folder `XeMFG-SR` beside the standalone.
+  - XeSS: `libxess.dll` from Intel's XeSS SDK in a folder `XeMFG-SR` beside the standalone. On an Arc graphics card, `libxess_dx11.dll` from the same
+    SDK beside it lets a Direct3D 11 game with UnityUpscalerBridge have XeSS without the way through Direct3D 12 and back. That one doesn't go with
+    `SrSharpness`, and hasn't been tried on a card yet.
   - FSR: `amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` from AMD's FidelityFX SDK 2, or `amd_fidelityfx_dx12.dll` of
     SDK 1, in the same folder. That upscaler has FSR 4 for the RX 9000 and FSR 3.1 for the others.
   - FSR 4 on an RX 6000 or RX 7000: `amd_fidelityfx_upscaler_dx12.dll` from the folder `exact` of

@@ -5337,7 +5337,12 @@ void FrameEnd() noexcept
     } catch (...) {}
 }
 
-void SeekInterface(bool seek) noexcept { gSeekInterface.store(seek, std::memory_order_relaxed); }
+void SeekInterface(bool seek) noexcept
+{
+    gSeekInterface.store(seek, std::memory_order_relaxed);
+    live11::SeekApart(seek);
+    live12::SeekApart(seek);
+}
 ID3D12Resource* WithoutInterface() noexcept
 {
     std::lock_guard lock(gFeed.mutex);

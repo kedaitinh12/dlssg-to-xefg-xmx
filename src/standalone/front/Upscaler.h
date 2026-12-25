@@ -12,6 +12,7 @@
 #include "../../../third_party/scene_feed/optiscaler_plugin.h"
 
 #include <Windows.h>
+#include <d3d11.h>
 #include <d3d12.h>
 
 #include <atomic>
@@ -64,6 +65,22 @@ public:
 	virtual void Strength(float share) noexcept = 0; // 0 to 1
 };
 std::unique_ptr<SrSharpener> MakeSharpener(ID3D12Device* device, const OptiUpscale& first, std::string& why);
+
+// XeSS on a game's own Direct3D 11 device, without the way through Direct3D 12 and back. Intel's libxess_dx11.dll only runs on Intel's graphics
+// cards. It works on the immediate context, whose state is the caller's to keep. `u` has the sizes and the rest, not the textures
+struct Textures11
+{
+	ID3D11Resource *color, *depth, *motion, *exposure, *output; // exposure may be null
+};
+class SrBackend11
+{
+public:
+	virtual ~SrBackend11() = default;
+	virtual const char* Name() const noexcept = 0;
+	virtual bool Fits(const OptiUpscale& u, bool exposed) const noexcept = 0;
+	virtual bool Run(const OptiUpscale& u, const Textures11& t, std::string& why) = 0;
+};
+std::unique_ptr<SrBackend11> MakeXess11(ID3D11Device* device, const OptiUpscale& first, bool exposed, const std::wstring& folder, std::string& why);
 
 // The textures of a call in the states that an upscaler wants them in, and back
 class Borrowed

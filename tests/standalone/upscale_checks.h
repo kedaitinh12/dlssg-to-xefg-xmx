@@ -11,6 +11,7 @@
 #include "../../src/standalone/Dx12.h"
 #include "../../src/standalone/front/UpscalerDlss.h"
 #include "../../src/standalone/front/UpscalerOpenSr.h"
+#include "../../src/standalone/front/UpscalerXess.h"
 
 #include <cstdarg>
 #include <cstring>
@@ -380,6 +381,88 @@ void OpenSr(Bench& bench)
 	Check("OpenSR: each is ended", s.made == 1 && s.ended == 1, std::to_string(s.made) + " made, " + std::to_string(s.ended) + " ended");
 }
 
+// Intel's dll for Direct3D 11 only runs on their graphics cards, so here are functions that write down what they are called with
+namespace xess11
+{
+using namespace xemfg_standalone::xess;
+struct State
+{
+	InitParams11 madeWith{};
+	ExecuteParams11 ranWith{};
+	float scale[2]{};
+	int32_t create = 0, run = 0;
+	int made = 0, ended = 0, ran = 0;
+} state;
+const Handle kOne = reinterpret_cast<Handle>(uintptr_t{ 0x11 });
+int32_t VersionOf(Version* v) { return *v = { 2u, 1u, 0u, 0u }, 0; }
+int32_t Create(ID3D11Device* device, Handle* made)
+{
+	if (state.create < 0 || !device)
+		return state.create;
+	*made = kOne;
+	return ++state.made, 1; // a warning, as of an old driver
+}
+int32_t Init(Handle one, const InitParams11* p) { return state.madeWith = *p, one == kOne ? 0 : -5; }
+int32_t Execute(Handle one, const ExecuteParams11* p) { return state.ranWith = *p, ++state.ran, one == kOne ? state.run : -5; }
+int32_t Destroy(Handle) { return ++state.ended, 0; }
+int32_t Scale(Handle, float x, float y) { return state.scale[0] = x, state.scale[1] = y, 0; }
+int32_t InputSize(Handle, const Size* output, int32_t quality, Size* size)
+{
+	const float share = quality == UltraPerformance ? 1.0f / 3.0f : quality == Performance ? 1.0f / 2.3f : quality == Balanced ? 0.5f : quality == QualityMode ? 1.0f / 1.7f : 1.0f / 1.5f;
+	*size = { static_cast<uint32_t>(output->x * share + 0.5f), static_cast<uint32_t>(output->y * share + 0.5f) };
+	return 0;
+}
+} // namespace xess11
+
+void Xess11()
+{
+	using namespace xemfg_standalone;
+	auto& s = xess11::state;
+	xess::Api11 api;
+	api.version = &xess11::VersionOf;
+	api.create = &xess11::Create;
+	api.init = &xess11::Init;
+	api.execute = &xess11::Execute;
+	api.destroy = &xess11::Destroy;
+	api.motionScale = &xess11::Scale;
+	api.inputSize = &xess11::InputSize;
+	const auto at = [](uintptr_t n) { return reinterpret_cast<ID3D11Resource*>(n); };
+	auto* const device = reinterpret_cast<ID3D11Device*>(uintptr_t{ 0x1000 }); // none of these is looked into
+	const Textures11 t{ at(1u), at(2u), at(3u), at(4u), at(5u) };
+	OptiUpscale u{};
+	u.size = sizeof(u);
+	u.flags = OptiUpscale_InvertedDepth | OptiUpscale_Hdr | OptiUpscale_Reset;
+	u.output.width = 384u;
+	u.output.height = 216u;
+	u.renderWidth = 192u;
+	u.renderHeight = 108u;
+	u.motionScaleX = 192.0f;
+	u.motionScaleY = -108.0f;
+	u.jitterX = 0.25f;
+	u.jitterY = -0.125f;
+	std::string why;
+	{
+		const auto one = MakeXess11(device, u, true, api, why);
+		Check("XeSS in Direct3D 11: made for the picture's sizes, depth, colours and exposure", one && s.madeWith.output.x == 384u && s.madeWith.output.y == 216u &&
+			s.madeWith.quality == xess::Balanced && s.madeWith.flags == (xess::InvertedDepth | xess::ExposureTexture) && std::strcmp(one->Name(), "XeSS 2.1.0 in Direct3D 11") == 0, why);
+		const auto& p = s.ranWith;
+		Check("XeSS in Direct3D 11: a picture goes to it with its jitter, motion and size", one && one->Run(u, t, why) && s.ran == 1 && p.color == t.color && p.depth == t.depth &&
+			p.motion == t.motion && p.exposure == t.exposure && !p.responsive && p.output == t.output && p.jitterX == 0.25f && p.jitterY == -0.125f && p.exposureScale == 1.0f &&
+			p.reset == 1u && p.width == 192u && p.height == 108u && s.scale[0] == 192.0f && s.scale[1] == -108.0f, why);
+		OptiUpscale other = u;
+		other.renderWidth = 160u;
+		const bool size = one && !one->Fits(other, true);
+		other = u;
+		other.flags = 0u;
+		Check("XeSS in Direct3D 11: another size, colour range or exposure needs another one", size && one->Fits(u, true) && !one->Fits(u, false) && !one->Fits(other, true));
+		s.run = -6;
+		Check("XeSS in Direct3D 11: it says what went wrong", one && !one->Run(u, t, why) && why.find("xessD3D11Execute gave -6") != std::string::npos, why);
+	}
+	s.create = -1;
+	Check("XeSS in Direct3D 11: other makers' graphics cards don't have it", !MakeXess11(device, u, true, api, why) && why.find("doesn't run on this graphics card") != std::string::npos, why);
+	Check("XeSS in Direct3D 11: each is ended", s.made == 1 && s.ended == 1, std::to_string(s.made) + " made, " + std::to_string(s.ended) + " ended");
+}
+
 void Messages(Bench& bench)
 {
 	if (!bench.messages)
@@ -620,6 +703,7 @@ void Run()
 	Check("super resolution: what it makes is sharpened", sharp.ran && sharp.edges > still.edges * 1.03 && sharp.upscaled > still.plain, text);
 	Dlss(bench);
 	OpenSr(bench);
+	Xess11();
 	Messages(bench);
 }
 

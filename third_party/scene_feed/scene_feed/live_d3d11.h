@@ -174,6 +174,8 @@ void DescribeMipBias(char* text, size_t count) noexcept;
 // game_taa= found/left out.
 // Called by the feed every frame; the observer applies it from the next full-screen draw on.
 void SetGameEffects(bool leaveOutBlur, bool leaveOutTaa) noexcept;
+// XeMFG: whether an interface in a texture of its own is looked for, and the last pass drawn once more without it
+void SeekApart(bool seek) noexcept;
 
 // ---- Unreal Engine 4's anti-aliasing pass as DLSS's place (V1.8 alpha.29).
 // While the feed asks for it (SetTaaEvent) and a handler is set, the game's compute anti-aliasing pass, judged as
