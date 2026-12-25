@@ -1811,7 +1811,8 @@ jobs:
           bash tests/vulkan_runtime/check_syntax.sh
 
       - name: DeltaWarp manifest
-        run: python3 tools/BuildDeltaWarp.py --check --require-d3d12-optical --require-warp-variants-dxil
+        # W1d's five DXIL files aren't in the repository: the Windows job builds them and checks the package with --require-d3d12-optical
+        run: python3 tools/BuildDeltaWarp.py --check --require-warp-variants-dxil
 
       # On its own, so that a file that is still missing above doesn't hide what the comparisons find
       - name: DeltaWarp llvmpipe compare (VkWarpCompare W1 + W1b 6a)
