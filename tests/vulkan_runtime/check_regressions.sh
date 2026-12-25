@@ -1346,6 +1346,8 @@ assert wmma_txt.index("if (xefg_cuda::DeltaWarpAllRequested())") < wmma_txt.inde
 # W16 latch: gone between building a pipeline and the first evaluation, and after a clean exit
 cuda_txt = (root / "src/MfgPort/Cuda/cuda_route.cpp").read_text(encoding="utf-8")
 assert "EndDeltaWarpAllLatchBuild(latchArmedHere, SUCCEEDED(hr));" in cuda_txt
+# A latch whose key lacks the build isn't valid and never arms
+assert "key.build = " in cuda_txt[cuda_txt.index("bool BeginDeltaWarpAllLatch("):cuda_txt.index("bool ArmDeltaWarpAllLatch()")]
 for clean_rel in ("src/FrameGenerator.cpp", "src/host/XeFgHost.cpp"):
     assert "NoteDeltaWarpAllCleanShutdown(" in (root / clean_rel).read_text(encoding="utf-8"), clean_rel
 # An index that depends on the pixel puts the flow window in memory

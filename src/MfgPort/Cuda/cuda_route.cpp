@@ -3631,6 +3631,7 @@ bool BeginDeltaWarpAllLatch(ID3D12Device* device) noexcept
         {
             uint32_t vendorId = 0u;
             xefg_crash_latch::CrashLatchKey key{};
+            key.build = std::string(__DATE__) + " " + std::string(__TIME__);   // without one the key isn't valid and nothing arms
             QueryAdapterVendorAndDeviceId(device, vendorId, key.deviceId);
             key.driverVersion = QueryAdapterDriverVersion(device->GetAdapterLuid());
             wchar_t forceBuf[32]{};
