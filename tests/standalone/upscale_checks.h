@@ -10,6 +10,7 @@
 
 #include "../../src/standalone/Dx12.h"
 #include "../../src/standalone/front/UpscalerDlss.h"
+#include "../../src/standalone/front/UpscalerOpenSr.h"
 
 #include <cstdarg>
 #include <cstring>
@@ -105,6 +106,7 @@ struct Result
 {
 	double upscaled = 0.0, plain = 0.0; // decibels against the picture at the output's size. plain: the last frame, stretched
 	bool ran = false;
+	double edges = 0.0; // how much a pixel differs from the one beside it, on average
 	int made = 0; // upscalers, for all of the frames
 	std::string name;
 };
@@ -113,6 +115,8 @@ struct Which
 {
 	xemfg_standalone::Sr sr = xemfg_standalone::Sr::Ditto;
 	std::wstring folder;
+	uint32_t sharpness = 0u;
+	DWORD pause = 0u; // ms before the last frame
 };
 
 // frames of the scene, which moves by `speed` of the output's pixels a frame. sign: of the jitter that the upscaler is told. changing: every
@@ -135,7 +139,7 @@ Result Upscaled(Bench& bench, UINT fullW, UINT fullH, UINT ow, UINT oh, int fram
 	const UINT full = rh;
 	const int before = xemfg_standalone::gMade;
 	xemfg_standalone::Upscaler upscaler;
-	upscaler.Open(bench.device.Get(), which.folder, which.sr);
+	upscaler.Open(bench.device.Get(), which.folder, which.sr, 0u, which.sharpness);
 
 	const auto halton = [](int i, int base) {
 		double f = 1.0, r = 0.0;
@@ -149,6 +153,8 @@ Result Upscaled(Bench& bench, UINT fullW, UINT fullH, UINT ow, UINT oh, int fram
 	{
 		const double jx = halton(n % 32 + 1, 2), jy = halton(n % 32 + 1, 3);
 		at = speed * n;
+		if (n + 1 == frames)
+			Sleep(which.pause);
 		if (changing)
 		{
 			rw = n / 8 % 2 ? fullW * 5u / 6u : fullW;
@@ -257,12 +263,121 @@ Result Upscaled(Bench& bench, UINT fullW, UINT fullH, UINT ow, UINT oh, int fram
 			const double got = bytes[static_cast<size_t>(y) * out + x * 4u] / 255.0, plain = stretched(x + 0.5, y + 0.5);
 			off += (got - want) * (got - want);
 			offPlain += (plain - want) * (plain - want);
+			result.edges += std::fabs(got - bytes[static_cast<size_t>(y) * out + (x + 1u) * 4u] / 255.0);
 			++count;
 		}
 	back->Unmap(0, nullptr);
+	result.edges /= count;
 	result.upscaled = 10.0 * std::log10(count / (std::max)(off, 1e-9));
 	result.plain = 10.0 * std::log10(count / (std::max)(offPlain, 1e-9));
 	return result;
+}
+
+// OpenSR's functions, which need a Radeon and NVIDIA's dll
+namespace osr
+{
+struct State
+{
+	OsrCreateInfo info{};
+	OsrFrame frame{};
+	std::wstring dlss;
+	HANDLE go = CreateEventW(nullptr, TRUE, FALSE, nullptr); // it is made as long as this isn't set
+	int32_t make = OSR_OK, run = OSR_OK;
+	std::atomic<int> made{ 0 }, ended{ 0 }, ran{ 0 };
+} state;
+int32_t Check(const void* card, const wchar_t* dlss) { return card && dlss ? OSR_OK : OSR_INVALID_ARGUMENT; }
+int32_t Create(const OsrCreateInfo* info, void** context)
+{
+	WaitForSingleObject(state.go, 20000u);
+	state.info = *info;
+	state.dlss = info->dlss_path;
+	if (state.make != OSR_OK)
+		return state.make;
+	++state.made;
+	*context = &state;
+	return OSR_OK;
+}
+int32_t Destroy(void*) { return ++state.ended, OSR_OK; }
+int32_t Evaluate(void* context, const OsrFrame* frame, void* list)
+{
+	state.frame = *frame;
+	++state.ran;
+	return context == &state && list ? state.run : OSR_INVALID_ARGUMENT;
+}
+int32_t Info(void*, OsrInfo*) { return OSR_OK; }
+int32_t Error(char* text, uint32_t size) { return std::snprintf(text, size, "that is why"), OSR_OK; }
+} // namespace osr
+
+void OpenSr(Bench& bench)
+{
+	using namespace xemfg_standalone;
+	const OsrApi api{ OSR_ABI_VERSION, &osr::Check, &osr::Create, &osr::Destroy, &osr::Evaluate, &osr::Info, &osr::Error };
+	constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	constexpr auto kWrite = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+	const auto texture = [&](UINT w, UINT h, DXGI_FORMAT f, D3D12_RESOURCE_STATES s) { return bench.Make(D3D12_HEAP_TYPE_DEFAULT, w, h, f, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, s); };
+	const auto color = texture(192u, 108u, DXGI_FORMAT_R16G16B16A16_FLOAT, kRead), depth = texture(192u, 108u, DXGI_FORMAT_R32_FLOAT, kRead),
+		motion = texture(192u, 108u, DXGI_FORMAT_R16G16_FLOAT, kRead), output = texture(288u, 162u, DXGI_FORMAT_R16G16B16A16_FLOAT, kWrite);
+	OptiUpscale u{};
+	u.size = sizeof(u);
+	u.flags = OptiUpscale_InvertedDepth | OptiUpscale_Hdr;
+	u.commandList = bench.list.Get();
+	u.color = { color.Get(), static_cast<uint32_t>(kRead), 192u, 108u };
+	u.depth = { depth.Get(), static_cast<uint32_t>(kRead), 192u, 108u };
+	u.motion = { motion.Get(), static_cast<uint32_t>(kRead), 192u, 108u };
+	u.output = { output.Get(), static_cast<uint32_t>(kWrite), 288u, 162u };
+	u.renderWidth = 192u;
+	u.renderHeight = 108u;
+	u.motionScaleX = 192.0f;
+	u.motionScaleY = -108.0f;
+	u.jitterX = 0.25f;
+	u.jitterY = -0.125f;
+	u.preExposure = 2.0f;
+	u.frameTimeMs = 8.0f;
+	std::string why;
+	const auto& s = osr::state;
+	const auto until = [&](SrBackend& b, const auto& what) {
+		for (int i = 0; i < 200 && !what(); ++i)
+		{
+			if (b.Record(u, why) != OptiUpscaleResult_Evaluated || !bench.Run())
+				return false;
+			Sleep(10);
+		}
+		return what();
+	};
+	{
+		const auto one = MakeOpenSr(bench.device.Get(), u, api, L"C:\\there\\", 12u, why);
+		const bool first = one && one->Record(u, why) == OptiUpscaleResult_Evaluated && bench.Run() && s.ran == 0;
+		Check("OpenSR: DittoSR does it until it is made", first && std::strstr(one->Name(), "DittoSR"), one ? one->Name() : why);
+		SetEvent(s.go);
+		const bool ran = one && until(*one, [&] { return s.ran == 1; });
+		Check("OpenSR: made for the picture's sizes, depth, colours and preset", ran && s.info.preset == OSR_PRESET_L && s.info.backend == OSR_BACKEND_D3D12 && s.info.max_render_width == 192u &&
+			s.info.max_render_height == 108u && s.info.output_width == 288u && s.info.output_height == 162u && s.dlss == L"C:\\there\\nvngx_dlss.dll" &&
+			s.info.flags == (OSR_CREATE_HDR | OSR_CREATE_MV_LOW_RES | OSR_CREATE_DEPTH_INVERTED | OSR_CREATE_AUTO_EXPOSURE), one ? one->Name() : why);
+		const OsrFrame& f = s.frame;
+		Check("OpenSR: a picture goes to it with its jitter, motion and size, and the first one starts anew", ran && f.flags == OSR_FRAME_RESET && f.render_width == 192u && f.render_height == 108u &&
+			f.jitter_x == 0.25f && f.jitter_y == -0.125f && f.mv_scale_x == 192.0f && f.mv_scale_y == -108.0f && f.pre_exposure == 2.0f && f.color.resource == color.Get() &&
+			f.depth.resource == depth.Get() && f.motion.resource == motion.Get() && f.output.resource == output.Get() && !f.exposure.resource && f.color.state == static_cast<uint32_t>(kRead) &&
+			f.output.state == static_cast<uint32_t>(kWrite));
+		const bool second = ran && one->Record(u, why) == OptiUpscaleResult_Evaluated && f.flags == 0u && s.ran == 2;
+		OptiUpscale fewer = u;
+		fewer.renderWidth = 160u;
+		fewer.renderHeight = 90u;
+		const bool within = second && one->Fits(fewer);
+		fewer.renderWidth = 200u;
+		Check("OpenSR: the next one goes on from it, and fewer pixels are no reason for another", within && !one->Fits(fewer));
+		osr::state.run = OSR_FAILED;
+		Check("OpenSR: a picture that it can't do is DittoSR's", ran && one->Record(u, why) == OptiUpscaleResult_Evaluated && std::strcmp(one->Name(), "DittoSR") == 0 && bench.Run());
+		osr::state.run = OSR_OK;
+	}
+	{
+		osr::state.make = OSR_UNSUPPORTED;
+		const auto two = MakeOpenSr(bench.device.Get(), u, api, L"", 0u, why);
+		const bool told = two && until(*two, [&] { return std::strcmp(two->Name(), "DittoSR") == 0; });
+		Check("OpenSR: where it doesn't run DittoSR does it", told && s.info.preset == OSR_PRESET_K && two->Record(u, why) == OptiUpscaleResult_Evaluated && bench.Run());
+	}
+	for (int i = 0; i < 100 && s.ended != s.made; ++i)
+		Sleep(10);
+	Check("OpenSR: each is ended", s.made == 1 && s.ended == 1, std::to_string(s.made) + " made, " + std::to_string(s.ended) + " ended");
 }
 
 void Messages(Bench& bench)
@@ -497,7 +612,14 @@ void Run()
 	Check("DittoSR: the same size, as anti-aliasing", native.ran && native.upscaled > native.plain + 2.0, Say(native));
 	const Result changing = Upscaled(bench, 192u, 108u, 384u, 216u, 40, 0.0, 1.0, {}, true); // made again each time, so the picture has eight frames
 	Check("DittoSR: the size changes while it runs", changing.ran && changing.upscaled > changing.plain, Say(changing));
+	const Result paused = Upscaled(bench, 192u, 108u, 384u, 216u, 48, 0.0, 1.0, { xemfg_standalone::Sr::Ditto, {}, 0u, 600u });
+	Check("super resolution: behind a pause it starts anew", paused.ran && paused.upscaled < still.upscaled - 1.0, Say(paused) + ", and " + Say(still) + " without one");
+	char text[120];
+	const Result sharp = Upscaled(bench, 192u, 108u, 384u, 216u, 48, 0.0, 1.0, { xemfg_standalone::Sr::Ditto, {}, 60u });
+	std::snprintf(text, sizeof(text), "edges %.4f, and %.4f without. %.1f dB and %.1f", sharp.edges, still.edges, sharp.upscaled, still.upscaled);
+	Check("super resolution: what it makes is sharpened", sharp.ran && sharp.edges > still.edges * 1.03 && sharp.upscaled > still.plain, text);
 	Dlss(bench);
+	OpenSr(bench);
 	Messages(bench);
 }
 
