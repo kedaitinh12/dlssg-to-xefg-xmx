@@ -467,6 +467,7 @@ namespace
 		ID3D12Resource* cleanerUiImages[2]{};
 		OpticalD3d12Policy::HudBareWait cleanerUiWait;
 		bool cleanerUiWaits = false; // for the other one
+		ID3D12Resource* cleanerUiShown[2]{}; // the shown ones, if XeFG has the others in their place: then only the compositions get these
 		HudTier::ActiveTier loggedHudTier = HudTier::ActiveTier::Interpolated;
 		bool hasLoggedHudTier = false;
 		bool loggedHudOverlay = false;
@@ -2373,7 +2374,7 @@ namespace
 		ID3D12Resource* effectiveHudless = (f.hudDecision.runToneMapMatch && slot.matchedHudless)
 			? slot.matchedHudless.Get()
 			: (slot.hasHudless ? slot.hudless.Get() : nullptr);
-		const bool useHudlessScene = f.hudDecision.useHudlessAsSceneSource && effectiveHudless != nullptr;
+		const bool useHudlessScene = (f.hudDecision.useHudlessAsSceneSource || f.cleanerUiShown[1]) && effectiveHudless != nullptr;
 		frame.backBuffer = Region(useHudlessScene ? effectiveHudless : slot.backbuffer.Get(),
 			f.width, f.height, slot.bbBase, slot.bbSize);
 		frame.depth = Region(slot.depth.Get(), f.depthWidth, f.depthHeight, slot.depthBase, slot.depthSize);
@@ -2769,16 +2770,20 @@ namespace
 		const uint32_t sharpUi = (WantedSharpUi() & kWantsSharpMotion) | (cleanerUi ? kWantsCleanerUi : 0u);
 		ArmSharpUiLatch(d, sharpUi);
 		IdleSharpUiLatch(d, sharpUi);
-		uint64_t cleanerUiFrames = 0u;
+		uint64_t cleanerUiFrames = 0u, composed = 0u;
 		if (d.d3d)
 		{
-			xvk::SetCleanerUiPair(d.d3d.Get(), cleanerUi ? f.cleanerUiRealPair : 0u, f.cleanerUiImages[0], f.cleanerUiImages[1]);
+			xvk::SetCleanerUiPair(d.d3d.Get(), cleanerUi ? f.cleanerUiRealPair : 0u, f.cleanerUiImages[0], f.cleanerUiImages[1], f.cleanerUiShown[0],
+				f.cleanerUiShown[1]);
 			cleanerUiFrames = cleanerUi ? xvk::GetSharpHudStats(d.d3d.Get()).cleanerUiFrames : 0u;
+			composed = xvk::OpticalComposeCommitCount(d.d3d.Get());
 		}
 		const bool dotPortBegan = vkDotGate.active && xvk::BeginDotPort(f.list.Get(), vkDotGate.waveSize);
 		const xefgd_result_t result = CallXeFG("Execute", [&] { return XeFG::Execute(f.context, f.list.Get(), f.exec); });
 		if (d.d3d)
 			xvk::SetCleanerUiPair(d.d3d.Get(), 0u); // the slots can go before the next recording
+		// XeFG's own composition has no interface then: it gets the newer frame's below
+		const bool interfaceMissing = f.cleanerUiShown[1] && d.d3d && xvk::OpticalComposeCommitCount(d.d3d.Get()) - composed < range.count;
 		if (d.opticalLatchArmed && !d.opticalLatchCleared && d.d3d && ++d.opticalLatchFrames &&
 		    // The composition can turn itself off (never_matched, stale_read): no crash of its own, but an untested warp goes on
 		    VulkanPolicy::WarpLatchDone(xvk::IsOpticalComposeActive(d.d3d.Get()), xvk::IsDeltaWarpUntested(d.d3d.Get()),
@@ -2910,7 +2915,7 @@ namespace
 
 		// Inline Tier 2 (HUD-Diff Composite) or Tier 3 (Static HUD Mask) on generated outputs in-place (zero extra submit / PCL).
 		if (d.hudPipelinesReady && f.hudResourcesReady &&
-			(f.hudDecision.runHudDiffComposite || f.hudDecision.runStaticHudComposite))
+			(f.hudDecision.runHudDiffComposite || f.hudDecision.runStaticHudComposite || interfaceMissing))
 		{
 			const int fmtIdx = (f.format == DXGI_FORMAT_R10G10B10A2_UNORM) ? 1 : 0;
 			const Slot& curSlot = f.slots[f.activeBatchSlot];
@@ -2925,7 +2930,7 @@ namespace
 
 				const bool useMatched = f.hudDecision.runToneMapMatch && curSlot.matchedHudlessView != VK_NULL_HANDLE;
 				VkImageView compositeHudlessView = useMatched ? curSlot.matchedHudlessView : curSlot.hudlessView;
-				const bool canRunDiff = f.hudDecision.runHudDiffComposite && curSlot.bbView && compositeHudlessView;
+				const bool canRunDiff = (f.hudDecision.runHudDiffComposite || interfaceMissing) && curSlot.bbView && compositeHudlessView;
 				const bool canRunStatic = f.hudDecision.runStaticHudComposite && curSlot.bbView && f.staticCountView;
 				if (canRunDiff && canRunStatic && d.hudHybridReady)
 				{
@@ -3728,6 +3733,13 @@ namespace
 		f.cleanerUiImages[0] = pictureOf(previous);
 		f.cleanerUiImages[1] = pictureOf(slot);
 		f.cleanerUiWaits = f.cleanerUiWait.Wait(f.cleanerUiImages[0] != nullptr, f.cleanerUiImages[1] != nullptr);
+		// Once they are known to be of use, XeFG's networks work on them. An interface that stands still in a picture that moves puts the motion that
+		// they find beside it off, most of all beside something thin, as a crosshair
+		const auto seen = d.d3d ? xvk::GetSharpHudStats(d.d3d.Get()) : xvk::SharpHudStats{};
+		const bool feeds = f.cleanerUiImages[0] && f.cleanerUiImages[1] && !f.cleanerUiWaits && f.hudDecision.runCleanerUi && seen.cleanerUiActive &&
+			seen.cleanerUiBy == HudTier::CleanerUiBy::Hudless && d.hudPipelinesReady && f.hudResourcesReady && slot.bbView && slot.hudlessView;
+		f.cleanerUiShown[0] = feeds ? previous.backbuffer.Get() : nullptr;
+		f.cleanerUiShown[1] = feeds ? slot.backbuffer.Get() : nullptr;
 
 		// The batch's call, kept for its later evaluations (the slots it names stay until the next batch)
 		f.exec = {};

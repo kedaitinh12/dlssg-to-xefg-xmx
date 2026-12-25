@@ -3004,10 +3004,11 @@ void SetCleanerUiWanted(ID3D12Device* device, bool on) noexcept
         own->SetCleanerUiWanted(on);
 }
 
-void SetCleanerUiPair(ID3D12Device* device, uint32_t pair, ID3D12Resource* older, ID3D12Resource* newer) noexcept
+void SetCleanerUiPair(ID3D12Device* device, uint32_t pair, ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* olderShown,
+                      ID3D12Resource* newerShown) noexcept
 {
     if (auto* own = Own<Device>(device))
-        own->SetCleanerUiPair(pair, Own<Resource>(older), Own<Resource>(newer));
+        own->SetCleanerUiPair(pair, Own<Resource>(older), Own<Resource>(newer), Own<Resource>(olderShown), Own<Resource>(newerShown));
 }
 
 void SetSharpHudCrashLatched(ID3D12Device* device, bool latched) noexcept

@@ -308,8 +308,10 @@ struct SharpHudStats
 void SetSharperMotionEnabled(ID3D12Device* device, bool on) noexcept;
 void SetCleanerUiWanted(ID3D12Device* device, bool on) noexcept;
 // The pair of real frames that the next recordings are for, as OpticalD3d12Policy::NextHudPair counts them. 0: no Cleaner UI. older, newer: the
-// game's pictures without interface for the two, whole and of the output's size, or null. They are only read until the next call
-void SetCleanerUiPair(ID3D12Device* device, uint32_t pair, ID3D12Resource* older = nullptr, ID3D12Resource* newer = nullptr) noexcept;
+// game's pictures without interface for the two, whole and of the output's size, or null. olderShown, newerShown: the shown ones, if XeFG has
+// those without interface in their place: the compositions go on with these. They are only read until the next call
+void SetCleanerUiPair(ID3D12Device* device, uint32_t pair, ID3D12Resource* older = nullptr, ID3D12Resource* newer = nullptr,
+                      ID3D12Resource* olderShown = nullptr, ID3D12Resource* newerShown = nullptr) noexcept;
 void SetSharpHudCrashLatched(ID3D12Device* device, bool latched) noexcept;
 // Before XeFG makes a context's pipelines: the bits of its output's colours, 1 if its depth is reversed, 0 if not, and its model. OpticalCompose
 // then only makes its own for that. 0 and -1: not known, all of them

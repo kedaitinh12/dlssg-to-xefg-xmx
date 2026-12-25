@@ -1057,14 +1057,18 @@ public:
             !sharpHudForcedOff_.load(std::memory_order_acquire);
     }
     void SetCleanerUiWanted(bool on) noexcept { cleanerUiWanted_.store(on, std::memory_order_release); }
-    void SetCleanerUiPair(uint32_t pair, Resource* older, Resource* newer) noexcept
+    void SetCleanerUiPair(uint32_t pair, Resource* older, Resource* newer, Resource* olderShown, Resource* newerShown) noexcept
     {
-        const bool both = pair && older && newer;
+        const bool both = pair && older && newer, shown = olderShown && newerShown;
         cleanerUiImages_[0].store(both ? older : nullptr, std::memory_order_release);
         cleanerUiImages_[1].store(both ? newer : nullptr, std::memory_order_release);
+        cleanerUiShown_[0].store(shown ? olderShown : nullptr, std::memory_order_release);
+        cleanerUiShown_[1].store(shown ? newerShown : nullptr, std::memory_order_release);
         cleanerUiPair_.store(pair, std::memory_order_release);
     }
     Resource* CleanerUiImage(uint32_t which) const noexcept { return cleanerUiImages_[which].load(std::memory_order_acquire); }
+    // Not null: XeFG's pictures of this pair are the ones without interface, and this is the shown one
+    Resource* CleanerUiShown(uint32_t which) const noexcept { return cleanerUiShown_[which].load(std::memory_order_acquire); }
     bool IsCleanerUiByImageReady() const noexcept { return cleanerUiByImage_.load(std::memory_order_acquire); }
     bool IsCleanerUiReady() const noexcept { return cleanerUiReady_.load(std::memory_order_acquire); }
     uint32_t CleanerUiPair() const noexcept
@@ -1376,6 +1380,7 @@ private:
     std::atomic<bool> cleanerUiWanted_{false};
     std::atomic<uint32_t> cleanerUiPair_{0u};
     std::atomic<Resource*> cleanerUiImages_[2]{}; // its two frames without interface, the older one first
+    std::atomic<Resource*> cleanerUiShown_[2]{};  // and with it, if XeFG has those
     std::atomic<bool> cleanerUiByImage_{false};   // the pipelines for those
     std::atomic<bool> sharpSuspended_{false};
     std::atomic<bool> cleanerUiSuspended_{false};
