@@ -1326,8 +1326,56 @@ int Another(const wchar_t* api, double seconds, const wchar_t* name = nullptr)
 #include "edge_checks.h"
 #endif
 
+uintptr_t StackOf(EXCEPTION_POINTERS* e)
+{
+#ifdef _M_X64
+	return e->ContextRecord->Rsp;
+#else
+	return e->ContextRecord->Esp;
+#endif
+}
+LONG WINAPI FirstLook(EXCEPTION_POINTERS* e)
+{
+	if (e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION)
+		return EXCEPTION_CONTINUE_SEARCH;
+	static LONG times = 0;
+	if (InterlockedIncrement(&times) > 6)
+		return EXCEPTION_CONTINUE_SEARCH;
+	char text[1024];
+	HMODULE module = nullptr;
+	char name[MAX_PATH] = "?";
+	GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCSTR>(e->ExceptionRecord->ExceptionAddress), &module);
+	if (module)
+		GetModuleFileNameA(module, name, MAX_PATH);
+	int n = wsprintfA(text, "AV at %s+0x%x, address %p, access %d of %p, rsp %p, thread %d\n", name, (unsigned)((char*)e->ExceptionRecord->ExceptionAddress - (char*)module), e->ExceptionRecord->ExceptionAddress,
+		(int)e->ExceptionRecord->ExceptionInformation[0], (void*)e->ExceptionRecord->ExceptionInformation[1], (void*)StackOf(e), GetCurrentThreadId());
+	DWORD done = 0;
+	WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), text, n, &done, nullptr);
+	MEMORY_BASIC_INFORMATION m{};
+	if (VirtualQuery(reinterpret_cast<void*>(StackOf(e)), &m, sizeof(m)) && m.State == MEM_COMMIT)
+	{
+		const auto* sp = reinterpret_cast<const uintptr_t*>(StackOf(e));
+		for (int i = 0, shown = 0; i < 400 && shown < 24 && reinterpret_cast<const char*>(sp + i + 1) < static_cast<char*>(m.BaseAddress) + m.RegionSize; ++i)
+		{
+			HMODULE from = nullptr;
+			if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCSTR>(sp[i]), &from) && from)
+			{
+				GetModuleFileNameA(from, name, MAX_PATH);
+				const char* leaf = strrchr(name, 92);
+				n = wsprintfA(text, "   [%d] %s+0x%x\n", i, leaf ? leaf + 1 : name, (unsigned)(sp[i] - reinterpret_cast<uintptr_t>(from)));
+				WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), text, n, &done, nullptr);
+				++shown;
+			}
+		}
+	}
+	return EXCEPTION_CONTINUE_SEARCH;
+}
+
 int main(int argc, char** argv)
 {
+#ifdef _M_X64
+	AddVectoredExceptionHandler(1, &FirstLook);
+#endif
 	SetUnhandledExceptionFilter(&Crash);
 	const std::string api = argc > 1 ? argv[1] : "d3d11";
 	const double seconds = argc > 2 ? std::atof(argv[2]) : 6.0;
