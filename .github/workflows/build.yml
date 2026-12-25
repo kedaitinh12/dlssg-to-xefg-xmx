@@ -1460,6 +1460,7 @@ jobs:
           $alpha = "-hudless", "-set", "HudAlphaComposite=1", "-status", "HUD alpha blending (experimental) | on"
           $cleaner = "-set", "HudTierMode=4", "-status", "HUD T4: Cleaner UI"
           $byPicture = "-hudless", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD"
+          $curved = "-set", "CurvedFrames=1", "-status", "Generated frames along the camera's turn (experimental) | on"
           Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "5.0,13.4,29.7")
           Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "64", "0.3"))
           Run "As it comes" ("-status", "HUD T4: Cleaner UI", "-better", "4.9,11.5,29.7")
@@ -1472,6 +1473,10 @@ jobs:
           Run "DP4A, everything" ($sharp + $cleaner + ("-set", "NetworkPath=2", "-set", "ColumnSplatD3D12=1", "-set", "FineFlow=1", "-status", "Faster motion splat (DX12, DP4A models) | on",
             "-status", "Finer optical flow (DP4A models) | on", "-better", "3.7,9.0,34.4"))
           Run "DP4A Performance, everything" ($sharp + $alpha + ("-set", "NetworkPath=5", "-set", "FineFlow=1", "-better", "2.4,0.6,28.5"))
+          # A camera that turns: without the option these are at 19.2, 16.4 and 16.0
+          Run "The camera turns" ($quads + $curved + ("-set", "HudTierMode=5", "-turn", "0,-6", "-better", "14.7,34.0,18.0"))
+          Run "It turns down too, 4x, Sharper motion, Cleaner UI" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3", "-better", "11.9,30.0,15.4"))
+          Run "It turns, DP4A, Cleaner UI" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6", "-better", "10.1,29.3,23.1"))
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
       # AMD's denoiser only runs on an RX 9000. Two dlls of the test's own stand in for AMD's: what they are given is looked at, and the picture has to
@@ -1565,6 +1570,7 @@ jobs:
           $alpha = "-hudless", "-set", "HudAlphaComposite=1", "-status", "HUD alpha blending (experimental) | on"
           $cleaner = "-set", "HudTierMode=4", "-status", "HUD T4: Cleaner UI"
           $byPicture = $quads + ("-hudless", "-status", "on, by the game's picture without HUD")
+          $curved = "-set", "CurvedFrames=1", "-status", "Generated frames along the camera's turn (experimental) | on"
           Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "5.0,13.4,31.9")
           Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "110", "1.5"))
           Run "As it comes" ("-better", "5.0,13.4,31.9")
@@ -1576,6 +1582,10 @@ jobs:
           Run "Everything, 4x" ($sharp + $alpha + ("-frames", "3", "-better", "2.2,0.7,23.9"))
           Run "8 bits, large motion vectors, normal depth" ($alpha + ("-bits", "8", "-motion", "full", "-depth", "normal", "-better", "3.2,1.2,25.3"))
           Run "DP4A" ($quads + ("-set", "NetworkPath=2", "-better", "4.6,8.3,34.9"))
+          # A camera that turns: without the option these are at 19.3, 16.6 and 16.0
+          Run "The camera turns" ($quads + $curved + ("-set", "HudTierMode=5", "-turn", "0,-6", "-better", "15.0,33.9,20.4"))
+          Run "It turns down too, 4x, Sharper motion, Cleaner UI" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3", "-better", "12.1,29.8,16.8"))
+          Run "It turns, DP4A, Cleaner UI" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6", "-better", "10.2,29.4,23.1"))
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
   # The two ways the Vulkan exports find their provider, on Linux against fakes: the runtime built into the dll (what this
