@@ -17,7 +17,22 @@ cbuffer Constants : register(b0)
     uint learn;    // 0: nothing is known about this picture
     uint fresh;    // 1: nothing was learned yet
     uint unused;
+    uint4 cells[9]; // 32 x 18 places, two bits for each: 1 is held, 2 isn't, 3 is held sooner (src/warp/WarpPolicy.h, Figure)
 };
+
+// How much of these three there is at a place
+float3 Figure(float2 middle)
+{
+    const float2 at = middle * float2(32.0, 18.0) - 0.5, f = frac(at);
+    float3 sum = 0.0;
+    [unroll] for (int i = 0; i < 4; ++i)
+    {
+        const uint2 c = uint2(clamp(int2(floor(at)) + int2(i & 1, i >> 1), 0, int2(31, 17)));
+        const uint n = c.y * 32 + c.x, word = n / 16, what = cells[word / 4][word % 4] >> n % 16 * 2 & 3;
+        sum += float3(what == 1, what == 2, what == 3) * ((i & 1 ? f.x : 1.0 - f.x) * (i >> 1 ? f.y : 1.0 - f.y));
+    }
+    return sum;
+}
 
 [numthreads(8, 8, 1)]
 void main(uint2 id : SV_DispatchThreadID)
@@ -41,6 +56,8 @@ void main(uint2 id : SV_DispatchThreadID)
     if (fresh == 0)
         [unroll] for (int i = 0; i < 9; ++i)
             wide = max(wide, Before[clamp(int2(id) + int2(i % 3, i / 3) - 1, 0, int2(size) - 1)]);
+    const float3 figure = Figure((float2(id) + 0.5) / float2(size));
+    wide = max(saturate(wide * (1.0 + figure.z)) * (1.0 - figure.y), figure.x);
     if (m.w == 0.0)
         [unroll] for (int j = 0; j < 9; ++j)
             wide = max(wide, Motion[clamp(int2(id) + int2(j % 3, j / 3) - 1, 0, int2(size) - 1)].z);

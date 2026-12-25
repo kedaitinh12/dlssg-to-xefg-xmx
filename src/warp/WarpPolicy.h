@@ -219,6 +219,217 @@ inline double Focal(double height, double verticalFov) noexcept
 	return height * 0.5 / std::tan(std::clamp(verticalFov, 0.2, 2.6) * 0.5);
 }
 
+// ---- What the game's own pictures have beyond a frame's edges -------------------------------------------------------------------------------
+
+// A frame that was made lies between two pictures of the game. Their views are turned from its own, so past one of its edges they often have what the
+// frame lacks when it is turned. In pixels, all along the edge
+struct Beyond
+{
+	double left = 0.0, top = 0.0, right = 0.0, bottom = 0.0;
+};
+
+// Of a picture whose view is turned by `by` from the frame's
+inline Beyond BeyondOf(double width, double height, const Turn& by, double focal) noexcept
+{
+	const double x = width * 0.5, y = height * 0.5;
+	Beyond b{ 1e9, 1e9, 1e9, 1e9 };
+	for (const double along : { -1.0, 0.0, 1.0 })
+	{
+		b.left = (std::min)(b.left, -x - Turned({ -x, y * along }, by.right, by.down, focal).x);
+		b.right = (std::min)(b.right, Turned({ x, y * along }, by.right, by.down, focal).x - x);
+		b.top = (std::min)(b.top, -y - Turned({ x * along, -y }, by.right, by.down, focal).y);
+		b.bottom = (std::min)(b.bottom, Turned({ x * along, y }, by.right, by.down, focal).y - y);
+	}
+	for (double* side : { &b.left, &b.top, &b.right, &b.bottom })
+		*side = (std::max)(*side - 1.0, 0.0); // the last pixel has no neighbour to be sampled with
+	return b;
+}
+
+inline Beyond Most(const Beyond& a, const Beyond& b) noexcept
+{
+	return { (std::max)(a.left, b.left), (std::max)(a.top, b.top), (std::max)(a.right, b.right), (std::max)(a.bottom, b.bottom) };
+}
+
+// How the views of the two pictures are turned from that of a frame between them. seen: from the older one to the newer, share: where the frame is
+inline Turn ToNewer(const Turn& seen, double share) noexcept { return { seen.right * (1.0 - share), seen.down * (1.0 - share), seen.known }; }
+inline Turn ToOlder(const Turn& seen, double share) noexcept { return { -seen.right * share, -seen.down * share, seen.known }; }
+
+// What src/standalone/shaders/WarpPicture.hlsli goes by
+struct PictureConstants
+{
+	float size[2], real[2];
+	float turn[4];
+	float focal, unused[3];
+	float toNewer[4], toOlder[4], beyond[4];
+};
+static_assert(sizeof(PictureConstants) == 96u);
+
+// turn: what the frame is turned by, seen and share: as above. newer, older: 0 if that picture isn't there, 2 if it has no interface, 1 otherwise
+inline PictureConstants ConstantsOf(uint32_t width, uint32_t height, double focal, const Turn& turn, const Turn& seen, double share, int newer, int older) noexcept
+{
+	PictureConstants c{};
+	const auto way = [](double right, double down, float (&out)[4]) {
+		out[0] = static_cast<float>(std::sin(right));
+		out[1] = static_cast<float>(std::cos(right));
+		out[2] = static_cast<float>(std::sin(down));
+		out[3] = static_cast<float>(std::cos(down));
+	};
+	c.size[0] = static_cast<float>(width);
+	c.size[1] = static_cast<float>(height);
+	c.focal = static_cast<float>(focal);
+	way(turn.right, turn.down, c.turn);
+	// A place of the frame is found in one of the pictures by the turn from that picture's view to the frame's
+	const Turn toNewer = ToNewer(seen, share), toOlder = ToOlder(seen, share);
+	way(-toNewer.right, -toNewer.down, c.toNewer);
+	way(-toOlder.right, -toOlder.down, c.toOlder);
+	Beyond past;
+	if (seen.known && newer != 0)
+	{
+		c.real[0] = static_cast<float>(newer);
+		past = BeyondOf(width, height, toNewer, focal);
+	}
+	if (seen.known && older != 0)
+	{
+		c.real[1] = static_cast<float>(older);
+		past = Most(past, BeyondOf(width, height, toOlder, focal));
+	}
+	c.beyond[0] = static_cast<float>(past.left);
+	c.beyond[1] = static_cast<float>(past.top);
+	c.beyond[2] = static_cast<float>(past.right);
+	c.beyond[3] = static_cast<float>(past.bottom);
+	return c;
+}
+
+// ---- The hero seen from behind --------------------------------------------------------------------------------------------------------------
+
+// What stands still in the middle of the screen while the view turns is mostly one thing: a hero seen from behind, a weapon, a wheel. Its arms and its
+// cloak move, so by its motion only a part of it stands still, and held in patches it is torn. So it is held as a whole or not at all, by how much of it
+// stands still. The motion at kX times kY places says where it is: what stood still there belongs to it until the scene behind it is seen in its place
+class Figure
+{
+public:
+	static constexpr uint32_t kX = 32u, kY = 18u, kCells = kX * kY;
+	enum class Cell : uint8_t
+	{
+		AsItIs,  // each pixel by itself
+		Held,
+		Dropped,
+		Edge     // of what is held: by itself, but sooner
+	};
+
+	// shown: how much of each place stands still by the pictures, below 0 where they can't tell. Null: nothing is known of that
+	void Learn(const std::array<MotionSample, kCells>& samples, const float* shown, const Turn& turn, double focal) noexcept
+	{
+		if (!turn.known)
+			return;
+		for (uint32_t i = 0u; i < kCells; ++i)
+		{
+			const MotionSample& s = samples[i];
+			const Place at = Turned({ s.x, s.y }, turn.right, turn.down, focal);
+			const double moves = std::hypot(at.x - s.x, at.y - s.y); // if it turned with the view
+			if (!(moves > 1.5) || !std::isfinite(s.vx) || !std::isfinite(s.vy))
+				continue;
+			const bool now = std::hypot(s.vx, s.vy) < moves * 0.35 || (shown && shown[i] > 0.5f), turned = !now && std::hypot(at.x - s.x - s.vx, at.y - s.y - s.vy) < moves * 0.35;
+			const auto to = [&](float& what, bool on, float rate) { what += ((on ? 1.0f : 0.0f) - what) * rate * static_cast<float>((std::min)(moves / 4.0, 1.0)); };
+			to(still[i], now, now ? 0.2f : 0.3f);
+			if (now || turned)
+				to(belongs[i], now, now ? 0.2f : 0.1f);
+		}
+		Find();
+	}
+
+	Cell At(uint32_t x, uint32_t y) const noexcept { return cells[y * kX + x]; }
+	// Two bits for each, for WarpHold.hlsl
+	std::array<uint32_t, kCells / 16u> Packed() const noexcept
+	{
+		std::array<uint32_t, kCells / 16u> bits{};
+		for (uint32_t i = 0u; i < kCells; ++i)
+			bits[i / 16u] |= static_cast<uint32_t>(cells[i]) << (i % 16u * 2u);
+		return bits;
+	}
+
+private:
+	using Mask = std::array<bool, kCells>;
+	// Whether it is so for the place and its four neighbours, or for one of them. outside: what there is beyond the screen, next to each place
+	static Mask Around(const Mask& m, bool all, const Mask& outside) noexcept
+	{
+		Mask out{};
+		for (uint32_t y = 0u; y < kY; ++y)
+			for (uint32_t x = 0u; x < kX; ++x)
+			{
+				const uint32_t i = y * kX + x;
+				const bool own = m[i], left = x ? m[i - 1u] : outside[i], right = x + 1u < kX ? m[i + 1u] : outside[i], up = y ? m[i - kX] : outside[i],
+					down = y + 1u < kY ? m[i + kX] : outside[i];
+				out[i] = all ? own && left && right && up && down : own || left || right || up || down;
+			}
+		return out;
+	}
+
+	void Find() noexcept
+	{
+		cells = {};
+		Mask some{};
+		for (uint32_t i = 0u; i < kCells; ++i)
+			some[i] = belongs[i] > 0.4f;
+		some = Around(Around(some, false, some), true, some); // the gaps of one place belong to it
+
+		// The largest one that comes into the middle, or below it
+		Mask seen{}, best{};
+		uint32_t most = 0u;
+		std::array<uint16_t, kCells> open;
+		for (uint32_t from = 0u; from < kCells; ++from)
+		{
+			if (!some[from] || seen[from])
+				continue;
+			Mask one{};
+			uint32_t left = 0u, count = 0u;
+			bool middle = false;
+			open[left++] = static_cast<uint16_t>(from);
+			seen[from] = true;
+			while (left != 0u)
+			{
+				const uint32_t i = open[--left], x = i % kX, y = i / kX;
+				one[i] = true;
+				++count;
+				middle |= x >= 11u && x < 21u && y >= 6u;
+				const auto go = [&](uint32_t to) {
+					if (some[to] && !seen[to])
+					{
+						seen[to] = true;
+						open[left++] = static_cast<uint16_t>(to);
+					}
+				};
+				if (x) go(i - 1u);
+				if (x + 1u < kX) go(i + 1u);
+				if (y) go(i - kX);
+				if (y + 1u < kY) go(i + kX);
+			}
+			if (middle && count > most)
+			{
+				most = count;
+				best = one;
+			}
+		}
+		if (most < 6u || most * 10u > kCells * 6u) // a crosshair, or a menu
+		{
+			whole = false;
+			return;
+		}
+		uint32_t stands = 0u;
+		for (uint32_t i = 0u; i < kCells; ++i)
+			stands += best[i] && still[i] > 0.5f;
+		whole = stands * 100u > most * (whole ? 40u : 55u);
+		const Mask inside = Around(best, true, best);
+		for (uint32_t i = 0u; i < kCells; ++i)
+			if (best[i])
+				cells[i] = !whole ? Cell::Dropped : inside[i] ? Cell::Held : Cell::Edge;
+	}
+
+	std::array<float, kCells> still{}, belongs{};
+	std::array<Cell, kCells> cells{};
+	bool whole = false;
+};
+
 // ---- What the mouse does to the view -------------------------------------------------------------------------------------------------------
 
 class MouseLook

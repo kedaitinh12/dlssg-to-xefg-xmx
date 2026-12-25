@@ -20,7 +20,7 @@ namespace xemfg_standalone
 {
 
 inline constexpr uint32_t kMagic = 0x464D4558u; // "XEMF"
-inline constexpr uint32_t kVersion = 7u;
+inline constexpr uint32_t kVersion = 8u;
 inline constexpr uint32_t kSlots = 3u; // pictures on their way to the host
 
 enum class Api : uint32_t
@@ -158,6 +158,10 @@ struct Block
 	int64_t pictureCalled[kSlots];  // where it called to show this one
 	uint32_t pictureCalls[kSlots];  // how many such calls there were so far
 	std::atomic<uint32_t> menuAsked; // how often the menu's key came another way than by the keyboard's state: Windows gives it to the front from outside
+
+	// Host to front
+	alignas(8) std::atomic<uint64_t> through; // the last picture that the graphics card is through with
+	std::atomic<int64_t> throughAt[kSlots];   // since when, for the picture in the slot. 0: nobody saw
 };
 
 static_assert(std::atomic<uint64_t>::is_always_lock_free && std::atomic<int64_t>::is_always_lock_free && std::atomic<float>::is_always_lock_free);
@@ -171,7 +175,7 @@ static_assert(offsetof(Block, minimumInterval) == 1000u && offsetof(Block, beat)
 static_assert(offsetof(Block, gameMs) == 1048u && offsetof(Block, held) == 1064u);
 static_assert(sizeof(SceneFrame) == 96u && sizeof(SceneTextures) == 104u);
 static_assert(offsetof(Block, sceneTextures) == 1072u && offsetof(Block, scene) == 1176u && offsetof(Block, sceneText) == 1464u && offsetof(Block, oneAhead) == 1624u);
-static_assert(offsetof(Block, pictureBegan) == 1632u && offsetof(Block, pictureCalls) == 1680u && sizeof(Block) == 1696u);
+static_assert(offsetof(Block, pictureBegan) == 1632u && offsetof(Block, pictureCalls) == 1680u && offsetof(Block, through) == 1696u && sizeof(Block) == 1728u);
 
 // The words for hostReason
 enum class Reason : uint32_t

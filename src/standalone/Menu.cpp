@@ -279,8 +279,9 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		"frames come evenly. The short ones are held back a little, which costs up to two in a hundred pictures. Other games aren't touched. Not from\n"
 		"outside the game.");
 	ImGui::Checkbox("Keep the game from working ahead", &s.lowLatency);
-	Tip("The game goes on to its next picture only when the graphics card is through with the one before the last. Less delay where the graphics card is\n"
-		"what holds the game up, for a few frames a second. Games with Reflex, Anti-Lag 2 or XeLL do better with those. Not from outside the game.");
+	Tip("Where the graphics card is what holds the game up, its pictures wait for it, and with them what you did. The game goes on to its next picture\n"
+		"later then. Less delay, and hardly any frames a second for it. Games with Reflex, Anti-Lag 2 or XeLL do better with those. Not from outside\n"
+		"the game.");
 	ImGui::EndDisabled();
 	ImGui::Checkbox("V-Sync", &s.vsync);
 	Tip("No tearing without a variable refresh rate, for more latency.");
@@ -346,8 +347,8 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 	ImGui::Checkbox("Turn the frames with the mouse", &s.warp);
 	Tip("Every frame, the game's own and the generated ones, is turned to where the mouse points right before it is shown. Looking around then has\n"
 		"next to none of the delay of the game and of frame generation. Only turning: walking, aiming assistance and hits stay the game's.\n\n"
-		"It finds out by itself how the view follows the mouse, in a few seconds of looking around. The interface and the weapon stay in place, the\n"
-		"edges of the picture are stretched a little in a quick turn. Not for a gamepad.");
+		"It finds out by itself how the view follows the mouse, in a few seconds of looking around. The interface and the weapon stay in place. What\n"
+		"comes in at an edge is taken from the game's own pictures, and stretched a little in a quick turn. Not for a gamepad.");
 	ImGui::BeginDisabled(!s.warp);
 	ImGui::SliderInt("Strength", &s.warpStrength, 10, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
 	Tip("Less leaves more of the delay and has less to stretch at the edges.");

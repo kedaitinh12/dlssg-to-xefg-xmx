@@ -250,8 +250,10 @@ has next to none of the game's and of frame generation's delay then. It is off u
 - It needs a few seconds of looking around in the game to find out how the view follows the mouse. The tab says when it knows.
 - The interface stays in place where the game gives XeFG a picture without it, or the interface by itself. Without those, what stands still on
   the screen while the view turns is taken for it.
-- It pauses while there is a cursor, and does nothing for gamepads. In a quick turn the edges of the picture are stretched, and what is missing of
-  the turn beyond that is made up for less and less instead of stopping at once.
+- A hero seen from behind, a weapon or a wheel is held as a whole or turned as a whole, by how much of it stands still, so that it isn't torn.
+- It pauses while there is a cursor, and does nothing for gamepads. In a quick turn, what comes into the view at an edge is taken from the game's own
+  pictures before and behind the frame. Only what neither has is stretched, and what is missing of the turn beyond that is made up for less and less
+  instead of stopping at once.
 
 ### Even frames that hold the game back
 

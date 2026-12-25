@@ -1115,6 +1115,8 @@ private:
 		GamePicture game{ number, block.pictureCalls[slot], block.pictureBegan[slot], block.pictureCalled[slot], 0, block.held.load(std::memory_order_relaxed) };
 		if (const int64_t t = Now(); drawing || t - at < TicksPerSecond() / 1000) // else it was so before anybody looked
 			game.drawn = t;
+		block.throughAt[slot].store(game.drawn, std::memory_order_relaxed);
+		block.through.store(number, std::memory_order_release);
 		measure.Arrived(game);
 		if (measure.On())
 		{
@@ -1329,10 +1331,14 @@ private:
 
 		const auto index = static_cast<uint32_t>(&g - groups.data());
 		warp.Forget(index);
-		if ((Settings().warp || latencyOn.load(std::memory_order_relaxed)) && valid && !first && !warpFailed)
+		if ((Settings().warp || latencyOn.load(std::memory_order_relaxed)) && !warpFailed)
 		{
 			if (warp.Prepare(device.Get(), start.ini, OwnProcess(), width, height, motionWidth, motionHeight, workFormat))
-				warp.Keep(workList.Get(), index, motion.Get(), sceneHere ? scene.verticalFov : 0.0f);
+			{
+				warp.Copy(workList.Get(), g.picture.Get(), pictures + 1u);
+				if (valid && !first)
+					warp.Keep(workList.Get(), index, motion.Get(), sceneHere ? scene.verticalFov : 0.0f);
+			}
 			else
 			{
 				warpFailed = true;
