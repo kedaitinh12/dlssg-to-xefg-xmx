@@ -22,7 +22,9 @@ struct Resource { void* resource; ResourceDescription description; uint32_t stat
 struct Dimensions { uint32_t width, height; };
 struct Float2 { float x, y; };
 struct Rect { int32_t left, top, width, height; };
+#ifdef _WIN64   // XeMFG: none of these libraries has a 32-bit build
 static_assert(sizeof(Resource) == 48 && offsetof(Resource, state) == 40);
+#endif
 
 constexpr uint32_t kOk = 0, kError = 1, kUnknownDescType = 2, kRuntimeError = 3, kNoProvider = 4, kParameter = 6;
 
@@ -246,7 +248,9 @@ struct VkView
     int32_t format;
     uint32_t width, height;
 };
+#ifdef _WIN64
 static_assert(sizeof(VkView) == 48 && offsetof(VkView, format) == 36);
+#endif
 struct VkExecuteParams
 {
     VkView color, velocity, depth, exposureScale, responsiveMask, output;
