@@ -9,6 +9,7 @@
 //
 //   standalone_test64.exe <d3d9|d3d9ex|d3d10|d3d11|d3d12|opengl> [seconds]      next to the standalone's files
 //   standalone_test64.exe <d3d11scene|d3d12scene>                               the search for a game's depth and motion vectors
+//   UnityUpscalerBridge-test.exe <unity11|unity12>                               a game that calls for DLSS as that bridge does: a copy of the same program
 //
 // Each check says passed, failed or not run. The exit code is the number of failed ones. Without a GPU, Direct3D 9 is Windows' own on top of
 // Direct3D 12 and OpenGL is Windows' own of version 1.1, which has no shared textures.
@@ -24,6 +25,7 @@
 #include <DbgHelp.h>
 #include <wrl/client.h>
 
+#include "../../src/NGX.h"
 #include "../../src/standalone/scene/KnownTaa.h"
 
 #include <algorithm>
@@ -39,6 +41,8 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
@@ -725,6 +729,40 @@ void SceneChecks(const std::wstring& motion, const Find& find, const Play& play)
 	std::printf("the bar: %s\n", share(barRight, bar).c_str());
 }
 
+// The interface in a texture of its own: the generator has the scene without it, and the same picture everywhere else
+template <class Until, class Play>
+void ApartChecks(bool& apart, const std::wstring& motion, const std::wstring& hostLog, const Until& until, const Play& play)
+{
+	apart = true;
+	const bool crosses = until(90000.0, [&] { return Count(Text(hostLog), "the picture without the interface, 720x405 in format 28: for the generator") == 1u; });
+	Check("the scene without an interface that has its own texture is found", crosses);
+	if (!crosses || !play(12))
+		return;
+	int covered = 0, differ = 0, beside = 0, same = 0;
+	std::istringstream in(Text(motion));
+	std::string line;
+	while (std::getline(in, line))
+	{
+		float x = 0.0f, y = 0.0f, other[3]{};
+		int c[6]{};
+		if (sscanf_s(line.c_str(), "%f,%f,%f,%f,%f,%d,%d,%d,%d,%d,%d", &x, &y, &other[0], &other[1], &other[2], &c[0], &c[1], &c[2], &c[3], &c[4], &c[5]) != 11)
+			continue;
+		const auto within = [&](float by) { return x > kPanel[0] - by && x < kPanel[2] + by && y > kPanel[1] - by && y < kPanel[3] + by; };
+		const int most = (std::max)({ std::abs(c[0] - c[3]), std::abs(c[1] - c[4]), std::abs(c[2] - c[5]) });
+		if (within(-8.0f))
+			++covered, differ += most > 8;
+		else if (!within(8.0f))
+			++beside, same += most <= 1;
+	}
+	Check("behind the interface is the scene", covered >= 3 && differ * 4 >= covered * 3, std::to_string(differ) + " of " + std::to_string(covered) + " places");
+	Check("the rest is the picture that is shown", beside >= 60 && same == beside, std::to_string(same) + " of " + std::to_string(beside));
+	apart = false;
+}
+
+#ifdef _M_X64
+#include "bridge_games.h"
+#endif
+
 // Super resolution in the place of a game's own anti-aliasing, which is known by its shader. The game's pass writes two pictures and the scene feed
 // can't tell by itself which is shown, nor which way round the offset is
 template <class Until, class Play>
@@ -1221,10 +1259,16 @@ void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 }
 
 // The same program with another game. There is one host to a process, so this has its own
-int Another(const wchar_t* api, double seconds)
+int Another(const wchar_t* api, double seconds, const wchar_t* name = nullptr)
 {
 	wchar_t path[MAX_PATH]{}, line[MAX_PATH + 64]{};
 	GetModuleFileNameW(nullptr, path, MAX_PATH);
+	if (name)
+	{
+		const std::wstring copy = Folder() + name;
+		Check("the program has the bridge's name", CopyFileW(path, copy.c_str(), FALSE) != FALSE);
+		wcscpy_s(path, copy.c_str());
+	}
 	std::swprintf(line, std::size(line), L"\"%ls\" %ls %.0f", path, api, seconds);
 	STARTUPINFOW si{};
 	si.cb = sizeof(si);
@@ -1237,7 +1281,7 @@ int Another(const wchar_t* api, double seconds)
 	std::fflush(stdout);
 	if (CreateProcessW(path, line, nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi))
 	{
-		if (WaitForSingleObject(pi.hProcess, 240000u) != WAIT_OBJECT_0)
+		if (WaitForSingleObject(pi.hProcess, 360000u) != WAIT_OBJECT_0)
 			TerminateProcess(pi.hProcess, 1u);
 		WaitForSingleObject(pi.hProcess, INFINITE);
 		GetExitCodeProcess(pi.hProcess, &code);
@@ -1268,7 +1312,9 @@ int main(int argc, char** argv)
 	if (api == "d3d11" && sizeof(void*) == 8u)
 		gFailed += Another(L"d3d11twice", seconds) + Another(L"d3d11steady", seconds) + Another(L"d3d11slow", seconds) + Another(L"outside", seconds);
 	if (api == "d3d11scene" && sizeof(void*) == 8u)
-		gFailed += Another(L"d3d11taa", seconds);
+		gFailed += Another(L"d3d11taa", seconds) + Another(L"unity11", seconds, L"UnityUpscalerBridge-test.exe");
+	if (api == "d3d12scene" && sizeof(void*) == 8u)
+		gFailed += Another(L"unity12", seconds, L"UnityUpscalerBridge-test.exe");
 	if (api == "d3d12" && sizeof(void*) == 8u)
 		for (const wchar_t* const other : { L"d3d12ahead", L"sr_xess", L"sr_fsr3", L"sr_fsr4", L"sr_fsr4shaders" })
 			gFailed += Another(other, seconds);
@@ -1289,12 +1335,12 @@ int main(int argc, char** argv)
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", L"1");
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", record.c_str());
 	const bool taa = api == "d3d11taa", scene = api == "d3d11scene" || api == "d3d12scene", looking = api == "d3d11look", twice = api == "d3d11twice", steady = api == "d3d11steady", slowly = api == "d3d11slow",
-		waits = api == "d3d12ahead";
+		waits = api == "d3d12ahead", unity = api == "unity11" || api == "unity12";
 	// The scene feed only believes motion vectors after comparing 2000 places of a picture, one in 8 x 8 pixels
-	const UINT startWidth = scene ? 800u : taa ? 576u : 320u, startHeight = scene ? 450u : taa ? 324u : 200u;
+	const UINT startWidth = scene || unity ? 800u : taa ? 576u : 320u, startHeight = scene || unity ? 450u : taa ? 324u : 200u;
 	const auto set = [&](const wchar_t* key, const std::wstring& value) { WritePrivateProfileStringW(L"Standalone", key, value.c_str(), (folder + L"XeMFG-Standalone.ini").c_str()); };
 	const auto setFeed = [&](const wchar_t* key, const wchar_t* value) { WritePrivateProfileStringW(L"SceneFeed", key, value, (folder + L"XeMFG-Standalone.ini").c_str()); };
-	set(L"SceneData", scene || taa ? L"1" : L"0");
+	set(L"SceneData", scene || taa || unity ? L"1" : L"0");
 	set(L"FrameWarp", looking ? L"1" : L"0");
 	set(L"TargetFps", std::to_wstring(steady ? kSteadyFps : 0));
 	// This game is slow itself on a software renderer, under ten pictures a second, and has its frames all the same but where that is what is tested
@@ -1323,7 +1369,7 @@ int main(int argc, char** argv)
 	set(L"Notices", L"0"); // the pictures are looked at
 	const std::wstring motion = folder + L"motion.csv";
 	DeleteFileW(motion.c_str());
-	SetEnvironmentVariableW(L"XEMFG_STANDALONE_MOTION", scene ? motion.c_str() : nullptr);
+	SetEnvironmentVariableW(L"XEMFG_STANDALONE_MOTION", scene || unity ? motion.c_str() : nullptr);
 	std::printf("== %s, %d-bit\n", api.c_str(), static_cast<int>(sizeof(void*) * 8u));
 	std::printf("WARP: %s\n", LoadLibraryW((tests + (sizeof(void*) == 8u ? L"warp\\x64\\d3d10warp.dll" : L"warp\\win32\\d3d10warp.dll")).c_str()) ? "the package's" : "Windows' own");
 
@@ -1357,6 +1403,16 @@ int main(int argc, char** argv)
 		if (!ready)
 			return 1;
 	}
+#ifdef _M_X64
+	if (taa)
+		Check("a game's own search for DLSS stays its own", Bridge::Finds() == nullptr);
+	if (unity)
+	{
+		Check("the bridge finds no DLSS here as long as super resolution is off", Bridge::Finds() == nullptr);
+		set(L"SuperResolution", L"1");
+		Check("with it on it does", Bridge::Finds() == GetModuleHandleW(L"XeMFG-Standalone64.asi"));
+	}
+#endif
 
 	WNDCLASSW wc{};
 	wc.lpfnWndProc = DefWindowProcW;
@@ -1395,6 +1451,16 @@ int main(int argc, char** argv)
 		smoothed = g.get();
 		game = std::move(g);
 	}
+#ifdef _M_X64
+	else if (api == "unity11")
+		game = std::make_unique<BridgeGame11>();
+	else if (api == "unity12")
+	{
+		auto g = std::make_unique<BridgeGame12>();
+		twelve = g.get();
+		game = std::move(g);
+	}
+#endif
 	else if (looking)
 	{
 		auto g = std::make_unique<LookGame11>();
@@ -1424,7 +1490,7 @@ int main(int argc, char** argv)
 
 	// How fast the host is on WARP depends on the machine. So the game first goes on until frames come, then as slow as the host needs it
 	int n = 0, x = 0;
-	double period = scene || taa ? 250.0 : 33.0; // both of a scene's sides are at work on the same processor
+	double period = scene || taa || unity ? 250.0 : 33.0; // both of a scene's sides are at work on the same processor
 	double unsteady = 0.2;                // the pictures come up to this share of the period too early or too late
 	const auto frame = [&](Seen* seen) {
 		MSG m{};
@@ -1535,7 +1601,7 @@ int main(int argc, char** argv)
 		}
 		Check("Windows gives the window's picture", Count(Text(log), "the window's picture") == 1u);
 	}
-	const bool started = until(scene || taa ? 120000.0 : 40000.0, [&] { return shownFrames() >= (scene || taa ? 12u : 24u); });
+	const bool started = until(scene || taa || unity ? 120000.0 : 40000.0, [&] { return shownFrames() >= (scene || taa || unity ? 12u : 24u); });
 	Check("the host shows its frames", started && Count(Text(log), "host: showing") >= 1u && Count(Text(hostLog), "host: showing") >= 1u, std::to_string(shownFrames()) + " frames, " +
 		std::to_string(n) + " pictures");
 	const double median = HostsTime(Record(record));
@@ -1550,6 +1616,12 @@ int main(int argc, char** argv)
 		SetWindowPos(window, HWND_TOPMOST, 40, 40, 720, 405, SWP_SHOWWINDOW);
 		const bool resized = game->Resize(720u, 405u) && until(90000.0, [&] { return Count(Text(hostLog), "the game's depth and motion vectors, 720x405") == 1u; });
 		Check("they are found again after a new size", resized && play(8, nullptr) && shownFrames() > before + 8u);
+		{
+			auto* const eleven = dynamic_cast<SceneGame11*>(game.get());
+			set(L"FindInterface", L"1");
+			ApartChecks(eleven ? eleven->apart : dynamic_cast<SceneGame12&>(*game).apart, motion, hostLog, until, [&](int pictures) { return play(pictures, nullptr); });
+			set(L"FindInterface", L"0");
+		}
 		// The game has no engine that would draw another size, so its picture is only gone over: DittoSR at the picture's own size
 		setFeed(L"DlssMode", L"dlaa");
 		set(L"SuperResolution", L"1");
@@ -1576,6 +1648,26 @@ int main(int argc, char** argv)
 		set(L"SuperResolution", L"0");
 		return finish();
 	}
+#ifdef _M_X64
+	if (unity)
+	{
+		auto& played = static_cast<BridgeGame&>(*game);
+		period = std::clamp(1.35 * median, 33.0, 2000.0);
+		std::printf("a picture takes the host %.0f ms here, so the game shows one every %.0f ms\n", median, period);
+		BridgeChecks(played, motion, [&] { return until(120000.0, [&] { return Count(Text(hostLog), "motion is the game's") >= 1u; }); }, [&](int pictures) { return play(pictures, nullptr); });
+		const auto once = [&](const char* text) { return Count(Text(hostLog), text) == 1u; };
+		Check("the picture without the interface crosses over once", once("the picture without the interface, 800x450 in format 28: for the generator"));
+		size_t before = shownFrames();
+		SetWindowPos(window, HWND_TOPMOST, 40, 40, 720, 405, SWP_SHOWWINDOW);
+		const bool resized = game->Resize(720u, 405u) && until(90000.0, [&] { return once("the game's depth and motion vectors, 360x202") && once("interface, 720x405 in format 28: for the generator"); });
+		Check("they are taken again after a new size", resized && play(8, nullptr) && shownFrames() > before + 8u);
+		// The bridge ends itself for the rest of the game when a call fails, so what is off counts at the next start
+		set(L"SuperResolution", L"0");
+		before = shownFrames();
+		Check("switched off, it goes on until the game ends", play(12, nullptr) && shownFrames() > before + 6u && played.bridge.refused == 0u, std::to_string(played.bridge.refused) + " refused");
+		return finish();
+	}
+#endif
 	if (taa)
 	{
 		TaaChecks(*smoothed, log, told, until, [&](int pictures) { return play(pictures, nullptr); });
