@@ -13,6 +13,9 @@
 
 #include "XemfgUnityTake.h"
 
+#include <atomic>
+#include <cstdio>
+#include <thread>
 #include <d3d11_4.h>
 #include <intrin.h>
 
