@@ -16,5 +16,10 @@ namespace AmdLinAlgUnlock
 
 	// Registers a post-LoadLibraryExW observer (used by VulkanHost to share the single kernelbase!LoadLibraryExW
 	// MinHook detour without colliding with AmdLinAlgUnlock). Installs and enables the hook once if not yet active.
+	// Up to four, each called for every library that is loaded; one that is there already isn't added again.
 	bool RegisterLoadLibraryObserver(LoadLibraryObserver observer, std::string& why);
+
+	// Asked before a library is loaded as code: the path to load instead of name, or an empty one. One for the process, over the same hook.
+	using LoadLibraryRedirect = std::wstring(*)(LPCWSTR name);
+	bool SetLoadLibraryRedirect(LoadLibraryRedirect redirect, std::string& why);
 } // namespace AmdLinAlgUnlock

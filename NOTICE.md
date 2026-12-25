@@ -7,6 +7,10 @@
 `runtime_layout.generated.h`, `runtime_payload.*`, `port/model_port.h`, `port/shader_port.h`, the tensor-core
 route and kernels in `xess/cuda/`, and the NVAPI ownership helpers in `adapter_discovery.h` and `overlay_native.h`.
 
+`src/ngx/dlss_sr.cpp`, `dlss_sr.h` and `dlss_sr_policy.h` (the presets of DLSS Super Resolution and Ray Reconstruction) and
+`tests/ngx/dlss_sr_test.cpp` are its version 1.8.1's `source/native/dlss_sr.*`, `dlss_sr_policy.h` and
+`tests/ampere_runtime/sr_preset_tests.cpp`, without `dlss_sr_override.h`.
+
 MIT License, Copyright (c) 2026 Michael Robles. The build writes a copy next to the generated program set. The full text
 is reproduced here:
 
