@@ -7,6 +7,13 @@ Texture2D<float4> source : register(t0);
 RWTexture2D<float4> target : register(u0);
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) { target[id.xy] = source.Load(int3(id.xy,0)); }
+#elif VECTORS
+// MFG Unlock 2.0.0: motion vectors of two 32-bit floats, a format DirectX 11 cannot share with DirectX 12, into two
+// 16-bit ones.
+Texture2D<float2> source : register(t0);
+RWTexture2D<float2> target : register(u0);
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) { target[id.xy] = source.Load(int3(id.xy,0)); }
 #else
 cbuffer Region : register(b0) { uint2 origin; uint reversed; uint reserved; };
 #if READ_MS

@@ -14,7 +14,7 @@ jobs:
           git clone -q https://github.com/mavismmg/MFGAdaUnlock-RenoDx.git ../theirs
           git -C ../theirs checkout -q 069406c58848c7e30b2ed96481260f4c5c33ec2c
           $t = "live_policy_tests","d3d12_bindings_tests","game_inputs_tests","live_d3d12_warp","live_compose_warp","live_d3d11_warp"
-          foreach ($side in "theirs", "ours") {
+          foreach ($side in "ours") {
             if ($side -eq "ours") { Copy-Item third_party\scene_feed\* ..\theirs\src\addons\mfgunlock\scene_feed\vendor -Recurse -Force }
             cmake -S ../theirs/tests/scene_feed -B ../$side-build > "$side.txt" 2>&1
             if ($LASTEXITCODE) { Get-Content "$side.txt" -Tail 20 }

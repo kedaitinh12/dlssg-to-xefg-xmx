@@ -761,6 +761,7 @@ void ApartChecks(bool& apart, const std::wstring& motion, const std::wstring& ho
 
 #ifdef _M_X64
 #include "bridge_games.h"
+#include "built_game.h"
 #endif
 
 // Super resolution in the place of a game's own anti-aliasing, which is known by its shader. The game's pass writes two pictures and the scene feed
@@ -1314,7 +1315,7 @@ int main(int argc, char** argv)
 	if (api == "d3d11scene" && sizeof(void*) == 8u)
 		gFailed += Another(L"d3d11taa", seconds) + Another(L"unity11", seconds, L"UnityUpscalerBridge-test.exe");
 	if (api == "d3d12scene" && sizeof(void*) == 8u)
-		gFailed += Another(L"unity12", seconds, L"UnityUpscalerBridge-test.exe");
+		gFailed += Another(L"unity12", seconds, L"UnityUpscalerBridge-test.exe") + Another(L"d3d12built", seconds) + Another(L"d3d12queues", seconds);
 	if (api == "d3d12" && sizeof(void*) == 8u)
 		for (const wchar_t* const other : { L"d3d12ahead", L"sr_xess", L"sr_fsr3", L"sr_fsr4", L"sr_fsr4shaders" })
 			gFailed += Another(other, seconds);
@@ -1334,13 +1335,13 @@ int main(int argc, char** argv)
 			Sleep(100);
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", L"1");
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", record.c_str());
-	const bool taa = api == "d3d11taa", scene = api == "d3d11scene" || api == "d3d12scene", looking = api == "d3d11look", twice = api == "d3d11twice", steady = api == "d3d11steady", slowly = api == "d3d11slow",
-		waits = api == "d3d12ahead", unity = api == "unity11" || api == "unity12";
+	const bool taa = api == "d3d11taa", scene = api == "d3d11scene" || api == "d3d12scene" || api == "d3d12queues", looking = api == "d3d11look", twice = api == "d3d11twice", steady = api == "d3d11steady", slowly = api == "d3d11slow",
+		waits = api == "d3d12ahead", unity = api == "unity11" || api == "unity12", within = api == "d3d12built";
 	// The scene feed only believes motion vectors after comparing 2000 places of a picture, one in 8 x 8 pixels
-	const UINT startWidth = scene || unity ? 800u : taa ? 576u : 320u, startHeight = scene || unity ? 450u : taa ? 324u : 200u;
+	const UINT startWidth = scene || unity || within ? 800u : taa ? 576u : 320u, startHeight = scene || unity || within ? 450u : taa ? 324u : 200u;
 	const auto set = [&](const wchar_t* key, const std::wstring& value) { WritePrivateProfileStringW(L"Standalone", key, value.c_str(), (folder + L"XeMFG-Standalone.ini").c_str()); };
 	const auto setFeed = [&](const wchar_t* key, const wchar_t* value) { WritePrivateProfileStringW(L"SceneFeed", key, value, (folder + L"XeMFG-Standalone.ini").c_str()); };
-	set(L"SceneData", scene || taa || unity ? L"1" : L"0");
+	set(L"SceneData", scene || taa || unity || within ? L"1" : L"0");
 	set(L"FrameWarp", looking ? L"1" : L"0");
 	set(L"TargetFps", std::to_wstring(steady ? kSteadyFps : 0));
 	// This game is slow itself on a software renderer, under ten pictures a second, and has its frames all the same but where that is what is tested
@@ -1369,7 +1370,7 @@ int main(int argc, char** argv)
 	set(L"Notices", L"0"); // the pictures are looked at
 	const std::wstring motion = folder + L"motion.csv";
 	DeleteFileW(motion.c_str());
-	SetEnvironmentVariableW(L"XEMFG_STANDALONE_MOTION", scene || unity ? motion.c_str() : nullptr);
+	SetEnvironmentVariableW(L"XEMFG_STANDALONE_MOTION", scene || unity || within ? motion.c_str() : nullptr);
 	std::printf("== %s, %d-bit\n", api.c_str(), static_cast<int>(sizeof(void*) * 8u));
 	std::printf("WARP: %s\n", LoadLibraryW((tests + (sizeof(void*) == 8u ? L"warp\\x64\\d3d10warp.dll" : L"warp\\win32\\d3d10warp.dll")).c_str()) ? "the package's" : "Windows' own");
 
@@ -1435,9 +1436,9 @@ int main(int argc, char** argv)
 		twelve = plain = g.get();
 		game = std::move(g);
 	}
-	else if (api == "d3d12scene")
+	else if (api == "d3d12scene" || api == "d3d12queues")
 	{
-		auto g = std::make_unique<SceneGame12>();
+		auto g = std::make_unique<SceneGame12>(api == "d3d12queues");
 		twelve = g.get();
 		game = std::move(g);
 	}
@@ -1457,6 +1458,12 @@ int main(int argc, char** argv)
 	else if (api == "unity12")
 	{
 		auto g = std::make_unique<BridgeGame12>();
+		twelve = g.get();
+		game = std::move(g);
+	}
+	else if (within)
+	{
+		auto g = std::make_unique<BuiltGame>();
 		twelve = g.get();
 		game = std::move(g);
 	}
@@ -1490,7 +1497,7 @@ int main(int argc, char** argv)
 
 	// How fast the host is on WARP depends on the machine. So the game first goes on until frames come, then as slow as the host needs it
 	int n = 0, x = 0;
-	double period = scene || taa || unity ? 250.0 : 33.0; // both of a scene's sides are at work on the same processor
+	double period = scene || taa || unity || within ? 250.0 : 33.0; // both of a scene's sides are at work on the same processor
 	double unsteady = 0.2;                // the pictures come up to this share of the period too early or too late
 	const auto frame = [&](Seen* seen) {
 		MSG m{};
@@ -1601,7 +1608,7 @@ int main(int argc, char** argv)
 		}
 		Check("Windows gives the window's picture", Count(Text(log), "the window's picture") == 1u);
 	}
-	const bool started = until(scene || taa || unity ? 120000.0 : 40000.0, [&] { return shownFrames() >= (scene || taa || unity ? 12u : 24u); });
+	const bool started = until(scene || taa || unity || within ? 120000.0 : 40000.0, [&] { return shownFrames() >= (scene || taa || unity || within ? 12u : 24u); });
 	Check("the host shows its frames", started && Count(Text(log), "host: showing") >= 1u && Count(Text(hostLog), "host: showing") >= 1u, std::to_string(shownFrames()) + " frames, " +
 		std::to_string(n) + " pictures");
 	const double median = HostsTime(Record(record));
@@ -1611,6 +1618,8 @@ int main(int argc, char** argv)
 		period = std::clamp(1.35 * median, 33.0, 2000.0);
 		std::printf("a picture takes the host %.0f ms here, so the game shows one every %.0f ms\n", median, period);
 		SceneChecks(motion, [&] { return until(120000.0, [&] { return Count(Text(hostLog), "motion is the game's") >= 1u; }); }, [&](int pictures) { return play(pictures, nullptr); });
+		if (api == "d3d12queues")
+			return finish();
 		// Another size: what crosses over is made again
 		size_t before = shownFrames();
 		SetWindowPos(window, HWND_TOPMOST, 40, 40, 720, 405, SWP_SHOWWINDOW);
@@ -1665,6 +1674,15 @@ int main(int argc, char** argv)
 		set(L"SuperResolution", L"0");
 		before = shownFrames();
 		Check("switched off, it goes on until the game ends", play(12, nullptr) && shownFrames() > before + 6u && played.bridge.refused == 0u, std::to_string(played.bridge.refused) + " refused");
+		return finish();
+	}
+	if (within)
+	{
+		auto& built = static_cast<BuiltGame&>(*game);
+		period = std::clamp(1.35 * median, 33.0, 2000.0);
+		std::printf("a picture takes the host %.0f ms here, so the game shows one every %.0f ms\n", median, period);
+		BuiltChecks(built, motion, [&](const char* text) { return until(120000.0, [&] { return Count(Text(hostLog), text) + Count(Text(log), text) >= 1u; }); },
+			[&](int pictures) { return play(pictures, nullptr); }, [&](bool on) { set(L"SuperResolution", on ? L"1" : L"0"); });
 		return finish();
 	}
 #endif

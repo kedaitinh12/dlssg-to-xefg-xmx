@@ -342,7 +342,12 @@ private:
 class SceneGame12 final : public Game, public DebugMessages
 {
 public:
-	~SceneGame12() override { Wait(done); }
+	// read: another queue reads the depth and the motion vectors while the picture is shown, as an engine's ambient light for the next picture does
+	explicit SceneGame12(bool read = false) : elsewhere(read) {}
+	~SceneGame12() override
+	{
+		Wait(done);
+	}
 	bool apart = false; // the panel is drawn into a texture of its own from now on, and laid over the scene by the last pass
 	bool Start(HWND window, UINT w, UINT h) override
 	{
@@ -397,6 +402,8 @@ public:
 		d.DSVFormat = DXGI_FORMAT_UNKNOWN;
 		if (FAILED(device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&panelPso))))
 			return false;
+		if (elsewhere && !Other())
+			return false;
 		const auto chainDesc = ChainDesc(w, h);
 		ComPtr<IDXGISwapChain1> c;
 		return SUCCEEDED(factory->CreateSwapChainForHwnd(queue.Get(), window, &chainDesc, nullptr, nullptr, &c)) && SUCCEEDED(c.As(&chain)) && Targets(w, h);
@@ -411,7 +418,7 @@ public:
 		list->Reset(allocators[i].Get(), scenePso.Get());
 		D3D12_RESOURCE_BARRIER b[2]{};
 		b[0].Transition = { buffers[i].Get(), 0, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET };
-		b[1].Transition = { velocity.Get(), 0, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET };
+		b[1].Transition = { velocity.Get(), 0, kReads, D3D12_RESOURCE_STATE_RENDER_TARGET };
 		list->ResourceBarrier(2, b);
 		const UINT step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 		D3D12_CPU_DESCRIPTOR_HANDLE targets[2] = { heap->GetCPUDescriptorHandleForHeapStart(), heap->GetCPUDescriptorHandleForHeapStart() };
@@ -425,7 +432,9 @@ public:
 			t.Transition = { r.Get(), 0, from, to };
 			list->ResourceBarrier(1, &t);
 		};
-		constexpr auto kDrawn = D3D12_RESOURCE_STATE_RENDER_TARGET, kReads = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+		constexpr auto kDrawn = D3D12_RESOURCE_STATE_RENDER_TARGET;
+		if (elsewhere)
+			move(depth, kReads, D3D12_RESOURCE_STATE_DEPTH_WRITE);
 		if (apart)
 			move(own, kReads, kDrawn);
 		const auto z = depthHeap->GetCPUDescriptorHandleForHeapStart();
@@ -475,9 +484,15 @@ public:
 		for (auto& t : b)
 			std::swap(t.Transition.StateBefore, t.Transition.StateAfter);
 		list->ResourceBarrier(2, b);
+		if (elsewhere)
+			move(depth, D3D12_RESOURCE_STATE_DEPTH_WRITE, kReads);
 		list->Close();
 		ID3D12CommandList* lists[] = { list.Get() };
+		if (elsewhere)
+			queue->Wait(otherFence.Get(), done); // the last picture's reads
 		queue->ExecuteCommandLists(1, lists);
+		if (elsewhere)
+			Reads(i);
 		const HRESULT hr = chain->Present(0, 0);
 		queue->Signal(fence.Get(), ++done);
 		used[i] = done;
@@ -494,6 +509,68 @@ public:
 	}
 
 private:
+	static constexpr auto kReads = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	bool Other()
+	{
+		constexpr char kShader[] = R"(
+Texture2D<float> depth : register(t0); Texture2D<float2> velocity : register(t1); RWByteAddressBuffer sum : register(u0);
+[numthreads(8, 8, 1)] void Cs(uint2 id : SV_DispatchThreadID)
+{
+	float all = 0;
+	for (uint i = 0; i < 64; ++i)
+		all += depth.Load(int3(id + uint2(i % 8, i / 8), 0)) + velocity.Load(int3(id + uint2(i % 8, i / 8), 0)).x;
+	uint before;
+	sum.InterlockedAdd(0, uint(all), before);
+}
+)";
+		const auto code = ShaderCode(kShader, sizeof(kShader) - 1u, "Cs", "cs_5_0");
+		const D3D12_DESCRIPTOR_RANGE range{ D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 0, 0, 0 };
+		D3D12_ROOT_PARAMETER p[2]{};
+		p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+		p[0].DescriptorTable = { 1, &range };
+		p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+		const D3D12_ROOT_SIGNATURE_DESC desc{ 2, p, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE };
+		const D3D12_COMMAND_QUEUE_DESC q{ D3D12_COMMAND_LIST_TYPE_COMPUTE };
+		const D3D12_DESCRIPTOR_HEAP_DESC h{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 2, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 };
+		const D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_DEFAULT };
+		const D3D12_RESOURCE_DESC b{ D3D12_RESOURCE_DIMENSION_BUFFER, 0, 256, 1, 1, 1, DXGI_FORMAT_UNKNOWN, { 1, 0 }, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS };
+		ComPtr<ID3DBlob> blob, error;
+		if (!code || FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)) ||
+			FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&otherRoot))) || FAILED(device->CreateCommandQueue(&q, IID_PPV_ARGS(&other))) ||
+			FAILED(device->CreateDescriptorHeap(&h, IID_PPV_ARGS(&otherViews))) || FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&otherFence))) || FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&drawn))) ||
+			FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &b, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&sum))))
+			return false;
+		D3D12_COMPUTE_PIPELINE_STATE_DESC d{};
+		d.pRootSignature = otherRoot.Get();
+		d.CS = { code->GetBufferPointer(), code->GetBufferSize() };
+		for (auto& a : otherAllocators)
+			if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COMPUTE, IID_PPV_ARGS(&a))))
+				return false;
+		return SUCCEEDED(device->CreateComputePipelineState(&d, IID_PPV_ARGS(&otherPso))) &&
+			SUCCEEDED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, otherAllocators[0].Get(), nullptr, IID_PPV_ARGS(&otherList))) && SUCCEEDED(otherList->Close());
+	}
+	// On the other queue, after what the game's list has drawn and with nothing that waits for it before the next picture. Its list begins with a barrier
+	// that names no texture, as some libraries' do
+	void Reads(UINT i)
+	{
+		queue->Signal(drawn.Get(), done + 1u);
+		other->Wait(drawn.Get(), done + 1u);
+		otherAllocators[i]->Reset();
+		otherList->Reset(otherAllocators[i].Get(), otherPso.Get());
+		D3D12_RESOURCE_BARRIER none{};
+		none.Type = D3D12_RESOURCE_BARRIER_TYPE_ALIASING;
+		otherList->ResourceBarrier(1, &none);
+		ID3D12DescriptorHeap* const heaps[] = { otherViews.Get() };
+		otherList->SetDescriptorHeaps(1, heaps);
+		otherList->SetComputeRootSignature(otherRoot.Get());
+		otherList->SetComputeRootDescriptorTable(0, otherViews->GetGPUDescriptorHandleForHeapStart());
+		otherList->SetComputeRootUnorderedAccessView(1, sum->GetGPUVirtualAddress());
+		otherList->Dispatch(width / 8u, height / 8u, 1);
+		otherList->Close();
+		ID3D12CommandList* lists[] = { otherList.Get() };
+		other->ExecuteCommandLists(1, lists);
+		other->Signal(otherFence.Get(), done + 1u);
+	}
 	bool Apart()
 	{
 		const auto code = [](const char* entry, const char* profile) { return ShaderCode(kApartShader, sizeof(kApartShader) - 1u, entry, profile); };
@@ -538,7 +615,7 @@ private:
 		target.ptr += static_cast<SIZE_T>(4) * device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 		for (auto* const r : { std::addressof(own), std::addressof(layer) })
 		{
-			if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &t, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear, IID_PPV_ARGS(r->ReleaseAndGetAddressOf()))))
+			if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &t, kReads, &clear, IID_PPV_ARGS(r->ReleaseAndGetAddressOf()))))
 				return false;
 			device->CreateRenderTargetView(r->Get(), nullptr, target);
 			device->CreateShaderResourceView(r->Get(), nullptr, read);
@@ -563,24 +640,41 @@ private:
 		D3D12_RESOURCE_DESC d{ D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, w, h, 1, 1, DXGI_FORMAT_R16G16_FLOAT, { 1, 0 }, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET };
 		D3D12_CLEAR_VALUE clear{};
 		clear.Format = d.Format;
-		if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear, IID_PPV_ARGS(velocity.ReleaseAndGetAddressOf()))))
+		if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, kReads, &clear, IID_PPV_ARGS(velocity.ReleaseAndGetAddressOf()))))
 			return false;
 		device->CreateRenderTargetView(velocity.Get(), nullptr, at);
 		d.Format = DXGI_FORMAT_D32_FLOAT;
 		d.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
 		clear.Format = d.Format;
 		clear.DepthStencil.Depth = 1.0f;
-		if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_DEPTH_WRITE, &clear, IID_PPV_ARGS(depth.ReleaseAndGetAddressOf()))))
+		if (elsewhere)
+			d.Format = DXGI_FORMAT_R32_TYPELESS;
+		if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, elsewhere ? kReads : D3D12_RESOURCE_STATE_DEPTH_WRITE, &clear, IID_PPV_ARGS(depth.ReleaseAndGetAddressOf()))))
 			return false;
-		device->CreateDepthStencilView(depth.Get(), nullptr, depthHeap->GetCPUDescriptorHandleForHeapStart());
+		const D3D12_DEPTH_STENCIL_VIEW_DESC view{ DXGI_FORMAT_D32_FLOAT, D3D12_DSV_DIMENSION_TEXTURE2D };
+		device->CreateDepthStencilView(depth.Get(), &view, depthHeap->GetCPUDescriptorHandleForHeapStart());
+		if (elsewhere)
+		{
+			auto read = otherViews->GetCPUDescriptorHandleForHeapStart();
+			D3D12_SHADER_RESOURCE_VIEW_DESC s{};
+			s.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+			s.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+			s.Texture2D.MipLevels = 1;
+			s.Format = DXGI_FORMAT_R32_FLOAT;
+			device->CreateShaderResourceView(depth.Get(), &s, read);
+			read.ptr += device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+			s.Format = DXGI_FORMAT_R16G16_FLOAT;
+			device->CreateShaderResourceView(velocity.Get(), &s, read);
+		}
 		return true;
 	}
-	bool Wait(UINT64 value)
+	bool Wait(UINT64 value) { return Wait(fence.Get(), value) && Wait(otherFence.Get(), value); }
+	static bool Wait(ID3D12Fence* which, UINT64 value)
 	{
-		if (!fence || fence->GetCompletedValue() >= value)
+		if (!which || which->GetCompletedValue() >= value)
 			return true;
 		const HANDLE e = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-		fence->SetEventOnCompletion(value, e);
+		which->SetEventOnCompletion(value, e);
 		const bool ok = WaitForSingleObject(e, 5000) == WAIT_OBJECT_0;
 		CloseHandle(e);
 		return ok;
@@ -595,6 +689,15 @@ private:
 	ComPtr<ID3D12Fence> fence;
 	ComPtr<ID3D12Resource> buffers[3], velocity, depth, own, layer;
 	ComPtr<IDXGISwapChain3> chain;
+	const bool elsewhere;
+	ComPtr<ID3D12CommandQueue> other;
+	ComPtr<ID3D12CommandAllocator> otherAllocators[3];
+	ComPtr<ID3D12GraphicsCommandList> otherList;
+	ComPtr<ID3D12RootSignature> otherRoot;
+	ComPtr<ID3D12PipelineState> otherPso;
+	ComPtr<ID3D12DescriptorHeap> otherViews;
+	ComPtr<ID3D12Fence> otherFence, drawn;
+	ComPtr<ID3D12Resource> sum;
 	UINT64 done = 0u, used[3]{};
 	int pan = 0, before = 0;
 };
