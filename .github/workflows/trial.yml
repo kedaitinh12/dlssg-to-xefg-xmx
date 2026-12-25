@@ -1,0 +1,28 @@
+name: Trial, the Vulkan shaders that go along a turn
+on:
+  push:
+permissions:
+  contents: read
+jobs:
+  spv:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          sudo apt-get update >/dev/null
+          sudo apt-get install -y --no-install-recommends spirv-tools glslang-tools >/dev/null
+          glslangValidator --version | head -2; spirv-opt --version | head -1
+      - name: Model 16's once more, which should give the files that are here
+        run: |
+          python3 tools/BuildDeltaWarp.py --build-model16 | grep -v "^OK" | tail -20 || true
+          git status --short | head -40
+          git checkout -- third_party
+      - name: The new ones
+        run: |
+          python3 tools/BuildDeltaWarp.py --build-turns | tail -45 || true
+          git status --short | wc -l
+          cd third_party/delta_fg
+          sha256sum *Turn.spv manifest.json
+          echo "BEGIN FILES"; tar c --sort=name --owner=0 --group=0 --mtime=2026-01-01 *Turn.spv manifest.json | xz -9e | base64 -w 120; echo "END FILES"
