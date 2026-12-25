@@ -7,8 +7,14 @@ namespace single_overlay::native {
 using LoaderCallout = BOOLEAN (NTAPI*)();
 // The loader lock (PEB+0x110) as the session diagnostics read it.
 inline const RTL_CRITICAL_SECTION* LoaderLock() noexcept {
+#ifdef _WIN64
     const auto* peb = reinterpret_cast<const unsigned char*>(__readgsqword(0x60));
-    return peb ? *reinterpret_cast<RTL_CRITICAL_SECTION* const*>(peb + 0x110) : nullptr;
+    constexpr size_t kLock = 0x110;
+#else   // XeMFG: 32-bit games
+    const auto* peb = reinterpret_cast<const unsigned char*>(__readfsdword(0x30));
+    constexpr size_t kLock = 0xA0;
+#endif
+    return peb ? *reinterpret_cast<RTL_CRITICAL_SECTION* const*>(peb + kLock) : nullptr;
 }
 // Wine and Proton do not export RtlIsThreadWithinLoaderCallout (GitHub #131); their loader holds
 // PEB->LoaderLock through DllMain and TLS callbacks, so its owner answers instead. Without either, fail closed.

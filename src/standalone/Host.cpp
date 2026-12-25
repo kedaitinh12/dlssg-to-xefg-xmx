@@ -842,15 +842,20 @@ private:
 	{
 		SceneTextures& shared = block.sceneTextures;
 		const uint32_t made = shared.generation.load(std::memory_order_acquire);
-		if (made == sceneGeneration || start.game)
+		if (made == sceneGeneration)
 			return;
 		WaitWork(workDone, kGpuTimeoutMs); // it may still read the last ones
 		sceneGeneration = made;
 		HRESULT hr = S_OK;
 		const auto open = [&](uint64_t handle, auto& out) {
 			out.Reset();
+			HANDLE theirs = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(handle)), mine = nullptr;
+			if (start.game && SUCCEEDED(hr) && !DuplicateHandle(start.game, theirs, GetCurrentProcess(), &mine, 0, FALSE, DUPLICATE_SAME_ACCESS))
+				hr = HRESULT_FROM_WIN32(GetLastError());
 			if (SUCCEEDED(hr))
-				hr = device->OpenSharedHandle(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(handle)), IID_PPV_ARGS(&out));
+				hr = device->OpenSharedHandle(start.game ? mine : theirs, IID_PPV_ARGS(&out));
+			if (mine)
+				CloseHandle(mine);
 		};
 		for (uint32_t i = 0; i < kSlots; ++i)
 		{

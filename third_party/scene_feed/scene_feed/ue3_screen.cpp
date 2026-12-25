@@ -187,6 +187,9 @@ void SearchInto(Route& route) noexcept
     }
     if (references != 1) { route.why = references ? "reference_ambiguous" : "no_reference"; return; }
 
+#ifndef _WIN64
+    route.why = "64_bit_only";   // XeMFG: the code it reads
+#else
     // The function around it, from the executable's unwind table: its primary entry, not a chained part.
     DWORD64 base = 0;
     const PRUNTIME_FUNCTION function = RtlLookupFunctionEntry(DWORD64(reference), &base, nullptr);
@@ -218,6 +221,7 @@ void SearchInto(Route& route) noexcept
     route.resize = branch.resize;
     route.ok = true;
     route.why = "";
+#endif
 }
 
 void Search() noexcept

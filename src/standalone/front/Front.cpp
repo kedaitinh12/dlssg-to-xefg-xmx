@@ -221,8 +221,7 @@ bool Front::Start(HMODULE self, bool fromOutside) noexcept
 		FrontLog("off: anti-cheat (%ls). This isn't for games with anti-cheat", found);
 		return false;
 	}
-	scene = sizeof(void*) == 8u && (GetPrivateProfileIntW(L"Standalone", L"SceneData", 0, ini.c_str()) != 0 ||
-		GetPrivateProfileIntW(L"Standalone", L"SuperResolution", 0, ini.c_str()) != 0);
+	scene = GetPrivateProfileIntW(L"Standalone", L"SceneData", 0, ini.c_str()) != 0 || GetPrivateProfileIntW(L"Standalone", L"SuperResolution", 0, ini.c_str()) != 0;
 	bool hadScene = false;
 	if (LeaveOut(hadScene))
 	{

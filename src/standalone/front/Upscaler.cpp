@@ -86,12 +86,17 @@ uint32_t Upscaler::Run(const OptiUpscale& asIs, std::string& why)
 	if (!backend)
 	{
 		std::string reason;
+#ifdef _WIN64
 		if (wanted == Sr::Xess)
 			backend = MakeXess(device, u, folder, reason);
 		else if (wanted == Sr::Fsr)
 			backend = MakeFsr(device, u, folder, sizesChange, reason);
 		else if (wanted == Sr::Dlss)
 			backend = MakeDlss(device, u, folder, dlssPreset, reason);
+#else
+		if (wanted != Sr::Ditto)
+			reason = "its maker has no 32-bit dll, and this game is 32-bit";
+#endif
 		if (reason != instead && !reason.empty())
 			FrontLog("super resolution: %s: %s. DittoSR does it instead", NameOf(wanted), reason.c_str());
 		instead = reason;
