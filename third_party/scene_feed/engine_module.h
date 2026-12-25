@@ -84,8 +84,8 @@ inline bool DataNamesEntry(HMODULE image) noexcept
     const auto base = reinterpret_cast<const uint8_t*>(image);
     const auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
     if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0 || dos->e_lfanew > 0x100000) return false;
-    const auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return false;
+    const auto nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR_MAGIC) return false;
     const size_t imageSize = nt->OptionalHeader.SizeOfImage;
     const IMAGE_SECTION_HEADER* section = IMAGE_FIRST_SECTION(nt);
     for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++section)
@@ -94,7 +94,7 @@ inline bool DataNamesEntry(HMODULE image) noexcept
             || (section->Characteristics & (IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_DISCARDABLE))
             || !memcmp(section->Name, ".rsrc", 6) || section->VirtualAddress >= imageSize) continue;
         const uint8_t* at = base + section->VirtualAddress;
-        const uint8_t* const end = at + (std::min)(size_t(section->Misc.VirtualSize), imageSize - section->VirtualAddress);
+        const uint8_t* const end = at + (std::min)(size_t(section->Misc.VirtualSize), size_t(imageSize - section->VirtualAddress));
         while (at < end)
         {
             MEMORY_BASIC_INFORMATION memory{};

@@ -10,17 +10,20 @@
 namespace xemfg_standalone
 {
 
-void Upscaler::Open(ID3D12Device* d, std::wstring dlls, Sr wanted, uint32_t dlssPreset) noexcept
+void Upscaler::Open(ID3D12Device* d, std::wstring dlls, Sr wanted, uint32_t dlssPreset, uint32_t sharpness) noexcept
 {
 	Close();
 	device = d;
 	folder = std::move(dlls);
-	Select(wanted, dlssPreset);
+	Select(wanted, dlssPreset, sharpness);
 }
 
 void Upscaler::Close() noexcept
 {
 	backend.reset();
+	sharpener.reset();
+	dull = false;
+	last = 0u;
 	retired.clear();
 	made = Sr::Off;
 	instead.clear();
@@ -28,15 +31,37 @@ void Upscaler::Close() noexcept
 	std::fill(std::begin(before), std::end(before), 0u);
 }
 
-void Upscaler::Retire() noexcept
+void Upscaler::Retire(std::unique_ptr<SrBackend> old) noexcept
 {
-	if (backend)
-		retired.emplace_back(std::move(backend), calls + kFramesInFlight);
-	backend = nullptr;
+	if (old)
+		retired.emplace_back(std::move(old), calls + kFramesInFlight);
 }
 
-uint32_t Upscaler::Run(const OptiUpscale& u, std::string& why)
+void Upscaler::Sharpen(const OptiUpscale& u)
 {
+	const uint32_t wanted = sharp.load(std::memory_order_relaxed);
+	if (wanted == 0u || dull)
+		return;
+	if (sharpener && !sharpener->Fits(u))
+		Retire(std::move(sharpener));
+	std::string why;
+	if (!sharpener && !(sharpener = MakeSharpener(device, u, why)))
+	{
+		dull = true;
+		FrontLog("super resolution: without sharpening, %s", why.c_str());
+		return;
+	}
+	sharpener->Strength(static_cast<float>(wanted) / 100.0f);
+	sharpener->Record(u, why);
+}
+
+uint32_t Upscaler::Run(const OptiUpscale& asIs, std::string& why)
+{
+	OptiUpscale u = asIs;
+	const uint64_t now = GetTickCount64();
+	if (last != 0u && now - last > kPauseMs)
+		u.flags |= OptiUpscale_Reset; // a menu or a loading screen was in between
+	last = now;
 	++calls;
 	std::erase_if(retired, [&](const auto& r) { return calls >= r.second; });
 	if (!device || !u.commandList || !u.color.resource || !u.depth.resource || !u.motion.resource || !u.output.resource || u.renderWidth == 0u || u.renderHeight == 0u ||
@@ -57,16 +82,21 @@ uint32_t Upscaler::Run(const OptiUpscale& u, std::string& why)
 	std::copy(sizes, sizes + 4, before);
 	const uint32_t dlssPreset = wanted == Sr::Dlss ? preset.load(std::memory_order_relaxed) : 0u;
 	if (backend && (made != wanted || madePreset != dlssPreset || !backend->Fits(u)))
-		Retire();
+		Retire(std::move(backend));
 	if (!backend)
 	{
 		std::string reason;
+#ifdef _WIN64
 		if (wanted == Sr::Xess)
 			backend = MakeXess(device, u, folder, reason);
 		else if (wanted == Sr::Fsr)
 			backend = MakeFsr(device, u, folder, sizesChange, reason);
 		else if (wanted == Sr::Dlss)
 			backend = MakeDlss(device, u, folder, dlssPreset, reason);
+#else
+		if (wanted != Sr::Ditto)
+			reason = "its maker has no 32-bit dll, and this game is 32-bit";
+#endif
 		if (reason != instead && !reason.empty())
 			FrontLog("super resolution: %s: %s. DittoSR does it instead", NameOf(wanted), reason.c_str());
 		instead = reason;
@@ -90,7 +120,10 @@ uint32_t Upscaler::Run(const OptiUpscale& u, std::string& why)
 		std::fprintf(f, "%.4f,%.4f\n", u.jitterX, u.jitterY);
 		std::fclose(f);
 	}
-	return backend->Record(u, why);
+	const uint32_t result = backend->Record(u, why);
+	if (result == OptiUpscaleResult_Evaluated)
+		Sharpen(u);
+	return result;
 }
 
 uint32_t Upscaler::Upscale(void* context, const OptiUpscale* upscale, OptiUpscaleInfo* info)

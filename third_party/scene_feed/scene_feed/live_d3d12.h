@@ -151,6 +151,8 @@ void SetTaaHandler(TaaHandler handler) noexcept;
 // Called by the feed every frame. `watch`: judge the game's passes (DLSS asked for); `leaveOutTaa`: leave the
 // anti-aliasing pass out when the camera offset is known (DLSS runs, or waits only on that).
 void SetGameEffects(bool watch, bool leaveOutTaa) noexcept;
+// XeMFG: whether an interface in a texture of its own is looked for, and the last pass recorded once more without it
+void SeekApart(bool seek) noexcept;
 // Called by the feed every frame: whether the anti-aliasing pass goes to the handler (a DLSS mode is picked).
 void SetTaaEvent(bool on) noexcept;
 

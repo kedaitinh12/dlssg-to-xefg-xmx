@@ -4,6 +4,7 @@
 // replacement of it from that folder that runs DLSS on others (d4r's nvngx.dll on Radeon). NVIDIA's SDK isn't needed to build this.
 
 #include "UpscalerDlss.h"
+#include "UpscalerOpenSr.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -224,6 +225,8 @@ std::unique_ptr<SrBackend> MakeDlss(ID3D12Device* device, const OptiUpscale& fir
 
 std::unique_ptr<SrBackend> MakeDlss(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, uint32_t preset, std::string& why)
 {
+	if (auto opensr = MakeOpenSr(device, first, folder, preset, why); opensr || !why.empty())
+		return opensr;
 	static const bool games = GetModuleHandleW(L"_nvngx.dll") || GetModuleHandleW(L"nvngx.dll"); // NGX was there before this: not ours to end
 	NgxCalls calls;
 	for (const wchar_t* const place : { L"", L"d4r\\" })
@@ -231,7 +234,7 @@ std::unique_ptr<SrBackend> MakeDlss(ID3D12Device* device, const OptiUpscale& fir
 			return MakeDlss(device, first, calls, folder + place, preset, why); // it has DLSS beside it
 	if (!LoadDrivers(calls))
 	{
-		why = "it needs an RTX graphics card with NVIDIA's driver, or a replacement like d4r's nvngx.dll in the folder XeMFG-SR";
+		why = "it needs an RTX graphics card with NVIDIA's driver, or OpenSR or d4r's nvngx.dll in the folder XeMFG-SR for a Radeon";
 		return nullptr;
 	}
 	if (GetFileAttributesW((folder + L"nvngx_dlss.dll").c_str()) == INVALID_FILE_ATTRIBUTES)
