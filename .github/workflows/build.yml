@@ -1497,7 +1497,7 @@ jobs:
     name: Generated frames on lavapipe
     needs: windows
     runs-on: windows-latest
-    timeout-minutes: 35
+    timeout-minutes: 55
 
     steps:
       - uses: actions/checkout@v5
