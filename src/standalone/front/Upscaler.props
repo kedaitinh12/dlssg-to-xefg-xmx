@@ -18,9 +18,13 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <FxCompile Include="$(MSBuildThisFileDirectory)..\shaders\Ditto*.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)..\shaders\SrSharpen.hlsl" />
     <ClCompile Include="$(MSBuildThisFileDirectory)Upscaler*.cpp">
       <AdditionalIncludeDirectories>$(XemfgSrGenerated);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
+    <!-- The makers' dlls are 64-bit -->
+    <ClCompile Remove="$(MSBuildThisFileDirectory)UpscalerDlss.cpp;$(MSBuildThisFileDirectory)UpscalerFsr.cpp;$(MSBuildThisFileDirectory)UpscalerOpenSr.cpp;$(MSBuildThisFileDirectory)UpscalerXess.cpp"
+      Condition="'$(Platform)'!='x64'" />
     <ClInclude Include="$(MSBuildThisFileDirectory)Upscaler.h" />
   </ItemGroup>
   <Target Name="MakeXemfgSrGenerated" BeforeTargets="FxCompile">
