@@ -77,7 +77,7 @@ SamplerState bilinear : register(s0);
 #include "DeltaMotionMap.hlsli"
 #include "DeltaFlow.hlsli"
 #define TURN turn
-#define TURN_TIME (flowStep.w / (1.0f - flowStep.w))
+#define TURN_TIME TIME_RATIO
 #include "DeltaTurn.hlsli"
 
 #ifdef LIST
