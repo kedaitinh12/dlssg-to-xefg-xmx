@@ -1,0 +1,92 @@
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+
+// "Cleaner UI" where the game gives an image without the interface: the tiles of 16 x 16 pixels where it isn't as the shown one, which is
+// all that has to be found. In place of DeltaHud.comp, DeltaHudGrow.comp, DeltaHudNear.comp and DeltaHudLayer.comp. A group per tile, once
+// per pair of real frames
+layout(push_constant) uniform Params
+{
+    uvec4 unused[3], limit, unused2;
+    vec4 inverse, flowStep; uvec4 flowLast; vec4 size, cells, motionScale; ivec4 motionOrigin; // as DeltaHud.comp's
+} pc;
+layout(set = 0, binding = 3) uniform texture2D bareOlder;
+layout(set = 0, binding = 4) uniform texture2D bare;   // the newer real frame's image without interface
+layout(set = 0, binding = 11) uniform texture2D before; // of the pair before
+layout(set = 0, binding = 14, rg8) uniform writeonly image2D tiles; // x: with interface in either of the real frames, y: in the newer one,
+                                                                    // 0.75 if it isn't as it was in the older one
+layout(set = 0, binding = 16, r8) uniform writeonly image2D small; // for each 4 x 4 pixels, how many are interface, and its light
+layout(set = 0, binding = 20) uniform texture2D older; // the shown images, of both real frames
+layout(set = 0, binding = 21) uniform texture2D shown;
+layout(set = 0, binding = 32) buffer Lists { uint lists[]; };
+#define WRITES
+#include "DeltaHudLists.glsl"
+#include "DeltaHudApart.glsl"
+shared uint found;
+shared float sums[64];
+
+void main()
+{
+    if (gl_LocalInvocationIndex == 0u) found = 0u;
+    barrier();
+    const uvec2 q = gl_GlobalInvocationID.xy * 2u;
+    vec3 a[4], b[4], c[4];
+    [[unroll]] for (uint i = 0u; i < 4u; i++) a[i] = texelFetch(shown, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
+    [[unroll]] for (uint i = 0u; i < 4u; i++) b[i] = texelFetch(bare, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
+    [[unroll]] for (uint i = 0u; i < 4u; i++) c[i] = texelFetch(older, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
+    // What isn't in the image, what isn't as it was in the older frame, and what is both
+    uint here = 0u;
+    [[unroll]] for (uint i = 0u; i < 4u; i++)
+    {
+        const bool other = apart(a[i], b[i]), changed = apart(a[i], c[i]);
+        here |= (other ? 1u : 0u) | (changed ? 2u : 0u) | (other && changed ? 4u : 0u);
+    }
+    // Interface that isn't as in the older frame, and not because of the scene that shows through: it moves or changes (DeltaHudSway.comp)
+    float sum = 0.0;
+    [[branch]] if ((here & 1u) != 0u)
+    {
+        vec3 d[4];
+        [[unroll]] for (uint i = 0u; i < 4u; i++) d[i] = texelFetch(bareOlder, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
+        [[unroll]] for (uint i = 0u; i < 4u; i++)
+        {
+            const bool has = apart(a[i], b[i]), had = apart(c[i], d[i]);
+            const vec3 shows = abs(a[i] - c[i]), behind = abs(b[i] - d[i]);
+            if (has != had || max(max(shows.x, shows.y), shows.z) > max(max(behind.x, behind.y), behind.z) + 0.03) here |= 8u;
+            // Where it differs because something moved, whether it's as the older frame, or the older one's image as the newer frame: another
+            // frame's is a tile where all of those pixels are so
+            if (has && apart(a[i], c[i])) here |= (apart(b[i], c[i]) ? 32u : 16u) | (apart(a[i], d[i]) ? 128u : 64u);
+            if (has) sum += 1.0 + dot(a[i], vec3(0.25, 0.5, 0.25));
+        }
+    }
+    sums[gl_LocalInvocationIndex] = sum;
+    if (here != 0u) atomicOr(found, here);
+    barrier();
+    if (gl_LocalInvocationIndex < 16u)
+    {
+        const uvec2 o = uvec2(gl_LocalInvocationIndex & 3u, gl_LocalInvocationIndex >> 2u); const uint i = (o.y * 8u + o.x) * 2u;
+        imageStore(small, ivec2(gl_WorkGroupID.xy * 4u + o), vec4((sums[i] + sums[i + 1u] + sums[i + 8u] + sums[i + 9u]) / 32.0));
+    }
+    if (gl_LocalInvocationIndex != 0u) return;
+    // Without the pair before, nothing tells what only the older frame had: where it was is left to XeFG, for that one pair
+    const bool follows = pc.flowLast.w > 255u, moves = follows && BareSways && (found & 8u) != 0u;
+    const float now = float(found & 1u), last = follows ? ceil(texelFetch(before, ivec2(gl_WorkGroupID.xy), 0).y) : 0.0;
+    imageStore(tiles, ivec2(gl_WorkGroupID.xy), vec4(max(now, last), moves ? 0.75 : now, 0.0, 0.0));
+    if (moves) { addTile(TrialTiles, gl_WorkGroupID.xy); atomicAdd(lists[SwayingAt], 1u); }
+    // Whether the image is of any use: another frame's differs wherever anything moves, and so does one from before the last effects. While
+    // nothing moves, any image looks right, so only the tiles that change count, and of them the ones that differ where they do. For this
+    // pair, which DeltaHudTiles.comp goes by, and since ever, for the dll (DeltaMap::BareWatch), with the pairs
+    const uint seen = tileAt(5u, 2u * tilesOf().x), pair = seen + 4u + BarePair;
+    if ((found & 2u) != 0u) { atomicAdd(lists[seen + 2u], 1u); atomicAdd(lists[pair + 1u], 1u); }
+    if ((found & 4u) != 0u) { atomicAdd(lists[seen], 1u); atomicAdd(lists[pair], 1u); }
+    if ((found & 48u) == 16u) atomicAdd(lists[seen + 10u], 1u);
+    if ((found & 192u) == 64u) atomicAdd(lists[seen + 11u], 1u);
+    if (gl_WorkGroupID.x == 0u && gl_WorkGroupID.y == 0u)
+    {
+        atomicAdd(lists[seen + 1u], 1u);
+        const uint next = seen + 4u + (2u - BarePair);
+        lists[BareWasOff] = follows && !BareFits(next) ? 1u : 0u; // still the pair before's
+        lists[next] = 0u; lists[next + 1u] = 0u; lists[seen + 9u - BarePair / 2u] = 0u;
+    }
+}

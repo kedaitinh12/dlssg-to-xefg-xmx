@@ -2757,13 +2757,18 @@ void Device::CreateSharpHudPipelines(PipelineState::OpticalVariants& variants)
     for (const auto& prog : optSet.sharpHudShaders) most = std::max(most, prog.bindings.size());
     if (maxPushDescriptors_ < most) return off("push_descriptors");
     const bool model16 = variants.mode.model16;
+    bool byImage = wantHud;
     for (uint32_t i = 0; i < VulkanPolicy::kSharpHudShaders; ++i) {
         if (!VulkanPolicy::NeedsSharpHudShader(i, wantSharp, wantHud) || (model16 && VulkanPolicy::ReadsColumns(i))) continue;
         const uint32_t own = model16 ? VulkanPolicy::Model16ShaderFor(i) : VulkanPolicy::kModel16Shaders;
         const Program& program = own < VulkanPolicy::kModel16Shaders ? optSet.model16Shaders[own] : optSet.sharpHudShaders[i];
         // Cleaner UI's passes write images of their own, which aren't of 10 bits: for them it's the same shader
-        if (!CreateOpticalPipeline(program, variants.sharpHud[i], {}, variants.mode.packed && i <= VulkanPolicy::kQuadsLayer)) {
+        if (!CreateOpticalPipeline(program, variants.sharpHud[i], {}, variants.mode.packed && i <= VulkanPolicy::kQuadsSway)) {
             Log("sharp_hud: the driver refused %s", VulkanPolicy::kSharpHudShaderNames[i]);
+            if (VulkanPolicy::IsBareShader(i)) {
+                byImage = false;
+                continue;
+            }
             // With one of them missing none is used
             sharpReady_.store(false, std::memory_order_release);
             cleanerUiReady_.store(false, std::memory_order_release);
@@ -2782,18 +2787,21 @@ void Device::CreateSharpHudPipelines(PipelineState::OpticalVariants& variants)
     variants.sharpFullReady = full;
     variants.sharpReady = wantSharp;
     variants.cleanerUiReady = wantHud;
+    variants.cleanerUiByImage = byImage;
     sharpReady_.store(wantSharp, std::memory_order_release);
     cleanerUiReady_.store(wantHud, std::memory_order_release);
+    cleanerUiByImage_.store(byImage, std::memory_order_release);
     if (wantSharp) sharpReason_.store("waiting", std::memory_order_release);
     if (wantHud) cleanerUiReason_.store("waiting", std::memory_order_release);
-    Log("sharp_hud {\"state\":\"ready\",\"sharper_motion\":%d,\"cleaner_ui\":%d}", wantSharp ? 1 : 0, wantHud ? 1 : 0);
+    Log("sharp_hud {\"state\":\"ready\",\"sharper_motion\":%d,\"cleaner_ui\":%d,\"by_hudless\":%d}", wantSharp ? 1 : 0, wantHud ? 1 : 0, byImage ? 1 : 0);
 }
 
-void Device::NoteSharpHud(bool sharp, bool cleanerUi, bool remembered, bool quads, const char* sharpReason, const char* cleanerUiReason) noexcept
+void Device::NoteSharpHud(bool sharp, bool cleanerUi, bool remembered, HudTier::CleanerUiBy by, bool quads, const char* sharpReason, const char* cleanerUiReason) noexcept
 {
     lastByQuads_.store(quads, std::memory_order_release);
     sharpActive_.store(sharp, std::memory_order_release);
     cleanerUiActive_.store(cleanerUi && remembered, std::memory_order_release);
+    if (cleanerUi) cleanerUiBy_.store(by, std::memory_order_release);
     if (sharp) sharpCommitted_.fetch_add(1, std::memory_order_relaxed);
     if (cleanerUi) cleanerUiCommitted_.fetch_add(1, std::memory_order_relaxed);
     sharpReason_.store(sharpReason, std::memory_order_release);
@@ -2808,6 +2816,8 @@ SharpHudStats Device::GetSharpHudStats() const
     st.sharpReady = optical && sharpReady_.load(std::memory_order_acquire);
     const bool hudReady = optical && cleanerUiReady_.load(std::memory_order_acquire), quads = lastByQuads_.load(std::memory_order_acquire);
     st.cleanerUiReady = hudReady && quads;
+    st.cleanerUiByImage = st.cleanerUiReady && cleanerUiByImage_.load(std::memory_order_acquire);
+    st.cleanerUiBy = cleanerUiBy_.load(std::memory_order_acquire);
     st.sharpActive = st.sharpReady && wantSharp && sharpActive_.load(std::memory_order_acquire);
     st.cleanerUiActive = st.cleanerUiReady && wantHud && cleanerUiActive_.load(std::memory_order_acquire);
     st.sharpFrames = sharpCommitted_.load(std::memory_order_relaxed);
@@ -2994,10 +3004,10 @@ void SetCleanerUiWanted(ID3D12Device* device, bool on) noexcept
         own->SetCleanerUiWanted(on);
 }
 
-void SetCleanerUiPair(ID3D12Device* device, uint32_t pair) noexcept
+void SetCleanerUiPair(ID3D12Device* device, uint32_t pair, ID3D12Resource* older, ID3D12Resource* newer) noexcept
 {
     if (auto* own = Own<Device>(device))
-        own->SetCleanerUiPair(pair);
+        own->SetCleanerUiPair(pair, Own<Resource>(older), Own<Resource>(newer));
 }
 
 void SetSharpHudCrashLatched(ID3D12Device* device, bool latched) noexcept

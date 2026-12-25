@@ -5780,10 +5780,18 @@ namespace VulkanPolicy
 		return uint64_t(list) * sizeof(kHudListStart);
 	}
 
-	inline constexpr uint64_t DeltaHudListsBytes(uint32_t width, uint32_t height) noexcept
+	// After them, what DeltaHudBare.comp counts about the game's picture without interface (OpticalD3d12Policy::HudBareWatch)
+	inline constexpr uint32_t kHudBareCounts = 13u;
+
+	inline constexpr uint64_t DeltaHudCountsAt(uint32_t width, uint32_t height) noexcept
 	{
 		const uint64_t x = DeltaHudGroups(width, 16u), y = DeltaHudGroups(height, 16u);
-		return kHudLists * sizeof(kHudListStart) + (x * y * (kHudLists + 1u) + x * 2u + 4u) * 4u;
+		return kHudLists * sizeof(kHudListStart) + (x * y * (kHudLists + 1u) + x * 2u) * 4u;
+	}
+
+	inline constexpr uint64_t DeltaHudListsBytes(uint32_t width, uint32_t height) noexcept
+	{
+		return DeltaHudCountsAt(width, height) + kHudBareCounts * 4u;
 	}
 
 	struct OpticalGateInputs
@@ -5908,11 +5916,11 @@ namespace VulkanPolicy
 		OpticalShaderManifestEntry shaders[8]{};
 		OpticalShaderManifestEntry columnShaders[3]{};
 		bool hasColumnShaders = false;
-		OpticalShaderManifestEntry sharpHudShaders[16]{};
+		OpticalShaderManifestEntry sharpHudShaders[23]{};
 		bool hasSharpHudShaders = false;
 		OpticalShaderManifestEntry modeShaders[5]{};
 		bool hasModeShaders = false;
-		OpticalShaderManifestEntry model16Shaders[13]{};
+		OpticalShaderManifestEntry model16Shaders[16]{};
 		bool hasModel16Shaders = false;
 	};
 
@@ -5938,16 +5946,18 @@ namespace VulkanPolicy
 	{
 		kSharpQuads, kSharpColumns, kSharpQuadsHudless, kSharpColumnsHudless,
 		kSharpQuadsList, kSharpColumnsList, kSharpQuadsHud, kSharpColumnsHud,
-		kQuadsList, kQuadsHud, kQuadsLayer,
+		kQuadsList, kQuadsHud, kQuadsLayer, kQuadsBare, kQuadsSway,
 		kHudMask, kHudGrow, kHudNear, kHudLayer, kHudTiles,
+		kHudBare, kSwayCoarse, kSwayFine, kSwaySpread, kHudTilesBare, // by the game's picture without interface, as the two compositions above
 		kSharpHudShaders
 	};
 
 	inline constexpr const char* kSharpHudShaderNames[kSharpHudShaders] = {
 		"DeltaSharpQuads", "DeltaSharpColumns", "DeltaSharpQuadsHudless", "DeltaSharpColumnsHudless",
 		"DeltaSharpQuadsList", "DeltaSharpColumnsList", "DeltaSharpQuadsHud", "DeltaSharpColumnsHud",
-		"DeltaQuadsList", "DeltaQuadsHud", "DeltaQuadsLayer",
+		"DeltaQuadsList", "DeltaQuadsHud", "DeltaQuadsLayer", "DeltaQuadsBare", "DeltaQuadsSway",
 		"DeltaHudMask", "DeltaHudGrow", "DeltaHudNear", "DeltaHudLayer", "DeltaHudTiles",
+		"DeltaHudBare", "DeltaHudSwayCoarse", "DeltaHudSwayFine", "DeltaHudSwaySpread", "DeltaHudTilesBare",
 	};
 
 	// The motion map for depth that isn't reversed and for motion vectors of the output's size, and Sharper motion's compositions for the
@@ -5963,12 +5973,14 @@ namespace VulkanPolicy
 		kM16FlowMap, kM16Warp, kM16WarpHdr, kM16Compose, kM16Quads,
 		kM16SharpQuads, kM16SharpQuadsHudless, kM16SharpQuadsList, kM16SharpQuadsHud,
 		kM16QuadsList, kM16QuadsHud, kM16QuadsLayer, kM16HudTiles,
+		kM16QuadsBare, kM16QuadsSway, kM16HudTilesBare,
 		kModel16Shaders
 	};
 	inline constexpr const char* kModel16ShaderNames[kModel16Shaders] = {
 		"DeltaFlowMap", "DeltaWarpMap16", "DeltaWarpMap16Hdr", "DeltaComposeMap16", "DeltaQuads16",
 		"DeltaSharpQuads16", "DeltaSharpQuads16Hudless", "DeltaSharpQuads16List", "DeltaSharpQuads16Hud",
 		"DeltaQuads16List", "DeltaQuads16Hud", "DeltaQuads16Layer", "DeltaHudTiles16",
+		"DeltaQuads16Bare", "DeltaQuads16Sway", "DeltaHudTiles16Bare",
 	};
 
 	// Which of model 16's goes in place of one of Sharper motion's or Cleaner UI's, kModel16Shaders: none, it's the same one or isn't used
@@ -5984,8 +5996,17 @@ namespace VulkanPolicy
 		case kQuadsHud: return kM16QuadsHud;
 		case kQuadsLayer: return kM16QuadsLayer;
 		case kHudTiles: return kM16HudTiles;
+		case kQuadsBare: return kM16QuadsBare;
+		case kQuadsSway: return kM16QuadsSway;
+		case kHudTilesBare: return kM16HudTilesBare;
 		default: return kModel16Shaders;
 		}
+	}
+
+	// The ones by the game's picture without interface. Without them Cleaner UI finds the interface as it does in a game that gives none
+	inline constexpr bool IsBareShader(uint32_t sharpHudShader) noexcept
+	{
+		return sharpHudShader == kQuadsBare || sharpHudShader == kQuadsSway || (sharpHudShader >= kHudBare && sharpHudShader <= kHudTilesBare);
 	}
 
 	// ColumnSplat only knows model 18's splat

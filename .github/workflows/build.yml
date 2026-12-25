@@ -484,7 +484,17 @@ jobs:
               "DeltaQuads16List.spv",
               "DeltaQuads16Hud.spv",
               "DeltaQuads16Layer.spv",
-              "DeltaHudTiles16.spv"
+              "DeltaHudTiles16.spv",
+              "DeltaHudBare.spv",
+              "DeltaHudSwayCoarse.spv",
+              "DeltaHudSwayFine.spv",
+              "DeltaHudSwaySpread.spv",
+              "DeltaHudTilesBare.spv",
+              "DeltaQuadsBare.spv",
+              "DeltaQuadsSway.spv",
+              "DeltaHudTiles16Bare.spv",
+              "DeltaQuads16Bare.spv",
+              "DeltaQuads16Sway.spv"
             )) {
               Copy-Item (Join-Path $deltaSrc $optSpv) $deltaDst -Force
             }

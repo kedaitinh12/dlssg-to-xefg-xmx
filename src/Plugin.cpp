@@ -1756,7 +1756,8 @@ namespace
 				else if (!Plugin::CleanerUiMayRun())
 					badge = "off";
 				else if (isVulkan)
-					badge = vkSt.cleanerUiActive ? "on" : vkSt.cleanerUiUsable && vkSt.cleanerUiFrames == 0u ? "waiting" :
+					badge = vkSt.cleanerUiActive || (vkSt.cleanerUiUsable && vkSt.cleanerUiBy == HudTier::CleanerUiBy::Looking) ?
+						HudTier::CleanerUiOnText(vkSt.cleanerUiBy) : vkSt.cleanerUiUsable && vkSt.cleanerUiFrames == 0u ? "waiting" :
 						"off: " + (vkSt.cleanerUiReason.empty() ? std::string("unavailable") : vkSt.cleanerUiReason);
 				else if (!optSt.enabled && optSt.reason == "off_in_menu")
 					badge = "off: restart the game"; // it was started without it, so the composition is XeFG's
@@ -2058,8 +2059,9 @@ namespace
 					api->SetInt(self, "RayReconstructionStability", rr::options.stability.load(std::memory_order_relaxed));
 					NotifySettingChanged(NoticeKind::LiveSaved, "Ray reconstruction's stability");
 				}
-				HelpMarker("How much the denoiser holds on to what was there before. All the way left: AMD's own choice, 100 %.\n"
-						   "Lower keeps reflections and fine detail sharper, higher flickers less.");
+				HelpMarker("How much the denoiser holds on to what was there before. 50 % by default. All the way left: AMD's own\n"
+						   "choice, 100 %, with which moving signs and changing light lag behind. Lower keeps reflections and fine\n"
+						   "detail sharper, higher flickers less.");
 				int32_t detail = rr::options.detail.load(std::memory_order_relaxed);
 				if (api->SliderInt("Detail that isn't denoised", &detail, 0, 50, "%d %%"))
 					rr::options.detail = std::clamp(detail, 0, 50);

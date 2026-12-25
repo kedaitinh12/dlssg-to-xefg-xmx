@@ -646,6 +646,9 @@ COLUMN_SPLAT_NAMES = {"DeltaSplatInverted", "DeltaSplatStandard", "DeltaMotionMa
 # Sharper motion and Cleaner UI on Vulkan: Delta-FG build 80's compositions by quads and Cleaner UI's passes, as they are in its build 82, from
 # its own sources in build80/. Only their binding numbers change: its images to write to and its sampler go where XeFG's programs have theirs.
 SHARP_HUD_SOURCE_COMMIT = "6a0342d"
+# Its build 88 (v12, github.com/Valarck82/xefg-FakeMichau-tuned-by-Valarck, where the files begin with Tuned): Cleaner UI by the image without
+# interface that a game gives
+BARE_SOURCE_COMMIT = "4171730"
 
 
 def _sharp_hud(name: str, source: str, array: str, bindings: list[int], defines: list[str] = [], local_size: str = "8x8x1") -> dict:
@@ -694,6 +697,16 @@ SHARP_HUD_SHADERS += [
     _sharp_hud("DeltaSharpFullList", "DeltaSharpQuads", "SharpFullList", _SHARP + [32], ["FULL", "LIST=PlainTiles"]),
     _sharp_hud("DeltaSharpFullHud", "DeltaSharpQuads", "SharpFullHud", _SHARP + [13, 32], ["FULL", "HUD", "LIST=MaskTiles"]),
 ]
+_BARE = [
+    _sharp_hud("DeltaHudBare", "DeltaHudBare", "HudBare", [3, 4, 11, 14, 16, 20, 21, 32]),
+    _sharp_hud("DeltaHudSwayCoarse", "DeltaHudSway", "SwayCoarse", [8, 9, 14, 32], ["COARSE"]),
+    _sharp_hud("DeltaHudSwayFine", "DeltaHudSway", "SwayFine", [3, 4, 8, 9, 13, 14, 15, 19, 20, 21, 32], ["FINE"]),
+    _sharp_hud("DeltaHudSwaySpread", "DeltaHudSway", "SwaySpread", [13, 14, 15, 32], ["SPREAD"]),
+    _sharp_hud("DeltaHudTilesBare", "DeltaHudTiles", "HudTilesBare", [8, 9, 13, 15, 17, 19, 27, 28, 32], ["BARE"]),
+    _sharp_hud("DeltaQuadsBare", "DeltaCompositionQuads", "QuadCompositionBare", _QUADS + [3, 4, 32], ["BARE", "LIST=LayerTiles"]),
+    _sharp_hud("DeltaQuadsSway", "DeltaCompositionQuads", "QuadCompositionSway", _QUADS + [3, 4, 13, 32], ["BARE", "SWAY", "LIST=MaskTiles"]),
+]
+SHARP_HUD_SHADERS += [spec | {"source_commit": BARE_SOURCE_COMMIT} for spec in _BARE]
 OPTICAL_SHADERS += SHARP_HUD_SHADERS
 
 # For XeFG's model 16, as D12FlowMap and the MODEL16 variants on D3D12: its optical flow worked out once per cell, and the same shaders reading
@@ -710,6 +723,9 @@ MODEL16_VARIANTS: dict[str, str] = {
     "DeltaQuads16Hud": "DeltaQuadsHud",
     "DeltaQuads16Layer": "DeltaQuadsLayer",
     "DeltaHudTiles16": "DeltaHudTiles",
+    "DeltaHudTiles16Bare": "DeltaHudTilesBare",
+    "DeltaQuads16Bare": "DeltaQuadsBare",
+    "DeltaQuads16Sway": "DeltaQuadsSway",
 }
 _model18 = {spec["name"]: spec for spec in OPTICAL_SHADERS}
 MODEL16_SHADERS: list[dict] = [
@@ -731,8 +747,12 @@ OPTICAL_SHADERS += MODEL16_SHADERS
 
 
 def sharp_hud_from_header(src_dir: Path, spec: dict) -> tuple[bytes, int]:
-    """A shader as Delta-FG's own headers (xefg/src) have it compiled, by the same commands as compile_optical_spv."""
-    text = (src_dir / spec["header"]).read_text(encoding="ascii")
+    """A shader as Delta-FG's own headers have it compiled, by the same commands as compile_optical_spv: xefg/src, and since its build 88
+    src/shaders/tuned, where they begin with Tuned."""
+    header = src_dir / spec["header"]
+    if not header.is_file():
+        header = src_dir / spec["header"].replace("Delta", "Tuned", 1)
+    text = header.read_text(encoding="ascii")
     match = re.search(rf"uint32_t {spec['array']}\[\] = \{{(.*?)\}};", text, re.S)
     if not match:
         raise ValueError(f"{spec['header']} has no {spec['array']}")

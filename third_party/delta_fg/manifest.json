@@ -1343,6 +1343,282 @@
         32,
         192
       ]
+    },
+    "DeltaHudBare": {
+      "spv_file": "DeltaHudBare.spv",
+      "spv_sha256": "b76f5e543054ea6160f28cc9168a1bca62855ce27cf500fab986c863e90dc2e1",
+      "bytes": 17056,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaHudBare.comp",
+      "source_commit": "4171730",
+      "defines": [],
+      "fma_no_contraction_count": 0,
+      "bindings": [
+        3,
+        4,
+        11,
+        20,
+        21,
+        32,
+        64,
+        80
+      ]
+    },
+    "DeltaHudSwayCoarse": {
+      "spv_file": "DeltaHudSwayCoarse.spv",
+      "spv_sha256": "02f6d7ab3a20a53b74cadaf455246cd68cad20b03541cabeb8cc0a1f88303f8d",
+      "bytes": 25540,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaHudSway.comp",
+      "source_commit": "4171730",
+      "defines": [
+        "COARSE"
+      ],
+      "fma_no_contraction_count": 0,
+      "bindings": [
+        8,
+        9,
+        32,
+        64
+      ]
+    },
+    "DeltaHudSwayFine": {
+      "spv_file": "DeltaHudSwayFine.spv",
+      "spv_sha256": "e702a5142e1cccbbae44f9b2f8826f05a3f6feffe3649f59a94e258c3c55fe6e",
+      "bytes": 19612,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaHudSway.comp",
+      "source_commit": "4171730",
+      "defines": [
+        "FINE"
+      ],
+      "fma_no_contraction_count": 0,
+      "bindings": [
+        3,
+        4,
+        8,
+        9,
+        13,
+        15,
+        20,
+        21,
+        32,
+        64,
+        192
+      ]
+    },
+    "DeltaHudSwaySpread": {
+      "spv_file": "DeltaHudSwaySpread.spv",
+      "spv_sha256": "a4e7039d92e42769b41cf125274abbd349e1d592f137811ad63e75f6d82ebf49",
+      "bytes": 9564,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaHudSway.comp",
+      "source_commit": "4171730",
+      "defines": [
+        "SPREAD"
+      ],
+      "fma_no_contraction_count": 0,
+      "bindings": [
+        13,
+        15,
+        32,
+        64
+      ]
+    },
+    "DeltaHudTilesBare": {
+      "spv_file": "DeltaHudTilesBare.spv",
+      "spv_sha256": "5b20d46bce221f94cd3857d3df4b9154eddf360d42e3b12bcdfac611cc4eb982",
+      "bytes": 26440,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaHudTiles.comp",
+      "source_commit": "4171730",
+      "defines": [
+        "BARE"
+      ],
+      "fma_no_contraction_count": 0,
+      "bindings": [
+        8,
+        9,
+        13,
+        15,
+        17,
+        27,
+        28,
+        32,
+        192
+      ]
+    },
+    "DeltaQuadsBare": {
+      "spv_file": "DeltaQuadsBare.spv",
+      "spv_sha256": "5d5787555b53749e716d06ba9a4cc2929ffc88491ff74cbc174e1485f00b449a",
+      "bytes": 73580,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaCompositionQuads.comp",
+      "source_commit": "4171730",
+      "defines": [
+        "BARE",
+        "LIST=LayerTiles"
+      ],
+      "fma_no_contraction_count": 0,
+      "bindings": [
+        0,
+        3,
+        4,
+        5,
+        6,
+        7,
+        11,
+        12,
+        17,
+        20,
+        21,
+        27,
+        28,
+        29,
+        31,
+        32,
+        64,
+        192
+      ]
+    },
+    "DeltaQuadsSway": {
+      "spv_file": "DeltaQuadsSway.spv",
+      "spv_sha256": "eaee5bf87ff97ae87df568d6aad0d82dc0acd6a8cedfaf61d72b717a73a04c53",
+      "bytes": 58196,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaCompositionQuads.comp",
+      "source_commit": "4171730",
+      "defines": [
+        "BARE",
+        "SWAY",
+        "LIST=MaskTiles"
+      ],
+      "fma_no_contraction_count": 0,
+      "bindings": [
+        0,
+        3,
+        4,
+        5,
+        6,
+        7,
+        11,
+        12,
+        13,
+        17,
+        20,
+        21,
+        27,
+        28,
+        29,
+        31,
+        32,
+        64,
+        192
+      ]
+    },
+    "DeltaHudTiles16Bare": {
+      "spv_file": "DeltaHudTiles16Bare.spv",
+      "spv_sha256": "59daf0025586d83d5dd5ab7f3698ea3fa8673ccb377412b903ff4feda4815b6f",
+      "bytes": 29064,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaHudTiles.comp",
+      "source_commit": "4171730",
+      "defines": [
+        "MODEL16",
+        "BARE"
+      ],
+      "fma_no_contraction_count": 0,
+      "bindings": [
+        8,
+        9,
+        13,
+        15,
+        17,
+        27,
+        28,
+        32,
+        192
+      ]
+    },
+    "DeltaQuads16Bare": {
+      "spv_file": "DeltaQuads16Bare.spv",
+      "spv_sha256": "37c0adc9d95f3c6306884ba00fee0a4319fcc1dd5ae690eebf5464d5c8b75e4c",
+      "bytes": 76460,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaCompositionQuads.comp",
+      "source_commit": "4171730",
+      "defines": [
+        "MODEL16",
+        "BARE",
+        "LIST=LayerTiles"
+      ],
+      "fma_no_contraction_count": 9,
+      "bindings": [
+        0,
+        3,
+        4,
+        5,
+        6,
+        7,
+        11,
+        12,
+        17,
+        20,
+        21,
+        27,
+        28,
+        29,
+        31,
+        32,
+        64,
+        192
+      ]
+    },
+    "DeltaQuads16Sway": {
+      "spv_file": "DeltaQuads16Sway.spv",
+      "spv_sha256": "9be9fbce5071dd20c2257ee99fdc6d85a857497379ae236043f83c6ee3af298e",
+      "bytes": 60468,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaCompositionQuads.comp",
+      "source_commit": "4171730",
+      "defines": [
+        "MODEL16",
+        "BARE",
+        "SWAY",
+        "LIST=MaskTiles"
+      ],
+      "fma_no_contraction_count": 9,
+      "bindings": [
+        0,
+        3,
+        4,
+        5,
+        6,
+        7,
+        11,
+        12,
+        13,
+        17,
+        20,
+        21,
+        27,
+        28,
+        29,
+        31,
+        32,
+        64,
+        192
+      ]
     }
   },
   "d3d12_optical_verified": false,

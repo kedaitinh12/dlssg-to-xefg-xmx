@@ -18,7 +18,8 @@
 //     HUDLess buffer, a duplicate/broken HUDLess, or when Tone-Map Matcher itself fails (>38% diff for 6 frames).
 //
 // Tier 4 (Cleaner UI): inside XeFG's composition, tells what stays on the screen where the motion vectors say that something moves from
-//   the scene behind it. Auto has it instead of the Static HUD Mask alone (HudTier4Auto, on by default), wherever it can run.
+//   the scene behind it. Auto has it instead of the Static HUD Mask alone (HudTier4Auto, on by default), wherever it can run. Where the game
+//   gives a usable HUDLess it finds the interface by that, and Auto has it instead of Tier 1.
 #pragma once
 
 #include <atomic>
@@ -74,6 +75,17 @@ namespace HudTier
 		Tier4CleanerUi = 4,     // Tier 4: Cleaner UI (Delta-FG motion-based HUD mask & layer separation)
 	};
 
+	// How Tier 4 found the interface in the last frame that it was in: by itself, or by the game's HUDless. It's looked at first, and until it's
+	// known to be of use the frames are XeFG's own
+	enum class CleanerUiBy : uint8_t { Itself = 0, Looking = 1, Hudless = 2 };
+
+	// What the menu says next to the option when it's on
+	inline constexpr const char* CleanerUiOnText(CleanerUiBy by) noexcept
+	{
+		return by == CleanerUiBy::Hudless ? "on, by the game's picture without HUD" :
+			by == CleanerUiBy::Looking ? "looking at the game's picture without HUD" : "on";
+	}
+
 	inline const char* ModeName(Mode mode) noexcept
 	{
 		switch (mode)
@@ -117,6 +129,7 @@ namespace HudTier
 		const char* cleanerUiReason = "unavailable";
 		bool tier4AutoEnabled = false;           // HudTier4Auto: allow Auto to escalate Tier 3 -> Tier 4
 		bool cleanerUiFirst = false;             // And at once, not only when the probes have seen the interface being dragged
+		bool cleanerUiByImage = false;           // Tier 4 can find the interface by the game's HUDLess itself on this route
 		bool cleanerUiFrozen = false;            // True while M1 measurement is active (freeze arbiter)
 	};
 
@@ -133,6 +146,7 @@ namespace HudTier
 		bool runStaticHudComposite = false;   // Tier 3 static engine: static HUD composite onto generated output
 		bool substituteBackbufferForHudless = false; // Overlay active on Tier 1 Native: feed backbuffer copy as HUDless
 		bool runCleanerUi = false;            // Tier 4 Cleaner UI active inside W1d compose
+		bool cleanerUiByImage = false;        // And it gets both real frames' HUDLess, which XeFG doesn't
 		bool runCleanerUiProbe = false;       // Auto Tier 3: run mask-only probe (2 consecutive pairs every 16) without changing output
 		bool wantsCleanerUi = false;          // Tier 4 is this frame's as soon as it can run: its pipelines and the composition that it goes in are needed
 		const char* reason = "interpolated";
@@ -820,6 +834,7 @@ namespace HudTier
 				{
 					d.activeTier = ActiveTier::Tier4CleanerUi;
 					d.runCleanerUi = true;
+					d.cleanerUiByImage = in.cleanerUiByImage && in.hudlessUiEnabled && in.hasGameHudless && in.hudlessStructurallyValid;
 					d.runStaticHudUpdate = false;
 					d.runStaticHudComposite = false;
 					d.reason = "forced-tier4-cleaner-ui";
@@ -910,6 +925,22 @@ namespace HudTier
 						d.runHudDiffComposite = !suppressHudless;
 						d.reason = (in.mode == Mode::Tier2DiffComposite) ? "tier2-diff-composite"
 							: in.preferTier2ForNativeIssues ? "tier1-issue -> tier2-diff-composite" : "hud-alpha -> tier2-diff-composite";
+						return d;
+					}
+				}
+
+				// What the shown picture has and the HUDLess doesn't is interface. XeFG puts the newer frame's over its own, with the scene that
+				// shows through it. Cleaner UI takes the two apart, and moves an interface that sways. Under an overlay it leaves the pair to
+				// XeFG by itself, since most of what moves differs there
+				if (in.mode == Mode::Auto && in.tier4AutoEnabled && in.cleanerUiByImage && !in.preferNativeForWmma)
+				{
+					d.wantsCleanerUi = !cleanerUiMissedFallback_;
+					if (d.wantsCleanerUi && in.cleanerUiUsable)
+					{
+						d.activeTier = ActiveTier::Tier4CleanerUi;
+						d.runCleanerUi = d.cleanerUiByImage = true;
+						d.runHudDiffGuard = in.gpuComputeAvailable;
+						d.reason = "auto-tier4-by-hudless";
 						return d;
 					}
 				}

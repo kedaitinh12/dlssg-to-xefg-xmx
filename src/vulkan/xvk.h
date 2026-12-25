@@ -21,6 +21,7 @@
 #include <string>
 #include "../MfgPort/FallbackFlowScalePolicy.h"
 #include "../MfgPort/Dp4aPerformancePolicy.h"
+#include "../HudTierPolicy.h"
 #include "VulkanDp4aPolicy.h"
 
 namespace xvk
@@ -299,13 +300,16 @@ struct SharpHudStats
     uint64_t sharpFrames = 0;
     bool cleanerUiReady = false;
     bool cleanerUiActive = false;
+    bool cleanerUiByImage = false; // it can go by the game's pictures without interface
+    HudTier::CleanerUiBy cleanerUiBy = HudTier::CleanerUiBy::Itself; // and whether the last composition did
     std::string cleanerUiReason = "off";
     uint64_t cleanerUiFrames = 0;
 };
 void SetSharperMotionEnabled(ID3D12Device* device, bool on) noexcept;
 void SetCleanerUiWanted(ID3D12Device* device, bool on) noexcept;
-// The pair of real frames that the next recordings are for, as OpticalD3d12Policy::NextHudPair counts them. 0: no Cleaner UI
-void SetCleanerUiPair(ID3D12Device* device, uint32_t pair) noexcept;
+// The pair of real frames that the next recordings are for, as OpticalD3d12Policy::NextHudPair counts them. 0: no Cleaner UI. older, newer: the
+// game's pictures without interface for the two, whole and of the output's size, or null. They are only read until the next call
+void SetCleanerUiPair(ID3D12Device* device, uint32_t pair, ID3D12Resource* older = nullptr, ID3D12Resource* newer = nullptr) noexcept;
 void SetSharpHudCrashLatched(ID3D12Device* device, bool latched) noexcept;
 // Before XeFG makes a context's pipelines: the bits of its output's colours, 1 if its depth is reversed, 0 if not, and its model. OpticalCompose
 // then only makes its own for that. 0 and -1: not known, all of them

@@ -311,6 +311,115 @@ namespace OpticalD3d12Policy
 		return committedPair != 0u && pair > committedPair && pair - committedPair <= kHudPairsKept && (committedLayer || !useLayer);
 	}
 
+	// Cleaner UI where the game gives a picture without its interface: whether that picture is of use. It can be another frame's, or from before the
+	// game's last effects, and then a good part of what moves isn't as in the shown one. It can have the interface as well, and then nothing differs.
+	// The GPU counts that, and the counts get here some frames later. While nothing moves any picture looks right, so it's judged once a whole screen
+	// has moved, and until it's known nothing goes by it. One that is of no use is looked at again now and then. One that lacks a part of the scene,
+	// such as what is brightest, isn't tried again: there, what differs goes along with the scene, which an interface doesn't
+	// (after TunedMap::BareWatch of xefg-FakeMichau-tuned-by-Valarck, GPL-3.0; tests/vulkan_runtime/optical_d3d12_test.cpp)
+	class HudBareWatch
+	{
+	public:
+		// Once for each pair of real frames that both have such a picture. counts: VulkanPolicy::kHudBareCounts, what the GPU counted since ever.
+		// tiles: how many the output has.
+		// True if what it says about the picture is another thing now
+		bool Pair(const volatile uint32_t* counts, uint32_t tiles) noexcept
+		{
+			const Counts now{ counts[0], counts[1], counts[2], counts[3], counts[10], counts[11] };
+			const bool used = use_, knew = known_;
+			const uint32_t pairs = now.pairs - last_.pairs, moved = now.moved - last_.moved;
+			const bool enough = pairs >= kEnough && pairs < kRestarted && moved >= tiles;
+			if (enough && !lacks_)
+				Judge(now, pairs, moved, tiles);
+			if (enough || pairs >= kOld)
+				last_ = now;
+			look_ = !use_ && !lacks_ && (left_ == 0u || --left_ == 0u);
+			return use_ != used || known_ != knew;
+		}
+
+		bool Use() const noexcept { return use_; }     // the pair goes by the picture, once it's known
+		bool Look() const noexcept { return look_; }   // or it doesn't, and its picture is to be looked at
+		bool Known() const noexcept { return known_; } // that it's of use
+		bool Lacks() const noexcept { return lacks_; } // a part of the scene
+		uint32_t Share() const noexcept { return share_; } // of what moved, what differs, in %
+		uint32_t Late() const noexcept { return late_; }   // and of that, what is as in the frame before, or in the one after
+		uint32_t Early() const noexcept { return early_; }
+
+	private:
+		struct Counts { uint32_t differ = 0u, pairs = 0u, moved = 0u, along = 0u, late = 0u, early = 0u; };
+		static constexpr uint32_t kEnough = 8u, kOld = 512u, kRestarted = 4096u; // pairs. With more than the last the counts are another buffer's
+		static constexpr uint32_t kMostShare = 35u, kCalm = 4u, kLong = 16u, kFirstWait = 32u, kMostWait = 1024u, kSettled = 1024u;
+
+		void Judge(const Counts& now, uint32_t pairs, uint32_t moved, uint32_t tiles) noexcept
+		{
+			const uint32_t differ = now.differ - last_.differ, some = differ ? differ : 1u;
+			const int64_t much = tiles / 16u, strays = strays_ + int64_t(int32_t(now.along - last_.along));
+			strays_ = int32_t(strays < -much ? -much : strays > much ? much : strays);
+			lacks_ = strays_ == much;
+			share_ = uint32_t(uint64_t(differ) * 100u / moved);
+			late_ = uint32_t(uint64_t(now.late - last_.late) * 100u / some);
+			early_ = uint32_t(uint64_t(now.early - last_.early) * 100u / some);
+			if (lacks_)
+			{
+				use_ = known_ = false;
+				share_ = share_ ? share_ : 1u;
+			}
+			else if (share_ <= kMostShare && (known_ || differ)) // once it has had an interface, none now is fine
+			{
+				// Where the scene doesn't go far nothing tells whether all of it is there: then it's fine after a while
+				calm_ += strays_ <= 0 ? 1u : 0u;
+				known_ = known_ || strays_ == -much || calm_ >= kCalm;
+				use_ = true;
+				bad_ = 0u;
+				good_ += pairs;
+				if (good_ >= kSettled)
+					wait_ = kFirstWait;
+			}
+			else if (known_ && moved < uint64_t(pairs) * tiles / 10u)
+			{
+				// Hardly anything but the interface moves, which doesn't make it a bad one
+			}
+			else if (use_)
+			{
+				bad_ += pairs;
+				use_ = known_ = known_ && bad_ < kLong; // a flash can be a moment
+				calm_ = 0u;
+				if (!use_)
+				{
+					left_ = wait_;
+					Longer();
+					good_ = 0u;
+				}
+			}
+			else
+			{
+				Longer();
+				left_ = wait_;
+			}
+		}
+		void Longer() noexcept { wait_ = wait_ * 2u < kMostWait ? wait_ * 2u : kMostWait; }
+
+		Counts last_{};
+		bool use_ = true, look_ = false, known_ = false, lacks_ = false;
+		uint32_t share_ = 0u, late_ = 0u, early_ = 0u, bad_ = 0u, good_ = 0u, wait_ = kFirstWait, left_ = 0u, calm_ = 0u;
+		int32_t strays_ = 0;
+	};
+
+	// Both real frames of a pair need such a picture. When one alone has it, because the option has just been turned on or the game left a frame out,
+	// nothing is cleaned for a pair or two: finding the interface without it would hardly get anywhere in that time
+	class HudBareWait
+	{
+	public:
+		bool Wait(bool older, bool newer) noexcept // once per pair
+		{
+			waited_ = older == newer ? 0u : waited_ + 1u;
+			return waited_ != 0u && waited_ <= 2u;
+		}
+
+	private:
+		uint32_t waited_ = 0u;
+	};
+
 	// Phụ lục r4 (Build 71 #1): 256-byte (64-word) CBV for HUD warp-time passes (Mask/Grow/Near/Layer/Tiles).
 	// Populates limit.xy (words 12..13) and tilesX/tilesY (words 62..63) from warp constants w[38], w[39],
 	// NOT from compose constants (which do not exist yet at warp time).

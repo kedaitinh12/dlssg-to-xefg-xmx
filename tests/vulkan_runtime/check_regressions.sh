@@ -1335,7 +1335,11 @@ for fname, sig, tokens in cmd_funcs:
 pass_stamp_body = extract_func_body(cl_txt, "class PassStampScope")
 undo_col_body = extract_func_body(cl_txt, "void CommandList::UndoColumns(")
 launch_body = extract_func_body(cl_txt, "bool CommandList::Launch(")
-checked_bodies = [pass_stamp_body, undo_col_body, launch_body] + [extract_func_body(cl_txt, sig) for _, sig, _ in cmd_funcs]
+# Cleaner UI's counts are copied by the window's own commit, which has closed it before anything goes out
+hud_counts_body = extract_func_body(cl_txt, "void CommandList::CopyHudCounts(")
+assert cl_txt.count("CopyHudCounts(") == 2 and "void EmitHudCounts() { self->CopyHudCounts(); }" in cl_txt, \
+    "CopyHudCounts must only be called by the commit of the window"
+checked_bodies = [pass_stamp_body, undo_col_body, launch_body, hud_counts_body] + [extract_func_body(cl_txt, sig) for _, sig, _ in cmd_funcs]
 for tok in ("vkCmdCopy", "vkCmdFill", "vkCmdClear", "vkCmdWriteTimestamp2", "vkCmdResetQueryPool", "TryLaunch("):
     total_tok = cl_txt.count(tok)
     covered_tok = sum(b.count(tok) for b in checked_bodies)

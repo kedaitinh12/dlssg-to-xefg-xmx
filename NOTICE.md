@@ -206,6 +206,14 @@ Fork arithmetic modifications in W1c (only two locations):
 - That warp colors in the composition take 8-bit outputs, depth that isn't inverted, motion vectors of the output's size and every output size on
   Vulkan (`kOpticalModes`, `OpticalAnyFormat`) follows its Build 70 (`DeltaOptical.inl`, `DeltaWarp.inl`).
 
+### Cleaner UI by the game's picture without its interface (xefg-FakeMichau-tuned-by-Valarck, v12)
+- `third_party/delta_fg/build80/DeltaHudBare.comp`, `DeltaHudBare.glsl`, `DeltaHudApart.glsl`, `DeltaHudSway.comp` and `DeltaHudSway.glsl`, the `BARE` and `SWAY` parts
+  of `DeltaHudTiles.comp`, `DeltaCompositionQuads.comp` and `DeltaHudLists.glsl` there, and what is compiled of them (`DeltaHudBare.spv`, `DeltaHudSway*.spv`,
+  `DeltaHudTiles*Bare.spv`, `DeltaQuads*Bare.spv` and `DeltaQuads*Sway.spv`) are **Valarck82/xefg-FakeMichau-tuned-by-Valarck**'s (`Tuned*` there, commit `4171730`,
+  GPL-3.0). What `MODEL16` adds to them is this mod's.
+- `HudBareWatch` and `HudBareWait` in `src/MfgPort/OpticalD3d12Policy.h`, which say whether that picture is of use, and the order, images and constants of these passes in
+  `src/vulkan/xvk_commandlist.cpp` follow its `TunedMap.h`, `TunedOptical.inl` and `FrameGenerator.cpp`.
+
 ### Padded splat and half-size inputs (upstream dlssg-to-xefg after build 25)
 - `src/MfgPort/XeFGSplatPadded.{hlsl,h}` with the version for inverted depth (`XeFGSplatPaddedInverted.h`) and `src/MfgPort/HalfInputs.{hlsl,h}` for
   inputs smaller than the output are those of **dlssg-to-xefg** by **FakeMichau** (commit `ba2f839`, GPL-3.0).

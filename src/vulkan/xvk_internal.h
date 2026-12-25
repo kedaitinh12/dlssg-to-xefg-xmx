@@ -11,6 +11,7 @@
 #include "BarrierSkipper.h"
 #include "ColumnSplatPolicy.h"
 #include "VulkanPolicy.h"
+#include "../MfgPort/OpticalD3d12Policy.h"
 #include <set>
 #include "VulkanDp4aPolicy.h"
 #include "xvk_tensor.h"
@@ -555,6 +556,7 @@ public:
         bool sharpFullReady = false;
         bool sharpReady = false;     // all of Sharper motion's are there
         bool cleanerUiReady = false; // and of Cleaner UI's; with both, the ones that do both too
+        bool cleanerUiByImage = false; // and of its ones by the game's pictures without interface
         ~OpticalVariants();
     };
     void SetOpticalRole(OpticalRole role) noexcept { opticalRole_ = role; }
@@ -874,12 +876,14 @@ private:
     bool EnsureFlowMap(uint64_t bytes);
     Resource* MakeStorageImage(uint32_t w, uint32_t h, DXGI_FORMAT format);
     Resource* MakeStorageBuffer(uint64_t bytes, bool indirect = false);
-    bool EnsureHudImages(uint32_t w, uint32_t h);
+    Resource* MakeReadbackBuffer(uint64_t bytes);
+    bool EnsureHudImages(uint32_t w, uint32_t h, uint32_t pair);
     void ReleaseHudImages() noexcept;
     static bool FillFrom(ResolvedDispatch& dst, const PipelineState::OpticalPipeline& pipe, const ResolvedDispatch& pool);
     bool PrepareCleanerUi(ResolvedDispatch& pool, const PipelineState::OpticalVariants& variants, const PipelineState::OpticalPipeline& plain,
-                          const PipelineState::OpticalPipeline& masked, const ResolvedDispatch& composition, bool firstOfPair);
+                          const PipelineState::OpticalPipeline& masked, const ResolvedDispatch& composition, bool firstOfPair, bool firstByImage);
     void ResetHudLists();
+    void CopyHudCounts();
     bool TryColumnSplat(const ResolvedDispatch& rd);
     void UndoColumns(const char* reason);
     bool DropConsumedColumns() noexcept;
@@ -910,7 +914,7 @@ private:
     using OpticalWindow = DeferredWindow<ResolvedDispatch, DeferredBarrier>;
 
     // Cleaner UI's images, which last from one pair of real frames to the next, so they are the list's like the map's. Of two of a kind, one
-    // is this pair's and the other what the pair before left
+    // is this pair's and the other what the pair before left. Those of the first group are only made when a pair needs them
     struct HudState
     {
         Resource* masks[2]{};  // a texel for every 2 x 2 pixels
@@ -925,7 +929,19 @@ private:
         uint32_t pair = 0;     // the last one with a mask, 0 for none
         bool remembered = false; // it went on from what one before had left
         bool failed = false;
-        std::unique_ptr<OpticalWindow::HudPasses> passes; // some 60 KB, only with Cleaner UI
+
+        // Where the game gives a picture without its interface
+        Resource* bareTiles[2]{}; // 16 x 16
+        Resource* smalls[2]{};    // 4 x 4
+        Resource* sways[2]{};     // 16 x 16. The first one is the pair's, the other in between
+        Resource* counts = nullptr; // what the GPU counts, for the CPU
+        const volatile uint32_t* counted = nullptr;
+        OpticalD3d12Policy::HudBareWatch watch;
+        uint32_t bareCurrent = 0, barePair = 0; // as current and pair
+        uint32_t watched = 0;  // the last pair that the watch was told of
+        bool byImage = false;  // this pair goes by it
+        bool look = false;     // or only counts whether it could
+        std::unique_ptr<OpticalWindow::HudPasses> passes; // some 70 KB, only with Cleaner UI
     } hud_;
 
     OpticalWindow window_;
@@ -1040,7 +1056,15 @@ public:
             !sharpHudForcedOff_.load(std::memory_order_acquire);
     }
     void SetCleanerUiWanted(bool on) noexcept { cleanerUiWanted_.store(on, std::memory_order_release); }
-    void SetCleanerUiPair(uint32_t pair) noexcept { cleanerUiPair_.store(pair, std::memory_order_release); }
+    void SetCleanerUiPair(uint32_t pair, Resource* older, Resource* newer) noexcept
+    {
+        const bool both = pair && older && newer;
+        cleanerUiImages_[0].store(both ? older : nullptr, std::memory_order_release);
+        cleanerUiImages_[1].store(both ? newer : nullptr, std::memory_order_release);
+        cleanerUiPair_.store(pair, std::memory_order_release);
+    }
+    Resource* CleanerUiImage(uint32_t which) const noexcept { return cleanerUiImages_[which].load(std::memory_order_acquire); }
+    bool IsCleanerUiByImageReady() const noexcept { return cleanerUiByImage_.load(std::memory_order_acquire); }
     bool IsCleanerUiReady() const noexcept { return cleanerUiReady_.load(std::memory_order_acquire); }
     uint32_t CleanerUiPair() const noexcept
     {
@@ -1053,7 +1077,7 @@ public:
     void SetSharpHudForcedOff(bool off) noexcept { sharpHudForcedOff_.store(off, std::memory_order_release); }
     void SetSharpHudCrashLatched(bool latched) noexcept { sharpHudCrashLatched_.store(latched, std::memory_order_release); }
     void CreateSharpHudPipelines(PipelineState::OpticalVariants& variants);
-    void NoteSharpHud(bool sharp, bool cleanerUi, bool remembered, bool quads, const char* sharpReason, const char* cleanerUiReason) noexcept;
+    void NoteSharpHud(bool sharp, bool cleanerUi, bool remembered, HudTier::CleanerUiBy by, bool quads, const char* sharpReason, const char* cleanerUiReason) noexcept;
     SharpHudStats GetSharpHudStats() const;
     void SetColumnSplatEnabled(bool on) noexcept;
     bool IsColumnSplatEnabled() const noexcept { return columnSplatEnabled_.load(std::memory_order_acquire); }
@@ -1350,6 +1374,8 @@ private:
     std::atomic<bool> sharperMotion_{false};
     std::atomic<bool> cleanerUiWanted_{false};
     std::atomic<uint32_t> cleanerUiPair_{0u};
+    std::atomic<Resource*> cleanerUiImages_[2]{}; // its two frames without interface, the older one first
+    std::atomic<bool> cleanerUiByImage_{false};   // the pipelines for those
     std::atomic<bool> sharpSuspended_{false};
     std::atomic<bool> cleanerUiSuspended_{false};
     std::atomic<bool> sharpHudForcedOff_{false};
@@ -1359,6 +1385,7 @@ private:
     std::atomic<bool> lastByQuads_{true}; // the last composition, or none yet: Cleaner UI goes in no other kind
     std::atomic<bool> sharpActive_{false};
     std::atomic<bool> cleanerUiActive_{false};
+    std::atomic<HudTier::CleanerUiBy> cleanerUiBy_{HudTier::CleanerUiBy::Itself};
     std::atomic<uint64_t> sharpCommitted_{0u};
     std::atomic<uint64_t> cleanerUiCommitted_{0u};
     std::atomic<const char*> sharpReason_{"off"};

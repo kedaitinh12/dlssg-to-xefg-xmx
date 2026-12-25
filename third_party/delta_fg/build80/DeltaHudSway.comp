@@ -1,0 +1,265 @@
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+
+// "Cleaner UI" where the game gives an image without the interface: how far the interface that doesn't stay in its place went between the
+// two real frames, as the one of a game that sways with the camera, for DeltaHudSway.glsl. Once per pair, a group per tile of 16 x 16
+// pixels that DeltaHudBare.comp found it in. COARSE: the best of all the places up to 56 pixels away, by images of a quarter of the size.
+// FINE: which of the places that the tiles around say is the best one, and to a part of a pixel. SPREAD, a thread for each of all the
+// tiles: the same for the ones that are part of the same thing, and for the ones without interface what the nearest one with it has
+layout(push_constant) uniform Params
+{
+    uvec4 unused[3], limit, unused2;
+    vec4 inverse, flowStep; uvec4 flowLast; vec4 size, cells, motionScale; ivec4 motionOrigin; // as DeltaHud.comp's
+} pc;
+#ifndef COARSE
+layout(set = 0, binding = 13) uniform texture2D found; // what the pass before found
+#endif
+layout(set = 0, binding = 14, rgba16f) uniform writeonly image2D image; // xy: how far, zw: how sure each is
+layout(set = 0, binding = 32) readonly buffer Lists { uint lists[]; };
+#include "DeltaHudLists.glsl"
+const float Nowhere = 1000.0;
+float most(vec2 v) { return max(v.x, v.y); }
+
+#ifndef SPREAD
+layout(set = 0, binding = 8) uniform texture2D smallA; // DeltaHudBare.comp's, of both frames
+layout(set = 0, binding = 9) uniform texture2D smallB;
+float small(texture2D of, ivec2 at) { return any(lessThan(at, ivec2(0))) || any(greaterThanEqual(at, textureSize(of, 0))) ? 0.0 : texelFetch(of, at, 0).x; }
+#endif
+
+#ifdef COARSE
+const int Range = 14, Window = 12, Before = 4, Region = Window + 2 * Range, Side = 2 * Range + 1;
+shared float here[Window * Window], there[Region * Region], costs[Side * Side], leasts[64];
+shared vec2 places[64];
+
+void main()
+{
+    uvec2 tile;
+    if (!takeTile(TrialTiles, tile)) return;
+    const int id = int(gl_LocalInvocationIndex);
+    const ivec2 from = ivec2(tile) * 4 - Before;
+    for (int i = id; i < Window * Window; i += 64) here[i] = small(smallB, from + ivec2(i % Window, i / Window));
+    for (int i = id; i < Region * Region; i += 64) there[i] = small(smallA, from - Range + ivec2(i % Region, i / Region));
+    barrier();
+    // Every other texel, as on a chessboard. The nearest of those that are as good
+    float least = 1e9; vec2 at = vec2(0.0);
+    for (int c = id; c < Side * Side; c += 64)
+    {
+        const ivec2 d = ivec2(c % Side, c / Side); // where it was
+        const vec2 went = vec2(Range - d);
+        float sum = 0.003 * (abs(went.x) + abs(went.y));
+        for (int y = 0; y < Window; y++) for (int x = y & 1; x < Window; x += 2)
+            sum += abs(here[y * Window + x] - there[(y + d.y) * Region + x + d.x]);
+        costs[c] = sum;
+        if (sum < least) { least = sum; at = went; }
+    }
+    leasts[id] = least; places[id] = at;
+    barrier();
+    [[unroll]] for (int i = 0; i < 64; i++) if (leasts[i] < least) { least = leasts[i]; at = places[i]; }
+    barrier();
+    // How much worse the best of the others is, but the ones next to it: among marks that repeat, not much
+    float next = 1e9;
+    for (int c = id; c < Side * Side; c += 64) if (most(abs(vec2(Range - ivec2(c % Side, c / Side)) - at)) > 1.5) next = min(next, costs[c]);
+    leasts[id] = next;
+    barrier();
+    if (id != 0) return;
+    [[unroll]] for (int i = 1; i < 64; i++) next = min(next, leasts[i]);
+    // To a part of a texel, by how much worse the ones next to it are
+    const ivec2 place = Range - ivec2(at); const int c = place.y * Side + place.x;
+    if (place.x > 0 && place.x < Side - 1) at.x -= 0.5 * (costs[c - 1] - costs[c + 1]) / max(max(costs[c - 1], costs[c + 1]) - least, 1e-4);
+    if (place.y > 0 && place.y < Side - 1) at.y -= 0.5 * (costs[c - Side] - costs[c + Side]) / max(max(costs[c - Side], costs[c + Side]) - least, 1e-4);
+    float all = 0.125;
+    for (int i = 0; i < Window * Window; i++) all += 0.5 * here[i];
+    const float sure = (next - least) / all;
+    imageStore(image, ivec2(tile), vec4(at * 4.0, min(4.0 * sure * sure, 1.0), 0.0));
+}
+#endif
+
+#ifdef FINE
+layout(set = 0, binding = 3) uniform texture2D bareA;
+layout(set = 0, binding = 4) uniform texture2D bareB;
+layout(set = 0, binding = 15) uniform texture2D tiles; // DeltaHudBare.comp's
+layout(set = 0, binding = 19) uniform sampler bilinear;
+layout(set = 0, binding = 20) uniform texture2D shownA;
+layout(set = 0, binding = 21) uniform texture2D shownB;
+#include "DeltaHudApart.glsl"
+const int Tries = 12, Still = 9, Wide = 16, Window = 24, Range = 2, Region = Window + 2 * Range, Side = 2 * Range + 1;
+shared vec3 said[64]; // how far, and how much that counts
+shared float backed[64], agreed[Tries], here[Window * Window], there[Region * Region], costs[Side * Side];
+shared vec2 tried[Tries]; shared uint wide[Tries];
+
+// The tiles with a say in it: this one, the ones next to it, and seven more rings of eight, each time farther
+ivec2 aroundAt(int i)
+{
+    const ivec2 Eight[8] = ivec2[](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1), ivec2(1, 1), ivec2(-1, -1), ivec2(1, -1), ivec2(-1, 1));
+    const int Rings[8] = int[](1, 2, 3, 5, 7, 10, 14, 19);
+    return i == 0 ? ivec2(0) : Eight[(i - 1) & 7] * Rings[(i - 1) >> 3];
+}
+// The interface of a pixel, and none
+float light(texture2D shown, texture2D bare, ivec2 at)
+{
+    if (any(lessThan(at, ivec2(0))) || any(greaterThanEqual(at, ivec2(pc.limit.xy)))) return 0.0;
+    const vec3 s = texelFetch(shown, at, 0).xyz;
+    return apart(s, texelFetch(bare, at, 0).xyz) ? 0.25 + 0.75 * dot(s, vec3(0.25, 0.5, 0.25)) : 0.0;
+}
+
+void main()
+{
+    uvec2 tile;
+    if (!takeTile(TrialTiles, tile)) return;
+    const int id = int(gl_LocalInvocationIndex);
+    {
+        const ivec2 q = ivec2(tile) + aroundAt(id);
+        const bool none = any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, textureSize(tiles, 0)));
+        const float has = none ? 0.0 : texelFetch(tiles, q, 0).y;
+        const vec3 v = none ? vec3(0.0) : texelFetch(found, q, 0).xyz;
+        float much = has > 0.0 && has < 0.9 ? v.z + 0.001 : 0.0;
+        // Interface that stays says so if it isn't plain: a plain one may be a part of one that moves
+        if (has > 0.9)
+        {
+            const ivec2 at = q * 4 + 1;
+            const vec4 some = vec4(small(smallB, at), small(smallB, at + ivec2(1, 0)), small(smallB, at + ivec2(0, 1)), small(smallB, at + 1));
+            if (max(max(some.x, some.y), max(some.z, some.w)) - min(min(some.x, some.y), min(some.z, some.w)) > 0.1) much = 0.3;
+        }
+        said[id] = vec3(has > 0.9 ? vec2(0.0) : v.xy, much / (1.0 + 0.05 * float(id)));
+        if (id < Tries) wide[id] = 0u;
+    }
+    barrier();
+    float sum = 0.0;
+    for (int i = 0; i < 64; i++) if (most(abs(said[i].xy - said[id].xy)) < 4.5) sum += said[i].z;
+    backed[id] = said[id].z > 0.0 ? sum : 0.0;
+    barrier();
+    if (id == 0)
+    {
+        // What this tile and the ones next to it say, that it stays, and the two that the most tiles say
+        int first = 0, second = 0; float whole = 1e-6, other = 0.0, stay = 0.0;
+        for (int i = 0; i < 64; i++) 
+        {
+            whole += said[i].z; if (backed[i] > backed[first]) first = i;
+            if (most(abs(said[i].xy)) < 1.0) stay += said[i].z;
+        }
+        for (int i = 0; i < 64; i++) if (most(abs(said[i].xy - said[first].xy)) >= 4.5 && backed[i] > other) { other = backed[i]; second = i; }
+        for (int i = 0; i < Tries; i++)
+        {
+            const int from = i < Still ? i : i == Tries - 1 ? second : first;
+            tried[i] = i == Still ? vec2(0.0) : said[from].xy;
+            agreed[i] = i == Still ? stay / whole : backed[from] / whole;
+        }
+    }
+    barrier();
+    // Over more than the tile. Letters and marks repeat, and of places that are about as good, it's the one that the most tiles say
+    float sums[Tries];
+    [[unroll]] for (int c = 0; c < Tries; c++) sums[c] = 0.0;
+    for (int i = id; i < Wide * Wide / 2; i += 64)
+    {
+        const int y = i / (Wide / 2);
+        const ivec2 q = ivec2(tile) * 4 + 2 - Wide / 2 + ivec2((i % (Wide / 2)) * 2 + (y & 1), y);
+        const float mine = small(smallB, q);
+        for (int c = 0; c < Tries; c++)
+            sums[c] += abs(mine - textureLod(sampler2D(smallA, bilinear), (vec2(q) + 0.5 - tried[c] / 4.0) / vec2(textureSize(smallA, 0)), 0.0).x);
+    }
+    for (int c = 0; c < Tries; c++) atomicAdd(wide[c], uint(sums[c] * 4096.0));
+    barrier();
+    int first = 0; float best = 1e9;
+    for (int c = 0; c < Tries; c++)
+    {
+        const float cost = (float(wide[c]) / 4096.0 + 0.25) * (c == Still ? 0.7 - 0.35 * agreed[c] : 1.0 - 0.8 * agreed[c]);
+        if (cost < best) { best = cost; first = c; }
+    }
+    // By the pixels, up to two farther
+    const ivec2 d = ivec2(round(tried[first])), from = ivec2(tile) * 16 + 8 - Window / 2;
+    for (int i = id; i < Window * Window; i += 64) here[i] = light(shownB, bareB, from + ivec2(i % Window, i / Window));
+    for (int i = id; i < Region * Region; i += 64) there[i] = light(shownA, bareA, from - d - Range + ivec2(i % Region, i / Region));
+    barrier();
+    for (int c = id; c < Side * Side; c += 64)
+    {
+        const ivec2 o = ivec2(c % Side, c / Side);
+        float sum = 0.01 * float(abs(o.x - Range) + abs(o.y - Range));
+        for (int y = 0; y < Window; y++) for (int x = y & 1; x < Window; x += 2) sum += abs(here[y * Window + x] - there[(y + o.y) * Region + x + o.x]);
+        costs[c] = sum;
+    }
+    barrier();
+    if (id != 0) return;
+    int least = Side * Range + Range;
+    for (int c = 0; c < Side * Side; c++) if (costs[c] < costs[least]) least = c;
+    float all = 0.01;
+    for (int i = 0; i < Window * Window; i++) all += 0.5 * here[i];
+    const ivec2 o = ivec2(least % Side, least / Side); const float cost = costs[least];
+    vec2 part = vec2(0.0), sure = vec2(0.0);
+    if (o.x > 0 && o.x < Side - 1)
+    {
+        const float l = costs[least - 1], r = costs[least + 1], worse = max(max(l, r) - cost, 1e-4);
+        part.x = 0.5 * (l - r) / worse; sure.x = worse / all;
+    }
+    if (o.y > 0 && o.y < Side - 1)
+    {
+        const float l = costs[least - Side], r = costs[least + Side], worse = max(max(l, r) - cost, 1e-4);
+        part.y = 0.5 * (l - r) / worse; sure.y = worse / all;
+    }
+    // It changed, or it went farther than that
+    const bool lost = cost > 0.28 * all + 1.0;
+    imageStore(image, ivec2(tile), first == Still ? vec4(0.0) : lost ? vec4(Nowhere, Nowhere, 0.0, 0.0) : vec4(vec2(d) - vec2(o - Range) - part, sure));
+}
+#endif
+
+#ifdef SPREAD
+layout(set = 0, binding = 15) uniform texture2D tiles;
+const int Far = 4;
+
+void main()
+{
+    const ivec2 all = textureSize(tiles, 0), tile = ivec2(gl_GlobalInvocationID.xy);
+    // Without any, nobody reads it (DeltaHudTiles.comp)
+    if (any(greaterThanEqual(tile, all)) || lists[SwayingAt] == 0u) return;
+    int least = 1000; ivec2 at = tile; float kind = 0.0;
+    for (int y = -Far; y <= Far; y++) for (int x = -Far; x <= Far; x++)
+    {
+        const ivec2 q = tile + ivec2(x, y); const int away = x * x + y * y;
+        const float has = any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, all)) ? 0.0 : texelFetch(tiles, q, 0).y;
+        if (has > 0.0 && away < least) { least = away; at = q; kind = has; }
+    }
+    vec2 v = kind == 0.0 ? vec2(Nowhere) : vec2(0.0);
+    if (kind > 0.0 && kind < 0.9)
+    {
+        // A tile can't be sure along an edge, or among marks that repeat, and the ones around may be
+        vec4 of[25]; vec2 says[25]; float near[25];
+        for (int i = 0; i < 25; i++)
+        {
+            const ivec2 o = ivec2(i % 5, i / 5) - 2, q = at + o;
+            const float has = any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, all)) ? 0.0 : texelFetch(tiles, q, 0).y;
+            near[i] = has > 0.0 && has < 0.9 ? 1.0 / float(1 + o.x * o.x + o.y * o.y) : 0.0;
+            of[i] = near[i] > 0.0 ? texelFetch(found, q, 0) : vec4(Nowhere, Nowhere, 0.0, 0.0);
+            says[i] = of[i].x == Nowhere ? vec2(0.0) : (of[i].zw * of[i].zw + 1e-4) * near[i];
+        }
+        // Its own, unless it's alone in it
+        int first = 12; float own = 0.0, best = 0.0;
+        for (int c = 0; c < 25; c++)
+        {
+            if (of[c].x == Nowhere) continue;
+            float sum = 0.0;
+            for (int i = 0; i < 25; i++) if (most(abs(of[i].xy - of[c].xy)) < 3.0) sum += says[i].x + says[i].y;
+            if (c == 12) own = sum;
+            if (sum > best) { best = sum; first = c; }
+        }
+        // What hardly moved stays. The parts of one thing go together: if the ones around don't say about the same, it's something else that
+        // isn't in the image without interface, as the brightest of the scene if that is from before it's toned, and that isn't found so. But
+        // its own may be the mark next to it, among ones that repeat: then what the most of them say, if they do
+        const int tries[2] = int[2](best > 3.0 * own ? first : 12, first);
+        v = vec2(Nowhere);
+        for (int k = 0; k < 2 && v.x == Nowhere; k++)
+        {
+            const vec2 one = of[tries[k]].xy;
+            vec2 sum = vec2(0.0), whole = vec2(0.0);
+            for (int i = 0; i < 25; i++) if (most(abs(of[i].xy - one)) < 4.5) { sum += says[i] * of[i].xy; whole += says[i]; }
+            const vec2 mean = whole.x > 0.0 ? sum / whole : one;
+            float with = 0.0, others = 0.0; int many = 0;
+            for (int i = 0; i < 25; i++) if (i != 12 && near[i] > 0.0) { others += near[i]; if (most(abs(of[i].xy - mean)) < 3.0) { with += near[i]; many++; } }
+            if (most(abs(mean)) < 0.35) v = vec2(0.0);
+            else if (mean.x < 0.5 * Nowhere && many > 1 && with >= 0.45 * others) v = mean;
+        }
+    }
+    imageStore(image, tile, vec4(v, 0.0, 0.0));
+}
+#endif

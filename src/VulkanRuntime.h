@@ -11,6 +11,7 @@
 // Nothing here includes Vulkan or Windows, the menu and the exports use it as it is.
 #pragma once
 
+#include "HudTierPolicy.h"
 #include "VulkanProvider.h"
 
 #include <cstdint>
@@ -164,6 +165,7 @@ namespace VulkanRuntime
 		uint64_t sharpFrames = 0;
 		bool cleanerUiUsable = false;
 		bool cleanerUiActive = false;
+		HudTier::CleanerUiBy cleanerUiBy = HudTier::CleanerUiBy::Itself;
 		std::string cleanerUiReason;
 		uint64_t cleanerUiFrames = 0;
 	};

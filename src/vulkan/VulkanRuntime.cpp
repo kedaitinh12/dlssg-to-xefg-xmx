@@ -463,6 +463,10 @@ namespace
 		HudTier::SteadyInput hudlessSteady, uiSteady;
 		HudTier::Decision hudDecision{};
 		uint32_t cleanerUiRealPair = 0;
+		// The game's pictures without interface that Cleaner UI goes by, of the pair's older frame and its newer one, or neither. Slots' own
+		ID3D12Resource* cleanerUiImages[2]{};
+		OpticalD3d12Policy::HudBareWait cleanerUiWait;
+		bool cleanerUiWaits = false; // for the other one
 		HudTier::ActiveTier loggedHudTier = HudTier::ActiveTier::Interpolated;
 		bool hasLoggedHudTier = false;
 		bool loggedHudOverlay = false;
@@ -2761,18 +2765,20 @@ namespace
 		}
 		ArmWarpLatch(d);
 		// The game's pair of real frames, for all that is generated between them
-		const bool cleanerUi = f.hudDecision.runCleanerUi && d.d3d;
+		const bool cleanerUi = f.hudDecision.runCleanerUi && !f.cleanerUiWaits && d.d3d;
 		const uint32_t sharpUi = (WantedSharpUi() & kWantsSharpMotion) | (cleanerUi ? kWantsCleanerUi : 0u);
 		ArmSharpUiLatch(d, sharpUi);
 		IdleSharpUiLatch(d, sharpUi);
 		uint64_t cleanerUiFrames = 0u;
 		if (d.d3d)
 		{
-			xvk::SetCleanerUiPair(d.d3d.Get(), cleanerUi ? f.cleanerUiRealPair : 0u);
+			xvk::SetCleanerUiPair(d.d3d.Get(), cleanerUi ? f.cleanerUiRealPair : 0u, f.cleanerUiImages[0], f.cleanerUiImages[1]);
 			cleanerUiFrames = cleanerUi ? xvk::GetSharpHudStats(d.d3d.Get()).cleanerUiFrames : 0u;
 		}
 		const bool dotPortBegan = vkDotGate.active && xvk::BeginDotPort(f.list.Get(), vkDotGate.waveSize);
 		const xefgd_result_t result = CallXeFG("Execute", [&] { return XeFG::Execute(f.context, f.list.Get(), f.exec); });
+		if (d.d3d)
+			xvk::SetCleanerUiPair(d.d3d.Get(), 0u); // the slots can go before the next recording
 		if (d.opticalLatchArmed && !d.opticalLatchCleared && d.d3d && ++d.opticalLatchFrames &&
 		    // The composition can turn itself off (never_matched, stale_read): no crash of its own, but an untested warp goes on
 		    VulkanPolicy::WarpLatchDone(xvk::IsOpticalComposeActive(d.d3d.Get()), xvk::IsDeltaWarpUntested(d.d3d.Get()),
@@ -3277,6 +3283,7 @@ namespace
 		const auto sharpUiStats = d.d3d ? xvk::GetSharpHudStats(d.d3d.Get()) : xvk::SharpHudStats{};
 		vkHudInputs.cleanerUiUsable = sharpUiStats.cleanerUiReady;
 		vkHudInputs.cleanerUiReason = sharpUiStats.cleanerUiReason.c_str();
+		vkHudInputs.cleanerUiByImage = sharpUiStats.cleanerUiByImage;
 		// Nothing is counted on this route, so there it isn't given up for taking too much for interface
 		vkHudInputs.tier4AutoEnabled = vkHudInputs.cleanerUiFirst = Plugin::options.hudTier4Auto.load(std::memory_order_relaxed);
 		vkHudInputs.mode = vkHudMode;
@@ -3325,7 +3332,8 @@ namespace
 
 		const NgxResource* contextHudless = in.hudless;
 		const NgxResource* contextUi = in.ui;
-		if (!f.hudDecision.useXeFgNativeUi && !f.hudDecision.useHudlessAsSceneSource && !f.hudDecision.runHudDiffGuard && !f.hudDecision.runToneMapMatch)
+		if (!f.hudDecision.useXeFgNativeUi && !f.hudDecision.useHudlessAsSceneSource && !f.hudDecision.runHudDiffGuard && !f.hudDecision.runToneMapMatch &&
+			!f.hudDecision.cleanerUiByImage)
 			in.hudless = nullptr;
 		// Keep in.ui intact when the game supplies DLSSG.UI so UI_TEXTURE / PREMULTIPLIED contexts
 		// always receive a valid uiTexture in DescribeFrame; exec.uiCompositionEnabled gates composition.
@@ -3707,6 +3715,15 @@ namespace
 
 		// A reset, or the first frame, has no previous frame: the current one stands in for it
 		const Slot& previous = f.havePrevious && !reset ? f.slots[f.current ^ 1] : slot;
+
+		// Cleaner UI by the game's pictures without interface needs both, whole and of the output's size: it compares them pixel by pixel
+		const auto pictureOf = [&](const Slot& s) -> ID3D12Resource* {
+			const auto whole = [&](const xefgd_2d_t& base, const xefgd_2d_t& size) { return !base.x && !base.y && size.x == f.width && size.y == f.height; };
+			return f.hudDecision.cleanerUiByImage && s.hasHudless && whole(s.hudlessBase, s.hudlessSize) && whole(s.bbBase, s.bbSize) ? s.hudless.Get() : nullptr;
+		};
+		f.cleanerUiImages[0] = pictureOf(previous);
+		f.cleanerUiImages[1] = pictureOf(slot);
+		f.cleanerUiWaits = f.cleanerUiWait.Wait(f.cleanerUiImages[0] != nullptr, f.cleanerUiImages[1] != nullptr);
 
 		// The batch's call, kept for its later evaluations (the slots it names stay until the next batch)
 		f.exec = {};
@@ -4760,6 +4777,7 @@ VulkanRuntime::SharpUiStatus VulkanRuntime::GetSharpUiStatus()
 	out.sharpFrames = st.sharpFrames;
 	out.cleanerUiUsable = st.cleanerUiReady && (wanted & kWantsCleanerUi) != 0u;
 	out.cleanerUiActive = st.cleanerUiActive;
+	out.cleanerUiBy = st.cleanerUiBy;
 	out.cleanerUiReason = st.cleanerUiReason;
 	out.cleanerUiFrames = st.cleanerUiFrames;
 	return out;

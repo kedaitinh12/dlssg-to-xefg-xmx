@@ -68,8 +68,9 @@ struct FakeSink
     }
     // Where Cleaner UI's lists are emptied
     void EmitHudStart() { hudStarts.push_back(log.size()); }
+    void EmitHudCounts() { hudCounts.push_back(log.size()); }
 
-    std::vector<size_t> hudStarts;
+    std::vector<size_t> hudStarts, hudCounts;
 };
 
 using Window = xvk::DeferredWindow<FakeDispatch, FakeBarrier>;
@@ -159,7 +160,7 @@ void TestCommitWithAndWithoutMap()
 void TestCommitWithCleanerUi()
 {
     const FakeBarrier between{950u, 0x33u};
-    const auto run = [&](std::vector<int> middle, uint32_t passCount, uint32_t composeCount, bool hasMask) {
+    const auto run = [&](std::vector<int> middle, uint32_t passCount, uint32_t composeCount, bool hasMask, bool hasBare) {
         Window win;
         FakeSink sink;
         CHECK(win.Open(FakeDispatch{1u, 7423u}));
@@ -177,6 +178,8 @@ void TestCommitWithCleanerUi()
         Window::HudPasses hud{};
         hud.hasMask = hasMask;
         hud.mask = FakeDispatch{910u, 1u};
+        hud.hasBare = hasBare;
+        hud.bare = FakeDispatch{911u, 1u};
         hud.passCount = passCount;
         for (uint32_t i = 0; i < passCount; ++i) hud.passes[i] = FakeDispatch{920u + i, 1u};
         hud.composeCount = composeCount;
@@ -204,6 +207,9 @@ void TestCommitWithCleanerUi()
         CHECK((at({false, hud.mask, {}}) != SIZE_MAX) == hasMask);
         const size_t ready = at({true, {}, rep.postMapBarrier});
         CHECK(!hasMask || at({false, hud.mask, {}}) < ready);
+        // By the game's picture: next to it, and its counts are copied right behind the barrier
+        CHECK((at({false, hud.bare, {}}) != SIZE_MAX) == hasBare && (!hasBare || at({false, hud.bare, {}}) < ready));
+        CHECK(sink.hudCounts == (hasBare ? std::vector<size_t>{ready + 1u} : std::vector<size_t>{}));
         CHECK(at({false, rep.warp, {}}) > ready);
         // XeFG's own composition isn't in it
         CHECK(at({false, rep.compose, {}}) == SIZE_MAX);
@@ -234,11 +240,12 @@ void TestCommitWithCleanerUi()
     };
     for (uint32_t passes = 0; passes <= 4; ++passes)
         for (uint32_t compositions = 1; compositions <= 3; ++compositions)
-            for (const bool mask : {false, true}) {
-                run({}, passes, compositions, mask);
-                run({1, 0, 1, 0, 1, 0, 1, 0, 1, 0}, passes, compositions, mask);
-                run({0, 0, 1, 0, 0, 0, 1, 1, 0}, passes, compositions, mask);
-                run({1, 1}, passes, compositions, mask);
+            for (const int beside : {0, 1, 2, 3}) {
+                const bool mask = (beside & 1) != 0, bare = (beside & 2) != 0;
+                run({}, passes, compositions, mask, bare);
+                run({1, 0, 1, 0, 1, 0, 1, 0, 1, 0}, passes, compositions, mask, bare);
+                run({0, 0, 1, 0, 0, 0, 1, 1, 0}, passes, compositions, mask, bare);
+                run({1, 1}, passes, compositions, mask, bare);
             }
 
     // Next to the network's dispatches, not in a row of their own after them

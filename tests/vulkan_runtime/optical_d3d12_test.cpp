@@ -848,6 +848,95 @@ namespace
 	}
 } // namespace
 
+// Whether the game's picture without interface is of use, by what the GPU counts of it
+void TestHudBareWatch()
+{
+	using namespace OpticalD3d12Policy;
+	constexpr uint32_t kTiles = 8160u; // 1920 x 1080
+	struct Gpu
+	{
+		uint32_t counts[VulkanPolicy::kHudBareCounts]{};
+		// A pair of real frames: tiles that moved, of them the ones that differ, and what goes along with the scene (less than 0: what doesn't)
+		void Pair(uint32_t moved, uint32_t differ, int32_t along, uint32_t late = 0u)
+		{
+			counts[0] += differ; counts[1] += 1u; counts[2] += moved; counts[3] += uint32_t(along); counts[10] += late;
+		}
+	};
+	const auto run = [&](HudBareWatch& watch, Gpu& gpu, uint32_t pairs, uint32_t moved, uint32_t differ, int32_t along, uint32_t late = 0u) {
+		uint32_t looks = 0u;
+		for (uint32_t i = 0; i < pairs; ++i)
+		{
+			if (watch.Use() || watch.Look()) gpu.Pair(moved, differ, along, late); // it's counted only when somebody goes by it
+			watch.Pair(gpu.counts, kTiles);
+			looks += watch.Look() ? 1u : 0u;
+		}
+		return looks;
+	};
+	{
+		// A fine one: known after some movement, and soon where the interface stays while the scene goes far
+		HudBareWatch watch, fast; Gpu gpu, quick;
+		CHECK(watch.Use() && !watch.Known() && !watch.Look());
+		run(watch, gpu, 7u, 4000u, 300u, 0);
+		CHECK(watch.Use() && !watch.Known());
+		run(watch, gpu, 40u, 4000u, 300u, 0);
+		CHECK(watch.Known() && watch.Share() == 7u && !watch.Lacks());
+		run(fast, quick, 9u, 4000u, 300u, -100);
+		CHECK(fast.Known());
+		// The interface goes away: it stays known. Nothing moves: nothing is decided
+		run(watch, gpu, 100u, 4000u, 0u, 0);
+		run(watch, gpu, 5000u, 0u, 0u, 0);
+		CHECK(watch.Use() && watch.Known());
+		// Hardly anything but the interface moves
+		run(watch, gpu, 400u, 100u, 90u, 0);
+		CHECK(watch.Use() && watch.Known());
+		// A flash of a moment is let go, more of it isn't
+		run(watch, gpu, 8u, 8000u, 7000u, 0);
+		CHECK(watch.Use());
+		run(watch, gpu, 40u, 8000u, 7000u, 0);
+		CHECK(!watch.Use() && !watch.Known());
+	}
+	{
+		// The frame before's: it's never used, and looked at less and less often
+		HudBareWatch watch; Gpu gpu;
+		run(watch, gpu, 10u, 6000u, 5500u, 0, 5400u);
+		CHECK(!watch.Use() && !watch.Known() && watch.Share() == 91u && watch.Late() == 98u);
+		const uint32_t first = run(watch, gpu, 400u, 6000u, 5500u, 0, 5400u), later = run(watch, gpu, 4000u, 6000u, 5500u, 0, 5400u);
+		CHECK(!watch.Use() && first > 0u && later > 0u && later * 2u < first * 10u); // ten times as many pairs: less than half as often
+		// And when the game gives a fine one, it's found
+		run(watch, gpu, 3000u, 4000u, 300u, 0);
+		CHECK(watch.Use() && watch.Known());
+	}
+	{
+		// The shown picture once more: nothing differs, so it isn't known to be one without interface
+		HudBareWatch watch; Gpu gpu;
+		run(watch, gpu, 500u, 6000u, 0u, 0);
+		CHECK(!watch.Known());
+	}
+	{
+		// It lacks what is brightest: what differs goes with the scene. That one isn't tried again
+		HudBareWatch watch; Gpu gpu;
+		run(watch, gpu, 9u, 6000u, 600u, 9 * 80);
+		CHECK(!watch.Use() && watch.Lacks() && !watch.Look());
+		CHECK(run(watch, gpu, 5000u, 6000u, 600u, 0) == 0u && !watch.Use());
+	}
+	{
+		// Another buffer, with numbers of its own
+		HudBareWatch watch; Gpu gpu;
+		run(watch, gpu, 60u, 4000u, 300u, 0);
+		CHECK(watch.Known());
+		for (auto& c : gpu.counts) c = 0xDEADBEEFu;
+		run(watch, gpu, 1u, 4000u, 4000u, 0);
+		run(watch, gpu, 30u, 4000u, 300u, 0);
+		CHECK(watch.Use() && watch.Known());
+	}
+	{
+		HudBareWait wait; // both, or none after two pairs
+		CHECK(!wait.Wait(true, true) && wait.Wait(false, true) && !wait.Wait(true, true));
+		CHECK(wait.Wait(true, false) && wait.Wait(false, true) && !wait.Wait(true, false) && !wait.Wait(false, true));
+		CHECK(!wait.Wait(false, false) && wait.Wait(false, true));
+	}
+}
+
 void TestComposeWave32Gate()
 {
 	using namespace OpticalD3d12Policy;
@@ -873,6 +962,7 @@ void TestComposeWave32Gate()
 
 int main()
 {
+	TestHudBareWatch();
 	TestComposeWave32Gate();
 	TestGatePriorityOrder();
 	Test51WordRootConstantsAndMapSizing();

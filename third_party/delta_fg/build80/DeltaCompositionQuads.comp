@@ -9,7 +9,8 @@ layout(local_size_x = 8, local_size_y = 8) in;
 // network's output, 2 x 2 pixels, and what doesn't depend on another read is asked for at once. Only for an even size, and for the
 // composition as games use it: neither the modes with an image of the HUD (word 14 from 2 to 5) nor the debug squares (word 15), which
 // DeltaOptical.comp still does. HUD: without the copies of the interface (DeltaHud.glsl). LAYER, with HUD: of the tiles whose interface is
-// told apart from the scene.
+// told apart from the scene. BARE: of the tiles with interface where the game gives an image without it (DeltaHudBare.glsl). SWAY, with
+// BARE: of the ones where it goes from one place to another.
 layout(push_constant) uniform Params
 {
     uvec4 unused;
@@ -61,6 +62,9 @@ float weight(uvec4 n, uint quad, uint k)
     return 1.0 / (exp2((d20[quad + k * 4u] + d19[quad + k * 4u] * float(int(s))) * (-1.44269502162933349609375)) + 1.0);
 }
 #define BLEND(a, b, w) (((a) - (b)) * (w) + (b))
+#ifdef BARE
+#include "DeltaHudBare.glsl"
+#endif
 
 void main()
 {
@@ -272,7 +276,19 @@ void main()
         m[i] = BLEND(mA[i], mB[i], w[0][i]);
         o[i] = BLEND(oA[i], oB[i], w[2][i]);
         const vec3 c = BLEND(m[i], o[i], w[1][i]);
+#ifdef BARE
+        const vec2 at = vec2(PIXEL(here, i));
+        const vec4 moved = vec4(at + pc.flowStep.w * v[i] * MOVE, at - MOVE * v[i]) * pc.inverse;
+#ifdef SWAY
+        const vec3 shown = hudSway(at + vec2(pc.source.zw), moved, op[i],
+#else
+        const vec3 shown = hudBare(ivec2(uvec2(PIXEL(q, i)) + pc.source.zw), moved, op[i],
+#endif
+            sA[i], sB[i], mA[i], mB[i], oA[i], oB[i], float[5](w[0][i], w[1][i], w[2][i], w[3][i], w[4][i]), BLEND(c, s[i], w[4][i]));
+        imageStore(image, ivec2(pc.origin.xy + uvec2(PIXEL(q, i))), vec4(shown, 1.0));
+#else
         imageStore(image, ivec2(pc.origin.xy + uvec2(PIXEL(q, i))), vec4(BLEND(c, s[i], w[4][i]), 1.0));
+#endif
     }
 #endif
 }
