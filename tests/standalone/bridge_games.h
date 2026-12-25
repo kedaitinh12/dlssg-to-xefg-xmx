@@ -383,7 +383,7 @@ private:
 };
 
 // In its depth near is 1, as in most of Unity's
-class BridgeGame12 final : public BridgeGame, public DebugMessages
+class BridgeGame12 : public BridgeGame, public DebugMessages
 {
 public:
 	~BridgeGame12() override { Wait(done); }
@@ -442,7 +442,7 @@ public:
 			return false;
 		const auto chainDesc = ChainDesc(w, h);
 		ComPtr<IDXGISwapChain1> c;
-		return SUCCEEDED(factory->CreateSwapChainForHwnd(queue.Get(), window, &chainDesc, nullptr, nullptr, &c)) && SUCCEEDED(c.As(&chain)) && bridge.Open("D3D12", device.Get()) && Targets(w, h);
+		return SUCCEEDED(factory->CreateSwapChainForHwnd(queue.Get(), window, &chainDesc, nullptr, nullptr, &c)) && SUCCEEDED(c.As(&chain)) && Ready() && Targets(w, h);
 	}
 	bool Frame(int x) override
 	{
@@ -495,13 +495,7 @@ public:
 		barriers({ { scene.Get(), 0, D3D12_RESOURCE_STATE_RENDER_TARGET, kRead }, { velocity.Get(), 0, D3D12_RESOURCE_STATE_RENDER_TARGET, kRead },
 			{ depth.Get(), 0, D3D12_RESOURCE_STATE_DEPTH_WRITE, kRead }, { output.Get(), 0, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS } });
 
-		bridge.call->Set("Color", scene.Get());
-		bridge.call->Set("Depth", depth.Get());
-		bridge.call->Set("MotionVectors", velocity.Get());
-		bridge.call->Set("Output", output.Get());
-		bridge.call->Set("ExposureTexture", static_cast<ID3D12Resource*>(nullptr));
-		bridge.call->Set("Opti.Hudless", without.Get());
-		bridge.Evaluate(list.Get(), rw, rh, jitter, true, false, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		Upscale(i, jitter);
 
 		barriers({ { output.Get(), 0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE }, { without.Get(), 0, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST },
 			{ buffers[i].Get(), 0, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST } });
@@ -530,7 +524,20 @@ public:
 		return SUCCEEDED(chain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0)) && Targets(w, h);
 	}
 
-private:
+protected:
+	// What makes the picture's size of the scene's: `output` is to be written, on the list
+	virtual bool Ready() { return bridge.Open("D3D12", device.Get()); }
+	virtual bool Sized() { return bridge.Camera(list.Get(), rw, rh, width, height, 2 | 8 | 64); }
+	virtual void Upscale(UINT, std::pair<float, float> jitter)
+	{
+		bridge.call->Set("Color", scene.Get());
+		bridge.call->Set("Depth", depth.Get());
+		bridge.call->Set("MotionVectors", velocity.Get());
+		bridge.call->Set("Output", output.Get());
+		bridge.call->Set("ExposureTexture", static_cast<ID3D12Resource*>(nullptr));
+		bridge.call->Set("Opti.Hudless", without.Get());
+		bridge.Evaluate(list.Get(), rw, rh, jitter, true, false, D3D12_RESOURCE_STATE_COPY_SOURCE);
+	}
 	bool Targets(UINT w, UINT h)
 	{
 		width = w;
@@ -567,7 +574,7 @@ private:
 		view.Format = DXGI_FORMAT_D32_FLOAT;
 		view.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
 		device->CreateDepthStencilView(depth.Get(), &view, depthHeap->GetCPUDescriptorHandleForHeapStart());
-		return bridge.Camera(list.Get(), rw, rh, w, h, 2 | 8 | 64);
+		return Sized();
 	}
 	bool Wait(UINT64 value)
 	{

@@ -285,13 +285,14 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 	ImGui::EndDisabled();
 	ImGui::Checkbox("V-Sync", &s.vsync);
 	Tip("No tearing without a variable refresh rate, for more latency.");
-	const bool canHaveScene = !outside && (block.api == Api::D3D11 || block.api == Api::D3D12);
+	const bool canHaveScene = !outside && (block.api == Api::D3D11 || block.api == Api::D3D12 || block.api == Api::Vulkan);
 	ImGui::BeginDisabled(!canHaveScene);
 	ImGui::Checkbox("The game's own depth and motion", &s.sceneData);
 	Tip("Looks for the depth, the motion vectors and the camera that the game draws with, instead of estimating the motion from the picture alone.\n"
 		"Cleaner edges and less work for the graphics card where it finds them. Unity, Unreal and most other engines, and games that call an\n"
-		"upscaler. Direct3D 11 and 12.\n\n"
+		"upscaler. Direct3D 11, 12 and Vulkan, and older games on DXVK.\n\n"
 		"Takes effect when the game starts the next time. It hooks the game's drawing: turn it off if the game crashes or draws something wrong.");
+	ImGui::BeginDisabled(block.api == Api::Vulkan); // nothing goes back into the game's picture there
 	ImGui::Checkbox("Leave the game's interface out of the frames", &s.findInterface);
 	Tip("Looks for the picture as it is before the game draws its interface over it, so that the interface stands still in the frames that are made\n"
 		"between the game's, instead of being drawn along with what moves behind it. For games that draw it over the finished picture, or into a\n"
@@ -335,6 +336,7 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		Tip("Which of the networks in nvngx_dlss.dll. E is the older and quicker one. J, K, L and M are transformers: steadier and sharper, and slower.\n"
 			"L and M came with DLSS 4.5 and are quick on the RTX 40 and 50 only. A dll that doesn't have one takes its own choice.");
 	}
+	ImGui::EndDisabled();
 	ImGui::EndDisabled();
 	if (canHaveScene && block.sceneText[0] != 0)
 	{

@@ -92,7 +92,7 @@
   </ItemGroup>
   <!-- What the game draws its picture with (front\Scene.h): 64-bit only. The shim comes first, it stands in for the rest of MFG-Unlocker -->
   <ItemGroup>
-    <ClCompile Include="src\standalone\front\Scene.cpp;src\standalone\scene\Stubs.cpp;third_party\scene_feed\scene_feed\*.cpp">
+    <ClCompile Include="src\standalone\front\Scene.cpp;src\standalone\front\VulkanScene.cpp;src\standalone\scene\Stubs.cpp;third_party\scene_feed\scene_feed\*.cpp">
       <AdditionalIncludeDirectories>$(SceneFeedIncludes);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>$(SceneFeedDefines);%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <SDLCheck>false</SDLCheck>
@@ -102,6 +102,8 @@
       <PreprocessorDefinitions>$(SceneFeedDefines);XEMFG_READ_GAME_INPUTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <SDLCheck>false</SDLCheck>
     </ClCompile>
+    <!-- Without Vulkan's headers a Vulkan game has no scene data -->
+    <ClCompile Remove="third_party\scene_feed\scene_feed\vulkan_*.cpp" Condition="'$(VulkanIncludeDir)' == ''" />
     <SceneFeedInput Include="third_party\scene_feed\scene_feed\shaders\*;third_party\scene_feed\scene_feed\unity\*" />
   </ItemGroup>
   <Import Project="src\standalone\front\Upscaler.props" />
@@ -119,6 +121,15 @@
     <Exec Command="&quot;$(PythonExe)&quot; &quot;$(SceneFeedDir)scene_feed\unity\build_urp.py&quot; &quot;$(windir)\Microsoft.NET\Framework64\v4.0.30319\csc.exe&quot; &quot;$(SceneFeedMade)scene_feed_urp&quot;" />
   </Target>
   <ItemGroup>
+    <SceneInputShader Include="src\standalone\shaders\SceneInput.comp" />
+  </ItemGroup>
+  <Target Name="MakeSceneInput" BeforeTargets="ClCompile" Condition="'$(VulkanIncludeDir)' != ''" Inputs="@(SceneInputShader)" Outputs="$(SceneFeedMade)scene_input2.h">
+    <MakeDir Directories="$(SceneFeedMade)" />
+    <Exec Command="&quot;$(MSBuildProjectDirectory)\third_party\glslang\glslang.exe&quot; -V -DKIND=0 --vn shader0 -o &quot;$(SceneFeedMade)scene_input0.h&quot; &quot;@(SceneInputShader->'%(FullPath)')&quot;" />
+    <Exec Command="&quot;$(MSBuildProjectDirectory)\third_party\glslang\glslang.exe&quot; -V -DKIND=1 --vn shader1 -o &quot;$(SceneFeedMade)scene_input1.h&quot; &quot;@(SceneInputShader->'%(FullPath)')&quot;" />
+    <Exec Command="&quot;$(MSBuildProjectDirectory)\third_party\glslang\glslang.exe&quot; -V -DKIND=2 --vn shader2 -o &quot;$(SceneFeedMade)scene_input2.h&quot; &quot;@(SceneInputShader->'%(FullPath)')&quot;" />
+  </Target>
+  <ItemGroup>
     <ClInclude Include="src\standalone\Host.h" />
     <ClInclude Include="src\standalone\PacerPolicy.h" />
     <ClInclude Include="src\standalone\Protocol.h" />
@@ -128,6 +139,7 @@
     <ClInclude Include="src\standalone\front\Scene.h" />
     <ClInclude Include="src\standalone\front\SceneParts.h" />
     <ClInclude Include="src\standalone\front\UnityBridge.h" />
+    <ClInclude Include="src\standalone\front\VulkanScene.h" />
     <ClInclude Include="src\loader\EarlyLoaderCore.h" />
     <ClInclude Include="src\loader\SessionMarkerWin.h" />
   </ItemGroup>

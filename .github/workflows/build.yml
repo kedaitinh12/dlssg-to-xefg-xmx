@@ -1174,6 +1174,7 @@ jobs:
           Copy-Item LICENSE (Join-Path $dlssg "LICENSE")
           Copy-Item NOTICE.md $dlssg
           Copy-Item src\vulkan\LICENSE-MFG-Unlocker.txt $dlssg
+          Copy-Item third_party\scene_feed\LICENSE-MFG-Unlock (Join-Path $dlssg "LICENSE-MFG-Unlock.txt")
           Copy-Item third_party\minhook\LICENSE.txt (Join-Path $dlssg "LICENSE-MinHook.txt")
           Copy-Item third_party\fsr1\LICENSE.txt (Join-Path $dlssg "LICENSE-FSR1.txt")
           Copy-Item third_party\imgui\LICENSE.txt (Join-Path $dlssg "LICENSE-DearImGui.txt")
