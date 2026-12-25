@@ -13,8 +13,11 @@
 #include <dxgi.h>
 
 struct ID3D11Device;
+struct ID3D11Texture2D;
 struct ID3D12Device;
 struct ID3D12CommandQueue;
+struct ID3D12GraphicsCommandList;
+struct NGXParameter;
 
 namespace xemfg_standalone
 {
@@ -39,6 +42,10 @@ void SceneMissed() noexcept;                                    // the picture d
 void SceneShown(IDXGISwapChain* chain, HRESULT shown) noexcept; // behind the Present
 void SceneResize(IDXGISwapChain* chain) noexcept;               // before the buffers get another size
 void LeaveScene() noexcept;                                     // the host takes no pictures
+// The game's depth and motion vectors for this picture as they are in a call for an upscaler that comes to the standalone itself (UnityBridge.h). They
+// go before what is found otherwise. Direct3D 12: the call, on its list. Direct3D 11: textures of the size that the game draws
+void SceneCalled(ID3D12GraphicsCommandList* list, const NGXParameter& call) noexcept;
+void SceneCalled(ID3D11Texture2D* depth, ID3D11Texture2D* motion, uint32_t width, uint32_t height, const float (&scale)[2], const float (&jitter)[2], bool reset, bool reversed) noexcept;
 #else
 inline void StartScene() noexcept {}
 inline void WatchScene(ID3D11Device*) noexcept {}

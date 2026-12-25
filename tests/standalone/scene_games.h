@@ -12,7 +12,7 @@ struct SceneConstants
 	uint32_t what; // 0 the wall, 1 the bar, 2 the panel
 	float z;
 	float box[4];
-	float jitter[4]; // how far the picture is moved, in pixels: the first two
+	float jitter[4]; // how far the picture is moved, in pixels: the first two. And how many of them one that is drawn has across and down, 0: one
 };
 static_assert(sizeof(SceneConstants) == 64u);
 
@@ -42,7 +42,7 @@ float3 Color(float2 at)
 }
 void Ps(float4 at : SV_Position, out float4 color : SV_Target0, out float2 velocity : SV_Target1)
 {
-	color = float4(Color(at.xy - jitter.xy), 1.0);
+	color = float4(Color(at.xy * (jitter.z > 0 ? jitter.zw : 1) - jitter.xy), 1.0);
 	velocity = -move / size; // where it was, in shares of the picture
 }
 float4 PanelPs(float4 at : SV_Position) : SV_Target0 { return float4(Color(at.xy), 1.0); }
