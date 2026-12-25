@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "Scene.h"
+#include "SceneParts.h"
+#include "UnityBridge.h"
 
 #include "Front.h"
 #include "Hooks.h"
-#include "Upscaler.h"
 #include "../scene/KnownTaa.h"
 #include "../HostSettings.h"
 #include "../../NGX.h"
@@ -45,17 +46,8 @@ constexpr wchar_t kHostDll[] = L"dlssg_to_xefg_intel_is_better.dll";
 
 std::atomic<bool> gOn{ false };
 
-double Milliseconds() noexcept
-{
-	static const double toMs = [] { LARGE_INTEGER f{}; QueryPerformanceFrequency(&f); return 1000.0 / static_cast<double>(f.QuadPart); }();
-	LARGE_INTEGER t{};
-	QueryPerformanceCounter(&t);
-	return static_cast<double>(t.QuadPart) * toMs;
-}
-
 // ---- The game's device --------------------------------------------------------------------------------------------------------------
 
-using CreateDeviceFn = HRESULT(WINAPI*)(IUnknown*, D3D_FEATURE_LEVEL, REFIID, void**);
 CreateDeviceFn gCreateDevice = nullptr;
 
 // The host makes one too, for itself
@@ -154,20 +146,6 @@ void WatchUpscalers() noexcept
 
 // ---- Direct3D 11 -------------------------------------------------------------------------------------------------------------------
 
-bool Reached(ID3D12Fence* fence, uint64_t value) noexcept { return !fence || value == 0u || fence->GetCompletedValue() >= value; }
-
-// Never for long: the game waits with it
-bool WaitFor(ID3D12Fence* fence, uint64_t value, DWORD ms) noexcept
-{
-	if (Reached(fence, value))
-		return true;
-	const HANDLE e = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-	if (e && SUCCEEDED(fence->SetEventOnCompletion(value, e)))
-		WaitForSingleObject(e, ms);
-	if (e)
-		CloseHandle(e);
-	return Reached(fence, value);
-}
 // What the graphics card may still be at when it isn't wanted any more: freed once it isn't
 struct Parked
 {
@@ -192,21 +170,23 @@ void Park(const ComPtr<ID3D12Fence>& fence, uint64_t value, const Objects&... ob
 	gParked.push_back(std::move(p));
 }
 
-ComPtr<ID3D12Resource> SharedTexture(ID3D12Device* device, uint32_t width, uint32_t height, DXGI_FORMAT format, D3D12_RESOURCE_FLAGS flags, HRESULT& hr) noexcept
+// A picture without the interface, as it goes to the host: the values as they are. UNKNOWN: not one that the generator would take
+DXGI_FORMAT HudlessFormat(DXGI_FORMAT f) noexcept
 {
-	D3D12_HEAP_PROPERTIES heap{};
-	heap.Type = D3D12_HEAP_TYPE_DEFAULT;
-	D3D12_RESOURCE_DESC d{};
-	d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-	d.Width = width;
-	d.Height = height;
-	d.DepthOrArraySize = d.MipLevels = 1;
-	d.Format = format;
-	d.SampleDesc.Count = 1;
-	d.Flags = D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS | flags;
-	ComPtr<ID3D12Resource> r;
-	hr = device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &d, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&r));
-	return r;
+	switch (f)
+	{
+	case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+	case DXGI_FORMAT_R8G8B8A8_UNORM:
+	case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: return DXGI_FORMAT_R8G8B8A8_UNORM;
+	case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+	case DXGI_FORMAT_B8G8R8A8_UNORM:
+	case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: return DXGI_FORMAT_B8G8R8A8_UNORM;
+	case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+	case DXGI_FORMAT_R10G10B10A2_UNORM: return DXGI_FORMAT_R10G10B10A2_UNORM;
+	case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+	case DXGI_FORMAT_R16G16B16A16_FLOAT: return DXGI_FORMAT_R16G16B16A16_FLOAT;
+	default: return DXGI_FORMAT_UNKNOWN;
+	}
 }
 
 // The feed works with Direct3D 12. For a Direct3D 11 game that is a device of our own, which sees the finished picture as its texture
@@ -224,6 +204,11 @@ struct Side
 	uint64_t count = 0u;
 	D3D11_TEXTURE2D_DESC made{};
 	bool taken = false;
+	// The picture without the interface, if the game's bridge has it
+	ComPtr<ID3D11Texture2D> hudless11[kTurns];
+	ComPtr<ID3D12Resource> hudless[kTurns];
+	DXGI_FORMAT hudlessFormat = DXGI_FORMAT_UNKNOWN;
+	ID3D12Resource* without = nullptr; // of the one that Take() gave last
 
 	bool Open(ID3D11Device* d) noexcept
 	{
@@ -262,7 +247,7 @@ struct Side
 
 	void Close() noexcept
 	{
-		Park(read, count, picture, std::initializer_list<ComPtr<ID3D12CommandQueue>>{ queue });
+		Park(read, count, picture, hudless, std::initializer_list<ComPtr<ID3D12CommandQueue>>{ queue });
 		*this = {};
 	}
 
@@ -270,35 +255,61 @@ struct Side
 	{
 		if (picture[0] && made.Width == d.Width && made.Height == d.Height && made.Format == d.Format)
 			return true;
-		Park(read, count, picture);
+		Park(read, count, picture, hudless);
+		hudless[0].Reset();
 		const DXGI_FORMAT format = d.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ? DXGI_FORMAT_R8G8B8A8_UNORM :
 			d.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ? DXGI_FORMAT_B8G8R8A8_UNORM : d.Format;
+		if (!Make(picture11, picture, d.Width, d.Height, format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET))
+			return false;
+		std::fill(std::begin(used), std::end(used), 0u);
+		made = d;
+		return true;
+	}
+	bool Make(ComPtr<ID3D11Texture2D> (&eleven)[kTurns], ComPtr<ID3D12Resource> (&twelve)[kTurns], uint32_t w, uint32_t h, DXGI_FORMAT format, D3D12_RESOURCE_FLAGS flags) noexcept
+	{
 		ComPtr<ID3D11Device1> d1;
 		HRESULT hr = device11.As(&d1);
 		for (uint32_t i = 0; SUCCEEDED(hr) && i < kTurns; ++i)
 		{
-			picture11[i].Reset();
-			picture[i] = SharedTexture(device.Get(), d.Width, d.Height, format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, hr);
+			eleven[i].Reset();
+			twelve[i] = SharedTexture(device.Get(), w, h, format, flags, hr);
 			HANDLE handle = nullptr;
-			if (SUCCEEDED(hr)) hr = device->CreateSharedHandle(picture[i].Get(), nullptr, GENERIC_ALL, nullptr, &handle);
-			if (SUCCEEDED(hr)) hr = d1->OpenSharedResource1(handle, IID_PPV_ARGS(&picture11[i]));
+			if (SUCCEEDED(hr)) hr = device->CreateSharedHandle(twelve[i].Get(), nullptr, GENERIC_ALL, nullptr, &handle);
+			if (SUCCEEDED(hr)) hr = d1->OpenSharedResource1(handle, IID_PPV_ARGS(&eleven[i]));
 			if (handle)
 				CloseHandle(handle);
-			used[i] = 0u;
 		}
 		if (FAILED(hr))
+			twelve[0].Reset();
+		return SUCCEEDED(hr);
+	}
+	// Under the same fence as the picture itself
+	ID3D12Resource* TakeWithout(IUnknown* texture, uint32_t turn) noexcept
+	{
+		ComPtr<ID3D11Texture2D> from;
+		if (!texture || FAILED(texture->QueryInterface(IID_PPV_ARGS(&from))))
+			return nullptr;
+		D3D11_TEXTURE2D_DESC d{};
+		from->GetDesc(&d);
+		const DXGI_FORMAT format = HudlessFormat(d.Format);
+		if (format == DXGI_FORMAT_UNKNOWN || d.Width != made.Width || d.Height != made.Height || d.SampleDesc.Count != 1u)
+			return nullptr;
+		if (!hudless[0] || hudlessFormat != format)
 		{
-			picture[0].Reset();
-			return false;
+			Park(read, count, hudless);
+			hudlessFormat = format;
+			if (!Make(hudless11, hudless, d.Width, d.Height, format, D3D12_RESOURCE_FLAG_NONE))
+				return nullptr;
 		}
-		made = d;
-		return true;
+		context->CopySubresourceRegion(hudless11[turn].Get(), 0, 0, 0, 0, from.Get(), 0, nullptr);
+		return hudless[turn].Get();
 	}
 
-	// The game's finished picture on the queue. Null: not this time
-	ID3D12Resource* Take(IDXGISwapChain* chain) noexcept
+	// The game's finished picture on the queue, and the one without its interface. Null: not this time
+	ID3D12Resource* Take(IDXGISwapChain* chain, IUnknown* withoutInterface) noexcept
 	{
 		taken = false;
+		without = nullptr;
 		ComPtr<ID3D11Texture2D> back;
 		if (FAILED(chain->GetBuffer(0, IID_PPV_ARGS(&back))))
 			return nullptr;
@@ -311,6 +322,7 @@ struct Side
 			context->ResolveSubresource(picture11[turn].Get(), 0, back.Get(), 0, d.Format);
 		else
 			context->CopySubresourceRegion(picture11[turn].Get(), 0, 0, 0, 0, back.Get(), 0, nullptr);
+		without = TakeWithout(withoutInterface, turn);
 		if (FAILED(context->Signal(drawn11.Get(), count + 1u)))
 			return nullptr;
 		context->Flush();
@@ -335,15 +347,18 @@ struct Out
 {
 	ComPtr<ID3D12Device> device;
 	ComPtr<ID3D12CommandQueue> queue;
-	ComPtr<ID3D12Resource> depth[kSlots], motion[kSlots];
+	ComPtr<ID3D12Resource> depth[kSlots], motion[kSlots], hudless[kSlots];
 	ComPtr<ID3D12Fence> fence, own;
 	ComPtr<ID3D12CommandAllocator> allocators[kTurns];
 	ComPtr<ID3D12GraphicsCommandList> list;
 	uint64_t used[kTurns]{};
 	uint64_t count = 0u;
 	uint32_t width = 0u, height = 0u;
+	ComPtr<ID3D12Resource> held[kTurns];  // the game's own picture without the interface, for as long as the graphics card copies it
+	uint32_t hudlessWidth = 0u, hudlessHeight = 0u; // 0: there is none
+	DXGI_FORMAT hudlessFormat = DXGI_FORMAT_UNKNOWN;
 	uint32_t generation = 0u;             // whose handles these are
-	HANDLE handles[2u * kSlots + 1u]{};
+	HANDLE handles[3u * kSlots + 1u]{};
 
 	bool Open(ID3D12CommandQueue* q) noexcept
 	{
@@ -371,24 +386,38 @@ struct Out
 		}
 	}
 
-	bool Fit(SceneTextures& shared, uint32_t w, uint32_t h) noexcept
+	// without: the picture without the interface, or null
+	bool Fit(SceneTextures& shared, uint32_t w, uint32_t h, ID3D12Resource* without) noexcept
 	{
+		const D3D12_RESOURCE_DESC wanted = without ? without->GetDesc() : D3D12_RESOURCE_DESC{};
+		const DXGI_FORMAT format = without ? HudlessFormat(wanted.Format) : DXGI_FORMAT_UNKNOWN;
+		// Textures for one that is only there now and then stay
+		const bool fits = !without || (hudless[0] && hudlessWidth == wanted.Width && hudlessHeight == wanted.Height && hudlessFormat == format);
 		const uint32_t last = shared.generation.load(std::memory_order_acquire);
 		const bool opened = shared.opened.load(std::memory_order_acquire) == last;
 		if (opened)
 			CloseHandles();
-		if (depth[0] && generation == last && width == w && height == h)
+		if (depth[0] && generation == last && width == w && height == h && fits)
 			return true;
 		if (!opened)
 			return false; // its handles may be in use right now
-		Park(own, count, depth, motion);
+		Park(own, count, depth, motion, hudless);
 		HRESULT hr = S_OK;
+		if (without)
+		{
+			hudlessWidth = static_cast<uint32_t>(wanted.Width);
+			hudlessHeight = wanted.Height;
+			hudlessFormat = format;
+		}
+		const bool has = hudlessFormat != DXGI_FORMAT_UNKNOWN;
 		for (uint32_t i = 0; SUCCEEDED(hr) && i < kSlots; ++i)
 		{
 			depth[i] = SharedTexture(device.Get(), w, h, DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_NONE, hr);
 			if (SUCCEEDED(hr)) motion[i] = SharedTexture(device.Get(), w, h, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_NONE, hr);
 			if (SUCCEEDED(hr)) hr = device->CreateSharedHandle(depth[i].Get(), nullptr, GENERIC_ALL, nullptr, &handles[2u * i]);
 			if (SUCCEEDED(hr)) hr = device->CreateSharedHandle(motion[i].Get(), nullptr, GENERIC_ALL, nullptr, &handles[2u * i + 1u]);
+			if (SUCCEEDED(hr) && has) hudless[i] = SharedTexture(device.Get(), hudlessWidth, hudlessHeight, hudlessFormat, D3D12_RESOURCE_FLAG_NONE, hr);
+			if (SUCCEEDED(hr) && has) hr = device->CreateSharedHandle(hudless[i].Get(), nullptr, GENERIC_ALL, nullptr, &handles[2u * kSlots + 1u + i]);
 		}
 		if (SUCCEEDED(hr)) hr = device->CreateSharedHandle(fence.Get(), nullptr, GENERIC_ALL, nullptr, &handles[2u * kSlots]);
 		if (FAILED(hr))
@@ -404,40 +433,46 @@ struct Out
 		{
 			shared.depth[i] = reinterpret_cast<uint64_t>(handles[2u * i]);
 			shared.motion[i] = reinterpret_cast<uint64_t>(handles[2u * i + 1u]);
+			shared.hudless[i] = reinterpret_cast<uint64_t>(handles[2u * kSlots + 1u + i]);
 		}
+		shared.hudlessFormat = static_cast<uint32_t>(hudlessFormat);
 		shared.fence = reinterpret_cast<uint64_t>(handles[2u * kSlots]);
 		generation = last + 1u;
 		shared.generation.store(generation, std::memory_order_release);
-		FrontLog("scene: %ux%u", w, h);
+		FrontLog("scene: %ux%u%s", w, h, has ? ", and the picture without the interface" : "");
 		return true;
 	}
 
-	bool Copy(const OptiFgTexture& d, const OptiFgTexture& m, uint32_t slot, uint64_t number) noexcept
+	bool Copy(const OptiFgTexture& d, const OptiFgTexture& m, ID3D12Resource* without, D3D12_RESOURCE_STATES withoutState, uint32_t slot, uint64_t number) noexcept
 	{
 		const uint32_t turn = static_cast<uint32_t>(count % kTurns);
 		if (!Reached(own.Get(), used[turn]) || FAILED(allocators[turn]->Reset()) || FAILED(list->Reset(allocators[turn].Get(), nullptr)))
 			return false;
-		ID3D12Resource* const from[2] = { static_cast<ID3D12Resource*>(d.resource), static_cast<ID3D12Resource*>(m.resource) };
-		ID3D12Resource* const to[2] = { depth[slot].Get(), motion[slot].Get() };
-		const auto state = [&](int i) { return static_cast<D3D12_RESOURCE_STATES>(i == 0 ? d.state : m.state); };
-		D3D12_RESOURCE_BARRIER b[4]{};
-		for (int i = 0; i < 2; ++i)
+		ID3D12Resource* const from[3] = { static_cast<ID3D12Resource*>(d.resource), static_cast<ID3D12Resource*>(m.resource), without };
+		ID3D12Resource* const to[3] = { depth[slot].Get(), motion[slot].Get(), hudless[slot].Get() };
+		const D3D12_RESOURCE_STATES states[3] = { static_cast<D3D12_RESOURCE_STATES>(d.state), static_cast<D3D12_RESOURCE_STATES>(m.state), withoutState };
+		const int textures = without && to[2] ? 3 : 2;
+		held[turn] = without;
+		D3D12_RESOURCE_BARRIER b[6]{};
+		UINT barriers = 0u;
+		for (int i = 0; i < textures; ++i)
 		{
-			b[i].Transition = { from[i], 0, state(i), D3D12_RESOURCE_STATE_COPY_SOURCE };
-			b[2 + i].Transition = { to[i], 0, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST };
+			if (states[i] != D3D12_RESOURCE_STATE_COPY_SOURCE)
+				b[barriers++].Transition = { from[i], 0, states[i], D3D12_RESOURCE_STATE_COPY_SOURCE };
+			b[barriers++].Transition = { to[i], 0, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST };
 		}
-		list->ResourceBarrier(4, b);
-		const D3D12_BOX box{ 0, 0, 0, width, height, 1 };
-		for (int i = 0; i < 2; ++i)
+		list->ResourceBarrier(barriers, b);
+		for (int i = 0; i < textures; ++i)
 		{
+			const D3D12_BOX box{ 0, 0, 0, i == 2 ? hudlessWidth : width, i == 2 ? hudlessHeight : height, 1 };
 			D3D12_TEXTURE_COPY_LOCATION target{}, source{};
 			target.pResource = to[i];
 			source.pResource = from[i];
 			list->CopyTextureRegion(&target, 0, 0, 0, &source, &box);
 		}
-		for (auto& x : b)
-			std::swap(x.Transition.StateBefore, x.Transition.StateAfter);
-		list->ResourceBarrier(4, b);
+		for (UINT i = 0u; i < barriers; ++i)
+			std::swap(b[i].Transition.StateBefore, b[i].Transition.StateAfter);
+		list->ResourceBarrier(barriers, b);
 		if (FAILED(list->Close()))
 			return false;
 		ID3D12CommandList* lists[] = { list.Get() };
@@ -450,7 +485,7 @@ struct Out
 
 	void Close() noexcept
 	{
-		Park(own, count, depth, motion, allocators, std::initializer_list<ComPtr<ID3D12GraphicsCommandList>>{ list });
+		Park(own, count, depth, motion, hudless, held, allocators, std::initializer_list<ComPtr<ID3D12GraphicsCommandList>>{ list });
 		// The handles stay for the host if it hasn't opened them: closing them now could close another one's of the same value there
 		HANDLE kept[std::size(handles)]{};
 		std::copy(std::begin(handles), std::end(handles), kept);
@@ -480,15 +515,8 @@ struct Following
 	ComPtr<ID3D12CommandQueue> srQueue;
 };
 
-Sr WantedSr() noexcept
-{
-	const std::wstring ini = Front::Get().Folder() + L"XeMFG-Standalone.ini";
-	return static_cast<Sr>((std::min)(GetPrivateProfileIntW(L"Standalone", L"SuperResolution", 0, ini.c_str()), kSrs - 1u));
-}
-uint32_t WantedPreset() noexcept
-{
-	return ClampedPreset(GetPrivateProfileIntW(L"Standalone", L"DlssPreset", 0, (Front::Get().Folder() + L"XeMFG-Standalone.ini").c_str()));
-}
+// Where Unity's bridge calls for an upscaler the feed doesn't look for a place for one, too
+Sr FeedsSr() noexcept { return UnityBridgeThere() ? Sr::Off : WantedSr(); }
 
 std::mutex gMutex;
 Following& gFollowing = *new Following; // the process may end in a Present
@@ -555,12 +583,12 @@ bool Attach(Following& f, const ScenePlace& p) noexcept
 	a.height = p.height;
 	a.format = p.format;
 	a.output = 3u; // XeFG
-	f.sr = WantedSr();
+	f.sr = FeedsSr();
 	if (f.sr != Sr::Off)
 	{
 		f.srDevice = static_cast<ID3D12Device*>(a.d3d12Device);
 		f.srQueue = static_cast<ID3D12CommandQueue*>(a.d3d12Queue);
-		f.upscaler.Open(f.srDevice.Get(), Front::Get().Folder() + L"XeMFG-SR\\", f.sr, WantedPreset());
+		f.upscaler.Open(f.srDevice.Get(), Front::Get().Folder() + L"XeMFG-SR\\", f.sr, WantedPreset(), WantedSharpness());
 		a.upscaleContext = &f.upscaler; // the ratio isn't given: the render size is DlssMode's, in the ini's section [SceneFeed]
 		a.upscale = &Upscaler::Upscale;
 		a.upscaleRelease = &Upscaler::Release;
@@ -590,7 +618,12 @@ void Tell(Block& block, const live::Status& s, bool given, bool sr) noexcept
 			s.state == FeedState::eLearning ? "are being checked against the picture" : "weren't found: motion is estimated from the picture");
 	else
 		std::snprintf(text, sizeof(text), "%s", s.depthEmpty ? "The game has no depth, it seems to be a 2D one" : "Looking for the game's depth");
-	if (sr)
+	if (std::string unity; UnityBridgeSays(unity))
+	{
+		const size_t at = std::strlen(text);
+		std::snprintf(text + at, sizeof(text) - at, "\n%s", unity.c_str());
+	}
+	else if (sr)
 	{
 		const size_t at = std::strlen(text);
 		char* const more = text + at;
@@ -622,6 +655,7 @@ void StartScene() noexcept
 	const auto create = Export<CreateDeviceFn>(SystemDll(L"d3d12.dll"), "D3D12CreateDevice");
 	if (!HookFunction(reinterpret_cast<void*>(create), &HookCreateDevice, gCreateDevice, "D3D12CreateDevice"))
 		return;
+	StartUnityBridge();
 	if (!live::Wanted())
 	{
 		FrontLog("scene: off (%s)", live::Refusal());
@@ -638,6 +672,41 @@ void StartScene() noexcept
 	}
 	gOn = true;
 	FrontLog("scene: the game's depth and motion vectors are looked for");
+}
+
+CreateDeviceFn PlainCreateDevice() noexcept { return gCreateDevice; }
+
+void SceneCalled(ID3D12GraphicsCommandList* list, const NGXParameter& call) noexcept
+{
+	if (gOn)
+		game_inputs::OnDlssEvaluate(list, static_cast<const NVSDK_NGX_Parameter*>(&call));
+}
+
+void SceneCalled(ID3D11Texture2D* depth, ID3D11Texture2D* motion, uint32_t width, uint32_t height, const float (&scale)[2], const float (&jitter)[2], bool reset, bool reversed) noexcept
+{
+	if (!gOn)
+		return;
+	scene_feed::live11::GameInput in;
+	in.depth = depth;
+	in.motion = motion;
+	in.depthWidth = in.motionWidth = width;
+	in.depthHeight = in.motionHeight = height;
+	in.runtime = static_cast<uint32_t>(game_inputs::Runtime::eDlss);
+	in.scaleX = scale[0];
+	in.scaleY = scale[1];
+	in.jitterX = jitter[0];
+	in.jitterY = jitter[1];
+	in.reset = reset;
+	in.invertedKnown = true;
+	in.inverted = reversed;
+	in.colourDepth = true;
+	const char* why = "";
+	static const char* said = nullptr;
+	if (!scene_feed::live11::OfferGameInput(in, &why) && why != said)
+	{
+		said = why;
+		FrontLog("scene: the depth and the motion vectors of Unity's bridge aren't taken: %s", why);
+	}
 }
 
 void WatchScene(ID3D11Device* any) noexcept
@@ -658,7 +727,8 @@ void FollowScene(const ScenePlace& p, Block& block, uint32_t slot, uint64_t numb
 	if (now - f.askedAt > 1000.0) // the menu writes it to the ini
 	{
 		f.askedAt = now;
-		if (const Sr wanted = WantedSr(); f.chain && !f.refused)
+		live::opti::SeekInterface(WantedInterface());
+		if (const Sr wanted = FeedsSr(); f.chain && !f.refused)
 		{
 			if (wanted != f.sr)
 			{
@@ -667,7 +737,7 @@ void FollowScene(const ScenePlace& p, Block& block, uint32_t slot, uint64_t numb
 					Detach(f, OptiFgDetach_SwapchainReleased); // the feed asks for an upscaler when it is attached, which it is below
 				f.sr = wanted;
 			}
-			f.upscaler.Select(wanted, WantedPreset());
+			f.upscaler.Select(wanted, WantedPreset(), WantedSharpness());
 		}
 	}
 	const void* const device = p.device11 ? static_cast<const void*>(p.device11) : p.device12;
@@ -697,15 +767,24 @@ void FollowScene(const ScenePlace& p, Block& block, uint32_t slot, uint64_t numb
 	present.backBufferState = D3D12_RESOURCE_STATE_PRESENT;
 	present.frameTimeMs = f.last != 0.0 ? now - f.last : 0.0;
 	f.last = now;
-	ComPtr<ID3D12Resource> back;
+	ComPtr<ID3D12Resource> back, without12;
+	const Hudless hudless = TakeHudless();
+	ID3D12Resource* without = nullptr;
 	if (p.device11)
 	{
 		live::opti::FrameEnd();
 		present.d3d12Queue = f.side.queue.Get();
-		present.backBuffer = f.side.Take(p.chain);
+		present.backBuffer = f.side.Take(p.chain, hudless.texture.Get());
+		without = f.side.without;
 	}
 	else
 	{
+		if (hudless.texture && SUCCEEDED(hudless.texture.As(&without12)))
+		{
+			const D3D12_RESOURCE_DESC d = without12->GetDesc();
+			if (d.Width == p.width && d.Height == p.height && d.SampleDesc.Count == 1u && HudlessFormat(d.Format) != DXGI_FORMAT_UNKNOWN)
+				without = without12.Get();
+		}
 		ComPtr<IDXGISwapChain3> chain3;
 		if (SUCCEEDED(p.chain->QueryInterface(IID_PPV_ARGS(&chain3))))
 			p.chain->GetBuffer(chain3->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&back));
@@ -718,9 +797,20 @@ void FollowScene(const ScenePlace& p, Block& block, uint32_t slot, uint64_t numb
 		Taken(frame.motion, DXGI_FORMAT_R16G16_FLOAT) && frame.depth.width == frame.motion.width && frame.depth.height == frame.motion.height;
 	f.presenting = true;
 
+	auto withoutIs = p.device11 ? D3D12_RESOURCE_STATE_COMMON : static_cast<D3D12_RESOURCE_STATES>(hudless.state);
+	if (ID3D12Resource* const found = without ? nullptr : live::opti::WithoutInterface())
+	{
+		const D3D12_RESOURCE_DESC d = found->GetDesc();
+		if (d.Width == p.width && d.Height == p.height && HudlessFormat(d.Format) != DXGI_FORMAT_UNKNOWN)
+		{
+			without = found;
+			withoutIs = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+		}
+	}
+
 	const live::Status status = live::Snapshot();
-	if (number != 0u && given && status.depth && f.out.Fit(block.sceneTextures, frame.depth.width, frame.depth.height) &&
-		f.out.Copy(frame.depth, frame.motion, slot, number))
+	if (number != 0u && given && status.depth && f.out.Fit(block.sceneTextures, frame.depth.width, frame.depth.height, without) &&
+		f.out.Copy(frame.depth, frame.motion, without, withoutIs, slot, number))
 	{
 		SceneFrame& s = block.scene[slot];
 		s.generation = f.out.generation;
@@ -730,7 +820,8 @@ void FollowScene(const ScenePlace& p, Block& block, uint32_t slot, uint64_t numb
 		s.farPlane = frame.cameraFar;
 		s.verticalFov = frame.cameraVerticalFov;
 		std::memcpy(s.clipToPrevClip, frame.clipToPrevClip, sizeof(s.clipToPrevClip));
-		s.flags = kSceneDepth | ((frame.flags & OptiFgFrame_InvertedDepth) ? kSceneReversed : 0u);
+		s.flags = kSceneDepth | ((frame.flags & OptiFgFrame_InvertedDepth) ? kSceneReversed : 0u) | (without ? kSceneHudless : 0u) |
+			(without && hudless.texture && hudless.bottomUp ? kSceneHudlessBottomUp : 0u);
 		// They go to the picture of the Present before
 		if (f.handedLast && !(frame.flags & OptiFgFrame_Reset))
 			s.flags |= (status.motion == scene_feed::live_policy::MotionSource::eVelocity ? kSceneMotion : 0u) |

@@ -31,6 +31,7 @@ struct Sequence
     uintptr_t target = 0;
     uint32_t draws = 0;
     bool scene = false, saved = false;
+    bool composed = false;   // XeMFG: the scene is the last pass once more, without the interface it laid over (Aparts)
     void Clear() noexcept { *this = {}; }
     void Scene(uintptr_t id) noexcept { *this = {}; target = id; scene = id != 0; }
     Step Observe(uintptr_t id, Draw kind, uint32_t vertices, uint32_t instances) noexcept
@@ -44,10 +45,63 @@ struct Sequence
             Clear();
             return Step::Cancel;
         }
-        return ++draws == 1 ? Step::Save : Step::Continue;
+        return ++draws == 1 && !composed ? Step::Save : Step::Continue;
     }
-    bool Complete(uintptr_t id) const noexcept { return id && id == target && scene && saved && draws; }
+    bool Complete(uintptr_t id) const noexcept { return id && id == target && scene && saved && (draws || composed); }
 };
+
+// XeMFG: a game may draw its interface into a texture of its own, and lay it over the scene in the last pass. Such a texture has the picture's size
+// and an alpha channel, is cleared every frame, and then only drawn into with alpha: the scene's picture gets opaque draws, a light buffer others.
+struct Apart
+{
+    uintptr_t id = 0;
+    uint64_t frame = 0;
+    float clear[4]{};
+    uint32_t view = 0;       // the DXGI_FORMAT that it was cleared through
+    uint32_t draws = 0;
+    bool other = false;      // a draw that isn't an interface's
+    bool Holds(uint64_t now) const noexcept { return id && frame == now && draws && !other; }
+};
+class Aparts
+{
+    std::array<Apart,4> all_{};
+    uint32_t next_ = 0;
+public:
+    void Clear() noexcept { *this = {}; }
+    const std::array<Apart,4>& All() const noexcept { return all_; }
+    Apart* Find(uintptr_t id, uint64_t now) noexcept
+    {
+        for (auto& a : all_) if (id && a.id == id && a.frame == now) return &a;
+        return nullptr;
+    }
+    Apart& Cleared(uintptr_t id, uint64_t now, const float* colour, uint32_t view) noexcept
+    {
+        Apart* at = Find(id,now);
+        for (auto& a : all_) if (!at && a.id == id) at = &a;
+        if (!at) at = &all_[next_++ % all_.size()];
+        *at = {id,now,{colour[0],colour[1],colour[2],colour[3]},view};
+        return *at;
+    }
+    static void Drawn(Apart& a, Draw kind) noexcept
+    {
+        if (kind == Draw::Alpha) ++a.draws;
+        else a.other = true;
+    }
+};
+inline bool HasAlpha(DXGI_FORMAT f) noexcept
+{
+    switch (f) {
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS: case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS: case DXGI_FORMAT_B8G8R8A8_UNORM: case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+    case DXGI_FORMAT_R16G16B16A16_TYPELESS: case DXGI_FORMAT_R16G16B16A16_FLOAT: case DXGI_FORMAT_R16G16B16A16_UNORM: return true;
+    default: return false;
+    }
+}
+// What a texture has to be made as, so that a view of a Storage() format or of its sRGB twin fits
+inline DXGI_FORMAT Family(DXGI_FORMAT f) noexcept
+{
+    return f == DXGI_FORMAT_R8G8B8A8_UNORM ? DXGI_FORMAT_R8G8B8A8_TYPELESS : f == DXGI_FORMAT_B8G8R8A8_UNORM ? DXGI_FORMAT_B8G8R8A8_TYPELESS : f;
+}
 
 inline constexpr uint32_t kColumns = 128, kRows = 72, kPoints = kColumns * kRows;
 // One 32-bit word per sample. The top bit marks a difference between

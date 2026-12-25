@@ -53,8 +53,10 @@ struct HostSettings
 	int sharpness = 30;         // 0 to 100, after upscaling
 	bool vsync = false;
 	bool sceneData = false;     // the game's own depth and motion vectors. The front reads it when the game starts
-	uint32_t superResolution = 0u; // 0: off, 1: DittoSR, 2: XeSS, 3: FSR, 4: DLSS (front/Upscaler.h). The front reads this and the next three
+	bool findInterface = false; // and the picture before the game's interface went over it. The front reads it
+	uint32_t superResolution = 0u; // 0: off, 1: DittoSR, 2: XeSS, 3: FSR, 4: DLSS (front/Upscaler.h). The front reads this and the next four
 	uint32_t dlssPreset = 0u;      // kDlssPresets
+	int srSharpness = 0;           // 0 to 100, behind super resolution, before the game goes on with the picture
 	uint32_t superMode = 1u;       // kSuperModes: how much smaller the game draws
 	bool gameTaa = true;           // the game's temporal anti-aliasing stays. false: super resolution takes its place. GameTaa in [SceneFeed]
 	bool warp = false;          // frames are turned to where the mouse points by the time they are shown
@@ -75,6 +77,7 @@ inline HostSettings Clamped(HostSettings s) noexcept
 	s.sharpness = std::clamp(s.sharpness, 0, 100);
 	s.superResolution = (std::min)(s.superResolution, 4u);
 	s.dlssPreset = ClampedPreset(s.dlssPreset);
+	s.srSharpness = std::clamp(s.srSharpness, 0, 100);
 	s.superMode = (std::min)(s.superMode, 4u);
 	s.warpStrength = std::clamp(s.warpStrength, 10, 100);
 	if (s.toggleKey > 0xFEu)
