@@ -184,7 +184,7 @@ void MatchCS(uint3 id : SV_DispatchThreadID)
 		std::string addons, others;
 		HMODULE modules[1024]{};
 		DWORD bytes = 0u;
-		if (K32EnumProcessModules(GetCurrentProcess(), modules, sizeof(modules), &bytes))
+		if (EnumProcessModules(GetCurrentProcess(), modules, sizeof(modules), &bytes))
 		{
 			for (DWORD i = 0u; i < (std::min)(bytes / DWORD(sizeof(HMODULE)), DWORD(std::size(modules))); ++i)
 			{
