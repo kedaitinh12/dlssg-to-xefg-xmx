@@ -89,11 +89,13 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   frames a second. Games with Reflex, Anti-Lag 2 or XeLL do better with those.
 - **Measurements** in the menu (`Measurements=1`) puts a table on the screen: how long the processor is at a picture and how long the game is held
   in the call that shows it, when the graphics card is through with it, what holds the game up, how evenly the frames come, how far the motion is
-  from where it should be, and the time from the game's start of a picture, or from a mouse click, to the display. No administrator's rights are
-  needed. **Into a file** writes every frame to `XeMFG-Measurements-<date>.csv` beside the ini, with the columns that PresentMon has
-  (`--v2_metrics`), so what reads PresentMon's files reads it, `tools/present_cadence.py` as well. What only Windows knows says `NA`: when the
-  graphics card began with a picture and how long it worked at it. The display's times are DXGI's; where it has none, the table goes by the
-  calls and says so.
+  from where it should be, and the time from the game's start of a picture, or from a mouse click, to the display. Under it is what the graphics
+  card says of itself, asked once a second: how busy it is, its clock, temperature and power, the game's memory on it, how much of that had to go
+  into RAM, and on NVIDIA's cards why the clock is held back. What it doesn't say isn't there. No administrator's rights are needed. **Into a file**
+  writes every frame to `XeMFG-Measurements-<date>.csv` beside the ini, with the columns that PresentMon has (`--v2_metrics`), so what reads
+  PresentMon's files reads it, `tools/present_cadence.py` as well; four columns more at the end are the graphics card's clock (MHz), power
+  (percent), temperature (Celsius) and the game's memory that went into RAM (MB). What only Windows knows says `NA`: when the graphics card began
+  with a picture and how long it worked at it. The display's times are DXGI's; where it has none, the table goes by the calls and says so.
   - PresentMon itself: started with `--track_frame_type`, it is told which frames are the game's and which are generated.
 - **Test the latency** in the menu (or `LatencyKey`) moves the mouse to and fro twenty times and measures how long it takes until the view turns:
   the whole way from the mouse through the game and the frame generation. It needs a game that is looked around in with the mouse, at a place where

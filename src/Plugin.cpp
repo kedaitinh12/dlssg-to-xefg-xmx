@@ -2502,11 +2502,20 @@ namespace
 					char line[256]{};
 					if (r.status == "ok")
 					{
-						std::snprintf(line, sizeof(line), "%s: %+.3f +/- %.3f ms (%s%s)%s",
+						const std::string clocks = r.Clocks() == xefg_card::Clocks::Unknown ? std::string() :
+							" [" + xefg_card::Number(r.cardOff.clock.Now(), "%.0f") + " and " + xefg_card::Number(r.cardOn.clock.Now(), "%.0f") + " MHz]";
+						std::snprintf(line, sizeof(line), "%s: %+.3f +/- %.3f ms (%s%s)%s%s",
 							r.name.c_str(), r.deltaMs, r.stderrMs,
 							xefg_ab::FeatureVerdict(r),
 							xefg_ab::FeaturePaceText(r),
+							clocks.c_str(),
 							r.possibleFpsCap ? " [possible FPS cap]" : "");
+						if (xefg_card::Spills((std::max)(r.cardOff.inRamMB, r.cardOn.inRamMB)))
+						{
+							api->Text(line);
+							std::snprintf(line, sizeof(line), "   the graphics card's memory is full: %.0f MB of the game went into RAM, which stutters",
+								(std::max)(r.cardOff.inRamMB, r.cardOn.inRamMB));
+						}
 					}
 					else
 					{

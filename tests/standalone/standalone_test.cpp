@@ -1092,7 +1092,8 @@ void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 	std::istringstream in(find != INVALID_HANDLE_VALUE ? Text(folder + found.cFileName) : std::string{});
 	std::string line;
 	std::getline(in, line);
-	const std::vector<std::string> want{ "FrameType", "FrameTime", "CPUBusy", "CPUWait", "DisplayedTime", "AnimationError", "MsBetweenPresents", "CPUStartTime" };
+	const std::vector<std::string> want{ "FrameType", "FrameTime", "CPUBusy", "CPUWait", "DisplayedTime", "AnimationError", "MsBetweenPresents", "CPUStartTime",
+		"GPUFrequency", "GPUPowerPercent", "GPUTemperature", "GameMemoryInRamMB" };
 	std::vector<size_t> column(want.size(), 0u);
 	size_t columns = 0u;
 	std::istringstream head(line);
@@ -1100,7 +1101,7 @@ void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 		for (size_t i = 0u; i < want.size(); ++i)
 			if (one == want[i])
 				column[i] = columns;
-	int own = 0, generated = 0, bad = 0, timed = 0, displayed = 0;
+	int own = 0, generated = 0, bad = 0, timed = 0, displayed = 0, card = 0; // card: the lines with a reading of the graphics card
 	double apart = 0.0, error = 0.0;
 	std::string which; // of the first ones that are wrong
 	const auto wrong = [&](bool is, const char* what, double a, double b) {
@@ -1130,6 +1131,8 @@ void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 		(v[column[0]] == "Application" ? own : generated)++;
 		file.push_back({ v[column[0]] == "Application", known(7), known(1) });
 		apart += value(6);
+		card += known(8) >= 0.0 || known(9) >= 0.0 || known(10) >= 0.0 ? 1 : 0;
+		wrong(known(8) == 0.0 || known(10) == 0.0, "a clock or a temperature of nothing", known(8), known(10)); // what isn't known is NA
 		if (v[column[1]] != "NA")
 		{
 			++timed;
@@ -1209,8 +1212,12 @@ void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 	char detail[1000];
 	std::snprintf(detail, sizeof(detail), "%d of the game's and %d generated, %d wrong%s. The game's take %.2f ms, %.3f ms from its own clock, %.3f at most. %d aren't known, %d lack without a reason. "
 		"All of them %.0f ms by the file and %.0f by the record, all frames %.0f and %.0f ms", own, generated, bad, which.c_str(), usual, off, furthest, without, unexplained, inFile, inRecord, apart, shown);
-	Check("the file with the measurements agrees with the record", columns == 24u && own > 20 && generated > 20 && bad == 0 && timed > 10 && unexplained == 0 && off < 1.0 &&
+	Check("the file with the measurements agrees with the record", columns == 28u && own > 20 && generated > 20 && bad == 0 && timed > 10 && unexplained == 0 && off < 1.0 &&
 		std::fabs(inFile - inRecord) < 2.0 * usual + 0.01 * inRecord && std::fabs(apart - shown) < 0.02 * shown, detail);
+	if (card == 0)
+		NotRun("the graphics card's readings are in the file", "WARP has none");
+	else
+		Check("the graphics card's readings are in the file", card * 2 > own + generated, std::to_string(card) + " of " + std::to_string(own + generated) + " frames");
 	if (displayed == 0)
 		NotRun("the display's times are known", "DXGI tells none here");
 	else
