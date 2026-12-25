@@ -1,4 +1,5 @@
 #include "Plugin.h"
+#include "CurvedFrames.h"
 #include "FineFlow.h"
 #include "PerfOptions.h"
 #include "MfgPort/OpticalD3d12.h"
@@ -1927,6 +1928,26 @@ namespace
 					: "Keeps moving textures sharper, with HUDless UI as well. All models. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition\".");
 			}
 
+			bool curved = CurvedFrames::gOn.load(std::memory_order_relaxed);
+			if (api->Checkbox("Generated frames along the camera's turn (experimental)", &curved))
+			{
+				CurvedFrames::gOn.store(curved, std::memory_order_relaxed);
+				CurvedFrames::gCamera.store(CurvedFrames::Camera::Unknown, std::memory_order_relaxed);
+				CurvedFrames::gFrames.store(0u, std::memory_order_relaxed);
+				api->SetBool(self, "CurvedFrames", curved);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Generated frames along the camera's turn");
+			}
+			if (curved)
+			{
+				api->SameLine();
+				api->TextDisabled(CurvedFrames::gCamera.load(std::memory_order_relaxed) == CurvedFrames::Camera::None ? "off: the game doesn't give its camera" :
+					CurvedFrames::gFrames.load(std::memory_order_relaxed) != 0u ? "on" : "on, no turn yet");
+			}
+			HelpMarker("While the camera turns, the scene moves along curves, but XeFG goes in straight lines from one real frame to the next one.\n"
+					   "With 90 degrees of view and 6 degrees a frame that is 2 pixels at 1080p, between the middle and the edge: the generated\n"
+					   "frames seem to shake against the real ones. This puts them on the curve. Only while the camera turns, and only with\n"
+					   "\"Warp colors in composition\". A game that doesn't give its camera stays as it is. Not tried in a game yet.");
+
 			bool fineFlow = Plugin::options.fineFlow;
 			if (api->Checkbox("Finer optical flow (DP4A models)", &fineFlow))
 			{
@@ -2670,7 +2691,7 @@ namespace
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostFrameWarp", "HostPacingYields", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostFrameWarp", "HostPacingYields", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "CurvedFrames", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -2719,6 +2740,7 @@ namespace
 			Plugin::options.cudaChain = false;
 			Plugin::options.sharpMotion = false;
 			Plugin::options.fineFlow = false;
+			CurvedFrames::gOn = false;
 			Plugin::options.skipWaits = false;
 			Plugin::options.fastNetworks = false;
 			Plugin::options.columnSplat = false;
@@ -3461,6 +3483,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.cudaChain = getBoolSetting("CudaChain", Plugin::options.cudaChain);
 	Plugin::options.sharpMotion = getBoolSetting("SharpMotion", Plugin::options.sharpMotion);
 	Plugin::options.fineFlow = getBoolSetting("FineFlow", Plugin::options.fineFlow);
+	CurvedFrames::gOn = getBoolSetting("CurvedFrames", CurvedFrames::gOn);
 	if (wchar_t flowEnv[8]{}; GetEnvironmentVariableW(L"XEFG_FINE_FLOW", flowEnv, 8) == 1 && (flowEnv[0] == L'0' || flowEnv[0] == L'1'))
 		Plugin::options.fineFlow = flowEnv[0] == L'1';
 	Plugin::options.skipWaits = getBoolSetting("SkipWaits", Plugin::options.skipWaits);

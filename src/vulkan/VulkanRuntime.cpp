@@ -17,6 +17,7 @@
 
 #include "../FrameGenerator.h"
 #include "../FgResetPolicy.h"
+#include "../CurvedFrames.h"
 #include "../FineFlow.h"
 #include "../Log.h"
 #include "../MfgKernels.h"
@@ -450,6 +451,7 @@ namespace
 		int32_t model = 0;
 		int32_t loggedPath = -1;
 		uint32_t sharpUi = 0; // WantedSharpUi, when it was made
+		bool curved = false;  // and CurvedFrames::gOn
 		bool createFailed = false; // retried when settings or network path (including WMMA) change
 
 		std::array<Slot, 2> slots;
@@ -1758,6 +1760,8 @@ namespace
 		const uint32_t sharpUi = d.d3d && xvk::IsOpticalComposeActive(d.d3d.Get()) &&
 			d.sharpUiLatch.decision != xefg_crash_latch::CrashLatchDecision::LatchedOff ? WantedSharpUi() : 0u;
 
+		const bool curved = CurvedFrames::gOn.load(std::memory_order_relaxed);
+
 		ApplyTensorGate(d, model);
 
 		const auto path = static_cast<int32_t>(Plugin::options.path.load());
@@ -1771,7 +1775,7 @@ namespace
 		const bool sameSettings = f.width == bb.width && f.height == bb.height && f.format == format &&
 			f.depthWidth == depth.width && f.depthHeight == depth.height && f.motionFormat == motionFormat &&
 			f.uiMode == wantedUiMode && f.inverted == inverted && f.jittered == jittered && f.model == model &&
-			!(sharpUi & ~f.sharpUi);
+			!(sharpUi & ~f.sharpUi) && (f.curved || !curved);
 
 		if (sameSettings)
 		{
@@ -1823,6 +1827,7 @@ namespace
 		f.jittered = jittered;
 		f.model = model;
 		f.sharpUi = sharpUi;
+		f.curved = curved;
 
 		ID3D12Device* d3d = d.d3d.Get();
 		const VkFormat motionView = motionFormat == DXGI_FORMAT_R32G32_FLOAT ? VK_FORMAT_R32G32_SFLOAT
@@ -2776,7 +2781,9 @@ namespace
 			cleanerUiFrames = cleanerUi ? xvk::GetSharpHudStats(d.d3d.Get()).cleanerUiFrames : 0u;
 		}
 		const bool dotPortBegan = vkDotGate.active && xvk::BeginDotPort(f.list.Get(), vkDotGate.waveSize);
+		CurvedFrames::Begin(f.exec.prev.viewMatrix, f.exec.next.viewMatrix, f.exec.next.projectionMatrix, f.exec.next.resetHistory != 0u);
 		const xefgd_result_t result = CallXeFG("Execute", [&] { return XeFG::Execute(f.context, f.list.Get(), f.exec); });
+		CurvedFrames::End();
 		if (d.d3d)
 			xvk::SetCleanerUiPair(d.d3d.Get(), 0u); // the slots can go before the next recording
 		if (d.opticalLatchArmed && !d.opticalLatchCleared && d.d3d && ++d.opticalLatchFrames &&

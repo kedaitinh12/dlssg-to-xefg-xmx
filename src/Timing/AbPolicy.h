@@ -779,7 +779,7 @@ inline constexpr uint32_t kFeatureMeasureMaxDelaySec = 600u;
 inline constexpr double kFeatureMeasureMinPacePoints = 2.0; // Percentage points of uneven that a change has to pass to be called one
 inline constexpr size_t kFeatureMeasureMaxPresentsPerBlock = 512u;
 
-inline constexpr std::array<std::string_view, 14> kKnownMeasureFeatures = {
+inline constexpr std::array<std::string_view, 15> kKnownMeasureFeatures = {
 	"overlap",
 	"overlap_pacing",
 	"optical_compose",
@@ -793,6 +793,7 @@ inline constexpr std::array<std::string_view, 14> kKnownMeasureFeatures = {
 	"compose_wave32",
 	"fast_networks_d3d12",
 	"fine_flow",
+	"curved_frames",
 	"cuda_chain",
 };
 

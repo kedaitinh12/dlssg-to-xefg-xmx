@@ -3,6 +3,7 @@
 #include "../MfgPort/Dp4aNetworkPort.h"
 #include "../MfgPort/OpticalD3d12Policy.h"
 #include "../MfgPort/Cuda/cuda_route.h"
+#include "../CurvedFrames.h"
 
 namespace xvk {
 
@@ -1873,6 +1874,9 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
                 return false;
         }
 
+        // How the camera turned, for the warp and the composition alike: 0 unless both are the ones that know what to do with it
+        const uint32_t turn = warpVar->turns && compVar->turns && !device_->opticalForceRounded() ? CurvedFrames::Word() : 0u;
+
         // 2) DeltaWarpMap / DeltaWarpMapHdr
         const auto& mwPipe = hdr ? warpVar->mapWarpHdr : warpVar->mapWarp;
         rep.warp.pipeline = mwPipe.pipeline;
@@ -1884,6 +1888,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         rep.warp.constantsParameter = -1;
         VulkanPolicy::PackMapWarpConstants(warpWords, rep.warp.push.data());
         if (mode.model16) VulkanPolicy::PackFlowMapReader(warpWords, rep.warp.push.data() + 8, rep.warp.push.data() + 12);
+        rep.warp.push[15] = turn;
         for (uint32_t b : {2u, 3u, 4u, 64u, 130u, 131u, 132u}) {
             if (!copyFrom(rep.warp, origWarp, b, b)) return false;
         }
@@ -1937,6 +1942,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
             if (own) VulkanPolicy::PackDeltaCompositionConstants(rd.push.data(), warpWords, to);
             else VulkanPolicy::PackOpticalComposeMapConstants(rd.push.data(), warpWords, to);
             if (mode.model16) VulkanPolicy::PackFlowMapReader(warpWords, to + 24, to + 28);
+            to[31] = turn; // Cleaner UI's own passes have the pair's stamp there
         };
         packComposition(isQuads && mode.model16, rep.compose.push.data());
         for (uint32_t b : {0u, 5u, 6u, 7u, 11u, 12u, 64u}) {
