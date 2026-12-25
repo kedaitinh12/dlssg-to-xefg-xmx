@@ -10,7 +10,7 @@ layout(local_size_x = 8, local_size_y = 8) in;
 // composition as games use it: neither the modes with an image of the HUD (word 14 from 2 to 5) nor the debug squares (word 15), which
 // DeltaOptical.comp still does. HUD: without the copies of the interface (DeltaHud.glsl). LAYER, with HUD: of the tiles whose interface is
 // told apart from the scene. BARE: of the tiles with interface where the game gives an image without it (DeltaHudBare.glsl). SWAY, with
-// BARE: of the ones where it goes from one place to another.
+// BARE: of the ones where it goes from one place to another. MADE, with BARE: where that image is one of DeltaHudMade.comp's.
 layout(push_constant) uniform Params
 {
     uvec4 unused;
@@ -276,7 +276,17 @@ void main()
 #else
 #ifdef BARE
     vec3 hA[4], hB[4];
+#ifdef MADE
+    float has[4];
+    EACH
+    {
+        const ivec2 at = ivec2(uvec2(PIXEL(q, i)) + pc.source.zw);
+        const vec4 a = texelFetch(bareA, at, 0), b = texelFetch(bareB, at, 0);
+        hA[i] = a.xyz; hB[i] = b.xyz; has[i] = min(a.w, b.w);
+    }
+#else
     EACH { const ivec2 at = ivec2(uvec2(PIXEL(q, i)) + pc.source.zw); hA[i] = texelFetch(bareA, at, 0).xyz; hB[i] = texelFetch(bareB, at, 0).xyz; }
+#endif
     const vec3 fine = fineOf(sA, sB, hA, hB);
     if (blurs) blurredAt(vec2(q.xy) + 1.0);
     const vec4 detail = vec4(detailOf(sA, hA), detailOf(sB, hB));
@@ -289,6 +299,9 @@ void main()
 #ifdef BARE
         const vec2 at = vec2(PIXEL(here, i));
         const vec4 moved = vec4(at + pc.flowStep.w * v[i] * MOVE, at - MOVE * v[i]) * pc.inverse;
+#ifdef MADE
+        behindHas = has[i];
+#endif
 #ifdef SWAY
         const vec3 shown = hudSway(at + vec2(pc.source.zw), moved, op[i], hA[i], hB[i], fine, detail,
 #else

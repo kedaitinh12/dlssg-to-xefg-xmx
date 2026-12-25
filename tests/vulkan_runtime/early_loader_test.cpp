@@ -128,6 +128,13 @@ namespace
 		assert(cfg.hasVulkanHooks);
 		assert(!cfg.vulkanHooks);
 
+		// Whether a picture without interface is the game's own, given to nvngx
+		assert(EarlyLoader::HudlessFromNvngx("", false) && !EarlyLoader::HudlessFromNvngx("", true));
+		assert(EarlyLoader::HudlessFromNvngx("auto", false) && !EarlyLoader::HudlessFromNvngx("auto", true));
+		assert(EarlyLoader::HudlessFromNvngx("NvngxFG", true) && EarlyLoader::HudlessFromNvngx("nvngxfg", false));
+		for (const char* other : { "DLSSG", "Upscaler", "FSRFG", "fsrfg30", "XeFG" })
+			assert(!EarlyLoader::HudlessFromNvngx(other, false));
+
 		// FGOutput in wrong section must be ignored
 		const fs::path wrongSecPath = root / "OptiScaler_wrong_sec.ini";
 		WriteText(wrongSecPath,

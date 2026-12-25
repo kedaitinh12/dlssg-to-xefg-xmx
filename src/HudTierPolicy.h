@@ -78,7 +78,8 @@ namespace HudTier
 	// How Tier 4 found the interface in the last frame that it was in: by itself, or by the game's HUDless. That is looked at first, and until it's
 	// known to be of use the frames are XeFG's own. The ones after are by itself too, for what was seen in that HUDless
 	enum class CleanerUiBy : uint8_t { Itself = 0, Looking, Hudless, HudlessHasHud, HudlessLacks, HudlessOther, HudlessWrong,
-		LookingMatched, HudlessMatched }; // the last two: with the shown picture's colors, which something changes after it (src/HudlessColors.h)
+		LookingMatched, HudlessMatched, // with the shown picture's colors, which something changes after it (src/HudlessColors.h)
+		HudlessSame, HudlessTurnedDown }; // where it's the only way: it's as the frame now, or not of use, and nothing is cleaned
 
 	inline constexpr bool GoesByHudless(CleanerUiBy by) noexcept { return by == CleanerUiBy::Hudless || by == CleanerUiBy::HudlessMatched; }
 
@@ -95,6 +96,8 @@ namespace HudTier
 		case CleanerUiBy::HudlessWrong: return "on by itself: the game's picture without HUD looks wrong";
 		case CleanerUiBy::LookingMatched: return "looking at the game's picture without HUD, its colors adapted to the frame's";
 		case CleanerUiBy::HudlessMatched: return "on, by the game's picture without HUD, its colors adapted to the frame's";
+		case CleanerUiBy::HudlessSame: return "waiting: the game's picture without HUD is as the frame, nothing to clean";
+		case CleanerUiBy::HudlessTurnedDown: return "waiting: the game's picture without HUD isn't of use now, nothing is cleaned";
 		default: return "on";
 		}
 	}
@@ -112,6 +115,8 @@ namespace HudTier
 		case CleanerUiBy::HudlessWrong: return "not_of_use";
 		case CleanerUiBy::LookingMatched: return "looking_colors_adapted";
 		case CleanerUiBy::HudlessMatched: return "used_colors_adapted";
+		case CleanerUiBy::HudlessSame: return "as_the_frame";
+		case CleanerUiBy::HudlessTurnedDown: return "nothing_cleaned";
 		default: return "none";
 		}
 	}

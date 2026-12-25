@@ -751,8 +751,8 @@ namespace
 	{
 		using namespace OpticalD3d12Policy;
 
-		// 1. SlotTriplet::Near replaces Layer; ring remains 11 triplets
-		CHECK(kSlotTripletCount == 11u);
+		// 1. SlotTriplet::Near replaces Layer; Made is after the rest
+		CHECK(kSlotTripletCount == 12u && SlotTripletByteOffset(SlotTriplet::Made) == 11u * 12u && kSlotArgsBytes <= 256u);
 		CHECK(SlotTripletByteOffset(SlotTriplet::Near) == 8u * 12u);
 		CHECK(SlotTripletByteOffset(SlotTriplet::Tiles) == 9u * 12u);
 
@@ -760,7 +760,7 @@ namespace
 		const uint32_t tx = (1920u + 15u) / 16u; // 120
 		const uint32_t ty = (1080u + 15u) / 16u; // 68
 		CHECK(HudCountsAt(tx, ty) == 64ull + (uint64_t(tx) * ty * 5ull + uint64_t(tx) * 2ull) * 4ull);
-		CHECK(HudListsBytes(tx, ty) == HudCountsAt(tx, ty) + (13ull + 1ull + uint64_t(tx) * ty * 9ull) * 4ull);
+		CHECK(HudListsBytes(tx, ty) == HudCountsAt(tx, ty) + (13ull + 2ull + uint64_t(tx) * ty * 9ull + 30ull * 17ull) * 4ull); // squares of 4 x 4 tiles
 		CHECK(HudListsBytes(tx, ty) == VulkanPolicy::DeltaHudListsBytes(1920u, 1080u) && HudCountsAt(tx, ty) == VulkanPolicy::DeltaHudCountsAt(1920u, 1080u));
 		CHECK(HudSmallBytes(tx, ty) == uint64_t(tx) * ty * 16ull); // 4 x 4 of a byte each
 		CHECK(HudSwayBytes(tx, ty) == uint64_t(tx) * ty * 8ull);
@@ -970,6 +970,53 @@ void TestHudBareWatch()
 		run(watch, gpu, 1u, 4000u, 4000u, 0);
 		run(watch, gpu, 30u, 4000u, 300u, 0);
 		CHECK(watch.Use() && watch.Known());
+	}
+	{
+		// Where it's the only way: as the frame, nothing is cleaned, and the interface is seen as soon as there's any
+		HudBareWatch watch; Gpu gpu;
+		const auto alone = [&](uint32_t pairs, uint32_t moved, uint32_t differ, int32_t along) {
+			for (uint32_t i = 0; i < pairs; ++i)
+			{
+				if (watch.Use() || watch.Look()) gpu.Pair(moved, differ, along);
+				watch.Pair(gpu.counts, kTiles, false, true);
+			}
+		};
+		alone(500u, 6000u, 0u, 0);
+		CHECK(watch.Use() && !watch.Known() && watch.Same() && watch.Refusals() == 0u && watch.By() == HudTier::CleanerUiBy::HudlessSame);
+		alone(9u, 4000u, 300u, 0);
+		CHECK(watch.Use() && watch.Known() && !watch.Same() && watch.By() == HudTier::CleanerUiBy::Hudless);
+		// Once it has had some, none now is fine as it is otherwise
+		alone(50u, 4000u, 0u, 0);
+		CHECK(watch.Use() && watch.Known() && !watch.Same());
+		// And one that is another frame's is turned down here too
+		HudBareWatch other; Gpu late;
+		for (uint32_t i = 0; i < 10u; ++i)
+		{
+			late.Pair(6000u, 5500u, 0, 5400u);
+			other.Pair(late.counts, kTiles, false, true);
+		}
+		CHECK(!other.Use() && !other.Same() && other.By() == HudTier::CleanerUiBy::HudlessOther);
+		HudColorsLink link;
+		CHECK(!link.Alone());
+		link.SetAlone(true);
+		link.Reset(); // where the picture comes from has nothing to do with its colors
+		CHECK(link.Alone());
+	}
+	{
+		// The constants of the passes by the pictures that are made here
+		uint32_t cb[64]{};
+		SetHudMade(1920u, 1u, cb);
+		CHECK(cb[0] == 2u && cb[1] == 4u && cb[52] == HudPicturePitch(1920u) && cb[53] == static_cast<uint32_t>(HudPicture::Rgb10A2));
+		// Its frame's copy is only there once the composition is
+		SlotRing ring; ring.Reset();
+		uint32_t slot = 0u;
+		CHECK(ring.Acquire(0u, slot));
+		ring.WriteInitial(slot, { 1u, 1u, 1u });
+		CHECK(ring.Slot(slot).made.IsZero());
+		ring.CommitHud(slot, { 1u, 1u, 1u }, {}, {}, {}, { 240u, 135u, 1u });
+		CHECK(ring.Slot(slot).made == (DispatchArgs{ 240u, 135u, 1u }));
+		ring.CommitHud(slot, { 1u, 1u, 1u }, {}, {}, {});
+		CHECK(ring.Slot(slot).made.IsZero());
 	}
 	{
 		HudBareWait wait; // both, or none after two pairs

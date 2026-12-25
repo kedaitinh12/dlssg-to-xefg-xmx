@@ -5,6 +5,8 @@
 // "Cleaner UI" where the game gives a picture without the interface: the tiles of 16 x 16 pixels where it isn't as the shown one, which is
 // all that has to be found. In place of DeltaHudMask.hlsl, DeltaHudGrow.hlsl, DeltaHudNear.hlsl and DeltaHudLayer.hlsl. A group per tile,
 // once per pair of real frames.
+// MADE (v17, commit 2de78a5): of the pictures that DeltaHudMade.hlsl makes, after those four. They are only different in the tiles of
+// DeltaHudLayer.hlsl, and there is nothing to count of whether they are of use -> D12HudBareMade.dxil.
 
 cbuffer HudWarpParams : register(b6)
 {
@@ -34,6 +36,10 @@ cbuffer HudWarpParams : register(b6)
 Texture2D<float4> older : register(t2); // the shown pictures, of both real frames
 Texture2D<float4> shown : register(t3);
 RWByteAddressBuffer smallCurr  : register(u14); // DeltaHudApart.hlsli
+#ifdef MADE
+RWByteAddressBuffer ways       : register(u15); // DeltaHudLayer.hlsl's
+SamplerState bilinear : register(s0);
+#endif
 RWByteAddressBuffer listsWrite : register(u16);
 RWByteAddressBuffer tilesPrev  : register(u20); // of the pair before
 RWByteAddressBuffer tilesCurr  : register(u21); // x: with interface in either of the real frames, 0.8 in the newer one alone and 0.6 in the
@@ -91,6 +97,16 @@ bool blursIt(int2 tile, bool follows, bool both)
         around.detail.y * c.x < 0.4f * c.y * around.detail.x;
 }
 
+#ifdef MADE
+void turnOf(uint2 group)
+{
+    if (group.x != 0u || group.y != 0u)
+        return;
+    listsWrite.Store(BARE_TURN_AT * 4u, bare.x);
+    listsWrite.Store(BARE_WAS_OFF_AT * 4u, 0u);
+}
+#endif
+
 [RootSignature(DELTA_OPTICAL_HUD_WARP_ROOT_SIG)]
 [numthreads(8, 8, 1)]
 void main(uint3 gid : SV_GroupID, uint3 tid : SV_DispatchThreadID, uint index : SV_GroupIndex)
@@ -107,6 +123,24 @@ void main(uint3 gid : SV_GroupID, uint3 tid : SV_DispatchThreadID, uint index : 
         blue = 0u;
     }
     GroupMemoryBarrierWithGroupSync();
+#ifdef MADE
+    [branch] if (loadUnorm2(ways, int2(gid.xy), int2(tilesOf(limit.xy))).y == 0.0f)
+    {
+        if (index < 4u)
+            smallCurr.Store(((gid.y * 4u + index) * tilesOf(limit.xy).x + gid.x) * 4u, 0u);
+        if (index != 0u)
+            return;
+        // Only its mean, by the four pixels in the middle of each 4 x 4
+        float3 all4 = float3(0.0f, 0.0f, 0.0f);
+        [unroll] for (int i = 0; i < 16; ++i)
+            all4 += shown.SampleLevel(bilinear, (float2(int2(gid.xy) * 4 + int2(i & 3, i >> 2)) * 4.0f + 2.0f) * size.zw, 0.0f).xyz;
+        listsWrite.Store(meanAt(bare.x / 2u, int2(gid.xy)) * 4u, packMean(all4 / 16.0f));
+        listsWrite.Store3(throughAt(bare.x / 2u, int2(gid.xy)) * 4u, uint3(0u, 0u, 0u));
+        tilesCurr.Store((gid.y * tilesOf(limit.xy).x + gid.x) * 4u, 0u);
+        turnOf(gid.xy);
+        return;
+    }
+#endif
 
     int2 at[4];
     float3 a[4], b[4], c[4];
@@ -212,6 +246,9 @@ void main(uint3 gid : SV_GroupID, uint3 tid : SV_DispatchThreadID, uint index : 
     const float either = (now && last) ? 1.0f : now ? 0.8f : last ? 0.6f : 0.0f;
     const float newer = moves ? 0.75f : (follows && (seen & 264u) == 256u) ? 0.92f : now ? 1.0f : 0.0f;
     tilesCurr.Store((gid.y * tileDims.x + gid.x) * 4u, packUnorm2x8(float2(either - (blurs ? 0.04f : 0.0f), newer)));
+#ifdef MADE
+    turnOf(gid.xy);
+#else
     if (moves)
     {
         addTile(listsWrite, limit.xy, TrialTiles, gid.xy);
@@ -246,4 +283,5 @@ void main(uint3 gid : SV_GroupID, uint3 tid : SV_DispatchThreadID, uint index : 
         listsWrite.Store2(next * 4u, uint2(0u, 0u));
         listsWrite.Store((counts + 9u - bare.x / 2u) * 4u, 0u);
     }
+#endif
 }

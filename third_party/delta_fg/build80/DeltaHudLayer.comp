@@ -202,9 +202,10 @@ void main()
     const ivec2 id = ivec2(tile * 16u + gl_LocalInvocationID.xy);
     if (hold)
     {
-        // As it was, in the other image too
-        imageStore(layer, id, texelFetch(before, id, 0));
-        if (gl_LocalInvocationIndex == 0u) imageStore(way, ivec2(tile), vec4(texelFetch(ways, ivec2(tile), 0).x, 0.9, 0.0, 0.0));
+        // As it was, in the other image too. Once it's in both, there's nothing to do
+        const vec2 had = texelFetch(ways, ivec2(tile), 0).xy;
+        if (had.y > 0.95) imageStore(layer, id, texelFetch(before, id, 0));
+        if (gl_LocalInvocationIndex == 0u) imageStore(way, ivec2(tile), vec4(had.x, min(had.y, 0.9), 0.0, 0.0));
         return;
     }
     if (gl_LocalInvocationIndex == 0u)

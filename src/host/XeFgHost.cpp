@@ -1081,6 +1081,7 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 		{
 			// Both pictures have the game's colors, or both the shown ones'
 			auto& colors = xefg_optical_d3d12::CleanerUiColors();
+			colors.SetAlone(false); // it's OptiScaler's here, wherever that has it from
 			rt.adapted[0] = rt.adaptedOf == prevBbRes ? std::move(rt.adapted[1]) : nullptr;
 			rt.adapted[1].Reset();
 			rt.adaptedOf = bbRes;

@@ -3,12 +3,16 @@
 // XeFG's own weights, and the interface that is the same in both real frames goes over it, in its place. The one that changes is left to
 // XeFG, and so is the one that moves but with SWAY, which puts it where it is in between, for it to go at the rate of the generated
 // frames. The includer declares what DeltaCompositionQuads.comp does
+// MADE: by the images that DeltaHudMade.comp makes where the game gives none. How much is known of the scene is in their alphas
 layout(set = 0, binding = 3) uniform texture2D bareA;
 layout(set = 0, binding = 4) uniform texture2D bareB;
 #include "DeltaHudApart.glsl"
 #define LINEAR(from, to, x) clamp(((x) - (from)) * (1.0 / ((to) - (from))), 0.0, 1.0)
 float most(vec3 v) { return max(max(v.x, v.y), v.z); }
 float least(vec3 v) { return min(min(v.x, v.y), v.z); }
+#ifdef MADE
+float behindHas = 1.0; // of the pixel, the least of both frames
+#endif
 // The most of the scene that can show through the interface: what it adds is neither less than nothing nor more than what it hides
 bool blurs = false; // the tile's interface lets through nothing of the scene, or only a blurred one, that can't be put together: it goes as it is
 float through(vec3 shown, vec3 bare) { return blurs ? 0.0 : min(least(shown / max(bare, 0.002)), least((1.0 - shown) / max(1.0 - bare, 0.002))); }
@@ -110,6 +114,10 @@ vec3 stillOver(vec3 stillA, vec3 hereA, bool hasA, vec3 stillB, vec3 hereB, bool
     vec3 fine, vec4 detail, vec3 scene, float later, vec3 own, bool stays, bool alone)
 {
     float same;
+#ifdef MADE
+    if (behindHas < 0.2) return mix(own, mix(stillA, stillB, later), LINEAR(0.08, 0.03, most(abs(stillA - stillB)))); // as it's seen, whatever is behind it
+    if (behindHas < 0.5) return own;
+#endif
     if (blurs) // where it's of the color of the scene behind it, a frame seems to have none
     {
         const vec3 still = overBlurred(stillA, stillB, later, same);
@@ -121,13 +129,41 @@ vec3 stillOver(vec3 stillA, vec3 hereA, bool hasA, vec3 stillB, vec3 hereB, bool
     return mix(stays ? changes : own, still, alone && !(hasA && hasB) ? 0.0 : same);
 }
 
+#ifdef MADE
+// XeFG's weights by whether the scene is known where each warp reads, and how much of the pixel's isn't
+float byKnown(inout float w[5], vec4 has)
+{
+    if (all(greaterThan(has, vec4(0.99)))) return 0.0;
+    const vec4 k = clamp((has - 0.5) * 2.0, 0.0, 1.0), sure = max(k, 0.01);
+    const vec2 a = vec2(w[0], w[2]), all_ = a * sure.xz + (1.0 - a) * sure.yw;
+    w[0] = a.x * sure.x / all_.x; w[2] = a.y * sure.z / all_.y;
+    w[1] = w[1] * all_.x / (w[1] * all_.x + (1.0 - w[1]) * all_.y);
+    const vec2 left = vec2(w[0] * k.x + (1.0 - w[0]) * k.y, w[2] * k.z + (1.0 - w[2]) * k.w);
+    return 1.0 - (w[1] * left.x + (1.0 - w[1]) * left.y);
+}
+// Interface that wasn't told, or was taken for the scene, leaves a hole: what is made is none of the colors that there are here in the real
+// frames, nor in between, and XeFG's is
+float hole(vec3 color, vec3 own, vec3 stillA, vec3 stillB)
+{
+    const vec3 lo = min(stillA, stillB), hi = max(stillA, stillB);
+    return LINEAR(1.0, 2.0, most(max(lo - color, color - hi)) / (max(most(max(lo - own, own - hi)), 0.0) + 0.03));
+}
+#endif
+
 // A pixel. moved: where the warps by the motion vectors read, and flow: by the optical flow, in their images' coordinates. hereA and hereB:
 // the images without interface, unmoved. What each of the warps found in the shown images, XeFG's weights, and the color that they make
 vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 detail, vec3 stillA, vec3 stillB,
     vec3 seenA, vec3 seenB, vec3 flowA, vec3 flowB, float w[5], vec3 own, bool stays, bool alone)
 {
+#ifdef MADE
+    const vec4 scenesA = textureLod(sampler2D(bareA, bilinear), moved.xy, 0.0), scenesB = textureLod(sampler2D(bareB, bilinear), moved.zw, 0.0);
+    const vec4 othersA = textureLod(sampler2D(bareA, bilinear), flow.xy, 0.0), othersB = textureLod(sampler2D(bareB, bilinear), flow.zw, 0.0);
+    const vec3 sceneA = scenesA.xyz, sceneB = scenesB.xyz, otherA = othersA.xyz, otherB = othersB.xyz;
+    const float unknown = byKnown(w, vec4(scenesA.w, scenesB.w, othersA.w, othersB.w));
+#else
     const vec3 sceneA = textureLod(sampler2D(bareA, bilinear), moved.xy, 0.0).xyz, sceneB = textureLod(sampler2D(bareB, bilinear), moved.zw, 0.0).xyz;
     const vec3 otherA = textureLod(sampler2D(bareA, bilinear), flow.xy, 0.0).xyz, otherB = textureLod(sampler2D(bareB, bilinear), flow.zw, 0.0).xyz;
+#endif
     const bool hasA = apart(stillA, hereA), hasB = apart(stillB, hereB);
     if (!(hasA || hasB || apart(seenA, sceneA) || apart(seenB, sceneB) || apart(flowA, otherA) || apart(flowB, otherB))) return own;
     // The unmoved frames have a large share under the interface and next to it, because it doesn't move: here only if the scene doesn't either
@@ -135,9 +171,18 @@ vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 deta
     const vec3 scene = mix(BLEND(BLEND(sceneA, sceneB, w[0]), BLEND(otherA, otherB, w[2]), w[1]), BLEND(hereA, hereB, w[3]), unmoved);
     // Names and marks over what is in the scene, or an effect that isn't in the images without interface, are XeFG's to make
     const float along = mix(strays(seenA, sceneA, seenB, sceneB, moved), strays(flowA, otherA, flowB, otherB, flow), w[1]);
+#ifdef MADE
+    if (!(hasA || hasB)) return mix(scene, own, max(along, max(LINEAR(0.8, 1.0, unknown), hole(scene, own, stillA, stillB))));
+#else
     if (!(hasA || hasB)) return mix(scene, own, along);
+#endif
     // It may show in one of them alone: over a scene of its color it can't be told, as a dark panel over what is black
-    return stillOver(stillA, hereA, hasA, stillB, hereB, hasB, fine, detail, scene, pc.flowStep.w / (1.0 + pc.flowStep.w), own, stays, alone);
+    const vec3 over = stillOver(stillA, hereA, hasA, stillB, hereB, hasB, fine, detail, scene, pc.flowStep.w / (1.0 + pc.flowStep.w), own, stays, alone);
+#ifdef MADE
+    return mix(over, own, hole(over, own, stillA, stillB));
+#else
+    return over;
+#endif
 }
 
 #ifdef SWAY

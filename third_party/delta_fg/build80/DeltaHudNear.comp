@@ -1,5 +1,6 @@
 #version 460
 #extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_control_flow_attributes : require
 #extension GL_GOOGLE_include_directive : require
 layout(local_size_x = 8, local_size_y = 8) in;
 
@@ -21,6 +22,11 @@ void main()
 {
     const uvec2 tile = gl_GlobalInvocationID.xy;
     if (any(greaterThanEqual(tile, tilesOf()))) return;
+    if (all(equal(tile & 3u, uvec2(0u))) || all(equal(tile, uvec2(1u))))
+    {
+        const uint at = tile.x == 1u ? ProvenAny : provenAt(ivec2(tile / 4u)); // before its stamp comes round again
+        if (lists[at] != 0u && !isProven(lists[at], pc.flowLast.w & 255u, pc.flowLast.w > 255u)) lists[at] = 0u;
+    }
     // What DeltaHudLayer.comp's pixels read of it, with a filter
     const ivec2 texels = textureSize(wide, 0);
     const vec2 scale = pc.size.zw * vec2(texels), first = vec2(tile) * 16.0;
@@ -34,11 +40,16 @@ void main()
         const uint had = lists[stampAt(clamp(ivec2(tile) + ivec2(i % 3, i / 3) - 1, ivec2(0), ivec2(tilesOf()) - 1))];
         if ((had & 255u) == (pc.flowLast.w & 255u)) any |= had;
     }
-    // Nothing moves behind the interface here: all that is known of it stays. In both images, so that then there's nothing to do
-    if ((any & (Seen | Held)) == Held && pc.flowLast.w > 255u)
+    // Nothing moves behind the interface here: all that is known of it stays, if there's any
+    float has = 0.0;
+    [[branch]] if ((any & (Seen | Held)) == Held && pc.flowLast.w > 255u)
+        for (int i = 0; i < 9; i++) has = max(has, texelFetch(ways, clamp(ivec2(tile) + ivec2(i % 3, i / 3) - 1, ivec2(0), ivec2(tilesOf()) - 1), 0).x);
+    if (has > 0.0)
     {
-        if (last.y > 0.95) addTile(TrialTiles, tile, Hold);
-        else imageStore(way, ivec2(tile), vec4(last, 0.0, 0.0));
+        // And that it's interface for sure, however long it takes to move again
+        const uint at = provenAt(ivec2(tile / 4u)), stamp = pc.flowLast.w & 255u;
+        if (isProven(lists[at], stamp, true)) { lists[at] = stamp; lists[ProvenAny] = stamp; }
+        addTile(TrialTiles, tile, Hold);
         return;
     }
     if (max(near.x, near.y) >= 0.02 || last.y >= 0.1)

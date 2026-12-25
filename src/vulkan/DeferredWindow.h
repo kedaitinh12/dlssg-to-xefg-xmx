@@ -34,7 +34,8 @@ public:
     };
 
     // Cleaner UI's passes and compositions, which only go with the motion map. The mask needs no more than the map does and runs next to it,
-    // and so does the pass that finds the interface by the game's picture without it, whose counts are copied for the CPU once it's done.
+    // and so do the pass that finds the interface by the game's picture without it, whose counts are copied for the CPU once it's done, and the
+    // ones that copy the frames for a picture without interface to be made of.
     // Each of the other passes needs the one before, and runs next to a dispatch of the window. The compositions take the place of
     // Replacement::compose: each has tiles of its own, so they run next to each other.
     struct HudPasses
@@ -43,8 +44,10 @@ public:
         DispatchT mask{};
         bool hasBare = false;
         DispatchT bare{};
+        uint32_t frameCount = 0;
+        std::array<DispatchT, 2> frames{};
         uint32_t passCount = 0;
-        std::array<DispatchT, 4> passes{};
+        std::array<DispatchT, 7> passes{};
         uint32_t composeCount = 0;
         std::array<DispatchT, 3> compositions{};
         BarrierT between{}; // before each pass after the first, and before the compositions
@@ -138,6 +141,7 @@ public:
             if (rep.hasFlowMap) sink.EmitDispatch(rep.flowMap);
             if (hud && hud->hasMask) sink.EmitDispatch(hud->mask);
             if (hud && hud->hasBare) sink.EmitDispatch(hud->bare);
+            for (uint32_t i = 0; hud && i < hud->frameCount; ++i) sink.EmitDispatch(hud->frames[i]);
             sink.EmitBarrier(rep.postMapBarrier);
             if (hud && hud->hasBare) sink.EmitHudCounts();
         }

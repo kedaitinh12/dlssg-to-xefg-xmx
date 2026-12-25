@@ -1782,7 +1782,9 @@ namespace
 					   "dragged along with the scene, and turns on \"Warp colors in composition\" for itself.\n"
 					   "Where the game gives a picture without its HUD, it looks at that one first, while the camera moves. If it's a\n"
 					   "good one, the HUD is found by it, and a HUD that sways with the camera moves at the full frame rate too.\n"
-					   "If not, what is next to the option says why, and the HUD is found without it. With OptiScaler's HUDfix: if\n"
+					   "If not, what is next to the option says why, and the HUD is found without it, by a picture without HUD that\n"
+					   "this mod makes from what it has seen in the frames before. A picture that the game gives to nvngx itself is\n"
+					   "the only one that is used: while it isn't of use, nothing is cleaned. With OptiScaler's HUDfix: if\n"
 					   "the picture lacks a part of the scene try a higher HUDFix Limit, and a lower one if it has the HUD in it.\n"
 					   "It takes GPU time: up to 0.9 ms per real frame at 1440p on an RX 6700M in Delta-FG's tests, not measured in\n"
 					   "this mod. If the game crashes while it's in use, it stays off the next time. Turned on after the game was\n"
@@ -3007,6 +3009,26 @@ bool Plugin::IsKnownBrokenHudlessGame() noexcept
 {
 	static const bool known = !DetectBrokenHudlessExeName().empty();
 	return known;
+}
+
+bool Plugin::HudlessFromNvngx(const void* clipToPrevious, const void* previousToClip) noexcept
+{
+	// OptiScaler doesn't change its input while the game runs
+	static const std::string input = []() -> std::string
+	{
+		try
+		{
+			auto ini = EarlyLoader::ParseOptiScalerIni(EarlyLoader::ResolveOptiScalerIniFromMainDll(ThisModulePath()));
+			if (ini.found)
+				Log::Info("OptiScaler's frame generation input is {}", ini.fgInput.empty() ? "auto" : ini.fgInput);
+			return ini.fgInput;
+		}
+		catch (...)
+		{
+			return {};
+		}
+	}();
+	return EarlyLoader::HudlessFromNvngx(input, clipToPrevious && clipToPrevious == previousToClip);
 }
 
 void Plugin::ApplyBrokenHudlessQuirkOnce() noexcept

@@ -51,6 +51,16 @@ const int Halvings = 4;
 const float Light = 2.0 / 255.0;
 const float Gone = 0.06; // color that interface doesn't change by, whatever there is behind
 
+// The interface is drawn once the scene is done, so what is opaque of it comes out the same in both frames, within Same. The scene never
+// does, not even what stays in its place while the camera turns, as the character that it follows. In blocks with at least Sharp of contrast
+const float Same = 1.5 / 1023.0, Sharp = 0.15;
+const uint Proofs = 2u; // blocks of a subgroup
+uint proof = 0u;
+bool same(vec4 x, vec4 y)
+{
+    return all(lessThan(abs(x - y), vec4(Same))) && max(max(y.x, y.y), max(y.z, y.w)) - min(min(y.x, y.y), min(y.z, y.w)) > Sharp;
+}
+
 bool inside(vec2 q) { return all(greaterThanEqual(q, vec2(0.0))) && all(lessThan(q * pc.size.zw, vec2(1.0))); }
 
 vec2 remembered(float sum) { return vec2(clamp((sum - Found) * 8.0, 0.0, 1.0), sum); }
@@ -142,6 +152,7 @@ vec2 found(out bool held)
         stillError += dot(still, still);
     }
     variance.x = square.x - SUMS(x, x);
+    proof = uint(same(a[0], b[0])) + uint(same(a[1], b[1]));
     alike.x = (product.x - SUMS(x, y)) / (max(variance.x, variance.y) + Flat);
     // What moves and is already something else here, and again what only the rest could take for interface
     if (alike.x <= 0.55 && stillError > Different) return was - Changed > Found ? remembered(was - Changed) : vec2(0.0);
@@ -224,7 +235,7 @@ vec2 found(out bool held)
 }
 
 #ifdef SMALL
-shared uint halves[2];
+shared uint halves[2], proofs;
 #endif
 void main()
 {
@@ -236,17 +247,24 @@ void main()
 #ifdef SMALL
     const uint i = gl_LocalInvocationIndex;
     if (i < 2u) halves[i] = 0u;
+    if (i == 0u) proofs = 0u;
     barrier();
+    if (proof != 0u) atomicAdd(proofs, proof);
     atomicAdd(halves[i / 32u], uint(texel.x * 65535.0) + (held ? 1u << 24u : 0u));
     barrier();
     if (i != 0u) return;
     const uint first = halves[0] & 0xFFFFFFu, second = halves[1] & 0xFFFFFFu;
     const float sum = float(max(first, second)) / 65535.0;
-    const bool holds = (halves[0] | halves[1]) >= 1u << 24u;
+    const bool holds = (halves[0] | halves[1]) >= 1u << 24u, proves = proofs >= Proofs;
 #else
     const float all = subgroupAdd(held ? 128.0 : texel.x), sum = mod(all, 128.0);
-    const bool holds = all >= 128.0;
+    const bool holds = all >= 128.0, proves = subgroupAdd(proof) >= Proofs && subgroupElect();
 #endif
+    [[branch]] if (proves)
+    {
+        for (int i = 0; i < 25; i++) lists[provenAt(ivec2(gl_WorkGroupID.xy) / 4 + ivec2(i % 5, i / 5) - 2)] = stamp;
+        lists[ProvenAny] = stamp;
+    }
     if (sum > 0.0 || holds)
     {
         const uint at = stampAt(ivec2(gl_WorkGroupID.xy)), mine = stamp | (sum > 0.0 ? Seen : 0u) | (holds ? Held : 0u);

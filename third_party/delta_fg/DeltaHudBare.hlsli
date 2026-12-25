@@ -6,6 +6,9 @@
 // XeFG's own weights, and the interface that is the same in both real frames goes over it, in its place. The one that changes is left to
 // XeFG, and so is the one that moves but with SWAY, which puts it where it is in between, for it to go at the rate of the generated
 // frames. The includer declares what DeltaCompositionQuads.hlsl does.
+//
+// MADE (v17, commit 2de78a5): by the pictures that DeltaHudMade.hlsl makes where the game gives none. How much is known of the scene is in their
+// alphas.
 #ifndef DELTA_HUD_BARE_HLSLI
 #define DELTA_HUD_BARE_HLSLI
 
@@ -195,8 +198,17 @@ Over overBlurred(Quad q, float3 shownA, float3 shownB)
 
 // Interface that stays where it is, in either frame or in both. Where what changes stays too (Quad's stays), it's as in the nearer real frame,
 // since between the two of them there would be a copy of each. Without that, it's XeFG's to make
+#ifdef MADE
+static float behindHas = 1.0f; // of the pixel, the least of both frames
+#endif
 float3 stillOver(Quad q, float3 stillA, float3 hereA, bool hasA, float3 stillB, float3 hereB, bool hasB, float3 scene, float3 own)
 {
+#ifdef MADE
+    if (behindHas < 0.2f) // as it's seen, whatever is behind it
+        return lerp(own, lerp(stillA, stillB, q.later), BARE_LINEAR(0.08f, 0.03f, most(abs(stillA - stillB))));
+    if (behindHas < 0.5f)
+        return own;
+#endif
     [branch] if (q.blurs) // where it's of the color of the scene behind it, a frame seems to have none
     {
         const Over still = overBlurred(q, stillA, stillB);
@@ -219,16 +231,55 @@ float3 sceneOf(float3 hereA, float3 hereB, float3 sceneA, float3 sceneB, float3 
     return lerp(BLEND(BLEND(sceneA, sceneB, w[0]), BLEND(otherA, otherB, w[2]), w[1]), BLEND(hereA, hereB, w[3]), unmoved);
 }
 
+#ifdef MADE
+// XeFG's weights by whether the scene is known where each warp reads, and how much of the pixel's isn't
+float byKnown(inout float w[5], float4 has)
+{
+    if (all(has > float4(0.99f, 0.99f, 0.99f, 0.99f)))
+        return 0.0f;
+    const float4 k = saturate((has - 0.5f) * 2.0f);
+    const float4 sure = max(k, 0.01f);
+    const float2 a = float2(w[0], w[2]);
+    const float2 whole = a * sure.xz + (1.0f - a) * sure.yw;
+    w[0] = a.x * sure.x / whole.x;
+    w[2] = a.y * sure.z / whole.y;
+    w[1] = w[1] * whole.x / (w[1] * whole.x + (1.0f - w[1]) * whole.y);
+    const float2 left = float2(w[0] * k.x + (1.0f - w[0]) * k.y, w[2] * k.z + (1.0f - w[2]) * k.w);
+    return 1.0f - (w[1] * left.x + (1.0f - w[1]) * left.y);
+}
+
+// Interface that wasn't told, or was taken for the scene, leaves a hole: what is made is none of the colors that there are here in the real
+// frames, nor in between, and XeFG's is
+float hole(float3 color, float3 own, float3 stillA, float3 stillB)
+{
+    const float3 lo = min(stillA, stillB);
+    const float3 hi = max(stillA, stillB);
+    return BARE_LINEAR(1.0f, 2.0f, most(max(lo - color, color - hi)) / (max(most(max(lo - own, own - hi)), 0.0f) + 0.03f));
+}
+#endif
+
 #ifndef SWAY
 // A pixel. moved: where the warps by the motion vectors read, and flow: by the optical flow, in their pictures' coordinates. hereA and hereB:
 // the pictures without interface, unmoved. What each of the warps found in the shown pictures, XeFG's weights, and the color that they make
 float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, float3 stillA, float3 stillB, float3 seenA, float3 seenB,
                float3 flowA, float3 flowB, float w[5], float3 own)
 {
+#ifdef MADE
+    const float4 scenesA = bareSampled4(bareA, moved.xy);
+    const float4 scenesB = bareSampled4(bareB, moved.zw);
+    const float4 othersA = bareSampled4(bareA, flow.xy);
+    const float4 othersB = bareSampled4(bareB, flow.zw);
+    const float3 sceneA = scenesA.xyz;
+    const float3 sceneB = scenesB.xyz;
+    const float3 otherA = othersA.xyz;
+    const float3 otherB = othersB.xyz;
+    const float unknown = byKnown(w, float4(scenesA.w, scenesB.w, othersA.w, othersB.w));
+#else
     const float3 sceneA = bareSampled(bareA, moved.xy);
     const float3 sceneB = bareSampled(bareB, moved.zw);
     const float3 otherA = bareSampled(bareA, flow.xy);
     const float3 otherB = bareSampled(bareB, flow.zw);
+#endif
     const bool hasA = apart(stillA, hereA);
     const bool hasB = apart(stillB, hereB);
     if (!(hasA || hasB || apart(seenA, sceneA) || apart(seenB, sceneB) || apart(flowA, otherA) || apart(flowB, otherB)))
@@ -237,10 +288,20 @@ float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, fl
     [branch] if (!(hasA || hasB))
     {
         // Names and marks over what is in the scene, or an effect that isn't in the pictures without interface, are XeFG's to make
-        return lerp(scene, own, lerp(strays(seenA, sceneA, seenB, sceneB, moved), strays(flowA, otherA, flowB, otherB, flow), w[1]));
+        const float along = lerp(strays(seenA, sceneA, seenB, sceneB, moved), strays(flowA, otherA, flowB, otherB, flow), w[1]);
+#ifdef MADE
+        return lerp(scene, own, max(along, max(BARE_LINEAR(0.8f, 1.0f, unknown), hole(scene, own, stillA, stillB))));
+#else
+        return lerp(scene, own, along);
+#endif
     }
     // It may show in one of them alone: over a scene of its color it can't be told, as a dark panel over what is black
-    return stillOver(q, stillA, hereA, hasA, stillB, hereB, hasB, scene, own);
+    const float3 over = stillOver(q, stillA, hereA, hasA, stillB, hereB, hasB, scene, own);
+#ifdef MADE
+    return lerp(over, own, hole(over, own, stillA, stillB));
+#else
+    return over;
+#endif
 }
 #else
 // Whether interface is in the same place in the other frame too, over the scene that this one has there

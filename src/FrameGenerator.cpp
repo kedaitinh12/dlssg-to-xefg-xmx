@@ -3141,6 +3141,9 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 				Log::Info("UnityUpscalerBridge: using Opti.Hudless as HUD-less source (SDR)");
 		}
 	}
+	if (const auto given = params.GetOr<ID3D12Resource*>("DLSSG.HUDLess", nullptr); rawHudless)
+		xefg_optical_d3d12::CleanerUiColors().SetAlone(given && Plugin::HudlessFromNvngx(params.GetOr<void*>("DLSSG.ClipToPrevClip", nullptr),
+			params.GetOr<void*>("DLSSG.PrevClipToClip", nullptr)));
 	if (!hudlessSteady.Use(rawHudless != nullptr))
 		rawHudless = nullptr;
 	const bool hudlessUiEnabled = Plugin::options.hudlessUi.load(std::memory_order_relaxed);

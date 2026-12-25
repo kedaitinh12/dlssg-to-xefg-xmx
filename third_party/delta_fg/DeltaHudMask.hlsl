@@ -58,6 +58,18 @@ static const float HudDrop = 0.7f;
 static const float HudFine = 6.0f;
 static const int HudHalvings = 4;
 
+// The interface is drawn once the scene is done, so what is opaque of it comes out the same in both frames, within HudSame. The scene never
+// does, not even what stays in its place while the camera turns, as the character that it follows. In blocks with at least HudSharp of contrast
+// (xefg-FakeMichau-tuned-by-Valarck, v17)
+static const float HudSame = 1.5f / 1023.0f;
+static const float HudSharp = 0.15f;
+static const uint HudProofs = 2u; // blocks of a group
+static uint proof = 0u;
+bool hudSame(float4 x, float4 y)
+{
+    return all(abs(x - y) < float4(HudSame, HudSame, HudSame, HudSame)) && max(max(y.x, y.y), max(y.z, y.w)) - min(min(y.x, y.y), min(y.z, y.w)) > HudSharp;
+}
+
 bool hudInside(float2 q)
 {
     return all(q >= float2(0.0f, 0.0f)) && all(q * size.zw < float2(1.0f, 1.0f));
@@ -172,6 +184,7 @@ float2 hudFind(int2 id, int2 maskDims, out bool held)
 
     [unroll] for (int i = 0; i < HudG; ++i)
         a[i] = hudTake(frameA, p + HudAround[i], inverse.xy, i);
+    proof = (hudSame(a[0], b[0]) ? 1u : 0u) + (hudSame(a[1], b[1]) ? 1u : 0u);
     [unroll] for (int i = 0; i < HudG; ++i)
     {
         sum[i].x = dot(a[i], One);
@@ -294,6 +307,7 @@ float2 hudFind(int2 id, int2 maskDims, out bool held)
 }
 
 groupshared uint halves[2];
+groupshared uint proofs;
 
 [RootSignature(DELTA_OPTICAL_HUD_WARP_ROOT_SIG)]
 [numthreads(8, 8, 1)]
@@ -311,9 +325,13 @@ void main(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gidx : S
 
     if (gidx < 2u)
         halves[gidx] = 0u;
+    if (gidx == 0u)
+        proofs = 0u;
     GroupMemoryBarrierWithGroupSync();
     uint prevHalf = 0u;
     InterlockedAdd(halves[gidx / 32u], uint(texel.x * 65535.0f) + (held ? (1u << 24u) : 0u), prevHalf);
+    if (proof != 0u)
+        InterlockedAdd(proofs, proof, prevHalf);
     GroupMemoryBarrierWithGroupSync();
     if (gidx != 0u)
         return;
@@ -326,6 +344,12 @@ void main(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gidx : S
     const uint second = halves[1] & 0xFFFFFFu;
     const float sum = float(max(first, second)) / 65535.0f;
     const bool holds = (halves[0] | halves[1]) >= (1u << 24u);
+    [branch] if (proofs >= HudProofs)
+    {
+        [unroll] for (int i = 0; i < 25; ++i)
+            listsWrite.Store(provenAt(limit.xy, int2(gid.xy) / 4 + int2(i % 5, i / 5) - 2) * 4u, stamp);
+        listsWrite.Store(provenAnyAt(limit.xy) * 4u, stamp);
+    }
     if (sum > 0.0f || holds)
         listsWrite.Store(stampAt(limit.xy, int2(gid.xy)) * 4u, stamp | (sum > 0.0f ? HudSeen : 0u) | (holds ? HudHeld : 0u));
     if (sum >= 1.0f)

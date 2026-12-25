@@ -466,6 +466,7 @@ namespace
 		uint32_t cleanerUiRealPair = 0;
 		// The game's pictures without interface that Cleaner UI goes by, of the pair's older frame and its newer one, or neither. Slots' own
 		ID3D12Resource* cleanerUiImages[2]{};
+		bool cleanerUiAlone = false; // by them or not at all
 		OpticalD3d12Policy::HudBareWait cleanerUiWait;
 		bool cleanerUiWaits = false; // for the other one
 		ID3D12Resource* cleanerUiShown[2]{}; // the shown ones, if XeFG has the others in their place: then only the compositions get these
@@ -2778,7 +2779,7 @@ namespace
 		if (d.d3d)
 		{
 			xvk::SetCleanerUiPair(d.d3d.Get(), cleanerUi ? f.cleanerUiRealPair : 0u, f.cleanerUiImages[0], f.cleanerUiImages[1], f.cleanerUiShown[0],
-				f.cleanerUiShown[1]);
+				f.cleanerUiShown[1], f.cleanerUiAlone);
 			cleanerUiFrames = cleanerUi ? xvk::GetSharpHudStats(d.d3d.Get()).cleanerUiFrames : 0u;
 			composed = xvk::OpticalComposeCommitCount(d.d3d.Get());
 		}
@@ -3102,6 +3103,9 @@ namespace
 		}
 		if (!f.hudlessSteady.Use(rawGameHudless != nullptr))
 			rawGameHudless = nullptr;
+		if (rawGameHudless)
+			f.cleanerUiAlone = ImageParameter(parameters, "DLSSG.HUDLess") &&
+				Plugin::HudlessFromNvngx(parameters.GetOr<void*>("DLSSG.ClipToPrevClip", nullptr), parameters.GetOr<void*>("DLSSG.PrevClipToClip", nullptr));
 		const NgxResource* rawGameUi = ImageParameter(parameters, "DLSSG.UI");
 		if (!f.uiSteady.Use(rawGameUi != nullptr))
 			rawGameUi = nullptr;

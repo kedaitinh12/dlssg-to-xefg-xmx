@@ -246,27 +246,30 @@ void HudlessMatch::Reset(OpticalD3d12Policy::HudColorsLink* link) noexcept
 	learning_ = matching_ = grown_ = unasked_ = false;
 	width_ = height_ = 0u;
 	frame_ = next_ = due_ = tryAt_ = 0u;
-	failures_ = worse_ = 0u;
+	failures_ = unseen_ = worse_ = 0u;
 	if (link)
 		link->Reset();
 }
 
-void HudlessMatch::Stop(OpticalD3d12Policy::HudColorsLink& link, bool failed)
+// again: it's still needed, and tried again by its own clock, in kAgain << later real frames. later: by default less and less often, but not if
+// there was nothing to learn from, as in a menu or a loading screen, which takes little to find out, nor if the last map was right for long:
+// that's what it may be now (v16)
+void HudlessMatch::Stop(OpticalD3d12Policy::HudColorsLink& link, bool again, int32_t later)
 {
-	if (matching_ && frame_ - since_ >= 8u * kAgain) // it was right for long, as up to a menu over the whole screen
-		failures_ = 0u;
+	if (matching_ && frame_ - since_ >= kLong)
+		failures_ = unseen_ = 0u;
 	learning_ = matching_ = grown_ = unasked_ = false;
 	job_.reset();
 	frames_.clear();
 	for (auto& picture : pictures_)
 		LetGo(picture);
-	if (failed)
+	if (again)
 	{
-		tryAt_ = frame_ + (uint64_t{ kAgain } << (std::min)(failures_, 3u));
-		if (std::has_single_bit(++failures_))
+		tryAt_ = frame_ + (uint64_t{ kAgain } << (later >= 0 ? static_cast<uint32_t>(later) : (std::min)(failures_, 3u)));
+		if (later < 0 && std::has_single_bit(++failures_))
 			FindMods();
 	}
-	link.Stopped(failed);
+	link.Stopped(again);
 }
 
 void HudlessMatch::GiveUp(OpticalD3d12Policy::HudColorsLink& link, const char* what)
@@ -361,7 +364,7 @@ bool HudlessMatch::TakeLearnt(ID3D12Device* device, ID3D12GraphicsCommandList* l
 {
 	const auto job = std::exchange(job_, nullptr);
 	const auto& map = job->map;
-	const bool tells = learning_ && ++told_ <= 20u;
+	const bool tells = learning_ && (map.Known() ? ++told_ <= 20u : std::has_single_bit(++missed_)); // a menu may miss for minutes
 	if (learning_ && (!map.Known() || map.Plain()))
 	{
 		if (tells)
@@ -369,15 +372,14 @@ bool HudlessMatch::TakeLearnt(ID3D12Device* device, ID3D12GraphicsCommandList* l
 				"the picture without HUD isn't the frame with other colors", map.fits * 100.0f, map.varied ? "with" : "without");
 		if (map.Known())
 			link.TryAgain();
-		Stop(link, !map.Known());
+		Stop(link, !map.Known(), map.varied ? -1 : 0);
 		return false;
 	}
 	if (learning_ && !map.over)
 	{
 		if (tells)
 			Log::Info("Cleaner UI: the colors of the picture without HUD are learnt, but no HUD is seen over it. It's looked at again later");
-		Stop(link, false);
-		tryAt_ = frame_ + kAgain;
+		Stop(link, true, static_cast<int32_t>((std::min)(unseen_++ / 4u, 3u)));
 		return false;
 	}
 	if (!map.Known())

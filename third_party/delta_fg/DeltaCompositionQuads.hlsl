@@ -3,6 +3,7 @@
 // W1d D3D12 2x2 quad composition shader (cs_6_4) -> D12ComposeQuads.dxil (+ Tier 4 LIST/HUD/LAYER variants).
 // BARE: of the tiles with interface where the game gives a picture without it (DeltaHudBare.hlsli). SWAY, with BARE: of the ones where it
 // goes from one place to another (xefg-FakeMichau-tuned-by-Valarck, v13, commit 424b3f3) -> D12ComposeQuadsBare.dxil, D12ComposeQuadsSway.dxil.
+// MADE, with BARE: where that picture is one of DeltaHudMade.hlsl's (v17) -> D12ComposeQuadsMade.dxil.
 
 cbuffer ComposeQuadsParams : register(b0)
 {
@@ -407,8 +408,20 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 #else
 #ifdef BARE
     float3 hA[4], hB[4]; // the pictures without interface, unmoved
+#ifdef MADE
+    float has[4];
+    EACH
+    {
+        const float4 a = bareAt4(bareA, int2(PIXEL2_U(q, i) + source.zw));
+        const float4 b = bareAt4(bareB, int2(PIXEL2_U(q, i) + source.zw));
+        hA[i] = a.xyz;
+        hB[i] = b.xyz;
+        has[i] = min(a.w, b.w);
+    }
+#else
     EACH hA[i] = bareAt(bareA, int2(PIXEL2_U(q, i) + source.zw));
     EACH hB[i] = bareAt(bareB, int2(PIXEL2_U(q, i) + source.zw));
+#endif
     const Quad quad = quadOf(float2(q.xy) + 1.0f, blurred, moves, light, sA, sB, hA, hB);
 #endif
     EACH
@@ -420,6 +433,9 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         const float2 p = PIXEL2_F(here, i);
         const float4 moved = float4(p + (flowStep.w / (1.0f - flowStep.w)) * v[i] * MOVE, p - MOVE * v[i]) * inverse;
         const float weights[5] = { w[0][i], w[1][i], w[2][i], w[3][i], w[4][i] };
+#ifdef MADE
+        behindHas = has[i];
+#endif
 #ifdef SWAY
         const float3 shown = hudSway(quad, p + float2(source.zw), moved, op[i], hA[i], hB[i],
 #else

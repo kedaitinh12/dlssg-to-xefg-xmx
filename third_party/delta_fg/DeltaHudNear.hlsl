@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Port of Valarck82/Delta-FG Build 78 (kernels/DeltaHudNear.comp, GPL-3.0) to HLSL cs_6_4.
+// Port of Valarck82/Delta-FG Build 78 (kernels/DeltaHudNear.comp, GPL-3.0), and xefg-FakeMichau-tuned-by-Valarck (v17), to HLSL cs_6_4.
 // Writes TrialTiles list via root UAV u16. In the tiles that it leaves out the layer isn't used.
 // D3D12 cs_6_4 -> D12HudNear.dxil (layout: hud_warp).
 
@@ -40,6 +40,13 @@ void main(uint3 tid : SV_DispatchThreadID)
     const uint2 tileDims = tilesOf(limit.xy);
     if (tile.x >= tileDims.x || tile.y >= tileDims.y)
         return;
+    if (all((tile & 3u) == uint2(0u, 0u)) || all(tile == uint2(1u, 1u)))
+    {
+        const uint at = tile.x == 1u ? provenAnyAt(limit.xy) : provenAt(limit.xy, int2(tile / 4u)); // before its stamp comes round again
+        const uint had = listsWrite.Load(at * 4u);
+        if (had != 0u && !isProven(had, flowLast.w & 255u, flowLast.w > 255u))
+            listsWrite.Store(at * 4u, 0u);
+    }
 
     const int2 texels = int2((limit.xy + 3u) / 4u);
     const float2 scale = size.zw * float2(texels);
@@ -66,13 +73,24 @@ void main(uint3 tid : SV_DispatchThreadID)
             anyMark |= had;
     }
     const uint place = (tile.y * tileDims.x + tile.x) * 4u;
-    // Nothing moves behind the interface here: all that is known of it stays. In both buffers, so that then there's nothing to do
-    if ((anyMark & (HudSeen | HudHeld)) == HudHeld && flowLast.w > 255u)
+    // Nothing moves behind the interface here: all that is known of it stays, if there's any
+    float has = 0.0f;
+    [branch] if ((anyMark & (HudSeen | HudHeld)) == HudHeld && flowLast.w > 255u)
     {
-        if (last.y > 0.95f)
-            addTile(listsWrite, limit.xy, TrialTiles, tile, HudHold);
-        else
-            waysCurr.Store(place, packUnorm2x8(last));
+        [unroll] for (int i = 0; i < 9; ++i)
+            has = max(has, loadUnorm2(waysPrev, int2(tile) + int2(i % 3, i / 3) - 1, iTileDims).x);
+    }
+    if (has > 0.0f)
+    {
+        // And that it's interface for sure, however long it takes to move again
+        const uint at = provenAt(limit.xy, int2(tile / 4u));
+        const uint stamp = flowLast.w & 255u;
+        if (isProven(listsWrite.Load(at * 4u), stamp, true))
+        {
+            listsWrite.Store(at * 4u, stamp);
+            listsWrite.Store(provenAnyAt(limit.xy) * 4u, stamp);
+        }
+        addTile(listsWrite, limit.xy, TrialTiles, tile, HudHold);
         return;
     }
     if (max(nearVal.x, nearVal.y) >= 0.02f || last.y >= 0.1f)

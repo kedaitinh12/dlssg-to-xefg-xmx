@@ -293,11 +293,12 @@ void main(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID, uint gidx : SV_
     const bool inTiles = tile.x < tileDims.x && tile.y < tileDims.y;
     if (hold)
     {
-        // As it was, in the other buffer too
-        if (inBounds)
+        // As it was, in the other buffer too. Once it's in both, there's nothing to do
+        const float2 was = inTiles ? unpackUnorm2x8(waysPrev.Load(tilePlace)) : float2(0.0f, 0.0f);
+        if (inBounds && was.y > 0.95f)
             layerCurr.Store2(place, layerPrev.Load2(place));
         if (gidx == 0u && inTiles)
-            waysCurr.Store(tilePlace, packUnorm2x8(float2(unpackUnorm2x8(waysPrev.Load(tilePlace)).x, 0.9f)));
+            waysCurr.Store(tilePlace, packUnorm2x8(float2(was.x, min(was.y, 0.9f))));
         return;
     }
 

@@ -42,6 +42,7 @@ private:
 	static constexpr uint32_t kPixels = 3600u, kLatency = 8u; // of a frame, more or less, and real frames until the CPU reads them
 	static constexpr uint32_t kFirst = 5u, kKept = 8u, kEvery = 32u; // frames that it learns from, at first and later on, and real frames between two
 	static constexpr uint32_t kAgain = 128u; // real frames until it's tried again, twice as many each time
+	static constexpr uint32_t kLong = 1024u; // and of a map in use that make it a good one
 	static constexpr uint32_t kSets = 16u, kViews = 3u, kPictures = 4u;
 
 	// What a thread learns, which may outlive this
@@ -54,7 +55,7 @@ private:
 
 	bool EnsurePasses(ID3D12Device* device);
 	bool Learn();
-	void Stop(OpticalD3d12Policy::HudColorsLink& link, bool failed);
+	void Stop(OpticalD3d12Policy::HudColorsLink& link, bool again, int32_t later = -1);
 	void GiveUp(OpticalD3d12Policy::HudColorsLink& link, const char* what);
 	bool TakeLearnt(ID3D12Device* device, ID3D12GraphicsCommandList* list, OpticalD3d12Policy::HudColorsLink& link);
 	void Dispatch(ID3D12Device* device, ID3D12GraphicsCommandList* list, uint32_t pass, ID3D12Resource* shown, ID3D12Resource* bare, ID3D12Resource* target,
@@ -69,7 +70,8 @@ private:
 	uint32_t width_ = 0u, height_ = 0u, count_[2]{}, apart_ = 1u;
 	uint64_t frame_ = 0u, next_ = 0u, due_ = 0u, tryAt_ = 0u; // real frames. due_: when what was taken last can be read, 0 if nothing was
 	uint64_t since_ = 0u; // it's matching
-	uint32_t failures_ = 0u, worse_ = 0u, told_ = 0u, made_ = 0u;
+	uint32_t failures_ = 0u, worse_ = 0u, told_ = 0u, missed_ = 0u, made_ = 0u;
+	uint32_t unseen_ = 0u; // times that it was learnt, but no interface was over it
 	bool learning_ = false, matching_ = false, grown_ = false;
 	bool unasked_ = false; // once it has been in vain it's learnt aside, while something else protects the HUD, and only told if it's found
 	std::deque<std::vector<HudlessColors::Sample>> frames_;

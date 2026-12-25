@@ -10982,7 +10982,7 @@ int main()
 				name.erase(name.find("16"), 2u);
 				CHECK(name == kSharpHudShaderNames[i]);
 			}
-			CHECK(ofModel16 == 11u);
+			CHECK(ofModel16 == 12u);
 		}
 
 		// 6c. Which of XeFG's programs each mode is, and which of them a context asks for
@@ -11115,11 +11115,11 @@ int main()
 					};
 					// The splat is a buffer that only Sharper motion's read; the output is an image; the lists are a buffer
 					CHECK(has(18u, VulkanDp4aPolicy::DescriptorType::StorageBuffer) == (i <= kSharpColumnsHud));
-					if (i <= kQuadsSway)
+					if (i <= kQuadsMade)
 						CHECK(has(64u, VulkanDp4aPolicy::DescriptorType::StorageImage) && has(192u, VulkanDp4aPolicy::DescriptorType::Sampler));
-					CHECK(has(32u, VulkanDp4aPolicy::DescriptorType::StorageBuffer) == (i >= kSharpQuadsList));
+					CHECK(has(32u, VulkanDp4aPolicy::DescriptorType::StorageBuffer) == (i >= kSharpQuadsList && i != kHudMadeRaw)); // which only copies
 					// The compositions by the game's pictures without interface read both of them, and the one for an interface that moves how far it went
-					if (i == kQuadsBare || i == kQuadsSway || i == kHudBare || i == kSwayFine)
+					if (i == kQuadsBare || i == kQuadsSway || i == kHudBare || i == kSwayFine || i == kQuadsMade || i == kHudBareMade)
 						CHECK(has(3u, VulkanDp4aPolicy::DescriptorType::SampledImage) && has(4u, VulkanDp4aPolicy::DescriptorType::SampledImage));
 					CHECK(!IsBareShader(i) || has(13u, VulkanDp4aPolicy::DescriptorType::SampledImage) ==
 						(i == kQuadsSway || i == kSwayFine || i == kSwaySpread || i == kHudTilesBare));
@@ -11221,16 +11221,19 @@ int main()
 			CHECK(OpticalComposeOwnInterface(4u) && !OpticalComposeOwnInterface(0u) && !OpticalComposeOwnInterface(1u) && !OpticalComposeOwnInterface(6u));
 			// What is counted about the game's picture without interface, where DeltaHudLists.glsl has it: tileAt(5, 2 * tilesOf().x)
 			CHECK(DeltaHudCountsAt(2560u, 1440u) == (16u + 160u * 90u * 5u + 2u * 160u) * 4u);
-			// And a word, three colors and six numbers for each tile (meanAt and throughAt there)
-			CHECK(DeltaHudListsBytes(2560u, 1440u) == DeltaHudCountsAt(2560u, 1440u) + (13u + 1u + 160u * 90u * 9u) * 4u);
-			uint32_t bare = 0u;
+			// And a word, three colors and six numbers for each tile (meanAt and throughAt there), and the stamps of what is interface for sure
+			CHECK(DeltaHudListsBytes(2560u, 1440u) == DeltaHudCountsAt(2560u, 1440u) + (13u + 2u + 160u * 90u * 9u + 40u * 23u) * 4u);
+			uint32_t bare = 0u, made = 0u, instead = 0u;
 			for (uint32_t i = 0u; i < kSharpHudShaders; ++i)
 			{
 				const std::string_view name = kSharpHudShaderNames[i];
 				bare += IsBareShader(i) ? 1u : 0u;
-				CHECK(IsBareShader(i) == (name.find("Bare") != name.npos || name.find("Sway") != name.npos));
+				made += IsMadeShader(i) ? 1u : 0u;
+				instead += InsteadOfMade(i) ? 1u : 0u;
+				CHECK(IsMadeShader(i) == (name.find("Made") != name.npos) && !(IsMadeShader(i) && (IsBareShader(i) || InsteadOfMade(i))));
+				CHECK(IsBareShader(i) == (!IsMadeShader(i) && (name.find("Bare") != name.npos || name.find("Sway") != name.npos)));
 			}
-			CHECK(bare == 7u);
+			CHECK(bare == 7u && made == 5u && instead == 5u);
 		}
 
 		// 10. UI label

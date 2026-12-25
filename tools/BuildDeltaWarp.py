@@ -643,10 +643,14 @@ OPTICAL_SHADERS: list[dict] = [
 
 COLUMN_SPLAT_NAMES = {"DeltaSplatInverted", "DeltaSplatStandard", "DeltaMotionMapColumns"}
 
-# Sharper motion and Cleaner UI on Vulkan: Delta-FG build 80's compositions by quads and Cleaner UI's passes, as they are in its build 91 (v15,
+# Sharper motion and Cleaner UI on Vulkan: Delta-FG build 80's compositions by quads and Cleaner UI's passes, as they are in its build 95 (v17,
 # github.com/Valarck82/xefg-FakeMichau-tuned-by-Valarck, where the files begin with Tuned), from its own sources in build80/. Only their
 # binding numbers change: its images to write to and its sampler go where XeFG's programs have theirs.
-SHARP_HUD_SOURCE_COMMIT = "6956bfb"
+SHARP_HUD_SOURCE_COMMIT = "2de78a5"
+# The compositions by the mask and by the layer, which build 95 no longer has compiled: as they are in its build 91 (v15). They're for when the
+# pictures without interface can't be made here
+SHARP_HUD_OLDER_COMMIT = "6956bfb"
+SHARP_HUD_OLDER = {"DeltaSharpQuadsHud", "DeltaSharpColumnsHud", "DeltaSharpFullHud", "DeltaQuadsHud", "DeltaQuadsLayer", "DeltaHudTiles"}
 
 
 def _sharp_hud(name: str, source: str, array: str, bindings: list[int], defines: list[str] = [], local_size: str = "8x8x1") -> dict:
@@ -654,7 +658,7 @@ def _sharp_hud(name: str, source: str, array: str, bindings: list[int], defines:
         "name": name,
         "spv_file": f"{name}.spv",
         "source": f"build80/{source}.comp",
-        "source_commit": SHARP_HUD_SOURCE_COMMIT,
+        "source_commit": SHARP_HUD_OLDER_COMMIT if name in SHARP_HUD_OLDER else SHARP_HUD_SOURCE_COMMIT,
         "defines": defines,
         "push_constant_bytes": 192,
         "local_size": local_size,
@@ -705,6 +709,14 @@ SHARP_HUD_SHADERS += [
     _sharp_hud("DeltaQuadsBare", "DeltaCompositionQuads", "QuadCompositionBare", _QUADS + [3, 4, 32], ["BARE", "LIST=LayerTiles"]),
     _sharp_hud("DeltaQuadsSway", "DeltaCompositionQuads", "QuadCompositionSway", _QUADS + [3, 4, 13, 32], ["BARE", "SWAY", "LIST=MaskTiles"]),
 ]
+# And by the ones that are made here where the game gives none, from what the layer has learnt
+SHARP_HUD_SHADERS += [
+    _sharp_hud("DeltaHudMadeRaw", "DeltaHudMade", "HudMadeRaw", [14, 21], ["RAW"]),
+    _sharp_hud("DeltaHudMade", "DeltaHudMade", "HudMade", [9, 10, 14, 15, 19, 20, 21, 29, 32, 33], local_size="16x16x1"),
+    _sharp_hud("DeltaHudMadeOlder", "DeltaHudMade", "HudMadeOlder", [8, 9, 10, 14, 15, 19, 20, 21, 29, 32, 33], ["FIX"], local_size="16x16x1"),
+    _sharp_hud("DeltaHudBareMade", "DeltaHudBare", "HudBareMade", [2, 3, 4, 11, 14, 16, 19, 20, 21, 32], ["MADE"]),
+    _sharp_hud("DeltaQuadsMade", "DeltaCompositionQuads", "QuadCompositionMade", _QUADS + [3, 4, 32], ["BARE", "MADE", "LIST=LayerTiles"]),
+]
 OPTICAL_SHADERS += SHARP_HUD_SHADERS
 
 # For XeFG's model 16, as D12FlowMap and the MODEL16 variants on D3D12: its optical flow worked out once per cell, and the same shaders reading
@@ -724,6 +736,7 @@ MODEL16_VARIANTS: dict[str, str] = {
     "DeltaHudTiles16Bare": "DeltaHudTilesBare",
     "DeltaQuads16Bare": "DeltaQuadsBare",
     "DeltaQuads16Sway": "DeltaQuadsSway",
+    "DeltaQuads16Made": "DeltaQuadsMade",
 }
 _model18 = {spec["name"]: spec for spec in OPTICAL_SHADERS}
 MODEL16_SHADERS: list[dict] = [
@@ -1299,7 +1312,23 @@ D3D12_TIER4_SHADERS += [
         ("D12HudTilesBare", "DeltaHudTiles.hlsl", "BARE", "hud_warp"),
         ("D12ComposeQuadsBare", "DeltaCompositionQuads.hlsl", "BARE LIST=2", "hud_compose"),
         ("D12ComposeQuadsSway", "DeltaCompositionQuads.hlsl", "BARE SWAY LIST=1", "hud_compose"),
+        # And by pictures that are made here, for a game that gives none
+        ("D12HudMadeRaw", "DeltaHudMade.hlsl", "RAW", "hud_warp"),
+        ("D12HudBareMade", "DeltaHudBare.hlsl", "MADE", "hud_warp"),
+        ("D12ComposeQuadsMade", "DeltaCompositionQuads.hlsl", "BARE MADE LIST=2", "hud_compose"),
     )
+]
+D3D12_TIER4_SHADERS += [
+    {
+        "name": name,
+        "dxil_file": f"{name}.dxil",
+        "source": "DeltaHudMade.hlsl",
+        "defines": defines.split(),
+        "local_size": "16x16x1",
+        "numthreads": (16, 16, 1),
+        "layout": "hud_warp",
+    }
+    for name, defines in (("D12HudMade", ""), ("D12HudMadeOlder", "FIX"))
 ]
 
 # DX-W: the compositions of Sharper motion and Cleaner UI in waves of 32, which is what [WaveSize] of shader model 6.6 is for.
@@ -2125,6 +2154,8 @@ def main() -> int:
         opt_entries: dict[str, dict] = {} if args.build_optical else dict(existing_manifest.get("optical_shaders", {}))
         compiled = OPTICAL_SHADERS if args.build_optical else MODEL16_SHADERS if args.build_model16 else None
         for spec in SHARP_HUD_SHADERS if compiled is None else compiled:
+            if compiled is None and spec["name"] in SHARP_HUD_OLDER and spec["name"] in opt_entries:
+                continue  # these stay as they are
             data, fma_count = sharp_hud_from_header(args.sharp_hud_from, spec) if compiled is None else compile_optical_spv(delta_dir, spec)
             digest = sha256_hex(data)
             (delta_dir / spec["spv_file"]).write_bytes(data)

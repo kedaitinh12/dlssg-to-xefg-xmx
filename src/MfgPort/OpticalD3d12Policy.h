@@ -371,11 +371,13 @@ namespace OpticalD3d12Policy
 	public:
 		// Once for each pair of real frames that both have such a picture. counts: VulkanPolicy::kHudBareCounts, what the GPU counted since ever.
 		// tiles: how many the output has. matched: this pair's pictures have the shown ones' colors, as they were learnt.
-		// True if what it says about the picture is another thing now, or if it turned it down once more
-		bool Pair(const volatile uint32_t* counts, uint32_t tiles, bool matched = false) noexcept
+		// alone: there's no other way when it isn't of use, so one that is as the frame isn't turned down, and an interface is seen as soon as there
+		// is any. True if what it says about the picture is another thing now, or if it turned it down once more
+		bool Pair(const volatile uint32_t* counts, uint32_t tiles, bool matched = false, bool alone = false) noexcept
 		{
+			alone_ = alone;
 			const Counts now{ counts[0], counts[1], counts[2], counts[3], counts[10], counts[11] };
-			const bool used = use_, knew = known_;
+			const bool used = use_, knew = known_, same = same_;
 			refused_ = false;
 			if (matched != matched_)
 			{
@@ -384,7 +386,7 @@ namespace OpticalD3d12Policy
 				settles_ = matched || use_;
 				if (settles_)
 					left_ = 0u;
-				use_ = known_ = lacks_ = differs_ = false;
+				use_ = known_ = lacks_ = differs_ = same_ = false;
 				bad_ = good_ = calm_ = 0u;
 				strays_ = 0;
 			}
@@ -409,13 +411,14 @@ namespace OpticalD3d12Policy
 			}
 			look_ = !use_ && !lacks_ && (left_ == 0u || --left_ == 0u);
 			refusals_ = refused_ ? refusals_ + 1u : use_ ? 0u : refusals_;
-			return use_ != used || known_ != knew || refused_;
+			return use_ != used || known_ != knew || same_ != same || refused_;
 		}
 
 		bool Use() const noexcept { return use_; }     // the pair goes by the picture, once it's known
 		bool Look() const noexcept { return look_; }   // or it doesn't, and its picture is to be looked at
 		bool Known() const noexcept { return known_; } // that it's of use
 		bool Lacks() const noexcept { return lacks_; } // a part of the scene
+		bool Same() const noexcept { return same_; }   // as the frame, and nothing goes by it until it isn't: no interface now, or it has it too
 		bool Refused() const noexcept { return refused_; } // looked at just now, and it isn't of use
 		uint32_t Refusals() const noexcept { return refusals_; } // how often since it was the last time
 		bool Matched() const noexcept { return matched_; } // it's the one with the learnt colors
@@ -431,6 +434,8 @@ namespace OpticalD3d12Policy
 			using Is = HudTier::CleanerUiBy;
 			if (use_ && known_)
 				return matched_ ? Is::HudlessMatched : Is::Hudless;
+			if (same_)
+				return Is::HudlessSame;
 			if (use_ || matched_)
 				return matched_ ? Is::LookingMatched : Is::Looking;
 			return lacks_ ? Is::HudlessLacks : !share_ ? Is::HudlessHasHud : late_ > 50u || early_ > 50u ? Is::HudlessOther : Is::HudlessWrong;
@@ -458,10 +463,17 @@ namespace OpticalD3d12Policy
 			differs_ = share_ > kMostShare && late_ <= 50u && early_ <= 50u;
 			// Nothing alike: a loading screen or a menu, which says nothing of the picture later on, or other colors. It isn't left out for long
 			const bool another = share_ >= 90u && late_ <= 10u && early_ <= 10u;
+			same_ = alone_ && !differ && !known_ && !lacks_;
 			if (lacks_)
 			{
 				use_ = known_ = false;
 				refused_ = true;
+			}
+			else if (same_) // and right in all that moved, which leaves little to find out
+			{
+				use_ = true;
+				bad_ = 0u;
+				calm_ = calm_ > kCalm - 1u ? calm_ : kCalm - 1u;
 			}
 			else if (share_ <= kMostShare && (known_ || differ) && !withScene) // once it has had an interface, none now is fine
 			{
@@ -508,7 +520,7 @@ namespace OpticalD3d12Policy
 		static constexpr int32_t Within(int32_t v, int32_t least, int32_t most) noexcept { return v < least ? least : v > most ? most : v; }
 
 		Counts last_{};
-		bool use_ = true, look_ = false, known_ = false, lacks_ = false, refused_ = false, matched_ = false, differs_ = false;
+		bool use_ = true, look_ = false, known_ = false, lacks_ = false, refused_ = false, matched_ = false, differs_ = false, same_ = false, alone_ = false;
 		bool settles_ = false; // the picture has been another one for a moment
 		uint32_t share_ = 0u, late_ = 0u, early_ = 0u, along_ = 0u, bad_ = 0u, good_ = 0u, wait_ = kFirstWait, left_ = 0u, calm_ = 0u;
 		uint32_t refusals_ = 0u;
@@ -553,6 +565,10 @@ namespace OpticalD3d12Policy
 			state_.store(State::Own, std::memory_order_release);
 		}
 		void TryAgain() noexcept { waits_.store(false, std::memory_order_release); }
+		// The game gives the picture to nvngx itself, with the rest of what a frame is made from: then it's by it or not at all. The interface found
+		// without it left ghosts around the character while the camera turned with none on the screen (Valarck's v16.1)
+		void SetAlone(bool alone) noexcept { alone_.store(alone, std::memory_order_release); }
+		bool Alone() const noexcept { return alone_.load(std::memory_order_acquire); }
 		bool Waits() const noexcept { return waits_.load(std::memory_order_acquire); }
 		bool Failed() const noexcept { return failed_.load(std::memory_order_acquire); } // it has been tried and the picture hasn't been right since
 		void Reset() noexcept
@@ -574,7 +590,7 @@ namespace OpticalD3d12Policy
 		bool Change(State from, State to) noexcept { return state_.compare_exchange_strong(from, to, std::memory_order_acq_rel); }
 
 		std::atomic<State> state_{ State::Own };
-		std::atomic<bool> failed_{ false }, waits_{ false };
+		std::atomic<bool> failed_{ false }, waits_{ false }, alone_{ false };
 	};
 
 	// Both real frames of a pair need such a picture. When one alone has it, because the option has just been turned on or the game left a frame out,
@@ -637,6 +653,14 @@ namespace OpticalD3d12Policy
 		out64[0] = 2u * parity;
 		out64[1] = byPicture ? 1u | (first ? 2u : 0u) | (known ? 4u : 0u) : 0u;
 		out64[31] = pairStamp;
+	}
+
+	// And the ones by the pictures that DeltaHudMade.hlsl makes, where the game gives none. They are known to be of use
+	inline constexpr void SetHudMade(uint32_t outW, uint32_t parity, uint32_t out64[64]) noexcept
+	{
+		SetHudPicture(outW, HudPicture::Rgb10A2, out64);
+		out64[0] = 2u * parity;
+		out64[1] = 4u;
 	}
 
 	// DX12 r2 §4.2: 2D dispatch groups and 12-DWORD root constants for D12SplatClear (1024 B/group).
@@ -835,7 +859,7 @@ namespace OpticalD3d12Policy
 		bool operator!=(const DispatchArgs& o) const noexcept { return !(*this == o); }
 	};
 
-	// DX12 r2 §3.1: 11 dispatch triplets (132 bytes) per ring slot in exact order.
+	// DX12 r2 §3.1: 12 dispatch triplets (144 bytes) per ring slot in exact order.
 	enum class SlotTriplet : uint32_t
 	{
 		ClearStock = 0,
@@ -849,11 +873,12 @@ namespace OpticalD3d12Policy
 		Near = 8,
 		Tiles = 9,
 		WarpOld = 10,
-		Count = 11,
+		Made = 11, // the whole frame that DeltaHudMade.hlsl starts from
+		Count = 12,
 	};
 
 	inline constexpr uint32_t kSlotTripletCount = static_cast<uint32_t>(SlotTriplet::Count);
-	inline constexpr uint32_t kSlotArgsBytes = kSlotTripletCount * 12u; // 132 bytes
+	inline constexpr uint32_t kSlotArgsBytes = kSlotTripletCount * 12u; // 144 bytes
 
 	inline constexpr uint32_t SlotTripletByteOffset(SlotTriplet t) noexcept
 	{
@@ -873,13 +898,14 @@ namespace OpticalD3d12Policy
 		DispatchArgs nearTiles{}; // not "near": windows.h defines that name away
 		DispatchArgs tiles{};
 		DispatchArgs warpOld{};
+		DispatchArgs made{};
 		bool bothMode = false;
 		bool inUse = false;
 		bool pendingFence = false;
 		uint64_t retireFence = 0;
 	};
 
-	// Spec §4.2 & DX12 r2 §3.1: 128-slot ring, 11 triplets (132 B) per slot, reused oldest first.
+	// Spec §4.2 & DX12 r2 §3.1: 128-slot ring, 12 triplets (144 B) per slot, reused oldest first.
 	class SlotRing
 	{
 	public:
@@ -960,6 +986,7 @@ namespace OpticalD3d12Policy
 			slots_[idx].warpNew = {0u, 0u, 0u};
 			slots_[idx].nearTiles = {0u, 0u, 0u};
 			slots_[idx].tiles = {0u, 0u, 0u};
+			slots_[idx].made = {0u, 0u, 0u};
 			slots_[idx].warpOld = oldArgs;
 		}
 
@@ -976,9 +1003,11 @@ namespace OpticalD3d12Policy
 			DispatchArgs maskArgs,
 			DispatchArgs growArgs,
 			DispatchArgs nearArgs,
-			DispatchArgs tilesArgs) noexcept
+			DispatchArgs tilesArgs,
+			DispatchArgs madeArgs = {}) noexcept
 		{
 			if (idx >= kSlots) return;
+			slots_[idx].made = madeArgs;
 			slots_[idx].mask = maskArgs;
 			slots_[idx].grow = growArgs;
 			slots_[idx].nearTiles = nearArgs;

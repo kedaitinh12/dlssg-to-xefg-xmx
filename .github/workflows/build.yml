@@ -576,6 +576,11 @@ jobs:
               "D12HudTilesBare.dxil",
               "D12ComposeQuadsBare.dxil",
               "D12ComposeQuadsSway.dxil",
+              "D12HudMadeRaw.dxil",
+              "D12HudMade.dxil",
+              "D12HudMadeOlder.dxil",
+              "D12HudBareMade.dxil",
+              "D12ComposeQuadsMade.dxil",
               "D12SharpQuadsW32.dxil",
               "D12SharpQuadsHudlessW32.dxil",
               "D12SharpQuadsListW32.dxil",
@@ -980,7 +985,12 @@ jobs:
             @{ Out = "D12HudSwaySpread.dxil";     Src = "DeltaHudSway.hlsl";          Def = @("-DSPREAD") },
             @{ Out = "D12HudTilesBare.dxil";      Src = "DeltaHudTiles.hlsl";         Def = @("-DBARE") },
             @{ Out = "D12ComposeQuadsBare.dxil";  Src = "DeltaCompositionQuads.hlsl"; Def = @("-DBARE", "-DLIST=2") },
-            @{ Out = "D12ComposeQuadsSway.dxil";  Src = "DeltaCompositionQuads.hlsl"; Def = @("-DBARE", "-DSWAY", "-DLIST=1") }
+            @{ Out = "D12ComposeQuadsSway.dxil";  Src = "DeltaCompositionQuads.hlsl"; Def = @("-DBARE", "-DSWAY", "-DLIST=1") },
+            @{ Out = "D12HudMadeRaw.dxil";        Src = "DeltaHudMade.hlsl";          Def = @("-DRAW") },
+            @{ Out = "D12HudMade.dxil";           Src = "DeltaHudMade.hlsl";          Def = @() },
+            @{ Out = "D12HudMadeOlder.dxil";      Src = "DeltaHudMade.hlsl";          Def = @("-DFIX") },
+            @{ Out = "D12HudBareMade.dxil";       Src = "DeltaHudBare.hlsl";          Def = @("-DMADE") },
+            @{ Out = "D12ComposeQuadsMade.dxil";  Src = "DeltaCompositionQuads.hlsl"; Def = @("-DBARE", "-DMADE", "-DLIST=2") }
           )
           $other = @()
           foreach ($s in $shaders) {
@@ -1915,6 +1925,11 @@ jobs:
           dis D12HudTilesBare -DBARE DeltaHudTiles.hlsl
           dis D12ComposeQuadsBare -DBARE -DLIST=2 DeltaCompositionQuads.hlsl
           dis D12ComposeQuadsSway -DBARE -DSWAY -DLIST=1 DeltaCompositionQuads.hlsl
+          dis D12HudMadeRaw -DRAW DeltaHudMade.hlsl
+          dis D12HudMade DeltaHudMade.hlsl
+          dis D12HudMadeOlder -DFIX DeltaHudMade.hlsl
+          dis D12HudBareMade -DMADE DeltaHudBare.hlsl
+          dis D12ComposeQuadsMade -DBARE -DMADE -DLIST=2 DeltaCompositionQuads.hlsl
           MODEL=cs_6_6 dis D12SharpQuadsW32 -DCOLUMNS -DCOMPOSE_WAVE=32 DeltaSharpQuads.hlsl
           MODEL=cs_6_6 dis D12SharpQuadsHudlessW32 -DCOLUMNS -DHUDLESS -DCOMPOSE_WAVE=32 DeltaSharpQuads.hlsl
           MODEL=cs_6_6 dis D12SharpQuadsListW32 -DCOLUMNS -DLIST=0 -DCOMPOSE_WAVE=32 DeltaSharpQuads.hlsl
@@ -1923,7 +1938,7 @@ jobs:
           python3 ../../tools/CheckDxilOrder.py /tmp/DeltaWarp.txt /tmp/DeltaWarp16.txt /tmp/DeltaWarp16Packed.txt /tmp/D12WarpMap.txt /tmp/D12WarpMapHdr.txt /tmp/D12WarpMap16.txt /tmp/D12WarpMap16Hdr.txt /tmp/D12ComposeMap.txt /tmp/D12ComposeQuads.txt /tmp/D12SharpQuads.txt /tmp/D12ComposeQuadsList.txt /tmp/D12ComposeQuadsHud.txt /tmp/D12ComposeQuadsLayer.txt /tmp/D12SharpQuadsList.txt /tmp/D12SharpQuadsHud.txt \
             /tmp/D12SharpQuadsHudless.txt /tmp/D12SharpQuadsHudlessW32.txt /tmp/D12SharpQuadsW32.txt /tmp/D12SharpQuadsListW32.txt /tmp/D12SharpQuadsHudW32.txt /tmp/D12ComposeQuadsLayerW32.txt \
             /tmp/D12SharpXefg.txt /tmp/D12SharpXefgHudless.txt /tmp/D12SharpXefgList.txt /tmp/D12SharpXefgHud.txt /tmp/D12SharpFull.txt /tmp/D12SharpFullHudless.txt /tmp/D12SharpFullList.txt /tmp/D12SharpFullHud.txt \
-            /tmp/D12ComposeQuadsBare.txt /tmp/D12ComposeQuadsSway.txt
+            /tmp/D12ComposeQuadsBare.txt /tmp/D12ComposeQuadsSway.txt /tmp/D12ComposeQuadsMade.txt
 
       - name: Tools
         run: python3 -m py_compile tools/*.py tests/vulkan_runtime/check_reasons.py tests/vulkan_runtime/check_layer_tables.py tests/xefg_build/check_tool.py

@@ -45,6 +45,14 @@ float3 bareAt(RWByteAddressBuffer picture, int2 at)
     return bareColor(picture.Load(q.y * barePitch + q.x * 4u));
 }
 
+// The pictures that DeltaHudMade.hlsl makes have two bits more, of how much is known of what is behind the interface
+float4 bareAt4(RWByteAddressBuffer picture, int2 at)
+{
+    const uint2 q = uint2(clamp(at, int2(0, 0), int2(limit.xy) - 1));
+    const uint v = picture.Load(q.y * barePitch + q.x * 4u);
+    return float4(bareColor(v), float(v >> 30u) * (1.0f / 3.0f));
+}
+
 // As a sampler does it, which has 8 bits for how far it is between two pixels: what the shown picture gives comes from one, and nothing but
 // the interface may differ
 float3 bareSampled(RWByteAddressBuffer picture, float2 uv)
@@ -54,6 +62,16 @@ float3 bareSampled(RWByteAddressBuffer picture, float2 uv)
     const float2 f = frac(pos);
     const float3 top = lerp(bareAt(picture, p), bareAt(picture, p + int2(1, 0)), f.x);
     const float3 bottom = lerp(bareAt(picture, p + int2(0, 1)), bareAt(picture, p + int2(1, 1)), f.x);
+    return lerp(top, bottom, f.y);
+}
+
+float4 bareSampled4(RWByteAddressBuffer picture, float2 uv)
+{
+    const precise float2 pos = round((uv * float2(limit.xy) - 0.5f) * 256.0f) * (1.0f / 256.0f);
+    const int2 p = int2(floor(pos));
+    const float2 f = frac(pos);
+    const float4 top = lerp(bareAt4(picture, p), bareAt4(picture, p + int2(1, 0)), f.x);
+    const float4 bottom = lerp(bareAt4(picture, p + int2(0, 1)), bareAt4(picture, p + int2(1, 1)), f.x);
     return lerp(top, bottom, f.y);
 }
 

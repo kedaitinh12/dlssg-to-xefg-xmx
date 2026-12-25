@@ -179,6 +179,14 @@ namespace
 		std::vector<uint8_t> composeQuadsSway;
 		bool tier4BareValid = false;
 
+		// By pictures without interface that are made here, where the game gives none. Without them, by the copies of the interface
+		std::vector<uint8_t> hudMadeRaw;
+		std::vector<uint8_t> hudMade;
+		std::vector<uint8_t> hudMadeOlder;
+		std::vector<uint8_t> hudBareMade;
+		std::vector<uint8_t> composeQuadsMade;
+		bool tier4MadeValid = false;
+
 		// DX-W: four of the compositions in waves of 32 (each one optional, empty if it's missing)
 		std::vector<uint8_t> sharpQuadsW32;
 		std::vector<uint8_t> sharpQuadsHudlessW32;
@@ -276,6 +284,8 @@ namespace
 		ComPtr<ID3D12PipelineState> psoSharpQuadsHud;
 		struct BarePsos { ComPtr<ID3D12PipelineState> bare, coarse, fine, spread, tiles, compose, composeSway; } psoBare;
 		std::atomic<bool> tier4BarePsosReady{false};
+		struct MadePsos { ComPtr<ID3D12PipelineState> raw, made, older, bare, compose; } psoMade; // with psoBare's tiles
+		std::atomic<bool> tier4MadePsosReady{false};
 		std::atomic<bool> tier4F1PsosReady{false};
 		std::atomic<bool> tier4F2PsosReady{false};
 		std::atomic<bool> tier4SharpPsosReady{false};
@@ -307,6 +317,15 @@ namespace
 		uint32_t hudBufH = 0;
 		bool hudF1Allocated = false;
 		bool hudF2Allocated = false;
+
+		// Where the game gives no picture without interface: the two frames without it as they are made here, the newer one's by hudParity, what
+		// D12HudBareMade finds with them, and its lists, which have a count region of their own
+		ComPtr<ID3D12Resource> hudMade[2];
+		ComPtr<ID3D12Resource> hudMadeTiles[2];
+		ComPtr<ID3D12Resource> hudMadeSmall[2];
+		ComPtr<ID3D12Resource> hudMadeLists;
+		bool hudMadeAllocated = false;
+		bool hudCommittedMade = false;
 
 		// Cleaner UI by the game's pictures without interface: what D12HudBare writes for two pairs of real frames, how far the interface of each
 		// tile went, and the two pictures. pictureOf: which one a buffer has, and the pair where it was the newer frame's
@@ -374,12 +393,15 @@ namespace
 		OpticalD3d12Policy::DispatchArgs armedHudGrowArgs{};
 		OpticalD3d12Policy::DispatchArgs armedHudNearArgs{};
 		OpticalD3d12Policy::DispatchArgs armedHudTilesArgs{};
+		OpticalD3d12Policy::DispatchArgs armedHudMadeArgs{};
 		int32_t armedHudRbSlot = -1;
 		bool armedHudRbCommitted = false;
 		bool armedHudRbStats = false;
 		bool armedHudRbBare = false;
 		bool armedBare = false;       // the frame goes by the pictures,
 		bool armedBareLook = false;   // or by itself, and they are looked at
+		bool armedMade = false;       // or by the ones that are made here
+		bool armedNothing = false;    // or by none, as the game's are the only way and aren't of use now: nothing is cleaned
 		HudTier::CleanerUiBy armedBy = HudTier::CleanerUiBy::Itself; // and what was seen of them
 		uint32_t armedBareParity = 0;
 		OpticalD3d12Policy::HudPicture armedPicture = OpticalD3d12Policy::HudPicture::None;
@@ -389,6 +411,7 @@ namespace
 		bool lastComposeOwnUi = false; // XeFG had the interface, which it doesn't once Cleaner UI has it
 		bool lastComposeSharp = false; // it had what Sharper motion needs, whether or not M1 held that back
 		uint64_t lastOpticalCommitExec = 0;
+		uint64_t cleanerUiNothings = 0; // frames where nothing was to be cleaned
 		uint64_t lastCleanerUiCommitExec = 0;
 
 		ComPtr<ID3D12Resource> uploadRing;
@@ -665,6 +688,7 @@ namespace
 		WriteSlotTriplet(slotBase, OpticalD3d12Policy::SlotTriplet::Near, s.nearTiles);
 		WriteSlotTriplet(slotBase, OpticalD3d12Policy::SlotTriplet::Tiles, s.tiles);
 		WriteSlotTriplet(slotBase, OpticalD3d12Policy::SlotTriplet::WarpOld, s.warpOld);
+		WriteSlotTriplet(slotBase, OpticalD3d12Policy::SlotTriplet::Made, s.made);
 	}
 
 	bool LoadShaderBlobs(const std::filesystem::path& dir, bool wave32, ShaderBlobs& out) noexcept
@@ -737,10 +761,16 @@ namespace
 		const bool b4 = loadOne("D12HudTilesBare", "D12HudTilesBare.dxil", out.hudTilesBare);
 		const bool b5 = loadOne("D12ComposeQuadsBare", "D12ComposeQuadsBare.dxil", out.composeQuadsBare);
 		const bool b6 = loadOne("D12ComposeQuadsSway", "D12ComposeQuadsSway.dxil", out.composeQuadsSway);
+		const bool m0 = loadOne("D12HudMadeRaw", "D12HudMadeRaw.dxil", out.hudMadeRaw);
+		const bool m1 = loadOne("D12HudMade", "D12HudMade.dxil", out.hudMade);
+		const bool m2 = loadOne("D12HudMadeOlder", "D12HudMadeOlder.dxil", out.hudMadeOlder);
+		const bool m3 = loadOne("D12HudBareMade", "D12HudBareMade.dxil", out.hudBareMade);
+		const bool m4 = loadOne("D12ComposeQuadsMade", "D12ComposeQuadsMade.dxil", out.composeQuadsMade);
 		out.tier4F1Valid = t0 && t1 && t2 && t3 && t4 && t5;
 		out.tier4SharpValid = out.tier4F1Valid && t6 && t7;
 		out.tier4F2Valid = out.tier4F1Valid && f2a && f2b && f2c && f2d;
 		out.tier4BareValid = out.tier4F1Valid && b0 && b1 && b2 && b3 && b4 && b5 && b6;
+		out.tier4MadeValid = out.tier4F2Valid && out.tier4BareValid && m0 && m1 && m2 && m3 && m4;
 
 		// DX-W, read when they are wanted
 		if (wave32)
@@ -922,8 +952,9 @@ namespace
 			gRt.retiredMaps.push_back({ std::move(r), gRt.execSeq });
 	}
 
-	// What Cleaner UI needs for an output of this size: to find the interface by itself, with the layer, and by the game's pictures without it
-	bool EnsureHudBuffers(ID3D12Device* device, uint32_t outW, uint32_t outH, bool byItself, bool withLayer, bool byPictures) noexcept
+	// What Cleaner UI needs for an output of this size: to find the interface by itself, with the layer, by the game's pictures without it, and by
+	// the ones that are made here. If there's no memory for the last ones, hudMadeAllocated stays false, and it goes without them
+	bool EnsureHudBuffers(ID3D12Device* device, uint32_t outW, uint32_t outH, bool byItself, bool withLayer, bool byPictures, bool byMade) noexcept
 	{
 		if (outW < 16u || outH < 16u || !EnsureHudSupportBuffers(device))
 			return false;
@@ -936,17 +967,19 @@ namespace
 			if (!MakeDefaultUavBuffer(device, OpticalD3d12Policy::HudListsBytes(tx, ty), nLists))
 				return false;
 			RetireLocked(gRt.hudLists);
-			for (auto* old : { gRt.hudMask, gRt.hudWide, gRt.hudWays, gRt.hudLayer, gRt.bareTiles, gRt.bareSmall, gRt.bareSway, gRt.barePicture })
+			for (auto* old : { gRt.hudMask, gRt.hudWide, gRt.hudWays, gRt.hudLayer, gRt.bareTiles, gRt.bareSmall, gRt.bareSway, gRt.barePicture,
+				gRt.hudMade, gRt.hudMadeTiles, gRt.hudMadeSmall })
 			{
 				RetireLocked(old[0]);
 				RetireLocked(old[1]);
 			}
 			RetireLocked(gRt.hudTileStamps);
 			RetireLocked(gRt.hudScenes);
+			RetireLocked(gRt.hudMadeLists);
 			gRt.hudLists = std::move(nLists);
 			gRt.hudBufW = outW;
 			gRt.hudBufH = outH;
-			gRt.hudF1Allocated = gRt.hudF2Allocated = gRt.bareAllocated = false;
+			gRt.hudF1Allocated = gRt.hudF2Allocated = gRt.bareAllocated = gRt.hudMadeAllocated = false;
 			gRt.hudCommittedPair = gRt.bareCommittedPair = 0; // force first-pair initialization on new resolution
 		}
 
@@ -1007,6 +1040,25 @@ namespace
 			gRt.hudLayer[1] = std::move(nLayer1);
 			gRt.hudF2Allocated = true;
 			gRt.hudCommittedPair = 0; // force first-pair clear of fresh layer buffers
+		}
+
+		if (byMade && withLayer && !gRt.hudMadeAllocated)
+		{
+			ComPtr<ID3D12Resource> made[6], lists;
+			const uint64_t bytes[3] = { OpticalD3d12Policy::HudPictureBytes(outW, outH), OpticalD3d12Policy::HudWaysBytes(tx, ty),
+				OpticalD3d12Policy::HudSmallBytes(tx, ty) };
+			bool all = MakeDefaultUavBuffer(device, OpticalD3d12Policy::HudListsBytes(tx, ty), lists);
+			for (int i = 0; all && i < 6; ++i)
+				all = MakeDefaultUavBuffer(device, bytes[i / 2], made[i]);
+			if (all)
+			{
+				ComPtr<ID3D12Resource>* const to[3] = { gRt.hudMade, gRt.hudMadeTiles, gRt.hudMadeSmall };
+				for (int i = 0; i < 6; ++i)
+					to[i / 2][i % 2] = std::move(made[i]);
+				gRt.hudMadeLists = std::move(lists);
+				gRt.hudMadeAllocated = true;
+				gRt.hudCommittedMade = false;
+			}
 		}
 		return true;
 	}
@@ -1081,6 +1133,7 @@ namespace
 		ComPtr<ID3D12PipelineState> pSharpList, pSharpHud;
 		ComPtr<ID3D12PipelineState> pGrow, pNear, pLayer, pCompLayer;
 		RuntimeState::BarePsos pBare;
+		RuntimeState::MadePsos pMade;
 		ComPtr<ID3D12PipelineState> pSharpListW32, pSharpHudW32, pCompLayerW32;
 		ComPtr<ID3D12RootSignature> composeXefgRs;
 		RuntimeState::SharpXefg pSharpXefg[2];
@@ -1094,6 +1147,7 @@ namespace
 		bool sharpOk = false;
 		bool f2Ok = false;
 		bool bareOk = false;
+		bool madeOk = false;
 
 		if (gRt.blobs.tier4F1Valid)
 		{
@@ -1138,6 +1192,14 @@ namespace
 			         createPso("D12HudTilesBare", gRt.blobs.hudTilesBare, pBare.tiles) &&
 			         createPso("D12ComposeQuadsBare", gRt.blobs.composeQuadsBare, pBare.compose) &&
 			         createPso("D12ComposeQuadsSway", gRt.blobs.composeQuadsSway, pBare.composeSway);
+		}
+		if (f2Ok && bareOk && gRt.blobs.tier4MadeValid)
+		{
+			madeOk = createPso("D12HudMadeRaw", gRt.blobs.hudMadeRaw, pMade.raw) &&
+			         createPso("D12HudMade", gRt.blobs.hudMade, pMade.made) &&
+			         createPso("D12HudMadeOlder", gRt.blobs.hudMadeOlder, pMade.older) &&
+			         createPso("D12HudBareMade", gRt.blobs.hudBareMade, pMade.bare) &&
+			         createPso("D12ComposeQuadsMade", gRt.blobs.composeQuadsMade, pMade.compose);
 		}
 		// DX-W, after the ones they stand in for: one that can't be made changes nothing else
 		if (gRt.composeWave32 && sharpOk && !gRt.blobs.sharpQuadsListW32.empty() && !gRt.blobs.sharpQuadsHudW32.empty())
@@ -1192,6 +1254,11 @@ namespace
 			{
 				gRt.psoBare = std::move(pBare);
 				gRt.tier4BarePsosReady.store(true, std::memory_order_release);
+			}
+			if (madeOk)
+			{
+				gRt.psoMade = std::move(pMade);
+				gRt.tier4MadePsosReady.store(true, std::memory_order_release);
 			}
 			if (gRt.composeWave32)
 				LogComposeWave32Locked();
@@ -1869,10 +1936,10 @@ Status GetStatus() noexcept
 	s.cleanerUiEnabled = gRt.enabled && gRt.blobs.tier4F1Valid && !gRt.cleanerUiLatchedOff && !t4Failed;
 	s.cleanerUiCompiling = t4Compiling;
 	s.cleanerUiUsable = cGate.usable && t4F1Ready;
-	s.cleanerUiActive = s.cleanerUiUsable && cGate.active && gRt.cleanerUiCommits > 0;
+	s.cleanerUiFrames = gRt.cleanerUiCommits + gRt.cleanerUiNothings;
+	s.cleanerUiActive = s.cleanerUiUsable && cGate.active && s.cleanerUiFrames > 0;
 	s.cleanerUiLayerActive = s.cleanerUiActive && cGate.layerUsable && gRt.cleanerUiLayerCommits > 0;
 	s.cleanerUiMeasureSuspended = cIn.measureSuspended;
-	s.cleanerUiFrames = gRt.cleanerUiCommits;
 	s.cleanerUiLayerFrames = gRt.cleanerUiLayerCommits;
 	s.cleanerUiLastHudPct = gRt.cleanerUiLastHudPct;
 	s.cleanerUiLastDragPct = gRt.cleanerUiLastDragPct;
@@ -2364,7 +2431,7 @@ void BeginExecute(
 	gRt.armedHudUseLayer = false;
 	gRt.armedHudRbSlot = -1;
 	gRt.armedHudRbCommitted = gRt.armedHudRbStats = gRt.armedHudRbBare = false;
-	gRt.armedBare = gRt.armedBareLook = false;
+	gRt.armedBare = gRt.armedBareLook = gRt.armedMade = gRt.armedNothing = false;
 	gRt.armedFed = gRt.cleanerUiCanFeed = false;
 
 	if ((runCleanerUi || runCleanerUiProbe) && gRt.enabled && gRt.psosReady.load(std::memory_order_acquire) &&
@@ -3069,7 +3136,8 @@ bool OnDispatch(
 		gRt.armedHudConsecutive = false;
 		gRt.armedHudRbSlot = -1;
 		gRt.armedHudRbCommitted = gRt.armedHudRbStats = gRt.armedHudRbBare = false;
-		gRt.armedBare = gRt.armedBareLook = false;
+		gRt.armedHudMadeArgs = {};
+		gRt.armedBare = gRt.armedBareLook = gRt.armedMade = gRt.armedNothing = false;
 
 		const bool wantCleanerUiActive = gRt.execRunCleanerUi && !gRt.latchedSuspend &&
 		                                 !gRt.latchedCleanerUiSuspend && !gRt.latchedForceDisableCleanerUi;
@@ -3088,6 +3156,7 @@ bool OnDispatch(
 		uint32_t hudPrevParity = 0u;
 		uint32_t hudCurrParity = 0u;
 		bool hudWantStats = false;
+		bool hudMade = false, hudMadeOlderRaw = false; // by a picture made here, and whether the older frame's isn't there from the pair before
 
 		const uint32_t hudTilesX = (w[38] + 15u) / 16u, hudTilesY = (w[39] + 15u) / 16u;
 		// Cleaner UI by the game's pictures without interface: the first generated frame of the pair with them
@@ -3103,7 +3172,7 @@ bool OnDispatch(
 			if (given && gRt.bareWatchedPair != gRt.execRealPair)
 			{
 				gRt.bareWatchedPair = gRt.execRealPair;
-				const bool news = watch.Pair(gRt.bareCounts, hudTilesX * hudTilesY, gHudColors.Now() == OpticalD3d12Policy::HudColorsLink::State::Matched);
+				const bool news = watch.Pair(gRt.bareCounts, hudTilesX * hudTilesY, gHudColors.Now() == OpticalD3d12Policy::HudColorsLink::State::Matched, gHudColors.Alone());
 				if (news)
 					gHudColors.Judged(watch);
 				if (news && (!watch.Refused() || std::has_single_bit(watch.Refusals()))) // each one at first, then less and less often
@@ -3114,15 +3183,22 @@ bool OnDispatch(
 					EmitLog("cleaner_ui_image", buf);
 				}
 			}
-			const bool byPicture = given && watch.Use();
+			// Where the game's picture is the only way, looking at one that wasn't of use goes the same way as using it: nothing is cleaned by it
+			const bool alone = wantCleanerUiActive && gHudColors.Alone();
+			const bool byPicture = given && (watch.Use() || (alone && watch.Look()));
 			const bool look = given && !byPicture && watch.Look();
-			gRt.armedBy = given ? watch.By() : HudTier::CleanerUiBy::Itself;
+			const bool nothing = alone && !byPicture;
+			gRt.armedBy = nothing || (alone && !watch.Use()) ? HudTier::CleanerUiBy::HudlessTurnedDown : given ? watch.By() : HudTier::CleanerUiBy::Itself;
 
-			const bool wantLayer = wantCleanerUiActive && !byPicture && gRt.execCleanerUiLayer &&
+			const bool wantLayer = wantCleanerUiActive && !byPicture && !nothing && gRt.execCleanerUiLayer &&
 			                       gRt.tier4F2PsosReady.load(std::memory_order_acquire) &&
 			                       gRt.psoHudGrow && gRt.psoHudNear && gRt.psoHudLayer && gRt.psoComposeQuadsLayer;
-			const bool ready = EnsureDummyBuffer(gRt.device) && EnsureHudSupportBuffers(gRt.device) &&
-				EnsureHudBuffers(gRt.device, w[38], w[39], /*byItself=*/!byPicture, wantLayer, /*byPictures=*/byPicture || look);
+			const bool wantMade = wantLayer && gRt.tier4MadePsosReady.load(std::memory_order_acquire) &&
+				(fed ? OpticalD3d12Policy::HudShownFormat(gRt.shownView) :
+					OpticalD3d12Policy::HudShownFormat(dFrameA.viewFormat) && OpticalD3d12Policy::HudShownFormat(dFrameB.viewFormat));
+			const bool ready = !nothing && EnsureDummyBuffer(gRt.device) && EnsureHudSupportBuffers(gRt.device) &&
+				EnsureHudBuffers(gRt.device, w[38], w[39], /*byItself=*/!byPicture, wantLayer, /*byPictures=*/byPicture || look, wantMade);
+			gRt.armedNothing = nothing;
 			if (ready && (byPicture || look))
 			{
 				bareFirst = gRt.execRealPair != gRt.bareCommittedPair;
@@ -3152,12 +3228,19 @@ bool OnDispatch(
 				hudUseLayer = wantLayer && gRt.hudF2Allocated && (firstOfPair || gRt.hudCommittedLayer);
 				const bool prevConsecutive = !gRt.execPairReset &&
 					OpticalD3d12Policy::HudHistoryValid(gRt.execRealPair, gRt.hudCommittedPair, gRt.hudCommittedLayer, hudUseLayer);
+				hudMade = wantMade && hudUseLayer && gRt.hudMadeAllocated && (firstOfPair || gRt.hudCommittedMade);
+				hudMadeOlderRaw = !prevConsecutive || !gRt.hudCommittedMade;
 				const uint32_t pairStamp = candStamp | (prevConsecutive ? 256u : 0u);
 				hudPrevParity = candParity ^ 1u;
 				hudCurrParity = candParity;
 
 				uint32_t cbHud[64]{};
 				OpticalD3d12Policy::PackD3d12HudWarpCbv(w, pairStamp, hudUseLayer, cbHud, kind.model16);
+				if (hudMade)
+					OpticalD3d12Policy::SetHudMade(w[38], hudCurrParity, cbHud);
+				gRt.armedMade = hudMade;
+				gRt.armedHudMadeArgs = firstOfPair && hudMade ? OpticalD3d12Policy::DispatchArgs{ (w[38] + 7u) / 8u, (w[39] + 7u) / 8u, 1u }
+				                                              : OpticalD3d12Policy::DispatchArgs{};
 				std::memcpy(slotBase + kOffCbvHud, cbHud, sizeof(cbHud));
 
 				const uint32_t tx = hudTilesX;
@@ -3207,6 +3290,12 @@ bool OnDispatch(
 			cb.setRootUav(list, 1u, gRt.hudStatsBuf->GetGPUVirtualAddress());
 			cb.setPso(list, gRt.psoHudResetLists.Get());
 			cb.dispatch(list, 1u, 1u, 1u);
+			if (hudMade)
+			{
+				cb.setRootUav(list, 0u, gRt.hudMadeLists->GetGPUVirtualAddress());
+				cb.setRootUav(list, 1u, gRt.dummyBuf->GetGPUVirtualAddress());
+				cb.dispatch(list, 1u, 1u, 1u);
+			}
 		}
 
 		if (useColsMap)
@@ -3364,6 +3453,24 @@ bool OnDispatch(
 					slotOffset + kOffArgsBase + OpticalD3d12Policy::SlotTripletByteOffset(OpticalD3d12Policy::SlotTriplet::Mask),
 					nullptr, 0u);
 
+				if (hudMade)
+				{
+					// The frames as they are, for the passes that take the interface off them
+					cb.setPso(list, gRt.psoMade.raw.Get());
+					cb.setRootUav(list, 18u, gRt.hudMade[hudCurrParity]->GetGPUVirtualAddress());
+					cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.uploadRing.Get(),
+						slotOffset + kOffArgsBase + OpticalD3d12Policy::SlotTripletByteOffset(OpticalD3d12Policy::SlotTriplet::Made), nullptr, 0u);
+					if (hudMadeOlderRaw)
+					{
+						cb.setRootTable(list, 2u, gRt.armedShown[0]); // t3 has the one to copy
+						cb.setRootUav(list, 18u, gRt.hudMade[hudPrevParity]->GetGPUVirtualAddress());
+						cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.uploadRing.Get(),
+							slotOffset + kOffArgsBase + OpticalD3d12Policy::SlotTripletByteOffset(OpticalD3d12Policy::SlotTriplet::Made), nullptr, 0u);
+						cb.setRootTable(list, 2u, gRt.armedShown[1]);
+					}
+					cb.setRootUav(list, 18u, gRt.hudWays[hudCurrParity]->GetGPUVirtualAddress());
+				}
+
 				EmitSingleUavBarrier(list, cb, gRt.hudTileStamps.Get()); // read by grow and tiles
 				if (hudUseLayer)
 				{
@@ -3404,6 +3511,27 @@ bool OnDispatch(
 					EmitSingleUavBarrier(list, cb, gRt.hudLayer[hudCurrParity].Get());
 					EmitSingleUavBarrier(list, cb, gRt.hudWays[hudCurrParity].Get());
 					EmitSingleUavBarrier(list, cb, gRt.hudScenes.Get()); // for the next pair, which goes on in it
+					if (hudMade)
+					{
+						// The interface off the newer frame, and then off the older one by what is known now
+						ID3D12Resource* const older = gRt.hudMade[hudPrevParity].Get();
+						ID3D12Resource* const newer = gRt.hudMade[hudCurrParity].Get();
+						EmitSingleUavBarrier(list, cb, older);
+						EmitSingleUavBarrier(list, cb, newer);
+						cb.setPso(list, gRt.psoMade.made.Get());
+						cb.setRootUav(list, 17u, older->GetGPUVirtualAddress());
+						cb.setRootUav(list, 18u, newer->GetGPUVirtualAddress());
+						cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.hudLists.Get(), 48u, nullptr, 0u);
+						EmitSingleUavBarrier(list, cb, newer);
+						if (gRt.armedHudConsecutive)
+						{
+							cb.setPso(list, gRt.psoMade.older.Get());
+							cb.setRootUav(list, 17u, newer->GetGPUVirtualAddress());
+							cb.setRootUav(list, 18u, older->GetGPUVirtualAddress());
+							cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.hudLists.Get(), 48u, nullptr, 0u);
+							EmitSingleUavBarrier(list, cb, older);
+						}
+					}
 					EmitResourceTransition(list, cb, gRt.hudLists.Get(),
 						kHudListsRead,
 						D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -3417,10 +3545,46 @@ bool OnDispatch(
 				}
 			}
 
-			cb.setPso(list, hudWantStats ? gRt.psoHudTilesStats.Get() : gRt.psoHudTiles.Get());
-			cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.uploadRing.Get(),
-				slotOffset + kOffArgsBase + OpticalD3d12Policy::SlotTripletByteOffset(OpticalD3d12Policy::SlotTriplet::Tiles),
-				nullptr, 0u);
+			if (!hudMade || hudWantStats) // with the made pictures only for what it counts
+			{
+				cb.setRootUav(list, 17u, hudUseLayer ? gRt.hudWays[hudPrevParity]->GetGPUVirtualAddress() : dummyGpu);
+				cb.setRootUav(list, 18u, hudUseLayer ? gRt.hudWays[hudCurrParity]->GetGPUVirtualAddress() : dummyGpu);
+				cb.setPso(list, hudWantStats ? gRt.psoHudTilesStats.Get() : gRt.psoHudTiles.Get());
+				cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.uploadRing.Get(),
+					slotOffset + kOffArgsBase + OpticalD3d12Policy::SlotTripletByteOffset(OpticalD3d12Policy::SlotTriplet::Tiles),
+					nullptr, 0u);
+			}
+			if (hudMade)
+			{
+				// The tiles where the frames aren't as the ones without interface, and which ones each composition gets
+				ID3D12Resource* const tiles = gRt.hudMadeTiles[hudCurrParity].Get();
+				ID3D12Resource* const small = gRt.hudMadeSmall[hudCurrParity].Get();
+				EmitSingleUavBarrier(list, cb, gRt.hudMadeLists.Get());
+				cb.setRootUav(list, 10u, gRt.hudMadeSmall[hudPrevParity]->GetGPUVirtualAddress());
+				cb.setRootUav(list, 11u, small->GetGPUVirtualAddress());
+				cb.setRootUav(list, 12u, gRt.hudWays[hudCurrParity]->GetGPUVirtualAddress());
+				cb.setRootUav(list, 13u, gRt.hudMadeLists->GetGPUVirtualAddress());
+				cb.setRootUav(list, 14u, dummyGpu);
+				cb.setRootUav(list, 15u, dummyGpu);
+				cb.setRootUav(list, 16u, dummyGpu);
+				cb.setRootUav(list, 17u, gRt.hudMadeTiles[hudPrevParity]->GetGPUVirtualAddress());
+				cb.setRootUav(list, 18u, tiles->GetGPUVirtualAddress());
+				cb.setRootUav(list, 19u, gRt.hudMade[hudPrevParity]->GetGPUVirtualAddress());
+				cb.setRootUav(list, 20u, gRt.hudMade[hudCurrParity]->GetGPUVirtualAddress());
+				cb.setRootUav(list, 22u, dummyGpu);
+				if (gRt.armedHudFirstOfPair)
+				{
+					cb.setPso(list, gRt.psoMade.bare.Get());
+					cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.uploadRing.Get(),
+						slotOffset + kOffArgsBase + OpticalD3d12Policy::SlotTripletByteOffset(OpticalD3d12Policy::SlotTriplet::Mask), nullptr, 0u);
+					EmitSingleUavBarrier(list, cb, tiles);
+					EmitSingleUavBarrier(list, cb, small);
+					EmitSingleUavBarrier(list, cb, gRt.hudMadeLists.Get());
+				}
+				cb.setPso(list, gRt.psoBare.tiles.Get());
+				cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.uploadRing.Get(),
+					slotOffset + kOffArgsBase + OpticalD3d12Policy::SlotTripletByteOffset(OpticalD3d12Policy::SlotTriplet::Tiles), nullptr, 0u);
+			}
 
 			if (hudWantStats)
 			{
@@ -3561,8 +3725,8 @@ bool OnDispatch(
 		const bool byXefg = sharpKernels && !byColumns && std::strcmp(splatReason, "ok") == 0;
 		if (byXefg)
 			OpticalD3d12Policy::SetXefgSplat(gRt.armedWarpWords, gRt.armedJitter, cbComp);
-		if (gRt.armedBare)
-			OpticalD3d12Policy::SetHudPicture(gRt.armedWarpWords[38], gRt.armedPicture, cbComp);
+		if (gRt.armedBare || gRt.armedMade)
+			OpticalD3d12Policy::SetHudPicture(gRt.armedWarpWords[38], gRt.armedBare ? gRt.armedPicture : OpticalD3d12Policy::HudPicture::Rgb10A2, cbComp);
 		std::memcpy(slotBase + kOffCbvCompose, cbComp, sizeof(cbComp));
 
 		gRt.lastComposeKnown = true;
@@ -3594,7 +3758,8 @@ bool OnDispatch(
 		{
 			const bool useSharpList = useSharpQuads && gRt.tier4SharpPsosReady.load(std::memory_order_acquire) &&
 			                          (byXefg ? gRt.hudComposeXefgRs && sharpXefg.list && sharpXefg.hud : gRt.psoSharpQuadsList && gRt.psoSharpQuadsHud);
-			const bool byPicture = gRt.armedBare;
+			const bool byPicture = gRt.armedBare, byMade = gRt.armedMade;
+			ID3D12Resource* const lists = byMade ? gRt.hudMadeLists.Get() : gRt.hudLists.Get();
 			const uint32_t currParity = gRt.armedHudCandParity;
 			const uint32_t prevParity = currParity ^ 1u;
 			const D3D12_GPU_VIRTUAL_ADDRESS dummyGpu = gRt.dummyBuf->GetGPUVirtualAddress();
@@ -3609,7 +3774,7 @@ bool OnDispatch(
 				EmitSingleUavBarrier(list, cb, gRt.hudWide[currParity].Get());
 				EmitSingleUavBarrier(list, cb, gRt.hudLayer[currParity].Get());
 			}
-			EmitResourceTransition(list, cb, gRt.hudLists.Get(),
+			EmitResourceTransition(list, cb, lists,
 				D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
 				kHudListsRead);
 
@@ -3630,43 +3795,44 @@ bool OnDispatch(
 				cb.setRootUav(list, 18u, dummyGpu);
 				cb.setRootUav(list, 19u, gRt.armedHudUseLayer ? gRt.hudWide[currParity]->GetGPUVirtualAddress() : dummyGpu);
 				cb.setRootUav(list, 20u, byPicture ? gRt.barePicture[gRt.armedBareParity ^ 1u]->GetGPUVirtualAddress() :
+					byMade ? gRt.hudMade[prevParity]->GetGPUVirtualAddress() :
 					gRt.armedHudUseLayer ? gRt.hudLayer[prevParity]->GetGPUVirtualAddress() : dummyGpu);
 				cb.setRootUav(list, 21u, byPicture ? gRt.barePicture[gRt.armedBareParity]->GetGPUVirtualAddress() :
+					byMade ? gRt.hudMade[currParity]->GetGPUVirtualAddress() :
 					gRt.armedHudUseLayer ? gRt.hudLayer[currParity]->GetGPUVirtualAddress() : dummyGpu);
-				cb.setRootSrv(list, 22u, gRt.hudLists->GetGPUVirtualAddress());
+				cb.setRootSrv(list, 22u, lists->GetGPUVirtualAddress());
 			};
 			const bool listByXefg = useSharpList && byXefg;
 			bind(listByXefg);
 
 			// 3 disjoint indirect dispatches (plain=0, mask=16, layer=32), no barrier needed between them. By the game's pictures, the mask's list
-			// are the tiles that interface goes through on its way, and the layer's the ones where it stays
+			// are the tiles that interface goes through on its way, and the layer's the ones where it stays. By the made ones there are only the latter
 			cb.setPso(list, listByXefg ? sharpXefg.list.Get() : useSharpList ? InWaves(gRt.psoSharpQuadsListW32, gRt.psoSharpQuadsList) : gRt.psoComposeQuadsList.Get());
-			cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.hudLists.Get(), 0u, nullptr, 0u);
+			cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, lists, 0u, nullptr, 0u);
 
+			if ((byPicture || byMade) && listByXefg)
+				bind(false); // these read no splat
 			if (byPicture)
-			{
-				if (listByXefg)
-					bind(false); // neither reads a splat
 				cb.setPso(list, gRt.psoBare.composeSway.Get());
-			}
-			else
+			else if (!byMade)
 				cb.setPso(list, listByXefg ? sharpXefg.hud.Get() : useSharpList ? InWaves(gRt.psoSharpQuadsHudW32, gRt.psoSharpQuadsHud) : gRt.psoComposeQuadsHud.Get());
-			cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.hudLists.Get(), 16u, nullptr, 0u);
+			if (!byMade)
+				cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, lists, 16u, nullptr, 0u);
 
-			if (byPicture)
+			if (byPicture || byMade)
 			{
-				cb.setPso(list, gRt.psoBare.compose.Get());
-				cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.hudLists.Get(), 32u, nullptr, 0u);
+				cb.setPso(list, byMade ? gRt.psoMade.compose.Get() : gRt.psoBare.compose.Get());
+				cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, lists, 32u, nullptr, 0u);
 			}
 			else if (gRt.armedHudUseLayer && gRt.psoComposeQuadsLayer)
 			{
 				if (listByXefg)
 					bind(false); // the one by the layer reads no splat, and has the other root signature
 				cb.setPso(list, InWaves(gRt.psoComposeQuadsLayerW32, gRt.psoComposeQuadsLayer));
-				cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.hudLists.Get(), 32u, nullptr, 0u);
+				cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, lists, 32u, nullptr, 0u);
 			}
 
-			EmitResourceTransition(list, cb, gRt.hudLists.Get(),
+			EmitResourceTransition(list, cb, lists,
 				kHudListsRead,
 				D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
@@ -3754,11 +3920,13 @@ bool OnDispatch(
 				gRt.armedHudMaskArgs,
 				gRt.armedHudGrowArgs,
 				gRt.armedHudNearArgs,
-				gRt.armedHudTilesArgs);
+				gRt.armedHudTilesArgs,
+				gRt.armedHudMadeArgs);
 			if (!gRt.armedBare)
 			{
 				gRt.hudCommittedPair = gRt.execRealPair;
 				gRt.hudCommittedLayer = gRt.armedHudUseLayer;
+				gRt.hudCommittedMade = gRt.armedMade;
 				gRt.hudStamp = gRt.armedHudCandStamp;
 				gRt.hudParity = gRt.armedHudCandParity;
 			}
@@ -3784,12 +3952,20 @@ bool OnDispatch(
 				}
 				if (gRt.cleanerUiCommits++ == 0u)
 					EmitLog("cleaner_ui", std::string(R"({"state":"active","reason":"first_commit","layer":)") + (gRt.armedHudUseLayer ? "true" : "false") +
-						(gRt.armedBare ? R"(,"by":"hudless"})" : R"(,"by":"itself"})"));
+						(gRt.armedBare ? R"(,"by":"hudless"})" : gRt.armedMade ? R"(,"by":"made"})" : R"(,"by":"itself"})"));
 				if (gRt.armedHudUseLayer)
 					++gRt.cleanerUiLayerCommits;
 				if (!gRt.cleanerUiLatchArmed && !gRt.cleanerUiLatchCleared)
 					ArmCleanerUiLatchLocked();
 			}
+		}
+		else if (gRt.armedNothing)
+		{
+			// As it should be: whoever waits for Cleaner UI isn't to take it for one that can't run
+			++gRt.cleanerUiNothings;
+			gRt.lastCleanerUiCommitExec = gRt.execSeq;
+			gRt.cleanerUiBy = gRt.armedBy;
+			gRt.cleanerUiCanFeed = false;
 		}
 		SyncAllSlotTriplets(act.slot);
 
