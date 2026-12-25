@@ -78,6 +78,41 @@ Result Run(double fps, double jitter, double gpuMs, double gpuSpreadMs, uint32_t
 	return r;
 }
 
+// The first groups after a picture that stood alone (a hitch, a cut, a loading screen), which is ready much sooner than one with frames before it.
+// How uneven they are, as a share of what they were if each started when it is ready. Over many games: there is little to see in twenty groups
+double AfterAlone(double fps, double jitter, double gpuMs, double aloneMs, uint32_t frames)
+{
+	const auto ticks = [](double ms) { return ms * kSecond / 1000.0; };
+	double shown = 0.0, naive = 0.0;
+	for (uint32_t seed = 1u; seed <= 400u; ++seed)
+	{
+		std::mt19937 rng(seed);
+		std::uniform_real_distribution<double> any(-1.0, 1.0);
+		Pacer pacer(kSecond);
+		double at = 1e9, last[2]{};
+		pacer.Reset(); // as the host does for it
+		pacer.Plan(static_cast<int64_t>(at), static_cast<int64_t>(at + ticks(aloneMs)), 1u);
+		for (int i = 0; i < 20; ++i)
+		{
+			at += kSecond / fps * (1.0 + any(rng) * jitter);
+			const double ready = at + ticks(gpuMs);
+			const auto p = pacer.Plan(static_cast<int64_t>(at), static_cast<int64_t>(ready), frames);
+			for (uint32_t f = 0u; f < frames; ++f)
+			{
+				const double now[2] = { static_cast<double>(p.first + p.step * f), ready + kSecond / fps / frames * f };
+				if (i > 0 || f > 0u)
+				{
+					shown += std::fabs(now[0] - last[0] - kSecond / fps / frames);
+					naive += std::fabs(now[1] - last[1] - kSecond / fps / frames);
+				}
+				last[0] = now[0];
+				last[1] = now[1];
+			}
+		}
+	}
+	return shown / naive;
+}
+
 struct Steady
 {
 	double fps = 0.0;          // that are shown
@@ -144,6 +179,15 @@ Steady RunSteady(double fps, double jitter, double wander, double workMs, double
 int main(int argc, char**)
 {
 	const bool print = argc > 1;
+
+	for (const auto& [fps, gpu, alone] : { std::array{ 5.2, 142.0, 41.0 }, std::array{ 30.0, 12.0, 2.0 }, std::array{ 60.0, 12.0, 2.0 }, std::array{ 60.0, 5.0, 1.0 }, std::array{ 120.0, 6.0, 1.0 } })
+		for (const uint32_t frames : { 2u, 4u })
+		{
+			const double left = AfterAlone(fps, 0.2, gpu, alone, frames);
+			if (print)
+				std::printf("after a lone picture: %.0f fps, %.0f ms, %u frames: %.2f of the unevenness is left\n", fps, gpu, frames, left);
+			CHECK(left < 0.9); // 0.95 to 1.17 where the lead has to climb from what the lone picture needed
+		}
 	struct Case { double fps, jitter, gpuMs, gpuSpreadMs; uint32_t frames; };
 	const Case cases[] = {
 		{ 60, 0.00, 3.0, 0.0, 2 }, { 60, 0.03, 3.0, 0.3, 2 }, { 60, 0.08, 4.0, 0.5, 4 }, { 45, 0.10, 5.0, 0.8, 4 },
