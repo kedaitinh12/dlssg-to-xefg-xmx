@@ -578,6 +578,7 @@ int main(int argc, char**)
 		MeasureSource source;
 		source.process = 7u;
 		source.chain = 0xABCu;
+		source.card.clockMHz = 2715.0; // the rest isn't known
 		std::vector<std::string> lines;
 		const auto take = [&](const std::string& line) { lines.push_back(line); };
 		struct Is { bool generated; double began, busy, wait, latency, shownFor, error, moment, click, drawn; };
@@ -634,7 +635,8 @@ int main(int argc, char**)
 			const bool own = !w.generated;
 			wrong += !(v[0] == "game.exe" && v[1] == "7" && v[2] == "0xABC" && v[8] == (own ? "Application" : "Intel XeSS-FG") && matches(9u, own, w.began) && matches(10u, own, w.busy + w.wait) &&
 				matches(11u, own, w.busy) && matches(12u, own, w.wait) && v[13] == "NA" && v[16] == "NA" && matches(17u, own, w.latency) && matches(18u, true, w.shownFor) &&
-				matches(19u, i != 0u, w.error) && matches(20u, i != 0u, w.moment - is[0].moment) && matches(21u, w.click != 0.0, w.click) && matches(23u, own, w.drawn));
+				matches(19u, i != 0u, w.error) && matches(20u, i != 0u, w.moment - is[0].moment) && matches(21u, w.click != 0.0, w.click) && matches(23u, own, w.drawn) &&
+				matches(24u, true, 2715.0) && v[25] == "NA" && v[26] == "NA" && v[27] == "NA");
 			clicks += v[21] != "NA";
 		}
 		CHECK(wrong == 0 && clicks >= 3);
@@ -643,6 +645,24 @@ int main(int argc, char**)
 		CHECK(table.slowMs > table.gameMs && table.clicks >= 3u && table.errorMs > 0.0);
 		CHECK(WhatHolds(table, 0.99) == HeldBy::GraphicsCard && WhatHolds(table, 0.4) == HeldBy::Processor && WhatHolds(table, -1.0) == HeldBy::Unknown);
 
+		{
+			// The graphics card's lines in the table: what isn't known isn't there, least of all as 0
+			xefg_card::Reading r;
+			CHECK(CardLines(-1.0, r).empty() && CardLines(0.0, r) == "Graphics card  0 %\n" && CardLines(0.97, r) == "Graphics card  97 %\n");
+			r.clockMHz = 2715.0;
+			r.celsius = 71.4;
+			r.powerPercent = 98.2;
+			r.inRamMB = 0.0;
+			CHECK(CardLines(0.97, r) == "Graphics card  97 %, 2715 MHz, 71 C, 98 % of its power\n" && CardLines(-1.0, r) == "Graphics card  2715 MHz, 71 C, 98 % of its power\n");
+			r.slowed = 0u; // it isn't held back
+			CHECK(CardLines(0.97, r) == "Graphics card  97 %, 2715 MHz, 71 C, 98 % of its power\n");
+			r.slowed = xefg_card::kSlowedByPower | xefg_card::kSlowedByHeat;
+			r.gameMB = 9210.0;
+			r.gameMayMB = 11300.0;
+			r.inRamMB = 700.0;
+			CHECK(CardLines(0.97, r) == "Graphics card  97 %, 2715 MHz, 71 C, 98 % of its power\n   the game has 9210 MB on it, and may have 11300\n   its clock is held back: power, heat\n"
+				"   its memory is full: 700 MB of the game went into RAM, which stutters\n");
+		}
 		{
 			// How busy the graphics card is: a part of it that doesn't answer isn't idle
 			using Times = std::array<uint64_t, EngineLoad::kEngines>;
@@ -790,6 +810,84 @@ int main(int argc, char**)
 		CHECK(!Fits(12u, 20u, reads, 3u, writes, 3u, 1280u, 720u, from, to));           // of another size than the scene
 		CHECK(!Fits(10u, 10u, reads, 3u, writes, 3u, 1280u, 720u, from, to) && !Fits(0u, 20u, reads, 3u, writes, 3u, 1280u, 720u, from, to));
 		CHECK(!Fits(10u, 20u, reads, 3u, writes, 3u, 1920u, 1080u, from, to) && !Fits(10u, 0u, reads, 3u, writes, 3u, 1280u, 720u, from, to));
+	}
+
+	// LowLatency: a game that works ahead of the graphics card, against one that is held. The game reads its input, thinks, and sends its work, which the
+	// graphics card begins with as it comes. It is told what the card did when its next picture is there, as the front is by the host
+	{
+		struct Game
+		{
+			double thinks, sends, draws; // ms
+			double uneven = 0.05;
+			double changesTo = 0.0;      // what drawing takes in the second half
+		};
+		struct Played
+		{
+			double fps, delay, most; // from the input to the graphics card's end, on average, and the most in the last quarter
+		};
+		enum class Hold { None, OneAhead, Holder };
+		const auto play = [](const Game& g, Hold how) {
+			std::mt19937 rng(9);
+			std::normal_distribution<double> noise(0.0, 1.0);
+			Holder holder(kSecond);
+			constexpr int kPictures = 4000, kAhead = 3; // as many as DXGI lets wait
+			std::vector<double> through(kPictures + 1, 0.0);
+			double goes = 1000.0, delays = 0.0, most = 0.0, start = 0.0;
+			int told = 0, counted = 0;
+			for (int n = 1; n <= kPictures; ++n)
+			{
+				const auto about = [&](double ms) { return ms * (std::max)(1.0 + g.uneven * noise(rng), 0.3); };
+				const double read = goes, first = read + about(g.thinks), sent = first + about(g.sends);
+				const double begins = (std::max)(first, through[n - 1]);
+				through[n] = (std::max)(begins + about(g.changesTo > 0.0 && n > kPictures / 2 ? g.changesTo : g.draws), sent + 0.3);
+				double back = sent;
+				if (n > kAhead)
+					back = (std::max)(back, through[n - kAhead]);
+				if (how != Hold::None && n > 1)
+					back = (std::max)(back, through[n - 1]);
+				goes = back;
+				if (how == Hold::Holder)
+				{
+					for (; told + 1 < n && through[told + 1] <= back; ++told)
+						holder.Through(static_cast<uint64_t>(told + 1), static_cast<int64_t>(through[told + 1] * kSecond / 1000.0));
+					goes = static_cast<double>(holder.Next(static_cast<uint64_t>(n), static_cast<int64_t>(sent * kSecond / 1000.0), static_cast<int64_t>(back * kSecond / 1000.0))) * 1000.0 / kSecond;
+				}
+				if (n == kPictures * 3 / 4)
+					start = through[n];
+				if (n > kPictures * 3 / 4)
+				{
+					delays += through[n] - read;
+					most = (std::max)(most, through[n] - read);
+					++counted;
+				}
+			}
+			return Played{ counted * 1000.0 / (through[kPictures] - start), delays / counted, most };
+		};
+		const Game slow{ 3.0, 5.0, 24.0 }, quick{ 1.0, 3.0, 8.0 }, heavy{ 6.0, 4.0, 40.0 }, bound{ 9.0, 6.0, 5.0 }, lighter{ 3.0, 5.0, 24.0, 0.05, 7.0 }, uneven{ 3.0, 5.0, 24.0, 0.15 };
+		for (const auto& [name, g] : { std::pair{ "24 ms", slow }, std::pair{ "8 ms", quick }, std::pair{ "40 ms", heavy }, std::pair{ "24 ms, uneven", uneven } })
+		{
+			const Played none = play(g, Hold::None), one = play(g, Hold::OneAhead), held = play(g, Hold::Holder);
+			if (print)
+				std::printf("low latency, %-14s %.1f fps %.1f ms, one ahead %.1f fps %.1f ms, held %.1f fps %.1f ms (%.1f at most)\n", name, none.fps, none.delay, one.fps, one.delay, held.fps, held.delay, held.most);
+			CHECK(held.fps > none.fps * 0.98 && held.delay < none.delay * 0.6 && held.delay < one.delay * 0.85);
+			CHECK(held.delay < g.draws * (1.0 + 4.0 * g.uneven) + g.thinks + g.sends);
+		}
+		for (const auto& [name, g] : { std::pair{ "the processor", bound }, std::pair{ "lighter later", lighter } })
+		{
+			const Played none = play(g, Hold::None), held = play(g, Hold::Holder);
+			if (print)
+				std::printf("low latency, %-14s %.1f fps %.1f ms, held %.1f fps %.1f ms\n", name, none.fps, none.delay, held.fps, held.delay);
+			CHECK(held.fps > none.fps * 0.99 && held.delay < none.delay + 0.3); // nothing waits, so nothing is held
+		}
+		Holder h(kSecond);
+		CHECK(h.Next(1u, 0, kSecond) == kSecond && h.Next(2u, kSecond + kSecond / 100, kSecond + kSecond / 100) == kSecond + kSecond / 100);
+		h.Through(2u, kSecond + kSecond / 20);
+		CHECK(h.Seconds() > 0.003 && h.Seconds() < 0.006); // 40 ms of waiting, less 8.5, and 15 % of that
+		h.Through(2u, 0);
+		h.Through(77u, kSecond * 9);
+		CHECK(h.Seconds() < 0.006); // nobody saw, or it is another picture
+		const int64_t later = kSecond * 2;
+		CHECK(h.Next(3u, later, later) == later && h.Seconds() == 0.0); // after a pause it is learned anew
 	}
 
 	std::printf("pacer_test: %d checks, %d failed\n", gChecks, gFailed);

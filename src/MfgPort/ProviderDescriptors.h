@@ -85,7 +85,7 @@ namespace xefg_provider_desc
 	bool DispatchDumpEnvEnabled() noexcept;
 
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
-	// Installs hooks on slots 18, 19, 23, 24, 29 via cuda_route ApplyDevice.
+	// Installs hooks on slots 14, 18, 19, 23, 24, 29 via cuda_route ApplyDevice.
 	// MUST only be called when W1d or XEFG_OPTICAL_D3D12_PROBE=1 is enabled at startup.
 	bool InstallDeviceHooks(ID3D12Device* device, bool w1dEnabled, bool probeEnabled) noexcept;
 	bool HooksInstalled() noexcept;
@@ -105,6 +105,13 @@ namespace xefg_provider_desc
 		D3D12_DESCRIPTOR_HEAP_TYPE heapType) noexcept;
 	void OnCreatePlacedResource(ID3D12Device* device, ID3D12Heap* heap, UINT64 heapOffset,
 		const D3D12_RESOURCE_DESC* desc, ID3D12Resource* created) noexcept;
+
+	// Places of this mod's own after XeFG's in its shader visible heap, which is made that much larger
+	inline constexpr uint32_t kOwnDescriptors = 64u;
+	void OnLargerDescriptorHeap(IUnknown* heap, uint32_t ownFrom) noexcept;
+	// One of them. False: this heap has none, as the game's or one from before the hooks
+	bool OwnDescriptor(ID3D12Device* device, ID3D12DescriptorHeap* heap, uint32_t index,
+		D3D12_CPU_DESCRIPTOR_HANDLE& cpu, D3D12_GPU_DESCRIPTOR_HANDLE& gpu) noexcept;
 
 	// Resolve GPU descriptor handle using the currently bound CBV_SRV_UAV heap (or fallback heap).
 	bool ResolveGpuHandle(ID3D12Device* device, ID3D12DescriptorHeap* heap,

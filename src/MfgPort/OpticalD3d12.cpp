@@ -310,6 +310,12 @@ namespace
 		// Cleaner UI by the game's pictures without interface: what D12HudBare writes for two pairs of real frames, how far the interface of each
 		// tile went, and the two pictures. pictureOf: which one a buffer has, and the pair where it was the newer frame's
 		ID3D12Resource* cleanerUiPictures[2]{}; // the caller's
+		ID3D12Resource* cleanerUiShown[2]{};    // and the shown ones, if XeFG has those in their place
+		uint32_t shownView = 0;                 // how XeFG looks at a shown picture
+		struct ShownViews { ID3D12DescriptorHeap* heap = nullptr; ID3D12Resource* of[2]{}; uint32_t pair = 0; D3D12_GPU_DESCRIPTOR_HANDLE tables[2]{}; } shownViews;
+		uint32_t shownViewsMade = 0;
+		bool loggedFed = false;
+		bool cleanerUiCanFeed = false;
 		ComPtr<ID3D12Resource> bareTiles[2];
 		ComPtr<ID3D12Resource> bareSmall[2];
 		ComPtr<ID3D12Resource> bareSway[2];
@@ -438,6 +444,8 @@ namespace
 		OpticalD3d12Policy::WarpKind armedKind{};
 		uint32_t armedWarpWords[51]{}; // as model 18's (NormalizeWarpWords)
 		D3D12_GPU_DESCRIPTOR_HANDLE armedWarpTables[6]{};
+		bool armedFed = false; // XeFG's own tables have the pictures without interface
+		D3D12_GPU_DESCRIPTOR_HANDLE armedShown[2]{}; // the shown ones of the pair
 		D3D12_GPU_VIRTUAL_ADDRESS armedFlowVa = 0; // the flow as the compositions read it: XeFG's, or model 16's flow map
 		OpticalD3d12Policy::D3d12DescriptorInfo armedWarpU[4]{};
 		OpticalD3d12Policy::D3d12DescriptorInfo armedFlow{};
@@ -1492,13 +1500,12 @@ namespace
 	}
 
 	// The game's pictures without interface for this pair, if the kernels can compare them with the shown ones pixel by pixel
-	OpticalD3d12Policy::HudPicture PicturesLocked(uint32_t w, uint32_t h, const OpticalD3d12Policy::D3d12DescriptorInfo& older,
-		const OpticalD3d12Policy::D3d12DescriptorInfo& newer) noexcept
+	OpticalD3d12Policy::HudPicture PicturesLocked(uint32_t w, uint32_t h, uint32_t olderView, uint32_t newerView) noexcept
 	{
 		using OpticalD3d12Policy::HudPicture;
 		if (!gRt.tier4BarePsosReady.load(std::memory_order_acquire))
 			return HudPicture::None;
-		if (!OpticalD3d12Policy::HudShownFormat(older.viewFormat) || !OpticalD3d12Policy::HudShownFormat(newer.viewFormat))
+		if (!OpticalD3d12Policy::HudShownFormat(olderView) || !OpticalD3d12Policy::HudShownFormat(newerView))
 			return HudPicture::None;
 		HudPicture kinds[2]{};
 		for (uint32_t i = 0; i < 2u; ++i)
@@ -1509,6 +1516,40 @@ namespace
 			kinds[i] = OpticalD3d12Policy::HudPictureOf(static_cast<uint32_t>(picture->GetDesc().Format));
 		}
 		return kinds[0] == kinds[1] ? kinds[0] : HudPicture::None;
+	}
+
+	// Views of the shown pictures for this pair, in XeFG's heap and as XeFG makes them. There is room for those of many pairs, so the ones that
+	// the GPU still reads stay
+	bool ShownViewsLocked(ID3D12DescriptorHeap* heap, uint32_t w, uint32_t h) noexcept
+	{
+		auto& views = gRt.shownViews;
+		if (views.heap == heap && views.pair == gRt.execRealPair && views.of[0] == gRt.cleanerUiShown[0] && views.of[1] == gRt.cleanerUiShown[1])
+			return true;
+		views = {};
+		if (!gRt.device || !gRt.shownView || !gRt.execRealPair)
+			return false;
+		const auto kind = OpticalD3d12Policy::HudPictureOf(gRt.shownView);
+		const uint32_t first = 2u * (gRt.shownViewsMade % (xefg_provider_desc::kOwnDescriptors / 2u));
+		D3D12_CPU_DESCRIPTOR_HANDLE cpu[2]{};
+		D3D12_GPU_DESCRIPTOR_HANDLE gpu[2]{};
+		for (uint32_t i = 0; i < 2u; ++i)
+		{
+			ID3D12Resource* const shown = gRt.cleanerUiShown[i];
+			if (!IsCleanerUiPicture({ shown, { 0u, 0u }, { w, h } }, w, h) ||
+				OpticalD3d12Policy::HudPictureOf(static_cast<uint32_t>(shown->GetDesc().Format)) != kind ||
+				!xefg_provider_desc::OwnDescriptor(gRt.device, heap, first + i, cpu[i], gpu[i]))
+				return false;
+		}
+		D3D12_SHADER_RESOURCE_VIEW_DESC d{};
+		d.Format = static_cast<DXGI_FORMAT>(gRt.shownView);
+		d.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+		d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		d.Texture2D.MipLevels = 1u;
+		for (uint32_t i = 0; i < 2u; ++i)
+			gRt.device->CreateShaderResourceView(gRt.cleanerUiShown[i], &d, cpu[i]);
+		++gRt.shownViewsMade;
+		views = { heap, { gRt.cleanerUiShown[0], gRt.cleanerUiShown[1] }, gRt.execRealPair, { gpu[0], gpu[1] } };
+		return true;
 	}
 
 	// Both pictures into their buffers, unless the older one is still there from the pair before. A buffer is only written once for a pair, and
@@ -1838,6 +1879,7 @@ Status GetStatus() noexcept
 	// They are made with the others: up to then as far as it's known
 	s.cleanerUiByPicture = t4F1Ready ? gRt.tier4BarePsosReady.load(std::memory_order_acquire) : s.cleanerUiEnabled && gRt.blobs.tier4BareValid;
 	s.cleanerUiBy = gRt.cleanerUiBy;
+	s.cleanerUiCanFeed = s.cleanerUiActive && gRt.cleanerUiCanFeed;
 	if (t4Failed)
 		s.cleanerUiReason = gRt.cleanerUiGateReason;
 	else if (!t4F1Ready && !t4Compiling && gRt.blobs.tier4F1Valid && gRt.enabled && !gRt.cleanerUiLatchedOff)
@@ -2263,6 +2305,8 @@ void BeginExecute(
 		gRt.loggedColOff = false;
 		gRt.hudCommittedPair = gRt.bareCommittedPair = 0;
 		gRt.pictureOf[0] = gRt.pictureOf[1] = {};
+		gRt.shownView = 0;
+		gRt.shownViews = {};
 		gRt.lastComposeKnown = false;
 		gRt.lastOutputOdd = false;
 		gRt.lastComposeUseQuads = true;
@@ -2319,6 +2363,7 @@ void BeginExecute(
 	gRt.armedHudRbSlot = -1;
 	gRt.armedHudRbCommitted = gRt.armedHudRbStats = gRt.armedHudRbBare = false;
 	gRt.armedBare = gRt.armedBareLook = false;
+	gRt.armedFed = gRt.cleanerUiCanFeed = false;
 
 	if ((runCleanerUi || runCleanerUiProbe) && gRt.enabled && gRt.psosReady.load(std::memory_order_acquire) &&
 	    !gRt.tier4F1PsosReady.load(std::memory_order_acquire))
@@ -2364,12 +2409,14 @@ bool IsCleanerUiPicture(const xefgd_resource_t& picture, uint32_t width, uint32_
 		d.SampleDesc.Count == 1u && OpticalD3d12Policy::HudPictureOf(static_cast<uint32_t>(d.Format)) != OpticalD3d12Policy::HudPicture::None;
 }
 
-void SetCleanerUiPictures(ID3D12Resource* older, ID3D12Resource* newer) noexcept
+void SetCleanerUiPictures(ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* olderShown, ID3D12Resource* newerShown) noexcept
 {
 	std::lock_guard lock(gRt.mutex);
-	const bool both = older && newer;
+	const bool both = older && newer, shown = olderShown && newerShown;
 	gRt.cleanerUiPictures[0] = both ? older : nullptr;
 	gRt.cleanerUiPictures[1] = both ? newer : nullptr;
+	gRt.cleanerUiShown[0] = shown ? olderShown : nullptr;
+	gRt.cleanerUiShown[1] = shown ? newerShown : nullptr;
 }
 
 void EndExecute(ID3D12GraphicsCommandList* /*list*/, bool /*succeeded*/, uint64_t /*completedFence*/, uint64_t signalFence) noexcept
@@ -2897,6 +2944,9 @@ bool OnDispatch(
 		if (!gRt.enabled)
 			return false;
 
+		const bool fed = gRt.cleanerUiShown[0] != nullptr;
+		if (!fed)
+			gRt.shownView = dFrameA.viewFormat == dFrameB.viewFormat ? dFrameA.viewFormat : 0u;
 		const bool compiling = gRt.psosCompiling.load(std::memory_order_acquire) || !gRt.psosReady.load(std::memory_order_acquire);
 		const char* missing = nullptr;
 		if (!compiling && !HasKernelsFor(kind))
@@ -2905,6 +2955,8 @@ bool OnDispatch(
 			missing = "flow_buffers";
 		else if (!kind.model16 && dFlow.gpuVa == 0u)
 			missing = "flow_address";
+		else if (!compiling && fed && !ShownViewsLocked(heap, w[38], w[39]))
+			missing = "shown_pictures"; // the caller puts the interface over what XeFG makes
 		if (missing)
 		{
 			if (NeedsColumnSplatLocked())
@@ -2966,6 +3018,8 @@ bool OnDispatch(
 		keepForComposition();
 		std::memcpy(gRt.armedWarpWords, w, sizeof(w));
 		for (UINT i = 0; i < 6; ++i) gRt.armedWarpTables[i] = tbl[i];
+		gRt.armedFed = fed;
+		for (UINT i = 0; i < 2; ++i) gRt.armedShown[i] = fed ? gRt.shownViews.tables[i] : tbl[1 + i];
 
 		const D3D12_GPU_VIRTUAL_ADDRESS ringGpu = gRt.uploadRing->GetGPUVirtualAddress() + slotOffset;
 		const D3D12_GPU_VIRTUAL_ADDRESS map0Gpu = gRt.map0->GetGPUVirtualAddress();
@@ -3040,7 +3094,7 @@ bool OnDispatch(
 		    w[38] > 0u && w[39] > 0u)
 		{
 			const auto picture = wantCleanerUiActive && cb.copyTextureRegion && cb.copyBufferRegion && gRt.execRealPair != 0u
-				? PicturesLocked(w[38], w[39], dFrameA, dFrameB) : OpticalD3d12Policy::HudPicture::None;
+				? PicturesLocked(w[38], w[39], fed ? gRt.shownView : dFrameA.viewFormat, fed ? gRt.shownView : dFrameB.viewFormat) : OpticalD3d12Policy::HudPicture::None;
 			const bool given = picture != OpticalD3d12Policy::HudPicture::None;
 			auto& watch = gRt.bareWatch;
 			if (given && gRt.bareWatchedPair != gRt.execRealPair)
@@ -3205,7 +3259,7 @@ bool OnDispatch(
 				CopyPicturesLocked(list, cb, w[38], w[39], gRt.execRealPair, now);
 
 			cb.setRootSig(list, gRt.hudWarpRs.Get());
-			for (UINT i = 0; i < 6; ++i) cb.setRootTable(list, i, tbl[i]);
+			for (UINT i = 0; i < 6; ++i) cb.setRootTable(list, i, i == 1u || i == 2u ? gRt.armedShown[i - 1u] : tbl[i]);
 			cb.setRootCbv(list, 6u, ringGpu + kOffCbvBare);
 			cb.setRootUav(list, 7u, map0Gpu);
 			cb.setRootUav(list, 8u, map1Gpu);
@@ -3277,7 +3331,7 @@ bool OnDispatch(
 			EmitSingleUavBarrier(list, cb, gRt.hudStatsBuf.Get());
 
 			cb.setRootSig(list, gRt.hudWarpRs.Get());
-			for (UINT i = 0; i < 6; ++i) cb.setRootTable(list, i, tbl[i]);
+			for (UINT i = 0; i < 6; ++i) cb.setRootTable(list, i, i == 1u || i == 2u ? gRt.armedShown[i - 1u] : tbl[i]);
 			cb.setRootCbv(list, 6u, ringGpu + kOffCbvHud);
 			cb.setRootUav(list, 7u, map0Gpu);
 			cb.setRootUav(list, 8u, map1Gpu);
@@ -3526,6 +3580,11 @@ bool OnDispatch(
 		                           gRt.hudComposeRs && gRt.psoComposeQuadsList && gRt.psoComposeQuadsHud &&
 		                           gRt.hudLists && gRt.dummyBuf;
 
+		// XeFG's tables, but the frames (t11, t12) the shown ones
+		const auto setTables = [&] {
+			for (UINT i = 0; i < 8; ++i) cb.setRootTable(list, i, gRt.armedFed && i >= 6u ? gRt.armedShown[i - 6u] : cTbl[i]);
+		};
+
 		gRt.lastComposeHasWave32 = false;
 		if (useHudCompose)
 		{
@@ -3552,10 +3611,10 @@ bool OnDispatch(
 
 			const auto bind = [&](bool xefgSplat) {
 				cb.setRootSig(list, xefgSplat ? gRt.hudComposeXefgRs.Get() : gRt.hudComposeRs.Get());
-				for (UINT i = 0; i < 8; ++i) cb.setRootTable(list, i, cTbl[i]);
+				setTables();
 				cb.setRootSrv(list, 8u, gRt.armedFlowVa);
-				cb.setRootTable(list, 9u, gRt.armedWarpTables[1]);
-				cb.setRootTable(list, 10u, gRt.armedWarpTables[2]);
+				cb.setRootTable(list, 9u, gRt.armedShown[0]);
+				cb.setRootTable(list, 10u, gRt.armedShown[1]);
 				cb.setRootTable(list, 11u, gRt.armedWarpTables[3]);
 				cb.setRootTable(list, 12u, gRt.armedWarpTables[5]);
 				cb.setRootCbv(list, 13u, ringGpu + kOffCbvCompose);
@@ -3613,10 +3672,10 @@ bool OnDispatch(
 		else if (useSharpQuads || useSharpHudless)
 		{
 			cb.setRootSig(list, byXefg ? gRt.compose2XefgRs.Get() : gRt.compose2Rs.Get());
-			for (UINT i = 0; i < 8; ++i) cb.setRootTable(list, i, cTbl[i]);
+			setTables();
 			cb.setRootSrv(list, 8, gRt.armedFlowVa);           // t17 flow
-			cb.setRootTable(list, 9, gRt.armedWarpTables[1]);  // t20 frame A
-			cb.setRootTable(list, 10, gRt.armedWarpTables[2]); // t21 frame B
+			cb.setRootTable(list, 9, gRt.armedShown[0]);       // t20 frame A
+			cb.setRootTable(list, 10, gRt.armedShown[1]);      // t21 frame B
 			cb.setRootTable(list, 11, gRt.armedWarpTables[3]); // t29 motion
 			cb.setRootTable(list, 12, gRt.armedWarpTables[5]); // t31 noise (offset 4)
 			cb.setRootCbv(list, 13, ringGpu + kOffCbvCompose);
@@ -3660,10 +3719,10 @@ bool OnDispatch(
 				}
 			}
 			cb.setRootSig(list, gRt.composeRs.Get());
-			for (UINT i = 0; i < 8; ++i) cb.setRootTable(list, i, cTbl[i]);
+			setTables();
 			cb.setRootSrv(list, 8, gRt.armedFlowVa);           // t17 flow
-			cb.setRootTable(list, 9, gRt.armedWarpTables[1]);  // t20 frame A
-			cb.setRootTable(list, 10, gRt.armedWarpTables[2]); // t21 frame B
+			cb.setRootTable(list, 9, gRt.armedShown[0]);       // t20 frame A
+			cb.setRootTable(list, 10, gRt.armedShown[1]);      // t21 frame B
 			cb.setRootTable(list, 11, gRt.armedWarpTables[3]); // t29 motion
 			cb.setRootTable(list, 12, gRt.armedWarpTables[5]); // t31 noise (offset 4)
 			cb.setRootCbv(list, 13, ringGpu + kOffCbvCompose);
@@ -3710,6 +3769,15 @@ bool OnDispatch(
 			{
 				gRt.lastCleanerUiCommitExec = gRt.execSeq;
 				gRt.cleanerUiBy = gRt.armedBy;
+				D3D12_CPU_DESCRIPTOR_HANDLE cpu{};
+				D3D12_GPU_DESCRIPTOR_HANDLE gpu{};
+				gRt.cleanerUiCanFeed = gRt.armedBare && gRt.armedBy == HudTier::CleanerUiBy::Hudless && gRt.shownView != 0u &&
+					xefg_provider_desc::OwnDescriptor(gRt.device, heap, 0u, cpu, gpu);
+				if (gRt.armedFed && !gRt.loggedFed)
+				{
+					gRt.loggedFed = true;
+					EmitLog("cleaner_ui_scene", R"({"state":"on"})");
+				}
 				if (gRt.cleanerUiCommits++ == 0u)
 					EmitLog("cleaner_ui", std::string(R"({"state":"active","reason":"first_commit","layer":)") + (gRt.armedHudUseLayer ? "true" : "false") +
 						(gRt.armedBare ? R"(,"by":"hudless"})" : R"(,"by":"itself"})"));

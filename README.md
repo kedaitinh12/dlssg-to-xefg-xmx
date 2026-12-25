@@ -250,8 +250,10 @@ has next to none of the game's and of frame generation's delay then. It is off u
 - It needs a few seconds of looking around in the game to find out how the view follows the mouse. The tab says when it knows.
 - The interface stays in place where the game gives XeFG a picture without it, or the interface by itself. Without those, what stands still on
   the screen while the view turns is taken for it.
-- It pauses while there is a cursor, and does nothing for gamepads. In a quick turn the edges of the picture are stretched, and what is missing of
-  the turn beyond that is made up for less and less instead of stopping at once.
+- A hero seen from behind, a weapon or a wheel is held as a whole or turned as a whole, by how much of it stands still, so that it isn't torn.
+- It pauses while there is a cursor, and does nothing for gamepads. In a quick turn, what comes into the view at an edge is taken from the game's own
+  pictures before and behind the frame. Only what neither has is stretched, and what is missing of the turn beyond that is made up for less and less
+  instead of stopping at once.
 
 ### Even frames that hold the game back
 
@@ -380,6 +382,13 @@ others of the menu) using paired off–on–on–off ABBA blocks:
 3. Load into a scene and **stand still** for about 1 minute. Results are written incrementally to
    `dlssg_to_xefg_measure_result.txt` next to the DLL (and logged); run the `.bat` a second time to print the results
    and remove `dlssg_to_xefg_measure.txt`.
+
+The times of a graphics card only compare at the same clock. Under each result a line `card_of=<feature>` says what the card
+did on both sides, asked once a second: its clock, its power (percent of what it may draw; Windows has no watts), its
+temperature, how much of the game's memory had to go into RAM (`in_ram_mb`, a known cause of stutter once frames are
+generated), and on NVIDIA cards why the driver held the clock back (`held_back`). When the clocks of the two sides are more
+than 2 % apart the result is `verdict=not_sure`: measure again, with the clock locked if you can. What the card or its driver
+doesn't say is `unknown`, never 0; with an unknown clock (`clocks=unknown`) the times stand as they are.
 
 A higher FPS doesn't mean smoother frames. When XeFG is the game's own frame generation (or OptiScaler's), the results also
 say how even they come out: `uneven_off` and `uneven_on` (percent, 0 is perfectly even) and `pace=smoother` or

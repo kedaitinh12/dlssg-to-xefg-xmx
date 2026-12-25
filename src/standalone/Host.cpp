@@ -145,8 +145,10 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.sharpness = number(L"Sharpness", s.sharpness);
 	s.vsync = number(L"VSync", s.vsync) != 0;
 	s.sceneData = number(L"SceneData", s.sceneData) != 0;
+	s.findInterface = number(L"FindInterface", s.findInterface) != 0;
 	s.superResolution = static_cast<uint32_t>((std::max)(number(L"SuperResolution", static_cast<int>(s.superResolution)), 0));
 	s.dlssPreset = static_cast<uint32_t>((std::max)(number(L"DlssPreset", static_cast<int>(s.dlssPreset)), 0));
+	s.srSharpness = number(L"SrSharpness", s.srSharpness);
 	wchar_t mode[24]{};
 	GetPrivateProfileStringW(L"SceneFeed", L"DlssMode", L"", mode, static_cast<DWORD>(std::size(mode)), ini);
 	for (uint32_t i = 0u; i < std::size(kSuperModes); ++i)
@@ -179,7 +181,8 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 		number(L"SkipRepeats", s.skipRepeats) && number(L"Notices", s.notices) && number(L"LimitToDisplay", s.limitToDisplay) &&
 		number(L"EvenPictures", s.evenPictures) && number(L"MendEdges", s.mendEdges) &&
 		number(L"LowLatency", s.lowLatency) && number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) &&
-		number(L"SceneData", s.sceneData) && number(L"SuperResolution", static_cast<int>(s.superResolution)) && number(L"DlssPreset", static_cast<int>(s.dlssPreset)) &&
+		number(L"SceneData", s.sceneData) && number(L"FindInterface", s.findInterface) && number(L"SuperResolution", static_cast<int>(s.superResolution)) && number(L"DlssPreset", static_cast<int>(s.dlssPreset)) &&
+		number(L"SrSharpness", s.srSharpness) &&
 		WritePrivateProfileStringW(L"SceneFeed", L"DlssMode", kSuperModes[s.superMode], ini) != FALSE &&
 		WritePrivateProfileStringW(L"SceneFeed", L"GameTaa", s.gameTaa ? L"1" : L"0", ini) != FALSE && number(L"FrameWarp", s.warp) && number(L"WarpStrength", s.warpStrength);
 }
@@ -724,6 +727,8 @@ private:
 				return Fail(Reason::DeviceLost, hr, "the frames' textures");
 			g.busy = false;
 		}
+		hudless.Reset();
+		hudlessFailed = false;
 		kept.Reset();
 		keptAt = 0u;
 		repeats.Reset();
@@ -837,20 +842,28 @@ private:
 	{
 		SceneTextures& shared = block.sceneTextures;
 		const uint32_t made = shared.generation.load(std::memory_order_acquire);
-		if (made == sceneGeneration || start.game)
+		if (made == sceneGeneration)
 			return;
 		WaitWork(workDone, kGpuTimeoutMs); // it may still read the last ones
 		sceneGeneration = made;
 		HRESULT hr = S_OK;
 		const auto open = [&](uint64_t handle, auto& out) {
 			out.Reset();
+			HANDLE theirs = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(handle)), mine = nullptr;
+			if (start.game && SUCCEEDED(hr) && !DuplicateHandle(start.game, theirs, GetCurrentProcess(), &mine, 0, FALSE, DUPLICATE_SAME_ACCESS))
+				hr = HRESULT_FROM_WIN32(GetLastError());
 			if (SUCCEEDED(hr))
-				hr = device->OpenSharedHandle(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(handle)), IID_PPV_ARGS(&out));
+				hr = device->OpenSharedHandle(start.game ? mine : theirs, IID_PPV_ARGS(&out));
+			if (mine)
+				CloseHandle(mine);
 		};
 		for (uint32_t i = 0; i < kSlots; ++i)
 		{
 			open(shared.depth[i], sceneDepth[i]);
 			open(shared.motion[i], sceneMotion[i]);
+			sceneHudless[i].Reset();
+			if (shared.hudless[i] != 0u)
+				open(shared.hudless[i], sceneHudless[i]);
 		}
 		open(shared.fence, sceneFence);
 		sceneWidth = shared.width;
@@ -859,6 +872,44 @@ private:
 			sceneFence.Reset();
 		shared.opened.store(made, std::memory_order_release);
 		Say(FAILED(hr) ? "warn" : "info", "host: the game's depth and motion vectors, %ux%u: 0x%08x", sceneWidth, sceneHeight, static_cast<unsigned>(hr));
+		// Its values have to mean what the picture's do
+		hudlessRead = static_cast<DXGI_FORMAT>(shared.hudlessFormat);
+		if (sceneHudless[0] && SUCCEEDED(hr))
+		{
+			const D3D12_RESOURCE_DESC d = sceneHudless[0]->GetDesc();
+			const bool fits = WorkFormat(hudlessRead) == workFormat && d.Width == width && d.Height == height;
+			Say("info", "host: the picture without the interface, %llux%u in format %u: %s", static_cast<unsigned long long>(d.Width), d.Height, shared.hudlessFormat,
+				fits ? "for the generator" : "not used, the game's picture is another one");
+		}
+	}
+	// The picture without the game's interface, for the generator. Null: there is none
+	ID3D12Resource* TakeHudless(const SceneFrame& scene, uint32_t slot) noexcept
+	{
+		ID3D12Resource* const from = (scene.flags & kSceneHudless) != 0u ? sceneHudless[slot].Get() : nullptr;
+		if (!from || hudlessFailed || WorkFormat(hudlessRead) != workFormat)
+			return nullptr;
+		const D3D12_RESOURCE_DESC d = from->GetDesc();
+		if (d.Width != width || d.Height != height)
+			return nullptr;
+		if (!hudless)
+		{
+			HRESULT hr = S_OK;
+			hudless = Texture(width, height, workFormat, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_HEAP_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, hr);
+			if (!hudless)
+			{
+				hudlessFailed = true;
+				Say("warn", "host: no texture for the picture without the interface: 0x%08x", static_cast<unsigned>(hr));
+				return nullptr;
+			}
+		}
+		D3D12_RESOURCE_BARRIER b[2] = { Transition(from, kCommon, kRead), Transition(hudless.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kWrite) };
+		workList->ResourceBarrier(2, b);
+		const uint32_t take[4] = { width, height, (scene.flags & kSceneHudlessBottomUp) != 0u ? 1u : 0u, 0u };
+		Pass(takePso.Get(), from, hudlessRead, hudless.Get(), take, width, height);
+		for (auto& t : b)
+			std::swap(t.Transition.StateBefore, t.Transition.StateAfter);
+		workList->ResourceBarrier(2, b);
+		return hudless.Get();
 	}
 
 	// What there is for this picture. Its motion vectors go to the one handed over before it, which has to be the last one made here
@@ -881,7 +932,8 @@ private:
 	}
 
 	// flowed: the optical flow holds this picture's motion. first: there is no picture before it
-	void ScenePass(const SceneFrame& s, uint32_t slot, bool flowed, bool first) noexcept
+	// alone: the scene is there without the interface, too, so the generator doesn't have to be told where that is
+	void ScenePass(const SceneFrame& s, uint32_t slot, bool flowed, bool first, bool alone) noexcept
 	{
 		enum : uint32_t { kFlow = 1u, kDepth = 2u, kVectors = 4u, kReversed = 8u, kCamera = 16u, kBefore = 32u }; // of the shader
 		struct Constants
@@ -901,7 +953,7 @@ private:
 		}
 		const auto flag = [&](uint32_t scene, uint32_t shader) { return here && (s.flags & scene) != 0u ? shader : 0u; };
 		c.flags = (flowed ? kFlow : 0u) | flag(kSceneDepth, kDepth) | flag(kSceneMotion, kVectors) | flag(kSceneReversed, kReversed) | flag(kSceneCamera, kCamera) |
-			(first ? 0u : kBefore);
+			(first || alone ? 0u : kBefore);
 
 		ID3D12DescriptorHeap* heaps[] = { workHeap.Get() };
 		workList->SetDescriptorHeaps(1, heaps);
@@ -1063,11 +1115,13 @@ private:
 		GamePicture game{ number, block.pictureCalls[slot], block.pictureBegan[slot], block.pictureCalled[slot], 0, block.held.load(std::memory_order_relaxed) };
 		if (const int64_t t = Now(); drawing || t - at < TicksPerSecond() / 1000) // else it was so before anybody looked
 			game.drawn = t;
+		block.throughAt[slot].store(game.drawn, std::memory_order_relaxed);
+		block.through.store(number, std::memory_order_release);
 		measure.Arrived(game);
 		if (measure.On())
 		{
 			warp.Listen(start.ini, OwnProcess());
-			measure.Look(LUID{ block.request.luidLow, block.request.luidHigh });
+			measure.Look(LUID{ block.request.luidLow, block.request.luidHigh }, block.gamePid);
 		}
 
 		Group* group = nullptr;
@@ -1242,6 +1296,7 @@ private:
 		if (first)
 			flow.Reset();
 		const bool sceneHere = (scene.flags & kSceneDepth) != 0u, vectors = (scene.flags & kSceneMotion) != 0u;
+		ID3D12Resource* const without = TakeHudless(scene, slot);
 		D3D12_RESOURCE_BARRIER s[2]{};
 		if (sceneHere)
 		{
@@ -1257,7 +1312,7 @@ private:
 		const bool flowed = dispatched && flow.FlowValid(), valid = flowed || (dispatched && vectors);
 		D3D12_RESOURCE_BARRIER b{};
 		if ((sceneHere || !depthFlat) && dispatched)
-			ScenePass(scene, slot, flowed, first);
+			ScenePass(scene, slot, flowed, first, without != nullptr);
 		else
 		{
 			b = Transition(motion.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kWrite);
@@ -1276,10 +1331,14 @@ private:
 
 		const auto index = static_cast<uint32_t>(&g - groups.data());
 		warp.Forget(index);
-		if ((Settings().warp || latencyOn.load(std::memory_order_relaxed)) && valid && !first && !warpFailed)
+		if ((Settings().warp || latencyOn.load(std::memory_order_relaxed)) && !warpFailed)
 		{
 			if (warp.Prepare(device.Get(), start.ini, OwnProcess(), width, height, motionWidth, motionHeight, workFormat))
-				warp.Keep(workList.Get(), index, motion.Get(), sceneHere ? scene.verticalFov : 0.0f);
+			{
+				warp.Copy(workList.Get(), g.picture.Get(), pictures + 1u);
+				if (valid && !first)
+					warp.Keep(workList.Get(), index, motion.Get(), sceneHere ? scene.verticalFov : 0.0f);
+			}
 			else
 			{
 				warpFailed = true;
@@ -1300,6 +1359,7 @@ private:
 		in.picture = g.picture.Get();
 		in.motion = motion.Get();
 		in.depth = depth.Get();
+		in.hudless = without;
 		in.width = width;
 		in.height = height;
 		in.motionWidth = motionWidth;
@@ -1975,7 +2035,9 @@ private:
 	bool bottomUp = false;
 	ComPtr<ID3D12Resource> slots[kSlots], motion, depth;
 	bool depthFlat = true; // nothing but one value in it
-	ComPtr<ID3D12Resource> sceneDepth[kSlots], sceneMotion[kSlots];
+	ComPtr<ID3D12Resource> sceneDepth[kSlots], sceneMotion[kSlots], sceneHudless[kSlots], hudless;
+	DXGI_FORMAT hudlessRead = DXGI_FORMAT_UNKNOWN;
+	bool hudlessFailed = false;
 	ComPtr<ID3D12Fence> sceneFence;
 	uint32_t sceneGeneration = 0u, sceneWidth = 0u, sceneHeight = 0u, sceneKind = 0u, sceneChanges = 0u;
 	OpticalFlowDx12 flow;

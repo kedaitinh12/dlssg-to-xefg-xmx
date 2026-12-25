@@ -268,6 +268,100 @@ int main(int argc, char**)
 		CHECK(!TurnOf(s, s.size(), focal).known); // everything goes its own way
 	}
 
+	// What the pictures before and behind a frame have beyond its edges
+	{
+		const double focal = Focal(1080.0, 1.03);
+		const Turn seen{ 0.04, -0.01, true };
+		const Beyond newer = BeyondOf(1920.0, 1080.0, ToNewer(seen, 0.25), focal), older = BeyondOf(1920.0, 1080.0, ToOlder(seen, 0.25), focal);
+		CHECK(newer.right > 45.0 && newer.left == 0.0 && newer.bottom == 0.0);
+		CHECK(older.left > 12.0 && older.left < 20.0 && older.right == 0.0 && older.top == 0.0);
+		const Beyond up = BeyondOf(1920.0, 1080.0, { 0.0, -0.01, true }, focal);
+		CHECK(up.top > 9.0 && up.bottom == 0.0 && up.left == 0.0 && up.right == 0.0);
+		CHECK(BeyondOf(1920.0, 1080.0, ToNewer(seen, 1.0), focal).right == 0.0); // the newer one itself
+		const Beyond both = Most(newer, older);
+		CHECK(both.right == newer.right && both.left == older.left);
+		// A place within that is in the picture: turned by as much the other way
+		for (const double y : { -500.0, 0.0, 500.0 })
+		{
+			const Turn by = ToNewer(seen, 0.25);
+			const Place in = Turned({ 960.0 + newer.right, y }, -by.right, -by.down, focal);
+			CHECK(in.x < 960.0 && in.x > 900.0);
+		}
+	}
+
+	// A hero seen from behind is held whole or not at all, and what is small or at the side is each pixel's own
+	{
+		const double focal = Focal(1080.0, 1.03);
+		std::mt19937 rng(5);
+		const Turn turn{ 0.02, 0.0, true };
+		const auto picture = [&](auto&& stands) {
+			std::array<MotionSample, Figure::kCells> s{};
+			for (uint32_t i = 0u; i < Figure::kCells; ++i)
+			{
+				const double x = (i % 32u + 0.5) * 60.0 - 960.0, y = (static_cast<double>(i / 32u) + 0.5) * 60.0 - 540.0;
+				const Place was = Turned({ x, y }, turn.right, turn.down, focal);
+				const int does = stands(i % 32u, i / 32u); // 0: turns with the view, 1: stands still, 2: goes its own way
+				const float vx = does == 1 ? 0.0f : static_cast<float>(was.x - x), vy = does == 1 ? 0.0f : static_cast<float>(was.y - y);
+				s[i] = { static_cast<float>(x), static_cast<float>(y), does == 2 ? vx * 0.4f : vx, does == 2 ? vy + 14.0f : vy };
+			}
+			return s;
+		};
+		const auto hero = [](uint32_t x, uint32_t y) { return x >= 13u && x < 19u && y >= 6u && y < 17u; };
+		std::uniform_real_distribution<double> chance(0.0, 1.0);
+		const auto counts = [&](const Figure& f) {
+			std::array<int, 4> n{}, out{};
+			for (uint32_t i = 0u; i < Figure::kCells; ++i)
+				++(hero(i % 32u, i / 32u) ? n : out)[static_cast<size_t>(f.At(i % 32u, i / 32u))];
+			return std::pair{ n, out };
+		};
+		{
+			// Four fifths of it stand still in each picture, other ones each time, and three places never do
+			Figure f;
+			for (int n = 0; n < 40; ++n)
+				f.Learn(picture([&](uint32_t x, uint32_t y) { return !hero(x, y) ? 0 : chance(rng) < 0.85 && !(y == 10u && x >= 14u && x < 17u) ? 1 : 2; }), nullptr, turn, focal);
+			const auto [in, out] = counts(f);
+			CHECK(in[static_cast<size_t>(Figure::Cell::Held)] >= 30 && in[static_cast<size_t>(Figure::Cell::AsItIs)] + in[static_cast<size_t>(Figure::Cell::Dropped)] <= 4);
+			CHECK(out[static_cast<size_t>(Figure::Cell::Held)] == 0 && out[static_cast<size_t>(Figure::Cell::Dropped)] == 0);
+			CHECK(f.At(15u, 10u) == Figure::Cell::Held); // a gap in it
+			const auto packed = f.Packed();
+			CHECK((packed[(10u * 32u + 15u) / 16u] >> ((10u * 32u + 15u) % 16u * 2u) & 3u) == static_cast<uint32_t>(Figure::Cell::Held));
+			// It runs now, and little of it matches
+			for (int n = 0; n < 40; ++n)
+				f.Learn(picture([&](uint32_t x, uint32_t y) { return !hero(x, y) ? 0 : y < 9u || chance(rng) < 0.3 ? 1 : 2; }), nullptr, turn, focal);
+			const auto [less, others] = counts(f);
+			CHECK(less[static_cast<size_t>(Figure::Cell::Held)] == 0 && less[static_cast<size_t>(Figure::Cell::Edge)] == 0 && less[static_cast<size_t>(Figure::Cell::Dropped)] >= 24);
+			CHECK(others[static_cast<size_t>(Figure::Cell::Held)] == 0);
+			// And it is gone: the scene is seen where it was
+			for (int n = 0; n < 40; ++n)
+				f.Learn(picture([](uint32_t, uint32_t) { return 0; }), nullptr, turn, focal);
+			CHECK(f.At(15u, 10u) == Figure::Cell::AsItIs && f.At(15u, 7u) == Figure::Cell::AsItIs);
+		}
+		Figure none, small, menu, car;
+		for (int n = 0; n < 40; ++n)
+		{
+			none.Learn(picture([](uint32_t, uint32_t) { return 0; }), nullptr, turn, focal);
+			small.Learn(picture([](uint32_t x, uint32_t y) { return (x == 15u || x == 16u) && y == 8u ? 1 : 0; }), nullptr, turn, focal); // a crosshair
+			menu.Learn(picture([](uint32_t, uint32_t y) { return y < 15u ? 1 : 0; }), nullptr, turn, focal);
+			car.Learn(picture([](uint32_t x, uint32_t y) { return y < 2u || y >= 12u || x < 2u || x >= 30u ? 1 : 0; }), nullptr, turn, focal);
+		}
+		const auto all = [](const Figure& f, Figure::Cell what) {
+			uint32_t n = 0u;
+			for (uint32_t i = 0u; i < Figure::kCells; ++i)
+				n += f.At(i % 32u, i / 32u) == what;
+			return n;
+		};
+		CHECK(all(none, Figure::Cell::AsItIs) == Figure::kCells && all(small, Figure::Cell::AsItIs) == Figure::kCells && all(menu, Figure::Cell::AsItIs) == Figure::kCells);
+		CHECK(car.At(16u, 15u) == Figure::Cell::Held && car.At(16u, 7u) == Figure::Cell::AsItIs); // the wheel, and not what is seen through the window
+		// What the pictures say counts where the motion has nothing of it
+		Figure shown;
+		std::array<float, Figure::kCells> pictures{};
+		for (uint32_t i = 0u; i < Figure::kCells; ++i)
+			pictures[i] = hero(i % 32u, i / 32u) ? 1.0f : -1.0f;
+		for (int n = 0; n < 40; ++n)
+			shown.Learn(picture([](uint32_t, uint32_t) { return 0; }), pictures.data(), turn, focal);
+		CHECK(shown.At(16u, 12u) == Figure::Cell::Held);
+	}
+
 	// Players and games
 	struct Case
 	{

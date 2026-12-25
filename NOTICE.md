@@ -1,5 +1,11 @@
 # Third-party notices
 
+## OpenSR
+
+`third_party/opensr/opensr_api.h` is the C API of [OpenSR](https://github.com/OpenNeuralRendering/OpenSR) (`runtime/include/opensr_api.h` at commit `e689b86`),
+Copyright (c) 2026 OpenNR, GPL-3.0-or-later (`third_party/opensr/LICENSE`). The standalone calls the player's own `OpenSrRuntime.dll` through it
+(`src/standalone/front/UpscalerOpenSr.cpp`). Neither that dll nor NVIDIA's `nvngx_dlss.dll` is in this repository or in what it releases.
+
 ## MFG-Unlocker
 
 `src/MfgPort/` and the model port in `src/MfgKernels.cpp` are ported from
@@ -170,6 +176,8 @@ Fork arithmetic modifications in W1c (only two locations):
 - That they take every output size, 8-bit outputs, depth that isn't inverted (`NORMAL_DEPTH`) and motion vectors of the output's size (`FULL_MOTION`)
   follows **Valarck82/Delta-FG** Build 70 (GPL-3.0). `third_party/delta_fg/DeltaFlowMap.hlsl`, the `MODEL16` path of `DeltaWarpMap.hlsl` and
   `flowMoved()` in `DeltaFlow.hlsli`, which do the same for XeFG's model 16, are this mod's own; the rest of `DeltaFlow.hlsli` was in the compositions.
+- `third_party/delta_fg/DeltaTurn.glsl`, `DeltaTurn.hlsli` and what the other shaders do with `TURNS` or the word of a turn (generated frames along the
+  camera's turn, `src/CurvedFrames.h`) are this mod's own. The `*Turn.spv` are the Vulkan shaders above with `TURNS`; those without it are unchanged.
 
 ### ColumnSplat (Delta-FG)
 - `third_party/delta_fg/DeltaSplat.comp`, the `COLUMNS` path in `third_party/delta_fg/DeltaMotionMap.comp`,
@@ -248,8 +256,9 @@ Fork arithmetic modifications in W1c (only two locations):
 - `third_party/optical_f5low`: **Optical F5Low**, motion estimated from the picture, by **janblade** (OptiScaler-F5-DLSSNR-Multipass, GPL-3.0,
   commit `f8d6cc3f`; whose ideas it uses is in that repository's `docs/CREDITS.md`). Changed here: no debug view, and no state that a
   compute queue can't use.
-- `third_party/scene_feed`: **MFG-Unlocker**'s scene feed 1.8.1 (dashdogy, MIT, Copyright (c) 2026 Michael Robles). What is changed is in the
-  README there. `src/standalone/scene/shim/ui_host.h` has `ReadOnOff` of the same project.
+- `third_party/scene_feed`: **MFG-Unlocker**'s scene feed 1.8.1 (dashdogy, MIT, Copyright (c) 2026 Michael Robles), with changes from **MFG
+  Unlock** 2.1.1 (commit `069406c`, MIT, Copyright (c) 2026 ImDreamt, `third_party/scene_feed/LICENSE-MFG-Unlock`). Which these are and what
+  else is changed is in the README there. `src/standalone/scene/shim/ui_host.h` has `ReadOnOff` of MFG-Unlocker.
 - `third_party/fsr1`: **AMD FidelityFX Super Resolution 1.0** (`ffx_a.h`, `ffx_fsr1.h`, MIT, Copyright (c) 2021 Advanced Micro Devices, Inc.).
 - `src/standalone/shaders/Mako.hlsli`: **MAKO**'s spatial scaler (`spatial_scaling.comp`, Copyright (C) 2025-2026 Eugenio Segala and
   contributors, GPL-3.0-or-later), with **Longshot**'s limits for light past 1 (`gpu/vk/shaders/mako_scale.comp`, Copyright (C) 2026 the
@@ -274,5 +283,7 @@ Fork arithmetic modifications in W1c (only two locations):
 - Frame Warp: `AxisCalibrator` in `src/WarpProbePolicy.h`, how the mouse's counts are measured against the turns of the view, is ported from
   **vodka** by skuza-oss (`crates/larp-gpu/src/framewarp.rs`, GPL-3.0), after **reflex2-framewarp-reshade** (MIT, Copyright (c) 2026
   chasmlol). The rest of it (`src/warp/`, `src/standalone/Warp.cpp`, `Mouse.cpp` and the shaders) is this mod's own.
+- `Holder` in `src/standalone/PacerPolicy.h`, how long a game is kept from working ahead of the graphics card, follows **LarpSandwich Native**
+  (GPL-3.0-or-later): how much of the wait stays, and how fast that is followed. No code of it is used.
 - The names that the anti-cheat check looks for are from **MFG-Unlocker** (`census_policy.h`, dashdogy, MIT). The start guard follows the
   idea of **MFG Unlock**'s `start_guard.hpp` (ImDreamt, MIT).

@@ -221,8 +221,7 @@ bool Front::Start(HMODULE self, bool fromOutside) noexcept
 		FrontLog("off: anti-cheat (%ls). This isn't for games with anti-cheat", found);
 		return false;
 	}
-	scene = sizeof(void*) == 8u && (GetPrivateProfileIntW(L"Standalone", L"SceneData", 0, ini.c_str()) != 0 ||
-		GetPrivateProfileIntW(L"Standalone", L"SuperResolution", 0, ini.c_str()) != 0);
+	scene = GetPrivateProfileIntW(L"Standalone", L"SceneData", 0, ini.c_str()) != 0 || GetPrivateProfileIntW(L"Standalone", L"SuperResolution", 0, ini.c_str()) != 0;
 	bool hadScene = false;
 	if (LeaveOut(hadScene))
 	{
@@ -452,8 +451,16 @@ Step Front::Next(const Picture& picture, uint64_t taken, void (*drawn)(uint64_t 
 	// The game can't be held back from outside: what comes sooner than the display can show is left out
 	if (outside && !thinner.Take(called, covered ? block->minimumInterval.load(std::memory_order_acquire) : 0))
 		return Step::Nothing;
-	if (!outside && block->oneAhead.load(std::memory_order_relaxed) != 0u && last >= firstOfGeneration)
+	const bool low = !outside && block->oneAhead.load(std::memory_order_relaxed) != 0u;
+	if (low && last >= firstOfGeneration)
 		drawn(last, 100u);
+	if (!low)
+		holder.reset();
+	else if (!holder)
+	{
+		holder.emplace(TicksPerSecond());
+		through = block->through.load(std::memory_order_acquire);
+	}
 
 	int64_t held = 0;
 	if (covered && !outside)
@@ -517,7 +524,26 @@ void Front::CallIsOver() noexcept
 	if (!gShowing)
 		return;
 	gShowing = false;
-	Get().cameBack.store(Now(), std::memory_order_relaxed);
+	Front& front = Get();
+	const int64_t at = front.GoesOn();
+	if (at != 0)
+		WaitUntil(at);
+	front.cameBack.store(Now(), std::memory_order_relaxed);
+}
+
+// When the game may go on with its next picture. 0: at once
+int64_t Front::GoesOn() noexcept
+{
+	std::scoped_lock lock(mutex);
+	if (!holder || !handed)
+		return 0;
+	handed = false;
+	const uint64_t newest = block->through.load(std::memory_order_acquire);
+	for (through = (std::max)(through + 1u, newest >= kSlots ? newest - kSlots + 1u : 0u); through <= newest; ++through)
+		holder->Through(through, block->throughAt[through % kSlots].load(std::memory_order_relaxed));
+	through = newest;
+	const int64_t now = Now(), at = holder->Next(number, called, now);
+	return at > now ? at : 0;
 }
 
 void Front::Handed() noexcept
@@ -530,6 +556,7 @@ void Front::Handed() noexcept
 	block->pictureGeneration[slot].store(opened, std::memory_order_relaxed);
 	block->picture.store(number, std::memory_order_release);
 	SetEvent(wake);
+	handed = true;
 }
 
 void Front::CloseShared() noexcept

@@ -98,6 +98,8 @@ struct CallContext
 	bool runCleanerUiProbe = false;
 	bool cleanerUiLayer = true;
 	ID3D12Resource* cleanerUiPictures[2]{}; // xefg_optical_d3d12::SetCleanerUiPictures
+	ID3D12Resource* cleanerUiShown[2]{};    // the same, if XeFG has the ones above in their place
+	uint64_t composedBefore = 0;            // host route: this mod's compositions up to this Execute
 	uint64_t cleanerUiFramesBefore = 0; // host route: whether this Execute had Cleaner UI in it
 	ShareFlowsMode shareFlowsMode = ShareFlowsMode::PerFrame;
 	uint64_t shareGeneration = 0;
@@ -161,7 +163,7 @@ inline void RunBefore(CallContext& ctx, xefgd_handle_t context, ID3D12GraphicsCo
 	if (params)
 		CurvedFrames::Begin(params->prev.viewMatrix, params->next.viewMatrix, params->next.projectionMatrix, params->next.resetHistory != 0u);
 	if (ctx.opticalD3d12)
-		xefg_optical_d3d12::SetCleanerUiPictures(ctx.cleanerUiPictures[0], ctx.cleanerUiPictures[1]);
+		xefg_optical_d3d12::SetCleanerUiPictures(ctx.cleanerUiPictures[0], ctx.cleanerUiPictures[1], ctx.cleanerUiShown[0], ctx.cleanerUiShown[1]);
 	if (ctx.adoptCuda)
 	{
 		xefg_cuda::Adopt(cmdList);

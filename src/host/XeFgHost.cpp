@@ -849,6 +849,7 @@ struct HostHudTierRuntime
 	HudTier::ActiveTier loggedTier = HudTier::ActiveTier::Interpolated;
 	uint32_t cleanerUiRealPair = 0;
 	OpticalD3d12Policy::HudBareWait cleanerUiWait;
+	bool cleanerUiFeeds = false; // XeFG gets the pictures without interface in place of the shown ones in this pair
 	bool cleanerUiWaits = false; // for the other picture without interface of the pair
 	FineFlow::OfPair flowSize;
 	bool loggedOverlay = false;
@@ -1072,6 +1073,9 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 		hudInputs.cleanerUiFrozen = cleanerUiFrozen;
 		rt.lastDecision = rt.state.Evaluate(hudInputs);
 		rt.cleanerUiWaits = rt.cleanerUiWait.Wait(olderFits, newerFits) && rt.lastDecision.cleanerUiByImage;
+		// Once they are known to be of use, XeFG's networks work on them (as FrameGenerator)
+		rt.cleanerUiFeeds = params->next.resetHistory == 0u && rt.lastDecision.runCleanerUi && rt.lastDecision.cleanerUiByImage &&
+			!rt.cleanerUiWaits && olderFits && newerFits && optStatus.cleanerUiCanFeed && hudComputeReady;
 
 		if (!rt.hasLoggedTier || rt.lastDecision.activeTier != rt.loggedTier)
 		{
@@ -1127,7 +1131,7 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 	planIn.canUseHudlessAsScene = assessed.hudlessStructurallyValid && prevHudlessValid;
 	planIn.hasCompositeHudless = assessed.hasGameHudless && (assessed.hudlessStructurallyValid || assessed.hudlessFormatMismatch);
 	planIn.useXeFgNativeUi = rt.lastDecision.useXeFgNativeUi;
-	planIn.useHudlessAsSceneSource = rt.lastDecision.useHudlessAsSceneSource;
+	planIn.useHudlessAsSceneSource = rt.lastDecision.useHudlessAsSceneSource || rt.cleanerUiFeeds;
 	planIn.substituteBackbufferForHudless = rt.lastDecision.substituteBackbufferForHudless;
 	planIn.runToneMapMatch = rt.lastDecision.runToneMapMatch;
 	planIn.runHudDiffGuard = rt.lastDecision.runHudDiffGuard;
@@ -1190,6 +1194,13 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 		}
 	}
 
+	if (rt.cleanerUiFeeds && plan.patchUseHudlessAsScene && outCtx.cleanerUiPictures[1])
+	{
+		outCtx.cleanerUiShown[0] = prevBbRes;
+		outCtx.cleanerUiShown[1] = bbRes;
+		outCtx.composedBefore = xefg_optical_d3d12::GetStatus().committed;
+		outCtx.runHostHudPost = true;
+	}
 	if (plan.runHudDiffComposite || plan.runStaticHudComposite || plan.runSplitCompare)
 		outCtx.runHostHudPost = true;
 }
@@ -1249,6 +1260,9 @@ void PostHostHudExecute(xefgd_handle_t /*context*/, ID3D12GraphicsCommandList* c
 	constexpr D3D12_RESOURCE_STATES kInputState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 	constexpr D3D12_RESOURCE_STATES kOutputState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 
+	// XeFG's own composition has no interface where it got the pictures without: it gets the newer frame's
+	const bool interfaceMissing = ctx.cleanerUiShown[1] && xefg_optical_d3d12::GetStatus().committed < ctx.composedBefore + plan.outCount;
+
 	bool didDispatch = false;
 	const uint32_t outEnd = std::min<uint32_t>(plan.outFirst + plan.outCount, origParams->numInterpolatedFrames);
 	for (uint32_t i = plan.outFirst; i < outEnd; ++i)
@@ -1274,7 +1288,7 @@ void PostHostHudExecute(xefgd_handle_t /*context*/, ID3D12GraphicsCommandList* c
 		}
 		else
 		{
-			if (plan.runHudDiffComposite && compositeHudless)
+			if ((plan.runHudDiffComposite || interfaceMissing) && compositeHudless)
 			{
 				const bool useHudAlpha = Plugin::options.hudAlphaComposite.load(std::memory_order_relaxed);
 				const bool debugAlphaGray = Plugin::options.hudDebugAlphaGray.load(std::memory_order_relaxed);
@@ -1340,7 +1354,10 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 			mMeta.gpu = xefg_wmma::Snapshot().gpuName;
 			Microsoft::WRL::ComPtr<ID3D12Device> mDevice;
 			if (cmdList && SUCCEEDED(cmdList->GetDevice(IID_PPV_ARGS(&mDevice))))
+			{
 				mMeta.driver = xefg_measure::DriverVersion(mDevice.Get());
+				mMeta.card = xefg_measure::CardOf(mDevice.Get());
+			}
 			mMeta.mult = mTotal + 1u;
 			mMeta.width = bw;
 			mMeta.height = bh;

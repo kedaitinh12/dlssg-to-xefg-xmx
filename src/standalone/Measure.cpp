@@ -111,6 +111,8 @@ void Meter::Want(bool table, bool wants, bool test, const wchar_t* ini, uint32_t
 		text[0] = 0;
 	}
 	any.store(is, std::memory_order_relaxed);
+	if (!is)
+		Rest();
 	if (!wantsFile || file)
 		return;
 	try
@@ -162,7 +164,20 @@ void Meter::Arrived(const GamePicture& p) noexcept
 	}
 }
 
-void Meter::Look(const LUID& adapter) noexcept { busy.store(load.Next(adapter, Now()), std::memory_order_relaxed); }
+void Meter::Look(const LUID& adapter, uint32_t process) noexcept
+{
+	busy.store(load.Next(adapter, Now()), std::memory_order_relaxed);
+	std::scoped_lock guard(mutex);
+	if (On())
+		sensors.Start(adapter, process);
+}
+
+void Meter::Rest() noexcept
+{
+	std::scoped_lock guard(mutex);
+	sensors.Stop();
+	source.card = {};
+}
 
 void Meter::Click(int64_t at) noexcept
 {
@@ -188,6 +203,7 @@ void Meter::Frame(ShownFrame f, IDXGISwapChain3* surface, bool vsync) noexcept
 			for (const GamePicture& p : arrived)
 				numbers.Picture(p);
 			arrived.clear();
+			sensors.Latest(source.card);
 		}
 		UINT present = 0u;
 		f.present = SUCCEEDED(surface->GetLastPresentCount(&present)) ? present : 0u;
@@ -258,8 +274,7 @@ const char* Meter::Text(double makeMs, uint32_t frames) noexcept
 			line("   mouse click to %s %.0f ms, %zu clicks\n", t.display ? "display" : "the call that shows it", t.clickMs, t.clicks);
 		if (makeMs > 0.0 && frames != 0u)
 			line("   %u generated in %.1f ms\n", frames, makeMs);
-		if (card >= 0.0)
-			line("Graphics card  %.0f %%\n", card * 100.0);
+		line("%s", CardLines(card, source.card).c_str());
 		if (used != 0u && text[used - 1u] == '\n')
 			text[used - 1u] = 0;
 	}
@@ -276,6 +291,7 @@ void Meter::Stop() noexcept
 	file = nullptr;
 	on = wantsFile = false;
 	any.store(false, std::memory_order_relaxed);
+	Rest();
 	name[0] = 0;
 }
 

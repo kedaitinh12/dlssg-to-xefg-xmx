@@ -47,6 +47,8 @@
       <ConformanceMode>true</ConformanceMode>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <!-- The game in Vulkan. Without the headers it isn't there -->
+      <AdditionalIncludeDirectories Condition="'$(VulkanIncludeDir)' != ''">$(VulkanIncludeDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreadedDebug</RuntimeLibrary>
       <RuntimeLibrary Condition="'$(Configuration)'=='Release'">MultiThreaded</RuntimeLibrary>
       <FunctionLevelLinking Condition="'$(Configuration)'=='Release'">true</FunctionLevelLinking>
@@ -62,11 +64,15 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="standalone_test.cpp" />
+    <ClCompile Include="standalone_test.cpp">
+      <AdditionalIncludeDirectories Condition="'$(Platform)'=='x64'">$(XemfgSrGenerated);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
   </ItemGroup>
   <Import Project="..\..\src\standalone\front\Upscaler.props" Condition="'$(Platform)'=='x64'" />
   <ItemGroup Condition="'$(Platform)'=='x64'">
     <FxCompile Include="..\..\src\standalone\shaders\Edge.hlsl" />
+    <FxCompile Include="..\..\src\standalone\shaders\WarpHold.hlsl" />
+    <FxCompile Include="..\..\src\warp\shaders\HostWarpDraw.hlsl" />
     <ClCompile Include="..\..\src\standalone\Edges.cpp">
       <AdditionalIncludeDirectories>$(XemfgSrGenerated);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>

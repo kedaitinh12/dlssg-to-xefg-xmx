@@ -10,6 +10,8 @@
 // - An application's frame starts where its last call that shows a picture came back, as PresentMon has it.
 // - A generated frame's place in the game's time is known, not guessed: AnimationError is what is left between that and the display.
 
+#include "../Timing/CardPolicy.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -121,6 +123,7 @@ struct MeasureSource // what is the same in every line
 	uint32_t process = 0u;
 	uint64_t chain = 0u;
 	bool vsync = false;
+	xefg_card::Reading card; // the last one: it is asked once a second
 };
 
 class Measurements
@@ -198,7 +201,8 @@ public:
 	static const char* Header() noexcept
 	{
 		return "Application,ProcessID,SwapChainAddress,PresentRuntime,SyncInterval,PresentFlags,AllowsTearing,PresentMode,FrameType,CPUStartTime,FrameTime,CPUBusy,CPUWait,"
-			"GPULatency,GPUTime,GPUBusy,GPUWait,DisplayLatency,DisplayedTime,AnimationError,AnimationTime,ClickToPhotonLatency,MsBetweenPresents,MsRenderPresentLatency";
+			"GPULatency,GPUTime,GPUBusy,GPUWait,DisplayLatency,DisplayedTime,AnimationError,AnimationTime,ClickToPhotonLatency,MsBetweenPresents,MsRenderPresentLatency,"
+			"GPUFrequency,GPUPowerPercent,GPUTemperature,GameMemoryInRamMB"; // the last four aren't PresentMon's: what reads its files goes by the names
 	}
 
 	// For the table on the screen, over the last frames
@@ -297,6 +301,8 @@ private:
 		number(click, click ? Ms(f.displayed - k->click) : 0.0);
 		number(before.shown != 0, Ms(f.shown - before.shown));
 		number(own && k->p.drawn != 0, own ? Ms(k->p.drawn - k->p.called) : 0.0);
+		for (const double v : { source.card.clockMHz, source.card.powerPercent, source.card.celsius, source.card.inRamMB })
+			number(v >= 0.0, v);
 		line += '\n';
 
 		// The same for the table. Without the display's times the calls have to do
@@ -358,6 +364,29 @@ private:
 	std::array<uint64_t, kEngines> before = [] { std::array<uint64_t, kEngines> none; none.fill(kSilent); return none; }();
 	int64_t last = 0;
 };
+
+// What the graphics card says of itself, for the table. busy: 0 to 1, below 0 when it isn't known, as with everything here: then it isn't there
+inline std::string CardLines(double busy, const xefg_card::Reading& r)
+{
+	std::string s;
+	const auto add = [&s](double v, const char* format) {
+		if (v >= 0.0)
+			s += (s.empty() ? "" : ", ") + xefg_card::Number(v, format);
+	};
+	add(busy < 0.0 ? busy : busy * 100.0, "%.0f %%");
+	add(r.clockMHz, "%.0f MHz");
+	add(r.celsius, "%.0f C");
+	add(r.powerPercent, "%.0f %% of its power");
+	if (!s.empty())
+		s = "Graphics card  " + s + "\n";
+	if (r.gameMB >= 0.0)
+		s += "   the game has " + xefg_card::Number(r.gameMB, "%.0f") + " MB on it, and may have " + xefg_card::Number(r.gameMayMB, "%.0f") + "\n";
+	if (r.slowed != xefg_card::kSlowedUnknown && r.slowed != 0u)
+		s += "   its clock is held back: " + xefg_card::SlowedText(r.slowed, ", ") + "\n";
+	if (xefg_card::Spills(r.inRamMB))
+		s += "   its memory is full: " + xefg_card::Number(r.inRamMB, "%.0f") + " MB of the game went into RAM, which stutters\n";
+	return s;
+}
 
 // What keeps the game from being quicker. gpuBusy: the share of its time that the graphics card works, below 0 when it isn't known
 enum class HeldBy : uint8_t { Unknown, Display, GraphicsCard, Processor };

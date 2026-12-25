@@ -613,7 +613,7 @@ void Prune() noexcept // gMutex held
 // ID3D12Device2::CreatePipelineState and ID3D12Device4::CreateCommandList1. Command list: the methods that carry
 // compute recording state.
 constexpr int kCreateComputePipelineState = 11, kCreateCommandList = 12, kCreateRootSignature = 16, kSetResidencyPriority = 46, kCreatePipelineState = 47, kCreateCommandList1 = 51;
-constexpr int kCreateShaderResourceView = 18, kCreateUnorderedAccessView = 19, kCopyDescriptors = 23, kCopyDescriptorsSimple = 24, kCreatePlacedResource = 29;
+constexpr int kCreateDescriptorHeap = 14, kCreateShaderResourceView = 18, kCreateUnorderedAccessView = 19, kCopyDescriptors = 23, kCopyDescriptorsSimple = 24, kCreatePlacedResource = 29;
 constexpr int kReset = 10, kDispatch = 14, kSetPipelineState = 25, kSetDescriptorHeaps = 28,
     kSetComputeRootSignature = 29, kSetComputeRootDescriptorTable = 31, kSetComputeRoot32BitConstant = 33,
     kSetComputeRoot32BitConstants = 35;
@@ -727,11 +727,31 @@ bool ApplyDeviceExtraSlots(void** vtable, std::span<const Hook> hooks) noexcept
     return true;
 }
 
+using CreateDescriptorHeapFn = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, const D3D12_DESCRIPTOR_HEAP_DESC*, REFIID, void**);
 using CreateSrvFn = void(STDMETHODCALLTYPE*)(ID3D12Device*, ID3D12Resource*, const D3D12_SHADER_RESOURCE_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE);
 using CreateUavFn = void(STDMETHODCALLTYPE*)(ID3D12Device*, ID3D12Resource*, ID3D12Resource*, const D3D12_UNORDERED_ACCESS_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE);
 using CopyDescriptorsFn = void(STDMETHODCALLTYPE*)(ID3D12Device*, UINT, const D3D12_CPU_DESCRIPTOR_HANDLE*, const UINT*, UINT, const D3D12_CPU_DESCRIPTOR_HANDLE*, const UINT*, D3D12_DESCRIPTOR_HEAP_TYPE);
 using CopyDescriptorsSimpleFn = void(STDMETHODCALLTYPE*)(ID3D12Device*, UINT, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_DESCRIPTOR_HEAP_TYPE);
 using CreatePlacedResourceFn = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, ID3D12Heap*, UINT64, const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID, void**);
+
+// XeFG's shader visible heap gets some places more, for this mod's own views: a list only reads from one heap
+HRESULT STDMETHODCALLTYPE HookCreateDescriptorHeap(ID3D12Device* self, const D3D12_DESCRIPTOR_HEAP_DESC* desc, REFIID riid, void** out)
+{
+    const auto orig = DeviceOriginal<CreateDescriptorHeapFn>(self, kCreateDescriptorHeap);
+    if (!orig) return E_FAIL;
+    if (desc && out && desc->Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV && (desc->Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) &&
+        xefg_provider_desc::IsInProviderCall())
+    {
+        D3D12_DESCRIPTOR_HEAP_DESC larger = *desc;
+        larger.NumDescriptors += xefg_provider_desc::kOwnDescriptors;
+        if (SUCCEEDED(orig(self, &larger, riid, out)) && *out)
+        {
+            xefg_provider_desc::OnLargerDescriptorHeap(static_cast<IUnknown*>(*out), desc->NumDescriptors);
+            return S_OK;
+        }
+    }
+    return orig(self, desc, riid, out);
+}
 
 void STDMETHODCALLTYPE HookCreateShaderResourceView(ID3D12Device* self, ID3D12Resource* resource,
     const D3D12_SHADER_RESOURCE_VIEW_DESC* desc, D3D12_CPU_DESCRIPTOR_HANDLE dest)
@@ -4018,6 +4038,7 @@ bool InstallProviderDescriptorHooks(ID3D12Device* device) noexcept
     AddDeviceVtable<ID3D12Device10>(device, 10, vtables);
     if (vtables.empty()) return false;
     const Hook hooks[] = {
+        {kCreateDescriptorHeap, reinterpret_cast<void*>(&HookCreateDescriptorHeap)},
         {kCreateShaderResourceView, reinterpret_cast<void*>(&HookCreateShaderResourceView)},
         {kCreateUnorderedAccessView, reinterpret_cast<void*>(&HookCreateUnorderedAccessView)},
         {kCopyDescriptors, reinterpret_cast<void*>(&HookCopyDescriptors)},

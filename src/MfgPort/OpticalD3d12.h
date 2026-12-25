@@ -76,6 +76,7 @@ namespace xefg_optical_d3d12
 		std::string cleanerUiReason = "off";
 		bool cleanerUiByPicture = false; // it can go by the game's pictures without interface, once it's usable
 		HudTier::CleanerUiBy cleanerUiBy = HudTier::CleanerUiBy::Itself; // and whether the last composition did
+		bool cleanerUiCanFeed = false; // the next pair's pictures without interface can go to XeFG in place of the shown ones
 
 		// DX-W: compositions in waves of 32 (RDNA 2)
 		bool composeWave32Enabled = false;
@@ -191,7 +192,10 @@ namespace xefg_optical_d3d12
 	// The game's pictures without interface for the pair of real frames that the next Execute is between, the older one's and the newer one's, in
 	// NON_PIXEL_SHADER_RESOURCE, or none. Cleaner UI finds the interface by them as soon as it knows that they are of use, and by itself without
 	// them. They are the caller's: none again after it (ExecuteGuard)
-	void SetCleanerUiPictures(ID3D12Resource* older, ID3D12Resource* newer) noexcept;
+	// olderShown, newerShown: XeFG has these pictures in place of the shown ones, which only this mod's compositions get then (Status's
+	// cleanerUiCanFeed). An output that isn't one of them, by Status's committed, has no interface
+	void SetCleanerUiPictures(ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* olderShown = nullptr,
+		ID3D12Resource* newerShown = nullptr) noexcept;
 
 	void EndExecute(ID3D12GraphicsCommandList* list, bool succeeded, uint64_t completedFence, uint64_t signalFence) noexcept;
 	void OnSetDescriptorHeap(ID3D12GraphicsCommandList* list, ID3D12DescriptorHeap* cbvSrvUavHeap) noexcept;

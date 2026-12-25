@@ -34,6 +34,8 @@ public:
 		DXGI_FORMAT format) noexcept;
 	// Into the list that makes the frames of a group: the motion is kept for Next(). It is in COPY_DEST before and after
 	void Keep(ID3D12GraphicsCommandList* list, uint32_t group, ID3D12Resource* motion, float verticalFov) noexcept;
+	// And before that the game's picture itself, each one. It is in NON_PIXEL_SHADER_RESOURCE before and after. number: goes up by one each time
+	void Copy(ID3D12GraphicsCommandList* list, ID3D12Resource* picture, uint64_t number) noexcept;
 	void Forget(uint32_t group) noexcept { kept[group].there = false; }
 	void Listen(const wchar_t* ini, bool ownProcess) noexcept; // to the mouse, which Prepare() does as well
 	HRESULT Failed() const noexcept { return failed; } // why Prepare() did
@@ -56,7 +58,7 @@ public:
 
 private:
 	static constexpr uint32_t kGridX = 32u, kGridY = 18u, kPlaces = kGridX * kGridY;
-	static constexpr uint32_t kViews = kGroups * 2u + kSlots * 6u;
+	static constexpr uint32_t kViews = kGroups * 2u + kSlots * 8u, kCopies = kGroups + 1u;
 	bool Pipelines(ID3D12Device* device) noexcept;
 	void Learn(ID3D12GraphicsCommandList* list, uint32_t slot) noexcept;
 	D3D12_CPU_DESCRIPTOR_HANDLE Cpu(uint32_t view) const noexcept;
@@ -66,14 +68,17 @@ private:
 	{
 		Microsoft::WRL::ComPtr<ID3D12Resource> motion, places; // places: to be read by the processor
 		double fov = 0.0;
-		bool there = false;
+		uint64_t picture = 0u; // of the copies
+		bool there = false, older = false; // older: the one before it is there as well
 	};
 
 	Microsoft::WRL::ComPtr<ID3D12Device> device;
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> gridRoot, holdRoot, drawRoot;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> gridPso, holdPso, drawPso;
 	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap, targetHeap;
-	Microsoft::WRL::ComPtr<ID3D12Resource> grid, held[2], wide, target;
+	Microsoft::WRL::ComPtr<ID3D12Resource> grid, held[2], wide, target, copies[kCopies];
+	uint64_t copied = 0u; // the number of the last one, which is copies[copied % kCopies]
+	bool twice = false;   // and the one before is there
 	std::array<Kept, kGroups> kept;
 	uint32_t viewSize = 0u, width = 0u, height = 0u, motionWidth = 0u, motionHeight = 0u;
 	DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
@@ -83,6 +88,7 @@ private:
 	xemfg_warp::MouseTrack track;
 	xemfg_warp::MouseLook look;
 	xemfg_warp::Fade fade;
+	xemfg_warp::Figure figure;
 	xemfg_warp::Turn seen, last; // seen: how the view turned to the picture that is shown now
 	double focal = 0.0;
 	uint32_t group = 0u, turns = 0u;

@@ -5,6 +5,8 @@
 
 #include "FeatureMeasure.h"
 
+#include "CardSensors.h"
+
 #include "../CurvedFrames.h"
 #include "../FineFlow.h"
 #include "../Log.h"
@@ -22,6 +24,7 @@
 #include <dxgi1_4.h>
 #include <wrl/client.h>
 #include <atomic>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -460,6 +463,8 @@ struct CoordinatorState
 	size_t loggedResultCount{ 0u };
 	std::string suspendedFeature;
 	const FeatureToggle* suspendedToggle{ nullptr };
+	xefg_card::Sensors card; // asked for as long as something is measured
+	uint64_t cardAnswers{ 0u };
 
 	xefg_ab::FeatureMeasure engine;
 	xefg_ab::FeatureMeasureStep lastStep{};
@@ -605,10 +610,12 @@ void FlushResultsLocked(CoordinatorState& st) noexcept
 		std::string content = st.headerLine;
 		for (size_t i = 0; i < results.size(); ++i)
 		{
-			const std::string line = xefg_ab::FormatFeatureResultLine(results[i]);
-			content += line;
-			if (i >= st.loggedResultCount)
-				Log::Info("M1 measure: {}", xefg_ab::TrimAscii(line));
+			for (const std::string& line : { xefg_ab::FormatFeatureResultLine(results[i]), xefg_ab::FormatFeatureCardLine(results[i]) })
+			{
+				content += line;
+				if (i >= st.loggedResultCount && !line.empty())
+					Log::Info("M1 measure: {}", xefg_ab::TrimAscii(line));
+			}
 		}
 		st.loggedResultCount = results.size();
 
@@ -671,6 +678,13 @@ void StartSessionLocked(CoordinatorState& st, Route route, const std::vector<std
 	const bool expectGpuDrain = (route != Route::Host);
 	st.engine.Start(std::move(queue), 0u, expectGpuDrain);
 	const bool running = st.engine.IsRunning();
+	if (running && meta.card != 0u)
+	{
+		LUID luid{};
+		std::memcpy(&luid, &meta.card, sizeof(luid));
+		st.cardAnswers = 0u;
+		st.card.Start(luid, 0u);
+	}
 	gActiveRoute.store(running ? static_cast<uint8_t>(route) : 0u, std::memory_order_release);
 	gSessionRunning.store(running, std::memory_order_release);
 	if (!running)
@@ -730,6 +744,7 @@ void StopFromMenu() noexcept
 		st.activeRoute = Route::None;
 		gActiveRoute.store(0u, std::memory_order_release);
 		gSessionRunning.store(false, std::memory_order_release);
+		st.card.Stop();
 	}
 }
 
@@ -779,6 +794,14 @@ std::string DriverVersion(ID3D12Device* device)
 		SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd)))
 		sVersion = xefg_crash_latch::FormatDriverVersion(static_cast<uint64_t>(umd.QuadPart));
 	return sVersion;
+}
+
+uint64_t CardOf(ID3D12Device* device) noexcept
+{
+	const LUID luid = device ? device->GetAdapterLuid() : LUID{};
+	uint64_t card = 0u;
+	std::memcpy(&card, &luid, sizeof(card));
+	return card;
 }
 
 bool IsMeasuringOnRoute(Route route) noexcept
@@ -839,6 +862,7 @@ void OnRealFrame(Route route, const xefg_ab::FeatureFrameInfo& info, const Sessi
 				st.activeRoute = Route::None;
 				gActiveRoute.store(0u, std::memory_order_release);
 				gSessionRunning.store(false, std::memory_order_release);
+				st.card.Stop();
 			}
 			return;
 		}
@@ -883,6 +907,13 @@ void OnRealFrame(Route route, const xefg_ab::FeatureFrameInfo& info, const Sessi
 		if (!meta.gpu.empty()) st.headerMeta.gpu = meta.gpu;
 		if (!meta.driver.empty()) st.headerMeta.driver = meta.driver;
 
+		if (xefg_card::Reading now; const uint64_t answers = st.card.Latest(now))
+			if (answers != st.cardAnswers)
+			{
+				st.cardAnswers = answers;
+				st.engine.OnCard(now);
+			}
+
 		// Verify active feature is still genuinely running before stepping.
 		xefg_ab::FeatureFrameInfo checked = info;
 		const uint64_t qpcNs = QueryQpcNs();
@@ -911,6 +942,7 @@ void OnRealFrame(Route route, const xefg_ab::FeatureFrameInfo& info, const Sessi
 			st.activeRoute = Route::None;
 			gActiveRoute.store(0u, std::memory_order_release);
 			gSessionRunning.store(false, std::memory_order_release);
+			st.card.Stop();
 			return;
 		}
 
@@ -945,6 +977,7 @@ void OnRealFrame(Route route, const xefg_ab::FeatureFrameInfo& info, const Sessi
 						st.activeRoute = Route::None;
 						gActiveRoute.store(0u, std::memory_order_release);
 						gSessionRunning.store(false, std::memory_order_release);
+						st.card.Stop();
 					}
 					return;
 				}
@@ -964,6 +997,7 @@ void OnRealFrame(Route route, const xefg_ab::FeatureFrameInfo& info, const Sessi
 		st.activeRoute = Route::None;
 		gActiveRoute.store(0u, std::memory_order_release);
 		gSessionRunning.store(false, std::memory_order_release);
+		st.card.Stop();
 	}
 }
 
@@ -989,6 +1023,7 @@ void OnContextRecreated(Route route) noexcept
 		st.activeRoute = Route::None;
 		gActiveRoute.store(0u, std::memory_order_release);
 		gSessionRunning.store(false, std::memory_order_release);
+		st.card.Stop();
 	}
 }
 
@@ -1005,6 +1040,7 @@ void OnShutdown() noexcept
 	st.activeRoute = Route::None;
 	gActiveRoute.store(0u, std::memory_order_release);
 	gSessionRunning.store(false, std::memory_order_release);
+	st.card.Stop();
 }
 
 } // namespace xefg_measure

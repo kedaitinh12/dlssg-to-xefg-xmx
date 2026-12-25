@@ -1798,6 +1798,20 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         return true;
     };
 
+    // XeFG's networks have the pictures without interface in this pair: what the composition makes is still of the shown ones
+    const auto showInstead = [&](ResolvedDispatch& to) {
+        for (const auto [binding, which] : {std::pair{11u, 0u}, {12u, 1u}, {20u, 0u}, {21u, 1u}}) {
+            Resource* const shown = device_->CleanerUiShown(which);
+            if (!shown) return true;
+            const int idx = FindBindingIndex(to, binding);
+            const VkImageView view = shown->View(shown->imageFormat(), VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1, VK_IMAGE_USAGE_SAMPLED_BIT);
+            if (idx < 0 || !view) return false;
+            to.bindings[idx].image = {VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
+            to.resources[idx] = shown;
+        }
+        return true;
+    };
+
     DeferredWindow<ResolvedDispatch, DeferredBarrier>::Replacement rep{};
     rep.hasMap = useMap;
     const bool hdr = (warpWords[48] == 1u);
@@ -1810,6 +1824,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
     const char* sharpReason = "no_map";
     const char* cleanerUiReason = "no_map";
     xvk_columns::KnownGrid learnedGrid{};
+    bool turned = false; // the pair goes along the camera's turn
 
     if (useMap) {
         VkMemoryBarrier2 mapBar{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
@@ -1889,6 +1904,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         VulkanPolicy::PackMapWarpConstants(warpWords, rep.warp.push.data());
         if (mode.model16) VulkanPolicy::PackFlowMapReader(warpWords, rep.warp.push.data() + 8, rep.warp.push.data() + 12);
         rep.warp.push[15] = turn;
+        turned = turn != 0u;
         for (uint32_t b : {2u, 3u, 4u, 64u, 130u, 131u, 132u}) {
             if (!copyFrom(rep.warp, origWarp, b, b)) return false;
         }
@@ -1957,7 +1973,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
             !copyFrom(rep.compose, origWarp, 2, 20) ||
             !copyFrom(rep.compose, origWarp, 3, 21) ||
             !copyFrom(rep.compose, origWarp, 4, 29) ||
-            !copyFrom(rep.compose, origWarp, OpticalNoiseBinding(mode), 31)) {
+            !copyFrom(rep.compose, origWarp, OpticalNoiseBinding(mode), 31) || !showInstead(rep.compose)) {
             return false;
         }
         addImg(rep.compose, 27, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, false, optWin_.map0Srv, optWin_.map0);
@@ -2044,7 +2060,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         if (!copyFrom(rep.compose, origWarp, 0, 17) ||
             !copyFrom(rep.compose, origWarp, 2, 20) ||
             !copyFrom(rep.compose, origWarp, 3, 21) ||
-            !copyFrom(rep.compose, origWarp, 192, 192)) {
+            !copyFrom(rep.compose, origWarp, 192, 192) || !showInstead(rep.compose)) {
             return false;
         }
         composeMode = "pixels";
@@ -2096,6 +2112,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
     constantsDirty_ = 0xFFFFu;
     device_->MarkOpticalStaleImages(staleImages);
     device_->NoteOpticalCommit(useMap, composeMode, hdr, commitW, commitH, stepCount, commitProgram);
+    if (turned) CurvedFrames::Count();
     return true;
 }
 

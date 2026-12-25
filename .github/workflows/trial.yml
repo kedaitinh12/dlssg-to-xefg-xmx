@@ -1175,6 +1175,7 @@ jobs:
           Copy-Item LICENSE (Join-Path $dlssg "LICENSE")
           Copy-Item NOTICE.md $dlssg
           Copy-Item src\vulkan\LICENSE-MFG-Unlocker.txt $dlssg
+          Copy-Item third_party\scene_feed\LICENSE-MFG-Unlock (Join-Path $dlssg "LICENSE-MFG-Unlock.txt")
           Copy-Item third_party\minhook\LICENSE.txt (Join-Path $dlssg "LICENSE-MinHook.txt")
           Copy-Item third_party\fsr1\LICENSE.txt (Join-Path $dlssg "LICENSE-FSR1.txt")
           Copy-Item third_party\imgui\LICENSE.txt (Join-Path $dlssg "LICENSE-DearImGui.txt")
@@ -1464,11 +1465,11 @@ jobs:
           Run "No turn" ($quads + $plain + ("-save", "e2e\still.bin"))
           Run "No turn, with the option" ($quads + $plain + ("-set", "CurvedFrames=1", "-against", "e2e\still.bin", "-atmost", "0", "0", "-status", "waiting for the camera to turn"))
           Run "The camera turns" ($quads + $plain + ("-turn", "0,-6"))
-          Run "The camera turns, with the option" ($quads + $plain + $curved + ("-turn", "0,-6"))
+          Run "The camera turns, with the option" ($quads + $plain + $curved + ("-turn", "0,-6", "-better", "14.7,34.0,18.0"))
           Run "Down too, 4x, Sharper motion, Cleaner UI" ($sharp + $cleaner + ("-turn", "3,-5", "-frames", "3"))
-          Run "The same with the option" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3"))
+          Run "The same with the option" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3", "-better", "11.9,30.0,15.4"))
           Run "DP4A, Cleaner UI" ($quads + $cleaner + ("-set", "NetworkPath=2", "-turn", "0,-6"))
-          Run "The same with the option" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6"))
+          Run "The same with the option" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6", "-better", "10.1,29.3,23.1"))
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
 
@@ -1550,11 +1551,11 @@ jobs:
           Run "No turn" ($quads + $plain + ("-save", "e2e\still.bin"))
           Run "No turn, with the option" ($quads + $plain + ("-set", "CurvedFrames=1", "-against", "e2e\still.bin", "-atmost", "0", "0", "-status", "waiting for the camera to turn"))
           Run "The camera turns" ($quads + $plain + ("-turn", "0,-6"))
-          Run "The camera turns, with the option" ($quads + $plain + $curved + ("-turn", "0,-6"))
+          Run "The camera turns, with the option" ($quads + $plain + $curved + ("-turn", "0,-6", "-better", "15.0,33.9,20.4"))
           Run "Down too, 4x, Sharper motion, Cleaner UI" ($sharp + $cleaner + ("-turn", "3,-5", "-frames", "3"))
-          Run "The same with the option" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3"))
+          Run "The same with the option" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3", "-better", "12.1,29.8,16.8"))
           Run "DP4A, Cleaner UI" ($quads + $cleaner + ("-set", "NetworkPath=2", "-turn", "0,-6"))
-          Run "The same with the option" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6"))
+          Run "The same with the option" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6", "-better", "10.2,29.4,23.1"))
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
   # The two ways the Vulkan exports find their provider, on Linux against fakes: the runtime built into the dll (what this

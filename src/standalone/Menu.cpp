@@ -279,18 +279,25 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		"frames come evenly. The short ones are held back a little, which costs up to two in a hundred pictures. Other games aren't touched. Not from\n"
 		"outside the game.");
 	ImGui::Checkbox("Keep the game from working ahead", &s.lowLatency);
-	Tip("The game goes on to its next picture only when the graphics card is through with the one before the last. Less delay where the graphics card is\n"
-		"what holds the game up, for a few frames a second. Games with Reflex, Anti-Lag 2 or XeLL do better with those. Not from outside the game.");
+	Tip("Where the graphics card is what holds the game up, its pictures wait for it, and with them what you did. The game goes on to its next picture\n"
+		"later then. Less delay, and hardly any frames a second for it. Games with Reflex, Anti-Lag 2 or XeLL do better with those. Not from outside\n"
+		"the game.");
 	ImGui::EndDisabled();
 	ImGui::Checkbox("V-Sync", &s.vsync);
 	Tip("No tearing without a variable refresh rate, for more latency.");
-	const bool canHaveScene = block.hostPid == block.gamePid && (block.api == Api::D3D11 || block.api == Api::D3D12);
+	const bool canHaveScene = !outside && (block.api == Api::D3D11 || block.api == Api::D3D12 || block.api == Api::Vulkan);
 	ImGui::BeginDisabled(!canHaveScene);
 	ImGui::Checkbox("The game's own depth and motion", &s.sceneData);
 	Tip("Looks for the depth, the motion vectors and the camera that the game draws with, instead of estimating the motion from the picture alone.\n"
 		"Cleaner edges and less work for the graphics card where it finds them. Unity, Unreal and most other engines, and games that call an\n"
-		"upscaler. 64-bit Direct3D 11 and 12.\n\n"
+		"upscaler. Direct3D 11, 12 and Vulkan, and older games on DXVK.\n\n"
 		"Takes effect when the game starts the next time. It hooks the game's drawing: turn it off if the game crashes or draws something wrong.");
+	ImGui::BeginDisabled(block.api == Api::Vulkan); // nothing goes back into the game's picture there
+	ImGui::Checkbox("Leave the game's interface out of the frames", &s.findInterface);
+	Tip("Looks for the picture as it is before the game draws its interface over it, so that the interface stands still in the frames that are made\n"
+		"between the game's, instead of being drawn along with what moves behind it. For games that draw it over the finished picture, or into a\n"
+		"picture of its own that the last step lays over the scene. It goes on when the two pictures only differ in some places that\n"
+		"stay where they are. Needs the depth and motion above, or super resolution. Turn it off if things flicker or an outline is left behind.");
 	int super = static_cast<int>(s.superResolution);
 	if (ImGui::Combo("Super resolution", &super, "Off\0DittoSR\0XeSS\0FSR\0DLSS\0"))
 		s.superResolution = static_cast<uint32_t>(super);
@@ -298,7 +305,7 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		"the ones before. It needs the game's own depth and motion vectors, and is there once they are found. Unity, Unreal, FromSoftware's and some\n"
 		"other engines take another size by themselves; in the others it only smooths the edges.\n\n"
 		"DittoSR is part of this. XeSS, FSR and DLSS need their dlls in the folder XeMFG-SR beside the standalone (see docs/STANDALONE.md). DLSS is\n"
-		"for RTX graphics cards, others need a replacement of NVIDIA's NGX there, too.\n\n"
+		"for RTX graphics cards; on a Radeon RX 9000 OpenSR runs it from there, and others need a replacement of NVIDIA's NGX.\n\n"
 		"A change counts when this menu is closed. If neither this nor the depth and motion above was on when the game started, it takes the next\n"
 		"start.");
 	if (s.superResolution != 0u)
@@ -313,6 +320,9 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		Tip("Leave the game's temporal anti-aliasing on in its settings. Its pass is looked for and left out, and super resolution does its work at that\n"
 			"point of the picture: sharper, less smearing, and the interface isn't touched. Until the pass is found, or where it isn't, the game's stays.\n"
 			"Unity and Unreal, and a few games that are known by their shaders (docs/STANDALONE.md). Turn it off if things in motion shake.");
+		ImGui::SliderInt("Sharpen what it makes", &s.srSharpness, 0, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
+		Tip("FSR 1's sharpening (RCAS) over the picture that super resolution makes. 0: none. XeSS and FSR 2 to 4 are a little soft, DLSS seldom needs it.\n"
+			"The other slider, Sharpness, is for a picture that is scaled up to the window.");
 	}
 	if (s.superResolution == 4u)
 	{
@@ -327,6 +337,7 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 			"L and M came with DLSS 4.5 and are quick on the RTX 40 and 50 only. A dll that doesn't have one takes its own choice.");
 	}
 	ImGui::EndDisabled();
+	ImGui::EndDisabled();
 	if (canHaveScene && block.sceneText[0] != 0)
 	{
 		char text[sizeof(block.sceneText)]{};
@@ -338,8 +349,8 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 	ImGui::Checkbox("Turn the frames with the mouse", &s.warp);
 	Tip("Every frame, the game's own and the generated ones, is turned to where the mouse points right before it is shown. Looking around then has\n"
 		"next to none of the delay of the game and of frame generation. Only turning: walking, aiming assistance and hits stay the game's.\n\n"
-		"It finds out by itself how the view follows the mouse, in a few seconds of looking around. The interface and the weapon stay in place, the\n"
-		"edges of the picture are stretched a little in a quick turn. Not for a gamepad.");
+		"It finds out by itself how the view follows the mouse, in a few seconds of looking around. The interface and the weapon stay in place. What\n"
+		"comes in at an edge is taken from the game's own pictures, and stretched a little in a quick turn. Not for a gamepad.");
 	ImGui::BeginDisabled(!s.warp);
 	ImGui::SliderInt("Strength", &s.warpStrength, 10, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
 	Tip("Less leaves more of the delay and has less to stretch at the edges.");
