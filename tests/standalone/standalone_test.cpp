@@ -739,21 +739,29 @@ void ApartChecks(bool& apart, const std::wstring& motion, const std::wstring& ho
 	if (!crosses || !play(12))
 		return;
 	int covered = 0, differ = 0, beside = 0, same = 0;
-	std::istringstream in(Text(motion));
-	std::string line;
-	while (std::getline(in, line))
-	{
-		float x = 0.0f, y = 0.0f, other[3]{};
-		int c[6]{};
-		if (sscanf_s(line.c_str(), "%f,%f,%f,%f,%f,%d,%d,%d,%d,%d,%d", &x, &y, &other[0], &other[1], &other[2], &c[0], &c[1], &c[2], &c[3], &c[4], &c[5]) != 11)
-			continue;
-		const auto within = [&](float by) { return x > kPanel[0] - by && x < kPanel[2] + by && y > kPanel[1] - by && y < kPanel[3] + by; };
-		const int most = (std::max)({ std::abs(c[0] - c[3]), std::abs(c[1] - c[4]), std::abs(c[2] - c[5]) });
-		if (within(-8.0f))
-			++covered, differ += most > 8;
-		else if (!within(8.0f))
-			++beside, same += most <= 1;
-	}
+	const auto look = [&] {
+		covered = differ = beside = same = 0;
+		std::istringstream in(Text(motion));
+		std::string line;
+		while (std::getline(in, line))
+		{
+			float x = 0.0f, y = 0.0f, other[3]{};
+			int c[6]{};
+			if (sscanf_s(line.c_str(), "%f,%f,%f,%f,%f,%d,%d,%d,%d,%d,%d", &x, &y, &other[0], &other[1], &other[2], &c[0], &c[1], &c[2], &c[3], &c[4], &c[5]) != 11)
+				continue;
+			const auto within = [&](float by) { return x > kPanel[0] - by && x < kPanel[2] + by && y > kPanel[1] - by && y < kPanel[3] + by; };
+			const int most = (std::max)({ std::abs(c[0] - c[3]), std::abs(c[1] - c[4]), std::abs(c[2] - c[5]) });
+			if (within(-8.0f))
+				++covered, differ += most > 8;
+			else if (!within(8.0f))
+				++beside, same += most <= 1;
+		}
+	};
+	look();
+	// Behind the interface are four places. The scene's color is nearly the interface's at one in nine, by chance, which made this fail with every
+	// seventeenth picture. So where the two differ at some and not at enough, another picture is looked at. With the interface in it they would differ at none
+	for (int again = 0; again < 2 && differ > 0 && differ * 4 < covered * 3 && play(8); ++again)
+		look();
 	Check("behind the interface is the scene", covered >= 3 && differ * 4 >= covered * 3, std::to_string(differ) + " of " + std::to_string(covered) + " places");
 	Check("the rest is the picture that is shown", beside >= 60 && same == beside, std::to_string(same) + " of " + std::to_string(beside));
 	apart = false;
@@ -1631,10 +1639,15 @@ int main(int argc, char** argv)
 		const double without = period;
 		period = 33.0;
 		before = shownFrames();
+		const double began = Now();
 		bool goesOn = found && play(16, nullptr);
+		const double games = (Now() - began) / 16.0;
 		std::vector<Shown> with = Record(record);
 		with.erase(with.begin(), with.begin() + static_cast<ptrdiff_t>((std::min)(before, with.size())));
-		period = std::clamp(1.35 * HostsTime(with), without, 2000.0);
+		// The host leaves out what the graphics card isn't through with a quarter of a second after the game showed it, and here that can be all of them.
+		// Nothing is measured then, and the time from before super resolution was too short: the game's own time and the host's have to do
+		const bool measured = std::count_if(with.begin(), with.end(), [](const Shown& w) { return w.frame == w.frames; }) >= 8;
+		period = std::clamp(1.35 * (measured ? HostsTime(with) : median + games), without, 2000.0);
 		const bool quick = period * (1.0 + unsteady) < 240.0; // what comes a quarter of a second after the last is a pause, and has no frames before it
 		goesOn &= play(4, nullptr);
 		before = shownFrames();

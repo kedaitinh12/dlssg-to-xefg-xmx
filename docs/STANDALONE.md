@@ -99,8 +99,8 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   the whole way from the mouse through the game and the frame generation. It needs a game that is looked around in with the mouse, at a place where
   nothing happens. The part of the display and of the mouse itself isn't in it.
 - `SceneData=1` (in the menu: **The game's own depth and motion**, takes effect at the next start) looks for the depth and the motion vectors
-  that the game itself draws with, in 64-bit Direct3D 11 and 12 games: in its upscaler's calls (DLSS, XeSS, FSR), in Unity's cameras, or among
-  what it draws. Where it finds them they replace the motion estimated from the picture; where it only finds the depth, the estimate gets better.
+  that the game itself draws with, in Direct3D 11 and 12 games: in its upscaler's calls (DLSS, XeSS, FSR), in Unity's cameras, or among
+  what it draws. In a 32-bit game it is only looked for among what the game draws. Where it finds them they replace the motion estimated from the picture; where it only finds the depth, the estimate gets better.
   The menu says what it found. It is off because it hooks the game's drawing: if a game doesn't get to its first picture with it, the next
   start goes without it.
 - `FindInterface=1` (in the menu: **Leave the game's interface out of the frames**) looks for the picture as it is before the game's interface goes
@@ -114,7 +114,7 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   vectors, so it is there once `SceneData` has found them, and turns that on. **The game draws** (`DlssMode` in the ini's section
   `[SceneFeed]`) is how many pixels are left to the game: Unity, Unreal, FromSoftware's and some other engines are asked for the smaller size
   by themselves; with the others it only smooths the edges. The menu's line says what runs and from which size to which. It stays out of games that
-  call an upscaler themselves. When no picture came for half a second (a menu, a loading screen), it starts anew, so nothing of the last scene is left
+  call an upscaler themselves. A 32-bit game can only have DittoSR: there are no 32-bit dlls of the others. When no picture came for half a second (a menu, a loading screen), it starts anew, so nothing of the last scene is left
   in the next one.
   - `SrSharpness` (in the menu: **Sharpen what it makes**), 0 to 100, sharpens its picture with FSR 1's RCAS before the game goes on with it. It is 0, so
     off. `Sharpness` is another one: for a picture that is scaled up to the window (`Scaler`).

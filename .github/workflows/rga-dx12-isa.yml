@@ -1,0 +1,182 @@
+name: D3D12 WMMA ISA Benchmark (Windows RGA)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Run mode: smoke (2 shaders) or all (520 shaders)"
+        required: true
+        default: "smoke"
+        type: choice
+        options:
+          - smoke
+          - all
+      filter_regex:
+        description: "Optional custom regex (overrides mode when non-empty)"
+        required: false
+        default: ""
+        type: string
+      kit_path:
+        description: "Path to extracted D3D12-WMMA-520/kit in repo (ignored if kit_zip_url is set)"
+        required: false
+        default: "tools/d3d12_wmma_520/kit"
+        type: string
+      kit_zip_url:
+        description: "Optional direct download URL to D3D12-WMMA-520.zip"
+        required: false
+        default: ""
+        type: string
+      rga_zip_url:
+        description: "Optional custom Windows RGA zip URL (leave empty for latest GPUOpen release)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  rga-dx12-isa:
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Download & extract AMD RGA (Windows)
+        shell: pwsh
+        env:
+          RGA_ZIP_URL: ${{ inputs.rga_zip_url }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $rgaDir = Join-Path $env:RUNNER_TEMP "rga"
+          New-Item -ItemType Directory -Force -Path $rgaDir | Out-Null
+          $zipPath = Join-Path $env:RUNNER_TEMP "rga-windows.zip"
+
+          if ([string]::IsNullOrWhiteSpace($env:RGA_ZIP_URL)) {
+            $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/GPUOpen-Tools/radeon_gpu_analyzer/releases/latest" `
+              -Headers @{ "User-Agent" = "GitHub-Actions-RGA-Runner" }
+            $asset = $rel.assets | Where-Object {
+              $_.name -match '(?i)(windows|win64|win).*\.zip$'
+            } | Select-Object -First 1
+            if (-not $asset) {
+              throw "Could not find Windows .zip asset in latest GPUOpen-Tools/radeon_gpu_analyzer release."
+            }
+            $url = $asset.browser_download_url
+            Write-Host "Using latest RGA release $($rel.tag_name): $($asset.name)"
+          } else {
+            $url = $env:RGA_ZIP_URL
+            Write-Host "Using custom RGA archive"
+          }
+
+          Invoke-WebRequest -Uri $url -OutFile $zipPath
+          if ($asset -and $asset.digest -like 'sha256:*') {
+            if ("sha256:$((Get-FileHash $zipPath -Algorithm SHA256).Hash)" -ne $asset.digest) {
+              throw "RGA checksum mismatch"
+            }
+          }
+          Expand-Archive -Path $zipPath -DestinationPath $rgaDir -Force
+          $rgaExe = Get-ChildItem -Path $rgaDir -Recurse -Filter "rga.exe" | Select-Object -First 1
+          if (-not $rgaExe) {
+            throw "rga.exe not found after extracting $zipPath"
+          }
+          Write-Host "Found rga.exe: $($rgaExe.FullName)"
+          & $rgaExe.FullName --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "RGA_EXE=$($rgaExe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Prepare D3D12-WMMA-520 kit
+        shell: pwsh
+        env:
+          KIT_PATH: ${{ inputs.kit_path }}
+          KIT_ZIP_URL: ${{ inputs.kit_zip_url }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not [string]::IsNullOrWhiteSpace($env:KIT_ZIP_URL)) {
+            $kitZip = Join-Path $env:RUNNER_TEMP "D3D12-WMMA-520.zip"
+            $kitRoot = Join-Path $env:RUNNER_TEMP "kit_extract"
+            Invoke-WebRequest -Uri $env:KIT_ZIP_URL -OutFile $kitZip
+            Expand-Archive -Path $kitZip -DestinationPath $kitRoot -Force
+            $isaPy = Get-ChildItem -Path $kitRoot -Recurse -Filter "isa_windows.py" | Select-Object -First 1
+            if (-not $isaPy) { throw "isa_windows.py not found in downloaded ZIP" }
+            $resolvedKit = $isaPy.Directory.FullName
+          } else {
+            if (-not (Test-Path (Join-Path $env:KIT_PATH "isa_windows.py"))) {
+              throw "isa_windows.py not found at '$env:KIT_PATH'. Commit kit/ on a scratch branch or pass kit_zip_url."
+            }
+            $resolvedKit = (Resolve-Path $env:KIT_PATH).Path
+          }
+          Write-Host "Using kit directory: $resolvedKit"
+          "KIT_DIR=$resolvedKit" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Run RGA DX12 offline ISA benchmark
+        shell: pwsh
+        env:
+          RUN_MODE: ${{ inputs.mode }}
+          FILTER_REGEX: ${{ inputs.filter_regex }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $outDir = Join-Path $env:RUNNER_TEMP "rga_out"
+          function Invoke-Benchmark([string]$Dir, [string]$Pattern, [int]$Expected) {
+            $cli = @("isa_windows.py", $env:RGA_EXE, $Dir)
+            if ($Pattern) { $cli += $Pattern }
+            python @cli
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $rows = @(Import-Csv -LiteralPath (Join-Path $Dir "isa.csv"))
+            $unique = @($rows | Select-Object -ExpandProperty stem -Unique)
+            if (!$rows.Count -or $unique.Count -ne $rows.Count -or ($Expected -and $rows.Count -ne $Expected)) {
+              throw "Unexpected ISA row count or duplicate shader in $Dir"
+            }
+          }
+          $smoke = '^chain_rdna3_s0_l00_(base|guard_exact)$'
+          Push-Location $env:KIT_DIR
+          try {
+            if (-not [string]::IsNullOrWhiteSpace($env:FILTER_REGEX)) {
+              Write-Host "Running custom regex: $env:FILTER_REGEX"
+              Invoke-Benchmark $outDir $env:FILTER_REGEX 0
+            } elseif ($env:RUN_MODE -eq "smoke") {
+              Write-Host "Running 2-shader smoke check (chain_rdna3_s0_l00 base vs guard_exact)"
+              Invoke-Benchmark $outDir $smoke 2
+            } else {
+              Write-Host "Running smoke gate before full 520-shader run..."
+              $smokeDir = Join-Path $env:RUNNER_TEMP "rga_smoke"
+              Invoke-Benchmark $smokeDir $smoke 2
+              Write-Host "Smoke gate passed! Running all 520 shaders..."
+              Invoke-Benchmark $outDir "" 520
+            }
+          } finally {
+            Pop-Location
+          }
+
+      - name: Print ISA summary
+        if: always()
+        shell: pwsh
+        run: |
+          $csv = Join-Path $env:RUNNER_TEMP "rga_out/isa.csv"
+          if (Test-Path $csv) {
+            Write-Host "=== isa.csv (first 25 lines) ==="
+            Get-Content $csv -TotalCount 25
+            $count = (Get-Content $csv | Measure-Object -Line).Lines - 1
+            Write-Host "Total shader rows recorded: $count"
+          } else {
+            Write-Host "isa.csv not generated; inspect uploaded diagnostic artifacts (rga.log/rga.err/shader.isa)."
+          }
+
+      - name: Upload ISA results and diagnostic logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: rga-dx12-isa-${{ inputs.mode }}-${{ github.run_number }}
+          path: |
+            ${{ runner.temp }}/rga_out/
+            ${{ runner.temp }}/rga_smoke/
+          if-no-files-found: warn
+          retention-days: 14

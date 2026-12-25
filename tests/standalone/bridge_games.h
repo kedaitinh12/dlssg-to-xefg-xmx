@@ -51,9 +51,9 @@ public:
 	{
 		call->Set("Jitter.Offset.X", jitter.first);
 		call->Set("Jitter.Offset.Y", jitter.second);
-		call->Set("MV.Scale.X", static_cast<float>(rw)); // the vectors are shares of the picture
-		call->Set("MV.Scale.Y", static_cast<float>(rh));
-		call->Set("Reset", calls == 0u ? 1 : 0);
+		call->Set("MV.Scale.X", static_cast<float>(rw) * vectors); // the vectors are shares of the picture
+		call->Set("MV.Scale.Y", static_cast<float>(rh) * vectors);
+		call->Set("Reset", calls == 0u || afresh ? 1 : 0);
 		call->Set("Sharpness", 0.0f);
 		call->Set("DLSS.Pre.Exposure", 1.0f);
 		call->Set("FrameTimeDeltaInMsec", 33.0f);
@@ -73,6 +73,8 @@ public:
 	}
 	NGXParameter* call = nullptr;
 	uint32_t calls = 0u, refused = 0u;
+	bool afresh = false; // the next call has no pictures before it
+	float vectors = 1.0f; // -1: the wrong way round
 
 private:
 	NGXResult (*create)(void*, uint32_t, NGXParameter*, NGXHandle**) = nullptr;
@@ -86,8 +88,21 @@ class BridgeGame : public Game
 public:
 	Bridge bridge;
 	uint32_t broken = 0u;                // calls behind which the game's own state wasn't what it was
-	double upscaled = 0.0, plain = 0.0;  // decibels against the scene drawn at the picture's size, and of the small picture stretched
-	virtual bool Compare() { return false; }
+
+	// Super resolution over sixteen pictures from a cut on, the camera moving by `step` pixels: decibels of the last eight, which is a whole round of the
+	// camera's offsets, against the scene drawn at the picture's size. offsets, vectors: -1 tells the call the opposite
+	struct Way
+	{
+		int step = kPan;
+		float offsets = 1.0f, vectors = 1.0f;
+	};
+	struct Quality
+	{
+		double upscaled = 0.0, plain = 0.0; // what came out, and the small picture stretched
+	};
+	virtual bool Measures() const { return false; } // the others are here for what the generator gets
+	virtual bool Begin(const Way&) { return false; }
+	virtual bool End(Quality&) { return false; }
 
 protected:
 	UINT rw = 0u, rh = 0u;
@@ -101,12 +116,14 @@ protected:
 			c.jitter[1] = jitter.second * ky;
 			c.jitter[2] = drawn ? kx : 1.0f;
 			c.jitter[3] = drawn ? ky : 1.0f;
+			if (c.what == 0u)
+				c.moveX = static_cast<float>(step);
 			if (reversed)
 				c.z = 1.0f - c.z;
 		}
 		return all;
 	}
-	int pan = 0, before = 0;
+	int pan = 0, before = 0, step = kPan;
 };
 
 // The picture without the interface is upside down, as some of Unity's are with Direct3D 11
@@ -138,7 +155,9 @@ public:
 	}
 	bool Frame(int x) override
 	{
-		pan += kPan;
+		if (measures)
+			x = before;
+		pan += step;
 		const auto jitter = SceneJitter(bridge.calls);
 		const float none[4]{};
 		ID3D11RenderTargetView* targets[2] = { scene.target.Get(), velocity.target.Get() };
@@ -146,7 +165,6 @@ public:
 		context->ClearRenderTargetView(velocity.target.Get(), none);
 		context->ClearDepthStencilView(depth.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
 		Scene(Draws(x, jitter, true, false), rw, rh);
-		last = { x, jitter };
 
 		bridge.call->Set("Color", static_cast<ID3D11Resource*>(scene.texture.Get()));
 		bridge.call->Set("Depth", static_cast<ID3D11Resource*>(depthTexture.Get()));
@@ -155,7 +173,8 @@ public:
 		bridge.call->Set("ExposureTexture", static_cast<ID3D11Resource*>(nullptr));
 		bridge.call->Set("Opti.Hudless", static_cast<ID3D11Resource*>(without.texture.Get()));
 		context->OMSetRenderTargets(1, picture.GetAddressOf(), nullptr);
-		bridge.Evaluate(context.Get(), rw, rh, jitter, false, true, 0u);
+		bridge.afresh = measures && (kept.empty());
+		bridge.Evaluate(context.Get(), rw, rh, { jitter.first * way.offsets, jitter.second * way.offsets }, false, true, 0u);
 		{
 			ComPtr<ID3D11RenderTargetView> target;
 			ComPtr<ID3D11VertexShader> vs;
@@ -170,6 +189,8 @@ public:
 			broken += target != picture || vs != vertex || ps != pixel || cs || cb != constants;
 		}
 		before = x;
+		if (measures)
+			Keep(x, jitter);
 		Copy(output, picture.Get(), copyPixel.Get());
 		Copy(output, without.target.Get(), turnPixel.Get());
 		context->OMSetRenderTargets(1, picture.GetAddressOf(), nullptr);
@@ -184,37 +205,49 @@ public:
 		context->Flush();
 		return SUCCEEDED(chain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0)) && Targets(w, h);
 	}
-	// The last picture's
-	bool Compare() override
+	bool Measures() const override { return true; }
+	bool Begin(const Way& w) override
 	{
-		Texture wanted;
-		if (!Make(wanted, width, height, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, 0))
-			return false;
-		context->OMSetRenderTargets(1, wanted.target.GetAddressOf(), nullptr);
-		const int was = before;
-		Scene(Draws(last.first, {}, false, false), width, height);
-		before = was;
-		std::vector<uint8_t> want, got, drawn;
-		if (!Pixels(wanted, width, height, want) || !Pixels(output, width, height, got) || !Pixels(scene, rw, rh, drawn))
-			return false;
+		way = w;
+		step = w.step;
+		bridge.vectors = w.vectors;
+		kept.clear();
+		measures = true;
+		return wanted.texture || Make(wanted, width, height, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, 0);
+	}
+	bool End(Quality& q) override
+	{
+		way = {};
+		step = kPan;
+		bridge.vectors = 1.0f;
+		bridge.afresh = measures = false;
 		double off = 0.0, offPlain = 0.0;
 		size_t count = 0u;
 		const double kx = static_cast<double>(width) / rw, ky = static_cast<double>(height) / rh;
-		for (UINT y = 12u; y < height * 7u / 10u - 12u; ++y)
-			for (UINT x = 12u; x + 12u < width; ++x)
-			{
-				const double u = std::clamp((x + 0.5) / kx - 0.5 + last.second.first, 0.0, rw - 1.001), v = std::clamp((y + 0.5) / ky - 0.5 + last.second.second, 0.0, rh - 1.001);
-				const auto x0 = static_cast<size_t>(u), y0 = static_cast<size_t>(v);
-				const double fx = u - static_cast<double>(x0), fy = v - static_cast<double>(y0);
-				const auto at = [&](size_t px, size_t py) { return static_cast<double>(drawn[(py * rw + px) * 4u]); };
-				const double stretched = (at(x0, y0) * (1.0 - fx) + at(x0 + 1u, y0) * fx) * (1.0 - fy) + (at(x0, y0 + 1u) * (1.0 - fx) + at(x0 + 1u, y0 + 1u) * fx) * fy;
-				const size_t i = (static_cast<size_t>(y) * width + x) * 4u;
-				off += (want[i] - got[i]) * (want[i] - got[i]);
-				offPlain += (want[i] - stretched) * (want[i] - stretched);
-				++count;
-			}
-		upscaled = 10.0 * std::log10(65025.0 * static_cast<double>(count) / (std::max)(off, 1e-3));
-		plain = 10.0 * std::log10(65025.0 * static_cast<double>(count) / (std::max)(offPlain, 1e-3));
+		if (kept.size() < 16u)
+			return false;
+		for (size_t n = 8u; n < 16u; ++n)
+		{
+			std::vector<uint8_t> want, got, drawn;
+			if (!Pixels(kept[n].wanted.Get(), want) || !Pixels(kept[n].output.Get(), got) || !Pixels(kept[n].scene.Get(), drawn))
+				return false;
+			for (UINT y = 12u; y < height * 7u / 10u - 12u; ++y)
+				for (UINT x = 12u; x + 12u < width; ++x)
+				{
+					const double u = std::clamp((x + 0.5) / kx - 0.5 + kept[n].jitter.first, 0.0, rw - 1.001), v = std::clamp((y + 0.5) / ky - 0.5 + kept[n].jitter.second, 0.0, rh - 1.001);
+					const auto x0 = static_cast<size_t>(u), y0 = static_cast<size_t>(v);
+					const double fx = u - static_cast<double>(x0), fy = v - static_cast<double>(y0);
+					const auto at = [&](size_t px, size_t py) { return static_cast<double>(drawn[(py * rw + px) * 4u]); };
+					const double stretched = (at(x0, y0) * (1.0 - fx) + at(x0 + 1u, y0) * fx) * (1.0 - fy) + (at(x0, y0 + 1u) * (1.0 - fx) + at(x0 + 1u, y0 + 1u) * fx) * fy;
+					const size_t i = (static_cast<size_t>(y) * width + x) * 4u;
+					off += (want[i] - got[i]) * (want[i] - got[i]);
+					offPlain += (want[i] - stretched) * (want[i] - stretched);
+					++count;
+				}
+		}
+		kept.clear();
+		const auto decibels = [&](double wrong) { return 10.0 * std::log10(65025.0 * static_cast<double>(count) / (std::max)(wrong, 1e-3)); };
+		q = { decibels(off), decibels(offPlain) };
 		return true;
 	}
 
@@ -239,24 +272,35 @@ private:
 		return SUCCEEDED(device->CreateTexture2D(&d, nullptr, &t.texture)) && SUCCEEDED(device->CreateRenderTargetView(t.texture.Get(), &target, &t.target)) &&
 			SUCCEEDED(device->CreateShaderResourceView(t.texture.Get(), &read, &t.read));
 	}
-	bool Pixels(const Texture& t, UINT w, UINT h, std::vector<uint8_t>& out)
+	// For later: to wait for the graphics card here would make a pause between the pictures
+	void Keep(int x, std::pair<float, float> jitter)
+	{
+		context->OMSetRenderTargets(1, wanted.target.GetAddressOf(), nullptr);
+		Scene(Draws(x, {}, false, false), width, height);
+		const auto copy = [&](ID3D11Texture2D* from) {
+			D3D11_TEXTURE2D_DESC d{};
+			from->GetDesc(&d);
+			d.Usage = D3D11_USAGE_STAGING;
+			d.BindFlags = 0;
+			d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			ComPtr<ID3D11Texture2D> to;
+			if (SUCCEEDED(device->CreateTexture2D(&d, nullptr, &to)))
+				context->CopyResource(to.Get(), from);
+			return to;
+		};
+		kept.push_back({ copy(wanted.texture.Get()), copy(output.texture.Get()), copy(scene.texture.Get()), jitter });
+	}
+	bool Pixels(ID3D11Texture2D* staging, std::vector<uint8_t>& out)
 	{
 		D3D11_TEXTURE2D_DESC d{};
-		t.texture->GetDesc(&d);
-		d.Usage = D3D11_USAGE_STAGING;
-		d.BindFlags = 0;
-		d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-		ComPtr<ID3D11Texture2D> copy;
 		D3D11_MAPPED_SUBRESOURCE m{};
-		if (FAILED(device->CreateTexture2D(&d, nullptr, &copy)))
+		if (!staging || FAILED(context->Map(staging, 0, D3D11_MAP_READ, 0, &m)))
 			return false;
-		context->CopyResource(copy.Get(), t.texture.Get());
-		if (FAILED(context->Map(copy.Get(), 0, D3D11_MAP_READ, 0, &m)))
-			return false;
-		out.resize(static_cast<size_t>(w) * h * 4u);
-		for (UINT y = 0; y < h; ++y)
-			std::memcpy(out.data() + static_cast<size_t>(y) * w * 4u, static_cast<const uint8_t*>(m.pData) + static_cast<size_t>(y) * m.RowPitch, static_cast<size_t>(w) * 4u);
-		context->Unmap(copy.Get(), 0);
+		staging->GetDesc(&d);
+		out.resize(static_cast<size_t>(d.Width) * d.Height * 4u);
+		for (UINT y = 0; y < d.Height; ++y)
+			std::memcpy(out.data() + static_cast<size_t>(y) * d.Width * 4u, static_cast<const uint8_t*>(m.pData) + static_cast<size_t>(y) * m.RowPitch, static_cast<size_t>(d.Width) * 4u);
+		context->Unmap(staging, 0);
 		return true;
 	}
 	// Into the targets that are bound
@@ -306,6 +350,7 @@ private:
 		height = h;
 		rw = w / 2u;
 		rh = h / 2u;
+		wanted = {};
 		ComPtr<ID3D11Texture2D> back;
 		const D3D11_TEXTURE2D_DESC d{ rw, rh, 1, 1, DXGI_FORMAT_R32G8X24_TYPELESS, { 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE, 0, 0 };
 		const D3D11_DEPTH_STENCIL_VIEW_DESC view{ DXGI_FORMAT_D32_FLOAT_S8X24_UINT, D3D11_DSV_DIMENSION_TEXTURE2D };
@@ -326,7 +371,15 @@ private:
 	ComPtr<ID3D11VertexShader> vertex, fullVertex;
 	ComPtr<ID3D11PixelShader> pixel, panelPixel, copyPixel, turnPixel;
 	ComPtr<ID3D11Buffer> constants;
-	std::pair<int, std::pair<float, float>> last;
+	struct Kept
+	{
+		ComPtr<ID3D11Texture2D> wanted, output, scene; // for the processor
+		std::pair<float, float> jitter;
+	};
+	std::vector<Kept> kept;
+	Texture wanted;
+	Way way;
+	bool measures = false;
 };
 
 // In its depth near is 1, as in most of Unity's
@@ -549,38 +602,47 @@ void BridgeChecks(BridgeGame& game, const std::wstring& motion, const Find& find
 		return;
 	int wall = 0, wallRight = 0, under = 0, underRight = 0, flat = 0, flatRight = 0, beside = 0, same = 0, covered = 0, differ = 0;
 	std::string wrong;
-	std::istringstream in(Text(motion));
-	std::string line;
-	while (std::getline(in, line))
-	{
-		float x = 0.0f, y = 0.0f, mx = 0.0f, my = 0.0f, depth = 0.0f;
-		int c[6]{};
-		const int read = sscanf_s(line.c_str(), "%f,%f,%f,%f,%f,%d,%d,%d,%d,%d,%d", &x, &y, &mx, &my, &depth, &c[0], &c[1], &c[2], &c[3], &c[4], &c[5]);
-		if (read < 5)
-			continue;
-		const auto within = [&](float by) { return x > kPanel[0] - by && x < kPanel[2] + by && y > kPanel[1] - by && y < kPanel[3] + by; };
-		const int most = (std::max)({ std::abs(c[0] - c[3]), std::abs(c[1] - c[4]), std::abs(c[2] - c[5]) });
-		const bool isWall = std::fabs(depth - (1.0f - kWallDepth)) < 0.02f, moves = std::fabs(mx + static_cast<float>(kPan)) < 0.3f && std::fabs(my) < 0.3f;
-		const bool panel = within(-8.0f), edge = !panel && within(8.0f);
-		if (read == 11 && panel)
-			++covered, differ += most > 8;
-		else if (read == 11 && !edge)
-			++beside, same += most <= 1;
-		const bool isBar = std::fabs(depth - (1.0f - kBarDepth)) < 0.02f;
-		if (isBar || edge)
-			continue;
-		if (panel) // behind it the scene moves on
-			++under, underRight += isWall && moves;
-		else
+	const auto look = [&] {
+		wall = wallRight = under = underRight = flat = flatRight = beside = same = covered = differ = 0;
+		wrong.clear();
+		std::istringstream in(Text(motion));
+		std::string line;
+		while (std::getline(in, line))
 		{
-			++wall;
-			wallRight += isWall && moves;
-			if (!(isWall && moves) && wrong.size() < 200u)
-				wrong += " " + line;
+			float x = 0.0f, y = 0.0f, mx = 0.0f, my = 0.0f, depth = 0.0f;
+			int c[6]{};
+			const int read = sscanf_s(line.c_str(), "%f,%f,%f,%f,%f,%d,%d,%d,%d,%d,%d", &x, &y, &mx, &my, &depth, &c[0], &c[1], &c[2], &c[3], &c[4], &c[5]);
+			if (read < 5)
+				continue;
+			const auto within = [&](float by) { return x > kPanel[0] - by && x < kPanel[2] + by && y > kPanel[1] - by && y < kPanel[3] + by; };
+			const int most = (std::max)({ std::abs(c[0] - c[3]), std::abs(c[1] - c[4]), std::abs(c[2] - c[5]) });
+			const bool isWall = std::fabs(depth - (1.0f - kWallDepth)) < 0.02f, moves = std::fabs(mx + static_cast<float>(kPan)) < 0.3f && std::fabs(my) < 0.3f;
+			const bool panel = within(-8.0f), edge = !panel && within(8.0f);
+			if (read == 11 && panel)
+				++covered, differ += most > 8;
+			else if (read == 11 && !edge)
+				++beside, same += most <= 1;
+			const bool isBar = std::fabs(depth - (1.0f - kBarDepth)) < 0.02f;
+			if (isBar || edge)
+				continue;
+			if (panel) // behind it the scene moves on
+				++under, underRight += isWall && moves;
+			else
+			{
+				++wall;
+				wallRight += isWall && moves;
+				if (!(isWall && moves) && wrong.size() < 200u)
+					wrong += " " + line;
+			}
+			if (read == 11 && y > static_cast<float>(game.height) * 0.7f + 8.0f)
+				++flat, flatRight += std::abs(c[0] - 16) < 10 && std::abs(c[1] - 32) < 10 && std::abs(c[2] - 64) < 10;
 		}
-		if (read == 11 && y > static_cast<float>(game.height) * 0.7f + 8.0f)
-			++flat, flatRight += std::abs(c[0] - 16) < 10 && std::abs(c[1] - 32) < 10 && std::abs(c[2] - 64) < 10;
-	}
+	};
+	look();
+	// Behind the panel are four places. The scene's color is nearly the panel's at one in nine, by chance, which made this fail with every seventeenth
+	// picture. So where the two differ at some and not at enough, another picture is looked at. With the panel in it they would differ at none
+	for (int again = 0; again < 2 && differ > 0 && differ * 4 < covered * 3 && play(8); ++again)
+		look();
 	const auto share = [](int right, int all) { return std::to_string(right) + " of " + std::to_string(all); };
 	Check("the wall has the motion and the depth of the calls", wall >= 60 && wallRight * 20 >= wall * 19, share(wallRight, wall) + wrong);
 	Check("the generator has the picture without the interface", covered >= 4 && differ * 4 >= covered * 3 && underRight * 4 >= under * 3, share(differ, covered) + " places of the panel, motion " +
@@ -589,10 +651,19 @@ void BridgeChecks(BridgeGame& game, const std::wstring& motion, const Find& find
 	Check("what the game shows is what came out of the call", flat >= 20 && flatRight * 20 >= flat * 19, share(flatRight, flat));
 	Check("every call was answered, and the game's state is its own", game.bridge.refused == 0u && game.broken == 0u, std::to_string(game.bridge.refused) + " refused, " + std::to_string(game.broken) +
 		" broken of " + std::to_string(game.bridge.calls));
-	if (game.Compare())
+	const auto quality = [&](const BridgeGame::Way& way, BridgeGame::Quality& q) { return game.Begin(way) && play(16) && game.End(q); };
+	BridgeGame::Quality still, stillWrong, moving, movingWrong;
+	if (game.Measures())
 	{
-		char text[120];
-		std::snprintf(text, sizeof(text), "%.1f dB, and %.1f dB when it is only stretched", game.upscaled, game.plain);
-		Check("super resolution makes the picture better", game.upscaled > game.plain + 1.0, text);
+		const bool all = quality({ 0 }, still) && quality({ 0, -1.0f }, stillWrong) && quality({ 5 }, moving) && quality({ 5, 1.0f, -1.0f }, movingWrong);
+		const auto said = [](const BridgeGame::Quality& q, const char* other, double decibels) {
+			char text[128];
+			std::snprintf(text, sizeof(text), "%.1f dB, the small picture stretched %.1f dB, %s %.1f dB", q.upscaled, q.plain, other, decibels);
+			return std::string(text);
+		};
+		Check("super resolution of a still scene finds its fine lines", all && still.upscaled > still.plain + 4.0 && still.upscaled > stillWrong.upscaled + 8.0,
+			said(still, "with the offsets the wrong way round", stillWrong.upscaled));
+		Check("and with the camera moving it keeps them", all && moving.upscaled > moving.plain + 1.0 && moving.upscaled > movingWrong.upscaled + 8.0,
+			said(moving, "with the vectors the wrong way round", movingWrong.upscaled));
 	}
 }

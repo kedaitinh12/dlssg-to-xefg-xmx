@@ -298,7 +298,7 @@ struct Side
 		{
 			Park(read, count, hudless);
 			hudlessFormat = format;
-			if (!Make(hudless11, hudless, d.Width, d.Height, format, D3D12_RESOURCE_FLAG_NONE))
+			if (!Make(hudless11, hudless, d.Width, d.Height, format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)) // or Direct3D 11 doesn't open it
 				return nullptr;
 		}
 		context->CopySubresourceRegion(hudless11[turn].Get(), 0, 0, 0, 0, from.Get(), 0, nullptr);
