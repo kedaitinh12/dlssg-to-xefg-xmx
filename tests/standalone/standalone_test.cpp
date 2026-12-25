@@ -1258,6 +1258,7 @@ int Another(const wchar_t* api, double seconds)
 #ifdef _M_X64
 #include "upscale_checks.h"
 #include "edge_checks.h"
+#include "warp_checks.h"
 #endif
 
 int main(int argc, char** argv)
@@ -1346,6 +1347,7 @@ int main(int argc, char** argv)
 	{
 		upscale_checks::Run(); // before the standalone's hooks are there
 		edge_checks::Run();
+		warp_checks::Run();
 	}
 #endif
 

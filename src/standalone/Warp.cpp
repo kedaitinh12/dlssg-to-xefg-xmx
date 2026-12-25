@@ -84,8 +84,8 @@ bool Warp::Pipelines(ID3D12Device* d) noexcept
 		return device->CreateComputePipelineState(&p, IID_PPV_ARGS(&out));
 	};
 	HRESULT hr = MakeRootSignature(d, 4u, 1u, 1u, gridRoot);
-	if (SUCCEEDED(hr)) hr = MakeRootSignature(d, 12u, 2u, 2u, holdRoot);
-	if (SUCCEEDED(hr)) hr = MakeRootSignature(d, 12u, 2u, 0u, drawRoot);
+	if (SUCCEEDED(hr)) hr = MakeRootSignature(d, 48u, 2u, 2u, holdRoot);
+	if (SUCCEEDED(hr)) hr = MakeRootSignature(d, 24u, 4u, 0u, drawRoot);
 	if (SUCCEEDED(hr)) hr = compute(g_XemfgWarpGrid, sizeof(g_XemfgWarpGrid), gridRoot.Get(), gridPso);
 	if (SUCCEEDED(hr)) hr = compute(g_XemfgWarpHold, sizeof(g_XemfgWarpHold), holdRoot.Get(), holdPso);
 	D3D12_DESCRIPTOR_HEAP_DESC h{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kViews, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 };
@@ -131,6 +131,8 @@ bool Warp::Prepare(ID3D12Device* d, const wchar_t* ini, bool ownProcess, uint32_
 	for (auto& t : held)
 		texture(mw, mh, DXGI_FORMAT_R8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, kRead, t);
 	texture(mw, mh, DXGI_FORMAT_R8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, kSample, wide);
+	for (auto& t : copies)
+		texture(w, h, f, D3D12_RESOURCE_FLAG_NONE, kCommon, t);
 	target.Reset();
 	texture(w, h, f, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, kCommon, target);
 	if (SUCCEEDED(hr) && (format != f || !drawPso))
@@ -146,15 +148,32 @@ bool Warp::Prepare(ID3D12Device* d, const wchar_t* ini, bool ownProcess, uint32_
 	format = f;
 	fresh = true;
 	learn = false;
+	figure = {};
+	copied = 0u;
 	look.Break();
 	ready.store(true, std::memory_order_release);
 	return true;
+}
+
+void Warp::Copy(ID3D12GraphicsCommandList* list, ID3D12Resource* picture, uint64_t number) noexcept
+{
+	twice = copied != 0u && number == copied + 1u;
+	copied = number;
+	ID3D12Resource* const to = copies[number % kCopies].Get();
+	D3D12_RESOURCE_BARRIER b[2] = { Transition(picture, kRead, D3D12_RESOURCE_STATE_COPY_SOURCE), Transition(to, kCommon, D3D12_RESOURCE_STATE_COPY_DEST) };
+	list->ResourceBarrier(2, b);
+	list->CopyResource(to, picture);
+	for (auto& x : b)
+		std::swap(x.Transition.StateBefore, x.Transition.StateAfter);
+	list->ResourceBarrier(2, b);
 }
 
 void Warp::Keep(ID3D12GraphicsCommandList* list, uint32_t g, ID3D12Resource* motion, float verticalFov) noexcept
 {
 	Kept& k = kept[g];
 	k.there = true;
+	k.picture = copied;
+	k.older = twice;
 	k.fov = verticalFov > 0.1f && verticalFov < 2.8f ? verticalFov : kUsualFov;
 	constexpr auto both = D3D12_RESOURCE_STATE_COPY_SOURCE | kRead;
 	D3D12_RESOURCE_BARRIER b[3] = { Transition(motion, D3D12_RESOURCE_STATE_COPY_DEST, both), Transition(k.motion.Get(), kCommon, D3D12_RESOURCE_STATE_COPY_DEST),
@@ -217,6 +236,7 @@ void Warp::Next(uint32_t g, int64_t before, int64_t at) noexcept
 	k.places->Unmap(0, &nothing);
 	seen = xemfg_warp::TurnOf(samples, kPlaces, focal);
 	look.Observe(track, before, at, seen);
+	figure.Learn(samples, nullptr, seen, focal);
 	learn = seen.known;
 }
 
@@ -230,13 +250,14 @@ void Warp::Learn(ID3D12GraphicsCommandList* list, uint32_t slot) noexcept
 		float turn[4];
 		float focal;
 		uint32_t learn, fresh, unused;
-	} c{ { motionWidth, motionHeight }, { static_cast<float>(width), static_cast<float>(height) }, {}, static_cast<float>(focal), learn ? 1u : 0u, fresh ? 1u : 0u, 0u };
-	static_assert(sizeof(Constants) == 48u);
+		std::array<uint32_t, 36u> cells;
+	} c{ { motionWidth, motionHeight }, { static_cast<float>(width), static_cast<float>(height) }, {}, static_cast<float>(focal), learn ? 1u : 0u, fresh ? 1u : 0u, 0u, figure.Packed() };
+	static_assert(sizeof(Constants) == 192u);
 	Turning(seen, c.turn);
 	ID3D12Resource* const before = held[turns % 2u].Get();
 	ID3D12Resource* const now = held[++turns % 2u].Get();
 	Kept& k = kept[group];
-	const uint32_t at = kGroups * 2u + slot * 6u;
+	const uint32_t at = kGroups * 2u + slot * 8u;
 	device->CreateShaderResourceView(k.motion.Get(), nullptr, Cpu(at));
 	device->CreateShaderResourceView(before, nullptr, Cpu(at + 1u));
 	device->CreateUnorderedAccessView(now, nullptr, nullptr, Cpu(at + 2u));
@@ -289,19 +310,18 @@ ID3D12Resource* Warp::Draw(ID3D12GraphicsCommandList* list, uint32_t slot, ID3D1
 	if (!last.known || std::hypot(last.right, last.down) * focal < 0.02)
 		return frame;
 
-	struct Constants
-	{
-		float size[2], unused[2];
-		float turn[4];
-		float focal, unused2[3];
-	} c{ { static_cast<float>(width), static_cast<float>(height) }, {}, {}, static_cast<float>(focal), {} };
-	static_assert(sizeof(Constants) == 48u);
-	Turning(last, c.turn);
-	const uint32_t at = kGroups * 2u + slot * 6u + 4u;
+	// The two pictures that the frame is between: what is past its edges is often in one of them
+	const Kept& k = kept[group];
+	const xemfg_warp::PictureConstants c = xemfg_warp::ConstantsOf(width, height, focal, last, seen, share, k.there ? 1 : 0, k.there && k.older ? 1 : 0);
+	ID3D12Resource* const pictures[2] = { copies[k.picture % kCopies].Get(), copies[(k.picture + kCopies - 1u) % kCopies].Get() };
+	const uint32_t at = kGroups * 2u + slot * 8u + 4u;
 	device->CreateShaderResourceView(frame, nullptr, Cpu(at));
 	device->CreateShaderResourceView(wide.Get(), nullptr, Cpu(at + 1u));
-	D3D12_RESOURCE_BARRIER b[2] = { Transition(frame, kCommon, kSample), Transition(target.Get(), kCommon, D3D12_RESOURCE_STATE_RENDER_TARGET) };
-	list->ResourceBarrier(2, b);
+	device->CreateShaderResourceView(pictures[0], nullptr, Cpu(at + 2u));
+	device->CreateShaderResourceView(pictures[1], nullptr, Cpu(at + 3u));
+	D3D12_RESOURCE_BARRIER b[4] = { Transition(frame, kCommon, kSample), Transition(target.Get(), kCommon, D3D12_RESOURCE_STATE_RENDER_TARGET),
+		Transition(pictures[0], kCommon, kSample), Transition(pictures[1], kCommon, kSample) };
+	list->ResourceBarrier(4, b);
 	const D3D12_CPU_DESCRIPTOR_HANDLE rtv = targetHeap->GetCPUDescriptorHandleForHeapStart();
 	const D3D12_VIEWPORT viewport{ 0.0f, 0.0f, c.size[0], c.size[1], 0.0f, 1.0f };
 	const D3D12_RECT rect{ 0, 0, static_cast<LONG>(width), static_cast<LONG>(height) };
@@ -316,7 +336,7 @@ ID3D12Resource* Warp::Draw(ID3D12GraphicsCommandList* list, uint32_t slot, ID3D1
 	list->DrawInstanced(3, 1, 0, 0);
 	for (auto& x : b)
 		std::swap(x.Transition.StateBefore, x.Transition.StateAfter);
-	list->ResourceBarrier(2, b);
+	list->ResourceBarrier(4, b);
 	return target.Get();
 }
 

@@ -32,6 +32,7 @@ struct Pair
 	int64_t before = 0, at = 0; // when the game showed its two pictures. before = 0: the newer one doesn't follow from the other
 	uint32_t made = 0u;         // frames between them
 	uint64_t through = 0u;      // the fence's value from which on the graphics card is done with what was recorded for them. 0: not known yet
+	uint64_t drawn = 0u;        // and with the last frame that shows something of the newer picture
 	double fov = 0.0;
 	Turn turn;                  // from one to the other: the camera's at first, and what it goes by once that is known
 	bool sure = false;          // the interface is known, HostWarpTake.hlsl
@@ -52,7 +53,7 @@ public:
 		last = now;
 		++begun;
 		Pair& p = pairs[begun % kKept];
-		if (p.id != 0u && (p.through == 0u || p.through > done))
+		if (p.id != 0u && (p.through == 0u || p.through > done || p.drawn > done))
 			return nullptr;
 		p = {};
 		p.id = begun;
@@ -108,6 +109,13 @@ public:
 	}
 
 	uint32_t Slot(const Pair& p) const noexcept { return static_cast<uint32_t>(p.id % kKept); }
+
+	// The pair whose newer picture is this one's older. Null: it isn't kept
+	Pair* Before(const Pair& p) noexcept
+	{
+		Pair* const b = p.before != 0 ? Find(p.id - 1u) : nullptr;
+		return b && b->at == p.before ? b : nullptr;
+	}
 
 	// No frames are made any more. What the graphics card has stays taken
 	void Break() noexcept { last = 0; }

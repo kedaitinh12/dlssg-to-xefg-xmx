@@ -131,8 +131,9 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   points right before it is shown. Looking around has next to none of the game's and of frame generation's delay then. Only turning gets
   quicker, not walking or shooting. It needs a few seconds of looking around in the game to find out how the view follows the mouse, and the
   menu says when it knows. What stands still on the screen (the interface, a weapon, the inside of a car) stays in place once it has been
-  seen standing still while the view turned. In a quick turn the edges of the picture are stretched. It pauses while there is a cursor. It
-  isn't for gamepads, and it is off until you turn it on.
+  seen standing still while the view turned. A hero seen from behind is held as a whole or turned as a whole. In a quick turn, what comes into
+  the view at an edge is taken from the game's own pictures before and behind the frame, and only what neither has is stretched. It pauses while
+  there is a cursor. It isn't for gamepads, and it is off until you turn it on.
 - Turn off other overlays for the first try (RTSS, Steam, Discord, ReShade), and add them back one at a time.
 
 If the game doesn't get to its first picture, the next start goes without the standalone. `Enabled=0` in the ini turns it off for good; removing
