@@ -1883,6 +1883,7 @@ void Device::InitDeltaWarpOverride()
     gateIn.allowUntested = warpAnyAmd_;
     gateIn.crashLatched = opticalComposeCrashLatched_;
     gateIn.dotAccelerated = dot4x8SignedAccel_;
+    gateIn.softwareDevice = properties_.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
     gateIn.envOverride = envOpt ? envStorage.c_str() : nullptr;
 
     const auto decision = VulkanPolicy::ResolveDeltaWarpGate(gateIn);
@@ -1935,6 +1936,7 @@ void Device::InitDeltaWarpOverride()
         (subgroupSizeProps_.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0;
     allIn.dotPreferred = (dotBaseDecision_.level == xefg_dp4a_perf::DotSupportLevel::Preferred);
     allIn.dotAccelerated = dot4x8SignedAccel_;
+    allIn.softwareDevice = properties_.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
     allIn.allowUntested = warpAnyAmd_;
     allIn.crashLatched = opticalComposeCrashLatched_;
     allIn.iniEnabled = rewrittenWarpAllEnabled_;

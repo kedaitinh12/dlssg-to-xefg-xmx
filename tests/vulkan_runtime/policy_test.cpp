@@ -10438,6 +10438,13 @@ int main()
 				CHECK(reason(other) == "ok_untested");
 				other.minSubgroupSize = 8u; other.maxSubgroupSize = 16u;
 				CHECK(reason(other) == "no_subgroup32");
+				// A driver that draws on the CPU has neither those lanes nor fast dot products, and is let through for its picture
+				other.dotPreferred = other.dotAccelerated = other.requiredSubgroupComputeStage = false; other.maxSubgroupSize = 8u; other.softwareDevice = true;
+				CHECK(ResolveDeltaWarpGate(other).enabled && reason(other) == "ok_untested");
+				other.crashLatched = true;
+				CHECK(reason(other) == "latched");
+				other.crashLatched = other.allowUntested = false;
+				CHECK(!ResolveDeltaWarpGate(other).enabled);
 				other = base; other.vendorId = vendor; other.allowUntested = other.crashLatched = true;
 				CHECK(!ResolveDeltaWarpGate(other).enabled && reason(other) == "latched");
 				other.iniEnabled = false; // the option for the warp itself stays the one that turns it on

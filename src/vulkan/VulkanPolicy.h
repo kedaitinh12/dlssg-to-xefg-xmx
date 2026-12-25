@@ -4539,6 +4539,9 @@ namespace VulkanPolicy
 		bool allowUntested = false;
 		bool crashLatched = false;
 		bool dotAccelerated = false; // the device runs packed signed dot products in hardware
+		// A driver that draws on the CPU, as the tests' one does. The lanes and the dot products are asked for because of the speed: none of
+		// these shaders has a subgroup operation, and Vulkan 1.3 has the dot products everywhere
+		bool softwareDevice = false;
 	};
 
 	struct DeltaWarpGateDecision
@@ -4665,6 +4668,8 @@ namespace VulkanPolicy
 			return { false, "push_constants_too_small" };
 		if (!in.storageImageWriteWithoutFormat)
 			return { false, "no_write_without_format" };
+		if (in.softwareDevice && in.allowUntested)
+			return { true, "ok_untested" };
 		if (!(in.minSubgroupSize <= 32u && in.maxSubgroupSize >= 32u && in.requiredSubgroupComputeStage))
 			return { false, "no_subgroup32" };
 		if (!in.dotPreferred && !(in.allowUntested && in.dotAccelerated))
@@ -4761,6 +4766,7 @@ namespace VulkanPolicy
 		bool dotAccelerated = false;
 		bool allowUntested = false;
 		bool crashLatched = false;
+		bool softwareDevice = false;       // as above
 		bool iniEnabled = false;           // RewrittenWarpAll (default false)
 		const char* envOverride = nullptr; // XEFG_DELTA_WARP_ALL
 	};
@@ -4789,6 +4795,8 @@ namespace VulkanPolicy
 				return { false, "not_radv" };
 			if (in.crashLatched)
 				return { false, "latched" };
+			if (in.softwareDevice && in.allowUntested)
+				return { true, "ok_untested" };
 			if (!(in.minSubgroupSize <= 32u && in.maxSubgroupSize >= 32u && in.requiredSubgroupComputeStage))
 				return { false, "no_subgroup32" };
 			if (!in.dotPreferred && !(in.allowUntested && in.dotAccelerated))
