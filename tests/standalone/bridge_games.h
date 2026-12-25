@@ -90,17 +90,17 @@ public:
 	uint32_t broken = 0u;                // calls behind which the game's own state wasn't what it was
 
 	// Super resolution over sixteen pictures from a cut on, the camera moving by `step` pixels: decibels of the last eight, which is a whole round of the
-	// camera's offsets, against the scene drawn at the picture's size. offsets, vectors: -1 tells the call the opposite, alone: none has those before it
+	// camera's offsets, against the scene drawn at the picture's size. offsets, vectors: -1 tells the call the opposite
 	struct Way
 	{
 		int step = kPan;
 		float offsets = 1.0f, vectors = 1.0f;
-		bool alone = false;
 	};
 	struct Quality
 	{
 		double upscaled = 0.0, plain = 0.0; // what came out, and the small picture stretched
 	};
+	virtual bool Measures() const { return false; } // the others are here for what the generator gets
 	virtual bool Begin(const Way&) { return false; }
 	virtual bool End(Quality&) { return false; }
 	virtual void Trace() {}
@@ -174,7 +174,7 @@ public:
 		bridge.call->Set("ExposureTexture", static_cast<ID3D11Resource*>(nullptr));
 		bridge.call->Set("Opti.Hudless", static_cast<ID3D11Resource*>(without.texture.Get()));
 		context->OMSetRenderTargets(1, picture.GetAddressOf(), nullptr);
-		bridge.afresh = measures && (kept.empty() || way.alone);
+		bridge.afresh = measures && (kept.empty());
 		bridge.Evaluate(context.Get(), rw, rh, { jitter.first * way.offsets, jitter.second * way.offsets }, false, true, 0u);
 		{
 			ComPtr<ID3D11RenderTargetView> target;
@@ -206,6 +206,7 @@ public:
 		context->Flush();
 		return SUCCEEDED(chain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0)) && Targets(w, h);
 	}
+	bool Measures() const override { return true; }
 	bool Begin(const Way& w) override
 	{
 		way = w;
@@ -381,6 +382,7 @@ private:
 		height = h;
 		rw = w / 2u;
 		rh = h / 2u;
+		wanted = {};
 		ComPtr<ID3D11Texture2D> back;
 		const D3D11_TEXTURE2D_DESC d{ rw, rh, 1, 1, DXGI_FORMAT_R32G8X24_TYPELESS, { 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE, 0, 0 };
 		const D3D11_DEPTH_STENCIL_VIEW_DESC view{ DXGI_FORMAT_D32_FLOAT_S8X24_UINT, D3D11_DSV_DIMENSION_TEXTURE2D };
@@ -672,17 +674,20 @@ void BridgeChecks(BridgeGame& game, const std::wstring& motion, const Find& find
 	Check("what the game shows is what came out of the call", flat >= 20 && flatRight * 20 >= flat * 19, share(flatRight, flat));
 	Check("every call was answered, and the game's state is its own", game.bridge.refused == 0u && game.broken == 0u, std::to_string(game.bridge.refused) + " refused, " + std::to_string(game.broken) +
 		" broken of " + std::to_string(game.bridge.calls));
-	using Way = BridgeGame::Way;
-	const std::pair<const char*, Way> all[] = { { "still", { 0 } }, { "still, the offsets the other way", { 0, -1.0f } }, { "still, no offsets", { 0, 0.0f } }, { "still, each alone", { 0, 1.0f, 1.0f, true } },
-		{ "moving 5", { 5 } }, { "moving 5, the offsets the other way", { 5, -1.0f } }, { "moving 5, the vectors the other way", { 5, 1.0f, -1.0f } }, { "moving 5, no vectors", { 5, 1.0f, 0.0f } },
-		{ "moving 5, each alone", { 5, 1.0f, 1.0f, true } }, { "moving 1", { 1 } }, { "moving 1, the vectors the other way", { 1, 1.0f, -1.0f } } };
-	for (const auto& [name, way] : all)
+	const auto quality = [&](const BridgeGame::Way& way, BridgeGame::Quality& q) { return game.Begin(way) && play(16) && game.End(q); };
+	BridgeGame::Quality still, stillWrong, moving, movingWrong;
+	if (game.Measures())
 	{
-		const ULONGLONG began = GetTickCount64();
-		BridgeGame::Quality q;
-		const bool ok = game.Begin(way) && play(16) && game.End(q);
-		std::printf("SERIES %-40s %d %.2f dB, stretched %.2f dB, %.1f s\n", name, ok, q.upscaled, q.plain, (GetTickCount64() - began) / 1000.0);
-		std::fflush(stdout);
+		const bool all = quality({ 0 }, still) && quality({ 0, -1.0f }, stillWrong) && quality({ 5 }, moving) && quality({ 5, 1.0f, -1.0f }, movingWrong);
+		const auto said = [](const BridgeGame::Quality& q, const char* other, double decibels) {
+			char text[128];
+			std::snprintf(text, sizeof(text), "%.1f dB, the small picture stretched %.1f dB, %s %.1f dB", q.upscaled, q.plain, other, decibels);
+			return std::string(text);
+		};
+		Check("super resolution of a still scene finds its fine lines", all && still.upscaled > still.plain + 4.0 && still.upscaled > stillWrong.upscaled + 8.0,
+			said(still, "with the offsets the wrong way round", stillWrong.upscaled));
+		Check("and with the camera moving it keeps them", all && moving.upscaled > moving.plain + 1.0 && moving.upscaled > movingWrong.upscaled + 8.0,
+			said(moving, "with the vectors the wrong way round", movingWrong.upscaled));
 	}
 	game.Trace();
 }
