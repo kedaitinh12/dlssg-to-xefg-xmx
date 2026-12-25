@@ -127,7 +127,9 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
     shader and its number, which `XeMFG-Standalone.log` has in its lines `game effect trace` and `game compute trace`; the slot of the picture and the
     number of the target with the result; the constant buffer with the camera's offset (-1: not among the pass's) and the offset's first float in it;
     its unit (`pixels`, `half_pixels`, `uv` or `clip`); and 1 or -1 for each axis, so that it is how the picture moves, right and down.
-  - XeSS: `libxess.dll` from Intel's XeSS SDK in a folder `XeMFG-SR` beside the standalone.
+  - XeSS: `libxess.dll` from Intel's XeSS SDK in a folder `XeMFG-SR` beside the standalone. On an Arc graphics card, `libxess_dx11.dll` from the same
+    SDK beside it lets a Direct3D 11 game with UnityUpscalerBridge have XeSS without the way through Direct3D 12 and back. That one doesn't go with
+    `SrSharpness`, and hasn't been tried on a card yet.
   - FSR: `amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` from AMD's FidelityFX SDK 2, or `amd_fidelityfx_dx12.dll` of
     SDK 1, in the same folder. That upscaler has FSR 4 for the RX 9000 and FSR 3.1 for the others.
   - FSR 4 on an RX 6000 or RX 7000: `amd_fidelityfx_upscaler_dx12.dll` from the folder `exact` of

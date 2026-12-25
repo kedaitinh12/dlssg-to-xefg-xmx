@@ -98,6 +98,8 @@ struct Beside
 		if (SUCCEEDED(hr)) hr = immediate.As(&context);
 		if (SUCCEEDED(hr)) hr = game->QueryInterface(IID_PPV_ARGS(&dx));
 		if (SUCCEEDED(hr)) hr = dx->GetAdapter(&adapter);
+		if (DXGI_ADAPTER_DESC is{}; SUCCEEDED(hr) && SUCCEEDED(adapter->GetDesc(&is)))
+			intel = is.VendorId == 0x8086u;
 		const CreateDeviceFn create = PlainCreateDevice();
 		if (SUCCEEDED(hr)) hr = create ? create(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)) : E_NOINTERFACE;
 		D3D12_COMMAND_QUEUE_DESC q{};
@@ -127,6 +129,7 @@ struct Beside
 		return true;
 	}
 	void Finish() noexcept { WaitFor(fence.Get(), value, 2000u); }
+	bool intel = false;
 };
 
 struct Crossing // a texture of both
@@ -176,6 +179,8 @@ struct Feature // one for each of the game's cameras
 	Crossing color, depth, motion, exposure, output;
 	double at = 0.0; // of the last call
 	uint64_t calls = 0u;
+	std::unique_ptr<SrBackend11> eleven; // XeSS in the game's Direct3D 11
+	bool tried = false;                  // and whether it is worth another try
 };
 
 struct Call
@@ -382,6 +387,23 @@ bool Describe(ID3D11Resource* r, ComPtr<ID3D11Texture2D>& texture, D3D11_TEXTURE
 	return d.SampleDesc.Count == 1u;
 }
 
+// XeSS in the game's own Direct3D 11, if this is Intel's graphics card and their dll for it is there. What sharpens it is in Direct3D 12
+bool In11(const Beside& b, Feature& f, const OptiUpscale& u, bool exposed)
+{
+	if (gState.sr != Sr::Xess || gState.sharpness != 0u || !b.intel)
+		return false;
+	if (f.eleven && f.eleven->Fits(u, exposed))
+		return true;
+	if (!f.eleven && f.tried)
+		return false;
+	f.tried = true;
+	std::string why;
+	f.eleven = MakeXess11(b.device11.Get(), u, exposed, Front::Get().Folder() + L"XeMFG-SR\\", why);
+	if (!f.eleven)
+		FrontLog("Unity bridge: XeSS goes through Direct3D 12: %s", why.c_str());
+	return f.eleven != nullptr;
+}
+
 NGXResult Evaluate11(ID3D11DeviceContext* context, Feature& f, const NGXParameter& p)
 {
 	Beside& b = *gState.beside;
@@ -418,7 +440,10 @@ NGXResult Evaluate11(ID3D11DeviceContext* context, Feature& f, const NGXParamete
 	const uint32_t turn = static_cast<uint32_t>(b.count % kTurns);
 	if (FAILED(hr))
 		return Refuse("the depth or the motion vectors can't be read");
-	if (!WaitFor(b.fence.Get(), b.used[turn], 2000u) || FAILED(b.allocators[turn]->Reset()) || FAILED(b.list->Reset(b.allocators[turn].Get(), nullptr)))
+	OptiUpscale u = Ask(f, c, nullptr, exposed);
+	u.output = f.output.Given(f.width, f.height);
+	const bool in11 = In11(b, f, u, exposed);
+	if (!in11 && (!WaitFor(b.fence.Get(), b.used[turn], 2000u) || FAILED(b.allocators[turn]->Reset()) || FAILED(b.list->Reset(b.allocators[turn].Get(), nullptr))))
 		return Refuse("the graphics card didn't get through with the last pictures");
 
 	// The game's textures into those of both. Nothing of the game's is bound while that is done
@@ -441,6 +466,24 @@ NGXResult Evaluate11(ID3D11DeviceContext* context, Feature& f, const NGXParamete
 	b.context->CopySubresourceRegion(f.color.eleven.Get(), 0u, 0u, 0u, 0u, color.Get(), 0u, &box);
 	if (exposed)
 		b.context->CopySubresourceRegion(f.exposure.eleven.Get(), 0u, 0u, 0u, 0u, exposure.Get(), 0u, nullptr);
+	bool made11 = false;
+	if (in11)
+	{
+		if (Milliseconds() - f.at > 500.0)
+			u.flags |= OptiUpscale_Reset; // a menu or a loading screen was in between
+		std::string why;
+		made11 = f.eleven->Run(u, { f.color.eleven.Get(), f.depth.eleven.Get(), f.motion.eleven.Get(), exposed ? f.exposure.eleven.Get() : nullptr, f.output.eleven.Get() }, why);
+		char text[160];
+		std::snprintf(text, sizeof(text), "%s, called by UnityUpscalerBridge: %ux%u to %ux%u", f.eleven->Name(), c.width, c.height, f.width, f.height);
+		gState.says = made11 ? std::string(text) : why;
+		if (made11)
+			b.context->CopySubresourceRegion(output.Get(), 0u, 0u, 0u, 0u, f.output.eleven.Get(), 0u, nullptr);
+		else
+		{
+			FrontLog("Unity bridge: %s", why.c_str());
+			f.eleven.reset(); // the next picture goes through Direct3D 12
+		}
+	}
 	b.context->SwapDeviceContextState(games.Get(), nullptr);
 
 	f.at = Milliseconds();
@@ -450,13 +493,17 @@ NGXResult Evaluate11(ID3D11DeviceContext* context, Feature& f, const NGXParamete
 		KeepHudless(p, false);
 	}
 
-	OptiUpscale u = Ask(f, c, b.list.Get(), exposed);
+	if (in11)
+	{
+		f.calls += made11;
+		return made11 ? NGX_SUCCESS : NGX_FAIL;
+	}
+	u.commandList = b.list.Get();
 	u.color = f.color.Given(c.width, c.height);
 	u.depth = f.depth.Given(c.width, c.height);
 	u.motion = f.motion.Given(c.width, c.height);
 	if (exposed)
 		u.exposure = f.exposure.Given(1u, 1u);
-	u.output = f.output.Given(f.width, f.height);
 	const bool ok = Upscaled(f, u, c);
 	if (FAILED(b.list->Close()) || !ok)
 		return NGX_FAIL;
