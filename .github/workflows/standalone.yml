@@ -118,11 +118,12 @@ jobs:
           # The runner's display is no measure
           (Get-Content $bin\XeMFG-Standalone.ini) -replace '^LimitToDisplay=1', 'LimitToDisplay=0' | Set-Content $bin\XeMFG-Standalone.ini
           $total = 0
-          foreach ($run in @(@(32, 'd3d11scene'), @(32, 'd3d12scene'))) {
+          foreach ($run in @(@(32, 'd3d12scene'), @(64, 'd3d12scene'), @(32, 'd3d12scene'))) {
             Remove-Item $bin\XeMFG-Standalone.starting -ErrorAction SilentlyContinue
             & "$bin\standalone_test$($run[0]).exe" $run[1] 8
             $code = $LASTEXITCODE
             $total += [math]::Abs($code)
+            Write-Host "--- record"; Get-ChildItem $bin -Filter record.csv -Recurse | Sort-Object LastWriteTime | Select-Object -Last 1 | Get-Content | Select-Object -Last 90
             if ($code -ne 0) {
               Write-Host "exit code $code (0x$('{0:x8}' -f $code))"
               foreach ($log in "XeMFG-Standalone.log", "host.log") {
