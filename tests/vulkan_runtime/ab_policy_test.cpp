@@ -108,6 +108,86 @@ struct NoTweak
 	void operator()(uint32_t, uint32_t, xefg_cadence::Present&) const {}
 };
 
+// What the graphics card says of itself, one reading in a while as Windows is asked once a second
+static void TestCard()
+{
+	using namespace xefg_card;
+	// Nothing and nonsense aren't 0
+	CHECK(Megahertz(0u) == kUnknown && Megahertz(2'715'000'000ull) == 2715.0 && Megahertz(~0ull) == kUnknown);
+	CHECK(Percent(0u) == kUnknown && std::fabs(Percent(987u) - 98.7) < 1e-9 && Percent(60000u) == kUnknown);
+	CHECK(Celsius(0u) == kUnknown && std::fabs(Celsius(715u) - 71.5) < 1e-9 && Celsius(0xFFFFFFFFu) == kUnknown);
+	CHECK(Megabytes(0u) == 0.0 && Megabytes(3ull << 30) == 3072.0 && Megabytes(~0ull) == kUnknown); // no memory at all is an answer
+	CHECK(Number(kUnknown, "%.0f") == "unknown" && Number(0.0, "%.0f") == "0");
+	CHECK(!Spills(kUnknown) && !Spills(12.0) && Spills(700.0));
+	CHECK(SlowedText(kSlowedUnknown, "+") == "unknown" && SlowedText(SlowedBy(0u), "+") == "no" && SlowedText(SlowedBy(0x1u), "+") == "no"); // idle
+	CHECK(SlowedText(SlowedBy(0x4u), "+") == "power" && SlowedText(SlowedBy(0x8u | 0x40u), "+") == "heat" && SlowedText(SlowedBy(0x4u | 0x20u), "+") == "power+heat");
+	CHECK(SlowedText(SlowedBy(0x8u), "+") == "hardware" && SlowedText(SlowedBy(0x80u), "+") == "hardware" && SlowedText(SlowedBy(0x2u), "+") == "user");
+	CHECK(!NvmlIsOver(0) && !NvmlIsOver(3) && NvmlIsOver(1) && NvmlIsOver(9) && NvmlIsOver(15));
+
+	// A run with a reading every `every` frames, 2 ms quicker with the feature on
+	const auto run = [](uint32_t every, double clockOff, double clockOn, double inRam) {
+		xefg_ab::FeatureMeasure fm;
+		fm.Start({ { "overlap", false, "", "" } }, 0u, false);
+		double ms = 1000.0;
+		bool on = true;
+		for (uint32_t i = 0; i < 2000u && fm.IsRunning(); ++i)
+		{
+			xefg_ab::FeatureFrameInfo info{};
+			info.realFrameId = i + 1u;
+			info.mult = 2u;
+			info.width = 1920u;
+			info.height = 1080u;
+			on = !fm.OnRealFrame(static_cast<uint64_t>(ms * 1e6 + 0.5), info).suspendActiveFeature;
+			if (every != 0u && i % every == 0u)
+			{
+				Reading r;
+				r.clockMHz = on ? clockOn : clockOff;
+				r.powerPercent = on ? 90.0 : 97.0;
+				r.celsius = 70.0;
+				r.slowed = on ? 0u : static_cast<uint32_t>(kSlowedByPower);
+				r.inRamMB = inRam;
+				fm.OnCard(r);
+			}
+			ms += on ? 12.0 : 14.0;
+		}
+		CHECK(fm.Results().size() == 1u);
+		return fm.Results().empty() ? xefg_ab::FeatureResult{} : fm.Results()[0];
+	};
+	const auto has = [](const xefg_ab::FeatureResult& r, const char* text) { return (xefg_ab::FormatFeatureResultLine(r) + xefg_ab::FormatFeatureCardLine(r)).find(text) != std::string::npos; };
+	{
+		const auto r = run(7u, 2700.0, 2720.0, 0.0);
+		CHECK(r.Clocks() == Clocks::Same && std::string(FeatureVerdict(r)) == "faster");
+		CHECK(r.cardOff.clock.count >= 10u && r.cardOn.clock.count >= 10u);
+		CHECK(std::fabs(r.cardOff.clock.Now() - 2700.0) < 1e-6 && std::fabs(r.cardOn.clock.Now() - 2720.0) < 1e-6); // never the other side's
+		CHECK(has(r, " clocks=same clock_mhz_off=2700 clock_mhz_on=2720 power_pct_off=97.0 power_pct_on=90.0 temp_c_off=70.0 temp_c_on=70.0 in_ram_mb_off=0 in_ram_mb_on=0 "
+			"held_back_off=power held_back_on=no\n"));
+	}
+	{
+		const auto r = run(7u, 2700.0, 2600.0, 900.0); // 3.7 % apart
+		CHECK(r.Clocks() == Clocks::Differ && std::string(FeatureVerdict(r)) == "not sure, the graphics card's clock changed");
+		CHECK(has(r, " verdict=not_sure ") && has(r, " clocks=differ ") && has(r, " in_ram_mb_off=900 "));
+	}
+	{
+		const auto r = run(0u, 0.0, 0.0, 0.0); // a card that says nothing: the times stand as they always did
+		CHECK(r.Clocks() == Clocks::Unknown && std::string(FeatureVerdict(r)) == "faster");
+		CHECK(has(r, " clocks=unknown clock_mhz_off=unknown clock_mhz_on=unknown power_pct_off=unknown ") && has(r, " in_ram_mb_on=unknown held_back_off=unknown held_back_on=unknown\n"));
+		CHECK(xefg_ab::FormatFeatureCardLine(xefg_ab::FeatureResult{}).empty());
+	}
+	{
+		const auto r = run(7u, kUnknown, 2600.0, kUnknown); // one side only
+		CHECK(r.Clocks() == Clocks::Unknown && has(r, " clocks=unknown clock_mhz_off=unknown clock_mhz_on=2600 "));
+	}
+	{
+		Side a, b;
+		a.Add(Reading{ .clockMHz = 2000.0 });
+		b.Add(Reading{ .clockMHz = 1000.0 });
+		CHECK(Compare(a, b) == Clocks::Unknown); // one reading each is chance
+		a.Add(a);
+		b.Add(b);
+		CHECK(Compare(a, b) == Clocks::Differ && a.clock.Now() == 2000.0);
+	}
+}
+
 static void TestCadenceInMeasure()
 {
 	using namespace xefg_ab;
@@ -198,6 +278,7 @@ int main(int argc, char** argv)
 
 	TestCadenceCases(argc > 1 ? argv[1] : "cadence_cases.txt");
 	TestCadenceInMeasure();
+	TestCard();
 
 	// 1. Valid config with directives, comments, hot sets, and a restart-only bridge set
 	{

@@ -381,6 +381,13 @@ others of the menu) using paired off–on–on–off ABBA blocks:
    `dlssg_to_xefg_measure_result.txt` next to the DLL (and logged); run the `.bat` a second time to print the results
    and remove `dlssg_to_xefg_measure.txt`.
 
+The times of a graphics card only compare at the same clock. Under each result a line `card_of=<feature>` says what the card
+did on both sides, asked once a second: its clock, its power (percent of what it may draw; Windows has no watts), its
+temperature, how much of the game's memory had to go into RAM (`in_ram_mb`, a known cause of stutter once frames are
+generated), and on NVIDIA cards why the driver held the clock back (`held_back`). When the clocks of the two sides are more
+than 2 % apart the result is `verdict=not_sure`: measure again, with the clock locked if you can. What the card or its driver
+doesn't say is `unknown`, never 0; with an unknown clock (`clocks=unknown`) the times stand as they are.
+
 A higher FPS doesn't mean smoother frames. When XeFG is the game's own frame generation (or OptiScaler's), the results also
 say how even they come out: `uneven_off` and `uneven_on` (percent, 0 is perfectly even) and `pace=smoother` or
 `pace=rougher`. In games on DLSS Frame Generation Streamline presents the frames and the mod can't see it

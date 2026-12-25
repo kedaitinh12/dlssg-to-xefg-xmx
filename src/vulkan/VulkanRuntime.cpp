@@ -341,6 +341,7 @@ namespace
 		uint32_t timestampValidBits = 64u;
 		std::string gpuName;
 		uint32_t driverVersion = 0u;
+		uint64_t card = 0u; // its LUID, 0: not known
 	};
 
 	// The game owns the VkDevice and destroys it before the CRT is torn down. The layer's device is kept for the life of
@@ -1391,7 +1392,10 @@ namespace
 			d.gpuName = p2.properties.deviceName;
 			d.driverVersion = p2.properties.driverVersion;
 			if (idProps.deviceLUIDValid)
+			{
 				std::memcpy(&dp4aAdapterLuid, idProps.deviceLUID, sizeof(dp4aAdapterLuid));
+				std::memcpy(&d.card, idProps.deviceLUID, sizeof(d.card));
+			}
 		}
 		xefg_dp4a_perf::SetLogFunction(+[](const char* stage, const std::string& fields) noexcept {
 			try
@@ -3940,6 +3944,7 @@ namespace
 				xefg_measure::SessionMeta mMeta{};
 				mMeta.gpu = d.gpuName;
 				mMeta.driver = std::to_string(d.driverVersion);
+				mMeta.card = d.card;
 				mMeta.mult = count + 1u;
 				mMeta.width = backbuffer->width;
 				mMeta.height = backbuffer->height;

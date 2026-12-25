@@ -1322,7 +1322,10 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 			mMeta.gpu = xefg_wmma::Snapshot().gpuName;
 			Microsoft::WRL::ComPtr<ID3D12Device> mDevice;
 			if (cmdList && SUCCEEDED(cmdList->GetDevice(IID_PPV_ARGS(&mDevice))))
+			{
 				mMeta.driver = xefg_measure::DriverVersion(mDevice.Get());
+				mMeta.card = xefg_measure::CardOf(mDevice.Get());
+			}
 			mMeta.mult = mTotal + 1u;
 			mMeta.width = bw;
 			mMeta.height = bh;

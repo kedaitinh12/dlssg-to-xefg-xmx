@@ -4917,6 +4917,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		xefg_measure::SessionMeta mMeta{};
 		mMeta.gpu = xefg_wmma::Snapshot().gpuName;
 		mMeta.driver = xefg_measure::DriverVersion(device.Get());
+		mMeta.card = xefg_measure::CardOf(device.Get());
 		mMeta.mult = frameCount + 1u;
 		mMeta.width = static_cast<uint32_t>(outputDesc.Width);
 		mMeta.height = outputDesc.Height;

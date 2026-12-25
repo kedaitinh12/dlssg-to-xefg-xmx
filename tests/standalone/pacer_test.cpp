@@ -578,6 +578,7 @@ int main(int argc, char**)
 		MeasureSource source;
 		source.process = 7u;
 		source.chain = 0xABCu;
+		source.card.clockMHz = 2715.0; // the rest isn't known
 		std::vector<std::string> lines;
 		const auto take = [&](const std::string& line) { lines.push_back(line); };
 		struct Is { bool generated; double began, busy, wait, latency, shownFor, error, moment, click, drawn; };
@@ -634,7 +635,8 @@ int main(int argc, char**)
 			const bool own = !w.generated;
 			wrong += !(v[0] == "game.exe" && v[1] == "7" && v[2] == "0xABC" && v[8] == (own ? "Application" : "Intel XeSS-FG") && matches(9u, own, w.began) && matches(10u, own, w.busy + w.wait) &&
 				matches(11u, own, w.busy) && matches(12u, own, w.wait) && v[13] == "NA" && v[16] == "NA" && matches(17u, own, w.latency) && matches(18u, true, w.shownFor) &&
-				matches(19u, i != 0u, w.error) && matches(20u, i != 0u, w.moment - is[0].moment) && matches(21u, w.click != 0.0, w.click) && matches(23u, own, w.drawn));
+				matches(19u, i != 0u, w.error) && matches(20u, i != 0u, w.moment - is[0].moment) && matches(21u, w.click != 0.0, w.click) && matches(23u, own, w.drawn) &&
+				matches(24u, true, 2715.0) && v[25] == "NA" && v[26] == "NA" && v[27] == "NA");
 			clicks += v[21] != "NA";
 		}
 		CHECK(wrong == 0 && clicks >= 3);
@@ -643,6 +645,24 @@ int main(int argc, char**)
 		CHECK(table.slowMs > table.gameMs && table.clicks >= 3u && table.errorMs > 0.0);
 		CHECK(WhatHolds(table, 0.99) == HeldBy::GraphicsCard && WhatHolds(table, 0.4) == HeldBy::Processor && WhatHolds(table, -1.0) == HeldBy::Unknown);
 
+		{
+			// The graphics card's lines in the table: what isn't known isn't there, least of all as 0
+			xefg_card::Reading r;
+			CHECK(CardLines(-1.0, r).empty() && CardLines(0.0, r) == "Graphics card  0 %\n" && CardLines(0.97, r) == "Graphics card  97 %\n");
+			r.clockMHz = 2715.0;
+			r.celsius = 71.4;
+			r.powerPercent = 98.2;
+			r.inRamMB = 0.0;
+			CHECK(CardLines(0.97, r) == "Graphics card  97 %, 2715 MHz, 71 C, 98 % of its power\n" && CardLines(-1.0, r) == "Graphics card  2715 MHz, 71 C, 98 % of its power\n");
+			r.slowed = 0u; // it isn't held back
+			CHECK(CardLines(0.97, r) == "Graphics card  97 %, 2715 MHz, 71 C, 98 % of its power\n");
+			r.slowed = xefg_card::kSlowedByPower | xefg_card::kSlowedByHeat;
+			r.gameMB = 9210.0;
+			r.gameMayMB = 11300.0;
+			r.inRamMB = 700.0;
+			CHECK(CardLines(0.97, r) == "Graphics card  97 %, 2715 MHz, 71 C, 98 % of its power\n   the game has 9210 MB on it, and may have 11300\n   its clock is held back: power, heat\n"
+				"   its memory is full: 700 MB of the game went into RAM, which stutters\n");
+		}
 		{
 			// How busy the graphics card is: a part of it that doesn't answer isn't idle
 			using Times = std::array<uint64_t, EngineLoad::kEngines>;
