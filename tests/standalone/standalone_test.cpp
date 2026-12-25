@@ -24,6 +24,13 @@
 #include <dxgi1_6.h>
 #include <DbgHelp.h>
 #include <wrl/client.h>
+#if defined(_M_X64) && __has_include(<vulkan/vulkan.h>)
+#define VULKAN_GAME
+#define VK_NO_PROTOTYPES
+#define VK_USE_PLATFORM_WIN32_KHR
+#include <vulkan/vulkan.h>
+#include <vulkan/vk_icd.h>
+#endif
 
 #include "../../src/NGX.h"
 #include "../../src/standalone/scene/KnownTaa.h"
@@ -38,6 +45,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -568,6 +576,9 @@ private:
 };
 
 #include "scene_games.h"
+#ifdef VULKAN_GAME
+#include "vulkan_game.h"
+#endif
 
 
 #include "look_game.h"
@@ -1323,7 +1334,8 @@ int main(int argc, char** argv)
 	if (api == "d3d11scene" && sizeof(void*) == 8u)
 		gFailed += Another(L"d3d11taa", seconds) + Another(L"unity11", seconds, L"UnityUpscalerBridge-test.exe");
 	if (api == "d3d12scene" && sizeof(void*) == 8u)
-		gFailed += Another(L"unity12", seconds, L"UnityUpscalerBridge-test.exe") + Another(L"d3d12built", seconds) + Another(L"d3d12queues", seconds);
+		gFailed += Another(L"unity12", seconds, L"UnityUpscalerBridge-test.exe") + Another(L"d3d12built", seconds) + Another(L"d3d12queues", seconds) + Another(L"vulkan", seconds) +
+			Another(L"dxvk", seconds);
 	if (api == "d3d12" && sizeof(void*) == 8u)
 		for (const wchar_t* const other : { L"d3d12ahead", L"sr_xess", L"sr_fsr3", L"sr_fsr4", L"sr_fsr4shaders" })
 			gFailed += Another(other, seconds);
@@ -1343,7 +1355,7 @@ int main(int argc, char** argv)
 			Sleep(100);
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", L"1");
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", record.c_str());
-	const bool taa = api == "d3d11taa", scene = api == "d3d11scene" || api == "d3d12scene" || api == "d3d12queues", looking = api == "d3d11look", twice = api == "d3d11twice", steady = api == "d3d11steady", slowly = api == "d3d11slow",
+	const bool taa = api == "d3d11taa", vulkan = api == "vulkan" || api == "dxvk", scene = vulkan || api == "d3d11scene" || api == "d3d12scene" || api == "d3d12queues", looking = api == "d3d11look", twice = api == "d3d11twice", steady = api == "d3d11steady", slowly = api == "d3d11slow",
 		waits = api == "d3d12ahead", unity = api == "unity11" || api == "unity12", within = api == "d3d12built";
 	// The scene feed only believes motion vectors after comparing 2000 places of a picture, one in 8 x 8 pixels
 	const UINT startWidth = scene || unity || within ? 800u : taa ? 576u : 320u, startHeight = scene || unity || within ? 450u : taa ? 324u : 200u;
@@ -1386,6 +1398,13 @@ int main(int argc, char** argv)
 	ComPtr<ID3D12Debug> debug;
 	if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))))
 		debug->EnableDebugLayer();
+#ifdef VULKAN_GAME
+	if (vulkan && !stand_in::Start()) // before the standalone's hooks are there: a driver doesn't draw with the game's Direct3D
+	{
+		Check("the test's Vulkan driver starts", false);
+		return gFailed;
+	}
+#endif
 #ifdef _M_X64
 	if (api.rfind("sr_", 0) == 0)
 	{
@@ -1438,6 +1457,7 @@ int main(int argc, char** argv)
 	Game9* nine = nullptr;
 	LookGame11* look = nullptr;
 	SceneGame11* smoothed = nullptr;
+	const char* missing = nullptr;
 	if (api == "d3d12" || waits)
 	{
 		auto g = std::make_unique<Game12>();
@@ -1476,6 +1496,15 @@ int main(int argc, char** argv)
 		game = std::move(g);
 	}
 #endif
+#ifdef VULKAN_GAME
+	else if (vulkan)
+	{
+		auto g = std::make_unique<SceneGameVk>(api == "dxvk");
+		twelve = g.get();
+		missing = g->missing;
+		game = std::move(g);
+	}
+#endif
 	else if (looking)
 	{
 		auto g = std::make_unique<LookGame11>();
@@ -1492,6 +1521,11 @@ int main(int argc, char** argv)
 	}
 	else if (api == "opengl")
 		game = std::make_unique<GameGl>();
+	if (vulkan && (!game || missing))
+	{
+		NotRun("the game starts", missing ? missing : "built without Vulkan's headers");
+		return gFailed;
+	}
 	if (!game || !window || !game->Start(window, startWidth, startHeight))
 	{
 		if (nine && nine->missing)
@@ -1628,11 +1662,28 @@ int main(int argc, char** argv)
 		SceneChecks(motion, [&] { return until(120000.0, [&] { return Count(Text(hostLog), "motion is the game's") >= 1u; }); }, [&](int pictures) { return play(pictures, nullptr); });
 		if (api == "d3d12queues")
 			return finish();
+#ifdef VULKAN_GAME
+		const auto says = [&] {
+			const auto& driver = stand_in::It();
+			std::string wrong;
+			for (const std::string& w : driver.wrong)
+				wrong += (wrong.empty() ? "" : "; ") + w;
+			Check("Vulkan is used as it has to be", wrong.empty(), wrong);
+			Check("the game's depth and motion are converted on its own queue", driver.computes == 3 && driver.dispatches >= 2 * 24, std::to_string(driver.dispatches) + " times");
+		};
+#endif
 		// Another size: what crosses over is made again
 		size_t before = shownFrames();
 		SetWindowPos(window, HWND_TOPMOST, 40, 40, 720, 405, SWP_SHOWWINDOW);
 		const bool resized = game->Resize(720u, 405u) && until(90000.0, [&] { return Count(Text(hostLog), "the game's depth and motion vectors, 720x405") == 1u; });
 		Check("they are found again after a new size", resized && play(8, nullptr) && shownFrames() > before + 8u);
+#ifdef VULKAN_GAME
+		if (vulkan)
+		{
+			says();
+			return finish();
+		}
+#endif
 		{
 			auto* const eleven = dynamic_cast<SceneGame11*>(game.get());
 			set(L"FindInterface", L"1");
