@@ -24,6 +24,13 @@
 #include <dxgi1_6.h>
 #include <DbgHelp.h>
 #include <wrl/client.h>
+#if defined(_M_X64) && __has_include(<vulkan/vulkan.h>)
+#define VULKAN_GAME
+#define VK_NO_PROTOTYPES
+#define VK_USE_PLATFORM_WIN32_KHR
+#include <vulkan/vulkan.h>
+#include <vulkan/vk_icd.h>
+#endif
 
 #include "../../src/NGX.h"
 #include "../../src/standalone/scene/KnownTaa.h"
@@ -38,6 +45,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -70,6 +78,7 @@ LONG WINAPI Crash(EXCEPTION_POINTERS* e)
 	std::printf("CRASH: 0x%08lx at %p, %s %p, thread %lu\n", e->ExceptionRecord->ExceptionCode, e->ExceptionRecord->ExceptionAddress,
 		e->ExceptionRecord->NumberParameters >= 2 && e->ExceptionRecord->ExceptionInformation[0] ? "writing" : "reading",
 		reinterpret_cast<void*>(e->ExceptionRecord->NumberParameters >= 2 ? e->ExceptionRecord->ExceptionInformation[1] : 0u), GetCurrentThreadId());
+	std::fflush(stdout); // should the rest crash, too
 	SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME);
 	SymInitialize(process, nullptr, TRUE);
 	CONTEXT context = *e->ContextRecord;
@@ -105,6 +114,7 @@ LONG WINAPI Crash(EXCEPTION_POINTERS* e)
 		const bool named = SymFromAddr(process, frame.AddrPC.Offset, &off, symbol) != FALSE, lined = SymGetLineFromAddr64(process, frame.AddrPC.Offset, &column, &line) != FALSE;
 		std::printf("  %s+0x%llx %s %s:%lu\n", leaf ? leaf + 1 : name, static_cast<unsigned long long>(frame.AddrPC.Offset - reinterpret_cast<uintptr_t>(module)),
 			named ? symbol->Name : "", lined ? line.FileName : "", lined ? line.LineNumber : 0ul);
+		std::fflush(stdout);
 	}
 	std::fflush(stdout);
 	return EXCEPTION_EXECUTE_HANDLER;
@@ -568,6 +578,9 @@ private:
 };
 
 #include "scene_games.h"
+#ifdef VULKAN_GAME
+#include "vulkan_game.h"
+#endif
 
 
 #include "look_game.h"
@@ -739,21 +752,29 @@ void ApartChecks(bool& apart, const std::wstring& motion, const std::wstring& ho
 	if (!crosses || !play(12))
 		return;
 	int covered = 0, differ = 0, beside = 0, same = 0;
-	std::istringstream in(Text(motion));
-	std::string line;
-	while (std::getline(in, line))
-	{
-		float x = 0.0f, y = 0.0f, other[3]{};
-		int c[6]{};
-		if (sscanf_s(line.c_str(), "%f,%f,%f,%f,%f,%d,%d,%d,%d,%d,%d", &x, &y, &other[0], &other[1], &other[2], &c[0], &c[1], &c[2], &c[3], &c[4], &c[5]) != 11)
-			continue;
-		const auto within = [&](float by) { return x > kPanel[0] - by && x < kPanel[2] + by && y > kPanel[1] - by && y < kPanel[3] + by; };
-		const int most = (std::max)({ std::abs(c[0] - c[3]), std::abs(c[1] - c[4]), std::abs(c[2] - c[5]) });
-		if (within(-8.0f))
-			++covered, differ += most > 8;
-		else if (!within(8.0f))
-			++beside, same += most <= 1;
-	}
+	const auto look = [&] {
+		covered = differ = beside = same = 0;
+		std::istringstream in(Text(motion));
+		std::string line;
+		while (std::getline(in, line))
+		{
+			float x = 0.0f, y = 0.0f, other[3]{};
+			int c[6]{};
+			if (sscanf_s(line.c_str(), "%f,%f,%f,%f,%f,%d,%d,%d,%d,%d,%d", &x, &y, &other[0], &other[1], &other[2], &c[0], &c[1], &c[2], &c[3], &c[4], &c[5]) != 11)
+				continue;
+			const auto within = [&](float by) { return x > kPanel[0] - by && x < kPanel[2] + by && y > kPanel[1] - by && y < kPanel[3] + by; };
+			const int most = (std::max)({ std::abs(c[0] - c[3]), std::abs(c[1] - c[4]), std::abs(c[2] - c[5]) });
+			if (within(-8.0f))
+				++covered, differ += most > 8;
+			else if (!within(8.0f))
+				++beside, same += most <= 1;
+		}
+	};
+	look();
+	// Behind the interface are four places. The scene's color is nearly the interface's at one in nine, by chance, which made this fail with every
+	// seventeenth picture. So where the two differ at some and not at enough, another picture is looked at. With the interface in it they would differ at none
+	for (int again = 0; again < 2 && differ > 0 && differ * 4 < covered * 3 && play(8); ++again)
+		look();
 	Check("behind the interface is the scene", covered >= 3 && differ * 4 >= covered * 3, std::to_string(differ) + " of " + std::to_string(covered) + " places");
 	Check("the rest is the picture that is shown", beside >= 60 && same == beside, std::to_string(same) + " of " + std::to_string(beside));
 	apart = false;
@@ -1315,7 +1336,8 @@ int main(int argc, char** argv)
 	if (api == "d3d11scene" && sizeof(void*) == 8u)
 		gFailed += Another(L"d3d11taa", seconds) + Another(L"unity11", seconds, L"UnityUpscalerBridge-test.exe");
 	if (api == "d3d12scene" && sizeof(void*) == 8u)
-		gFailed += Another(L"unity12", seconds, L"UnityUpscalerBridge-test.exe") + Another(L"d3d12built", seconds) + Another(L"d3d12queues", seconds);
+		gFailed += Another(L"unity12", seconds, L"UnityUpscalerBridge-test.exe") + Another(L"d3d12built", seconds) + Another(L"d3d12queues", seconds) + Another(L"vulkan", seconds) +
+			Another(L"dxvk", seconds);
 	if (api == "d3d12" && sizeof(void*) == 8u)
 		for (const wchar_t* const other : { L"d3d12ahead", L"sr_xess", L"sr_fsr3", L"sr_fsr4", L"sr_fsr4shaders" })
 			gFailed += Another(other, seconds);
@@ -1335,7 +1357,7 @@ int main(int argc, char** argv)
 			Sleep(100);
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", L"1");
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", record.c_str());
-	const bool taa = api == "d3d11taa", scene = api == "d3d11scene" || api == "d3d12scene" || api == "d3d12queues", looking = api == "d3d11look", twice = api == "d3d11twice", steady = api == "d3d11steady", slowly = api == "d3d11slow",
+	const bool taa = api == "d3d11taa", vulkan = api == "vulkan" || api == "dxvk", scene = vulkan || api == "d3d11scene" || api == "d3d12scene" || api == "d3d12queues", looking = api == "d3d11look", twice = api == "d3d11twice", steady = api == "d3d11steady", slowly = api == "d3d11slow",
 		waits = api == "d3d12ahead", unity = api == "unity11" || api == "unity12", within = api == "d3d12built";
 	// The scene feed only believes motion vectors after comparing 2000 places of a picture, one in 8 x 8 pixels
 	const UINT startWidth = scene || unity || within ? 800u : taa ? 576u : 320u, startHeight = scene || unity || within ? 450u : taa ? 324u : 200u;
@@ -1378,6 +1400,13 @@ int main(int argc, char** argv)
 	ComPtr<ID3D12Debug> debug;
 	if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))))
 		debug->EnableDebugLayer();
+#ifdef VULKAN_GAME
+	if (vulkan && !stand_in::Start()) // before the standalone's hooks are there: a driver doesn't draw with the game's Direct3D
+	{
+		Check("the test's Vulkan driver starts", false);
+		return gFailed;
+	}
+#endif
 #ifdef _M_X64
 	if (api.rfind("sr_", 0) == 0)
 	{
@@ -1430,6 +1459,7 @@ int main(int argc, char** argv)
 	Game9* nine = nullptr;
 	LookGame11* look = nullptr;
 	SceneGame11* smoothed = nullptr;
+	const char* missing = nullptr;
 	if (api == "d3d12" || waits)
 	{
 		auto g = std::make_unique<Game12>();
@@ -1468,6 +1498,15 @@ int main(int argc, char** argv)
 		game = std::move(g);
 	}
 #endif
+#ifdef VULKAN_GAME
+	else if (vulkan)
+	{
+		auto g = std::make_unique<SceneGameVk>(api == "dxvk");
+		twelve = g.get();
+		missing = g->missing;
+		game = std::move(g);
+	}
+#endif
 	else if (looking)
 	{
 		auto g = std::make_unique<LookGame11>();
@@ -1484,6 +1523,11 @@ int main(int argc, char** argv)
 	}
 	else if (api == "opengl")
 		game = std::make_unique<GameGl>();
+	if (vulkan && (!game || missing))
+	{
+		NotRun("the game starts", missing ? missing : "built without Vulkan's headers");
+		return gFailed;
+	}
 	if (!game || !window || !game->Start(window, startWidth, startHeight))
 	{
 		if (nine && nine->missing)
@@ -1620,11 +1664,28 @@ int main(int argc, char** argv)
 		SceneChecks(motion, [&] { return until(120000.0, [&] { return Count(Text(hostLog), "motion is the game's") >= 1u; }); }, [&](int pictures) { return play(pictures, nullptr); });
 		if (api == "d3d12queues")
 			return finish();
+#ifdef VULKAN_GAME
+		const auto says = [&] {
+			const auto& driver = stand_in::It();
+			std::string wrong;
+			for (const std::string& w : driver.wrong)
+				wrong += (wrong.empty() ? "" : "; ") + w;
+			Check("Vulkan is used as it has to be", wrong.empty(), wrong);
+			Check("the game's depth and motion are converted on its own queue", driver.computes == 3 && driver.dispatches >= 2 * 24, std::to_string(driver.dispatches) + " times");
+		};
+#endif
 		// Another size: what crosses over is made again
 		size_t before = shownFrames();
 		SetWindowPos(window, HWND_TOPMOST, 40, 40, 720, 405, SWP_SHOWWINDOW);
 		const bool resized = game->Resize(720u, 405u) && until(90000.0, [&] { return Count(Text(hostLog), "the game's depth and motion vectors, 720x405") == 1u; });
 		Check("they are found again after a new size", resized && play(8, nullptr) && shownFrames() > before + 8u);
+#ifdef VULKAN_GAME
+		if (vulkan)
+		{
+			says();
+			return finish();
+		}
+#endif
 		{
 			auto* const eleven = dynamic_cast<SceneGame11*>(game.get());
 			set(L"FindInterface", L"1");
@@ -1640,10 +1701,15 @@ int main(int argc, char** argv)
 		const double without = period;
 		period = 33.0;
 		before = shownFrames();
+		const double began = Now();
 		bool goesOn = found && play(16, nullptr);
+		const double games = (Now() - began) / 16.0;
 		std::vector<Shown> with = Record(record);
 		with.erase(with.begin(), with.begin() + static_cast<ptrdiff_t>((std::min)(before, with.size())));
-		period = std::clamp(1.35 * HostsTime(with), without, 2000.0);
+		// The host leaves out what the graphics card isn't through with a quarter of a second after the game showed it, and here that can be all of them.
+		// Nothing is measured then, and the time from before super resolution was too short: the game's own time and the host's have to do
+		const bool measured = std::count_if(with.begin(), with.end(), [](const Shown& w) { return w.frame == w.frames; }) >= 8;
+		period = std::clamp(1.35 * (measured ? HostsTime(with) : median + games), without, 2000.0);
 		const bool quick = period * (1.0 + unsteady) < 240.0; // what comes a quarter of a second after the last is a pause, and has no frames before it
 		goesOn &= play(4, nullptr);
 		before = shownFrames();
