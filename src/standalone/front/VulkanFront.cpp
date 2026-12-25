@@ -40,7 +40,7 @@ PFN_vkGetDeviceProcAddr gGetDeviceProcAddr = nullptr;
 PFN_vkCreateInstance gCreateInstance = nullptr;
 PFN_vkDestroyInstance gDestroyInstance = nullptr;
 PFN_vkCreateDevice gCreateDevice = nullptr;
-PFN_vkDestroyDevice gDestroyDevice = nullptr;
+PFN_vkDestroyDevice gDestroyDevice = nullptr; // this one and the queues': only from here. vkGetDeviceProcAddr gives the exports for them, which are hooked
 PFN_vkCreateWin32SurfaceKHR gCreateSurface = nullptr;
 PFN_vkCreateSwapchainKHR gCreateSwapchain = nullptr;
 PFN_vkDestroySwapchainKHR gDestroySwapchain = nullptr;
@@ -57,7 +57,7 @@ PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR gSurfaceCapabilities = nullptr;
 PFN_vkGetPhysicalDeviceFeatures gFeatures = nullptr;
 
 #define XEMFG_VK_DEVICE(X) \
-	X(DestroyDevice) X(CreateSwapchainKHR) X(DestroySwapchainKHR) X(GetSwapchainImagesKHR) X(QueuePresentKHR) X(GetDeviceQueue) X(QueueSubmit) \
+	X(CreateSwapchainKHR) X(DestroySwapchainKHR) X(GetSwapchainImagesKHR) X(QueuePresentKHR) X(QueueSubmit) \
 	X(CreateImage) X(DestroyImage) X(GetImageMemoryRequirements) X(GetMemoryWin32HandlePropertiesKHR) X(AllocateMemory) X(FreeMemory) X(BindImageMemory) \
 	X(CreateCommandPool) X(DestroyCommandPool) X(AllocateCommandBuffers) X(BeginCommandBuffer) X(EndCommandBuffer) X(CmdPipelineBarrier) X(CmdCopyImage) \
 	X(CreateFence) X(DestroyFence) X(ResetFences) X(WaitForFences) X(CreateSemaphore) X(DestroySemaphore)
@@ -69,7 +69,6 @@ struct Device
 	bool usable = false;    // it has what the copies need
 	bool exclusive = false; // VK_EXT_full_screen_exclusive
 	LUID luid{};
-	PFN_vkGetDeviceQueue2 GetDeviceQueue2 = nullptr; // Vulkan 1.1
 #define X(name) PFN_vk##name name = nullptr;
 	XEMFG_VK_DEVICE(X)
 #undef X
@@ -591,7 +590,6 @@ VKAPI_ATTR VkResult VKAPI_CALL MyCreateDevice(VkPhysicalDevice physical, const V
 	all = all && d->name;
 	XEMFG_VK_DEVICE(X)
 #undef X
-	d->GetDeviceQueue2 = reinterpret_cast<PFN_vkGetDeviceQueue2>(gGetDeviceProcAddr(*device, "vkGetDeviceQueue2"));
 	d->usable = d->usable && all;
 	auto properties2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(gGetInstanceProcAddr(instance, core ? "vkGetPhysicalDeviceProperties2" : "vkGetPhysicalDeviceProperties2KHR"));
 	if (properties2)
@@ -635,7 +633,7 @@ VKAPI_ATTR void VKAPI_CALL MyDestroyDevice(VkDevice device, const VkAllocationCa
 					++c;
 		}
 	}
-	(d ? d->DestroyDevice : gDestroyDevice)(device, allocator);
+	gDestroyDevice(device, allocator);
 	delete d;
 }
 
@@ -744,13 +742,13 @@ void NoteQueue(Device* d, uint32_t family, VkQueue queue) noexcept
 VKAPI_ATTR void VKAPI_CALL MyGetDeviceQueue(VkDevice device, uint32_t family, uint32_t index, VkQueue* queue)
 {
 	Device* const d = Find(device);
-	(d ? d->GetDeviceQueue : gGetDeviceQueue)(device, family, index, queue);
+	gGetDeviceQueue(device, family, index, queue);
 	NoteQueue(d, family, *queue);
 }
 VKAPI_ATTR void VKAPI_CALL MyGetDeviceQueue2(VkDevice device, const VkDeviceQueueInfo2* info, VkQueue* queue)
 {
 	Device* const d = Find(device);
-	(d && d->GetDeviceQueue2 ? d->GetDeviceQueue2 : gGetDeviceQueue2)(device, info, queue);
+	gGetDeviceQueue2(device, info, queue);
 	NoteQueue(d, info->queueFamilyIndex, *queue);
 }
 
