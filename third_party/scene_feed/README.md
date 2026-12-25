@@ -11,4 +11,8 @@ One in `scene_feed/live_d3d11.cpp` with `XEMFG_KNOWN_TAA`, and in `RefindGameJit
 a game in `src/standalone/scene/KnownTaa.h` is recognized by its shader, with the camera's offset at the place and the way round that the table
 says.
 
+The scene without the interface, for games that draw the interface into a texture of its own and lay it over the scene last: `Apart` in
+`scene_feed/layer_policy.h` finds that pass, `live_d3d11.cpp` and `live_d3d12.cpp` do it once more with an empty interface into a texture of their own,
+and `opti::SeekInterface` and `opti::WithoutInterface` of `scene_feed/live.h` turn it on and hand it over.
+
 Not here: its presentation chain, its Streamline, NGX, and the Vulkan side. What the code asks of them is answered in `src/standalone/scene`.
