@@ -283,6 +283,8 @@ struct ListState
     // The application may immediately reuse the same descriptor memory.
     std::array<BindingView,8> colours{};
     layers::Sequence overlay{};
+    layers::Aparts aparts;             // XeMFG: an interface in a texture of its own, cleared and drawn on this list
+    layers::Apart* boundApart = nullptr;
     ID3D12Resource* boundOutput = nullptr;
     ID3D12Resource* layerCopy = nullptr;    // held by its source until the game has finished executing the list
     bool outputTouched = false, inPass = false, predicated = false;
@@ -1726,6 +1728,8 @@ void Open(ListState& state, bool recorded, bool direct, ID3D12PipelineState* pip
     state.outputViewport = {};
     state.layerCopy = nullptr;
     state.overlay.Clear();
+    state.aparts.Clear();
+    state.boundApart = nullptr;
     state.overflowed = false;
     state.pendingDraws = state.unknownDepthDraws = state.enhancedBarriers = 0;
     state.passDiscardCount = 0;
@@ -2532,7 +2536,78 @@ void KeepAttachment(ID3D12GraphicsCommandList* list, ListState& state, int32_t i
     }
 }
 
-void OutputDraw(ID3D12GraphicsCommandList* list, ListState& state, UINT vertices, UINT instances) noexcept
+// XeMFG: the last pass lays an interface that has its own texture over the scene (layers::Aparts). In Direct3D 12 it isn't told which textures a
+// pass reads without its root signature, so the texture itself is emptied for as long as `draw`, the pass once more, takes: kept, cleared as the
+// game cleared it, and put back. All of it on the game's list, so only where that list itself left the texture readable for a pixel shader.
+// Whether the pass had read it is seen in the picture (layers::Detector).
+using DrawAgain = void(*)(void* call);
+constexpr uint64_t kThisList = 1u;   // a list's textures are its own: no frame number
+std::atomic<bool> gSeekApart{false};
+bool EmptyView(ID3D12Device* device, ID3D12Resource* resource, DXGI_FORMAT format, D3D12_CPU_DESCRIPTOR_HANDLE& view) noexcept
+{
+    // A view is read while the clear is recorded, so a few in turn are enough
+    static SRWLOCK lock = SRWLOCK_INIT;
+    static ComPtr<ID3D12DescriptorHeap> heap;
+    static ComPtr<ID3D12Device> of;
+    static uint32_t next = 0;
+    constexpr uint32_t kViews = 64;
+    SrwExclusive guard(lock);
+    if (!heap || of.Get() != device) {
+        D3D12_DESCRIPTOR_HEAP_DESC desc{};
+        desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+        desc.NumDescriptors = kViews;
+        heap.Reset();
+        if (FAILED(device->CreateDescriptorHeap(&desc,IID_PPV_ARGS(&heap))) || !heap) return false;
+        of = device;
+    }
+    view = heap->GetCPUDescriptorHandleForHeapStart();
+    view.ptr += SIZE_T(next++ % kViews) * device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    D3D12_RENDER_TARGET_VIEW_DESC desc{};
+    desc.Format = format;
+    desc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+    device->CreateRenderTargetView(resource,&desc,view);
+    return true;
+}
+
+ID3D12Resource* ComposeWithout(ID3D12GraphicsCommandList* list, ListState& state, ID3D12Resource* output, DXGI_FORMAT format, DrawAgain draw, void* call) noexcept
+{
+    const layers::Apart* apart = nullptr;
+    for (const auto& a : state.aparts.All()) if (a.Holds(kThisList)) {
+        if (apart) return nullptr;
+        apart = &a;
+    }
+    if (!apart || !state.direct || state.overflowed || state.enhancedBarriers) return nullptr;
+    auto* const layer = reinterpret_cast<ID3D12Resource*>(apart->id);
+    const auto found = state.states.find(layer);
+    if (found == state.states.end() || !(found->second & uint32_t(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE))
+        || (found->second & ~uint32_t(D3D12_RESOURCE_STATE_GENERIC_READ))) return nullptr;
+    const auto readable = D3D12_RESOURCE_STATES(found->second);
+    InsideScope inside;
+    if (!SafeAddRef(layer)) return nullptr;
+    ComPtr<ID3D12Resource> held, kept;
+    held.Attach(layer);
+    ComPtr<ID3D12Device> device;
+    D3D12_RESOURCE_DESC desc{};
+    D3D12_CPU_DESCRIPTOR_HANDLE view{};
+    if (!SafeDescribe(layer,desc) || FAILED(layer->GetDevice(IID_PPV_ARGS(&device))) || !device || device.Get() != gDevice.load(std::memory_order_acquire)
+        || desc.MipLevels != 1 || !(desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)
+        || !snapshot::Get(device.Get(),layer,desc,desc.Format,false,false,kept) || !EmptyView(device.Get(),layer,DXGI_FORMAT(apart->view),view)) return nullptr;
+    const auto move = [&](D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
+        D3D12_RESOURCE_BARRIER b{};
+        b.Transition = {layer,0,before,after};
+        list->ResourceBarrier(1,&b);
+    };
+    snapshot::Record(list,layer,kept.Get(),readable);
+    move(readable,D3D12_RESOURCE_STATE_RENDER_TARGET);
+    list->ClearRenderTargetView(view,apart->clear,0,nullptr);
+    move(D3D12_RESOURCE_STATE_RENDER_TARGET,readable);
+    draw(call);
+    ID3D12Resource* const picture = SaveImage(list,state,output,format,false,true,nullptr);
+    snapshot::Restore(list,layer,kept.Get(),readable);
+    return picture;
+}
+
+void OutputDraw(ID3D12GraphicsCommandList* list, ListState& state, UINT vertices, UINT instances, DrawAgain draw, void* call) noexcept
 {
     state.outputTouched = true;
     const auto& first = state.colours[0];
@@ -2544,19 +2619,30 @@ void OutputDraw(ID3D12GraphicsCommandList* list, ListState& state, UINT vertices
         state.overlay.Clear();
         return;
     }
-    if (state.overlay.Observe(reinterpret_cast<uintptr_t>(target),info->blend,vertices,instances) != layers::Step::Save) return;
+    const layers::Step step = state.overlay.Observe(reinterpret_cast<uintptr_t>(target),info->blend,vertices,instances);
+    const bool lays = step == layers::Step::Cancel && state.overlay.scene && draw && gSeekApart.load(std::memory_order_relaxed);
+    if (step != layers::Step::Save && !lays) return;
     const DXGI_FORMAT format = layers::Storage(first.format);
     if (format == DXGI_FORMAT_UNKNOWN || format != layers::Storage(first.viewFormat)) return;
+    if (lays) {
+        state.layerCopy = ComposeWithout(list,state,target,format,draw,call);
+        state.overlay.saved = state.overlay.composed = state.layerCopy != nullptr;
+        return;
+    }
     state.layerCopy = SaveImage(list,state,target,format,false,true,nullptr);
     state.overlay.saved = state.layerCopy != nullptr;
 }
 
-inline void OnDraw(ID3D12GraphicsCommandList* list, uint32_t count, UINT vertices = 0, UINT instances = 0) noexcept
+inline void OnDraw(ID3D12GraphicsCommandList* list, uint32_t count, UINT vertices = 0, UINT instances = 0, DrawAgain draw = nullptr, void* call = nullptr) noexcept
 {
     ListState* const state = FindList(list);
     if (!state || state->phase != Phase::eOpen) return;
     state->pendingDraws += count;
-    if (state->boundOutput) OutputDraw(list,*state,vertices,instances);
+    if (state->boundOutput) OutputDraw(list,*state,vertices,instances,draw,call);
+    else if (state->boundApart) {
+        const auto* info = state->pipelineKnown && state->pipeline ? FindPipeline(state->pipeline) : nullptr;
+        layers::Aparts::Drawn(*state->boundApart,info && !state->bundled && !state->predicated ? info->blend : layers::Draw::Unknown);
+    }
     if (!state->colourNoted && gEffects.load(std::memory_order_relaxed)) NoteColourTargets(*state);
     // gamecam.1: the game's camera at the scene's depth draws.
     if (gCameraRead.load(std::memory_order_relaxed) && state->depth >= 0) CameraOnDraw(*state, count);
@@ -2589,6 +2675,7 @@ try
     if (gEffects.load(std::memory_order_relaxed))
         for (UINT slot = 0; slot < limit; ++slot) LookupBinding(next[slot],UINT(increment),state->colours[slot]);
     state->boundOutput = nullptr;
+    state->boundApart = limit == 1 && gSeekApart.load(std::memory_order_relaxed) ? state->aparts.Find(reinterpret_cast<uintptr_t>(state->colours[0].resource),kThisList) : nullptr;
     for (UINT slot = 0; slot < limit; ++slot) if (IsOutput(state->colours[slot].resource)) {
         if (limit == 1 && !next[8]) state->boundOutput = state->colours[slot].resource;
         else { state->outputTouched = true; state->overlay.Clear(); }
@@ -4516,11 +4603,22 @@ template<int W> void STDMETHODCALLTYPE HookRSSetViewports(List* list, UINT count
     if (Jittering() && OnJitterViewports(list, count, viewports, Original<ViewportsFn, W, kRSSetViewports>())) return;
     Original<ViewportsFn, W, kRSSetViewports>()(list, count, viewports);
 }
+template<int W> struct InstancedAgain
+{
+    List* list;
+    UINT vertices, instances, startVertex, startInstance;
+    static void Run(void* data) noexcept
+    {
+        const auto& c = *static_cast<const InstancedAgain*>(data);
+        Original<DrawInstancedFn, W, kDrawInstanced>()(c.list, c.vertices, c.instances, c.startVertex, c.startInstance);
+    }
+};
 template<int W> void STDMETHODCALLTYPE HookDrawInstanced(List* list, UINT vertices, UINT instances, UINT startVertex, UINT startInstance)
 {
     if (Active())
     {
-        OnDraw(list, 1, vertices, instances);
+        InstancedAgain<W> call{list, vertices, instances, startVertex, startInstance};
+        OnDraw(list, 1, vertices, instances, &InstancedAgain<W>::Run, &call);
         // A full-screen-shaped draw while the feed watches the game's passes (d3d12taa.1).
         if (Watching() && census_policy::FullscreenDraw(vertices, instances))
         {
@@ -4537,11 +4635,24 @@ template<int W> void STDMETHODCALLTYPE HookDrawInstanced(List* list, UINT vertic
     }
     Original<DrawInstancedFn, W, kDrawInstanced>()(list, vertices, instances, startVertex, startInstance);
 }
+template<int W> struct IndexedAgain
+{
+    List* list;
+    UINT indices, instances, startIndex;
+    INT baseVertex;
+    UINT startInstance;
+    static void Run(void* data) noexcept
+    {
+        const auto& c = *static_cast<const IndexedAgain*>(data);
+        Original<DrawIndexedInstancedFn, W, kDrawIndexedInstanced>()(c.list, c.indices, c.instances, c.startIndex, c.baseVertex, c.startInstance);
+    }
+};
 template<int W> void STDMETHODCALLTYPE HookDrawIndexedInstanced(List* list, UINT indices, UINT instances, UINT startIndex, INT baseVertex, UINT startInstance)
 {
     if (Active())
     {
-        OnDraw(list, 1, indices, instances);
+        IndexedAgain<W> call{list, indices, instances, startIndex, baseVertex, startInstance};
+        OnDraw(list, 1, indices, instances, &IndexedAgain<W>::Run, &call);
         // V1.8.1: Unreal Engine draws its full-screen passes from an index buffer (a triangle or a quad, no depth bound).
         // Without them nothing leads from the screen back to its anti-aliasing.
         if (Watching() && indices >= 3 && census_policy::FullscreenDraw(indices, instances))
@@ -4595,7 +4706,7 @@ template<int W> void STDMETHODCALLTYPE HookSetPredication(List* list, ID3D12Reso
     Original<decltype(&HookSetPredication<W>), W, kSetPredication>()(list,predicate,offset,operation);
 }
 
-void OnClearColour(List* list, SIZE_T handle, UINT rects) noexcept
+void OnClearColour(List* list, SIZE_T handle, const FLOAT* values, UINT rects) noexcept
 try
 {
     ListState* state = OpenList(list);
@@ -4604,6 +4715,15 @@ try
     BindingView colour;
     if (LookupBinding(handle,gRtvIncrement.load(std::memory_order_relaxed),colour) && colour.kind == Binding::eColour) {
         if (IsOutput(colour.resource)) { state->outputTouched = true; state->overlay.Clear(); }
+        else if (gSeekApart.load(std::memory_order_relaxed) && !rects && values && colour.whole && !colour.simultaneous && colour.resource
+            && layers::HasAlpha(colour.format) && gCore && colour.width == gCore->outputWidth && colour.height == gCore->outputHeight) {
+            layers::Apart& apart = state->aparts.Cleared(reinterpret_cast<uintptr_t>(colour.resource),kThisList,values,
+                uint32_t(colour.viewFormat != DXGI_FORMAT_UNKNOWN ? colour.viewFormat : colour.format));
+            // Bound and then cleared, as often as the other way round
+            uint32_t others = 0;
+            for (int slot = 1; slot < 8; ++slot) others += state->handles[slot] != 0;
+            state->boundApart = !others && !state->boundOutput && state->colours[0].resource == colour.resource ? &apart : nullptr;
+        }
         state->trace.Transfer(reinterpret_cast<uintptr_t>(colour.resource),0,graph::Kind::Clear);
     }
     ViewEntry view;
@@ -4618,7 +4738,7 @@ catch (...) {}
 template<int W> void STDMETHODCALLTYPE HookClearRenderTargetView(List* list, D3D12_CPU_DESCRIPTOR_HANDLE handle,
     const FLOAT* values, UINT count, const D3D12_RECT* rectangles)
 {
-    if (Active()) OnClearColour(list,handle.ptr,count);
+    if (Active()) OnClearColour(list,handle.ptr,values,count);
     Original<decltype(&HookClearRenderTargetView<W>), W, kClearRenderTargetView>()(list,handle,values,count,rectangles);
 }
 
@@ -7102,6 +7222,8 @@ void SetTaaHandler(TaaHandler handler) noexcept
 {
     gTaaHandler.store(handler, std::memory_order_release);
 }
+
+void SeekApart(bool seek) noexcept { gSeekApart.store(seek, std::memory_order_relaxed); }
 
 void SetGameEffects(bool watch, bool leaveOutTaa) noexcept
 {

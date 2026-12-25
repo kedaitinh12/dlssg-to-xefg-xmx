@@ -731,9 +731,9 @@ void SceneChecks(const std::wstring& motion, const Find& find, const Play& play)
 
 // The interface in a texture of its own: the generator has the scene without it, and the same picture everywhere else
 template <class Until, class Play>
-void ApartChecks(SceneGame11& game, const std::wstring& motion, const std::wstring& hostLog, const Until& until, const Play& play)
+void ApartChecks(bool& apart, const std::wstring& motion, const std::wstring& hostLog, const Until& until, const Play& play)
 {
-	game.apart = true;
+	apart = true;
 	const bool crosses = until(90000.0, [&] { return Count(Text(hostLog), "the picture without the interface, 720x405 in format 28: for the generator") == 1u; });
 	Check("the scene without an interface that has its own texture is found", crosses);
 	if (!crosses || !play(12))
@@ -756,7 +756,7 @@ void ApartChecks(SceneGame11& game, const std::wstring& motion, const std::wstri
 	}
 	Check("behind the interface is the scene", covered >= 3 && differ * 4 >= covered * 3, std::to_string(differ) + " of " + std::to_string(covered) + " places");
 	Check("the rest is the picture that is shown", beside >= 60 && same == beside, std::to_string(same) + " of " + std::to_string(beside));
-	game.apart = false;
+	apart = false;
 }
 
 #ifdef _M_X64
@@ -1616,10 +1616,10 @@ int main(int argc, char** argv)
 		SetWindowPos(window, HWND_TOPMOST, 40, 40, 720, 405, SWP_SHOWWINDOW);
 		const bool resized = game->Resize(720u, 405u) && until(90000.0, [&] { return Count(Text(hostLog), "the game's depth and motion vectors, 720x405") == 1u; });
 		Check("they are found again after a new size", resized && play(8, nullptr) && shownFrames() > before + 8u);
-		if (auto* const eleven = dynamic_cast<SceneGame11*>(game.get()))
 		{
+			auto* const eleven = dynamic_cast<SceneGame11*>(game.get());
 			set(L"FindInterface", L"1");
-			ApartChecks(*eleven, motion, hostLog, until, [&](int pictures) { return play(pictures, nullptr); });
+			ApartChecks(eleven ? eleven->apart : dynamic_cast<SceneGame12&>(*game).apart, motion, hostLog, until, [&](int pictures) { return play(pictures, nullptr); });
 			set(L"FindInterface", L"0");
 		}
 		// The game has no engine that would draw another size, so its picture is only gone over: DittoSR at the picture's own size

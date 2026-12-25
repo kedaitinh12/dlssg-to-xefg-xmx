@@ -106,8 +106,8 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
 - `FindInterface=1` (in the menu: **Leave the game's interface out of the frames**) looks for the picture as it is before the game's interface goes
   over it, and hands it to the generator beside the finished one. The interface then stands still in the frames between the game's, instead of
   being moved with what is behind it. It works with `SceneData` or `SuperResolution`. Two ways of drawing an interface are known: with transparency
-  over the finished picture, and, in Direct3D 11, into a texture of its own that the game's last pass lays over the scene. For that one the pass is
-  drawn once more, with an empty texture in the interface's place. The two pictures are compared all the time: only when they differ in less than
+  over the finished picture, and into a texture of its own that the game's last pass lays over the scene. For that one the pass is drawn once more,
+  with an empty texture in the interface's place. In Direct3D 12 the texture has to be drawn and laid over in the same command list. The two pictures are compared all the time: only when they differ in less than
   a quarter of the screen, at places that stay where they are, is it used. It is off by default, no game has been tried with it.
 - `SuperResolution` (in the menu under the depth and motion) makes a larger or smoother picture out of the game's and the ones before, for games
   that have no upscaler of their own: 1 is DittoSR, which is part of this, 2 is XeSS, 3 is FSR, 4 is DLSS. It works with the game's own depth and motion

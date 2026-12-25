@@ -68,6 +68,7 @@ class Aparts
     uint32_t next_ = 0;
 public:
     void Clear() noexcept { *this = {}; }
+    const std::array<Apart,4>& All() const noexcept { return all_; }
     Apart* Find(uintptr_t id, uint64_t now) noexcept
     {
         for (auto& a : all_) if (id && a.id == id && a.frame == now) return &a;

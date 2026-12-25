@@ -343,6 +343,7 @@ class SceneGame12 final : public Game, public DebugMessages
 {
 public:
 	~SceneGame12() override { Wait(done); }
+	bool apart = false; // the panel is drawn into a texture of its own from now on, and laid over the scene by the last pass
 	bool Start(HWND window, UINT w, UINT h) override
 	{
 		ComPtr<IDXGIFactory4> factory;
@@ -350,7 +351,7 @@ public:
 			return false;
 		device.As(&messages);
 		D3D12_COMMAND_QUEUE_DESC q{};
-		D3D12_DESCRIPTOR_HEAP_DESC targets{ D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 4, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0 }, depths{ D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0 };
+		D3D12_DESCRIPTOR_HEAP_DESC targets{ D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 6, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0 }, depths{ D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0 };
 		if (FAILED(device->CreateCommandQueue(&q, IID_PPV_ARGS(&queue))) || FAILED(device->CreateDescriptorHeap(&targets, IID_PPV_ARGS(&heap))) ||
 			FAILED(device->CreateDescriptorHeap(&depths, IID_PPV_ARGS(&depthHeap))) || FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))))
 			return false;
@@ -404,7 +405,7 @@ public:
 	{
 		pan += kPan;
 		const UINT i = chain->GetCurrentBackBufferIndex();
-		if (!Wait(used[i]))
+		if (!Wait(used[i]) || (apart && !layer && !Apart()))
 			return false;
 		allocators[i]->Reset();
 		list->Reset(allocators[i].Get(), scenePso.Get());
@@ -416,6 +417,17 @@ public:
 		D3D12_CPU_DESCRIPTOR_HANDLE targets[2] = { heap->GetCPUDescriptorHandleForHeapStart(), heap->GetCPUDescriptorHandleForHeapStart() };
 		targets[0].ptr += static_cast<SIZE_T>(i) * step;
 		targets[1].ptr += static_cast<SIZE_T>(3) * step;
+		const auto back = targets[0];
+		if (apart)
+			targets[0].ptr = heap->GetCPUDescriptorHandleForHeapStart().ptr + static_cast<SIZE_T>(4) * step;
+		const auto move = [&](const ComPtr<ID3D12Resource>& r, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to) {
+			D3D12_RESOURCE_BARRIER t{};
+			t.Transition = { r.Get(), 0, from, to };
+			list->ResourceBarrier(1, &t);
+		};
+		constexpr auto kDrawn = D3D12_RESOURCE_STATE_RENDER_TARGET, kReads = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+		if (apart)
+			move(own, kReads, kDrawn);
 		const auto z = depthHeap->GetCPUDescriptorHandleForHeapStart();
 		const float none[4]{};
 		list->ClearRenderTargetView(targets[1], none, 0, nullptr);
@@ -434,9 +446,32 @@ public:
 		for (const auto& c : SceneDraws(width, height, pan, x, x - before))
 			draw(c);
 		before = x;
-		list->OMSetRenderTargets(1, targets, FALSE, nullptr);
-		list->SetPipelineState(panelPso.Get());
-		draw(ScenePanel(width, height));
+		if (apart)
+		{
+			auto over = targets[0];
+			over.ptr += step;
+			move(own, kDrawn, kReads);
+			move(layer, kReads, kDrawn);
+			list->OMSetRenderTargets(1, &over, FALSE, nullptr);
+			list->ClearRenderTargetView(over, none, 0, nullptr);
+			list->SetPipelineState(overPso.Get());
+			draw(ScenePanel(width, height));
+			move(layer, kDrawn, kReads);
+			ID3D12DescriptorHeap* const heaps[] = { reads.Get() };
+			list->OMSetRenderTargets(1, &back, FALSE, nullptr);
+			list->SetDescriptorHeaps(1, heaps);
+			list->SetGraphicsRootSignature(layRoot.Get());
+			list->SetPipelineState(layPso.Get());
+			list->SetGraphicsRootDescriptorTable(0, reads->GetGPUDescriptorHandleForHeapStart());
+			list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+			list->DrawInstanced(3, 1, 0, 0);
+		}
+		else
+		{
+			list->OMSetRenderTargets(1, targets, FALSE, nullptr);
+			list->SetPipelineState(panelPso.Get());
+			draw(ScenePanel(width, height));
+		}
 		for (auto& t : b)
 			std::swap(t.Transition.StateBefore, t.Transition.StateAfter);
 		list->ResourceBarrier(2, b);
@@ -454,10 +489,64 @@ public:
 			return false;
 		for (auto& b : buffers)
 			b.Reset();
+		layer.Reset(); // of the old size
 		return SUCCEEDED(chain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0)) && Targets(w, h);
 	}
 
 private:
+	bool Apart()
+	{
+		const auto code = [](const char* entry, const char* profile) { return ShaderCode(kApartShader, sizeof(kApartShader) - 1u, entry, profile); };
+		const auto full = code("FullVs", "vs_5_0"), lay = code("LayPs", "ps_5_0"), vs = SceneCode("Vs", "vs_5_0"), panel = SceneCode("PanelPs", "ps_5_0");
+		const D3D12_DESCRIPTOR_RANGE range{ D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 0, 0, 0 };
+		D3D12_ROOT_PARAMETER p{};
+		p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+		p.DescriptorTable = { 1, &range };
+		const D3D12_ROOT_SIGNATURE_DESC desc{ 1, &p, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE };
+		const D3D12_DESCRIPTOR_HEAP_DESC views{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 2, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 };
+		ComPtr<ID3DBlob> blob, error;
+		if (!full || !lay || !vs || !panel || FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)) ||
+			FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(layRoot.ReleaseAndGetAddressOf()))) ||
+			FAILED(device->CreateDescriptorHeap(&views, IID_PPV_ARGS(reads.ReleaseAndGetAddressOf()))))
+			return false;
+		D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
+		d.pRootSignature = layRoot.Get();
+		d.VS = { full->GetBufferPointer(), full->GetBufferSize() };
+		d.PS = { lay->GetBufferPointer(), lay->GetBufferSize() };
+		d.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+		d.SampleMask = UINT_MAX;
+		d.RasterizerState = { D3D12_FILL_MODE_SOLID, D3D12_CULL_MODE_NONE };
+		d.RasterizerState.DepthClipEnable = TRUE;
+		d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+		d.NumRenderTargets = 1;
+		d.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+		d.SampleDesc.Count = 1;
+		if (FAILED(device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(layPso.ReleaseAndGetAddressOf()))))
+			return false;
+		d.pRootSignature = root.Get();
+		d.VS = { vs->GetBufferPointer(), vs->GetBufferSize() };
+		d.PS = { panel->GetBufferPointer(), panel->GetBufferSize() };
+		d.BlendState.RenderTarget[0] = { TRUE, FALSE, D3D12_BLEND_SRC_ALPHA, D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_OP_ADD, D3D12_BLEND_ONE, D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_OP_ADD,
+			D3D12_LOGIC_OP_NOOP, D3D12_COLOR_WRITE_ENABLE_ALL };
+		if (FAILED(device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(overPso.ReleaseAndGetAddressOf()))))
+			return false;
+		const D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_DEFAULT };
+		const D3D12_RESOURCE_DESC t{ D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, width, height, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, { 1, 0 }, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET };
+		D3D12_CLEAR_VALUE clear{};
+		clear.Format = t.Format;
+		auto target = heap->GetCPUDescriptorHandleForHeapStart(), read = reads->GetCPUDescriptorHandleForHeapStart();
+		target.ptr += static_cast<SIZE_T>(4) * device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+		for (auto* const r : { std::addressof(own), std::addressof(layer) })
+		{
+			if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &t, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear, IID_PPV_ARGS(r->ReleaseAndGetAddressOf()))))
+				return false;
+			device->CreateRenderTargetView(r->Get(), nullptr, target);
+			device->CreateShaderResourceView(r->Get(), nullptr, read);
+			target.ptr += device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+			read.ptr += device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+		}
+		return true;
+	}
 	bool Targets(UINT w, UINT h)
 	{
 		width = w;
@@ -498,13 +587,13 @@ private:
 	}
 	ComPtr<ID3D12Device> device;
 	ComPtr<ID3D12CommandQueue> queue;
-	ComPtr<ID3D12DescriptorHeap> heap, depthHeap;
+	ComPtr<ID3D12DescriptorHeap> heap, depthHeap, reads;
 	ComPtr<ID3D12CommandAllocator> allocators[3];
 	ComPtr<ID3D12GraphicsCommandList> list;
-	ComPtr<ID3D12RootSignature> root;
-	ComPtr<ID3D12PipelineState> scenePso, panelPso;
+	ComPtr<ID3D12RootSignature> root, layRoot;
+	ComPtr<ID3D12PipelineState> scenePso, panelPso, overPso, layPso;
 	ComPtr<ID3D12Fence> fence;
-	ComPtr<ID3D12Resource> buffers[3], velocity, depth;
+	ComPtr<ID3D12Resource> buffers[3], velocity, depth, own, layer;
 	ComPtr<IDXGISwapChain3> chain;
 	UINT64 done = 0u, used[3]{};
 	int pan = 0, before = 0;
