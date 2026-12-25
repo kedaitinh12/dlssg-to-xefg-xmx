@@ -8343,9 +8343,15 @@ int main()
 				// OpTypePointer %5 PushConstant(9) %1; OpVariable %5 %12 PushConstant(9)
 				op(32, 4), 5u, 9u, 1u,
 				op(59, 4), 5u, 12u, 9u,
+				// The same as %3 with layers (Arrayed 1), at binding 64
+				op(71, 4), 13u, 33u, 64u,
+				op(25, 9), 6u, 1u, 1u, 0u, 1u, 0u, 2u, 0u,
+				op(32, 4), 7u, 0u, 6u,
+				op(59, 4), 7u, 13u, 0u,
 			};
 			const auto iface = InspectSpirvInterface(spv.data(), spv.size());
-			CHECK(iface.valid && iface.hasPushConstant && iface.bindings.size() == 2u);
+			CHECK(iface.valid && iface.hasPushConstant && iface.bindings.size() == 3u);
+			CHECK(!iface.bindings[1].arrayed && iface.bindings[2].arrayed && iface.bindings[2].binding == 64u && iface.bindings[2].type == DescriptorType::StorageImage);
 			CHECK(iface.bindings[0].binding == 1u && iface.bindings[0].type == DescriptorType::StorageBuffer);
 			CHECK(iface.bindings[1].binding == 6u && iface.bindings[1].type == DescriptorType::SampledImage);
 		}

@@ -401,6 +401,7 @@ bool CommandList::ResolveDispatch(UINT x, UINT y, UINT z, ResolvedDispatch& out)
             if (d.kind != DescriptorKind::SrvImage) { Fail("binding expects a texture SRV"); return false; }
             bv.isImage = true;
             bv.image = d.image;
+            if (r.arrayed && d.cudaArrayView) bv.image.imageView = d.cudaArrayView;
             bv.viewFormat = d.viewFormat;
             bv.viewType = d.viewType;
             bv.baseMip = d.baseMip;
@@ -413,6 +414,7 @@ bool CommandList::ResolveDispatch(UINT x, UINT y, UINT z, ResolvedDispatch& out)
             bv.isImage = true;
             bv.isUav = true;
             bv.image = d.image;
+            if (r.arrayed && d.cudaArrayView) bv.image.imageView = d.cudaArrayView;
             bv.viewFormat = d.viewFormat;
             bv.viewType = d.viewType;
             bv.baseMip = d.baseMip;

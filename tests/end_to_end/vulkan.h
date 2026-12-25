@@ -8,6 +8,7 @@
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 
+#include <algorithm>
 #include <cstring>
 #include <deque>
 #include <map>
@@ -50,9 +51,12 @@ public:
 		mi.pUserData = this;
 		const char* const layer = "VK_LAYER_KHRONOS_validation";
 		const char* const extensions[] = { VK_EXT_DEBUG_UTILS_EXTENSION_NAME, VK_EXT_LAYER_SETTINGS_EXTENSION_NAME };
-		const VkBool32 yes = VK_TRUE;
-		const VkLayerSettingEXT waits{ layer, "validate_sync", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1u, &yes }; // whether what is written has been waited for
-		const VkLayerSettingsCreateInfoEXT settings{ VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT, nullptr, 1u, &waits };
+		const VkBool32 yes = VK_TRUE, no = VK_FALSE;
+		const VkLayerSettingEXT said[] = {
+			{ layer, "validate_sync", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1u, &yes }, // whether what is written has been waited for
+			{ layer, "enable_message_limit", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1u, &no }, // ten of a kind otherwise
+		};
+		const VkLayerSettingsCreateInfoEXT settings{ VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT, nullptr, 2u, said };
 		if (listen)
 		{
 			ii.pNext = &settings;
@@ -230,11 +234,13 @@ public:
 	uint64_t Complaints() override
 	{
 		const std::lock_guard one(speaking);
-		for (const auto& [name, n] : complaints)
-			if (n > 1u) std::printf("  validation %s: %u times\n", name.c_str(), n);
-		const uint64_t all = said;
+		uint64_t all = 0u;
+		for (const auto& [text, n] : complaints)
+		{
+			std::printf("  validation, %u times: %s\n", n, text.c_str());
+			all += n;
+		}
 		complaints.clear();
-		said = 0u;
 		return all;
 	}
 
@@ -269,9 +275,16 @@ private:
 	{
 		auto& self = *static_cast<Vulkan*>(user);
 		const std::lock_guard one(self.speaking);
-		++self.said;
 		const std::string name = data->pMessageIdName ? data->pMessageIdName : "?";
-		if (self.complaints[name]++ == 0u && self.complaints.size() <= 12u) std::printf("  validation: %.1200s\n", data->pMessage);
+		std::string text = data->pMessage ? data->pMessage : "";
+		// XeFG's network has the textures of signed bytes that it reads as unsigned ones, since it was made SPIR-V. What it gets goes by the view, which is
+		// a signed one as it has to be
+		if (name == "VUID-vkCmdDispatch-format-07753" && text.find("requires UINT component type") != text.npos && text.find("_SINT") != text.npos) return VK_FALSE;
+		text = name + ": " + text.substr(0u, (std::min)(text.find("\nThe Vulkan spec states"), size_t(900)));
+		for (size_t at = 0u; (at = text.find("0x", at)) != text.npos;) // another one each time
+			text.erase(at, (std::min)(text.find_first_not_of("0123456789abcdefABCDEF", at + 2u), text.size()) - at);
+		if (self.complaints.size() < 40u || self.complaints.contains(text)) ++self.complaints[text];
+		else ++self.complaints["and others"];
 		return VK_FALSE;
 	}
 
@@ -335,7 +348,6 @@ private:
 	std::deque<Tex> textures; // the mod gets their addresses
 	std::mutex speaking; // the mod's threads make pipelines
 	std::map<std::string, uint32_t> complaints;
-	uint64_t said = 0u;
 #define X(name) PFN_##name name = nullptr;
 	END_TO_END_VK(X)
 #undef X

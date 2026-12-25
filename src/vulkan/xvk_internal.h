@@ -329,7 +329,7 @@ struct Descriptor
     VkDescriptorImageInfo image{};    // view (GENERAL) or sampler
     VkDescriptorBufferInfo buffer{};
     VkImageViewType viewType = VK_IMAGE_VIEW_TYPE_MAX_ENUM;
-    VkImageView cudaArrayView = VK_NULL_HANDLE; // 2D twin as a one-layer array; owned/cached by resource
+    VkImageView cudaArrayView = VK_NULL_HANDLE; // 2D twin as a one-layer array, also for programs that have it as one; owned/cached by resource
     uint32_t stride = 0;
     VkFormat viewFormat = VK_FORMAT_UNDEFINED;
     uint32_t baseMip = 0;
@@ -479,6 +479,7 @@ struct BoundRange
     uint32_t offset;           // descriptor offset in the table
     uint32_t binding;
     VkDescriptorType type;
+    bool arrayed = false;      // the program has it as an array of layers
 };
 
 struct BoundRoot
