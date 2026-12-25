@@ -890,7 +890,8 @@ live_policy::DlssMode ModeLocked(Feed& feed, double* scale = nullptr) noexcept
 
 void SetObserverJitter(const Feed& feed, float x, float y) noexcept
 {
-    if (Observes11(feed)) live11::SetJitter(x, y);
+    if (feed.vulkan) vulkan_observer::SetJitter(x != 0.0f || y != 0.0f);
+    else if (Observes11(feed)) live11::SetJitter(x, y);
     else live12::SetJitter(x, y);
 }
 
@@ -1094,6 +1095,8 @@ bool AttachLocked(Feed& feed, IDXGISwapChain* chain, IUnknown* queue, Seat seat,
         || !desc.Height)
         return refuse("swapchain3");
     const bool bridged = !opti && bridge::Active() && bridge::Queue() == native.Get();
+    // XeMFG: a Vulkan game's picture and what it drew come as textures of a DirectX 12 device beside it: there is nothing to observe there.
+    const bool vulkan = opti && !optiD3D11 && vulkan_front::Active();
     if (optiD3D11 && !Config().bridgeD3D11) return refuse("d3d11_switched_off");
     if (!bridged && !optiD3D11 && !Config().takeD3D12) return refuse("d3d12_switched_off");
     // OptiScaler's own runtimes would look like the game's here; the player's choice of the input decided (DecideGate).
@@ -1126,7 +1129,7 @@ bool AttachLocked(Feed& feed, IDXGISwapChain* chain, IUnknown* queue, Seat seat,
         else if (optiD3D11)
             observed = live_opti::Attach11(static_cast<ID3D11Device*>(opti->d3d11Device),
                 static_cast<ID3D11DeviceContext*>(opti->d3d11Context), chain, device.Get(), native.Get(), desc.Width, desc.Height);
-        else if (!bridged)
+        else if (!bridged && !vulkan)
             observed = live12::Attach(chain, native.Get(), desc.Width, desc.Height);
     }
     if (!objects || !feed.fenceEvent || !observed) {
@@ -1145,7 +1148,7 @@ bool AttachLocked(Feed& feed, IDXGISwapChain* chain, IUnknown* queue, Seat seat,
         unity_screen::SetSceneDone(&OnUnitySceneEvent);
         // optigaps.1: Unreal's anti-aliasing pass, DLSS's place as behind the bridge (alpha.29).
         live11::SetTaaHandler(&OnTaaPass11);
-    } else {
+    } else if (!vulkan) {
         live12::SetTaaHandler(&OnTaaPass12);   // d3d12taa.1; on OptiScaler's route with its upscaler (optiupscale.1)
         // MFG Unlock: FSR 2 built into the engine. Theirs leaves OptiScaler's route out; here that is the standalone's.
         live12::SetUpscalerHandler(&OnBuiltUpscale12);
@@ -1162,7 +1165,7 @@ bool AttachLocked(Feed& feed, IDXGISwapChain* chain, IUnknown* queue, Seat seat,
     feed.device = device;
     feed.seat = seat;
     feed.bridged = bridged;
-    feed.vulkan = bridged && vulkan_front::Active();
+    feed.vulkan = vulkan || (bridged && vulkan_front::Active());
     feed.opti = opti != nullptr || independent;
     feed.optiD3D11 = optiD3D11;
     feed.optiDevice = std::move(optiDevice);
@@ -2997,6 +3000,7 @@ void PrepareLocked(Feed& feed, Prepared& out, uint64_t number, ID3D12Resource* c
     SceneCapture& capture = out.capture;
     capture = SceneCapture{};
     if (given) capture = *given;
+    else if (feed.vulkan) vulkan_front::Capture(capture);
     else if (feed.bridged) bridge::Capture(capture);
     else if (feed.optiD3D11) live_opti::Capture11(capture);
     else live12::Capture(feed.list.Get(), capture);
@@ -3799,7 +3803,7 @@ void RunFrameLocked(Feed& feed, OptiIo* opti = nullptr) noexcept
     // game's own upscaler ran on them, so the frame counts as one of a game that hands its inputs over.
     if (feed.vulkan && settings.gameInputs) {
         SceneCapture handed{};
-        if (bridge::Capture(handed) && handed.gameInput) {
+        if (vulkan_front::Capture(handed) && handed.gameInput) {
             feed.gameFrame = feed.frame;
             feed.gameRuntime = handed.gameInput;
             feed.gameCallsLastFrame = 1;

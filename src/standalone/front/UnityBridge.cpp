@@ -388,6 +388,7 @@ bool Describe(ID3D11Resource* r, ComPtr<ID3D11Texture2D>& texture, D3D11_TEXTURE
 }
 
 // XeSS in the game's own Direct3D 11, if this is Intel's graphics card and their dll for it is there. What sharpens it is in Direct3D 12
+#ifdef _WIN64
 bool In11(const Beside& b, Feature& f, const OptiUpscale& u, bool exposed)
 {
 	if (gState.sr != Sr::Xess || gState.sharpness != 0u || !b.intel)
@@ -403,6 +404,9 @@ bool In11(const Beside& b, Feature& f, const OptiUpscale& u, bool exposed)
 		FrontLog("Unity bridge: XeSS goes through Direct3D 12: %s", why.c_str());
 	return f.eleven != nullptr;
 }
+#else
+bool In11(const Beside&, Feature&, const OptiUpscale&, bool) { return false; }
+#endif
 
 NGXResult Evaluate11(ID3D11DeviceContext* context, Feature& f, const NGXParameter& p)
 {
