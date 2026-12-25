@@ -763,6 +763,39 @@ jobs:
           Push-Location obj\tailjump_test
           try { .\host_tailjump_test.exe; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } } finally { Pop-Location }
 
+      # Which dll of NVIDIA's is loaded and which preset arrives: src/ngx with a runtime and dlls that are fake, on Direct3D 11 and 12 and Vulkan.
+      # There is no NVIDIA card here, so this says nothing about how NVIDIA's own behave
+      - name: DLSS dll and presets with fake dlls (tests/ngx)
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          $out = "obj\ngx_test"
+          New-Item -ItemType Directory -Force $out\driver, $out\game, $out\mod, $out\obj | Out-Null
+          $cl = "cl /nologo /O2 /EHsc /std:c++20 /W3 /MT /D NOMINMAX /D WIN32_LEAN_AND_MEAN /D UNICODE /D _UNICODE /D _CRT_SECURE_NO_WARNINGS /I third_party\minhook\include"
+          $hook = "third_party\minhook\src"
+          $steps = @("$cl /LD /D FAKE_RUNTIME tests\ngx\fake_ngx.cpp /Fo:$out\obj\runtime.obj /Fe:$out\driver\_nvngx.dll /link /OPT:NOICF")
+          foreach ($d in "game\nvngx_dlss 310,1,0,0", "game\nvngx_dlssd 310,5,0,0", "mod\nvngx_dlss 310,6,0,0", "mod\nvngx_dlssd 310,2,0,0") {
+            $file, $version = $d -split " "
+            $steps += "rc /nologo /d FAKE_VERSION=$version /fo $out\obj\fake.res tests\ngx\fake_ngx.rc"
+            $steps += "$cl /LD tests\ngx\fake_ngx.cpp /Fo:$out\obj\snippet.obj /Fe:$out\$file.dll /link $out\obj\fake.res"
+          }
+          $steps += "$cl tests\ngx\nv_dlss_test.cpp src\ngx\nv_dlss.cpp src\ngx\dlss_sr.cpp $hook\buffer.c $hook\hook.c $hook\trampoline.c $hook\hde\hde64.c /Fo:$out\obj\ /Fe:$out\nv_dlss_test.exe"
+          $steps += "$cl tests\ngx\dlss_sr_test.cpp /Fo:$out\obj\ /Fe:$out\dlss_sr_test.exe"
+          foreach ($s in $steps) {
+            cmd /c "call `"$vcvars`" >nul && $s"
+            if ($LASTEXITCODE -ne 0) { throw "Failed: $s" }
+          }
+          $failed = @()
+          foreach ($test in "dlss_sr_test", "nv_dlss_test") {
+            $lines = & "$out\$test.exe"
+            $code = $LASTEXITCODE
+            $lines | Where-Object { $_ -notmatch "^PASS" }
+            Write-Host ("{0}: exit code 0x{1:x8}, {2} checks passed" -f $test, $code, @($lines -match "^PASS").Count)
+            if ($code -ne 0) { $failed += $test }
+          }
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
       - name: Verify W1b DeltaWarp4d0dee8a.dxil (DXC 1.10.2611 + WARP debug-layer PSO)
         id: w1b_dxil
         shell: pwsh
