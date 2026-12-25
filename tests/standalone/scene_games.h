@@ -517,8 +517,8 @@ Texture2D<float> depth : register(t0); Texture2D<float2> velocity : register(t1)
 [numthreads(8, 8, 1)] void Cs(uint2 id : SV_DispatchThreadID)
 {
 	float all = 0;
-	for (uint i = 0; i < 64; ++i)
-		all += depth.Load(int3(id + uint2(i % 8, i / 8), 0)) + velocity.Load(int3(id + uint2(i % 8, i / 8), 0)).x;
+	for (uint i = 0; i < 4; ++i)
+		all += depth.Load(int3(id + uint2(i % 2, i / 2), 0)) + velocity.Load(int3(id + uint2(i % 2, i / 2), 0)).x;
 	uint before;
 	sum.InterlockedAdd(0, uint(all), before);
 }
