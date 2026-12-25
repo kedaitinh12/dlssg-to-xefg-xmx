@@ -462,6 +462,13 @@ static void STDMETHODCALLTYPE CallCopyBufferRegion(
     list->CopyBufferRegion(dst, dstOff, src, srcOff, numBytes);
 }
 
+static void STDMETHODCALLTYPE CallCopyTextureRegion(
+    ID3D12GraphicsCommandList* list, const D3D12_TEXTURE_COPY_LOCATION* dst, UINT x, UINT y, UINT z,
+    const D3D12_TEXTURE_COPY_LOCATION* src, const D3D12_BOX* box)
+{
+    list->CopyTextureRegion(dst, x, y, z, src, box);
+}
+
 static void STDMETHODCALLTYPE CallExecuteIndirect(
     ID3D12GraphicsCommandList* list,
     ID3D12CommandSignature* pCommandSignature,
@@ -870,6 +877,7 @@ void STDMETHODCALLTYPE HookClearUnorderedAccessViewUint(
         ocb.dispatch = orig.dispatch;
         ocb.executeIndirect = &CallExecuteIndirect;
         ocb.copyBufferRegion = &CallCopyBufferRegion;
+        ocb.copyTextureRegion = &CallCopyTextureRegion;
         if (xefg_optical_d3d12::OnClearUnorderedAccessViewUint(
             list, ocb, gRecording->currentPso, gRecording->hostRootState,
             viewGpuHandleInCurrentHeap, viewCpuHandle, pResource, values, numRects, pRects))
@@ -1071,6 +1079,7 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
         ocb.dispatch = orig.dispatch;
         ocb.executeIndirect = &CallExecuteIndirect;
         ocb.copyBufferRegion = &CallCopyBufferRegion;
+        ocb.copyTextureRegion = &CallCopyTextureRegion;
         const bool paddedSplatActive = (recording->splatPaddedReplacement != nullptr);
         // Pass timing on: the warp and the composition are timed whole, whichever version runs
         if (recording->abBeginPass && xefg_optical_d3d12::IsTaggedPso(recording->currentPso))

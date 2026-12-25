@@ -1720,9 +1720,9 @@ namespace
 				NotifySettingChanged(NoticeKind::LiveSaved, "HUD protection tier");
 			}
 			HelpMarker("Controls how the mod keeps your crosshair and game HUD clean:\n"
-					   "- Auto (3-Tier): Recommended. Uses fast Tier 1 where the game gives a\n"
-					   "  picture without its HUD (zero extra cost), and Tier 4 where it doesn't.\n"
-					   "  Tier 3 if Tier 4 can't run, or is turned off for Auto below.\n"
+					   "- Auto (3-Tier): Recommended. Uses Tier 4. If that can't run, or is turned\n"
+					   "  off for Auto below: fast Tier 1 where the game gives a picture without\n"
+					   "  its HUD (zero extra cost), and Tier 3 where it doesn't.\n"
 					   "- Tier 1: Uses only the game's built-in HUD data.\n"
 					   "- Tier 2: Separates HUD manually (helps if Tier 1 flickers).\n"
 					   "- Tier 3 (Hybrid): Combines Tone-Map Matching (fixes HDR/dynamic UI)\n"
@@ -1752,7 +1752,7 @@ namespace
 				}
 				std::string badge;
 				if (tierNow == static_cast<int32_t>(HudTier::ActiveTier::Tier1Native) && hudTierMode == static_cast<int32_t>(HudTier::Mode::Auto) && hudTier4Auto)
-					badge = "not needed: the game gives a picture without its HUD";
+					badge = !isVulkan && optSt.cleanerUiCompiling ? "waiting" : "off: XeFG goes by the game's picture without HUD itself";
 				else if (!Plugin::CleanerUiMayRun())
 					badge = "off";
 				else if (isVulkan)
@@ -1762,7 +1762,7 @@ namespace
 				else if (!optSt.enabled && optSt.reason == "off_in_menu")
 					badge = "off: restart the game"; // it was started without it, so the composition is XeFG's
 				else if (optSt.cleanerUiActive)
-					badge = "on";
+					badge = HudTier::CleanerUiOnText(optSt.cleanerUiBy);
 				else if (optSt.cleanerUiCompiling)
 					badge = "waiting";
 				else if (optSt.cleanerUiEnabled && optSt.cleanerUiReason == "waiting")
@@ -1772,11 +1772,15 @@ namespace
 				api->SameLine();
 				api->TextDisabled(("[" + badge + "]").c_str());
 			}
-			HelpMarker("On by default: where the game gives no picture without its HUD, Auto uses Tier 4 (Cleaner UI) instead of\n"
-					   "Tier 3. It stops the HUD from being dragged along with the scene, and turns on \"Warp colors in composition\"\n"
-					   "for itself. It takes GPU time: up to 0.9 ms per real frame at 1440p on an RX 6700M in Delta-FG's tests, not\n"
-					   "measured in this mod. If the game crashes while it's in use, it stays off the next time. Turned on after the\n"
-					   "game was started without it, it needs a game restart.");
+			HelpMarker("On by default: Auto uses Tier 4 (Cleaner UI) instead of Tier 1 and Tier 3. It stops the HUD from being\n"
+					   "dragged along with the scene, and turns on \"Warp colors in composition\" for itself.\n"
+					   "Where the game gives a picture without its HUD, it looks at that one first, while the camera moves. If it's a\n"
+					   "good one, the HUD is found by it, and a HUD that sways with the camera moves at the full frame rate too.\n"
+					   "If not, what is next to the option says why, and the HUD is found without it. With OptiScaler's HUDfix: if\n"
+					   "the picture lacks a part of the scene try a higher HUDFix Limit, and a lower one if it has the HUD in it.\n"
+					   "It takes GPU time: up to 0.9 ms per real frame at 1440p on an RX 6700M in Delta-FG's tests, not measured in\n"
+					   "this mod. If the game crashes while it's in use, it stays off the next time. Turned on after the game was\n"
+					   "started without it, it needs a game restart.");
 
 			bool hudAlpha = Plugin::options.hudAlphaComposite;
 			const bool hudAlphaDisabled = !hudlessUi;

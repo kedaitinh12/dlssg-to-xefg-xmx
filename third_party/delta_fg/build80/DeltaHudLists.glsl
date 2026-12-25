@@ -8,22 +8,44 @@
 // DeltaHudTiles.comp finds to go with the scene, and the first and third of
 // them for the last two pairs, that take turns by the first of pc's words, which no other of Cleaner UI's passes reads. And the tiles whose
 // interface moves, for the last two pairs too, since ever the ones that are as the frame before in the image, and as the one after, and
-// whether the older frame's image was of no use in the pair before, where it was the newer one's
+// whether the older frame's image was of no use in the pair before, where it was the newer one's. After that, whose turn it is, BarePair, for
+// who doesn't have it, and the images without interface as a color for each tile, its mean: the two of the pair by turns, and what there would
+// be in between of them (DeltaHudTiles.comp). And last, how much of the scene shows through, three uints for each tile, twice
 const uint PlainTiles = 0u, MaskTiles = 1u, LayerTiles = 2u, TrialTiles = 3u;
 const uint Row = 64u, Header = 16u;
 const uint Seen = 512u, Held = 256u; // with a tile's stamp: interface over what moves, and remembered over what doesn't
 // With a tile. Hold: in TrialTiles, that nothing of it changes, and in LayerTiles, that a light goes over it. Moves: that the interface
-// itself moves there, as a map that scrolls
-const uint Hold = 0x80000000u, Moves = 0x8000u;
+// itself moves there, as a map that scrolls. In the composition with BARE, Hold: that only one of the two frames has interface
+// there, and Moves: that what changes stays where it is, and doesn't go with the scene (DeltaHudTiles.comp).
+// Blurs: that the interface doesn't let through any of the scene's detail (DeltaHudBare.comp)
+const uint Hold = 0x80000000u, Moves = 0x8000u, Blurs = 0x4000u;
 #define BarePair (pc.unused[0].x) // 0 or 2
 #define BareSways ((pc.unused[0].y & 1u) != 0u) // whether DeltaHudSway.comp goes after DeltaHudBare.comp: TrialTiles are for it
 #define BareCounts ((pc.unused[0].y & 2u) != 0u) // the first generated frame of the pair: DeltaHudTiles.comp counts what goes with the scene
 #define BareKnown ((pc.unused[0].y & 4u) != 0u) // the image is known to be of use (DeltaMap::BareWatch)
 #define SwayingAt (tileAt(5u, 2u * tilesOf().x) + 8u + BarePair / 2u)
 #define BareWasOff (tileAt(5u, 2u * tilesOf().x) + 12u)
+#define BareTurn (tileAt(5u, 2u * tilesOf().x) + 13u)
 #define BareFits(pair) (lists[pair] * 10u <= lists[(pair) + 1u] * 6u) // most of what moved in a pair is as in its image, by its two counts
 uvec2 tilesOf() { return (pc.limit.xy + 15u) / 16u; }
 uint tileAt(uint list, uint place) { const uvec2 all = tilesOf(); return Header + all.x * all.y * list + place; }
+uint meanAt(uint which, ivec2 tile) { const ivec2 all = ivec2(tilesOf()); tile = clamp(tile, ivec2(0), all - 1); return BareTurn + 1u + uint((int(which) * all.y + tile.y) * all.x + tile.x); }
+// How much of what changes in the scene shows through the interface of each tile, for the two pairs by turns (DeltaHudBare.comp). Of its
+// detail: how much changes, and how much of that does so in the shown image. And of the rest, with how much changes in the shown image
+struct Through { vec2 detail; vec3 coarse; };
+uint throughAt(uint which, ivec2 tile) { const ivec2 all = ivec2(tilesOf()); tile = clamp(tile, ivec2(0), all - 1); return BareTurn + 1u + uint(((3 + 3 * int(which)) * all.y + 3 * tile.y) * all.x + 3 * tile.x); }
+uvec3 packThrough(Through t) { return uvec3(packHalf2x16(t.detail), packHalf2x16(t.coarse.xy), packHalf2x16(vec2(t.coarse.z, 0.0))); }
+Through throughOf(uvec3 t) { return Through(unpackHalf2x16(t.x), vec3(unpackHalf2x16(t.y), unpackHalf2x16(t.z).x)); }
+uint packMean(vec3 color) { const uvec3 c = uvec3(clamp(color, 0.0, 1.0) * 1023.0 + 0.5); return c.x | c.y << 10u | c.z << 20u; }
+vec3 meanOf(uint mean) { return vec3(mean & 0x3FFu, mean >> 10u & 0x3FFu, mean >> 20u) / 1023.0; }
+// The image blurred as much as a tile is wide, at a place in pixels
+#define BLURRED(which, at) blurredOf(which, (at) / 16.0 - 0.5)
+#define DECLARE_BLURRED vec3 blurredOf(uint which, vec2 p) \
+{ \
+    const ivec2 tile = ivec2(floor(p)); const vec2 f = p - floor(p); \
+    const uint a = lists[meanAt(which, tile)], b = lists[meanAt(which, tile + ivec2(1, 0))], c = lists[meanAt(which, tile + ivec2(0, 1))], d = lists[meanAt(which, tile + 1)]; \
+    return mix(mix(meanOf(a), meanOf(b), f.x), mix(meanOf(c), meanOf(d), f.x), f.y); \
+}
 uint stampAt(ivec2 tile) { return uint(int(tileAt(4u, 0u)) + tile.y * int(tilesOf().x) + tile.x); }
 #ifdef WRITES
 void addTile(uint list, uvec2 tile, uint flags)
@@ -35,16 +57,16 @@ void addTile(uint list, uvec2 tile, uint flags)
 void addTile(uint list, uvec2 tile) { addTile(list, tile, 0u); }
 #else
 // The tile of this group, false if it has none
-bool takeTile(uint list, out uvec2 tile, out bool hold, out bool moves)
+bool takeTile(uint list, out uvec2 tile, out bool hold, out bool moves, out bool blurs)
 {
-    hold = false; moves = false;
+    hold = false; moves = false; blurs = false;
     const uint place = gl_WorkGroupID.y * Row + gl_WorkGroupID.x;
     tile = uvec2(0u);
     if (place >= lists[list * 4u + 3u]) return false;
     const uint both = lists[tileAt(list, place)];
-    tile = uvec2(both, both >> 16u) & 0x7FFFu; hold = (both & Hold) != 0u; moves = (both & Moves) != 0u;
+    tile = uvec2(both, both >> 16u) & 0x3FFFu; hold = (both & Hold) != 0u; moves = (both & Moves) != 0u; blurs = (both & Blurs) != 0u;
     return true;
 }
-bool takeTile(uint list, out uvec2 tile, out bool hold) { bool moves; return takeTile(list, tile, hold, moves); }
+bool takeTile(uint list, out uvec2 tile, out bool hold) { bool moves, blurs; return takeTile(list, tile, hold, moves, blurs); }
 bool takeTile(uint list, out uvec2 tile) { bool hold; return takeTile(list, tile, hold); }
 #endif

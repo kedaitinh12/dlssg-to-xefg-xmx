@@ -3283,7 +3283,11 @@ namespace
 		const auto sharpUiStats = d.d3d ? xvk::GetSharpHudStats(d.d3d.Get()) : xvk::SharpHudStats{};
 		vkHudInputs.cleanerUiUsable = sharpUiStats.cleanerUiReady;
 		vkHudInputs.cleanerUiReason = sharpUiStats.cleanerUiReason.c_str();
-		vkHudInputs.cleanerUiByImage = sharpUiStats.cleanerUiByImage;
+		// It compares the picture pixel by pixel with the shown one: both have to be whole. Up to here they are of one size and of one place
+		const auto whole = [&](const char* key, uint32_t pixels) { const uint32_t given = parameters.GetOr<uint32_t>(key, 0u); return !given || given == pixels; };
+		vkHudInputs.cleanerUiByImage = sharpUiStats.cleanerUiByImage && in.hudless && !parameters.GetOr<uint32_t>("DLSSG.HUDLessSubrectBaseX", 0u) &&
+			!parameters.GetOr<uint32_t>("DLSSG.HUDLessSubrectBaseY", 0u) && whole("DLSSG.HUDLessSubrectWidth", in.hudless->width) &&
+			whole("DLSSG.HUDLessSubrectHeight", in.hudless->height);
 		// Nothing is counted on this route, so there it isn't given up for taking too much for interface
 		vkHudInputs.tier4AutoEnabled = vkHudInputs.cleanerUiFirst = Plugin::options.hudTier4Auto.load(std::memory_order_relaxed);
 		vkHudInputs.mode = vkHudMode;

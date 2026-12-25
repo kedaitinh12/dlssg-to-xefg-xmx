@@ -11218,9 +11218,11 @@ int main()
 			CHECK(DeltaHudGroups(2560u, 16u) == 160u && DeltaHudGroups(1080u, 16u) == 68u);
 			CHECK(DeltaHudListsBytes(2560u, 1440u) >= 64u + (160u * 90u * 4u + 160u * 90u) * 4u);
 			CHECK(DeltaHudListsBytes(1920u, 1080u) % 4u == 0u && DeltaHudListsBytes(1920u, 1080u) < 1u << 20u);
+			CHECK(OpticalComposeOwnInterface(4u) && !OpticalComposeOwnInterface(0u) && !OpticalComposeOwnInterface(1u) && !OpticalComposeOwnInterface(6u));
 			// What is counted about the game's picture without interface, where DeltaHudLists.glsl has it: tileAt(5, 2 * tilesOf().x)
 			CHECK(DeltaHudCountsAt(2560u, 1440u) == (16u + 160u * 90u * 5u + 2u * 160u) * 4u);
-			CHECK(DeltaHudListsBytes(2560u, 1440u) == DeltaHudCountsAt(2560u, 1440u) + 13u * 4u);
+			// And a word, three colors and six numbers for each tile (meanAt and throughAt there)
+			CHECK(DeltaHudListsBytes(2560u, 1440u) == DeltaHudCountsAt(2560u, 1440u) + (13u + 1u + 160u * 90u * 9u) * 4u);
 			uint32_t bare = 0u;
 			for (uint32_t i = 0u; i < kSharpHudShaders; ++i)
 			{

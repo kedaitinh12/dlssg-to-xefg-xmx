@@ -753,10 +753,14 @@ namespace
 		CHECK(SlotTripletByteOffset(SlotTriplet::Near) == 8u * 12u);
 		CHECK(SlotTripletByteOffset(SlotTriplet::Tiles) == 9u * 12u);
 
-		// 2. Buffer sizing (r4 lists buffer: 64 + (tx*ty*5 + tx*2 + 4)*4)
+		// 2. Buffer sizing (the lists, 64 + (tx*ty*5 + tx*2)*4, and what DeltaHudBare.hlsl has after them, as the last of DeltaHudApart.hlsli's goes)
 		const uint32_t tx = (1920u + 15u) / 16u; // 120
 		const uint32_t ty = (1080u + 15u) / 16u; // 68
-		CHECK(HudListsBytes(tx, ty) == 64ull + (uint64_t(tx) * ty * 5ull + uint64_t(tx) * 2ull + 4ull) * 4ull);
+		CHECK(HudCountsAt(tx, ty) == 64ull + (uint64_t(tx) * ty * 5ull + uint64_t(tx) * 2ull) * 4ull);
+		CHECK(HudListsBytes(tx, ty) == HudCountsAt(tx, ty) + (13ull + 1ull + uint64_t(tx) * ty * 9ull) * 4ull);
+		CHECK(HudListsBytes(tx, ty) == VulkanPolicy::DeltaHudListsBytes(1920u, 1080u) && HudCountsAt(tx, ty) == VulkanPolicy::DeltaHudCountsAt(1920u, 1080u));
+		CHECK(HudSmallBytes(tx, ty) == uint64_t(tx) * ty * 16ull); // 4 x 4 of a byte each
+		CHECK(HudSwayBytes(tx, ty) == uint64_t(tx) * ty * 8ull);
 		CHECK(HudMaskBytes(1920u, 1080u) == uint64_t(960u) * 540u * 4ull);
 		CHECK(HudWideBytes(1920u, 1080u) == uint64_t(480u) * 270u * 4ull);
 		CHECK(HudWaysBytes(tx, ty) == uint64_t(tx) * ty * 4ull);
@@ -778,6 +782,28 @@ namespace
 		PackD3d12HudWarpCbv(w, 0x002u, false, cbHud);
 		CHECK(cbHud[10] == 0u);
 		CHECK(cbHud[31] == 0x002u);
+		// By the game's pictures without interface: words that nothing else has
+		CHECK(cbHud[0] == 0u && cbHud[1] == 0u && cbHud[52] == 0u && cbHud[53] == 0u);
+		SetHudPicture(1921u, HudPicture::Rgb10A2, cbHud);
+		CHECK(cbHud[52] == 7936u && HudPicturePitch(1920u) == 7680u && HudPictureBytes(1920u, 1080u) == 7680ull * 1080ull && cbHud[53] == 2u);
+		SetHudBare(1u, true, true, true, 0x107u, cbHud);
+		CHECK(cbHud[0] == 2u && cbHud[1] == 7u && cbHud[31] == 0x107u);
+		SetHudBare(0u, true, false, false, 7u, cbHud);
+		CHECK(cbHud[0] == 0u && cbHud[1] == 1u && cbHud[31] == 7u);
+		SetHudBare(1u, false, true, true, 7u, cbHud); // only looked at: no list of what moves, and nothing goes by it
+		CHECK(cbHud[0] == 2u && cbHud[1] == 0u);
+		// Their formats, by DXGI's numbers: R8G8B8A8, B8G8R8A8 and R10G10B10A2, typed or not, and none that isn't the bits of the shown one
+		CHECK(HudPictureOf(27u) == HudPicture::Rgba8 && HudPictureOf(28u) == HudPicture::Rgba8 && HudPictureOf(29u) == HudPicture::Rgba8);
+		CHECK(HudPictureOf(87u) == HudPicture::Bgra8 && HudPictureOf(90u) == HudPicture::Bgra8 && HudPictureOf(91u) == HudPicture::Bgra8);
+		CHECK(HudPictureOf(23u) == HudPicture::Rgb10A2 && HudPictureOf(24u) == HudPicture::Rgb10A2);
+		CHECK(HudPictureOf(10u) == HudPicture::None && HudPictureOf(26u) == HudPicture::None && HudPictureOf(0u) == HudPicture::None);
+		for (uint32_t format = 0u; format < 133u; ++format)
+		{
+			const uint32_t copied = HudPictureCopyFormat(format);
+			CHECK(HudPictureOf(copied) == HudPictureOf(format) && copied != 23u && copied != 27u && copied != 90u && copied != 92u); // typed, of the same kind
+			CHECK(HudShownFormat(format) == (format == 28u || format == 87u || format == 24u));
+			CHECK(!HudShownFormat(format) || HudPictureOf(format) != HudPicture::None);
+		}
 
 		// 4. SlotRing::CommitHud leaves HUD triplets 0 on abandon and writes non-zero on commit
 		SlotRing ring{};
@@ -875,11 +901,11 @@ void TestHudBareWatch()
 	{
 		// A fine one: known after some movement, and soon where the interface stays while the scene goes far
 		HudBareWatch watch, fast; Gpu gpu, quick;
-		CHECK(watch.Use() && !watch.Known() && !watch.Look());
+		CHECK(watch.Use() && !watch.Known() && !watch.Look() && watch.By() == HudTier::CleanerUiBy::Looking);
 		run(watch, gpu, 7u, 4000u, 300u, 0);
 		CHECK(watch.Use() && !watch.Known());
 		run(watch, gpu, 40u, 4000u, 300u, 0);
-		CHECK(watch.Known() && watch.Share() == 7u && !watch.Lacks());
+		CHECK(watch.Known() && watch.Share() == 7u && !watch.Lacks() && watch.By() == HudTier::CleanerUiBy::Hudless);
 		run(fast, quick, 9u, 4000u, 300u, -100);
 		CHECK(fast.Known());
 		// The interface goes away: it stays known. Nothing moves: nothing is decided
@@ -893,13 +919,13 @@ void TestHudBareWatch()
 		run(watch, gpu, 8u, 8000u, 7000u, 0);
 		CHECK(watch.Use());
 		run(watch, gpu, 40u, 8000u, 7000u, 0);
-		CHECK(!watch.Use() && !watch.Known());
+		CHECK(!watch.Use() && !watch.Known() && watch.By() == HudTier::CleanerUiBy::HudlessWrong);
 	}
 	{
 		// The frame before's: it's never used, and looked at less and less often
 		HudBareWatch watch; Gpu gpu;
 		run(watch, gpu, 10u, 6000u, 5500u, 0, 5400u);
-		CHECK(!watch.Use() && !watch.Known() && watch.Share() == 91u && watch.Late() == 98u);
+		CHECK(!watch.Use() && !watch.Known() && watch.Share() == 91u && watch.Late() == 98u && watch.By() == HudTier::CleanerUiBy::HudlessOther);
 		const uint32_t first = run(watch, gpu, 400u, 6000u, 5500u, 0, 5400u), later = run(watch, gpu, 4000u, 6000u, 5500u, 0, 5400u);
 		CHECK(!watch.Use() && first > 0u && later > 0u && later * 2u < first * 10u); // ten times as many pairs: less than half as often
 		// And when the game gives a fine one, it's found
@@ -907,17 +933,30 @@ void TestHudBareWatch()
 		CHECK(watch.Use() && watch.Known());
 	}
 	{
-		// The shown picture once more: nothing differs, so it isn't known to be one without interface
+		// The shown picture once more: nothing differs, so it isn't known to be one without interface. Or there's none now, as in a film: it's
+		// looked at again before long, however often that has been so
 		HudBareWatch watch; Gpu gpu;
 		run(watch, gpu, 500u, 6000u, 0u, 0);
-		CHECK(!watch.Known());
+		CHECK(!watch.Known() && !watch.Use() && watch.By() == HudTier::CleanerUiBy::HudlessHasHud);
+		run(watch, gpu, 20000u, 6000u, 0u, 0);
+		CHECK(run(watch, gpu, 400u, 6000u, 0u, 0) >= 8u);
+		run(watch, gpu, 400u, 4000u, 300u, 0);
+		CHECK(watch.Use() && watch.Known());
 	}
 	{
-		// It lacks what is brightest: what differs goes with the scene. That one isn't tried again
+		// It lacks what is brightest: what differs goes with the scene. Not by a moment of it, and then that one isn't tried again
 		HudBareWatch watch; Gpu gpu;
-		run(watch, gpu, 9u, 6000u, 600u, 9 * 80);
-		CHECK(!watch.Use() && watch.Lacks() && !watch.Look());
+		run(watch, gpu, 9u, 6000u, 600u, 9 * 400);
+		CHECK(!watch.Lacks() && watch.Along() == 6u);
+		run(watch, gpu, 40u, 6000u, 600u, 9 * 400);
+		CHECK(!watch.Use() && watch.Lacks() && !watch.Look() && watch.By() == HudTier::CleanerUiBy::HudlessLacks);
 		CHECK(run(watch, gpu, 5000u, 6000u, 600u, 0) == 0u && !watch.Use());
+	}
+	{
+		// Names and marks go with the scene as well: a few of those don't make it a bad one
+		HudBareWatch watch; Gpu gpu;
+		run(watch, gpu, 3000u, 6000u, 600u, 9 * 80);
+		CHECK(watch.Use() && watch.Known() && !watch.Lacks() && watch.Along() == 1u);
 	}
 	{
 		// Another buffer, with numbers of its own

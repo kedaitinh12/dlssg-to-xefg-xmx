@@ -940,6 +940,7 @@ private:
         uint32_t bareCurrent = 0, barePair = 0; // as current and pair
         uint32_t watched = 0;  // the last pair that the watch was told of
         bool byImage = false;  // this pair goes by it
+        HudTier::CleanerUiBy by = HudTier::CleanerUiBy::Itself; // and what was seen of it
         bool look = false;     // or only counts whether it could
         std::unique_ptr<OpticalWindow::HudPasses> passes; // some 70 KB, only with Cleaner UI
     } hud_;
@@ -1382,7 +1383,7 @@ private:
     std::atomic<bool> sharpHudCrashLatched_{false};
     std::atomic<bool> sharpReady_{false};
     std::atomic<bool> cleanerUiReady_{false};
-    std::atomic<bool> lastByQuads_{true}; // the last composition, or none yet: Cleaner UI goes in no other kind
+    std::atomic<bool> lastByQuads_{true}; // the last composition, or none yet, or it would be without XeFG's interface: Cleaner UI goes in no other kind
     std::atomic<bool> sharpActive_{false};
     std::atomic<bool> cleanerUiActive_{false};
     std::atomic<HudTier::CleanerUiBy> cleanerUiBy_{HudTier::CleanerUiBy::Itself};

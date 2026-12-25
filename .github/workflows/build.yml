@@ -569,6 +569,13 @@ jobs:
               "D12SharpXefgHud.dxil",
               "D12SharpFullList.dxil",
               "D12SharpFullHud.dxil",
+              "D12HudBare.dxil",
+              "D12HudSwayCoarse.dxil",
+              "D12HudSwayFine.dxil",
+              "D12HudSwaySpread.dxil",
+              "D12HudTilesBare.dxil",
+              "D12ComposeQuadsBare.dxil",
+              "D12ComposeQuadsSway.dxil",
               "D12SharpQuadsW32.dxil",
               "D12SharpQuadsHudlessW32.dxil",
               "D12SharpQuadsListW32.dxil",
@@ -966,7 +973,14 @@ jobs:
             @{ Out = "D12SharpXefgList.dxil";     Src = "DeltaSharpQuads.hlsl";       Def = @("-DLIST=0") },
             @{ Out = "D12SharpXefgHud.dxil";      Src = "DeltaSharpQuads.hlsl";       Def = @("-DHUD", "-DLIST=1") },
             @{ Out = "D12SharpFullList.dxil";     Src = "DeltaSharpQuads.hlsl";       Def = @("-DFULL", "-DLIST=0") },
-            @{ Out = "D12SharpFullHud.dxil";      Src = "DeltaSharpQuads.hlsl";       Def = @("-DFULL", "-DHUD", "-DLIST=1") }
+            @{ Out = "D12SharpFullHud.dxil";      Src = "DeltaSharpQuads.hlsl";       Def = @("-DFULL", "-DHUD", "-DLIST=1") },
+            @{ Out = "D12HudBare.dxil";           Src = "DeltaHudBare.hlsl";          Def = @() },
+            @{ Out = "D12HudSwayCoarse.dxil";     Src = "DeltaHudSway.hlsl";          Def = @("-DCOARSE") },
+            @{ Out = "D12HudSwayFine.dxil";       Src = "DeltaHudSway.hlsl";          Def = @("-DFINE") },
+            @{ Out = "D12HudSwaySpread.dxil";     Src = "DeltaHudSway.hlsl";          Def = @("-DSPREAD") },
+            @{ Out = "D12HudTilesBare.dxil";      Src = "DeltaHudTiles.hlsl";         Def = @("-DBARE") },
+            @{ Out = "D12ComposeQuadsBare.dxil";  Src = "DeltaCompositionQuads.hlsl"; Def = @("-DBARE", "-DLIST=2") },
+            @{ Out = "D12ComposeQuadsSway.dxil";  Src = "DeltaCompositionQuads.hlsl"; Def = @("-DBARE", "-DSWAY", "-DLIST=1") }
           )
           $other = @()
           foreach ($s in $shaders) {
@@ -1385,7 +1399,7 @@ jobs:
     name: Generated frames on WARP
     needs: windows
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
 
     steps:
       - uses: actions/checkout@v5
@@ -1443,10 +1457,13 @@ jobs:
           $sharp = $quads + ("-set", "SharpMotion=1", "-status", "Sharper motion | on")
           $alpha = "-hudless", "-set", "HudAlphaComposite=1", "-status", "HUD alpha blending (experimental) | on"
           $cleaner = "-set", "HudTierMode=4", "-status", "HUD T4: Cleaner UI"
+          $byPicture = "-hudless", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD"
           Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "5.0,13.4,29.7")
           Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "64", "0.3"))
           Run "As it comes" ("-status", "HUD T4: Cleaner UI", "-better", "4.9,11.5,29.7")
-          Run "As it comes, with a picture without the interface" ("-hudless", "-status", "HUD T1: Native", "-better", "5.1,25.6,28.1")
+          Run "As it comes, with a picture without the interface" ($byPicture + ("-parts", "-better", "5.1,13.4,29.7"))
+          Run "The same with DP4A" ($byPicture + ("-set", "NetworkPath=2", "-parts", "-better", "4.6,13.4,34.4"))
+          Run "XeFG's own interface, by that picture" ("-hudless", "-set", "HudTierMode=1", "-status", "HUD T1: Native", "-better", "5.1,25.6,28.1")
           Run "Everything, 4x" ($sharp + $alpha + ("-frames", "3", "-better", "2.0,0.6,21.8"))
           Run "8 bits, large motion vectors, normal depth" ($alpha + ("-bits", "8", "-motion", "full", "-depth", "normal", "-better", "3.6,1.2,28.2"))
           Run "An odd size" ($alpha + ("-size", "641x361", "-better", "4.2,1.2,26.4"))
@@ -1800,6 +1817,13 @@ jobs:
           dis D12SharpFullHudless -DFULL -DHUDLESS DeltaSharpQuads.hlsl
           dis D12SharpFullList -DFULL -DLIST=0 DeltaSharpQuads.hlsl
           dis D12SharpFullHud -DFULL -DHUD -DLIST=1 DeltaSharpQuads.hlsl
+          dis D12HudBare DeltaHudBare.hlsl
+          dis D12HudSwayCoarse -DCOARSE DeltaHudSway.hlsl
+          dis D12HudSwayFine -DFINE DeltaHudSway.hlsl
+          dis D12HudSwaySpread -DSPREAD DeltaHudSway.hlsl
+          dis D12HudTilesBare -DBARE DeltaHudTiles.hlsl
+          dis D12ComposeQuadsBare -DBARE -DLIST=2 DeltaCompositionQuads.hlsl
+          dis D12ComposeQuadsSway -DBARE -DSWAY -DLIST=1 DeltaCompositionQuads.hlsl
           MODEL=cs_6_6 dis D12SharpQuadsW32 -DCOLUMNS -DCOMPOSE_WAVE=32 DeltaSharpQuads.hlsl
           MODEL=cs_6_6 dis D12SharpQuadsHudlessW32 -DCOLUMNS -DHUDLESS -DCOMPOSE_WAVE=32 DeltaSharpQuads.hlsl
           MODEL=cs_6_6 dis D12SharpQuadsListW32 -DCOLUMNS -DLIST=0 -DCOMPOSE_WAVE=32 DeltaSharpQuads.hlsl
@@ -1807,7 +1831,8 @@ jobs:
           MODEL=cs_6_6 dis D12ComposeQuadsLayerW32 -DHUD -DLAYER -DLIST=2 -DCOMPOSE_WAVE=32 DeltaCompositionQuads.hlsl
           python3 ../../tools/CheckDxilOrder.py /tmp/DeltaWarp.txt /tmp/DeltaWarp16.txt /tmp/DeltaWarp16Packed.txt /tmp/D12WarpMap.txt /tmp/D12WarpMapHdr.txt /tmp/D12WarpMap16.txt /tmp/D12WarpMap16Hdr.txt /tmp/D12ComposeMap.txt /tmp/D12ComposeQuads.txt /tmp/D12SharpQuads.txt /tmp/D12ComposeQuadsList.txt /tmp/D12ComposeQuadsHud.txt /tmp/D12ComposeQuadsLayer.txt /tmp/D12SharpQuadsList.txt /tmp/D12SharpQuadsHud.txt \
             /tmp/D12SharpQuadsHudless.txt /tmp/D12SharpQuadsHudlessW32.txt /tmp/D12SharpQuadsW32.txt /tmp/D12SharpQuadsListW32.txt /tmp/D12SharpQuadsHudW32.txt /tmp/D12ComposeQuadsLayerW32.txt \
-            /tmp/D12SharpXefg.txt /tmp/D12SharpXefgHudless.txt /tmp/D12SharpXefgList.txt /tmp/D12SharpXefgHud.txt /tmp/D12SharpFull.txt /tmp/D12SharpFullHudless.txt /tmp/D12SharpFullList.txt /tmp/D12SharpFullHud.txt
+            /tmp/D12SharpXefg.txt /tmp/D12SharpXefgHudless.txt /tmp/D12SharpXefgList.txt /tmp/D12SharpXefgHud.txt /tmp/D12SharpFull.txt /tmp/D12SharpFullHudless.txt /tmp/D12SharpFullList.txt /tmp/D12SharpFullHud.txt \
+            /tmp/D12ComposeQuadsBare.txt /tmp/D12ComposeQuadsSway.txt
 
       - name: Tools
         run: python3 -m py_compile tools/*.py tests/vulkan_runtime/check_reasons.py tests/vulkan_runtime/check_layer_tables.py tests/xefg_build/check_tool.py

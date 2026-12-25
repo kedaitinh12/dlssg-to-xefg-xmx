@@ -1397,7 +1397,15 @@ int main()
 		for (int i = 0; i < 8; ++i) sm.FeedHudDiffFraction(0.05f, false, false, now += 16ull);
 		for (int i = 0; i < 40; ++i) sm.FeedHudDiffFraction(0.9f, false, false, now += 16ull);
 		CHECK(sm.IsInOverlay() && sm.Evaluate(in).activeTier == ActiveTier::Tier4CleanerUi && sm.Evaluate(in).cleanerUiByImage);
-		CHECK(std::string_view(CleanerUiOnText(CleanerUiBy::Itself)) == "on" && CleanerUiOnText(CleanerUiBy::Looking) != CleanerUiOnText(CleanerUiBy::Hudless));
+		// The menu and the log say each of them in words of its own, and all but the two that are XeFG's or the picture's that it's on by itself
+		CHECK(std::string_view(CleanerUiOnText(CleanerUiBy::Itself)) == "on");
+		for (int a = 0; a <= static_cast<int>(CleanerUiBy::HudlessWrong); ++a)
+		{
+			const std::string_view text = CleanerUiOnText(static_cast<CleanerUiBy>(a)), name = CleanerUiByName(static_cast<CleanerUiBy>(a));
+			CHECK((a >= static_cast<int>(CleanerUiBy::HudlessHasHud)) == (text.rfind("on by itself: ", 0) == 0));
+			for (int b = 0; b < a; ++b)
+				CHECK(text != CleanerUiOnText(static_cast<CleanerUiBy>(b)) && name != CleanerUiByName(static_cast<CleanerUiBy>(b)));
+		}
 	}
 
 	// An input that has gone missing is back after 8 frames in a row

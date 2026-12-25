@@ -75,15 +75,38 @@ namespace HudTier
 		Tier4CleanerUi = 4,     // Tier 4: Cleaner UI (Delta-FG motion-based HUD mask & layer separation)
 	};
 
-	// How Tier 4 found the interface in the last frame that it was in: by itself, or by the game's HUDless. It's looked at first, and until it's
-	// known to be of use the frames are XeFG's own
-	enum class CleanerUiBy : uint8_t { Itself = 0, Looking = 1, Hudless = 2 };
+	// How Tier 4 found the interface in the last frame that it was in: by itself, or by the game's HUDless. That is looked at first, and until it's
+	// known to be of use the frames are XeFG's own. The ones after are by itself too, for what was seen in that HUDless
+	enum class CleanerUiBy : uint8_t { Itself = 0, Looking, Hudless, HudlessHasHud, HudlessLacks, HudlessOther, HudlessWrong };
 
 	// What the menu says next to the option when it's on
 	inline constexpr const char* CleanerUiOnText(CleanerUiBy by) noexcept
 	{
-		return by == CleanerUiBy::Hudless ? "on, by the game's picture without HUD" :
-			by == CleanerUiBy::Looking ? "looking at the game's picture without HUD" : "on";
+		switch (by)
+		{
+		case CleanerUiBy::Looking: return "looking at the game's picture without HUD";
+		case CleanerUiBy::Hudless: return "on, by the game's picture without HUD";
+		case CleanerUiBy::HudlessHasHud: return "on by itself: the game's picture without HUD has the HUD in it";
+		case CleanerUiBy::HudlessLacks: return "on by itself: the game's picture without HUD lacks a part of the scene";
+		case CleanerUiBy::HudlessOther: return "on by itself: the game's picture without HUD is another frame's";
+		case CleanerUiBy::HudlessWrong: return "on by itself: the game's picture without HUD looks wrong";
+		default: return "on";
+		}
+	}
+
+	// And the log
+	inline constexpr const char* CleanerUiByName(CleanerUiBy by) noexcept
+	{
+		switch (by)
+		{
+		case CleanerUiBy::Looking: return "looking";
+		case CleanerUiBy::Hudless: return "used";
+		case CleanerUiBy::HudlessHasHud: return "has_the_hud";
+		case CleanerUiBy::HudlessLacks: return "lacks_a_part_of_the_scene";
+		case CleanerUiBy::HudlessOther: return "another_frame";
+		case CleanerUiBy::HudlessWrong: return "not_of_use";
+		default: return "none";
+		}
 	}
 
 	inline const char* ModeName(Mode mode) noexcept

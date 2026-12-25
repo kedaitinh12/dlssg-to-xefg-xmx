@@ -6,6 +6,7 @@
 
 #include "OpticalD3d12Policy.h"
 #include "D3d12ColumnPolicy.h"
+#include "../HudTierPolicy.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -13,6 +14,7 @@
 
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 #include <d3d12.h>
+#include "../XeFG.h"
 #include "Wmma/MfgUNetChainRuntime.h"
 #endif
 
@@ -72,6 +74,8 @@ namespace xefg_optical_d3d12
 		float cleanerUiLastDragPct = 0.0f;
 		float cleanerUiLastLayerPct = 0.0f;
 		std::string cleanerUiReason = "off";
+		bool cleanerUiByPicture = false; // it can go by the game's pictures without interface, once it's usable
+		HudTier::CleanerUiBy cleanerUiBy = HudTier::CleanerUiBy::Itself; // and whether the last composition did
 
 		// DX-W: compositions in waves of 32 (RDNA 2)
 		bool composeWave32Enabled = false;
@@ -150,6 +154,7 @@ namespace xefg_optical_d3d12
 		void (STDMETHODCALLTYPE* dispatch)(ID3D12GraphicsCommandList*, UINT, UINT, UINT) = nullptr;
 		void (STDMETHODCALLTYPE* executeIndirect)(ID3D12GraphicsCommandList*, ID3D12CommandSignature*, UINT, ID3D12Resource*, UINT64, ID3D12Resource*, UINT64) = nullptr;
 		void (STDMETHODCALLTYPE* copyBufferRegion)(ID3D12GraphicsCommandList*, ID3D12Resource*, UINT64, ID3D12Resource*, UINT64, UINT64) = nullptr;
+		void (STDMETHODCALLTYPE* copyTextureRegion)(ID3D12GraphicsCommandList*, const D3D12_TEXTURE_COPY_LOCATION*, UINT, UINT, UINT, const D3D12_TEXTURE_COPY_LOCATION*, const D3D12_BOX*) = nullptr;
 	};
 
 	// Bind device once device is known: evaluates SM 6.4 / wave32 / AMD vendor, installs descriptor hooks if enabled/probe,
@@ -178,6 +183,15 @@ namespace xefg_optical_d3d12
 		bool runCleanerUi = false,
 		bool runCleanerUiProbe = false,
 		bool cleanerUiLayer = true) noexcept;
+
+	// Cleaner UI by the game's picture without interface compares it pixel by pixel with the shown one: whether either is whole, of the output's
+	// size and of a format that it reads
+	bool IsCleanerUiPicture(const xefgd_resource_t& picture, uint32_t width, uint32_t height) noexcept;
+
+	// The game's pictures without interface for the pair of real frames that the next Execute is between, the older one's and the newer one's, in
+	// NON_PIXEL_SHADER_RESOURCE, or none. Cleaner UI finds the interface by them as soon as it knows that they are of use, and by itself without
+	// them. They are the caller's: none again after it (ExecuteGuard)
+	void SetCleanerUiPictures(ID3D12Resource* older, ID3D12Resource* newer) noexcept;
 
 	void EndExecute(ID3D12GraphicsCommandList* list, bool succeeded, uint64_t completedFence, uint64_t signalFence) noexcept;
 	void OnSetDescriptorHeap(ID3D12GraphicsCommandList* list, ID3D12DescriptorHeap* cbvSrvUavHeap) noexcept;

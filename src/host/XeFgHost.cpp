@@ -848,6 +848,8 @@ struct HostHudTierRuntime
 	bool hasLoggedTier = false;
 	HudTier::ActiveTier loggedTier = HudTier::ActiveTier::Interpolated;
 	uint32_t cleanerUiRealPair = 0;
+	OpticalD3d12Policy::HudBareWait cleanerUiWait;
+	bool cleanerUiWaits = false; // for the other picture without interface of the pair
 	FineFlow::OfPair flowSize;
 	bool loggedOverlay = false;
 	bool loggedOverlayBackbuffer = false;
@@ -987,6 +989,14 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 	const bool prevHudlessValid = assessed.hudlessStructurallyValid && params->prev.hudlessColor.pResource != prevBbRes &&
 		IsWholePicture(params->prev.hudlessColor, resIn.bbTexWidth, resIn.bbTexHeight, bbDesc.Format);
 
+	// Whether Cleaner UI can go by the pictures without interface
+	const auto bareFits = [&](const xefgd_frame_t& frame) {
+		return !hideHudless && frame.hudlessColor.pResource != frame.backBuffer.pResource &&
+			xefg_optical_d3d12::IsCleanerUiPicture(frame.hudlessColor, resIn.bbTexWidth, resIn.bbTexHeight) &&
+			xefg_optical_d3d12::IsCleanerUiPicture(frame.backBuffer, resIn.bbTexWidth, resIn.bbTexHeight);
+	};
+	const bool olderFits = bareFits(params->prev), newerFits = bareFits(params->next);
+
 	const uint64_t nowMs = GetTickCount64();
 	auto& rt = HostHudRuntime();
 	std::lock_guard lock(rt.mutex);
@@ -1058,8 +1068,10 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 		hudInputs.cleanerUiReason = !optStatus.cleanerUiReason.empty() ? optStatus.cleanerUiReason.c_str() : "unavailable";
 		hudInputs.tier4AutoEnabled = tier4AutoOpt;
 		hudInputs.cleanerUiFirst = tier4AutoOpt;
+		hudInputs.cleanerUiByImage = newerFits && optStatus.cleanerUiByPicture;
 		hudInputs.cleanerUiFrozen = cleanerUiFrozen;
 		rt.lastDecision = rt.state.Evaluate(hudInputs);
+		rt.cleanerUiWaits = rt.cleanerUiWait.Wait(olderFits, newerFits) && rt.lastDecision.cleanerUiByImage;
 
 		if (!rt.hasLoggedTier || rt.lastDecision.activeTier != rt.loggedTier)
 		{
@@ -1091,6 +1103,12 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 		rt.rawRecheckRecorded = false;
 		if (hudComputeReady && requestedHudMode != HudTier::Mode::Off)
 			rt.pass.BeginRealFrame();
+	}
+
+	if (rt.lastDecision.cleanerUiByImage && olderFits && newerFits)
+	{
+		outCtx.cleanerUiPictures[0] = params->prev.hudlessColor.pResource;
+		outCtx.cleanerUiPictures[1] = params->next.hudlessColor.pResource;
 	}
 
 	XeFgHost::HostHudPlanInput planIn{};
@@ -1559,7 +1577,7 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 		const bool hudOn = hostOpticalD3d12 && Plugin::options.hudTierMode.load(std::memory_order_relaxed) != static_cast<int32_t>(HudTier::Mode::Off);
 		if (!hudOn) // nothing is counted then: what is known when it's turned on again would be of long ago
 			rt.cleanerUiRealPair = OpticalD3d12Policy::NextHudPair(rt.cleanerUiRealPair, true);
-		outCtx.runCleanerUi = hudOn && rt.lastDecision.runCleanerUi;
+		outCtx.runCleanerUi = hudOn && rt.lastDecision.runCleanerUi && !rt.cleanerUiWaits;
 		outCtx.runCleanerUiProbe = hudOn && rt.lastDecision.runCleanerUiProbe;
 		xefg_optical_d3d12::SetCleanerUiNeedsComposition(hudOn && rt.lastDecision.wantsCleanerUi);
 		if (outCtx.runCleanerUi)

@@ -330,11 +330,14 @@ int main(int argc, char** argv)
 
 	// Until the menu says what it should, and it has seen something of the game
 	constexpr double kRound = 16.0;
-	const ULONGLONG began = GetTickCount64();
+	ULONGLONG began = 0u; // after the first ones: a software renderer can take a minute to make its programs
 	uint32_t shown = 0u;
 	const auto settled = [&] { return std::all_of(statuses.begin(), statuses.end(), MenuSays); };
 	for (; shown < 12u || (GetTickCount64() - began < settle * 1000u && !settled()); ++shown)
+	{
 		show(std::fmod(shown, kRound), shown % static_cast<uint32_t>(kRound) == 0u);
+		if (shown < 12u) began = GetTickCount64();
+	}
 
 	// The part that is looked at
 	constexpr uint32_t kBefore = 10u, kPairs = 8u;

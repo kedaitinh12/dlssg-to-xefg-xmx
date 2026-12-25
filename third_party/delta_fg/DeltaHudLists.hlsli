@@ -104,8 +104,11 @@ static const uint HudSeen = 512u;
 static const uint HudHeld = 256u;
 // With a tile. HudHold: in TrialTiles, that nothing of it changes, and in LayerTiles, that a light goes over it. HudMoves: that the
 // interface itself moves there, as a map that scrolls
+// In the compositions with BARE, HudHold: that only one of the two frames has interface there, and HudMoves: that what changes stays where
+// it is, and doesn't go with the scene. HudBlurs: that the interface doesn't let through any of the scene's detail (DeltaHudBare.hlsl)
 static const uint HudHold = 0x80000000u;
 static const uint HudMoves = 0x8000u;
+static const uint HudBlurs = 0x4000u;
 // Left in the mask's y by what was a light instead, for DeltaHudLayer.hlsl: next to interface it would take it for more
 static const float HudLight = 2.0f / 255.0f;
 
@@ -274,19 +277,27 @@ void addTile(RWByteAddressBuffer listsWrite, uint2 limitXy, uint list, uint2 til
     addTile(listsWrite, limitXy, list, tile, 0u);
 }
 #else
-bool takeTile(ByteAddressBuffer listsRead, uint2 limitXy, uint list, uint2 groupId, out uint2 tile, out bool hold, out bool moves)
+bool takeTile(ByteAddressBuffer listsRead, uint2 limitXy, uint list, uint2 groupId, out uint2 tile, out bool hold, out bool moves, out bool blurs)
 {
     hold = false;
     moves = false;
+    blurs = false;
     const uint place = groupId.y * HudListRow + groupId.x;
     tile = uint2(0u, 0u);
     if (place >= listsRead.Load((list * 4u + 3u) * 4u))
         return false;
     const uint both = listsRead.Load(tileAt(limitXy, list, place) * 4u);
-    tile = uint2(both, both >> 16u) & 0x7FFFu;
+    tile = uint2(both, both >> 16u) & 0x3FFFu;
     hold = (both & HudHold) != 0u;
     moves = (both & HudMoves) != 0u;
+    blurs = (both & HudBlurs) != 0u;
     return true;
+}
+
+bool takeTile(ByteAddressBuffer listsRead, uint2 limitXy, uint list, uint2 groupId, out uint2 tile, out bool hold, out bool moves)
+{
+    bool blurs;
+    return takeTile(listsRead, limitXy, list, groupId, tile, hold, moves, blurs);
 }
 
 bool takeTile(ByteAddressBuffer listsRead, uint2 limitXy, uint list, uint2 groupId, out uint2 tile, out bool hold)

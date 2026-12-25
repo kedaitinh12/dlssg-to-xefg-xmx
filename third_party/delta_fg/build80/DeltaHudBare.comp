@@ -15,8 +15,11 @@ layout(push_constant) uniform Params
 layout(set = 0, binding = 3) uniform texture2D bareOlder;
 layout(set = 0, binding = 4) uniform texture2D bare;   // the newer real frame's image without interface
 layout(set = 0, binding = 11) uniform texture2D before; // of the pair before
-layout(set = 0, binding = 14, rg8) uniform writeonly image2D tiles; // x: with interface in either of the real frames, y: in the newer one,
-                                                                    // 0.75 if it isn't as it was in the older one
+layout(set = 0, binding = 14, rg8) uniform writeonly image2D tiles; // x: with interface in either of the real frames, 0.8 in the
+                                                                    // newer one alone and 0.6 in the older one, y: in the newer one,
+                                                                    // 0.75 if it isn't as it was in the older one, 0.92 if a part shows
+                                                                    // in one alone, over a scene of its color in the other.
+                                                                    // x is 0.04 less for a panel that blurs the scene behind
 layout(set = 0, binding = 16, r8) uniform writeonly image2D small; // for each 4 x 4 pixels, how many are interface, and its light
 layout(set = 0, binding = 20) uniform texture2D older; // the shown images, of both real frames
 layout(set = 0, binding = 21) uniform texture2D shown;
@@ -25,17 +28,46 @@ layout(set = 0, binding = 32) buffer Lists { uint lists[]; };
 #include "DeltaHudLists.glsl"
 #include "DeltaHudApart.glsl"
 shared uint found;
+shared int detail, detailShows, coarse, coarseShows, coarseShown;
 shared float sums[64];
+shared uint redGreen, blue; // of the scene, for its mean
+
+// Whether the tile's interface lets through the scene but not its detail, by all the pairs that it has been there, and by the tiles around too,
+// since a single one's may be by chance. Where there's no more detail to go by, as it was
+Through throughWas(uint which, ivec2 tile) { const uint at = throughAt(which, tile); return throughOf(uvec3(lists[at], lists[at + 1u], lists[at + 2u])); }
+bool blursIt(bool follows, bool both)
+{
+    const uint turn = BarePair / 2u, at = throughAt(turn, ivec2(gl_WorkGroupID.xy));
+    Through sum = Through(vec2(0.0), vec3(0.0)), around = sum;
+    if (both && follows)
+    {
+        sum = Through(vec2(detail, detailShows) / 65536.0, vec3(coarse, coarseShows, coarseShown) / 65536.0);
+        around = sum;
+        const float keep = sum.detail.x > 0.01 ? 0.875 : 1.0;
+        [[unroll]] for (int i = 0; i < 9; i++)
+        {
+            const Through was = throughWas(1u - turn, ivec2(gl_WorkGroupID.xy) + ivec2(i % 3, i / 3) - 1);
+            around.detail += keep * was.detail; around.coarse += keep * was.coarse;
+            if (i == 4) { sum.detail += keep * was.detail; sum.coarse += keep * was.coarse; }
+        }
+    }
+    const uvec3 packed = packThrough(sum);
+    lists[at] = packed.x; lists[at + 1u] = packed.y; lists[at + 2u] = packed.z;
+    const vec3 c = around.coarse;
+    return around.detail.x > 0.01 && c.x > 0.05 && c.y > 0.1 * c.x && c.y * c.y > 0.35 * c.x * c.z && around.detail.y * c.x < 0.4 * c.y * around.detail.x;
+}
 
 void main()
 {
-    if (gl_LocalInvocationIndex == 0u) found = 0u;
+    if (gl_LocalInvocationIndex == 0u) { found = 0u; detail = 0; detailShows = 0; coarse = 0; coarseShows = 0; coarseShown = 0; redGreen = 0u; blue = 0u; }
     barrier();
     const uvec2 q = gl_GlobalInvocationID.xy * 2u;
     vec3 a[4], b[4], c[4];
     [[unroll]] for (uint i = 0u; i < 4u; i++) a[i] = texelFetch(shown, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
     [[unroll]] for (uint i = 0u; i < 4u; i++) b[i] = texelFetch(bare, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
     [[unroll]] for (uint i = 0u; i < 4u; i++) c[i] = texelFetch(older, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
+    const uvec3 mean = uvec3(clamp(0.25 * (b[0] + b[1] + b[2] + b[3]), 0.0, 1.0) * 1023.0 + 0.5); // 64 of them fit in 16 bits
+    atomicAdd(redGreen, mean.x | mean.y << 16u); atomicAdd(blue, mean.z);
     // What isn't in the image, what isn't as it was in the older frame, and what is both
     uint here = 0u;
     [[unroll]] for (uint i = 0u; i < 4u; i++)
@@ -43,21 +75,37 @@ void main()
         const bool other = apart(a[i], b[i]), changed = apart(a[i], c[i]);
         here |= (other ? 1u : 0u) | (changed ? 2u : 0u) | (other && changed ? 4u : 0u);
     }
+    // Without the pair before, nothing tells what only the older frame had: where it was is left to XeFG, for that one pair
+    const bool follows = pc.flowLast.w > 255u, last = follows && texelFetch(before, ivec2(gl_WorkGroupID.xy), 0).y > 0.0;
     // Interface that isn't as in the older frame, and not because of the scene that shows through: it moves or changes (DeltaHudSway.comp)
     float sum = 0.0;
-    [[branch]] if ((here & 1u) != 0u)
+    [[branch]] if (last || (here & 1u) != 0u)
     {
         vec3 d[4];
         [[unroll]] for (uint i = 0u; i < 4u; i++) d[i] = texelFetch(bareOlder, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
+        bool whole = true;
         [[unroll]] for (uint i = 0u; i < 4u; i++)
         {
             const bool has = apart(a[i], b[i]), had = apart(c[i], d[i]);
             const vec3 shows = abs(a[i] - c[i]), behind = abs(b[i] - d[i]);
-            if (has != had || max(max(shows.x, shows.y), shows.z) > max(max(behind.x, behind.y), behind.z) + 0.03) here |= 8u;
+            if (has != had) here |= sameOver(a[i], b[i], c[i], d[i]) ? 256u : 8u;
+            else if (max(max(shows.x, shows.y), shows.z) > max(max(behind.x, behind.y), behind.z) + 0.03) here |= 8u;
             // Where it differs because something moved, whether it's as the older frame, or the older one's image as the newer frame: another
             // frame's is a tile where all of those pixels are so
             if (has && apart(a[i], c[i])) here |= (apart(b[i], c[i]) ? 32u : 16u) | (apart(a[i], d[i]) ? 128u : 64u);
+            whole = whole && has && had;
             if (has) sum += 1.0 + dot(a[i], vec3(0.25, 0.5, 0.25));
+        }
+        // How much of what changes in the scene shows through the interface, of its detail and of the rest: a panel may let through only a
+        // blurred scene. What stays of the interface isn't in it
+        if (whole)
+        {
+            vec3 shows[4], behind[4], show = vec3(0.0), scene = vec3(0.0);
+            [[unroll]] for (uint i = 0u; i < 4u; i++) { shows[i] = a[i] - c[i]; behind[i] = b[i] - d[i]; show += 0.25 * shows[i]; scene += 0.25 * behind[i]; }
+            vec2 fine = vec2(0.0);
+            [[unroll]] for (uint i = 0u; i < 4u; i++) fine += vec2(dot(behind[i] - scene, behind[i] - scene), dot(shows[i] - show, behind[i] - scene));
+            const ivec4 parts = ivec4(65536.0 * vec4(fine, 4.0 * dot(scene, scene), 4.0 * dot(show, scene)));
+            atomicAdd(detail, parts.x); atomicAdd(detailShows, parts.y); atomicAdd(coarse, parts.z); atomicAdd(coarseShows, parts.w); atomicAdd(coarseShown, int(65536.0 * 4.0 * dot(show, show)));
         }
     }
     sums[gl_LocalInvocationIndex] = sum;
@@ -69,10 +117,11 @@ void main()
         imageStore(small, ivec2(gl_WorkGroupID.xy * 4u + o), vec4((sums[i] + sums[i + 1u] + sums[i + 8u] + sums[i + 9u]) / 32.0));
     }
     if (gl_LocalInvocationIndex != 0u) return;
-    // Without the pair before, nothing tells what only the older frame had: where it was is left to XeFG, for that one pair
-    const bool follows = pc.flowLast.w > 255u, moves = follows && BareSways && (found & 8u) != 0u;
-    const float now = float(found & 1u), last = follows ? ceil(texelFetch(before, ivec2(gl_WorkGroupID.xy), 0).y) : 0.0;
-    imageStore(tiles, ivec2(gl_WorkGroupID.xy), vec4(max(now, last), moves ? 0.75 : now, 0.0, 0.0));
+    lists[meanAt(BarePair / 2u, ivec2(gl_WorkGroupID.xy))] = packMean(vec3(redGreen & 0xFFFFu, redGreen >> 16u, blue) / 65472.0);
+    const bool now = (found & 1u) != 0u, moves = follows && BareSways && now && (found & 8u) != 0u;
+    const bool blurs = blursIt(follows, now && last);
+    imageStore(tiles, ivec2(gl_WorkGroupID.xy), vec4((now && last ? 1.0 : now ? 0.8 : last ? 0.6 : 0.0) - (blurs ? 0.04 : 0.0),
+        moves ? 0.75 : follows && (found & 264u) == 256u ? 0.92 : float(now), 0.0, 0.0));
     if (moves) { addTile(TrialTiles, gl_WorkGroupID.xy); atomicAdd(lists[SwayingAt], 1u); }
     // Whether the image is of any use: another frame's differs wherever anything moves, and so does one from before the last effects. While
     // nothing moves, any image looks right, so only the tiles that change count, and of them the ones that differ where they do. For this
@@ -85,6 +134,7 @@ void main()
     if (gl_WorkGroupID.x == 0u && gl_WorkGroupID.y == 0u)
     {
         atomicAdd(lists[seen + 1u], 1u);
+        lists[BareTurn] = BarePair;
         const uint next = seen + 4u + (2u - BarePair);
         lists[BareWasOff] = follows && !BareFits(next) ? 1u : 0u; // still the pair before's
         lists[next] = 0u; lists[next + 1u] = 0u; lists[seen + 9u - BarePair / 2u] = 0u;

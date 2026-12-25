@@ -3231,6 +3231,14 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	auto outputDesc = targetForDesc->GetDesc();
 	wanted.width = (uint32_t)outputDesc.Width;
 	wanted.height = outputDesc.Height;
+	// Whether Cleaner UI can go by the game's picture without interface
+	const auto isWhole = [&](const SubrectKeys& keys, ID3D12Resource* picture)
+		{
+			auto region = Subrect(params, keys, picture);
+			region.pResource = picture;
+			return xefg_optical_d3d12::IsCleanerUiPicture(region, wanted.width, wanted.height);
+		};
+	const bool hudlessWhole = !vkd3dInterop && hudless && !hudlessFormatMismatch && isWhole(kHudlessSubrect, hudless) && isWhole(kBackbufferSubrect, backbuffer);
 	wanted.format = TypedFormat(outputDesc.Format);
 	wanted.initFlags = (depthInverted ? XEFGD_INIT_FLAG_INVERTED_DEPTH : 0) |
 		(mvecJittered ? XEFGD_INIT_FLAG_JITTERED_MV : 0);
@@ -3331,6 +3339,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	hudInputs.cleanerUiReason = (!vkd3dInterop && !optStatus.cleanerUiReason.empty()) ? optStatus.cleanerUiReason.c_str() : "unavailable";
 	hudInputs.tier4AutoEnabled = tier4AutoOpt;
 	hudInputs.cleanerUiFirst = tier4AutoOpt;
+	hudInputs.cleanerUiByImage = hudlessWhole && optStatus.cleanerUiByPicture;
 	hudInputs.cleanerUiFrozen = cleanerUiFrozen;
 	hudDecision = hudTierState.Evaluate(hudInputs);
 	if (!vkd3dInterop)
@@ -3376,8 +3385,9 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			loggedHudOverlayBackbuffer = false;
 	}
 
-	// Only keep HUD-less capture when Tier 1 Native, Tier 2 Diff-Composite, Tier 4 Tone-Map Match, or diff-guard needs it.
-	if (!hudDecision.useXeFgNativeUi && !hudDecision.useHudlessAsSceneSource && !hudDecision.runHudDiffGuard && !hudDecision.runToneMapMatch)
+	// Only keep HUD-less capture when Tier 1 Native, Tier 2 Diff-Composite, Tier 4 Tone-Map Match, Cleaner UI by it, or diff-guard needs it.
+	if (!hudDecision.useXeFgNativeUi && !hudDecision.useHudlessAsSceneSource && !hudDecision.runHudDiffGuard && !hudDecision.runToneMapMatch &&
+		!hudDecision.cleanerUiByImage)
 	{
 		hudless = nullptr;
 		hudlessFormat = DXGI_FORMAT_UNKNOWN;
@@ -4043,6 +4053,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		if (hudlessCaptured && frame.hudless)
 			data.hudlessColor = Subrect(params, kHudlessSubrect, hudless);
 	}
+	frame.hudlessWhole = captured && hudlessCaptured && hudlessWhole;
 
 	{
 		uint32_t outBaseX = 0, outBaseY = 0, outW = 0, outH = 0;
@@ -4380,6 +4391,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		resetMask |= FgResetPolicy::kHudlessMismatch;
 
 	context->pairValid = captured && previous.valid && !reset && !inUiCooldown && !hudlessMismatch;
+	cleanerUiWaits = cleanerUiWait.Wait(previous.hudlessWhole, frame.hudlessWhole) && hudDecision.cleanerUiByImage;
 	if (!context->pairValid)
 		context->ClearMfgDirectPair();
 	if (captured && previous.valid && context->resetLogTracker.Observe(context->pairValid, resetMask))
@@ -5149,7 +5161,13 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		guardCtx.opticalD3d12 = !vkd3dInterop && xefg_optical_d3d12::IsEnabledOrProbe();
 		guardCtx.realPair = cleanerUiRealPair;
 		guardCtx.pairReset = (params.next.resetHistory != 0u);
-		guardCtx.runCleanerUi = !vkd3dInterop && hudDecision.runCleanerUi;
+		guardCtx.runCleanerUi = !vkd3dInterop && hudDecision.runCleanerUi && !cleanerUiWaits;
+		if (const Frame &older = context->frames[context->PrevIndex()], &newer = context->frames[context->current];
+			guardCtx.runCleanerUi && hudDecision.cleanerUiByImage && older.hudlessWhole && newer.hudlessWhole)
+		{
+			guardCtx.cleanerUiPictures[0] = older.hudless.Get();
+			guardCtx.cleanerUiPictures[1] = newer.hudless.Get();
+		}
 		guardCtx.runCleanerUiProbe = !vkd3dInterop && hudDecision.runCleanerUiProbe;
 		guardCtx.cleanerUiLayer = Plugin::options.cleanerUiLayer.load(std::memory_order_relaxed);
 		const uint64_t cleanerCommitsBefore = guardCtx.runCleanerUi ? xefg_optical_d3d12::GetStatus().cleanerUiFrames : 0ull;

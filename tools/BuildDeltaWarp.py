@@ -643,12 +643,10 @@ OPTICAL_SHADERS: list[dict] = [
 
 COLUMN_SPLAT_NAMES = {"DeltaSplatInverted", "DeltaSplatStandard", "DeltaMotionMapColumns"}
 
-# Sharper motion and Cleaner UI on Vulkan: Delta-FG build 80's compositions by quads and Cleaner UI's passes, as they are in its build 82, from
-# its own sources in build80/. Only their binding numbers change: its images to write to and its sampler go where XeFG's programs have theirs.
-SHARP_HUD_SOURCE_COMMIT = "6a0342d"
-# Its build 88 (v12, github.com/Valarck82/xefg-FakeMichau-tuned-by-Valarck, where the files begin with Tuned): Cleaner UI by the image without
-# interface that a game gives
-BARE_SOURCE_COMMIT = "4171730"
+# Sharper motion and Cleaner UI on Vulkan: Delta-FG build 80's compositions by quads and Cleaner UI's passes, as they are in its build 89 (v13,
+# github.com/Valarck82/xefg-FakeMichau-tuned-by-Valarck, where the files begin with Tuned), from its own sources in build80/. Only their
+# binding numbers change: its images to write to and its sampler go where XeFG's programs have theirs.
+SHARP_HUD_SOURCE_COMMIT = "424b3f3"
 
 
 def _sharp_hud(name: str, source: str, array: str, bindings: list[int], defines: list[str] = [], local_size: str = "8x8x1") -> dict:
@@ -697,7 +695,8 @@ SHARP_HUD_SHADERS += [
     _sharp_hud("DeltaSharpFullList", "DeltaSharpQuads", "SharpFullList", _SHARP + [32], ["FULL", "LIST=PlainTiles"]),
     _sharp_hud("DeltaSharpFullHud", "DeltaSharpQuads", "SharpFullHud", _SHARP + [13, 32], ["FULL", "HUD", "LIST=MaskTiles"]),
 ]
-_BARE = [
+# Cleaner UI by the image without interface that a game gives
+SHARP_HUD_SHADERS += [
     _sharp_hud("DeltaHudBare", "DeltaHudBare", "HudBare", [3, 4, 11, 14, 16, 20, 21, 32]),
     _sharp_hud("DeltaHudSwayCoarse", "DeltaHudSway", "SwayCoarse", [8, 9, 14, 32], ["COARSE"]),
     _sharp_hud("DeltaHudSwayFine", "DeltaHudSway", "SwayFine", [3, 4, 8, 9, 13, 14, 15, 19, 20, 21, 32], ["FINE"]),
@@ -706,7 +705,6 @@ _BARE = [
     _sharp_hud("DeltaQuadsBare", "DeltaCompositionQuads", "QuadCompositionBare", _QUADS + [3, 4, 32], ["BARE", "LIST=LayerTiles"]),
     _sharp_hud("DeltaQuadsSway", "DeltaCompositionQuads", "QuadCompositionSway", _QUADS + [3, 4, 13, 32], ["BARE", "SWAY", "LIST=MaskTiles"]),
 ]
-SHARP_HUD_SHADERS += [spec | {"source_commit": BARE_SOURCE_COMMIT} for spec in _BARE]
 OPTICAL_SHADERS += SHARP_HUD_SHADERS
 
 # For XeFG's model 16, as D12FlowMap and the MODEL16 variants on D3D12: its optical flow worked out once per cell, and the same shaders reading
@@ -1281,6 +1279,27 @@ D3D12_TIER4_SHADERS: list[dict] = [
         "numthreads": (8, 8, 1),
         "layout": "hud_compose_xefg",
     },
+]
+# Cleaner UI by the picture without interface that a game gives
+D3D12_TIER4_SHADERS += [
+    {
+        "name": name,
+        "dxil_file": f"{name}.dxil",
+        "source": source,
+        "defines": defines.split(),
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": layout,
+    }
+    for name, source, defines, layout in (
+        ("D12HudBare", "DeltaHudBare.hlsl", "", "hud_warp"),
+        ("D12HudSwayCoarse", "DeltaHudSway.hlsl", "COARSE", "hud_warp"),
+        ("D12HudSwayFine", "DeltaHudSway.hlsl", "FINE", "hud_warp"),
+        ("D12HudSwaySpread", "DeltaHudSway.hlsl", "SPREAD", "hud_warp"),
+        ("D12HudTilesBare", "DeltaHudTiles.hlsl", "BARE", "hud_warp"),
+        ("D12ComposeQuadsBare", "DeltaCompositionQuads.hlsl", "BARE LIST=2", "hud_compose"),
+        ("D12ComposeQuadsSway", "DeltaCompositionQuads.hlsl", "BARE SWAY LIST=1", "hud_compose"),
+    )
 ]
 
 # DX-W: the compositions of Sharper motion and Cleaner UI in waves of 32, which is what [WaveSize] of shader model 6.6 is for.

@@ -18,6 +18,7 @@
 #include "../XeFG.h"
 #include "Cuda/cuda_route.h"
 #include "Wmma/wmma_route.h"
+#include "OpticalD3d12.h"
 #include "ProviderDescriptors.h"
 #endif
 
@@ -95,6 +96,7 @@ struct CallContext
 	bool runCleanerUi = false;
 	bool runCleanerUiProbe = false;
 	bool cleanerUiLayer = true;
+	ID3D12Resource* cleanerUiPictures[2]{}; // xefg_optical_d3d12::SetCleanerUiPictures
 	uint64_t cleanerUiFramesBefore = 0; // host route: whether this Execute had Cleaner UI in it
 	ShareFlowsMode shareFlowsMode = ShareFlowsMode::PerFrame;
 	uint64_t shareGeneration = 0;
@@ -155,6 +157,8 @@ inline std::string WideToUtf8(std::wstring_view w) noexcept
 inline void RunBefore(CallContext& ctx, xefgd_handle_t context, ID3D12GraphicsCommandList* cmdList,
 	const xefgd_exec_params_t* params) noexcept
 {
+	if (ctx.opticalD3d12)
+		xefg_optical_d3d12::SetCleanerUiPictures(ctx.cleanerUiPictures[0], ctx.cleanerUiPictures[1]);
 	if (ctx.adoptCuda)
 	{
 		xefg_cuda::Adopt(cmdList);
@@ -187,6 +191,8 @@ inline void RunAfter(CallContext& ctx, xefgd_result_t result) noexcept
 		xefg_wmma::EndDot4(result, ctx.usedDot4, ctx.dot4SkipReason);
 	else if (ctx.flowTime > 0.0f || ctx.padSplat || ctx.dp4aDotPort || ctx.opticalD3d12)
 		xefg_wmma::EndFallbackFlowScale(result);
+	if (ctx.opticalD3d12)
+		xefg_optical_d3d12::SetCleanerUiPictures(nullptr, nullptr);
 }
 
 inline xefgd_result_t InvokeOrigExecuteSafe(ExecuteFn fn, xefgd_handle_t context,
@@ -233,7 +239,7 @@ inline xefgd_result_t DetourExecute(xefgd_handle_t context, ID3D12GraphicsComman
 	{
 		ctx->guardException = caughtException;
 		RunAfter(*ctx, result);
-		if (!gActiveContext && (ctx->runHostHudPost || ctx->hostPerfRequested))
+		if (!gActiveContext && (ctx->runHostHudPost || ctx->hostPerfRequested || ctx->runCleanerUi))
 		{
 			if (const auto postCb = gHostPostExecute.load(std::memory_order_acquire))
 				postCb(context, cmdList, params, result, *ctx);

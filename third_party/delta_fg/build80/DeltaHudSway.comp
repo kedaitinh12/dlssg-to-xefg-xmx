@@ -73,7 +73,16 @@ void main()
     float all = 0.125;
     for (int i = 0; i < Window * Window; i++) all += 0.5 * here[i];
     const float sure = (next - least) / all;
-    imageStore(image, ivec2(tile), vec4(at * 4.0, min(4.0 * sure * sure, 1.0), 0.0));
+    // Which way its edges go: along them it can't be told how far it went
+    vec3 edges = vec3(0.0);
+    for (int y = 1; y < Window - 1; y++) for (int x = 1; x < Window - 1; x++)
+    {
+        const int i = y * Window + x;
+        const vec2 g = vec2(here[i + 1] - here[i - 1], here[i + Window] - here[i - Window]);
+        edges += vec3(g.x * g.x - g.y * g.y, 2.0 * g.x * g.y, dot(g, g));
+    }
+    const float turn = atan(edges.y, edges.x + 1e-9) / 6.2832; // of the way across them, twice
+    imageStore(image, ivec2(tile), vec4(at * 4.0, min(4.0 * sure * sure, 1.0), floor(15.0 * length(edges.xy) / (edges.z + 1e-6)) + 0.99 * fract(turn)));
 }
 #endif
 
@@ -85,10 +94,14 @@ layout(set = 0, binding = 19) uniform sampler bilinear;
 layout(set = 0, binding = 20) uniform texture2D shownA;
 layout(set = 0, binding = 21) uniform texture2D shownB;
 #include "DeltaHudApart.glsl"
-const int Tries = 12, Still = 9, Wide = 16, Window = 24, Range = 2, Region = Window + 2 * Range, Side = 2 * Range + 1;
+const int Tries = 13, Still = 9, Turned = 12, Wide = 16, Window = 24, Range = 2, Region = Window + 2 * Range, Side = 2 * Range + 1;
 shared vec3 said[64]; // how far, and how much that counts
 shared float backed[64], agreed[Tries], here[Window * Window], there[Region * Region], costs[Side * Side];
 shared vec2 tried[Tries]; shared uint wide[Tries];
+shared vec4 facing[64]; // xy: across the edges of the tile, z: how much what it says along them counts, w: its say, if it moves
+shared vec3 turned[64]; // xy: how far this tile goes if all of them turn by that much, z: how many go so
+shared uint turning;
+shared vec2 placed[64]; // where each of them is from this one, in pixels
 
 // The tiles with a say in it: this one, the ones next to it, and seven more rings of eight, each time farther
 ivec2 aroundAt(int i)
@@ -97,6 +110,7 @@ ivec2 aroundAt(int i)
     const int Rings[8] = int[](1, 2, 3, 5, 7, 10, 14, 19);
     return i == 0 ? ivec2(0) : Eight[(i - 1) & 7] * Rings[(i - 1) >> 3];
 }
+const float Turn = 0.01;
 // The interface of a pixel, and none
 float light(texture2D shown, texture2D bare, ivec2 at)
 {
@@ -111,7 +125,8 @@ void main()
     if (!takeTile(TrialTiles, tile)) return;
     const int id = int(gl_LocalInvocationIndex);
     {
-        const ivec2 q = ivec2(tile) + aroundAt(id);
+        const ivec2 o = aroundAt(id), q = ivec2(tile) + o;
+        placed[id] = 16.0 * vec2(o);
         const bool none = any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, textureSize(tiles, 0)));
         const float has = none ? 0.0 : texelFetch(tiles, q, 0).y;
         const vec3 v = none ? vec3(0.0) : texelFetch(found, q, 0).xyz;
@@ -123,6 +138,10 @@ void main()
             const vec4 some = vec4(small(smallB, at), small(smallB, at + ivec2(1, 0)), small(smallB, at + ivec2(0, 1)), small(smallB, at + 1));
             if (max(max(some.x, some.y), max(some.z, some.w)) - min(min(some.x, some.y), min(some.z, some.w)) > 0.1) much = 0.3;
         }
+        const float edge = none ? 0.0 : texelFetch(found, q, 0).w, facingTo = 3.1416 * fract(edge) / 0.99, across = 1.0 - 0.8 / 15.0 * floor(edge);
+        const float says = has > 0.0 && has < 0.9 ? (sqrt(v.z) + 0.03) / (1.0 + 0.05 * float(id)) : 0.0;
+        // One that says it stays may have the rim of a map that turns, or its middle: less of them
+        facing[id] = vec4(cos(facingTo), sin(facingTo), across * across, most(abs(v.xy)) < 2.0 ? -says : says);
         said[id] = vec3(has > 0.9 ? vec2(0.0) : v.xy, much / (1.0 + 0.05 * float(id)));
         if (id < Tries) wide[id] = 0u;
     }
@@ -134,19 +153,53 @@ void main()
     if (id == 0)
     {
         // What this tile and the ones next to it say, that it stays, and the two that the most tiles say
-        int first = 0, second = 0; float whole = 1e-6, other = 0.0, stay = 0.0;
-        for (int i = 0; i < 64; i++) 
+        int first = 0, second = 0; float whole = 1e-6, other = 0.0, stay = 0.0, going = 0.0, together = 0.0;
+        for (int i = 0; i < 64; i++)
         {
             whole += said[i].z; if (backed[i] > backed[first]) first = i;
             if (most(abs(said[i].xy)) < 1.0) stay += said[i].z;
+            else if (most(abs(said[i].xy)) >= 5.0) { going += said[i].z; together = max(together, backed[i]); }
         }
         for (int i = 0; i < 64; i++) if (most(abs(said[i].xy - said[first].xy)) >= 4.5 && backed[i] > other) { other = backed[i]; second = i; }
         for (int i = 0; i < Tries; i++)
         {
-            const int from = i < Still ? i : i == Tries - 1 ? second : first;
+            const int from = i < Still ? i : i == Still + 2 ? second : first;
             tried[i] = i == Still ? vec2(0.0) : said[from].xy;
             agreed[i] = i == Still ? stay / whole : backed[from] / whole;
         }
+        // Tiles that move, and not all the same way, and enough of them for the ones that stay to be a rim
+        float moving = 1e-6, stays = 0.0;
+        for (int i = 0; i < 64; i++) { moving += max(facing[i].w, 0.0); stays += max(-facing[i].w, 0.0); }
+        turning = (backed[first] < 0.92 * whole || together < 0.92 * going) && moving > 0.35 * (moving + stays) ? 1u : 0u;
+    }
+    barrier();
+    // It may turn, as a map that goes with the camera does: then no two tiles go the same way. Each thread tries an angle, by what the tiles
+    // that move say across their edges
+    [[branch]] if (turning != 0u)
+    {
+        const float angle = Turn * float(id - 32), s = sin(angle), c1 = 1.0 - cos(angle);
+        vec2 T = vec2(0.0); float all = 0.0;
+        for (int k = 0; k < 4; k++)
+        {
+            const float far = k == 0 ? 1e6 : k == 1 ? 12.0 : k == 2 ? 6.0 : 3.0, near = 1.0 / (far * far);
+            vec3 m = vec3(1e-6, 0.0, 1e-6); vec2 v = vec2(0.0); all = 0.0;
+            for (int i = 0; i < 64; i++) if (facing[i].w > 0.0)
+            {
+                const vec2 at = placed[i], to = said[i].xy - vec2(c1 * at.x - s * at.y, s * at.x + c1 * at.y), n = facing[i].xy, off = to - T;
+                const float l = facing[i].z, a = dot(n, off), c = (a * a + l * (dot(off, off) - a * a)) * near, w = facing[i].w / (1.0 + c * c);
+                const vec3 g = vec3(n.x * n.x + l * n.y * n.y, (1.0 - l) * n.x * n.y, n.y * n.y + l * n.x * n.x);
+                m += w * g; v += w * vec2(dot(g.xy, to), dot(g.yz, to)); all += w;
+            }
+            T = vec2(m.z * v.x - m.y * v.y, m.x * v.y - m.y * v.x) / (m.x * m.z - m.y * m.y);
+        }
+        turned[id] = vec3(T, all);
+    }
+    barrier();
+    if (id == 0 && turning != 0u)
+    {
+        int turn = 32; float moving = 1e-6;
+        for (int i = 0; i < 64; i++) { if (turned[i].z > turned[turn].z) turn = i; moving += max(facing[i].w, 0.0); }
+        if (turned[turn].z > 0.75 * moving && most(abs(turned[turn].xy)) < 64.0) { tried[Turned] = turned[turn].xy; agreed[Turned] = turned[turn].z / moving; turning = 2u; }
     }
     barrier();
     // Over more than the tile. Letters and marks repeat, and of places that are about as good, it's the one that the most tiles say
@@ -198,15 +251,32 @@ void main()
         const float l = costs[least - Side], r = costs[least + Side], worse = max(max(l, r) - cost, 1e-4);
         part.y = 0.5 * (l - r) / worse; sure.y = worse / all;
     }
+    // What is as it was where this would come from didn't leave it, as one of the digits of a number for another
+    const vec2 source = vec2(tile) * 16.0 + 8.0 - vec2(d) + vec2(o - Range);
+    float stayed = 0.0; vec2 range = vec2(1.0, 0.0);
+    [[unroll]] for (int i = 0; i < 4; i++)
+    {
+        const vec4 was = textureGather(sampler2D(smallA, bilinear), (source + 8.0 * vec2(i & 1, i >> 1) - 4.0) / vec2(textureSize(smallA, 0)) / 4.0, 0);
+        const vec4 is = textureGather(sampler2D(smallB, bilinear), (source + 8.0 * vec2(i & 1, i >> 1) - 4.0) / vec2(textureSize(smallA, 0)) / 4.0, 0);
+        stayed += dot(abs(was - is), vec4(1.0));
+        range = vec2(min(range.x, min(min(was.x, was.y), min(was.z, was.w))), max(range.y, max(max(was.x, was.y), max(was.z, was.w))));
+    }
     // It changed, or it went farther than that
-    const bool lost = cost > 0.28 * all + 1.0;
-    imageStore(image, ivec2(tile), first == Still ? vec4(0.0) : lost ? vec4(Nowhere, Nowhere, 0.0, 0.0) : vec4(vec2(d) - vec2(o - Range) - part, sure));
+    const bool copy = first != Still && most(abs(vec2(d))) > 8.0 && stayed < 0.12 && range.y - range.x > 0.1;
+    const bool lost = copy || cost > (first == Turned ? 0.2 : 0.28) * all + 1.0;
+    // Not sure of its own, or not found: as the rest of what turns
+    const vec2 went = vec2(d) - vec2(o - Range) - part;
+    if (turning == 2u && !copy && first != Still && (lost || most(sure) < 0.3 && most(abs(went - tried[Turned])) > 3.0))
+        imageStore(image, ivec2(tile), vec4(tried[Turned], 0.0, 0.0));
+    else
+        imageStore(image, ivec2(tile), first == Still ? vec4(0.0) : lost ? vec4(Nowhere, Nowhere, 0.0, 0.0) : vec4(went, sure));
 }
 #endif
 
 #ifdef SPREAD
 layout(set = 0, binding = 15) uniform texture2D tiles;
 const int Far = 4;
+vec2 turned(vec2 turn, vec2 o) { return vec2(turn.x * o.x - turn.y * o.y, turn.x * o.y + turn.y * o.x); }
 
 void main()
 {
@@ -253,9 +323,25 @@ void main()
             const vec2 one = of[tries[k]].xy;
             vec2 sum = vec2(0.0), whole = vec2(0.0);
             for (int i = 0; i < 25; i++) if (most(abs(of[i].xy - one)) < 4.5) { sum += says[i] * of[i].xy; whole += says[i]; }
-            const vec2 mean = whole.x > 0.0 ? sum / whole : one;
+            vec2 mean = whole.x > 0.0 ? sum / whole : one, turn = vec2(0.0);
+            // What turns goes farther the farther it is
+            {
+                vec4 centre = vec4(0.0); vec3 slope = vec3(0.0, 0.0, 1.0); float w[25], all = 1e-9;
+                for (int i = 0; i < 25; i++)
+                {
+                    w[i] = most(abs(of[i].xy - mean)) < 6.0 ? min(says[i].x, says[i].y) + 0.1 * max(says[i].x, says[i].y) : 0.0;
+                    centre += w[i] * vec4(of[i].xy, vec2(i % 5 - 2, i / 5 - 2)); all += w[i];
+                }
+                centre /= all;
+                for (int i = 0; i < 25; i++) if (w[i] > 0.0)
+                {
+                    const vec2 o = vec2(i % 5 - 2, i / 5 - 2) - centre.zw, d = of[i].xy - centre.xy;
+                    slope += w[i] / all * vec3(dot(o, d), o.x * d.y - o.y * d.x, dot(o, o));
+                }
+                if (all > 1e-8) { turn = slope.xy / slope.z; mean = centre.xy - turned(turn, centre.zw); }
+            }
             float with = 0.0, others = 0.0; int many = 0;
-            for (int i = 0; i < 25; i++) if (i != 12 && near[i] > 0.0) { others += near[i]; if (most(abs(of[i].xy - mean)) < 3.0) { with += near[i]; many++; } }
+            for (int i = 0; i < 25; i++) if (i != 12 && near[i] > 0.0) { others += near[i]; if (most(abs(of[i].xy - mean - turned(turn, vec2(i % 5 - 2, i / 5 - 2)))) < 3.0) { with += near[i]; many++; } }
             if (most(abs(mean)) < 0.35) v = vec2(0.0);
             else if (mean.x < 0.5 * Nowhere && many > 1 && with >= 0.45 * others) v = mean;
         }

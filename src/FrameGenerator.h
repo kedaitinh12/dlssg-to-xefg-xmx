@@ -17,6 +17,7 @@
 #include "HudTierPass.h"
 #include "vulkan/VulkanPolicy.h"
 #include "Util.h"
+#include "MfgPort/OpticalD3d12Policy.h"
 #include "MfgPort/WaveMatrix.h"
 #include "XmxUploads.h"
 #include "Hdr16.h"
@@ -100,6 +101,7 @@ private:
 		bool halved = false;
 		bool padSplat = false;
 		bool rawHudRecheckRecorded = false;
+		bool hudlessWhole = false; // Cleaner UI can go by it
 		bool valid = false;
 	};
 
@@ -305,6 +307,8 @@ private:
 	HudTier::StateMachine hudTierState;
 	HudTier::SteadyInput hudlessSteady;
 	uint32_t cleanerUiRealPair = 0;
+	OpticalD3d12Policy::HudBareWait cleanerUiWait;
+	bool cleanerUiWaits = false; // for the other picture without interface of the pair
 	HudTierPass hudTierPass;
 	HalfPass halfPass;
 	DepthResamplePass depthResamplePass;

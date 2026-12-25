@@ -5592,10 +5592,12 @@ namespace VulkanPolicy
 	}
 
 	// anySize: with an odd one the quads write a row or a column more, which is outside of the image: nowhere (Delta-FG Build 70)
+	// XeFG makes the interface itself, from what the game gives of it
+	inline constexpr bool OpticalComposeOwnInterface(uint32_t word14) noexcept { return word14 >= 2u && word14 <= 5u; }
+
 	inline constexpr bool OpticalComposeQuadAllowed(uint32_t word14, uint32_t word15, uint32_t w, uint32_t h, bool anySize = false) noexcept
 	{
-		const bool hudMode = (word14 >= 2u && word14 <= 5u);
-		return !hudMode && word15 == 0u && (anySize || ((w & 1u) == 0u && (h & 1u) == 0u));
+		return !OpticalComposeOwnInterface(word14) && word15 == 0u && (anySize || ((w & 1u) == 0u && (h & 1u) == 0u));
 	}
 
 	// Mode 4: XeFG adds the interface from the game's image without it, which is what "UI interpolation" off asks for. The composition by
@@ -5780,8 +5782,13 @@ namespace VulkanPolicy
 		return uint64_t(list) * sizeof(kHudListStart);
 	}
 
-	// After them, what DeltaHudBare.comp counts about the game's picture without interface (OpticalD3d12Policy::HudBareWatch)
+	// After them, what DeltaHudBare.comp counts about the game's picture without interface (OpticalD3d12Policy::HudBareWatch). And what only the
+	// GPU reads: a word, and nine for each tile (build80/DeltaHudLists.glsl)
 	inline constexpr uint32_t kHudBareCounts = 13u;
+	inline constexpr uint64_t DeltaHudBareBytes(uint32_t tilesX, uint32_t tilesY) noexcept
+	{
+		return (kHudBareCounts + 1u + uint64_t(tilesX) * tilesY * 9u) * 4u;
+	}
 
 	inline constexpr uint64_t DeltaHudCountsAt(uint32_t width, uint32_t height) noexcept
 	{
@@ -5791,7 +5798,7 @@ namespace VulkanPolicy
 
 	inline constexpr uint64_t DeltaHudListsBytes(uint32_t width, uint32_t height) noexcept
 	{
-		return DeltaHudCountsAt(width, height) + kHudBareCounts * 4u;
+		return DeltaHudCountsAt(width, height) + DeltaHudBareBytes(DeltaHudGroups(width, 16u), DeltaHudGroups(height, 16u));
 	}
 
 	struct OpticalGateInputs

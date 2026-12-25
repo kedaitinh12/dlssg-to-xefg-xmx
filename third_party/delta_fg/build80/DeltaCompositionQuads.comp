@@ -69,8 +69,11 @@ float weight(uvec4 n, uint quad, uint k)
 void main()
 {
 #ifdef LIST
-    uvec2 tile; bool light, moves;
-    if (!takeTile(LIST, tile, light, moves)) return;
+    uvec2 tile; bool light, moves, blurred;
+    if (!takeTile(LIST, tile, light, moves, blurred)) return;
+#ifdef BARE
+    blurs = blurred;
+#endif
     const uvec3 thread = uvec3(tile * 8u + gl_LocalInvocationID.xy, 0u);
 #define THREAD thread
 #else
@@ -271,6 +274,13 @@ void main()
 #endif
     EACH imageStore(image, ivec2(pc.origin.xy + uvec2(PIXEL(q, i))), vec4(color[i], 1.0));
 #else
+#ifdef BARE
+    vec3 hA[4], hB[4];
+    EACH { const ivec2 at = ivec2(uvec2(PIXEL(q, i)) + pc.source.zw); hA[i] = texelFetch(bareA, at, 0).xyz; hB[i] = texelFetch(bareB, at, 0).xyz; }
+    const vec3 fine = fineOf(sA, sB, hA, hB);
+    if (blurs) blurredAt(vec2(q.xy) + 1.0);
+    const vec4 detail = vec4(detailOf(sA, hA), detailOf(sB, hB));
+#endif
     EACH
     {
         m[i] = BLEND(mA[i], mB[i], w[0][i]);
@@ -280,11 +290,11 @@ void main()
         const vec2 at = vec2(PIXEL(here, i));
         const vec4 moved = vec4(at + pc.flowStep.w * v[i] * MOVE, at - MOVE * v[i]) * pc.inverse;
 #ifdef SWAY
-        const vec3 shown = hudSway(at + vec2(pc.source.zw), moved, op[i],
+        const vec3 shown = hudSway(at + vec2(pc.source.zw), moved, op[i], hA[i], hB[i], fine, detail,
 #else
-        const vec3 shown = hudBare(ivec2(uvec2(PIXEL(q, i)) + pc.source.zw), moved, op[i],
+        const vec3 shown = hudBare(moved, op[i], hA[i], hB[i], fine, detail,
 #endif
-            sA[i], sB[i], mA[i], mB[i], oA[i], oB[i], float[5](w[0][i], w[1][i], w[2][i], w[3][i], w[4][i]), BLEND(c, s[i], w[4][i]));
+            sA[i], sB[i], mA[i], mB[i], oA[i], oB[i], float[5](w[0][i], w[1][i], w[2][i], w[3][i], w[4][i]), BLEND(c, s[i], w[4][i]), moves, light);
         imageStore(image, ivec2(pc.origin.xy + uvec2(PIXEL(q, i))), vec4(shown, 1.0));
 #else
         imageStore(image, ivec2(pc.origin.xy + uvec2(PIXEL(q, i))), vec4(BLEND(c, s[i], w[4][i]), 1.0));

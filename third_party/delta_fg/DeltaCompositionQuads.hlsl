@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Based on Valarck82/Delta-FG Build 63/64/80 (kernels/DeltaCompositionQuads.comp) + W1c r3 GPU divisions.
 // W1d D3D12 2x2 quad composition shader (cs_6_4) -> D12ComposeQuads.dxil (+ Tier 4 LIST/HUD/LAYER variants).
+// BARE: of the tiles with interface where the game gives a picture without it (DeltaHudBare.hlsli). SWAY, with BARE: of the ones where it
+// goes from one place to another (xefg-FakeMichau-tuned-by-Valarck, v13, commit 424b3f3) -> D12ComposeQuadsBare.dxil, D12ComposeQuadsSway.dxil.
 
 cbuffer ComposeQuadsParams : register(b0)
 {
@@ -17,10 +19,13 @@ cbuffer ComposeQuadsParams : register(b0)
     float4 motionScale;
     int4 motionOrigin;
     float4 flowFrame; // DeltaFlow.hlsli
-    uint4 pad0[2]; // never a scalar array here: each element takes 16 bytes
+    uint barePitch;    // word 52, DeltaHudApart.hlsli
+    uint bareFormat;   // word 53
+    uint2 pad0;
+    uint4 pad1;
     uint mapStride;    // word 60
     uint mapRows;      // word 61
-    uint2 pad1;
+    uint2 pad2;
 };
 
 Texture2D<uint4> net : register(t0);
@@ -49,6 +54,13 @@ RWByteAddressBuffer hudWide : register(u15);
 RWByteAddressBuffer hudLayerA : register(u16);
 RWByteAddressBuffer hudLayerB : register(u17);
 #endif
+#endif
+#ifdef BARE
+#ifdef SWAY
+RWByteAddressBuffer sways : register(u13); // DeltaHudSway.hlsl's
+#endif
+RWByteAddressBuffer bareA : register(u16); // the game's pictures without interface, of the older frame
+RWByteAddressBuffer bareB : register(u17); // and the newer one
 #endif
 SamplerState bilinear : register(s0);
 
@@ -85,6 +97,9 @@ float weight(uint4 n, uint quad, uint k)
 }
 
 #define BLEND(a, b, w) (((a) - (b)) * (w) + (b))
+#ifdef BARE
+#include "DeltaHudBare.hlsli"
+#endif
 
 #ifdef LIST
 [RootSignature(DELTA_OPTICAL_HUD_COMPOSE_ROOT_SIG)]
@@ -95,8 +110,8 @@ float weight(uint4 n, uint quad, uint k)
 void main(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
 {
     uint2 tile = uint2(0u, 0u);
-    bool light, moves;
-    if (!takeTile(listsRead, limit.xy, LIST, groupId.xy, tile, light, moves))
+    bool light, moves, blurred;
+    if (!takeTile(listsRead, limit.xy, LIST, groupId.xy, tile, light, moves, blurred))
         return;
     const uint3 dispatchThreadId = uint3(tile * 8u + groupThreadId.xy, 0u);
 #else
@@ -390,12 +405,31 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 #endif
     EACH image[origin.xy + PIXEL2_U(q, i)] = float4(color[i], 1.0f);
 #else
+#ifdef BARE
+    float3 hA[4], hB[4]; // the pictures without interface, unmoved
+    EACH hA[i] = bareAt(bareA, int2(PIXEL2_U(q, i) + source.zw));
+    EACH hB[i] = bareAt(bareB, int2(PIXEL2_U(q, i) + source.zw));
+    const Quad quad = quadOf(float2(q.xy) + 1.0f, blurred, moves, light, sA, sB, hA, hB);
+#endif
     EACH
     {
         m[i] = BLEND(mA[i], mB[i], w[0][i]);
         o[i] = BLEND(oA[i], oB[i], w[2][i]);
         const float3 c = BLEND(m[i], o[i], w[1][i]);
+#ifdef BARE
+        const float2 p = PIXEL2_F(here, i);
+        const float4 moved = float4(p + (flowStep.w / (1.0f - flowStep.w)) * v[i] * MOVE, p - MOVE * v[i]) * inverse;
+        const float weights[5] = { w[0][i], w[1][i], w[2][i], w[3][i], w[4][i] };
+#ifdef SWAY
+        const float3 shown = hudSway(quad, p + float2(source.zw), moved, op[i], hA[i], hB[i],
+#else
+        const float3 shown = hudBare(quad, moved, op[i], hA[i], hB[i],
+#endif
+            sA[i], sB[i], mA[i], mB[i], oA[i], oB[i], weights, BLEND(c, s[i], w[4][i]));
+        image[origin.xy + PIXEL2_U(q, i)] = float4(shown, 1.0f);
+#else
         image[origin.xy + PIXEL2_U(q, i)] = float4(BLEND(c, s[i], w[4][i]), 1.0f);
+#endif
     }
 #endif
 }

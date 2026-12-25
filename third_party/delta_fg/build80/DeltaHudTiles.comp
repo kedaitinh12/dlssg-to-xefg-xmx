@@ -45,21 +45,26 @@ const float Tile = 16.0;
 const vec2 Around[5] = vec2[](vec2(0.0), vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0), vec2(1.0, 1.0));
 
 #ifdef BARE
-// How different the interface of a tile and what is next to it is in the newer frame from the older one's, by how far it may have gone
-vec3 differs(ivec2 tile, vec2 went[3])
+// How different the interface of a tile and what is next to it is in a frame, a, from the other one's, by how far it may have
+// gone, and from none. last: how much there is where the last of them reads from
+vec4 differs(texture2D a, texture2D b, ivec2 tile, vec2 went[3], out float last)
 {
-    const vec2 texel = 1.0 / vec2(textureSize(smallB, 0));
-    vec3 sum = vec3(0.0);
+    const vec2 texel = 1.0 / vec2(textureSize(a, 0));
+    vec4 sum = vec4(0.0);
+    last = 0.0;
     for (int y = 0; y < 6; y++)
     {
         vec4 here[6], there[18];
-        [[unroll]] for (int x = 0; x < 6; x++) here[x] = textureGather(sampler2D(smallB, bilinear), vec2(tile * 4 - 3 + 2 * ivec2(x, y)) * texel, 0);
+        [[unroll]] for (int x = 0; x < 6; x++) here[x] = textureGather(sampler2D(a, bilinear), vec2(tile * 4 - 3 + 2 * ivec2(x, y)) * texel, 0);
         [[unroll]] for (int i = 0; i < 18; i++)
-            there[i] = textureGather(sampler2D(smallA, bilinear), (vec2(tile * 4 - 3 + 2 * ivec2(i % 6, y)) - round(went[i / 6] / 4.0)) * texel, 0);
+            there[i] = textureGather(sampler2D(b, bilinear), (vec2(tile * 4 - 3 + 2 * ivec2(i % 6, y)) - round(went[i / 6] / 4.0)) * texel, 0);
         [[unroll]] for (int i = 0; i < 18; i++) sum[i / 6] += dot(abs(here[i % 6] - there[i]), vec4(1.0));
+        [[unroll]] for (int x = 0; x < 6; x++) { sum.w += dot(here[x], vec4(1.0)); last += dot(there[12 + x], vec4(1.0)); }
     }
     return sum;
 }
+DECLARE_BLURRED
+bool within(vec2 p) { return all(greaterThan(p, vec2(24.0))) && all(lessThan(p, vec2(pc.limit.xy) - 24.0)); }
 #endif
 
 void main()
@@ -133,22 +138,63 @@ void main()
     // how much of each there is. Only where the scene goes far, since interface that sways may go along a bit
     const vec2 went = -move[0] * (1.0 + pc.flowStep.w);
     const float far = dot(went, went);
-    [[branch]] if (BareCounts && byBare && has.y > 0.0 && far > 24.0 * 24.0 && far < 400.0 * 400.0)
+    // Whether what changes in the tile is where it is to stay: what isn't alike there is of one frame or of the other, and not XeFG's to make.
+    // Not if, as far as it's known, more of what isn't in the image goes with the scene than not: it may lack a part of the scene, as what is
+    // brightest, which changes too. What is in one frame alone is less sure, by what there is where it would have gone
+    const bool sure = int(lists[pair - 4u - BarePair + 3u]) <= 0, surer = lists[pair] * 6u <= lists[pair + 1u];
+    const bool blurs = has.x > 0.9 && has.x < 0.98; // a panel that stays, and the scene behind it goes
+    bool stays = has.y > 0.85;
+    [[branch]] if (byBare && has.x > 0.5 && far > 24.0 * 24.0)
     {
-        int goesAlong = has.y > 0.9 ? -1 : 0;
-        const vec2 from = p - went;
-        [[branch]] if (goesAlong == 0 && all(greaterThan(from, vec2(24.0))) && all(lessThan(from, vec2(pc.limit.xy) - 24.0)))
+        int goesAlong = has.y > 0.95 ? -1 : 0; // the same in both frames. In between, it says nothing: what shows of it goes by the scene behind
+        [[branch]] if (has.y < 0.9)
         {
-            const vec2 found = lists[SwayingAt] != 0u ? swayAt(p) : vec2(0.0), apart = abs(found - went);
-            const bool other = found.x != Nowhere && max(apart.x, apart.y) > 6.0;
-            const vec3 off = differs(ivec2(gl_GlobalInvocationID.xy), vec2[3](vec2(0.0), other ? found : vec2(0.0), went));
-            const float stays = min(off.x, off.y);
-            goesAlong = off.z < 0.6 * stays && stays > 2.0 ? 9 : stays < 0.6 * off.z && off.z > 2.0 ? -1 : 0;
+            const bool comes = within(p - went), leaves = within(p + went); // from and to where there is an image
+            const ivec2 tile = ivec2(gl_GlobalInvocationID.xy);
+            bool olders = !comes || has.y == 0.0;
+            float there;
+            [[branch]] if (!olders)
+            {
+                const vec2 found = lists[SwayingAt] != 0u ? swayAt(p) : vec2(0.0), apart = abs(found - went);
+                const bool other = found.x != Nowhere && max(apart.x, apart.y) > 6.0;
+                const vec4 off = differs(smallB, smallA, tile, vec2[3](vec2(0.0), other ? found : vec2(0.0), went), there);
+                const float least = min(off.x, off.y);
+                goesAlong = off.z < 0.6 * least && least > 2.0 ? 9 : least < 0.6 * off.z && off.z > 2.0 ? -1 : 0;
+                stays = goesAlong < 0 || (has.x > 0.9 ? off.z > 1.2 * least : surer && there < 0.2 * off.w) && least > 2.0;
+                olders = off.w < 0.5 * off.x;
+            }
+            // What only the older frame has here goes with the scene if the newer one has it there
+            [[branch]] if (olders)
+            {
+                const vec4 off = differs(smallA, smallB, tile, vec2[3](vec2(0.0), vec2(0.0), -went), there);
+                stays = leaves && (has.x > 0.9 ? off.z > 1.2 * off.x : surer && there < 0.2 * off.w) && off.x > 2.0;
+            }
         }
-        if (goesAlong != 0) atomicAdd(lists[pair - 4u - BarePair + 3u], uint(goesAlong));
+        if (BareCounts && goesAlong != 0 && !blurs && far < 400.0 * 400.0) atomicAdd(lists[pair - 4u - BarePair + 3u], uint(goesAlong));
+    }
+    stays = (stays || blurs) && sure;
+    // What there would be behind a panel that blurs it, for the tiles of one and next to one: by the ways that the scene may go there, each for
+    // what both frames agree on
+    bool nextTo = false;
+    [[unroll]] for (int i = 1; i < 5; i++) { const vec4 x = textureGather(sampler2D(tiles, bilinear), (p + 8.0 * Around[i]) / whole, 0); nextTo = nextTo || any(lessThan(abs(x - 0.96), vec4(0.01))); }
+    [[branch]] if (nextTo)
+    {
+        const float later = pc.flowStep.w / (1.0 + pc.flowStep.w);
+        const uint turn = BarePair / 2u;
+        vec4 sum = vec4(mix(BLURRED(1u - turn, p), BLURRED(turn, p), later), 1.0) * 1e-3;
+        [[unroll]] for (int i = 0; i < 10; i++)
+        {
+            const vec2 fromA = to[2 * i + 2], fromB = to[2 * i + 3];
+            const float a = within(fromA) ? 1.0 - later : 0.0, b = within(fromB) ? later : 0.0;
+            const vec3 A = BLURRED(1u - turn, fromA), B = BLURRED(turn, fromB), off = A - B;
+            const float good = a * b > 0.0 ? 1.0 / (0.001 + dot(off, off)) : a + b > 0.0 ? 1.0 / 0.03 : 0.0;
+            if (good > 0.0) sum += good * vec4(mix(A, B, b / (a + b)), 1.0);
+        }
+        lists[meanAt(2u, ivec2(gl_GlobalInvocationID.xy))] = packMean(sum.xyz / sum.w);
     }
     // While it isn't known whether the image is of use, nothing goes by it
-    addTile((some > 0.5 || sways) && moves && byBare && BareKnown && !lost ? (sways ? MaskTiles : LayerTiles) : PlainTiles, gl_GlobalInvocationID.xy);
+    addTile((some > 0.5 || sways) && moves && byBare && BareKnown && !(lost && !stays) ? (sways ? MaskTiles : LayerTiles) : PlainTiles, gl_GlobalInvocationID.xy,
+        (stays ? Moves : 0u) | (has.x < 0.9 && has.y < 0.9 ? Hold : 0u) | (blurs ? Blurs : 0u));
 #else
     const float stamp = float(pc.flowLast.w & 255u) / 255.0;
     float off = 1.0;

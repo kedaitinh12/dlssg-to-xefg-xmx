@@ -4,6 +4,7 @@
 // device gate, 128-slot upload ring, and state machine for W1d (D3D12 OpticalCompose).
 // Built and tested on Linux with ASan/UBSan without Windows headers.
 
+#include "../HudTierPolicy.h"
 #include "../vulkan/VulkanPolicy.h"
 
 #include <array>
@@ -248,11 +249,16 @@ namespace OpticalD3d12Policy
 		out64[18] = w[16];
 	}
 
-	// Phụ lục r4: Tier 4 Cleaner UI buffer sizing helpers.
+	// Phụ lục r4: Tier 4 Cleaner UI buffer sizing helpers. After the lists, what DeltaHudBare.hlsl counts about the game's picture without
+	// interface (HudBareWatch)
+	inline constexpr uint64_t HudCountsAt(uint32_t tilesX, uint32_t tilesY) noexcept
+	{
+		return 64ull + (static_cast<uint64_t>(tilesX) * static_cast<uint64_t>(tilesY) * 5ull + static_cast<uint64_t>(tilesX) * 2ull) * 4ull;
+	}
+
 	inline constexpr uint64_t HudListsBytes(uint32_t tilesX, uint32_t tilesY) noexcept
 	{
-		return 64ull + (static_cast<uint64_t>(tilesX) * static_cast<uint64_t>(tilesY) * 5ull
-			+ static_cast<uint64_t>(tilesX) * 2ull + 4ull) * 4ull;
+		return HudCountsAt(tilesX, tilesY) + VulkanPolicy::DeltaHudBareBytes(tilesX, tilesY);
 	}
 
 	inline constexpr uint64_t HudMaskBytes(uint32_t outW, uint32_t outH) noexcept
@@ -288,6 +294,45 @@ namespace OpticalD3d12Policy
 		return (n > 0ull) ? (n * 4ull) : 256ull;
 	}
 
+	// Cleaner UI by the game's pictures without interface (DeltaHudApart.hlsli). For each 4 x 4 pixels a byte, and for each tile how far its
+	// interface went, two of them with how sure each is
+	inline constexpr uint64_t HudSmallBytes(uint32_t tilesX, uint32_t tilesY) noexcept { return HudWaysBytes(tilesX, tilesY) * 4ull; }
+	inline constexpr uint64_t HudSwayBytes(uint32_t tilesX, uint32_t tilesY) noexcept { return HudWaysBytes(tilesX, tilesY) * 2ull; }
+
+	// The pictures are copied to buffers, for no descriptor of XeFG's is of them: rows as CopyTextureRegion wants them
+	inline constexpr uint32_t HudPicturePitch(uint32_t outW) noexcept { return (outW * 4u + 255u) & ~255u; }
+	inline constexpr uint64_t HudPictureBytes(uint32_t outW, uint32_t outH) noexcept { return static_cast<uint64_t>(HudPicturePitch(outW)) * outH; }
+
+	// How the kernels read a picture of this DXGI_FORMAT, typed or not. The bits count, as in the shown one: XeFG takes that as it is
+	enum class HudPicture : uint32_t { Rgba8 = 0, Bgra8 = 1, Rgb10A2 = 2, None = ~0u };
+	inline constexpr HudPicture HudPictureOf(uint32_t dxgi) noexcept
+	{
+		switch (dxgi)
+		{
+		case 23u: case 24u: return HudPicture::Rgb10A2;                                 // R10G10B10A2
+		case 27u: case 28u: case 29u: return HudPicture::Rgba8;                         // R8G8B8A8
+		case 87u: case 88u: case 90u: case 91u: case 92u: case 93u: return HudPicture::Bgra8; // B8G8R8A8, B8G8R8X8
+		default: return HudPicture::None;
+		}
+	}
+	// The shown ones are compared as their views give them, which would decode any other format
+	inline constexpr bool HudShownFormat(uint32_t viewDxgi) noexcept
+	{
+		return viewDxgi == 28u || viewDxgi == 87u || viewDxgi == 24u; // R8G8B8A8_UNORM, B8G8R8A8_UNORM, R10G10B10A2_UNORM
+	}
+	// The format to name for the copy, typed: the kind and the size of the pixels are what has to be the same
+	inline constexpr uint32_t HudPictureCopyFormat(uint32_t dxgi) noexcept
+	{
+		switch (dxgi)
+		{
+		case 23u: return 24u;
+		case 27u: return 28u;
+		case 90u: return 87u;
+		case 92u: return 88u;
+		default: return dxgi;
+		}
+	}
+
 	// The stamp of the next pair, 1 to 255: 0 is what a fresh buffer has in every tile. It only goes on: starting over after a reset
 	// would take the marks of a few pairs ago for this pair's.
 	inline constexpr uint32_t NextHudStamp(uint32_t stamp) noexcept
@@ -315,7 +360,8 @@ namespace OpticalD3d12Policy
 	// game's last effects, and then a good part of what moves isn't as in the shown one. It can have the interface as well, and then nothing differs.
 	// The GPU counts that, and the counts get here some frames later. While nothing moves any picture looks right, so it's judged once a whole screen
 	// has moved, and until it's known nothing goes by it. One that is of no use is looked at again now and then. One that lacks a part of the scene,
-	// such as what is brightest, isn't tried again: there, what differs goes along with the scene, which an interface doesn't
+	// such as what is brightest, isn't tried again: there, what differs goes along with the scene, which most of an interface doesn't. Names, marks
+	// and such do, so some of that is fine
 	// (after TunedMap::BareWatch of xefg-FakeMichau-tuned-by-Valarck, GPL-3.0; tests/vulkan_runtime/optical_d3d12_test.cpp)
 	class HudBareWatch
 	{
@@ -344,26 +390,36 @@ namespace OpticalD3d12Policy
 		uint32_t Share() const noexcept { return share_; } // of what moved, what differs, in %
 		uint32_t Late() const noexcept { return late_; }   // and of that, what is as in the frame before, or in the one after
 		uint32_t Early() const noexcept { return early_; }
+		uint32_t Along() const noexcept { return along_; } // of what moved, how much more differs and goes along with the scene than doesn't, in %
+
+		// What the pair goes by, for the menu
+		HudTier::CleanerUiBy By() const noexcept
+		{
+			using Is = HudTier::CleanerUiBy;
+			if (use_)
+				return known_ ? Is::Hudless : Is::Looking;
+			return lacks_ ? Is::HudlessLacks : !share_ ? Is::HudlessHasHud : late_ > 50u || early_ > 50u ? Is::HudlessOther : Is::HudlessWrong;
+		}
 
 	private:
 		struct Counts { uint32_t differ = 0u, pairs = 0u, moved = 0u, along = 0u, late = 0u, early = 0u; };
 		static constexpr uint32_t kEnough = 8u, kOld = 512u, kRestarted = 4096u; // pairs. With more than the last the counts are another buffer's
 		static constexpr uint32_t kMostShare = 35u, kCalm = 4u, kLong = 16u, kFirstWait = 32u, kMostWait = 1024u, kSettled = 1024u;
+		static constexpr uint32_t kAlong = 9u; // a tile that goes along counts as this many that don't
 
 		void Judge(const Counts& now, uint32_t pairs, uint32_t moved, uint32_t tiles) noexcept
 		{
 			const uint32_t differ = now.differ - last_.differ, some = differ ? differ : 1u;
-			const int64_t much = tiles / 16u, strays = strays_ + int64_t(int32_t(now.along - last_.along));
-			strays_ = int32_t(strays < -much ? -much : strays > much ? much : strays);
-			lacks_ = strays_ == much;
+			// More than the few that are fine, and not all at once: a moment of it isn't enough to leave the picture for good
+			const int32_t along = int32_t(now.along - last_.along), fine = int32_t(moved / 4u), much = int32_t(tiles / 16u);
+			strays_ = Within(strays_ + Within(along <= 0 ? along : along > fine ? along - fine : 0, -much, much / 4), -much, much);
+			lacks_ = strays_ >= much / 4 * 4;
+			along_ = along > 0 ? uint32_t(uint64_t(along) * 100u / kAlong / moved) : 0u;
 			share_ = uint32_t(uint64_t(differ) * 100u / moved);
 			late_ = uint32_t(uint64_t(now.late - last_.late) * 100u / some);
 			early_ = uint32_t(uint64_t(now.early - last_.early) * 100u / some);
 			if (lacks_)
-			{
 				use_ = known_ = false;
-				share_ = share_ ? share_ : 1u;
-			}
 			else if (share_ <= kMostShare && (known_ || differ)) // once it has had an interface, none now is fine
 			{
 				// Where the scene doesn't go far nothing tells whether all of it is there: then it's fine after a while
@@ -396,12 +452,15 @@ namespace OpticalD3d12Policy
 				Longer();
 				left_ = wait_;
 			}
+			if (!differ && !use_ && !lacks_) // it has the interface as well, or there's none now: soon there may be
+				left_ = wait_ = kFirstWait;
 		}
 		void Longer() noexcept { wait_ = wait_ * 2u < kMostWait ? wait_ * 2u : kMostWait; }
+		static constexpr int32_t Within(int32_t v, int32_t least, int32_t most) noexcept { return v < least ? least : v > most ? most : v; }
 
 		Counts last_{};
 		bool use_ = true, look_ = false, known_ = false, lacks_ = false;
-		uint32_t share_ = 0u, late_ = 0u, early_ = 0u, bad_ = 0u, good_ = 0u, wait_ = kFirstWait, left_ = 0u, calm_ = 0u;
+		uint32_t share_ = 0u, late_ = 0u, early_ = 0u, along_ = 0u, bad_ = 0u, good_ = 0u, wait_ = kFirstWait, left_ = 0u, calm_ = 0u;
 		int32_t strays_ = 0;
 	};
 
@@ -449,6 +508,22 @@ namespace OpticalD3d12Policy
 		out64[61] = OpticalMapRows(w[13]);
 		out64[62] = (w[38] + 15u) / 16u;
 		out64[63] = (w[39] + 15u) / 16u;
+	}
+
+	// How the pictures without interface lie, for the passes and the compositions that read them
+	inline constexpr void SetHudPicture(uint32_t outW, HudPicture kind, uint32_t out64[64]) noexcept
+	{
+		out64[52] = HudPicturePitch(outW);
+		out64[53] = static_cast<uint32_t>(kind);
+	}
+
+	// And what else the passes by them want to know, in the constants of PackD3d12HudWarpCbv. parity: which of the counts of two pairs are this
+	// one's. byPicture: the interface that moves gets followed, first: it's the pair's first frame, which counts, known: the picture is of use
+	inline constexpr void SetHudBare(uint32_t parity, bool byPicture, bool first, bool known, uint32_t pairStamp, uint32_t out64[64]) noexcept
+	{
+		out64[0] = 2u * parity;
+		out64[1] = byPicture ? 1u | (first ? 2u : 0u) | (known ? 4u : 0u) : 0u;
+		out64[31] = pairStamp;
 	}
 
 	// DX12 r2 §4.2: 2D dispatch groups and 12-DWORD root constants for D12SplatClear (1024 B/group).

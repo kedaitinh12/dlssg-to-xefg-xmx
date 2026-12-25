@@ -933,10 +933,10 @@ bool CommandList::EnsureHudImages(uint32_t w, uint32_t h, uint32_t pair)
         hud_.watched = pair;
         const auto& watch = hud_.watch;
         if (hud_.watch.Pair(hud_.counted, tilesX * tilesY))
-            Log("cleaner_ui_image {\"state\":\"%s\",\"differs\":%u,\"as_frame_before\":%u,\"as_frame_after\":%u}",
-                watch.Known() ? "used" : watch.Lacks() ? "lacks_a_part_of_the_scene" : watch.Use() ? "looking" : "not_of_use",
-                watch.Share(), watch.Late(), watch.Early());
+            Log("cleaner_ui_image {\"state\":\"%s\",\"differs\":%u,\"as_frame_before\":%u,\"as_frame_after\":%u,\"with_the_scene\":%u}",
+                HudTier::CleanerUiByName(watch.By()), watch.Share(), watch.Late(), watch.Early(), watch.Along());
     }
+    hud_.by = ok && given ? hud_.watch.By() : HudTier::CleanerUiBy::Itself;
     hud_.byImage = ok && given && hud_.watch.Use();
     hud_.look = ok && given && !hud_.byImage && hud_.watch.Look();
     if (ok && !hud_.byImage && !hud_.scenes) {
@@ -1803,6 +1803,8 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
     const char* composeMode = "pixels";
     bool useColMap = false;
     bool sharp = false, cleanerUi = false, firstOfPair = false, firstByImage = false, byQuads = false;
+    // XeFG has the interface, by what the game gives. It doesn't once Cleaner UI has it, and then the composition is one that this goes in
+    const bool ownInterface = VulkanPolicy::OpticalComposeOwnInterface(rd.push[14]);
     const uint32_t uiPair = device_->CleanerUiPair();
     const char* sharpReason = "no_map";
     const char* cleanerUiReason = "no_map";
@@ -2071,8 +2073,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         hud_.bareCurrent ^= 1u;
         hud_.barePair = uiPair;
     }
-    const auto by = !hud_.byImage ? HudTier::CleanerUiBy::Itself : hud_.watch.Known() ? HudTier::CleanerUiBy::Hudless : HudTier::CleanerUiBy::Looking;
-    device_->NoteSharpHud(sharp, cleanerUi, by == HudTier::CleanerUiBy::Itself ? hud_.remembered : by == HudTier::CleanerUiBy::Hudless, by, byQuads,
+    device_->NoteSharpHud(sharp, cleanerUi, hud_.byImage ? hud_.by == HudTier::CleanerUiBy::Hudless : hud_.remembered, hud_.by, byQuads || ownInterface,
                           sharpReason, cleanerUiReason);
     if (useColMap) {
         colTracker_.OnColumnsConsumed();
