@@ -661,6 +661,55 @@ private:
 	uint32_t turns = 0u;
 };
 
+// The game's side with LowLatency. Where the graphics card is what holds a game up, the game works ahead of it: what the player did waits in the
+// graphics card's queue with the picture. Nothing is lost if the game begins its next picture later, as long as that picture's work is there when the
+// graphics card is through with the one before. So where the game's call comes back it is held for a part of the time that its pictures wait. How long
+// is learned from picture to picture, from what every API has: when the game went on, and when the graphics card was through with the picture that it
+// had just shown. How much of the wait stays and how fast it follows are what LarpSandwich Native found (GPL-3.0-or-later)
+class Holder
+{
+public:
+	explicit Holder(int64_t ticksPerSecond) noexcept : second(static_cast<double>(ticksPerSecond > 0 ? ticksPerSecond : 1)) {}
+
+	// The graphics card was through with a picture at `at`. 0: nobody saw when
+	void Through(uint64_t number, int64_t at) noexcept
+	{
+		const Past& p = past[number % kPast];
+		if (number == 0u || p.number != number || at == 0 || works <= 0.0)
+			return;
+		const double early = static_cast<double>(at - p.wentOn), wanted = (std::max)(works * kLead, second * kLeastSeconds);
+		hold = std::clamp(hold + (early - wanted) * kGain, 0.0, second * kMostSeconds);
+	}
+
+	// The game called for this picture at `called`, and could go on with the next one at `now`. When it is to
+	int64_t Next(uint64_t number, int64_t called, int64_t now) noexcept
+	{
+		const double took = static_cast<double>(called - wentOn);
+		if (wentOn == 0 || took < 0.0 || took > second * kPauseSeconds)
+			hold = works = 0.0;
+		else
+			works += (took - works) * (works == 0.0 ? 1.0 : kGain);
+		wentOn = now + static_cast<int64_t>(hold);
+		past[number % kPast] = { number, wentOn };
+		return wentOn;
+	}
+	double Seconds() const noexcept { return hold / second; }
+
+private:
+	static constexpr double kLead = 0.85, kLeastSeconds = 0.004; // of the game's own time for a picture: that much before the graphics card needs it, it goes on
+	static constexpr double kGain = 0.15;
+	static constexpr double kMostSeconds = 0.15, kPauseSeconds = 0.25;
+	static constexpr size_t kPast = 8u;
+	struct Past
+	{
+		uint64_t number;
+		int64_t wentOn;
+	};
+	std::array<Past, kPast> past{};
+	double second, hold = 0.0, works = 0.0;
+	int64_t wentOn = 0;
+};
+
 // The same from outside the game, which can't be held back there. When its pictures come much sooner than `minimum` apart, only every second,
 // third, ... one is taken, so that those which are stay as even as the game's
 class Thinner

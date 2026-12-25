@@ -279,8 +279,9 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		"frames come evenly. The short ones are held back a little, which costs up to two in a hundred pictures. Other games aren't touched. Not from\n"
 		"outside the game.");
 	ImGui::Checkbox("Keep the game from working ahead", &s.lowLatency);
-	Tip("The game goes on to its next picture only when the graphics card is through with the one before the last. Less delay where the graphics card is\n"
-		"what holds the game up, for a few frames a second. Games with Reflex, Anti-Lag 2 or XeLL do better with those. Not from outside the game.");
+	Tip("Where the graphics card is what holds the game up, its pictures wait for it, and with them what you did. The game goes on to its next picture\n"
+		"later then. Less delay, and hardly any frames a second for it. Games with Reflex, Anti-Lag 2 or XeLL do better with those. Not from outside\n"
+		"the game.");
 	ImGui::EndDisabled();
 	ImGui::Checkbox("V-Sync", &s.vsync);
 	Tip("No tearing without a variable refresh rate, for more latency.");

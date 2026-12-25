@@ -114,6 +114,7 @@ private:
 	void DropSurface() noexcept;
 	void CloseShared() noexcept;
 	void LeaveLocked() noexcept;
+	int64_t GoesOn() noexcept;
 	bool OtherHostHere() const noexcept;
 
 	std::mutex mutex;
@@ -131,6 +132,9 @@ private:
 	std::atomic<int64_t> cameBack{ 0 }; // the game's last call that showed a picture
 	int64_t began = 0, called = 0;
 	uint32_t calls = 0u;
+	std::optional<Holder> holder; // with LowLatency
+	uint64_t through = 0u;        // the last picture that it knows of that the graphics card is through with it
+	bool handed = false;          // a picture, in the call that isn't over yet
 	Shared shared{};
 
 	HWND coveredWindow = nullptr;
