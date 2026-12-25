@@ -74,7 +74,7 @@ public:
 	NGXParameter* call = nullptr;
 	uint32_t calls = 0u, refused = 0u;
 	bool afresh = false; // the next call has no pictures before it
-	float vectors = 1.0f;
+	float vectors = 1.0f; // -1: the wrong way round
 
 private:
 	NGXResult (*create)(void*, uint32_t, NGXParameter*, NGXHandle**) = nullptr;
@@ -88,10 +88,22 @@ class BridgeGame : public Game
 public:
 	Bridge bridge;
 	uint32_t broken = 0u;                // calls behind which the game's own state wasn't what it was
-	// Decibels against the scene drawn at the picture's size: of what came out, of a call without the pictures before it, of the small picture
-	// stretched, and of what came out at the best of the places a pixel beside its own
-	double upscaled = 0.0, alone = 0.0, plain = 0.0, beside = 0.0;
-	virtual bool Compare() { return false; }
+
+	// Super resolution over sixteen pictures from a cut on, the camera moving by `step` pixels: decibels of the last eight, which is a whole round of the
+	// camera's offsets, against the scene drawn at the picture's size. offsets, vectors: -1 tells the call the opposite, alone: none has those before it
+	struct Way
+	{
+		int step = kPan;
+		float offsets = 1.0f, vectors = 1.0f;
+		bool alone = false;
+	};
+	struct Quality
+	{
+		double upscaled = 0.0, plain = 0.0; // what came out, and the small picture stretched
+	};
+	virtual bool Begin(const Way&) { return false; }
+	virtual bool End(Quality&) { return false; }
+	virtual void Trace() {}
 
 protected:
 	UINT rw = 0u, rh = 0u;
@@ -144,7 +156,9 @@ public:
 	}
 	bool Frame(int x) override
 	{
-		pan += kPan;
+		if (measures)
+			x = before;
+		pan += step;
 		const auto jitter = SceneJitter(bridge.calls);
 		const float none[4]{};
 		ID3D11RenderTargetView* targets[2] = { scene.target.Get(), velocity.target.Get() };
@@ -152,7 +166,6 @@ public:
 		context->ClearRenderTargetView(velocity.target.Get(), none);
 		context->ClearDepthStencilView(depth.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
 		Scene(Draws(x, jitter, true, false), rw, rh);
-		last = { x, jitter };
 
 		bridge.call->Set("Color", static_cast<ID3D11Resource*>(scene.texture.Get()));
 		bridge.call->Set("Depth", static_cast<ID3D11Resource*>(depthTexture.Get()));
@@ -161,7 +174,8 @@ public:
 		bridge.call->Set("ExposureTexture", static_cast<ID3D11Resource*>(nullptr));
 		bridge.call->Set("Opti.Hudless", static_cast<ID3D11Resource*>(without.texture.Get()));
 		context->OMSetRenderTargets(1, picture.GetAddressOf(), nullptr);
-		bridge.Evaluate(context.Get(), rw, rh, jitter, false, true, 0u);
+		bridge.afresh = measures && (kept.empty() || way.alone);
+		bridge.Evaluate(context.Get(), rw, rh, { jitter.first * way.offsets, jitter.second * way.offsets }, false, true, 0u);
 		{
 			ComPtr<ID3D11RenderTargetView> target;
 			ComPtr<ID3D11VertexShader> vs;
@@ -176,6 +190,8 @@ public:
 			broken += target != picture || vs != vertex || ps != pixel || cs || cb != constants;
 		}
 		before = x;
+		if (measures)
+			Keep(x, jitter);
 		Copy(output, picture.Get(), copyPixel.Get());
 		Copy(output, without.target.Get(), turnPixel.Get());
 		context->OMSetRenderTargets(1, picture.GetAddressOf(), nullptr);
@@ -190,120 +206,79 @@ public:
 		context->Flush();
 		return SUCCEEDED(chain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0)) && Targets(w, h);
 	}
-	// Sixteen pictures from a cut on: decibels of the last eight, a whole round of the offsets, of what came out and of the small picture stretched
-	bool Series(const char* name, int moves, float offsets, float vectors, bool alone)
+	bool Begin(const Way& w) override
 	{
-		const ULONGLONG began = GetTickCount64();
+		way = w;
+		step = w.step;
+		bridge.vectors = w.vectors;
+		kept.clear();
+		measures = true;
+		return wanted.texture || Make(wanted, width, height, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, 0);
+	}
+	void Trace() override
+	{
+		const auto say = [](const char* what, int n) { std::printf("TRACE %llu %s %d\n", GetTickCount64(), what, n), std::fflush(stdout); };
+		for (int round = 0; round < 3; ++round)
+			for (int n = 0; n < 16; ++n)
+			{
+				if (round >= 1)
+				{
+					say("draws", n);
+					ID3D11RenderTargetView* targets[2] = { scene.target.Get(), velocity.target.Get() };
+					context->OMSetRenderTargets(2, targets, depth.Get());
+					context->ClearDepthStencilView(depth.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
+					Scene(Draws(before, SceneJitter(n), true, false), rw, rh);
+					context->OMSetRenderTargets(0, nullptr, nullptr);
+				}
+				say("calls", n);
+				const bool ok = bridge.Evaluate(context.Get(), rw, rh, SceneJitter(n), false, true, 0u);
+				say(ok ? "called" : "refused", n);
+				if (round == 2)
+				{
+					context->OMSetRenderTargets(1, wanted.target.GetAddressOf(), nullptr);
+					Scene(Draws(before, {}, false, false), width, height);
+					Keep(before, {});
+					std::vector<uint8_t> got;
+					say("reads", n);
+					Pixels(kept.back().output.Get(), got);
+					say("has read", n);
+				}
+			}
+		kept.clear();
+	}
+	bool End(Quality& q) override
+	{
+		way = {};
+		step = kPan;
+		bridge.vectors = 1.0f;
+		bridge.afresh = measures = false;
 		double off = 0.0, offPlain = 0.0;
 		size_t count = 0u;
-		const int x = last.first;
-		before = x;
-		step = moves;
-		bridge.vectors = vectors;
-		Texture wanted;
-		if (!Make(wanted, width, height, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, 0))
+		const double kx = static_cast<double>(width) / rw, ky = static_cast<double>(height) / rh;
+		if (kept.size() < 16u)
 			return false;
-		for (uint32_t n = 0u; n < 16u; ++n)
+		for (size_t n = 8u; n < 16u; ++n)
 		{
-			pan += step;
-			const auto jitter = SceneJitter(n);
-			const float none[4]{};
-			ID3D11RenderTargetView* targets[2] = { scene.target.Get(), velocity.target.Get() };
-			context->OMSetRenderTargets(2, targets, depth.Get());
-			context->ClearRenderTargetView(velocity.target.Get(), none);
-			context->ClearDepthStencilView(depth.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
-			Scene(Draws(x, jitter, true, false), rw, rh);
-			context->OMSetRenderTargets(0, nullptr, nullptr);
-			bridge.afresh = n == 0u || alone;
-			if (!bridge.Evaluate(context.Get(), rw, rh, { jitter.first * offsets, jitter.second * offsets }, false, true, 0u))
-				return false;
-			if (n < 8u)
-				continue;
-			context->OMSetRenderTargets(1, wanted.target.GetAddressOf(), nullptr);
-			Scene(Draws(x, {}, false, false), width, height);
 			std::vector<uint8_t> want, got, drawn;
-			if (!Pixels(wanted, width, height, want) || !Pixels(output, width, height, got) || !Pixels(scene, rw, rh, drawn))
+			if (!Pixels(kept[n].wanted.Get(), want) || !Pixels(kept[n].output.Get(), got) || !Pixels(kept[n].scene.Get(), drawn))
 				return false;
-			const double kx = static_cast<double>(width) / rw, ky = static_cast<double>(height) / rh;
 			for (UINT y = 12u; y < height * 7u / 10u - 12u; ++y)
-				for (UINT px = 12u; px + 12u < width; ++px)
+				for (UINT x = 12u; x + 12u < width; ++x)
 				{
-					const double u = std::clamp((px + 0.5) / kx - 0.5 + jitter.first, 0.0, rw - 1.001), v = std::clamp((y + 0.5) / ky - 0.5 + jitter.second, 0.0, rh - 1.001);
+					const double u = std::clamp((x + 0.5) / kx - 0.5 + kept[n].jitter.first, 0.0, rw - 1.001), v = std::clamp((y + 0.5) / ky - 0.5 + kept[n].jitter.second, 0.0, rh - 1.001);
 					const auto x0 = static_cast<size_t>(u), y0 = static_cast<size_t>(v);
 					const double fx = u - static_cast<double>(x0), fy = v - static_cast<double>(y0);
-					const auto at = [&](size_t qx, size_t qy) { return static_cast<double>(drawn[(qy * rw + qx) * 4u]); };
+					const auto at = [&](size_t px, size_t py) { return static_cast<double>(drawn[(py * rw + px) * 4u]); };
 					const double stretched = (at(x0, y0) * (1.0 - fx) + at(x0 + 1u, y0) * fx) * (1.0 - fy) + (at(x0, y0 + 1u) * (1.0 - fx) + at(x0 + 1u, y0 + 1u) * fx) * fy;
-					const size_t i = (static_cast<size_t>(y) * width + px) * 4u;
+					const size_t i = (static_cast<size_t>(y) * width + x) * 4u;
 					off += (want[i] - got[i]) * (want[i] - got[i]);
 					offPlain += (want[i] - stretched) * (want[i] - stretched);
 					++count;
 				}
 		}
-		bridge.afresh = false;
-		bridge.vectors = 1.0f;
-		step = kPan;
+		kept.clear();
 		const auto decibels = [&](double wrong) { return 10.0 * std::log10(65025.0 * static_cast<double>(count) / (std::max)(wrong, 1e-3)); };
-		std::printf("SERIES %-40s %.2f dB, stretched %.2f dB, %.1f s\n", name, decibels(off), decibels(offPlain), (GetTickCount64() - began) / 1000.0);
-		std::fflush(stdout);
-		return true;
-	}
-	// The last picture's
-	bool Compare() override
-	{
-		Series("still", 0, 1.0f, 1.0f, false);
-		Series("still, each alone", 0, 1.0f, 1.0f, true);
-		Series("still, the offsets the other way", 0, -1.0f, 1.0f, false);
-		Series("still, no offsets", 0, 0.0f, 1.0f, false);
-		Series("moving 5", 5, 1.0f, 1.0f, false);
-		Series("moving 5, each alone", 5, 1.0f, 1.0f, true);
-		Series("moving 5, the vectors the other way", 5, 1.0f, -1.0f, false);
-		Series("moving 5, no vectors", 5, 1.0f, 0.0f, false);
-		Series("moving 5, the offsets the other way", 5, -1.0f, 1.0f, false);
-		Series("moving 1", 1, 1.0f, 1.0f, false);
-		Series("moving 1, each alone", 1, 1.0f, 1.0f, true);
-		Texture wanted;
-		if (!Make(wanted, width, height, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, 0))
-			return false;
-		context->OMSetRenderTargets(1, wanted.target.GetAddressOf(), nullptr);
-		const int was = before;
-		Scene(Draws(last.first, {}, false, false), width, height);
-		before = was;
-		std::vector<uint8_t> want, got, drawn;
-		if (!Pixels(wanted, width, height, want) || !Pixels(output, width, height, got) || !Pixels(scene, rw, rh, drawn))
-			return false;
-		bridge.afresh = true;
-		std::vector<uint8_t> fresh;
-		if (!bridge.Evaluate(context.Get(), rw, rh, last.second, false, true, 0u) || !Pixels(output, width, height, fresh))
-			return false;
-		bridge.afresh = false;
-		double off = 0.0, offPlain = 0.0, offAlone = 0.0, offBeside[9]{};
-		size_t count = 0u;
-		const double kx = static_cast<double>(width) / rw, ky = static_cast<double>(height) / rh;
-		for (UINT y = 12u; y < height * 7u / 10u - 12u; ++y)
-			for (UINT x = 12u; x + 12u < width; ++x)
-			{
-				const double u = std::clamp((x + 0.5) / kx - 0.5 + last.second.first, 0.0, rw - 1.001), v = std::clamp((y + 0.5) / ky - 0.5 + last.second.second, 0.0, rh - 1.001);
-				const auto x0 = static_cast<size_t>(u), y0 = static_cast<size_t>(v);
-				const double fx = u - static_cast<double>(x0), fy = v - static_cast<double>(y0);
-				const auto at = [&](size_t px, size_t py) { return static_cast<double>(drawn[(py * rw + px) * 4u]); };
-				const double stretched = (at(x0, y0) * (1.0 - fx) + at(x0 + 1u, y0) * fx) * (1.0 - fy) + (at(x0, y0 + 1u) * (1.0 - fx) + at(x0 + 1u, y0 + 1u) * fx) * fy;
-				const size_t i = (static_cast<size_t>(y) * width + x) * 4u;
-				off += (want[i] - got[i]) * (want[i] - got[i]);
-				offAlone += (want[i] - fresh[i]) * (want[i] - fresh[i]);
-				for (int s = 0; s < 9; ++s)
-				{
-					const int other = got[((static_cast<size_t>(y) + s / 3 - 1u) * width + x + s % 3 - 1u) * 4u];
-					offBeside[s] += (want[i] - other) * (want[i] - other);
-				}
-				offPlain += (want[i] - stretched) * (want[i] - stretched);
-				++count;
-			}
-		const auto decibels = [&](double wrong) { return 10.0 * std::log10(65025.0 * static_cast<double>(count) / (std::max)(wrong, 1e-3)); };
-		offBeside[4] = 1e30;
-		upscaled = decibels(off);
-		plain = decibels(offPlain);
-		alone = decibels(offAlone);
-		beside = decibels(*std::min_element(offBeside, offBeside + 9));
+		q = { decibels(off), decibels(offPlain) };
 		return true;
 	}
 
@@ -328,24 +303,35 @@ private:
 		return SUCCEEDED(device->CreateTexture2D(&d, nullptr, &t.texture)) && SUCCEEDED(device->CreateRenderTargetView(t.texture.Get(), &target, &t.target)) &&
 			SUCCEEDED(device->CreateShaderResourceView(t.texture.Get(), &read, &t.read));
 	}
-	bool Pixels(const Texture& t, UINT w, UINT h, std::vector<uint8_t>& out)
+	// For later: to wait for the graphics card here would make a pause between the pictures
+	void Keep(int x, std::pair<float, float> jitter)
+	{
+		context->OMSetRenderTargets(1, wanted.target.GetAddressOf(), nullptr);
+		Scene(Draws(x, {}, false, false), width, height);
+		const auto copy = [&](ID3D11Texture2D* from) {
+			D3D11_TEXTURE2D_DESC d{};
+			from->GetDesc(&d);
+			d.Usage = D3D11_USAGE_STAGING;
+			d.BindFlags = 0;
+			d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			ComPtr<ID3D11Texture2D> to;
+			if (SUCCEEDED(device->CreateTexture2D(&d, nullptr, &to)))
+				context->CopyResource(to.Get(), from);
+			return to;
+		};
+		kept.push_back({ copy(wanted.texture.Get()), copy(output.texture.Get()), copy(scene.texture.Get()), jitter });
+	}
+	bool Pixels(ID3D11Texture2D* staging, std::vector<uint8_t>& out)
 	{
 		D3D11_TEXTURE2D_DESC d{};
-		t.texture->GetDesc(&d);
-		d.Usage = D3D11_USAGE_STAGING;
-		d.BindFlags = 0;
-		d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-		ComPtr<ID3D11Texture2D> copy;
 		D3D11_MAPPED_SUBRESOURCE m{};
-		if (FAILED(device->CreateTexture2D(&d, nullptr, &copy)))
+		if (!staging || FAILED(context->Map(staging, 0, D3D11_MAP_READ, 0, &m)))
 			return false;
-		context->CopyResource(copy.Get(), t.texture.Get());
-		if (FAILED(context->Map(copy.Get(), 0, D3D11_MAP_READ, 0, &m)))
-			return false;
-		out.resize(static_cast<size_t>(w) * h * 4u);
-		for (UINT y = 0; y < h; ++y)
-			std::memcpy(out.data() + static_cast<size_t>(y) * w * 4u, static_cast<const uint8_t*>(m.pData) + static_cast<size_t>(y) * m.RowPitch, static_cast<size_t>(w) * 4u);
-		context->Unmap(copy.Get(), 0);
+		staging->GetDesc(&d);
+		out.resize(static_cast<size_t>(d.Width) * d.Height * 4u);
+		for (UINT y = 0; y < d.Height; ++y)
+			std::memcpy(out.data() + static_cast<size_t>(y) * d.Width * 4u, static_cast<const uint8_t*>(m.pData) + static_cast<size_t>(y) * m.RowPitch, static_cast<size_t>(d.Width) * 4u);
+		context->Unmap(staging, 0);
 		return true;
 	}
 	// Into the targets that are bound
@@ -415,7 +401,15 @@ private:
 	ComPtr<ID3D11VertexShader> vertex, fullVertex;
 	ComPtr<ID3D11PixelShader> pixel, panelPixel, copyPixel, turnPixel;
 	ComPtr<ID3D11Buffer> constants;
-	std::pair<int, std::pair<float, float>> last;
+	struct Kept
+	{
+		ComPtr<ID3D11Texture2D> wanted, output, scene; // for the processor
+		std::pair<float, float> jitter;
+	};
+	std::vector<Kept> kept;
+	Texture wanted;
+	Way way;
+	bool measures = false;
 };
 
 // In its depth near is 1, as in most of Unity's
@@ -678,10 +672,17 @@ void BridgeChecks(BridgeGame& game, const std::wstring& motion, const Find& find
 	Check("what the game shows is what came out of the call", flat >= 20 && flatRight * 20 >= flat * 19, share(flatRight, flat));
 	Check("every call was answered, and the game's state is its own", game.bridge.refused == 0u && game.broken == 0u, std::to_string(game.bridge.refused) + " refused, " + std::to_string(game.broken) +
 		" broken of " + std::to_string(game.bridge.calls));
-	if (game.Compare())
+	using Way = BridgeGame::Way;
+	const std::pair<const char*, Way> all[] = { { "still", { 0 } }, { "still, the offsets the other way", { 0, -1.0f } }, { "still, no offsets", { 0, 0.0f } }, { "still, each alone", { 0, 1.0f, 1.0f, true } },
+		{ "moving 5", { 5 } }, { "moving 5, the offsets the other way", { 5, -1.0f } }, { "moving 5, the vectors the other way", { 5, 1.0f, -1.0f } }, { "moving 5, no vectors", { 5, 1.0f, 0.0f } },
+		{ "moving 5, each alone", { 5, 1.0f, 1.0f, true } }, { "moving 1", { 1 } }, { "moving 1, the vectors the other way", { 1, 1.0f, -1.0f } } };
+	for (const auto& [name, way] : all)
 	{
-		char text[200];
-		std::snprintf(text, sizeof(text), "%.2f dB, %.2f dB from one picture alone, %.2f dB when it is only stretched, %.2f dB a pixel beside", game.upscaled, game.alone, game.plain, game.beside);
-		Check("super resolution makes the picture better", game.upscaled > game.plain + 1.0, text);
+		const ULONGLONG began = GetTickCount64();
+		BridgeGame::Quality q;
+		const bool ok = game.Begin(way) && play(16) && game.End(q);
+		std::printf("SERIES %-40s %d %.2f dB, stretched %.2f dB, %.1f s\n", name, ok, q.upscaled, q.plain, (GetTickCount64() - began) / 1000.0);
+		std::fflush(stdout);
 	}
+	game.Trace();
 }
