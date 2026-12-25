@@ -96,7 +96,8 @@ void PrepareCS(uint3 id : SV_DispatchThreadID)
 	}
 	OutDepth[p] = hardware;
 
-	const float2 moved = InMotion.Load(At(2, int2(uv * float2(motionSize)))) * motion.xy + motion.zw;
+	// Of twice the size, the middle of a pixel is on the edge between two: in whole numbers it's always the same one of them
+	const float2 moved = InMotion.Load(At(2, int2((id.xy * 2 + 1) * motionSize / (uint2(size.xy) * 2)))) * motion.xy + motion.zw;
 
 	const float3 color = Light(InColor.Load(At(0, p)).rgb);
 	const float3 before = (flags & 128u) ? Light(InBeforeParticles.Load(At(9, p)).rgb) : color;
