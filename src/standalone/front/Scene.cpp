@@ -727,6 +727,7 @@ void FollowScene(const ScenePlace& p, Block& block, uint32_t slot, uint64_t numb
 	if (now - f.askedAt > 1000.0) // the menu writes it to the ini
 	{
 		f.askedAt = now;
+		live::opti::SeekInterface(WantedInterface());
 		if (const Sr wanted = FeedsSr(); f.chain && !f.refused)
 		{
 			if (wanted != f.sr)
@@ -796,9 +797,20 @@ void FollowScene(const ScenePlace& p, Block& block, uint32_t slot, uint64_t numb
 		Taken(frame.motion, DXGI_FORMAT_R16G16_FLOAT) && frame.depth.width == frame.motion.width && frame.depth.height == frame.motion.height;
 	f.presenting = true;
 
+	auto withoutIs = p.device11 ? D3D12_RESOURCE_STATE_COMMON : static_cast<D3D12_RESOURCE_STATES>(hudless.state);
+	if (ID3D12Resource* const found = without ? nullptr : live::opti::WithoutInterface())
+	{
+		const D3D12_RESOURCE_DESC d = found->GetDesc();
+		if (d.Width == p.width && d.Height == p.height && HudlessFormat(d.Format) != DXGI_FORMAT_UNKNOWN)
+		{
+			without = found;
+			withoutIs = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+		}
+	}
+
 	const live::Status status = live::Snapshot();
 	if (number != 0u && given && status.depth && f.out.Fit(block.sceneTextures, frame.depth.width, frame.depth.height, without) &&
-		f.out.Copy(frame.depth, frame.motion, without, p.device11 ? D3D12_RESOURCE_STATE_COMMON : static_cast<D3D12_RESOURCE_STATES>(hudless.state), slot, number))
+		f.out.Copy(frame.depth, frame.motion, without, withoutIs, slot, number))
 	{
 		SceneFrame& s = block.scene[slot];
 		s.generation = f.out.generation;
@@ -809,7 +821,7 @@ void FollowScene(const ScenePlace& p, Block& block, uint32_t slot, uint64_t numb
 		s.verticalFov = frame.cameraVerticalFov;
 		std::memcpy(s.clipToPrevClip, frame.clipToPrevClip, sizeof(s.clipToPrevClip));
 		s.flags = kSceneDepth | ((frame.flags & OptiFgFrame_InvertedDepth) ? kSceneReversed : 0u) | (without ? kSceneHudless : 0u) |
-			(without && hudless.bottomUp ? kSceneHudlessBottomUp : 0u);
+			(without && hudless.texture && hudless.bottomUp ? kSceneHudlessBottomUp : 0u);
 		// They go to the picture of the Present before
 		if (f.handedLast && !(frame.flags & OptiFgFrame_Reset))
 			s.flags |= (status.motion == scene_feed::live_policy::MotionSource::eVelocity ? kSceneMotion : 0u) |

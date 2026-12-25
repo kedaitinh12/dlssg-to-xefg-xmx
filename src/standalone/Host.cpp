@@ -145,6 +145,7 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.sharpness = number(L"Sharpness", s.sharpness);
 	s.vsync = number(L"VSync", s.vsync) != 0;
 	s.sceneData = number(L"SceneData", s.sceneData) != 0;
+	s.findInterface = number(L"FindInterface", s.findInterface) != 0;
 	s.superResolution = static_cast<uint32_t>((std::max)(number(L"SuperResolution", static_cast<int>(s.superResolution)), 0));
 	s.dlssPreset = static_cast<uint32_t>((std::max)(number(L"DlssPreset", static_cast<int>(s.dlssPreset)), 0));
 	s.srSharpness = number(L"SrSharpness", s.srSharpness);
@@ -180,7 +181,7 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 		number(L"SkipRepeats", s.skipRepeats) && number(L"Notices", s.notices) && number(L"LimitToDisplay", s.limitToDisplay) &&
 		number(L"EvenPictures", s.evenPictures) && number(L"MendEdges", s.mendEdges) &&
 		number(L"LowLatency", s.lowLatency) && number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) &&
-		number(L"SceneData", s.sceneData) && number(L"SuperResolution", static_cast<int>(s.superResolution)) && number(L"DlssPreset", static_cast<int>(s.dlssPreset)) &&
+		number(L"SceneData", s.sceneData) && number(L"FindInterface", s.findInterface) && number(L"SuperResolution", static_cast<int>(s.superResolution)) && number(L"DlssPreset", static_cast<int>(s.dlssPreset)) &&
 		number(L"SrSharpness", s.srSharpness) &&
 		WritePrivateProfileStringW(L"SceneFeed", L"DlssMode", kSuperModes[s.superMode], ini) != FALSE &&
 		WritePrivateProfileStringW(L"SceneFeed", L"GameTaa", s.gameTaa ? L"1" : L"0", ini) != FALSE && number(L"FrameWarp", s.warp) && number(L"WarpStrength", s.warpStrength);

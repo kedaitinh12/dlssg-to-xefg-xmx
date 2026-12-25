@@ -103,6 +103,12 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   what it draws. Where it finds them they replace the motion estimated from the picture; where it only finds the depth, the estimate gets better.
   The menu says what it found. It is off because it hooks the game's drawing: if a game doesn't get to its first picture with it, the next
   start goes without it.
+- `FindInterface=1` (in the menu: **Leave the game's interface out of the frames**) looks for the picture as it is before the game's interface goes
+  over it, and hands it to the generator beside the finished one. The interface then stands still in the frames between the game's, instead of
+  being moved with what is behind it. It works with `SceneData` or `SuperResolution`. Two ways of drawing an interface are known: with transparency
+  over the finished picture, and into a texture of its own that the game's last pass lays over the scene. For that one the pass is drawn once more,
+  with an empty texture in the interface's place. In Direct3D 12 the texture has to be drawn and laid over in the same command list. The two pictures are compared all the time: only when they differ in less than
+  a quarter of the screen, at places that stay where they are, is it used. It is off by default, no game has been tried with it.
 - `SuperResolution` (in the menu under the depth and motion) makes a larger or smoother picture out of the game's and the ones before, for games
   that have no upscaler of their own: 1 is DittoSR, which is part of this, 2 is XeSS, 3 is FSR, 4 is DLSS. It works with the game's own depth and motion
   vectors, so it is there once `SceneData` has found them, and turns that on. **The game draws** (`DlssMode` in the ini's section
@@ -115,8 +121,8 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   - **In place of the game's own anti-aliasing (TAA)** (`GameTaa=0` in the ini's section `[SceneFeed]`) puts it where the game's temporal anti-aliasing
     is, before the interface is drawn, and leaves the game's out. Leave the game's on in its settings: its pass is what is looked for, and until it is
     found with the camera's offset the game's stays. That works by what a pass reads and writes, so in Unity, Unreal and other engines with a plain
-    one. Direct3D 11 games known by the shader of that pass: Fallout 4, Middle-earth: Shadow of War, Deus Ex: Mankind Divided and Mortal Kombat 11,
-    untried so far. Another version of the game may have another shader, and then it isn't recognized.
+    one. Direct3D 11 games known by the shader of that pass: Fallout 4, Middle-earth: Shadow of War, Deus Ex: Mankind Divided, Mortal Kombat 11 and
+    GreedFall, untried so far. Another version of the game may have another shader, and then it isn't recognized.
   - One more game can be tried without a new build: `KnownTaa=ps,61cc29e6,0,1,2,4,uv,1,-1` in the same section is Fallout 4's entry. It is the kind of
     shader and its number, which `XeMFG-Standalone.log` has in its lines `game effect trace` and `game compute trace`; the slot of the picture and the
     number of the target with the result; the constant buffer with the camera's offset (-1: not among the pass's) and the offset's first float in it;

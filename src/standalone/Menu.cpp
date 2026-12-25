@@ -291,6 +291,11 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		"Cleaner edges and less work for the graphics card where it finds them. Unity, Unreal and most other engines, and games that call an\n"
 		"upscaler. 64-bit Direct3D 11 and 12.\n\n"
 		"Takes effect when the game starts the next time. It hooks the game's drawing: turn it off if the game crashes or draws something wrong.");
+	ImGui::Checkbox("Leave the game's interface out of the frames", &s.findInterface);
+	Tip("Looks for the picture as it is before the game draws its interface over it, so that the interface stands still in the frames that are made\n"
+		"between the game's, instead of being drawn along with what moves behind it. For games that draw it over the finished picture, or into a\n"
+		"picture of its own that the last step lays over the scene. It goes on when the two pictures only differ in some places that\n"
+		"stay where they are. Needs the depth and motion above, or super resolution. Turn it off if things flicker or an outline is left behind.");
 	int super = static_cast<int>(s.superResolution);
 	if (ImGui::Combo("Super resolution", &super, "Off\0DittoSR\0XeSS\0FSR\0DLSS\0"))
 		s.superResolution = static_cast<uint32_t>(super);

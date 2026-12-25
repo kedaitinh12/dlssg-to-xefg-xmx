@@ -639,6 +639,7 @@ struct Feed
     live_opti::QueueDevice optiDevice;
     bool optiBaseLogged = false;
     const char* optiHold = nullptr;
+    ID3D12Resource* optiWithout = nullptr;   // XeMFG: opti::WithoutInterface, of the feed's own screenProbe
     // optigaps.1: OptiScaler's attach features (OptiFgFeature_*), the frame of the last present that said the game's own
     // upscaler runs through OptiScaler (OptiFgPresent_GameUpscales) and whether that was logged, and its FG output set to
     // none (OptiFgPresent_WithoutFg).
@@ -2851,11 +2852,13 @@ void TrustGameCameraLocked(Feed& feed, const compose::FillReport& before, uint64
 // vectors there, `list` the game's list everything is recorded on, and `target` the pass's output in `targetState`,
 // written as `targetView` (RunDlssLocked).
 // The generator needs the post-processed image in display coordinates. A game-provided layer always has priority.
+// XeMFG: opti::SeekInterface has OptiScaler's seat do the same, for opti::WithoutInterface
+std::atomic<bool> gSeekInterface{false};
 ID3D12Resource* BeforeInterfaceLocked(Feed& feed, ID3D12Resource* color, const SceneCapture& capture,
     bool terminal, layers::Detector::Pair& pair) noexcept
 {
     if (!capture.beforeUi || !color || feed.optiMenuOpen || !feed.list || !feed.device || !feed.fence
-        || (feed.seat != Seat::eDlssg && !terminal)) return nullptr;
+        || (feed.seat != Seat::eDlssg && !terminal && !(feed.opti && gSeekInterface.load(std::memory_order_relaxed)))) return nullptr;
     ComPtr<ID3D12Device> owner;
     if (FAILED(capture.beforeUi->GetDevice(IID_PPV_ARGS(&owner))) || owner.Get() != feed.device.Get()) return nullptr;
     ++feed.layersSeen;
@@ -3672,6 +3675,7 @@ bool FillOptiLocked(Feed& feed, bool composed, const live_policy::FeedDecision& 
     const bool generate = feed.optiGenerate.Update(textures && decision.generate && !feed.optiWithoutFg);
     if (!textures || !io.out) return false;
     OptiFgFrame& out = *io.out;
+    feed.optiWithout = frame.hudless;
     const uint32_t size = out.size;
     out = OptiFgFrame{};
     out.size = size;
@@ -5333,12 +5337,25 @@ void FrameEnd() noexcept
     } catch (...) {}
 }
 
+void SeekInterface(bool seek) noexcept
+{
+    gSeekInterface.store(seek, std::memory_order_relaxed);
+    live11::SeekApart(seek);
+    live12::SeekApart(seek);
+}
+ID3D12Resource* WithoutInterface() noexcept
+{
+    std::lock_guard lock(gFeed.mutex);
+    return gFeed.optiWithout;
+}
+
 bool Frame(const OptiFgPresent& present, OptiFgFrame& frame) noexcept
 {
     const cost::Timer timer(cost::kPresent);
     try {
         Feed& feed = gFeed;
         std::lock_guard lock(feed.mutex);
+        feed.optiWithout = nullptr;
         if (!feed.chain || !feed.opti || feed.ngx) return false;
         gPresentThread = GetCurrentThreadId();
         if (feed.resizeFence) {

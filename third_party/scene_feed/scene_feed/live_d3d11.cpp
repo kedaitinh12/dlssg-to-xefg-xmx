@@ -204,6 +204,7 @@ constexpr uint32_t kEffectLoggedLeft = 1u << 0, kEffectLoggedRefused = 1u << 1, 
     kEffectLoggedKept = 1u << 3, kEffectLoggedNoPlace = 1u << 4;
 std::atomic<uint32_t> gEffects{0};
 std::atomic<bool> gOutputBound{false};
+std::atomic<bool> gSeekApart{false};   // SeekApart
 // SetTaaHandler, SetTaaEvent (alpha.29): where Unreal's anti-aliasing pass goes for DLSS to take its place.
 std::atomic<TaaHandler> gTaaHandler{nullptr};
 std::atomic<bool> gTaaEvent{false};
@@ -801,7 +802,19 @@ struct State
         gOutputBound.store(boundOutput_ != 0,std::memory_order_relaxed);
     }
     bool BesideScene(int depth) const noexcept;
-    void OutputDraw(uint32_t count, uint32_t instances) noexcept;
+    // XeMFG: an interface in a texture of its own (layers::Aparts)
+    using DrawAgain = void(*)(void* call);
+    layers::Aparts aparts_;
+    layers::Apart* boundApart_ = nullptr;
+    ComPtr<ID3D11Texture2D> composed_, nothing_;   // the last pass's picture without it, and what the pass reads in its place
+    layers::Apart nothingIs_{};
+    void ApartBind(ID3D11RenderTargetView* only) noexcept;
+    void ApartCleared(ID3D11RenderTargetView* view, ID3D11Resource* resource, const FLOAT* colour) noexcept;
+    bool ComposeWithout(ID3D11Texture2D* output, DrawAgain draw, void* call) noexcept;
+    bool BeforeUiFits(const D3D11_TEXTURE2D_DESC& desc) noexcept;
+    bool DrawKind(layers::Draw& kind) noexcept;
+    ComPtr<ID3D11Texture2D> OutputTexture() noexcept;
+    void OutputDraw(uint32_t count, uint32_t instances, DrawAgain draw, void* call) noexcept;
     void OutputPresented(ID3D11Texture2D* target, Capture* present) noexcept;
     uint64_t probeDepth_ = 0, probeVelocity_ = 0;
     uint64_t otherVelocityFrame_ = 0, otherDepthFrame_ = 0, copiedVelocity_ = 0;
@@ -1610,8 +1623,10 @@ void State::Bind(UINT count, ID3D11RenderTargetView* const* views, ID3D11DepthSt
     t.boundDepthUntracked = depth && depthIndex < 0;
     if (!replaying_) {
         bool single = !depth || BesideScene(depthIndex);
-        for (uint32_t i = 1; i < std::size(now); ++i) if (now[i]) single = false;
+        bool alone = true;
+        for (uint32_t i = 1; i < std::size(now); ++i) if (now[i]) single = alone = false;
         OutputBind(now[0],single);
+        ApartBind(alone ? now[0] : nullptr);
     }
 
     int velocity[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
@@ -1670,10 +1685,196 @@ bool State::BesideScene(int depth) const noexcept
         && t.depth[t.mainDepth].frameDraws >= live_policy::kMinSceneDraws;
 }
 
-// A draw of the game's into the back buffer: the finished picture, or its interface over it (layers::Sequence). Before
-// the interface's first draw the picture is copied.
-void State::OutputDraw(uint32_t count, uint32_t instances) noexcept
+// What a draw does to the colours that are there, by the blending that is bound. False: nothing
+bool State::DrawKind(layers::Draw& kind) noexcept
 {
+    ComPtr<ID3D11BlendState> blend;
+    UINT mask = 0;
+    immediate_->OMGetBlendState(&blend,nullptr,&mask);
+    kind = layers::Draw::Opaque;
+    if (blend) {
+        D3D11_BLEND_DESC desc{};
+        blend->GetDesc(&desc);
+        const auto& first = desc.RenderTarget[0];
+        // It writes no colour (an interface's mask, into the stencil): the picture stays as it is.
+        if (!(first.RenderTargetWriteMask & 7u)) return false;
+        if (desc.AlphaToCoverageEnable || (first.RenderTargetWriteMask & 7u) != 7u) kind = layers::Draw::Unknown;
+        else if (first.BlendEnable) {
+            const bool alpha = first.BlendOp == D3D11_BLEND_OP_ADD && first.DestBlend == D3D11_BLEND_INV_SRC_ALPHA
+                && (first.SrcBlend == D3D11_BLEND_SRC_ALPHA || first.SrcBlend == D3D11_BLEND_ONE);
+            kind = alpha ? layers::Draw::Alpha : layers::Draw::Unknown;
+        }
+    }
+    if (!(mask & 1)) kind = layers::Draw::Unknown;
+    return true;
+}
+
+// The back buffer that is bound, null: not one that can be copied
+ComPtr<ID3D11Texture2D> State::OutputTexture() noexcept
+{
+    ComPtr<ID3D11RenderTargetView> actual;
+    immediate_->OMGetRenderTargets(1,&actual,nullptr);
+    if (!actual || actual.Get() != boundColour_) return nullptr;
+    ComPtr<ID3D11Resource> resource;
+    actual->GetResource(&resource);
+    ComPtr<ID3D11Texture2D> texture;
+    if (!resource || reinterpret_cast<uintptr_t>(resource.Get()) != boundOutput_ || FAILED(resource.As(&texture)) || !texture) return nullptr;
+    return texture;
+}
+
+// beforeUi_ as a copy of a back buffer like this needs it
+bool State::BeforeUiFits(const D3D11_TEXTURE2D_DESC& desc) noexcept
+{
+    const auto format = layers::Storage(desc.Format);
+    if (format == DXGI_FORMAT_UNKNOWN || desc.Width != outputWidth_ || desc.Height != outputHeight_
+        || desc.SampleDesc.Count != 1 || desc.MipLevels != 1 || desc.ArraySize != 1) return false;
+    if (!beforeUi_.texture || beforeUi_.width != desc.Width || beforeUi_.height != desc.Height || beforeUi_.format != format) {
+        ComPtr<ID3D11Texture2D> saved;
+        HANDLE handle = nullptr;
+        if (!CreateShared(device_.Get(),desc.Width,desc.Height,format,D3D11_BIND_SHADER_RESOURCE,saved,handle)) return false;
+        Publish(beforeUi_,saved,handle,desc.Width,desc.Height,format);
+    }
+    return true;
+}
+
+// The one target that is bound, or null: whether it is the interface's own
+void State::ApartBind(ID3D11RenderTargetView* only) noexcept
+{
+    boundApart_ = nullptr;
+    if (only && !boundOutput_ && gSeekApart.load(std::memory_order_relaxed) && gEffects.load(std::memory_order_relaxed)) {
+        ComPtr<ID3D11Resource> resource;
+        only->GetResource(&resource);
+        boundApart_ = aparts_.Find(reinterpret_cast<uintptr_t>(resource.Get()),frame_);
+    }
+    if (boundApart_) gOutputBound.store(true,std::memory_order_relaxed);
+}
+
+void State::ApartCleared(ID3D11RenderTargetView* view, ID3D11Resource* resource, const FLOAT* colour) noexcept
+{
+    if (!gSeekApart.load(std::memory_order_relaxed) || !displayed_[0] || !outputWidth_ || !colour || replaying_ || KnownOutput(resource)) return;
+    ComPtr<ID3D11Texture2D> texture;
+    if (!resource || FAILED(resource->QueryInterface(IID_PPV_ARGS(&texture)))) return;
+    D3D11_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+    D3D11_RENDER_TARGET_VIEW_DESC seen{};
+    view->GetDesc(&seen);
+    if (desc.Width != outputWidth_ || desc.Height != outputHeight_ || desc.MipLevels != 1 || desc.ArraySize != 1 || desc.SampleDesc.Count != 1
+        || !(desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) || !layers::HasAlpha(desc.Format) || seen.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2D) return;
+    aparts_.Cleared(reinterpret_cast<uintptr_t>(resource),frame_,colour,uint32_t(seen.Format));
+    // Bound and then cleared, as often as the other way round
+    ID3D11RenderTargetView* bound[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+    immediate_->OMGetRenderTargets(UINT(std::size(bound)),bound,nullptr);
+    uint32_t others = 0;
+    for (uint32_t i = 1; i < std::size(bound); ++i) others += bound[i] != nullptr;
+    if (!others && bound[0]) ApartBind(bound[0]);
+    for (auto* b : bound) if (b) b->Release();
+}
+
+// The game's last pass is about to lay its interface over the scene: the same pass first into a picture of ours, with a texture in the interface's
+// place that is as the game cleared it. The game's own draw follows. False: the pass reads no such texture, or does more than write the picture
+bool State::ComposeWithout(ID3D11Texture2D* output, DrawAgain draw, void* call) noexcept
+{
+    ID3D11ShaderResourceView* bound[16]{};
+    immediate_->PSGetShaderResources(0,UINT(std::size(bound)),bound);
+    ComPtr<ID3D11ShaderResourceView> reads[std::size(bound)];
+    for (size_t i = 0; i < std::size(bound); ++i) reads[i].Attach(bound[i]);
+    layers::Apart* apart = nullptr;
+    ComPtr<ID3D11Texture2D> interfaces;
+    D3D11_SHADER_RESOURCE_VIEW_DESC readAs{};
+    uint32_t slots = 0;
+    for (size_t i = 0; i < std::size(reads); ++i) {
+        if (!reads[i]) continue;
+        ComPtr<ID3D11Resource> resource;
+        reads[i]->GetResource(&resource);
+        layers::Apart* const found = aparts_.Find(reinterpret_cast<uintptr_t>(resource.Get()),frame_);
+        if (!found || !found->Holds(frame_)) continue;
+        D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
+        reads[i]->GetDesc(&desc);
+        if ((apart && (apart != found || desc.Format != readAs.Format)) || desc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D
+            || FAILED(resource.As(&interfaces))) { splitWhy_ = "two_interfaces"; return false; }
+        apart = found;
+        readAs = desc;
+        slots |= 1u << i;
+    }
+    if (!apart) return false;
+    splitWhy_ = "interface_not_left_out";
+    ID3D11RenderTargetView* target = nullptr;
+    ID3D11DepthStencilView* depth = nullptr;
+    ID3D11UnorderedAccessView* writes[D3D11_PS_CS_UAV_REGISTER_COUNT - 1]{};
+    immediate_->OMGetRenderTargetsAndUnorderedAccessViews(1,&target,&depth,1,UINT(std::size(writes)),writes);
+    ComPtr<ID3D11RenderTargetView> theirs;
+    ComPtr<ID3D11DepthStencilView> theirDepth;
+    theirs.Attach(target);
+    theirDepth.Attach(depth);
+    bool more = false;
+    for (auto* w : writes) if (w) { more = true; w->Release(); }
+    if (more || !theirs) return false;
+    // Depth and stencil are the game's draw's to write
+    bool writesDepth = depth != nullptr;
+    if (depth) {
+        ComPtr<ID3D11DepthStencilState> state;
+        UINT reference = 0;
+        immediate_->OMGetDepthStencilState(&state,&reference);
+        if (state) {
+            D3D11_DEPTH_STENCIL_DESC desc{};
+            state->GetDesc(&desc);
+            writesDepth = (desc.DepthEnable && desc.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ZERO) || (desc.StencilEnable && desc.StencilWriteMask);
+        }
+    }
+
+    D3D11_TEXTURE2D_DESC desc{}, is{};
+    output->GetDesc(&desc);
+    if (!BeforeUiFits(desc)) return false;
+    const DXGI_FORMAT family = layers::Family(layers::Storage(desc.Format));
+    if (composed_) composed_->GetDesc(&is);
+    if (!composed_ || is.Width != desc.Width || is.Height != desc.Height || is.Format != family) {
+        const D3D11_TEXTURE2D_DESC make{desc.Width,desc.Height,1,1,family,{1,0},D3D11_USAGE_DEFAULT,D3D11_BIND_RENDER_TARGET,0,0};
+        if (FAILED(device_->CreateTexture2D(&make,nullptr,composed_.ReleaseAndGetAddressOf()))) return false;
+    }
+    D3D11_RENDER_TARGET_VIEW_DESC as{};
+    theirs->GetDesc(&as);
+    ComPtr<ID3D11RenderTargetView> ours;
+    if (as.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2D || FAILED(device_->CreateRenderTargetView(composed_.Get(),&as,&ours))) return false;
+
+    D3D11_TEXTURE2D_DESC layer{};
+    interfaces->GetDesc(&layer);
+    if (nothing_) nothing_->GetDesc(&is);
+    if (!nothing_ || is.Width != layer.Width || is.Height != layer.Height || is.Format != layer.Format || nothingIs_.view != apart->view
+        || std::memcmp(nothingIs_.clear,apart->clear,sizeof(apart->clear))) {
+        const D3D11_TEXTURE2D_DESC make{layer.Width,layer.Height,1,1,layer.Format,{1,0},D3D11_USAGE_DEFAULT,D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,0,0};
+        D3D11_RENDER_TARGET_VIEW_DESC clears{};
+        clears.Format = DXGI_FORMAT(apart->view);
+        clears.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        ComPtr<ID3D11RenderTargetView> view;
+        if (FAILED(device_->CreateTexture2D(&make,nullptr,nothing_.ReleaseAndGetAddressOf())) || FAILED(device_->CreateRenderTargetView(nothing_.Get(),&clears,&view))) {
+            nothing_.Reset();
+            return false;
+        }
+        immediate_->ClearRenderTargetView(view.Get(),apart->clear);
+        nothingIs_ = *apart;
+    }
+    ComPtr<ID3D11ShaderResourceView> empty;
+    if (FAILED(device_->CreateShaderResourceView(nothing_.Get(),&readAs,&empty))) return false;
+
+    ID3D11RenderTargetView* const to[1] = {ours.Get()};
+    immediate_->OMSetRenderTargets(1,to,writesDepth ? nullptr : theirDepth.Get());
+    for (uint32_t i = 0; i < std::size(reads); ++i) if (slots & (1u << i)) immediate_->PSSetShaderResources(i,1,empty.GetAddressOf());
+    draw(call);
+    immediate_->OMSetRenderTargets(1,theirs.GetAddressOf(),theirDepth.Get());
+    for (uint32_t i = 0; i < std::size(reads); ++i) if (slots & (1u << i)) immediate_->PSSetShaderResources(i,1,reads[i].GetAddressOf());
+    CopyWhole(beforeUi_.texture.Get(),composed_.Get(),0);
+    return true;
+}
+
+// A draw of the game's into the back buffer: the finished picture, or its interface over it (layers::Sequence). Before
+// the interface's first draw the picture is copied. XeMFG: or one into the interface's own texture; and `draw` is the draw, for once more.
+void State::OutputDraw(uint32_t count, uint32_t instances, DrawAgain draw, void* call) noexcept
+{
+    layers::Draw kind = layers::Draw::Opaque;
+    if (boundApart_ && !boundOutput_) {
+        if (!redirect_.open && !replaying_ && count && instances && DrawKind(kind)) layers::Aparts::Drawn(*boundApart_,kind);
+        return;
+    }
     if (!boundOutput_ || redirect_.open || replaying_) { overlay_.Clear(); return; }
     UINT n = 1;
     D3D11_VIEWPORT viewport{};
@@ -1683,46 +1884,21 @@ void State::OutputDraw(uint32_t count, uint32_t instances) noexcept
         splitWhy_ = "part_of_the_window";
         return;
     }
-    ComPtr<ID3D11BlendState> blend;
-    UINT mask = 0;
-    immediate_->OMGetBlendState(&blend,nullptr,&mask);
-    layers::Draw kind = layers::Draw::Opaque;
-    if (blend) {
-        D3D11_BLEND_DESC desc{};
-        blend->GetDesc(&desc);
-        const auto& first = desc.RenderTarget[0];
-        // It writes no colour (an interface's mask, into the stencil): the picture stays as it is.
-        if (!(first.RenderTargetWriteMask & 7u)) return;
-        if (desc.AlphaToCoverageEnable || (first.RenderTargetWriteMask & 7u) != 7u) kind = layers::Draw::Unknown;
-        else if (first.BlendEnable) {
-            const bool alpha = first.BlendOp == D3D11_BLEND_OP_ADD && first.DestBlend == D3D11_BLEND_INV_SRC_ALPHA
-                && (first.SrcBlend == D3D11_BLEND_SRC_ALPHA || first.SrcBlend == D3D11_BLEND_ONE);
-            kind = alpha ? layers::Draw::Alpha : layers::Draw::Unknown;
-        }
-    }
-    if (!(mask & 1)) kind = layers::Draw::Unknown;
+    if (!DrawKind(kind)) return;
     const layers::Step step = overlay_.Observe(boundOutput_,kind,count,instances);
-    if (step == layers::Step::Cancel) splitWhy_ = overlay_.scene ? "no_interface_drawn" : "other_draws";
+    if (step == layers::Step::Cancel) {
+        splitWhy_ = overlay_.scene ? "no_interface_drawn" : "other_draws";
+        if (!overlay_.scene || !draw || !gSeekApart.load(std::memory_order_relaxed)) return;
+        if (const auto texture = OutputTexture()) overlay_.saved = overlay_.composed = ComposeWithout(texture.Get(),draw,call);
+        return;
+    }
     if (step != layers::Step::Save) return;
     splitWhy_ = "not_copied";
-    ComPtr<ID3D11RenderTargetView> actual;
-    immediate_->OMGetRenderTargets(1,&actual,nullptr);
-    if (!actual || actual.Get() != boundColour_) return;
-    ComPtr<ID3D11Resource> resource;
-    actual->GetResource(&resource);
-    ComPtr<ID3D11Texture2D> texture;
-    if (!resource || reinterpret_cast<uintptr_t>(resource.Get()) != boundOutput_ || FAILED(resource.As(&texture)) || !texture) return;
+    const auto texture = OutputTexture();
+    if (!texture) return;
     D3D11_TEXTURE2D_DESC desc{};
     texture->GetDesc(&desc);
-    const auto format = layers::Storage(desc.Format);
-    if (format == DXGI_FORMAT_UNKNOWN || desc.Width != outputWidth_ || desc.Height != outputHeight_
-        || desc.SampleDesc.Count != 1 || desc.MipLevels != 1 || desc.ArraySize != 1) return;
-    if (!beforeUi_.texture || beforeUi_.width != desc.Width || beforeUi_.height != desc.Height || beforeUi_.format != format) {
-        ComPtr<ID3D11Texture2D> saved;
-        HANDLE handle = nullptr;
-        if (!CreateShared(device_.Get(),desc.Width,desc.Height,format,D3D11_BIND_SHADER_RESOURCE,saved,handle)) return;
-        Publish(beforeUi_,saved,handle,desc.Width,desc.Height,format);
-    }
+    if (!BeforeUiFits(desc)) return;
     CopyWhole(beforeUi_.texture.Get(),texture.Get(),0);
     overlay_.saved = true;
 }
@@ -3804,6 +3980,10 @@ void State::Release() noexcept
     overlay_.Clear();
     splitWhy_ = splitShown_ = "-";
     boundOutput_ = nextDisplay_ = 0;
+    boundApart_ = nullptr;
+    aparts_.Clear();
+    composed_.Reset();
+    nothing_.Reset();
     std::memset(displayed_,0,sizeof(displayed_));
     gOutputBound.store(false,std::memory_order_relaxed);
     gListDepth.store(nullptr, std::memory_order_release);
@@ -6675,7 +6855,7 @@ bool SwapSamplers(UINT count, ID3D11SamplerState* const* samplers, ID3D11Sampler
 }
 
 // ---- from the hooks ----
-inline void CountDraw(ID3D11DeviceContext* context, UINT vertices = 1, UINT instances = 1) noexcept
+inline void CountDraw(ID3D11DeviceContext* context, UINT vertices = 1, UINT instances = 1, State::DrawAgain draw = nullptr, void* call = nullptr) noexcept
 {
     // tInside: a call another hooked body handed on (Passing), a list's replay, or a draw of our own.
     if (!gAttached.load(std::memory_order_acquire) || tInside) return;
@@ -6689,7 +6869,7 @@ inline void CountDraw(ID3D11DeviceContext* context, UINT vertices = 1, UINT inst
         }
     if (observed && gOutputBound.load(std::memory_order_relaxed)) {
         Locked guard;
-        if (State* state = Live()) state->OutputDraw(vertices,instances);
+        if (State* state = Live()) state->OutputDraw(vertices,instances,draw,call);
     }
     std::atomic<uint32_t>& counter = observed ? gPendingDraws : gOtherCalls;
     counter.store(counter.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
@@ -7033,6 +7213,7 @@ bool OnColourCleared(ID3D11RenderTargetView* view, const FLOAT* colour) noexcept
         ComPtr<ID3D11Resource> resource;
         view->GetResource(&resource);
         if (state->KnownOutput(resource.Get())) state->overlay_.Clear();
+        state->ApartCleared(view, resource.Get(), colour);
         if (state->scaleUrp_ && resource && state->blit_.candidate.target)
             state->blit_.Write(EffectSerial(resource.Get(), false));
         state->graph_.trace.Transfer(reinterpret_cast<uintptr_t>(resource.Get()), 0, graph::Kind::Clear);
@@ -7437,13 +7618,20 @@ template<int Body> struct HookResolve
 
 template<int Body> struct HookDraw
 {
+    struct Call { C* c; UINT count, start; };
+    static void Again(void* data) noexcept
+    {
+        const Call& call = *static_cast<const Call*>(data);
+        Original<DrawFn, kDraw, Body>()(call.c, call.count, call.start);
+    }
     static void STDMETHODCALLTYPE Run(C* c, UINT count, UINT start)
     {
         if (SkipDraw(c) || LeaveOutEffect(c, count, 1)) return;
         // Not counted for the scene's depth: it is no part of what the offset moved.
         const bool held = HoldJitter(c, count, 1);
         const ScaleBinding scale(c, count, 1);
-        if (!held) CountDraw(c,count);
+        Call call{c, count, start};
+        if (!held) CountDraw(c,count,1,&Again,&call);
         {
             Passing passing;
             Original<DrawFn, kDraw, Body>()(c, count, start);
@@ -7453,12 +7641,19 @@ template<int Body> struct HookDraw
 };
 template<int Body> struct HookDrawIndexed
 {
+    struct Call { C* c; UINT count, start; INT base; };
+    static void Again(void* data) noexcept
+    {
+        const Call& call = *static_cast<const Call*>(data);
+        Original<DrawIndexedFn, kDrawIndexed, Body>()(call.c, call.count, call.start, call.base);
+    }
     static void STDMETHODCALLTYPE Run(C* c, UINT count, UINT start, INT base)
     {
         if (SkipDraw(c) || LeaveOutEffect(c, count, 1)) return;
         const bool held = HoldJitter(c, count, 1);
         const ScaleBinding scale(c, count, 1);
-        if (!held) CountDraw(c,count);
+        Call call{c, count, start, base};
+        if (!held) CountDraw(c,count,1,&Again,&call);
         {
             Passing passing;
             Original<DrawIndexedFn, kDrawIndexed, Body>()(c, count, start, base);
@@ -7468,12 +7663,19 @@ template<int Body> struct HookDrawIndexed
 };
 template<int Body> struct HookDrawInstanced
 {
+    struct Call { C* c; UINT count, instances, start, firstInstance; };
+    static void Again(void* data) noexcept
+    {
+        const Call& call = *static_cast<const Call*>(data);
+        Original<DrawInstancedFn, kDrawInstanced, Body>()(call.c, call.count, call.instances, call.start, call.firstInstance);
+    }
     static void STDMETHODCALLTYPE Run(C* c, UINT count, UINT instances, UINT start, UINT firstInstance)
     {
         if (SkipDraw(c) || LeaveOutEffect(c, count, instances)) return;
         const bool held = HoldJitter(c, count, instances);
         const ScaleBinding scale(c, count, instances);
-        if (!held) CountDraw(c,count,instances);
+        Call call{c, count, instances, start, firstInstance};
+        if (!held) CountDraw(c,count,instances,&Again,&call);
         {
             Passing passing;
             Original<DrawInstancedFn, kDrawInstanced, Body>()(c, count, instances, start, firstInstance);
@@ -7483,12 +7685,19 @@ template<int Body> struct HookDrawInstanced
 };
 template<int Body> struct HookDrawIndexedInstanced
 {
+    struct Call { C* c; UINT count, instances, start; INT base; UINT firstInstance; };
+    static void Again(void* data) noexcept
+    {
+        const Call& call = *static_cast<const Call*>(data);
+        Original<DrawIndexedInstancedFn, kDrawIndexedInstanced, Body>()(call.c, call.count, call.instances, call.start, call.base, call.firstInstance);
+    }
     static void STDMETHODCALLTYPE Run(C* c, UINT count, UINT instances, UINT start, INT base, UINT firstInstance)
     {
         if (SkipDraw(c) || LeaveOutEffect(c, count, instances)) return;
         const bool held = HoldJitter(c, count, instances);
         const ScaleBinding scale(c, count, instances);
-        if (!held) CountDraw(c,count,instances);
+        Call call{c, count, instances, start, base, firstInstance};
+        if (!held) CountDraw(c,count,instances,&Again,&call);
         {
             Passing passing;
             Original<DrawIndexedInstancedFn, kDrawIndexedInstanced, Body>()(c, count, instances, start, base, firstInstance);
@@ -8502,6 +8711,10 @@ void Resized(uint32_t width, uint32_t height) noexcept
     gEpoch.fetch_add(1, std::memory_order_acq_rel);
     state->overlay_.Clear();
     state->boundOutput_ = state->nextDisplay_ = 0;
+    state->boundApart_ = nullptr;
+    state->aparts_.Clear();
+    state->composed_.Reset();
+    state->nothing_.Reset();
     std::memset(state->displayed_,0,sizeof(state->displayed_));
     gOutputBound.store(false,std::memory_order_relaxed);
     state->outputWidth_ = width;
@@ -8648,6 +8861,8 @@ uint64_t PassLayout() noexcept
     if (State* state = Live()) return state->graph_.Layout();
     return 0;
 }
+
+void SeekApart(bool seek) noexcept { gSeekApart.store(seek, std::memory_order_relaxed); }
 
 void SetGameEffects(bool leaveOutBlur, bool leaveOutTaa) noexcept
 {

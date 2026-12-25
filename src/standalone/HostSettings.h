@@ -53,6 +53,7 @@ struct HostSettings
 	int sharpness = 30;         // 0 to 100, after upscaling
 	bool vsync = false;
 	bool sceneData = false;     // the game's own depth and motion vectors. The front reads it when the game starts
+	bool findInterface = false; // and the picture before the game's interface went over it. The front reads it
 	uint32_t superResolution = 0u; // 0: off, 1: DittoSR, 2: XeSS, 3: FSR, 4: DLSS (front/Upscaler.h). The front reads this and the next four
 	uint32_t dlssPreset = 0u;      // kDlssPresets
 	int srSharpness = 0;           // 0 to 100, behind super resolution, before the game goes on with the picture
