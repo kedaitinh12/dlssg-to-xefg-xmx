@@ -308,6 +308,8 @@ private:
 	HudTier::SteadyInput hudlessSteady;
 	uint32_t cleanerUiRealPair = 0;
 	OpticalD3d12Policy::HudBareWait cleanerUiWait;
+	bool cleanerUiFeeds = false;   // XeFG has the pictures without interface in place of the shown ones in this pair
+	bool interfaceMissing = false; // in what the last Execute made
 	bool cleanerUiWaits = false; // for the other picture without interface of the pair
 	HudTierPass hudTierPass;
 	HalfPass halfPass;

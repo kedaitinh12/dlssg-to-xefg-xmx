@@ -4392,6 +4392,10 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 
 	context->pairValid = captured && previous.valid && !reset && !inUiCooldown && !hudlessMismatch;
 	cleanerUiWaits = cleanerUiWait.Wait(previous.hudlessWhole, frame.hudlessWhole) && hudDecision.cleanerUiByImage;
+	// Once they are known to be of use, XeFG's networks work on the pictures without interface: one that stands still in a picture that moves
+	// puts the motion that they find beside it off, most of all beside something thin, as a crosshair
+	cleanerUiFeeds = context->pairValid && hudDecision.runCleanerUi && hudDecision.cleanerUiByImage && !cleanerUiWaits && previous.hudlessWhole &&
+		frame.hudlessWhole && optStatus.cleanerUiCanFeed && hudTierPass.Available();
 	if (!context->pairValid)
 		context->ClearMfgDirectPair();
 	if (captured && previous.valid && context->resetLogTracker.Observe(context->pairValid, resetMask))
@@ -4408,6 +4412,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	D3D12_RESOURCE_DESC outputDesc, uint32_t frameIndex, uint32_t frameCount, float interpolationTime, bool callerRecording,
 	ID3D12Resource* outputReal, ID3D12Resource* backbuffer)
 {
+	interfaceMissing = false;
 	if (!context)
 		return InterpolateResult::NoContext;
 	if (context->deviceLostLatched)
@@ -4558,7 +4563,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			out = frame.data;
 			// Tier 2 / Tier 4: interpolate the clean (or tone-matched) HUD-less scene in UI_MODE_AUTO, then composite HUD on top.
 			ID3D12Resource* effectiveHudless = resolveHudless(frame, out.hudlessColor);
-			const bool useHudlessScene = hudDecision.useHudlessAsSceneSource && effectiveHudless != nullptr;
+			const bool useHudlessScene = (hudDecision.useHudlessAsSceneSource || cleanerUiFeeds) && effectiveHudless != nullptr;
 			out.backBuffer.pResource = useHudlessScene ? effectiveHudless : frame.backbuffer.Get();
 			out.depth.pResource = frame.depth.Get();
 			out.motionVectors.pResource = frame.mvecs.Get();
@@ -5168,9 +5173,15 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		{
 			guardCtx.cleanerUiPictures[0] = older.hudless.Get();
 			guardCtx.cleanerUiPictures[1] = newer.hudless.Get();
+			if (cleanerUiFeeds)
+			{
+				guardCtx.cleanerUiShown[0] = older.backbuffer.Get();
+				guardCtx.cleanerUiShown[1] = newer.backbuffer.Get();
+			}
 		}
 		guardCtx.runCleanerUiProbe = !vkd3dInterop && hudDecision.runCleanerUiProbe;
 		guardCtx.cleanerUiLayer = Plugin::options.cleanerUiLayer.load(std::memory_order_relaxed);
+		const uint64_t composedBefore = cleanerUiFeeds ? xefg_optical_d3d12::GetStatus().committed : 0ull;
 		const uint64_t cleanerCommitsBefore = guardCtx.runCleanerUi ? xefg_optical_d3d12::GetStatus().cleanerUiFrames : 0ull;
 		guardCtx.dot4SkipReason = dot4SkipReason;
 		ExecuteGuard::CallScope guardScope(guardCtx, context->handle, execCmdList, params);
@@ -5182,6 +5193,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		if (res == XEFGD_RESULT_SUCCESS)
 			xefg_cuda::NoteDeltaWarpD3d12Execute();
 		guardScope.Finish(res);
+		// XeFG's own composition has no interface then: it gets the newer frame's
+		interfaceMissing = cleanerUiFeeds && xefg_optical_d3d12::GetStatus().committed <= composedBefore;
 		if (guardCtx.runCleanerUi && !xefg_measure::IsMeasuringOnRoute(xefg_measure::Route::DlssgD3D12))
 		{
 			const bool committed = xefg_optical_d3d12::GetStatus().cleanerUiFrames > cleanerCommitsBefore;
@@ -6730,7 +6743,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 			}
 
 			// Tier 2 (HUD-Diff Composite) or Tier 3 (Temporal Static-HUD Mask) post-interpolation composite pass.
-			const bool runTier2 = hudTierPass.Available() && hudDecision.runHudDiffComposite;
+			const bool runTier2 = hudTierPass.Available() && (hudDecision.runHudDiffComposite || interfaceMissing);
 			const bool runTier3 = hudTierPass.Available() && hudDecision.runStaticHudComposite;
 			if (runTier2 || runTier3)
 			{
