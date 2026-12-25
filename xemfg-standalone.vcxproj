@@ -57,7 +57,7 @@
       <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <!-- Without the headers it is built without Vulkan. See dlssg-to-xefg.vcxproj -->
       <AdditionalIncludeDirectories Condition="'$(VulkanIncludeDir)' != ''">$(VulkanIncludeDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions Condition="'$(Platform)'=='x64'">XEMFG_SCENE_FEED;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>XEMFG_SCENE_FEED;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreadedDebug</RuntimeLibrary>
       <RuntimeLibrary Condition="'$(Configuration)'=='Release'">MultiThreaded</RuntimeLibrary>
       <FunctionLevelLinking Condition="'$(Configuration)'=='Release'">true</FunctionLevelLinking>
@@ -69,8 +69,8 @@
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalDependencies>user32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <!-- The scene feed asks for a module's version. The game may have an ASI loader of that name: not before it is needed -->
-      <AdditionalDependencies Condition="'$(Platform)'=='x64'">version.lib;delayimp.lib;%(AdditionalDependencies)</AdditionalDependencies>
-      <DelayLoadDLLs Condition="'$(Platform)'=='x64'">version.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
+      <AdditionalDependencies>version.lib;delayimp.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <DelayLoadDLLs>version.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
       <EnableCOMDATFolding Condition="'$(Configuration)'=='Release'">true</EnableCOMDATFolding>
       <OptimizeReferences Condition="'$(Configuration)'=='Release'">true</OptimizeReferences>
     </Link>
@@ -91,7 +91,7 @@
     <ClCompile Include="third_party\minhook\src\hde\hde64.c" Condition="'$(Platform)'=='x64'" />
   </ItemGroup>
   <!-- What the game draws its picture with (front\Scene.h): 64-bit only. The shim comes first, it stands in for the rest of MFG-Unlocker -->
-  <ItemGroup Condition="'$(Platform)'=='x64'">
+  <ItemGroup>
     <ClCompile Include="src\standalone\front\Scene.cpp;src\standalone\scene\Stubs.cpp;third_party\scene_feed\scene_feed\*.cpp">
       <AdditionalIncludeDirectories>$(SceneFeedIncludes);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>$(SceneFeedDefines);%(PreprocessorDefinitions)</PreprocessorDefinitions>
@@ -104,8 +104,16 @@
     </ClCompile>
     <SceneFeedInput Include="third_party\scene_feed\scene_feed\shaders\*;third_party\scene_feed\scene_feed\unity\*" />
   </ItemGroup>
-  <Import Project="src\standalone\front\Upscaler.props" Condition="'$(Platform)'=='x64'" />
-  <Target Name="MakeSceneFeed" BeforeTargets="ClCompile" Condition="'$(Platform)'=='x64'" Inputs="@(SceneFeedInput)"
+  <Import Project="src\standalone\front\Upscaler.props" />
+  <ItemGroup>
+    <FxCompile Include="src\standalone\shaders\UnityTake.hlsl" />
+    <ClCompile Include="src\standalone\front\UnityBridge.cpp">
+      <AdditionalIncludeDirectories>$(XemfgSrGenerated);$(SceneFeedIncludes);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>$(SceneFeedDefines);%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <SDLCheck>false</SDLCheck>
+    </ClCompile>
+  </ItemGroup>
+  <Target Name="MakeSceneFeed" BeforeTargets="ClCompile" Inputs="@(SceneFeedInput)"
     Outputs="$(SceneFeedMade)scene_feed_dxbc\manifest.json;$(SceneFeedMade)scene_feed_urp\urp_payload.h">
     <Exec Command="&quot;$(PythonExe)&quot; &quot;$(SceneFeedDir)scene_feed\shaders\build_shaders.py&quot; &quot;$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\fxc.exe&quot; &quot;$(SceneFeedMade)scene_feed_dxbc&quot;" />
     <Exec Command="&quot;$(PythonExe)&quot; &quot;$(SceneFeedDir)scene_feed\unity\build_urp.py&quot; &quot;$(windir)\Microsoft.NET\Framework64\v4.0.30319\csc.exe&quot; &quot;$(SceneFeedMade)scene_feed_urp&quot;" />
@@ -118,6 +126,8 @@
     <ClInclude Include="src\standalone\front\Front.h" />
     <ClInclude Include="src\standalone\front\Hooks.h" />
     <ClInclude Include="src\standalone\front\Scene.h" />
+    <ClInclude Include="src\standalone\front\SceneParts.h" />
+    <ClInclude Include="src\standalone\front\UnityBridge.h" />
     <ClInclude Include="src\loader\EarlyLoaderCore.h" />
     <ClInclude Include="src\loader\SessionMarkerWin.h" />
   </ItemGroup>

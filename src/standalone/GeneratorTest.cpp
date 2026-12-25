@@ -110,14 +110,13 @@ public:
 
 private:
 	// XEMFG_STANDALONE_MOTION: the motion and the depth that a generator gets, at 16 x 9 places of every eighth picture, for a test that knows
-	// what they have to be
+	// what they have to be. Where the game gives a picture without its interface, the colours of both pictures there, too
 	void Probe(ID3D12GraphicsCommandList* list, const GeneratorInputs& in) noexcept
 	{
 		wchar_t path[MAX_PATH]{};
 		const uint32_t turnNow = probes++ % 8u;
 		if (GetEnvironmentVariableW(L"XEMFG_STANDALONE_MOTION", path, MAX_PATH) == 0u)
 			return;
-		const D3D12_RESOURCE_DESC d[2] = { in.motion->GetDesc(), in.depth->GetDesc() };
 		void* mapped = nullptr;
 		if (turnNow == 4u && copied && SUCCEEDED(copied->Map(0, nullptr, &mapped))) // the graphics card is through with it: two pictures are on their way at most
 		{
@@ -131,7 +130,13 @@ private:
 					float depth = 0.0f;
 					std::memcpy(m, data + places[0].Offset + static_cast<size_t>(y) * places[0].Footprint.RowPitch + x * 4u, 4u);
 					std::memcpy(&depth, data + places[1].Offset + static_cast<size_t>(y) * places[1].Footprint.RowPitch + x * 4u, 4u);
-					std::fprintf(f, "%u,%u,%.3f,%.3f,%.4f\n", x * 2u, y * 2u, Half(m[0]), Half(m[1]), depth);
+					std::fprintf(f, "%u,%u,%.3f,%.3f,%.4f", x * 2u, y * 2u, Half(m[0]), Half(m[1]), depth);
+					for (uint32_t t = 2u; t < probed; ++t)
+					{
+						const uint8_t* const c = data + places[t].Offset + static_cast<size_t>(y * 2u) * places[t].Footprint.RowPitch + x * 8u;
+						std::fprintf(f, ",%u,%u,%u", c[0], c[1], c[2]);
+					}
+					std::fprintf(f, "\n");
 				}
 			if (f)
 				std::fclose(f);
@@ -140,17 +145,25 @@ private:
 		}
 		if (turnNow != 0u)
 			return;
-		UINT64 bytes[2]{};
-		device->GetCopyableFootprints(&d[0], 0, 1, 0, &places[0], nullptr, nullptr, &bytes[0]);
-		device->GetCopyableFootprints(&d[1], 0, 1, (bytes[0] + 511u) & ~511ull, &places[1], nullptr, nullptr, &bytes[1]);
+		ID3D12Resource* const from[4] = { in.motion, in.depth, in.picture, in.hudless };
+		probed = in.hudless && in.picture->GetDesc().Format == DXGI_FORMAT_R8G8B8A8_UNORM ? 4u : 2u;
+		UINT64 end = 0u;
+		for (uint32_t i = 0u; i < probed; ++i)
+		{
+			const D3D12_RESOURCE_DESC d = from[i]->GetDesc();
+			UINT64 bytes = 0u;
+			end = (end + 511u) & ~511ull;
+			device->GetCopyableFootprints(&d, 0, 1, end, &places[i], nullptr, nullptr, &bytes);
+			end += bytes;
+		}
 		D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_READBACK };
-		D3D12_RESOURCE_DESC b{ D3D12_RESOURCE_DIMENSION_BUFFER, 0, places[1].Offset + bytes[1], 1, 1, 1, DXGI_FORMAT_UNKNOWN, { 1, 0 }, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_NONE };
+		D3D12_RESOURCE_DESC b{ D3D12_RESOURCE_DIMENSION_BUFFER, 0, end, 1, 1, 1, DXGI_FORMAT_UNKNOWN, { 1, 0 }, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_NONE };
 		if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &b, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(copied.ReleaseAndGetAddressOf()))))
 			return;
-		ID3D12Resource* const from[2] = { in.motion, in.depth };
-		for (int i = 0; i < 2; ++i)
+		for (uint32_t i = 0u; i < probed; ++i)
 		{
-			auto t = Barrier(from[i], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+			const D3D12_RESOURCE_STATES is = i == 2u ? kRead : D3D12_RESOURCE_STATE_COPY_DEST;
+			auto t = Barrier(from[i], is, D3D12_RESOURCE_STATE_COPY_SOURCE);
 			list->ResourceBarrier(1, &t);
 			D3D12_TEXTURE_COPY_LOCATION to{}, source{};
 			to.pResource = copied.Get();
@@ -158,7 +171,7 @@ private:
 			to.PlacedFootprint = places[i];
 			source.pResource = from[i];
 			list->CopyTextureRegion(&to, 0, 0, 0, &source, nullptr);
-			t = Barrier(from[i], D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+			t = Barrier(from[i], D3D12_RESOURCE_STATE_COPY_SOURCE, is);
 			list->ResourceBarrier(1, &t);
 		}
 	}
@@ -184,8 +197,8 @@ private:
 	ComPtr<ID3D12PipelineState> pso;
 	ComPtr<ID3D12DescriptorHeap> heap;
 	ComPtr<ID3D12Resource> before, copied;
-	D3D12_PLACED_SUBRESOURCE_FOOTPRINT places[2]{};
-	uint32_t size = 0u, turn = 0u, probes = 0u;
+	D3D12_PLACED_SUBRESOURCE_FOOTPRINT places[4]{};
+	uint32_t size = 0u, turn = 0u, probes = 0u, probed = 2u;
 };
 } // namespace
 

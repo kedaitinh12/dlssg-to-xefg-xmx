@@ -173,6 +173,10 @@ void FrameEnd() noexcept;
 // Before OptiScaler's generator dispatches the present: the feed's frame is recorded and submitted on OptiScaler's
 // queue and `frame` filled. False: nothing for this present (OptiScaler keeps its frame generation as it is).
 bool Frame(const OptiFgPresent& present, OptiFgFrame& frame) noexcept;
+// XeMFG: whether to look for the picture before the game's interface went over it. And the last Frame's, as what reads it in any shader
+// (NON_PIXEL_SHADER_RESOURCE), null: not told apart. It is the feed's, good until the next Frame.
+void SeekInterface(bool seek) noexcept;
+ID3D12Resource* WithoutInterface() noexcept;
 void Presented(const OptiFgPresent* present, int32_t result) noexcept;
 // Around the FG swap chain's ResizeBuffers: done false before (the queue is drained, history goes), true after.
 void Resize(bool done, int32_t result) noexcept;
