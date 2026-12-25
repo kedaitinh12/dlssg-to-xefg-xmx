@@ -5,6 +5,7 @@
 
 #include "../HudTierPass.h"
 #include "../HudTierPolicy.h"
+#include "../HudlessMatch.h"
 #include "../Log.h"
 #include "../MfgKernels.h"
 #include "../MfgPort/AdapterIdentity.h"
@@ -851,6 +852,9 @@ struct HostHudTierRuntime
 	OpticalD3d12Policy::HudBareWait cleanerUiWait;
 	bool cleanerUiFeeds = false; // XeFG gets the pictures without interface in place of the shown ones in this pair
 	bool cleanerUiWaits = false; // for the other picture without interface of the pair
+	HudlessMatch match;
+	Microsoft::WRL::ComPtr<ID3D12Resource> adapted[2]; // the pair's pictures with the shown ones' colors, where something changes them afterwards
+	ID3D12Resource* adaptedOf = nullptr; // the shown picture of the newer one. Only compared
 	FineFlow::OfPair flowSize;
 	bool loggedOverlay = false;
 	bool loggedOverlayBackbuffer = false;
@@ -1070,12 +1074,31 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 		hudInputs.tier4AutoEnabled = tier4AutoOpt;
 		hudInputs.cleanerUiFirst = tier4AutoOpt;
 		hudInputs.cleanerUiByImage = newerFits && optStatus.cleanerUiByPicture;
+		hudInputs.cleanerUiJudges = optStatus.cleanerUiJudges;
 		hudInputs.cleanerUiFrozen = cleanerUiFrozen;
 		rt.lastDecision = rt.state.Evaluate(hudInputs);
-		rt.cleanerUiWaits = rt.cleanerUiWait.Wait(olderFits, newerFits) && rt.lastDecision.cleanerUiByImage;
+		bool sameColors = true;
+		{
+			// Both pictures have the game's colors, or both the shown ones'
+			auto& colors = xefg_optical_d3d12::CleanerUiColors();
+			rt.adapted[0] = rt.adaptedOf == prevBbRes ? std::move(rt.adapted[1]) : nullptr;
+			rt.adapted[1].Reset();
+			rt.adaptedOf = bbRes;
+			if (newerFits)
+			{
+				bool recorded = false;
+				rt.adapted[1] = rt.match.Record(dev.Get(), cmdList, bbRes, rawHudless, resIn.bbTexWidth, resIn.bbTexHeight, colors, recorded);
+				if (recorded)
+					RestoreXeFgDescriptorHeap(cmdList, params->pDescriptorHeap);
+			}
+			sameColors = (rt.adapted[0] != nullptr) == (rt.adapted[1] != nullptr);
+			if (sameColors && rt.adapted[1])
+				colors.MatchedPair();
+		}
+		rt.cleanerUiWaits = rt.cleanerUiWait.Wait(olderFits && sameColors, newerFits) && rt.lastDecision.cleanerUiByImage;
 		// Once they are known to be of use, XeFG's networks work on them (as FrameGenerator)
 		rt.cleanerUiFeeds = params->next.resetHistory == 0u && rt.lastDecision.runCleanerUi && rt.lastDecision.cleanerUiByImage &&
-			!rt.cleanerUiWaits && olderFits && newerFits && optStatus.cleanerUiCanFeed && hudComputeReady;
+			!rt.cleanerUiWaits && olderFits && newerFits && sameColors && optStatus.cleanerUiCanFeed && hudComputeReady;
 
 		if (!rt.hasLoggedTier || rt.lastDecision.activeTier != rt.loggedTier)
 		{
@@ -1109,10 +1132,11 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 			rt.pass.BeginRealFrame();
 	}
 
-	if (rt.lastDecision.cleanerUiByImage && olderFits && newerFits)
+	const bool adapted = rt.adapted[0] && rt.adapted[1];
+	if (rt.lastDecision.cleanerUiByImage && olderFits && newerFits && (rt.adapted[0] != nullptr) == (rt.adapted[1] != nullptr))
 	{
-		outCtx.cleanerUiPictures[0] = params->prev.hudlessColor.pResource;
-		outCtx.cleanerUiPictures[1] = params->next.hudlessColor.pResource;
+		outCtx.cleanerUiPictures[0] = adapted ? rt.adapted[0].Get() : params->prev.hudlessColor.pResource;
+		outCtx.cleanerUiPictures[1] = adapted ? rt.adapted[1].Get() : params->next.hudlessColor.pResource;
 	}
 
 	XeFgHost::HostHudPlanInput planIn{};
@@ -1184,6 +1208,11 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 		{
 			outCtx.patchedExecParams.prev.backBuffer = params->prev.hudlessColor;
 			outCtx.patchedExecParams.next.backBuffer = params->next.hudlessColor;
+			if (rt.cleanerUiFeeds && adapted)
+			{
+				outCtx.patchedExecParams.prev.backBuffer.pResource = rt.adapted[0].Get();
+				outCtx.patchedExecParams.next.backBuffer.pResource = rt.adapted[1].Get();
+			}
 		}
 		if (plan.patchDisableNativeUi)
 			outCtx.patchedExecParams.uiCompositionEnabled = 0u;
@@ -1247,9 +1276,10 @@ void PostHostHudExecute(xefgd_handle_t /*context*/, ID3D12GraphicsCommandList* c
 	const auto& plan = rt.lastPlan;
 	const bool hideHudless = Plugin::options.debugHideHudless.load(std::memory_order_relaxed);
 	ID3D12Resource* rawHudless = hideHudless ? nullptr : origParams->next.hudlessColor.pResource;
+	const bool adapted = rt.cleanerUiFeeds && rt.adapted[0] && rt.adapted[1];
 	ID3D12Resource* compositeHudless = (rt.lastDecision.runToneMapMatch && rt.matchedHudless)
 		? rt.matchedHudless
-		: rawHudless;
+		: adapted && rawHudless ? rt.adapted[1].Get() : rawHudless;
 	const bool fromToneMatched = rt.lastDecision.runToneMapMatch && (rt.matchedHudless != nullptr);
 	const bool debugMagenta = Plugin::options.hudDebugMagenta.load(std::memory_order_relaxed);
 	// The frame before, for HUD alpha blending: only when the generated ones are of the scene without the interface
@@ -1296,7 +1326,7 @@ void PostHostHudExecute(xefgd_handle_t /*context*/, ID3D12GraphicsCommandList* c
 					compositeHudless, kInputState, outTex, kOutputState,
 					updateDiffCounter, debugMagenta, fromToneMatched,
 					useHudAlpha, debugAlphaGray, withBefore ? origParams->prev.backBuffer.pResource : nullptr,
-					withBefore ? origParams->prev.hudlessColor.pResource : nullptr);
+					!withBefore ? nullptr : adapted ? rt.adapted[0].Get() : origParams->prev.hudlessColor.pResource);
 				didDispatch = true;
 			}
 			if (plan.runStaticHudComposite)

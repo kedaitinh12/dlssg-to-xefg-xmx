@@ -15,6 +15,7 @@
 #include "InitTimingPolicy.h"
 #include "Timing/MfgCopiesPolicy.h"
 #include "HudTierPass.h"
+#include "HudlessMatch.h"
 #include "vulkan/VulkanPolicy.h"
 #include "Util.h"
 #include "MfgPort/OpticalD3d12Policy.h"
@@ -102,6 +103,7 @@ private:
 		bool padSplat = false;
 		bool rawHudRecheckRecorded = false;
 		bool hudlessWhole = false; // Cleaner UI can go by it
+		ComPtr<ID3D12Resource> adaptedHudless; // and it has other colors than the shown one: this one goes in its place (HudlessMatch)
 		bool valid = false;
 	};
 
@@ -308,6 +310,7 @@ private:
 	HudTier::SteadyInput hudlessSteady;
 	uint32_t cleanerUiRealPair = 0;
 	OpticalD3d12Policy::HudBareWait cleanerUiWait;
+	HudlessMatch hudlessMatch;
 	bool cleanerUiFeeds = false;   // XeFG has the pictures without interface in place of the shown ones in this pair
 	bool interfaceMissing = false; // in what the last Execute made
 	bool cleanerUiWaits = false; // for the other picture without interface of the pair

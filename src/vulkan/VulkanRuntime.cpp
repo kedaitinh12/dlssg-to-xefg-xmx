@@ -4798,6 +4798,7 @@ VulkanRuntime::SharpUiStatus VulkanRuntime::GetSharpUiStatus()
 	out.sharpFrames = st.sharpFrames;
 	out.cleanerUiUsable = st.cleanerUiReady && (wanted & kWantsCleanerUi) != 0u;
 	out.cleanerUiActive = st.cleanerUiActive;
+	out.cleanerUiRuns = st.cleanerUiRuns;
 	out.cleanerUiBy = st.cleanerUiBy;
 	out.cleanerUiReason = st.cleanerUiReason;
 	out.cleanerUiFrames = st.cleanerUiFrames;

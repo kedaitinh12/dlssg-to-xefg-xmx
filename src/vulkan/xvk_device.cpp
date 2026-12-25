@@ -2796,11 +2796,15 @@ void Device::CreateSharpHudPipelines(PipelineState::OpticalVariants& variants)
     Log("sharp_hud {\"state\":\"ready\",\"sharper_motion\":%d,\"cleaner_ui\":%d,\"by_hudless\":%d}", wantSharp ? 1 : 0, wantHud ? 1 : 0, byImage ? 1 : 0);
 }
 
+// The menu isn't to say that it's off for a frame or two without it (as Plugin::CleanUiRuns of xefg-FakeMichau-tuned-by-Valarck, v15, GPL-3.0)
+static constexpr uint32_t kCleanerUiHeld = 16u;
+
 void Device::NoteSharpHud(bool sharp, bool cleanerUi, bool remembered, HudTier::CleanerUiBy by, bool quads, const char* sharpReason, const char* cleanerUiReason) noexcept
 {
     lastByQuads_.store(quads, std::memory_order_release);
     sharpActive_.store(sharp, std::memory_order_release);
     cleanerUiActive_.store(cleanerUi && remembered, std::memory_order_release);
+    cleanerUiMissed_.store(cleanerUi && remembered ? 0u : (std::min)(cleanerUiMissed_.load(std::memory_order_relaxed) + 1u, kCleanerUiHeld), std::memory_order_release);
     if (cleanerUi) cleanerUiBy_.store(by, std::memory_order_release);
     if (sharp) sharpCommitted_.fetch_add(1, std::memory_order_relaxed);
     if (cleanerUi) cleanerUiCommitted_.fetch_add(1, std::memory_order_relaxed);
@@ -2820,6 +2824,8 @@ SharpHudStats Device::GetSharpHudStats() const
     st.cleanerUiBy = cleanerUiBy_.load(std::memory_order_acquire);
     st.sharpActive = st.sharpReady && wantSharp && sharpActive_.load(std::memory_order_acquire);
     st.cleanerUiActive = st.cleanerUiReady && wantHud && cleanerUiActive_.load(std::memory_order_acquire);
+    st.cleanerUiRuns = st.cleanerUiReady && wantHud && cleanerUiCommitted_.load(std::memory_order_relaxed) != 0u &&
+        cleanerUiMissed_.load(std::memory_order_acquire) < kCleanerUiHeld;
     st.sharpFrames = sharpCommitted_.load(std::memory_order_relaxed);
     st.cleanerUiFrames = cleanerUiCommitted_.load(std::memory_order_relaxed);
     // Turned on after XeFG's pipelines were made: there are none for it yet

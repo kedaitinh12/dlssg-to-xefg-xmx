@@ -89,6 +89,7 @@
     <ClCompile Include="src\ExportsVulkan.cpp" />
     <ClCompile Include="src\FrameGenerator.cpp" />
     <ClCompile Include="src\HudTierPass.cpp" />
+    <ClCompile Include="src\HudlessMatch.cpp" />
     <ClCompile Include="src\Log.cpp" />
     <ClCompile Include="src\MfgKernels.cpp" />
     <ClCompile Include="src\MfgPort\RuntimePayload.cpp" />
@@ -162,6 +163,8 @@
     <ClInclude Include="src\FrameGenerator.h" />
     <ClInclude Include="src\D3DCompilerLoader.h" />
     <ClInclude Include="src\HudTierPass.h" />
+    <ClInclude Include="src\HudlessColors.h" />
+    <ClInclude Include="src\HudlessMatch.h" />
     <ClInclude Include="src\rr\RayReconstruction.h" />
     <ClInclude Include="src\rr\RrMath.h" />
     <ClInclude Include="src\rr\RrShaders.h" />

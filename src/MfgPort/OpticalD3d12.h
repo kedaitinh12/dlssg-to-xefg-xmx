@@ -76,6 +76,7 @@ namespace xefg_optical_d3d12
 		std::string cleanerUiReason = "off";
 		bool cleanerUiByPicture = false; // it can go by the game's pictures without interface, once it's usable
 		HudTier::CleanerUiBy cleanerUiBy = HudTier::CleanerUiBy::Itself; // and whether the last composition did
+		bool cleanerUiJudges = false; // it's still for Cleaner UI to say whether those are of use (HudColorsLink::Judges)
 		bool cleanerUiCanFeed = false; // the next pair's pictures without interface can go to XeFG in place of the shown ones
 
 		// DX-W: compositions in waves of 32 (RDNA 2)
@@ -184,6 +185,9 @@ namespace xefg_optical_d3d12
 		bool runCleanerUi = false,
 		bool runCleanerUiProbe = false,
 		bool cleanerUiLayer = true) noexcept;
+
+	// Whether those pictures have other colors than the shown ones, for whoever learns and adapts them (src/HudlessMatch.h)
+	OpticalD3d12Policy::HudColorsLink& CleanerUiColors() noexcept;
 
 	// Cleaner UI by the game's picture without interface compares it pixel by pixel with the shown one: whether either is whole, of the output's
 	// size and of a format that it reads

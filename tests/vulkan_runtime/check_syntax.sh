@@ -91,6 +91,7 @@ sources=(
 	src/Log.cpp
 	src/MvEdgeFixPolicy.h
 	src/HudTierPass.cpp
+	src/HudlessMatch.cpp
 	src/FrameGenerator.cpp
 	src/RealVendor.cpp
 	src/VtableHooks.h

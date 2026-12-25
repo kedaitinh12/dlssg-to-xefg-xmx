@@ -300,6 +300,7 @@ struct SharpHudStats
     uint64_t sharpFrames = 0;
     bool cleanerUiReady = false;
     bool cleanerUiActive = false;
+    bool cleanerUiRuns = false; // the same but for a frame or two without it, for the menu
     bool cleanerUiByImage = false; // it can go by the game's pictures without interface
     HudTier::CleanerUiBy cleanerUiBy = HudTier::CleanerUiBy::Itself; // and whether the last composition did
     std::string cleanerUiReason = "off";

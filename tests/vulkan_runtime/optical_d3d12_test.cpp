@@ -3,16 +3,19 @@
 // 128-slot fence-retired ring, 51-word RootConstWordTracker, odd MV map sizing,
 // and OpticalD3d12StateMachine invariants).
 
+#include "HudlessColors.h"
 #include "MfgPort/OpticalD3d12Policy.h"
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <memory>
 #include <string_view>
+#include <vector>
 
 namespace
 {
@@ -976,6 +979,163 @@ void TestHudBareWatch()
 	}
 }
 
+// The same picture with colors that something changes afterwards, as ReShade's effects or RenoDX do, and who learns how
+void TestHudBareWatchColors()
+{
+	using namespace OpticalD3d12Policy;
+	using State = HudColorsLink::State;
+	using Is = HudTier::CleanerUiBy;
+	constexpr uint32_t kTiles = 8160u;
+	struct Game
+	{
+		HudBareWatch watch;
+		HudColorsLink link;
+		uint32_t counts[VulkanPolicy::kHudBareCounts]{};
+		uint32_t waited = 0u; // pairs until it was used
+		void Run(uint32_t pairs, uint32_t moved, uint32_t differ, int32_t along = 0, uint32_t late = 0u, bool matched = false)
+		{
+			for (uint32_t i = 0; i < pairs; ++i)
+			{
+				if (matched) link.MatchedPair();
+				if (watch.Use() || watch.Look()) { counts[0] += differ; counts[1] += 1u; counts[2] += moved; counts[3] += uint32_t(along); counts[10] += late; }
+				if (watch.Pair(counts, kTiles, link.Now() == State::Matched)) link.Judged(watch);
+				waited = watch.Use() ? waited : waited + 1u;
+			}
+		}
+	};
+	{
+		// Nearly all of it differs: it's asked for with the shown colors. It isn't used with them at once, but soon, and then it stays so
+		Game g;
+		CHECK(g.link.Judges(g.watch.By()));
+		g.Run(9u, 6000u, 5800u);
+		CHECK(!g.watch.Use() && g.watch.Refusals() == 1u && g.watch.Differs() && g.link.Now() == State::Asked && g.watch.By() == Is::HudlessWrong);
+		CHECK(g.link.Judges(g.watch.By()));
+		g.Run(1u, 6000u, 300u, 0, 0u, true);
+		CHECK(g.link.Now() == State::Matched && g.watch.Matched() && !g.watch.Use() && g.watch.By() == Is::LookingMatched);
+		g.Run(16u, 6000u, 300u, 0, 0u, true);
+		CHECK(!g.watch.Use()); // the first ones were still the game's own, and these are looked at
+		g.Run(40u, 6000u, 300u, 0, 0u, true);
+		CHECK(g.watch.Use() && g.watch.Known() && g.watch.By() == Is::HudlessMatched && HudTier::GoesByHudless(g.watch.By()) && !g.link.Failed());
+		g.Run(3000u, 6000u, 300u, 0, 0u, true);
+		CHECK(g.watch.Use() && g.link.Now() == State::Matched && g.link.Judges(g.watch.By()));
+		// Something else changes the colors now: it's turned down, and then the game's own is looked at again
+		g.Run(40u, 6000u, 5800u, 0, 0u, true);
+		CHECK(!g.watch.Use() && g.link.Now() == State::Refused);
+		g.link.Stopped(true);
+		CHECK(g.link.Now() == State::Own && g.link.Failed());
+		g.Run(60u, 6000u, 300u);
+		CHECK(!g.watch.Matched() && g.watch.Use() && g.watch.Known() && g.watch.By() == Is::Hudless && !g.link.Failed());
+	}
+	{
+		// With the learnt colors a part of the scene goes along, which they are wrong about. That isn't fine, but it isn't left for good
+		Game g;
+		g.Run(9u, 6000u, 5800u);
+		g.Run(80u, 6000u, 600u, 9 * 80, 0u, true);
+		CHECK(!g.watch.Use() && !g.watch.Lacks() && g.link.Now() == State::Refused);
+	}
+	{
+		// Nothing differs with them: the picture may have the interface in it
+		Game g;
+		g.Run(9u, 6000u, 5800u);
+		g.Run(100u, 6000u, 0u, 0, 0u, true);
+		CHECK(!g.watch.Use() && g.link.Now() == State::Matched);
+		g.Run(400u, 6000u, 0u, 0, 0u, true);
+		CHECK(g.link.Now() == State::Refused);
+	}
+	{
+		// The frame before's isn't one with other colors. And one that has been tried in vain leaves the verdict to others for a while
+		Game g;
+		g.Run(400u, 6000u, 5500u, 0, 5400u);
+		CHECK(g.link.Now() == State::Own && g.watch.By() == Is::HudlessOther && !g.link.Judges(g.watch.By()));
+		HudColorsLink link;
+		link.Stopped(true);
+		CHECK(link.Waits() && !link.Judges(Is::HudlessWrong) && !link.Judges(Is::Looking));
+		link.TryAgain();
+		CHECK(link.Judges(Is::HudlessWrong) && link.Judges(Is::Looking) && !link.Judges(Is::Hudless) && !link.Judges(Is::HudlessHasHud) && !link.Judges(Is::HudlessLacks));
+	}
+	{
+		// After a loading screen, where nothing is alike, it's back within seconds and not a minute
+		Game g;
+		g.Run(60u, 4000u, 300u);
+		CHECK(g.watch.Known());
+		g.Run(1200u, 8000u, 7800u);
+		CHECK(!g.watch.Use() && g.link.Now() == State::Asked);
+		g.waited = 0u;
+		g.Run(1000u, 4000u, 300u);
+		CHECK(g.watch.Use() && g.watch.Known() && g.waited <= 100u && g.link.Now() == State::Own);
+		// While one that differs in half of it is looked at less and less often, as before
+		Game slow;
+		slow.Run(2200u, 8000u, 4000u);
+		slow.waited = 0u;
+		slow.Run(3000u, 4000u, 300u);
+		CHECK(slow.watch.Use() && slow.waited > 200u);
+	}
+}
+
+void TestHudlessColors()
+{
+	using namespace HudlessColors;
+	// Pixels of a made-up frame, a fifth of them under interface, which is translucent
+	const auto pack = [](const Color& c) {
+		const auto part = [](float v) { return uint32_t(std::clamp(v, 0.0f, 1.0f) * 1023.0f + 0.5f); };
+		return part(c[0]) | part(c[1]) << 10 | part(c[2]) << 20;
+	};
+	const auto frame = [&](const auto& change, bool interface, uint32_t seed) {
+		std::vector<Sample> samples;
+		uint32_t state = seed;
+		const auto random = [&] { state = state * 1664525u + 1013904223u; return float(state >> 8) / float(1u << 24); };
+		for (uint32_t i = 0; i < 12000u; ++i)
+		{
+			const float light = random();
+			const Color own{ light * (0.5f + 0.5f * random()), light * (0.6f + 0.4f * random()), light * (0.4f + 0.6f * random()) };
+			Color shown = change(own);
+			if (interface && i % 5u == 0u)
+				for (uint32_t k = 0; k < 3u; ++k) shown[k] = i % 10u == 0u ? 0.95f : 0.3f * shown[k] + 0.05f;
+			samples.push_back({ pack(own), pack(shown), 0.01f });
+		}
+		return samples;
+	};
+	const auto grade = [](const Color& c) { // a contrast curve, more saturation and a warm tint
+		const float grey = 0.3f * c[0] + 0.6f * c[1] + 0.1f * c[2];
+		Color out{};
+		for (uint32_t k = 0; k < 3u; ++k)
+		{
+			const float v = std::clamp(grey + 1.25f * (c[k] - grey), 0.0f, 1.0f);
+			out[k] = std::pow(v, 0.8f) * (k == 0u ? 1.0f : k == 1u ? 0.96f : 0.88f);
+		}
+		return out;
+	};
+	const auto same = [](const Color& c) { return c; };
+	const auto graded = Learn(frame(grade, true, 1u));
+	CHECK(graded.Known() && !graded.Plain() && graded.over && graded.fits > 0.75f && graded.moves > 0.02f);
+	// Of another frame, all that isn't interface is as the map says
+	const auto others = frame(grade, false, 77u);
+	CHECK(graded.Fits(others) > 0.98f && graded.Fits(frame(same, false, 77u)) < 0.3f);
+	double off = 0.0;
+	for (const auto& s : others)
+	{
+		const Color y = graded(Unpack(s.bare)), seen = Unpack(s.shown);
+		off += (std::max)({ std::abs(y[0] - seen[0]), std::abs(y[1] - seen[1]), std::abs(y[2] - seen[2]) });
+	}
+	CHECK(off / others.size() < 0.006);
+	// What the pass reads of it: the curves' ends, and the cube's middle for nothing
+	std::vector<uint32_t> words(Words);
+	graded.Pack(words.data());
+	CHECK(std::bit_cast<float>(words[0]) == graded.slack && std::bit_cast<float>(words[1]) == graded.slackAround && words[2] == graded.change);
+	CHECK((words[Head + 10u] >> 16) == (words[Head + 11u] & 0xFFFFu));
+	Map empty;
+	std::vector<uint32_t> nothing(Words);
+	empty.Pack(nothing.data());
+	CHECK(nothing[Head + CurveWords] == (1023u | 1023u << 11 | 511u << 22));
+	// The same colors, no interface over them, no colors at all, and another picture
+	CHECK(Learn(frame(same, true, 3u)).Known() && Learn(frame(same, true, 3u)).Plain());
+	CHECK(Learn(frame(grade, false, 4u)).Known() && !Learn(frame(grade, false, 4u)).over);
+	CHECK(!Learn(frame([](const Color&) { return Color{ 0.02f, 0.02f, 0.02f }; }, true, 5u)).Known());
+	auto torn = frame(grade, true, 6u);
+	for (size_t i = 0; i < torn.size(); ++i) torn[i].shown = torn[(i * 7919u + 13u) % torn.size()].shown;
+	CHECK(!Learn(torn).Known());
+}
+
 void TestComposeWave32Gate()
 {
 	using namespace OpticalD3d12Policy;
@@ -1002,6 +1162,8 @@ void TestComposeWave32Gate()
 int main()
 {
 	TestHudBareWatch();
+	TestHudBareWatchColors();
+	TestHudlessColors();
 	TestComposeWave32Gate();
 	TestGatePriorityOrder();
 	Test51WordRootConstantsAndMapSizing();

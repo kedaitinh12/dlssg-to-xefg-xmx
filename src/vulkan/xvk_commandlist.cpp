@@ -3,6 +3,7 @@
 #include "../MfgPort/Dp4aNetworkPort.h"
 #include "../MfgPort/OpticalD3d12Policy.h"
 #include "../MfgPort/Cuda/cuda_route.h"
+#include <bit>
 
 namespace xvk {
 
@@ -932,7 +933,7 @@ bool CommandList::EnsureHudImages(uint32_t w, uint32_t h, uint32_t pair)
     if (ok && given && hud_.watched != pair) {
         hud_.watched = pair;
         const auto& watch = hud_.watch;
-        if (hud_.watch.Pair(hud_.counted, tilesX * tilesY))
+        if (hud_.watch.Pair(hud_.counted, tilesX * tilesY) && (!watch.Refused() || std::has_single_bit(watch.Refusals())))
             Log("cleaner_ui_image {\"state\":\"%s\",\"differs\":%u,\"as_frame_before\":%u,\"as_frame_after\":%u,\"with_the_scene\":%u}",
                 HudTier::CleanerUiByName(watch.By()), watch.Share(), watch.Late(), watch.Early(), watch.Along());
     }
@@ -1576,8 +1577,8 @@ bool CommandList::PrepareCleanerUi(ResolvedDispatch& pool, const PipelineState::
     if (firstByImage && hud_.byImage) {
         // How far the interface that moves went: roughly, to a part of a pixel, and by the tiles around
         auto& coarse = passes.passes[passes.passCount++];
-        if (!addLists(use, false) || !addImage(use, 8, hud_.smalls[bareBefore], kTile, false) || !addImage(use, 9, hud_.smalls[bareNow], kTile, false) ||
-            !addImage(use, 64, hud_.sways[0], kLayer, true) || !finishByImage(coarse, kSwayCoarse, 0u, 0u))
+        if (!share(use, {27u, 28u}) || !addLists(use, false) || !addImage(use, 8, hud_.smalls[bareBefore], kTile, false) ||
+            !addImage(use, 9, hud_.smalls[bareNow], kTile, false) || !addImage(use, 64, hud_.sways[0], kLayer, true) || !finishByImage(coarse, kSwayCoarse, 0u, 0u))
             return false;
         ofTrials(coarse);
         auto& fine = passes.passes[passes.passCount++];
@@ -2087,7 +2088,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         hud_.bareCurrent ^= 1u;
         hud_.barePair = uiPair;
     }
-    device_->NoteSharpHud(sharp, cleanerUi, hud_.byImage ? hud_.by == HudTier::CleanerUiBy::Hudless : hud_.remembered, hud_.by, byQuads || ownInterface,
+    device_->NoteSharpHud(sharp, cleanerUi, hud_.byImage ? HudTier::GoesByHudless(hud_.by) : hud_.remembered, hud_.by, byQuads || ownInterface,
                           sharpReason, cleanerUiReason);
     if (useColMap) {
         colTracker_.OnColumnsConsumed();

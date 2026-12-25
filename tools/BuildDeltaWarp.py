@@ -643,10 +643,10 @@ OPTICAL_SHADERS: list[dict] = [
 
 COLUMN_SPLAT_NAMES = {"DeltaSplatInverted", "DeltaSplatStandard", "DeltaMotionMapColumns"}
 
-# Sharper motion and Cleaner UI on Vulkan: Delta-FG build 80's compositions by quads and Cleaner UI's passes, as they are in its build 89 (v13,
+# Sharper motion and Cleaner UI on Vulkan: Delta-FG build 80's compositions by quads and Cleaner UI's passes, as they are in its build 91 (v15,
 # github.com/Valarck82/xefg-FakeMichau-tuned-by-Valarck, where the files begin with Tuned), from its own sources in build80/. Only their
 # binding numbers change: its images to write to and its sampler go where XeFG's programs have theirs.
-SHARP_HUD_SOURCE_COMMIT = "424b3f3"
+SHARP_HUD_SOURCE_COMMIT = "6956bfb"
 
 
 def _sharp_hud(name: str, source: str, array: str, bindings: list[int], defines: list[str] = [], local_size: str = "8x8x1") -> dict:
@@ -698,7 +698,7 @@ SHARP_HUD_SHADERS += [
 # Cleaner UI by the image without interface that a game gives
 SHARP_HUD_SHADERS += [
     _sharp_hud("DeltaHudBare", "DeltaHudBare", "HudBare", [3, 4, 11, 14, 16, 20, 21, 32]),
-    _sharp_hud("DeltaHudSwayCoarse", "DeltaHudSway", "SwayCoarse", [8, 9, 14, 32], ["COARSE"]),
+    _sharp_hud("DeltaHudSwayCoarse", "DeltaHudSway", "SwayCoarse", [8, 9, 14, 27, 28, 32], ["COARSE"]),
     _sharp_hud("DeltaHudSwayFine", "DeltaHudSway", "SwayFine", [3, 4, 8, 9, 13, 14, 15, 19, 20, 21, 32], ["FINE"]),
     _sharp_hud("DeltaHudSwaySpread", "DeltaHudSway", "SwaySpread", [13, 14, 15, 32], ["SPREAD"]),
     _sharp_hud("DeltaHudTilesBare", "DeltaHudTiles", "HudTilesBare", [8, 9, 13, 15, 17, 19, 27, 28, 32], ["BARE"]),

@@ -6,7 +6,8 @@ layout(local_size_x = 8, local_size_y = 8) in;
 
 // "Cleaner UI" where the game gives an image without the interface: how far the interface that doesn't stay in its place went between the
 // two real frames, as the one of a game that sways with the camera, for DeltaHudSway.glsl. Once per pair, a group per tile of 16 x 16
-// pixels that DeltaHudBare.comp found it in. COARSE: the best of all the places up to 56 pixels away, by images of a quarter of the size.
+// pixels that DeltaHudBare.comp found it in. COARSE: the best of all the places up to 56 pixels away, by images of a quarter of the size, and
+// if it's in none of them, up to as far from where it would be if it went with the scene.
 // FINE: which of the places that the tiles around say is the best one, and to a part of a pixel. SPREAD, a thread for each of all the
 // tiles: the same for the ones that are part of the same thing, and for the ones without interface what the nearest one with it has
 layout(push_constant) uniform Params
@@ -21,6 +22,7 @@ layout(set = 0, binding = 14, rgba16f) uniform writeonly image2D image; // xy: h
 layout(set = 0, binding = 32) readonly buffer Lists { uint lists[]; };
 #include "DeltaHudLists.glsl"
 const float Nowhere = 1000.0;
+#define Past (-1.0 - float(pc.flowLast.w & 255u)) // a tile that interface goes past, in this pair
 float most(vec2 v) { return max(v.x, v.y); }
 
 #ifndef SPREAD
@@ -30,9 +32,22 @@ float small(texture2D of, ivec2 at) { return any(lessThan(at, ivec2(0))) || any(
 #endif
 
 #ifdef COARSE
+layout(set = 0, binding = 27) uniform utexture2D map0; // the motion map's, for where the scene goes
+layout(set = 0, binding = 28) uniform utexture2D map1;
+#define HOLE 0x7FFE7FFFu // as DeltaMotionMap.comp's
+#define BORDER 0x7FFF7FFFu
 const int Range = 14, Window = 12, Before = 4, Region = Window + 2 * Range, Side = 2 * Range + 1;
 shared float here[Window * Window], there[Region * Region], costs[Side * Side], leasts[64];
-shared vec2 places[64];
+shared vec2 places[64], scenes[64], nearAt;
+shared float whole, nearLeast, nearNext; shared bool again;
+
+// How far the scene goes at a place, in pixels
+vec2 sceneAt(vec2 p)
+{
+    const ivec2 cell = clamp(ivec2(p * pc.size.zw * pc.cells.xy), ivec2(0), pc.motionOrigin.zw - 1) + 1;
+    const uint near = texelFetch(map0, cell, 0).x; const uvec2 more = texelFetch(map1, cell, 0).xy;
+    return -(near == HOLE ? uintBitsToFloat(more) : unpackHalf2x16(near == BORDER ? more.x : near)) * pc.cells.zw * (1.0 + pc.flowStep.w);
+}
 
 void main()
 {
@@ -41,38 +56,67 @@ void main()
     const int id = int(gl_LocalInvocationIndex);
     const ivec2 from = ivec2(tile) * 4 - Before;
     for (int i = id; i < Window * Window; i += 64) here[i] = small(smallB, from + ivec2(i % Window, i / Window));
-    for (int i = id; i < Region * Region; i += 64) there[i] = small(smallA, from - Range + ivec2(i % Region, i / Region));
+    scenes[id] = sceneAt((vec2(tile) + 0.5) * 16.0 + (vec2(id & 7, id >> 3) - 3.5) * 0.1 * float(pc.limit.y));
+    if (id == 0) { whole = 0.125; again = false; }
     barrier();
-    // Every other texel, as on a chessboard. The nearest of those that are as good
-    float least = 1e9; vec2 at = vec2(0.0);
-    for (int c = id; c < Side * Side; c += 64)
+    if (id == 0) for (int i = 0; i < Window * Window; i++) whole += 0.5 * here[i];
+    // Where most of the scene around goes, if that is far: what is over a thing of the scene goes there too, or near
+    float backed = 0.0; const float far = most(abs(scenes[id]));
+    if (far > 30.0 && far < 1000.0) for (int i = 0; i < 64; i++) if (most(abs(scenes[i] - scenes[id])) < 24.0) { const vec2 o = vec2(i & 7, i >> 3) - 3.5; backed += 1.0 / (1.0 + 0.5 * dot(o, o)); }
+    leasts[id] = backed;
+    barrier();
+    vec2 with = vec2(0.0);
     {
-        const ivec2 d = ivec2(c % Side, c / Side); // where it was
-        const vec2 went = vec2(Range - d);
-        float sum = 0.003 * (abs(went.x) + abs(went.y));
-        for (int y = 0; y < Window; y++) for (int x = y & 1; x < Window; x += 2)
-            sum += abs(here[y * Window + x] - there[(y + d.y) * Region + x + d.x]);
-        costs[c] = sum;
-        if (sum < least) { least = sum; at = went; }
+        int first = 0;
+        [[unroll]] for (int i = 1; i < 64; i++) if (leasts[i] > leasts[first]) first = i;
+        if (leasts[first] >= 1.0) with = round(scenes[first] / 4.0);
     }
-    leasts[id] = least; places[id] = at;
     barrier();
-    [[unroll]] for (int i = 0; i < 64; i++) if (leasts[i] < least) { least = leasts[i]; at = places[i]; }
-    barrier();
-    // How much worse the best of the others is, but the ones next to it: among marks that repeat, not much
-    float next = 1e9;
-    for (int c = id; c < Side * Side; c += 64) if (most(abs(vec2(Range - ivec2(c % Side, c / Side)) - at)) > 1.5) next = min(next, costs[c]);
-    leasts[id] = next;
-    barrier();
+    // First around where it is, and if it isn't there, around where it would be if it went with the scene
+    vec2 at; float least, next;
+    for (int turn = 0; turn < 2; turn++)
+    {
+        const vec2 around = turn == 0 ? vec2(0.0) : with;
+        const ivec2 region = from - ivec2(around) - Range;
+        for (int i = id; i < Region * Region; i += 64) there[i] = small(smallA, region + ivec2(i % Region, i / Region));
+        barrier();
+        // Every other texel, as on a chessboard. The nearest of those that are as good
+        least = 1e9; at = vec2(0.0);
+        for (int c = id; c < Side * Side; c += 64)
+        {
+            const ivec2 d = ivec2(c % Side, c / Side); // where it was
+            const vec2 went = vec2(Range - d);
+            float sum = 0.003 * (abs(went.x) + abs(went.y));
+            for (int y = 0; y < Window; y++) for (int x = y & 1; x < Window; x += 2)
+                sum += abs(here[y * Window + x] - there[(y + d.y) * Region + x + d.x]);
+            costs[c] = sum;
+            if (sum < least) { least = sum; at = went; }
+        }
+        leasts[id] = least; places[id] = at;
+        barrier();
+        [[unroll]] for (int i = 0; i < 64; i++) if (leasts[i] < least) { least = leasts[i]; at = places[i]; }
+        barrier();
+        // How much worse the best of the others is, but the ones next to it: among marks that repeat, not much
+        next = 1e9;
+        for (int c = id; c < Side * Side; c += 64) if (most(abs(vec2(Range - ivec2(c % Side, c / Side)) - at)) > 1.5) next = min(next, costs[c]);
+        leasts[id] = next;
+        barrier();
+        [[unroll]] for (int i = 0; i < 64; i++) next = min(next, leasts[i]);
+        // To a part of a texel, by how much worse the ones next to it are
+        const ivec2 place = Range - ivec2(at); const int c = place.y * Side + place.x;
+        if (place.x > 0 && place.x < Side - 1) at.x -= 0.5 * (costs[c - 1] - costs[c + 1]) / max(max(costs[c - 1], costs[c + 1]) - least, 1e-4);
+        if (place.y > 0 && place.y < Side - 1) at.y -= 0.5 * (costs[c - Side] - costs[c + Side]) / max(max(costs[c - Side], costs[c + Side]) - least, 1e-4);
+        at += around;
+        if (turn == 0)
+        {
+            if (id == 0) { nearAt = at; nearLeast = least; nearNext = next; again = least > 0.2 * whole && with != vec2(0.0); }
+            barrier();
+            if (!again) break;
+        }
+        else if (least > 0.5 * nearLeast) { at = nearAt; least = nearLeast; next = nearNext; } // it has to be clear
+    }
     if (id != 0) return;
-    [[unroll]] for (int i = 1; i < 64; i++) next = min(next, leasts[i]);
-    // To a part of a texel, by how much worse the ones next to it are
-    const ivec2 place = Range - ivec2(at); const int c = place.y * Side + place.x;
-    if (place.x > 0 && place.x < Side - 1) at.x -= 0.5 * (costs[c - 1] - costs[c + 1]) / max(max(costs[c - 1], costs[c + 1]) - least, 1e-4);
-    if (place.y > 0 && place.y < Side - 1) at.y -= 0.5 * (costs[c - Side] - costs[c + Side]) / max(max(costs[c - Side], costs[c + Side]) - least, 1e-4);
-    float all = 0.125;
-    for (int i = 0; i < Window * Window; i++) all += 0.5 * here[i];
-    const float sure = (next - least) / all;
+    const float sure = (next - least) / whole;
     // Which way its edges go: along them it can't be told how far it went
     vec3 edges = vec3(0.0);
     for (int y = 1; y < Window - 1; y++) for (int x = 1; x < Window - 1; x++)
@@ -94,7 +138,7 @@ layout(set = 0, binding = 19) uniform sampler bilinear;
 layout(set = 0, binding = 20) uniform texture2D shownA;
 layout(set = 0, binding = 21) uniform texture2D shownB;
 #include "DeltaHudApart.glsl"
-const int Tries = 13, Still = 9, Turned = 12, Wide = 16, Window = 24, Range = 2, Region = Window + 2 * Range, Side = 2 * Range + 1;
+const int Tries = 14, Still = 9, Turned = 13, Wide = 16, Window = 24, Range = 2, Region = Window + 2 * Range, Side = 2 * Range + 1;
 shared vec3 said[64]; // how far, and how much that counts
 shared float backed[64], agreed[Tries], here[Window * Window], there[Region * Region], costs[Side * Side];
 shared vec2 tried[Tries]; shared uint wide[Tries];
@@ -152,8 +196,8 @@ void main()
     barrier();
     if (id == 0)
     {
-        // What this tile and the ones next to it say, that it stays, and the two that the most tiles say
-        int first = 0, second = 0; float whole = 1e-6, other = 0.0, stay = 0.0, going = 0.0, together = 0.0;
+        // What this tile and the ones next to it say, that it stays, and the three that the most tiles say
+        int first = 0, second = 0, third = 0; float whole = 1e-6, other = 0.0, another = 0.0, stay = 0.0, going = 0.0, together = 0.0;
         for (int i = 0; i < 64; i++)
         {
             whole += said[i].z; if (backed[i] > backed[first]) first = i;
@@ -161,9 +205,10 @@ void main()
             else if (most(abs(said[i].xy)) >= 5.0) { going += said[i].z; together = max(together, backed[i]); }
         }
         for (int i = 0; i < 64; i++) if (most(abs(said[i].xy - said[first].xy)) >= 4.5 && backed[i] > other) { other = backed[i]; second = i; }
+        for (int i = 0; i < 64; i++) if (most(abs(said[i].xy - said[first].xy)) >= 4.5 && most(abs(said[i].xy - said[second].xy)) >= 4.5 && backed[i] > another) { another = backed[i]; third = i; }
         for (int i = 0; i < Tries; i++)
         {
-            const int from = i < Still ? i : i == Still + 2 ? second : first;
+            const int from = i < Still ? i : i == Still + 2 ? second : i == Still + 3 ? third : first;
             tried[i] = i == Still ? vec2(0.0) : said[from].xy;
             agreed[i] = i == Still ? stay / whole : backed[from] / whole;
         }
@@ -269,7 +314,20 @@ void main()
     if (turning == 2u && !copy && first != Still && (lost || most(sure) < 0.3 && most(abs(went - tried[Turned])) > 3.0))
         imageStore(image, ivec2(tile), vec4(tried[Turned], 0.0, 0.0));
     else
+    {
         imageStore(image, ivec2(tile), first == Still ? vec4(0.0) : lost ? vec4(Nowhere, Nowhere, 0.0, 0.0) : vec4(went, sure));
+        // For the tiles that it goes past, farther than SPREAD looks
+        const float steps = ceil(most(abs(went)) / 8.0);
+        if (first != Still && !lost && steps > 5.0) for (float i = 1.0; i <= steps; i++)
+        {
+            const vec2 past = (vec2(tile) * 16.0 - went * i / steps) / 16.0;
+            [[unroll]] for (int k = 0; k < 4; k++)
+            {
+                const ivec2 q = ivec2(floor(past)) + ivec2(k & 1, k >> 1);
+                if (!any(lessThan(q, ivec2(0))) && !any(greaterThanEqual(q, textureSize(tiles, 0))) && texelFetch(tiles, q, 0).y == 0.0) imageStore(image, q, vec4(went, Past, i / steps));
+            }
+        }
+    }
 }
 #endif
 
@@ -283,14 +341,31 @@ void main()
     const ivec2 all = textureSize(tiles, 0), tile = ivec2(gl_GlobalInvocationID.xy);
     // Without any, nobody reads it (DeltaHudTiles.comp)
     if (any(greaterThanEqual(tile, all)) || lists[SwayingAt] == 0u) return;
-    int least = 1000; ivec2 at = tile; float kind = 0.0;
+    int least = 1000; ivec2 at = tile; float kind = 0.0; bool blind = false;
     for (int y = -Far; y <= Far; y++) for (int x = -Far; x <= Far; x++)
     {
-        const ivec2 q = tile + ivec2(x, y); const int away = x * x + y * y;
+        const ivec2 q = tile + ivec2(x, y); int away = x * x + y * y;
         const float has = any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, all)) ? 0.0 : texelFetch(tiles, q, 0).y;
+        // One that can't tell whether it moves, by the ones next to it if they can: a bar that jumps far comes in pieces otherwise
+        const bool unsure = has > 0.9 && has < 0.96;
+        if (away == 0) blind = unsure;
+        if (unsure) away += away == 0 ? 8 : 40;
         if (has > 0.0 && away < least) { least = away; at = q; kind = has; }
     }
     vec2 v = kind == 0.0 ? vec2(Nowhere) : vec2(0.0);
+    if (kind == 0.0) { const vec4 past = texelFetch(found, tile, 0); if (past.z == Past)
+        {
+            // If the ones next to where it came from say so too
+            const ivec2 from = ivec2(floor(vec2(tile) + 0.5 + past.xy * past.w / 16.0)); int same = 0;
+            for (int i = 0; i < 9; i++)
+            {
+                const ivec2 q = from + ivec2(i % 3, i / 3) - 1;
+                if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, all)) || texelFetch(tiles, q, 0).y == 0.0) continue;
+                if (most(abs(texelFetch(found, q, 0).xy - past.xy)) < 3.0) same++;
+            }
+            if (same >= 3) v = past.xy;
+        }
+    }
     if (kind > 0.0 && kind < 0.9)
     {
         // A tile can't be sure along an edge, or among marks that repeat, and the ones around may be
@@ -346,6 +421,8 @@ void main()
             else if (mean.x < 0.5 * Nowhere && many > 1 && with >= 0.45 * others) v = mean;
         }
     }
+    // But only if those moved a lot: next to a map that turns its rim stays
+    if (blind && (v.x == Nowhere || most(abs(v)) < 20.0)) v = vec2(0.0);
     imageStore(image, tile, vec4(v, 0.0, 0.0));
 }
 #endif

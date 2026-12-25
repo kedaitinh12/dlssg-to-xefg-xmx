@@ -142,6 +142,18 @@ vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 deta
 
 #ifdef SWAY
 #include "DeltaHudSway.glsl"
+// Whether interface is in the same place in the other frame too, over the scene that this one has there
+bool stuck(vec3 went, vec3 behind, texture2D shown, texture2D bare, vec2 at)
+{
+    const vec3 there = textureLod(sampler2D(shown, bilinear), at, 0.0).xyz, scene = textureLod(sampler2D(bare, bilinear), at, 0.0).xyz;
+    return apart(there, scene) && most(abs(went - there)) < 0.1 + min(most(abs(behind - scene)), 0.2);
+}
+// As the one above, by two places. both: whether the second one counts
+float strays(vec3 seenA, vec3 sceneA, vec3 seenB, vec3 sceneB, vec4 at, vec4 stays, bool both)
+{
+    return float((strays(seenA, sceneA, warpB, bareB, at.xy) && (!both || strays(seenA, sceneA, warpB, bareB, stays.xy))) ||
+        (strays(seenB, sceneB, warpA, bareA, at.zw) && (!both || strays(seenB, sceneB, warpA, bareA, stays.zw))));
+}
 // Where the interface that is at a pixel goes, from the older frame to the newer one. later: how much of the way it still has to go
 vec2 swayOf(vec2 at, float later)
 {
@@ -155,7 +167,7 @@ vec3 hudSway(vec2 at, vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, 
 {
     const float t = pc.flowStep.w / (1.0 + pc.flowStep.w);
     const vec2 d = swayOf(at, 1.0 - t);
-    const bool sways = dot(d, d) > 0.0;
+    const bool sways = dot(d, d) > 0.0, far = dot(d, d) > 1024.0; // far: so that it isn't alike in its old place, nor what turns next to a rim
     const vec4 from = vec4(at - t * d, at + (1.0 - t) * d) * pc.inverse; // where it is in each frame
     const vec3 wentA = textureLod(sampler2D(warpA, bilinear), from.xy, 0.0).xyz, wentB = textureLod(sampler2D(warpB, bilinear), from.zw, 0.0).xyz;
     const vec3 behindA = textureLod(sampler2D(bareA, bilinear), from.xy, 0.0).xyz, behindB = textureLod(sampler2D(bareB, bilinear), from.zw, 0.0).xyz;
@@ -171,29 +183,50 @@ vec3 hudSway(vec2 at, vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, 
     const bool panel = blurs && (hasA || hasB);
     if (panel) still = overBlurred(stillA, stillB, t, stay);
     else if (hasA || hasB) still = overScene(stillA, hereA, stillB, hereB, fine, scene, t, stay);
-    vec3 color = scene;
+    // What stays, as a crosshair, while something goes past it: neither did it come from where that would have, nor is it where that would go
+    [[branch]] if (sways && hasA && hasB && !panel && most(abs(stillA - stillB)) < most(abs(hereA - hereB)) + 0.03)
+    {
+        const vec4 ways = vec4(at - d, at + d) * pc.inverse;
+        const vec3 cameA = textureLod(sampler2D(warpA, bilinear), ways.xy, 0.0).xyz, goesB = textureLod(sampler2D(warpB, bilinear), ways.zw, 0.0).xyz;
+        const float came = apart(cameA, textureLod(sampler2D(bareA, bilinear), ways.xy, 0.0).xyz) ? most(abs(cameA - stillB)) : 1.0;
+        const float left = apart(goesB, textureLod(sampler2D(bareB, bilinear), ways.zw, 0.0).xyz) ? most(abs(goesB - stillA)) : 1.0;
+        if (max(came, left) > 0.3) return still;
+    }
+    vec3 color = scene; float found = 0.0;
     if (goneA && goneB)
     {
         const vec3 gone = overScene(wentA, behindA, wentB, behindB, vec3(0.0, 0.0, 1.0), scene, step(0.499, t), same);
         // Not alike, as in a map that turns or a number that changes: as in the nearer frame, since both would be a copy of each. But if it is
         // where it stays, it's of something else, next to it. What differs little is still the same one, however little the scene behind it changed
-        color = mix(gone, still, stay * (1.0 - max(same, LINEAR(0.25, 0.1, differ))));
+        found = max(same, LINEAR(0.25, 0.1, differ));
+        color = mix(gone, still, stay * (1.0 - found));
+        // One of them may be what stays there, over the one that goes
+        [[branch]] if (far && found < 0.5)
+        {
+            const bool stuckA = stuck(wentA, behindA, warpB, bareB, from.xy), stuckB = stuck(wentB, behindB, warpA, bareA, from.zw);
+            if (stuckA != stuckB) color = stuckA ? overOne(wentB, behindB, vec2(0.0), scene, false, 1.0) : overOne(wentA, behindA, vec2(0.0), scene, true, 0.0);
+            else if (stuckA) color = scene;
+            if (stuckA || stuckB) found = 1.0;
+        }
     }
     else if ((goneA || goneB) && (hasA || hasB))
     {
         // Its edge, or what is there in one frame alone. Not where neither of them has any: what goes past there, both have
-        color = overOne(goneA ? wentA : wentB, goneA ? behindA : behindB, vec2(0.0), scene, goneA, t);
+        // Not what stays in the place that it would come from
+        if (far && (goneA ? stuck(wentA, behindA, warpB, bareB, from.xy) : stuck(wentB, behindB, warpA, bareA, from.zw))) found = 1.0;
+        else color = overOne(goneA ? wentA : wentB, goneA ? behindA : behindB, vec2(0.0), scene, goneA, t);
     }
     else
     {
         // As in hudBare, but the interface that a warp finds in a frame is in the other one as far as this one goes
         const vec4 other = vec4(moved.xy + d * pc.inverse.zw, moved.zw - d * pc.inverse.xy), others = vec4(flow.xy + d * pc.inverse.zw, flow.zw - d * pc.inverse.xy);
-        const float along = mix(strays(seenA, sceneA, seenB, sceneB, other), strays(flowA, otherA, flowB, otherB, others), w[1]);
+        // Nor what stays next to it, that a warp brings here
+        const float along = mix(strays(seenA, sceneA, seenB, sceneB, other, moved, sways), strays(flowA, otherA, flowB, otherB, others, flow, sways), w[1]);
         return sways || !(hasA || hasB) ? mix(scene, own, along) : stillOver(stillA, hereA, hasA, stillB, hereB, hasB, fine, detail, scene, t, own, stays, alone);
     }
     // What goes with the scene, as names and marks over it or an effect that isn't in the images without interface, is XeFG's to make
     const vec4 away = (from - moved) / pc.inverse;
-    color = mix(color, own, LINEAR(4.0, 2.0, sqrt(max(dot(away.xy, away.xy), dot(away.zw, away.zw)))));
+    color = mix(color, own, (1.0 - found) * LINEAR(4.0, 2.0, sqrt(max(dot(away.xy, away.xy), dot(away.zw, away.zw)))));
     return panel ? mix(color, still, stay) : color;
 }
 #endif

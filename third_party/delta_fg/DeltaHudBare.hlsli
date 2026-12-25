@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Port of xefg-FakeMichau-tuned-by-Valarck (v13, commit 424b3f3: src/shaders/tuned/TunedHudBare.glsl, GPL-3.0) to HLSL.
+// Port of xefg-FakeMichau-tuned-by-Valarck (v15, commit 6956bfb: src/shaders/tuned/TunedHudBare.glsl, GPL-3.0) to HLSL.
 //
 // "Cleaner UI" where the game gives a picture without the interface, for the composition with BARE. What the shown picture has and that one
 // doesn't is interface, so there's nothing to guess: the scene of the generated frame is put together from the pictures without it, with
@@ -243,6 +243,29 @@ float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, fl
     return stillOver(q, stillA, hereA, hasA, stillB, hereB, hasB, scene, own);
 }
 #else
+// Whether interface is in the same place in the other frame too, over the scene that this one has there
+bool stuck(float3 went, float3 behind, Texture2D<float4> shown, RWByteAddressBuffer bare, float2 uv)
+{
+    const float3 there = shown.SampleLevel(bilinear, uv, 0.0f).xyz;
+    const float3 scene = bareSampled(bare, uv);
+    return apart(there, scene) && most(abs(went - there)) < 0.1f + min(most(abs(behind - scene)), 0.2f);
+}
+
+// As strays, by two places. both: whether the second one counts
+float straysBeside(float3 seenA, float3 sceneA, float3 seenB, float3 sceneB, float4 uv, float4 unmoved, bool both)
+{
+    bool so = straysFrom(seenA, sceneA, warpB, bareB, uv.xy);
+    [branch] if (so && both)
+        so = straysFrom(seenA, sceneA, warpB, bareB, unmoved.xy);
+    [branch] if (!so)
+    {
+        so = straysFrom(seenB, sceneB, warpA, bareA, uv.zw);
+        [branch] if (so && both)
+            so = straysFrom(seenB, sceneB, warpA, bareA, unmoved.zw);
+    }
+    return so ? 1.0f : 0.0f;
+}
+
 // Where the interface that is at a pixel goes, from the older frame to the newer one. later: how much of the way it still has to go
 float2 swayOf(float2 at, float later)
 {
@@ -262,6 +285,7 @@ float3 hudSway(Quad q, float2 at, float4 moved, float4 flow, float3 hereA, float
     const float t = q.later;
     const float2 d = swayOf(at, 1.0f - t);
     const bool swayed = dot(d, d) > 0.0f;
+    const bool far = dot(d, d) > 1024.0f; // so that it isn't alike in its old place, nor what turns next to a rim
     const float4 from = float4(at - t * d, at + (1.0f - t) * d) * inverse; // where it is in each frame
     const float3 wentA = warpA.SampleLevel(bilinear, from.xy, 0.0f).xyz;
     const float3 wentB = warpB.SampleLevel(bilinear, from.zw, 0.0f).xyz;
@@ -285,7 +309,19 @@ float3 hudSway(Quad q, float2 at, float4 moved, float4 flow, float3 hereA, float
     still.same = still.differ = 0.0f;
     [branch] if (panel)
         still = overBlurred(q, stillA, stillB);
+    // What stays, as a crosshair, while something goes past it: neither did it come from where that would have, nor is it where that would go
+    [branch] if (swayed && hasA && hasB && !panel && most(abs(stillA - stillB)) < most(abs(hereA - hereB)) + 0.03f)
+    {
+        const float4 ways = float4(at - d, at + d) * inverse;
+        const float3 cameA = warpA.SampleLevel(bilinear, ways.xy, 0.0f).xyz;
+        const float3 goesB = warpB.SampleLevel(bilinear, ways.zw, 0.0f).xyz;
+        const float came = apart(cameA, bareSampled(bareA, ways.xy)) ? most(abs(cameA - stillB)) : 1.0f;
+        const float left = apart(goesB, bareSampled(bareB, ways.zw)) ? most(abs(goesB - stillA)) : 1.0f;
+        if (max(came, left) > 0.3f)
+            return overScene(q, q.fine, stillA, hereA, stillB, hereB, scene, t).color;
+    }
     float3 color = scene;
+    float found = 0.0f;
     [branch] if (goneA && goneB)
     {
         const Over gone = overScene(q, float3(0.0f, 0.0f, 1.0f), wentA, behindA, wentB, behindB, scene, step(0.499f, t));
@@ -294,25 +330,44 @@ float3 hudSway(Quad q, float2 at, float4 moved, float4 flow, float3 hereA, float
         // Not alike, as in a map that turns or a number that changes: as in the nearer frame, since both would be a copy of each. But if it is
         // where it stays, it's of something else, next to it. What differs little is still the same one, however little the scene behind it
         // changed
-        color = lerp(gone.color, still.color, still.same * (1.0f - max(gone.same, BARE_LINEAR(0.25f, 0.1f, gone.differ))));
+        found = max(gone.same, BARE_LINEAR(0.25f, 0.1f, gone.differ));
+        color = lerp(gone.color, still.color, still.same * (1.0f - found));
+        // One of them may be what stays there, over the one that goes
+        [branch] if (far && found < 0.5f)
+        {
+            const bool stuckA = stuck(wentA, behindA, warpB, bareB, from.xy);
+            const bool stuckB = stuck(wentB, behindB, warpA, bareA, from.zw);
+            if (stuckA != stuckB)
+                color = overOne(q, stuckA ? wentB : wentA, stuckA ? behindB : behindA, float2(0.0f, 0.0f), scene, 1.0f);
+            else if (stuckA)
+                color = scene;
+            if (stuckA || stuckB)
+                found = 1.0f;
+        }
     }
     else if ((goneA || goneB) && (hasA || hasB))
     {
-        // Its edge, or what is there in one frame alone. Not where neither of them has any: what goes past there, both have
-        color = overOne(q, goneA ? wentA : wentB, goneA ? behindA : behindB, float2(0.0f, 0.0f), scene, goneA ? 1.0f - t : t);
+        // Its edge, or what is there in one frame alone. Not where neither of them has any: what goes past there, both have.
+        // Not what stays in the place that it would come from
+        [branch] if (far && (goneA ? stuck(wentA, behindA, warpB, bareB, from.xy) : stuck(wentB, behindB, warpA, bareA, from.zw)))
+            found = 1.0f;
+        else
+            color = overOne(q, goneA ? wentA : wentB, goneA ? behindA : behindB, float2(0.0f, 0.0f), scene, goneA ? 1.0f - t : t);
     }
     else if (swayed || !(hasA || hasB))
     {
-        // As in hudBare, but the interface that a warp finds in a frame is in the other one as far as this one goes
+        // As in hudBare, but the interface that a warp finds in a frame is in the other one as far as this one goes. Nor what stays next to it,
+        // that a warp brings here
         const float4 other = float4(moved.xy + d * inverse.zw, moved.zw - d * inverse.xy);
         const float4 others = float4(flow.xy + d * inverse.zw, flow.zw - d * inverse.xy);
-        return lerp(scene, own, lerp(strays(seenA, sceneA, seenB, sceneB, other), strays(flowA, otherA, flowB, otherB, others), w[1]));
+        return lerp(scene, own, lerp(straysBeside(seenA, sceneA, seenB, sceneB, other, moved, swayed),
+                                     straysBeside(flowA, otherA, flowB, otherB, others, flow, swayed), w[1]));
     }
     else
         return stillOver(q, stillA, hereA, hasA, stillB, hereB, hasB, scene, own);
     // What goes with the scene, as names and marks over it or an effect that isn't in the pictures without interface, is XeFG's to make
     const float4 away = (from - moved) / inverse;
-    color = lerp(color, own, BARE_LINEAR(4.0f, 2.0f, sqrt(max(dot(away.xy, away.xy), dot(away.zw, away.zw)))));
+    color = lerp(color, own, (1.0f - found) * BARE_LINEAR(4.0f, 2.0f, sqrt(max(dot(away.xy, away.xy), dot(away.zw, away.zw)))));
     return panel ? lerp(color, still.color, still.same) : color;
 }
 #endif // SWAY

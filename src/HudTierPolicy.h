@@ -77,7 +77,10 @@ namespace HudTier
 
 	// How Tier 4 found the interface in the last frame that it was in: by itself, or by the game's HUDless. That is looked at first, and until it's
 	// known to be of use the frames are XeFG's own. The ones after are by itself too, for what was seen in that HUDless
-	enum class CleanerUiBy : uint8_t { Itself = 0, Looking, Hudless, HudlessHasHud, HudlessLacks, HudlessOther, HudlessWrong };
+	enum class CleanerUiBy : uint8_t { Itself = 0, Looking, Hudless, HudlessHasHud, HudlessLacks, HudlessOther, HudlessWrong,
+		LookingMatched, HudlessMatched }; // the last two: with the shown picture's colors, which something changes after it (src/HudlessColors.h)
+
+	inline constexpr bool GoesByHudless(CleanerUiBy by) noexcept { return by == CleanerUiBy::Hudless || by == CleanerUiBy::HudlessMatched; }
 
 	// What the menu says next to the option when it's on
 	inline constexpr const char* CleanerUiOnText(CleanerUiBy by) noexcept
@@ -90,6 +93,8 @@ namespace HudTier
 		case CleanerUiBy::HudlessLacks: return "on by itself: the game's picture without HUD lacks a part of the scene";
 		case CleanerUiBy::HudlessOther: return "on by itself: the game's picture without HUD is another frame's";
 		case CleanerUiBy::HudlessWrong: return "on by itself: the game's picture without HUD looks wrong";
+		case CleanerUiBy::LookingMatched: return "looking at the game's picture without HUD, its colors adapted to the frame's";
+		case CleanerUiBy::HudlessMatched: return "on, by the game's picture without HUD, its colors adapted to the frame's";
 		default: return "on";
 		}
 	}
@@ -105,6 +110,8 @@ namespace HudTier
 		case CleanerUiBy::HudlessLacks: return "lacks_a_part_of_the_scene";
 		case CleanerUiBy::HudlessOther: return "another_frame";
 		case CleanerUiBy::HudlessWrong: return "not_of_use";
+		case CleanerUiBy::LookingMatched: return "looking_colors_adapted";
+		case CleanerUiBy::HudlessMatched: return "used_colors_adapted";
 		default: return "none";
 		}
 	}
@@ -153,6 +160,7 @@ namespace HudTier
 		bool tier4AutoEnabled = false;           // HudTier4Auto: allow Auto to escalate Tier 3 -> Tier 4
 		bool cleanerUiFirst = false;             // And at once, not only when the probes have seen the interface being dragged
 		bool cleanerUiByImage = false;           // Tier 4 can find the interface by the game's HUDLess itself on this route
+		bool cleanerUiJudges = false;            // And it's for Tier 4 to say if that is of use: it's still looking, or learns how its colors differ
 		bool cleanerUiFrozen = false;            // True while M1 measurement is active (freeze arbiter)
 	};
 
@@ -922,6 +930,18 @@ namespace HudTier
 			{
 				d.activeTier = ActiveTier::Interpolated;
 				d.reason = "hudless-ui-disabled";
+				return d;
+			}
+
+			// How many pixels differ says nothing of a HUDLess whose colors something changes afterwards, as ReShade's effects or RenoDX do: nearly all
+			// of them. Tier 4 finds that out and has the colors learnt, so up to its verdict the guard below neither runs nor counts
+			if (in.mode == Mode::Auto && in.tier4AutoEnabled && in.cleanerUiJudges && in.cleanerUiByImage && in.cleanerUiUsable && in.hasGameHudless &&
+				in.hudlessStructurallyValid && !in.hudAlpha && !in.preferNativeForWmma && !cleanerUiMissedFallback_)
+			{
+				d.wantsCleanerUi = true;
+				d.activeTier = ActiveTier::Tier4CleanerUi;
+				d.runCleanerUi = d.cleanerUiByImage = true;
+				d.reason = "auto-tier4-judges-hudless";
 				return d;
 			}
 

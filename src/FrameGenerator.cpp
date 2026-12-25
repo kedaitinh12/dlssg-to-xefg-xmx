@@ -3340,6 +3340,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	hudInputs.tier4AutoEnabled = tier4AutoOpt;
 	hudInputs.cleanerUiFirst = tier4AutoOpt;
 	hudInputs.cleanerUiByImage = hudlessWhole && optStatus.cleanerUiByPicture;
+	hudInputs.cleanerUiJudges = optStatus.cleanerUiJudges;
 	hudInputs.cleanerUiFrozen = cleanerUiFrozen;
 	hudDecision = hudTierState.Evaluate(hudInputs);
 	if (!vkd3dInterop)
@@ -3387,7 +3388,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 
 	// Only keep HUD-less capture when Tier 1 Native, Tier 2 Diff-Composite, Tier 4 Tone-Map Match, Cleaner UI by it, or diff-guard needs it.
 	if (!hudDecision.useXeFgNativeUi && !hudDecision.useHudlessAsSceneSource && !hudDecision.runHudDiffGuard && !hudDecision.runToneMapMatch &&
-		!hudDecision.cleanerUiByImage)
+		!hudDecision.cleanerUiByImage && !(hudlessWhole && hudlessMatch.Busy()))
 	{
 		hudless = nullptr;
 		hudlessFormat = DXGI_FORMAT_UNKNOWN;
@@ -4054,6 +4055,13 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			data.hudlessColor = Subrect(params, kHudlessSubrect, hudless);
 	}
 	frame.hudlessWhole = captured && hudlessCaptured && hudlessWhole;
+	frame.adaptedHudless.Reset();
+	if (frame.hudlessWhole && frame.hudless && frame.backbuffer)
+	{
+		bool recorded = false;
+		frame.adaptedHudless = hudlessMatch.Record(device.Get(), cmdList, frame.backbuffer.Get(), frame.hudless.Get(), settings.width, settings.height,
+			xefg_optical_d3d12::CleanerUiColors(), recorded);
+	}
 
 	{
 		uint32_t outBaseX = 0, outBaseY = 0, outW = 0, outH = 0;
@@ -4391,11 +4399,15 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		resetMask |= FgResetPolicy::kHudlessMismatch;
 
 	context->pairValid = captured && previous.valid && !reset && !inUiCooldown && !hudlessMismatch;
-	cleanerUiWaits = cleanerUiWait.Wait(previous.hudlessWhole, frame.hudlessWhole) && hudDecision.cleanerUiByImage;
+	// Both pictures have the game's colors, or both the shown ones'
+	const bool sameColors = (previous.adaptedHudless != nullptr) == (frame.adaptedHudless != nullptr);
+	cleanerUiWaits = cleanerUiWait.Wait(previous.hudlessWhole && sameColors, frame.hudlessWhole) && hudDecision.cleanerUiByImage;
+	if (sameColors && frame.adaptedHudless && previous.hudlessWhole)
+		xefg_optical_d3d12::CleanerUiColors().MatchedPair();
 	// Once they are known to be of use, XeFG's networks work on the pictures without interface: one that stands still in a picture that moves
 	// puts the motion that they find beside it off, most of all beside something thin, as a crosshair
 	cleanerUiFeeds = context->pairValid && hudDecision.runCleanerUi && hudDecision.cleanerUiByImage && !cleanerUiWaits && previous.hudlessWhole &&
-		frame.hudlessWhole && optStatus.cleanerUiCanFeed && hudTierPass.Available();
+		frame.hudlessWhole && sameColors && optStatus.cleanerUiCanFeed && hudTierPass.Available();
 	if (!context->pairValid)
 		context->ClearMfgDirectPair();
 	if (captured && previous.valid && context->resetLogTracker.Observe(context->pairValid, resetMask))
@@ -4535,7 +4547,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		{
 			ID3D12Resource* effective = (hudDecision.runToneMapMatch && frame.matchedHudless)
 				? frame.matchedHudless
-				: frame.hudless.Get();
+				: cleanerUiFeeds && frame.adaptedHudless ? frame.adaptedHudless.Get() : frame.hudless.Get();
 			if (hudDecision.useXeFgNativeUi && hudDecision.substituteBackbufferForHudless &&
 				frame.backbuffer && effective)
 			{
@@ -5169,10 +5181,11 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		guardCtx.pairReset = (params.next.resetHistory != 0u);
 		guardCtx.runCleanerUi = !vkd3dInterop && hudDecision.runCleanerUi && !cleanerUiWaits;
 		if (const Frame &older = context->frames[context->PrevIndex()], &newer = context->frames[context->current];
-			guardCtx.runCleanerUi && hudDecision.cleanerUiByImage && older.hudlessWhole && newer.hudlessWhole)
+			guardCtx.runCleanerUi && hudDecision.cleanerUiByImage && older.hudlessWhole && newer.hudlessWhole &&
+			(older.adaptedHudless != nullptr) == (newer.adaptedHudless != nullptr))
 		{
-			guardCtx.cleanerUiPictures[0] = older.hudless.Get();
-			guardCtx.cleanerUiPictures[1] = newer.hudless.Get();
+			guardCtx.cleanerUiPictures[0] = (older.adaptedHudless ? older.adaptedHudless : older.hudless).Get();
+			guardCtx.cleanerUiPictures[1] = (newer.adaptedHudless ? newer.adaptedHudless : newer.hudless).Get();
 			if (cleanerUiFeeds)
 			{
 				guardCtx.cleanerUiShown[0] = older.backbuffer.Get();
@@ -6758,8 +6771,9 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 						: (HudTierPass::IsUavCompatibleFormat(output->GetDesc().Format) ? output : nullptr));
 				if (compositeTarget && curFrame.backbuffer)
 				{
+					const auto fedHudless = [&](const Frame& f) { return (cleanerUiFeeds && f.adaptedHudless ? f.adaptedHudless : f.hudless).Get(); };
 					ID3D12Resource* compositeHudless = (hudDecision.runToneMapMatch && curFrame.matchedHudless)
-						? curFrame.matchedHudless : curFrame.hudless.Get();
+						? curFrame.matchedHudless : fedHudless(curFrame);
 					const bool updateDiffCounter = (frameIndex == 1) && !curFrame.rawHudRecheckRecorded;
 					if (runTier2 && runTier3 && compositeHudless && hudTierPass.HasHybridComposite())
 					{
@@ -6779,7 +6793,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 								compositeHudless, XeFGInputState, compositeTarget, OutputState,
 								updateDiffCounter, debugMagenta, hudDecision.runToneMapMatch && curFrame.matchedHudless != nullptr,
 								useHudAlpha, debugAlphaGray,
-								prevFrame.valid ? prevFrame.backbuffer.Get() : nullptr, prevFrame.valid ? prevFrame.hudless.Get() : nullptr);
+								prevFrame.valid ? prevFrame.backbuffer.Get() : nullptr, prevFrame.valid ? fedHudless(prevFrame) : nullptr);
 						}
 						// In Tier 3 Hybrid, Static HUD Mask runs alongside Tone-Map Match to lock fixed UI (crosshairs/text)
 						// sharp, and takes over completely when HUDLess is missing or Tone-Map Match is unavailable.

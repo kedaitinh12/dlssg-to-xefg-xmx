@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Precompile embedded HLSL compute shaders from src/HudTierPass.cpp, src/FrameGenerator.cpp and src/rr/RrShaders.h.
+"""Precompile embedded HLSL compute shaders from src/HudTierPass.cpp, src/FrameGenerator.cpp, src/HudlessMatch.cpp and src/rr/RrShaders.h.
 
 Extracts each shader constant directly from the C++ source (single source of truth),
 compiles it with Windows SDK fxc.exe, and writes obj/generated/HudShadersPrecompiled.h
@@ -64,6 +64,9 @@ SHADER_TABLE: tuple[ShaderSpec, ...] = (
     ShaderSpec("src/HudTierPass.cpp", "kToneMatchHlsl", "apply", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
     # src/FrameGenerator.cpp — depth resample pass (flags 0 -> fxc default /O1)
     ShaderSpec("src/FrameGenerator.cpp", "kDepthResampleHlsl", "main", "cs_5_0", "0", 0),
+    # src/HudlessMatch.cpp: Cleaner UI's picture without interface with the shown one's colors
+    ShaderSpec("src/HudlessMatch.cpp", "kHudlessColorsHlsl", "TakeCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
+    ShaderSpec("src/HudlessMatch.cpp", "kHudlessColorsHlsl", "MatchCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
     # src/rr/RrShaders.h, used by src/rr/RayReconstruction.cpp
     ShaderSpec("src/rr/RrShaders.h", "kRrPrepareHlsl", "PrepareCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
     ShaderSpec("src/rr/RrShaders.h", "kRrComposeHlsl", "ComposeCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
@@ -196,6 +199,11 @@ def discover_source_shader_calls(repo_root: Path) -> set[tuple[str, str, str, st
     rr_cpp = (repo_root / "src/rr/RayReconstruction.cpp").read_text(encoding="utf-8")
     for m in re.finditer(r'\{\s*(kRr\w+Hlsl)\s*,\s*sizeof\(\1\)\s*-\s*1\s*,\s*"([^"]+)"', rr_cpp):
         found.add(("src/rr/RrShaders.h", m.group(1), m.group(2), "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3))
+
+    # 8. HudlessMatch.cpp's, the same
+    match_cpp = (repo_root / "src/HudlessMatch.cpp").read_text(encoding="utf-8")
+    for m in re.finditer(r'\{\s*(kHudless\w+Hlsl)\s*,\s*sizeof\(\1\)\s*-\s*1\s*,\s*"([^"]+)"', match_cpp):
+        found.add(("src/HudlessMatch.cpp", m.group(1), m.group(2), "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3))
 
     return found
 

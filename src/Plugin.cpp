@@ -16,6 +16,7 @@
 #include "MfgPort/Cuda/cuda_route.h"
 #include "MfgPort/Wmma/MfgUNetChainPolicy.h"
 #include "HudTierPolicy.h"
+#include "HudlessMatch.h"
 #include "MvEdgeFixPolicy.h"
 #include "AmdFlipMeterReg.h"
 #include "AmdLinAlgUnlock.h"
@@ -1756,7 +1757,7 @@ namespace
 				else if (!Plugin::CleanerUiMayRun())
 					badge = "off";
 				else if (isVulkan)
-					badge = vkSt.cleanerUiActive || (vkSt.cleanerUiUsable && vkSt.cleanerUiBy == HudTier::CleanerUiBy::Looking) ?
+					badge = vkSt.cleanerUiRuns || (vkSt.cleanerUiUsable && vkSt.cleanerUiBy == HudTier::CleanerUiBy::Looking) ?
 						HudTier::CleanerUiOnText(vkSt.cleanerUiBy) : vkSt.cleanerUiUsable && vkSt.cleanerUiFrames == 0u ? "waiting" :
 						"off: " + (vkSt.cleanerUiReason.empty() ? std::string("unavailable") : vkSt.cleanerUiReason);
 				else if (!optSt.enabled && optSt.reason == "off_in_menu")
@@ -1771,6 +1772,11 @@ namespace
 					badge = "off: " + (optSt.cleanerUiReason.empty() ? std::string("unavailable") : optSt.cleanerUiReason);
 				api->SameLine();
 				api->TextDisabled(("[" + badge + "]").c_str());
+				if (!isVulkan && optSt.cleanerUiActive && xefg_optical_d3d12::CleanerUiColors().Failed())
+				{
+					if (const auto mods = HudlessMatch::Mods(); !mods.empty())
+						api->TextDisabled(("The game's picture without HUD doesn't match the frame, maybe because of " + mods).c_str());
+				}
 			}
 			HelpMarker("On by default: Auto uses Tier 4 (Cleaner UI) instead of Tier 1 and Tier 3. It stops the HUD from being\n"
 					   "dragged along with the scene, and turns on \"Warp colors in composition\" for itself.\n"

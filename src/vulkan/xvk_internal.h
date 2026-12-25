@@ -1391,6 +1391,7 @@ private:
     std::atomic<bool> lastByQuads_{true}; // the last composition, or none yet, or it would be without XeFG's interface: Cleaner UI goes in no other kind
     std::atomic<bool> sharpActive_{false};
     std::atomic<bool> cleanerUiActive_{false};
+    std::atomic<uint32_t> cleanerUiMissed_{0}; // compositions in a row without it
     std::atomic<HudTier::CleanerUiBy> cleanerUiBy_{HudTier::CleanerUiBy::Itself};
     std::atomic<uint64_t> sharpCommitted_{0u};
     std::atomic<uint64_t> cleanerUiCommitted_{0u};

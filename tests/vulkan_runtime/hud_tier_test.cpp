@@ -1397,6 +1397,35 @@ int main()
 		for (int i = 0; i < 8; ++i) sm.FeedHudDiffFraction(0.05f, false, false, now += 16ull);
 		for (int i = 0; i < 40; ++i) sm.FeedHudDiffFraction(0.9f, false, false, now += 16ull);
 		CHECK(sm.IsInOverlay() && sm.Evaluate(in).activeTier == ActiveTier::Tier4CleanerUi && sm.Evaluate(in).cleanerUiByImage);
+		// Up to Tier 4's verdict on it, how many pixels differ says nothing: something may change its colors afterwards. The guard, which goes by
+		// that, would have sent it to Tier 3 by then
+		{
+			StateMachine colors;
+			in.cleanerUiJudges = true;
+			for (int i = 0; i < 40; ++i) colors.FeedHudDiffFraction(0.95f, false, false, now += 16ull);
+			d = colors.Evaluate(in);
+			CHECK(d.activeTier == ActiveTier::Tier4CleanerUi && d.runCleanerUi && d.cleanerUiByImage && d.wantsCleanerUi && !d.runHudDiffGuard && !d.runToneMapMatch);
+			in.cleanerUiJudges = false;
+			d = colors.Evaluate(in);
+			CHECK(d.activeTier != ActiveTier::Tier1Native && !d.cleanerUiByImage);
+			in.cleanerUiJudges = true;
+			in.cleanerUiByImage = false; // nor where it can't look at it, or somebody has chosen something else
+			CHECK(!colors.Evaluate(in).cleanerUiByImage);
+			in.cleanerUiByImage = true;
+			in.hudAlpha = true;
+			CHECK(!colors.Evaluate(in).cleanerUiByImage);
+			in.hudAlpha = false;
+			for (const Mode m : { Mode::Tier1NativeOnly, Mode::Tier2DiffComposite, Mode::Tier3Hybrid, Mode::Off })
+			{
+				in.mode = m;
+				CHECK(!colors.Evaluate(in).runCleanerUi);
+			}
+			in.mode = Mode::Auto;
+			in.cleanerUiJudges = false;
+		}
+		CHECK(GoesByHudless(CleanerUiBy::Hudless) && GoesByHudless(CleanerUiBy::HudlessMatched) && !GoesByHudless(CleanerUiBy::LookingMatched));
+		CHECK(std::string_view(CleanerUiByName(CleanerUiBy::HudlessMatched)) == "used_colors_adapted" &&
+			std::string_view(CleanerUiOnText(CleanerUiBy::HudlessMatched)).rfind("on, by the game's picture", 0) == 0);
 		// The menu and the log say each of them in words of its own, and all but the two that are XeFG's or the picture's that it's on by itself
 		CHECK(std::string_view(CleanerUiOnText(CleanerUiBy::Itself)) == "on");
 		for (int a = 0; a <= static_cast<int>(CleanerUiBy::HudlessWrong); ++a)

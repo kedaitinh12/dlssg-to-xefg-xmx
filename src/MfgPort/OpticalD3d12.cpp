@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -88,6 +89,7 @@ namespace
 	std::atomic<bool> gSharpMotionMeasureSuspended{false};
 	std::atomic<bool> gForceDisableSharpForMeasure{false};
 	std::atomic<bool> gCleanerUiMeasureSuspended{false};
+	OpticalD3d12Policy::HudColorsLink gHudColors;
 	std::atomic<bool> gForceDisableCleanerUiForMeasure{false};
 	std::atomic<bool> gCleanerUiNeedsIt{false};
 	std::atomic<bool> gComposeWave32MeasureSuspended{false};
@@ -1878,6 +1880,7 @@ Status GetStatus() noexcept
 	// They are made with the others: up to then as far as it's known
 	s.cleanerUiByPicture = t4F1Ready ? gRt.tier4BarePsosReady.load(std::memory_order_acquire) : s.cleanerUiEnabled && gRt.blobs.tier4BareValid;
 	s.cleanerUiBy = gRt.cleanerUiBy;
+	s.cleanerUiJudges = s.cleanerUiByPicture && gHudColors.Judges(gRt.bareWatch.By());
 	s.cleanerUiCanFeed = s.cleanerUiActive && gRt.cleanerUiCanFeed;
 	if (t4Failed)
 		s.cleanerUiReason = gRt.cleanerUiGateReason;
@@ -2398,6 +2401,8 @@ void BeginExecute(
 	gRt.probeHeapChanged = false;
 	gRt.probePlacedOverlap = false;
 }
+
+OpticalD3d12Policy::HudColorsLink& CleanerUiColors() noexcept { return gHudColors; }
 
 bool IsCleanerUiPicture(const xefgd_resource_t& picture, uint32_t width, uint32_t height) noexcept
 {
@@ -3098,7 +3103,10 @@ bool OnDispatch(
 			if (given && gRt.bareWatchedPair != gRt.execRealPair)
 			{
 				gRt.bareWatchedPair = gRt.execRealPair;
-				if (watch.Pair(gRt.bareCounts, hudTilesX * hudTilesY))
+				const bool news = watch.Pair(gRt.bareCounts, hudTilesX * hudTilesY, gHudColors.Now() == OpticalD3d12Policy::HudColorsLink::State::Matched);
+				if (news)
+					gHudColors.Judged(watch);
+				if (news && (!watch.Refused() || std::has_single_bit(watch.Refusals()))) // each one at first, then less and less often
 				{
 					char buf[160]{};
 					std::snprintf(buf, sizeof(buf), R"({"state":"%s","differs":%u,"as_frame_before":%u,"as_frame_after":%u,"with_the_scene":%u})",
@@ -3767,7 +3775,7 @@ bool OnDispatch(
 				gRt.cleanerUiBy = gRt.armedBy;
 				D3D12_CPU_DESCRIPTOR_HANDLE cpu{};
 				D3D12_GPU_DESCRIPTOR_HANDLE gpu{};
-				gRt.cleanerUiCanFeed = gRt.armedBare && gRt.armedBy == HudTier::CleanerUiBy::Hudless && gRt.shownView != 0u &&
+				gRt.cleanerUiCanFeed = gRt.armedBare && HudTier::GoesByHudless(gRt.armedBy) && gRt.shownView != 0u &&
 					xefg_provider_desc::OwnDescriptor(gRt.device, heap, 0u, cpu, gpu);
 				if (gRt.armedFed && !gRt.loggedFed)
 				{
