@@ -418,12 +418,27 @@ NGXResult Evaluate11(ID3D11DeviceContext* context, Feature& f, const NGXParamete
 	if (FAILED(hr))
 		return Refuse("the depth or the motion vectors can't be read");
 	{
-		ComPtr<ID3D12Device> made;
-		b.queue->GetDevice(IID_PPV_ARGS(&made));
-		std::printf("BRIDGE call %llu value %llu done %llu wants %llu removed 0x%08lx 0x%08lx\n", static_cast<unsigned long long>(b.count), static_cast<unsigned long long>(b.value),
-			static_cast<unsigned long long>(b.fence->GetCompletedValue()), static_cast<unsigned long long>(b.used[turn]), static_cast<unsigned long>(made->GetDeviceRemovedReason()),
-			static_cast<unsigned long>(b.device11->GetDeviceRemovedReason()));
-		std::fflush(stdout);
+		static std::atomic<uint64_t> asked{ 0u };
+		asked = b.value;
+		static const bool watched = [&] {
+			std::thread([fence = b.fence, queue = b.queue, eleven = b.device11] {
+				ComPtr<ID3D12Device> made;
+				queue->GetDevice(IID_PPV_ARGS(&made));
+				uint64_t before = 0u;
+				int still = 0;
+				for (int i = 0; i < 280; ++i, Sleep(1000))
+				{
+					const uint64_t done = fence->GetCompletedValue(), now = asked;
+					still = done == before ? still + 1 : 0;
+					before = done;
+					if (still == 4 || still == 30)
+						std::printf("BRIDGE still for %d s: asked %llu done %llu removed 0x%08lx 0x%08lx\n", still, static_cast<unsigned long long>(now), static_cast<unsigned long long>(done),
+							static_cast<unsigned long>(made->GetDeviceRemovedReason()), static_cast<unsigned long>(eleven->GetDeviceRemovedReason())), std::fflush(stdout);
+				}
+			}).detach();
+			return true;
+		}();
+		(void)watched;
 	}
 	if (!WaitFor(b.fence.Get(), b.used[turn], 2000u) || FAILED(b.allocators[turn]->Reset()) || FAILED(b.list->Reset(b.allocators[turn].Get(), nullptr)))
 		return Refuse("the graphics card didn't get through with the last pictures");

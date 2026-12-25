@@ -218,30 +218,32 @@ public:
 	}
 	void Trace() override
 	{
-		const auto say = [](const char* what, int n, double ms = 0.0) { std::printf("TRACE %llu %s %d %.0f ms\n", GetTickCount64(), what, n, ms), std::fflush(stdout); };
-		// whether the graphics card gets here, without waiting in the driver
-		const auto through = [&](const char* what, int n) {
-			ComPtr<ID3D11Query> q;
-			const D3D11_QUERY_DESC d{ D3D11_QUERY_EVENT, 0 };
-			device->CreateQuery(&d, &q);
-			context->End(q.Get());
-			context->Flush();
-			const double began = Now();
-			BOOL is = FALSE;
-			while (context->GetData(q.Get(), &is, sizeof(is), 0) != S_OK && Now() - began < 8000.0)
-				Sleep(5);
-			say(is ? what : (std::string("STUCK ") + what).c_str(), n, Now() - began);
-			return is != FALSE;
-		};
-		through("before", 0);
-		for (int n = 0; n < 48; ++n)
-			say(bridge.Evaluate(context.Get(), rw, rh, SceneJitter(n), false, true, 0u) ? "called" : "refused", n);
-		if (!through("after 48 calls", 0))
-			for (int n = 100; n < 104; ++n)
+		const auto say = [](const char* what, int n) { std::printf("TRACE %llu %s %d\n", GetTickCount64(), what, n), std::fflush(stdout); };
+		for (int round = 0; round < 3; ++round)
+			for (int n = 0; n < 16; ++n)
 			{
-				say(bridge.Evaluate(context.Get(), rw, rh, SceneJitter(n), false, true, 0u) ? "called" : "refused", n);
-				if (through("later", n))
-					break;
+				if (round >= 1)
+				{
+					say("draws", n);
+					ID3D11RenderTargetView* targets[2] = { scene.target.Get(), velocity.target.Get() };
+					context->OMSetRenderTargets(2, targets, depth.Get());
+					context->ClearDepthStencilView(depth.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
+					Scene(Draws(before, SceneJitter(n), true, false), rw, rh);
+					context->OMSetRenderTargets(0, nullptr, nullptr);
+				}
+				say("calls", n);
+				const bool ok = bridge.Evaluate(context.Get(), rw, rh, SceneJitter(n), false, true, 0u);
+				say(ok ? "called" : "refused", n);
+				if (round == 2)
+				{
+					context->OMSetRenderTargets(1, wanted.target.GetAddressOf(), nullptr);
+					Scene(Draws(before, {}, false, false), width, height);
+					Keep(before, {});
+					std::vector<uint8_t> got;
+					say("reads", n);
+					Pixels(kept.back().output.Get(), got);
+					say("has read", n);
+				}
 			}
 		kept.clear();
 	}
