@@ -84,12 +84,12 @@ jobs:
         shell: pwsh
         run: ./tools/GenerateXeFgPrograms.ps1 -Output bin\Release\xefg_mfg_programs -Cache obj\Release\packages
 
-      - name: Cache CUDA tensor-core fatbin
+      - name: Cache CUDA tensor-core fatbins
         id: cuda_fatbin_cache
         uses: actions/cache@v5
         with:
-          path: obj/Release/cuda_cache/xefg_cuda_layers.fatbin
-          key: cuda-fatbin-13.5-${{ hashFiles('src/MfgPort/Cuda/**', 'tools/GenerateXeFgCuda.ps1') }}
+          path: obj/Release/cuda_cache
+          key: cuda-fatbins-13.5-${{ hashFiles('src/MfgPort/Cuda/**', 'tools/GenerateXeFgCuda.ps1') }}
 
       # Install minimal CUDA Toolkit 13.4 (nvcc + nvvm + cudart + crt + cccl) so CI always builds xefg_cuda_layers.fatbin
       # from the optimized src/MfgPort/Cuda/xefg_cuda_layers.cu (sm_75/86/89/120 + compute_86 PTX).
@@ -161,25 +161,27 @@ jobs:
 
       # Rebuild xefg_cuda_layers.fatbin from the optimized src/MfgPort/Cuda/xefg_cuda_layers.cu AFTER
       # GenerateXeFgPrograms.ps1 so the extracted fatbin does not overwrite the newly built sm_120/PTX fatbin.
-      - name: Rebuild CUDA tensor-core fatbin
+      # xefg_cuda_chain.fatbin (CudaChain, off by default) is only ever built here.
+      - name: Rebuild CUDA tensor-core fatbins
         id: cuda_rebuild
         shell: pwsh
         run: |
-          $cachedFatbin = "obj\Release\cuda_cache\xefg_cuda_layers.fatbin"
-          if ("${{ steps.cuda_fatbin_cache.outputs.cache-hit }}" -eq "true" -and (Test-Path $cachedFatbin)) {
-            Copy-Item $cachedFatbin "bin\Release\xefg_mfg_programs\xefg_cuda_layers.fatbin" -Force
-            Write-Host "Restored cached xefg_cuda_layers.fatbin (skipping CUDA Toolkit install and nvcc). CUDA spill check: skipped, this fatbin passed it when it was built."
+          $names = "xefg_cuda_layers.fatbin", "xefg_cuda_chain.fatbin"
+          $cached = $names | ForEach-Object { "obj\Release\cuda_cache\$_" }
+          if ("${{ steps.cuda_fatbin_cache.outputs.cache-hit }}" -eq "true" -and @($cached | Where-Object { Test-Path $_ }).Count -eq 2) {
+            Copy-Item $cached "bin\Release\xefg_mfg_programs" -Force
+            Write-Host "Restored cached $($names -join ' and ') (skipping CUDA Toolkit install and nvcc). CUDA spill check: skipped, they passed it when they were built."
             "rebuilt=true" >> $env:GITHUB_OUTPUT
           } else {
             $cudaRoot = if ($env:CUDA_PATH) { $env:CUDA_PATH } else { "${{ steps.cuda_setup.outputs.CUDA_PATH }}" }
             if ($cudaRoot -and (Test-Path (Join-Path $cudaRoot "bin\nvcc.exe")) -and (Test-Path (Join-Path $cudaRoot "nvvm\bin\cicc.exe"))) {
-              Write-Host "CUDA Toolkit found at $cudaRoot, rebuilding xefg_cuda_layers.fatbin from xefg_cuda_layers.cu..."
+              Write-Host "CUDA Toolkit found at $cudaRoot, building $($names -join ' and ')..."
               ./tools/GenerateXeFgCuda.ps1 -Output bin\Release\xefg_mfg_programs -CudaRoot $cudaRoot -Source src\MfgPort\Cuda -AllowUnpinnedNvcc
               New-Item -ItemType Directory -Path "obj\Release\cuda_cache" -Force | Out-Null
-              Copy-Item "bin\Release\xefg_mfg_programs\xefg_cuda_layers.fatbin" $cachedFatbin -Force
+              foreach ($name in $names) { Copy-Item "bin\Release\xefg_mfg_programs\$name" "obj\Release\cuda_cache" -Force }
               "rebuilt=true" >> $env:GITHUB_OUTPUT
             } else {
-              Write-Host "::warning::CUDA Toolkit unavailable on runner; build will keep the extracted xefg_cuda_layers.fatbin without newly compiled compute_120 PTX. CUDA spill check: not run."
+              Write-Host "::warning::CUDA Toolkit unavailable on runner; build will keep the extracted xefg_cuda_layers.fatbin without newly compiled compute_120 PTX, and has no xefg_cuda_chain.fatbin. CUDA spill check: not run."
               "rebuilt=false" >> $env:GITHUB_OUTPUT
             }
           }
@@ -1152,7 +1154,9 @@ jobs:
           Copy-Item third_party\fsr1\LICENSE.txt (Join-Path $dlssg "LICENSE-FSR1.txt")
           Copy-Item third_party\imgui\LICENSE.txt (Join-Path $dlssg "LICENSE-DearImGui.txt")
 
-          foreach ($name in "programs.tsv", "LICENSE", "xefg_cuda_layers.fatbin") {
+          $needed = @("programs.tsv", "LICENSE", "xefg_cuda_layers.fatbin")
+          if ("${{ steps.cuda_rebuild.outputs.rebuilt }}" -eq "true") { $needed += "xefg_cuda_chain.fatbin" }
+          foreach ($name in $needed) {
             if (-not (Test-Path (Join-Path $programs $name))) { throw "$name is missing from the XeFG MFG program set" }
           }
 
