@@ -498,6 +498,7 @@ jobs:
             )) {
               Copy-Item (Join-Path $deltaSrc $optSpv) $deltaDst -Force
             }
+            Copy-Item (Join-Path $deltaSrc "*Turn.spv") $deltaDst -Force
             Copy-Item (Join-Path $deltaSrc "DeltaWarp4d0dee8a.dxil") $deltaDst -Force
             Copy-Item (Join-Path $deltaSrc "manifest.json") $deltaDst -Force
             Copy-Item (Join-Path $deltaSrc "LICENSE") $deltaDst -Force

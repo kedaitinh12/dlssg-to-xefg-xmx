@@ -6,6 +6,7 @@
 #include "CrashLatchPolicy.h"
 #include "DeltaFgPayload.h"
 #include "KernelCreate.h"
+#include "../CurvedFrames.h"
 
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 #include <Windows.h>
@@ -2958,6 +2959,7 @@ bool OnDispatch(
 		uint32_t cbWarp[64]{};
 		OpticalD3d12Policy::PackD3d12MotionMapCbv(w, cbMotion);
 		OpticalD3d12Policy::PackD3d12WarpMapCbv(w, cbWarp, kind.model16);
+		cbWarp[OpticalD3d12Policy::kTurnAt] = CurvedFrames::Word();
 		std::memcpy(slotBase + kOffCbvWarp, cbMotion, sizeof(cbMotion));
 		std::memcpy(slotBase + kOffCbvWarpMap, cbWarp, sizeof(cbWarp));
 
@@ -3487,6 +3489,8 @@ bool OnDispatch(
 		uint32_t cbComp[64]{};
 		const bool model16 = gRt.armedKind.model16;
 		OpticalD3d12Policy::PackD3d12ComposeMapCbv(c, gRt.armedWarpWords, cbComp, model16);
+		cbComp[OpticalD3d12Policy::kTurnAt] = CurvedFrames::Word();
+		CurvedFrames::Count();
 
 		// Sharper motion goes by the columns of this mod's splat, or by the one that XeFG's warp has read: with the padded splat, model 16 or
 		// motion vectors of the output's size there are no columns

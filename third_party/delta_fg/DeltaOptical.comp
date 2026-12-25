@@ -64,6 +64,13 @@ layout(set = 0, binding = 19) uniform sampler bilinear;
 #include "DeltaFlow.glsl"
 #endif
 
+#ifdef TURNS // with MAP: the frames go along the camera's turn, by the word that is 0 in the ones without this
+#define INVERSE_SIZE pc.size.zw
+#define TURN pc.flowLast.w
+#define TURN_TIME (pc.flowStep.w / (1.0 - pc.flowStep.w))
+#include "DeltaTurn.glsl"
+#endif
+
 #if defined(MAP) && !defined(ROUNDED)
 #define q10(v) (v)
 #else
@@ -118,7 +125,13 @@ void optical(out vec4 A, out vec4 B){
     const vec4 off = vec4(vec2(ra.xy), vec2(rb.xy)), lo = off + E, hi = vec4(vec2(ra.zw + ra.xy), vec2(rb.zw + rb.xy)) - E;
     const vec4 op = vec4(pc.inverseSize.zw, pc.flowParams.xy) * min(max(pc.flowParams.w * flow + ((vec2(q) + 0.5).xyxy + off), lo), hi);
 #endif
+#ifdef TURNS
+    vec4 along = op;
+    [[branch]] if (TURN != 0u) along += pc.inverse * turnedBy(vec2(q) + 0.5, op.zw / pc.inverse.zw - op.xy / pc.inverse.xy).xyxy;
+#define op along
+#endif
     const vec4 _707 = textureLod(sampler2D(warpA, bilinear), op.xy, 0.0), _756 = textureLod(sampler2D(warpB, bilinear), op.zw, 0.0);
+#undef op
  A=q10(_707);B=q10(_756);
 }
 
@@ -137,8 +150,14 @@ void motionWarps(out vec4 A, out vec4 B){
     const vec2 here = vec2(q) + 0.5;
     vec2 v;
     mapVector(ivec2(floor(pc.size.zw * here * pc.cells.xy + pc.motionScale.zw)) + 1, q, here, v);
+#ifdef TURNS
+    vec2 turned = here; // the pixel, where the straight line would have it
+    [[branch]] if (TURN != 0u) turned += turnedBy(here, -(1.0 + TURN_TIME) * MOVE * v);
+#define here turned
+#endif
     A = q10(textureLod(sampler2D(warpA, bilinear), (here + (pc.flowStep.w / (1.0 - pc.flowStep.w)) * v * MOVE) * pc.inverse.xy, 0.0));
     B = q10(textureLod(sampler2D(warpB, bilinear), (here - MOVE * v) * pc.inverse.zw, 0.0));
+#undef here
 }
 #endif
 
