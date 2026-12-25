@@ -64,6 +64,7 @@
     <ClCompile Include="$(MSBuildThisFileDirectory)Edges.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)Mouse.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)Measure.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)..\Timing\CardSensors.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)..\..\third_party\presentmon_provider\PresentMonProvider.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)GeneratorXeFg.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)GeneratorTest.cpp" />

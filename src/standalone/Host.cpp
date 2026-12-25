@@ -1121,7 +1121,7 @@ private:
 		if (measure.On())
 		{
 			warp.Listen(start.ini, OwnProcess());
-			measure.Look(LUID{ block.request.luidLow, block.request.luidHigh });
+			measure.Look(LUID{ block.request.luidLow, block.request.luidHigh }, block.gamePid);
 		}
 
 		Group* group = nullptr;
