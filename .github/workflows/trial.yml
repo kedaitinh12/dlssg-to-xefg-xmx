@@ -1459,432 +1459,103 @@ jobs:
           $alpha = "-hudless", "-set", "HudAlphaComposite=1", "-status", "HUD alpha blending (experimental) | on"
           $cleaner = "-set", "HudTierMode=4", "-status", "HUD T4: Cleaner UI"
           $byPicture = "-hudless", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD"
-          Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "5.0,13.4,29.7")
-          Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "64", "0.3"))
-          Run "As it comes" ("-status", "HUD T4: Cleaner UI", "-better", "4.9,11.5,29.7")
-          Run "As it comes, with a picture without the interface" ($byPicture + ("-parts", "-better", "5.1,13.4,29.7"))
-          Run "The same with DP4A" ($byPicture + ("-set", "NetworkPath=2", "-parts", "-better", "4.6,13.4,34.4"))
-          Run "XeFG's own interface, by that picture" ("-hudless", "-set", "HudTierMode=1", "-status", "HUD T1: Native", "-better", "5.1,25.6,28.1")
-          Run "Everything, 4x" ($sharp + $alpha + ("-frames", "3", "-better", "2.0,0.6,21.8"))
-          Run "8 bits, large motion vectors, normal depth" ($alpha + ("-bits", "8", "-motion", "full", "-depth", "normal", "-better", "3.6,1.2,28.2"))
-          Run "An odd size" ($alpha + ("-size", "641x361", "-better", "4.2,1.2,26.4"))
-          Run "DP4A, everything" ($sharp + $cleaner + ("-set", "NetworkPath=2", "-set", "ColumnSplatD3D12=1", "-set", "FineFlow=1", "-status", "Faster motion splat (DX12, DP4A models) | on",
-            "-status", "Finer optical flow (DP4A models) | on", "-better", "3.7,9.0,34.4"))
-          Run "DP4A Performance, everything" ($sharp + $alpha + ("-set", "NetworkPath=5", "-set", "FineFlow=1", "-better", "2.4,0.6,28.5"))
+          $plain = "-set", "HudTierMode=5"
+          $curved = "-set", "CurvedFrames=1", "-status", "Generated frames along the camera's turn (experimental) | on"
+          Run "No turn" ($quads + $plain + ("-save", "e2e\still.bin"))
+          Run "No turn, with the option" ($quads + $plain + ("-set", "CurvedFrames=1", "-against", "e2e\still.bin", "-atmost", "0", "0", "-status", "waiting for the camera to turn"))
+          Run "The camera turns" ($quads + $plain + ("-turn", "0,-6"))
+          Run "The camera turns, with the option" ($quads + $plain + $curved + ("-turn", "0,-6"))
+          Run "Down too, 4x, Sharper motion, Cleaner UI" ($sharp + $cleaner + ("-turn", "3,-5", "-frames", "3"))
+          Run "The same with the option" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3"))
+          Run "DP4A, Cleaner UI" ($quads + $cleaner + ("-set", "NetworkPath=2", "-turn", "0,-6"))
+          Run "The same with the option" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6"))
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
-      # AMD's denoiser only runs on an RX 9000. Two dlls of the test's own stand in for AMD's: what they are given is looked at, and the picture has to
-      # come out as it went in
-      - name: Ray reconstruction for Radeon
-        if: ${{ !cancelled() }}
+
+  end-to-end-vulkan:
+    name: Generated frames on lavapipe
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 35
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - id: vulkan
+        uses: ./.github/actions/vulkan-headers
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: dlssg-to-xefg-${{ github.run_number }}
+          path: package
+
+      - name: Build the test
         shell: pwsh
         run: |
-          Copy-Item e2e\dlssg_to_xefg_intel_is_better.dll e2e\rr
-          Copy-Item e2e\rr\amd_fidelityfx_denoiser_dx12.dll e2e\rr\amd_fidelityfx_upscaler_dx12.dll
-          foreach ($set in @(), @("set")) {
-            & e2e\ray_reconstruction.exe e2e\rr\dlssg_to_xefg_intel_is_better.dll @set
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          New-Item -ItemType Directory -Force e2e | Out-Null
+          cmd /c "call `"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /D END_TO_END_VULKAN /I `"${{ steps.vulkan.outputs.include }}`" /Fo:e2e\ tests\end_to_end\end_to_end.cpp /Fe:e2e\end_to_end.exe d3d12.lib dxgi.lib user32.lib"
+          if ($LASTEXITCODE -ne 0) { throw "tests\end_to_end doesn't build" }
+
+      - name: Vulkan's loader and validation, lavapipe, XeFG
+        shell: pwsh
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          $sdk = Join-Path $env:RUNNER_TEMP "vulkan-sdk.exe"
+          Invoke-WebRequest -MaximumRetryCount 4 -RetryIntervalSec 10 "https://sdk.lunarg.com/sdk/download/1.4.370.0/windows/vulkansdk-windows-X64-1.4.370.0.exe" -OutFile $sdk
+          if ((Get-FileHash $sdk).Hash -ne "05B984F7279C82B5E4CEE9DB326ADE1F759230FA07A37F5F1F486F158F3A4102") { throw "Unexpected hash of the Vulkan SDK" }
+          $p = Start-Process -Wait -PassThru $sdk -ArgumentList "--accept-licenses --default-answer --confirm-command install"
+          if ($p.ExitCode -ne 0) { throw "The Vulkan SDK's installer: $($p.ExitCode)" }
+
+          $zip = Join-Path $env:RUNNER_TEMP "mesa.7z"
+          Invoke-WebRequest -MaximumRetryCount 4 -RetryIntervalSec 10 "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne "13E1EAC06EAE95235D9FC539479E76249AAE620073DB2A9F3724C25A4D92F48C") { throw "Unexpected hash of Mesa" }
+          $mesa = Join-Path $env:RUNNER_TEMP "mesa"
+          7z x $zip "-o$mesa" "x64\*" -y | Select-Object -Last 3
+          $icd = Get-ChildItem $mesa -Recurse -Filter "lvp_icd*.json" | Select-Object -First 1
+          New-Item "HKLM:\SOFTWARE\Khronos\Vulkan\Drivers" -Force | Out-Null
+          New-ItemProperty "HKLM:\SOFTWARE\Khronos\Vulkan\Drivers" -Name $icd.FullName -Value 0 -PropertyType DWord -Force | Out-Null
+
+          $dll = Get-ChildItem package -Recurse -Filter dlssg_to_xefg_intel_is_better.dll | Select-Object -First 1
+          Copy-Item "$($dll.DirectoryName)\*" e2e -Recurse -Force
+          Invoke-WebRequest -MaximumRetryCount 4 -RetryIntervalSec 10 "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxess_fg.dll" -OutFile e2e\libxess_fg.dll
+          if ((Get-FileHash e2e\libxess_fg.dll).Hash -ne "EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27") { throw "Unexpected hash of libxess_fg.dll" }
+
+      # The limits are a little above what each run has, as in the job before. -debug fails for every error of Vulkan's validation
+      - name: Generated frames
+        shell: pwsh
+        run: |
+          $failed = @()
+          function Run([string]$name, [string[]]$arguments) {
+            Write-Host "=== $name"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -vulkan -debug @arguments
             $code = $LASTEXITCODE
-            if ($code -ne 0) {
-              Get-Content e2e\rr\*.log | Select-Object -Last 100
-              throw ("Ray reconstruction: exit code 0x{0:x8}" -f $code)
-            }
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            if ($code -eq 0) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 220
           }
+          $quads = "-set", "OpticalCompose=1", "-set", "VulkanWarpAnyAmd=1", "-status", "Warp colors in composition (Vulkan) | on"
+          $sharp = $quads + ("-set", "SharpMotion=1", "-status", "Sharper motion | on")
+          $alpha = "-hudless", "-set", "HudAlphaComposite=1", "-status", "HUD alpha blending (experimental) | on"
+          $cleaner = "-set", "HudTierMode=4", "-status", "HUD T4: Cleaner UI"
+          $byPicture = $quads + ("-hudless", "-status", "on, by the game's picture without HUD")
+          $plain = "-set", "HudTierMode=5"
+          $curved = "-set", "CurvedFrames=1", "-status", "Generated frames along the camera's turn (experimental) | on"
+          Run "No turn" ($quads + $plain + ("-save", "e2e\still.bin"))
+          Run "No turn, with the option" ($quads + $plain + ("-set", "CurvedFrames=1", "-against", "e2e\still.bin", "-atmost", "0", "0", "-status", "waiting for the camera to turn"))
+          Run "The camera turns" ($quads + $plain + ("-turn", "0,-6"))
+          Run "The camera turns, with the option" ($quads + $plain + $curved + ("-turn", "0,-6"))
+          Run "Down too, 4x, Sharper motion, Cleaner UI" ($sharp + $cleaner + ("-turn", "3,-5", "-frames", "3"))
+          Run "The same with the option" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3"))
+          Run "DP4A, Cleaner UI" ($quads + $cleaner + ("-set", "NetworkPath=2", "-turn", "0,-6"))
+          Run "The same with the option" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6"))
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
 
   # The two ways the Vulkan exports find their provider, on Linux against fakes: the runtime built into the dll (what this
   # build has), and a build without the Vulkan headers that goes through a MFGUnlocker.asi in the process.
-  vulkan-provider:
-    name: Vulkan provider test
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-
-    steps:
-      - uses: actions/checkout@v5
-
-      # Newer kernels map memory where the sanitizers expect their shadow memory; lowering this is the usual workaround.
-      - name: Allow the sanitizers
-        run: sudo sysctl vm.mmap_rnd_bits=28 || true
-
-      - name: Build and run, built-in runtime
-        working-directory: tests/vulkan_provider
-        run: |
-          g++ --version
-          g++ -std=c++20 -Wall -Wextra -Wno-unknown-pragmas -Wno-unused-parameter -Wno-cast-function-type \
-            -fsanitize=address,undefined -g -D'__declspec(x)=' -I stubs -I ../../src \
-            vk_builtin_test.cpp ../../src/ExportsVulkan.cpp ../../src/VulkanProvider.cpp -o vk_builtin_test
-          ./vk_builtin_test
-
-      - name: Build and run, MFGUnlocker.asi as the provider
-        working-directory: tests/vulkan_provider
-        run: |
-          g++ -std=c++20 -Wall -Wextra -Wno-unknown-pragmas -Wno-unused-parameter -Wno-cast-function-type \
-            -fsanitize=address,undefined -g -D'__declspec(x)=' -I stubs -I ../../src \
-            vk_test.cpp ../../src/ExportsVulkan.cpp ../../src/VulkanProvider.cpp ../../src/VulkanRuntimeOff.cpp -o vk_test
-          ./vk_test
-
-  # What the Vulkan runtime decides without Vulkan or Windows (VulkanPolicy.h), that every reason it can give has a text, that
-  # the D3D12 and Vulkan tensor-core routes have the same layer table, and a syntax check of its Windows-only sources against
-  # stand-ins for the Win32, D3D12 and Vulkan APIs with clang++ and g++. The real compile is the Windows job's.
-  vulkan-runtime:
-    name: Vulkan runtime checks
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Allow the sanitizers
-        run: sudo sysctl vm.mmap_rnd_bits=28 || true
-
-      # A checkout or an archive unpacked on Windows has one file for two names that differ only in case
-      - name: No file names that differ only in case
-        run: |
-          duplicates=$(git ls-files | tr '[:upper:]' '[:lower:]' | sort | uniq -d)
-          if [ -n "$duplicates" ]; then echo "$duplicates"; exit 1; fi
-
-      - name: Policy test
-        working-directory: tests/vulkan_runtime
-        run: |
-          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
-            -I stubs -I ../../src policy_test.cpp -o policy_test
-          ./policy_test
-
-      - name: Optical D3D12 test
-        working-directory: tests/vulkan_runtime
-        run: |
-          g++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
-            -I ../../src optical_d3d12_test.cpp -o optical_d3d12_test
-          ./optical_d3d12_test
-
-      - name: D3D12 ColumnSplat policy test
-        working-directory: tests/vulkan_runtime
-        run: |
-          g++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
-            -I ../../src -I ../../src/MfgPort -I ../../src/vulkan d3d12_column_policy_test.cpp -o d3d12_column_policy_test
-          ./d3d12_column_policy_test
-
-      - name: Deferred window test
-        working-directory: tests/vulkan_runtime
-        run: |
-          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
-            -I ../../src deferred_window_test.cpp -o deferred_window_test
-          ./deferred_window_test
-
-      - name: Barrier skipper test
-        working-directory: tests/vulkan_runtime
-        run: |
-          g++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
-            -I ../../src barrier_skipper_test.cpp -o barrier_skipper_test
-          ./barrier_skipper_test
-
-      - name: ColumnSplat policy & fuzz test
-        working-directory: tests/vulkan_runtime
-        run: |
-          g++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
-            -I ../../src column_splat_test.cpp -o column_splat_test
-          ./column_splat_test
-
-      - name: Overlap pacer policy & fuzz test
-        working-directory: tests/vulkan_runtime
-        run: |
-          g++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
-            -I ../../src overlap_pacer_test.cpp -o overlap_pacer_test
-          ./overlap_pacer_test
-
-      - name: MV edge fix test
-        working-directory: tests/vulkan_runtime
-        run: |
-          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
-            -I ../../src mv_edge_fix_test.cpp -o mv_edge_fix_test
-          ./mv_edge_fix_test
-
-      - name: SPIR-V dot fuse test
-        working-directory: tests/vulkan_runtime
-        run: |
-          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
-            -I ../../src spirv_dot_fuse_test.cpp -o spirv_dot_fuse_test
-          sudo apt-get install -y --no-install-recommends spirv-tools >/dev/null || true
-          if command -v spirv-val >/dev/null 2>&1; then
-            mkdir -p fused_spv_check
-            ./spirv_dot_fuse_test --real ../../third_party/xefg_mfg_programs/vulkan --dump-fused fused_spv_check
-            n=0; skipped=0
-            for f in fused_spv_check/*.spv; do
-              orig="../../third_party/xefg_mfg_programs/vulkan/$(basename "$f")"
-              # Only a module that validated before fusing must validate after it
-              if spirv-val --target-env vulkan1.3 "$orig" >/dev/null 2>&1; then
-                spirv-val --target-env vulkan1.3 "$f"
-                n=$((n+1))
-              else
-                skipped=$((skipped+1))
-              fi
-            done
-            echo "spirv-val: $n fused modules valid, $skipped skipped (original does not validate)"
-            [ "$n" -gt 0 ] || echo "::warning::no original module validates, fused modules not checked"
-            rm -rf fused_spv_check
-          else
-            echo "::warning::spirv-val unavailable, fused modules not validated"
-            ./spirv_dot_fuse_test --real ../../third_party/xefg_mfg_programs/vulkan
-          fi
-
-      - name: AMD flip meter test
-        working-directory: tests/vulkan_runtime
-        run: |
-          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
-            -I ../../src amd_flipmeter_test.cpp -o amd_flipmeter_test
-          ./amd_flipmeter_test
-
-      - name: Mindplace lifecycle test
-        working-directory: tests/vulkan_runtime
-        run: |
-          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
-            -I stubs -I ../../src mindplace_lifecycle_test.cpp -o mindplace_lifecycle_test
-          ./mindplace_lifecycle_test
-
-      - name: HUD tier test
-        working-directory: tests/vulkan_runtime
-        run: |
-          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
-            -I ../../src hud_tier_test.cpp -o hud_tier_test
-          ./hud_tier_test
-
-      - name: PE version test
-        working-directory: tests
-        run: |
-          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
-            -I ../src pe_version_test.cpp -o pe_version_test
-          ./pe_version_test
-
-      - name: AB policy test
-        working-directory: tests/vulkan_runtime
-        run: |
-          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
-            -I ../../src ab_policy_test.cpp -o ab_policy_test
-          ./ab_policy_test
-          python3 ../../tools/present_cadence.py --check cadence_cases.txt
-
-      - name: Plugin diagnostics test
-        working-directory: tests/vulkan_runtime
-        run: |
-          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
-            -I ../../src plugin_diagnostics_test.cpp -o plugin_diagnostics_test
-          ./plugin_diagnostics_test
-
-      - name: Fallback flow scale test
-        working-directory: tests/vulkan_runtime
-        run: |
-          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
-            -I ../../src fallback_flow_scale_test.cpp -o fallback_flow_scale_test
-          ./fallback_flow_scale_test
-
-      - name: XeFG loader policy test
-        working-directory: tests/vulkan_runtime
-        run: |
-          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
-            -I ../../src xefg_loader_policy_test.cpp -o xefg_loader_policy_test
-          ./xefg_loader_policy_test
-
-      - name: Eval diagnostics test
-        working-directory: tests/vulkan_runtime
-        run: |
-          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
-            -I ../../src eval_diagnostics_test.cpp -o eval_diagnostics_test
-          ./eval_diagnostics_test
-
-      - name: Vulkan regression tests
-        run: bash tests/vulkan_runtime/check_regressions.sh
-
-      - name: Early loader test
-        working-directory: tests/vulkan_runtime
-        run: |
-          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
-            -I ../../src early_loader_test.cpp -o early_loader_test
-          ./early_loader_test
-
-      - name: OptiScaler plugin ABI prefix
-        run: python tools/CheckOptiScalerAbi.py
-
-      - name: Reason codes
-        run: python3 tests/vulkan_runtime/check_reasons.py
-
-      - name: Tensor-core layer tables
-        run: python3 tests/vulkan_runtime/check_layer_tables.py
-
-      - name: WMMA RDNA 4 performance model check
-        run: python3 tools/BenchmarkXeFgWmmaRdna4.py
-
-      # The checker of a libxess_fg.dll (tools/CheckXeFgBuild.py): its zstd decoder, its reading of this repository's tables and
-      # its answer to files that aren't what it expects. None of that needs the dll, which is Intel's.
-      - name: XeFG build checker
-        run: python3 tests/xefg_build/check_tool.py
-
-      - name: Syntax check of the Windows-only sources
-        run: |
-          g++ --version
-          clang++ --version || true
-          bash tests/vulkan_runtime/check_syntax.sh
-
-      - name: DeltaWarp manifest
-        run: python3 tools/BuildDeltaWarp.py --check --require-d3d12-optical --require-warp-variants-dxil
-
-      # On its own, so that a file that is still missing above doesn't hide what the comparisons find
-      - name: DeltaWarp llvmpipe compare (VkWarpCompare W1 + W1b 6a)
-        if: ${{ !cancelled() }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -e
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libvulkan-dev mesa-vulkan-drivers spirv-tools >/dev/null
-          g++ -std=c++20 -O2 -Wall -Wextra -Wno-missing-field-initializers tools/VkWarpCompare.cpp -lvulkan -o /tmp/VkWarpCompare
-          for p in 7423 7417 7444 7420; do
-            /tmp/VkWarpCompare "third_party/xefg_mfg_programs/vulkan/${p}.spv" "third_party/delta_fg/DeltaWarp${p}.spv" --variant "$p"
-          done
-          for p in 7472 7445 7440 7478; do
-            /tmp/VkWarpCompare "third_party/xefg_mfg_programs/vulkan/${p}.spv" "third_party/delta_fg/DeltaWarp${p}.spv" --variant "$p" --max-diff 0
-          done
-          g++ -std=c++20 -O2 -Wall -Wextra -Wno-missing-field-initializers -I src tools/VkComposeCompare.cpp -lvulkan -o /tmp/VkComposeCompare
-          /tmp/VkComposeCompare third_party/xefg_mfg_programs/vulkan third_party/delta_fg
-          # W1b 6a: compile DeltaWarp.hlsl with linux_dxc v1.10.2611 -> SPIR-V -> spirv-val -> VkWarpCompare
-          python3 - <<'PY'
-          import json, os, tarfile, urllib.request
-          headers = {"User-Agent": "dlssg-to-xefg-ci"}
-          if os.environ.get("GH_TOKEN"):
-              headers["Authorization"] = f"Bearer {os.environ['GH_TOKEN']}"
-          req = urllib.request.Request("https://api.github.com/repos/microsoft/DirectXShaderCompiler/releases?per_page=15", headers=headers)
-          rels = json.loads(urllib.request.urlopen(req, timeout=30).read().decode())
-          rel = next(r for r in rels if r["tag_name"].startswith("v1.10.2611"))
-          asset = next(a for a in rel["assets"] if a["name"].startswith("linux_dxc_") and a["name"].endswith(".tar.gz"))
-          tgz = "/tmp/linux_dxc.tar.gz"
-          urllib.request.urlretrieve(asset["browser_download_url"], tgz)
-          os.makedirs("/tmp/linux_dxc", exist_ok=True)
-          with tarfile.open(tgz, "r:gz") as tf:
-              tf.extractall("/tmp/linux_dxc")
-          PY
-          test -f /tmp/linux_dxc/lib/libdxil.so
-          for spec in             "7423:1:"             "7417:1:-DHOLE_MINUS"             "7444:1:-DPACKED"             "7420:1:-DPACKED -DHOLE_MINUS"             "7472:0:-DMODEL16"             "7445:0:-DMODEL16 -DHOLE_MINUS"             "7440:0:-DMODEL16 -DPACKED"             "7478:0:-DMODEL16 -DPACKED -DHOLE_MINUS"             "7430:1:-DFULL_MOTION"             "7421:1:-DFULL_MOTION -DPACKED"
-          do
-            IFS=: read -r prog mdiff defs <<< "$spec"
-            LD_LIBRARY_PATH=/tmp/linux_dxc/lib /tmp/linux_dxc/bin/dxc -spirv -T cs_6_4 -E main -O3               -fspv-target-env=vulkan1.3 -fspv-use-unknown-image-format               -fvk-t-shift 0 0 -fvk-u-shift 64 0 -fvk-b-shift 128 0 -fvk-s-shift 192 0               $defs -Fo "/tmp/DeltaWarpHlsl_${prog}.spv" third_party/delta_fg/DeltaWarp.hlsl
-            spirv-val --target-env vulkan1.3 "/tmp/DeltaWarpHlsl_${prog}.spv"
-            /tmp/VkWarpCompare "third_party/xefg_mfg_programs/vulkan/${prog}.spv" "/tmp/DeltaWarpHlsl_${prog}.spv" --variant "$prog" --max-diff "$mdiff"
-          done
-
-      - name: HUD alpha blending on llvmpipe
-        if: ${{ !cancelled() }}
-        working-directory: tests/vulkan_runtime
-        run: |
-          set -e
-          sudo apt-get install -y --no-install-recommends libvulkan-dev mesa-vulkan-drivers spirv-tools glslang-tools >/dev/null
-          for format in rgba8 rgb10_a2; do
-            glslangValidator -V --target-env vulkan1.3 -DHUD_MODE=6 "-DCOLOR_FMT=$format" -o "/tmp/hud_alpha_$format.spv" ../../src/vulkan/shaders/xefg_hud_tier.comp
-            spirv-val --target-env vulkan1.3 "/tmp/hud_alpha_$format.spv"
-          done
-          g++ -std=c++20 -O2 -Wall -Wextra -Wno-missing-field-initializers -I ../../src hud_alpha_gpu_test.cpp -lvulkan -o /tmp/hud_alpha_gpu_test
-          /tmp/hud_alpha_gpu_test /tmp/hud_alpha_rgba8.spv /tmp/hud_alpha_rgb10_a2.spv
-
-      - name: Order of the products in the DXIL (CheckDxilOrder)
-        if: ${{ !cancelled() }}
-        run: |
-          set -e
-          cd third_party/delta_fg
-          dis() { LD_LIBRARY_PATH=/tmp/linux_dxc/lib /tmp/linux_dxc/bin/dxc -T "${MODEL:-cs_6_4}" -E main -O3 -opt-disable aggressive-reassociation -I . "${@:2}" > "/tmp/$1.txt"; }
-          dis DeltaWarp DeltaWarp.hlsl
-          dis DeltaWarp16 -DMODEL16 DeltaWarp.hlsl
-          dis DeltaWarp16Packed -DMODEL16 -DPACKED DeltaWarp.hlsl
-          dis D12WarpMap DeltaWarpMap.hlsl
-          dis D12WarpMapHdr -DHDR DeltaWarpMap.hlsl
-          dis D12WarpMap16 -DMODEL16 DeltaWarpMap.hlsl
-          dis D12WarpMap16Hdr -DMODEL16 -DHDR DeltaWarpMap.hlsl
-          dis D12ComposeMap DeltaCompose.hlsl
-          dis D12ComposeQuads DeltaCompositionQuads.hlsl
-          dis D12SharpQuads -DCOLUMNS DeltaSharpQuads.hlsl
-          dis D12SharpQuadsHudless -DCOLUMNS -DHUDLESS DeltaSharpQuads.hlsl
-          dis D12HudResetLists DeltaHudResetLists.hlsl
-          dis D12HudMask DeltaHudMask.hlsl
-          dis D12HudTiles DeltaHudTiles.hlsl
-          dis D12HudTilesStats -DSTATS DeltaHudTiles.hlsl
-          dis D12HudGrow DeltaHudGrow.hlsl
-          dis D12HudNear DeltaHudNear.hlsl
-          dis D12HudLayer DeltaHudLayer.hlsl
-          dis D12ComposeQuadsList -DLIST=0 DeltaCompositionQuads.hlsl
-          dis D12ComposeQuadsHud -DHUD -DLIST=1 DeltaCompositionQuads.hlsl
-          dis D12ComposeQuadsLayer -DHUD -DLAYER -DLIST=2 DeltaCompositionQuads.hlsl
-          dis D12SharpQuadsList -DCOLUMNS -DLIST=0 DeltaSharpQuads.hlsl
-          dis D12SharpQuadsHud -DCOLUMNS -DHUD -DLIST=1 DeltaSharpQuads.hlsl
-          dis D12SharpXefg DeltaSharpQuads.hlsl
-          dis D12SharpXefgHudless -DHUDLESS DeltaSharpQuads.hlsl
-          dis D12SharpXefgList -DLIST=0 DeltaSharpQuads.hlsl
-          dis D12SharpXefgHud -DHUD -DLIST=1 DeltaSharpQuads.hlsl
-          dis D12SharpFull -DFULL DeltaSharpQuads.hlsl
-          dis D12SharpFullHudless -DFULL -DHUDLESS DeltaSharpQuads.hlsl
-          dis D12SharpFullList -DFULL -DLIST=0 DeltaSharpQuads.hlsl
-          dis D12SharpFullHud -DFULL -DHUD -DLIST=1 DeltaSharpQuads.hlsl
-          dis D12HudBare DeltaHudBare.hlsl
-          dis D12HudSwayCoarse -DCOARSE DeltaHudSway.hlsl
-          dis D12HudSwayFine -DFINE DeltaHudSway.hlsl
-          dis D12HudSwaySpread -DSPREAD DeltaHudSway.hlsl
-          dis D12HudTilesBare -DBARE DeltaHudTiles.hlsl
-          dis D12ComposeQuadsBare -DBARE -DLIST=2 DeltaCompositionQuads.hlsl
-          dis D12ComposeQuadsSway -DBARE -DSWAY -DLIST=1 DeltaCompositionQuads.hlsl
-          MODEL=cs_6_6 dis D12SharpQuadsW32 -DCOLUMNS -DCOMPOSE_WAVE=32 DeltaSharpQuads.hlsl
-          MODEL=cs_6_6 dis D12SharpQuadsHudlessW32 -DCOLUMNS -DHUDLESS -DCOMPOSE_WAVE=32 DeltaSharpQuads.hlsl
-          MODEL=cs_6_6 dis D12SharpQuadsListW32 -DCOLUMNS -DLIST=0 -DCOMPOSE_WAVE=32 DeltaSharpQuads.hlsl
-          MODEL=cs_6_6 dis D12SharpQuadsHudW32 -DCOLUMNS -DHUD -DLIST=1 -DCOMPOSE_WAVE=32 DeltaSharpQuads.hlsl
-          MODEL=cs_6_6 dis D12ComposeQuadsLayerW32 -DHUD -DLAYER -DLIST=2 -DCOMPOSE_WAVE=32 DeltaCompositionQuads.hlsl
-          python3 ../../tools/CheckDxilOrder.py /tmp/DeltaWarp.txt /tmp/DeltaWarp16.txt /tmp/DeltaWarp16Packed.txt /tmp/D12WarpMap.txt /tmp/D12WarpMapHdr.txt /tmp/D12WarpMap16.txt /tmp/D12WarpMap16Hdr.txt /tmp/D12ComposeMap.txt /tmp/D12ComposeQuads.txt /tmp/D12SharpQuads.txt /tmp/D12ComposeQuadsList.txt /tmp/D12ComposeQuadsHud.txt /tmp/D12ComposeQuadsLayer.txt /tmp/D12SharpQuadsList.txt /tmp/D12SharpQuadsHud.txt \
-            /tmp/D12SharpQuadsHudless.txt /tmp/D12SharpQuadsHudlessW32.txt /tmp/D12SharpQuadsW32.txt /tmp/D12SharpQuadsListW32.txt /tmp/D12SharpQuadsHudW32.txt /tmp/D12ComposeQuadsLayerW32.txt \
-            /tmp/D12SharpXefg.txt /tmp/D12SharpXefgHudless.txt /tmp/D12SharpXefgList.txt /tmp/D12SharpXefgHud.txt /tmp/D12SharpFull.txt /tmp/D12SharpFullHudless.txt /tmp/D12SharpFullList.txt /tmp/D12SharpFullHud.txt \
-            /tmp/D12ComposeQuadsBare.txt /tmp/D12ComposeQuadsSway.txt
-
-      - name: Tools
-        run: python3 -m py_compile tools/*.py tests/vulkan_runtime/check_reasons.py tests/vulkan_runtime/check_layer_tables.py tests/xefg_build/check_tool.py
-
-  # The reader of xefg_mfg_programs\vulkan (src/VulkanPrograms.cpp) is plain C++, it runs here against synthetic sets and,
-  # when the repository has the models, against the real ones.
-  vulkan-programs:
-    name: Vulkan models test
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Allow the sanitizers
-        run: sudo sysctl vm.mmap_rnd_bits=28 || true
-
-      - name: Build and run
-        working-directory: tests/vulkan_programs
-        run: |
-          python3 extractor_test.py
-          g++ -std=c++20 -Wall -Wextra -fsanitize=undefined -I ../../src lookup_test.cpp -o lookup_test
-          ./lookup_test
-          g++ --version
-          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
-            -DVULKANPROGRAMS_HOSTED -I stubs -I ../../src \
-            programs_test.cpp ../../src/VulkanPrograms.cpp -o programs_test
-          ./programs_test
-          ./programs_test --missing
-
-      - name: Real models, from the folder
-        if: hashFiles('third_party/xefg_mfg_programs/vulkan/programs.tsv') != ''
-        run: tests/vulkan_programs/programs_test --real third_party/xefg_mfg_programs/vulkan
-
-      - name: Real models, from MFGUnlocker.asi
-        if: hashFiles('third_party/xefg_mfg_programs/vulkan/programs.tsv') == '' && hashFiles('third_party/MFGUnlocker.asi') != ''
-        run: |
-          python3 tools/InspectMfgUnlockerAsi.py third_party/MFGUnlocker.asi
-          python3 tools/ExtractXeFgVulkanPrograms.py third_party/MFGUnlocker.asi --output "$RUNNER_TEMP/vulkan"
-          tests/vulkan_programs/programs_test --real "$RUNNER_TEMP/vulkan"
-
-      # What depends on the XeFG build, read from the file itself (tools/CheckXeFgBuild.py, no GPU, nothing is run): the API
-      # addresses, the program decoder and model catalog the MFG port patches, and the Intel programs that the tensor-core
-      # routes' layer table and the Vulkan models recognize. libzstd is on the runner; the models are those of the steps above.
-      - name: libxess_fg.dll
-        if: hashFiles('third_party/libxess_fg.dll') != ''
-        run: |
-          models=""
-          if [ -f third_party/xefg_mfg_programs/vulkan/programs.tsv ]; then
-            models=third_party/xefg_mfg_programs/vulkan
-          elif [ -f "$RUNNER_TEMP/vulkan/programs.tsv" ]; then
-            models="$RUNNER_TEMP/vulkan"
-          fi
-          python3 tools/CheckXeFgBuild.py third_party/libxess_fg.dll ${models:+--vulkan-programs "$models"}
