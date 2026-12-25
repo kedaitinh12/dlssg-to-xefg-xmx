@@ -1,0 +1,3 @@
+frames=240 warmup=60 delay=300 passes=1
+native_a: route=native, chain=0
+native_b: route=native, chain=0

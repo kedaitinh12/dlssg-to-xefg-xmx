@@ -1,0 +1,538 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Frame Warp's arithmetic (src/warp/WarpPolicy.h, HostWarpPolicy.h) on made-up players and games: whether it finds out how far the mouse turns the view and how
+// old the mouse in a picture is, how far a frame is still off after it was turned, and that it stays away from what isn't mouse look.
+// Build: g++ -std=c++20 -O2 -I ../../src warp_test.cpp
+#include "warp/HostWarpPolicy.h"
+#include "warp/WarpPolicy.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <functional>
+#include <memory>
+#include <random>
+#include <vector>
+
+using namespace xemfg_warp;
+
+namespace
+{
+int gChecks = 0, gFailed = 0;
+#define CHECK(c) do { ++gChecks; if (!(c)) { ++gFailed; std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
+
+constexpr int64_t kSecond = 10'000'000; // as QueryPerformanceCounter has it
+int64_t Ticks(double seconds) { return static_cast<int64_t>(seconds * kSecond); }
+
+// A hand on a mouse, a thousand times a second: slow sweeps, quick flicks, pauses
+struct Hand
+{
+	std::vector<Counts> sum; // at each millisecond
+	Hand(double seconds, uint32_t seed, double fast)
+	{
+		std::mt19937 rng(seed);
+		std::normal_distribution<double> noise(0.0, 1.0);
+		std::uniform_real_distribution<double> any(0.0, 1.0);
+		double vx = 0.0, vy = 0.0, wantX = 0.0, wantY = 0.0, x = 0.0, y = 0.0, left = 0.0;
+		for (int ms = 0; ms < static_cast<int>(seconds * 1000.0); ++ms)
+		{
+			if (--left <= 0.0)
+			{
+				const double kind = any(rng);
+				const double speed = kind < 0.2 ? 0.0 : kind < 0.8 ? 1.2 : 6.0; // counts a millisecond
+				wantX = noise(rng) * speed;
+				wantY = noise(rng) * speed * 0.35;
+				left = 60.0 + any(rng) * 350.0;
+			}
+			vx += (wantX * fast - vx) * 0.04;
+			vy += (wantY * fast - vy) * 0.04;
+			x += vx;
+			y += vy;
+			sum.push_back({ std::floor(x), std::floor(y) });
+		}
+	}
+	bool Still(double from, double to) const
+	{
+		const Counts is = At(static_cast<int64_t>(to * 1000.0));
+		for (auto ms = static_cast<int64_t>(from * 1000.0); ms < static_cast<int64_t>(to * 1000.0); ++ms)
+			if (const Counts d = At(ms) - is; d.x != 0.0 || d.y != 0.0)
+				return false;
+		return true;
+	}
+	Counts At(int64_t ms) const { return sum[static_cast<size_t>(std::clamp(ms, int64_t{ 0 }, static_cast<int64_t>(sum.size()) - 1))]; }
+};
+
+struct Game
+{
+	double fps = 60.0, jitter = 0.08;
+	double age = 0.045, ageJitter = 0.002;        // of the mouse in a picture when it is shown
+	double perCount = 0.0006, ratio = 1.0;        // radians, and up and down against that
+	double noise = 0.0003;                        // radians, of what is measured in the pictures
+	int handedOver = 8;                           // Windows' steps, in ms
+	double drift = 0.0;                           // radians a second that the view turns by itself
+	double recoil = 0.0;                          // radians up at once, twice a second, and back in a fifth of one
+	std::function<double(double)> scale;          // of perCount, over time: aiming down the sights
+	int frames = 2;
+	bool driven = true;                           // by the mouse at all
+	double late = 0.0;                            // seconds that some of the pictures come later than their mouse has them, on average. 30 ms at most
+	double stutter = 0.0;                         // the share of the pictures that the game shows 30 to 70 ms late, long after it had their mouse
+	int unread = 0;                               // frames that are shown before the graphics card has the turn of their picture
+	double takenAt = 1e9;                         // seconds after which the view goes its own way, with the hand still on the mouse
+};
+
+struct Outcome
+{
+	bool ready = false;
+	double readyAfter = 0.0;  // seconds
+	double age = 0.0, perCount = 0.0;
+	double before = 0.0, after = 0.0; // how far a frame is off, on average, in radians: as it is and turned
+	double turned = 0.0;              // by how much it was turned, on average
+	double steps = 0.0;               // of the shown view from frame to frame against the hand's own, on average, as a share
+	double still = 0.0;               // the most that a frame was turned by while the hand lay still
+	int trust = 0;
+	int lost = 0;                     // how often it didn't know any more
+	double known = 0.0;               // the share of the pictures that it knew in, once it did
+	double wrong = 0.0;               // seconds that it went on for after the view was taken from the mouse
+};
+
+Outcome Play(const Game& g, double seconds, uint32_t seed)
+{
+	const Hand hand(seconds + 1.0, seed, 0.0006 / g.perCount);
+	std::mt19937 rng(seed + 77u);
+	std::normal_distribution<double> noise(0.0, 1.0);
+	auto mouse = std::make_unique<MouseTrack>(kSecond);
+	MouseLook look(kSecond);
+	Outcome o{};
+	const auto scale = [&](double t) { return g.perCount * (g.scale ? g.scale(t) : 1.0); };
+	// Where the view of a game points that has handled the mouse up to `t`
+	std::vector<double> yaw(static_cast<size_t>((seconds + 1.0) * 1000.0)), pitch(yaw.size());
+	for (size_t i = 1u; i < yaw.size(); ++i)
+	{
+		const double t = static_cast<double>(i) / 1000.0;
+		const Counts d = hand.At(static_cast<int64_t>(i)) - hand.At(static_cast<int64_t>(i) - 1);
+		yaw[i] = yaw[i - 1u] + (g.driven && t < g.takenAt ? d.x * scale(t) : 0.0) + (t < g.takenAt ? g.drift : 0.4 * std::sin(t * 1.7)) * 0.001;
+		pitch[i] = pitch[i - 1u] + (g.driven && t < g.takenAt ? d.y * scale(t) * g.ratio : 0.0);
+	}
+	const auto kicked = [&](double t) { return -g.recoil * (std::max)(0.0, 1.0 - std::fmod(t, 0.5) * 5.0); };
+	const auto view = [&](const std::vector<double>& v, double t) { return v[static_cast<size_t>(std::clamp(t * 1000.0, 0.0, static_cast<double>(v.size() - 1u)))]; };
+
+	double at = 0.2, before = 0.0, hasBefore = 0.0;
+	int64_t handed = 0;
+	bool any = false;
+	size_t n = 0u, seenSince = 0u;
+	double lastShown = 0.0, lastHand = 0.0, stepOff = 0.0, stepAll = 0.0;
+	const auto handOver = [&](double now) {
+		for (; static_cast<double>(handed + g.handedOver) <= now * 1000.0; handed += g.handedOver)
+		{
+			const Counts d = hand.At(handed + g.handedOver) - hand.At(handed);
+			if (d.x != 0.0 || d.y != 0.0)
+				mouse->Add(Ticks(static_cast<double>(handed + g.handedOver) / 1000.0), d.x, d.y);
+		}
+	};
+	while (at < seconds)
+	{
+		const double period = 1.0 / g.fps;
+		double stuck = 0.0;
+		if (std::uniform_real_distribution<double> one(0.0, 1.0); g.stutter > 0.0 && one(rng) < g.stutter)
+			stuck = 0.03 + 0.04 * one(rng);
+		at += stuck;
+		const double next = at + period * (1.0 + std::clamp(noise(rng), -2.5, 2.5) * g.jitter);
+		double has = at - stuck - g.age - noise(rng) * g.ageJitter; // the moment of the mouse in this picture
+		if (g.late > 0.0)
+			has -= (std::min)(-g.late * std::log(1.0 - std::uniform_real_distribution<double>(0.0, 1.0)(rng)), 0.03);
+		handOver(at + 0.004);
+		if (any)
+		{
+			Turn t{ view(yaw, has) - view(yaw, hasBefore) + noise(rng) * g.noise, view(pitch, has) + kicked(at) - view(pitch, hasBefore) - kicked(before) + noise(rng) * g.noise, true };
+			const auto observe = [&] {
+				const bool knew = look.Ready();
+				look.Observe(*mouse, Ticks(before), Ticks(at), t);
+				o.lost += knew && !look.Ready();
+				o.known += look.Ready();
+				seenSince += knew || look.Ready() || o.ready;
+				if (at > g.takenAt && look.Ready())
+					o.wrong = at - g.takenAt;
+			};
+			if (g.unread == 0)
+				observe();
+			// The frames of this group, from the picture before to this one, each shown a part of a period later
+			for (int i = 1; i <= g.frames; ++i)
+			{
+				const double share = static_cast<double>(i) / g.frames;
+				const double shown = at + 0.004 + period * (i - 1) / g.frames;
+				handOver(shown);
+				if (g.unread != 0 && i == g.unread + 1)
+					observe();
+				const Counts now = mouse->Now(Ticks(shown));
+				const Turn w = Limited(i <= g.unread ? look.Ahead(*mouse, Ticks(before), Ticks(at), share, now) : look.Missing(share, now), WarpLimits{});
+				if (hand.Still(shown - 0.25, shown))
+					o.still = (std::max)(o.still, std::hypot(w.right, w.down));
+				const double drawn = view(yaw, hasBefore) + (view(yaw, has) - view(yaw, hasBefore)) * share;
+				const double want = view(yaw, shown);
+				if (look.Ready() && !o.ready)
+				{
+					o.ready = true;
+					o.readyAfter = at;
+				}
+				// A flick asks for more than there is picture for: it is turned as far as it goes, which the end of this test is about
+				if (at > seconds * 0.5 && std::fabs(want - drawn) > 0.1)
+					lastShown = 0.0;
+				else if (at > seconds * 0.5)
+				{
+					++n;
+					o.before += std::fabs(want - drawn);
+					o.after += std::fabs(want - drawn - w.right);
+					o.turned += std::hypot(w.right, w.down);
+					const double is = drawn + w.right, hands = view(yaw, shown - 0.01);
+					if (lastShown != 0.0)
+					{
+						stepOff += std::fabs((is - lastShown) - (hands - lastHand));
+						stepAll += std::fabs(hands - lastHand);
+					}
+					lastShown = is;
+					lastHand = hands;
+				}
+			}
+		}
+		any = true;
+		before = at;
+		hasBefore = has;
+		at = next;
+	}
+	if (n != 0u)
+	{
+		o.before /= static_cast<double>(n);
+		o.after /= static_cast<double>(n);
+		o.turned /= static_cast<double>(n);
+	}
+	o.steps = stepAll > 0.0 ? stepOff / stepAll : 0.0;
+	o.known = seenSince != 0u ? o.known / static_cast<double>(seenSince) : 0.0;
+	o.age = look.AgeSeconds();
+	o.perCount = look.PerCount();
+	o.trust = look.Trust();
+	return o;
+}
+
+void Print(const char* name, const Outcome& o)
+{
+	std::printf("%-34s ready %d after %4.1f s, age %5.1f ms, per count %8.6f, off %.4f -> %.4f rad, turned %.4f, steps off %.0f %%, still %.4f, trust %d, known %.0f %%, lost %d times\n", name, o.ready, o.readyAfter,
+		o.age * 1000.0, o.perCount, o.before, o.after, o.turned, o.steps * 100.0, o.still, o.trust, o.known * 100.0, o.lost);
+}
+} // namespace
+
+int main(int argc, char**)
+{
+	const bool print = argc > 1;
+
+	// The track: even between two steps, and the end is the end
+	{
+		MouseTrack m(kSecond);
+		CHECK(m.Empty() && m.At(5).x == 0.0);
+		m.Add(Ticks(1.000), 10.0, -4.0);
+		m.Add(Ticks(1.008), 20.0, 0.0);
+		CHECK(m.At(Ticks(0.5)).x == 0.0);
+		CHECK(std::fabs(m.At(Ticks(1.004)).x - 20.0) < 0.01);
+		CHECK(m.At(Ticks(1.008)).x == 30.0 && m.At(Ticks(9.0)).x == 30.0 && m.At(Ticks(9.0)).y == -4.0);
+		m.Add(Ticks(2.0), 8.0, 0.0); // after a rest it moved just before, not all the time
+		CHECK(m.At(Ticks(1.5)).x == 30.0 && m.At(Ticks(2.0)).x == 38.0);
+		for (int i = 0; i < 5000; ++i)
+			m.Add(Ticks(2.0 + i * 0.001), 1.0, 0.0);
+		CHECK(m.At(Ticks(9.0)).x == 5038.0 && std::fabs(m.At(Ticks(6.5)).x - 4538.0) < 1.5);
+	}
+
+	// The turn that most of a picture agrees on
+	{
+		const double focal = Focal(1080.0, 1.03);
+		std::mt19937 rng(3);
+		std::normal_distribution<float> noise(0.0f, 0.15f);
+		for (const double angle : { 0.002, 0.02, 0.1, -0.05 })
+			for (const double still : { 0.0, 0.3, 0.55 }) // interface, a weapon, a car's inside
+			{
+				std::array<MotionSample, 576> s{};
+				for (size_t i = 0u; i < s.size(); ++i)
+				{
+					const double x = (static_cast<double>(i % 32u) + 0.5) * 60.0 - 960.0, y = (static_cast<double>(i / 32u) + 0.5) * 60.0 - 540.0;
+					const bool stands = static_cast<double>(i % 97u) < still * 97.0, other = i % 11u == 5u;
+					const Place was = Turned({ x, y }, angle, -0.4 * angle, focal);
+					s[i] = { static_cast<float>(x), static_cast<float>(y), stands ? 0.0f : static_cast<float>(was.x - x) + noise(rng) + (other ? 40.0f : 0.0f),
+						stands ? 0.0f : static_cast<float>(was.y - y) + noise(rng) };
+				}
+				const Turn t = TurnOf(s, s.size(), focal);
+				CHECK(t.known && std::fabs(t.right - angle) < 0.0001 && std::fabs(t.down + 0.4 * angle) < 0.0001);
+			}
+		std::array<MotionSample, 576> s{};
+		CHECK(TurnOf(s, s.size(), focal).known && TurnOf(s, s.size(), focal).right == 0.0); // nothing moves
+		std::uniform_real_distribution<float> any(-60.0f, 60.0f);
+		for (auto& p : s)
+			p = { any(rng) * 16.0f, any(rng) * 9.0f, any(rng), any(rng) };
+		CHECK(!TurnOf(s, s.size(), focal).known); // everything goes its own way
+	}
+
+	// Players and games
+	struct Case
+	{
+		const char* name;
+		Game game;
+	};
+	Game slow, fast, inverted, small, quick, windows10, shooting;
+	slow.fps = 30.0;
+	slow.age = 0.09;
+	fast.fps = 120.0;
+	fast.age = 0.02;
+	fast.frames = 4;
+	inverted.ratio = -1.0;
+	small.perCount = 0.00015; // a mouse with many counts
+	quick.perCount = 0.002;
+	windows10.handedOver = 1;
+	shooting.recoil = 0.03;
+	const Case cases[] = { { "60 fps, 45 ms old", Game{} }, { "30 fps, 90 ms old", slow }, { "120 fps, 20 ms old, 4x", fast }, { "up and down inverted", inverted },
+		{ "many counts", small }, { "few counts", quick }, { "every millisecond", windows10 }, { "with recoil", shooting } };
+	for (const Case& c : cases)
+		for (uint32_t seed = 1u; seed <= 4u; ++seed)
+		{
+			const Outcome o = Play(c.game, 24.0, seed);
+			if (print && seed == 1u)
+				Print(c.name, o);
+			CHECK(o.ready && o.readyAfter < 8.0);
+			CHECK(std::fabs(o.age - c.game.age) < 0.006);
+			CHECK(std::fabs(o.perCount / c.game.perCount - 1.0) < 0.06);
+			CHECK(o.after < o.before * 0.25);
+			CHECK(o.steps < 0.35);
+			CHECK(o.still < 0.0005);
+		}
+
+	// Behind OptiScaler's XeFG output the first frames are on their way before the graphics card has the motion between their pictures
+	Game first2x, first4x, firstLate;
+	first2x.unread = 1;
+	first4x = fast;
+	first4x.unread = 1;
+	firstLate.unread = 1;
+	firstLate.ageJitter = 0.004;
+	for (const Case& c : { Case{ "2x, the first frame ahead", first2x }, Case{ "4x at 120 fps, the first ahead", first4x }, Case{ "2x, ahead, unevenly old", firstLate } })
+		for (uint32_t seed = 1u; seed <= 4u; ++seed)
+		{
+			const Outcome o = Play(c.game, 24.0, seed);
+			if (print && seed == 1u)
+				Print(c.name, o);
+			CHECK(o.ready && o.readyAfter < 8.0);
+			CHECK(std::fabs(o.age - c.game.age) < 0.006);
+			CHECK(o.after < o.before * 0.25);
+			CHECK(o.steps < 0.5); // a frame that is ahead lacks what its picture's mouse is off
+			CHECK(o.still < 0.0005);
+		}
+
+	// A game that stutters: a picture that comes late has an older mouse than the others, which says nothing against what is known
+	Game stutters, stuttersSlowly;
+	stutters.stutter = 0.05;
+	stuttersSlowly = slow;
+	stuttersSlowly.stutter = 0.08;
+	{
+		int lost = 0;
+		double known = 0.0;
+		for (const Case& c : { Case{ "60 fps with stutters", stutters }, Case{ "30 fps with stutters", stuttersSlowly } })
+			for (uint32_t seed = 1u; seed <= 8u; ++seed)
+			{
+				const Outcome o = Play(c.game, 40.0, seed);
+				if (print && seed == 1u)
+					Print(c.name, o);
+				CHECK(o.ready && o.after < o.before * 0.35);
+				lost += o.lost;
+				known += o.known / 16.0;
+			}
+		if (print)
+			std::printf("with stutters: lost %d times in 16 games, known in %.1f %% of the pictures\n", lost, known * 100.0);
+		CHECK(lost <= 2 && known > 0.98);
+	}
+
+	// The game's camera, as OptiScaler hands it on: the axes in the columns
+	{
+		const auto camera = [](double yaw, double pitch, float out[16]) { // to the right and up
+			const double c = std::cos(yaw), s = std::sin(yaw), cp = std::cos(pitch), sp = std::sin(pitch);
+			const double right[3] = { c, 0.0, -s }, up[3] = { -s * sp, cp, -c * sp }, ahead[3] = { s * cp, sp, c * cp };
+			for (int i = 0; i < 3; ++i)
+			{
+				out[i * 4] = static_cast<float>(right[i]);
+				out[i * 4 + 1] = static_cast<float>(up[i]);
+				out[i * 4 + 2] = static_cast<float>(ahead[i]);
+				out[i * 4 + 3] = 0.0f;
+			}
+			out[12] = 500.0f;
+			out[13] = out[14] = 7.0f;
+			out[15] = 1.0f;
+		};
+		float a[16], b[16];
+		for (const double yaw : { -2.0, 0.0, 0.7, 3.1 })
+			for (const double by : { 0.0, 0.004, -0.09 })
+			{
+				camera(yaw, 0.1, a);
+				camera(yaw + by, 0.1 - by * 0.5, b);
+				const Turn t = TurnOf(a, b);
+				// Where the camera before saw what the one now has in its middle: that place of its picture is what a frame's middle is taken from
+				const double ahead[3] = { b[2], b[6], b[10] };
+				const auto along = [&](int axis) { return ahead[0] * a[axis] + ahead[1] * a[4 + axis] + ahead[2] * a[8 + axis]; };
+				const Place from = Turned({ 0.0, 0.0 }, t.right, t.down, 900.0);
+				CHECK(t.known && std::fabs(from.x - along(0) / along(2) * 900.0) < 0.01 && std::fabs(from.y + along(1) / along(2) * 900.0) < 0.01);
+				CHECK(std::fabs(t.right - by) < 0.002 && std::fabs(t.down - by * 0.5) < 0.002);
+			}
+		const float nothing[16]{};
+		CHECK(!TurnOf(nothing, b).known && !TurnOf(a, nothing).known);
+		CameraTrust trust;
+		for (int i = 0; i < 7; ++i)
+			trust.Compare({ 0.0201, 0.0, true }, { 0.02, 0.0, true });
+		CHECK(!trust.Trusted());
+		for (int i = 0; i < 50; ++i)
+			trust.Compare({ 0.0, 0.0, true }, { 0.0001, 0.0, true }); // nobody turns: that says nothing
+		CHECK(!trust.Trusted());
+		trust.Compare({ -0.0201, 0.004, true }, { -0.02, 0.0041, true });
+		CHECK(trust.Trusted());
+		trust.Compare({ 0.0, 0.0, true }, { 0.05, 0.0, true }); // a camera that stands while the picture turns
+		trust.Compare({ 0.0, 0.0, true }, { 0.05, 0.0, true });
+		CHECK(!trust.Trusted());
+		for (int i = 0; i < 100; ++i)
+			trust.Compare({ -0.02, 0.0, true }, { 0.02, 0.0, true }); // or that has left and right the other way round
+		CHECK(!trust.Trusted());
+	}
+
+	// Which pictures a frame of XeFG's lies between. The order is the one that was seen from outside, with one made frame and with three
+	{
+		Pairs p;
+		CHECK(!p.Show(From::Opens, 0u, 100).pair); // the first picture has nothing before it
+		Pair* one = p.Begin(200, 1u, false, 0u);
+		CHECK(one && one->before == 100 && one->at == 200 && !p.Readable(0u));
+		Pairs::Frame f = p.Show(From::Opens, 0u, 201);
+		CHECK(f.pair == one && f.share == 0.5);
+		p.Signalled(1u);
+		CHECK(!p.Readable(0u) && p.Readable(1u) == one);
+		Pair* two = p.Begin(300, 1u, false, 0u); // the next Present is on before the picture itself was shown
+		CHECK(two && two != one && two->before == 200);
+		f = p.Show(From::Last, 0u, 301);
+		CHECK(f.pair == one && f.share == 1.0);
+		p.Signalled(2u);
+		CHECK(one->through == 1u && two->through == 0u);
+		one->read = true;
+		CHECK(!p.Readable(2u));
+		f = p.Show(From::Opens, 0u, 302);
+		CHECK(f.pair == two && f.share == 0.5);
+		p.Signalled(3u);
+		CHECK(p.Show(From::Last, 0u, 350).pair == two);
+
+		Pair* three = p.Begin(400, 3u, false, 0u);
+		CHECK(three && p.Show(From::Opens, 0u, 401).share == 0.25);
+		p.Signalled(4u);
+		CHECK(!p.Begin(500, 3u, false, 0u)); // the graphics card isn't even done with the first pair
+		CHECK(p.Show(From::Paced, 1u, 402).share == 0.5 && p.Show(From::Paced, 2u, 403).share == 0.75 && p.Show(From::Last, 0u, 404).share == 1.0);
+		CHECK(!p.Show(From::Paced, 0u, 405).pair && !p.Show(From::Paced, 3u, 405).pair);
+		CHECK(!p.Show(From::Opens, 0u, 501).pair && !p.Show(From::Paced, 1u, 502).pair); // so nothing is known about its frames
+		p.Signalled(5u);
+		Pair* five = p.Begin(600, 1u, false, 5u);
+		CHECK(five && five->before == 500 && !five->read && p.Slot(*five) == p.Slot(*two) && five == two);
+		CHECK(p.Readable(4u) == three);
+
+		// A cut, and a picture without frames
+		CHECK(p.Show(From::Opens, 0u, 601).pair == five);
+		p.Signalled(6u);
+		Pair* cut = p.Begin(700, 1u, true, 6u);
+		CHECK(cut && cut->before == 0 && p.Show(From::Opens, 0u, 701).pair == cut);
+		p.Signalled(7u);
+		CHECK(!p.Show(From::Opens, 0u, 800).pair && !p.Show(From::Last, 0u, 801).pair);
+		Pair* after = p.Begin(900, 1u, false, 7u);
+		CHECK(after && after->before == 800);
+		p.Break();
+		CHECK((after = p.Begin(1000, 1u, false, 7u)) != nullptr && after->before == 0); // made and never shown: the next one that is takes both along
+		CHECK(p.Show(From::Opens, 0u, 1001).pair == after);
+		p.Signalled(8u);
+		CHECK(p.Begin(1100, 1u, false, 8u) && p.Begin(1200, 1u, false, 8u) && p.Begin(1300, 1u, false, 8u) && !p.Begin(1400, 1u, false, 8u));
+		CHECK(!p.Show(From::Opens, 0u, 1401).pair);
+		p.Signalled(9u);
+		CHECK(!p.Begin(1500, 1u, false, 8u) && p.Begin(1600, 1u, false, 9u));
+	}
+
+	// A game that is behind now and then, so that the mouse in its pictures isn't equally old: it knows how the view follows all the same
+	for (const double fps : { 60.0, 40.0, 17.0 })
+	{
+		Game g;
+		g.fps = fps;
+		g.jitter = 0.2;
+		g.late = 0.008;
+		int lost = 0;
+		double known = 0.0;
+		for (uint32_t seed = 1u; seed <= 8u; ++seed)
+		{
+			const Outcome o = Play(g, 40.0, seed);
+			if (print && seed == 1u)
+				Print(fps == 60.0 ? "60 fps, 0 to 30 ms late" : fps == 40.0 ? "40 fps, 0 to 30 ms late" : "17 fps, 0 to 30 ms late", o);
+			CHECK(o.ready && o.after < o.before * 0.3);
+			lost += o.lost;
+			known += o.known / 8.0;
+		}
+		CHECK(lost <= 4 && known > 0.97);
+	}
+
+	// A vehicle, a cut scene: the hand is still on the mouse, and the view doesn't follow any more
+	for (uint32_t seed = 1u; seed <= 8u; ++seed)
+	{
+		Game g;
+		g.takenAt = 20.0;
+		g.late = seed % 2u == 0u ? 0.008 : 0.0;
+		const Outcome o = Play(g, 40.0, seed);
+		if (print && seed <= 2u)
+			std::printf("the view is taken from the mouse: goes on for %.2f s\n", o.wrong);
+		CHECK(o.ready && o.wrong < 2.0);
+	}
+
+	// Aiming down the sights halves it, every three seconds
+	{
+		Game g;
+		g.scale = [](double t) { return std::fmod(t, 6.0) < 3.0 ? 1.0 : 0.5; };
+		for (uint32_t seed = 1u; seed <= 4u; ++seed)
+		{
+			const Outcome o = Play(g, 40.0, seed);
+			if (print && seed == 1u)
+				Print("aiming now and then", o);
+			CHECK(o.ready && o.after < o.before * 0.6);
+		}
+	}
+
+	// A gamepad: the mouse lies still, or is moved while the view does something else
+	{
+		Game g;
+		g.driven = false;
+		g.drift = 0.4;
+		for (uint32_t seed = 1u; seed <= 4u; ++seed)
+		{
+			const Outcome o = Play(g, 24.0, seed);
+			if (print && seed == 1u)
+				Print("the view turns by itself", o);
+			CHECK(!o.ready && o.turned < 0.0005);
+		}
+	}
+
+	// What is drawn stays within what can be
+	{
+		// As it is up to 0.072, then less and less of it, without a corner anywhere and never as much as 0.12
+		const Turn t = Limited({ 0.3, 0.4, true }, WarpLimits{});
+		CHECK(std::hypot(t.right, t.down) < 0.12 && std::hypot(t.right, t.down) > 0.1199 && std::fabs(t.down / t.right - 4.0 / 3.0) < 1e-9);
+		double before = 0.0, slope = 1.0;
+		for (int i = 1; i <= 300; ++i)
+		{
+			const double asked = i * 0.001, is = Limited({ asked, 0.0, true }, WarpLimits{}).right, now = (is - before) / 0.001;
+			CHECK(is <= 0.12 && is >= before && now <= slope + 1e-9 && now > slope - 0.03);
+			CHECK(i > 72 || std::fabs(is - asked) < 1e-12);
+			before = is;
+			slope = now;
+		}
+		CHECK(Limited({ 0.1, 0.0, true }, WarpLimits{ 0.0, 1.0 }).right == 0.0);
+		CHECK(!Limited({ NAN, 0.0, true }, WarpLimits{}).known);
+		Fade f;
+		double share = 0.0;
+		for (int i = 0; i < 40; ++i)
+			share = f.Next(true, 8.0);
+		CHECK(share == 1.0);
+		for (int i = 0; i < 12; ++i)
+			share = f.Next(false, 8.0);
+		CHECK(share == 0.0);
+	}
+
+	std::printf("warp_test: %d checks, %d failed\n", gChecks, gFailed);
+	return gFailed == 0 ? 0 : 1;
+}

@@ -1,0 +1,399 @@
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_spirv_intrinsics : require
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 16) in;
+
+// XeFG's warp (42068B) written for RDNA 2, for waves of 32 or 64: the same four warps and the same input for the fusion U-Net, bit for
+// bit. A thread is a texel of that input, 2 x 2 pixels. What it does with less:
+// - The 4 pixels share a window of 4 x 4 projected motion vectors, 4 reads instead of 20, and one maximum of depth and place picks what
+//   XeFG's comparisons do.
+// - The optical flow comes in 8 reads of 4 words instead of 16.
+// - A value becomes a byte once: XeFG's clamps and sign tests on the way can't change it. The weights are added a word at a time, so
+//   they aren't all in registers at once.
+// The bindings here are fixed; the plugin puts in the numbers the translator gave XeFG's registers (DeltaWarp.inl).
+// OPTICAL: the two warps by optical flow are stored too, for XeFG's own composition.
+// MAP: the motion vectors come from the motion map and no warp is stored, the composition with MAP samples them again. The frames are
+// whole textures then: no origin to add, and the sampler does XeFG's clamps to their edges.
+// MODEL16: model 16 warp (projected optical flow t9 with t0 fallback, channel 19 flow mask, depth=t6, noise=t7, b6 words 47/49/50).
+// PACKED: 3-image alpha-packed output (motion B RGB stored in u1.a, u2.a, u3.a; u4 not written).
+// HOLE_MINUS: standard-depth hole key (1000 - z instead of 1000 + z).
+#ifdef MODEL16
+layout(push_constant, std430) uniform U0 { vec4 C[12]; uint unused0; float when, flowScale; }; // b6, 51 words
+#else
+layout(push_constant, std430) uniform U0 { vec4 C[12]; uint hdr, unused; float when; }; // b6, 51 words
+#endif
+layout(set = 0, binding = 41, std140) uniform U1 { uvec4 W[80]; };
+layout(set = 0, binding = 42, std140) uniform U2 { vec4 scale[4]; };
+layout(set = 0, binding = 43, std140) uniform U3 { vec4 bias[4]; };
+layout(set = 0, binding = 0) readonly buffer Fb { uint fd[]; };
+#ifdef MODEL16
+layout(set = 0, binding = 9) readonly buffer Pfb { uint pfd[]; };
+#endif
+#ifndef MAP
+layout(set = 0, binding = 8) readonly buffer Sb { uint sd[]; };
+#ifdef MODEL16
+layout(set = 0, binding = 6) uniform texture2D depth;
+#else
+layout(set = 0, binding = 5) uniform texture2D depth;
+#endif
+#endif
+layout(set = 0, binding = 2) uniform texture2D frameA;
+layout(set = 0, binding = 3) uniform texture2D frameB;
+layout(set = 0, binding = 4) uniform texture2D motion;
+#ifdef MODEL16
+layout(set = 0, binding = 7) uniform texture2D noise;
+#else
+layout(set = 0, binding = 6) uniform texture2D noise;
+#endif
+layout(set = 0, binding = 20) uniform writeonly uimage2DArray netIn;
+#ifdef OPTICAL
+layout(set = 0, binding = 21) uniform writeonly image2D opticalA;
+layout(set = 0, binding = 22) uniform writeonly image2D opticalB;
+#endif
+#ifndef MAP
+layout(set = 0, binding = 23) uniform writeonly image2D warpA;
+#ifndef PACKED
+layout(set = 0, binding = 24) uniform writeonly image2D warpB;
+#endif
+#endif
+layout(set = 0, binding = 30) uniform sampler smp;
+spirv_instruction (extensions = ["SPV_KHR_integer_dot_product"], capabilities = [6019, 6018], id = 4450)
+uint sdot(uint a, uint b, spirv_literal uint packedFormat);
+#ifdef MAP
+#define EDGE(v, lo, hi) (v)
+#define FROM(origin, v) (v)
+#else
+#define EDGE(v, lo, hi) min(max(v, lo), hi)
+#define FROM(origin, v) (origin + v)
+#endif
+#define SAT(x) clamp(x, 0.0, 1.0)
+const float E = 0.50010001659393310546875;
+vec3 pq(vec3 c)
+{
+    const vec3 e = exp2(log2(c) * 0.0126833133399486541748046875);
+    return min(exp2(log2(max(e - 0.8359375, 0.0) / (18.8515625 - e * 18.6875)) * 2.8533611297607421875) * 4.589730739593505859375, 1.0);
+}
+#ifdef MAP
+#define INVERSE_SIZE C[2].zw
+#define CELLS ivec2(floatBitsToUint(C[3]).xy)
+#define MOTION_SCALE C[5].xy
+#define MOTION_ORIGIN ivec2(floatBitsToUint(C[8]).xy)
+#define MOVE C[6].zw
+#include "DeltaMotionMap.glsl"
+#else
+uvec4 load4(uint i) { return uvec4(sd[i], sd[i + 1u], sd[i + 2u], sd[i + 3u]); }
+// A projected motion vector's depth above its place in the pattern, so one maximum picks what XeFG's comparisons do: nearer first, then the
+// centre, below, right. Holes come before all, by the frame's depth: 1000 +- z keeps 14 bits of it.
+#define KEY(w, code) bitfieldInsert(w, code, 0, 16)
+#ifdef HOLE_MINUS
+uint hole(float z) { return 0x80000000u | min(floatBitsToUint(1000.0 - z) - 0x4479C000u, 0x7FFFu) << 16; }
+#else
+uint hole(float z) { return 0x80000000u | min(floatBitsToUint(1000.0 + z) - 0x447A0000u, 0x7FFFu) << 16; }
+#endif
+uint nearest(uint c, uint ul, uint ur, uint dl, uint dr) { return max(max(max(ul, ur), max(dl, dr)), c); }
+#endif
+#ifdef MODEL16
+vec2 m16Corner(ivec2 c, float weight, uint gw, uint gh, uint fpitch, vec2 R, out bool landed)
+{
+    const uint x = pfd[gw * uint(c.y) + uint(c.x)];
+    landed = x != 0u;
+    if (landed)
+    {
+        const uint y = pfd[gw * uint(c.y) + uint(c.x) + gw * gh];
+        return vec2(unpackHalf2x16(x).x, y == 0u ? 0.0 : unpackHalf2x16(y).x) * weight;
+    }
+    const vec2 raw = unpackHalf2x16(fd[(fpitch * uint(c.y) + uint(c.x)) * 2u]);
+    const float k = (flowScale * weight) * when;
+    return vec2((raw.x * R.x) * k, (k * R.y) * raw.y);
+}
+#endif
+void main()
+{
+    const uvec2 id = gl_GlobalInvocationID.xy;
+    const uvec4 rect = floatBitsToUint(C[7]);
+    if ((id.x >= rect.x && id.x < rect.z) || (id.y >= rect.y && id.y < rect.w)) { imageStore(netIn, ivec3(id, 0), uvec4(0u)); return; }
+    if (id.x >= rect.z || id.y >= rect.w) return;
+    const uvec2 p = id * 2u;
+    const uvec2 size = floatBitsToUint(C[2]).xy;
+    const uvec4 ra = floatBitsToUint(C[0]), rb = floatBitsToUint(C[1]);
+    const uvec4 fsz = floatBitsToUint(C[9]);
+    const uint fpitch = floatBitsToUint(C[11]).z;
+#ifdef MODEL16
+    const uint hdr = floatBitsToUint(C[11]).w;
+    const vec2 m16R = vec2(fsz.xy) / vec2(fsz.zw);
+    const vec2 m16D = vec2(size) / vec2(fsz.xy);
+    const float m16Rt = (1.0 - when) / when;
+    const ivec2 m16Max = ivec2(fsz.xy) - 1;
+    const bool m16UseWin = (m16R.x <= 1.0 && m16R.y <= 1.0);
+    ivec2 m16Win0 = ivec2(0);
+    vec2 m16CellVal[9];
+    bool m16CellLand[9];
+    if (m16UseWin)
+    {
+        const precise vec2 fp0 = max(fma(m16R, vec2(p) + 0.5, vec2(-0.5)), vec2(0.0));
+        m16Win0 = ivec2(floor(fp0));
+        [[unroll]] for (int dy = 0; dy < 3; ++dy)
+        {
+            const uint cy = uint(clamp(m16Win0.y + dy, 0, m16Max.y));
+            [[unroll]] for (int dx = 0; dx < 3; ++dx)
+            {
+                const uint cx = uint(clamp(m16Win0.x + dx, 0, m16Max.x));
+                const uint idx = uint(dy * 3 + dx);
+                const uint x = pfd[fsz.x * cy + cx];
+                m16CellLand[idx] = x != 0u;
+                if (m16CellLand[idx])
+                {
+                    const uint y = pfd[fsz.x * cy + cx + fsz.x * fsz.y];
+                    m16CellVal[idx] = vec2(unpackHalf2x16(x).x, y == 0u ? 0.0 : unpackHalf2x16(y).x);
+                }
+                else
+                {
+                    m16CellVal[idx] = unpackHalf2x16(fd[(fpitch * cy + cx) * 2u]);
+                }
+            }
+        }
+    }
+#else
+    const uvec2 fmx = fsz.xy - 1u;
+    const vec2 fs = vec2(fmx) / vec2(fsz.zw - 1u);
+#endif
+    const vec4 off = vec4(vec2(ra.xy), vec2(rb.xy)), inv = vec4(C[10].zw, C[11].xy);
+    const vec4 lo = off + E, hi = vec4(vec2(ra.zw + ra.xy), vec2(rb.zw + rb.xy)) - E;
+    const ivec2 msz = ivec2(floatBitsToUint(C[3]).xy), ssz = ivec2(floatBitsToUint(C[4]).xy), smx = ssz - 1;
+    const ivec4 org = ivec4(floatBitsToUint(C[8]));
+    const float tr = when / (1.0 - when);
+#ifdef MODEL16
+    vec2 pos[2]; ivec2 mv[2]; vec4 at[2];
+    [[unroll]] for (uint i = 0u; i < 2u; i++)
+    {
+        const uvec2 q = p + i;
+        pos[i] = vec2(q) + 0.5;
+        at[i] = FROM(off, pos[i].xyxy);
+        mv[i] = ivec2(floor(C[2].zw * pos[i] * vec2(msz) + C[5].zw));
+    }
+#else
+    vec2 pos[2], ff[2]; uvec2 f0[2]; ivec2 mv[2]; vec4 at[2]; uint r0[2], r1[2];
+    [[unroll]] for (uint i = 0u; i < 2u; i++)
+    {
+        const uvec2 q = p + i;
+        const vec2 f = fs * vec2(q);
+        ff[i] = fract(f);
+        f0[i] = uvec2(ivec2(floor(f)));
+        // The last column reads the last two with all the weight on the second
+        if (f0[i].x >= fmx.x) { f0[i].x = fmx.x - 1u; ff[i].x = 1.0; }
+        r0[i] = fpitch * min(f0[i].y, fmx.y); r1[i] = fpitch * min(f0[i].y + 1u, fmx.y);
+        pos[i] = vec2(q) + 0.5;
+        at[i] = FROM(off, pos[i].xyxy);
+        mv[i] = ivec2(floor(C[2].zw * pos[i] * vec2(msz) + C[5].zw));
+    }
+#endif
+#ifndef MAP
+    // Nearest projected motion vector around each pixel: the 4 pixels share a window of 4 x 4 but at the borders
+    uint best[4];
+    const ivec2 w0 = mv[0] - 1, dm = mv[1] - mv[0];
+    if (all(greaterThanEqual(w0, ivec2(0))) && all(lessThan(w0 + 3, min(msz, ssz))) && all(lessThanEqual(uvec2(dm), uvec2(1u))))
+    {
+        uvec4 r[4];
+        const uint b = uint(ssz.x * w0.y + w0.x);
+        [[unroll]] for (uint i = 0u; i < 4u; i++) r[i] = load4(b + ssz.x * i);
+        const uvec4 m = min(min(r[0], r[1]), min(r[2], r[3]));
+        [[branch]] if (min(min(m.x, m.y), min(m.z, m.w)) < 0x80000000u) // They have the top bit
+        {
+            [[unroll]] for (int i = 0; i < 4; i++) [[unroll]] for (int j = 0; j < 4; j++)
+                if (r[i][j] == 0u) r[i][j] = hole(texelFetch(depth, w0 + org.zw + ivec2(j, i), 0).x);
+                else r[i][j] &= 0x7FFFFFFFu;
+        }
+        const bvec2 s = equal(dm, ivec2(1));
+        uvec3 c1[4]; // Columns of the right pixels
+        [[unroll]] for (uint i = 0u; i < 4u; i++) c1[i] = mix(r[i].xyz, r[i].yzw, bvec3(s.x));
+        const uvec3 a0 = mix(r[0].xyz, r[1].xyz, bvec3(s.y)), a1 = mix(r[1].xyz, r[2].xyz, bvec3(s.y)), a2 = mix(r[2].xyz, r[3].xyz, bvec3(s.y));
+        const uvec3 b0 = mix(c1[0], c1[1], bvec3(s.y)), b1 = mix(c1[1], c1[2], bvec3(s.y)), b2 = mix(c1[2], c1[3], bvec3(s.y));
+        #define PICK(u, c, d) nearest(KEY((c).y, 4u), KEY((u).x, 0u), KEY((u).z, 1u), KEY((d).x, 2u), KEY((d).z, 3u))
+        best[0] = PICK(r[0], r[1], r[2]);
+        best[1] = PICK(c1[0], c1[1], c1[2]);
+        best[2] = PICK(a0, a1, a2);
+        best[3] = PICK(b0, b1, b2);
+    }
+    else [[unroll]] for (uint i = 0u; i < 4u; i++)
+    {
+        const ivec2 m = ivec2(mv[i & 1u].x, mv[i >> 1u].y);
+        [[unroll]] for (uint k = 0u; k < 5u; k++)
+        {
+            const ivec2 t = m + (ivec2(0x188 >> (2u * k), 0x1A0 >> (2u * k)) & 3) - 1, u = clamp(t, ivec2(0), smx);
+            const uint w = sd[ssz.x * u.y + u.x];
+            const uint v = KEY(w == 0u ? hole(texelFetch(depth, k == 4u ? t + org.zw : clamp(t + org.zw, org.zw, org.zw + msz - 1), 0).x) : w & 0x7FFFFFFFu, k);
+            best[i] = k == 0u ? v : max(best[i], v);
+        }
+    }
+#endif
+#ifdef MODEL16
+    uint word[20]; // The network's input: a word per channel, a byte per pixel (channel 19 = flow mask)
+#else
+    uint word[19]; // The network's input: a word per channel, a byte per pixel
+#endif
+    [[unroll]] for (uint i = 0u; i < 4u; i++)
+    {
+        const uvec2 s = uvec2(i & 1u, i >> 1u), q = p + s;
+        const vec4 pp = vec4(at[s.x].x, at[s.y].y, at[s.x].z, at[s.y].w);
+        const vec2 here = vec2(pos[s.x].x, pos[s.y].y);
+        // Optical flow
+#ifdef MODEL16
+        const precise vec2 fp = max(fma(m16R, vec2(q) + 0.5, vec2(-0.5)), vec2(0.0));
+        const vec2 f = fract(fp), g = 1.0 - f;
+        const ivec2 c0 = ivec2(floor(fp));
+        const float wf[4] = float[4](g.y * g.x, g.y * f.x, g.x * f.y, f.y * f.x);
+        vec2 cv[4];
+        bool landed[4];
+        if (m16UseWin)
+        {
+            const bvec2 d0 = greaterThan(c0, m16Win0);
+            [[unroll]] for (int ci = 0; ci < 4; ++ci)
+            {
+                // Constant places of the window, and a choice between them: an index that depends on the pixel would put the
+                // window in memory
+                const uint idx = uint((ci >> 1) * 3 + (ci & 1));
+                landed[ci] = mix(mix(m16CellLand[idx], m16CellLand[idx + 1u], d0.x), mix(m16CellLand[idx + 3u], m16CellLand[idx + 4u], d0.x), d0.y);
+                const vec2 cellVal = mix(mix(m16CellVal[idx], m16CellVal[idx + 1u], bvec2(d0.x)), mix(m16CellVal[idx + 3u], m16CellVal[idx + 4u], bvec2(d0.x)), bvec2(d0.y));
+                if (landed[ci])
+                {
+                    cv[ci] = cellVal * wf[ci];
+                }
+                else
+                {
+                    const float k = (flowScale * wf[ci]) * when;
+                    cv[ci] = vec2((cellVal.x * m16R.x) * k, (k * m16R.y) * cellVal.y);
+                }
+            }
+        }
+        else
+        {
+            const ivec2 c00 = clamp(c0, ivec2(0), m16Max);
+            const ivec2 c10 = clamp(c0 + ivec2(1, 0), ivec2(0), m16Max);
+            const ivec2 c01 = clamp(c0 + ivec2(0, 1), ivec2(0), m16Max);
+            const ivec2 c11 = clamp(c0 + ivec2(1, 1), ivec2(0), m16Max);
+            cv[0] = m16Corner(c00, wf[0], fsz.x, fsz.y, fpitch, m16R, landed[0]);
+            cv[1] = m16Corner(c10, wf[1], fsz.x, fsz.y, fpitch, m16R, landed[1]);
+            cv[2] = m16Corner(c01, wf[2], fsz.x, fsz.y, fpitch, m16R, landed[2]);
+            cv[3] = m16Corner(c11, wf[3], fsz.x, fsz.y, fpitch, m16R, landed[3]);
+        }
+        const vec2 flow = ((cv[0] + cv[1]) + cv[2]) + cv[3];
+        const precise vec2 opA = fma(-m16D, flow, pp.xy);
+        const precise vec2 opB = fma(m16Rt * flow, m16D, pp.zw);
+        const vec4 op = inv * EDGE(vec4(opA, opB), lo, hi);
+        float bestW = 0.0, flowMask = 0.0;
+        [[unroll]] for (int ci = 0; ci < 4; ++ci)
+        {
+            if (wf[ci] > bestW)
+            {
+                bestW = wf[ci];
+                flowMask = landed[ci] ? 1.0 : 0.0;
+            }
+        }
+#else
+        const vec2 f = vec2(ff[s.x].x, ff[s.y].y), g = 1.0 - f;
+        const uint ia = (r0[s.y] + f0[s.x].x) * 2u, ic = (r1[s.y] + f0[s.x].x) * 2u;
+        const uvec4 ab = uvec4(fd[ia], fd[ia + 1u], fd[ia + 2u], fd[ia + 3u]), cd = uvec4(fd[ic], fd[ic + 1u], fd[ic + 2u], fd[ic + 3u]);
+        const vec4 flow = ((vec4(unpackHalf2x16(ab.z), unpackHalf2x16(ab.w)) * (g.y * f.x) + vec4(unpackHalf2x16(ab.x), unpackHalf2x16(ab.y)) * (g.y * g.x))
+            + vec4(unpackHalf2x16(cd.x), unpackHalf2x16(cd.y)) * (g.x * f.y)) + vec4(unpackHalf2x16(cd.z), unpackHalf2x16(cd.w)) * (f.y * f.x);
+        const vec4 op = inv * EDGE(C[11].w * flow + pp, lo, hi);
+#endif
+#ifdef MAP
+        vec2 v;
+        const float mask = mapVector(ivec2(mv[s.x].x, mv[s.y].y) + 1, q, here, v);
+#else
+        // Motion vector of the nearest one, or the game's where nothing landed
+        const uint k = (best[i] & 7u) * 2u;
+        const ivec2 n = clamp(ivec2(mv[s.x].x, mv[s.y].y) - 1 + ivec2(bitfieldExtract(0x188u, int(k), 2), bitfieldExtract(0x1A0u, int(k), 2)), ivec2(0), msz - 1);
+        const uint ni = uint(ssz.x * n.y + n.x), wx = sd[ni];
+        vec2 v; float mask = 0.0;
+        if (wx != 0u)
+        {
+            const uint wy = sd[ni + uint(ssz.y * ssz.x)];
+            v = vec2(unpackHalf2x16(wx).x, wy == 0u ? 0.0 : unpackHalf2x16(wy).x);
+            mask = 1.0;
+            const vec2 e1 = abs(C[2].zw * 2.0 * (here - C[6].zw * v) - 1.0);
+            const float m1 = max(e1.x, e1.y);
+            // XeFG drops them little by little near the border
+            [[branch]] if (!(m1 <= 0.899999))
+            {
+                const vec2 e0 = abs(here * 2.0 * C[2].zw - 1.0);
+                const float e = clamp((max(e0.x, e0.y) - 0.800000011920928955078125) * 5.000000476837158203125 + 0.25, 0.0, 1.0) * 0.099000036716461181640625;
+                if (!(1.0 - clamp(((-0.89999997615814208984375 - e) + m1) / (0.10000002384185791015625 - e), 0.0, 1.0) >= texelFetch(noise, ivec2(q & 31u), 0).x)) mask = 0.0;
+            }
+        }
+        if (mask == 0.0) v = C[5].xy * texelFetch(motion, org.xy + n, 0).xy;
+#endif
+        vec3 mA = vec3(0.0), mB = vec3(0.0);
+        [[branch]] if (all(lessThan(q, size)))
+        {
+#ifdef MODEL16
+            const precise vec2 mvA = fma(tr * v, C[6].zw, pp.xy);
+            const precise vec2 mvB = fma(-C[6].zw, v, pp.zw);
+            mA = textureLod(sampler2D(frameA, smp), EDGE(mvA, lo.xy, hi.xy) * inv.xy, 0.0).xyz;
+            mB = textureLod(sampler2D(frameB, smp), EDGE(mvB, lo.zw, hi.zw) * inv.zw, 0.0).xyz;
+#else
+            mA = textureLod(sampler2D(frameA, smp), EDGE(pp.xy + tr * v * C[6].zw, lo.xy, hi.xy) * inv.xy, 0.0).xyz;
+            mB = textureLod(sampler2D(frameB, smp), EDGE(pp.zw - C[6].zw * v, lo.zw, hi.zw) * inv.zw, 0.0).xyz;
+#endif
+        }
+#ifndef MAP
+#ifdef PACKED
+        imageStore(warpA, ivec2(q), vec4(mA, mB.z));
+#else
+        imageStore(warpA, ivec2(q), vec4(mA, 0.0)); imageStore(warpB, ivec2(q), vec4(mB, 0.0));
+#endif
+#endif
+        vec3 c[6];
+        c[0] = SAT(mA); c[1] = SAT(mB);
+#ifdef MODEL16
+        c[2] = vec3(0.0); c[3] = vec3(0.0);
+        [[branch]] if (all(lessThan(q, size)))
+        {
+            c[2] = SAT(textureLod(sampler2D(frameA, smp), op.xy, 0.0).xyz);
+            c[3] = SAT(textureLod(sampler2D(frameB, smp), op.zw, 0.0).xyz);
+        }
+#else
+        c[2] = SAT(textureLod(sampler2D(frameA, smp), op.xy, 0.0).xyz); c[3] = SAT(textureLod(sampler2D(frameB, smp), op.zw, 0.0).xyz);
+#endif
+#ifdef OPTICAL
+#ifdef PACKED
+        imageStore(opticalA, ivec2(q), vec4(c[2], mB.x)); imageStore(opticalB, ivec2(q), vec4(c[3], mB.y));
+#else
+        imageStore(opticalA, ivec2(q), vec4(c[2], 0.0)); imageStore(opticalB, ivec2(q), vec4(c[3], 0.0));
+#endif
+#endif
+        c[4] = SAT(texelFetch(frameA, ivec2(FROM(ra.xy, q)), 0).xyz); c[5] = SAT(texelFetch(frameB, ivec2(FROM(rb.xy, q)), 0).xyz);
+        [[branch]] if (hdr == 1u) [[unroll]] for (uint k = 0u; k < 6u; k++) c[k] = pq(c[k]);
+        [[unroll]] for (uint k = 0u; k < 6u; k++)
+        {
+            const uvec3 b = uvec3(c[k] * 255.0);
+            [[unroll]] for (uint j = 0u; j < 3u; j++) { const uint o = k * 3u + j + (k > 3u ? 1u : 0u); word[o] = i == 0u ? b[j] : b[j] << (8u * i) | word[o]; }
+        }
+        const uint bm = mask == 0.0 ? 0u : 255u << (8u * i);
+        word[12] = i == 0u ? bm : bm | word[12];
+#ifdef MODEL16
+        const uint bfm = flowMask == 0.0 ? 0u : 255u << (8u * i);
+        word[19] = i == 0u ? bfm : bfm | word[19];
+#endif
+    }
+    uvec4 acc[4];
+    [[unroll]] for (uint i = 0u; i < 4u; i++) acc[i] = uvec4(0u);
+    [[unroll]] for (uint k = 0u; k < 20u; k++)
+    {
+#ifdef MODEL16
+        const uint v = word[k] ^ 0x80808080u;
+#else
+        const uint v = k < 19u ? word[k] ^ 0x80808080u : 0x80808080u;
+#endif
+        [[unroll]] for (uint i = 0u; i < 4u; i++) [[unroll]] for (uint j = 0u; j < 4u; j++) acc[i][j] += sdot(v, W[k * 4u + i][j], 0);
+    }
+    uvec4 o;
+    [[unroll]] for (uint i = 0u; i < 4u; i++)
+    {
+        const uvec4 b = uvec4(clamp(scale[i] * vec4(ivec4(acc[i])) + bias[i], 0.0, 127.0));
+        o[i] = b.x | b.y << 8 | b.z << 16 | b.w << 24;
+    }
+    imageStore(netIn, ivec3(id, 0), o);
+}

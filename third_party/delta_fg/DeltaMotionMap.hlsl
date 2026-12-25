@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Based on Valarck82/Delta-FG Build 64 (kernels/DeltaMotionMap.comp); the cells shared by a group, on its tree after Build 72.
+// W1d D3D12 motion-map prepass (cs_6_4): computes nearest projected motion vector per cell
+// into root UAV RWByteAddressBuffers map0 (4 B/cell) and map1 (8 B/cell).
+// With -DCOLUMNS: reads single-column splat from root UAV u12 (stride ssz.x + 1) using WARP2 root signature.
+
+#include "DeltaMotionMap.hlsli"
+
+cbuffer MotionMapParams : register(b6)
+{
+    float4 C[12];
+    uint hdr;
+    uint unused;
+    float when;
+    uint pad0;
+    uint4 pad1[2]; // never a scalar array here: each element takes 16 bytes
+    uint mapStride; // word 60
+    uint mapRows;   // word 61
+    uint2 pad2;
+};
+
+#ifdef COLUMNS
+RWByteAddressBuffer cols : register(u12);
+#else
+ByteAddressBuffer sd : register(t8);
+#endif
+Texture2D<float2> motion : register(t4);
+Texture2D<float> depth : register(t5);
+RWByteAddressBuffer map0 : register(u10);
+RWByteAddressBuffer map1 : register(u11);
+
+#define KEY(w, code) (((w) & 0xFFFF0000u) | ((code) & 0xFFFFu))
+
+uint hole(float z)
+{
+    return 0x80000000u | (min(asuint(1000.0f + z) - 0x447A0000u, 0x7FFFu) << 16u);
+}
+
+uint nearest(uint c, uint ul, uint ur, uint dl, uint dr)
+{
+    return max(max(max(ul, ur), max(dl, dr)), c);
+}
+
+#ifdef COLUMNS
+#define SPLAT_ROW (ssz.x + 1)
+uint load1(uint i)
+{
+    return max(cols.Load(i * 4u), cols.Load((i + 1u) * 4u));
+}
+void load6(uint i, out uint r[6])
+{
+    const uint4 a = cols.Load4(i * 4u);
+    const uint3 b = cols.Load3((i + 4u) * 4u);
+    r[0] = max(a.x, a.y);
+    r[1] = max(a.y, a.z);
+    r[2] = max(a.z, a.w);
+    r[3] = max(a.w, b.x);
+    r[4] = max(b.x, b.y);
+    r[5] = max(b.y, b.z);
+}
+#else
+#define SPLAT_ROW ssz.x
+uint load1(uint i)
+{
+    return sd.Load(i * 4u);
+}
+void load6(uint i, out uint r[6])
+{
+    const uint4 a = sd.Load4(i * 4u);
+    const uint2 b = sd.Load2((i + 4u) * 4u);
+    r[0] = a.x;
+    r[1] = a.y;
+    r[2] = a.z;
+    r[3] = a.w;
+    r[4] = b.x;
+    r[5] = b.y;
+}
+#endif
+
+// The cells that the group's threads look at. Each takes 4 x 4 of them, 1024 reads of only 18 x 18 different ones, so the group reads
+// them once: as load1() gives them, and past the edge of the splat, the nearest one in it
+#define WINDOW 18
+groupshared uint window[WINDOW * WINDOW];
+#define WINDOW_AT(cell) window[(cell).y * WINDOW + (cell).x]
+
+void fillWindow(int2 first, int2 ssz, uint thread)
+{
+    if (thread >= 54u) // six in a row by each of the first 54 threads
+        return;
+    const int2 own = int2(int(thread % 3u) * 6, int(thread / 3u));
+    const int2 cell = first + own;
+    uint r[6];
+    [branch]
+    if (all(first >= int2(0, 0)) && all((first + WINDOW - 1) < ssz))
+    {
+        load6(uint(SPLAT_ROW * cell.y + cell.x), r);
+    }
+    else
+    {
+        [unroll]
+        for (int j = 0; j < 6; ++j)
+        {
+            const int2 u = clamp(cell + int2(j, 0), int2(0, 0), ssz - 1);
+            r[j] = load1(uint(SPLAT_ROW * u.y + u.x));
+        }
+    }
+    [unroll]
+    for (int j = 0; j < 6; ++j)
+        WINDOW_AT(own + int2(j, 0)) = r[j];
+}
+
+#ifdef COLUMNS
+[RootSignature(DELTA_OPTICAL_WARP2_ROOT_SIG)]
+#else
+[RootSignature(DELTA_OPTICAL_WARP_ROOT_SIG)]
+#endif
+[numthreads(8, 8, 1)]
+void main(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID, uint groupIndex : SV_GroupIndex)
+{
+    const int2 msz = int2(asuint(C[3]).xy);
+    const int2 ssz = int2(asuint(C[4]).xy);
+    const int2 org = int2(asuint(C[8]).zw);
+    const int2 first = int2(groupId.xy) * 16 - 2;
+    const int2 own = int2(groupThreadId.xy) * 2; // w0 in the window
+    const int2 w0 = first + own;
+    const int2 c0 = w0 + 2;
+    fillWindow(first, ssz, groupIndex);
+    GroupMemoryBarrierWithGroupSync(); // before any thread returns
+    if (any(c0 >= msz + 2))
+        return;
+
+    uint best[4];
+    if (all(w0 >= int2(0, 0)) && all((w0 + 3) < min(msz, ssz)))
+    {
+        uint4 r[4];
+        [unroll]
+        for (int i = 0; i < 4; ++i)
+        {
+            [unroll]
+            for (int j = 0; j < 4; ++j)
+                r[i][j] = WINDOW_AT(own + int2(j, i));
+        }
+        const uint4 m = min(min(r[0], r[1]), min(r[2], r[3]));
+        [branch]
+        if (min(min(m.x, m.y), min(m.z, m.w)) < 0x80000000u)
+        {
+            float4 z[4];
+            [unroll]
+            for (int i = 0; i < 4; ++i)
+            {
+                [unroll]
+                for (int j = 0; j < 4; ++j)
+                    z[i][j] = depth.Load(int3(w0 + org + int2(j, i), 0));
+            }
+            [unroll]
+            for (int i = 0; i < 4; ++i)
+            {
+                [unroll]
+                for (int j = 0; j < 4; ++j)
+                    r[i][j] = (r[i][j] == 0u) ? hole(z[i][j]) : (r[i][j] & 0x7FFFFFFFu);
+            }
+        }
+        #define PICK(i, j) nearest(KEY(r[i][j], 4u), KEY(r[(i) - 1][(j) - 1], 0u), KEY(r[(i) - 1][(j) + 1], 1u), KEY(r[(i) + 1][(j) - 1], 2u), KEY(r[(i) + 1][(j) + 1], 3u))
+        best[0] = PICK(1, 1);
+        best[1] = PICK(1, 2);
+        best[2] = PICK(2, 1);
+        best[3] = PICK(2, 2);
+        #undef PICK
+    }
+    else
+    {
+        [unroll]
+        for (uint i = 0u; i < 4u; ++i)
+        {
+            const int2 m = c0 - 1 + int2(int(i & 1u), int(i >> 1u));
+            [unroll]
+            for (uint k = 0u; k < 5u; ++k)
+            {
+                const int2 t = m + int2((0x188u >> (2u * k)) & 3u, (0x1A0u >> (2u * k)) & 3u) - 1;
+                const uint w = WINDOW_AT(t - w0 + own);
+                const int2 dcoord = (k == 4u) ? (t + org) : clamp(t + org, org, org + msz - 1);
+                const uint v = KEY((w == 0u) ? hole(depth.Load(int3(dcoord, 0))) : (w & 0x7FFFFFFFu), k);
+                best[i] = (k == 0u) ? v : max(best[i], v);
+            }
+        }
+    }
+
+    const float2 cs = 1.0f / float2(msz);
+    const float2 flow = 2.0f * C[2].zw * C[6].zw;
+    int2 n[4];
+    uint wx[4];
+    uint wy[4];
+    [unroll]
+    for (uint i = 0u; i < 4u; ++i)
+    {
+        const uint k = (best[i] & 7u) * 2u;
+        n[i] = clamp(c0 + int2(int(i & 1u), int(i >> 1u)) - 2 + int2((0x188u >> k) & 3u, (0x1A0u >> k) & 3u), int2(0, 0), msz - 1);
+        const uint ni = uint(SPLAT_ROW * n[i].y + n[i].x);
+        wy[i] = load1(ni + uint(ssz.y * SPLAT_ROW));
+        // A splat smaller than the vectors: XeFG reads on past the end of its row, and the window doesn't
+        [branch]
+        if (any(ssz < msz))
+            wx[i] = load1(ni);
+        else
+            wx[i] = WINDOW_AT(n[i] - w0 + own);
+    }
+
+    uint code[4];
+    uint both[4];
+    [unroll]
+    for (uint i = 0u; i < 4u; ++i)
+    {
+        const int2 cell = c0 + int2(int(i & 1u), int(i >> 1u));
+        both[i] = (wx[i] & 0xFFFFu) | (wy[i] << 16u);
+        const float2 at = 2.0f * cs * (float2(cell) - 0.5f - C[5].zw) - 1.0f;
+        const float2 e = abs(at - flow * UnpackHalf2x16(both[i])) + cs;
+        const float2 own = abs(at) - cs;
+        const float spare = clamp((max(own.x, own.y) - 0.8f) * 5.0f + 0.25f, 0.0f, 1.0f) * 0.099f;
+        code[i] = (wx[i] == 0u) ? HOLE : (max(e.x, e.y) <= 0.898f + spare ? both[i] : BORDER);
+        if (uint(cell.x) < mapStride && uint(cell.y) < mapRows)
+            map0.Store((uint(cell.y) * mapStride + uint(cell.x)) * 4u, code[i]);
+    }
+
+    [branch]
+    if (max(max(int(code[0]), int(code[1])), max(int(code[2]), int(code[3]))) < int(HOLE))
+        return;
+
+    float2 game[4];
+    const int2 mvOrg = int2(asuint(C[8]).xy);
+    [unroll]
+    for (uint i = 0u; i < 4u; ++i)
+        game[i] = C[5].xy * motion.Load(int3(mvOrg + n[i], 0)).xy;
+    [unroll]
+    for (uint i = 0u; i < 4u; ++i)
+    {
+        const int2 cell = c0 + int2(int(i & 1u), int(i >> 1u));
+        if (uint(cell.x) < mapStride && uint(cell.y) < mapRows)
+        {
+            const uint2 val = (code[i] == HOLE) ? asuint(game[i]) : uint2(both[i], best[i] & 7u);
+            map1.Store2((uint(cell.y) * mapStride + uint(cell.x)) * 8u, val);
+        }
+    }
+}

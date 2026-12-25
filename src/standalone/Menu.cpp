@@ -1,0 +1,474 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "Menu.h"
+
+#include "PluginBridge.h"
+#include "../../third_party/imgui/imgui.h"
+#include "../../third_party/imgui/imgui_impl_dx12.h"
+
+#include <Windows.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <iterator>
+#include <string>
+
+namespace xemfg_standalone
+{
+namespace
+{
+constexpr uint32_t kDescriptors = 64u;
+constexpr int kFramesInFlight = 4;
+
+// Descriptors for ImGui's textures: a flag for each
+struct Views
+{
+	std::array<bool, kDescriptors> used{};
+	ID3D12DescriptorHeap* heap = nullptr;
+	UINT size = 0u;
+} gViews;
+
+void TakeView(ImGui_ImplDX12_InitInfo*, D3D12_CPU_DESCRIPTOR_HANDLE* cpu, D3D12_GPU_DESCRIPTOR_HANDLE* gpu)
+{
+	uint32_t i = 0u;
+	while (i + 1u < kDescriptors && gViews.used[i])
+		++i;
+	gViews.used[i] = true;
+	*cpu = gViews.heap->GetCPUDescriptorHandleForHeapStart();
+	*gpu = gViews.heap->GetGPUDescriptorHandleForHeapStart();
+	cpu->ptr += static_cast<SIZE_T>(i) * gViews.size;
+	gpu->ptr += static_cast<UINT64>(i) * gViews.size;
+}
+void GiveView(ImGui_ImplDX12_InitInfo*, D3D12_CPU_DESCRIPTOR_HANDLE cpu, D3D12_GPU_DESCRIPTOR_HANDLE)
+{
+	const SIZE_T i = (cpu.ptr - gViews.heap->GetCPUDescriptorHandleForHeapStart().ptr) / gViews.size;
+	if (i < kDescriptors)
+		gViews.used[i] = false;
+}
+
+ImGuiKey KeyOf(uint32_t vk) noexcept
+{
+	switch (vk)
+	{
+	case VK_TAB: return ImGuiKey_Tab;
+	case VK_LEFT: return ImGuiKey_LeftArrow;
+	case VK_RIGHT: return ImGuiKey_RightArrow;
+	case VK_UP: return ImGuiKey_UpArrow;
+	case VK_DOWN: return ImGuiKey_DownArrow;
+	case VK_PRIOR: return ImGuiKey_PageUp;
+	case VK_NEXT: return ImGuiKey_PageDown;
+	case VK_HOME: return ImGuiKey_Home;
+	case VK_END: return ImGuiKey_End;
+	case VK_DELETE: return ImGuiKey_Delete;
+	case VK_BACK: return ImGuiKey_Backspace;
+	case VK_SPACE: return ImGuiKey_Space;
+	case VK_RETURN: return ImGuiKey_Enter;
+	case VK_ESCAPE: return ImGuiKey_Escape;
+	default: break;
+	}
+	if (vk >= '0' && vk <= '9')
+		return static_cast<ImGuiKey>(ImGuiKey_0 + static_cast<int>(vk - '0'));
+	if (vk >= 'A' && vk <= 'Z')
+		return static_cast<ImGuiKey>(ImGuiKey_A + static_cast<int>(vk - 'A'));
+	return ImGuiKey_None;
+}
+
+// ImGui's colors are sRGB. On an HDR picture white is 200 nits
+ImU32 Converted(ImU32 c, MenuColors to) noexcept
+{
+	const auto one = [to](float v) {
+		const float linear = v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
+		if (to == MenuColors::ScRgb)
+			return linear; // at most 80 nits: more doesn't fit into 8 bits
+		const float y = std::pow(linear * 200.0f / 10000.0f, 0.1593017578125f);
+		return std::pow((0.8359375f + 18.8515625f * y) / (1.0f + 18.6875f * y), 78.84375f);
+	};
+	ImVec4 v = ImGui::ColorConvertU32ToFloat4(c);
+	v.x = one(v.x);
+	v.y = one(v.y);
+	v.z = one(v.z);
+	return ImGui::ColorConvertFloat4ToU32(v);
+}
+
+void Convert(ImDrawData* data, MenuColors to) noexcept
+{
+	ImU32 before = 0u, after = Converted(0u, to);
+	for (ImDrawList* list : data->CmdLists)
+		for (ImDrawVert& v : list->VtxBuffer)
+		{
+			if (v.col != before)
+			{
+				before = v.col;
+				after = Converted(before, to);
+			}
+			v.col = after;
+		}
+}
+
+void Tip(const char* text)
+{
+	if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+		ImGui::SetTooltip("%s", text);
+}
+} // namespace
+
+bool Menu::Start(ID3D12Device* device, ID3D12CommandQueue* queue, DXGI_FORMAT format) noexcept
+{
+	if (context && madeFor == format)
+		return true;
+	Stop();
+	D3D12_DESCRIPTOR_HEAP_DESC h{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kDescriptors, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 };
+	if (FAILED(device->CreateDescriptorHeap(&h, IID_PPV_ARGS(&heap))))
+		return false;
+	gViews = {};
+	gViews.heap = heap.Get();
+	gViews.size = device->GetDescriptorHandleIncrementSize(h.Type);
+
+	context = ImGui::CreateContext();
+	ImGui::SetCurrentContext(context);
+	ImGuiIO& io = ImGui::GetIO();
+	io.IniFilename = nullptr;
+	io.LogFilename = nullptr;
+	io.BackendPlatformName = "XeMFG standalone";
+	io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+	ImGui::StyleColorsDark();
+	ImGui::GetStyle().WindowRounding = 6.0f;
+	ImGui::GetStyle().FrameRounding = 3.0f;
+	wchar_t windows[MAX_PATH]{};
+	char font[MAX_PATH * 3]{};
+	if (GetWindowsDirectoryW(windows, MAX_PATH) != 0u &&
+		WideCharToMultiByte(CP_UTF8, 0, (std::wstring(windows) + L"\\Fonts\\segoeui.ttf").c_str(), -1, font, static_cast<int>(sizeof(font)), nullptr, nullptr) > 0 &&
+		GetFileAttributesA(font) != INVALID_FILE_ATTRIBUTES)
+		io.Fonts->AddFontFromFileTTF(font, 18.0f);
+	else
+		io.Fonts->AddFontDefault();
+
+	ImGui_ImplDX12_InitInfo info{};
+	info.Device = device;
+	info.CommandQueue = queue;
+	info.NumFramesInFlight = kFramesInFlight;
+	info.RTVFormat = format;
+	info.SrvDescriptorHeap = heap.Get();
+	info.SrvDescriptorAllocFn = TakeView;
+	info.SrvDescriptorFreeFn = GiveView;
+	if (!ImGui_ImplDX12_Init(&info))
+	{
+		ImGui::DestroyContext(context);
+		context = nullptr;
+		heap.Reset();
+		return false;
+	}
+	madeFor = format;
+	return true;
+}
+
+void Menu::Stop() noexcept
+{
+	if (context)
+	{
+		ImGui::SetCurrentContext(context);
+		ImGui_ImplDX12_Shutdown();
+		ImGui::DestroyContext(context);
+	}
+	context = nullptr;
+	heap.Reset();
+	madeFor = DXGI_FORMAT_UNKNOWN;
+}
+
+void Menu::Feed(const Block& block, uint32_t width, uint32_t height) noexcept
+{
+	ImGuiIO& io = ImGui::GetIO();
+	const uint32_t written = block.inputs.load(std::memory_order_acquire);
+	if (written - taken > kInputs)
+		taken = written - kInputs; // the older ones are gone
+	const uint32_t cw = block.clientWidth.load(std::memory_order_relaxed), ch = block.clientHeight.load(std::memory_order_relaxed);
+	const float sx = cw ? static_cast<float>(width) / static_cast<float>(cw) : 1.0f, sy = ch ? static_cast<float>(height) / static_cast<float>(ch) : 1.0f;
+	for (; taken != written; ++taken)
+	{
+		const Input e = block.input[taken % kInputs];
+		const auto at = [&] {
+			io.AddMousePosEvent(static_cast<float>(static_cast<int16_t>(e.lParam & 0xFFFF)) * sx, static_cast<float>(static_cast<int16_t>((e.lParam >> 16) & 0xFFFF)) * sy);
+		};
+		switch (e.message)
+		{
+		case WM_MOUSEMOVE: at(); break;
+		case WM_LBUTTONDOWN:
+		case WM_LBUTTONDBLCLK: at(); io.AddMouseButtonEvent(0, true); break;
+		case WM_LBUTTONUP: at(); io.AddMouseButtonEvent(0, false); break;
+		case WM_RBUTTONDOWN:
+		case WM_RBUTTONDBLCLK: at(); io.AddMouseButtonEvent(1, true); break;
+		case WM_RBUTTONUP: at(); io.AddMouseButtonEvent(1, false); break;
+		case WM_MOUSEWHEEL: io.AddMouseWheelEvent(0.0f, static_cast<float>(static_cast<int16_t>(e.wParam >> 16)) / 120.0f); break;
+		case WM_KEYDOWN:
+		case WM_SYSKEYDOWN:
+		case WM_KEYUP:
+		case WM_SYSKEYUP:
+			if (const ImGuiKey key = KeyOf(e.wParam); key != ImGuiKey_None)
+				io.AddKeyEvent(key, e.message == WM_KEYDOWN || e.message == WM_SYSKEYDOWN);
+			break;
+		case WM_CHAR:
+			if (e.wParam >= 32u && e.wParam < 0x10000u)
+				io.AddInputCharacterUTF16(static_cast<ImWchar16>(e.wParam));
+			break;
+		default: break;
+		}
+	}
+}
+
+// The standalone's own settings
+void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& news) noexcept
+{
+	const float game = block.gameMs.load(std::memory_order_relaxed), shown = block.shownMs.load(std::memory_order_relaxed);
+	ImGui::Text("Game %.0f FPS, shown %.0f FPS", game > 0.0f ? 1000.0f / game : 0.0f, shown > 0.0f ? 1000.0f / shown : 0.0f);
+	ImGui::Text("Picture ready after %.1f ms, unevenness %.1f %%", block.gpuMs.load(std::memory_order_relaxed), block.unevenPercent.load(std::memory_order_relaxed));
+	ImGui::TextDisabled("%llu frames shown, %llu generated, %llu of the game's skipped", static_cast<unsigned long long>(block.shown.load()),
+		static_cast<unsigned long long>(block.generated.load()), static_cast<unsigned long long>(block.skipped.load()));
+	if (news.repeated != 0u)
+		ImGui::TextDisabled("%llu pictures were the one before once more and left out", static_cast<unsigned long long>(news.repeated));
+	if (news.tooMuch)
+		ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.2f, 1.0f), "The graphics card can't make the frames in time. Fewer frames, lower settings or a limit\nto the game's frame rate make room");
+
+	ImGui::SeparatorText("Frame generation");
+	ImGui::Checkbox("Generated frames", &on);
+	enum { Multiple, Automatic, Display, Rate };
+	int mode = s.targetFps == 1u ? Display : s.targetFps != 0u ? Rate : s.multiplier == 0u ? Automatic : Multiple;
+	const int multiplier = static_cast<int>(s.multiplier == 0u ? (std::max)(block.multiplier.load(std::memory_order_relaxed), 2u) : s.multiplier);
+	if (ImGui::Combo("How many", &mode, "A multiple of the game's\0A multiple, picked by itself\0As many as the display shows\0A number a second\0"))
+	{
+		s.targetFps = mode == Display ? 1u : mode == Rate ? 120u : 0u;
+		if (mode == Automatic || mode == Multiple)
+			s.multiplier = mode == Automatic ? 0u : static_cast<uint32_t>(multiplier);
+	}
+	Tip("A multiple: so many frames for each picture of the game. Every second to sixth frame is the game's own.\n"
+		"Picked by itself: 2x to 4x, as many as the display can show, and fewer when the graphics card can't make them in time.\n"
+		"As many as the display shows, or a number: evenly at that rate, whatever the game manages, for example 144 from a game between 50 and 70. Up\n"
+		"to five for a picture. It costs a little more latency, and most frames are generated ones unless the rate is a multiple of the game's.");
+	if (mode == Multiple)
+	{
+		int own = multiplier;
+		if (ImGui::SliderInt("Multiplier", &own, 2, static_cast<int>(kMaxMultiplier), "%dx", ImGuiSliderFlags_AlwaysClamp))
+			s.multiplier = static_cast<uint32_t>(own);
+	}
+	else if (mode == Rate)
+	{
+		int rate = static_cast<int>(s.targetFps);
+		if (ImGui::SliderInt("Frames a second", &rate, 30, 480, "%d", ImGuiSliderFlags_AlwaysClamp))
+			s.targetFps = static_cast<uint32_t>(rate);
+	}
+	if (s.targetFps != 0u && news.evenSteps)
+		ImGui::TextDisabled("Not possible here: %s. The multiplier is picked by itself instead", news.evenSteps);
+	int least = static_cast<int>(s.leastFps);
+	if (ImGui::SliderInt("No frames under", &least, 0, 30, least == 0 ? "never" : "%d pictures a second", ImGuiSliderFlags_AlwaysClamp))
+		s.leastFps = static_cast<uint32_t>(least);
+	Tip("A game that shows so few pictures moves too far from one to the next for a frame between them. It is shown as it is then.");
+	ImGui::Checkbox("Leave out repeated pictures", &s.skipRepeats);
+	Tip("Some games show every picture twice, for example when they are held to 30. Frames between two pictures that are the same stand still, and the\n"
+		"next ones jump. This finds such pictures and makes the frames between those that differ.");
+	ImGui::Checkbox("Fill in the frames' edges", &s.mendEdges);
+	Tip("What comes into the view when it turns is only in the newer of two pictures, and what leaves it only in the older one, so the edges of the frames\n"
+		"between them flicker. This takes them from the picture that has them. Best where the game's motion vectors are read.");
+	ImGui::Checkbox("Keep to what the display can show", &s.limitToDisplay);
+	const bool outside = (block.request.flags & kRequestOutside) != 0u;
+	Tip(outside ? "The game can't be slowed down from outside. When it shows much more than the display has room for, only every second or third picture is\n"
+		"taken. A limit in the game to half the display's rate, for 2x, is better." :
+		"Slows the game down a little so that the display shows every frame. Without it, frames over the refresh rate are lost and the\n"
+		"motion is uneven.");
+	ImGui::BeginDisabled(outside);
+	ImGui::Checkbox("Even out the game's pictures", &s.evenPictures);
+	Tip("Some games need short and long for a picture in turn, for example with a shadow drawn in every second one, and then move unevenly although the\n"
+		"frames come evenly. The short ones are held back a little, which costs up to two in a hundred pictures. Other games aren't touched. Not from\n"
+		"outside the game.");
+	ImGui::Checkbox("Keep the game from working ahead", &s.lowLatency);
+	Tip("The game goes on to its next picture only when the graphics card is through with the one before the last. Less delay where the graphics card is\n"
+		"what holds the game up, for a few frames a second. Games with Reflex, Anti-Lag 2 or XeLL do better with those. Not from outside the game.");
+	ImGui::EndDisabled();
+	ImGui::Checkbox("V-Sync", &s.vsync);
+	Tip("No tearing without a variable refresh rate, for more latency.");
+	const bool canHaveScene = block.hostPid == block.gamePid && (block.api == Api::D3D11 || block.api == Api::D3D12);
+	ImGui::BeginDisabled(!canHaveScene);
+	ImGui::Checkbox("The game's own depth and motion", &s.sceneData);
+	Tip("Looks for the depth, the motion vectors and the camera that the game draws with, instead of estimating the motion from the picture alone.\n"
+		"Cleaner edges and less work for the graphics card where it finds them. Unity, Unreal and most other engines, and games that call an\n"
+		"upscaler. 64-bit Direct3D 11 and 12.\n\n"
+		"Takes effect when the game starts the next time. It hooks the game's drawing: turn it off if the game crashes or draws something wrong.");
+	int super = static_cast<int>(s.superResolution);
+	if (ImGui::Combo("Super resolution", &super, "Off\0DittoSR\0XeSS\0FSR\0DLSS\0"))
+		s.superResolution = static_cast<uint32_t>(super);
+	Tip("For games that have none: the game draws fewer pixels, or as many with the smoother edges, and this makes the whole picture out of them and of\n"
+		"the ones before. It needs the game's own depth and motion vectors, and is there once they are found. Unity, Unreal, FromSoftware's and some\n"
+		"other engines take another size by themselves; in the others it only smooths the edges.\n\n"
+		"DittoSR is part of this. XeSS, FSR and DLSS need their dlls in the folder XeMFG-SR beside the standalone (see docs/STANDALONE.md). DLSS is\n"
+		"for RTX graphics cards, others need a replacement of NVIDIA's NGX there, too.\n\n"
+		"A change counts when this menu is closed. If neither this nor the depth and motion above was on when the game started, it takes the next\n"
+		"start.");
+	if (s.superResolution != 0u)
+	{
+		int superMode = static_cast<int>(s.superMode);
+		if (ImGui::Combo("The game draws", &superMode, "All pixels (anti-aliasing)\0Two thirds each way (quality)\0A little over half each way (balanced)\0Half each way (performance)\0"
+			"A third each way (ultra performance)\0"))
+			s.superMode = static_cast<uint32_t>(superMode);
+		bool instead = !s.gameTaa;
+		if (ImGui::Checkbox("In place of the game's own anti-aliasing (TAA)", &instead))
+			s.gameTaa = !instead;
+		Tip("Leave the game's temporal anti-aliasing on in its settings. Its pass is looked for and left out, and super resolution does its work at that\n"
+			"point of the picture: sharper, less smearing, and the interface isn't touched. Until the pass is found, or where it isn't, the game's stays.\n"
+			"Unity and Unreal, and a few games that are known by their shaders (docs/STANDALONE.md). Turn it off if things in motion shake.");
+	}
+	if (s.superResolution == 4u)
+	{
+		int preset = 0;
+		for (int i = 0; i < static_cast<int>(std::size(kDlssPresets)); ++i)
+			if (kDlssPresets[i].number == s.dlssPreset)
+				preset = i;
+		const auto name = [](void*, int i) { return kDlssPresets[i].name; };
+		if (ImGui::Combo("DLSS preset", &preset, name, nullptr, static_cast<int>(std::size(kDlssPresets))))
+			s.dlssPreset = kDlssPresets[preset].number;
+		Tip("Which of the networks in nvngx_dlss.dll. E is the older and quicker one. J, K, L and M are transformers: steadier and sharper, and slower.\n"
+			"L and M came with DLSS 4.5 and are quick on the RTX 40 and 50 only. A dll that doesn't have one takes its own choice.");
+	}
+	ImGui::EndDisabled();
+	if (canHaveScene && block.sceneText[0] != 0)
+	{
+		char text[sizeof(block.sceneText)]{};
+		std::copy_n(block.sceneText, sizeof(text) - 1u, text); // another thread writes it
+		ImGui::TextDisabled("%s", text);
+	}
+
+	ImGui::SeparatorText("Frame Warp");
+	ImGui::Checkbox("Turn the frames with the mouse", &s.warp);
+	Tip("Every frame, the game's own and the generated ones, is turned to where the mouse points right before it is shown. Looking around then has\n"
+		"next to none of the delay of the game and of frame generation. Only turning: walking, aiming assistance and hits stay the game's.\n\n"
+		"It finds out by itself how the view follows the mouse, in a few seconds of looking around. The interface and the weapon stay in place, the\n"
+		"edges of the picture are stretched a little in a quick turn. Not for a gamepad.");
+	ImGui::BeginDisabled(!s.warp);
+	ImGui::SliderInt("Strength", &s.warpStrength, 10, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
+	Tip("Less leaves more of the delay and has less to stretch at the edges.");
+	ImGui::EndDisabled();
+	if (s.warp && news.warp && *news.warp)
+		ImGui::TextDisabled("%s", news.warp);
+
+	ImGui::SeparatorText("Measurements");
+	ImGui::Checkbox("On the screen", &s.measure);
+	Tip("How long the processor and the call that shows a picture take, when the graphics card is through with it, how evenly the frames come, and how long it\n"
+		"takes from the game's start of a picture, or from a mouse click, to the display.");
+	ImGui::SameLine();
+	ImGui::Checkbox("Into a file", &s.measureFile);
+	Tip("Every frame with PresentMon's columns, beside XeMFG-Standalone.ini. What only Windows knows says NA there. A PresentMon that runs at the same time\n"
+		"(--track_frame_type) is told which frames are generated.");
+	if (news.file && *news.file)
+	{
+		ImGui::SameLine();
+		ImGui::TextDisabled("%s", news.file);
+	}
+	if (ImGui::Button(news.testing ? "Stop the latency test" : "Test the latency"))
+		wantsLatency = true;
+	Tip("Moves the mouse to and fro a few times after this menu is closed, and measures how long it takes until the view turns. In a game that is looked\n"
+		"around in with the mouse, at a place where nothing happens. Let go of the mouse meanwhile.");
+
+	ImGui::SeparatorText("Picture");
+	ImGui::Checkbox("Upscale", &s.upscale);
+	Tip("When the game draws fewer pixels than its window has: pick a lower resolution in the game, this fills the window.");
+	ImGui::BeginDisabled(!s.upscale);
+	int scaler = static_cast<int>(s.scaler);
+	if (ImGui::Combo("Upscaler", &scaler, "FSR 1\0MAKO\0"))
+		s.scaler = scaler == 1 ? Scaler::Mako : Scaler::Fsr1;
+	Tip("FSR 1: cleaner edges. MAKO: crisper and cheaper, one pass. In HDR with half floats it is always MAKO.");
+	ImGui::SliderInt("Sharpness", &s.sharpness, 0, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::EndDisabled();
+}
+
+bool Menu::Draw(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12GraphicsCommandList* list, D3D12_CPU_DESCRIPTOR_HANDLE target, DXGI_FORMAT format,
+	uint32_t width, uint32_t height, MenuColors colors, const Block& block, HostSettings& settings, bool& on, const MenuNews& news) noexcept
+{
+	if (failed)
+		return false;
+	try
+	{
+		const bool fresh = !context;
+		if (!Start(device, queue, format))
+		{
+			failed = true;
+			return false;
+		}
+		if (fresh)
+			taken = block.inputs.load(std::memory_order_acquire);
+		ImGui::SetCurrentContext(context);
+		ImGuiIO& io = ImGui::GetIO();
+		io.DisplaySize = ImVec2(static_cast<float>(width), static_cast<float>(height));
+		LARGE_INTEGER now{}, second{};
+		QueryPerformanceCounter(&now);
+		QueryPerformanceFrequency(&second);
+		io.DeltaTime = last ? std::clamp(static_cast<float>(static_cast<double>(now.QuadPart - last) / static_cast<double>(second.QuadPart)), 0.0001f, 0.25f) : 0.016f;
+		last = now.QuadPart;
+		ImGui::GetStyle().FontScaleMain = std::clamp(static_cast<float>(height) / 1080.0f, 0.75f, 3.0f);
+		Feed(block, width, height);
+
+		ImGui_ImplDX12_NewFrame();
+		ImGui::NewFrame();
+		const float scale = ImGui::GetStyle().FontScaleMain;
+		io.MouseDrawCursor = news.open; // the game's may be hidden
+		if (news.notice)
+		{
+			ImGui::SetNextWindowPos(ImVec2(static_cast<float>(width) * 0.5f, 24.0f * scale), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+			ImGui::SetNextWindowBgAlpha(0.75f);
+			if (ImGui::Begin("notice", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing |
+					ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
+			{
+				ImGui::PushTextWrapPos((std::min)(static_cast<float>(width) * 0.8f, 900.0f * scale));
+				ImGui::TextUnformatted(news.notice);
+				ImGui::PopTextWrapPos();
+			}
+			ImGui::End();
+		}
+		// In the corner that games leave free most
+		if (news.table || news.latency)
+		{
+			ImGui::SetNextWindowPos(ImVec2(static_cast<float>(width) - 16.0f * scale, 16.0f * scale), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
+			ImGui::SetNextWindowBgAlpha(0.6f);
+			if (ImGui::Begin("measurements", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing |
+					ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
+			{
+				ImGui::PushTextWrapPos((std::min)(static_cast<float>(width) * 0.8f, 620.0f * scale));
+				if (news.table)
+					ImGui::TextUnformatted(news.table);
+				if (news.table && news.latency)
+					ImGui::Separator();
+				if (news.latency)
+					ImGui::TextUnformatted(news.latency);
+				ImGui::PopTextWrapPos();
+			}
+			ImGui::End();
+		}
+		if (news.open)
+		{
+			ImGui::SetNextWindowSize(ImVec2(720.0f * scale, 640.0f * scale), ImGuiCond_FirstUseEver);
+			ImGui::SetNextWindowPos(ImVec2(60.0f * scale, 60.0f * scale), ImGuiCond_FirstUseEver);
+			if (ImGui::Begin("XeMFG standalone", nullptr, ImGuiWindowFlags_NoCollapse) && ImGui::BeginTabBar("tabs"))
+			{
+				if (ImGui::BeginTabItem("Standalone"))
+				{
+					Own(block, settings, on, news);
+					ImGui::EndTabItem();
+				}
+				DrawPluginTabs();
+				ImGui::EndTabBar();
+			}
+			ImGui::End();
+		}
+		ImGui::Render();
+		if (colors != MenuColors::Srgb)
+			Convert(ImGui::GetDrawData(), colors);
+		list->OMSetRenderTargets(1, &target, FALSE, nullptr);
+		ID3D12DescriptorHeap* heaps[] = { heap.Get() };
+		list->SetDescriptorHeaps(1, heaps);
+		ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), list);
+		return true;
+	}
+	catch (...)
+	{
+		failed = true;
+		return false;
+	}
+}
+
+} // namespace xemfg_standalone

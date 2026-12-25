@@ -1,0 +1,47 @@
+// The network port's fusion U-Net on Vulkan: PortUNetUp.hlsl, an up layer's input (skip + the previous layer's output
+// upsampled), for D3D12OnVk, where storage buffers beat the texel buffers its translated HLSL gets. Same constants and
+// dispatch, see there; bindings are the root parameters of the HLSL kernel's root signature.
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+
+#ifndef SKIP_TEX
+#define SKIP_TEX 0
+#endif
+
+layout(local_size_x = 64) in;
+
+// Hi-res W x H; buffers: output WP x HB, low-res lowWP x lowHB, skip skipWP x skipHB (rows / columns with the halo)
+layout(push_constant) uniform Constants { uint W, H, WP, HB, lowWP, lowHB, skipWP, skipHB; };
+layout(set = 0, binding = 1) readonly buffer LowBuffer { uvec4 Low[]; };
+#if SKIP_TEX
+layout(set = 0, binding = 4) uniform utexture2D SkipTex; // XeFG's own view
+#else
+layout(set = 0, binding = 2) readonly buffer SkipBuffer { uvec4 Skip[]; };
+#endif
+layout(set = 0, binding = 3) writeonly buffer DstBuffer { uvec4 Dst[]; };
+
+ivec4 Bytes(uint v) { return ivec4(int(v << 24) >> 24, int(v << 16) >> 24, int(v << 8) >> 24, int(v) >> 24); }
+
+uvec4 LowAt(uint cb, int x, int y) { return Low[(cb * lowHB + uint(y + 1)) * lowWP + uint(x + 1)]; }
+
+void main()
+{
+	if (gl_GlobalInvocationID.x >= W * H)
+		return;
+	const uint X = gl_GlobalInvocationID.x % W, Y = gl_GlobalInvocationID.x / W, cb = gl_GlobalInvocationID.y;
+	const int nx = int(X / 2), ny = int(Y / 2), fx = (X & 1) != 0 ? nx + 1 : nx - 1, fy = (Y & 1) != 0 ? ny + 1 : ny - 1;
+	const uvec4 nn = LowAt(cb, nx, ny), ff = LowAt(cb, fx, fy), nf = LowAt(cb, nx, fy), fn = LowAt(cb, fx, ny);
+#if SKIP_TEX
+	const uvec4 skip = texelFetch(SkipTex, ivec2(X, Y), 0);
+#else
+	const uvec4 skip = Skip[(cb * skipHB + Y + 1) * skipWP + X + 1];
+#endif
+	uvec4 o;
+	for (uint k = 0; k < 4; k++)
+	{
+		const ivec4 v = (Bytes(nn[k]) * 9 + Bytes(ff[k]) + (Bytes(nf[k]) + Bytes(fn[k])) * 3) / 16;
+		const uvec4 u = uvec4(clamp(Bytes(skip[k]) + v, 0, 127));
+		o[k] = u.x | (u.y << 8) | (u.z << 16) | (u.w << 24);
+	}
+	Dst[(cb * HB + Y + 1) * WP + X + 1] = o;
+}

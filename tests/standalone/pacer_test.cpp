@@ -1,0 +1,770 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// The standalone host's pacing (src/standalone/PacerPolicy.h) on made-up games: how even the shown frames come out, how much later than
+// they could be, and what a hitch or another frame rate does. Build: g++ -std=c++20 -O2 -I ../../src pacer_test.cpp
+#include "standalone/HostSettings.h"
+#include "standalone/MeasurePolicy.h"
+#include "standalone/PacerPolicy.h"
+#include "standalone/outside/OutsidePolicy.h"
+#include "standalone/scene/KnownTaa.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <iterator>
+#include <random>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
+
+using namespace xemfg_standalone;
+
+namespace
+{
+int gChecks = 0, gFailed = 0;
+#define CHECK(c) do { ++gChecks; if (!(c)) { ++gFailed; std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
+
+constexpr int64_t kSecond = 10'000'000; // as QueryPerformanceCounter has it
+
+struct Result
+{
+	double unevenPercent = 0.0; // spread of the shown intervals against their mean
+	double naivePercent = 0.0;  // the same, had each group started when it was ready
+	double waitMs = 0.0;        // how long after it was ready a group starts, on average
+	double worstMs = 0.0;
+	uint32_t early = 0u, backwards = 0u;
+};
+
+// jitter: of the game's frame time, as a share. gpu: ms from the picture to the first frame, and its spread
+Result Run(double fps, double jitter, double gpuMs, double gpuSpreadMs, uint32_t frames, uint32_t seed)
+{
+	std::mt19937 rng(seed);
+	std::normal_distribution<double> noise(0.0, 1.0);
+	Pacer pacer(kSecond);
+	std::vector<double> shown, naive;
+	double at = 1e9;
+	Result r{};
+	double waits = 0.0;
+	uint32_t groups = 0u;
+	for (int i = 0; i < 1200; ++i)
+	{
+		const double frame = kSecond / fps * (1.0 + std::clamp(noise(rng), -3.0, 3.0) * jitter);
+		at += frame;
+		const double ready = at + (gpuMs + std::abs(noise(rng)) * gpuSpreadMs) * kSecond / 1000.0;
+		const auto p = pacer.Plan(static_cast<int64_t>(at), static_cast<int64_t>(ready), frames);
+		if (p.first < static_cast<int64_t>(ready)) ++r.early;
+		if (i < 200) continue;
+		if (!shown.empty() && static_cast<double>(p.first) <= shown.back()) ++r.backwards;
+		for (uint32_t f = 0; f < frames; ++f)
+		{
+			shown.push_back(static_cast<double>(p.first + p.step * f));
+			naive.push_back(ready + kSecond / fps / frames * f);
+		}
+		const double wait = (static_cast<double>(p.first) - ready) * 1000.0 / kSecond;
+		waits += wait;
+		r.worstMs = std::max(r.worstMs, wait);
+		++groups;
+	}
+	const auto spread = [](const std::vector<double>& t) {
+		double mean = (t.back() - t.front()) / static_cast<double>(t.size() - 1u), sum = 0.0;
+		for (size_t i = 1; i < t.size(); ++i) sum += std::pow(t[i] - t[i - 1] - mean, 2.0);
+		return 100.0 * std::sqrt(sum / static_cast<double>(t.size() - 1u)) / mean;
+	};
+	r.unevenPercent = spread(shown);
+	r.naivePercent = spread(naive);
+	r.waitMs = waits / groups;
+	return r;
+}
+
+struct Steady
+{
+	double fps = 0.0;          // that are shown
+	double unevenPercent = 0.0;
+	double latePercent = 0.0;  // of the frames weren't ready when they were due
+	double strayMs = 0.0;      // how far a frame is from where it belongs in the game's time, on average
+	double latencyMs = 0.0;
+	double ownPercent = 0.0;   // are the game's own pictures
+	uint32_t backwards = 0u, most = 0u;
+};
+
+// Frames at a rate of their own. wander: how much the game's rate goes up and down, as a share. vblank: the display takes a frame every step
+Steady RunSteady(double fps, double jitter, double wander, double workMs, double spreadMs, double target, uint32_t most, bool vblank, uint32_t seed)
+{
+	std::mt19937 rng(seed);
+	std::normal_distribution<double> noise(0.0, 1.0);
+	SteadyPacer pacer(kSecond);
+	const double step = kSecond / target, flash = 123'456.0;
+	double at = 1e9, before = 0.0, work = 0.0, last = 0.0, lastContent = 0.0;
+	std::vector<double> shown, content;
+	Steady r{};
+	uint32_t late = 0u, own = 0u;
+	while (at < 1e9 + 40.0 * kSecond)
+	{
+		before = at;
+		at += kSecond / (fps * (1.0 + wander * std::sin(at / kSecond * 0.7))) * (1.0 + std::clamp(noise(rng), -2.5, 2.5) * jitter);
+		const auto plan = pacer.Next(static_cast<int64_t>(at), static_cast<int64_t>(work), step, most, vblank ? static_cast<int64_t>(flash) : 0, false);
+		work = (workMs + std::abs(noise(rng)) * spreadMs) * kSecond / 1000.0;
+		r.most = std::max(r.most, plan.count);
+		for (uint32_t i = 0; i < plan.count; ++i)
+		{
+			const double due = static_cast<double>(plan.frames[i].due), ready = at + work, on = std::max(due, ready);
+			const double shows = before + (at - before) * plan.frames[i].share;
+			if (due <= last || shows <= lastContent) ++r.backwards;
+			last = due;
+			lastContent = shows;
+			if (at < 1e9 + 10.0 * kSecond) continue;
+			late += ready > due;
+			own += plan.frames[i].share == 1.0;
+			shown.push_back(vblank ? flash + std::ceil((on - flash) / step) * step : on);
+			content.push_back(shows);
+		}
+	}
+	const double n = static_cast<double>(shown.size()), mean = (shown.back() - shown.front()) / (n - 1.0);
+	r.fps = kSecond / mean;
+	for (size_t i = 0; i < shown.size(); ++i)
+	{
+		r.latencyMs += (shown[i] - content[i]) * 1000.0 / kSecond / n;
+		if (i) r.unevenPercent += std::fabs(shown[i] - shown[i - 1u] - mean) / mean * 100.0 / n;
+	}
+	for (size_t i = 15; i + 15 < shown.size(); ++i)
+	{
+		double usual = 0.0; // of the frames around it: a slow change isn't seen
+		for (size_t k = i - 15; k <= i + 15; ++k)
+			usual += (shown[k] - content[k]) / 31.0;
+		r.strayMs += std::fabs(shown[i] - content[i] - usual) * 1000.0 / kSecond / n;
+	}
+	r.latePercent = 100.0 * late / n;
+	r.ownPercent = 100.0 * own / n;
+	return r;
+}
+} // namespace
+
+int main(int argc, char**)
+{
+	const bool print = argc > 1;
+	struct Case { double fps, jitter, gpuMs, gpuSpreadMs; uint32_t frames; };
+	const Case cases[] = {
+		{ 60, 0.00, 3.0, 0.0, 2 }, { 60, 0.03, 3.0, 0.3, 2 }, { 60, 0.08, 4.0, 0.5, 4 }, { 45, 0.10, 5.0, 0.8, 4 },
+		{ 30, 0.05, 6.0, 1.0, 4 }, { 120, 0.05, 2.0, 0.2, 2 }, { 40, 0.12, 6.0, 1.0, 6 }, { 90, 0.02, 3.0, 0.2, 3 },
+		{ 60, 0.18, 4.0, 0.5, 2 }, { 15, 0.20, 45.0, 1.5, 2 }, // as uneven as standalone_test's game on a busy machine
+	};
+	for (const Case& c : cases)
+		for (uint32_t seed = 1; seed <= 5; ++seed)
+		{
+			const Result r = Run(c.fps, c.jitter, c.gpuMs, c.gpuSpreadMs, c.frames, seed);
+			if (print && seed == 1)
+				std::printf("%3.0f fps jitter %4.1f%% gpu %.1f+%.1f ms x%u: uneven %5.1f%% (as they come %5.1f%%), waits %.2f ms, worst %.2f\n", c.fps,
+					c.jitter * 100, c.gpuMs, c.gpuSpreadMs, c.frames, r.unevenPercent, r.naivePercent, r.waitMs, r.worstMs);
+			CHECK(r.early == 0u);
+			CHECK(r.backwards == 0u);
+			if (c.jitter == 0.0)
+			{
+				CHECK(r.unevenPercent < 0.5);
+				CHECK(r.waitMs < 0.6);
+				continue;
+			}
+			CHECK(r.unevenPercent < r.naivePercent * (c.jitter < 0.15 ? 0.55 : 0.7));
+			// It has to wait for the pictures that come late, not much longer
+			CHECK(r.waitMs < 1000.0 / c.fps * (c.jitter * 2.6 + 0.02) + c.gpuSpreadMs * 2.5 + 0.6);
+		}
+
+	// A steady game that drops from 60 to 30 pictures a second and comes back: a few groups later the step fits again
+	{
+		Pacer pacer(kSecond);
+		int64_t at = 1'000'000'000;
+		GroupPlan p{};
+		const auto run = [&](double fps, int n) {
+			for (int i = 0; i < n; ++i)
+			{
+				at += static_cast<int64_t>(kSecond / fps);
+				p = pacer.Plan(at, at + 30'000, 2);
+			}
+		};
+		run(60, 100);
+		CHECK(std::abs(p.step - kSecond / 120) < 200);
+		run(30, 4);
+		CHECK(std::abs(p.step - kSecond / 60) < 3000);
+		run(30, 60);
+		CHECK(std::abs(p.step - kSecond / 60) < 400);
+		CHECK(p.first - at < 45'000); // still close behind the picture
+		run(60, 4);
+		CHECK(std::abs(p.step - kSecond / 120) < 3000);
+		run(60, 80);
+		CHECK(p.first - at < 45'000);
+	}
+
+	// One long frame moves the group it makes late, not the beat for long
+	{
+		Pacer pacer(kSecond);
+		int64_t at = 1'000'000'000;
+		GroupPlan p{};
+		const auto next = [&](int64_t interval) { at += interval; p = pacer.Plan(at, at + 30'000, 3); };
+		for (int i = 0; i < 100; ++i) next(kSecond / 60);
+		next(kSecond / 20);
+		CHECK(p.restarted && p.first >= at + 30'000 && p.first < at + 60'000);
+		for (int i = 0; i < 20; ++i) next(kSecond / 60);
+		CHECK(!p.restarted && std::abs(p.step - kSecond / 180) < 300 && p.first - at < 60'000);
+	}
+
+	// A pause, a clock that stands still, one frame per picture
+	{
+		Pacer pacer(kSecond);
+		const auto a = pacer.Plan(100, 200, 1);
+		CHECK(a.restarted && a.first >= 200 && a.step == kSecond / 60);
+		const auto b = pacer.Plan(100, 200, 0);
+		CHECK(b.restarted && b.first >= a.first);
+		const auto c = pacer.Plan(100 + kSecond * 5, 200 + kSecond * 5, 4);
+		CHECK(c.restarted && c.first >= 200 + kSecond * 5);
+	}
+
+	// The limiter: never faster than the limit, no burst after a hitch, off with 0, and a clock that jumps back doesn't stop the game
+	{
+		Limiter limiter;
+		int64_t now = 1000, last = 0;
+		bool spaced = true;
+		std::mt19937 rng(3);
+		for (int i = 0; i < 500; ++i)
+		{
+			const int64_t at = limiter.Next(now, 10'000);
+			if (i > 0 && at - last < 10'000 - 10'000 / 8 - 1) spaced = false;
+			last = at;
+			now = at + 2'000 + rng() % 7'000;
+		}
+		CHECK(spaced);
+		CHECK(limiter.Next(now + 90'000, 10'000) == now + 90'000);
+		CHECK(limiter.Next(now + 91'000, 10'000) >= now + 90'000 + 8'750);
+		CHECK(limiter.Next(now, 0) == now);
+		CHECK(limiter.Next(now, 10'000) == now);
+		CHECK(limiter.Next(now - 1'000'000, 10'000) == now - 1'000'000);
+	}
+
+	// The thinner: every picture as long as the display has room for its frames or nearly so, else one out of two, three, ..., evenly, and not to and
+	// fro when it could be either. A pause or another limit starts it over
+	{
+		const auto taken = [](double period, int64_t minimum, double jitter, int pictures, int& longest) {
+			Thinner thinner;
+			std::mt19937 rng(5);
+			int took = 0, since = 0;
+			longest = 0;
+			for (int i = 0; i < pictures; ++i)
+			{
+				const double late = jitter * period * (static_cast<double>(rng() % 1000u) / 1000.0 - 0.5);
+				const bool take = thinner.Take(1'000'000 + static_cast<int64_t>(period * i + late), minimum);
+				if (i < 64) continue; // it has seen how quick the game is
+				took += take;
+				since = take ? 0 : since + 1;
+				longest = (std::max)(longest, since);
+			}
+			return took;
+		};
+		int longest = 0;
+		CHECK(taken(166'667, 0, 0.3, 1064, longest) == 1000); // no limit
+		CHECK(taken(166'667, 138'889, 0.3, 1064, longest) == 1000); // 60 on 144 Hz with 2x
+		CHECK(taken(133'000, 138'889, 0.3, 1064, longest) == 1000); // a little too quick
+		CHECK(taken(83'333, 138'889, 0.3, 1064, longest) == 500 && longest == 1); // 120
+		CHECK(taken(69'444, 138'889, 0.3, 1064, longest) == 500 && longest == 1); // 144
+		CHECK(std::abs(taken(33'333, 138'889, 0.3, 1064, longest) - 250) <= 1 && longest == 3); // 300
+		const int either = taken(92'593, 138'889, 0.5, 1064, longest); // one and a half
+		CHECK(either == 1000 || (either == 500 && longest == 1));
+		Thinner thinner;
+		int64_t at = 1'000'000;
+		for (int i = 0; i < 200; ++i) thinner.Take(at += 83'333, 138'889);
+		CHECK(thinner.OneOf() == 2u);
+		CHECK(thinner.Take(at += 5'000'000, 138'889)); // the first after a pause
+		CHECK(thinner.Take(at += 83'333, 0) && thinner.OneOf() == 1u && thinner.Take(at += 83'333, 0)); // the limit is off
+		CHECK(thinner.Take(at - 500'000, 0)); // a clock that jumps back
+	}
+
+	// The game's part of its window's picture
+	{
+		const Box part = GamesPart(816, 639, { 100, 100, 916, 739 }, { 108, 131, 908, 731 });
+		CHECK((part == Box{ 8, 31, 808, 631 })); // a title bar and edges
+		CHECK((GamesPart(1920, 1080, { 0, 0, 1920, 1080 }, { 0, 0, 1920, 1080 }) == Box{ 0, 0, 1920, 1080 })); // borderless
+		CHECK((GamesPart(1366, 768, { -1366, 0, 0, 768 }, { -1366, 0, 0, 768 }) == Box{ 0, 0, 1366, 768 })); // a display to the left
+		CHECK((GamesPart(800, 640, { 0, 0, 1200, 960 }, { 12, 48, 1188, 948 }) == Box{ 8, 32, 792, 632 })); // a window that Windows scales up
+		CHECK((GamesPart(1000, 1000, { 10, 10, 1010, 1010 }, { 0, 0, 1020, 1020 }) == Box{ 0, 0, 1000, 1000 })); // never past the picture
+		CHECK(GamesPart(0, 0, { 0, 0, 10, 10 }, { 0, 0, 10, 10 }).Width() == 0 && GamesPart(10, 10, {}, { 0, 0, 10, 10 }).Width() == 0 &&
+			GamesPart(10, 10, { 0, 0, 10, 10 }, { 50, 50, 60, 60 }).Width() == 0);
+		constexpr HotKey key = ReadHotKey(1607u);
+		static_assert(key.key == 'G' && key.control && key.alt && !key.shift && ReadHotKey(0x178u).shift && ReadHotKey(0x178u).key == 0x78u);
+	}
+
+	// A hitch: no frames between two pictures far apart, twice at most. Slow isn't a hitch
+	{
+		Hitch hitch;
+		bool any = false;
+		for (int i = 0; i < 60; ++i) any |= hitch.Is(16.7);
+		any |= hitch.Is(45.0);
+		CHECK(!any);
+		CHECK(hitch.Is(120.0));
+		CHECK(hitch.Is(120.0));
+		CHECK(!hitch.Is(120.0));
+		any = false;
+		for (int i = 0; i < 40; ++i) any |= hitch.Is(120.0);
+		CHECK(!any);
+		CHECK(!hitch.Is(150.0));
+		CHECK(!hitch.Is(0.0));
+		Hitch slow;
+		any = false;
+		for (int i = 0; i < 20; ++i) any |= slow.Is(33.3);
+		CHECK(!any && !slow.Is(60.0) && slow.Is(80.0));
+	}
+
+	// Under ten pictures a second nothing is made between them, and it isn't to and fro around that. One long picture is no slow game
+	{
+		Crawl c;
+		bool any = false;
+		for (int i = 0; i < 60; ++i) any |= c.Is(i % 2 ? 99.0 : 60.0);
+		CHECK(!any);
+		CHECK(c.Is(300.0) && !c.Is(16.7) && !c.Is(16.7)); // one hitch
+		bool all = true;
+		for (int i = 0; i < 20; ++i) all &= c.Is(i % 2 ? 125.0 : 111.0);
+		CHECK(all);
+		int changes = 0;
+		for (int i = 0; i < 200; ++i) changes += !c.Is(i % 2 ? 95.0 : 105.0);
+		CHECK(changes == 0);
+		CHECK(c.Is(80.0) && c.Is(80.0) && c.Is(80.0) && !c.Is(80.0) && !c.Is(80.0));
+		CHECK(!c.Is(0.0));
+		// Another limit, and none
+		Crawl d;
+		CHECK(d.Is(35.0, 30u) && d.Is(35.0, 30u) && d.Is(32.0, 30u) && !d.Is(35.0, 0u) && !d.Is(500.0, 0u));
+	}
+
+	// Pictures that take short and long in turn. own: ms the game needs for them. shared: what the short one is held back is taken off the long
+	// one, as where that one waits for the graphics card, or it isn't
+	{
+		const auto run = [](double odd, double even, double jitter, bool shared, double& uneven, double& mostHeld) {
+			std::mt19937 rng(7);
+			std::normal_distribution<double> noise(0.0, 1.0);
+			Evener e(kSecond);
+			double at = 1e9, held = 0.0, sum = 0.0, before = 0.0;
+			uneven = mostHeld = 0.0;
+			int n = 0;
+			for (int i = 0; i < 2000; ++i)
+			{
+				double own = (i % 2 ? odd : even) * (1.0 + std::clamp(noise(rng), -2.5, 2.5) * jitter);
+				if (shared && held > 0.0) own -= held;
+				const double ready = at + own * kSecond / 1000.0;
+				const auto next = static_cast<double>(e.Next(static_cast<int64_t>(ready)));
+				held = (next - ready) * 1000.0 / kSecond;
+				const double took = (next - at) * 1000.0 / kSecond;
+				at = next;
+				if (i < 100) { before = took; continue; }
+				mostHeld = std::max(mostHeld, held);
+				uneven += std::fabs(took - before);
+				before = took;
+				sum += took;
+				++n;
+			}
+			uneven /= n;
+			return sum / n;
+		};
+		double uneven = 0.0, held = 0.0;
+		const double costs = run(14.0, 19.0, 0.0, false, uneven, held);
+		CHECK(costs > 16.7 && costs < 16.5 * 1.021 && uneven < 4.5 && held < 0.7);
+		CHECK(run(14.0, 19.0, 0.0, true, uneven, held) < 16.51 && uneven < 3.8);
+		CHECK(run(50.0, 80.0, 0.0, false, uneven, held) < 65.0 * 1.021 && held <= 2.51);
+		CHECK(run(16.7, 16.7, 0.02, false, uneven, held) < 16.75 && held == 0.0); // steady, and nearly so
+		run(16.0, 17.0, 0.0, false, uneven, held);
+		CHECK(held == 0.0);
+		CHECK(run(16.7, 16.7, 0.1, false, uneven, held) < 16.8); // uneven without a pattern: hardly ever
+		// A pause, a hitch and another frame rate
+		Evener e(kSecond);
+		int64_t at = 1'000'000'000;
+		const auto next = [&](double ms) { at += static_cast<int64_t>(ms * kSecond / 1000.0); const int64_t on = e.Next(at); const double by = static_cast<double>(on - at) * 1000.0 / kSecond; at = on; return by; };
+		double last = 0.0;
+		for (int i = 0; i < 40; ++i) last = next(i % 2 ? 14.0 : 19.0);
+		CHECK(last > 0.5);
+		CHECK(next(400.0) == 0.0 && next(14.0) == 0.0 && next(60.0) == 0.0 && next(14.0) == 0.0);
+		for (int i = 0; i < 80; ++i) last = next(i % 2 ? 40.0 : 55.0);
+		CHECK(last > 1.5);
+	}
+
+	// The automatic multiplier. ms: what the game needs for a picture; each frame made costs `cost` ms of the graphics card
+	{
+		const auto run = [](AutoMultiplier& a, double seconds, double ms, double cost, double hz, bool limit, int* changes = nullptr) {
+			uint32_t m = a.Current();
+			for (double t = 0.0; t < seconds * 1000.0;)
+			{
+				const double least = limit ? static_cast<double>(MinimumInterval(hz, m, 1'000'000)) / 1000.0 : 0.0;
+				const double interval = std::max(ms, least);
+				t += interval;
+				const uint32_t next = a.Next(interval, interval - ms, cost * (m - 1u), hz, limit);
+				if (next != m && changes) ++*changes;
+				m = next;
+			}
+			return m;
+		};
+		AutoMultiplier a;
+		CHECK(a.Current() == 2u);
+		CHECK(run(a, 1.0, 16.67, 1.0, 240.0, false) == 2u); // not at once
+		CHECK(run(a, 10.0, 16.67, 1.0, 240.0, false) == 4u);
+		CHECK(run(a, 5.0, 16.67, 1.0, 120.0, false) == 2u); // another display
+		AutoMultiplier b;
+		CHECK(run(b, 10.0, 16.67, 1.0, 165.0, false) == 2u);
+		CHECK(run(b, 10.0, 16.67, 1.0, 170.0, true) == 3u); // slowed a little to fit
+		CHECK(run(b, 10.0, 9.0, 1.0, 170.0, true) == 2u);   // the game got lighter: what it could do counts, not what it is held to
+		AutoMultiplier c;
+		int changes = 0;
+		CHECK(run(c, 60.0, 16.67, 4.5, 240.0, false, &changes) == 3u); // 13.5 of 16.7 ms for 4x is too much, 9 is all right
+		CHECK(changes <= 1);
+		AutoMultiplier d;
+		CHECK(run(d, 10.0, 25.0, 3.0, 240.0, false) == 4u);
+		CHECK(run(d, 3.0, 25.0, 10.0, 240.0, false) == 2u); // it can't keep up any more
+		CHECK(run(d, 20.0, 25.0, 10.0, 240.0, false) == 2u);
+		CHECK(d.Next(0.0, 0.0, 0.0, 240.0, false) == 2u && d.Next(400.0, 0.0, 0.0, 240.0, false) == 2u);
+	}
+
+	// Frames at a steady rate, whatever the game does
+	{
+		struct Wanted { double fps, jitter, wander, workMs, spreadMs, target; uint32_t most; bool vblank; double shown, own; };
+		const Wanted wanted[] = {
+			{ 60, 0.03, 0.0, 3.0, 0.3, 144, 5, true, 144, 0 }, { 60, 0.03, 0.0, 3.0, 0.3, 144, 5, false, 144, 0 },
+			{ 50, 0.08, 0.1, 4.0, 0.5, 144, 5, true, 144, 0 }, { 90, 0.03, 0.0, 2.0, 0.2, 120, 5, true, 120, 0 },
+			{ 45, 0.12, 0.0, 5.0, 0.8, 60, 5, true, 60, 0 }, { 140, 0.03, 0.0, 1.5, 0.2, 120, 5, true, 120, 0 },
+			// The game's rate goes into it: its own pictures are shown
+			{ 60, 0.02, 0.0, 3.0, 0.3, 120, 5, true, 120, 40 }, { 72, 0.02, 0.0, 3.0, 0.3, 144, 5, false, 144, 40 },
+			{ 120, 0.02, 0.0, 2.0, 0.2, 120, 5, true, 120, 85 }, { 30, 0.03, 0.0, 6.0, 0.5, 120, 5, true, 120, 18 },
+			// More than there may be for a picture: as many as there may be
+			{ 30, 0.03, 0.0, 6.0, 1.0, 240, 5, true, 150, 10 }, { 30, 0.03, 0.0, 6.0, 1.0, 144, 3, false, 90, 20 },
+		};
+		for (const Wanted& w : wanted)
+			for (uint32_t seed = 1; seed <= 5; ++seed)
+			{
+				const Steady r = RunSteady(w.fps, w.jitter, w.wander, w.workMs, w.spreadMs, w.target, w.most, w.vblank && w.shown == w.target, seed);
+				if (print && seed == 1)
+					std::printf("%3.0f fps jitter %4.1f%% wander %3.0f%% to %3.0f, %u at most%s: %5.1f shown, uneven %4.1f%%, late %4.1f%%, off by %.2f ms, latency %4.1f ms, own %2.0f%%\n", w.fps,
+						w.jitter * 100, w.wander * 100, w.target, w.most, w.vblank ? ", v-sync" : "", r.fps, r.unevenPercent, r.latePercent, r.strayMs, r.latencyMs, r.ownPercent);
+				CHECK(std::fabs(r.fps / w.shown - 1.0) < 0.005);
+				CHECK(r.unevenPercent < (w.shown == w.target ? 1.0 : 6.0));
+				CHECK(r.latePercent < 4.0);
+				CHECK(r.backwards == 0u);
+				CHECK(r.most <= w.most);
+				CHECK(r.ownPercent >= w.own);
+				// A frame is as far from where it belongs as the game's pictures are uneven
+				CHECK(r.strayMs < 1000.0 / w.fps * (w.jitter * 1.5 + w.wander * 0.6 + 0.03) + w.spreadMs);
+				CHECK(r.latencyMs < 1000.0 / w.fps * (1.12 + w.jitter * 2.0 + w.wander) + 1000.0 / w.shown * (w.vblank ? 1.0 : 0.3) + w.workMs + w.spreadMs * 3.0 + 1.0);
+			}
+
+		// A cut, a pause and a start: the picture alone, as soon as it is there
+		SteadyPacer pacer(kSecond);
+		auto p = pacer.Next(kSecond, 30'000, 83'333.0, 5, 0, false);
+		CHECK(p.restarted && p.count == 1u && p.frames[0].share == 1.0 && p.frames[0].due >= kSecond + 30'000);
+		p = pacer.Next(kSecond + 166'667, 30'000, 83'333.0, 5, 0, false);
+		CHECK(!p.restarted && p.count >= 1u);
+		p = pacer.Next(kSecond + 333'333, 30'000, 83'333.0, 5, 0, true);
+		CHECK(p.restarted && p.count == 1u);
+		p = pacer.Next(kSecond * 9, 30'000, 83'333.0, 5, 0, false);
+		CHECK(p.restarted && p.count == 1u && p.frames[0].due < kSecond * 9 + 50'000);
+
+		// Held back a little for a whole number of frames, or to the rate itself, but not slowed down
+		CHECK(SteadyInterval(100.0, 60.0) == 100.0);
+		CHECK(SteadyInterval(100.0, 197.0) == 200.0 && SteadyInterval(100.0, 200.0) == 200.0 && SteadyInterval(100.0, 200.05) == 200.0);
+		CHECK(SteadyInterval(100.0, 185.0) == 100.0 && SteadyInterval(100.0, 210.0) == 100.0 && SteadyInterval(100.0, 390.0) == 400.0);
+	}
+
+	// Pictures that are shown twice: found at once, and hardly looked for in a game that has none
+	{
+		RepeatWatch watch;
+		const auto play = [&](int n, int times, int& looks, int& missed) {
+			for (int i = 0; i < n; ++i)
+			{
+				const bool same = i % times != 0;
+				looks += watch.Looks();
+				missed += same && !watch.Looks();
+				watch.Next(same && watch.Looks());
+			}
+		};
+		int looks = 0, missed = 0;
+		play(600, 2, looks, missed);
+		CHECK(missed == 0 && watch.Times() == 2u);
+		looks = missed = 0;
+		play(3000, 1, looks, missed);
+		CHECK(looks < 600 && watch.Times() == 1u);
+		looks = 0;
+		play(1000, 1, looks, missed);
+		CHECK(looks < 130); // one in nine or so
+		looks = missed = 0;
+		play(600, 3, looks, missed);
+		CHECK(missed < 20 && watch.Times() == 3u); // found within a third of a second
+		// 24 pictures in 60: two, three, two ...
+		for (int i = 0; i < 40; ++i)
+		{
+			watch.Next(false);
+			for (int k = 0; k < 1 + i % 2; ++k)
+				watch.Next(true);
+		}
+		CHECK(watch.Times() == 2u);
+		for (int i = 0; i < 6; ++i)
+			watch.Next(true); // it stands still
+		watch.Next(false);
+		watch.Next(false);
+		CHECK(watch.Times() == 1u);
+	}
+
+	// Too much for the graphics card: said after a few seconds of it, once, and taken back when there is room
+	{
+		Overload over;
+		const auto play = [&](double seconds, double ms, double work) {
+			int news = 0;
+			for (double t = 0.0; t < seconds * 1000.0; t += ms) news += over.Next(ms, work);
+			return news;
+		};
+		CHECK(play(20.0, 16.7, 12.0) == 0 && !over.Is());
+		CHECK(play(1.5, 16.7, 25.0) == 0 && play(5.0, 16.7, 12.0) == 0 && !over.Is()); // a heavy scene
+		CHECK(play(10.0, 16.7, 16.5) == 1 && over.Is());
+		CHECK(play(10.0, 16.7, 14.0) == 0 && over.Is()); // hardly better
+		CHECK(play(10.0, 16.7, 9.0) == 0 && !over.Is());
+		CHECK(!over.Next(0.0, 5.0) && !over.Next(400.0, 900.0) && !over.Is());
+	}
+
+	// How many frames fit between two pictures: found out by making them, and given up when they don't fit any more
+	{
+		FrameBudget budget;
+		CHECK(budget.Most() == 2u);
+		// first: what a group costs with one frame, each: what every other one adds. Returns the most and the least that were made
+		const auto play = [&](int n, double ms, double first, double each) {
+			uint32_t most = 0u, least = 9u;
+			for (int i = 0; i < n; ++i)
+			{
+				const uint32_t frames = budget.Most();
+				if (i >= n / 2)
+				{
+					most = (std::max)(most, frames);
+					least = (std::min)(least, frames);
+				}
+				budget.Next(ms, (first + each * (frames - 1u)) * (1.0 + 0.04 * std::sin(i * 1.7)), frames);
+			}
+			return std::pair{ least, most };
+		};
+		CHECK((play(200, 33.3, 6.0, 2.0) == std::pair{ 5u, 5u }));   // 14 ms of 33
+		CHECK((play(200, 33.3, 8.0, 7.0) == std::pair{ 3u, 3u }));   // 22, 29 with one more
+		CHECK((play(200, 16.7, 8.0, 7.0) == std::pair{ 2u, 2u }));   // never less than two, whatever they cost
+		CHECK((play(400, 33.3, 6.0, 2.0) == std::pair{ 5u, 5u }));   // and back again
+		const uint32_t before = budget.Most();
+		budget.Next(0.0, 9.0, 2u);
+		budget.Next(900.0, 9.0, 2u);
+		budget.Next(16.7, 0.0, 2u);
+		budget.Next(16.7, 9.0, 0u);
+		budget.Next(16.7, 9.0, 6u);
+		CHECK(budget.Most() == before);
+	}
+
+	// The display's times out of what DXGI tells about the last present only
+	{
+		DisplayTimes times;
+		std::vector<std::pair<uint32_t, int64_t>> told;
+		const auto tell = [&](uint32_t present, int64_t at) { told.push_back({ present, at }); };
+		times.Next(0u, 0u, 0u, 100, 10.0, tell); // nothing was shown yet
+		times.Next(5u, 50u, 50u, 1000, 10.0, tell);
+		times.Next(5u, 50u, 53u, 1030, 10.0, tell);
+		CHECK(told.size() == 1u && told[0] == std::pair(5u, int64_t{ 1000 }));
+		times.Next(6u, 54u, 56u, 1060, 10.0, tell); // two refreshes ago
+		CHECK(told.size() == 2u && told[1] == std::pair(6u, int64_t{ 1040 }));
+		times.Next(9u, 57u, 57u, 1070, 10.0, tell); // two in between that nobody asked about, one to a refresh
+		CHECK(told.size() == 5u && told[2] == std::pair(7u, int64_t{ 1050 }) && told[3] == std::pair(8u, int64_t{ 1060 }) && told[4] == std::pair(9u, int64_t{ 1070 }));
+		times.Next(13u, 59u, 59u, 1090, 10.0, tell); // four in two refreshes: which ones were seen can't be told
+		CHECK(told.size() == 6u && told[5].first == 13u);
+		times.Next(14u, 60u, 62u, 1120, 0.0, tell); // the rate isn't known
+		CHECK(told.size() == 6u);
+	}
+
+	// Measurements: a game whose every time is known, with frames between its pictures, against the same sums done one by one
+	{
+		constexpr int64_t kMs = kSecond / 1000;
+		Measurements m(kSecond);
+		MeasureSource source;
+		source.process = 7u;
+		source.chain = 0xABCu;
+		std::vector<std::string> lines;
+		const auto take = [&](const std::string& line) { lines.push_back(line); };
+		struct Is { bool generated; double began, busy, wait, latency, shownFor, error, moment, click, drawn; };
+		std::vector<Is> is;
+		std::mt19937 rng(3u);
+		std::uniform_real_distribution<double> any(0.0, 1.0);
+		double t = 1000.0, momentBefore = 0.0, displayBefore = 0.0, first = 0.0;
+		uint32_t present = 0u;
+		constexpr int kPictures = 200;
+		for (int i = 1; i <= kPictures; ++i)
+		{
+			const double began = std::round(t * 100.0) / 100.0, busy = 6.0 + std::floor(any(rng) * 300.0) / 100.0, wait = 2.0 + std::floor(any(rng) * 100.0) / 100.0;
+			if (i == 1)
+				first = began;
+			const double clickAt = i % 50 == 0 ? began - 1.5 : 0.0;
+			if (clickAt != 0.0)
+				m.Click(static_cast<int64_t>(clickAt * kMs));
+			GamePicture p{ static_cast<uint64_t>(i), static_cast<uint32_t>(i), std::llround(began * kMs), std::llround((began + busy) * kMs), std::llround((began + busy + 4.0) * kMs), 0 };
+			m.Picture(p);
+			const double before = i == 1 ? began : momentBefore; // where the last picture was in the game's time
+			for (int k = 1; k <= 2; ++k)
+			{
+				const double moment = before + (began - before) * 0.5 * k, shown = began + busy + 6.0 + 5.0 * (k - 1), display = shown + 3.0 + std::floor(any(rng) * 100.0) / 100.0;
+				if (i == 1 && k == 1)
+					continue; // nothing is between it and one before
+				m.Frame({ static_cast<uint64_t>(i), k == 1, k == 2, std::llround(moment * kMs), std::llround(shown * kMs), ++present, 0 });
+				m.Displayed(present, std::llround(display * kMs));
+				if (!is.empty())
+					is.back().shownFor = display - displayBefore;
+				const double lastMoment = is.empty() ? 0.0 : is.back().moment;
+				is.push_back({ k == 1, began - first, busy, wait, display - began, 0.0, is.empty() ? 0.0 : (moment - lastMoment) - (display - displayBefore), moment,
+					k == 2 && clickAt != 0.0 ? display - clickAt : 0.0, 4.0 });
+				displayBefore = display;
+			}
+			momentBefore = began;
+			t = began + busy + wait;
+			m.Lines(source, take);
+		}
+		CHECK(lines.size() >= is.size() - 3u && lines.size() < is.size());
+		int wrong = 0, clicks = 0;
+		std::string header = Measurements::Header();
+		const auto columns = static_cast<size_t>(std::count(header.begin(), header.end(), ',')) + 1u;
+		for (size_t i = 0u; i < lines.size(); ++i)
+		{
+			std::vector<std::string> v;
+			std::stringstream in(lines[i].substr(0u, lines[i].size() - 1u));
+			for (std::string one; std::getline(in, one, ',');)
+				v.push_back(one);
+			CHECK(v.size() == columns && lines[i].back() == '\n');
+			if (v.size() != columns)
+				break;
+			const auto matches = [&](size_t c, bool known, double want) { return known ? v[c] != "NA" && std::fabs(std::stod(v[c]) - want) < 0.0025 : v[c] == "NA"; };
+			const Is& w = is[i];
+			const bool own = !w.generated;
+			wrong += !(v[0] == "game.exe" && v[1] == "7" && v[2] == "0xABC" && v[8] == (own ? "Application" : "Intel XeSS-FG") && matches(9u, own, w.began) && matches(10u, own, w.busy + w.wait) &&
+				matches(11u, own, w.busy) && matches(12u, own, w.wait) && v[13] == "NA" && v[16] == "NA" && matches(17u, own, w.latency) && matches(18u, true, w.shownFor) &&
+				matches(19u, i != 0u, w.error) && matches(20u, i != 0u, w.moment - is[0].moment) && matches(21u, w.click != 0.0, w.click) && matches(23u, own, w.drawn));
+			clicks += v[21] != "NA";
+		}
+		CHECK(wrong == 0 && clicks >= 3);
+		const auto table = m.Now();
+		CHECK(table.display && table.busyMs > 7.0 && table.busyMs < 8.0 && std::fabs(table.gameMs - table.busyMs - table.waitMs) < 1e-6 && std::fabs(table.drawnMs - 4.0) < 1e-3);
+		CHECK(table.slowMs > table.gameMs && table.clicks >= 3u && table.errorMs > 0.0);
+		CHECK(WhatHolds(table, 0.99) == HeldBy::GraphicsCard && WhatHolds(table, 0.4) == HeldBy::Processor && WhatHolds(table, -1.0) == HeldBy::Unknown);
+
+		// Without the display's times: the lines come all the same, a while later, and say so
+		Measurements blind(kSecond);
+		lines.clear();
+		for (int i = 1; i <= 100; ++i)
+		{
+			blind.Picture({ static_cast<uint64_t>(i), static_cast<uint32_t>(i), 0, i * 20 * kMs, 0, 0 });
+			blind.Frame({ static_cast<uint64_t>(i), false, true, i * 20 * kMs, (i * 20 + 9) * kMs, 0u, 0 });
+			blind.Lines(source, take);
+		}
+		CHECK(lines.size() > 60u && lines.size() < 100u && lines[50].find("Application,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,") != std::string::npos);
+		CHECK(!blind.Now().display && std::fabs(blind.Now().shownMs - 20.0) < 1e-6 && blind.Now().errorMs < 1e-6 && blind.Now().gameMs == 0.0);
+
+		// A picture that never got to the host: the time in the call isn't told from the next one's
+		Measurements gap(kSecond);
+		gap.Picture({ 1u, 1u, 10 * kMs, 20 * kMs, 0, 0 });
+		gap.Picture({ 2u, 3u, 50 * kMs, 60 * kMs, 0, 0 });
+		CHECK(gap.Now().gameMs == 0.0);
+	}
+
+	// The latency from the mouse, in a game that has the mouse of `age` ms before in its pictures and shows them `after` ms later
+	{
+		constexpr double kTick = kSecond / 1000.0;
+		const auto play = [&](double period, double age, double after, double noise, double perCount, double smooth, LatencyTest& test) {
+			std::mt19937 rng(11u);
+			std::normal_distribution<double> any(0.0, 1.0);
+			std::vector<std::pair<double, double>> moves{ { 0.0, 0.0 } }; // when and where to
+			double view = 0.0, viewBefore = 0.0, next = 100.0;
+			struct Due { double at, called, turn; };
+			std::vector<Due> due;
+			test.Start(static_cast<int64_t>(0.05 * kSecond));
+			double t = 50.0;
+			for (; t < 90000.0 && test.Running(); t += 1.0)
+			{
+				if (const int counts = test.Move(static_cast<int64_t>(t * kTick)); counts != 0)
+				{
+					moves.push_back({ t, moves.back().second + counts * perCount });
+					test.Sent(static_cast<int64_t>(t * kTick));
+				}
+				if (t >= next)
+				{
+					double mouse = 0.0;
+					for (const auto& [when, where] : moves)
+						if (when <= t - age)
+							mouse = where;
+					view += (mouse - view) * smooth;
+					due.push_back({ t + after, t, view - viewBefore + any(rng) * noise });
+					viewBefore = view;
+					next = t + period * (1.0 + 0.1 * std::clamp(any(rng), -1.0, 1.0));
+				}
+				for (; !due.empty() && due.front().at <= t; due.erase(due.begin()))
+					test.Frame(due.front().turn, true, static_cast<int64_t>(due.front().called * kTick), static_cast<int64_t>(t * kTick));
+			}
+			return t;
+		};
+		for (const double period : { 7.0, 16.7, 33.3, 120.0 })
+			for (const double noise : { 0.0, 0.0004 })
+			{
+				LatencyTest test(kSecond);
+				play(period, 20.0, 30.0, noise, 0.0006, 1.0, test);
+				const auto r = test.Get();
+				// The move waits half a period for a picture on average
+				CHECK(test.Now() == LatencyTest::State::Done && r.samples == LatencyTest::kSamples && std::fabs(r.mean - (50.0 + period * 0.5)) < 2.0 + period * 0.2);
+				CHECK(r.least >= 49.0 && r.most <= 53.0 + period * 1.2 && std::fabs(r.mean - r.game - 30.0) < 1.5);
+			}
+		LatencyTest slow(kSecond);
+		play(16.7, 20.0, 30.0, 0.0002, 0.00004, 1.0, slow); // a low sensitivity: more counts
+		CHECK(slow.Now() == LatencyTest::State::Done);
+		LatencyTest soft(kSecond);
+		play(16.7, 20.0, 30.0, 0.0002, 0.0006, 0.5, soft); // the view comes in after the mouse
+		CHECK(soft.Now() == LatencyTest::State::Done && std::fabs(soft.Get().mean - 58.0) < 6.0);
+		LatencyTest none(kSecond);
+		play(16.7, 20.0, 30.0, 0.0002, 0.0, 1.0, none); // a menu, or a strategy game
+		CHECK(none.Now() == LatencyTest::State::Failed && none.Get().samples == 0);
+		LatencyTest wild(kSecond);
+		play(16.7, 20.0, 30.0, 0.01, 0.0006, 1.0, wild); // the view never stands still
+		CHECK(wild.Now() == LatencyTest::State::Failed);
+	}
+
+	// Games whose anti-aliasing is known by its shader
+	{
+		using namespace known_taa;
+		CHECK(Crc32("123456789", 9) == 0xCBF43926u && Crc32("", 0) == 0u);
+		for (size_t i = 0; i < std::size(kPasses); ++i)
+		{
+			const Pass& p = kPasses[i];
+			CHECK(p.shader != 0u && p.picture < kPictures && p.output < kOutputs && p.buffer >= -1 && p.buffer < static_cast<int>(kBuffers) && p.at + 1u < kFloats);
+			CHECK((p.signX == 1 || p.signX == -1) && (p.signY == 1 || p.signY == -1));
+			CHECK(Find(p.shader, p.compute) == &p && Find(p.shader, !p.compute) == nullptr); // each once
+		}
+		CHECK(Find(0u, false) == nullptr && Find(0x12345678u, false) == nullptr);
+		Pass read{};
+		CHECK(Read("ps,61cc29e6,0,1,2,4,uv,1,-1", read));
+		CHECK(read.shader == 0x61CC29E6u && !read.compute && read.picture == 0u && read.output == 1u && read.buffer == 2 && read.at == 4u && !std::strcmp(read.unit, "uv") &&
+			read.signX == 1 && read.signY == -1);
+		CHECK(Read("cs,84EF14ED,1,0,-1,0,clip,-1,1", read) && read.compute && read.buffer == -1 && !std::strcmp(read.unit, "clip"));
+		for (const char* wrong : { "", "ps", "vs,61cc29e6,0,1,2,4,uv,1,-1", "ps,0,0,1,2,4,uv,1,-1", "ps,161cc29e6,0,1,2,4,uv,1,-1", "ps,61cc29e6,16,1,2,4,uv,1,-1", "ps,61cc29e6,0,8,2,4,uv,1,-1",
+				 "ps,61cc29e6,0,1,4,4,uv,1,-1", "ps,61cc29e6,0,1,2,1023,uv,1,-1", "ps,61cc29e6,0,1,2,4,ndc,1,-1", "ps,61cc29e6,0,1,2,4,uv,0,-1", "ps,61cc29e6,0,1,2,4,uv,1",
+				 "ps,61cc29e6,0,1,2,4,uv,1,-1,", "ps,61cc29e6,0,1,2,4,uv,1,-1 ", "ps,,0,1,2,4,uv,1,-1", "ps,61cc29e6,0,1,2,4,much_too_long_a_word,1,-1" })
+			CHECK(!Read(wrong, read));
+		CHECK(!Read(nullptr, read));
+		Add("cs,1234abcd,3,1,0,8,pixels,1,1");
+		CHECK(Find(0x1234ABCDu, true) == &gAdded && Find(0x1234ABCDu, false) == nullptr && Find(0x61CC29E6u, false) != nullptr);
+		Add("");
+		CHECK(Find(0x1234ABCDu, true) == nullptr);
+
+		struct Texture
+		{
+			uintptr_t id;
+			uint32_t width, height;
+			bool vectors;
+		};
+		const Texture reads[] = { { 10u, 1280u, 720u, false }, { 11u, 1280u, 720u, true }, { 12u, 640u, 360u, false } };
+		const Texture writes[] = { { 20u, 1280u, 720u, false }, { 21u, 1920u, 1080u, false }, { 10u, 1280u, 720u, false } };
+		int from = 0, to = 0;
+		CHECK(Fits(10u, 20u, reads, 3u, writes, 3u, 1280u, 720u, from, to) && from == 0 && to == 0);
+		CHECK(Fits(10u, 21u, reads, 3u, writes, 3u, 1280u, 720u, from, to) && to == 1); // it makes a larger picture itself
+		CHECK(!Fits(11u, 20u, reads, 3u, writes, 3u, 1280u, 720u, from, to));           // the motion vectors aren't a picture
+		CHECK(!Fits(12u, 20u, reads, 3u, writes, 3u, 1280u, 720u, from, to));           // of another size than the scene
+		CHECK(!Fits(10u, 10u, reads, 3u, writes, 3u, 1280u, 720u, from, to) && !Fits(0u, 20u, reads, 3u, writes, 3u, 1280u, 720u, from, to));
+		CHECK(!Fits(10u, 20u, reads, 3u, writes, 3u, 1920u, 1080u, from, to) && !Fits(10u, 0u, reads, 3u, writes, 3u, 1280u, 720u, from, to));
+	}
+
+	std::printf("pacer_test: %d checks, %d failed\n", gChecks, gFailed);
+	return gFailed ? 1 : 0;
+}

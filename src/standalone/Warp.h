@@ -1,0 +1,97 @@
+#pragma once
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Frame Warp for the standalone: each frame is turned to where the mouse points right before it is shown. What it goes by is in
+// src/warp/WarpPolicy.h, the mouse comes from Mouse.h, and the picture itself is turned by shaders/WarpPs.hlsl.
+
+#include "HostSettings.h"
+#include "Mouse.h"
+
+#include "../warp/WarpPolicy.h"
+
+#include <d3d12.h>
+#include <wrl/client.h>
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+
+namespace xemfg_standalone
+{
+
+class Warp
+{
+public:
+	static constexpr uint32_t kGroups = 2u;
+	Warp() noexcept;
+
+	// The picture gets another size or format. Nothing is shown and the graphics card is done with everything
+	void Reset() noexcept { ready.store(false, std::memory_order_release); }
+
+	// ---- On the thread that makes the frames
+	// Everything it needs, the first time and after Reset()
+	bool Prepare(ID3D12Device* device, const wchar_t* ini, bool ownProcess, uint32_t width, uint32_t height, uint32_t motionWidth, uint32_t motionHeight,
+		DXGI_FORMAT format) noexcept;
+	// Into the list that makes the frames of a group: the motion is kept for Next(). It is in COPY_DEST before and after
+	void Keep(ID3D12GraphicsCommandList* list, uint32_t group, ID3D12Resource* motion, float verticalFov) noexcept;
+	void Forget(uint32_t group) noexcept { kept[group].there = false; }
+	void Listen(const wchar_t* ini, bool ownProcess) noexcept; // to the mouse, which Prepare() does as well
+	HRESULT Failed() const noexcept { return failed; } // why Prepare() did
+
+	// ---- On the thread that shows them
+	// The picture of a group was shown by the game at `at`, and the one that its motion goes to at `before`. The graphics card is through with the
+	// group's first list
+	void Next(uint32_t group, int64_t before, int64_t at) noexcept;
+	// Into the list that shows a frame: returns what to show instead, which is in COMMON like the frame is. share: where the frame is between
+	// the two pictures, 1 is the newer one. slot: of the lists that the graphics card may have at once, under kSlots
+	static constexpr uint32_t kSlots = 4u;
+	ID3D12Resource* Draw(ID3D12GraphicsCommandList* list, uint32_t slot, ID3D12Resource* frame, double share, HWND window, bool wanted, int strength) noexcept;
+	void Stop() noexcept;
+
+	const xemfg_warp::Turn& Last() const noexcept { return last; } // what the last frame was turned by
+	const xemfg_warp::Turn& Seen() const noexcept { return seen; } // how the game's view turned to the picture that is shown now
+	int64_t Clicked() noexcept { return listens.load(std::memory_order_acquire) ? mouse.Clicked() : 0; } // Mouse.h
+	const char* State() const noexcept { return state; }            // for the menu
+	const char* News() noexcept;                                      // for the log: null if there are none
+
+private:
+	static constexpr uint32_t kGridX = 32u, kGridY = 18u, kPlaces = kGridX * kGridY;
+	static constexpr uint32_t kViews = kGroups * 2u + kSlots * 6u;
+	bool Pipelines(ID3D12Device* device) noexcept;
+	void Learn(ID3D12GraphicsCommandList* list, uint32_t slot) noexcept;
+	D3D12_CPU_DESCRIPTOR_HANDLE Cpu(uint32_t view) const noexcept;
+	D3D12_GPU_DESCRIPTOR_HANDLE Gpu(uint32_t view) const noexcept;
+
+	struct Kept
+	{
+		Microsoft::WRL::ComPtr<ID3D12Resource> motion, places; // places: to be read by the processor
+		double fov = 0.0;
+		bool there = false;
+	};
+
+	Microsoft::WRL::ComPtr<ID3D12Device> device;
+	Microsoft::WRL::ComPtr<ID3D12RootSignature> gridRoot, holdRoot, drawRoot;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> gridPso, holdPso, drawPso;
+	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap, targetHeap;
+	Microsoft::WRL::ComPtr<ID3D12Resource> grid, held[2], wide, target;
+	std::array<Kept, kGroups> kept;
+	uint32_t viewSize = 0u, width = 0u, height = 0u, motionWidth = 0u, motionHeight = 0u;
+	DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+	HRESULT failed = S_OK;
+
+	Mouse mouse;
+	xemfg_warp::MouseTrack track;
+	xemfg_warp::MouseLook look;
+	xemfg_warp::Fade fade;
+	xemfg_warp::Turn seen, last; // seen: how the view turned to the picture that is shown now
+	double focal = 0.0;
+	uint32_t group = 0u, turns = 0u;
+	std::atomic<bool> ready{ false }, listens{ false };
+	bool fresh = true, learn = false, mouseAsked = false, told = false, toldError = false;
+	const char *does = nullptr, *toldDoes = nullptr; // whether frames are turned, and why not
+	uint32_t changes = 0u;
+	int64_t drawnAt = 0;
+	char state[160]{}, news[200]{};
+};
+
+} // namespace xemfg_standalone

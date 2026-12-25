@@ -1,0 +1,394 @@
+#version 450
+// 3-Tier Adaptive HUD Protection compute shaders for native Vulkan (VulkanRuntime.cpp).
+// Uses explicit storage-image format qualifiers (COLOR_FMT = rgba8 or rgb10_a2, r8ui for StaticCount)
+// so it requires only shaderStorageImageExtendedFormats (no StorageImageRead/WriteWithoutFormat needed).
+// Compiled by tools/GenerateXeFgCoopMat.py into coopmat/hud/*.spv.
+//
+// Modes (compile-time -DHUD_MODE=...):
+//   0 = Tier 1 Guard (1/16 sampled |Real - Hudless| > Tolerance counter, groupshared reduction)
+//   1 = Tier 2 Diff Composite (3x3 dilated |Real - Hudless| > Tolerance -> OutColor + uniform tile early-exit)
+//   2 = Tier 3 Static HUD Update (compare CurrReal vs PrevReal -> update r8ui StaticCount + groupshared reduction)
+//   3 = Tier 3 Static HUD Composite (copy CurrReal where StaticCount >= 4 -> OutColor)
+//   4 = Tier 3 Hybrid Fused Composite (3x3 dilated |Real - Hudless| > Tolerance OR StaticCount >= 4 -> OutColor in 1 pass)
+//   5 = Opt-in 3D Ghost Clamp (deferred-halo YCoCg 5-point variance clamp + soft agree->near in-place on OutColor)
+
+#ifndef HUD_MODE
+#define HUD_MODE 0
+#endif
+
+#ifndef COLOR_FMT
+#define COLOR_FMT rgba8
+#endif
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(push_constant) uniform Params {
+    uint Width;
+    uint Height;
+    float Tolerance;
+    uint Flags;
+};
+
+layout(set = 0, binding = 0, COLOR_FMT) uniform readonly image2D TexA;
+
+#if HUD_MODE == 3
+layout(set = 0, binding = 1, r8ui) uniform readonly uimage2D StaticCountIn;
+#else
+layout(set = 0, binding = 1, COLOR_FMT) uniform readonly image2D TexB;
+#endif
+
+#if HUD_MODE == 2
+layout(set = 0, binding = 2, r8ui) uniform uimage2D StaticCountOut;
+#elif HUD_MODE == 5
+layout(set = 0, binding = 2, COLOR_FMT) uniform image2D OutColor;
+#else
+layout(set = 0, binding = 2, COLOR_FMT) uniform writeonly image2D OutColor;
+#endif
+
+layout(set = 0, binding = 3, std430) buffer CounterBuf {
+    uint Counts[4]; // [0] = diffCount (1/16 sample), [1] = staticCount (1/16 sample)
+};
+
+#if HUD_MODE == 4
+layout(set = 0, binding = 4, r8ui) uniform readonly uimage2D StaticCountHybrid;
+#endif
+
+// Reversible lifting YCoCg perceptual diff & static match (matches DX12 HudTierPass.cpp & HudTierPolicy.h).
+vec3 sanitizeRgb(vec3 c) {
+    float r = (isnan(c.r) || isinf(c.r) || c.r <= 0.0 || c.r >= 1e30) ? 0.0 : c.r;
+    float g = (isnan(c.g) || isinf(c.g) || c.g <= 0.0 || c.g >= 1e30) ? 0.0 : c.g;
+    float b = (isnan(c.b) || isinf(c.b) || c.b <= 0.0 || c.b >= 1e30) ? 0.0 : c.b;
+    return vec3(r, g, b);
+}
+
+vec3 rgbToYCoCg(vec3 c) {
+    float co = 0.5 * (c.r - c.b);
+    float t  = c.b + co;
+    float cg = 0.5 * (c.g - t);
+    float y  = t + cg;
+    return vec3(y, co, cg);
+}
+
+bool isYCoCgHudDiff(vec3 a, vec3 b) {
+    vec3 dy = abs(rgbToYCoCg(sanitizeRgb(a)) - rgbToYCoCg(sanitizeRgb(b)));
+    return (dy.x > Tolerance * 0.65) || (max(dy.y, dy.z) > Tolerance * 0.55);
+}
+
+bool isYCoCgStaticMatch(vec3 a, vec3 b) {
+    vec3 dy = abs(rgbToYCoCg(sanitizeRgb(a)) - rgbToYCoCg(sanitizeRgb(b)));
+    return (dy.x <= Tolerance) && (max(dy.y, dy.z) <= Tolerance * 0.55);
+}
+
+#if HUD_MODE == 0
+shared uint sGuardGroupCount;
+
+void main() {
+    if (gl_LocalInvocationIndex == 0u) sGuardGroupCount = 0u;
+    memoryBarrierShared();
+    barrier();
+
+    uvec2 id = gl_GlobalInvocationID.xy * 4u;
+    if (id.x < Width && id.y < Height) {
+        ivec2 p = ivec2(id);
+        if (isYCoCgHudDiff(imageLoad(TexA, p).rgb, imageLoad(TexB, p).rgb)) {
+            atomicAdd(sGuardGroupCount, 1u);
+        }
+    }
+
+    memoryBarrierShared();
+    barrier();
+    if (gl_LocalInvocationIndex == 0u && sGuardGroupCount != 0u) {
+        atomicAdd(Counts[0], sGuardGroupCount);
+    }
+}
+#elif HUD_MODE == 1
+// 10x10 shared tile for 8x8 workgroup + 1-pixel halo (200 vs 1152 texture loads per workgroup = 5.76x fewer VRAM reads)
+// plus uniform tile early-exit and shared per-group atomic reduction.
+shared uint sDiff[100];
+shared uint sDiffGroupCount;
+shared uint sTileHasAnyDiff;
+
+bool isHudDiff(ivec2 p) {
+    return isYCoCgHudDiff(imageLoad(TexA, p).rgb, imageLoad(TexB, p).rgb);
+}
+
+void main() {
+    if (gl_LocalInvocationIndex == 0u) {
+        sDiffGroupCount = 0u;
+        sTileHasAnyDiff = 0u;
+    }
+    memoryBarrierShared();
+    barrier();
+
+    ivec2 maxCoord = ivec2(int(Width) - 1, int(Height) - 1);
+    ivec2 tileOrigin = ivec2(gl_WorkGroupID.xy * 8u) - ivec2(1, 1);
+
+    // Cooperative halo load (all 64 threads participate before barrier for uniform control flow)
+    for (uint idx = gl_LocalInvocationIndex; idx < 100u; idx += 64u) {
+        int tx = int(idx % 10u);
+        int ty = int(idx / 10u);
+        ivec2 q = clamp(tileOrigin + ivec2(tx, ty), ivec2(0), maxCoord);
+        uint d = isHudDiff(q) ? 1u : 0u;
+        sDiff[idx] = d;
+        if (d != 0u) atomicOr(sTileHasAnyDiff, 1u);
+    }
+    memoryBarrierShared();
+    barrier();
+
+    // Uniform across all 64 threads: skip non-HUD tiles entirely.
+    if (sTileHasAnyDiff == 0u) return;
+
+    uvec2 id = gl_GlobalInvocationID.xy;
+    if (id.x < Width && id.y < Height) {
+        uint base = gl_LocalInvocationID.y * 10u + gl_LocalInvocationID.x;
+        uint mask = sDiff[base + 0u]  | sDiff[base + 1u]  | sDiff[base + 2u]
+                  | sDiff[base + 10u] | sDiff[base + 11u] | sDiff[base + 12u]
+                  | sDiff[base + 20u] | sDiff[base + 21u] | sDiff[base + 22u];
+        bool hud = (mask != 0u);
+
+        if ((Flags & 1u) != 0u && hud && (id.x & 3u) == 0u && (id.y & 3u) == 0u) {
+            atomicAdd(sDiffGroupCount, 1u);
+        }
+
+        if (hud) {
+            ivec2 p = ivec2(id);
+            if ((Flags & 2u) != 0u)
+                imageStore(OutColor, p, vec4(1.0, 0.0, 1.0, 1.0));
+            else
+                imageStore(OutColor, p, imageLoad(TexA, p));
+        }
+    }
+
+    if ((Flags & 1u) != 0u) {
+        memoryBarrierShared();
+        barrier();
+        if (gl_LocalInvocationIndex == 0u && sDiffGroupCount != 0u) {
+            atomicAdd(Counts[0], sDiffGroupCount);
+        }
+    }
+}
+#elif HUD_MODE == 2
+shared uint sStaticGroupCount;
+
+void main() {
+    if (gl_LocalInvocationIndex == 0u) sStaticGroupCount = 0u;
+    memoryBarrierShared();
+    barrier();
+
+    uvec2 id = gl_GlobalInvocationID.xy;
+    if (id.x < Width && id.y < Height) {
+        ivec2 p = ivec2(id);
+        uint count = 0u;
+        if ((Flags & 1u) == 0u) {
+            bool unchanged = isYCoCgStaticMatch(imageLoad(TexA, p).rgb, imageLoad(TexB, p).rgb);
+            uint prev = imageLoad(StaticCountOut, p).r;
+            count = unchanged ? min(prev + 1u, 8u) : 0u;
+            if (count != prev) {
+                imageStore(StaticCountOut, p, uvec4(count, 0u, 0u, 0u));
+            }
+        } else {
+            imageStore(StaticCountOut, p, uvec4(0u, 0u, 0u, 0u));
+        }
+
+        if (count >= 4u && (id.x & 3u) == 0u && (id.y & 3u) == 0u) {
+            atomicAdd(sStaticGroupCount, 1u);
+        }
+    }
+
+    memoryBarrierShared();
+    barrier();
+    if (gl_LocalInvocationIndex == 0u && sStaticGroupCount != 0u) {
+        atomicAdd(Counts[1], sStaticGroupCount);
+    }
+}
+#elif HUD_MODE == 3
+void main() {
+    uvec2 id = gl_GlobalInvocationID.xy;
+    if (id.x >= Width || id.y >= Height) return;
+
+    ivec2 p = ivec2(id);
+    if (imageLoad(StaticCountIn, p).r >= 4u) {
+        if ((Flags & 2u) != 0u)
+            imageStore(OutColor, p, vec4(1.0, 0.0, 1.0, 1.0));
+        else
+            imageStore(OutColor, p, imageLoad(TexA, p));
+    }
+}
+#elif HUD_MODE == 4
+// 10x10 shared tile for 8x8 workgroup + 1-pixel halo (5.76x fewer TexA/TexB VRAM reads)
+// plus shared per-group atomic reduction and skip of 9-tap dilation when tile has no diff.
+shared uint sDiffHybrid[100];
+shared uint sHybridGroupCount;
+shared uint sHybridHasAnyDiff;
+
+bool isHudDiffHybrid(ivec2 p) {
+    return isYCoCgHudDiff(imageLoad(TexA, p).rgb, imageLoad(TexB, p).rgb);
+}
+
+void main() {
+    if (gl_LocalInvocationIndex == 0u) {
+        sHybridGroupCount = 0u;
+        sHybridHasAnyDiff = 0u;
+    }
+    memoryBarrierShared();
+    barrier();
+
+    ivec2 maxCoord = ivec2(int(Width) - 1, int(Height) - 1);
+    ivec2 tileOrigin = ivec2(gl_WorkGroupID.xy * 8u) - ivec2(1, 1);
+
+    for (uint idx = gl_LocalInvocationIndex; idx < 100u; idx += 64u) {
+        int tx = int(idx % 10u);
+        int ty = int(idx / 10u);
+        ivec2 q = clamp(tileOrigin + ivec2(tx, ty), ivec2(0), maxCoord);
+        uint d = isHudDiffHybrid(q) ? 1u : 0u;
+        sDiffHybrid[idx] = d;
+        if (d != 0u) sHybridHasAnyDiff = 1u;
+    }
+    memoryBarrierShared();
+    barrier();
+
+    uvec2 id = gl_GlobalInvocationID.xy;
+    if (id.x < Width && id.y < Height) {
+        bool hudDiff = false;
+        if (sHybridHasAnyDiff != 0u) {
+            uint base = gl_LocalInvocationID.y * 10u + gl_LocalInvocationID.x;
+            uint mask = sDiffHybrid[base + 0u]  | sDiffHybrid[base + 1u]  | sDiffHybrid[base + 2u]
+                      | sDiffHybrid[base + 10u] | sDiffHybrid[base + 11u] | sDiffHybrid[base + 12u]
+                      | sDiffHybrid[base + 20u] | sDiffHybrid[base + 21u] | sDiffHybrid[base + 22u];
+            hudDiff = (mask != 0u);
+        }
+
+        if ((Flags & 1u) != 0u && hudDiff && (id.x & 3u) == 0u && (id.y & 3u) == 0u) {
+            atomicAdd(sHybridGroupCount, 1u);
+        }
+
+        ivec2 p = ivec2(id);
+        bool isStatic = imageLoad(StaticCountHybrid, p).r >= 4u;
+        if (hudDiff || isStatic) {
+            if ((Flags & 2u) != 0u)
+                imageStore(OutColor, p, vec4(1.0, 0.0, 1.0, 1.0));
+            else
+                imageStore(OutColor, p, imageLoad(TexA, p));
+        }
+    }
+
+    if ((Flags & 1u) != 0u) {
+        memoryBarrierShared();
+        barrier();
+        if (gl_LocalInvocationIndex == 0u && sHybridGroupCount != 0u) {
+            atomicAdd(Counts[0], sHybridGroupCount);
+        }
+    }
+}
+#elif HUD_MODE == 5
+shared vec3 sNearYcc[100];
+shared uint sTileNeedsClamp;
+
+vec3 yCoCgToRgb(vec3 ycc) {
+    float t = ycc.x - ycc.z;
+    float g = ycc.x + ycc.z;
+    float r = t + ycc.y;
+    float b = t - ycc.y;
+    return max(vec3(r, g, b), vec3(0.0));
+}
+
+void main() {
+    uint gidx = gl_LocalInvocationIndex;
+    if (gidx == 0u)
+        sTileNeedsClamp = 0u;
+    memoryBarrierShared();
+    barrier();
+
+    uvec2 id = gl_GlobalInvocationID.xy;
+    bool inBounds = (id.x < Width && id.y < Height);
+
+    vec4 interpSample = vec4(0.0, 0.0, 0.0, 1.0);
+    vec3 yInterp = vec3(0.0);
+    vec3 yPrev = vec3(0.0);
+    vec3 yCurr = vec3(0.0);
+    vec3 pairMin = vec3(0.0);
+    vec3 pairMax = vec3(0.0);
+    float scale = 0.05;
+
+    if (inBounds) {
+        ivec2 p = ivec2(id);
+        interpSample = imageLoad(OutColor, p);
+        yInterp = rgbToYCoCg(sanitizeRgb(interpSample.rgb));
+        yPrev   = rgbToYCoCg(sanitizeRgb(imageLoad(TexA, p).rgb));
+        yCurr   = rgbToYCoCg(sanitizeRgb(imageLoad(TexB, p).rgb));
+        scale   = max(max(yPrev.x, yCurr.x), yInterp.x) + 0.05;
+
+        vec3 dPair = abs(yPrev - yCurr);
+        float moveNorm = max(dPair.x, max(dPair.y, dPair.z) * 1.25) / scale;
+        pairMin = min(yPrev, yCurr);
+        pairMax = max(yPrev, yCurr);
+        vec3 outPair = max(max(vec3(0.0), pairMin - yInterp), max(vec3(0.0), yInterp - pairMax));
+        float outNorm = max(outPair.x, max(outPair.y, outPair.z) * 1.25) / scale;
+        if (moveNorm > 0.04 && outNorm > 0.025)
+            atomicOr(sTileNeedsClamp, 1u);
+    }
+    memoryBarrierShared();
+    barrier();
+
+    // Uniform tile early-exit BEFORE halo load: static/clean tiles perform zero LDS halo work and zero writes.
+    if (sTileNeedsClamp == 0u)
+        return;
+
+    bool usePrevAsNear = (Tolerance <= 0.5);
+    ivec2 maxCoord = ivec2(int(Width) - 1, int(Height) - 1);
+    ivec2 tileOrigin = ivec2(gl_WorkGroupID.xy * 8u) - ivec2(1, 1);
+
+    // Populate 8x8 interior of 10x10 LDS directly from registers (zero duplicate VRAM reads).
+    vec3 c0;
+    if (inBounds) {
+        c0 = usePrevAsNear ? yPrev : yCurr;
+    } else {
+        ivec2 qc = clamp(ivec2(id), ivec2(0), maxCoord);
+        c0 = rgbToYCoCg(sanitizeRgb(usePrevAsNear ? imageLoad(TexA, qc).rgb : imageLoad(TexB, qc).rgb));
+    }
+    uint cIdx = (gl_LocalInvocationID.y + 1u) * 10u + (gl_LocalInvocationID.x + 1u);
+    sNearYcc[cIdx] = c0;
+
+    // Only 36 threads load the 1-pixel halo border (no loop, no integer div/mod).
+    if (gidx < 36u) {
+        int hx, hy;
+        if (gidx < 10u)      { hx = int(gidx);       hy = 0; }
+        else if (gidx < 20u) { hx = int(gidx - 10u); hy = 9; }
+        else if (gidx < 28u) { hx = 0;               hy = int(gidx - 20u) + 1; }
+        else                 { hx = 9;               hy = int(gidx - 28u) + 1; }
+        ivec2 hq = clamp(tileOrigin + ivec2(hx, hy), ivec2(0), maxCoord);
+        sNearYcc[uint(hy) * 10u + uint(hx)] =
+            rgbToYCoCg(sanitizeRgb(usePrevAsNear ? imageLoad(TexA, hq).rgb : imageLoad(TexB, hq).rgb));
+    }
+    memoryBarrierShared();
+    barrier();
+
+    if (!inBounds)
+        return;
+
+    vec3 cL = sNearYcc[cIdx - 1u];
+    vec3 cR = sNearYcc[cIdx + 1u];
+    vec3 cU = sNearYcc[cIdx - 10u];
+    vec3 cD = sNearYcc[cIdx + 10u];
+
+    vec3 m1 = (c0 + cL + cR + cU + cD) * 0.2;
+    vec3 m2 = (c0 * c0 + cL * cL + cR * cR + cU * cU + cD * cD) * 0.2;
+    vec3 sigma = sqrt(max(m2 - m1 * m1, vec3(0.0)));
+
+    vec3 boxMin = min(pairMin, m1 - 1.25 * sigma);
+    vec3 boxMax = max(pairMax, m1 + 1.25 * sigma);
+
+    vec3 excess = max(max(vec3(0.0), boxMin - yInterp), max(vec3(0.0), yInterp - boxMax));
+    float dev = max(excess.x, max(excess.y, excess.z) * 1.25) / scale;
+    if (dev <= 0.02)
+        return;
+
+    vec3 clampedY = clamp(yInterp, boxMin, boxMax);
+    float wClamp = smoothstep(0.02, 0.10, dev);
+    float wNear  = smoothstep(0.18, 0.35, dev);
+    vec3 finalY = mix(mix(yInterp, clampedY, wClamp), c0, wNear);
+    vec3 finalRgb = yCoCgToRgb(finalY);
+    float outA = (isnan(interpSample.a) || isinf(interpSample.a)) ? 1.0 : interpSample.a;
+    imageStore(OutColor, ivec2(id), vec4(finalRgb, outA));
+}
+#endif

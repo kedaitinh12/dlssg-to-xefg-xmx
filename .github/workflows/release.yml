@@ -1,0 +1,90 @@
+# Publishes the package of the last commit of a branch as a release. Nothing is built here: the zip is the artifact of the commit's
+# green Build run, byte for byte, the one that run checked and that testers had.
+#
+# Actions > Release > Run workflow, and choose the branch. The release is public at once. Build keeps its artifacts for 30 days;
+# for an older commit, run Build again on the branch first.
+#
+# There's no choice of an older run: a workflow's token may tag a commit that changes a workflow only while a branch or a tag points
+# at it, which is so for the last commit of the branch.
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write # the release and its tag
+  actions: read # the Build run and its artifact
+
+concurrency: release
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    name: Publish the package of the green Build run
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SHA: ${{ github.sha }}
+      BRANCH: ${{ github.ref_name }}
+
+    steps:
+      # By the branch as well as the commit: another branch can have a run of the same commit, and some put more into their package
+      - name: Find the green Build run of this commit
+        id: build
+        run: |
+          runs=$(gh api --method GET "repos/$GH_REPO/actions/workflows/build.yml/runs" -f branch="$BRANCH" -f head_sha="$SHA" \
+            --jq '[.workflow_runs[] | select(.event != "pull_request")]')
+          green=$(jq -r 'map(select(.conclusion == "success")) | .[0] // empty | "\(.id) \(.run_number) \(.html_url)"' <<< "$runs")
+          if [ -z "$green" ]; then
+            why=$(jq -r 'if length == 0 then "it has no run at all" else .[0] | "\(.html_url) is \(.conclusion // .status)" end' <<< "$runs")
+            echo "::error::No green Build run for ${SHA:0:7} on $BRANCH: $why"
+            exit 1
+          fi
+          read -r id number url <<< "$green"
+
+          artifact=$(gh api --method GET "repos/$GH_REPO/actions/runs/$id/artifacts" -f name="dlssg-to-xefg-$number" \
+            --jq '[.artifacts[] | select(.expired | not)] | sort_by(.created_at) | last // empty | "\(.id) \(.digest)"')
+          if [ -z "$artifact" ]; then
+            echo "::error::$url doesn't have its package any more. Run Build again on $BRANCH, then this"
+            exit 1
+          fi
+          read -r artifact digest <<< "$artifact"
+
+          echo "Build $number of ${SHA:0:7} on $BRANCH: $url"
+          printf '%s\n' "number=$number" "url=$url" "artifact=$artifact" "sha256=${digest#sha256:}" >> "$GITHUB_OUTPUT"
+
+      - name: Download its package
+        env:
+          ZIP: dlssg-to-xefg-${{ steps.build.outputs.number }}.zip
+          ARTIFACT: ${{ steps.build.outputs.artifact }}
+          SHA256: ${{ steps.build.outputs.sha256 }}
+        run: |
+          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT/zip" > "$ZIP"
+          echo "$SHA256  $ZIP" | sha256sum --check
+
+          # Build stamps the package with the first 12 digits of its commit
+          built=$(unzip -p "$ZIP" "custom/XeMFG XMX/dlssg/xefg_mfg_programs/build_id.txt")
+          if [ "$built" != "${SHA:0:12}" ]; then
+            echo "::error::The package is of commit $built, not of ${SHA:0:12}"
+            exit 1
+          fi
+
+      - name: Publish it
+        env:
+          ZIP: dlssg-to-xefg-${{ steps.build.outputs.number }}.zip
+          NUMBER: ${{ steps.build.outputs.number }}
+          URL: ${{ steps.build.outputs.url }}
+          SHA256: ${{ steps.build.outputs.sha256 }}
+        run: |
+          gh release create "build-$NUMBER" "$ZIP" --target "$SHA" --title "Build $NUMBER (${SHA:0:7})" --notes-file - << END | tee -a "$GITHUB_STEP_SUMMARY"
+          The package of [Build run $NUMBER]($URL): commit $SHA on $BRANCH, with the checks of that run.
+
+          Unzip it into OptiScaler's folder, the one with OptiScaler.ini and custom. README-VI.md in the zip has the steps in Vietnamese.
+
+          SHA-256 of the zip: $SHA256
+          END

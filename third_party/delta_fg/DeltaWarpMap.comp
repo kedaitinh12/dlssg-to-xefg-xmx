@@ -1,0 +1,160 @@
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_spirv_intrinsics : require
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 16) in;
+
+// The warp by the motion map: XeFG's four warps go straight into the fusion U-Net's first layer, bit for bit, and none is stored.
+// A thread is a texel of that input, 2 x 2 pixels, and the GPU waits for memory as few times as it can: everything that doesn't depend
+// on another read is asked for at once, then the colors. The pixels that need a closer look (DeltaMotionMap.glsl) do it together, in one
+// branch that most waves skip.
+// The frames are UNORM (OpticalFormat), so their colors are from 0 to 1 already: without XeFG's clamps the bytes are the same.
+// HDR: the colors go through PQ first (b6[12].x). The two divisions stay here: the CPU rounds them its own way, and one bit in the last
+// place of the flow's step already moves a few values of the network's input.
+layout(push_constant) uniform Params
+{
+    uvec4 rect;         // b6[7]
+    vec4 inverse;       // of the two frames' sizes
+    vec4 flowStep;      // last pixel of the flow's frame, the flow's scale, t
+    uvec4 flowLast;     // last flow cell, cells in a row
+    vec4 size;          // b6[2]
+    vec4 cells;         // of the motion vectors, b6[6].zw
+    vec4 motionScale;   // b6[5]
+    ivec4 motionOrigin; // b6[8].xy, cells again
+} pc;
+layout(set = 0, binding = 41, std140) uniform U1 { uvec4 W[80]; };
+layout(set = 0, binding = 42, std140) uniform U2 { vec4 scale[4]; };
+layout(set = 0, binding = 43, std140) uniform U3 { vec4 bias[4]; };
+layout(set = 0, binding = 0) readonly buffer Fb { uint fd[]; };
+layout(set = 0, binding = 2) uniform texture2D frameA;
+layout(set = 0, binding = 3) uniform texture2D frameB;
+layout(set = 0, binding = 4) uniform texture2D motion;
+layout(set = 0, binding = 6) uniform texture2D noise;
+layout(set = 0, binding = 20) uniform writeonly uimage2DArray netIn;
+layout(set = 0, binding = 30) uniform sampler smp;
+spirv_instruction (extensions = ["SPV_KHR_integer_dot_product"], capabilities = [6019, 6018], id = 4450)
+uint sdot(uint a, uint b, spirv_literal uint packedFormat);
+#define INVERSE_SIZE pc.size.zw
+#define CELLS pc.motionOrigin.zw
+#define MOTION_SCALE pc.motionScale.xy
+#define MOTION_ORIGIN pc.motionOrigin.xy
+#define MOVE pc.cells.zw
+#include "DeltaMotionMap.glsl"
+
+#ifdef HDR
+vec3 network(vec3 c)
+{
+    const vec3 e = exp2(log2(c) * 0.0126833133399486541748046875);
+    return min(exp2(log2(max(e - 0.8359375, 0.0) / (18.8515625 - e * 18.6875)) * 2.8533611297607421875) * 4.589730739593505859375, 1.0);
+}
+#else
+#define network(c) (c)
+#endif
+float back; // t / (1 - t)
+vec3 movedA(vec2 here, vec2 v) { return textureLod(sampler2D(frameA, smp), (here + back * v * MOVE) * pc.inverse.xy, 0.0).xyz; }
+vec3 movedB(vec2 here, vec2 v) { return textureLod(sampler2D(frameB, smp), (here - MOVE * v) * pc.inverse.zw, 0.0).xyz; }
+
+// Bytes put together so that each one goes to its place as it's converted, and the last step joins three things
+#define JOIN(a, b, c) (a | (b & 255u) << 8 | (c & 255u) << 16)
+uvec4 sums[4];
+// A word per channel of the network's input, a byte per pixel, with the top bit of each one the other way round
+void add(uint channel, uint v)
+{
+    [[unroll]] for (uint i = 0u; i < 4u; i++) [[unroll]] for (uint j = 0u; j < 4u; j++) sums[i][j] += sdot(v, W[channel * 4u + i][j], 0);
+}
+// The sum of a word's 4 signed bytes, plus 512, with scalar instructions (Delta-FG Build 63)
+uint total(uint w) { w ^= 0x80808080u; w = (w & 0xFF00FFu) + ((w >> 8u) & 0xFF00FFu); return (w + (w >> 16u)) & 0xFFFFu; }
+uvec3 bytes(vec3 c) { return uvec3(network(c) * 255.0); }
+void addColor(uint channel, vec3 c[4])
+{
+    const uvec3 a = bytes(c[0]), b = bytes(c[1]), d = bytes(c[2]), e = bytes(c[3]);
+    [[unroll]] for (uint j = 0u; j < 3u; j++) add(channel + j, JOIN(a[j], b[j], d[j]) ^ (e[j] & 255u) << 24 ^ 0x80808080u);
+}
+
+void main()
+{
+    const uvec2 id = gl_GlobalInvocationID.xy;
+    if ((id.x >= pc.rect.x && id.x < pc.rect.z) || (id.y >= pc.rect.y && id.y < pc.rect.w)) { imageStore(netIn, ivec3(id, 0), uvec4(0u)); return; }
+    if (id.x >= pc.rect.z || id.y >= pc.rect.w) return;
+    // Of the 2 columns and the 2 rows: x0, y0, x1, y1
+    const uvec4 q = id.xyxy * 2u + uvec4(0u, 0u, 1u, 1u);
+    const vec4 at = vec4(q), here = at + 0.5;
+    const vec4 fp = (vec2(pc.flowLast.xy) / pc.flowStep.xy).xyxy * at;
+    back = pc.flowStep.w / (1.0 - pc.flowStep.w);
+    vec4 f = fract(fp);
+    uvec4 f0 = uvec4(fp);
+    // The last column reads the last two with all the weight on the second
+    if (f0.x >= pc.flowLast.x) { f0.x = pc.flowLast.x - 1u; f.x = 1.0; }
+    if (f0.z >= pc.flowLast.x) { f0.z = pc.flowLast.x - 1u; f.z = 1.0; }
+    const uint rowCells = pc.flowLast.z & 0xFFFFu, lastRow = pc.flowLast.y & 0xFFFFu;
+    const uvec2 r0 = rowCells * min(f0.yw, uvec2(lastRow)), r1 = rowCells * min(f0.yw + 1u, uvec2(lastRow));
+    const ivec4 cell = ivec4(floor(pc.size.zwzw * here * pc.cells.xyxy + pc.motionScale.zwzw)) + 1;
+#define X(i) ((i & 1u) * 2u)
+#define Y(i) ((i >> 1u) * 2u + 1u)
+#define PIXEL(v, i) v[X(i)], v[Y(i)]
+
+    uvec4 near, ab[4], cd[4];
+    [[unroll]] for (uint i = 0u; i < 4u; i++) near[i] = texelFetch(map0, ivec2(PIXEL(cell, i)), 0).x;
+    [[unroll]] for (uint i = 0u; i < 4u; i++)
+    {
+        const uint ia = (r0[i >> 1u] + f0[X(i)]) * 2u, ic = (r1[i >> 1u] + f0[X(i)]) * 2u;
+        ab[i] = uvec4(fd[ia], fd[ia + 1u], fd[ia + 2u], fd[ia + 3u]);
+        cd[i] = uvec4(fd[ic], fd[ic + 1u], fd[ic + 2u], fd[ic + 3u]);
+    }
+
+    vec4 op[4];
+    [[unroll]] for (uint i = 0u; i < 4u; i++)
+    {
+        const vec2 w = vec2(PIXEL(f, i)), g = 1.0 - w;
+        const vec4 flow = ((vec4(unpackHalf2x16(ab[i].z), unpackHalf2x16(ab[i].w)) * (g.y * w.x) + vec4(unpackHalf2x16(ab[i].x), unpackHalf2x16(ab[i].y)) * (g.y * g.x))
+            + vec4(unpackHalf2x16(cd[i].x), unpackHalf2x16(cd[i].y)) * (g.x * w.y)) + vec4(unpackHalf2x16(cd[i].z), unpackHalf2x16(cd[i].w)) * (w.y * w.x);
+        op[i] = pc.inverse * (pc.flowStep.z * flow + vec2(PIXEL(here, i)).xyxy);
+    }
+    // Precompute channels that are constant for almost every texel: 12 (127 when found) and 19 (always -128)
+    uvec4 found[4];
+    [[unroll]] for (uint i = 0u; i < 4u; i++) [[unroll]] for (uint j = 0u; j < 4u; j++)
+    {
+        found[i][j] = (total(W[48u + i][j]) - 512u) * 127u;
+        sums[i][j] = found[i][j] - ((total(W[76u + i][j]) - 512u) << 7u);
+    }
+
+    vec2 v[4];
+    uint mask = 0xFFFFFFFFu; // Which come from a projected motion vector
+    [[unroll]] for (uint i = 0u; i < 4u; i++) v[i] = unpackHalf2x16(near[i]);
+    const ivec4 codes = ivec4(near);
+    [[branch]] if (max(max(codes.x, codes.y), max(codes.z, codes.w)) >= int(HOLE))
+    {
+        uvec2 more[4];
+        [[unroll]] for (uint i = 0u; i < 4u; i++) more[i] = texelFetch(map1, ivec2(PIXEL(cell, i)), 0).xy;
+        [[unroll]] for (uint i = 0u; i < 4u; i++)
+            if (CLOSER(near[i]) && closerVector(near[i], more[i], ivec2(PIXEL(cell, i)), uvec2(PIXEL(q, i)), vec2(PIXEL(here, i)), v[i]) == 0.0) mask &= ~(255u << (8u * i));
+    }
+    vec3 stillA[4], stillB[4], mA[4], mB[4], oA[4], oB[4];
+    // The colors come in two times, so that they aren't all in registers at once
+    [[unroll]] for (uint i = 0u; i < 4u; i++) stillA[i] = texelFetch(frameA, ivec2(PIXEL(q, i)), 0).xyz;
+    [[unroll]] for (uint i = 0u; i < 4u; i++) stillB[i] = texelFetch(frameB, ivec2(PIXEL(q, i)), 0).xyz;
+    [[unroll]] for (uint i = 0u; i < 4u; i++) oA[i] = textureLod(sampler2D(frameA, smp), op[i].xy, 0.0).xyz;
+    [[unroll]] for (uint i = 0u; i < 4u; i++) oB[i] = textureLod(sampler2D(frameB, smp), op[i].zw, 0.0).xyz;
+    addColor(13u, stillA); addColor(16u, stillB);
+    addColor(6u, oA); addColor(9u, oB);
+    [[unroll]] for (uint i = 0u; i < 4u; i++) mA[i] = movedA(vec2(PIXEL(here, i)), v[i]);
+    [[unroll]] for (uint i = 0u; i < 4u; i++) mB[i] = movedB(vec2(PIXEL(here, i)), v[i]);
+    // XeFG leaves these two black past an odd size
+    const uvec2 size = floatBitsToUint(pc.size.xy);
+    [[branch]] if (((size.x | size.y) & 1u) != 0u)
+        [[unroll]] for (uint i = 0u; i < 4u; i++) if (any(greaterThanEqual(uvec2(PIXEL(q, i)), size))) mA[i] = mB[i] = vec3(0.0);
+    addColor(0u, mA); addColor(3u, mB);
+    [[branch]] if (mask != 0xFFFFFFFFu)
+    {
+        [[unroll]] for (uint i = 0u; i < 4u; i++) sums[i] -= found[i];
+        add(12u, mask ^ 0x80808080u);
+    }
+    uvec4 o;
+    [[unroll]] for (uint i = 0u; i < 4u; i++)
+    {
+        const uvec4 b = uvec4(clamp(scale[i] * vec4(ivec4(sums[i])) + bias[i], 0.0, 127.0));
+        o[i] = JOIN(b.x, b.y, b.z) | (b.w & 255u) << 24;
+    }
+    imageStore(netIn, ivec3(id, 0), o);
+}

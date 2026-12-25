@@ -1,0 +1,412 @@
+// The dlssg-to-xefg tab of OptiScaler's menu. Its settings are kept in [Plugin.<name>] of OptiScaler.ini when this dll
+// is in OptiScaler's custom\<name>\dlssg, without OptiScaler the defaults are used
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+
+namespace Plugin
+{
+	// The selected network path
+	enum class Path : int32_t
+	{
+		XmxPort,
+		Cuda,
+		Fallback, // DP4a model 18
+		XmxNative, // XeFG's own XMX network (17), no port, Intel GPUs with XMX only
+		Wmma, // Ported XMX model (16) with WMMA INT8 acceleration (AMD RDNA 4 / RDNA 3 & Vulkan Cooperative Matrix)
+		Dp4aPerformance, // Model 18 stock with ShareFlows + FlowUp + Padded Splat (NO matrix cores; D3D12 only)
+	};
+
+	// The path's name in the menu and in the log
+	const char* PathName(Path path);
+
+	// Preferred network path fallback order per GPU vendor:
+	//   AMD (0x1002):    WMMA -> XMX Port -> Fallback (DP4a)
+	//   NVIDIA (0x10DE): CUDA -> XMX Port -> Fallback (DP4a)
+	//   Intel (0x8086):  XMX (native) -> XMX Port -> Fallback (DP4a)
+	//   Unknown vendor:  XMX (native) -> XMX Port -> Fallback (DP4a)
+	Path PreferredPathForGpu(uint32_t vendorId, bool xmxReady, bool cudaReady, bool wmmaReady, bool portReady, bool isRdna2 = false, bool dp4aPerfReady = false) noexcept;
+
+	// Safely resolves a requested path for the active GPU; if XMX (native) is requested on a GPU that cannot run it
+	// (e.g. AMD/NVIDIA default or stale INI), falls back through that vendor's own priority chain.
+	Path ResolveEffectivePath(Path requested, uint32_t vendorId, bool xmxReady, bool cudaReady, bool wmmaReady, bool portReady, bool dp4aPerfReady = true, bool isRdna2 = false) noexcept;
+
+	struct Options
+	{
+		// XeFG's own XMX network on Intel GPUs with XMX, the ported model on DXIL, CUDA tensor cores, or WMMA INT8,
+		// or its DP4a model. Unsupported choices fall back the way the menu shows
+		std::atomic<Path> path = Path::XmxNative;
+		// True when NetworkPath was explicitly saved in OptiScaler.ini or changed in UI (disables Auto RDNA 2 override)
+		std::atomic_bool pathExplicit = false;
+		// Lets XeFG composite the UI from the game's HUDless color instead of interpolating it with the scene
+		std::atomic_bool hudlessUi = true;
+		// Detects sudden camera teleports / cutscene cuts and forces XeFG history reset to prevent smearing
+		std::atomic_bool cameraCutDetection = true;
+		// Monitors local VRAM via IDXGIAdapter3 and temporarily clamps high MFG multipliers to 2x near budget
+		std::atomic_bool vramGuard = true;
+		// Caps Vulkan present pacer cadence to (DisplayHz - 3) to stay inside the VRR/G-Sync/FreeSync window
+		std::atomic_bool autoVrrPacing = false;
+		std::atomic_bool vkSourcePacing = false;
+		// Opt-in (OFF by default): enables VK_AMD_anti_lag on AMD GPUs in Vulkan games (skip if game already enables it)
+		std::atomic_bool vkAmdAntiLag = false;
+		// Experimental D3D12->Vulkan VK_KHR_cooperative_matrix bridge (default on; disable in OptiScaler menu or via
+		// XEFG_D3D12_VULKAN_WMMA=0 to fall back to D3D12 cs_6_6 WMMA overrides if a game freezes or conflicts with hooks)
+		std::atomic_bool d3d12VulkanWmmaBridge = true;
+		// W1: Delta-FG rewritten warp shader (program 7423) on xvk/RADV (default on inside gate; overridden by XEFG_DELTA_WARP)
+		std::atomic_bool rewrittenWarp = true;
+		// The Vulkan warp and composition rewrites also on AMD's own drivers (Windows) and on GPUs nobody measured
+		std::atomic_bool vulkanWarpAnyAmd = false;
+		// W1b: Delta-FG rewritten warp HLSL on native D3D12 (AMD, SM 6.4, wave 32). Off by default until verified on real HW.
+		std::atomic_bool rewrittenWarpD3d12 = false;
+		// W1c: Delta-FG OpticalCompose + MotionMap + Quad Composition on xvk. Off by default until verified on real HW.
+		std::atomic_bool opticalCompose = false;
+		std::atomic_bool opticalComposeD3d12 = false;
+		std::atomic_bool columnSplatD3d12 = false;
+		std::atomic_bool composeWave32 = false; // DX-W, RDNA 2
+		std::atomic_bool fastNetworksD3d12 = false; // Delta-FG's faster kernels for DP4A Performance, RDNA 2
+		std::atomic_bool sharpMotion = false;
+		// W3: Skip unneeded barriers inside xvk CommandList (Vulkan native). Off by default.
+		std::atomic_bool skipWaits = false;
+		// W2: Fast RDNA 2 1440p DP4A Vulkan network kernels (6 kernels, Medium size). Off by default.
+		std::atomic_bool fastNetworks = false;
+		std::atomic_bool columnSplat = false;
+		// Native D3D12 WMMA tri-state (-1 = Auto [RDNA 4 ON, RDNA 3 opt-in OFF], 0 = Off, 1 = On)
+		std::atomic_int32_t d3d12NativeWmmaMode = -1;
+		// D3D12->Vulkan WMMA queue family preference (requires game restart; overridden by XEFG_D3D12_VULKAN_WMMA_GFX_QUEUE):
+		// 0 = Auto (RDNA 4 -> Graphics Family 0, others -> Async Compute Family 1), 1 = Async Compute (Family 1), 2 = Graphics (Family 0)
+		std::atomic<int32_t> wmmaQueueMode = 0;
+		// Live A/B toggle for 16x16x16 WMMA weight LDS column stride (0 = Stride 4 [16B aligned], 1 = Stride 5 [padded])
+		std::atomic<int32_t> wmmaLdsStride = 0;
+		// DLSS Enabler 4.10.0.26 RC1 features (opt-in OFF by default for maximum uninterrupted smoothness & FPS):
+		// Skips 10 real frames when HUD-less/UI composition state toggles to prevent glitched menu transitions
+		std::atomic_bool uiTransitionCooldown = false;
+		// GhostBuster anti-ghosting: resets history on sharp snaps (>45 deg), sudden FOV/ADS jumps, or missing camera MV
+		std::atomic_bool ghostBuster = false;
+		// 3D Ghost Clamp (opt-in): perceptual YCoCg 5-point variance clamping + soft agree->near fallback
+		// on moving 3D edges without dropping frames (0% overhead when OFF).
+		std::atomic_bool ghostClamp = false;
+		// Shares optical flow nets across generated frames 2..N of each 3x+ batch on DP4a model 18 (DX12).
+		std::atomic_bool shareFlows = true;
+		// True when ShareFlows was explicitly set via OptiScaler.ini, XEFG_SHARE_FLOWS, or UI toggle
+		std::atomic_bool shareFlowsExplicit = false;
+		// Opt-in (OFF by default): downsamples full-res depth + MVs to half resolution when padded splat is active.
+		std::atomic_bool halfInputs = false;
+		// Model 18 NetworkPort backend preference (INI NetworkPortBackend, overridden by XEFG_NETWORK_PORT_BACKEND):
+		// 0 = Auto (LinAlg -> DotProduct [Preferred only] -> None), 1 = Dot, 2 = LinAlg, 3 = Off
+		std::atomic<int32_t> networkPortBackend = 0;
+		// Allows Vulkan present pacer spinlock to sleep/yield to reduce CPU usage
+		std::atomic_bool pacingSpinlockSleep = false;
+		// Extended XeFG flag overrides: 0 = Auto (game), 1 = Force Off, 2 = Force On
+		std::atomic<int32_t> depthInvertedOverride = 0;
+		std::atomic<int32_t> jitteredMvOverride = 0;
+		// Not in the tab, for testers with an Intel GPU: how the XMX network's constants get to the GPU (XmxUploads::Mode)
+		std::atomic<int32_t> xmxUploads = 2;
+		// Opt-in MV edge pre-pass (v17r77): 0 = Off, 1 = Edge-only, 2 = Dilate 3x3 + Edge (D3D12)
+		std::atomic<int32_t> mvEdgeFixMode = 0;
+		// UI alpha mode for Vulkan separate UI texture: 0 = Auto, 1 = Straight, 2 = Premultiplied (RTX-Encore xefgUiAlpha)
+		std::atomic<int32_t> uiAlphaMode = 0;
+		// Adaptive HUD Protection mode: 0 = Auto, 1 = Tier 1 Native, 2 = Tier 2 Diff, 3 = Tier 3 Hybrid, 4 = Tier 4 Cleaner UI (Experimental), 5 = Off
+		std::atomic<int32_t> hudTierMode = 0;
+		// Allow Auto mode to escalate from Tier 3 to Tier 4 Cleaner UI (HudTier4Auto, default false)
+		std::atomic_bool hudTier4Auto = false;
+		// Cleaner UI F2 layer separation toggle (CleanerUiLayer, default true; env XEFG_CLEANER_UI_LAYER)
+		std::atomic_bool cleanerUiLayer = true;
+		// Tier 4 Tone-Map Matcher mode: 0 = Auto (1D LUT -> 3D Bilateral Grid), 1 = 1D LUT only, 2 = 3D Bilateral Grid
+		std::atomic<int32_t> toneMapMatchMode = 0;
+		// Opt-in Tier 2 continuous HUD alpha blending (v17r108 H1, OFF by default; overridden by XEFG_HUD_ALPHA)
+		std::atomic_bool hudAlphaComposite = false;
+		// Debug overlay (not saved): paints detected Tier 2 / Tier 3 HUD mask pixels magenta
+		std::atomic_bool hudDebugMagenta = false;
+		// Debug overlay (not saved): renders Tier 2 continuous HUD alpha coverage as grayscale (0..1)
+		std::atomic_bool hudDebugAlphaGray = false;
+		// Diagnostic (not saved; 0% overhead when off): hides game HUD-less input to isolate pre-FG judder vs HUD compositing
+		std::atomic_bool debugHideHudless = false;
+		// Debug split-screen comparison (not saved; 0% overhead when off): left = original real frame, right = generated/HUD-protected output
+		std::atomic_bool hudSplitCompare = false;
+		std::atomic<float> hudSplitPos = 0.5f;
+		// Enables runtime file logging (dlssg_to_xefg_intel_is_better.log); turn OFF for zero disk I/O
+		std::atomic_bool logging = true;
+		// Opt-in DX12 DRED crash diagnostics (AutoBreadcrumbs + PageFault on TDR; 0% overhead when OFF; requires game restart)
+		std::atomic_bool forceDred = false;
+		// Opt-in lightweight crash minidump (.dmp via System32 dbghelp.dll on unhandled crash; 0% overhead when OFF)
+		std::atomic_bool crashMiniDump = false;
+		// Debug per-stage GPU time profiler (not saved; 0% overhead when off)
+		std::atomic_bool gpuProfiler = false;
+		// Opt-in WMMA / CoopMat GPU batch timing benchmark log (OFF by default; 0% overhead when OFF).
+		std::atomic_bool wmmaGpuBench = false;
+		// Opt-in per-real-frame TSV timing log written asynchronously on a BELOW_NORMAL thread (0% overhead when OFF).
+		std::atomic_bool frameTimingLog = false;
+		// Opt-in per-layer cooperative-matrix GPU timing in log (requires game restart; 0% overhead when off;
+		// overridden by XEFG_COOP_MATRIX_LAYER_BENCH)
+		std::atomic_bool coopLayerBench = false;
+		// Opt-in coopmat tuning: WG_SWIZZLE + resolution-based Flow tile_h + startup parity check
+		// (OFF by default; overridden by XEFG_COOPMAT_TUNE)
+		std::atomic_bool coopMatTune = false;
+		// RDNA 3 (Gfx11Reg) A/B shader variant mode via OptiScaler.ini (0=all_reg, 1=sacc4, 2=sacc7, 3=all_sacc;
+		// overridden by XEFG_COOP_MATRIX_RDNA3_REG_MODE / XEFG_COOP_MATRIX_RADV_REG=0; requires game restart)
+		std::atomic_int32_t coopRdna3RegMode = 0;
+		// Session-only live A/B toggle for K=16 Flow LDS buffering (0=double default, 1=single_win, 2=single_wsm, 3=single_both)
+		std::atomic_int32_t coopFlowLdsMode = 0;
+		std::atomic_bool coopUpSkipCache = false;
+		// DX12 XeFG output host (auto-detour on libxess_fg.dll or [Libraries] XeFGPath proxy): 0 = Auto, 1 = Off, 2 = On (1 kept from v17r74; overridden by XEFG_HOST)
+		std::atomic_int32_t xefgHostMode = 0;
+		// Host pacing mode: 0 = Auto (HostPresentWait 3x+), 1 = XeFG Native (overridden by XEFG_PACING_MODE)
+		std::atomic_int32_t hostPacingMode = 0;
+		// NVIDIA flip metering on host route: 0 = Auto, 1 = On, 2 = Off (overridden by XEFG_FLIP_METERING)
+		std::atomic_int32_t nvFlipMeteringMode = 0;
+		// 3x and more on the host route: the pace of the frames gives in where it would hold the game back (Pacing::HoldBack)
+		std::atomic_bool hostPacingYields = false;
+		// Frame Warp on the host route (src/warp/HostWarp.h): each frame is turned to where the mouse points right before XeFG shows it
+		std::atomic_bool hostFrameWarp = false;
+		// Ignores game-supplied DLSSG.Reset (fixes games that spam Reset=1 every frame; internal safety resets still apply)
+		std::atomic_bool ignoreGameReset = false;
+		// O1a D3D12 queue overlap: 0 = Off (Overlap=0 / XEFG_OVERLAP=0), 1 = Host only (Overlap=1 / XEFG_OVERLAP=1),
+		// 2 = Host + DLSS-G (default). It only arms when the queue pattern allows it.
+		std::atomic_int32_t overlapMode = 2;
+		std::atomic_int32_t overlapModeInUse = 2; // overlapMode as the game started with it
+		std::atomic_bool overlapPacing = false; // O1b, OverlapPacerPolicy.h
+		// Optional DLSS-G overlap override via XEFG_OVERLAP_DLSSG (-1 = unset, 0 = off, 1 = on)
+		std::atomic_int32_t overlapDlssgOverride = -1;
+		// Not saved
+		std::atomic_bool debugLines = false;
+		// W16: Rewritten warp for all models (7 additional M16/M18 variants; default OFF, env XEFG_DELTA_WARP_ALL).
+		std::atomic_bool rewrittenWarpAll = false;
+	};
+
+	inline Options options;
+
+	enum class ActiveApi : int32_t
+	{
+		Unknown = 0,
+		D3D12 = 1,
+		Vulkan = 2,
+	};
+
+	inline std::atomic<ActiveApi> activeApi{ ActiveApi::Unknown };
+
+	// v17r114b: tri-state Vulkan DP4A Performance readiness so opening the menu in the
+	// window between ActiveApi::Vulkan and first xvk::CreateDevice never overwrites NetworkPath.
+	enum class VulkanDp4aPerfState : int32_t
+	{
+		Unknown = 0,
+		Ready = 1,
+		Unavailable = 2,
+	};
+
+	inline std::atomic<VulkanDp4aPerfState> vulkanDp4aPerfState{ VulkanDp4aPerfState::Unknown };
+
+	// v17r114 (V0): DP4A Performance is ready on native Vulkan when the xvk device exists
+	// and the FlowUp SPIR-V program is loaded (and has not failed PSO init).
+	inline constexpr bool VulkanDp4aPerfReady(bool xvkDevice, bool flowUpReady) noexcept
+	{
+		return xvkDevice && flowUpReady;
+	}
+
+	inline constexpr VulkanDp4aPerfState VulkanDp4aPerfStateFor(bool xvkDevice, bool flowUpReady) noexcept
+	{
+		return VulkanDp4aPerfReady(xvkDevice, flowUpReady)
+			? VulkanDp4aPerfState::Ready
+			: VulkanDp4aPerfState::Unavailable;
+	}
+
+	// v17r113b: pure menu network-path policy (never resolves or overwrites NetworkPath while ActiveApi::Unknown).
+	inline constexpr bool MenuShouldResolvePath(ActiveApi api) noexcept
+	{
+		return api != ActiveApi::Unknown;
+	}
+
+	inline constexpr Path PreferredPathForGpuInline(uint32_t vendorId, bool xmxReady, bool cudaReady, bool wmmaReady,
+		bool portReady, bool isRdna2 = false, bool dp4aPerfReady = false) noexcept
+	{
+		switch (vendorId)
+		{
+		case 0x1002u: // AMD: RDNA 2 (D3D12 Auto) -> DP4A Performance; RDNA 3/4 -> WMMA -> XMX Port -> Fallback (DP4a)
+			if (isRdna2 && dp4aPerfReady)
+				return Path::Dp4aPerformance;
+			if (wmmaReady && portReady)
+				return Path::Wmma;
+			return portReady ? Path::XmxPort : Path::Fallback;
+		case 0x10DEu: // NVIDIA: CUDA -> WMMA (SM 6.10 LinAlg 16x32x8, v17r81) -> XMX Port -> Fallback (DP4a)
+			if (cudaReady && portReady)
+				return Path::Cuda;
+			if (wmmaReady && portReady)
+				return Path::Wmma;
+			return portReady ? Path::XmxPort : Path::Fallback;
+		case 0x8086u: // Intel: XMX (native) -> XMX Port -> Fallback (DP4a)
+		default:      // Unknown GPU: XMX (native) -> XMX Port -> Fallback (DP4a)
+			if (xmxReady)
+				return Path::XmxNative;
+			return portReady ? Path::XmxPort : Path::Fallback;
+		}
+	}
+
+	inline constexpr Path ResolveEffectivePathInline(Path requested, uint32_t vendorId, bool xmxReady, bool cudaReady,
+		bool wmmaReady, bool portReady, bool dp4aPerfReady = true, bool isRdna2 = false) noexcept
+	{
+		switch (requested)
+		{
+		case Path::Fallback:
+			return Path::Fallback;
+		case Path::Dp4aPerformance:
+			return dp4aPerfReady ? Path::Dp4aPerformance : Path::Fallback;
+		case Path::XmxPort:
+			return portReady ? Path::XmxPort : Path::Fallback;
+		case Path::Wmma:
+			if (wmmaReady && portReady)
+				return Path::Wmma;
+			return portReady ? Path::XmxPort : Path::Fallback;
+		case Path::Cuda:
+			if (cudaReady && portReady)
+				return Path::Cuda;
+			return portReady ? Path::XmxPort : Path::Fallback;
+		case Path::XmxNative:
+			if (xmxReady && (vendorId == 0x8086u || vendorId == 0u))
+				return Path::XmxNative;
+			// Safety net: any GPU that ends up with XMX (native) without native XMX support falls back via its vendor chain.
+			return PreferredPathForGpuInline(vendorId, false, cudaReady, wmmaReady, portReady, isRdna2, dp4aPerfReady);
+		default:
+			return PreferredPathForGpuInline(vendorId, xmxReady, cudaReady, wmmaReady, portReady, isRdna2, dp4aPerfReady);
+		}
+	}
+
+	inline constexpr Path ResolveMenuPath(Path requested, ActiveApi api, uint32_t vendorId,
+		bool xmxReady, bool cudaReady, bool wmmaReady, bool portReady,
+		bool isRdna2 = false, VulkanDp4aPerfState vkDp4aState = VulkanDp4aPerfState::Unavailable) noexcept
+	{
+		if (!MenuShouldResolvePath(api))
+			return requested;
+		if (api == ActiveApi::Vulkan && requested == Path::Dp4aPerformance && vkDp4aState == VulkanDp4aPerfState::Unknown)
+			return Path::Dp4aPerformance;
+		const bool dp4aPerfReady = (api == ActiveApi::D3D12) ||
+			(api == ActiveApi::Vulkan && vkDp4aState == VulkanDp4aPerfState::Ready);
+		// Auto RDNA 2 -> DP4A Performance stays D3D12-only until Vulkan dot port (V6) is verified.
+		const bool allowAutoRdna2 = isRdna2 && (api == ActiveApi::D3D12);
+		return ResolveEffectivePathInline(requested, vendorId, xmxReady, cudaReady, wmmaReady, portReady, dp4aPerfReady, allowAutoRdna2);
+	}
+
+	inline constexpr bool MenuPathDisabled(Path candidate, ActiveApi api,
+		bool xmxDisabled, bool cudaDisabled, bool wmmaDisabled,
+		VulkanDp4aPerfState vkDp4aState = VulkanDp4aPerfState::Unavailable) noexcept
+	{
+		const bool backendKnown = MenuShouldResolvePath(api);
+		switch (candidate)
+		{
+		case Path::XmxPort:         return false;
+		case Path::Cuda:            return cudaDisabled;
+		case Path::Fallback:        return false;
+		case Path::XmxNative:       return backendKnown && xmxDisabled;
+		case Path::Wmma:            return wmmaDisabled;
+		case Path::Dp4aPerformance:
+			if (!backendKnown || api == ActiveApi::D3D12)
+				return false;
+			if (api == ActiveApi::Vulkan)
+				return vkDp4aState == VulkanDp4aPerfState::Unavailable;
+			return true;
+		default:                    return false;
+		}
+	}
+
+	enum class CudaSupport : int32_t
+	{
+		Unknown, // The startup probe hasn't looked at a GPU yet
+		Supported,
+		Unsupported,
+	};
+
+	inline std::atomic<CudaSupport> cudaSupport = CudaSupport::Unknown;
+
+	enum class XmxSupport : int32_t
+	{
+		Unknown, // The startup probe hasn't looked at a GPU yet
+		Supported, // XeFG picks its own XMX network on this GPU
+		Unsupported,
+	};
+
+	inline std::atomic<XmxSupport> xmxSupport = XmxSupport::Unknown;
+
+	enum class WmmaSupport : int32_t
+	{
+		Unknown, // The startup probe hasn't looked at a GPU yet
+		Supported, // AMD WMMA INT8 or Vulkan VK_KHR_cooperative_matrix INT8 is available on this GPU
+		Unsupported,
+	};
+
+	inline std::atomic<WmmaSupport> wmmaSupport = WmmaSupport::Unknown;
+	inline std::atomic<uint32_t> gpuVendorId{ 0 };
+	inline std::atomic<int32_t> fallbackFromPath{ -1 };
+	inline std::atomic<int32_t> fallbackToPath{ -1 };
+
+	inline void RecordPathFallback(Path requested, Path resolved) noexcept
+	{
+		if (requested != resolved)
+		{
+			fallbackFromPath.store(static_cast<int32_t>(requested), std::memory_order_relaxed);
+			fallbackToPath.store(static_cast<int32_t>(resolved), std::memory_order_relaxed);
+		}
+	}
+
+	inline void ClearPathFallback() noexcept
+	{
+		fallbackFromPath.store(-1, std::memory_order_relaxed);
+		fallbackToPath.store(-1, std::memory_order_relaxed);
+	}
+
+	// Which network is running
+	enum class Network : int32_t
+	{
+		Unknown,
+		XmxNative, // XeFG's own XMX network (17)
+		XmxPort,
+		Cuda,
+		Wmma, // Ported XMX model (16) accelerated with WMMA INT8
+		Fallback, // DP4a model 18, the ported model isn't available
+		Dp4aPerformance, // Model 18 with ShareFlows + FlowUp + Padded Splat (NO matrix cores)
+	};
+
+	// One real frame of the frame generator that ran last
+	struct Status
+	{
+		uint32_t width = 0;
+		uint32_t height = 0;
+		uint32_t generatedFrames = 0; // between two real frames
+		bool hudless = false;
+		int32_t hudTier = 0; // HudTier::ActiveTier (0=Interpolated, 1=Native, 2=Diff-Comp, 3=Hybrid)
+		Network network = Network::Unknown;
+		bool failed = false; // no XeFG context
+		bool fp16 = false;   // 16-bit float (scRGB) back buffer that wasn't converted, XeFG only takes 8-bit and HDR10
+		uint32_t requestedFrames = 0; // requested by game/Streamline before Adaptive VRAM guard clamp
+		bool vramGuarded = false;     // Adaptive VRAM guard actively clamping MFG multiplier to 2x
+		uint32_t vramUsageMiB = 0;    // local VRAM usage sampled by Adaptive VRAM guard
+		uint32_t vramBudgetMiB = 0;   // local VRAM budget sampled by Adaptive VRAM guard
+		int32_t toneMapActiveMode = 0; // 0 = Off, 1 = 1D LUT, 2 = 3D Bilateral Grid
+		bool profilerActive = false;   // true when opt-in GPU profiler has valid readings
+		float totalGpuMs = 0.0f;       // smoothed total Evaluate GPU time (ms)
+		float interpGpuMs = 0.0f;      // smoothed XeFG interpolation GPU time (ms)
+		float hudGpuMs = 0.0f;         // smoothed HUD / Tone-Map Match GPU time (ms)
+		bool cadenceActive = false;    // true when downstream-wait-filtered base cadence has valid readings
+		float baseFrameMs = 0.0f;      // smoothed base-frame interval excluding downstream waits (ms)
+		float baseFps = 0.0f;          // smoothed base-frame rate derived from baseFrameMs
+	};
+
+	inline std::atomic_bool halfInputsUsable{ false };
+	inline std::atomic<uint64_t> hudTabDrawnAtMs{ 0 };
+	inline std::atomic<uint64_t> hdr16AtMs{ 0 }; // the last frame whose 16-bit HDR was converted for XeFG and back (Hdr16.h)
+
+	void NoteTabDrawn() noexcept;
+	// True only while the OptiScaler menu tab was drawn recently (Timing::Wanted);
+	// used strictly for HUD GPU profiler, never for coopmat_layer_us or offline telemetry.
+	bool HudTimingWanted() noexcept;
+
+	void Report(const Status& status);
+	void CheckNgxOtaOverrideOnce() noexcept;
+
+	// Games whose Streamline HUDLess buffer differs from Backbuffer across the 3D scene (post-process/tone-map mismatch),
+	// causing XeFG's XEFGD_UI_MODE_BACKBUFFER_HUDLESS UI extractor to overwrite interpolated frames with the real backbuffer.
+	bool IsKnownBrokenHudlessGame() noexcept;
+	void ApplyBrokenHudlessQuirkOnce() noexcept;
+
+	// Applies option-modifying XEFG_* environment variable overrides (env > OptiScaler.ini > Auto).
+	// Safe to call from both OptiPluginInit and standalone NGX Init entry points.
+	void ApplyEnvOverrides() noexcept;
+} // namespace Plugin

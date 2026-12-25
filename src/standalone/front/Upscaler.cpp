@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "Upscaler.h"
+
+#include "Front.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <iterator>
+
+namespace xemfg_standalone
+{
+
+void Upscaler::Open(ID3D12Device* d, std::wstring dlls, Sr wanted, uint32_t dlssPreset) noexcept
+{
+	Close();
+	device = d;
+	folder = std::move(dlls);
+	Select(wanted, dlssPreset);
+}
+
+void Upscaler::Close() noexcept
+{
+	backend.reset();
+	retired.clear();
+	made = Sr::Off;
+	instead.clear();
+	sizesChange = false;
+	std::fill(std::begin(before), std::end(before), 0u);
+}
+
+void Upscaler::Retire() noexcept
+{
+	if (backend)
+		retired.emplace_back(std::move(backend), calls + kFramesInFlight);
+	backend = nullptr;
+}
+
+uint32_t Upscaler::Run(const OptiUpscale& u, std::string& why)
+{
+	++calls;
+	std::erase_if(retired, [&](const auto& r) { return calls >= r.second; });
+	if (!device || !u.commandList || !u.color.resource || !u.depth.resource || !u.motion.resource || !u.output.resource || u.renderWidth == 0u || u.renderHeight == 0u ||
+		u.output.width < u.renderWidth || u.output.height < u.renderHeight)
+	{
+		why = "a texture or a size is missing";
+		return OptiUpscaleResult_Failed;
+	}
+	const auto wanted = static_cast<Sr>((std::min)(asked.load(std::memory_order_relaxed), kSrs - 1u));
+	if (wanted == Sr::Off)
+	{
+		why = "it is off";
+		return OptiUpscaleResult_Failed;
+	}
+	const uint32_t sizes[4] = { u.output.width, u.output.height, u.renderWidth, u.renderHeight };
+	if (std::equal(sizes, sizes + 2, before) && !std::equal(sizes + 2, sizes + 4, before + 2))
+		sizesChange = true;
+	std::copy(sizes, sizes + 4, before);
+	const uint32_t dlssPreset = wanted == Sr::Dlss ? preset.load(std::memory_order_relaxed) : 0u;
+	if (backend && (made != wanted || madePreset != dlssPreset || !backend->Fits(u)))
+		Retire();
+	if (!backend)
+	{
+		std::string reason;
+		if (wanted == Sr::Xess)
+			backend = MakeXess(device, u, folder, reason);
+		else if (wanted == Sr::Fsr)
+			backend = MakeFsr(device, u, folder, sizesChange, reason);
+		else if (wanted == Sr::Dlss)
+			backend = MakeDlss(device, u, folder, dlssPreset, reason);
+		if (reason != instead && !reason.empty())
+			FrontLog("super resolution: %s: %s. DittoSR does it instead", NameOf(wanted), reason.c_str());
+		instead = reason;
+		if (!backend)
+			backend = MakeDittoSr(device, u, reason);
+		made = wanted;
+		madePreset = dlssPreset;
+		if (!backend)
+		{
+			why = reason;
+			return OptiUpscaleResult_Failed;
+		}
+		FrontLog("super resolution: %s, %ux%u to %ux%u%s", backend->Name(), u.renderWidth, u.renderHeight, u.output.width, u.output.height,
+			(u.flags & OptiUpscale_Hdr) ? ", HDR" : "");
+	}
+	// XEMFG_STANDALONE_JITTER: the camera's offset that the upscaler is told, for a test that knows what it has to be
+	wchar_t path[MAX_PATH]{};
+	std::FILE* f = nullptr;
+	if (GetEnvironmentVariableW(L"XEMFG_STANDALONE_JITTER", path, MAX_PATH) != 0u && _wfopen_s(&f, path, L"a") == 0 && f)
+	{
+		std::fprintf(f, "%.4f,%.4f\n", u.jitterX, u.jitterY);
+		std::fclose(f);
+	}
+	return backend->Record(u, why);
+}
+
+uint32_t Upscaler::Upscale(void* context, const OptiUpscale* upscale, OptiUpscaleInfo* info)
+{
+	auto& self = *static_cast<Upscaler*>(context);
+	std::string why;
+	uint32_t result = OptiUpscaleResult_Failed;
+	running = true;
+	try
+	{
+		if (upscale && upscale->size >= sizeof(OptiUpscale))
+			result = self.Run(*upscale, why);
+	}
+	catch (...)
+	{
+		why = "out of memory";
+	}
+	running = false;
+	if (info && info->size >= sizeof(OptiUpscaleInfo))
+	{
+		std::snprintf(info->upscaler, sizeof(info->upscaler), "%s", self.backend ? self.backend->Name() : "");
+		std::snprintf(info->why, sizeof(info->why), "%s", why.c_str());
+	}
+	return result;
+}
+
+void Upscaler::Release(void* context)
+{
+	running = true;
+	static_cast<Upscaler*>(context)->Close();
+	running = false;
+}
+
+} // namespace xemfg_standalone

@@ -1,0 +1,99 @@
+#pragma once
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// XeMFG-Standalone.ini, next to the standalone dll. Every value is clamped where it is read: the file is edited by hand.
+
+#include <algorithm>
+#include <cstdint>
+
+namespace xemfg_standalone
+{
+
+inline constexpr uint32_t kMaxMultiplier = 6u;
+
+// DlssMode in the ini's section [SceneFeed], where the scene feed looks for it
+inline constexpr const wchar_t* kSuperModes[] = { L"dlaa", L"quality", L"balanced", L"performance", L"ultra_performance" };
+
+// DlssPreset: which of DLSS's networks, as NVIDIA counts them
+struct DlssPreset
+{
+	uint32_t number;
+	const char* name;
+};
+inline constexpr DlssPreset kDlssPresets[] = { { 0u, "NVIDIA's choice" }, { 5u, "E" }, { 10u, "J" }, { 11u, "K" }, { 12u, "L" }, { 13u, "M" } };
+inline uint32_t ClampedPreset(uint32_t number) noexcept
+{
+	for (const DlssPreset& p : kDlssPresets)
+		if (p.number == number)
+			return number;
+	return 0u;
+}
+
+enum class Scaler : uint32_t
+{
+	Fsr1 = 0,
+	Mako = 1, // one pass instead of two, and the only one for half floats
+};
+
+struct HostSettings
+{
+	uint32_t multiplier = 2u;   // frames shown per picture of the game, 1: off, 0: as many as fit (AutoMultiplier)
+	uint32_t targetFps = 0u;    // frames shown a second instead, whatever the game manages (SteadyPacer). 0: no, 1: the display's rate
+	bool skipRepeats = true;    // a picture that the game shows more than once counts once (RepeatWatch)
+	bool notices = true;        // a line on the screen when the graphics card can't keep up
+	bool limitToDisplay = true; // keep the game slow enough for the display to show every frame
+	uint32_t leastFps = 10u;    // no frames where the game shows fewer pictures a second than this (Crawl). 0: always
+	bool mendEdges = false;     // the frames' edges, from the one picture that has what is there (Edges)
+	bool evenPictures = false;  // a game whose pictures take short and long in turn is held back a little after the short ones (Evener)
+	bool lowLatency = false;    // the game doesn't work ahead of the graphics card by more than a picture
+	bool measure = false;       // a table on the screen (Measure.h)
+	bool measureFile = false;   // and a file. The menu doesn't keep it, or every start would leave one
+	bool upscale = true;        // fill the window when the game draws fewer pixels than it has
+	Scaler scaler = Scaler::Fsr1;
+	int sharpness = 30;         // 0 to 100, after upscaling
+	bool vsync = false;
+	bool sceneData = false;     // the game's own depth and motion vectors. The front reads it when the game starts
+	uint32_t superResolution = 0u; // 0: off, 1: DittoSR, 2: XeSS, 3: FSR, 4: DLSS (front/Upscaler.h). The front reads this and the next three
+	uint32_t dlssPreset = 0u;      // kDlssPresets
+	uint32_t superMode = 1u;       // kSuperModes: how much smaller the game draws
+	bool gameTaa = true;           // the game's temporal anti-aliasing stays. false: super resolution takes its place. GameTaa in [SceneFeed]
+	bool warp = false;          // frames are turned to where the mouse points by the time they are shown
+	int warpStrength = 100;     // of the way there, 10 to 100
+	uint32_t toggleKey = 0x23u; // End: generated frames on and off
+	uint32_t menuKey = 0x2Du;   // Insert, as OptiScaler's
+	uint32_t latencyKey = 0u;   // starts the latency test, as the button in the menu does
+};
+
+inline HostSettings Clamped(HostSettings s) noexcept
+{
+	s.multiplier = (std::min)(s.multiplier, kMaxMultiplier);
+	if (s.targetFps > 1u)
+		s.targetFps = std::clamp(s.targetFps, 5u, 1000u);
+	s.leastFps = (std::min)(s.leastFps, 60u);
+	if (s.scaler != Scaler::Mako)
+		s.scaler = Scaler::Fsr1;
+	s.sharpness = std::clamp(s.sharpness, 0, 100);
+	s.superResolution = (std::min)(s.superResolution, 4u);
+	s.dlssPreset = ClampedPreset(s.dlssPreset);
+	s.superMode = (std::min)(s.superMode, 4u);
+	s.warpStrength = std::clamp(s.warpStrength, 10, 100);
+	if (s.toggleKey > 0xFEu)
+		s.toggleKey = 0u;
+	if (s.menuKey > 0xFEu)
+		s.menuKey = 0u;
+	if (s.latencyKey > 0xFEu)
+		s.latencyKey = 0u;
+	return s;
+}
+
+// The game's shortest frame, in ticks, for the display to show every frame of a group. Slightly under the refresh rate, by the rule that
+// NVIDIA's Reflex goes by, so that a display with a variable refresh rate stays inside its range
+inline constexpr int64_t MinimumInterval(double refreshHz, uint32_t multiplier, int64_t ticksPerSecond) noexcept
+{
+	if (!(refreshHz >= 20.0 && refreshHz <= 1000.0) || multiplier == 0u)
+		return 0;
+	const double shown = refreshHz - refreshHz * refreshHz / 3600.0;
+	return shown > 10.0 ? static_cast<int64_t>(static_cast<double>(ticksPerSecond) * multiplier / shown) : 0;
+}
+
+} // namespace xemfg_standalone

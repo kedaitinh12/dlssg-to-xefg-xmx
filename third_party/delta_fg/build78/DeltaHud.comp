@@ -1,0 +1,256 @@
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_GOOGLE_include_directive : require
+#ifndef SMALL
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#endif
+layout(local_size_x = 8, local_size_y = 8) in;
+
+// "Cleaner UI": where the game's interface is, for the compositions with HUD (DeltaHud.glsl). It's what looks the same at the same place
+// of the two real frames while the scene's motion vectors say that something else should be there. A thin or translucent mark, such as
+// an aiming one, only shows it over some of what passes behind: two pairs in a row that say so find it, and then it takes several that
+// say otherwise to forget it.
+// Once per pair of real frames, a texel for every 2 x 2 pixels: the interface in x, and what is remembered in y.
+// A group is a tile of 16 x 16 pixels. The ones with interface get the pair's stamp in another image, never cleared: one left from
+// 255 pairs ago only costs time (DeltaHudTiles.comp). And the ones with anything at all, in the lists' buffer.
+// SMALL: for GPUs whose subgroups can be of less than 32 threads.
+layout(push_constant) uniform Params
+{
+    uvec4 unused[3], limit, unused2;
+    // As DeltaOptical.comp's with MAP, but for flowLast.w: the pair's stamp from 1 to 255, and 256 more if previous is the pair before's
+    vec4 inverse, flowStep; uvec4 flowLast; vec4 size, cells, motionScale; ivec4 motionOrigin;
+} pc;
+layout(set = 0, binding = 8) uniform texture2D layer; // DeltaHudLayer.comp's, of the pair before
+layout(set = 0, binding = 13) uniform texture2D previous;
+layout(set = 0, binding = 14, rg8) uniform writeonly image2D mask;
+layout(set = 0, binding = 16, r8) uniform writeonly image2D tiles;
+layout(set = 0, binding = 19) uniform sampler bilinear;
+layout(set = 0, binding = 20) uniform texture2D frameA;
+layout(set = 0, binding = 21) uniform texture2D frameB;
+layout(set = 0, binding = 29) uniform texture2D motion;
+layout(set = 0, binding = 32) buffer Lists { uint lists[]; };
+#define WRITES
+#include "DeltaHudLists.glsl"
+
+// Two blocks of 2 x 2 pixels, one read each: red of the first and green of the second. A cyan mark over white is the same green
+const int N = 8, G = 2;
+const vec2 Around[G] = vec2[](vec2(-1.0, -1.0), vec2(1.0, 1.0));
+const float Flat = float(N) * 1.5e-5;   // variance that is noise
+const float Different = 0.1;            // squared difference from which on it can't be the same thing
+const float Noise = float(N) * 1.0e-4;  // and squared difference
+// What is remembered: up to Once, that the pair before said so; from Found on, that it's interface, and for how long still
+const float Once = 0.4, Found = 0.5;
+const float Again = 0.3, Denied = 0.3, Changed = 0.08, Idle = 0.04; // what a pair adds, or takes: what moves was there, or something else, or nothing
+
+// Interface that covers a flat area ends at an edge: from one pixel to the next, more than Drop of it goes. It's looked for by halving the
+// way to where the vectors lead, until what is left is Fine pixels or after so many Halvings
+const float Drop = 0.7, Fine = 6.0;
+const int Halvings = 4;
+// Left in y by what was a light instead, for DeltaHudLayer.comp: next to interface it would take it for more
+const float Light = 2.0 / 255.0;
+
+bool inside(vec2 q) { return all(greaterThanEqual(q, vec2(0.0))) && all(lessThan(q * pc.size.zw, vec2(1.0))); }
+
+vec2 remembered(float sum) { return vec2(clamp((sum - Found) * 8.0, 0.0, 1.0), sum); }
+
+// Whether what is here and isn't the scene ends at an edge, instead of little by little, as a light that goes with the camera does: a
+// flashlight, a glow. own: how it differs from what the vectors say, by its square. The scene takes no part, being the same in both frames
+bool ends(vec2 p, vec2 move, vec2 own)
+{
+    bool edge = false;
+    vec2 to = move;
+    [[dont_unroll]] for (int side = 0; side < 2 && !edge; side++, to = -to)
+    {
+        // Where there's still most of it and where there isn't, as shares of the way, and how much there is at each
+        vec2 way = vec2(0.0, 1.0), left = vec2(1.0, 0.0);
+        float at = 1.0;
+        [[dont_unroll]] for (int i = 0; i <= Halvings; i++)
+        {
+            const vec2 q = p + at * to;
+            const vec2 differs = textureLod(sampler2D(frameB, bilinear), q * pc.inverse.zw, 0.0).xy - textureLod(sampler2D(frameA, bilinear), (q + move) * pc.inverse.xy, 0.0).xy;
+            const float some = dot(differs, own);
+            if (some > 0.5) { way.x = at; left.x = some; } else { way.y = at; left.y = some; }
+            at = 0.5 * (way.x + way.y);
+            if (way.x == 1.0 || (way.y - way.x) * length(to) <= Fine) break;
+        }
+        edge = way.x < 1.0 && left.x - left.y > Drop;
+    }
+    return edge;
+}
+
+// The mask's texel. held: interface that is remembered, over what doesn't move
+vec2 found(out bool held)
+{
+    held = false;
+    const ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+    const vec2 p = vec2(id * 2) + 1.0;
+    const ivec2 cell = clamp(ivec2(p * pc.size.zw * pc.cells.xy), ivec2(0), pc.motionOrigin.zw - 1);
+    // From the newer frame to the older one, in pixels
+    const vec2 move = texelFetch(motion, pc.motionOrigin.xy + cell, 0).xy * pc.motionScale.xy * pc.cells.zw * (1.0 + pc.flowStep.w);
+    const bool known = pc.flowLast.w > 255u, older = inside(p + move), newer = inside(p - move);
+    if (dot(move, move) <= 4.0 || !(older || newer))
+    {
+        // Nothing to tell it by, nor anything to clean: what was known stays for when it moves again
+        const float kept = known ? texelFetch(previous, id, 0).y : 0.0;
+        held = kept > Found;
+        return vec2(0.0, kept);
+    }
+
+    // The two frames here, and what the motion vectors say each comes from or goes to. Past the border there is nothing: there, whether
+    // the other frame has something else in the same place
+    vec4 a[G], b[G], c[G], d[G];
+#define TAKE(image, at, texel) (i == 0 ? textureGather(sampler2D(image, bilinear), (at) * (texel), 0) : textureGather(sampler2D(image, bilinear), (at) * (texel), 1))
+// The two blocks' sums multiplied, over the texels of one: each block has its own mean, being of another color
+#define SUMS(p, q) ((sum[0].p * sum[0].q + sum[1].p * sum[1].q) * 0.25)
+    const vec4 One = vec4(1.0);
+    vec4 sum[G] = vec4[](vec4(0.0), vec4(0.0)), square = vec4(0.0), variance;
+    vec3 product = vec3(0.0), alike = vec3(0.0);
+    float stillError = 0.0, olderError = 0.0, newerError = 0.0;
+    [[unroll]] for (int i = 0; i < G; i++)
+    {
+        const vec2 q = p + Around[i];
+        b[i] = TAKE(frameB, q, pc.inverse.zw); c[i] = TAKE(frameA, older ? q + move : q - move, pc.inverse.xy);
+    }
+    [[unroll]] for (int i = 0; i < G; i++)
+    {
+        sum[i].yz = vec2(dot(b[i], One), dot(c[i], One)); square.yz += vec2(dot(b[i], b[i]), dot(c[i], c[i])); product.y += dot(b[i], c[i]);
+        const vec4 toOlder = b[i] - c[i];
+        olderError += dot(toOlder, toOlder);
+    }
+    variance.yz = square.yz - SUMS(yz, yz);
+    alike.y = (product.y - SUMS(y, z)) / (max(variance.y, variance.z) + Flat);
+    const float was = known ? texelFetch(previous, id, 0).y : 0.0;
+    // Most of the scene is where the vectors say, and nothing below can take it for interface then, whatever the older frame has here:
+    // it can't be alike by more than its own variance lets it. No need of the rest
+    const bool scene = older && was <= Found;
+    if (scene && olderError < 3.99 * Noise && (variance.y < 1.2 * Flat || variance.y / (variance.y + Flat) - alike.y < 0.149)) return vec2(0.0);
+    [[unroll]] for (int i = 0; i < G; i++) a[i] = TAKE(frameA, p + Around[i], pc.inverse.xy);
+    [[unroll]] for (int i = 0; i < G; i++)
+    {
+        sum[i].x = dot(a[i], One); square.x += dot(a[i], a[i]); product.x += dot(a[i], b[i]);
+        const vec4 still = a[i] - b[i];
+        stillError += dot(still, still);
+    }
+    variance.x = square.x - SUMS(x, x);
+    alike.x = (product.x - SUMS(x, y)) / (max(variance.x, variance.y) + Flat);
+    // What moves and is already something else here, and again what only the rest could take for interface
+    if (alike.x <= 0.55 && stillError > Different) return was - Changed > Found ? remembered(was - Changed) : vec2(0.0);
+    if (scene && olderError < 3.99 * (stillError + Noise) && (alike.x < 0.549 || alike.x - alike.y < 0.149)) return vec2(0.0);
+    [[unroll]] for (int i = 0; i < G; i++)
+    {
+        const vec2 q = p + Around[i];
+        d[i] = TAKE(frameB, newer ? q - move : q + move, pc.inverse.zw);
+    }
+    [[unroll]] for (int i = 0; i < G; i++)
+    {
+        sum[i].w = dot(d[i], One); square.w += dot(d[i], d[i]); product.z += dot(a[i], d[i]);
+        const vec4 toNewer = a[i] - d[i];
+        newerError += dot(toNewer, toNewer);
+    }
+    variance.w = square.w - SUMS(w, w);
+    alike.z = (product.z - SUMS(x, w)) / (max(variance.x, variance.w) + Flat);
+    [[branch]] if (!(older && newer))
+    {
+        float apartError = 0.0;
+        [[unroll]] for (int i = 0; i < G; i++) { const vec4 apart = c[i] - d[i]; apartError += dot(apart, apart); }
+        if (!older) { olderError = min(newerError, apartError); alike.y = alike.z; }
+        if (!newer) { newerError = min(olderError, apartError); alike.z = alike.y; }
+    }
+
+    // By its shape, which also tells a translucent interface, or by its color where it's flat
+    const float shape = smoothstep(0.55, 0.8, alike.x) * smoothstep(0.15, 0.4, alike.x - max(alike.y, alike.z));
+    float level = smoothstep(4.0, 9.0, min(olderError, newerError) / (stillError + Noise));
+    [[branch]] if (level > 0.0 && stillError > 3.0e-4)
+    {
+        // Nor that alone: where the vectors are wrong the scene also looks more alike in place. What's opaque hardly changes, and through
+        // what's translucent the change is a share of the one that the vectors say there is behind
+        float changes = stillError;
+        [[branch]] if (older && newer)
+        {
+            float along = 0.0, whole = 0.0;
+            [[unroll]] for (int i = 0; i < G; i++) { const vec4 here = a[i] - b[i], behind = d[i] - c[i]; along += dot(here, behind); whole += dot(behind, behind); }
+            const float through = along / (whole + 1.0e-6);
+            if (through > 0.2 && through < 0.9) changes -= through * along;
+        }
+        // And around a thin mark there's the scene: in one of the blocks some pixels are the same, and not what the vectors say, and the others
+        // something else than them in both frames
+        bool thin = false;
+        [[unroll]] for (int i = 0; i < G; i++)
+        {
+            const vec4 same = step(abs(a[i] - b[i]), vec4(0.006));
+            const float count = dot(same, One), mark = dot(same, a[i]) / max(count, 1.0);
+            const vec4 other = mix(vec4(mark), d[i], same), another = mix(vec4(mark), c[i], same);
+            thin = thin || count > 1.5 && all(greaterThan(min(abs(a[i] - other), abs(b[i] - another)), 0.1 + 0.05 * same));
+        }
+        if (!thin) level *= 1.0 - smoothstep(3.0e-4, 1.2e-3, changes);
+    }
+    bool light = false;
+    [[branch]] if (level > shape && older && newer)
+    {
+        // Nor a light, which is also still and flat. Four pixels in each block's sum
+        const vec2 own = vec2(sum[0].y - sum[0].z, sum[1].y - sum[1].z);
+        light = !ends(p, move, 4.0 * own / (dot(own, own) + 1.0e-6));
+        if (light) level = 0.0;
+    }
+    const float now = max(shape, level);
+    if (was > Found)
+    {
+        // The layer already knows that there's only scene here
+        if (all(greaterThan(textureGather(sampler2D(layer, bilinear), p * pc.size.zw, 3), vec4(1.0012)))) return vec2(0.0);
+        const float moved = smoothstep(2.0, 5.0, (stillError + Noise) / (min(olderError, newerError) + Noise));
+        const float sum = min(was + Again * now - Denied * moved * (1.0 - now) - Idle, 1.0);
+        if (sum > Found) return remembered(sum);
+    }
+    else if (known && now > 0.0)
+    {
+        // The mean of 3 x 3 of the pair before, in 4 reads: not a loose dot
+        const vec2 texel = 2.0 * pc.size.zw, lo = (vec2(id) + 0.0) * texel, hi = (vec2(id) + 1.5) * texel;
+        const float before = (4.0 * textureLod(sampler2D(previous, bilinear), lo, 0.0).y + 2.0 * textureLod(sampler2D(previous, bilinear), vec2(hi.x, lo.y), 0.0).y +
+            2.0 * textureLod(sampler2D(previous, bilinear), vec2(lo.x, hi.y), 0.0).y + textureLod(sampler2D(previous, bilinear), hi, 0.0).y) / (9.0 * Once);
+        const float both = min(now, clamp((before - 0.2) / 0.3, 0.0, 1.0));
+        if (both > 0.5) return remembered(Found + 0.4 * both);
+    }
+    return vec2(0.0, max(Once * now, light ? Light : 0.0));
+}
+
+#ifdef SMALL
+shared uint halves[2];
+#endif
+void main()
+{
+    bool held;
+    const vec2 texel = found(held);
+    imageStore(mask, ivec2(gl_GlobalInvocationID.xy), vec4(texel, 0.0, 0.0));
+    // A texel of interface in half a tile, a subgroup: less is a loose dot
+    const uint stamp = pc.flowLast.w & 255u;
+#ifdef SMALL
+    const uint i = gl_LocalInvocationIndex;
+    if (i < 2u) halves[i] = 0u;
+    barrier();
+    atomicAdd(halves[i / 32u], uint(texel.x * 65535.0) + (held ? 1u << 24u : 0u));
+    barrier();
+    if (i != 0u) return;
+    const uint first = halves[0] & 0xFFFFFFu, second = halves[1] & 0xFFFFFFu;
+    const float sum = float(max(first, second)) / 65535.0;
+    const bool holds = (halves[0] | halves[1]) >= 1u << 24u;
+#else
+    const float all = subgroupAdd(held ? 128.0 : texel.x), sum = mod(all, 128.0);
+    const bool holds = all >= 128.0;
+#endif
+    if (sum > 0.0 || holds)
+    {
+        const uint at = stampAt(ivec2(gl_WorkGroupID.xy)), mine = stamp | (sum > 0.0 ? Seen : 0u) | (holds ? Held : 0u);
+#ifdef SMALL
+        lists[at] = mine;
+#else
+        // What each of the group's subgroups has found, whichever is the last one
+        if (subgroupElect())
+        {
+            const uint had = atomicExchange(lists[at], mine);
+            if ((had & 255u) == stamp) atomicOr(lists[at], had);
+        }
+#endif
+    }
+    if (sum >= 1.0) imageStore(tiles, ivec2(gl_WorkGroupID.xy), vec4(float(stamp) / 255.0));
+}

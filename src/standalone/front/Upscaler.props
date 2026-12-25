@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Super resolution (Upscaler.h), for the standalone's dll (xemfg-standalone.vcxproj) and for the test that runs it by itself
+     (tests\standalone\standalone_test.vcxproj). 64-bit only -->
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <XemfgSrGenerated>$(MSBuildProjectDirectory)\obj\generated\</XemfgSrGenerated>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <FxCompile>
+      <ShaderModel>5.0</ShaderModel>
+      <EntryPointName>main</EntryPointName>
+      <ShaderType>Compute</ShaderType>
+      <HeaderFileOutput>$(XemfgSrGenerated)Xemfg%(Filename).h</HeaderFileOutput>
+      <VariableName>g_Xemfg%(Filename)</VariableName>
+      <ObjectFileOutput></ObjectFileOutput>
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </FxCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <FxCompile Include="$(MSBuildThisFileDirectory)..\shaders\Ditto*.hlsl" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)Upscaler*.cpp">
+      <AdditionalIncludeDirectories>$(XemfgSrGenerated);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <ClInclude Include="$(MSBuildThisFileDirectory)Upscaler.h" />
+  </ItemGroup>
+  <Target Name="MakeXemfgSrGenerated" BeforeTargets="FxCompile">
+    <MakeDir Directories="$(XemfgSrGenerated)" />
+  </Target>
+</Project>

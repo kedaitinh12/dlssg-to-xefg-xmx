@@ -1,0 +1,243 @@
+# Third-party notices
+
+## MFG-Unlocker
+
+`src/MfgPort/` and the model port in `src/MfgKernels.cpp` are ported from
+[MFG-Unlocker](https://github.com/dashdogy/MFG-Unlocker), specifically `source/native/xess/runtime_layout.h`,
+`runtime_layout.generated.h`, `runtime_payload.*`, `port/model_port.h`, `port/shader_port.h`, the tensor-core
+route and kernels in `xess/cuda/`, and the NVAPI ownership helpers in `adapter_discovery.h` and `overlay_native.h`.
+
+MIT License, Copyright (c) 2026 Michael Robles. The build writes a copy next to the generated program set. The full text
+is reproduced here:
+
+```
+MIT License
+
+Copyright (c) 2026 Michael Robles
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+## Intel XeSS Frame Generation program data
+
+This project does not ship Intel's XeSS SDK binaries, model weights or tensors, and it does not commit the ported
+program set either. The build downloads MFG-Unlocker's pinned v1.7.0 release dll, extracts `xefg_mfg_programs\programs.tsv`
+and the DXIL programs it lists, and verifies them against MFG-Unlocker's pinned manifest SHA-256. The dll reads that set
+from next to itself at runtime. The release dll itself is not redistributed by this project.
+
+That program data is derived from programs in Intel's XeSS SDK and is not covered by MFG-Unlocker's MIT license; it
+remains subject to Intel's license terms for the XeSS SDK. MFG-Unlocker's own description of it is in
+`source/native/xess/XEFG-PROGRAMS-NOTICE.txt`.
+
+## NVIDIA and the tensor-core kernels
+
+`src/MfgPort/Cuda/` contains MFG-Unlocker's XeFG tensor-core route and kernels, covered by the MIT text above. The
+tensor-core fatbin is extracted at build time from MFG-Unlocker's pinned release DLL (RCDATA 7300, SHA-256
+`2ffae52e…`), where it was built with CUDA Toolkit 13.2. The optional `CudaRoot` source build compiles
+`xefg_cuda_layers.cu` with CUDA 13.2 instead. The dll does not link or ship the CUDA runtime. The route calls NVIDIA's
+D3D12 NvAPI extensions in the installed driver at runtime. The NVIDIA driver and CUDA Toolkit are subject to NVIDIA's
+terms; this project does not redistribute the CUDA Toolkit.
+
+Intel and XeSS are trademarks of Intel Corporation or its subsidiaries.
+
+## Coldwood1026/OptiScaler & Magpie Experimental
+
+`src/host/XeFgPatchTransaction.h` and the XeFG unlock byte-pattern cross-checks in `src/host/XeFgHostPolicy.h`
+incorporate transactional patching and unlock site designs adapted from:
+
+- [Coldwood1026/OptiScaler](https://github.com/Coldwood1026/OptiScaler) (`@70676c5`, `XeFGUnlock.h`, `XeFGPacing.h`, GPL-3.0).
+- [Magpie Experimental 0.7.1](https://github.com/SAOG0721/Magpie/releases/tag/v0.7.1-experimental) (`XeSSFGPatchTransaction.h`, `XeSSFGCompatibility.h`, `XeSSFGPacing.h`, GPL-3.0).
+
+## Upstream dlssg-to-xefg
+
+`src/MfgPort/HalfInputs.hlsl`, `src/MfgPort/HalfInputs.h`, `src/MfgPort/XeFGSplatPadded.hlsl`,
+`src/MfgPort/XeFGSplatPadded.h`, the `SPLAT_PADDED` edge-padding variant in `src/MfgPort/splat_motion_aware.hlsl`,
+`src/MfgPort/XeFGFlowUp.hlsl`, `src/MfgPort/XeFGFlowUp.h`, and the OptiScaler HUD timing idle gate
+(`Timing::Wanted`), the `CalledFrom` return-address + stack-walk fallback pattern in `src/Util.h`, and the vkd3d-proton
+D3D12-to-Vulkan interop layer (`ID3D12DXVKInteropDevice` / `ID3D12DXVKInteropDevice1`, RADV cooperative-matrix feature
+probe, resource/layout mapping, Begin/End command-buffer interop, and frame-pair side-switch policy in
+`src/vulkan/Vkd3dInterop.h`, `src/vulkan/Vkd3dInterop.cpp`, and `src/vulkan/Vkd3dInteropPolicy.h`, adapted from upstream
+`src/Exports.cpp:19–47, 109–243, 368–398`) and the Model-18 D3D12 `DotProduct` NetworkPort (`src/MfgPort/Dp4aNetworkPort.h`, `src/MfgPort/Dp4aNetworkPort.cpp`,
+adapted from upstream `src/NetworkPort.cpp`, archive SHA-256 `be841cbd7eb2`, 2026-12-13) together with its precompiled
+DXIL shader headers (`src/MfgPort/Dp4aShaders/PortDot.h`, `PortDotDxil.h`, `PortCoarse.h`, `PortRefine.h`,
+`PortRefineDot.h`, and `PortUNetUp.h`), and the SPIR-V dot-product accumulate fusion pass (`FuseDotAccumulate` in
+`src/vulkan/SpirvDotFuse.h`, ported from upstream `src/D3D12OnVk.cpp:1248`, archive SHA-256 `3328e2406d6a`, 2026-12-13)
+are ported or adapted from upstream
+[dlssg-to-xefg](https://github.com/Michau/dlssg-to-xefg) (GPL-3.0-or-later).
+
+## larp-dilih (DropItLikeItsHot)
+
+The startup Windows TDR registry diagnostic (`TdrLevel`, `TdrDelay`, `TdrDdiDelay` logging and `TdrLevel` 0/1 warning
+in `src/Log.cpp` and `src/vulkan/Vkd3dInteropPolicy.h`) is adapted from `crates/larp-gpu/src/tdr.rs` in
+`larp-dilih` (DropItLikeItsHot v1.3.2, GPL-3.0-or-later).
+
+The opt-in motion-vector edge pre-pass (`kMvEdgeFixHlsl` in `src/HudTierPass.cpp` and the CPU reference logic in
+`src/MvEdgeFixPolicy.h`) adapts pass 1 from `crates/larp-gpu/src/mvfg.hlsl` in `larp` (DropItLikeItsHot, by CNF,
+based on VIctory by Marvisak and its contributors; GNU General Public License v3, GPL-3.0-or-later).
+
+## MFG Unlocker
+
+The MinHook inline-hook host attach pattern, `PreferHostCopy` (`SelectPreferredHostModule`) module selection,
+and `HostRedirectedEntry` (`DecodeEntryJump` / `IsHostRedirectedEntry`) jump-redirection yield check in
+`src/host/XeFgHostPolicy.h` and `src/host/XeFgHost.cpp` are ported from
+[MFG Unlocker](https://github.com/Dashdogy/MFG-Unlocker) (`universal_hooks.cpp`, V1.7.3, MIT License).
+
+## LinAlg 16x32x8 for NVIDIA (v17r81)
+
+The 16x32x8 layout of `src/MfgPort/Wmma/xefg_linalg_layers.hlsl` (`LINALG_K32`: two adjacent taps as one 32-byte K
+from overlapping 16-byte window rows, the third tap against zero weights, two 8-column accumulator halves) follows
+`src/shaders/PortLinAlg.hlsli` (LINALG 2) of upstream [dlssg-to-xefg](https://github.com/Michau/dlssg-to-xefg)
+(GNU General Public License v3).
+
+## AMD LinAlg unlock for RDNA 3 (v17r90)
+
+`src/AmdLinAlgUnlock.cpp` is a port of `AmdLinAlgUnlock.cpp`, shipped with upstream
+[dlssg-to-xefg](https://github.com/Michau/dlssg-to-xefg) (GNU General Public License v3): redirect of the DriverStore
+`amdxc64.dll` to a user-supplied newer AMD user-mode driver, and the GetCaps LinearAlgebraTier (1110) 0 -> 1.0 override
+behind `OpenAdapter12`. No AMD driver file is distributed with this mod.
+
+## Vulkan DP4A Performance SPIR-V shaders (v17r115 / V1)
+
+The Vulkan DP4A Performance shader sources in `src/MfgPort/Dp4aShaders/src/` (`PortConvDot.comp`,
+`PortUNetConvDot.comp`, `PortUNetUp.comp`, `PortCoarse.hlsl`, `PortRefine.hlsl`, and `PortUNetUp.hlsl`) are
+copied verbatim from upstream [dlssg-to-xefg](https://github.com/Michau/dlssg-to-xefg) (GNU General Public
+License v3, archive `dlssg-to-xefg-master (12).zip`, SHA-256
+`542e344197cfde79341b2ec11766135297eff698ece52352221cbecbeed92724`).
+
+### O1a Queue Overlap (Delta-FG / dlssg-to-xefg)
+- The O1a D3D12 host queue overlap design (`src/OverlapPolicy.h`, `src/QueueHooks.cpp`) is derived from **dlssg-to-xefg** (FakeMichau, GPL-3.0) and **Delta-FG** (Valarck82/Delta-FG build 37–45, GPL-3.0).
+- O1b, its frame pacing (`src/OverlapPacerPolicy.h`): the rule, the bounds and the states are those of `framegen/overlap/FGOverlapPacer.cpp` of **OptiScaler** (commit `8dd0d6c`, FakeMichau, GPL-3.0), with the wait moved from the game's Present to its next submit.
+
+## Delta-FG
+
+`third_party/delta_fg/DeltaWarp.comp`, `third_party/delta_fg/DeltaWarp.inl`,
+`third_party/delta_fg/DeltaWarp.hlsl`, `third_party/delta_fg/DeltaOptical.comp`,
+`third_party/delta_fg/DeltaMotionMap.comp`, `third_party/delta_fg/DeltaMotionMap.glsl`,
+`third_party/delta_fg/DeltaWarpMap.comp`, `third_party/delta_fg/DeltaCompositionQuads.comp`,
+and the compiled SPIR-V / DXIL artifacts in `third_party/delta_fg/` are derived from
+[Valarck82/Delta-FG](https://github.com/Valarck82/Delta-FG) (Valarck: OpticalCompose Build 49–50,
+motion map Build 57–58 `e8aaf00`, and optimized map warp / quad composition Build 61 `2aab793`),
+licensed under the GNU General Public License v3.0 (GPL-3.0). See `third_party/delta_fg/LICENSE`
+and the repository root `LICENSE` for the full license text.
+
+Fork arithmetic modifications in W1c (only two locations):
+- `DeltaOptical.comp` (`MAP` branch only; non-`MAP` `DeltaCompose` untouched) and
+  `DeltaCompositionQuads.comp` compute `vec2(flowLast.xy) / flowStep.xy` and
+  `flowStep.w / (1.0 - flowStep.w)` on the GPU instead of receiving CPU-predivided values,
+  matching XeFG/RDNA 2 division rounding.
+- On the unrounded map path (`DeltaComposeMap` / `DeltaComposeQuads`), most pixels are identical
+  or within 1/1023 of stock XeFG; on RDNA 2 hardware, a few pixels on high-contrast edges can
+  differ by up to 4/1023. `DeltaComposeMapRounded` is verified bit-exact on llvmpipe (not claimed
+  bit-exact on real GPU hardware).
+
+### M1 In-Game Feature Measurement (Delta-FG)
+- The M1 in-game per-feature A/B measurement design (`src/Timing/AbPolicy.h`, `tools/xefg_measure_test.bat`)
+  is derived in concept from **Delta-FG** (*Measure and save frames* and *Measure the FG overlap*,
+  Valarck82/Delta-FG Build 62, GPL-3.0).
+
+### P1 Performance Menu, SkipWaits (W3), and FastNetworks (W2) (Delta-FG)
+- `src/vulkan/BarrierSkipper.h` (port of `DeltaWaits.h`) and the 6 RDNA 2 1440p SPIR-V network
+  kernels in `third_party/delta_fg/networks/` (`DeltaCoarseStride2`, `DeltaRefineStride2`,
+  `DeltaRefineConv`, `DeltaUNetLayer7`, `DeltaUNetLayer9`, `DeltaUNetLayer11`, plus
+  `DeltaUNetQuads.glsl` and `build_networks.py`) are derived from **Delta-FG**
+  (Valarck82/Delta-FG Build 62, archive #288, GPL-3.0).
+- The DX12 ones: `third_party/delta_fg/DeltaUNetConvDot.hlsl` is `PortUNetConvDot.hlsl` by **FakeMichau** (dlssg-to-xefg, GPL-3.0)
+  with the changes of **Delta-FG**'s `kernels/build_networks_dxil.py` (Builds 59 and 73, GPL-3.0). `src/MfgPort/Dp4aFastKernels.h` has
+  how Delta-FG splits the work of those kernels and of `PortConvDot.hlsl`. Both upstream shaders are unchanged in
+  `src/MfgPort/Dp4aShaders/src/`.
+
+### W1d D3D12 OpticalCompose and Build 63 Shader Optimizations (Delta-FG)
+- The scalar `total()` / `found[]` precomputed ch12/ch19 sums and 16-bit flow index optimizations in
+  `third_party/delta_fg/DeltaWarpMap.comp` and `DeltaCompositionQuads.comp`, and the HLSL ports
+  `third_party/delta_fg/DeltaMotionMap.hlsli`, `DeltaMotionMap.hlsl`, `DeltaWarpMap.hlsl`,
+  `DeltaCompose.hlsl`, and `DeltaCompositionQuads.hlsl` (plus their compiled `D12*.dxil` shaders),
+  are derived from **Valarck82/Delta-FG** (Build 63–64, archive #290, GPL-3.0; the cells that a group of the motion map shares, its tree after Build 72).
+
+### ColumnSplat (Delta-FG)
+- `third_party/delta_fg/DeltaSplat.comp`, the `COLUMNS` path in `third_party/delta_fg/DeltaMotionMap.comp`,
+  the compiled `DeltaSplatInverted.spv`, `DeltaSplatStandard.spv`, and `DeltaMotionMapColumns.spv` shaders,
+  and the Vulkan column-splat policy (`src/vulkan/ColumnSplatPolicy.h`) are derived from
+  **Valarck82/Delta-FG** (Build 64, archive #290, and the wait for a mapped pair after an undo, Build 75, GPL-3.0; 2-cell column splat design by Codex in that project).
+
+### D3D12 ColumnSplat and Sharper Motion (Delta-FG / FakeMichau / Codex)
+- `third_party/delta_fg/DeltaSplatClear.hlsl`, `DeltaSplat.hlsl`, the `COLUMNS` path in `DeltaMotionMap.hlsl`,
+  `DeltaSharpQuads.hlsl`, and the D3D12 column-splat policy (`src/MfgPort/D3d12ColumnPolicy.h`) are derived from
+  **Valarck82/Delta-FG** (Build 64–69, GPL-3.0), `SharpBlend` by **FakeMichau** (dlssg-to-xefg build 25, GPL-3.0),
+  and the single-column splat design by Codex.
+
+### D3D12 Tier 4 Cleaner UI (Delta-FG Build 71 to 78)
+- `third_party/delta_fg/DeltaHudLists.hlsli`, `DeltaHud.hlsli`, `DeltaHudResetLists.hlsl`,
+  `DeltaHudMask.hlsl`, `DeltaHudGrow.hlsl`, `DeltaHudNear.hlsl`, `DeltaHudLayer.hlsl`,
+  `DeltaHudTiles.hlsl`, and the `LIST` / `HUD` / `LAYER` paths in `DeltaCompositionQuads.hlsl`
+  and `DeltaSharpQuads.hlsl` are ported from **Valarck82/Delta-FG** (Build 70–71, and as they are
+  after Build 78: the picture that the interface is told apart from, the runs of eight pairs, the tiles that are left alone, and from the commit
+  `9e4e343` after it a light that goes with the camera, which isn't interface, GPL-3.0), as are the numbers of the
+  pairs in `src/MfgPort/OpticalD3d12Policy.h`.
+- `src/MfgPort/KernelCreate.h` (a kernel that the driver refuses is tried a second time, and the module that took the call goes to the log) is written after
+  `xefg/src/NetworkPort.cpp` of **Valarck82/Delta-FG** (Build 78, GPL-3.0).
+- The compositions in waves of 32 (`COMPOSE_WAVE` in `DeltaSharpQuads.hlsl` and `DeltaCompositionQuads.hlsl`) follow **Valarck82/Delta-FG** after Build 71 (GPL-3.0).
+- `third_party/delta_fg/DeltaHudless.hlsli` (Sharper motion where XeFG adds the game's interface) is ported from **Valarck82/Delta-FG** (Build 75, GPL-3.0).
+
+### Vulkan Sharper motion, Cleaner UI and warp colors for every output (Delta-FG Build 78)
+- `third_party/delta_fg/build78/` and what is compiled of it (`DeltaSharp*.spv`, `DeltaQuads*.spv`, `DeltaHud*.spv` and `DeltaMotionMapOthers.spv`, taken from its headers
+  by `tools/BuildDeltaWarp.py` with the bindings that this route has) are **Valarck82/Delta-FG**'s (Build 78, commit `396e8fd`, GPL-3.0), with `SharpBlend` by
+  **FakeMichau** (dlssg-to-xefg build 25, GPL-3.0). The order of the passes, their images and constants in `src/vulkan/xvk_commandlist.cpp`,
+  `src/vulkan/DeferredWindow.h` and `src/vulkan/VulkanPolicy.h` follow its `OpticalDispatch` (`DeltaOptical.inl`, `DeltaMap.h`).
+- That warp colors in the composition take 8-bit outputs, depth that isn't inverted, motion vectors of the output's size and every output size on
+  Vulkan (`kOpticalModes`, `OpticalAnyFormat`) follows its Build 70 (`DeltaOptical.inl`, `DeltaWarp.inl`).
+
+### Padded splat and half-size inputs (upstream dlssg-to-xefg after build 25)
+- `src/MfgPort/XeFGSplatPadded.{hlsl,h}` with the version for inverted depth (`XeFGSplatPaddedInverted.h`) and `src/MfgPort/HalfInputs.{hlsl,h}` for
+  inputs smaller than the output are those of **dlssg-to-xefg** by **FakeMichau** (commit `ba2f839`, GPL-3.0).
+
+### 16-bit HDR (upstream dlssg-to-xefg after build 25)
+- `src/MfgPort/HdrConvert.{hlsl,h}` (scRGB to HDR10 and back) and the way `src/Hdr16.{h,cpp}` uses it are ported from **dlssg-to-xefg** by
+  **FakeMichau** (commit `ba2f839`, GPL-3.0).
+
+### Intel XMX (upstream dlssg-to-xefg after build 25)
+- `src/XmxUploads.{h,cpp}` (the XMX networks' constants read from the upload buffer), `src/VtableHooks.h` and the Intel side of
+  `src/RealVendor.cpp` are ported from **dlssg-to-xefg** by **FakeMichau** (commit `ba2f839`, GPL-3.0).
+
+## Standalone (frame generation without OptiScaler)
+- `third_party/optical_f5low`: **Optical F5Low**, motion estimated from the picture, by **janblade** (OptiScaler-F5-DLSSNR-Multipass, GPL-3.0,
+  commit `f8d6cc3f`; whose ideas it uses is in that repository's `docs/CREDITS.md`). Changed here: no debug view, and no state that a
+  compute queue can't use.
+- `third_party/scene_feed`: **MFG-Unlocker**'s scene feed 1.8.1 (dashdogy, MIT, Copyright (c) 2026 Michael Robles). What is changed is in the
+  README there. `src/standalone/scene/shim/ui_host.h` has `ReadOnOff` of the same project.
+- `third_party/fsr1`: **AMD FidelityFX Super Resolution 1.0** (`ffx_a.h`, `ffx_fsr1.h`, MIT, Copyright (c) 2021 Advanced Micro Devices, Inc.).
+- `src/standalone/shaders/Mako.hlsli`: **MAKO**'s spatial scaler (`spatial_scaling.comp`, Copyright (C) 2025-2026 Eugenio Segala and
+  contributors, GPL-3.0-or-later), with **Longshot**'s limits for light past 1 (`gpu/vk/shaders/mako_scale.comp`, Copyright (C) 2026 the
+  Longshot contributors, GPL-3.0-or-later).
+- `Hitch` and `AutoMultiplier` in `src/standalone/PacerPolicy.h` follow **Longshot**'s automatic frame generation
+  (`gpu/vk/framegen_auto.h`, `framegen_rows.h`), and `CreateComputePipeline` in `src/vulkan/VulkanPolicy.h` its second try without the
+  driver's optimizer (`gpu/vk/vk_draw.cpp`). GPL-3.0-or-later.
+- `third_party/dittosr`: **DittoSR**'s upscaler (Vancete, commit `fa2b9ed`, MIT, Copyright (c) 2026 Vancete), whose convert pass comes from
+  Snapdragon Game Super Resolution 2 (Qualcomm, BSD-3-Clause, `third_party/dittosr/LICENSE-snapdragon-gsr.txt`). `src/standalone/front/UpscalerDitto.cpp`
+  runs it, in the order of DittoSR's `src/dittosr_dx11.cpp`.
+- `third_party/ffx_api`: the headers of the **AMD FidelityFX API** (FidelityFX SDK, commit `7539ae8`, MIT, Copyright (C) 2026 Advanced Micro Devices,
+  Inc.). FSR's, XeSS's and DLSS's dlls aren't part of this.
+- `third_party/presentmon_provider`: **PresentMon**'s provider (`Provider`, commit `02aa098`, MIT, Copyright (C) 2017-2024 Intel Corporation), by which
+  PresentMon learns which frames are generated. The columns of the file that `src/standalone/MeasurePolicy.h` writes have its names and its meaning.
+- `LatencyTest` in `src/standalone/MeasurePolicy.h` follows the idea of AMD's **Frame Latency Meter** (MIT, Copyright (C) 2024 Advanced Micro Devices,
+  Inc.): move the mouse, and look when the picture changes. No code of it is used.
+- `src/standalone/shaders/Same.hlsl` and `RepeatWatch` in `src/standalone/PacerPolicy.h` (pictures that a game shows more than once, and when
+  it is worth looking for them) follow **Magpie**'s detection of duplicate frames (`DuplicateFrameCS.hlsl`, `FrameSourceBase.cpp`, commit
+  `f17f240`, Blinue and contributors, GPL-3.0).
+- `third_party/imgui`: **Dear ImGui** 1.93.1 (MIT, Copyright (c) 2014-2026 Omar Cornut).
+- `third_party/minhook/src/hde/hde32.*`, `table32.h`: **Hacker Disassembler Engine 32 C** (Vyacheslav Patkov, BSD-2-Clause, `third_party/minhook/LICENSE.txt`).
+- Frame Warp: `AxisCalibrator` in `src/WarpProbePolicy.h`, how the mouse's counts are measured against the turns of the view, is ported from
+  **vodka** by skuza-oss (`crates/larp-gpu/src/framewarp.rs`, GPL-3.0), after **reflex2-framewarp-reshade** (MIT, Copyright (c) 2026
+  chasmlol). The rest of it (`src/warp/`, `src/standalone/Warp.cpp`, `Mouse.cpp` and the shaders) is this mod's own.
+- The names that the anti-cheat check looks for are from **MFG-Unlocker** (`census_policy.h`, dashdogy, MIT). The start guard follows the
+  idea of **MFG Unlock**'s `start_guard.hpp` (ImDreamt, MIT).

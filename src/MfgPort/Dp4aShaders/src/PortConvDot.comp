@@ -1,0 +1,224 @@
+// The network port's int8 3x3 convolutions on packed 4x8-bit dot products (GL_EXT_integer_dot_product), for GPUs
+// without cooperative matrices: PortConv.comp's tensors, weights, params, constants and bindings (see PortConv.hlsl),
+// its own dispatch.
+//
+// A thread makes PX pixels x OC output channels. Each K step (one tap of one 16-channel input block) is 4 activation
+// dwords per pixel, loaded straight from the input tensor, and 4 weight dwords per output channel, which are 4 dwords
+// of a row of a 256-byte weight tile: one dot product each. The output channels depend on the group alone, so the
+// weights are the same for every invocation of a group and the compiler loads them with scalar loads, straight into
+// the dot products' second operand.
+//
+// Groups: LANES * WAVES invocations in KSPLIT * BSPLIT parts, each part summing TAPS / KSPLIT of the taps x CB / BSPLIT
+// of the input blocks of the same pixels, the other parts' sums added through LDS. With part threads
+// T = LANES * WAVES / (KSPLIT * BSPLIT), thread t of a part makes pixels g * T * PX + t + k * T, k < PX, of the
+// row-major pixel index y * W + x (g = gl_WorkGroupID.x), and output channels gl_WorkGroupID.y * OC .. + OC - 1.
+// Dispatch: (ceil(W * H / (T * PX)), COUT / OC, 1). The push constant unitsX isn't read. LANES is the subgroup size the
+// pipeline is made for; a split K needs subgroups that don't straddle parts, whose size divides LANES.
+#version 460
+#extension GL_EXT_integer_dot_product : require
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_shader_subgroup_ballot : require
+
+#ifndef KS
+#define KS 3
+#endif
+#ifndef STRIDE
+#define STRIDE 1
+#endif
+#ifndef OC
+#define OC 16
+#endif
+#ifndef PX
+#define PX 1
+#endif
+#ifndef LANES
+#define LANES 32
+#endif
+#ifndef WAVES
+#define WAVES 2
+#endif
+#ifndef KSPLIT
+#define KSPLIT 1
+#endif
+#ifndef BSPLIT
+#define BSPLIT 1
+#endif
+#define PARTS (KSPLIT * BSPLIT)
+#define CB (CIN / 16)
+// A part's input blocks
+#define CBP (CB / BSPLIT)
+#define TAPS (KS * KS)
+#define KSTEPS (TAPS * CB)
+// Input blocks per batch of K steps: the loop over a tap's blocks is unrolled, its activations double buffered by batch
+#ifndef UNROLL
+#define UNROLL 1
+#endif
+#define BATCHES (CBP / UNROLL)
+#if TAPS % KSPLIT || CB % BSPLIT || CBP % UNROLL || WAVES % PARTS
+#error KSPLIT must divide the taps, BSPLIT the input blocks, UNROLL a part's, KSPLIT * BSPLIT the waves
+#endif
+#if OC != 4 && OC != 8 && OC % 16 || COUT % OC
+#error OC must be 4, 8 or a multiple of 16 that divides COUT
+#endif
+#define THREADS (LANES * WAVES)
+#define T (THREADS / PARTS)
+
+layout(local_size_x = THREADS) in;
+
+// Output size W x H in a buffer WP pixels wide; the input buffer is inH + 2 rows of inWP pixels; sums are clamped to
+// [-clampV, clampV - 1] before requantizing
+layout(push_constant) uniform Constants { uint W, H, WP, posScale, shifts, unitsX, inH, inWP, clampV; };
+layout(set = 0, binding = 1) readonly buffer InBuffer { uvec4 In[]; };
+layout(set = 0, binding = 2) readonly buffer WeightBuffer { int Wt[]; };
+layout(set = 0, binding = 3) readonly buffer ParamBuffer { ivec2 Params[]; };
+layout(set = 0, binding = 4) buffer OutBuffer { uint Out[]; };
+
+int Requant(int v, int negScale)
+{
+	v = clamp(v, -int(clampV), int(clampV) - 1);
+	uint shiftPos = shifts & 31, shiftNeg = (shifts >> 8) & 31;
+	int roundPos = int(1u << ((shifts + 31) & 31)), roundNeg = int(1u << (((shifts >> 8) + 31) & 31));
+	int r = ((int(posScale) * max(v, 0) + roundPos) >> shiftPos) + ((min(v, 0) * negScale + roundNeg) >> shiftNeg);
+	return clamp(r, -128, 127);
+}
+
+// 4 requantized output channels oc0 .. + 3 packed in a dword, from their sums
+uint Pack4(int s0, int s1, int s2, int s3, uint oc0)
+{
+	const int s[4] = int[4](s0, s1, s2, s3);
+	uint r = 0;
+	[[unroll]] for (uint k = 0; k < 4; k++)
+	{
+		const ivec2 p = Params[oc0 + k];
+		r |= (uint(Requant(s[k] + p.x, p.y)) & 0xFF) << (8 * k);
+	}
+	return r;
+}
+
+#if PARTS > 1
+shared int Partial[(PARTS - 1) * T * PX * OC];
+#endif
+
+void main()
+{
+	const uint tid = gl_LocalInvocationIndex;
+#if PARTS > 1
+	const uint part = subgroupBroadcastFirst(tid / T);
+#else
+	const uint part = 0;
+#endif
+	const uint t = tid % T;
+	const uint oc0 = gl_WorkGroupID.y * OC;
+	const uint pixels = W * H, first = gl_WorkGroupID.x * (T * PX);
+
+	// Input pixel index of each pixel's tap (0, 0) in block 0: column STRIDE * x, row STRIDE * y of the halo'd buffer
+	uint base[PX];
+	[[unroll]] for (uint k = 0; k < PX; k++)
+	{
+		const uint p = min(first + k * T + t, pixels - 1);
+		const uint y = p / W, x = p - y * W;
+		base[k] = STRIDE * (y * inWP + x);
+	}
+
+	int acc[PX][OC];
+	[[unroll]] for (uint k = 0; k < PX; k++)
+		[[unroll]] for (uint j = 0; j < OC; j++)
+			acc[k][j] = 0;
+
+	// Pixels from one input block to the next, and the word of weight dword d of output channel oc0 + j in tile
+	// [oc / 16][tap][cb], row oc % 16 (an output channel tile's K steps one after another), without the tap and block
+	const uint blockStride = (inH + 2) * inWP;
+	const uint b0 = (part % BSPLIT) * CBP;
+	const uint wBase = (oc0 / 16) * (KSTEPS * 64) + (oc0 % 16) * 4 + b0 * 64;
+	const uint tapBase = b0 * blockStride;
+#define W_WORD(j, d) ((j) / 16 * (KSTEPS * 64) + (j) % 16 * 4 + (d))
+#define TAP_OFFSET(tap) (tapBase + (tap) / KS * inWP + (tap) % KS)
+
+	// Batch i + 1's activations are loaded before batch i's dot products, a tap's last batch loads the next tap's
+	// first. Each load also gets a use after those dot products (keep is 0): otherwise the compiler moves the loads
+	// whose only use is the next iteration after the loop's exit test, which comes after the dot products, and a use
+	// right after the load would wait for it there. The weights are left to the compiler: scalar registers are too few
+	// to double buffer them without it shuffling them around.
+	const uint keep = W >> 31;
+	uvec4 xA[UNROLL][PX], xB[UNROLL][PX];
+#define LOAD_X(b, tapOff, i) [[unroll]] for (uint u = 0; u < UNROLL; u++) [[unroll]] for (uint k = 0; k < PX; k++) \
+	x##b[u][k] = In[base[k] + (tapOff) + ((i) * UNROLL + u) * blockStride];
+#define PIN_X(b) [[unroll]] for (uint u = 0; u < UNROLL; u++) [[unroll]] for (uint k = 0; k < PX; k++) x##b[u][k].x ^= keep;
+#define DOTS(b, tap, i) [[unroll]] for (uint u = 0; u < UNROLL; u++) [[unroll]] for (uint j = 0; j < OC; j++) \
+	[[unroll]] for (uint d = 0; d < 4; d++) \
+	{ \
+		const int wd = Wt[wBase + ((tap) * CB + (i) * UNROLL + u) * 64 + W_WORD(j, d)]; \
+		[[unroll]] for (uint k = 0; k < PX; k++) \
+			acc[k][j] += dotPacked4x8EXT(int(x##b[u][k][d]), wd); \
+	}
+#define NEXT(b, i) \
+	if ((i) + 1 < BATCHES) \
+	{ \
+		LOAD_X(b, tapOff, (i) + 1) \
+	} \
+	else \
+	{ \
+		LOAD_X(b, nextOff, 0) \
+	}
+
+	const uint tap0 = (part / BSPLIT) * (TAPS / KSPLIT), tap1 = tap0 + TAPS / KSPLIT;
+	LOAD_X(A, TAP_OFFSET(tap0), 0) PIN_X(A)
+	for (uint tap = tap0; tap < tap1; tap++)
+	{
+		// The last tap loads its own first batch again
+		const uint tapOff = TAP_OFFSET(tap), nextOff = TAP_OFFSET(min(tap + 1, tap1 - 1));
+		[[unroll]] for (uint i = 0; i < BATCHES; i++)
+			if (i % 2 == 0)
+			{
+				NEXT(B, i)
+				DOTS(A, tap, i)
+				PIN_X(B)
+			}
+			else
+			{
+				NEXT(A, i)
+				DOTS(B, tap, i)
+				PIN_X(A)
+			}
+#if BATCHES % 2
+		// The next tap's first batch went to B
+		xA = xB;
+#endif
+	}
+
+#if PARTS > 1
+	// Parts 1 .. PARTS - 1 leave their sums in LDS, part 0 adds them and finishes
+	if (part > 0)
+		[[unroll]] for (uint k = 0; k < PX; k++)
+			[[unroll]] for (uint j = 0; j < OC; j++)
+				Partial[(((part - 1) * OC + j) * PX + k) * T + t] = acc[k][j];
+	barrier();
+	if (part > 0)
+		return;
+	[[unroll]] for (uint q = 0; q < PARTS - 1; q++)
+		[[unroll]] for (uint k = 0; k < PX; k++)
+			[[unroll]] for (uint j = 0; j < OC; j++)
+				acc[k][j] += Partial[((q * OC + j) * PX + k) * T + t];
+#endif
+
+	// Output pixel (x, y) is at column x + 1, row y + 1
+	[[unroll]] for (uint k = 0; k < PX; k++)
+	{
+		const uint p = first + k * T + t;
+		if (p >= pixels)
+			break;
+		const uint y = p / W, x = p - y * W;
+		const uint at = (y + 1) * WP + x + 1;
+		[[unroll]] for (uint j = 0; j < OC; j += 16)
+		{
+			const uint oc = oc0 + j, cb = oc / 16;
+			uvec4 o;
+			[[unroll]] for (uint q = 0; q < min(OC, 16) / 4; q++)
+				o[q] = Pack4(acc[k][j + 4 * q], acc[k][j + 4 * q + 1], acc[k][j + 4 * q + 2], acc[k][j + 4 * q + 3], oc + 4 * q);
+			// A pixel's block of 16 channel bytes, or OC / 4 dwords of it
+			const uint word = (cb * (H + 2) * WP + at) * 4 + (oc % 16) / 4;
+			[[unroll]] for (uint q = 0; q < min(OC, 16) / 4; q++)
+				Out[word + q] = o[q];
+		}
+	}
+}
